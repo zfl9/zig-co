@@ -122,7 +122,12 @@ suspend fn parent() void {
     const r = zcall child(args);       // 子帧构造于父帧的 children union 槽
     use(r);
 }
-// root 任务创建方式：见开放问题 5（§7）
+// root 任务：zspawn 构造根帧 + 启动到首个挂起点，返回帧值（storage 用户自选，此处栈上）
+var root = zspawn worker(42);
+while (!root.done()) resume &root;
+// 需要堆？普通 Zig 手段，无需语言支持：
+const p = try allocator.create(@Frame(worker));
+p.* = zspawn worker(42);   // 帧是纯值，复制安全（§4.2）
 ```
 
 **不实现** `frame = async_foo(args); result = await frame;` 两步式语法与语义——
@@ -138,6 +143,10 @@ suspend fn parent() void {
        result: 返回槽 }
 // 无 awaiter 字段、无原子状态（单线程驱动模型）
 ```
+
+**纯值推论**：zcall 模型下帧内无指针、无自引用（子帧全值嵌套）→ 帧复制/赋值/按值传递
+**天然安全**（深拷贝语义自动成立）。design.md §2.6 的"禁止复制"限制（awaiter 链时代遗产）放宽：
+拷贝成本 = 帧大小，由用户权衡。
 
 ### 4.3 zcall 的编译形态（pass 输出）
 
@@ -244,5 +253,7 @@ placement new/析构、参数幂等靠文档约定。Zig 编译器方案将其�
 3. ~~union 内嵌布局优化（§3.2）何时上~~ —— 已定型：单 union 全聚合是一期方案（§3.2）；
    二期仅剩顺序 zcall 同一函数的槽复用。
 4. 叶子事件注册（§3.5）的 std 库接口形态（对齐 ztask 的 waiter/timer 模型）。
-5. **root 任务创建方式**（ztask 的 z_spawn 对应物，待定）：A. 保留 async 调用仅作根创建
-   （帧值 + 手动 resume）；B. 库函数 spawn（allocator 分配，ztask 同款）；C. 两者都留。
+5. **root 任务创建方式（已决策 2026-08）**：语言原语 **zspawn**（关键字/builtin，层级待定）——
+   `zspawn worker(args)` 构造根帧 + 启动到首个挂起点，返回**帧值**；零隐藏分配，storage 由用户
+   选择（栈/struct 字段/allocator.create 堆分配，普通 Zig 手段即可）；std 层仅二期加便利封装。
+   zspawn 必须在编译器内部实现（需编译期帧构造能力，std 函数做不到）。
