@@ -338,3 +338,43 @@ z_fn parent() !void {
    z_spawn 必须在编译器内部实现（需编译期帧构造能力，std 函数做不到）。
    **命名定案**：z 家族血统——`z_fn`（可挂起函数声明，替代 suspend fn）/ `z_yield`（挂起）/
    `z_call`（嵌套）/ `z_spawn`（根创建）；`resume` 不做关键字，为编译器注入的帧方法。
+
+## 8. 最终对比快照（2026-08-13，设计收官）
+
+### 语言层（ztask 核心机制 → 本设计）
+
+| ztask 部件 | 本设计 | 判定 |
+|---|---|---|
+| `z_function` | `z_fn` 关键字 | 同构 |
+| `z_fields`（手动 union） | children union 编译期自动 | **更优** |
+| `z_leaf_fields`（叶子区分） | 统一 z_fn（编译器看有无 z_call 自动判定） | 简化 |
+| `z_begin`（计算 goto） | switch 分发（§3.1） | 替换 |
+| `z_yield`（存偏移+return false） | `z_yield` 表达式返回事件（§4.7） | **更优**（类型安全） |
+| `z_call`（placement new+级联） | `z_call`（union 槽构造+级联） | 同构 |
+| `z_spawn`（new+start+`z_Ref`） | `z_spawn`（帧值，零分配） | **更优** |
+| `z_launch` | std 封装 | 免语言支持 |
+| `resume(event, ctx)` | `resume(ev)` | 同构 |
+| `cancel()` / `is_canceled()` | 同名方法（同步触达/异步完成/级联） | 同构 |
+| `is_terminated()` | `done()` | 同构 |
+| `event()/event_ctx()` 查询契约 | `const ev = z_yield;` | **更优**（语法糖） |
+| `z_return(value)` | 普通 `return` | 简化 |
+| `terminate` + zombie（refcount） | destroy + 纯值析构 | 更简单（无引用计数） |
+| `z_Event` / `z_EventCtx` | `Event union(enum)`（payload 二期） | 同构 |
+| 参数幂等契约 | 参数提升编译器保证（§4.3） | **更优** |
+| 错误处理（C++ 无对应） | 数据/控制二分 + z_spawn 消化墙（§4.8） | Zig 特有新设计 |
+
+### 遗漏检查（ztask 其余部件）
+
+| 项 | 结论 |
+|---|---|
+| `_START` 事件（首次进入标记） | 无遗漏：z_spawn 首次进入 = 函数体从头跑，无 z_yield 可查，不需要区分 |
+| waiter/timer 内嵌字段 + arm/disarm | 二期事件循环（§3.5/§7） |
+| `z_env` 线程局部环境 + `run()` | 二期（一期手动驱动） |
+| `z_fd` leaf tasks（read/accept/connect...） | 二期 std 库（**纯库可实现，无需语言特性**） |
+| `z_channel` | 二期 std 库（同上） |
+| `z_forward` 多事件源叶子 | 二期（已记录） |
+| `z_ref` 引用计数 | 不需要——纯值帧天然免疫；僵尸问题仅二期事件源引入时再议 |
+| RAII / deinit 宏 | Zig 语言级 defer/析构替代 |
+
+**结论：语言层 12 项核心机制全部有对应（9 项同构/更优、1 项替换、1 项免支持、1 项新设计）；
+库层全部明确归入二期；channel/fd 封装的纯库可实现性 = z 家族四原语表达力边界的证明。**
