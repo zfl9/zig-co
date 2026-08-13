@@ -5267,7 +5267,7 @@ pub const FuncGen = struct {
         switch (modifier) {
             .auto, .always_tail => {},
             .never_tail, .never_inline => try attributes.addFnAttr(.@"noinline", &o.builder),
-            .no_suspend, .always_inline, .compile_time => unreachable,
+            .no_suspend, .always_inline, .compile_time, .z_call_kw, .z_spawn_kw => unreachable,
         }
 
         const ret_ptr = if (!sret) null else blk: {
@@ -5482,7 +5482,7 @@ pub const FuncGen = struct {
                 .auto, .never_inline => .normal,
                 .never_tail => .notail,
                 .always_tail => .musttail,
-                .no_suspend, .always_inline, .compile_time => unreachable,
+                .no_suspend, .always_inline, .compile_time, .z_call_kw, .z_spawn_kw => unreachable,
             },
             toLlvmCallConvTag(fn_info.cc, target).?,
             try attributes.finish(&o.builder),

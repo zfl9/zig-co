@@ -512,14 +512,14 @@ fn lvalExpr(gz: *GenZir, scope: *Scope, node: Ast.Node.Index) InnerError!Zir.Ins
         .call_comma,
         .call_one,
         .call_one_comma,
-        .z_call,
-        .z_call_comma,
-        .z_call_one,
-        .z_call_one_comma,
-        .z_spawn,
-        .z_spawn_comma,
-        .z_spawn_one,
-        .z_spawn_one_comma,
+        .@"z_call",
+        .@"z_call_comma",
+        .@"z_call_one",
+        .@"z_call_one_comma",
+        .@"z_spawn",
+        .@"z_spawn_comma",
+        .@"z_spawn_one",
+        .@"z_spawn_one_comma",
         .unreachable_literal,
         .@"return",
         .@"if",
@@ -580,7 +580,7 @@ fn lvalExpr(gz: *GenZir, scope: *Scope, node: Ast.Node.Index) InnerError!Zir.Ins
         .@"for",
         .for_simple,
         .@"suspend",
-        .z_yield,
+        .@"z_yield",
         .@"continue",
         .fn_proto_simple,
         .fn_proto_multi,
@@ -847,23 +847,17 @@ fn expr(gz: *GenZir, scope: *Scope, ri: ResultInfo, node: Ast.Node.Index) InnerE
         .call_one_comma,
         .call,
         .call_comma,
-        .z_call_one,
-        .z_call_one_comma,
-        .z_call,
-        .z_call_comma,
-        .z_spawn_one,
-        .z_spawn_one_comma,
-        .z_spawn,
-        .z_spawn_comma,
+        .@"z_call_one",
+        .@"z_call_one_comma",
+        .@"z_call",
+        .@"z_call_comma",
+        .@"z_spawn_one",
+        .@"z_spawn_one_comma",
+        .@"z_spawn",
+        .@"z_spawn_comma",
         => {
             var buf: [1]Ast.Node.Index = undefined;
-            const full = tree.fullCall(&buf, node).?;
-            const modifier: std.builtin.CallModifier = switch (tree.nodeTag(node)) {
-                .z_call, .z_call_comma, .z_call_one, .z_call_one_comma => .z_call_kw,
-                .z_spawn, .z_spawn_comma, .z_spawn_one, .z_spawn_one_comma => .z_spawn_kw,
-                else => unreachable,
-            };
-            return callExpr(gz, scope, ri, modifier, node, full);
+            return callExpr(gz, scope, ri, .none, node, tree.fullCall(&buf, node).?);
         },
 
         .unreachable_literal => {
@@ -1133,7 +1127,7 @@ fn expr(gz: *GenZir, scope: *Scope, ri: ResultInfo, node: Ast.Node.Index) InnerE
 
         .@"nosuspend" => return nosuspendExpr(gz, scope, ri, node),
         .@"suspend" => return suspendExpr(gz, scope, node),
-        .z_yield => return zYieldExpr(gz, scope, node),
+        .@"z_yield" => return zYieldExpr(gz, scope, node),
         .@"resume" => return resumeExpr(gz, scope, ri, node),
 
         .@"try" => return tryExpr(gz, scope, ri, node, tree.nodeData(node).node),
@@ -2722,9 +2716,9 @@ fn addEnsureResult(gz: *GenZir, maybe_unused_result: Zir.Inst.Ref, statement: As
                 const break_extra = gz.astgen.instructions.items(.data)[@intFromEnum(inst)].pl_node.payload_index;
                 comptime assert(std.meta.fieldIndex(Zir.Inst.Call, "flags") ==
                     std.meta.fieldIndex(Zir.Inst.FieldCall, "flags"));
-                const flags: *Zir.Inst.Call.Flags = @ptrCast(&gz.astgen.extra.items[
+                const flags: *Zir.Inst.Call.Flags = @ptrCast(@alignCast(&gz.astgen.extra.items[
                     break_extra + std.meta.fieldIndex(Zir.Inst.Call, "flags").?
-                ]);
+                ]));
                 flags.ensure_result_used = true;
                 break :b true;
             },
@@ -10129,9 +10123,15 @@ fn callExpr(
     call: Ast.full.Call,
 ) InnerError!Zir.Inst.Ref {
     const astgen = gz.astgen;
+    const tree = astgen.tree;
 
     const callee = try calleeExpr(gz, scope, ri.rl, override_decl_literal_type, call.ast.fn_expr);
     const modifier: std.builtin.CallModifier = blk: {
+        switch (tree.nodeTag(node)) {
+            .@"z_call", .@"z_call_comma", .@"z_call_one", .@"z_call_one_comma" => break :blk .z_call_kw,
+            .@"z_spawn", .@"z_spawn_comma", .@"z_spawn_one", .@"z_spawn_one_comma" => break :blk .z_spawn_kw,
+            else => {},
+        }
         if (gz.nosuspend_node != .none) {
             break :blk .no_suspend;
         }
@@ -10439,6 +10439,14 @@ fn nodeMayEvalToError(tree: *const Ast, start_node: Ast.Node.Index) BuiltinFn.Ev
             .call_one_comma,
             .call,
             .call_comma,
+            .@"z_call_one",
+            .@"z_call_one_comma",
+            .@"z_call",
+            .@"z_call_comma",
+            .@"z_spawn_one",
+            .@"z_spawn_one_comma",
+            .@"z_spawn",
+            .@"z_spawn_comma",
             => return .maybe,
 
             .@"return",
@@ -10450,6 +10458,7 @@ fn nodeMayEvalToError(tree: *const Ast, start_node: Ast.Node.Index) BuiltinFn.Ev
             .local_var_decl,
             .simple_var_decl,
             .aligned_var_decl,
+            .@"z_yield",
             .@"defer",
             .@"errdefer",
             .address_of,
@@ -10642,7 +10651,7 @@ fn nodeImpliesMoreThanOnePossibleValue(tree: *const Ast, start_node: Ast.Node.In
             .@"resume",
             .array_type,
             .@"suspend",
-            .z_yield,
+            .@"z_yield",
             .fn_decl,
             .anyframe_literal,
             .number_literal,
@@ -10755,14 +10764,14 @@ fn nodeImpliesMoreThanOnePossibleValue(tree: *const Ast, start_node: Ast.Node.In
             .call_one_comma,
             .call,
             .call_comma,
-            .z_call_one,
-            .z_call_one_comma,
-            .z_call,
-            .z_call_comma,
-            .z_spawn_one,
-            .z_spawn_one_comma,
-            .z_spawn,
-            .z_spawn_comma,
+            .@"z_call_one",
+            .@"z_call_one_comma",
+            .@"z_call",
+            .@"z_call_comma",
+            .@"z_spawn_one",
+            .@"z_spawn_one_comma",
+            .@"z_spawn",
+            .@"z_spawn_comma",
             .block_two,
             .block_two_semicolon,
             .block,
@@ -10890,7 +10899,7 @@ fn nodeImpliesComptimeOnly(tree: *const Ast, start_node: Ast.Node.Index) bool {
             .@"resume",
             .array_type,
             .@"suspend",
-            .z_yield,
+            .@"z_yield",
             .fn_decl,
             .anyframe_literal,
             .number_literal,
@@ -11003,14 +11012,14 @@ fn nodeImpliesComptimeOnly(tree: *const Ast, start_node: Ast.Node.Index) bool {
             .call_one_comma,
             .call,
             .call_comma,
-            .z_call_one,
-            .z_call_one_comma,
-            .z_call,
-            .z_call_comma,
-            .z_spawn_one,
-            .z_spawn_one_comma,
-            .z_spawn,
-            .z_spawn_comma,
+            .@"z_call_one",
+            .@"z_call_one_comma",
+            .@"z_call",
+            .@"z_call_comma",
+            .@"z_spawn_one",
+            .@"z_spawn_one_comma",
+            .@"z_spawn",
+            .@"z_spawn_comma",
             .block_two,
             .block_two_semicolon,
             .block,

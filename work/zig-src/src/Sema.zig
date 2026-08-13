@@ -7585,7 +7585,14 @@ fn analyzeCall(
 
             .always_inline,
             .compile_time,
-            => unreachable,
+            .z_call_kw,
+            .z_spawn_kw,
+            => {
+                if (modifier == .z_call_kw or modifier == .z_spawn_kw) {
+                    return sema.fail(block, call_src, "z_call/z_spawn not implemented yet", .{});
+                }
+                unreachable;
+            },
         };
 
         try sema.air_extra.ensureUnusedCapacity(gpa, @typeInfo(Air.Call).@"struct".fields.len + runtime_args.len);
@@ -24331,6 +24338,12 @@ fn zirBuiltinCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError
     const modifier_val = try sema.resolveConstDefinedValue(block, modifier_src, modifier_ref, .{ .simple = .call_modifier });
     var modifier = try sema.interpretBuiltinType(block, modifier_src, modifier_val, std.builtin.CallModifier);
     switch (modifier) {
+        .z_call_kw, .z_spawn_kw => {
+            return sema.fail(block, modifier_src, "z_call/z_spawn not implemented yet", .{});
+        },
+        else => {},
+    }
+    switch (modifier) {
         // These can be upgraded to comptime or nosuspend calls.
         .auto, .never_tail, .no_suspend => {
             if (block.isComptime()) {
@@ -24362,6 +24375,7 @@ fn zirBuiltinCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError
                 return sema.fail(block, modifier_src, "unable to perform 'never_inline' call at compile-time", .{});
             }
         },
+        .z_call_kw, .z_spawn_kw => unreachable, // filtered above
     }
 
     const args = try sema.resolveInst(extra.args);

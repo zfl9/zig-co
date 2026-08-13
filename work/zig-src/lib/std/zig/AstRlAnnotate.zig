@@ -333,14 +333,14 @@ fn expr(astrl: *AstRlAnnotate, node: Ast.Node.Index, block: ?*Block, ri: ResultI
         .call_one_comma,
         .call,
         .call_comma,
-        .z_call_one,
-        .z_call_one_comma,
-        .z_call,
-        .z_call_comma,
-        .z_spawn_one,
-        .z_spawn_one_comma,
-        .z_spawn,
-        .z_spawn_comma,
+        .@"z_call_one",
+        .@"z_call_one_comma",
+        .@"z_call",
+        .@"z_call_comma",
+        .@"z_spawn_one",
+        .@"z_spawn_one_comma",
+        .@"z_spawn",
+        .@"z_spawn_comma",
         => {
             var buf: [1]Ast.Node.Index = undefined;
             const full = tree.fullCall(&buf, node).?;
@@ -353,14 +353,14 @@ fn expr(astrl: *AstRlAnnotate, node: Ast.Node.Index, block: ?*Block, ri: ResultI
                 .call_one_comma,
                 .call,
                 .call_comma,
-                .z_call_one,
-                .z_call_one_comma,
-                .z_call,
-                .z_call_comma,
-                .z_spawn_one,
-                .z_spawn_one_comma,
-                .z_spawn,
-                .z_spawn_comma,
+                .@"z_call_one",
+                .@"z_call_one_comma",
+                .@"z_call",
+                .@"z_call_comma",
+                .@"z_spawn_one",
+                .@"z_spawn_one_comma",
+                .@"z_spawn",
+                .@"z_spawn_comma",
                 => false, // TODO: once function calls are passed result locations this will change
                 else => unreachable,
             };
@@ -668,7 +668,7 @@ fn expr(astrl: *AstRlAnnotate, node: Ast.Node.Index, block: ?*Block, ri: ResultI
             _ = try astrl.expr(tree.nodeData(node).node, block, ResultInfo.none);
             return false;
         },
-        .z_yield => return false,
+        .@"z_yield" => return false,
         .@"resume" => {
             _ = try astrl.expr(tree.nodeData(node).node, block, ResultInfo.none);
             return false;

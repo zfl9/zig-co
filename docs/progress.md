@@ -69,6 +69,25 @@ stage3 重建完成后应验证报错变为解析错误形态。
 lvalExpr/expr/3 个 nodeImplies 辅助函数/Render/AstRlAnnotate/ZonGen）。用 grep
 `\.call_one_comma` 和 `\.@"suspend"` 全文件排查逐一接入，漏一处构建即编译错。
 
+**坑 4（关键字 vs enum 字面量）**：新关键字 `z_yield`/`z_call`/`z_spawn` 使 `.z_yield` 类
+enum 字面量**非法**（词法 = `.` + 关键字，解析失败，报 "expected '=>', found '.'"）。
+自举链中 zig1 编译（生成 zig2.c）不报错（旧 zig1 的 tokenizer 不认新关键字，把 z_yield
+当标识符），但 zig2 编译自身源码时暴露。**修复：所有 tag 引用转义为 `.@"z_yield"` 形式**
+（sed 批量：按长→短顺序替换，避免 .z_call_one 被 .z_call 规则误伤；`.z_call_kw` 非关键字
+不受影响）。
+
+**坑 5（PackedModifier 位宽）**：CallModifier 从 8 值增至 9 值，`PackedModifier u3` 溢出；
+改 `u4` 后 Flags 变 33 bit（u4+1+1+u27）——需同时把 `PackedArgsLen u27→u26` 保持 32 bit
+（单调用参数上限 2^26，无实际影响）。
+
+**坑 6（0.15.2 的 parseSuffixOp 返回 `!?Node.Index`）**：0.14.1 的 `node == 0` 风格写法
+（`!Node.Index`）不兼容，需用 0.15.2 的 `if (try p.parseSuffixOp(res)) |suffix_op|` 解包。
+
+**坑 7（callExpr 无 modifier 参数）**：0.15.2 的 `callExpr` 第 4 参数是
+`override_decl_literal_type`，modifier 在函数内部判定（node tag 检查 + nosuspend 块检查），
+flags.packed_modifier 写入 ZIR .call 指令。0.14.1 是 Full.Call.async_token 字段方案，
+0.15.2 已删——用 node tag 判定替代，零结构改动。
+
 **验证**：构建中（全量 zig2.c 重生成 + stage3）。预期：编译零错误 = 语法层自洽；
 随后用新 ./zig 验证 `z_yield`/`z_call`/`z_spawn`/`z_fn` 的解析（ast-check）。
 

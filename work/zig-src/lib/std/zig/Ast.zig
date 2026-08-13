@@ -614,7 +614,7 @@ pub fn firstToken(tree: Ast, node: Node.Index) TokenIndex {
         .if_simple,
         .@"if",
         .@"suspend",
-        .z_yield,
+        .@"z_yield",
         .@"resume",
         .@"continue",
         .@"break",
@@ -713,10 +713,10 @@ pub fn firstToken(tree: Ast, node: Node.Index) TokenIndex {
         .for_range,
         .call_one,
         .call_one_comma,
-        .z_call_one,
-        .z_call_one_comma,
-        .z_spawn_one,
-        .z_spawn_one_comma,
+        .@"z_call_one",
+        .@"z_call_one_comma",
+        .@"z_spawn_one",
+        .@"z_spawn_one_comma",
         .struct_init_one,
         .struct_init_one_comma,
         => n = tree.nodeData(n).node_and_opt_node[0],
@@ -733,10 +733,10 @@ pub fn firstToken(tree: Ast, node: Node.Index) TokenIndex {
         .struct_init_comma,
         .call,
         .call_comma,
-        .z_call,
-        .z_call_comma,
-        .z_spawn,
-        .z_spawn_comma,
+        .@"z_call",
+        .@"z_call_comma",
+        .@"z_spawn",
+        .@"z_spawn_comma",
         => n = tree.nodeData(n).node_and_extra[0],
 
         .deref => n = tree.nodeData(n).node,
@@ -894,7 +894,7 @@ pub fn lastToken(tree: Ast, node: Node.Index) TokenIndex {
         .@"try",
         .optional_type,
         .@"suspend",
-        .z_yield,
+        .@"z_yield",
         .@"resume",
         .@"nosuspend",
         .@"comptime",
@@ -1018,6 +1018,15 @@ pub fn lastToken(tree: Ast, node: Node.Index) TokenIndex {
             end_offset += 1; // for the rparen
             n = @enumFromInt(tree.extra_data[@intFromEnum(params.end) - 1]); // last parameter
         },
+        .@"z_call",
+        .@"z_spawn",
+        => {
+            _, const extra_index = tree.nodeData(n).node_and_extra;
+            const params = tree.extraData(extra_index, Node.SubRange);
+            assert(params.start != params.end);
+            end_offset += 1; // for the rparen
+            n = @enumFromInt(tree.extra_data[@intFromEnum(params.end) - 1]); // last parameter
+        },
         .tagged_union_enum_tag => {
             const arg, const extra_index = tree.nodeData(n).node_and_extra;
             const members = tree.extraData(extra_index, Node.SubRange);
@@ -1030,8 +1039,8 @@ pub fn lastToken(tree: Ast, node: Node.Index) TokenIndex {
             }
         },
         .call_comma,
-        .z_call_comma,
-        .z_spawn_comma,
+        .@"z_call_comma",
+        .@"z_spawn_comma",
         .tagged_union_enum_tag_trailing,
         => {
             _, const extra_index = tree.nodeData(n).node_and_extra;
@@ -1117,6 +1126,15 @@ pub fn lastToken(tree: Ast, node: Node.Index) TokenIndex {
             n = @enumFromInt(tree.extra_data[@intFromEnum(range.end) - 1]); // last member
         },
         .call_one,
+        => {
+            _, const first_param = tree.nodeData(n).node_and_opt_node;
+            end_offset += 1; // for the rparen
+            n = first_param.unwrap() orelse {
+                return tree.nodeMainToken(n) + end_offset;
+            };
+        },
+        .@"z_call_one",
+        .@"z_spawn_one",
         => {
             _, const first_param = tree.nodeData(n).node_and_opt_node;
             end_offset += 1; // for the rparen
@@ -1265,8 +1283,8 @@ pub fn lastToken(tree: Ast, node: Node.Index) TokenIndex {
             n = first_element;
         },
         .call_one_comma,
-        .z_call_one_comma,
-        .z_spawn_one_comma,
+        .@"z_call_one_comma",
+        .@"z_spawn_one_comma",
         .struct_init_one_comma,
         => {
             _, const first_field = tree.nodeData(n).node_and_opt_node;
@@ -2516,8 +2534,8 @@ pub fn legacyAsm(tree: Ast, node: Node.Index) ?full.AsmLegacy {
 
 pub fn fullCall(tree: Ast, buffer: *[1]Ast.Node.Index, node: Node.Index) ?full.Call {
     return switch (tree.nodeTag(node)) {
-        .call, .call_comma, .z_call, .z_call_comma, .z_spawn, .z_spawn_comma => tree.callFull(node),
-        .call_one, .call_one_comma, .z_call_one, .z_call_one_comma, .z_spawn_one, .z_spawn_one_comma => tree.callOne(buffer, node),
+        .call, .call_comma, .@"z_call", .@"z_call_comma", .@"z_spawn", .@"z_spawn_comma" => tree.callFull(node),
+        .call_one, .call_one_comma, .@"z_call_one", .@"z_call_one_comma", .@"z_spawn_one", .@"z_spawn_one_comma" => tree.callOne(buffer, node),
         else => null,
     };
 }

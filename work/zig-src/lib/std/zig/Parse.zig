@@ -2016,7 +2016,7 @@ fn parsePrimaryExpr(p: *Parse) !?Node.Index {
         },
         .keyword_z_yield => {
             return try p.addNode(.{
-                .tag = .z_yield,
+                .tag = .@"z_yield",
                 .main_token = p.nextToken(),
                 .data = undefined,
             });
@@ -2370,8 +2370,8 @@ fn parseErrorUnionExpr(p: *Parse) !?Node.Index {
 ///
 /// ExprList <- (Expr COMMA)* Expr?
 fn parseSuffixExpr(p: *Parse) !?Node.Index {
-    if (p.eatToken(.keyword_z_call)) |_| return try p.parseZCallLikeExpr(.z_call);
-    if (p.eatToken(.keyword_z_spawn)) |_| return try p.parseZCallLikeExpr(.z_spawn);
+    if (p.eatToken(.keyword_z_call)) |_| return try p.parseZCallLikeExpr(.@"z_call");
+    if (p.eatToken(.keyword_z_spawn)) |_| return try p.parseZCallLikeExpr(.@"z_spawn");
     var res = try p.parsePrimaryTypeExpr() orelse return null;
     while (true) {
         const opt_suffix_op = try p.parseSuffixOp(res);
@@ -2424,30 +2424,30 @@ fn parseSuffixExpr(p: *Parse) !?Node.Index {
 /// one of the `z_call*` / `z_spawn*` tags (mirrors the `.call*` family).
 fn parseZCallLikeExpr(p: *Parse, comptime z_tag: Ast.Node.Tag) !?Node.Index {
     const tag_one: Ast.Node.Tag = switch (z_tag) {
-        .z_call => .z_call_one,
-        .z_spawn => .z_spawn_one,
+        .@"z_call" => .@"z_call_one",
+        .@"z_spawn" => .@"z_spawn_one",
         else => unreachable,
     };
     const tag_one_comma: Ast.Node.Tag = switch (z_tag) {
-        .z_call => .z_call_one_comma,
-        .z_spawn => .z_spawn_one_comma,
+        .@"z_call" => .@"z_call_one_comma",
+        .@"z_spawn" => .@"z_spawn_one_comma",
         else => unreachable,
     };
     const tag_full: Ast.Node.Tag = switch (z_tag) {
-        .z_call => .z_call,
-        .z_spawn => .z_spawn,
+        .@"z_call" => .@"z_call",
+        .@"z_spawn" => .@"z_spawn",
         else => unreachable,
     };
     const tag_full_comma: Ast.Node.Tag = switch (z_tag) {
-        .z_call => .z_call_comma,
-        .z_spawn => .z_spawn_comma,
+        .@"z_call" => .@"z_call_comma",
+        .@"z_spawn" => .@"z_spawn_comma",
         else => unreachable,
     };
     var res = try p.expectPrimaryTypeExpr();
     while (true) {
-        const node = try p.parseSuffixOp(res);
-        if (node == 0) break;
-        res = node;
+        if (try p.parseSuffixOp(res)) |suffix_op| {
+            res = suffix_op;
+        } else break;
     }
     const lparen = p.eatToken(.l_paren) orelse {
         try p.warn(.expected_param_list);
@@ -2472,8 +2472,8 @@ fn parseZCallLikeExpr(p: *Parse, comptime z_tag: Ast.Node.Tag) !?Node.Index {
     }
     const comma = (p.tokenTag(p.tok_i - 2)) == .comma;
     const params = p.scratch.items[scratch_top..];
-    return switch (params.len) {
-        0, 1 => p.addNode(.{
+    const node = switch (params.len) {
+        0, 1 => try p.addNode(.{
             .tag = if (comma) tag_one_comma else tag_one,
             .main_token = lparen,
             .data = .{ .node_and_opt_node = .{
@@ -2481,7 +2481,7 @@ fn parseZCallLikeExpr(p: *Parse, comptime z_tag: Ast.Node.Tag) !?Node.Index {
                 if (params.len >= 1) .fromOptional(params[0]) else .none,
             } },
         }),
-        else => p.addNode(.{
+        else => try p.addNode(.{
             .tag = if (comma) tag_full_comma else tag_full,
             .main_token = lparen,
             .data = .{ .node_and_extra = .{
@@ -2490,6 +2490,7 @@ fn parseZCallLikeExpr(p: *Parse, comptime z_tag: Ast.Node.Tag) !?Node.Index {
             } },
         }),
     };
+    return node;
 }
 
 /// PrimaryTypeExpr
