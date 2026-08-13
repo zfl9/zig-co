@@ -9,14 +9,14 @@
 ### 1.1 需求定义
 
 ```zig
-suspend fn worker(id: u32) void {
+zfn worker(id: u32) void {
     for (0..10) |i| {
         step(id, i);
         zyield;                        // 暂停点：控制权交还给驱动
     }
 }
 
-suspend fn parent() void {
+zfn parent() void {
     const r = zcall worker(42);        // 嵌套调用：子帧构造于父帧 union 槽
 }
 
@@ -132,7 +132,7 @@ fn done(f: *Frame) bool { return f.index == ALL_ONES; }    // 一次比较
 段 k 的清理代码（奇数 case 2k+1）= 该挂起点作用域内所有 defers 的逆序执行 + 递归销毁该作用域内存活的子帧（级联，见 2.6）。语言规则（拟）：
 
 ```zig
-suspend fn f() void {
+zfn f() void {
     defer log("A");                  // 作用域覆盖 zyield
     while (cond) {
         defer log("B");              // 该挂起点作用域内的 defer
