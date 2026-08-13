@@ -120,3 +120,37 @@ analyzeFunc 变换（self 参数 + 返回类型）→ zirSuspendBlock/analyzeRet
 
 **风险**：analyzeFunc 变换影响泛型实例化/inline 调用路径（函数类型在 InternPool 的缓存），
 需要逐个验证；建议先用非泛型 z_fn 验证全链路，再放开泛型。
+
+## 3.11 重大简化：无 pass 方案（2026-08-14 凌晨发现）
+
+**AIR block 的 body 是显式指令索引列表（`Block.body_len` + trailing 索引数组），物理顺序任意，
+block 指令可先占位后填 body！** 因此**不需要独立 lowering pass**——Sema 分析时直接生成
+挂起语义：
+
+```
+// 函数入口（分析 body 前，预扫描 ZIR 得到挂起点数 N）：
+//   1. 占位发出 block_0..block_N（空 body）
+//   2. 生成 switch_br(self.index) { 0 → br block_0, 2 → br block_1, ... }
+//      （prong body = [br block_k]，block_k 已占位 ✓）
+// 函数体分析（线性）：
+//   段 0 代码...
+//   z_yield: 记录段 0 指令范围 → setBlockBody(block_0) → store self.index=2 → ret .yield
+//   段 1 代码...
+//   z_yield: setBlockBody(block_1) → store self.index=4 → ret .yield
+//   ...
+//   函数尾: setBlockBody(block_N) → ret .done
+// 用户 return: store self.result → ret .done
+```
+
+**要点**：
+- 段间无数据引用（局部变量全帧化）→ 物理顺序任意合法（SSA 定义先于使用仍满足：段 k 指令
+  物理在段 k+1 前）
+- ret 出现在函数体中部：AIR 合法（后端生成 LLVM IR 后 unreachable 代码由 LLVM 处理）
+- 预扫描 ZIR 函数体统计 suspend_block 数量（`fn_info.body` 深度遍历，注意嵌套 block）
+- Sema 状态：`z_fn_state = { frame_ptr, blocks[], cur_seg_start, suspend_count }`（Sema struct 加字段）
+
+**待解**：函数类型变换（加 self 参数 `fn(self: *Frame) u8`）仍不可避免——
+`func.ty` 在 InternPool 缓存，影响调用方（z_spawn）与泛型实例化；建议先验证
+非泛型 z_fn + 直接 z_spawn 调用路径。
+
+**收益**：省掉 pass 的全部工作（指令重排/remap/验证器交互），Sema 单点实现。
