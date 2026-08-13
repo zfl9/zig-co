@@ -27,5 +27,16 @@ tokenizer.zig / Parse.zig / Ast.zig / AstGen.zig / Zir.zig / BuiltinFn.zig 全�
 完成后用 `./zig` 编译含 `z_yield;` 的测试文件，报错信息应显示"expected expression, found
 'z_yield'"（即 tokenizer 已识别关键字，Parse 层尚未消费）。
 
+**坑 1（构建依赖链）**：stage3 的 custom command **没有 DEPENDS**（CMakeLists.txt:973），
+zig2 重编后 stage3 不会自动重建——即使删了 stage3/bin 也只 rebuild zig2 相关。
+**解法**：`rm -rf build/stage3/bin` 后再 `cmake --build build -j 8`，才会执行
+`zig2 build --prefix ...` 全量重建 stage3。初次修改 tokenizer 后需手动删一次；
+后续阶段（Ast/Parse/Sema 修改在 ZIG_STAGE2_SOURCES 内）会自动触发 zig2.c 重生成，
+但 stage3 仍需手动删产物（或后续加 DEPENDS 修复）。
+
+**坑 2（验证报错形态）**：`./zig ast-check` 报 "use of undeclared identifier 'z_yield'"——
+不是预期的 "expected expression"，原因就是坑 1：ast-check 用的是旧 stage3（tokenizer 未生效）。
+stage3 重建完成后应验证报错变为解析错误形态。
+
 **下一步**：Parse/Ast —— `z_yield` 前缀表达式（复用 0.15.2 的 suspend 表达式骨架）、
 `z_call` 调用节点（0.14.1 async_call 形态改造）、`z_spawn` 调用节点、`z_fn` 声明解析。
