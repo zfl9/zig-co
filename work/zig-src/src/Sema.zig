@@ -5831,7 +5831,19 @@ fn zirCImport(sema: *Sema, parent_block: *Block, inst: Zir.Inst.Index) CompileEr
 fn zirSuspendBlock(sema: *Sema, parent_block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
     const src = parent_block.nodeOffset(inst_data.src_node);
-    return sema.failWithUseOfAsync(parent_block, src);
+
+    // Distinguish `z_yield` (zero-operand; our suspend primitive) from the
+    // legacy `suspend expr` skeleton. `z_yield` produces a suspend_block whose
+    // body is exactly one `break_inline .void_value` (the empty body marker).
+    const extra = sema.code.extraData(Zir.Inst.Block, inst_data.payload_index);
+    const body = sema.code.bodySlice(extra.end, extra.data.body_len);
+    const is_z_yield = body.len == 1 and
+        sema.code.instructions.items(.tag)[@intFromEnum(body[0])] == .break_inline;
+    if (!is_z_yield) {
+        // Legacy `suspend expr` from the 0.15.2 skeleton: not supported.
+        return sema.failWithUseOfAsync(parent_block, src);
+    }
+    return sema.fail(parent_block, src, "z_yield: frame machinery not implemented yet (step 3)", .{});
 }
 
 fn zirBlock(sema: *Sema, parent_block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {

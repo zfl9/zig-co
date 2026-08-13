@@ -73,3 +73,26 @@ parent 分析时查表（递归依赖自然满足，z_call 目标 comptime 可�
 3. switch_br 的 else 语义（index=0 首入）
 4. 帧类型递归（children 含 @Frame(child)，child 的 locals 含……无递归——只有子帧值嵌套）
 5. 错误返回路径（errdefer 与 z_yield 交互）——一期：z_yield 与 errdefer 互斥检查？
+
+## 3.8 挂点定位（2026-08-14 凌晨实测）
+
+| 挂点 | 位置 | 说明 |
+|---|---|---|
+| `zirSuspendBlock` | `src/Sema.zig:5829` | 现状：failWithUseOfAsync。已改为区分 z_yield（空 body）与骨架 suspend（非空 body），z_yield 报 "frame machinery not implemented yet"（块 A ✓） |
+| `analyzeRet` | `src/Sema.zig:18722`（zirRetNode → analyzeRet） | 用户 return 特殊化点：store self.result + ret done |
+| `zirFuncFancy` | `src/Sema.zig:25363` | FuncFancy.Bits 读取点（is_z_fn 已就位，此处读入） |
+| `analyzeFunc` | `src/Sema.zig:9190` | 函数分析入口（actor 签名变换点） |
+| pass 注册 | `src/Zcu/PerThread.zig:2786`（analyzeFnBodyInner） | sema.analyzeFnBody 返回后跑 ZLower pass |
+| 帧方法注入 | 帧类型合成时 | done/resume/cancel/is_canceled/destroy 作为 @Frame 的 decl |
+
+## 3.9 帧类型 InternPool 构建（下一步开工点）
+
+1. **YieldSignal**：内建 `enum { yield, done }`（actor 返回类型，InternPool enum 构建）
+2. **Event**：内建 `union(enum) { none, canceled }`（帧.event 字段类型）
+3. **@Frame(f)**：合成 struct（index/canceled/event/params/locals/children/result），
+   在 analyzeFnBody 前基于签名构建（self 参数类型 = *@Frame(f) 需要先建帧类型）
+4. **注册表**：Zcu 或 PerThread 加 `frame_ty_by_func: AutoHashMap(InternPool.Index, InternPool.Index)`
+   （z_call 查 child 帧类型用）
+
+**构建顺序**：YieldSignal/Event 内建类型 → 帧类型合成（先最小：index+event+result+params）→
+analyzeFunc 变换（self 参数 + 返回类型）→ zirSuspendBlock/analyzeRet 真实现 → pass → 方法注入。

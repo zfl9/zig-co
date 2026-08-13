@@ -47,8 +47,40 @@ ref/
 
 ## 下一步
 
-- [ ] 拉取 zig 0.15.2 源码建 fork 工作区 + 0.14.1 源码（语法层移植源）
+- [x] 拉取 zig 0.15.2 源码建 fork 工作区 + 0.14.1 源码（语法层移植源）
 - [x] ~~挖 0.11.0 移除 async 的 diff~~ —— 已用 GitHub API 实证：无意义（0.11.0 是删除整个
       C++ 编译器，async 随 stage1 消失；stage2 语法层 0.10.1–0.14.1 一直保留、0.15.0 才删除）。
       替代：0.14.1↔0.15.2 语法文件 diff 提取 async 部分，见 docs/history-verification.md
-- [ ] 阶段 1：语法（恢复 0.14.1 语法层）+ Sema 帧类型 + AIR lowering + LLVM 后端
+- [x] 阶段 1 步骤 1–2：语法层（tokenizer 四关键字 + 9 个 Ast tag + Parse/AstGen/ZIR）
+      —— **2026-08-14 完成，构建全绿**（见 docs/progress.md）
+- [ ] 阶段 1 步骤 3：Sema（z_fn 标记链已就位；z_yield 帧机制实现中，见 docs/step3-plan.md）
+
+## 实施进度（2026-08-14）
+
+**语法层 100% 完成**：z 家族四关键字（z_fn/z_yield/z_call/z_spawn）全链路
+（tokenizer → Parse → Ast → AstGen → ZIR）解析通过，stage3 自举构建全绿。
+
+```zig
+z_fn counter(limit: u32) void {   // z_fn：可挂起函数
+    const ev = z_yield;            // z_yield：挂起点，返回事件
+    _ = ev;
+}
+z_fn parent() void {
+    const r = z_call child(42);    // z_call：嵌套一步式
+}
+pub fn main() void {
+    var root = z_spawn counter(3); // z_spawn：根任务帧（纯值）
+    while (!root.done()) root.resume(.none);
+}
+```
+
+语言差异：`resume` 不再是关键字（帧方法名）；`suspend` 关键字保留（骨架，报错）。
+完整历程与坑（9 个）见 `docs/progress.md`。
+
+## 目录结构（追加）
+
+```
+examples/hello_z.zig    z 语言示例（语法层已支持，Sema 实现中）
+docs/progress.md        实施日志（步骤 1–2 + 9 坑）
+docs/step3-plan.md      步骤 3（Sema）详细计划
+```
