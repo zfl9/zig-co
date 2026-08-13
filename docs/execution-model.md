@@ -111,27 +111,32 @@ Zig 形态:`await fd.read(buf, len)` 挂起时注册到 fd 的等待队列;唤�
 
 ## 4. 完整语义定义
 
-### 4.1 用户视角（zcall 一步式嵌套调用）
+### 4.1 用户视角（z 家族原语：zyield / zcall / zspawn）
 
 ```zig
 suspend fn worker(id: u32) void {
-    for (0..10) |i| { step(id, i); suspend; }
+    for (0..10) |i| {
+        step(id, i);
+        zyield;                     // 挂起点：store index + return yield 信号
+    }
 }
 // 嵌套调用（ztask 的 z_call 直译）：一步式"构造子任务 + 调用 + 等待"
 suspend fn parent() void {
-    const r = zcall child(args);       // 子帧构造于父帧的 children union 槽
+    const r = zcall child(args);    // 子帧构造于父帧的 children union 槽
     use(r);
 }
 // root 任务：zspawn 构造根帧 + 启动到首个挂起点，返回帧值（storage 用户自选，此处栈上）
 var root = zspawn worker(42);
-while (!root.done()) resume &root;
+while (!root.done()) root.resume(); // 帧操作是普通方法，无需关键字
 // 需要堆？普通 Zig 手段，无需语言支持：
 const p = try allocator.create(@Frame(worker));
 p.* = zspawn worker(42);   // 帧是纯值，复制安全（§4.2）
 ```
 
-**不实现** `frame = async_foo(args); result = await frame;` 两步式语法与语义——
-语言核心只有 zcall（嵌套）与 suspend（挂起）。
+**关键字清单**（z 家族血统）：`zyield`（挂起）/ `zcall`（嵌套）/ `zspawn`（根创建）+
+`suspend fn`（可挂起函数声明，形容词保留）。**不实现** `frame = async_foo(args);
+result = await frame;` 两步式语法与语义；`resume` 不是关键字——它是编译器注入的帧方法
+（`done()`/`resume()`/`destroy()`，与 ztask 的 Task 方法同构），方法调用是现成语法。
 
 ### 4.2 帧布局（修订）
 
@@ -253,7 +258,9 @@ placement new/析构、参数幂等靠文档约定。Zig 编译器方案将其�
 3. ~~union 内嵌布局优化（§3.2）何时上~~ —— 已定型：单 union 全聚合是一期方案（§3.2）；
    二期仅剩顺序 zcall 同一函数的槽复用。
 4. 叶子事件注册（§3.5）的 std 库接口形态（对齐 ztask 的 waiter/timer 模型）。
-5. **root 任务创建方式（已决策 2026-08）**：语言原语 **zspawn**（关键字/builtin，层级待定）——
+5. **root 任务创建方式（已决策 2026-08）**：语言原语 **zspawn**（关键字）——
    `zspawn worker(args)` 构造根帧 + 启动到首个挂起点，返回**帧值**；零隐藏分配，storage 由用户
    选择（栈/struct 字段/allocator.create 堆分配，普通 Zig 手段即可）；std 层仅二期加便利封装。
    zspawn 必须在编译器内部实现（需编译期帧构造能力，std 函数做不到）。
+   **命名定案**：z 家族血统——zyield（挂起，原 suspend 动作改名）/ zcall（嵌套）/ zspawn（根创建）；
+   `suspend fn` 声明保留（形容词）；`resume` 不做关键字，为编译器注入的帧方法。

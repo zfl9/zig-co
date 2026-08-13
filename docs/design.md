@@ -12,14 +12,17 @@
 suspend fn worker(id: u32) void {
     for (0..10) |i| {
         step(id, i);
-        suspend;                        // 暂停点：控制权交还给驱动
+        zyield;                        // 暂停点：控制权交还给驱动
     }
 }
 
-suspend fn caller() void {
-    var f: @Frame(worker) = worker(42); // async 调用：帧是值类型，零分配
-    while (!f.done()) resume &f;        // 手动驱动
-    // 或者走 await 链（见 2.4）
+suspend fn parent() void {
+    const r = zcall worker(42);        // 嵌套调用：子帧构造于父帧 union 槽
+}
+
+pub fn main() void {
+    var f = zspawn worker(42);         // 根任务：帧是值类型，零分配
+    while (!f.done()) f.resume();      // 手动驱动（帧方法，非关键字）
 }
 ```
 
@@ -130,10 +133,10 @@ fn done(f: *Frame) bool { return f.index == ALL_ONES; }    // 一次比较
 
 ```zig
 suspend fn f() void {
-    defer log("A");                  // 作用域覆盖 suspend
+    defer log("A");                  // 作用域覆盖 zyield
     while (cond) {
         defer log("B");              // 该挂起点作用域内的 defer
-        suspend;                     // ← destroy 时执行 B、A（逆序）
+        zyield;                      // ← destroy 时执行 B、A（逆序）
     }
 }
 ```
