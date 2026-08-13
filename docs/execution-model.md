@@ -270,6 +270,32 @@ cancel(): if (!done && !canceled) { canceled = true; resume(.canceled); }
 **destroy 与 cancel 的分工**：destroy = 立即销毁（跑 defers，递归销毁子帧，不管任务意愿）；
 cancel = 通知任务（任务自行清理后自然完成）。
 
+### 4.8 错误语义：数据 vs 控制信号的二分（2026-08 定案）
+
+**错误是普通 u16 值（Zig 错误联合的运行时表示），随“完成”路径传播；yield 是控制信号，不可 catch。**
+
+```zig
+z_fn child() !i32 {
+    z_yield;                  // yield：控制信号，不可 catch，一路快速上浮到 root，挂起整棵树
+    return error.NotFound;    // 错误：普通 u16，随完成路径返回
+}
+z_fn parent() !void {
+    const r = try z_call child();   // try 照常：child 错误 → 父以错误完成（上浮）
+    const v = z_call child() catch |e| handle(e);  // catch 照常：拦截后继续
+}
+```
+
+要点：
+- **错误不跨挂起点**：错误是“完成时刻的结果”，child done 时 result 槽里就是 u16 错误码或 T 值；
+  父在 z_call 恢复点接收。错误传播是纯数据流，与挂起机制正交。
+- **两条通道分离**：yield 是 actor 返回值（控制通道），错误在 result 槽（数据通道），
+  不存在“错误被挂起打断”的问题；try/catch 对 z_call 表达式照常工作，零新语义。
+- **错误上浮到 root** = root 以 done + 错误完成，驱动者检查 result 槽。
+- **error.Canceled 不内建（一期）**：取消后任务返回什么由用户自行决定（同 ztask）；
+  z 家族保持最小化。
+- **errdefer**：错误上浮走普通 Zig 语义（触发 errdefer）；destroy 是否触发 errdefer 待定
+  （原开放问题 1）。
+
 ## 5. 工作量对比(最终结论)
 
 | 部件 | stage1 忠实版 | ztask 忠实版(goto) | **本方案(折中)** |
