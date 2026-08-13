@@ -154,3 +154,31 @@ block 指令可先占位后填 body！** 因此**不需要独立 lowering pass**
 非泛型 z_fn + 直接 z_spawn 调用路径。
 
 **收益**：省掉 pass 的全部工作（指令重排/remap/验证器交互），Sema 单点实现。
+
+## 3.12 函数类型变换：候选方案（2026-08-14 凌晨分析）
+
+**核心难点**：actor 需要 self 参数（帧指针），但函数类型 `func.ty` 在 InternPool 缓存，
+且 ZIR param_body 与 param_types 必须同步。**必须的变换**：`fn(params...) T → fn(self, params...) u8`
+（self = 帧指针，u8 = yield 信号；用户返回类型 T 保存用于帧的 result 槽）。
+
+**候选 A（*anyopaque self）**：AstGen 对 z_fn 参数列表前插 `param(self: *anyopaque)`
+（内建类型，astgen 可写）；zirFuncFancy 变换函数类型（param_types 前插 *anyopaque、返回 u8）；
+analyzeFnBodyInner 把 self arg 特判为帧指针（ptrCast 到 *Frame）。
+- 优点：非泛型，单实例，类型系统一致；
+- 难点：用户返回类型 T 需在变换时保存（func → T 映射，帧类型合成用）；
+  ZIR param 指令的类型 body 需生成 ptr_type 指令（可查 Zir 的 ptr_type 指令格式）。
+
+**候选 B（anytype self）**：param_anytype → 泛型实例化（调用处传 *Frame → 单实例）。
+- 缺点：用户返回类型在实例化后丢失（u8 覆盖声明类型），需额外映射；泛型机制绕路。
+
+**推荐 A**。下一步：验证 Zir ptr_type 指令格式（或复用 param 的类型 body 生成路径，
+在 fnDeclInner 参数循环前直接构造 `ptr_type(anyopaque)` 指令序列）。
+
+## 3.13 今晚收尾状态（2026-08-14 03:10）
+
+- ✅ 步骤 1–2 语法层完整（构建全绿）
+- ✅ 块 A：zirSuspendBlock 区分 z_yield（报明确错误）
+- ✅ 无 pass 方案定案（§3.11）
+- ✅ 函数类型变换候选方案 A（§3.12）
+- ⏳ 步骤 3 主体（帧类型合成 + actor 变换 + z_yield/z_call/z_spawn 语义）——下一步开工点：
+  候选 A 的 ZIR param 类型 body 生成（§3.12）
