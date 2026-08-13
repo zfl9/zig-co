@@ -96,3 +96,27 @@ parent 分析时查表（递归依赖自然满足，z_call 目标 comptime 可�
 
 **构建顺序**：YieldSignal/Event 内建类型 → 帧类型合成（先最小：index+event+result+params）→
 analyzeFunc 变换（self 参数 + 返回类型）→ zirSuspendBlock/analyzeRet 真实现 → pass → 方法注入。
+
+## 3.10 InternPool 帧类型合成（2026-08-14 凌晨实测结论）
+
+**入口**：`InternPool.getStructType(gpa, tid, StructTypeInit, replace_existing)`（src/InternPool.zig:8874），
+返回 `WipNamespaceType.Result`；reified key 需要 `zir_index: TrackedInst.Index` + `type_hash: u64`。
+
+**字段/方法添加**：`WipNamespaceType`（src/InternPool.zig:8805）——addFieldName（3722）等底层 API；
+方法 decl 需要合成 ZIR decl 指令（`declaration` 指令 + body）——这是方法注入的主要成本。
+
+**实测结论**：合成带命名空间（字段+方法）的 struct 类型是底层 API（LoadedStructType/local extra），
+直接合成成本高。**建议绕行方案**：
+
+1. **帧类型 = 匿名/简化 struct**：一期只合成字段（index/event/result/params），**不做方法注入**——
+   帧操作（done/resume/cancel）用编译器 builtin（`@zResume(&root)` 等，BuiltinFn.zig 注册）先跑通
+   语义，方法形态二期再注入（方法 = decl 合成，可复用 ztask 的 Task 方法映射）。
+   **注：语法层 root.resume() 已支持——方法查找失败会报 "no member named resume"，
+   二期加 decl 后自然接通。**
+2. **帧类型注册**：Zcu/PerThread 加 `frame_ty_by_func: AutoHashMap(func → frame_ty)`，
+   analyzeFnBody 前按签名合成（self 参数类型需要 *Frame，先合成后变换）。
+3. **actor 变换**：analyzeFunc（src/Sema.zig:9190）处——z_fn 的 func 类型替换为
+   `fn(self: *Frame) YieldSignal`，参数列表插入 self；`sema.fn_ret_ty` 保持用户类型（return 检查用）。
+
+**风险**：analyzeFunc 变换影响泛型实例化/inline 调用路径（函数类型在 InternPool 的缓存），
+需要逐个验证；建议先用非泛型 z_fn 验证全链路，再放开泛型。
