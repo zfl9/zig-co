@@ -32,6 +32,45 @@
 ztask 模式的核心洞察:**执行权沿调用栈传递**——子 yield 时执行权沿返回路径一路归还到调度器;
 resume 时从根沿调用路径一路下潜。整条链上只有**直接调用**(可内联),没有注册、没有反向唤醒。
 
+### 2.1 思想渊源与独立创新(作者自述)
+
+ztask 受 **Protothreads** 与 **达夫设备** 启发,融合后做出独立超越:
+
+```
+Protothreads:挂起 = 状态点,恢复 = 分发(switch-case 状态机)
+    ×
+达夫设备:case 标签可出现在任意语句位置
+    ↓ 融合
+computed goto:标签即续点,地址可存(_z_resume_point)、可算(goto *)
+    ↓ ★ 独立超越
+z_call 结构化嵌套:把扁平状态机升级为任务树,
+执行权沿调用栈传递(yield 上传 / resume 下潜)——这是 Protothreads 没有的维度
+```
+
+### 2.2 生态全景(~/ztask/src/z_fd.hpp / z_waiter.hpp / z_env.hpp / z_channel.hpp)
+
+| 观察 | 设计意义 |
+|---|---|
+| **一切皆内嵌子任务**:`z_Fd::z_read/z_accept/z_connect`、`z_Channel::z_read/z_write` 都是带 `z_leaf_fields()` 的嵌套 struct,用户 `z_call(fd.z_read, ...)` 将"可能要等"的 I/O 作为子任务嵌入父任务 | 任务树即程序结构本身;这回答了未来 std 库的形态问题:读/写/连接都是可 await 的叶子协程 |
+| **事件注册只在叶子**:`z_WaiterList` 挂在 fd 的 `read_wq/write_wq`,EAGAIN → `z_yield()` 挂起;就绪 → `waiter_cb` → `task->resume(event, ctx)` | 二期事件循环的接口原型:fd/定时器/信号都是叶子事件源 |
+| **统一 resume 入口 + 事件区分**:所有事件源(waiter/timer/cancel)汇到 `resume(z_Event, z_EventCtx)`,任务醒来后 `z_event()` 判断来源 | 直接回答开放问题"叶子事件注册的 std 接口形态" |
+| **多事件源叶子**:`z_forward` 自带 waiter、idle/half 超时、双向 splice | 复杂叶子(同时等待多个事件源)的形态参考 |
+
+### 2.3 与 Zig 方案的同构映射
+
+| ztask | 本方案的 Zig 形态 |
+|---|---|
+| `z_function` + `_z_resume_point` | actor + 帧的 index |
+| `z_begin` 的 goto 分发 | 入口 switch(index)(机制替换,思想保留) |
+| `z_call` placement new 子任务 | await:子帧内嵌父帧 locals |
+| `z_yield` 存偏移 + return false | suspend:store index + ret |
+| resume 从根下潜重放 | resume 从根下潜(§4.4) |
+| 参数幂等性文档约定 | **参数提升,编译器保证**(§4.3) |
+| `z_WaiterList` + 事件回调 | 二期叶子事件注册(§3.5) |
+
+**思想/机制分离判断**:嵌套执行权传递是**思想**(独立创新,直接采纳);computed goto 只是
+**分发机制**(被 switch 替代后思想无损)。
+
 ## 3. 逐点落地评估(Zig 0.15.2)
 
 ### 3.1 计算 goto → 否决,替换为 switch 分发
@@ -64,8 +103,11 @@ ztask 的"参数幂等性"是用户约定;Zig 必须语义保证:await 调用点
 
 ### 3.5 叶子事件注册 → 采纳(事件循环二期接口形态)
 
-一期手动驱动(根帧 resume 循环);二期事件循环时,只有叶子 suspend fn 注册事件源,
-与 ztask 的 waiter/timer 同构。
+一期手动驱动(根帧 resume 循环);二期事件循环时,只有叶子 suspend fn 注册事件源。
+ztask 已给出完整原型(§2.2):`z_WaiterList` 挂在 fd/channel 上,EAGAIN → yield,
+就绪 → 回调 → `resume(event, ctx)`,任务用 `z_event()` 区分事件源。
+Zig 形态:`await fd.read(buf, len)` 挂起时注册到 fd 的等待队列;唤醒后区分事件类型。
+`z_forward`(多事件源叶子)提示二期需支持"一个叶子同时等待多个事件源"。
 
 ## 4. 完整语义定义
 
@@ -119,6 +161,9 @@ suspend fn parent() void {
   不是"只查状态"。执行权正向下潜,每层都是直接调用。
 - 子完成后的 result 槽:子 ramp 返回时结果已写入子帧.result,父直接读。
 - 无原子指令:单线程驱动模型下,index/done 都是普通 load/store。
+- **真实案例(ztask z_read)**:`z_Fd::z_read` 的 `buf/len` 是重放参数(文档约定幂等),
+  `n_read` 是跨 yield 字段——对应 Zig 里 `await fd.read(buf, len)`:`buf/len` 首次求值入
+  子帧参数槽(编译器保证副作用一次),`n_read` 天然是跨挂起局部变量。
 
 ### 4.4 resume 路径(从根下潜)
 
