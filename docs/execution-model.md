@@ -290,7 +290,10 @@ z_fn parent() !void {
   父在 z_call 恢复点接收。错误传播是纯数据流，与挂起机制正交。
 - **两条通道分离**：yield 是 actor 返回值（控制通道），错误在 result 槽（数据通道），
   不存在“错误被挂起打断”的问题；try/catch 对 z_call 表达式照常工作，零新语义。
-- **错误上浮到 root** = root 以 done + 错误完成，驱动者检查 result 槽。
+- **错误上浮的边界 = z_spawn 消化墙（编译期强制，2026-08 定案）**：root fn（z_spawn 的目标）
+  签名禁止错误联合（sema 在 z_spawn 表达式处检查，报“root 任务不能返回错误，请在树内 catch”）。
+  z_call 链内部是错误传播自由区（z_fn 可返回 !T，try/catch 随便用）；错误必须被 tree 内部某层
+  catch 消化，**永远到不了 root**。比 Zig main 的“!void 运行时打印退出”更严格一档（编译期 vs 运行时）。
 - **error.Canceled 不内建（一期）**：取消后任务返回什么由用户自行决定（同 ztask）；
   z 家族保持最小化。
 - **errdefer**：错误上浮走普通 Zig 语义（触发 errdefer）；destroy 是否触发 errdefer 待定
