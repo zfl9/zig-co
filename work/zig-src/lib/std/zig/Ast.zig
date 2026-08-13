@@ -3570,7 +3570,7 @@ pub const Node = struct {
         ///      each argument.
         ///
         /// The `main_token` field is the `(` token.
-        z_call,
+        @"z_call",
         /// Same as `z_call` except there is known to be a trailing comma before
         /// the final rparen.
         z_call_comma,
@@ -3593,7 +3593,7 @@ pub const Node = struct {
         ///      each argument.
         ///
         /// The `main_token` field is the `(` token.
-        z_spawn,
+        @"z_spawn",
         /// Same as `z_spawn` except there is known to be a trailing comma before
         /// the final rparen.
         z_spawn_comma,
@@ -3682,7 +3682,7 @@ pub const Node = struct {
         /// passed to the most recent `resume(ev)` call on the frame.
         ///
         /// The `main_token` field is the `z_yield` token.
-        z_yield,
+        @"z_yield",
         /// `resume expr`.
         ///
         /// The `data` field is a `.node` to expr.

@@ -88,6 +88,13 @@ enum 字面量**非法**（词法 = `.` + 关键字，解析失败，报 "expect
 flags.packed_modifier 写入 ZIR .call 指令。0.14.1 是 Full.Call.async_token 字段方案，
 0.15.2 已删——用 node tag 判定替代，零结构改动。
 
+**坑 8（ZIR 布局变更后必须清 ~/.cache/zig）**：PackedModifier u3→u4 改变 ZIR Call.Flags
+位布局后，zig 编译器缓存里的旧 ZIR 产物（官方布局）被复用 → 位错位 → 所有带参数的
+comptime 调用报 "expected 1 argument(s), found 0"（std.Target.zig 等大面积爆错）。
+**特征**：错误全是 "found 0"，且只影响 std 内部（用户代码没事）——因为 std 有缓存产物。
+**解法**：`rm -rf ~/.cache/zig`。教训：以后每次改 ZIR 布局（Flags/指令格式）都要清缓存；
+构建脚本 build.sh 应加入清缓存步骤。**耗时 3+ 小时排查（此为最隐蔽的坑）**。
+
 **验证**：构建中（全量 zig2.c 重生成 + stage3）。预期：编译零错误 = 语法层自洽；
 随后用新 ./zig 验证 `z_yield`/`z_call`/`z_spawn`/`z_fn` 的解析（ast-check）。
 
