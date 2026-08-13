@@ -117,7 +117,8 @@ Zig 形态:`await fd.read(buf, len)` 挂起时注册到 fd 的等待队列;唤�
 z_fn worker(id: u32) void {         // z_fn = 可挂起函数（替代 suspend fn，呼应 ztask 的 z_function）
     for (0..10) |i| {
         step(id, i);
-        z_yield;                     // 挂起点：store index + return yield 信号
+        const ev = z_yield;          // z_yield 是表达式：返回醒来原因（Event），替代 ztask 的手动 z_event() 查询
+        if (ev == .canceled) return; // 取消语义：同步触达、异步完成，用户自行清理
     }
 }
 // 嵌套调用（ztask 的 z_call 直译）：一步式"构造子任务 + 调用 + 等待"
@@ -127,22 +128,26 @@ z_fn parent() void {
 }
 // root 任务：z_spawn 构造根帧 + 启动到首个挂起点，返回帧值（storage 用户自选，此处栈上）
 var root = z_spawn worker(42);
-while (!root.done()) root.resume(); // 帧操作是普通方法，无需关键字
+while (!root.done()) root.resume(.none);  // resume 带事件入参（ztask resume(event, ctx) 同构）
+// 取消：root.cancel()（同步触达、异步完成，见 §4.7）
 // 需要堆？普通 Zig 手段，无需语言支持：
 const p = try allocator.create(@Frame(worker));
 p.* = z_spawn worker(42);   // 帧是纯值，复制安全（§4.2）
 ```
 
-**关键字清单**（z 家族血统）：`z_fn`（可挂起函数声明，替代 fn 的双 token 修饰）/ `z_yield`（挂起）/
-`z_call`（嵌套）/ `z_spawn`（根创建）。一期 z_fn 仅支持声明位置（函数指针类型形态二期按需，
-z_call 目标 comptime 可解不需要）。**不实现** `frame = async_foo(args); result = await frame;`
-两步式语法与语义；`resume` 不是关键字——它是编译器注入的帧方法
-（`done()`/`resume()`/`destroy()`，与 ztask 的 Task 方法同构），方法调用是现成语法。
+**关键字清单**（z 家族血统）：`z_fn`（可挂起函数声明，替代 fn 的双 token 修饰）/ `z_yield`（挂起，
+表达式返回值=事件）/ `z_call`（嵌套）/ `z_spawn`（根创建）。一期 z_fn 仅支持声明位置（函数指针类型
+形态二期按需，z_call 目标 comptime 可解不需要）。**不实现** `frame = async_foo(args);
+result = await frame;` 两步式语法与语义；`resume` 不是关键字——它是编译器注入的帧方法
+（`done()`/`resume(ev)`/`cancel()`/`is_canceled()`/`destroy()`，照搬 z_Task 公开方法语义），
+方法调用是现成语法。`z_launch`（fire-and-forget）无语言支持必要，std 封装即可。
 
 ### 4.2 帧布局（修订）
 
 ```
 帧 = { index: IndexInt,                    // 2k=在挂起点 k 恢复，全1=完成
+       canceled: bool,                     // 取消标志（cancel() 同步置位，任务异步观察）
+       event: Event,                       // 本次 resume 传入的事件（z_yield 表达式的返回值）
        params: 参数槽,                     // 自身参数（入口传入）
        locals: 跨挂起局部变量,
        children: union { c1: @Frame(f1), c2: @Frame(f2), ... },  // ★ 单 union 聚合全部 z_call 目标
@@ -167,6 +172,7 @@ z_call 目标 comptime 可解不需要）。**不实现** `frame = async_foo(arg
     call 子.actor(&子帧)                               // 直接调用；返回 yield 信号
     if (actor 返回 done) {
         从子帧.result 取结果 → 继续段 k+1
+        if (父.canceled) 走父的完成路径（清理+done）      // ★ 级联取消检查（ztask z_call 宏末尾同款）
     } else {
         父.index = 2k; return yield 信号                // ★ 级联 yield（沿栈上浮到 root）
     }
@@ -229,6 +235,40 @@ placement new/析构、参数幂等靠文档约定。Zig 编译器方案将其�
 挂点 = `analyzeFnBody` 之后，像 `resolved_error_set` 一样挂在 func analysis 上。
 
 二期：顺序 z_call 同一函数的**槽复用**（两个 z_call 点活跃区间不重叠 → 复用同一子帧槽）。
+
+### 4.7 事件与取消语义（照搬 z_Task 公开方法，2026-08 定案）
+
+**帧方法全集**（编译器注入，与 ztask 同构）：`done()` / `resume(ev)` / `cancel()` /
+`is_canceled()` / `destroy()`。
+
+**Event 类型**（编译器内建，所有 z_fn 共享）：
+
+```zig
+pub const Event = union(enum) {
+    none,        // 手动 resume，无事件
+    canceled,    // cancel() 触发的 resume
+    // 二期：waiter / timer / 信号等事件源 + payload
+};
+```
+
+**z_yield 表达式**：`const ev = z_yield;` —— resume 时 actor 入口把本次事件写入
+`帧.event`，z_yield 表达式读它返回。替代 ztask 的"手动 z_event() 查询"契约，类型安全、
+更自然。0.15.2 骨架的 suspend 节点本就是表达式形态（"suspend expr"），语法零改造。
+
+**cancel 语义**（ztask 同款：同步触达、异步完成）：
+
+```
+cancel(): if (!done && !canceled) { canceled = true; resume(.canceled); }
+```
+
+- 同步触达：标志立即置位，调用方无需等待；
+- 异步完成：任务在 z_yield 醒来后观察 `ev == .canceled` 自行清理（跑 defers）；
+- **级联取消**：z_call 点子完成后检查 `父.canceled` → 父直接走完成路径（§4.3），
+  取消沿 z_call 链传播；
+- 单线程模型下 cancel 只能在任务挂起时调用（执行权互斥，同 ztask 断言）。
+
+**destroy 与 cancel 的分工**：destroy = 立即销毁（跑 defers，递归销毁子帧，不管任务意愿）；
+cancel = 通知任务（任务自行清理后自然完成）。
 
 ## 5. 工作量对比(最终结论)
 
