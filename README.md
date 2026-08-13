@@ -1,0 +1,44 @@
+# zig-co：为 zig 0.15.2 添加 async/await（suspend fn）
+
+目标是给 zig 0.15.2 添加 async/await 支持：**可多次暂停&恢复的 suspend fn，
+零动态分配（值类型帧），帧布局最小化**。不需要 yield 生成器。
+
+## 关键结论（调研已闭环）
+
+1. **LLVM 协程路线结构性出局**：switched ABI 的 `coro.size` 在 CoroSplit 之后才是常量，
+   与"帧必须是 comptime 可知大小的值类型"存在 sema/codegen 循环依赖（C++20 和
+   Zig 0.4.0 因此只能运行时分配帧）；retcon 有静默堆回退陷阱；async ABI 的官方
+   size 回写不消除循环依赖且无 destroy。
+2. **历史验证**：Zig 0.5–0.10 的 stage1 用自研状态机（resume_index 分发）生产验证
+   4 年；GCC 10–16 同样是前端自建帧布局。**前端自建帧布局是行业收敛形态**。
+3. **方案**：AIR 层自研状态机 lowering（帧=Sema 构建的普通 struct，切段+分发器），
+   一份实现全后端共享，零 LLVM 版本耦合。详见 `docs/design.md`。
+
+## 目录结构
+
+```
+docs/
+  design.md                ★ 设计思路与核心算法（从这份开始读）
+  llvm/
+    Coroutines-20.x.rst    LLVM 协程文档（zig 0.15.2 = LLVM 20.1.2 对应版本）
+    Coroutines-main.md / Coroutines.html / Coroutines-19.x.rst
+    proto/                 01–06 号 LLVM IR 原型（语义验证，全部通过）
+      README.md            原型验证报告（含 Zig 语法点→IR 模式对照）
+ref/
+  zig-0.10.1/              stage1 自研 async 实现源码（codegen/ir/analyze）
+  zig-history/             async 历史考古（0.3–0.4 LLVM coro / 0.5 起自研 / 0.11 移除）
+  gcc/                     GCC 13/16 coroutines.cc（前端状态机 lowering 参考）
+```
+
+## 原型验证结论（docs/llvm/proto/README.md）
+
+01 零分配基本模型 / 02 帧大小回读（仅 LLVM 路线需要）/ 03 多挂起点+coro.save /
+04 await 驱动循环 / 05 awaiter 链（Zig 0.9 风格）/ 06 子帧自动嵌套进父帧——
+六项全部通过。注意：01–06 验证的是**备选路线（LLVM coro）**的可行性；
+最终方案（自研 lowering）的图纸在 `ref/zig-0.10.1/` 和 `docs/design.md`。
+
+## 下一步
+
+- [ ] 拉取 zig 0.15.2 源码建 fork 工作区
+- [ ] 挖 0.11.0 移除 async 的 diff（反推移植清单）
+- [ ] 阶段 1：语法 + Sema 帧类型 + AIR lowering + LLVM 后端
