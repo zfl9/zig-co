@@ -2566,7 +2566,7 @@ fn parsePrimaryTypeExpr(p: *Parse) !?Node.Index {
         },
 
         .builtin => return try p.parseBuiltinCall(),
-        .keyword_fn => return try p.parseFnProto(),
+        .keyword_fn, .keyword_z_fn => return try p.parseFnProto(),
         .keyword_if => return try p.parseIf(expectTypeExpr),
         .keyword_switch => return try p.expectSwitchExpr(false),
 

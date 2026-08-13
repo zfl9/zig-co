@@ -1473,6 +1473,7 @@ fn fnProtoExprInner(
         .is_var_args = is_var_args,
         .is_inferred_error = false,
         .is_noinline = false,
+        .is_z_fn = tree.tokenTag(fn_proto.ast.fn_token) == .keyword_z_fn,
         .noalias_bits = noalias_bits,
 
         .proto_hash = undefined, // ignored for `body_gz == null`
@@ -4546,6 +4547,7 @@ fn fnDeclInner(
         .is_var_args = is_var_args,
         .is_inferred_error = is_inferred_error,
         .is_noinline = is_noinline,
+        .is_z_fn = tree.tokenTag(fn_proto.ast.fn_token) == .keyword_z_fn,
         .noalias_bits = noalias_bits,
         .proto_hash = proto_hash,
     });
@@ -12133,6 +12135,7 @@ const GenZir = struct {
             is_var_args: bool,
             is_inferred_error: bool,
             is_noinline: bool,
+            is_z_fn: bool = false,
 
             /// Ignored if `body_gz == null`.
             proto_hash: std.zig.SrcHash,
@@ -12217,6 +12220,7 @@ const GenZir = struct {
                     .is_var_args = args.is_var_args,
                     .is_inferred_error = args.is_inferred_error,
                     .is_noinline = args.is_noinline,
+                    .is_z_fn = args.is_z_fn,
                     .has_any_noalias = args.noalias_bits != 0,
 
                     .has_cc_ref = args.cc_ref != .none,

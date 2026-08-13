@@ -2599,13 +2599,14 @@ pub const Inst = struct {
             is_var_args: bool,
             is_inferred_error: bool,
             is_noinline: bool,
+            is_z_fn: bool,
             has_cc_ref: bool,
             has_cc_body: bool,
             has_ret_ty_ref: bool,
             has_ret_ty_body: bool,
             has_any_noalias: bool,
             ret_ty_is_generic: bool,
-            _: u23 = undefined,
+            _: u22 = undefined,
         };
     };
 
