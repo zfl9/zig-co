@@ -1,4 +1,4 @@
-# Zig suspend fn 设计文档：思路与核心算法
+# Zig zfn 设计文档：思路与核心算法
 
 > 目标：为 zig 0.15.2 添加 async/await 支持（多次暂停&恢复的 suspend fn，
 > 零动态分配，值类型帧，帧布局最小化，全后端可用）。
@@ -55,7 +55,7 @@ LLVM / x86_64 / aarch64 / ... 后端（零协程特殊支持）
 ### 2.1 帧布局
 
 ```zig
-// Sema 为每个 suspend fn f 生成：
+// Sema 为每个 zfn f 生成：
 const Frame = struct {
     // ① 索引：偶数 2k=在挂起点 k 恢复，奇数 2k+1=在挂起点 k 销毁，全1=已完成
     index: IndexInt,
