@@ -121,5 +121,32 @@ var root = z_spawn worker(42); root.done()/root.resume(.none)           ✓ 解�
 骨架代码（Ast .@"resume" tag/ZIR resume 指令/Sema zirResume）保留但不可达。
 语言差异：resume 不再是关键字。
 
-**下一步**：Sema——zirSuspendBlock 真实现（事件返回）、CallModifier .z_call_kw/.z_spawn_kw 处理
-（帧类型构建 + 参数提升 + actor 调用）、z_fn 标记传播。
+## 步骤 3 进展（2026-08-14 凌晨）
+
+### 块 A ✓（已完成）
+zirSuspendBlock 区分 z_yield（空 body 标记）与骨架 suspend，z_yield 报明确错误。
+
+### 块 B ✓（actor 化第一步，已完成并验证）
+
+**self 参数 + 返回类型变换**（候选方案 A 落地）：
+
+| 层 | 改动 |
+|---|---|
+| AstGen | z_fn 隐式 self 参数（无名，`*anyopaque`）——ZIR param 前插（`addPtrTypeAnyopaque`） |
+| Sema | zirFuncFancy：z_fn 返回类型 → `u8`（yield 信号）；用户返回类型存入 `Zcu.z_fn_user_ret_ty`（key = ZIR inst u32） |
+| PerThread | analyzeFnBodyInner：fn_ret_ty 恢复用户类型（return 检查用） |
+
+**效果**（构建全绿 + 普通代码回归通过）：
+```
+z_fn counter(limit: u32) void  →  函数类型 = fn(*anyopaque, limit: u32) u8
+z_spawn counter(3)             → 报 "expected 2 argument(s), found 1"（self 已入签名）
+```
+
+### 块 C（未完成，下一步）
+
+1. **帧类型合成**：最小帧 = `{ index: u32, result: T, params: {...} }`（InternPool getStructType）
+2. **z_yield 真实现**：store self.index → ret 0（无 pass 方案，§3.11）
+3. **analyzeRet/函数尾**：store result → ret 1
+4. **局部变量跨挂起检查**：一期报错（全量帧化二期）
+5. **z_spawn**：帧构造 + actor 调用 + 帧值返回
+6. **驱动**：一期字段直访（index 检查）或 builtin；方法注入二期
