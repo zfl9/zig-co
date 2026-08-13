@@ -1,4 +1,4 @@
-# Zig zfn 设计文档：思路与核心算法
+# Zig z_fn 设计文档：思路与核心算法
 
 > 目标：为 zig 0.15.2 添加 async/await 支持（多次暂停&恢复的 suspend fn，
 > 零动态分配，值类型帧，帧布局最小化，全后端可用）。
@@ -9,19 +9,19 @@
 ### 1.1 需求定义
 
 ```zig
-zfn worker(id: u32) void {
+z_fn worker(id: u32) void {
     for (0..10) |i| {
         step(id, i);
-        zyield;                        // 暂停点：控制权交还给驱动
+        z_yield;                        // 暂停点：控制权交还给驱动
     }
 }
 
-zfn parent() void {
-    const r = zcall worker(42);        // 嵌套调用：子帧构造于父帧 union 槽
+z_fn parent() void {
+    const r = z_call worker(42);        // 嵌套调用：子帧构造于父帧 union 槽
 }
 
 pub fn main() void {
-    var f = zspawn worker(42);         // 根任务：帧是值类型，零分配
+    var f = z_spawn worker(42);         // 根任务：帧是值类型，零分配
     while (!f.done()) f.resume();      // 手动驱动（帧方法，非关键字）
 }
 ```
@@ -55,7 +55,7 @@ LLVM / x86_64 / aarch64 / ... 后端（零协程特殊支持）
 ### 2.1 帧布局
 
 ```zig
-// Sema 为每个 zfn f 生成：
+// Sema 为每个 z_fn f 生成：
 const Frame = struct {
     // ① 索引：偶数 2k=在挂起点 k 恢复，奇数 2k+1=在挂起点 k 销毁，全1=已完成
     index: IndexInt,
@@ -132,11 +132,11 @@ fn done(f: *Frame) bool { return f.index == ALL_ONES; }    // 一次比较
 段 k 的清理代码（奇数 case 2k+1）= 该挂起点作用域内所有 defers 的逆序执行 + 递归销毁该作用域内存活的子帧（级联，见 2.6）。语言规则（拟）：
 
 ```zig
-zfn f() void {
-    defer log("A");                  // 作用域覆盖 zyield
+z_fn f() void {
+    defer log("A");                  // 作用域覆盖 z_yield
     while (cond) {
         defer log("B");              // 该挂起点作用域内的 defer
-        zyield;                      // ← destroy 时执行 B、A（逆序）
+        z_yield;                      // ← destroy 时执行 B、A（逆序）
     }
 }
 ```
@@ -159,7 +159,7 @@ yield 沿调用栈**同步传播**，resume 从根**正向重放**（全直接�
 
 ### 2.6 帧生命周期与销毁
 
-- 帧是**纯值结构**（zcall 模型无指针/自引用，子帧全值嵌套）→ 复制/赋值/按值传递天然安全
+- 帧是**纯值结构**（z_call 模型无指针/自引用，子帧全值嵌套）→ 复制/赋值/按值传递天然安全
   （深拷贝语义自动成立）；拷贝成本 = 帧大小，由用户权衡。传递可按值或取指针。
 - 规则（拟）：帧离开作用域时若未完成 → **自动 destroy**（跑 defers，递归销毁子帧）；或一期先报编译错误，二期再上自动 destroy。
 - 销毁：destroy(f) 跑完 defers 后，对 locals 里所有未完成的**内嵌子帧**递归 destroy（正向递归，无级联，见 docs/execution-model.md §4.5）。

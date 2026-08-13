@@ -62,7 +62,7 @@ z_call 结构化嵌套:把扁平状态机升级为任务树,
 |---|---|
 | `z_function` + `_z_resume_point` | actor + 帧的 index |
 | `z_begin` 的 goto 分发 | 入口 switch(index)(机制替换,思想保留) |
-| `z_call` placement new 子任务 | zcall：子帧构造于父帧 children union 槽 |
+| `z_call` placement new 子任务 | z_call：子帧构造于父帧 children union 槽 |
 | `z_yield` 存偏移 + return false | suspend:store index + ret |
 | resume 从根下潜重放 | resume 从根下潜(§4.4) |
 | 参数幂等性文档约定 | **参数提升,编译器保证**(§4.3) |
@@ -86,8 +86,8 @@ z_call 结构化嵌套:把扁平状态机升级为任务树,
 ### 3.2 struct 嵌套 → 采纳
 
 - 子帧内嵌父帧：值类型、零分配、内存连续（缓存友好）。
-- **单 union 聚合全部子帧（2026-08 决策）**：zcall 同步阻塞 → 同一时刻至多一个活跃子调用 →
-  全部 zcall 目标**天然互斥**，无需控制流分析；帧大小 = max(子帧) 而非 Σ，内存复用极致。
+- **单 union 聚合全部子帧（2026-08 决策）**：z_call 同步阻塞 → 同一时刻至多一个活跃子调用 →
+  全部 z_call 目标**天然互斥**，无需控制流分析；帧大小 = max(子帧) 而非 Σ，内存复用极致。
 - 帧类型递归依赖（A 嵌 B 嵌 A）→ 编译错误（design.md §2.8，嵌套模型下检测更简单：
   帧类型依赖图 = 调用图子集）。
 
@@ -111,31 +111,31 @@ Zig 形态:`await fd.read(buf, len)` 挂起时注册到 fd 的等待队列;唤�
 
 ## 4. 完整语义定义
 
-### 4.1 用户视角（z 家族原语：zfn / zyield / zcall / zspawn）
+### 4.1 用户视角（z 家族原语：z_fn / z_yield / z_call / z_spawn）
 
 ```zig
-zfn worker(id: u32) void {         // zfn = 可挂起函数（替代 suspend fn，呼应 ztask 的 z_function）
+z_fn worker(id: u32) void {         // z_fn = 可挂起函数（替代 suspend fn，呼应 ztask 的 z_function）
     for (0..10) |i| {
         step(id, i);
-        zyield;                     // 挂起点：store index + return yield 信号
+        z_yield;                     // 挂起点：store index + return yield 信号
     }
 }
 // 嵌套调用（ztask 的 z_call 直译）：一步式"构造子任务 + 调用 + 等待"
-zfn parent() void {
-    const r = zcall child(args);    // 子帧构造于父帧的 children union 槽
+z_fn parent() void {
+    const r = z_call child(args);    // 子帧构造于父帧的 children union 槽
     use(r);
 }
-// root 任务：zspawn 构造根帧 + 启动到首个挂起点，返回帧值（storage 用户自选，此处栈上）
-var root = zspawn worker(42);
+// root 任务：z_spawn 构造根帧 + 启动到首个挂起点，返回帧值（storage 用户自选，此处栈上）
+var root = z_spawn worker(42);
 while (!root.done()) root.resume(); // 帧操作是普通方法，无需关键字
 // 需要堆？普通 Zig 手段，无需语言支持：
 const p = try allocator.create(@Frame(worker));
-p.* = zspawn worker(42);   // 帧是纯值，复制安全（§4.2）
+p.* = z_spawn worker(42);   // 帧是纯值，复制安全（§4.2）
 ```
 
-**关键字清单**（z 家族血统）：`zfn`（可挂起函数声明，替代 fn 的双 token 修饰）/ `zyield`（挂起）/
-`zcall`（嵌套）/ `zspawn`（根创建）。一期 zfn 仅支持声明位置（函数指针类型形态二期按需，
-zcall 目标 comptime 可解不需要）。**不实现** `frame = async_foo(args); result = await frame;`
+**关键字清单**（z 家族血统）：`z_fn`（可挂起函数声明，替代 fn 的双 token 修饰）/ `z_yield`（挂起）/
+`z_call`（嵌套）/ `z_spawn`（根创建）。一期 z_fn 仅支持声明位置（函数指针类型形态二期按需，
+z_call 目标 comptime 可解不需要）。**不实现** `frame = async_foo(args); result = await frame;`
 两步式语法与语义；`resume` 不是关键字——它是编译器注入的帧方法
 （`done()`/`resume()`/`destroy()`，与 ztask 的 Task 方法同构），方法调用是现成语法。
 
@@ -145,18 +145,18 @@ zcall 目标 comptime 可解不需要）。**不实现** `frame = async_foo(args
 帧 = { index: IndexInt,                    // 2k=在挂起点 k 恢复，全1=完成
        params: 参数槽,                     // 自身参数（入口传入）
        locals: 跨挂起局部变量,
-       children: union { c1: @Frame(f1), c2: @Frame(f2), ... },  // ★ 单 union 聚合全部 zcall 目标
+       children: union { c1: @Frame(f1), c2: @Frame(f2), ... },  // ★ 单 union 聚合全部 z_call 目标
        result: 返回槽 }
 // 无 awaiter 字段、无原子状态（单线程驱动模型）
 ```
 
-**纯值推论**：zcall 模型下帧内无指针、无自引用（子帧全值嵌套）→ 帧复制/赋值/按值传递
+**纯值推论**：z_call 模型下帧内无指针、无自引用（子帧全值嵌套）→ 帧复制/赋值/按值传递
 **天然安全**（深拷贝语义自动成立）。design.md §2.6 的"禁止复制"限制（awaiter 链时代遗产）放宽：
 拷贝成本 = 帧大小，由用户权衡。
 
-### 4.3 zcall 的编译形态（pass 输出）
+### 4.3 z_call 的编译形态（pass 输出）
 
-父函数在 zcall 点 k 切段。段 k 的统一代码（首次执行与重放共用）：
+父函数在 z_call 点 k 切段。段 k 的统一代码（首次执行与重放共用）：
 
 ```
 段 k 入口（switch case 2k）:
@@ -177,7 +177,7 @@ zcall 目标 comptime 可解不需要）。**不实现** `frame = async_foo(args
   不是"只查状态"。执行权正向下潜，每层都是直接调用。
 - **yield 信号 = 编译器内部类型**（如 `enum { yield, done }`，用户不可见）——actor 是编译器
   生成的内部函数，签名完全可控，比 ztask 的 bool 更类型安全。
-- **级联 yield**：每层 zcall 点检测到子 yield → 自己 yield；整棵树被挂起，执行权沿栈上浮到
+- **级联 yield**：每层 z_call 点检测到子 yield → 自己 yield；整棵树被挂起，执行权沿栈上浮到
   root 驱动者。
 - 子完成后的 result 槽：子 actor 返回 done 时结果已写入子帧.result，父直接读。
 - 无原子指令:单线程驱动模型下,index/done 都是普通 load/store。
@@ -215,7 +215,7 @@ placement new/析构、参数幂等靠文档约定。Zig 编译器方案将其�
 |---|---|
 | `z_fields` 声明子任务 union 成员 | **await 点分析自动生成子帧字段**:Sema 遍历函数体,每个 `await child(...)` 在父帧类型生成一个 `child_frame: @Frame(child)` 字段 |
 | `z_call` 手动 placement new / 析构 | 子帧是父帧普通字段,构造/递归析构由编译器生成 |
-| 全部子任务塞进一个 union（粗粒度共享） | **单 union 全聚合，零分析**：zcall 同步阻塞 → 同刻至多一个活跃子调用 → 全部 zcall 目标天然互斥（比 ztask 手动 union 更彻底：连互斥分析都不需要） |
+| 全部子任务塞进一个 union（粗粒度共享） | **单 union 全聚合，零分析**：z_call 同步阻塞 → 同刻至多一个活跃子调用 → 全部 z_call 目标天然互斥（比 ztask 手动 union 更彻底：连互斥分析都不需要） |
 | 参数幂等文档约定 | 参数提升,编译器保证(§4.3) |
 
 两层含义:
@@ -225,10 +225,10 @@ placement new/析构、参数幂等靠文档约定。Zig 编译器方案将其�
 2. **任务实例树(运行时自然形成)**:类型嵌套 → 实例必然嵌套,零成本、零指针。
 
 **与帧类型构建的合并结论（决策 2）**：帧类型在**函数体分析完成时**由三份信息合成——
-① zcall 点集合（children 单 union 成员）、② 挂起点集合（index 定宽）、③ 跨挂起 locals（spill 结果）；
+① z_call 点集合（children 单 union 成员）、② 挂起点集合（index 定宽）、③ 跨挂起 locals（spill 结果）；
 挂点 = `analyzeFnBody` 之后，像 `resolved_error_set` 一样挂在 func analysis 上。
 
-二期：顺序 zcall 同一函数的**槽复用**（两个 zcall 点活跃区间不重叠 → 复用同一子帧槽）。
+二期：顺序 z_call 同一函数的**槽复用**（两个 z_call 点活跃区间不重叠 → 复用同一子帧槽）。
 
 ## 5. 工作量对比(最终结论)
 
@@ -257,11 +257,11 @@ placement new/析构、参数幂等靠文档约定。Zig 编译器方案将其�
 1. errdefer 是否属于 destroy 路径（原开放问题 1，不变）。
 2. 帧离开作用域未完成：编译错误 vs 自动 destroy（原开放问题 2，不变）。
 3. ~~union 内嵌布局优化（§3.2）何时上~~ —— 已定型：单 union 全聚合是一期方案（§3.2）；
-   二期仅剩顺序 zcall 同一函数的槽复用。
+   二期仅剩顺序 z_call 同一函数的槽复用。
 4. 叶子事件注册（§3.5）的 std 库接口形态（对齐 ztask 的 waiter/timer 模型）。
-5. **root 任务创建方式（已决策 2026-08）**：语言原语 **zspawn**（关键字）——
-   `zspawn worker(args)` 构造根帧 + 启动到首个挂起点，返回**帧值**；零隐藏分配，storage 由用户
+5. **root 任务创建方式（已决策 2026-08）**：语言原语 **z_spawn**（关键字）——
+   `z_spawn worker(args)` 构造根帧 + 启动到首个挂起点，返回**帧值**；零隐藏分配，storage 由用户
    选择（栈/struct 字段/allocator.create 堆分配，普通 Zig 手段即可）；std 层仅二期加便利封装。
-   zspawn 必须在编译器内部实现（需编译期帧构造能力，std 函数做不到）。
-   **命名定案**：z 家族血统——`zfn`（可挂起函数声明，替代 suspend fn）/ `zyield`（挂起）/
-   `zcall`（嵌套）/ `zspawn`（根创建）；`resume` 不做关键字，为编译器注入的帧方法。
+   z_spawn 必须在编译器内部实现（需编译期帧构造能力，std 函数做不到）。
+   **命名定案**：z 家族血统——`z_fn`（可挂起函数声明，替代 suspend fn）/ `z_yield`（挂起）/
+   `z_call`（嵌套）/ `z_spawn`（根创建）；`resume` 不做关键字，为编译器注入的帧方法。
