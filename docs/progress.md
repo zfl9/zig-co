@@ -1,0 +1,31 @@
+# 实施进度与收获（阶段 1：语言原语最小集）
+
+> 阶段目标：实现 z 家族四原语（z_fn / z_yield / z_call / z_spawn）+ 帧类型 + AIR 状态机，
+> 后端零改动。每步：代码 → 编译验证 → 记录 → git 提交。
+
+## 步骤 1：tokenizer 注册四关键字 ✅
+
+**状态**：代码完成，构建验证中。
+
+**改动**（`lib/std/zig/tokenizer.zig`，3 处）：
+
+| 位置 | 内容 |
+|---|---|
+| 关键字表（约 58 行后） | `.{"z_call", .keyword_z_call}` 等 4 项，字母序（z_call < z_fn < z_spawn < z_yield） |
+| `Token.Id` 枚举（约 184 行后） | `keyword_z_call` / `keyword_z_fn` / `keyword_z_spawn` / `keyword_z_yield` |
+| `display` 映射（约 308 行后） | `.keyword_z_call => "z_call"` 等 4 项 |
+
+**冲突检查**：全树 grep `\bz_fn\b|\bz_call\b|\bz_yield\b|\bz_spawn\b`（`--include="*.zig"`）= **0 处**，
+关键字注册不会破坏编译器自举（std 内部无同名标识符）。
+
+**收获 1（重要）**：Zig 0.15 把语法层从 `src/` 移到了 **`lib/std/zig/`**（编译器即库方向）：
+tokenizer.zig / Parse.zig / Ast.zig / AstGen.zig / Zir.zig / BuiltinFn.zig 全部在 `lib/std/zig/` 下，
+`src/` 只剩 Sema 与后端。之前的"src 缺文件"是虚惊，syntax-porting-map.md 的路径本来就是对
+（`lib/std/zig/tokenizer.zig` 等）——文档无修正必要。
+
+**验证方式**：增量构建（自举链 zig1 → zig2 → stage3 全重编，因为 std 变了）；
+完成后用 `./zig` 编译含 `z_yield;` 的测试文件，报错信息应显示"expected expression, found
+'z_yield'"（即 tokenizer 已识别关键字，Parse 层尚未消费）。
+
+**下一步**：Parse/Ast —— `z_yield` 前缀表达式（复用 0.15.2 的 suspend 表达式骨架）、
+`z_call` 调用节点（0.14.1 async_call 形态改造）、`z_spawn` 调用节点、`z_fn` 声明解析。
