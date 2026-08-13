@@ -24,6 +24,27 @@ promise / resume / save / size.i / suspend        ← 共 12 个
 ——**正是我们 01–04 原型研究的那套 switched ABI + C++20 式 alloc/free/promise 协议**。
 也就是说：我们的 LLVM 原型无意中重走了 Zig 0.4.0 的老路（连协议细节都一样）。
 
+### 0.4.0 的帧模型：不透明句柄 + 堆分配（证据）
+
+1. **帧不是值类型**：ir.cpp / analyze.cpp 中 `@Frame`/`@frame` 出现 0 次；
+   帧是完全不透明的句柄（`entry_promise` 类型 = 帧指针）。
+2. **默认堆分配**：async fn 有隐藏的 allocator 参数
+   （`get_async_allocator_arg_index`：err_ret_stack, allocator_ptr, err_code, args...），
+   帧经 `__zig_coro_alloc_helper`（调 allocator + coro.size）分配；
+   **分配失败 → 存错误码、返回 null 句柄**（`ir_render_coro_alloc_fail`）。
+3. 另有 `new_stack` 自定义 buffer 路径：从用户 slice 尾部对齐取地址放帧，
+   大小检查发射符号比较 `given_len >= coro.size()`（pass 后折叠），
+   **前端自始至终不需要帧大小的数值**。
+
+### 关键结论：comptime 帧大小需求从未与 LLVM coro 共存过
+
+- 0.3/0.4：帧不透明 → **不需要编译期大小** → 无 sema/codegen 循环依赖 →
+   LLVM coro 可用（需求不存在，问题被绕开，不是被解决）；
+- 0.5.0 重写：引入 `@Frame`/`@frame`（值类型帧、comptime 大小、用户可控布局、
+   awaiter 字段暴露）→ 与 LLVM coro 根本冲突（帧布局是 pass 私有的、
+   大小 sema 阶段不可得）→ **Zig 选择重写状态机，不做回读 hack**。
+- 即：coro.size 回读这个循环依赖，Zig 历史上从未解决过——它直接抛弃了产生它的路线。
+
 ## 0.5.0 重写为自研的机制（延续到 0.10.1）
 
 - 每个 async fn = 一个 LLVM 函数 + 入口 `switch (frame.resume_index)` 分发器
