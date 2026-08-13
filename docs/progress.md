@@ -103,5 +103,23 @@ build.zig 编译仍报 "member function expected 3 argument(s), found 1"（args_
 **验证**：构建中（全量 zig2.c 重生成 + stage3）。预期：编译零错误 = 语法层自洽；
 随后用新 ./zig 验证 `z_yield`/`z_call`/`z_spawn`/`z_fn` 的解析（ast-check）。
 
+**验证结果（2026-08-14 02:00，构建全绿）**：
+
+```
+z_fn worker(id: u32) void { step(id); const ev = z_yield; _ = ev; }   ✓ 解析
+z_fn parent() void { const r = z_call child(42); _ = r; }               ✓ 解析
+var root = z_spawn worker(42); root.done()/root.resume(.none)           ✓ 解析
+```
+
+- `./zig ast-check` 全通（z 家族四关键字 + 帧方法调用）
+- `./zig build-exe` 到 Sema 挂点：z_yield 报 "async has not been implemented"（骨架旧报错，
+  步骤 3 替换为真实现）
+- 普通代码回归零影响
+
+**坑 9（resume 关键字冲突）**：0.15.2 骨架保留的 `resume` 关键字与帧方法名 `root.resume()`
+冲突（`.resume` 字段访问失败）。**解法：删除 resume 关键字**（tokenizer 3 处 + Parse 1 处），
+骨架代码（Ast .@"resume" tag/ZIR resume 指令/Sema zirResume）保留但不可达。
+语言差异：resume 不再是关键字。
+
 **下一步**：Sema——zirSuspendBlock 真实现（事件返回）、CallModifier .z_call_kw/.z_spawn_kw 处理
 （帧类型构建 + 参数提升 + actor 调用）、z_fn 标记传播。
