@@ -44,7 +44,7 @@ cmake --build build -j 8
 |---|---|
 | 磁盘：源码树 + build 目录 | 327MB + 约 4–8GB（Release）；Debug 翻倍 |
 | 内存峰值 | 约 6–8GB（8 线程）；LLD 链接 zig2 时单进程 2–4GB |
-| 全量时间 | zig2（C++ 桥）约 8 分钟；stage3（zig2 build 全量自举）约 15–25 分钟；**合计 25–35 分钟** |
+| 全量时间 | zig2（C++ 桥）约 8 分钟；stage3（zig2 build 全量自举）**实测 12 分钟**（21:27:45→21:39:36）；**合计约 20 分钟** |
 | 增量时间 | 改 `src/*.zig` / `lib/std/zig/*.zig` 后重跑 `cmake --build build -j 8`，**约 1–3 分钟** |
 
 ## 4. 构建产物
