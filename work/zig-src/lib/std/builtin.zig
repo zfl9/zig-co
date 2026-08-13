@@ -823,6 +823,13 @@ pub const CallModifier = enum {
     /// Asserts that the function call will not suspend. This allows a
     /// non-async function to call an async function.
     no_suspend,
+    /// Call into a nested z_fn task: constructs the child frame inside the
+    /// parent's children union slot, runs it, and propagates its yield
+    /// signal up the call chain (`z_call` keyword).
+    z_call_kw,
+    /// Construct a root task frame from a z_fn: builds the frame value and
+    /// runs it to its first suspension point (`z_spawn` keyword).
+    z_spawn_kw,
     /// Guarantees that the call will be generated with tail call optimization.
     /// If this is not possible, a compile error is emitted instead.
     always_tail,

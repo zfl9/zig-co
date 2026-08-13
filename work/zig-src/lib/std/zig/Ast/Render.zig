@@ -404,6 +404,11 @@ fn renderExpression(r: *Render, node: Ast.Node.Index, space: Space) Error!void {
             return renderExpression(r, item, space);
         },
 
+        .z_yield => {
+            const main_token = tree.nodeMainToken(node);
+            return renderToken(r, main_token, .space);
+        },
+
         .@"catch" => {
             const main_token = tree.nodeMainToken(node);
             const lhs, const rhs = tree.nodeData(node).node_and_node;
@@ -628,6 +633,14 @@ fn renderExpression(r: *Render, node: Ast.Node.Index, space: Space) Error!void {
         .call_one_comma,
         .call,
         .call_comma,
+        .z_call_one,
+        .z_call_one_comma,
+        .z_call,
+        .z_call_comma,
+        .z_spawn_one,
+        .z_spawn_one_comma,
+        .z_spawn,
+        .z_spawn_comma,
         => {
             var buf: [1]Ast.Node.Index = undefined;
             return renderCall(r, tree.fullCall(&buf, node).?, space);

@@ -614,6 +614,7 @@ pub fn firstToken(tree: Ast, node: Node.Index) TokenIndex {
         .if_simple,
         .@"if",
         .@"suspend",
+        .z_yield,
         .@"resume",
         .@"continue",
         .@"break",
@@ -712,6 +713,10 @@ pub fn firstToken(tree: Ast, node: Node.Index) TokenIndex {
         .for_range,
         .call_one,
         .call_one_comma,
+        .z_call_one,
+        .z_call_one_comma,
+        .z_spawn_one,
+        .z_spawn_one_comma,
         .struct_init_one,
         .struct_init_one_comma,
         => n = tree.nodeData(n).node_and_opt_node[0],
@@ -728,6 +733,10 @@ pub fn firstToken(tree: Ast, node: Node.Index) TokenIndex {
         .struct_init_comma,
         .call,
         .call_comma,
+        .z_call,
+        .z_call_comma,
+        .z_spawn,
+        .z_spawn_comma,
         => n = tree.nodeData(n).node_and_extra[0],
 
         .deref => n = tree.nodeData(n).node,
@@ -885,6 +894,7 @@ pub fn lastToken(tree: Ast, node: Node.Index) TokenIndex {
         .@"try",
         .optional_type,
         .@"suspend",
+        .z_yield,
         .@"resume",
         .@"nosuspend",
         .@"comptime",
@@ -1020,6 +1030,8 @@ pub fn lastToken(tree: Ast, node: Node.Index) TokenIndex {
             }
         },
         .call_comma,
+        .z_call_comma,
+        .z_spawn_comma,
         .tagged_union_enum_tag_trailing,
         => {
             _, const extra_index = tree.nodeData(n).node_and_extra;
@@ -1253,6 +1265,8 @@ pub fn lastToken(tree: Ast, node: Node.Index) TokenIndex {
             n = first_element;
         },
         .call_one_comma,
+        .z_call_one_comma,
+        .z_spawn_one_comma,
         .struct_init_one_comma,
         => {
             _, const first_field = tree.nodeData(n).node_and_opt_node;
@@ -2502,8 +2516,8 @@ pub fn legacyAsm(tree: Ast, node: Node.Index) ?full.AsmLegacy {
 
 pub fn fullCall(tree: Ast, buffer: *[1]Ast.Node.Index, node: Node.Index) ?full.Call {
     return switch (tree.nodeTag(node)) {
-        .call, .call_comma => tree.callFull(node),
-        .call_one, .call_one_comma => tree.callOne(buffer, node),
+        .call, .call_comma, .z_call, .z_call_comma, .z_spawn, .z_spawn_comma => tree.callFull(node),
+        .call_one, .call_one_comma, .z_call_one, .z_call_one_comma, .z_spawn_one, .z_spawn_one_comma => tree.callOne(buffer, node),
         else => null,
     };
 }
@@ -3530,6 +3544,52 @@ pub const Node = struct {
         /// Same as `call` except there is known to be a trailing comma before
         /// the final rparen.
         call_comma,
+        /// `z_call f(a, b)`.
+        ///
+        /// The `data` field is a `.node_and_extra`:
+        ///   1. a `Node.Index` to the function expression.
+        ///   2. a `ExtraIndex` to a `SubRange` that stores a `Node.Index` for
+        ///      each argument.
+        ///
+        /// The `main_token` field is the `(` token.
+        z_call,
+        /// Same as `z_call` except there is known to be a trailing comma before
+        /// the final rparen.
+        z_call_comma,
+        /// `z_call f(a)` or `z_call f()`.
+        ///
+        /// The `data` field is a `.node_and_opt_node`:
+        ///   1. a `Node.Index` to the function expression.
+        ///   2. a `Node.OptionalIndex` to the first argument, if any.
+        ///
+        /// The `main_token` field is the `(` token.
+        z_call_one,
+        /// Same as `z_call_one` except there is known to be a trailing comma
+        /// before the final rparen.
+        z_call_one_comma,
+        /// `z_spawn f(a, b)`.
+        ///
+        /// The `data` field is a `.node_and_extra`:
+        ///   1. a `Node.Index` to the function expression.
+        ///   2. a `ExtraIndex` to a `SubRange` that stores a `Node.Index` for
+        ///      each argument.
+        ///
+        /// The `main_token` field is the `(` token.
+        z_spawn,
+        /// Same as `z_spawn` except there is known to be a trailing comma before
+        /// the final rparen.
+        z_spawn_comma,
+        /// `z_spawn f(a)` or `z_spawn f()`.
+        ///
+        /// The `data` field is a `.node_and_opt_node`:
+        ///   1. a `Node.Index` to the function expression.
+        ///   2. a `Node.OptionalIndex` to the first argument, if any.
+        ///
+        /// The `main_token` field is the `(` token.
+        z_spawn_one,
+        /// Same as `z_spawn_one` except there is known to be a trailing comma
+        /// before the final rparen.
+        z_spawn_one_comma,
         /// `switch(a) {}`.
         ///
         /// The `data` field is a `.node_and_extra`:
@@ -3598,6 +3658,13 @@ pub const Node = struct {
         ///
         /// The `main_token` field is the `suspend` token.
         @"suspend",
+        /// `z_yield`.
+        ///
+        /// Zero-operand expression. The value of the expression is the event
+        /// passed to the most recent `resume(ev)` call on the frame.
+        ///
+        /// The `main_token` field is the `z_yield` token.
+        z_yield,
         /// `resume expr`.
         ///
         /// The `data` field is a `.node` to expr.

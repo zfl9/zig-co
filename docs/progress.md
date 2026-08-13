@@ -38,5 +38,39 @@ zig2 重编后 stage3 不会自动重建——即使删了 stage3/bin 也只 reb
 不是预期的 "expected expression"，原因就是坑 1：ast-check 用的是旧 stage3（tokenizer 未生效）。
 stage3 重建完成后应验证报错变为解析错误形态。
 
-**下一步**：Parse/Ast —— `z_yield` 前缀表达式（复用 0.15.2 的 suspend 表达式骨架）、
-`z_call` 调用节点（0.14.1 async_call 形态改造）、`z_spawn` 调用节点、`z_fn` 声明解析。
+## 步骤 2：语法层——Ast tag + Parse + AstGen + ZIR 复用 ✅（代码完成，构建验证中）
+
+**设计决策**：
+- **z_call/z_spawn 的 ZIR 复用 `.call` 指令**：在 `std.builtin.CallModifier` 新增
+  `.z_call_kw`/`.z_spawn_kw`——ZIR 层零新指令，Sema 在调用处理处按 modifier 分流。
+- **z_yield 复用 `.suspend_block` ZIR**：空 body，块的值 = resume 事件（Sema 层实现）。
+- **z_fn 零结构改动**：`Full.FnProto.Components.fn_token` 直接存 z_fn token，
+  Sema 按 token 类型判断（无需新字段）。
+- **9 个新 Ast tag**：`.z_yield`（零元表达式）+ `.z_call/.z_call_one/.z_call_comma/.z_call_one_comma`
+  + `.z_spawn` 同款 4 变体（与 `.call*` 家族平行）。
+
+**改动文件（7 个）**：
+
+| 文件 | 内容 |
+|---|---|
+| `lib/std/zig/tokenizer.zig` | 4 关键字（步骤 1） |
+| `lib/std/zig/Ast.zig` | 9 tag + firstToken/lastToken/分类函数（6 处） |
+| `lib/std/zig/Parse.zig` | `z_yield` 零元表达式；`parseZCallLikeExpr`（0.14.1 async_call 移植）；`z_fn` 3 分支 |
+| `lib/std/zig/Ast/Render.zig` | z_yield 渲染 + z_call/z_spawn 调用渲染 |
+| `lib/std/zig/AstRlAnnotate.zig` | 2 处分类 |
+| `lib/std/zig/ZonGen.zig` | ZON 禁用语列表 |
+| `lib/std/zig/AstGen.zig` | 节点分发（expr/lvalExpr/3 个辅助分类）+ `zYieldExpr`（suspend_block 空 body） |
+| `lib/std/builtin.zig` | CallModifier +2 |
+
+**收获 2**：0.14.1 的 async_call 解析（KEYWORD_async PrimaryTypeExpr SuffixOp* FnCallArguments）
+可直接移植为 z_call/z_spawn 共用解析器——参数形态判定（0/1/N + 尾逗号）与 .call 家族完全平行。
+
+**坑 3**：Ast tag 的 exhaustive switch 分散在 7 个文件的 15+ 处（firstToken/lastToken/
+lvalExpr/expr/3 个 nodeImplies 辅助函数/Render/AstRlAnnotate/ZonGen）。用 grep
+`\.call_one_comma` 和 `\.@"suspend"` 全文件排查逐一接入，漏一处构建即编译错。
+
+**验证**：构建中（全量 zig2.c 重生成 + stage3）。预期：编译零错误 = 语法层自洽；
+随后用新 ./zig 验证 `z_yield`/`z_call`/`z_spawn`/`z_fn` 的解析（ast-check）。
+
+**下一步**：Sema——zirSuspendBlock 真实现（事件返回）、CallModifier .z_call_kw/.z_spawn_kw 处理
+（帧类型构建 + 参数提升 + actor 调用）、z_fn 标记传播。

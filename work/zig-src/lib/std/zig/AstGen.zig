@@ -512,6 +512,14 @@ fn lvalExpr(gz: *GenZir, scope: *Scope, node: Ast.Node.Index) InnerError!Zir.Ins
         .call_comma,
         .call_one,
         .call_one_comma,
+        .z_call,
+        .z_call_comma,
+        .z_call_one,
+        .z_call_one_comma,
+        .z_spawn,
+        .z_spawn_comma,
+        .z_spawn_one,
+        .z_spawn_one_comma,
         .unreachable_literal,
         .@"return",
         .@"if",
@@ -572,6 +580,7 @@ fn lvalExpr(gz: *GenZir, scope: *Scope, node: Ast.Node.Index) InnerError!Zir.Ins
         .@"for",
         .for_simple,
         .@"suspend",
+        .z_yield,
         .@"continue",
         .fn_proto_simple,
         .fn_proto_multi,
@@ -838,9 +847,23 @@ fn expr(gz: *GenZir, scope: *Scope, ri: ResultInfo, node: Ast.Node.Index) InnerE
         .call_one_comma,
         .call,
         .call_comma,
+        .z_call_one,
+        .z_call_one_comma,
+        .z_call,
+        .z_call_comma,
+        .z_spawn_one,
+        .z_spawn_one_comma,
+        .z_spawn,
+        .z_spawn_comma,
         => {
             var buf: [1]Ast.Node.Index = undefined;
-            return callExpr(gz, scope, ri, .none, node, tree.fullCall(&buf, node).?);
+            const full = tree.fullCall(&buf, node).?;
+            const modifier: std.builtin.CallModifier = switch (tree.nodeTag(node)) {
+                .z_call, .z_call_comma, .z_call_one, .z_call_one_comma => .z_call_kw,
+                .z_spawn, .z_spawn_comma, .z_spawn_one, .z_spawn_one_comma => .z_spawn_kw,
+                else => unreachable,
+            };
+            return callExpr(gz, scope, ri, modifier, node, full);
         },
 
         .unreachable_literal => {
@@ -1110,6 +1133,7 @@ fn expr(gz: *GenZir, scope: *Scope, ri: ResultInfo, node: Ast.Node.Index) InnerE
 
         .@"nosuspend" => return nosuspendExpr(gz, scope, ri, node),
         .@"suspend" => return suspendExpr(gz, scope, node),
+        .z_yield => return zYieldExpr(gz, scope, node),
         .@"resume" => return resumeExpr(gz, scope, ri, node),
 
         .@"try" => return tryExpr(gz, scope, ri, node, tree.nodeData(node).node),
@@ -1249,6 +1273,45 @@ fn suspendExpr(
     if (!gz.refIsNoReturn(body_result)) {
         _ = try suspend_scope.addBreak(.break_inline, suspend_inst, .void_value);
     }
+    try suspend_scope.setBlockBody(suspend_inst);
+
+    return suspend_inst.toRef();
+}
+
+/// `z_yield`.
+///
+/// Zero-operand expression. Generates a `.suspend_block` ZIR instruction with
+/// an empty body; the block's value is the resume event, provided by the Sema
+/// implementation (the frame's `event` field written by `resume(ev)`).
+fn zYieldExpr(
+    gz: *GenZir,
+    scope: *Scope,
+    node: Ast.Node.Index,
+) InnerError!Zir.Inst.Ref {
+    const astgen = gz.astgen;
+    const gpa = astgen.gpa;
+
+    if (gz.nosuspend_node.unwrap()) |nosuspend_node| {
+        return astgen.failNodeNotes(node, "z_yield inside nosuspend block", .{}, &[_]u32{
+            try astgen.errNoteNode(nosuspend_node, "nosuspend block here", .{}),
+        });
+    }
+    if (gz.suspend_node.unwrap()) |suspend_node| {
+        return astgen.failNodeNotes(node, "cannot suspend inside suspend block", .{}, &[_]u32{
+            try astgen.errNoteNode(suspend_node, "other suspend block here", .{}),
+        });
+    }
+
+    const suspend_inst = try gz.makeBlockInst(.suspend_block, node);
+    try gz.instructions.append(gpa, suspend_inst);
+
+    var suspend_scope = gz.makeSubBlock(scope);
+    suspend_scope.suspend_node = node.toOptional();
+    defer suspend_scope.unstack();
+
+    // Empty body: the value of the suspend block is the resume event,
+    // provided by the Sema implementation of z_yield.
+    _ = try suspend_scope.addBreak(.break_inline, suspend_inst, .void_value);
     try suspend_scope.setBlockBody(suspend_inst);
 
     return suspend_inst.toRef();
@@ -10579,6 +10642,7 @@ fn nodeImpliesMoreThanOnePossibleValue(tree: *const Ast, start_node: Ast.Node.In
             .@"resume",
             .array_type,
             .@"suspend",
+            .z_yield,
             .fn_decl,
             .anyframe_literal,
             .number_literal,
@@ -10691,6 +10755,14 @@ fn nodeImpliesMoreThanOnePossibleValue(tree: *const Ast, start_node: Ast.Node.In
             .call_one_comma,
             .call,
             .call_comma,
+            .z_call_one,
+            .z_call_one_comma,
+            .z_call,
+            .z_call_comma,
+            .z_spawn_one,
+            .z_spawn_one_comma,
+            .z_spawn,
+            .z_spawn_comma,
             .block_two,
             .block_two_semicolon,
             .block,
@@ -10818,6 +10890,7 @@ fn nodeImpliesComptimeOnly(tree: *const Ast, start_node: Ast.Node.Index) bool {
             .@"resume",
             .array_type,
             .@"suspend",
+            .z_yield,
             .fn_decl,
             .anyframe_literal,
             .number_literal,
@@ -10930,6 +11003,14 @@ fn nodeImpliesComptimeOnly(tree: *const Ast, start_node: Ast.Node.Index) bool {
             .call_one_comma,
             .call,
             .call_comma,
+            .z_call_one,
+            .z_call_one_comma,
+            .z_call,
+            .z_call_comma,
+            .z_spawn_one,
+            .z_spawn_one_comma,
+            .z_spawn,
+            .z_spawn_comma,
             .block_two,
             .block_two_semicolon,
             .block,
