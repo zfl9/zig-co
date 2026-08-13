@@ -186,6 +186,30 @@ resume(根帧):根.actor(&根帧)
 destroy(帧)= 进入清理路径(defers 逆序)→ 对 locals 中未完成的**内嵌子帧**递归 destroy。
 正向递归(直接调用),无级联。RAII 语义与 ztask 的析构链同构。
 
+### 4.6 嵌套树的编译期自动化(对比 ztask 的手动嵌套)
+
+ztask 受 C/C++ 语法所限,嵌套是**手动**的:`z_fields` 声明子任务成员、`z_call` 手动
+placement new/析构、参数幂等靠文档约定。Zig 编译器方案将其全部自动化:
+
+| ztask 手动 | Zig 编译期自动 |
+|---|---|
+| `z_fields` 声明子任务 union 成员 | **await 点分析自动生成子帧字段**:Sema 遍历函数体,每个 `await child(...)` 在父帧类型生成一个 `child_frame: @Frame(child)` 字段 |
+| `z_call` 手动 placement new / 析构 | 子帧是父帧普通字段,构造/递归析构由编译器生成 |
+| 全部子任务塞进一个 union(粗粒度共享) | **union 分组自动化且更精确**:Sema 凭控制流信息判断 await 点互斥(如 if/else 分支的两个 await 不可能同时活跃)→ 自动分组 union |
+| 参数幂等文档约定 | 参数提升,编译器保证(§4.3) |
+
+两层含义:
+1. **帧类型嵌套结构(编译期生成)**:`@Frame(parent)` 内含 `@Frame(child)`——**无需全局调用图**,
+   每个函数体自己的 await 点就声明了它的直接子,嵌套结构逐层合成;只要求 await 目标
+   comptime 可解(§6 限制 1,动态函数指针 await 直接报错)。
+2. **任务实例树(运行时自然形成)**:类型嵌套 → 实例必然嵌套,零成本、零指针。
+
+**与帧类型构建的合并结论(决策 2)**:帧类型在**函数体分析完成时**由三份信息合成——
+① await 点集合(子帧字段/union 分组)、② 挂起点集合(index 定宽)、③ 跨挂起 locals(spill 结果);
+挂点 = `analyzeFnBody` 之后,像 `resolved_error_set` 一样挂在 func analysis 上。
+
+二期:顺序 await 同一函数的**槽复用**(两个 await 点活跃区间不重叠 → 复用同一子帧槽)。
+
 ## 5. 工作量对比(最终结论)
 
 | 部件 | stage1 忠实版 | ztask 忠实版(goto) | **本方案(折中)** |
