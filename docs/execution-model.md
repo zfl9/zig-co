@@ -1,10 +1,14 @@
 # 执行模型:嵌套执行权传递(ztask 思想 × switch 分发)
 
-> 日期:2026-08-13(设计定型)
-> 参考实现:~/ztask/(C++23 computed-goto 结构化并发,宏实现,生产使用中)
-> 决策:采纳 ztask 的**嵌套执行权传递**思想,拒绝其**计算 goto** 机制(改用 switch 分发),
-> 否决 design.md 原 awaiter 链方案(stage1 协议)。
+> 日期：2026-08-13（设计定型）
+> 参考实现：~/ztask/（C++23 computed-goto 结构化并发，宏实现，生产使用中）
+> 决策：采纳 ztask 的**嵌套执行权传递**思想，拒绝其**计算 goto** 机制（改用 switch 分发），
+> 否决 design.md 原 awaiter 链方案（stage1 协议）。
 > 本文是 design.md §2.4/2.5/2.6 的修订与细化。
+>
+> **设计总纲**：错误就是 result 的另一种形态（普通数据，不做特殊处理）。唯一特殊的是
+> **yield / resume 信号对**——yield（leaf→root，挂起整棵树）与 resume（root→leaf，下潜恢复），
+> 总是成对出现。其余一切（错误/结果/参数/事件/取消标志）都是普通数据流。
 
 ## 1. 为什么否决 awaiter 链(stage1 协议)
 
