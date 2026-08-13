@@ -13,6 +13,7 @@
 | 帧大小/对齐编译期回读（coro.size → 常量） | ✅ size=24, align=8 | `02-frame-size.ll` |
 | 多挂起点 + 跨挂起 spill + coro.save 分离 | ✅ | `03-multi-suspend.ll` |
 | await 父子帧 + final suspend + coro.done + 级联销毁 | ✅ | `04-await.ll` |
+| await 的 awaiter 链（waiter 注册 + 完成时级联唤醒，Zig 0.9 模型） | ✅ | `05-waiter.ll` |
 | O2 下索引 switch 折叠为直接分支 | ✅（内联后零间接调用） | `01-basic.O2.ll` |
 
 **总结论：用 switched-resume ABI + 前端提供帧存储，可以在纯 LLVM 基础设施上
@@ -100,6 +101,39 @@ suspend fn parent(max: i32, out: *i32) void {
 %child.ramp.Frame  = type { ptr, ptr, ptr, i32, i32, i1 }  ; 含 result.slot、i、max spill
 %parent.ramp.Frame = type { ptr, ptr, ptr, i1 }            ; 含 child.hdl spill
 ```
+
+## 实验 05：awaiter 链（await 的最终语义模型）
+
+04 的驱动轮询是 pull 模型（最小验证原语）；**真正的 await 应该用 push 模型**：
+
+```
+parent await child:
+  child.done() ? 直接读结果                        // 快路径
+  : child.awaiter = parent_hdl; parent.suspend()   // 注册 waiter + 挂起
+child 完成路径（前端生成）:
+  跑 defers → awaiter != null ? resume(awaiter) → final suspend
+事件循环: 回调 fire → resume(child)
+```
+
+验证通过（`05-waiter.ll`），运行时输出：
+
+```
+[child] produce i=0
+[child] produce i=1
+[child] produce i=2
+[child] defers run        ← 完成：defers → 唤醒 waiter → final suspend
+[parent] woken result=2   ← parent 被级联唤醒，读结果
+[parent] defers run
+```
+
+关键结论：
+- **完成后的 child 无需 destroy**（值类型帧的红利）：defers 已由自己跑完，
+  帧内存归拥有者（父帧/调用者栈）。destroy 只用于"取消挂起中的帧"。
+- child 在"运行中"唤醒 waiter 是合法的；waiter 的契约：只读 result、
+  不 resume/destroy child。代价：嵌套调用（栈深 = 链深），平栈需要 async ABI 的 musttail。
+- parent 在"注册 waiter → 挂起"窗口必须用 coro.save（防止注册窗口内被提前唤醒）。
+- @Frame(f) 布局 = { LLVM frame buffer, awaiter, result, 前端状态 }：
+  awaiter/result 是前端字段，在 buffer 之外，与 LLVM spill 不冲突。
 
 ## 优化行为（对性能疑问的答复）
 
