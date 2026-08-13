@@ -14,6 +14,7 @@
 | 多挂起点 + 跨挂起 spill + coro.save 分离 | ✅ | `03-multi-suspend.ll` |
 | await 父子帧 + final suspend + coro.done + 级联销毁 | ✅ | `04-await.ll` |
 | await 的 awaiter 链（waiter 注册 + 完成时级联唤醒，Zig 0.9 模型） | ✅ | `05-waiter.ll` |
+| 子帧作为父协程 local var 自动嵌套进父帧（帧链 = 逻辑栈） | ✅ | `06-nested.ll` |
 | O2 下索引 switch 折叠为直接分支 | ✅（内联后零间接调用） | `01-basic.O2.ll` |
 
 **总结论：用 switched-resume ABI + 前端提供帧存储，可以在纯 LLVM 基础设施上
@@ -134,6 +135,32 @@ child 完成路径（前端生成）:
 - parent 在"注册 waiter → 挂起"窗口必须用 coro.save（防止注册窗口内被提前唤醒）。
 - @Frame(f) 布局 = { LLVM frame buffer, awaiter, result, 前端状态 }：
   awaiter/result 是前端字段，在 buffer 之外，与 LLVM spill 不冲突。
+
+## 实验 06：子帧自动嵌套进父帧（帧链 = 逻辑栈）
+
+```zig
+suspend fn parent() void {
+    var cf: ChildFrame = .{...};     // 子帧 = 父协程的局部变量
+    const h = child(&cf.buffer, ...);
+    while (!h.done()) { resume h; suspend; }
+    log("{}", cf.result);            // 挂起后继续使用 cf → 跨越挂起点
+}
+```
+
+split 后铁证：
+
+```llvm
+%parent.ramp.Frame = type { ptr, ptr, ptr, i1, %ChildFrame }
+;                           ↑ resume fn ↑ destroy fn ↑ child.hdl spill ↑ index ↑ 子帧整体嵌入
+```
+
+结论：
+- callee 的帧内存 = caller 的 local var；该 local 跨越 caller 的挂起点存活
+  → LLVM def-use 分析自动把整个子帧提升进父帧，**无需前端做任何事**。
+- 父帧的 `coro.size` 会自动包含嵌套子帧的大小（总大小 = 编译期常量）。
+- 驱动只持有根帧一个 handle；**整棵任务树只有一处内存**：
+  生命周期闭合在普通函数内 → 栈上；事件循环后台任务 → 每任务一次 malloc。
+- 限制：静态递归（A→B→A）会使帧大小 comptime 无限递归 → 需要语言层规则。
 
 ## 优化行为（对性能疑问的答复）
 
