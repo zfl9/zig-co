@@ -95,6 +95,11 @@ comptime 调用报 "expected 1 argument(s), found 0"（std.Target.zig 等大面�
 **解法**：`rm -rf ~/.cache/zig`。教训：以后每次改 ZIR 布局（Flags/指令格式）都要清缓存；
 构建脚本 build.sh 应加入清缓存步骤。**耗时 3+ 小时排查（此为最隐蔽的坑）**。
 
+**坑 8b（项目 .zig-cache 也是污染源）**：`zig2 build`（stage3 构建）的项目缓存
+`.zig-cache/`（在 work/zig-src/ 下）同样保存旧布局的 build 产物——清 ~/.cache/zig 后
+build.zig 编译仍报 "member function expected 3 argument(s), found 1"（args_len 错位）。
+**两个缓存都要清**：`rm -rf ~/.cache/zig .zig-cache`。
+
 **验证**：构建中（全量 zig2.c 重生成 + stage3）。预期：编译零错误 = 语法层自洽；
 随后用新 ./zig 验证 `z_yield`/`z_call`/`z_spawn`/`z_fn` 的解析（ast-check）。
 
