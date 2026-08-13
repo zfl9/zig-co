@@ -362,6 +362,7 @@ z_fn parent() !void {
 | `z_Event` / `z_EventCtx` | `Event union(enum)`（payload 二期） | 同构 |
 | 参数幂等契约 | 参数提升编译器保证（§4.3） | **更优** |
 | 错误处理（C++ 无对应） | 数据/控制二分 + z_spawn 消化墙（§4.8） | Zig 特有新设计 |
+| `z_function` 重载（同名多签名 API 便利） | 不进入语言：Zig comptime 泛型（anytype/options struct/显式命名）是替代品 | 免语言支持 |
 
 ### 遗漏检查（ztask 其余部件）
 
