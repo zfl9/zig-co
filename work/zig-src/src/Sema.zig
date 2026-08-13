@@ -25467,13 +25467,21 @@ fn zirFuncFancy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!A
     const is_var_args = extra.data.bits.is_var_args;
     const is_inferred_error = extra.data.bits.is_inferred_error;
     const is_noinline = extra.data.bits.is_noinline;
+    const is_z_fn = extra.data.bits.is_z_fn;
+
+    // z_fn: the actor's AIR return type is the yield signal (u8); the user's
+    // declared return type is stashed for the frame's result slot.
+    const actor_ret_ty: Type = if (is_z_fn) blk: {
+        try sema.pt.zcu.z_fn_user_ret_ty.put(sema.gpa, @intFromEnum(inst), ret_ty.toIntern());
+        break :blk Type.u8;
+    } else ret_ty;
 
     return sema.funcCommon(
         block,
         inst_data.src_node,
         inst,
         cc,
-        ret_ty,
+        actor_ret_ty,
         is_var_args,
         is_inferred_error,
         has_body,

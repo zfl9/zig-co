@@ -57,6 +57,10 @@ comptime {
 /// General-purpose allocator. Used for both temporary and long-term storage.
 gpa: Allocator,
 comp: *Compilation,
+/// For z_fn functions: maps the `func_fancy` ZIR instruction index (as u32) to the
+/// user-declared return type (the actor's AIR return type is the yield signal
+/// `u8` instead). Populated in `zirFuncFancy`, consumed in `analyzeFnBodyInner`.
+z_fn_user_ret_ty: std.AutoHashMapUnmanaged(u32, InternPool.Index) = .empty,
 /// If the ZCU is emitting an LLVM object (i.e. we are using the LLVM backend), then this is the
 /// `LlvmObject` we are emitting to.
 llvm_object: ?LlvmObject.Ptr,
@@ -2756,6 +2760,7 @@ pub fn deinit(zcu: *Zcu) void {
 
         zcu.builtin_modules.deinit(gpa);
         zcu.module_roots.deinit(gpa);
+        zcu.z_fn_user_ret_ty.deinit(gpa);
         for (zcu.import_table.keys()) |file_index| {
             pt.destroyFile(file_index);
         }
