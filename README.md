@@ -13,6 +13,11 @@
    4 年；GCC 10–16 同样是前端自建帧布局。**前端自建帧布局是行业收敛形态**。
 3. **方案**：AIR 层自研状态机 lowering（帧=Sema 构建的普通 struct，切段+分发器），
    一份实现全后端共享，零 LLVM 版本耦合。详见 `docs/design.md`。
+4. **语法层现状（2026-08 GitHub API 实证）**：stage2 的 async 语法层（lib/std/zig 的
+   tokenizer/Parse/Ast/AstGen/Zir）从 0.10.1 保留到 0.14.1，**0.15.0 删除，0.15.2 已无任何
+   async 语法**（连关键字都没有）；语义层从未实现（Sema 报错残留至 0.15.2 `Sema.zig:2478`）。
+   → 语法层移植源 = **0.14.1**（同架构、只隔一次删除）；原计划的"挖 0.11.0 diff"已实证无意义。
+   详见 `docs/history-verification.md`。
 
 ## 目录结构
 
@@ -39,6 +44,8 @@ ref/
 
 ## 下一步
 
-- [ ] 拉取 zig 0.15.2 源码建 fork 工作区
-- [ ] 挖 0.11.0 移除 async 的 diff（反推移植清单）
-- [ ] 阶段 1：语法 + Sema 帧类型 + AIR lowering + LLVM 后端
+- [ ] 拉取 zig 0.15.2 源码建 fork 工作区 + 0.14.1 源码（语法层移植源）
+- [x] ~~挖 0.11.0 移除 async 的 diff~~ —— 已用 GitHub API 实证：无意义（0.11.0 是删除整个
+      C++ 编译器，async 随 stage1 消失；stage2 语法层 0.10.1–0.14.1 一直保留、0.15.0 才删除）。
+      替代：0.14.1↔0.15.2 语法文件 diff 提取 async 部分，见 docs/history-verification.md
+- [ ] 阶段 1：语法（恢复 0.14.1 语法层）+ Sema 帧类型 + AIR lowering + LLVM 后端

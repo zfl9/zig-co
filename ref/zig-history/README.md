@@ -12,7 +12,12 @@
 | **重写** | **0.5.0**（2019-09） | **自研状态机** | llvm.coro=0, resume_index=9；release notes: "Async Functions redesigned" |
 | 事件循环期 | 0.6.0（2020-04） | 自研 | std/event/: batch/channel/future/group/loop/lock...（epoll/kqueue/io_uring） |
 | 长期维护 | 0.6.0–0.10.1 | 自研 | resume_index 机制贯穿；0.10.1 源码在 src/stage1/ |
-| 移除 | **0.11.0**（2023-08） | — | langref: "temporarily regressed and will be re-introduced" |
+| 移除 | **0.11.0**（2023-08） | — | C++ stage1 **整体删除**（release notes: "the C++ implementation of Zig was deleted"），async 语义随 stage1 消失，无独立 diff |
+| 语法层存续 | **0.10.1–0.14.1** | 语法全链路保留 | stage2 的 lib/std/zig 中 Ast(22–23处)/AstGen(25处)/Parse(5处) 的 async 节点；Sema 报错 "async has not been implemented in the self-hosted compiler yet"（0.11.0:2242→0.14.1:2432）；行为测试 1911 行全 SkipZigTest |
+| 语法层删除 | **0.15.0**（2025） | — | Ast/AstGen/Parse/tokenizer 的 async 归零；Sema 报错残留至 0.15.2（:2478） |
+| 残留清除 | **0.16-dev** PR #24362（2025-07-08） | — | 删除 async/await 关键字 token、@frameSize、Sema 报错、旧测试文件 |
+
+> ★ 2026-08 用 GitHub API 实证，详见 `docs/history-verification.md`。
 
 ## 0.4.0（LLVM coro 时代）用的 intrinsic 清单
 
@@ -80,4 +85,5 @@ promise / resume / save / size.i / suspend        ← 共 12 个
    依然可行（作为备选/对照），并验证了目标语义（零分配、awaiter 链、帧嵌套）。
 3. **stage1 源码（0.10.1，src/stage1/）= 自研路线的完整图纸**：ir.cpp 的 spill
    决策、analyze.cpp 的帧构建、codegen.cpp 的挂起/await/恢复渲染。
-4. 移植清单：0.5.0 重写 diff（0.4.0→0.5.0）+ 0.11.0 移除 diff + 0.10.1 最终形态。
+4. 移植源：0.5.0 重写 diff（0.4.0→0.5.0）+ 0.10.1 stage1 最终形态（**语义图纸**）；
+   ~~0.11.0 移除 diff~~（已实证无意义）；+ **0.14.1 语法层**（语法移植源，同架构、只隔一次删除）。
