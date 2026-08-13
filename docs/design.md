@@ -56,13 +56,13 @@ LLVM / x86_64 / aarch64 / ... 后端（零协程特殊支持）
 const Frame = struct {
     // ① 索引：偶数 2k=在挂起点 k 恢复，奇数 2k+1=在挂起点 k 销毁，全1=已完成
     index: IndexInt,
-    // ② await 链（见 2.4）
-    awaiter: ?*FrameHeader,        // 通用帧头指针（类型擦除的最小单位）
-    // ③ 返回值槽（RLS）：无返回值时整个字段省略
+    // ② 返回值槽（RLS）：无返回值时整个字段省略
     result_loc: ?*ReturnType,
-    // ④ 跨挂起存活的局部变量（一期=全部 locals，二期=liveness 筛选）
+    // ③ 跨挂起存活的局部变量（一期=全部 locals，二期=liveness 筛选）；
+    //    含内嵌子帧（await 的对象）与参数槽（见 docs/execution-model.md §4.3）
     locals: LocalsStruct,
 };
+// 无 awaiter 字段、无原子状态（嵌套下潜模型，单线程驱动）
 ```
 
 **IndexInt 选择算法**（挂起点数 n comptime 已知）：
@@ -85,7 +85,7 @@ IndexInt = N ≤ 2^8  ? u8 :
 | 方案 | 帧大小 |
 |---|---|
 | Zig stage1（fn_ptr+usize 索引+awaiter+全 locals） | ≈ 40 字节 |
-| 本方案（u8 索引+awaiter+locals） | ≈ 16 字节 |
+| 本方案（u8 索引+locals，无 awaiter） | ≈ 8 字节 |
 
 ### 2.2 函数切分：状态机构建（核心变换）
 
@@ -138,42 +138,27 @@ suspend fn f() void {
 }
 ```
 
-### 2.4 await：awaiter 链（stage1 协议的直译）
+### 2.4 await 与执行权传递：嵌套下潜模型（2026-08 修订）
 
-```zig
-fn await(f: *Frame(T)) T {
-    if (f.done()) return f.result_loc.*;          // 快路径
-    // 慢路径：把自己注册为 f 的 waiter
-    current.index = RESUME_AT_AWAIT;              // 本帧先可恢复
-    f.result_loc = &result_slot;                  // 结果写入位置（RLS）
-    const prev = atomicXchg(&f.awaiter, current); // ★ 原子注册（三态）
-    switch (prev) {
-        null      => suspend_current();           // 挂起自己，等 f 唤醒
-        ALL_ONES  => return f.result_loc.*;       // f 恰已完成 → 无竞态
-        else      => @panic("double await");      // 单 waiter 规则
-    }
-}
-```
+~~原方案（stage1 awaiter 链：三态原子 xchg + 级联唤醒）~~ 已否决。理由：
+① 原子协议竞态是 stage1 最烧脑的部件；② 级联唤醒是反向间接调用链，优化器不友好；
+③ 每帧多一个 awaiter 指针字段。
 
-三态 awaiter 字段：`null`（无人等待）/`ALL_ONES`（已完成）/ 帧指针（waiter）。原子 xchg 同时解决"注册窗口内被提前完成"的竞态（stage1 生产验证 4 年；比 `coro.save` 更彻底）。
+**现行模型**：ztask 思想 × switch 分发（参考 ~/ztask/）——await 子帧**内嵌父帧**，
+yield 沿调用栈**同步传播**，resume 从根**正向重放**（全直接调用，可内联）；
+无注册、无原子、无反向唤醒。await 调用点参数由 pass 做**参数提升**（首次求值入子帧槽，重放传槽值），
+副作用恰好一次。完整语义（AIR 形态、销毁、限制）见 `docs/execution-model.md`。
 
-### 2.5 完成与级联唤醒
+### 2.5 完成与唤醒
 
-```zig
-// 段 n（自然完成）：
-run_defers_in_scope();                            // 语言级清理
-const w = atomicXor(&f.awaiter, ALL_ONES);        // 标记完成，取回 waiter
-f.index = ALL_ONES;
-if (w != null) resume(w);                         // ★ 级联唤醒（stage1 用尾调用）
-```
+自然完成：defers 逆序执行 → index = ALL_ONES → 沿调用栈返回（父在 await 检查点发现 done，
+取结果继续）。**无级联唤醒**——"唤醒"由下次 resume 的正向下潜天然完成。
 
-唤醒是嵌套调用（栈深 = 链深）——switched 风格的固有代价；如需平栈，二期可加 best-effort tail call（stage1 正是这么做的：locals 已 spill，tail call 安全）。
+### 2.6 帧生命周期与销毁
 
-### 2.6 帧生命周期与级联销毁
-
-- 值类型帧**禁止复制**（子帧的 awaiter 可能指向父帧内部，memcpy 会破坏）；传递一律取指针。
-- 规则（拟）：帧离开作用域时若未完成 → **自动 destroy**（跑 defers，级联销毁子帧）；或一期先报编译错误，二期再上自动 destroy。
-- 级联：destroy(f) 的奇数路径在跑完 defers 后，对 locals 里所有未完成的子帧递归 destroy。
+- 值类型帧**禁止复制**（帧含内嵌子帧，浅拷贝破坏状态）；传递一律取指针。
+- 规则（拟）：帧离开作用域时若未完成 → **自动 destroy**（跑 defers，递归销毁子帧）；或一期先报编译错误，二期再上自动 destroy。
+- 销毁：destroy(f) 跑完 defers 后，对 locals 里所有未完成的**内嵌子帧**递归 destroy（正向递归，无级联，见 docs/execution-model.md §4.5）。
 
 ### 2.7 spill 决策（帧最小化的核心算法）
 
@@ -215,5 +200,5 @@ if (w != null) resume(w);                         // ★ 级联唤醒（stage1 �
 
 1. errdefer 是否属于 destroy 路径（"取消"是否算错误）？
 2. 帧离开作用域未完成：编译错误 vs 自动 destroy？
-3. awaiter 字段能否按"永不被 await"的逃逸分析省略？
+3. ~~awaiter 字段能否按"永不被 await"的逃逸分析省略~~ —— 已随嵌套下潜模型移除（无 awaiter 字段）。
 4. suspend 表达式的值语义（`const x = suspend f()` 之类语法形态）。

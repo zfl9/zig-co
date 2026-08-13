@@ -13,7 +13,10 @@
    4 年；GCC 10–16 同样是前端自建帧布局。**前端自建帧布局是行业收敛形态**。
 3. **方案**：AIR 层自研状态机 lowering（帧=Sema 构建的普通 struct，切段+分发器），
    一份实现全后端共享，零 LLVM 版本耦合。详见 `docs/design.md`。
-4. **语法层现状（2026-08 GitHub API 实证）**：stage2 的 async 语法层（lib/std/zig 的
+4. **执行模型（2026-08 定型）**：嵌套执行权传递（ztask 思想 × switch 分发）——await 子帧
+   内嵌父帧、yield 沿调用栈同步传播、resume 从根正向重放（全直接调用，可内联）；
+   无 awaiter 链、无原子协议、无级联唤醒。详见 `docs/execution-model.md`。
+5. **语法层现状（2026-08 GitHub API 实证）**：stage2 的 async 语法层（lib/std/zig 的
    tokenizer/Parse/Ast/AstGen/Zir）从 0.10.1 保留到 0.14.1，**0.15.0 删除，0.15.2 已无任何
    async 语法**（连关键字都没有）；语义层从未实现（Sema 报错残留至 0.15.2 `Sema.zig:2478`）。
    → 语法层移植源 = **0.14.1**（同架构、只隔一次删除）；原计划的"挖 0.11.0 diff"已实证无意义。
