@@ -1,2 +1,12 @@
-work/
+# 构建产物与临时文件
+work/zig-src/build/
+work/zig-src/.zig-cache/
+work/zig-src/.git-official/
+work/build.log
+work/build.pid
+work/fetch.log
+work/*.o
+work/BUILD_DONE
+
+# zig 符号链接(指向 work/zig-src/build/stage3/bin/zig)
 /zig
