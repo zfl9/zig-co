@@ -1,0 +1,72 @@
+# 编译器构建指南（zig 0.15.2）
+
+> 日期：2026-08-13，本机（WSL2 / Ubuntu 24.04）实测验证。
+> 产物：`work/zig-src/build/stage3/bin/zig`（改过的编译器），用于开发与测试。
+
+## 1. 环境要求（已验证全套就位）
+
+| 依赖 | 版本 | 用途 |
+|---|---|---|
+| zig | 0.15.2 | 引导编译器（自举链的起点） |
+| cmake | ≥ 3.15（实测 3.28.3） | 构建驱动 |
+| gcc / g++ | 14.x | 编译 zig2 的 C++ 桥接（zig_llvm.cpp 等） |
+| llvm-20-dev | 20.1.8 | zig 与 LLVM **major 20 绑定**（`find_package(llvm 20)`） |
+| clang-20 + **libclang-20-dev** | 20.1.8 | clang 运行时 + 头文件（缺 dev 包会 NOTFOUND） |
+| lld-20 + **liblld-20-dev** | 20.1.8 | lld 运行时 + 头文件（缺 dev 包会 NOTFOUND） |
+
+安装（需 sudo）：
+
+```bash
+sudo apt install cmake llvm-20-dev clang-20 libclang-20-dev lld-20 liblld-20-dev
+```
+
+## 2. 构建步骤
+
+```bash
+cd work/zig-src
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DZIG_SHARED_LLVM=on -DZIG_EXTRA_BUILD_ARGS="-j8"
+cmake --build build -j 8
+# 产物：build/stage3/bin/zig
+```
+
+### 选项说明
+
+| 选项 | 作用 | 备注 |
+|---|---|---|
+| `-DZIG_SHARED_LLVM=on` | 动态链接系统 `libLLVM-20.so` | 本地开发推荐：链接快、二进制小、峰值内存低。静态链接是官方 release 的打包选择，开发不需要 |
+| `-DZIG_EXTRA_BUILD_ARGS="-j8"` | zig build 层并行度 | **必须粘连写 `-j8`**（zig build runner 只认 `-j<N>`；cmake 传 `"-j;8"` 会被分号拆坏，报 `unable to parse jobs count ''`） |
+| `cmake --build -j 8` | cmake 层并行度（编译 zig2 的 C/C++） | 与 zig 层分开控制，两层都限 8 |
+| `-DCMAKE_BUILD_TYPE=Release` | zig2 为 Release；stage3 默认 ReleaseFast | 调试编译器可加 `-DZIG_RELEASE_SAFE=on`（ReleaseSafe 带断言，编译时间相近） |
+
+## 3. 资源预算（实测，20 核 / -j8）
+
+| 项 | 数据 |
+|---|---|
+| 磁盘：源码树 + build 目录 | 327MB + 约 4–8GB（Release）；Debug 翻倍 |
+| 内存峰值 | 约 6–8GB（8 线程）；LLD 链接 zig2 时单进程 2–4GB |
+| 全量时间 | zig2（C++ 桥）约 8 分钟；stage3（zig2 build 全量自举）约 15–25 分钟；**合计 25–35 分钟** |
+| 增量时间 | 改 `src/*.zig` / `lib/std/zig/*.zig` 后重跑 `cmake --build build -j 8`，**约 1–3 分钟** |
+
+## 4. 构建产物
+
+| 产物 | 说明 |
+|---|---|
+| `build/zig2` | bootstrap 编译器（C++ 桥 + wasm2c 转换的 zig1） |
+| `build/stage3/bin/zig` | **最终编译器**（自举：zig2 用 zig 源码全量编译出） |
+| `build/zig1.c` / `zig2.c` | wasm2c 中间产物（自动生成，勿改） |
+
+## 5. 踩坑记录（2026-08-13）
+
+1. **缺 cmake**：pip 用户级安装被 PEP 668 拒绝（externally-managed）；最终系统 apt 安装。
+2. **缺 `libclang-20-dev` / `liblld-20-dev`**：运行时包在但头文件包缺，cmake `find_package(clang 20)` / `find_package(lld 20)` 报 NOTFOUND（`CLANG_INCLUDE_DIRS` / `LLD_LIBRARIES`）。
+3. **`ZIG_EXTRA_BUILD_ARGS` 传 `-j`**：`"-j;8"` 被 cmake 分号拆成两个参数、`8` 丢失，zig build 报 `unable to parse jobs count ''`；改粘连 `-j8` 解决（build_runner 帮助原文 `-j<N>`）。
+4. **LLVM 版本**：0.15.2 绑 major 20；本机 20.1.8 与官方 release 的 20.1.2 同系列、ABI 兼容，无需自编 LLVM。
+
+## 6. 后台构建（本项目脚本）
+
+```bash
+work/build.sh     # 完整构建脚本（configure + build + 验证）
+work/build.log    # 日志（完成标记 BUILD_DONE）
+work/build.pid    # 后台 PID
+# 观察：tail -5 work/build.log；判断完成：grep BUILD_DONE work/build.log
+```
