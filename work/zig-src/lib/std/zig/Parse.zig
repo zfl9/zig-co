@@ -2021,13 +2021,6 @@ fn parsePrimaryExpr(p: *Parse) !?Node.Index {
                 .data = undefined,
             });
         },
-        .keyword_resume => {
-            return try p.addNode(.{
-                .tag = .@"resume",
-                .main_token = p.nextToken(),
-                .data = .{ .node = try p.expectExpr() },
-            });
-        },
         .keyword_return => {
             return try p.addNode(.{
                 .tag = .@"return",
