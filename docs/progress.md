@@ -253,6 +253,49 @@ unreachable。**注意**：坑 16 的 key 选择与 Dwarf 路径耦合，两者�
 2. z_call 实现（级联 yield）
 3. 帧方法注入（done/resume/cancel）或 builtin 驱动
 
+## z_yield + 入口分发实施定案（2026-08-14 晚，调研完成待开工）
+
+**结论：z_yield 与 switch 分发必须一起做**（分开无法端到端验证：只有挂起无恢复路径，
+只有分发无挂起点）。另需最小驱动 `@zResume(frame)` builtin 才能端到端验证（帧方法
+注入是二期，builtin 更简单）。
+
+**机制调研（全部确认，无隐藏风险）**：
+- **AIR 块 = 指令索引列表**（`Air.Block.body_len` + trailing 索引，非连续区间）——
+  段块 body 可后填，物理顺序任意（§3.11 前提成立）；`Air.getMainBody` = 主块视图
+- **块占位后填**：官方 post_hoc 机制现成——`ensurePostHoc`（addInst(.block) data=undefined
+  + LabeledBlock + post_hoc_blocks），完成时回填块指令 `data.ty_pl.payload`（指向
+  extra 里 `Air.Block{body_len}` + trailing 索引），模式见 `resolveAnalyzedBlock`
+  （Sema.zig:6083，dbg_inline_block 分支 6118-6130）
+- **块指令 data** = `ty_pl`（`.block => air_datas[inst].ty_pl`，x86_64 CodeGen:65307）
+- **insertInstAsIndex**（Sema.zig:843）支持主块视图插入（O(N)）
+- **switch_br**：`Air.Inst.SwitchBr{cases_len, else_body_len}` + extra（hints + Case
+  {items_len, ranges_len, body_len} + items + body 索引列表）
+
+**实施方案（§3.11 定案）**：
+```
+预扫描 ZIR 数 z_yield（N）→
+分析前占位：block_0..block_N（addInst(.block) + 视图 append）+ switch_br(idx) {
+  0→br b0, 2→br b1, 4→br b2, ...（prong body = [br bk]，br 已生成）} →
+分析函数体：zirSuspendBlock（z_yield）处：编号 k（sema.z_yield_seq）→ 记录段边界
+（block.instructions.len）→ store self.index = 2k → ret 0（yield 信号）→
+分析后：回填段块 body（段 k = 主块视图 [start_k..start_{k+1})，含 store/ret；
+最后段含隐式 ret done）——每段自含终止（ret 后不可达，无落入问题）
+```
+
+**Event 类型**（z_yield 表达式的值）：内建 `union(enum){ none, canceled }`（step3-plan
+§3.5）——一期 z_yield 返回常量 `.none`（普通恢复），不需要帧.event 字段；hello_z 的
+`if (ev == .canceled)` 可编译（false 分支）。
+
+**验证路径**：z_yield+分发 → @zResume builtin → hello_z 端到端（counter 例子：
+spawn → resume 三次 → done）——分三步提交。
+
+**结果位置语义调研（用户提问，已定案接受现状）**：0.15 无"调用者侧"结果位置
+（analyzeCall 无 result_location 参数；Sema.zig:3709 官方 TODO "when functions gain
+result location support"）；被调者侧已有（`return expr` → ret_ptr → `.ret_load`，
+AstGen.zig:8249 / Sema.zig:19026）。z_spawn 帧值返回与官方 `var x = big()` 同级
+（都一趟）；ReleaseFast 下 SROA 消除（min1rf 反汇编 0 memcpy）；参数拷贝是值传递
+语义必需（帧持有独立拷贝）。远期跟进官方 TODO，不自造轮子。
+
 **调试方法沉淀**：
 - `std.debug.print` 在编译器中直接打点（astgen/Sema 两侧对比）
 - gdb 拿崩溃栈（zig2 是 wasm2c 转换的 C，符号可读）
