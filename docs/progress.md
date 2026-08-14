@@ -362,3 +362,87 @@ x86_64 反汇编确认 switch 分发 cmp/je 链正确，每段自含 ret 终止�
 2. 帧方法注入（root.done()/resume() 形态）或 @zResult 读返回值
 3. z_spawn 的 return 值读取验证（result 字段已正确存储，缺读取途径）
 4. hello_z 端到端（改 @zResume 驱动形态）
+
+---
+
+## z_call 实施方案定稿(2026-08-14 深夜,开工前)
+
+**语义**(execution-model §4.3 + ztask z_call 宏):z_call 点 = 挂起点(与 z_yield 统一编号)。
+首次执行:求值参数→存子帧.params(仅一次)→构造子帧→调子 actor→子挂起则父挂起(index=2k)。
+重放:父 index=2k → 重放切片:直接调子 actor(参数从子帧 load)→ 子挂起则父再挂起。
+子完成:父继续(z_call 后代码)。
+
+**AIR 结构(三个新元素,全部官方模式)**:
+```
+段 j-1 切片(case 2(j-1)): [..., z_call#j 前代码, 参数求值, 构造子帧, 调子, cmp_eq(sig,0), cond_br]
+  cond_br then 子块: [store 父.index=2k; ret 0]         ← 挂起(与 z_yield 同款)
+  cond_br else 子块: [br 共享块k]                        ← 完成→继续
+重放子块(case 2k body): [load 子.params, 调子, cmp, cond_br(then/else 同上)]
+共享块 k(block 指令,主块 body 拼接): body = 视图 [b_k+1 .. b_{k+1})  ← z_call 后代码(含 result load)
+```
+- **共享块占位**在主视图 append(边界记录后、result load 前)——共享块 body 跳过占位([b+1..))
+- **主块 body = [0..sw+1) + 占位们**(拼接)——Liveness 反向遍历:占位在 switch_br 后,先注册 ✓(坑 24)
+- **then/else/重放都在子块**(不在主视图)→ 无双重引用(坑 26)、case body 自含终止 ✓
+- **result load** 在共享块 body 入口(z_call 表达式值,use(r) 同区间)——挂起路径不执行 ✓
+- 完成段 case 2(n+1) 仅当最后挂起点是 z_yield;最后挂起点是 z_call 时完成路径在共享块 body(自含 ret)
+- **children 槽**(一期 struct 聚合,二期 union):`children: struct{ c0: F0, c1: F1, ... }`,字段按 z_call 出现顺序
+- **声明分析预扫描**(zirFunc is_z_fn 分支):扫 ZIR 找 z_call(call 系列 tag + packed_modifier)→ 解析 callee(触发子声明分析)→ 收集子帧类型 → 帧类型带 children 字段
+- **字段索引**:result 3→4(structFieldPtr 按名字,无需改;仅 setup 的 index_0 手动构造,不变)
+- 限制:z_call 同 z_yield 仅顶层;目标须直接函数名(预扫描解析失败即报错)
+
+---
+
+## 🎉 里程碑:z_call 嵌套调用端到端全链路打通(2026-08-15 04:20 公司机)
+
+**测试矩阵(全绿)**:
+```
+min9:  parent z_call child(41)(child 1 挂起点)        s1=1 s2=1 s3=1  ✓ Debug+RF
+min10: child 2 挂起点(级联挂起)                        s1=0 s2=1 s3=1 s4=1 ✓ Debug+RF
+min11: 三层嵌套 root→mid→leaf(各 1 z_call)             resumes=2 ✓ Debug+RF
+min12: 两层 root→leaf                                    resumes=2 ✓ Debug+RF
+min13: z_call 子函数无挂起点(立即完成)                  resumes=1 ✓ Debug+RF
+min15/16: 嵌套 z_call + print                            ✓ Debug+RF
+min5/6/7: z_yield 回归(纯 z_yield 无 z_call 路径)        ✓ Debug+RF
+n2: 普通代码回归(hi 42)                                  ✓
+min8: 循环内 z_yield 报错                                ✓
+```
+
+**z_call 编译形态(最终定案,与 docs 前半部分定案不同——Liveness 机制研究后重构)**:
+```
+主块: [prologue(bitcast, index_ptr), block_entry{loop{[load index, switch_br]}}]
+case 0(首次): [z_call#1 前代码 + 首次代码(参数求值/构造子帧/调子/cmp/cond_br)]
+  cond_br: then=[store 父.index=2k; ret 0](挂起)  else=[store 父.index=2k; repeat loop](重新分发!)
+case 2k(重放): 重放子块(自包含指针链)[load 子.params, 调子, cmp, cond_br]
+  cond_br: then=[store 父.index=2k; ret 0]  else=[后代码区间 [b_{k-1}..b_k)](finalize 回填)]
+case 2j(z_yield): 视图切片 [b_{j-1}..b_j)
+```
+
+**关键机制(从 Liveness/LLVM 源码逐行确认)**:
+1. **br(block) = 跳 block 之后**(parent_bb),不是 body 开头——不能用于"进入共享块"
+2. **block scope 生命周期** = 分析该 block 指令期间(其 body 的 analyzeBody 内)——br 目标必须是"br 所在 body 链的祖先块"(官方 loop/if join 模式)
+3. **repeat(loop) = 跳 loop body 开头**——用于"重新分发"(case 0 done 后)
+4. **loop 的 load 必须在 loop body 内**(repeat 后重新求值!!)
+5. Liveness Verify:非 noreturn 的 block 必须被 br 引用;loop 必须被 repeat 引用
+
+### 坑 28-33(本次)
+
+- **坑 28(重大!)**：z 映射(z_fn_frame_ty/z_fn_user_ret_ty)用「文件局部 ZIR 指令索引」作 key——**多文件(含 std 库)索引冲突**——Io.Limit.limited 被误判为 z_fn(帧类型合成+actor 化)→ Release 下 std 编译炸("expected enum, found u32",dest_ty 被 z 状态污染)。**修复**：key 改全局 `TrackedInst.Index`(trackZir / zirBodyInstUnordered 不 resolve)。
+- **坑 29**：switch 的 load index 在 loop 外 → repeat 后不重新 load → 永远分发 case 0(死循环,strace 显示纯用户态循环)。**load 移进 loop body**。
+- **坑 30**：block_entry(无 br 引用)被 Liveness Verify 的 fetchRemove 崩("use null")——**非 noreturn block 必须被 br 引用;改 block_entry ty=noreturn**(函数以无限分发 loop 结束)。
+- **坑 31**：无挂起点的 z_fn 没 bitcast self→*Frame,但 actor 体仍访问帧字段 → codegen fieldPtr 对 *anyopaque 崩。**修复**：无挂起点时也生成 bitcast。
+- **坑 32**：Liveness 主分析结束断言 live_set.count()==0——case 间跨 body 引用(重放子块用 case0 的指针)导致残留(主块无法吸收 case body 内的定义)。**修复**：重放子块/后代码区间的指针链**自包含**(各自重新生成 children/c0/params/result 指针);index 指针提升到 prologue(主块可吸收)。
+- **坑 33**：writeLoopInfo 断言 loop 必须有匹配 repeat——纯 z_yield 函数无 repeat → **无 z_call 时不用 loop 包装**(setup 按 has_z_call 分支)。
+
+### 其他
+
+- 帧布局:`{ index: u32, canceled: bool, params, children: struct{c0..}, result }`——auto 布局会**重排字段**(index@0,children@4,result@16,canceled@20)——字段访问一律用**名字查找**(structFieldPtr),只有 index 用 index_0(首个字段固定)。
+- children 一期 = struct 聚合(Σ 子帧大小);二期改 union(单槽 max)。
+- z_call 的 done 路径经「repeat 重新分发 → case 2k 重放(子 actor 幂等重放)→ else 区间」——子立即完成时多一次 actor 调用(正确性优先)。
+
+### 下一步
+
+1. 帧方法注入(root.done()/resume()/cancel())或 @zResult 读返回值
+2. children 改 union(内存复用)
+3. 多 z_call 点(互斥槽复用,一期已支持——每个 z_call 一个 c 字段)
+4. z_call 嵌套限制放宽(循环/if 内)
+5. hello_z 端到端例子

@@ -2836,9 +2836,11 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
     const fn_ty_info = zcu.typeToFunc(fn_ty).?;
 
     // z_fn: the function type's return type is the yield signal (u8); restore
-    // the user-declared return type for `return` statement checking.
-    const fn_zir_inst = func.zirBodyInstUnordered(ip).resolve(ip) orelse return error.AnalysisFail;
-    const user_ret_ty: ?InternPool.Index = zcu.z_fn_user_ret_ty.get(@intFromEnum(fn_zir_inst));
+    // the user-declared return type for `return` statement checking. The map
+    // keys are global TrackedInst indexes (file-local ZIR indexes would
+    // collide across files, e.g. with std library functions).
+    const fn_tracked = func.zirBodyInstUnordered(ip);
+    const user_ret_ty: ?InternPool.Index = zcu.z_fn_user_ret_ty.get(@intFromEnum(fn_tracked));
     const fn_ret_ty: Type = if (user_ret_ty) |ret_ty|
         Type.fromInterned(ret_ty)
     else
@@ -2923,7 +2925,7 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
     const is_z_fn_analysis = user_ret_ty != null;
     if (is_z_fn_analysis) {
         sema.func_is_z_fn = true;
-        sema.z_frame_ty = Type.fromInterned(zcu.z_fn_frame_ty.get(@intFromEnum(fn_zir_inst)).?);
+        sema.z_frame_ty = Type.fromInterned(zcu.z_fn_frame_ty.get(@intFromEnum(fn_tracked)).?);
     }
     for (fn_info.param_body[0..src_params_len], 0..) |inst, zir_param_index| {
         const gop = sema.inst_map.getOrPutAssumeCapacity(inst);
@@ -2967,16 +2969,35 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
     inner_block.error_return_trace_index = error_return_trace_index;
 
     // z_fn: install the entry dispatch (prologue) before analyzing the body.
-    // Pre-scan the ZIR for `z_yield` points; if any, we emit the actor's
-    // entry switch (index -> segment blocks) and reserve the segment block
-    // placeholders. The segment bodies are back-filled after the body has
-    // been analyzed (their instruction lists are slices of the main view).
+    // Pre-scan the ZIR for suspend points (z_yield + z_call); if any, we emit
+    // the actor's entry switch (index -> segment blocks) and reserve the
+    // shared-block placeholders. The case bodies are back-filled after the
+    // body has been analyzed (their instruction lists are slices of the main
+    // view, or replay sub-block lists for z_call points).
     var z_yield_count: u32 = 0;
+    var z_has_call = false;
     if (is_z_fn_analysis) {
         sema.z_main_block = &inner_block;
-        z_yield_count = countZYields(zir);
+        const fn_zir_inst = fn_tracked.resolve(ip) orelse return error.AnalysisFail;
+        const susp = countZSuspends(&sema, fn_zir_inst);
+        z_yield_count = susp.n;
+        z_has_call = susp.has_z_call;
         if (z_yield_count != 0) {
-            try setupZFnDispatch(&sema, &inner_block, z_yield_count);
+            try setupZFnDispatch(&sema, &inner_block, z_yield_count, z_has_call);
+        } else {
+            // A z_fn with no suspend points still accesses frame fields (e.g.
+            // the result slot); bitcast self (*anyopaque) -> *Frame.
+            const frame_ptr_ty = try sema.pt.singleMutPtrType(sema.z_frame_ty);
+            const bitcast_idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
+            try sema.air_instructions.append(gpa, .{
+                .tag = .bitcast,
+                .data = .{ .ty_op = .{
+                    .ty = Air.internedToRef(frame_ptr_ty.toIntern()),
+                    .operand = sema.z_frame_ptr,
+                } },
+            });
+            try inner_block.instructions.append(gpa, bitcast_idx);
+            sema.z_frame_ptr = bitcast_idx.toRef();
         }
     }
 
@@ -3013,10 +3034,13 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
 
     // Copy the block into place and mark that as the main block. For z_fn
     // actors with a dispatch, the main block contains only the prologue
-    // (args, error trace, bitcast, index load, switch_br); the segment
-    // instructions live exclusively in the switch's case bodies (they are
+    // (args, error trace, bitcast, index load, block_entry); the loop and the
+    // entry switch live inside the block_entry/loop extra bodies, and the
+    // segment instructions exclusively in the switch's case bodies (they are
     // referenced from the case extra, never from the main body).
-    const main_body_len: usize = if (sema.func_is_z_fn and z_yield_count != 0)
+    const main_body_len: usize = if (sema.func_is_z_fn and z_yield_count != 0 and z_has_call)
+        @intFromEnum(sema.z_block_entry_inst) + 1
+    else if (sema.func_is_z_fn and z_yield_count != 0)
         sema.z_sw_pos + 1
     else
         inner_block.instructions.items.len;
@@ -3070,21 +3094,35 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
     };
 }
 
-/// Count the `z_yield` points in a function body's ZIR (suspend_block with an
-/// empty body: exactly one `break_inline`). Must match `zirSuspendBlock`'s
-/// `is_z_yield` test exactly.
-fn countZYields(zir: Zir) u32 {
+/// Count the suspend points in a function body's ZIR: `z_yield` (suspend_block
+/// with exactly one `break_inline`) plus `z_call` (a `.call` instruction with
+/// `.z_call_kw` modifier). Returns (suspend point count, has z_call). Must
+/// match `zirSuspendBlock` / `zirZCall` exactly.
+fn countZSuspends(sema: *Sema, func_inst: Zir.Inst.Index) struct { n: u32, has_z_call: bool } {
+    const fn_info = sema.code.getFnInfo(func_inst);
+    const body = fn_info.body;
     var count: u32 = 0;
-    for (zir.instructions.items(.tag), 0..) |tag, i| {
-        if (tag != .suspend_block) continue;
-        const inst_data = zir.instructions.items(.data)[i].pl_node;
-        const extra = zir.extraData(Zir.Inst.Block, inst_data.payload_index);
-        const body = zir.bodySlice(extra.end, extra.data.body_len);
-        if (body.len == 1 and zir.instructions.items(.tag)[@intFromEnum(body[0])] == .break_inline) {
-            count += 1;
+    var has_z_call = false;
+    for (body) |zinst| {
+        const tag = sema.code.instructions.items(.tag)[@intFromEnum(zinst)];
+        if (tag == .suspend_block) {
+            const inst_data = sema.code.instructions.items(.data)[@intFromEnum(zinst)].pl_node;
+            const extra = sema.code.extraData(Zir.Inst.Block, inst_data.payload_index);
+            const sb_body = sema.code.bodySlice(extra.end, extra.data.body_len);
+            if (sb_body.len == 1 and sema.code.instructions.items(.tag)[@intFromEnum(sb_body[0])] == .break_inline) {
+                count += 1;
+            }
+        } else if (tag == .call) {
+            const inst_data = sema.code.instructions.items(.data)[@intFromEnum(zinst)].pl_node;
+            const extra = sema.code.extraData(Zir.Inst.Call, inst_data.payload_index);
+            const modifier: std.builtin.CallModifier = @enumFromInt(extra.data.flags.packed_modifier);
+            if (modifier == .z_call_kw) {
+                count += 1;
+                has_z_call = true;
+            }
         }
     }
-    return count;
+    return .{ .n = count, .has_z_call = has_z_call };
 }
 
 /// z_fn entry dispatch: emit, at the top of the main block view,
@@ -3092,7 +3130,7 @@ fn countZYields(zir: Zir) u32 {
 /// whose case bodies directly reference the segment instruction lists
 /// (0 -> segment 0, 2 -> segment 1, ..., 2N -> segment N). The case bodies are
 /// back-filled by `finalizeZFnDispatch` once the main view is complete.
-fn setupZFnDispatch(sema: *Sema, inner_block: *Sema.Block, n: u32) Zcu.SemaError!void {
+fn setupZFnDispatch(sema: *Sema, inner_block: *Sema.Block, n: u32, has_z_call: bool) Zcu.SemaError!void {
     _ = n; // reserved for the per-segment dispatch (cases built by finalize)
     const pt = sema.pt;
     const gpa = sema.gpa;
@@ -3113,7 +3151,10 @@ fn setupZFnDispatch(sema: *Sema, inner_block: *Sema.Block, n: u32) Zcu.SemaError
     sema.z_frame_ptr = bitcast_idx.toRef();
 
     // 2. load self.index (u32). The frame layout is synthesized by us with a
-    //    fixed field order: 0=index, 1=canceled, 2=params, 3=result.
+    //    fixed field order: 0=index, 1=canceled, 2=params, 3=children,
+    //    4=result. The index pointer itself is also kept for the suspend
+    //    points (z_yield/z_call) to store into: keeping its definition in the
+    //    main block body lets Liveness absorb the loop-live set at it.
     try sema.z_frame_ty.resolveLayout(pt);
     const index_ptr_ty = try pt.singleMutPtrType(Type.u32);
     const index_ptr: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
@@ -3125,6 +3166,39 @@ fn setupZFnDispatch(sema: *Sema, inner_block: *Sema.Block, n: u32) Zcu.SemaError
         } },
     });
     try inner_block.instructions.append(gpa, index_ptr);
+    sema.z_index_ptr = index_ptr.toRef();
+
+    // 3. If the function has z_calls, wrap the switch in
+    //    block_entry{loop{switch_br}}. The block/loop bodies are back-filled
+    //    by finalize. Case bodies may `repeat` the loop to re-dispatch
+    //    (z_call's first-entry done path); the loop's Liveness scope is what
+    //    makes those repeats legal. The main block body ends right after
+    //    block_entry (the loop and switch live inside their extra bodies).
+    //    A pure-z_yield function has no repeats, so the loop wrapper is
+    //    omitted (Liveness requires every loop to have a matching repeat).
+    if (has_z_call) {
+        const block_entry_inst: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
+        try sema.air_instructions.append(gpa, .{
+            .tag = .block,
+            .data = .{ .ty_pl = .{ .ty = Air.internedToRef(Type.noreturn.toIntern()), .payload = 0 } },
+        });
+        try inner_block.instructions.append(gpa, block_entry_inst);
+        sema.z_block_entry_inst = block_entry_inst;
+
+        const loop_inst: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
+        try sema.air_instructions.append(gpa, .{
+            .tag = .loop,
+            .data = .{ .ty_pl = .{ .ty = Air.internedToRef(Type.noreturn.toIntern()), .payload = 0 } },
+        });
+        try inner_block.instructions.append(gpa, loop_inst);
+        sema.z_loop_inst = loop_inst;
+    }
+
+    // 4. The index load and the switch_br instruction itself. The load is
+    //    *inside* the loop body (with the switch): on `repeat` (a z_call's
+    //    first-entry done path re-dispatches), the index is re-loaded so the
+    //    switch sees the updated value. The loop body is back-filled by
+    //    finalize as [load, switch_br].
     const load_idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
     try sema.air_instructions.append(gpa, .{
         .tag = .load,
@@ -3134,21 +3208,16 @@ fn setupZFnDispatch(sema: *Sema, inner_block: *Sema.Block, n: u32) Zcu.SemaError
         } },
     });
     try inner_block.instructions.append(gpa, load_idx);
-    const idx_load = load_idx.toRef();
 
-    // 3. The switch_br instruction itself (in the main view). Its payload
-    //    (pointing at the SwitchBr extra) is back-filled by finalize: the
-    //    extra area must be written *after* body analysis, because the
-    //    analysis itself appends to air_extra and would otherwise break the
-    //    fixed-offset layout the switch reader expects.
     const sw_inst: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
     try sema.air_instructions.append(gpa, .{
         .tag = .switch_br,
-        .data = .{ .pl_op = .{ .operand = idx_load, .payload = 0 } },
+        .data = .{ .pl_op = .{ .operand = load_idx.toRef(), .payload = 0 } },
     });
     try inner_block.instructions.append(gpa, sw_inst);
     sema.z_sw_pos = inner_block.instructions.items.len - 1;
     sema.z_sw_inst = sw_inst;
+    sema.z_index_load_inst = load_idx;
 }
 
 /// Back-fill the switch's case bodies: case k's body is the main view slice
@@ -3159,15 +3228,26 @@ fn finalizeZFnDispatch(sema: *Sema, inner_block: *Sema.Block, n: u32) Zcu.SemaEr
     const gpa = sema.gpa;
     const view = inner_block.instructions.items;
     const boundaries = sema.z_yield_boundaries.items;
+    const kinds = sema.z_suspend_kinds.items;
     assert(boundaries.len == n);
+    assert(kinds.len == n);
 
     // start_0 = switch_br position + 1 (the prologue ends at the switch).
     const sw_idx = sema.z_sw_pos;
 
+    // Case layout: case 0 = [sw+1, b0); case 2j (suspend point j, 1-based):
+    //   z_yield -> [b_{j-1}, b_j) (last one extends to the end of the view),
+    //   z_call -> its replay sub-block list. There are always n+1 cases
+    //   (0, 2, ..., 2n); the last case is the final segment (implicit done)
+    //   for a trailing z_yield, or the last z_call's replay body.
     const cases_len = n + 1;
     const hints_len = std.math.divCeil(u32, cases_len + 1, 10) catch unreachable;
+    const replay_bodies = sema.z_call_replay_bodies.items;
+
+    // Extra space needed: SwitchBr + hints + per-case (Case + item + body)
+    // + the entry wrapper extras + the replay cond_br extras.
     try sema.air_extra.ensureUnusedCapacity(gpa, @typeInfo(Air.SwitchBr).@"struct".fields.len +
-        hints_len + (1 + 1 + 1 + 1) * cases_len + view.len);
+        hints_len + (1 + 1 + 1 + 1) * cases_len + view.len + (1 + 1) * 2 + 2);
     const payload = sema.addExtraAssumeCapacity(Air.SwitchBr{
         .cases_len = cases_len,
         .else_body_len = 0,
@@ -3183,12 +3263,25 @@ fn finalizeZFnDispatch(sema: *Sema, inner_block: *Sema.Block, n: u32) Zcu.SemaEr
         }
     }
     if ((cases_len + 1) % 10 != 0) sema.air_extra.appendAssumeCapacity(cur_bag);
+
     // Interleaved layout: Case + item + body, per case (matches
     // Air.UnwrappedSwitch.CaseIterator).
-    for (0..n + 1) |seg| {
-        const start: usize = if (seg == 0) sw_idx + 1 else boundaries[seg - 1];
-        const end: usize = if (seg == n) view.len else boundaries[seg];
-        const body_len: u32 = @intCast(end - start);
+    var replay_idx: usize = 0;
+    for (0..cases_len) |seg| {
+        const body: []const Air.Inst.Index = if (seg == 0) blk: {
+            const start = sw_idx + 1;
+            const end = boundaries[0];
+            break :blk view[start..end];
+        } else if (kinds[seg - 1] == .yield) blk: {
+            const start = boundaries[seg - 1];
+            const end: usize = if (seg == n) view.len else boundaries[seg];
+            break :blk view[start..end];
+        } else blk: {
+            const body = replay_bodies[replay_idx];
+            replay_idx += 1;
+            break :blk body;
+        };
+        const body_len: u32 = @intCast(body.len);
         _ = sema.addExtraAssumeCapacity(Air.SwitchBr.Case{
             .items_len = 1,
             .ranges_len = 0,
@@ -3196,13 +3289,53 @@ fn finalizeZFnDispatch(sema: *Sema, inner_block: *Sema.Block, n: u32) Zcu.SemaEr
         });
         const item_val = try sema.pt.intValue(Type.u32, 2 * seg);
         sema.air_extra.appendAssumeCapacity(@intFromEnum(Air.internedToRef(item_val.toIntern())));
-        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(view[start..end]));
+        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(body));
     }
+    assert(replay_idx == replay_bodies.len);
+
     // Point the switch_br at the freshly written extra area.
     sema.air_instructions.items(.data)[@intFromEnum(sema.z_sw_inst)] = .{ .pl_op = .{
         .operand = sema.air_instructions.items(.data)[@intFromEnum(sema.z_sw_inst)].pl_op.operand,
         .payload = payload,
     } };
+
+    // Back-fill the entry wrapper bodies (only when z_calls exist):
+    // block_entry{body=[loop]}, loop{body=[switch_br]}.
+    if (sema.z_call_replay_bodies.items.len != 0) {
+        sema.air_instructions.items(.data)[@intFromEnum(sema.z_block_entry_inst)].ty_pl.payload =
+            sema.addExtraAssumeCapacity(Air.Block{ .body_len = 1 });
+        sema.air_extra.appendAssumeCapacity(@intFromEnum(sema.z_loop_inst));
+        sema.air_instructions.items(.data)[@intFromEnum(sema.z_loop_inst)].ty_pl.payload =
+            sema.addExtraAssumeCapacity(Air.Block{ .body_len = 2 });
+        sema.air_extra.appendAssumeCapacity(@intFromEnum(sema.z_index_load_inst));
+        sema.air_extra.appendAssumeCapacity(@intFromEnum(sema.z_sw_inst));
+    }
+
+    // Back-fill each z_call's replay cond_br: rebuild its extra with the
+    // `then` sub-block (store parent.index; ret 0) and the `else` = the code
+    // after the z_call, [b_{k-1}, b_k) (or to the end of the view for the
+    // last z_call). The cond_br was emitted with an empty else during
+    // analysis; the payload is re-pointed here.
+    const replay_conds = sema.z_call_replay_conds.items;
+    const replay_thens = sema.z_call_replay_thens.items;
+    const call_nos = sema.z_call_suspend_nos.items;
+    for (replay_conds, replay_thens, call_nos) |cond_inst, then_body, kk| {
+        const else_start = boundaries[kk - 1];
+        const else_end: usize = if (kk < n) boundaries[kk] else view.len;
+        try sema.air_extra.ensureUnusedCapacity(gpa, @typeInfo(Air.CondBr).@"struct".fields.len +
+            then_body.len + (else_end - else_start));
+        const cb_payload = sema.addExtraAssumeCapacity(Air.CondBr{
+            .then_body_len = @intCast(then_body.len),
+            .else_body_len = @intCast(else_end - else_start),
+            .branch_hints = .{},
+        });
+        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_body));
+        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(view[else_start..else_end]));
+        sema.air_instructions.items(.data)[@intFromEnum(cond_inst)] = .{ .pl_op = .{
+            .operand = sema.air_instructions.items(.data)[@intFromEnum(cond_inst)].pl_op.operand,
+            .payload = cb_payload,
+        } };
+    }
 }
 
 pub fn createNamespace(pt: Zcu.PerThread, initialization: Zcu.Namespace) !Zcu.Namespace.Index {

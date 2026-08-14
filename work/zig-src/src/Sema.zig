@@ -66,18 +66,47 @@ func_is_naked: bool,
 func_is_z_fn: bool = false,
 z_frame_ptr: Air.Inst.Ref = .none,
 z_frame_ty: Type = .void,
-/// z_fn state: yield point sequence number (1-based; each z_yield gets 2k as
-/// its frame.index value, even numbers only) and the segment boundaries
-/// recorded after each yield's store/ret (main-block view offsets).
+/// z_fn state: yield point sequence number (1-based; each suspend point gets
+/// 2k as its frame.index value, even numbers only; shared between z_yield and
+/// z_call) and the segment boundaries recorded after each suspend action
+/// (main-block view offsets).
 z_yield_seq: u32 = 0,
 z_yield_boundaries: std.ArrayListUnmanaged(u32) = .empty,
-/// z_fn state: the function-body main block, to reject z_yield in nested
-/// blocks (one-pair coroutines only, no loops/branches around yields yet).
-z_main_block: ?*Block = null,
-/// z_fn state: the entry switch_br instruction and its main-view position
-/// (for back-filling the dispatch extra after body analysis).
+/// z_fn state: per-suspend-point kind (in suspend-point order), so that the
+/// finalize pass can build the right case body for each resume point
+/// (z_yield -> view slice, z_call -> replay sub-block).
+z_suspend_kinds: std.ArrayListUnmanaged(enum { yield, call }) = .empty,
+/// z_fn state: the entry switch_br instruction and its main-view position.
+/// The switch is wrapped in block_entry{loop{switch_br}}: case bodies may
+/// `repeat` the loop to re-dispatch (z_call's first-entry done path), and
+/// the loop scope is what makes those repeats legal in Liveness.
 z_sw_inst: Air.Inst.Index = @enumFromInt(0),
 z_sw_pos: usize = 0,
+z_loop_inst: Air.Inst.Index = @enumFromInt(0),
+z_block_entry_inst: Air.Inst.Index = @enumFromInt(0),
+z_index_load_inst: Air.Inst.Index = @enumFromInt(0),
+/// z_fn state: the replay sub-block instruction lists (one per z_call, in
+/// z_call order). Each is the body of the resume case 2k: [load params,
+/// call child, cmp, cond_br]. The cond_br's extra is back-filled by finalize
+/// (its else body is the code-after-the-z_call range).
+z_call_replay_bodies: std.ArrayListUnmanaged([]const Air.Inst.Index) = .empty,
+/// z_fn state: the cond_br instruction inside each replay sub-block and the
+/// `then` sub-block list (store parent.index; ret 0) of that cond_br.
+z_call_replay_conds: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+z_call_replay_thens: std.ArrayListUnmanaged([]const Air.Inst.Index) = .empty,
+/// z_fn state: suspend-point number of each z_call (parallel to
+/// z_call_replay_bodies), for the finalize pass to map a replay cond_br's
+/// else body to the code-after-the-z_call range [b_{k-1}, b_k).
+z_call_suspend_nos: std.ArrayListUnmanaged(u32) = .empty,
+/// z_fn state: how many z_calls have been analyzed (children slot c{count}).
+z_call_count: u32 = 0,
+/// z_fn state: the function-body main block, to reject z_yield/z_call in
+/// nested blocks (one-pair coroutines only, no loops/branches around them yet).
+z_main_block: ?*Block = null,
+/// z_fn state: `struct_field_ptr_index_0` (pointer to self.index), generated
+/// in the prologue so that all suspend points share it. Kept in the main
+/// block body: Liveness can absorb the loop-live set at its definition.
+z_index_ptr: Air.Inst.Ref = .none,
 /// Used to restore the error return trace when returning a non-error from a function.
 error_return_trace_index_on_fn_entry: Air.Inst.Ref = .none,
 comptime_err_ret_trace: *std.array_list.Managed(LazySrcLoc),
@@ -1026,6 +1055,12 @@ pub fn deinit(sema: *Sema) void {
     sema.references.deinit(gpa);
     sema.type_references.deinit(gpa);
     sema.dependencies.deinit(gpa);
+    sema.z_yield_boundaries.deinit(gpa);
+    sema.z_suspend_kinds.deinit(gpa);
+    sema.z_call_replay_bodies.deinit(gpa);
+    sema.z_call_replay_conds.deinit(gpa);
+    sema.z_call_replay_thens.deinit(gpa);
+    sema.z_call_suspend_nos.deinit(gpa);
     sema.* = undefined;
 }
 
@@ -1159,6 +1194,7 @@ pub fn synthesizeZFnFrameType(
     inst: Zir.Inst.Index,
     param_tys: []const InternPool.Index,
     user_ret_ty: InternPool.Index,
+    child_frame_tys: []const InternPool.Index,
 ) CompileError!InternPool.Index {
     // params: struct { p0: T0, p1: T1, ... }
     const param_names = try sema.arena.alloc([]const u8, param_tys.len);
@@ -1167,12 +1203,78 @@ pub fn synthesizeZFnFrameType(
     }
     const params_ty = try synthesizeFieldStruct(sema, block, inst, "zframe_params", param_names, param_tys);
 
-    // frame: struct { index: u32, canceled: bool, params, result }
+    // children: struct { c0: F0, c1: F1, ... } — one slot per z_call target.
+    // Phase 1 uses a struct (sum of child frame sizes); the design says a
+    // single union (max size) — deferred to phase 2.
+    const child_names = try sema.arena.alloc([]const u8, child_frame_tys.len);
+    for (child_names, 0..) |*name, i| {
+        name.* = try std.fmt.allocPrint(sema.arena, "c{d}", .{i});
+    }
+    const children_ty = try synthesizeFieldStruct(sema, block, inst, "zframe_children", child_names, child_frame_tys);
+
+    // frame: struct { index: u32, canceled: bool, params, children, result }
     const index_ty = Type.u32.toIntern();
     const bool_ty = Type.bool.toIntern();
-    const frame_field_names = [_][]const u8{ "index", "canceled", "params", "result" };
-    const frame_field_tys = [_]InternPool.Index{ index_ty, bool_ty, params_ty, user_ret_ty };
+    const frame_field_names = [_][]const u8{ "index", "canceled", "params", "children", "result" };
+    const frame_field_tys = [_]InternPool.Index{ index_ty, bool_ty, params_ty, children_ty, user_ret_ty };
     return synthesizeFieldStruct(sema, block, inst, "zframe", &frame_field_names, &frame_field_tys);
+}
+
+/// Pre-scan the body ZIR for `z_call` targets (a `.call` instruction whose
+/// packed modifier is `.z_call_kw`). Each callee must be a direct function
+/// name reference (`.decl_val`); resolving it triggers the child's
+/// declaration analysis, whose frame type becomes a `children` slot of the
+/// parent frame. Must be consistent with `zirZCall` (same scan order).
+fn scanZCallTargets(
+    sema: *Sema,
+    block: *Block,
+    func_inst: Zir.Inst.Index,
+) CompileError![]const InternPool.Index {
+    const pt = sema.pt;
+    const zcu = pt.zcu;
+    const ip = &zcu.intern_pool;
+    const gpa = sema.gpa;
+
+    const fn_info = sema.code.getFnInfo(func_inst);
+    const body = fn_info.body;
+
+    var result: std.ArrayListUnmanaged(InternPool.Index) = .empty;
+    defer result.deinit(gpa);
+    for (body) |zinst| {
+        const tag = sema.code.instructions.items(.tag)[@intFromEnum(zinst)];
+        if (tag != .call) continue;
+        const inst_data = sema.code.instructions.items(.data)[@intFromEnum(zinst)].pl_node;
+        const extra = sema.code.extraData(Zir.Inst.Call, inst_data.payload_index);
+        const modifier: std.builtin.CallModifier = @enumFromInt(extra.data.flags.packed_modifier);
+        if (modifier != .z_call_kw) continue;
+
+        // The callee must be a direct function name reference (a .decl_val
+        // instruction index in the call's extra).
+        const callee_inst = extra.data.callee.toIndex() orelse
+            return sema.fail(block, block.nodeOffset(inst_data.src_node),
+                "z_call target must be a direct function name (phase 1)", .{});
+        const callee_tag = sema.code.instructions.items(.tag)[@intFromEnum(callee_inst)];
+        if (callee_tag != .decl_val) {
+            return sema.fail(block, block.nodeOffset(inst_data.src_node),
+                "z_call target must be a direct function name (phase 1)", .{});
+        }
+        const func_ref = try sema.zirDeclVal(block, callee_inst);
+        const func_val = try sema.resolveDefinedValue(block, block.nodeOffset(inst_data.src_node), func_ref) orelse
+            return sema.fail(block, block.nodeOffset(inst_data.src_node),
+                "z_call target is not a comptime-known function", .{});
+        switch (ip.indexToKey(func_val.toIntern())) {
+            .func => {},
+            else => return sema.fail(block, block.nodeOffset(inst_data.src_node),
+                "z_call target is not a z_fn", .{}),
+        }
+        const func_idx = func_val.toIntern();
+        const fn_tracked = zcu.funcInfo(func_idx).zirBodyInstUnordered(ip);
+        const frame_ty_idx = zcu.z_fn_frame_ty.get(@intFromEnum(fn_tracked)) orelse
+            return sema.fail(block, block.nodeOffset(inst_data.src_node),
+                "z_call target is not a z_fn (frame type not found)", .{});
+        try result.append(gpa, frame_ty_idx);
+    }
+    return result.toOwnedSlice(gpa);
 }
 
 /// Given a ZIR body which can be exited via a `break_inline` instruction, or a non-inline body which
@@ -5986,12 +6088,11 @@ fn zirSuspendBlock(sema: *Sema, parent_block: *Block, inst: Zir.Inst.Index) Comp
 
     sema.z_yield_seq += 1;
     const k = sema.z_yield_seq;
+    try sema.z_suspend_kinds.append(gpa, .yield);
 
     // 1. Suspend action: store self.index = 2k (even values are resume points).
-    const index_name = try ip.getOrPutString(gpa, pt.tid, "index", .no_embedded_nulls);
-    const index_ptr = try sema.structFieldPtr(parent_block, src, sema.z_frame_ptr, index_name, src, sema.z_frame_ty, true);
     const two_k = try pt.intValue(Type.u32, 2 * k);
-    try sema.storePtr2(parent_block, src, index_ptr, src, Air.internedToRef(two_k.toIntern()), src, .store);
+    try sema.storePtr2(parent_block, src, sema.z_index_ptr, src, Air.internedToRef(two_k.toIntern()), src, .store);
 
     // 2. Return the suspend signal (typed u8 0).
     _ = try parent_block.addUnOp(.ret, Air.internedToRef(try sema.zYieldSignal(0)));
@@ -7059,7 +7160,7 @@ fn zirCall(
     // nested task invocation). They bypass normal call argument checking.
     switch (modifier) {
         .z_spawn_kw => return try sema.zirZSpawn(block, inst, callee_src, call_src, func, callee_ty, args_len),
-        .z_call_kw => return sema.fail(block, call_src, "z_call: not implemented yet (step 3)", .{}),
+        .z_call_kw => return try sema.zirZCall(block, inst, callee_src, call_src, func, callee_ty, args_len),
         else => {},
     }
 
@@ -7163,8 +7264,8 @@ fn zirZSpawn(
         else => return sema.fail(block, callee_src, "z_spawn target is not a z_fn", .{}),
     }
     const func_idx = val_idx;
-    const fn_zir_inst = zcu.funcInfo(func_idx).zirBodyInstUnordered(ip).resolve(ip) orelse return error.AnalysisFail;
-    const frame_ty_idx = zcu.z_fn_frame_ty.get(@intFromEnum(fn_zir_inst)) orelse
+    const fn_tracked = zcu.funcInfo(func_idx).zirBodyInstUnordered(ip);
+    const frame_ty_idx = zcu.z_fn_frame_ty.get(@intFromEnum(fn_tracked)) orelse
         return sema.fail(block, callee_src, "z_spawn target is not a z_fn (frame type not found)", .{});
     const frame_ty = Type.fromInterned(frame_ty_idx);
 
@@ -7233,6 +7334,230 @@ fn zirZSpawn(
 
     // 7. The result is the frame value (copy semantics; frames are plain values).
     return sema.analyzeLoad(block, call_src, frame_ptr, call_src);
+}
+
+/// Implements `z_call child(args)`: a nested z_fn invocation whose frame
+/// lives in the parent frame's `children.c{k}` slot (zero allocation). The
+/// z_call point is a suspend point sharing the numbering with z_yield:
+///
+/// first-entry code (end of the current segment): evaluate args once into
+///   child.params, construct the child frame, call the child actor, and
+///   branch on its yield signal: yield -> parent suspends (index = 2k);
+///   done -> br to the shared block.
+/// replay sub-block (case 2k body): load child.params, call the child actor
+///   again (it resumes from its own index), same branch.
+/// shared block k: the code after the z_call (including the result load).
+///
+/// The child's result is loaded at the top of the shared block; the z_call
+/// expression value is that load (only the done path executes it).
+fn zirZCall(
+    sema: *Sema,
+    block: *Block,
+    inst: Zir.Inst.Index,
+    callee_src: LazySrcLoc,
+    call_src: LazySrcLoc,
+    func: Air.Inst.Ref,
+    callee_ty: Type,
+    args_len: u32,
+) CompileError!Air.Inst.Ref {
+    const pt = sema.pt;
+    const zcu = pt.zcu;
+    const ip = &zcu.intern_pool;
+    const gpa = sema.gpa;
+    const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
+    const extra = sema.code.extraData(Zir.Inst.Call, inst_data.payload_index);
+    const src = block.nodeOffset(inst_data.src_node);
+
+    // Phase 1: only at function-body top level (same as z_yield).
+    if (block != sema.z_main_block) {
+        return sema.fail(block, src, "z_call inside a nested block/if/loop is not supported yet", .{});
+    }
+
+    // 1. Callee must be a comptime-known z_fn.
+    const func_val = try sema.resolveDefinedValue(block, callee_src, func) orelse
+        return sema.fail(block, callee_src, "z_call requires a comptime-known z_fn", .{});
+    const val_idx = func_val.toIntern();
+    switch (ip.indexToKey(val_idx)) {
+        .func => {},
+        else => return sema.fail(block, callee_src, "z_call target is not a z_fn", .{}),
+    }
+    const func_idx = val_idx;
+    const fn_tracked = zcu.funcInfo(func_idx).zirBodyInstUnordered(ip);
+    const child_frame_ty_idx = zcu.z_fn_frame_ty.get(@intFromEnum(fn_tracked)) orelse
+        return sema.fail(block, callee_src, "z_call target is not a z_fn (frame type not found)", .{});
+    const child_frame_ty = Type.fromInterned(child_frame_ty_idx);
+
+    // 2. Argument count check: self + user args == param_types.len.
+    const fn_ty_info = zcu.typeToFunc(callee_ty).?;
+    const user_params = fn_ty_info.param_types.len - 1; // skip self
+    if (args_len != user_params) {
+        return sema.fail(block, call_src, "z_call expected {d} argument(s), found {d}", .{ user_params, args_len });
+    }
+
+    // 3. Suspend-point numbering (shared with z_yield).
+    sema.z_yield_seq += 1;
+    const k = sema.z_yield_seq;
+    try sema.z_suspend_kinds.append(gpa, .call);
+
+    // 4. Child frame pointer: parent frame's children.c{count} slot. The
+    //    children struct's field order matches the z_call scan order.
+    try sema.z_frame_ty.resolveLayout(pt);
+    const children_name = try ip.getOrPutString(gpa, pt.tid, "children", .no_embedded_nulls);
+    const children_ptr = try sema.structFieldPtr(block, src, sema.z_frame_ptr, children_name, src, sema.z_frame_ty, true);
+    const children_ty = sema.typeOf(children_ptr).childType(zcu);
+    const c_name = try std.fmt.allocPrint(sema.arena, "c{d}", .{sema.z_call_count});
+    const c_str = try ip.getOrPutString(gpa, pt.tid, c_name, .no_embedded_nulls);
+    const child_ptr = try sema.structFieldPtr(block, src, children_ptr, c_str, src, children_ty, true);
+
+    // The args body layout (same as zirZSpawn / analyzeArg).
+    const args_body: []const Zir.Inst.Index = @ptrCast(sema.code.extra[extra.end..]);
+
+    // 5. First-entry code: evaluate args into child.params (once), construct
+    //    the child frame, call the child actor.
+    const child_params_name = try ip.getOrPutString(gpa, pt.tid, "params", .no_embedded_nulls);
+    const child_params_ptr = try sema.structFieldPtr(block, src, child_ptr, child_params_name, src, child_frame_ty, true);
+    const child_params_ty = sema.typeOf(child_params_ptr).childType(zcu);
+
+    const args = try sema.arena.alloc(Air.Inst.Ref, args_len + 1);
+    args[0] = child_ptr;
+    for (0..args_len) |arg_index| {
+        const arg_body = if (arg_index == 0) blk: {
+            const start = args_len;
+            const end = @intFromEnum(args_body[0]);
+            break :blk args_body[start..end];
+        } else blk: {
+            const start = @intFromEnum(args_body[arg_index - 1]);
+            const end = @intFromEnum(args_body[arg_index]);
+            break :blk args_body[start..end];
+        };
+        sema.inst_map.putAssumeCapacity(inst, .zero);
+        const arg_ref = try sema.resolveInlineBody(block, arg_body, inst);
+
+        const p_name = try std.fmt.allocPrint(sema.arena, "p{d}", .{arg_index});
+        const p_str = try ip.getOrPutString(gpa, pt.tid, p_name, .no_embedded_nulls);
+        const p_ptr = try sema.structFieldPtr(block, src, child_params_ptr, p_str, src, child_params_ty, true);
+        try sema.storePtr2(block, src, p_ptr, src, arg_ref, src, .store);
+
+        args[arg_index + 1] = arg_ref;
+    }
+
+    // Construct the child frame: index = 0, canceled = false.
+    const index_name = try ip.getOrPutString(gpa, pt.tid, "index", .no_embedded_nulls);
+    const child_index_ptr = try sema.structFieldPtr(block, src, child_ptr, index_name, src, child_frame_ty, true);
+    try sema.storePtr2(block, src, child_index_ptr, src, .zero, src, .store);
+    const canceled_name = try ip.getOrPutString(gpa, pt.tid, "canceled", .no_embedded_nulls);
+    const child_canceled_ptr = try sema.structFieldPtr(block, src, child_ptr, canceled_name, src, child_frame_ty, true);
+    try sema.storePtr2(block, src, child_canceled_ptr, src, .bool_false, src, .store);
+
+    const args_info: CallArgsInfo = .{ .resolved = .{
+        .src = src,
+        .args = args,
+    } };
+    const sig = try sema.analyzeCall(block, func, callee_ty, callee_src, src, .auto, false, args_info, null, .call);
+
+    // 6. The suspend branch: store parent.index = 2k; ret 0. The done branch
+    //    (first entry): store parent.index = 2k and `repeat` the dispatch
+    //    loop, so that the entry switch re-dispatches to the replay case 2k,
+    //    which calls the (now completed) child once more and then falls into
+    //    the code after the z_call.
+    const zero_sig = Air.internedToRef(try sema.zYieldSignal(0));
+    const two_k = try pt.intValue(Type.u32, 2 * k);
+    const two_k_ref = Air.internedToRef(two_k.toIntern());
+
+
+    var then_block = block.makeSubBlock();
+    defer then_block.instructions.deinit(gpa);
+    try sema.storePtr2(&then_block, src, sema.z_index_ptr, src, two_k_ref, src, .store);
+    _ = try then_block.addUnOp(.ret, zero_sig);
+
+    var else_block = block.makeSubBlock();
+    defer else_block.instructions.deinit(gpa);
+    try sema.storePtr2(&else_block, src, sema.z_index_ptr, src, two_k_ref, src, .store);
+    _ = try else_block.addInst(.{ .tag = .repeat, .data = .{ .repeat = .{
+        .loop_inst = sema.z_loop_inst,
+    } } });
+
+    // cmp_eq(signal, 0) then cond_br: true (yield) -> then block; false
+    // (done) -> else block.
+    const cmp = try block.addBinOp(.cmp_eq, sig, zero_sig);
+    try sema.air_extra.ensureUnusedCapacity(gpa, @typeInfo(Air.CondBr).@"struct".fields.len +
+        then_block.instructions.items.len + else_block.instructions.items.len);
+    const cond_br_payload = sema.addExtraAssumeCapacity(Air.CondBr{
+        .then_body_len = @intCast(then_block.instructions.items.len),
+        .else_body_len = @intCast(else_block.instructions.items.len),
+        .branch_hints = .{},
+    });
+    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_block.instructions.items));
+    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(else_block.instructions.items));
+    _ = try block.addInst(.{ .tag = .cond_br, .data = .{ .pl_op = .{
+        .operand = cmp,
+        .payload = cond_br_payload,
+    } } });
+
+    // 7. The replay sub-block (case 2k body): load child params, call the
+    //    child actor again, same suspend/done branches. The pointer chain
+    //    (children.c{k} -> params -> p_i) is re-derived *inside* the replay
+    //    sub-block: the sub-block must be self-contained (Liveness treats
+    //    each case body independently; referencing instructions defined in
+    //    the first-entry code would leave live-set residue).
+    var replay_block = block.makeSubBlock();
+    defer replay_block.instructions.deinit(gpa);
+    const rp_children_ptr = try sema.structFieldPtr(&replay_block, src, sema.z_frame_ptr, children_name, src, sema.z_frame_ty, true);
+    const rp_children_ty = sema.typeOf(rp_children_ptr).childType(zcu);
+    const rp_child_ptr = try sema.structFieldPtr(&replay_block, src, rp_children_ptr, c_str, src, rp_children_ty, true);
+    const rp_params_ptr = try sema.structFieldPtr(&replay_block, src, rp_child_ptr, child_params_name, src, child_frame_ty, true);
+    const rp_params_ty = sema.typeOf(rp_params_ptr).childType(zcu);
+    const replay_args = try sema.arena.alloc(Air.Inst.Ref, args_len + 1);
+    replay_args[0] = rp_child_ptr;
+    for (0..args_len) |arg_index| {
+        const p_name = try std.fmt.allocPrint(sema.arena, "p{d}", .{arg_index});
+        const p_str = try ip.getOrPutString(gpa, pt.tid, p_name, .no_embedded_nulls);
+        const p_ptr = try sema.structFieldPtr(&replay_block, src, rp_params_ptr, p_str, src, rp_params_ty, false);
+        replay_args[arg_index + 1] = try sema.analyzeLoad(&replay_block, src, p_ptr, src);
+    }
+    const replay_args_info: CallArgsInfo = .{ .resolved = .{
+        .src = src,
+        .args = replay_args,
+    } };
+    const replay_sig = try sema.analyzeCall(&replay_block, func, callee_ty, callee_src, src, .auto, false, replay_args_info, null, .call);
+    const replay_cmp = try replay_block.addBinOp(.cmp_eq, replay_sig, zero_sig);
+
+    var replay_then = replay_block.makeSubBlock();
+    defer replay_then.instructions.deinit(gpa);
+    try sema.storePtr2(&replay_then, src, sema.z_index_ptr, src, two_k_ref, src, .store);
+    _ = try replay_then.addUnOp(.ret, zero_sig);
+
+    // The cond_br is emitted with an empty else for now; finalize re-points
+    // its payload to an extra whose else body is the code after the z_call.
+    const replay_cond_inst: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
+    _ = try replay_block.addInst(.{ .tag = .cond_br, .data = .{ .pl_op = .{
+        .operand = replay_cmp,
+        .payload = 0,
+    } } });
+
+    const replay_body = try sema.arena.dupe(Air.Inst.Index, replay_block.instructions.items);
+    try sema.z_call_replay_bodies.append(gpa, replay_body);
+    try sema.z_call_replay_conds.append(gpa, replay_cond_inst);
+    const replay_then_body = try sema.arena.dupe(Air.Inst.Index, replay_then.instructions.items);
+    try sema.z_call_replay_thens.append(gpa, replay_then_body);
+
+    // 8. Record the boundary (end of the current segment); the code after the
+    //    z_call begins here (including the result load) and is the else body
+    //    of the replay cond_br (back-filled by finalize). The result pointer
+    //    chain is re-derived here too, so that this range is self-contained
+    //    (it is referenced only from the replay cond_br's else body).
+    try sema.z_yield_boundaries.append(gpa, @intCast(block.instructions.items.len));
+    try sema.z_call_suspend_nos.append(gpa, k);
+
+    const result_name = try ip.getOrPutString(gpa, pt.tid, "result", .no_embedded_nulls);
+    const res_children_ptr = try sema.structFieldPtr(block, src, sema.z_frame_ptr, children_name, src, sema.z_frame_ty, true);
+    const res_children_ty = sema.typeOf(res_children_ptr).childType(zcu);
+    const res_child_ptr = try sema.structFieldPtr(block, src, res_children_ptr, c_str, src, res_children_ty, true);
+    const result_ptr = try sema.structFieldPtr(block, src, res_child_ptr, result_name, src, child_frame_ty, true);
+    const result_ref = try sema.analyzeLoad(block, src, result_ptr, src);
+
+    sema.z_call_count += 1;
+    return result_ref;
 }
 
 /// Implements the `@zResume(frame)` builtin: re-enter a z_fn actor.
@@ -9809,14 +10134,20 @@ fn funcCommon(
         // that z_spawn/z_call can look it up when analyzing calls.
         if (is_z_fn) {
             const z_user_ret = z_user_ret_ty.toIntern();
+            // Pre-scan the body for z_call targets so the frame type can embed
+            // the children slots (each target's frame type). Resolving the
+            // callee here triggers the child's own declaration analysis (and
+            // therefore its frame type synthesis), which the slot needs.
+            const child_frame_tys = try scanZCallTargets(sema, block, func_inst);
             const frame_ty = try synthesizeZFnFrameType(
                 sema,
                 block,
                 func_inst,
                 param_types[1..], // skip self (*anyopaque)
                 z_user_ret,
+                child_frame_tys,
             );
-            try zcu.z_fn_frame_ty.put(gpa, @intFromEnum(func_inst), frame_ty);
+            try zcu.z_fn_frame_ty.put(gpa, @intFromEnum(try block.trackZir(func_inst)), frame_ty);
             // Reverse map (frame type -> z_fn) for @zResume: from the frame
             // value's type we must find the actor function to call.
             try zcu.z_fn_frame_func.put(gpa, frame_ty, func_index);
@@ -25954,7 +26285,7 @@ fn zirFuncFancy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!A
     // z_fn: the actor's AIR return type is the yield signal (u8); the user's
     // declared return type is stashed for the frame's result slot.
     const actor_ret_ty: Type = if (is_z_fn) blk: {
-        try sema.pt.zcu.z_fn_user_ret_ty.put(sema.gpa, @intFromEnum(inst), ret_ty.toIntern());
+        try sema.pt.zcu.z_fn_user_ret_ty.put(sema.gpa, @intFromEnum(try block.trackZir(inst)), ret_ty.toIntern());
         break :blk Type.u8;
     } else ret_ty;
 
