@@ -61,6 +61,11 @@ owner: AnalUnit,
 func_index: InternPool.Index,
 /// Whether the type of func_index has a calling convention of `.naked`.
 func_is_naked: bool,
+/// z_fn (actor) state: this function is a z_fn, the frame pointer (the `self`
+/// parameter) and the synthesized frame type.
+func_is_z_fn: bool = false,
+z_frame_ptr: Air.Inst.Ref = .none,
+z_frame_ty: Type = .void,
 /// Used to restore the error return trace when returning a non-error from a function.
 error_return_trace_index_on_fn_entry: Air.Inst.Ref = .none,
 comptime_err_ret_trace: *std.array_list.Managed(LazySrcLoc),
@@ -1045,6 +1050,103 @@ pub fn analyzeFnBody(
         error.ComptimeBreak => unreachable, // unexpected comptime control flow
         else => |e| return e,
     };
+}
+
+/// Synthesize a reified struct type with the given fields.
+fn synthesizeFieldStruct(
+    sema: *Sema,
+    block: *Block,
+    inst: Zir.Inst.Index,
+    anon_name: []const u8,
+    field_names: []const []const u8,
+    field_tys: []const InternPool.Index,
+) CompileError!InternPool.Index {
+    const pt = sema.pt;
+    const zcu = pt.zcu;
+    const ip = &zcu.intern_pool;
+    const gpa = sema.gpa;
+    assert(field_names.len == field_tys.len);
+
+    var hasher = std.hash.Wyhash.init(0);
+    hasher.update(anon_name);
+    hasher.update(std.mem.sliceAsBytes(field_tys));
+    const type_hash = hasher.final();
+    const tracked_inst = try block.trackZir(inst);
+
+    const struct_ty = switch (try ip.getStructType(gpa, pt.tid, .{
+        .layout = .auto,
+        .fields_len = @intCast(field_tys.len),
+        .known_non_opv = false,
+        .requires_comptime = .unknown,
+        .any_comptime_fields = false,
+        .any_default_inits = false,
+        .inits_resolved = true,
+        .any_aligned_fields = false,
+        .key = .{ .reified = .{
+            .zir_index = tracked_inst,
+            .type_hash = type_hash,
+        } },
+    }, false)) {
+        .wip => |wip| ty: {
+            errdefer wip.cancel(ip, pt.tid);
+            const type_name = try sema.createTypeName(block, .anon, anon_name, inst, wip.index);
+            wip.setName(ip, type_name.name, type_name.nav);
+
+            const struct_type = ip.loadStructType(wip.index);
+            for (field_names, 0..) |field_name, field_idx| {
+                const name_str = try ip.getOrPutString(gpa, pt.tid, field_name, .no_embedded_nulls);
+                assert(struct_type.addFieldName(ip, name_str) == null);
+                _ = field_idx;
+            }
+            @memcpy(struct_type.field_types.get(ip), field_tys);
+
+            const new_namespace_index = try pt.createNamespace(.{
+                .parent = block.namespace.toOptional(),
+                .owner_type = wip.index,
+                .file_scope = block.getFileScopeIndex(zcu),
+                .generation = zcu.generation,
+            });
+            errdefer pt.destroyNamespace(new_namespace_index);
+            try zcu.comp.queueJob(.{ .resolve_type_fully = wip.index });
+            if (zcu.comp.debugIncremental()) try zcu.incremental_debug_state.newType(zcu, wip.index);
+            break :ty wip.finish(ip, new_namespace_index);
+        },
+        .existing => |ty| ty,
+    };
+    return struct_ty;
+}
+
+/// Synthesize the frame type for a z_fn:
+///
+/// ```zig
+/// @Frame(f) = struct {
+///     index: u32,
+///     canceled: bool,
+///     params: struct { p0: T0, p1: T1, ... },
+///     result: T,
+/// }
+/// ```
+/// The `self` parameter (index 0, `*anyopaque`) is skipped.
+pub fn synthesizeZFnFrameType(
+    sema: *Sema,
+    block: *Block,
+    inst: Zir.Inst.Index,
+    param_tys: []const InternPool.Index,
+    user_ret_ty: InternPool.Index,
+) CompileError!InternPool.Index {
+    // params: struct { p0: T0, p1: T1, ... }
+    const param_names = try sema.arena.alloc([]const u8, param_tys.len);
+    for (param_names, 0..) |*name, i| {
+        name.* = try std.fmt.allocPrint(sema.arena, "p{d}", .{i});
+    }
+    const params_ty = try synthesizeFieldStruct(sema, block, inst, "zframe_params", param_names, param_tys);
+
+    // frame: struct { index: u32, canceled: bool, params, result }
+    const index_ty = Type.u32.toIntern();
+    const bool_ty = Type.bool.toIntern();
+    const frame_field_names = [_][]const u8{ "index", "canceled", "params", "result" };
+    const frame_field_tys = [_]InternPool.Index{ index_ty, bool_ty, params_ty, user_ret_ty };
+    return synthesizeFieldStruct(sema, block, inst, "zframe", &frame_field_names, &frame_field_tys);
 }
 
 /// Given a ZIR body which can be exited via a `break_inline` instruction, or a non-inline body which
@@ -6815,6 +6917,15 @@ fn zirCall(
 
     const callee_ty = sema.typeOf(func);
     const total_args = args_len + @intFromBool(callee == .method);
+
+    // z_fn calls: z_spawn / z_call have special semantics (frame construction,
+    // nested task invocation). They bypass normal call argument checking.
+    switch (modifier) {
+        .z_spawn_kw => return try sema.zirZSpawn(block, inst, callee_src, call_src, func, callee_ty, args_len),
+        .z_call_kw => return sema.fail(block, call_src, "z_call: not implemented yet (step 3)", .{}),
+        else => {},
+    }
+
     const func_ty = try sema.checkCallArgumentCount(block, func, callee_src, callee_ty, total_args, callee == .method);
 
     // The block index before the call, so we can potentially insert an error trace save here later.
@@ -6880,6 +6991,111 @@ fn zirCall(
     } else {
         return call_inst;
     }
+}
+
+/// `z_spawn callee(args)`: construct a root task frame (value type, zero hidden
+/// allocation) and run it to its first suspension point. Returns the frame value.
+///
+/// The frame is a plain synthesized struct (@Frame(f)); the callee's `self`
+/// parameter (a `*anyopaque` in the ZIR-level signature) receives a pointer to
+/// it. Arguments are evaluated exactly once and stored into the frame's
+/// `params` slot (parameter promotion), then passed to the actor call.
+fn zirZSpawn(
+    sema: *Sema,
+    block: *Block,
+    inst: Zir.Inst.Index,
+    callee_src: LazySrcLoc,
+    call_src: LazySrcLoc,
+    func: Air.Inst.Ref,
+    callee_ty: Type,
+    args_len: u32,
+) CompileError!Air.Inst.Ref {
+    const pt = sema.pt;
+    const zcu = pt.zcu;
+    const ip = &zcu.intern_pool;
+    const gpa = sema.gpa;
+    const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
+    const extra = sema.code.extraData(Zir.Inst.Call, inst_data.payload_index);
+
+    // 1. Callee must be a comptime-known z_fn.
+    const func_val = try sema.resolveDefinedValue(block, callee_src, func) orelse
+        return sema.fail(block, callee_src, "z_spawn requires a comptime-known z_fn", .{});
+    const val_idx = func_val.toIntern();
+    switch (ip.indexToKey(val_idx)) {
+        .func => {},
+        else => return sema.fail(block, callee_src, "z_spawn target is not a z_fn", .{}),
+    }
+    const func_idx = val_idx;
+    const fn_zir_inst = zcu.funcInfo(func_idx).zirBodyInstUnordered(ip).resolve(ip) orelse return error.AnalysisFail;
+    const frame_ty_idx = zcu.z_fn_frame_ty.get(@intFromEnum(fn_zir_inst)) orelse
+        return sema.fail(block, callee_src, "z_spawn target is not a z_fn (frame type not found)", .{});
+    const frame_ty = Type.fromInterned(frame_ty_idx);
+
+    // 2. Argument count check: self + user args == param_types.len.
+    const fn_ty_info = zcu.typeToFunc(callee_ty).?;
+    const user_params = fn_ty_info.param_types.len - 1; // skip self
+    if (args_len != user_params) {
+        return sema.fail(block, call_src, "z_spawn expected {d} argument(s), found {d}", .{ user_params, args_len });
+    }
+
+    // 3. Allocate the frame on the stack (zero hidden allocation).
+    const frame_ptr_ty = try pt.singleMutPtrType(frame_ty);
+    const frame_ptr = try block.addTy(.alloc, frame_ptr_ty);
+
+    // 4. Initialize index = 0, canceled = false.
+    const index_name = try ip.getOrPutString(gpa, pt.tid, "index", .no_embedded_nulls);
+    const canceled_name = try ip.getOrPutString(gpa, pt.tid, "canceled", .no_embedded_nulls);
+    const index_ptr = try sema.structFieldPtr(block, call_src, frame_ptr, index_name, call_src, frame_ty, true);
+    try sema.storePtr2(block, call_src, index_ptr, call_src, .zero, call_src, .store);
+    const canceled_ptr = try sema.structFieldPtr(block, call_src, frame_ptr, canceled_name, call_src, frame_ty, true);
+    try sema.storePtr2(block, call_src, canceled_ptr, call_src, .bool_false, call_src, .store);
+
+    // 5. Evaluate args once (parameter promotion into frame.params), then call
+    //    the actor with [frame_ptr, args...] via the resolved args path.
+    const params_name = try ip.getOrPutString(gpa, pt.tid, "params", .no_embedded_nulls);
+    const params_ptr = try sema.structFieldPtr(block, call_src, frame_ptr, params_name, call_src, frame_ty, true);
+    const params_ty = sema.typeOf(params_ptr).childType(zcu);
+
+    const args = try sema.arena.alloc(Air.Inst.Ref, args_len + 1);
+    args[0] = frame_ptr;
+
+    const input_is_error = false;
+    const args_body: []const Zir.Inst.Index = @ptrCast(sema.code.extra[extra.end..]);
+
+    for (0..args_len) |arg_index| {
+        // Slice the ZIR arg body for this argument (same layout as analyzeArg).
+        const arg_body = if (arg_index == 0) blk: {
+            const start = args_len;
+            const end = @intFromEnum(args_body[0]);
+            break :blk args_body[start..end];
+        } else blk: {
+            const start = @intFromEnum(args_body[arg_index - 1]);
+            const end = @intFromEnum(args_body[arg_index]);
+            break :blk args_body[start..end];
+        };
+        sema.inst_map.putAssumeCapacity(inst, .zero);
+        const arg_ref = try sema.resolveInlineBody(block, arg_body, inst);
+
+        // Store into frame.params.p{arg_index} (parameter promotion).
+        const p_name = try std.fmt.allocPrint(sema.arena, "p{d}", .{arg_index});
+        const p_str = try ip.getOrPutString(gpa, pt.tid, p_name, .no_embedded_nulls);
+        const p_ptr = try sema.structFieldPtr(block, call_src, params_ptr, p_str, call_src, params_ty, true);
+        try sema.storePtr2(block, call_src, p_ptr, call_src, arg_ref, call_src, .store);
+
+        args[arg_index + 1] = arg_ref;
+    }
+
+    // 6. Call the actor: analyzeCall with resolved args.
+    const args_info: CallArgsInfo = .{ .resolved = .{
+        .src = call_src,
+        .args = args,
+    } };
+    const call_dbg_node: Zir.Inst.Index = @enumFromInt(@intFromEnum(inst) - 1);
+    _ = try sema.analyzeCall(block, func, callee_ty, callee_src, call_src, .auto, false, args_info, call_dbg_node, .call);
+    _ = input_is_error;
+
+    // 7. The result is the frame value (copy semantics; frames are plain values).
+    return sema.analyzeLoad(block, call_src, frame_ptr, call_src);
 }
 
 fn checkCallArgumentCount(
@@ -8953,6 +9169,8 @@ fn zirFunc(
         src_locs,
         0,
         false,
+        false,
+        .void,
     );
 }
 
@@ -9211,7 +9429,14 @@ fn funcCommon(
     src_locs: Zir.Inst.Func.SrcLocs,
     noalias_bits: u32,
     is_noinline: bool,
+    is_z_fn: bool,
+    /// For z_fn: the user-declared return type (bare_return_type is the
+    /// actor's yield-signal return type in that case).
+    z_user_ret_ty: Type,
 ) CompileError!Air.Inst.Ref {
+    const tracy = trace(@src());
+    defer tracy.end();
+
     const pt = sema.pt;
     const zcu = pt.zcu;
     const gpa = sema.gpa;
@@ -9389,6 +9614,20 @@ fn funcCommon(
             .lbrace_column = @as(u16, @truncate(src_locs.columns)),
             .rbrace_column = @as(u16, @truncate(src_locs.columns >> 16)),
         });
+
+        // z_fn: synthesize the frame type now (declaration analysis time), so
+        // that z_spawn/z_call can look it up when analyzing calls.
+        if (is_z_fn) {
+            const z_user_ret = z_user_ret_ty.toIntern();
+            const frame_ty = try synthesizeZFnFrameType(
+                sema,
+                block,
+                func_inst,
+                param_types[1..], // skip self (*anyopaque)
+                z_user_ret,
+            );
+            try zcu.z_fn_frame_ty.put(gpa, @intFromEnum(func_inst), frame_ty);
+        }
         return finishFunc(
             sema,
             block,
@@ -18703,6 +18942,12 @@ fn zirRetImplicit(
         return;
     }
 
+    if (sema.func_is_z_fn) {
+        // z_fn: implicit end-of-body return = `done` yield signal (u8 1).
+        _ = try block.addUnOp(.ret, .one);
+        return;
+    }
+
     const operand = try sema.resolveInst(inst_data.operand);
     const ret_ty_src = block.src(.{ .node_offset_fn_type_ret_ty = .zero });
     const base_tag = sema.fn_ret_ty.baseZigTypeTag(zcu);
@@ -18999,6 +19244,17 @@ fn analyzeRet(
             break :msg msg;
         };
         return sema.failWithOwnedErrorMsg(block, msg);
+    } else if (sema.func_is_z_fn) {
+        // z_fn: store the user's return value into the frame's result slot, then
+        // return the `done` yield signal (u8 1).
+        const z_operand = sema.coerceExtra(block, sema.fn_ret_ty, uncasted_operand, operand_src, .{ .is_ret = true }) catch |err| switch (err) {
+            error.NotCoercible => unreachable,
+            else => |e| return e,
+        };
+        try sema.validateRuntimeValue(block, operand_src, z_operand);
+        try sema.storeZFrameResult(block, src, z_operand, operand_src);
+        _ = try block.addUnOp(.ret, .one);
+        return;
     }
 
     try sema.fn_ret_ty.resolveLayout(pt);
@@ -19014,6 +19270,22 @@ fn analyzeRet(
     }
 
     _ = try block.addUnOp(air_tag, operand);
+}
+
+/// z_fn: store a value into the frame's `result` slot.
+fn storeZFrameResult(
+    sema: *Sema,
+    block: *Block,
+    src: LazySrcLoc,
+    operand: Air.Inst.Ref,
+    operand_src: LazySrcLoc,
+) CompileError!void {
+    const pt = sema.pt;
+    const zcu = pt.zcu;
+    const ip = &zcu.intern_pool;
+    const result_name = try ip.getOrPutString(sema.gpa, pt.tid, "result", .no_embedded_nulls);
+    const result_ptr = try sema.structFieldPtr(block, src, sema.z_frame_ptr, result_name, src, sema.z_frame_ty, true);
+    try sema.storePtr2(block, src, result_ptr, src, operand, operand_src, .store);
 }
 
 fn floatOpAllowed(tag: Zir.Inst.Tag) bool {
@@ -25488,6 +25760,8 @@ fn zirFuncFancy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!A
         src_locs,
         noalias_bits,
         is_noinline,
+        is_z_fn,
+        ret_ty,
     );
 }
 

@@ -4316,6 +4316,17 @@ fn fnDeclInner(
 
     var noalias_bits: u32 = 0;
     var params_scope = scope;
+    // z_fn: 隐式 self 参数（无名，*anyopaque）——Sema 层解释为帧指针（*Frame）
+    const z_fn_tok_tag = tree.tokenTag(fn_proto.ast.fn_token);
+    if (z_fn_tok_tag == .keyword_z_fn) {
+        var self_gz = decl_gz.makeSubBlock(scope);
+        defer self_gz.unstack();
+        const self_ty_ref = try self_gz.addPtrTypeAnyopaque(fn_proto.ast.proto_node);
+        const param_inst_expected: Zir.Inst.Index = @enumFromInt(astgen.instructions.len + 1);
+        _ = try self_gz.addBreakWithSrcNode(.break_inline, param_inst_expected, self_ty_ref, fn_proto.ast.proto_node);
+        const param_inst = try decl_gz.addParam(&self_gz, param_insts.items, false, .param, fn_proto.ast.fn_token, .empty);
+        try param_insts.append(astgen.arena, param_inst);
+    }
     const is_var_args = is_var_args: {
         var param_type_i: usize = 0;
         var it = fn_proto.iterate(tree);
@@ -4547,7 +4558,7 @@ fn fnDeclInner(
         .is_var_args = is_var_args,
         .is_inferred_error = is_inferred_error,
         .is_noinline = is_noinline,
-        .is_z_fn = tree.tokenTag(fn_proto.ast.fn_token) == .keyword_z_fn,
+        .is_z_fn = z_fn_tok_tag == .keyword_z_fn,
         .noalias_bits = noalias_bits,
         .proto_hash = proto_hash,
     });
@@ -12203,7 +12214,7 @@ const GenZir = struct {
         const body_len = astgen.countBodyLenAfterFixupsExtraRefs(body, args.param_insts);
 
         const tag: Zir.Inst.Tag, const payload_index: u32 = if (args.cc_ref != .none or
-            args.is_var_args or args.noalias_bits != 0 or args.is_noinline)
+            args.is_var_args or args.noalias_bits != 0 or args.is_noinline or args.is_z_fn)
         inst_info: {
             try astgen.extra.ensureUnusedCapacity(
                 gpa,
@@ -12440,6 +12451,40 @@ const GenZir = struct {
     }
 
     /// Supports `param_gz` stacked on `gz`. Assumes nothing stacked on `param_gz`. Unstacks `param_gz`.
+    /// Generate a `*anyopaque` pointer type instruction for the implicit
+    /// `self` parameter of a z_fn. The Sema layer reinterprets this as the
+    /// frame pointer (`*Frame`).
+    fn addPtrTypeAnyopaque(gz: *GenZir, node: Ast.Node.Index) !Zir.Inst.Ref {
+        const astgen = gz.astgen;
+        const gpa = astgen.gpa;
+        try gz.instructions.ensureUnusedCapacity(gpa, 1);
+        try astgen.instructions.ensureUnusedCapacity(gpa, 1);
+        try astgen.extra.ensureUnusedCapacity(gpa, @typeInfo(Zir.Inst.PtrType).@"struct".fields.len);
+        const payload_index = astgen.addExtraAssumeCapacity(Zir.Inst.PtrType{
+            .elem_type = .anyopaque_type,
+            .src_node = gz.nodeIndexToRelative(node),
+        });
+        const new_index: Zir.Inst.Index = @enumFromInt(astgen.instructions.len);
+        const result = new_index.toRef();
+        astgen.instructions.appendAssumeCapacity(.{ .tag = .ptr_type, .data = .{
+            .ptr_type = .{
+                .flags = .{
+                    .is_allowzero = false,
+                    .is_mutable = true,
+                    .is_volatile = false,
+                    .has_sentinel = false,
+                    .has_align = false,
+                    .has_addrspace = false,
+                    .has_bit_range = false,
+                },
+                .size = .one,
+                .payload_index = payload_index,
+            },
+        } });
+        gz.instructions.appendAssumeCapacity(new_index);
+        return result;
+    }
+
     fn addParam(
         gz: *GenZir,
         param_gz: *GenZir,

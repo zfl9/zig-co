@@ -2920,6 +2920,11 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
         runtime_params_len;
 
     var runtime_param_index: usize = 0;
+    const is_z_fn_analysis = user_ret_ty != null;
+    if (is_z_fn_analysis) {
+        sema.func_is_z_fn = true;
+        sema.z_frame_ty = Type.fromInterned(zcu.z_fn_frame_ty.get(@intFromEnum(fn_zir_inst)).?);
+    }
     for (fn_info.param_body[0..src_params_len], 0..) |inst, zir_param_index| {
         const gop = sema.inst_map.getOrPutAssumeCapacity(inst);
         if (gop.found_existing) continue; // provided above by comptime arg
@@ -2946,6 +2951,11 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
                 .zir_param_index = @intCast(zir_param_index),
             } },
         });
+
+        // z_fn: the first runtime parameter is `self` (the frame pointer).
+        if (is_z_fn_analysis and runtime_param_index == 1) {
+            sema.z_frame_ptr = arg_index.toRef();
+        }
     }
 
     const last_arg_index = inner_block.instructions.items.len;
@@ -2955,6 +2965,10 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
     const error_return_trace_index = try sema.analyzeSaveErrRetIndex(&inner_block);
     sema.error_return_trace_index_on_fn_entry = error_return_trace_index;
     inner_block.error_return_trace_index = error_return_trace_index;
+
+    // z_fn: the frame type was synthesized during declaration analysis
+    // (funcCommon). Nothing to do here; the function body analysis itself
+    // produces the actor AIR (yield signals via `ret`).
 
     sema.analyzeFnBody(&inner_block, fn_info.body) catch |err| switch (err) {
         error.ComptimeReturn => unreachable,

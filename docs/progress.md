@@ -142,11 +142,36 @@ z_fn counter(limit: u32) void  →  函数类型 = fn(*anyopaque, limit: u32) u8
 z_spawn counter(3)             → 报 "expected 2 argument(s), found 1"（self 已入签名）
 ```
 
-### 块 C（未完成，下一步）
+### 块 C（进行中，2026-08-14 07:50 状态）
 
-1. **帧类型合成**：最小帧 = `{ index: u32, result: T, params: {...} }`（InternPool getStructType）
-2. **z_yield 真实现**：store self.index → ret 0（无 pass 方案，§3.11）
-3. **analyzeRet/函数尾**：store result → ret 1
-4. **局部变量跨挂起检查**：一期报错（全量帧化二期）
-5. **z_spawn**：帧构造 + actor 调用 + 帧值返回
-6. **驱动**：一期字段直访（index 检查）或 builtin；方法注入二期
+**已完成（代码就绪，构建验证中）：**
+
+| 项 | 状态 |
+|---|---|
+| 帧类型合成 | ✓ funcCommon 声明分析时合成（`synthesizeZFnFrameType`），存 `Zcu.z_fn_frame_ty` |
+| z_spawn 实现 | ✓ `zirZSpawn`：帧栈分配 + index/canceled 初始化 + 参数提升（帧.params）+ actor 调用 + 帧值返回 |
+| analyzeRet 特殊化 | ✓ z_fn 时：store 帧.result + ret 1（done 信号） |
+| zirRetImplicit 特殊化 | ✓ 函数尾隐式 return = ret 1（done） |
+| self 参数（帧指针） | ✓ analyzeFnBodyInner 首个运行时参数记录为 z_frame_ptr |
+
+**关键 bug 修复（坑 10）**：addFunc 对普通函数生成 `.func` 简单指令（无 FuncFancy bits）——
+is_z_fn 无处存储！修复：is_z_fn 时强制走 `.func_fancy` 分支。
+
+**关键 bug 修复（坑 11）**：AIR `.alloc` 的 ty 字段必须是指针类型（`pt.singleMutPtrType`），
+传元素类型导致 InternPool 崩溃（gdb 定位）。
+
+**当前卡点（坑 12）**：codegen 崩溃（airRet → genCopy）——函数返回类型已变 u8（信号）但
+return 语句还按用户类型生成。analyzeRet/zirRetImplicit 特殊化已实现（见上），
+等待构建验证。
+
+**下一步**：
+1. 构建验证 min1（无参 z_spawn）不再崩溃
+2. z_yield 真实现（zirSuspendBlock：store index + ret 0）——需配合入口分发（无 pass 方案 §3.11）
+3. z_call 实现（级联 yield）
+4. 帧方法注入（done/resume/cancel）或 builtin 驱动
+
+**调试方法沉淀**：
+- `std.debug.print` 在编译器中直接打点（astgen/Sema 两侧对比）
+- gdb 拿崩溃栈（zig2 是 wasm2c 转换的 C，符号可读）
+- 最小复现递进（min1 无参 → min2 带参 → min3 带 z_yield）
+- 双编译器对照（zig2 快速迭代 vs stage3 完整）
