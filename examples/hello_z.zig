@@ -1,15 +1,32 @@
+// hello_z: z 家族原语端到端示例
+//   z_fn    = 可挂起函数(actor 化, 零动态分配)
+//   z_yield = 挂起点(一期: 仅限函数体顶层, 不可在循环/分支内)
+//   z_call  = 嵌套调用(子帧内嵌父帧 children 槽, 级联挂起/恢复)
+//   z_spawn = 根创建(执行到首个挂起点, 返回帧值)
+//   @zResume = 恢复帧(返回 u8 信号: 0=再次挂起, 1=完成)
+//   @zResult = 读帧的返回值
 const std = @import("std");
-z_fn counter(limit: u32) u32 {
-    const ev1 = z_yield;
-    _ = ev1;
-    const ev2 = z_yield;
-    _ = ev2;
-    return limit * 2;
+
+z_fn worker(id: u32, times: u32) u32 {
+    _ = z_yield; // 挂起点 1(表达式返回 Event)
+    _ = z_yield; // 挂起点 2
+    if (times == 0) return 0; // 参数照常使用(一期: 无循环挂起)
+    return id * times;
 }
+
+z_fn driver() u32 {
+    const total = z_call worker(3, 4); // 嵌套: 子帧在父帧 children 槽
+    return total + 1;
+}
+
 pub fn main() void {
-    var root = z_spawn counter(21);
-    const s1 = @zResume(root);   // 恢复 1 → 挂起在 z_yield#2 → 0
-    const s2 = @zResume(root);   // 恢复 2 → 完成 → 1
-    const s3 = @zResume(root);   // 再恢复 → 段 2 重放?→ 1(幂等完成)
-    std.debug.print("s1={d} s2={d} s3={d}\n", .{ s1, s2, s3 });
+    var rt = z_spawn driver(); // 执行到首个挂起点(worker 的 z_yield #1)
+    var resumes: u32 = 0;
+    var sig: u8 = undefined;
+    while (true) {
+        sig = @zResume(rt);
+        resumes += 1;
+        if (sig == 1) break;
+    }
+    std.debug.print("hello_z: resumes={d} result={d}\n", .{ resumes, @zResult(rt) });
 }

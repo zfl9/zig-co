@@ -446,3 +446,12 @@ case 2j(z_yield): 视图切片 [b_{j-1}..b_j)
 3. 多 z_call 点(互斥槽复用,一期已支持——每个 z_call 一个 c 字段)
 4. z_call 嵌套限制放宽(循环/if 内)
 5. hello_z 端到端例子
+
+---
+
+## @zResult builtin + hello_z 端到端示例(2026-08-15 04:50)
+
+- **@zResult(frame)**:读帧的 result 槽(返回值)——参数形态同 @zResume(var 绑定取址/指针);auto 布局重排字段 → 名字查找;z_fn_frame_func 校验帧类型
+- 注册链:BuiltinFn(Tag+list) / Zir(Tag+isNoReturn+isAlwaysVoid+data_tags+findTrackableInner) / AstGen(.ref rl 参数,与 z_resume 共享分支,按 info.tag 分派) / AstRlAnnotate / print_zir / Sema(zirZResult + analyzeBodyInner)
+- 验证:min20 端到端 sig=1 result=43(Debug+ReleaseFast);hello_z 示例 resumes=2 result=13(3*4+1,嵌套 z_call + 双挂起点 + @zResult)
+- 小坑:python 批量替换 switch 分支时 4 次 replace 全命中第一处(重复插入)——z_result 计数核对;findTrackableInner 缩进不同(4 空格)导致错插

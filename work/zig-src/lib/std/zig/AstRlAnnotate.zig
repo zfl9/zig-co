@@ -937,6 +937,7 @@ fn builtinCall(astrl: *AstRlAnnotate, block: ?*Block, ri: ResultInfo, node: Ast.
         .int_from_enum,
         .sqrt,
         .z_resume,
+        .z_result,
         .sin,
         .cos,
         .tan,

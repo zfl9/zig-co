@@ -121,6 +121,7 @@ pub const Tag = enum {
     work_group_size,
     work_group_id,
     z_resume,
+    z_result,
 };
 
 pub const EvalToError = enum {
@@ -1013,6 +1014,14 @@ pub const list = list: {
             "@zResume",
             .{
                 .tag = .z_resume,
+                .param_count = 1,
+                .illegal_outside_function = true,
+            },
+        },
+        .{
+            "@zResult",
+            .{
+                .tag = .z_result,
                 .param_count = 1,
                 .illegal_outside_function = true,
             },

@@ -1543,6 +1543,7 @@ fn analyzeBodyInner(
 
             .sqrt  => try sema.zirUnaryMath(block, inst, .sqrt, Value.sqrt),
             .z_resume => try sema.zirZResume(block, inst),
+            .z_result => try sema.zirZResult(block, inst),
             .sin   => try sema.zirUnaryMath(block, inst, .sin, Value.sin),
             .cos   => try sema.zirUnaryMath(block, inst, .cos, Value.cos),
             .tan   => try sema.zirUnaryMath(block, inst, .tan, Value.tan),
@@ -7564,6 +7565,42 @@ fn zirZCall(
 /// The argument must be an addressable frame (a `var` binding holding the
 /// frame value, or a pointer to a frame). Returns the actor's yield signal
 /// (u8: 0 = suspended again, 1 = done).
+/// Implements the `@zResult(frame)` builtin: read the `result` slot of a
+/// z_fn frame (the value the actor returned). The argument is an addressable
+/// frame (a `var` binding or a pointer), same as `@zResume`.
+fn zirZResult(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
+    const pt = sema.pt;
+    const zcu = pt.zcu;
+    const ip = &zcu.intern_pool;
+    const gpa = sema.gpa;
+    const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
+    const src = block.nodeOffset(inst_data.src_node);
+    const arg_src = block.builtinCallArgSrc(inst_data.src_node, 0);
+
+    const arg = try sema.resolveInst(inst_data.operand);
+    const arg_ty = sema.typeOf(arg);
+
+    // Frame pointer: either an explicit pointer to a frame, or a load from
+    // an addressable frame (a `var` binding).
+    const frame_ptr = if (arg_ty.zigTypeTag(zcu) == .pointer) arg else blk: {
+        const ai = arg.toIndex() orelse
+            return sema.fail(block, arg_src, "@zResult expects an addressable z_fn frame (use a `var` binding or pass a pointer)", .{});
+        switch (sema.air_instructions.items(.tag)[@intFromEnum(ai)]) {
+            .load => break :blk sema.air_instructions.items(.data)[@intFromEnum(ai)].ty_op.operand,
+            else => return sema.fail(block, arg_src, "@zResult expects an addressable z_fn frame (use a `var` binding or pass a pointer)", .{}),
+        }
+    };
+
+    const frame_ty = sema.typeOf(frame_ptr).childType(zcu);
+    _ = zcu.z_fn_frame_func.get(frame_ty.toIntern()) orelse
+        return sema.fail(block, arg_src, "@zResult: argument is not a z_fn frame", .{});
+
+    // Read the `result` field (auto layout reorders fields, so look up by name).
+    const result_name = try ip.getOrPutString(gpa, pt.tid, "result", .no_embedded_nulls);
+    const result_ptr = try sema.structFieldPtr(block, src, frame_ptr, result_name, src, frame_ty, false);
+    return sema.analyzeLoad(block, src, result_ptr, src);
+}
+
 fn zirZResume(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const pt = sema.pt;
     const zcu = pt.zcu;
