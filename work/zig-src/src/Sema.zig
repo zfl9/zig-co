@@ -18949,7 +18949,9 @@ fn zirRetImplicit(
 
     if (sema.func_is_z_fn) {
         // z_fn: implicit end-of-body return = `done` yield signal (u8 1).
-        _ = try block.addUnOp(.ret, .one);
+        // Must be a *typed* u8 constant: a bare comptime_int operand would
+        // reach codegen (genCopy -> genSetReg) and panic (坑 12).
+        _ = try block.addUnOp(.ret, Air.internedToRef(try sema.zYieldDoneSignal()));
         return;
     }
 
@@ -19258,7 +19260,7 @@ fn analyzeRet(
         };
         try sema.validateRuntimeValue(block, operand_src, z_operand);
         try sema.storeZFrameResult(block, src, z_operand, operand_src);
-        _ = try block.addUnOp(.ret, .one);
+        _ = try block.addUnOp(.ret, Air.internedToRef(try sema.zYieldDoneSignal()));
         return;
     }
 
@@ -19291,6 +19293,15 @@ fn storeZFrameResult(
     const result_name = try ip.getOrPutString(sema.gpa, pt.tid, "result", .no_embedded_nulls);
     const result_ptr = try sema.structFieldPtr(block, src, sema.z_frame_ptr, result_name, src, sema.z_frame_ty, true);
     try sema.storePtr2(block, src, result_ptr, src, operand, operand_src, .store);
+}
+
+/// The `done` yield signal returned by a z_fn actor: a *typed* u8 constant 1.
+/// Never use a bare comptime_int (e.g. `Air.Inst.Ref.one`) as the ret operand:
+/// codegen (genCopy -> genSetReg) would panic "reached unreachable code" (坑 12).
+fn zYieldDoneSignal(sema: *Sema) CompileError!InternPool.Index {
+    const pt = sema.pt;
+    const u8_ty = try pt.intern(.{ .int_type = .{ .signedness = .unsigned, .bits = 8 } });
+    return pt.intern(.{ .int = .{ .ty = u8_ty, .storage = .{ .u64 = 1 } } });
 }
 
 fn floatOpAllowed(tag: Zir.Inst.Tag) bool {
