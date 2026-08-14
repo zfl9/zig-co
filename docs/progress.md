@@ -212,21 +212,32 @@ zig 用低版本符号集）。**解法**：`-DZIG_TARGET_TRIPLE=x86_64-linux-gn
 （z_fn 标记/帧类型合成/actor 变换/zirZSpawn/analyzeRet 特殊化）编译通过，错误报告
 正常（精确位置+引用链）。剩余：z_yield 真实现（zirSuspendBlock 改 store index + ret 0）。
 
-**排查线索**：
-1. airRet 的 operand 可能是**帧值**（大 struct）而非 u8 信号——zirZSpawn 的
-   `analyzeLoad(帧值)` 或 actor 的 ret 类型/操作数错位
-2. 嫌疑：actor（counter）的隐式 return 生成的 ret 指令——zirRetImplicit 的 z 分支
-   是否真的生效（需打点验证）
-3. 嫌疑：zirZSpawn 的 AIR 组合（alloc 大 struct + structFieldPtr 字段写 + call +
-   analyzeLoad 整帧拷贝）——x86_64 后端 genCopy 大 struct 可能有问题
-4. 验证手段：① 打点确认 zirRetImplicit z 分支执行；② 裁剪 zirZSpawn（去掉字段写/load）
-   逐个定位；③ 用 -fno-emit-bin 可过（Sema 层无错），问题在 codegen
+**坑 12 历史排查线索（已过时，保留备查）**：
+1. airRet 的 operand 可能是帧值（大 struct）而非 u8 信号
+2. 嫌疑：zirRetImplicit 的 z 分支是否生效
+3. 嫌疑：zirZSpawn 的 AIR 组合（alloc 大 struct + 字段写 + call + 整帧拷贝）
+4. 验证手段：打点 / 裁剪 / gdb（Debug 构建后均已用上）
+
+**快速迭代循环（2026-08-14 18:00 实测定案）**：
+
+| 场景 | 时长 |
+|---|---|
+| `work/build-fast.sh`（zig2 直接增量构建 stage3）改 Sema.zig | ~5 分钟 |
+| 改小文件（tokenizer/Ast） | ~2–3 分钟 |
+| 全 up-to-date | 0.7 秒 |
+| cmake 全流程（zig2.c 重生成 + C 编译） | 7–17 分钟 |
+| 改用户代码 | 秒级 |
+
+**坑 17（-fincremental 更慢）**：zig build/build-exe 的 `-fincremental` flag 实测
+7m38s vs 不带 5m05s——函数粒度依赖分析在 Sema.zig 这种巨型文件上开销大于收益；
+文件粒度缓存（zig build 默认）已是最优。系统 zig 0.15.2 直接构建源码树也不可行
+（`std.builtin is corrupt`——fork 改了 std.builtin.CallModifier 布局，旧编译器二进制
+与新版 std ABI 不兼容）。**zig2 是唯一正确的增量编译器**（= 当前源码树快照）。
 
 **下一步（公司继续）**：
-1. 定位坑 12（上述线索）
-2. z_yield 真实现（zirSuspendBlock：store index + ret 0）——需配合入口分发（无 pass 方案 §3.11）
-3. z_call 实现（级联 yield）
-4. 帧方法注入（done/resume/cancel）或 builtin 驱动
+1. z_yield 真实现（zirSuspendBlock：store index + ret 0）——需配合入口分发（无 pass 方案 §3.11）
+2. z_call 实现（级联 yield）
+3. 帧方法注入（done/resume/cancel）或 builtin 驱动
 
 **调试方法沉淀**：
 - `std.debug.print` 在编译器中直接打点（astgen/Sema 两侧对比）
