@@ -7,13 +7,14 @@ cd /home/zfl9/zig-co/work/zig-src
 echo "=== [$(date '+%F %T')] clearing caches (ZIR layout safety) ==="
 rm -rf ~/.cache/zig .zig-cache
 
-# 开发构建配置(坑13): RelWithDebInfo → zig2 Release + stage3 ReleaseSafe + 不 strip
-#   - ReleaseFast + strip 的编译器崩溃时: panic 变 UB(无输出) + 无符号(gdb 全 ???)
-#   - ZIG_RELEASE_SAFE=on → stage3 ReleaseSafe: 断言全开, panic 打印消息
-#   - RelWithDebInfo → CMakeLists 947 行不追加 -Dstrip: 调试符号保留, gdb 可回溯
-#   - zig2 保持 Release(-O2): 它是 stage3 构建的驱动, Debug(-O0) 会让迭代慢 10x+
-echo "=== [$(date '+%F %T')] cmake configure (RelWithDebInfo, ReleaseSafe, shared LLVM, -j8) ==="
-cmake -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DZIG_RELEASE_SAFE=on -DZIG_SHARED_LLVM=on -DZIG_EXTRA_BUILD_ARGS="-j8"
+# 开发构建配置(坑13 + 最优方案 2026-08-14): 混合模式 = zig2 Release + stage3 Debug
+#   - CMAKE_BUILD_TYPE=Release → zig2 Release(驱动 stage3 构建, 必须快)
+#   - ZIG_STAGE3_OPTIMIZE=Debug → stage3 Debug(fork 的 CMakeLists 新增开关):
+#     断言全开 + panic 消息 + 调试符号, 坑12 排查最佳体验
+#   - 官方 CI 用全 Debug(x86_64-linux-debug.sh), 但 zig2 -O0 会拖慢迭代
+#   - 发布构建: 去掉 ZIG_STAGE3_OPTIMIZE 即可(默认跟随 CMAKE_BUILD_TYPE)
+echo "=== [$(date '+%F %T')] cmake configure (Release zig2 + Debug stage3, shared LLVM, -j6) ==="
+cmake -B build -DCMAKE_PREFIX_PATH=/usr/lib/llvm20 -DCMAKE_BUILD_TYPE=Release -DZIG_STAGE3_OPTIMIZE=Debug -DZIG_SHARED_LLVM=on -DZIG_EXTRA_BUILD_ARGS="-j6"
 
 echo "=== [$(date '+%F %T')] cmake build: zig2 (C++) + stage3 (zig2 build) ==="
 # stage3 的 custom command 无 DEPENDS(坑1): 手动删产物强制重建

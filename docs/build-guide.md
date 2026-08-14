@@ -38,21 +38,33 @@ cmake --build build -j 8
 | `cmake --build -j 8` | cmake 层并行度（编译 zig2 的 C/C++） | 与 zig 层分开控制，两层都限 8 |
 | `-DCMAKE_BUILD_TYPE=Release` | zig2 为 Release；stage3 默认 ReleaseFast | 调试编译器可加 `-DZIG_RELEASE_SAFE=on`（ReleaseSafe 带断言，编译时间相近） |
 
-## 2.5 开发构建 vs 发布构建（坑 13 教训，2026-08-14 定案）
+## 2.5 开发构建 vs 发布构建（坑 13 教训 + 最优方案，2026-08-14 定案）
 
-| 用途 | `-DCMAKE_BUILD_TYPE` | `-DZIG_RELEASE_SAFE` | 效果 |
+| 用途 | `-DCMAKE_BUILD_TYPE` | `-DZIG_STAGE3_OPTIMIZE` | 效果 |
 |---|---|---|---|
-| **日常开发 ★** | `RelWithDebInfo` | `on` | zig2 Release（快）+ stage3 **ReleaseSafe**（断言全开、panic 打印消息）+ **不 strip**（gdb 有符号） |
-| 发布/性能 | `Release` | off | stage3 ReleaseFast + strip，崩溃零信息 |
-| 不推荐 | `Debug` | — | zig2 也 -O0（wasm2c 巨型 C 文件），全量构建 1h+，迭代不可用 |
+| **日常开发 ★（混合）** | `Release` | `Debug` | zig2 Release（快）+ stage3 **Debug**（断言全开、panic 消息、调试符号） |
+| 官方 CI 同款 | `Debug` | （默认） | 全 Debug，测试用；zig2 -O0 拖慢迭代 |
+| 发布/性能 | `Release` | （默认） | stage3 ReleaseFast + strip |
 
-**为什么 zig2 必须保持 Release**：zig2 是 stage3 构建的驱动进程，Debug(-O0) 下编译/运行都慢 10x+，
-增量迭代从 1–3 分钟变成 30 分钟+。
+**混合模式原理**：zig2 只是 stage3 构建的驱动进程，必须快（Release）；stage3 是调试对象，
+需要 Debug 的断言/栈回溯。官方 CMakeLists 把两者绑在 `CMAKE_BUILD_TYPE` 上，
+本项目 fork 新增 `ZIG_STAGE3_OPTIMIZE` cache 变量解耦（CMakeLists.txt，约 924 行）。
+设置后自动不追加 `-Dstrip`。
+
+**Arch Linux 本地构建（2026-08-14 实测打通）**：
+
+```bash
+# LLVM 20 全家桶（官方 extra 仓库，与 llvm22 共存：/usr/lib/llvm20 隔离目录，Conflicts: None）
+sudo pacman -S llvm20 clang20 lld20
+# zig 构建接入：
+cmake -B build -DCMAKE_PREFIX_PATH=/usr/lib/llvm20 \
+      -DCMAKE_BUILD_TYPE=Release -DZIG_STAGE3_OPTIMIZE=Debug \
+      -DZIG_SHARED_LLVM=on -DZIG_EXTRA_BUILD_ARGS="-j6"
+```
 
 **为什么 Release+strip 是坑（坑 13）**：编译器自身 panic 在 ReleaseFast 下被优化成 unreachable（UB，
 直接 SIGSEGV 无输出），`-Dstrip` 再删掉调试符号（gdb 全 ???）——崩溃时零信息，排查全靠猜。
-CMakeLists.txt:947 的 `-Dstrip` 只在 Debug/RelWithDebInfo 两种配置下不追加，
-所以 ReleaseSafe 也必须配 RelWithDebInfo 才能保留符号。
+CMakeLists.txt 的 `-Dstrip` 只在 Debug/RelWithDebInfo 两种配置下不追加。
 
 ## 3. 资源预算（实测，20 核 / -j8）
 

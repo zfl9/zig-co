@@ -923,8 +923,12 @@ if(ZIG_EXTRA_BUILD_ARGS)
 endif()
 
 set(ZIG_RELEASE_SAFE OFF CACHE BOOL "Build Zig as ReleaseSafe (with debug assertions on)")
+set(ZIG_STAGE3_OPTIMIZE "" CACHE STRING "Override stage3 optimize mode (e.g. Debug); default follows CMAKE_BUILD_TYPE. When set, -Dstrip is not applied (local dev debugging).")
 
-if("${CMAKE_BUILD_TYPE}" STREQUAL "Debug")
+if(NOT "${ZIG_STAGE3_OPTIMIZE}" STREQUAL "")
+  # Explicit override: e.g. zig2 Release (-DCMAKE_BUILD_TYPE=Release) + stage3 Debug
+  list(APPEND ZIG_BUILD_ARGS -Doptimize=${ZIG_STAGE3_OPTIMIZE})
+elseif("${CMAKE_BUILD_TYPE}" STREQUAL "Debug")
   list(APPEND ZIG_BUILD_ARGS -Doptimize=Debug)
 else()
   if("${CMAKE_BUILD_TYPE}" STREQUAL "MinSizeRel")
