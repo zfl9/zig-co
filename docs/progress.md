@@ -186,6 +186,12 @@ R_X86_64_PC64 重定位。**为什么官方 CI 不踩**：CI 用 musl target + �
 完全绕过系统 crt1.o。最小复现：`zig build-exe t.zig -lc`（native 报错）vs
 `zig build-exe t.zig -lc -target x86_64-linux-gnu`（成功）。
 
+**坑 15（2026-08-14，glibc 版本符号集）**：显式 target 后 stage3 链接报
+`undefined symbol: __isoc23_strtol / __libc_single_threaded`（来自 zig_llvm.cpp.o——
+gcc 16 + glibc 2.44 头文件把 strtol 重定向为 C23 符号；不带 glibc 版本后缀时
+zig 用低版本符号集）。**解法**：`-DZIG_TARGET_TRIPLE=x86_64-linux-gnu.2.39`
+（.2.39 符号集含 __isoc23_strtol，运行时要求系统 glibc >= 2.39）。
+
 **坑 12 候选假设（2026-08-14，代码审读）**：
 - **候选 A（最可疑）**：zirRetImplicit z 分支（Sema.zig:18922）`block.addUnOp(.ret, .one)`——
   `.one` 是 **comptime_int** 常量，直接作 u8 actor 返回信号，**跳过了 analyzeRet 开头的

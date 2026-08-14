@@ -68,6 +68,15 @@ cmake -B build -DCMAKE_PREFIX_PATH=/usr/lib/llvm20 \
 的 crt1.o 带 .sframe，zig 0.15.2 的 lld 20 处理不了。显式
 `-DZIG_TARGET_TRIPLE=x86_64-linux-gnu` 后 zig 用自带 glibc csu（无 .sframe）绕过。
 
+**坑 15（2026-08-14，glibc 版本符号集）**：显式 `x86_64-linux-gnu`（不带 glibc 版本）时
+stage3 链接报 `undefined symbol: __isoc23_strtol / __libc_single_threaded`
+（来自 zig_llvm.cpp.o，gcc 16 + glibc 2.44 头文件把 strtol 重定向为 C23 符号）。
+**根因**：不带版本后缀时 zig 用低版本 glibc 符号集（缺 isoc23）。
+**解法**：`-DZIG_TARGET_TRIPLE=x86_64-linux-gnu.2.39`（带版本后缀；.2.39 符号集含
+__isoc23_strtol（2.38 引入），运行时要求系统 glibc >= 2.39）。
+最小复现：g++ 编译 `#include <stdlib.h>` + strtol 调用的 .o，`zig build-exe .o -lc`
+默认 gnu 报 undefined，`-target x86_64-linux-gnu.2.39` 成功。
+
 **为什么 Release+strip 是坑（坑 13）**：编译器自身 panic 在 ReleaseFast 下被优化成 unreachable（UB，
 直接 SIGSEGV 无输出），`-Dstrip` 再删掉调试符号（gdb 全 ???）——崩溃时零信息，排查全靠猜。
 CMakeLists.txt 的 `-Dstrip` 只在 Debug/RelWithDebInfo 两种配置下不追加。
