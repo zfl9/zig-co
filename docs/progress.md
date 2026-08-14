@@ -168,6 +168,23 @@ return 语句还按用户类型生成。analyzeRet/zirRetImplicit 特殊化已�
 **仍崩溃**（min1：`z_spawn counter()` 无参数无 z_yield）。崩溃栈不变：
 `arch_x86_64_CodeGen_airRet → genCopy → genSetReg`（x86_64 原生后端）。
 
+**坑 13（2026-08-14，崩溃无堆栈的根因）**：build.sh 用 `-DCMAKE_BUILD_TYPE=Release` →
+stage3 实际是 **ReleaseFast + `-Dstrip`**（CMakeLists.txt:937/947）：panic 被优化成
+unreachable（UB，裸 SIGSEGV 无输出）+ 符号全删（gdb 全 ???）——双重打击导致
+崩溃零信息。**解法**：`-DCMAKE_BUILD_TYPE=RelWithDebInfo -DZIG_RELEASE_SAFE=on`
+（zig2 保持 Release 快编，stage3 ReleaseSafe 断言+panic 消息，不 strip 可 gdb）。
+已更新 build.sh + build-guide.md §2.5。
+
+**坑 12 候选假设（2026-08-14，代码审读）**：
+- **候选 A（最可疑）**：zirRetImplicit z 分支（Sema.zig:18922）`block.addUnOp(.ret, .one)`——
+  `.one` 是 **comptime_int** 常量，直接作 u8 actor 返回信号，**跳过了 analyzeRet 开头的
+  coerceExtra**（19199 行）。AIR 层不查操作数类型 → 错误静默到 codegen → genCopy 按 u8
+  处理 comptime_int → genSetReg 崩。修复：先 coerce 到 u8 或生成带类型常量。
+- **候选 B**：zirZSpawn 尾部若 analyzeLoad 整帧值（大 struct）当 z_spawn 结果 → 帧值被当
+  ret operand → genCopy 大 struct 崩（对应线索 1）。
+- 验证：Debug 构建后打点确认 z 分支执行 + gdb 看崩在哪个函数的 airRet（main 隐式 return
+  是 void 不 genCopy；actor 隐式 return 走 zirRetImplicit）。
+
 **排查线索**：
 1. airRet 的 operand 可能是**帧值**（大 struct）而非 u8 信号——zirZSpawn 的
    `analyzeLoad(帧值)` 或 actor 的 ret 类型/操作数错位

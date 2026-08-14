@@ -38,6 +38,22 @@ cmake --build build -j 8
 | `cmake --build -j 8` | cmake 层并行度（编译 zig2 的 C/C++） | 与 zig 层分开控制，两层都限 8 |
 | `-DCMAKE_BUILD_TYPE=Release` | zig2 为 Release；stage3 默认 ReleaseFast | 调试编译器可加 `-DZIG_RELEASE_SAFE=on`（ReleaseSafe 带断言，编译时间相近） |
 
+## 2.5 开发构建 vs 发布构建（坑 13 教训，2026-08-14 定案）
+
+| 用途 | `-DCMAKE_BUILD_TYPE` | `-DZIG_RELEASE_SAFE` | 效果 |
+|---|---|---|---|
+| **日常开发 ★** | `RelWithDebInfo` | `on` | zig2 Release（快）+ stage3 **ReleaseSafe**（断言全开、panic 打印消息）+ **不 strip**（gdb 有符号） |
+| 发布/性能 | `Release` | off | stage3 ReleaseFast + strip，崩溃零信息 |
+| 不推荐 | `Debug` | — | zig2 也 -O0（wasm2c 巨型 C 文件），全量构建 1h+，迭代不可用 |
+
+**为什么 zig2 必须保持 Release**：zig2 是 stage3 构建的驱动进程，Debug(-O0) 下编译/运行都慢 10x+，
+增量迭代从 1–3 分钟变成 30 分钟+。
+
+**为什么 Release+strip 是坑（坑 13）**：编译器自身 panic 在 ReleaseFast 下被优化成 unreachable（UB，
+直接 SIGSEGV 无输出），`-Dstrip` 再删掉调试符号（gdb 全 ???）——崩溃时零信息，排查全靠猜。
+CMakeLists.txt:947 的 `-Dstrip` 只在 Debug/RelWithDebInfo 两种配置下不追加，
+所以 ReleaseSafe 也必须配 RelWithDebInfo 才能保留符号。
+
 ## 3. 资源预算（实测，20 核 / -j8）
 
 | 项 | 数据 |
