@@ -208,9 +208,23 @@ zig 用低版本符号集）。**解法**：`-DZIG_TARGET_TRIPLE=x86_64-linux-gn
 3. **坑 1 复发教训**：改 src/Sema.zig 后未 `rm -rf build/stage3/bin` → stage3 没重建
    （custom command 无 DEPENDS）→ 白等一轮。**每次改 src 或 std 后必须删 stage3/bin**。
 
-**里程碑（2026-08-14 17:30）**：坑 12 实际已解决——`z_spawn counter()` 全链路
-（z_fn 标记/帧类型合成/actor 变换/zirZSpawn/analyzeRet 特殊化）编译通过，错误报告
-正常（精确位置+引用链）。剩余：z_yield 真实现（zirSuspendBlock 改 store index + ret 0）。
+**坑 18（2026-08-14 19:00，Debug 模式 DWARF 崩溃）**：坑 12 修复后 Debug emit 暴露——
+合成帧类型（reified）的 debug_info entry 为空 → `missing dwarf relocation target` panic
+（Dwarf.zig:1021 assertNonEmpty）。**根因**：声明类型由 struct_decl 路径发布 `.link_type`
+任务（→ updateContainerType 发射 DW_TAG），合成类型从不发布 → 只有空 entry。
+**修复**：① synthesizeFieldStruct 合成后 `queueJob(.{ .link_type = wip.index })`（模仿
+PerThread 4022，仅 strip 时跳过）；② Dwarf.updateContainerType 的 name_strat switch 加
+`.declaration` 分支（→ .anon）——帧类型 key 是 declaration inst（坑 16），否则 else
+unreachable。**注意**：坑 16 的 key 选择与 Dwarf 路径耦合，两者必须同步。
+
+**坑 12 真身修复（2026-08-14 18:00，首个端到端运行产物）**：完整 emit（非
+-fno-emit-bin）暴露 airRet → genCopy → genSetReg panic——**zirRetImplicit 和 analyzeRet
+的 z 分支用裸 `.one`（comptime_int）作 u8 ret 操作数**，跳过 coerceExtra 直达 codegen
+（genSetReg 不认任意精度整数）。修复：新增 `zYieldDoneSignal()` 返回**类型化 u8 常量**
+（`pt.intern(.{ .int = .{ .ty = u8, .storage = .{ .u64 = 1 } } })`）+ `Air.internedToRef`。
+**验证**：min1（z_spawn counter()）Debug + ReleaseFast 均编译运行 exit=0——**项目首个
+端到端可运行产物**。之前 `-fno-emit-bin` 只能验证 Sema 层，坑 12 真身（codegen）到
+此刻才暴露——**验证必须 emit + 运行**。
 
 **坑 12 历史排查线索（已过时，保留备查）**：
 1. airRet 的 operand 可能是帧值（大 struct）而非 u8 信号
