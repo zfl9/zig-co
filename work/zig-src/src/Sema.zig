@@ -1113,6 +1113,15 @@ fn synthesizeFieldStruct(
             });
             errdefer pt.destroyNamespace(new_namespace_index);
             try zcu.comp.queueJob(.{ .resolve_type_fully = wip.index });
+            codegen_type: {
+                if (block.ownerModule().strip) break :codegen_type;
+                // 坑 18: synthesized types never get a .link_type job from the
+                // normal struct_decl path, so DWARF leaves the debug_info entry
+                // empty -> "missing dwarf relocation target" panic on Debug builds.
+                // Emit the type like a declared one.
+                zcu.comp.link_prog_node.increaseEstimatedTotalItems(1);
+                try zcu.comp.queueJob(.{ .link_type = wip.index });
+            }
             if (zcu.comp.debugIncremental()) try zcu.incremental_debug_state.newType(zcu, wip.index);
             break :ty wip.finish(ip, new_namespace_index);
         },
