@@ -56,11 +56,17 @@ cmake --build build -j 8
 ```bash
 # LLVM 20 全家桶（官方 extra 仓库，与 llvm22 共存：/usr/lib/llvm20 隔离目录，Conflicts: None）
 sudo pacman -S llvm20 clang20 lld20
-# zig 构建接入：
+# zig 构建接入（坑 14：必须显式 target，否则 gcc 16 的 .sframe 链接失败）：
 cmake -B build -DCMAKE_PREFIX_PATH=/usr/lib/llvm20 \
       -DCMAKE_BUILD_TYPE=Release -DZIG_STAGE3_OPTIMIZE=Debug \
+      -DZIG_TARGET_TRIPLE=x86_64-linux-gnu -DZIG_TARGET_MCPU=x86_64 \
       -DZIG_SHARED_LLVM=on -DZIG_EXTRA_BUILD_ARGS="-j6"
 ```
+
+**坑 14（Arch + gcc 16 专属）**：`-DZIG_TARGET_TRIPLE=native`（默认）时 stage3 链接报
+`unhandled relocation type R_X86_64_PC64`（crt1.o 的 .sframe section）——gcc 15+
+的 crt1.o 带 .sframe，zig 0.15.2 的 lld 20 处理不了。显式
+`-DZIG_TARGET_TRIPLE=x86_64-linux-gnu` 后 zig 用自带 glibc csu（无 .sframe）绕过。
 
 **为什么 Release+strip 是坑（坑 13）**：编译器自身 panic 在 ReleaseFast 下被优化成 unreachable（UB，
 直接 SIGSEGV 无输出），`-Dstrip` 再删掉调试符号（gdb 全 ???）——崩溃时零信息，排查全靠猜。

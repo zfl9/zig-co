@@ -175,6 +175,17 @@ unreachable（UB，裸 SIGSEGV 无输出）+ 符号全删（gdb 全 ???）——
 （zig2 保持 Release 快编，stage3 ReleaseSafe 断言+panic 消息，不 strip 可 gdb）。
 已更新 build.sh + build-guide.md §2.5。
 
+**坑 14（2026-08-14，gcc 16 .sframe 链接失败）**：stage3 构建报
+`fatal linker error: unhandled relocation type R_X86_64_PC64`，note 指向
+`/usr/lib/gcc/.../crt1.o:.sframe`。**根因**：gcc 15+ 的 crt1.o 默认带 .sframe
+section（硬件栈回溯），zig 0.15.2 内置 LLVM 20 lld 不认识 .sframe 里的
+R_X86_64_PC64 重定位。**为什么官方 CI 不踩**：CI 用 musl target + 自带 crt。
+**为什么 -target native 踩**：native 推断用系统 glibc 的 crt1.o（带 .sframe）。
+**解法（实测）**：显式 `-DZIG_TARGET_TRIPLE=x86_64-linux-gnu -DZIG_TARGET_MCPU=x86_64`
+——显式 target 时 zig 用**自带 glibc csu**（lib/libc/glibc/csu/crt1.o，无 .sframe），
+完全绕过系统 crt1.o。最小复现：`zig build-exe t.zig -lc`（native 报错）vs
+`zig build-exe t.zig -lc -target x86_64-linux-gnu`（成功）。
+
 **坑 12 候选假设（2026-08-14，代码审读）**：
 - **候选 A（最可疑）**：zirRetImplicit z 分支（Sema.zig:18922）`block.addUnOp(.ret, .one)`——
   `.one` 是 **comptime_int** 常量，直接作 u8 actor 返回信号，**跳过了 analyzeRet 开头的
