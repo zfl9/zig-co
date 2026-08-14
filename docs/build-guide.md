@@ -38,6 +38,34 @@ cmake --build build -j 8
 | `cmake --build -j 8` | cmake 层并行度（编译 zig2 的 C/C++） | 与 zig 层分开控制，两层都限 8 |
 | `-DCMAKE_BUILD_TYPE=Release` | zig2 为 Release；stage3 默认 ReleaseFast | 调试编译器可加 `-DZIG_RELEASE_SAFE=on`（ReleaseSafe 带断言，编译时间相近） |
 
+## 2.6 快速迭代循环（2026-08-14 实测，比 cmake 全流程快 2–3 倍）
+
+改 `src/*.zig` / `lib/std/zig/*.zig` 后**不要跑 cmake 全流程**（zig2.c 重生成 + C 编译
+= 7–17 分钟），直接用 zig2 增量构建 stage3（work/build-fast.sh）：
+
+```bash
+work/build-fast.sh   # = build/zig2 build ... -Doptimize=Debug
+```
+
+**实测闭环时长**：
+
+| 场景 | 时长 |
+|---|---|
+| 改 Sema.zig（3 万行巨型文件） | **~5 分钟**（重编 + Debug 链接） |
+| 改小文件（tokenizer/Ast 等） | ~2–3 分钟 |
+| 全 up-to-date | 0.7 秒 |
+| cmake 全流程（对比） | 7–17 分钟 |
+| 改用户代码（examples） | 秒级 |
+
+**原理**：zig2 = zig1.wasm 编译当前源码树的产物（等价官方每日构建），其 .zig-cache
+按文件内容哈希缓存；只要源码保持旧语法（坑 4 的 `.@"z_yield"` 转义），zig2 就能编译
+新源码，无需重建 zig2。
+
+**实测排除**：`-fincremental` flag **更慢**（7m38s vs 5m05s）——zig 的 incremental 是
+函数粒度依赖分析，巨型文件上开销大于收益；文件粒度缓存已是最优。
+
+**需要 cmake 全流程（重建 zig2）的场景**：zig1.wasm 快照与源码语法不兼容（官方同步）时。
+
 ## 2.5 开发构建 vs 发布构建（坑 13 教训 + 最优方案，2026-08-14 定案）
 
 | 用途 | `-DCMAKE_BUILD_TYPE` | `-DZIG_STAGE3_OPTIMIZE` | 效果 |
