@@ -2863,6 +2863,7 @@ fn addEnsureResult(gz: *GenZir, maybe_unused_result: Zir.Inst.Ref, statement: As
             .embed_file,
             .error_name,
             .sqrt,
+            .z_resume,
             .sin,
             .cos,
             .tan,
@@ -9810,6 +9811,14 @@ fn builtinCall(
                 .node = gz.nodeIndexToRelative(node),
                 .operand = operand,
             });
+            return rvalue(gz, ri, result, node);
+        },
+        .z_resume => {
+            // Resolve the argument as a reference: for a `var` binding this
+            // marks it as used-as-lvalue (the actor writes through it), and
+            // Sema receives the frame pointer directly.
+            const operand = try expr(gz, scope, .{ .rl = .ref }, params[0]);
+            const result = try gz.addUnNode(.z_resume, operand, node);
             return rvalue(gz, ri, result, node);
         },
     }

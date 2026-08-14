@@ -301,3 +301,64 @@ AstGen.zig:8249 / Sema.zig:19026）。z_spawn 帧值返回与官方 `var x = big
 - gdb 拿崩溃栈（zig2 是 wasm2c 转换的 C，符号可读）
 - 最小复现递进（min1 无参 → min2 带参 → min3 带 z_yield）
 - 双编译器对照（zig2 快速迭代 vs stage3 完整）
+
+---
+
+## 🎉 里程碑：z_yield 挂起/恢复端到端全链路打通（2026-08-14 22:00 公司机）
+
+**min7 实测（Debug + ReleaseFast 双模式）：**
+```zig
+z_fn counter(limit: u32) u32 {
+    const ev1 = z_yield;          // 挂起点 1
+    const ev2 = z_yield;          // 挂起点 2
+    return limit * 2;
+}
+var root = z_spawn counter(21);
+s1 = @zResume(root);  // 0（挂起在 #2）
+s2 = @zResume(root);  // 1（完成，result=42 已入帧）
+s3 = @zResume(root);  // 1（幂等重放完成段）
+```
+
+**生成的分段 AIR（反汇编 + 打点验证）**：
+```
+prologue: arg×2 → bitcast(self,*Frame) → load index → switch_br
+  段 0: dbg → ptr(idx) → store(index=2) → ret 0        ← z_yield#1 挂起
+  段 1: dbg → ptr(idx) → store(index=4) → ret 0        ← z_yield#2 挂起
+  段 2: mul → ptr(result 字段3) → store(result) → ret 1 ← 完成
+```
+x86_64 反汇编确认 switch 分发 cmp/je 链正确，每段自含 ret 终止。
+
+### 实施要点（与定案差异）
+
+| 定案 | 实际实现 | 原因 |
+|---|---|---|
+| block_0..block_N 占位 + br | **废弃**：case body 直接引用段指令列表 | 坑 24（Liveness 反向遍历，block scope 注册顺序） |
+| 段块 body 回填 | **废弃**：finalize 重建整个 switch extra 并回写 payload | 坑 25（函数体分析期间 addExtra 破坏固定偏移布局） |
+| 段指令在主块视图 | **不在**：主块 body 只含 prologue | 坑 26（Liveness 双重死亡 "reused and killed again"） |
+| Event = union(enum) | **enum{none,canceled}**（一期无载荷，语义等价） | 简化 tag 类型链 |
+| @zResume(frame) 值参数 | **`.ref` 引用参数**（标识符直接取址） | 坑 27（AstGen never-mutated 检查 + Sema 直收指针） |
+
+### 坑 19-27 速记
+
+- **坑 19**：build.sh 显式 target（坑 14/15 的 gcc16 方案）在 gcc<16 环境 → ZIG_USE_LLVM_CONFIG=OFF → find_library 静态 LLVM 244 个 .a 且缺系统库（undefined crc32/compress2）。**修复**：build.sh 按 gcc 主版本自动选 native/显式 target。
+- **坑 20**：build-fast.sh 同病（显式 target 时 zig 只搜 LLVM 目录找系统库 z/zstd/xml2）。同步修复。
+- **坑 21**：@zResume 的 analyzeCall 传 `inst-1` 作 call_dbg_node → builtin 前无 dbg_stmt → zirDbgStmt 读错 union 字段 panic。**传 null**（参数本就是 optional）。
+- **坑 22**：auto 模式 enum 的 int_tag_type 默认 .none——只有 reifyEnum 显式 setTagTy；合成 Event 必须自己 setTagTy(u8)。
+- **坑 23**：AIR 指令 data 是 union——对 undefined tag 的字段**写**也 panic（Debug）。官方模式 = **整值赋值**（`items(.data)[i] = .{...}`）。
+- **坑 24**：Liveness 反向遍历——block 占位在视图前部时 scope 未注册（br 在 case body 先被分析）。段块方案整体废弃。
+- **坑 25**：switch_br 的 extra（SwitchBr+hints+Case+items）写在函数体分析**前**，分析期间的 addExtra 插入其中 → 解析错位（垃圾值 0xAA 当 items_len）。**修复**：setup 只发 switch_br 占位（payload=0），finalize 整体重建 extra + 整值回写 payload。
+- **坑 26**：段指令同时在主块视图 + case body → Liveness "dead operand reused and killed again"。**修复**：主块 body_len = sw_pos+1（仅 prologue）。
+- **坑 27**：`var root` 被 @zResume 读但无显式 store → AstGen "never mutated"。**修复**：@zResume 参数用 `.ref` rl 解析（标识符直接给 ptr + used_as_lvalue=true）。
+
+### 一期限制（按设计工作）
+
+- z_yield 仅限函数体顶层顺序位置（min8 的循环内 z_yield 报 "not supported yet" ✓）
+- @zResume 参数要求 var 绑定（.ref 语义下 const 会报写 const）
+- done 后重复 resume = 完成段幂等重放（与 ztask 语义一致）
+
+### 下一步
+
+1. z_call（嵌套调用 + 级联 yield）——children 槽 + 段内调 actor
+2. 帧方法注入（root.done()/resume() 形态）或 @zResult 读返回值
+3. z_spawn 的 return 值读取验证（result 字段已正确存储，缺读取途径）
+4. hello_z 端到端（改 @zResume 驱动形态）

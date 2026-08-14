@@ -14,12 +14,24 @@
 #   - 首次构建请用 cmake 全流程（work/build.sh）
 #   - 坑 8/8b：ZIR 布局变更后需清缓存：rm -rf ~/.cache/zig .zig-cache
 #   - 需要重建 zig2 的场景：zig1.wasm 快照与源码语法不兼容（官方同步）时
+#   - target：坑 14/15（gcc16+/glibc2.44）环境需显式 target；其他环境（gcc13/14）
+#     用 native——显式 target 时 zig 只搜 LLVM 目录找系统库（z/zstd/xml2 在
+#     /usr/lib/x86_64-linux-gnu 会找不到）
 set -e
 cd "$(dirname "$0")/zig-src"
 
+GCC_MAJOR="$(gcc -dumpversion 2>/dev/null | cut -d. -f1)"
+if [ -n "$GCC_MAJOR" ] && [ "$GCC_MAJOR" -ge 16 ] 2>/dev/null; then
+    TARGET_ARGS="-Dtarget=x86_64-linux-gnu.2.39 -Dcpu=x86_64"
+    echo "=== [$(date '+%F %T')] gcc ${GCC_MAJOR}: explicit target (坑14/15) ==="
+else
+    TARGET_ARGS=""
+    echo "=== [$(date '+%F %T')] gcc ${GCC_MAJOR:-?}: native target ==="
+fi
+
 echo "=== [$(date '+%F %T')] zig2 build stage3 增量 ==="
 time build/zig2 build --prefix build/stage3 --zig-lib-dir lib \
-    -Dversion-string=0.15.2 -Dtarget=x86_64-linux-gnu.2.39 -Dcpu=x86_64 \
+    -Dversion-string=0.15.2 ${TARGET_ARGS} \
     -Denable-llvm -Dconfig_h=build/config.h -Dno-langref \
     -j6 -Doptimize=Debug
 echo "=== [$(date '+%F %T')] BUILD_DONE ==="

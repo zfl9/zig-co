@@ -237,6 +237,7 @@ const Writer = struct {
             .panic,
             .set_runtime_safety,
             .sqrt,
+            .z_resume,
             .sin,
             .cos,
             .tan,

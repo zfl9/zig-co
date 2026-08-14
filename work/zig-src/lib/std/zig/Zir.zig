@@ -1074,6 +1074,9 @@ pub const Inst = struct {
         /// The ZIR instruction tag is one of the `Extended` ones.
         /// Uses the `extended` union field.
         extended,
+        /// Implements the `@zResume` builtin.
+        /// `operand` is payload index to `UnNode`.
+        z_resume,
 
         /// Returns whether the instruction is one of the control flow "noreturn" types.
         /// Function calls do not count.
@@ -1226,6 +1229,7 @@ pub const Inst = struct {
                 .error_name,
                 .set_runtime_safety,
                 .sqrt,
+                .z_resume,
                 .sin,
                 .cos,
                 .tan,
@@ -1509,6 +1513,7 @@ pub const Inst = struct {
                 .embed_file,
                 .error_name,
                 .sqrt,
+                .z_resume,
                 .sin,
                 .cos,
                 .tan,
@@ -1772,6 +1777,7 @@ pub const Inst = struct {
                 .trap = .node,
                 .set_runtime_safety = .un_node,
                 .sqrt = .un_node,
+                .z_resume = .un_node,
                 .sin = .un_node,
                 .cos = .un_node,
                 .tan = .un_node,
@@ -4314,6 +4320,7 @@ fn findTrackableInner(
         .trap,
         .set_runtime_safety,
         .sqrt,
+        .z_resume,
         .sin,
         .cos,
         .tan,
