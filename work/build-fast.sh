@@ -15,7 +15,7 @@
 #   - 坑 8/8b：ZIR 布局变更后需清缓存：rm -rf ~/.cache/zig .zig-cache
 #   - 需要重建 zig2 的场景：zig1.wasm 快照与源码语法不兼容（官方同步）时
 set -e
-cd /root/zig-co/work/zig-src
+cd "$(dirname "$0")/zig-src"
 
 echo "=== [$(date '+%F %T')] zig2 build stage3 增量 ==="
 time build/zig2 build --prefix build/stage3 --zig-lib-dir lib \
