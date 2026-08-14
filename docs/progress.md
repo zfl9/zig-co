@@ -192,15 +192,25 @@ gcc 16 + glibc 2.44 头文件把 strtol 重定向为 C23 符号；不带 glibc �
 zig 用低版本符号集）。**解法**：`-DZIG_TARGET_TRIPLE=x86_64-linux-gnu.2.39`
 （.2.39 符号集含 __isoc23_strtol，运行时要求系统 glibc >= 2.39）。
 
-**坑 12 候选假设（2026-08-14，代码审读）**：
-- **候选 A（最可疑）**：zirRetImplicit z 分支（Sema.zig:18922）`block.addUnOp(.ret, .one)`——
-  `.one` 是 **comptime_int** 常量，直接作 u8 actor 返回信号，**跳过了 analyzeRet 开头的
-  coerceExtra**（19199 行）。AIR 层不查操作数类型 → 错误静默到 codegen → genCopy 按 u8
-  处理 comptime_int → genSetReg 崩。修复：先 coerce 到 u8 或生成带类型常量。
-- **候选 B**：zirZSpawn 尾部若 analyzeLoad 整帧值（大 struct）当 z_spawn 结果 → 帧值被当
-  ret operand → genCopy 大 struct 崩（对应线索 1）。
-- 验证：Debug 构建后打点确认 z 分支执行 + gdb 看崩在哪个函数的 airRet（main 隐式 return
-  是 void 不 genCopy；actor 隐式 return 走 zirRetImplicit）。
+**坑 16（2026-08-14，错误报告路径崩溃，坑 12 实际解决）**：Debug 构建后坑 12 崩点
+逐层推进：
+1. `lastToken`（Ast.zig:897）把 `.@"z_yield"` 当单子节点（`nodeData(n).node`）——
+   z_yield 是**零元表达式**（无子节点），访问非活跃 union 字段 → `invalid enum value`
+   panic。修复：移入零元分组（`return nodeMainToken(n)`）。教训：非 exhaustive switch
+   （分组+else 兜底）漏 tag 不报编译错，运行时才崩。
+2. `resolveBaseNode`（Zcu.zig:2685）`else => unreachable`——错误报告时
+   `base_node_inst` 指向 **func_fancy inst**。根因：帧类型合成（synthesizeZFnFrameType）
+   用 `block.trackZir(func_inst)` 作 reified struct key 的 zir_index——func_fancy
+   不在 resolveBaseNode 白名单（declaration/struct_init/struct_init_anon/reify）。
+   触发：`root.done()` 报 "no field or member function named 'done'"（帧方法二期才注入）
+   → 错误消息 src 用帧类型的 reified key → resolveBaseNode(func_fancy) → panic。
+   修复：key 改用 `block.src_base_inst`（declaration inst，白名单内，语义正确）。
+3. **坑 1 复发教训**：改 src/Sema.zig 后未 `rm -rf build/stage3/bin` → stage3 没重建
+   （custom command 无 DEPENDS）→ 白等一轮。**每次改 src 或 std 后必须删 stage3/bin**。
+
+**里程碑（2026-08-14 17:30）**：坑 12 实际已解决——`z_spawn counter()` 全链路
+（z_fn 标记/帧类型合成/actor 变换/zirZSpawn/analyzeRet 特殊化）编译通过，错误报告
+正常（精确位置+引用链）。剩余：z_yield 真实现（zirSuspendBlock 改 store index + ret 0）。
 
 **排查线索**：
 1. airRet 的 operand 可能是**帧值**（大 struct）而非 u8 信号——zirZSpawn 的
