@@ -164,8 +164,22 @@ is_z_fn 无处存储！修复：is_z_fn 时强制走 `.func_fancy` 分支。
 return 语句还按用户类型生成。analyzeRet/zirRetImplicit 特殊化已实现（见上），
 等待构建验证。
 
-**下一步**：
-1. 构建验证 min1（无参 z_spawn）不再崩溃
+**坑 12 更新（2026-08-14 08:10，构建后实测）**：analyzeRet/zirRetImplicit 特殊化后
+**仍崩溃**（min1：`z_spawn counter()` 无参数无 z_yield）。崩溃栈不变：
+`arch_x86_64_CodeGen_airRet → genCopy → genSetReg`（x86_64 原生后端）。
+
+**排查线索**：
+1. airRet 的 operand 可能是**帧值**（大 struct）而非 u8 信号——zirZSpawn 的
+   `analyzeLoad(帧值)` 或 actor 的 ret 类型/操作数错位
+2. 嫌疑：actor（counter）的隐式 return 生成的 ret 指令——zirRetImplicit 的 z 分支
+   是否真的生效（需打点验证）
+3. 嫌疑：zirZSpawn 的 AIR 组合（alloc 大 struct + structFieldPtr 字段写 + call +
+   analyzeLoad 整帧拷贝）——x86_64 后端 genCopy 大 struct 可能有问题
+4. 验证手段：① 打点确认 zirRetImplicit z 分支执行；② 裁剪 zirZSpawn（去掉字段写/load）
+   逐个定位；③ 用 -fno-emit-bin 可过（Sema 层无错），问题在 codegen
+
+**下一步（公司继续）**：
+1. 定位坑 12（上述线索）
 2. z_yield 真实现（zirSuspendBlock：store index + ret 0）——需配合入口分发（无 pass 方案 §3.11）
 3. z_call 实现（级联 yield）
 4. 帧方法注入（done/resume/cancel）或 builtin 驱动
