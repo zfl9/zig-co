@@ -455,3 +455,41 @@ case 2j(z_yield): 视图切片 [b_{j-1}..b_j)
 - 注册链:BuiltinFn(Tag+list) / Zir(Tag+isNoReturn+isAlwaysVoid+data_tags+findTrackableInner) / AstGen(.ref rl 参数,与 z_resume 共享分支,按 info.tag 分派) / AstRlAnnotate / print_zir / Sema(zirZResult + analyzeBodyInner)
 - 验证:min20 端到端 sig=1 result=43(Debug+ReleaseFast);hello_z 示例 resumes=2 result=13(3*4+1,嵌套 z_call + 双挂起点 + @zResult)
 - 小坑:python 批量替换 switch 分支时 4 次 replace 全命中第一处(重复插入)——z_result 计数核对;findTrackableInner 缩进不同(4 空格)导致错插
+
+---
+
+## 多 z_call 点 + @zResult + 跨挂起变量检测(2026-08-15 06:10)
+
+### @zResult builtin
+读 z_fn 帧的 result 槽(返回值):参数形态同 @zResume(var 绑定取址/指针);
+z_fn_frame_func 校验;auto 布局重排字段 → 名字查找。注册链全通
+(BuiltinFn/Zir 4 switch/AstGen .ref rl 共享分支/AstRlAnnotate/print_zir/Sema)。
+
+### 多 z_call 点(children c0/c1 槽)——坑 34(重大,Liveness 架构约束)
+**发现**:两个连续 z_call 时,第一个的 result load 定义在"后代码区间 1"
+(case 2 的 else),却在"区间 2"(case 4 的 else)被使用 → **值跨 dispatch
+case body** → Liveness 残留(主块无法吸收 case body 内定义的值)+
+镜像死亡导致"死后 use"(LLVM 后端语义无害,verify 会崩)。
+
+**正解**:每个 z_call 点重新生成"之前所有 z_call"的 result load(指针链在
+当前区间内自包含)+ 改写 inst_map(旧 z_call 的 ZIR 指令 → 新区间内的
+新 load)。每个"后代码区间"完全自包含,无跨 case 引用。
+
+**本质洞察**:Zig 的 switch case 是独立作用域——官方 Liveness 假定"值
+不跨 case body"(跨 case 的值必须定义在 loop 前)。z 的段/区间机制把
+"同一函数体"切成多个 case body,任何跨段值都违反该假定。z_call 返回值
+通过"重生成"解决;普通变量通过"跨挂起检测"(坑 35)限制。
+
+### 坑 35:跨挂起变量检测(一期限制)
+局部变量在挂起点后使用 = 重放路径上不存在(每次 resume 是新 actor 调用,
+段 0 不重放)→ 一期报错:"local variable used across a suspend point is
+not supported yet (frame locals come in a later phase)"。
+实现:zirAlloc/zirAllocMut/zirAllocInferred 记录定义时的挂起点序号;
+analyzeLoad/storePtr2(公共路径)检测 use 时序号 > 定义序号。
+**z_call 的 seq++ 推迟到边界记录后**(首次代码仍属前一段,不误报)。
+框架:帧 locals 槽(设计文档)二期实现。
+
+### 验证
+- min21(多 z_call:leaf_a+leaf_b)resumes=3 result=51 ✓ Debug+RF
+- min22(跨挂起变量)正确报错 ✓
+- 全量回归:min5-21 + n2 全绿(Debug + ReleaseFast)

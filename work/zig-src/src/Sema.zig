@@ -100,6 +100,18 @@ z_call_replay_thens: std.ArrayListUnmanaged([]const Air.Inst.Index) = .empty,
 z_call_suspend_nos: std.ArrayListUnmanaged(u32) = .empty,
 /// z_fn state: how many z_calls have been analyzed (children slot c{count}).
 z_call_count: u32 = 0,
+/// z_fn state: ZIR instruction + children slot of each analyzed z_call. Each
+/// later z_call re-loads the earlier results into its own code-after range
+/// (Liveness: values may not outlive a dispatch case body; re-loading keeps
+/// every range self-contained).
+z_call_prev_results: std.ArrayListUnmanaged(struct {
+    inst: Zir.Inst.Index,
+    slot: u32,
+}) = .empty,
+/// z_fn state: suspend-point sequence number at which each local alloc was
+/// created, for rejecting locals used across a suspend point (phase 1: no
+/// frame locals yet; ztask stores such values in task fields instead).
+z_alloc_seq: std.AutoHashMapUnmanaged(Air.Inst.Ref, u32) = .empty,
 /// z_fn state: the function-body main block, to reject z_yield/z_call in
 /// nested blocks (one-pair coroutines only, no loops/branches around them yet).
 z_main_block: ?*Block = null,
@@ -1061,6 +1073,8 @@ pub fn deinit(sema: *Sema) void {
     sema.z_call_replay_conds.deinit(gpa);
     sema.z_call_replay_thens.deinit(gpa);
     sema.z_call_suspend_nos.deinit(gpa);
+    sema.z_call_prev_results.deinit(gpa);
+    sema.z_alloc_seq.deinit(gpa);
     sema.* = undefined;
 }
 
@@ -4504,6 +4518,7 @@ fn zirAlloc(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     const ptr_inst = ptr.toIndex().?;
     try sema.maybe_comptime_allocs.put(sema.gpa, ptr_inst, .{ .runtime_index = block.runtime_index });
     try sema.base_allocs.put(sema.gpa, ptr_inst, ptr_inst);
+    if (sema.func_is_z_fn) try sema.z_alloc_seq.put(sema.gpa, ptr, sema.z_yield_seq);
     return ptr;
 }
 
@@ -4530,7 +4545,9 @@ fn zirAllocMut(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
         .child = var_ty.toIntern(),
         .flags = .{ .address_space = target_util.defaultAddressSpace(target, .local) },
     });
-    return block.addTy(.alloc, ptr_type);
+    const ptr = try block.addTy(.alloc, ptr_type);
+    if (sema.func_is_z_fn) try sema.z_alloc_seq.put(sema.gpa, ptr, sema.z_yield_seq);
+    return ptr;
 }
 
 fn zirAllocInferred(
@@ -4567,6 +4584,7 @@ fn zirAllocInferred(
         try sema.maybe_comptime_allocs.put(gpa, result_index, .{ .runtime_index = block.runtime_index });
         try sema.base_allocs.put(sema.gpa, result_index, result_index);
     }
+    if (sema.func_is_z_fn) try sema.z_alloc_seq.put(gpa, result_index.toRef(), sema.z_yield_seq);
     return result_index.toRef();
 }
 
@@ -7395,9 +7413,12 @@ fn zirZCall(
         return sema.fail(block, call_src, "z_call expected {d} argument(s), found {d}", .{ user_params, args_len });
     }
 
-    // 3. Suspend-point numbering (shared with z_yield).
-    sema.z_yield_seq += 1;
-    const k = sema.z_yield_seq;
+    // 3. Suspend-point numbering (shared with z_yield). The sequence counter
+    //    is incremented only at the boundary record (step 8), so that the
+    //    first-entry code (steps 5-7, still the previous segment) may use
+    //    locals from the current segment without tripping the cross-suspend
+    //    check.
+    const k = sema.z_yield_seq + 1;
     try sema.z_suspend_kinds.append(gpa, .call);
 
     // 4. Child frame pointer: parent frame's children.c{count} slot. The
@@ -7547,16 +7568,37 @@ fn zirZCall(
     //    of the replay cond_br (back-filled by finalize). The result pointer
     //    chain is re-derived here too, so that this range is self-contained
     //    (it is referenced only from the replay cond_br's else body).
+    sema.z_yield_seq += 1;
     try sema.z_yield_boundaries.append(gpa, @intCast(block.instructions.items.len));
     try sema.z_call_suspend_nos.append(gpa, k);
 
+    // Re-load the results of all *earlier* z_calls into this range, and
+    // re-point their ZIR instructions at the new loads. This keeps every
+    // code-after range self-contained: Liveness requires values to die
+    // within the case body that defines them (values may not outlive a
+    // dispatch case; a value crossing from one z_call's code-after range
+    // into the next would leave live-set residue and corrupt register
+    // liveness across the re-dispatch).
     const result_name = try ip.getOrPutString(gpa, pt.tid, "result", .no_embedded_nulls);
+    for (sema.z_call_prev_results.items) |prev| {
+        const prev_c_name = try std.fmt.allocPrint(sema.arena, "c{d}", .{prev.slot});
+        const prev_c_str = try ip.getOrPutString(gpa, pt.tid, prev_c_name, .no_embedded_nulls);
+        const prev_children_ptr = try sema.structFieldPtr(block, src, sema.z_frame_ptr, children_name, src, sema.z_frame_ty, true);
+        const prev_children_ty = sema.typeOf(prev_children_ptr).childType(zcu);
+        const prev_child_ptr = try sema.structFieldPtr(block, src, prev_children_ptr, prev_c_str, src, prev_children_ty, true);
+        const prev_frame_ty = sema.typeOf(prev_child_ptr).childType(zcu);
+        const prev_result_ptr = try sema.structFieldPtr(block, src, prev_child_ptr, result_name, src, prev_frame_ty, true);
+        const prev_result_ref = try sema.analyzeLoad(block, src, prev_result_ptr, src);
+        sema.inst_map.putAssumeCapacity(prev.inst, prev_result_ref);
+    }
+
     const res_children_ptr = try sema.structFieldPtr(block, src, sema.z_frame_ptr, children_name, src, sema.z_frame_ty, true);
     const res_children_ty = sema.typeOf(res_children_ptr).childType(zcu);
     const res_child_ptr = try sema.structFieldPtr(block, src, res_children_ptr, c_str, src, res_children_ty, true);
     const result_ptr = try sema.structFieldPtr(block, src, res_child_ptr, result_name, src, child_frame_ty, true);
     const result_ref = try sema.analyzeLoad(block, src, result_ptr, src);
 
+    try sema.z_call_prev_results.append(gpa, .{ .inst = inst, .slot = sema.z_call_count });
     sema.z_call_count += 1;
     return result_ref;
 }
@@ -31131,6 +31173,7 @@ fn storePtr2(
     air_tag: Air.Inst.Tag,
 ) CompileError!void {
     const pt = sema.pt;
+    try sema.checkZFnCrossSuspendUse(block, src, ptr);
     const zcu = pt.zcu;
     const ptr_ty = sema.typeOf(ptr);
     if (ptr_ty.isConstPtr(zcu))
@@ -32304,6 +32347,26 @@ fn analyzeRef(
     return block.addBitCast(ptr_type, alloc);
 }
 
+/// Phase 1: reject local variables used across a suspend point (z_yield /
+/// z_call). The segment machinery replays each resume in a fresh actor call;
+/// a local defined before a suspend point does not exist on the replay path.
+/// (Frame locals — the ztask "task fields" equivalent — come in a later
+/// phase.) Only direct alloc references are checked (pointer chains escape
+/// the check for now).
+fn checkZFnCrossSuspendUse(
+    sema: *Sema,
+    block: *Block,
+    src: LazySrcLoc,
+    ptr: Air.Inst.Ref,
+) CompileError!void {
+    if (!sema.func_is_z_fn) return;
+    if (sema.z_yield_seq == 0) return;
+    const alloc_seq = sema.z_alloc_seq.get(ptr) orelse return;
+    if (sema.z_yield_seq > alloc_seq) {
+        return sema.fail(block, src, "local variable used across a suspend point is not supported yet (frame locals come in a later phase)", .{});
+    }
+}
+
 fn analyzeLoad(
     sema: *Sema,
     block: *Block,
@@ -32313,6 +32376,7 @@ fn analyzeLoad(
 ) CompileError!Air.Inst.Ref {
     const pt = sema.pt;
     const zcu = pt.zcu;
+    try sema.checkZFnCrossSuspendUse(block, src, ptr);
     const ptr_ty = sema.typeOf(ptr);
     const elem_ty = switch (ptr_ty.zigTypeTag(zcu)) {
         .pointer => ptr_ty.childType(zcu),
