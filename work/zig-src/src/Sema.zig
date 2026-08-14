@@ -1071,7 +1071,12 @@ fn synthesizeFieldStruct(
     hasher.update(anon_name);
     hasher.update(std.mem.sliceAsBytes(field_tys));
     const type_hash = hasher.final();
-    const tracked_inst = try block.trackZir(inst);
+    // Use the containing declaration inst as the reified key (not the func inst):
+    // Zcu.LazySrcLoc.resolveBaseNode only handles declaration/struct_init/reify
+    // etc.; using the func_fancy inst would panic (`reached unreachable code`)
+    // when reporting errors on the synthesized frame type (e.g. "no field named
+    // 'done'" for the not-yet-injected frame methods).
+    const tracked_inst = block.src_base_inst;
 
     const struct_ty = switch (try ip.getStructType(gpa, pt.tid, .{
         .layout = .auto,

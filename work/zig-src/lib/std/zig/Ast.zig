@@ -894,7 +894,6 @@ pub fn lastToken(tree: Ast, node: Node.Index) TokenIndex {
         .@"try",
         .optional_type,
         .@"suspend",
-        .@"z_yield",
         .@"resume",
         .@"nosuspend",
         .@"comptime",
@@ -1003,6 +1002,7 @@ pub fn lastToken(tree: Ast, node: Node.Index) TokenIndex {
         .deref,
         .enum_literal,
         .string_literal,
+        .@"z_yield",
         => return tree.nodeMainToken(n) + end_offset,
 
         .@"return" => {
