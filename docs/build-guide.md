@@ -191,3 +191,19 @@ work/build.log    # 日志（完成标记 BUILD_DONE）
 work/build.pid    # 后台 PID
 # 观察：tail -5 work/build.log；判断完成：grep BUILD_DONE work/build.log
 ```
+
+## 构建/测试循环优化(2026-08-15)
+
+- **build-fast.sh 去掉 `-Denable-llvm`**:stage3 只带自研(x86_64)后端——
+  全量构建 4m17s(带 LLVM 7-8 分钟)。自研后端对 z 原语全测试兼容
+  (Debug + ReleaseFast)。备份脚本:work/build-fast.sh.llvm(需要 LLVM 对照时用)
+- **build.sh(cmake 全量)保留 LLVM**(ZIG_SHARED_LLVM=on)——作为"对照构建"
+- **测试循环**:
+  - `work/test.sh <file.zig> --ast`:ast-check 语法验证(0.03s)
+  - `work/test.sh <file.zig>`:编译验证(-fno-emit-bin,跳过链接,~5s)
+  - `work/test.sh <file.zig> --run`:完整编译+运行
+  - `--release`:ReleaseFast
+  - 日常不清 `~/.cache/zig`(编译器哈希变自动失效;仅 ZIR 布局/语法层变更才清)
+- **增量构建实测**:改 Sema.zig ≈ 4m23s;改 Zcu.zig ≈ 8m(依赖传播全量);
+  -j6 vs -j16 无差(瓶颈=单文件重分析+链接)。结论:zig2 增量对
+  编译器源码加速有限,无 LLVM 是最有效的一刀

@@ -32,8 +32,8 @@ fi
 echo "=== [$(date '+%F %T')] zig2 build stage3 增量 ==="
 time build/zig2 build --prefix build/stage3 --zig-lib-dir lib \
     -Dversion-string=0.15.2 ${TARGET_ARGS} \
-    -Denable-llvm -Dconfig_h=build/config.h -Dno-langref \
-    -j6 -Doptimize=Debug
+    -Dconfig_h=build/config.h -Dno-langref \
+    -j16 -Doptimize=Debug
 echo "=== [$(date '+%F %T')] BUILD_DONE ==="
 ls -la build/stage3/bin/zig
 build/stage3/bin/zig version
