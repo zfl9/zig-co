@@ -396,5 +396,22 @@ canceled, params, locals, children, event_slot(T)}
 4. 其他后端直接 panic/TODO(用户接受:native=debug 构建、
    release=LLVM,异步非核心特性)
 
-**待确认**:方案是否采纳;label_addr/indirect_jump 指令命名;
-index 槽直接存绝对地址(usize)还是 ztask 式相对偏移
+**方案已采纳(2026-08-15 用户拍板)**:"必须走这个路线——工作量最小、
+bug 最小的方案,是 ztask 的核心灵魂"
+
+### 确认 2:AIR 结构认知(2026-08-15)
+- 用户理解基本正确: AIR 是后端无关通用 IR(LLVM/x86_64 自研都吃它)
+- 修正: AIR 不是"平坦基本块+任意 label",而是扁平指令列表 + 结构化块
+  (block/loop 带 body 指令列表)+ br/repeat(只能跳块尾/loop 头)
+- 推论: 计算 goto 打破结构化约束 → 需要新 AIR 原语 label_addr/
+  indirect_jump(LLVM 对应 blockaddress+indirectbr,基础设施已在)
+
+### 确认 3:yield 与 defer/析构语义(2026-08-15 代码确认 + 实测)
+- 用户直觉正确: yield(及 z_call 级联挂起)只插入 ret 指令,不触发
+  defer; 函数正常完成(首次/恢复路径)才执行 defer
+- 代码: zirSuspendBlock 手动 addUnOp(.ret)绕过 analyzeRet/退出展开
+- 实测 deftest: r1=0(yield 挂起,defer 未执行) → defer-exec(完成时
+  执行) → r2=1
+- 对比 C++ ztask: z_yield 宏(return false)触发局部变量析构(挂起时
+  执行、重放时不执行——不对称副作用); 语言层实现完全避免——
+  "语言原语 vs 宏模拟"的本质优势
