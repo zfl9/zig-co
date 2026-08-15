@@ -1680,6 +1680,7 @@ fn analyzeBodyInner(
 
             .sqrt  => try sema.zirUnaryMath(block, inst, .sqrt, Value.sqrt),
             .z_resume => try sema.zirZResume(block, inst),
+            .z_self => try sema.zirZSelf(block, inst),
             .sin   => try sema.zirUnaryMath(block, inst, .sin, Value.sin),
             .cos   => try sema.zirUnaryMath(block, inst, .cos, Value.cos),
             .tan   => try sema.zirUnaryMath(block, inst, .tan, Value.tan),
@@ -7693,6 +7694,18 @@ fn zirZCall(
 /// The argument must be an addressable frame (a `var` binding holding the
 /// frame value, or a pointer to a frame). Returns the actor's yield signal
 /// (u8: 0 = suspended again, 1 = done).
+/// Implements the `@zSelf()` builtin: the current z_fn frame pointer
+/// (ztask's `z_current()`). Only valid inside a z_fn; returns the frame
+/// pointer of the currently executing actor (the child frame for a nested
+/// z_fn, matching ztask's per-task `z_current`).
+fn zirZSelf(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
+    const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].node;
+    if (!sema.func_is_z_fn) {
+        return sema.fail(block, block.nodeOffset(inst_data), "@zSelf can only be used inside a z_fn", .{});
+    }
+    return sema.z_frame_ptr;
+}
+
 fn zirZResume(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const pt = sema.pt;
     const zcu = pt.zcu;

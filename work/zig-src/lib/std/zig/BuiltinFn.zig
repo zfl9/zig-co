@@ -121,6 +121,7 @@ pub const Tag = enum {
     work_group_size,
     work_group_id,
     z_resume,
+    z_self,
     @"z_yield",
 };
 
@@ -1015,6 +1016,14 @@ pub const list = list: {
             .{
                 .tag = .z_resume,
                 .param_count = 1,
+                .illegal_outside_function = true,
+            },
+        },
+        .{
+            "@zSelf",
+            .{
+                .tag = .z_self,
+                .param_count = 0,
                 .illegal_outside_function = true,
             },
         },

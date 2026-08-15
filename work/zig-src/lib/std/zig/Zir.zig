@@ -1077,6 +1077,9 @@ pub const Inst = struct {
         /// Implements the `@resume` builtin.
         /// `operand` is payload index to `UnNode`.
         z_resume,
+        /// Implements the `@zSelf` builtin (current z_fn frame pointer).
+        /// Uses the `node` field.
+        z_self,
 
         /// Returns whether the instruction is one of the control flow "noreturn" types.
         /// Function calls do not count.
@@ -1230,6 +1233,7 @@ pub const Inst = struct {
                 .set_runtime_safety,
                 .sqrt,
                 .z_resume,
+                .z_self,
                 .sin,
                 .cos,
                 .tan,
@@ -1514,6 +1518,7 @@ pub const Inst = struct {
                 .error_name,
                 .sqrt,
                 .z_resume,
+                .z_self,
                 .sin,
                 .cos,
                 .tan,
@@ -1778,6 +1783,7 @@ pub const Inst = struct {
                 .set_runtime_safety = .un_node,
                 .sqrt = .un_node,
                 .z_resume = .un_node,
+                .z_self = .node,
                 .sin = .un_node,
                 .cos = .un_node,
                 .tan = .un_node,
@@ -4321,6 +4327,7 @@ fn findTrackableInner(
         .set_runtime_safety,
         .sqrt,
         .z_resume,
+        .z_self,
         .sin,
         .cos,
         .tan,

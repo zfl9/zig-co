@@ -2862,6 +2862,7 @@ fn addEnsureResult(gz: *GenZir, maybe_unused_result: Zir.Inst.Ref, statement: As
             .error_name,
             .sqrt,
             .z_resume,
+            .z_self,
             .sin,
             .cos,
             .tan,
@@ -9818,6 +9819,10 @@ fn builtinCall(
             const operand = try expr(gz, scope, .{ .rl = .ref }, params[0]);
             const result = try gz.addUnNode(.z_resume, operand, node);
             return rvalue(gz, ri, result, node);
+        },
+        .z_self => {
+            // @zSelf(): the current z_fn frame pointer.
+            return rvalue(gz, ri, try gz.addNode(.z_self, node), node);
         },
         .@"z_yield" => {
             // @yield(): zero-operand suspend primitive (symmetric with
