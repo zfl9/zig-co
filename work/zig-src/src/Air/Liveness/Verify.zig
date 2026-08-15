@@ -56,6 +56,7 @@ fn verifyBody(self: *Verify, body: []const Air.Inst.Index) Error!void {
             .inferred_alloc_comptime,
             .ret_ptr,
             .breakpoint,
+            .label, .label_addr,
             .dbg_stmt,
             .dbg_empty_stmt,
             .ret_addr,
@@ -428,6 +429,11 @@ fn verifyBody(self: *Verify, body: []const Air.Inst.Index) Error!void {
 
                 for (cond_br_liveness.then_deaths) |death| try self.verifyDeath(inst, death);
 
+                try self.verifyInst(inst);
+            },
+            .indirect_jump => {
+                const pl_op = data[@intFromEnum(inst)].pl_op;
+                try self.verifyOperand(inst, pl_op.operand, self.liveness.operandDies(inst, 0));
                 try self.verifyInst(inst);
             },
             .br => {

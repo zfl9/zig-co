@@ -443,6 +443,19 @@ pub const Inst = struct {
         /// Result type is always noreturn; no instructions in a block follow this one.
         /// Uses the `br` field. `block_inst` is a `loop_switch_br` instruction.
         switch_dispatch,
+        /// Computed goto: jump to a runtime-computed code address (the z_fn
+        /// suspend/resume dispatch). Result type is always noreturn; no
+        /// instructions in a block follow this one. Uses the `pl_op` field.
+        /// Operand is the target address (usize). Payload is `IndirectJump`;
+        /// trailing is the potential target instruction list (for CFG).
+        indirect_jump,
+        /// Marks a basic-block boundary (a suspend-point resume label in a
+        /// z_fn). No operation: backends must start a new basic block here.
+        /// Used as the target of `label_addr` / `indirect_jump`.
+        label,
+        /// Address of a code label (a `label` instruction in the same
+        /// function). Uses the `label_addr` data field.
+        label_addr,
         /// Given an operand which is an error union, splits control flow. In
         /// case of error, control flow goes into the block that is part of this
         /// instruction, which is guaranteed to end with a return instruction
@@ -1185,6 +1198,9 @@ pub const Inst = struct {
             block_inst: Index,
             operand: Ref,
         },
+        label_addr: struct {
+            target: Index,
+        },
         repeat: struct {
             loop_inst: Index,
         },
@@ -1653,6 +1669,7 @@ pub fn typeOfIndex(air: *const Air, inst: Air.Inst.Index, ip: *const InternPool)
         .switch_br,
         .loop_switch_br,
         .switch_dispatch,
+        .indirect_jump,
         .ret,
         .ret_safe,
         .ret_load,
@@ -1681,12 +1698,14 @@ pub fn typeOfIndex(air: *const Air, inst: Air.Inst.Index, ip: *const InternPool)
         .set_err_return_trace,
         .vector_store_elem,
         .c_va_end,
+        .label,
         => return .void,
 
         .slice_len,
         .ret_addr,
         .frame_addr,
         .save_err_return_trace_index,
+        .label_addr,
         => return .usize,
 
         .wasm_memory_grow => return .isize,
@@ -1814,6 +1833,9 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
         .switch_br,
         .loop_switch_br,
         .switch_dispatch,
+        .indirect_jump,
+        .label,
+        .label_addr,
         .@"try",
         .try_cold,
         .try_ptr,
@@ -2090,6 +2112,12 @@ pub const UnwrappedSwitch = struct {
             body: []const Inst.Index,
         };
     };
+};
+
+/// Trailing is a list of `Inst.Index` (potential branch targets of a
+/// computed goto) for `targets_len`.
+pub const IndirectJump = struct {
+    targets_len: u32,
 };
 
 pub fn unwrapSwitch(air: *const Air, switch_inst: Inst.Index) UnwrappedSwitch {

@@ -4861,6 +4861,7 @@ pub const FuncGen = struct {
 
             const val: Builder.Value = switch (air_tags[@intFromEnum(inst)]) {
                 // zig fmt: off
+                .label_addr     => try self.airLabelAddr(inst),
                 .add            => try self.airAdd(inst, .normal),
                 .add_optimized  => try self.airAdd(inst, .fast),
                 .add_wrap       => try self.airAddWrap(inst),
@@ -5096,6 +5097,8 @@ pub const FuncGen = struct {
                 .switch_br       => return self.airSwitchBr(inst, false),
                 .loop_switch_br  => return self.airSwitchBr(inst, true),
                 .loop            => return self.airLoop(inst),
+                .label           => return self.airLabel(inst),
+                .indirect_jump   => return self.airIndirectJump(inst),
                 .ret             => return self.airRet(inst, false),
                 .ret_safe        => return self.airRet(inst, true),
                 .ret_load        => return self.airRetLoad(inst),
@@ -5972,6 +5975,18 @@ pub const FuncGen = struct {
         }
     }
 
+    fn airLabel(self: *FuncGen, inst: Air.Inst.Index) !void {
+        _ = .{ self, inst };
+        @panic("z_fn computed goto: LLVM airLabel TODO (G4)");
+    }
+    fn airLabelAddr(self: *FuncGen, inst: Air.Inst.Index) !Builder.Value {
+        _ = .{ self, inst };
+        @panic("z_fn computed goto: LLVM airLabelAddr TODO (G4)");
+    }
+    fn airIndirectJump(self: *FuncGen, inst: Air.Inst.Index) !void {
+        _ = .{ self, inst };
+        @panic("z_fn computed goto: LLVM airIndirectJump TODO (G4)");
+    }
     fn airBr(self: *FuncGen, inst: Air.Inst.Index) !void {
         const zcu = self.ng.pt.zcu;
         const branch = self.air.instructions.items(.data)[@intFromEnum(inst)].br;
