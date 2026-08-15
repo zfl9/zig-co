@@ -195,12 +195,30 @@ if (is_canceled()) z__do_return();   // 取消传播给父
   编译期检查(重复报错);z_fn 帧合成时读取(惰性分析,顺序无碍)
 - 与"编译器最小内核"契合:编译器只认识"T 槽 + header 槽",具体类型
   全用户配置,零写死
-- 待定:
-  - Q10a: with_event(E) 是否取消(被全局 T 取代,程序统一事件模型)?
-  - Q10b: @setupFrame 参数形态(单个配置 struct?)
-  - Q10c: 是否强制 root 模块(宽松=全局一次即可 vs 强制查模块根)
-  - Q10d: zco 库默认 Header/ResumeParam(不调 @setupFrame 时用默认,
-    纯挂起模式,兼容现有测试)
+- **定案(2026-08-15 用户拍板)**:
+  - Q10a: **with_event(E) 取消**——全局 T 方案更简单,实现更简单
+  - Q10b: **单个配置 struct**——zig 大量 builtin fn 参数就是内置
+    struct 类型(std.builtin 等),配置形态一致
+  - Q10c: **强制 root 模块**——root 之外都是库身份,不该替用户做决定
+    (帧结构/事件循环选型/生命周期哲学)
+  - Q10d: **强制调用一次,且必须在 root src file**——root 模块是 exe
+    唯一编译入口,天然保证唯一性(类比 pub fn main 必须在 root src file);
+    库导出默认配置 `zco.defaultConfig`,用户 `@setupAsync(zco.defaultConfig)`
+  - **命名:@setupFrame → @setupAsync**(用户定)
+- **语法调研结论(2026-08-15 实验验证)**:
+  - 顶层**裸语句不允许**(zig 顶层只接受声明/comptime 块/test 块;
+    实测 `@compileLog("x");` 顶层报 "expected ',' after field")
+  - `comptime { @setupAsync(zco.defaultConfig); }` **允许** ✓(标准做法,
+    先例:@compileLog 等编译期 builtin 都这么用)
+  - `const z_setup = @setupAsync(...);` **允许** ✓(实测 void const 合法)
+  - 推荐:comptime 块(直白)或 const 声明(zig 声明式风格),实施时二选一
+- **root src file 识别调研(编译器内部,已确认可查)**:
+  - `zcu.root_mod: *Package.Module` + `zcu.module_roots:
+    AutoArrayHashMapUnmanaged(*Package.Module, File.Index.Optional)`
+    (模块→root 文件映射,Zcu.zig:129)
+  - 实现:当前 `block.getFileScopeIndex` == `module_roots.get(sema.mod)`
+    且 `sema.mod == zcu.root_mod` → 是 root src file;否则报错
+  - 无需新机制,纯查询
 
 ### Q9. 事件类型声明与转发细节
 - 语法:`z_fn f(...) T with_event(E) {}`?不声明 = 纯挂起(兼容现有测试)
@@ -234,3 +252,7 @@ if (is_canceled()) z__do_return();   // 取消传播给父
 - 2026-08-15:Q10 提出——@setupFrame builtin 全局帧配置(root 模块一次,
   提供 header 类型 + resume 参数类型 T,std.Options 模式 + builtin 强制力);
   方向确认可行,子问题 Q10a-Q10d 待定
+- 2026-08-15:Q10 定案(@setupAsync)——取消 with_event(E)/单个配置
+  struct/强制 root 模块/强制 root src file 调用一次/库提供
+  zco.defaultConfig;语法调研(裸语句 ✗,comptime 块 ✓,const 声明 ✓);
+  root src file 识别机制确认(module_roots + root_mod 查询)
