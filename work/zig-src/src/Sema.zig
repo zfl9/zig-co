@@ -1203,6 +1203,97 @@ fn synthesizeFieldStruct(
     return struct_ty;
 }
 
+/// Synthesize a bare (untagged) union type: `union { f0: T0, f1: T1, ... }`.
+/// Used for the frame's `children` slot: z_call sites are strictly serial,
+/// so at most one child frame is live at a time — a union (max size) is
+/// always safe and shrinks the frame versus a struct (sum of sizes).
+fn synthesizeFieldUnion(
+    sema: *Sema,
+    block: *Block,
+    inst: Zir.Inst.Index,
+    anon_name: []const u8,
+    field_names: []const []const u8,
+    field_tys: []const InternPool.Index,
+) CompileError!InternPool.Index {
+    const pt = sema.pt;
+    const zcu = pt.zcu;
+    const ip = &zcu.intern_pool;
+    const gpa = sema.gpa;
+    assert(field_names.len == field_tys.len);
+
+    var hasher = std.hash.Wyhash.init(0);
+    hasher.update(anon_name);
+    hasher.update(std.mem.sliceAsBytes(field_tys));
+    const type_hash = hasher.final();
+    const tracked_inst = block.src_base_inst;
+
+    const union_ty = switch (try ip.getUnionType(gpa, pt.tid, .{
+        .flags = .{
+            .layout = .auto,
+            // We fill field_types below ourselves, so the type is already at
+            // `have_field_types`; `.none` would make resolveUnionFieldTypes
+            // re-parse the ZIR at our reified zir_index (a declaration
+            // instruction), which panics on `.extended` access.
+            .status = .have_field_types,
+            // Plain C-style union (no runtime tag stored in memory).
+            .runtime_tag = .none,
+            .any_aligned_fields = false,
+            .requires_comptime = .unknown,
+            .assumed_runtime_bits = false,
+            .assumed_pointer_aligned = false,
+            .alignment = .none,
+        },
+        .fields_len = @intCast(field_tys.len),
+        .enum_tag_ty = .none, // implicit tag type generated below
+        .field_types = field_tys,
+        .field_aligns = &.{},
+        .key = .{ .reified = .{
+            .zir_index = tracked_inst,
+            .type_hash = type_hash,
+        } },
+    }, false)) {
+        .wip => |wip| ty: {
+            errdefer wip.cancel(ip, pt.tid);
+            const type_name = try sema.createTypeName(block, .anon, anon_name, inst, wip.index);
+            wip.setName(ip, type_name.name, type_name.nav);
+
+            const union_obj = ip.loadUnionType(wip.index);
+            for (field_names, 0..) |field_name, field_idx| {
+                _ = try ip.getOrPutString(gpa, pt.tid, field_name, .no_embedded_nulls);
+                union_obj.field_types.get(ip)[field_idx] = field_tys[field_idx];
+            }
+            // Field name lookup resolves through the (implicit) tag type; it
+            // is created even for untagged unions.
+            const enum_field_names = try sema.arena.alloc(InternPool.NullTerminatedString, field_names.len);
+            for (field_names, 0..) |fn_, i| {
+                enum_field_names[i] = try ip.getOrPutString(gpa, pt.tid, fn_, .no_embedded_nulls);
+            }
+            const tag_ty = try sema.generateUnionTagTypeSimple(block, enum_field_names, wip.index, type_name.name);
+            union_obj.setTagType(ip, tag_ty);
+
+            const new_namespace_index = try pt.createNamespace(.{
+                .parent = block.namespace.toOptional(),
+                .owner_type = wip.index,
+                .file_scope = block.getFileScopeIndex(zcu),
+                .generation = zcu.generation,
+            });
+            errdefer pt.destroyNamespace(new_namespace_index);
+            try zcu.comp.queueJob(.{ .resolve_type_fully = wip.index });
+            codegen_type: {
+                if (block.ownerModule().strip) break :codegen_type;
+                // 坑 18: synthesized types never get a .link_type job from the
+                // normal union_decl path; DWARF would be left incomplete.
+                zcu.comp.link_prog_node.increaseEstimatedTotalItems(1);
+                try zcu.comp.queueJob(.{ .link_type = wip.index });
+            }
+            if (zcu.comp.debugIncremental()) try zcu.incremental_debug_state.newType(zcu, wip.index);
+            break :ty wip.finish(ip, new_namespace_index);
+        },
+        .existing => |ty| ty,
+    };
+    return union_ty;
+}
+
 /// Synthesize the frame type for a z_fn:
 ///
 /// ```zig
@@ -1239,14 +1330,15 @@ pub fn synthesizeZFnFrameType(
     }
     const locals_ty = try synthesizeFieldStruct(sema, block, inst, "zframe_locals", local_names, local_tys);
 
-    // children: struct { c0: F0, c1: F1, ... } — one slot per z_call target.
-    // Phase 1 uses a struct (sum of child frame sizes); the design says a
-    // single union (max size) — deferred to phase 2.
+    // children: union { c0: F0, c1: F1, ... } — one slot per z_call target.
+    // z_call sites are strictly serial (no nesting/overlap), so at most one
+    // child frame is live at a time; a union (max child size) is always safe
+    // and shrinks the frame versus a struct (sum of child sizes).
     const child_names = try sema.arena.alloc([]const u8, child_frame_tys.len);
     for (child_names, 0..) |*name, i| {
         name.* = try std.fmt.allocPrint(sema.arena, "c{d}", .{i});
     }
-    const children_ty = try synthesizeFieldStruct(sema, block, inst, "zframe_children", child_names, child_frame_tys);
+    const children_ty = try synthesizeFieldUnion(sema, block, inst, "zframe_children", child_names, child_frame_tys);
 
     // frame: struct { index, canceled, params, locals, children, result }
     const index_ty = Type.u32.toIntern();
@@ -6160,7 +6252,12 @@ fn zirSuspendBlock(sema: *Sema, parent_block: *Block, inst: Zir.Inst.Index) Comp
         return sema.failWithUseOfAsync(parent_block, src);
     }
 
-    // Phase 1: z_yield is only allowed at function-body top level (segments
+    // Use-domain check: @yield is a z_fn primitive (needs the frame context).
+    if (!sema.func_is_z_fn) {
+        return sema.fail(parent_block, src, "@yield can only be used inside a z_fn", .{});
+    }
+
+    // Phase 1: @yield is only allowed at function-body top level (segments
     // are flat slices of the main block view; no loops/branches around yields).
     if (parent_block != sema.z_main_block) {
         return sema.fail(parent_block, src, "@yield inside a nested block/if/loop is not supported yet", .{});
@@ -7385,7 +7482,12 @@ fn zirZCall(
     const extra = sema.code.extraData(Zir.Inst.Call, inst_data.payload_index);
     const src = block.nodeOffset(inst_data.src_node);
 
-    // Phase 1: only at function-body top level (same as z_yield).
+    // Use-domain check: z_call is a z_fn primitive (needs the parent frame).
+    if (!sema.func_is_z_fn) {
+        return sema.fail(block, src, "z_call can only be used inside a z_fn", .{});
+    }
+
+    // Phase 1: only at function-body top level (same as @yield).
     if (block != sema.z_main_block) {
         return sema.fail(block, src, "z_call inside a nested block/if/loop is not supported yet", .{});
     }
@@ -7423,7 +7525,7 @@ fn zirZCall(
     //    children struct's field order matches the z_call scan order.
     try sema.z_frame_ty.resolveLayout(pt);
     const children_name = try ip.getOrPutString(gpa, pt.tid, "children", .no_embedded_nulls);
-    const children_ptr = try sema.structFieldPtr(block, src, sema.z_frame_ptr, children_name, src, sema.z_frame_ty, true);
+    const children_ptr = try sema.unionFieldPtr(block, src, sema.z_frame_ptr, children_name, src, sema.z_frame_ty, true);
     const children_ty = sema.typeOf(children_ptr).childType(zcu);
     const c_name = try std.fmt.allocPrint(sema.arena, "c{d}", .{sema.z_call_count});
     const c_str = try ip.getOrPutString(gpa, pt.tid, c_name, .no_embedded_nulls);
@@ -7522,7 +7624,7 @@ fn zirZCall(
     //    the first-entry code would leave live-set residue).
     var replay_block = block.makeSubBlock();
     defer replay_block.instructions.deinit(gpa);
-    const rp_children_ptr = try sema.structFieldPtr(&replay_block, src, sema.z_frame_ptr, children_name, src, sema.z_frame_ty, true);
+    const rp_children_ptr = try sema.unionFieldPtr(&replay_block, src, sema.z_frame_ptr, children_name, src, sema.z_frame_ty, true);
     const rp_children_ty = sema.typeOf(rp_children_ptr).childType(zcu);
     const rp_child_ptr = try sema.structFieldPtr(&replay_block, src, rp_children_ptr, c_str, src, rp_children_ty, true);
     const rp_params_ptr = try sema.structFieldPtr(&replay_block, src, rp_child_ptr, child_params_name, src, child_frame_ty, true);
@@ -7579,7 +7681,7 @@ fn zirZCall(
     try sema.regenerateZCallResults(block, src);
     const result_name = try ip.getOrPutString(gpa, pt.tid, "result", .no_embedded_nulls);
 
-    const res_children_ptr = try sema.structFieldPtr(block, src, sema.z_frame_ptr, children_name, src, sema.z_frame_ty, true);
+    const res_children_ptr = try sema.unionFieldPtr(block, src, sema.z_frame_ptr, children_name, src, sema.z_frame_ty, true);
     const res_children_ty = sema.typeOf(res_children_ptr).childType(zcu);
     const res_child_ptr = try sema.structFieldPtr(block, src, res_children_ptr, c_str, src, res_children_ty, true);
     const result_ptr = try sema.structFieldPtr(block, src, res_child_ptr, result_name, src, child_frame_ty, true);
@@ -32339,7 +32441,7 @@ fn regenerateZCallResults(sema: *Sema, block: *Block, src: LazySrcLoc) CompileEr
     for (sema.z_call_prev_results.items) |prev| {
         const prev_c_name = try std.fmt.allocPrint(sema.arena, "c{d}", .{prev.slot});
         const prev_c_str = try ip.getOrPutString(gpa, pt.tid, prev_c_name, .no_embedded_nulls);
-        const prev_children_ptr = try sema.structFieldPtr(block, src, sema.z_frame_ptr, children_name, src, sema.z_frame_ty, true);
+        const prev_children_ptr = try sema.unionFieldPtr(block, src, sema.z_frame_ptr, children_name, src, sema.z_frame_ty, true);
         const prev_children_ty = sema.typeOf(prev_children_ptr).childType(zcu);
         const prev_child_ptr = try sema.structFieldPtr(block, src, prev_children_ptr, prev_c_str, src, prev_children_ty, true);
         const prev_frame_ty = sema.typeOf(prev_child_ptr).childType(zcu);

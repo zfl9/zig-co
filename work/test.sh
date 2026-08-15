@@ -26,12 +26,11 @@ fi
 OUT="${FILE%.zig}"
 echo "== 编译(${REL:-Debug}) =="
 if [ "$RUN" = 1 ]; then
-    rm -rf ~/.cache/zig
+    # 不 rm -rf ~/.cache/zig: 编译器哈希变化自动失效, 保留缓存命中更快(~6s)
     time $Z build-exe "$FILE" $REL -femit-bin="$OUT"
     echo "== 运行 =="; time ./"$OUT"
 else
     # 编译验证(不产出/不链接): 快速发现 Sema/AIR/codegen 错误
-    rm -rf ~/.cache/zig
     time $Z build-exe "$FILE" $REL -fno-emit-bin
     echo "COMPILE OK"
 fi
