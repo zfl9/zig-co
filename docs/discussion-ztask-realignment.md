@@ -123,12 +123,28 @@ if (is_canceled()) z__do_return();   // 取消传播给父
     内置极简头部(向后兼容现有 min 测试)
 - 待定(子问题 Q2a-Q2d):
   - Q2a: 头部声明语法形式
-  - Q2b: 事件归属(inner 编译器管 vs header 用户管)——与 Q4 联动
-  - Q2c: z_fn 体内能否访问 self/header(需 z_self() 原语?还是协程体
-    只用编译器原语、头部只服务外部驱动者)
-  - Q2d: 无头部声明时的默认行为(内置极简头部?)
+  - Q2b: **事件归属 = 用户侧(2026-08-15 定案)**——事件类型由 z_fn
+    声明(E),编译器只提供"一个 E 类型的事件槽"做转发(见 Q8/Q9);
+    z_self() 原语返回 root 指针(用户代码自取所需字段)
+  - Q2c: z_fn 体内访问 self/header——通过 z_self()(需编译器原语,
+    见 Q8);协程体只用编译器原语,头部字段经 z_self() 访问
+  - Q2d: 无头部声明时 = 内置极简头部(无事件/纯挂起,兼容现有测试)
 
-### Q3. 生命周期模型
+### Q3. 驱动原语形态(z_resume 关键字化被否决)
+- 背景:用户早期倾向 z_resume 关键字(与 z_yield 对称)——**2026-08-15
+  被用户自己否决**:"还是得用 builtin fn,因为需要传递 resume 参数
+  (对应 ztask 的 event/event_ctx),参数类型和数量最好不要在编译器
+  层面写死,@resume 仅仅做一个转发"
+- 定案方向:
+  - `@resume(rt, args...)` builtin:参数 = 帧的事件类型 E(每 z_fn 声明,
+    编译器泛化,不写死参数形态);转发 = 打包写进帧事件槽 → 推进状态机
+  - `z_yield` 返回 E(支持 zig 解构:`const a, const b = z_yield;`);
+    @resume 传什么,对应 z_yield 就返回什么
+  - 无事件 z_fn(E 未声明):z_yield 纯挂起,@resume(rt) 无参
+- 关键约束:事件槽是帧的静态字段 → 类型必须 z_fn 级固定(非每挂起点
+  不同);与 ztask 任务级事件(基类 event/event_ctx)同构
+
+### Q4. 事件查询原语
 - 背景:值类型帧在调用者栈上,异步场景下擦除指针悬垂
 - 选项 A(借用,一期):事件循环必须在帧拥有者(main)作用域内运行;
   单线程闭环成立,零分配
@@ -155,6 +171,22 @@ if (is_canceled()) z__do_return();   // 取消传播给父
 - 编译器自动合成 vtable/resume/cancel 的实现位置与时机
 - 待定:与 Q2 合并解决;是否顺带把 z_call 重放子块也搬进 vtable 形态
 
+### Q8. z_self() 原语(root 指针获取)
+- 背景:leaf z_fn 需把 root frame 注册到外部事件循环(作 user_data),
+  就绪时回调 @resume——需要"当前协程上下文指针"(ztask 的 z_current())
+- 机制(ztask 同构):z_call 把 root 指针一路传给所有嵌套子任务——
+  整条链共享同一 root 上下文;恢复 root = 恢复整链,事件送达当前
+  挂起的 z_yield 点
+- 实现:帧加 root 指针槽(或帧链回溯),分发时编译器自动填充
+- 待定:命名(z_self vs z_current);返回 *Root(合成体)还是 *Frame;
+  是否一期做
+
+### Q9. 事件类型声明与转发细节
+- 语法:`z_fn f(...) T with_event(E) {}`?不声明 = 纯挂起(兼容现有测试)
+- @resume 参数与 E 的匹配检查(编译期)
+- @resume 是否保留信号返回值(0=挂起/1=完成)
+- 事件槽在帧布局的位置(与 header/frame 的关系)
+
 ## 5. 讨论历史
 
 - 2026-08-15:用户提出 z_result 存疑 → 深入 ztask 源码 → 确认 D1 核心偏差
@@ -163,3 +195,7 @@ if (is_canceled()) z__do_return();   // 取消传播给父
   头部 + 编译器内核"合成模型(struct{user_header, inner});确认可行,
   分工表(状态机内核/推进函数/合成体=编译器;驱动协议/生命周期/擦除
   =用户);待定子问题 Q2a-Q2d
+- 2026-08-15:Q2b/Q3 重大更新——用户提出 @resume builtin 转发模型:
+  参数类型/数量不写死,z_yield 返回 tuple 解构;z_resume 关键字化
+  **被否决**(关键字无法携带任意参数);leaf 需 z_self() 取 root 指针
+  注册事件循环(ztask z_current() 同构);新增 Q8/Q9
