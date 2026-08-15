@@ -333,3 +333,68 @@ main() 被分析
 - 2026-08-15:§2.6 使用域确认——z_call 只能在 z_fn 内(需父帧),普通
   fn 调 z_fn 唯一方式 = z_spawn;现有检测靠 z_main_block null 兜底
   (消息误导),需加显式 func_is_z_fn 检查(实施清单小项)
+
+---
+
+## 架构转向:计算 goto(回归 ztask 机制)(2026-08-15 探讨中)
+
+### 问题本质(用户提出)
+yield/z_call 不能进分支/循环 = 因为必须重组基本块为 switch case 调度格式。
+**最小改动方案**:z_fn entry 插入"计算 goto"(间接跳转),每个挂起点放 label,
+goto 跳转——即 ztask 的原始机制(goto *z_resume_point())。
+
+### 调研结论(AIR/后端源码确认)
+- **AIR 现状**:无间接跳转、无取标签地址(只有 br/cond_br/switch_br/
+  loop_switch_br/repeat/block/loop)
+- **LLVM 后端**:`indirectbr` + `blockaddress` 跳转表**基础设施已存在**
+  (airSwitchBr 的 JmpTable 路径,llvm.zig:4758-4860/6040-6090);
+  约束:blockaddress 不能指向 entry block(llvm.zig:4850)
+- **x86_64 后端**:jmp 编码存在(Encoding.zig:296);间接 jmp(*reg, FF /4)
+  与 lea 取标签地址需新代码
+- **Liveness**:switch_br 的 case-live 合并(loop_live)机制可复用;
+  "跳进线性流中间"需新分析(每个 label = 独立路径入口)
+
+### 方案设计(待用户确认)
+**新 AIR 指令 ×2**:
+```zig
+label_addr: struct { target: Inst.Index },  // 取代码位置地址
+                                            // (LLVM: blockaddress; x86: lea)
+indirect_jump: struct { target: Ref },      // 目标 = 运行时值(标签地址)
+// extra: 潜在目标块列表(Air.Inst.Index[])——供 Liveness/CFG
+```
+
+**z_fn 编译形态**:
+```
+entry:   load frame.index → indirect_jump(targets=[l1..ln, ldone])
+l1(@yield#1 恢复点):    ← 挂起时 store frame.index = label_addr(l1)
+  [@yield#1 后的代码]
+  [挂起动作: store frame.index = label_addr(l2); ret 0]
+l2: ...
+ldone:   store index = done 哨兵; return true
+```
+- 首次进入:index==0 → 顺序进入函数体开头
+- 恢复:entry → load index → indirect_jump → 对应 label 继续
+- z_call:构造子帧/调子/挂起动作;label 在"调子"前(重放跳过构造,
+  子帧在 children 槽活着,子帧自己的 index 驱动)——与 ztask z_call 宏同构
+- @yield() 返回 T:label 处 load 帧事件槽(自然,无需段自包含)
+
+**退役机制**(简化!):入口 switch/loop/repeat、段切片、regenerateZFnLoads/
+regenerateZCallResults、case body 回填、指针链自包含——全部删除
+(坑 34/36/37/39 的机制不再需要)
+
+**保留**:帧 locals 槽(跨挂起变量:重放跳过声明,必须帧槽——ztask 任务
+字段同构);坑 35 检测;children union;帧布局 {index(usize 标签地址),
+canceled, params, locals, children, event_slot(T)}
+
+**使用域**:可放宽(循环/分支内挂起自然支持;一期可逐步放开)
+
+**风险点**:
+1. Liveness 对"跳进线性流中间"的支持(最大改动点:每个 label =
+   独立路径入口,值不能跨 label 存活——loop_live 机制仿写)
+2. LLVM blockaddress 不能指向 entry block(entry 需独立)
+3. x86_64 间接 jmp 编码 + lea 标签地址
+4. 其他后端直接 panic/TODO(用户接受:native=debug 构建、
+   release=LLVM,异步非核心特性)
+
+**待确认**:方案是否采纳;label_addr/indirect_jump 指令命名;
+index 槽直接存绝对地址(usize)还是 ztask 式相对偏移
