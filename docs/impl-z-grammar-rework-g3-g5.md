@@ -42,3 +42,13 @@
 - 通过:min1/3/5/9/11/16/24/26/n2(9 个)
 - 待修:min21
 - Debug 构建 4m17s/轮;--verbose-air 直接打印 AIR(免打点构建)
+
+## min21 调试进展(2025-xx)
+- 现象: resume3 时 parent 收到 self=0xd810(前两次 0xd800), index 槽错位 → leaf_b 恢复点垃圾
+- gdb 定位: **call3 时 main 的 rsp=0xd700(比 call1/2 的 0xd800 低 0x100)**——main 栈不平衡!
+  - resume2 内部(leaf_b 首次+挂起)返回后, main 的 rsp 未完全恢复(0x100 = 256B)
+  - 疑似: 某次 actor 调用链的 leave/ret 不匹配(挂起路径 indirect_jump → exit label →
+    epilogue 的栈恢复?)——但 min5(单 z_call)正常, min26(4 次 resume)正常——
+    待查: parent 的"第二次挂起"(z_call leaf_b 挂起)的 exit 路径与第一次的差异
+- 下步: 对比 min26 的 resume2/3 的 rsp(正常)与 min21 的 resume3(rsp 漂移),
+  定位栈不平衡的调用点
