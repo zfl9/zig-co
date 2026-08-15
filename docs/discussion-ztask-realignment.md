@@ -119,6 +119,22 @@ main() 被分析
    - z_spawn root_fn:整棵 z_call 树帧类型合成,body 只在调用路径生成
    - z_setup decl 懒分析与此同构 → 无"配置未就绪"顺序问题(Q10 佐证)
 
+## 2.6 z_call/z_yield/z_spawn 使用域(2026-08-15 代码确认)
+
+语义(与 ztask 一致):
+- z_call = 协程内嵌套调用,需要父帧上下文(children 槽/级联挂起/self 指针)
+  → **只能在 z_fn 体内**;普通 fn 调 z_fn 唯一方式 = z_spawn(独立 root 帧)
+- z_spawn = 协程外根创建,无父帧要求,任意 fn/main 可用(只检查 callee
+  是 comptime-known z_fn,报 "z_spawn requires a comptime-known z_fn")
+
+当前检测机制(有缺陷,需修):
+- z_call/z_yield 靠 "block != z_main_block" 兜底(z_main_block 初始 null,
+  仅 z_fn body 分析时设置)——普通 fn 里**会报错但消息误导**:
+  "z_call/z_yield inside a nested block/if/loop is not supported yet"
+- 应加显式检查(在 nested-block 检查之前):
+  `if (!sema.func_is_z_fn) fail("z_call/z_yield can only be used inside a z_fn")`
+- 记录为实施清单小项
+
 ## 3. 已确认结论(探讨中锁定)
 
 1. **z_resume 关键字化**:`z_resume rt` 前缀式,与 z_yield 对称、与
@@ -311,3 +327,6 @@ main() 被分析
 - 2026-08-15:补充 §2.5 分析触发模型——用户问"分析是否总从 z_spawn
   root_fn 开始":确认惰性(import 不触发);z_fn 三级触发(零引用零成本/
   引用触发声明级帧合成+静态预扫描级联/调用触发 body 状态机)
+- 2026-08-15:§2.6 使用域确认——z_call 只能在 z_fn 内(需父帧),普通
+  fn 调 z_fn 唯一方式 = z_spawn;现有检测靠 z_main_block null 兜底
+  (消息误导),需加显式 func_is_z_fn 检查(实施清单小项)
