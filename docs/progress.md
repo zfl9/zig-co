@@ -493,3 +493,31 @@ analyzeLoad/storePtr2(公共路径)检测 use 时序号 > 定义序号。
 - min21(多 z_call:leaf_a+leaf_b)resumes=3 result=51 ✓ Debug+RF
 - min22(跨挂起变量)正确报错 ✓
 - 全量回归:min5-21 + n2 全绿(Debug + ReleaseFast)
+
+---
+
+## 帧 locals(跨挂起变量)+ 构建/测试循环优化调研(2026-08-15 10:10)
+
+### 帧 locals 槽(跨挂起变量支持)——坑 36/37
+- **预扫描**(scanZFnLocals,声明分析):扫 `.alloc`/`.alloc_mut`(显式类型)的
+  类型表达式 → 帧 `locals: struct{l0..}` 槽(类型列表存 zcu.z_fn_local_tys)
+- **prologue 生成槽指针**(setupZFnDispatch,手动构造 struct_field_ptr)
+- **zirAlloc/zirAllocMut 重定向**:z_fn 里显式类型变量 → 返回槽指针(不再栈 alloc)
+- **坑 36**:帧槽指针/load 值跨 dispatch case body → Liveness 残留。修复:
+  regenerateZFnLoads——每个挂起点边界后**重分析所有已分析的 .load**(新 load
+  定义在当前区间)+ **改写 inst_map**(坑 37:zirLoad 的 inst_map put 在
+  analyzeBodyInner 主循环,regenerate 必须自己 put)
+- **z_call 返回值跨段**:同款机制(z_call_prev_results 重生成 + inst_map 改写)
+- **dbg 指令跳过**(z_fn 一期):dbg_var_ptr(帧槽指针,自研后端无法表达
+  DWARF 位置)+ dbg_var_val(引用跨段 load)
+- 验证:min24(帧 locals + 2 z_call + z_yield 混合)r1=0 r2=0 r3=1 result=151
+  Debug+RF;min22(之前报错)现在正常编译运行;18 测试全绿
+
+### 构建/测试循环优化调研(用户提问)
+- **ast-check 可用**:0.03s 验证 z 语法(改语法层后秒级反馈)
+- **-fno-emit-bin / build-obj**:跳过链接(5-6s vs 10s),验证编译正确性
+- **缓存**:~/.cache/zig 保留时命中 ~6s(编译器哈希变自动失效,日常不必 rm -rf;
+  坑 8 的"必须清"仅限 ZIR 布局/语法层变更)
+- **-fno-llvm(自研后端)**:12 个 z 测试全绿(含 z_call/帧 locals)——去 LLVM
+  构建可行(待做:build 脚本去掉 -Denable-llvm 对比构建时间)
+- **后端确认**:默认 LLVM(二进制哈希 vs -fno-llvm 不同);自研后端支撑良好

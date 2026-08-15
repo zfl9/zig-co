@@ -109,9 +109,19 @@ z_call_prev_results: std.ArrayListUnmanaged(struct {
     slot: u32,
 }) = .empty,
 /// z_fn state: suspend-point sequence number at which each local alloc was
-/// created, for rejecting locals used across a suspend point (phase 1: no
-/// frame locals yet; ztask stores such values in task fields instead).
+/// created, for rejecting locals used across a suspend point (for variables
+/// that are *not* lifted into the frame, e.g. inferred-type locals).
 z_alloc_seq: std.AutoHashMapUnmanaged(Air.Inst.Ref, u32) = .empty,
+/// z_fn state: frame `locals` slot pointers (generated in the prologue, in
+/// the same order as `scanZFnLocals`), plus the number of locals consumed so
+/// far during analysis (must match the pre-scan order).
+z_local_ptrs: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty,
+z_local_count: u32 = 0,
+/// z_fn state: ZIR instructions of every analyzed `.load` (variable reads).
+/// At each suspend-point boundary these are re-analyzed so that the code
+/// after the suspend point references loads defined *inside* its own body
+/// (values may not outlive a dispatch case body in Liveness).
+z_load_insts: std.ArrayListUnmanaged(Zir.Inst.Index) = .empty,
 /// z_fn state: the function-body main block, to reject z_yield/z_call in
 /// nested blocks (one-pair coroutines only, no loops/branches around them yet).
 z_main_block: ?*Block = null,
@@ -1075,6 +1085,8 @@ pub fn deinit(sema: *Sema) void {
     sema.z_call_suspend_nos.deinit(gpa);
     sema.z_call_prev_results.deinit(gpa);
     sema.z_alloc_seq.deinit(gpa);
+    sema.z_local_ptrs.deinit(gpa);
+    sema.z_load_insts.deinit(gpa);
     sema.* = undefined;
 }
 
@@ -1209,6 +1221,7 @@ pub fn synthesizeZFnFrameType(
     param_tys: []const InternPool.Index,
     user_ret_ty: InternPool.Index,
     child_frame_tys: []const InternPool.Index,
+    local_tys: []const InternPool.Index,
 ) CompileError!InternPool.Index {
     // params: struct { p0: T0, p1: T1, ... }
     const param_names = try sema.arena.alloc([]const u8, param_tys.len);
@@ -1216,6 +1229,15 @@ pub fn synthesizeZFnFrameType(
         name.* = try std.fmt.allocPrint(sema.arena, "p{d}", .{i});
     }
     const params_ty = try synthesizeFieldStruct(sema, block, inst, "zframe_params", param_names, param_tys);
+
+    // locals: struct { l0: T0, l1: T1, ... } — one slot per local variable
+    // (phase 1: explicitly typed locals; inferred-type locals stay on the
+    // stack and are subject to the cross-suspend check).
+    const local_names = try sema.arena.alloc([]const u8, local_tys.len);
+    for (local_names, 0..) |*name, i| {
+        name.* = try std.fmt.allocPrint(sema.arena, "l{d}", .{i});
+    }
+    const locals_ty = try synthesizeFieldStruct(sema, block, inst, "zframe_locals", local_names, local_tys);
 
     // children: struct { c0: F0, c1: F1, ... } — one slot per z_call target.
     // Phase 1 uses a struct (sum of child frame sizes); the design says a
@@ -1226,11 +1248,11 @@ pub fn synthesizeZFnFrameType(
     }
     const children_ty = try synthesizeFieldStruct(sema, block, inst, "zframe_children", child_names, child_frame_tys);
 
-    // frame: struct { index: u32, canceled: bool, params, children, result }
+    // frame: struct { index, canceled, params, locals, children, result }
     const index_ty = Type.u32.toIntern();
     const bool_ty = Type.bool.toIntern();
-    const frame_field_names = [_][]const u8{ "index", "canceled", "params", "children", "result" };
-    const frame_field_tys = [_]InternPool.Index{ index_ty, bool_ty, params_ty, children_ty, user_ret_ty };
+    const frame_field_names = [_][]const u8{ "index", "canceled", "params", "locals", "children", "result" };
+    const frame_field_tys = [_]InternPool.Index{ index_ty, bool_ty, params_ty, locals_ty, children_ty, user_ret_ty };
     return synthesizeFieldStruct(sema, block, inst, "zframe", &frame_field_names, &frame_field_tys);
 }
 
@@ -1287,6 +1309,38 @@ fn scanZCallTargets(
             return sema.fail(block, block.nodeOffset(inst_data.src_node),
                 "z_call target is not a z_fn (frame type not found)", .{});
         try result.append(gpa, frame_ty_idx);
+    }
+    return result.toOwnedSlice(gpa);
+}
+
+/// Pre-scan the body ZIR for explicitly typed local variable declarations
+/// (`.alloc` / `.alloc_mut`, whose operand is a type expression). Their types
+/// become the frame's `locals` slots (cross-suspend locals; the segment
+/// machinery replays each resume in a fresh actor call, so stack locals do
+/// not survive a suspend point). Inferred-type allocs stay on the stack.
+/// Must match `zirAlloc` / `zirAllocMut` exactly (same scan order).
+fn scanZFnLocals(
+    sema: *Sema,
+    block: *Block,
+    func_inst: Zir.Inst.Index,
+) CompileError![]const InternPool.Index {
+    const gpa = sema.gpa;
+    const fn_info = sema.code.getFnInfo(func_inst);
+    const body = fn_info.body;
+
+    var result: std.ArrayListUnmanaged(InternPool.Index) = .empty;
+    defer result.deinit(gpa);
+    for (body) |zinst| {
+        const tag = sema.code.instructions.items(.tag)[@intFromEnum(zinst)];
+        if (tag != .alloc and tag != .alloc_mut) continue;
+        const inst_data = sema.code.instructions.items(.data)[@intFromEnum(zinst)].un_node;
+        const ty_src = block.src(.{ .node_offset_var_decl_ty = inst_data.src_node });
+        // Resolve the type expression; on any failure, keep the variable on
+        // the stack (phase 1: only simple types are lifted into the frame).
+        const ty = sema.resolveType(block, ty_src, inst_data.operand) catch continue;
+        if (ty.isGenericPoison()) continue;
+        if (try ty.comptimeOnlySema(sema.pt)) continue;
+        try result.append(gpa, ty.toIntern());
     }
     return result.toOwnedSlice(gpa);
 }
@@ -4514,6 +4568,14 @@ fn zirAlloc(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
         .child = var_ty.toIntern(),
         .flags = .{ .address_space = target_util.defaultAddressSpace(target, .local) },
     });
+    // z_fn: explicitly typed locals are lifted into the frame's `locals`
+    // slots (they survive suspend points; stack allocs would not exist on
+    // the replay path).
+    if (sema.func_is_z_fn and sema.z_local_count < sema.z_local_ptrs.items.len) {
+        const slot_ptr = sema.z_local_ptrs.items[sema.z_local_count];
+        sema.z_local_count += 1;
+        return slot_ptr;
+    }
     const ptr = try block.addTy(.alloc, ptr_type);
     const ptr_inst = ptr.toIndex().?;
     try sema.maybe_comptime_allocs.put(sema.gpa, ptr_inst, .{ .runtime_index = block.runtime_index });
@@ -4545,6 +4607,11 @@ fn zirAllocMut(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
         .child = var_ty.toIntern(),
         .flags = .{ .address_space = target_util.defaultAddressSpace(target, .local) },
     });
+    if (sema.func_is_z_fn and sema.z_local_count < sema.z_local_ptrs.items.len) {
+        const slot_ptr = sema.z_local_ptrs.items[sema.z_local_count];
+        sema.z_local_count += 1;
+        return slot_ptr;
+    }
     const ptr = try block.addTy(.alloc, ptr_type);
     if (sema.func_is_z_fn) try sema.z_alloc_seq.put(sema.gpa, ptr, sema.z_yield_seq);
     return ptr;
@@ -6120,6 +6187,9 @@ fn zirSuspendBlock(sema: *Sema, parent_block: *Block, inst: Zir.Inst.Index) Comp
     //    is self-terminating (the dispatch's `br b_k` jumps to segment k,
     //    which starts right after the previous yield's suspend action).
     try sema.z_yield_boundaries.append(gpa, @intCast(parent_block.instructions.items.len));
+    // Re-generate prior loads at the start of the next segment so it is
+    // self-contained (values may not outlive a dispatch case body).
+    try sema.regenerateZFnLoads(parent_block);
 
     // 4. The expression value: `Event.none` (phase 1: plain resumption).
     const event_ty = try sema.synthesizeEventType(parent_block, inst, src);
@@ -6862,6 +6932,13 @@ fn addDbgVar(
         if (operand_val.canMutateComptimeVarState(zcu)) return;
     }
 
+    // z_fn: skip debug instructions entirely (phase 1). Frame-slot locals are
+    // addressed by struct_field_ptr chains (the x86_64 backend cannot express
+    // their DWARF location), and dbg_var_val of a local read would reference a
+    // load that the suspend-point machinery re-generates (cross-body liveness
+    // residue). Debug info for z_fn bodies comes in a later phase.
+    if (sema.func_is_z_fn) return;
+
     // To ensure the lexical scoping is known to backends, this alloc must be
     // within a real runtime block. We set a flag which communicates information
     // to the closest lexically enclosing block:
@@ -7571,6 +7648,9 @@ fn zirZCall(
     sema.z_yield_seq += 1;
     try sema.z_yield_boundaries.append(gpa, @intCast(block.instructions.items.len));
     try sema.z_call_suspend_nos.append(gpa, k);
+    // Re-generate prior loads at the start of the code-after range so it is
+    // self-contained (values may not outlive a dispatch case body).
+    try sema.regenerateZFnLoads(block);
 
     // Re-load the results of all *earlier* z_calls into this range, and
     // re-point their ZIR instructions at the new loads. This keeps every
@@ -10218,6 +10298,9 @@ fn funcCommon(
             // callee here triggers the child's own declaration analysis (and
             // therefore its frame type synthesis), which the slot needs.
             const child_frame_tys = try scanZCallTargets(sema, block, func_inst);
+            const local_tys = try scanZFnLocals(sema, block, func_inst);
+            const fn_tracked = try block.trackZir(func_inst);
+            try zcu.z_fn_local_tys.put(gpa, @intFromEnum(fn_tracked), local_tys);
             const frame_ty = try synthesizeZFnFrameType(
                 sema,
                 block,
@@ -10225,8 +10308,9 @@ fn funcCommon(
                 param_types[1..], // skip self (*anyopaque)
                 z_user_ret,
                 child_frame_tys,
+                local_tys,
             );
-            try zcu.z_fn_frame_ty.put(gpa, @intFromEnum(try block.trackZir(func_inst)), frame_ty);
+            try zcu.z_fn_frame_ty.put(gpa, @intFromEnum(fn_tracked), frame_ty);
             // Reverse map (frame type -> z_fn) for @zResume: from the frame
             // value's type we must find the actor function to call.
             try zcu.z_fn_frame_func.put(gpa, frame_ty, func_index);
@@ -17135,6 +17219,7 @@ fn zirLoad(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.In
     const src = block.nodeOffset(inst_data.src_node);
     const ptr_src = src; // TODO better source location
     const ptr = try sema.resolveInst(inst_data.operand);
+    if (sema.func_is_z_fn) try sema.z_load_insts.append(sema.gpa, inst);
     return sema.analyzeLoad(block, src, ptr, ptr_src);
 }
 
@@ -32345,6 +32430,24 @@ fn analyzeRef(
     // Cast to the constant pointer type. We do this directly rather than going via `coerce` to
     // avoid errors in the `block.isComptime()` case.
     return block.addBitCast(ptr_type, alloc);
+}
+
+/// Re-analyze every previously analyzed `.load` ZIR instruction so that the
+/// code after a suspend point references loads defined inside its own body
+/// (each dispatch case body must be self-contained for Liveness). The loads
+/// are re-emitted at the current view position; the inst_map entries are
+/// overwritten, so later uses (in the current range) see the new loads while
+/// earlier uses keep the old ones.
+fn regenerateZFnLoads(sema: *Sema, block: *Block) CompileError!void {
+    if (!sema.func_is_z_fn) return;
+    const old_len = sema.z_load_insts.items.len;
+    for (sema.z_load_insts.items) |zinst| {
+        const new_ref = try sema.zirLoad(block, zinst);
+        // The analyzeBodyInner main loop owns the inst_map puts; do it here.
+        sema.inst_map.putAssumeCapacity(zinst, new_ref);
+    }
+    // zirLoad re-records the instructions; keep the list deduplicated.
+    sema.z_load_insts.shrinkRetainingCapacity(old_len);
 }
 
 /// Phase 1: reject local variables used across a suspend point (z_yield /

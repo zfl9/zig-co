@@ -69,6 +69,10 @@ z_fn_frame_ty: std.AutoHashMapUnmanaged(u32, InternPool.Index) = .empty,
 /// to the z_fn function (InternPool index). Populated in `funcCommon` (frame
 /// type synthesis), consumed by `@zResume` analysis to find the actor.
 z_fn_frame_func: std.AutoHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
+/// For z_fn functions: maps the tracked func instruction to the local-variable
+/// type list (the frame's `locals` slots). Populated in `funcCommon` (the
+/// pre-scan), consumed by the entry dispatch (slot pointers in the prologue).
+z_fn_local_tys: std.AutoHashMapUnmanaged(u32, []const InternPool.Index) = .empty,
 /// The builtin `Event` type (union(enum){ none, canceled }) returned by
 /// `z_yield` expressions. Lazily synthesized on first use; `none` if unused.
 z_event_ty: InternPool.Index = .none,
@@ -2773,6 +2777,7 @@ pub fn deinit(zcu: *Zcu) void {
         zcu.module_roots.deinit(gpa);
         zcu.z_fn_user_ret_ty.deinit(gpa);
         zcu.z_fn_frame_ty.deinit(gpa);
+        zcu.z_fn_local_tys.deinit(gpa);
         zcu.z_fn_frame_func.deinit(gpa);
         for (zcu.import_table.keys()) |file_index| {
             pt.destroyFile(file_index);

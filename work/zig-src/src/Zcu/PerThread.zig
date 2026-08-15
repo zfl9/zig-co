@@ -3130,10 +3130,53 @@ fn countZSuspends(sema: *Sema, func_inst: Zir.Inst.Index) struct { n: u32, has_z
 /// whose case bodies directly reference the segment instruction lists
 /// (0 -> segment 0, 2 -> segment 1, ..., 2N -> segment N). The case bodies are
 /// back-filled by `finalizeZFnDispatch` once the main view is complete.
+/// Manually construct a struct_field_ptr instruction (name lookups already
+/// resolved to indices); Block helpers are not pub from PerThread.
+fn addStructFieldPtrInst(
+    sema: *Sema,
+    inner_block: *Sema.Block,
+    struct_ptr: Air.Inst.Ref,
+    field_index: u32,
+    ptr_field_ty: Type,
+) Zcu.SemaError!Air.Inst.Ref {
+    const gpa = sema.gpa;
+    const inst: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
+    const ty = Air.internedToRef(ptr_field_ty.toIntern());
+    if (field_index < 4) {
+        const tag: Air.Inst.Tag = switch (field_index) {
+            0 => .struct_field_ptr_index_0,
+            1 => .struct_field_ptr_index_1,
+            2 => .struct_field_ptr_index_2,
+            3 => .struct_field_ptr_index_3,
+            else => unreachable,
+        };
+        try sema.air_instructions.append(gpa, .{
+            .tag = tag,
+            .data = .{ .ty_op = .{ .ty = ty, .operand = struct_ptr } },
+        });
+    } else {
+        try sema.air_instructions.append(gpa, .{
+            .tag = .struct_field_ptr,
+            .data = .{ .ty_pl = .{
+                .ty = ty,
+                .payload = try sema.addExtra(Air.StructField{
+                    .struct_operand = struct_ptr,
+                    .field_index = field_index,
+                }),
+            } },
+        });
+    }
+    try inner_block.instructions.append(gpa, inst);
+    return inst.toRef();
+}
+
 fn setupZFnDispatch(sema: *Sema, inner_block: *Sema.Block, n: u32, has_z_call: bool) Zcu.SemaError!void {
     _ = n; // reserved for the per-segment dispatch (cases built by finalize)
     const pt = sema.pt;
+    const zcu = pt.zcu;
+    const ip = &zcu.intern_pool;
     const gpa = sema.gpa;
+    const fn_tracked = zcu.funcInfo(sema.func_index).zirBodyInstUnordered(ip);
 
     // 1. bitcast self (*anyopaque) -> *Frame; all subsequent frame accesses
     //    (z_yield's index store, analyzeRet's result store) use this.
@@ -3167,6 +3210,29 @@ fn setupZFnDispatch(sema: *Sema, inner_block: *Sema.Block, n: u32, has_z_call: b
     });
     try inner_block.instructions.append(gpa, index_ptr);
     sema.z_index_ptr = index_ptr.toRef();
+
+    // 2b. Frame locals slot pointers (frame.locals.l{i}); the pointers live
+    //     in the prologue so that every segment/range can reference them
+    //     without cross-body liveness issues. Constructed manually (Block
+    //     helpers are not pub from PerThread).
+    const local_tys = zcu.z_fn_local_tys.get(@intFromEnum(fn_tracked)) orelse &.{};
+    if (local_tys.len != 0) {
+        try sema.z_frame_ty.resolveLayout(pt);
+        const frame_struct = zcu.typeToStruct(sema.z_frame_ty).?;
+        const locals_name = try ip.getOrPutString(gpa, pt.tid, "locals", .no_embedded_nulls);
+        const locals_idx = frame_struct.nameIndex(ip, locals_name).?;
+        const locals_field_ty = Type.fromInterned(frame_struct.field_types.get(ip)[locals_idx]);
+        const locals_ptr = try addStructFieldPtrInst(sema, inner_block, sema.z_frame_ptr, locals_idx, try pt.singleMutPtrType(locals_field_ty));
+        try sema.z_local_ptrs.ensureUnusedCapacity(gpa, local_tys.len);
+        const locals_struct = zcu.typeToStruct(locals_field_ty).?;
+        for (0..local_tys.len) |i| {
+            const l_name = try std.fmt.allocPrint(sema.arena, "l{d}", .{i});
+            const l_str = try ip.getOrPutString(gpa, pt.tid, l_name, .no_embedded_nulls);
+            const l_idx = locals_struct.nameIndex(ip, l_str).?;
+            const l_ptr = try addStructFieldPtrInst(sema, inner_block, locals_ptr, l_idx, try pt.singleMutPtrType(Type.fromInterned(local_tys[i])));
+            sema.z_local_ptrs.appendAssumeCapacity(l_ptr);
+        }
+    }
 
     // 3. If the function has z_calls, wrap the switch in
     //    block_entry{loop{switch_br}}. The block/loop bodies are back-filled
@@ -3299,6 +3365,31 @@ fn finalizeZFnDispatch(sema: *Sema, inner_block: *Sema.Block, n: u32) Zcu.SemaEr
         .payload = payload,
     } };
 
+    if (std.debug.runtime_safety and sema.z_call_replay_bodies.items.len != 0) {
+        for (sema.air_instructions.items(.tag), 0..) |t, i| {
+            std.debug.print("  %{d} {s}\n", .{ i, @tagName(t) });
+        }
+    }
+    if (std.debug.runtime_safety) {
+        for (sema.air_instructions.items(.tag), 0..) |t, i| {
+            const extra = switch (t) {
+                .load, .bitcast => blk: {
+                    const op = sema.air_instructions.items(.data)[i].ty_op.operand;
+                    if (op.toIndex()) |oi| {
+                        break :blk try std.fmt.allocPrint(sema.arena, " op=%%{d}", .{@intFromEnum(oi)});
+                    } else {
+                        break :blk try std.fmt.allocPrint(sema.arena, " op=const({d})", .{@intFromEnum(op)});
+                    }
+                },
+                .store, .store_safe => blk: {
+                    const d = sema.air_instructions.items(.data)[i].bin_op;
+                    break :blk try std.fmt.allocPrint(sema.arena, " ptr=%{d} val=%{d}", .{ @intFromEnum(d.lhs), @intFromEnum(d.rhs) });
+                },
+                else => "",
+            };
+            std.debug.print("  %{d} {s}{s}\n", .{ i, @tagName(t), extra });
+        }
+    }
     // Back-fill the entry wrapper bodies (only when z_calls exist):
     // block_entry{body=[loop]}, loop{body=[switch_br]}.
     if (sema.z_call_replay_bodies.items.len != 0) {
