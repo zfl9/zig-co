@@ -62,6 +62,34 @@
 - 关联:z_alloc_seq/z_yield_seq 检测机制已存在(现在用于隐式变量报错,
   将来可复用于"决定提升")
 
+## 架构转向:计算 goto 实施(2026-08-15 起,方案已确认)
+
+依据 discussion-ztask-realignment.md: 回归 ztask 核心机制(entry 计算
+goto + 挂起点 label), 退役 switch 段切片/regenerate 机制。
+用户: "工作量最小、bug 最小的方案, ztask 核心灵魂"
+
+- [ ] **G1 新 AIR 指令**:label_addr(取代码位置地址)+ indirect_jump
+  (目标=运行时值 + extra 目标列表)——Air.zig + 各分类表
+- [ ] **G2 Liveness**:label = 独立路径入口(loop_live 机制仿写;
+  值不能跨 label 存活 → 帧槽语义)——最大改动点
+- [ ] **G3 Sema 形态重写**:entry=[load index; indirect_jump]; 挂起点=
+  [store index=label_addr; ret 0] + label; 退役 switch/loop/repeat/
+  段切片/regenerateZFnLoads/regenerateZCallResults; z_call 处 label
+  (重放跳过构造, 子帧活)
+- [ ] **G4 LLVM 后端**:airLabelAddr→blockaddress, airIndirectJump→
+  indirectbr(基础设施已存在, 注意 entry block 不能 blockaddress)
+- [ ] **G5 x86_64 后端**:lea 取标签地址 + jmp *reg; 其他后端 panic
+- [ ] **G6 块内挂起放开**:if/else/switch/loop 内 @yield/z_call(使用域
+  检查放宽); 跨挂起变量检测(坑35)保留
+- [ ] **G7 回归收尾**:全量测试(Debug+RF)+ 文档 + 提交
+
+### 已定决策
+- index 槽: 先按简单方案 = **绝对地址(usize)**; 相对偏移(int32+base,
+  ztask 像素级复刻, 帧槽 u32)记录为**后续优化项**(实现不复杂时做)
+- defer 语义(实测确认): yield/级联挂起=裸 ret 不触发 defer; 函数
+  正常完成才执行; if 块内 yield+defer: resume 后离开块时触发 ✓
+- 重放跳过 if 条件评估(断点继续语义, 现场由 frame 承担)
+
 ## 搁置(二期,记录不实施)
 
 - z_self()/z_current() 原语(leaf 注册事件循环)——Q8 未拍板
