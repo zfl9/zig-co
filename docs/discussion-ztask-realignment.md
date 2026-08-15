@@ -86,6 +86,39 @@ if (is_canceled()) z__do_return();   // 取消传播给父
 | D9 | resume_point | 计算 goto | index 分发 switch | 🟢 等价,编译器内合理 |
 | D10 | 信号 | true=DONE/false=YIELD | 0=挂起/1=完成 | 🟢 一致 |
 
+## 2.5 zig 分析触发模型(z 原语的惰性语义,2026-08-15 代码确认)
+
+zig 0.15:顶层声明是 Nav,只在被引用时 analyzeNavRef → ensureNavResolved
+触发解析;**import 一个文件不会自动分析其中的函数**(惰性,decl 级)。
+
+z_fn 的三级触发(代码位置:Sema.zig:10300 声明分析 / PerThread.zig:
+2986,3011 body 分析 / Sema.zig:32286 analyzeNavRef):
+
+```
+main() 被分析
+ └─ z_spawn root_fn() → 引用 root_fn → analyzeNavRef(惰性)
+     └─ root_fn 声明分析(zirFnDecl):
+         ├─ synthesizeZFnFrameType(帧类型合成)
+         ├─ scanZCallTargets:静态扫描 body 的 ZIR(不分析 body 语义),
+         │   resolve 所有 z_call 目标 → 级联触发子 z_fn 声明分析
+         │   (整棵 z_call 树的帧类型递归合成,为 children 槽静态布局;
+         │    含"运行时永不执行分支"里的 z_call 目标——声明级,代价小)
+         └─ scanZFnLocals(预扫描显式类型变量 → locals 槽)
+     └─ root_fn body 分析(状态机生成)= z_spawn 调用语义触发
+         └─ 运行到 z_call 点 → 该子 z_fn body 分析(严格惰性)
+```
+
+要点:
+1. 不主动扫描 z_fn;分析入口永远是"引用"(通常 main → z_spawn root_fn;
+   任何引用:调用/取地址/反射都触发声明级)
+2. 声明级级联是**我们的设计**(children 静态布局需要),非 zig 强制;
+   代价 = 整棵调用树的帧类型合成(声明级小),body 不生成
+3. body(状态机)严格调用时惰性
+4. 对实施的影响(测试预期):
+   - import 但不调用 z_fn 的文件:零帧合成
+   - z_spawn root_fn:整棵 z_call 树帧类型合成,body 只在调用路径生成
+   - z_setup decl 懒分析与此同构 → 无"配置未就绪"顺序问题(Q10 佐证)
+
 ## 3. 已确认结论(探讨中锁定)
 
 1. **z_resume 关键字化**:`z_resume rt` 前缀式,与 z_yield 对称、与
@@ -275,3 +308,6 @@ if (is_canceled()) z__do_return();   // 取消传播给父
   `pub const z_setup: zco.SetupConfig`(用户提议,采纳):decl 懒分析
   免疫顺序问题、唯一性/root 强制天然、类型注解、std_options 惯例、
   实现更简
+- 2026-08-15:补充 §2.5 分析触发模型——用户问"分析是否总从 z_spawn
+  root_fn 开始":确认惰性(import 不触发);z_fn 三级触发(零引用零成本/
+  引用触发声明级帧合成+静态预扫描级联/调用触发 body 状态机)
