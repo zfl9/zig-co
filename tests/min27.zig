@@ -1,0 +1,22 @@
+const std = @import("std");
+// G6: if 分支内 @yield(计算 goto 自然支持)
+z_fn worker(flag: bool) u32 {
+    if (flag) {
+        @yield();
+        return 11;
+    } else {
+        @yield();
+        @yield();
+        return 22;
+    }
+}
+pub fn main() void {
+    var rt1 = z_spawn worker(true);
+    var rt2 = z_spawn worker(false);
+    const s1 = @resume(rt1);
+    const s2 = @resume(rt2);
+    const s3 = @resume(rt1);
+    const s4 = @resume(rt2);
+    const s5 = @resume(rt2);
+    std.debug.print("t:{d}{d}{d}{d}{d}\n", .{ s1, s2, s3, s4, s5 });
+}

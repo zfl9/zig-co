@@ -3327,9 +3327,15 @@ fn setupZFnDispatch(sema: *Sema, inner_block: *Sema.Block) Zcu.SemaError!void {
 
 fn finalizeZFnDispatch(sema: *Sema, inner_block: *Sema.Block) Zcu.SemaError!void {
     _ = inner_block;
+    // Entry jump: IndirectJump header + target list. Each exit jump:
+    // IndirectJump header + 1 target. The done jump is back-filled inside
+    // analyzeRet with its own capacity reservation.
+    const labels = sema.z_suspend_labels.items;
+    try sema.air_extra.ensureUnusedCapacity(sema.gpa,
+        @typeInfo(Air.IndirectJump).@"struct".fields.len + labels.len +
+            sema.z_exit_jumps.items.len * (@typeInfo(Air.IndirectJump).@"struct".fields.len + 1));
     // Back-fill the entry indirect_jump's target list with the resume labels
     // (in analysis order: l0, z_yield/z_call labels, then the done label).
-    const labels = sema.z_suspend_labels.items;
     const payload = sema.addExtraAssumeCapacity(Air.IndirectJump{ .targets_len = @intCast(labels.len) });
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(labels));
     sema.air_instructions.items(.data)[@intFromEnum(sema.z_jump_inst)].pl_op.payload = payload;

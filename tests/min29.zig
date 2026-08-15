@@ -1,0 +1,23 @@
+const std = @import("std");
+// G6: switch 分支内 @yield
+z_fn worker(tag: u8) u32 {
+    switch (tag) {
+        0 => {
+            @yield();
+            return 100;
+        },
+        1 => {
+            @yield();
+            @yield();
+            return 200;
+        },
+        else => return 300,
+    }
+}
+pub fn main() void {
+    var rt = z_spawn worker(1);
+    const s1 = @resume(rt);
+    const s2 = @resume(rt);
+    const s3 = @resume(rt);
+    std.debug.print("t:{d}{d}{d}\n", .{ s1, s2, s3 });
+}

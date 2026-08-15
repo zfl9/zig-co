@@ -143,6 +143,11 @@ z_entry_snap: ?struct {
     tracking: []InstTracking,
 } = null,
 z_entry_snap_saved: bool = false,
+/// True while generating a cond_br branch body. Resume labels inside a
+/// branch must NOT reset the allocation state: the branch's own
+/// saveState/restoreState machinery manages values across the branch, and a
+/// reset would desync its register tracking (verifyMaterialize failure).
+z_in_branch: bool = false,
 /// z_fn computed goto: label anchors (AIR label instruction -> MIR anchor
 /// instruction index). airLabel records the anchor (a nop); airLabelAddr
 /// records the lea relocation. Both are resolved at the end of genMainBody
@@ -179155,6 +179160,8 @@ fn airCondBr(self: *CodeGen, inst: Air.Inst.Index) !void {
     const state = try self.saveState();
     const reloc = try self.genCondBrMir(cond_ty, cond);
 
+    self.z_in_branch = true;
+    defer self.z_in_branch = false;
     for (liveness_cond_br.then_deaths) |death| try self.processDeath(death, .{});
     try self.genBodyBlock(then_body);
     try self.restoreState(state, &.{}, .{
@@ -183386,7 +183393,7 @@ fn airLabel(self: *CodeGen, inst: Air.Inst.Index) !void {
             .tracking = tracking,
         };
         self.z_entry_snap_saved = true;
-    } else {
+    } else if (!self.z_in_branch) {
         try self.resetZEntryState();
     }
     try self.asmOpOnly(.{ ._, .nop });

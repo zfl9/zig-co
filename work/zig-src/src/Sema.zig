@@ -6252,7 +6252,8 @@ fn zirSuspendBlock(sema: *Sema, parent_block: *Block, inst: Zir.Inst.Index) Comp
         .data = .{ .label_addr = .{ .target = @enumFromInt(0) } },
     });
     try parent_block.instructions.append(gpa, label_addr_idx);
-    try sema.storePtr2(parent_block, src, sema.z_index_ptr, src, label_addr_idx.toRef(), src, .store);
+    const suspend_index_ptr = try sema.deriveZIndexPtrForSuspend(parent_block);
+    try sema.storePtr2(parent_block, src, suspend_index_ptr, src, label_addr_idx.toRef(), src, .store);
 
     const exit_addr_idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
     try sema.air_instructions.append(gpa, .{
@@ -7629,7 +7630,8 @@ fn zirZCall(
         .data = .{ .label_addr = .{ .target = label_idx } },
     });
     try then_block.instructions.append(gpa, label_addr_idx);
-    try sema.storePtr2(&then_block, src, sema.z_index_ptr, src, label_addr_idx.toRef(), src, .store);
+    const suspend_index_ptr = try sema.deriveZIndexPtrForSuspend(&then_block);
+    try sema.storePtr2(&then_block, src, suspend_index_ptr, src, label_addr_idx.toRef(), src, .store);
     const exit_addr_idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
     try sema.air_instructions.append(gpa, .{
         .tag = .label_addr,
@@ -19908,6 +19910,12 @@ fn analyzeRet(
         // on ldone via the computed goto and returns 1 again. The tail also
         // has the suspend exit (`lexit: ret 0`) which suspend actions jump
         // to; `ret 0` is the true function end.
+        // Re-derive the frame/index pointers here: a `return` may sit in a
+        // branch (if/else/switch) after the last suspend point, so the
+        // current pointers may come from inside that branch (crossing the
+        // cond_br). The re-derived pointers come from `self` (valid on every
+        // entry, including replay).
+        try sema.deriveZFnFramePointers(block);
         const z_operand = sema.coerceExtra(block, sema.fn_ret_ty, uncasted_operand, operand_src, .{ .is_ret = true }) catch |err| switch (err) {
             error.NotCoercible => unreachable,
             else => |e| return e,
@@ -20030,6 +20038,41 @@ fn deriveZFnFramePointers(
     });
     try block.instructions.append(gpa, index_ptr_idx);
     sema.z_index_ptr = index_ptr_idx.toRef();
+}
+
+/// z_fn: derive a *fresh* index pointer for a suspend action, based on the
+/// `self` argument (never on sema.z_index_ptr, which may have been updated by
+/// a derive in another branch/segment — a cross-branch def/use would leave a
+/// Liveness residual). The suspend action is not executed on replay (the
+/// resume label follows it), so this only runs on the first pass.
+fn deriveZIndexPtrForSuspend(
+    sema: *Sema,
+    block: *Block,
+) CompileError!Air.Inst.Ref {
+    const pt = sema.pt;
+    const gpa = sema.gpa;
+    const frame_ptr_ty = try pt.singleMutPtrType(sema.z_frame_ty);
+    const bitcast_idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
+    try sema.air_instructions.append(gpa, .{
+        .tag = .bitcast,
+        .data = .{ .ty_op = .{
+            .ty = Air.internedToRef(frame_ptr_ty.toIntern()),
+            .operand = sema.z_self_ref,
+        } },
+    });
+    try block.instructions.append(gpa, bitcast_idx);
+    try sema.z_frame_ty.resolveLayout(pt);
+    const index_ptr_ty = try pt.singleMutPtrType(Type.usize);
+    const index_idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
+    try sema.air_instructions.append(gpa, .{
+        .tag = .struct_field_ptr_index_0,
+        .data = .{ .ty_op = .{
+            .ty = Air.internedToRef(index_ptr_ty.toIntern()),
+            .operand = bitcast_idx.toRef(),
+        } },
+    });
+    try block.instructions.append(gpa, index_idx);
+    return index_idx.toRef();
 }
 
 /// The yield signals returned by a z_fn actor: *typed* u8 constants
