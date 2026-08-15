@@ -186,6 +186,15 @@ if (is_canceled()) z__do_return();   // 取消传播给父
 - @resume 参数与 E 的匹配检查(编译期)
 - @resume 是否保留信号返回值(0=挂起/1=完成)
 - 事件槽在帧布局的位置(与 header/frame 的关系)
+- **z_yield → @yield() builtin(2026-08-15 用户定案,与 @resume 对称)**:
+  - @yield() 无参调用、有返回值 E(@resume 传什么,@yield() 返回什么,
+    支持解构);E=void 时纯挂起语句
+  - 语法层:移除 z_yield 关键字,BuiltinFn 注册 @yield,AstGen 复用现有
+    suspend_block ZIR;Sema 接线 zirSuspendBlock + 事件槽读返回;
+    rl 注册;全部 min 测试/hello_z 更新
+  - 附带收益:`_ = z_yield;` 怪形态消失(@yield() 是原生 builtin 调用)
+  - **语法面定型:关键字 = z_fn/z_spawn/z_call(编译期结构性);builtin
+    = @yield()/@resume(rt, args...)(运行时驱动,成对对称)**
 
 ## 5. 讨论历史
 
@@ -199,3 +208,5 @@ if (is_canceled()) z__do_return();   // 取消传播给父
   参数类型/数量不写死,z_yield 返回 tuple 解构;z_resume 关键字化
   **被否决**(关键字无法携带任意参数);leaf 需 z_self() 取 root 指针
   注册事件循环(ztask z_current() 同构);新增 Q8/Q9
+- 2026-08-15:Q9 更新——z_yield 改为 @yield() builtin(无参调用、返回 E),
+  与 @resume 对称;语法面定型(关键字 3 + builtin 2);待实施
