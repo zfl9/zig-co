@@ -106,14 +106,27 @@ if (is_canceled()) z__do_return();   // 取消传播给父
 
 ### Q2. 类型擦除形态
 - 背景:事件循环/定时器/等待队列不能感知具体 root 帧类型
-- 草案:编译器为每个 z_fn 自动合成
-  - Frame(具体帧体)
-  - Root = struct{ frame: Frame, vtable: *const ZVTable }(值内嵌,零分配)
-  - ZVTable = { resume: fn(*anyopaque, ZEvent, ?*anyopaque) ZSignal,
-                cancel: fn(*anyopaque) void, ... }(静态表)
-  - ZHandle = { ctx: *anyopaque, vtable: *const ZVTable }
-- 待定:形态是否认可;resume/cancel 由编译器自动生成(帧方法注入提前激活)
-  还是库/手工;ZEvent/ZSignal 枚举定形
+- 草案 v1(编译器生成 vtable):Frame + Root = struct{frame, vtable} +
+  ZVTable 静态表 + ZHandle = {ctx, vtable}——被用户否决(2026-08-15):
+  "通用头部不应由编译器生成,灵活性太低"
+- **草案 v2(用户头部合成,2026-08-15 探讨确认可行)**:
+  - 用户提供通用头部(对应 z_Task 基类):事件/refcount/waiter/timer/
+    自定义字段全在用户侧,类型完全自定义
+  - 编译器只生成:Frame(状态机内核: index/params/locals/children)、
+    帧推进函数 zResumeImpl(self: *Frame, event, ctx) ZSignal(每 z_fn 一个,
+    即帧方法注入的实现载体)、合成体 Root = struct{ header: 用户头部,
+    frame: Frame }
+  - 驱动协议(resume/cancel/start)= 用户头部方法(内部调 zResumeImpl),
+    生命周期(refcount/借用)= 用户头部字段,擦除接口(vtable/句柄)=
+    用户自建(头部含函数指针或擦除句柄)——编译器零介入
+  - 语法:z_fn 声明处可选头部声明(如 `with_header(H)`),不声明则用
+    内置极简头部(向后兼容现有 min 测试)
+- 待定(子问题 Q2a-Q2d):
+  - Q2a: 头部声明语法形式
+  - Q2b: 事件归属(inner 编译器管 vs header 用户管)——与 Q4 联动
+  - Q2c: z_fn 体内能否访问 self/header(需 z_self() 原语?还是协程体
+    只用编译器原语、头部只服务外部驱动者)
+  - Q2d: 无头部声明时的默认行为(内置极简头部?)
 
 ### Q3. 生命周期模型
 - 背景:值类型帧在调用者栈上,异步场景下擦除指针悬垂
@@ -146,3 +159,7 @@ if (is_canceled()) z__do_return();   // 取消传播给父
 
 - 2026-08-15:用户提出 z_result 存疑 → 深入 ztask 源码 → 确认 D1 核心偏差
   + D5 类型擦除需求 → 建立本清单,逐条探讨(Q1 起)
+- 2026-08-15:Q2 探讨——用户否决"编译器生成 vtable"草案,提出"用户
+  头部 + 编译器内核"合成模型(struct{user_header, inner});确认可行,
+  分工表(状态机内核/推进函数/合成体=编译器;驱动协议/生命周期/擦除
+  =用户);待定子问题 Q2a-Q2d
