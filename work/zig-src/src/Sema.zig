@@ -7525,11 +7525,11 @@ fn zirZCall(
     //    children struct's field order matches the z_call scan order.
     try sema.z_frame_ty.resolveLayout(pt);
     const children_name = try ip.getOrPutString(gpa, pt.tid, "children", .no_embedded_nulls);
-    const children_ptr = try sema.unionFieldPtr(block, src, sema.z_frame_ptr, children_name, src, sema.z_frame_ty, true);
+    const children_ptr = try sema.structFieldPtr(block, src, sema.z_frame_ptr, children_name, src, sema.z_frame_ty, true);
     const children_ty = sema.typeOf(children_ptr).childType(zcu);
     const c_name = try std.fmt.allocPrint(sema.arena, "c{d}", .{sema.z_call_count});
     const c_str = try ip.getOrPutString(gpa, pt.tid, c_name, .no_embedded_nulls);
-    const child_ptr = try sema.structFieldPtr(block, src, children_ptr, c_str, src, children_ty, true);
+    const child_ptr = try sema.unionFieldPtr(block, src, children_ptr, c_str, src, children_ty, true);
 
     // The args body layout (same as zirZSpawn / analyzeArg).
     const args_body: []const Zir.Inst.Index = @ptrCast(sema.code.extra[extra.end..]);
@@ -7624,9 +7624,9 @@ fn zirZCall(
     //    the first-entry code would leave live-set residue).
     var replay_block = block.makeSubBlock();
     defer replay_block.instructions.deinit(gpa);
-    const rp_children_ptr = try sema.unionFieldPtr(&replay_block, src, sema.z_frame_ptr, children_name, src, sema.z_frame_ty, true);
+    const rp_children_ptr = try sema.structFieldPtr(&replay_block, src, sema.z_frame_ptr, children_name, src, sema.z_frame_ty, true);
     const rp_children_ty = sema.typeOf(rp_children_ptr).childType(zcu);
-    const rp_child_ptr = try sema.structFieldPtr(&replay_block, src, rp_children_ptr, c_str, src, rp_children_ty, true);
+    const rp_child_ptr = try sema.unionFieldPtr(&replay_block, src, rp_children_ptr, c_str, src, rp_children_ty, true);
     const rp_params_ptr = try sema.structFieldPtr(&replay_block, src, rp_child_ptr, child_params_name, src, child_frame_ty, true);
     const rp_params_ty = sema.typeOf(rp_params_ptr).childType(zcu);
     const replay_args = try sema.arena.alloc(Air.Inst.Ref, args_len + 1);
@@ -7681,9 +7681,9 @@ fn zirZCall(
     try sema.regenerateZCallResults(block, src);
     const result_name = try ip.getOrPutString(gpa, pt.tid, "result", .no_embedded_nulls);
 
-    const res_children_ptr = try sema.unionFieldPtr(block, src, sema.z_frame_ptr, children_name, src, sema.z_frame_ty, true);
+    const res_children_ptr = try sema.structFieldPtr(block, src, sema.z_frame_ptr, children_name, src, sema.z_frame_ty, true);
     const res_children_ty = sema.typeOf(res_children_ptr).childType(zcu);
-    const res_child_ptr = try sema.structFieldPtr(block, src, res_children_ptr, c_str, src, res_children_ty, true);
+    const res_child_ptr = try sema.unionFieldPtr(block, src, res_children_ptr, c_str, src, res_children_ty, true);
     const result_ptr = try sema.structFieldPtr(block, src, res_child_ptr, result_name, src, child_frame_ty, true);
     const result_ref = try sema.analyzeLoad(block, src, result_ptr, src);
 
@@ -32441,9 +32441,9 @@ fn regenerateZCallResults(sema: *Sema, block: *Block, src: LazySrcLoc) CompileEr
     for (sema.z_call_prev_results.items) |prev| {
         const prev_c_name = try std.fmt.allocPrint(sema.arena, "c{d}", .{prev.slot});
         const prev_c_str = try ip.getOrPutString(gpa, pt.tid, prev_c_name, .no_embedded_nulls);
-        const prev_children_ptr = try sema.unionFieldPtr(block, src, sema.z_frame_ptr, children_name, src, sema.z_frame_ty, true);
+        const prev_children_ptr = try sema.structFieldPtr(block, src, sema.z_frame_ptr, children_name, src, sema.z_frame_ty, true);
         const prev_children_ty = sema.typeOf(prev_children_ptr).childType(zcu);
-        const prev_child_ptr = try sema.structFieldPtr(block, src, prev_children_ptr, prev_c_str, src, prev_children_ty, true);
+        const prev_child_ptr = try sema.unionFieldPtr(block, src, prev_children_ptr, prev_c_str, src, prev_children_ty, true);
         const prev_frame_ty = sema.typeOf(prev_child_ptr).childType(zcu);
         const prev_result_ptr = try sema.structFieldPtr(block, src, prev_child_ptr, result_name, src, prev_frame_ty, true);
         const prev_result_ref = try sema.analyzeLoad(block, src, prev_result_ptr, src);

@@ -34,8 +34,18 @@
 - [ ] **T4 事件槽与转发**:帧加 event_slot(T);@resume(rt, args...) 打包写入;
   @yield() 返回 T(load 事件槽);无配置时 T=void 纯挂起(兼容)
 - [ ] **T5 用户头部合成**:Root = {header, inner};z_spawn 初始化 header 默认值
-- [ ] **T6 使用域显式检查**:z_call/z_yield 加 func_is_z_fn 检查(报错消息
-  修正: "can only be used inside a z_fn")
+- [x] **T6 使用域显式检查**:z_call/@yield 加 func_is_z_fn 检查(在
+  nested-block 检查之前);报错 "z_call/@yield can only be used inside a
+  z_fn"(实测: 普通 fn 里 @yield/z_call 均正确报错)
+- [x] **children union(提前实施,用户拍板)**:z_call 严格串行无重叠 →
+  union 必定安全;synthesizeFieldUnion(裸 union,runtime_tag=.none,
+  隐式 tag 类型经 generateUnionTagTypeSimple,坑18 link_type job)
+  - 坑 40: union status 必须 = have_field_types(我们自行填充字段);
+    .none 会触发 resolveUnionFieldTypes 重解析 ZIR(我们的 reified
+    zir_index 指向 declaration 指令)→ ".extended while .declaration
+    active" panic(struct 版有 haveFieldTypes 提前返回所以无恙)
+  - 坑 41: 帧是 struct(children 字段访问保持 structFieldPtr),只有
+    children→cX 是 union 访问(unionFieldPtr)——4 处访问分层修正
 - [ ] **T7 回归与收尾**:全量测试 + 文档更新 + git 提交推送
 
 ## 记录在案(原型期搁置,release 必须做)
@@ -64,3 +74,5 @@
   建议逐步进行并记录进度 → 本文件建立,T1 开始
 - 2026-08-15:T1+T2 完成(坑 38/39 记录)——语法面 = 关键字 z_fn/z_spawn/
   z_call + builtin @yield()/@resume;28 测试 Debug+RF 全绿;提交
+- 2026-08-15:T6(使用域检查)+ children union 完成(坑 40/41);测试循环
+  去掉 rm -rf ~/.cache/zig(编译器哈希自动失效,保留缓存更快)
