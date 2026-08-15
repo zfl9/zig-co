@@ -128,13 +128,21 @@ mir_table: std.ArrayListUnmanaged(Mir.Inst.Index) = .empty,
 /// To perform the reloc, write 32-bit signed little-endian integer
 /// which is a relative jump, based on the address following the reloc.
 epilogue_relocs: std.ArrayListUnmanaged(Mir.Inst.Index) = .empty,
-/// z_fn computed goto: the register-allocation state right after the entry
-/// dispatch (i.e. at l0). Every label (resume point / l0 / ldone) restarts
-/// allocation from this state: on replay the entry dispatch re-ran (so its
-/// registers/slots are valid again), while values spilled later in the first
-/// pass (function-body temp slots) are garbage in the new stack frame.
-z_entry_state: ?State = null,
-z_entry_state_saved: bool = false,
+/// z_fn computed goto: a full snapshot of the register-allocation state
+/// right after the entry dispatch (i.e. at l0). Every label (resume point /
+/// l0 / ldone) resets allocation to this snapshot: on replay the entry
+/// dispatch re-ran, so its registers/slots are valid again, while values
+/// spilled later in the first pass (function-body temp slots) are garbage in
+/// the new stack frame. (restoreState's `resurrect` would restore values
+/// from their last-known positions — possibly function-body temp slots — so
+/// we do a full reset to the snapshot instead.)
+z_entry_snap: ?struct {
+    state: State,
+    next_temp_index: Temp.Index,
+    inst_tracking_len: u32,
+    tracking: []InstTracking,
+} = null,
+z_entry_snap_saved: bool = false,
 /// z_fn computed goto: label anchors (AIR label instruction -> MIR anchor
 /// instruction index). airLabel records the anchor (a nop); airLabelAddr
 /// records the lea relocation. Both are resolved at the end of genMainBody
@@ -940,6 +948,7 @@ pub fn generate(
         function.epilogue_relocs.deinit(gpa);
         function.z_label_anchors.deinit(gpa);
         function.z_label_addr_relocs.deinit(gpa);
+        if (function.z_entry_snap) |snap| function.gpa.free(snap.tracking);
         function.mir_instructions.deinit(gpa);
         function.mir_string_bytes.deinit(gpa);
         function.mir_strings.deinit(gpa);
@@ -183364,26 +183373,65 @@ fn airSplat(self: *CodeGen, inst: Air.Inst.Index) !void {
 /// body has been generated (a suspend-point label may physically precede the
 /// lea that references it, since suspend actions live in cond_br branches).
 fn airLabel(self: *CodeGen, inst: Air.Inst.Index) !void {
-    if (!self.z_entry_state_saved) {
+    if (!self.z_entry_snap_saved) {
         // The first label (l0) marks the end of the entry dispatch: snapshot
-        // the allocation state for resume points to restore.
-        self.z_entry_state = try self.saveState();
-        self.z_entry_state_saved = true;
+        // the allocation state (tracking + register map) for resume points.
+        const len: u32 = @intCast(self.inst_tracking.count());
+        const tracking = try self.gpa.alloc(InstTracking, len);
+        @memcpy(tracking, self.inst_tracking.values()[0..len]);
+        self.z_entry_snap = .{
+            .state = try self.saveState(),
+            .next_temp_index = self.next_temp_index,
+            .inst_tracking_len = len,
+            .tracking = tracking,
+        };
+        self.z_entry_snap_saved = true;
+    } else {
+        try self.resetZEntryState();
     }
-    // Resume points are control-flow joins from the function entry: the
-    // dispatch (and its register/stack state) re-ran, so restart allocation
-    // from the entry state. Without this, values spilled to function-body
-    // temp slots during the first pass would be read uninitialized on replay.
-    try self.restoreState(self.z_entry_state.?, &.{}, .{
-        .emit_instructions = false,
-        .update_tracking = true,
-        .resurrect = true,
-        .close_scope = true,
-    });
     try self.asmOpOnly(.{ ._, .nop });
     const anchor: u32 = @intCast(self.mir_instructions.len - 1);
     try self.z_label_anchors.put(self.gpa, inst, anchor);
     return self.finishAir(inst, .none, .{ .none, .none, .none });
+}
+
+/// Reset the allocation state to the entry-dispatch snapshot: die all
+/// tracking after the snapshot, restore the snapshot tracking verbatim, and
+/// restore the register map. At a resume point the entry dispatch has just
+/// re-run, so its registers/slots hold the snapshot values again.
+fn resetZEntryState(self: *CodeGen) !void {
+    const snap = self.z_entry_snap.?;
+    // 1. Die tracking after the snapshot (release their registers).
+    for (
+        self.inst_tracking.keys()[@intFromEnum(snap.next_temp_index)..@intFromEnum(self.next_temp_index)],
+        self.inst_tracking.values()[@intFromEnum(snap.next_temp_index)..@intFromEnum(self.next_temp_index)],
+    ) |snap_inst, *t| try t.die(self, snap_inst, .{ .emit_instructions = false });
+    self.next_temp_index = snap.next_temp_index;
+    for (
+        self.inst_tracking.keys()[snap.inst_tracking_len..],
+        self.inst_tracking.values()[snap.inst_tracking_len..],
+    ) |snap_inst, *t| try t.die(self, snap_inst, .{ .emit_instructions = false });
+    // 2. Restore the snapshot tracking verbatim.
+    @memcpy(self.inst_tracking.values()[0..snap.inst_tracking_len], snap.tracking[0..snap.inst_tracking_len]);
+    // 3. Restore the register map (snapshot instructions occupy their
+    //    registers again; everything else is free).
+    for (0..self.register_manager.registers.len) |reg_i| {
+        const reg_index: RegisterManager.TrackedIndex = @intCast(reg_i);
+        const target_slot = snap.state.registers[reg_i];
+        if (snap.state.free_registers.isSet(reg_index)) {
+            if (!self.register_manager.isRegIndexFree(reg_index)) {
+                self.register_manager.freeRegIndex(reg_index);
+            }
+        } else {
+            if (self.register_manager.isRegIndexFree(reg_index)) {
+                self.register_manager.getRegIndexAssumeFree(reg_index, target_slot);
+            } else {
+                self.register_manager.registers[reg_index] = target_slot;
+            }
+        }
+    }
+    self.register_manager.free_registers = snap.state.free_registers;
+    self.eflags_inst = null;
 }
 
 /// Patch all pending label_addr lea relocations to their label anchors.
