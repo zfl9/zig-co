@@ -181,6 +181,27 @@ if (is_canceled()) z__do_return();   // 取消传播给父
 - 待定:命名(z_self vs z_current);返回 *Root(合成体)还是 *Frame;
   是否一期做
 
+### Q10. @setupFrame 全局帧配置(2026-08-15 用户提出,方向确认)
+- 形态:builtin fn,在 root 模块调用一次:
+  ```
+  @setupFrame(.{ .header = MyHeader, .resume_param = FdEvent, ... });
+  ```
+- 作用:提供 root 帧合成的 user header 类型 + resume 参数类型(单个 T,
+  程序级全局共享);@resume(rt, .{...}) 时目标类型 = T(编译期 bind,
+  无需显式类型);@yield() 返回 T
+- 设计来源:std.Options 模式(root 模块配置,库 @import("root") 读取),
+  但用 builtin 获得编译期强制力
+- 编译器接入:Sema 分析 @setupFrame 时配置存 zcu 全局;"只能使用一次"
+  编译期检查(重复报错);z_fn 帧合成时读取(惰性分析,顺序无碍)
+- 与"编译器最小内核"契合:编译器只认识"T 槽 + header 槽",具体类型
+  全用户配置,零写死
+- 待定:
+  - Q10a: with_event(E) 是否取消(被全局 T 取代,程序统一事件模型)?
+  - Q10b: @setupFrame 参数形态(单个配置 struct?)
+  - Q10c: 是否强制 root 模块(宽松=全局一次即可 vs 强制查模块根)
+  - Q10d: zco 库默认 Header/ResumeParam(不调 @setupFrame 时用默认,
+    纯挂起模式,兼容现有测试)
+
 ### Q9. 事件类型声明与转发细节
 - 语法:`z_fn f(...) T with_event(E) {}`?不声明 = 纯挂起(兼容现有测试)
 - @resume 参数与 E 的匹配检查(编译期)
@@ -210,3 +231,6 @@ if (is_canceled()) z__do_return();   // 取消传播给父
   注册事件循环(ztask z_current() 同构);新增 Q8/Q9
 - 2026-08-15:Q9 更新——z_yield 改为 @yield() builtin(无参调用、返回 E),
   与 @resume 对称;语法面定型(关键字 3 + builtin 2);待实施
+- 2026-08-15:Q10 提出——@setupFrame builtin 全局帧配置(root 模块一次,
+  提供 header 类型 + resume 参数类型 T,std.Options 模式 + builtin 强制力);
+  方向确认可行,子问题 Q10a-Q10d 待定
