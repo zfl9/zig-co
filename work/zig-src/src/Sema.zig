@@ -1681,6 +1681,7 @@ fn analyzeBodyInner(
             .sqrt  => try sema.zirUnaryMath(block, inst, .sqrt, Value.sqrt),
             .z_resume => try sema.zirZResume(block, inst),
             .z_self => try sema.zirZSelf(block, inst),
+            .z_cancel => try sema.zirZCancel(block, inst),
             .sin   => try sema.zirUnaryMath(block, inst, .sin, Value.sin),
             .cos   => try sema.zirUnaryMath(block, inst, .cos, Value.cos),
             .tan   => try sema.zirUnaryMath(block, inst, .tan, Value.tan),
@@ -7704,6 +7705,36 @@ fn zirZSelf(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
         return sema.fail(block, block.nodeOffset(inst_data), "@zSelf can only be used inside a z_fn", .{});
     }
     return sema.z_frame_ptr;
+}
+
+/// Implements the `@cancel(frame)` builtin: set the frame's `canceled` flag
+/// (cooperative cancellation, matching ztask: the task itself observes the
+/// flag — e.g. via `@zSelf().canceled` — and unwinds; z_call sites also
+/// check it after resumption for cancellation propagation).
+fn zirZCancel(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
+    const pt = sema.pt;
+    const zcu = pt.zcu;
+    const ip = &zcu.intern_pool;
+    const gpa = sema.gpa;
+    const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
+    const src = block.nodeOffset(inst_data.src_node);
+    const arg_src = block.builtinCallArgSrc(inst_data.src_node, 0);
+
+    const arg = try sema.resolveInst(inst_data.operand);
+    const arg_ty = sema.typeOf(arg);
+    const frame_ptr = if (arg_ty.zigTypeTag(zcu) == .pointer) arg else blk: {
+        const ai = arg.toIndex() orelse
+            return sema.fail(block, arg_src, "@cancel expects an addressable z_fn frame (use a `var` binding or pass a pointer)", .{});
+        switch (sema.air_instructions.items(.tag)[@intFromEnum(ai)]) {
+            .load => break :blk sema.air_instructions.items(.data)[@intFromEnum(ai)].ty_op.operand,
+            else => return sema.fail(block, arg_src, "@cancel expects an addressable z_fn frame (use a `var` binding or pass a pointer)", .{}),
+        }
+    };
+    const frame_ty = sema.typeOf(frame_ptr).childType(zcu);
+    const canceled_name = try ip.getOrPutString(gpa, pt.tid, "canceled", .no_embedded_nulls);
+    const canceled_ptr = try sema.structFieldPtr(block, src, frame_ptr, canceled_name, src, frame_ty, true);
+    try sema.storePtr2(block, src, canceled_ptr, src, .bool_true, src, .store);
+    return .void_value;
 }
 
 fn zirZResume(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {

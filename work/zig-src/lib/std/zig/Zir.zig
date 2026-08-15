@@ -1080,6 +1080,9 @@ pub const Inst = struct {
         /// Implements the `@zSelf` builtin (current z_fn frame pointer).
         /// Uses the `node` field.
         z_self,
+        /// Implements the `@cancel` builtin (set a frame's canceled flag).
+        /// Uses the `un_node` field.
+        z_cancel,
 
         /// Returns whether the instruction is one of the control flow "noreturn" types.
         /// Function calls do not count.
@@ -1234,6 +1237,7 @@ pub const Inst = struct {
                 .sqrt,
                 .z_resume,
                 .z_self,
+                .z_cancel,
                 .sin,
                 .cos,
                 .tan,
@@ -1519,6 +1523,7 @@ pub const Inst = struct {
                 .sqrt,
                 .z_resume,
                 .z_self,
+                .z_cancel,
                 .sin,
                 .cos,
                 .tan,
@@ -1784,6 +1789,7 @@ pub const Inst = struct {
                 .sqrt = .un_node,
                 .z_resume = .un_node,
                 .z_self = .node,
+                .z_cancel = .un_node,
                 .sin = .un_node,
                 .cos = .un_node,
                 .tan = .un_node,
@@ -4328,6 +4334,7 @@ fn findTrackableInner(
         .sqrt,
         .z_resume,
         .z_self,
+        .z_cancel,
         .sin,
         .cos,
         .tan,
