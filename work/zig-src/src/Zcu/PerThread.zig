@@ -2957,6 +2957,7 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
         // z_fn: the first runtime parameter is `self` (the frame pointer).
         if (is_z_fn_analysis and runtime_param_index == 1) {
             sema.z_frame_ptr = arg_index.toRef();
+            sema.z_self_ref = arg_index.toRef();
         }
     }
 

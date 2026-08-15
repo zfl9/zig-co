@@ -66,6 +66,11 @@ func_is_naked: bool,
 func_is_z_fn: bool = false,
 z_frame_ptr: Air.Inst.Ref = .none,
 z_frame_ty: Type = .void,
+/// z_fn state: the `self` argument ref (delivered on every entry; its
+/// location — argument register or prologue slot — is valid on replay, so
+/// resume labels re-derive the frame/index pointers from it instead of
+/// depending on entry-dispatch values that live in garbage temp slots).
+z_self_ref: Air.Inst.Ref = .none,
 /// z_fn state: yield point sequence number (1-based; used by the
 /// cross-suspend local check: a local defined at seq S used at seq > S
 /// crosses a suspend point and must live in a frame slot).
@@ -6276,6 +6281,12 @@ fn zirSuspendBlock(sema: *Sema, parent_block: *Block, inst: Zir.Inst.Index) Comp
     sema.air_instructions.items(.data)[@intFromEnum(label_addr_idx)].label_addr.target = label_idx;
     try sema.z_suspend_labels.append(gpa, @intFromEnum(label_idx));
 
+    // 2b. Re-derive the frame/index pointers after the resume label: on
+    //     replay, values from before the label (entry dispatch) are garbage
+    //     in the new stack frame; the re-derived pointers come from the
+    //     `self` argument (valid on every entry).
+    try sema.deriveZFnFramePointers(parent_block);
+
     // 3. The expression value: `void` in phase 1 (no event slot yet; the
     //    @resume -> @yield event forwarding comes with the T-event design).
     return .void_value;
@@ -7562,6 +7573,12 @@ fn zirZCall(
     });
     try block.instructions.append(gpa, label_idx);
     try sema.z_suspend_labels.append(gpa, @intFromEnum(label_idx));
+
+    // 6b. Re-derive the frame/index pointers after the resume label: the
+    //     replay path must not depend on values from before the label (they
+    //     are garbage in the new stack frame on replay); the re-derived
+    //     pointers come from the `self` argument (valid on every entry).
+    try sema.deriveZFnFramePointers(block);
 
     // 7. Load the child params from the frame slot (unified first-entry and
     //    replay path), then call the child actor. The pointer chain is
@@ -19976,6 +19993,43 @@ fn storeZFrameResult(
     const result_name = try ip.getOrPutString(sema.gpa, pt.tid, "result", .no_embedded_nulls);
     const result_ptr = try sema.structFieldPtr(block, src, sema.z_frame_ptr, result_name, src, sema.z_frame_ty, true);
     try sema.storePtr2(block, src, result_ptr, src, operand, operand_src, .store);
+}
+
+/// z_fn: re-derive the frame pointer and index pointer *after* a resume
+/// label. Values defined before a resume point live in registers/temp slots
+/// that are garbage on replay (new stack frame), so the replay path must not
+/// depend on them. The re-derived pointers are computed from the `self`
+/// argument, which is re-delivered on every entry (its location — argument
+/// register or prologue slot — is always valid on replay).
+fn deriveZFnFramePointers(
+    sema: *Sema,
+    block: *Block,
+) CompileError!void {
+    const pt = sema.pt;
+    const gpa = sema.gpa;
+    const frame_ptr_ty = try pt.singleMutPtrType(sema.z_frame_ty);
+    const bitcast_idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
+    try sema.air_instructions.append(gpa, .{
+        .tag = .bitcast,
+        .data = .{ .ty_op = .{
+            .ty = Air.internedToRef(frame_ptr_ty.toIntern()),
+            .operand = sema.z_self_ref,
+        } },
+    });
+    try block.instructions.append(gpa, bitcast_idx);
+    sema.z_frame_ptr = bitcast_idx.toRef();
+    try sema.z_frame_ty.resolveLayout(pt);
+    const index_ptr_ty = try pt.singleMutPtrType(Type.usize);
+    const index_ptr_idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
+    try sema.air_instructions.append(gpa, .{
+        .tag = .struct_field_ptr_index_0,
+        .data = .{ .ty_op = .{
+            .ty = Air.internedToRef(index_ptr_ty.toIntern()),
+            .operand = sema.z_frame_ptr,
+        } },
+    });
+    try block.instructions.append(gpa, index_ptr_idx);
+    sema.z_index_ptr = index_ptr_idx.toRef();
 }
 
 /// The yield signals returned by a z_fn actor: *typed* u8 constants
