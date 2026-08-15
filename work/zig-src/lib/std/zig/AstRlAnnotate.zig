@@ -668,7 +668,6 @@ fn expr(astrl: *AstRlAnnotate, node: Ast.Node.Index, block: ?*Block, ri: ResultI
             _ = try astrl.expr(tree.nodeData(node).node, block, ResultInfo.none);
             return false;
         },
-        .@"z_yield" => return false,
         .@"resume" => {
             _ = try astrl.expr(tree.nodeData(node).node, block, ResultInfo.none);
             return false;
@@ -900,6 +899,7 @@ fn builtinCall(astrl: *AstRlAnnotate, block: ?*Block, ri: ResultInfo, node: Ast.
         .panic,
         .trap,
         .c_va_start,
+        .@"z_yield",
         => return false,
         // TODO: this is a workaround for llvm/llvm-project#68409
         // Zig tracking issue: #16876
@@ -937,7 +937,6 @@ fn builtinCall(astrl: *AstRlAnnotate, block: ?*Block, ri: ResultInfo, node: Ast.
         .int_from_enum,
         .sqrt,
         .z_resume,
-        .z_result,
         .sin,
         .cos,
         .tan,

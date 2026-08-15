@@ -580,7 +580,6 @@ fn lvalExpr(gz: *GenZir, scope: *Scope, node: Ast.Node.Index) InnerError!Zir.Ins
         .@"for",
         .for_simple,
         .@"suspend",
-        .@"z_yield",
         .@"continue",
         .fn_proto_simple,
         .fn_proto_multi,
@@ -1127,7 +1126,6 @@ fn expr(gz: *GenZir, scope: *Scope, ri: ResultInfo, node: Ast.Node.Index) InnerE
 
         .@"nosuspend" => return nosuspendExpr(gz, scope, ri, node),
         .@"suspend" => return suspendExpr(gz, scope, node),
-        .@"z_yield" => return zYieldExpr(gz, scope, node),
         .@"resume" => return resumeExpr(gz, scope, ri, node),
 
         .@"try" => return tryExpr(gz, scope, ri, node, tree.nodeData(node).node),
@@ -1272,11 +1270,11 @@ fn suspendExpr(
     return suspend_inst.toRef();
 }
 
-/// `z_yield`.
+/// `@yield`.
 ///
 /// Zero-operand expression. Generates a `.suspend_block` ZIR instruction with
 /// an empty body; the block's value is the resume event, provided by the Sema
-/// implementation (the frame's `event` field written by `resume(ev)`).
+/// implementation (the frame's event slot written by `@resume`).
 fn zYieldExpr(
     gz: *GenZir,
     scope: *Scope,
@@ -1286,7 +1284,7 @@ fn zYieldExpr(
     const gpa = astgen.gpa;
 
     if (gz.nosuspend_node.unwrap()) |nosuspend_node| {
-        return astgen.failNodeNotes(node, "z_yield inside nosuspend block", .{}, &[_]u32{
+        return astgen.failNodeNotes(node, "@yield inside nosuspend block", .{}, &[_]u32{
             try astgen.errNoteNode(nosuspend_node, "nosuspend block here", .{}),
         });
     }
@@ -2864,7 +2862,6 @@ fn addEnsureResult(gz: *GenZir, maybe_unused_result: Zir.Inst.Ref, statement: As
             .error_name,
             .sqrt,
             .z_resume,
-            .z_result,
             .sin,
             .cos,
             .tan,
@@ -9814,14 +9811,20 @@ fn builtinCall(
             });
             return rvalue(gz, ri, result, node);
         },
-        .z_resume, .z_result => {
+        .z_resume => {
             // Resolve the argument as a reference: for a `var` binding this
             // marks it as used-as-lvalue (the actor writes through it), and
             // Sema receives the frame pointer directly.
             const operand = try expr(gz, scope, .{ .rl = .ref }, params[0]);
-            const tag: Zir.Inst.Tag = if (info.tag == .z_resume) .z_resume else .z_result;
-            const result = try gz.addUnNode(tag, operand, node);
+            const result = try gz.addUnNode(.z_resume, operand, node);
             return rvalue(gz, ri, result, node);
+        },
+        .@"z_yield" => {
+            // @yield(): zero-operand suspend primitive (symmetric with
+            // @resume). Generates a `.suspend_block` with an empty body;
+            // the block's value is the resume event (frame event slot),
+            // provided by the Sema implementation.
+            return zYieldExpr(gz, scope, node);
         },
     }
 }
@@ -10482,7 +10485,6 @@ fn nodeMayEvalToError(tree: *const Ast, start_node: Ast.Node.Index) BuiltinFn.Ev
             .local_var_decl,
             .simple_var_decl,
             .aligned_var_decl,
-            .@"z_yield",
             .@"defer",
             .@"errdefer",
             .address_of,
@@ -10675,7 +10677,6 @@ fn nodeImpliesMoreThanOnePossibleValue(tree: *const Ast, start_node: Ast.Node.In
             .@"resume",
             .array_type,
             .@"suspend",
-            .@"z_yield",
             .fn_decl,
             .anyframe_literal,
             .number_literal,
@@ -10923,7 +10924,6 @@ fn nodeImpliesComptimeOnly(tree: *const Ast, start_node: Ast.Node.Index) bool {
             .@"resume",
             .array_type,
             .@"suspend",
-            .@"z_yield",
             .fn_decl,
             .anyframe_literal,
             .number_literal,

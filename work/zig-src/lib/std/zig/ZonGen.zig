@@ -240,7 +240,6 @@ fn expr(zg: *ZonGen, node: Ast.Node.Index, dest_node: Zoir.Node.Index) Allocator
         .switch_comma,
         .@"nosuspend",
         .@"suspend",
-        .@"z_yield",
         .@"resume",
         .@"try",
         .unreachable_literal,

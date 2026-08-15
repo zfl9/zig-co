@@ -3365,31 +3365,6 @@ fn finalizeZFnDispatch(sema: *Sema, inner_block: *Sema.Block, n: u32) Zcu.SemaEr
         .payload = payload,
     } };
 
-    if (std.debug.runtime_safety and sema.z_call_replay_bodies.items.len != 0) {
-        for (sema.air_instructions.items(.tag), 0..) |t, i| {
-            std.debug.print("  %{d} {s}\n", .{ i, @tagName(t) });
-        }
-    }
-    if (std.debug.runtime_safety) {
-        for (sema.air_instructions.items(.tag), 0..) |t, i| {
-            const extra = switch (t) {
-                .load, .bitcast => blk: {
-                    const op = sema.air_instructions.items(.data)[i].ty_op.operand;
-                    if (op.toIndex()) |oi| {
-                        break :blk try std.fmt.allocPrint(sema.arena, " op=%%{d}", .{@intFromEnum(oi)});
-                    } else {
-                        break :blk try std.fmt.allocPrint(sema.arena, " op=const({d})", .{@intFromEnum(op)});
-                    }
-                },
-                .store, .store_safe => blk: {
-                    const d = sema.air_instructions.items(.data)[i].bin_op;
-                    break :blk try std.fmt.allocPrint(sema.arena, " ptr=%{d} val=%{d}", .{ @intFromEnum(d.lhs), @intFromEnum(d.rhs) });
-                },
-                else => "",
-            };
-            std.debug.print("  %{d} {s}{s}\n", .{ i, @tagName(t), extra });
-        }
-    }
     // Back-fill the entry wrapper bodies (only when z_calls exist):
     // block_entry{body=[loop]}, loop{body=[switch_br]}.
     if (sema.z_call_replay_bodies.items.len != 0) {

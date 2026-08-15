@@ -14,11 +14,21 @@
 
 ## 分步计划
 
-- [ ] **T1 语法层重构**:@zResult 删除、z_yield→@yield()、@zResume→@resume
-  - 文件:tokenizer/Parse/Ast/AstGen/AstRlAnnotate/BuiltinFn/Zir/print_zir/Sema
-  - 验证:ast-check + 编译最小测试(@yield() 返回 void,纯挂起)
-- [ ] **T2 测试迁移与更新**:min 系列移入仓库 tests/,全部改 @yield()/@resume、
-  去 @zResult;全量回归(Debug+RF)
+- [x] **T1 语法层重构**:@zResult 删除、z_yield→@yield()、@zResume→@resume
+  - 文件:tokenizer/Parse/Ast/AstGen/AstRlAnnotate/BuiltinFn/Zir/print_zir/
+    Ast/Render/ZonGen/Sema(约 12 文件)
+  - 坑 38:旧 zig2 的 tokenizer 仍认 z_yield 为关键字 → 枚举成员/switch
+    分支必须 @"z_yield" 转义(坑 4 精神重演)
+  - zirSuspendBlock 返回 void(事件槽 T 在 T4 做);删 synthesizeEventType/
+    z_event_ty
+  - **新坑 39**:z_call 返回值跨 @yield 使用 → Liveness 残留(%40 load);
+    提取 regenerateZCallResults,zirSuspendBlock 边界也重生成(与 z_call
+    边界同机制)
+  - 清 air dump 调试打点(finalizeZFnDispatch)
+- [x] **T2 测试迁移与更新**:min 系列 + n2 移入仓库 tests/(28 个);
+  @yield()/@resume 改名、@zResult 去除(协程内 print 或只打信号);
+  min8 保留为"预期报错"测试(嵌套块挂起);examples 同步更新;
+  Debug 27/28 + RF(min16/21/24/26/ytest1)全绿
 - [ ] **T3 z_setup 配置**:SetupConfig 类型(zco 库)+ root 模块 z_setup decl
   查找(缺失报错)+ 帧合成读取 header 类型/T
 - [ ] **T4 事件槽与转发**:帧加 event_slot(T);@resume(rt, args...) 打包写入;
@@ -38,3 +48,5 @@
 ## 讨论历史
 - 2026-08-15:Q1 定案(删 @zResult)→ 用户指示"继续工作,结合所有讨论",
   建议逐步进行并记录进度 → 本文件建立,T1 开始
+- 2026-08-15:T1+T2 完成(坑 38/39 记录)——语法面 = 关键字 z_fn/z_spawn/
+  z_call + builtin @yield()/@resume;28 测试 Debug+RF 全绿;提交

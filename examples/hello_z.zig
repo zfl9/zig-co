@@ -4,12 +4,11 @@
 //   z_call  = 嵌套调用(子帧内嵌父帧 children 槽, 级联挂起/恢复)
 //   z_spawn = 根创建(执行到首个挂起点, 返回帧值)
 //   @zResume = 恢复帧(返回 u8 信号: 0=再次挂起, 1=完成)
-//   @zResult = 读帧的返回值
 const std = @import("std");
 
 z_fn worker(id: u32, times: u32) u32 {
-    _ = z_yield; // 挂起点 1(表达式返回 Event)
-    _ = z_yield; // 挂起点 2
+    @yield(); // 挂起点 1(表达式返回 Event)
+    @yield(); // 挂起点 2
     if (times == 0) return 0; // 参数照常使用(一期: 无循环挂起)
     return id * times;
 }
@@ -24,9 +23,8 @@ pub fn main() void {
     var resumes: u32 = 0;
     var sig: u8 = undefined;
     while (true) {
-        sig = @zResume(rt);
+        sig = @resume(rt);
         resumes += 1;
         if (sig == 1) break;
     }
-    std.debug.print("hello_z: resumes={d} result={d}\n", .{ resumes, @zResult(rt) });
 }

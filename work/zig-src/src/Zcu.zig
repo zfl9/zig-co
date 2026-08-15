@@ -67,7 +67,7 @@ z_fn_user_ret_ty: std.AutoHashMapUnmanaged(u32, InternPool.Index) = .empty,
 z_fn_frame_ty: std.AutoHashMapUnmanaged(u32, InternPool.Index) = .empty,
 /// For z_fn functions: maps the synthesized frame type (InternPool index) back
 /// to the z_fn function (InternPool index). Populated in `funcCommon` (frame
-/// type synthesis), consumed by `@zResume` analysis to find the actor.
+/// type synthesis), consumed by `@resume` analysis to find the actor.
 z_fn_frame_func: std.AutoHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
 /// For z_fn functions: maps the tracked func instruction to the local-variable
 /// type list (the frame's `locals` slots). Populated in `funcCommon` (the
@@ -75,7 +75,6 @@ z_fn_frame_func: std.AutoHashMapUnmanaged(InternPool.Index, InternPool.Index) = 
 z_fn_local_tys: std.AutoHashMapUnmanaged(u32, []const InternPool.Index) = .empty,
 /// The builtin `Event` type (union(enum){ none, canceled }) returned by
 /// `z_yield` expressions. Lazily synthesized on first use; `none` if unused.
-z_event_ty: InternPool.Index = .none,
 /// If the ZCU is emitting an LLVM object (i.e. we are using the LLVM backend), then this is the
 /// `LlvmObject` we are emitting to.
 llvm_object: ?LlvmObject.Ptr,

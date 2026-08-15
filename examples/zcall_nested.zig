@@ -1,7 +1,7 @@
 const std = @import("std");
 z_fn leaf(v: u32) u32 {
-    _ = z_yield;
-    _ = z_yield;
+    @yield();
+    @yield();
     return v * 2;
 }
 z_fn mid() u32 {
@@ -14,6 +14,6 @@ z_fn root() u32 {
 }
 pub fn main() void {
     var rt = z_spawn root();
-    _ = @zResume(rt);
+    _ = @resume(rt);
     std.debug.print("ok\n", .{});
 }

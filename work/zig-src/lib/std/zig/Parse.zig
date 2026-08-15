@@ -2014,13 +2014,6 @@ fn parsePrimaryExpr(p: *Parse) !?Node.Index {
                 .data = .{ .node = try p.expectExpr() },
             });
         },
-        .keyword_z_yield => {
-            return try p.addNode(.{
-                .tag = .@"z_yield",
-                .main_token = p.nextToken(),
-                .data = undefined,
-            });
-        },
         .keyword_return => {
             return try p.addNode(.{
                 .tag = .@"return",

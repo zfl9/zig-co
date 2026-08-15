@@ -614,7 +614,6 @@ pub fn firstToken(tree: Ast, node: Node.Index) TokenIndex {
         .if_simple,
         .@"if",
         .@"suspend",
-        .@"z_yield",
         .@"resume",
         .@"continue",
         .@"break",
@@ -1002,7 +1001,6 @@ pub fn lastToken(tree: Ast, node: Node.Index) TokenIndex {
         .deref,
         .enum_literal,
         .string_literal,
-        .@"z_yield",
         => return tree.nodeMainToken(n) + end_offset,
 
         .@"return" => {
@@ -3676,13 +3674,6 @@ pub const Node = struct {
         ///
         /// The `main_token` field is the `suspend` token.
         @"suspend",
-        /// `z_yield`.
-        ///
-        /// Zero-operand expression. The value of the expression is the event
-        /// passed to the most recent `resume(ev)` call on the frame.
-        ///
-        /// The `main_token` field is the `z_yield` token.
-        @"z_yield",
         /// `resume expr`.
         ///
         /// The `data` field is a `.node` to expr.

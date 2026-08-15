@@ -238,7 +238,6 @@ const Writer = struct {
             .set_runtime_safety,
             .sqrt,
             .z_resume,
-            .z_result,
             .sin,
             .cos,
             .tan,

@@ -1611,7 +1611,6 @@ fn analyzeBodyInner(
 
             .sqrt  => try sema.zirUnaryMath(block, inst, .sqrt, Value.sqrt),
             .z_resume => try sema.zirZResume(block, inst),
-            .z_result => try sema.zirZResult(block, inst),
             .sin   => try sema.zirUnaryMath(block, inst, .sin, Value.sin),
             .cos   => try sema.zirUnaryMath(block, inst, .cos, Value.cos),
             .tan   => try sema.zirUnaryMath(block, inst, .tan, Value.tan),
@@ -6164,12 +6163,10 @@ fn zirSuspendBlock(sema: *Sema, parent_block: *Block, inst: Zir.Inst.Index) Comp
     // Phase 1: z_yield is only allowed at function-body top level (segments
     // are flat slices of the main block view; no loops/branches around yields).
     if (parent_block != sema.z_main_block) {
-        return sema.fail(parent_block, src, "z_yield inside a nested block/if/loop is not supported yet", .{});
+        return sema.fail(parent_block, src, "@yield inside a nested block/if/loop is not supported yet", .{});
     }
 
     const pt = sema.pt;
-    const zcu = pt.zcu;
-    const ip = &zcu.intern_pool;
     const gpa = sema.gpa;
 
     sema.z_yield_seq += 1;
@@ -6190,89 +6187,13 @@ fn zirSuspendBlock(sema: *Sema, parent_block: *Block, inst: Zir.Inst.Index) Comp
     // Re-generate prior loads at the start of the next segment so it is
     // self-contained (values may not outlive a dispatch case body).
     try sema.regenerateZFnLoads(parent_block);
+    // Re-load earlier z_call results into this range too (a z_call result
+    // used after a z_yield would otherwise cross a dispatch case body).
+    try sema.regenerateZCallResults(parent_block, src);
 
-    // 4. The expression value: `Event.none` (phase 1: plain resumption).
-    const event_ty = try sema.synthesizeEventType(parent_block, inst, src);
-    const event_tag_ty = Type.fromInterned(ip.loadEnumType(event_ty).tag_ty);
-    const none_val = try pt.intern(.{ .enum_tag = .{
-        .ty = event_ty,
-        .int = (try pt.intValue(event_tag_ty, 0)).toIntern(),
-    } });
-    return Air.internedToRef(none_val);
-}
-
-/// The builtin `Event` type returned by `z_yield`: `enum { none, canceled }`.
-/// (The design says `union(enum)`; an enum is semantically equivalent for
-/// phase 1 since no payloads exist yet. Upgrade later if needed.)
-fn synthesizeEventType(sema: *Sema, block: *Block, inst: Zir.Inst.Index, src: LazySrcLoc) CompileError!InternPool.Index {
-    const pt = sema.pt;
-    const zcu = pt.zcu;
-    const ip = &zcu.intern_pool;
-    const gpa = sema.gpa;
-
-    if (zcu.z_event_ty != .none) return zcu.z_event_ty;
-
-    var hasher = std.hash.Wyhash.init(0);
-    hasher.update("z_event");
-    const type_hash = hasher.final();
-    const tracked_inst = block.src_base_inst;
-
-    const wip = switch (try ip.getEnumType(gpa, pt.tid, .{
-        .tag_mode = .auto,
-        .fields_len = 2,
-        .has_values = false,
-        .key = .{ .reified = .{
-            .zir_index = tracked_inst,
-            .type_hash = type_hash,
-        } },
-    }, false)) {
-        .wip => |w| w,
-        .existing => |idx| {
-            zcu.z_event_ty = idx;
-            return idx;
-        },
-    };
-    errdefer wip.cancel(ip, pt.tid);
-    const type_name = try sema.createTypeName(block, .anon, "z_event", inst, wip.index);
-    wip.setName(ip, type_name.name, type_name.nav);
-
-    const new_namespace_index = try pt.createNamespace(.{
-        .parent = block.namespace.toOptional(),
-        .owner_type = wip.index,
-        .file_scope = block.getFileScopeIndex(zcu),
-        .generation = zcu.generation,
-    });
-    errdefer pt.destroyNamespace(new_namespace_index);
-    try sema.declareDependency(.{ .interned = wip.index });
-    try sema.addTypeReferenceEntry(src, wip.index);
-    if (zcu.comp.debugIncremental()) try zcu.incremental_debug_state.newType(zcu, wip.index);
-    wip.prepare(ip, new_namespace_index);
-    // Auto-numbered enums still need an explicit integer tag type (only
-    // reifyEnum sets it; the declared-enum path gets it from AstGen).
-    wip.setTagTy(ip, Type.u8.toIntern());
-
-    for ([_][]const u8{ "none", "canceled" }) |fname| {
-        const name_str = try ip.getOrPutString(gpa, pt.tid, fname, .no_embedded_nulls);
-        if (wip.nextField(ip, name_str, .none)) |conflict| {
-            return sema.failWithOwnedErrorMsg(block, msg: {
-                const msg = try sema.errMsg(src, "internal error: duplicate Event field '{f}'", .{name_str.fmt(ip)});
-                errdefer msg.destroy(gpa);
-                _ = conflict;
-                break :msg msg;
-            });
-        }
-    }
-
-    codegen_type: {
-        if (block.ownerModule().strip) break :codegen_type;
-        // 坑 18: synthesized types need a .link_type job for DWARF.
-        zcu.comp.link_prog_node.increaseEstimatedTotalItems(1);
-        try zcu.comp.queueJob(.{ .link_type = wip.index });
-    }
-
-    const result = wip.index;
-    zcu.z_event_ty = result;
-    return result;
+    // 4. The expression value: `void` in phase 1 (no event slot yet; the
+    //    @resume -> @yield event forwarding comes with the T-event design).
+    return .void_value;
 }
 
 fn zirBlock(sema: *Sema, parent_block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
@@ -7652,25 +7573,11 @@ fn zirZCall(
     // self-contained (values may not outlive a dispatch case body).
     try sema.regenerateZFnLoads(block);
 
-    // Re-load the results of all *earlier* z_calls into this range, and
-    // re-point their ZIR instructions at the new loads. This keeps every
-    // code-after range self-contained: Liveness requires values to die
-    // within the case body that defines them (values may not outlive a
-    // dispatch case; a value crossing from one z_call's code-after range
-    // into the next would leave live-set residue and corrupt register
-    // liveness across the re-dispatch).
+    // Re-load the results of all *earlier* z_calls into this range (see
+    // regenerateZCallResults: every code-after range must be self-contained
+    // for Liveness).
+    try sema.regenerateZCallResults(block, src);
     const result_name = try ip.getOrPutString(gpa, pt.tid, "result", .no_embedded_nulls);
-    for (sema.z_call_prev_results.items) |prev| {
-        const prev_c_name = try std.fmt.allocPrint(sema.arena, "c{d}", .{prev.slot});
-        const prev_c_str = try ip.getOrPutString(gpa, pt.tid, prev_c_name, .no_embedded_nulls);
-        const prev_children_ptr = try sema.structFieldPtr(block, src, sema.z_frame_ptr, children_name, src, sema.z_frame_ty, true);
-        const prev_children_ty = sema.typeOf(prev_children_ptr).childType(zcu);
-        const prev_child_ptr = try sema.structFieldPtr(block, src, prev_children_ptr, prev_c_str, src, prev_children_ty, true);
-        const prev_frame_ty = sema.typeOf(prev_child_ptr).childType(zcu);
-        const prev_result_ptr = try sema.structFieldPtr(block, src, prev_child_ptr, result_name, src, prev_frame_ty, true);
-        const prev_result_ref = try sema.analyzeLoad(block, src, prev_result_ptr, src);
-        sema.inst_map.putAssumeCapacity(prev.inst, prev_result_ref);
-    }
 
     const res_children_ptr = try sema.structFieldPtr(block, src, sema.z_frame_ptr, children_name, src, sema.z_frame_ty, true);
     const res_children_ty = sema.typeOf(res_children_ptr).childType(zcu);
@@ -7683,46 +7590,10 @@ fn zirZCall(
     return result_ref;
 }
 
-/// Implements the `@zResume(frame)` builtin: re-enter a z_fn actor.
+/// Implements the `@resume(frame)` builtin: re-enter a z_fn actor.
 /// The argument must be an addressable frame (a `var` binding holding the
 /// frame value, or a pointer to a frame). Returns the actor's yield signal
 /// (u8: 0 = suspended again, 1 = done).
-/// Implements the `@zResult(frame)` builtin: read the `result` slot of a
-/// z_fn frame (the value the actor returned). The argument is an addressable
-/// frame (a `var` binding or a pointer), same as `@zResume`.
-fn zirZResult(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
-    const pt = sema.pt;
-    const zcu = pt.zcu;
-    const ip = &zcu.intern_pool;
-    const gpa = sema.gpa;
-    const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
-    const src = block.nodeOffset(inst_data.src_node);
-    const arg_src = block.builtinCallArgSrc(inst_data.src_node, 0);
-
-    const arg = try sema.resolveInst(inst_data.operand);
-    const arg_ty = sema.typeOf(arg);
-
-    // Frame pointer: either an explicit pointer to a frame, or a load from
-    // an addressable frame (a `var` binding).
-    const frame_ptr = if (arg_ty.zigTypeTag(zcu) == .pointer) arg else blk: {
-        const ai = arg.toIndex() orelse
-            return sema.fail(block, arg_src, "@zResult expects an addressable z_fn frame (use a `var` binding or pass a pointer)", .{});
-        switch (sema.air_instructions.items(.tag)[@intFromEnum(ai)]) {
-            .load => break :blk sema.air_instructions.items(.data)[@intFromEnum(ai)].ty_op.operand,
-            else => return sema.fail(block, arg_src, "@zResult expects an addressable z_fn frame (use a `var` binding or pass a pointer)", .{}),
-        }
-    };
-
-    const frame_ty = sema.typeOf(frame_ptr).childType(zcu);
-    _ = zcu.z_fn_frame_func.get(frame_ty.toIntern()) orelse
-        return sema.fail(block, arg_src, "@zResult: argument is not a z_fn frame", .{});
-
-    // Read the `result` field (auto layout reorders fields, so look up by name).
-    const result_name = try ip.getOrPutString(gpa, pt.tid, "result", .no_embedded_nulls);
-    const result_ptr = try sema.structFieldPtr(block, src, frame_ptr, result_name, src, frame_ty, false);
-    return sema.analyzeLoad(block, src, result_ptr, src);
-}
-
 fn zirZResume(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const pt = sema.pt;
     const zcu = pt.zcu;
@@ -7738,16 +7609,16 @@ fn zirZResume(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air
     // an addressable frame (a `var` binding).
     const frame_ptr = if (arg_ty.zigTypeTag(zcu) == .pointer) arg else blk: {
         const ai = arg.toIndex() orelse
-            return sema.fail(block, arg_src, "@zResume expects an addressable z_fn frame (use a `var` binding or pass a pointer)", .{});
+            return sema.fail(block, arg_src, "@resume expects an addressable z_fn frame (use a `var` binding or pass a pointer)", .{});
         switch (sema.air_instructions.items(.tag)[@intFromEnum(ai)]) {
             .load => break :blk sema.air_instructions.items(.data)[@intFromEnum(ai)].ty_op.operand,
-            else => return sema.fail(block, arg_src, "@zResume expects an addressable z_fn frame (use a `var` binding or pass a pointer)", .{}),
+            else => return sema.fail(block, arg_src, "@resume expects an addressable z_fn frame (use a `var` binding or pass a pointer)", .{}),
         }
     };
 
     const frame_ty = sema.typeOf(frame_ptr).childType(zcu);
     const func_idx = zcu.z_fn_frame_func.get(frame_ty.toIntern()) orelse
-        return sema.fail(block, arg_src, "@zResume: argument is not a z_fn frame", .{});
+        return sema.fail(block, arg_src, "@resume: argument is not a z_fn frame", .{});
     const func_ty = Type.fromInterned(zcu.funcInfo(func_idx).ty);
     const fn_ty_info = zcu.typeToFunc(func_ty).?;
     const user_params = fn_ty_info.param_types.len - 1; // skip self
@@ -10311,7 +10182,7 @@ fn funcCommon(
                 local_tys,
             );
             try zcu.z_fn_frame_ty.put(gpa, @intFromEnum(fn_tracked), frame_ty);
-            // Reverse map (frame type -> z_fn) for @zResume: from the frame
+            // Reverse map (frame type -> z_fn) for @resume: from the frame
             // value's type we must find the actor function to call.
             try zcu.z_fn_frame_func.put(gpa, frame_ty, func_index);
         }
@@ -32448,6 +32319,34 @@ fn regenerateZFnLoads(sema: *Sema, block: *Block) CompileError!void {
     }
     // zirLoad re-records the instructions; keep the list deduplicated.
     sema.z_load_insts.shrinkRetainingCapacity(old_len);
+}
+
+/// Re-load the results of all *earlier* z_calls into the current range, and
+/// re-point their ZIR instructions at the new loads. This keeps every
+/// code-after range self-contained: Liveness requires values to die within
+/// the case body that defines them (a value crossing from one z_call's
+/// code-after range into the next would leave live-set residue and corrupt
+/// register liveness across the re-dispatch). Called at z_call boundaries
+/// (in zirZCall) and at z_yield boundaries (in zirSuspendBlock).
+fn regenerateZCallResults(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!void {
+    const pt = sema.pt;
+    const zcu = pt.zcu;
+    const ip = &zcu.intern_pool;
+    const gpa = sema.gpa;
+
+    const children_name = try ip.getOrPutString(gpa, pt.tid, "children", .no_embedded_nulls);
+    const result_name = try ip.getOrPutString(gpa, pt.tid, "result", .no_embedded_nulls);
+    for (sema.z_call_prev_results.items) |prev| {
+        const prev_c_name = try std.fmt.allocPrint(sema.arena, "c{d}", .{prev.slot});
+        const prev_c_str = try ip.getOrPutString(gpa, pt.tid, prev_c_name, .no_embedded_nulls);
+        const prev_children_ptr = try sema.structFieldPtr(block, src, sema.z_frame_ptr, children_name, src, sema.z_frame_ty, true);
+        const prev_children_ty = sema.typeOf(prev_children_ptr).childType(zcu);
+        const prev_child_ptr = try sema.structFieldPtr(block, src, prev_children_ptr, prev_c_str, src, prev_children_ty, true);
+        const prev_frame_ty = sema.typeOf(prev_child_ptr).childType(zcu);
+        const prev_result_ptr = try sema.structFieldPtr(block, src, prev_child_ptr, result_name, src, prev_frame_ty, true);
+        const prev_result_ref = try sema.analyzeLoad(block, src, prev_result_ptr, src);
+        sema.inst_map.putAssumeCapacity(prev.inst, prev_result_ref);
+    }
 }
 
 /// Phase 1: reject local variables used across a suspend point (z_yield /

@@ -404,11 +404,6 @@ fn renderExpression(r: *Render, node: Ast.Node.Index, space: Space) Error!void {
             return renderExpression(r, item, space);
         },
 
-        .@"z_yield" => {
-            const main_token = tree.nodeMainToken(node);
-            return renderToken(r, main_token, .space);
-        },
-
         .@"catch" => {
             const main_token = tree.nodeMainToken(node);
             const lhs, const rhs = tree.nodeData(node).node_and_node;
