@@ -219,6 +219,21 @@ if (is_canceled()) z__do_return();   // 取消传播给父
   - 实现:当前 `block.getFileScopeIndex` == `module_roots.get(sema.mod)`
     且 `sema.mod == zcu.root_mod` → 是 root src file;否则报错
   - 无需新机制,纯查询
+- **形态修正(2026-08-15 用户提议,定案):builtin 调用 → pub decl 约定**:
+  - 形态:`pub const z_setup: zco.SetupConfig = .{ .header = ...,
+    .resume_param = ... };`(root src file;或 `= zco.defaultConfig`)
+  - 采纳理由(方案 B 优于 A):
+    1. **分析顺序**:builtin 调用(comptime 块/const 初始化)是"执行",
+       可能晚于 z_fn 帧合成触发点 → 需延迟合成/预扫描 hack;
+       pub decl 是"声明",按名查触发该 decl 懒分析,与顺序无关
+    2. 唯一性天然(同名 decl 只有一个,免重复调用检查)
+    3. root 强制天然(查的就是 root 模块)
+    4. 类型注解(zco.SetupConfig)让字段错误编译期暴露
+    5. 惯例:pub fn main / pub const std_options 同款心智
+    6. 实现更简单:Sema import root + declRef(机制现成),免
+       builtin 注册链(BuiltinFn/Zir/AstGen/Sema/print_zir)
+  - 编译器行为:第一个 z 原语使用时查 root 模块 z_setup decl,
+    缺失报错(风格类似 main 缺失);命名 z_setup(z_options 备选)
 
 ### Q9. 事件类型声明与转发细节
 - 语法:`z_fn f(...) T with_event(E) {}`?不声明 = 纯挂起(兼容现有测试)
@@ -256,3 +271,7 @@ if (is_canceled()) z__do_return();   // 取消传播给父
   struct/强制 root 模块/强制 root src file 调用一次/库提供
   zco.defaultConfig;语法调研(裸语句 ✗,comptime 块 ✓,const 声明 ✓);
   root src file 识别机制确认(module_roots + root_mod 查询)
+- 2026-08-15:Q10 形态修正——builtin @setupAsync **改为 pub decl 约定**
+  `pub const z_setup: zco.SetupConfig`(用户提议,采纳):decl 懒分析
+  免疫顺序问题、唯一性/root 强制天然、类型注解、std_options 惯例、
+  实现更简
