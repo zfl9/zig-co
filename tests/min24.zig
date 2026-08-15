@@ -11,9 +11,11 @@ z_fn leaf_b(v: u32) u32 {
 }
 z_fn parent() u32 {
     var acc: u32 = 100;         // 帧 locals 槽(跨挂起)
-    acc += z_call leaf_a(10);   // 111
-    @yield();                // 挂起(acc 跨挂起!)
-    acc += z_call leaf_b(20);   // 151
+    const r1 = z_call leaf_a(10); // z_call 结果先绑定(不跨)
+    acc += r1;                  // 111(acc 读取在 z_call 后,不跨挂起)
+    @yield();                // 挂起(acc 跨挂起:帧槽)
+    const r2 = z_call leaf_b(20);
+    acc += r2;                  // 151
     return acc;
 }
 pub fn main() void {

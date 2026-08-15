@@ -74,7 +74,12 @@ fn verifyBody(self: *Verify, body: []const Air.Inst.Index) Error!void {
             .trap, .unreach => {
                 try self.verifyInstOperands(inst, .{ .none, .none, .none });
                 // This instruction terminates the function, so everything should be dead
-                if (self.live.count() > 0) return invalid("%{f}: instructions still alive", .{inst});
+                if (self.live.count() > 0) {
+                    var it = self.live.keyIterator();
+                    while (it.next()) |key| std.debug.print(" %{d}({s})", .{ key.*, @tagName(self.air.instructions.items(.tag)[@intFromEnum(key.*)]) });
+                    std.debug.print("\n", .{});
+                    return invalid("%{f}: instructions still alive", .{inst});
+                }
             },
 
             // unary
@@ -167,7 +172,12 @@ fn verifyBody(self: *Verify, body: []const Air.Inst.Index) Error!void {
                 const un_op = data[@intFromEnum(inst)].un_op;
                 try self.verifyInstOperands(inst, .{ un_op, .none, .none });
                 // This instruction terminates the function, so everything should be dead
-                if (self.live.count() > 0) return invalid("%{f}: instructions still alive", .{inst});
+                if (self.live.count() > 0) {
+                    var it = self.live.keyIterator();
+                    while (it.next()) |key| std.debug.print(" %{d}({s})", .{ key.*, @tagName(self.air.instructions.items(.tag)[@intFromEnum(key.*)]) });
+                    std.debug.print("\n", .{});
+                    return invalid("%{f}: instructions still alive", .{inst});
+                }
             },
             .dbg_var_ptr,
             .dbg_var_val,
@@ -602,11 +612,21 @@ fn verifyOperand(self: *Verify, inst: Air.Inst.Index, op_ref: Air.Inst.Ref, dies
         return;
     };
     if (dies) {
-        if (!self.live.remove(operand)) return invalid("%{f}: dead operand %{f} reused and killed again", .{
-            inst, operand,
-        });
+        if (!self.live.remove(operand)) {
+            var it = self.live.keyIterator();
+            while (it.next()) |key| std.debug.print(" %{d}({s})", .{ key.*, @tagName(self.air.instructions.items(.tag)[@intFromEnum(key.*)]) });
+            std.debug.print("\n", .{});
+            return invalid("%{f}: dead operand %{f} reused and killed again", .{
+                inst, operand,
+            });
+        }
     } else {
-        if (!self.live.contains(operand)) return invalid("%{f}: dead operand %{f} reused", .{ inst, operand });
+        if (!self.live.contains(operand)) {
+            var it = self.live.keyIterator();
+            while (it.next()) |key| std.debug.print(" %{d}({s})", .{ key.*, @tagName(self.air.instructions.items(.tag)[@intFromEnum(key.*)]) });
+            std.debug.print("\n", .{});
+            return invalid("%{f}: dead operand %{f} reused", .{ inst, operand });
+        }
     }
 }
 

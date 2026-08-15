@@ -1458,6 +1458,10 @@ pub const Inst = struct {
         /// Uses `inst` payload.
         pseudo_j_nz_or_p_inst,
 
+        /// Indirect jump through a register (`jmp *reg`), for the z_fn
+        /// computed-goto dispatch. Uses `r` payload.
+        pseudo_indirect_jump_r,
+
         /// Probe alignment
         /// Uses `ri` payload.
         pseudo_probe_align_ri_s,

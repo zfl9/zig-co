@@ -9,9 +9,11 @@ z_fn leaf_b(v: u32) u32 {
 }
 z_fn parent() u32 {
     var acc: u32 = 100;
-    acc += z_call leaf_a(10);
+    const r1 = z_call leaf_a(10); // z_call 结果先绑定,acc 读取移到调用后
+    acc += r1;
     @yield();
-    acc += z_call leaf_b(20);
+    const r2 = z_call leaf_b(20);
+    acc += r2;
     return acc;
 }
 pub fn main() void {

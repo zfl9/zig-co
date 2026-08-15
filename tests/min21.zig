@@ -10,7 +10,8 @@ z_fn leaf_b(v: u32) u32 {
     return v * 2;
 }
 z_fn parent() u32 {
-    const a = z_call leaf_a(10);
+    var a: u32 = z_call leaf_a(10); // 跨后续挂起:结果绑定必须帧槽(var)
+    _ = &a; // 保持 var(跨挂起持久化);不触发 never-mutated 检查
     const b = z_call leaf_b(20);
     return a + b;
 }

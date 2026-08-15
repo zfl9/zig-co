@@ -128,6 +128,27 @@ mir_table: std.ArrayListUnmanaged(Mir.Inst.Index) = .empty,
 /// To perform the reloc, write 32-bit signed little-endian integer
 /// which is a relative jump, based on the address following the reloc.
 epilogue_relocs: std.ArrayListUnmanaged(Mir.Inst.Index) = .empty,
+/// z_fn computed goto: the register-allocation state right after the entry
+/// dispatch (i.e. at l0). Every label (resume point / l0 / ldone) restarts
+/// allocation from this state: on replay the entry dispatch re-ran (so its
+/// registers/slots are valid again), while values spilled later in the first
+/// pass (function-body temp slots) are garbage in the new stack frame.
+z_entry_state: ?State = null,
+z_entry_state_saved: bool = false,
+/// z_fn computed goto: label anchors (AIR label instruction -> MIR anchor
+/// instruction index). airLabel records the anchor (a nop); airLabelAddr
+/// records the lea relocation. Both are resolved at the end of genMainBody
+/// (the lea for a suspend-point label may be emitted *after* the label
+/// itself, because the suspend action lives in a cond_br branch body).
+z_label_anchors: std.AutoHashMapUnmanaged(Air.Inst.Index, Mir.Inst.Index) = .empty,
+/// z_fn computed goto: pending label_addr -> label relocations.
+/// Each entry records a `lea reg, [rip+label]` MIR instruction (the label
+/// address); the rip-inst base is patched to the anchor once the whole body
+/// has been generated (see resolveZLabelAddrRelocs).
+z_label_addr_relocs: std.ArrayListUnmanaged(struct {
+    label: Air.Inst.Index,
+    lea: Mir.Inst.Index,
+}) = .empty,
 
 reused_operands: std.StaticBitSet(Air.Liveness.bpi - 1) = undefined,
 inst_tracking: InstTrackingMap = .empty,
@@ -917,6 +938,8 @@ pub fn generate(
         function.blocks.deinit(gpa);
         function.inst_tracking.deinit(gpa);
         function.epilogue_relocs.deinit(gpa);
+        function.z_label_anchors.deinit(gpa);
+        function.z_label_addr_relocs.deinit(gpa);
         function.mir_instructions.deinit(gpa);
         function.mir_string_bytes.deinit(gpa);
         function.mir_strings.deinit(gpa);
@@ -2266,6 +2289,11 @@ fn genMainBody(
     }
 
     try cg.genBody(main_body[air_arg_count..]);
+
+    // z_fn computed goto: patch label_addr lea relocations now that every
+    // label anchor (and every lea, including those in cond_br branch bodies)
+    // has been emitted.
+    if (cg.z_label_addr_relocs.items.len > 0) try cg.resolveZLabelAddrRelocs();
 }
 
 fn checkInvariantsAfterAirInst(cg: *CodeGen) void {
@@ -2306,7 +2334,9 @@ fn genBody(cg: *CodeGen, body: []const Air.Inst.Index) InnerError!void {
         cg.reused_operands = .initEmpty();
         try cg.inst_tracking.ensureUnusedCapacity(cg.gpa, 1);
         switch (air_tags[@intFromEnum(inst)]) {
-            .indirect_jump, .label, .label_addr => @panic("z_fn computed goto: x86_64 TODO (G5)"),
+            .indirect_jump => try cg.airIndirectJump(inst),
+            .label => try cg.airLabel(inst),
+            .label_addr => try cg.airLabelAddr(inst),
             .select => try cg.airSelect(inst),
             .shuffle_one, .shuffle_two => @panic("x86_64 TODO: shuffle_one/shuffle_two"),
 
@@ -169380,7 +169410,13 @@ fn feed(self: *CodeGen, bt: *Air.Liveness.BigTomb, operand: Air.Inst.Ref) !void 
 
 /// Asserts there is already capacity to insert into top branch inst_table.
 fn processDeath(self: *CodeGen, inst: Air.Inst.Index, comptime opts: FreeOptions) !void {
-    try self.inst_tracking.getPtr(inst).?.die(self, inst, opts);
+    // The tracking may be missing: a z_fn resume label (airLabel) restarts
+    // allocation from the entry state (restoreState truncates inst_tracking),
+    // so instructions from the first pass may already be cleaned up even
+    // though Liveness still lists them in a cond_br mirrored-death set.
+    if (self.inst_tracking.getPtr(inst)) |tracking| {
+        try tracking.die(self, inst, opts);
+    }
 }
 
 fn finishAirResult(self: *CodeGen, inst: Air.Inst.Index, result: MCValue) void {
@@ -178472,8 +178508,14 @@ fn airRet(self: *CodeGen, inst: Air.Inst.Index, safety: bool) !void {
         if (self.inst_tracking.getPtr(err_ret_trace_index)) |err_ret_trace| {
             if (switch (err_ret_trace.short) {
                 .register => |reg| self.err_ret_trace_reg != reg,
+                // The trace was never loaded (e.g. a suspend/exit `ret` in
+                // the middle of a z_fn body after Liveness killed the save
+                // instruction); nothing to sync.
+                .none, .dead, .unreach => false,
+                // The trace value may be spilled to the frame (load_frame);
+                // genCopy (unlike genSetReg) handles that.
                 else => true,
-            }) try self.genSetReg(self.err_ret_trace_reg, .usize, err_ret_trace.short, .{});
+            }) try self.genCopy(.usize, .{ .register = self.err_ret_trace_reg }, err_ret_trace.short, .{});
             err_ret_trace.liveOut(self, err_ret_trace_index);
         }
     }
@@ -178503,8 +178545,14 @@ fn airRetLoad(self: *CodeGen, inst: Air.Inst.Index) !void {
         if (self.inst_tracking.getPtr(err_ret_trace_index)) |err_ret_trace| {
             if (switch (err_ret_trace.short) {
                 .register => |reg| self.err_ret_trace_reg != reg,
+                // The trace was never loaded (e.g. a suspend/exit `ret` in
+                // the middle of a z_fn body after Liveness killed the save
+                // instruction); nothing to sync.
+                .none, .dead, .unreach => false,
+                // The trace value may be spilled to the frame (load_frame);
+                // genCopy (unlike genSetReg) handles that.
                 else => true,
-            }) try self.genSetReg(self.err_ret_trace_reg, .usize, err_ret_trace.short, .{});
+            }) try self.genCopy(.usize, .{ .register = self.err_ret_trace_reg }, err_ret_trace.short, .{});
             err_ret_trace.liveOut(self, err_ret_trace_index);
         }
     }
@@ -183310,6 +183358,97 @@ fn airSplat(self: *CodeGen, inst: Air.Inst.Index) !void {
     return self.finishAir(inst, result, .{ ty_op.operand, .none, .none });
 }
 
+/// z_fn computed goto: a label anchor. Emits a 1-byte nop whose address is
+/// what `label_addr` lea instructions resolve to. The anchor is recorded;
+/// lea relocations are patched by resolveZLabelAddrRelocs after the whole
+/// body has been generated (a suspend-point label may physically precede the
+/// lea that references it, since suspend actions live in cond_br branches).
+fn airLabel(self: *CodeGen, inst: Air.Inst.Index) !void {
+    if (!self.z_entry_state_saved) {
+        // The first label (l0) marks the end of the entry dispatch: snapshot
+        // the allocation state for resume points to restore.
+        self.z_entry_state = try self.saveState();
+        self.z_entry_state_saved = true;
+    }
+    // Resume points are control-flow joins from the function entry: the
+    // dispatch (and its register/stack state) re-ran, so restart allocation
+    // from the entry state. Without this, values spilled to function-body
+    // temp slots during the first pass would be read uninitialized on replay.
+    try self.restoreState(self.z_entry_state.?, &.{}, .{
+        .emit_instructions = false,
+        .update_tracking = true,
+        .resurrect = true,
+        .close_scope = true,
+    });
+    try self.asmOpOnly(.{ ._, .nop });
+    const anchor: u32 = @intCast(self.mir_instructions.len - 1);
+    try self.z_label_anchors.put(self.gpa, inst, anchor);
+    return self.finishAir(inst, .none, .{ .none, .none, .none });
+}
+
+/// Patch all pending label_addr lea relocations to their label anchors.
+fn resolveZLabelAddrRelocs(self: *CodeGen) !void {
+    for (self.z_label_addr_relocs.items) |reloc| {
+        const anchor = self.z_label_anchors.get(reloc.label) orelse
+            return self.fail("z_fn label_addr target not anchored: %{d}", .{@intFromEnum(reloc.label)});
+        const rx = self.mir_instructions.items(.data)[reloc.lea].rx;
+        assert(rx.fixes == ._);
+        const mem_info: Mir.Memory.Info = @bitCast(
+            self.mir_extra.items[rx.payload + std.meta.fieldIndex(Mir.Memory, "info").?],
+        );
+        assert(mem_info.base == .rip_inst);
+        self.mir_extra.items[rx.payload + std.meta.fieldIndex(Mir.Memory, "base").?] = anchor;
+    }
+    self.z_label_addr_relocs.clearRetainingCapacity();
+}
+
+/// z_fn computed goto: take the address of a label (`lea reg, [rip+label]`).
+/// The memory operand is a rip-relative relocation to the label's anchor
+/// (a nop emitted by airLabel); the base is patched there.
+fn airLabelAddr(self: *CodeGen, inst: Air.Inst.Index) !void {
+    const label_addr = self.air.instructions.items(.data)[@intFromEnum(inst)].label_addr;
+    const dst: Register = try self.register_manager.allocReg(null, abi.RegisterClass.gp);
+    const mem = Mir.Memory{
+        .info = .{
+            .base = .rip_inst,
+            .mod = .rm,
+            .size = .ptr,
+            .index = .none,
+            .scale = .@"1",
+        },
+        .base = 0, // patched by airLabel to the anchor instruction index
+        .off = 0,
+        .extra = 0,
+    };
+    const rx_payload = try self.addExtra(mem);
+    const lea_inst = try self.addInst(.{
+        .tag = .lea,
+        .ops = .rm,
+        .data = .{ .rx = .{
+            .fixes = ._,
+            .r1 = dst.to64(),
+            .payload = rx_payload,
+        } },
+    });
+    try self.z_label_addr_relocs.append(self.gpa, .{
+        .label = @enumFromInt(@intFromEnum(label_addr.target)),
+        .lea = lea_inst,
+    });
+    return self.finishAir(inst, .{ .register = dst.to64() }, .{ .none, .none, .none });
+}
+
+/// z_fn computed goto: `jmp *reg` through the resolved target address.
+fn airIndirectJump(self: *CodeGen, inst: Air.Inst.Index) !void {
+    const pl_op = self.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;
+    const addr = try self.resolveInst(pl_op.operand);
+    const reg = switch (addr) {
+        .register => |r| r,
+        else => try self.copyToTmpRegister(Type.usize, addr),
+    };
+    try self.asmPseudoRegister(.pseudo_indirect_jump_r, reg.to64());
+    try self.finishAir(inst, .none, .{ pl_op.operand, .none, .none });
+}
+
 fn airSelect(self: *CodeGen, inst: Air.Inst.Index) !void {
     const pt = self.pt;
     const zcu = pt.zcu;
@@ -185233,9 +185372,19 @@ fn resolveInst(self: *CodeGen, ref: Air.Inst.Ref) InnerError!MCValue {
 }
 
 fn getResolvedInstValue(self: *CodeGen, inst: Air.Inst.Index) *InstTracking {
-    const tracking = self.inst_tracking.getPtr(inst).?;
+    const tracking = self.inst_tracking.getPtr(inst) orelse {
+        var buf: [128]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "ZFN no-track inst=%{d} tag={s}\n", .{ @intFromEnum(inst), @tagName(self.air.instructions.items(.tag)[@intFromEnum(inst)]) }) catch unreachable;
+        _ = std.posix.write(2, msg) catch {};
+        std.posix.abort();
+    };
     return switch (tracking.short) {
-        .none, .unreach, .dead => unreachable,
+        .none, .unreach, .dead => {
+            var buf: [160]u8 = undefined;
+            const msg = std.fmt.bufPrint(&buf, "ZFN dead-track inst=%{d} tag={s} short={s}\n", .{ @intFromEnum(inst), @tagName(self.air.instructions.items(.tag)[@intFromEnum(inst)]), @tagName(tracking.short) }) catch unreachable;
+            _ = std.posix.write(2, msg) catch {};
+            std.posix.abort();
+        },
         else => tracking,
     };
 }

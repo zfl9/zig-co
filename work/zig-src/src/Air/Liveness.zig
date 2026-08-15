@@ -1212,8 +1212,17 @@ fn analyzeInst(
         .repeat => return analyzeInstRepeat(a, pass, data, inst),
         .switch_dispatch => return analyzeInstSwitchDispatch(a, pass, data, inst),
 
-        .label => {},
-        .label_addr => {},
+        .label => {
+            // No operands and no result, but must go through analyzeOperands
+            // so the instruction is marked unused (otherwise Verify treats
+            // it as a live definition).
+            return analyzeOperands(a, pass, data, inst, .{ .none, .none, .none });
+        },
+        .label_addr => {
+            // Produces a value (the label address); the def must be removed
+            // from the live set when a later use (the suspend store) added it.
+            return analyzeOperands(a, pass, data, inst, .{ .none, .none, .none });
+        },
         .indirect_jump => {
             // Computed goto: the operand (target address) is used; the
             // potential targets are independent path entries (their liveness
