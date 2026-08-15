@@ -49,3 +49,16 @@
 - z_self():返回当前帧指针(builtin,零成本——帧指针已有)
 - 块内挂起测试(if/else/loop/switch 内 @yield/z_call)
 - 变量按需 spill(预扫描 alloc 与挂起点相对位置;难点指针逃逸)
+
+## 进展更新(2026-08-16)
+- ✅ G6 块内挂起:if/switch/loop 内 @yield/z_call 全支持(计算 goto 天然
+  支持;修了挂起动作跨分支 def/use 的 Liveness 残余、analyzeRet 分支内
+  派生、分支内 label 不重置)——min27/28/29/30
+- ✅ @zSelf()(ztask 的 z_current):返回当前 z_fn 帧指针,帧字段用户可
+  访问(index/canceled/...)——min31
+- ✅ @cancel(frame)(协作式取消):置 canceled 标志,任务自行观察——
+  min32
+- 🔜 P0 事件系统:方案已定(见上)——ZIR 变更(z_resume 双参)+ z_setup
+  解析 + 帧 event 槽 + @yield 返回 T
+- 🔜 z_call 恢复后的取消传播(ztask: `if (is_canceled()) return`)——
+  依赖事件系统或独立实现
