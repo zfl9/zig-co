@@ -152,6 +152,9 @@ main() 被分析
   locals, children}(子帧 result 槽保留)
 - 选项 B:保留(z_result 作为 exit status 扩展)
 - 附带:builtin @zResult 是否连带移除;子帧 result 槽是否保留(现实现可用)
+- **定案(2026-08-15):删除 @zResult builtin 原语**——root 异步闭环无人等
+  结果;后面需要可加回(exit status 类比)。帧 result 槽保留(z_call 子帧
+  语义必需;root 的 result 槽闲置无害,不再区分)
 
 ### Q2. 类型擦除形态
 - 背景:事件循环/定时器/等待队列不能感知具体 root 帧类型
