@@ -521,3 +521,12 @@ analyzeLoad/storePtr2(公共路径)检测 use 时序号 > 定义序号。
 - **-fno-llvm(自研后端)**:12 个 z 测试全绿(含 z_call/帧 locals)——去 LLVM
   构建可行(待做:build 脚本去掉 -Denable-llvm 对比构建时间)
 - **后端确认**:默认 LLVM(二进制哈希 vs -fno-llvm 不同);自研后端支撑良好
+
+---
+
+## 文档索引
+
+- **构建/测试循环优化**(无 LLVM 构建、ast-check、-fno-emit-bin、缓存策略、
+  增量实测):`docs/workflow-optimization.md`
+- **双环境交接**(家里 WSL2/公司,坑 14/15/19):`docs/home-wsl2-handoff.md`
+- **语法移植对照表**:`docs/syntax-porting-map.md`
