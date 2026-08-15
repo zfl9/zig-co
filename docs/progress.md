@@ -530,3 +530,12 @@ analyzeLoad/storePtr2(公共路径)检测 use 时序号 > 定义序号。
   增量实测):`docs/workflow-optimization.md`
 - **双环境交接**(家里 WSL2/公司,坑 14/15/19):`docs/home-wsl2-handoff.md`
 - **语法移植对照表**:`docs/syntax-porting-map.md`
+
+---
+
+## 探讨中:ztask 语义对齐(重要,权威记录)
+
+**`docs/discussion-ztask-realignment.md`** —— 重新精读 ztask 源码后发现
+核心偏差:z_yield 真实语义是"等待事件点"(恢复携带 WAITER/TIMER/CANCEL
+事件),zig 版一期简化成裸挂起;root task 缺类型擦除(事件循环需要
+通用运行时表示)。Q1-Q7 问题清单逐一探讨中,探讨期间不动编译器代码。

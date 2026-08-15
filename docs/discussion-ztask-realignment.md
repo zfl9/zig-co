@@ -1,0 +1,148 @@
+# ztask 语义对齐探讨记录(2026-08-15 起)
+
+> 状态:探讨进行中,问题逐一解决。本文件是唯一权威记录——结论可能
+> 推翻早期设计,以本文件为准。探讨期间**不动编译器代码**,只更新本文件
+> 与 design.md。
+
+## 0. 起因
+
+重新精读 `~/ztask`(z_fd/z_task/z_waiter/z_timer/z_sleep)后发现,
+zig 版一期实现与 ztask 真实语义存在**核心偏差**:z_yield 被简化成
+"裸挂起-继续",丢失了"等待事件点"语义;且 root task 缺类型擦除。
+
+## 1. ztask 真实语义(对齐基准,已核实源码)
+
+### 1.1 恢复总是携带事件
+
+```cpp
+// z_task.hpp
+enum class z_Event : uint8_t { WAITER, TIMER, CANCEL, _START, _NULL };
+void resume(z_Event event, z_EventCtx *event_ctx) noexcept;
+// 协程内部查询: z_event() 为何被恢复; z_event_ctx() 谁触发(arg)
+```
+
+- WAITER:等待对象触发(fd 可读/可写等)
+- TIMER:定时器到期(z_sleep/z_fd 超时)
+- CANCEL:task->cancel()
+- _START:z_spawn 首次启动(也走 resume 路径)
+
+### 1.2 事件驱动 IO 是主体用法
+
+- z_fd:read EAGAIN → 协程把自己挂 fd.read_wq → z_yield → epoll 事件 →
+  waiter_cb → resume(WAITER) → 继续读
+- z_sleep:z_yield 挂起,timer 到期 resume(TIMER)
+- 手动 resume 只用于测试/简单场景
+
+### 1.3 类型擦除 = 基类指针 + 虚函数
+
+```cpp
+struct z_Task {           // 驱动协议(事件/refcount/生命周期)非虚
+    void resume(z_Event, z_EventCtx*) noexcept;  // 非虚
+    virtual bool do_resume() = 0;                // 状态机在派生类
+    virtual void terminate() = 0;
+};
+z_spawn(T,...) → z_Ref<z_Task>   // 擦除:事件循环只认基类指针
+```
+
+### 1.4 生命周期 = 堆 + 引用计数
+
+- z_spawn = new + start();完成即 terminate + drop_ref → delete
+- 调用者 1 引用 + 执行流 1 引用;root 完成即销毁(异步闭环)
+
+### 1.5 结果传递 = 调用者指针,root 无结果
+
+- `z_function(Result*, z_Task*, args...)`:结果写调用者提供的指针
+- z_spawn 时传 z_ignore_result()(nullptr)——**root 结果被丢弃**,
+  ztask 无"取根结果"机制
+- z_call 子帧:完成时 `*result = value` 直接写父局部变量
+
+### 1.6 z_call 取消传播
+
+```cpp
+if (!子任务(...)) { 挂起; }
+析构子任务;
+if (is_canceled()) z__do_return();   // 取消传播给父
+```
+
+### 1.7 其他
+
+- resume_point = 计算 goto(标签相对地址 int32);`z_begin()` = goto 恢复点
+- children = **union**(所有子任务共享槽,同时只有一个活)+ deinit 函数指针
+- z_call 参数**每次重放重新求值**(宏展开,args 是表达式)
+- do_resume 返回 true=DONE / false=YIELD
+
+## 2. 当前 zig 版与 ztask 的偏差清单
+
+| # | 项 | ztask | zig 版现状 | 判定 |
+|---|---|---|---|---|
+| D1 | z_yield 语义 | 事件等待点(恢复携带事件) | 裸挂起-继续,无事件通道 | 🔴 核心偏差,需修正 |
+| D2 | 恢复发起方 | 事件回调自动 resume | 手动 z_resume | ⚠️ D1 伴生 |
+| D3 | cancel | 内置 + z_call 取消传播 | 无 | 🟡 一期未做(计划内),传播语义要补 |
+| D4 | 结果机制 | 调用者指针;root 无结果 | 帧 result 槽 + z_result(扩展) | 🟡 需探讨(见 Q1) |
+| D5 | 类型擦除 | z_Task* 基类指针 | 无(具体帧类型直持) | 🔴 需探讨(见 Q2) |
+| D6 | children 布局 | union + deinit 指针 | struct 聚合 | 🟡 二期计划已意识到 |
+| D7 | 参数求值 | 重放重求值 | 首次求值存 params 槽 | 🟢 我们更安全,刻意偏离 |
+| D8 | 生命周期 | 堆 + refcount | 值类型帧(零分配)调用者持有 | 🟢 设计目标,刻意偏离 |
+| D9 | resume_point | 计算 goto | index 分发 switch | 🟢 等价,编译器内合理 |
+| D10 | 信号 | true=DONE/false=YIELD | 0=挂起/1=完成 | 🟢 一致 |
+
+## 3. 已确认结论(探讨中锁定)
+
+1. **z_resume 关键字化**:`z_resume rt` 前缀式,与 z_yield 对称、与
+   z_call/z_spawn 家族风格一致(用户 2026-08-15 拍板)
+2. **z_result 大概率删除**(root 异步闭环无人等结果;exit status 类比
+   成立但擦除接口下是负担)——待 Q1 最终确认
+3. **root 需要类型擦除**——事件循环等底层组件不能感知具体帧类型,
+   必须有通用运行时表示(用户 2026-08-15 提出,方向明确,形态待 Q2)
+
+## 4. 待探讨问题清单(一个一个来,按序解决)
+
+### Q1. z_result 的存废与帧布局
+- 背景:root 异步闭环,无人等它的结果;子帧(z_call)是同步语义必须能取结果
+- 选项 A:删除 z_result/root result 槽,帧布局 = {index, canceled, params,
+  locals, children}(子帧 result 槽保留)
+- 选项 B:保留(z_result 作为 exit status 扩展)
+- 附带:builtin @zResult 是否连带移除;子帧 result 槽是否保留(现实现可用)
+
+### Q2. 类型擦除形态
+- 背景:事件循环/定时器/等待队列不能感知具体 root 帧类型
+- 草案:编译器为每个 z_fn 自动合成
+  - Frame(具体帧体)
+  - Root = struct{ frame: Frame, vtable: *const ZVTable }(值内嵌,零分配)
+  - ZVTable = { resume: fn(*anyopaque, ZEvent, ?*anyopaque) ZSignal,
+                cancel: fn(*anyopaque) void, ... }(静态表)
+  - ZHandle = { ctx: *anyopaque, vtable: *const ZVTable }
+- 待定:形态是否认可;resume/cancel 由编译器自动生成(帧方法注入提前激活)
+  还是库/手工;ZEvent/ZSignal 枚举定形
+
+### Q3. 生命周期模型
+- 背景:值类型帧在调用者栈上,异步场景下擦除指针悬垂
+- 选项 A(借用,一期):事件循环必须在帧拥有者(main)作用域内运行;
+  单线程闭环成立,零分配
+- 选项 B(refcount,二期):帧内嵌 ref 字段 + 堆,完全 ztask 化
+- 待定:一期用 A 是否可接受;多 root 多帧的驱动形态
+
+### Q4. 事件查询原语(z_event)
+- 背景:没有它移植不了 z_sleep/z_fd(协程靠事件类型分支)
+- 待定:一期做还是二期;语法形式(z_event 表达式?);z_event_ctx 的
+  传递形态(waiter 指针 + arg)
+
+### Q5. 取消机制
+- 背景:D3;cancel 进 vtable,root/子帧 canceled 标志,
+  z_call 恢复后检查取消并传播
+- 待定:一期还是二期;z_cancel 语法(前缀关键字?);canceled 后行为
+  (z__do_return 即终止?)
+
+### Q6. z_resume 的完整语义定型
+- 具体帧:编译期内联分发(现路径)
+- 擦除句柄:vtable 调用
+- 待定:两者语法统一(z_resume rt / z_resume handle 都行?)是否一期支持
+
+### Q7. 帧方法注入的实施范围
+- 编译器自动合成 vtable/resume/cancel 的实现位置与时机
+- 待定:与 Q2 合并解决;是否顺带把 z_call 重放子块也搬进 vtable 形态
+
+## 5. 讨论历史
+
+- 2026-08-15:用户提出 z_result 存疑 → 深入 ztask 源码 → 确认 D1 核心偏差
+  + D5 类型擦除需求 → 建立本清单,逐条探讨(Q1 起)
