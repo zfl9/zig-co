@@ -2862,7 +2862,7 @@ fn addEnsureResult(gz: *GenZir, maybe_unused_result: Zir.Inst.Ref, statement: As
             .error_name,
             .sqrt,
             .z_resume,
-            .z_self,
+            .z_task,
             .z_cancel,
             .sin,
             .cos,
@@ -9821,9 +9821,10 @@ fn builtinCall(
             const result = try gz.addUnNode(.z_resume, operand, node);
             return rvalue(gz, ri, result, node);
         },
-        .z_self => {
-            // @zSelf(): the current z_fn frame pointer.
-            return rvalue(gz, ri, try gz.addNode(.z_self, node), node);
+        .z_task => {
+            // @task(): the current execution chain's task pointer (root
+            // frame — the schedulable entity; see Zir.Inst.Tag.z_task).
+            return rvalue(gz, ri, try gz.addNode(.z_task, node), node);
         },
         .z_cancel => {
             // @cancel(frame): set the frame's canceled flag.

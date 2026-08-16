@@ -123,7 +123,7 @@ main() 被分析
 
 语义(与 ztask 一致):
 - z_call = 协程内嵌套调用,需要父帧上下文(children 槽/级联挂起/self 指针)
-  → **只能在 z_fn 体内**;普通 fn 调 z_fn 唯一方式 = z_spawn(独立 root 帧)
+  → **只能在 z_fn 体内**;普通 fn 调 z_fn 唯一方式 = z_spawn(独立 task)
 - z_spawn = 协程外根创建,无父帧要求,任意 fn/main 可用(只检查 callee
   是 comptime-known z_fn,报 "z_spawn requires a comptime-known z_fn")
 
@@ -157,7 +157,7 @@ main() 被分析
   语义必需;root 的 result 槽闲置无害,不再区分)
 
 ### Q2. 类型擦除形态
-- 背景:事件循环/定时器/等待队列不能感知具体 root 帧类型
+- 背景:事件循环/定时器/等待队列不能感知具体 task类型
 - 草案 v1(编译器生成 vtable):Frame + Root = struct{frame, vtable} +
   ZVTable 静态表 + ZHandle = {ctx, vtable}——被用户否决(2026-08-15):
   "通用头部不应由编译器生成,灵活性太低"
@@ -177,9 +177,9 @@ main() 被分析
   - Q2a: 头部声明语法形式
   - Q2b: **事件归属 = 用户侧(2026-08-15 定案)**——事件类型由 z_fn
     声明(E),编译器只提供"一个 E 类型的事件槽"做转发(见 Q8/Q9);
-    z_self() 原语返回 root 指针(用户代码自取所需字段)
-  - Q2c: z_fn 体内访问 self/header——通过 z_self()(需编译器原语,
-    见 Q8);协程体只用编译器原语,头部字段经 z_self() 访问
+    @task() 原语返回 root 指针(用户代码自取所需字段)
+  - Q2c: z_fn 体内访问 self/header——通过 @task()(需编译器原语,
+    见 Q8);协程体只用编译器原语,头部字段经 @task() 访问
   - Q2d: 无头部声明时 = 内置极简头部(无事件/纯挂起,兼容现有测试)
 
 ### Q3. 驱动原语形态(z_resume 关键字化被否决)
@@ -223,8 +223,8 @@ main() 被分析
 - 编译器自动合成 vtable/resume/cancel 的实现位置与时机
 - 待定:与 Q2 合并解决;是否顺带把 z_call 重放子块也搬进 vtable 形态
 
-### Q8. z_self() 原语(root 指针获取)
-- 背景:leaf z_fn 需把 root frame 注册到外部事件循环(作 user_data),
+### Q8. @task() 原语(root 指针获取)
+- 背景:leaf z_fn 需把 task 注册到外部事件循环(作 user_data),
   就绪时回调 @resume——需要"当前协程上下文指针"(ztask 的 z_current())
 - 机制(ztask 同构):z_call 把 root 指针一路传给所有嵌套子任务——
   整条链共享同一 root 上下文;恢复 root = 恢复整链,事件送达当前
@@ -238,7 +238,7 @@ main() 被分析
   ```
   @setupFrame(.{ .header = MyHeader, .resume_param = FdEvent, ... });
   ```
-- 作用:提供 root 帧合成的 user header 类型 + resume 参数类型(单个 T,
+- 作用:提供 task合成的 user header 类型 + resume 参数类型(单个 T,
   程序级全局共享);@resume(rt, .{...}) 时目标类型 = T(编译期 bind,
   无需显式类型);@yield() 返回 T
 - 设计来源:std.Options 模式(root 模块配置,库 @import("root") 读取),
@@ -312,7 +312,7 @@ main() 被分析
   =用户);待定子问题 Q2a-Q2d
 - 2026-08-15:Q2b/Q3 重大更新——用户提出 @resume builtin 转发模型:
   参数类型/数量不写死,z_yield 返回 tuple 解构;z_resume 关键字化
-  **被否决**(关键字无法携带任意参数);leaf 需 z_self() 取 root 指针
+  **被否决**(关键字无法携带任意参数);leaf 需 @task() 取 root 指针
   注册事件循环(ztask z_current() 同构);新增 Q8/Q9
 - 2026-08-15:Q9 更新——z_yield 改为 @yield() builtin(无参调用、返回 E),
   与 @resume 对称;语法面定型(关键字 3 + builtin 2);待实施

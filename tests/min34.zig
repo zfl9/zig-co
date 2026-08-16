@@ -1,10 +1,10 @@
 const std = @import("std");
-// 嵌套取消传播:leaf2 内 @zSelf() 返回 *root* 帧(A 帧,非 leaf2/leaf 帧);
+// 嵌套取消传播:leaf2 内 @task() 返回 *root* 帧(A 帧,非 leaf2/leaf 帧);
 // leaf/a 的 z_call 结果链检查 root.canceled——取消时提前完成(不执行 z_call 后代码)
 z_fn leaf2() u32 {
     @yield();
-    const me = @zSelf(); // = A 帧
-    std.debug.print("leaf2 zself={*} ", .{me});
+    const me = @task(); // = A 帧
+    std.debug.print("leaf2 task={*} ", .{me});
     return 5;
 }
 z_fn leaf() u32 {

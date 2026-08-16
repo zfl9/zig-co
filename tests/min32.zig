@@ -2,7 +2,7 @@ const std = @import("std");
 // @cancel: 协作式取消(ztask 语义——任务自己观察 canceled 标志)
 z_fn worker() u32 {
     @yield();
-    if (@zSelf().canceled) {
+    if (@task().canceled) {
         std.debug.print("cancelled ", .{});
         return 0;
     }

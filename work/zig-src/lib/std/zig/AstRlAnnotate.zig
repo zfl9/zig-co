@@ -892,7 +892,7 @@ fn builtinCall(astrl: *AstRlAnnotate, block: ?*Block, ri: ResultInfo, node: Ast.
         .return_address,
         .error_return_trace,
         .frame,
-        .z_self,
+        .z_task,
         .breakpoint,
         .disable_instrumentation,
         .disable_intrinsics,

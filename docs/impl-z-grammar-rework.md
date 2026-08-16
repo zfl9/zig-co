@@ -92,7 +92,7 @@ goto + 挂起点 label), 退役 switch 段切片/regenerate 机制。
 
 ## 搁置(二期,记录不实施)
 
-- z_self()/z_current() 原语(leaf 注册事件循环)——Q8 未拍板
+- @task()/z_current() 原语(leaf 注册事件循环)——Q8 未拍板
 - 取消机制(cancel + z_call 取消传播)——Q5
 - @resume 信号返回值语义确认——Q6(现保留 0/1)
 - children union、循环/分支内挂起

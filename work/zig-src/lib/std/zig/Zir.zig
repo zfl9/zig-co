@@ -1077,9 +1077,9 @@ pub const Inst = struct {
         /// Implements the `@resume` builtin.
         /// `operand` is payload index to `UnNode`.
         z_resume,
-        /// Implements the `@zSelf` builtin (current z_fn frame pointer).
+        /// Implements the `@task` builtin (the current execution chain's task pointer; a task is the root frame of a z_fn tree, the schedulable entity).
         /// Uses the `node` field.
-        z_self,
+        z_task,
         /// Implements the `@cancel` builtin (set a frame's canceled flag).
         /// Uses the `un_node` field.
         z_cancel,
@@ -1236,7 +1236,7 @@ pub const Inst = struct {
                 .set_runtime_safety,
                 .sqrt,
                 .z_resume,
-                .z_self,
+                .z_task,
                 .z_cancel,
                 .sin,
                 .cos,
@@ -1522,7 +1522,7 @@ pub const Inst = struct {
                 .error_name,
                 .sqrt,
                 .z_resume,
-                .z_self,
+                .z_task,
                 .z_cancel,
                 .sin,
                 .cos,
@@ -1788,7 +1788,7 @@ pub const Inst = struct {
                 .set_runtime_safety = .un_node,
                 .sqrt = .un_node,
                 .z_resume = .un_node,
-                .z_self = .node,
+                .z_task = .node,
                 .z_cancel = .un_node,
                 .sin = .un_node,
                 .cos = .un_node,
@@ -4333,7 +4333,7 @@ fn findTrackableInner(
         .set_runtime_safety,
         .sqrt,
         .z_resume,
-        .z_self,
+        .z_task,
         .z_cancel,
         .sin,
         .cos,

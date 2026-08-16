@@ -70,7 +70,7 @@ z_frame_ty: Type = .void,
 /// location — argument register or prologue slot — is valid on replay, so
 /// resume labels re-derive the frame/index pointers from it instead of
 /// depending on entry-dispatch values that live in garbage temp slots).
-z_self_ref: Air.Inst.Ref = .none,
+z_frame_arg: Air.Inst.Ref = .none,
 /// z_fn state: yield point sequence number (1-based; used by the
 /// cross-suspend local check: a local defined at seq S used at seq > S
 /// crosses a suspend point and must live in a frame slot).
@@ -1376,12 +1376,12 @@ pub fn synthesizeZFnFrameType(
     const z_results_ty = try synthesizeFieldStruct(sema, block, inst, "zframe_results", promoted_names, promoted_tys, .auto);
 
     // frame: struct { root, canceled, index, z_results, params, locals, children, result }
-    // (root: *anyopaque — the root frame of this execution chain, passed down
+    // (root: *anyopaque — the task of this execution chain, passed down
     //  through every z_call, matching ztask's `z_current()`; canceled: bool —
     //  the *root* frame's cancellation flag, also fixed-offset. These three
     //  prefix fields have identical offsets in every z_fn frame type, so
-    //  @zSelf() (typed as the current z_fn's frame) can safely expose them
-    //  for the root frame. index = usize: the computed-goto resume label
+    //  @frame() (typed as the current z_fn's frame) can safely expose them
+    //  for the task. index = usize: the computed-goto resume label
     //  address; 0 = first entry.)
     const index_ty = Type.usize.toIntern();
     const bool_ty = Type.bool.toIntern();
@@ -1390,7 +1390,7 @@ pub fn synthesizeZFnFrameType(
     const frame_field_tys = [_]InternPool.Index{ root_ty, bool_ty, index_ty, z_results_ty, params_ty, locals_ty, children_ty, user_ret_ty };
     // extern layout: field order follows the declaration order exactly
     // (auto layout reorders fields by alignment, which would break the
-    // fixed-prefix offsets that @zSelf() relies on across frame types).
+    // fixed-prefix offsets that @frame() relies on across frame types).
     return synthesizeFieldStruct(sema, block, inst, "zframe", &frame_field_names, &frame_field_tys, std.builtin.Type.ContainerLayout.@"extern");
 }
 
@@ -2245,7 +2245,7 @@ fn analyzeBodyInner(
 
             .sqrt  => try sema.zirUnaryMath(block, inst, .sqrt, Value.sqrt),
             .z_resume => try sema.zirZResume(block, inst),
-            .z_self => try sema.zirZSelf(block, inst),
+            .z_task => try sema.zirZTask(block, inst),
             .z_cancel => try sema.zirZCancel(block, inst),
             .sin   => try sema.zirUnaryMath(block, inst, .sin, Value.sin),
             .cos   => try sema.zirUnaryMath(block, inst, .cos, Value.cos),
@@ -8002,7 +8002,7 @@ fn zirZSpawn(
     const frame_ptr_ty = try pt.singleMutPtrType(frame_ty);
     const frame_ptr = try block.addTy(.alloc, frame_ptr_ty);
 
-    // 4. Initialize root = &frame (this is a root frame), index = 0,
+    // 4. Initialize root = &frame (this is a task), index = 0,
     //    canceled = false.
     const root_name = try ip.getOrPutString(gpa, pt.tid, "root", .no_embedded_nulls);
     const index_name = try ip.getOrPutString(gpa, pt.tid, "index", .no_embedded_nulls);
@@ -8226,7 +8226,7 @@ fn zirZCall(
     }
     // Refresh the child's root pointer before every actor re-entry (the
     // unified first-entry + replay loop path): frames are values that may
-    // have been copied since the child was constructed, and the root frame
+    // have been copied since the child was constructed, and the task
     // pointer chain must always point at live memory (ztask passes
     // `z_current()` — the root task — down through every z_call).
     const rp_root_name = try ip.getOrPutString(gpa, pt.tid, "root", .no_embedded_nulls);
@@ -8345,7 +8345,7 @@ fn zirZCall(
     // 10. Cancellation propagation (ztask z_call semantics: after the child
     //     completes, `if (z_current()->is_canceled()) z__do_return();`).
     //     `z_current()` is the *root* task (passed down through every
-    //     z_call), so the check reads the root frame's canceled flag: load
+    //     z_call), so the check reads the task's canceled flag: load
     //     frame.root, bitcast to the current frame type (the prefix fields
     //     root/canceled/index share fixed offsets across all z_fn frame
     //     types), then load .canceled. If set, unwind immediately: store
@@ -8426,44 +8426,9 @@ fn zirZCall(
     return result_ref;
 }
 
-/// Implements the `@zSelf()` builtin: the *root* frame pointer of the
-/// current execution chain (ztask's `z_current()` — the root task, which is
-/// passed down through every z_call; cancellation flags and events are
-/// root-scoped). Valid only inside a z_fn. The returned pointer is typed as
-/// the current z_fn's frame type; the prefix fields (root/canceled/index)
-/// share fixed offsets across all z_fn frame types, so they can be accessed
-/// on the root frame from any nesting depth (non-prefix fields of a foreign
-/// frame must not be accessed — mirroring ztask, where z_current() returns
-/// the base z_Task* and only its fields are visible).
-fn zirZSelf(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
-    const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].node;
-    if (!sema.func_is_z_fn) {
-        return sema.fail(block, block.nodeOffset(inst_data), "@zSelf can only be used inside a z_fn", .{});
-    }
-    const pt = sema.pt;
-    const zcu = pt.zcu;
-    const ip = &zcu.intern_pool;
-    const gpa = sema.gpa;
-    const src = block.nodeOffset(inst_data);
-    const root_name = try ip.getOrPutString(gpa, pt.tid, "root", .no_embedded_nulls);
-    const root_ptr = try sema.structFieldPtr(block, src, sema.z_frame_ptr, root_name, src, sema.z_frame_ty, true);
-    const root_raw = try sema.analyzeLoad(block, src, root_ptr, src);
-    const frame_ptr_ty = try pt.singleMutPtrType(sema.z_frame_ty);
-    const root_typed_idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
-    try sema.air_instructions.append(gpa, .{
-        .tag = .bitcast,
-        .data = .{ .ty_op = .{
-            .ty = Air.internedToRef(frame_ptr_ty.toIntern()),
-            .operand = root_raw,
-        } },
-    });
-    try block.instructions.append(gpa, root_typed_idx);
-    return root_typed_idx.toRef();
-}
-
 /// Implements the `@cancel(frame)` builtin: set the frame's `canceled` flag
 /// (cooperative cancellation, matching ztask: the task itself observes the
-/// flag — e.g. via `@zSelf().canceled` — and unwinds; z_call sites also
+/// flag — e.g. via `@frame().canceled` — and unwinds; z_call sites also
 /// check it after resumption for cancellation propagation).
 fn zirZCancel(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const pt = sema.pt;
@@ -8478,10 +8443,10 @@ fn zirZCancel(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air
     const arg_ty = sema.typeOf(arg);
     const frame_ptr = if (arg_ty.zigTypeTag(zcu) == .pointer) arg else blk: {
         const ai = arg.toIndex() orelse
-            return sema.fail(block, arg_src, "@cancel expects an addressable z_fn frame (use a `var` binding or pass a pointer)", .{});
+            return sema.fail(block, arg_src, "@cancel expects an addressable z_fn task (use a `var` binding or pass a pointer)", .{});
         switch (sema.air_instructions.items(.tag)[@intFromEnum(ai)]) {
             .load => break :blk sema.air_instructions.items(.data)[@intFromEnum(ai)].ty_op.operand,
-            else => return sema.fail(block, arg_src, "@cancel expects an addressable z_fn frame (use a `var` binding or pass a pointer)", .{}),
+            else => return sema.fail(block, arg_src, "@cancel expects an addressable z_fn task (use a `var` binding or pass a pointer)", .{}),
         }
     };
     const frame_ty = sema.typeOf(frame_ptr).childType(zcu);
@@ -8509,10 +8474,10 @@ fn zirZResume(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air
     // an addressable frame (a `var` binding).
     const frame_ptr = if (arg_ty.zigTypeTag(zcu) == .pointer) arg else blk: {
         const ai = arg.toIndex() orelse
-            return sema.fail(block, arg_src, "@resume expects an addressable z_fn frame (use a `var` binding or pass a pointer)", .{});
+            return sema.fail(block, arg_src, "@resume expects an addressable z_fn task (use a `var` binding or pass a pointer)", .{});
         switch (sema.air_instructions.items(.tag)[@intFromEnum(ai)]) {
             .load => break :blk sema.air_instructions.items(.data)[@intFromEnum(ai)].ty_op.operand,
-            else => return sema.fail(block, arg_src, "@resume expects an addressable z_fn frame (use a `var` binding or pass a pointer)", .{}),
+            else => return sema.fail(block, arg_src, "@resume expects an addressable z_fn task (use a `var` binding or pass a pointer)", .{}),
         }
     };
 
@@ -8538,9 +8503,9 @@ fn zirZResume(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air
 
     // Re-enter the actor with [frame_ptr, params...]; the entry switch
     // dispatches on frame.index. Before re-entry, refresh the frame's root
-    // pointer: root frames are values (copied out of z_spawn's scratch
+    // pointer: tasks are values (copied out of z_spawn's scratch
     // slot into the user's `var`), so the stored root pointer may point at
-    // the dead scratch location; @resume is only ever used on root frames
+    // the dead scratch location; @resume is only ever used on tasks
     // (the user holds only the root handle, matching ztask).
     const root_name = try ip.getOrPutString(sema.gpa, pt.tid, "root", .no_embedded_nulls);
     const root_ptr = try sema.structFieldPtr(block, src, frame_ptr, root_name, src, frame_ty, true);
@@ -20861,7 +20826,7 @@ fn deriveZFnFramePointers(
         .tag = .bitcast,
         .data = .{ .ty_op = .{
             .ty = Air.internedToRef(frame_ptr_ty.toIntern()),
-            .operand = sema.z_self_ref,
+            .operand = sema.z_frame_arg,
         } },
     });
     try block.instructions.append(gpa, bitcast_idx);
@@ -20893,7 +20858,7 @@ fn deriveZIndexPtrForSuspend(
         .tag = .bitcast,
         .data = .{ .ty_op = .{
             .ty = Air.internedToRef(frame_ptr_ty.toIntern()),
-            .operand = sema.z_self_ref,
+            .operand = sema.z_frame_arg,
         } },
     });
     try block.instructions.append(gpa, bitcast_idx);
@@ -22128,7 +22093,47 @@ fn zirFrame(
 ) CompileError!Air.Inst.Ref {
     const src_node: std.zig.Ast.Node.Offset = @enumFromInt(@as(i32, @bitCast(extended.operand)));
     const src = block.nodeOffset(src_node);
+    // The official `@frame` builtin is an async-era leftover; it stays
+    // unimplemented (our z_fn task pointer is `@task()`, not `@frame()`).
     return sema.failWithUseOfAsync(block, src);
+}
+
+/// Implements the `@task()` builtin: the *task* pointer of the current
+/// execution chain (ztask's `z_current()` — the root task, passed down
+/// through every z_call; cancellation flags and events are task-scoped). A
+/// task is the schedulable entity (the root frame of a z_fn tree): it can
+/// be @resume()d/@cancel()ed by external code (e.g. an event loop); inner
+/// z_fn frames are not schedulable on their own. Valid only inside a z_fn.
+/// The returned pointer is typed as the current z_fn's frame type; the
+/// prefix fields (root/canceled/index) share fixed offsets across all z_fn
+/// frame types, so they can be accessed on the task from any nesting depth
+/// (non-prefix fields of a foreign frame must not be accessed — mirroring
+/// ztask, where z_current() returns the base z_Task* and only its fields
+/// are visible).
+fn zirZTask(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
+    const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].node;
+    if (!sema.func_is_z_fn) {
+        return sema.fail(block, block.nodeOffset(inst_data), "@task can only be used inside a z_fn", .{});
+    }
+    const pt = sema.pt;
+    const zcu = pt.zcu;
+    const ip = &zcu.intern_pool;
+    const gpa = sema.gpa;
+    const src = block.nodeOffset(inst_data);
+    const root_name = try ip.getOrPutString(gpa, pt.tid, "root", .no_embedded_nulls);
+    const root_ptr = try sema.structFieldPtr(block, src, sema.z_frame_ptr, root_name, src, sema.z_frame_ty, true);
+    const root_raw = try sema.analyzeLoad(block, src, root_ptr, src);
+    const frame_ptr_ty = try pt.singleMutPtrType(sema.z_frame_ty);
+    const root_typed_idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
+    try sema.air_instructions.append(gpa, .{
+        .tag = .bitcast,
+        .data = .{ .ty_op = .{
+            .ty = Air.internedToRef(frame_ptr_ty.toIntern()),
+            .operand = root_raw,
+        } },
+    });
+    try block.instructions.append(gpa, root_typed_idx);
+    return root_typed_idx.toRef();
 }
 
 fn zirAlignOf(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {

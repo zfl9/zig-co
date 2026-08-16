@@ -16,7 +16,7 @@
 | **恢复携带事件(WAITER/TIMER/CANCEL/_START)** | @yield 返回 void、@resume 无事件 | 🔴 P0 |
 | **z_event()/z_event_ctx()(事件查询)** | 无 | 🔴 P0(事件系统一部分) |
 | **取消(cancel + z_call 取消传播)** | 帧有 canceled 槽,无语义 | 🟡 P1 |
-| **z_self()(当前任务指针, ztask 的 z_current)** | 无(内部有帧指针) | 🟡 P1 |
+| **@task()(当前任务指针, ztask 的 z_current)** | 无(内部有帧指针) | 🟡 P1 |
 | **z_ignore_result(z_call 忽略结果)** | z_call 结果绑定?需验证 | 🟡 P1 |
 | 块内挂起(if/loop/switch 内) | 计算 goto 支持,无测试 | 🟡 P1(补测试) |
 | 变量按需 spill(跨挂起自动帧槽) | 显式类型全提升 | 🟡 P1(release 必做) |
@@ -46,7 +46,7 @@
 ## P1 候选(按价值排序)
 - 取消:@cancel(rt) 置帧.canceled + CANCEL 事件;z_call 恢复后检查取消并传播
   (ztask: z_call 宏末尾 `if (is_canceled()) z__do_return()`)
-- z_self():返回当前帧指针(builtin,零成本——帧指针已有)
+- @task():返回当前帧指针(builtin,零成本——帧指针已有)
 - 块内挂起测试(if/else/loop/switch 内 @yield/z_call)
 - 变量按需 spill(预扫描 alloc 与挂起点相对位置;难点指针逃逸)
 
