@@ -26,29 +26,27 @@
 
 ```
 docs/
-  design.md                ★ 设计思路与核心算法（从这份开始读）
-  progress.md              实施日志（全部坑 + 阶段成果）
+  README.md                ★ 文档索引（活/归档状态标注）
+  progress.md              实施日志（全部坑 + 阶段成果，最权威）
+  discussion-ztask-realignment.md  ztask 语义对齐权威讨论
+  gap-analysis-vs-ztask.md 能力差距清单
   compiler-perf.md         编译器自身性能实验（LLVM-gen vs native，日常主力切换）
   workflow-optimization.md 构建/测试循环优化（三模式构建 + 测试脚本）
   build-guide.md           环境搭建与构建指南（cmake 全量 + build-fast 增量）
-  step3-plan.md / execution-model.md / discussion-ztask-realignment.md ...
-  llvm/
-    Coroutines-20.x.rst    LLVM 协程文档（zig 0.15.2 = LLVM 20.1.2 对应版本）
-    Coroutines-main.md / Coroutines.html / Coroutines-19.x.rst
-    proto/                 01–06 号 LLVM IR 原型（语义验证，全部通过）
-      README.md            原型验证报告（含 Zig 语法点→IR 模式对照）
+  archive/                 历史/完成态文档（design/execution-model/语法重构记录等）
 ref/
   zig-0.10.1/              stage1 自研 async 实现源码（codegen/ir/analyze）
   zig-history/             async 历史考古（0.3–0.4 LLVM coro / 0.5 起自研 / 0.11 移除）
   gcc/                     GCC 13/16 coroutines.cc（前端状态机 lowering 参考）
+  llvm/                    01–06 号 LLVM IR 原型 + 官方协程文档（备选路线验证）
 work/
   build-fast.sh            三模式增量构建（llvmgen 默认主力 / native / llvm）
   build.sh                 cmake 全量构建（首次/重建 zig2 用）
   test.sh                  快速测试循环（编译验证/运行/ast-check）
   zig-src/                 修改过的 zig 0.15.2 源码树（stage3 产物在其 build/ 下）
   zig-llvm-bin             LLVM 用户后端版二进制备份（478MB，git 忽略）
-tests/                     min1-min43 + minz（z 原语测试矩阵，run-all 脚本在 /tmp）
-examples/                  z 语言示例
+tests/                     basic-*/nested-*/locals-*/control-*/task-*/cancel-*/
+                           zcall-*/promote-*/hello-z.zig/plain-zig.zig（语义化命名）
 zig -> work/zig-src/build/stage3-llvmgen/bin/zig（符号链接，日常主力）
 ```
 

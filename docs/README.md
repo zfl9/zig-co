@@ -1,0 +1,32 @@
+# docs 文档索引
+
+> 状态标注：**活** = 持续维护、以它为准；**归档** = 历史记录/完成态，仅考古用。
+> 术语统一：**task** = 可调度实体（z_fn 树 root 帧）；**frame** = 单个 z_fn 的帧结构体。
+
+## 活文档（docs/ 根）
+
+| 文档 | 内容 |
+|---|---|
+| `progress.md` ★ | **实施日志（最权威）**：全部阶段、坑（1-46）、机制细节、测试矩阵、提交链 |
+| `discussion-ztask-realignment.md` | ztask 语义对齐的权威讨论（task 指针、取消传播、事件系统设计） |
+| `gap-analysis-vs-ztask.md` | z 家族 vs ztask 能力差距清单 |
+| `build-guide.md` | 环境搭建与构建指南（cmake 全量 + build-fast 三模式增量） |
+| `workflow-optimization.md` | 构建/测试循环优化（llvmgen 主力、缓存策略、test.sh） |
+| `compiler-perf.md` | 编译器自身性能实验（LLVM-gen vs native，快 3 倍） |
+
+## 归档（docs/archive/）
+
+| 文档 | 归档原因 |
+|---|---|
+| `design.md` | 早期设计（z_yield 关键字/帧方法 resume 语法），已被语法重构 + 计算 goto 推翻 |
+| `execution-model.md` | 早期执行模型（拒绝计算 goto 用 switch 分发），被 G1/G3/G5 计算 goto 重构推翻 |
+| `impl-z-grammar-rework.md` / `-g3-g5.md` | 语法层与计算 goto 重构的完成态记录 |
+| `syntax-porting-map.md` | 语法移植映射（完成态） |
+| `step3-plan.md` | 阶段 3 计划（已完成） |
+| `history-verification.md` | async 历史考古（完成态） |
+| `home-wsl2-handoff.md` | 环境交接备忘（完成态） |
+
+## 参考材料（ref/，非文档）
+
+- `ref/llvm/`：LLVM 协程文档与 01-06 号 IR 原型（备选路线验证记录，已在 ref/llvm 提交 5dcb9060）
+- `ref/zig-0.10.1/`、`ref/zig-history/`、`ref/gcc/`：历史源码考古材料
