@@ -522,6 +522,49 @@ analyzeLoad/storePtr2(公共路径)检测 use 时序号 > 定义序号。
   构建可行(待做:build 脚本去掉 -Denable-llvm 对比构建时间)
 - **后端确认**:默认 LLVM(二进制哈希 vs -fno-llvm 不同);自研后端支撑良好
 
+## const z_call 结果跨挂起自动提升（P1 spill 子集）(2026-08-16)
+
+**目标**：`const a = z_call f(); ...挂起...; use(a)` —— z_call 结果自动存入帧槽，
+跨挂起后重载。三种绑定形态全部支持：显式 const（.as 包装）、隐式 const（直用
+z_call ref）、const 链（`const c = a + b` 跨第三挂起）。
+
+### 机制（三段式）
+1. **扫描**（scanZCallPromotions，声明分析）：ZIR 反向扫描——z_call 之后存在挂起点
+   （z_yield/suspend_block/后续 z_call）→ 该 z_call 结果提升。序号 = total-1-seen
+   （正向序号，与 zirZCall 的 z_call_count 一致）。类型 = 被调方帧 result 字段类型
+   （不是 z_fn 签名返回类型 u8）。结果存 Zcu 缓存（z_fn_promoted_tys/zcalls，
+   key=func_tracked——声明分析 sema 与 body 分析 sema 不共享实例）。
+2. **提升**（zirZCall 9b）：结果链 load 后、取消检查前 → store 到帧槽 + load 回 +
+   登记 z_call_result_reloads（key=z_call 的 ZIR 指令，value={slot, cur, pj}）。
+3. **重载**（zReloadZCallResults，每段 6b/2b 边界）：
+   - 步骤 1：每个登记条目**本段重派生槽指针**（deriveZResultSlotPtr——坑：
+     prologue 派生指针跨 call 后 codegen 不 reload，第二重放段寄存器失效，
+     运行时段错误）+ 新 load + 覆盖 inst_map[key]；
+   - 步骤 2：**依赖指令重分析**——分析期 resolveInst 命中登记 cur 时置标记，
+     analyzeBodyInner 循环末尾登记该指令到 z_call_dependents（排除
+     z_call/suspend_block 自身）；段边界用 analyzeBodyInner 单指令重放
+     （循环加 i>=body.len 越界保护）。dependents **累积不清空**（跨多段），
+     重放期 z_reanalyzing 抑制重复登记。
+
+### 坑 38-42
+- **坑 38**：Zcu 缓存 value slice 泄漏（deinit 只释放 HashMap 桶）——遍历释放
+  z_fn_local_tys/promoted_tys/promoted_zcalls；scanZCallTargets 结果用完即 free
+- **坑 39**：显式 const 走 `.as_node` ZIR 指令（airAs 类型一致直通无 AIR），使用处
+  引用 .as ref 而非 z_call ref——单点覆盖 inst_map[z_call] 不够
+- **坑 40**：依赖判定不能只看指令自身 air_inst ∈ cur（add 的结果不是 cur，是
+  operand 命中）——resolveInst 命中标记 + 消费点登记当前指令
+- **坑 41**：dependents 若每段清空，段 3 重分析 add c 时 .as a 已不在表内，
+  解析到段 2 旧值——改为累积 + 幂等重放
+- **坑 42**：重载/提升的槽指针必须**本段重派生**（6b 后从 z_frame_ptr）——
+  prologue 派生指针在第二重放段跨 call（leaf 恢复调用）后寄存器是垃圾
+  （x86_64 codegen 对折叠指针跨 call 不 reload）
+
+### 验证
+- min37（显式 const）t:011 ✓、min38（隐式 const）t:011 ✓、
+  min39（const 链跨三挂起）t:0011（10+20+30=60）✓
+- 全测试矩阵 37/37 全绿（x86_64 自研后端）；
+  待跑：LLVM 后端（build-fast.sh.llvm）
+
 ---
 
 ## 文档索引

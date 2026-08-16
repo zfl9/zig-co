@@ -73,6 +73,14 @@ z_fn_frame_func: std.AutoHashMapUnmanaged(InternPool.Index, InternPool.Index) = 
 /// type list (the frame's `locals` slots). Populated in `funcCommon` (the
 /// pre-scan), consumed by the entry dispatch (slot pointers in the prologue).
 z_fn_local_tys: std.AutoHashMapUnmanaged(u32, []const InternPool.Index) = .empty,
+/// func_tracked -> promoted z_call result types (frame `z_results` slots;
+/// results that may be used after a later suspend point). Set at
+/// declaration analysis, consumed by synthesizeZFnFrameType and
+/// setupZFnDispatch.
+z_fn_promoted_tys: std.AutoHashMapUnmanaged(u32, []const InternPool.Index) = .empty,
+/// func_tracked -> ZIR-body indices of the z_calls whose results are
+/// promoted (see z_fn_promoted_tys). Consumed by zirZCall.
+z_fn_promoted_zcalls: std.AutoHashMapUnmanaged(u32, []const u32) = .empty,
 /// The builtin `Event` type (union(enum){ none, canceled }) returned by
 /// `z_yield` expressions. Lazily synthesized on first use; `none` if unused.
 /// If the ZCU is emitting an LLVM object (i.e. we are using the LLVM backend), then this is the
@@ -2776,7 +2784,21 @@ pub fn deinit(zcu: *Zcu) void {
         zcu.module_roots.deinit(gpa);
         zcu.z_fn_user_ret_ty.deinit(gpa);
         zcu.z_fn_frame_ty.deinit(gpa);
+        {
+            var it = zcu.z_fn_local_tys.iterator();
+            while (it.next()) |entry| gpa.free(entry.value_ptr.*);
+        }
         zcu.z_fn_local_tys.deinit(gpa);
+        {
+            var it = zcu.z_fn_promoted_tys.iterator();
+            while (it.next()) |entry| gpa.free(entry.value_ptr.*);
+        }
+        zcu.z_fn_promoted_tys.deinit(gpa);
+        {
+            var it = zcu.z_fn_promoted_zcalls.iterator();
+            while (it.next()) |entry| gpa.free(entry.value_ptr.*);
+        }
+        zcu.z_fn_promoted_zcalls.deinit(gpa);
         zcu.z_fn_frame_func.deinit(gpa);
         for (zcu.import_table.keys()) |file_index| {
             pt.destroyFile(file_index);

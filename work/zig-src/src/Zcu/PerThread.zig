@@ -3181,7 +3181,28 @@ fn setupZFnDispatch(sema: *Sema, inner_block: *Sema.Block) Zcu.SemaError!void {
     const index_ptr = try addStructFieldPtrInst(sema, inner_block, sema.z_frame_ptr, index_field_idx, try pt.singleMutPtrType(Type.usize));
     sema.z_index_ptr = index_ptr;
 
-    // 2b. Frame locals slot pointers (frame.locals.l{i}); the pointers live
+    // 2b. Frame z_results slot pointers (promoted z_call results; the
+    //     pointers live in the prologue so that every segment can load from
+    //     them without cross-body liveness issues).
+    const promoted_tys = zcu.z_fn_promoted_tys.get(@intFromEnum(fn_tracked)) orelse &.{};
+    if (promoted_tys.len != 0) {
+        try sema.z_frame_ty.resolveLayout(pt);
+        const zr_name = try ip.getOrPutString(gpa, pt.tid, "z_results", .no_embedded_nulls);
+        const zr_idx = frame_struct.nameIndex(ip, zr_name).?;
+        const zr_field_ty = Type.fromInterned(frame_struct.field_types.get(ip)[zr_idx]);
+        const zr_ptr = try addStructFieldPtrInst(sema, inner_block, sema.z_frame_ptr, zr_idx, try pt.singleMutPtrType(zr_field_ty));
+        try sema.z_result_ptrs.ensureUnusedCapacity(gpa, promoted_tys.len);
+        const zr_struct = zcu.typeToStruct(zr_field_ty).?;
+        for (0..promoted_tys.len) |i| {
+            const r_name = try std.fmt.allocPrint(sema.arena, "r{d}", .{i});
+            const r_str = try ip.getOrPutString(gpa, pt.tid, r_name, .no_embedded_nulls);
+            const r_idx = zr_struct.nameIndex(ip, r_str).?;
+            const r_ptr = try addStructFieldPtrInst(sema, inner_block, zr_ptr, r_idx, try pt.singleMutPtrType(Type.fromInterned(promoted_tys[i])));
+            sema.z_result_ptrs.appendAssumeCapacity(r_ptr);
+        }
+    }
+
+    // 2c. Frame locals slot pointers (frame.locals.l{i}); the pointers live
     //     in the prologue so that every segment/range can reference them
     //     without cross-body liveness issues. Constructed manually (Block
     //     helpers are not pub from PerThread).
