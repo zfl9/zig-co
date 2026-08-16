@@ -20085,6 +20085,14 @@ fn zirCondbr(
     const true_instructions = try sub_block.instructions.toOwnedSlice(gpa);
     defer gpa.free(true_instructions);
 
+    // z_fn: the then-branch's derived frame state (6b derives) must not
+    // leak into the else branch — its z_call construction (before its own
+    // 6b) would otherwise use the then-branch's derived pointer, a
+    // cross-branch def/use that Liveness rejects (坑 43). Restore the
+    // entry state between branches and after the condbr.
+    const z_entry_frame_ptr = sema.z_frame_ptr;
+    const z_entry_index_ptr = sema.z_index_ptr;
+
     const err_cond = blk: {
         const index = extra.data.condition.toIndex() orelse break :blk null;
         if (sema.code.instructions.items(.tag)[@intFromEnum(index)] != .is_non_err) break :blk null;
@@ -20102,7 +20110,13 @@ fn zirCondbr(
     h: {
         // nothing to do here. weight against error branch
         break :h .unlikely;
-    } else try sema.analyzeBodyRuntimeBreak(&sub_block, else_body);
+    } else blk: {
+        sema.z_frame_ptr = z_entry_frame_ptr;
+        sema.z_index_ptr = z_entry_index_ptr;
+        break :blk try sema.analyzeBodyRuntimeBreak(&sub_block, else_body);
+    };
+    sema.z_frame_ptr = z_entry_frame_ptr;
+    sema.z_index_ptr = z_entry_index_ptr;
 
     try sema.air_extra.ensureUnusedCapacity(gpa, @typeInfo(Air.CondBr).@"struct".fields.len +
         true_instructions.len + sub_block.instructions.items.len);

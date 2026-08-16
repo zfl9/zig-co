@@ -31,7 +31,7 @@ cd "$(dirname "$0")/zig-src"
 
 MODE="${1:-llvmgen}"
 case "$MODE" in
-    llvmgen) PREFIX=build/stage3-llvmgen; EXTRA=""; J="-j16";;
+    llvmgen) PREFIX=build/stage3-llvmgen; EXTRA="-Duse-llvm"; J="-j16";;
     native)  PREFIX=build/stage3;         EXTRA=""; J="-j16";;
     llvm)    PREFIX=build/stage3;         EXTRA="-Denable-llvm"; J="-j6";;
     *) echo "usage: build-fast.sh [llvmgen|native|llvm]"; exit 1;;

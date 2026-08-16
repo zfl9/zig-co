@@ -106,7 +106,7 @@ work/build-fast.sh llvm         # -Denable-llvm（LLVM 用户后端）→ build/
 | `llvm` | 自研（带 `-Denable-llvm`） | `build/stage3` | LLVM 用户后端路径验证（G4） |
 
 - llvmgen 产物仅 **101MB**（native 458MB），Debug 断言/panic/调试符号全保留（坑 13 不受影响）
-- 根目录 `zig` 符号链接 → `build/stage3-llvmgen/bin/zig`；`work/test.sh` 同步指向
+- 根目录 `zig` 符号链接 → `build/stage3-llvmgen/bin/zig`；`work/ztest.sh` 同步指向
 - `work/build-fast.sh.llvm` 已合并进 llvm 模式（删除）
 
 **实测闭环时长**：

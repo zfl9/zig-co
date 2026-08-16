@@ -15,7 +15,7 @@
 | 编译正确性验证 | 10s(build-exe) | **~3s** | `-fno-emit-bin`(跳过链接) |
 | 缓存 | 每次 `rm -rf ~/.cache/zig` | **不清**(编译器哈希变自动失效) | 仅 ZIR 布局变更才清 |
 
-配套脚本:`work/test.sh`(见 §3)、`work/build-fast.sh`(见 §1)。
+配套脚本:`work/ztest.sh`(见 §3)、`work/build-fast.sh`(见 §1)。
 完整实验记录与数据:`docs/compiler-perf.md`。
 
 ## 1. 构建循环(改编译器源码后)
@@ -94,13 +94,13 @@ zig build-obj test.zig -femit-bin=test.o     # ~6s
 - 判断"是否 ZIR 布局变更":改的是 `lib/std/zig/Zir.zig` 的指令布局/
   Tag 枚举、AstGen 生成形态 → 清;只改 Sema 逻辑 → 不清
 
-### 2.3 test.sh 脚本(已提交)
+### 2.3 ztest.sh 脚本(已提交)
 
 ```bash
-work/test.sh <file.zig> --ast       # 语法验证(0.03s)
-work/test.sh <file.zig>             # 编译验证(跳过链接,~5s)
-work/test.sh <file.zig> --run       # 完整编译+运行
-work/test.sh <file.zig> --release   # ReleaseFast
+work/ztest.sh <file.zig> --ast       # 语法验证(0.03s)
+work/ztest.sh <file.zig>             # 编译验证(跳过链接,~5s)
+work/ztest.sh <file.zig> --run       # 完整编译+运行
+work/ztest.sh <file.zig> --release   # ReleaseFast
 ```
 脚本把测试文件放在 /tmp,输出同名二进制。
 
