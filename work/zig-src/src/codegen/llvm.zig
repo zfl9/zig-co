@@ -4684,6 +4684,12 @@ pub const FuncGen = struct {
     /// in other instructions. This table is cleared before every function is generated.
     func_inst_table: std.AutoHashMapUnmanaged(Air.Inst.Ref, Builder.Value),
 
+    /// z_fn computed goto: AIR .label instruction -> LLVM basic block.
+    /// Blocks are created lazily (airLabelAddr / airIndirectJump may run
+    /// before the corresponding airLabel — e.g. cancellation jumps target
+    /// the done label emitted by a later `return`), so a map is required.
+    z_label_blocks: std.AutoHashMapUnmanaged(Air.Inst.Index, Builder.Function.Block.Index) = .empty,
+
     /// If the return type is sret, this is the result pointer. Otherwise null.
     /// Note that this can disagree with isByRef for the return type in the case
     /// of C ABI functions.
@@ -4778,6 +4784,7 @@ pub const FuncGen = struct {
         if (self.fuzz) |*f| f.deinit(self.gpa);
         self.wip.deinit();
         self.func_inst_table.deinit(gpa);
+        self.z_label_blocks.deinit(gpa);
         self.blocks.deinit(gpa);
         self.loops.deinit(gpa);
         var it = self.switch_dispatch_info.valueIterator();
@@ -5975,17 +5982,66 @@ pub const FuncGen = struct {
         }
     }
 
+    fn getZLabelBlock(self: *FuncGen, label_inst: Air.Inst.Index) !Builder.Function.Block.Index {
+        if (self.z_label_blocks.get(label_inst)) |bb| return bb;
+        const bb = try self.wip.block(0, "zlabel");
+        try self.z_label_blocks.put(self.gpa, label_inst, bb);
+        return bb;
+    }
+
+    fn zCurrentBlockTerminated(self: *FuncGen) bool {
+        const blk = self.wip.cursor.block.ptrConst(&self.wip);
+        if (blk.instructions.items.len == 0) return false;
+        return blk.instructions.items[blk.instructions.items.len - 1].isTerminatorWip(&self.wip);
+    }
+
+    /// z_fn computed goto anchor: a basic block boundary. If the current
+    /// block falls through (not yet terminated), emit a br to the anchor so
+    /// the label's block has a valid terminator and the fall-through path is
+    /// preserved; then switch the insertion cursor to the anchor block.
     fn airLabel(self: *FuncGen, inst: Air.Inst.Index) !void {
-        _ = .{ self, inst };
-        @panic("z_fn computed goto: LLVM airLabel TODO (G4)");
+        const label_bb = try self.getZLabelBlock(inst);
+        if (!self.zCurrentBlockTerminated()) {
+            _ = try self.wip.br(label_bb);
+        }
+        self.wip.cursor = .{ .block = label_bb };
     }
+
+    /// `&label` as a usize value (AIR types label_addr as usize, matching the
+    /// frame's index slot). LLVM `blockaddress` is a pointer, so convert.
+    /// The target block is created on demand: a label_addr may precede its
+    /// label in AIR order (suspend/cancel actions reference labels emitted
+    /// later), which LLVM accepts as long as the block exists when the
+    /// constant is materialized.
     fn airLabelAddr(self: *FuncGen, inst: Air.Inst.Index) !Builder.Value {
-        _ = .{ self, inst };
-        @panic("z_fn computed goto: LLVM airLabelAddr TODO (G4)");
+        const o = self.ng.object;
+        const pt = self.ng.pt;
+        const ld = self.air.instructions.items(.data)[@intFromEnum(inst)].label_addr;
+        const target_bb = try self.getZLabelBlock(ld.target);
+        const block_addr = try o.builder.blockAddrValue(self.wip.function, target_bb);
+        const llvm_usize = try o.lowerType(pt, Type.usize);
+        return try self.wip.cast(.ptrtoint, block_addr, llvm_usize, "");
     }
+
+    /// `jmp *addr` (LLVM `indirectbr`). The addr operand is the usize
+    /// label_addr value, so convert back to a pointer first. The target list
+    /// must contain every possible destination (blockaddress constants of
+    /// the label blocks).
     fn airIndirectJump(self: *FuncGen, inst: Air.Inst.Index) !void {
-        _ = .{ self, inst };
-        @panic("z_fn computed goto: LLVM airIndirectJump TODO (G4)");
+        const o = self.ng.object;
+        const pt = self.ng.pt;
+        const pl_op = self.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;
+        const addr = try self.resolveInst(pl_op.operand);
+        const extra = self.air.extraData(Air.IndirectJump, pl_op.payload);
+        const targets: []const Air.Inst.Index = @ptrCast(self.air.extra.items[extra.end..][0..extra.data.targets_len]);
+        const target_blocks = try self.gpa.alloc(Builder.Function.Block.Index, targets.len);
+        defer self.gpa.free(target_blocks);
+        for (targets, 0..) |t, i| {
+            target_blocks[i] = try self.getZLabelBlock(t);
+        }
+        const ptr_ty = try pt.singleMutPtrType(Type.anyopaque);
+        const addr_ptr = try self.wip.cast(.inttoptr, addr, try o.lowerType(pt, ptr_ty), "");
+        _ = try self.wip.indirectbr(addr_ptr, target_blocks);
     }
     fn airBr(self: *FuncGen, inst: Air.Inst.Index) !void {
         const zcu = self.ng.pt.zcu;
