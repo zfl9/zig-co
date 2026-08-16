@@ -62,3 +62,12 @@
   解析 + 帧 event 槽 + @yield 返回 T
 - 🔜 z_call 恢复后的取消传播(ztask: `if (is_canceled()) return`)——
   依赖事件系统或独立实现
+
+## defer × z_call 交错验证(2026-08-16)
+- ✅ min36:defer 注册在 return 路径编译期展开(逆序 d3 d2 d1);挂起(跳
+  lexit)绕过 defer(挂起期间不执行);resume 后最终 return 执行全部。
+  双后端(x86_64/LLVM)输出一致:`d3 d2 d1 t:011`
+- ⚠️ **const z_call 结果跨挂起 = 编译器 abort**(dead-track)——与 defer
+  无关(纯 const 跨挂起同样崩)。var(显式类型 → 帧槽)跨挂起安全。
+  → 属"变量按需 spill"(P1)核心场景:const 结果跨挂起需自动帧槽提升
+  或诊断报错(当前 CodeGen dead-track abort 保留为调试锚点)
