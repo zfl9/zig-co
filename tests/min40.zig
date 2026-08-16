@@ -1,0 +1,19 @@
+const std = @import("std");
+// 最小: if 分支内 const z_call, 分支内直接 return
+z_fn leaf(v: u32) u32 {
+    @yield();
+    return v * 10;
+}
+z_fn worker(flag: bool) u32 {
+    if (flag) {
+        const a = z_call leaf(1);
+        return a;
+    }
+    return 0;
+}
+pub fn main() void {
+    var rt = z_spawn worker(true);
+    const s1 = @resume(rt);
+    const s2 = @resume(rt);
+    std.debug.print("t:{d}{d}\n", .{ s1, s2 });
+}

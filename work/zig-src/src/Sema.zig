@@ -1394,11 +1394,248 @@ pub fn synthesizeZFnFrameType(
     return synthesizeFieldStruct(sema, block, inst, "zframe", &frame_field_names, &frame_field_tys, std.builtin.Type.ContainerLayout.@"extern");
 }
 
+/// z_fn: iterate every instruction in `body` and all nested sub-bodies
+/// (if/loop/switch/try/defer blocks). Zig 0.15 stores sub-body instruction
+/// indexes in `extra` (not in the top-level `fn_info.body`), so a flat scan
+/// of `fn_info.body` misses z_calls / locals / suspend points inside blocks.
+/// Walk order matches semantic-analysis order (condbr: then before else;
+/// switch: special prongs before scalar prongs), which the z_call_count-
+/// based children-slot numbering relies on. `defers` deduplicates defer
+/// bodies (they are duplicated in extra for every defer site).
+fn zWalkBodyInsts(
+    sema: *Sema,
+    body: []const Zir.Inst.Index,
+    defers: *std.AutoHashMapUnmanaged(u32, void),
+    /// conditional-branch nesting depth (condbr/switch prongs); z_calls
+    /// whose promoted results would need cross-branch reloads are rejected
+    /// (phase 1)
+    depth: u32,
+    ctx: anytype,
+    comptime cb: fn (sema: *Sema, ctx: @TypeOf(ctx), zinst: Zir.Inst.Index, depth: u32) CompileError!void,
+) CompileError!void {
+    const tags = sema.code.instructions.items(.tag);
+    const datas = sema.code.instructions.items(.data);
+    for (body) |zinst| {
+        try cb(sema, ctx, zinst, depth);
+        switch (tags[@intFromEnum(zinst)]) {
+            .block, .block_inline, .c_import, .typeof_builtin, .suspend_block => {
+                const inst_data = datas[@intFromEnum(zinst)].pl_node;
+                const extra = sema.code.extraData(Zir.Inst.Block, inst_data.payload_index);
+                const sub = sema.code.bodySlice(extra.end, extra.data.body_len);
+                try zWalkBodyInsts(sema, sub, defers, depth, ctx, cb);
+            },
+            .loop => {
+                // Loop bodies reset the conditional depth: the loop's own
+                // condbr is the back-edge condition, not a user branch; the
+                // loop analysis pass handles its liveness separately.
+                const inst_data = datas[@intFromEnum(zinst)].pl_node;
+                const extra = sema.code.extraData(Zir.Inst.Block, inst_data.payload_index);
+                const sub = sema.code.bodySlice(extra.end, extra.data.body_len);
+                try zWalkBodyInsts(sema, sub, defers, 0, ctx, cb);
+            },
+            .block_comptime => {
+                const inst_data = datas[@intFromEnum(zinst)].pl_node;
+                const extra = sema.code.extraData(Zir.Inst.BlockComptime, inst_data.payload_index);
+                const sub = sema.code.bodySlice(extra.end, extra.data.body_len);
+                try zWalkBodyInsts(sema, sub, defers, depth, ctx, cb);
+            },
+            .condbr, .condbr_inline => {
+                const inst_data = datas[@intFromEnum(zinst)].pl_node;
+                const extra = sema.code.extraData(Zir.Inst.CondBr, inst_data.payload_index);
+                const then_body = sema.code.bodySlice(extra.end, extra.data.then_body_len);
+                const else_body = sema.code.bodySlice(extra.end + then_body.len, extra.data.else_body_len);
+                // A condbr whose branch contains a repeat is a loop back-edge
+                // condition (while), not a user branch: do not count it as a
+                // conditional nesting level.
+                const then_has_repeat = blk: {
+                    var found = false;
+                    for (then_body) |ti| {
+                        const ttag = tags[@intFromEnum(ti)];
+                        if (ttag == .repeat or ttag == .repeat_inline) {
+                            found = true;
+                            break;
+                        }
+                    }
+                    break :blk found;
+                };
+                const else_has_repeat = blk: {
+                    var found = false;
+                    for (else_body) |ei| {
+                        const etag = tags[@intFromEnum(ei)];
+                        if (etag == .repeat or etag == .repeat_inline) {
+                            found = true;
+                            break;
+                        }
+                    }
+                    break :blk found;
+                };
+                // A while-loop's exit branch is a `break` to the loop
+                // block; a user `if` never has one (except a labeled break,
+                // which is rare and only errs on the permissive side).
+                const else_has_break = blk: {
+                    var found = false;
+                    for (else_body) |ei| {
+                        const etag = tags[@intFromEnum(ei)];
+                        if (etag == .@"break" or etag == .break_inline) {
+                            found = true;
+                            break;
+                        }
+                    }
+                    break :blk found;
+                };
+                const sub_depth = if (then_has_repeat or else_has_repeat or else_has_break) depth else depth + 1;
+                try zWalkBodyInsts(sema, then_body, defers, sub_depth, ctx, cb);
+                try zWalkBodyInsts(sema, else_body, defers, sub_depth, ctx, cb);
+            },
+            .@"try", .try_ptr => {
+                const inst_data = datas[@intFromEnum(zinst)].pl_node;
+                const extra = sema.code.extraData(Zir.Inst.Try, inst_data.payload_index);
+                const sub = sema.code.bodySlice(extra.end, extra.data.body_len);
+                try zWalkBodyInsts(sema, sub, defers, depth, ctx, cb);
+            },
+            .switch_block, .switch_block_ref => {
+                try zWalkSwitchBodyInsts(sema, zinst, defers, depth + 1, ctx, cb, .normal);
+            },
+            .switch_block_err_union => {
+                try zWalkSwitchBodyInsts(sema, zinst, defers, depth + 1, ctx, cb, .err_union);
+            },
+            .@"defer" => {
+                const inst_data = datas[@intFromEnum(zinst)].@"defer";
+                const gop = try defers.getOrPut(sema.gpa, inst_data.index);
+                if (!gop.found_existing) {
+                    const sub = sema.code.bodySlice(inst_data.index, inst_data.len);
+                    try zWalkBodyInsts(sema, sub, defers, depth, ctx, cb);
+                }
+            },
+            .defer_err_code => {
+                const inst_data = datas[@intFromEnum(zinst)].defer_err_code;
+                const extra = sema.code.extraData(Zir.Inst.DeferErrCode, inst_data.payload_index).data;
+                const gop = try defers.getOrPut(sema.gpa, extra.index);
+                if (!gop.found_existing) {
+                    const sub = sema.code.bodySlice(extra.index, extra.len);
+                    try zWalkBodyInsts(sema, sub, defers, depth, ctx, cb);
+                }
+            },
+            else => {},
+        }
+    }
+}
+
+/// z_fn: walk the prong bodies of a switch instruction (see zWalkBodyInsts).
+/// Mirrors Zir.findTrackableSwitch's extra layout handling: err-union
+/// non-error body, else prong, under prong, then scalar and multi-item
+/// prongs.
+fn zWalkSwitchBodyInsts(
+    sema: *Sema,
+    zinst: Zir.Inst.Index,
+    defers: *std.AutoHashMapUnmanaged(u32, void),
+    depth: u32,
+    ctx: anytype,
+    comptime cb: fn (sema: *Sema, ctx: @TypeOf(ctx), zinst: Zir.Inst.Index, depth: u32) CompileError!void,
+    comptime kind: enum { normal, err_union },
+) CompileError!void {
+    const datas = sema.code.instructions.items(.data);
+    const inst_data = datas[@intFromEnum(zinst)].pl_node;
+    const extra = sema.code.extraData(switch (kind) {
+        .normal => Zir.Inst.SwitchBlock,
+        .err_union => Zir.Inst.SwitchBlockErrUnion,
+    }, inst_data.payload_index);
+
+    var extra_index: usize = extra.end;
+
+    const multi_cases_len = if (extra.data.bits.has_multi_cases) blk: {
+        const multi_cases_len = sema.code.extra[extra_index];
+        extra_index += 1;
+        break :blk multi_cases_len;
+    } else 0;
+
+    if (switch (kind) {
+        .normal => extra.data.bits.any_has_tag_capture,
+        .err_union => extra.data.bits.any_uses_err_capture,
+    }) {
+        extra_index += 1;
+    }
+
+    const has_special = switch (kind) {
+        .normal => extra.data.bits.special_prongs != .none,
+        .err_union => has_special: {
+            // Handle `non_err_body` first.
+            const prong_info: Zir.Inst.SwitchBlock.ProngInfo = @bitCast(sema.code.extra[extra_index]);
+            extra_index += 1;
+            const body = sema.code.bodySlice(extra_index, prong_info.body_len);
+            extra_index += body.len;
+            try zWalkBodyInsts(sema, body, defers, depth, ctx, cb);
+            break :has_special extra.data.bits.has_else;
+        },
+    };
+
+    if (has_special) {
+        const has_else = if (kind == .normal)
+            extra.data.bits.special_prongs.hasElse()
+        else
+            true;
+        if (has_else) {
+            const prong_info: Zir.Inst.SwitchBlock.ProngInfo = @bitCast(sema.code.extra[extra_index]);
+            extra_index += 1;
+            const body = sema.code.bodySlice(extra_index, prong_info.body_len);
+            extra_index += body.len;
+            try zWalkBodyInsts(sema, body, defers, depth, ctx, cb);
+        }
+        if (kind == .normal) {
+            const special_prongs = extra.data.bits.special_prongs;
+            if (special_prongs.hasUnder()) {
+                var trailing_items_len: u32 = 0;
+                if (special_prongs.hasOneAdditionalItem()) {
+                    extra_index += 1;
+                } else if (special_prongs.hasManyAdditionalItems()) {
+                    const items_len = sema.code.extra[extra_index];
+                    extra_index += 1;
+                    const ranges_len = sema.code.extra[extra_index];
+                    extra_index += 1;
+                    trailing_items_len = items_len + ranges_len * 2;
+                }
+                const prong_info: Zir.Inst.SwitchBlock.ProngInfo = @bitCast(sema.code.extra[extra_index]);
+                extra_index += 1 + trailing_items_len;
+                const body = sema.code.bodySlice(extra_index, prong_info.body_len);
+                extra_index += body.len;
+                try zWalkBodyInsts(sema, body, defers, depth, ctx, cb);
+            }
+        }
+    }
+
+    {
+        const scalar_cases_len = extra.data.bits.scalar_cases_len;
+        for (0..scalar_cases_len) |_| {
+            extra_index += 1;
+            const prong_info: Zir.Inst.SwitchBlock.ProngInfo = @bitCast(sema.code.extra[extra_index]);
+            extra_index += 1;
+            const body = sema.code.bodySlice(extra_index, prong_info.body_len);
+            extra_index += body.len;
+            try zWalkBodyInsts(sema, body, defers, depth, ctx, cb);
+        }
+    }
+    {
+        for (0..multi_cases_len) |_| {
+            const items_len = sema.code.extra[extra_index];
+            extra_index += 1;
+            const ranges_len = sema.code.extra[extra_index];
+            extra_index += 1;
+            const prong_info: Zir.Inst.SwitchBlock.ProngInfo = @bitCast(sema.code.extra[extra_index]);
+            extra_index += 1;
+            extra_index += items_len + ranges_len * 2;
+            const body = sema.code.bodySlice(extra_index, prong_info.body_len);
+            extra_index += body.len;
+            try zWalkBodyInsts(sema, body, defers, depth, ctx, cb);
+        }
+    }
+}
+
 /// Pre-scan the body ZIR for `z_call` targets (a `.call` instruction whose
 /// packed modifier is `.z_call_kw`). Each callee must be a direct function
 /// name reference (`.decl_val`); resolving it triggers the child's
 /// declaration analysis, whose frame type becomes a `children` slot of the
 /// parent frame. Must be consistent with `zirZCall` (same scan order).
+/// Walks nested sub-bodies recursively (see zWalkBodyInsts).
 fn scanZCallTargets(
     sema: *Sema,
     block: *Block,
@@ -1414,40 +1651,60 @@ fn scanZCallTargets(
 
     var result: std.ArrayListUnmanaged(InternPool.Index) = .empty;
     defer result.deinit(gpa);
-    for (body) |zinst| {
-        const tag = sema.code.instructions.items(.tag)[@intFromEnum(zinst)];
-        if (tag != .call) continue;
-        const inst_data = sema.code.instructions.items(.data)[@intFromEnum(zinst)].pl_node;
-        const extra = sema.code.extraData(Zir.Inst.Call, inst_data.payload_index);
-        const modifier: std.builtin.CallModifier = @enumFromInt(extra.data.flags.packed_modifier);
-        if (modifier != .z_call_kw) continue;
+    var defers: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    defer defers.deinit(gpa);
+    const Ctx = struct {
+        block: *Block,
+        zcu: *Zcu,
+        ip: *InternPool,
+        result: *std.ArrayListUnmanaged(InternPool.Index),
+    };
+    var ctx = Ctx{ .block = block, .zcu = zcu, .ip = ip, .result = &result };
+    try zWalkBodyInsts(sema, body, &defers, 0, &ctx, struct {
+        fn cb(
+            sema2: *Sema,
+            ctx2: *Ctx,
+            zinst: Zir.Inst.Index,
+            depth: u32,
+        ) CompileError!void {
+            _ = depth;
+            const block2 = ctx2.block;
+            const zcu2 = ctx2.zcu;
+            const ip2 = ctx2.ip;
+            const tag = sema2.code.instructions.items(.tag)[@intFromEnum(zinst)];
+            if (tag != .call) return;
+            const inst_data = sema2.code.instructions.items(.data)[@intFromEnum(zinst)].pl_node;
+            const extra = sema2.code.extraData(Zir.Inst.Call, inst_data.payload_index);
+            const modifier: std.builtin.CallModifier = @enumFromInt(extra.data.flags.packed_modifier);
+            if (modifier != .z_call_kw) return;
 
-        // The callee must be a direct function name reference (a .decl_val
-        // instruction index in the call's extra).
-        const callee_inst = extra.data.callee.toIndex() orelse
-            return sema.fail(block, block.nodeOffset(inst_data.src_node),
-                "z_call target must be a direct function name (phase 1)", .{});
-        const callee_tag = sema.code.instructions.items(.tag)[@intFromEnum(callee_inst)];
-        if (callee_tag != .decl_val) {
-            return sema.fail(block, block.nodeOffset(inst_data.src_node),
-                "z_call target must be a direct function name (phase 1)", .{});
+            // The callee must be a direct function name reference (a
+            // .decl_val instruction index in the call's extra).
+            const callee_inst = extra.data.callee.toIndex() orelse
+                return sema2.fail(block2, block2.nodeOffset(inst_data.src_node),
+                    "z_call target must be a direct function name (phase 1)", .{});
+            const callee_tag = sema2.code.instructions.items(.tag)[@intFromEnum(callee_inst)];
+            if (callee_tag != .decl_val) {
+                return sema2.fail(block2, block2.nodeOffset(inst_data.src_node),
+                    "z_call target must be a direct function name (phase 1)", .{});
+            }
+            const func_ref = try sema2.zirDeclVal(block2, callee_inst);
+            const func_val = try sema2.resolveDefinedValue(block2, block2.nodeOffset(inst_data.src_node), func_ref) orelse
+                return sema2.fail(block2, block2.nodeOffset(inst_data.src_node),
+                    "z_call target is not a comptime-known function", .{});
+            switch (ip2.indexToKey(func_val.toIntern())) {
+                .func => {},
+                else => return sema2.fail(block2, block2.nodeOffset(inst_data.src_node),
+                    "z_call target is not a z_fn", .{}),
+            }
+            const func_idx = func_val.toIntern();
+            const fn_tracked = zcu2.funcInfo(func_idx).zirBodyInstUnordered(ip2);
+            const frame_ty_idx = zcu2.z_fn_frame_ty.get(@intFromEnum(fn_tracked)) orelse
+                return sema2.fail(block2, block2.nodeOffset(inst_data.src_node),
+                    "z_call target is not a z_fn (frame type not found)", .{});
+            try ctx2.result.append(sema2.gpa, frame_ty_idx);
         }
-        const func_ref = try sema.zirDeclVal(block, callee_inst);
-        const func_val = try sema.resolveDefinedValue(block, block.nodeOffset(inst_data.src_node), func_ref) orelse
-            return sema.fail(block, block.nodeOffset(inst_data.src_node),
-                "z_call target is not a comptime-known function", .{});
-        switch (ip.indexToKey(func_val.toIntern())) {
-            .func => {},
-            else => return sema.fail(block, block.nodeOffset(inst_data.src_node),
-                "z_call target is not a z_fn", .{}),
-        }
-        const func_idx = func_val.toIntern();
-        const fn_tracked = zcu.funcInfo(func_idx).zirBodyInstUnordered(ip);
-        const frame_ty_idx = zcu.z_fn_frame_ty.get(@intFromEnum(fn_tracked)) orelse
-            return sema.fail(block, block.nodeOffset(inst_data.src_node),
-                "z_call target is not a z_fn (frame type not found)", .{});
-        try result.append(gpa, frame_ty_idx);
-    }
+    }.cb);
     return result.toOwnedSlice(gpa);
 }
 
@@ -1468,18 +1725,35 @@ fn scanZFnLocals(
 
     var result: std.ArrayListUnmanaged(InternPool.Index) = .empty;
     defer result.deinit(gpa);
-    for (body) |zinst| {
-        const tag = sema.code.instructions.items(.tag)[@intFromEnum(zinst)];
-        if (tag != .alloc and tag != .alloc_mut) continue;
-        const inst_data = sema.code.instructions.items(.data)[@intFromEnum(zinst)].un_node;
-        const ty_src = block.src(.{ .node_offset_var_decl_ty = inst_data.src_node });
-        // Resolve the type expression; on any failure, keep the variable on
-        // the stack (phase 1: only simple types are lifted into the frame).
-        const ty = sema.resolveType(block, ty_src, inst_data.operand) catch continue;
-        if (ty.isGenericPoison()) continue;
-        if (try ty.comptimeOnlySema(sema.pt)) continue;
-        try result.append(gpa, ty.toIntern());
-    }
+    var defers: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    defer defers.deinit(gpa);
+    const Ctx = struct {
+        block: *Block,
+        result: *std.ArrayListUnmanaged(InternPool.Index),
+    };
+    var ctx = Ctx{ .block = block, .result = &result };
+    try zWalkBodyInsts(sema, body, &defers, 0, &ctx, struct {
+        fn cb(
+            sema2: *Sema,
+            ctx2: *Ctx,
+            zinst: Zir.Inst.Index,
+            depth: u32,
+        ) CompileError!void {
+            _ = depth;
+            const block2 = ctx2.block;
+            const tag = sema2.code.instructions.items(.tag)[@intFromEnum(zinst)];
+            if (tag != .alloc and tag != .alloc_mut) return;
+            const inst_data = sema2.code.instructions.items(.data)[@intFromEnum(zinst)].un_node;
+            const ty_src = block2.src(.{ .node_offset_var_decl_ty = inst_data.src_node });
+            // Resolve the type expression; on any failure, keep the variable
+            // on the stack (phase 1: only simple types are lifted into the
+            // frame).
+            const ty = sema2.resolveType(block2, ty_src, inst_data.operand) catch return;
+            if (ty.isGenericPoison()) return;
+            if (try ty.comptimeOnlySema(sema2.pt)) return;
+            try ctx2.result.append(sema2.gpa, ty.toIntern());
+        }
+    }.cb);
     return result.toOwnedSlice(gpa);
 }
 
@@ -1508,84 +1782,102 @@ fn scanZCallPromotions(
     var indices: std.ArrayListUnmanaged(u32) = .empty;
     defer indices.deinit(gpa);
 
-    // Backward scan: `has_later_suspend` tracks whether a suspend point
-    // (z_yield / z_call / suspend_block) appears after the current z_call.
-    // Count z_calls first so the backward scan can assign forward ordinals
-    // (zirZCall matches on its z_call_count, which is forward order).
-    var total_zcalls: u32 = 0;
-    for (body) |zinst| {
-        const tag = sema.code.instructions.items(.tag)[@intFromEnum(zinst)];
-        if (tag != .call) continue;
-        const inst_data = sema.code.instructions.items(.data)[@intFromEnum(zinst)].pl_node;
-        const extra = sema.code.extraData(Zir.Inst.Call, inst_data.payload_index);
-        const modifier: std.builtin.CallModifier = @enumFromInt(extra.data.flags.packed_modifier);
-        if (modifier == .z_call_kw) total_zcalls += 1;
-    }
-    var has_later_suspend = false;
-    var zcalls_seen: u32 = 0; // z_calls encountered so far (backward)
-    var i: usize = body.len;
-    while (i != 0) {
-        i -= 1;
-        const zinst = body[i];
-        const tag = sema.code.instructions.items(.tag)[@intFromEnum(zinst)];
-        switch (tag) {
-            .call => {
-                const inst_data = sema.code.instructions.items(.data)[@intFromEnum(zinst)].pl_node;
-                const extra = sema.code.extraData(Zir.Inst.Call, inst_data.payload_index);
-                const modifier: std.builtin.CallModifier = @enumFromInt(extra.data.flags.packed_modifier);
-                if (modifier != .z_call_kw) continue;
-                if (has_later_suspend) {
-                    // Forward ordinal of this z_call; zirZCall matches on
-                    // its z_call_count (forward order).
-                    try indices.append(gpa, total_zcalls - 1 - zcalls_seen);
-                    // Resolve the callee's frame type (like scanZCallTargets)
-                    // to obtain the result type of the z_call expression.
-                    const callee_inst = extra.data.callee.toIndex() orelse
-                        return sema.fail(block, block.nodeOffset(inst_data.src_node),
-                            "z_call target must be a direct function name (phase 1)", .{});
-                    const callee_tag = sema.code.instructions.items(.tag)[@intFromEnum(callee_inst)];
-                    if (callee_tag != .decl_val) {
-                        return sema.fail(block, block.nodeOffset(inst_data.src_node),
-                            "z_call target must be a direct function name (phase 1)", .{});
+    // Forward event scan (walk order = semantic analysis order, including
+    // nested sub-bodies): every z_call and suspend point (@yield's
+    // suspend_block) is an event; a z_call whose result may be used after a
+    // *later* event cannot survive on the replay path (resuming at a later
+    // label skips its result chain), so it is promoted. The k-th z_call
+    // analyzed gets ordinal k, matching zirZCall's z_call_count.
+    const ZEvent = struct {
+        zinst: Zir.Inst.Index,
+        is_zcall: bool,
+        depth: u32,
+    };
+    var events: std.ArrayListUnmanaged(ZEvent) = .empty;
+    defer events.deinit(gpa);
+    var defers: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    defer defers.deinit(gpa);
+    const Ctx = struct {
+        block: *Block,
+        zcu: *Zcu,
+        ip: *const InternPool,
+        pt: Zcu.PerThread,
+        events: *std.ArrayListUnmanaged(ZEvent),
+    };
+    var ctx = Ctx{ .block = block, .zcu = zcu, .ip = ip, .pt = pt, .events = &events };
+    try zWalkBodyInsts(sema, body, &defers, 0, &ctx, struct {
+        fn cb(
+            sema2: *Sema,
+            ctx2: *Ctx,
+            zinst: Zir.Inst.Index,
+            depth: u32,
+        ) CompileError!void {
+            const tag = sema2.code.instructions.items(.tag)[@intFromEnum(zinst)];
+            switch (tag) {
+                .call => {
+                    const inst_data = sema2.code.instructions.items(.data)[@intFromEnum(zinst)].pl_node;
+                    const extra = sema2.code.extraData(Zir.Inst.Call, inst_data.payload_index);
+                    const modifier: std.builtin.CallModifier = @enumFromInt(extra.data.flags.packed_modifier);
+                    if (modifier == .z_call_kw) {
+                        try ctx2.events.append(sema2.gpa, .{ .zinst = zinst, .is_zcall = true, .depth = depth });
                     }
-                    const func_ref = try sema.zirDeclVal(block, callee_inst);
-                    const func_val = try sema.resolveDefinedValue(block, block.nodeOffset(inst_data.src_node), func_ref) orelse
-                        return sema.fail(block, block.nodeOffset(inst_data.src_node),
-                            "z_call target is not a comptime-known function", .{});
-                    switch (ip.indexToKey(func_val.toIntern())) {
-                        .func => {},
-                        else => return sema.fail(block, block.nodeOffset(inst_data.src_node),
-                            "z_call target is not a z_fn", .{}),
-                    }
-                    const func_idx = func_val.toIntern();
-                    // The z_call expression's type is the *user* return type
-                    // of the callee z_fn (the actor signature's return type
-                    // is the u8 yield signal). It is the frame's `result`
-                    // field type.
-                    const callee_tracked = zcu.funcInfo(func_idx).zirBodyInstUnordered(ip);
-                    const callee_frame_ty_idx = zcu.z_fn_frame_ty.get(@intFromEnum(callee_tracked)) orelse
-                        return sema.fail(block, block.nodeOffset(inst_data.src_node),
-                            "z_call target is not a z_fn (frame type not found)", .{});
-                    const callee_frame_ty = Type.fromInterned(callee_frame_ty_idx);
-                    try callee_frame_ty.resolveLayout(pt);
-                    const callee_struct = zcu.typeToStruct(callee_frame_ty).?;
-                    const result_name = try ip.getOrPutString(gpa, pt.tid, "result", .no_embedded_nulls);
-                    const result_idx = callee_struct.nameIndex(ip, result_name).?;
-                    const result_ty = Type.fromInterned(callee_struct.field_types.get(ip)[result_idx]);
-                    try tys.append(gpa, result_ty.toIntern());
-                }
-                zcalls_seen += 1;
-                has_later_suspend = true; // z_call itself is a suspend point
-            },
-            .suspend_block => {
-                has_later_suspend = true;
-            },
-            else => {},
+                },
+                .suspend_block => {
+                    try ctx2.events.append(sema2.gpa, .{ .zinst = zinst, .is_zcall = false, .depth = depth });
+                },
+                else => {},
+            }
         }
+    }.cb);
+
+    var zcall_ord: u32 = 0;
+    for (events.items, 0..) |ev, i| {
+        if (!ev.is_zcall) continue;
+        const ord = zcall_ord;
+        zcall_ord += 1;
+        if (i + 1 >= events.items.len) continue; // no later suspend point
+        // Resolve the callee's frame type (like scanZCallTargets) to obtain
+        // the result type of the z_call expression.
+        try indices.append(gpa, ord);
+        const inst_data = sema.code.instructions.items(.data)[@intFromEnum(ev.zinst)].pl_node;
+        if (ev.depth != 0) {
+            return sema.fail(block, block.nodeOffset(inst_data.src_node),
+                "z_call whose result must survive a suspend point inside a conditional branch is not supported yet (phase 1)", .{});
+        }
+        const extra = sema.code.extraData(Zir.Inst.Call, inst_data.payload_index);
+        const callee_inst = extra.data.callee.toIndex() orelse
+            return sema.fail(block, block.nodeOffset(inst_data.src_node),
+                "z_call target must be a direct function name (phase 1)", .{});
+        const callee_tag = sema.code.instructions.items(.tag)[@intFromEnum(callee_inst)];
+        if (callee_tag != .decl_val) {
+            return sema.fail(block, block.nodeOffset(inst_data.src_node),
+                "z_call target must be a direct function name (phase 1)", .{});
+        }
+        const func_ref = try sema.zirDeclVal(block, callee_inst);
+        const func_val = try sema.resolveDefinedValue(block, block.nodeOffset(inst_data.src_node), func_ref) orelse
+            return sema.fail(block, block.nodeOffset(inst_data.src_node),
+                "z_call target is not a comptime-known function", .{});
+        switch (ip.indexToKey(func_val.toIntern())) {
+            .func => {},
+            else => return sema.fail(block, block.nodeOffset(inst_data.src_node),
+                "z_call target is not a z_fn", .{}),
+        }
+        const func_idx = func_val.toIntern();
+        // The z_call expression's type is the *user* return type of the
+        // callee z_fn (the actor signature's return type is the u8 yield
+        // signal). It is the frame's `result` field type.
+        const callee_tracked = zcu.funcInfo(func_idx).zirBodyInstUnordered(ip);
+        const callee_frame_ty_idx = zcu.z_fn_frame_ty.get(@intFromEnum(callee_tracked)) orelse
+            return sema.fail(block, block.nodeOffset(inst_data.src_node),
+                "z_call target is not a z_fn (frame type not found)", .{});
+        const callee_frame_ty = Type.fromInterned(callee_frame_ty_idx);
+        try callee_frame_ty.resolveLayout(pt);
+        const callee_struct = zcu.typeToStruct(callee_frame_ty).?;
+        const result_name = try ip.getOrPutString(gpa, pt.tid, "result", .no_embedded_nulls);
+        const result_idx = callee_struct.nameIndex(ip, result_name).?;
+        const result_ty = Type.fromInterned(callee_struct.field_types.get(ip)[result_idx]);
+        try tys.append(gpa, result_ty.toIntern());
     }
-    // Backward scan produced reverse order; reverse both lists.
-    std.mem.reverse(InternPool.Index, tys.items);
-    std.mem.reverse(u32, indices.items);
     return .{
         .tys = try tys.toOwnedSlice(gpa),
         .indices = try indices.toOwnedSlice(gpa),

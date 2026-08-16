@@ -11,3 +11,4 @@ work/BUILD_DONE
 # zig 符号链接(指向 work/zig-src/build/stage3/bin/zig)
 /zig
 work/build-*.log
+work/zig-llvm-bin

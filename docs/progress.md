@@ -565,6 +565,38 @@ z_call ref）、const 链（`const c = a + b` 跨第三挂起）。
 - 全测试矩阵 37/37 全绿（x86_64 自研后端）；
   待跑：LLVM 后端（build-fast.sh.llvm）
 
+## 块内 z_call 支持（zWalk 递归扫描）+ 分支限制（2026-08-16 晚）
+
+**问题**：if/switch/loop 块内的 z_call 编译失败（`no field named 'c0'`）——
+scanZCallTargets/Promotions/Locals 只扫 `fn_info.body` 顶层，而 Zig 0.15 的
+子 body 指令索引在 extra 里（bodySlice），块内指令不在顶层列表。
+
+### zWalkBodyInsts（递归遍历器）
+- 仿 Zir.findTrackableInner：递归 block/block_comptime/condbr/loop/switch
+  （prongs 含 special/scalar/multi）/try/defer（去重，用 extra index）/
+  suspend_block；遍历序 = 分析序（condbr then 先 else 后）
+- 三个扫描函数（z_call 目标/提升/帧 locals）全部改用它
+- scanZCallPromotions 改正向事件列表（z_call + suspend_block 按序），
+  提升判定 = z_call 后存在后续事件；序号直接正向分配（不再反向）
+
+### 分支内提升限制（坑 43，P1）
+- **坑 43**：条件分支内**被提升**的 z_call（结果需跨后续挂起点）触发
+  Liveness 镜像死亡崩溃（`%35(bitcast) reused and killed again`）——
+  分支内 6b 派生的值被 Liveness 的 label 语义拉到分支入口，跨块 def/use
+- 修复：zWalk 跟踪条件分支深度；提升的 z_call 位于 condbr/switch 分支内
+  → 明确报错（phase 1）；循环条件 condbr（repeat/break 特征）不计深度
+  （循环有独立 loop_analysis，安全）；loop 子 body 深度重置
+- **允许**：分支内**不提升**的 z_call（无后续挂起点）——min40（if 内
+  z_call + 分支内 return）t:11 ✓
+
+### 新测试（全部归档）
+- min40（if 分支内非提升 z_call）t:11、min41（while 循环内 z_call+
+  @yield，两次迭代）t:00011（z_spawn 消耗首挂起：@yield/z_call/@yield/
+  完成/已完成——gdb 断点验证 4 次挂起全部发生，信号正确）
+- min42（单表达式双 z_call：`const x = z_call f(1) + z_call g(2)`）
+  t:0011、min43（return 表达式直接 z_call）t:11
+- 全矩阵 40/40 全绿；zig-llvm-bin（477MB）移出 git 跟踪（gitignore）
+
 ---
 
 ## 文档索引
