@@ -618,6 +618,28 @@ scanZCallTargets/Promotions/Locals 只扫 `fn_info.body` 顶层，而 Zig 0.15 �
 **整理**（2026-08-16 晚）：work/ 下 249 个历史构建日志归档到 /tmp/zig-co-logs-archive/；
 根目录残留 coroutines.cc.gcc9（404 下载残留）删除；脚本三模式化。
 
+### 坑 43b：else_has_break 误伤普通 if（2026-08-16 晚修复）
+
+**现象**：min40a（`if { r = z_call leaf(1); } else { r = z_call leaf(2); } return r;`）
+在 phase1 检查启用后仍编译通过 → Liveness 崩（`%35(bitcast) reused and killed again`）——
+分支内提升未拦截。
+
+**根因**：zWalk 的循环特征检测 `else_has_break` 太宽泛——Zig 0.15 的 AstGen 对
+**所有** if 分支体以 `addBreak(.break, block, ...)` 结尾（AstGen.zig genIf 6580 行，
+非 noreturn 尾部），普通 if 的 else 块尾 break 被误判为 while 退出分支 →
+`sub_depth = depth`（循环语义，不计数）→ 分支内提升绕过检查。
+
+**修复**：zWalkBodyInsts 增加 `loop_block: ?Zir.Inst.Index`（最近外层 loop 指令索引），
+condbr 的 else_body 检查 break 时**匹配目标块**（`Zir.Inst.Break.block_inst` 经
+`."break".payload_index` 从 extra 读取 == loop_block）才视为循环退出：
+
+- while 退出 break → 目标 = loop 块 ✓（min41 保持 t:00011）
+- 普通 if 块尾 break → 目标 = if 块 ≠ loop ✓（min40a/min40/min40h 全部 phase1 拦截）
+
+**验证**：min40a/min40/min40h 明确报错；min41 循环不受误伤；全矩阵 44/44 全绿。
+顺带：`Zir.Inst.Break` 在 0.15 的 Data union 里是内联 `{operand, payload_index}`，
+目标块在 extra 的 Break 结构（`payload_index` 索引）——与 0.14 布局不同。
+
 ---
 
 ## 文档索引

@@ -1410,6 +1410,10 @@ fn zWalkBodyInsts(
     /// whose promoted results would need cross-branch reloads are rejected
     /// (phase 1)
     depth: u32,
+    /// index of the innermost enclosing `loop` instruction, if any; used to
+    /// distinguish a while-loop's exit `break` (target = loop block) from a
+    /// plain if-branch's tail `break` (target = if block)
+    loop_block: ?Zir.Inst.Index,
     ctx: anytype,
     comptime cb: fn (sema: *Sema, ctx: @TypeOf(ctx), zinst: Zir.Inst.Index, depth: u32) CompileError!void,
 ) CompileError!void {
@@ -1422,7 +1426,7 @@ fn zWalkBodyInsts(
                 const inst_data = datas[@intFromEnum(zinst)].pl_node;
                 const extra = sema.code.extraData(Zir.Inst.Block, inst_data.payload_index);
                 const sub = sema.code.bodySlice(extra.end, extra.data.body_len);
-                try zWalkBodyInsts(sema, sub, defers, depth, ctx, cb);
+                try zWalkBodyInsts(sema, sub, defers, depth, loop_block, ctx, cb);
             },
             .loop => {
                 // Loop bodies reset the conditional depth: the loop's own
@@ -1431,13 +1435,13 @@ fn zWalkBodyInsts(
                 const inst_data = datas[@intFromEnum(zinst)].pl_node;
                 const extra = sema.code.extraData(Zir.Inst.Block, inst_data.payload_index);
                 const sub = sema.code.bodySlice(extra.end, extra.data.body_len);
-                try zWalkBodyInsts(sema, sub, defers, 0, ctx, cb);
+                try zWalkBodyInsts(sema, sub, defers, 0, zinst, ctx, cb);
             },
             .block_comptime => {
                 const inst_data = datas[@intFromEnum(zinst)].pl_node;
                 const extra = sema.code.extraData(Zir.Inst.BlockComptime, inst_data.payload_index);
                 const sub = sema.code.bodySlice(extra.end, extra.data.body_len);
-                try zWalkBodyInsts(sema, sub, defers, depth, ctx, cb);
+                try zWalkBodyInsts(sema, sub, defers, depth, loop_block, ctx, cb);
             },
             .condbr, .condbr_inline => {
                 const inst_data = datas[@intFromEnum(zinst)].pl_node;
@@ -1469,42 +1473,49 @@ fn zWalkBodyInsts(
                     }
                     break :blk found;
                 };
-                // A while-loop's exit branch is a `break` to the loop
-                // block; a user `if` never has one (except a labeled break,
-                // which is rare and only errs on the permissive side).
-                const else_has_break = blk: {
+                // A while-loop's exit branch is a `break` targeting the loop
+                // block; a plain if's else branch always ends with a tail
+                // `break` targeting the if's own block. Match the target
+                // block to distinguish them.
+                const else_has_loop_break = blk: {
                     var found = false;
                     for (else_body) |ei| {
                         const etag = tags[@intFromEnum(ei)];
                         if (etag == .@"break" or etag == .break_inline) {
-                            found = true;
-                            break;
+                            if (loop_block) |lb| {
+                                const br_payload = datas[@intFromEnum(ei)].@"break";
+                                const br = sema.code.extraData(Zir.Inst.Break, br_payload.payload_index).data;
+                                if (br.block_inst == lb) {
+                                    found = true;
+                                    break;
+                                }
+                            }
                         }
                     }
                     break :blk found;
                 };
-                const sub_depth = if (then_has_repeat or else_has_repeat or else_has_break) depth else depth + 1;
-                try zWalkBodyInsts(sema, then_body, defers, sub_depth, ctx, cb);
-                try zWalkBodyInsts(sema, else_body, defers, sub_depth, ctx, cb);
+                const sub_depth = if (then_has_repeat or else_has_repeat or else_has_loop_break) depth else depth + 1;
+                try zWalkBodyInsts(sema, then_body, defers, sub_depth, loop_block, ctx, cb);
+                try zWalkBodyInsts(sema, else_body, defers, sub_depth, loop_block, ctx, cb);
             },
             .@"try", .try_ptr => {
                 const inst_data = datas[@intFromEnum(zinst)].pl_node;
                 const extra = sema.code.extraData(Zir.Inst.Try, inst_data.payload_index);
                 const sub = sema.code.bodySlice(extra.end, extra.data.body_len);
-                try zWalkBodyInsts(sema, sub, defers, depth, ctx, cb);
+                try zWalkBodyInsts(sema, sub, defers, depth, loop_block, ctx, cb);
             },
             .switch_block, .switch_block_ref => {
-                try zWalkSwitchBodyInsts(sema, zinst, defers, depth + 1, ctx, cb, .normal);
+                try zWalkSwitchBodyInsts(sema, zinst, defers, depth + 1, loop_block, ctx, cb, .normal);
             },
             .switch_block_err_union => {
-                try zWalkSwitchBodyInsts(sema, zinst, defers, depth + 1, ctx, cb, .err_union);
+                try zWalkSwitchBodyInsts(sema, zinst, defers, depth + 1, loop_block, ctx, cb, .err_union);
             },
             .@"defer" => {
                 const inst_data = datas[@intFromEnum(zinst)].@"defer";
                 const gop = try defers.getOrPut(sema.gpa, inst_data.index);
                 if (!gop.found_existing) {
                     const sub = sema.code.bodySlice(inst_data.index, inst_data.len);
-                    try zWalkBodyInsts(sema, sub, defers, depth, ctx, cb);
+                    try zWalkBodyInsts(sema, sub, defers, depth, loop_block, ctx, cb);
                 }
             },
             .defer_err_code => {
@@ -1513,7 +1524,7 @@ fn zWalkBodyInsts(
                 const gop = try defers.getOrPut(sema.gpa, extra.index);
                 if (!gop.found_existing) {
                     const sub = sema.code.bodySlice(extra.index, extra.len);
-                    try zWalkBodyInsts(sema, sub, defers, depth, ctx, cb);
+                    try zWalkBodyInsts(sema, sub, defers, depth, loop_block, ctx, cb);
                 }
             },
             else => {},
@@ -1530,6 +1541,7 @@ fn zWalkSwitchBodyInsts(
     zinst: Zir.Inst.Index,
     defers: *std.AutoHashMapUnmanaged(u32, void),
     depth: u32,
+    loop_block: ?Zir.Inst.Index,
     ctx: anytype,
     comptime cb: fn (sema: *Sema, ctx: @TypeOf(ctx), zinst: Zir.Inst.Index, depth: u32) CompileError!void,
     comptime kind: enum { normal, err_union },
@@ -1564,7 +1576,7 @@ fn zWalkSwitchBodyInsts(
             extra_index += 1;
             const body = sema.code.bodySlice(extra_index, prong_info.body_len);
             extra_index += body.len;
-            try zWalkBodyInsts(sema, body, defers, depth, ctx, cb);
+            try zWalkBodyInsts(sema, body, defers, depth, loop_block, ctx, cb);
             break :has_special extra.data.bits.has_else;
         },
     };
@@ -1579,7 +1591,7 @@ fn zWalkSwitchBodyInsts(
             extra_index += 1;
             const body = sema.code.bodySlice(extra_index, prong_info.body_len);
             extra_index += body.len;
-            try zWalkBodyInsts(sema, body, defers, depth, ctx, cb);
+            try zWalkBodyInsts(sema, body, defers, depth, loop_block, ctx, cb);
         }
         if (kind == .normal) {
             const special_prongs = extra.data.bits.special_prongs;
@@ -1598,7 +1610,7 @@ fn zWalkSwitchBodyInsts(
                 extra_index += 1 + trailing_items_len;
                 const body = sema.code.bodySlice(extra_index, prong_info.body_len);
                 extra_index += body.len;
-                try zWalkBodyInsts(sema, body, defers, depth, ctx, cb);
+                try zWalkBodyInsts(sema, body, defers, depth, loop_block, ctx, cb);
             }
         }
     }
@@ -1611,7 +1623,7 @@ fn zWalkSwitchBodyInsts(
             extra_index += 1;
             const body = sema.code.bodySlice(extra_index, prong_info.body_len);
             extra_index += body.len;
-            try zWalkBodyInsts(sema, body, defers, depth, ctx, cb);
+            try zWalkBodyInsts(sema, body, defers, depth, loop_block, ctx, cb);
         }
     }
     {
@@ -1625,7 +1637,7 @@ fn zWalkSwitchBodyInsts(
             extra_index += items_len + ranges_len * 2;
             const body = sema.code.bodySlice(extra_index, prong_info.body_len);
             extra_index += body.len;
-            try zWalkBodyInsts(sema, body, defers, depth, ctx, cb);
+            try zWalkBodyInsts(sema, body, defers, depth, loop_block, ctx, cb);
         }
     }
 }
@@ -1660,7 +1672,7 @@ fn scanZCallTargets(
         result: *std.ArrayListUnmanaged(InternPool.Index),
     };
     var ctx = Ctx{ .block = block, .zcu = zcu, .ip = ip, .result = &result };
-    try zWalkBodyInsts(sema, body, &defers, 0, &ctx, struct {
+    try zWalkBodyInsts(sema, body, &defers, 0, null, &ctx, struct {
         fn cb(
             sema2: *Sema,
             ctx2: *Ctx,
@@ -1732,7 +1744,7 @@ fn scanZFnLocals(
         result: *std.ArrayListUnmanaged(InternPool.Index),
     };
     var ctx = Ctx{ .block = block, .result = &result };
-    try zWalkBodyInsts(sema, body, &defers, 0, &ctx, struct {
+    try zWalkBodyInsts(sema, body, &defers, 0, null, &ctx, struct {
         fn cb(
             sema2: *Sema,
             ctx2: *Ctx,
@@ -1805,7 +1817,7 @@ fn scanZCallPromotions(
         events: *std.ArrayListUnmanaged(ZEvent),
     };
     var ctx = Ctx{ .block = block, .zcu = zcu, .ip = ip, .pt = pt, .events = &events };
-    try zWalkBodyInsts(sema, body, &defers, 0, &ctx, struct {
+    try zWalkBodyInsts(sema, body, &defers, 0, null, &ctx, struct {
         fn cb(
             sema2: *Sema,
             ctx2: *Ctx,
