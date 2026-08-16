@@ -4,7 +4,7 @@
 #   默认: 编译验证(跳过链接, 最快); --run 运行; --release 用 ReleaseFast
 #   语法快速检查: test.sh --ast <file.zig>
 set -e
-Z=/home/zfl9/zig-co/work/zig-src/build/stage3/bin/zig
+Z=/home/zfl9/zig-co/work/zig-src/build/stage3-llvmgen/bin/zig
 cd /tmp
 
 AST=0; RUN=0; REL=""

@@ -597,6 +597,27 @@ scanZCallTargets/Promotions/Locals 只扫 `fn_info.body` 顶层，而 Zig 0.15 �
   t:0011、min43（return 表达式直接 z_call）t:11
 - 全矩阵 40/40 全绿；zig-llvm-bin（477MB）移出 git 跟踪（gitignore）
 
+## 编译器自身性能实验：LLVM-gen 切换为日常主力（2026-08-16 晚）
+
+**动机**：Debug 版 stage3/zig 编译单个 minN.zig 测试 5-9 秒，拖慢迭代。
+
+**实验**（详见 docs/compiler-perf.md）：
+- 实验 1（用户代码后端）：LLVM 用户后端版编译 min41 5.16s vs 自研 7.11s（快 28%）
+- 实验 2（编译器自身生成后端）：zig2 `-Duse-llvm`（LLVM 生成自身，Debug）→
+  **编译 min41x 3.05s vs native 生成版 9.4s（快 3.08 倍）**；产物 101MB（native 458MB）
+- 功能验证：LLVM-gen 版全矩阵 **44/44 全绿**
+- **决策**：日常主力 = stage3-llvmgen/bin/zig（build-fast.sh 默认 llvmgen 模式；
+  `zig` 符号链接与 test.sh 同步更新；build-fast.sh.llvm 合并进 llvm 模式删除）
+
+**关键坑**：
+- **坑 44**：zig 后端选项是 `-fllvm`（小写），`-fLLVM` 报 unrecognized
+- **坑 45**：zig 可执行文件靠自身路径定位 lib/zig——备份到 /tmp 后秒退
+  （`unable to find zig installation directory`），对比/备份需保持 bin+lib 结构
+- 对照实验必须真冷缓存（zig 全局缓存按源码哈希命中）
+
+**整理**（2026-08-16 晚）：work/ 下 249 个历史构建日志归档到 /tmp/zig-co-logs-archive/；
+根目录残留 coroutines.cc.gcc9（404 下载残留）删除；脚本三模式化。
+
 ---
 
 ## 文档索引

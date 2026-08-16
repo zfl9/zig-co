@@ -9,6 +9,15 @@
 #       只要源码保持旧语法（坑 4 的 .@"z_yield" 转义），zig2 就能编译新源码，
 #       无需重建 zig2 本身。
 #
+# 用法: build-fast.sh [llvmgen|native|llvm]
+#   llvmgen (默认): -Duse-llvm → 输出 build/stage3-llvmgen
+#       编译器"自身"由 LLVM 后端生成（Debug）。实测编译用户代码比 native 生成快 ~3 倍
+#       （9.4s vs 3.05s，见 docs/compiler-perf.md）——日常迭代主力。
+#       不传 -Denable-llvm → 生成的 zig 不带 LLVM 用户后端（用户代码仍走自研后端）。
+#   native        : 输出 build/stage3（自研后端生成自身）——对照/验证自研后端用
+#   llvm          : -Denable-llvm → 输出 build/stage3（LLVM 用户后端）——对照/验证
+#       LLVM 后端路径用（G4 验证），链接慢（-j6）
+#
 # 注意：
 #   - 不带 -fincremental（实测更慢：7m38s vs 5m05s，函数粒度分析在巨型文件上开销大）
 #   - 首次构建请用 cmake 全流程（work/build.sh）
@@ -20,6 +29,14 @@
 set -e
 cd "$(dirname "$0")/zig-src"
 
+MODE="${1:-llvmgen}"
+case "$MODE" in
+    llvmgen) PREFIX=build/stage3-llvmgen; EXTRA=""; J="-j16";;
+    native)  PREFIX=build/stage3;         EXTRA=""; J="-j16";;
+    llvm)    PREFIX=build/stage3;         EXTRA="-Denable-llvm"; J="-j6";;
+    *) echo "usage: build-fast.sh [llvmgen|native|llvm]"; exit 1;;
+esac
+
 GCC_MAJOR="$(gcc -dumpversion 2>/dev/null | cut -d. -f1)"
 if [ -n "$GCC_MAJOR" ] && [ "$GCC_MAJOR" -ge 16 ] 2>/dev/null; then
     TARGET_ARGS="-Dtarget=x86_64-linux-gnu.2.39 -Dcpu=x86_64"
@@ -29,11 +46,11 @@ else
     echo "=== [$(date '+%F %T')] gcc ${GCC_MAJOR:-?}: native target ==="
 fi
 
-echo "=== [$(date '+%F %T')] zig2 build stage3 增量 ==="
-time build/zig2 build --prefix build/stage3 --zig-lib-dir lib \
+echo "=== [$(date '+%F %T')] zig2 build ${PREFIX} 增量 (mode=${MODE}) ==="
+time build/zig2 build --prefix "$PREFIX" --zig-lib-dir lib \
     -Dversion-string=0.15.2 ${TARGET_ARGS} \
     -Dconfig_h=build/config.h -Dno-langref \
-    -j16 -Doptimize=Debug
+    $J -Doptimize=Debug $EXTRA
 echo "=== [$(date '+%F %T')] BUILD_DONE ==="
-ls -la build/stage3/bin/zig
-build/stage3/bin/zig version
+ls -la "$PREFIX/bin/zig"
+"$PREFIX/bin/zig" version

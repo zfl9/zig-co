@@ -8,57 +8,59 @@
 
 | 环节 | 优化前 | 优化后 | 手段 |
 |---|---|---|---|
-| 编译器全量构建(改 src) | 7-8 分钟 | **4m17s** | build-fast.sh 去掉 `-Denable-llvm`(只带自研后端) |
+| 编译器自身生成后端 | native x86_64（Debug） | **LLVM codegen（Debug）** | build-fast.sh 默认 `llvmgen` 模式（`-Duse-llvm`） |
+| 编译用户代码（minN.zig 测试） | ~9.4s | **~3.05s（快 3 倍）** | 同上（LLVM 即使 -O0 也有指令选择优化） |
+| 编译器全量构建(改 src) | 4-7 分钟 | 4-7 分钟（llvmgen 首次约 8-10 分钟） | build-fast.sh 增量 |
 | 语法验证(改 Parse/AstGen 后) | (无) | **0.03s** | `zig ast-check` |
-| 编译正确性验证 | 10s(build-exe) | **~5s** | `-fno-emit-bin`(跳过链接) |
-| 完整编译+运行 | 10s | 10s | `build-exe`(需要运行时) |
+| 编译正确性验证 | 10s(build-exe) | **~3s** | `-fno-emit-bin`(跳过链接) |
 | 缓存 | 每次 `rm -rf ~/.cache/zig` | **不清**(编译器哈希变自动失效) | 仅 ZIR 布局变更才清 |
 
-配套脚本:`work/test.sh`(见 §3)。
+配套脚本:`work/test.sh`(见 §3)、`work/build-fast.sh`(见 §1)。
+完整实验记录与数据:`docs/compiler-perf.md`。
 
 ## 1. 构建循环(改编译器源码后)
 
 ### 1.1 现状与瓶颈
 
 - 主构建命令:`./work/build-fast.sh`(zig2 官方编译器增量构建 stage3)
-- 改 `Sema.zig`(3 万行)一行 ≈ **4m23s**;改 `Zcu.zig`(小文件)≈ **8m12s**
+- **三模式(2026-08-16)**:`llvmgen`(默认,LLVM 生成自身→stage3-llvmgen)/
+  `native`(自研→stage3)/`llvm`(-Denable-llvm→stage3)
+- 改 `Sema.zig`(3 万行)一行 ≈ 4-7 分钟(llvmgen 模式增量耗时待实测);
+  改 `Zcu.zig`(小文件)≈ 8m12s(native)
 - `-j6` vs `-j16`(20 核机器)无差异 → 瓶颈不是并行度,而是:
-  **单文件重分析 + 400MB+ 可执行文件的链接**
+  **单文件重分析 + 大二进制链接**
 - zig2 的增量缓存是"文件级 + import 依赖传播":改 `Zcu.zig`(被 Sema/PerThread
   等广泛 import)→ 依赖者全量重编,反而比改 Sema.zig 慢
 
-**结论:zig2 增量对编译器源码的加速有限;去掉 LLVM 是最有效的一刀。**
+**2026-08-16 定案:日常主力 = llvmgen 模式**(Debug 可调试 + LLVM 生成自身快 3 倍,
+44/44 全绿,详见 docs/compiler-perf.md)。
 
-### 1.2 去掉 LLVM 后端(已落实,2026-08-15)
+### 1.2 三模式构建(2026-08-16 落实)
 
-`work/build-fast.sh` 中:
 ```bash
-# 之前(带 LLVM):
-build/zig2 build ... -Denable-llvm -Dconfig_h=build/config.h -Dno-langref -j6 -Doptimize=Debug
-# 现在(只带自研 x86_64 后端):
-build/zig2 build ... -Dconfig_h=build/config.h -Dno-langref -j16 -Doptimize=Debug
+work/build-fast.sh              # llvmgen 默认: -Duse-llvm, 输出 build/stage3-llvmgen
+work/build-fast.sh native       # 自研后端, 输出 build/stage3
+work/build-fast.sh llvm         # -Denable-llvm, 输出 build/stage3 (LLVM 用户后端对照)
 ```
 
-效果:
-- 全量构建 **7-8 分钟 → 4m17s**;stage3 二进制 477MB → 457MB
-- **自研后端对 z 原语全测试兼容**(12+ 用例 Debug + ReleaseFast 全绿,
-  含 z_call 嵌套/帧 locals/综合场景)——见 `examples/` 与 /tmp 测试矩阵
-- 编译用户代码时自研后端可正常工作(0.15 的 x86_64 后端较完整)
-
-备份:`work/build-fast.sh.llvm`(需要 LLVM 后端对照/排查时恢复用)。
-`work/build.sh`(cmake 全量,首次构建)保留 LLVM(`ZIG_SHARED_LLVM=on`)作为对照。
+**llvmgen 模式关键点**:
+- `-Duse-llvm` → zig2 用 LLVM 后端生成 stage3/zig 二进制自身(不是 -Denable-llvm!)
+- 不带 `-Denable-llvm` → 生成的 zig 无 LLVM 用户后端(用户代码仍走自研后端)
+- 产物 101MB(vs native 458MB);全矩阵 44/44 全绿
+- 后端选项注意:**`-fllvm` 小写**(大写 -fLLVM 报 unrecognized);zig2 自带 LLVM 后端能力
 
 **注意事项(踩过的坑)**:
 - 自研后端对"帧槽指针"的 DWARF 调试信息(genLocalDebugInfo)不支持 →
   z_fn 里跳过了 dbg 指令(一期,见 progress.md 帧 locals 一节)
-- 若遇到自研后端不支持的新 AIR 形态,先用 `build-fast.sh.llvm` 对照
+- 若遇到自研后端不支持的新 AIR 形态,先用 `work/build-fast.sh llvm` 对照
   (确认是后端能力问题还是 z 实现 bug)
 
 ### 1.3 为什么不用 ReleaseFast 的 stage3
 
 - stage3(Debug)构建:zig2 编译它时 Debug 优化少 → 构建快
-- stage3(Debug)运行(编译用户代码):慢一些(测试 ~10s)
-- 权衡:构建是主要耗时(每天几十轮 × 4-5 分钟),Debug 更优
+- stage3(Debug)运行(编译用户代码):llvmgen 模式 ~3s(native 9.4s)
+- ReleaseSafe/ReleaseFast 曾被考虑,但存在 panic 堆栈信息缺陷(debug 信息默认被
+  strip、no-strip 有 bug,2026-08-16 调研) → 优先 LLVM codegen 路线
 - Debug 的断言/panic 消息对排查 z 实现问题(坑 12 等)不可替代
 
 ## 2. 测试循环(编译用户代码)
@@ -112,15 +114,17 @@ work/test.sh <file.zig> --release   # ReleaseFast
 ## 4. 关联记录
 
 - 坑 8/8b:ZIR 布局变更清缓存;坑 14/15/19:target 与 LLVM 链接
+- 编译器自身性能实验(LLVM-gen vs native):`docs/compiler-perf.md`
 - 帧 locals 实现与坑 36/37(regenerateZFnLoads 需自己 put inst_map):
   见 `docs/progress.md` 尾部
-- 测试矩阵:min5-min26 覆盖 z_yield/z_call/@zResume/@zResult/帧 locals/
-  多 z_call 点/嵌套/综合场景;`examples/hello_z.zig`、`examples/zcall_nested.zig`
+- 测试矩阵:min1-min43 + minz 覆盖 z_yield/z_call/@zResume/@zResult/帧 locals/
+  多 z_call 点/嵌套/综合场景/分支内 z_call/循环内 z_call;`examples/hello_z.zig`
 
 ## G4 之后:LLVM 版构建(2026-08-16)
 
-- `work/build-fast.sh.llvm`(带 `-Denable-llvm`,LLVM 20 动态链接)——G4 验证用
-  - 增量构建 ≈ 4m20s(与无 LLVM 版接近;477MB 二进制)
-  - LLVM 版二进制备份:`work/zig-llvm-bin`(无 LLVM 构建会覆盖 stage3/bin/zig)
+- `work/build-fast.sh llvm`(带 `-Denable-llvm`,LLVM 20 动态链接)——G4 验证用
+  - 增量构建 ≈ 4m20s(与无 LLVM 版接近;478MB 二进制)
+  - LLVM 版二进制备份:`work/zig-llvm-bin`(native/llvm 构建会覆盖 stage3/bin/zig)
   - 用 LLVM 版跑 tests/:用户代码走 LLVM 后端(blockaddress + indirectbr)
-- 无 LLVM 版(stage3/bin/zig)仍为日常迭代主力(链接快,自研 x86_64 后端)
+- 日常主力 = llvmgen(stage3-llvmgen/bin/zig):LLVM 生成自身 + 自研用户后端,
+  编译用户代码 3.05s(native 9.4s),见 docs/compiler-perf.md

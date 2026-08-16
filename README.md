@@ -27,6 +27,11 @@
 ```
 docs/
   design.md                ★ 设计思路与核心算法（从这份开始读）
+  progress.md              实施日志（全部坑 + 阶段成果）
+  compiler-perf.md         编译器自身性能实验（LLVM-gen vs native，日常主力切换）
+  workflow-optimization.md 构建/测试循环优化（三模式构建 + 测试脚本）
+  build-guide.md           环境搭建与构建指南（cmake 全量 + build-fast 增量）
+  step3-plan.md / execution-model.md / discussion-ztask-realignment.md ...
   llvm/
     Coroutines-20.x.rst    LLVM 协程文档（zig 0.15.2 = LLVM 20.1.2 对应版本）
     Coroutines-main.md / Coroutines.html / Coroutines-19.x.rst
@@ -36,6 +41,15 @@ ref/
   zig-0.10.1/              stage1 自研 async 实现源码（codegen/ir/analyze）
   zig-history/             async 历史考古（0.3–0.4 LLVM coro / 0.5 起自研 / 0.11 移除）
   gcc/                     GCC 13/16 coroutines.cc（前端状态机 lowering 参考）
+work/
+  build-fast.sh            三模式增量构建（llvmgen 默认主力 / native / llvm）
+  build.sh                 cmake 全量构建（首次/重建 zig2 用）
+  test.sh                  快速测试循环（编译验证/运行/ast-check）
+  zig-src/                 修改过的 zig 0.15.2 源码树（stage3 产物在其 build/ 下）
+  zig-llvm-bin             LLVM 用户后端版二进制备份（478MB，git 忽略）
+tests/                     min1-min43 + minz（z 原语测试矩阵，run-all 脚本在 /tmp）
+examples/                  z 语言示例
+zig -> work/zig-src/build/stage3-llvmgen/bin/zig（符号链接，日常主力）
 ```
 
 ## 原型验证结论（docs/llvm/proto/README.md）
@@ -55,10 +69,11 @@ ref/
       —— **2026-08-14 完成，构建全绿**（见 docs/progress.md）
 - [ ] 阶段 1 步骤 3：Sema（z_fn 标记链已就位；z_yield 帧机制实现中，见 docs/step3-plan.md）
 
-## 实施进度（2026-08-14）
+## 实施进度（2026-08-14 起）
 
-**语法层 100% 完成**：z 家族四关键字（z_fn/z_yield/z_call/z_spawn）全链路
-（tokenizer → Parse → Ast → AstGen → ZIR）解析通过，stage3 自举构建全绿。
+语法层全链路 + Sema 计算 goto 架构 + 双后端（x86_64 自研 / LLVM）z 原语全绿；
+块内 z_call/循环内 z_call 支持（zWalk 递归扫描）。
+详细进度与坑见 `docs/progress.md`（当前最新：坑 43 分支内提升限制）。
 
 ```zig
 z_fn counter(limit: u32) void {   // z_fn：可挂起函数
