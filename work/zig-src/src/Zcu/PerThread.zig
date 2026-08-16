@@ -3171,20 +3171,15 @@ fn setupZFnDispatch(sema: *Sema, inner_block: *Sema.Block) Zcu.SemaError!void {
     try inner_block.instructions.append(gpa, bitcast_idx);
     sema.z_frame_ptr = bitcast_idx.toRef();
 
-    // 2. self.index pointer (usize, field index 0). The pointer lives in the
-    //    prologue so that every suspend point can store into it.
+    // 2. self.index pointer (usize, named field — field 0 is the root
+    //    pointer). The pointer lives in the prologue so that every suspend
+    //    point can store into it.
     try sema.z_frame_ty.resolveLayout(pt);
-    const index_ptr_ty = try pt.singleMutPtrType(Type.usize);
-    const index_ptr: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
-    try sema.air_instructions.append(gpa, .{
-        .tag = .struct_field_ptr_index_0,
-        .data = .{ .ty_op = .{
-            .ty = Air.internedToRef(index_ptr_ty.toIntern()),
-            .operand = sema.z_frame_ptr,
-        } },
-    });
-    try inner_block.instructions.append(gpa, index_ptr);
-    sema.z_index_ptr = index_ptr.toRef();
+    const frame_struct = zcu.typeToStruct(sema.z_frame_ty).?;
+    const index_name = try ip.getOrPutString(gpa, pt.tid, "index", .no_embedded_nulls);
+    const index_field_idx = frame_struct.nameIndex(ip, index_name).?;
+    const index_ptr = try addStructFieldPtrInst(sema, inner_block, sema.z_frame_ptr, index_field_idx, try pt.singleMutPtrType(Type.usize));
+    sema.z_index_ptr = index_ptr;
 
     // 2b. Frame locals slot pointers (frame.locals.l{i}); the pointers live
     //     in the prologue so that every segment/range can reference them
@@ -3193,7 +3188,6 @@ fn setupZFnDispatch(sema: *Sema, inner_block: *Sema.Block) Zcu.SemaError!void {
     const local_tys = zcu.z_fn_local_tys.get(@intFromEnum(fn_tracked)) orelse &.{};
     if (local_tys.len != 0) {
         try sema.z_frame_ty.resolveLayout(pt);
-        const frame_struct = zcu.typeToStruct(sema.z_frame_ty).?;
         const locals_name = try ip.getOrPutString(gpa, pt.tid, "locals", .no_embedded_nulls);
         const locals_idx = frame_struct.nameIndex(ip, locals_name).?;
         const locals_field_ty = Type.fromInterned(frame_struct.field_types.get(ip)[locals_idx]);
@@ -3333,7 +3327,8 @@ fn finalizeZFnDispatch(sema: *Sema, inner_block: *Sema.Block) Zcu.SemaError!void
     const labels = sema.z_suspend_labels.items;
     try sema.air_extra.ensureUnusedCapacity(sema.gpa,
         @typeInfo(Air.IndirectJump).@"struct".fields.len + labels.len +
-            sema.z_exit_jumps.items.len * (@typeInfo(Air.IndirectJump).@"struct".fields.len + 1));
+            sema.z_exit_jumps.items.len * (@typeInfo(Air.IndirectJump).@"struct".fields.len + 1) +
+            sema.z_cancel_jumps.items.len * (@typeInfo(Air.IndirectJump).@"struct".fields.len + 1));
     // Back-fill the entry indirect_jump's target list with the resume labels
     // (in analysis order: l0, z_yield/z_call labels, then the done label).
     const payload = sema.addExtraAssumeCapacity(Air.IndirectJump{ .targets_len = @intCast(labels.len) });
@@ -3347,6 +3342,17 @@ fn finalizeZFnDispatch(sema: *Sema, inner_block: *Sema.Block) Zcu.SemaError!void
         const p = sema.addExtraAssumeCapacity(Air.IndirectJump{ .targets_len = 1 });
         sema.air_extra.appendAssumeCapacity(@intCast(@intFromEnum(exit_idx)));
         sema.air_instructions.items(.data)[@intFromEnum(ej.jump)].pl_op.payload = p;
+    }
+
+    // Each cancellation jump: label_addr(ldone).target = last done label;
+    // jump.targets = [same]. The done label is the last one emitted by
+    // analyzeRet (all are equivalent: they fall into `ret 1`).
+    const done_idx = sema.z_done_label_inst;
+    for (sema.z_cancel_jumps.items) |cj| {
+        sema.air_instructions.items(.data)[@intFromEnum(cj.addr)].label_addr.target = done_idx;
+        const p = sema.addExtraAssumeCapacity(Air.IndirectJump{ .targets_len = 1 });
+        sema.air_extra.appendAssumeCapacity(@intCast(@intFromEnum(done_idx)));
+        sema.air_instructions.items(.data)[@intFromEnum(cj.jump)].pl_op.payload = p;
     }
 }
 
