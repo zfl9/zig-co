@@ -116,3 +116,11 @@ work/test.sh <file.zig> --release   # ReleaseFast
   见 `docs/progress.md` 尾部
 - 测试矩阵:min5-min26 覆盖 z_yield/z_call/@zResume/@zResult/帧 locals/
   多 z_call 点/嵌套/综合场景;`examples/hello_z.zig`、`examples/zcall_nested.zig`
+
+## G4 之后:LLVM 版构建(2026-08-16)
+
+- `work/build-fast.sh.llvm`(带 `-Denable-llvm`,LLVM 20 动态链接)——G4 验证用
+  - 增量构建 ≈ 4m20s(与无 LLVM 版接近;477MB 二进制)
+  - LLVM 版二进制备份:`work/zig-llvm-bin`(无 LLVM 构建会覆盖 stage3/bin/zig)
+  - 用 LLVM 版跑 tests/:用户代码走 LLVM 后端(blockaddress + indirectbr)
+- 无 LLVM 版(stage3/bin/zig)仍为日常迭代主力(链接快,自研 x86_64 后端)
