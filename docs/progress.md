@@ -711,35 +711,37 @@ condbr 的 else_body 检查 break 时**匹配目标块**（`Zir.Inst.Break.block
 
 ---
 
-## 计算 goto 工程优化空间（backlog，2026-08-17 记录）
+## 计算 goto 工程优化空间（backlog，2026-08-17 两轮评估）
 
-> 架构层面已无更好方案（计算 goto = 行业收敛形态：GCC coroutines.cc /
-> zig 0.5-0.10 stage1 / ztask 宏同构；LLVM coro 因帧大小 comptime 循环依赖
-> 否决；switch 分段=空间切分已试错放弃，坑 19-43）。以下为工程细节优化
-> 项，按价值排序，语义功能（P0 事件系统/取消传播）落地后排期。
+> 架构层面已无更好方案（计算 goto = 行业收敛形态；LLVM coro 否决；
+> switch 分段已试错放弃）。首轮评估后**两项降级**（见下），当前真正的
+> 优先是功能开发（P0 事件系统）。
 
-1. **指针派生扁平化**（可量化收益，推荐）：当前每个挂起点 label / 挂起动作 /
-   return 都重复同一条派生链（bitcast `self` → fieldPtr frame → ... 3-5 条
-   AIR 指令），挂起点多时 AIR 膨胀。改为：入口 fallthrough 后将派生结果
-   `store` 进帧的一个槽（如 `self_derived`），label 后统一 `load`——
-   挂起点从 O(N×派生链) 降为 O(N×1 load)。代价：一个帧槽字段（约 8B）。
+### 已降级/不做
 
-2. **恢复点相对偏移**（gap-analysis 已列）：当前帧 index 槽存 `usize`
-   绝对地址（8B）；可学 ztask 用 int32 相对偏移 + 基址（4B），同进度
-   小、可打包位域、与 ASLR 无关。
+- **1 (降级, 首轮误判: 不可行) 指针派生扁平化**: 原以为"入口派生一次存帧槽、
+  label 后统一 load"可省重复派生链。**障碍 = 帧是值类型会被移动**（z_spawn
+  帧值返回 analyzeLoad → memcpy 到调用者变量; z_call 子帧构造同理）——帧内
+  缓存的"自身指针"移动后指向旧地址失效。派生链从 self（每次调 actor 有效）
+  重派生的设计正是为免疫移动。修复需侵入所有移动点（memcpy 后修指针），
+  而收益仅 AIR 体积（bitcast/fieldPtr 后端是 lea 算地址, 运行成本≈0）——
+  **性价比极低, 放弃**。
+- **2 (降级) 恢复点相对偏移 u32**: 帧槽 8B→4B + 调试可读。但入口 indirect_jump
+  仍要绝对地址 → 每次入口要加回基址（多算术指令）; 且入口"首次跳 l0"算术
+  hack（G5）已工作。收益（帧 4B）不抵指令开销, **仅当调试可读性驱动时再做**。
+- **4 精确 label 汇合 live 分析**: 靠"重派生规避"保守但正确, 不做。
 
-3. **挂起动作折叠**：`label_addr + store + indirect_jump` 三元组可折叠为
-   专用 AIR 指令（如 `z_suspend{label_idx}`）让后端一次生成
-   （lea+mov+jmpr）——降低 Sema 样板。权衡：z 专用指令进入通用 AIR，
-   与"通用原语"哲学相反，风格取舍，暂缓。
+### 暂缓
 
-4. **精确 label 汇合 live 分析**：当前靠"重派生规避"（保守但正确）。
-   精确分析收益小、风险大（重派生已 O(1)），**建议不做**。
+- **3 挂起动作折叠（专用 z_suspend AIR 指令）**: 需全链路（Air/Liveness/
+  x86/LLVM）新增指令 + 与"通用原语"哲学冲突 + 事件系统落地后挂起动作还要
+  扩展（事件槽/取消）——待 P0 稳定后再评估。
 
-5. **统一出口命名对称化**（2026-08-17 用户提出，建议采纳）：函数尾
-   `ldone: ret 1`（完成信号）/ `lexit: ret 0`（挂起信号）——l 前缀是
-   汇编 local label 惯例，与恢复点标签 l0..lk 统一命名空间，建议保留；
-   但 `lexit` 的 exit 语义偏泛，改 **`lyield`** 与 `ldone` 语义成对
-   （done=正常完成出口 / yield=挂起出口）。变量名同步：
-   `z_exit_label_inst` → `z_yield_label_inst`、`z_exit_jumps` →
-   `z_yield_jumps`（finalize 回填处）。
+### 低成本高价值（建议尽快）
+
+- **S1 过时文案清理**: `checkZFnCrossSuspendUse`（Sema.zig:33397）报错信息
+  仍为 "frame locals come in a later phase"——帧 locals 已实现（坑 36/37），
+  文案过时; 且需确认行为（推断类型局部变量跨挂起 = 报错 or 自动提升?）。
+- **S2 补测试矩阵**: 块内挂起组合（if+loop+switch 混合/循环内 defer 交错/
+  取消传播嵌套/z_call 结果跨双层挂起）——计算 goto 天然支持, 但覆盖率
+  可按可证正确性补齐。
