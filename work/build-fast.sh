@@ -31,11 +31,13 @@ cd "$(dirname "$0")/zig-src"
 
 MODE="${1:-llvmgen}"
 case "$MODE" in
-    llvmgen) PREFIX=build/stage3-llvmgen; EXTRA="-Duse-llvm"; J="-j16";;
-    native)  PREFIX=build/stage3;         EXTRA=""; J="-j16";;
-    llvm)    PREFIX=build/stage3;         EXTRA="-Denable-llvm"; J="-j6";;
+    llvmgen) PREFIX=build/stage3-llvmgen; EXTRA="-Duse-llvm";;
+    native)  PREFIX=build/stage3;         EXTRA="";;
+    llvm)    PREFIX=build/stage3;         EXTRA="-Denable-llvm";;
     *) echo "usage: build-fast.sh [llvmgen|native|llvm]"; exit 1;;
 esac
+# 并行度统一 -j6（实测 -j6/-j16 无差异，瓶颈是单文件重分析+链接；
+# -j6 对 8-16G 内存机器更友好）
 
 GCC_MAJOR="$(gcc -dumpversion 2>/dev/null | cut -d. -f1)"
 if [ -n "$GCC_MAJOR" ] && [ "$GCC_MAJOR" -ge 16 ] 2>/dev/null; then
@@ -50,7 +52,7 @@ echo "=== [$(date '+%F %T')] zig2 build ${PREFIX} 增量 (mode=${MODE}) ==="
 time build/zig2 build --prefix "$PREFIX" --zig-lib-dir lib \
     -Dversion-string=0.15.2 ${TARGET_ARGS} \
     -Dconfig_h=build/config.h -Dno-langref \
-    $J -Doptimize=Debug $EXTRA
+    -j6 -Doptimize=Debug $EXTRA
 echo "=== [$(date '+%F %T')] BUILD_DONE ==="
 ls -la "$PREFIX/bin/zig"
 "$PREFIX/bin/zig" version

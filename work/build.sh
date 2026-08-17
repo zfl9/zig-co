@@ -44,7 +44,7 @@ cmake -B build -DCMAKE_PREFIX_PATH=$LLVM_PREFIX -DCMAKE_BUILD_TYPE=Release -DZIG
 echo "=== [$(date '+%F %T')] cmake build: zig2 (C++) + stage3 (zig2 build) ==="
 # stage3 的 custom command 无 DEPENDS(坑1): 手动删产物强制重建
 rm -rf build/stage3/bin
-cmake --build build -j 8
+cmake --build build -j 6
 
 echo "=== [$(date '+%F %T')] BUILD_DONE ==="
 ls -la build/stage3/bin/zig
