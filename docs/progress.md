@@ -745,3 +745,55 @@ condbr 的 else_body 检查 break 时**匹配目标块**（`Zir.Inst.Break.block
 - **S2 补测试矩阵**: 块内挂起组合（if+loop+switch 混合/循环内 defer 交错/
   取消传播嵌套/z_call 结果跨双层挂起）——计算 goto 天然支持, 但覆盖率
   可按可证正确性补齐。
+
+---
+
+## 坑 46：取消传播绕过 defer 展开（2026-08-17 S2 测试暴露）
+
+**现象**：`tests/cancel-defer-mixed.zig`（z_call 挂起期间 @cancel → 恢复后取消传播提前
+完成）——预期 defer **应执行**（ztask 的 `z__do_return` = return true，C++ 析构执行；
+正是 zcall-defer 语义的取消版），实测 **defer 不执行**（输出 t:11 无 "d1 "）。
+
+**根因**：zig 的 defer 展开 = **AstGen 在 return/作用域出口指令流中生成**（ZIR 层内联
+逆序序列，Sema 只是照常分析）；正常 return 走 analyzeRet 时已"流过"defer 展开指令 ✓
+（zcall-defer 实测 d3 d2 d1）。**取消传播（Sema.zig:8367 附近）是 Sema 自定义路径**：
+`label_addr(ldone) + store index + indirect_jump` 直跳函数尾——**物理上跳过 ZIR 指令流
+中的 defer 展开代码**。
+
+**影响**：被取消任务可能泄漏资源（fd/内存等 sync 清理）。ztask 行为 = 析构执行。
+
+**修复方向（建议与取消传播语义完善同批做）**：
+- 方案 A：取消传播不直跳 ldone，改为触发"当前位置的退出流程"——Sema 有 block 退出
+  /deferred 动作机制（需调研 z_fn 定制路径如何接入）
+- 方案 B：defer 展开从 AstGen 移到 Sema z_fn 路径（改动大，风险高，不推荐）
+- 方案 C：取消传播生成"去往 ldone 的途中执行 defer"——但 Sema 层无法重建 AstGen
+  的 defer 序列（指令流已定）——不可行
+  
+**结论**：留待取消语义完善（P1）处理，已归档测试 `tests/cancel-defer-mixed.zig`
+（当前输出 t:11 无 d1 = 已知行为）。
+
+---
+
+## 坑 47（调查中）：推断类型变量跨挂起检查疑似失效（2026-08-17 晚 S1 验证暴露）
+
+**现象**：S1 文案验证时发现——
+- `var a = z_call leaf(); a += 1; @yield(); return a;`（推断类型 var + 跨挂起 use）**编译通过**（期望报错）
+- `const a = 1 + 2; @yield(); return a;` 编译通过 = **合理**（comptime 常量折叠，无 alloc）
+- `var x: u32 = 1`（显式类型）走帧槽 = 正确路径 ✓
+- `tests/locals-cross-yield.zig`（显式+const z_call 提升）编译通过 ✓ 正常
+
+**机制回顾**（为什么应该报错）：
+- `zirAllocInferred`（Sema.zig:5324）在 z_fn 里 `z_alloc_seq.put(result_index.toRef(), z_yield_seq)`（定义时挂起序号）
+- `checkZFnCrossSuspendUse`（33397）在 `analyzeLoad`（32217）：`z_yield_seq > alloc_seq` → 报错
+- 坑 35 曾实测 min22 正确报错；坑 36/37（帧 locals）+ 坑 38-42（const 提升）之后疑似悄然失效
+
+**已排除**：
+- `zirResolveInferredAlloc`（5410 后）是**原地**将 inferred_alloc 改成 `.alloc`（同一指令索引 → ptr ref 不变 → z_alloc_seq 应命中）——不是"新指令替换"导致 miss
+
+**待查线索（回家继续）**：
+1. z_call 的 seq++ 时机：坑 35 说"z_call 的 seq++ 推迟到边界记录后"——检查 `var a = z_call leaf()` 的 alloc 登记时 seq 是否**已经是 1**（z_call 先 ++ 使 alloc_seq=1，后续 y=2 > 1 仍应报……除非 return 时 seq=1？）
+2. `return a` 的 load 是否走 analyzeLoad 的 check 路径——z_fn 自定义返回（storeZFrameResult → coerceExtra）可能不经 analyzeLoad
+3. 重放路径的"单指令重分析"对 seq 的影响（重放时 seq 已 ≥2，若检查在重放路径触发会误报——可能也因此被有意绕开？）
+4. 用 git log 回溯：坑 36/37（8f663756 附近）commits 里检查如何变化
+
+**影响**：若检查确实失效，推断类型 var 跨挂起 = **静默错误代码**（重放读到垃圾值）——优先级 P0 级（正确性问题，比事件系统更急）。验证方法：构造运行时用例（var 跨挂起 + 计算，对比值与预期）。

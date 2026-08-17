@@ -33404,7 +33404,7 @@ fn checkZFnCrossSuspendUse(
     if (sema.z_yield_seq == 0) return;
     const alloc_seq = sema.z_alloc_seq.get(ptr) orelse return;
     if (sema.z_yield_seq > alloc_seq) {
-        return sema.fail(block, src, "local variable used across a suspend point is not supported yet (frame locals come in a later phase)", .{});
+        return sema.fail(block, src, "inferred-typed local used across a suspend point is not supported yet; give it an explicit type to lift it into the frame (e.g. `var x: T = ...`)", .{});
     }
 }
 
