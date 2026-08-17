@@ -27,7 +27,7 @@
 ## P0:事件系统(ztask 的灵魂)
 
 设计(Q3/Q10 定案):
-- root 模块 `pub const task_options: zco.TaskOptions = .{ .event_ty = MyEvent }`
+- root 模块 `pub const task_options: std.builtin.TaskOptions = .{ .event_ty = MyEvent }`
   (类似 std_options;全局统一事件类型 T)
 - `@yield()` 返回 T(挂起后恢复时读帧.event 槽)
 - `@resume(rt, event)` 传事件(存帧.event 槽 → 推进)
@@ -35,7 +35,8 @@
 - 帧类型加 `event` 字段(有事件时)
 
 实现要点:
-1. zco.TaskOptions 定义(用户 import 或内联类型——编译器按形状识别)
+1. std.builtin.TaskOptions 定义(fork 的 lib/std/std/builtin.zig, 编译器
+   与 std 共享的契约类型——编译器直接 import, 免按形状识别)
 2. Sema 懒读 root 模块 task_options decl(Zcu 级缓存)
 3. synthesizeZFnFrameType 加 event 字段
 4. zirSuspendBlock:@yield 的返回值 = l_k 后 load(帧.event)
