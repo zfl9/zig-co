@@ -143,11 +143,20 @@ z_entry_snap: ?struct {
     tracking: []InstTracking,
 } = null,
 z_entry_snap_saved: bool = false,
+
+/// True once the first resume label (l0) has been processed; the refresh
+/// fix applies only to later (resume) labels, not l0 itself.
+z_first_label_done: bool = false,
 /// True while generating a cond_br branch body. Resume labels inside a
 /// branch must NOT reset the allocation state: the branch's own
 /// saveState/restoreState machinery manages values across the branch, and a
 /// reset would desync its register tracking (verifyMaterialize failure).
 z_in_branch: bool = false,
+
+/// True for z_fn actors (their AIR has computed-goto resume labels), used to
+/// apply the multi-frame resume-slot fix in airArg (坑: alternate-driving
+/// value corruption).
+fn_is_z: bool = false,
 /// z_fn computed goto: label anchors (AIR label instruction -> MIR anchor
 /// instruction index). airLabel records the anchor (a nop); airLabelAddr
 /// records the lea relocation. Both are resolved at the end of genMainBody
@@ -2250,6 +2259,15 @@ fn genMainBody(
     const ip = &zcu.intern_pool;
 
     const main_body = cg.air.getMainBody();
+    {
+        const tags = cg.air.instructions.items(.tag);
+        for (main_body) |body_inst| {
+            if (tags[@intFromEnum(body_inst)] == .label) {
+                cg.fn_is_z = true;
+                break;
+            }
+        }
+    }
     const air_args_body = main_body[0..air_arg_count];
     try cg.genBody(air_args_body);
 
@@ -182122,6 +182140,8 @@ fn airBitCast(self: *CodeGen, inst: Air.Inst.Index) !void {
 
     const result = result: {
         const src_mcv = try self.resolveInst(ty_op.operand);
+        // (z_fn self-bitcast fix lives in airLabel: the entry derivation loads
+        // from the prologue slot at every resume; nothing needed here)
         if (dst_ty.isPtrAtRuntime(zcu) and src_ty.isPtrAtRuntime(zcu)) switch (src_mcv) {
             .lea_frame => break :result src_mcv,
             else => if (self.reuseOperand(inst, ty_op.operand, 0, src_mcv)) break :result src_mcv,
@@ -183391,6 +183411,8 @@ fn airLabel(self: *CodeGen, inst: Air.Inst.Index) !void {
     if (!self.z_entry_snap_saved) {
         // The first label (l0) marks the end of the entry dispatch: snapshot
         // the allocation state (tracking + register map) for resume points.
+        // (z_fn multi-frame fix: the slot refresh happens after the reset
+        // branch below; the snapshot itself is taken verbatim here.)
         const len: u32 = @intCast(self.inst_tracking.count());
         const tracking = try self.gpa.alloc(InstTracking, len);
         @memcpy(tracking, self.inst_tracking.values()[0..len]);
@@ -183401,12 +183423,36 @@ fn airLabel(self: *CodeGen, inst: Air.Inst.Index) !void {
             .tracking = tracking,
         };
         self.z_entry_snap_saved = true;
+        self.z_first_label_done = true;
     } else if (!self.z_in_branch) {
         try self.resetZEntryState();
     }
+    // z_fn multi-frame fix (坑: alternate-driving value corruption): the
+    // z_call-resume / suspend-resume derivation chains are spilled to a
+    // stack slot (stack_frame+8 in practice); a resume that skips the
+    // branch-construction write reads the *previous* task's stale value.
+    // Refresh the slot from the entry self argument at every resume label
+    // (the entry dispatch re-ran, so [stack_frame+0] holds the current
+    // frame pointer). Must run for branch-inner labels too (z_in_branch),
+    const refresh_slot = self.fn_is_z and self.z_first_label_done;
     try self.asmOpOnly(.{ ._, .nop });
     const anchor: u32 = @intCast(self.mir_instructions.len - 1);
     try self.z_label_anchors.put(self.gpa, inst, anchor);
+    // z_fn multi-frame fix (坑: alternate-driving value corruption): the
+    // suspend-resume derivation chains are spilled to a stack slot
+    // (stack_frame+8); a resume that skips the branch-construction write
+    // would read the *previous* task's stale value. Refresh the slot from
+    // the entry self argument here, *after* the nop anchor, so a
+    // computed-goto resume into this label executes it too. Uses a temp
+    // register (register-manager owned) to avoid clobbering straight-line
+    // values.
+    if (refresh_slot) {
+        const tmp_reg = try self.copyToTmpRegister(.usize, .{ .load_frame = .{ .index = .stack_frame, .off = 0 } });
+        try self.asmMemoryRegister(.{ ._, .mov }, .{
+            .base = .{ .frame = .stack_frame },
+            .mod = .{ .rm = .{ .size = .qword, .disp = 8 } },
+        }, tmp_reg);
+    }
     return self.finishAir(inst, .none, .{ .none, .none, .none });
 }
 

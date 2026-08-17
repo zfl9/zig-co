@@ -24,4 +24,5 @@ pub fn main() void {
         n += 1;
     }
     std.debug.print("t:{d}{d}\n", .{ n, sig });
+    if (rt.result != 5) @panic("value mismatch");
 }

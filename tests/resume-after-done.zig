@@ -12,4 +12,5 @@ pub fn main() void {
     const s3 = @resume(rt);
     const s4 = @resume(rt);
     std.debug.print("t:{d}{d}{d}{d}\n", .{ s1, s2, s3, s4 });
+    if (rt.result != 7) @panic("value mismatch");
 }

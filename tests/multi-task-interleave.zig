@@ -35,4 +35,6 @@ pub fn main() void {
         if (sa == 1 and sb == 1) break;
     }
     std.debug.print("t:{s}\n", .{out[0..n]});
+    if (ra.result != 10) @panic("value mismatch");
+    if (rb.result != 20) @panic("value mismatch");
 }

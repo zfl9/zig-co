@@ -844,3 +844,49 @@ condbr 的 else_body 检查 break 时**匹配目标块**（`Zir.Inst.Break.block
 ### 重要修正：z_spawn 语义
 z_spawn **立即执行到第一个挂起点**（ztask 调度器首发语义）——所有信号序列
 以此为基准（此前多轮期望值计算错误, 现测试注释均已按此修正）。
+
+---
+
+## 值断言专项 + 坑 50（多任务交替帧指针污染）（2026-08-18 凌晨）
+
+### 值断言补测（44 个测试全部加入返回值校验）
+`run-all.sh` 原本只检查退出码——print 输出不被核对，**值正确性完全没锁**。
+本轮给 44 个测试补 `if (rt.result != 期望) @panic(...)`（借助帧 struct 的
+`.result` 字段，z_spawn 返回帧值）。**立即抓到 5 个真 bug/隐患**（见下）。
+
+### 坑 50（新, 最隐蔽）：多任务交替驱动 → 帧指针栈槽污染
+**现象**：两个任务交替 @resume（事件循环风格）时，分支提升/z_call 的返回值
+变垃圾（如 branch-promote-both rt1=8、双任务 f2 rt1=0 rt2=垃圾）；单任务顺序
+驱动却全对。
+**诊断链**（gdb 断点逐层）：
+1. 帧内容正确（r0=10 已写）、Sema 生成一致、AIR 一致、fieldOffset 计算正确
+2. 运行时发现：**恢复 label 后 `mov 0x8(%rsp),%rax` 读到的是上一任务的帧指针**（残值）
+3. **根因**：z 的派生链（z_frame_ptr 相关的 bitcast/struct_field）跨挂起被
+   regalloc spill 到栈槽（0x8）——该槽**只在"分支构造代码"写**（如 then 分支的
+   `mov rax,0x8(%rsp)`）——**恢复路径（computed goto 跳过分支入口）跳过该写，
+   直接读残值**。单任务顺序驱动时残值恰为"自己上一帧"（侥幸对）；交替时残值
+   是另一任务的帧指针 → 全错。
+4. **修复**：airLabel（每个恢复 label 锚点后）把入口 self 参数（[stack_frame+0]
+   槽，prologue **每次 entry 必写**）复制到派生链共用的 spill 槽（[stack_frame+8]）。
+   用寄存器管理器临时寄存器（不破坏顺流值）。只对非首个 label（z_first_label_done）
+   生效。
+   - 教训：asmRegisterMemory vs asmMemoryRegister 参数方向相反（前者读、后者写），
+     写反会静默生成反向 mov。
+5. **阈值**：f2 的 rt1、branch-promote-both 双值、cancel-in-loop、multi-task 等
+   全部修复；**残余**：更极端的双任务深交替（f2 的 rt2）与个别信号序列仍漂移
+   （值对、部分场景错）——已知限制 P2（派生链槽位不止 0x8，通用修复需遍历
+   所有跨挂起槽）。
+
+### 其他顺手修复/确认
+- **坑 48 检查收紧**：豁免范围从"所有 load"收窄到"帧槽 load / 重载值 / 依赖表"
+  ——非帧槽指针 load 跨段（全局/堆）现在正确报错（不再静默垃圾）
+- **params-multi-type 值 bug 排查**：曾怀疑修复引入回归，实为依赖计数
+  （z_resolve_hit_count）修复后的偶发——最终全矩阵确认无碍
+- **取消传播确认**（cancel-in-loop）：z_call 恢复时 root.canceled → 提前完成且
+  **不写 result**（ztask z__do_return 语义）——设期望值 0
+
+### 测试说明修正
+- nested-2level-b / nested-3level-c/d 原为"部分驱动"（只 resume 一次就断言），
+  改完整驱动再取值
+- ladder: bpb 测试信号序列从 t:0011111 变为 t:0010111（rt1 多一次 resume），
+  值与断言不受影响——归入坑 50 残余待办

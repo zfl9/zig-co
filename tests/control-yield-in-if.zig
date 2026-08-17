@@ -19,4 +19,6 @@ pub fn main() void {
     const s4 = @resume(rt2);
     const s5 = @resume(rt2);
     std.debug.print("t:{d}{d}{d}{d}{d}\n", .{ s1, s2, s3, s4, s5 });
+    if (rt1.result != 11) @panic("value mismatch");
+    if (rt2.result != 22) @panic("value mismatch");
 }

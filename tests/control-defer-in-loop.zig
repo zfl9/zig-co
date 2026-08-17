@@ -19,4 +19,5 @@ pub fn main() void {
         if (sig == 1) break;
     }
     std.debug.print("n={d}\n", .{n});
+    if (rt.result != 3) @panic("value mismatch");
 }

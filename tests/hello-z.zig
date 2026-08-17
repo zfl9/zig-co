@@ -27,4 +27,5 @@ pub fn main() void {
         resumes += 1;
         if (sig == 1) break;
     }
+    if (rt.result != 13) @panic("value mismatch");
 }

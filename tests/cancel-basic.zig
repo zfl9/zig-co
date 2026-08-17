@@ -14,4 +14,5 @@ pub fn main() void {
     const s1 = @resume(rt);    // 恢复:看到 canceled → 提前返回 0
     const s2 = @resume(rt);
     std.debug.print("t:{d}{d}\n", .{ s1, s2 });
+    if (rt.result != 0) @panic("value mismatch");
 }

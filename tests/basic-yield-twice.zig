@@ -10,4 +10,5 @@ pub fn main() void {
     const s2 = @resume(root);   // 恢复 2 → 完成 → 1
     const s3 = @resume(root);   // 再恢复 → 段 2 重放?→ 1(幂等完成)
     std.debug.print("s1={d} s2={d} s3={d}\n", .{ s1, s2, s3 });
+    if (root.result != 42) @panic("value mismatch");
 }

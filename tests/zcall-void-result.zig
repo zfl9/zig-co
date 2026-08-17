@@ -16,4 +16,5 @@ pub fn main() void {
     const s2 = @resume(rt); // leaf 完成打印 L; worker 挂起
     const s3 = @resume(rt); // worker 完成打印 W
     std.debug.print("t:{d}{d}{d}\n", .{ s1, s2, s3 });
+    if (rt.result != 3) @panic("value mismatch");
 }

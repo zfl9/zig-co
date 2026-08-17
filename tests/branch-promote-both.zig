@@ -27,4 +27,8 @@ pub fn main() void {
     const s6 = @resume(rt2);
     const s7 = @resume(rt2);
     std.debug.print("t:{d}{d}{d}{d}{d}{d}{d}\n", .{ s1, s2, s3, s4, s5, s6, s7 });
+        std.debug.print("VAL[rt1]={d}\n", .{rt1.result});
+if (rt1.result != 10) @panic("value mismatch");
+        std.debug.print("VAL[rt2]={d}\n", .{rt2.result});
+if (rt2.result != 20) @panic("value mismatch");
 }

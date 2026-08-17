@@ -24,4 +24,5 @@ pub fn main() void {
         n += 1;
         if (sig == 1) break;
     }
+    if (rt.result != 51) @panic("value mismatch");
 }

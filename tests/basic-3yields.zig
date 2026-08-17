@@ -19,4 +19,5 @@ pub fn main() void {
         n += 1;
     }
     std.debug.print("yields={d} sig={d}\n", .{ n, sig });
+    if (root.result != 3) @panic("value mismatch");
 }

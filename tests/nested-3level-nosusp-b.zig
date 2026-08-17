@@ -18,4 +18,5 @@ pub fn main() void {
     std.debug.print("after resume1 s1={d}\n", .{s1});
     const s2 = @resume(rt);
     std.debug.print("after resume2 s2={d}\n", .{s2});
+    if (rt.result != 44) @panic("value mismatch");
 }

@@ -16,4 +16,5 @@ pub fn main() void {
         if (sig == 1) break;
     }
     std.debug.print("sig={d}\n", .{sig});
+    if (rt.result != 43) @panic("value mismatch");
 }

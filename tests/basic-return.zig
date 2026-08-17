@@ -10,4 +10,5 @@ pub fn main() void {
     std.debug.print("after spawn\n", .{});
     const s1 = @resume(rt);
     std.debug.print("s1={d}\n", .{s1});
+    if (rt.result != 7) @panic("value mismatch");
 }

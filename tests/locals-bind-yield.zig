@@ -25,4 +25,5 @@ pub fn main() void {
         std.debug.print("r{d}={d} ", .{ i, sig });
         if (sig == 1) break;
     }
+    if (rt.result != 151) @panic("value mismatch");
 }

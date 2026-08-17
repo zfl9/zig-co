@@ -23,4 +23,5 @@ pub fn main() void {
         n += 1;
     }
     std.debug.print("t:{d}{d}\n", .{ n, sig }); // spawn 消耗挂起1, n=1
+    if (rt.result != 18) @panic("value mismatch");
 }

@@ -20,4 +20,5 @@ pub fn main() void {
     const s1 = @resume(rt);
     const s2 = @resume(rt);
     std.debug.print("t:{d}{d}\n", .{ s1, s2 });
+    if (rt.result != 1) @panic("value mismatch");
 }

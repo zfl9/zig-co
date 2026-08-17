@@ -23,4 +23,5 @@ pub fn main() void {
         if (sig == 1) break;
     }
     std.debug.print("resumes={d} sig={d}\n", .{ n, sig });
+    if (rt.result != 44) @panic("value mismatch");
 }

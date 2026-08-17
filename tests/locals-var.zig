@@ -19,4 +19,5 @@ pub fn main() void {
         n += 1;
         if (sig == 1) break;
     }
+    if (rt.result != 6) @panic("value mismatch");
 }

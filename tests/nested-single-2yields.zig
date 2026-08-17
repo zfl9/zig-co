@@ -15,4 +15,5 @@ pub fn main() void {
     const s3 = @resume(root);
     const s4 = @resume(root);
     std.debug.print("s1={d} s2={d} s3={d} s4={d}\n", .{ s1, s2, s3, s4 });
+    if (root.result != 42) @panic("value mismatch");
 }

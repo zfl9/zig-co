@@ -1,3 +1,4 @@
+const std = @import("std");
 z_fn leaf(v: u32) u32 {
     @yield();
     @yield();
@@ -13,5 +14,11 @@ z_fn root() u32 {
 }
 pub fn main() void {
     var rt = z_spawn root();
-    _ = @resume(rt);
+    var sig: u8 = undefined;
+    while (true) {
+        sig = @resume(rt);
+        if (sig == 1) break;
+    }
+    std.debug.print("VAL[rt]={d}\n", .{rt.result});
+    if (rt.result != 44) @panic("value mismatch");
 }

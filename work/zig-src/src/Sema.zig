@@ -3012,8 +3012,32 @@ pub fn resolveInst(sema: *Sema, zir_ref: Zir.Inst.Ref) !Air.Inst.Ref {
                     // cross-segment use previously crashed the codegen
                     // (坑 48). An `arg` is the frame `self` pointer, also
                     // fine across segments.
-                    const is_supported = tag == .arg or tag == .load or is_frame_slot or
-                        std.mem.indexOfScalar(Zir.Inst.Index, sema.z_call_dependents.items, i) != null;
+                    // Exempt values with a real recovery mechanism across
+                    // segment boundaries:
+                    //   - `arg` = the frame pointer (valid every entry)
+                    //   - frame-slot pointers (z_local_ptrs) / loads of them:
+                    //     stored in the frame, re-derived on replay
+                    //   - reload-table current values (z_results slot loads
+                    //     from promotion/refresh machinery)
+                    //   - instructions registered for dependent re-analysis
+                    // Every other value (plain call/add/bitcast results, and
+                    // loads of non-frame pointers such as globals/heap) has no
+                    // replay path: its producer is a dead instruction on the
+                    // resume path, and the resume sees garbage (坑 48 + the
+                    // tightened load exemption closing the previous silent
+                    // garbage-value hole).
+                    const is_frame_load = tag == .load and blk: {
+                        const operand = sema.air_instructions.items(.data)[@intFromEnum(ai)].ty_op.operand;
+                        break :blk std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, operand) != null;
+                    };
+                    const is_reload_cur = sema.zCallCurContains(air_inst);
+                    const is_dependent = std.mem.indexOfScalar(
+                        Zir.Inst.Index,
+                        sema.z_call_dependents.items,
+                        i,
+                    ) != null;
+                    const is_supported = tag == .arg or is_frame_slot or is_frame_load or
+                        is_reload_cur or is_dependent;
                     if (!is_supported) {
                         if (sema.z_inst_seq.get(ai)) |def_seq| {
                             if (def_seq < sema.z_yield_seq) {
