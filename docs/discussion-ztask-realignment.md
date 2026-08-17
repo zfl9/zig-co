@@ -117,7 +117,7 @@ main() 被分析
 4. 对实施的影响(测试预期):
    - import 但不调用 z_fn 的文件:零帧合成
    - z_spawn root_fn:整棵 z_call 树帧类型合成,body 只在调用路径生成
-   - z_setup decl 懒分析与此同构 → 无"配置未就绪"顺序问题(Q10 佐证)
+   - task_options decl 懒分析与此同构 → 无"配置未就绪"顺序问题(Q10 佐证)
 
 ## 2.6 z_call/z_yield/z_spawn 使用域(2026-08-15 代码确认)
 
@@ -262,7 +262,7 @@ main() 被分析
     实测 `@compileLog("x");` 顶层报 "expected ',' after field")
   - `comptime { @setupAsync(zco.defaultConfig); }` **允许** ✓(标准做法,
     先例:@compileLog 等编译期 builtin 都这么用)
-  - `const z_setup = @setupAsync(...);` **允许** ✓(实测 void const 合法)
+  - `const task_options = @setupAsync(...);` **允许** ✓(实测 void const 合法)
   - 推荐:comptime 块(直白)或 const 声明(zig 声明式风格),实施时二选一
 - **root src file 识别调研(编译器内部,已确认可查)**:
   - `zcu.root_mod: *Package.Module` + `zcu.module_roots:
@@ -272,7 +272,7 @@ main() 被分析
     且 `sema.mod == zcu.root_mod` → 是 root src file;否则报错
   - 无需新机制,纯查询
 - **形态修正(2026-08-15 用户提议,定案):builtin 调用 → pub decl 约定**:
-  - 形态:`pub const z_setup: zco.SetupConfig = .{ .header = ...,
+  - 形态:`pub const task_options: zco.TaskOptions = .{ .header = ...,
     .resume_param = ... };`(root src file;或 `= zco.defaultConfig`)
   - 采纳理由(方案 B 优于 A):
     1. **分析顺序**:builtin 调用(comptime 块/const 初始化)是"执行",
@@ -280,12 +280,12 @@ main() 被分析
        pub decl 是"声明",按名查触发该 decl 懒分析,与顺序无关
     2. 唯一性天然(同名 decl 只有一个,免重复调用检查)
     3. root 强制天然(查的就是 root 模块)
-    4. 类型注解(zco.SetupConfig)让字段错误编译期暴露
+    4. 类型注解(zco.TaskOptions)让字段错误编译期暴露
     5. 惯例:pub fn main / pub const std_options 同款心智
     6. 实现更简单:Sema import root + declRef(机制现成),免
        builtin 注册链(BuiltinFn/Zir/AstGen/Sema/print_zir)
-  - 编译器行为:第一个 z 原语使用时查 root 模块 z_setup decl,
-    缺失报错(风格类似 main 缺失);命名 z_setup(z_options 备选)
+  - 编译器行为:第一个 z 原语使用时查 root 模块 task_options decl,
+    缺失报错(风格类似 main 缺失);命名 task_options(pub const, 与 std_options 对仗)
 
 ### Q9. 事件类型声明与转发细节
 - 语法:`z_fn f(...) T with_event(E) {}`?不声明 = 纯挂起(兼容现有测试)
@@ -324,7 +324,7 @@ main() 被分析
   zco.defaultConfig;语法调研(裸语句 ✗,comptime 块 ✓,const 声明 ✓);
   root src file 识别机制确认(module_roots + root_mod 查询)
 - 2026-08-15:Q10 形态修正——builtin @setupAsync **改为 pub decl 约定**
-  `pub const z_setup: zco.SetupConfig`(用户提议,采纳):decl 懒分析
+  `pub const task_options: zco.TaskOptions`(用户提议,采纳):decl 懒分析
   免疫顺序问题、唯一性/root 强制天然、类型注解、std_options 惯例、
   实现更简
 - 2026-08-15:补充 §2.5 分析触发模型——用户问"分析是否总从 z_spawn

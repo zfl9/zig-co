@@ -27,16 +27,16 @@
 ## P0:事件系统(ztask 的灵魂)
 
 设计(Q3/Q10 定案):
-- root 模块 `pub const z_setup: zco.SetupConfig = .{ .event_ty = MyEvent }`
+- root 模块 `pub const task_options: zco.TaskOptions = .{ .event_ty = MyEvent }`
   (类似 std_options;全局统一事件类型 T)
 - `@yield()` 返回 T(挂起后恢复时读帧.event 槽)
 - `@resume(rt, event)` 传事件(存帧.event 槽 → 推进)
-- 无 z_setup/无 event_ty:@yield 返回 void、@resume 单参(兼容现有测试)
+- 无 task_options/无 event_ty:@yield 返回 void、@resume 单参(兼容现有测试)
 - 帧类型加 `event` 字段(有事件时)
 
 实现要点:
-1. zco.SetupConfig 定义(用户 import 或内联类型——编译器按形状识别)
-2. Sema 懒读 root 模块 z_setup decl(Zcu 级缓存)
+1. zco.TaskOptions 定义(用户 import 或内联类型——编译器按形状识别)
+2. Sema 懒读 root 模块 task_options decl(Zcu 级缓存)
 3. synthesizeZFnFrameType 加 event 字段
 4. zirSuspendBlock:@yield 的返回值 = l_k 后 load(帧.event)
    (挂起动作跳 exit 不落入;恢复后 load 新事件)
@@ -58,7 +58,7 @@
   访问(index/canceled/...)——min31
 - ✅ @cancel(frame)(协作式取消):置 canceled 标志,任务自行观察——
   min32
-- 🔜 P0 事件系统:方案已定(见上)——ZIR 变更(z_resume 双参)+ z_setup
+- 🔜 P0 事件系统:方案已定(见上)——ZIR 变更(@resume 双参)+ task_options
   解析 + 帧 event 槽 + @yield 返回 T
 - 🔜 z_call 恢复后的取消传播(ztask: `if (is_canceled()) return`)——
   依赖事件系统或独立实现
