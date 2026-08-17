@@ -1852,10 +1852,6 @@ fn scanZCallPromotions(
         // the result type of the z_call expression.
         try indices.append(gpa, ord);
         const inst_data = sema.code.instructions.items(.data)[@intFromEnum(ev.zinst)].pl_node;
-        if (ev.depth != 0) {
-            return sema.fail(block, block.nodeOffset(inst_data.src_node),
-                "z_call whose result must survive a suspend point inside a conditional branch is not supported yet (phase 1)", .{});
-        }
         const extra = sema.code.extraData(Zir.Inst.Call, inst_data.payload_index);
         const callee_inst = extra.data.callee.toIndex() orelse
             return sema.fail(block, block.nodeOffset(inst_data.src_node),
@@ -12140,6 +12136,13 @@ const SwitchProngAnalysis = struct {
     ) CompileError!std.builtin.BranchHint {
         const sema = spa.sema;
 
+        // z_fn: switch prongs are mutually exclusive — the derived frame
+        // state (6b) must not leak across prongs (坑 43).
+        const z_entry_frame_ptr = sema.z_frame_ptr;
+        const z_entry_index_ptr = sema.z_index_ptr;
+        defer sema.z_frame_ptr = z_entry_frame_ptr;
+        defer sema.z_index_ptr = z_entry_index_ptr;
+
         if (has_tag_capture) {
             const tag_ref = try spa.analyzeTagCapture(case_block, capture_src, inline_case_capture);
             sema.inst_map.putAssumeCapacity(spa.tag_capture_inst, tag_ref);
@@ -12920,7 +12923,15 @@ fn zirSwitchBlockErrUnion(sema: *Sema, block: *Block, inst: Zir.Inst.Index) Comp
     sub_block.need_debug_scope = null; // this body is emitted regardless
     defer sub_block.instructions.deinit(gpa);
 
+    // z_fn: entry derived state for the mutually-exclusive prongs.
+    const z_entry_frame_ptr = sema.z_frame_ptr;
+    const z_entry_index_ptr = sema.z_index_ptr;
+
     const non_error_hint = try sema.analyzeBodyRuntimeBreak(&sub_block, non_error_case.body);
+    // z_fn: the non-error prong and the error prongs are mutually exclusive —
+    // restore the derived frame state after this prong (坑 43).
+    sema.z_frame_ptr = z_entry_frame_ptr;
+    sema.z_index_ptr = z_entry_index_ptr;
     const true_instructions = try sub_block.instructions.toOwnedSlice(gpa);
     defer gpa.free(true_instructions);
 
@@ -20081,17 +20092,18 @@ fn zirCondbr(
     sub_block.need_debug_scope = null; // this body is emitted regardless
     defer sub_block.instructions.deinit(gpa);
 
-    const true_hint = try sema.analyzeBodyRuntimeBreak(&sub_block, then_body);
-    const true_instructions = try sub_block.instructions.toOwnedSlice(gpa);
-    defer gpa.free(true_instructions);
-
     // z_fn: the then-branch's derived frame state (6b derives) must not
     // leak into the else branch — its z_call construction (before its own
     // 6b) would otherwise use the then-branch's derived pointer, a
-    // cross-branch def/use that Liveness rejects (坑 43). Restore the
-    // entry state between branches and after the condbr.
+    // cross-branch def/use that Liveness rejects (坑 43). Save the entry
+    // state BEFORE analyzing then_body, and restore it between branches
+    // and after the condbr.
     const z_entry_frame_ptr = sema.z_frame_ptr;
     const z_entry_index_ptr = sema.z_index_ptr;
+
+    const true_hint = try sema.analyzeBodyRuntimeBreak(&sub_block, then_body);
+    const true_instructions = try sub_block.instructions.toOwnedSlice(gpa);
+    defer gpa.free(true_instructions);
 
     const err_cond = blk: {
         const index = extra.data.condition.toIndex() orelse break :blk null;

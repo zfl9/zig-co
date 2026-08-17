@@ -583,6 +583,8 @@ scanZCallTargets/Promotions/Locals 只扫 `fn_info.body` 顶层，而 Zig 0.15 �
 - **坑 43**：条件分支内**被提升**的 z_call（结果需跨后续挂起点）触发
   Liveness 镜像死亡崩溃（`%35(bitcast) reused and killed again`）——
   分支内 6b 派生的值被 Liveness 的 label 语义拉到分支入口，跨块 def/use
+- **▶ 已彻底解决（2026-08-17 凌晨）：限制移除，分支内提升全支持，
+  见文末「坑 43 终解」节（Sema 状态恢复 + CodeGen z_in_branch 嵌套修复）**
 - 修复：zWalk 跟踪条件分支深度；提升的 z_call 位于 condbr/switch 分支内
   → 明确报错（phase 1）；循环条件 condbr（repeat/break 特征）不计深度
   （循环有独立 loop_analysis，安全）；loop 子 body 深度重置
@@ -657,3 +659,52 @@ condbr 的 else_body 检查 break 时**匹配目标块**（`Zir.Inst.Break.block
 核心偏差:z_yield 真实语义是"等待事件点"(恢复携带 WAITER/TIMER/CANCEL
 事件),zig 版一期简化成裸挂起;root task 缺类型擦除(事件循环需要
 通用运行时表示)。Q1-Q7 问题清单逐一探讨中,探讨期间不动编译器代码。
+
+---
+
+## 坑 43 终解：分支内提升全支持（2026-08-17 凌晨）
+
+### 结论
+- **分支内提升正式支持**（移除 phase 1 报错），新增 3 个语义化测试：
+  `tests/branch-promote-if-else.zig`（t:11）、`branch-promote-both.zig`
+  （t:0011111）、`branch-promote-else-yield.zig`（t:1111）；**全矩阵 49/49 全绿**。
+
+### 三层修复
+
+**① Sema：zirCondbr 派生状态恢复（入口保存前移）**
+- 之前：then_body 分析**之后**才保存 `z_frame_ptr/z_index_ptr` 入口值——
+  保存的是 then 分支 6b 派生的指针（如 %35 bitcast），else 分支用它派生
+  children/results → 跨分支 def/use（Liveness 报 "%35 reused and killed again"）。
+- 修复：入口保存移到 then_body 分析**之前**；then 后、else 前、condbr 后恢复入口值。
+- 预防性同款修复 switch：`analyzeProngRuntime` 开头保存 + defer 恢复；
+  `zirSwitchBlockErrUnion` 的 non_error_case 分析后恢复。
+
+**② CodeGen（x86_64）：z_in_branch 嵌套 condbr 误清（真正的运行期崩溃根因）**
+- 现象：if-else 双分支各一提升 z_call，then 路径运行时段错误于 `return r`
+  （反汇编：汇合点从 0x40(%rsp)/0x28(%rsp) 读 r 槽指针/帧指针，但这两槽
+  **只有 else 路径写过**；then 路径写的是 0x20/0x8）。
+- 根因链（用 --debug-log tracking + wip_mir 交叉定位）：
+  - then 分支内有两个嵌套 condbr（z_call 挂起检查），每个都
+    `self.z_in_branch = true; defer self.z_in_branch = false;`
+  - 嵌套 condbr 结束后 flag 被重置为 **false**——外层分支体还在生成中
+  - 于是 else 分支体内的挂起点 label（%94）误判"不在分支内"→ 执行
+    `resetZEntryState()`（l0 入口快照重置）→ **清掉了 then 分支
+    restoreState 刚建立的 reserved 溢出槽**（%0/%3/%8 的 long 槽位）
+  - else 分支的 call 因此把 %0/%8 spill 到**全新**槽位（frame 13/17，
+    而 then 用 8/11）→ 汇合点读 else 槽 → then 路径读到垃圾 → 段错误
+- 修复：保存/恢复（`const saved = self.z_in_branch; defer self.z_in_branch = saved;`）。
+
+**③ 调试基建**：x86_64 tracking 日志加函数指令数前缀 `[{d}]`
+（`--debug-log tracking` 时可按函数规模过滤事件，多函数交错生成下
+准确定位）。spill/trackSpill/trackMaterialize/resurrect/die/birth 全覆盖。
+
+### 验证过程摘要
+- Liveness 镜像死亡不是根因（曾假设 suspend 路径 indirect_jump 不恢复
+  block scope live set 导致 %8/%95 假死亡——修复后 crash 不变，撤销）。
+- 决定性证据：then-restore 后 `%8 => |(dead:11)| rsi (materialize)`
+  （reserved 槽 11），else-call 却 `spill %8 from rsi to [frame 17]`
+  ——槽位被重置，唯一解释 = else 内 label 的 resetZEntryState 误触发。
+
+### 附带修复（沿用）
+- llvm.zig：airLabel/airIndirectJump 补 `incoming += 1`（Builder 的
+  incoming == branches 不变量；LLVM 后端路径预防性修复）。

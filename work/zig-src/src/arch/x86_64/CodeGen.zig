@@ -669,7 +669,7 @@ const InstTracking = struct {
             .reserved_frame => |index| self.long = .{ .load_frame = .{ .index = index } },
             else => unreachable,
         }
-        tracking_log.debug("spill {f} from {f} to {f}", .{ inst, self.short, self.long });
+        tracking_log.debug("[{d}] spill {f} from {f} to {f}", .{ cg.air.instructions.len, inst, self.short, self.long });
         try cg.genCopy(cg.typeOfIndex(inst), self.long, self.short, .{});
         for (self.short.getRegs()) |reg| if (reg.isClass(.x87)) try cg.asmRegister(.{ .f_, .free }, reg);
     }
@@ -702,7 +702,7 @@ const InstTracking = struct {
             else => {}, // TODO process stack allocation death
         }
         self.reuseFrame();
-        tracking_log.debug("{f} => {f} (spilled)", .{ inst, self.* });
+        tracking_log.debug("[{d}] {f} => {f} (spilled)", .{ function.air.instructions.len, inst, self.* });
     }
 
     fn verifyMaterialize(self: InstTracking, target: InstTracking) void {
@@ -770,7 +770,7 @@ const InstTracking = struct {
         try function.genCopy(ty, target.short, self.short, .{});
     }
 
-    fn trackMaterialize(self: *InstTracking, inst: Air.Inst.Index, target: InstTracking) void {
+    fn trackMaterialize(self: *InstTracking, cg: *CodeGen, inst: Air.Inst.Index, target: InstTracking) void {
         self.verifyMaterialize(target);
         // Don't clobber reserved frame indices
         self.long = if (target.long == .none) switch (self.long) {
@@ -779,7 +779,7 @@ const InstTracking = struct {
             else => target.long,
         } else target.long;
         self.short = target.short;
-        tracking_log.debug("{f} => {f} (materialize)", .{ inst, self.* });
+        tracking_log.debug("[{d}] {f} => {f} (materialize)", .{ cg.air.instructions.len, inst, self.* });
     }
 
     fn resurrect(self: *InstTracking, function: *CodeGen, inst: Air.Inst.Index, scope_generation: u32) !void {
@@ -787,7 +787,7 @@ const InstTracking = struct {
             .dead => |die_generation| if (die_generation >= scope_generation) {
                 self.reuseFrame();
                 try function.getValue(self.short, inst);
-                tracking_log.debug("{f} => {f} (resurrect)", .{ inst, self.* });
+                tracking_log.debug("[{d}] {f} => {f} (resurrect)", .{ function.air.instructions.len, inst, self.* });
             },
             else => {},
         }
@@ -798,7 +798,7 @@ const InstTracking = struct {
         try function.freeValue(self.short, opts);
         if (self.long == .none) self.long = self.short;
         self.short = .{ .dead = function.scope_generation };
-        tracking_log.debug("{f} => {f} (death)", .{ inst, self.* });
+        tracking_log.debug("[{d}] {f} => {f} (death)", .{ function.air.instructions.len, inst, self.* });
     }
 
     fn reuse(
@@ -169438,7 +169438,7 @@ fn finishAirResult(self: *CodeGen, inst: Air.Inst.Index, result: MCValue) void {
         .none, .dead, .unreach => {},
         else => unreachable, // Why didn't the result die?
     } else {
-        tracking_log.debug("{f} => {f} (birth)", .{ inst, result });
+        tracking_log.debug("[{d}] {f} => {f} (birth)", .{ self.air.instructions.len, inst, result });
         self.inst_tracking.putAssumeCapacityNoClobber(inst, .init(result));
         // In some cases, an operand may be reused as the result.
         // If that operand died and was a register, it was freed by
@@ -169785,7 +169785,7 @@ fn restoreState(self: *CodeGen, state: State, deaths: []const Air.Inst.Index, co
             }
             if (target_maybe_inst) |target_inst| {
                 self.register_manager.getRegIndexAssumeFree(reg_index, target_inst);
-                self.inst_tracking.getPtr(target_inst).?.trackMaterialize(target_inst, reg_tracking);
+                self.inst_tracking.getPtr(target_inst).?.trackMaterialize(self, target_inst, reg_tracking);
             }
         } else if (target_maybe_inst) |_|
             try reg_locks.append(self.register_manager.lockRegIndexAssumeUnused(reg_index));
@@ -178379,7 +178379,7 @@ fn genCall(self: *CodeGen, info: union(enum) {
                 try reg_locks.append(self.register_manager.lockReg(call_info.err_ret_trace_reg));
 
                 try self.genSetReg(call_info.err_ret_trace_reg, .usize, err_ret_trace.short, .{});
-                err_ret_trace.trackMaterialize(err_ret_trace_index, .{
+                err_ret_trace.trackMaterialize(self, err_ret_trace_index, .{
                     .long = err_ret_trace.long,
                     .short = .{ .register = call_info.err_ret_trace_reg },
                 });
@@ -179160,8 +179160,16 @@ fn airCondBr(self: *CodeGen, inst: Air.Inst.Index) !void {
     const state = try self.saveState();
     const reloc = try self.genCondBrMir(cond_ty, cond);
 
+    // Save/restore: branch bodies may contain nested cond_brs (e.g. the
+    // z_call suspend checks), and each nested cond_br sets this flag too.
+    // A plain `defer ... = false` would clear the outer branch's flag when
+    // a nested cond_br finishes, making labels in the rest of the outer
+    // branch body wrongly reset the entry state (坑 43: else-branch label
+    // wiped the reserved spill slots allocated in the then branch, so the
+    // merge point read slots that only one branch wrote → segfault).
+    const saved_z_in_branch = self.z_in_branch;
     self.z_in_branch = true;
-    defer self.z_in_branch = false;
+    defer self.z_in_branch = saved_z_in_branch;
     for (liveness_cond_br.then_deaths) |death| try self.processDeath(death, .{});
     try self.genBodyBlock(then_body);
     try self.restoreState(state, &.{}, .{
@@ -191898,7 +191906,7 @@ const Temp = struct {
                             break :result result;
                         },
                     };
-                    tracking_log.debug("{f} => {f} (birth)", .{ inst, result });
+                    tracking_log.debug("[{d}] {f} => {f} (birth)", .{ cg.air.instructions.len, inst, result });
                     cg.inst_tracking.putAssumeCapacityNoClobber(inst, .init(result));
                 },
                 .temp => |temp_index| {

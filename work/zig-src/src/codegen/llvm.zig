@@ -6002,6 +6002,7 @@ pub const FuncGen = struct {
     fn airLabel(self: *FuncGen, inst: Air.Inst.Index) !void {
         const label_bb = try self.getZLabelBlock(inst);
         if (!self.zCurrentBlockTerminated()) {
+            label_bb.ptr(&self.wip).incoming += 1;
             _ = try self.wip.br(label_bb);
         }
         self.wip.cursor = .{ .block = label_bb };
@@ -6042,6 +6043,9 @@ pub const FuncGen = struct {
         const ptr_ty = try pt.singleMutPtrType(Type.anyopaque);
         const addr_ptr = try self.wip.cast(.inttoptr, addr, try o.lowerType(pt, ptr_ty), "");
         _ = try self.wip.indirectbr(addr_ptr, target_blocks);
+        // Mark all target blocks as having one more incoming branch
+        // (required by the Builder's incoming == branches invariant).
+        for (target_blocks) |tb| tb.ptr(&self.wip).incoming += 1;
     }
     fn airBr(self: *FuncGen, inst: Air.Inst.Index) !void {
         const zcu = self.ng.pt.zcu;
