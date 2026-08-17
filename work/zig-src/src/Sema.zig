@@ -87,12 +87,12 @@ z_jump_inst: Air.Inst.Index = @enumFromInt(0),
 z_l0_addr_inst: Air.Inst.Index = @enumFromInt(0),
 /// z_fn state: suspend exit jumps — each {label_addr(exit) inst, indirect_jump
 /// inst}. A suspend action stores frame.index = &l_k (resume label) then
-/// jumps to the unified tail (`lexit: ret 0`). Note: the suspend action must
+/// jumps to the unified tail (`lyield: ret 0`). Note: the suspend action must
 /// NOT end in `ret` — Liveness treats ret as function termination (it clears
 /// the live set), which would break values flowing to the code after the
 /// suspend point. An indirect_jump keeps the live set intact. Back-filled by
 /// finalize (addr.target and jump.targets both = the exit label).
-z_exit_jumps: std.ArrayListUnmanaged(struct { addr: Air.Inst.Index, jump: Air.Inst.Index }) = .empty,
+z_yield_jumps: std.ArrayListUnmanaged(struct { addr: Air.Inst.Index, jump: Air.Inst.Index }) = .empty,
 /// z_fn state: cancellation jumps — each {label_addr(ldone) inst, indirect_jump
 /// inst}. A z_call site, after the child completes, checks this task's own
 /// `canceled` flag; if set, it stores frame.index = &ldone and jumps to the
@@ -100,9 +100,9 @@ z_exit_jumps: std.ArrayListUnmanaged(struct { addr: Air.Inst.Index, jump: Air.In
 /// `if (is_canceled()) z__do_return()`. Back-filled by finalize (addr.target
 /// and jump.targets both = the last done label).
 z_cancel_jumps: std.ArrayListUnmanaged(struct { addr: Air.Inst.Index, jump: Air.Inst.Index }) = .empty,
-/// z_fn state: the unified exit label (`lexit: ret 0`) at the function tail,
+/// z_fn state: the unified exit label (`lyield: ret 0`) at the function tail,
 /// set by analyzeRet (z_fn branch).
-z_exit_label_inst: Air.Inst.Index = @enumFromInt(0),
+z_yield_label_inst: Air.Inst.Index = @enumFromInt(0),
 /// z_fn state: the last done label (`ldone: ret 1`), set by analyzeRet
 /// (z_fn branch); the cancellation jumps target it.
 z_done_label_inst: Air.Inst.Index = @enumFromInt(0),
@@ -1103,7 +1103,7 @@ pub fn deinit(sema: *Sema) void {
     sema.type_references.deinit(gpa);
     sema.dependencies.deinit(gpa);
     sema.z_suspend_labels.deinit(gpa);
-    sema.z_exit_jumps.deinit(gpa);
+    sema.z_yield_jumps.deinit(gpa);
     sema.z_cancel_jumps.deinit(gpa);
     sema.z_alloc_seq.deinit(gpa);
     sema.z_local_ptrs.deinit(gpa);
@@ -6842,7 +6842,7 @@ fn zirSuspendBlock(sema: *Sema, parent_block: *Block, inst: Zir.Inst.Index) Comp
 
     // 1. Suspend action (computed goto): store frame.index = &l_k (the
     //    resume label's address), then indirect_jump to the unified exit
-    //    label (function tail: `lexit: ret 0`). The suspend action must NOT
+    //    label (function tail: `lyield: ret 0`). The suspend action must NOT
     //    end in `ret`: Liveness treats ret as function termination (clears
     //    the live set), which would kill values flowing to the code after
     //    the suspend point. An indirect_jump keeps the live set intact.
@@ -6872,7 +6872,7 @@ fn zirSuspendBlock(sema: *Sema, parent_block: *Block, inst: Zir.Inst.Index) Comp
         } },
     });
     try parent_block.instructions.append(gpa, exit_jump_inst);
-    try sema.z_exit_jumps.append(gpa, .{ .addr = exit_addr_idx, .jump = exit_jump_inst });
+    try sema.z_yield_jumps.append(gpa, .{ .addr = exit_addr_idx, .jump = exit_jump_inst });
 
     // 2. The resume label l_k: the entry indirect_jump lands here on replay.
     const label_idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
@@ -8279,7 +8279,7 @@ fn zirZCall(
         } },
     });
     try then_block.instructions.append(gpa, exit_jump_inst);
-    try sema.z_exit_jumps.append(gpa, .{ .addr = exit_addr_idx, .jump = exit_jump_inst });
+    try sema.z_yield_jumps.append(gpa, .{ .addr = exit_addr_idx, .jump = exit_jump_inst });
 
     var else_block = block.makeSubBlock();
     defer else_block.instructions.deinit(gpa);
@@ -20430,7 +20430,7 @@ fn zirRetImplicit(
     if (sema.func_is_z_fn) {
         // z_fn: implicit end-of-body return = the full done sequence
         // (store result, index = &ldone, jump to the unified tail) via
-        // analyzeRet; the tail (`ldone: ret 1`, `lexit: ret 0`) must exist
+        // analyzeRet; the tail (`ldone: ret 1`, `lyield: ret 0`) must exist
         // for finalize to back-fill the jumps.
         return sema.analyzeRet(block, .void_value, r_brace_src, r_brace_src);
     }
@@ -20736,7 +20736,7 @@ fn analyzeRet(
         // then store frame.index = &ldone and indirect_jump to the unified
         // tail (`ldone: ret 1`). Re-entry (a resume after completion) lands
         // on ldone via the computed goto and returns 1 again. The tail also
-        // has the suspend exit (`lexit: ret 0`) which suspend actions jump
+        // has the suspend exit (`lyield: ret 0`) which suspend actions jump
         // to; `ret 0` is the true function end.
         // Re-derive the frame/index pointers here: a `return` may sit in a
         // branch (if/else/switch) after the last suspend point, so the
@@ -20789,14 +20789,14 @@ fn analyzeRet(
 
         _ = try block.addUnOp(.ret, Air.internedToRef(try sema.zYieldDoneSignal()));
 
-        // lexit: the unified suspend exit (jumped to by suspend actions).
+        // lyield: the unified suspend exit (jumped to by suspend actions).
         const exit_label_idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
         try sema.air_instructions.append(sema.gpa, .{
             .tag = .label,
             .data = .{ .no_op = {} },
         });
         try block.instructions.append(sema.gpa, exit_label_idx);
-        sema.z_exit_label_inst = exit_label_idx;
+        sema.z_yield_label_inst = exit_label_idx;
         _ = try block.addUnOp(.ret, Air.internedToRef(try sema.zYieldSignal(0)));
         return;
     }

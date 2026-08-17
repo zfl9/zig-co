@@ -708,3 +708,38 @@ condbr 的 else_body 检查 break 时**匹配目标块**（`Zir.Inst.Break.block
 ### 附带修复（沿用）
 - llvm.zig：airLabel/airIndirectJump 补 `incoming += 1`（Builder 的
   incoming == branches 不变量；LLVM 后端路径预防性修复）。
+
+---
+
+## 计算 goto 工程优化空间（backlog，2026-08-17 记录）
+
+> 架构层面已无更好方案（计算 goto = 行业收敛形态：GCC coroutines.cc /
+> zig 0.5-0.10 stage1 / ztask 宏同构；LLVM coro 因帧大小 comptime 循环依赖
+> 否决；switch 分段=空间切分已试错放弃，坑 19-43）。以下为工程细节优化
+> 项，按价值排序，语义功能（P0 事件系统/取消传播）落地后排期。
+
+1. **指针派生扁平化**（可量化收益，推荐）：当前每个挂起点 label / 挂起动作 /
+   return 都重复同一条派生链（bitcast `self` → fieldPtr frame → ... 3-5 条
+   AIR 指令），挂起点多时 AIR 膨胀。改为：入口 fallthrough 后将派生结果
+   `store` 进帧的一个槽（如 `self_derived`），label 后统一 `load`——
+   挂起点从 O(N×派生链) 降为 O(N×1 load)。代价：一个帧槽字段（约 8B）。
+
+2. **恢复点相对偏移**（gap-analysis 已列）：当前帧 index 槽存 `usize`
+   绝对地址（8B）；可学 ztask 用 int32 相对偏移 + 基址（4B），同进度
+   小、可打包位域、与 ASLR 无关。
+
+3. **挂起动作折叠**：`label_addr + store + indirect_jump` 三元组可折叠为
+   专用 AIR 指令（如 `z_suspend{label_idx}`）让后端一次生成
+   （lea+mov+jmpr）——降低 Sema 样板。权衡：z 专用指令进入通用 AIR，
+   与"通用原语"哲学相反，风格取舍，暂缓。
+
+4. **精确 label 汇合 live 分析**：当前靠"重派生规避"（保守但正确）。
+   精确分析收益小、风险大（重派生已 O(1)），**建议不做**。
+
+5. **统一出口命名对称化**（2026-08-17 用户提出，建议采纳）：函数尾
+   `ldone: ret 1`（完成信号）/ `lexit: ret 0`（挂起信号）——l 前缀是
+   汇编 local label 惯例，与恢复点标签 l0..lk 统一命名空间，建议保留；
+   但 `lexit` 的 exit 语义偏泛，改 **`lyield`** 与 `ldone` 语义成对
+   （done=正常完成出口 / yield=挂起出口）。变量名同步：
+   `z_exit_label_inst` → `z_yield_label_inst`、`z_exit_jumps` →
+   `z_yield_jumps`（finalize 回填处）。

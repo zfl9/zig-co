@@ -3348,7 +3348,7 @@ fn finalizeZFnDispatch(sema: *Sema, inner_block: *Sema.Block) Zcu.SemaError!void
     const labels = sema.z_suspend_labels.items;
     try sema.air_extra.ensureUnusedCapacity(sema.gpa,
         @typeInfo(Air.IndirectJump).@"struct".fields.len + labels.len +
-            sema.z_exit_jumps.items.len * (@typeInfo(Air.IndirectJump).@"struct".fields.len + 1) +
+            sema.z_yield_jumps.items.len * (@typeInfo(Air.IndirectJump).@"struct".fields.len + 1) +
             sema.z_cancel_jumps.items.len * (@typeInfo(Air.IndirectJump).@"struct".fields.len + 1));
     // Back-fill the entry indirect_jump's target list with the resume labels
     // (in analysis order: l0, z_yield/z_call labels, then the done label).
@@ -3356,9 +3356,9 @@ fn finalizeZFnDispatch(sema: *Sema, inner_block: *Sema.Block) Zcu.SemaError!void
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(labels));
     sema.air_instructions.items(.data)[@intFromEnum(sema.z_jump_inst)].pl_op.payload = payload;
 
-    // Each suspend exit jump: label_addr(exit).target = lexit; jump.targets = [lexit].
-    const exit_idx = sema.z_exit_label_inst;
-    for (sema.z_exit_jumps.items) |ej| {
+    // Each suspend exit jump: label_addr(exit).target = lyield; jump.targets = [lyield].
+    const exit_idx = sema.z_yield_label_inst;
+    for (sema.z_yield_jumps.items) |ej| {
         sema.air_instructions.items(.data)[@intFromEnum(ej.addr)].label_addr.target = exit_idx;
         const p = sema.addExtraAssumeCapacity(Air.IndirectJump{ .targets_len = 1 });
         sema.air_extra.appendAssumeCapacity(@intCast(@intFromEnum(exit_idx)));
