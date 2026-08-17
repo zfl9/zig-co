@@ -1,0 +1,30 @@
+const std = @import("std");
+// switch prong 内提升 z_call: prong 内 z_call 结果跨 prong 内 @yield
+// (坑 43 的 switch 预防性修复验证——analyzeProngRuntime 保存/恢复派生状态)
+z_fn leaf(v: u32) u32 {
+    @yield();
+    return v * 2;
+}
+z_fn worker(tag: u8) u32 {
+    var r: u32 = 0;
+    switch (tag) {
+        0 => {
+            r = z_call leaf(10);
+            @yield();
+            return r + 1;
+        },
+        1 => return 99,
+        else => return 0,
+    }
+}
+pub fn main() void {
+    var rt = z_spawn worker(0);
+    var sig: u8 = undefined;
+    var n: u32 = 0;
+    while (true) {
+        sig = @resume(rt);
+        if (sig == 1) break;
+        n += 1;
+    }
+    std.debug.print("t:{d}{d}\n", .{ n, sig });
+}

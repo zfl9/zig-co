@@ -19,5 +19,16 @@ for f in "$PROJ_ROOT"/tests/*.zig; do
         echo "FAIL $name: $(tail -1 "$OUT_DIR/tc.log" 2>/dev/null || tail -1 "$OUT_DIR/tr.log")"
     fi
 done
+# 期望编译失败组: tests-fail/*.zig —— 编译成功 = FAIL
+for f in "$PROJ_ROOT"/tests-fail/*.zig; do
+    [ -e "$f" ] || continue
+    name=$(basename "$f" .zig)
+    if $Z build-exe "$f" -fno-emit-bin >"$OUT_DIR/tcf.log" 2>&1; then
+        fail=$((fail+1)); failed="$failed $name(expect-fail)"
+        echo "FAIL(expect-fail) $name: compiled but should not"
+    else
+        pass=$((pass+1))
+    fi
+done
 echo "== pass=$pass fail=$fail =="
 [ -n "$failed" ] && echo "failed:$failed"

@@ -112,6 +112,16 @@ z_call_count: u32 = 0,
 /// created, for rejecting locals used across a suspend point (for variables
 /// that are *not* lifted into the frame, e.g. inferred-type locals).
 z_alloc_seq: std.AutoHashMapUnmanaged(Air.Inst.Ref, u32) = .empty,
+/// z_fn: AIR instruction -> segment where it was defined (z_yield_seq at def).
+/// Rejects plain (non-promoted, non-frame) values used across a suspend
+/// point (坑 48: `const a = helper(); @yield(); use(a)` crashed x86_64
+/// CodeGen's select@genSetReg because the value has no frame slot to reload
+/// on the replay path).
+z_inst_seq: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+/// z_fn: set by resolveInst when the current instruction resolves an operand
+/// to a value defined in an earlier segment; analyzeBodyInner turns it into
+/// a proper error with block/src context.
+z_cross_seg_use: ?Air.Inst.Index = null,
 /// z_fn state: frame `locals` slot pointers (generated in the prologue, in
 /// the same order as `scanZFnLocals`), plus the number of locals consumed so
 /// far during analysis (must match the pre-scan order).
@@ -146,7 +156,12 @@ z_call_result_reloads: std.AutoHashMapUnmanaged(Zir.Inst.Index, struct {
 z_call_dependents: std.ArrayListUnmanaged(Zir.Inst.Index) = .empty,
 /// z_fn state: set by resolveInst when a resolved value is a registered
 /// promoted-z-call cur; consumed at the end of each analyzeBodyInner step.
-z_last_resolve_hit: bool = false,
+/// z_fn: number of operand resolves in the current instruction that hit a
+/// promoted z-call value; analyzeBodyInner registers the instruction for
+/// re-analysis at the next segment boundary. A counter (not a bool) so that
+/// consecutive dependents (e.g. `const c = a + b` right after a promoted
+/// binding) are all registered (坑 49: promote-const-chain).
+z_resolve_hit_count: u32 = 0,
 /// z_fn state: true while re-analyzing dependent instructions at a segment
 /// boundary (suppresses re-registration into z_call_dependents).
 z_reanalyzing: bool = false,
@@ -915,6 +930,7 @@ pub const Block = struct {
         const result_index: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
         sema.air_instructions.appendAssumeCapacity(inst);
         block.instructions.appendAssumeCapacity(result_index);
+        if (sema.func_is_z_fn) try sema.z_inst_seq.put(sema.gpa, result_index, sema.z_yield_seq);
         return result_index;
     }
 
@@ -1106,6 +1122,7 @@ pub fn deinit(sema: *Sema) void {
     sema.z_yield_jumps.deinit(gpa);
     sema.z_cancel_jumps.deinit(gpa);
     sema.z_alloc_seq.deinit(gpa);
+    sema.z_inst_seq.deinit(gpa);
     sema.z_local_ptrs.deinit(gpa);
     sema.z_call_result_reloads.deinit(gpa);
     sema.z_call_dependents.deinit(gpa);
@@ -1902,6 +1919,9 @@ fn zReloadZCallResults(
     block: *Block,
     src: LazySrcLoc,
 ) CompileError!void {
+    // 0. (No separate frame-slot pass needed: zirLoad already registers
+    //    frame-slot loads in z_call_result_reloads with pj=maxInt, and the
+    //    primary loop below reloads them and overwrites inst_map.)
     // 1. Primary entries: fresh slot loads, overwrite inst_map so that uses
     //    referencing the z_call's ZIR ref (implicit-const binding) see the
     //    reload defined in the current segment (after this label). The slot
@@ -1934,7 +1954,7 @@ fn zReloadZCallResults(
         sema.z_reanalyzing = true;
         defer {
             sema.z_reanalyzing = false;
-            sema.z_last_resolve_hit = false;
+            sema.z_resolve_hit_count = 0;
         }
         for (sema.z_call_dependents.items) |dep_inst| {
             _ = try sema.analyzeBodyInner(block, &.{dep_inst});
@@ -2913,14 +2933,24 @@ fn analyzeBodyInner(
             break;
         }
         map.putAssumeCapacity(inst, air_inst);
+        // z_fn: report a cross-segment plain-value use (flagged by
+        // resolveInst) as an error — the value has no frame slot, so the
+        // replay path cannot recover it (坑 48).
+        if (sema.z_cross_seg_use) |bad_ai| {
+            sema.z_cross_seg_use = null;
+            const src = try sema.zInstSrc(block, inst);
+            const bad_tag = sema.air_instructions.items(.tag)[@intFromEnum(bad_ai)];
+            const bad_seq = sema.z_inst_seq.get(bad_ai);
+            return sema.fail(block, src, "value (air %{d} {s}, def_seq={any}) used after a suspend point (zir inst {d}, yield_seq {d}) would be lost on resume (it has no frame slot); bind it to an explicit-typed variable to lift it into the frame, or use a z_call result", .{ @intFromEnum(bad_ai), @tagName(bad_tag), bad_seq, @intFromEnum(inst), sema.z_yield_seq });
+        }
         // z_fn: if this instruction's analysis resolved an operand to a
         // promoted z-call value (a stale slot load across a suspend
         // boundary), register it for re-analysis at the next segment
         // boundary. z_call/suspend_block themselves are excluded: their
         // inst_map entries are refreshed by zReloadZCallResults directly,
         // and re-analyzing them would duplicate the suspend machinery.
-        if (sema.z_last_resolve_hit) {
-            sema.z_last_resolve_hit = false;
+        if (sema.z_resolve_hit_count != 0) {
+            sema.z_resolve_hit_count = 0;
             if (!sema.z_reanalyzing) {
                 const tag = tags[@intFromEnum(inst)];
                 const is_zcall = tag == .call and blk: {
@@ -2945,16 +2975,61 @@ pub fn resolveInstAllowNone(sema: *Sema, zir_ref: Zir.Inst.Ref) !Air.Inst.Ref {
     }
 }
 
+/// z_fn: source location for the cross-segment-use error. Zir.Inst.Data is
+/// a plain union (no per-variant src_node switch), so fall back to the
+/// block's base node — good enough for an error pointer.
+fn zInstSrc(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!LazySrcLoc {
+    _ = sema;
+    _ = inst;
+    return block.nodeOffset(@enumFromInt(0));
+}
+
 pub fn resolveInst(sema: *Sema, zir_ref: Zir.Inst.Ref) !Air.Inst.Ref {
     assert(zir_ref != .none);
     if (zir_ref.toIndex()) |i| {
         const air_inst = sema.inst_map.get(i).?;
+        // z_fn: cross-segment use of a plain (non-promoted, non-frame) value
+        // (坑 48) — reject it. The replay path has no frame slot to reload
+        // it from, and codegen would see a dead value after the suspend
+        // point. Exempt: `arg` (the frame `self` pointer), frame-slot
+        // pointers (z_local_ptrs), and promoted z-calls/dependents (their
+        // inst_map entries were redirected to fresh reloads defined in the
+        // current segment). Unregistered defs (z infra instructions) are
+        // also exempt.
+        if (sema.func_is_z_fn and sema.z_yield_seq != 0 and !sema.z_reanalyzing) {
+            if (sema.z_cross_seg_use == null) {
+                if (air_inst.toIndex()) |ai| {
+                    const tag = sema.air_instructions.items(.tag)[@intFromEnum(ai)];
+                    const is_frame_slot = std.mem.indexOfScalar(
+                        Air.Inst.Ref,
+                        sema.z_local_ptrs.items,
+                        air_inst,
+                    ) != null;
+                    // Exempt all loads: frame-slot and z_results-slot loads
+                    // have a segment-boundary reload mechanism (zReloadZCallResults
+                    // + dependent re-analysis); plain value-producing ops
+                    // (call/add/bitcast...) have no recovery path, and their
+                    // cross-segment use previously crashed the codegen
+                    // (坑 48). An `arg` is the frame `self` pointer, also
+                    // fine across segments.
+                    const is_supported = tag == .arg or tag == .load or is_frame_slot or
+                        std.mem.indexOfScalar(Zir.Inst.Index, sema.z_call_dependents.items, i) != null;
+                    if (!is_supported) {
+                        if (sema.z_inst_seq.get(ai)) |def_seq| {
+                            if (def_seq < sema.z_yield_seq) {
+                                sema.z_cross_seg_use = ai;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         // z_fn: if this resolves to a promoted z-call value (a slot load
         // that goes stale across the next suspend boundary), flag the
         // current instruction as dependent; analyzeBodyInner registers it
         // for re-analysis at the next segment boundary.
         if (sema.z_call_result_reloads.count() != 0 and sema.zCallCurContains(air_inst)) {
-            sema.z_last_resolve_hit = true;
+            sema.z_resolve_hit_count += 1;
         }
         return air_inst;
     }
@@ -8338,7 +8413,7 @@ fn zirZCall(
         }
     }
 
-    // 10. Cancellation propagation (ztask z_call semantics: after the child
+    // 9c. (removed) 10. Cancellation propagation (ztask z_call semantics: after the child
     //     completes, `if (z_current()->is_canceled()) z__do_return();`).
     //     `z_current()` is the *root* task (passed down through every
     //     z_call), so the check reads the task's canceled flag: load
@@ -33450,7 +33525,8 @@ fn analyzeLoad(
         });
     }
 
-    return block.addTyOp(.load, elem_ty, ptr);
+    const result = try block.addTyOp(.load, elem_ty, ptr);
+    return result;
 }
 
 fn analyzeSlicePtr(

@@ -1,0 +1,27 @@
+const std = @import("std");
+// 循环中 z_call + 挂起期间取消: 恢复后循环内检查 canceled → 提前返回
+// (cancel + loop + 帧 locals 组合)
+z_fn leaf() u32 {
+    @yield();
+    return 1;
+}
+z_fn worker() u32 {
+    var acc: u32 = 0;
+    var i: u32 = 0;
+    while (i < 5) : (i += 1) {
+        acc += z_call leaf(); // 迭代 0 挂起(leaf), 恢复后 acc=1
+        if (@task().canceled) {
+            std.debug.print("r{d} ", .{acc});
+            return acc; // 取消 → 提前返回
+        }
+    }
+    return acc;
+}
+pub fn main() void {
+    var rt = z_spawn worker();
+    _ = @resume(rt); // leaf 挂起
+    @cancel(rt); // 挂起期间取消
+    const s2 = @resume(rt); // leaf 完成 → 检查 canceled → 提前 return
+    const s3 = @resume(rt); // done(再入保持)
+    std.debug.print("t:{d}{d}\n", .{ s2, s3 });
+}

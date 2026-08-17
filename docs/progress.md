@@ -797,3 +797,50 @@ condbr 的 else_body 检查 break 时**匹配目标块**（`Zir.Inst.Break.block
 4. 用 git log 回溯：坑 36/37（8f663756 附近）commits 里检查如何变化
 
 **影响**：若检查确实失效，推断类型 var 跨挂起 = **静默错误代码**（重放读到垃圾值）——优先级 P0 级（正确性问题，比事件系统更急）。验证方法：构造运行时用例（var 跨挂起 + 计算，对比值与预期）。
+
+---
+
+## 补测试专项 + 坑 47/48/49（2026-08-17 晚间）
+
+### 测试体系扩展（60 → 68 用例，全绿）
+- **tests/ 新增 9 个运行时测试**（语义化命名）：
+  `multi-task-interleave`（双任务交错驱动, 事件循环核心场景, t:acb）
+  `resume-after-done`（完成后重复 resume, ldone 重入幂等, t:1111）
+  `zcall-as-if-cond`（z_call 结果作 if 条件, t:11）
+  `zfn-calls-plain-fn`（z_fn 内普通函数调用, 段内使用合法, t:11）
+  `params-multi-type`（u32+struct+bool 多类型参数跨挂起, t:11）
+  `params-side-effect`（参数求值一次, 帧槽稳定, r11）
+  `cancel-in-loop`（循环中 z_call + 挂起期取消传播, t:11）
+  `zcall-void-result`（void 返回值 z_call 语句, LW t:011）
+  `zcall-switch-promote`（switch prong 内提升 z_call —— 坑43 switch 修复的直接验证, t:11）
+- **tests-fail/ 新增 expect-fail 组（6 个编译失败用例）**，run-all.sh 扩展第二段
+  （编译成功 = FAIL）：@yield 在普通函数 / @task 在普通函数 / z_spawn 非 z_fn /
+  @resume 不可寻址 / 推断类型 var 跨挂起(坑47) / 普通 call 结果跨挂起(坑48)
+
+### 坑 47（验证已修复，非失效）
+`var a = z_call leaf(); a += 1; @yield(); return a;`（推断类型 var 跨挂起）→
+**正确报错**（"inferred-typed local used across..."）。此前记录的"疑似失效"是误判
+（原用例形态触发检查, 已固化为 fail-cross-suspend-inferred 测试）。
+
+### 坑 48（新修复）：无恢复机制的值跨段 → 编译器崩溃
+**现象**：`const a = helper(4); @yield(); const b = helper(a+1); return a+b;`
+（普通函数调用结果 const 绑定跨挂起）→ x86_64 后端 panic:
+`add_with_overflow` 的 select@genSetReg unreachable——a 的值无帧槽, 重放路径
+看到死值。
+**修复**（Sema 新增跨段值检查）：
+- `z_inst_seq`：每条 AIR 指令登记定义时段的 z_yield_seq（Block.addInstAsIndex）
+- resolveInst：z_yield_seq>0 且引用到旧段指令时, 若该指令**无恢复机制**
+  （非 arg/非 load/非帧槽指针/非依赖重放表内）→ 标记违规;
+  analyzeBodyInner 指令后报错（带 air tag/def_seq 详情）
+- 豁免全部 load：帧槽 load 与 z_results 槽 load 由段边界重载机制
+  (zReloadZCallResults + 依赖重放) 恢复, 是老架构的既定支持路径
+
+### 坑 49（顺带修复）：依赖登记弱标记
+`z_last_resolve_hit` 原是 bool——连续指令命中 reload 时只有第一条被登记为
+依赖（promote-const-chain 的 `c = a+b` 紧随提升绑定后, 命中被吞）→ c 跨
+第三个 z_call 边界无法重放 → 坑48检查报错。**修复**：改计数
+`z_resolve_hit_count`, 每条命中的指令都登记。
+
+### 重要修正：z_spawn 语义
+z_spawn **立即执行到第一个挂起点**（ztask 调度器首发语义）——所有信号序列
+以此为基准（此前多轮期望值计算错误, 现测试注释均已按此修正）。
