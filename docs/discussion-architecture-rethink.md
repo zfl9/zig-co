@@ -246,3 +246,34 @@ synthesizeZFnFrameType（Sema.zig:1343）**分析前一次性合成**帧类型�
 - **P1：挂起动作折叠（z_suspend AIR，backlog 3 号）**——独立收益。
 - **P2（远期）：字节池 spill / 动态帧字段** —— 真正承载推断 var + 链式物化 →
   先验化落地（届时重载机制可整体退役）。
+
+## P1 设计定稿：z_suspend 无 kind（2026-08-18 探讨结论）
+
+### 论证：kind 参数非本质（用户洞见：cancel = 常规 resume 路径 + task cancel flag）
+yield/cancel 机制**同构**（都是"存 frame.index + 跳出口"），差异仅 3 处，
+且全部可编码进"目标 label"，无一需要独立语义名：
+
+| 差异点 | yield（挂起） | cancel（取消） | 本质 |
+|---|---|---|---|
+| 存入 frame.index 的恢复地址 | &resume_label（下次 @resume 回来） | &ldone（再进来直接 done 尾） | 一次 store，label 不同 |
+| 出口跳转目标 | lyield → ret 0 | ldone → ret 1 | 一次 jump，exit 信号不同 |
+| 登记表 | z_yield_jumps | z_cancel_jumps | **纯 finalize 回填残留**，折叠后消亡 |
+
+→ **cancel = "恢复地址指向 ldone 的挂起动作"** = 被外部 flag 强制的 return；
+机制骨架与 yield 完全同构。
+
+### 设计（修正版，替代"带 kind"草案）
+```zig
+z_suspend { resume: Air.Inst.Ref,   // label_addr(&resume_label) 或 label_addr(&ldone)
+            exit: enum { ret_0_suspend, ret_1_done } }
+```
+- yield 实例：`{ resume=&resume_label, exit=ret_0 }`
+- cancel 实例：`{ resume=&ldone, exit=ret_1 }`
+- **Liveness**：像 indirect_jump 一样**不杀 live 集**（yield 形态值穿越挂点；
+  cancel 形态多保几个死值，ldone 后只有 ret，无害）——不为 Liveness 引入 kind
+- 副作用：顺带消掉"哲学冲突"风险的一半（通用语义指令，非专用变体对）
+
+### 执行状态：设计定稿，**待执行**
+顺序建议：先定 T-event 的 payload 契约（哪怕只定"空事件槽先 void"），或
+**预留空 payload 先做浅折叠**（保留 label 指令，只折叠 save+exit 动作；
+resume label 的 Liveness 语义是命根子，深折叠风险翻倍）。
