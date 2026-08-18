@@ -6988,25 +6988,7 @@ fn zirSuspendBlock(sema: *Sema, parent_block: *Block, inst: Zir.Inst.Index) Comp
         .data = .{ .label_addr = .{ .target = @enumFromInt(0) } },
     });
     try parent_block.instructions.append(gpa, label_addr_idx);
-    const suspend_index_ptr = try sema.deriveZIndexPtrForSuspend(parent_block, src);
-    try sema.storePtr2(parent_block, src, suspend_index_ptr, src, label_addr_idx.toRef(), src, .store);
-
-    const exit_addr_idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
-    try sema.air_instructions.append(gpa, .{
-        .tag = .label_addr,
-        .data = .{ .label_addr = .{ .target = @enumFromInt(0) } },
-    });
-    try parent_block.instructions.append(gpa, exit_addr_idx);
-    const exit_jump_inst: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
-    try sema.air_instructions.append(gpa, .{
-        .tag = .indirect_jump,
-        .data = .{ .pl_op = .{
-            .operand = exit_addr_idx.toRef(),
-            .payload = 0, // back-filled by finalize
-        } },
-    });
-    try parent_block.instructions.append(gpa, exit_jump_inst);
-    try sema.z_yield_jumps.append(gpa, .{ .addr = exit_addr_idx, .jump = exit_jump_inst });
+    try sema.zEmitSuspendExit(parent_block, src, label_addr_idx, .yield);
 
     // 2. The resume label l_k: the entry indirect_jump lands here on replay.
     const label_idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
@@ -7022,8 +7004,7 @@ fn zirSuspendBlock(sema: *Sema, parent_block: *Block, inst: Zir.Inst.Index) Comp
     //     replay, values from before the label (entry dispatch) are garbage
     //     in the new stack frame; the re-derived pointers come from the
     //     `self` argument (valid on every entry).
-    try sema.deriveZFnFramePointers(parent_block, src);
-    try sema.zReloadZCallResults(parent_block, src);
+    try sema.zEnterResumeSegment(parent_block, src);
 
     // 3. The expression value: `void` in phase 1 (no event slot yet; the
     //    @resume -> @yield event forwarding comes with the T-event design).
@@ -8333,8 +8314,7 @@ fn zirZCall(
     //     replay path must not depend on values from before the label (they
     //     are garbage in the new stack frame on replay); the re-derived
     //     pointers come from the `self` argument (valid on every entry).
-    try sema.deriveZFnFramePointers(block, src);
-    try sema.zReloadZCallResults(block, src);
+    try sema.zEnterResumeSegment(block, src);
 
     // 7. Load the child params from the frame slot (unified first-entry and
     //    replay path), then call the child actor. The pointer chain is
@@ -8396,24 +8376,7 @@ fn zirZCall(
         .data = .{ .label_addr = .{ .target = label_idx } },
     });
     try then_block.instructions.append(gpa, label_addr_idx);
-    const suspend_index_ptr = try sema.deriveZIndexPtrForSuspend(&then_block, src);
-    try sema.storePtr2(&then_block, src, suspend_index_ptr, src, label_addr_idx.toRef(), src, .store);
-    const exit_addr_idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
-    try sema.air_instructions.append(gpa, .{
-        .tag = .label_addr,
-        .data = .{ .label_addr = .{ .target = @enumFromInt(0) } },
-    });
-    try then_block.instructions.append(gpa, exit_addr_idx);
-    const exit_jump_inst: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
-    try sema.air_instructions.append(gpa, .{
-        .tag = .indirect_jump,
-        .data = .{ .pl_op = .{
-            .operand = exit_addr_idx.toRef(),
-            .payload = 0, // back-filled by finalize
-        } },
-    });
-    try then_block.instructions.append(gpa, exit_jump_inst);
-    try sema.z_yield_jumps.append(gpa, .{ .addr = exit_addr_idx, .jump = exit_jump_inst });
+    try sema.zEmitSuspendExit(&then_block, src, label_addr_idx, .yield);
 
     var else_block = block.makeSubBlock();
     defer else_block.instructions.deinit(gpa);
@@ -8504,18 +8467,7 @@ fn zirZCall(
         .data = .{ .label_addr = .{ .target = @enumFromInt(0) } },
     });
     try cancel_then.instructions.append(gpa, cancel_addr_idx);
-    const cancel_index_ptr = try sema.deriveZIndexPtrForSuspend(&cancel_then, src);
-    try sema.storePtr2(&cancel_then, src, cancel_index_ptr, src, cancel_addr_idx.toRef(), src, .store);
-    const cancel_jump_inst: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
-    try sema.air_instructions.append(gpa, .{
-        .tag = .indirect_jump,
-        .data = .{ .pl_op = .{
-            .operand = cancel_addr_idx.toRef(),
-            .payload = 0, // back-filled by finalize
-        } },
-    });
-    try cancel_then.instructions.append(gpa, cancel_jump_inst);
-    try sema.z_cancel_jumps.append(gpa, .{ .addr = cancel_addr_idx, .jump = cancel_jump_inst });
+    try sema.zEmitSuspendExit(&cancel_then, src, cancel_addr_idx, .cancel);
 
     var cancel_else = block.makeSubBlock();
     defer cancel_else.instructions.deinit(gpa);
@@ -21011,6 +20963,72 @@ fn deriveZIndexPtrForSuspend(
     const index_name = try ip.getOrPutString(gpa, pt.tid, "index", .no_embedded_nulls);
     const index_ptr = try sema.structFieldPtr(block, src, bitcast_idx.toRef(), index_name, src, sema.z_frame_ty, true);
     return index_ptr;
+}
+
+/// z_fn 派生层 · 挂起/取消退出模板（computed-goto 出口）：emit
+/// "store frame.index = &<save_addr> 然后 indirect_jump" 的跳出序列，并
+/// 登记进 yield/cancel jumps 表（exit 目标的回填统一由 finalizeZFnDispatch）。
+/// - save_addr: 恢复地址 label_addr 指令（store 进 frame.index 的值 =
+///   它的地址）——yield 时它是 resume label 的地址（重放终点）；
+///   cancel 时它自身即代表 ldone（其 label_addr.target 由 finalize 回填）
+/// - exit_kind: .yield → 出口跳新 emit 的 exit 地址（最终回填 → lyield）
+///               .cancel → 出口直接跳 save_addr 自身（target → ldone）
+/// 挂起动作必须经此统一出口（绝不 `ret`：Liveness 把 ret 当函数终结，清空
+/// live set，会杀掉挂起点后续要用的值——依赖此语义保证值流到位）。
+fn zEmitSuspendExit(
+    sema: *Sema,
+    block: *Block,
+    src: LazySrcLoc,
+    save_addr: Air.Inst.Index,
+    exit_kind: enum { yield, cancel },
+) CompileError!void {
+    const gpa = sema.gpa;
+    // fresh index ptr（见 deriveZIndexPtrForSuspend：不用 z_index_ptr，
+    // 它可能被别的分支段更新过，跨分支 def/use 会留 Liveness 残留）。
+    const index_ptr = try sema.deriveZIndexPtrForSuspend(block, src);
+    try sema.storePtr2(block, src, index_ptr, src, save_addr.toRef(), src, .store);
+    switch (exit_kind) {
+        .yield => {
+            const exit_addr_idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
+            try sema.air_instructions.append(gpa, .{
+                .tag = .label_addr,
+                .data = .{ .label_addr = .{ .target = @enumFromInt(0) } },
+            });
+            try block.instructions.append(gpa, exit_addr_idx);
+            const exit_jump_inst: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
+            try sema.air_instructions.append(gpa, .{
+                .tag = .indirect_jump,
+                .data = .{ .pl_op = .{
+                    .operand = exit_addr_idx.toRef(),
+                    .payload = 0, // back-filled by finalize
+                } },
+            });
+            try block.instructions.append(gpa, exit_jump_inst);
+            try sema.z_yield_jumps.append(gpa, .{ .addr = exit_addr_idx, .jump = exit_jump_inst });
+        },
+        .cancel => {
+            const exit_jump_inst: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
+            try sema.air_instructions.append(gpa, .{
+                .tag = .indirect_jump,
+                .data = .{ .pl_op = .{
+                    .operand = save_addr.toRef(),
+                    .payload = 0, // back-filled by finalize
+                } },
+            });
+            try block.instructions.append(gpa, exit_jump_inst);
+            try sema.z_cancel_jumps.append(gpa, .{ .addr = save_addr, .jump = exit_jump_inst });
+        },
+    }
+}
+
+/// z_fn 派生层 · resume 段入口（6b 模板，两处 resume label 后必须配套）：
+/// resume label 之后先重派生帧/索引指针（replay 是全新栈帧，label 前的
+/// entry dispatch / 前一段派生值都是垃圾），再重载跨挂值
+/// （zReloadZCallResults：槽指针重派生 + load 覆盖 inst_map + 依赖重分析）。
+/// 缺一即触发 Liveness 残留 / 垃圾值 / 坑50 链路问题。
+fn zEnterResumeSegment(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!void {
+    try sema.deriveZFnFramePointers(block, src);
+    try sema.zReloadZCallResults(block, src);
 }
 
 /// The yield signals returned by a z_fn actor: *typed* u8 constants
