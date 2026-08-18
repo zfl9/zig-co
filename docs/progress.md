@@ -890,3 +890,40 @@ z_spawn **立即执行到第一个挂起点**（ztask 调度器首发语义）�
   改完整驱动再取值
 - ladder: bpb 测试信号序列从 t:0011111 变为 t:0010111（rt1 多一次 resume），
   值与断言不受影响——归入坑 50 残余待办
+
+---
+
+## 坑 46 修复方案深化（2026-08-18 早，已确认机制，待拍板）
+
+### 机制确认（读代码实证，100%）
+1. **defer 展开在 AstGen**：`deferStmt`（lib/std/zig/AstGen.zig）把 defer 体懒存
+   astgen.extra，`Scope.Defer = {index,len}`；ZIR 指令流**无 defer 声明标记**；
+   AstGen 在 return/块出口指令流位置生成 `.@"defer"` **展开点指令**（`{index,len}`
+   引用体）。`genDefers`(3073) 逆序 addDefer。
+2. **Sema 遇 `.@"defer"` 就地内联分析体**（Sema.zig:2894 analyzeBodyInner(defer_body)）
+   —— defer 体 = 返回路径上就地展开的代码。
+3. **z_fn return = 纯自定义**（analyzeRet 20785）：store result→label_addr→store
+   index→indirect_jump→ldone→ret 1→lyield→ret 0，不经任何退出机制；zcall-defer 的
+   d3 d2 d1 正常只因 ZIR 顺序里展开点在 return 之前被顺序分析。
+4. **取消传播 = Sema 合成快路**（zirZCall cancel 分支 ~8367）：z_call 恢复处直接
+   `label_addr(ldone)+store index+indirect_jump`，物理跳过 z_call 后 return 前的
+   `.defer` 展开指令 → defer 丢。实锤。
+
+### 修复难点
+取消点 = Sema 分析中途合成的"退出整个函数"。应执行的 defer =
+"取消点所在块链（函数根→当前块）全部活跃 defer，逆序"。但 **Sema 无法从 ZIR
+反推该集合**：defer 无声明标记，只有展开点（在块出口/return 处，取消点之后）。
+
+### 方案对比（待拍板）
+- **A（最省，语义让步）**：取消不执行 defer，文档/测试标注为与 ztask 的已知差异
+  （被取消任务资源由调用方/驱动者负责释放）。零代码改动。
+- **B（推荐，语义精确）**：AstGen 给 z_fn body 的 defer 语句额外生成 `z_defer_decl
+  {index,len}` 展开点指令（插 defer 语句位置）→ Sema 分析到 push z_active_defers 栈；
+  zirCondbr/zirLoop/zirSwitch 各子体结束点 pop；取消传播点逆序内联展开栈内各体 +
+  原跳 ldone。动 AstGen+ZIR+Sema（无后端）。栈 pop 点已确认存在（zirCondbr 20150
+  then/else 子体 analyzeBodyInner + 结束）。
+- **C（仅 Sema，脆弱）**：进入子体扫所有 `.defer` 展开点去重 push、退出 pop；不需新
+  ZIR，但"块内 return 处的 .defer 含外层 defer"污染收集，无法精确区分块内/外层，
+  不推荐。
+- **D（退步）**：取消传播只支持函数根层 z_call 的 defer；块内取消编译期告警。
+  退步（cancel-in-loop 现有测试受影响），不推荐。

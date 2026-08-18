@@ -9,6 +9,7 @@
 |---|---|
 | `progress.md` ★ | **实施日志（最权威）**：全部阶段、坑（1-46）、机制细节、测试矩阵、提交链 |
 | `discussion-ztask-realignment.md` | ztask 语义对齐的权威讨论（task 指针、取消传播、事件系统设计） |
+| `discussion-architecture-rethink.md` | 架构内省：层选择/重载机制先验化/结构化重构（2026-08-18 探讨） |
 | `gap-analysis-vs-ztask.md` | z 家族 vs ztask 能力差距清单 |
 | `build-guide.md` | 环境搭建与构建指南（cmake 全量 + build-fast 三模式增量） |
 | `workflow-optimization.md` | 构建/测试循环优化（llvmgen 主力、缓存策略、test.sh） |
