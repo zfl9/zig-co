@@ -711,6 +711,20 @@ condbr 的 else_body 检查 break 时**匹配目标块**（`Zir.Inst.Break.block
 
 ---
 
+## P0 结构化重构完成记录（2026-08-18，两轮，语义零变化 68/68 全绿）
+
+- **轮 1 提升/重载四层收敛**（commit 3d19ec73）：新增 docs/mechanism-reload.md
+  机制全景（决策/登记/边界/消费四层 + 表职责 + 坑索引）；7 个 helper 替换嵌入式
+  散落代码（zPromoteZCallResult / zRegisterFrameLoadReload / zCheckCrossSegmentUse /
+  zNotePromotedResolve / zRegisterDependent / zMayFailCrossSegmentUse /
+  zReanalyzeDependents）；字段区子系统总览注释。登记/消费/重分析全部收敛进 helper。
+- **轮 2 派生层收敛**（commit 36eb2f00 + c4dad1ff）：zEmitSuspendExit（yield/cancel
+  退出模板，3 处挂起/取消动作收敛，含 fresh index ptr 派生 + store + jump + 登记表）、
+  zEnterResumeSegment（6b 派生+重载配套，2 处 resume 段统一）；finalize 回填
+  （PerThread.zig finalizeZFnDispatch）确认已独立不动；mechanism-reload.md 补派生层章节。
+- 产出接口：重载层/派生层调用点已封闭（sanity grep 验证），为 z_suspend 折叠
+  （backlog 3 号）和未来先验化留出干净替换点。
+
 ## 计算 goto 工程优化空间（backlog，2026-08-17 两轮评估）
 
 > 架构层面已无更好方案（计算 goto = 行业收敛形态；LLVM coro 否决；
@@ -733,9 +747,10 @@ condbr 的 else_body 检查 break 时**匹配目标块**（`Zir.Inst.Break.block
 
 ### 暂缓
 
-- **3 挂起动作折叠（专用 z_suspend AIR 指令）**: 需全链路（Air/Liveness/
-  x86/LLVM）新增指令 + 与"通用原语"哲学冲突 + 事件系统落地后挂起动作还要
-  扩展（事件槽/取消）——待 P0 稳定后再评估。
+- **3 挂起动作折叠（专用 z_suspend AIR 指令）**: ⭐设计已定稿（2026-08-18，
+  架构文档 §P1：**无 kind 版**，yield/cancel = {resume label, exit 信号} 两实例）——
+  挂起点 6 条 AIR → 1 条，finalize 回填机制退役，后端 genZSuspend 一次成型；
+  待 T-event payload 契约（或预留空 payload 先做浅折叠）后执行。
 
 ### 低成本高价值（建议尽快）
 
