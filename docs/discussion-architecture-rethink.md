@@ -138,3 +138,111 @@ Sema 合成帧时给**推断出的类型**建槽 → 自动 spill，解除"必�
 3. **跨挂起检测收敛**（独立模块 + 单测）——先验化的 Sema 内等价物
 4. 推断类型 var 自动 spill（解坑 47）的边界（comptime/动态类型/大类型帧拷贝成本）
 5. 泛型实例化下的帧槽分配策略
+
+---
+
+## P1 判定语义定稿（跨挂起判定，2026-08-18 探讨）
+
+> 前提事实（实代码）：
+> - zWalkBodyInsts（Sema.zig:1414）已有 depth/loop_block 上下文，**无"挂起点序号"**；
+>   遍历序 = 语义分析序（condbr: then before else；switch: special before scalar）；
+>   ZIR body 是分段的（主 body + extra 子体切片），**无全局线性指令号** → 判定
+>   只能靠"遍历序事件计数"，不靠绝对位置。
+> - scanZCallPromotions（Sema.zig:1800）现状 = **过保守"事件顺序"决策**：非最后
+>   事件的 z_call **无条件提升**（不看是否真的跨 use）。→ 现提升集 = L1 事件顺序
+>   判定；P1 要定的是更精确的 L2 use 判定。
+
+### 判定模型（DFS 遍历 + 单调事件计数）
+- `evt`：遍历到的挂起点（suspend_block / z_call）计数，单调递增
+- `def_evt`：值来源处的事件号（var 的 alloc / z_call 结果的后续）
+- 每条 use：`use_evt` = 遍历到该 use 时的计数
+- **判定跨挂起 ⟺ 存在 use 使 use_evt > def_evt**
+
+### 三个层次（v1 安全优先，逐步精确）
+- **L1 事件顺序（现状已实现）**：只看"是否有 later event"，不看 use——所有 z_call
+  无条件提升（过保守 → 帧略胀，语义正确）
+- **L2 use 位置判定（P1 目标）**：收集值与 use，按遍历序事件计数比较——把"必然
+  不跨"的值摘出（帧更小、性能更好）
+- **L3 循环精确**（后续优化）：循环内 def+use 都在"同一迭代 yield 前"（回绕会
+  重 def）→ 可摘出；v1 先保守兜底
+
+### 规则
+- **R1（无循环）**：use_evt > def_evt → 跨。DFS 遍历序继承"到该点的最少事件数"，
+  use 在挂起点之后的判断 = 单调计数比较，正确。
+- **R2（condbr/switch 分支）**：分支入口 save evt、出口 restore（then/else 共用
+  父基准，互不泄漏）→ 分支内 use 的跨判定精确（只相对"父入口必经过的事件"）。
+  - 已知安全误判例：`if(c){@yield}else{use(x)}`（x def 在 if 前）——else 内
+    use 判"跨"，实际 else 路线不经过 yield —— **安全误判方向**（提升不必要值，
+    语义仍对），接受。
+- **R3（loop 兜底）**：use 或 def 位于**含挂起点的 loop body** 内 → **保守判跨**
+  （除 comptime/常量）。原因：回绕使"label 后重放段"覆盖 body 开头——
+  `while { use(x); @yield(); }`（x 外层 def）use 在 yield 前 DFS 判不跨，但
+  第二次 resume 从 yield 的 label 跳入 → 回绕 body 开头 use(x) 读死值 → 必须跨。
+- **R4**：comptime 常量/立即数永不跨。
+
+### 对最小原型的影响（关键：分两步）
+- **原型只用 L1（现有 scanZCallPromotions 保守集）**：不动扫描，只改
+  "引用解析形态"（提升值 → 段级槽 load，替代重载机制）——先通架构、验 49 测试。
+- **L2 精确化（use 判定）作为第二步**（原型绿后）：顺带解坑 47（推断类型 var
+  精确判定后自动 spill，不再一刀切报错）+ 减少误提升（帧变小）。
+
+### 已知边界（待后续）
+- 泛型实例化/内联泛型的槽号归属（§D 想法 A ⚠️）
+- loop 内 L3 精确化（性能 vs 帧尺寸的权衡）
+
+## 最小原型方案（重分析 → 物化，2026-08-18 定）
+
+### 依赖重分析在修什么（终于搞懂）
+promote-const-chain（tests/）：`a=leaf(1); b=leaf(2); c=a+b; d=leaf(3); return c+d`
+- a、b 提升（z_results 槽，进 z_call_result_reloads）；c=add 语法位于**段 2**（b 之后）
+- 段 3（d 之后）use(c)：重放从 d 的 label 跳入 → **段 2 的 add AIR 不可达（死值）**
+- 现状：c 的 add 分析时操作数命中提升值 → 登记依赖；边界 2 zReload **重分析 add**，
+  在段 3 重新生成 add（用最新槽 load）→ inst_map[c]=新 add → use(c) 正确
+- **本质**：ZIR 语法位置（段 2）≠ 值需要在的段（段 3）→ 事后在边界"搬运"
+
+### 先验化替代 = "物化"（def 处存槽，替代边界重搬）
+- 预测知道 c 跨（或保守：c 依赖提升值 → 一律物化）
+- Sema 分析 add 时（段 2）**当场物化**：add 结果 store 进链式槽 → 登记进
+  z_call_result_reloads → inst_map[c] = 槽 load
+- 段 3 use(c) → 边界 2 已 load c 槽 + 覆盖 inst_map[c] → **直接解析，无重分析**
+- 首次完整执行：段 2 执行 add → store 槽；段 3 load 槽 = 正确值 ✓
+- 重放：从 d label 跳入，段 2 不执行 → 槽值 = 首次写 ✓
+
+### 关键张力（"不动扫描"的边界）
+帧类型先验合成（synthesizeZFnFrameType），**链式槽数必须预先知道** →
+必须新增一个**轻量预扫描**（数"直接/间接依赖提升值的指令"数，作链式槽上界）——
+这**不是 use 位置分析**（L2），只是"依赖指令计数"（L1.5），比 L2 简单得多。
+→ 修正用户设想："不动扫描" = 不新增 use 分析（L2 不做），但必须加"依赖计数扫秒"。
+
+### 改动清单（最小原型）
+1. 新增轻量预扫描：数"依赖提升值的指令结果"上界 → 帧类型 z_results 槽数 =
+   promoted_count + chain_upper_bound
+2. 分析中：解析到提升值（命中 cur）的指令 → 结果物化到链式槽 + store + 登记进
+   z_call_result_reloads（pj 递增）
+3. zReloadZCallResults：**删除依赖重分析段**（坑 40/41 的登记与幂等重放）
+4. 删/停用 z_call_dependents / z_resolve_hit_count / z_reanalyzing（保留结构暂注释，
+   验证后再清理）
+5. 验证：promote-const-chain 仍 t:0011 + 全矩阵 68/68
+6. 后续：L2 use 分析缩小物化集（帧更小）→ 解坑 47
+
+## 深水区修正（2026-08-18 实施前评估，重要）
+
+### 实地核查后的修正结论
+synthesizeZFnFrameType（Sema.zig:1343）**分析前一次性合成**帧类型：
+- z_results / locals 槽 = 预扫描的**显式类型数组**固定字段（extern 布局）
+- 推断类型 var、链式值（c=a+b）的**类型只有 Sema 分析到才知道** → 无法进帧先验合成
+
+**→ "物化到帧槽替代重分析"撞上"帧先验 vs 运行期才知道的类型/槽数"这堵墙**：
+- 隐式重分析（现在）的优势恰恰是**不占用先验帧**（每次边界重算 add，无持久槽）
+- 物化（先验化）要求**持久槽 + 先验类型**——推断/链式类型不可预扫 → 要么字节池 spill
+  （`z_extra: []u8` 动态对齐分配）要么动态帧字段 → 触碰帧布局/类型合成核心
+- **工程量修正：1 天 → 3-5 天**，且风险面大（帧布局是@frame()/驱动/协议的基础）
+
+### 调整后的实施路线（务实）
+- **P0（本次，建议）：结构化重构**——把依赖重分析/重载/提升逻辑从嵌入式抽成独立
+  函数模块 + 职责注释 + 接口边界（zReloadZCallResults 的重分析段、z_call_dependents、
+  z_resolve_hit_count、事件顺序保守判定集中）。**语义零变化、风险极低、bug 面立刻
+  降低**，并为先验化留出干净接口。
+- **P1：挂起动作折叠（z_suspend AIR，backlog 3 号）**——独立收益。
+- **P2（远期）：字节池 spill / 动态帧字段** —— 真正承载推断 var + 链式物化 →
+  先验化落地（届时重载机制可整体退役）。
