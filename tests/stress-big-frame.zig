@@ -1,0 +1,53 @@
+const std = @import("std");
+// 压力: 大帧——30 个显式类型 locals 交错 @yield, 全部跨挂起存帧槽。
+// 期望 result = sum(2..31) = 495（每个 var 强制修改 +1）。
+z_fn big_frame() u32 {
+    var l0: u32 = 1;
+    var l1: u32 = 2;
+    var l2: u32 = 3;
+    var l3: u32 = 4;
+    var l4: u32 = 5;
+    var l5: u32 = 6;
+    var l6: u32 = 7;
+    var l7: u32 = 8;
+    var l8: u32 = 9;
+    var l9: u32 = 10;
+    @yield();
+    // 强制所有 var 为可变(否则 zig 报 "consider using const");
+    // 值变为 2..31
+    l0 += 1; l1 += 1; l2 += 1; l3 += 1; l4 += 1; l5 += 1; l6 += 1; l7 += 1; l8 += 1; l9 += 1;
+    var l10: u32 = 11;
+    var l11: u32 = 12;
+    var l12: u32 = 13;
+    var l13: u32 = 14;
+    var l14: u32 = 15;
+    var l15: u32 = 16;
+    var l16: u32 = 17;
+    var l17: u32 = 18;
+    var l18: u32 = 19;
+    var l19: u32 = 20;
+    @yield();
+    l10 += 1; l11 += 1; l12 += 1; l13 += 1; l14 += 1; l15 += 1; l16 += 1; l17 += 1; l18 += 1; l19 += 1;
+    var l20: u32 = 21;
+    var l21: u32 = 22;
+    var l22: u32 = 23;
+    var l23: u32 = 24;
+    var l24: u32 = 25;
+    var l25: u32 = 26;
+    var l26: u32 = 27;
+    var l27: u32 = 28;
+    var l28: u32 = 29;
+    var l29: u32 = 30;
+    @yield();
+    l20 += 1; l21 += 1; l22 += 1; l23 += 1; l24 += 1; l25 += 1; l26 += 1; l27 += 1; l28 += 1; l29 += 1;
+    return l0 + l1 + l2 + l3 + l4 + l5 + l6 + l7 + l8 + l9 +
+        l10 + l11 + l12 + l13 + l14 + l15 + l16 + l17 + l18 + l19 +
+        l20 + l21 + l22 + l23 + l24 + l25 + l26 + l27 + l28 + l29;
+}
+pub fn main() void {
+    var r = z_spawn big_frame();
+    var s: u8 = 0;
+    while (s != 1) s = @resume(r);
+    if (r.result != 495) @panic("value mismatch");
+    std.debug.print("t:ok\n", .{});
+}

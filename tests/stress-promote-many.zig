@@ -1,0 +1,34 @@
+const std = @import("std");
+// 压力: 8 个 z_call 提升槽 + 依赖链——每个 const 结果跨后续挂起使用,
+// 且互相构成算术依赖(后续 const 的 add 依赖前面的值)。
+// 期望 result = 1+2+...+8 = 36。
+z_fn leaf(v: u32) u32 {
+    @yield();
+    return v;
+}
+z_fn many() u32 {
+    const a = z_call leaf(1);
+    @yield();
+    const b = z_call leaf(2);
+    @yield();
+    const c = z_call leaf(3);
+    @yield();
+    const d = z_call leaf(4);
+    @yield();
+    const e = z_call leaf(5);
+    @yield();
+    const f = z_call leaf(6);
+    @yield();
+    const g = z_call leaf(7);
+    @yield();
+    const h = z_call leaf(8);
+    @yield();
+    return a + b + c + d + e + f + g + h;
+}
+pub fn main() void {
+    var r = z_spawn many();
+    var s: u8 = 0;
+    while (s != 1) s = @resume(r);
+    if (r.result != 36) @panic("value mismatch");
+    std.debug.print("t:ok\n", .{});
+}

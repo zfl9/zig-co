@@ -1,0 +1,69 @@
+const std = @import("std");
+// 压力: 综合场景——3 任务交替, 每任务内部循环 30 轮
+// { z_call + @yield + 帧槽 acc 更新 }, 接近真实事件循环形态。
+// 期望: a=sum(1..30)*1, b=*2, c=*3（main 里普通循环同公式验证）。
+z_fn leaf(v: u32) u32 {
+    @yield();
+    return v;
+}
+z_fn worker_a(n: u32) u32 {
+    var i: u32 = 0;
+    var acc: u32 = 0;
+    while (i < n) : (i += 1) {
+        const r = z_call leaf(i + 1);
+        @yield();
+        acc += r;
+    }
+    return acc;
+}
+z_fn worker_b(n: u32) u32 {
+    var i: u32 = 0;
+    var acc: u32 = 0;
+    while (i < n) : (i += 1) {
+        const r = z_call leaf(i + 1);
+        @yield();
+        @yield();
+        acc += r * 2;
+    }
+    return acc;
+}
+z_fn worker_c(n: u32) u32 {
+    var i: u32 = 0;
+    var acc: u32 = 0;
+    while (i < n) : (i += 1) {
+        @yield();
+        const r = z_call leaf(i + 1);
+        acc += r * 3;
+    }
+    return acc;
+}
+pub fn main() void {
+    const n: u32 = 30;
+    var ra = z_spawn worker_a(n);
+    var rb = z_spawn worker_b(n);
+    var rc = z_spawn worker_c(n);
+    var sa: u8 = 0;
+    var sb: u8 = 0;
+    var sc: u8 = 0;
+    var round: usize = 0;
+    while (sa != 1 or sb != 1 or sc != 1) {
+        if (sa != 1) sa = @resume(ra);
+        if (sb != 1) sb = @resume(rb);
+        if (sc != 1) sc = @resume(rc);
+        round += 1;
+        if (round > 500) @panic("too many rounds");
+    }
+    var ea: u32 = 0;
+    var eb: u32 = 0;
+    var ec: u32 = 0;
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        ea += i + 1;
+        eb += (i + 1) * 2;
+        ec += (i + 1) * 3;
+    }
+    if (ra.result != ea) @panic("ra mismatch");
+    if (rb.result != eb) @panic("rb mismatch");
+    if (rc.result != ec) @panic("rc mismatch");
+    std.debug.print("t:ok\n", .{});
+}

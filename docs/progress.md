@@ -942,3 +942,53 @@ z_spawn **立即执行到第一个挂起点**（ztask 调度器首发语义）�
   不推荐。
 - **D（退步）**：取消传播只支持函数根层 z_call 的 defer；块内取消编译期告警。
   退步（cancel-in-loop 现有测试受影响），不推荐。
+
+## 坑 52：locals 指针跨 resume label 被跨 call 保存 → 重放读垃圾（2026-08-18 晚，修复中）
+
+### 触发形态（B3 压力测试挖出）
+循环内 z_call + @yield + locals 跨挂起 + **中间有函数调用**（main 里 print/任意调用）：
+```
+tests/stress-loop-zcall.zig       # leaf(i) 形态: 无中间调用 PASS, 有则崩
+/tmp/v2.zig                       # 最小复现: 循环内 z_call leaf(i+1) + @yield + acc
+```
+第二次 resume 段错误（两后端同样崩，x86_64 自研后端 0x1149faf 与 llvmgen 同地址）。
+
+### 根因（反汇编 + AIR dump 实证）
+- locals 槽指针（%8 i / %9 acc）在 **entry dispatch 段派生**（每次调用执行，本身安全）
+- **若指针 live 跨 leaf call**（循环内 z_call），后端在 call 前保存到栈槽
+  （`mov %rdi,0x48(%rsp)` 等），重放路径**从 resume label 进入**时该保存未执行
+  → 槽读垃圾（print 帧与 w 帧栈重叠 → print 残留如 stderr writer 地址）
+- 坑 50 修复只覆盖 self（airLabel 刷新 [stack_frame+8]），**locals 指针无
+  prologue 必写槽** → 同类 bug 未被覆盖
+
+### 修复尝试（当前 = 半成品，14 FAIL，勿以为绿）
+- **v1（zRedriveLocals）**：zEnterResumeSegment（每个 resume label 后）重派生
+  locals 指针 + 覆盖 inst_map（新字段 z_local_insts 登记 alloc ZIR inst）+
+  reloads 表（pj=maxInt）slot 同步。新函数在 Sema.zig zEnterResumeSegment 附近。
+- **引发 Liveness invalid**：inst_map 覆盖是全局的 → 循环后 return acc
+  （%134 = load(%108)）引用**循环内 def** 的指针 → loop 内 def 流出 loop →
+  live_set 泄漏（Liveness.zig:185 assert 崩；verify 报 invalid liveness: v2.w）
+- **v2**：analyzeRet z_fn 分支（derive 后）加 zRedriveLocals（循环外重派生）
+  → 仍 14 FAIL（basic-3yields/block-mixed-suspends/cancel-in-loop 等旧测试也崩
+  Liveness）→ **修复不完整，需继续**
+
+### 下一步方向（回家继续）
+1. **最小复现**：/tmp/v2.zig（print 触发运行时崩）与 tests/stress-loop-zcall.zig
+2. **定位 Liveness 泄漏**：Liveness.zig:185 assert 前加打印（注意 0.15 无
+   std.io.getStdErr——std.debug.print 多线程交错会吞输出；建议 bufPrint 拼接
+   单条消息）
+3. **修复方向候选**：
+   - a) 枚举所有"6b 覆盖后离开循环/分支的使用点"逐一重派生（inst_map 覆盖的
+     作用域问题，补丁式）
+   - b) **扁平化**（治本）：locals 访问每次从 z_frame_ptr 现派生，不缓存指针
+     → 消灭整类跨 label 指针 bug（坑 50/52 家族），改动面大（zirLoad/zirStore/
+     zirAlloc + 豁免检查）
+   - c) zRedriveLocals 的覆盖只作用于"重放分析"（zReloadZCallResults 内部），
+     不影响后续正常分析（需分析上下文区分）
+
+### B3 新增压力测试（9 个，tests/stress-*.zig）
+stress-deep-chain（12层链）/ stress-big-frame（30 locals）/ stress-high-resume
+（300轮挂起）/ stress-multi-task（5任务）/ stress-interleave-deep（双任务200轮
+交替，坑50形态）/ stress-promote-many（8提升槽）/ stress-loop-zcall（循环内
+z_call+@yield+提升）/ stress-promote-chain（依赖链跨4挂起点，被坑48拒=链传递性
+缺口待修）/ stress-mix-everything（3任务综合，暴露坑52死循环形态）

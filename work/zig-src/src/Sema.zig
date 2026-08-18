@@ -127,6 +127,13 @@ z_cross_seg_use: ?Air.Inst.Index = null,
 /// far during analysis (must match the pre-scan order).
 z_local_ptrs: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty,
 z_local_count: u32 = 0,
+/// z_fn state: ZIR alloc instructions for frame locals, in the same order as
+/// z_local_ptrs (registered by zirAlloc/zirAllocMut). zEnterResumeSegment
+/// re-derives the locals slot pointers after every resume label and
+/// overwrites inst_map via this table, so replay-side analysis references
+/// the segment-local pointers (坑 52: a prologue-derived pointer spilled
+/// across a leaf call reads garbage on the replay path).
+z_local_insts: std.ArrayListUnmanaged(Zir.Inst.Index) = .empty,
 /// z_fn state: `struct_field_ptr_index_0` (pointer to self.index), generated
 /// in the prologue so that all suspend points share it. Kept in the main
 /// block body: Liveness can absorb the loop-live set at its definition.
@@ -1141,6 +1148,7 @@ pub fn deinit(sema: *Sema) void {
     sema.z_alloc_seq.deinit(gpa);
     sema.z_inst_seq.deinit(gpa);
     sema.z_local_ptrs.deinit(gpa);
+    sema.z_local_insts.deinit(gpa);
     sema.z_call_result_reloads.deinit(gpa);
     sema.z_call_dependents.deinit(gpa);
     sema.z_result_ptrs.deinit(gpa);
@@ -5378,6 +5386,7 @@ fn zirAlloc(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     if (sema.func_is_z_fn and sema.z_local_count < sema.z_local_ptrs.items.len) {
         const slot_ptr = sema.z_local_ptrs.items[sema.z_local_count];
         sema.z_local_count += 1;
+        try sema.z_local_insts.append(sema.gpa, inst);
         return slot_ptr;
     }
     const ptr = try block.addTy(.alloc, ptr_type);
@@ -5414,6 +5423,7 @@ fn zirAllocMut(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
     if (sema.func_is_z_fn and sema.z_local_count < sema.z_local_ptrs.items.len) {
         const slot_ptr = sema.z_local_ptrs.items[sema.z_local_count];
         sema.z_local_count += 1;
+        try sema.z_local_insts.append(sema.gpa, inst);
         return slot_ptr;
     }
     const ptr = try block.addTy(.alloc, ptr_type);
@@ -20815,6 +20825,11 @@ fn analyzeRet(
         // cond_br). The re-derived pointers come from `self` (valid on every
         // entry, including replay).
         try sema.deriveZFnFramePointers(block, src);
+        // 循环/分支内 6b 重派生并覆盖 inst_map 后，循环外的使用点（如
+        // return acc）会引用循环内 def 的指针——Liveness 禁止 loop 内 def
+        // 流出 loop（invalid liveness）。return 前再重派生一次，让 return
+        // 表达式引用循环外（当前段）的派生链。
+        try sema.zRedriveLocals(block, src);
         const z_operand = sema.coerceExtra(block, sema.fn_ret_ty, uncasted_operand, operand_src, .{ .is_ret = true }) catch |err| switch (err) {
             error.NotCoercible => unreachable,
             else => |e| return e,
@@ -21028,7 +21043,52 @@ fn zEmitSuspendExit(
 /// 缺一即触发 Liveness 残留 / 垃圾值 / 坑50 链路问题。
 fn zEnterResumeSegment(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!void {
     try sema.deriveZFnFramePointers(block, src);
+    try sema.zRedriveLocals(block, src);
     try sema.zReloadZCallResults(block, src);
+}
+
+/// z_fn 派生层 · 6b 配套：resume label 后重派生 locals 槽指针并覆盖 inst_map。
+/// locals 指针在 prologue（entry dispatch 段）派生一次后全局共享；若某指针
+/// live 跨 leaf call（如循环内 z_call），后端会在 call 前把它保存到栈槽——
+/// 重放路径从 resume label 进入时该保存未执行，槽里是垃圾/上一次调用的
+/// 残留（坑 52：循环内 z_call + @yield + 中间调用触发，两后端同样崩）。
+/// 每个 label 后从 fresh z_frame_ptr 重新派生整条 locals 链，并让重放侧
+/// 分析引用新指针：inst_map[alloc] 覆盖 + reloads 表（pj=maxInt 帧槽 load
+/// 条目）的 slot 同步。首次路径不受影响（label 前的指令已分析完毕）。
+fn zRedriveLocals(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!void {
+    const n = sema.z_local_insts.items.len;
+    if (n == 0) return;
+    const pt = sema.pt;
+    const zcu = pt.zcu;
+    const ip = &zcu.intern_pool;
+    const gpa = sema.gpa;
+    try sema.z_frame_ty.resolveLayout(pt);
+    const frame_struct = zcu.typeToStruct(sema.z_frame_ty).?;
+    const locals_name = try ip.getOrPutString(gpa, pt.tid, "locals", .no_embedded_nulls);
+    const locals_field_ty = Type.fromInterned(frame_struct.field_types.get(ip)[frame_struct.nameIndex(ip, locals_name).?]);
+    const locals_ptr = try sema.structFieldPtr(block, src, sema.z_frame_ptr, locals_name, src, sema.z_frame_ty, true);
+    try locals_field_ty.resolveLayout(pt);
+    const new_ptrs = try sema.arena.alloc(Air.Inst.Ref, n);
+    for (0..n) |i| {
+        const l_name = try std.fmt.allocPrint(sema.arena, "l{d}", .{i});
+        const l_str = try ip.getOrPutString(gpa, pt.tid, l_name, .no_embedded_nulls);
+        const l_ptr = try sema.structFieldPtr(block, src, locals_ptr, l_str, src, locals_field_ty, true);
+        new_ptrs[i] = l_ptr;
+        sema.inst_map.putAssumeCapacity(sema.z_local_insts.items[i], l_ptr);
+    }
+    // reloads 表里 pj=maxInt 的帧槽 load 条目：slot 同步到新指针（比较用
+    // 旧表；z_local_ptrs 在最后统一更新）。
+    var it = sema.z_call_result_reloads.iterator();
+    while (it.next()) |entry| {
+        if (entry.value_ptr.pj != std.math.maxInt(u32)) continue;
+        for (0..n) |i| {
+            if (entry.value_ptr.slot == sema.z_local_ptrs.items[i]) {
+                entry.value_ptr.slot = new_ptrs[i];
+                break;
+            }
+        }
+    }
+    for (0..n) |i| sema.z_local_ptrs.items[i] = new_ptrs[i];
 }
 
 /// The yield signals returned by a z_fn actor: *typed* u8 constants
