@@ -89,3 +89,23 @@ replay（恢复）= 新栈帧上的**新函数调用**，直接跳到 resume lab
 - 语义零变化：不改变任何判定/物化/重放行为
 - 只做：机制文档 + 函数抽取（登记/消费/检查/重分析各抽为独立 helper）+ 注释
 - 为未来"先验化/字节池 spill"留出清晰接口（重载层可整体替换）
+
+## 六、派生层子系统（P0 轮2 收敛，2026-08-18）
+
+独立于提升/重载的"指针派生"子系统（帧/索引/z_results 槽指针的来源），
+P0 轮2 把散落的模板调用收敛为 helper，并固定"配套使用"关系：
+
+| helper | 职责 | 调用点（已收敛） |
+|---|---|---|
+| `deriveZFnFramePointers` | 从 `z_frame_arg`(self) bitcast → 更新 `z_frame_ptr` + `z_index_ptr`（有副作用） | 3 处（z_suspend_block 6b / z_call 6b / analyzeRet return 前） |
+| `zEnterResumeSegment` | **6b 配套模板**：deriveZFnFramePointers + zReloadZCallResults | 2 处（两 resume label 后统一） |
+| `zEmitSuspendExit` | 挂起/取消退出模板：fresh index ptr 派生 + `store frame.index=&save` + `indirect_jump` + 登记 yield/cancel 表 | 3 处（z_suspend_block yield / z_call yield / z_call cancel） |
+| `deriveZIndexPtrForSuspend` | fresh 仅挂起动作的 index ptr（避开 z_index_ptr 跨分支残留） | 仅 zEmitSuspendExit 内 |
+| `deriveZResultSlotPtr` | z_results.r{pj} 槽指针（需 z_frame_ptr 已派生） | 边界重载 + 提升登记 |
+
+关键配套关系（已用 helper 固化）：
+- **resume label 后必须 const `zEnterResumeSegment`**（派生+重载），缺一即
+  Liveness 残留 / 垃圾值 / 坑50 链路
+- **挂起/取消出口绝不 `ret`**（Liveness 视 ret 为函数终结，清空 live set）
+- finalize（PerThread.zig `finalizeZFnDispatch`）统一回填所有 exit 目标
+  （entry jump targets / yield→lyield / cancel→ldone），已独立不动。
