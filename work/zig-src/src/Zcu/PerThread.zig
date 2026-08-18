@@ -2925,6 +2925,7 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
     const is_z_fn_analysis = user_ret_ty != null;
     if (is_z_fn_analysis) {
         sema.func_is_z_fn = true;
+        sema.z_fn_code = @intFromPtr(sema.code.instructions.items(.tag).ptr);
         sema.z_frame_ty = Type.fromInterned(zcu.z_fn_frame_ty.get(@intFromEnum(fn_tracked)).?);
     }
     for (fn_info.param_body[0..src_params_len], 0..) |inst, zir_param_index| {

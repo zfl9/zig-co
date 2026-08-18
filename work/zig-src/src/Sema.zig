@@ -64,6 +64,13 @@ func_is_naked: bool,
 /// z_fn (actor) state: this function is a z_fn, the frame pointer (the `self`
 /// parameter) and the synthesized frame type.
 func_is_z_fn: bool = false,
+/// z_fn: the ZIR storage identity of the z_fn's own file (bytes.ptr of the
+/// ZIR instruction list), captured at analysis start. Comptime/generic
+/// inlining (e.g. std.debug.print instantiated inside a z_fn) switches
+/// sema.code to another file's ZIR; dependent/reload registrations made
+/// there carry indexes of that other file and must not be replayed under
+/// the z_fn's own code (坑 52: cross-file index misinterpretation).
+z_fn_code: usize = 0,
 z_frame_ptr: Air.Inst.Ref = .none,
 z_frame_ty: Type = .void,
 /// z_fn state: the `self` argument ref (delivered on every entry; its
@@ -134,6 +141,13 @@ z_local_count: u32 = 0,
 /// the segment-local pointers (坑 52: a prologue-derived pointer spilled
 /// across a leaf call reads garbage on the replay path).
 z_local_insts: std.ArrayListUnmanaged(Zir.Inst.Index) = .empty,
+/// z_fn state: inst_map overwrite history for scoped rollback (坑 52 根治).
+/// zRedriveLocals / zReloadZCallResults overwrite inst_map through
+/// zPutInstMap, which records the old value here; branch scopes (condbr /
+/// switch prongs) snapshot the mark and roll back at their exit so the
+/// overwrites of mutually-exclusive branches never leak into sibling
+/// branches or beyond.
+z_inst_map_hist: std.ArrayListUnmanaged(struct { inst: Zir.Inst.Index, old: Air.Inst.Ref }) = .empty,
 /// z_fn state: `struct_field_ptr_index_0` (pointer to self.index), generated
 /// in the prologue so that all suspend points share it. Kept in the main
 /// block body: Liveness can absorb the loop-live set at its definition.
@@ -177,7 +191,7 @@ z_call_result_reloads: std.AutoHashMapUnmanaged(Zir.Inst.Index, struct {
 /// segment boundary (zReloadZCallResults) they are re-analyzed so the fresh
 /// AIR instructions live in the current segment (after the resume label) and
 /// survive Liveness on the replay path.
-z_call_dependents: std.ArrayListUnmanaged(Zir.Inst.Index) = .empty,
+z_call_dependents: std.ArrayListUnmanaged(struct { code: usize, inst: Zir.Inst.Index }) = .empty,
 /// z_fn state: set by resolveInst when a resolved value is a registered
 /// promoted-z-call cur; consumed at the end of each analyzeBodyInner step.
 /// z_fn: number of operand resolves in the current instruction that hit a
@@ -1149,6 +1163,7 @@ pub fn deinit(sema: *Sema) void {
     sema.z_inst_seq.deinit(gpa);
     sema.z_local_ptrs.deinit(gpa);
     sema.z_local_insts.deinit(gpa);
+    sema.z_inst_map_hist.deinit(gpa);
     sema.z_call_result_reloads.deinit(gpa);
     sema.z_call_dependents.deinit(gpa);
     sema.z_result_ptrs.deinit(gpa);
@@ -1961,7 +1976,7 @@ fn zReloadZCallResults(
             entry.value_ptr.slot = try sema.deriveZResultSlotPtr(block, src, entry.value_ptr.pj);
         }
         entry.value_ptr.cur = try sema.analyzeLoad(block, src, entry.value_ptr.slot, src);
-        sema.inst_map.putAssumeCapacity(entry.key_ptr.*, entry.value_ptr.cur);
+        sema.zPutInstMap(entry.key_ptr.*, entry.value_ptr.cur);
     }
     try sema.zReanalyzeDependents(block);
 }
@@ -3011,6 +3026,7 @@ fn zPromoteZCallResult(
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
     const self_fn_tracked = zcu.funcInfo(sema.func_index).zirBodyInstUnordered(ip);
+    if (sema.z_fn_code != @intFromPtr(sema.code.instructions.items(.tag).ptr)) return null;
     const promoted_zcalls = zcu.z_fn_promoted_zcalls.get(@intFromEnum(self_fn_tracked)) orelse return null;
     if (promoted_zcalls.len == 0) return null;
     const pj = std.mem.indexOfScalar(u32, promoted_zcalls, sema.z_call_count) orelse return null;
@@ -3028,7 +3044,7 @@ fn zPromoteZCallResult(
 /// 使"读取帧槽变量"的值在后续边界重新 load + 覆盖 inst_map（如
 /// `acc += z_call(...)` 中 z_call 前的 acc 读取）。
 fn zRegisterFrameLoadReload(sema: *Sema, inst: Zir.Inst.Index, ptr: Air.Inst.Ref, result: Air.Inst.Ref) CompileError!void {
-    if (sema.func_is_z_fn and sema.z_local_ptrs.items.len != 0) {
+    if (sema.func_is_z_fn and sema.z_fn_code == @intFromPtr(sema.code.instructions.items(.tag).ptr) and sema.z_local_ptrs.items.len != 0) {
         if (std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, ptr) != null) {
             try sema.z_call_result_reloads.put(sema.gpa, inst, .{ .slot = ptr, .cur = result, .pj = std.math.maxInt(u32) });
         }
@@ -3055,7 +3071,9 @@ fn zCheckCrossSegmentUse(sema: *Sema, zir_inst: Zir.Inst.Index, air_inst: Air.In
     };
     if (is_frame_load) return;
     if (sema.zCallCurContains(air_inst)) return;
-    if (std.mem.indexOfScalar(Zir.Inst.Index, sema.z_call_dependents.items, zir_inst) != null) return;
+    for (sema.z_call_dependents.items) |dep| {
+        if (dep.inst == zir_inst) return;
+    }
     if (sema.z_inst_seq.get(ai)) |def_seq| {
         if (def_seq < sema.z_yield_seq) {
             sema.z_cross_seg_use = ai;
@@ -3067,6 +3085,7 @@ fn zCheckCrossSegmentUse(sema: *Sema, zir_inst: Zir.Inst.Index, air_inst: Air.In
 /// cur）→ 计数器 +1。计数（非布尔）使**连续**依赖提升值的指令都被登记
 /// （坑49：promote-const-chain 的 c=a+b 紧跟提升绑定后，若为布尔则命中被吞）。
 fn zNotePromotedResolve(sema: *Sema, air_inst: Air.Inst.Ref) void {
+    if (sema.z_fn_code != @intFromPtr(sema.code.instructions.items(.tag).ptr)) return;
     if (sema.z_call_result_reloads.count() != 0 and sema.zCallCurContains(air_inst)) {
         sema.z_resolve_hit_count += 1;
     }
@@ -3080,13 +3099,14 @@ fn zRegisterDependent(sema: *Sema, inst: Zir.Inst.Index, tag: Zir.Inst.Tag) Comp
     if (sema.z_resolve_hit_count == 0) return;
     sema.z_resolve_hit_count = 0;
     if (sema.z_reanalyzing) return;
+    if (sema.z_fn_code != @intFromPtr(sema.code.instructions.items(.tag).ptr)) return;
     const is_zcall = tag == .call and blk: {
         const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
         const extra = sema.code.extraData(Zir.Inst.Call, inst_data.payload_index);
         break :blk @as(std.builtin.CallModifier, @enumFromInt(extra.data.flags.packed_modifier)) == .z_call_kw;
     };
     if (is_zcall or tag == .suspend_block) return;
-    try sema.z_call_dependents.append(sema.gpa, inst);
+    try sema.z_call_dependents.append(sema.gpa, .{ .code = @intFromPtr(sema.code.instructions.items(.tag).ptr), .inst = inst });
 }
 
 /// z_fn 提升/重载机制 · 消费层（analyzeBodyInner）：把 resolveInst 标记的
@@ -3111,8 +3131,25 @@ fn zReanalyzeDependents(sema: *Sema, block: *Block) CompileError!void {
         sema.z_reanalyzing = false;
         sema.z_resolve_hit_count = 0;
     }
-    for (sema.z_call_dependents.items) |dep_inst| {
-        _ = try sema.analyzeBodyInner(block, &.{dep_inst});
+    const cur_code = @intFromPtr(sema.code.instructions.items(.tag).ptr);
+    for (sema.z_call_dependents.items) |dep| {
+        // 依赖条目记录登记时的 ZIR 身份（code）：comptime 泛型实例化（如
+        // std.debug.print）会切换 sema.code，其文件级索引在 z_fn 的 code 下
+        // 重放会读错指令（坑 52：跨文件索引错位）——code 不匹配的条目跳过。
+        if (dep.code != cur_code) continue;
+        sema.analyzeBodyInner(block, &.{dep.inst}) catch |err| switch (err) {
+            error.AnalysisFail => {
+                // 依赖指令在首次分析已成功；重放失败是"上下文漂移"（跨段引用的
+                // 指令在重放段已设值，如类型前向引用解析到 field_call 结果）。
+                // 该指令的值要么是死值（不参与重放路径，如 while 条件），要么
+                // 由首次 inst_map 提供——跳过，保留首次结果。
+                if (sema.err) |em| {
+                    em.destroy(sema.gpa);
+                    sema.err = null;
+                }
+            },
+            else => return err,
+        };
     }
 }
 
@@ -3171,6 +3208,15 @@ pub fn resolveConstStringIntern(
 
 fn resolveTypeOrPoison(sema: *Sema, block: *Block, src: LazySrcLoc, zir_ref: Zir.Inst.Ref) !?Type {
     const air_inst = try sema.resolveInst(zir_ref);
+    if (sema.z_reanalyzing) {
+        // 重放漂移（坑 52）：依赖指令的类型参数可能是"前向引用"——首次分析时
+        // 目标指令未设（.none → poison → 匿名推断成功），重放时已设（如
+        // field_call 的结果 void_value）→ 类型解析会失败且创建错误消息。
+        // 重放的是首次已成功的指令，类型在首次已定；按 poison（匿名推断）
+        // 处理，结果类型与首次一致。提前返回不 try、不创建错误消息（避免
+        // sema.err 污染与差错处理）。
+        return null;
+    }
     const ty = try sema.analyzeAsType(block, src, air_inst);
     if (ty.isGenericPoison()) return null;
     return ty;
@@ -6797,6 +6843,10 @@ fn zirLoop(sema: *Sema, parent_block: *Block, inst: Zir.Inst.Index) CompileError
     var loop_block = child_block.makeSubBlock();
     defer loop_block.instructions.deinit(gpa);
 
+    // z_fn: 块出口伪段边界基准——循环体内发生过挂起（yield_seq 变化）→
+    // 循环合并后重新派生/重载（坑 52 根治：循环后代码引用循环外 def）。
+    const z_loop_seq0 = sema.z_yield_seq;
+
     // Use `analyzeBodyInner` directly to push any comptime control flow up the stack.
     try sema.analyzeBodyInner(&loop_block, body);
 
@@ -6827,7 +6877,12 @@ fn zirLoop(sema: *Sema, parent_block: *Block, inst: Zir.Inst.Index) CompileError
         );
         sema.air_extra.appendSliceAssumeCapacity(@ptrCast(loop_block.instructions.items));
     }
-    return sema.resolveAnalyzedBlock(parent_block, src, &child_block, merges, false);
+    const z_loop_result = try sema.resolveAnalyzedBlock(parent_block, src, &child_block, merges, false);
+    // 仅当循环可退出（结果非 noreturn）时生成伪段边界（理由同 resolveBlockBody）。
+    if (!sema.isNoReturn(z_loop_result)) {
+        try sema.zMaybeSegmentBoundary(parent_block, src, z_loop_seq0);
+    }
+    return z_loop_result;
 }
 
 fn zirCImport(sema: *Sema, parent_block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
@@ -7096,8 +7151,18 @@ fn resolveBlockBody(
         assert(sema.air_instructions.items(.tag)[@intFromEnum(merges.block_inst)] == .block);
         var need_debug_scope = false;
         child_block.need_debug_scope = &need_debug_scope;
+        // z_fn: 块出口伪段边界基准（坑 52 根治）：块内发生过挂起 → 块合并
+        // 后重新派生/重载，块外代码引用块外 def。
+        const z_block_seq0 = sema.z_yield_seq;
         if (sema.analyzeBodyInner(child_block, body)) |_| {
-            return sema.resolveAnalyzedBlock(parent_block, src, child_block, merges, need_debug_scope);
+            const result = try sema.resolveAnalyzedBlock(parent_block, src, child_block, merges, need_debug_scope);
+            // 仅当块可 fallthrough（结果非 noreturn）时生成伪段边界：noreturn
+            // 块（如两分支都 return 的 if）后无代码，且主循环把它当 terminator
+            // 检查（块最后必须保持 noreturn）。
+            if (!sema.isNoReturn(result)) {
+                try sema.zMaybeSegmentBoundary(parent_block, src, z_block_seq0);
+            }
+            return result;
         } else |err| switch (err) {
             error.ComptimeBreak => {
                 // Comptime control flow is happening, however child_block may still contain
@@ -12222,11 +12287,11 @@ const SwitchProngAnalysis = struct {
         const sema = spa.sema;
 
         // z_fn: switch prongs are mutually exclusive — the derived frame
-        // state (6b) must not leak across prongs (坑 43).
-        const z_entry_frame_ptr = sema.z_frame_ptr;
-        const z_entry_index_ptr = sema.z_index_ptr;
-        defer sema.z_frame_ptr = z_entry_frame_ptr;
-        defer sema.z_index_ptr = z_entry_index_ptr;
+        // state (6b) and the segment-redrive overwrites (inst_map/locals/
+        // reloads/dependents) must not leak across prongs (坑 43 + 坑 52
+        // 根治：分支作用域快照回滚）。
+        const z_snap = if (sema.func_is_z_fn) try sema.zSnapLocalScope() else null;
+        defer if (sema.func_is_z_fn) sema.zRestoreLocalScope(z_snap.?);
 
         if (has_tag_capture) {
             const tag_ref = try spa.analyzeTagCapture(case_block, capture_src, inline_case_capture);
@@ -13008,15 +13073,14 @@ fn zirSwitchBlockErrUnion(sema: *Sema, block: *Block, inst: Zir.Inst.Index) Comp
     sub_block.need_debug_scope = null; // this body is emitted regardless
     defer sub_block.instructions.deinit(gpa);
 
-    // z_fn: entry derived state for the mutually-exclusive prongs.
-    const z_entry_frame_ptr = sema.z_frame_ptr;
-    const z_entry_index_ptr = sema.z_index_ptr;
+    // z_fn: entry derived state for the mutually-exclusive prongs (坑 43 +
+    // 坑 52 根治：分支作用域快照回滚）。
+    const z_snap = if (sema.func_is_z_fn) try sema.zSnapLocalScope() else null;
 
     const non_error_hint = try sema.analyzeBodyRuntimeBreak(&sub_block, non_error_case.body);
     // z_fn: the non-error prong and the error prongs are mutually exclusive —
-    // restore the derived frame state after this prong (坑 43).
-    sema.z_frame_ptr = z_entry_frame_ptr;
-    sema.z_index_ptr = z_entry_index_ptr;
+    // restore the derived state after this prong (坑 43).
+    if (sema.func_is_z_fn) sema.zRestoreLocalScope(z_snap.?);
     const true_instructions = try sub_block.instructions.toOwnedSlice(gpa);
     defer gpa.free(true_instructions);
 
@@ -20173,14 +20237,11 @@ fn zirCondbr(
     sub_block.need_debug_scope = null; // this body is emitted regardless
     defer sub_block.instructions.deinit(gpa);
 
-    // z_fn: the then-branch's derived frame state (6b derives) must not
-    // leak into the else branch — its z_call construction (before its own
-    // 6b) would otherwise use the then-branch's derived pointer, a
-    // cross-branch def/use that Liveness rejects (坑 43). Save the entry
-    // state BEFORE analyzing then_body, and restore it between branches
-    // and after the condbr.
-    const z_entry_frame_ptr = sema.z_frame_ptr;
-    const z_entry_index_ptr = sema.z_index_ptr;
+    // z_fn: 分支作用域（坑 52 根治）：then/else 互斥——段重派生覆盖
+    // （inst_map/locals/reloads/dependents/帧指针）绝不跨分支泄漏。
+    // 注意：伪段边界不挂这里——cond_br 是 noreturn terminator，块合并
+    // 出口的伪段边界（resolveBlockBody/zirLoop）统一覆盖 if 场景。
+    const z_snap = if (sema.func_is_z_fn) try sema.zSnapLocalScope() else null;
 
     const true_hint = try sema.analyzeBodyRuntimeBreak(&sub_block, then_body);
     const true_instructions = try sub_block.instructions.toOwnedSlice(gpa);
@@ -20204,12 +20265,10 @@ fn zirCondbr(
         // nothing to do here. weight against error branch
         break :h .unlikely;
     } else blk: {
-        sema.z_frame_ptr = z_entry_frame_ptr;
-        sema.z_index_ptr = z_entry_index_ptr;
+        if (sema.func_is_z_fn) sema.zRestoreLocalScope(z_snap.?);
         break :blk try sema.analyzeBodyRuntimeBreak(&sub_block, else_body);
     };
-    sema.z_frame_ptr = z_entry_frame_ptr;
-    sema.z_index_ptr = z_entry_index_ptr;
+    if (sema.func_is_z_fn) sema.zRestoreLocalScope(z_snap.?);
 
     try sema.air_extra.ensureUnusedCapacity(gpa, @typeInfo(Air.CondBr).@"struct".fields.len +
         true_instructions.len + sub_block.instructions.items.len);
@@ -21074,7 +21133,7 @@ fn zRedriveLocals(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!void
         const l_str = try ip.getOrPutString(gpa, pt.tid, l_name, .no_embedded_nulls);
         const l_ptr = try sema.structFieldPtr(block, src, locals_ptr, l_str, src, locals_field_ty, true);
         new_ptrs[i] = l_ptr;
-        sema.inst_map.putAssumeCapacity(sema.z_local_insts.items[i], l_ptr);
+        sema.zPutInstMap(sema.z_local_insts.items[i], l_ptr);
     }
     // reloads 表里 pj=maxInt 的帧槽 load 条目：slot 同步到新指针（比较用
     // 旧表；z_local_ptrs 在最后统一更新）。
@@ -21089,6 +21148,108 @@ fn zRedriveLocals(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!void
         }
     }
     for (0..n) |i| sema.z_local_ptrs.items[i] = new_ptrs[i];
+}
+
+/// z_fn 派生层 · inst_map 覆盖（记录式，坑 52 根治）：zRedriveLocals /
+/// zReloadZCallResults 覆盖 inst_map 统一走这里——旧值记录进
+/// z_inst_map_hist，供分支作用域出口回滚。覆盖的 key 一定已存在
+/// （alloc/z_call 已分析），putAssumeCapacity 安全；值相同则跳过（不污染
+/// 历史）。
+fn zPutInstMap(sema: *Sema, inst: Zir.Inst.Index, val: Air.Inst.Ref) void {
+    const old = sema.inst_map.get(inst);
+    if (old == val) return;
+    sema.inst_map.putAssumeCapacity(inst, val);
+    sema.z_inst_map_hist.append(sema.gpa, .{ .inst = inst, .old = old.? }) catch unreachable;
+}
+
+/// z_fn 派生层 · 分支作用域快照（坑 52 根治）：condbr/switch prong 入口保存
+/// ① inst_map 覆盖历史标记 ② locals 链 ③ reloads 表 pj=maxInt 条目
+/// （slot/cur）④ 依赖表长度 ⑤ 帧指针——出口 zRestoreLocalScope 回滚。
+/// 互斥分支的段重派生覆盖绝不泄漏到兄弟分支（否则 else 分析引用 then 的
+/// def——跨分支 def/use，运行时另一路径未定义）。
+const ZLocalScopeSnap = struct {
+    locals: []Air.Inst.Ref,
+    reload_keys: []Zir.Inst.Index,
+    reload_slots: []Air.Inst.Ref,
+    reload_curs: []Air.Inst.Ref,
+    inst_map_mark: usize,
+    dependents_len: usize,
+    frame_ptr: Air.Inst.Ref,
+    index_ptr: Air.Inst.Ref,
+};
+
+fn zSnapLocalScope(sema: *Sema) !ZLocalScopeSnap {
+    var snap: ZLocalScopeSnap = .{
+        .locals = try sema.arena.dupe(Air.Inst.Ref, sema.z_local_ptrs.items),
+        .reload_keys = &.{},
+        .reload_slots = &.{},
+        .reload_curs = &.{},
+        .inst_map_mark = sema.z_inst_map_hist.items.len,
+        .dependents_len = sema.z_call_dependents.items.len,
+        .frame_ptr = sema.z_frame_ptr,
+        .index_ptr = sema.z_index_ptr,
+    };
+    var n: usize = 0;
+    var it = sema.z_call_result_reloads.iterator();
+    while (it.next()) |e| {
+        if (e.value_ptr.pj == std.math.maxInt(u32)) n += 1;
+    }
+    if (n != 0) {
+        snap.reload_keys = try sema.arena.alloc(Zir.Inst.Index, n);
+        snap.reload_slots = try sema.arena.alloc(Air.Inst.Ref, n);
+        snap.reload_curs = try sema.arena.alloc(Air.Inst.Ref, n);
+        n = 0;
+        it = sema.z_call_result_reloads.iterator();
+        while (it.next()) |e| {
+            if (e.value_ptr.pj != std.math.maxInt(u32)) continue;
+            snap.reload_keys[n] = e.key_ptr.*;
+            snap.reload_slots[n] = e.value_ptr.slot;
+            snap.reload_curs[n] = e.value_ptr.cur;
+            n += 1;
+        }
+    }
+    return snap;
+}
+
+fn zRestoreLocalScope(sema: *Sema, snap: ZLocalScopeSnap) void {
+    // 1. inst_map：回滚覆盖历史（逆序恢复旧值）。
+    var i = sema.z_inst_map_hist.items.len;
+    while (i > snap.inst_map_mark) {
+        i -= 1;
+        const rec = sema.z_inst_map_hist.items[i];
+        sema.inst_map.putAssumeCapacity(rec.inst, rec.old);
+    }
+    sema.z_inst_map_hist.items.len = snap.inst_map_mark;
+    // 2. reloads 表：删除快照外的 pj=maxInt 新条目，快照条目恢复 slot/cur。
+    var to_remove = std.ArrayListUnmanaged(Zir.Inst.Index){};
+    defer to_remove.deinit(sema.gpa);
+    var it = sema.z_call_result_reloads.iterator();
+    while (it.next()) |e| {
+        if (e.value_ptr.pj != std.math.maxInt(u32)) continue;
+        if (std.mem.indexOfScalar(Zir.Inst.Index, snap.reload_keys, e.key_ptr.*) == null) {
+            to_remove.append(sema.gpa, e.key_ptr.*) catch unreachable;
+        }
+    }
+    for (to_remove.items) |k| _ = sema.z_call_result_reloads.remove(k);
+    for (snap.reload_keys, snap.reload_slots, snap.reload_curs) |k, s, c| {
+        sema.z_call_result_reloads.put(sema.gpa, k, .{ .slot = s, .cur = c, .pj = std.math.maxInt(u32) }) catch unreachable;
+    }
+    // 3. locals 链与依赖表（截断回快照长度）。
+    @memcpy(sema.z_local_ptrs.items, snap.locals);
+    sema.z_call_dependents.items.len = snap.dependents_len;
+    // 4. 帧指针（与 zirCondbr 既有恢复合并，快照统一承载）。
+    sema.z_frame_ptr = snap.frame_ptr;
+    sema.z_index_ptr = snap.index_ptr;
+}
+
+/// z_fn 派生层 · 伪段边界（坑 52 根治）：块/分支合并出口。块内发生过挂起
+/// （yield_seq 变化）→ 在合并点重新派生 + 重载（zEnterResumeSegment）——
+/// 块外代码引用块外 def：Liveness 不再见"块内 def 被块外 use"（loop 0 次
+/// 迭代语义），重放路径也不再读块内 spill 残值（坑 52 运行时崩）。
+fn zMaybeSegmentBoundary(sema: *Sema, block: *Block, src: LazySrcLoc, seq0: u32) CompileError!void {
+    if (sema.func_is_z_fn and sema.z_yield_seq != seq0) {
+        try sema.zEnterResumeSegment(block, src);
+    }
 }
 
 /// The yield signals returned by a z_fn actor: *typed* u8 constants

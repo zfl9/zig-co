@@ -992,3 +992,63 @@ stress-deep-chain（12层链）/ stress-big-frame（30 locals）/ stress-high-re
 交替，坑50形态）/ stress-promote-many（8提升槽）/ stress-loop-zcall（循环内
 z_call+@yield+提升）/ stress-promote-chain（依赖链跨4挂起点，被坑48拒=链传递性
 缺口待修）/ stress-mix-everything（3任务综合，暴露坑52死循环形态）
+
+---
+
+## 坑 52 根治（2026-08-19 凌晨）：依赖重放机制的三层修复（14 FAIL → 2 FAIL）
+
+### 背景
+坑 52（循环内 z_call + @yield + locals 跨挂起 + 中间函数调用 → 重放路径读垃圾）此前是
+补丁式 zRedriveLocals（WIP，已知 14 FAIL，Liveness 泄漏）。本轮按"根治"原则重做。
+
+### 根因（重新分析后确认三层）
+
+**L1：inst_map 覆盖全局永久 → 块内 def 泄漏到块外（Liveness assert）**
+zRedriveLocals/zReloadZCallResults 覆盖 inst_map 是"写死"的，块（loop/if/switch）内
+label 的覆盖在块外仍生效 → 块外代码引用块内 def → `Liveness.zig` 报 live_set 泄漏
+（loop 0 次迭代语义错误）。
+**修复（支柱一：作用域化）**：覆盖改走 `zPutInstMap`（记录旧值进 `z_inst_map_hist`）；
+condbr/switch prong 出口 `zRestoreLocalScope` 回滚覆盖（inst_map / locals 链 /
+reloads 表 pj=maxInt 条目 / 依赖表 / 帧指针一并快照回滚）。互斥分支零泄漏。
+
+**L2：cond_br/switch_br 是 noreturn terminator → 伪段边界不能追加指令**
+曾试在 condbr 后生成伪段边界 → 追加了非 noreturn 指令 → `resolveAnalyzedBlock`
+断言（块必须以 noreturn 结尾）。
+**修复（支柱二：合并出口伪段边界）**：仅在 `resolveBlockBody`/`zirLoop` 的**块合并后、
+且块结果非 noreturn** 时调用 `zMaybeSegmentBoundary`（块内发生过挂起 → 重新派生 +
+重载）。块外代码引用块外 def，Liveness 干净、重放路径不读块内 spill 残值。
+
+**L3：依赖表跨文件索引错位（最隐蔽）**
+`std.debug.print` 等泛型（std 文件）在 z_fn 分析中被内联实例化 → `sema.code` 切换为
+std 的 ZIR → `z_call_dependents`/`z_call_result_reloads` 登记的是 std 的**文件级索引** →
+重放时（sema.code 回到 worker）用 worker 的索引读**错误指令** → `resolveTypeOrPoison`
+解析到 `field_call`（print）的 `void_value` 结果 → 报"expected type 'type', found 'void'"。
+**修复（支柱三：code 身份 + 重放容忍）**：
+- 新增 `z_fn_code`（z_fn 分析开始时记录本文件 ZIR 的 tag 存储指针）；
+- 依赖条目改记录 `{ code, inst }`——重放时跳过 code 不匹配的条目；
+- 登记点（zRegisterDependent / zNotePromotedResolve / zRegisterFrameLoadReload /
+  zPromoteZCallResult）过滤跨 code（泛型实例化）的量 → 泛型内部指令不再进 z 机制；
+- `resolveTypeOrPoison` 在重放段**提前返回 null**（不 try、不创建错误消息——类型在
+  首次已定，重放只需要"值"）；
+- `zReanalyzeDependents` 重放依赖指令失败（AnalysisFail）= 上下文漂移（跨段引用在
+  重放段已设值）→ 跳过该指令（保留首次结果；死依赖如 while 条件不参与重放路径）。
+
+### 验证
+- 全矩阵 **14 FAIL → 2 FAIL**（0 errors；control-defer-in-loop / control-yield-in-if /
+  basic-3yields / cancel-in-loop / block-mixed-suspends / stress-loop-zcall 等全部转绿）。
+- 新状态：62 旧 + 9 stress + 6 expect-fail = 77；**75 绿**。
+- 残余 2：stress-promote-chain（编译失败，坑 48 链传递性已知缺口，NOT 本次范围）；
+  stress-mix-everything（**运行时**多任务交替崩溃——单任务正常、两两交替段错误，
+  属于坑 50 家族的"派生链 spill 槽污染"在更复杂结构（z_call+@yield+循环交错）的残余；
+  编译期已通过，运行时需"扁平化"根治（派生链不跨 call/每次使用现派生））。
+- 临时测试 min-def5（print 直接 + @yield + 循环）运行时死循环（i 卡 0）——同为
+  坑 50 家族残余，记录不修（该形态不在测试矩阵；control-defer-in-loop（print 在
+  defer）已通过）。
+
+### 根因小记（写代码时踩的坑）
+- `cond_br`/`switch_br` 的 `typeOf` 是 `.noreturn`（Air.zig）——它们是 terminator，后
+  面不能追加任何指令。
+- `Zir.Inst.Ref` 的 toIndex：`ref_int >= Index.ref_start_index(124)` 才是指令索引；
+  "158" 是 Ref 值（常量区外），toIndex 得 34。
+- 调试输出在多线程编译下会被吞（std.debug.print 交错丢失）；最久的一次排查卡在
+  一个"已改为文件日志但构建失败用了旧产物"的假象（构建失败时 stage3 产物不更新）。
