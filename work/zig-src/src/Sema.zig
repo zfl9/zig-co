@@ -131,6 +131,23 @@ z_local_count: u32 = 0,
 /// in the prologue so that all suspend points share it. Kept in the main
 /// block body: Liveness can absorb the loop-live set at its definition.
 z_index_ptr: Air.Inst.Ref = .none,
+/// ═══════════════════════════════════════════════════════════════════════
+/// z_fn 提升/重载机制 · 子系统总览（见 docs/mechanism-reload.md）
+/// 目标：跨挂起存活的值必须持久化于帧，重放路径每次用到都从帧读。
+/// 闭包分四层（每层对应独立 helper 族）：
+///   [决策层] 预扫描（分析前）：scanZFnLocals/scanZCallPromotions/
+///            scanZCallTargets → locals/z_results/children 槽清单 →
+///            synthesizeZFnFrameType 一次性合成帧（extern 固定布局）
+///   [登记层] 分析期：zPromoteZCallResult（zirZCall 9b，提升 z_call 结果
+///            store→槽→登记）/ zRegisterFrameLoadReload（zirLoad，帧槽读）
+///   [边界层] 每个 resume label 后：zReloadZCallResults 主循环（重派生槽
+///            指针→load→覆盖 inst_map，坑42）+ zReanalyzeDependents（依赖
+///            指令重分析搬运，坑40/41）
+///   [消费层] 语义分析中：zCheckCrossSegmentUse（坑48 跨段检查）/
+///            zNotePromotedResolve（命中计数，坑49）/
+///            zRegisterDependent（登记依赖）/ zMayFailCrossSegmentUse（报错）
+/// 与跨段检查（z_alloc_seq 坑47 / z_inst_seq 坑48）正交。
+/// ═══════════════════════════════════════════════════════════════════════
 /// z_fn state: promoted z_call results — keyed by the z_call's ZIR
 /// instruction; value = {frame slot pointer (prologue), current reload ref}.
 /// A z_call whose result may be used after a *later* suspend point stores
@@ -1938,28 +1955,7 @@ fn zReloadZCallResults(
         entry.value_ptr.cur = try sema.analyzeLoad(block, src, entry.value_ptr.slot, src);
         sema.inst_map.putAssumeCapacity(entry.key_ptr.*, entry.value_ptr.cur);
     }
-    // 2. Re-analyze instructions registered as dependent on promoted values:
-    //    their AIR inputs reference a stale slot load from a previous
-    //    segment. Replayed in registration order (= ZIR body order), so a
-    //    dependent's operands (e.g. an `.as` binding before a later `add`)
-    //    already resolve to the fresh reloads from step 1 / earlier replays.
-    //    The fresh AIR instructions are emitted into the current segment
-    //    (after this label), so they survive Liveness on the replay path.
-    //    The list *accumulates*: a dependent re-analyzed now may itself be
-    //    used after a *later* boundary (e.g. `const c = a + b` used after a
-    //    third z_call), so every boundary re-replays every dependent.
-    //    Replays are idempotent (fresh AIR each time; the previous AIR
-    //    becomes unreferenced and Liveness clears it).
-    if (sema.z_call_dependents.items.len != 0) {
-        sema.z_reanalyzing = true;
-        defer {
-            sema.z_reanalyzing = false;
-            sema.z_resolve_hit_count = 0;
-        }
-        for (sema.z_call_dependents.items) |dep_inst| {
-            _ = try sema.analyzeBodyInner(block, &.{dep_inst});
-        }
-    }
+    try sema.zReanalyzeDependents(block);
 }
 
 /// z_fn: derive the frame's `z_results.r{pj}` slot pointer in the current
@@ -2933,36 +2929,8 @@ fn analyzeBodyInner(
             break;
         }
         map.putAssumeCapacity(inst, air_inst);
-        // z_fn: report a cross-segment plain-value use (flagged by
-        // resolveInst) as an error — the value has no frame slot, so the
-        // replay path cannot recover it (坑 48).
-        if (sema.z_cross_seg_use) |bad_ai| {
-            sema.z_cross_seg_use = null;
-            const src = try sema.zInstSrc(block, inst);
-            const bad_tag = sema.air_instructions.items(.tag)[@intFromEnum(bad_ai)];
-            const bad_seq = sema.z_inst_seq.get(bad_ai);
-            return sema.fail(block, src, "value (air %{d} {s}, def_seq={any}) used after a suspend point (zir inst {d}, yield_seq {d}) would be lost on resume (it has no frame slot); bind it to an explicit-typed variable to lift it into the frame, or use a z_call result", .{ @intFromEnum(bad_ai), @tagName(bad_tag), bad_seq, @intFromEnum(inst), sema.z_yield_seq });
-        }
-        // z_fn: if this instruction's analysis resolved an operand to a
-        // promoted z-call value (a stale slot load across a suspend
-        // boundary), register it for re-analysis at the next segment
-        // boundary. z_call/suspend_block themselves are excluded: their
-        // inst_map entries are refreshed by zReloadZCallResults directly,
-        // and re-analyzing them would duplicate the suspend machinery.
-        if (sema.z_resolve_hit_count != 0) {
-            sema.z_resolve_hit_count = 0;
-            if (!sema.z_reanalyzing) {
-                const tag = tags[@intFromEnum(inst)];
-                const is_zcall = tag == .call and blk: {
-                    const inst_data = datas[@intFromEnum(inst)].pl_node;
-                    const extra = sema.code.extraData(Zir.Inst.Call, inst_data.payload_index);
-                    break :blk @as(std.builtin.CallModifier, @enumFromInt(extra.data.flags.packed_modifier)) == .z_call_kw;
-                };
-                if (!is_zcall and tag != .suspend_block) {
-                    try sema.z_call_dependents.append(sema.gpa, inst);
-                }
-            }
-        }
+        try sema.zMayFailCrossSegmentUse(block, inst);
+        try sema.zRegisterDependent(inst, tags[@intFromEnum(inst)]);
         i += 1;
     }
 }
@@ -2996,65 +2964,8 @@ pub fn resolveInst(sema: *Sema, zir_ref: Zir.Inst.Ref) !Air.Inst.Ref {
         // inst_map entries were redirected to fresh reloads defined in the
         // current segment). Unregistered defs (z infra instructions) are
         // also exempt.
-        if (sema.func_is_z_fn and sema.z_yield_seq != 0 and !sema.z_reanalyzing) {
-            if (sema.z_cross_seg_use == null) {
-                if (air_inst.toIndex()) |ai| {
-                    const tag = sema.air_instructions.items(.tag)[@intFromEnum(ai)];
-                    const is_frame_slot = std.mem.indexOfScalar(
-                        Air.Inst.Ref,
-                        sema.z_local_ptrs.items,
-                        air_inst,
-                    ) != null;
-                    // Exempt all loads: frame-slot and z_results-slot loads
-                    // have a segment-boundary reload mechanism (zReloadZCallResults
-                    // + dependent re-analysis); plain value-producing ops
-                    // (call/add/bitcast...) have no recovery path, and their
-                    // cross-segment use previously crashed the codegen
-                    // (坑 48). An `arg` is the frame `self` pointer, also
-                    // fine across segments.
-                    // Exempt values with a real recovery mechanism across
-                    // segment boundaries:
-                    //   - `arg` = the frame pointer (valid every entry)
-                    //   - frame-slot pointers (z_local_ptrs) / loads of them:
-                    //     stored in the frame, re-derived on replay
-                    //   - reload-table current values (z_results slot loads
-                    //     from promotion/refresh machinery)
-                    //   - instructions registered for dependent re-analysis
-                    // Every other value (plain call/add/bitcast results, and
-                    // loads of non-frame pointers such as globals/heap) has no
-                    // replay path: its producer is a dead instruction on the
-                    // resume path, and the resume sees garbage (坑 48 + the
-                    // tightened load exemption closing the previous silent
-                    // garbage-value hole).
-                    const is_frame_load = tag == .load and blk: {
-                        const operand = sema.air_instructions.items(.data)[@intFromEnum(ai)].ty_op.operand;
-                        break :blk std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, operand) != null;
-                    };
-                    const is_reload_cur = sema.zCallCurContains(air_inst);
-                    const is_dependent = std.mem.indexOfScalar(
-                        Zir.Inst.Index,
-                        sema.z_call_dependents.items,
-                        i,
-                    ) != null;
-                    const is_supported = tag == .arg or is_frame_slot or is_frame_load or
-                        is_reload_cur or is_dependent;
-                    if (!is_supported) {
-                        if (sema.z_inst_seq.get(ai)) |def_seq| {
-                            if (def_seq < sema.z_yield_seq) {
-                                sema.z_cross_seg_use = ai;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        // z_fn: if this resolves to a promoted z-call value (a slot load
-        // that goes stale across the next suspend boundary), flag the
-        // current instruction as dependent; analyzeBodyInner registers it
-        // for re-analysis at the next segment boundary.
-        if (sema.z_call_result_reloads.count() != 0 and sema.zCallCurContains(air_inst)) {
-            sema.z_resolve_hit_count += 1;
-        }
+        sema.zCheckCrossSegmentUse(i, air_inst);
+        sema.zNotePromotedResolve(air_inst);
         return air_inst;
     }
     // First section of indexes correspond to a set number of constant values.
@@ -3071,6 +2982,130 @@ fn zCallCurContains(sema: *Sema, cur: Air.Inst.Ref) bool {
         if (entry.value_ptr.cur == cur) return true;
     }
     return false;
+}
+
+/// z_fn 提升/重载机制 · 登记层：把提升的 z_call 结果持久化（坑38/39/42）。
+/// 若该 z_call 属于预扫描的提升集（z_fn_promoted_zcalls），把结果 store 进
+/// z_results.r{pj} 槽并将返回值替换为"槽 load"：
+///   - 持久化：重放路径跳 label 会跳过结果链代码，必须从帧读
+///   - 登记：z_call_result_reloads 使每个后续边界重新 load 槽并覆盖 inst_map
+///   - 坑42：槽指针**当前段重派生**（从 6b 刷新后的 z_frame_ptr/self），
+///     prologue 派生指针在二重放段跨 call（leaf 恢复调用）后寄存器是垃圾
+/// 返回 `load_ref`（若提升）或 null（本 z_call 不在提升集）。
+fn zPromoteZCallResult(
+    sema: *Sema,
+    block: *Block,
+    src: LazySrcLoc,
+    inst: Zir.Inst.Index,
+    result_ref: Air.Inst.Ref,
+) CompileError!?Air.Inst.Ref {
+    const pt = sema.pt;
+    const zcu = pt.zcu;
+    const ip = &zcu.intern_pool;
+    const self_fn_tracked = zcu.funcInfo(sema.func_index).zirBodyInstUnordered(ip);
+    const promoted_zcalls = zcu.z_fn_promoted_zcalls.get(@intFromEnum(self_fn_tracked)) orelse return null;
+    if (promoted_zcalls.len == 0) return null;
+    const pj = std.mem.indexOfScalar(u32, promoted_zcalls, sema.z_call_count) orelse return null;
+    // Slot pointer derived in the *current* segment (after the 6b label).
+    const slot = try sema.deriveZResultSlotPtr(block, src, @intCast(pj));
+    try sema.storePtr2(block, src, slot, src, result_ref, src, .store);
+    const load_ref = try sema.analyzeLoad(block, src, slot, src);
+    try sema.z_call_result_reloads.put(sema.gpa, inst, .{ .slot = slot, .cur = load_ref, .pj = @intCast(pj) });
+    return load_ref;
+}
+
+/// z_fn 提升/重载机制 · 登记层：帧 locals 槽的 load 也登记重载
+/// （pj=maxInt 标记"槽指针不再重派生"——locals 指针是 prologue 派生的
+///  常量偏移，不受跨 call 寄存器失效影响；坑42 只约束 z_results 槽）。
+/// 使"读取帧槽变量"的值在后续边界重新 load + 覆盖 inst_map（如
+/// `acc += z_call(...)` 中 z_call 前的 acc 读取）。
+fn zRegisterFrameLoadReload(sema: *Sema, inst: Zir.Inst.Index, ptr: Air.Inst.Ref, result: Air.Inst.Ref) CompileError!void {
+    if (sema.func_is_z_fn and sema.z_local_ptrs.items.len != 0) {
+        if (std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, ptr) != null) {
+            try sema.z_call_result_reloads.put(sema.gpa, inst, .{ .slot = ptr, .cur = result, .pj = std.math.maxInt(u32) });
+        }
+    }
+}
+
+/// z_fn 提升/重载机制 · 消费层（resolveInst）：跨段引用检查（坑48）。
+/// 解析到一个"非 arg / 非帧槽指针 / 非帧槽 load / 非重载 cur / 非依赖表内"
+/// 的旧段指令值 → 标记 z_cross_seg_use（analyzeBodyInner 随后报错）：
+/// 这类值（普通 call/add/bitcast 结果、全局/堆非帧槽指针 load）在重放路径
+/// 无恢复机制（生产者是死指令），继续用会读到垃圾（x86_64 曾 genSetReg panic）。
+/// 注意：框架层豁免由 zReloadZCallResults（载荷）/帧槽 prologue 派生承载，
+/// 与依赖表登记（zRegisterDependent）共同构成"有恢复机制"的闭包。
+fn zCheckCrossSegmentUse(sema: *Sema, zir_inst: Zir.Inst.Index, air_inst: Air.Inst.Ref) void {
+    if (!sema.func_is_z_fn or sema.z_yield_seq == 0 or sema.z_reanalyzing) return;
+    if (sema.z_cross_seg_use != null) return;
+    const ai = air_inst.toIndex() orelse return;
+    const tag = sema.air_instructions.items(.tag)[@intFromEnum(ai)];
+    if (tag == .arg) return;
+    if (std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, air_inst) != null) return;
+    const is_frame_load = blk: {
+        const operand = if (tag == .load) sema.air_instructions.items(.data)[@intFromEnum(ai)].ty_op.operand else null;
+        break :blk operand != null and std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, operand.?) != null;
+    };
+    if (is_frame_load) return;
+    if (sema.zCallCurContains(air_inst)) return;
+    if (std.mem.indexOfScalar(Zir.Inst.Index, sema.z_call_dependents.items, zir_inst) != null) return;
+    if (sema.z_inst_seq.get(ai)) |def_seq| {
+        if (def_seq < sema.z_yield_seq) {
+            sema.z_cross_seg_use = ai;
+        }
+    }
+}
+
+/// z_fn 提升/重载机制 · 消费层（resolveInst）：命中提升值（当前段 reloads 的
+/// cur）→ 计数器 +1。计数（非布尔）使**连续**依赖提升值的指令都被登记
+/// （坑49：promote-const-chain 的 c=a+b 紧跟提升绑定后，若为布尔则命中被吞）。
+fn zNotePromotedResolve(sema: *Sema, air_inst: Air.Inst.Ref) void {
+    if (sema.z_call_result_reloads.count() != 0 and sema.zCallCurContains(air_inst)) {
+        sema.z_resolve_hit_count += 1;
+    }
+}
+
+/// z_fn 提升/重载机制 · 消费层（analyzeBodyInner）：把本指令登记为"依赖提升值"，
+/// 需在后续边界重分析（zReanalyzeDependents）搬运值到新段（坑40/41）。
+/// z_call/suspend_block 自身除外：它们的 inst_map 由 zReloadZCallResults 直接
+/// 刷新，重分析它们会重复挂起机制。
+fn zRegisterDependent(sema: *Sema, inst: Zir.Inst.Index, tag: Zir.Inst.Tag) CompileError!void {
+    if (sema.z_resolve_hit_count == 0) return;
+    sema.z_resolve_hit_count = 0;
+    if (sema.z_reanalyzing) return;
+    const is_zcall = tag == .call and blk: {
+        const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
+        const extra = sema.code.extraData(Zir.Inst.Call, inst_data.payload_index);
+        break :blk @as(std.builtin.CallModifier, @enumFromInt(extra.data.flags.packed_modifier)) == .z_call_kw;
+    };
+    if (is_zcall or tag == .suspend_block) return;
+    try sema.z_call_dependents.append(sema.gpa, inst);
+}
+
+/// z_fn 提升/重载机制 · 消费层（analyzeBodyInner）：把 resolveInst 标记的
+/// 跨段违规引用（z_cross_seg_use）转成用户可见报错（坑48）。
+fn zMayFailCrossSegmentUse(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!void {
+    const bad_ai = sema.z_cross_seg_use orelse return;
+    sema.z_cross_seg_use = null;
+    const src = try sema.zInstSrc(block, inst);
+    const bad_tag = sema.air_instructions.items(.tag)[@intFromEnum(bad_ai)];
+    const bad_seq = sema.z_inst_seq.get(bad_ai);
+    return sema.fail(block, src, "value (air %{d} {s}, def_seq={any}) used after a suspend point (zir inst {d}, yield_seq {d}) would be lost on resume (it has no frame slot); bind it to an explicit-typed variable to lift it into the frame, or use a z_call result", .{ @intFromEnum(bad_ai), @tagName(bad_tag), bad_seq, @intFromEnum(inst), sema.z_yield_seq });
+}
+
+/// z_fn 提升/重载机制 · 边界层：对登记为"依赖提升值"的指令逐一重分析，
+/// 把它们的 AIR 输入更新到本段（resume label 之后）的 fresh 槽 load
+/// （坑40/41）。幂等（fresh AIR 每次生成，旧 AIR 变非关联被 Liveness 清）；
+/// 列表**累积**（重分析后的指令可能再次被更后续边界使用）→ 每边界全重放。
+fn zReanalyzeDependents(sema: *Sema, block: *Block) CompileError!void {
+    if (sema.z_call_dependents.items.len == 0) return;
+    sema.z_reanalyzing = true;
+    defer {
+        sema.z_reanalyzing = false;
+        sema.z_resolve_hit_count = 0;
+    }
+    for (sema.z_call_dependents.items) |dep_inst| {
+        _ = try sema.analyzeBodyInner(block, &.{dep_inst});
+    }
 }
 
 fn resolveConstBool(
@@ -8422,19 +8457,8 @@ fn zirZCall(
     //     a fresh reload is generated (zReloadZCallResults), and variable
     //     reads (zirDeclVal) are redirected to the current reload — so the
     //     replay path always reads the slot, never a stale register value.
-    const self_fn_tracked = zcu.funcInfo(sema.func_index).zirBodyInstUnordered(ip);
-    const promoted_zcalls = zcu.z_fn_promoted_zcalls.get(@intFromEnum(self_fn_tracked)) orelse &.{};
-    if (promoted_zcalls.len != 0) {
-        if (std.mem.indexOfScalar(u32, promoted_zcalls, sema.z_call_count)) |pj| {
-            // Slot pointer derived in the *current* segment (after the 6b
-            // label): the prologue-derived pointers would cross calls on
-            // the replay path (see deriveZResultSlotPtr).
-            const slot = try sema.deriveZResultSlotPtr(block, src, @intCast(pj));
-            try sema.storePtr2(block, src, slot, src, result_ref, src, .store);
-            const load_ref = try sema.analyzeLoad(block, src, slot, src);
-            try sema.z_call_result_reloads.put(sema.gpa, inst, .{ .slot = slot, .cur = load_ref, .pj = @intCast(pj) });
-            result_ref = load_ref;
-        }
+    if (try sema.zPromoteZCallResult(block, src, inst, result_ref)) |load_ref| {
+        result_ref = load_ref;
     }
 
     // 9c. (removed) 10. Cancellation propagation (ztask z_call semantics: after the child
@@ -18096,11 +18120,7 @@ fn zirLoad(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.In
     // fresh slot load is generated and inst_map is overwritten, so
     // instructions analyzed *after* the boundary (in the replay segment)
     // resolve the read to the current-segment load.
-    if (sema.func_is_z_fn and sema.z_local_ptrs.items.len != 0) {
-        if (std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, ptr) != null) {
-            try sema.z_call_result_reloads.put(sema.gpa, inst, .{ .slot = ptr, .cur = result, .pj = std.math.maxInt(u32) });
-        }
-    }
+    try sema.zRegisterFrameLoadReload(inst, ptr, result);
     return result;
 }
 
