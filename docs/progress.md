@@ -1086,3 +1086,43 @@ alloc 类 tag（alloc/alloc_mut/alloc_inferred/alloc_inferred_mut）不登记。
   误登记 alloc 而编译崩）。
 - 残余 1：stress-mix-everything（运行时多任务交替崩 = 坑 50 家族 spill 污染，
   需扁平化根治：派生链不跨 call / 每次使用现派生）。
+
+## 坑 52 扁平化 + 两个新发现 bug 的诊断（2026-08-19 傍晚）
+
+### 坑 52 扁平化（保留，改善多任务值污染）
+循环头（label 前 def、回跳后执行）的帧槽 load/store 引用 entry 派生指针，
+跨 leaf call 被保存到栈槽，多任务交替时槽被其他任务覆盖 → 垃圾（坑 52
+"反边"变体，zRedriveLocals 覆盖不到）。**修复 = 使用点现派生**：
+- `zDeriveLocalPtr`（新）：从 **z_frame_arg（self，非 z_frame_ptr）** 现派生
+  locals.l{i}（紧跟 bitcast——self 参数类型是 *anyopaque；derived 链紧跟
+  load/store，三指令不跨 call）；
+- `zirLoad`/`zirStoreNode`：帧槽 alloc（zLocalSlotOf）→ 现派生指针；
+- `zReloadZCallResults`：pj=maxInt 帧槽条目**重放段按 slot_idx 现派生**
+  （登记时的 slot 在 label 前 def，重放引用跨 call）；
+- 新增 `z_frame_slot_ptrs` 识别集合（is_frame_load 豁免 / 帧槽 load 登记
+  靠它——现派生指针不在 z_local_ptrs 缓存链）。
+- zRedriveLocals 的 slot 同步逻辑退役（按 slot_idx 现派生替代）。
+效果：无取址时值正确（单任务 rt=10 ✓）；矩阵稳定 76/77。
+
+### bug #1（&local 取址跨挂起垃圾）
+`@intFromPtr(&i)` 跨挂起：&i 直接使用 inst_map 里的帧槽指针（label 前 def、
+回跳/重放路径执行 → 跨 call 保存槽垃圾）。扁平化只覆盖了 load/store，
+取址/指针使用未覆盖。可加"跨挂起使用检查"补严（帧槽指针非 load/store
+跨挂起 → 报错），或取址也现派生（难通用）。**待拍板**（探討）。
+
+### bug #2（z_call 多任务 self 切换缺失——深，待专门探讨）
+含 z_call（leaf）的 z_fn：单任务对（ra=10），多任务交替值错/崩（a+c 卡死、
+worker 恢复后 &i/n 变代码地址）。无 &i 取址也错（a mismatch）。
+**疑似根因**：worker 的恢复点可能在 leaf（子 actor）内；indirect_jump 进
+leaf label 时 **self（rdi）仍是根帧 &parent，未切换到 &parent.children.c0**
+（子帧槽）→ leaf 的 6b 派生从错误 self 读垃圾。单任务碰巧对（布局/残留）。
+**需专门探讨**：z_call 恢复时跨 actor 的 self 切换机制（children 槽指针到
+leaf param 的传递/跳转路径）。
+
+### 复现与实验记录
+- 最小复现 bug#1：mx-yield-only（循环 @yield + `@intFromPtr(&i)` 打印，
+  第 2 次 resume 后 &i=0x1065f98 代码地址、n=垃圾）；去掉 &i 打印 → rt=10 对。
+- bug#2 最小：mx-noptr2（a+c 无取址，la mismatch）；单任务 zcall ra=10 对。
+- gdb：worker 入口 rdi hit2-5 恒 0x7fff...db68（正常）——self 入口对，但
+  帧内取址/值仍垃圾（取址 bug#1）；n=4294957824 是 gdb 反解帧槽不可靠。
+- frame_ty 无冲突（FRAME_CONFLICT 探测空）——排除 @resume 帧类型映射串扰。

@@ -133,6 +133,10 @@ z_cross_seg_use: ?Air.Inst.Index = null,
 /// the same order as `scanZFnLocals`), plus the number of locals consumed so
 /// far during analysis (must match the pre-scan order).
 z_local_ptrs: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty,
+/// z_fn state: 所有帧槽指针（缓存链 + 使用点现派生）的识别集合（坑 52
+/// 扁平化）：zirLoad/zirStore 的现派生指针不在 z_local_ptrs 缓存链里，
+/// is_frame_load 豁免 / 帧槽 load 登记靠本集合识别。
+z_frame_slot_ptrs: std.AutoHashMapUnmanaged(Air.Inst.Ref, void) = .empty,
 z_local_count: u32 = 0,
 /// z_fn state: ZIR alloc instructions for frame locals, in the same order as
 /// z_local_ptrs (registered by zirAlloc/zirAllocMut). zEnterResumeSegment
@@ -184,6 +188,11 @@ z_call_result_reloads: std.AutoHashMapUnmanaged(Zir.Inst.Index, struct {
     /// locals (zirLoad registration) this is `maxInt(u32)` and `slot` is
     /// the prologue-derived locals pointer (not re-derived at boundaries).
     pj: u32,
+    /// frame-locals slot index (valid when pj == maxInt): the replay-time
+    /// reload re-derives the pointer in the current segment (坑 52 扁平化) —
+    /// the registered slot (analysis-time pointer) is dead on the replay
+    /// path (defined before the resume label, may cross calls).
+    slot_idx: u32 = 0,
 }) = .empty,
 /// z_fn state: instructions analyzed in the current segment whose analysis
 /// resolved an operand (directly or via an `.as` pass-through) to a promoted
@@ -1162,6 +1171,7 @@ pub fn deinit(sema: *Sema) void {
     sema.z_alloc_seq.deinit(gpa);
     sema.z_inst_seq.deinit(gpa);
     sema.z_local_ptrs.deinit(gpa);
+    sema.z_frame_slot_ptrs.deinit(gpa);
     sema.z_local_insts.deinit(gpa);
     sema.z_inst_map_hist.deinit(gpa);
     sema.z_call_result_reloads.deinit(gpa);
@@ -1974,6 +1984,10 @@ fn zReloadZCallResults(
     while (it.next()) |entry| {
         if (entry.value_ptr.pj != std.math.maxInt(u32)) {
             entry.value_ptr.slot = try sema.deriveZResultSlotPtr(block, src, entry.value_ptr.pj);
+        } else {
+            // 帧槽 load：重放段现派生（登记时的 slot 在 label 前 def，重放
+            // 路径引用会跨 call 读垃圾——坑 52 扁平化）。
+            entry.value_ptr.slot = try sema.zDeriveLocalPtr(block, src, entry.value_ptr.slot_idx);
         }
         entry.value_ptr.cur = try sema.analyzeLoad(block, src, entry.value_ptr.slot, src);
         sema.zPutInstMap(entry.key_ptr.*, entry.value_ptr.cur);
@@ -3061,8 +3075,11 @@ fn zPromoteZCallResult(
 /// `acc += z_call(...)` 中 z_call 前的 acc 读取）。
 fn zRegisterFrameLoadReload(sema: *Sema, inst: Zir.Inst.Index, ptr: Air.Inst.Ref, result: Air.Inst.Ref) CompileError!void {
     if (sema.func_is_z_fn and sema.z_fn_code == @intFromPtr(sema.code.instructions.items(.tag).ptr) and sema.z_local_ptrs.items.len != 0) {
-        if (std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, ptr) != null) {
-            try sema.z_call_result_reloads.put(sema.gpa, inst, .{ .slot = ptr, .cur = result, .pj = std.math.maxInt(u32) });
+        if (std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, ptr) != null or sema.z_frame_slot_ptrs.contains(ptr)) {
+            // 帧槽号：inst 的 ZIR operand（alloc ref）→ z_local_insts 下标。
+            // 重放时现派生指针（坑 52 扁平化），不依赖登记时的 slot。
+            const slot_idx: u32 = if (sema.zLocalSlotOf(sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node.operand)) |si| si else 0;
+            try sema.z_call_result_reloads.put(sema.gpa, inst, .{ .slot = ptr, .cur = result, .pj = std.math.maxInt(u32), .slot_idx = slot_idx });
         }
     }
 }
@@ -3083,7 +3100,9 @@ fn zCheckCrossSegmentUse(sema: *Sema, zir_inst: Zir.Inst.Index, air_inst: Air.In
     if (std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, air_inst) != null) return;
     const is_frame_load = blk: {
         const operand = if (tag == .load) sema.air_instructions.items(.data)[@intFromEnum(ai)].ty_op.operand else null;
-        break :blk operand != null and std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, operand.?) != null;
+        break :blk operand != null and
+            (std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, operand.?) != null or
+            sema.z_frame_slot_ptrs.contains(operand.?));
     };
     if (is_frame_load) return;
     if (sema.zCallCurContains(air_inst)) return;
@@ -6608,7 +6627,13 @@ fn zirStoreNode(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!v
     const inst_data = zir_datas[@intFromEnum(inst)].pl_node;
     const src = block.nodeOffset(inst_data.src_node);
     const extra = sema.code.extraData(Zir.Inst.Bin, inst_data.payload_index).data;
-    const ptr = try sema.resolveInst(extra.lhs);
+    // z_fn 坑 52 扁平化：帧槽 alloc 的直接 store——使用点现派生（同 zirLoad）。
+    const ptr = if (sema.func_is_z_fn) blk: {
+        if (sema.zLocalSlotOf(extra.lhs)) |slot| {
+            break :blk try sema.zDeriveLocalPtr(block, src, slot);
+        }
+        break :blk try sema.resolveInst(extra.lhs);
+    } else try sema.resolveInst(extra.lhs);
     const operand = try sema.resolveInst(extra.rhs);
 
     const is_ret = if (extra.lhs.toIndex()) |ptr_index|
@@ -18177,7 +18202,16 @@ fn zirLoad(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.In
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const src = block.nodeOffset(inst_data.src_node);
     const ptr_src = src; // TODO better source location
-    const ptr = try sema.resolveInst(inst_data.operand);
+    // z_fn 坑 52 扁平化：帧槽 alloc 的直接 load——使用点现派生指针（紧跟
+    // load，不跨 call 保存）。entry 派生缓存指针会在多任务交替时因跨 call
+    // 保存槽被其他任务覆盖而读垃圾（循环头 load 在 label 前 def、回跳后
+    // 执行，zRedriveLocals 覆盖不到）。
+    const ptr = if (sema.func_is_z_fn) blk: {
+        if (sema.zLocalSlotOf(inst_data.operand)) |slot| {
+            break :blk try sema.zDeriveLocalPtr(block, src, slot);
+        }
+        break :blk try sema.resolveInst(inst_data.operand);
+    } else try sema.resolveInst(inst_data.operand);
     const result = try sema.analyzeLoad(block, src, ptr, ptr_src);
     // z_fn: a load of a frame-locals slot whose result may be used after a
     // *later* suspend point (e.g. `acc += z_call(...)` reads acc before the
@@ -21153,9 +21187,12 @@ fn zEnterResumeSegment(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError
 /// 每个 label 后从 fresh z_frame_ptr 重新派生整条 locals 链，并让重放侧
 /// 分析引用新指针：inst_map[alloc] 覆盖 + reloads 表（pj=maxInt 帧槽 load
 /// 条目）的 slot 同步。首次路径不受影响（label 前的指令已分析完毕）。
-fn zRedriveLocals(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!void {
-    const n = sema.z_local_insts.items.len;
-    if (n == 0) return;
+/// z_fn 派生层 · 现派生单个 locals 槽指针（坑 52 扁平化）：从 z_frame_ptr
+/// （self 参数，每次调用有效）派生 locals.l{i}。使用点紧跟派生（不跨 call
+/// 保存）——重放路径（resume label 后 / 循环回跳后）无垃圾读。zRedriveLocals
+/// （label 后批量派生 + inst_map 覆盖）与 zirLoad/zirStore（使用点现派生）
+/// 共用。
+fn zDeriveLocalPtr(sema: *Sema, block: *Block, src: LazySrcLoc, i: u32) CompileError!Air.Inst.Ref {
     const pt = sema.pt;
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
@@ -21164,28 +21201,49 @@ fn zRedriveLocals(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!void
     const frame_struct = zcu.typeToStruct(sema.z_frame_ty).?;
     const locals_name = try ip.getOrPutString(gpa, pt.tid, "locals", .no_embedded_nulls);
     const locals_field_ty = Type.fromInterned(frame_struct.field_types.get(ip)[frame_struct.nameIndex(ip, locals_name).?]);
-    const locals_ptr = try sema.structFieldPtr(block, src, sema.z_frame_ptr, locals_name, src, sema.z_frame_ty, true);
+    // 派生根 = z_frame_arg（self 参数，prologue 每调用刷新）——但参数类型是
+    // *anyopaque，需先 bitcast 到 *z_frame。bitcast 紧跟 field_ptr（field_ptr
+    // 紧跟使用点 load/store）：三者不跨 call，重放路径（循环回跳/resume
+    // label 后）执行时无垃圾。z_frame_ptr（prologue bitcast）在 label 前 def，
+    // 重放路径跨 call 保存槽是垃圾（坑 52 扁平化根修正）。
+    const frame_ptr_ty = try pt.singleMutPtrType(sema.z_frame_ty);
+    const bitcast_idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
+    try sema.air_instructions.append(gpa, .{
+        .tag = .bitcast,
+        .data = .{ .ty_op = .{
+            .ty = Air.internedToRef(frame_ptr_ty.toIntern()),
+            .operand = sema.z_frame_arg,
+        } },
+    });
+    try block.instructions.append(gpa, bitcast_idx);
+    const locals_ptr = try sema.structFieldPtr(block, src, bitcast_idx.toRef(), locals_name, src, sema.z_frame_ty, true);
     try locals_field_ty.resolveLayout(pt);
+    const l_name = try std.fmt.allocPrint(sema.arena, "l{d}", .{i});
+    const l_str = try ip.getOrPutString(gpa, pt.tid, l_name, .no_embedded_nulls);
+    const l_ptr = try sema.structFieldPtr(block, src, locals_ptr, l_str, src, locals_field_ty, true);
+    sema.z_frame_slot_ptrs.put(sema.gpa, l_ptr, {}) catch unreachable;
+    return l_ptr;
+}
+
+/// z_fn 派生层 · ZIR ref 是否帧槽 alloc（z_local_insts 内）——是则返回槽号。
+fn zLocalSlotOf(sema: *Sema, zir_ref: Zir.Inst.Ref) ?u32 {
+    const i = zir_ref.toIndex() orelse return null;
+    const slot = std.mem.indexOfScalar(Zir.Inst.Index, sema.z_local_insts.items, i) orelse return null;
+    return @intCast(slot);
+}
+
+fn zRedriveLocals(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!void {
+    const n = sema.z_local_insts.items.len;
+    if (n == 0) return;
     const new_ptrs = try sema.arena.alloc(Air.Inst.Ref, n);
     for (0..n) |i| {
-        const l_name = try std.fmt.allocPrint(sema.arena, "l{d}", .{i});
-        const l_str = try ip.getOrPutString(gpa, pt.tid, l_name, .no_embedded_nulls);
-        const l_ptr = try sema.structFieldPtr(block, src, locals_ptr, l_str, src, locals_field_ty, true);
+        const l_ptr = try sema.zDeriveLocalPtr(block, src, @intCast(i));
         new_ptrs[i] = l_ptr;
+        sema.z_frame_slot_ptrs.put(sema.gpa, l_ptr, {}) catch unreachable;
         sema.zPutInstMap(sema.z_local_insts.items[i], l_ptr);
     }
-    // reloads 表里 pj=maxInt 的帧槽 load 条目：slot 同步到新指针（比较用
-    // 旧表；z_local_ptrs 在最后统一更新）。
-    var it = sema.z_call_result_reloads.iterator();
-    while (it.next()) |entry| {
-        if (entry.value_ptr.pj != std.math.maxInt(u32)) continue;
-        for (0..n) |i| {
-            if (entry.value_ptr.slot == sema.z_local_ptrs.items[i]) {
-                entry.value_ptr.slot = new_ptrs[i];
-                break;
-            }
-        }
-    }
+    // （slot 同步已退役：pj=maxInt 条目重放时按 slot_idx 现派生，坑 52
+    // 扁平化——登记时的 slot 在 label 前 def，重放路径引用会跨 call。）
     for (0..n) |i| sema.z_local_ptrs.items[i] = new_ptrs[i];
 }
 
