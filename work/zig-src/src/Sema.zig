@@ -2953,7 +2953,7 @@ fn analyzeBodyInner(
         }
         map.putAssumeCapacity(inst, air_inst);
         try sema.zMayFailCrossSegmentUse(block, inst);
-        try sema.zRegisterDependent(inst, tags[@intFromEnum(inst)]);
+        try sema.zRegisterDependent(inst, tags[@intFromEnum(inst)], air_inst);
         i += 1;
     }
 }
@@ -3003,6 +3003,22 @@ fn zCallCurContains(sema: *Sema, cur: Air.Inst.Ref) bool {
     var it = sema.z_call_result_reloads.iterator();
     while (it.next()) |entry| {
         if (entry.value_ptr.cur == cur) return true;
+    }
+    return false;
+}
+
+/// z_fn 提升/重载机制 · 链传递（坑 48 链传递性）：`cur` 是否等于某个已登记
+/// 依赖指令的当前 inst_map 值——链式值（`b = a + 1` 的 add 结果）不是
+/// 提升 cur，但若它已被登记为依赖（会被后续边界重放、值可恢复），则依赖它
+/// 的下一跳（`c = b + 1`）也应登记（链式传播），末端消费者（`d = c + 1`）
+/// 的跨段引用同样豁免（值可恢复：重放先于消费，inst_map 被覆盖为新段 def）。
+fn zIsDependentValue(sema: *Sema, cur: Air.Inst.Ref) bool {
+    const cur_code = @intFromPtr(sema.code.instructions.items(.tag).ptr);
+    for (sema.z_call_dependents.items) |dep| {
+        if (dep.code != cur_code) continue;
+        if (sema.inst_map.get(dep.inst)) |v| {
+            if (v == cur) return true;
+        }
     }
     return false;
 }
@@ -3071,6 +3087,9 @@ fn zCheckCrossSegmentUse(sema: *Sema, zir_inst: Zir.Inst.Index, air_inst: Air.In
     };
     if (is_frame_load) return;
     if (sema.zCallCurContains(air_inst)) return;
+    // 值可恢复豁免：被引用值本身是依赖链（依赖表内指令的当前值）——该指令
+    // 在后续边界被重放（新段 def），其值是安全的（坑 48 链传递性）。
+    if (sema.zIsDependentValue(air_inst)) return;
     for (sema.z_call_dependents.items) |dep| {
         if (dep.inst == zir_inst) return;
     }
@@ -3086,7 +3105,11 @@ fn zCheckCrossSegmentUse(sema: *Sema, zir_inst: Zir.Inst.Index, air_inst: Air.In
 /// （坑49：promote-const-chain 的 c=a+b 紧跟提升绑定后，若为布尔则命中被吞）。
 fn zNotePromotedResolve(sema: *Sema, air_inst: Air.Inst.Ref) void {
     if (sema.z_fn_code != @intFromPtr(sema.code.instructions.items(.tag).ptr)) return;
-    if (sema.z_call_result_reloads.count() != 0 and sema.zCallCurContains(air_inst)) {
+    // 命中提升 cur 或依赖链值都计数：链式值（b 依赖 a、c 依赖 b）连续登记
+    // 需要两个来源（坑49 计数 + 坑48 链传递）。常量 ref（分析结果为常量，
+    // 如类型/字面量）无需跨段搬运——不计数（避免类型类指令被链传入表）。
+    if (air_inst.toIndex() == null) return;
+    if (sema.z_call_result_reloads.count() != 0 and (sema.zCallCurContains(air_inst) or sema.zIsDependentValue(air_inst))) {
         sema.z_resolve_hit_count += 1;
     }
 }
@@ -3095,11 +3118,26 @@ fn zNotePromotedResolve(sema: *Sema, air_inst: Air.Inst.Ref) void {
 /// 需在后续边界重分析（zReanalyzeDependents）搬运值到新段（坑40/41）。
 /// z_call/suspend_block 自身除外：它们的 inst_map 由 zReloadZCallResults 直接
 /// 刷新，重分析它们会重复挂起机制。
-fn zRegisterDependent(sema: *Sema, inst: Zir.Inst.Index, tag: Zir.Inst.Tag) CompileError!void {
+fn zRegisterDependent(sema: *Sema, inst: Zir.Inst.Index, tag: Zir.Inst.Tag, air_inst: Air.Inst.Ref) CompileError!void {
     if (sema.z_resolve_hit_count == 0) return;
     sema.z_resolve_hit_count = 0;
     if (sema.z_reanalyzing) return;
     if (sema.z_fn_code != @intFromPtr(sema.code.instructions.items(.tag).ptr)) return;
+    // 类型结果不登记：类型是编译期常量（可重新生成/跨段安全），重放进表会
+    // 在 resolveType 重放期漂移（坑52 支柱三 null → 强解 panic）。alloc /
+    // coerce / 类型包装等生命周期指令的结果是指针或 type——不参与值链。
+    // 注意：推断中指令（generic poison，如泛型 field_call 分析中）无法确定
+    // 结果类型——跳过登记（重放泛型调用还可能在重放段重复生成调用）。
+    const inst_ty = sema.typeOf(air_inst);
+    if (inst_ty.isGenericPoison()) return;
+    if (inst_ty.zigTypeTag(sema.pt.zcu) == .type) return;
+    // alloc 类生命周期指令不登记：它们的结果是帧槽/栈指针（prologue/段派生），
+    // 重放它们会重复执行 resolveType（类型 operand 属针 ZIR 内联），在重放段
+    // 漂移触发 null 强解 panic；指针本身由 zRedriveLocals / 6b 处理。
+    switch (tag) {
+        .alloc, .alloc_mut, .alloc_inferred, .alloc_inferred_mut => return,
+        else => {},
+    }
     const is_zcall = tag == .call and blk: {
         const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
         const extra = sema.code.extraData(Zir.Inst.Call, inst_data.payload_index);
@@ -3214,7 +3252,8 @@ fn resolveTypeOrPoison(sema: *Sema, block: *Block, src: LazySrcLoc, zir_ref: Zir
         // field_call 的结果 void_value）→ 类型解析会失败且创建错误消息。
         // 重放的是首次已成功的指令，类型在首次已定；按 poison（匿名推断）
         // 处理，结果类型与首次一致。提前返回不 try、不创建错误消息（避免
-        // sema.err 污染与差错处理）。
+        // sema.err 污染与差错处理）。注意：登记过滤（type/alloc/poison 结果
+        // 不入依赖表）保证重放指令通常不含类型解析；这里是兜底。
         return null;
     }
     const ty = try sema.analyzeAsType(block, src, air_inst);

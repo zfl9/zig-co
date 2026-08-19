@@ -1052,3 +1052,37 @@ std 的 ZIR → `z_call_dependents`/`z_call_result_reloads` 登记的是 std 的
   "158" 是 Ref 值（常量区外），toIndex 得 34。
 - 调试输出在多线程编译下会被吞（std.debug.print 交错丢失）；最久的一次排查卡在
   一个"已改为文件日志但构建失败用了旧产物"的假象（构建失败时 stage3 产物不更新）。
+
+## 坑 48 链传递性修复（2026-08-19 下午）：stress-promote-chain 转绿（75→76/77）
+
+### 机制缺口（链传递）
+依赖登记只认"提升 cur"（z_call 结果）——链式值 `b = a+1`（add 结果）不是 cur：
+`c = b+1` 解析 b 不命中 → c、d 不登记 → 末端 `d = c+1` 引用 c（旧段 def）
+被坑 48 误拒（"value used after suspend point"）。重放机制本身支持链（重放
+顺序 = 登记顺序 = 生产者先于消费者），缺的只是"登记传播"。
+
+### 修复（3 处，Sema.zig）
+1. **zIsDependentValue**（新 helper）：`cur` 是否等于某依赖条目的当前 inst_map
+   值（含 code 身份过滤）——"链式值可恢复"判定。
+2. **zCheckCrossSegmentUse** 增加值可恢复豁免：被引用值本身在依赖链（会被
+   后续边界重放为新段 def）→ 跨段引用安全。
+3. **zNotePromotedResolve** 计数条件扩展：命中提升 cur **或**依赖链值都计数
+   （坑 49 计数语义保持：连续指令都登记）。
+
+### 踩坑（登记过滤，否则重放 panic）
+链传播后依赖表混入**类型/生命周期类指令**（alloc/coerce/extended/as_node），
+重放它们触发：
+- `resolveType` 的 `.?` 强解 panic（重放期 resolveTypeOrPoison 返回 null——
+  坑 52 支柱三，无条件 null 是保守正确：重放期正常 analyzeAsType 会产生
+  半成品类型污染后续首次分析，cancel-in-loop 曾因此崩——**不要改回正常解析**）；
+- `zigTypeTag(generic_poison)` panic（泛型 field_call 分析中结果类型未定）。
+**修复 = 登记过滤（zRegisterDependent）**：结果类型是 `.type` / generic poison /
+alloc 类 tag（alloc/alloc_mut/alloc_inferred/alloc_inferred_mut）不登记。
+帧槽指针（z_local_ptrs）与提升 cur 由既有机制承载，不依赖重放。
+
+### 验证
+- 全矩阵 **76/77**（stress-promote-chain 转绿；cancel-in-loop / control-defer-
+  in-loop / block-mixed-suspends / stress-big-frame 无回归——后者曾因链传播
+  误登记 alloc 而编译崩）。
+- 残余 1：stress-mix-everything（运行时多任务交替崩 = 坑 50 家族 spill 污染，
+  需扁平化根治：派生链不跨 call / 每次使用现派生）。
