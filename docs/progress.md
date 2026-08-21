@@ -1232,3 +1232,41 @@ leaf param 的传递/跳转路径）。
   builtin=单词，各有形态；
 - 纯美学改名（zfn/zcall 连写）收益≈0，稳定期动几十处测试+文档无必要。
 决定：保留 z_fn/z_call（2026-08-21 确认）。
+
+## 测试补强 + 复合 locals 拒绝修复 + bug#3 发现（2026-08-22 凌晨）
+
+### 复合类型 locals 声明期 abort 修复（scanZFnLocals/zirAlloc/zirAllocMut）
+- 现象：z_fn 里 `var arr: [4]u32 = ...`（复合显式类型）→ 声明期 scanZFnLocals
+  对 array_type 指令 resolveType → inst_map 空强解崩（原 abort）。
+- 根因：scanZFnLocals 在声明期（funcCommon）扫描 alloc——标量类型（u32 等）
+  是 ZIR 常量 ref（安全 resolve）；复合类型表达式是指令 ref（[4]u32=array_type、
+  Pair=decl_val）——声明期该指令未分析（inst_map 空）→ resolveInst 强解崩。
+- 修复（phase 1 语义对齐）：提升判定统一为 **operand 是常量 ref**
+  （`inst_data.operand.toIndex() == null`）——三处同步：
+  scanZFnLocals（声明期扫描）、zirAlloc、zirAllocMut（分析期提升）。
+  复合类型 locals 留栈（phase 1 仅简单类型提升帧槽）。
+- 后果（已确认的行为）：复合 locals 跨挂起使用 → **编译拒绝**
+  （checkZFnCrossSuspendUse：load 级 z_alloc_seq 检查；坑 48 的
+  zCheckCrossSegmentUse 也兜底）——`fail-locals-array.zig`/`fail-locals-struct.zig`
+  （线性形式）验证通过。
+
+### bug#3（新发现，记录待修）：`while c : (cont)` + 复合 locals + 循环后挂起 → 分析器崩
+- 复现：`/tmp/lc2a.zig`（`while (i < 1) : (i += 1) { arr[0] = 1; } @yield(); return arr[0];`）
+- 对照：无 `: (cont)` 后缀（lc3）→ 正常拒绝 ✓；循环内 @yield（lc1）→ 正常拒绝 ✓；
+  同结构普通 fn → 编译通过 ✓；if/块（非循环）→ 正常拒绝 ✓。
+- 症状：分析期 zirBreak `block.parent.?` 强解崩（找 break 目标 loop 指令 27 的
+  label——循环块 label=27 存在且 condbr 父链完整，但崩溃的 break 起始块无父链，
+  多线程下错误消息/报告期也伴随崩溃形态漂移）。
+- 取证结论：**continue 表达式块（loop_cont）与 z 机制交互**是必要条件；
+  精确的块链断裂机制尚未还原（多线程日志交错）。
+- 定位成本：7+ 轮构建取证，止损记录。**修复方向（后续专题）**：
+  (a) 复合 locals 提升 phase 2（声明期类型指令惰性分析）→ 消除"留栈+跨段"整体；
+  (b) 或修拒绝路径的块链（需单线程日志/调试构建还原链断）。
+
+### 新测试（本轮，全部通过）
+- tests/task-oom.zig：@spawn OOM 路径（allocator 返回 null → try 捕获 OutOfMemory）
+- tests/task-alloc-count.zig：计数 allocator——alloc 恰一次、帧 size 32B、值对
+  （并显式 free 验证帧回收姿势，等待释放机制待办 #1）
+- tests/globals-cross-yield.zig：全局变量跨挂起（计数 + 数组元素）
+- tests/params-ptr-cross-yield.zig：指针参数跨挂起（@yield 后解引用写回）
+- tests-fail/fail-locals-array.zig / fail-locals-struct.zig：复合 locals 跨挂起拒绝

@@ -1824,9 +1824,15 @@ fn scanZFnLocals(
             if (tag != .alloc and tag != .alloc_mut) return;
             const inst_data = sema2.code.instructions.items(.data)[@intFromEnum(zinst)].un_node;
             const ty_src = block2.src(.{ .node_offset_var_decl_ty = inst_data.src_node });
-            // Resolve the type expression; on any failure, keep the variable
-            // on the stack (phase 1: only simple types are lifted into the
-            // frame).
+            // Phase 1: only *simple* types are lifted into the frame — those
+            // whose ZIR operand is a constant ref (u32/bool/etc). A compound
+            // type expression ([4]u32, user struct, ...) is an instruction
+            // ref that has NOT been analyzed yet at declaration-scan time
+            // (inst_map is empty for it), so resolveType would hit the
+            // `inst_map.get(i).?` strong-unwrap crash. Keep those on the
+            // stack (must stay consistent with zirAlloc/zirAllocMut's lift
+            // criterion, which is now the same operand-form check).
+            if (inst_data.operand.toIndex() != null) return;
             const ty = sema2.resolveType(block2, ty_src, inst_data.operand) catch return;
             if (ty.isGenericPoison()) return;
             if (try ty.comptimeOnlySema(sema2.pt)) return;
@@ -5484,10 +5490,15 @@ fn zirAlloc(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
         .child = var_ty.toIntern(),
         .flags = .{ .address_space = target_util.defaultAddressSpace(target, .local) },
     });
-    // z_fn: explicitly typed locals are lifted into the frame's `locals`
-    // slots (they survive suspend points; stack allocs would not exist on
-    // the replay path).
-    if (sema.func_is_z_fn and sema.z_local_count < sema.z_local_ptrs.items.len) {
+    // z_fn: explicitly typed locals with a *simple* (constant-ref) type are
+    // lifted into the frame's `locals` slots (they survive suspend points;
+    // stack allocs would not exist on the replay path). Compound type
+    // expressions (instruction refs) stay on the stack — scanZFnLocals
+    // (declaration time) used the same operand-form check to build the
+    // frame's locals field, so the two must agree.
+    if (sema.func_is_z_fn and inst_data.operand.toIndex() == null and
+        sema.z_local_count < sema.z_local_ptrs.items.len)
+    {
         const slot_ptr = sema.z_local_ptrs.items[sema.z_local_count];
         sema.z_local_count += 1;
         try sema.z_local_insts.append(sema.gpa, inst);
@@ -5524,7 +5535,9 @@ fn zirAllocMut(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
         .child = var_ty.toIntern(),
         .flags = .{ .address_space = target_util.defaultAddressSpace(target, .local) },
     });
-    if (sema.func_is_z_fn and sema.z_local_count < sema.z_local_ptrs.items.len) {
+    if (sema.func_is_z_fn and inst_data.operand.toIndex() == null and
+        sema.z_local_count < sema.z_local_ptrs.items.len)
+    {
         const slot_ptr = sema.z_local_ptrs.items[sema.z_local_count];
         sema.z_local_count += 1;
         try sema.z_local_insts.append(sema.gpa, inst);

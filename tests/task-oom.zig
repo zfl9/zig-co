@@ -1,0 +1,35 @@
+const std = @import("std");
+// @spawn OOM 路径: allocator.alloc 返回 null → try @spawn 变 error.OutOfMemory
+var null_ctx: u8 = 0;
+fn failAlloc(_: *anyopaque, _: usize, _: std.mem.Alignment, _: usize) ?[*]u8 {
+    return null;
+}
+fn failResize(_: *anyopaque, _: []u8, _: std.mem.Alignment, _: usize, _: usize) bool {
+    return false;
+}
+fn failRemap(_: *anyopaque, _: []u8, _: std.mem.Alignment, _: usize, _: usize) ?[*]u8 {
+    return null;
+}
+fn failFree(_: *anyopaque, _: []u8, _: std.mem.Alignment, _: usize) void {}
+var failing_vtable: std.mem.Allocator.VTable = .{
+    .alloc = failAlloc,
+    .resize = failResize,
+    .remap = failRemap,
+    .free = failFree,
+};
+var failing_alloc: std.mem.Allocator = .{ .ptr = &null_ctx, .vtable = &failing_vtable };
+
+z_fn counter() u32 {
+    @yield();
+    return 7;
+}
+pub fn main() void {
+    const r = @spawn(failing_alloc, counter, .{});
+    const err = r catch |e| {
+        std.debug.print("oom: {s}\n", .{@errorName(e)});
+        if (e == error.OutOfMemory) return;
+        @panic("unexpected error");
+    };
+    _ = err;
+    @panic("spawn should have failed with OutOfMemory");
+}

@@ -1,0 +1,47 @@
+const std = @import("std");
+// @spawn 用计数 allocator: 验证帧被堆分配(alloc 恰好一次, 大小>0), 参数经 promotion
+var calls: usize = 0;
+var last_len: usize = 0;
+fn countAlloc(_: *anyopaque, len: usize, _: std.mem.Alignment, _: usize) ?[*]u8 {
+    calls += 1;
+    last_len = len;
+    const mem = std.heap.page_allocator.alloc(u8, len) catch return null;
+    return mem.ptr;
+}
+fn countResize(_: *anyopaque, buf: []u8, _: std.mem.Alignment, new_len: usize, _: usize) bool {
+    _ = buf;
+    _ = new_len;
+    return false;
+}
+fn countRemap(_: *anyopaque, buf: []u8, _: std.mem.Alignment, new_len: usize, _: usize) ?[*]u8 {
+    _ = buf;
+    _ = new_len;
+    return null;
+}
+fn countFree(_: *anyopaque, buf: []u8, _: std.mem.Alignment, _: usize) void {
+    std.heap.page_allocator.free(buf);
+}
+var count_vtable: std.mem.Allocator.VTable = .{
+    .alloc = countAlloc,
+    .resize = countResize,
+    .remap = countRemap,
+    .free = countFree,
+};
+var count_alloc: std.mem.Allocator = .{ .ptr = &calls, .vtable = &count_vtable };
+
+z_fn worker(n: u32) u32 {
+    @yield();
+    return n + 1;
+}
+pub fn main() void {
+    const rt = @spawn(count_alloc, worker, .{41}) catch return;
+    const s1 = @resume(rt);
+    const s2 = @resume(rt);
+    std.debug.print("calls={d} len={d} t:{d}{d} r={d}\n", .{ calls, last_len, s1, s2, rt.result });
+    if (calls != 1) @panic("alloc should be called exactly once");
+    if (last_len == 0) @panic("frame size should be nonzero");
+    if (rt.result != 42) @panic("value mismatch");
+    // 任务帧永不回收(设计待办 #1): 此处显式释放避免泄漏
+    const bytes: []u8 = @as([*]u8, @ptrCast(rt))[0..last_len];
+    count_alloc.free(bytes);
+}
