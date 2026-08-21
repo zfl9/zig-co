@@ -1200,9 +1200,19 @@ leaf param 的传递/跳转路径）。
 1. **任务帧无释放机制**：@spawn 堆分配帧永不回收（完成/取消后泄漏）。测试用
    GPA 但从不 deinit/检查，故未暴露。候选：显式释放 API（task.release/alloc 保存
    到句柄 + @deinit），或取消/完成自动回收（需保证 result 可读）。待讨论。
-2. **语法不对称**：z_call 仍是关键字语法、@spawn 是 builtin（@resume/@cancel/
-   @task/@yield 均 builtin）。z 家族风格不统一。候选：z_call 也 builtin 化
-   （@z_call? 与旧语法兼容？）或文档明确"z_call 关键字保留为设计"。待讨论。
+2. **语法不对称：设计定稿（闭合）**——z_call 关键字 + @spawn builtin，各自最佳形态：
+   - 关键字可传参无技术障碍（z_call 本身就是关键字 + callee 主表达式 + 函数调用
+     后缀 `z_call f(a,b)`，同 try 的前缀形态）；
+   - **z_call = 前缀调用动作**（z_fn 体内、callee 编译期已知、参数直列、无错误
+     union）——关键字形态最美（`z_call leaf(i+1)` 同 `try f()`）；
+   - **@spawn = 函数调用形状**：必须带 allocator + 返回 error{OutOfMemory}!*Task
+     （需 try 集成）+ tuple 参数展开——关键字替代形态均硬伤：`z_spawn f(a)`
+     无处放 allocator；`z_spawn alloc f(a)` 双主表达式不符合 zig 风格；
+     `z_spawn(alloc, f, a)` 括号内参数让 callee 失去主表达式地位，等同 builtin
+     还多造关键字；
+   - 历史已验证：早期 z_spawn 关键字（值语义帧拷贝）正因要承载 allocator +
+     error union + 堆指针语义而改 @spawn builtin——语义形状驱动形式，非拍脑袋；
+   - 结论：不对称是语义形状的自然结果，不统一是各自最佳形态（2026-08-21 确认）。
 3. **bug#1（&local 取址跨挂起垃圾）**：@intFromPtr(&i) 跨挂起读入口段派生指针
    （label 前 def、重放路径垃圾），扁平化只覆盖 load/store。候选：跨挂起使用
    检查报错 / 取址现派生。待拍板。
