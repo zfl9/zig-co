@@ -1126,3 +1126,48 @@ leaf param 的传递/跳转路径）。
 - gdb：worker 入口 rdi hit2-5 恒 0x7fff...db68（正常）——self 入口对，但
   帧内取址/值仍垃圾（取址 bug#1）；n=4294957824 是 gdb 反解帧槽不可靠。
 - frame_ty 无冲突（FRAME_CONFLICT 探测空）——排除 @resume 帧类型映射串扰。
+
+## z_spawn → @spawn 改造完成（2026-08-21）
+
+### 成果（3dc8ec60 + e1283c59）
+- **@spawn(allocator, func, args: anytype) builtin**：堆分配根任务帧（allocator.alloc
+  + OOM→error.OutOfMemory 分支），返回 `error{OutOfMemory}!*Task`（稳定指针），
+  首次执行 actor 到挂起点。参数 tuple（`.{...}`，fork parser 生成 array_init 系列
+  node tag）由 AstGen 展开为独立参数 body。
+- **指针零漂移验证通过**：@task() 首次挂起前泄漏的指针 == @spawn 返回值
+  （旧 z_spawn 值语义：leaked ≠ &ra，漂移 YES）。事件循环可安全持指针。
+- **z_spawn 关键字移除**（tokenizer/Parse/AstGen 关键字分派），71 测试批量转换
+  `z_spawn f(a)` → `try @spawn(alloc, f, .{a})` + GPA 注入。
+- @resume/@cancel 改指针参数（rl=.ref → .none）。
+- 矩阵 **76/77**（残留 stress-mix-everything = bug#2）。
+
+### 关键实现笔记（踩坑记录）
+- zig2（自举编译器）**不支持 `@"z_spawn"` 转义标识符**作枚举成员/switch prong
+  （坑4 的 `@"z_yield"` 可以但 z_spawn 不行）→ BuiltinFn.Tag 用 `z_spawn_fn` 内部名。
+- @spawn 参数 body 的 break_inline 带 coerced_ty 会崩（zirZSpawn 不提供参数类型）
+  → 每个 arg body 分析前 `inst_map.put(inst, <参数类型>)`（mirror analyzeArg 9063）。
+- allocator 字段访问用 `fieldVal`（值上取字段，不能用 structFieldPtr）。
+- optional unwrap 的 AIR tag 是 `.optional_payload`（ty_op 类，不是 un_op）。
+- `ty_pl.ty`/`ty_op.ty` 是 `Air.Inst.Ref`（要 `Air.internedToRef(...)`），不是 InternPool.Index。
+- pt.intern 返回 InternPool.Index（无 toIntern）。
+- lazyAbiAlignment 返回 comptime_int Value → 需 `pt.getCoerced` 转 Alignment 枚举
+  （allocFn 参数类型来自 `zcu.typeToFunc(alloc_fn_ty).param_types.get(ip)[2]`）。
+- call_dbg_node 不能用 `inst-1`（@spawn 是 builtin，前一条不是 dbg_stmt）→ null。
+
+### bug#2 诊断（残留，stress-mix-everything）
+- 现象：双任务（同 worker 含 z_call leaf）交替 resume：
+  - a（第一个 spawn）z_call 段反复重放（打印 3 次 i=0，i 每 3 轮 resume 才 +1），
+    最终 result 正确（3）但 resume 次数翻倍
+  - b（第二个 spawn）z_call 完成后的 @yield 恢复段错乱（bug2leaf: 段错误 0x64；
+    bug2dbg: result=0）
+  - 单任务 z_call 全对；多任务只有 a 或 b 错——**与任务数/交替顺序相关**
+- 已排除：root 指针稳定性（堆地址验证稳定）、frame_ty 映射冲突（FRAME_CONFLICT 空）
+- 当前假设：**z_call 恢复段与 @yield 恢复段的 index/self 派生在"多任务交替 + 重放"
+  下错乱**（b 的 @yield 恢复段崩溃在 worker 的 @yield 处、a 的 z_call 段被反复重放）
+- 复现：`/tmp/bug2.zig`（值错）、`/tmp/bug2leaf.zig`（含 leaf 打印+段错误）、
+  `/tmp/bug2dbg.zig`（打印 i/r）
+- 下一步建议：对比单/双任务的 worker AIR（应相同）→ 差异在执行路径——重点查
+  **z_call 恢复段内 @yield 挂起的 index store 派生**（deriveZIndexPtrForSuspend 用
+  z_frame_arg=self）与 **leaf 完成后的 parent.index 状态**；怀疑 resume 时 dispatch
+  读到的 index 与预期 label 不符（a 反复重放 z_call 段 = index 指向 z_call 恢复
+  label 而非 @yield label）。
