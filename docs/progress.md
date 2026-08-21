@@ -1270,3 +1270,40 @@ leaf param 的传递/跳转路径）。
 - tests/globals-cross-yield.zig：全局变量跨挂起（计数 + 数组元素）
 - tests/params-ptr-cross-yield.zig：指针参数跨挂起（@yield 后解引用写回）
 - tests-fail/fail-locals-array.zig / fail-locals-struct.zig：复合 locals 跨挂起拒绝
+
+## 帧槽机制复活 + bug#1 根治（2026-08-22）
+
+### 决定性发现：帧槽 locals 机制从未工作（死代码）
+- 取证：zRedriveLocals 日志显示 `zredrive n=0 ptrs_len=0`——z_local_insts/z_local_ptrs
+  恒空——zirAlloc/zirAllocMut 的提升分支（`z_local_count < z_local_ptrs.len`）因
+  z_local_ptrs 从未播种而**永不触发**。
+- 后果（深层根因）：locals 跨挂起在**单任务**下靠"残留值侥幸"（同调用栈位置
+  残留=上次写入值）值对；**多任务交替**读另一任务的残留=垃圾（坑50/坑52 家族
+  的"另一面"——帧槽本应根治它）。此前矩阵通过只因测试多为单任务或值恰好残留。
+
+### 修复（惰性播种 + 快照回滚配套）
+1. **zirAlloc/zirAllocMut 提升分支改为惰性播种**：`z_local_count >= len` 时
+   `zDeriveLocalPtr` 现派生自己的槽指针并 append 进 z_local_ptrs（首个提升
+   alloc 自动建槽）；后续 zRedriveLocals 在 label 后批量重派生覆盖。
+2. **ZLocalScopeSnap 快照扩展**（local_insts_len/local_count）：分支入口快照、
+   出口回滚——分支内提升的 alloc 不入主路径累计（槽分配与 z_local_insts
+   严格同步，避免分支互斥错位）。
+3. **zRestoreLocalScope**：恢复时截断 z_local_ptrs.items.len（含惰性播种槽）。
+4. **bug#1 配套（帧槽指针取址使用登记）**：zNotePromotedResolve 对"帧槽指针
+   使用"（z_local_ptrs/z_frame_slot_ptrs 成员）无条件计数 → 引用指令登记 →
+   重放段重分析 resolveInst(alloc) 取 zRedriveLocals 后的新指针；zRegisterDependent
+   过滤 .load/.store_node/.store_to_inferred_ptr（帧槽 load/store 由现派生/
+   重载承载，避免重复重放）。
+
+### bug#1（&i 取址跨挂起）修复验证
+- 旧行为：`@intFromPtr(&i)`（段 1）读入口段派生残留（单任务 10M 级垃圾小值，
+  多任务=另一任务帧地址）。坑48 对帧槽指针本体豁免 → 不拒 → 运行时垃圾。
+- 新行为：tests/bug1-addr-cross-yield.zig（&i 跨挂起后段内传参+解引用）
+  **r=20 断言通过**（帧槽指针跨挂起稳定）。
+- 附注：`const p0: usize = @intFromPtr(&i); @yield(); return @intFromPtr(&i)-p0;`
+  被坑48 拒绝（p0 提升链的 bitcast 跨段——保守防御合理，用户可段内获取）。
+
+### 验证
+- 新增测试全绿：bug1-addr-cross-yield（bug#1 断言）、task-oom、task-alloc-count、
+  globals-cross-yield、params-ptr-cross-yield、fail-locals-array、fail-locals-struct。
+- 全矩阵 **83/84**（原 76/77 + 7 新增；唯一 FAIL 仍为 stress-mix-everything=bug#2）。

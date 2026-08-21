@@ -3134,6 +3134,15 @@ fn zNotePromotedResolve(sema: *Sema, air_inst: Air.Inst.Ref) void {
     // 需要两个来源（坑49 计数 + 坑48 链传递）。常量 ref（分析结果为常量，
     // 如类型/字面量）无需跨段搬运——不计数（避免类型类指令被链传入表）。
     if (air_inst.toIndex() == null) return;
+    // 帧槽指针的取址/传递使用（&i、传指针参数）：非 load/store（现派生/重载
+    // 承载），登记 → 重放段重分析 resolveInst(alloc) 拿 zRedriveLocals 覆盖后
+    // 的新指针（bug#1 根治：&i 跨挂起不再读入口段残留值）。
+    if (std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, air_inst) != null or
+        sema.z_frame_slot_ptrs.contains(air_inst))
+    {
+        sema.z_resolve_hit_count += 1;
+        return;
+    }
     if (sema.z_call_result_reloads.count() != 0 and (sema.zCallCurContains(air_inst) or sema.zIsDependentValue(air_inst))) {
         sema.z_resolve_hit_count += 1;
     }
@@ -3161,6 +3170,13 @@ fn zRegisterDependent(sema: *Sema, inst: Zir.Inst.Index, tag: Zir.Inst.Tag, air_
     // 漂移触发 null 强解 panic；指针本身由 zRedriveLocals / 6b 处理。
     switch (tag) {
         .alloc, .alloc_mut, .alloc_inferred, .alloc_inferred_mut => return,
+        else => {},
+    }
+    // 帧槽 load/store 指令由现派生（zirLoad/zirStore）/重载（zReloadZCallResults）
+    // 承载——登记会与既有重载重复重放（bug#1 修复配套：帧槽指针的取址类
+    // 使用登记、load/store 类继续豁免）。
+    switch (tag) {
+        .load, .store_node, .store_to_inferred_ptr => return,
         else => {},
     }
     const is_zcall = tag == .call and blk: {
@@ -5496,9 +5512,15 @@ fn zirAlloc(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     // expressions (instruction refs) stay on the stack — scanZFnLocals
     // (declaration time) used the same operand-form check to build the
     // frame's locals field, so the two must agree.
-    if (sema.func_is_z_fn and inst_data.operand.toIndex() == null and
-        sema.z_local_count < sema.z_local_ptrs.items.len)
-    {
+    if (sema.func_is_z_fn and inst_data.operand.toIndex() == null) {
+        // 惰性播种（帧槽机制）：首个提升 alloc 现派生自己的槽指针
+        // （frame.locals.l{i}），之后 zRedriveLocals 在 label 后批量
+        // 重派生覆盖。修复：帧槽列表此前从未播种（z_local_ptrs 恒空）
+        // → locals 跨挂起靠"单任务残留侥幸"、多任务交替读垃圾（坑50）。
+        if (sema.z_local_count >= sema.z_local_ptrs.items.len) {
+            const new_ptr = try sema.zDeriveLocalPtr(block, ty_src, @intCast(sema.z_local_count));
+            try sema.z_local_ptrs.append(sema.gpa, new_ptr);
+        }
         const slot_ptr = sema.z_local_ptrs.items[sema.z_local_count];
         sema.z_local_count += 1;
         try sema.z_local_insts.append(sema.gpa, inst);
@@ -5535,9 +5557,11 @@ fn zirAllocMut(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
         .child = var_ty.toIntern(),
         .flags = .{ .address_space = target_util.defaultAddressSpace(target, .local) },
     });
-    if (sema.func_is_z_fn and inst_data.operand.toIndex() == null and
-        sema.z_local_count < sema.z_local_ptrs.items.len)
-    {
+    if (sema.func_is_z_fn and inst_data.operand.toIndex() == null) {
+        if (sema.z_local_count >= sema.z_local_ptrs.items.len) {
+            const new_ptr = try sema.zDeriveLocalPtr(block, ty_src, @intCast(sema.z_local_count));
+            try sema.z_local_ptrs.append(sema.gpa, new_ptr);
+        }
         const slot_ptr = sema.z_local_ptrs.items[sema.z_local_count];
         sema.z_local_count += 1;
         try sema.z_local_insts.append(sema.gpa, inst);
@@ -21349,6 +21373,8 @@ fn zPutInstMap(sema: *Sema, inst: Zir.Inst.Index, val: Air.Inst.Ref) void {
 /// def——跨分支 def/use，运行时另一路径未定义）。
 const ZLocalScopeSnap = struct {
     locals: []Air.Inst.Ref,
+    local_insts_len: usize,
+    local_count: usize,
     reload_keys: []Zir.Inst.Index,
     reload_slots: []Air.Inst.Ref,
     reload_curs: []Air.Inst.Ref,
@@ -21361,6 +21387,8 @@ const ZLocalScopeSnap = struct {
 fn zSnapLocalScope(sema: *Sema) !ZLocalScopeSnap {
     var snap: ZLocalScopeSnap = .{
         .locals = try sema.arena.dupe(Air.Inst.Ref, sema.z_local_ptrs.items),
+        .local_insts_len = sema.z_local_insts.items.len,
+        .local_count = sema.z_local_count,
         .reload_keys = &.{},
         .reload_slots = &.{},
         .reload_curs = &.{},
@@ -21414,8 +21442,12 @@ fn zRestoreLocalScope(sema: *Sema, snap: ZLocalScopeSnap) void {
     for (snap.reload_keys, snap.reload_slots, snap.reload_curs) |k, s, c| {
         sema.z_call_result_reloads.put(sema.gpa, k, .{ .slot = s, .cur = c, .pj = std.math.maxInt(u32) }) catch unreachable;
     }
-    // 3. locals 链与依赖表（截断回快照长度）。
+    // 3. locals 链与依赖表（截断回快照长度——含惰性播种的槽指针/计数，
+    //    分支内提升的 alloc 不入主路径累计）。
     @memcpy(sema.z_local_ptrs.items, snap.locals);
+    sema.z_local_ptrs.items.len = snap.locals.len;
+    sema.z_local_insts.items.len = snap.local_insts_len;
+    sema.z_local_count = @intCast(snap.local_count);
     sema.z_call_dependents.items.len = snap.dependents_len;
     // 4. 帧指针（与 zirCondbr 既有恢复合并，快照统一承载）。
     sema.z_frame_ptr = snap.frame_ptr;
