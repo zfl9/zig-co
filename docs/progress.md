@@ -1327,3 +1327,22 @@ leaf param 的传递/跳转路径）。
 - 已有正确锚点：挂起点 index store 全部现派生（deriveZIndexPtrForSuspend）；
   zEnterResumeSegment 覆盖 @yield/z_call label 后；zMaybeSegmentBoundary 循环
   合并后。**疑点在"多次挂起的迭代内"**（cont 块与两个挂起点的交互）。
+
+## bug#2 取证推进（二）：同段多份 + 重放过滤实验（2026-08-22）
+
+### AIR 取证（diag-ab 编译 --verbose-air）
+- worker_a 的 @yield 恢复段出现**两份 print/acc+r**（%169 与 %219）与**无 store 的
+  i+=1 份**（%145）——依赖重放（zReanalyzeDependents 每边界全列表重放）把
+  跨挂起点引用的指令复制到后续段（旧份+新份都执行——诊断打印两次、推进乱）。
+- 值断言层面（正式测试）未受影响（83/84 无回归——打印重复但值对）。
+
+### 重放过滤实验（已回退）
+- 尝试：zReanalyzeDependents 只重放"前段 def"（z_inst_seq def_seq < 当前段号），
+  skip 本段 def——消除同段多份（a 的打印恢复单次 ✓）。
+- 回归：promote-const-chain / promote-explicit-const FAIL（"ZFN dead-track
+  load short=dead"）——**链式依赖的消费者（def_seq 恰==当前段）被本段判定误跳**，
+  生产者重放的新值无消费（dead）。
+- 教训："本段 def 跳过"对链式传播（坑48/49 依赖链）不成立——链内指令即使
+  本段 def 也需跟随重放（消费重放后的新值）。更精细条件需要"指令依赖值是否
+  跨段"判定（复杂）。**已回退**（83/84 恢复）。
+- 记录："同段多份"作为 bug#2 子问题（诊断可见；正式测试无值影响）。
