@@ -5,8 +5,10 @@ z_fn worker() u32 {
     @yield();
     return 7;
 }
-pub fn main() void {
-    var rt = z_spawn worker();
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const rt = try @spawn(alloc, worker, .{});
     const s1 = @resume(rt); // spawn 已消耗 @yield → 直接看到 done
     const s2 = @resume(rt); // 再入 → 保持 done
     const s3 = @resume(rt);

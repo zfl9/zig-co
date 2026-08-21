@@ -12,17 +12,21 @@ z_fn worker() u32 {
     std.debug.print("no-cancel ", .{});
     return r + 1;
 }
-pub fn main() void {
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
     // 场景 A:挂起期间取消 → 传播(worker 提前完成,不打印)
-    var rt = z_spawn worker();
+    const rt = try @spawn(alloc, worker, .{});
     @cancel(rt);
     const s1 = @resume(rt);
     const s2 = @resume(rt);
     std.debug.print("t:{d}{d}\n", .{ s1, s2 });
 }
 // 场景 B:不取消 → 正常路径(打印 no-cancel)
-pub fn main2() void {
-    var rt2 = z_spawn worker();
+pub fn main2() !void {
+    var gpa2 = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc2 = gpa2.allocator();
+    const rt2 = try @spawn(alloc2, worker, .{});
     const s1 = @resume(rt2);
     const s2 = @resume(rt2);
     std.debug.print("t2:{d}{d}\n", .{ s1, s2 });

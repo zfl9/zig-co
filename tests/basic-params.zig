@@ -1,7 +1,10 @@
+const std = @import("std");
 z_fn counter(limit: u32) void {
     _ = limit;
 }
-pub fn main() void {
-    const root = z_spawn counter(3);
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const root = try @spawn(alloc, counter, .{3});
     _ = root;
 }

@@ -8,8 +8,10 @@ z_fn worker() u32 {
     }
     return 42;
 }
-pub fn main() void {
-    var rt = z_spawn worker();
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const rt = try @spawn(alloc, worker, .{});
     @cancel(rt);               // 挂起期间取消(ztask: cancel 置标志)
     const s1 = @resume(rt);    // 恢复:看到 canceled → 提前返回 0
     const s2 = @resume(rt);

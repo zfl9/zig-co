@@ -7,8 +7,10 @@ z_fn counter() u32 {
     }
     return i;
 }
-pub fn main() void {
-    var rt = z_spawn counter();
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const rt = try @spawn(alloc, counter, .{});
     var n: u32 = 0;
     var sig: u8 = undefined;
     while (true) {

@@ -28,12 +28,14 @@ z_fn te() u32 {
     @yield();
     return 50;
 }
-pub fn main() void {
-    var ra = z_spawn ta();
-    var rb = z_spawn tb();
-    var rc = z_spawn tc();
-    var rd = z_spawn td();
-    var re = z_spawn te();
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const ra = try @spawn(alloc, ta, .{});
+    const rb = try @spawn(alloc, tb, .{});
+    const rc = try @spawn(alloc, tc, .{});
+    const rd = try @spawn(alloc, td, .{});
+    const re = try @spawn(alloc, te, .{});
     var done: [5]u8 = .{ 0, 0, 0, 0, 0 };
     var out: [64]u8 = undefined;
     var n: usize = 0;

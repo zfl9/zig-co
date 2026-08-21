@@ -13,8 +13,10 @@ z_fn parent() u32 {
     acc += z_call leaf_b(20);
     return acc;
 }
-pub fn main() void {
-    var rt = z_spawn parent();
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const rt = try @spawn(alloc, parent, .{});
     var n: u32 = 0;
     var sig: u8 = undefined;
     while (true) {

@@ -13,8 +13,10 @@ z_fn f8() u32 { @yield(); return z_call f7() + 8; }
 z_fn f9() u32 { @yield(); return z_call f8() + 9; }
 z_fn f10() u32 { @yield(); return z_call f9() + 10; }
 z_fn f11() u32 { @yield(); return z_call f10() + 11; }
-pub fn main() void {
-    var r = z_spawn f11();
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const r = try @spawn(alloc, f11, .{});
     var s: u8 = 0;
     while (s != 1) s = @resume(r);
     if (r.result != 66) @panic("value mismatch");

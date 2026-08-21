@@ -17,8 +17,10 @@ z_fn worker() u32 {
     defer std.debug.print("d3 ", .{});
     return a + b;
 }
-pub fn main() void {
-    var rt = z_spawn worker();
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const rt = try @spawn(alloc, worker, .{});
     const s1 = @resume(rt);        // leaf(1) 完成 → worker 挂起在 leaf(2)
     const s2 = @resume(rt);        // leaf(2) 完成 → return → d3 d2 d1
     const s3 = @resume(rt);

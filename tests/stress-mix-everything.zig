@@ -37,11 +37,13 @@ z_fn worker_c(n: u32) u32 {
     }
     return acc;
 }
-pub fn main() void {
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
     const n: u32 = 30;
-    var ra = z_spawn worker_a(n);
-    var rb = z_spawn worker_b(n);
-    var rc = z_spawn worker_c(n);
+    const ra = try @spawn(alloc, worker_a, .{n});
+    const rb = try @spawn(alloc, worker_b, .{n});
+    const rc = try @spawn(alloc, worker_c, .{n});
     var sa: u8 = 0;
     var sb: u8 = 0;
     var sc: u8 = 0;

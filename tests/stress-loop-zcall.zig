@@ -16,8 +16,10 @@ z_fn loop_call(n: u32) u32 {
     }
     return acc;
 }
-pub fn main() void {
-    var r = z_spawn loop_call(100);
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const r = try @spawn(alloc, loop_call, .{100});
     var s: u8 = 0;
     var n: usize = 0;
     while (s != 1) {

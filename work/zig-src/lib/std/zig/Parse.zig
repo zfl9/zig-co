@@ -2349,7 +2349,6 @@ fn parseErrorUnionExpr(p: *Parse) !?Node.Index {
 /// ExprList <- (Expr COMMA)* Expr?
 /// SuffixExpr
 ///     <- KEYWORD_z_call PrimaryTypeExpr SuffixOp* FnCallArguments
-///      / KEYWORD_z_spawn PrimaryTypeExpr SuffixOp* FnCallArguments
 ///      / PrimaryTypeExpr (SuffixOp / FnCallArguments)*
 ///
 /// FnCallArguments <- LPAREN ExprList RPAREN
@@ -2357,7 +2356,6 @@ fn parseErrorUnionExpr(p: *Parse) !?Node.Index {
 /// ExprList <- (Expr COMMA)* Expr?
 fn parseSuffixExpr(p: *Parse) !?Node.Index {
     if (p.eatToken(.keyword_z_call)) |_| return try p.parseZCallLikeExpr(.@"z_call");
-    if (p.eatToken(.keyword_z_spawn)) |_| return try p.parseZCallLikeExpr(.@"z_spawn");
     var res = try p.parsePrimaryTypeExpr() orelse return null;
     while (true) {
         const opt_suffix_op = try p.parseSuffixOp(res);
@@ -2406,27 +2404,23 @@ fn parseSuffixExpr(p: *Parse) !?Node.Index {
     }
 }
 
-/// Parse `z_call callee(args)` or `z_spawn callee(args)`, producing a node with
-/// one of the `z_call*` / `z_spawn*` tags (mirrors the `.call*` family).
+/// Parse `z_call callee(args)`, producing a node with
+/// one of the `z_call*` tags (mirrors the `.call*` family).
 fn parseZCallLikeExpr(p: *Parse, comptime z_tag: Ast.Node.Tag) !?Node.Index {
     const tag_one: Ast.Node.Tag = switch (z_tag) {
         .@"z_call" => .@"z_call_one",
-        .@"z_spawn" => .@"z_spawn_one",
         else => unreachable,
     };
     const tag_one_comma: Ast.Node.Tag = switch (z_tag) {
         .@"z_call" => .@"z_call_one_comma",
-        .@"z_spawn" => .@"z_spawn_one_comma",
         else => unreachable,
     };
     const tag_full: Ast.Node.Tag = switch (z_tag) {
         .@"z_call" => .@"z_call",
-        .@"z_spawn" => .@"z_spawn",
         else => unreachable,
     };
     const tag_full_comma: Ast.Node.Tag = switch (z_tag) {
         .@"z_call" => .@"z_call_comma",
-        .@"z_spawn" => .@"z_spawn_comma",
         else => unreachable,
     };
     var res = try p.expectPrimaryTypeExpr();

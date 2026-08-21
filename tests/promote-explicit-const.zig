@@ -9,8 +9,10 @@ z_fn worker() u32 {
     const b: u32 = z_call leaf(2);
     return a + b;
 }
-pub fn main() void {
-    var rt = z_spawn worker();
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const rt = try @spawn(alloc, worker, .{});
     const s1 = @resume(rt);
     const s2 = @resume(rt);
     const s3 = @resume(rt);

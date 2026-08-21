@@ -16,8 +16,10 @@ z_fn parent() u32 {
     acc += r2;
     return acc;
 }
-pub fn main() void {
-    var rt = z_spawn parent();
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const rt = try @spawn(alloc, parent, .{});
     var i: u32 = 0;
     while (true) {
         i += 1;

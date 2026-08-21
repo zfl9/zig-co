@@ -16,9 +16,11 @@ z_fn worker(flag: bool) u32 {
         return b;
     }
 }
-pub fn main() void {
-    var rt1 = z_spawn worker(true);
-    var rt2 = z_spawn worker(false);
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const rt1 = try @spawn(alloc, worker, .{true});
+    const rt2 = try @spawn(alloc, worker, .{false});
     const s1 = @resume(rt1);
     const s2 = @resume(rt2);
     const s3 = @resume(rt1);

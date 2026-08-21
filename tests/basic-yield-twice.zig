@@ -4,8 +4,10 @@ z_fn counter(limit: u32) u32 {
     @yield();
     return limit * 2;
 }
-pub fn main() void {
-    var root = z_spawn counter(21);
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const root = try @spawn(alloc, counter, .{21});
     const s1 = @resume(root);   // 恢复 1 → 挂起在 z_yield#2 → 0
     const s2 = @resume(root);   // 恢复 2 → 完成 → 1
     const s3 = @resume(root);   // 再恢复 → 段 2 重放?→ 1(幂等完成)

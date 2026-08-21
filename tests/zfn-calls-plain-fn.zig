@@ -13,8 +13,10 @@ z_fn worker() u32 {
     @yield();
     return helper(6); // 段 2 内使用
 }
-pub fn main() void {
-    var rt = z_spawn worker();
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const rt = try @spawn(alloc, worker, .{});
     var sig: u8 = undefined;
     var n: u32 = 0;
     while (true) {

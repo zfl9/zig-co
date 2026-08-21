@@ -7,8 +7,10 @@ z_fn worker(n: u32, p: Point, b: bool) u32 {
     const r: u32 = @intCast(p.x + p.y);
     return r + n + @intFromBool(b); // 30 + 2 + 1 = 33
 }
-pub fn main() void {
-    var rt = z_spawn worker(2, Point{ .x = 10, .y = 20 }, true);
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const rt = try @spawn(alloc, worker, .{2, Point{ .x = 10, .y = 20 }, true});
     const s1 = @resume(rt);
     const s2 = @resume(rt);
     std.debug.print("t:{d}{d}\n", .{ s1, s2 });

@@ -17,8 +17,10 @@ z_fn worker() u32 {
     }
     return acc;
 }
-pub fn main() void {
-    var rt = z_spawn worker();
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const rt = try @spawn(alloc, worker, .{});
     _ = @resume(rt); // leaf 挂起
     @cancel(rt); // 挂起期间取消
     const s2 = @resume(rt); // leaf 完成 → 检查 canceled → 提前 return

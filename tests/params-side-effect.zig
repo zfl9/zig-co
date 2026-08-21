@@ -15,8 +15,10 @@ z_fn worker() u32 {
     std.debug.print("r{d} ", .{a * 10 + seq}); // a=1, seq=1 → 11
     return a;
 }
-pub fn main() void {
-    var rt = z_spawn worker();
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const rt = try @spawn(alloc, worker, .{});
     const s1 = @resume(rt);
     const s2 = @resume(rt);
     std.debug.print("t:{d}{d}\n", .{ s1, s2 });

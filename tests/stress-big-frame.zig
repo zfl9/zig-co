@@ -44,8 +44,10 @@ z_fn big_frame() u32 {
         l10 + l11 + l12 + l13 + l14 + l15 + l16 + l17 + l18 + l19 +
         l20 + l21 + l22 + l23 + l24 + l25 + l26 + l27 + l28 + l29;
 }
-pub fn main() void {
-    var r = z_spawn big_frame();
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const r = try @spawn(alloc, big_frame, .{});
     var s: u8 = 0;
     while (s != 1) s = @resume(r);
     if (r.result != 495) @panic("value mismatch");

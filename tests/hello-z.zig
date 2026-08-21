@@ -18,8 +18,10 @@ z_fn driver() u32 {
     return total + 1;
 }
 
-pub fn main() void {
-    var rt = z_spawn driver(); // 执行到首个挂起点(worker 的 z_yield #1)
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const rt = try @spawn(alloc, driver, .{}); // 执行到首个挂起点(worker 的 z_yield #1)
     var resumes: u32 = 0;
     var sig: u8 = undefined;
     while (true) {

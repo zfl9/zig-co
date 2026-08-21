@@ -3,8 +3,10 @@ z_fn counter(limit: u32) void {
     @yield();
     _ = limit;
 }
-pub fn main() void {
-    var root = z_spawn counter(3);
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const root = try @spawn(alloc, counter, .{3});
     const s1 = @resume(root);
     const s2 = @resume(root);
     std.debug.print("s1={d} s2={d}\n", .{ s1, s2 });

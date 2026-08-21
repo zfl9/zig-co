@@ -21,11 +21,13 @@ z_fn deep_b(m: u32) u32 {
     }
     return acc;
 }
-pub fn main() void {
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
     const na: u32 = 200;
     const nb: u32 = 200;
-    var ra = z_spawn deep_a(na);
-    var rb = z_spawn deep_b(nb);
+    const ra = try @spawn(alloc, deep_a, .{na});
+    const rb = try @spawn(alloc, deep_b, .{nb});
     var sa: u8 = 0;
     var sb: u8 = 0;
     var round: usize = 0;

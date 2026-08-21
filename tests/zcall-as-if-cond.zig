@@ -14,8 +14,10 @@ z_fn worker(flag: bool) u32 {
         return 6;
     }
 }
-pub fn main() void {
-    var rt = z_spawn worker(true);
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const rt = try @spawn(alloc, worker, .{true});
     var sig: u8 = undefined;
     var n: u32 = 0;
     while (true) {

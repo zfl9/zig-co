@@ -13,8 +13,10 @@ z_fn worker() u32 {
     const d: u32 = z_call leaf(3); // 第三个挂起: 重载 a/b/c
     return c + d;
 }
-pub fn main() void {
-    var rt = z_spawn worker();
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const rt = try @spawn(alloc, worker, .{});
     const s1 = @resume(rt);
     const s2 = @resume(rt);
     const s3 = @resume(rt);

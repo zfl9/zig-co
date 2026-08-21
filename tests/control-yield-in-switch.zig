@@ -14,8 +14,10 @@ z_fn worker(tag: u8) u32 {
         else => return 300,
     }
 }
-pub fn main() void {
-    var rt = z_spawn worker(1);
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const rt = try @spawn(alloc, worker, .{1});
     const s1 = @resume(rt);
     const s2 = @resume(rt);
     const s3 = @resume(rt);

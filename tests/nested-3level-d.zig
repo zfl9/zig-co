@@ -12,8 +12,10 @@ z_fn root() u32 {
     const b = z_call mid();
     return b + 1;
 }
-pub fn main() void {
-    var rt = z_spawn root();
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const rt = try @spawn(alloc, root, .{});
     var sig: u8 = undefined;
     while (true) {
         sig = @resume(rt);

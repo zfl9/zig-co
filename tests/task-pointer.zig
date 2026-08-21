@@ -15,8 +15,10 @@ z_fn parent() u32 {
     std.debug.print("parent zself={*} result={d}\n", .{ me, r });
     return r;
 }
-pub fn main() void {
-    var rt = z_spawn parent();
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const rt = try @spawn(alloc, parent, .{});
     const s1 = @resume(rt);
     const s2 = @resume(rt);
     std.debug.print("t:{d}{d}\n", .{ s1, s2 });

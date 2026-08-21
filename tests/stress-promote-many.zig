@@ -25,8 +25,10 @@ z_fn many() u32 {
     @yield();
     return a + b + c + d + e + f + g + h;
 }
-pub fn main() void {
-    var r = z_spawn many();
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const r = try @spawn(alloc, many, .{});
     var s: u8 = 0;
     while (s != 1) s = @resume(r);
     if (r.result != 36) @panic("value mismatch");

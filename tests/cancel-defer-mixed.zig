@@ -11,8 +11,10 @@ z_fn worker() u32 {
     defer std.debug.print("d2 ", .{});
     return r + 1;
 }
-pub fn main() void {
-    var rt = z_spawn worker();
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const rt = try @spawn(alloc, worker, .{});
     @cancel(rt);
     const s1 = @resume(rt);
     const s2 = @resume(rt);

@@ -9,8 +9,10 @@ z_fn worker(times: u32) u32 {
     }
     return acc;
 }
-pub fn main() void {
-    var root = z_spawn worker(3);
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const root = try @spawn(alloc, worker, .{3});
     var sig: u8 = undefined;
     var n: u32 = 0;
     while (true) {

@@ -14,9 +14,11 @@ z_fn task_b() u32 {
     @yield();
     return 20;
 }
-pub fn main() void {
-    var ra = z_spawn task_a();
-    var rb = z_spawn task_b();
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const ra = try @spawn(alloc, task_a, .{});
+    const rb = try @spawn(alloc, task_b, .{});
     var out: [8]u8 = undefined;
     var n: usize = 0;
     var sa: u8 = 0;
