@@ -1307,3 +1307,23 @@ leaf param 的传递/跳转路径）。
 - 新增测试全绿：bug1-addr-cross-yield（bug#1 断言）、task-oom、task-alloc-count、
   globals-cross-yield、params-ptr-cross-yield、fail-locals-array、fail-locals-struct。
 - 全矩阵 **83/84**（原 76/77 + 7 新增；唯一 FAIL 仍为 stress-mix-everything=bug#2）。
+
+## bug#2 取证推进（帧槽复活后症状细化，2026-08-22）
+
+### 症状变化（帧槽机制复活后）
+- 旧：stress-mix-everything 死循环（>500 轮）；sme-ab 两任务段错误（0x7f）
+- 新：diag-ab（a+b 交替 + worker 内打印）第一轮即 **integer overflow（acc += r 垃圾）**；
+  缩小版：**a 的"第 1 迭代"重复执行（i=0 r=1 acc=1 打印两次）+ i 推进丢失
+  （i+=1 不生效→ i 恒 0）+ 最终 z_call leaf(i+1) 处 i 帧槽读垃圾段错误**
+- b（worker_b：z_call+双@yield）从 i=1 开始打印（首个迭代打印丢失/跳过）
+
+### 定位方向（下一步专题）
+- **i 帧槽的 store（continue 块 `(i += 1)`）写不进**：i 恒 0（帧槽复活后
+  i/acc 是真帧槽——写入位置/时机问题）——打印两次同值=同一迭代的"段重复"
+  （dispatch 反复落到同一 label——index 与 label 错位）
+- 候选机制：continue 块（AstGen loop_cont）的段归属/store 现派生链在
+  "循环回跳+多段"下错位；或重放路径的 index 覆盖（leaf 完成 fall-through
+  与 @yield 挂起的 index 写入竞争）
+- 已有正确锚点：挂起点 index store 全部现派生（deriveZIndexPtrForSuspend）；
+  zEnterResumeSegment 覆盖 @yield/z_call label 后；zMaybeSegmentBoundary 循环
+  合并后。**疑点在"多次挂起的迭代内"**（cont 块与两个挂起点的交互）。
