@@ -1171,3 +1171,15 @@ leaf param 的传递/跳转路径）。
   z_frame_arg=self）与 **leaf 完成后的 parent.index 状态**；怀疑 resume 时 dispatch
   读到的 index 与预期 label 不符（a 反复重放 z_call 段 = index 指向 z_call 恢复
   label 而非 @yield label）。
+
+### A 组清理完成（2026-08-21，commit 待定）
+- **删除 Ast.zig 4 个 node tag 定义**（`@"z_spawn"`/`@"z_spawn_comma"`/`@"z_spawn_one"`/
+  `@"z_spawn_one_comma"`）——用户决策：不保留死定义（推翻原计划"定义保留但不再生效"）。
+  同步删除全部 8 处 switch 引用（nodeData 分类、lastToken callFull/callOne/comma、
+  fullCall 分派）与 enum 区 legacy 注释。
+- **Render.zig 删 4 个 node tag case**。
+- AstGen.zig/AstRlAnnotate.zig/ZonGen.zig 之前已删的 `@"z_spawn"` case 在枚举消失后
+  自然恢复穷举——无需补回（用户："保留他干啥"）。
+- **保留**：`CallModifier.z_spawn_kw`、`BuiltinFn.Tag.z_spawn_fn`（`@spawn` builtin
+  走这两者）；Sema/Zcu/llvm 的 z_spawn_kw 引用全部不动。
+- 构建通过（stage3-llvmgen 101.6MB），矩阵 76/77（bug#2 残留）。

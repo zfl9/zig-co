@@ -82,7 +82,7 @@ z_fn parent() void {
     const r = z_call child(42);    // z_call：嵌套一步式
 }
 pub fn main() void {
-    var root = z_spawn counter(3); // z_spawn：根任务帧（纯值）
+    const root = try @spawn(std.heap.page_allocator, counter, .{3}); // @spawn：堆分配根任务帧，返回 error{OutOfMemory}!*Task
     while (!root.done()) root.resume(.none);
 }
 ```

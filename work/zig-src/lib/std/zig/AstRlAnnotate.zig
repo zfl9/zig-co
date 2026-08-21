@@ -337,10 +337,6 @@ fn expr(astrl: *AstRlAnnotate, node: Ast.Node.Index, block: ?*Block, ri: ResultI
         .@"z_call_one_comma",
         .@"z_call",
         .@"z_call_comma",
-        .@"z_spawn_one",
-        .@"z_spawn_one_comma",
-        .@"z_spawn",
-        .@"z_spawn_comma",
         => {
             var buf: [1]Ast.Node.Index = undefined;
             const full = tree.fullCall(&buf, node).?;
@@ -357,10 +353,6 @@ fn expr(astrl: *AstRlAnnotate, node: Ast.Node.Index, block: ?*Block, ri: ResultI
                 .@"z_call_one_comma",
                 .@"z_call",
                 .@"z_call_comma",
-                .@"z_spawn_one",
-                .@"z_spawn_one_comma",
-                .@"z_spawn",
-                .@"z_spawn_comma",
                 => false, // TODO: once function calls are passed result locations this will change
                 else => unreachable,
             };

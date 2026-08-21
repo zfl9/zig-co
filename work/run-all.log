@@ -1,4 +1,4 @@
-./work/run-all.sh: line 12: 78062 Aborted                    (core dumped) "$OUT_DIR/t_$name" > "$OUT_DIR/tr.log" 2>&1
+./work/run-all.sh: line 12: 82798 Aborted                    (core dumped) "$OUT_DIR/t_$name" > "$OUT_DIR/tr.log" 2>&1
 FAIL stress-mix-everything: 
 == pass=76 fail=1 ==
 failed: stress-mix-everything

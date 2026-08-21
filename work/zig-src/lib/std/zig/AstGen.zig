@@ -516,10 +516,6 @@ fn lvalExpr(gz: *GenZir, scope: *Scope, node: Ast.Node.Index) InnerError!Zir.Ins
         .@"z_call_comma",
         .@"z_call_one",
         .@"z_call_one_comma",
-        .@"z_spawn",
-        .@"z_spawn_comma",
-        .@"z_spawn_one",
-        .@"z_spawn_one_comma",
         .unreachable_literal,
         .@"return",
         .@"if",
@@ -850,10 +846,6 @@ fn expr(gz: *GenZir, scope: *Scope, ri: ResultInfo, node: Ast.Node.Index) InnerE
         .@"z_call_one_comma",
         .@"z_call",
         .@"z_call_comma",
-        .@"z_spawn_one",
-        .@"z_spawn_one_comma",
-        .@"z_spawn",
-        .@"z_spawn_comma",
         => {
             var buf: [1]Ast.Node.Index = undefined;
             return callExpr(gz, scope, ri, .none, node, tree.fullCall(&buf, node).?);
@@ -10309,7 +10301,6 @@ fn callExpr(
     const modifier: std.builtin.CallModifier = blk: {
         switch (tree.nodeTag(node)) {
             .@"z_call", .@"z_call_comma", .@"z_call_one", .@"z_call_one_comma" => break :blk .z_call_kw,
-            .@"z_spawn", .@"z_spawn_comma", .@"z_spawn_one", .@"z_spawn_one_comma" => break :blk .z_spawn_kw,
             else => {},
         }
         if (gz.nosuspend_node != .none) {
@@ -10623,10 +10614,6 @@ fn nodeMayEvalToError(tree: *const Ast, start_node: Ast.Node.Index) BuiltinFn.Ev
             .@"z_call_one_comma",
             .@"z_call",
             .@"z_call_comma",
-            .@"z_spawn_one",
-            .@"z_spawn_one_comma",
-            .@"z_spawn",
-            .@"z_spawn_comma",
             => return .maybe,
 
             .@"return",
@@ -10946,10 +10933,6 @@ fn nodeImpliesMoreThanOnePossibleValue(tree: *const Ast, start_node: Ast.Node.In
             .@"z_call_one_comma",
             .@"z_call",
             .@"z_call_comma",
-            .@"z_spawn_one",
-            .@"z_spawn_one_comma",
-            .@"z_spawn",
-            .@"z_spawn_comma",
             .block_two,
             .block_two_semicolon,
             .block,
@@ -11193,10 +11176,6 @@ fn nodeImpliesComptimeOnly(tree: *const Ast, start_node: Ast.Node.Index) bool {
             .@"z_call_one_comma",
             .@"z_call",
             .@"z_call_comma",
-            .@"z_spawn_one",
-            .@"z_spawn_one_comma",
-            .@"z_spawn",
-            .@"z_spawn_comma",
             .block_two,
             .block_two_semicolon,
             .block,
