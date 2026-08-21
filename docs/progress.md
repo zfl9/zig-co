@@ -1221,3 +1221,14 @@ leaf param 的传递/跳转路径）。
    假设：z_call 恢复段与 @yield 恢复段的 index/self 派生在交替+重放下错乱。
    挂起点 index 存储已全部现派生（deriveZIndexPtrForSuspend，从 self）——疑点
    在 dispatch 读到的 index 与预期 label 不符（a 反复重放 z_call 段）。待专题。
+
+## z_fn/z_call 命名决策（2026-08-21）：保留下划线
+
+官方关键字无下划线（复合词连写 errdefer/nosuspend + 空格修饰 extern fn），但：
+- z_fn/z_call 是"z 修饰词 + fn/call"的**单 token 化**（下划线代空格，与 extern fn
+  空格修饰同构），非另造单词；
+- 与 C++ coroutine 前缀家族 co_return/co_await/co_yield 完全同构（z_ 家族）；
+- 与 builtin 侧单词家族（@yield/@resume/@cancel/@task/@spawn）互补：关键字=z 前缀词、
+  builtin=单词，各有形态；
+- 纯美学改名（zfn/zcall 连写）收益≈0，稳定期动几十处测试+文档无必要。
+决定：保留 z_fn/z_call（2026-08-21 确认）。
