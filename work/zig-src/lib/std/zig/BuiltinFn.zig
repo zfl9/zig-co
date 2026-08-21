@@ -124,6 +124,7 @@ pub const Tag = enum {
     z_task,
     z_cancel,
     @"z_yield",
+    z_spawn_fn,
 };
 
 pub const EvalToError = enum {
@@ -1017,6 +1018,14 @@ pub const list = list: {
             .{
                 .tag = .z_resume,
                 .param_count = 1,
+                .illegal_outside_function = true,
+            },
+        },
+        .{
+            "@spawn",
+            .{
+                .tag = .z_spawn_fn,
+                .param_count = 3,
                 .illegal_outside_function = true,
             },
         },

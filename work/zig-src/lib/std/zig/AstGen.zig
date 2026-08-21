@@ -9259,6 +9259,145 @@ fn minMax(
     return rvalue(gz, ri, result, node);
 }
 
+/// `@spawn(allocator, func, args: anytype)`: heap-allocate the root task
+/// frame via `allocator` (Sema performs the allocation), run `func` to its
+/// first suspension point, and return `error{OutOfMemory}!*Task`.
+///
+/// Generated as a `.call` instruction with modifier `.z_spawn_kw` whose args
+/// are `[allocator, args]` — Sema interprets them specially (the z_fn callee
+/// is direct; `args` is a parameter tuple, expanded by Sema).
+fn zSpawnExpr(
+    gz: *GenZir,
+    scope: *Scope,
+    ri: ResultInfo,
+    node: Ast.Node.Index,
+    params: []const Ast.Node.Index,
+) InnerError!Zir.Inst.Ref {
+    const astgen = gz.astgen;
+    const tree = astgen.tree;
+
+    if (params.len != 3) {
+        return astgen.failNode(node, "@spawn: expected 3 arguments (allocator, func, args), found {d}", .{
+            params.len,
+        });
+    }
+
+    // callee = func (params[1]). Only direct callees are supported (a z_fn
+    // is a comptime-known top-level function).
+    const callee = try calleeExpr(gz, scope, ri.rl, .none, params[1]);
+    switch (callee) {
+        .direct => |obj| assert(obj != .none),
+        .field => return astgen.failNode(node, "@spawn: z_fn callee must be a direct function reference", .{}),
+    }
+
+    // Build the argument list: [allocator, user args...]. A tuple literal
+    // (`.{ ... }` with no field names) is expanded into one parameter body per
+    // element; any other expression is a single parameter.
+    var arg_list: std.ArrayListUnmanaged(Ast.Node.Index) = .empty;
+    defer arg_list.deinit(astgen.gpa);
+    try arg_list.append(astgen.gpa, params[0]);
+
+    var args_buf: [2]Ast.Node.Index = undefined;
+    // A parameter tuple `. { ... }`: in this fork's parser it is an
+    // array-init-family node; expand its elements into one parameter body
+    // each. Any other expression is a single parameter.
+    if (tree.fullArrayInit(&args_buf, params[2])) |ai| {
+        if (ai.ast.type_expr == .none) {
+            for (ai.ast.elements) |elem| {
+                try arg_list.append(astgen.gpa, elem);
+            }
+        } else {
+            try arg_list.append(astgen.gpa, params[2]);
+        }
+    } else if (tree.fullStructInit(&args_buf, params[2])) |si| {
+        if (si.ast.type_expr == .none) {
+            // A struct literal is a parameter tuple iff no field is named
+            // (`name : expr` => the token preceding the value expr is a
+            // colon). An empty `.{ }` is a zero-parameter tuple.
+            var is_tuple = si.ast.fields.len == 0;
+            if (!is_tuple) {
+                is_tuple = true;
+                for (si.ast.fields) |field| {
+                    if (tree.tokenTag(tree.firstToken(field) - 1) == .colon) {
+                        is_tuple = false;
+                        break;
+                    }
+                }
+            }
+            if (is_tuple) {
+                for (si.ast.fields) |field| {
+                    try arg_list.append(astgen.gpa, field);
+                }
+            } else {
+                try arg_list.append(astgen.gpa, params[2]);
+            }
+        } else {
+            try arg_list.append(astgen.gpa, params[2]);
+        }
+    } else {
+        try arg_list.append(astgen.gpa, params[2]);
+    }
+
+    const call_index: Zir.Inst.Index = @enumFromInt(astgen.instructions.len);
+    const call_ref = call_index.toRef();
+    try gz.astgen.instructions.append(astgen.gpa, undefined);
+    try gz.instructions.append(astgen.gpa, call_index);
+
+    const scratch_top = astgen.scratch.items.len;
+    defer astgen.scratch.items.len = scratch_top;
+
+    var scratch_index = scratch_top;
+    try astgen.scratch.resize(astgen.gpa, scratch_top + arg_list.items.len);
+
+    for (arg_list.items) |param_node| {
+        var arg_block = gz.makeSubBlock(scope);
+        defer arg_block.unstack();
+
+        // @spawn arguments are resolved by zirZSpawn directly (no function
+        // signature to coerce against), so no coerced_ty here.
+        const arg_ref = try fullBodyExpr(&arg_block, &arg_block.base, .{ .rl = .none, .ctx = .fn_arg }, param_node, .normal);
+        _ = try arg_block.addBreakWithSrcNode(.break_inline, call_index, arg_ref, param_node);
+
+        const body = arg_block.instructionsSlice();
+        try astgen.scratch.ensureUnusedCapacity(astgen.gpa, countBodyLenAfterFixups(astgen, body));
+        appendBodyWithFixupsArrayList(astgen, &astgen.scratch, body);
+
+        astgen.scratch.items[scratch_index] = @intCast(astgen.scratch.items.len - scratch_top);
+        scratch_index += 1;
+    }
+
+    // If our result location is a try/catch/error-union-if/return, a function
+    // argument, or an initializer for a `const` variable, the error trace
+    // propagates. Otherwise, it should always be popped (handled in Sema).
+    const propagate_error_trace = switch (ri.ctx) {
+        .error_handling_expr, .@"return", .fn_arg, .const_init => true,
+        else => false,
+    };
+
+    const payload_index = switch (callee) {
+        .direct => |callee_obj| try addExtra(astgen, Zir.Inst.Call{
+            .callee = callee_obj,
+            .flags = .{
+                .pop_error_return_trace = !propagate_error_trace,
+                .packed_modifier = @intCast(@intFromEnum(std.builtin.CallModifier.z_spawn_kw)),
+                .args_len = @intCast(arg_list.items.len),
+            },
+        }),
+        .field => unreachable,
+    };
+    if (arg_list.items.len != 0) {
+        try astgen.extra.appendSlice(astgen.gpa, astgen.scratch.items[scratch_top..]);
+    }
+    gz.astgen.instructions.set(@intFromEnum(call_index), .{
+        .tag = .call,
+        .data = .{ .pl_node = .{
+            .src_node = gz.nodeIndexToRelative(node),
+            .payload_index = payload_index,
+        } },
+    });
+    return rvalue(gz, ri, call_ref, node);
+}
+
 fn builtinCall(
     gz: *GenZir,
     scope: *Scope,
@@ -9813,11 +9952,13 @@ fn builtinCall(
             });
             return rvalue(gz, ri, result, node);
         },
+        .z_spawn_fn => {
+            return try zSpawnExpr(gz, scope, ri, node, params);
+        },
         .z_resume => {
-            // Resolve the argument as a reference: for a `var` binding this
-            // marks it as used-as-lvalue (the actor writes through it), and
-            // Sema receives the frame pointer directly.
-            const operand = try expr(gz, scope, .{ .rl = .ref }, params[0]);
+            // The task handle is a pointer (`@spawn` returns `*Task`); resolve
+            // it as a plain value so the pointer itself is passed through.
+            const operand = try expr(gz, scope, .{ .rl = .none }, params[0]);
             const result = try gz.addUnNode(.z_resume, operand, node);
             return rvalue(gz, ri, result, node);
         },
@@ -9827,8 +9968,8 @@ fn builtinCall(
             return rvalue(gz, ri, try gz.addNode(.z_task, node), node);
         },
         .z_cancel => {
-            // @cancel(frame): set the frame's canceled flag.
-            const operand = try expr(gz, scope, .{ .rl = .ref }, params[0]);
+            // @cancel(task): set the frame's canceled flag (task is a pointer).
+            const operand = try expr(gz, scope, .{ .rl = .none }, params[0]);
             return rvalue(gz, ri, try gz.addUnNode(.z_cancel, operand, node), node);
         },
         .@"z_yield" => {

@@ -8229,35 +8229,116 @@ fn zirZSpawn(
 
     // 1. Callee must be a comptime-known z_fn.
     const func_val = try sema.resolveDefinedValue(block, callee_src, func) orelse
-        return sema.fail(block, callee_src, "z_spawn requires a comptime-known z_fn", .{});
+        return sema.fail(block, callee_src, "@spawn requires a comptime-known z_fn", .{});
     const val_idx = func_val.toIntern();
     switch (ip.indexToKey(val_idx)) {
         .func => {},
-        else => return sema.fail(block, callee_src, "z_spawn target is not a z_fn", .{}),
+        else => return sema.fail(block, callee_src, "@spawn target is not a z_fn", .{}),
     }
     const func_idx = val_idx;
     const fn_tracked = zcu.funcInfo(func_idx).zirBodyInstUnordered(ip);
     const frame_ty_idx = zcu.z_fn_frame_ty.get(@intFromEnum(fn_tracked)) orelse
-        return sema.fail(block, callee_src, "z_spawn target is not a z_fn (frame type not found)", .{});
+        return sema.fail(block, callee_src, "@spawn target is not a z_fn (frame type not found)", .{});
     const frame_ty = Type.fromInterned(frame_ty_idx);
+    try frame_ty.resolveLayout(pt);
 
-    // 2. Argument count check: self + user args == param_types.len.
+    // 2. Argument count check: args = [allocator, user args...].
     const fn_ty_info = zcu.typeToFunc(callee_ty).?;
     const user_params = fn_ty_info.param_types.len - 1; // skip self
-    if (args_len != user_params) {
-        return sema.fail(block, call_src, "z_spawn expected {d} argument(s), found {d}", .{ user_params, args_len });
+    if (args_len != user_params + 1) {
+        return sema.fail(block, call_src, "@spawn expected {d} argument(s), found {d}", .{ user_params, args_len - 1 });
     }
 
-    // 3. Allocate the frame on the stack (zero hidden allocation).
-    const frame_ptr_ty = try pt.singleMutPtrType(frame_ty);
-    const frame_ptr = try block.addTy(.alloc, frame_ptr_ty);
+    // 3. Analyze the allocator (arg body 0) — a runtime `mem.Allocator` value.
+    const args_body: []const Zir.Inst.Index = @ptrCast(sema.code.extra[extra.end..]);
+    const alloc_body = blk: {
+        const start = args_len;
+        const end = @intFromEnum(args_body[0]);
+        break :blk args_body[start..end];
+    };
+    // Give the allocator arg its (unconstrained) result type, mirroring the
+    // normal call machinery (`analyzeArg` puts the parameter type into
+    // `inst_map[call_inst]` before resolving each arg body).
+    sema.inst_map.putAssumeCapacity(inst, Air.internedToRef(.generic_poison_type));
+    const allocator = try sema.resolveInlineBody(block, alloc_body, inst);
+    const allocator_ty = sema.typeOf(allocator);
+    if (allocator_ty.zigTypeTag(zcu) != .@"struct") {
+        return sema.fail(block, call_src, "@spawn: first argument must be a std.mem.Allocator", .{});
+    }
 
-    // 4. Initialize root = &frame (this is a task), index = 0,
-    //    canceled = false.
+    // 4. Heap-allocate the frame via allocator.alloc:
+    //    fn(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8
+    //    The frame is born at its permanent address: no copies ever happen
+    //    after this point, so the returned pointer (and any @task() pointer
+    //    derived from root) is stable for the task's whole lifetime.
+    const ptr_name = try ip.getOrPutString(gpa, pt.tid, "ptr", .no_embedded_nulls);
+    const vtable_name = try ip.getOrPutString(gpa, pt.tid, "vtable", .no_embedded_nulls);
+    const alloc_name = try ip.getOrPutString(gpa, pt.tid, "alloc", .no_embedded_nulls);
+    const ctx = try sema.fieldVal(block, call_src, allocator, ptr_name, call_src);
+    const vtb = try sema.fieldVal(block, call_src, allocator, vtable_name, call_src);
+    const alloc_fn = try sema.fieldVal(block, call_src, vtb, alloc_name, call_src);
+    const alloc_fn_raw_ty = sema.typeOf(alloc_fn);
+    const alloc_fn_ty = if (alloc_fn_raw_ty.zigTypeTag(zcu) == .pointer)
+        alloc_fn_raw_ty.childType(zcu)
+    else
+        alloc_fn_raw_ty;
+
+    const frame_ptr_ty = try pt.singleMutPtrType(frame_ty);
+    const size = frame_ty.abiSize(zcu);
+    const size_ref = Air.internedToRef(try pt.intern(.{
+        .int = .{ .ty = .usize_type, .storage = .{ .u64 = size } },
+    }));
+    const align_int_val = try frame_ty.lazyAbiAlignment(pt);
+    const alloc_fn_ty_info = zcu.typeToFunc(alloc_fn_ty).?;
+    const alloc_align_ty = Type.fromInterned(alloc_fn_ty_info.param_types.get(ip)[2]);
+    const align_val = try pt.getCoerced(align_int_val, alloc_align_ty);
+    const align_ref = Air.internedToRef(align_val.toIntern());
+    const alloc_args = [_]Air.Inst.Ref{ ctx, size_ref, align_ref, .zero_usize };
+    const alloc_args_info: CallArgsInfo = .{ .resolved = .{
+        .src = call_src,
+        .args = alloc_args[0..],
+    } };
+    const raw_alloc = try sema.analyzeCall(block, alloc_fn, alloc_fn_ty, call_src, call_src, .auto, false, alloc_args_info, null, .call);
+    // raw_alloc: ?[*]u8 — null means OutOfMemory.
+
+    // 5. OOM branch (official cond_block pattern, value type = the result
+    //    error union). then: error.OutOfMemory; else: frame init + parameter
+    //    promotion + first actor call, then the wrapped task pointer.
+    const oom_name = try ip.getOrPutString(gpa, pt.tid, "OutOfMemory", .no_embedded_nulls);
+    const oom_set_ty = try pt.singleErrorSetType(oom_name);
+    const eu_ty = try pt.errorUnionType(oom_set_ty, frame_ptr_ty);
+
+    const is_null = try sema.analyzeIsNull(block, raw_alloc, false);
+    const cond_block_inst = try block.addInstAsIndex(.{
+        .tag = .block,
+        .data = .{ .ty_pl = .{ .ty = Air.internedToRef(eu_ty.toIntern()), .payload = undefined } },
+    });
+
+    // then: allocation failed -> error.OutOfMemory
+    var then_block = block.makeSubBlock();
+    defer then_block.instructions.deinit(gpa);
+    const oom_err_val = Air.internedToRef(try pt.intern(.{
+        .err = .{ .ty = oom_set_ty.toIntern(), .name = oom_name },
+    }));
+    const wrapped_err = try then_block.addTyOp(.wrap_errunion_err, eu_ty, oom_err_val);
+    _ = try then_block.addBr(cond_block_inst, wrapped_err);
+
+    // else: allocation ok -> initialize the frame in place at its permanent
+    // heap address, promote the user args into frame.params, run the actor
+    // to its first suspension point, and return the task pointer.
+    var else_block = block.makeSubBlock();
+    defer else_block.instructions.deinit(gpa);
+
+    const raw_alloc_ty = sema.typeOf(raw_alloc);
+    const raw_ptr = try else_block.addTyOp(.optional_payload, raw_alloc_ty.childType(zcu), raw_alloc);
+    const frame_ptr = try else_block.addTyOp(.bitcast, frame_ptr_ty, raw_ptr);
+
+    // Frame header: root = &frame (self, stable for the task's lifetime),
+    // index = 0, canceled = false.
     const root_name = try ip.getOrPutString(gpa, pt.tid, "root", .no_embedded_nulls);
     const index_name = try ip.getOrPutString(gpa, pt.tid, "index", .no_embedded_nulls);
     const canceled_name = try ip.getOrPutString(gpa, pt.tid, "canceled", .no_embedded_nulls);
-    const root_ptr = try sema.structFieldPtr(block, call_src, frame_ptr, root_name, call_src, frame_ty, true);
+    const root_ptr = try sema.structFieldPtr(&else_block, call_src, frame_ptr, root_name, call_src, frame_ty, true);
     const anyopaque_ptr_ty = try pt.singleMutPtrType(Type.anyopaque);
     const root_bitcast: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
     try sema.air_instructions.append(gpa, .{
@@ -8267,75 +8348,73 @@ fn zirZSpawn(
             .operand = frame_ptr,
         } },
     });
-    try block.instructions.append(gpa, root_bitcast);
-    try sema.storePtr2(block, call_src, root_ptr, call_src, root_bitcast.toRef(), call_src, .store);
-    const index_ptr = try sema.structFieldPtr(block, call_src, frame_ptr, index_name, call_src, frame_ty, true);
-    try sema.storePtr2(block, call_src, index_ptr, call_src, .zero, call_src, .store);
-    const canceled_ptr = try sema.structFieldPtr(block, call_src, frame_ptr, canceled_name, call_src, frame_ty, true);
-    try sema.storePtr2(block, call_src, canceled_ptr, call_src, .bool_false, call_src, .store);
+    try else_block.instructions.append(gpa, root_bitcast);
+    try sema.storePtr2(&else_block, call_src, root_ptr, call_src, root_bitcast.toRef(), call_src, .store);
+    const index_ptr = try sema.structFieldPtr(&else_block, call_src, frame_ptr, index_name, call_src, frame_ty, true);
+    try sema.storePtr2(&else_block, call_src, index_ptr, call_src, .zero, call_src, .store);
+    const canceled_ptr = try sema.structFieldPtr(&else_block, call_src, frame_ptr, canceled_name, call_src, frame_ty, true);
+    try sema.storePtr2(&else_block, call_src, canceled_ptr, call_src, .bool_false, call_src, .store);
 
-    // 5. Evaluate args once (parameter promotion into frame.params), then call
-    //    the actor with [frame_ptr, args...] via the resolved args path.
+    // Parameter promotion: bodies [1..args_len] are the user arguments,
+    // stored once into frame.params (the parameter store happens exactly
+    // once here; @resume only ever loads them back out).
     const params_name = try ip.getOrPutString(gpa, pt.tid, "params", .no_embedded_nulls);
-    const params_ptr = try sema.structFieldPtr(block, call_src, frame_ptr, params_name, call_src, frame_ty, true);
+    const params_ptr = try sema.structFieldPtr(&else_block, call_src, frame_ptr, params_name, call_src, frame_ty, true);
     const params_ty = sema.typeOf(params_ptr).childType(zcu);
 
-    const args = try sema.arena.alloc(Air.Inst.Ref, args_len + 1);
+    const args = try sema.arena.alloc(Air.Inst.Ref, args_len);
     args[0] = frame_ptr;
+    for (0..user_params) |arg_index| {
+        const body_start = @intFromEnum(args_body[arg_index]);
+        const body_end = @intFromEnum(args_body[arg_index + 1]);
+        const arg_body = args_body[body_start..body_end];
+        // Provide the actual parameter type, like analyzeArg does.
+        const param_ty = Type.fromInterned(fn_ty_info.param_types.get(ip)[arg_index + 1]);
+        sema.inst_map.putAssumeCapacity(inst, Air.internedToRef(param_ty.toIntern()));
+        const arg_ref = try sema.resolveInlineBody(&else_block, arg_body, inst);
 
-    const input_is_error = false;
-    const args_body: []const Zir.Inst.Index = @ptrCast(sema.code.extra[extra.end..]);
-
-    for (0..args_len) |arg_index| {
-        // Slice the ZIR arg body for this argument (same layout as analyzeArg).
-        const arg_body = if (arg_index == 0) blk: {
-            const start = args_len;
-            const end = @intFromEnum(args_body[0]);
-            break :blk args_body[start..end];
-        } else blk: {
-            const start = @intFromEnum(args_body[arg_index - 1]);
-            const end = @intFromEnum(args_body[arg_index]);
-            break :blk args_body[start..end];
-        };
-        sema.inst_map.putAssumeCapacity(inst, .zero);
-        const arg_ref = try sema.resolveInlineBody(block, arg_body, inst);
-
-        // Store into frame.params.p{arg_index} (parameter promotion).
         const p_name = try std.fmt.allocPrint(sema.arena, "p{d}", .{arg_index});
         const p_str = try ip.getOrPutString(gpa, pt.tid, p_name, .no_embedded_nulls);
-        const p_ptr = try sema.structFieldPtr(block, call_src, params_ptr, p_str, call_src, params_ty, true);
-        try sema.storePtr2(block, call_src, p_ptr, call_src, arg_ref, call_src, .store);
+        const p_ptr = try sema.structFieldPtr(&else_block, call_src, params_ptr, p_str, call_src, params_ty, true);
+        try sema.storePtr2(&else_block, call_src, p_ptr, call_src, arg_ref, call_src, .store);
 
         args[arg_index + 1] = arg_ref;
     }
 
-    // 6. Call the actor: analyzeCall with resolved args.
+    // First actor call: runs to its first suspension point (or completion).
     const args_info: CallArgsInfo = .{ .resolved = .{
         .src = call_src,
         .args = args,
     } };
-    const call_dbg_node: Zir.Inst.Index = @enumFromInt(@intFromEnum(inst) - 1);
-    _ = try sema.analyzeCall(block, func, callee_ty, callee_src, call_src, .auto, false, args_info, call_dbg_node, .call);
-    _ = input_is_error;
+    _ = try sema.analyzeCall(&else_block, func, callee_ty, callee_src, call_src, .auto, false, args_info, null, .call);
 
-    // 7. The result is the frame value (copy semantics; frames are plain values).
-    return sema.analyzeLoad(block, call_src, frame_ptr, call_src);
+    // Wrap the task pointer into the result error union.
+    const wrapped_payload = try else_block.addTyOp(.wrap_errunion_payload, eu_ty, frame_ptr);
+    _ = try else_block.addBr(cond_block_inst, wrapped_payload);
+
+    // Assemble the cond_br + block (same pattern as the z_call yield branch).
+    try sema.air_extra.ensureUnusedCapacity(gpa, @typeInfo(Air.CondBr).@"struct".fields.len +
+        then_block.instructions.items.len + else_block.instructions.items.len +
+        @typeInfo(Air.Block).@"struct".fields.len + 1);
+    const cond_br_inst: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
+    try sema.air_instructions.append(gpa, .{
+        .tag = .cond_br,
+        .data = .{ .pl_op = .{
+            .operand = is_null,
+            .payload = sema.addExtraAssumeCapacity(Air.CondBr{
+                .then_body_len = @intCast(then_block.instructions.items.len),
+                .else_body_len = @intCast(else_block.instructions.items.len),
+                .branch_hints = .{},
+            }),
+        } },
+    });
+    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_block.instructions.items));
+    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(else_block.instructions.items));
+    sema.air_instructions.items(.data)[@intFromEnum(cond_block_inst)].ty_pl.payload = sema.addExtraAssumeCapacity(Air.Block{ .body_len = 1 });
+    sema.air_extra.appendAssumeCapacity(@intFromEnum(cond_br_inst));
+    return cond_block_inst.toRef();
 }
 
-/// Implements `z_call child(args)`: a nested z_fn invocation whose frame
-/// lives in the parent frame's `children.c{k}` slot (zero allocation). The
-/// z_call point is a suspend point sharing the numbering with z_yield:
-///
-/// first-entry code (end of the current segment): evaluate args once into
-///   child.params, construct the child frame, call the child actor, and
-///   branch on its yield signal: yield -> parent suspends (index = 2k);
-///   done -> br to the shared block.
-/// replay sub-block (case 2k body): load child.params, call the child actor
-///   again (it resumes from its own index), same branch.
-/// shared block k: the code after the z_call (including the result load).
-///
-/// The child's result is loaded at the top of the shared block; the z_call
-/// expression value is that load (only the done path executes it).
 fn zirZCall(
     sema: *Sema,
     block: *Block,

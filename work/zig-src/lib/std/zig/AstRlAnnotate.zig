@@ -1116,5 +1116,7 @@ fn builtinCall(astrl: *AstRlAnnotate, block: ?*Block, ri: ResultInfo, node: Ast.
             _ = try astrl.expr(args[4], block, ResultInfo.type_only);
             return false;
         },
+        // @spawn: result-location annotation pass does not consume it.
+        .z_spawn_fn => return false,
     }
 }
