@@ -1183,3 +1183,31 @@ leaf param 的传递/跳转路径）。
 - **保留**：`CallModifier.z_spawn_kw`、`BuiltinFn.Tag.z_spawn_fn`（`@spawn` builtin
   走这两者）；Sema/Zcu/llvm 的 z_spawn_kw 引用全部不动。
 - 构建通过（stage3-llvmgen 101.6MB），矩阵 76/77（bug#2 残留）。
+
+## 清理批 + 设计待办登记（2026-08-21 晚）
+
+### 过时注释/残留清理（@spawn 之后语义已变）
+- zirZResume：删除"re-entry root 刷新"（bitcast+store 两条指令）——@spawn 堆分配
+  帧出生即永久地址、root 已初始化，自写冗余；每次 resume 少发 2 条指令
+- zirZCall 重放段：child.root 初始化注释更新（构造只设 index/canceled，root 由
+  统一路径从 parent 复制——保留代码，注释去"frames are values copied"旧语义）
+- Sema.zig 8131/8206/11327、Zcu.zig 66：z_spawn→@spawn 措辞更新
+- 9537/26821："z_call/z_spawn not implemented yet" → "@call with the z_call/
+  z_spawn modifier is not supported; use the z_call keyword / @spawn builtin"
+- 验证：构建 0 errors，全矩阵 **76/77 无回归**（唯一 FAIL 仍为 bug#2）
+
+### 设计待办（登记，待逐个讨论）
+1. **任务帧无释放机制**：@spawn 堆分配帧永不回收（完成/取消后泄漏）。测试用
+   GPA 但从不 deinit/检查，故未暴露。候选：显式释放 API（task.release/alloc 保存
+   到句柄 + @deinit），或取消/完成自动回收（需保证 result 可读）。待讨论。
+2. **语法不对称**：z_call 仍是关键字语法、@spawn 是 builtin（@resume/@cancel/
+   @task/@yield 均 builtin）。z 家族风格不统一。候选：z_call 也 builtin 化
+   （@z_call? 与旧语法兼容？）或文档明确"z_call 关键字保留为设计"。待讨论。
+3. **bug#1（&local 取址跨挂起垃圾）**：@intFromPtr(&i) 跨挂起读入口段派生指针
+   （label 前 def、重放路径垃圾），扁平化只覆盖 load/store。候选：跨挂起使用
+   检查报错 / 取址现派生。待拍板。
+4. **bug#2（z_call 多任务 index/self 错乱）**：stress-mix-everything 唯一残留。
+   现象：a 的 z_call 段反复重放、b 的 @yield 恢复段崩；单任务对、多任务错。
+   假设：z_call 恢复段与 @yield 恢复段的 index/self 派生在交替+重放下错乱。
+   挂起点 index 存储已全部现派生（deriveZIndexPtrForSuspend，从 self）——疑点
+   在 dispatch 读到的 index 与预期 label 不符（a 反复重放 z_call 段）。待专题。

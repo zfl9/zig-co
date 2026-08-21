@@ -8128,8 +8128,9 @@ fn zirCall(
     const callee_ty = sema.typeOf(func);
     const total_args = args_len + @intFromBool(callee == .method);
 
-    // z_fn calls: z_spawn / z_call have special semantics (frame construction,
-    // nested task invocation). They bypass normal call argument checking.
+    // z_fn invocations: the @spawn builtin and the z_call keyword have special
+    // semantics (frame construction, nested task invocation). They bypass
+    // normal call argument checking.
     switch (modifier) {
         .z_spawn_kw => return try sema.zirZSpawn(block, inst, callee_src, call_src, func, callee_ty, args_len),
         .z_call_kw => return try sema.zirZCall(block, inst, callee_src, call_src, func, callee_ty, args_len),
@@ -8203,8 +8204,10 @@ fn zirCall(
     }
 }
 
-/// `z_spawn callee(args)`: construct a root task frame (value type, zero hidden
-/// allocation) and run it to its first suspension point. Returns the frame value.
+/// `@spawn(allocator, callee, args)`: heap-allocate a root task frame via the
+/// provided std.mem.Allocator and run it to its first suspension point.
+/// Returns error{OutOfMemory}!*Task (a stable heap pointer — the frame is
+/// born at its permanent address and never copied).
 ///
 /// The frame is a plain synthesized struct (@Frame(f)); the callee's `self`
 /// parameter (a `*anyopaque` in the ZIR-level signature) receives a pointer to
@@ -8552,11 +8555,11 @@ fn zirZCall(
         const p_ptr = try sema.structFieldPtr(block, src, rp_params_ptr, p_str, src, rp_params_ty, false);
         replay_args[arg_index + 1] = try sema.analyzeLoad(block, src, p_ptr, src);
     }
-    // Refresh the child's root pointer before every actor re-entry (the
-    // unified first-entry + replay loop path): frames are values that may
-    // have been copied since the child was constructed, and the task
-    // pointer chain must always point at live memory (ztask passes
-    // `z_current()` — the root task — down through every z_call).
+    // Initialize the child's root pointer from the parent's (the unified
+    // first-entry + replay loop path): the first-entry construction below
+    // stores only index/canceled, so the child's root (read by @task() to
+    // return the task-chain root) is set here on every actor re-entry, from
+    // the parent's own root (which @spawn initialized once at birth).
     const rp_root_name = try ip.getOrPutString(gpa, pt.tid, "root", .no_embedded_nulls);
     const rp_parent_root_ptr = try sema.structFieldPtr(block, src, sema.z_frame_ptr, rp_root_name, src, sema.z_frame_ty, true);
     const rp_parent_root = try sema.analyzeLoad(block, src, rp_parent_root_ptr, src);
@@ -8791,25 +8794,13 @@ fn zirZResume(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air
     }
 
     // Re-enter the actor with [frame_ptr, params...]; the entry switch
-    // dispatches on frame.index. Before re-entry, refresh the frame's root
-    // pointer: tasks are values (copied out of z_spawn's scratch
-    // slot into the user's `var`), so the stored root pointer may point at
-    // the dead scratch location; @resume is only ever used on tasks
-    // (the user holds only the root handle, matching ztask).
-    const root_name = try ip.getOrPutString(sema.gpa, pt.tid, "root", .no_embedded_nulls);
-    const root_ptr = try sema.structFieldPtr(block, src, frame_ptr, root_name, src, frame_ty, true);
-    const anyopaque_ptr_ty = try pt.singleMutPtrType(Type.anyopaque);
-    const root_bitcast: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
-    try sema.air_instructions.append(sema.gpa, .{
-        .tag = .bitcast,
-        .data = .{ .ty_op = .{
-            .ty = Air.internedToRef(anyopaque_ptr_ty.toIntern()),
-            .operand = frame_ptr,
-        } },
-    });
-    try block.instructions.append(sema.gpa, root_bitcast);
-    try sema.storePtr2(block, src, root_ptr, src, root_bitcast.toRef(), src, .store);
-
+    // dispatches on frame.index. The frame's root pointer is already
+    // initialized by @spawn (heap-allocated, permanent address — it never
+    // gets copied after birth), so no re-entry refresh is needed here;
+    // nested z_call children refresh their own root from the parent inside
+    // zirZCall's unified loop path. @resume is only ever used on the root
+    // task handle (matching ztask's `z_current()`), and root is read by
+    // @task().
     const callee = Air.internedToRef(func_idx);
     const args_info: CallArgsInfo = .{ .resolved = .{ .src = src, .args = args } };
     return sema.analyzeCall(block, callee, func_ty, arg_src, src, .auto, false, args_info, null, .call);
@@ -9534,7 +9525,7 @@ fn analyzeCall(
             .z_spawn_kw,
             => {
                 if (modifier == .z_call_kw or modifier == .z_spawn_kw) {
-                    return sema.fail(block, call_src, "z_call/z_spawn not implemented yet", .{});
+                    return sema.fail(block, call_src, "@call with the z_call/z_spawn modifier is not supported; use the z_call keyword / @spawn builtin", .{});
                 }
                 unreachable;
             },
@@ -11333,7 +11324,7 @@ fn funcCommon(
         });
 
         // z_fn: synthesize the frame type now (declaration analysis time), so
-        // that z_spawn/z_call can look it up when analyzing calls.
+        // that @spawn / z_call can look it up when analyzing calls.
         if (is_z_fn) {
             const z_user_ret = z_user_ret_ty.toIntern();
             // Pre-scan the body for z_call targets so the frame type can embed
@@ -26818,7 +26809,7 @@ fn zirBuiltinCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError
     var modifier = try sema.interpretBuiltinType(block, modifier_src, modifier_val, std.builtin.CallModifier);
     switch (modifier) {
         .z_call_kw, .z_spawn_kw => {
-            return sema.fail(block, modifier_src, "z_call/z_spawn not implemented yet", .{});
+            return sema.fail(block, modifier_src, "@call with the z_call/z_spawn modifier is not supported; use the z_call keyword / @spawn builtin", .{});
         },
         else => {},
     }

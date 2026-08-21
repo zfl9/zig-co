@@ -63,7 +63,7 @@ comp: *Compilation,
 z_fn_user_ret_ty: std.AutoHashMapUnmanaged(u32, InternPool.Index) = .empty,
 /// For z_fn functions: maps the `func_fancy` ZIR instruction index (as u32) to
 /// the synthesized frame type (@Frame(f)). Populated in `analyzeFnBodyInner`,
-/// consumed by z_spawn/z_call analysis.
+/// consumed by @spawn / z_call analysis.
 z_fn_frame_ty: std.AutoHashMapUnmanaged(u32, InternPool.Index) = .empty,
 /// For z_fn functions: maps the synthesized frame type (InternPool index) back
 /// to the z_fn function (InternPool index). Populated in `funcCommon` (frame
