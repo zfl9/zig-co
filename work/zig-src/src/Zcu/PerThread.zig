@@ -2960,6 +2960,11 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
             sema.z_frame_ptr = arg_index.toRef();
             sema.z_frame_arg = arg_index.toRef();
         }
+        // z_fn: register user params (after self) for prologue slotting
+        // (segment-head reload source; fixes cross-segment arg reads).
+        if (is_z_fn_analysis and runtime_param_index >= 2) {
+            sema.z_param_insts.append(sema.gpa, inst) catch unreachable;
+        }
     }
 
     const last_arg_index = inner_block.instructions.items.len;
@@ -2979,6 +2984,14 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
     if (is_z_fn_analysis) {
         const fn_zir_inst = fn_tracked.resolve(ip) orelse return error.AnalysisFail;
         _ = countZSuspends(&sema, fn_zir_inst);
+        // z_fn: prologue param slotting (self + user params: alloc+store;
+        // segment-head loads reference these slots, never the arg
+        // instructions directly — the 0x48 cross-segment residual fix).
+        sema.zSetupActorParams(&inner_block) catch |err| switch (err) {
+            error.ComptimeBreak => unreachable,
+            error.ComptimeReturn => unreachable,
+            else => |e| return e,
+        };
         // Always install the entry dispatch for a z_fn, even with no
         // suspend points: the completion action (analyzeRet) stores
         // frame.index = &ldone, so a resume after completion must land on

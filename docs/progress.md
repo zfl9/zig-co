@@ -1454,3 +1454,23 @@ leaf param 的传递/跳转路径）。
   b. **不跨挂起但被 args 读的 locals**（求值点移 label 后=重放段）→ 也提升（求值点跨段，读首进段局部=跨段裸读）——**新增扫描：z_call args_body 的 locals 使用并入提升集合**（现状 args 在 label 前可能漏）
   c. ABI 参数（任务参数）→ 入口 prologue 槽每 resume 刷新+任务参数不可变→恒=spawn 值 ✓
 - "警惕局部变量的指针"=&buf 经 args 传→buf 提升帧槽→地址稳定✓（扫描自动覆盖）
+
+## bug#2 第 18 轮：参数槽化实施 + Liveness 语义墙（定论性发现，2026-08-22 晨）
+
+### 实施（v15-v18，已回退）
+参数槽化（prologue alloc+store 参数→栈槽；派生点/段首 load 槽=段内 def）——Sema 3 字段+3 方法+3 派生点改+zEnterResumeSegment 参数重载+PerThread 登记/调用。
+排除两个实现细节（addUnOp vs addTyOp（load 需 ty_op.ty 数据）；store 的 tomb 杀 arg→首段 load 覆盖）。
+
+### Liveness 语义墙（定论性机制）
+- **Liveness.zig 1234 注释原文**：`.indirect_jump => // Computed goto: ... potential targets are independent path entries (their liveness is computed within their own segments; **values do not cross labels** — cross-suspend values live in frame slots)`
+- **"values do not cross labels"= fork 的防御性 Liveness 语义**（label 段 live-in 独立（空））——任何"l0 前 def 被 label 后段 use"（含 prologue alloc 槽被多段 load）= **跨 label 值 → 编译期拒（liveness_verify: dead operand reused and killed again）**
+- **这把"派生根"选择逼成两难**：
+  - 派生根=arg0（入口参数）：Liveness 放行（arg 特殊不 tomb）但 regalloc 版本化（0x48 残留=bug 本身）
+  - 派生根=load alloc 槽：regalloc 安全（栈地址不版本化）但 **Liveness 拒**（alloc 结果 l0 前 def、多段 load=跨 label）
+- 帧内字段做自槽=**循环**（自槽地址（帧内偏移）需帧指针=load 自槽）
+- locals 机制为什么没撞：zDeriveLocalPtr **每段现派生新 struct_field_ptr**（每段新 def，值不跨 label）；参数 alloc 槽=**同一 def 跨多段 load**（撞）
+
+### 下轮三条路（记录待选）
+1. **Liveness 特赦参数槽 alloc**（label 段的"独立路径"改为"从 indirect_jump 的 live-out 继承"或对参数槽 alloc 永不 tomb）——Sema 层 zCheckCrossSegmentUse 仍保留跨段值防御（风险可控）
+2. **后端参数栈槽重读（airZParamLoad 重做）**：LLVM=入口 alloca（重进刷新）+段首 load；自研=airZParamLoad 完整实现（上轮未调通，切入点=entry prologue store 参数槽（非寄存器直读））
+3. **deriveZFnFramePointers 派生根不动（arg0），只把"参数值"段首重载**（self 派生保留 arg0（接受其跨 label regalloc 行为——但 0x48 残留正是它——只修"用户参数"层面不够（mix12 崩在参数与派生链两处））

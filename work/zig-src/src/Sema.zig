@@ -78,6 +78,13 @@ z_frame_ty: Type = .void,
 /// resume labels re-derive the frame/index pointers from it instead of
 /// depending on entry-dispatch values that live in garbage temp slots).
 z_frame_arg: Air.Inst.Ref = .none,
+/// z_fn: `self`（arg0）与用户参数的 prologue 槽化（alloc+store）——派生点/
+/// 段首 load 槽=段内 def（消灭跨段读 arg 的 regalloc 版本化残留——0x48
+/// 铁证：恢复段直入读 arg 的 spill 槽=上一任务残留；单任务残留=自己的帧
+/// 碰巧正确=坑50 同模式）。帧最小化（ztask 对齐）：参数不落帧 struct。
+z_self_slot: Air.Inst.Ref = .none,
+z_param_insts: std.ArrayListUnmanaged(Zir.Inst.Index) = .empty,
+z_param_slots: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty,
 /// z_fn state: yield point sequence number (1-based; used by the
 /// cross-suspend local check: a local defined at seq S used at seq > S
 /// crosses a suspend point and must live in a frame slot).
@@ -1174,6 +1181,8 @@ pub fn deinit(sema: *Sema) void {
     sema.z_frame_slot_ptrs.deinit(gpa);
     sema.z_local_insts.deinit(gpa);
     sema.z_inst_map_hist.deinit(gpa);
+    sema.z_param_insts.deinit(gpa);
+    sema.z_param_slots.deinit(gpa);
     sema.z_call_result_reloads.deinit(gpa);
     sema.z_call_dependents.deinit(gpa);
     sema.z_result_ptrs.deinit(gpa);
@@ -21157,6 +21166,58 @@ fn storeZFrameResult(
     try sema.storePtr2(block, src, result_ptr, src, operand, operand_src, .store);
 }
 
+/// z_fn: 段内 load `self` 槽——派生根（所有跨挂起派生链以它为起点）。
+/// load=段内 def（派生点在 label 后段/普通段内执行——不留 arg 指令的
+/// 跨段残留（0x48 铁证：恢复段直入读 arg 的版本化 spill 槽=残留）。
+fn zLoadSelfSlot(sema: *Sema, block: *Block) CompileError!Air.Inst.Ref {
+    const self_ty = sema.typeOf(sema.z_frame_arg);
+    return block.addTyOp(.load, self_ty, sema.z_self_slot);
+}
+
+/// z_fn: prologue 参数槽化——self（arg0）与用户参数各一个栈槽（alloc），
+/// 入口（l0 前；每次 resume 重进入口必执行）store arg→槽；派生点/段首
+/// load 槽=段内 def。消灭"段内读 arg 指令"的跨段 SSA 残留。用户参数槽在
+/// label 后段首重载（zEnterResumeSegment 覆盖 inst_map）。帧最小化
+/// （ztask 对齐）：参数槽是函数栈槽，不占帧 struct。
+pub fn zSetupActorParams(sema: *Sema, block: *Block) CompileError!void {
+    const pt = sema.pt;
+    const gpa = sema.gpa;
+    if (!sema.func_is_z_fn) return;
+    if (sema.z_frame_arg != .none) {
+        const self_ty = sema.typeOf(sema.z_frame_arg);
+        const slot = try block.addTy(.alloc, try pt.singleMutPtrType(self_ty));
+        try sema.emitParamStore(block, slot, sema.z_frame_arg);
+        sema.z_self_slot = slot;
+        // 首段 load：store 的 tomb 会杀死 arg0（后续首段 bitcast 用）——
+        // 覆盖 z_frame_arg 为首段 load 值（l0 前 def，首段 use）。
+        sema.z_frame_arg = try block.addTyOp(.load, self_ty, slot);
+    }
+    try sema.z_param_slots.ensureUnusedCapacity(gpa, sema.z_param_insts.items.len);
+    for (sema.z_param_insts.items) |inst| {
+        const arg = sema.inst_map.get(inst) orelse continue;
+        const arg_ty = sema.typeOf(arg);
+        const slot = try block.addTy(.alloc, try pt.singleMutPtrType(arg_ty));
+        try sema.emitParamStore(block, slot, arg);
+        sema.z_param_slots.appendAssumeCapacity(slot);
+        // 首段 load 覆盖 inst_map：首进段 use 参数=首段 load（l0 前 def），
+        // 不撞 store 的 tomb（arg1.. 已被 store 杀）。label 后段由
+        // zEnterResumeSegment 再覆盖为段内 load。
+        const val = try block.addTyOp(.load, arg_ty, slot);
+        sema.zPutInstMap(inst, val);
+    }
+}
+
+/// z_fn: 手构 store（参数槽播种；免 LazySrcLoc 构造——编译器内部布局
+/// 指令，无需用户源码位置）。
+fn emitParamStore(sema: *Sema, block: *Block, ptr: Air.Inst.Ref, operand: Air.Inst.Ref) CompileError!void {
+    const store_idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
+    try sema.air_instructions.append(sema.gpa, .{
+        .tag = .store,
+        .data = .{ .bin_op = .{ .lhs = ptr, .rhs = operand } },
+    });
+    try block.instructions.append(sema.gpa, store_idx);
+}
+
 /// z_fn: re-derive the frame pointer and index pointer *after* a resume
 /// label. Values defined before a resume point live in registers/temp slots
 /// that are garbage on replay (new stack frame), so the replay path must not
@@ -21177,7 +21238,7 @@ fn deriveZFnFramePointers(
         .tag = .bitcast,
         .data = .{ .ty_op = .{
             .ty = Air.internedToRef(frame_ptr_ty.toIntern()),
-            .operand = sema.z_frame_arg,
+            .operand = try sema.zLoadSelfSlot(block),
         } },
     });
     try block.instructions.append(gpa, bitcast_idx);
@@ -21209,7 +21270,7 @@ fn deriveZIndexPtrForSuspend(
         .tag = .bitcast,
         .data = .{ .ty_op = .{
             .ty = Air.internedToRef(frame_ptr_ty.toIntern()),
-            .operand = sema.z_frame_arg,
+            .operand = try sema.zLoadSelfSlot(block),
         } },
     });
     try block.instructions.append(gpa, bitcast_idx);
@@ -21284,6 +21345,14 @@ fn zEnterResumeSegment(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError
     try sema.deriveZFnFramePointers(block, src);
     try sema.zRedriveLocals(block, src);
     try sema.zReloadZCallResults(block, src);
+    // 参数槽重载：label 后段首 load 用户参数槽 → 覆盖 inst_map（段内 def；
+    // 恢复段直入不再读 arg 指令的版本化残留——0x48 铁证根治）。
+    for (sema.z_param_insts.items, 0..) |inst, i| {
+        if (i >= sema.z_param_slots.items.len) break;
+        const slot_ty = sema.typeOf(sema.z_param_slots.items[i]).childType(sema.pt.zcu);
+        const val = try block.addTyOp(.load, slot_ty, sema.z_param_slots.items[i]);
+        sema.zPutInstMap(inst, val);
+    }
 }
 
 /// z_fn 派生层 · 6b 配套：resume label 后重派生 locals 槽指针并覆盖 inst_map。
@@ -21308,18 +21377,19 @@ fn zDeriveLocalPtr(sema: *Sema, block: *Block, src: LazySrcLoc, i: u32) CompileE
     const frame_struct = zcu.typeToStruct(sema.z_frame_ty).?;
     const locals_name = try ip.getOrPutString(gpa, pt.tid, "locals", .no_embedded_nulls);
     const locals_field_ty = Type.fromInterned(frame_struct.field_types.get(ip)[frame_struct.nameIndex(ip, locals_name).?]);
-    // 派生根 = z_frame_arg（self 参数，prologue 每调用刷新）——但参数类型是
-    // *anyopaque，需先 bitcast 到 *z_frame。bitcast 紧跟 field_ptr（field_ptr
-    // 紧跟使用点 load/store）：三者不跨 call，重放路径（循环回跳/resume
-    // label 后）执行时无垃圾。z_frame_ptr（prologue bitcast）在 label 前 def，
-    // 重放路径跨 call 保存槽是垃圾（坑 52 扁平化根修正）。
+    // 派生根 = zLoadSelfSlot（self 参数的 prologue 槽 load——段内 def，
+    // 消灭跨段读 arg 的 0x48 残留）。参数类型是 *anyopaque，需先 bitcast
+    // 到 *z_frame。bitcast 紧跟 field_ptr（field_ptr 紧跟使用点 load/store）：
+    // 三者不跨 call，重放路径（循环回跳/resume label 后）执行时无垃圾。
+    // z_frame_ptr（prologue bitcast）在 label 前 def，重放路径跨 call 保存
+    // 槽是垃圾（坑 52 扁平化根修正）。
     const frame_ptr_ty = try pt.singleMutPtrType(sema.z_frame_ty);
     const bitcast_idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
     try sema.air_instructions.append(gpa, .{
         .tag = .bitcast,
         .data = .{ .ty_op = .{
             .ty = Air.internedToRef(frame_ptr_ty.toIntern()),
-            .operand = sema.z_frame_arg,
+            .operand = try sema.zLoadSelfSlot(block),
         } },
     });
     try block.instructions.append(gpa, bitcast_idx);
