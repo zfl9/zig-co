@@ -1705,6 +1705,15 @@ leaf param 的传递/跳转路径）。
 2. zcall-as-if-cond：phase1 跨挂起使用限制（优雅拒绝——非崩溃）
 3. mix12d hang（带打印）：zig 循环头跨迭代保留槽被栈复用污染（逐槽同步已证不可行——v48 循环头刷新方案是干净修复路径，未验证 mix12d 本身——可后续验证 mix12d 是否也可通过 v48 类方案解决）
 4. 帧释放/复合 locals 跨挂起/task 参数细节：设计待办（见既有文档）
+### V51：zcall-as-if-cond 误报根治（88/88 全矩阵可期）
+- 症状：`if (z_call leaf(1) != 0 and flag)` 编译拒绝："value (air %43 load, def_seq=0) used after a suspend point (zir inst 31, yield_seq 1) would be lost on resume (it has no frame slot)"
+- 定位链：显式绑定 `const b: bool = (z_call... and flag)` 也报同错 → 不是条件临时值→是**参数 flag 的帧槽 load（prologue def_seq=0）在 z_call 恢复段（yield_seq=1）引用**——跨段检查误报
+- 关键证据：stress-mix 的参数 n 同形态（prologue 帧槽 load）但通过——**差异=使用时机**：n 用在循环头 cond（让出**前**，yield_seq=0 时检查直接 return 放行）；flag 用在 z_call **之后**（yield_seq=1 检查）
+- 根因：zCheckCrossSegmentUse 的 is_frame_load 豁免只认 z_local_ptrs/z_frame_slot_ptrs（locals 槽指针），**参数槽指针（zDeriveParamPtr 产物）不在表** → 参数帧槽 load 不豁免
+- 运行时安全论证：参数 load 在每次 resume 重入的 prologue 重新执行（同调用内 def/use），值来自帧槽 params.p{i}（spawn 时 store）——跨段检查的误报
+- 修复：zDeriveParamPtr 结果入 z_frame_slot_ptrs（与 locals 槽指针同性质，is_frame_load 豁免生效）
+- 验证：zcall-as-if-cond t:11 ✓（测试注释预期值）、control-yield-in-if/stress-mix/loop-switch-yield 回归 ✓
+
 ### 经验备忘
 - SIGSEGV 栈爆 bt 不可用 → 深度计数器（阈值要小：Sema 函数帧 >10KB，20000 层远超 8MB）→ panic 栈抓递归圈
 - 本编译器版本 panic 报告不渲染消息（只显示源码行）——诊断信息用 panic 文本参数也会被吞；gdb p 局部变量优先

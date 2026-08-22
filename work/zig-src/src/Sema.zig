@@ -21460,7 +21460,15 @@ fn zDeriveParamPtr(sema: *Sema, block: *Block, src: LazySrcLoc, i: u32) CompileE
     try params_field_ty.resolveLayout(pt);
     const p_name = try std.fmt.allocPrint(sema.arena, "p{d}", .{i});
     const p_str = try ip.getOrPutString(gpa, pt.tid, p_name, .no_embedded_nulls);
-    return sema.structFieldPtr(block, src, params_ptr, p_str, src, params_field_ty, true);
+    const p_ptr = try sema.structFieldPtr(block, src, params_ptr, p_str, src, params_field_ty, true);
+    // 参数槽指针入帧槽表（坑：zcall-cond 误报根治）：zCheckCrossSegmentUse 的
+    // is_frame_load 豁免只认 z_local_ptrs/z_frame_slot_ptrs（locals 槽）——参数
+    // 槽指针（params.p{i}）不在表 → 参数帧槽 load 在 z_call 恢复段（yield_seq>0）
+    // 被引用时误报"无帧槽"。实际运行时安全：参数 load 在每次重入的 prologue
+    // 重新执行（同调用内 def/use），值来自帧槽 params.p{i}（spawn 时已 store）。
+    // 与 locals 槽指针同性质（帧槽跨段保留），入表后 is_frame_load 豁免生效。
+    sema.z_frame_slot_ptrs.put(sema.gpa, p_ptr, {}) catch unreachable;
+    return p_ptr;
 }
 
 /// z_fn 派生层 · 用户参数重载：遍历用户参数表，从 fresh z_frame_arg 现派生
