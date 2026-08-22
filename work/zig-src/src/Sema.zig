@@ -8509,6 +8509,18 @@ fn zirZCall(
     const k = sema.z_yield_seq + 1;
     _ = k;
 
+    // 3b. Refresh the derivation root: the z_call first-entry segment is a
+    //     *straight-line* segment (loop-body label, not a suspend label), so
+    //     zEnterResumeSegment did not refresh z_frame_arg/z_frame_ptr — its
+    //     chain rooted at arg0, whose register gets clobbered across loop
+    //     iterations (callee calls like debug.print / regalloc reuse for
+    //     other values). Re-read the frame from the entry slot and re-derive
+    //     both roots like every resume segment: the first-entry chain (child
+    //     frame/params, deriving from z_frame_ptr) re-roots here and the
+    //     register is fresh.
+    sema.z_frame_arg = try sema.zEmitZLoadFrameRoot(block);
+    try sema.deriveZFnFramePointers(block, src);
+
     // 4. Child frame pointer: parent frame's children.c{count} slot.
     try sema.z_frame_ty.resolveLayout(pt);
     const children_name = try ip.getOrPutString(gpa, pt.tid, "children", .no_embedded_nulls);

@@ -1547,3 +1547,34 @@ leaf param 的传递/跳转路径）。
 ### 当前状态
 - 通过：single-a/b、mix10/mix11（绿）
 - mix12/mix12d：**推进到 z_call 子帧层**（第三次 resume 后 z_call 的 children 槽读=垃圾帧，写 [0x1077f1d] 崩）——z_call 恢复段重载链（zReloadZCallResults/child_ptr 派生）的下一层问题
+
+## bug#2 根治进展 V41-V44：循环头跨迭代保留槽污染（2026-08-23）
+
+### 当前状态（最后一轮编译后）
+- mix12（原始复现，无打印）：**通过**（从 v42 起，值正确任务完成）
+- 全矩阵：single-a/b、mix10/11/12、multi-task-interleave、params-* 全过
+- **唯一失败：mix12d（带 std.debug.print 的变体）挂起**（sa/sb 恒 0，round>60 hang）——任务值全部正确（w 打印 i/r/acc 递增、acc=465），仅"完成路径"永不触发
+
+### v41-v42（Sema.zig 已改，工作区未提交）
+- **根因（AIR+反汇编闭环确认）**：z_call 首段（循环体 %36 label 段内，顺流段）的派生链根=**z_frame_ptr**（Sema 变量，入口 arg0 派生），不是 z_frame_arg。zbx（z_frame_ptr 的寄存器）在循环迭代间被调用覆盖/regalloc 复用 → 回跳后首段 rbx 垃圾
+- **修复（v42）**：zirZCall 开头（3b 处）加 `z_frame_arg = zEmitZLoadFrameRoot(block)` + `deriveZFnFramePointers(block, src)`——首段派生链每迭代从专用槽重读帧
+- 效果：mix12 段错误 → 完全通过；mix12d 值全对但仍 hang
+
+### v43-v44（CodeGen hack，已回退不提交）
+- **root cause（gdb watch 铁证）**：mix12d hang 的唯一原因 = zig 为"循环头跨迭代保留值"分配的**栈槽**（0x50(%rsp)=帧、0xf8(%rsp)=n）在"任务让出（jmp exit→ret 释放栈）→ main 重入"期间被**栈复用污染**——gdb hardware watch 明确抓到写入者 = **debug.lockStderrWriter**（main 的 "ra={*}" 打印链，114777b call debug.print → lockStderrWriter）
+- 因果链：回跳段（11496a8 mov 0x50(%rsp),%rax）读污染槽 → 循环头（1149304 mov %rax,%rbx）rbx=垃圾 → 循环条件（i/n 读垃圾地址）永不成立 → 任务永不完成
+- mix12（无打印）通过 = 无打印链调用 → 槽未被污染（脆弱侥幸：任何 main 侧栈写入都可能触发）
+- v43/v44 实验（airZLoadFrameRoot 里强制写 0x50/0x70 槽同步）验证了"逐槽同步有效"（rbx=帧修复、i 递增），但**破坏了 nested-2level-b/nested-3level-c/params-ptr-cross-yield**（段错误）——同步写破坏了其他函数的不同槽用途 → **hack 方向不可行，已回退**
+- 结论：zig 的栈槽保留（跨循环/跨子调用）与 z 的"让出=ret、恢复=重入"模型**根本冲突**；逐槽同步不可泛化（槽位由各函数 regalloc 决定，z 函数模板虽可能一致但未验证）
+
+### 下一步方向（待实施）
+1. **方案 A（正路）**：Sema 层把 z_fn 的 while 循环改造成 z 标签结构（循环头=z label 段+zEnterResumeSegment刷新，条件用帧重载值，不依赖 zig 跨迭代保留）——可泛化、根治，工程量中等
+2. 方案 B：验证 z 函数模板的保留槽偏移一致（对照 mix11 反汇编），若一致则逐槽同步可泛化（hack 但相对安全）
+3. 方案 C：@resume 改栈切换（让出不释放栈）——大改，不现实（普通 call 模型下）
+- 倾向：先验证 B 的泛化条件（成本低），不行则投入 A
+
+### 关键事实备忘（压缩后恢复用）
+- gdb：worker 入口 prologue（mov %rax,0x20(%rsp)=专用槽）；@resume 参数 1 每次=帧（11477b1 call worker 前 rax=帧 ✓）
+- 循环头：1149304 mov %rax,%rbx（rax=回跳段 [0x50] 值）；回跳段 11496c3 mov 0x20(%rsp),%rax（z_load_frame_root）+mov 0xf4/0xf8 恢复 edx/ecx
+- 帧布局：0x00=root、0x08=field1、0x10=index(field2)、0x18=results(field3)、0x1c=params.p0(field4)、0x20/0x24=locals.i/acc(field5)、0x28起=children(field6)
+- 当前未提交改动=Sema.zig 的 zirZCall 3b 刷新（v42，有效正向）；CodeGen hack 已回退
