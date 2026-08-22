@@ -1445,3 +1445,12 @@ leaf param 的传递/跳转路径）。
 4. z_call：args 求值移 label 后（重放段）；children 构造保留 label 前；task 透传
 5. @task()=load 入口 task 槽（语义=自己的任务句柄，非链根）
 6. 验证：mix12/mix12d/single-a/b + zcall-* 用例语义核对 → 全矩阵
+
+### replay 读源分析（对照 ~/ztask/README.md 第 48-49 行，2026-08-22）
+- README 原文：状态最小化（跨 yield 才提升为字段）+ 参数幂等性（resume 路径参数表达式重新求值，**警惕局部变量的指针**）
+- 用户理解确认✓：args replay 读源=当前 z_fn 的 locals + ABI 参数——locals 必须 spill 帧槽，否则 resume/z_call 时参数源头=垃圾
+- 三源细化：
+  a. 跨挂起 locals → 既有帧槽机制（值=最新/播种）✓
+  b. **不跨挂起但被 args 读的 locals**（求值点移 label 后=重放段）→ 也提升（求值点跨段，读首进段局部=跨段裸读）——**新增扫描：z_call args_body 的 locals 使用并入提升集合**（现状 args 在 label 前可能漏）
+  c. ABI 参数（任务参数）→ 入口 prologue 槽每 resume 刷新+任务参数不可变→恒=spawn 值 ✓
+- "警惕局部变量的指针"=&buf 经 args 传→buf 提升帧槽→地址稳定✓（扫描自动覆盖）
