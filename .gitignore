@@ -12,3 +12,6 @@ work/BUILD_DONE
 /zig
 work/build-*.log
 work/zig-llvm-bin
+
+# 误检的编译产物（z 测试二进制残留）
+/control-yield-in-loop
