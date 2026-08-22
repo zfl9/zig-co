@@ -1605,3 +1605,35 @@ leaf param 的传递/跳转路径）。
 ### 关键备忘
 - 诊断手法：Liveness analyze assert 前 panic 消息携带残留指令（log.err 和 debug.print 会被 panic 报告吞掉，panic msg 可见）；Verify.zig verify() `if (std.os.argv.len != 9999999) return;` 可临时禁用（注意 return 后 unreachable 编译错误，需运行时条件）
 - zSnapLocalScope 快照清单：locals/inst_map 历史/reloads(pj=maxInt)/dependents/frame_ptr/index_ptr/**frame_arg(新增)**
+
+## bug#2 回归根治 V47：循环内 @yield 的 restoreState 崩溃（2026-08-23 续）
+
+### 现象
+- control-yield-in-loop（while 内 @yield）编译 Aborted——-femit-bin 必崩
+- 与 V46 修复的 6 个 fail 不同：**v46 后 control-yield-in-loop 仍崩**，且崩点不是 Liveness 而是 **x86_64 CodeGen restoreState**（v46 前这批测试崩在 Liveness；loop 是独立的第二个崩点）
+
+### 崩点（gdb 铁证）
+- `CodeGen.zig:169821` restoreState 断言：`assert(getIndex(target_inst).? < state.inst_tracking_len)`
+- 栈：lowerBlock(inst=23)（循环体 block）出口 → 外层 lowerBlock(21)
+- **target=39（%39 z_load_frame_root）、getIndex(39)=null、len=48**（%23 块入口 tracking 长度）、tag=z_load_frame_root
+
+### 根因链（已验证）
+1. %39（@yield 恢复段首的 z_load_frame_root）在 %23（循环体）block 的 poi 内 def，tracking 注册下标 >= 48
+2. **%39 被 Liveness 标 unused**（%39!）——恢复段派生链（%40-%49）在段视图里是死链
+3. **finishAirResult 特赦**（v34 加的：unused 的 z_load_frame_root 强制 track）→ %39 有 tracking 且 **占寄存器**（airZLoadFrameRoot 用 copyToRegisterWithInstTracking load 到 reg）
+4. **genBodyBlock 主循环 `if (isUnused and !mustLower) continue` 跳过 unused 指令**→ %40-%45（unused bitcast 消费者）被跳过 → **它们的 op_dies 死亡处理不执行 → %39 从不 processDeath → 长期占寄存器**
+5. %75 br(%23)（first_br）→ saveRetroactiveState 追溯保存**当前 reg 状态**→ %39 进 %23 的 state.registers
+6. %23 块出口 restoreState：close_scope `shrinkRetainingCapacity(48)` 截断 ≥48 的 tracking → %39 被删 → reg 恢复循环 target=%39 → getIndex=null → .? unwrap → compilerPanic → abort
+
+### V47 修复（最小侵入）
+- **airZLoadFrameRoot 不 load 到寄存器**：直接返回 `.load_frame`（专用帧槽地址）内存形态（finishAir 注册 tracking 仍存在，消费者 resolve 正常）
+- 效果：%39 不进 register_manager → first_br 追溯 reg 地图无它 → 不崩；语义等价（帧根本就在 prologue 存的槽里），还省一次寄存器 load
+- 验证：**control-yield-in-loop cc=0 rr=0 通过**
+
+### 验证中
+- 全矩阵重跑（run-all-v47.log）确认无回归
+
+### 关键备忘
+- genBodyBlock/（genBody 同）的 unused 跳过是 zig 内建（`if (isUnused and !mustLower) continue`）——unused 指令的 operand 死亡不处理是【设计】（Liveness 的块级 deaths 在块出口统一处理）——但 z 的段指令（强制 track 的）与这个协议冲突
+- 特赦（181466 附近 finishAirResult）保留是有必要的（consumers 需要 tracking），与"不占寄存器"配合才是完整修复
+- 诊断手法更新：restoreState 断言临时代 panic（ZDIAG-RESTORE，格式串用 {d} 不是 {%d}；if 不要嵌套捕获）——gdb 直接 p ti/tag/len 更快（frame 19 是 restoreState）

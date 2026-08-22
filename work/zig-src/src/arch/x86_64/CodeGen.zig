@@ -183444,12 +183444,16 @@ fn airSplat(self: *CodeGen, inst: Air.Inst.Index) !void {
 /// the arg0 instruction, whose regalloc slot a resume entry skips (坑:
 /// alternate-driving residue — the 0x48 spill holds the previous task's value).
 fn airZLoadFrameRoot(self: *CodeGen, inst: Air.Inst.Index) !void {
-    const arg_ty = self.typeOfIndex(inst);
     if (!self.z_arg0_slot_set) return self.fail("z_load_frame_root: no z_arg0_slot (z_fn entry prologue missing)", .{});
-    const result = try self.copyToRegisterWithInstTracking(inst, arg_ty, .{
-        .load_frame = .{ .index = self.z_arg0_slot, .off = 0 },
-    });
-    return self.finishAir(inst, result, .{ .none, .none, .none });
+    // 帧根以内存形态（专用帧槽地址）给出，不占寄存器。resume 段首的派生链
+    // 消费它的地址（bitcast/field_ptr 链），最终 load 才读内存——寄存器形态
+    // 会让 Liveness 标 unused 的 z_load_frame_root 长期占寄存器（unused 消费
+    // 者被 genBody 跳过、op_dies 死亡处理不触发，finishAirResult 特赦又强制
+    // track）：块内（循环体等）first_br 追溯 saveRetroactiveState 时残留在
+    // reg 地图 → 块出口 restoreState close_scope shrink 截断其 tracking 后
+    // getIndex 失效 → assert 崩（control-yield-in-loop 铁证
+    // getIndex(%39 z_load_frame_root)=null）。
+    return self.finishAir(inst, .{ .load_frame = .{ .index = self.z_arg0_slot, .off = 0 } }, .{ .none, .none, .none });
 }
 
 fn airLabel(self: *CodeGen, inst: Air.Inst.Index) !void {
