@@ -4869,6 +4869,7 @@ pub const FuncGen = struct {
             const val: Builder.Value = switch (air_tags[@intFromEnum(inst)]) {
                 // zig fmt: off
                 .label_addr     => try self.airLabelAddr(inst),
+                .z_load_frame_root => unreachable, // z_fn computed goto: LLVM backend TODO
                 .add            => try self.airAdd(inst, .normal),
                 .add_optimized  => try self.airAdd(inst, .fast),
                 .add_wrap       => try self.airAddWrap(inst),

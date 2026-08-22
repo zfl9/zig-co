@@ -19,7 +19,7 @@ fn checkBody(air: Air, body: []const Air.Inst.Index, zcu: *Zcu) bool {
         switch (tags[@intFromEnum(inst)]) {
             .inferred_alloc, .inferred_alloc_comptime => unreachable,
 
-            .indirect_jump, .label, .label_addr => {},
+            .indirect_jump, .label, .label_addr, .z_load_frame_root => {},
 
             .arg => {
                 if (!checkType(data.arg.ty.toType(), zcu)) return false;

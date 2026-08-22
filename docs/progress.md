@@ -1527,3 +1527,23 @@ leaf param 的传递/跳转路径）。
 ### 当前测试矩阵
 - 通过：single-a/b、mix10/mix11、bug1、multi-task-interleave、globals、params-*、nested 系列等
 - 唯一 FAIL：mix12/mix12d（多任务交替+循环内双挂起）——值错（self 残留）
+
+## bug#2 根治进展：z_load_frame_root 新指令实施 V34-V40（2026-08-23 凌晨）
+
+### v34-v37：新 AIR 指令 z_load_frame_root（label 段 self 重读）
+- Air.zig：新 tag（.label_addr 后）+ typeOf（.ty 组）+ mustLower（true 组）
+- Liveness/Verify/print/Legalize/types_resolved：simple none 组适配
+- 各后端：x86_64=airZLoadFrameRoot；riscv64/sparc64/wasm/c/aarch64=TODO panic 组；llvm=unreachable
+- Sema：zEmitZLoadFrameRoot（emit z_load_frame_root，ty=z_frame_arg 类型）；zEnterResumeSegment 首指令刷新 z_frame_arg
+- 撞 Liveness 段视图墙：label 段 z_load_frame_root 被判 unused → finishAirResult 特赦（=z_load_frame_root 强制 track，bitcast op_dies 真消费故无残留）
+- 结果：编译全过，single/mix10/mix11 绿
+
+### v38-v40：self 专用槽（stack_frame+0 不可靠的定论）
+- 反汇编定论：stack_frame+0 与其他指令复用（vmovdqu 覆盖）——读不可靠
+- z_arg0_mcv（读调用约定寄存器）也不可靠（v38 回退）
+- **v40 定案：专用 frame 槽**——genMainBody 入口 prologue（args 消费前）把 args[0]（self）genCopy 进专用槽（allocFrameIndex）；airZLoadFrameRoot 从专用槽读
+- **效果：self 跨段残留根治**（第三次 resume 正常进入，gdb 验证 rax=帧 正常）
+
+### 当前状态
+- 通过：single-a/b、mix10/mix11（绿）
+- mix12/mix12d：**推进到 z_call 子帧层**（第三次 resume 后 z_call 的 children 槽读=垃圾帧，写 [0x1077f1d] 崩）——z_call 恢复段重载链（zReloadZCallResults/child_ptr 派生）的下一层问题

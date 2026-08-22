@@ -56,7 +56,7 @@ fn verifyBody(self: *Verify, body: []const Air.Inst.Index) Error!void {
             .inferred_alloc_comptime,
             .ret_ptr,
             .breakpoint,
-            .label, .label_addr,
+            .label, .label_addr, .z_load_frame_root,
             .dbg_stmt,
             .dbg_empty_stmt,
             .ret_addr,

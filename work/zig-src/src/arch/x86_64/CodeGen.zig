@@ -157,6 +157,15 @@ z_in_branch: bool = false,
 /// apply the multi-frame resume-slot fix in airArg (坑: alternate-driving
 /// value corruption).
 fn_is_z: bool = false,
+/// z_fn: dedicated frame slot for the self (frame pointer). The entry
+/// prologue stores the arg0 delivery value here once per call; every resume
+/// label's z_load_frame_root re-reads this slot (fresh — a resume entry
+/// always re-runs the entry prologue). Dedicated (never used by other
+/// instructions), unlike stack_frame+0 which doubles as a general-purpose
+/// temp, and unlike the arg0 regalloc slot (0x48 residue) that a resume
+/// entry skips.
+z_arg0_slot: FrameIndex = @enumFromInt(0),
+z_arg0_slot_set: bool = false,
 /// z_fn computed goto: label anchors (AIR label instruction -> MIR anchor
 /// instruction index). airLabel records the anchor (a nop); airLabelAddr
 /// records the lea relocation. Both are resolved at the end of genMainBody
@@ -2268,6 +2277,19 @@ fn genMainBody(
             }
         }
     }
+    // z_fn: entry prologue — store the self arg (args[0], the frame pointer)
+    // into a dedicated slot (before the args body consumes `args`). Every
+    // resume entry re-runs this prologue, so z_load_frame_root (each resume
+    // label's segment root) re-reads it fresh; the slot is dedicated (never
+    // reused by other instructions), unlike stack_frame+0 which doubles as a
+    // general-purpose temp.
+    if (cg.fn_is_z and cg.args.len > 0) {
+        const slot = try cg.allocFrameIndex(.initSpill(.usize, zcu));
+        cg.z_arg0_slot = slot;
+        cg.z_arg0_slot_set = true;
+        try cg.genCopy(.usize, .{ .load_frame = .{ .index = slot } }, cg.args[0], .{});
+    }
+
     const air_args_body = main_body[0..air_arg_count];
     try cg.genBody(air_args_body);
 
@@ -2369,6 +2391,7 @@ fn genBody(cg: *CodeGen, body: []const Air.Inst.Index) InnerError!void {
             .indirect_jump => try cg.airIndirectJump(inst),
             .label => try cg.airLabel(inst),
             .label_addr => try cg.airLabelAddr(inst),
+            .z_load_frame_root => try cg.airZLoadFrameRoot(inst),
             .select => try cg.airSelect(inst),
             .shuffle_one, .shuffle_two => @panic("x86_64 TODO: shuffle_one/shuffle_two"),
 
@@ -169452,7 +169475,13 @@ fn processDeath(self: *CodeGen, inst: Air.Inst.Index, comptime opts: FreeOptions
 }
 
 fn finishAirResult(self: *CodeGen, inst: Air.Inst.Index, result: MCValue) void {
-    if (self.liveness.isUnused(inst) and self.air.instructions.items(.tag)[@intFromEnum(inst)] != .arg) switch (result) {
+    const is_unused = self.liveness.isUnused(inst) and
+        self.air.instructions.items(.tag)[@intFromEnum(inst)] != .arg;
+    // z_fn computed goto 特赦：z_load_frame_root（每 resume 段首的派生链
+    // 根）被 Liveness 段视图误标 unused（label 段 birth 未记录）——但段内
+    // bitcast/field_ptr 链真实消费其结果（op_dies 会 processDeath），强制
+    // track（否则后续消费 tempFromOperand 会 no-track abort）。
+    if (is_unused and self.air.instructions.items(.tag)[@intFromEnum(inst)] != .z_load_frame_root) switch (result) {
         .none, .dead, .unreach => {},
         else => unreachable, // Why didn't the result die?
     } else {
@@ -183407,6 +183436,22 @@ fn airSplat(self: *CodeGen, inst: Air.Inst.Index) !void {
 /// lea relocations are patched by resolveZLabelAddrRelocs after the whole
 /// body has been generated (a suspend-point label may physically precede the
 /// lea that references it, since suspend actions live in cond_br branches).
+/// z_fn computed goto: reload the fresh frame pointer from the self arg's
+/// delivery location (resume entry always re-runs the entry dispatch, so the
+/// arg register/stack slot holds the fresh value at every label entry — note:
+/// stack_frame+0 is NOT reliable; it doubles as a general-purpose temp slot).
+/// Each resume label re-derives the frame/index pointers from this instead of
+/// the arg0 instruction, whose regalloc slot a resume entry skips (坑:
+/// alternate-driving residue — the 0x48 spill holds the previous task's value).
+fn airZLoadFrameRoot(self: *CodeGen, inst: Air.Inst.Index) !void {
+    const arg_ty = self.typeOfIndex(inst);
+    if (!self.z_arg0_slot_set) return self.fail("z_load_frame_root: no z_arg0_slot (z_fn entry prologue missing)", .{});
+    const result = try self.copyToRegisterWithInstTracking(inst, arg_ty, .{
+        .load_frame = .{ .index = self.z_arg0_slot, .off = 0 },
+    });
+    return self.finishAir(inst, result, .{ .none, .none, .none });
+}
+
 fn airLabel(self: *CodeGen, inst: Air.Inst.Index) !void {
     if (!self.z_entry_snap_saved) {
         // The first label (l0) marks the end of the entry dispatch: snapshot

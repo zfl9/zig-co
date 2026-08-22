@@ -456,6 +456,13 @@ pub const Inst = struct {
         /// Address of a code label (a `label` instruction in the same
         /// function). Uses the `label_addr` data field.
         label_addr,
+        /// z_fn: re-load the frame pointer from the entry dispatch slot
+        /// (stack_frame+0, written fresh by every resume entry). Each resume
+        /// label re-derives the frame/index pointers from this instead of the
+        /// arg0 instruction, whose regalloc slot a resume entry skips (坑:
+        /// alternate-driving residue). Uses the `ty` data field (the self arg
+        /// type).
+        z_load_frame_root,
         /// Given an operand which is an error union, splits control flow. In
         /// case of error, control flow goes into the block that is part of this
         /// instruction, which is guaranteed to end with a return instruction
@@ -1586,6 +1593,7 @@ pub fn typeOfIndex(air: *const Air, inst: Air.Inst.Index, ip: *const InternPool)
         .ret_ptr,
         .err_return_trace,
         .c_va_start,
+        .z_load_frame_root,
         => return datas[@intFromEnum(inst)].ty,
 
         .arg => return datas[@intFromEnum(inst)].arg.ty.toType(),
@@ -1836,6 +1844,7 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
         .indirect_jump,
         .label,
         .label_addr,
+        .z_load_frame_root,
         .@"try",
         .try_cold,
         .try_ptr,

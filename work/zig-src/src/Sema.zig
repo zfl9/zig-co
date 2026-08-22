@@ -21280,12 +21280,32 @@ fn zEmitSuspendExit(
     }
 }
 
+/// z_fn: emit `z_load_frame_root` — reload the fresh frame pointer from the
+/// entry dispatch slot (stack_frame+0, written by every resume entry's
+/// prologue). Each resume label re-derives the frame/index pointers from
+/// this instead of the arg0 instruction, whose regalloc slot a resume entry
+/// skips (坑: alternate-driving residue — 0x48 spill holds the previous
+/// task's value). Used as the new derivation root in zEnterResumeSegment.
+fn zEmitZLoadFrameRoot(sema: *Sema, block: *Block) CompileError!Air.Inst.Ref {
+    const self_ty = sema.typeOf(sema.z_frame_arg);
+    const idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
+    try sema.air_instructions.append(sema.gpa, .{
+        .tag = .z_load_frame_root,
+        .data = .{ .ty = self_ty },
+    });
+    try block.instructions.append(sema.gpa, idx);
+    return idx.toRef();
+}
+
 /// z_fn 派生层 · resume 段入口（6b 模板，两处 resume label 后必须配套）：
-/// resume label 之后先重派生帧/索引指针（replay 是全新栈帧，label 前的
-/// entry dispatch / 前一段派生值都是垃圾），再重载跨挂值
+/// ① 首指令刷新派生链根（z_load_frame_root：从入口槽重读 self——arg0
+/// 被 regalloc 跨段 spill，直入段必须用本指令做根，坑: alternate-driving
+/// residue）；② 重派生帧/索引指针（replay 是全新栈帧，label 前的
+/// entry dispatch / 前一段派生值都是垃圾）；③ 重载跨挂值
 /// （zReloadZCallResults：槽指针重派生 + load 覆盖 inst_map + 依赖重分析）。
 /// 缺一即触发 Liveness 残留 / 垃圾值 / 坑50 链路问题。
 fn zEnterResumeSegment(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!void {
+    sema.z_frame_arg = try sema.zEmitZLoadFrameRoot(block);
     try sema.deriveZFnFramePointers(block, src);
     try sema.zRedriveLocals(block, src);
     try sema.zReloadUserParams(block, src);
