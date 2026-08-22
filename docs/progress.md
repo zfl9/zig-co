@@ -1346,3 +1346,41 @@ leaf param 的传递/跳转路径）。
   本段 def 也需跟随重放（消费重放后的新值）。更精细条件需要"指令依赖值是否
   跨段"判定（复杂）。**已回退**（83/84 恢复）。
 - 记录："同段多份"作为 bug#2 子问题（诊断可见；正式测试无值影响）。
+
+## bug#2 根治推进（决定性根因锁定 + 方案定稿，2026-08-22 晨）
+
+### 二分定位（当前构建）——"交替"特有确认
+- mix10（循环+@yield 交替）✓、mix11（循环+z_call 交替）✓、stress-loop-zcall（单任务双挂起）✓、
+  single-a/single-b（单任务）✓——**只有"多任务交替+循环内 z_call+@yield 双挂起"错**（mix12 复现：
+  2 任务值错；mix12d 打印版 r1 段错误）。
+
+### gdb 决定性铁证：0x48(%rsp) 残留机制
+- 崩溃指令：`mov 0x20(%rdx),%ebx` 且 **rdx=0（null）**（读"leaf 帧参数"）。
+- watchpoint：栈槽 0x...d528（0x48(%rsp)）只被 **worker 重放段 0x114934a**（写 self）与
+  **debug.print 0x1149936**（写 0）写过——**r1 A 的"恢复段"（@yield label 0x11493f8 直入）读
+  0x48(%rsp)=残留 0** → 崩。
+- **机制完整闭环**：self 参数被 regalloc **"区间分割"**成多栈槽（0x20 入口槽 + 0x48 版本槽）；
+  恢复段经 **indirectbr 直入**（绕过重放段，无 CFG 边、无 SSA 值传递）读 0x48——**本调用未写
+  =未初始化读=残留**。单任务残留=上次 worker 重放段写的 self（碰巧=自己的帧——**"单任务巧合
+  正确"**，与坑 50 同模式）；多任务交替残留=print 的临时 0 → 崩。
+- **结论**：bug#2 不是"index 错位"（r1 跳得对——@yield 恢复段），是**"计算 goto 的跨段参数
+  读取"（indirectbr 目标块对入口参数 SSA 的跨块 use）被 regalloc 版本化到未初始化槽**。
+  这解释了为何坑 50/52 的"值层扁平化/重派生"不够——问题在代码生成，不在 Sema 值层。
+
+### 根治方案定稿：段内参数重读（z_param_load）
+- **Air 新指令 z_param_load**（data=arg 结构）：label 段内直接 **load 参数保存槽**——段内
+  def + 段内 use（不跨 indirectbr 边，无版本化残留）。self（参数 0）与用户参数（1..）都走。
+- **Sema**：段首（zEnterResumeSegment/deriveZFnFramePointers/deriveZIndexPtrForSuspend/
+  zDeriveLocalPtr）的"bitcast(入口 arg)"→ z_param_load(0)+bitcast；用户参数段首覆盖
+  inst_map（重放/恢复段对参数的 resolve → 段内 load）。
+- **CodeGen（LLVM 与 x86_64 自研）**：空转函数参数统一走入口 alloca；airZParamLoad 各
+  load。自研后端需解决：参数寄存器锁冲突（复制到新临时）、finishAir 的 unused 断言豁免
+  （.arg 同款）、**l0（首次段）是否生成**（本轮运行崩疑点——可能 l0 也生成导致布局/reloc
+  漂移——下轮从"仅 resume label 生成、l0 保持原样"试）。
+
+### 实施状态与止损（14 轮构建后回退）
+- 全链路（Air 5 处登记 + Sema 4 处派生 + LLVM 参数 alloca 化/airZParamLoad + 自研 3 处 +
+  各后端 stub）实现、构建 0 errors；运行仍崩（自研后端残余：finishAir unused 断言→豁免后
+  运行崩于 leaf @yield 0x114de59——布局/reloc 疑点未定位）。**已回退恢复 83/84**。
+- 下轮专修切入点：自研 airZParamLoad 的完整注册（liveness 处理）与 l0 不生成；或先验证
+  Release(-O2) 下 LLVM regalloc 是否天然不崩（release 用 LinScan，remat 参数——可能无此坑）。
