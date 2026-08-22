@@ -1711,3 +1711,7 @@ leaf param 的传递/跳转路径）。
 - **bash 命令绝不在 command 参数外再嵌套 {"command":...}（导致 127）——直接给字符串**
 - ZIR tag 备忘：无 .try（only try_ptr）、无 .asm、有 .condbr_inline/.block_comptime/.switch_block_err_union/.suspend_block
 - 每次编译后 git 检查根目录二进制误提交（build-exe 未指定 -femit-bin 时输出 cwd）——已加 .gitignore 防御
+### 追加：mix12d hang 家族被 V48 循环头刷新根治（2026-08-23 深夜验证）
+- /tmp/mix12d30.zig（n=30、两任务交替、循环内 z_call+@yield、z_fn 内 debug.print——曾经的 hang/污染形态）在 v49 编译器下：**cc=0 rr=0、ra=465 rb=465、无 hang**（r59 双双完成）
+- 结论：**v48 的循环头=z 段每轮刷新（zirLoop 预扫描+zirBlock 插入 zEnterResumeSegment）正是此前定论的"架构级方案"**——循环头 cond 不再依赖让出前 zig 栈 spill（lockStderrWriter 污染的保留槽），每轮从任务帧刷新 → mix12d hang 家族（含 stress-mix-everything）全部根治
+- 固化测试：**tests/zfn-print-multi.zig**（z_fn 内 debug.print 的多任务循环 z_call+@yield——通过）
