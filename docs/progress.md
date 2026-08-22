@@ -1637,3 +1637,32 @@ leaf param 的传递/跳转路径）。
 - genBodyBlock/（genBody 同）的 unused 跳过是 zig 内建（`if (isUnused and !mustLower) continue`）——unused 指令的 operand 死亡不处理是【设计】（Liveness 的块级 deaths 在块出口统一处理）——但 z 的段指令（强制 track 的）与这个协议冲突
 - 特赦（181466 附近 finishAirResult）保留是有必要的（consumers 需要 tracking），与"不占寄存器"配合才是完整修复
 - 诊断手法更新：restoreState 断言临时代 panic（ZDIAG-RESTORE，格式串用 {d} 不是 {%d}；if 不要嵌套捕获）——gdb 直接 p ti/tag/len 更快（frame 19 是 restoreState）
+
+## stress-mix-everything 值错根治 V48：循环头 cond 跨让出 spill 污染（2026-08-23 续）
+
+### 现象（区别于运行崩）
+- stress-mix-everything：编译 ok、运行 **ra mismatch**（非崩溃）——ra=15、ea=465（只有 sum(1..5)，循环提前退出）
+- 单任务版（只 worker_a）通过（465=465）→ 污染来自三任务交替（@resume 交替复用 zig 栈）
+
+### 根因链（AIR 铁证 + 逻辑推演）
+1. worker_a 的循环头 cond（%42 cmp_lt(%41, %5)）的 operand **%5=入口段读的参数 n**（%3-%5 位链在 l0 段——重放路径不经过）
+2. %5 跨【让出点】存活（每轮循环头都要用）→ 让出（indirect_jump）时 zig CodeGen 把它 spill 到 zig 栈帧
+3. 恢复=重入（新 zig 栈帧同地址（main 交替调用））→ %5 从【同地址】reload=**其他任务/上一层调用残留**（污染成小值，如 5）→ cond 提前 false → 循环只跑 5 轮
+4. 单任务时恰好无污染（mix12 无打印版值对的侥幸）；三任务交替必然污染
+5. 与 mix12d hang 同根：zig 的"跨子调用栈槽保留"与 z 的"让出=ret、恢复=重入"模型冲突——但这次是**循环头 cond 的 operand（循环外值）**而非循环体局部
+
+### V48 修复（Sema 层，方案 A 具体化）
+- **zirLoop 预扫描循环体（zWalkBodyInsts 递归）找挂起**（suspend_block=@yield、call=z_call——保守含普通 call）
+- 命中 → 设标记 z_loop_head_pending → **zirBlock 处理循环头 block 时（body 分析前）zEnterResumeSegment**（刷新帧根+locals 重驱动+参数重载+z_call 结果重载）
+- 效果：循环头每轮（首进+continue 重放）从**任务帧**刷新 locals/参数 → cond 的所有 operand 重放路径可重放 → 不依赖让出前 zig 栈 spill → 交替污染消除
+- 验证：**stress-mix-everything t:ok 通过**
+
+### 关键备忘
+- 预扫描复用 zWalkBodyInsts（递归进 block/condbr/loop/switch/try/defer——循环体内嵌套结构里的 @yield 也能发现）
+- zWalkBodyInsts 调用注意事项：defers 必须 var（传 & 需 *mut）；ctx 传 & 后由 cb 通过指针 mutate（var）；cb 的参数如使用则不要 `_ = s`
+- ZIR tag 注意：suspend_block（z_yield）/call（z_call 是 call+modifier）；**ZIR 层没有 call_always_tail/call_never_tail**（那是 AIR tag）
+- while 形状：loop{ block{cond...} }——循环头 block 必是 loop body 的第一个 block 指令（标记恰好一次消费）
+
+### 剩余（全矩阵刷新中）
+- 全矩阵确认（预期 83/84：仅剩 zcall-as-if-cond 语义限）
+- tests-fail 的 4 个 fail-cross-* 用 -fno-emit-bin 也 Aborted（编译器 abort 而非优雅报错）——独立遗留（疑另一条崩溃路径）

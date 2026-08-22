@@ -86,6 +86,9 @@ z_param_insts: std.ArrayListUnmanaged(Zir.Inst.Index) = .empty,
 /// cross-suspend local check: a local defined at seq S used at seq > S
 /// crosses a suspend point and must live in a frame slot).
 z_yield_seq: u32 = 0,
+    // z_fn: 循环头段刷新挂起标记（zirLoop 预扫描循环体有挂起→设标记→
+    // 下一个 block（while 的循环头 block）在 body 分析前 zEnterResumeSegment）。
+    z_loop_head_pending: bool = false,
 /// z_fn state: the resume label instructions (computed-goto targets), in
 /// analysis order (z_yield/z_call labels then the done label). The entry
 /// indirect_jump's target list is back-filled from this at finalize.
@@ -1465,6 +1468,12 @@ pub fn synthesizeZFnFrameType(
     // fixed-prefix offsets that @frame() relies on across frame types).
     return synthesizeFieldStruct(sema, block, inst, "zframe", &frame_field_names, &frame_field_tys, std.builtin.Type.ContainerLayout.@"extern");
 }
+
+/// z_fn: 循环头段刷新预扫描上下文（zirLoop 用）：找挂起指令
+/// （suspend_block=@yield / call=z_call 等）。
+const ZLoopSuspendScan = struct {
+    found: bool = false,
+};
 
 /// z_fn: iterate every instruction in `body` and all nested sub-bodies
 /// (if/loop/switch/try/defer blocks). Zig 0.15 stores sub-body instruction
@@ -6952,6 +6961,32 @@ fn zirLoop(sema: *Sema, parent_block: *Block, inst: Zir.Inst.Index) CompileError
     // z_fn: 块出口伪段边界基准——循环体内发生过挂起（yield_seq 变化）→
     // 循环合并后重新派生/重载（坑 52 根治：循环后代码引用循环外 def）。
     const z_loop_seq0 = sema.z_yield_seq;
+    // z_fn: 循环头段刷新预扫描（stress-mix 修复）：循环体（含嵌套块/分支）
+    // 有挂起（@yield / z_call——都会让出+重入）→ 重放路径会重新进入
+    // 循环头 cond。而 cond 的 operand（入口段读的参数等循环外值）在重放
+    // 路径不可重放，跨让出靠 zig 栈 spill——多任务交替时被污染（ra=15 铁证：
+    // 循环头读到的 n 被污染成小值 → 提前退出 → acc=sum(1..5)）。标记后由
+    // 循环头 block（zirBlock）在 body 分析前 zEnterResumeSegment：每轮循环
+    // 从任务帧刷新 locals/参数，cond 的 operand 用刷新段重载值。
+    if (sema.func_is_z_fn and blk: {
+        var defers: std.AutoHashMapUnmanaged(u32, void) = .empty;
+        defer defers.deinit(sema.gpa);
+        var ctx = ZLoopSuspendScan{};
+        try zWalkBodyInsts(sema, body, &defers, 0, inst, &ctx, struct {
+            fn cb(s: *Sema, c: *ZLoopSuspendScan, zinst: Zir.Inst.Index, depth: u32) CompileError!void {
+                _ = depth;
+                const tag = s.code.instructions.items(.tag)[@intFromEnum(zinst)];
+                switch (tag) {
+                    // z_yield=suspend_block 让出；z_call=call（modifier z_call_kw）
+                    // 在 child 未完成时让出。保守：任何 call 都算（普通 call 多
+                    // 刷新无害）；@spawn（z_spawn_kw）不让出但也无害。
+                    .suspend_block, .call => c.found = true,
+                    else => {},
+                }
+            }
+        }.cb);
+        break :blk ctx.found;
+    }) sema.z_loop_head_pending = true;
 
     // Use `analyzeBodyInner` directly to push any comptime control flow up the stack.
     try sema.analyzeBodyInner(&loop_block, body);
@@ -7233,6 +7268,15 @@ fn zirBlock(sema: *Sema, parent_block: *Block, inst: Zir.Inst.Index) CompileErro
 
     defer child_block.instructions.deinit(gpa);
     defer label.merges.deinit(gpa);
+
+    // z_fn: 循环头段刷新（zirLoop 预扫描标记消费）：while 的循环头 block
+    // 每轮循环（首进+continue 重放）都应从任务帧刷新 locals/参数——cond 的
+    // operand 用刷新段重载值（重放路径可重放），不再依赖让出前 zig 栈
+    // spill。标记只对「下一个 block」（循环头 block）生效一次。
+    if (sema.func_is_z_fn and sema.z_loop_head_pending and !child_block.isComptime()) {
+        sema.z_loop_head_pending = false;
+        try sema.zEnterResumeSegment(&child_block, src);
+    }
 
     return sema.resolveBlockBody(parent_block, src, &child_block, body, inst, &label.merges);
 }
