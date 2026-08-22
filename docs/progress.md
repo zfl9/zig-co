@@ -1384,3 +1384,31 @@ leaf param 的传递/跳转路径）。
   运行崩于 leaf @yield 0x114de59——布局/reloc 疑点未定位）。**已回退恢复 83/84**。
 - 下轮专修切入点：自研 airZParamLoad 的完整注册（liveness 处理）与 l0 不生成；或先验证
   Release(-O2) 下 LLVM regalloc 是否天然不崩（release 用 LinScan，remat 参数——可能无此坑）。
+
+## bug#2 验证矩阵结论 + 根本方案再定稿（2026-08-22 晨续）
+
+### 验证矩阵（8 组合）结论
+- Debug 自研：mix12 pan "ra mismatch"（值错复现✓）、mix12d segfault（复现✓）
+- **ReleaseFast 自研：mix12 同样 pan "ra mismatch"**——"Release remat 天然无坑"假设**不成立**
+- **LLVM 后端不可用**（本构建不链接 libLLVM：`-fllvm` 报 "requires using the LLVM library"）——LLVM 路径无法验证，自研后端必须修（测试矩阵实际全走自研）
+- 顺带新发现：ReleaseFast 编译 mix12d（含 debug.print/@panic）时编译器崩于 lowerValue 的 getErrorValueIfExists 强解（Debug 编译正常）——疑似 ReleaseFast 错误路径 codegen 的独立 bug，记录待查（与 z 机制可能无关）
+
+### 根本方案再定稿：参数帧槽化（优于 z_param_load）
+**z_param_load 的本质缺陷**：它从"入口 ABI 参数槽"读——但跨挂起恢复时参数**不是 ABI 重传**（@resume 不传参），且入口 dispatch 会占用 ABI 寄存器——恢复段直入时 ABI 槽/寄存器不代表任务参数。所以 z_param_load 治标不治本。
+
+**根治**：参数（含 self/用户参数）**帧槽化**——与 locals 同构（fa5c2cab 帧槽机制已活）：
+1. Sema：z_fn 参数声明→帧槽 local（allocMut 同款路径），入口（l0 前，每次 resume 必跑）store 一次
+2. 所有参数 use → load 帧槽 = **段内 def**（load 指令所在段内，regalloc 区间不跨段）✓
+3. 帧槽内容跨挂起由**已有快照/恢复机制**管（与 locals 完全同构，测试早证可靠）
+4. **零新 AIR 指令、零后端登记**——全在 Sema 参数提升 + 现有 store/load
+
+**根治推导链**：计算 goto 在 SSA 后端"恢复段直入无 CFG 边"→ 跨段 SSA use 必然被版本化/残留；唯一无残留路径=**跨段用值全部走"持久存储的段内 load"**（帧槽）。locals 已如此（83/84 只剩参数），参数是**仅剩的跨段裸 SSA**——帧槽化后：
+- bug#2 值错/段崩溃消失 ✓
+- "同段多份"随之收缩：重放机制（带副作用的指令重演=print 两份）可退化为"跨段值靠槽重建、不重放副作用指令" ✓
+- ReleaseFast 也修（槽 load 与优化无关）✓
+
+### 下轮实现清单（Sema-only 为主）
+1. zirParam/zirParamErr：z_fn 时参数登记为帧槽 local（复用 allocMut 提升路径 + 入口 store）
+2. 参数 use resolve → load 帧槽（复用现有 z_promoted load 路径）
+3. z_call 的 self 同样槽化（self 是参数 0）
+4. 验证：mix12/mix12d/single-a/b → 全绿；再全矩阵
