@@ -19,3 +19,4 @@ work/zig-llvm-bin
 # z 测试二进制防御（cwd 编译产物，勿提交）
 /stress-mix-everything
 /control-yield-in-loop
+/loop-switch-yield

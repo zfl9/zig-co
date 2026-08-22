@@ -2130,6 +2130,8 @@ fn analyzeBodyInner(
     crash_info.push();
     defer crash_info.pop();
 
+
+
     // We use a while (true) loop here to avoid a redundant way of breaking out of
     // the loop. The only way to break out of the loop is with a `noreturn`
     // instruction.
@@ -3199,6 +3201,16 @@ fn zRegisterDependent(sema: *Sema, inst: Zir.Inst.Index, tag: Zir.Inst.Tag, air_
         break :blk @as(std.builtin.CallModifier, @enumFromInt(extra.data.flags.packed_modifier)) == .z_call_kw;
     };
     if (is_zcall or tag == .suspend_block) return;
+    // 复合指令（有子 body：block/condbr/switch/loop/try 等）不登记：重分析
+    // 它们会重新生成整棵子树 AIR（prong 内 @yield 再生成让出/恢复段）→
+    // 运行时两份子树都执行（loop-switch-yield 双加铁证：acc 加倍）。复合
+    // 指令内部的叶子指令各自登记（消费提升值时），子树重放由叶子重分析
+    // 承载；复合体本身在重放路径不重新执行（重放从恢复 label 进入）。
+    switch (tag) {
+        .block, .block_comptime, .condbr, .condbr_inline, .loop, .switch_block,
+        .switch_block_err_union, .try_ptr, .suspend_block => return,
+        else => {},
+    }
     try sema.z_call_dependents.append(sema.gpa, .{ .code = @intFromPtr(sema.code.instructions.items(.tag).ptr), .inst = inst });
 }
 
@@ -3218,6 +3230,13 @@ fn zMayFailCrossSegmentUse(sema: *Sema, block: *Block, inst: Zir.Inst.Index) Com
 /// （坑40/41）。幂等（fresh AIR 每次生成，旧 AIR 变非关联被 Liveness 清）；
 /// 列表**累积**（重分析后的指令可能再次被更后续边界使用）→ 每边界全重放。
 fn zReanalyzeDependents(sema: *Sema, block: *Block) CompileError!void {
+    // 重入保护（循环内 switch 分支 @yield 爆栈根治）：重分析【复合指令】
+    // （如 switch——被跨段引用登记进依赖表）时其子树内的 @yield 触发刷新
+    // （zEnterResumeSegment→zReloadZCallResults）又重分析【同一批依赖】→
+    // 无限递归（gdb 深度链铁证：zirSuspendBlock↔zReanalyzeDependents 循环）。
+    // 重分析期间抑制后续重分析——首层把依赖全部重放完即可（子树内部分析
+    // 已完成，其内部刷新段照常生成）。
+    if (sema.z_reanalyzing) return;
     if (sema.z_call_dependents.items.len == 0) return;
     sema.z_reanalyzing = true;
     defer {

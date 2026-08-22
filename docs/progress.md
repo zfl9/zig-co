@@ -1666,3 +1666,27 @@ leaf param 的传递/跳转路径）。
 ### 剩余（全矩阵刷新中）
 - 全矩阵确认（预期 83/84：仅剩 zcall-as-if-cond 语义限）
 - tests-fail 的 4 个 fail-cross-* 用 -fno-emit-bin 也 Aborted（编译器 abort 而非优雅报错）——独立遗留（疑另一条崩溃路径）
+
+## 新场景覆盖：循环内 switch @yield 编译爆栈根治 V49（2026-08-23 续）
+
+### 背景：补测试发现新崩溃
+- 补 3 个 v48 预扫描相关新测试：nested-loop-yield（双重循环 @yield）/interleave-loop-zcall（两任务交替循环 z_call）/loop-switch-yield（循环内 switch 分支 @yield）
+- 前两个通过；**loop-switch-yield 编译 Segmentation fault（SIGSEGV 栈溢出）**——sw1（循环+switch 无 @yield）通过、sw2/sw4（带 @yield）爆栈、sw3（循环+if @yield）通过 → **触发面=循环内 switch 分支 @yield**，且**禁用 v48 预扫描也崩**（独立老 bug，非 v48 引入）
+
+### 定位（深度计数器）
+- SIGSEGV 在 compiler_rt.stack_probe（递归进行中栈爆）——原生 bt 不可用（栈已爆）
+- 临时在 analyzeBodyInner/zEnterResumeSegment/zRedriveLocals/zMaybeSegmentBoundary 加深度计数器（阈值 500——20000 太晚：Sema 函数帧 >10KB，20000 层远超 8MB 栈）
+- 抓到递归圈（panic 栈完整链）：
+  **zirSuspendBlock → zEnterResumeSegment → zReloadZCallResults → zReanalyzeDependents → analyzeBodyInner → zirSwitchBlock → analyzeSwitchRuntimeBlock → analyzeProngRuntime → analyzeBodyRuntimeBreak → analyzeBodyInner → zirSuspendBlock（循环）**
+
+### 根因（两个层面）
+1. **无限递归**：zReanalyzeDependents 重分析【复合指令】（switch 被跨段引用登记进依赖表）→ switch 子树内 @yield 触发刷新 → zReloadZCallResults 又重分析同一批依赖 → 无限循环。z_reanalyzing 标志存在但**入口未检查**。
+2. **重复子树**（v49 修复①后的值错 72=36×2）：伪段边界刷新触发的重分析把 switch 整棵子树再生成一份（第二个 switch_br + 重复 acc+=i）→ 运行时两份都执行 → 双加。根因：**复合指令（switch/block 等）被登记为依赖**——重分析整棵子树会重复生成 AIR。
+
+### V49 修复
+1. **zReanalyzeDependents 入口加重入保护**（`if (sema.z_reanalyzing) return;`）——重分析期间抑制后续重分析（首层重放全部依赖即可）
+2. **zRegisterDependent 跳过复合指令**（block/block_comptime/condbr/condbr_inline/loop/switch_block/switch_block_err_union/try_ptr/suspend_block）——复合指令内部叶子指令各自登记，复合体本身重放路径不重新执行（重放从恢复 label 进入）
+- 验证：loop-switch-yield r:36 ✓、nested-loop-yield n=12 ✓、interleave-loop-zcall 210/410 ✓、control-yield-in-switch/loop、stress-mix-everything 回归全过
+- ZIR tag 备忘：**无 .try（只有 .try_ptr）、无 .asm、有 block_comptime/switch_block_err_union/condbr_inline**
+
+### 全矩阵刷新中（预期 83/84，仅剩 zcall-as-if-cond 语义限）
