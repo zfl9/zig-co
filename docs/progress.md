@@ -1500,3 +1500,30 @@ leaf param 的传递/跳转路径）。
 2. **自研后端私有参数槽**（入口 prologue 预写 arg 栈槽；所有段从槽读；AIR 不变；与 regalloc 协调（spill 位置统一到预设槽））——后端局改（中等），不动 Liveness/Sema
 
 （V19-V28 代码已全部回退到 d05ff81c 基线；当前构建 0 errors，83/84 可用）
+
+## bug#2 根治进展：用户方案（params 帧槽化）实施 V30-V33（2026-08-22 夜）
+
+### 用户方案定论（代码证据确认）
+- 现状已是"参数存帧 + ABI 重传"（@spawn/@z_call 写 frame.params；@resume load 出来 ABI 传；callee 从 airArg 读=跨段残留=bug#2 的 0x20 段错误）
+- 用户方案：**callee 直接读帧 params 槽（同 locals 机制：每段现派生 field_ptr+load，Liveness 不撞墙）**——ABI 重传删除
+- 反汇编定论：0x48(%rsp)=**复用的 call 跨调用保存槽**（非 arg0 专属）——重放段写（每轮 z_call call 前保存），恢复段直入读=残留/0；airLabel 的 refresh 只刷派生链槽（stack_frame+8=0x28）未刷 0x48
+
+### 实施（V30-V33，已提交 22b45d5e..本次）
+- V30-V31 参数帧槽化（Sema+PerThread）：
+  - Sema：z_param_insts 字段（用户参数 ZIR insts 表）
+  - zDeriveParamPtr（从 z_frame_arg 派生 params.p{i} ptr，与 zDeriveLocalPtr 同构）
+  - zReloadUserParams（pub：遍历参数表派生+load+覆盖 inst_map）
+  - zEnterResumeSegment 加 zReloadUserParams（每 label 段重载）
+  - PerThread：参数循环收集用户参数 + prologue 调 zReloadUserParams
+  - 效果：single-a/single-b/mix10/mix11 全过；mix12 从段错误（mov 0x20(%rdx) rdx=0）→ 值错（ra mismatch: 0）=参数 ABI 残留根除
+- V32 尝试（已回退）：airLabel 刷新 arg0 tracking 槽（0x48）——错误方向（0x48 复用保存槽，刷新破坏复用→single-a 值错）——回退
+- V33：确认回退后全绿
+
+### 下轮主线（self 残留彻底解）
+- 新 AIR 指令 z_load_frame_root（暂名）：label 段 self 读取改从"入口槽（stack_frame+0=每次 resume 入口新鲜写）"——每段生成（段内 def），派生链根=它——绕开 regalloc 对 arg0 跨段的 spill（0x48 残留）
+- Sema：zEnterResumeSegment 首指令=z_load_frame_root；prologue=arg0 直用
+- Air.zig/Liveness/Verify/CodeGen 四端适配
+
+### 当前测试矩阵
+- 通过：single-a/b、mix10/mix11、bug1、multi-task-interleave、globals、params-*、nested 系列等
+- 唯一 FAIL：mix12/mix12d（多任务交替+循环内双挂起）——值错（self 残留）

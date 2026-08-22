@@ -2960,6 +2960,22 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
             sema.z_frame_ptr = arg_index.toRef();
             sema.z_frame_arg = arg_index.toRef();
         }
+        // z_fn: user params (beyond self) back the frame's params.p{i}
+        // slots; collect their ZIR insts so zReloadUserParams can map them
+        // to slot loads (prologue) and re-derive at every resume label.
+        if (is_z_fn_analysis and runtime_param_index >= 2) {
+            try sema.z_param_insts.append(sema.gpa, inst);
+        }
+    }
+
+    // z_fn: map user params to frame params slot loads (prologue derive);
+    // resume labels re-derive via zEnterResumeSegment/zReloadUserParams.
+    if (is_z_fn_analysis) {
+        sema.zReloadUserParams(&inner_block, Zcu.LazySrcLoc.unneeded) catch |err| switch (err) {
+            error.ComptimeBreak => unreachable,
+            error.ComptimeReturn => unreachable,
+            else => |e| return e,
+        };
     }
 
     const last_arg_index = inner_block.instructions.items.len;

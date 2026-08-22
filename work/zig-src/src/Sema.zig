@@ -78,6 +78,10 @@ z_frame_ty: Type = .void,
 /// resume labels re-derive the frame/index pointers from it instead of
 /// depending on entry-dispatch values that live in garbage temp slots).
 z_frame_arg: Air.Inst.Ref = .none,
+/// z_fn state: user parameter ZIR instructions (beyond self); the frame's
+/// params.p{i} slots back them (zReloadUserParams derives + loads at
+/// prologue and re-derives at every resume label, mirroring locals).
+z_param_insts: std.ArrayListUnmanaged(Zir.Inst.Index) = .empty,
 /// z_fn state: yield point sequence number (1-based; used by the
 /// cross-suspend local check: a local defined at seq S used at seq > S
 /// crosses a suspend point and must live in a frame slot).
@@ -1177,6 +1181,7 @@ pub fn deinit(sema: *Sema) void {
     sema.z_call_result_reloads.deinit(gpa);
     sema.z_call_dependents.deinit(gpa);
     sema.z_result_ptrs.deinit(gpa);
+    sema.z_param_insts.deinit(gpa);
     sema.* = undefined;
 }
 
@@ -21283,6 +21288,7 @@ fn zEmitSuspendExit(
 fn zEnterResumeSegment(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!void {
     try sema.deriveZFnFramePointers(block, src);
     try sema.zRedriveLocals(block, src);
+    try sema.zReloadUserParams(block, src);
     try sema.zReloadZCallResults(block, src);
 }
 
@@ -21330,6 +21336,52 @@ fn zDeriveLocalPtr(sema: *Sema, block: *Block, src: LazySrcLoc, i: u32) CompileE
     const l_ptr = try sema.structFieldPtr(block, src, locals_ptr, l_str, src, locals_field_ty, true);
     sema.z_frame_slot_ptrs.put(sema.gpa, l_ptr, {}) catch unreachable;
     return l_ptr;
+}
+
+/// z_fn 派生层 · 用户参数读帧槽（params 帧槽化，用户拍板方案）：从
+/// z_frame_arg（self ABI 参数，每次调用有效）派生 params.p{i} 槽指针。
+/// bitcast 紧跟 field_ptr（紧跟使用点 load）：三者不跨 call，重放路径
+/// （resume label 后/循环回跳后）执行时无垃圾（与 zDeriveLocalPtr 同构）。
+fn zDeriveParamPtr(sema: *Sema, block: *Block, src: LazySrcLoc, i: u32) CompileError!Air.Inst.Ref {
+    const pt = sema.pt;
+    const zcu = pt.zcu;
+    const ip = &zcu.intern_pool;
+    const gpa = sema.gpa;
+    try sema.z_frame_ty.resolveLayout(pt);
+    const frame_struct = zcu.typeToStruct(sema.z_frame_ty).?;
+    const params_name = try ip.getOrPutString(gpa, pt.tid, "params", .no_embedded_nulls);
+    const params_field_ty = Type.fromInterned(frame_struct.field_types.get(ip)[frame_struct.nameIndex(ip, params_name).?]);
+    const frame_ptr_ty = try pt.singleMutPtrType(sema.z_frame_ty);
+    const bitcast_idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
+    try sema.air_instructions.append(gpa, .{
+        .tag = .bitcast,
+        .data = .{ .ty_op = .{
+            .ty = Air.internedToRef(frame_ptr_ty.toIntern()),
+            .operand = sema.z_frame_arg,
+        } },
+    });
+    try block.instructions.append(gpa, bitcast_idx);
+    const params_ptr = try sema.structFieldPtr(block, src, bitcast_idx.toRef(), params_name, src, sema.z_frame_ty, true);
+    try params_field_ty.resolveLayout(pt);
+    const p_name = try std.fmt.allocPrint(sema.arena, "p{d}", .{i});
+    const p_str = try ip.getOrPutString(gpa, pt.tid, p_name, .no_embedded_nulls);
+    return sema.structFieldPtr(block, src, params_ptr, p_str, src, params_field_ty, true);
+}
+
+/// z_fn 派生层 · 用户参数重载：遍历用户参数表，从 fresh z_frame_arg 现派生
+/// params.p{i} 槽指针 + load，覆盖 inst_map（zPutInstMap 记录式）。prologue
+/// （首进段）与每个 resume label 段（zEnterResumeSegment）调用——与
+/// zRedriveLocals 完全同构。消灭"参数=ABI arg 指令"的跨段读残留
+/// （0x20(%rdx) 铁证：恢复段直入读 arg 的版本化/跨调用保存槽=残留/0）。
+pub fn zReloadUserParams(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!void {
+    if (sema.z_param_insts.items.len == 0) return;
+    for (sema.z_param_insts.items, 0..) |inst, i| {
+        const arg = sema.inst_map.get(inst) orelse continue;
+        const arg_ty = sema.typeOf(arg);
+        const p_ptr = try sema.zDeriveParamPtr(block, src, @intCast(i));
+        const val = try block.addTyOp(.load, arg_ty, p_ptr);
+        sema.zPutInstMap(inst, val);
+    }
 }
 
 /// z_fn 派生层 · ZIR ref 是否帧槽 alloc（z_local_insts 内）——是则返回槽号。
