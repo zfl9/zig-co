@@ -1578,3 +1578,30 @@ leaf param 的传递/跳转路径）。
 - 循环头：1149304 mov %rax,%rbx（rax=回跳段 [0x50] 值）；回跳段 11496c3 mov 0x20(%rsp),%rax（z_load_frame_root）+mov 0xf4/0xf8 恢复 edx/ecx
 - 帧布局：0x00=root、0x08=field1、0x10=index(field2)、0x18=results(field3)、0x1c=params.p0(field4)、0x20/0x24=locals.i/acc(field5)、0x28起=children(field6)
 - 当前未提交改动=Sema.zig 的 zirZCall 3b 刷新（v42，有效正向）；CodeGen hack 已回退
+
+## bug#2 回归根治 V45-V46：Liveness 分支残留（2026-08-23 续）
+
+### 回归现象（用户指导定位）
+- 全矩阵首跑（run-all.sh）**75/84**，9 fail：6 个编译期 Aborted（block-mixed-suspends/branch-promote-else-yield/control-branch-return/control-yield-in-if/loop/switch/zcall-switch-promote）+ stress-mix-everything（运行崩）+ zcall-as-if-cond（语义错误）
+- 关键区分（用户观察）：**-fno-emit-bin 不崩、-femit-bin 必崩** → 崩溃在 codegen 阶段（Liveness 只在 emit 阶段计算）
+- gdb 铁证：崩溃点 = **Air.Liveness.analyze:178 assert(live_set.count()==0)**（runCodegenInner→workerZcuCodegen，多线程分析线程）
+
+### 根因（完整链，已根治）
+- 临时打印（panic 消息携带残留）定位：残留 = **%29=z_load_frame_root**
+- --verbose-air（TEMP 禁用 Verify 后）拿到 worker 完整嵌套 AIR（if 分支结构）：
+  - **then 分支**：调度段 bitcast(%0)（入口 arg）+ %28 label + %29 z_load_frame_root（刷新）+ 派生链 + 让出
+  - **else 分支**：调度段 **bitcast(%29 !!!)**（引用 then 分支的 z_load_frame_root）+ %55 label + %56 刷新……
+- **机制**：sema.z_frame_arg（段根缓存）初值=%0；then 分支 @yield 刷新后 z_frame_arg=%29；**cond_br 分支入口虽已有 zSnapLocalScope/zRestoreLocalScope（frame_ptr/index_ptr 等隔离），但漏了 z_frame_arg** → else 分支调度段用 %29（跨分支 def/use）→ Liveness poi 独立分析：%29 的 def 在 then_body 已被消费，else_body 的 use put %29 后主流程无 def 可 remove → 残留 → assert 崩 / Verify 报 LivenessInvalid
+
+### V46 修复（当前工作区，待提交）
+- ZLocalScopeSnap 增加 frame_arg 字段；zSnapLocalScope 存 sema.z_frame_arg；zRestoreLocalScope 恢复（与 frame_ptr/index_ptr 同组第 5 步）
+- **验证：control-yield-in-if / control-yield-in-switch / block-mixed-suspends / branch-promote-else-yield / control-branch-return / zcall-switch-promote 全部 cc=0 rr=0（编译+运行通过）**
+
+### 剩余 FAIL（唯一）
+- **control-yield-in-loop：cc=134（编译 Aborted 仍崩）**——while 循环内 @yield 场景的 Liveness 残留（循环/伪段边界交互，z_frame_arg 在循环内刷新的跨迭代/伪段边界问题）——下一步诊断对象
+- stress-mix-everything（运行崩）：bug#2 残面（旧）
+- zcall-as-if-cond（语义错误）：phase1 跨挂起使用限制（预期内拒绝）
+
+### 关键备忘
+- 诊断手法：Liveness analyze assert 前 panic 消息携带残留指令（log.err 和 debug.print 会被 panic 报告吞掉，panic msg 可见）；Verify.zig verify() `if (std.os.argv.len != 9999999) return;` 可临时禁用（注意 return 后 unreachable 编译错误，需运行时条件）
+- zSnapLocalScope 快照清单：locals/inst_map 历史/reloads(pj=maxInt)/dependents/frame_ptr/index_ptr/**frame_arg(新增)**

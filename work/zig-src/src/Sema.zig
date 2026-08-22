@@ -21466,6 +21466,10 @@ const ZLocalScopeSnap = struct {
     dependents_len: usize,
     frame_ptr: Air.Inst.Ref,
     index_ptr: Air.Inst.Ref,
+    // 段根缓存（z_frame_arg）：分支隔离不可缺——否则兄弟分支的调度段/
+    // 派生会引用本分支 @yield 刷新的 z_load_frame_root def（跨分支 def/use，
+    // Liveness 残留：else 调度 bitcast 用 then 的 %z_load 残留，analyze 崩）。
+    frame_arg: Air.Inst.Ref,
 };
 
 fn zSnapLocalScope(sema: *Sema) !ZLocalScopeSnap {
@@ -21480,6 +21484,7 @@ fn zSnapLocalScope(sema: *Sema) !ZLocalScopeSnap {
         .dependents_len = sema.z_call_dependents.items.len,
         .frame_ptr = sema.z_frame_ptr,
         .index_ptr = sema.z_index_ptr,
+        .frame_arg = sema.z_frame_arg,
     };
     var n: usize = 0;
     var it = sema.z_call_result_reloads.iterator();
@@ -21536,6 +21541,9 @@ fn zRestoreLocalScope(sema: *Sema, snap: ZLocalScopeSnap) void {
     // 4. 帧指针（与 zirCondbr 既有恢复合并，快照统一承载）。
     sema.z_frame_ptr = snap.frame_ptr;
     sema.z_index_ptr = snap.index_ptr;
+    // 5. 段根缓存（z_frame_arg）：兄弟分支的调度段/派生不能引用本分支
+    //    刷新 def（跨分支 def/use → Liveness 残留）。
+    sema.z_frame_arg = snap.frame_arg;
 }
 
 /// z_fn 派生层 · 伪段边界（坑 52 根治）：块/分支合并出口。块内发生过挂起
