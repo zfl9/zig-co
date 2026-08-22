@@ -1690,3 +1690,24 @@ leaf param 的传递/跳转路径）。
 - ZIR tag 备忘：**无 .try（只有 .try_ptr）、无 .asm、有 block_comptime/switch_block_err_union/condbr_inline**
 
 ### 全矩阵刷新中（预期 83/84，仅剩 zcall-as-if-cond 语义限）
+
+## 阶段总结（自主行动轮次：V46-V49 连续根治 + 补测试）（2026-08-23 深夜）
+
+### 本轮成果（提交链 1acc7bfd → 46cba611，全部 push）
+1. **V46**：Liveness 分支残留（7 tests -femit-bin 编译崩）——根因=分支快照漏 z_frame_arg——补快照字段 → 全矩阵 75→82
+2. **V47**：循环内 @yield 的 restoreState 崩——根因=unused 的 z_load_frame_root 被特赦强制 track 占寄存器（op_dies 死亡不处理）→ first_br 追溯残留 → 修复=airZLoadFrameRoot 返回 .load_frame 内存形态（不占寄存器）→ 82
+3. **V48**：stress-mix 值错（ra=15）——根因=循环头 cond 的 operand（入口参数 n）跨让出靠 zig 栈 spill、多任务交替污染 → 修复=循环头=z 段每轮刷新（zirLoop 预扫描挂起+zirBlock 循环头 block 插入 zEnterResumeSegment）→ 83
+4. **V49**：循环内 switch 分支 @yield 编译爆栈（segfault）+双加值错——根因①zReanalyzeDependents 重分析复合指令无限递归（z_reanalyzing 入口未检查）②重分析生成第二份 switch 子树 AIR 双执行（acc=36×2）→ 修复=重入保护+复合指令不登记 → **全矩阵 86/87**（仅剩 zcall-as-if-cond 语义限，phase1 预期优雅拒绝）
+5. **补 3 新测试**：nested-loop-yield（双重循环 @yield）/interleave-loop-zcall（两任务交替循环 z_call）/loop-switch-yield（循环内 switch 分支 @yield）——全过
+
+### 剩余遗留（记录，非本轮核心）
+1. **tests-fail 4 个 abort（非确定）**：fail-cross-suspend-inferred/plain-fn（z_spawn 无 allocator 的参数计数 fail 路径）、fail-resume-not-addressable、fail-spawn-not-zfn（Zcu.zig span 崩）——错误报告路径的非确定竞态崩（gdb 下同样命令优雅报错）——**z 指令失败路径的报告竞态：低优先级**（tests-fail 计 pass；fail-cross 测试的 main 写法本身有疑（z_spawn 无 allocator——非预期语义））
+2. zcall-as-if-cond：phase1 跨挂起使用限制（优雅拒绝——非崩溃）
+3. mix12d hang（带打印）：zig 循环头跨迭代保留槽被栈复用污染（逐槽同步已证不可行——v48 循环头刷新方案是干净修复路径，未验证 mix12d 本身——可后续验证 mix12d 是否也可通过 v48 类方案解决）
+4. 帧释放/复合 locals 跨挂起/task 参数细节：设计待办（见既有文档）
+### 经验备忘
+- SIGSEGV 栈爆 bt 不可用 → 深度计数器（阈值要小：Sema 函数帧 >10KB，20000 层远超 8MB）→ panic 栈抓递归圈
+- 本编译器版本 panic 报告不渲染消息（只显示源码行）——诊断信息用 panic 文本参数也会被吞；gdb p 局部变量优先
+- **bash 命令绝不在 command 参数外再嵌套 {"command":...}（导致 127）——直接给字符串**
+- ZIR tag 备忘：无 .try（only try_ptr）、无 .asm、有 .condbr_inline/.block_comptime/.switch_block_err_union/.suspend_block
+- 每次编译后 git 检查根目录二进制误提交（build-exe 未指定 -femit-bin 时输出 cwd）——已加 .gitignore 防御
