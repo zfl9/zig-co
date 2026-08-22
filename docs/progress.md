@@ -1474,3 +1474,29 @@ leaf param 的传递/跳转路径）。
 1. **Liveness 特赦参数槽 alloc**（label 段的"独立路径"改为"从 indirect_jump 的 live-out 继承"或对参数槽 alloc 永不 tomb）——Sema 层 zCheckCrossSegmentUse 仍保留跨段值防御（风险可控）
 2. **后端参数栈槽重读（airZParamLoad 重做）**：LLVM=入口 alloca（重进刷新）+段首 load；自研=airZParamLoad 完整实现（上轮未调通，切入点=entry prologue store 参数槽（非寄存器直读））
 3. **deriveZFnFramePointers 派生根不动（arg0），只把"参数值"段首重载**（self 派生保留 arg0（接受其跨 label regalloc 行为——但 0x48 残留正是它——只修"用户参数"层面不够（mix12 崩在参数与派生链两处））
+
+## bug#2 方案 1（Liveness/Verify 特赦）实施失败——V19-V28 完整失败模式（2026-08-22 午后，已回退）
+
+### 实施链（V19-V28，10 轮构建，全部回退）
+用户拍板方案 1（Liveness 特赦参数槽跨段）后实施：
+1. **Verify 特赦**（is_z_actor 检测（AIR 含 label/indirect_jump）+ verifyOperand 两分支放宽 + "still alive"两处放宽）——编译过（liveness_verify 不再拒）
+2. **CodeGen 连锁补丁**（每修一处暴露下一处）：
+   a. genBody 跳过条件特赦（fn_is_z 且 load 强制生成）
+   b. Temp.finish 的 unused 分支特赦（强制 track）→ "failed to kill %t0"（残留 temp）
+   c. finishAirResult 的 unused 分支特赦（put tracking）→ 残留更多
+   d. resetTemps 的 "failed to kill all temps" 特赦（z 函数允许残留）→ checkInvariantsAfterAirInst 崩（tracked register not in use——残留寄存器的寄存器管理器冲突）
+   e. tempFromOperand 防御 interned op_dies（0x80000000 toIndex 崩）→ 仍崩（index 2147483648 len 47）
+3. **PerThread**：setupZFnDispatch bitcast 用 z_frame_arg（首段 load）修复首段 load 无人用（failed to kill %t0 的 *anyopaque 是首段自槽 load 残留）
+
+### 定论性结论（失败模式的价值）
+- "跨段参数槽（prologue alloc）"与 **Liveness 数据层**（tomb/birth 的 label 段独立视图）**根本冲突**：
+  - Liveness 对 label 段的指令：birth 可能未记录（段独立视图）→ isUnused 误判（%27 有消费却被标 unused）
+  - tomb 数据：跨段 operand 被多段 tomb（verify 报 "reused and killed again"）
+  - 单靠 verify/CodeGen 打补丁不收敛（5 处后仍崩）——**必须修 Liveness 分析层（label 段的 live-in/live-out 标准传递：birth/tomb 跨段正确）** 或 **从架构上消灭跨段值**
+- 另一个定论：**自研后端的 0x48 残留**（arg 跨 label 被 regalloc spill 到"重放段写的槽"，恢复段直入未写）——**修复必须是"入口 prologue 预写参数栈槽"**（每次 resume 重进入口刷新）+ 所有段从槽读——**槽不进 AIR**（后端私有，与 Liveness 无关）——即"后端私有参数槽"（airZParamLoad 重做（上次失败点=从入口寄存器直读，应改为入口预写栈槽）
+
+### 下轮两条可行主线（记录待选）
+1. **Liveness 分析层修正**（label 段正确 live 传递）——深（改 Liveness 的段处理），但一次解决（birth/tomb 正确后：参数槽跨段合法+verify 不用特赦+CodeGen 不用补丁）
+2. **自研后端私有参数槽**（入口 prologue 预写 arg 栈槽；所有段从槽读；AIR 不变；与 regalloc 协调（spill 位置统一到预设槽））——后端局改（中等），不动 Liveness/Sema
+
+（V19-V28 代码已全部回退到 d05ff81c 基线；当前构建 0 errors，83/84 可用）
