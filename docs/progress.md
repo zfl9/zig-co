@@ -1412,3 +1412,36 @@ leaf param 的传递/跳转路径）。
 2. 参数 use resolve → load 帧槽（复用现有 z_promoted load 路径）
 3. z_call 的 self 同样槽化（self 是参数 0）
 4. 验证：mix12/mix12d/single-a/b → 全绿；再全矩阵
+
+## bug#2 根治方案对齐（二）：task/frame 双 ABI 模型 + ztask 复刻（2026-08-22）
+
+### 模型对齐（用户拍板，与 ~/ztask/src/z_task.hpp 逐条对照）
+- **z_fn 双 ABI 指针参数**：`z_fn(task*, frame*, params...)`——每级都传
+  - `task*` = 任务链共享句柄（=@resume(task) 的 task），**一路透传**（z_call 传父的 task）→ 任意层 @task() 可用
+  - `frame*` = 当前层工作帧指针：顶层=task 内嵌的 root_frame；子层=`&父帧.children.c{k}`（z_call 构造段给）
+- **task 结构** = `{ task header（canceled 等任务级控制字段）, root_frame: 被 spawn 的 z_fn 的帧结构（直接包含） }`——task = root frame + task header（用户定）
+- **frame 结构最小化**（ztask 同构）：
+  - 所有非 leaf z_fn 帧含 children 槽（union，ztask 的 `_z_subtask_u` 同构；leaf 帧没有）
+  - 帧只存：index + params? + locals + children
+  - canceled 等任务级字段移 task header（ztask 的 z_Task 基类同构）
+- **@resume(task) 调度**：task→root_frame = task + 编译期偏移（内嵌，零指针）→ 双参进根 z_fn 入口
+- 恢复路径=层层重入：@resume→根入口（dispatch）→z_call 恢复段→call 子入口→子 dispatch→…——每层入口 ABI 双参由上一层给（每 resume 刷新）
+- 跨段根治机制（共识保留）：入口 prologue store 双参→函数栈固定槽（每 resume 刷新）→ 段首 load 槽（段内 def，消灭跨段裸 SSA=0x48 残留病根）
+
+### params 字段决策（用户拍板：复刻 ztask 语义）
+- ztask 的 z_call args 在 **label 之后**（注释原话：`replayed when task->resume()`）——**每次 resume 重算**，参数纯 ABI 直传，**帧不存参数**
+- 我们现状：首进求值一次 store child.params + 重放 load（=挂起时刻的值）→ **改为 ztask 式**：arg 求值移到重放段（label 后），首次与恢复统一路径（ztask 也一样：label 在 args 求值前，首次也走 label 后）——**params 字段删除**，帧= index+locals+children（leaf=index+locals）
+- **Zig 传参副作用分析**（用户观点+补充）：
+  - zig 无 i++/赋值表达式（`foo(i += 1)` 非法）→ 参数表达式几乎纯读取，replay 远比 C++ 安全 ✓（用户判断成立）
+  - 唯一可能副作用=**参数含函数调用**（`z_call leaf(f())`）→ resume 时 f() 重演（与 ztask 一致，注释声明接受）
+  - args 依赖跨挂起变化的 locals → 重算读帧槽当前值=**resume 时最新值**（ztask 语义）
+- 机制细节：args 的 ZIR body 已独立（args_body 现状结构支持），只调 Sema 求值点（label 前→label 后）；结果回传机制（z_call_result_reloads）独立不受影响
+- 风险登记：函数调用副作用的参数重演（文档注明）；子恢复段读参数=父本次传的新值（ztask 语义，与旧"挂起时值"不同——测试需核对 zcall-* 用例）
+
+### 待实施清单（对齐后）
+1. 帧/task 类型重构：task=header+root_frame 内嵌；帧删 root/canceled/params；children 仅非 leaf
+2. z_fn 双 ABI 参（task, frame）；@spawn 返回 task；@resume 调度 task+off→根帧
+3. 入口 prologue 参数栈槽（task/frame 双参）+ 段首 load 派生
+4. z_call：args 求值移 label 后（重放段）；children 构造保留 label 前；task 透传
+5. @task()=load 入口 task 槽（语义=自己的任务句柄，非链根）
+6. 验证：mix12/mix12d/single-a/b + zcall-* 用例语义核对 → 全矩阵
