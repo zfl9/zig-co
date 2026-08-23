@@ -1795,3 +1795,26 @@ leaf param 的传递/跳转路径）。
 - 新增：tests/zfn-error-union.zig（功能）；tests-fail/fail-zfn-generic-param.zig、fail-zfn-inferred-ret.zig、fail-zfn-recursive.zig（优雅拒绝验证）
 - **全矩阵双后端（新构建）**：x86 pass=94 fail=0；llvm(-fllvm) pass=94 fail=0；tests-fail_abort=0（85 tests + 9 tests-fail）
 - 目录清理：work/zig-src/.zig-cache（40G zig2 增量缓存）已删——项目 42G→2.0G；下次 build-fast.sh 为全量重编（之后恢复增量），build/stage3 等 2.0G 保留（用户确认不继续清理）
+
+## V57：深组合测试批次（错误联合×cancel/嵌套/多任务 + comptime 边界）（2026-08-24）
+- 用户要求对照 async/await 生产场景继续提高覆盖率——4 个探针实证
+- **探针①：错误联合 + @cancel 信号断言**（tests/zfn-erru-cancel.zig）
+  - 错误联合 actor 被 @cancel 后：两次 @resume 信号均=1（actor 自查 canceled 提前 return=完成），rt.result=error.Canceled
+  - **信号语义实证固化**：cancel 是协作制；cancel 不改变信号语义（0=挂起/1=完成）
+- **探针②：错误联合 + 多层嵌套 z_call 链**（tests/zfn-erru-nested.zig）
+  - top→mid→leaf 三层链，成功链（结果 3）与错误链（leaf n>20 → error.TooDeep 传播到顶层）双断言
+  - 测试预期自查修正：链路实际为 top(0)→mid(1)→leaf(2)→return 3（断言原先误写 5）
+- **探针③：错误联合 + 多任务一成一错**（tests/zfn-erru-multitask.zig）
+  - 两个 actor 交错 resume：一个成功返回、一个错误返回，各自独立断言
+- **探针④：comptime 值参数 → 实证为架构死结 → 声明期友好拒绝**（tests-fail/fail-zfn-comptime-param.zig）
+  - `z_fn rep(comptime times: u32, seed: u32)`：@spawn 首进 OK（调用点有 comptime 值），**@resume 重入编译器 panic**（analyzeCall 9667 assert(!declared_comptime)）
+  - **根因（架构级）**：z 的重入模型以「声明期模板帧 + 泛型重实例化」工作；@resume 只有运行时帧槽，comptime 参数值无法以编译期值提供 → analyzeCall 的 comptime 参数不变量被破（assert 崩）。**泛型 z_fn 不可跨挂起重入是本架构限制**
+  - **修复**：声明期拒绝（comptime_bits != 0 → 友好错误，建议改用运行时参数+调用点常量）——覆盖「非依赖」comptime 值参数（V56 只拒「依赖型」generic poison 参数）
+  - 替代成功变体：tests/zfn-const-call.zig（运行时参数 + 调用点常量 @spawn(.{5}) → 15）
+  - 顺带一致性加固：synthesize/@spawn store/@z_call 首进&恢复段/@resume reload 四处参数槽编号统一按「comptimeOnlySema 过滤」（comptime 参数若将来可支持时编号一致；@resume 对无来源的 comptimeOnly 参数填 .none 兜底报错而非悬空）
+- **新增测试**：tests 4（zfn-erru-cancel/nested/multitask、zfn-const-call）+ tests-fail 1（fail-zfn-comptime-param）= 5
+- **全矩阵双后端**：**x86 pass=99 fail=0；llvm(-fllvm) pass=99 fail=0；tests-fail_abort=0**（89 tests + 10 tests-fail，94→99）
+
+## 遗留（非本次范围）
+- #1 帧释放（用户暂缓，明确未做）
+- 泛型 z_fn（comptime 参数）跨挂起重入：架构限制已友好拒绝；将来若支持需「实例化实例贯穿」（@spawn 首进后把实例化的函数引用存帧，@resume 直接用实例重入，不再泛型重实例化）——留档

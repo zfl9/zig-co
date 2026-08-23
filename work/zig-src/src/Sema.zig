@@ -8651,10 +8651,14 @@ fn zirZSpawn(
 
     const args = try sema.arena.alloc(Air.Inst.Ref, args_len);
     args[0] = frame_ptr;
-    // comptime args (types/compile-time values) are evaluated into `args`
+    // Comptime-only args (e.g. `comptime T: type`) are evaluated into `args`
     // for the first actor call but have no runtime slot in frame.params
     // (synthesizeZFnFrameType filters them; a `type` slot is un-layoutable).
-    // The frame slot numbering therefore counts runtime params only.
+    // A *regular* comptime arg (e.g. `comptime times: u32`) DOES have a
+    // layout and keeps its slot — @resume/@z_call reload the frame params to
+    // re-enter, and the generic instantiation needs the comptime value. The
+    // slot numbering (runtime-only count) matches synthesize and every
+    // reload consumer.
     var param_slot: u32 = 0;
     for (0..user_params) |arg_index| {
         const body_start = @intFromEnum(args_body[arg_index]);
@@ -8665,7 +8669,7 @@ fn zirZSpawn(
         sema.inst_map.putAssumeCapacity(inst, Air.internedToRef(param_ty.toIntern()));
         const arg_ref = try sema.resolveInlineBody(&else_block, arg_body, inst);
 
-        if (!fn_ty_info.paramIsComptime(@intCast(arg_index + 1))) {
+        if (!try param_ty.comptimeOnlySema(pt)) {
             const p_name = try std.fmt.allocPrint(sema.arena, "p{d}", .{param_slot});
             const p_str = try ip.getOrPutString(gpa, pt.tid, p_name, .no_embedded_nulls);
             const p_ptr = try sema.structFieldPtr(&else_block, call_src, params_ptr, p_str, call_src, params_ty, true);
@@ -8794,6 +8798,11 @@ fn zirZCall(
     const child_params_ty = sema.typeOf(child_params_ptr).childType(zcu);
     const args = try sema.arena.alloc(Air.Inst.Ref, args_len + 1);
     args[0] = child_ptr;
+    // Comptime-only args (e.g. `comptime T: type`) have no runtime slot;
+    // comptime args with a concrete layout (e.g. `comptime times: u32`) keep
+    // their slot (re-enter reloads it). Slot numbering counts layoutable
+    // params only — matches synthesize and every reload consumer.
+    var param_slot: u32 = 0;
     for (0..args_len) |arg_index| {
         const arg_body = if (arg_index == 0) blk: {
             const start = args_len;
@@ -8806,10 +8815,13 @@ fn zirZCall(
         };
         sema.inst_map.putAssumeCapacity(inst, .zero);
         const arg_ref = try sema.resolveInlineBody(block, arg_body, inst);
-        const p_name = try std.fmt.allocPrint(sema.arena, "p{d}", .{arg_index});
-        const p_str = try ip.getOrPutString(gpa, pt.tid, p_name, .no_embedded_nulls);
-        const p_ptr = try sema.structFieldPtr(block, src, child_params_ptr, p_str, src, child_params_ty, true);
-        try sema.storePtr2(block, src, p_ptr, src, arg_ref, src, .store);
+        if (!try Type.fromInterned(fn_ty_info.param_types.get(ip)[arg_index + 1]).comptimeOnlySema(pt)) {
+            const p_name = try std.fmt.allocPrint(sema.arena, "p{d}", .{param_slot});
+            const p_str = try ip.getOrPutString(gpa, pt.tid, p_name, .no_embedded_nulls);
+            const p_ptr = try sema.structFieldPtr(block, src, child_params_ptr, p_str, src, child_params_ty, true);
+            try sema.storePtr2(block, src, p_ptr, src, arg_ref, src, .store);
+            param_slot += 1;
+        }
 
         args[arg_index + 1] = arg_ref;
     }
@@ -8853,11 +8865,29 @@ fn zirZCall(
     const rp_params_ty = sema.typeOf(rp_params_ptr).childType(zcu);
     const replay_args = try sema.arena.alloc(Air.Inst.Ref, args_len + 1);
     replay_args[0] = rp_child_ptr;
+    var replay_param_slot: u32 = 0;
     for (0..args_len) |arg_index| {
-        const p_name = try std.fmt.allocPrint(sema.arena, "p{d}", .{arg_index});
-        const p_str = try ip.getOrPutString(gpa, pt.tid, p_name, .no_embedded_nulls);
-        const p_ptr = try sema.structFieldPtr(block, src, rp_params_ptr, p_str, src, rp_params_ty, false);
-        replay_args[arg_index + 1] = try sema.analyzeLoad(block, src, p_ptr, src);
+        if (!try Type.fromInterned(fn_ty_info.param_types.get(ip)[arg_index + 1]).comptimeOnlySema(pt)) {
+            const p_name = try std.fmt.allocPrint(sema.arena, "p{d}", .{replay_param_slot});
+            const p_str = try ip.getOrPutString(gpa, pt.tid, p_name, .no_embedded_nulls);
+            const p_ptr = try sema.structFieldPtr(block, src, rp_params_ptr, p_str, src, rp_params_ty, false);
+            replay_args[arg_index + 1] = try sema.analyzeLoad(block, src, p_ptr, src);
+            replay_param_slot += 1;
+        } else {
+            // Comptime-only arg (no runtime slot): re-resolve the constant
+            // directly — the value is compile-time known from the call site.
+            const arg_body = if (arg_index == 0) blk: {
+                const start = args_len;
+                const end = @intFromEnum(args_body[0]);
+                break :blk args_body[start..end];
+            } else blk: {
+                const start = @intFromEnum(args_body[arg_index - 1]);
+                const end = @intFromEnum(args_body[arg_index]);
+                break :blk args_body[start..end];
+            };
+            sema.inst_map.putAssumeCapacity(inst, .zero);
+            replay_args[arg_index + 1] = try sema.resolveInlineBody(block, arg_body, inst);
+        }
     }
     // Initialize the child's root pointer from the parent's (the unified
     // first-entry + replay loop path): the first-entry construction below
@@ -9084,17 +9114,33 @@ fn zirZResume(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air
     const fn_ty_info = zcu.typeToFunc(func_ty).?;
     const user_params = fn_ty_info.param_types.len - 1; // skip self
 
-    // Load the promoted parameters back out of the frame.
+    // Load the promoted parameters back out of the frame. Slot numbering
+    // counts layoutable params only (comptime-only params like `comptime
+    // T: type` have no slot; comptime params with a concrete layout keep
+    // theirs) — matches synthesizeZFnFrameType and the first-entry stores.
     const args = try sema.arena.alloc(Air.Inst.Ref, user_params + 1);
     args[0] = frame_ptr;
     const params_name = try ip.getOrPutString(sema.gpa, pt.tid, "params", .no_embedded_nulls);
     const params_ptr = try sema.structFieldPtr(block, src, frame_ptr, params_name, src, frame_ty, false);
     const params_ty = sema.typeOf(params_ptr).childType(zcu);
+    var param_slot: u32 = 0;
     for (0..user_params) |i| {
-        const p_name = try std.fmt.allocPrint(sema.arena, "p{d}", .{i});
-        const p_str = try ip.getOrPutString(sema.gpa, pt.tid, p_name, .no_embedded_nulls);
-        const p_ptr = try sema.structFieldPtr(block, src, params_ptr, p_str, src, params_ty, false);
-        args[i + 1] = try sema.analyzeLoad(block, src, p_ptr, src);
+        // Comptime params with a concrete layout keep their slot (the
+        // re-entry call needs the value for the generic instantiation).
+        // Comptime-only params (e.g. `comptime T: type`) have no runtime
+        // slot and @resume has no call-site body to re-resolve them from —
+        // pass `.none` (analyzeCall rejects it with a friendly error rather
+        // than operating on a stale value). Such a z_fn effectively cannot
+        // be re-entered; it still works when it completes on first entry.
+        if (!try Type.fromInterned(fn_ty_info.param_types.get(ip)[i + 1]).comptimeOnlySema(pt)) {
+            const p_name = try std.fmt.allocPrint(sema.arena, "p{d}", .{param_slot});
+            const p_str = try ip.getOrPutString(sema.gpa, pt.tid, p_name, .no_embedded_nulls);
+            const p_ptr = try sema.structFieldPtr(block, src, params_ptr, p_str, src, params_ty, false);
+            args[i + 1] = try sema.analyzeLoad(block, src, p_ptr, src);
+            param_slot += 1;
+        } else {
+            args[i + 1] = .none;
+        }
     }
 
     // Re-enter the actor with [frame_ptr, params...]; the entry switch
@@ -11638,6 +11684,19 @@ fn funcCommon(
         // z_fn: synthesize the frame type now (declaration analysis time), so
         // that @spawn / z_call can look it up when analyzing calls.
         if (is_z_fn) {
+            // Any comptime parameter (value or type) makes the function
+            // generic and cannot be resumed: @resume re-enters the actor by
+            // re-instantiating the generic function, which needs the
+            // comptime parameter value as a compile-time-known quantity at
+            // the resume point. The frame slot holds a *runtime* value, so
+            // the re-instantiation violates analyzeCall's comptime-arg
+            // invariant (assert(!declared_comptime)) — a compiler panic.
+            // Reject at declaration time with a friendly error; the caller
+            // should use a runtime parameter and pass the compile-time
+            // constant at the call site instead.
+            if (comptime_bits != 0) {
+                return sema.fail(block, func_src, "z_fn with comptime parameters is not supported: @resume re-enters the actor by re-instantiating the generic function, but the comptime parameter value cannot be provided as a compile-time value at the resume point (the frame slot is runtime). Use a runtime parameter and pass the compile-time constant at the call site instead.", .{});
+            }
             // Generic/comptime-dependent params: the frame is synthesized at
             // declaration time, but a comptime-dependent parameter type is
             // generic poison until instantiation — it has no layout yet, and
@@ -11661,16 +11720,20 @@ fn funcCommon(
             const promotions = try scanZCallPromotions(sema, block, func_inst);
             try zcu.z_fn_promoted_tys.put(gpa, @intFromEnum(fn_tracked), promotions.tys);
             try zcu.z_fn_promoted_zcalls.put(gpa, @intFromEnum(fn_tracked), promotions.indices);
-            // comptime params (compile-time types/values) have no runtime
-            // slot: a `type` field in the frame would be un-layoutable
-            // (resolveStructLayout assert a != .none — 崩现场). Filter them
-            // out; the frame slot numbering then matches the runtime-only
-            // index used by zirZSpawn's parameter store and zirZCall's
-            // resume-segment param reload (both skip comptime args).
+            // Comptime-only params (e.g. `comptime T: type` — no runtime
+            // bits) have no frame slot: a `type` field would be un-layoutable
+            // (resolveStructLayout abiSize panic — 崩现场). A *regular*
+            // comptime param (e.g. `comptime times: u32`) DOES have a layout
+            // and keeps its slot: @resume re-enters the actor with the frame
+            // alone, and the re-entry call needs the comptime value (it is
+            // part of the generic instantiation) reloaded from the slot.
+            // Frame slot numbering matches every consumer (@spawn store /
+            // z_call resume-segment reload / @resume reload), all of which
+            // skip only comptime-only params.
             const user_param_tys = try sema.arena.alloc(InternPool.Index, param_types.len - 1);
             var user_param_n: usize = 0;
-            for (param_types[1..], 1..) |p_ty, p_idx| {
-                if (@as(u1, @truncate(comptime_bits >> @intCast(p_idx))) != 0) continue;
+            for (param_types[1..]) |p_ty| {
+                if (try Type.fromInterned(p_ty).comptimeOnlySema(pt)) continue;
                 user_param_tys[user_param_n] = p_ty;
                 user_param_n += 1;
             }
