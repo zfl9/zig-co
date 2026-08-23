@@ -9,14 +9,13 @@
 #       只要源码保持旧语法（坑 4 的 .@"z_yield" 转义），zig2 就能编译新源码，
 #       无需重建 zig2 本身。
 #
-# 用法: build-fast.sh [llvmgen|native|llvm]
-#   llvmgen (默认): -Duse-llvm → 输出 build/stage3-llvmgen
-#       编译器"自身"由 LLVM 后端生成（Debug）。实测编译用户代码比 native 生成快 ~3 倍
-#       （9.4s vs 3.05s，见 docs/compiler-perf.md）——日常迭代主力。
-#       不传 -Denable-llvm → 生成的 zig 不带 LLVM 用户后端（用户代码仍走自研后端）。
+# 用法: build-fast.sh [llvm|llvmgen|native]
+#   llvm (默认)   : -Denable-llvm → 输出 build/stage3（LLVM 用户后端）
+#       z 的 x86_64 自研后端 + 可选 -fllvm LLVM 后端，功能覆盖 llvmgen 全部能力；
+#       增量编译实测比 llvmgen 更快（~4m vs ~6m）。日常迭代主力。
+#   llvmgen       : -Duse-llvm → 输出 build/stage3-llvmgen（编译器自身由 LLVM 后端生成，
+#       但不带 LLVM 用户后端，用户代码仍走自研后端）——纯 x86 场景对照用
 #   native        : 输出 build/stage3（自研后端生成自身）——对照/验证自研后端用
-#   llvm          : -Denable-llvm → 输出 build/stage3（LLVM 用户后端）——对照/验证
-#       LLVM 后端路径用（G4 验证），链接慢（-j6）
 #
 # 注意：
 #   - 不带 -fincremental（实测更慢：7m38s vs 5m05s，函数粒度分析在巨型文件上开销大）
@@ -29,12 +28,12 @@
 set -e
 cd "$(dirname "$0")/zig-src"
 
-MODE="${1:-llvmgen}"
+MODE="${1:-llvm}"
 case "$MODE" in
+    llvm)    PREFIX=build/stage3;         EXTRA="-Denable-llvm";;
     llvmgen) PREFIX=build/stage3-llvmgen; EXTRA="-Duse-llvm";;
     native)  PREFIX=build/stage3;         EXTRA="";;
-    llvm)    PREFIX=build/stage3;         EXTRA="-Denable-llvm";;
-    *) echo "usage: build-fast.sh [llvmgen|native|llvm]"; exit 1;;
+    *) echo "usage: build-fast.sh [llvm|llvmgen|native]"; exit 1;;
 esac
 # 并行度统一 -j6（实测 -j6/-j16 无差异，瓶颈是单文件重分析+链接；
 # -j6 对 8-16G 内存机器更友好）

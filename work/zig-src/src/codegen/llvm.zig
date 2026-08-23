@@ -4869,7 +4869,7 @@ pub const FuncGen = struct {
             const val: Builder.Value = switch (air_tags[@intFromEnum(inst)]) {
                 // zig fmt: off
                 .label_addr     => try self.airLabelAddr(inst),
-                .z_load_frame_root => unreachable, // z_fn computed goto: LLVM backend TODO
+                .z_load_frame_root => try self.airZLoadFrameRoot(inst),
                 .add            => try self.airAdd(inst, .normal),
                 .add_optimized  => try self.airAdd(inst, .fast),
                 .add_wrap       => try self.airAddWrap(inst),
@@ -5105,11 +5105,41 @@ pub const FuncGen = struct {
                 .switch_br       => return self.airSwitchBr(inst, false),
                 .loop_switch_br  => return self.airSwitchBr(inst, true),
                 .loop            => return self.airLoop(inst),
-                .label           => return self.airLabel(inst),
-                .indirect_jump   => return self.airIndirectJump(inst),
-                .ret             => return self.airRet(inst, false),
-                .ret_safe        => return self.airRet(inst, true),
-                .ret_load        => return self.airRetLoad(inst),
+                // z_fn computed goto：indirect_jump 后是否仍在本 body
+                // 有后续指令分两种场景：
+                //  ① 顶层 body：indirect_jump（派发/段尾保存）后跟同 body 的
+                //     label（resume 段起点）——必须 continue 继续翻译后续段
+                //     （上游 return 会退出 genBody 跳过一切——IR 实证：Entry
+                //     后 5 个 zlabel 块全空）。
+                //  ② 嵌套 poi body（driver %47 block 的 then/if 分支）：段尾
+                //     保存以 indirect_jump 结尾、无同 body 后续（下一指令在
+                //     外层）——return（该块已被 indirectbr 终结，无需尾终结）。
+                // 判据 = i+1 < body.len（本 body 是否还有后续指令）。
+                .label           => { try self.airLabel(inst); continue; },
+                .indirect_jump   => {
+                    try self.airIndirectJump(inst);
+                    if (i + 1 < body.len) continue;
+                    return;
+                },
+                // z_fn 布局里 ret 后可能直接跟同 body 的 label（取消/零值返回
+                // 路径入口，例：AIR %83 ret → %84 label → %85 ret）——该 label
+                // 是 indirectbr 目标，若因 return 跳过则块被创建而无内容（空
+                // 块无终结，LLVM broken module）。有后续则 continue。
+                .ret             => {
+                    try self.airRet(inst, false);
+                    if (i + 1 < body.len) continue;
+                    return;
+                },
+                .ret_safe        => {
+                    try self.airRet(inst, true);
+                    if (i + 1 < body.len) continue;
+                    return;
+                },
+                .ret_load        => {
+                    try self.airRetLoad(inst);
+                    if (i + 1 < body.len) continue;
+                    return;
+                },
                 .trap            => return self.airTrap(inst),
                 .unreach         => return self.airUnreach(inst),
 
@@ -5994,6 +6024,16 @@ pub const FuncGen = struct {
         const blk = self.wip.cursor.block.ptrConst(&self.wip);
         if (blk.instructions.items.len == 0) return false;
         return blk.instructions.items[blk.instructions.items.len - 1].isTerminatorWip(&self.wip);
+    }
+
+    /// z_fn computed goto: re-load the frame pointer (the self arg). LLVM
+    /// 语义：每次 resume 重入是独立函数调用——arg0（帧指针）每次调用都是
+    /// SSA fresh 值，无 x86 的 regalloc 槽残留问题（x86 的重入路径跳过
+    /// arg0 的装载，改从入口槽 stack_frame+0 重读）。直接返回 arg0 参数
+    /// 值——与 x86 "入口槽重读" 语义同一（每重入都是入口处的新帧指针）。
+    fn airZLoadFrameRoot(self: *FuncGen, inst: Air.Inst.Index) !Builder.Value {
+        _ = inst;
+        return self.args[0];
     }
 
     /// z_fn computed goto anchor: a basic block boundary. If the current

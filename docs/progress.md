@@ -1761,3 +1761,16 @@ leaf param 的传递/跳转路径）。
   - 修复：LazySrcLoc 新增 **node_offset_zspawn_target**（Zcu.zig 枚举+spanToLocation 分支：builtin_call 用 builtinCallParams(params[1])、call 系列防御性 fullCall、不足退回 node span）+ zirZSpawn 的 target 类报错改用 target_src
   - 验证：fail-spawn-not-zfn 报错 7:20→**7:34**（指向 plain，^ 精确覆盖 target 参数）
 - 全矩阵：**pass=90 fail=0 tests-fail_abort=0**（无回归）
+
+## V55：#3 多后端覆盖——LLVM 后端 z computed-goto 完整支持（2026-08-24）
+- 范围定案（用户拍板 2026-08-22）：**只需 x86_64 + LLVM** 后端；riscv64/sparc64/wasm/c/aarch64 的 4 指令组 TODO panic 保持
+- **llvm.zig z 指令实现盘点**：除 airZLoadFrameRoot 外其余（airLabel/airLabelAddr/airIndirectJump/z_label_blocks、airCondBr 递归等上游机制）已在位——LLVM 对 indirectbr+blockaddress 天然支持，是 x86 手写 jmp 的对应物
+- **airZLoadFrameRoot 实现**：`return self.args[0]`——LLVM resume=独立函数调用、SSA 参 0 每次 fresh（x86 需从入口槽重读 stack_frame+0；LLVM 无 regalloc 残留，语义等价）
+- **空块根因链（三轮实证）**：
+  1. **IR 实证**（--verbose-llvm-ir）：Entry 的 indirectbr targets=[zlabel..zlabel4] 全空——genBody 的 for 循环，`.label`/`.indirect_jump` 沿用上游惯例 `return` 退出——**indirect_jump 后同 body 的 label 及后续全部不翻译**（第一轮修复：label 无条件 continue、indirect_jump continue）
+  2. **回归**：ReleaseSafe emit 仍 broken——GENBODY-END 诊断（for 尾 unreachable 临时替换打印）实证 body=[47..52]/[65..69]（label_addr..bitcast..fieldptr..store..label_addr..indirect_jump 形态）=driver %47 block 的 then poi 尾——**嵌套 poi 的段尾保存以 indirect_jump 结尾、无同 body 后续**（下一指令在外层）——continue 使 for 走到末尾触发 unreachable——**修复：indirect_jump 判据 = `i+1 < body.len`（有后续=顶层 resume 段 → continue；无后续=嵌套 poi 尾 → return，块已由 indirectbr 终结）**
+  3. **再回归**：emit 报 OverflowOk/zlabel3 空——llvm-as 20 汇编实证 **zlabel3 空块**（driver 取消/零值返回路径入口）——根因：**AIR %83 ret 后紧跟 %84 label**（另一入口），ret 的 `return` 跳过 label 与 %85 ret——label_addr(%84)/indirectbr targets 引用它但块无内容——**修复：ret/ret_safe/ret_load 同判据**（有后续则 continue 继续翻译 label）
+- 全矩阵双验证（run-all.sh 扩展 --llvm 模式，见下）：**x86: pass=90 fail=0；llvm(-fllvm): pass=90 fail=0；tests-fail_abort=0**——demo-hello -fllvm Debug/ReleaseSafe 编译+运行 rt.result==13 ✓
+- **run-all.sh 扩展（用户提议落地）**：`--llvm` 用 build/stage3（带 LLVM）+ `-fllvm`；`--llvm2` 用 build/stage3 不带 -fllvm（x86 后端对照）；默认仍 stage3-llvmgen 纯 x86（--llvm 前）
+- **build-fast.sh 默认切换 llvm（用户拍板）**：`-Denable-llvm` 的 stage3 增量编译实测 ~4m（llvmgen ~6m）且功能覆盖 llvmgen（默认 x86 自研后端 + 可选 -fllvm）→ 默认 `MODE=llvm`；llvmgen 降级为纯 x86 对照；build-guide.md 同步
+- 诊断清理：GENBODY-END 临时打印移除（恢复上游 `unreachable`）
