@@ -8509,19 +8509,23 @@ fn zirZSpawn(
     const gpa = sema.gpa;
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
     const extra = sema.code.extraData(Zir.Inst.Call, inst_data.payload_index);
+    // target 相关报错定位到 @spawn 的 target 参数（call 节点 params[1]）——
+    // 消息说的是 target（函数引用）而非整个 @spawn（node_offset_call_func
+    // 指向 callee=@spawn 内置名——略偏）。
+    const target_src = block.src(.{ .node_offset_zspawn_target = inst_data.src_node });
 
     // 1. Callee must be a comptime-known z_fn.
-    const func_val = try sema.resolveDefinedValue(block, callee_src, func) orelse
-        return sema.fail(block, callee_src, "@spawn requires a comptime-known z_fn", .{});
+    const func_val = try sema.resolveDefinedValue(block, target_src, func) orelse
+        return sema.fail(block, target_src, "@spawn requires a comptime-known z_fn", .{});
     const val_idx = func_val.toIntern();
     switch (ip.indexToKey(val_idx)) {
         .func => {},
-        else => return sema.fail(block, callee_src, "@spawn target is not a z_fn", .{}),
+        else => return sema.fail(block, target_src, "@spawn target is not a z_fn", .{}),
     }
     const func_idx = val_idx;
     const fn_tracked = zcu.funcInfo(func_idx).zirBodyInstUnordered(ip);
     const frame_ty_idx = zcu.z_fn_frame_ty.get(@intFromEnum(fn_tracked)) orelse
-        return sema.fail(block, callee_src, "@spawn target is not a z_fn (frame type not found)", .{});
+        return sema.fail(block, target_src, "@spawn target is not a z_fn (frame type not found)", .{});
     const frame_ty = Type.fromInterned(frame_ty_idx);
     try frame_ty.resolveLayout(pt);
 
@@ -34296,12 +34300,12 @@ fn analyzeRef(
     return block.addBitCast(ptr_type, alloc);
 }
 
-/// Phase 1: reject local variables used across a suspend point (z_yield /
-/// z_call). The segment machinery replays each resume in a fresh actor call;
-/// a local defined before a suspend point does not exist on the replay path.
-/// (Frame locals — the ztask "task fields" equivalent — come in a later
-/// phase.) Only direct alloc references are checked (pointer chains escape
-/// the check for now).
+/// z_fn: 未提升（留栈）的 local 跨挂起使用拒绝。提升集合=scanZFnLocals
+/// 判据（简单/惰性可解复合类型）；留栈=推断类型或不可解类型（泛型实例化
+/// 等）。segment 机制每次 resume 在全新 actor 调用中重放；挂起前定义的栈
+/// local 在重放路径不存在。直接 alloc 引用在此拦截（更友好消息——不再
+/// 误称 "inferred-typed"，显式类型但不可解也会走到）；指针链逃逸由
+/// zCheckCrossSegmentUse（坑48）兜底。
 fn checkZFnCrossSuspendUse(
     sema: *Sema,
     block: *Block,
@@ -34312,7 +34316,7 @@ fn checkZFnCrossSuspendUse(
     if (sema.z_yield_seq == 0) return;
     const alloc_seq = sema.z_alloc_seq.get(ptr) orelse return;
     if (sema.z_yield_seq > alloc_seq) {
-        return sema.fail(block, src, "inferred-typed local used across a suspend point is not supported yet; give it an explicit type to lift it into the frame (e.g. `var x: T = ...`)", .{});
+        return sema.fail(block, src, "local used across a suspend point is not supported yet; bind it to a liftable explicit type (arrays/structs/optionals/pointers/error unions lift into the frame; generic instantiations do not) or avoid using it after the suspend point", .{});
     }
 }
 

@@ -1751,3 +1751,13 @@ leaf param 的传递/跳转路径）。
 - 测试迁移/新增：fail-locals-array→**tests/locals-array-cross-suspend**、fail-locals-struct→**tests/locals-struct-cross-suspend**（git mv），新增 **tests/locals-complex**（嵌套数组+可选+指针+错误联合组合）、**tests-fail/fail-locals-generic**（var b 需跨挂起修改以避开 zig "never mutated" 干扰）
 - **全矩阵验证：pass=90 fail=0 tests-fail_abort=0**（90=84 tests/ 含 complex + 6 tests-fail 优雅；tests/ 82→84 迁+2，tests-fail 7→6）
 - Sema.zig phase2 改动约 +211 行（三个惰性函数+两端判据+链传递修复），全部调试打印已移除
+
+## V54：#4 小项——错误消息措辞与 span 定位修正（2026-08-23）
+- **4a 复合 locals 拒绝消息误称 "inferred-typed local"**：checkZFnCrossSuspendUse（z_alloc_seq 表）实际拦的是**任何未提升（留栈）的 alloc**（phase2 后显式类型但不可解——泛型实例化——也走到）——称 "inferred-typed" 措辞误导；且 "give it an explicit type to lift" 建议已失效（显式类型不一定提升）。
+  - 新消息："local used across a suspend point is not supported yet; bind it to a liftable explicit type (arrays/structs/optionals/pointers/error unions lift into the frame; generic instantiations do not) or avoid using it after the suspend point"
+  - run-all.sh 判定不匹配消息文本（只判 rc/abort）→ 改措辞不影响判定；fail-cross-suspend-inferred 仍优雅拒绝
+- **4b @spawn 报错位置指向 @spawn 表达式而非 target**：node_offset_call_func 定位 call 的 callee（=@spawn 内置名，列 20）；消息 "@spawn target is not a z_fn" 却应指向 target 参数（plain）。
+  - 根因实证：@spawn 的 AST 节点 tag=**builtin_call**——fullCall 不支持（只认 call 系列）——V52 的 orelse fallback 走 nodeToSpan(@spawn)=列 20
+  - 修复：LazySrcLoc 新增 **node_offset_zspawn_target**（Zcu.zig 枚举+spanToLocation 分支：builtin_call 用 builtinCallParams(params[1])、call 系列防御性 fullCall、不足退回 node span）+ zirZSpawn 的 target 类报错改用 target_src
+  - 验证：fail-spawn-not-zfn 报错 7:20→**7:34**（指向 plain，^ 精确覆盖 target 参数）
+- 全矩阵：**pass=90 fail=0 tests-fail_abort=0**（无回归）

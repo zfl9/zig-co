@@ -1471,6 +1471,28 @@ pub const SrcLoc = struct {
                 const full = tree.fullCall(&buf, node) orelse return tree.nodeToSpan(node);
                 return tree.nodeToSpan(full.ast.fn_expr);
             },
+            .node_offset_zspawn_target => |node_off| {
+                const tree = try src_loc.file_scope.getTree(zcu);
+                const node = node_off.toAbsolute(src_loc.base_node);
+                // @spawn(alloc, target, args...) 的 AST 节点是 builtin_call（fullCall
+                // 不支持）——用 builtinCallParams；call 形态防御性兼容。
+                // target=参数 params[1]。params 不足退回 node span（不崩）。
+                switch (tree.nodeTag(node)) {
+                    .builtin_call, .builtin_call_comma, .builtin_call_two, .builtin_call_two_comma => {
+                        var buf: [2]Ast.Node.Index = undefined;
+                        const params = tree.builtinCallParams(&buf, node) orelse return tree.nodeToSpan(node);
+                        if (params.len < 2) return tree.nodeToSpan(node);
+                        return tree.nodeToSpan(params[1]);
+                    },
+                    .call_one, .call_one_comma, .call, .call_comma => {
+                        var buf: [1]Ast.Node.Index = undefined;
+                        const full = tree.fullCall(&buf, node) orelse return tree.nodeToSpan(node);
+                        if (full.ast.params.len < 2) return tree.nodeToSpan(node);
+                        return tree.nodeToSpan(full.ast.params[1]);
+                    },
+                    else => return tree.nodeToSpan(node),
+                }
+            },
             .node_offset_field_name => |node_off| {
                 const tree = try src_loc.file_scope.getTree(zcu);
                 const node = node_off.toAbsolute(src_loc.base_node);
@@ -2370,6 +2392,11 @@ pub const LazySrcLoc = struct {
         /// base node, which points to a function call AST node. Next, navigate
         /// to the callee expression.
         node_offset_call_func: Ast.Node.Offset,
+        /// z 扩展：@spawn 的 target 参数（call 节点的 params[1]）。报错
+        /// "@spawn target is not a z_fn" 应指向 target 引用（函数名）而非
+        /// 整个 @spawn 表达式（node_offset_call_func 定位的是 call 的
+        /// callee=@spawn 内置名——位置略偏）。
+        node_offset_zspawn_target: Ast.Node.Offset,
         /// The payload is offset from the containing base node.
         /// The source location points to the field name of:
         ///  * a field access expression (`a.b`), or
