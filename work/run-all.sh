@@ -33,7 +33,6 @@ summary_tmp="$OUT_DIR/_zrun_summary.tmp"
 
 for f in "$PROJ_ROOT"/tests/*.zig; do
     name=$(basename "$f" .zig)
-    [ "$name" = "plain-zig" ] && continue
     match_name "$name" || continue
     cl="$OUT_DIR/t_${name}.c.log"; rl="$OUT_DIR/t_${name}.r.log"
     if timeout "$CC_T" $Z build-exe "$f" -femit-bin="$OUT_DIR/t_$name" >"$cl" 2>&1; then
