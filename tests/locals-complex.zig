@@ -1,0 +1,20 @@
+const std = @import("std");
+// 复合 locals 组合形态跨挂起（phase2 全覆盖: 嵌套数组/可选/指针/错误联合）
+// 嵌套数组 [2][3]u32: array_type(2, array_type(3, u32))——elem 指令递归惰性解
+// ?u32: optional_type——*const u32: ptr_type——E!u32: error_union_type
+const Err = error{ Bad };
+z_fn worker() u32 {
+    var grid: [2][3]u32 = .{ .{ 1, 2, 3 }, .{ 4, 5, 6 } };
+    const opt: ?u32 = 7;
+    const p: *const u32 = &grid[0][2];
+    const eu: Err!u32 = 9;
+    @yield();
+    grid[1][1] += opt.? + p.*;
+    return grid[1][1] + (eu catch 0);
+}
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const rt = try @spawn(alloc, worker, .{});
+    _ = rt;
+}

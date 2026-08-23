@@ -1,6 +1,5 @@
 const std = @import("std");
-// 期望: 复合类型 locals(struct)跨挂起使用 → 编译拒绝
-// (phase 1: 仅简单类型提升帧槽; struct 留栈, 重放路径读不到)
+// 复合类型 locals(struct)跨挂起（phase2: decl_val 惰性 decl 类型分析提升帧槽）
 const Pair = struct { a: u32, b: u32 };
 z_fn worker() Pair {
     var p: Pair = .{ .a = 1, .b = 2 };

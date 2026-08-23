@@ -1802,6 +1802,161 @@ fn scanZCallTargets(
 }
 
 /// Pre-scan the body ZIR for explicitly typed local variable declarations
+/// 惰性类型指令解算（phase2 复合 locals 帧槽提升）：声明期 scanZFnLocals
+/// 时 inst_map 为空，复合类型表达式（指令 ref）无法走 resolveInst 的
+/// inst_map 查表——这里递归解算常见类型指令的操作数（常量直接取；指令
+/// 递归）、decl_val 触发惰性 decl 类型分析（官方机制，全局惰性），得到
+/// 完整类型。失败（依赖未分析的顺序前置指令——如 `[n]u32` 的 n 是 body
+/// 内指令、泛型实例化 call、sentinel/align/addrspace 附加等）→ null：
+/// 调用方留栈降级（phase1 行为），不产生错误消息——正常分析期仍会完整
+/// 分析该类型表达式。
+/// 分析期 zirAlloc/zirAllocMut 用同一函数做提升判据（两端一致：同输入
+/// 同输出，不依赖 inst_map——操作数常量直接 resolveType、decl_val 走
+/// lookup/ensure 而非 inst_map）。
+/// 数组/向量长度惰性读（声明期 inst_map 空，不能走 resolveInt 的 inst_map
+/// 查表）：AstGen 对数字字面量生成长度 .int 指令（直接读数据）；预置小整数
+/// 常量 ref（zero/one/four_u8 等）映射；其余（`[n]u32` 的 n 是 body 指令
+/// 引用——需前置分析）→ null（留栈降级）。
+fn zirLenLazy(sema: *Sema, ref: Zir.Inst.Ref) CompileError!?u64 {
+    const code = sema.code;
+    if (ref.toIndex()) |li| {
+        return switch (code.instructions.items(.tag)[@intFromEnum(li)]) {
+            .int => code.instructions.items(.data)[@intFromEnum(li)].int,
+            else => null,
+        };
+    }
+    return switch (ref) {
+        .zero, .zero_usize, .zero_u1, .zero_u8 => 0,
+        .one, .one_usize, .one_u1, .one_u8 => 1,
+        .four_u8 => 4,
+        else => null,
+    };
+}
+
+fn zirTypeRefLazy(sema: *Sema, block: *Block, src: LazySrcLoc, zir_ref: Zir.Inst.Ref) CompileError!?Type {
+    if (zir_ref.toIndex()) |inst| return try sema.zirTypeInstLazy(block, inst);
+    return try sema.resolveType(block, src, zir_ref);
+}
+
+fn zirTypeInstLazy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!?Type {
+    const code = sema.code;
+    const tags = code.instructions.items(.tag);
+    const datas = code.instructions.items(.data);
+    return switch (tags[@intFromEnum(inst)]) {
+        // 本版 ZIR 无 .get_type（类型表达式 AstGen 直接生成类型指令）。
+        // 普通名字的类型表达式（如 `var p: Pair`）comptimeExpr 生成
+        // block_comptime（comptime 求值块）——解包其 body 尾部（break_inline
+        // 的值=块结果，或单表达式指令）。
+        .block_comptime => blk: {
+            const inst_data = datas[@intFromEnum(inst)].pl_node;
+            const extra = code.extraData(Zir.Inst.BlockComptime, inst_data.payload_index);
+            const sub = code.bodySlice(extra.end, extra.data.body_len);
+            if (sub.len == 0) break :blk null;
+            const last = sub[sub.len - 1];
+            const result_ref: Zir.Inst.Ref = switch (tags[@intFromEnum(last)]) {
+                .break_inline, .@"break" => datas[@intFromEnum(last)].@"break".operand,
+                else => last.toRef(),
+            };
+            break :blk try sema.zirTypeRefLazy(
+                block,
+                block.nodeOffset(inst_data.src_node),
+                result_ref,
+            );
+        },
+        .decl_val => blk: {
+            const inst_data = datas[@intFromEnum(inst)].str_tok;
+            const pt = sema.pt;
+            const decl_name = try pt.zcu.intern_pool.getOrPutString(
+                sema.gpa,
+                pt.tid,
+                inst_data.get(code),
+                .no_embedded_nulls,
+            );
+            const src = block.tokenOffset(inst_data.src_tok);
+            // 惰性 decl 类型分析（官方 ensureNavResolved(.type)）：类型名
+            // （struct/union/enum 或类型别名）分析是全局惰性的、有缓存去重，
+            // 任意时点可触发；分析期重复调用直接返回缓存。
+            const nav = sema.lookupIdentifier(block, decl_name) catch {
+                break :blk null;
+            };
+            sema.ensureNavResolved(block, src, nav, .type) catch {
+                break :blk null;
+            };
+            // 官方机制：ensureNavResolved(.type) 保证 Nav.status 至少
+            // .type_resolved——若 .fully_resolved 则 typeOf 求值（值类型）。
+            const ip = &pt.zcu.intern_pool;
+            const nav_data = ip.getNav(nav);
+            if (nav_data.analysis != null and nav_data.status == .unresolved) break :blk null;
+            // decl_val 语义 = 引用 decl 的【值】——类型声明（`const Pair = struct{...}`）
+            // 的值是类型本身，用作局部变量类型。之前误用 typeOf()（=值的类型，对类型
+            // 声明是 .type —— comptime-only——错误留栈）；现在取值：fully_resolved
+            // 用 r.val（值本身=struct/类型），type_resolved 用 r.type。
+            const ty = switch (nav_data.status) {
+                .unresolved => break :blk null,
+                .type_resolved => |r| Type.fromInterned(r.type),
+                .fully_resolved => |r| Type.fromInterned(r.val),
+            };
+            if (ty.isGenericPoison()) break :blk null;
+            if (try ty.comptimeOnlySema(sema.pt)) break :blk null;
+            break :blk ty;
+        },
+        .array_type, .vector_type => blk: {
+            const inst_data = datas[@intFromEnum(inst)].pl_node;
+            const extra = code.extraData(Zir.Inst.Bin, inst_data.payload_index).data;
+            const src = block.nodeOffset(inst_data.src_node);
+            // len 不能走 resolveInt（声明期 inst_map 空会崩）——惰性读。
+            const len = (try sema.zirLenLazy(extra.lhs)) orelse break :blk null;
+            const elem_ty = (try sema.zirTypeRefLazy(block, src, extra.rhs)) orelse break :blk null;
+            if (tags[@intFromEnum(inst)] == .vector_type) {
+                break :blk try sema.pt.vectorType(.{ .len = @intCast(len), .child = elem_ty.toIntern() });
+            }
+            break :blk try sema.pt.arrayType(.{ .len = len, .child = elem_ty.toIntern() });
+        },
+        .array_type_sentinel => blk: {
+            // 哨兵值需 coerce/const 求值（惰性不可精确复刻）——留栈降级。
+            break :blk null;
+        },
+        .optional_type => blk: {
+            const un_node = datas[@intFromEnum(inst)].un_node;
+            const src = block.src(.{ .node_offset_un_op = un_node.src_node });
+            const child = (try sema.zirTypeRefLazy(block, src, un_node.operand)) orelse break :blk null;
+            if (child.zigTypeTag(sema.pt.zcu) == .@"opaque" or child.zigTypeTag(sema.pt.zcu) == .null) break :blk null;
+            break :blk try sema.pt.optionalType(child.toIntern());
+        },
+        .error_union_type => blk: {
+            const inst_data = datas[@intFromEnum(inst)].pl_node;
+            const extra = code.extraData(Zir.Inst.Bin, inst_data.payload_index).data;
+            const src = block.nodeOffset(inst_data.src_node);
+            const error_set = (try sema.zirTypeRefLazy(block, src, extra.lhs)) orelse break :blk null;
+            const payload = (try sema.zirTypeRefLazy(block, src, extra.rhs)) orelse break :blk null;
+            if (error_set.zigTypeTag(sema.pt.zcu) != .error_set) break :blk null;
+            break :blk try sema.pt.errorUnionType(error_set, payload);
+        },
+        .ptr_type => blk: {
+            const inst_data = datas[@intFromEnum(inst)].ptr_type;
+            // sentinel/align/addrspace/bit-range 附加操作数无法惰性复刻——留栈。
+            if (inst_data.flags.has_sentinel or inst_data.flags.has_align or
+                inst_data.flags.has_addrspace or inst_data.flags.has_bit_range) break :blk null;
+            const extra = code.extraData(Zir.Inst.PtrType, inst_data.payload_index);
+            const src = block.nodeOffset(extra.data.src_node);
+            const elem_ty = (try sema.zirTypeRefLazy(block, src, extra.data.elem_type)) orelse break :blk null;
+            const target = sema.pt.zcu.getTarget();
+            break :blk try sema.pt.ptrTypeSema(.{
+                .child = elem_ty.toIntern(),
+                .flags = .{
+                    .size = inst_data.size,
+                    .is_const = !inst_data.flags.is_mutable,
+                    .is_volatile = inst_data.flags.is_volatile,
+                    .is_allowzero = inst_data.flags.is_allowzero,
+                    // fn 指针 + avr 特例照官方；其余 generic（惰性不解析目标默认地址空间）。
+                    .address_space = if (elem_ty.zigTypeTag(sema.pt.zcu) == .@"fn" and target.cpu.arch == .avr) .flash else .generic,
+                },
+            });
+        },
+        else => null,
+    };
+}
+
 /// (`.alloc` / `.alloc_mut`, whose operand is a type expression). Their types
 /// become the frame's `locals` slots (cross-suspend locals; the segment
 /// machinery replays each resume in a fresh actor call, so stack locals do
@@ -1838,15 +1993,19 @@ fn scanZFnLocals(
             if (tag != .alloc and tag != .alloc_mut) return;
             const inst_data = sema2.code.instructions.items(.data)[@intFromEnum(zinst)].un_node;
             const ty_src = block2.src(.{ .node_offset_var_decl_ty = inst_data.src_node });
-            // Phase 1: only *simple* types are lifted into the frame — those
-            // whose ZIR operand is a constant ref (u32/bool/etc). A compound
-            // type expression ([4]u32, user struct, ...) is an instruction
-            // ref that has NOT been analyzed yet at declaration-scan time
-            // (inst_map is empty for it), so resolveType would hit the
-            // `inst_map.get(i).?` strong-unwrap crash. Keep those on the
-            // stack (must stay consistent with zirAlloc/zirAllocMut's lift
-            // criterion, which is now the same operand-form check).
-            if (inst_data.operand.toIndex() != null) return;
+            // phase2: 提升判据 = 常量 ref（简单类型：u32/bool/etc——直接
+            // resolveType）或惰性可解算的指令 ref（复合类型：[4]u32 的
+            // array_type、用户 struct 名的 decl_val 等——zirTypeInstLazy
+            // 递归解算，不依赖 inst_map）。失败（依赖未分析前置指令/泛型
+            // 实例化/sentinel 附加等）→ null → 留栈降级（phase1 行为）。
+            // 与 zirAlloc/zirAllocMut 的提升判据同函数同判据（两端一致）。
+            if (inst_data.operand.toIndex()) |type_inst| {
+                const ty = (try sema2.zirTypeInstLazy(block2, type_inst)) orelse return;
+                if (ty.isGenericPoison()) return;
+                if (try ty.comptimeOnlySema(sema2.pt)) return;
+                try ctx2.result.append(sema2.gpa, ty.toIntern());
+                return;
+            }
             const ty = sema2.resolveType(block2, ty_src, inst_data.operand) catch return;
             if (ty.isGenericPoison()) return;
             if (try ty.comptimeOnlySema(sema2.pt)) return;
@@ -3159,7 +3318,12 @@ fn zNotePromotedResolve(sema: *Sema, air_inst: Air.Inst.Ref) void {
         sema.z_resolve_hit_count += 1;
         return;
     }
-    if (sema.z_call_result_reloads.count() != 0 and (sema.zCallCurContains(air_inst) or sema.zIsDependentValue(air_inst))) {
+    // 2026-08-2x phase2 修复：去掉 z_call_result_reloads 非空门槛——依赖链传递
+    // （zIsDependentValue 查依赖表）在无 z_call 时也要激活。否则 const 复合
+    // 局部（如 &grid[i][j] 的取址链）的链式指令（elem_ptr→as_node）不登记，
+    // 段 1 边界重分析只覆盖链首，挂起后引用仍命中段 0 的旧 AIR（误报
+    // "value (air %N bitcast) used after a suspend point"）。
+    if (sema.zCallCurContains(air_inst) or sema.zIsDependentValue(air_inst)) {
         sema.z_resolve_hit_count += 1;
     }
 }
@@ -5539,13 +5703,18 @@ fn zirAlloc(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
         .child = var_ty.toIntern(),
         .flags = .{ .address_space = target_util.defaultAddressSpace(target, .local) },
     });
-    // z_fn: explicitly typed locals with a *simple* (constant-ref) type are
-    // lifted into the frame's `locals` slots (they survive suspend points;
-    // stack allocs would not exist on the replay path). Compound type
-    // expressions (instruction refs) stay on the stack — scanZFnLocals
-    // (declaration time) used the same operand-form check to build the
-    // frame's locals field, so the two must agree.
-    if (sema.func_is_z_fn and inst_data.operand.toIndex() == null) {
+    // z_fn: explicitly typed locals (simple constant-ref types *and*
+    // compound type expressions resolved by the same lazy resolver as
+    // scanZFnLocals — phase2) are lifted into the frame's `locals` slots
+    // (they survive suspend points; stack allocs would not exist on the
+    // replay path). The lift criterion is the same function as
+    // scanZFnLocals, so lift decisions and slot order agree everywhere.
+    // Inferred-type allocs stay on the stack.
+    const lift_ok = if (inst_data.operand.toIndex()) |type_inst|
+        (try sema.zirTypeInstLazy(block, type_inst)) != null
+    else
+        true;
+    if (sema.func_is_z_fn and lift_ok) {    // [zirAlloc]
         // 惰性播种（帧槽机制）：首个提升 alloc 现派生自己的槽指针
         // （frame.locals.l{i}），之后 zRedriveLocals 在 label 后批量
         // 重派生覆盖。修复：帧槽列表此前从未播种（z_local_ptrs 恒空）
@@ -5590,7 +5759,13 @@ fn zirAllocMut(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
         .child = var_ty.toIntern(),
         .flags = .{ .address_space = target_util.defaultAddressSpace(target, .local) },
     });
-    if (sema.func_is_z_fn and inst_data.operand.toIndex() == null) {
+    // (lift criterion identical to zirAlloc: same lazy resolver as
+    // scanZFnLocals — phase2; inferred-type allocs stay on the stack).
+    const lift_ok = if (inst_data.operand.toIndex()) |type_inst|
+        (try sema.zirTypeInstLazy(block, type_inst)) != null
+    else
+        true;
+    if (sema.func_is_z_fn and lift_ok) {
         if (sema.z_local_count >= sema.z_local_ptrs.items.len) {
             const new_ptr = try sema.zDeriveLocalPtr(block, ty_src, @intCast(sema.z_local_count));
             try sema.z_local_ptrs.append(sema.gpa, new_ptr);

@@ -1737,4 +1737,17 @@ leaf param 的传递/跳转路径）。
   3. **fail-resume-not-addressable 删除**：@spawn 改版后返回 *Task 指针（heap 分配地址稳定）——@resume(指针) 恒可寻址——"临时值不可寻址"检查不可达——测试作废
   4. **tests/ 注释术语统一**：z_spawn → @spawn（7 处）
 - 全局 grep 复查：tests/tests-fail 代码与注释零残留；docs 历史文档（progress/discussion/gap-analysis）保留（历史记录）
-- 全矩阵验证中（预期 pass=88、tests-fail_abort=0）
+- 全矩阵验证：**pass=88 fail=0 tests-fail_abort=0**（88=81 tests + 7 tests-fail 优雅）
+
+## V53：phase2 复合 locals 帧槽提升完成（惰性类型指令解算器）（2026-08-23）
+- 目标：复合类型 locals（数组/结构体/可选/指针/错误联合）跨 @yield 从栈提升为帧槽（阶段 1 只提升简单类型——复合类型留栈→跨挂起误拒）
+- **设计定案：惰性类型指令解算器**——声明期 scanZFnLocals 与分析期 zirAlloc/zirAllocMut **同一函数同判据**（不依赖 inst_map[声明期空会崩]）：
+  - `zirTypeRefLazy`：常量 ref 直 resolveType；指令 ref 递归 `zirTypeInstLazy`
+  - `zirTypeInstLazy`：tag 分派——`array_type`/`vector_type`（zirLenLazy 直读 .int 指令数据 + 惰性 elem）、`optional_type`、`error_union_type`、`ptr_type`（size 是 inst_data 直接字段）、`block_comptime`（body 尾部 break_inline.operand 或末指令递归）、`decl_val`（lookupIdentifier + ensureNavResolved(.type) + InternPool.getNav）
+  - `zirLenLazy`：数组/向量长度直读 .int 指令数据或预置常量（zero/one/four_u8），其余 null；resolveInt 内部走 inst_map（声明期空会崩）→ 长度不借它
+- **关键修复①（struct 命名字谜）**：decl_val 分支曾用 `nav_data.typeOf(ip)`＝值的**类型**（对类型声明是 .type——comptime-only——错误留栈）；改用**值本身**：`switch(status){ .fully_resolved=>r.val, .type_resolved=>r.type }`——struct 类型表达式提升成功（Pair 的 block_comptime 解包定位）
+- **关键修复②（const 取址链误报根治）**：`zNotePromotedResolve` 依赖链传递被 `z_call_result_reloads.count()!=0` 门槛挡住——无 z_call 时链断（`&grid[i][j]` 的 elem_ptr→as_node 链不登记）→ 段 1 边界重分析只覆盖链首 → 挂起后 `p.*` 仍引用段 0 的 AIR（误报 "value (air %N bitcast) used after a suspend point"）；去掉门槛让 zIsDependentValue（依赖表）独立激活链传递 → 链整体登记、段 1 顺序重分析（登记顺序=分析顺序）→ 通过（lcp1 二分实证：grid+opt 过、grid+ptr 拒、修复后全过）
+- **降级边界**（失败留栈不报错，行为=phase1）：array_type_sentinel、ptr 附加（sentinel/align/addrspace/bitrange）、泛型实例化（call 不在解算集）——fail-locals-generic 验证优雅拒绝（"value (air %16 alloc) used after..."）
+- 测试迁移/新增：fail-locals-array→**tests/locals-array-cross-suspend**、fail-locals-struct→**tests/locals-struct-cross-suspend**（git mv），新增 **tests/locals-complex**（嵌套数组+可选+指针+错误联合组合）、**tests-fail/fail-locals-generic**（var b 需跨挂起修改以避开 zig "never mutated" 干扰）
+- **全矩阵验证：pass=90 fail=0 tests-fail_abort=0**（90=84 tests/ 含 complex + 6 tests-fail 优雅；tests/ 82→84 迁+2，tests-fail 7→6）
+- Sema.zig phase2 改动约 +211 行（三个惰性函数+两端判据+链传递修复），全部调试打印已移除
