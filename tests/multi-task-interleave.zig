@@ -1,7 +1,7 @@
 const std = @import("std");
 // 多任务交错驱动(事件循环核心场景): 两个独立 root 帧交替 resume,
 // 各自挂起/完成互不干扰(children 槽/帧状态隔离)。
-// z_spawn 消耗每个任务的首次挂起; 信号序列:
+// @spawn 消耗每个任务的首次挂起; 信号序列:
 //   resume ra: a 第2挂起(0) → 'a'; resume rb: b 恢复→完成(1) → 'c';
 //   resume ra: a 恢复→完成(1) → 'b'。
 // out = 'a'+0 'b'+1 'a'+1 = "acb"

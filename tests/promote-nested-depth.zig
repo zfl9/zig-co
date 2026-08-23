@@ -10,7 +10,7 @@ z_fn mid() u32 {
     return 5;
 }
 z_fn worker() u32 {
-    const a = z_call leaf(3);   // 挂起 1(leaf 挂起被 z_spawn 消费)
+    const a = z_call leaf(3);   // 挂起 1(leaf 挂起被 @spawn 消费)
     const m = z_call mid();      // 挂起 2(mid 挂起被消费)
     @yield();                    // 挂起 3
     return a + m;

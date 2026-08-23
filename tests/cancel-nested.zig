@@ -22,7 +22,7 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, a, .{});
-    // z_spawn 消费 a 的首次挂起(leaf 的 @yield 在 a 首跑内被 z_call 循环消费)
+    // @spawn 消费 a 的首次挂起(leaf 的 @yield 在 a 首跑内被 z_call 循环消费)
     // s1: leaf 重跑 → z_call leaf2 构造 → leaf2 首跑 @yield 挂起
     // s2: leaf2 重跑完成 → leaf 取消检查(取消)→ a 取消检查(取消)→ 完成
     // s3: 已完成

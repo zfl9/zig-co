@@ -1724,3 +1724,17 @@ leaf param 的传递/跳转路径）。
 - /tmp/mix12d30.zig（n=30、两任务交替、循环内 z_call+@yield、z_fn 内 debug.print——曾经的 hang/污染形态）在 v49 编译器下：**cc=0 rr=0、ra=465 rb=465、无 hang**（r59 双双完成）
 - 结论：**v48 的循环头=z 段每轮刷新（zirLoop 预扫描+zirBlock 插入 zEnterResumeSegment）正是此前定论的"架构级方案"**——循环头 cond 不再依赖让出前 zig 栈 spill（lockStderrWriter 污染的保留槽），每轮从任务帧刷新 → mix12d hang 家族（含 stress-mix-everything）全部根治
 - 固化测试：**tests/zfn-print-multi.zig**（z_fn 内 debug.print 的多任务循环 z_call+@yield——通过）
+
+## V52：tests-fail 4 个非确定 abort 根治（z_spawn 旧语法残留清理）（2026-08-23）
+- 背景：tests-fail 4 个用例（fail-cross-suspend-inferred/plain-fn、fail-resume-not-addressable、fail-spawn-not-zfn）编译非确定 abort（134）——错误报告路径崩溃
+- 根因链：这 4 个是 **z_spawn→@spawn 改造（2026-08-21，用户拍板）的漏网之鱼**——仍写旧语法 `z_spawn worker()`（tokenizer/Parse/AstGen 已移除关键字）——ast-check 报语法错误（expected ';'）但 build-exe 的错误恢复路径把它们送进 Sema（zirZSpawn 参数计数 fail）→ 错误消息 span 渲染崩（Zcu.zig:1468 `tree.fullCall(node).?`——LazySrcLoc 编码错配 node 非 call 节点 → panic）→ 非确定 abort
+- 修复：
+  1. **Zcu.zig:1468 span 防御**：fullCall 失败 orelse 退回 node 自身 span（错误渲染不再崩）
+  2. **3 个 tests-fail 转 @spawn 新语法**（+ var→const）——恢复真实意图检查：
+     - fail-cross-suspend-inferred → "inferred-typed local used across a suspe..."（坑47 优雅拒绝 ✓）
+     - fail-cross-suspend-plain-fn → "value (air %15 call, def_seq=0) used aft..."（坑48 优雅拒绝 ✓）
+     - fail-spawn-not-zfn → "@spawn target is not a z_fn (frame type not found)" ✓
+  3. **fail-resume-not-addressable 删除**：@spawn 改版后返回 *Task 指针（heap 分配地址稳定）——@resume(指针) 恒可寻址——"临时值不可寻址"检查不可达——测试作废
+  4. **tests/ 注释术语统一**：z_spawn → @spawn（7 处）
+- 全局 grep 复查：tests/tests-fail 代码与注释零残留；docs 历史文档（progress/discussion/gap-analysis）保留（历史记录）
+- 全矩阵验证中（预期 pass=88、tests-fail_abort=0）

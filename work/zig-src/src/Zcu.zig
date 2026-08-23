@@ -1465,7 +1465,10 @@ pub const SrcLoc = struct {
                 const tree = try src_loc.file_scope.getTree(zcu);
                 const node = node_off.toAbsolute(src_loc.base_node);
                 var buf: [1]Ast.Node.Index = undefined;
-                const full = tree.fullCall(&buf, node).?;
+                // 防御（z 扩展 LazySrcLoc 兼容）：node 不是 call 节点时
+                // fullCall 返回 null——曾 panic（fail-spawn-not-zfn 的
+                // 错误渲染 abort）。退回 node 自身 span（位置略偏但不再崩）。
+                const full = tree.fullCall(&buf, node) orelse return tree.nodeToSpan(node);
                 return tree.nodeToSpan(full.ast.fn_expr);
             },
             .node_offset_field_name => |node_off| {

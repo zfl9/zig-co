@@ -1,5 +1,5 @@
 const std = @import("std");
-// 完成后重复 resume: z_spawn 消耗首次挂起 → s1=1(done); done 后
+// 完成后重复 resume: @spawn 消耗首次挂起 → s1=1(done); done 后
 // 信号保持 1(ldone 重入语义, 不重启任务)
 z_fn worker() u32 {
     @yield();

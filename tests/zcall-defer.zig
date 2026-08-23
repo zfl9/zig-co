@@ -10,7 +10,7 @@ z_fn leaf(v: u32) u32 {
 }
 z_fn worker() u32 {
     defer std.debug.print("d1 ", .{});
-    var a: u32 = z_call leaf(1);   // 挂起点 1(leaf 首次挂起被 z_spawn 消费)
+    var a: u32 = z_call leaf(1);   // 挂起点 1(leaf 首次挂起被 @spawn 消费)
     _ = &a;
     defer std.debug.print("d2 ", .{});
     const b = z_call leaf(2);      // 挂起点 2;b 不跨挂起(直接 return 使用)
