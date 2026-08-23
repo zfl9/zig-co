@@ -219,6 +219,16 @@ z_resolve_hit_count: u32 = 0,
 /// z_fn state: true while re-analyzing dependent instructions at a segment
 /// boundary (suppresses re-registration into z_call_dependents).
 z_reanalyzing: bool = false,
+    // z_fn: 块结果（catch/orelse 解包等）跨段使用时登记依赖并在【使用点】
+    // 立即触发重分析（zReanalyzeDependents）——块搬运到当前段，后续引用
+    // 命中新块；否则登记仅在后续边界重放（单挂起点场景边界已过→旧块残留
+    // → codegen 死值崩）。消费点=analyzeBodyInner 步进。
+    z_reanalyze_now: bool = false,
+    // z_fn: 跨段拒绝（zMayFailCrossSegmentUse 的 fail）标记——重分析路径
+    // （zReanalyzeDependents）的 catch 对普通 AnalysisFail（上下文漂移）吞掉
+    // 跳过，但【z 的跨段拒绝】必须传播（否则拒绝被吞→编译继续→codegen
+    // 死值崩）。zMayFail 设、zReanalyzeDependents catch 消费。
+    z_cross_seg_reject: bool = false,
 /// z_fn state: frame `z_results` slot pointers (prologue-derived, in the
 /// same order as the promoted z_call list).
 z_result_ptrs: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty,
@@ -3149,6 +3159,10 @@ fn analyzeBodyInner(
         map.putAssumeCapacity(inst, air_inst);
         try sema.zMayFailCrossSegmentUse(block, inst);
         try sema.zRegisterDependent(inst, tags[@intFromEnum(inst)], air_inst);
+        if (sema.z_reanalyze_now) {
+            sema.z_reanalyze_now = false;
+            try sema.zReanalyzeDependents(block);
+        }
         i += 1;
     }
 }
@@ -3182,7 +3196,7 @@ pub fn resolveInst(sema: *Sema, zir_ref: Zir.Inst.Ref) !Air.Inst.Ref {
         // inst_map entries were redirected to fresh reloads defined in the
         // current segment). Unregistered defs (z infra instructions) are
         // also exempt.
-        sema.zCheckCrossSegmentUse(i, air_inst);
+        try sema.zCheckCrossSegmentUse(i, air_inst);
         sema.zNotePromotedResolve(air_inst);
         return air_inst;
     }
@@ -3272,7 +3286,7 @@ fn zRegisterFrameLoadReload(sema: *Sema, inst: Zir.Inst.Index, ptr: Air.Inst.Ref
 /// 无恢复机制（生产者是死指令），继续用会读到垃圾（x86_64 曾 genSetReg panic）。
 /// 注意：框架层豁免由 zReloadZCallResults（载荷）/帧槽 prologue 派生承载，
 /// 与依赖表登记（zRegisterDependent）共同构成"有恢复机制"的闭包。
-fn zCheckCrossSegmentUse(sema: *Sema, zir_inst: Zir.Inst.Index, air_inst: Air.Inst.Ref) void {
+fn zCheckCrossSegmentUse(sema: *Sema, zir_inst: Zir.Inst.Index, air_inst: Air.Inst.Ref) CompileError!void {
     if (!sema.func_is_z_fn or sema.z_yield_seq == 0 or sema.z_reanalyzing) return;
     if (sema.z_cross_seg_use != null) return;
     const ai = air_inst.toIndex() orelse return;
@@ -3295,6 +3309,17 @@ fn zCheckCrossSegmentUse(sema: *Sema, zir_inst: Zir.Inst.Index, air_inst: Air.In
     }
     if (sema.z_inst_seq.get(ai)) |def_seq| {
         if (def_seq < sema.z_yield_seq) {
+            if (tag == .block) {
+                // 块结果（catch/orelse 解包、if 值承载等）跨段：无挂起子树块
+                // → 登记依赖（段边界重分析重新生成块=搬运到新段=支持）；
+                // 含挂起子树（块内 @yield/z_call）→ 重分析会双执行子树 →
+                // 友好拒绝（提示显式类型 var 提升进帧）。
+                if (!try sema.zBlockBodyHasSuspend(zir_inst)) {
+                    try sema.z_call_dependents.append(sema.gpa, .{ .code = @intFromPtr(sema.code.instructions.items(.tag).ptr), .inst = zir_inst });
+                    sema.z_reanalyze_now = true; // 使用点立即重分析（块搬运到当前段）
+                    return; // 已登记：重分析承载搬运，不再拦
+                }
+            }
             sema.z_cross_seg_use = ai;
         }
     }
@@ -3334,7 +3359,14 @@ fn zNotePromotedResolve(sema: *Sema, air_inst: Air.Inst.Ref) void {
 /// 刷新，重分析它们会重复挂起机制。
 fn zRegisterDependent(sema: *Sema, inst: Zir.Inst.Index, tag: Zir.Inst.Tag, air_inst: Air.Inst.Ref) CompileError!void {
     if (sema.z_resolve_hit_count == 0) return;
-    sema.z_resolve_hit_count = 0;
+    // 命中计数在【真正登记落地时】清零（坑：catch/orelse 解包结果跨段）。
+    // 保持命中穿过复合指令（block/condbr/loop/switch/catch——它们本身豁免
+    // 登记）——否则命中提升值后的第一条指令若恰是复合（catch 解包的块内
+    // condbr），计数被抹掉，块结果（解包值）永远轮不到登记 → 跨段使用
+    // 时无重分析搬运 → codegen 读到已释放的旧块（ZFN dead-track 崩）。
+    // 复合指令内部自身不登记（子树重放双执行风险），但块结果的 block 指令
+    // 走 .block 分支（zBlockBodyHasSuspend 无挂起则登记）——命中因此必须
+    // 活到块结果登记那一刻。
     if (sema.z_reanalyzing) return;
     if (sema.z_fn_code != @intFromPtr(sema.code.instructions.items(.tag).ptr)) return;
     // 类型结果不登记：类型是编译期常量（可重新生成/跨段安全），重放进表会
@@ -3371,11 +3403,62 @@ fn zRegisterDependent(sema: *Sema, inst: Zir.Inst.Index, tag: Zir.Inst.Tag, air_
     // 指令内部的叶子指令各自登记（消费提升值时），子树重放由叶子重分析
     // 承载；复合体本身在重放路径不重新执行（重放从恢复 label 进入）。
     switch (tag) {
-        .block, .block_comptime, .condbr, .condbr_inline, .loop, .switch_block,
+        // 例外（坑：catch/orelse 解包结果跨段——ZFN dead-track 崩）：普通
+        // block（值承载：`x catch 7` / `x orelse 9` 的解包结果块）无挂起子树
+        // 时**登记**依赖——其块结果跨段使用时由重分析搬运（纯值块重分析=安全
+        // 重新生成块 AIR，输入=reload 后的提升 z_call 结果，无双重执行）。
+        // 含挂起子树（块内 @yield/z_call）的块仍豁免（重分析=子树双执行）。
+        .block, .block_comptime => {
+            if (try sema.zBlockBodyHasSuspend(inst)) return;
+        },
+        .condbr, .condbr_inline, .loop, .switch_block,
         .switch_block_err_union, .try_ptr, .suspend_block => return,
         else => {},
     }
+    sema.z_resolve_hit_count = 0;
     try sema.z_call_dependents.append(sema.gpa, .{ .code = @intFromPtr(sema.code.instructions.items(.tag).ptr), .inst = inst });
+}
+
+/// z_fn: block（或 block_comptime）的 ZIR 子树是否含挂起指令（@yield 的
+/// suspend_block 或 z_call）——含则其重分析会重新生成子树（运行时双执行），
+/// 不能登记为跨段依赖；纯值块（catch/orelse 解包结果、普通 if 等无挂起）
+/// 登记后由段边界重分析搬运块结果到新段（坑：value-block cross-segment）。
+fn zBlockBodyHasSuspend(sema: *Sema, inst: Zir.Inst.Index) CompileError!bool {
+    const code = &sema.code;
+    const inst_data = code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
+    const extra = code.extraData(Zir.Inst.Block, inst_data.payload_index);
+    const body = code.bodySlice(extra.end, extra.data.body_len);
+    var found = false;
+    const Ctx = struct { found: *bool };
+    var ctx = Ctx{ .found = &found };
+    var defers: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    defer defers.deinit(sema.gpa);
+    try zWalkBodyInsts(sema, body, &defers, 0, null, &ctx, struct {
+        fn cb(
+            sema2: *Sema,
+            ctx2: *Ctx,
+            zinst: Zir.Inst.Index,
+            depth: u32,
+        ) CompileError!void {
+            _ = depth;
+            const tags = sema2.code.instructions.items(.tag);
+            const ztag = tags[@intFromEnum(zinst)];
+            switch (ztag) {
+                .suspend_block => {
+                    ctx2.found.* = true;
+                },
+                .call => {
+                    const call_data = sema2.code.instructions.items(.data)[@intFromEnum(zinst)].pl_node;
+                    const call_extra = sema2.code.extraData(Zir.Inst.Call, call_data.payload_index);
+                    if (@as(std.builtin.CallModifier, @enumFromInt(call_extra.data.flags.packed_modifier)) == .z_call_kw) {
+                        ctx2.found.* = true;
+                    }
+                },
+                else => {},
+            }
+        }
+    }.cb);
+    return found;
 }
 
 /// z_fn 提升/重载机制 · 消费层（analyzeBodyInner）：把 resolveInst 标记的
@@ -3386,6 +3469,7 @@ fn zMayFailCrossSegmentUse(sema: *Sema, block: *Block, inst: Zir.Inst.Index) Com
     const src = try sema.zInstSrc(block, inst);
     const bad_tag = sema.air_instructions.items(.tag)[@intFromEnum(bad_ai)];
     const bad_seq = sema.z_inst_seq.get(bad_ai);
+    sema.z_cross_seg_reject = true; // 重分析 catch 不吞（见 zReanalyzeDependents）
     return sema.fail(block, src, "value (air %{d} {s}, def_seq={any}) used after a suspend point (zir inst {d}, yield_seq {d}) would be lost on resume (it has no frame slot); bind it to an explicit-typed variable to lift it into the frame, or use a z_call result", .{ @intFromEnum(bad_ai), @tagName(bad_tag), bad_seq, @intFromEnum(inst), sema.z_yield_seq });
 }
 
@@ -3415,6 +3499,12 @@ fn zReanalyzeDependents(sema: *Sema, block: *Block) CompileError!void {
         if (dep.code != cur_code) continue;
         sema.analyzeBodyInner(block, &.{dep.inst}) catch |err| switch (err) {
             error.AnalysisFail => {
+                // z 的跨段拒绝（z_cross_seg_reject）：必须传播（否则拒绝被吞→
+                // 编译继续→codegen 读到已释放旧块崩）。
+                if (sema.z_cross_seg_reject) {
+                    sema.z_cross_seg_reject = false;
+                    return err;
+                }
                 // 依赖指令在首次分析已成功；重放失败是"上下文漂移"（跨段引用的
                 // 指令在重放段已设值，如类型前向引用解析到 field_call 结果）。
                 // 该指令的值要么是死值（不参与重放路径，如 while 条件），要么
@@ -3587,7 +3677,9 @@ fn genericPoisonReason(sema: *Sema, block: *Block, ref: Zir.Inst.Ref) GenericPoi
                 // There are two cases here: the pointer type may already have been
                 // generic poison, or it may have been an anyopaque pointer.
                 const un_node = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
-                const operand_ref = try sema.resolveInst(un_node.operand);
+                // z_fn 交叉引用（跨段检查）使 resolveInst 可能返回错误——语义
+                // 回溯仅用于报错描述，出错时退回 unknown（与上游一致）。
+                const operand_ref = sema.resolveInst(un_node.operand) catch return .unknown;
                 const operand_val = operand_ref.toInterned() orelse return .unknown;
                 if (operand_val == .generic_poison_type) {
                     // The pointer was generic poison - keep looking.
@@ -7429,6 +7521,12 @@ fn zirBlock(sema: *Sema, parent_block: *Block, inst: Zir.Inst.Index) CompileErro
         .tag = .block,
         .data = undefined,
     });
+    // z_fn: block 指令直接 append（不走 addInstAsIndex），但必须记录定义段
+    // （z_inst_seq）——否则块结果（catch/orelse 解包、if 值等）跨段使用时
+    // zCheckCrossSegmentUse 的 def_seq 检查拿到 null → 漏拦 → codegen 读到
+    // 已释放的旧块（ZFN dead-track 崩）。记录后跨段检查可达：无挂起子树块
+    // 登记依赖（段边界重分析搬运=支持），含挂起子树块友好拒绝。
+    if (sema.func_is_z_fn) try sema.z_inst_seq.put(gpa, block_inst, sema.z_yield_seq);
 
     var label: Block.Label = .{
         .zir_block = inst,

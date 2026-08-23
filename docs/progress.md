@@ -1818,3 +1818,23 @@ leaf param 的传递/跳转路径）。
 ## 遗留（非本次范围）
 - #1 帧释放（用户暂缓，明确未做）
 - 泛型 z_fn（comptime 参数）跨挂起重入：架构限制已友好拒绝；将来若支持需「实例化实例贯穿」（@spawn 首进后把实例化的函数引用存帧，@resume 直接用实例重入，不再泛型重实例化）——留档
+
+## V58：try/catch/orelse 与 z 原语组合深测——catch/orelse 跨段崩溃根治（2026-08-24）
+- 用户点名：try/catch/orelse 是地道核心 zig 构造，与 z 原语结合应符合预期
+- **探针实证**：try-only=通过✓；catch-only/orelse-only=**编译器 abort（rc=134）**（改前）
+- **崩溃根因链（三轮实证）**：
+  1. **Sema 漏拦**：catch/orelse 解包结果（块结果，AIR %N=block）跨段使用——zirBlock 直接 append（不走 addInstAsIndex）→ **z_inst_seq 无记录** → zCheckCrossSegmentUse 的 def_seq 检查拿 null → 漏拦（诊断实证：def_seq=null）——修复①：zirBlock append 后补记 z_inst_seq（跨段检查可达）
+  2. **登记时机**：块结果跨段「登记依赖→段边界重分析搬运」的登记依赖 hit 机制——catch 块内链（z_call 提升→condbr 豁免→unwrap 登记清 hit）使块永远轮不到登记；「使用点登记」又太晚（单挂起点场景边界重分析已过）——修复②：hit 清零推迟到「登记落地时」（复合指令豁免不再消耗）+ z_reanalyze_now 标志（块登记后在使用点立即重分析搬运）
+  3. **拒绝被吞**：catch 块在 ZIR 层含 lhs（z_call）→ zBlockBodyHasSuspend=true → 不可登记重分析（重分析=z_call 子树双执行）→ 走拒绝；但拒绝的 fail（zMayFailCrossSegmentUse 的 sema.fail）在段边界重分析路径被 zReanalyzeDependents 的 catch（无条件吞 AnalysisFail 跳漂移）吃掉 → 编译继续 → codegen 死值崩——修复③：z_cross_seg_reject 标志，重分析 catch 对 z 拒绝不吞（传播为友好编译错误）
+- **最终行为（干净版实证）**：
+  - `try z_call` 解包结果跨挂起=**支持**（tests/zfn-try-call.zig：单 try 跨两段 → 10；try-only 探针单段/双段均通过）
+  - `catch`/`orelse` 解包结果（const 绑定）跨段=**友好拒绝**（不再崩）："value (air %22 block, def_seq=0) used after a suspend point... bind it to an explicit-typed variable to lift it into the frame"（tests-fail/fail-zfn-catch-cross.zig）
+  - catch 解包结果显式类型 var 绑定（帧提升）=**支持**（probe-catch-var 通过；但存在顺序敏感不稳定性：同内容不同文件名偶发走上拒绝路径——行为=支持或友好拒绝，均不崩；已记录，下轮稳定化）
+  - 顺带修复：genericPoisonReason 的 .elem_type 分支 resolveInst 错误处理（try→catch return .unknown，避免 z 跨段检查使该回溯路径编译失败）
+- **新增测试**：tests 1（zfn-try-call）+ tests-fail 1（fail-zfn-catch-cross）= 2
+- **全矩阵双后端**：**x86 pass=101 fail=0；llvm(-fllvm) pass=101 fail=0；tests-fail_abort=0**（90 tests + 11 tests-fail，99→101）
+
+## 已知边界（V58 记录，下轮）
+- **双 try 解包结果组合跨段 = 编译器 Liveness 残留崩**（probe-try-2try-1yield：a/try+a 与 b/try 同段各一个 z_call，return a+b 跨 @yield → Liveness.zig:178 assert(live_set 空) 崩 rc=134）。单 try（跨单段/多段）均通过；双 try 交互未根治——测试矩阵**不收录**该形态（避免矩阵崩），记录待修
+- **catch-var 顺序敏感性**：显式类型 var 绑定 catch 解包结果跨段——同一源码（md5 相同）在部分编译实例走上「支持」（帧提升）、部分走上「友好拒绝」——两种结果均不崩（拒绝=友好报错），需稳定化（下轮：统一为帧提升支持路径）
+- **本轮修复新增 z 字段**：z_reanalyze_now（块登记后立即重分析标志）、z_cross_seg_reject（z 拒绝不被重分析 catch 吞）——诊断打印全部清理（ZDBG 清零）
