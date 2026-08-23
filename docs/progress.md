@@ -1774,3 +1774,24 @@ leaf param 的传递/跳转路径）。
 - **run-all.sh 扩展（用户提议落地）**：`--llvm` 用 build/stage3（带 LLVM）+ `-fllvm`；`--llvm2` 用 build/stage3 不带 -fllvm（x86 后端对照）；默认仍 stage3-llvmgen 纯 x86（--llvm 前）
 - **build-fast.sh 默认切换 llvm（用户拍板）**：`-Denable-llvm` 的 stage3 增量编译实测 ~4m（llvmgen ~6m）且功能覆盖 llvmgen（默认 x86 自研后端 + 可选 -fllvm）→ 默认 `MODE=llvm`；llvmgen 降级为纯 x86 对照；build-guide.md 同步
 - 诊断清理：GENBODY-END 临时打印移除（恢复上游 `unreachable`）
+
+## V56：async 应用场景盘点补齐（错误联合/泛型/递归缺口）（2026-08-24）
+- 背景：按用户要求对照 async/await 生产场景盘点测试矩阵——发现 3 个未覆盖场景，逐项实证
+- **功能新增：z_fn 错误联合返回值**（tests/zfn-error-union.zig）
+  - z_fn half(id) anyerror!u32 跨挂起：编译+运行通过（rt.result 用 if/else 解包错误联合）
+  - 改前：`!u32`（inferred）与 `anyerror!u32` 均无记录——@spawn 处报误导的 "not a z_fn (frame type not found)"
+  - 根因：zirFnDecl 的 **inferred_error_set 分支没有 is_z_fn 的 frame 合成**（只在非 inferred 分支有合成逻辑）
+- **修复①：comptime 参数过滤出 frame 槽**（Sema 两处）
+  - 泛型 z_fn（comptime T + []const T）：改前编译器**崩溃**（rc=134：resolveStructLayout 对 abiSize(generic_poison) 的 unreachable panic；且 comptime 参数本身无布局）
+  - synthesizeZFnFrameType 调用处：过滤 comptime 参数（user_param_tys 只留运行时参数）
+  - zirZSpawn 参数 store 循环：comptime 参数跳过帧槽 store（值仍进 args 传首进 analyzeCall），帧槽编号用运行时累计序号（param_slot），与合成端一致
+  - 一致性：zirZCall 恢复段传参 p{arg_index} 编号同样按运行时累计（恢复段泛型 z_call 属深组合，槽缺失时优雅报错而非崩）
+- **修复②：泛型 z_fn 声明期优雅拒绝**（修复①后 []const T 仍是 generic_poison 不可布局）
+  - 声明期检查：任一用户参数类型 isGenericPoison → 优雅错误 "z_fn with comptime-dependent (generic) parameters is not supported yet..."（指向 z_fn 声明）
+  - 与既有降级边界一致（泛型实例化本就留栈/降级，fail-locals-generic）
+- **修复③：inferred error set 返回值声明期优雅拒绝**
+  - `!u32` → 声明期报 "z_fn with inferred error set return (!T) is not supported yet; use an explicit error set (e.g. anyerror!T)..."（不再在 @spawn 处误导报 "not a z_fn"）
+- **递归 z_fn 确认**：z_call 调自身 → frame 声明期合成内嵌自身=递归类型不可布局 → 优雅拒绝（"dependency loop detected"，不崩）——固化 tests-fail
+- 新增：tests/zfn-error-union.zig（功能）；tests-fail/fail-zfn-generic-param.zig、fail-zfn-inferred-ret.zig、fail-zfn-recursive.zig（优雅拒绝验证）
+- **全矩阵双后端（新构建）**：x86 pass=94 fail=0；llvm(-fllvm) pass=94 fail=0；tests-fail_abort=0（85 tests + 9 tests-fail）
+- 目录清理：work/zig-src/.zig-cache（40G zig2 增量缓存）已删——项目 42G→2.0G；下次 build-fast.sh 为全量重编（之后恢复增量），build/stage3 等 2.0G 保留（用户确认不继续清理）

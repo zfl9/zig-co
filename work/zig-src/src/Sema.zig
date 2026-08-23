@@ -8651,6 +8651,11 @@ fn zirZSpawn(
 
     const args = try sema.arena.alloc(Air.Inst.Ref, args_len);
     args[0] = frame_ptr;
+    // comptime args (types/compile-time values) are evaluated into `args`
+    // for the first actor call but have no runtime slot in frame.params
+    // (synthesizeZFnFrameType filters them; a `type` slot is un-layoutable).
+    // The frame slot numbering therefore counts runtime params only.
+    var param_slot: u32 = 0;
     for (0..user_params) |arg_index| {
         const body_start = @intFromEnum(args_body[arg_index]);
         const body_end = @intFromEnum(args_body[arg_index + 1]);
@@ -8660,10 +8665,13 @@ fn zirZSpawn(
         sema.inst_map.putAssumeCapacity(inst, Air.internedToRef(param_ty.toIntern()));
         const arg_ref = try sema.resolveInlineBody(&else_block, arg_body, inst);
 
-        const p_name = try std.fmt.allocPrint(sema.arena, "p{d}", .{arg_index});
-        const p_str = try ip.getOrPutString(gpa, pt.tid, p_name, .no_embedded_nulls);
-        const p_ptr = try sema.structFieldPtr(&else_block, call_src, params_ptr, p_str, call_src, params_ty, true);
-        try sema.storePtr2(&else_block, call_src, p_ptr, call_src, arg_ref, call_src, .store);
+        if (!fn_ty_info.paramIsComptime(@intCast(arg_index + 1))) {
+            const p_name = try std.fmt.allocPrint(sema.arena, "p{d}", .{param_slot});
+            const p_str = try ip.getOrPutString(gpa, pt.tid, p_name, .no_embedded_nulls);
+            const p_ptr = try sema.structFieldPtr(&else_block, call_src, params_ptr, p_str, call_src, params_ty, true);
+            try sema.storePtr2(&else_block, call_src, p_ptr, call_src, arg_ref, call_src, .store);
+            param_slot += 1;
+        }
 
         args[arg_index + 1] = arg_ref;
     }
@@ -11559,6 +11567,14 @@ fn funcCommon(
 
     if (inferred_error_set) {
         assert(has_body);
+        // z_fn: an inferred error set (!T) has no concrete layout until the
+        // body is analyzed, but the frame's result slot is synthesized at
+        // declaration time — reject here (friendly, at the function
+        // declaration) instead of a misleading "frame type not found" at the
+        // @spawn/@cancel call site.
+        if (is_z_fn) {
+            return sema.fail(block, func_src, "z_fn with inferred error set return (!T) is not supported yet; use an explicit error set (e.g. anyerror!T): the frame's result slot needs a concrete layout at declaration time", .{});
+        }
         if (!ret_poison)
             try sema.validateErrorUnionPayloadType(block, bare_return_type, ret_ty_src);
         const func_index = try ip.getFuncDeclIes(gpa, pt.tid, .{
@@ -11622,6 +11638,16 @@ fn funcCommon(
         // z_fn: synthesize the frame type now (declaration analysis time), so
         // that @spawn / z_call can look it up when analyzing calls.
         if (is_z_fn) {
+            // Generic/comptime-dependent params: the frame is synthesized at
+            // declaration time, but a comptime-dependent parameter type is
+            // generic poison until instantiation — it has no layout yet, and
+            // resolveStructLayout would hit abiSize(generic_poison) panic.
+            // Reject at declaration time (friendly error) instead.
+            for (param_types[1..]) |p_ty| {
+                if (Type.fromInterned(p_ty).isGenericPoison()) {
+                    return sema.fail(block, func_src, "z_fn with comptime-dependent (generic) parameters is not supported yet: the frame type is synthesized at declaration time, and a comptime-dependent parameter type (e.g. []const T) has no layout until instantiation", .{});
+                }
+            }
             const z_user_ret = z_user_ret_ty.toIntern();
             // Pre-scan the body for z_call targets so the frame type can embed
             // the children slots (each target's frame type). Resolving the
@@ -11635,11 +11661,24 @@ fn funcCommon(
             const promotions = try scanZCallPromotions(sema, block, func_inst);
             try zcu.z_fn_promoted_tys.put(gpa, @intFromEnum(fn_tracked), promotions.tys);
             try zcu.z_fn_promoted_zcalls.put(gpa, @intFromEnum(fn_tracked), promotions.indices);
+            // comptime params (compile-time types/values) have no runtime
+            // slot: a `type` field in the frame would be un-layoutable
+            // (resolveStructLayout assert a != .none — 崩现场). Filter them
+            // out; the frame slot numbering then matches the runtime-only
+            // index used by zirZSpawn's parameter store and zirZCall's
+            // resume-segment param reload (both skip comptime args).
+            const user_param_tys = try sema.arena.alloc(InternPool.Index, param_types.len - 1);
+            var user_param_n: usize = 0;
+            for (param_types[1..], 1..) |p_ty, p_idx| {
+                if (@as(u1, @truncate(comptime_bits >> @intCast(p_idx))) != 0) continue;
+                user_param_tys[user_param_n] = p_ty;
+                user_param_n += 1;
+            }
             const frame_ty = try synthesizeZFnFrameType(
                 sema,
                 block,
                 func_inst,
-                param_types[1..], // skip self (*anyopaque)
+                user_param_tys[0..user_param_n], // skip self + comptime
                 z_user_ret,
                 child_frame_tys,
                 local_tys,
