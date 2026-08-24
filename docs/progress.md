@@ -3,6 +3,55 @@
 > 阶段目标：实现 z 家族四原语（z_fn / z_yield / z_call / z_spawn）+ 帧类型 + AIR 状态机，
 > 后端零改动。每步：代码 → 编译验证 → 记录 → git 提交。
 
+---
+
+## 当前遗留总览（2026-08-24 checkpoint，双后端 101/101 全绿基础上）
+
+> 基线：x86 自研后端 pass=101 fail=0；llvm(-fllvm) pass=101 fail=0；tests-fail_abort=0。
+> 下文 B=待处理 Bug，T=测试缺口，F=设计/功能待办。
+
+### 一、待处理 Bug（编译器缺陷）
+
+| # | 现象 | 状态/根因 | 修复方向 |
+|---|---|---|---|
+| **B1** | **双 try 解包结果组合跨段 → Liveness 残留崩**（a/try z_call 与 b/try z_call 同段，return a+b 跨 @yield → Liveness.zig:178 assert 崩 rc=134） | V58 已知边界，**矩阵不收录**该形态。单 try（跨单段/多段）通过；双 try 交互未根治 | 下轮专题（probe-try-2try-1yield 复现） |
+| **B2** | **catch-var 顺序敏感性**：显式类型 var 绑定 catch 解包结果跨段，同一源码不同编译实例随机走「支持（帧提升）」或「友好拒绝」 | 两种结果均不崩，行为不确定。V58 记"下轮：统一为帧提升支持路径" | 稳定化为唯一路径 |
+| **B3** | **bug#3：`while c : (cont)` + 复合 locals + 循环后挂起 → 分析器崩**（zirBreak 块链断裂，多线程错误漂移） | 2026-08-22 记录。修复方向 (a)=phase2 复合 locals 提升**已在 V53 实现**——但未复测该用例是否已被覆盖 | 复测 /tmp/lc2a.zig 确认 |
+| B4 | 坑 35 检查项：z_call 的 seq++ 时机与 alloc 登记顺序（var a = z_call leaf() 时 a 的登记 seq 是否应为 1） | 2026-08-21 记录，未定论（后续重构大概率已覆盖） | 低优先级验证 |
+| B5 | 坑 50 残余：派生链槽位不止 0x8（通用修复需遍历） | 2026-08-21 记录，值与断言不受影响；已被 z_load_frame_root 专用槽（V40）取代 | 清理确认 |
+
+### 二、测试缺口（场景未覆盖/未固化）
+
+| # | 缺口 | 阻塞原因 |
+|---|---|---|
+| **T1** | 双 try 解包组合跨段测试 | 被 B1 阻塞（收录会崩矩阵） |
+| **T2** | catch 解包 var 绑定跨段的固化测试 | 被 B2 阻塞（行为不确定无法断言） |
+| **T3** | 事件系统全部测试（事件往返/WAITER/TIMER/事件循环） | 功能未做（见 F1） |
+| **T4** | 帧释放测试（GPA deinit 无泄漏断言、显式释放姿势） | 功能未做（见 F2）；task-alloc-count 已测 alloc 一次/尺寸/值，free 姿势等待释放机制 |
+| T5 | 多后端矩阵（riscv64/sparc64/wasm/c/aarch64 的 z 4 指令组 = TODO panic） | **用户拍板只需 x86_64+LLVM**——非缺口，记录 |
+| T6 | 推断类型 local 跨挂起的自动提升测试 | 现状=优雅拒绝（fail-cross-suspend-inferred 验证）——变量按需 spill（ztask P1）未做，属 F5 |
+
+### 三、设计/功能待办（缺口）
+
+| # | 项 | 状态 |
+|---|---|---|
+| **F1** | **P0 事件系统（ztask 灵魂，最大缺口）**：task_options.event_ty 全局事件类型、@yield() 返回 T、@resume(rt, event) 传事件、帧加 event 槽 | 🔜 方案已定（gap-analysis §P0 完整设计：TaskOptions 契约+Sema 懒读+帧字段+zirSuspendBlock 返回值+zirZResume 可选参数），**未实现** |
+| **F2** | **帧释放机制**（设计待办 #1，用户明确暂缓）：@spawn 堆帧永不回收（完成/取消后泄漏） | 候选：显式 release API / 完成自动回收（需保证 result 可读） |
+| **F3** | **3 挂起动作折叠**（专用 z_suspend AIR 指令）：挂起点 6 条 AIR → 1 条，finalize 回填退役 | ⭐ 设计已定稿（无 kind 版，yield/cancel 两实例），待 T-event payload 契约后执行（与 F1 绑定） |
+| F4 | 头部/类型擦除 vtable（ztask P3） | 设计定案，未实现 |
+| F5 | 变量按需 spill（自动提升，ztask P1） | 现状=显式类型（含复合 V53）全提升 + 推断类型拒绝（安全）；自动辨识推断类型跨挂起未做（难点：指针逃逸） |
+| F6 | 恢复点相对偏移 u32 帧槽（优化项） | 现为绝对地址（usize），非缺陷 |
+| F7 | T-event payload 契约 | 属 F1 子项 |
+
+### 已闭合的历史项（确认不用管）
+- ✅ zcall-as-if-cond 误报（V51）· ✅ mix12d hang 家族（V48）· ✅ tests-fail 4 abort（V52）· ✅ 复合 locals 提升（V53）· ✅ 错误消息 span（V54）· ✅ LLVM computed-goto（V55）· ✅ 错误联合/泛型边界（V56–57）· ✅ catch/orelse 崩溃（V58）· ✅ S1 过时文案（V54）· ✅ S2 块内挂起组合测试（V46–49）
+
+### 建议优先级
+1. B1/B2（V58 尾部已知边界，紧邻当前工作线）→ 先做，B3 顺手复测
+2. F1 事件系统（P0，最大功能缺口，F3 依赖它）
+3. F2 帧释放（用户拍板后）
+4. T3/T4 随之闭合
+
 ## 步骤 1：tokenizer 注册四关键字 ✅
 
 **状态**：代码完成，构建验证中。
