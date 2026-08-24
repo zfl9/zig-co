@@ -1,21 +1,26 @@
 #!/bin/bash
-# run-all.sh —— z 语言测试矩阵（编译+运行 tests/*.zig，排除 plain-zig.zig）
-# 用法: run-all.sh [--llvm] [keyword...]
-#   --llvm   使用带 LLVM 的 stage3（构建: build-fast.sh llvm）并加 -fllvm 跑全后端
-#   --llvm2  使用带 LLVM 的 stage3 但不加 -fllvm（x86_64 自研后端+LLVM 构建，调试用）
-#   带参数：只运行文件名（basename）包含任一关键字的 tests/tests-fail 用例
-#           （如 run-all.sh loop 只跑含 loop 的；run-all.sh control switch 跑两类）
-#   无参数：全矩阵
-# 路径自适应（WSL2/Arch 双环境通用），可用环境变量覆盖:
-#   ZIG_CO_Z    编译器路径（默认 stage3-llvmgen；--llvm 模式默认 stage3）
-#   ZIG_CO_TMP  输出目录（默认 ${TMPDIR:-/tmp}）
-#   ZIG_CO_CC_T 编译超时秒（默认 300）；ZIG_CO_RUN_T 运行超时秒（默认 60）
+# run-all.sh —— z 语言测试矩阵（编译+运行 tests/*.zig + tests-fail/*.zig 期望拒绝组）
+# 用法: run-all.sh [--llvm|--llvm2] [-jN] [keyword...]
+#   --llvm   使用带 LLVM 的 stage3 并加 -fllvm（LLVM 后端）
+#   --llvm2  使用带 LLVM 的 stage3 但不加 -fllvm（x86_64 自研后端，调试用）
+#   -jN      每轮并行个数（默认 $ZIG_CO_JOBS 或 6）
+#   keyword  只运行文件名（basename）包含任一关键字的用例
+# 并行模型：轮次调度——每轮并行 N 个（编译+运行各自独立进程），wait 本轮
+# 全部结束后统一汇总计数，再进下一轮。避免一次全开打满 CPU/OOM，同时
+# 利用多核把编译密集型矩阵（每用例一次 stage3 编译 ~1-3s）显著提速。
+# 环境变量: ZIG_CO_Z 编译器（默认 stage3-llvmgen；--llvm 模式默认 stage3）
+#           ZIG_CO_TMP 输出目录（默认 ${TMPDIR:-/tmp}）
+#           ZIG_CO_CC_T 编译超时秒（默认 300）；ZIG_CO_RUN_T 运行超时秒（默认 60）
+#           ZIG_CO_JOBS 每轮并行数（默认 6）
+
 LLVM_MODE=0
 ARGS=()
+JOBS="${ZIG_CO_JOBS:-6}"
 for a in "$@"; do
     case "$a" in
         --llvm)   LLVM_MODE=1 ;;
         --llvm2)  LLVM_MODE=2 ;;
+        -j[0-9]*) JOBS="${a#-j}" ;;
         *) ARGS+=("$a") ;;
     esac
 done
@@ -47,66 +52,123 @@ case "$LLVM_MODE" in
 esac
 Z="${ZIG_CO_Z:-$Z_BASE}"
 OUT_DIR="${ZIG_CO_TMP:-${TMPDIR:-/tmp}}"
+# 每实例独立工作目录（PID 隔离）：并发跑多个矩阵（如 --llvm2 与 --llvm
+# 同时开）时，轮次输出/二进制/日志互不覆盖、互不误删（曾因共享同名
+# _zjob 文件互相删除导致判定行丢失 5 个用例）。
+RUN_DIR="$OUT_DIR/zrun_$$"
+mkdir -p "$RUN_DIR" 2>/dev/null || RUN_DIR="$OUT_DIR"
 CC_T="${ZIG_CO_CC_T:-300}"
 RUN_T="${ZIG_CO_RUN_T:-60}"
 
-pass=0; fail=0; abort_cc=0; abort_run=0
-failed=""; abort_list=""
-summary_tmp="$OUT_DIR/_zrun_summary.tmp"
-: > "$summary_tmp"
+# 收集用例: "kind name file"
+collect_cases() {
+    local f name
+    for f in "$PROJ_ROOT"/tests/*.zig; do
+        name=$(basename "$f" .zig)
+        match_name "$name" || continue
+        echo "tests $name $f"
+    done
+    for f in "$PROJ_ROOT"/tests-fail/*.zig; do
+        [ -e "$f" ] || continue
+        name=$(basename "$f" .zig)
+        match_name "$name" || continue
+        echo "tests-fail $name $f"
+    done
+}
 
-for f in "$PROJ_ROOT"/tests/*.zig; do
-    name=$(basename "$f" .zig)
-    match_name "$name" || continue
-    cl="$OUT_DIR/t_${name}.c.log"; rl="$OUT_DIR/t_${name}.r.log"
-    if timeout "$CC_T" $Z build-exe "$f" "${EXTRA_FLAGS[@]}" -femit-bin="$OUT_DIR/t_$name" >"$cl" 2>&1; then
-        if timeout "$RUN_T" "$OUT_DIR/t_$name" >"$rl" 2>&1; then
-            pass=$((pass+1))
-        else
-            fail=$((fail+1)); failed="$failed $name"
-            echo "FAIL   $name run: 运行失败/超时 rc=$? $(tail -1 "$rl" | tr -d '\r')" | tee -a "$summary_tmp"
-        fi
-    else
-        cc=$?
-        if [ $cc -eq 124 ]; then
-            fail=$((fail+1)); failed="$failed $name"
-            echo "FAIL   $name cc: 编译超时(>${CC_T}s)" | tee -a "$summary_tmp"
-        elif [ $cc -eq 134 ] || [ $cc -eq 139 ]; then
-            abort_cc=$((abort_cc+1)); abort_list="$abort_list $name"
-            echo "ABORT  $name cc: 编译器崩溃(SIGABRT/SIGSEGV) $(grep -m1 -E 'Aborted|Segmentation' "$cl" | tr -d '\r')" | tee -a "$summary_tmp"
-        else
-            fail=$((fail+1)); failed="$failed $name"
-            echo "FAIL   $name cc: 编译失败 rc=$cc $(grep -m1 'error:' "$cl" | tr -d '\r')" | tee -a "$summary_tmp"
-        fi
-    fi
+# 单用例判定（判定逻辑与原串行版完全一致）
+# 输出: "VERDICT  name[: 详细]" 到 stdout
+run_one() {
+    local kind="$1" name="$2" f="$3" cl rl cc
+    case "$kind" in
+        tests)
+            cl="$RUN_DIR/t_${name}.c.log"; rl="$RUN_DIR/t_${name}.r.log"
+            if timeout "$CC_T" $Z build-exe "$f" "${EXTRA_FLAGS[@]}" -femit-bin="$RUN_DIR/t_$name" >"$cl" 2>&1; then
+                if timeout "$RUN_T" "$RUN_DIR/t_$name" >"$rl" 2>&1; then
+                    echo "PASS $name"
+                else
+                    echo "FAIL $name: 运行失败/超时 rc=$? $(tail -1 "$rl" | tr -d '\r')"
+                fi
+            else
+                cc=$?
+                if [ $cc -eq 124 ]; then
+                    echo "FAIL $name: 编译超时(>${CC_T}s)"
+                elif [ $cc -eq 134 ] || [ $cc -eq 139 ]; then
+                    echo "ABORT $name: 编译器崩溃(SIGABRT/SIGSEGV) $(grep -m1 -E 'Aborted|Segmentation' "$cl" | tr -d '\r')"
+                else
+                    echo "FAIL $name: 编译失败 rc=$cc $(grep -m1 'error:' "$cl" | tr -d '\r')"
+                fi
+            fi
+            ;;
+        tests-fail)
+            cl="$RUN_DIR/tf_${name}.log"
+            if timeout "$CC_T" $Z build-exe "$f" "${EXTRA_FLAGS[@]}" -fno-emit-bin >"$cl" 2>&1; then
+                echo "FAIL $name(expect-fail): 本应拒绝却编译成功"
+            else
+                cc=$?
+                if [ $cc -eq 124 ]; then
+                    echo "FAIL $name(expect-fail): 编译超时"
+                elif [ $cc -eq 134 ] || [ $cc -eq 139 ]; then
+                    echo "ABORT $name(expect-fail): 编译器崩溃(应优雅拒绝) $(grep -m1 -E 'Aborted|Segmentation' "$cl" | tr -d '\r')"
+                else
+                    echo "PASS $name(expect-fail)"
+                fi
+            fi
+            ;;
+    esac
+}
+
+# 判定行 -> 计分类别
+classify() {
+    case "$1" in
+        PASS*) echo pass ;;
+        FAIL*) echo fail ;;
+        ABORT*) echo abort ;;
+        *) echo other ;;
+    esac
+}
+
+mapfile -t CASES < <(collect_cases)
+total=${#CASES[@]}
+[ "$total" -eq 0 ] && { echo "no cases matched"; exit 0; }
+echo "=== 矩阵开始: $total 用例, 每轮并行 $JOBS ==="
+
+declare -A CNT=([pass]=0 [fail]=0 [abort]=0)
+declare -a FAILED=()
+declare -a ABORTED=()
+round=0; idx=0
+while [ "$idx" -lt "$total" ]; do
+    round=$((round+1))
+    pids=(); files=()
+    n=0
+    while [ "$idx" -lt "$total" ] && [ "$n" -lt "$JOBS" ]; do
+        item=(${CASES[$idx]})
+        out="$RUN_DIR/_zjob_r${round}_${n}.out"
+        (run_one "${item[0]}" "${item[1]}" "${item[2]}" > "$out" 2>&1) &
+        pids+=("$!"); files+=("$out")
+        idx=$((idx+1)); n=$((n+1))
+    done
+    wait "${pids[@]}"
+    for i in $(seq 0 $((n-1))); do
+        while IFS= read -r line; do
+            [ -z "$line" ] && continue
+            kind=$(classify "$line")
+            CNT[$kind]=$((CNT[$kind]+1))
+            name=$(echo "$line" | awk '{print $2}')
+            case "$kind" in
+                fail) FAILED+=("$name") ;;
+                abort) ABORTED+=("$name") ;;
+                pass) ;;
+            esac
+            echo "$line"
+        done < "${files[$i]}"
+        rm -f "${files[$i]}"
+    done
 done
-# 期望编译失败组: tests-fail/*.zig —— 编译成功 = FAIL；Abort 也算 FAIL（非优雅）
-for f in "$PROJ_ROOT"/tests-fail/*.zig; do
-    [ -e "$f" ] || continue
-    name=$(basename "$f" .zig)
-    [ ${#FILTER_ARGS[@]} -ne 0 ] && { match_name "$name" || continue; }
-    cl="$OUT_DIR/tf_${name}.log"
-    if timeout "$CC_T" $Z build-exe "$f" "${EXTRA_FLAGS[@]}" -fno-emit-bin >"$cl" 2>&1; then
-        fail=$((fail+1)); failed="$failed $name(expect-fail)"
-        echo "FAIL   $name (expect-fail): 本应拒绝却编译成功" | tee -a "$summary_tmp"
-    else
-        cc=$?
-        if [ $cc -eq 124 ]; then
-            fail=$((fail+1)); failed="$failed $name(expect-fail)"
-            echo "FAIL   $name (expect-fail): 编译超时" | tee -a "$summary_tmp"
-        elif [ $cc -eq 134 ] || [ $cc -eq 139 ]; then
-            abort_cc=$((abort_cc+1)); abort_list="$abort_list $name"
-            echo "ABORT  $name (expect-fail): 编译器崩溃(应优雅拒绝) $(grep -m1 -E 'Aborted|Segmentation' "$cl" | tr -d '\r')" | tee -a "$summary_tmp"
-        else
-            pass=$((pass+1))
-        fi
-    fi
-done
+
 echo ""
+echo "工作目录(日志): $RUN_DIR"
 echo "==== 结果汇总 ===="
-cat "$summary_tmp"
-rm -f "$summary_tmp"
-echo "==== 统计 ===="
-echo "pass=$pass fail=$fail tests-fail_abort=$abort_cc"
-[ -n "$failed" ] && echo "failed:$failed"
-[ -n "$abort_list" ] && echo "abort_compiler:$abort_list"
+echo "pass=${CNT[pass]} fail=${CNT[fail]} tests-fail_abort=${CNT[abort]}"
+[ ${#FAILED[@]} -gt 0 ] && echo "failed: ${FAILED[*]}"
+[ ${#ABORTED[@]} -gt 0 ] && echo "abort_compiler: ${ABORTED[*]}"

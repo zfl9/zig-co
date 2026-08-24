@@ -2023,3 +2023,72 @@ leaf param 的传递/跳转路径）。
 - **双 try 解包结果组合跨段 = 编译器 Liveness 残留崩**（probe-try-2try-1yield：a/try+a 与 b/try 同段各一个 z_call，return a+b 跨 @yield → Liveness.zig:178 assert(live_set 空) 崩 rc=134）。单 try（跨单段/多段）均通过；双 try 交互未根治——测试矩阵**不收录**该形态（避免矩阵崩），记录待修
 - **catch-var 顺序敏感性**：显式类型 var 绑定 catch 解包结果跨段——同一源码（md5 相同）在部分编译实例走上「支持」（帧提升）、部分走上「友好拒绝」——两种结果均不崩（拒绝=友好报错），需稳定化（下轮：统一为帧提升支持路径）
 - **本轮修复新增 z 字段**：z_reanalyze_now（块登记后立即重分析标志）、z_cross_seg_reject（z 拒绝不被重分析 catch 吞）——诊断打印全部清理（ZDBG 清零）
+
+## V59：B1（双 try 跨段 Liveness 残留崩）+ B2（catch-var 误拒）根治（2026-08-24 晚）
+> 接公司轮次（B3/B4/B5 已闭合、B1 根因锁定但修复两试均回退、B2 未动）——本
+> 轮从「下一步建议① Sema 侧根治」切入，两个已知边界全部关掉。
+
+### B1 根治：try 错误传播 body 缺分支作用域快照（双 try 跨段崩）
+- **机制链（AIR 事件流实证，--verbose-air 拿到 chef 函数体——注意 zig runCodegenInner
+  的 AIR dump 在 Liveness.analyze **之后**，崩时永远看不到 → 临时把 dump 提到
+  Liveness 前（诊断手段，已还原））
+  - `%120 = bitcast(z_frame)` 的 def 落在 try#2 的 else_body（错误传播路径）内，
+    但 try 之后主路径（zirZCall(leaf2) 步骤 7+ 的 children/params/results 派生）
+    大量引用它 → Liveness 对 try 的 then/else 分开分析+union，def 已处理又复活
+    → live_set 永久非空 → assert 崩
+- **根因**：zirTry / zirTryPtr 的错误传播 body（ZIR 层 `return err`）内，zirRetNode
+  的 z_fn 分支调 deriveZFnFramePointers **更新共享字段**（sema.z_frame_ptr/
+  z_index_ptr）+ zRedriveLocals（inst_map/locals 链覆盖）——这些分支内覆盖
+  **泄漏到 try 之后的 mainline**。condbr/switch prong 早有 ZLocalScopeSnap 快照
+  回滚（坑43/坑52 根治），**try 是漏网之鱼**
+- **修复**：zirTry / zirTryPtr 的 sub_block body 分析加同款
+  `zSnapLocalScope()/zRestoreLocalScope()` 回滚（错误传播与主线互斥，派生覆盖
+  绝不泄漏）
+- 单 try 不崩的解释：单 try 时污染后的下一个消费点（return）自己会重派生
+  （zirRetNode 21585），污染被覆盖无读者；双 try 时第二个 zirZCall 的 6b 边界
+  重放 try#1 → 污染 sema.z_frame_ptr → **同一个 zirZCall 步骤 7+ 立即消费** → 崩
+- **验证**：b1-probe / probe-try-2try-1yield / probe-try-2seg / probe-try-only 全过
+
+### B2 根治（两部分）：b2 真身 + 缓存幻象教训
+- **缓存幻象**：曾观察到 probe-catch-var（显式 var 绑定 catch 结果跨段）通过、
+  同内容不同文件名被拒的「顺序敏感」——实为 **zig 缓存未随编译器重建失效**
+  （version string 恒 0.15.2，二进制已换），旧成功产物被反复命中。用
+  `--cache-dir/--global-cache-dir` 全新目录后两文件一致=**稳定拒绝**。教训：
+  **改编译器后验证一律用 fresh cache**（或 rm -rf ~/.cache/zig 相关条目）
+- **B2 误拒根因**：V58 修复①把块 def_seq 记在 **zirBlock 入口**（占位时）。
+  catch/orelse 展开块（AstGen orelseCatchExpr）的 **body 含 lhs 的 z_call**——
+  z_call 自带段边界（seq++）——块结果实际诞生于 body 分析完成时。入口记录把
+  def_seq 记成边界前旧段 → 使用点（必在其后）被误判跨段 → 正常代码误拒
+- **修复**：z_inst_seq.put 移到 resolveBlockBody 的 resolveAnalyzedBlock 之后
+  （def_seq=结果诞生时刻的 seq）。声效：`var b: u32 = z_call(...) catch 7; @yield();
+  return b` 恢复支持（b2-cross/nocross/probe-catch-var 全过）；真跨段的 const
+  `b = z_call(...) catch 7; @yield(); return b` 仍走拒绝
+- **漏消费根因**（fresh cache 下 catch-only 从「拒绝」变 dead-track 崩的元凶）：
+  `return` 是 **noreturn**——analyzeBodyInner 主循环 em 发 ret 后直接 break，
+  从不执行循环尾的 zMayFailCrossSegmentUse。return operand（块结果）在
+  zirRetNode 内 resolve 时设置了拒绝但永远不被消费 → 编译继续 → codegen 读已
+  die 的旧块 → ZFN dead-track。**修复**：zirRetNode 在 resolveInst(operand) 后
+  （func_is_z_fn 时）立即 zMayFailCrossSegmentUse 消费
+- **验证**（均 fresh cache）：catch-only/orelse-only=友好拒绝（rc=1，错误含
+  def_seq=1 真实诞生段）；catch-var/b2-cross/b2-nocross/try 系列=通过（rc=0）
+
+### run-all.sh 并行化 + 并发 bug 修复
+- 轮次调度：每轮并行 ZIG_CO_JOBS（默认 6，-jN 覆盖）个用例，wait 后下一轮；
+  收集用例 → 子 shell 独立判定（判定逻辑与原串行版一致）→ 轮末归并计数
+- **并发 bug（本轮踩坑）**：并发跑两个矩阵（--llvm2 与 --llvm）时，共享同名
+  `/tmp/_zjob_r{round}_{n}.out` 轮次文件——互相覆盖 + 读取后 rm 误删对方文件
+  → 判定行丢失（全量 104 用例只统计 99，缺 cancel-basic 等 5 个）。**修复**：
+  每实例独立工作目录 `$OUT_DIR/zrun_$$`（PID 隔离：轮次文件/二进制/日志全隔离）
+- 矩阵双后端：**x86 pass=104 fail=0；llvm pass=104 fail=0；tests-fail_abort=0**
+  （104 判定行齐全：91 tests + 13 tests-fail）
+
+### 本轮改动文件
+- Sema.zig：zirTry/zirTryPtr 快照回滚（B1）+ resolveBlockBody def_seq 时机（B2）
+  + zirRetNode 消费拒绝（B2 漏消费）；诊断打印全部清零（ZDBG=0）
+- work/run-all.sh：并行轮次调度 + PID 隔离（见上）
+- Zcu/PerThread.zig 临时诊断改动已还原（git checkout）
+
+## 已知边界（V59 更新）
+- 双 try/双 catch const 跨段：已根治（上轮记录关闭）
+- catch-var 顺序敏感：已根治（缓存幻象 + def_seq 时机 + return 消费点）
+- 遗留：F1 事件系统（P0）、F2 帧释放（用户暂缓）、F3 挂起动作折叠——见遗留总览

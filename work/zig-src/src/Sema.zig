@@ -7581,12 +7581,13 @@ fn zirBlock(sema: *Sema, parent_block: *Block, inst: Zir.Inst.Index) CompileErro
         .tag = .block,
         .data = undefined,
     });
-    // z_fn: block 指令直接 append（不走 addInstAsIndex），但必须记录定义段
-    // （z_inst_seq）——否则块结果（catch/orelse 解包、if 值等）跨段使用时
-    // zCheckCrossSegmentUse 的 def_seq 检查拿到 null → 漏拦 → codegen 读到
-    // 已释放的旧块（ZFN dead-track 崩）。记录后跨段检查可达：无挂起子树块
-    // 登记依赖（段边界重分析搬运=支持），含挂起子树块友好拒绝。
-    if (sema.func_is_z_fn) try sema.z_inst_seq.put(gpa, block_inst, sema.z_yield_seq);
+    // z_fn: block 指令直接 append（不走 addInstAsIndex）。定义段（z_inst_seq）
+    // 必须记录（否则跨段检查拿 null 漏拦→codegen 死值崩），但【不能在这里记】：
+    // catch/orelse 展开块的 body 含 lhs 的 z_call（AstGen orelseCatchExpr），
+    // z_call 自带段边界（seq++）——块结果实际诞生于 body 分析完成时；入口记录
+    // 会把 def_seq 记成边界前旧段 → 使用点（必在其后）被误判跨段 → 正常代码
+    // 误拒（B2: catch 解包 var 绑定不跨段也被拒）。记录在 resolveBlockBody
+    // 的结果诞生处（def_seq=完成时 seq）。
 
     var label: Block.Label = .{
         .zir_block = inst,
@@ -7658,6 +7659,10 @@ fn resolveBlockBody(
         const z_block_seq0 = sema.z_yield_seq;
         if (sema.analyzeBodyInner(child_block, body)) |_| {
             const result = try sema.resolveAnalyzedBlock(parent_block, src, child_block, merges, need_debug_scope);
+            // z_fn: 块定义段在此记录（结果诞生时刻）——见 zirBlock 入口注释。
+            // 块体含 z_call 时 seq 已被其边界推进，def_seq 正确反映诞生段；
+            // 使用点 def_seq < 当前 seq 才是真跨段（const 解包值跨 @yield）。
+            if (sema.func_is_z_fn) try sema.z_inst_seq.put(sema.gpa, merges.block_inst, sema.z_yield_seq);
             // 仅当块可 fallthrough（结果非 noreturn）时生成伪段边界：noreturn
             // 块（如两分支都 return 的 if）后无代码，且主循环把它当 terminator
             // 检查（块最后必须保持 noreturn）。
@@ -21036,8 +21041,19 @@ fn zirTry(sema: *Sema, parent_block: *Block, inst: Zir.Inst.Index) CompileError!
     const parent_hint = sema.branch_hint;
     defer sema.branch_hint = parent_hint;
 
+    // z_fn: the error-propagation body is mutually exclusive with the code
+    // after the try. A `return err` inside it re-derives the frame state
+    // (frame/index pointers, locals chain, inst_map, reloads) - those
+    // overwrites must not leak into the mainline, or mainline code would
+    // reference AIR values defined inside this subtree (cross-subtree
+    // def/use -> Liveness residual assert; B1 double-try crash root).
+    // Same snapshot/restore pattern as condbr / switch prongs.
+    const z_snap = if (sema.func_is_z_fn) try sema.zSnapLocalScope() else null;
+
     // This body is guaranteed to end with noreturn and has no breaks.
     try sema.analyzeBodyInner(&sub_block, body);
+
+    if (sema.func_is_z_fn) sema.zRestoreLocalScope(z_snap.?);
 
     // The only interesting hint here is `.cold`, which can come from e.g. `errdefer @panic`.
     const is_cold = sema.branch_hint == .cold;
@@ -21100,8 +21116,19 @@ fn zirTryPtr(sema: *Sema, parent_block: *Block, inst: Zir.Inst.Index) CompileErr
     const parent_hint = sema.branch_hint;
     defer sema.branch_hint = parent_hint;
 
+    // z_fn: the error-propagation body is mutually exclusive with the code
+    // after the try. A `return err` inside it re-derives the frame state
+    // (frame/index pointers, locals chain, inst_map, reloads) - those
+    // overwrites must not leak into the mainline, or mainline code would
+    // reference AIR values defined inside this subtree (cross-subtree
+    // def/use -> Liveness residual assert; B1 double-try crash root).
+    // Same snapshot/restore pattern as condbr / switch prongs.
+    const z_snap = if (sema.func_is_z_fn) try sema.zSnapLocalScope() else null;
+
     // This body is guaranteed to end with noreturn and has no breaks.
     try sema.analyzeBodyInner(&sub_block, body);
+
+    if (sema.func_is_z_fn) sema.zRestoreLocalScope(z_snap.?);
 
     // The only interesting hint here is `.cold`, which can come from e.g. `errdefer @panic`.
     const is_cold = sema.branch_hint == .cold;
@@ -21308,6 +21335,12 @@ fn zirRetNode(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!voi
 
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const operand = try sema.resolveInst(inst_data.operand);
+    // z_fn: `return` 是 noreturn——analyzeBodyInner 主循环在 ret 分支后直接
+    // break，从不执行循环尾的 zMayFailCrossSegmentUse。若 return 的操作数是
+    // 跨段值（如 catch/orelse 解包块结果跨挂起），拒绝在 resolve 时已设置但
+    // 永远不被消费→编译继续→codegen 读到已 die 的旧块（ZFN dead-track 崩，
+    // B2真身）。此处立即消费，让拒绝传播为友好编译错误。
+    if (sema.func_is_z_fn) try sema.zMayFailCrossSegmentUse(block, inst);
     const src = block.nodeOffset(inst_data.src_node);
 
     return sema.analyzeRet(block, operand, src, block.src(.{ .node_offset_return_operand = inst_data.src_node }));
