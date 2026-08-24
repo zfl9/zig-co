@@ -3314,7 +3314,11 @@ fn zCheckCrossSegmentUse(sema: *Sema, zir_inst: Zir.Inst.Index, air_inst: Air.In
                 // → 登记依赖（段边界重分析重新生成块=搬运到新段=支持）；
                 // 含挂起子树（块内 @yield/z_call）→ 重分析会双执行子树 →
                 // 友好拒绝（提示显式类型 var 提升进帧）。
-                if (!try sema.zBlockBodyHasSuspend(zir_inst)) {
+                // B3 根治：逃逸 break 的块同样不可登记（重放在当前段 Block
+                // 链进行、无原 loop label → zirBreak null 崩）→ 落入拒绝路径。
+                if (!try sema.zBlockBodyHasSuspend(zir_inst) and
+                    !try sema.zBlockHasEscapingBreak(zir_inst))
+                {
                     try sema.z_call_dependents.append(sema.gpa, .{ .code = @intFromPtr(sema.code.instructions.items(.tag).ptr), .inst = zir_inst });
                     sema.z_reanalyze_now = true; // 使用点立即重分析（块搬运到当前段）
                     return; // 已登记：重分析承载搬运，不再拦
@@ -3359,16 +3363,29 @@ fn zNotePromotedResolve(sema: *Sema, air_inst: Air.Inst.Ref) void {
 /// 刷新，重分析它们会重复挂起机制。
 fn zRegisterDependent(sema: *Sema, inst: Zir.Inst.Index, tag: Zir.Inst.Tag, air_inst: Air.Inst.Ref) CompileError!void {
     if (sema.z_resolve_hit_count == 0) return;
-    // 命中计数在【真正登记落地时】清零（坑：catch/orelse 解包结果跨段）。
-    // 保持命中穿过复合指令（block/condbr/loop/switch/catch——它们本身豁免
-    // 登记）——否则命中提升值后的第一条指令若恰是复合（catch 解包的块内
-    // condbr），计数被抹掉，块结果（解包值）永远轮不到登记 → 跨段使用
-    // 时无重分析搬运 → codegen 读到已释放的旧块（ZFN dead-track 崩）。
-    // 复合指令内部自身不登记（子树重放双执行风险），但块结果的 block 指令
-    // 走 .block 分支（zBlockBodyHasSuspend 无挂起则登记）——命中因此必须
-    // 活到块结果登记那一刻。
-    if (sema.z_reanalyzing) return;
-    if (sema.z_fn_code != @intFromPtr(sema.code.instructions.items(.tag).ptr)) return;
+    // 命中计数的出口语义（B3 整理，条件 defer 表达）：本函数【多数出口消费】
+    // 命中（清零）——成功登记、或豁免叶子/生命周期指令（load/store/alloc/
+    // 类型结果/zcall 等：命中属于它们自己的操作数解析，不许泄漏给后续无关
+    // 指令——c1 铁证：load(i_alloc) 的指针命中泄漏让下一条 int(3) 常量、
+    // 再下一条 cmp_lt 循环条件被登记进依赖表 → 边界重放类型漂移
+    // （"[4]u32 vs comptime_int"）→ AnalysisFail 吞掉后脏状态残留 → 渲染期
+    // 垃圾 span panic）。仅两类出口保持存活：① 前置守卫（重放期/非 z_fn
+    // code）② 复合指令——V58：命中必须穿过 block/condbr/loop/switch 活到
+    // 块结果登记那一刻（否则 catch/orelse 解包块结果永远轮不到登记 → 跨段
+    // 使用无重分析搬运 → codegen 读已释放旧块崩）。
+    var consumed = true;
+    defer {
+        if (consumed) sema.z_resolve_hit_count = 0;
+    }
+
+    if (sema.z_reanalyzing) {
+        consumed = false;
+        return;
+    }
+    if (sema.z_fn_code != @intFromPtr(sema.code.instructions.items(.tag).ptr)) {
+        consumed = false;
+        return;
+    }
     // 类型结果不登记：类型是编译期常量（可重新生成/跨段安全），重放进表会
     // 在 resolveType 重放期漂移（坑52 支柱三 null → 强解 panic）。alloc /
     // coerce / 类型包装等生命周期指令的结果是指针或 type——不参与值链。
@@ -3397,25 +3414,32 @@ fn zRegisterDependent(sema: *Sema, inst: Zir.Inst.Index, tag: Zir.Inst.Tag, air_
         break :blk @as(std.builtin.CallModifier, @enumFromInt(extra.data.flags.packed_modifier)) == .z_call_kw;
     };
     if (is_zcall or tag == .suspend_block) return;
-    // 复合指令（有子 body：block/condbr/switch/loop/try 等）不登记：重分析
-    // 它们会重新生成整棵子树 AIR（prong 内 @yield 再生成让出/恢复段）→
+    // 复合指令（有子 body：block/condbr/switch/loop/try 等）不登记且计数存活：
+    // 重分析它们会重新生成整棵子树 AIR（prong 内 @yield 再生成让出/恢复段）→
     // 运行时两份子树都执行（loop-switch-yield 双加铁证：acc 加倍）。复合
     // 指令内部的叶子指令各自登记（消费提升值时），子树重放由叶子重分析
     // 承载；复合体本身在重放路径不重新执行（重放从恢复 label 进入）。
     switch (tag) {
+        .condbr, .condbr_inline, .loop, .switch_block,
+        .switch_block_err_union, .try_ptr => {
+            consumed = false;
+            return;
+        },
         // 例外（坑：catch/orelse 解包结果跨段——ZFN dead-track 崩）：普通
         // block（值承载：`x catch 7` / `x orelse 9` 的解包结果块）无挂起子树
         // 时**登记**依赖——其块结果跨段使用时由重分析搬运（纯值块重分析=安全
         // 重新生成块 AIR，输入=reload 后的提升 z_call 结果，无双重执行）。
-        // 含挂起子树（块内 @yield/z_call）的块仍豁免（重分析=子树双执行）。
+        // 含挂起子树（块内 @yield/z_call）或逃逸 break 的块仍豁免（前者
+        // 重分析=子树双执行；后者重放脱离原 label 链 → zirBreak null 崩，
+        // B3 根治，见 zBlockHasEscapingBreak 注释）。
         .block, .block_comptime => {
+            consumed = false; // 错误路径与豁免出口都不消费
             if (try sema.zBlockBodyHasSuspend(inst)) return;
+            if (try sema.zBlockHasEscapingBreak(inst)) return;
+            consumed = true; // 自包含值块将登记：消费命中
         },
-        .condbr, .condbr_inline, .loop, .switch_block,
-        .switch_block_err_union, .try_ptr, .suspend_block => return,
         else => {},
     }
-    sema.z_resolve_hit_count = 0;
     try sema.z_call_dependents.append(sema.gpa, .{ .code = @intFromPtr(sema.code.instructions.items(.tag).ptr), .inst = inst });
 }
 
@@ -3456,6 +3480,42 @@ fn zBlockBodyHasSuspend(sema: *Sema, inst: Zir.Inst.Index) CompileError!bool {
                 },
                 else => {},
             }
+        }
+    }.cb);
+    return found;
+}
+
+/// B3/bug#3 根治：块子树内是否有「逃逸 break」——目标不是本块自身的 break
+/// （循环头块的出口 break 指向外层 loop；labeled 块的 break 指向更外层标签）。
+/// 这类块一旦被登记为跨段依赖，段边界重分析会在【当前段的 Block 链】里重新
+/// 分析它——链上没有原来的 loop/label → zirBreak 沿 parent 走到链尾 `.?`
+/// 强解崩（b3-a 铁证：%18 循环头块（无挂起子树）被 V58 值块例外登记 →
+/// 循环后 suspend_block 边界重放 → condbr else 分支 break(%12) 无 label
+/// 可匹配 → "attempt to use null value"）。自包含块（break 只指向自己或
+/// 子树内部嵌套块）重放安全（label 链在重放中完整重建）。
+fn zBlockHasEscapingBreak(sema: *Sema, inst: Zir.Inst.Index) CompileError!bool {
+    const code = &sema.code;
+    const inst_data = code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
+    const extra = code.extraData(Zir.Inst.Block, inst_data.payload_index);
+    const body = code.bodySlice(extra.end, extra.data.body_len);
+    var found = false;
+    const Ctx = struct { found: *bool, root: Zir.Inst.Index };
+    var ctx = Ctx{ .found = &found, .root = inst };
+    var defers: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    defer defers.deinit(sema.gpa);
+    try zWalkBodyInsts(sema, body, &defers, 0, null, &ctx, struct {
+        fn cb(
+            sema2: *Sema,
+            ctx2: *Ctx,
+            zinst: Zir.Inst.Index,
+            depth: u32,
+        ) CompileError!void {
+            _ = depth;
+            const tags = sema2.code.instructions.items(.tag);
+            if (tags[@intFromEnum(zinst)] != .@"break") return;
+            const brk_data = sema2.code.instructions.items(.data)[@intFromEnum(zinst)].@"break";
+            const brk = sema2.code.extraData(Zir.Inst.Break, brk_data.payload_index).data;
+            if (brk.block_inst != ctx2.root) ctx2.found.* = true;
         }
     }.cb);
     return found;
@@ -21912,6 +21972,11 @@ const ZLocalScopeSnap = struct {
     reload_keys: []Zir.Inst.Index,
     reload_slots: []Air.Inst.Ref,
     reload_curs: []Air.Inst.Ref,
+    // B3 根治：slot_idx 必须随快照还原——否则 put 字面量缺省重置为 0，
+    // 循环头块内登记的帧槽 load（如 load(i)，槽 1）出作用域后被抹成槽 0
+    // → 边界重载从 l0（首局部，如 arr）读 → 类型漂移（"[4]u32 vs
+    // comptime_int"）→ 重放 AnalysisFail 吞掉后脏状态残留 → 渲染崩。
+    reload_slot_idxs: []u32,
     inst_map_mark: usize,
     dependents_len: usize,
     frame_ptr: Air.Inst.Ref,
@@ -21930,6 +21995,7 @@ fn zSnapLocalScope(sema: *Sema) !ZLocalScopeSnap {
         .reload_keys = &.{},
         .reload_slots = &.{},
         .reload_curs = &.{},
+        .reload_slot_idxs = &.{},
         .inst_map_mark = sema.z_inst_map_hist.items.len,
         .dependents_len = sema.z_call_dependents.items.len,
         .frame_ptr = sema.z_frame_ptr,
@@ -21945,6 +22011,7 @@ fn zSnapLocalScope(sema: *Sema) !ZLocalScopeSnap {
         snap.reload_keys = try sema.arena.alloc(Zir.Inst.Index, n);
         snap.reload_slots = try sema.arena.alloc(Air.Inst.Ref, n);
         snap.reload_curs = try sema.arena.alloc(Air.Inst.Ref, n);
+        snap.reload_slot_idxs = try sema.arena.alloc(u32, n);
         n = 0;
         it = sema.z_call_result_reloads.iterator();
         while (it.next()) |e| {
@@ -21952,6 +22019,7 @@ fn zSnapLocalScope(sema: *Sema) !ZLocalScopeSnap {
             snap.reload_keys[n] = e.key_ptr.*;
             snap.reload_slots[n] = e.value_ptr.slot;
             snap.reload_curs[n] = e.value_ptr.cur;
+            snap.reload_slot_idxs[n] = e.value_ptr.slot_idx;
             n += 1;
         }
     }
@@ -21978,8 +22046,8 @@ fn zRestoreLocalScope(sema: *Sema, snap: ZLocalScopeSnap) void {
         }
     }
     for (to_remove.items) |k| _ = sema.z_call_result_reloads.remove(k);
-    for (snap.reload_keys, snap.reload_slots, snap.reload_curs) |k, s, c| {
-        sema.z_call_result_reloads.put(sema.gpa, k, .{ .slot = s, .cur = c, .pj = std.math.maxInt(u32) }) catch unreachable;
+    for (snap.reload_keys, snap.reload_slots, snap.reload_curs, snap.reload_slot_idxs) |k, s, c, si| {
+        sema.z_call_result_reloads.put(sema.gpa, k, .{ .slot = s, .cur = c, .pj = std.math.maxInt(u32), .slot_idx = si }) catch unreachable;
     }
     // 3. locals 链与依赖表（截断回快照长度——含惰性播种的槽指针/计数，
     //    分支内提升的 alloc 不入主路径累计）。
