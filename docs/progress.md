@@ -5,10 +5,11 @@
 
 ---
 
-## ⚡ 会话续接点（2026-08-24 午后，B1-B5 清算轮进行中）
+## ⚡ 会话续接点（2026-08-24 晚更新，B1-B5 清算轮）
 
-> **基线**：双后端 104/104（x86 + llvm），HEAD=c2501966 已推送。
-> 本轮任务：解决遗留总览中的 B1–B5。**B3✅ B5✅ B4✅ 已闭合；B1 已深度收窄未修；B2 未动。**
+> **基线**：双后端 104/104（x86 + llvm），HEAD=c42df909 已推送，树干净。
+> 本轮任务：解决遗留总览中的 B1–B5。**B3✅ B5✅ B4✅ 已闭合；B1 根因已锁定、
+> 修复两次尝试均回退（详见下节）；B2 未动。**回家后从 B1 下一步建议①开干。
 
 ### ✅ B3/bug#3 根治（commit e655f41d）——`while c:(cont)` 循环 + 循环后挂起崩
 两个独立根因，均已修：
@@ -33,23 +34,85 @@
 三探针全对：z_call 后定义显式 var（帧槽提升，21）、const 链（依赖重放搬运，21）、
 z_call 参数消费链（18）。固化 tests/zcall-seq-order.zig。无 bug，闭合。
 
-### 🔬 B1 深度收窄（未修！）——双 try 解包结果 Liveness 残留崩
-- **复现**（最小化）：一个 z_fn 内**两个 `try z_call`**（同段或异段、结果用不用都一样）→
-  codegen 阶段 Liveness.zig assert(live_set 空) 崩 rc=134。单 try 全过；双普通
-  z_call（无 try）全过（b1b OK）。
-- **判定性发现：零挂起也崩**（leaf 无 @yield、worker 无 @yield 照崩）——与重放/
-  跨段/yield 机制完全无关，纯 Sema 发射问题！
-- **残留物**：单个 `%N(bitcast(z_load_frame_root 结果))` —— 与段首派生链的 bitcast
-  **完全重复**（同操作数），且**全函数零引用者**（常见布局扫描为空）→ 出生必经
-  隐藏引用（疑似某个 try/block 的 poi extra live-in 表含它——常规操作数扫描不覆盖）。
-- **已排除**：AIR 截断（无截断点）、yield/重放（零挂起也崩）、跨段值搬运（b1f 相加在挂起前也崩）。
-- **下一步建议**：① 找出第二个 bitcast 的发射者——嫌疑：第二个 try 的完成路径
-  （zirTry 错误分支 / zPromoteZCallResult 槽 store / zDeriveLocalPtr|zDeriveParamPtr
-  每次调用新发 bitcast(z_frame_arg)，见 Sema.zig 21696/21728 两处）②查 poi extra
-  表谁引用了孤儿（给 Liveness 诊断加 extra 扫描：block/cond_br/try 的 poi 操作数列表）
-③考虑 helper 复用段内 bitcast（去重）而非各发各的。诊断手法：Liveness analyze 里
-  临时转储代码在 git 历史（本次已删，可从 e655f41d..c2501966 间找回思路：B1LIVE 打印
-  + 窗口 + referencer 扫描）。
+### 🔬 B1 根因已锁定（2026-08-24 晚，修复未完成）——双 try 解包结果 Liveness 残留崩
+> 树状态：干净 @ c42df909，矩阵基线 104/104。本节取代早前"深度收窄"记录。
+
+**完整机制（事件流日志铁证，/tmp/b1live.log 采样见下）**：
+残留物 = `%120 = bitcast(z_load_frame_root)`（帧指针派生链源头，Sema.zig:21696/21728
+的 zDeriveLocalPtr/zDeriveParamPtr 每次调用新发）。事件时序（backward 遍历）：
+```
+B %120 <- %164            ← 出生：%164(struct_field_ptr_index_0) 引用它（跨段引用！）
+P(block) %146 HAS %120    ← 块作用域快照合法携带它
+R(br) %146 new120=true    ← br 回边恢复快照 → %120 重新在集合
+T(try) %132 start n=2 has120=true   ← try#132 开始：集合整体 move 进 then_live
+251:B %120 <- %123        ← else_body 以空集分析：%123 引用→二次出生
+255:D %120 present=true   ← %120 的 def 恰在 else_body 内被遍历、正确移除
+261:U(condbr/try)%132 then120=true ← union 把 then 快照里的旧 %120 复活！
+                          → def 已访问过、永不再访问 → live_set 永久非空 → assert 崩
+```
+本质：**try 的 else_body 以空集起分析（then_live 先 move 走），union 合并了"
+def 已处理时刻"的陈旧快照与"def 已清除"的新事实**；而 %120 的 def 会落在
+else_body 内是因为 Sema 把第二个 try 的错误传播派生链放进了 else 分支，
+同时更早的代码（%164，第一个 try 完成路径）又引用了同一派生——跨段引用本身
+是 Sema 发射顺序问题，Liveness 的 union 只是放大器。
+
+**修复尝试史（全部已回退，树干净）**：
+1. `def_passed` DynamicBitSet + `prunePassed(set, exclude)` 广撒网（union + 三处
+   restore + block/loop/swloop push + switch_br case sets）：liveness_verify 大面积
+   报 "dead operand reused"——剪掉了 block/try 的自身结果（其 def=当前指令，
+   位在 analyzeBody 置位先于 analyzeInst）。
+2. 加 `exclude=inst` 后 verify 清零，但 dispatch_loop 内 SEGV（live_set hash 元数据
+   损坏，std 大函数 func≈27074, inst=1413/block=234/swloop=1412）。
+3. 收缩到仅 union 两点剪枝 → SEGV 依旧；x86 矩阵大量 ABORT。结论：**union 处
+   剪 passed-def 的方向对正常代码不安全**（具体哪个不变量被破坏未查清），需换思路。
+
+**下一步建议（按优先序）**：
+① **Sema 侧根治**：查为何 %164（try#1 完成路径的 params/children 访问）会引用
+   try#2 错误分支内的派生 bitcast——嫌疑 zDeriveLocalPtr/zDeriveParamPtr(Sema.zig
+   ~21696/~21728) 在重分析/replay 时 inst_map 指向了别段的派生链。这是正主。
+② 若走 Liveness 侧：union 不剪 passed-def，改为**对 .@"try" 特殊化**——else 是
+   noreturn 传播路径，post-try 集合应取 then_live 但剔除 def 落在 else_body 内的值
+   （需记录 else 内定义集），而非全量 union。
+③ 复现/验证工器：/tmp/b1-probe.zig（内容见上节末尾）；诊断插桩思路：analyzeOperands
+   fetchPut 处记 birth_log + D/B/R/U/P/T 事件流写 /tmp/b1live.log（原子追加防多线程
+   撕裂）；dump 后 `std.process.exit(133)` 绕开 panic 死锁；`liveness_verify` 错误是
+   剪枝正确性的现成校验器；跑前 `rm -f /tmp/b1live.log`，rc=133=残留复现、0=修复、
+   134=别的崩点、124=挂死。
+
+**⚠ 基线 flaky 坑（重要）**：编译器 panic 处理路径有线程池竞态死锁（crash_report
+dumpStackTrace 与 worker 池互等），无插桩基线也有 ~2/3 概率在应崩测试上挂死
+（rc=124 而非 134）。gdb 确认全线程 futex 等待。诊断/回归脚本对预期崩溃的用例
+要容忍 rc∈{124,134}，或考虑给 crash_report 加超时/单线程模式。
+
+**其他工程教训**：多线程 codegen 下 stderr 打印必撕裂 → 诊断写专用文件原子追加；
+事件流全量记录会拖垮大 std 函数编译（GPA 小分配雪崩）→ 用 air_len<=8192 门控。
+
+**复现文件**（重建 /tmp/b1-probe.zig）：
+```zig
+const std = @import("std");
+z_fn leaf(x: u32) anyerror!u32 {
+    @yield();          // 或去掉（零挂起也崩）
+    return x * 2;
+}
+z_fn worker() anyerror!u32 {
+    const a = try z_call leaf(1);
+    const b = try z_call leaf(2);
+    @yield();          // 或去掉
+    return a + b;
+}
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const rt = try @spawn(alloc, worker, .{});
+    while (@resume(rt) != 1) {}
+    const v = rt.result catch @panic("unexpected");
+    if (v != 6) @panic("mismatch");
+}
+```
+
+<details>原"深度收窄"记录的关键排除项仍有效：零 @yield 也崩（排除 yield/重放机制）、
+b1b 双普通 z_call OK（排除双调用本身）、b1f 相加在挂起前也崩（排除跨段值搬运）、
+AIR 无截断点。</details>
 - 复现文件内容（重建 /tmp/b1-probe.zig 即可）：
 ```zig
 const std = @import("std");
