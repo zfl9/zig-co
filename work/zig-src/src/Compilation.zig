@@ -4361,7 +4361,13 @@ pub fn addModuleErrorMsg(
 ) Allocator.Error!void {
     const gpa = eb.gpa;
     const ip = &zcu.intern_pool;
-    const err_src_loc = module_err_msg.src_loc.upgrade(zcu);
+    // 防御降级：src_loc 无法升级（非 tracked 的 base_node_inst——曾见 z_fn
+    // 内 @enumFromInt 运行时值的分析失败消息触发，其位型解出越界 tid）时
+    // 丢弃该条消息而非渲染崩溃；正常错误不受影响。
+    const err_src_loc = module_err_msg.src_loc.upgradeOrLost(zcu) orelse {
+        std.debug.print("ZFN warning: dropped error message with unresolvable src_loc\n", .{});
+        return;
+    };
     const err_source = err_src_loc.file_scope.getSource(zcu) catch |err| {
         return unableToLoadZcuFile(zcu, eb, err_src_loc.file_scope, err);
     };

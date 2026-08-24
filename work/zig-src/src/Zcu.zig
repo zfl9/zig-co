@@ -2705,6 +2705,10 @@ pub const LazySrcLoc = struct {
 
         const ip = &zcu.intern_pool;
         const file_index, const zir_inst = inst: {
+            // 防御：非 tracked inst（普通 internee 被误传入）的位型会解出
+            // 越界 tid——错误消息降级为无位置而非崩溃（曾见 enumFromInt
+            // 运行时值跨挂起的 z_fn 分析失败消息触发）。
+            if (@intFromEnum(base_node_inst.unwrap(ip).tid) >= ip.locals.len) return null;
             const info = base_node_inst.resolveFull(ip) orelse return null;
             break :inst .{ info.file, info.inst };
         };

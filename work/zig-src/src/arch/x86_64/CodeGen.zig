@@ -185511,7 +185511,13 @@ fn getResolvedInstValue(self: *CodeGen, inst: Air.Inst.Index) *InstTracking {
     return switch (tracking.short) {
         .none, .unreach, .dead => {
             var buf: [160]u8 = undefined;
-            const msg = std.fmt.bufPrint(&buf, "ZFN dead-track inst=%{d} tag={s} short={s}\n", .{ @intFromEnum(inst), @tagName(self.air.instructions.items(.tag)[@intFromEnum(inst)]), @tagName(tracking.short) }) catch unreachable;
+            const ip2 = &self.pt.zcu.intern_pool;
+        const nav2 = switch (self.owner) {
+            .nav_index => |n| n,
+            else => @panic("dead-track owner"),
+        };
+        const fn_name = ip2.getNav(nav2).fqn.fmt(ip2);
+        const msg = std.fmt.bufPrint(&buf, "ZFN dead-track func={f} inst=%{d} tag={s} short={s}\n", .{ fn_name, @intFromEnum(inst), @tagName(self.air.instructions.items(.tag)[@intFromEnum(inst)]), @tagName(tracking.short) }) catch unreachable;
             _ = std.posix.write(2, msg) catch {};
             std.posix.abort();
         },

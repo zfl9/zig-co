@@ -195,11 +195,22 @@ z_call_result_reloads: std.AutoHashMapUnmanaged(Zir.Inst.Index, struct {
     /// locals (zirLoad registration) this is `maxInt(u32)` and `slot` is
     /// the prologue-derived locals pointer (not re-derived at boundaries).
     pj: u32,
-    /// frame-locals slot index (valid when pj == maxInt): the replay-time
-    /// reload re-derives the pointer in the current segment (坑 52 扁平化) —
-    /// the registered slot (analysis-time pointer) is dead on the replay
-    /// path (defined before the resume label, may cross calls).
-    slot_idx: u32 = 0,
+    /// ZIR source of the slot pointer (valid when pj == maxInt): the
+    /// replay-time reload re-fetches the pointer from inst_map — already
+    /// refreshed for this segment by zReloadUserParams (params) /
+    /// zRedriveLocals (locals) — then loads it fresh. Covers BOTH local and
+    /// parameter slots uniformly; the old locals-index scheme could not
+    /// express parameter slots at all.
+    slot_src: Zir.Inst.Index = .main_struct_inst,
+    /// Reload kind (valid when pj == maxInt):
+    ///   0 = frame-slot deref/load: cur = load(resolveInst(slot_src))
+    ///   1 = ref-copy: cur = analyzeRef(resolveInst(slot_src)) — the
+    ///       allocCopy chain AstGen materializes for `x.field` lvalues whose
+    ///       base is a plain parameter (`&copy`). Its AIR (alloc+store+
+    ///       bitcast) is emitted inside analyzeRef without seq registration;
+    ///       after a suspend boundary it must be re-emitted from the
+    ///       refreshed parameter value or downstream field_ptr chains die.
+    kind: u8 = 0,
 }) = .empty,
 /// z_fn state: instructions analyzed in the current segment whose analysis
 /// resolved an operand (directly or via an `.as` pass-through) to a promoted
@@ -2173,12 +2184,21 @@ fn zReloadZCallResults(
     while (it.next()) |entry| {
         if (entry.value_ptr.pj != std.math.maxInt(u32)) {
             entry.value_ptr.slot = try sema.deriveZResultSlotPtr(block, src, entry.value_ptr.pj);
+            entry.value_ptr.cur = try sema.analyzeLoad(block, src, entry.value_ptr.slot, src);
+        } else if (entry.value_ptr.kind == 1) {
+            // ref-copy：用本段已刷新的基础值现发取址链（allocCopy），
+            // putInstMap 覆盖让下游 field_ptr 等引用者拿到段内新链。
+            const base = try sema.resolveInst(entry.value_ptr.slot_src.toRef());
+            entry.value_ptr.cur = try sema.analyzeRef(block, src, base);
         } else {
-            // 帧槽 load：重放段现派生（登记时的 slot 在 label 前 def，重放
-            // 路径引用会跨 call 读垃圾——坑 52 扁平化）。
-            entry.value_ptr.slot = try sema.zDeriveLocalPtr(block, src, entry.value_ptr.slot_idx);
+            // 帧槽 load：按登记的槽指针 ZIR 来源现取（inst_map 已被本段
+            // 重载刷新——参数由 zReloadUserParams、locals 由 zRedriveLocals
+            // put），再 load。locals 与参数槽统一承载；旧方案按 locals 下标
+            // 现派生无法表达参数槽（zLocalSlotOf 回退 0 → 错槽），不登记则
+            // 依赖重放的 lhs 复用旧段死 load → Liveness dead-track 崩。
+            entry.value_ptr.slot = try sema.resolveInst(entry.value_ptr.slot_src.toRef());
+            entry.value_ptr.cur = try sema.analyzeLoad(block, src, entry.value_ptr.slot, src);
         }
-        entry.value_ptr.cur = try sema.analyzeLoad(block, src, entry.value_ptr.slot, src);
         sema.zPutInstMap(entry.key_ptr.*, entry.value_ptr.cur);
     }
     try sema.zReanalyzeDependents(block);
@@ -3268,13 +3288,35 @@ fn zPromoteZCallResult(
 ///  常量偏移，不受跨 call 寄存器失效影响；坑42 只约束 z_results 槽）。
 /// 使"读取帧槽变量"的值在后续边界重新 load + 覆盖 inst_map（如
 /// `acc += z_call(...)` 中 z_call 前的 acc 读取）。
-fn zRegisterFrameLoadReload(sema: *Sema, inst: Zir.Inst.Index, ptr: Air.Inst.Ref, result: Air.Inst.Ref) CompileError!void {
-    if (sema.func_is_z_fn and sema.z_fn_code == @intFromPtr(sema.code.instructions.items(.tag).ptr) and sema.z_local_ptrs.items.len != 0) {
-        if (std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, ptr) != null or sema.z_frame_slot_ptrs.contains(ptr)) {
-            // 帧槽号：inst 的 ZIR operand（alloc ref）→ z_local_insts 下标。
-            // 重放时现派生指针（坑 52 扁平化），不依赖登记时的 slot。
-            const slot_idx: u32 = if (sema.zLocalSlotOf(sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node.operand)) |si| si else 0;
-            try sema.z_call_result_reloads.put(sema.gpa, inst, .{ .slot = ptr, .cur = result, .pj = std.math.maxInt(u32), .slot_idx = slot_idx });
+fn zRegisterFrameLoadReload(sema: *Sema, inst: Zir.Inst.Index, ptr: Air.Inst.Ref, result: Air.Inst.Ref, slot_src: Zir.Inst.Ref) CompileError!void {
+    if (sema.func_is_z_fn and sema.z_fn_code == @intFromPtr(sema.code.instructions.items(.tag).ptr)) {
+        // 两类可重载的帧槽读取：
+        // A) 一阶：load(槽指针)——locals 值读取（ptr 即槽指针，在表中）；
+        // B) 二阶：load(load(槽指针))——指针参数/指针局部的解引用（ptr 是
+        //    .load 且其 operand 是槽指针）。B 类是探针 zcall-paramptr 的崩
+        //    点：`out.* += z_call(...)` 的 lhs load 跨 @yield 边界后被依赖
+        //    重放复用（inst_map 旧值 def 在 label 前）→ Liveness dead-track。
+        // 两类的重载动作相同：resolveInst(slot_src) 取本段已刷新的槽指
+        // 针/指针值，再 analyzeLoad 现发 load，覆盖 inst_map[key]。
+        const tags = sema.air_instructions.items(.tag);
+        const datas = sema.air_instructions.items(.data);
+        const is_deref_of_slot = blk: {
+            const ai = ptr.toIndex() orelse break :blk false;
+            if (tags[@intFromEnum(ai)] != .load) break :blk false;
+            const op = datas[@intFromEnum(ai)].ty_op.operand;
+            break :blk (std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, op) != null or
+                sema.z_frame_slot_ptrs.contains(op));
+        };
+        if ((std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, ptr) != null or sema.z_frame_slot_ptrs.contains(ptr)) or is_deref_of_slot) {
+            // 登记「槽指针的 ZIR 来源」（local 或参数的 alloc ref）而非
+            // locals 下标：边界重载时 inst_map[slot_src] 已被本段刷新，
+            // 现取指针现 load——locals 与参数槽统一承载。旧的 locals 下标
+            // 方案对参数返回 null（z_local_insts 不含参数）硬回退 0 → 错
+            // 派生 locals.l0；而完全不登记时，跨边界依赖重放（如
+            // `out.* += z_call(...)` 在 @yield 后被重放）的 lhs 会复用旧段
+            // 死 load → Liveness dead-track 崩（探针 zcall-paramptr）。
+            const src_idx = slot_src.toIndex() orelse return;
+            try sema.z_call_result_reloads.put(sema.gpa, inst, .{ .slot = ptr, .cur = result, .pj = std.math.maxInt(u32), .slot_src = src_idx });
         }
     }
 }
@@ -3288,6 +3330,11 @@ fn zRegisterFrameLoadReload(sema: *Sema, inst: Zir.Inst.Index, ptr: Air.Inst.Ref
 /// 与依赖表登记（zRegisterDependent）共同构成"有恢复机制"的闭包。
 fn zCheckCrossSegmentUse(sema: *Sema, zir_inst: Zir.Inst.Index, air_inst: Air.Inst.Ref) CompileError!void {
     if (!sema.func_is_z_fn or sema.z_yield_seq == 0 or sema.z_reanalyzing) return;
+    // 有重载承载的 ZIR 引用（帧槽 load / ref-copy）放行：其 inst_map 值虽
+    // def 于旧段，但每个边界 zReloadZCallResults 会现发新链覆盖——下游
+    // 引用最终落在段内活值上（ref-copy 现场 AstGen 对 `p.f` lvalue 基础
+    // 发 .ref(param)，其 allocCopy 无 seq 登记，曾误拒）。
+    if (sema.z_call_result_reloads.contains(zir_inst)) return;
     if (sema.z_cross_seg_use != null) return;
     const ai = air_inst.toIndex() orelse return;
     const tag = sema.air_instructions.items(.tag)[@intFromEnum(ai)];
@@ -3408,6 +3455,12 @@ fn zRegisterDependent(sema: *Sema, inst: Zir.Inst.Index, tag: Zir.Inst.Tag, air_
         .load, .store_node, .store_to_inferred_ptr => return,
         else => {},
     }
+    // 普通调用不登记：调用有副作用，重放分析生成的新 call AIR 会在后续
+    // 轮次真实执行 → 双执行（ag2 铁证：`out.add(v)` 接收者经 .ref reload
+    // 链产生命中计数 → 登记 → 边界重放 → add 双次累加 total=91 want 61）。
+    // 其接收者/参数由 reload 表承载（kind=0/1，边界现发新链），返回值跨段
+    // 使用由通用拒绝兜底。z_call 本就不登记（下方 is_zcall 同判）。
+    if (tag == .call or tag == .field_call) return;
     const is_zcall = tag == .call and blk: {
         const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
         const extra = sema.code.extraData(Zir.Inst.Call, inst_data.payload_index);
@@ -5190,7 +5243,28 @@ fn zirRef(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Ins
 
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_tok;
     const operand = try sema.resolveInst(inst_data.operand);
-    return sema.analyzeRef(block, block.tokenOffset(inst_data.src_tok), operand);
+    const src = block.tokenOffset(inst_data.src_tok);
+    const result = try sema.analyzeRef(block, src, operand);
+    // z_fn：`.ref` 的 allocCopy 链（alloc+store+bitcast，analyzeRef 内部直接
+    // 发射、无 seq 登记）跨挂起边界后会死（def 在旧段）。登记为 ref-copy
+    // 重载：每个边界用已刷新的基础值现发新链并覆盖 inst_map，下游
+    // field_ptr/方法调用接收者因此拿到段内活链（现场：`p.f += v` / `p.m()`
+    // 其中 p 为 z_fn 指针参数——b2/ag1 探针）。运行时安全：重放只写新
+    // alloc，无副作用、无双执行。
+    if (sema.func_is_z_fn and !sema.z_reanalyzing and
+        sema.z_fn_code == @intFromPtr(sema.code.instructions.items(.tag).ptr))
+    {
+        if (operand.toIndex() != null and result.toIndex() != null) {
+            try sema.z_call_result_reloads.put(sema.gpa, inst, .{
+                .slot = operand,
+                .cur = result,
+                .pj = std.math.maxInt(u32),
+                .slot_src = inst_data.operand.toIndex().?,
+                .kind = 1,
+            });
+        }
+    }
+    return result;
 }
 
 fn zirEnsureResultUsed(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!void {
@@ -18850,7 +18924,7 @@ fn zirLoad(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.In
     // fresh slot load is generated and inst_map is overwritten, so
     // instructions analyzed *after* the boundary (in the replay segment)
     // resolve the read to the current-segment load.
-    try sema.zRegisterFrameLoadReload(inst, ptr, result);
+    try sema.zRegisterFrameLoadReload(inst, ptr, result, inst_data.operand);
     return result;
 }
 
@@ -22005,11 +22079,11 @@ const ZLocalScopeSnap = struct {
     reload_keys: []Zir.Inst.Index,
     reload_slots: []Air.Inst.Ref,
     reload_curs: []Air.Inst.Ref,
-    // B3 根治：slot_idx 必须随快照还原——否则 put 字面量缺省重置为 0，
-    // 循环头块内登记的帧槽 load（如 load(i)，槽 1）出作用域后被抹成槽 0
-    // → 边界重载从 l0（首局部，如 arr）读 → 类型漂移（"[4]u32 vs
-    // comptime_int"）→ 重放 AnalysisFail 吞掉后脏状态残留 → 渲染崩。
-    reload_slot_idxs: []u32,
+    // B3 根治：reload 条目的槽来源必须随快照还原——否则 put 字面量缺省
+    // 重置，循环头块内登记的帧槽 load 出作用域后指向错误槽 → 类型漂移/
+    // 错值 → 重放 AnalysisFail 吞掉后脏状态残留 → 渲染崩。
+    reload_slot_srcs: []Zir.Inst.Index,
+    reload_kinds: []u8,
     inst_map_mark: usize,
     dependents_len: usize,
     frame_ptr: Air.Inst.Ref,
@@ -22028,7 +22102,8 @@ fn zSnapLocalScope(sema: *Sema) !ZLocalScopeSnap {
         .reload_keys = &.{},
         .reload_slots = &.{},
         .reload_curs = &.{},
-        .reload_slot_idxs = &.{},
+        .reload_slot_srcs = &.{},
+        .reload_kinds = &.{},
         .inst_map_mark = sema.z_inst_map_hist.items.len,
         .dependents_len = sema.z_call_dependents.items.len,
         .frame_ptr = sema.z_frame_ptr,
@@ -22044,7 +22119,8 @@ fn zSnapLocalScope(sema: *Sema) !ZLocalScopeSnap {
         snap.reload_keys = try sema.arena.alloc(Zir.Inst.Index, n);
         snap.reload_slots = try sema.arena.alloc(Air.Inst.Ref, n);
         snap.reload_curs = try sema.arena.alloc(Air.Inst.Ref, n);
-        snap.reload_slot_idxs = try sema.arena.alloc(u32, n);
+        snap.reload_slot_srcs = try sema.arena.alloc(Zir.Inst.Index, n);
+        snap.reload_kinds = try sema.arena.alloc(u8, n);
         n = 0;
         it = sema.z_call_result_reloads.iterator();
         while (it.next()) |e| {
@@ -22052,7 +22128,8 @@ fn zSnapLocalScope(sema: *Sema) !ZLocalScopeSnap {
             snap.reload_keys[n] = e.key_ptr.*;
             snap.reload_slots[n] = e.value_ptr.slot;
             snap.reload_curs[n] = e.value_ptr.cur;
-            snap.reload_slot_idxs[n] = e.value_ptr.slot_idx;
+            snap.reload_slot_srcs[n] = e.value_ptr.slot_src;
+            snap.reload_kinds[n] = e.value_ptr.kind;
             n += 1;
         }
     }
@@ -22079,8 +22156,8 @@ fn zRestoreLocalScope(sema: *Sema, snap: ZLocalScopeSnap) void {
         }
     }
     for (to_remove.items) |k| _ = sema.z_call_result_reloads.remove(k);
-    for (snap.reload_keys, snap.reload_slots, snap.reload_curs, snap.reload_slot_idxs) |k, s, c, si| {
-        sema.z_call_result_reloads.put(sema.gpa, k, .{ .slot = s, .cur = c, .pj = std.math.maxInt(u32), .slot_idx = si }) catch unreachable;
+    for (snap.reload_keys, snap.reload_slots, snap.reload_curs, snap.reload_slot_srcs, snap.reload_kinds) |k, sl, c, si, kd| {
+        sema.z_call_result_reloads.put(sema.gpa, k, .{ .slot = sl, .cur = c, .pj = std.math.maxInt(u32), .slot_src = si, .kind = kd }) catch unreachable;
     }
     // 3. locals 链与依赖表（截断回快照长度——含惰性播种的槽指针/计数，
     //    分支内提升的 alloc 不入主路径累计）。

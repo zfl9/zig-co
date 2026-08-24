@@ -3,6 +3,17 @@
 > 阶段目标：实现 z 家族四原语（z_fn / z_yield / z_call / z_spawn）+ 帧类型 + AIR 状态机，
 > 后端零改动。每步：代码 → 编译验证 → 记录 → git 提交。
 
+## 📌 工程约定（必须遵守）
+1. **测试用例一律写入 `tests/`（期望通过）或 `tests-fail/`（期望编译拒绝）**。
+   调试探针可临时放 /tmp，但结论固化（转正）时**必须落地 tests\*/ 目录**，
+   否则视为未完成——不得让有效用例长期散落 /tmp。
+2. **多用例共享的辅助代码写成库**：`tests/lib/*.zig`，测试文件用相对路径
+   `@import("lib/xxx.zig")` 导入（zig 相对路径 = 相对于导入文件所在目录）。
+3. 新增/转正测试后必须：本地验证 → 双后端全矩阵（./work/run-all.sh --llvm2 / --llvm）
+   → 更新本文件 → git commit & push。
+4. 验证编译器行为用 fresh cache（--cache-dir/--global-cache-dir 临时目录）——
+   zig 缓存不随编译器重建失效（version string 恒 0.15.2），旧产物会命中假象。
+
 ---
 
 ## ⚡ 会话续接点（2026-08-24 晚更新，B1-B5 清算轮）
@@ -2088,7 +2099,72 @@ leaf param 的传递/跳转路径）。
 - work/run-all.sh：并行轮次调度 + PID 隔离（见上）
 - Zcu/PerThread.zig 临时诊断改动已还原（git checkout）
 
-## 已知边界（V59 更新）
+## V60：真实异步场景批次 + epoll 调度器库 + 指针参数跨挂起全形态根治（2026-08-25 凌晨）
+
+> **基线跃迁**：104 → **118 用例**（tests/ 107 通过 + tests-fail/ 11 拒绝），
+> 双后端全矩阵 pass=118 fail=0 tests-fail_abort=0（x86 --llvm2 与 llvm 各一轮）。
+
+### 本轮新增测试（14 个）
+**真实网络模式批次（net-*，模拟调度驱动）**：
+- net-accept-loop / net-timeout-cancel / net-fan-in / net-retry /
+  net-producer-consumer / net-graceful-shutdown / net-heartbeat / net-poll-multi
+**epoll 风格调调度器批次（共享库 tests/lib/epoll.zig）**：
+- lib/epoll.zig：Event enum+label、ReadySpec 就绪表、pollTasks() 轮询 dispatch
+  （run-to-next-suspend、返回含完成轮的总轮数）、cancelPending()/shutdownAll()
+  协作制取消——纯普通代码，z 原语经泛型帧类型 T 施加
+- net-epoll-basic（4 连接异构就绪轮次）/ net-epoll-timeout（永不到达→cancel）
+  / net-epoll-errors（error.TooBig catch 回退）/ net-epoll-fanout（struct 聚合器
+  + 指针参数跨挂起累加）
+**转正探针**：zfn-try-two-call（双 try 组合）、zfn-catch-var（catch var 绑定）
+
+### 根治 bug ①：指针参数跨挂起全形态（zcall-paramptr 系列）
+**现象**：`z_fn w(id: u32, out: *T)` 中 `out.* += v`（v=z_call 结果）在 @yield 后
+再次解引用 out → codegen dead-track 崩（inst=%94 tag=load short=dead）；
+`out.field += v` / `out.method(v)` → Sema 友好拒绝「bitcast def_seq=0 used after
+suspend point」；普通调用传参（b1）、显式别名后方法调用（b3）正常。
+**取证手段**：① dead-track 打印加 func 名（x86_64 CodeGen getResolvedInstValue，
+保留为长期诊断）；② AIR dump 提到 Liveness 前 + 文件原子追加（stderr 缓冲在
+abort 时丢失导致 w 的 dump 缺失——调试完已还原 PerThread.zig）；③
+ZFN_SUPPRESS_CSE 放行开关拿完整 AIR；④ cse-reject 打印操作数链/inst_map 反查。
+**三层根因与修复（Sema.zig）**：
+1. **帧槽 load 重载的 slot 解析无法表达参数槽**：旧方案 slot_idx=zLocalSlotOf
+   （locals 下标）对参数返回 null 硬回退 0 → 错派生 locals.l0。修复 = reload 条目
+   记 `slot_src`（槽指针的 ZIR 来源 alloc ref），边界重载时 inst_map[slot_src]
+   已被本段刷新（参数 zReloadUserParams / locals zRedriveLocals），现取指针现
+   load —— locals 与参数槽统一承载。
+2. **二阶 load（解引用指针参数）无重载承载**：判定加 deref-of-slot 分支（ptr 是
+   .load 且其 operand 在帧槽表）→ 同一 reload 机制覆盖 `out.* += v` 形态。
+3. **AstGen 对 lvalue 的 .ref 物化链**：`out.total += v` / `out.add(v)` 的目标/
+   接收者生成 `.ref(param)` → analyzeRef 发 allocCopy（alloc+store+bitcast，无
+   seq 登记）→ 跨段死链被拒。修复 = zirRef 登记第三类 reload（kind=1 ref-copy：
+   边界用已刷新参数值现发新 allocCopy 链并 putInstMap）；zCheckCrossSegmentUse
+   对 reload 表内 key 放行。
+4. **防重放双执行回归**：.ref 入 reload 表后 field_call 接收者解析产生命中计数
+   → call 被登记依赖 → 边界重放 → add 双次累加（ag2 铁证 total=91 want 61）。
+   修复 = zRegisterDependent 对 .call/.field_call 一律豁免（副作用指令不可重放；
+   接收者/参数已由 reload 表承载）。
+
+### 根治 bug ②：坏 src_loc 消息渲染崩（enumFromInt 运行时值触发）
+**现象**：z_fn 内 `@enumFromInt(运行时值)` 编译期 InternPool 越界崩
+（getLocalShared tid=21）。真相 = 瞬时分析失败重试后遗留占位错误消息，其
+src_loc.base_node_inst 非 tracked inst，位型误读出越界 tid → 渲染期崩。
+**防御修复**：Zcu.resolveBaseNode 校验 tid < locals.len（非法返回 null）；
+Compilation.addModuleErrorMsg 对 upgradeOrLost=null 的消息降级丢弃（stderr
+warning）。功能本身（e2/e6 形态）确认可编译运行正确。
+
+### 其他修正
+- tests/lib/epoll.zig pollTasks 计数口径统一为「含完成轮」（round+=1 移循环头）
+- net-timeout-cancel 断言按实际取消语义修正（@yield 观察取消 → round=6）
+- x86_64 CodeGen dead-track 诊断永久带 func 名
+
+### 已知限制（V60 更新）
+- @enumFromInt(运行时值) 跨挂起功能可用，但瞬时失败重试路径会产生一条被丢弃的
+  无位置错误消息（stderr ZFN warning）——根因在错误消息 src_loc 生命周期，
+  待后续把 z_fn 分析失败的 msg 构造改为延迟升级
+- F1 事件系统（P0）、F2 帧释放、F3 挂起动作折叠——见遗留总览
+
+## 已知边界（V60 更新）
+
 - 双 try/双 catch const 跨段：已根治（上轮记录关闭）
 - catch-var 顺序敏感：已根治（缓存幻象 + def_seq 时机 + return 消费点）
 - 遗留：F1 事件系统（P0）、F2 帧释放（用户暂缓）、F3 挂起动作折叠——见遗留总览
