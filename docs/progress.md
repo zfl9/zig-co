@@ -5,6 +5,79 @@
 
 ---
 
+## ⚡ 会话续接点（2026-08-24 午后，B1-B5 清算轮进行中）
+
+> **基线**：双后端 104/104（x86 + llvm），HEAD=c2501966 已推送。
+> 本轮任务：解决遗留总览中的 B1–B5。**B3✅ B5✅ B4✅ 已闭合；B1 已深度收窄未修；B2 未动。**
+
+### ✅ B3/bug#3 根治（commit e655f41d）——`while c:(cont)` 循环 + 循环后挂起崩
+两个独立根因，均已修：
+1. **逃逸 break 块被登记跨段依赖**：循环头块（无挂起子树）被 V58 值块例外登记 →
+   边界重放脱离原 label 链 → zirBreak 走 parent 到尾 `.?` null 崩。
+   修复 = 新增 `Sema.zBlockHasEscapingBreak()`（子树内 break 目标≠本块即豁免登记），
+   `zCheckCrossSegmentUse` 与 `zRegisterDependent` 两处接入。
+2. **zRestoreLocalScope 重置 reload 表项 slot_idx=0**（字面量缺省）：循环头块内
+   帧槽 load(i,槽1) 出作用域被抹成槽0 → 边界重载从 l0(arr) 读 → 类型漂移
+   （"[4]u32 vs comptime_int"）→ AnalysisFail 吞掉后脏状态 → 渲染期垃圾 span panic。
+   修复 = ZLocalScopeSnap 补 `reload_slot_idxs: []u32` 快照/还原全程携带。
+附带：`zRegisterDependent` 条件 defer 重构（用户指导）——豁免叶子消费命中计数
+防泄漏（c1 铁证：load 的指针命中泄漏让 int 常量/cmp_lt 假登记进依赖表）；
+复合指令仍存活计数（V58 块结果搬运依赖）。
+固化测试：tests/control-cont-loop-suspend-after.zig、tests/locals-composite-cont-loop.zig。
+
+### ✅ B5 清理确认（commit 2cc485c0）——坑 50 残余
+坑50时代 airLabel 刷新 stack_frame+8 派生链槽的 hack 彻底移除（V40 z_load_frame_root
+专用槽让重放段派生链现读，该写无读者）。移除前后双矩阵均绿验证。z_first_label_done 字段清除。
+
+### ✅ B4 验证闭合（commit c2501966）——坑 35 seq++ 时机疑虑
+三探针全对：z_call 后定义显式 var（帧槽提升，21）、const 链（依赖重放搬运，21）、
+z_call 参数消费链（18）。固化 tests/zcall-seq-order.zig。无 bug，闭合。
+
+### 🔬 B1 深度收窄（未修！）——双 try 解包结果 Liveness 残留崩
+- **复现**（最小化）：一个 z_fn 内**两个 `try z_call`**（同段或异段、结果用不用都一样）→
+  codegen 阶段 Liveness.zig assert(live_set 空) 崩 rc=134。单 try 全过；双普通
+  z_call（无 try）全过（b1b OK）。
+- **判定性发现：零挂起也崩**（leaf 无 @yield、worker 无 @yield 照崩）——与重放/
+  跨段/yield 机制完全无关，纯 Sema 发射问题！
+- **残留物**：单个 `%N(bitcast(z_load_frame_root 结果))` —— 与段首派生链的 bitcast
+  **完全重复**（同操作数），且**全函数零引用者**（常见布局扫描为空）→ 出生必经
+  隐藏引用（疑似某个 try/block 的 poi extra live-in 表含它——常规操作数扫描不覆盖）。
+- **已排除**：AIR 截断（无截断点）、yield/重放（零挂起也崩）、跨段值搬运（b1f 相加在挂起前也崩）。
+- **下一步建议**：① 找出第二个 bitcast 的发射者——嫌疑：第二个 try 的完成路径
+  （zirTry 错误分支 / zPromoteZCallResult 槽 store / zDeriveLocalPtr|zDeriveParamPtr
+  每次调用新发 bitcast(z_frame_arg)，见 Sema.zig 21696/21728 两处）②查 poi extra
+  表谁引用了孤儿（给 Liveness 诊断加 extra 扫描：block/cond_br/try 的 poi 操作数列表）
+③考虑 helper 复用段内 bitcast（去重）而非各发各的。诊断手法：Liveness analyze 里
+  临时转储代码在 git 历史（本次已删，可从 e655f41d..c2501966 间找回思路：B1LIVE 打印
+  + 窗口 + referencer 扫描）。
+- 复现文件内容（重建 /tmp/b1-probe.zig 即可）：
+```zig
+const std = @import("std");
+z_fn leaf(x: u32) anyerror!u32 {
+    @yield();          // 或去掉（零挂起也崩）
+    return x * 2;
+}
+z_fn worker() anyerror!u32 {
+    const a = try z_call leaf(1);
+    const b = try z_call leaf(2);
+    @yield();          // 或去掉
+    return a + b;
+}
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const rt = try @spawn(alloc, worker, .{});
+    while (@resume(rt) != 1) {}
+    const v = rt.result catch @panic("unexpected");
+    if (v != 6) @panic("mismatch");
+}
+```
+
+### ⏳ B2 未动——catch-var 顺序敏感（显式 var 绑定 catch 解包结果跨段，支持/拒绝两可）
+与 B1 同域（V58 块结果搬运机制），可能共享根因——建议 B1 修完后一并处理。
+
+---
+
 ## 当前遗留总览（2026-08-24 checkpoint，双后端 101/101 全绿基础上）
 
 > 基线：x86 自研后端 pass=101 fail=0；llvm(-fllvm) pass=101 fail=0；tests-fail_abort=0。
