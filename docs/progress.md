@@ -9,7 +9,7 @@
    否则视为未完成——不得让有效用例长期散落 /tmp。
 2. **多用例共享的辅助代码写成库**：`tests/lib/*.zig`，测试文件用相对路径
    `@import("lib/xxx.zig")` 导入（zig 相对路径 = 相对于导入文件所在目录）。
-3. 新增/转正测试后必须：本地验证 → 双后端全矩阵（./work/run-all.sh --llvm2 / --llvm）
+3. 新增/转正测试后必须：本地验证 → 双后端全矩阵（./work/run-all.sh 与 ./work/run-all.sh --llvm）
    → 更新本文件 → git commit & push。
 4. 验证编译器行为用 fresh cache（--cache-dir/--global-cache-dir 临时目录）——
    zig 缓存不随编译器重建失效（version string 恒 0.15.2），旧产物会命中假象。
@@ -2228,7 +2228,7 @@ zWalkBodyInsts 原先不下钻 → 嵌在任意调用实参里的 z_call 对声�
 
 ### 方法论补充
 - ⚠ run-all.sh 默认模式用 stage3-llvmgen——build-fast.sh 只重建 stage3，
-  忘传 --llvm/--llvm2 会拿旧编译器跑出假回归（本次 20 abort 假象）
+  ⚠ 已修复：默认模式改用 stage3 + 陈旧检测报错拒跑（ZIG_CO_ALLOW_STALE=1 放行；--llvmgen 显式对照用）——起因是忘传模式拿旧 llvmgen 跑出 20 abort 假象
 - /tmp 是 tmpfs（5.9G）：两轮全矩阵即写满，LLVM 矩阵假死需先清 zrun_*
 
 ### 下一步（用户点名）：④按需 spill（帧最小化）

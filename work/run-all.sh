@@ -1,14 +1,18 @@
 #!/bin/bash
 # run-all.sh —— z 语言测试矩阵（编译+运行 tests/*.zig + tests-fail/*.zig 期望拒绝组）
-# 用法: run-all.sh [--llvm|--llvm2] [-jN] [keyword...]
-#   --llvm   使用带 LLVM 的 stage3 并加 -fllvm（LLVM 后端）
-#   --llvm2  使用带 LLVM 的 stage3 但不加 -fllvm（x86_64 自研后端，调试用）
+# 用法: run-all.sh [--llvm|--llvmgen] [-jN] [keyword...]
+#   (默认)   stage3 不加 -fllvm（x86_64 自研后端，build-fast.sh 的产物，日常主力）
+#   --llvm   stage3 并加 -fllvm（LLVM 后端）
+#   --llvmgen build/stage3-llvmgen（旧默认；该二进制不由 build-fast.sh 重建，
+#            仅在明确需要对照时显式使用）
 #   -jN      每轮并行个数（默认 $ZIG_CO_JOBS 或 6）
 #   keyword  只运行文件名（basename）包含任一关键字的用例
 # 并行模型：轮次调度——每轮并行 N 个（编译+运行各自独立进程），wait 本轮
 # 全部结束后统一汇总计数，再进下一轮。避免一次全开打满 CPU/OOM，同时
 # 利用多核把编译密集型矩阵（每用例一次 stage3 编译 ~1-3s）显著提速。
-# 环境变量: ZIG_CO_Z 编译器（默认 stage3-llvmgen；--llvm 模式默认 stage3）
+# 环境变量: ZIG_CO_Z 编译器（默认随模式选择）
+#           ZIG_CO_ALLOW_STALE=1 放行陈旧编译器（二进制早于源码时默认报错拒跑——
+#             曾因默认模式拿陈旧 llvmgen 跑出 20 abort 假回归浪费整轮排查）
 #           ZIG_CO_TMP 输出目录（默认 ${TMPDIR:-/tmp}）
 #           ZIG_CO_CC_T 编译超时秒（默认 300）；ZIG_CO_RUN_T 运行超时秒（默认 60）
 #           ZIG_CO_JOBS 每轮并行数（默认 6）
@@ -19,7 +23,8 @@ JOBS="${ZIG_CO_JOBS:-6}"
 for a in "$@"; do
     case "$a" in
         --llvm)   LLVM_MODE=1 ;;
-        --llvm2)  LLVM_MODE=2 ;;
+        --llvm2)  echo "错误：--llvm2 已移除（原型期无兼容负担）；x86 后端就是默认模式" >&2; exit 2 ;;
+        --llvmgen) LLVM_MODE=3 ;;
         -j[0-9]*) JOBS="${a#-j}" ;;
         *) ARGS+=("$a") ;;
     esac
@@ -43,16 +48,31 @@ case "$LLVM_MODE" in
         Z_BASE="$PROJ_ROOT/work/zig-src/build/stage3/bin/zig"
         EXTRA_FLAGS+=(-fllvm)
         ;;
-    2)
-        Z_BASE="$PROJ_ROOT/work/zig-src/build/stage3/bin/zig"
-        ;;
-    *)
+    3)
         Z_BASE="$PROJ_ROOT/work/zig-src/build/stage3-llvmgen/bin/zig"
         ;;
+    *)
+        # 默认 = stage3 自研后端（build-fast.sh 只重建它，永远是最新的）
+        Z_BASE="$PROJ_ROOT/work/zig-src/build/stage3/bin/zig"
+        LLVM_MODE=0
+        ;;
 esac
+
+# 陈旧检测：编译器二进制早于最新源码 → 结果不可信，报错拒跑。
+# 覆盖 src/ 与 lib/std/（AstGen/Sema 等都在后者）。ZIG_CO_ALLOW_STALE=1 可放行。
+if [ -z "${ZIG_CO_Z:-}" ] && [ "${ZIG_CO_ALLOW_STALE:-}" != "1" ] && [ -x "$Z_BASE" ]; then
+    stale=$(find "$PROJ_ROOT/work/zig-src/src" \
+                 "$PROJ_ROOT/work/zig-src/lib/std/zig" \
+                 -name '*.zig' -newer "$Z_BASE" -print -quit 2>/dev/null)
+    if [ -n "$stale" ]; then
+        echo "错误：编译器 $Z_BASE 早于最新源码（如 ${stale#$PROJ_ROOT/}），结果会是假回归。" >&2
+        echo "  先重建：./work/build-fast.sh ；或 ZIG_CO_ALLOW_STALE=1 显式放行。" >&2
+        exit 2
+    fi
+fi
 Z="${ZIG_CO_Z:-$Z_BASE}"
 OUT_DIR="${ZIG_CO_TMP:-${TMPDIR:-/tmp}}"
-# 每实例独立工作目录（PID 隔离）：并发跑多个矩阵（如 --llvm2 与 --llvm
+# 每实例独立工作目录（PID 隔离）：并发跑多个矩阵（如默认与 --llvm
 # 同时开）时，轮次输出/二进制/日志互不覆盖、互不误删（曾因共享同名
 # _zjob 文件互相删除导致判定行丢失 5 个用例）。
 RUN_DIR="$OUT_DIR/zrun_$$"

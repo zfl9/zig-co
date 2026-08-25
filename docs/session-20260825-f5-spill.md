@@ -127,7 +127,7 @@ rm -rf /tmp/r && work/zig-src/build/stage3/bin/zig run \
 1. **修 6 个回归**（§2 方案甲：make_ptr_const 可重放化 + typeOf 崩修复）
 2. **清理调试打印**（§5 清单；f27/f28 加的 regdep 打印还在源码里，二进制可能没编进去）
 3. 全量回归：tests/ 应 ≥113 全绿 + tests-fail/ 10 个正确拒绝（inferred-ret 已移出）
-4. 双后端全矩阵：`./work/run-all.sh --llvm2 -j6` 和 `--llvm -j6`（各 ~6-8min）
+4. 双后端全矩阵：`./work/run-all.sh -j6` 和 `./work/run-all.sh --llvm -j6`（各 ~6-8min）
 5. progress.md V61 正式记录 + git commit + push
 6. **④按需 spill（用户点名的大目标）**：真正跨暂停点的 locals 才提升（含显式类型），
    帧最小化。思路预告：
