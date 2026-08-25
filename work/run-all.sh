@@ -3,7 +3,7 @@
 # 用法: run-all.sh [--llvm|--llvmgen] [-jN] [keyword...]
 #   (默认)   stage3 不加 -fllvm（x86_64 自研后端，build-fast.sh 的产物，日常主力）
 #   --llvm   stage3 并加 -fllvm（LLVM 后端）
-#   --llvmgen build/stage3-llvmgen（旧默认；该二进制不由 build-fast.sh 重建，
+#   --llvmgen build/stage3-llvmgen（旧默认；由 ./work/build-fast.sh llvmgen 重建，
 #            仅在明确需要对照时显式使用）
 #   -jN      每轮并行个数（默认 $ZIG_CO_JOBS 或 6）
 #   keyword  只运行文件名（basename）包含任一关键字的用例

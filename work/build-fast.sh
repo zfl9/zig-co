@@ -15,7 +15,9 @@
 #       增量编译实测比 llvmgen 更快（~4m vs ~6m）。日常迭代主力。
 #   llvmgen       : -Duse-llvm → 输出 build/stage3-llvmgen（编译器自身由 LLVM 后端生成，
 #       但不带 LLVM 用户后端，用户代码仍走自研后端）——纯 x86 场景对照用
-#   native        : 输出 build/stage3（自研后端生成自身）——对照/验证自研后端用
+#   native        : 输出 build/stage3-native（自研后端生成自身）——对照/验证自研后端用。
+#                   ⚠ 独立前缀：曾因覆写 build/stage3 导致 run-all.sh --llvm 拿到
+#                   无 LLVM 用户后端的二进制直接失败（且 mtime 陈旧检测无法发现）。
 #
 # 注意：
 #   - 不带 -fincremental（实测更慢：7m38s vs 5m05s，函数粒度分析在巨型文件上开销大）
@@ -32,7 +34,7 @@ MODE="${1:-llvm}"
 case "$MODE" in
     llvm)    PREFIX=build/stage3;         EXTRA="-Denable-llvm";;
     llvmgen) PREFIX=build/stage3-llvmgen; EXTRA="-Duse-llvm";;
-    native)  PREFIX=build/stage3;         EXTRA="";;
+    native)  PREFIX=build/stage3-native;     EXTRA="";;
     *) echo "usage: build-fast.sh [llvm|llvmgen|native]"; exit 1;;
 esac
 # 并行度统一 -j6（实测 -j6/-j16 无差异，瓶颈是单文件重分析+链接；
