@@ -1512,6 +1512,32 @@ const ZLoopSuspendScan = struct {
 /// switch: special prongs before scalar prongs), which the z_call_count-
 /// based children-slot numbering relies on. `defers` deduplicates defer
 /// bodies (they are duplicated in extra for every defer site).
+/// 遍历调用指令的实参 body（trailing 偏移 + 拼接指令列表，见 zWalkBodyInsts
+/// 的 `.call/.field_call` 分支注释）。args_len_end 为 packed u26。
+fn zWalkCallArgBodies(
+    sema: *Sema,
+    args_len_packed: u26,
+    extra_end: u32,
+    defers: *std.AutoHashMapUnmanaged(u32, void),
+    depth: u32,
+    loop_block: ?Zir.Inst.Index,
+    descend_call_args: bool,
+    ctx: anytype,
+    comptime cb: fn (sema: *Sema, ctx: @TypeOf(ctx), zinst: Zir.Inst.Index, depth: u32) CompileError!void,
+) CompileError!void {
+    if (!descend_call_args) return;
+    const num_args: u32 = @intCast(args_len_packed);
+    if (num_args == 0) return;
+    const ab = sema.code.extra[extra_end..];
+    var ai: u32 = 0;
+    while (ai < num_args) : (ai += 1) {
+        const start: u32 = if (ai == 0) num_args else @intCast(ab[ai - 1]);
+        const end: u32 = @intCast(ab[ai]);
+        const sub = sema.code.bodySlice(extra_end + start, end - start);
+        try zWalkBodyInsts(sema, sub, defers, depth, loop_block, descend_call_args, ctx, cb);
+    }
+}
+
 fn zWalkBodyInsts(
     sema: *Sema,
     body: []const Zir.Inst.Index,
@@ -1524,6 +1550,12 @@ fn zWalkBodyInsts(
     /// distinguish a while-loop's exit `break` (target = loop block) from a
     /// plain if-branch's tail `break` (target = if block)
     loop_block: ?Zir.Inst.Index,
+    /// V61：是否下钻 `.call/.field_call` 的实参 body。实参 body 自包含，
+    /// 其中的 break 只指向自身（不可能逃逸到外层块），因此
+    /// zBlockHasEscapingBreak 不下钻；scanZFnLocals 不下钻（实参内的匿名
+    /// 聚合字面量 alloc 是表达式临时值，不是帧局部，且其类型操作数在 arg
+    /// body 上下文不可解析——曾致 resolveInst unreachable 崩溃）。
+    descend_call_args: bool,
     ctx: anytype,
     comptime cb: fn (sema: *Sema, ctx: @TypeOf(ctx), zinst: Zir.Inst.Index, depth: u32) CompileError!void,
 ) CompileError!void {
@@ -1536,7 +1568,7 @@ fn zWalkBodyInsts(
                 const inst_data = datas[@intFromEnum(zinst)].pl_node;
                 const extra = sema.code.extraData(Zir.Inst.Block, inst_data.payload_index);
                 const sub = sema.code.bodySlice(extra.end, extra.data.body_len);
-                try zWalkBodyInsts(sema, sub, defers, depth, loop_block, ctx, cb);
+                try zWalkBodyInsts(sema, sub, defers, depth, loop_block, descend_call_args, ctx, cb);
             },
             .loop => {
                 // Loop bodies reset the conditional depth: the loop's own
@@ -1545,13 +1577,13 @@ fn zWalkBodyInsts(
                 const inst_data = datas[@intFromEnum(zinst)].pl_node;
                 const extra = sema.code.extraData(Zir.Inst.Block, inst_data.payload_index);
                 const sub = sema.code.bodySlice(extra.end, extra.data.body_len);
-                try zWalkBodyInsts(sema, sub, defers, 0, zinst, ctx, cb);
+                try zWalkBodyInsts(sema, sub, defers, 0, zinst, descend_call_args, ctx, cb);
             },
             .block_comptime => {
                 const inst_data = datas[@intFromEnum(zinst)].pl_node;
                 const extra = sema.code.extraData(Zir.Inst.BlockComptime, inst_data.payload_index);
                 const sub = sema.code.bodySlice(extra.end, extra.data.body_len);
-                try zWalkBodyInsts(sema, sub, defers, depth, loop_block, ctx, cb);
+                try zWalkBodyInsts(sema, sub, defers, depth, loop_block, descend_call_args, ctx, cb);
             },
             .condbr, .condbr_inline => {
                 const inst_data = datas[@intFromEnum(zinst)].pl_node;
@@ -1605,27 +1637,44 @@ fn zWalkBodyInsts(
                     break :blk found;
                 };
                 const sub_depth = if (then_has_repeat or else_has_repeat or else_has_loop_break) depth else depth + 1;
-                try zWalkBodyInsts(sema, then_body, defers, sub_depth, loop_block, ctx, cb);
-                try zWalkBodyInsts(sema, else_body, defers, sub_depth, loop_block, ctx, cb);
+                try zWalkBodyInsts(sema, then_body, defers, sub_depth, loop_block, descend_call_args, ctx, cb);
+                try zWalkBodyInsts(sema, else_body, defers, sub_depth, loop_block, descend_call_args, ctx, cb);
             },
             .@"try", .try_ptr => {
                 const inst_data = datas[@intFromEnum(zinst)].pl_node;
                 const extra = sema.code.extraData(Zir.Inst.Try, inst_data.payload_index);
                 const sub = sema.code.bodySlice(extra.end, extra.data.body_len);
-                try zWalkBodyInsts(sema, sub, defers, depth, loop_block, ctx, cb);
+                try zWalkBodyInsts(sema, sub, defers, depth, loop_block, descend_call_args, ctx, cb);
             },
             .switch_block, .switch_block_ref => {
-                try zWalkSwitchBodyInsts(sema, zinst, defers, depth + 1, loop_block, ctx, cb, .normal);
+                try zWalkSwitchBodyInsts(sema, zinst, defers, depth + 1, loop_block, descend_call_args, ctx, cb, .normal);
             },
             .switch_block_err_union => {
-                try zWalkSwitchBodyInsts(sema, zinst, defers, depth + 1, loop_block, ctx, cb, .err_union);
+                try zWalkSwitchBodyInsts(sema, zinst, defers, depth + 1, loop_block, descend_call_args, ctx, cb, .err_union);
             },
             .@"defer" => {
                 const inst_data = datas[@intFromEnum(zinst)].@"defer";
                 const gop = try defers.getOrPut(sema.gpa, inst_data.index);
                 if (!gop.found_existing) {
                     const sub = sema.code.bodySlice(inst_data.index, inst_data.len);
-                    try zWalkBodyInsts(sema, sub, defers, depth, loop_block, ctx, cb);
+                    try zWalkBodyInsts(sema, sub, defers, depth, loop_block, descend_call_args, ctx, cb);
+                }
+            },
+            // V61 覆盖率修复：AstGen 把"含挂起点的实参"放进独立实参 body
+            // （trailing：args_len+1 个偏移 + 拼接的指令列表，body_0 =
+            // [num_args..off[0]]，body_i = [off[i-1]..off[i]]，均相对
+            // extra.end）。此前不下钻 → 嵌套在调用实参里的 z_call 对声明期
+            // 扫描器完全不可见 → children 联合缺槽 → 分析期 unionFieldPtr
+            // 报 "no field named c0"（t4/c07/c10 铁证：z_call 作任意调用
+            // 实参即触发）。
+            .call, .field_call => {
+                const inst_data = datas[@intFromEnum(zinst)].pl_node;
+                if (tags[@intFromEnum(zinst)] == .call) {
+                    const extra = sema.code.extraData(Zir.Inst.Call, inst_data.payload_index);
+                    try zWalkCallArgBodies(sema, extra.data.flags.args_len, @intCast(extra.end), defers, depth, loop_block, descend_call_args, ctx, cb);
+                } else {
+                    const extra = sema.code.extraData(Zir.Inst.FieldCall, inst_data.payload_index);
+                    try zWalkCallArgBodies(sema, extra.data.flags.args_len, @intCast(extra.end), defers, depth, loop_block, descend_call_args, ctx, cb);
                 }
             },
             .defer_err_code => {
@@ -1634,7 +1683,7 @@ fn zWalkBodyInsts(
                 const gop = try defers.getOrPut(sema.gpa, extra.index);
                 if (!gop.found_existing) {
                     const sub = sema.code.bodySlice(extra.index, extra.len);
-                    try zWalkBodyInsts(sema, sub, defers, depth, loop_block, ctx, cb);
+                    try zWalkBodyInsts(sema, sub, defers, depth, loop_block, descend_call_args, ctx, cb);
                 }
             },
             else => {},
@@ -1652,6 +1701,7 @@ fn zWalkSwitchBodyInsts(
     defers: *std.AutoHashMapUnmanaged(u32, void),
     depth: u32,
     loop_block: ?Zir.Inst.Index,
+    descend_call_args: bool,
     ctx: anytype,
     comptime cb: fn (sema: *Sema, ctx: @TypeOf(ctx), zinst: Zir.Inst.Index, depth: u32) CompileError!void,
     comptime kind: enum { normal, err_union },
@@ -1686,7 +1736,7 @@ fn zWalkSwitchBodyInsts(
             extra_index += 1;
             const body = sema.code.bodySlice(extra_index, prong_info.body_len);
             extra_index += body.len;
-            try zWalkBodyInsts(sema, body, defers, depth, loop_block, ctx, cb);
+            try zWalkBodyInsts(sema, body, defers, depth, loop_block, descend_call_args, ctx, cb);
             break :has_special extra.data.bits.has_else;
         },
     };
@@ -1701,7 +1751,7 @@ fn zWalkSwitchBodyInsts(
             extra_index += 1;
             const body = sema.code.bodySlice(extra_index, prong_info.body_len);
             extra_index += body.len;
-            try zWalkBodyInsts(sema, body, defers, depth, loop_block, ctx, cb);
+            try zWalkBodyInsts(sema, body, defers, depth, loop_block, descend_call_args, ctx, cb);
         }
         if (kind == .normal) {
             const special_prongs = extra.data.bits.special_prongs;
@@ -1720,7 +1770,7 @@ fn zWalkSwitchBodyInsts(
                 extra_index += 1 + trailing_items_len;
                 const body = sema.code.bodySlice(extra_index, prong_info.body_len);
                 extra_index += body.len;
-                try zWalkBodyInsts(sema, body, defers, depth, loop_block, ctx, cb);
+                try zWalkBodyInsts(sema, body, defers, depth, loop_block, descend_call_args, ctx, cb);
             }
         }
     }
@@ -1733,7 +1783,7 @@ fn zWalkSwitchBodyInsts(
             extra_index += 1;
             const body = sema.code.bodySlice(extra_index, prong_info.body_len);
             extra_index += body.len;
-            try zWalkBodyInsts(sema, body, defers, depth, loop_block, ctx, cb);
+            try zWalkBodyInsts(sema, body, defers, depth, loop_block, descend_call_args, ctx, cb);
         }
     }
     {
@@ -1747,7 +1797,7 @@ fn zWalkSwitchBodyInsts(
             extra_index += items_len + ranges_len * 2;
             const body = sema.code.bodySlice(extra_index, prong_info.body_len);
             extra_index += body.len;
-            try zWalkBodyInsts(sema, body, defers, depth, loop_block, ctx, cb);
+            try zWalkBodyInsts(sema, body, defers, depth, loop_block, descend_call_args, ctx, cb);
         }
     }
 }
@@ -1758,6 +1808,7 @@ fn zWalkSwitchBodyInsts(
 /// declaration analysis, whose frame type becomes a `children` slot of the
 /// parent frame. Must be consistent with `zirZCall` (same scan order).
 /// Walks nested sub-bodies recursively (see zWalkBodyInsts).
+
 fn scanZCallTargets(
     sema: *Sema,
     block: *Block,
@@ -1782,7 +1833,7 @@ fn scanZCallTargets(
         result: *std.ArrayListUnmanaged(InternPool.Index),
     };
     var ctx = Ctx{ .block = block, .zcu = zcu, .ip = ip, .result = &result };
-    try zWalkBodyInsts(sema, body, &defers, 0, null, &ctx, struct {
+    try zWalkBodyInsts(sema, body, &defers, 0, null, true, &ctx, struct {
         fn cb(
             sema2: *Sema,
             ctx2: *Ctx,
@@ -2118,7 +2169,7 @@ fn scanZFnLocals(
         result: *std.ArrayListUnmanaged(InternPool.Index),
     };
     var ctx = Ctx{ .block = block, .result = &result };
-    try zWalkBodyInsts(sema, body, &defers, 0, null, &ctx, struct {
+    try zWalkBodyInsts(sema, body, &defers, 0, null, false, &ctx, struct {
         fn cb(
             sema2: *Sema,
             ctx2: *Ctx,
@@ -2213,7 +2264,7 @@ fn scanZCallPromotions(
         events: *std.ArrayListUnmanaged(ZEvent),
     };
     var ctx = Ctx{ .block = block, .zcu = zcu, .ip = ip, .pt = pt, .events = &events };
-    try zWalkBodyInsts(sema, body, &defers, 0, null, &ctx, struct {
+    try zWalkBodyInsts(sema, body, &defers, 0, null, true, &ctx, struct {
         fn cb(
             sema2: *Sema,
             ctx2: *Ctx,
@@ -3579,8 +3630,14 @@ fn zRegisterDependent(sema: *Sema, inst: Zir.Inst.Index, tag: Zir.Inst.Tag, air_
     // inst_map entry IS the frame slot pointer (maintained by zRedriveLocals
     // via z_inferred_resolve); replaying the resolve itself would re-enter
     // zirResolveInferredAlloc on a non-inferred pointer (unreachable).
+    // V61 补充：comptime alloc 同属生命周期指令——重放会重入 zirAllocComptime
+    // 在重放段 resolveType 失败（类型 inst 不在重放视野）→ null 强解崩
+    // （c25 comptime-inlinefor 铁证：zReanalyzeDependents → zirAllocComptime →
+    // unwrapNull）。
     switch (tag) {
-        .alloc, .alloc_mut, .alloc_inferred, .alloc_inferred_mut, .resolve_inferred_alloc => return,
+        .alloc, .alloc_mut, .alloc_inferred, .alloc_inferred_mut, .resolve_inferred_alloc,
+        .alloc_comptime_mut, .alloc_inferred_comptime, .alloc_inferred_comptime_mut,
+        => return,
         else => {},
     }
     // 帧槽 load/store 指令由现派生（zirLoad/zirStore）/重载（zReloadZCallResults）
@@ -3665,7 +3722,7 @@ fn zBlockBodyHasSuspend(sema: *Sema, inst: Zir.Inst.Index) CompileError!bool {
     var ctx = Ctx{ .found = &found };
     var defers: std.AutoHashMapUnmanaged(u32, void) = .empty;
     defer defers.deinit(sema.gpa);
-    try zWalkBodyInsts(sema, body, &defers, 0, null, &ctx, struct {
+    try zWalkBodyInsts(sema, body, &defers, 0, null, true, &ctx, struct {
         fn cb(
             sema2: *Sema,
             ctx2: *Ctx,
@@ -3711,7 +3768,7 @@ fn zBlockHasEscapingBreak(sema: *Sema, inst: Zir.Inst.Index) CompileError!bool {
     var ctx = Ctx{ .found = &found, .root = inst };
     var defers: std.AutoHashMapUnmanaged(u32, void) = .empty;
     defer defers.deinit(sema.gpa);
-    try zWalkBodyInsts(sema, body, &defers, 0, null, &ctx, struct {
+    try zWalkBodyInsts(sema, body, &defers, 0, null, false, &ctx, struct {
         fn cb(
             sema2: *Sema,
             ctx2: *Ctx,
@@ -7586,7 +7643,7 @@ fn zirLoop(sema: *Sema, parent_block: *Block, inst: Zir.Inst.Index) CompileError
         var defers: std.AutoHashMapUnmanaged(u32, void) = .empty;
         defer defers.deinit(sema.gpa);
         var ctx = ZLoopSuspendScan{};
-        try zWalkBodyInsts(sema, body, &defers, 0, inst, &ctx, struct {
+        try zWalkBodyInsts(sema, body, &defers, 0, inst, true, &ctx, struct {
             fn cb(s: *Sema, c: *ZLoopSuspendScan, zinst: Zir.Inst.Index, depth: u32) CompileError!void {
                 _ = depth;
                 const tag = s.code.instructions.items(.tag)[@intFromEnum(zinst)];

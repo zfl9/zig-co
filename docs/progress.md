@@ -2193,6 +2193,41 @@ warning）。功能本身（e2/e6 形态）确认可编译运行正确。
 - REJECT 点倒 dump 当前函数 ZIR body（getFnInfo(funcZirBodyInst)）一次拿到全布局
 - run-all.sh 支持 keyword filter（文件名子串）——不必每次全量矩阵
 
+## V61.5 覆盖率评估（完成）：28 探针分诊 + 实参 body 遍历修复 —— 双后端 145/145
+
+> **状态：✅（2026-08-25）。tests/ +18 严格断言用例、tests-fail/ +7 友好拒绝、
+> 新建 tests-bug/ 固化 7 个已确认 bug；x86 + llvm 双矩阵各 145/145 全绿。**
+
+### 遍历器实参 body 下钻修复（Sema.zig）
+**根因**：AstGen 的 `callExpr` 对每个调用实参都生成独立 sub-block body（以
+break_inline 收尾，trailing 偏移数组 + 拼接指令列表，均相对 extra.end）。
+zWalkBodyInsts 原先不下钻 → 嵌在任意调用实参里的 z_call 对声明期扫描器
+完全不可见 → children 联合缺槽 → 分析期 unionFieldPtr 报 "no field named 'c0'"。
+**修**：新增 `zWalkCallArgBodies` + `descend_call_args` 参数。下钻策略按扫描器语义分流：
+- 下钻=true：scanZCallTargets / scanZCallPromotions / zBlockBodyHasSuspend / ZLoopSuspendScan
+- 下钻=false：scanZFnLocals（实参内匿名聚合字面量 alloc 是表达式临时值非帧局部，
+  且类型操作数在 arg body 上下文不可解析——曾致 resolveInst unreachable 全矩阵崩溃）、
+  zBlockHasEscapingBreak（arg body 自包含，break 不可能逃逸到外层块）
+
+### 分诊结论（28+4 探针 → 三类归位）
+- **通过 18 → tests/**：switch enum payload / while continue:label / for 数组 / defer
+  顺序 / optional capture / fmt.allocPrint / 指针解引用 / 泛型内调 / float / u64 位运算 /
+  string slice / errdefer cancel / 大帧多局部 / while opt 迭代 / if-else 链 / cast coerce /
+  zcall-arg-ptrsibling / zcall-arg-split-stmts
+- **友好拒绝 7 → tests-fail/**（fail-* 前缀）：catch|err|switch 跨挂起（F5 phase3 边界）、
+  tagged union 局部不可提升、if-else 双分支 z_call 结果跨段（重放双执行设计内拒绝）、
+  ArrayList 局部跨挂起、方法接收者跨挂起、struct 数组元素变异、shadowed const 跨挂起
+- **真 bug 7 → tests-bug/**（run-all 不扫描，README 记录症状+初判根因）：
+  labeled-block break:blk 带值（x86 airBr genCopy 崩溃）、递归 z_fn 依赖环 ×2、
+  slice 填充错值（len 重载取陈旧值）、comptime inline for（ComptimeBreak unreachable）、
+  **z_call 作调用实参时兄弟值实参丢失**（挂起前物化的 AIR 引用 resume 后已死；
+  指针实参走帧槽存活——t2 过/t4 崩的对照铁证）
+
+### 方法论补充
+- ⚠ run-all.sh 默认模式用 stage3-llvmgen——build-fast.sh 只重建 stage3，
+  忘传 --llvm/--llvm2 会拿旧编译器跑出假回归（本次 20 abort 假象）
+- /tmp 是 tmpfs（5.9G）：两轮全矩阵即写满，LLVM 矩阵假死需先清 zrun_*
+
 ### 下一步（用户点名）：④按需 spill（帧最小化）
 真正跨暂停点的 locals 才提升（含显式类型），scanZFnLocals 加跨段活性分析；
 显式 const 现也占槽，④一并裁剪；@sizeOf 探针验证帧缩小。
