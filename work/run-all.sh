@@ -23,7 +23,6 @@ JOBS="${ZIG_CO_JOBS:-6}"
 for a in "$@"; do
     case "$a" in
         --llvm)   LLVM_MODE=1 ;;
-        --llvm2)  echo "错误：--llvm2 已移除（原型期无兼容负担）；x86 后端就是默认模式" >&2; exit 2 ;;
         --llvmgen) LLVM_MODE=3 ;;
         -j[0-9]*) JOBS="${a#-j}" ;;
         *) ARGS+=("$a") ;;
