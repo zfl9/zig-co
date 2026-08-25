@@ -233,6 +233,7 @@ z_call_dependents: std.ArrayListUnmanaged(struct { code: usize, inst: Zir.Inst.I
 /// consecutive dependents (e.g. `const c = a + b` right after a promoted
 /// binding) are all registered (坑 49: promote-const-chain).
 z_resolve_hit_count: u32 = 0,
+z_boundary_seq: u32 = 0,
 /// z_fn state: true while re-analyzing dependent instructions at a segment
 /// boundary (suppresses re-registration into z_call_dependents).
 z_reanalyzing: bool = false,
@@ -3838,6 +3839,11 @@ fn zReanalyzeDependents(sema: *Sema, block: *Block) CompileError!void {
                     em.destroy(sema.gpa);
                     sema.err = null;
                 }
+            },
+            error.ComptimeBreak => {
+                // 依赖指令位于 comptime 求值区域（如 inline for 展开体）。
+                // comptime 值首次分析已定死且不含运行时跨段引用，重放无意义
+                // ——跳过，保留首次结果（bug-comptime-inlinefor-crash 根治）。
             },
             else => return err,
         };
@@ -8925,6 +8931,11 @@ fn zirCall(
         .num_args = args_len,
         .args_body = @ptrCast(sema.code.extra[extra.end..]),
         .any_arg_is_error = &input_is_error,
+        .obj_ptr_zir = switch (kind) {
+            .field => @enumFromInt(@intFromEnum(extra.data.obj_ptr)),
+            .direct => .none,
+        },
+        .field_name_start = if (kind == .field) @intFromEnum(extra.data.field_name_start) else 0,
     } };
 
     // AstGen ensures that a call instruction is always preceded by a dbg_stmt instruction.
@@ -9813,6 +9824,10 @@ const CallArgsInfo = union(enum) {
         /// This bool will be set to true if any argument evaluated turns out to have an error set or error union type.
         /// This is used by the caller to restore the error return trace when necessary.
         any_arg_is_error: *bool,
+        /// z_fn 跨段实参新鲜化：method 接收者的 ZIR obj_ptr 来源（field 调用
+        /// 才有）。挂起落在实参求值中途时，用它重解析 + 重绑接收者。
+        obj_ptr_zir: Zir.Inst.OptionalIndex = .none,
+        field_name_start: u32 = 0,
     },
 
     fn count(cai: CallArgsInfo) usize {
@@ -9940,6 +9955,51 @@ const CallArgsInfo = union(enum) {
         }
     }
 };
+
+/// z_fn 跨段实参新鲜化 · 纯度检测：实参 body 是否只含纯值链（可安全重分析）。
+/// 黑名单 = 一切可能产生副作用或非幂等发射的形态：调用/存储/原子/内存例程/
+/// comptime 控制流/错误追踪等。保守策略——不确定的一律视为不纯（宁可保持
+/// 现状也不双执行）。
+fn zArgBodyPure(sema: *Sema, cai: CallArgsInfo, arg_index: usize) CompileError!bool {
+    const zir_call = switch (cai) {
+        .zir_call => |z| z,
+        else => return false,
+    };
+    const has_bound_arg = zir_call.bound_arg != .none;
+    if (arg_index == 0 and has_bound_arg) return true; // 接收者是引用，无 body
+    const real_arg_idx = arg_index - @intFromBool(has_bound_arg);
+    // 与 analyzeArg 同构：args_body 是【偏移数组+实体】的自相对切片，
+    // 不能用 bodySlice 绝对坐标（曾致 maxInt(u32) 越界崩）。
+    const body = if (real_arg_idx == 0) blk: {
+        const start = zir_call.num_args;
+        break :blk zir_call.args_body[start..@intFromEnum(zir_call.args_body[0])];
+    } else blk: {
+        const start = @intFromEnum(zir_call.args_body[real_arg_idx - 1]);
+        break :blk zir_call.args_body[start..@intFromEnum(zir_call.args_body[real_arg_idx])];
+    };
+
+    var impure = false;
+    var defers: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    defer defers.deinit(sema.gpa);
+    try zWalkBodyInsts(sema, body, &defers, 0, null, true, &impure, struct {
+        fn cb(s: *Sema, c: *bool, zinst: Zir.Inst.Index, _: u32) CompileError!void {
+            switch (s.code.instructions.items(.tag)[@intFromEnum(zinst)]) {
+                .call, .field_call, .builtin_call,
+                .store_node, .store_to_inferred_ptr,
+                .suspend_block, .repeat, .repeat_inline,
+                .panic, .trap,
+                .atomic_load, .atomic_rmw, .atomic_store,
+                .memcpy, .memset, .c_import,
+                .save_err_ret_index, .restore_err_ret_index_unconditional,
+                .restore_err_ret_index_fn_entry,
+                .extended, // opcode 未知，保守拒绝
+                => c.* = true,
+                else => {},
+            }
+        }
+    }.cb);
+    return !impure;
+}
 
 fn analyzeCall(
     sema: *Sema,
@@ -10088,7 +10148,17 @@ fn analyzeCall(
     }
 
     const args = try arena.alloc(Air.Inst.Ref, args_info.count());
+    // z_fn 跨段实参新鲜化（bug-zcall-arg-valuesibling 根治）：挂起点落在实参
+    // 求值中途时，先于挂起分析的实参 AIR 引用在 resume 段已死（resetZEntryState
+    // 把快照后 tracking 全部 die → codegen resolveInst 崩）。记录首次跨越位置，
+    // 循环结束后对【纯值链】的早先实参重新分析——inst_map 已被重载机制刷新，
+    // 重分析自然得到段内新引用。含副作用的实参（调用/存储/内联汇编等）不刷新
+    // （入口路径已执行过一次，重发 = 双执行，ag2 铁证）。
+    var z_crossed_arg: ?usize = null;
+    const z_refreshable = sema.z_fn_code != 0 and !block.isComptime() and
+        args_info == .zir_call and !func_ty_info.is_generic;
     for (args, 0..) |*arg, arg_idx| {
+        const z_seq_before = sema.z_boundary_seq;
         const param_ty: ?Type = if (arg_idx < func_ty_info.param_types.len) ty: {
             const raw = func_ty_info.param_types.get(ip)[arg_idx];
             if (raw != .generic_poison_type) break :ty .fromInterned(raw);
@@ -10138,6 +10208,11 @@ fn analyzeCall(
         } else null; // vararg
 
         arg.* = try args_info.analyzeArg(sema, block, arg_idx, param_ty, func_ty_info, callee, maybe_func_inst);
+        if (z_refreshable) {
+            if (z_crossed_arg == null and sema.z_boundary_seq != z_seq_before) {
+                z_crossed_arg = arg_idx;
+            }
+        }
         const arg_ty = sema.typeOf(arg.*);
         if (arg_ty.zigTypeTag(zcu) == .noreturn) {
             return arg.*; // terminate analysis here
@@ -10171,6 +10246,57 @@ fn analyzeCall(
                 const dummy: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
                 try sema.air_instructions.append(gpa, .{ .tag = .alloc, .data = .{ .ty = arg_ty } });
                 generic_inst_map.putAssumeCapacityNoClobber(param_inst_idx, dummy.toRef());
+            }
+        }
+    }
+
+    // 跨段实参新鲜化：对挂起点之前分析的纯值链实参重新分析（详见上方注释）。
+    if (z_crossed_arg) |z_cross| {
+        // 接收者新鲜化：method 的 bound_arg 在 zirCall 期提前解析（挂起前），
+        // 用刷新后的 inst_map 现解析 obj_ptr 并重绑。fieldCallBind 是纯指针链，
+        // 重放幂等。
+        blk: {
+            if (args_info != .zir_call) break :blk;
+            const zc = args_info.zir_call;
+            if (zc.bound_arg == .none) break :blk;
+            const z_obj = zc.obj_ptr_zir.unwrap() orelse break :blk;
+            const z_mapped = @intFromEnum(z_obj) >= @intFromEnum(sema.inst_map.start) and
+                @intFromEnum(z_obj) < @intFromEnum(sema.inst_map.start) + sema.inst_map.items.len;
+            if (!z_mapped or sema.inst_map.get(z_obj) == null or sema.inst_map.get(z_obj).? == .none) {
+                // 接收者 ZIR 不在当前 inst_map 视野——保守保持原绑定
+                break :blk;
+            }
+            const obj_fresh = try sema.resolveInst(z_obj.toRef());
+            const field_name = try zcu.intern_pool.getOrPutString(
+                sema.gpa,
+                pt.tid,
+                sema.code.nullTerminatedString(@enumFromInt(zc.field_name_start)),
+                .no_embedded_nulls,
+            );
+            const bound = try sema.fieldCallBind(
+                block,
+                zc.bound_arg_src,
+                obj_fresh,
+                field_name,
+                block.src(.{ .node_offset_field_name = zc.call_node_offset }),
+            );
+            switch (bound) {
+                .method => |m| args[0] = m.arg0_inst,
+                else => {}, // 绑定为纯函数值：无需接收者
+            }
+        }
+        for (0..z_cross) |z_i| {
+            if (!try sema.zArgBodyPure(args_info, z_i)) continue;
+            if (args_info == .zir_call and z_i == 0 and args_info.zir_call.bound_arg != .none) continue;
+            if (!try sema.zArgBodyPure(args_info, z_i)) continue;
+            const z_param_ty: ?Type = if (z_i < func_ty_info.param_types.len) blk: {
+                const z_raw = func_ty_info.param_types.get(ip)[z_i];
+                if (z_raw == .generic_poison_type) break :blk null;
+                break :blk Type.fromInterned(z_raw);
+            } else null;
+            const z_fresh = try args_info.analyzeArg(sema, block, z_i, z_param_ty, func_ty_info, callee, maybe_func_inst);
+            if (sema.typeOf(z_fresh).zigTypeTag(zcu) != .noreturn) {
+                args[z_i] = z_fresh;
             }
         }
     }
@@ -22172,6 +22298,7 @@ fn zEmitZLoadFrameRoot(sema: *Sema, block: *Block) CompileError!Air.Inst.Ref {
 /// （zReloadZCallResults：槽指针重派生 + load 覆盖 inst_map + 依赖重分析）。
 /// 缺一即触发 Liveness 残留 / 垃圾值 / 坑50 链路问题。
 fn zEnterResumeSegment(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!void {
+    sema.z_boundary_seq += 1;
     sema.z_frame_arg = try sema.zEmitZLoadFrameRoot(block);
     try sema.deriveZFnFramePointers(block, src);
     try sema.zRedriveLocals(block, src);

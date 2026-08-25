@@ -16,5 +16,5 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{});
     while (@resume(rt) != 1) {}
-    if (rt.result != 18) @panic("want 18");
+    if (rt.result != 21) @panic("want 21");
 }

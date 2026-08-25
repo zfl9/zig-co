@@ -7,17 +7,17 @@
 > 注意：panic 路径存在固有线程池竞态，崩溃类用例本地复现 rc 可能是 134 或 124
 > （超时），均属同一 panic。
 
-## 清单与状态
+## 清单与状态（2026-08-25 bug 攻坚轮更新）
 
-| 用例 | 症状 | 初步根因 |
+| 用例 | 症状 | 根因与状态 |
 |---|---|---|
-| `bug-labeled-block-break-value.zig` | x86 后端 `airBr`→`genCopy` "unmodifiable destination" 崩溃 | `break :blk` 携带 z_call 结果时块返回值的跨段搬运未实现 |
-| `bug-zcall-arg-valuesibling.zig` | x86 后端 `genSetReg` 对 dead ref `unreachable` 崩溃 | z_call 嵌在调用实参里时，**兄弟值实参**（如 `plain(n, z_call leaf(5))` 的 `n`）在挂起前物化的 AIR 引用 resume 后已死；指针实参（`&n`）走帧槽机制反而存活 |
-| `bug-method-callarg-zcall.zig` | 同上家族：方法调用实参含 z_call | 同上 + field_call 接收者求值顺序叠加 |
-| `bug-slice-fill-wrongresult.zig` | 编译通过但运行结果错（want 18 got 12） | slice 循环填充后 len 读取的跨段重载取到陈旧值 |
-| `bug-comptime-inlinefor-crash.zig` | `error.ComptimeBreak => unreachable` 崩溃 | inline for 展开体中登记的依赖在重放分析期命中 ComptimeBreak；regdep 的 comptime-alloc 豁免未覆盖该路径 |
-| `bug-recursive-zfn-loop.zig` | "dependency loop detected" 编译错误 | 递归 z_fn 帧类型合成自引用；需间接帧（indirect frame）支持 |
-| `bug-two-tasks-shared-helper.zig` | 同上家族 | 两任务共享 helper 的递归依赖环变体 |
+| `bug-comptime-inlinefor-crash.zig` | ✅ **已修复**：`error.ComptimeBreak => unreachable` 崩溃 | 依赖指令位于 comptime 求值区域（inline for 展开体）；`zReanalyzeDependents` 重放撞上 comptime 控制流。修复：重放层对 `error.ComptimeBreak` 跳过保留首结果（Sema.zig） |
+| `bug-labeled-block-break-value.zig` | ✅ **已修复**：x86 `airBr`→`genCopy` "unmodifiable destination" 崩溃 | resume 点 `resetZEntryState` 把块结果的 tracking die 掉（short=.dead），后发的 `br` 拿 .dead 当写入目标。修复：airBr 对 !first_br 且 short==.dead 时从 `long`（die 前保存的原始位置）复活写入目标并重新登记寄存器占用——维持"所有 br 汇聚同一物理位置"的块不变量（CodeGen.zig） |
+| `bug-zcall-arg-valuesibling.zig` | ✅ **已修复**：兄弟值实参 resume 后 dead-ref 崩溃 | 实参左→右求值，挂起点之前物化的实参 AIR 引用跨段死亡。修复：analyzeCall 记录挂起跨越的实参下标，对【纯值链】早先实参重新分析（inst_map 已被重载机制刷新 → 得到段内新引用）；含副作用的实参不刷新（入口路径已执行过，重发=双执行，ag2 铁证）（Sema.zig zArgBodyPure + 刷新遍历） |
+| `bug-slice-fill-wrongresult.zig` | ✅ **已修复（用例自身错误）**：断言 want 18 手算错误 | 真值基准（同步语义）= 3·1²+3·2²+6 = **21**；修正断言后当前编译器 8/8 稳定通过。疑似随 ComptimeBreak 重放修复顺带痊愈 |
+| `bug-method-callarg-zcall.zig` | ❌ **未修**：方法调用实参含 z_call 仍崩 | 同 valuesibling 家族 + field_call 接收者叠加。接收者 bound_arg 在 zirCall 期提前解析（挂起前固化）。已尝试接收者重绑（obj_ptr ZIR 来源穿入 CallArgsInfo + 重放 fieldCallBind），但实测 obj_ptr ZIR 索引完全在 inst_map 范围外（zir=181 vs start=11 len=76）——inst_map 的跨段生存性问题与 codegen tracking 死亡同病。守卫已加（不 mapped 则回退原绑定，避免新 panic）。下一步方向：查 inst_map 在 zEnterResumeSegment 前后的截断/恢复逻辑，或把接收者解析推迟到 analyzeArg(0)（届时 inst_map 已刷新） |
+| `bug-recursive-zfn-loop.zig` | ❌ 未修："dependency loop detected" 编译拒绝 | 递归 z_fn 帧类型合成自引用；需间接帧（indirect frame）支持，属设计级工作 |
+| `bug-two-tasks-shared-helper.zig` | ❌ 未修：同上家族 | 两任务共享 helper 的递归依赖环变体 |
 
 ## 关联机制坐标（Sema.zig）
 
@@ -26,3 +26,7 @@
 - `scanZCallTargets` / 合成 children union：z_call 目标帧联合
 - `zRegisterDependent` / `zReanalyzeDependents` / `zReloadZCallResults`：跨段依赖
   登记与边界重放
+- `zBoundarySeq`（本轮新增）：resume 边界序号计数器，供 analyzeCall 实参跨越检测
+- `zArgBodyPure`（本轮新增）：实参纯度黑名单检测（调用/存储/原子/extended 等
+  一律不纯，保守策略防双执行）
+- CodeGen.zig `airBr`：跨段块结果复活（本轮新增，见上表）

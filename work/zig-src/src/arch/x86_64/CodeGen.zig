@@ -179872,6 +179872,23 @@ fn airBr(self: *CodeGen, inst: Air.Inst.Index) !void {
     const block_result = result: {
         if (block_unused) break :result .none;
 
+        if (!first_br and block_tracking.short == .dead) {
+            // z_fn 跨段：resume 点 resetZEntryState 把快照后的 tracking 全部
+            // die（块结果槽的寄存器被回收）。但 die() 置 dead 前把原始位置
+            // 保存在 long ——复活它作为本段写入目标，维持"所有 br 汇聚同一
+            // 位置"的块不变量（其他执行路径的 br 已把值写在该处，块出口按
+            // 它读取；换新位置会让早先路径在块出口读到垃圾）。
+            switch (block_tracking.long) {
+                .register => |r| try self.register_manager.getRegIndex(
+                    RegisterManager.indexOfRegIntoTracked(r).?,
+                    br.block_inst,
+                ),
+                .load_frame => {}, // 内存槽无需登记占用
+                else => return self.fail("airBr: block result tracking died across z_fn resume (long={s})", .{@tagName(block_tracking.long)}),
+            }
+            block_tracking.short = block_tracking.long;
+        }
+
         if (!first_br) try self.getValue(block_tracking.short, null);
         const src_mcv = try self.resolveInst(br.operand);
 
