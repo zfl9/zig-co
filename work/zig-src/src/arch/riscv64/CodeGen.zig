@@ -1388,7 +1388,7 @@ fn genBody(func: *Func, body: []const Air.Inst.Index) InnerError!void {
         try func.inst_tracking.ensureUnusedCapacity(func.gpa, 1);
         const tag = air_tags[@intFromEnum(inst)];
         switch (tag) {
-            .indirect_jump, .label, .label_addr, .z_load_frame_root => @panic("z_fn computed goto: riscv64 backend TODO"),
+            .indirect_jump, .label, .label_addr, .z_load_frame_root, .z_load_task_root => @panic("z_fn computed goto: riscv64 backend TODO"),
             // zig fmt: off
             .add,
             .add_wrap,

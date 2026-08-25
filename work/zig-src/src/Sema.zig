@@ -77,7 +77,12 @@ z_frame_ty: Type = .void,
 /// location — argument register or prologue slot — is valid on replay, so
 /// resume labels re-derive the frame/index pointers from it instead of
 /// depending on entry-dispatch values that live in garbage temp slots).
+/// M1: arg1（第二隐式参数）= frame 指针；arg0 是所属 task 句柄。
 z_frame_arg: Air.Inst.Ref = .none,
+/// z_fn state (M1): the task argument ref (arg0, *@Task() after bitcast;
+/// raw *anyopaque as delivered). 同一 task 内所有 actor 恒同值——@task()、
+/// 取消检查、z_call 向下传递都用它。Resume 段经 z_load_task_root 重读入口槽。
+z_task_arg: Air.Inst.Ref = .none,
 /// z_fn state: user parameter ZIR instructions (beyond self); the frame's
 /// params.p{i} slots back them (zReloadUserParams derives + loads at
 /// prologue and re-derives at every resume label, mirroring locals).
@@ -1444,7 +1449,6 @@ pub fn synthesizeZFnFrameType(
     local_tys: []const InternPool.Index,
     promoted_tys: []const InternPool.Index,
 ) CompileError!InternPool.Index {
-    const pt = sema.pt;
     // params: struct { p0: T0, p1: T1, ... }
     const param_names = try sema.arena.alloc([]const u8, param_tys.len);
     for (param_names, 0..) |*name, i| {
@@ -1480,23 +1484,55 @@ pub fn synthesizeZFnFrameType(
     }
     const z_results_ty = try synthesizeFieldStruct(sema, block, inst, "zframe_results", promoted_names, promoted_tys, .auto);
 
-    // frame: struct { root, canceled, index, z_results, params, locals, children, result }
-    // (root: *anyopaque — the task of this execution chain, passed down
-    //  through every z_call, matching ztask's `z_current()`; canceled: bool —
-    //  the *root* frame's cancellation flag, also fixed-offset. These three
-    //  prefix fields have identical offsets in every z_fn frame type, so
-    //  @frame() (typed as the current z_fn's frame) can safely expose them
-    //  for the task. index = usize: the computed-goto resume label
-    //  address; 0 = first entry.)
+    // frame: struct { index, z_results, params, locals, children, result }
+    // M1 布局重构：root/canceled 已迁出到 Task/@Task()（task 级语义归 TCB）；
+    // actor 通过双隐式参数 (*@Task(), *Frame) 拿到两者，帧内不再自持。
+    // index: usize = computed-goto resume label address; 0 = first entry.
     const index_ty = Type.usize.toIntern();
-    const bool_ty = Type.bool.toIntern();
-    const root_ty = (try pt.singleMutPtrType(Type.anyopaque)).toIntern();
-    const frame_field_names = [_][]const u8{ "root", "canceled", "index", "z_results", "params", "locals", "children", "result" };
-    const frame_field_tys = [_]InternPool.Index{ root_ty, bool_ty, index_ty, z_results_ty, params_ty, locals_ty, children_ty, user_ret_ty };
-    // extern layout: field order follows the declaration order exactly
-    // (auto layout reorders fields by alignment, which would break the
-    // fixed-prefix offsets that @frame() relies on across frame types).
+    const frame_field_names = [_][]const u8{ "index", "z_results", "params", "locals", "children", "result" };
+    const frame_field_tys = [_]InternPool.Index{ index_ty, z_results_ty, params_ty, locals_ty, children_ty, user_ret_ty };
     return synthesizeFieldStruct(sema, block, inst, "zframe", &frame_field_names, &frame_field_tys, std.builtin.Type.ContainerLayout.@"extern");
+}
+
+/// 合成 TaskHeader 类型（全局单例，synthesizeFieldStruct hash 去重）：
+/// extern struct { canceled: bool, root_frame_ptr: *anyopaque, actor_ptr: *const anyopaque }
+/// TCB 起步字段集：canceled 供 @cancel/@task() 协作取消；root_frame_ptr 与
+/// actor_ptr 让 @resume 对擦除句柄 *@Task() 直接重入（运行时多态，无需编译期反查）。
+pub fn synthesizeTaskHeaderType(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!InternPool.Index {
+    const pt = sema.pt;
+    const op_ptr = (try pt.singleMutPtrType(Type.anyopaque)).toIntern();
+    const c_op_ptr = (try pt.singleConstPtrType(Type.anyopaque)).toIntern();
+    const names = [_][]const u8{ "canceled", "root_frame_ptr", "actor_ptr" };
+    const tys = [_]InternPool.Index{ Type.bool.toIntern(), op_ptr, c_op_ptr };
+    return synthesizeFieldStruct(sema, block, inst, "ztask_header", &names, &tys, std.builtin.Type.ContainerLayout.@"extern");
+}
+
+/// 合成擦除 Task 类型 @Task(): struct { header: TaskHeader }（全局单例）。
+pub fn synthesizeAnyTaskType(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!InternPool.Index {
+    const header_ty = try sema.taskHeaderTy(block, inst);
+    const names = [_][]const u8{"header"};
+    const tys = [_]InternPool.Index{header_ty};
+    return synthesizeFieldStruct(sema, block, inst, "ztask_any", &names, &tys, .auto);
+}
+
+/// TaskHeader 类型获取（全局单例）：synthesizeFieldStruct 的去重 key 含
+/// zir_index（per-decl），直接重复合成会在不同 decl 得到不同类型、破坏
+/// *@Task(f)→*@Task() 的前缀位兼容——必须经 Zcu 级缓存单例化。
+pub fn taskHeaderTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!InternPool.Index {
+    const zcu = sema.pt.zcu;
+    if (zcu.z_task_header_ty) |ty| return ty;
+    const ty = try synthesizeTaskHeaderType(sema, block, inst);
+    zcu.z_task_header_ty = ty;
+    return ty;
+}
+
+/// 合成绑定 Task 类型 @Task(f): extern struct { header: TaskHeader, root_frame: Frame(f) }
+/// header@0 前缀位兼容 *@Task(f) → *@Task() 单向协变（值级别不转换）。
+pub fn synthesizeBoundTaskType(sema: *Sema, block: *Block, inst: Zir.Inst.Index, frame_ty: InternPool.Index) CompileError!InternPool.Index {
+    const header_ty = try sema.taskHeaderTy(block, inst);
+    const names = [_][]const u8{ "header", "root_frame" };
+    const tys = [_]InternPool.Index{ header_ty, frame_ty };
+    return synthesizeFieldStruct(sema, block, inst, "ztask_bound", &names, &tys, std.builtin.Type.ContainerLayout.@"extern");
 }
 
 /// z_fn: 循环头段刷新预扫描上下文（zirLoop 用）：找挂起指令
@@ -9117,9 +9153,21 @@ fn zirZSpawn(
     const frame_ty = Type.fromInterned(frame_ty_idx);
     try frame_ty.resolveLayout(pt);
 
+    // M1: 合成绑定 Task 类型 @Task(f) = { header: TaskHeader, root_frame: Frame(f) }。
+    // @spawn 分配并返回 *@Task(f)；header 在此初始化（canceled/root_frame_ptr/actor_ptr）。
+    // synthesizeFieldStruct 按 hash 去重：与声明期 funcCommon 的合成结果同型同命中。
+    const task_ty = Type.fromInterned(try sema.synthesizeBoundTaskType(block, inst, frame_ty_idx));
+    try task_ty.resolveLayout(pt);
+    if (zcu.z_any_task_ty == null) {
+        zcu.z_any_task_ty = try synthesizeAnyTaskType(sema, block, inst);
+    }
+    const task_ptr_ty = try pt.singleMutPtrType(task_ty);
+
     // 2. Argument count check: args = [allocator, user args...].
-    const fn_ty_info = zcu.typeToFunc(callee_ty).?;
-    const user_params = fn_ty_info.param_types.len - 1; // skip self
+    // M1: 用户参数类型从 z_fn_user_param_tys 取（fn type 已不含用户参数）。
+    const user_param_tys_entry = zcu.z_fn_user_param_tys.get(@intFromEnum(fn_tracked)) orelse
+        return sema.fail(block, target_src, "@spawn target is not a z_fn (param types not found)", .{});
+    const user_params = user_param_tys_entry.len;
     if (args_len != user_params + 1) {
         return sema.fail(block, call_src, "@spawn expected {d} argument(s), found {d}", .{ user_params, args_len - 1 });
     }
@@ -9158,12 +9206,12 @@ fn zirZSpawn(
     else
         alloc_fn_raw_ty;
 
-    const frame_ptr_ty = try pt.singleMutPtrType(frame_ty);
-    const size = frame_ty.abiSize(zcu);
+    // M1: 分配整个 Task（header + root_frame），返回 *@Task(f)。
+    const size = task_ty.abiSize(zcu);
     const size_ref = Air.internedToRef(try pt.intern(.{
         .int = .{ .ty = .usize_type, .storage = .{ .u64 = size } },
     }));
-    const align_int_val = try frame_ty.lazyAbiAlignment(pt);
+    const align_int_val = try task_ty.lazyAbiAlignment(pt);
     const alloc_fn_ty_info = zcu.typeToFunc(alloc_fn_ty).?;
     const alloc_align_ty = Type.fromInterned(alloc_fn_ty_info.param_types.get(ip)[2]);
     const align_val = try pt.getCoerced(align_int_val, alloc_align_ty);
@@ -9177,11 +9225,11 @@ fn zirZSpawn(
     // raw_alloc: ?[*]u8 — null means OutOfMemory.
 
     // 5. OOM branch (official cond_block pattern, value type = the result
-    //    error union). then: error.OutOfMemory; else: frame init + parameter
+    //    error union). then: error.OutOfMemory; else: header init + parameter
     //    promotion + first actor call, then the wrapped task pointer.
     const oom_name = try ip.getOrPutString(gpa, pt.tid, "OutOfMemory", .no_embedded_nulls);
     const oom_set_ty = try pt.singleErrorSetType(oom_name);
-    const eu_ty = try pt.errorUnionType(oom_set_ty, frame_ptr_ty);
+    const eu_ty = try pt.errorUnionType(oom_set_ty, task_ptr_ty);
 
     const is_null = try sema.analyzeIsNull(block, raw_alloc, false);
     const cond_block_inst = try block.addInstAsIndex(.{
@@ -9206,16 +9254,23 @@ fn zirZSpawn(
 
     const raw_alloc_ty = sema.typeOf(raw_alloc);
     const raw_ptr = try else_block.addTyOp(.optional_payload, raw_alloc_ty.childType(zcu), raw_alloc);
-    const frame_ptr = try else_block.addTyOp(.bitcast, frame_ptr_ty, raw_ptr);
+    const task_ptr = try else_block.addTyOp(.bitcast, task_ptr_ty, raw_ptr);
 
-    // Frame header: root = &frame (self, stable for the task's lifetime),
-    // index = 0, canceled = false.
-    const root_name = try ip.getOrPutString(gpa, pt.tid, "root", .no_embedded_nulls);
-    const index_name = try ip.getOrPutString(gpa, pt.tid, "index", .no_embedded_nulls);
-    const canceled_name = try ip.getOrPutString(gpa, pt.tid, "canceled", .no_embedded_nulls);
-    const root_ptr = try sema.structFieldPtr(&else_block, call_src, frame_ptr, root_name, call_src, frame_ty, true);
+    // M1: frame 指针 = &task.root_frame（类型化 *Frame(f)，永久稳定地址）。
+    const root_frame_name = try ip.getOrPutString(gpa, pt.tid, "root_frame", .no_embedded_nulls);
+    const frame_ptr = try sema.structFieldPtr(&else_block, call_src, task_ptr, root_frame_name, call_src, task_ty, true);
+
+    // TaskHeader 初始化（各写一次）：canceled=false；root_frame_ptr=&frame
+    // （自指稳定地址，@resume 的重入目标）；actor_ptr=actor 函数指针
+    // （@resume 运行时多态重入，无需编译期反查）。
+    const header_name = try ip.getOrPutString(gpa, pt.tid, "header", .no_embedded_nulls);
+    const header_ptr = try sema.structFieldPtr(&else_block, call_src, task_ptr, header_name, call_src, task_ty, true);
+    const header_ty = sema.typeOf(header_ptr).childType(zcu);
+    const canceled_ptr = try sema.structFieldPtr(&else_block, call_src, header_ptr, try ip.getOrPutString(gpa, pt.tid, "canceled", .no_embedded_nulls), call_src, header_ty, true);
+    try sema.storePtr2(&else_block, call_src, canceled_ptr, call_src, .bool_false, call_src, .store);
+    const rfp_ptr = try sema.structFieldPtr(&else_block, call_src, header_ptr, try ip.getOrPutString(gpa, pt.tid, "root_frame_ptr", .no_embedded_nulls), call_src, header_ty, true);
     const anyopaque_ptr_ty = try pt.singleMutPtrType(Type.anyopaque);
-    const root_bitcast: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
+    const frame_opaque_bit: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
     try sema.air_instructions.append(gpa, .{
         .tag = .bitcast,
         .data = .{ .ty_op = .{
@@ -9223,12 +9278,24 @@ fn zirZSpawn(
             .operand = frame_ptr,
         } },
     });
-    try else_block.instructions.append(gpa, root_bitcast);
-    try sema.storePtr2(&else_block, call_src, root_ptr, call_src, root_bitcast.toRef(), call_src, .store);
-    const index_ptr = try sema.structFieldPtr(&else_block, call_src, frame_ptr, index_name, call_src, frame_ty, true);
+    try else_block.instructions.append(gpa, frame_opaque_bit);
+    try sema.storePtr2(&else_block, call_src, rfp_ptr, call_src, frame_opaque_bit.toRef(), call_src, .store);
+    const ap_ptr = try sema.structFieldPtr(&else_block, call_src, header_ptr, try ip.getOrPutString(gpa, pt.tid, "actor_ptr", .no_embedded_nulls), call_src, header_ty, true);
+    const c_anyopaque_ptr_ty = try pt.singleConstPtrType(Type.anyopaque);
+    const actor_bit_idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
+    try sema.air_instructions.append(gpa, .{
+        .tag = .bitcast,
+        .data = .{ .ty_op = .{
+            .ty = Air.internedToRef(c_anyopaque_ptr_ty.toIntern()),
+            .operand = func,
+        } },
+    });
+    try else_block.instructions.append(gpa, actor_bit_idx);
+    try sema.storePtr2(&else_block, call_src, ap_ptr, call_src, actor_bit_idx.toRef(), call_src, .store);
+
+    // Frame index = 0（首次进入 dispatch）。
+    const index_ptr = try sema.structFieldPtr(&else_block, call_src, frame_ptr, try ip.getOrPutString(gpa, pt.tid, "index", .no_embedded_nulls), call_src, frame_ty, true);
     try sema.storePtr2(&else_block, call_src, index_ptr, call_src, .zero, call_src, .store);
-    const canceled_ptr = try sema.structFieldPtr(&else_block, call_src, frame_ptr, canceled_name, call_src, frame_ty, true);
-    try sema.storePtr2(&else_block, call_src, canceled_ptr, call_src, .bool_false, call_src, .store);
 
     // Parameter promotion: bodies [1..args_len] are the user arguments,
     // stored once into frame.params (the parameter store happens exactly
@@ -9237,23 +9304,38 @@ fn zirZSpawn(
     const params_ptr = try sema.structFieldPtr(&else_block, call_src, frame_ptr, params_name, call_src, frame_ty, true);
     const params_ty = sema.typeOf(params_ptr).childType(zcu);
 
-    const args = try sema.arena.alloc(Air.Inst.Ref, args_len);
-    args[0] = frame_ptr;
-    // Comptime-only args (e.g. `comptime T: type`) are evaluated into `args`
-    // for the first actor call but have no runtime slot in frame.params
-    // (synthesizeZFnFrameType filters them; a `type` slot is un-layoutable).
-    // A *regular* comptime arg (e.g. `comptime times: u32`) DOES have a
-    // layout and keeps its slot — @resume/@z_call reload the frame params to
-    // re-enter, and the generic instantiation needs the comptime value. The
-    // slot numbering (runtime-only count) matches synthesize and every
-    // reload consumer.
+    // M1: 首调 actor(task_opaque, frame_opaque)——无用户参数 ABI。
+    const task_opaque_bit: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
+    try sema.air_instructions.append(gpa, .{
+        .tag = .bitcast,
+        .data = .{ .ty_op = .{
+            .ty = Air.internedToRef(anyopaque_ptr_ty.toIntern()),
+            .operand = task_ptr,
+        } },
+    });
+    try else_block.instructions.append(gpa, task_opaque_bit);
+    const frame_opaque_bit2: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
+    try sema.air_instructions.append(gpa, .{
+        .tag = .bitcast,
+        .data = .{ .ty_op = .{
+            .ty = Air.internedToRef(anyopaque_ptr_ty.toIntern()),
+            .operand = frame_ptr,
+        } },
+    });
+    try else_block.instructions.append(gpa, frame_opaque_bit2);
+
+    // Comptime-only args (e.g. `comptime T: type`) have no runtime slot in
+    // frame.params (synthesizeZFnFrameType filters them; a `type` slot is
+    // un-layoutable). A *regular* comptime arg keeps its slot. The slot
+    // numbering (runtime-only count) matches synthesize and every reload
+    // consumer.
     var param_slot: u32 = 0;
     for (0..user_params) |arg_index| {
         const body_start = @intFromEnum(args_body[arg_index]);
         const body_end = @intFromEnum(args_body[arg_index + 1]);
         const arg_body = args_body[body_start..body_end];
         // Provide the actual parameter type, like analyzeArg does.
-        const param_ty = Type.fromInterned(fn_ty_info.param_types.get(ip)[arg_index + 1]);
+        const param_ty = Type.fromInterned(user_param_tys_entry[arg_index]);
         sema.inst_map.putAssumeCapacity(inst, Air.internedToRef(param_ty.toIntern()));
         const arg_ref = try sema.resolveInlineBody(&else_block, arg_body, inst);
 
@@ -9264,19 +9346,18 @@ fn zirZSpawn(
             try sema.storePtr2(&else_block, call_src, p_ptr, call_src, arg_ref, call_src, .store);
             param_slot += 1;
         }
-
-        args[arg_index + 1] = arg_ref;
     }
 
     // First actor call: runs to its first suspension point (or completion).
+    const first_args = [_]Air.Inst.Ref{ task_opaque_bit.toRef(), frame_opaque_bit2.toRef() };
     const args_info: CallArgsInfo = .{ .resolved = .{
         .src = call_src,
-        .args = args,
+        .args = &first_args,
     } };
     _ = try sema.analyzeCall(&else_block, func, callee_ty, callee_src, call_src, .auto, false, args_info, null, .call);
 
-    // Wrap the task pointer into the result error union.
-    const wrapped_payload = try else_block.addTyOp(.wrap_errunion_payload, eu_ty, frame_ptr);
+    // Wrap the task pointer (typed *@Task(f)) into the result error union.
+    const wrapped_payload = try else_block.addTyOp(.wrap_errunion_payload, eu_ty, task_ptr);
     _ = try else_block.addBr(cond_block_inst, wrapped_payload);
 
     // Assemble the cond_br + block (same pattern as the z_call yield branch).
@@ -9339,9 +9420,11 @@ fn zirZCall(
         return sema.fail(block, callee_src, "z_call target is not a z_fn (frame type not found)", .{});
     const child_frame_ty = Type.fromInterned(child_frame_ty_idx);
 
-    // 2. Argument count check: self + user args == param_types.len.
-    const fn_ty_info = zcu.typeToFunc(callee_ty).?;
-    const user_params = fn_ty_info.param_types.len - 1; // skip self
+    // 2. Argument count check: user args == source-level user params.
+    // M1: 用户参数类型从 z_fn_user_param_tys 取（fn type 已不含用户参数）。
+    const user_param_tys_entry = zcu.z_fn_user_param_tys.get(@intFromEnum(fn_tracked)) orelse
+        return sema.fail(block, callee_src, "z_call target is not a z_fn (param types not found)", .{});
+    const user_params = user_param_tys_entry.len;
     if (args_len != user_params) {
         return sema.fail(block, call_src, "z_call expected {d} argument(s), found {d}", .{ user_params, args_len });
     }
@@ -9361,6 +9444,7 @@ fn zirZCall(
     //     frame/params, deriving from z_frame_ptr) re-roots here and the
     //     register is fresh.
     sema.z_frame_arg = try sema.zEmitZLoadFrameRoot(block);
+    sema.z_task_arg = try sema.zEmitZLoadTaskRoot(block);
     try sema.deriveZFnFramePointers(block, src);
 
     // 4. Child frame pointer: parent frame's children.c{count} slot.
@@ -9384,12 +9468,10 @@ fn zirZCall(
     const child_params_name = try ip.getOrPutString(gpa, pt.tid, "params", .no_embedded_nulls);
     const child_params_ptr = try sema.structFieldPtr(block, src, child_ptr, child_params_name, src, child_frame_ty, true);
     const child_params_ty = sema.typeOf(child_params_ptr).childType(zcu);
-    const args = try sema.arena.alloc(Air.Inst.Ref, args_len + 1);
-    args[0] = child_ptr;
-    // Comptime-only args (e.g. `comptime T: type`) have no runtime slot;
-    // comptime args with a concrete layout (e.g. `comptime times: u32`) keep
-    // their slot (re-enter reloads it). Slot numbering counts layoutable
-    // params only — matches synthesize and every reload consumer.
+    // Comptime-only args have no runtime slot; layoutable args are stored
+    // once here. (z_fn 目前拒绝一切 comptime 参数，此分支实际不触发。) Slot
+    // numbering counts layoutable params only — matches synthesize and the
+    // actor body's slot reads.
     var param_slot: u32 = 0;
     for (0..args_len) |arg_index| {
         const arg_body = if (arg_index == 0) blk: {
@@ -9403,26 +9485,20 @@ fn zirZCall(
         };
         sema.inst_map.putAssumeCapacity(inst, .zero);
         const arg_ref = try sema.resolveInlineBody(block, arg_body, inst);
-        if (!try Type.fromInterned(fn_ty_info.param_types.get(ip)[arg_index + 1]).comptimeOnlySema(pt)) {
+        if (!try Type.fromInterned(user_param_tys_entry[arg_index]).comptimeOnlySema(pt)) {
             const p_name = try std.fmt.allocPrint(sema.arena, "p{d}", .{param_slot});
             const p_str = try ip.getOrPutString(gpa, pt.tid, p_name, .no_embedded_nulls);
             const p_ptr = try sema.structFieldPtr(block, src, child_params_ptr, p_str, src, child_params_ty, true);
             try sema.storePtr2(block, src, p_ptr, src, arg_ref, src, .store);
             param_slot += 1;
         }
-
-        args[arg_index + 1] = arg_ref;
     }
 
-    // Construct the child frame: index = 0, canceled = false. (The child's
-    // root pointer is refreshed at every resume below — the unified loop
-    // path — since the parent frame may have been copied since last time.)
+    // Construct the child frame: index = 0. M1: 子帧不再有 root/canceled
+    // （task 身份由双指针签名传递，取消标志在 TaskHeader）。
     const index_name = try ip.getOrPutString(gpa, pt.tid, "index", .no_embedded_nulls);
     const child_index_ptr = try sema.structFieldPtr(block, src, child_ptr, index_name, src, child_frame_ty, true);
     try sema.storePtr2(block, src, child_index_ptr, src, .zero, src, .store);
-    const canceled_name = try ip.getOrPutString(gpa, pt.tid, "canceled", .no_embedded_nulls);
-    const child_canceled_ptr = try sema.structFieldPtr(block, src, child_ptr, canceled_name, src, child_frame_ty, true);
-    try sema.storePtr2(block, src, child_canceled_ptr, src, .bool_false, src, .store);
 
     // 6. The resume label l_k (computed-goto target). On replay the entry
     //    indirect_jump lands here, skipping the construction above; the
@@ -9441,56 +9517,20 @@ fn zirZCall(
     //     pointers come from the `self` argument (valid on every entry).
     try sema.zEnterResumeSegment(block, src);
 
-    // 7. Load the child params from the frame slot (unified first-entry and
-    //    replay path), then call the child actor. The pointer chain is
-    //    re-derived *after* the label: values may not cross the label (the
-    //    replay path does not execute the first-entry code, and Liveness
-    //    forbids cross-label value flow).
+    // 7. Re-enter the child actor with (task, child_frame): the pointer
+    //    chain is re-derived *after* the label (values may not cross the
+    //    label: the replay path does not execute the first-entry code, and
+    //    Liveness forbids cross-label value flow). M1: 零 params load——
+    //    actor 体从自己的 frame.params 槽读；task 参数经 z_load_task_root
+    //    从入口槽新鲜读取。
     const rp_children_ptr = try sema.structFieldPtr(block, src, sema.z_frame_ptr, children_name, src, sema.z_frame_ty, true);
     const rp_children_ty = sema.typeOf(rp_children_ptr).childType(zcu);
     const rp_child_ptr = try sema.unionFieldPtr(block, src, rp_children_ptr, c_str, src, rp_children_ty, true);
-    const rp_params_ptr = try sema.structFieldPtr(block, src, rp_child_ptr, child_params_name, src, child_frame_ty, true);
-    const rp_params_ty = sema.typeOf(rp_params_ptr).childType(zcu);
-    const replay_args = try sema.arena.alloc(Air.Inst.Ref, args_len + 1);
-    replay_args[0] = rp_child_ptr;
-    var replay_param_slot: u32 = 0;
-    for (0..args_len) |arg_index| {
-        if (!try Type.fromInterned(fn_ty_info.param_types.get(ip)[arg_index + 1]).comptimeOnlySema(pt)) {
-            const p_name = try std.fmt.allocPrint(sema.arena, "p{d}", .{replay_param_slot});
-            const p_str = try ip.getOrPutString(gpa, pt.tid, p_name, .no_embedded_nulls);
-            const p_ptr = try sema.structFieldPtr(block, src, rp_params_ptr, p_str, src, rp_params_ty, false);
-            replay_args[arg_index + 1] = try sema.analyzeLoad(block, src, p_ptr, src);
-            replay_param_slot += 1;
-        } else {
-            // Comptime-only arg (no runtime slot): re-resolve the constant
-            // directly — the value is compile-time known from the call site.
-            const arg_body = if (arg_index == 0) blk: {
-                const start = args_len;
-                const end = @intFromEnum(args_body[0]);
-                break :blk args_body[start..end];
-            } else blk: {
-                const start = @intFromEnum(args_body[arg_index - 1]);
-                const end = @intFromEnum(args_body[arg_index]);
-                break :blk args_body[start..end];
-            };
-            sema.inst_map.putAssumeCapacity(inst, .zero);
-            replay_args[arg_index + 1] = try sema.resolveInlineBody(block, arg_body, inst);
-        }
-    }
-    // Initialize the child's root pointer from the parent's (the unified
-    // first-entry + replay loop path): the first-entry construction below
-    // stores only index/canceled, so the child's root (read by @task() to
-    // return the task-chain root) is set here on every actor re-entry, from
-    // the parent's own root (which @spawn initialized once at birth).
-    const rp_root_name = try ip.getOrPutString(gpa, pt.tid, "root", .no_embedded_nulls);
-    const rp_parent_root_ptr = try sema.structFieldPtr(block, src, sema.z_frame_ptr, rp_root_name, src, sema.z_frame_ty, true);
-    const rp_parent_root = try sema.analyzeLoad(block, src, rp_parent_root_ptr, src);
-    const rp_child_root_ptr = try sema.structFieldPtr(block, src, rp_child_ptr, rp_root_name, src, child_frame_ty, true);
-    try sema.storePtr2(block, src, rp_child_root_ptr, src, rp_parent_root, src, .store);
+    const replay_args = [_]Air.Inst.Ref{ sema.z_task_arg, rp_child_ptr };
 
     const replay_args_info: CallArgsInfo = .{ .resolved = .{
         .src = src,
-        .args = replay_args,
+        .args = &replay_args,
     } };
     const sig = try sema.analyzeCall(block, func, callee_ty, callee_src, src, .auto, false, replay_args_info, null, .call);
 
@@ -9567,35 +9607,32 @@ fn zirZCall(
         result_ref = load_ref;
     }
 
-    // 9c. (removed) 10. Cancellation propagation (ztask z_call semantics: after the child
-    //     completes, `if (z_current()->is_canceled()) z__do_return();`).
-    //     `z_current()` is the *root* task (passed down through every
-    //     z_call), so the check reads the task's canceled flag: load
-    //     frame.root, bitcast to the current frame type (the prefix fields
-    //     root/canceled/index share fixed offsets across all z_fn frame
-    //     types), then load .canceled. If set, unwind immediately: store
-    //     frame.index = &ldone and jump to the unified done tail. The result
-    //     slot is left unwritten (matching ztask, where z__do_return does
-    //     not touch the result). The cond_br uses the official cond_block
-    //     pattern (else branch brs back to the block) so the result value
-    //     survives Liveness; the cancel action itself uses a freshly derived
-    //     index pointer (never a value from outside the branch).
-    const root_name2 = try ip.getOrPutString(gpa, pt.tid, "root", .no_embedded_nulls);
-    const root_ptr = try sema.structFieldPtr(block, src, sema.z_frame_ptr, root_name2, src, sema.z_frame_ty, true);
-    const root_raw = try sema.analyzeLoad(block, src, root_ptr, src);
-    const frame_ptr_ty = try pt.singleMutPtrType(sema.z_frame_ty);
-    const root_typed_idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
+    // 9c. Cancellation propagation (ztask z_call semantics: after the child
+    //     completes, `if (task->is_canceled()) z__do_return();`). M1:
+    //     canceled 在 TaskHeader，双指针签名让 actor 手握 task 句柄——
+    //     直读 z_task_arg → *@Task().header.canceled，一跳替代旧三跳
+    //     （load frame.root → bitcast → load .canceled）。If set, unwind
+    //     immediately: store frame.index = &ldone and jump to the unified
+    //     done tail. The result slot is left unwritten (matching ztask,
+    //     where z__do_return does not touch the result). The cond_br uses
+    //     the official cond_block pattern (else branch brs back to the
+    //     block) so the result value survives Liveness; the cancel action
+    //     itself uses a freshly derived index pointer (never a value from
+    //     outside the branch).
+    const any_task_ty_c = Type.fromInterned(zcu.z_any_task_ty orelse unreachable);
+    try any_task_ty_c.resolveLayout(pt);
+    const task_typed_idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
     try sema.air_instructions.append(gpa, .{
         .tag = .bitcast,
         .data = .{ .ty_op = .{
-            .ty = Air.internedToRef(frame_ptr_ty.toIntern()),
-            .operand = root_raw,
+            .ty = Air.internedToRef((try pt.singleMutPtrType(any_task_ty_c)).toIntern()),
+            .operand = sema.z_task_arg,
         } },
     });
-    try block.instructions.append(gpa, root_typed_idx);
-    const self_canceled_name = try ip.getOrPutString(gpa, pt.tid, "canceled", .no_embedded_nulls);
-    const self_canceled_ptr = try sema.structFieldPtr(block, src, root_typed_idx.toRef(), self_canceled_name, src, sema.z_frame_ty, true);
-    const canceled_val = try sema.analyzeLoad(block, src, self_canceled_ptr, src);
+    try block.instructions.append(gpa, task_typed_idx);
+    const task_ptr_ty_c = sema.typeOf(task_typed_idx.toRef()).childType(zcu);
+    const c_header_ptr = try sema.structFieldPtr(block, src, task_typed_idx.toRef(), try ip.getOrPutString(gpa, pt.tid, "header", .no_embedded_nulls), src, task_ptr_ty_c, true);
+    const canceled_val = try sema.analyzeLoad(block, src, try sema.structFieldPtr(block, src, c_header_ptr, try ip.getOrPutString(gpa, pt.tid, "canceled", .no_embedded_nulls), src, sema.typeOf(c_header_ptr).childType(zcu), false), src);
 
     const cancel_block_inst = try block.addInstAsIndex(.{
         .tag = .block,
@@ -9653,19 +9690,20 @@ fn zirZCancel(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air
     const src = block.nodeOffset(inst_data.src_node);
     const arg_src = block.builtinCallArgSrc(inst_data.src_node, 0);
 
+    // M1: @cancel 收窄为 task 句柄（*​@Task(f)/​*@Task()），写 header.canceled。
     const arg = try sema.resolveInst(inst_data.operand);
     const arg_ty = sema.typeOf(arg);
-    const frame_ptr = if (arg_ty.zigTypeTag(zcu) == .pointer) arg else blk: {
-        const ai = arg.toIndex() orelse
-            return sema.fail(block, arg_src, "@cancel expects an addressable z_fn task (use a `var` binding or pass a pointer)", .{});
-        switch (sema.air_instructions.items(.tag)[@intFromEnum(ai)]) {
-            .load => break :blk sema.air_instructions.items(.data)[@intFromEnum(ai)].ty_op.operand,
-            else => return sema.fail(block, arg_src, "@cancel expects an addressable z_fn task (use a `var` binding or pass a pointer)", .{}),
-        }
-    };
-    const frame_ty = sema.typeOf(frame_ptr).childType(zcu);
-    const canceled_name = try ip.getOrPutString(gpa, pt.tid, "canceled", .no_embedded_nulls);
-    const canceled_ptr = try sema.structFieldPtr(block, src, frame_ptr, canceled_name, src, frame_ty, true);
+    if (arg_ty.zigTypeTag(zcu) != .pointer or !try isSynthesizedTaskPtrChild(sema, arg_ty)) {
+        return sema.fail(block, arg_src, "@cancel expects a task handle returned by @spawn", .{});
+    }
+    const any_task_ty = Type.fromInterned(zcu.z_any_task_ty orelse
+        return sema.fail(block, arg_src, "@cancel: no tasks exist in this compilation", .{}));
+    try any_task_ty.resolveLayout(pt);
+    const any_task_ptr_ty = try pt.singleMutPtrType(any_task_ty);
+    const task_ptr = try block.addBitCast(any_task_ptr_ty, arg);
+    const task_ptr_ty = sema.typeOf(task_ptr).childType(zcu);
+    const header_ptr = try sema.structFieldPtr(block, src, task_ptr, try ip.getOrPutString(gpa, pt.tid, "header", .no_embedded_nulls), src, task_ptr_ty, true);
+    const canceled_ptr = try sema.structFieldPtr(block, src, header_ptr, try ip.getOrPutString(gpa, pt.tid, "canceled", .no_embedded_nulls), src, sema.typeOf(header_ptr).childType(zcu), true);
     try sema.storePtr2(block, src, canceled_ptr, src, .bool_true, src, .store);
     return .void_value;
 }
@@ -9681,67 +9719,68 @@ fn zirZResume(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air
     const src = block.nodeOffset(inst_data.src_node);
     const arg_src = block.builtinCallArgSrc(inst_data.src_node, 0);
 
+    // M1: @resume 收窄为只接受 task 句柄（*​@Task(f)，隐式协变为 *@Task()）。
     const arg = try sema.resolveInst(inst_data.operand);
     const arg_ty = sema.typeOf(arg);
-
-    // Frame pointer: either an explicit pointer to a frame, or a load from
-    // an addressable frame (a `var` binding).
-    const frame_ptr = if (arg_ty.zigTypeTag(zcu) == .pointer) arg else blk: {
-        const ai = arg.toIndex() orelse
-            return sema.fail(block, arg_src, "@resume expects an addressable z_fn task (use a `var` binding or pass a pointer)", .{});
-        switch (sema.air_instructions.items(.tag)[@intFromEnum(ai)]) {
-            .load => break :blk sema.air_instructions.items(.data)[@intFromEnum(ai)].ty_op.operand,
-            else => return sema.fail(block, arg_src, "@resume expects an addressable z_fn task (use a `var` binding or pass a pointer)", .{}),
-        }
-    };
-
-    const frame_ty = sema.typeOf(frame_ptr).childType(zcu);
-    const func_idx = zcu.z_fn_frame_func.get(frame_ty.toIntern()) orelse
-        return sema.fail(block, arg_src, "@resume: argument is not a z_fn frame", .{});
-    const func_ty = Type.fromInterned(zcu.funcInfo(func_idx).ty);
-    const fn_ty_info = zcu.typeToFunc(func_ty).?;
-    const user_params = fn_ty_info.param_types.len - 1; // skip self
-
-    // Load the promoted parameters back out of the frame. Slot numbering
-    // counts layoutable params only (comptime-only params like `comptime
-    // T: type` have no slot; comptime params with a concrete layout keep
-    // theirs) — matches synthesizeZFnFrameType and the first-entry stores.
-    const args = try sema.arena.alloc(Air.Inst.Ref, user_params + 1);
-    args[0] = frame_ptr;
-    const params_name = try ip.getOrPutString(sema.gpa, pt.tid, "params", .no_embedded_nulls);
-    const params_ptr = try sema.structFieldPtr(block, src, frame_ptr, params_name, src, frame_ty, false);
-    const params_ty = sema.typeOf(params_ptr).childType(zcu);
-    var param_slot: u32 = 0;
-    for (0..user_params) |i| {
-        // Comptime params with a concrete layout keep their slot (the
-        // re-entry call needs the value for the generic instantiation).
-        // Comptime-only params (e.g. `comptime T: type`) have no runtime
-        // slot and @resume has no call-site body to re-resolve them from —
-        // pass `.none` (analyzeCall rejects it with a friendly error rather
-        // than operating on a stale value). Such a z_fn effectively cannot
-        // be re-entered; it still works when it completes on first entry.
-        if (!try Type.fromInterned(fn_ty_info.param_types.get(ip)[i + 1]).comptimeOnlySema(pt)) {
-            const p_name = try std.fmt.allocPrint(sema.arena, "p{d}", .{param_slot});
-            const p_str = try ip.getOrPutString(sema.gpa, pt.tid, p_name, .no_embedded_nulls);
-            const p_ptr = try sema.structFieldPtr(block, src, params_ptr, p_str, src, params_ty, false);
-            args[i + 1] = try sema.analyzeLoad(block, src, p_ptr, src);
-            param_slot += 1;
-        } else {
-            args[i + 1] = .none;
-        }
+    if (arg_ty.zigTypeTag(zcu) != .pointer or !try isSynthesizedTaskPtrChild(sema, arg_ty)) {
+        return sema.fail(block, arg_src, "@resume expects a task handle returned by @spawn", .{});
     }
 
-    // Re-enter the actor with [frame_ptr, params...]; the entry switch
-    // dispatches on frame.index. The frame's root pointer is already
-    // initialized by @spawn (heap-allocated, permanent address — it never
-    // gets copied after birth), so no re-entry refresh is needed here;
-    // nested z_call children refresh their own root from the parent inside
-    // zirZCall's unified loop path. @resume is only ever used on the root
-    // task handle (matching ztask's `z_current()`), and root is read by
-    // @task().
-    const callee = Air.internedToRef(func_idx);
-    const args_info: CallArgsInfo = .{ .resolved = .{ .src = src, .args = args } };
-    return sema.analyzeCall(block, callee, func_ty, arg_src, src, .auto, false, args_info, null, .call);
+    // 擦除形态 *@Task()（header@0 前缀位兼容）。
+    const any_task_ty = Type.fromInterned(zcu.z_any_task_ty orelse
+        return sema.fail(block, arg_src, "@resume: no tasks exist in this compilation", .{}));
+    try any_task_ty.resolveLayout(pt);
+    const any_task_ptr_ty = try pt.singleMutPtrType(any_task_ty);
+    const any_task_ptr = try block.addBitCast(any_task_ptr_ty, arg);
+
+    // header 三字段：canceled / root_frame_ptr / actor_ptr。
+    const header_name = try ip.getOrPutString(sema.gpa, pt.tid, "header", .no_embedded_nulls);
+    const header_ptr = try sema.structFieldPtr(block, src, any_task_ptr, header_name, src, any_task_ptr_ty, false);
+    const header_ty = sema.typeOf(header_ptr).childType(zcu);
+    const actor_ptr = try sema.structFieldPtr(block, src, header_ptr, try ip.getOrPutString(sema.gpa, pt.tid, "actor_ptr", .no_embedded_nulls), src, header_ty, false);
+    const rfp_ptr = try sema.structFieldPtr(block, src, header_ptr, try ip.getOrPutString(sema.gpa, pt.tid, "root_frame_ptr", .no_embedded_nulls), src, header_ty, false);
+    const actor_val = try sema.analyzeLoad(block, src, actor_ptr, src);   // *const anyopaque
+    const frame_val = try sema.analyzeLoad(block, src, rfp_ptr, src);     // *anyopaque
+
+    // 重入 actor(task_opaque, frame_opaque)：入口 dispatch 按 frame.index
+    // 分发。参数从 frame.params 槽读（actor 体内 zReloadUserParams 机制），
+    // 这里零 load、无用户 ABI。actor 指针从 header 取（spawn 写一次），
+    // bitcast 回签名 (*anyopaque, *anyopaque) u8 后调用。
+    const op_ptr_int = (try pt.singleMutPtrType(Type.anyopaque)).toIntern();
+    const actor_fn_ty = Type.fromInterned(try ip.getFuncType(sema.gpa, pt.tid, .{
+        .param_types = &.{ op_ptr_int, op_ptr_int },
+        .return_type = Type.u8.toIntern(),
+    }));
+    const actor_fn_ptr_ty = try pt.singleConstPtrType(actor_fn_ty);
+    const callee_idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
+    try sema.air_instructions.append(sema.gpa, .{
+        .tag = .bitcast,
+        .data = .{ .ty_op = .{
+            .ty = Air.internedToRef(actor_fn_ptr_ty.toIntern()),
+            .operand = actor_val,
+        } },
+    });
+    try block.instructions.append(sema.gpa, callee_idx);
+    const task_opaque_idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
+    try sema.air_instructions.append(sema.gpa, .{
+        .tag = .bitcast,
+        .data = .{ .ty_op = .{
+            .ty = Air.internedToRef(op_ptr_int),
+            .operand = any_task_ptr,
+        } },
+    });
+    try block.instructions.append(sema.gpa, task_opaque_idx);
+    const reentry_args = [_]Air.Inst.Ref{ task_opaque_idx.toRef(), frame_val };
+    const args_info: CallArgsInfo = .{ .resolved = .{ .src = src, .args = &reentry_args } };
+    return sema.analyzeCall(block, callee_idx.toRef(), actor_fn_ptr_ty, arg_src, src, .auto, false, args_info, null, .call);
+}
+
+/// M1: 判断指针类型指向的 pointee 是否为合成 Task 类型（@Task() 或 @Task(f)）。
+fn isSynthesizedTaskPtrChild(sema: *Sema, ptr_ty: Type) CompileError!bool {
+    const zcu = sema.pt.zcu;
+    const child = ptr_ty.childType(zcu);
+    if (zcu.z_any_task_ty) |at| if (child.toIntern() == at) return true;
+    return zcu.z_bound_task_tys.contains(child.toIntern());
 }
 
 fn checkCallArgumentCount(
@@ -12210,16 +12249,22 @@ fn funcCommon(
     const ret_ty_requires_comptime = try bare_return_type.comptimeOnlySema(pt);
     var is_generic = bare_return_type.isGenericPoison() or ret_ty_requires_comptime;
 
+    // z_fn: block.params 前两项是隐式双指针参数 (task, frame)，均 *anyopaque、
+    // 非 comptime——校验与 comptime/noalias 位计算只对源码参数（i >= 2）有意义。
+    const z_hidden_params: usize = if (is_z_fn) 2 else 0;
+
     var comptime_bits: u32 = 0;
     for (block.params.items(.ty), block.params.items(.is_comptime), 0..) |param_ty_ip, param_is_comptime, i| {
+        if (i < z_hidden_params) continue;
         const param_ty: Type = .fromInterned(param_ty_ip);
+        const src_param_index = i - z_hidden_params;
         const is_noalias = blk: {
-            const index = std.math.cast(u5, i) orelse break :blk false;
+            const index = std.math.cast(u5, src_param_index) orelse break :blk false;
             break :blk @as(u1, @truncate(noalias_bits >> index)) != 0;
         };
         const param_src = block.src(.{ .fn_proto_param = .{
             .fn_proto_node_offset = src_node_offset,
-            .param_index = @intCast(i),
+            .param_index = @intCast(src_param_index),
         } });
         const param_ty_comptime = try param_ty.comptimeOnlySema(pt);
         const param_ty_generic = param_ty.isGenericPoison();
@@ -12227,7 +12272,7 @@ fn funcCommon(
             is_generic = true;
         }
         if (param_is_comptime) {
-            comptime_bits |= @as(u32, 1) << @intCast(i); // TODO: handle cast error
+            comptime_bits |= @as(u32, 1) << @intCast(src_param_index); // TODO: handle cast error
         }
         if (param_is_comptime and !target_util.fnCallConvAllowsZigTypes(cc)) {
             return sema.fail(block, param_src, "comptime parameters not allowed in function with calling convention '{s}'", .{@tagName(cc)});
@@ -12314,6 +12359,14 @@ fn funcCommon(
 
     const param_types = block.params.items(.ty);
 
+    // z_fn: fn type 只含双隐式指针参数 (task: *anyopaque, frame: *anyopaque)。
+    // 源码用户参数不进 ABI——调用点把它们 store 进 frame.params，actor 体内
+    // 经 zReloadUserParams 从槽读（M1 双参数化）。
+    const effective_param_tys: []const InternPool.Index = if (is_z_fn) blk: {
+        const op_ptr = (try pt.singleMutPtrType(Type.anyopaque)).toIntern();
+        break :blk try sema.arena.dupe(InternPool.Index, &.{ op_ptr, op_ptr });
+    } else param_types;
+
     // z_fn: an inferred error set (`!T`) is materialized as `anyerror!T` in
     // zirFunc before we get here (the frame result slot needs a declaration-
     // time layout), so z_fn never enters the IES func-type path below.
@@ -12356,7 +12409,7 @@ fn funcCommon(
     }
 
     const func_ty = try ip.getFuncType(gpa, pt.tid, .{
-        .param_types = param_types,
+        .param_types = effective_param_tys,
         .noalias_bits = noalias_bits,
         .comptime_bits = comptime_bits,
         .return_type = bare_return_type.toIntern(),
@@ -12422,15 +12475,16 @@ fn funcCommon(
             // bits) have no frame slot: a `type` field would be un-layoutable
             // (resolveStructLayout abiSize panic — 崩现场). A *regular*
             // comptime param (e.g. `comptime times: u32`) DOES have a layout
-            // and keeps its slot: @resume re-enters the actor with the frame
-            // alone, and the re-entry call needs the comptime value (it is
-            // part of the generic instantiation) reloaded from the slot.
-            // Frame slot numbering matches every consumer (@spawn store /
-            // z_call resume-segment reload / @resume reload), all of which
+            // and keeps its slot: the actor body reads it from the slot via
+            // zReloadUserParams. Frame slot numbering matches every consumer
+            // (@spawn store / z_call resume-segment reload), all of which
             // skip only comptime-only params.
-            const user_param_tys = try sema.arena.alloc(InternPool.Index, param_types.len - 1);
+            // M1: 源码用户参数从 block.params[2..] 取（前两项是隐式 task/frame）。
+            const src_param_tys = param_types[z_hidden_params..];
+            try zcu.z_fn_user_param_tys.put(gpa, @intFromEnum(fn_tracked), try gpa.dupe(InternPool.Index, src_param_tys));
+            const user_param_tys = try sema.arena.alloc(InternPool.Index, src_param_tys.len);
             var user_param_n: usize = 0;
-            for (param_types[1..]) |p_ty| {
+            for (src_param_tys) |p_ty| {
                 if (try Type.fromInterned(p_ty).comptimeOnlySema(pt)) continue;
                 user_param_tys[user_param_n] = p_ty;
                 user_param_n += 1;
@@ -12449,6 +12503,13 @@ fn funcCommon(
             // Reverse map (frame type -> z_fn) for @resume: from the frame
             // value's type we must find the actor function to call.
             try zcu.z_fn_frame_func.put(gpa, frame_ty, func_index);
+            // M1: 合成绑定 Task 类型 @Task(f) 并注册（field 重定向识别用）；
+            // 顺带懒初始化全局擦除类型 @Task()。
+            const bound_task_ty = try synthesizeBoundTaskType(sema, block, func_inst, frame_ty);
+            try zcu.z_bound_task_tys.put(gpa, bound_task_ty, {});
+            if (zcu.z_any_task_ty == null) {
+                zcu.z_any_task_ty = try synthesizeAnyTaskType(sema, block, func_inst);
+            }
         }
         return finishFunc(
             sema,
@@ -22363,11 +22424,12 @@ fn zEmitSuspendExit(
 }
 
 /// z_fn: emit `z_load_frame_root` — reload the fresh frame pointer from the
-/// entry dispatch slot (stack_frame+0, written by every resume entry's
-/// prologue). Each resume label re-derives the frame/index pointers from
-/// this instead of the arg0 instruction, whose regalloc slot a resume entry
-/// skips (坑: alternate-driving residue — 0x48 spill holds the previous
-/// task's value). Used as the new derivation root in zEnterResumeSegment.
+/// frame arg's dedicated entry slot (written by every resume entry's
+/// prologue; M1: slot 1 = args[1], the frame pointer). Each resume label
+/// re-derives the frame/index pointers from this instead of the arg1
+/// instruction, whose regalloc slot a resume entry skips (坑: alternate-
+/// driving residue — 0x48 spill holds the previous task's value). Used as
+/// the new derivation root in zEnterResumeSegment.
 fn zEmitZLoadFrameRoot(sema: *Sema, block: *Block) CompileError!Air.Inst.Ref {
     const self_ty = sema.typeOf(sema.z_frame_arg);
     const idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
@@ -22379,16 +22441,33 @@ fn zEmitZLoadFrameRoot(sema: *Sema, block: *Block) CompileError!Air.Inst.Ref {
     return idx.toRef();
 }
 
+/// z_fn (M1): emit `z_load_task_root` — reload the fresh task handle from
+/// the task arg's dedicated entry slot (slot 0 = args[0]). 对称于
+/// z_load_frame_root：resume 直入段的 task 参数同样不可信（寄存器被跨段
+/// spill），必须从专用入口槽以内存形态重读。@task()/取消检查/z_call 下传
+/// 都以此为根。
+fn zEmitZLoadTaskRoot(sema: *Sema, block: *Block) CompileError!Air.Inst.Ref {
+    const task_ty = sema.typeOf(sema.z_task_arg);
+    const idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
+    try sema.air_instructions.append(sema.gpa, .{
+        .tag = .z_load_task_root,
+        .data = .{ .ty = task_ty },
+    });
+    try block.instructions.append(sema.gpa, idx);
+    return idx.toRef();
+}
+
 /// z_fn 派生层 · resume 段入口（6b 模板，两处 resume label 后必须配套）：
-/// ① 首指令刷新派生链根（z_load_frame_root：从入口槽重读 self——arg0
-/// 被 regalloc 跨段 spill，直入段必须用本指令做根，坑: alternate-driving
-/// residue）；② 重派生帧/索引指针（replay 是全新栈帧，label 前的
-/// entry dispatch / 前一段派生值都是垃圾）；③ 重载跨挂值
-/// （zReloadZCallResults：槽指针重派生 + load 覆盖 inst_map + 依赖重分析）。
-/// 缺一即触发 Liveness 残留 / 垃圾值 / 坑50 链路问题。
+/// ① 首指令刷新派生链根（z_load_frame_root / z_load_task_root：从入口槽
+/// 重读 frame/task 双参数——arg 寄存器被 regalloc 跨段 spill，直入段必须用
+/// 本指令做根，坑: alternate-driving residue）；② 重派生帧/索引指针
+/// （replay 是全新栈帧，label 前的 entry dispatch / 前一段派生值都是垃圾）；
+/// ③ 重载跨挂值（zReloadZCallResults：槽指针重派生 + load 覆盖 inst_map +
+/// 依赖重分析）。缺一即触发 Liveness 残留 / 垃圾值 / 坑50 链路问题。
 fn zEnterResumeSegment(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!void {
     sema.z_boundary_seq += 1;
     sema.z_frame_arg = try sema.zEmitZLoadFrameRoot(block);
+    sema.z_task_arg = try sema.zEmitZLoadTaskRoot(block);
     try sema.deriveZFnFramePointers(block, src);
     try sema.zRedriveLocals(block, src);
     try sema.zReloadUserParams(block, src);
@@ -23899,23 +23978,27 @@ fn zirZTask(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     }
     const pt = sema.pt;
     const zcu = pt.zcu;
-    const ip = &zcu.intern_pool;
-    const gpa = sema.gpa;
-    const src = block.nodeOffset(inst_data);
-    const root_name = try ip.getOrPutString(gpa, pt.tid, "root", .no_embedded_nulls);
-    const root_ptr = try sema.structFieldPtr(block, src, sema.z_frame_ptr, root_name, src, sema.z_frame_ty, true);
-    const root_raw = try sema.analyzeLoad(block, src, root_ptr, src);
-    const frame_ptr_ty = try pt.singleMutPtrType(sema.z_frame_ty);
-    const root_typed_idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
-    try sema.air_instructions.append(gpa, .{
+    // M1: @task() 直取 actor 的 task 参数（arg0），零内存读。
+    // 同一 task 内所有 actor 恒拿到同一个 *@Task() 指针（spawn 注入后沿
+    // z_call 一路传递）。返回擦除形态 *@Task()——.canceled 经字段重定向
+    // 落到 header.canceled。
+    const any_task_ty_idx = zcu.z_any_task_ty orelse blk: {
+        const ty = try synthesizeAnyTaskType(sema, block, inst);
+        zcu.z_any_task_ty = ty;
+        break :blk ty;
+    };
+    const any_task_ty = Type.fromInterned(any_task_ty_idx);
+    try any_task_ty.resolveLayout(pt);
+    const task_typed_idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
+    try sema.air_instructions.append(sema.gpa, .{
         .tag = .bitcast,
         .data = .{ .ty_op = .{
-            .ty = Air.internedToRef(frame_ptr_ty.toIntern()),
-            .operand = root_raw,
+            .ty = Air.internedToRef((try pt.singleMutPtrType(any_task_ty)).toIntern()),
+            .operand = sema.z_task_arg,
         } },
     });
-    try block.instructions.append(gpa, root_typed_idx);
-    return root_typed_idx.toRef();
+    try block.instructions.append(sema.gpa, task_typed_idx);
+    return task_typed_idx.toRef();
 }
 
 fn zirAlignOf(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
@@ -31069,6 +31152,32 @@ fn structFieldPtr(
     const pt = sema.pt;
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
+    // 合成 Task 类型的字段重定向（M1）：.canceled → header.canceled（两类
+    // 形态）；.result → root_frame.result（仅绑定形态）。其余字段名透传
+    // （header/root_frame 本身可直接访问）。重定向内部再走 structFieldPtr
+    // 时 pointee 已不是 Task 类型，天然终止递归。
+    redirect: {
+        if (zcu.z_any_task_ty) |any_task| {
+            if (struct_ty.toIntern() == any_task) {
+                if (field_name.eqlSlice("canceled", ip)) {
+                    const header_ptr = try structFieldPtr(sema, block, src, struct_ptr, try ip.getOrPutString(sema.gpa, pt.tid, "header", .no_embedded_nulls), field_name_src, struct_ty, initializing);
+                    return structFieldPtr(sema, block, src, header_ptr, field_name, field_name_src, sema.typeOf(header_ptr).childType(zcu), initializing);
+                }
+                break :redirect;
+            }
+        }
+        if (zcu.z_bound_task_tys.contains(struct_ty.toIntern())) {
+            if (field_name.eqlSlice("canceled", ip)) {
+                const header_ptr = try structFieldPtr(sema, block, src, struct_ptr, try ip.getOrPutString(sema.gpa, pt.tid, "header", .no_embedded_nulls), field_name_src, struct_ty, initializing);
+                return structFieldPtr(sema, block, src, header_ptr, field_name, field_name_src, sema.typeOf(header_ptr).childType(zcu), initializing);
+            }
+            if (field_name.eqlSlice("result", ip)) {
+                const rf_ptr = try structFieldPtr(sema, block, src, struct_ptr, try ip.getOrPutString(sema.gpa, pt.tid, "root_frame", .no_embedded_nulls), field_name_src, struct_ty, initializing);
+                return structFieldPtr(sema, block, src, rf_ptr, field_name, field_name_src, sema.typeOf(rf_ptr).childType(zcu), initializing);
+            }
+        }
+        break :redirect;
+    }
     assert(struct_ty.zigTypeTag(zcu) == .@"struct");
 
     try struct_ty.resolveFields(pt);

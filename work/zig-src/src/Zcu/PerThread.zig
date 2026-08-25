@@ -2955,22 +2955,26 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
             } },
         });
 
-        // z_fn: the first runtime parameter is `self` (the frame pointer).
+        // z_fn (M1 双参数化): runtime param 0 = task 句柄（*@Task()，raw
+        // *anyopaque），runtime param 1 = frame 指针。用户参数不进 ABI——
+        // 调用点 store 进 frame.params，这里只登记 ZIR inst 供槽 load 映射。
         if (is_z_fn_analysis and runtime_param_index == 1) {
+            sema.z_task_arg = arg_index.toRef();
+        }
+        if (is_z_fn_analysis and runtime_param_index == 2) {
             sema.z_frame_ptr = arg_index.toRef();
             sema.z_frame_arg = arg_index.toRef();
-        }
-        // z_fn: user params (beyond self) back the frame's params.p{i}
-        // slots; collect their ZIR insts so zReloadUserParams can map them
-        // to slot loads (prologue) and re-derive at every resume label.
-        if (is_z_fn_analysis and runtime_param_index >= 2) {
-            try sema.z_param_insts.append(sema.gpa, inst);
         }
     }
 
     // z_fn: map user params to frame params slot loads (prologue derive);
     // resume labels re-derive via zEnterResumeSegment/zReloadUserParams.
+    // M1: 用户参数不再有 ABI airArg，param_body[2..] 显式登记进
+    // z_param_insts（键 = 槽号序）。
     if (is_z_fn_analysis) {
+        for (fn_info.param_body[2..]) |p_inst| {
+            try sema.z_param_insts.append(sema.gpa, p_inst);
+        }
         sema.zReloadUserParams(&inner_block, Zcu.LazySrcLoc.unneeded) catch |err| switch (err) {
             error.ComptimeBreak => unreachable,
             error.ComptimeReturn => unreachable,

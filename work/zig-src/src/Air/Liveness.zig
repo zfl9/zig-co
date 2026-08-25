@@ -344,7 +344,7 @@ pub fn categorizeOperand(
         .work_item_id,
         .work_group_size,
         .work_group_id,
-        .label, .label_addr, .z_load_frame_root,
+        .label, .label_addr, .z_load_frame_root, .z_load_task_root,
         => return .none,
 
         .not,
@@ -986,6 +986,7 @@ fn analyzeInst(
         .work_group_size,
         .work_group_id,
         .z_load_frame_root,
+        .z_load_task_root,
         => return analyzeOperands(a, pass, data, inst, .{ .none, .none, .none }),
 
         .inferred_alloc, .inferred_alloc_comptime => unreachable,

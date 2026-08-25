@@ -463,6 +463,10 @@ pub const Inst = struct {
         /// alternate-driving residue). Uses the `ty` data field (the self arg
         /// type).
         z_load_frame_root,
+        /// z_fn (M1 双参数): 对称于 z_load_frame_root——从 task 参数的专用
+        /// 入口槽重读所属任务句柄（args[0]）。@task()/取消检查/z_call 下传
+        /// 以此为根。Uses the `ty` data field.
+        z_load_task_root,
         /// Given an operand which is an error union, splits control flow. In
         /// case of error, control flow goes into the block that is part of this
         /// instruction, which is guaranteed to end with a return instruction
@@ -1594,6 +1598,7 @@ pub fn typeOfIndex(air: *const Air, inst: Air.Inst.Index, ip: *const InternPool)
         .err_return_trace,
         .c_va_start,
         .z_load_frame_root,
+        .z_load_task_root,
         => return datas[@intFromEnum(inst)].ty,
 
         .arg => return datas[@intFromEnum(inst)].arg.ty.toType(),
@@ -1845,6 +1850,7 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
         .label,
         .label_addr,
         .z_load_frame_root,
+        .z_load_task_root,
         .@"try",
         .try_cold,
         .try_ptr,

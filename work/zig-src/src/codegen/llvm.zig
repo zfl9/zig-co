@@ -4870,6 +4870,7 @@ pub const FuncGen = struct {
                 // zig fmt: off
                 .label_addr     => try self.airLabelAddr(inst),
                 .z_load_frame_root => try self.airZLoadFrameRoot(inst),
+                .z_load_task_root => try self.airZLoadTaskRoot(inst),
                 .add            => try self.airAdd(inst, .normal),
                 .add_optimized  => try self.airAdd(inst, .fast),
                 .add_wrap       => try self.airAddWrap(inst),
@@ -6026,12 +6027,18 @@ pub const FuncGen = struct {
         return blk.instructions.items[blk.instructions.items.len - 1].isTerminatorWip(&self.wip);
     }
 
-    /// z_fn computed goto: re-load the frame pointer (the self arg). LLVM
-    /// 语义：每次 resume 重入是独立函数调用——arg0（帧指针）每次调用都是
-    /// SSA fresh 值，无 x86 的 regalloc 槽残留问题（x86 的重入路径跳过
-    /// arg0 的装载，改从入口槽 stack_frame+0 重读）。直接返回 arg0 参数
-    /// 值——与 x86 "入口槽重读" 语义同一（每重入都是入口处的新帧指针）。
+    /// z_fn computed goto: re-load the frame pointer. M1 双参数签名
+    /// (task, frame) 下 frame 是 args[1]。LLVM 语义：每次 resume 重入是独立
+    /// 函数调用——参数每次调用都是 SSA fresh 值，无 x86 的 regalloc 槽残留
+    /// 问题。直接返回 args[1] 参数值。
     fn airZLoadFrameRoot(self: *FuncGen, inst: Air.Inst.Index) !Builder.Value {
+        _ = inst;
+        return self.args[1];
+    }
+
+    /// z_fn (M1): 对称——重读所属任务句柄（args[0]）。@task()/取消检查/
+    /// z_call 下传以此为根。
+    fn airZLoadTaskRoot(self: *FuncGen, inst: Air.Inst.Index) !Builder.Value {
         _ = inst;
         return self.args[0];
     }

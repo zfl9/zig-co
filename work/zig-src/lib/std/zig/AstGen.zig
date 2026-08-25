@@ -4341,16 +4341,20 @@ fn fnDeclInner(
 
     var noalias_bits: u32 = 0;
     var params_scope = scope;
-    // z_fn: 隐式 self 参数（无名，*anyopaque）——Sema 层解释为帧指针（*Frame）
+    // z_fn: 隐式双指针参数（无名，均 *anyopaque）——(task, frame)。Sema 层解释
+    // 为 (*@Task(), *Frame(f))：task 是所属任务句柄（同一 task 内恒同值，由
+    // @spawn/@resume 注入后沿 z_call 一路传递），frame 是当前 z_fn 的帧指针。
     const z_fn_tok_tag = tree.tokenTag(fn_proto.ast.fn_token);
     if (z_fn_tok_tag == .keyword_z_fn) {
-        var self_gz = decl_gz.makeSubBlock(scope);
-        defer self_gz.unstack();
-        const self_ty_ref = try self_gz.addPtrTypeAnyopaque(fn_proto.ast.proto_node);
-        const param_inst_expected: Zir.Inst.Index = @enumFromInt(astgen.instructions.len + 1);
-        _ = try self_gz.addBreakWithSrcNode(.break_inline, param_inst_expected, self_ty_ref, fn_proto.ast.proto_node);
-        const param_inst = try decl_gz.addParam(&self_gz, param_insts.items, false, .param, fn_proto.ast.fn_token, .empty);
-        try param_insts.append(astgen.arena, param_inst);
+        for (0..2) |_| {
+            var hidden_gz = decl_gz.makeSubBlock(scope);
+            defer hidden_gz.unstack();
+            const ty_ref = try hidden_gz.addPtrTypeAnyopaque(fn_proto.ast.proto_node);
+            const param_inst_expected: Zir.Inst.Index = @enumFromInt(astgen.instructions.len + 1);
+            _ = try hidden_gz.addBreakWithSrcNode(.break_inline, param_inst_expected, ty_ref, fn_proto.ast.proto_node);
+            const param_inst = try decl_gz.addParam(&hidden_gz, param_insts.items, false, .param, fn_proto.ast.fn_token, .empty);
+            try param_insts.append(astgen.arena, param_inst);
+        }
     }
     const is_var_args = is_var_args: {
         var param_type_i: usize = 0;

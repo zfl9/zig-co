@@ -478,7 +478,7 @@ fn genBody(self: *Self, body: []const Air.Inst.Index) InnerError!void {
 
         self.reused_operands = @TypeOf(self.reused_operands).initEmpty();
         switch (air_tags[@intFromEnum(inst)]) {
-            .indirect_jump, .label, .label_addr, .z_load_frame_root => @panic("z_fn computed goto: sparc64 backend TODO"),
+            .indirect_jump, .label, .label_addr, .z_load_frame_root, .z_load_task_root => @panic("z_fn computed goto: sparc64 backend TODO"),
             // zig fmt: off
             .ptr_add => try self.airPtrArithmetic(inst, .ptr_add),
             .ptr_sub => try self.airPtrArithmetic(inst, .ptr_sub),

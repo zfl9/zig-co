@@ -134,7 +134,7 @@ pub fn analyze(isel: *Select, air_body: []const Air.Inst.Index) !void {
     var air_inst_index = air_body[air_body_index];
     const initial_def_order_len = isel.def_order.count();
     air_tag: switch (air_tags[@intFromEnum(air_inst_index)]) {
-        .indirect_jump, .label, .label_addr, .z_load_frame_root => {
+        .indirect_jump, .label, .label_addr, .z_load_frame_root, .z_load_task_root => {
             @panic("z_fn computed goto: aarch64 backend TODO");
         },
         .arg,

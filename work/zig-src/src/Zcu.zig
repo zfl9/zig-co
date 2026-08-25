@@ -81,6 +81,15 @@ z_fn_promoted_tys: std.AutoHashMapUnmanaged(u32, []const InternPool.Index) = .em
 /// func_tracked -> ZIR-body indices of the z_calls whose results are
 /// promoted (see z_fn_promoted_tys). Consumed by zirZCall.
 z_fn_promoted_zcalls: std.AutoHashMapUnmanaged(u32, []const u32) = .empty,
+/// func_tracked -> 源码用户参数类型列表（不含两个隐式指针参数）。M1 双参数
+/// 化后 fn type 只含 (task, frame)，@spawn/@z_call 的实参检查与 store 从这里取。
+z_fn_user_param_tys: std.AutoHashMapUnmanaged(u32, []const InternPool.Index) = .empty,
+/// 合成擦除 Task 类型 @Task() 的 InternPool index（全局单例，懒初始化；
+/// null = 本 ZCU 未用到）。
+z_any_task_ty: ?InternPool.Index = null,
+/// 已合成的绑定 Task 类型 @Task(f) 集合（key = task type index），用于
+/// field 访问重定向识别（.canceled/.result）。
+z_bound_task_tys: std.AutoHashMapUnmanaged(InternPool.Index, void) = .empty,
 /// The builtin `Event` type (union(enum){ none, canceled }) returned by
 /// `z_yield` expressions. Lazily synthesized on first use; `none` if unused.
 /// If the ZCU is emitting an LLVM object (i.e. we are using the LLVM backend), then this is the
@@ -2834,6 +2843,8 @@ pub fn deinit(zcu: *Zcu) void {
         }
         zcu.z_fn_promoted_zcalls.deinit(gpa);
         zcu.z_fn_frame_func.deinit(gpa);
+        zcu.z_fn_user_param_tys.deinit(gpa);
+        zcu.z_bound_task_tys.deinit(gpa);
         for (zcu.import_table.keys()) |file_index| {
             pt.destroyFile(file_index);
         }

@@ -153,15 +153,18 @@ z_in_branch: bool = false,
 /// apply the multi-frame resume-slot fix in airArg (坑: alternate-driving
 /// value corruption).
 fn_is_z: bool = false,
-/// z_fn: dedicated frame slot for the self (frame pointer). The entry
-/// prologue stores the arg0 delivery value here once per call; every resume
-/// label's z_load_frame_root re-reads this slot (fresh — a resume entry
-/// always re-runs the entry prologue). Dedicated (never used by other
-/// instructions), unlike stack_frame+0 which doubles as a general-purpose
-/// temp, and unlike the arg0 regalloc slot (0x48 residue) that a resume
-/// entry skips.
+/// z_fn: dedicated frame slots for the two hidden pointer args (M1 双参数).
+/// args[0] = task 句柄 → z_task_root 读；args[1] = frame 指针 →
+/// z_load_frame_root 读。The entry prologue stores the delivery values here
+/// once per call; every resume label's segment roots re-read these slots
+/// (fresh — a resume entry always re-runs the entry prologue). Dedicated
+/// (never used by other instructions), unlike stack_frame+0 which doubles as
+/// a general-purpose temp, and unlike the arg regalloc slots (0x48 residue)
+/// that a resume entry skips.
 z_arg0_slot: FrameIndex = @enumFromInt(0),
 z_arg0_slot_set: bool = false,
+z_arg1_slot: FrameIndex = @enumFromInt(0),
+z_arg1_slot_set: bool = false,
 /// z_fn computed goto: label anchors (AIR label instruction -> MIR anchor
 /// instruction index). airLabel records the anchor (a nop); airLabelAddr
 /// records the lea relocation. Both are resolved at the end of genMainBody
@@ -2273,10 +2276,11 @@ fn genMainBody(
             }
         }
     }
-    // z_fn: entry prologue — store the self arg (args[0], the frame pointer)
-    // into a dedicated slot (before the args body consumes `args`). Every
-    // resume entry re-runs this prologue, so z_load_frame_root (each resume
-    // label's segment root) re-reads it fresh; the slot is dedicated (never
+    // z_fn: entry prologue — store the two hidden pointer args (M1 双参数:
+    // args[0]=task 句柄, args[1]=frame 指针) into dedicated slots (before
+    // the args body consumes `args`). Every resume entry re-runs this
+    // prologue, so z_load_frame_root/z_load_task_root (each resume label's
+    // segment roots) re-read them fresh; the slots are dedicated (never
     // reused by other instructions), unlike stack_frame+0 which doubles as a
     // general-purpose temp.
     if (cg.fn_is_z and cg.args.len > 0) {
@@ -2284,6 +2288,12 @@ fn genMainBody(
         cg.z_arg0_slot = slot;
         cg.z_arg0_slot_set = true;
         try cg.genCopy(.usize, .{ .load_frame = .{ .index = slot } }, cg.args[0], .{});
+    }
+    if (cg.fn_is_z and cg.args.len > 1) {
+        const slot1 = try cg.allocFrameIndex(.initSpill(.usize, zcu));
+        cg.z_arg1_slot = slot1;
+        cg.z_arg1_slot_set = true;
+        try cg.genCopy(.usize, .{ .load_frame = .{ .index = slot1 } }, cg.args[1], .{});
     }
 
     const air_args_body = main_body[0..air_arg_count];
@@ -2388,6 +2398,7 @@ fn genBody(cg: *CodeGen, body: []const Air.Inst.Index) InnerError!void {
             .label => try cg.airLabel(inst),
             .label_addr => try cg.airLabelAddr(inst),
             .z_load_frame_root => try cg.airZLoadFrameRoot(inst),
+            .z_load_task_root => try cg.airZLoadTaskRoot(inst),
             .select => try cg.airSelect(inst),
             .shuffle_one, .shuffle_two => @panic("x86_64 TODO: shuffle_one/shuffle_two"),
 
@@ -169473,11 +169484,12 @@ fn processDeath(self: *CodeGen, inst: Air.Inst.Index, comptime opts: FreeOptions
 fn finishAirResult(self: *CodeGen, inst: Air.Inst.Index, result: MCValue) void {
     const is_unused = self.liveness.isUnused(inst) and
         self.air.instructions.items(.tag)[@intFromEnum(inst)] != .arg;
-    // z_fn computed goto 特赦：z_load_frame_root（每 resume 段首的派生链
-    // 根）被 Liveness 段视图误标 unused（label 段 birth 未记录）——但段内
-    // bitcast/field_ptr 链真实消费其结果（op_dies 会 processDeath），强制
-    // track（否则后续消费 tempFromOperand 会 no-track abort）。
-    if (is_unused and self.air.instructions.items(.tag)[@intFromEnum(inst)] != .z_load_frame_root) switch (result) {
+    // z_fn computed goto 特赦：z_load_frame_root/z_load_task_root（每 resume
+    // 段首的派生链根）被 Liveness 段视图误标 unused（label 段 birth 未记录）
+    // ——但段内 bitcast/field_ptr 链真实消费其结果（op_dies 会 processDeath），
+    // 强制 track（否则后续消费 tempFromOperand 会 no-track abort）。
+    if (is_unused and self.air.instructions.items(.tag)[@intFromEnum(inst)] != .z_load_frame_root and
+        self.air.instructions.items(.tag)[@intFromEnum(inst)] != .z_load_task_root) switch (result) {
         .none, .dead, .unreach => {},
         else => unreachable, // Why didn't the result die?
     } else {
@@ -183457,7 +183469,7 @@ fn airSplat(self: *CodeGen, inst: Air.Inst.Index) !void {
 /// the arg0 instruction, whose regalloc slot a resume entry skips (坑:
 /// alternate-driving residue — the 0x48 spill holds the previous task's value).
 fn airZLoadFrameRoot(self: *CodeGen, inst: Air.Inst.Index) !void {
-    if (!self.z_arg0_slot_set) return self.fail("z_load_frame_root: no z_arg0_slot (z_fn entry prologue missing)", .{});
+    if (!self.z_arg1_slot_set) return self.fail("z_load_frame_root: no z_arg1_slot (z_fn entry prologue missing)", .{});
     // 帧根以内存形态（专用帧槽地址）给出，不占寄存器。resume 段首的派生链
     // 消费它的地址（bitcast/field_ptr 链），最终 load 才读内存——寄存器形态
     // 会让 Liveness 标 unused 的 z_load_frame_root 长期占寄存器（unused 消费
@@ -183466,6 +183478,13 @@ fn airZLoadFrameRoot(self: *CodeGen, inst: Air.Inst.Index) !void {
     // reg 地图 → 块出口 restoreState close_scope shrink 截断其 tracking 后
     // getIndex 失效 → assert 崩（control-yield-in-loop 铁证
     // getIndex(%39 z_load_frame_root)=null）。
+    return self.finishAir(inst, .{ .load_frame = .{ .index = self.z_arg1_slot, .off = 0 } }, .{ .none, .none, .none });
+}
+
+/// z_fn (M1): 对称于 airZLoadFrameRoot——从 task 参数专用槽（args[0]）以
+/// 内存形态给出所属任务句柄。@task()/取消检查/z_call 下传以此为根。
+fn airZLoadTaskRoot(self: *CodeGen, inst: Air.Inst.Index) !void {
+    if (!self.z_arg0_slot_set) return self.fail("z_load_task_root: no z_arg0_slot (z_fn entry prologue missing)", .{});
     return self.finishAir(inst, .{ .load_frame = .{ .index = self.z_arg0_slot, .off = 0 } }, .{ .none, .none, .none });
 }
 

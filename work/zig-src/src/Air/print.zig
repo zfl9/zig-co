@@ -311,6 +311,7 @@ const Writer = struct {
             .label => try w.writeLabel(s, inst),
             .label_addr => try w.writeLabelAddr(s, inst),
             .z_load_frame_root => try s.print("z_load_frame_root", .{}),
+            .z_load_task_root => try s.print("z_load_task_root", .{}),
             .indirect_jump => try w.writeIndirectJump(s, inst),
             .repeat => try w.writeRepeat(s, inst),
             .cond_br => try w.writeCondBr(s, inst),

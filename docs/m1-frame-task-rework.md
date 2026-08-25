@@ -86,3 +86,53 @@ root/canceled 帧字段残留死代码清理、注释全面更新（含 builtin.
 ## 递归 z_fn（后续设计，本轮不做）
 
 children 维持 raw 内联；递归需间接帧（环目标精准间接化方案待小抄）。
+
+---
+
+## M1 实施进度快照（2026-08-25 深夜，压缩前固化）
+
+### 已完成的编辑（全部落盘，构建曾达 BUILD_DONE error=0，随后又加了修复待重验）
+
+1. **AstGen.zig (~4346)**: z_fn 隐式参数 1→2 个（task/frame 均 `*anyopaque` 无名 param）
+2. **Sema.zig**:
+   - synthesizeZFnFrameType: Frame 字段 8→6 {index, z_results, params, locals, children, result}（删 root/canceled）
+   - 新增 synthesizeTaskHeaderType / synthesizeAnyTaskType / synthesizeBoundTaskType / taskHeaderTy（单例 helper）/ isSynthesizedTaskPtrChild
+   - funcCommon: z_hidden_params=2；校验循环跳过隐式参数、src_param_index=i-2；effective_param_tys 截断为双 op_ptr；z_fn_user_param_tys 登记（param_types[2..] 原样）+ user_param_tys 过滤 comptime-only；合成 bound task + 注册 z_bound_task_tys/z_any_task_ty
+   - structFieldPtr 入口：Task 类型字段重定向（.canceled→header.canceled 两类形态；.result→root_frame.result 仅 bound）
+   - zirZSpawn: 参数检查用 z_fn_user_param_tys map；alloc sizeOf(task_ty)；task_ptr=bitcast(raw)；frame_ptr=&task.root_frame(structFieldPtr)；header 初始化 canceled=false/root_frame_ptr=&frame/actor_ptr=bitcast(func)；index=0 写 frame；params store 循环类型源改 user_param_tys_entry；首调 args=[task_op,frame_op]；eu payload=task_ptr
+   - zirZResume: 重写——收窄 *合成Task；擦除形态 any_task_ptr=addBitCast；header load actor_ptr/root_frame_ptr；actor_fn_ty=getFuncType({op,op}→u8)；call(actor)(task_op, frame_val)；零 params load
+   - zirZCancel: 收窄 *合成Task → header.canceled=true
+   - zirZTask(@task): 直取 sema.z_task_arg bitcast *@Task()
+   - zirZCall: 参数检查用 map；child init 只写 index=0（删 canceled）；replay_args=[sema.z_task_arg, rp_child_ptr]（删 params load 循环与 child root 传递整段）；9c 取消检查改直读 z_task_arg→*@Task().header.canceled
+   - zEnterResumeSegment: 加 z_task_arg=zEmitZLoadTaskRoot(block)；zirZCall 3b 段同样加
+   - 新增 zEmitZLoadTaskRoot（AIR tag z_load_task_root）
+3. **PerThread.zig (analyzeBodyInner)**: runtime idx==1→z_task_arg、idx==2→z_frame_arg/z_frame_ptr；用户参数不 emit airArg；param_body[2..] 显式登记进 z_param_insts 后照旧 zReloadUserParams
+4. **Air.zig**: z_load_task_root tag 三处注册（enum/typeOf 分派/Liveness none 类别）
+5. **CodeGen x86_64**: prologue 双槽（args[0]→z_arg0_slot 存 task、args[1]→z_arg1_slot 存 frame）；airZLoadFrameRoot 改读 arg1 槽；新增 airZLoadTaskRoot 读 arg0 槽；Liveness unused 特赦加新 tag
+6. **llvm.zig**: airZLoadFrameRoot 返回 args[1]；airZLoadTaskRoot 返回 args[0]
+7. **其他后端 switch 补分支**: Legalize/Liveness(2处)/Verify/print/types_resolved/aarch64 Select/riscv64/sparc64/wasm/c.zig
+8. **Zcu.zig**: +z_fn_user_param_tys map、+z_any_task_ty、+z_task_header_ty、+z_bound_task_tys map（deinit 同步）
+
+### 正在修的 bug（刚定位，编辑已做一半）
+
+**问题**: @resume 报 "expects a task handle returned by @spawn"——spawn 处合成的 @Task(f) 与声明期 funcCommon 合成的是**两个不同类型**。根因: synthesizeFieldStruct 去重 key 含 zir_index(per-decl)，跨 decl 合成不同型。连带 TaskHeader/@Task() 也会分裂破坏前缀兼容。
+
+**修复方案（编辑已完成一半）**:
+- ✅ Sema.taskHeaderTy(): Zcu 级缓存单例（查 zcu.z_task_header_ty，null 才合成记录）；synthesizeAnyTaskType/synthesizeBoundTaskType 已改走它
+- ⬜ **下一步**: spawn 里不再本地合成 task_ty——改从新 map `zcu.z_fn_task_ty.get(fn_tracked)` 取（funcCommon 合成后 put 进去）。需要: Zcu 加 z_fn_task_ty map；funcCommon put；zirZSpawn 改 get
+- 注意: z_any_task_ty 单例模式已对（funcCommon 首个声明分析时初始化，后续复用）
+
+### 尚未验证的运行时风险点（冒烟只跑到 @resume 校验失败）
+
+- rt.result/.canceled field 重定向是否生效
+- 双槽入口中转（x86_64 resume 直入段）是否正确
+- cancel-in-loop 的 9c 检查路径
+- @task().canceled 在 child fn 中
+- Liveness 对 z_load_task_root 的段视图行为（同 z_load_frame_root 特赦）
+
+### 构建与验证命令
+
+- 构建: ./work/build-fast.sh（~4min，grep -c error: == 0 且 BUILD_DONE）
+- 冒烟: rm -rf /tmp/m1s && work/zig-src/build/stage3/bin/zig run --cache-dir /tmp/m1s --global-cache-dir /tmp/m1s/g /tmp/m1smoke.zig（文件已在 /tmp）
+- 全量: work/run-all.sh 默认 x86_64 与 --llvm 各 146 测试
+
