@@ -1,7 +1,7 @@
 #!/bin/bash
 # run-all.sh —— z 语言测试矩阵（编译+运行 tests/*.zig + tests-fail/*.zig 期望拒绝组）
-# 用法: run-all.sh [--llvm|--llvmgen] [-jN] [keyword...]
-#   (默认)   stage3 不加 -fllvm（x86_64 自研后端，build-fast.sh 的产物，日常主力）
+# 用法: run-all.sh [--x86_64|--llvm|--llvmgen] [-jN] [keyword...]
+#   --x86_64 显式选择 x86_64 自研后端（与默认行为相同，写出来更自明）
 #   --llvm   stage3 并加 -fllvm（LLVM 后端）
 #   --llvmgen build/stage3-llvmgen（旧默认；由 ./work/build-fast.sh llvmgen 重建，
 #            仅在明确需要对照时显式使用）
@@ -10,6 +10,8 @@
 # 并行模型：轮次调度——每轮并行 N 个（编译+运行各自独立进程），wait 本轮
 # 全部结束后统一汇总计数，再进下一轮。避免一次全开打满 CPU/OOM，同时
 # 利用多核把编译密集型矩阵（每用例一次 stage3 编译 ~1-3s）显著提速。
+# 语义对照：默认/--x86_64 与 --llvm 考的是同一个 stage3 的两条代码生成路径
+# （自研 x86 后端 = 主产物；LLVM 后端 = 对照），双矩阵都绿才算过。
 # 环境变量: ZIG_CO_Z 编译器（默认随模式选择）
 #           ZIG_CO_ALLOW_STALE=1 放行陈旧编译器（二进制早于源码时默认报错拒跑——
 #             曾因默认模式拿陈旧 llvmgen 跑出 20 abort 假回归浪费整轮排查）
@@ -23,6 +25,7 @@ JOBS="${ZIG_CO_JOBS:-6}"
 for a in "$@"; do
     case "$a" in
         --llvm)   LLVM_MODE=1 ;;
+        --x86_64) LLVM_MODE=0 ;;
         --llvmgen) LLVM_MODE=3 ;;
         -j[0-9]*) JOBS="${a#-j}" ;;
         *) ARGS+=("$a") ;;
