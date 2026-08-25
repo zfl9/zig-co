@@ -2192,6 +2192,9 @@ warning）。功能本身（e2/e6 形态）确认可编译运行正确。
   zDbgLog 落盘原子追加**（本次用完即删）
 - REJECT 点倒 dump 当前函数 ZIR body（getFnInfo(funcZirBodyInst)）一次拿到全布局
 - run-all.sh 支持 keyword filter（文件名子串）——不必每次全量矩阵
+- **长任务/耗时任务（构建、全矩阵等）一律 stdout/stderr 重定向到文件**
+  （如 `./work/build-fast.sh > work/build-fN.log 2>&1`），判定行/崩栈随时回溯，
+  避免为看一眼输出重跑几分钟的任务；日志按序号递增留档，提交前清理临时插桩
 
 ## V61.5 覆盖率评估（完成）：28 探针分诊 + 实参 body 遍历修复 —— 双后端 145/145
 
