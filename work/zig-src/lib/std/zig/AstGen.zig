@@ -3237,6 +3237,24 @@ fn deferStmt(
     return &defer_scope.base;
 }
 
+/// V61 修复②配套：init 子树是否含 z_call（窄域识别：直接调用 / catch·
+/// orelse·unwrap_optional·grouped 包裹）——未类型化 const 仅在此情形强制
+/// alloc 慢路径（F5 提升需要 alloc 抓手）；纯值表达式（a+b 等）维持快路径
+/// （值语义 + 依赖重放是既有安全机制，见 promote-const-chain 回归教训）。
+fn exprContainsZCall(tree: *const Ast, node: Ast.Node.Index) bool {
+    switch (tree.nodeTag(node)) {
+        .@"z_call", .@"z_call_comma", .@"z_call_one", .@"z_call_one_comma" => return true,
+        .@"catch", .@"orelse" => {
+            const children = tree.nodeData(node).node_and_node;
+            return exprContainsZCall(tree, children[0]) or exprContainsZCall(tree, children[1]);
+        },
+        .unwrap_optional, .grouped_expression => {
+            return exprContainsZCall(tree, tree.nodeData(node).node_and_token[0]);
+        },
+        else => return false,
+    }
+}
+
 fn varDecl(
     gz: *GenZir,
     scope: *Scope,
@@ -3298,9 +3316,16 @@ fn varDecl(
             // as "used after a suspend point" even though the user explicitly
             // named and typed the binding point. With an alloc + store, the
             // existing explicitly-typed local promotion gives it a frame slot.
+            // V61 修复②：z_fn 门控=【显式类型】或【init 含 z_call 的未类型化
+            // const】才强制 alloc 慢路径。前者给提升机制抓手；后者让 F5 推断
+            // 提升（catch 解包 payload）能落地。其余未类型化 const 维持快路径
+            // （LocalVal 值语义 + 依赖重放是既有安全机制——全量慢路径曾使
+            // c=a+b 落栈 alloc_inferred，6 个测试回归；而全量快路径则让
+            // inferred-catch 无法提升。窄域判别 exprContainsZCall 兼顾两端。
             if (align_inst == .none and
                 !astgen.nodes_need_rl.contains(node) and
-                !gz.is_z_fn)
+                (!gz.is_z_fn or (var_decl.ast.type_node.unwrap() == null and
+                    !exprContainsZCall(tree, init_node))))
             {
                 const result_info: ResultInfo = if (var_decl.ast.type_node.unwrap()) |type_node| .{
                     .rl = .{ .ty = try typeExpr(gz, scope, type_node) },

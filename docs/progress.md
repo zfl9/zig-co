@@ -2163,23 +2163,39 @@ warning）。功能本身（e2/e6 形态）确认可编译运行正确。
   待后续把 z_fn 分析失败的 msg 构造改为延迟升级
 - F1 事件系统（P0）、F2 帧释放、F3 挂起动作折叠——见遗留总览
 
-## V61（WIP，公司续接）：高频 zig 模式支持 + F5 推断类型自动 spill
+## V61（完成）：高频 zig 模式支持 + F5 推断类型自动 spill —— 双后端 120/120
 
-> **状态：未完成——主体功能可用（本地 111/117），剩 6 个回归待修。**
-> **完整交接文档：docs/session-20260825-f5-spill.md（根因分析/行号索引/探针位置/待办全在）**
+> **状态：✅ 全部闭合（2026-08-25 公司续接日）。6 回归根治，调试插桩全清，
+> x86 + llvm 双后端矩阵 120/120（tests/ 111 + tests-fail/ 9 正确拒绝）。**
+> 完整功能设计见 docs/session-20260825-f5-spill.md。
 
-已完成主体：
-- ③ `z_fn f() !T` 推断错误集支持（Parse 吃掉 `!` 的真相 + Sema 物化为 anyerror!T）
-- ② z_fn 内 const local 强制 alloc 慢路径（AstGen is_z_fn 标志）→ 显式 const 跨挂起提升
-- ① F5 phase1+2 推断类型自动 spill：zInferredLiftTy 双侧惰性推导（声明期 scan 与
-  运行时 alloc 同函数对齐槽序）+ alloc 时刻提升 + store/resolve 透传放宽 +
-  zRedriveLocals 双覆盖。`var a = z_call f();`、`const b = z_call g() catch v;` 全通。
-- 新测试 4 个：zfn-inferred-ret / inferred-zcall-cross-suspend / inferred-catch-cross-suspend /
-  zfn-const-catch
+### 六回归根因链与修复（三处，全部在登记/门控语义层）
+家版改动让 z_fn 内 const 走 alloc 慢路径后暴露三个叠加问题：
+1. **修复① typeOf 前置崩溃**（promote-const-chain rc=134）：zRegisterDependent 的
+   `sema.typeOf(air_inst)` 在 tag 豁免开关**之前**执行；dbg_var/dbg_stmt 操作数解析
+   泄漏的命中计数落在 `.inferred_alloc` 上时 typeOfIndex 直接 unreachable。
+   修 = typeOf/poison/type 过滤移到全部"无需类型即可豁免"出口之后。
+2. **修复② AstGen 门控收窄**（6 回归的源头）：家版 `!gz.is_z_fn` 把 z_fn 内【所有】
+   const 赶进慢路径——未类型化 `const c = a+b` 基线走快路径（LocalVal 值语义+依赖
+   重放），全量慢路径让它落栈 alloc_inferred → 跨段引用被正确拒绝但回归。
+   最终形态 = 显式类型 **或 init 含 z_call**（exprContainsZCall 窄域判别器：直接调用/
+   catch·orelse·unwrap_optional·grouped 包裹）才慢路径。⚠ 中间版本曾把判别条件写反
+   （or 应为 and-not），导致 inferred-catch 二次回归——快路径条件为真=走快路径！
+3. **修复③ load 豁免收窄**（命中计数饿死链）：typed const 慢路径创建 LocalPtr 作用域
+   → ident 引用变成 `load(mpc 结果)`；load 自身的豁免出口把操作数解析的命中计数无条件
+   吞掉 → 下游真实消费者（`c=a+b` 的 add）hits=0 永不登记 → 后段引用 add 结果被跨段
+   检查拒绝（铁证：dep 表只有 3 个 mpc 缺首个 add）。修 = load 豁免仅限「操作数=帧槽
+   裸指针」（既有现派生/重载机制承载）；依赖链值输入的 load 落入登记路径，边界重放重发。
 
-**卡点**：显式 const 改走慢路径后 make_ptr_const 链引发 6 回归失败
-（promote-const-chain 等，typeOf unreachable 崩）——根因与修复方向见交接文档 §2。
-**下一步**：修回归 → 清打印 → 全量+矩阵 → commit；然后做用户点名的 ④按需 spill（帧最小化）。
+### 诊断方法论沉淀
+- stderr 在 panic/多线程路径不可靠（crash_report 缓冲吞输出）→ **ZFN_DBG 门控 +
+  zDbgLog 落盘原子追加**（本次用完即删）
+- REJECT 点倒 dump 当前函数 ZIR body（getFnInfo(funcZirBodyInst)）一次拿到全布局
+- run-all.sh 支持 keyword filter（文件名子串）——不必每次全量矩阵
+
+### 下一步（用户点名）：④按需 spill（帧最小化）
+真正跨暂停点的 locals 才提升（含显式类型），scanZFnLocals 加跨段活性分析；
+显式 const 现也占槽，④一并裁剪；@sizeOf 探针验证帧缩小。
 
 ## 已知边界（V60 更新）
 

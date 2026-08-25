@@ -3567,11 +3567,11 @@ fn zRegisterDependent(sema: *Sema, inst: Zir.Inst.Index, tag: Zir.Inst.Tag, air_
     // coerce / 类型包装等生命周期指令的结果是指针或 type——不参与值链。
     // 注意：推断中指令（generic poison，如泛型 field_call 分析中）无法确定
     // 结果类型——跳过登记（重放泛型调用还可能在重放段重复生成调用）。
-    const air_tag_dbg = sema.air_instructions.items(.tag)[@intFromEnum(air_inst.toIndex().?)];
-    std.debug.print("ZFN regdep: zir %{d} zir_tag={s} air_tag={s}\n", .{ @intFromEnum(inst), @tagName(tag), @tagName(air_tag_dbg) });
-    const inst_ty = sema.typeOf(air_inst);
-    if (inst_ty.isGenericPoison()) return;
-    if (inst_ty.zigTypeTag(sema.pt.zcu) == .type) return;
+    // V61 修复①：tag 豁免先于 typeOf。此前 typeOf 在最前，前一条语句（如
+    // dbg_var/dbg_stmt 的操作数解析）泄漏的命中计数若落在本条是 alloc 类
+    // （尤其 .inferred_alloc），typeOfIndex 对该 AIR tag 是 unreachable 直接崩
+    // （promote-const-chain 铁证：regdep zir=49 alloc_inferred airtag=
+    // inferred_alloc hits=1）。豁免类无需类型信息，先消费命中即可。
     // alloc 类生命周期指令不登记：它们的结果是帧槽/栈指针（prologue/段派生），
     // 重放它们会重复执行 resolveType（类型 operand 属针 ZIR 内联），在重放段
     // 漂移触发 null 强解 panic；指针本身由 zRedriveLocals / 6b 处理。
@@ -3586,8 +3586,23 @@ fn zRegisterDependent(sema: *Sema, inst: Zir.Inst.Index, tag: Zir.Inst.Tag, air_
     // 帧槽 load/store 指令由现派生（zirLoad/zirStore）/重载（zReloadZCallResults）
     // 承载——登记会与既有重载重复重放（bug#1 修复配套：帧槽指针的取址类
     // 使用登记、load/store 类继续豁免）。
+    // V61 修复③：豁免收窄到【操作数=帧槽裸指针】的 load。typed const 慢路径
+    // （AstGen is_z_fn 门控）让 ident 引用变成 load(make_ptr_const 结果)，其
+    // 操作数解析的命中若在此被无条件吞掉，下游真实消费者（如 c=a+b 的 add）
+    // 命中归零永不登记 → 后段引用 add 结果被跨段检查拒绝（promote-const-chain
+    // 铁证：dep 表只有三个 mpc、缺首个 add）。此类 load 登记为依赖后边界重放
+    // 重发，链上每个值都可恢复。
     switch (tag) {
-        .load, .store_node, .store_to_inferred_ptr => return,
+        .load => {
+            if (air_inst.toIndex()) |ld| {
+                const op = sema.air_instructions.items(.data)[@intFromEnum(ld)].ty_op.operand;
+                const op_is_slot = std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, op) != null or
+                    sema.z_frame_slot_ptrs.contains(op);
+                if (op_is_slot) return; // 帧槽直读：既有机制承载，维持豁免
+            }
+            // 依赖链值输入：不豁免，落入下方登记路径
+        },
+        .store_node, .store_to_inferred_ptr => return,
         else => {},
     }
     // 普通调用不登记：调用有副作用，重放分析生成的新 call AIR 会在后续
@@ -3602,6 +3617,11 @@ fn zRegisterDependent(sema: *Sema, inst: Zir.Inst.Index, tag: Zir.Inst.Tag, air_
         break :blk @as(std.builtin.CallModifier, @enumFromInt(extra.data.flags.packed_modifier)) == .z_call_kw;
     };
     if (is_zcall or tag == .suspend_block) return;
+    // V61 修复①配套：typeOf/poison/type 过滤移到全部"无需类型即可豁免"的
+    // 出口之后——只有真正可能登记的值指令才付 typeOf 成本并暴露其类型形态。
+    const inst_ty = sema.typeOf(air_inst);
+    if (inst_ty.isGenericPoison()) return;
+    if (inst_ty.zigTypeTag(sema.pt.zcu) == .type) return;
     // 复合指令（有子 body：block/condbr/switch/loop/try 等）不登记且计数存活：
     // 重分析它们会重新生成整棵子树 AIR（prong 内 @yield 再生成让出/恢复段）→
     // 运行时两份子树都执行（loop-switch-yield 双加铁证：acc 加倍）。复合
