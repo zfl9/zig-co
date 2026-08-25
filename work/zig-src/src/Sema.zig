@@ -2078,6 +2078,17 @@ fn zInferredLiftTy(sema: *Sema, block: *Block, alloc_zir: Zir.Inst.Index) ?Type 
         }
     }
     const vinst = value_inst orelse return null;
+    if (zCallResultTy(sema, block, alloc_zir, vinst)) |ty| return ty;
+    // init 非 z_call/catch：尝试从 ZIR 结构静态解类型（字面初始化形态）
+    return zStaticInitTy(sema, block, vinst);
+}
+
+/// F5 phase1 的 z_call 形态推导：直接 z_call → callee result；单 block 包裹
+/// 的 catch/if-unwrap（直线层 is_non_err 测试该调用）→ payload。
+fn zCallResultTy(sema: *Sema, block: *Block, alloc_zir: Zir.Inst.Index, vinst: Zir.Inst.Index) ?Type {
+    _ = alloc_zir;
+    const code = sema.code;
+    const tags = code.instructions.items(.tag);
     // Unwrap a single-block wrapper (`const b = z_call f() catch v;` — the
     // catch lowers to a block containing the z_call plus error handling). The
     // block must hold exactly one z_call, no suspend point of its own, and
@@ -2150,6 +2161,78 @@ fn zInferredLiftTy(sema: *Sema, block: *Block, alloc_zir: Zir.Inst.Index) ?Type 
     if (result_ty.isGenericPoison()) return null;
     if (result_ty.comptimeOnlySema(pt) catch return null) return null;
     return result_ty;
+}
+
+/// F5 静态 init 类型推导：init 表达式非 z_call/catch 形态时，从 ZIR 结构解出
+/// 求值类型。覆盖常见字面初始化形态；任何不确定 → null 留栈降级（声明期
+/// scan 与分析期 alloc 双侧同函数，天然一致）。
+fn zStaticInitTy(sema: *Sema, block: *Block, vinst: Zir.Inst.Index) ?Type {
+    const code = sema.code;
+    const tags = code.instructions.items(.tag);
+    switch (tags[@intFromEnum(vinst)]) {
+        // var c = C{};
+        .struct_init_empty => {
+            const ty_ref = code.instructions.items(.data)[@intFromEnum(vinst)].un_node.operand;
+            return zExprStaticType(sema, block, ty_ref);
+        },
+        else => return null,
+    }
+}
+
+/// 静态解类型表达式的求值类型。声明期 inst_map 为空，只能走 decl 惰性
+/// 解析与常量折叠路径；失败返回 null。
+fn zExprStaticType(sema: *Sema, block: *Block, ref: Zir.Inst.Ref) ?Type {
+    const zcu = sema.pt.zcu;
+    const ip = &zcu.intern_pool;
+    // 直接是 interned 类型 ref（.u32_type 等）
+    if (ref.toIndex() == null) {
+        const ip_index: InternPool.Index = @enumFromInt(@intFromEnum(ref));
+        const as_ty: ?Type = switch (ip.indexToKey(ip_index)) {
+            .simple_type, .struct_type, .union_type, .enum_type, .opaque_type => Type.fromInterned(ip_index),
+            else => null,
+        };
+        return as_ty;
+    }
+    const inst = ref.toIndex().?;
+    const code = sema.code;
+    const tags = code.instructions.items(.tag);
+    switch (tags[@intFromEnum(inst)]) {
+        .decl_val => {
+            const val_ref = sema.zirDeclVal(block, inst) catch return null;
+            const dd = code.instructions.items(.data)[@intFromEnum(inst)].str_tok;
+            const val = (sema.resolveDefinedValue(block, block.tokenOffset(dd.src_tok), val_ref) catch return null) orelse return null;
+            if (val.toIntern() == .none) return null;
+            const as_ty = Type.fromInterned(val.toIntern());
+            if (as_ty.isGenericPoison()) return null;
+            return as_ty;
+        },
+        .block => {
+            const pl_node = code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
+            const blk_extra = code.extraData(Zir.Inst.Block, pl_node.payload_index);
+            const body = code.bodySlice(blk_extra.end, blk_extra.data.body_len);
+            for (body) |binst| {
+                if (tags[@intFromEnum(binst)] == .break_inline) {
+                    const bd = code.instructions.items(.data)[@intFromEnum(binst)].@"break";
+                    return zExprStaticType(sema, block, bd.operand);
+                }
+            }
+            return null;
+        },
+        // block_comptime(reason=type) 包裹的类型引用（如 `C{}` 的 C）
+        .block_comptime => {
+            const pl_node = code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
+            const bc_extra = code.extraData(Zir.Inst.BlockComptime, pl_node.payload_index);
+            const body = code.bodySlice(bc_extra.end, bc_extra.data.body_len);
+            for (body) |binst| {
+                if (tags[@intFromEnum(binst)] == .break_inline) {
+                    const bd = code.instructions.items(.data)[@intFromEnum(binst)].@"break";
+                    return zExprStaticType(sema, block, bd.operand);
+                }
+            }
+            return null;
+        },
+        else => return null,
+    }
 }
 
 fn scanZFnLocals(
@@ -6245,7 +6328,8 @@ fn zirAllocInferred(
     // sides (scanZFnLocals / here) keeps slot numbering aligned.
     if (sema.func_is_z_fn and !block.isComptime()) {
         const pt = sema.pt;
-        if (sema.zInferredLiftTy(block, inst)) |lift_ty| {
+        const maybe_lift = sema.zInferredLiftTy(block, inst);
+        if (maybe_lift) |lift_ty| {
             if (!lift_ty.isGenericPoison() and !(try lift_ty.comptimeOnlySema(pt)) and try lift_ty.hasRuntimeBitsSema(pt)) {
                 const ty_src = block.nodeOffset(sema.code.instructions.items(.data)[@intFromEnum(inst)].node);
                 const new_slot_ptr = try sema.zDeriveLocalPtr(block, ty_src, @intCast(sema.z_local_count));
@@ -8932,7 +9016,12 @@ fn zirCall(
         .args_body = @ptrCast(sema.code.extra[extra.end..]),
         .any_arg_is_error = &input_is_error,
         .obj_ptr_zir = switch (kind) {
-            .field => @enumFromInt(@intFromEnum(extra.data.obj_ptr)),
+            // Ref 编码含 ref_start_index(=static_len=124) 常量区偏移，
+            // 必须 toIndex() 换算；直接 @enumFromInt(int) 得到 +124 的错位索引
+            .field => if (extra.data.obj_ptr.toIndex()) |oi|
+                @as(Zir.Inst.OptionalIndex, @enumFromInt(@intFromEnum(oi)))
+            else
+                .none,
             .direct => .none,
         },
         .field_name_start = if (kind == .field) @intFromEnum(extra.data.field_name_start) else 0,
