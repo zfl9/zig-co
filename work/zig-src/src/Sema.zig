@@ -152,6 +152,12 @@ z_local_count: u32 = 0,
 /// the segment-local pointers (坑 52: a prologue-derived pointer spilled
 /// across a leaf call reads garbage on the replay path).
 z_local_insts: std.ArrayListUnmanaged(Zir.Inst.Index) = .empty,
+/// z_fn state (F5 inferred-type lift): lifted alloc ZIR insts, and the
+/// resolve_inferred_alloc inst each one flows through. Ident references go
+/// through the resolve entry, so after a label boundary zRedriveLocals
+/// re-points both at the fresh slot pointer.
+z_inferred_lifts: std.AutoHashMapUnmanaged(Zir.Inst.Index, void) = .empty,
+z_inferred_resolve: std.AutoHashMapUnmanaged(Zir.Inst.Index, Zir.Inst.Index) = .empty,
 /// z_fn state: inst_map overwrite history for scoped rollback (坑 52 根治).
 /// zRedriveLocals / zReloadZCallResults overwrite inst_map through
 /// zPutInstMap, which records the old value here; branch scopes (condbr /
@@ -1201,6 +1207,8 @@ pub fn deinit(sema: *Sema) void {
     sema.z_local_ptrs.deinit(gpa);
     sema.z_frame_slot_ptrs.deinit(gpa);
     sema.z_local_insts.deinit(gpa);
+    sema.z_inferred_resolve.deinit(gpa);
+    sema.z_inferred_lifts.deinit(gpa);
     sema.z_inst_map_hist.deinit(gpa);
     sema.z_call_result_reloads.deinit(gpa);
     sema.z_call_dependents.deinit(gpa);
@@ -1983,6 +1991,115 @@ fn zirTypeInstLazy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileErro
 /// machinery replays each resume in a fresh actor call, so stack locals do
 /// not survive a suspend point). Inferred-type allocs stay on the stack.
 /// Must match `zirAlloc` / `zirAllocMut` exactly (same scan order).
+/// Inferred-type local lift (F5 phase 1): given the ZIR index of an
+/// `.alloc_inferred`/`.alloc_inferred_mut`, lazily derive its type from the
+/// initializing store. Supported init forms: a direct z_call (the result type
+/// is the callee frame's `result` field, same derivation as
+/// scanZCallPromotions). Returns null when the type cannot be derived at
+/// declaration time — the local then stays on the stack and the existing
+/// cross-suspend check produces its friendly error if it is used across a
+/// suspend point. Called from BOTH scanZFnLocals (declaration time, builds
+/// the frame locals list) and zirResolveInferredAlloc (analysis time, decides
+/// the lift), so the two sides agree by construction.
+fn zInferredLiftTy(sema: *Sema, block: *Block, alloc_zir: Zir.Inst.Index) ?Type {
+    const code = sema.code;
+    const tags = code.instructions.items(.tag);
+    // Find the first `store_to_inferred_ptr(lhs == alloc)` within a small
+    // window after the alloc; stop early if the resolve point appears first
+    // (meaning the store lives in a different body level).
+    const alloc_ref = alloc_zir.toRef();
+    var value_inst: ?Zir.Inst.Index = null;
+    var i: u32 = @intFromEnum(alloc_zir);
+    const end: u32 = @min(tags.len, i + 64);
+    while (i < end) : (i += 1) {
+        switch (tags[i]) {
+            .store_to_inferred_ptr => {
+                const pl_node = code.instructions.items(.data)[i].pl_node;
+                const bin = code.extraData(Zir.Inst.Bin, pl_node.payload_index).data;
+                if (bin.lhs == alloc_ref) {
+                    value_inst = bin.rhs.toIndex();
+                    break;
+                }
+            },
+            .resolve_inferred_alloc => break,
+            else => {},
+        }
+    }
+    const vinst = value_inst orelse return null;
+    // Unwrap a single-block wrapper (`const b = z_call f() catch v;` — the
+    // catch lowers to a block containing the z_call plus error handling). The
+    // block must hold exactly one z_call, no suspend point of its own, and
+    // must unwrap the call's error union via err_union_payload_unsafe; the
+    // local's type is then the *payload* type.
+    var call_inst = vinst;
+    var unwrap_payload = false;
+    if (tags[@intFromEnum(vinst)] == .block) {
+        const pl_node = code.instructions.items(.data)[@intFromEnum(vinst)].pl_node;
+        const blk_extra = code.extraData(Zir.Inst.Block, pl_node.payload_index);
+        const body = code.bodySlice(blk_extra.end, blk_extra.data.body_len);
+        var found_call: ?Zir.Inst.Index = null;
+        for (body) |binst| {
+            switch (tags[@intFromEnum(binst)]) {
+                .call => {
+                    const bd = code.instructions.items(.data)[@intFromEnum(binst)].pl_node;
+                    const bx = code.extraData(Zir.Inst.Call, bd.payload_index);
+                    const bm: std.builtin.CallModifier = @enumFromInt(bx.data.flags.packed_modifier);
+                    if (bm != .z_call_kw) return null;
+                    if (found_call != null) return null; // more than one call
+                    found_call = binst;
+                },
+                .suspend_block => return null, // own suspend point: unsafe to derive
+                // catch/if-unwrap shape: the block tests the call's error
+                // union (the payload unwrap itself lives inside a condbr
+                // prong, i.e. not on this linear level).
+                .is_non_err => {
+                    const ud = code.instructions.items(.data)[@intFromEnum(binst)].un_node.operand;
+                    if (found_call) |fc| {
+                        if (ud == fc.toRef()) unwrap_payload = true;
+                    }
+                },
+                else => {},
+            }
+        }
+        call_inst = found_call orelse return null;
+        if (!unwrap_payload) return null;
+    }
+    if (tags[@intFromEnum(call_inst)] != .call) return null;
+    const inst_data = code.instructions.items(.data)[@intFromEnum(call_inst)].pl_node;
+    const extra = code.extraData(Zir.Inst.Call, inst_data.payload_index);
+    const modifier: std.builtin.CallModifier = @enumFromInt(extra.data.flags.packed_modifier);
+    if (modifier != .z_call_kw) return null;
+    // Same callee resolution as scanZCallPromotions; any failure means "no
+    // declaration-time type" → no lift (silent, both sides agree).
+    const callee_inst = extra.data.callee.toIndex() orelse return null;
+    if (tags[@intFromEnum(callee_inst)] != .decl_val) return null;
+    const pt = sema.pt;
+    const zcu = pt.zcu;
+    const ip = &zcu.intern_pool;
+    const func_ref = sema.zirDeclVal(block, callee_inst) catch return null;
+    const func_val = (sema.resolveDefinedValue(block, block.nodeOffset(inst_data.src_node), func_ref) catch return null) orelse return null;
+    switch (ip.indexToKey(func_val.toIntern())) {
+        .func => {},
+        else => return null,
+    }
+    const func_idx = func_val.toIntern();
+    const callee_tracked = zcu.funcInfo(func_idx).zirBodyInstUnordered(ip);
+    const callee_frame_ty_idx = zcu.z_fn_frame_ty.get(@intFromEnum(callee_tracked)) orelse return null;
+    const callee_frame_ty = Type.fromInterned(callee_frame_ty_idx);
+    callee_frame_ty.resolveLayout(pt) catch return null;
+    const callee_struct = zcu.typeToStruct(callee_frame_ty).?;
+    const result_name = ip.getOrPutString(sema.gpa, pt.tid, "result", .no_embedded_nulls) catch return null;
+    const result_idx = callee_struct.nameIndex(ip, result_name) orelse return null;
+    var result_ty = Type.fromInterned(callee_struct.field_types.get(ip)[result_idx]);
+    if (unwrap_payload) {
+        if (result_ty.zigTypeTag(zcu) != .error_union) return null;
+        result_ty = result_ty.errorUnionPayload(zcu);
+    }
+    if (result_ty.isGenericPoison()) return null;
+    if (result_ty.comptimeOnlySema(pt) catch return null) return null;
+    return result_ty;
+}
+
 fn scanZFnLocals(
     sema: *Sema,
     block: *Block,
@@ -2011,6 +2128,18 @@ fn scanZFnLocals(
             _ = depth;
             const block2 = ctx2.block;
             const tag = sema2.code.instructions.items(.tag)[@intFromEnum(zinst)];
+            // Inferred-type locals (F5 phase 1): an `.alloc_inferred*`
+            // initialized by a direct z_call gets its type derived lazily
+            // (same helper the analysis-time lift uses) and joins the frame
+            // locals list; anything else stays on the stack.
+            if (tag == .alloc_inferred or tag == .alloc_inferred_mut) {
+                if (sema2.zInferredLiftTy(block2, zinst)) |lift_ty| {
+                    if (lift_ty.isGenericPoison()) return;
+                    if (try lift_ty.comptimeOnlySema(sema2.pt)) return;
+                    try ctx2.result.append(sema2.gpa, lift_ty.toIntern());
+                }
+                return;
+            }
             if (tag != .alloc and tag != .alloc_mut) return;
             const inst_data = sema2.code.instructions.items(.data)[@intFromEnum(zinst)].un_node;
             const ty_src = block2.src(.{ .node_offset_var_decl_ty = inst_data.src_node });
@@ -2346,8 +2475,8 @@ fn analyzeBodyInner(
         const air_inst: Air.Inst.Ref = inst: switch (tags[@intFromEnum(inst)]) {
             // zig fmt: off
             .alloc                        => try sema.zirAlloc(block, inst),
-            .alloc_inferred               => try sema.zirAllocInferred(block, true),
-            .alloc_inferred_mut           => try sema.zirAllocInferred(block, false),
+            .alloc_inferred               => try sema.zirAllocInferred(block, inst, true),
+            .alloc_inferred_mut           => try sema.zirAllocInferred(block, inst, false),
             .alloc_inferred_comptime      => try sema.zirAllocInferredComptime(true),
             .alloc_inferred_comptime_mut  => try sema.zirAllocInferredComptime(false),
             .resolve_inferred_alloc       => try sema.zirResolveInferredAlloc(block, inst),
@@ -3438,14 +3567,20 @@ fn zRegisterDependent(sema: *Sema, inst: Zir.Inst.Index, tag: Zir.Inst.Tag, air_
     // coerce / 类型包装等生命周期指令的结果是指针或 type——不参与值链。
     // 注意：推断中指令（generic poison，如泛型 field_call 分析中）无法确定
     // 结果类型——跳过登记（重放泛型调用还可能在重放段重复生成调用）。
+    const air_tag_dbg = sema.air_instructions.items(.tag)[@intFromEnum(air_inst.toIndex().?)];
+    std.debug.print("ZFN regdep: zir %{d} zir_tag={s} air_tag={s}\n", .{ @intFromEnum(inst), @tagName(tag), @tagName(air_tag_dbg) });
     const inst_ty = sema.typeOf(air_inst);
     if (inst_ty.isGenericPoison()) return;
     if (inst_ty.zigTypeTag(sema.pt.zcu) == .type) return;
     // alloc 类生命周期指令不登记：它们的结果是帧槽/栈指针（prologue/段派生），
     // 重放它们会重复执行 resolveType（类型 operand 属针 ZIR 内联），在重放段
     // 漂移触发 null 强解 panic；指针本身由 zRedriveLocals / 6b 处理。
+    // resolve_inferred_alloc likewise: after an inferred-type lift its
+    // inst_map entry IS the frame slot pointer (maintained by zRedriveLocals
+    // via z_inferred_resolve); replaying the resolve itself would re-enter
+    // zirResolveInferredAlloc on a non-inferred pointer (unreachable).
     switch (tag) {
-        .alloc, .alloc_mut, .alloc_inferred, .alloc_inferred_mut => return,
+        .alloc, .alloc_mut, .alloc_inferred, .alloc_inferred_mut, .resolve_inferred_alloc => return,
         else => {},
     }
     // 帧槽 load/store 指令由现派生（zirLoad/zirStore）/重载（zReloadZCallResults）
@@ -6009,12 +6144,38 @@ fn zirAllocMut(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
 fn zirAllocInferred(
     sema: *Sema,
     block: *Block,
+    inst: Zir.Inst.Index,
     is_const: bool,
 ) CompileError!Air.Inst.Ref {
     const tracy = trace(@src());
     defer tracy.end();
 
     const gpa = sema.gpa;
+
+    // z_fn inferred-type local lift (F5 phase 1): if the declaration-time
+    // scan could derive a concrete type for this local (direct z_call init),
+    // lift it at the alloc point itself — exactly like the explicitly-typed
+    // path in zirAlloc. The returned slot pointer flows through
+    // store_to_inferred_ptr / resolve_inferred_alloc unchanged (both relaxed
+    // below to pass concrete pointers through), so no inferred_alloc AIR is
+    // ever emitted and no placeholder replay is needed. Same helper on both
+    // sides (scanZFnLocals / here) keeps slot numbering aligned.
+    if (sema.func_is_z_fn and !block.isComptime()) {
+        const pt = sema.pt;
+        if (sema.zInferredLiftTy(block, inst)) |lift_ty| {
+            if (!lift_ty.isGenericPoison() and !(try lift_ty.comptimeOnlySema(pt)) and try lift_ty.hasRuntimeBitsSema(pt)) {
+                const ty_src = block.nodeOffset(sema.code.instructions.items(.data)[@intFromEnum(inst)].node);
+                const new_slot_ptr = try sema.zDeriveLocalPtr(block, ty_src, @intCast(sema.z_local_count));
+                if (sema.z_local_count >= sema.z_local_ptrs.items.len) {
+                    try sema.z_local_ptrs.append(gpa, new_slot_ptr);
+                }
+                sema.z_local_count += 1;
+                try sema.z_local_insts.append(gpa, inst);
+                try sema.z_inferred_lifts.put(gpa, inst, {});
+                return new_slot_ptr;
+            }
+        }
+    }
 
     if (block.isComptime()) {
         try sema.air_instructions.append(gpa, .{
@@ -6054,9 +6215,21 @@ fn zirResolveInferredAlloc(sema: *Sema, block: *Block, inst: Zir.Inst.Index) Com
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const src = block.nodeOffset(inst_data.src_node);
     const ty_src = block.src(.{ .node_offset_var_decl_ty = inst_data.src_node });
+    const alloc_zir = inst_data.operand.toIndex();
     const ptr = try sema.resolveInst(inst_data.operand);
     const ptr_inst = ptr.toIndex().?;
     const target = zcu.getTarget();
+
+    // F5 lift: the alloc was lifted to a frame slot at allocation time, so
+    // its pointer is already concrete. Register this resolve inst so
+    // zRedriveLocals re-points ident references after label boundaries, and
+    // pass the slot pointer straight through.
+    if (alloc_zir) |az| {
+        if (sema.z_inferred_lifts.contains(az)) {
+            try sema.z_inferred_resolve.put(gpa, az, inst);
+            return ptr;
+        }
+    }
 
     switch (sema.air_instructions.items(.tag)[@intFromEnum(ptr_inst)]) {
         .inferred_alloc_comptime => {
@@ -7018,7 +7191,8 @@ fn zirStoreToInferredPtr(sema: *Sema, block: *Block, inst: Zir.Inst.Index) Compi
             const ia = sema.unresolved_inferred_allocs.getPtr(ptr_inst).?;
             return sema.storeToInferredAlloc(block, src, ptr, operand, ia);
         },
-        else => unreachable,
+        // F5 lift: the "inferred" pointer is already a concrete frame slot.
+        else => try sema.storePtr2(block, src, ptr, src, operand, src, .store),
     }
 }
 
@@ -11848,16 +12022,11 @@ fn funcCommon(
 
     const param_types = block.params.items(.ty);
 
-    if (inferred_error_set) {
+    // z_fn: an inferred error set (`!T`) is materialized as `anyerror!T` in
+    // zirFunc before we get here (the frame result slot needs a declaration-
+    // time layout), so z_fn never enters the IES func-type path below.
+    if (inferred_error_set and !is_z_fn) {
         assert(has_body);
-        // z_fn: an inferred error set (!T) has no concrete layout until the
-        // body is analyzed, but the frame's result slot is synthesized at
-        // declaration time — reject here (friendly, at the function
-        // declaration) instead of a misleading "frame type not found" at the
-        // @spawn/@cancel call site.
-        if (is_z_fn) {
-            return sema.fail(block, func_src, "z_fn with inferred error set return (!T) is not supported yet; use an explicit error set (e.g. anyerror!T): the frame's result slot needs a concrete layout at declaration time", .{});
-        }
         if (!ret_poison)
             try sema.validateErrorUnionPayloadType(block, bare_return_type, ret_ty_src);
         const func_index = try ip.getFuncDeclIes(gpa, pt.tid, .{
@@ -22049,6 +22218,10 @@ fn zRedriveLocals(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!void
         new_ptrs[i] = l_ptr;
         sema.z_frame_slot_ptrs.put(sema.gpa, l_ptr, {}) catch unreachable;
         sema.zPutInstMap(sema.z_local_insts.items[i], l_ptr);
+        // Inferred-type lift: ident references go through the resolve inst.
+        if (sema.z_inferred_resolve.get(sema.z_local_insts.items[i])) |resolve_zir| {
+            sema.zPutInstMap(resolve_zir, l_ptr);
+        }
     }
     // （slot 同步已退役：pj=maxInt 条目重放时按 slot_idx 现派生，坑 52
     // 扁平化——登记时的 slot 在 label 前 def，重放路径引用会跨 call。）
@@ -28694,8 +28867,20 @@ fn zirFuncFancy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!A
 
     // z_fn: the actor's AIR return type is the yield signal (u8); the user's
     // declared return type is stashed for the frame's result slot.
+    const z_user_ret_ty: Type = if (is_z_fn and is_inferred_error and ret_ty.zigTypeTag(pt.zcu) != .error_union)
+        // `z_fn f() !T`: Parse eats the leading `!`, so what arrives here is a
+        // bare T plus the is_inferred_error bit. An inferred error set has no
+        // concrete layout at declaration time (the frame's result slot needs
+        // one), so materialize it as `anyerror!T`: semantically "may fail with
+        // any error", and layout-stable before body analysis. An explicitly
+        // written union type (anyerror!T / E!T) already passes through as an
+        // error union and is left untouched.
+        try sema.pt.errorUnionType(.anyerror, ret_ty)
+    else
+        ret_ty;
+
     const actor_ret_ty: Type = if (is_z_fn) blk: {
-        try sema.pt.zcu.z_fn_user_ret_ty.put(sema.gpa, @intFromEnum(try block.trackZir(inst)), ret_ty.toIntern());
+        try sema.pt.zcu.z_fn_user_ret_ty.put(sema.gpa, @intFromEnum(try block.trackZir(inst)), z_user_ret_ty.toIntern());
         break :blk Type.u8;
     } else ret_ty;
 
@@ -28712,7 +28897,7 @@ fn zirFuncFancy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!A
         noalias_bits,
         is_noinline,
         is_z_fn,
-        ret_ty,
+        z_user_ret_ty,
     );
 }
 

@@ -2163,6 +2163,26 @@ warning）。功能本身（e2/e6 形态）确认可编译运行正确。
   待后续把 z_fn 分析失败的 msg 构造改为延迟升级
 - F1 事件系统（P0）、F2 帧释放、F3 挂起动作折叠——见遗留总览
 
+## V61（WIP，公司续接）：高频 zig 模式支持 + F5 推断类型自动 spill
+
+> **状态：未完成——主体功能可用（本地 111/117），剩 6 个回归待修。**
+> **完整交接文档：docs/session-20260825-f5-spill.md（根因分析/行号索引/探针位置/待办全在）**
+
+已完成主体：
+- ③ `z_fn f() !T` 推断错误集支持（Parse 吃掉 `!` 的真相 + Sema 物化为 anyerror!T）
+- ② z_fn 内 const local 强制 alloc 慢路径（AstGen is_z_fn 标志）→ 显式 const 跨挂起提升
+- ① F5 phase1+2 推断类型自动 spill：zInferredLiftTy 双侧惰性推导（声明期 scan 与
+  运行时 alloc 同函数对齐槽序）+ alloc 时刻提升 + store/resolve 透传放宽 +
+  zRedriveLocals 双覆盖。`var a = z_call f();`、`const b = z_call g() catch v;` 全通。
+- 新测试 4 个：zfn-inferred-ret / inferred-zcall-cross-suspend / inferred-catch-cross-suspend /
+  zfn-const-catch
+
+**卡点**：显式 const 改走慢路径后 make_ptr_const 链引发 6 回归失败
+（promote-const-chain 等，typeOf unreachable 崩）——根因与修复方向见交接文档 §2。
+**下一步**：修回归 → 清打印 → 全量+矩阵 → commit；然后做用户点名的 ④按需 spill（帧最小化）。
+
+## 已知边界（V60 更新）
+
 ## 已知边界（V60 更新）
 
 - 双 try/双 catch const 跨段：已根治（上轮记录关闭）

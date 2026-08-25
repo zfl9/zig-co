@@ -3292,8 +3292,15 @@ fn varDecl(
             // Depending on the type of AST the initialization expression is, we may need an lvalue
             // or an rvalue as a result location. If it is an rvalue, we can use the instruction as
             // the variable, no memory location needed.
+            // z_fn: always take the alloc path below — a const bound directly to
+            // its init value (no alloc) has nothing for the frame-lift machinery
+            // to grab onto, so `const b = z_call f() catch 7;` would be rejected
+            // as "used after a suspend point" even though the user explicitly
+            // named and typed the binding point. With an alloc + store, the
+            // existing explicitly-typed local promotion gives it a frame slot.
             if (align_inst == .none and
-                !astgen.nodes_need_rl.contains(node))
+                !astgen.nodes_need_rl.contains(node) and
+                !gz.is_z_fn)
             {
                 const result_info: ResultInfo = if (var_decl.ast.type_node.unwrap()) |type_node| .{
                     .rl = .{ .ty = try typeExpr(gz, scope, type_node) },
@@ -4476,6 +4483,7 @@ fn fnDeclInner(
 
     var body_gz: GenZir = .{
         .is_comptime = false,
+        .is_z_fn = z_fn_tok_tag == .keyword_z_fn,
         .decl_node_index = fn_proto.ast.proto_node,
         .decl_line = decl_gz.decl_line,
         .parent = params_scope,
@@ -12028,6 +12036,10 @@ const GenZir = struct {
     /// This is set to true for a `GenZir` of a `block_inline`, indicating that
     /// exits from this block should use `break_inline` rather than `break`.
     is_inline: bool = false,
+    /// Set to true for a `GenZir` that is inside a z_fn body. z_fn consts
+    /// take the alloc path in varDecl so their values get frame slots
+    /// (cross-suspend support) instead of being referenced in-place.
+    is_z_fn: bool = false,
     c_import: bool = false,
     /// The containing decl AST node.
     decl_node_index: Ast.Node.Index,
@@ -12099,6 +12111,7 @@ const GenZir = struct {
         return .{
             .is_comptime = gz.is_comptime,
             .is_typeof = gz.is_typeof,
+            .is_z_fn = gz.is_z_fn,
             .c_import = gz.c_import,
             .decl_node_index = gz.decl_node_index,
             .decl_line = gz.decl_line,
