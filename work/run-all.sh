@@ -1,10 +1,9 @@
 #!/bin/bash
 # run-all.sh —— z 语言测试矩阵（编译+运行 tests/*.zig + tests-fail/*.zig 期望拒绝组）
-# 用法: run-all.sh [--x86_64|--llvm|--llvmgen] [-jN] [keyword...]
+# 用法: run-all.sh [--x86_64|--llvm] [-jN] [keyword...]
 #   --x86_64 显式选择 x86_64 自研后端（与默认行为相同，写出来更自明）
 #   --llvm   stage3 并加 -fllvm（LLVM 后端）
-#   --llvmgen build/stage3-llvmgen（旧默认；由 ./work/build-fast.sh llvmgen 重建，
-#            仅在明确需要对照时显式使用）
+#   （llvmgen 已移除：stage3 功能完全覆盖它，陈旧二进制曾致 20 abort 假回归）
 #   -jN      每轮并行个数（默认 $ZIG_CO_JOBS 或 6）
 #   keyword  只运行文件名（basename）包含任一关键字的用例
 # 并行模型：轮次调度——每轮并行 N 个（编译+运行各自独立进程），wait 本轮
@@ -24,9 +23,8 @@ ARGS=()
 JOBS="${ZIG_CO_JOBS:-6}"
 for a in "$@"; do
     case "$a" in
-        --llvm)   LLVM_MODE=1 ;;
+        --llvm) LLVM_MODE=1 ;;
         --x86_64) LLVM_MODE=0 ;;
-        --llvmgen) LLVM_MODE=3 ;;
         -j[0-9]*) JOBS="${a#-j}" ;;
         *) ARGS+=("$a") ;;
     esac
@@ -49,9 +47,6 @@ case "$LLVM_MODE" in
     1)
         Z_BASE="$PROJ_ROOT/work/zig-src/build/stage3/bin/zig"
         EXTRA_FLAGS+=(-fllvm)
-        ;;
-    3)
-        Z_BASE="$PROJ_ROOT/work/zig-src/build/stage3-llvmgen/bin/zig"
         ;;
     *)
         # 默认 = stage3 自研后端（build-fast.sh 只重建它，永远是最新的）
