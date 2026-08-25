@@ -2324,6 +2324,15 @@ fn genMainBody(
                 },
             };
 
+            // M1 双参数化：z_fn 用户参数无 ABI airArg（fn type 只有 2 个
+            // 隐式指针参数），ABI 参数耗尽后不再索引 param_types。但仍要
+            // 占住一个 mir_locals 条目（emitMir 的 DWARF 路径按序消费），
+            // 并发 dbg_arg_none（这些参数在帧槽里，debug info 暂不提供）。
+            if (cg.fn_is_z and fn_param_index >= fn_info.param_types.len) {
+                try cg.mir_locals.append(cg.gpa, .{ .name = name, .type = Type.usize.toIntern() });
+                try cg.asmPseudo(.pseudo_dbg_arg_none);
+                continue;
+            }
             const arg_ty = fn_info.param_types.get(ip)[fn_param_index];
             try cg.mir_locals.append(cg.gpa, .{ .name = name, .type = arg_ty });
             fn_param_index += 1;

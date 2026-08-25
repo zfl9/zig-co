@@ -2916,29 +2916,64 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
         }
     }
 
-    const src_params_len = if (func.comptime_args.len != 0)
-        func.comptime_args.len
-    else
-        runtime_params_len;
-
-    var runtime_param_index: usize = 0;
     const is_z_fn_analysis = user_ret_ty != null;
     if (is_z_fn_analysis) {
         sema.func_is_z_fn = true;
         sema.z_fn_code = @intFromPtr(sema.code.instructions.items(.tag).ptr);
         sema.z_frame_ty = Type.fromInterned(zcu.z_fn_frame_ty.get(@intFromEnum(fn_tracked)).?);
+    } else {
+        sema.func_is_z_fn = false;
     }
+
+    var runtime_param_index: usize = 0;
+    // M1: z_fn 遍历整个 param_body（2 隐式 + N 用户）；普通函数照旧。
+    // （z_fn 声明期拒绝 comptime/generic 参数，comptime_args 恒空。）
+    const src_params_len = if (is_z_fn_analysis)
+        fn_info.param_body.len
+    else if (func.comptime_args.len != 0)
+        func.comptime_args.len
+    else
+        runtime_params_len;
+    // M1: 遍历全部 param_body（2 隐式 + N 用户）。只有前两个隐式参数 emit
+    // airArg（task/frame）；用户参数不进 ABI，但必须占住 inst_map 条目——
+    // 函数体引用参数名时 resolveInst 查表，zReloadUserParams 稍后用帧槽
+    // load 覆盖这些条目。占位值 = 对应类型的 undef intern。
+    const z_user_tys_for_placeholders: []const InternPool.Index = if (is_z_fn_analysis)
+        zcu.z_fn_user_param_tys.get(@intFromEnum(fn_tracked)) orelse &.{}
+    else
+        &.{};
     for (fn_info.param_body[0..src_params_len], 0..) |inst, zir_param_index| {
         const gop = sema.inst_map.getOrPutAssumeCapacity(inst);
         if (gop.found_existing) continue; // provided above by comptime arg
 
+        // M1: 用户参数（runtime index >= 2）无 ABI 类型，取声明期登记的
+        // 用户参数类型放 undef 占位。
+        const u_placeholder_i: ?usize = if (is_z_fn_analysis and runtime_param_index >= 2)
+            runtime_param_index - 2
+        else
+            null;
+        if (u_placeholder_i) |u_i| {
+            const ph_ty_ip: InternPool.Index = if (u_i < z_user_tys_for_placeholders.len)
+                z_user_tys_for_placeholders[u_i]
+            else
+                Type.void.toIntern();
+            const undef_val = try pt.intern(.{ .undef = ph_ty_ip });
+            gop.value_ptr.* = Air.internedToRef(undef_val);
+            runtime_param_index += 1;
+            continue;
+        }
+
         const param_ty = fn_ty_info.param_types.get(ip)[runtime_param_index];
         runtime_param_index += 1;
 
-        const opt_opv = sema.typeHasOnePossibleValue(Type.fromInterned(param_ty)) catch |err| switch (err) {
-            error.ComptimeReturn => unreachable,
-            error.ComptimeBreak => unreachable,
-            else => |e| return e,
+        const opt_opv = blk: {
+            // M1: 用户参数占位不查 OPV（类型可能无布局上下文）；隐式/普通参数照旧。
+            if (u_placeholder_i != null) break :blk null;
+            break :blk sema.typeHasOnePossibleValue(Type.fromInterned(param_ty)) catch |err| switch (err) {
+                error.ComptimeReturn => unreachable,
+                error.ComptimeBreak => unreachable,
+                else => |e| return e,
+            };
         };
         if (opt_opv) |opv| {
             gop.value_ptr.* = Air.internedToRef(opv.toIntern());
@@ -2967,12 +3002,14 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
         }
     }
 
-    // z_fn: map user params to frame params slot loads (prologue derive);
-    // resume labels re-derive via zEnterResumeSegment/zReloadUserParams.
-    // M1: 用户参数不再有 ABI airArg，param_body[2..] 显式登记进
-    // z_param_insts（键 = 槽号序）。
+    // M1: 用户参数不再有 ABI airArg，param_body[2..2+N] 显式登记进
+    // z_param_insts（键 = 槽号序，N = 用户参数数）。注意 param_body 是整个
+    // decl value body（尾部含 func_fancy/break 等 inst），必须按用户参数数
+    // 截断——否则把函数体的非 param inst 也当成参数槽登记
+    // （zReloadUserParams 会为它们派生不存在的 p{i} 槽 → bad field access）。
     if (is_z_fn_analysis) {
-        for (fn_info.param_body[2..]) |p_inst| {
+        const n_users = z_user_tys_for_placeholders.len;
+        for (fn_info.param_body[2..2 + n_users]) |p_inst| {
             try sema.z_param_insts.append(sema.gpa, p_inst);
         }
         sema.zReloadUserParams(&inner_block, Zcu.LazySrcLoc.unneeded) catch |err| switch (err) {
@@ -3202,26 +3239,10 @@ fn setupZFnDispatch(sema: *Sema, inner_block: *Sema.Block) Zcu.SemaError!void {
     const index_ptr = try addStructFieldPtrInst(sema, inner_block, sema.z_frame_ptr, index_field_idx, try pt.singleMutPtrType(Type.usize));
     sema.z_index_ptr = index_ptr;
 
-    // 2b. Frame z_results slot pointers (promoted z_call results; the
-    //     pointers live in the prologue so that every segment can load from
-    //     them without cross-body liveness issues).
-    const promoted_tys = zcu.z_fn_promoted_tys.get(@intFromEnum(fn_tracked)) orelse &.{};
-    if (promoted_tys.len != 0) {
-        try sema.z_frame_ty.resolveLayout(pt);
-        const zr_name = try ip.getOrPutString(gpa, pt.tid, "z_results", .no_embedded_nulls);
-        const zr_idx = frame_struct.nameIndex(ip, zr_name).?;
-        const zr_field_ty = Type.fromInterned(frame_struct.field_types.get(ip)[zr_idx]);
-        const zr_ptr = try addStructFieldPtrInst(sema, inner_block, sema.z_frame_ptr, zr_idx, try pt.singleMutPtrType(zr_field_ty));
-        try sema.z_result_ptrs.ensureUnusedCapacity(gpa, promoted_tys.len);
-        const zr_struct = zcu.typeToStruct(zr_field_ty).?;
-        for (0..promoted_tys.len) |i| {
-            const r_name = try std.fmt.allocPrint(sema.arena, "r{d}", .{i});
-            const r_str = try ip.getOrPutString(gpa, pt.tid, r_name, .no_embedded_nulls);
-            const r_idx = zr_struct.nameIndex(ip, r_str).?;
-            const r_ptr = try addStructFieldPtrInst(sema, inner_block, zr_ptr, r_idx, try pt.singleMutPtrType(Type.fromInterned(promoted_tys[i])));
-            sema.z_result_ptrs.appendAssumeCapacity(r_ptr);
-        }
-    }
+    // 2b. (removed) M2: promoted z_call results live in locals tail slots
+    //     (l{n_locals+pj}); their segment-local pointers are re-derived at
+    //     each boundary by zReloadZCallResults (pj entries), no prologue
+    //     pre-derivation needed.
 
     // 2c. Frame locals slot pointers (frame.locals.l{i}); the pointers live
     //     in the prologue so that every segment/range can reference them

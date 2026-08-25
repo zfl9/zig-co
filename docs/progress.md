@@ -2242,3 +2242,101 @@ zWalkBodyInsts 原先不下钻 → 嵌在任意调用实参里的 z_call 对声�
 - 双 try/双 catch const 跨段：已根治（上轮记录关闭）
 - catch-var 顺序敏感：已根治（缓存幻象 + def_seq 时机 + return 消费点）
 - 遗留：F1 事件系统（P0）、F2 帧释放（用户暂缓）、F3 挂起动作折叠——见遗留总览
+
+---
+
+## V63（完成）：M 系列帧布局重构——Task 类型系统 + 双指针 actor + z_results 并入 locals —— 双后端 146/146
+
+> 定稿方案：docs/m1-frame-task-rework.md（commit 40b1f0ff）。本轮一次性完成 M1+M2+M3，
+> 测试矩阵 x86_64 与 --llvm 双后端各 146/146 全绿（含 1 个 expect-fail 转正）。
+
+### M1：Task 类型系统 + 双指针 actor 签名
+
+**新类型面**：
+- `TaskHeader = extern struct { canceled: bool, root_frame_ptr: *anyopaque, actor_ptr: *const anyopaque }`（TCB，全局单例）
+- `@Task() = struct { header: TaskHeader }`（擦除形态；z_any_task_ty 单例）
+- `@Task(f) = extern struct { header: TaskHeader, root_frame: Frame(f) }`（绑定形态，header@0 前缀位兼容）
+- `Frame(f) = extern struct { index, params, locals, children, result }`（root/canceled 迁出至 TCB）
+- **单例化教训**：synthesizeFieldStruct 去重 key 含 per-decl zir_index，跨 decl 合成同型结构
+  会得到不同类型 → spawn 处合成的 @Task(f) 与声明期不同型 → @resume 校验误报。
+  解法 = Zcu 级注册表：taskHeaderTy() 懒初始化单例 + z_fn_task_tys map（fn_tracked→bound task）。
+
+**actor 双参数化**（砍 params ABI）：
+- AstGen：z_fn 隐式参数 1→2 个（task/frame 均 `*anyopaque` 无名 param）
+- fn type 只含 `(task, frame)`；用户参数不进 ABI，spawn/z_call 调用点 store 进 frame.params
+- actor 体内 zReloadUserParams 从槽 load 覆盖 inst_map（使用点读槽，与 V62 合流）
+- PerThread.analyzeFnBodyInner：runtime idx==1→z_task_arg、idx==2→z_frame_arg；
+  **用户参数 ZIR inst 放 undef 占位进 inst_map**（函数体引用参数名时 resolveInst 必须命中，
+  zReloadUserParams 稍后用帧槽 load 覆盖）——param_body[2..] 登记进 z_param_insts 时
+  **必须用 [2..2+n_users] 截断**（param_body 是整个 decl body，尾部含 func_fancy/break！）
+
+**四内建适配**：
+- @spawn：分配整个 Task；header init {canceled=false, root_frame_ptr=&frame, actor_ptr=&func}；
+  frame.index=0；首调 args=[task_op,frame_op]；返回 eu payload= *@Task(f)
+  - 坑：bitcast fn 类型的 comptime 常量 → x86 airBitCast abiSize 撞 .func_type unreachable。
+    先 analyzeRef 得 *const fn nav 引用再 bitcast
+- @resume：收窄 *合成Task → 擦除 bitcast → header load actor_ptr/root_frame_ptr →
+  合成 fn(*anyopaque,*anyopaque)u8 → call(task_op, frame_val)。零 params reload。
+  坑：analyzeCall 的 func_ty 参数必须是 **fn 类型本身**（内部直接 typeToFunc），指针形态只用于 operand
+- @cancel：写 header.canceled=true
+- @task()：直取 sema.z_task_arg bitcast *@Task()（零内存读）
+
+**入口双槽中转**（x86_64 resume 直入段）：
+- prologue 存 args[0]→z_arg0_slot（task）、args[1]→z_arg1_slot（frame）
+- 新 AIR tag z_load_task_root 对称于 z_load_frame_root；Liveness unused 特赦同步扩展
+- LLVM 后端：airZLoadTaskRoot=arg0 / airZLoadFrameRoot=arg1（SSA fresh 无残留问题）
+
+**字段重定向 sugar**（测试零改关键）：structFieldPtr 入口识别合成 Task 类型：
+- .canceled → header.canceled（两类形态）
+- .result → root_frame.result（仅 bound）
+- .index → header.root_frame_ptr load → bitcast 当前 *Frame(f)（所有帧 index@offset0 不变量）
+
+**取消传播一跳化**：z_call 完成后的 9c 检查从三跳（load root→bitcast→load canceled）
+改为直读 z_task_arg → *.header.canceled。
+
+**M1 过程 bug 清单**（全部修复）：
+1. structFieldPtr pointee 传成 pointer type（zirZResume）→ assert(struct!=.struct) panic
+2. analyzeCall func_ty 传 fn ptr → typeToFunc null panic
+3. spawn 里 bitcast(fn 常量) → CodeGen .func_type unreachable
+4. 用户参数 inst 未进 inst_map → 函数体 return a; resolveInst miss panic
+5. param_body[2..] 未截断 → 非 param inst 被登记成参数槽 → p{i} bad field access
+6. DWARF dbg 循环对无 ABI 参数越界索引 param_types → 补 mir_locals 占位条目
+7. **旧 ZIR 缓存假象**（坑 8/8b 重演）：默认缓存里有 V62 编译器的 ZIR 缓存
+   （version-string 恒 0.15.2 不失效），params.len=1 触发 OOB。清 ~/.cache/zig 后消失。
+   ⚠ 改 AstGen 格式必须清全局缓存！
+
+### M2：z_results 并入 locals
+
+- Frame 删 z_results 字段 → {index, params, locals, children, result}
+- 提升的 z_call 结果存 frame.locals 尾部追加槽 l{n_locals+pj}（追加式合并，不动现有 local 槽号）
+- deriveZResultSlotPtr(pj) 重写为 zDeriveLocalPtr(n_locals+pj)，段内现派生语义不变
+- prologue 2b 段（z_results 指针预派生）删除；边界刷新仍走 zReloadZCallResults 的 pj 条目
+- 两套平行机制收敛为一套：locals 槽序 / 结果槽序统一由 zDeriveLocalPtr 承载
+
+### M3：清理
+
+- 死代码删除：Sema.z_result_ptrs（字段+deinit）、诊断插桩（funcCommon/zDeriveParamPtr 的文件直写探针）
+- 注释更新：模块头决策层描述、Zcu.z_fn_promoted_tys 说明、zPromoteZCallResult 文档
+
+### 测试变更
+
+- tests-fail/fail-zfn-catch-cross.zig **转正** → tests/zfn-catch-cross-unwrap.zig：
+  catch 解包 z_call 结果跨挂起在 M2 下语义自然成立（实测 b=7 正确），expect-fail 假设过时。
+  转正版带断言（rt.result==7）+ 运行验证。
+- 总数不变：146 用例双后端全绿。
+
+### 收获与方法论
+
+1. **per-decl 合成类型去重的陷阱**：需要跨 decl 同型的合成类型必须走 Zcu 级单例注册表，
+   不能依赖 synthesizeFieldStruct 的 hash 缓存
+2. **analyzeCall 契约**：func_ty 是 fn 类型本身；运行时 fn ptr 调用 = operand bitcast + ty 传 pointee fn
+3. **param_body ≠ 参数列表**：它是整个 decl value body，截断必须显式
+4. **编译器自举开发的缓存纪律**：改 AstGen/ZIR 格式 → rm -rf ~/.cache/zig（build-fast.sh 坑8/8b 已记录）
+5. **诊断流程**：gdb bt 定位崩溃函数不可靠时，文件直写插桩打印中间状态（block.params.len、
+   struct fields）是快速收敛手段——两次重建即锁定根因
+
+### 下一步
+
+- ④ 按需 spill（帧最小化）：真正跨暂停点的 locals 才提升
+- 递归 z_fn 设计小抄：children 精准间接化（只对构成环的目标改指针形态）
+- F1 事件系统（P0）、F2 帧释放

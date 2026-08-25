@@ -73,10 +73,9 @@ z_fn_frame_func: std.AutoHashMapUnmanaged(InternPool.Index, InternPool.Index) = 
 /// type list (the frame's `locals` slots). Populated in `funcCommon` (the
 /// pre-scan), consumed by the entry dispatch (slot pointers in the prologue).
 z_fn_local_tys: std.AutoHashMapUnmanaged(u32, []const InternPool.Index) = .empty,
-/// func_tracked -> promoted z_call result types (frame `z_results` slots;
-/// results that may be used after a later suspend point). Set at
-/// declaration analysis, consumed by synthesizeZFnFrameType and
-/// setupZFnDispatch.
+/// func_tracked -> promoted z_call result types (M2: 存于 frame.locals 的
+/// 尾部追加槽 l{n_locals+j}；原独立 z_results 槽已并入 locals).
+/// Set at declaration analysis, consumed by synthesizeZFnFrameType.
 z_fn_promoted_tys: std.AutoHashMapUnmanaged(u32, []const InternPool.Index) = .empty,
 /// func_tracked -> ZIR-body indices of the z_calls whose results are
 /// promoted (see z_fn_promoted_tys). Consumed by zirZCall.
@@ -87,6 +86,13 @@ z_fn_user_param_tys: std.AutoHashMapUnmanaged(u32, []const InternPool.Index) = .
 /// 合成擦除 Task 类型 @Task() 的 InternPool index（全局单例，懒初始化；
 /// null = 本 ZCU 未用到）。
 z_any_task_ty: ?InternPool.Index = null,
+/// TaskHeader 类型（全局单例，懒初始化）。synthesizeFieldStruct 的去重 key
+/// 含 per-decl zir_index，直接重复合成会在不同 decl 得到不同类型、破坏
+/// *@Task(f)→*@Task() 前缀位兼容——必须单例化。
+z_task_header_ty: ?InternPool.Index = null,
+/// fn_tracked -> 声明期合成的绑定 Task 类型 @Task(f)（M1: spawn 处不再本地
+/// 重复合成，从这里取声明期实例，保证跨 decl 同型）。
+z_fn_task_tys: std.AutoHashMapUnmanaged(u32, InternPool.Index) = .empty,
 /// 已合成的绑定 Task 类型 @Task(f) 集合（key = task type index），用于
 /// field 访问重定向识别（.canceled/.result）。
 z_bound_task_tys: std.AutoHashMapUnmanaged(InternPool.Index, void) = .empty,
@@ -2845,6 +2851,7 @@ pub fn deinit(zcu: *Zcu) void {
         zcu.z_fn_frame_func.deinit(gpa);
         zcu.z_fn_user_param_tys.deinit(gpa);
         zcu.z_bound_task_tys.deinit(gpa);
+        zcu.z_fn_task_tys.deinit(gpa);
         for (zcu.import_table.keys()) |file_index| {
             pt.destroyFile(file_index);
         }

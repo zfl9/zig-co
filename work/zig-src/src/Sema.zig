@@ -179,8 +179,8 @@ z_index_ptr: Air.Inst.Ref = .none,
 /// 目标：跨挂起存活的值必须持久化于帧，重放路径每次用到都从帧读。
 /// 闭包分四层（每层对应独立 helper 族）：
 ///   [决策层] 预扫描（分析前）：scanZFnLocals/scanZCallPromotions/
-///            scanZCallTargets → locals/z_results/children 槽清单 →
-///            synthesizeZFnFrameType 一次性合成帧（extern 固定布局）
+///            scanZCallTargets → locals（含提升结果尾部追加）/children 槽
+///            清单 → synthesizeZFnFrameType 一次性合成帧（extern 固定布局）
 ///   [登记层] 分析期：zPromoteZCallResult（zirZCall 9b，提升 z_call 结果
 ///            store→槽→登记）/ zRegisterFrameLoadReload（zirLoad，帧槽读）
 ///   [边界层] 每个 resume label 后：zReloadZCallResults 主循环（重派生槽
@@ -252,9 +252,6 @@ z_reanalyzing: bool = false,
     // 跳过，但【z 的跨段拒绝】必须传播（否则拒绝被吞→编译继续→codegen
     // 死值崩）。zMayFail 设、zReanalyzeDependents catch 消费。
     z_cross_seg_reject: bool = false,
-/// z_fn state: frame `z_results` slot pointers (prologue-derived, in the
-/// same order as the promoted z_call list).
-z_result_ptrs: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty,
 
 /// Used to restore the error return trace when returning a non-error from a function.
 error_return_trace_index_on_fn_entry: Air.Inst.Ref = .none,
@@ -1218,7 +1215,6 @@ pub fn deinit(sema: *Sema) void {
     sema.z_inst_map_hist.deinit(gpa);
     sema.z_call_result_reloads.deinit(gpa);
     sema.z_call_dependents.deinit(gpa);
-    sema.z_result_ptrs.deinit(gpa);
     sema.z_param_insts.deinit(gpa);
     sema.* = undefined;
 }
@@ -1449,21 +1445,28 @@ pub fn synthesizeZFnFrameType(
     local_tys: []const InternPool.Index,
     promoted_tys: []const InternPool.Index,
 ) CompileError!InternPool.Index {
+    // M2 合并：locals = 纯局部变量槽 (l0..l{n-1}) ++ 提升的 z_call 结果槽
+    // （继续编号 l{n}..）。两套平行机制（locals 槽序 / z_results.r{pj}）
+    // 收敛为一套——三者都是跨暂停点绑定，语义同源；写时机差异只影响
+    // 何时 store 不影响存哪里。运行时侧 zDeriveLocalPtr(i) 统一取槽。
+    const combined_names = try sema.arena.alloc([]const u8, local_tys.len + promoted_tys.len);
+    const combined_tys = try sema.arena.alloc(InternPool.Index, local_tys.len + promoted_tys.len);
+    for (local_tys, 0..) |ty, i| {
+        combined_names[i] = try std.fmt.allocPrint(sema.arena, "l{d}", .{i});
+        combined_tys[i] = ty;
+    }
+    for (promoted_tys, 0..) |ty, j| {
+        combined_names[local_tys.len + j] = try std.fmt.allocPrint(sema.arena, "l{d}", .{local_tys.len + j});
+        combined_tys[local_tys.len + j] = ty;
+    }
+    const locals_ty = try synthesizeFieldStruct(sema, block, inst, "zframe_locals", combined_names, combined_tys, .auto);
+
     // params: struct { p0: T0, p1: T1, ... }
     const param_names = try sema.arena.alloc([]const u8, param_tys.len);
     for (param_names, 0..) |*name, i| {
         name.* = try std.fmt.allocPrint(sema.arena, "p{d}", .{i});
     }
     const params_ty = try synthesizeFieldStruct(sema, block, inst, "zframe_params", param_names, param_tys, .auto);
-
-    // locals: struct { l0: T0, l1: T1, ... } — one slot per local variable
-    // (phase 1: explicitly typed locals; inferred-type locals stay on the
-    // stack and are subject to the cross-suspend check).
-    const local_names = try sema.arena.alloc([]const u8, local_tys.len);
-    for (local_names, 0..) |*name, i| {
-        name.* = try std.fmt.allocPrint(sema.arena, "l{d}", .{i});
-    }
-    const locals_ty = try synthesizeFieldStruct(sema, block, inst, "zframe_locals", local_names, local_tys, .auto);
 
     // children: union { c0: F0, c1: F1, ... } — one slot per z_call target.
     // z_call sites are strictly serial (no nesting/overlap), so at most one
@@ -1475,22 +1478,14 @@ pub fn synthesizeZFnFrameType(
     }
     const children_ty = try synthesizeFieldUnion(sema, block, inst, "zframe_children", child_names, child_frame_tys);
 
-    // z_results: struct { r0: T0, r1: T1, ... } — promoted z_call results
-    // (results that may be used after a later suspend point; they must live
-    // in the frame because the result-chain code is skipped on replay).
-    const promoted_names = try sema.arena.alloc([]const u8, promoted_tys.len);
-    for (promoted_names, 0..) |*name, i| {
-        name.* = try std.fmt.allocPrint(sema.arena, "r{d}", .{i});
-    }
-    const z_results_ty = try synthesizeFieldStruct(sema, block, inst, "zframe_results", promoted_names, promoted_tys, .auto);
-
-    // frame: struct { index, z_results, params, locals, children, result }
+    // frame: struct { index, params, locals, children, result }
+    // M2：z_results 字段已并入 locals（提升结果槽追加在局部变量槽尾部）。
     // M1 布局重构：root/canceled 已迁出到 Task/@Task()（task 级语义归 TCB）；
     // actor 通过双隐式参数 (*@Task(), *Frame) 拿到两者，帧内不再自持。
     // index: usize = computed-goto resume label address; 0 = first entry.
     const index_ty = Type.usize.toIntern();
-    const frame_field_names = [_][]const u8{ "index", "z_results", "params", "locals", "children", "result" };
-    const frame_field_tys = [_]InternPool.Index{ index_ty, z_results_ty, params_ty, locals_ty, children_ty, user_ret_ty };
+    const frame_field_names = [_][]const u8{ "index", "params", "locals", "children", "result" };
+    const frame_field_tys = [_]InternPool.Index{ index_ty, params_ty, locals_ty, children_ty, user_ret_ty };
     return synthesizeFieldStruct(sema, block, inst, "zframe", &frame_field_names, &frame_field_tys, std.builtin.Type.ContainerLayout.@"extern");
 }
 
@@ -2504,12 +2499,11 @@ fn zReloadZCallResults(
     try sema.zReanalyzeDependents(block);
 }
 
-/// z_fn: derive the frame's `z_results.r{pj}` slot pointer in the current
-/// segment, from `sema.z_frame_ptr` (refreshed from `self` by the 6b derive).
-/// Segment-local pointers are required: the prologue-derived z_result_ptrs
-/// would cross calls on the replay path (a leaf resume call between two
-/// replay segments), and codegen may not reload them after a call — leaving
-/// a stale register on the second replay segment.
+/// z_fn (M2): derive the promoted z_call result's slot pointer in the
+/// current segment. M2 合并后提升结果存于 frame.locals 的尾部追加槽
+/// （l{n_locals + pj}，n_locals = 该 z_fn 的纯局部变量槽数）。段内现派生
+/// （从 6b 刷新的 z_frame_ptr）——prologue 派生的指针会跨 call 失效
+///（坑42 链路）。
 fn deriveZResultSlotPtr(
     sema: *Sema,
     block: *Block,
@@ -2519,17 +2513,11 @@ fn deriveZResultSlotPtr(
     const pt = sema.pt;
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
-    const gpa = sema.gpa;
-    try sema.z_frame_ty.resolveLayout(pt);
-    const frame_struct = zcu.typeToStruct(sema.z_frame_ty).?;
-    const zr_name = try ip.getOrPutString(gpa, pt.tid, "z_results", .no_embedded_nulls);
-    const zr_idx = frame_struct.nameIndex(ip, zr_name).?;
-    const zr_field_ty = Type.fromInterned(frame_struct.field_types.get(ip)[zr_idx]);
-    const zr_ptr = try sema.structFieldPtr(block, src, sema.z_frame_ptr, zr_name, src, sema.z_frame_ty, true);
-    try zr_field_ty.resolveLayout(pt);
-    const r_name = try std.fmt.allocPrint(sema.arena, "r{d}", .{pj});
-    const r_str = try ip.getOrPutString(gpa, pt.tid, r_name, .no_embedded_nulls);
-    return sema.structFieldPtr(block, src, zr_ptr, r_str, src, zr_field_ty, true);
+    // n_locals = 当前 z_fn 的纯局部变量槽数（声明期 scanZFnLocals 登记）。
+    const self_fn_tracked = zcu.funcInfo(sema.func_index).zirBodyInstUnordered(ip);
+    const local_tys = zcu.z_fn_local_tys.get(@intFromEnum(self_fn_tracked)) orelse &[_]InternPool.Index{};
+    const base: u32 = @intCast(local_tys.len);
+    return sema.zDeriveLocalPtr(block, src, base + pj);
 }
 
 /// Given a ZIR body which can be exited via a `break_inline` instruction, or a non-inline body which
@@ -3554,7 +3542,8 @@ fn zIsDependentValue(sema: *Sema, cur: Air.Inst.Ref) bool {
 
 /// z_fn 提升/重载机制 · 登记层：把提升的 z_call 结果持久化（坑38/39/42）。
 /// 若该 z_call 属于预扫描的提升集（z_fn_promoted_zcalls），把结果 store 进
-/// z_results.r{pj} 槽并将返回值替换为"槽 load"：
+/// 提升槽并将返回值替换为"槽 load"。M2: 槽 = frame.locals 尾部追加槽
+/// l{n_locals+pj}（原独立 z_results.r{pj} 已并入 locals）。
 ///   - 持久化：重放路径跳 label 会跳过结果链代码，必须从帧读
 ///   - 登记：z_call_result_reloads 使每个后续边界重新 load 槽并覆盖 inst_map
 ///   - 坑42：槽指针**当前段重派生**（从 6b 刷新后的 z_frame_ptr/self），
@@ -3585,7 +3574,7 @@ fn zPromoteZCallResult(
 
 /// z_fn 提升/重载机制 · 登记层：帧 locals 槽的 load 也登记重载
 /// （pj=maxInt 标记"槽指针不再重派生"——locals 指针是 prologue 派生的
-///  常量偏移，不受跨 call 寄存器失效影响；坑42 只约束 z_results 槽）。
+///  常量偏移，不受跨 call 寄存器失效影响；坑42 只约束提升结果槽）。
 /// 使"读取帧槽变量"的值在后续边界重新 load + 覆盖 inst_map（如
 /// `acc += z_call(...)` 中 z_call 前的 acc 读取）。
 fn zRegisterFrameLoadReload(sema: *Sema, inst: Zir.Inst.Index, ptr: Air.Inst.Ref, result: Air.Inst.Ref, slot_src: Zir.Inst.Ref) CompileError!void {
@@ -9153,14 +9142,16 @@ fn zirZSpawn(
     const frame_ty = Type.fromInterned(frame_ty_idx);
     try frame_ty.resolveLayout(pt);
 
-    // M1: 合成绑定 Task 类型 @Task(f) = { header: TaskHeader, root_frame: Frame(f) }。
-    // @spawn 分配并返回 *@Task(f)；header 在此初始化（canceled/root_frame_ptr/actor_ptr）。
-    // synthesizeFieldStruct 按 hash 去重：与声明期 funcCommon 的合成结果同型同命中。
-    const task_ty = Type.fromInterned(try sema.synthesizeBoundTaskType(block, inst, frame_ty_idx));
+    // M1: 绑定 Task 类型 @Task(f) 从声明期注册表取（funcCommon 合成后 put）。
+    // 不能在此重复合成：synthesizeFieldStruct 的去重 key 含 per-decl
+    // zir_index，spawn 所在 decl 与被调 z_fn 声明不同时会合成出**不同类型**
+    // （*@resume 的 isSynthesizedTaskPtrChild 识别失败 → "expects a task
+    // handle" 误报；且 header 类型分裂破坏前缀位兼容）。@spawn 分配并返回
+    // *@Task(f)；header 在此初始化（canceled/root_frame_ptr/actor_ptr）。
+    const task_ty_idx = zcu.z_fn_task_tys.get(@intFromEnum(fn_tracked)) orelse
+        return sema.fail(block, target_src, "@spawn target is not a z_fn (task type not found)", .{});
+    const task_ty = Type.fromInterned(task_ty_idx);
     try task_ty.resolveLayout(pt);
-    if (zcu.z_any_task_ty == null) {
-        zcu.z_any_task_ty = try synthesizeAnyTaskType(sema, block, inst);
-    }
     const task_ptr_ty = try pt.singleMutPtrType(task_ty);
 
     // 2. Argument count check: args = [allocator, user args...].
@@ -9282,12 +9273,16 @@ fn zirZSpawn(
     try sema.storePtr2(&else_block, call_src, rfp_ptr, call_src, frame_opaque_bit.toRef(), call_src, .store);
     const ap_ptr = try sema.structFieldPtr(&else_block, call_src, header_ptr, try ip.getOrPutString(gpa, pt.tid, "actor_ptr", .no_embedded_nulls), call_src, header_ty, true);
     const c_anyopaque_ptr_ty = try pt.singleConstPtrType(Type.anyopaque);
+    // 先取函数地址（analyzeRef 对 func 值生成 nav 引用 *const fn），再
+    // bitcast 成 *const anyopaque。不能直接 bitcast fn 类型的 comptime 常量：
+    // x86_64 airBitCast 对非指针操作数调 abiSize 会撞 .func_type unreachable。
+    const actor_ref = try sema.analyzeRef(&else_block, call_src, func);
     const actor_bit_idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
     try sema.air_instructions.append(gpa, .{
         .tag = .bitcast,
         .data = .{ .ty_op = .{
             .ty = Air.internedToRef(c_anyopaque_ptr_ty.toIntern()),
-            .operand = func,
+            .operand = actor_ref,
         } },
     });
     try else_block.instructions.append(gpa, actor_bit_idx);
@@ -9598,7 +9593,8 @@ fn zirZCall(
     var result_ref = try sema.analyzeLoad(block, src, result_ptr, src);
 
     // 9b. Promotion: if this z_call's result may be used after a *later*
-    //     suspend point, persist it in the frame's z_results slot. The
+    //     suspend point, persist it in the frame's promoted-result slot
+    //     (locals tail, M2). The
     //     returned ref is a slot load; at every later suspend-point boundary
     //     a fresh reload is generated (zReloadZCallResults), and variable
     //     reads (zirDeclVal) are redirected to the current reload — so the
@@ -9735,7 +9731,7 @@ fn zirZResume(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air
 
     // header 三字段：canceled / root_frame_ptr / actor_ptr。
     const header_name = try ip.getOrPutString(sema.gpa, pt.tid, "header", .no_embedded_nulls);
-    const header_ptr = try sema.structFieldPtr(block, src, any_task_ptr, header_name, src, any_task_ptr_ty, false);
+    const header_ptr = try sema.structFieldPtr(block, src, any_task_ptr, header_name, src, any_task_ty, false);
     const header_ty = sema.typeOf(header_ptr).childType(zcu);
     const actor_ptr = try sema.structFieldPtr(block, src, header_ptr, try ip.getOrPutString(sema.gpa, pt.tid, "actor_ptr", .no_embedded_nulls), src, header_ty, false);
     const rfp_ptr = try sema.structFieldPtr(block, src, header_ptr, try ip.getOrPutString(sema.gpa, pt.tid, "root_frame_ptr", .no_embedded_nulls), src, header_ty, false);
@@ -9772,7 +9768,9 @@ fn zirZResume(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air
     try block.instructions.append(sema.gpa, task_opaque_idx);
     const reentry_args = [_]Air.Inst.Ref{ task_opaque_idx.toRef(), frame_val };
     const args_info: CallArgsInfo = .{ .resolved = .{ .src = src, .args = &reentry_args } };
-    return sema.analyzeCall(block, callee_idx.toRef(), actor_fn_ptr_ty, arg_src, src, .auto, false, args_info, null, .call);
+    // 注意：func_ty 必须是 fn 类型本身（analyzeCall 内部直接 typeToFunc），
+    // 指针形态只用于 bitcast operand。
+    return sema.analyzeCall(block, callee_idx.toRef(), actor_fn_ty, arg_src, src, .auto, false, args_info, null, .call);
 }
 
 /// M1: 判断指针类型指向的 pointee 是否为合成 Task 类型（@Task() 或 @Task(f)）。
@@ -12504,9 +12502,13 @@ fn funcCommon(
             // value's type we must find the actor function to call.
             try zcu.z_fn_frame_func.put(gpa, frame_ty, func_index);
             // M1: 合成绑定 Task 类型 @Task(f) 并注册（field 重定向识别用）；
-            // 顺带懒初始化全局擦除类型 @Task()。
+            // 存入 fn_tracked 注册表——@spawn 处从这里取同一实例
+            // （synthesizeFieldStruct 去重 key 含 per-decl zir_index，跨 decl
+            // 重复合成会得到不同类型、破坏 *@Task(f)→*@Task() 位兼容）。
+            // 顺带懒初始化全局擦除类型 @Task() 与 TaskHeader 单例。
             const bound_task_ty = try synthesizeBoundTaskType(sema, block, func_inst, frame_ty);
             try zcu.z_bound_task_tys.put(gpa, bound_task_ty, {});
+            try zcu.z_fn_task_tys.put(gpa, @intFromEnum(fn_tracked), bound_task_ty);
             if (zcu.z_any_task_ty == null) {
                 zcu.z_any_task_ty = try synthesizeAnyTaskType(sema, block, func_inst);
             }
@@ -31162,6 +31164,19 @@ fn structFieldPtr(
                 if (field_name.eqlSlice("canceled", ip)) {
                     const header_ptr = try structFieldPtr(sema, block, src, struct_ptr, try ip.getOrPutString(sema.gpa, pt.tid, "header", .no_embedded_nulls), field_name_src, struct_ty, initializing);
                     return structFieldPtr(sema, block, src, header_ptr, field_name, field_name_src, sema.typeOf(header_ptr).childType(zcu), initializing);
+                }
+                // .index 兼容重定向（task-pointer 等旧用法）：V62 @task()
+                // 返回 root 帧指针、me.index 可用；M1 返回 TCB 句柄。利用
+                // M1 布局不变量——index 是 Frame 的第一个字段（offset 0，
+                // 所有帧类型统一）——把 header.root_frame_ptr (*anyopaque)
+                // bitcast 到当前 actor 的 *Frame(f) 后取 index。@task()
+                // 只能在 z_fn 内使用（已有检查），z_frame_ty 必然有效。
+                if (field_name.eqlSlice("index", ip)) {
+                    const rfp_ptr = try structFieldPtr(sema, block, src, struct_ptr, try ip.getOrPutString(sema.gpa, pt.tid, "header", .no_embedded_nulls), field_name_src, struct_ty, false);
+                    const rfp_ptr2 = try structFieldPtr(sema, block, src, rfp_ptr, try ip.getOrPutString(sema.gpa, pt.tid, "root_frame_ptr", .no_embedded_nulls), field_name_src, sema.typeOf(rfp_ptr).childType(zcu), false);
+                    const rfp_val = try sema.analyzeLoad(block, src, rfp_ptr2, src);
+                    const frame_ptr = try block.addBitCast(try pt.singleMutPtrType(sema.z_frame_ty), rfp_val);
+                    return structFieldPtr(sema, block, src, frame_ptr, field_name, field_name_src, sema.z_frame_ty, false);
                 }
                 break :redirect;
             }
