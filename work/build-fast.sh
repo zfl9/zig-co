@@ -46,6 +46,22 @@ else
     echo "=== [$(date '+%F %T')] gcc ${GCC_MAJOR:-?}: native target ==="
 fi
 
+# ── 缓存预算：.zig-cache 超阈值则整体重建（防无限膨胀，免维护）──
+# ⚠ 不能按快照计数部分删除：o/ 目录名由 manifest 内容哈希派生，z/ 与 o/
+# 无可静态映射的对应关系，删任一旧快照都可能留下悬空引用（2026-08-25
+# 两次实测：install 阶段 FileNotFound）。整体清空是唯一一致的安全删除单元。
+# 成本：全量重建实测 5m48s——阈值默认 4G（约 10 次全量构建体量），
+# 日常迭代几乎不触发；应急可用 ZIG_CO_CACHE_KEEP=1 跳过。
+CACHE_DIR=".zig-cache"
+CACHE_BUDGET_M="${ZIG_CO_CACHE_BUDGET_M:-4096}"
+if [ -d "$CACHE_DIR" ] && [ "${ZIG_CO_CACHE_KEEP:-}" != "1" ]; then
+    used=$(du -sm "$CACHE_DIR" 2>/dev/null | cut -f1)
+    if [ "${used:-0}" -gt "$CACHE_BUDGET_M" ]; then
+        echo "=== 缓存清理：.zig-cache ${used}M > ${CACHE_BUDGET_M}M，清空重建（本次将全量编译 ~6m）==="
+        rm -rf "$CACHE_DIR"
+    fi
+fi
+
 echo "=== [$(date '+%F %T')] zig2 build ${PREFIX} 增量 (mode=${MODE}) ==="
 time build/zig2 build --prefix "$PREFIX" --zig-lib-dir lib \
     -Dversion-string=0.15.2 ${TARGET_ARGS} \
