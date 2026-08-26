@@ -2343,6 +2343,36 @@ zWalkBodyInsts 原先不下钻 → 嵌在任意调用实参里的 z_call 对声�
 
 ---
 
+## V65（完成）：tests-fail B 组清算——7 例全部转正，双矩阵 146+4 全绿
+
+> 分类基线：docs/tests-fail-classification.md（fab5f032）。B 组 7 个近期
+> 可实现用例全部转正，tests-fail 13→6（A 永久守卫 4 + C 远期单态化 2）。
+
+- **B2（9380050a）复合 z_call 形态 ×2**：值块登记判据改 zBlockReplaySafe
+  （子树无裸 suspend_block 且每个 call 都在重载表→重放安全）+ 重放期新钩子
+  zReplayPromotedCall（analyzeBodyInner .call 臂命中重载表直接返回本段新鲜
+  cur，双执行根治）；zCallResultTy 认 switch_block_err_union 包装（catch
+  |err| switch 形态）。转正 block-multi-zcall-result、catch-errswitch-cross。
+- **B1（9ae6ef11）纯值链搬运 ×1**：zAirPureRecomputable（AIR 算术/比较/位
+  白名单）+ zPureChainReplayable（ZIR 操作数闭包=参数/常量/帧槽指针）。
+  **教训：只登记不重算 → stale 值经 hit_count 连带链漏网（ZFN dead-track
+  block 崩）；立即重算+返回替换值才是正解**。zCheckCrossSegmentUse 改可返
+  回替换值；新增 z_cur_block 补 resolveInst 链路缺失的块上下文。
+  CodeGen dead-track 诊断缓冲区 UAF 修正（用户抓出：块作用域 buf2 逃逸）。
+- **B3（91cf7016）类型集扩展 ×4**，三路：
+  ① zStaticInitTy 补 struct_init/array_init 臂（MultiOp args[0]=类型 ref）
+  ——推断分配字面初始化进帧；
+  ② 帧根指针链搬运：zChainRooted + zCollectChainPath + zReplayNow，
+  快照语义保护=zUserStoreBetween（用户 store 才拦，框架 reload 区间
+  z_seg_ranges 跳过）；
+  ③ 泛型实例化类型：block_comptime 臂遇 call/field_call 官方执行子体
+  （makeSubBlock+resolveInlineBody 零运行时 AIR）取类型值——Box(u32)/
+  std.ArrayList(u32) 直接提升。
+- 矩阵：x86_64 与 LLVM 各 146 pass + 4 expect-fail 破防（正是转正信号）。
+- 提交链：9380050a → 9ae6ef11 → 91cf7016（均已推送）。
+- 后续：C 类（comptime/generic 参数 spawn 期单态化）单独立项；
+  报错质量打磨可选；再接 ④按需 spill、F1 事件系统。
+
 ## V64（WIP，交接中）：tests-fail 清算轮——普通 const-call 结果提升
 
 > 交接文档：docs/handoff-20260826-morning.md（含精确断点与续接步骤）
