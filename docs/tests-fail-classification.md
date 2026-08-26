@@ -27,15 +27,14 @@
   方向：scanZCallPromotions 的候选集从「call」扩到「纯值指令闭包」，
   或分析期对这些 const 补帧槽。
 
-### B2 复合形态 z_call 结果提升（2 个）
-- **fail-block-multi-zcall-result**：`if (c) z_call a() else z_call b()`
-  两分支 merge 出的 block 结果。报错建议 "use a z_call result"——
-  它本身就是 z_call 结果，**建议自相矛盾**。
-- **fail-catch-errswitch-cross**：`z_call maybe(n) catch |e| switch(e){...}`。
-  报错一边说 "error unions lift into the frame" 一边拒绝其 catch 结果，
-  **自相矛盾**。
-- 共同方向：PCandidate 识别从「裸 call inst」扩到 block_result /
-  catch_wrap / errswitch 包装形态，提升槽记录包装前驱。
+### ✅ B2 复合形态 z_call 结果提升（2 个）——V65 已转正
+- **block-multi-zcall-result**（tests/）：根治=①值块登记判据从单维
+  「无挂起子树」改为 zBlockReplaySafe（子树每个 call 都已在重载表且无裸
+  suspend_block → 重放安全）；②重放期已提升 call 短路（zReplayPromotedCall：
+  直接用边界重载的段内新鲜 load，不重新生成调用=双执行根治）。
+- **catch-errswitch-cross**（tests/）：根治=zCallResultTy 扩展认识
+  switch_block_err_union 包装（操作数=z_call → local 类型=错误联合载荷），
+  推断提升照常走 locals 槽机制。
 
 ### B3 locals 可提升类型集扩展（4 个）
 - **fail-taggedunion-local-cross**：tagged union 整体赋值 + switch。

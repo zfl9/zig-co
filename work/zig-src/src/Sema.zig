@@ -2149,7 +2149,15 @@ fn zCallResultTy(sema: *Sema, block: *Block, alloc_zir: Zir.Inst.Index, vinst: Z
     // local's type is then the *payload* type.
     var call_inst = vinst;
     var unwrap_payload = false;
-    if (tags[@intFromEnum(vinst)] == .block) {
+    // B2: `catch |err| switch(err){...}` 包装（switch_block_err_union 操作数
+    // = z_call）：local 类型 = 调用错误联合的载荷类型。non_err prong 的
+    // err_union_payload_unsafe 即解包证据（fail-catch-errswitch-cross）。
+    if (tags[@intFromEnum(vinst)] == .switch_block_err_union) {
+        const sb_pl_node = code.instructions.items(.data)[@intFromEnum(vinst)].pl_node;
+        const sb_extra = code.extraData(Zir.Inst.SwitchBlockErrUnion, sb_pl_node.payload_index);
+        call_inst = sb_extra.data.operand.toIndex() orelse return null;
+        unwrap_payload = true;
+    } else if (tags[@intFromEnum(vinst)] == .block) {
         const pl_node = code.instructions.items(.data)[@intFromEnum(vinst)].pl_node;
         const blk_extra = code.extraData(Zir.Inst.Block, pl_node.payload_index);
         const body = code.bodySlice(blk_extra.end, blk_extra.data.body_len);
@@ -2782,7 +2790,14 @@ fn analyzeBodyInner(
             .bool_br_and                  => try sema.zirBoolBr(block, inst, false),
             .bool_br_or                   => try sema.zirBoolBr(block, inst, true),
             .c_import                     => try sema.zirCImport(block, inst),
-            .call                         => try sema.zirCall(block, inst, .direct),
+            .call => blk: {
+                // B2：重放期已提升调用的短路——块依赖重放会走到子树内的
+                // call 指令；若直接重新分析会重新生成调用/挂起机制（双执
+                // 行）。已在重载表的调用用本段新鲜 load 值短路（值由边界
+                // 重载刷新，段内活）。
+                if (sema.zReplayPromotedCall(inst)) |cur| break :blk cur;
+                break :blk try sema.zirCall(block, inst, .direct);
+            },
             .field_call                   => try sema.zirCall(block, inst, .field),
             .cmp_lt                       => try sema.zirCmp(block, inst, .lt),
             .cmp_lte                      => try sema.zirCmp(block, inst, .lte),
@@ -3803,7 +3818,7 @@ fn zCheckCrossSegmentUse(sema: *Sema, zir_inst: Zir.Inst.Index, air_inst: Air.In
                 // 友好拒绝（提示显式类型 var 提升进帧）。
                 // B3 根治：逃逸 break 的块同样不可登记（重放在当前段 Block
                 // 链进行、无原 loop label → zirBreak null 崩）→ 落入拒绝路径。
-                if (!try sema.zBlockBodyHasSuspend(zir_inst) and
+                if ((try sema.zBlockReplaySafe(zir_inst)) and
                     !try sema.zBlockHasEscapingBreak(zir_inst))
                 {
                     try sema.z_call_dependents.append(sema.gpa, .{ .code = @intFromPtr(sema.code.instructions.items(.tag).ptr), .inst = zir_inst });
@@ -3959,13 +3974,62 @@ fn zRegisterDependent(sema: *Sema, inst: Zir.Inst.Index, tag: Zir.Inst.Tag, air_
         // B3 根治，见 zBlockHasEscapingBreak 注释）。
         .block, .block_comptime => {
             consumed = false; // 错误路径与豁免出口都不消费
-            if (try sema.zBlockBodyHasSuspend(inst)) return;
+            if (!try sema.zBlockReplaySafe(inst)) return; // 含裸挂起/未提升调用：重放双执行 → 豁免
             if (try sema.zBlockHasEscapingBreak(inst)) return;
-            consumed = true; // 自包含值块将登记：消费命中
+            consumed = true; // 重放安全值块将登记：消费命中
         },
         else => {},
     }
     try sema.z_call_dependents.append(sema.gpa, .{ .code = @intFromPtr(sema.code.instructions.items(.tag).ptr), .inst = inst });
+}
+
+/// B2：重放期已提升调用的短路。返回重载表当前值（边界重载在当前段新发
+/// 的帧槽 load，段内活）；调用本身不重新生成（双执行根治）。
+/// 覆盖 z_call_kw 与普通调用（M2.5 提升的 pcandidate 也在表中）；
+/// 非重放期 / 未提升 → null（走正常分析路径）。
+fn zReplayPromotedCall(sema: *Sema, inst: Zir.Inst.Index) ?Air.Inst.Ref {
+    if (!sema.z_reanalyzing) return null;
+    const tags = sema.code.instructions.items(.tag);
+    if (tags[@intFromEnum(inst)] != .call) return null;
+    const entry = sema.z_call_result_reloads.getPtr(inst) orelse return null;
+    return entry.cur;
+}
+
+/// B2：值块登记安全性（替代 zBlockBodyHasSuspend 的单维判据）。
+/// 重放一个已登记块时，子树内的 call 指令会经 zReplayPromotedCall 短路——
+/// 前提是【每一个】call 都已在重载表（= 已提升且已分析）。因此：
+/// - 子树含 .suspend_block（裸 @yield）→ 不安全：重放会重新挂起；
+/// - 子树含不在重载表的 call → 不安全：重放重新生成调用 = 双执行副作用；
+/// - 其余（纯值链 + 已提升调用）→ 安全：重放只重新推导纯值。
+fn zBlockReplaySafe(sema: *Sema, inst: Zir.Inst.Index) CompileError!bool {
+    const code = &sema.code;
+    const inst_data = code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
+    const extra = code.extraData(Zir.Inst.Block, inst_data.payload_index);
+    const body = code.bodySlice(extra.end, extra.data.body_len);
+    var safe = true;
+    const Ctx = struct { safe: *bool, sema: *Sema };
+    var ctx = Ctx{ .safe = &safe, .sema = sema };
+    var defers: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    defer defers.deinit(sema.gpa);
+    try zWalkBodyInsts(sema, body, &defers, 0, null, true, &ctx, struct {
+        fn cb(
+            sema2: *Sema,
+            ctx2: *Ctx,
+            zinst: Zir.Inst.Index,
+            depth: u32,
+        ) CompileError!void {
+            _ = depth;
+            const tags = sema2.code.instructions.items(.tag);
+            switch (tags[@intFromEnum(zinst)]) {
+                .suspend_block => ctx2.safe.* = false,
+                .call => {
+                    if (!sema2.z_call_result_reloads.contains(zinst)) ctx2.safe.* = false;
+                },
+                else => {},
+            }
+        }
+    }.cb);
+    return safe;
 }
 
 /// z_fn: block（或 block_comptime）的 ZIR 子树是否含挂起指令（@yield 的
@@ -4055,7 +4119,16 @@ fn zMayFailCrossSegmentUse(sema: *Sema, block: *Block, inst: Zir.Inst.Index) Com
     const bad_tag = sema.air_instructions.items(.tag)[@intFromEnum(bad_ai)];
     const bad_seq = sema.z_inst_seq.get(bad_ai);
     sema.z_cross_seg_reject = true; // 重分析 catch 不吞（见 zReanalyzeDependents）
-    return sema.fail(block, src, "value (air %{d} {s}, def_seq={any}) used after a suspend point (zir inst {d}, yield_seq {d}) would be lost on resume (it has no frame slot); bind it to an explicit-typed variable to lift it into the frame, or use a z_call result", .{ @intFromEnum(bad_ai), @tagName(bad_tag), bad_seq, @intFromEnum(inst), sema.z_yield_seq });
+    // 未提升 local 指针（alloc 族）：专用消息——旧文案建议 "bind it to an
+    // explicit-typed variable" 对已显式类型的不可提升类型（泛型实例化等）
+    // 自相矛盾（用户反馈）。
+    switch (bad_tag) {
+        .alloc => {
+            return sema.fail(block, src, "local variable was not lifted into the task frame: its type is not liftable yet (generic instantiation types such as std.ArrayList(T), tagged unions, etc.); restructure with simpler-typed locals across the suspend point, or store the value on the heap", .{});
+        },
+        else => {},
+    }
+    return sema.fail(block, src, "value (air %{d} {s}, def_seq={any}) used after a suspend point (zir inst {d}, yield_seq {d}) would be lost on resume (it has no frame slot); bind it to a liftable explicit-typed variable declared before the suspend point", .{ @intFromEnum(bad_ai), @tagName(bad_tag), bad_seq, @intFromEnum(inst), sema.z_yield_seq });
 }
 
 /// z_fn 提升/重载机制 · 边界层：对登记为"依赖提升值"的指令逐一重分析，
