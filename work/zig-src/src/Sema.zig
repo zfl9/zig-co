@@ -149,6 +149,10 @@ z_local_ptrs: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty,
 /// 扁平化）：zirLoad/zirStore 的现派生指针不在 z_local_ptrs 缓存链里，
 /// is_frame_load 豁免 / 帧槽 load 登记靠本集合识别。
 z_frame_slot_ptrs: std.AutoHashMapUnmanaged(Air.Inst.Ref, void) = .empty,
+    /// B3：段边界框架发射区间（air 下标 [start,end)）——zEnterResumeSegment
+    /// 进出记录。跨段重放安全判定据此跳过框架 reload 发射中的 store，
+    /// 只对【用户 store】保守。
+    z_seg_ranges: std.ArrayListUnmanaged(ZSegRange) = .empty,
 z_local_count: u32 = 0,
 /// z_fn state: ZIR alloc instructions for frame locals, in the same order as
 /// z_local_ptrs (registered by zirAlloc/zirAllocMut). zEnterResumeSegment
@@ -1212,6 +1216,7 @@ pub fn deinit(sema: *Sema) void {
     sema.z_inst_seq.deinit(gpa);
     sema.z_local_ptrs.deinit(gpa);
     sema.z_frame_slot_ptrs.deinit(gpa);
+    sema.z_seg_ranges.deinit(gpa);
     sema.z_local_insts.deinit(gpa);
     sema.z_inferred_resolve.deinit(gpa);
     sema.z_inferred_lifts.deinit(gpa);
@@ -1994,6 +1999,34 @@ fn zirTypeInstLazy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileErro
                 .break_inline, .@"break" => datas[@intFromEnum(last)].@"break".operand,
                 else => last.toRef(),
             };
+            // B3：泛型实例化类型（解包结果=call 指令，如 Box(u32)、
+            // std.ArrayList(T)）：官方机制执行整个子体（makeSubBlock +
+            // resolveInlineBody——类型表达式全 comptime 内容，无运行时 AIR），
+            // 取块结果值的类型。惰性两侧（scanZFnLocals / zirAllocMut）同函数
+            // 同判据 → 槽序对齐保持；失败 catch 降级留栈（原友好报错路径）。
+            if (result_ref.toIndex()) |ri| {
+                // .call（Box(u32)）/ .field_call（std.ArrayList(u32)）都进官方执行
+                if (tags[@intFromEnum(ri)] == .call or tags[@intFromEnum(ri)] == .field_call) {
+                    var child_block = block.makeSubBlock();
+                    defer child_block.instructions.deinit(sema.gpa);
+                    var lbl: Block.Label = .{ .zir_block = inst, .merges = undefined };
+                    child_block.label = &lbl;
+                    child_block.comptime_reason = .{ .reason = .{
+                        .src = block.nodeOffset(inst_data.src_node),
+                        .r = .{ .simple = extra.data.reason },
+                    } };
+                    const call_ref = sema.resolveInlineBody(&child_block, sub, inst) catch
+                        break :blk null;
+                    const cval = (sema.resolveValue(call_ref) catch break :blk null) orelse
+                        break :blk null;
+                    const ip3 = &sema.pt.zcu.intern_pool;
+                    if (ip3.typeOf(cval.toIntern()) != .type_type) break :blk null;
+                    const res_ty = Type.fromInterned(cval.toIntern());
+                    if (res_ty.isGenericPoison()) break :blk null;
+                    if (try res_ty.comptimeOnlySema(sema.pt)) break :blk null;
+                    break :blk res_ty;
+                }
+            }
             break :blk try sema.zirTypeRefLazy(
                 block,
                 block.nodeOffset(inst_data.src_node),
@@ -2243,6 +2276,38 @@ fn zStaticInitTy(sema: *Sema, block: *Block, vinst: Zir.Inst.Index) ?Type {
         .struct_init_empty => {
             const ty_ref = code.instructions.items(.data)[@intFromEnum(vinst)].un_node.operand;
             return zExprStaticType(sema, block, ty_ref);
+        },
+        // B3：var g = [_]P{...}——array_init 自带类型 ref（ArrayInit.ty），
+        // 惰性解算器直接解（array_type 臂）；解不动再走静态路径。
+        .array_init => {
+            // MultiOp 布局：args[0]=类型 ref，args[1..]=元素
+            const pd = code.instructions.items(.data)[@intFromEnum(vinst)].pl_node;
+            const ex = code.extraData(Zir.Inst.MultiOp, pd.payload_index);
+            const args = code.refSlice(ex.end, ex.data.operands_len);
+            if (args.len == 0) return null;
+            const ty_ref = args[0];
+            if (ty_ref.toIndex()) |ti| {
+                if (sema.zirTypeInstLazy(block, ti) catch return null) |t| {
+                    if (!t.isGenericPoison()) return t;
+                }
+                return null;
+            }
+            return zExprStaticType(sema, block, ty_ref);
+        },
+        // B3：var s = St{ .num = 7 }——带字段 struct_init 的类型表达式来自
+        // 前置的 validate_struct_init_ty(%36)（AstGen 在 struct_init 前固定
+        // 发射，操作数=block_comptime/decl_val 类型表达式）。向前小窗口扫描。
+        .struct_init => {
+            var j: u32 = @intFromEnum(vinst);
+            const floor_j: u32 = if (j > 24) j - 24 else 0;
+            while (j > floor_j) {
+                j -= 1;
+                if (tags[j] == .validate_struct_init_ty) {
+                    const op = code.instructions.items(.data)[j].un_node.operand;
+                    return zExprStaticType(sema, block, op);
+                }
+            }
+            return null;
         },
         else => return null,
     }
@@ -3843,22 +3908,17 @@ fn zCheckCrossSegmentUse(sema: *Sema, zir_inst: Zir.Inst.Index, air_inst: Air.In
             // （fail-shadowed-const-cross 的 const w = v + 10）。
             else if (zAirPureRecomputable(tag) and try sema.zPureChainReplayable(zir_inst)) {
                 try sema.z_call_dependents.append(sema.gpa, .{ .code = @intFromPtr(sema.code.instructions.items(.tag).ptr), .inst = zir_inst });
-                // 立即重算：z_reanalyzing 抑制嵌套 zReanalyzeDependents（防递归），
-                // 与 zReanalyzeDependents 同款 AnalysisFail 容忍（首析已成功，
-                // 重算失败=上下文漂移，保留原值）。
-                const blk2 = sema.z_cur_block orelse return error.AnalysisFail;
-                sema.z_reanalyzing = true;
-                sema.analyzeBodyInner(blk2, &.{zir_inst}) catch |err| switch (err) {
-                    error.AnalysisFail => {
-                        if (sema.err) |em| {
-                            em.destroy(sema.gpa);
-                            sema.err = null;
-                        }
-                    },
-                    else => |e| return e,
-                };
-                sema.z_reanalyzing = false;
-                return sema.inst_map.get(zir_inst);
+                if (try sema.zReplayNow(&.{zir_inst})) |fresh| return fresh;
+            }
+            // B3：帧根指针链搬运——grid[0].x += z_call 形态：链/load 在调用前
+            // 发射、跨边界后被消费。帧内存跨挂起持久 → 重放（链现派生+现读）
+            // 语义等价；但 load 定义点与当前之间不得有【用户 store】（快照
+            // 语义保护——重放会复活新值）。命中即登记+立即重算，新鲜值交回
+            // 消费者；链中间指令一并刷新（后续 store 侧引用同受益）。
+            else if (zAirChainTag(tag) and sema.zChainRooted(ai) and
+                (tag != .load or !sema.zUserStoreBetween(ai)))
+            {
+                if (try sema.zTryChainReplay(zir_inst)) |fresh| return fresh;
             }
             sema.z_cross_seg_use = ai;
         }
@@ -4199,6 +4259,149 @@ fn zPureChainReplayable(sema: *Sema, def_zir: Zir.Inst.Index) CompileError!bool 
     return true;
 }
 
+/// B3：AIR 侧指针链根化检查——沿 struct_field_ptr/索引变体/bitcast/
+/// ptr_elem_ptr/ptr_add 走到 locals/params 帧槽指针。load 先取其操作数。
+fn zChainRooted(sema: *Sema, ai0: Air.Inst.Index) bool {
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    const air_view: Air = .{ .extra = .{ .items = sema.air_extra.items }, .instructions = sema.air_instructions.slice() };
+    var cur: Air.Inst.Ref = ai0.toRef();
+    if (tags[@intFromEnum(ai0)] == .load) cur = datas[@intFromEnum(ai0)].ty_op.operand;
+    var depth: u32 = 0;
+    while (depth < 16) : (depth += 1) {
+        if (std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, cur) != null or
+            sema.z_frame_slot_ptrs.contains(cur)) return true;
+        const ai = cur.toIndex() orelse return false;
+        cur = switch (tags[@intFromEnum(ai)]) {
+            .struct_field_ptr => blk: {
+                const x = datas[@intFromEnum(ai)].ty_pl.payload;
+                break :blk air_view.extraData(Air.StructField, x).data.struct_operand;
+            },
+            .struct_field_ptr_index_0,
+            .struct_field_ptr_index_1,
+            .struct_field_ptr_index_2,
+            .struct_field_ptr_index_3,
+            .bitcast,
+            .optional_payload_ptr,
+            .unwrap_errunion_err_ptr,
+            .unwrap_errunion_payload_ptr,
+            => datas[@intFromEnum(ai)].ty_op.operand,
+            .ptr_elem_ptr, .ptr_add => blk: {
+                const x = datas[@intFromEnum(ai)].ty_pl.payload;
+                break :blk air_view.extraData(Air.Bin, x).data.lhs;
+            },
+            else => return false,
+        };
+    }
+    return false;
+}
+
+fn zAirChainTag(tag: Air.Inst.Tag) bool {
+    return switch (tag) {
+        .load,
+        .struct_field_ptr,
+        .struct_field_ptr_index_0,
+        .struct_field_ptr_index_1,
+        .struct_field_ptr_index_2,
+        .struct_field_ptr_index_3,
+        .ptr_elem_ptr,
+        => true,
+        else => false,
+    };
+}
+
+/// B3：[def_idx, 当前发射点) 内是否有【用户 store】（框架段区间跳过）。
+/// load 快照语义保护——定义与消费之间有用户写内存时，重放现读会复活
+/// 新值，必须拒绝。
+fn zUserStoreBetween(sema: *Sema, def_idx: Air.Inst.Index) bool {
+    const tags = sema.air_instructions.items(.tag);
+    const def_n: u32 = @intFromEnum(def_idx);
+    const total: u32 = @intCast(tags.len);
+    var i: u32 = def_n;
+    outer: while (i < total) : (i += 1) {
+        for (sema.z_seg_ranges.items) |r| {
+            if (i >= r.start and i < r.end) continue :outer;
+        }
+        switch (tags[i]) {
+            .store, .store_safe => return true,
+            else => {},
+        }
+    }
+    return false;
+}
+
+/// B3：ZIR 链路径收集——从 target（load 或链指针指令）沿操作数走到链尾，
+/// 返回自外向内的重放序（reverse）。遇白名单外形态返回 false。
+fn zCollectChainPath(
+    sema: *Sema,
+    target: Zir.Inst.Index,
+    out: *std.ArrayListUnmanaged(Zir.Inst.Index),
+) CompileError!bool {
+    const code = &sema.code;
+    const tags = code.instructions.items(.tag);
+    const datas = code.instructions.items(.data);
+    var rev: std.ArrayListUnmanaged(Zir.Inst.Index) = .empty;
+    defer rev.deinit(sema.gpa);
+    var cur: ?Zir.Inst.Index = target;
+    var depth: u32 = 0;
+    while (cur) |zi| : (depth += 1) {
+        if (depth > 16) return false;
+        try rev.append(sema.gpa, zi);
+        cur = switch (tags[@intFromEnum(zi)]) {
+            .load => datas[@intFromEnum(zi)].un_node.operand.toIndex(),
+            .field_ptr => blk: {
+                const pd = datas[@intFromEnum(zi)].pl_node;
+                break :blk code.extraData(Zir.Inst.Field, pd.payload_index).data.lhs.toIndex();
+            },
+            .elem_ptr, .elem_ptr_node => blk: {
+                const pd = datas[@intFromEnum(zi)].pl_node;
+                break :blk code.extraData(Zir.Inst.Bin, pd.payload_index).data.lhs.toIndex();
+            },
+            else => null, // 链尾（alloc/参数/常量）：停，不重放根
+        };
+    }
+    // 自外向内：先重建最外层 elem_ptr，再 field_ptr，再 load
+    var k = rev.items.len;
+    while (k > 0) : (k -= 1) try out.append(sema.gpa, rev.items[k - 1]);
+    return true;
+}
+
+/// B3：立即重算一组 ZIR 指令（当前段、z_reanalyzing 抑制嵌套刷新）。
+/// 返回最后一条的新鲜值；无块上下文或重算失败返回 null（调用方落回拒绝）。
+fn zReplayNow(sema: *Sema, path: []const Zir.Inst.Index) CompileError!?Air.Inst.Ref {
+    const blk2 = sema.z_cur_block orelse return null;
+    sema.z_reanalyzing = true;
+    errdefer sema.z_reanalyzing = false;
+    for (path) |zi| {
+        sema.analyzeBodyInner(blk2, &.{zi}) catch |err| switch (err) {
+            error.AnalysisFail => {
+                if (sema.err) |em| {
+                    em.destroy(sema.gpa);
+                    sema.err = null;
+                }
+                sema.z_reanalyzing = false;
+                return null;
+            },
+            else => |e| {
+                sema.z_reanalyzing = false;
+                return e;
+            },
+        };
+    }
+    sema.z_reanalyzing = false;
+    return sema.inst_map.get(path[path.len - 1]);
+}
+
+/// B3：帧根链搬运尝试——收集 ZIR 链、登记依赖、立即重算。任何一步不成形
+/// 返回 null（调用方走原拒绝路径）。
+fn zTryChainReplay(sema: *Sema, zir_inst: Zir.Inst.Index) CompileError!?Air.Inst.Ref {
+    var path: std.ArrayListUnmanaged(Zir.Inst.Index) = .empty;
+    defer path.deinit(sema.gpa);
+    if (!try sema.zCollectChainPath(zir_inst, &path)) return null;
+    try sema.z_call_dependents.append(sema.gpa, .{ .code = @intFromPtr(sema.code.instructions.items(.tag).ptr), .inst = zir_inst });
+    return sema.zReplayNow(path.items);
+}
+
 /// z_fn 提升/重载机制 · 消费层（analyzeBodyInner）：把 resolveInst 标记的
 /// 跨段违规引用（z_cross_seg_use）转成用户可见报错（坑48）。
 fn zMayFailCrossSegmentUse(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!void {
@@ -4219,6 +4422,9 @@ fn zMayFailCrossSegmentUse(sema: *Sema, block: *Block, inst: Zir.Inst.Index) Com
     }
     return sema.fail(block, src, "value (air %{d} {s}, def_seq={any}) used after a suspend point (zir inst {d}, yield_seq {d}) would be lost on resume (it has no frame slot); bind it to a liftable explicit-typed variable declared before the suspend point", .{ @intFromEnum(bad_ai), @tagName(bad_tag), bad_seq, @intFromEnum(inst), sema.z_yield_seq });
 }
+
+/// B3：段区间记录。
+const ZSegRange = struct { start: u32, end: u32 };
 
 /// z_fn 提升/重载机制 · 边界层：对登记为"依赖提升值"的指令逐一重分析，
 /// 把它们的 AIR 输入更新到本段（resume label 之后）的 fresh 槽 load
@@ -22799,12 +23005,19 @@ fn zEmitZLoadTaskRoot(sema: *Sema, block: *Block) CompileError!Air.Inst.Ref {
 /// 依赖重分析）。缺一即触发 Liveness 残留 / 垃圾值 / 坑50 链路问题。
 fn zEnterResumeSegment(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!void {
     sema.z_boundary_seq += 1;
+    // B3：框架发射区间起点（reload 链里的 store 不算用户 store）
+    sema.z_seg_ranges.append(sema.gpa, .{
+        .start = @intCast(sema.air_instructions.len),
+        .end = 0,
+    }) catch unreachable;
     sema.z_frame_arg = try sema.zEmitZLoadFrameRoot(block);
     sema.z_task_arg = try sema.zEmitZLoadTaskRoot(block);
     try sema.deriveZFnFramePointers(block, src);
     try sema.zRedriveLocals(block, src);
     try sema.zReloadUserParams(block, src);
     try sema.zReloadZCallResults(block, src);
+    sema.z_seg_ranges.items[sema.z_seg_ranges.items.len - 1].end =
+        @intCast(sema.air_instructions.len);
 }
 
 /// z_fn 派生层 · 6b 配套：resume label 后重派生 locals 槽指针并覆盖 inst_map。

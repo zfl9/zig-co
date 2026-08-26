@@ -1,7 +1,8 @@
 # tests-fail 分类与清算计划（V65 起点）
 
 > 2026-08-26。原则（用户定）：**架构限制的不做实现；其余全部要实现**，
-> 尤其常用的 Zig 用语/构造式。当前 13 个用例 = A 类 4 + B 类 7 + C 类 2。
+> 尤其常用的 Zig 用语/构造式。原 13 个 = A 类 4 + B 类 7 + C 类 2；
+> **V65 清算完成：B 组 7 个全部转正，余 A 守卫 4 + C 远期 2（tests-fail=6）**。
 
 ## A. 架构限制 / 语言边界 —— 永久 expect-fail（4 个）
 
@@ -16,9 +17,9 @@
 
 间接递归环也走 recursive 同款兜底诊断。
 
-## B. 待实现 —— 近期（原 7 个；B1/B2 已于 V65 转正，余 B3 组 4 个）
+## B. 近期待实现 —— ✅ 全部完成（V65：B2×2 + B1×1 + B3×4 共 7 个转正）
 
-按机制缺口分三组，每组一个改造点：
+原三组机制缺口：
 
 ### ✅ B1 纯值链跨挂起搬运（1 个）——V65 已转正
 - **shadowed-const-cross**（tests/）：根治=跨段检查新增「纯值链搬运」：
@@ -38,17 +39,21 @@
   switch_block_err_union 包装（操作数=z_call → local 类型=错误联合载荷），
   推断提升照常走 locals 槽机制。
 
-### B3 locals 可提升类型集扩展（4 个）
-- **fail-taggedunion-local-cross**：tagged union 整体赋值 + switch。
-  union 不在提升类型集（消息如实列出支持集，但 union 缺席）。
-- **fail-structarray-elem-cross**：`grid[0].x += z_call leaf(10)` 数组
-  元素字段级更新跨挂起（elem_ptr/load 链）。
-- **fail-arraylist-local-cross**：`var list: std.ArrayList(u32)` 显式
-  类型仍被判丢——**泛型实例化类型**不在惰性解算集（phase2 降级）。
-- **fail-locals-generic**：`var b: Box(u32)` 同上根因。
-- 共同方向：①union 进帧布局类型集；②elem_ptr 字段链提升；
-  ③泛型实例化类型的惰性解补全（call 指令入惰性集）或 spawn 期单态化
-  后按具体类型布局。
+### ✅ B3 locals 可提升类型集扩展（4 个）——V65 已全部转正
+四例根治分三路，全部复用「声明期/分析期同函数同判据」的槽对齐原则：
+- **taggedunion-local-cross**（tests/）：zStaticInitTy 新增 `.struct_init`
+  臂（向前窗口找 validate_struct_init_ty 取类型表达式）与 `.array_init`
+  臂（MultiOp 布局 args[0]=类型 ref）→ 推断分配 `var s = St{...}` /
+  `var g = [_]P{...}` 提升进帧。
+- **structarray-elem-cross**（tests/）：跨段检查新增「帧根指针链搬运」：
+  zChainRooted（AIR 链根化检查）+ zCollectChainPath（ZIR 链收集）+
+  zReplayNow（登记+立即重算，链中间指令一并刷新）；load 快照语义保护=
+  zUserStoreBetween（定义点至今无用户 store，框架 reload 区间经
+  z_seg_ranges 跳过）。
+- **arraylist-local-cross + locals-generic**（tests/）：zirTypeInstLazy 的
+  block_comptime 臂遇 call/field_call 结果时官方机制执行子体
+  （makeSubBlock+resolveInlineBody，全 comptime 零运行时 AIR）取类型值
+  ——Box(u32)/std.ArrayList(u32) 等泛型实例化类型进帧。
 
 ## C. 待实现 —— 远期，需 spawn 期单态化（2 个）
 
@@ -72,10 +77,11 @@
 
 ## 清算顺序建议
 
-~~B2 → B1~~（✅ 已完成）；下一批 **B3**（类型集：union 布局 → structarray
-元素链 → 泛型实例化类型惰性解 ×2）→ 报错质量统一打磨 → C 类单独立项。
-每转正一个：移入 tests/ 并在本档登记。
+✅ B 组 7 个全部转正完毕（B2→B1→B3）。剩余：A 类永久守卫 4 +
+C 类远期 2（spawn 期单态化，单独立项）。可选后续：报错质量统一打磨。
 
 ## 进度台账
 - V65-B2 ✅ block-multi-zcall-result、catch-errswitch-cross（9380050a）
-- V65-B1 ✅ shadowed-const-cross（本节）
+- V65-B1 ✅ shadowed-const-cross（9ae6ef11）
+- V65-B3 ✅ taggedunion-local-cross、structarray-elem-cross、
+  arraylist-local-cross、locals-generic（本节）
