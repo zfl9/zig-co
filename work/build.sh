@@ -1,5 +1,27 @@
 #!/bin/bash
 set -e
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PROJ_ROOT="$(dirname "$SCRIPT_DIR")"
+
+# 日志自治落盘（同 build-fast.sh 约定，见 workflow 文档收纳纪律）
+LOG_DIR="$PROJ_ROOT/work/log"; mkdir -p "$LOG_DIR"
+LOG_FILE="$LOG_DIR/build-cmake-$(date +%m%d-%H%M%S).log"
+echo $$ > "$LOG_DIR/build-cmake.pid"
+exec > >(tee "$LOG_FILE") 2>&1
+on_exit() {
+    local rc=$?
+    rm -f "$LOG_DIR/build-cmake.pid"
+    sleep 0.2
+    if grep -q "error:" "$LOG_FILE" 2>/dev/null; then
+        echo "==== 构建失败 · 错误摘要 ===="
+        grep -m8 "error:" "$LOG_FILE" | sed 's/^/  /'
+        echo "  完整日志: $LOG_FILE"
+    else
+        echo "==== 日志: $LOG_FILE ===="
+    fi
+}
+trap on_exit EXIT
+
 cd "$(dirname "$0")/zig-src"
 
 # LLVM 20 前缀自动检测（Arch: /usr/lib/llvm20；Ubuntu/WSL2: /usr/lib/llvm-20）

@@ -10,9 +10,11 @@
 #       无需重建 zig2 本身。
 #
 # 用法: build-fast.sh [llvm|native]
-#   后台标准用法（日志/pid 统一落 work/log/，禁止散落 work 根或 /tmp）：
-#     nohup ./work/build-fast.sh > work/log/build-fast.log 2>&1 & echo $! > work/log/build-fast.pid
-#   等待: while kill -0 $(cat work/log/build-fast.pid); do sleep 15; done
+#   日志自治: 全程输出留档 work/log/build-fast-<mode>-<时间戳>.log（latest 符号
+#   链接指向最新），退出时自动展示错误摘要；无需手动重定向。后台运行:
+#     nohup ./work/build-fast.sh > /dev/null 2>&1 &
+#   等待: while kill -0 $(cat work/log/build-fast-<mode>.pid); do sleep 15; done
+#   （或直接轮询 work/log/build-fast-latest.log 尾部看进度）
 #   llvm (默认)   : -Denable-llvm → 输出 build/stage3（LLVM 用户后端）
 #       z 的 x86_64 自研后端 + 可选 -fllvm LLVM 后端。日常迭代唯一主力。
 #       （原 llvmgen 模式已移除：stage3 功能完全覆盖它，增量更快 ~4m vs ~6m）
@@ -43,6 +45,33 @@ case "$MODE" in
     native)  PREFIX=build/stage3-native;     EXTRA="";;
     *) echo "usage: build-fast.sh [llvm|native]"; exit 1;;
 esac
+
+# ── 日志自治落盘（work/log/ 收纳纪律）：无需调用者手动重定向 ──
+# 终端实时输出照旧（tee 双写），同时全文留档；退出时自动展示错误摘要。
+# pid 文件供后台轮询: while kill -0 $(cat work/log/build-fast-$MODE.pid); do sleep 15; done
+LOG_DIR="$PROJ_ROOT/work/log"; mkdir -p "$LOG_DIR"
+LOG_FILE="$LOG_DIR/build-fast-$MODE-$(date +%m%d-%H%M%S).log"
+PID_FILE="$LOG_DIR/build-fast-$MODE.pid"
+LATEST="$LOG_DIR/build-fast-latest.log"
+echo $$ > "$PID_FILE"
+ln -sf "$(basename "$LOG_FILE")" "$LATEST"
+exec > >(tee "$LOG_FILE") 2>&1
+on_exit() {
+    local rc=$?
+    rm -f "$PID_FILE"
+    sleep 0.2   # 等 tee 刷盘
+    if grep -q "error:" "$LOG_FILE" 2>/dev/null; then
+        echo ""
+        echo "==== 构建失败 · 错误摘要 ===="
+        grep -m8 "error:" "$LOG_FILE" | sed 's/^/  /'
+        echo "  完整日志: $LOG_FILE"
+    elif [ "$rc" -eq 0 ] && grep -q BUILD_DONE "$LOG_FILE"; then
+        echo "==== 构建成功 · 日志: $LOG_FILE ===="
+    else
+        echo "==== 异常退出 rc=$rc · 日志: $LOG_FILE ===="
+    fi
+}
+trap on_exit EXIT
 # 并行度统一 -j6（实测 -j6/-j16 无差异，瓶颈是单文件重分析+链接；
 # -j6 对 8-16G 内存机器更友好）
 

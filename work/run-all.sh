@@ -45,6 +45,19 @@ match_name() {
 }
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJ_ROOT="$(dirname "$SCRIPT_DIR")"
+
+# ── 日志自治落盘（work/log/ 收纳纪律）：无需调用者手动重定向 ──
+# 全程输出留档 work/log/run-all-<backend>-<时间戳>.log，终端实时显示不变；
+# pid 文件供后台轮询: while kill -0 $(cat work/log/run-all-<tag>.pid); do sleep 15; done
+BACKEND_TAG=x86_64; [ "${LLVM_MODE:-0}" = 1 ] && BACKEND_TAG=llvm
+LOG_DIR="$PROJ_ROOT/work/log"; mkdir -p "$LOG_DIR"
+LOG_FILE="$LOG_DIR/run-all-$BACKEND_TAG-$(date +%m%d-%H%M%S).log"
+PID_FILE="$LOG_DIR/run-all-$BACKEND_TAG.pid"
+echo $$ > "$PID_FILE"
+ln -sf "$(basename "$LOG_FILE")" "$LOG_DIR/run-all-latest.log"
+exec > >(tee "$LOG_FILE") 2>&1
+trap 'rm -f "$PID_FILE"; sleep 0.2' EXIT
+
 case "$LLVM_MODE" in
     1)
         Z_BASE="$PROJ_ROOT/work/zig-src/build/stage3/bin/zig"
@@ -225,6 +238,7 @@ while [ "$idx" -lt "$total" ]; do
             kind=$(classify "$line")
             CNT[$kind]=$((CNT[$kind]+1))
             name=$(echo "$line" | awk '{print $2}')
+            name="${name%:}"   # 去掉 verdict 行粘连的冒号（详情直出靠它匹配日志文件名）
             case "$kind" in
                 fail) FAILED+=("$name") ;;
                 abort) ABORTED+=("$name") ;;
@@ -248,8 +262,40 @@ echo ""
 echo "工作目录(日志): $RUN_DIR"
 echo "==== 结果汇总 ===="
 echo "pass=${CNT[pass]} fail=${CNT[fail]} tests-fail_abort=${CNT[abort]}"
+
+# 失败用例错误详情直出：编译错→ error: 行；运行失败→ 输出尾部；
+# 免去逐个翻 RUN_DIR 日志（日志本体仍全量保留在 RUN_DIR）。
+show_detail() {
+    local n="$1" base f
+    base="${n%(expect-fail)}"; base="${base%(无判定输出)}"
+    for f in "$RUN_DIR/t_${base}.c.log" "$RUN_DIR/tf_${base}.log"; do
+        [ -f "$f" ] || continue
+        if grep -q "error:" "$f" 2>/dev/null; then
+            echo "  ▸ $n — 编译错误 (${f#$PROJ_ROOT/}) :"
+            grep -m3 "error:" "$f" | sed 's/^/      /'
+            return
+        fi
+    done
+    f="$RUN_DIR/t_${base}.r.log"
+    if [ -s "$f" ]; then
+        echo "  ▸ $n — 运行输出尾部 (${f#$PROJ_ROOT/}) :"
+        tail -3 "$f" | sed 's/^/      /'
+    else
+        echo "  ▸ $n — 详情见 $RUN_DIR/"
+    fi
+}
+if [ ${#FAILED[@]} -gt 0 ] || [ ${#ABORTED[@]} -gt 0 ]; then
+    echo "---- 失败详情 ----"
+    for n in "${FAILED[@]}"; do show_detail "$n"; done
+    for n in "${ABORTED[@]}"; do
+        base="${n%(expect-fail)}"
+        echo "  ▸ $n — 编译器崩溃栈尾部 (t_${base}.c.log):"
+        tail -5 "$RUN_DIR/t_${base}.c.log" 2>/dev/null | sed 's/^/      /'
+    done
+fi
 [ ${#FAILED[@]} -gt 0 ] && echo "failed: ${FAILED[*]}"
 [ ${#ABORTED[@]} -gt 0 ] && echo "abort_compiler: ${ABORTED[*]}"
+echo "矩阵日志: $LOG_FILE"
 # 显式退出码：0=全绿；1=有用例失败/编译器 abort。（此前脚本以末尾 [ ] 表达式
 # 的返回值收尾——全绿时恰好为假 → rc=1，曾造成「全绿却 rc!=0」的误读。）
 if [ ${#FAILED[@]} -gt 0 ] || [ ${#ABORTED[@]} -gt 0 ]; then

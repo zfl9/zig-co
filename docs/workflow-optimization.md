@@ -142,7 +142,9 @@ work/ztest.sh <file.zig> --release   # ReleaseFast
    **work/ 目录布局**:
    | 目录 | 用途 | gitignore |
    |---|---|---|
-   | work/log/ | 后台任务日志+pid(标准用法: nohup ./work/build-fast.sh > work/log/build-fast.log 2>&1 & echo $! > work/log/build-fast.pid) | 内容忽略 |
+   | work/log/ | **脚本自治落盘**：build-fast/run-all/build-cmake 内部 tee 写入
+     （<名>-<模式>-<时间戳>.log + latest 链接 + <名>-<模式>.pid 轮询句柄），
+     退出自动展示错误摘要；调用者无需手动重定向 | 内容忽略 |
    | work/tmp/ | 链接临时/手动实验(TMPDIR,脚本自动清 6h+) | 整目录 |
    | work/run/ | 矩阵/ztest 运行产物(每实例 zrun_<pid>/ 子目录) | 整目录 |
    | work/diag/ | 编译器诊断插桩输出 | 整目录 |
