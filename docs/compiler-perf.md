@@ -32,7 +32,7 @@
 cd work/zig-src
 nohup build/zig2 build --prefix build/stage3-llvmgen --zig-lib-dir lib \
     -Dversion-string=0.15.2 -Dconfig_h=build/config.h -Dno-langref \
-    -j16 -Doptimize=Debug -Duse-llvm > ../build-llvmgen2.log 2>&1 &
+    -j16 -Doptimize=Debug -Duse-llvm > ../log/build-llvmgen2.log 2>&1 &
 ```
 
 - 关键：`-Duse-llvm` → zig2 用 **LLVM 后端生成** stage3/zig 二进制本身

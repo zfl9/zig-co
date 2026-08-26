@@ -139,6 +139,14 @@ work/ztest.sh <file.zig> --release   # ReleaseFast
    .zig-cache、.zig-global-cache 等,见根 .gitignore)
 2. **默认落点 `work/tmp/`**:build-fast.sh/run-all.sh 已 export TMPDIR 指向它,
    手动实验也优先用它;run-all.sh 产物落 work/run/,诊断落 work/diag/
+   **work/ 目录布局**:
+   | 目录 | 用途 | gitignore |
+   |---|---|---|
+   | work/log/ | 后台任务日志+pid(标准用法: nohup ./work/build-fast.sh > work/log/build-fast.log 2>&1 & echo $! > work/log/build-fast.pid) | 内容忽略 |
+   | work/tmp/ | 链接临时/手动实验(TMPDIR,脚本自动清 6h+) | 整目录 |
+   | work/run/ | 矩阵/ztest 运行产物(每实例 zrun_<pid>/ 子目录) | 整目录 |
+   | work/diag/ | 编译器诊断插桩输出 | 整目录 |
+   work 根下禁止新建散件(*.log/*.pid/*.txt 一律进上述子目录)
 3. **缓存收拢项目根**:`.zig-cache` + `.zig-global-cache`(run-all.sh 版本戳
    守卫+预算制自动管理);绝不使用默认 ~/.cache/zig(同名版本串撞键假编译)
 4. `/tmp/zig-co/` 仅作最后兑底(如工具强制要求 /tmp 绝对路径),一键清理

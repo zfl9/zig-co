@@ -10,6 +10,9 @@
 #       无需重建 zig2 本身。
 #
 # 用法: build-fast.sh [llvm|native]
+#   后台标准用法（日志/pid 统一落 work/log/，禁止散落 work 根或 /tmp）：
+#     nohup ./work/build-fast.sh > work/log/build-fast.log 2>&1 & echo $! > work/log/build-fast.pid
+#   等待: while kill -0 $(cat work/log/build-fast.pid); do sleep 15; done
 #   llvm (默认)   : -Denable-llvm → 输出 build/stage3（LLVM 用户后端）
 #       z 的 x86_64 自研后端 + 可选 -fllvm LLVM 后端。日常迭代唯一主力。
 #       （原 llvmgen 模式已移除：stage3 功能完全覆盖它，增量更快 ~4m vs ~6m）
