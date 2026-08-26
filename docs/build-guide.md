@@ -219,9 +219,10 @@ work/build.pid    # 后台 PID
 
 ## 临时文件规约
 
-- 一切临时产物（诊断日志、探针二进制、实验源码）**不写 /tmp 根目录**，统一放
-  `/tmp/zig-co/` 下——需要时 `rm -rf /tmp/zig-co` 一键清空
-- 能进项目目录的优先项目目录：矩阵产物 `work/run/`、链接临时 `work/tmp/`、
-  构建日志 `work/*.log`、诊断 `work/diag/`
+- **非必要不使用 /tmp**：临时产物（诊断日志、探针二进制、实验源码）一律落
+  项目内——默认 `work/tmp/`，矩阵产物 `work/run/`、诊断 `work/diag/`；
+  完整规约见 docs/workflow-optimization.md「工作文件收纳纪律」
+- `/tmp/zig-co/` 仅作最后兑底（工具强制 /tmp 绝对路径时），一键清空
+  `rm -rf /tmp/zig-co`；禁止在 /tmp 根下新建散件
 - 测试缓存：`.zig-cache/` 与 `.zig-global-cache/`（项目根，run-all.sh 自动管理，
   版本戳守卫 + 预算制）；绝不使用默认 `~/.cache/zig`（与系统标准 zig 撞键）

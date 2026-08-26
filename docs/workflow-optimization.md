@@ -129,13 +129,19 @@ work/ztest.sh <file.zig> --release   # ReleaseFast
 - 日常主力 = llvmgen(stage3-llvmgen/bin/zig):LLVM 生成自身 + 自研用户后端,
   编译用户代码 3.05s(native 9.4s),见 docs/compiler-perf.md
 
-## /tmp 纪律（2026-08-26 收敛约定）
+## 工作文件收纳纪律（2026-08-26 定稿，家/公司双环境同步场景）
 
-背景:/tmp(tmpfs)曾堆积 1688 项/16G zig-co 调试产物(探针 zig、构建/矩阵日志、
-gdb 脚本、缓存目录、dump),与系统共享容量且难清理。已全量清空并固化规约:
+背景:本项目在 WSL2(家)与公司机之间靠 git 互相同步进度;/tmp(tmpfs)曾堆积
+1688 项/16G 调试产物且跨机不可见、难清理。定稿如下:
 
-- **一切 zig-co 临时产物只允许放 `/tmp/zig-co/`** ——一键清理 `rm -rf /tmp/zig-co/*`
-- 构建/回归优先用项目内 `work/tmp`(build-fast.sh/run-all.sh 已 export TMPDIR)
-- ztest.sh 兜底输出目录已改 `/tmp/zig-co`
-- 探针用例价值甄别后转正 tests//tests-fail/,不留散件;/tmp 根下禁止新建文件
-- 编译器源码不得硬编码 /tmp 路径(诊断插桩已全部清除)
+1. **非必要不使用 /tmp**。临时文件一律落项目内目录——随仓库同步、可管理、
+   可清理;必要目录已 gitignore(work/tmp、work/run、work/diag、work/*.log、
+   .zig-cache、.zig-global-cache 等,见根 .gitignore)
+2. **默认落点 `work/tmp/`**:build-fast.sh/run-all.sh 已 export TMPDIR 指向它,
+   手动实验也优先用它;run-all.sh 产物落 work/run/,诊断落 work/diag/
+3. **缓存收拢项目根**:`.zig-cache` + `.zig-global-cache`(run-all.sh 版本戳
+   守卫+预算制自动管理);绝不使用默认 ~/.cache/zig(同名版本串撞键假编译)
+4. `/tmp/zig-co/` 仅作最后兑底(如工具强制要求 /tmp 绝对路径),一键清理
+   `rm -rf /tmp/zig-co/*`;禁止在 /tmp 根下新建散件
+5. 编译器源码不得硬编码任何临时路径;历史 session/handoff 文档中出现的
+   /tmp 命令为当时实录,现行操作一律按本规约
