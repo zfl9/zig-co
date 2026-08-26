@@ -16,16 +16,18 @@
 
 间接递归环也走 recursive 同款兜底诊断。
 
-## B. 待实现 —— 近期（7 个，全是常用构造式）
+## B. 待实现 —— 近期（原 7 个；B1/B2 已于 V65 转正，余 B3 组 4 个）
 
 按机制缺口分三组，每组一个改造点：
 
-### B1 纯值链跨挂起提升（1 个）
-- **fail-shadowed-const-cross**：`const w = v + 10` 纯计算 const 跨挂起。
-  M2.5 只提升了「z_call 直接结果」；普通纯值链（add/sub 等，无调用）
-  尚未纳入 promote 扫描。现报错：`air %22 add_safe would be lost`。
-  方向：scanZCallPromotions 的候选集从「call」扩到「纯值指令闭包」，
-  或分析期对这些 const 补帧槽。
+### ✅ B1 纯值链跨挂起搬运（1 个）——V65 已转正
+- **shadowed-const-cross**（tests/）：根治=跨段检查新增「纯值链搬运」：
+  zAirPureRecomputable（AIR 算术/比较/位运算白名单）+ zPureChainReplayable
+  （ZIR 操作数闭包=参数/常量/帧槽指针，遇 call/load/未知即拒）→ 登记定义
+  指令后**立即在当前段重算**并经 zCheckCrossSegmentUse 返回替换值——
+  消费者当场拿到活值。z_cur_block 字段补齐 resolveInst 链路缺失的块上下文。
+- 教训：首版只登记不重算、靠消费者连带登记补救 → stale 值漏网
+  （ZFN dead-track block）；立即重算是正解。
 
 ### ✅ B2 复合形态 z_call 结果提升（2 个）——V65 已转正
 - **block-multi-zcall-result**（tests/）：根治=①值块登记判据从单维
@@ -70,6 +72,10 @@
 
 ## 清算顺序建议
 
-B2（2 个，复用 M2.5 提升基建，改动面小）→ B1（纯值链）→ B3（类型集，
-union→元素链→泛型解算）→ 报错质量统一打磨 → C 类单独立项。
+~~B2 → B1~~（✅ 已完成）；下一批 **B3**（类型集：union 布局 → structarray
+元素链 → 泛型实例化类型惰性解 ×2）→ 报错质量统一打磨 → C 类单独立项。
 每转正一个：移入 tests/ 并在本档登记。
+
+## 进度台账
+- V65-B2 ✅ block-multi-zcall-result、catch-errswitch-cross（9380050a）
+- V65-B1 ✅ shadowed-const-cross（本节）

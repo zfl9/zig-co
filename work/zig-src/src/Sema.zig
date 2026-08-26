@@ -247,6 +247,9 @@ z_reanalyzing: bool = false,
     // 命中新块；否则登记仅在后续边界重放（单挂起点场景边界已过→旧块残留
     // → codegen 死值崩）。消费点=analyzeBodyInner 步进。
     z_reanalyze_now: bool = false,
+    /// B1：当前分析的 Block（analyzeBodyInner 进出保存/恢复）——跨段检查
+    /// 的立即重算需要块上下文（resolveInst 调用链不携带 block）。
+    z_cur_block: ?*Block = null,
     // z_fn: 跨段拒绝（zMayFailCrossSegmentUse 的 fail）标记——重分析路径
     // （zReanalyzeDependents）的 catch 对普通 AnalysisFail（上下文漂移）吞掉
     // 跳过，但【z 的跨段拒绝】必须传播（否则拒绝被吞→编译继续→codegen
@@ -2734,6 +2737,10 @@ fn analyzeBodyInner(
     const tags = sema.code.instructions.items(.tag);
     const datas = sema.code.instructions.items(.data);
 
+    const prev_z_block = sema.z_cur_block;
+    sema.z_cur_block = block;
+    defer sema.z_cur_block = prev_z_block;
+
     var crash_info = crash_report.prepAnalyzeBody(sema, block, body);
     crash_info.push();
     defer crash_info.pop();
@@ -3642,7 +3649,10 @@ pub fn resolveInst(sema: *Sema, zir_ref: Zir.Inst.Ref) !Air.Inst.Ref {
         // inst_map entries were redirected to fresh reloads defined in the
         // current segment). Unregistered defs (z infra instructions) are
         // also exempt.
-        try sema.zCheckCrossSegmentUse(i, air_inst);
+        if (try sema.zCheckCrossSegmentUse(i, air_inst)) |fresh| {
+            sema.zNotePromotedResolve(fresh);
+            return fresh;
+        }
         sema.zNotePromotedResolve(air_inst);
         return air_inst;
     }
@@ -3783,31 +3793,31 @@ fn zRegisterFrameLoadReload(sema: *Sema, inst: Zir.Inst.Index, ptr: Air.Inst.Ref
 /// 无恢复机制（生产者是死指令），继续用会读到垃圾（x86_64 曾 genSetReg panic）。
 /// 注意：框架层豁免由 zReloadZCallResults（载荷）/帧槽 prologue 派生承载，
 /// 与依赖表登记（zRegisterDependent）共同构成"有恢复机制"的闭包。
-fn zCheckCrossSegmentUse(sema: *Sema, zir_inst: Zir.Inst.Index, air_inst: Air.Inst.Ref) CompileError!void {
-    if (!sema.func_is_z_fn or sema.z_yield_seq == 0 or sema.z_reanalyzing) return;
+fn zCheckCrossSegmentUse(sema: *Sema, zir_inst: Zir.Inst.Index, air_inst: Air.Inst.Ref) CompileError!?Air.Inst.Ref {
+    if (!sema.func_is_z_fn or sema.z_yield_seq == 0 or sema.z_reanalyzing) return null;
     // 有重载承载的 ZIR 引用（帧槽 load / ref-copy）放行：其 inst_map 值虽
     // def 于旧段，但每个边界 zReloadZCallResults 会现发新链覆盖——下游
     // 引用最终落在段内活值上（ref-copy 现场 AstGen 对 `p.f` lvalue 基础
     // 发 .ref(param)，其 allocCopy 无 seq 登记，曾误拒）。
-    if (sema.z_call_result_reloads.contains(zir_inst)) return;
-    if (sema.z_cross_seg_use != null) return;
-    const ai = air_inst.toIndex() orelse return;
+    if (sema.z_call_result_reloads.contains(zir_inst)) return null;
+    if (sema.z_cross_seg_use != null) return null;
+    const ai = air_inst.toIndex() orelse return null;
     const tag = sema.air_instructions.items(.tag)[@intFromEnum(ai)];
-    if (tag == .arg) return;
-    if (std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, air_inst) != null) return;
+    if (tag == .arg) return null;
+    if (std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, air_inst) != null) return null;
     const is_frame_load = blk: {
         const operand = if (tag == .load) sema.air_instructions.items(.data)[@intFromEnum(ai)].ty_op.operand else null;
         break :blk operand != null and
             (std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, operand.?) != null or
             sema.z_frame_slot_ptrs.contains(operand.?));
     };
-    if (is_frame_load) return;
-    if (sema.zCallCurContains(air_inst)) return;
+    if (is_frame_load) return null;
+    if (sema.zCallCurContains(air_inst)) return null;
     // 值可恢复豁免：被引用值本身是依赖链（依赖表内指令的当前值）——该指令
     // 在后续边界被重放（新段 def），其值是安全的（坑 48 链传递性）。
-    if (sema.zIsDependentValue(air_inst)) return;
+    if (sema.zIsDependentValue(air_inst)) return null;
     for (sema.z_call_dependents.items) |dep| {
-        if (dep.inst == zir_inst) return;
+        if (dep.inst == zir_inst) return null;
     }
     if (sema.z_inst_seq.get(ai)) |def_seq| {
         if (def_seq < sema.z_yield_seq) {
@@ -3823,12 +3833,37 @@ fn zCheckCrossSegmentUse(sema: *Sema, zir_inst: Zir.Inst.Index, air_inst: Air.In
                 {
                     try sema.z_call_dependents.append(sema.gpa, .{ .code = @intFromPtr(sema.code.instructions.items(.tag).ptr), .inst = zir_inst });
                     sema.z_reanalyze_now = true; // 使用点立即重分析（块搬运到当前段）
-                    return; // 已登记：重分析承载搬运，不再拦
+                    return null; // 已登记：重分析承载搬运，不再拦
                 }
+            }
+            // B1：纯值链跨段搬运——纯算术/比较/位运算值可由重放【纯重算】
+            // （操作数闭包=参数/常量/帧槽指针，无调用无内存读）。登记定义指
+            // 令为依赖后**立即在当前段重算**并把新鲜值交回 resolveInst——
+            // 消费者当场拿到活值，不再依赖"消费者连带登记"的间接机制
+            // （fail-shadowed-const-cross 的 const w = v + 10）。
+            else if (zAirPureRecomputable(tag) and try sema.zPureChainReplayable(zir_inst)) {
+                try sema.z_call_dependents.append(sema.gpa, .{ .code = @intFromPtr(sema.code.instructions.items(.tag).ptr), .inst = zir_inst });
+                // 立即重算：z_reanalyzing 抑制嵌套 zReanalyzeDependents（防递归），
+                // 与 zReanalyzeDependents 同款 AnalysisFail 容忍（首析已成功，
+                // 重算失败=上下文漂移，保留原值）。
+                const blk2 = sema.z_cur_block orelse return error.AnalysisFail;
+                sema.z_reanalyzing = true;
+                sema.analyzeBodyInner(blk2, &.{zir_inst}) catch |err| switch (err) {
+                    error.AnalysisFail => {
+                        if (sema.err) |em| {
+                            em.destroy(sema.gpa);
+                            sema.err = null;
+                        }
+                    },
+                    else => |e| return e,
+                };
+                sema.z_reanalyzing = false;
+                return sema.inst_map.get(zir_inst);
             }
             sema.z_cross_seg_use = ai;
         }
     }
+    return null;
 }
 
 /// z_fn 提升/重载机制 · 消费层（resolveInst）：命中提升值（当前段 reloads 的
@@ -4108,6 +4143,60 @@ fn zBlockHasEscapingBreak(sema: *Sema, inst: Zir.Inst.Index) CompileError!bool {
         }
     }.cb);
     return found;
+}
+
+/// B1：AIR 层「纯可重算」标签白名单——这些值的定义指令重放时只做算术/
+/// 比较/位运算，无副作用、无内存读。
+fn zAirPureRecomputable(tag: Air.Inst.Tag) bool {
+    return switch (tag) {
+        .add, .add_safe, .add_optimized, .add_wrap, .add_sat,
+        .sub, .sub_safe, .sub_optimized, .sub_wrap, .sub_sat,
+        .mul, .mul_safe, .mul_optimized, .mul_wrap, .mul_sat,
+        .div_trunc, .div_trunc_optimized, .div_floor, .div_floor_optimized,
+        .div_exact, .div_exact_optimized, .rem, .rem_optimized, .mod, .mod_optimized,
+        .bit_and, .bit_or, .xor, .shl, .shr, .shl_exact, .shr_exact,
+        .cmp_eq, .cmp_neq, .cmp_lt, .cmp_lte, .cmp_gt, .cmp_gte,
+        .is_null, .is_non_null, .is_null_ptr, .is_non_null_ptr,
+        .not, .bitcast, .trunc => true,
+        else => false,
+    };
+}
+
+/// B1：ZIR 侧操作数闭包检查——定义指令的重放是否只依赖【参数/编译期常量/
+/// 帧槽局部】。沿操作数树递归；遇到任何 call/load/未知形态 → 不安全
+/// （重放会双执行副作用或复用旧段死值），返回 false 落回拒绝路径。
+fn zPureChainReplayable(sema: *Sema, def_zir: Zir.Inst.Index) CompileError!bool {
+    const code = &sema.code;
+    const tags = code.instructions.items(.tag);
+    const datas = code.instructions.items(.data);
+    var stack: std.ArrayListUnmanaged(Zir.Inst.Index) = .empty;
+    defer stack.deinit(sema.gpa);
+    try stack.append(sema.gpa, def_zir);
+    while (stack.pop()) |cur| {
+        const t = tags[@intFromEnum(cur)];
+        switch (t) {
+            // 叶子：参数（边界重载）、提升局部槽指针、声明引用（解析为常量）
+            .param, .alloc, .alloc_mut, .decl_val => {},
+            // 字面量叶子（AIR 解析为无下标常量 ref）
+            .int, .float => {},
+            // 二元运算：pl_node + Bin{lhs,rhs}
+            .add, .sub, .mul, .div, .rem, .shl, .shr, .bit_and, .bit_or, .xor,
+            .cmp_eq, .cmp_neq, .cmp_lt, .cmp_lte, .cmp_gt, .cmp_gte => {
+                const pd = datas[@intFromEnum(cur)].pl_node;
+                const bin = code.extraData(Zir.Inst.Bin, pd.payload_index).data;
+                if (bin.lhs.toIndex()) |x| try stack.append(sema.gpa, x);
+                if (bin.rhs.toIndex()) |x| try stack.append(sema.gpa, x);
+            },
+            // 类型转换包裹：pl_node + As{dest_type,operand}
+            .as_node, .as_shift_operand => {
+                const pd = datas[@intFromEnum(cur)].pl_node;
+                const as = code.extraData(Zir.Inst.As, pd.payload_index).data;
+                if (as.operand.toIndex()) |x| try stack.append(sema.gpa, x);
+            },
+            else => return false,
+        }
+    }
+    return true;
 }
 
 /// z_fn 提升/重载机制 · 消费层（analyzeBodyInner）：把 resolveInst 标记的
