@@ -2419,3 +2419,10 @@ zWalkBodyInsts 原先不下钻 → 嵌在任意调用实参里的 z_call 对声�
 - 待办：其余 6 个 tests-fail 用例审查（catch-errswitch/shadowed-const/
   block-multi-zcall 预期可转正；arraylist/taggedunion/structarray 待判）、
   错误消息准确性优化
+
+### 规约：临时文件收敛（2026-08-26 补）
+- **一切临时产物不写 /tmp 根目录**，统一放 `/tmp/zig-co/` 下（一键清理：
+  `rm -rf /tmp/zig-co`）；诊断日志、临时探针二进制同理
+- 项目内已有更优去处时优先项目目录（work/run、work/tmp、work/diag）；
+  /tmp 仅用于不想落仓库的短命调试物
+- 曾有 680 个散乱残留把 tmpfs 写满致矩阵静默假失败——已全量清理并立此规约

@@ -213,4 +213,15 @@ work/build.pid    # 后台 PID
   native;
   LLVM-gen 编译用户代码 3.05s vs native 9.4s(快 ~3 倍,见 docs/compiler-perf.md)
 - 测试循环:ast-check(0.03s) → -fno-emit-bin 编译验证(~3s) → build-exe 运行
-- 日常不清 ~/.cache/zig(编译器哈希自动失效)
+- ~~日常不清 ~/.cache/zig(编译器哈希自动失效)~~ → **已废弃（V64 教训）**：
+  manifest 以版本串为键而非二进制哈希，同名版本串跨编译器撞键曾致假编译
+  错；现一律用项目根 .zig-cache/.zig-global-cache（run-all.sh 自动管理）
+
+## 临时文件规约
+
+- 一切临时产物（诊断日志、探针二进制、实验源码）**不写 /tmp 根目录**，统一放
+  `/tmp/zig-co/` 下——需要时 `rm -rf /tmp/zig-co` 一键清空
+- 能进项目目录的优先项目目录：矩阵产物 `work/run/`、链接临时 `work/tmp/`、
+  构建日志 `work/*.log`、诊断 `work/diag/`
+- 测试缓存：`.zig-cache/` 与 `.zig-global-cache/`（项目根，run-all.sh 自动管理，
+  版本戳守卫 + 预算制）；绝不使用默认 `~/.cache/zig`（与系统标准 zig 撞键）
