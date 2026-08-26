@@ -250,3 +250,9 @@ echo "==== 结果汇总 ===="
 echo "pass=${CNT[pass]} fail=${CNT[fail]} tests-fail_abort=${CNT[abort]}"
 [ ${#FAILED[@]} -gt 0 ] && echo "failed: ${FAILED[*]}"
 [ ${#ABORTED[@]} -gt 0 ] && echo "abort_compiler: ${ABORTED[*]}"
+# 显式退出码：0=全绿；1=有用例失败/编译器 abort。（此前脚本以末尾 [ ] 表达式
+# 的返回值收尾——全绿时恰好为假 → rc=1，曾造成「全绿却 rc!=0」的误读。）
+if [ ${#FAILED[@]} -gt 0 ] || [ ${#ABORTED[@]} -gt 0 ]; then
+    exit 1
+fi
+exit 0

@@ -2456,3 +2456,14 @@ zWalkBodyInsts 原先不下钻 → 嵌在任意调用实参里的 z_call 对声�
 - 项目内已有更优去处时优先项目目录（work/run、work/tmp、work/diag）；
   /tmp 仅用于不想落仓库的短命调试物
 - 曾有 680 个散乱残留把 tmpfs 写满致矩阵静默假失败——已全量清理并立此规约
+
+## V66 报错质量统一打磨 ✅（2026-08-26 晚，commit 72c2b0d5）
+- zInstSrc 重写（tag→use-site 坐标全家族映射）；z_boundary_src 三坐标 note；
+  跨段拒绝按链根分类消息；@spawn/z_call 家族措辞；type/comptime 参数守卫去歧义
+- 双矩阵 ×2 各 150/150 全绿
+- tests-bug 新增 snapshot-load-mid-mutation（预存缺陷实证：stash 后 HEAD 复现同错值，
+  9009≠5009 静默错值；机制自 B2/B3 依赖重放即有）
+- run-all.sh 全绿 rc=1 假象修复（显式 exit 0/1）
+- V66.5 快照代际溯源守卫立项：设计定稿 + WIP 补丁存档 docs/wip-v66.5-snapshot-guard.patch
+  （未决：zInstSrc str_tok/un_node 族崩、登记点判据、窗口起点取 orig_def_seq——
+  详见 docs/handoff-20260826-evening.md）
