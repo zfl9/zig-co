@@ -128,3 +128,14 @@ work/ztest.sh <file.zig> --release   # ReleaseFast
   - 用 LLVM 版跑 tests/:用户代码走 LLVM 后端(blockaddress + indirectbr)
 - 日常主力 = llvmgen(stage3-llvmgen/bin/zig):LLVM 生成自身 + 自研用户后端,
   编译用户代码 3.05s(native 9.4s),见 docs/compiler-perf.md
+
+## /tmp 纪律（2026-08-26 收敛约定）
+
+背景:/tmp(tmpfs)曾堆积 1688 项/16G zig-co 调试产物(探针 zig、构建/矩阵日志、
+gdb 脚本、缓存目录、dump),与系统共享容量且难清理。已全量清空并固化规约:
+
+- **一切 zig-co 临时产物只允许放 `/tmp/zig-co/`** ——一键清理 `rm -rf /tmp/zig-co/*`
+- 构建/回归优先用项目内 `work/tmp`(build-fast.sh/run-all.sh 已 export TMPDIR)
+- ztest.sh 兜底输出目录已改 `/tmp/zig-co`
+- 探针用例价值甄别后转正 tests//tests-fail/,不留散件;/tmp 根下禁止新建文件
+- 编译器源码不得硬编码 /tmp 路径(诊断插桩已全部清除)
