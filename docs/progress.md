@@ -2340,3 +2340,29 @@ zWalkBodyInsts 原先不下钻 → 嵌在任意调用实参里的 z_call 对声�
 - ④ 按需 spill（帧最小化）：真正跨暂停点的 locals 才提升
 - 递归 z_fn 设计小抄：children 精准间接化（只对构成环的目标改指针形态）
 - F1 事件系统（P0）、F2 帧释放
+
+---
+
+## V64（WIP，交接中）：tests-fail 清算轮——普通 const-call 结果提升
+
+> 交接文档：docs/handoff-20260826-morning.md（含精确断点与续接步骤）
+> 状态：普通 const-call 提升机制已实现 90%（scan 侧全通、分析期接入点未命中），
+> WIP 提交。回公司从 handoff 文档"当前卡点"节继续。
+
+### 已落定
+- tests-bug 4 个已修复滞留用例转正 tests/（inlinefor-zcall、
+  labeled-block-break-zcall、zcall-arg-valuesibling、slice-fill-cross-suspend）
+- 递归 z_fn 前置拦截：scanZCallTargets 内直接自递归专门诊断（替代通用
+  "dependency loop detected"），已验证生效；间接环仍走通用兜底
+- tests-fail 14 用例分类：架构级保留 7 / 转正中 1（plain-call-cross-suspend）/
+  待审查 6
+- 普通 const-call 提升（M2.5）：AstGen 对局部 const 不生成 alloc（纯值绑定
+  call+validate_const），无法走槽机制 → scanZCallPromotions 扩展识别该形态，
+  结果存 locals 尾部提升槽（pj 与 z_call 提升统一编号），zirCall 尾部接入
+  zPromotePlainCallResult。Zcu 新表 z_fn_promoted_calls。
+- var x = plain_call() 的 inferred 提升同步打通（zInferredLiftTy 扩展）
+
+### 待办（公司续）
+- zPromotePlainCallResult 接入点调试（diag 显示 scan 全通但分析期未命中）
+- fail-cross-suspend-plain-fn 转正 + 其余 6 用例审查转正
+- 错误消息准确性优化；diag 插桩清理；双矩阵回归

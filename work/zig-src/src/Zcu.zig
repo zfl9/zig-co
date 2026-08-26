@@ -77,6 +77,8 @@ z_fn_local_tys: std.AutoHashMapUnmanaged(u32, []const InternPool.Index) = .empty
 /// 尾部追加槽 l{n_locals+j}；原独立 z_results 槽已并入 locals).
 /// Set at declaration analysis, consumed by synthesizeZFnFrameType.
 z_fn_promoted_tys: std.AutoHashMapUnmanaged(u32, []const InternPool.Index) = .empty,
+/// func_tracked -> 普通 const-call 提升表（ZIR call inst -> 尾部提升槽序号 pj）。
+z_fn_promoted_calls: std.AutoHashMapUnmanaged(u32, std.AutoHashMapUnmanaged(u32, u32)) = .empty,
 /// func_tracked -> ZIR-body indices of the z_calls whose results are
 /// promoted (see z_fn_promoted_tys). Consumed by zirZCall.
 z_fn_promoted_zcalls: std.AutoHashMapUnmanaged(u32, []const u32) = .empty,
@@ -2848,6 +2850,11 @@ pub fn deinit(zcu: *Zcu) void {
             while (it.next()) |entry| gpa.free(entry.value_ptr.*);
         }
         zcu.z_fn_promoted_zcalls.deinit(gpa);
+        {
+            var it = zcu.z_fn_promoted_calls.iterator();
+            while (it.next()) |entry| entry.value_ptr.deinit(gpa);
+        }
+        zcu.z_fn_promoted_calls.deinit(gpa);
         zcu.z_fn_frame_func.deinit(gpa);
         zcu.z_fn_user_param_tys.deinit(gpa);
         zcu.z_bound_task_tys.deinit(gpa);

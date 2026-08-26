@@ -1858,13 +1858,21 @@ fn scanZCallTargets(
     defer result.deinit(gpa);
     var defers: std.AutoHashMapUnmanaged(u32, void) = .empty;
     defer defers.deinit(gpa);
+    // 当前正在声明的 z_fn 的名字（sema.owner 即该 decl 的 nav）——用于
+    // 直接自递归前置拦截（必须在 zirDeclVal 触发自身 decl 分析**之前**，
+    // 否则通用 "dependency loop detected" 先爆，诊断信息不可读）。
+    const self_nav = sema.owner.unwrap().nav_val;
+    const self_name = ip.getNav(self_nav).name.toSlice(ip);
+
     const Ctx = struct {
         block: *Block,
         zcu: *Zcu,
         ip: *InternPool,
         result: *std.ArrayListUnmanaged(InternPool.Index),
+        self_func_inst: Zir.Inst.Index,
+        self_name: []const u8,
     };
-    var ctx = Ctx{ .block = block, .zcu = zcu, .ip = ip, .result = &result };
+    var ctx = Ctx{ .block = block, .zcu = zcu, .ip = ip, .result = &result, .self_func_inst = func_inst, .self_name = self_name };
     try zWalkBodyInsts(sema, body, &defers, 0, null, true, &ctx, struct {
         fn cb(
             sema2: *Sema,
@@ -1893,6 +1901,16 @@ fn scanZCallTargets(
                 return sema2.fail(block2, block2.nodeOffset(inst_data.src_node),
                     "z_call target must be a direct function name (phase 1)", .{});
             }
+            // 直接自递归前置拦截（zirDeclVal 解析会触发自身 decl 分析并撞上
+            // 通用的 "dependency loop detected"——消息不可读；这里给出专门
+            // 诊断）。间接环（A→B→A）仍由通用循环依赖检测兜底。
+            {
+                const callee_name = sema2.code.instructions.items(.data)[@intFromEnum(callee_inst)].str_tok.get(sema2.code);
+                if (std.mem.eql(u8, callee_name, ctx2.self_name)) {
+                    return sema2.fail(block2, block2.nodeOffset(inst_data.src_node),
+                        "recursive z_fn '{s}' is not supported: a z_call to itself would make the frame type embed its own frame (children union) — an unbounded recursive type", .{callee_name});
+                }
+            }
             const func_ref = try sema2.zirDeclVal(block2, callee_inst);
             const func_val = try sema2.resolveDefinedValue(block2, block2.nodeOffset(inst_data.src_node), func_ref) orelse
                 return sema2.fail(block2, block2.nodeOffset(inst_data.src_node),
@@ -1904,6 +1922,10 @@ fn scanZCallTargets(
             }
             const func_idx = func_val.toIntern();
             const fn_tracked = zcu2.funcInfo(func_idx).zirBodyInstUnordered(ip2);
+            // 直接自递归前置拦截：z_call 目标 == 正在声明的 z_fn 自身 →
+            // 帧类型 children union 将内嵌自身帧 = 无限递归类型。这里给出
+            // 专门诊断（比通用 "dependency loop detected" 精确）；间接环
+            // （A→B→A）仍由通用循环依赖检测兜底。
             const frame_ty_idx = zcu2.z_fn_frame_ty.get(@intFromEnum(fn_tracked)) orelse
                 return sema2.fail(block2, block2.nodeOffset(inst_data.src_node),
                     "z_call target is not a z_fn (frame type not found)", .{});
@@ -2162,7 +2184,12 @@ fn zCallResultTy(sema: *Sema, block: *Block, alloc_zir: Zir.Inst.Index, vinst: Z
     const inst_data = code.instructions.items(.data)[@intFromEnum(call_inst)].pl_node;
     const extra = code.extraData(Zir.Inst.Call, inst_data.payload_index);
     const modifier: std.builtin.CallModifier = @enumFromInt(extra.data.flags.packed_modifier);
-    if (modifier != .z_call_kw) return null;
+    // 普通调用 init（非 z_call）：返回类型声明期同样可得（与提升扫描
+    // 同一 helper）。取返回类型供提升；不执行调用，无副作用问题。
+    // fail-cross-suspend-plain-fn 家族转正依赖此路径。
+    if (modifier != .z_call_kw) {
+        return sema.plainCallRetTy(block, call_inst);
+    }
     // Same callee resolution as scanZCallPromotions; any failure means "no
     // declaration-time type" → no lift (silent, both sides agree).
     const callee_inst = extra.data.callee.toIndex() orelse return null;
@@ -2339,11 +2366,29 @@ fn scanZFnLocals(
 /// ZIR-body indices of those z_calls. Must be consistent with `zirZCall`
 /// (same scan order: the k-th z_call analyzed has ZIR index promotions[k]
 /// iff its result is promoted).
+const PlainPJ = struct { zinst: u32, pj: u32 };
+
+/// 文件直写诊断（多线程 stderr 会丢）：追加到 /tmp/z-diag.txt 并立即 close。
+fn diag(comptime fmt: []const u8, args: anytype) void {
+    const f = std.fs.cwd().createFile("/tmp/z-diag.txt", .{ .truncate = false }) catch return;
+    defer f.close();
+    f.seekFromEnd(0) catch return;
+    var buf: [512]u8 = undefined;
+    const msg = std.fmt.bufPrint(&buf, fmt ++ "\n", args) catch return;
+    f.writeAll(msg) catch {};
+}
+const ZPromotions = struct {
+    tys: []const InternPool.Index,
+    /// 被提升的 z_call 的序号列表（zirZCall 的 z_call_count 对齐）。
+    indices: []const u32,
+    /// 普通 const-call 提升：zir call inst -> 尾部提升槽序号 pj（M2.5）。
+    plain_pjs: []const PlainPJ,
+};
 fn scanZCallPromotions(
     sema: *Sema,
     block: *Block,
     func_inst: Zir.Inst.Index,
-) CompileError!struct { tys: []const InternPool.Index, indices: []const u32 } {
+) CompileError!ZPromotions {
     const pt = sema.pt;
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
@@ -2355,6 +2400,12 @@ fn scanZCallPromotions(
     defer tys.deinit(gpa);
     var indices: std.ArrayListUnmanaged(u32) = .empty;
     defer indices.deinit(gpa);
+    // M2.5: 普通 const-call 结果提升（fail-cross-suspend-plain-fn 家族）。
+    // `const x = plain_call(...)` 的 AstGen 形态是裸 call + validate_const
+    // （无 alloc），无法走 locals/inferred-lift 槽机制；跨挂起使用时旧段
+    // AIR 死亡。与 z_call 同构处理：结果存 locals 尾部提升槽，边界 reload。
+    var plain_pjs: std.ArrayListUnmanaged(PlainPJ) = .empty; // zir inst -> pj
+    defer plain_pjs.deinit(gpa);
 
     // Forward event scan (walk order = semantic analysis order, including
     // nested sub-bodies): every z_call and suspend point (@yield's
@@ -2364,11 +2415,16 @@ fn scanZCallPromotions(
     // analyzed gets ordinal k, matching zirZCall's z_call_count.
     const ZEvent = struct {
         zinst: Zir.Inst.Index,
-        is_zcall: bool,
+        kind: enum { zcall, yield_point },
         depth: u32,
+        seq: u32,
     };
     var events: std.ArrayListUnmanaged(ZEvent) = .empty;
     defer events.deinit(gpa);
+    // 普通 const-call 候选（call + validate_const 同引用形态）
+    const PCandidate = struct { zinst: Zir.Inst.Index, seq: u32 };
+    var pcalls: std.ArrayListUnmanaged(PCandidate) = .empty;
+    defer pcalls.deinit(gpa);
     var defers: std.AutoHashMapUnmanaged(u32, void) = .empty;
     defer defers.deinit(gpa);
     const Ctx = struct {
@@ -2377,8 +2433,12 @@ fn scanZCallPromotions(
         ip: *const InternPool,
         pt: Zcu.PerThread,
         events: *std.ArrayListUnmanaged(ZEvent),
+        pcalls: *std.ArrayListUnmanaged(PCandidate),
+        tags: []const Zir.Inst.Tag,
+        datas: []const Zir.Inst.Data,
+        seq: u32 = 0,
     };
-    var ctx = Ctx{ .block = block, .zcu = zcu, .ip = ip, .pt = pt, .events = &events };
+    var ctx = Ctx{ .block = block, .zcu = zcu, .ip = ip, .pt = pt, .events = &events, .pcalls = &pcalls, .tags = sema.code.instructions.items(.tag), .datas = sema.code.instructions.items(.data) };
     try zWalkBodyInsts(sema, body, &defers, 0, null, true, &ctx, struct {
         fn cb(
             sema2: *Sema,
@@ -2387,29 +2447,50 @@ fn scanZCallPromotions(
             depth: u32,
         ) CompileError!void {
             const tag = sema2.code.instructions.items(.tag)[@intFromEnum(zinst)];
+            const cur_seq = ctx2.seq;
+            ctx2.seq += 1;
             switch (tag) {
                 .call => {
                     const inst_data = sema2.code.instructions.items(.data)[@intFromEnum(zinst)].pl_node;
                     const extra = sema2.code.extraData(Zir.Inst.Call, inst_data.payload_index);
                     const modifier: std.builtin.CallModifier = @enumFromInt(extra.data.flags.packed_modifier);
                     if (modifier == .z_call_kw) {
-                        try ctx2.events.append(sema2.gpa, .{ .zinst = zinst, .is_zcall = true, .depth = depth });
+                        try ctx2.events.append(sema2.gpa, .{ .zinst = zinst, .kind = .zcall, .depth = depth, .seq = cur_seq });
+                    } else if (modifier == .auto or modifier == .never_tail or modifier == .always_inline) {
+                        // 普通 const-call 候选：紧随窗口内 validate_const
+                        // 引用本 call → AstGen 的 `const x = f(...)` 形态
+                        const call_ref = zinst.toRef();
+                        var j: u32 = @intFromEnum(zinst);
+                        const jend: u32 = @min(@as(u32, @intCast(ctx2.tags.len)), j + 8);
+                        while (j < jend) : (j += 1) {
+                            if (ctx2.tags[j] == .validate_const) {
+                                const ud = ctx2.datas[j].un_node;
+                                if (ud.operand == call_ref) {
+                                    try ctx2.pcalls.append(sema2.gpa, .{ .zinst = zinst, .seq = cur_seq });
+                                    diag("scan pcand zir={d} seq={d}", .{ @intFromEnum(zinst), cur_seq });
+                                }
+                                break;
+                            }
+                        }
                     }
                 },
                 .suspend_block => {
-                    try ctx2.events.append(sema2.gpa, .{ .zinst = zinst, .is_zcall = false, .depth = depth });
+                    try ctx2.events.append(sema2.gpa, .{ .zinst = zinst, .kind = .yield_point, .depth = depth, .seq = cur_seq });
                 },
                 else => {},
             }
         }
     }.cb);
 
+    // 事件按语义序排序（walk 回调序 = seq），plain-call 候选并入同一序列
+    // 判定"其后是否还有挂起点"。
+    const evs = events.items;
     var zcall_ord: u32 = 0;
-    for (events.items, 0..) |ev, i| {
-        if (!ev.is_zcall) continue;
+    for (evs, 0..) |ev, i| {
+        if (ev.kind != .zcall) continue;
         const ord = zcall_ord;
         zcall_ord += 1;
-        if (i + 1 >= events.items.len) continue; // no later suspend point
+        if (!hasLaterEvent(evs, i, ev.seq)) continue; // no later suspend point
         // Resolve the callee's frame type (like scanZCallTargets) to obtain
         // the result type of the z_call expression.
         try indices.append(gpa, ord);
@@ -2448,10 +2529,63 @@ fn scanZCallPromotions(
         const result_ty = Type.fromInterned(callee_struct.field_types.get(ip)[result_idx]);
         try tys.append(gpa, result_ty.toIntern());
     }
+    // 普通 const-call 提升：其后仍有任何事件（suspend 或 z_call——后者
+    // 自身即多段 resume 边界）则结果跨段，纳入尾部提升槽序列。
+    for (pcalls.items) |pc| {
+        var later = false;
+        for (evs) |ev2| {
+            if (ev2.seq > pc.seq) {
+                later = true;
+                break;
+            }
+        }
+        if (!later) continue;
+        const ty = sema.plainCallRetTy(block, pc.zinst) orelse continue; // 推导失败：保守放弃提升
+        const pj: u32 = @intCast(tys.items.len);
+        try tys.append(gpa, ty.toIntern());
+        try plain_pjs.append(gpa, .{ .zinst = @intFromEnum(pc.zinst), .pj = pj });
+        diag("scan promote plain pj={d} zir={d} ty={s}", .{ pj, @intFromEnum(pc.zinst), @tagName(ty.zigTypeTag(zcu)) });
+    }
     return .{
         .tys = try tys.toOwnedSlice(gpa),
         .indices = try indices.toOwnedSlice(gpa),
+        .plain_pjs = try plain_pjs.toOwnedSlice(gpa),
     };
+}
+
+fn hasLaterEvent(evs: anytype, from_i: usize, min_seq: u32) bool {
+    for (evs, 0..) |e2, j| {
+        if (j > from_i and e2.seq > min_seq) return true;
+    }
+    return false;
+}
+
+/// 普通（非 z_call）调用的声明期返回类型推导：callee 必须是 decl_val
+/// 直接引用的具体函数；触发 callee 声明分析后取 fn 类型的返回类型。
+/// 仅用于提升决策（取类型，不执行调用，无副作用）。失败 → null。
+fn plainCallRetTy(sema: *Sema, block: *Block, call_inst: Zir.Inst.Index) ?Type {
+    const code = sema.code;
+    const tags = code.instructions.items(.tag);
+    if (tags[@intFromEnum(call_inst)] != .call) return null;
+    const inst_data = code.instructions.items(.data)[@intFromEnum(call_inst)].pl_node;
+    const extra = code.extraData(Zir.Inst.Call, inst_data.payload_index);
+    const modifier: std.builtin.CallModifier = @enumFromInt(extra.data.flags.packed_modifier);
+    if (modifier == .z_call_kw or modifier == .compile_time) return null;
+    const callee_inst = extra.data.callee.toIndex() orelse return null;
+    if (tags[@intFromEnum(callee_inst)] != .decl_val) return null;
+    const pt = sema.pt;
+    const zcu = pt.zcu;
+    const ip = &zcu.intern_pool;
+    const func_ref = sema.zirDeclVal(block, callee_inst) catch return null;
+    const func_val = (sema.resolveDefinedValue(block, block.nodeOffset(inst_data.src_node), func_ref) catch return null) orelse return null;
+    switch (ip.indexToKey(func_val.toIntern())) {
+        .func => {},
+        else => return null,
+    }
+    const ret_ty = Type.fromInterned(ip.funcTypeReturnType(zcu.intern_pool.toFunc(func_val.toIntern()).ty));
+    if (ret_ty.isGenericPoison()) return null;
+    if (ret_ty.comptimeOnlySema(pt) catch return null) return null;
+    return ret_ty;
 }
 
 /// z_fn: after a resume label (suspend-point boundary), re-load all promoted
@@ -3566,6 +3700,36 @@ fn zPromoteZCallResult(
     const pj = std.mem.indexOfScalar(u32, promoted_zcalls, sema.z_call_count) orelse return null;
     // Slot pointer derived in the *current* segment (after the 6b label).
     const slot = try sema.deriveZResultSlotPtr(block, src, @intCast(pj));
+    try sema.storePtr2(block, src, slot, src, result_ref, src, .store);
+    const load_ref = try sema.analyzeLoad(block, src, slot, src);
+    try sema.z_call_result_reloads.put(sema.gpa, inst, .{ .slot = slot, .cur = load_ref, .pj = @intCast(pj) });
+    return load_ref;
+}
+
+/// 普通（非 z_call）调用结果的提升（M2.5）：`const x = plain_call(...)`
+/// 形态在声明期被 scanZCallPromotions 识别为跨段候选（z_fn_promoted_calls
+/// 表，pj = locals 尾部槽序）。分析期 call 完成时 store 到提升槽并登记
+/// reload 表——边界后重载覆盖 inst_map，replay 路径从槽读，旧段 AIR 死亡
+/// 不再致命。与 zPromoteZCallResult 同构。
+fn zPromotePlainCallResult(
+    sema: *Sema,
+    block: *Block,
+    src: LazySrcLoc,
+    inst: Zir.Inst.Index,
+    result_ref: Air.Inst.Ref,
+) CompileError!?Air.Inst.Ref {
+    const zcu = sema.pt.zcu;
+    if (!sema.func_is_z_fn or sema.z_fn_code != @intFromPtr(sema.code.instructions.items(.tag).ptr)) return null;
+    const self_fn_tracked = zcu.funcInfo(sema.func_index).zirBodyInstUnordered(&zcu.intern_pool);
+    var pmap = zcu.z_fn_promoted_calls.getPtr(@intFromEnum(self_fn_tracked)) orelse {
+        diag("promote plain: no map fn_tracked={d}", .{@intFromEnum(self_fn_tracked)});
+        return null;
+    };
+    const pj = pmap.get(@intFromEnum(inst)) orelse {
+        diag("promote plain: not in map zir={d}", .{@intFromEnum(inst)});
+        return null;
+    };
+    const slot = try sema.deriveZResultSlotPtr(block, src, pj);
     try sema.storePtr2(block, src, slot, src, result_ref, src, .store);
     const load_ref = try sema.analyzeLoad(block, src, slot, src);
     try sema.z_call_result_reloads.put(sema.gpa, inst, .{ .slot = slot, .cur = load_ref, .pj = @intCast(pj) });
@@ -9091,6 +9255,10 @@ fn zirCall(
             try sema.popErrorReturnTrace(block, call_src, operand, save_inst);
         }
 
+        // M2.5: 普通 const-call 结果提升（z_fn 内跨挂起候选）。
+        if (try sema.zPromotePlainCallResult(block, call_src, inst, call_inst)) |load_ref| {
+            return load_ref;
+        }
         return call_inst;
     } else {
         return call_inst;
@@ -12469,6 +12637,11 @@ fn funcCommon(
             const promotions = try scanZCallPromotions(sema, block, func_inst);
             try zcu.z_fn_promoted_tys.put(gpa, @intFromEnum(fn_tracked), promotions.tys);
             try zcu.z_fn_promoted_zcalls.put(gpa, @intFromEnum(fn_tracked), promotions.indices);
+            if (promotions.plain_pjs.len != 0) {
+                var pmap: std.AutoHashMapUnmanaged(u32, u32) = .empty;
+                for (promotions.plain_pjs) |pp| try pmap.put(gpa, pp.zinst, pp.pj);
+                try zcu.z_fn_promoted_calls.put(gpa, @intFromEnum(fn_tracked), pmap);
+            }
             // Comptime-only params (e.g. `comptime T: type` — no runtime
             // bits) have no frame slot: a `type` field would be un-layoutable
             // (resolveStructLayout abiSize panic — 崩现场). A *regular*
@@ -27043,20 +27216,20 @@ fn checkAtomicPtrOperand(
 ) CompileError!Air.Inst.Ref {
     const pt = sema.pt;
     const zcu = pt.zcu;
-    var diag: Zcu.AtomicPtrAlignmentDiagnostics = .{};
-    const alignment = zcu.atomicPtrAlignment(elem_ty, &diag) catch |err| switch (err) {
+    var adiag: Zcu.AtomicPtrAlignmentDiagnostics = .{};
+    const alignment = zcu.atomicPtrAlignment(elem_ty, &adiag) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.FloatTooBig => return sema.fail(
             block,
             elem_ty_src,
             "expected {d}-bit float type or smaller; found {d}-bit float type",
-            .{ diag.max_bits, diag.bits },
+            .{ adiag.max_bits, adiag.bits },
         ),
         error.IntTooBig => return sema.fail(
             block,
             elem_ty_src,
             "expected {d}-bit integer type or smaller; found {d}-bit integer type",
-            .{ diag.max_bits, diag.bits },
+            .{ adiag.max_bits, adiag.bits },
         ),
         error.BadType => return sema.fail(
             block,
