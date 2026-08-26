@@ -7,24 +7,26 @@
 > 注意：panic 路径存在固有线程池竞态，崩溃类用例本地复现 rc 可能是 134 或 124
 > （超时），均属同一 panic。
 
-## 当前状态（V66.5）：**0 项在账** —— 全部闭环 🎉
+## 当前状态（V67）：**0 项在账** —— 全部闭环 🎉
 
-### snapshot-load-mid-mutation（V66 发现 → V66.5 修复转正）
+### snapshot-load-mid-mutation（V66 发现 → V66.5 守卫 → **V67 提升实现转正**）
 
 - **原现象**：`const v = arr[0]; arr[0] = 9; @yield(); return v` —— v 应是
   定义时刻快照（5），实测读到写后新值（9）。完整断言 `v*1000+arr[0]`
   期望 5009，实际 9009。
-- **修复**：V66.5 快照代际溯源守卫（zDependentSnapshotDirty + 重放门）——
-  仅【const 绑定】（validate_const 目标）的帧槽快照读做「定义→边界」窗口
-  脏检查，遭非下游用户写即拒绝并给行动项。用例移入
-  `tests-fail/fail-snapshot-load-mid-mutation.zig` 作 expect-fail 守卫。
-- **关键教训**：①复合赋值回写经常量折叠后 AIR 无数据边（store rhs 直变
-  常量），BFS 下游判定必须先按 validate_const 目标集合过滤，否则误拦；
-  ②arr[0] 读是 array_elem_val tag（bin_op 承载 lhs=指针），非 .load；
-  ③链中途可出现 .load 节点需可穿越；④ZIR .load 是 un_node 族非 str_tok
-  （zInstSrc 映射曾列错致崩）。
-- **定性**：预存缺陷，非 V66 回归。已对 HEAD=9571e078 复现验证
-  （build-f123 日志留档）。
+- **V66.5 守卫**（zDependentSnapshotDirty + 重放门）：仅【const 绑定】的
+  帧槽快照读做「定义→边界」窗口脏检查，遭非下游用户写即拒绝给行动项。
+- **V67 提升实现（转正）**：声明期识别 const 快照读（validate_const 目标，
+  elem_val_node/load 经解引用链透传直指帧内 local）→ 分配尾部提升槽；
+  定义时刻值入槽（分析期 store）+ 边界 reload 接管 inst_map + 重放臂钩子
+  短路（zReplaySnapshotRead，同 zReplayPromotedCall 构）——快照语义由值
+  入槽硬保证，**编译通过且运行得 5009**。守卫降级为复杂形态（非直链）的
+  安全网。用例转正回 `tests/snapshot-load-mid-mutation.zig`。
+- **关键教训**：①arr[0] 读的 lhs 是 **load(alloc)** 形态（var 数组在内存，
+  元素索引前先 load 数组值），解引用链透传才能找到 alloc；②ZIR .load 是
+  un_node 族非 str_tok；③复合赋值回写经常量折叠后 AIR 无数据边，BFS
+  下游判定必须先按 validate_const 目标集合过滤。
+- **定性**：预存缺陷，非 V66 回归。
 - **关联坐标**：zRegisterDependent / zReanalyzeDependents / zIsDependentValue
   （豁免链传递）/ zUserStoreBetween / z_seg_ranges。
 

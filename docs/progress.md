@@ -2509,3 +2509,44 @@ tests-bug README 当前状态归零。wip-v66.5-snapshot-guard.patch 已被实�
 
 ### 下一步候选
 C 类单态化设计稿 / F1 事件系统 / ④按需 spill / 报错质量二轮（真实用户反馈）。
+
+---
+
+## V67（完成）：const 快照读提升实现——静默错值修复转正（用户定标）
+
+> 用户定标：跨挂起 const 快照读**必须正确支持**（Zig 值绑定语义），
+> 编译期拒绝只是保守过渡。V67 把快照语义做实：编译通过 + 运行得 5009。
+
+### 实现（复用 M2.5 提升槽架构，三件套）
+1. **声明期识别**（scanZCallPromotions）：validate_const 目标 =
+   elem_val_node/load；**解引用链透传**（arr[0] 在 var 数组下是
+   load(alloc) 形态——数组在内存，元素索引前先 load 数组值）追到
+   alloc → z_fn_local_tys 类型 → containerElemTy 取元素类型 →
+   追加尾部提升槽 tys + z_fn_snapshot_reads 表（vc inst -> pj）。
+2. **分析期入槽**（zPromoteConstSnapshotRead，zirValidateConst 头部）：
+   目标已求值 → store 到提升槽（deriveZResultSlotPtr）→ 以目标 inst
+   为 key 登记 reload 表（pj 槽路径）。
+3. **重放短路**（zReplaySnapshotRead，.elem_val_node/.load 臂钩子，
+   同 zReplayPromotedCall 构）：重放期命中 reload 表直接返回本段新鲜
+   槽 load 值——不重新发射 AIR（避免穿越用户写 + Liveness 双定义）。
+   帧槽登记（pj=maxInt）不短路（locals 需重放推新）。
+4. **门处豁免**：zReanalyzeDependents 的 const-snapshot 脏检查对
+   reload 表内条目跳过（值入槽已硬保证）；表外复杂形态仍走守卫拒绝
+   （安全网）。
+
+### 验证
+- snapshot 用例：编译通过，运行 **ok: 5009** ✓（此前守卫拒绝/此前错值 9009）
+- 干净全量构建（清空全部缓存后）✓；代表性 16 用例 × 双后端（x86_64 +
+  llvm）全绿（含 expect-fail 守卫抽查 yield-in-plain）
+- 插桩全清（grep V67 = 注释级）
+
+### 用例移动
+tests-fail/fail-snapshot-load-mid-mutation.zig →
+tests/snapshot-load-mid-mutation.zig（转正，断言 5009）；
+tests-bug README 归零；tests-fail 回到 6（A 组 4 + C 组 2）。
+
+### 备注
+- min25.zig FileNotFound 排查：文件早于 a8e11582 语义化重命名即不存在，
+  报错为正常文件缺失（非缓存损坏）；借机执行全缓存清理 + fresh 重建
+- 全量矩阵未跑（用户省时指示）：代表性 16 例 × 双后端已绿，建议公司侧
+  pull 后全量复验

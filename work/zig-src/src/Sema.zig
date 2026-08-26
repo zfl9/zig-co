@@ -2454,6 +2454,10 @@ const ZPromotions = struct {
     indices: []const u32,
     /// 普通 const-call 提升：zir call inst -> 尾部提升槽序号 pj（M2.5）。
     plain_pjs: []const PlainPJ,
+    /// const 快照读提升（V67）：validate_const 目标（elem_val_node/load
+    /// 直指帧内 local）-> 尾部提升槽序号 pj。定义时刻值入槽，边界 reload
+    /// 接管 inst_map，重放豁免——快照语义（const 绑定不被后续用户写穿越）。
+    snap_pjs: []const PlainPJ,
 };
 fn scanZCallPromotions(
     sema: *Sema,
@@ -2477,6 +2481,12 @@ fn scanZCallPromotions(
     // AIR 死亡。与 z_call 同构处理：结果存 locals 尾部提升槽，边界 reload。
     var plain_pjs: std.ArrayListUnmanaged(PlainPJ) = .empty; // zir inst -> pj
     defer plain_pjs.deinit(gpa);
+    // V67: const 快照读候选（validate_const → elem_val_node/load 直指 local）
+    const SnapCandidate = struct { zinst: u32, ty: InternPool.Index };
+    var snaps: std.ArrayListUnmanaged(SnapCandidate) = .empty;
+    defer snaps.deinit(gpa);
+    var snap_pjs_out: std.ArrayListUnmanaged(PlainPJ) = .empty;
+    defer snap_pjs_out.deinit(gpa);
 
     // Forward event scan (walk order = semantic analysis order, including
     // nested sub-bodies): every z_call and suspend point (@yield's
@@ -2498,6 +2508,9 @@ fn scanZCallPromotions(
     defer pcalls.deinit(gpa);
     var defers: std.AutoHashMapUnmanaged(u32, void) = .empty;
     defer defers.deinit(gpa);
+    // V67: local alloc inst -> 类型 InternPool.Index（快照读元素类型推导用）
+    var alloc_tys: std.AutoHashMapUnmanaged(u32, InternPool.Index) = .empty;
+    defer alloc_tys.deinit(gpa);
     const Ctx = struct {
         block: *Block,
         zcu: *Zcu,
@@ -2505,11 +2518,13 @@ fn scanZCallPromotions(
         pt: Zcu.PerThread,
         events: *std.ArrayListUnmanaged(ZEvent),
         pcalls: *std.ArrayListUnmanaged(PCandidate),
+        snaps: *std.ArrayListUnmanaged(SnapCandidate),
+        alloc_tys: *std.AutoHashMapUnmanaged(u32, InternPool.Index),
         tags: []const Zir.Inst.Tag,
         datas: []const Zir.Inst.Data,
         seq: u32 = 0,
     };
-    var ctx = Ctx{ .block = block, .zcu = zcu, .ip = ip, .pt = pt, .events = &events, .pcalls = &pcalls, .tags = sema.code.instructions.items(.tag), .datas = sema.code.instructions.items(.data) };
+    var ctx = Ctx{ .block = block, .zcu = zcu, .ip = ip, .pt = pt, .events = &events, .pcalls = &pcalls, .snaps = &snaps, .alloc_tys = &alloc_tys, .tags = sema.code.instructions.items(.tag), .datas = sema.code.instructions.items(.data) };
     try zWalkBodyInsts(sema, body, &defers, 0, null, true, &ctx, struct {
         fn cb(
             sema2: *Sema,
@@ -2546,6 +2561,58 @@ fn scanZCallPromotions(
                 },
                 .suspend_block => {
                     try ctx2.events.append(sema2.gpa, .{ .zinst = zinst, .kind = .yield_point, .depth = depth, .seq = cur_seq });
+                },
+                // V67: local alloc 类型登记（快照读元素类型推导用；与
+                // scanZFnLocals 同判据：显式 ty 走 zirTypeInstLazy/resolveType，
+                // inferred 走 zInferredLiftTy）
+                .alloc, .alloc_mut, .alloc_comptime_mut => {
+                    const inst_data = sema2.code.instructions.items(.data)[@intFromEnum(zinst)].un_node;
+                    const ty_src = ctx2.block.src(.{ .node_offset_var_decl_ty = inst_data.src_node });
+                    var ty: ?Type = null;
+                    if (inst_data.operand.toIndex()) |type_inst| {
+                        ty = sema2.zirTypeInstLazy(ctx2.block, type_inst) catch null;
+                        if (ty == null) ty = sema2.resolveType(ctx2.block, ty_src, inst_data.operand) catch null;
+                    } else {
+                        ty = sema2.resolveType(ctx2.block, ty_src, inst_data.operand) catch null;
+                    }
+                    const t = ty orelse return;
+                    if (t.isGenericPoison()) return;
+                    if (t.comptimeOnlySema(ctx2.pt) catch true) return;
+                    try ctx2.alloc_tys.put(sema2.gpa, @intFromEnum(zinst), t.toIntern());
+                },
+                .alloc_inferred, .alloc_inferred_mut, .alloc_inferred_comptime, .alloc_inferred_comptime_mut => {
+                    if (sema2.zInferredLiftTy(ctx2.block, zinst)) |lift_ty| {
+                        if (!lift_ty.isGenericPoison() and !(lift_ty.comptimeOnlySema(ctx2.pt) catch true)) {
+                            try ctx2.alloc_tys.put(sema2.gpa, @intFromEnum(zinst), lift_ty.toIntern());
+                        }
+                    }
+                },
+                // V67: const 快照读候选——validate_const 目标是 elem_val_node/
+                // load 且容器直指已提升 local → 元素值入尾部提升槽（快照语义）
+                .validate_const => {
+                    const x = ctx2.datas[@intFromEnum(zinst)].un_node.operand.toIndex() orelse return;
+                    const xtag = ctx2.tags[@intFromEnum(x)];
+                    var r: ?Zir.Inst.Ref = null;
+                    switch (xtag) {
+                        .load => r = ctx2.datas[@intFromEnum(x)].un_node.operand,
+                        .elem_val_node => r = sema2.code.extraData(Zir.Inst.Bin, ctx2.datas[@intFromEnum(x)].pl_node.payload_index).data.lhs,
+                        else => {},
+                    }
+                    const a0 = (r orelse return).toIndex() orelse return;
+                    // 解引用链透传：局部数组读取可能是 load(alloc) 形态
+                    // （var 数组在内存，元素索引前先 load 数组值）
+                    var a = a0;
+                    while (true) {
+                        const atag = ctx2.tags[@intFromEnum(a)];
+                        if (atag == .load) {
+                            a = ctx2.datas[@intFromEnum(a)].un_node.operand.toIndex() orelse break;
+                            continue;
+                        }
+                        break;
+                    }
+                    const container_ty = ctx2.alloc_tys.get(@intFromEnum(a)) orelse return;
+                    const elem_ty = containerElemTy(ctx2.zcu, container_ty) orelse return;
+                    try ctx2.snaps.append(sema2.gpa, .{ .zinst = @intFromEnum(zinst), .ty = elem_ty.toIntern() });
                 },
                 else => {},
             }
@@ -2615,11 +2682,28 @@ fn scanZCallPromotions(
         try tys.append(gpa, ty.toIntern());
         try plain_pjs.append(gpa, .{ .zinst = @intFromEnum(pc.zinst), .pj = pj });
     }
+    // V67: const 快照读全量提升（无挂起点时槽闲置，代价可忽；有边界即生效）
+    for (snaps.items) |sn| {
+        const pj: u32 = @intCast(tys.items.len);
+        try tys.append(gpa, sn.ty);
+        try snap_pjs_out.append(gpa, .{ .zinst = sn.zinst, .pj = pj });
+    }
     return .{
         .tys = try tys.toOwnedSlice(gpa),
         .indices = try indices.toOwnedSlice(gpa),
         .plain_pjs = try plain_pjs.toOwnedSlice(gpa),
+        .snap_pjs = try snap_pjs_out.toOwnedSlice(gpa),
     };
+}
+
+/// V67: 容器类型的元素类型（快照读提升用）。array/vector/pointer（含
+/// slice）可推；其余 null → 该形态不入提升表，走守卫 fallback。
+fn containerElemTy(zcu: *Zcu, container_ty_intern: InternPool.Index) ?Type {
+    const t = Type.fromInterned(container_ty_intern);
+    switch (t.zigTypeTag(zcu)) {
+        .array, .vector, .pointer => return t.childType(zcu),
+        else => return null,
+    }
 }
 
 fn hasLaterEvent(evs: anytype, from_i: usize, min_seq: u32) bool {
@@ -2883,11 +2967,22 @@ fn analyzeBodyInner(
             .cmp_neq                      => try sema.zirCmpEq(block, inst, .neq, Air.Inst.Tag.fromCmpOp(.neq, block.float_mode == .optimized)),
             .decl_ref                     => try sema.zirDeclRef(block, inst),
             .decl_val                     => try sema.zirDeclVal(block, inst),
-            .load                         => try sema.zirLoad(block, inst),
+            .load                         => blk: {
+                // V67: 重放期 const 快照读短路（同 zReplayPromotedCall 构）：
+                // 已提升的 elem_val_node/load 由帧槽+边界 reload 接管，直接
+                // 返回本段新鲜槽 load 值；再重新发射会穿越用户写（快照破坏）
+                // 或制造重复 AIR（Liveness 双定义）。帧槽登记（pj=maxInt）
+                // 不短路——locals 需要重放推新。
+                if (sema.zReplaySnapshotRead(inst)) |cur| break :blk cur;
+                break :blk try sema.zirLoad(block, inst);
+            },
             .elem_ptr                     => try sema.zirElemPtr(block, inst),
             .elem_ptr_node                => try sema.zirElemPtrNode(block, inst),
             .elem_val                     => try sema.zirElemVal(block, inst),
-            .elem_val_node                => try sema.zirElemValNode(block, inst),
+            .elem_val_node                => blk: {
+                if (sema.zReplaySnapshotRead(inst)) |cur| break :blk cur;
+                break :blk try sema.zirElemValNode(block, inst);
+            },
             .elem_val_imm                 => try sema.zirElemValImm(block, inst),
             .elem_type                    => try sema.zirElemType(block, inst),
             .indexable_ptr_elem_type      => try sema.zirIndexablePtrElemType(block, inst),
@@ -4146,6 +4241,20 @@ fn zReplayPromotedCall(sema: *Sema, inst: Zir.Inst.Index) ?Air.Inst.Ref {
     return entry.cur;
 }
 
+/// V67: 重放期 const 快照读短路（同 zReplayPromotedCall 构）。命中条件与
+/// 登记点（zPromoteConstSnapshotRead）严格互逆：目标 tag ∈ {elem_val_node,
+/// load} 且在重载表 + pj != maxInt（帧槽 load 登记不短路——locals 重放要
+/// 推新值，其 maxInt 条目由主循环正常刷新）。
+fn zReplaySnapshotRead(sema: *Sema, inst: Zir.Inst.Index) ?Air.Inst.Ref {
+    if (!sema.z_reanalyzing) return null;
+    const tags = sema.code.instructions.items(.tag);
+    const tag = tags[@intFromEnum(inst)];
+    if (tag != .elem_val_node and tag != .load) return null;
+    const entry = sema.z_call_result_reloads.getPtr(inst) orelse return null;
+    if (entry.pj == std.math.maxInt(u32)) return null;
+    return entry.cur;
+}
+
 /// B2：值块登记安全性（替代 zBlockBodyHasSuspend 的单维判据）。
 /// 重放一个已登记块时，子树内的 call 指令会经 zReplayPromotedCall 短路——
 /// 前提是【每一个】call 都已在重载表（= 已提升且已分析）。因此：
@@ -4771,13 +4880,20 @@ fn zReanalyzeDependents(sema: *Sema, block: *Block) CompileError!void {
                 }
             }
         }
-        if (is_const_snapshot and try sema.zDependentSnapshotDirty(dep.inst)) {
-            return sema.fail(
-                block,
-                try sema.zInstSrc(block, dep.inst),
-                "this value is carried across a suspend point, but the variable it was read from is written between the read and the suspend; on resume the value would silently change (snapshot violation). Bind the value with 'var v: T = ...' (explicit type lifts it into the task frame), or move the read after the suspend point",
-                .{},
-            );
+        if (is_const_snapshot) {
+            if (sema.z_call_result_reloads.getPtr(dep.inst)) |rl| {
+                // V67: 已提升的快照读由帧槽 + 边界 reload 接管（臂钩子短路
+                // 返回本段新鲜槽 load 值），不适用代际脏检查——快照语义已由
+                // 值入槽保证。
+                _ = rl;
+            } else if (try sema.zDependentSnapshotDirty(dep.inst)) {
+                return sema.fail(
+                    block,
+                    try sema.zInstSrc(block, dep.inst),
+                    "this value is carried across a suspend point, but the variable it was read from is written between the read and the suspend; on resume the value would silently change (snapshot violation). Bind the value with 'var v: T = ...' (explicit type lifts it into the task frame), or move the read after the suspend point",
+                    .{},
+                );
+            }
         }
         sema.analyzeBodyInner(block, &.{dep.inst}) catch |err| switch (err) {
             error.AnalysisFail => {
@@ -7664,7 +7780,41 @@ fn zirValidateRefTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileErr
     }
 }
 
+/// V67: const 快照读提升（分析期）。vc_inst = validate_const 的 ZIR inst。
+/// 命中 z_fn_snapshot_reads 表 → 取已求值的目标值 store 到尾部提升槽，
+/// 并以【目标 inst】为 key 登记 reload 表（pj 槽路径）——边界
+/// zReloadZCallResults 自动刷新 inst_map 为本段槽 load，快照语义成立。
+fn zPromoteConstSnapshotRead(
+    sema: *Sema,
+    block: *Block,
+    vc_inst: Zir.Inst.Index,
+) CompileError!bool {
+    const zcu = sema.pt.zcu;
+    if (!sema.func_is_z_fn or sema.z_fn_code != @intFromPtr(sema.code.instructions.items(.tag).ptr)) return false;
+    const self_fn_tracked = zcu.funcInfo(sema.func_index).zirBodyInstUnordered(&zcu.intern_pool);
+    const smap = zcu.z_fn_snapshot_reads.getPtr(@intFromEnum(self_fn_tracked)) orelse return false;
+    const pj = smap.get(@intFromEnum(vc_inst)) orelse return false;
+    const x = sema.code.instructions.items(.data)[@intFromEnum(vc_inst)].un_node.operand.toIndex() orelse return false;
+    const val_ref = sema.inst_map.get(x) orelse return false;
+    const src = block.nodeOffset(sema.code.instructions.items(.data)[@intFromEnum(vc_inst)].un_node.src_node);
+    const slot = try sema.deriveZResultSlotPtr(block, src, pj);
+    try sema.storePtr2(block, src, slot, src, val_ref, src, .store);
+    const load_ref = try sema.analyzeLoad(block, src, slot, src);
+    try sema.z_call_result_reloads.put(sema.gpa, x, .{
+        .slot = slot,
+        .cur = load_ref,
+        .pj = pj,
+        .kind = 0,
+        .slot_src = undefined,
+    });
+    return true;
+}
+
 fn zirValidateConst(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!void {
+    // V67: const 快照读提升——目标（elem_val_node/load 直指帧内 local）在
+    // 此处已求值完毕，值写入尾部提升槽并登记边界 reload；后续使用点经
+    // reload 表接管 inst_map，不再穿越用户写（快照语义）。
+    _ = try sema.zPromoteConstSnapshotRead(block, inst);
     if (!block.isComptime()) return;
 
     const un_node = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
@@ -13333,6 +13483,11 @@ fn funcCommon(
                 var pmap: std.AutoHashMapUnmanaged(u32, u32) = .empty;
                 for (promotions.plain_pjs) |pp| try pmap.put(gpa, pp.zinst, pp.pj);
                 try zcu.z_fn_promoted_calls.put(gpa, @intFromEnum(fn_tracked), pmap);
+            }
+            if (promotions.snap_pjs.len != 0) {
+                var smap: std.AutoHashMapUnmanaged(u32, u32) = .empty;
+                for (promotions.snap_pjs) |sp| try smap.put(gpa, sp.zinst, sp.pj);
+                try zcu.z_fn_snapshot_reads.put(gpa, @intFromEnum(fn_tracked), smap);
             }
             // Comptime-only params (e.g. `comptime T: type` — no runtime
             // bits) have no frame slot: a `type` field would be un-layoutable

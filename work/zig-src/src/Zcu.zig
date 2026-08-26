@@ -79,6 +79,10 @@ z_fn_local_tys: std.AutoHashMapUnmanaged(u32, []const InternPool.Index) = .empty
 z_fn_promoted_tys: std.AutoHashMapUnmanaged(u32, []const InternPool.Index) = .empty,
 /// func_tracked -> 普通 const-call 提升表（ZIR call inst -> 尾部提升槽序号 pj）。
 z_fn_promoted_calls: std.AutoHashMapUnmanaged(u32, std.AutoHashMapUnmanaged(u32, u32)) = .empty,
+/// func_tracked -> const 快照读提升表（validate_const inst -> 尾部提升槽序号
+/// pj，V67）。定义时刻值入帧槽，边界 reload 接管 inst_map，重放豁免——
+/// 快照语义：const 绑定不被定义与挂起点之间的用户写穿越。
+z_fn_snapshot_reads: std.AutoHashMapUnmanaged(u32, std.AutoHashMapUnmanaged(u32, u32)) = .empty,
 /// func_tracked -> ZIR-body indices of the z_calls whose results are
 /// promoted (see z_fn_promoted_tys). Consumed by zirZCall.
 z_fn_promoted_zcalls: std.AutoHashMapUnmanaged(u32, []const u32) = .empty,
@@ -2855,6 +2859,11 @@ pub fn deinit(zcu: *Zcu) void {
             while (it.next()) |entry| entry.value_ptr.deinit(gpa);
         }
         zcu.z_fn_promoted_calls.deinit(gpa);
+        {
+            var it = zcu.z_fn_snapshot_reads.iterator();
+            while (it.next()) |entry| entry.value_ptr.deinit(gpa);
+        }
+        zcu.z_fn_snapshot_reads.deinit(gpa);
         zcu.z_fn_frame_func.deinit(gpa);
         zcu.z_fn_user_param_tys.deinit(gpa);
         zcu.z_bound_task_tys.deinit(gpa);
