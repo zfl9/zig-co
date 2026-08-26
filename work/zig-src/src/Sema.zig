@@ -233,7 +233,7 @@ z_call_result_reloads: std.AutoHashMapUnmanaged(Zir.Inst.Index, struct {
 /// segment boundary (zReloadZCallResults) they are re-analyzed so the fresh
 /// AIR instructions live in the current segment (after the resume label) and
 /// survive Liveness on the replay path.
-z_call_dependents: std.ArrayListUnmanaged(struct { code: usize, inst: Zir.Inst.Index }) = .empty,
+z_call_dependents: std.ArrayListUnmanaged(ZCallDependent) = .empty,
 /// z_fn state: set by resolveInst when a resolved value is a registered
 /// promoted-z-call cur; consumed at the end of each analyzeBodyInner step.
 /// z_fn: number of operand resolves in the current instruction that hit a
@@ -246,6 +246,10 @@ z_boundary_seq: u32 = 0,
 /// z_fn state: true while re-analyzing dependent instructions at a segment
 /// boundary (suppresses re-registration into z_call_dependents).
 z_reanalyzing: bool = false,
+/// z_fn state: 最近一次跨段边界（@yield/@suspend）的源坐标——跨段拒绝
+/// 报错的 "suspend point here" note 用（V66 报错质量：decl+use+boundary 三坐标）。
+z_boundary_src: ?LazySrcLoc = null,
+
     // z_fn: 块结果（catch/orelse 解包等）跨段使用时登记依赖并在【使用点】
     // 立即触发重分析（zReanalyzeDependents）——块搬运到当前段，后续引用
     // 命中新块；否则登记仅在后续边界重放（单挂起点场景边界已过→旧块残留
@@ -1926,7 +1930,7 @@ fn scanZCallTargets(
             switch (ip2.indexToKey(func_val.toIntern())) {
                 .func => {},
                 else => return sema2.fail(block2, block2.nodeOffset(inst_data.src_node),
-                    "z_call target is not a z_fn", .{}),
+                    "z_call target is not a task function: only 'z_fn' declarations can be z_call'ed", .{}),
             }
             const func_idx = func_val.toIntern();
             const fn_tracked = zcu2.funcInfo(func_idx).zirBodyInstUnordered(ip2);
@@ -1936,7 +1940,7 @@ fn scanZCallTargets(
             // （A→B→A）仍由通用循环依赖检测兜底。
             const frame_ty_idx = zcu2.z_fn_frame_ty.get(@intFromEnum(fn_tracked)) orelse
                 return sema2.fail(block2, block2.nodeOffset(inst_data.src_node),
-                    "z_call target is not a z_fn (frame type not found)", .{});
+                    "z_call target is a normal function, not a task function (z_fn); declare it as 'z_fn' to call it with z_call", .{});
             try ctx2.result.append(sema2.gpa, frame_ty_idx);
         }
     }.cb);
@@ -2577,7 +2581,7 @@ fn scanZCallPromotions(
         switch (ip.indexToKey(func_val.toIntern())) {
             .func => {},
             else => return sema.fail(block, block.nodeOffset(inst_data.src_node),
-                "z_call target is not a z_fn", .{}),
+                "z_call target is not a task function: only 'z_fn' declarations can be z_call'ed", .{}),
         }
         const func_idx = func_val.toIntern();
         // The z_call expression's type is the *user* return type of the
@@ -2586,7 +2590,7 @@ fn scanZCallPromotions(
         const callee_tracked = zcu.funcInfo(func_idx).zirBodyInstUnordered(ip);
         const callee_frame_ty_idx = zcu.z_fn_frame_ty.get(@intFromEnum(callee_tracked)) orelse
             return sema.fail(block, block.nodeOffset(inst_data.src_node),
-                "z_call target is not a z_fn (frame type not found)", .{});
+                "z_call target is a normal function, not a task function (z_fn); declare it as 'z_fn' to call it with z_call", .{});
         const callee_frame_ty = Type.fromInterned(callee_frame_ty_idx);
         try callee_frame_ty.resolveLayout(pt);
         const callee_struct = zcu.typeToStruct(callee_frame_ty).?;
@@ -3694,12 +3698,63 @@ pub fn resolveInstAllowNone(sema: *Sema, zir_ref: Zir.Inst.Ref) !Air.Inst.Ref {
 }
 
 /// z_fn: source location for the cross-segment-use error. Zir.Inst.Data is
-/// a plain union (no per-variant src_node switch), so fall back to the
-/// block's base node — good enough for an error pointer.
+/// V66 报错质量：ZIR 指令 → use-site 坐标（按 AstGen 各 tag 的 data 布局）。
+/// 映射自 Zir.zig Tag 文档注释（"Uses the `X` union field"）；未列出的 tag
+/// 落回函数头坐标（保守降级，不误报）。
 fn zInstSrc(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!LazySrcLoc {
-    _ = sema;
-    _ = inst;
-    return block.nodeOffset(@enumFromInt(0));
+    const d = sema.code.instructions.items(.data)[@intFromEnum(inst)];
+    return switch (sema.code.instructions.items(.tag)[@intFromEnum(inst)]) {
+            .add, .addwrap, .add_sat, .add_unsafe, .sub, .subwrap,
+            .sub_sat, .mul, .mulwrap, .mul_sat, .div_exact, .div_floor,
+            .div_trunc, .mod, .rem, .mod_rem, .shl, .shl_exact,
+            .shl_sat, .shr, .shr_exact, .array_cat, .array_mul, .array_type,
+            .array_type_sentinel, .vector_type, .as_node, .as_shift_operand, .bit_and, .bitcast,
+            .bit_not, .bit_or, .block, .block_comptime, .block_inline, .suspend_block,
+            .bool_br_and, .bool_br_or, .call, .field_call, .builtin_call, .cmp_lt,
+            .cmp_lte, .cmp_eq, .cmp_gte, .cmp_gt, .cmp_neq, .condbr,
+            .condbr_inline, .try_ptr, .error_set_decl, .div, .elem_ptr_node, .elem_ptr,
+            .elem_val_node, .elem_val, .error_union_type, .field_ptr, .field_val, .field_ptr_named,
+            .field_val_named, .func, .func_inferred, .func_fancy, .float128, .int_type,
+            .loop, .for_len, .merge_error_sets, .slice_start, .slice_end, .slice_sentinel,
+            .slice_length, .store_node, .store_to_inferred_ptr, .typeof_builtin, .xor, .decl_literal,
+            .decl_literal_no_coerce, .switch_block, .switch_block_ref, .switch_block_err_union, .validate_destructure, .field_type_ref,
+            .coerce_ptr_elem_ty, .struct_init_anon, .struct_init, .struct_init_ref, .validate_ptr_struct_init, .struct_init_field_type,
+            .struct_init_field_ptr, .array_init_anon, .array_init, .array_init_ref, .validate_array_init_ty, .validate_array_init_result_ty,
+            .validate_array_init_ref_ty, .validate_ptr_array_init, .array_init_elem_ptr, .union_init, .type_info, .size_of,
+            .bit_size_of, .int_from_ptr, .float_cast, .int_cast, .ptr_cast, .truncate,
+            .has_decl, .has_field, .bit_offset_of, .offset_of, .splat, .reduce,
+            .shuffle, .atomic_load, .atomic_rmw, .atomic_store, .mul_add, .memcpy,
+            .memmove, .memset, .min, .max, .c_import,
+            => block.nodeOffset(d.pl_node.src_node),
+            .elem_type, .indexable_ptr_elem_type, .splat_op_result_ty, .indexable_ptr_len, .anyframe_type, .bool_not,
+            .check_comptime_control_flow, .ensure_result_used, .ensure_result_non_error, .ensure_err_union_payload_void, .is_non_null, .is_non_null_ptr,
+            .is_non_err, .is_non_err_ptr, .ret_is_non_err, .ret_node, .ret_load, .slice_sentinel_ty,
+            .typeof, .typeof_log2_int_type, .optional_type, .optional_payload_safe, .optional_payload_unsafe, .optional_payload_safe_ptr,
+            .optional_payload_unsafe_ptr, .err_union_payload_unsafe, .err_union_payload_unsafe_ptr, .err_union_code, .err_union_code_ptr, .validate_deref,
+            .opt_eu_base_ptr_init, .validate_const, .struct_init_empty, .struct_init_empty_result, .struct_init_empty_ref_result, .validate_struct_init_ty,
+            .validate_struct_init_result_ty, .compile_error, .set_eval_branch_quota, .int_from_enum, .align_of, .int_from_bool,
+            .embed_file, .error_name, .panic, .clz, .ctz, .pop_count,
+            .byte_swap, .bit_reverse, .alloc, .alloc_mut, .alloc_comptime_mut, .resolve_inferred_alloc,
+            .make_ptr_const, .restore_err_ret_index_unconditional, .restore_err_ret_index_fn_entry, .z_cancel,
+            => block.nodeOffset(d.un_node.src_node),
+            .repeat, .repeat_inline, .ret_ptr, .ret_type, .trap, .set_runtime_safety,
+            .sqrt, .sin, .cos, .tan, .exp, .exp2,
+            .log, .log2, .log10, .abs, .floor, .ceil,
+            .trunc, .round, .tag_name, .type_name, .frame_type, .int_from_float,
+            .float_from_int, .ptr_from_int, .enum_from_int, .alloc_inferred, .alloc_inferred_mut, .alloc_inferred_comptime,
+            .alloc_inferred_comptime_mut, .z_task,
+            => block.nodeOffset(d.node),
+            .param, .param_comptime, .import,
+            => block.tokenOffset(d.pl_tok.src_tok),
+            .ref, .ret_implicit, .validate_ref_ty,
+            => block.tokenOffset(d.un_tok.src_tok),
+
+            .param_anytype, .param_anytype_comptime, .decl_ref, .decl_val, .load, .error_value,
+            .ret_err_value, .ret_err_value_code, .enum_literal,
+            => block.tokenOffset(d.str_tok.src_tok),
+
+        else => block.nodeOffset(@enumFromInt(0)),
+    };
 }
 
 pub fn resolveInst(sema: *Sema, zir_ref: Zir.Inst.Ref) !Air.Inst.Ref {
@@ -4261,7 +4316,15 @@ fn zPureChainReplayable(sema: *Sema, def_zir: Zir.Inst.Index) CompileError!bool 
 
 /// B3：AIR 侧指针链根化检查——沿 struct_field_ptr/索引变体/bitcast/
 /// ptr_elem_ptr/ptr_add 走到 locals/params 帧槽指针。load 先取其操作数。
+/// V66 报错质量：链根类别——slot=帧槽（可重放），stack_local=裸栈分配
+/// （未提升 local），none=其他（常量/全局/不可归类）。
+const ZChainRootKind = enum { none, slot, stack_local };
+
 fn zChainRooted(sema: *Sema, ai0: Air.Inst.Index) bool {
+    return sema.zChainRootKind(ai0) != .none;
+}
+
+fn zChainRootKind(sema: *Sema, ai0: Air.Inst.Index) ZChainRootKind {
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     const air_view: Air = .{ .extra = .{ .items = sema.air_extra.items }, .instructions = sema.air_instructions.slice() };
@@ -4270,8 +4333,13 @@ fn zChainRooted(sema: *Sema, ai0: Air.Inst.Index) bool {
     var depth: u32 = 0;
     while (depth < 16) : (depth += 1) {
         if (std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, cur) != null or
-            sema.z_frame_slot_ptrs.contains(cur)) return true;
-        const ai = cur.toIndex() orelse return false;
+            sema.z_frame_slot_ptrs.contains(cur)) return .slot;
+        const ai = cur.toIndex() orelse return .none;
+        switch (tags[@intFromEnum(ai)]) {
+            // 裸栈分配：未提升 local 的本体——报错时能从 data.ty 拿到类型名
+            .alloc => return .stack_local,
+            else => {},
+        }
         cur = switch (tags[@intFromEnum(ai)]) {
             .struct_field_ptr => blk: {
                 const x = datas[@intFromEnum(ai)].ty_pl.payload;
@@ -4290,10 +4358,10 @@ fn zChainRooted(sema: *Sema, ai0: Air.Inst.Index) bool {
                 const x = datas[@intFromEnum(ai)].ty_pl.payload;
                 break :blk air_view.extraData(Air.Bin, x).data.lhs;
             },
-            else => return false,
+            else => return .none,
         };
     }
-    return false;
+    return .none;
 }
 
 fn zAirChainTag(tag: Air.Inst.Tag) bool {
@@ -4407,24 +4475,101 @@ fn zTryChainReplay(sema: *Sema, zir_inst: Zir.Inst.Index) CompileError!?Air.Inst
 fn zMayFailCrossSegmentUse(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!void {
     const bad_ai = sema.z_cross_seg_use orelse return;
     sema.z_cross_seg_use = null;
+    // V66 报错质量：use-site 真实坐标（旧实现恒指 fn 头）+ 三坐标
+    // （use 主行 / suspend note / 类型名）+ 建议与拒绝原因一致。
     const src = try sema.zInstSrc(block, inst);
-    const bad_tag = sema.air_instructions.items(.tag)[@intFromEnum(bad_ai)];
-    const bad_seq = sema.z_inst_seq.get(bad_ai);
+    const air_tags = sema.air_instructions.items(.tag);
+    const air_datas = sema.air_instructions.items(.data);
+    const bad_tag = air_tags[@intFromEnum(bad_ai)];
     sema.z_cross_seg_reject = true; // 重分析 catch 不吞（见 zReanalyzeDependents）
-    // 未提升 local 指针（alloc 族）：专用消息——旧文案建议 "bind it to an
-    // explicit-typed variable" 对已显式类型的不可提升类型（泛型实例化等）
-    // 自相矛盾（用户反馈）。
-    switch (bad_tag) {
-        .alloc => {
-            return sema.fail(block, src, "local variable was not lifted into the task frame: its type is not liftable yet (generic instantiation types such as std.ArrayList(T), tagged unions, etc.); restructure with simpler-typed locals across the suspend point, or store the value on the heap", .{});
+
+    const diag = std.posix.getenv("Z_CO_DIAG") != null;
+    var msg: []const u8 = undefined;
+    if (bad_tag == .alloc) {
+        // 未提升 local 的【指针本体】被跨段使用（&x 存了别名等）
+        const ty = air_datas[@intFromEnum(bad_ai)].ty;
+        msg = std.fmt.allocPrint(sema.gpa, "local variable of type '{f}' is not stored in the task frame, so a pointer to it cannot survive the suspend point (the native stack frame is replaced on resume); declare the variable with an explicit storable type so it lifts into the task frame, or move this pointer's use before the suspend point", .{ty.fmt(sema.pt)}) catch return error.OutOfMemory;
+    } else switch (sema.zChainRootKind(bad_ai)) {
+        .stack_local => {
+            // 栈 local 的值读取跨段：根 .alloc 自带类型
+            const root_ai = sema.zChainStackLocalRoot(bad_ai);
+            const ty = if (root_ai) |r| air_datas[@intFromEnum(r)].ty else null;
+            msg = if (ty) |t|
+                std.fmt.allocPrint(sema.gpa, "value loaded from a local variable of type '{f}' would be lost across the suspend point: the variable is not stored in the task frame; declare it with an explicit type that can be stored in the task frame, or heap-allocate it", .{t.fmt(sema.pt)}) catch return error.OutOfMemory
+            else
+                std.fmt.allocPrint(sema.gpa, "value loaded from a stack-only local variable would be lost across the suspend point: the variable is not stored in the task frame; declare it with an explicit type that can be stored in the task frame, or heap-allocate it", .{}) catch return error.OutOfMemory;
         },
-        else => {},
+        .slot => {
+            // 帧槽链但被快照守卫拦下（定义与使用之间有用户写）
+            msg = std.fmt.allocPrint(sema.gpa, "this value was read from task-frame memory before the suspend point, but the memory may be modified between the read and the resume; perform the load after the suspend point instead, so the resumed segment reads the current value", .{}) catch return error.OutOfMemory;
+        },
+        .none => {
+            // 寄存器值（z_call 结果、算术结果等）：绑定建议有效
+            msg = std.fmt.allocPrint(sema.gpa, "value computed before the suspend point would be lost on resume: it lives only between segments and cannot be re-derived; bind it to an explicitly typed variable declared before the suspend point", .{}) catch return error.OutOfMemory;
+        },
     }
-    return sema.fail(block, src, "value (air %{d} {s}, def_seq={any}) used after a suspend point (zir inst {d}, yield_seq {d}) would be lost on resume (it has no frame slot); bind it to a liftable explicit-typed variable declared before the suspend point", .{ @intFromEnum(bad_ai), @tagName(bad_tag), bad_seq, @intFromEnum(inst), sema.z_yield_seq });
+    if (diag) {
+        const bad_seq = sema.z_inst_seq.get(bad_ai);
+        const m2 = std.fmt.allocPrint(sema.gpa, "{s} [air %{d} {s}, def_seq={any}, zir %{d}, yield #{d}]", .{ msg, @intFromEnum(bad_ai), @tagName(bad_tag), bad_seq, @intFromEnum(inst), sema.z_yield_seq }) catch return error.OutOfMemory;
+        sema.gpa.free(msg);
+        msg = m2;
+    }
+    defer sema.gpa.free(msg);
+    const err_msg = try sema.errMsg(src, "{s}", .{msg});
+    if (!diag) {
+        if (sema.z_boundary_src) |bsrc| {
+            try sema.errNote(bsrc, err_msg, "suspend point here", .{});
+        }
+    }
+    return error.AnalysisFail;
+}
+
+/// V66：找 load 链的裸栈分配根（仅报错路径用；找不到返回 null）。
+fn zChainStackLocalRoot(sema: *Sema, ai0: Air.Inst.Index) ?Air.Inst.Index {
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    const air_view: Air = .{ .extra = .{ .items = sema.air_extra.items }, .instructions = sema.air_instructions.slice() };
+    var cur: Air.Inst.Ref = ai0.toRef();
+    if (tags[@intFromEnum(ai0)] == .load) cur = datas[@intFromEnum(ai0)].ty_op.operand;
+    var depth: u32 = 0;
+    while (depth < 16) : (depth += 1) {
+        if (std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, cur) != null or
+            sema.z_frame_slot_ptrs.contains(cur)) return null;
+        const ai = cur.toIndex() orelse return null;
+        switch (tags[@intFromEnum(ai)]) {
+            .alloc => return ai,
+            else => {},
+        }
+        cur = switch (tags[@intFromEnum(ai)]) {
+            .struct_field_ptr => blk: {
+                const x = datas[@intFromEnum(ai)].ty_pl.payload;
+                break :blk air_view.extraData(Air.StructField, x).data.struct_operand;
+            },
+            .struct_field_ptr_index_0,
+            .struct_field_ptr_index_1,
+            .struct_field_ptr_index_2,
+            .struct_field_ptr_index_3,
+            .bitcast,
+            .optional_payload_ptr,
+            .unwrap_errunion_err_ptr,
+            .unwrap_errunion_payload_ptr,
+            => datas[@intFromEnum(ai)].ty_op.operand,
+            .ptr_elem_ptr, .ptr_add => blk: {
+                const x = datas[@intFromEnum(ai)].ty_pl.payload;
+                break :blk air_view.extraData(Air.Bin, x).data.lhs;
+            },
+            else => return null,
+        };
+    }
+    return null;
 }
 
 /// B3：段区间记录。
 const ZSegRange = struct { start: u32, end: u32 };
+
+/// V66 快照守卫：跨段依赖条目（登记时 ZIR 身份 + 指令）。原为匿名
+/// struct 字段内联定义；快照撤销逻辑需要按值重建列表，提为具名类型。
+const ZCallDependent = struct { code: usize, inst: Zir.Inst.Index };
 
 /// z_fn 提升/重载机制 · 边界层：对登记为"依赖提升值"的指令逐一重分析，
 /// 把它们的 AIR 输入更新到本段（resume label 之后）的 fresh 槽 load
@@ -9656,12 +9801,12 @@ fn zirZSpawn(
     const val_idx = func_val.toIntern();
     switch (ip.indexToKey(val_idx)) {
         .func => {},
-        else => return sema.fail(block, target_src, "@spawn target is not a z_fn", .{}),
+        else => return sema.fail(block, target_src, "@spawn target is not a task function: only 'z_fn' declarations can be spawned", .{}),
     }
     const func_idx = val_idx;
     const fn_tracked = zcu.funcInfo(func_idx).zirBodyInstUnordered(ip);
     const frame_ty_idx = zcu.z_fn_frame_ty.get(@intFromEnum(fn_tracked)) orelse
-        return sema.fail(block, target_src, "@spawn target is not a z_fn (frame type not found)", .{});
+        return sema.fail(block, target_src, "@spawn target is a normal function, not a task function (z_fn); declare it as 'z_fn' to make it spawnable", .{});
     const frame_ty = Type.fromInterned(frame_ty_idx);
     try frame_ty.resolveLayout(pt);
 
@@ -9672,7 +9817,7 @@ fn zirZSpawn(
     // handle" 误报；且 header 类型分裂破坏前缀位兼容）。@spawn 分配并返回
     // *@Task(f)；header 在此初始化（canceled/root_frame_ptr/actor_ptr）。
     const task_ty_idx = zcu.z_fn_task_tys.get(@intFromEnum(fn_tracked)) orelse
-        return sema.fail(block, target_src, "@spawn target is not a z_fn (task type not found)", .{});
+        return sema.fail(block, target_src, "@spawn target is a task function but its task type metadata is missing (compiler bug in the z_fn registry)", .{});
     const task_ty = Type.fromInterned(task_ty_idx);
     try task_ty.resolveLayout(pt);
     const task_ptr_ty = try pt.singleMutPtrType(task_ty);
@@ -9680,7 +9825,7 @@ fn zirZSpawn(
     // 2. Argument count check: args = [allocator, user args...].
     // M1: 用户参数类型从 z_fn_user_param_tys 取（fn type 已不含用户参数）。
     const user_param_tys_entry = zcu.z_fn_user_param_tys.get(@intFromEnum(fn_tracked)) orelse
-        return sema.fail(block, target_src, "@spawn target is not a z_fn (param types not found)", .{});
+        return sema.fail(block, target_src, "@spawn target is a task function but its parameter metadata is missing (compiler bug in the z_fn registry)", .{});
     const user_params = user_param_tys_entry.len;
     if (args_len != user_params + 1) {
         return sema.fail(block, call_src, "@spawn expected {d} argument(s), found {d}", .{ user_params, args_len - 1 });
@@ -9926,22 +10071,22 @@ fn zirZCall(
 
     // 1. Callee must be a comptime-known z_fn.
     const func_val = try sema.resolveDefinedValue(block, callee_src, func) orelse
-        return sema.fail(block, callee_src, "z_call requires a comptime-known z_fn", .{});
+        return sema.fail(block, callee_src, "z_call requires a comptime-known task function (z_fn)", .{});
     const val_idx = func_val.toIntern();
     switch (ip.indexToKey(val_idx)) {
         .func => {},
-        else => return sema.fail(block, callee_src, "z_call target is not a z_fn", .{}),
+        else => return sema.fail(block, callee_src, "z_call target is not a task function: only 'z_fn' declarations can be z_call'ed", .{}),
     }
     const func_idx = val_idx;
     const fn_tracked = zcu.funcInfo(func_idx).zirBodyInstUnordered(ip);
     const child_frame_ty_idx = zcu.z_fn_frame_ty.get(@intFromEnum(fn_tracked)) orelse
-        return sema.fail(block, callee_src, "z_call target is not a z_fn (frame type not found)", .{});
+        return sema.fail(block, callee_src, "z_call target is a normal function, not a task function (z_fn); declare it as 'z_fn' to call it with z_call", .{});
     const child_frame_ty = Type.fromInterned(child_frame_ty_idx);
 
     // 2. Argument count check: user args == source-level user params.
     // M1: 用户参数类型从 z_fn_user_param_tys 取（fn type 已不含用户参数）。
     const user_param_tys_entry = zcu.z_fn_user_param_tys.get(@intFromEnum(fn_tracked)) orelse
-        return sema.fail(block, callee_src, "z_call target is not a z_fn (param types not found)", .{});
+        return sema.fail(block, callee_src, "z_call target is a task function but its parameter metadata is missing (compiler bug in the z_fn registry)", .{});
     const user_params = user_param_tys_entry.len;
     if (args_len != user_params) {
         return sema.fail(block, call_src, "z_call expected {d} argument(s), found {d}", .{ user_params, args_len });
@@ -12966,8 +13111,16 @@ fn funcCommon(
             // Reject at declaration time with a friendly error; the caller
             // should use a runtime parameter and pass the compile-time
             // constant at the call site instead.
+            // V66 报错质量：type 参数与 comptime 值参数分开说——旧逻辑
+            // `comptime T: type` 也落进 "comptime parameters" 消息，用户
+            // 看不到泛型才是根因。
+            for (param_types[1..]) |p_ty| {
+                if (Type.fromInterned(p_ty).zigTypeTag(zcu) == .type) {
+                    return sema.fail(block, func_src, "z_fn with a type parameter is not supported yet: each choice of the type parameter needs its own frame type, which requires spawn-time monomorphization; declare a separate concrete z_fn per type for now", .{});
+                }
+            }
             if (comptime_bits != 0) {
-                return sema.fail(block, func_src, "z_fn with comptime parameters is not supported: @resume re-enters the actor by re-instantiating the generic function, but the comptime parameter value cannot be provided as a compile-time value at the resume point (the frame slot is runtime). Use a runtime parameter and pass the compile-time constant at the call site instead.", .{});
+                return sema.fail(block, func_src, "z_fn with comptime parameters is not supported: @resume re-enters the actor by re-instantiating the function, and a comptime parameter value cannot be provided at the resume point (frame slots hold runtime values); take it as a runtime parameter instead", .{});
             }
             // Generic/comptime-dependent params: the frame is synthesized at
             // declaration time, but a comptime-dependent parameter type is
@@ -23005,6 +23158,8 @@ fn zEmitZLoadTaskRoot(sema: *Sema, block: *Block) CompileError!Air.Inst.Ref {
 /// 依赖重分析）。缺一即触发 Liveness 残留 / 垃圾值 / 坑50 链路问题。
 fn zEnterResumeSegment(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!void {
     sema.z_boundary_seq += 1;
+    // V66：留作跨段报错的 suspend-point note 坐标
+    sema.z_boundary_src = src;
     // B3：框架发射区间起点（reload 链里的 store 不算用户 store）
     sema.z_seg_ranges.append(sema.gpa, .{
         .start = @intCast(sema.air_instructions.len),
