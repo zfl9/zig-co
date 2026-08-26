@@ -238,7 +238,6 @@ const Writer = struct {
             .set_runtime_safety,
             .sqrt,
             .z_resume,
-            .z_task,
             .z_cancel,
             .sin,
             .cos,
@@ -474,6 +473,7 @@ const Writer = struct {
             .ret_ptr,
             .ret_type,
             .trap,
+            .z_task,
             => try self.writeNode(stream, inst),
 
             .error_value,

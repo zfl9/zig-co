@@ -7,25 +7,27 @@
 > 注意：panic 路径存在固有线程池竞态，崩溃类用例本地复现 rc 可能是 134 或 124
 > （超时），均属同一 panic。
 
-## 清单与状态（V63 整理轮更新）
+## 当前状态（V64）：**已清空** ✅
 
-**已清账**：V61.5 修的 3 个 + 断言修正 1 个已全部转正 tests/（V63 轮 git mv，
-带严格断言实测通过）；bug-method-callarg-zcall 在 V62 根治并转正
-（→ tests/method-callarg-zcall.zig + method-receiver-cross-suspend.zig）。
+七项历史 bug 全部清算完毕：
 
-| 用例 | 症状 | 根因与状态 |
+| 用例 | 去向 | 说明 |
 |---|---|---|
-| `bug-recursive-zfn-loop.zig` | ❌ 未修："dependency loop detected" 编译拒绝 | 递归 z_fn 帧类型合成自引用；需间接帧（indirect frame）支持，属设计级工作 |
-| `bug-two-tasks-shared-helper.zig` | ❌ 未修：同上家族 | 两任务共享 helper 的递归依赖环变体 |
+| comptime-inlinefor-crash | → `tests/inlinefor-zcall.zig` | 重放层 ComptimeBreak 跳过（V61.5） |
+| labeled-block-break-value | → `tests/labeled-block-break-zcall.zig` | airBr 跨段复活（V62） |
+| zcall-arg-valuesibling | → `tests/zcall-arg-valuesibling.zig` | 纯值链实参新鲜化（V62） |
+| slice-fill-wrongresult | → `tests/slice-fill-cross-suspend.zig` | 用例断言手算错，真值 21（V62） |
+| method-callarg-zcall | → `tests/method-callarg-zcall.zig` | 接收者跨段新鲜化根治（V62 家里轮） |
+| recursive-zfn-loop | 删除（与 `tests-fail/fail-zfn-recursive` 重复） | 自递归前置拦截给专门诊断 |
+| two-tasks-shared-helper | 删除（同上家族） | 间接环由通用依赖环兜底 |
 
 ## 关联机制坐标（Sema.zig）
 
 - `zWalkBodyInsts` / `zWalkCallArgBodies`：声明期 ZIR 遍历（含 `.call/.field_call`
   实参 body 下钻——V61 补）
-- `scanZCallTargets` / 合成 children union：z_call 目标帧联合
+- `scanZCallTargets` / 合成 children union：z_call 目标帧联合；自递归前置拦截
 - `zRegisterDependent` / `zReanalyzeDependents` / `zReloadZCallResults`：跨段依赖
   登记与边界重放
-- `zBoundarySeq`（本轮新增）：resume 边界序号计数器，供 analyzeCall 实参跨越检测
-- `zArgBodyPure`（本轮新增）：实参纯度黑名单检测（调用/存储/原子/extended 等
-  一律不纯，保守策略防双执行）
-- CodeGen.zig `airBr`：跨段块结果复活（本轮新增，见上表）
+- `zBoundarySeq` + `zArgBodyPure`：analyzeCall 实参跨越检测与纯度黑名单
+- `scanZCallPromotions` + `z_fn_promoted_calls` 表 + `zPromotePlainCallResult`：
+  M2.5 普通 const-call 结果提升（plain-call-cross-suspend）

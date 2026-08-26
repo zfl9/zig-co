@@ -2366,3 +2366,56 @@ zWalkBodyInsts 原先不下钻 → 嵌在任意调用实参里的 z_call 对声�
 - zPromotePlainCallResult 接入点调试（diag 显示 scan 全通但分析期未命中）
 - fail-cross-suspend-plain-fn 转正 + 其余 6 用例审查转正
 - 错误消息准确性优化；diag 插桩清理；双矩阵回归
+
+## V64（完成）：M2.5 落地 + 缓存基础设施治理 —— 双后端 150/150
+
+> 公司续接晨间 WIP。核心卡点 10 分钟破案；随后连续挖出并根治两个**环境级**
+> 假故障源（缓存撞键、tmpfs 写满），开发基建收敛进项目目录。
+
+### M2.5 收尾：普通 const-call 结果提升
+- **根因一行**：`zPromotePlainCallResult` 接入点被嵌在 `zirCall` 尾部的
+  `if (error_tracing and (input_is_error or pop))` 分支内部——普通路径直接走
+  `else return`，钩子从未执行。移出条件块即愈。
+- `tests/fail-cross-suspend-plain-fn.zig` → `tests/plain-call-cross-suspend.zig`
+  （补严格断言 want 51：a=12 挂起前提升、b=39 无后续事件不提升、跨段读 a）
+- tests-bug/ 清空：递归两例删除（与 fail-zfn-recursive 重复），README 终版
+
+### 教训一：缓存撞键 → 假编译错（本次最大坑，浪费半天）
+- **症状**：cancel-basic 等冒烟用例编译期 abort（funcCommon
+  `param_types.len=1 < hidden=2`）；basic-3yields 报 `@spawn expected 0
+  argument(s), found 1`——全是**语义上不可能**的错误
+- **排查路径**：守卫化 panic→打印函数名→ast-check ZIR 真值正常→怀疑缓存
+  →fresh cache 复测 rc=0
+- **根因**：本 fork 与系统标准 zig（/usr/local/bin/zig→0.15.2）及自家旧版
+  二进制同报版本串 "0.15.2"；cache manifest 以版本串为键 → `~/.cache/zig`
+  里旧条目被新二进制复用。把 ~/.cache/zig 挪走后默认路径立即全过；
+  标准版共存本身不致毒（毒条目来自自家旧版）
+- **修复**（三件套）：
+  1. 版本串 PATCH 提到 **0.15.3**（build-fast.sh `-Dversion-string` +
+     CMakeLists.txt 同步）——与 stock 及自家历史版本彻底区分命名空间
+  2. run-all.sh 测试缓存隔离：本地 `.zig-cache`、全局 `.zig-global-cache`
+     都放项目根，显式传参，绝不碰 ~/.cache/zig
+  3. 版本戳守卫：戳=「二进制路径+mtime」，与上次不同则整体清空测试缓存
+     （防旧缓存毒新二进制）；另有全局缓存预算制（默认 8G）防吃盘
+- **辅助防御**：funcCommon 加可读守卫错误（"stale compiler cache? try
+  clearing"提示）；print_zir 的 z_task 路由修复（un_node→node，ast-check
+  曾崩）；项目根加空 build.zig 锚点——忘传 --cache-dir 时 zig 自动向上
+  找到锚点把本地缓存放进项目根兜底隔离
+
+### 教训二：tmpfs 写满 → 静默假失败
+- 冷缓存全矩阵把 /tmp 写满（5.9G tmpfs 100%），62 个用例判定行丢失，
+  pass=88 fail=0 的**假绿**（漏计比报错更危险）
+- **修复**：
+  1. 一切产物收敛进项目目录（用户定则）：OUT_DIR 默认 `$PROJ_ROOT/work/run`
+     （不再 /tmp）；TMPDIR 也 export 到 work/tmp（zig/LLD 链接临时文件），
+     超 6h 自动清
+  2. 磁盘预检：OUT_DIR 可用 <4G 拒跑（exit 3）
+  3. 判定完整性：作业无任何判定行按 FAIL 计入（杜绝静默漏计）
+- .gitignore 同步：/.zig-cache/ /.zig-global-cache/ /work/run/
+  /work/diag/ /work/tmp/
+
+### 状态
+- x86_64 与 --llvm 双矩阵各 **150/150 全绿**（含转正的 plain-call-cross-suspend）
+- 待办：其余 6 个 tests-fail 用例审查（catch-errswitch/shadowed-const/
+  block-multi-zcall 预期可转正；arraylist/taggedunion/structarray 待判）、
+  错误消息准确性优化

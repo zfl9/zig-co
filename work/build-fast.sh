@@ -26,6 +26,12 @@
 #     用 native——显式 target 时 zig 只搜 LLVM 目录找系统库（z/zstd/xml2 在
 #     /usr/lib/x86_64-linux-gnu 会找不到）
 set -e
+PROJ_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# 链接临时文件收敛进项目目录：zig/LLD 默认用 TMPDIR(常为 /tmp=tmpfs)，
+# stage3 大二进制链接曾参与写满 tmpfs；统一落 work/tmp 并定期清理。
+export TMPDIR="$PROJ_ROOT/work/tmp"
+mkdir -p "$TMPDIR"
+find "$TMPDIR" -depth -mindepth 1 -mmin +360 -delete 2>/dev/null || true
 cd "$(dirname "$0")/zig-src"
 
 MODE="${1:-llvm}"
@@ -64,7 +70,7 @@ fi
 
 echo "=== [$(date '+%F %T')] zig2 build ${PREFIX} 增量 (mode=${MODE}) ==="
 time build/zig2 build --prefix "$PREFIX" --zig-lib-dir lib \
-    -Dversion-string=0.15.2 ${TARGET_ARGS} \
+    -Dversion-string=0.15.3 ${TARGET_ARGS} \
     -Dconfig_h=build/config.h -Dno-langref \
     -j6 -Doptimize=Debug $EXTRA
 echo "=== [$(date '+%F %T')] BUILD_DONE ==="

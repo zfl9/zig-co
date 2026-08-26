@@ -14,7 +14,9 @@
 # 环境变量: ZIG_CO_Z 编译器（默认随模式选择）
 #           ZIG_CO_ALLOW_STALE=1 放行陈旧编译器（二进制早于源码时默认报错拒跑——
 #             曾因默认模式拿陈旧 llvmgen 跑出 20 abort 假回归浪费整轮排查）
-#           ZIG_CO_TMP 输出目录（默认 ${TMPDIR:-/tmp}）
+#           ZIG_CO_TMP 输出目录（默认 $PROJ_ROOT/work/run —— 一切产物收敛
+#             进项目目录；不再用 /tmp：tmpfs 容量小且与系统共享，写满曾致
+#             矩阵大面积静默假失败，跨机器行为也不一致）
 #           ZIG_CO_CC_T 编译超时秒（默认 300）；ZIG_CO_RUN_T 运行超时秒（默认 60）
 #           ZIG_CO_JOBS 每轮并行数（默认 6）
 
@@ -68,7 +70,56 @@ if [ -z "${ZIG_CO_Z:-}" ] && [ "${ZIG_CO_ALLOW_STALE:-}" != "1" ] && [ -x "$Z_BA
     fi
 fi
 Z="${ZIG_CO_Z:-$Z_BASE}"
-OUT_DIR="${ZIG_CO_TMP:-${TMPDIR:-/tmp}}"
+
+# ===== 测试缓存隔离（教训：V64 矩阵 128 假失败，详见 docs/progress.md）=====
+# ① 本地+全局缓存一律用项目专属目录，绝不落默认 ~/.cache/zig：本 fork 与
+#    标准版 zig 同报 "0.15.2"，cache manifest 以版本串为键 → 与系统标准
+#    zig 及自家旧版编译器的条目互相撞键；旧条目被新二进制复用后以【语义
+#    正确的假编译错】呈现（@spawn arity 错误 / z_fn 内部参数断言），极易
+#    误判为代码 bug 白白排查。
+# ② 版本戳守卫：编译器二进制重建后（mtime 变化）自动清空测试缓存，
+#    杜绝旧缓存毒新二进制。代价是每次重建后首轮矩阵冷启动变慢，可接受。
+# ③ 预算制：测试全局缓存超限整体清空（防吃满磁盘；与 build-fast.sh 的
+#    .zig-cache 预算制同理）。
+# ④ 命名规范（用户定）：本地缓存 .zig-cache、全局缓存 .zig-global-cache，
+#    都在项目根；配合根目录占位 build.zig 锚点，即使忘传 --cache-dir，
+#    zig 也会自动把本地缓存放到 <锚点目录>/.zig-cache 实现兜底隔离。
+TEST_CACHE="$PROJ_ROOT/.zig-cache"
+TEST_GCACHE="$PROJ_ROOT/.zig-global-cache"
+z_stamp="${Z}-$(stat -c '%Y:%s' "$Z" 2>/dev/null || echo unknown)"
+stamp_file="$TEST_GCACHE/.stamp"
+old_stamp=$(cat "$stamp_file" 2>/dev/null || echo none)
+if [ "$old_stamp" != "$z_stamp" ]; then
+    echo "=== 缓存隔离：编译器变化（旧戳 ${old_stamp%%-*-*} → 新戳）清空测试缓存 ==="
+    rm -rf "$TEST_CACHE" "$TEST_GCACHE"
+fi
+mkdir -p "$TEST_CACHE" "$TEST_GCACHE"
+printf '%s' "$z_stamp" > "$stamp_file"
+ZIG_CO_TEST_GC_BUDGET_M="${ZIG_CO_TEST_GC_BUDGET_M:-8192}"
+gc_size=$(du -sm "$TEST_GCACHE" 2>/dev/null | cut -f1)
+if [ "${gc_size:-0}" -gt "$ZIG_CO_TEST_GC_BUDGET_M" ]; then
+    echo "=== 缓存清理：$TEST_GCACHE ${gc_size}M > ${ZIG_CO_TEST_GC_BUDGET_M}M，清空重建 ==="
+    rm -rf "$TEST_GCACHE"; mkdir -p "$TEST_GCACHE"
+    printf '%s' "$z_stamp" > "$stamp_file"
+fi
+CACHE_ARGS=(--cache-dir "$TEST_CACHE" --global-cache-dir "$TEST_GCACHE")
+
+# 链接临时文件同样收敛进项目（理由同上）。
+export TMPDIR="$PROJ_ROOT/work/tmp"
+mkdir -p "$TMPDIR"
+find "$TMPDIR" -depth -mindepth 1 -mmin +360 -delete 2>/dev/null || true
+
+OUT_DIR="${ZIG_CO_TMP:-$PROJ_ROOT/work/run}"
+mkdir -p "$OUT_DIR" 2>/dev/null || OUT_DIR="${TMPDIR:-/tmp}"
+find "$OUT_DIR" -maxdepth 1 -name 'zrun_*' -type d -mtime +3 -exec rm -rf {} + 2>/dev/null
+
+# 磁盘预检：OUT_DIR 可用空间 < 4G 时拒跑。写满曾致矩阵大面积静默假失败
+# （编译产物/链接临时文件无处落盘，判定行丢失）（V64 教训）。
+avail_m=$(df -m "$OUT_DIR" 2>/dev/null | awk 'NR==2{print $4}')
+if [ "${avail_m:-0}" -lt 4096 ]; then
+    echo "错误：$OUT_DIR 仅剩 ${avail_m}M 可用（需 ≥ 4G）。清理后重试，或 ZIG_CO_TMP= 指到大盘目录。" >&2
+    exit 3
+fi
 # 每实例独立工作目录（PID 隔离）：并发跑多个矩阵（如默认与 --llvm
 # 同时开）时，轮次输出/二进制/日志互不覆盖、互不误删（曾因共享同名
 # _zjob 文件互相删除导致判定行丢失 5 个用例）。
@@ -100,7 +151,7 @@ run_one() {
     case "$kind" in
         tests)
             cl="$RUN_DIR/t_${name}.c.log"; rl="$RUN_DIR/t_${name}.r.log"
-            if timeout "$CC_T" $Z build-exe "$f" "${EXTRA_FLAGS[@]}" -femit-bin="$RUN_DIR/t_$name" >"$cl" 2>&1; then
+            if timeout "$CC_T" $Z build-exe "$f" "${EXTRA_FLAGS[@]}" "${CACHE_ARGS[@]}" -femit-bin="$RUN_DIR/t_$name" >"$cl" 2>&1; then
                 if timeout "$RUN_T" "$RUN_DIR/t_$name" >"$rl" 2>&1; then
                     echo "PASS $name"
                 else
@@ -119,7 +170,7 @@ run_one() {
             ;;
         tests-fail)
             cl="$RUN_DIR/tf_${name}.log"
-            if timeout "$CC_T" $Z build-exe "$f" "${EXTRA_FLAGS[@]}" -fno-emit-bin >"$cl" 2>&1; then
+            if timeout "$CC_T" $Z build-exe "$f" "${EXTRA_FLAGS[@]}" "${CACHE_ARGS[@]}" -fno-emit-bin >"$cl" 2>&1; then
                 echo "FAIL $name(expect-fail): 本应拒绝却编译成功"
             else
                 cc=$?
@@ -167,8 +218,10 @@ while [ "$idx" -lt "$total" ]; do
     done
     wait "${pids[@]}"
     for i in $(seq 0 $((n-1))); do
+        got=0
         while IFS= read -r line; do
             [ -z "$line" ] && continue
+            got=1
             kind=$(classify "$line")
             CNT[$kind]=$((CNT[$kind]+1))
             name=$(echo "$line" | awk '{print $2}')
@@ -179,6 +232,14 @@ while [ "$idx" -lt "$total" ]; do
             esac
             echo "$line"
         done < "${files[$i]}"
+        # 防静默漏计：作业无任何判定行（如 OUT 文件未创建/为空——磁盘满等）
+        # 按 FAIL 计，绝不让用例凭空消失。
+        if [ "$got" -eq 0 ]; then
+            CNT[fail]=$((CNT[fail]+1))
+            jname=$(basename "${files[$i]}" .out); jname=${jname#_zjob_}
+            FAILED+=("$jname(无判定输出)")
+            echo "FAIL $jname: 作业无判定输出（OUT 目录写满或调度异常？）"
+        fi
         rm -f "${files[$i]}"
     done
 done

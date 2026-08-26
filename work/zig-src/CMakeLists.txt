@@ -39,7 +39,10 @@ project(zig
 
 set(ZIG_VERSION_MAJOR 0)
 set(ZIG_VERSION_MINOR 15)
-set(ZIG_VERSION_PATCH 2)
+# PATCH 提到 3：与上游 stock zig 0.15.2 区分版本串。cache manifest 以
+# 版本串为键，同名会导致与系统标准 zig 及自家旧版二进制互相撞键复用
+# 旧缓存条目，以语义正确的假编译错呈现（V64 教训，详见 docs/progress.md）。
+set(ZIG_VERSION_PATCH 3)
 set(ZIG_VERSION "" CACHE STRING "Override Zig version string. Default is to find out with git.")
 
 if("${ZIG_VERSION}" STREQUAL "")

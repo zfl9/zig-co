@@ -4,6 +4,13 @@
 /work/zig-src/.git-official/
 /work/*.log
 /work/*.o
+/work/run/
+/work/diag/
+/work/tmp/
+
+# 测试矩阵缓存（run-all.sh 专用，版本戳守卫自动清空；见 docs/progress.md V64）
+/.zig-cache/
+/.zig-global-cache/
 
 # zig 符号链接(指向 work/zig-src/build/stage3/bin/zig)
 /zig

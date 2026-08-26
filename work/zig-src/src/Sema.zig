@@ -2368,15 +2368,6 @@ fn scanZFnLocals(
 /// iff its result is promoted).
 const PlainPJ = struct { zinst: u32, pj: u32 };
 
-/// 文件直写诊断（多线程 stderr 会丢）：追加到 /tmp/z-diag.txt 并立即 close。
-fn diag(comptime fmt: []const u8, args: anytype) void {
-    const f = std.fs.cwd().createFile("/tmp/z-diag.txt", .{ .truncate = false }) catch return;
-    defer f.close();
-    f.seekFromEnd(0) catch return;
-    var buf: [512]u8 = undefined;
-    const msg = std.fmt.bufPrint(&buf, fmt ++ "\n", args) catch return;
-    f.writeAll(msg) catch {};
-}
 const ZPromotions = struct {
     tys: []const InternPool.Index,
     /// 被提升的 z_call 的序号列表（zirZCall 的 z_call_count 对齐）。
@@ -2467,7 +2458,6 @@ fn scanZCallPromotions(
                                 const ud = ctx2.datas[j].un_node;
                                 if (ud.operand == call_ref) {
                                     try ctx2.pcalls.append(sema2.gpa, .{ .zinst = zinst, .seq = cur_seq });
-                                    diag("scan pcand zir={d} seq={d}", .{ @intFromEnum(zinst), cur_seq });
                                 }
                                 break;
                             }
@@ -2544,7 +2534,6 @@ fn scanZCallPromotions(
         const pj: u32 = @intCast(tys.items.len);
         try tys.append(gpa, ty.toIntern());
         try plain_pjs.append(gpa, .{ .zinst = @intFromEnum(pc.zinst), .pj = pj });
-        diag("scan promote plain pj={d} zir={d} ty={s}", .{ pj, @intFromEnum(pc.zinst), @tagName(ty.zigTypeTag(zcu)) });
     }
     return .{
         .tys = try tys.toOwnedSlice(gpa),
@@ -3722,11 +3711,9 @@ fn zPromotePlainCallResult(
     if (!sema.func_is_z_fn or sema.z_fn_code != @intFromPtr(sema.code.instructions.items(.tag).ptr)) return null;
     const self_fn_tracked = zcu.funcInfo(sema.func_index).zirBodyInstUnordered(&zcu.intern_pool);
     var pmap = zcu.z_fn_promoted_calls.getPtr(@intFromEnum(self_fn_tracked)) orelse {
-        diag("promote plain: no map fn_tracked={d}", .{@intFromEnum(self_fn_tracked)});
         return null;
     };
     const pj = pmap.get(@intFromEnum(inst)) orelse {
-        diag("promote plain: not in map zir={d}", .{@intFromEnum(inst)});
         return null;
     };
     const slot = try sema.deriveZResultSlotPtr(block, src, pj);
@@ -9254,15 +9241,15 @@ fn zirCall(
             const operand = if (pop_error_return_trace or modifier == .always_tail) .none else call_inst;
             try sema.popErrorReturnTrace(block, call_src, operand, save_inst);
         }
-
-        // M2.5: 普通 const-call 结果提升（z_fn 内跨挂起候选）。
-        if (try sema.zPromotePlainCallResult(block, call_src, inst, call_inst)) |load_ref| {
-            return load_ref;
-        }
-        return call_inst;
-    } else {
-        return call_inst;
     }
+
+    // M2.5: 普通 const-call 结果提升（z_fn 内跨挂起候选）。
+    // 注意：必须在 error_tracing 条件之外——普通路径（无错误追踪）也
+    // 要提升，否则钩子永不执行（V64 卡点根因：曾嵌在条件分支内部）。
+    if (try sema.zPromotePlainCallResult(block, call_src, inst, call_inst)) |load_ref| {
+        return load_ref;
+    }
+    return call_inst;
 }
 
 /// `@spawn(allocator, callee, args)`: heap-allocate a root task frame via the
@@ -12651,6 +12638,15 @@ fn funcCommon(
             // (@spawn store / z_call resume-segment reload), all of which
             // skip only comptime-only params.
             // M1: 源码用户参数从 block.params[2..] 取（前两项是隐式 task/frame）。
+            // 防御性守卫（曾以 unreachable panic 呈现）：z_fn 的隐式参数
+            // 未全部进入 block.params 时给出可读编译错误而非崩。实测触发
+            // 场景为陈旧 .zig-cache 跨编译器版本复用（fresh cache 即愈），
+            // 保留守卫把此类状态异常变成明确诊断。
+            if (param_types.len < z_hidden_params) {
+                const self_nav2 = sema.owner.unwrap().nav_val;
+                const nav_name = ip.getNav(self_nav2).name.toSlice(ip);
+                return sema.fail(block, func_src, "z_fn internal: param_types.len={d} < hidden={d} (fn '{s}') -- stale compiler cache? try clearing .zig-cache", .{ param_types.len, z_hidden_params, nav_name });
+            }
             const src_param_tys = param_types[z_hidden_params..];
             try zcu.z_fn_user_param_tys.put(gpa, @intFromEnum(fn_tracked), try gpa.dupe(InternPool.Index, src_param_tys));
             const user_param_tys = try sema.arena.alloc(InternPool.Index, src_param_tys.len);
