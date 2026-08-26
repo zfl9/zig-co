@@ -3736,6 +3736,7 @@ fn zInstSrc(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!LazyS
             .embed_file, .error_name, .panic, .clz, .ctz, .pop_count,
             .byte_swap, .bit_reverse, .alloc, .alloc_mut, .alloc_comptime_mut, .resolve_inferred_alloc,
             .make_ptr_const, .restore_err_ret_index_unconditional, .restore_err_ret_index_fn_entry, .z_cancel,
+            .load,
             => block.nodeOffset(d.un_node.src_node),
             .repeat, .repeat_inline, .ret_ptr, .ret_type, .trap, .set_runtime_safety,
             .sqrt, .sin, .cos, .tan, .exp, .exp2,
@@ -3749,7 +3750,7 @@ fn zInstSrc(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!LazyS
             .ref, .ret_implicit, .validate_ref_ty,
             => block.tokenOffset(d.un_tok.src_tok),
 
-            .param_anytype, .param_anytype_comptime, .decl_ref, .decl_val, .load, .error_value,
+            .param_anytype, .param_anytype_comptime, .decl_ref, .decl_val, .error_value,
             .ret_err_value, .ret_err_value_code, .enum_literal,
             => block.tokenOffset(d.str_tok.src_tok),
 
@@ -4329,7 +4330,16 @@ fn zChainRootKind(sema: *Sema, ai0: Air.Inst.Index) ZChainRootKind {
     const datas = sema.air_instructions.items(.data);
     const air_view: Air = .{ .extra = .{ .items = sema.air_extra.items }, .instructions = sema.air_instructions.slice() };
     var cur: Air.Inst.Ref = ai0.toRef();
-    if (tags[@intFromEnum(ai0)] == .load) cur = datas[@intFromEnum(ai0)].ty_op.operand;
+    // load/array_elem_val 都是「从指针读值」：下潜到指针起链。
+    // （arr[0] 形态 = ptr_elem_ptr + array_elem_val，无 .load tag——
+    // snapshot-load-mid-mutation 的快照读正是它，V66.5 插桩实证；
+    // 注意 array_elem_val 是 bin_op 承载 lhs=指针 rhs=索引，非 ty_op）
+    const t0 = tags[@intFromEnum(ai0)];
+    if (t0 == .load) {
+        cur = datas[@intFromEnum(ai0)].ty_op.operand;
+    } else if (t0 == .array_elem_val) {
+        cur = datas[@intFromEnum(ai0)].bin_op.lhs;
+    }
     var depth: u32 = 0;
     while (depth < 16) : (depth += 1) {
         if (std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, cur) != null or
@@ -4353,6 +4363,9 @@ fn zChainRootKind(sema: *Sema, ai0: Air.Inst.Index) ZChainRootKind {
             .optional_payload_ptr,
             .unwrap_errunion_err_ptr,
             .unwrap_errunion_payload_ptr,
+            // load 也是地址链节点（读内存，操作数=源地址）——
+            // snapshot 探针链实证：array_elem_val 的 lhs 可经 load 中转
+            .load,
             => datas[@intFromEnum(ai)].ty_op.operand,
             .ptr_elem_ptr, .ptr_add => blk: {
                 const x = datas[@intFromEnum(ai)].ty_pl.payload;
@@ -4530,7 +4543,12 @@ fn zChainStackLocalRoot(sema: *Sema, ai0: Air.Inst.Index) ?Air.Inst.Index {
     const datas = sema.air_instructions.items(.data);
     const air_view: Air = .{ .extra = .{ .items = sema.air_extra.items }, .instructions = sema.air_instructions.slice() };
     var cur: Air.Inst.Ref = ai0.toRef();
-    if (tags[@intFromEnum(ai0)] == .load) cur = datas[@intFromEnum(ai0)].ty_op.operand;
+    const t0 = tags[@intFromEnum(ai0)];
+    if (t0 == .load) {
+        cur = datas[@intFromEnum(ai0)].ty_op.operand;
+    } else if (t0 == .array_elem_val) {
+        cur = datas[@intFromEnum(ai0)].bin_op.lhs;
+    }
     var depth: u32 = 0;
     while (depth < 16) : (depth += 1) {
         if (std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, cur) != null or
@@ -4567,6 +4585,146 @@ fn zChainStackLocalRoot(sema: *Sema, ai0: Air.Inst.Index) ?Air.Inst.Index {
 /// B3：段区间记录。
 const ZSegRange = struct { start: u32, end: u32 };
 
+/// V66.5 快照守卫 · AIR 操作数提取（尽力覆盖）：把 ai 的直接操作数 Ref
+/// 追加到 out，返回是否识别该 tag。未识别的 tag 返回 false（调用方按
+/// "无边"处理——漏边只会把 store 误判为非下游 → 走拒绝，安全方向；绝不
+/// 产生静默错值）。tag→data 映射核对自 Air.zig Tag 文档注释。
+fn zAirOperandRefs(
+    sema: *Sema,
+    ai: Air.Inst.Index,
+    out: *std.ArrayListUnmanaged(Air.Inst.Ref),
+) CompileError!bool {
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    const gpa = sema.gpa;
+    const air_view: Air = .{ .extra = .{ .items = sema.air_extra.items }, .instructions = sema.air_instructions.slice() };
+    switch (tags[@intFromEnum(ai)]) {
+        // un_op 承载
+        .is_non_null, .is_non_err, .ret_load, .sqrt, .sin, .cos, .tan,
+        .exp, .exp2, .log, .log2, .log10, .floor, .ceil, .trunc_float,
+        .round, .tag_name, .ret, .is_err, .is_named_enum_value,
+        => {
+            try out.append(gpa, datas[@intFromEnum(ai)].un_op);
+            return true;
+        },
+        // ty_op 承载
+        .load, .not, .bitcast, .optional_payload, .get_union_tag,
+        .unwrap_errunion_payload, .unwrap_errunion_err, .clz, .ctz,
+        .popcount, .byte_swap, .abs, .array_to_slice, .ptr_slice_len_ptr,
+        .ptr_slice_ptr_ptr, .wrap_errunion_payload, .wrap_errunion_err,
+        .int_from_float, .optional_payload_ptr_set, .errunion_payload_ptr_set,
+        .intcast, .splat,
+        => {
+            try out.append(gpa, datas[@intFromEnum(ai)].ty_op.operand);
+            return true;
+        },
+        // bin_op 承载（store 的 rhs=值端是关键边）
+        .store, .add, .sub, .mul, .shl, .shr, .bool_and, .bool_or,
+        .cmp_eq, .cmp_neq, .cmp_lt, .cmp_lte, .cmp_gt, .cmp_gte,
+        .div_trunc, .div_floor, .div_float, .mod, .min, .max,
+        .atomic_store_unordered, .atomic_store_monotonic,
+        .atomic_store_release, .atomic_store_seq_cst, .memcpy, .memset,
+        .set_union_tag, .ptr_elem_val, .add_optimized, .sub_optimized,
+        .mul_optimized,
+        => {
+            const b = datas[@intFromEnum(ai)].bin_op;
+            try out.append(gpa, b.lhs);
+            try out.append(gpa, b.rhs);
+            return true;
+        },
+        // br 携值边（block 结果经 br operand 流出）
+        .br => {
+            try out.append(gpa, datas[@intFromEnum(ai)].br.operand);
+            return true;
+        },
+        // pl_op 结构：{ operand: Ref, payload: u32 extra }
+        .cond_br => {
+            try out.append(gpa, datas[@intFromEnum(ai)].pl_op.operand);
+            return true;
+        },
+        .call => {
+            const c = datas[@intFromEnum(ai)].pl_op;
+            try out.append(gpa, c.operand); // callee
+            const args_len = air_view.extraData(Air.Call, c.payload).data.args_len;
+            const args_end = sema.air_extra.items.len - args_len; // Call 实参紧贴 extra 末尾（Air 约定）
+            const args = sema.air_extra.items[args_end..][0..args_len];
+            for (args) |a| try out.append(gpa, @as(Air.Inst.Ref, @enumFromInt(a)));
+            return true;
+        },
+        // ty_pl 结构化 extra：指针链形状（下游判定常经这些边）
+        .struct_field_ptr => {
+            const x = datas[@intFromEnum(ai)].ty_pl.payload;
+            try out.append(gpa, air_view.extraData(Air.StructField, x).data.struct_operand);
+            return true;
+        },
+        .slice => {
+            // payload 是 `Bin`（lhs=ptr, rhs=len）
+            const b = air_view.extraData(Air.Bin, datas[@intFromEnum(ai)].ty_pl.payload).data;
+            try out.append(gpa, b.lhs);
+            try out.append(gpa, b.rhs);
+            return true;
+        },
+        else => return false,
+    }
+}
+
+/// V66.5 快照守卫：store 是否「下游依赖」于 load（BFS 数据依赖可达）。
+/// 下游回写（`x += z_call(...)` 把 load 的结果加写回去）意味着边界刷新
+/// 读到的就是"以该 load 为输入的计算链的最新值"——良性，放行重放。
+fn zAirReachable(sema: *Sema, from: Air.Inst.Index, to: Air.Inst.Index) CompileError!bool {
+    if (from == to) return true;
+    var visited = std.AutoHashMapUnmanaged(Air.Inst.Index, void).empty;
+    defer visited.deinit(sema.gpa);
+    var frontier: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer frontier.deinit(sema.gpa);
+    try frontier.append(sema.gpa, from);
+    try visited.put(sema.gpa, from, {});
+    while (frontier.pop()) |cur| {
+        var ops: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
+        defer ops.deinit(sema.gpa);
+        if (!try sema.zAirOperandRefs(cur, &ops)) continue; // 未覆盖 tag：此路不通（保守）
+        for (ops.items) |op| {
+            const op_ai = op.toIndex() orelse continue;
+            if (op_ai == to) return true;
+            if ((visited.count() < 4096) and !visited.contains(op_ai)) {
+                // 只沿本函数已发射的 AIR 走（Ref 可能是常量池索引，越界防护）
+                if (@intFromEnum(op_ai) < sema.air_instructions.len) {
+                    try visited.put(sema.gpa, op_ai, {});
+                    try frontier.append(sema.gpa, op_ai);
+                }
+            }
+        }
+    }
+    return false;
+}
+
+/// V66.5 快照守卫 · 判定核心：依赖指令当前值是否是「被非下游用户写污染
+/// 的帧槽 load 链」。true → 边界不得按新鲜读重放（会穿越用户写破坏快照，
+/// tests-bug/snapshot-load-mid-mutation 实证 9009≠5009），应拒绝编译。
+/// 「下游回写」（+= 形态）不算污染：重放读到的是含该 load 输入的最新计
+/// 算值，与 Zig 语义一致。
+fn zDependentSnapshotDirty(sema: *Sema, zir_inst: Zir.Inst.Index) CompileError!bool {
+    const air_inst = sema.inst_map.get(zir_inst) orelse return false;
+    const ai = air_inst.toIndex() orelse return false;
+    const tags = sema.air_instructions.items(.tag);
+    const cur_tag = tags[@intFromEnum(ai)];
+    // load/array_elem_val 都是「从指针读值」（arr[0] 形态无 .load tag）
+    if (cur_tag != .load and cur_tag != .array_elem_val) return false;
+    if (sema.zChainRootKind(ai) != .slot) return false;
+    // 找窗口内的用户 store（复用 B3 的扫描；框架 reload 区间已跳过）
+    if (!sema.zUserStoreBetween(ai)) return false;
+    // 有用户写：逐一判断是否全部下游于该 load
+    const datas = sema.air_instructions.items(.data);
+    var i: Air.Inst.Index = @enumFromInt(@intFromEnum(ai) + 1);
+    while (@intFromEnum(i) < sema.air_instructions.len) : (i = @enumFromInt(@intFromEnum(i) + 1)) {
+        if (tags[@intFromEnum(i)] != .store) continue;
+        const val = datas[@intFromEnum(i)].bin_op.rhs; // store 的值端才承载依赖
+        const val_ai = val.toIndex() orelse return true; // 常量/独立写 → 污染
+        if (!try sema.zAirReachable(val_ai, ai)) return true; // 存在独立写 → 污染
+    }
+    return false; // 全部下游回写 → 良性刷新
+}
+
 /// V66 快照守卫：跨段依赖条目（登记时 ZIR 身份 + 指令）。原为匿名
 /// struct 字段内联定义；快照撤销逻辑需要按值重建列表，提为具名类型。
 const ZCallDependent = struct { code: usize, inst: Zir.Inst.Index };
@@ -4595,6 +4753,32 @@ fn zReanalyzeDependents(sema: *Sema, block: *Block) CompileError!void {
         // std.debug.print）会切换 sema.code，其文件级索引在 z_fn 的 code 下
         // 重放会读错指令（坑 52：跨文件索引错位）——code 不匹配的条目跳过。
         if (dep.code != cur_code) continue;
+        // V66.5 快照红线：仅【const 绑定】的快照读需代际保护（validate_const
+        // 目标）；复合赋值（+=）等中间读的新鲜化是正确行为——其回写经常量
+        // 折叠后 AIR 无数据边（store rhs 直变常量），BFS 无法区分下游性，
+        // 故先按 ZIR validate_const 目标集合过滤再判脏。
+        var is_const_snapshot = false;
+        {
+            const ztags = sema.code.instructions.items(.tag);
+            const zdatas = sema.code.instructions.items(.data);
+            for (ztags, 0..) |zt, zi| {
+                if (zt != .validate_const) continue;
+                if (zdatas[zi].un_node.operand.toIndex()) |op| {
+                    if (op == dep.inst) {
+                        is_const_snapshot = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (is_const_snapshot and try sema.zDependentSnapshotDirty(dep.inst)) {
+            return sema.fail(
+                block,
+                try sema.zInstSrc(block, dep.inst),
+                "this value is carried across a suspend point, but the variable it was read from is written between the read and the suspend; on resume the value would silently change (snapshot violation). Bind the value with 'var v: T = ...' (explicit type lifts it into the task frame), or move the read after the suspend point",
+                .{},
+            );
+        }
         sema.analyzeBodyInner(block, &.{dep.inst}) catch |err| switch (err) {
             error.AnalysisFail => {
                 // z 的跨段拒绝（z_cross_seg_reject）：必须传播（否则拒绝被吞→

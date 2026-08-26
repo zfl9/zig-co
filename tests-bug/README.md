@@ -7,27 +7,24 @@
 > 注意：panic 路径存在固有线程池竞态，崩溃类用例本地复现 rc 可能是 134 或 124
 > （超时），均属同一 panic。
 
-## 当前状态（V66）：**1 项在账**
+## 当前状态（V66.5）：**0 项在账** —— 全部闭环 🎉
 
-### snapshot-load-mid-mutation（V66 发现，预存缺陷）
+### snapshot-load-mid-mutation（V66 发现 → V66.5 修复转正）
 
-- **现象**：`const v = arr[0]; arr[0] = 9; @yield(); return v` —— v 应是
+- **原现象**：`const v = arr[0]; arr[0] = 9; @yield(); return v` —— v 应是
   定义时刻快照（5），实测读到写后新值（9）。完整断言 `v*1000+arr[0]`
   期望 5009，实际 9009。
-- **定性**：**预存缺陷，非 V66 回归**。已将当轮改动 git stash 后对
-  HEAD=9571e078 原生构建复现同一错值（build-f123 日志留档）。
-- **根因**：跨段依赖的【边界期重放】（zReanalyzeDependents）无快照守卫。
-  use-side 的 zUserStoreBetween 只挂在拒绝路径（B3 分支门）与 use 点即时
-  重放（zTryChainReplay）；load 链经 hit_count 连带登记进依赖表后，边界
-  重放无条件读【当前帧内存】→ 定义与挂起点之间的用户写被"穿越"。
-- **发现途径**：V66 报错质量打磨的语义探针扫描（w5 形态），非崩溃、静默
-  错值——比崩溃类更危险。
-- **修复方向**（需单独轮次）：重放代际溯源——边界重放依赖时记录
-  {orig_def_seq, replay_boundary_seq}；使用点豁免前校验该窗口无用户 store，
-  脏则拒绝并落 .slot 类消息。⚠️ 不可简单在边界撤销脏依赖登记：
-  `grid[0].x += z_call leaf(10)` 的合法中间段刷新会连带破坏（实测 NAV
-  "assigned symbol but not allocated" 崩溃 + malloc tcache 双重释放教训：
-  keep-list 所有权转移后不得再 deinit）。
+- **修复**：V66.5 快照代际溯源守卫（zDependentSnapshotDirty + 重放门）——
+  仅【const 绑定】（validate_const 目标）的帧槽快照读做「定义→边界」窗口
+  脏检查，遭非下游用户写即拒绝并给行动项。用例移入
+  `tests-fail/fail-snapshot-load-mid-mutation.zig` 作 expect-fail 守卫。
+- **关键教训**：①复合赋值回写经常量折叠后 AIR 无数据边（store rhs 直变
+  常量），BFS 下游判定必须先按 validate_const 目标集合过滤，否则误拦；
+  ②arr[0] 读是 array_elem_val tag（bin_op 承载 lhs=指针），非 .load；
+  ③链中途可出现 .load 节点需可穿越；④ZIR .load 是 un_node 族非 str_tok
+  （zInstSrc 映射曾列错致崩）。
+- **定性**：预存缺陷，非 V66 回归。已对 HEAD=9571e078 复现验证
+  （build-f123 日志留档）。
 - **关联坐标**：zRegisterDependent / zReanalyzeDependents / zIsDependentValue
   （豁免链传递）/ zUserStoreBetween / z_seg_ranges。
 

@@ -2467,3 +2467,45 @@ zWalkBodyInsts 原先不下钻 → 嵌在任意调用实参里的 z_call 对声�
 - V66.5 快照代际溯源守卫立项：设计定稿 + WIP 补丁存档 docs/wip-v66.5-snapshot-guard.patch
   （未决：zInstSrc str_tok/un_node 族崩、登记点判据、窗口起点取 orig_def_seq——
   详见 docs/handoff-20260826-evening.md）
+
+---
+
+## V66.5（完成）：快照代际溯源守卫——静默错值类缺陷清零
+
+> 接续 docs/handoff-20260826-evening.md 的 WIP 补丁，插桩实证驱动收敛。
+> tests-bug **0 项在账**；矩阵 144 tests + 7 expect-fail = 151/151 ×2 后端。
+
+### 守卫语义（定稿）
+边界重放期对依赖表条目做两段判定：
+1. **资格过滤**：dep.inst ∈ validate_const 目标集合（= const 绑定快照读）
+   ——复合赋值等中间读的新鲜化是正确行为，不检查；
+2. **脏检查**（zDependentSnapshotDirty）：AIR 为 load/array_elem_val 且
+   zChainRootKind=.slot 且 [定义, 边界] 窗口内有用户 store（z_seg_ranges
+   框架区间跳过）且存在 store 值端非下游于该 load（BFS 数据可达，
+   zAirOperandRefs 白名单 tag 提取操作数）→ 编译期拒绝，decl 坐标 +
+   "snapshot violation" 行动项消息。
+
+### 三个未决问题的实证解法
+1. **zInstSrc panic**：ZIR `.load` 被列在 str_tok 族但实为 un_node——移族。
+2. **登记点与门不匹配**：`arr[0]` 快照读的 AIR 是 `array_elem_val`
+   （bin_op 承载 lhs=指针 rhs=索引），非 .load tag——zDependentSnapshotDirty
+   与 zChainRootKind/zChainStackLocalRoot 三处增加等价处理；
+   链中途可出现 .load 节点（地址链延续），投影 switch 增加 .load 穿越。
+3. **structarray 误拦**：`grid[0].x += leaf(10)` 中 leaf(10)=10 与初值 x=1
+   均 comptime 已知 → add 常量折叠 → 回写 store rhs 直变常量 → BFS 无边
+   可寻被判"独立写"。**判据级修正**：BFS 无法区分折叠后的下游性，改按
+   validate_const 目标集合过滤（中间读豁免），数据流判定仅服务 const 快照。
+
+### 验证链
+- snapshot 形态：rc=1 精确指到 `const v = arr[0]` 定义点 + 行动项 ✓
+- structarray 形态：放行 rc=0 ✓（1124 断言过）
+- 清插桩复验行为不变；双后端全矩阵 151/151 ✓
+
+### 用例转正
+tests-bug/snapshot-load-mid-mutation.zig →
+tests-fail/fail-snapshot-load-mid-mutation.zig（expect-fail 守卫）；
+tests-bug README 当前状态归零。wip-v66.5-snapshot-guard.patch 已被实体化，
+可删（保留在 docs 作考古亦无害）。
+
+### 下一步候选
+C 类单态化设计稿 / F1 事件系统 / ④按需 spill / 报错质量二轮（真实用户反馈）。
