@@ -2550,3 +2550,54 @@ tests-bug README 归零；tests-fail 回到 6（A 组 4 + C 组 2）。
   报错为正常文件缺失（非缓存损坏）；借机执行全缓存清理 + fresh 重建
 - 全量矩阵未跑（用户省时指示）：代表性 16 例 × 双后端已绿，建议公司侧
   pull 后全量复验
+
+---
+
+## V68 · struct 字段快照读（进行中，交接公司侧）
+
+### 问题
+V67 提升表只覆盖 elem_val_node/load。`const v = s.x` 暴露：
+1. **具名 struct**（可提升）：`v=s.x; s.x=9; @yield(); return v*1000+s.x`
+   → 静默错值 9009（期望 5009）——field_val 不提升不守卫，重放读到改后值。
+2. **匿名 struct local**（声明期不可解，不提升）：快照读 + 跨段 →
+   link 段 panic "symbol 1939 but not allocated!"（rc=134）——重放引用已弃栈
+   alloc → AIR 损坏。
+
+### 已实施（Sema.zig 五处，构建成功 00:50）
+- zChainRootKind / zChainStackLocalRoot：起始下潜 + 链中 case 加
+  .struct_field_val（ty_pl + StructField，与 struct_field_ptr 同构）
+- zDependentSnapshotDirty：cur_tag 加 .struct_field_val；rk == .stack_local
+  → return true（未提升 local 拒绝防崩）
+- zAirOperandRefs：加 .struct_field_val 边（store 下游 BFS）
+- scanZCallPromotions validate_const 臂：xtag 加 .field_val（ZIR 无
+  field_val_node！），Field extra → 字段名 intern → 类型查询（zigTypeTag
+  → typeToStruct → nameIndex → field_types.get + len 防御）→ 入 snaps 槽
+- zReplaySnapshotRead：tag 加 .field_val
+
+### 实测（fresh cache）
+| 探针 | V67 旧行为 | V68 当前 |
+|---|---|---|
+| 具名 Pair 有写 | 9009 静默错值 | rc=1 优雅拒绝（守卫生效 ✓）|
+| 匿名 struct 有写 | link 崩 rc=134 | link 崩 rc=134（未修，根因已定位）|
+
+### 根因（匿名崩，已定位未修）
+`var s` 的 AIR tag 是 **.alloc_mut**（zirAllocMut dispatch），而
+zChainRootKind / zChainStackLocalRoot 栈 local 识别只 switch `.alloc` →
+未提升 alloc 链判定 .none → 守卫放行 → 重放崩。
+**修复**：两函数 .alloc case 扩为 alloc 家族（.alloc/.alloc_mut/
+.alloc_inferred_mut，查 Air.zig 全集）。
+
+### 待查（提升未生效）
+具名 Pair 仍走守卫拒绝（未到 5009）。怀疑 validate_const 目标非 field_val
+直链（as/coerce 包装）或 fname 查询失败。插桩 V68SCAN 打印 xtag/fname/idx。
+
+### 收纳
+- tests-fail/fail-snapshot-field-mid-mutation.zig（具名 Pair 有写，expect-fail；
+  目标 5009 后转正）
+- tests-bug/fail-snapshot-field-anon-crash.zig（匿名崩溃复现，在账 1；修复后
+  移 tests-fail/——匿名拒绝是终态）
+- 探针 /tmp/zig-co/fld-*.zig 已转正，可清
+
+### 交接
+docs/handoff-20260827-morning.md（公司侧接续指引：先修 alloc 家族识别，
+再查提升未生效，最后全量矩阵 145+7+1 双后端）

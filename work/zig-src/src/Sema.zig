@@ -2566,19 +2566,17 @@ fn scanZCallPromotions(
                 // scanZFnLocals 同判据：显式 ty 走 zirTypeInstLazy/resolveType，
                 // inferred 走 zInferredLiftTy）
                 .alloc, .alloc_mut, .alloc_comptime_mut => {
+                    // 与 scanZFnLocals 同判据：显式 typed alloc 走惰性解算，
+                    // 失败【绝不】fallback resolveType（声明期 inst_map 为空，
+                    // resolveInst 的 .? 会 panic——struct 匿名类型实崩现场）
                     const inst_data = sema2.code.instructions.items(.data)[@intFromEnum(zinst)].un_node;
-                    const ty_src = ctx2.block.src(.{ .node_offset_var_decl_ty = inst_data.src_node });
-                    var ty: ?Type = null;
                     if (inst_data.operand.toIndex()) |type_inst| {
-                        ty = sema2.zirTypeInstLazy(ctx2.block, type_inst) catch null;
-                        if (ty == null) ty = sema2.resolveType(ctx2.block, ty_src, inst_data.operand) catch null;
-                    } else {
-                        ty = sema2.resolveType(ctx2.block, ty_src, inst_data.operand) catch null;
+                        const ty = sema2.zirTypeInstLazy(ctx2.block, type_inst) catch return;
+                        const t = ty orelse return;
+                        if (t.isGenericPoison()) return;
+                        if (t.comptimeOnlySema(ctx2.pt) catch true) return;
+                        try ctx2.alloc_tys.put(sema2.gpa, @intFromEnum(zinst), t.toIntern());
                     }
-                    const t = ty orelse return;
-                    if (t.isGenericPoison()) return;
-                    if (t.comptimeOnlySema(ctx2.pt) catch true) return;
-                    try ctx2.alloc_tys.put(sema2.gpa, @intFromEnum(zinst), t.toIntern());
                 },
                 .alloc_inferred, .alloc_inferred_mut, .alloc_inferred_comptime, .alloc_inferred_comptime_mut => {
                     if (sema2.zInferredLiftTy(ctx2.block, zinst)) |lift_ty| {
@@ -2587,15 +2585,29 @@ fn scanZCallPromotions(
                         }
                     }
                 },
-                // V67: const 快照读候选——validate_const 目标是 elem_val_node/
-                // load 且容器直指已提升 local → 元素值入尾部提升槽（快照语义）
+                // V67/V68: const 快照读候选——validate_const 目标是
+                // elem_val_node/load/field_val_node 且容器直指已提升 local →
+                // 值入尾部提升槽（快照语义）；声明期拿不到类型的形态不入表，
+                // 由守卫拒绝（防崩/防穿越）。
                 .validate_const => {
                     const x = ctx2.datas[@intFromEnum(zinst)].un_node.operand.toIndex() orelse return;
                     const xtag = ctx2.tags[@intFromEnum(x)];
                     var r: ?Zir.Inst.Ref = null;
+                    // field 形态需要字段名查类型（V68）
+                    var fname: ?InternPool.NullTerminatedString = null;
                     switch (xtag) {
                         .load => r = ctx2.datas[@intFromEnum(x)].un_node.operand,
                         .elem_val_node => r = sema2.code.extraData(Zir.Inst.Bin, ctx2.datas[@intFromEnum(x)].pl_node.payload_index).data.lhs,
+                        .field_val => {
+                            const fe = sema2.code.extraData(Zir.Inst.Field, ctx2.datas[@intFromEnum(x)].pl_node.payload_index).data;
+                            r = fe.lhs;
+                            fname = try ctx2.zcu.intern_pool.getOrPutString(
+                                sema2.gpa,
+                                ctx2.pt.tid,
+                                sema2.code.nullTerminatedString(fe.field_name_start),
+                                .no_embedded_nulls,
+                            );
+                        },
                         else => {},
                     }
                     const a0 = (r orelse return).toIndex() orelse return;
@@ -2611,8 +2623,19 @@ fn scanZCallPromotions(
                         break;
                     }
                     const container_ty = ctx2.alloc_tys.get(@intFromEnum(a)) orelse return;
-                    const elem_ty = containerElemTy(ctx2.zcu, container_ty) orelse return;
-                    try ctx2.snaps.append(sema2.gpa, .{ .zinst = @intFromEnum(zinst), .ty = elem_ty.toIntern() });
+                    const ty = if (fname) |fnz| blk: {
+                        // V68: 字段快照（具名 struct）——字段类型 = struct 的
+                        // 字段类型（仅当字段已解析；unresolved → 不入表 →
+                        // 守卫拒绝兜底）
+                        const t = Type.fromInterned(container_ty);
+                        if (t.zigTypeTag(ctx2.zcu) != .@"struct") return;
+                        const st = ctx2.zcu.typeToStruct(t) orelse return;
+                        const idx = st.nameIndex(&ctx2.zcu.intern_pool, fnz) orelse return;
+                        const fts = st.field_types.get(&ctx2.zcu.intern_pool);
+                        if (idx >= fts.len) return; // 字段未解析 → 不入表（守卫兜底）
+                        break :blk fts[idx];
+                    } else (containerElemTy(ctx2.zcu, container_ty) orelse return).toIntern();
+                    try ctx2.snaps.append(sema2.gpa, .{ .zinst = @intFromEnum(zinst), .ty = ty });
                 },
                 else => {},
             }
@@ -4249,7 +4272,7 @@ fn zReplaySnapshotRead(sema: *Sema, inst: Zir.Inst.Index) ?Air.Inst.Ref {
     if (!sema.z_reanalyzing) return null;
     const tags = sema.code.instructions.items(.tag);
     const tag = tags[@intFromEnum(inst)];
-    if (tag != .elem_val_node and tag != .load) return null;
+    if (tag != .elem_val_node and tag != .load and tag != .field_val) return null;
     const entry = sema.z_call_result_reloads.getPtr(inst) orelse return null;
     if (entry.pj == std.math.maxInt(u32)) return null;
     return entry.cur;
@@ -4448,6 +4471,11 @@ fn zChainRootKind(sema: *Sema, ai0: Air.Inst.Index) ZChainRootKind {
         cur = datas[@intFromEnum(ai0)].ty_op.operand;
     } else if (t0 == .array_elem_val) {
         cur = datas[@intFromEnum(ai0)].bin_op.lhs;
+    } else if (t0 == .struct_field_val) {
+        // V68: 字段快照读（s.x 形态）——struct_field_val 是 ty_pl +
+        // StructField{struct_operand}，与 struct_field_ptr 同构
+        const x = datas[@intFromEnum(ai0)].ty_pl.payload;
+        cur = air_view.extraData(Air.StructField, x).data.struct_operand;
     }
     var depth: u32 = 0;
     while (depth < 16) : (depth += 1) {
@@ -4460,7 +4488,7 @@ fn zChainRootKind(sema: *Sema, ai0: Air.Inst.Index) ZChainRootKind {
             else => {},
         }
         cur = switch (tags[@intFromEnum(ai)]) {
-            .struct_field_ptr => blk: {
+            .struct_field_ptr, .struct_field_val => blk: {
                 const x = datas[@intFromEnum(ai)].ty_pl.payload;
                 break :blk air_view.extraData(Air.StructField, x).data.struct_operand;
             },
@@ -4657,6 +4685,11 @@ fn zChainStackLocalRoot(sema: *Sema, ai0: Air.Inst.Index) ?Air.Inst.Index {
         cur = datas[@intFromEnum(ai0)].ty_op.operand;
     } else if (t0 == .array_elem_val) {
         cur = datas[@intFromEnum(ai0)].bin_op.lhs;
+    } else if (t0 == .struct_field_val) {
+        // V68: 字段快照读（s.x 形态）——struct_field_val 是 ty_pl +
+        // StructField{struct_operand}，与 struct_field_ptr 同构
+        const x = datas[@intFromEnum(ai0)].ty_pl.payload;
+        cur = air_view.extraData(Air.StructField, x).data.struct_operand;
     }
     var depth: u32 = 0;
     while (depth < 16) : (depth += 1) {
@@ -4668,7 +4701,7 @@ fn zChainStackLocalRoot(sema: *Sema, ai0: Air.Inst.Index) ?Air.Inst.Index {
             else => {},
         }
         cur = switch (tags[@intFromEnum(ai)]) {
-            .struct_field_ptr => blk: {
+            .struct_field_ptr, .struct_field_val => blk: {
                 const x = datas[@intFromEnum(ai)].ty_pl.payload;
                 break :blk air_view.extraData(Air.StructField, x).data.struct_operand;
             },
@@ -4761,7 +4794,7 @@ fn zAirOperandRefs(
             return true;
         },
         // ty_pl 结构化 extra：指针链形状（下游判定常经这些边）
-        .struct_field_ptr => {
+        .struct_field_ptr, .struct_field_val => {
             const x = datas[@intFromEnum(ai)].ty_pl.payload;
             try out.append(gpa, air_view.extraData(Air.StructField, x).data.struct_operand);
             return true;
@@ -4817,9 +4850,13 @@ fn zDependentSnapshotDirty(sema: *Sema, zir_inst: Zir.Inst.Index) CompileError!b
     const ai = air_inst.toIndex() orelse return false;
     const tags = sema.air_instructions.items(.tag);
     const cur_tag = tags[@intFromEnum(ai)];
-    // load/array_elem_val 都是「从指针读值」（arr[0] 形态无 .load tag）
-    if (cur_tag != .load and cur_tag != .array_elem_val) return false;
-    if (sema.zChainRootKind(ai) != .slot) return false;
+    // load/array_elem_val/struct_field_val 都是「从指针读值」形态
+    // （arr[0] 形态无 .load tag；s.x 字段读是 struct_field_val）
+    if (cur_tag != .load and cur_tag != .array_elem_val and cur_tag != .struct_field_val) return false;
+    const rk = sema.zChainRootKind(ai);
+    if (rk == .stack_local) return true; // V68: 未提升 local 的跨段值——重放段
+    // 读不到栈（匿名 struct 等声明期不可解类型）；宁可拒绝绝不崩。
+    if (rk != .slot) return false;
     // 找窗口内的用户 store（复用 B3 的扫描；框架 reload 区间已跳过）
     if (!sema.zUserStoreBetween(ai)) return false;
     // 有用户写：逐一判断是否全部下游于该 load

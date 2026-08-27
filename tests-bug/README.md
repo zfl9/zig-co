@@ -7,7 +7,21 @@
 > 注意：panic 路径存在固有线程池竞态，崩溃类用例本地复现 rc 可能是 134 或 124
 > （超时），均属同一 panic。
 
-## 当前状态（V67）：**0 项在账** —— 全部闭环 🎉
+## 当前状态（V68）：**1 项在账** 🚧
+
+### fail-snapshot-field-anon-crash（V68 发现，根因已定位未修）
+
+- **原现象**：匿名 struct local 的字段快照读跨挂起（定义与挂起之间遭用户写）
+  → link 段 panic "symbol 1939 but not allocated!"（rc=134）。
+- **根因**：`var s` 的 AIR tag 是 `.alloc_mut`，而守卫链 `zChainRootKind` /
+  `zChainStackLocalRoot` 只识别 `.alloc` —— 匿名 struct（未提升）链判定返回
+  `.none` → `zDependentSnapshotDirty` 放行 → 重放 field_val 引用已弃栈 alloc
+  → AIR 损坏 → link 崩。
+- **修复指引**：链识别扩展到 `.alloc_mut`（及 var 家族）→ 守卫对未提升 local
+  快照读优雅拒绝（`.stack_local` → 已支持 return true）。修复后移入
+  `tests-fail/`（匿名 struct 类型声明期不可解，拒绝是终态）。
+- **关联坐标**：zChainRootKind（Sema.zig:4435）/ zChainStackLocalRoot
+  （:4648）/ zDependentSnapshotDirty（:4813+）/ struct_field_val 下潜（V68 已加）。
 
 ### snapshot-load-mid-mutation（V66 发现 → V66.5 守卫 → **V67 提升实现转正**）
 
