@@ -141,6 +141,9 @@ z_inst_seq: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 /// to a value defined in an earlier segment; analyzeBodyInner turns it into
 /// a proper error with block/src context.
 z_cross_seg_use: ?Air.Inst.Index = null,
+    /// V68.5: 与 z_cross_seg_use 成对记录的跨段违规 ZIR 来源（xseg 即时守卫
+    /// 用——zMayFailCrossSegmentUse 消费时区分 const 快照读与普通跨段值）。
+    z_cross_seg_zir: ?Zir.Inst.Index = null,
 /// z_fn state: frame `locals` slot pointers (generated in the prologue, in
 /// the same order as `scanZFnLocals`), plus the number of locals consumed so
 /// far during analysis (must match the pre-scan order).
@@ -2173,7 +2176,8 @@ fn zInferredLiftTy(sema: *Sema, block: *Block, alloc_zir: Zir.Inst.Index) ?Type 
     const vinst = value_inst orelse return null;
     if (zCallResultTy(sema, block, alloc_zir, vinst)) |ty| return ty;
     // init 非 z_call/catch：尝试从 ZIR 结构静态解类型（字面初始化形态）
-    return zStaticInitTy(sema, block, vinst);
+    const st = zStaticInitTy(sema, block, vinst);
+    return st;
 }
 
 /// F5 phase1 的 z_call 形态推导：直接 z_call → callee result；单 block 包裹
@@ -2612,11 +2616,17 @@ fn scanZCallPromotions(
                     }
                     const a0 = (r orelse return).toIndex() orelse return;
                     // 解引用链透传：局部数组读取可能是 load(alloc) 形态
-                    // （var 数组在内存，元素索引前先 load 数组值）
+                    // （var 数组在内存，元素索引前先 load 数组值）；inferred
+                    // alloc 的指针本体经 resolve_inferred_alloc 中转（V68.5
+                    // 实证：`var s = Pair{...}` 的读是 load(resolve(alloc))）。
                     var a = a0;
                     while (true) {
                         const atag = ctx2.tags[@intFromEnum(a)];
                         if (atag == .load) {
+                            a = ctx2.datas[@intFromEnum(a)].un_node.operand.toIndex() orelse break;
+                            continue;
+                        }
+                        if (atag == .resolve_inferred_alloc) {
                             a = ctx2.datas[@intFromEnum(a)].un_node.operand.toIndex() orelse break;
                             continue;
                         }
@@ -2632,7 +2642,7 @@ fn scanZCallPromotions(
                         const st = ctx2.zcu.typeToStruct(t) orelse return;
                         const idx = st.nameIndex(&ctx2.zcu.intern_pool, fnz) orelse return;
                         const fts = st.field_types.get(&ctx2.zcu.intern_pool);
-                        if (idx >= fts.len) return; // 字段未解析 → 不入表（守卫兜底）
+                        if (idx >= fts.len) return;
                         break :blk fts[idx];
                     } else (containerElemTy(ctx2.zcu, container_ty) orelse return).toIntern();
                     try ctx2.snaps.append(sema2.gpa, .{ .zinst = @intFromEnum(zinst), .ty = ty });
@@ -2785,6 +2795,18 @@ fn zReloadZCallResults(
     //    pointers would cross calls on the replay path, and codegen may not
     //    reload them after a call, leaving a stale register on the second
     //    replay segment.
+    // V68 修复：inst_map 是稀疏数组（InstMap），get/put 用 items[key-start]
+    // 索引。ensureSpaceForInstructions（analyzeBodyInner 开头）在容量不
+    // 足时重新分配 items 并改变 start → 偏移计算错位。zReanalyzeDependents
+    // 内部 analyzeBodyInner(dep) 会触发 ensureSpaceForInstructions。
+    //
+    // 双 put 策略：
+    //   ① zReanalyzeDependents 前 put——让重放期依赖指令的 resolveInst 能
+    //     读到新鲜 reload 值（否则读到旧段 dead load → Liveness dead-track
+    //     → 运行期崩溃，22 项回归实证）。
+    //   ② zReanalyzeDependents 后再 put——若 ensureSpaceForInstructions
+    //     改变了 start，第二次 put 写入正确偏移（start 未变时 old==val，
+    //     zPutInstMap 直接 return，无副作用）。
     var it = sema.z_call_result_reloads.iterator();
     while (it.next()) |entry| {
         if (entry.value_ptr.pj != std.math.maxInt(u32)) {
@@ -2807,6 +2829,12 @@ fn zReloadZCallResults(
         sema.zPutInstMap(entry.key_ptr.*, entry.value_ptr.cur);
     }
     try sema.zReanalyzeDependents(block);
+    // 第二次 put：覆盖 ensureSpaceForInstructions 可能造成的 start 偏移
+    // 变化（start 未变时 old==val 直接 return，零开销）。
+    it = sema.z_call_result_reloads.iterator();
+    while (it.next()) |entry| {
+        sema.zPutInstMap(entry.key_ptr.*, entry.value_ptr.cur);
+    }
 }
 
 /// z_fn (M2): derive the promoted z_call result's slot pointer in the
@@ -3888,7 +3916,7 @@ pub fn resolveInst(sema: *Sema, zir_ref: Zir.Inst.Ref) !Air.Inst.Ref {
         // inst_map entries were redirected to fresh reloads defined in the
         // current segment). Unregistered defs (z infra instructions) are
         // also exempt.
-        if (try sema.zCheckCrossSegmentUse(i, air_inst)) |fresh| {
+    if (try sema.zCheckCrossSegmentUse(i, air_inst)) |fresh| {
             sema.zNotePromotedResolve(fresh);
             return fresh;
         }
@@ -4094,6 +4122,7 @@ fn zCheckCrossSegmentUse(sema: *Sema, zir_inst: Zir.Inst.Index, air_inst: Air.In
             {
                 if (try sema.zTryChainReplay(zir_inst)) |fresh| return fresh;
             }
+            sema.z_cross_seg_zir = zir_inst;
             sema.z_cross_seg_use = ai;
         }
     }
@@ -4483,8 +4512,11 @@ fn zChainRootKind(sema: *Sema, ai0: Air.Inst.Index) ZChainRootKind {
             sema.z_frame_slot_ptrs.contains(cur)) return .slot;
         const ai = cur.toIndex() orelse return .none;
         switch (tags[@intFromEnum(ai)]) {
-            // 裸栈分配：未提升 local 的本体——报错时能从 data.ty 拿到类型名
-            .alloc => return .stack_local,
+            // 裸栈分配：未提升 local 的本体——报错时能从 data.ty 拿到类型名。
+            // .inferred_alloc 是匿名类型 var（`var s = struct{}{...}`）的
+            // alloc——data 无 .ty 字段（V68 匿名 struct 崩根因：只认 .alloc
+            // → 链判 .none → 守卫放行 → 重放崩）。
+            .alloc, .inferred_alloc => return .stack_local,
             else => {},
         }
         cur = switch (tags[@intFromEnum(ai)]) {
@@ -4625,6 +4657,19 @@ fn zTryChainReplay(sema: *Sema, zir_inst: Zir.Inst.Index) CompileError!?Air.Inst
 fn zMayFailCrossSegmentUse(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!void {
     const bad_ai = sema.z_cross_seg_use orelse return;
     sema.z_cross_seg_use = null;
+    // V68.5：const 快照读（validate_const 目标）跨段——即时守卫补判。
+    // 未提升容器的 field_val 无消费计数 → 不进依赖表 → zReanalyzeDependents
+    // 边界守卫缺席（匿名 struct 曾漏网 → NAV link 崩实证）；此处按
+    // zCheckCrossSegmentUse 记录的 ZIR 来源补判：有用户写（代际污染）→
+    // 快照违规拒绝；无写 → 保守走下方原分类消息（无重放机制，宁可误拒）。
+    if (sema.z_cross_seg_zir) |zir| {
+        sema.z_cross_seg_zir = null;
+        if (sema.zIsConstSnapshotTarget(zir) and !sema.z_call_result_reloads.contains(zir)) {
+            if (try sema.zDependentSnapshotDirty(zir)) {
+                try sema.zSnapshotViolationFail(block, zir);
+            }
+        }
+    }
     // V66 报错质量：use-site 真实坐标（旧实现恒指 fn 头）+ 三坐标
     // （use 主行 / suspend note / 类型名）+ 建议与拒绝原因一致。
     const src = try sema.zInstSrc(block, inst);
@@ -4635,15 +4680,25 @@ fn zMayFailCrossSegmentUse(sema: *Sema, block: *Block, inst: Zir.Inst.Index) Com
 
     const diag = std.posix.getenv("Z_CO_DIAG") != null;
     var msg: []const u8 = undefined;
-    if (bad_tag == .alloc) {
-        // 未提升 local 的【指针本体】被跨段使用（&x 存了别名等）
-        const ty = air_datas[@intFromEnum(bad_ai)].ty;
-        msg = std.fmt.allocPrint(sema.gpa, "local variable of type '{f}' is not stored in the task frame, so a pointer to it cannot survive the suspend point (the native stack frame is replaced on resume); declare the variable with an explicit storable type so it lifts into the task frame, or move this pointer's use before the suspend point", .{ty.fmt(sema.pt)}) catch return error.OutOfMemory;
+    if (bad_tag == .alloc or bad_tag == .inferred_alloc) {
+        // 未提升 local 的【指针本体】被跨段使用（&x 存了别名等）。
+        // .inferred_alloc 的 data 无 .ty（untagged union 直读是垃圾位）→
+        // 类型不可得，走无类型措辞。
+        if (bad_tag == .alloc) {
+            const ty = air_datas[@intFromEnum(bad_ai)].ty;
+            msg = std.fmt.allocPrint(sema.gpa, "local variable of type '{f}' is not stored in the task frame, so a pointer to it cannot survive the suspend point (the native stack frame is replaced on resume); declare the variable with an explicit storable type so it lifts into the task frame, or move this pointer's use before the suspend point", .{ty.fmt(sema.pt)}) catch return error.OutOfMemory;
+        } else {
+            msg = std.fmt.allocPrint(sema.gpa, "local variable is not stored in the task frame, so a pointer to it cannot survive the suspend point (the native stack frame is replaced on resume); declare the variable with an explicit storable type so it lifts into the task frame, or move this pointer's use before the suspend point", .{}) catch return error.OutOfMemory;
+        }
     } else switch (sema.zChainRootKind(bad_ai)) {
         .stack_local => {
-            // 栈 local 的值读取跨段：根 .alloc 自带类型
+            // 栈 local 的值读取跨段：根 .alloc 自带类型；.inferred_alloc
+            // 无 .ty（resolve 后才定）→ null → 无类型措辞。
             const root_ai = sema.zChainStackLocalRoot(bad_ai);
-            const ty = if (root_ai) |r| air_datas[@intFromEnum(r)].ty else null;
+            var ty: ?Type = null;
+            if (root_ai) |r| {
+                if (air_tags[@intFromEnum(r)] == .alloc) ty = air_datas[@intFromEnum(r)].ty;
+            }
             msg = if (ty) |t|
                 std.fmt.allocPrint(sema.gpa, "value loaded from a local variable of type '{f}' would be lost across the suspend point: the variable is not stored in the task frame; declare it with an explicit type that can be stored in the task frame, or heap-allocate it", .{t.fmt(sema.pt)}) catch return error.OutOfMemory
             else
@@ -4697,7 +4752,7 @@ fn zChainStackLocalRoot(sema: *Sema, ai0: Air.Inst.Index) ?Air.Inst.Index {
             sema.z_frame_slot_ptrs.contains(cur)) return null;
         const ai = cur.toIndex() orelse return null;
         switch (tags[@intFromEnum(ai)]) {
-            .alloc => return ai,
+            .alloc, .inferred_alloc => return ai,
             else => {},
         }
         cur = switch (tags[@intFromEnum(ai)]) {
@@ -4875,6 +4930,33 @@ fn zDependentSnapshotDirty(sema: *Sema, zir_inst: Zir.Inst.Index) CompileError!b
 /// struct 字段内联定义；快照撤销逻辑需要按值重建列表，提为具名类型。
 const ZCallDependent = struct { code: usize, inst: Zir.Inst.Index };
 
+/// V68.5: zir_inst 是否为某个 validate_const 的目标（const 快照读：
+/// `const v = s.x` 的 AstGen 形态）。快照守卫只对 const 绑定生效；
+/// 复合赋值（+=）等中间读的新鲜化是正确行为，不得误拦。
+/// 原为 zReanalyzeDependents 循环内联扫描；现 xseg 即时守卫共用。
+fn zIsConstSnapshotTarget(sema: *Sema, zir_inst: Zir.Inst.Index) bool {
+    const ztags = sema.code.instructions.items(.tag);
+    const zdatas = sema.code.instructions.items(.data);
+    for (ztags, 0..) |zt, zi| {
+        if (zt != .validate_const) continue;
+        if (zdatas[zi].un_node.operand.toIndex()) |op| {
+            if (op == zir_inst) return true;
+        }
+    }
+    return false;
+}
+
+/// V66.5 快照守卫 · 拒绝消息（zReanalyzeDependents 边界守卫与 xseg 即时
+/// 守卫共用同一措辞与行动项）。
+fn zSnapshotViolationFail(sema: *Sema, block: *Block, zir_inst: Zir.Inst.Index) CompileError!void {
+    return sema.fail(
+        block,
+        try sema.zInstSrc(block, zir_inst),
+        "this value is carried across a suspend point, but the variable it was read from is written between the read and the suspend; on resume the value would silently change (snapshot violation). Bind the value with 'var v: T = ...' (explicit type lifts it into the task frame), or move the read after the suspend point",
+        .{},
+    );
+}
+
 /// z_fn 提升/重载机制 · 边界层：对登记为"依赖提升值"的指令逐一重分析，
 /// 把它们的 AIR 输入更新到本段（resume label 之后）的 fresh 槽 load
 /// （坑40/41）。幂等（fresh AIR 每次生成，旧 AIR 变非关联被 Liveness 清）；
@@ -4903,20 +4985,7 @@ fn zReanalyzeDependents(sema: *Sema, block: *Block) CompileError!void {
         // 目标）；复合赋值（+=）等中间读的新鲜化是正确行为——其回写经常量
         // 折叠后 AIR 无数据边（store rhs 直变常量），BFS 无法区分下游性，
         // 故先按 ZIR validate_const 目标集合过滤再判脏。
-        var is_const_snapshot = false;
-        {
-            const ztags = sema.code.instructions.items(.tag);
-            const zdatas = sema.code.instructions.items(.data);
-            for (ztags, 0..) |zt, zi| {
-                if (zt != .validate_const) continue;
-                if (zdatas[zi].un_node.operand.toIndex()) |op| {
-                    if (op == dep.inst) {
-                        is_const_snapshot = true;
-                        break;
-                    }
-                }
-            }
-        }
+        const is_const_snapshot = sema.zIsConstSnapshotTarget(dep.inst);
         if (is_const_snapshot) {
             if (sema.z_call_result_reloads.getPtr(dep.inst)) |rl| {
                 // V67: 已提升的快照读由帧槽 + 边界 reload 接管（臂钩子短路
@@ -4924,12 +4993,7 @@ fn zReanalyzeDependents(sema: *Sema, block: *Block) CompileError!void {
                 // 值入槽保证。
                 _ = rl;
             } else if (try sema.zDependentSnapshotDirty(dep.inst)) {
-                return sema.fail(
-                    block,
-                    try sema.zInstSrc(block, dep.inst),
-                    "this value is carried across a suspend point, but the variable it was read from is written between the read and the suspend; on resume the value would silently change (snapshot violation). Bind the value with 'var v: T = ...' (explicit type lifts it into the task frame), or move the read after the suspend point",
-                    .{},
-                );
+                try sema.zSnapshotViolationFail(block, dep.inst);
             }
         }
         sema.analyzeBodyInner(block, &.{dep.inst}) catch |err| switch (err) {
