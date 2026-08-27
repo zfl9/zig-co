@@ -156,6 +156,13 @@ z_frame_slot_ptrs: std.AutoHashMapUnmanaged(Air.Inst.Ref, void) = .empty,
     /// 进出记录。跨段重放安全判定据此跳过框架 reload 发射中的 store，
     /// 只对【用户 store】保守。
     z_seg_ranges: std.ArrayListUnmanaged(ZSegRange) = .empty,
+    /// V70: 用户直写 store 登记表（ZIR 层 store_node/store_to_inferred_ptr
+    /// 发射后登记下标）。快照脏性扫描窗口内混有框架辅助 store（z_call 提升
+    /// 槽回写/err_trace/spawn 展开等），仅靠段区间无法区分；本表反打标——
+    /// 只有用户赋值语句产生的 store 才算用户写。
+    z_user_stores: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+    /// V70: 用户 store 打标区间起点（zMarkUserStoresBegin/End 配对）。
+    z_mark_base: u32 = 0,
 z_local_count: u32 = 0,
 /// z_fn state: ZIR alloc instructions for frame locals, in the same order as
 /// z_local_ptrs (registered by zirAlloc/zirAllocMut). zEnterResumeSegment
@@ -1224,6 +1231,7 @@ pub fn deinit(sema: *Sema) void {
     sema.z_local_ptrs.deinit(gpa);
     sema.z_frame_slot_ptrs.deinit(gpa);
     sema.z_seg_ranges.deinit(gpa);
+    sema.z_user_stores.deinit(gpa);
     sema.z_local_insts.deinit(gpa);
     sema.z_inferred_resolve.deinit(gpa);
     sema.z_inferred_lifts.deinit(gpa);
@@ -4484,7 +4492,7 @@ fn zPureChainReplayable(sema: *Sema, def_zir: Zir.Inst.Index) CompileError!bool 
 /// ptr_elem_ptr/ptr_add 走到 locals/params 帧槽指针。load 先取其操作数。
 /// V66 报错质量：链根类别——slot=帧槽（可重放），stack_local=裸栈分配
 /// （未提升 local），none=其他（常量/全局/不可归类）。
-const ZChainRootKind = enum { none, slot, stack_local };
+const ZChainRootKind = enum { none, slot, stack_local, derived };
 
 fn zChainRooted(sema: *Sema, ai0: Air.Inst.Index) bool {
     return sema.zChainRootKind(ai0) != .none;
@@ -4555,15 +4563,20 @@ fn zChainRootKind(sema: *Sema, ai0: Air.Inst.Index) ZChainRootKind {
             // V69: .try/.try_cold 是控制流 unwrap（err union payload），
             // 结果跨段不安全；下钻 pl_op.operand 到源 err union。
             .@"try", .try_cold => datas[@intFromEnum(ai)].pl_op.operand,
-            // V69: 链尾为 z_fn 框架参数（runtime param = task 句柄 /
-            // frame 指针）：帧槽派生链的自然终点（lift local 的地址即
-            // bitcast(frame_arg)→field_ptr… 展开，p17 全链实证）。
+            // V70: 链尾为 z_fn 框架参数（runtime param = task 句柄 /
+            // frame 指针）：帑内存派生链的自然终点。
             // 注意不得与 sema.z_task_arg/z_frame_ptr 字段做等值比对——
             // 这些字段在边界重放时被重新赋值为新段 arg，老段链尾会错配
             // （p17 实证：cur=ai1 vs 字段=ai45/47）。M1 双参数化保证
-            // z_fn 里一切 .arg 均为框架自产，直接栈根。
+            // z_fn 里一切 .arg 均为框架自产。
+            // V70 定性修正：arg 尾 ≠ 栈悬垂！到 arg 为止的链是「从
+            // 帧参数派生出的棟内地址」（bitcast(frame_arg)→field→ptr_add
+            // 展开，slice-fill 的 half=data[0..3] 全链实证），生命周期
+            // 随任务帧担保，不随段切换消亡——它与真实栈根（遇 .alloc）
+            // 是两回事。真栈根另在上方 .alloc 分支返回 .stack_local，
+            // 本分支返回 .derived；脏性判定像 slot 一样查用户写窗口。
             .arg => {
-                if (sema.func_is_z_fn) return .stack_local;
+                if (sema.func_is_z_fn) return .derived;
                 return .none;
             },
             .ptr_elem_ptr, .ptr_add => blk: {
@@ -4593,6 +4606,25 @@ fn zAirChainTag(tag: Air.Inst.Tag) bool {
 /// B3：[def_idx, 当前发射点) 内是否有【用户 store】（框架段区间跳过）。
 /// load 快照语义保护——定义与消费之间有用户写内存时，重放现读会复活
 /// 新值，必须拒绝。
+/// V70: 用户 store 打标区间辅助——发射前记 air_instructions.len，
+/// 发射完成后把增量内的 .store/.store_safe 登记进 z_user_stores。
+fn zMarkUserStoresBegin(sema: *Sema, block: *Block) void {
+    _ = block;
+    sema.z_mark_base = @intCast(sema.air_instructions.len);
+}
+
+fn zMarkUserStoresEnd(sema: *Sema, block: *Block) void {
+    _ = block;
+    const tags = sema.air_instructions.items(.tag);
+    var i = sema.z_mark_base;
+    while (i < tags.len) : (i += 1) {
+        const t = tags[i];
+        if (t == .store or t == .store_safe) {
+            sema.z_user_stores.put(sema.gpa, @enumFromInt(i), {}) catch {};
+        }
+    }
+}
+
 fn zUserStoreBetween(sema: *Sema, def_idx: Air.Inst.Index) bool {
     const tags = sema.air_instructions.items(.tag);
     const def_n: u32 = @intFromEnum(def_idx);
@@ -4600,10 +4632,18 @@ fn zUserStoreBetween(sema: *Sema, def_idx: Air.Inst.Index) bool {
     var i: u32 = def_n;
     outer: while (i < total) : (i += 1) {
         for (sema.z_seg_ranges.items) |r| {
-            if (i >= r.start and i < r.end) continue :outer;
+            // V70: end==maxInt 表示该区间【进行中】(reload 链发射中，见
+            // zEnterResumeSegment)，区间内全部视为框架指令跳过。
+            if (i >= r.start and (r.end == std.math.maxInt(u32) or i < r.end)) continue :outer;
         }
         switch (tags[i]) {
-            .store, .store_safe => return true,
+            .store, .store_safe => {
+                // V70: 反打标——非用户赋值语句发射的 store（z_call 提升槽
+                // 回写/err_trace/spawn 展开/reload 等框架辅助写）不算
+                // 用户写，跳过继续扫。
+                if (!sema.z_user_stores.contains(@enumFromInt(i))) continue :outer;
+                return true;
+            },
             else => {},
         }
     }
@@ -4755,8 +4795,11 @@ fn zMayFailCrossSegmentUse(sema: *Sema, block: *Block, inst: Zir.Inst.Index) Com
             // 帧槽链但被快照守卫拦下（定义与使用之间有用户写）
             msg = std.fmt.allocPrint(sema.gpa, "this value was read from task-frame memory before the suspend point, but the memory may be modified between the read and the resume; perform the load after the suspend point instead, so the resumed segment reads the current value", .{}) catch return error.OutOfMemory;
         },
-        .none => {
-            // 寄存器值（z_call 结果、算术结果等）：绑定建议有效
+        .none, .derived => {
+            // 寄存器值（z_call 结果、算术结果等）：绑定建议有效。
+            // V70: derived = 帧内地址派生链（arg 终点）——此类指针本体
+            // 由任务帧担保存活，只有【指向的内容被改写】才会静默错值，
+            // 走消息与 none 相同即合理（同样建议绑定/移后）。
             msg = std.fmt.allocPrint(sema.gpa, "value computed before the suspend point would be lost on resume: it lives only between segments and cannot be re-derived; bind it to an explicitly typed variable declared before the suspend point", .{}) catch return error.OutOfMemory;
         },
     }
@@ -4992,7 +5035,9 @@ fn zDependentSnapshotDirtyFull(sema: *Sema, zir_inst: Zir.Inst.Index) CompileErr
         // 解包跨挂起，V59 起支持契约）放行由重放保鲜。（p11 val=9 / p13
         // small=9 实证拒绝侧；zfn-try-call 无写实证放行侧）
         if (rk == .stack_local) return true;
-        if (rk == .slot) return sema.zUserStoreBetween(ai0);
+        // V70: derived = 帧派生地址链尾（arg 终点，任务生命周期担保）；
+        // 与 slot 同策略——只有真用户写穿越才拒绝。
+        if (rk == .slot or rk == .derived) return sema.zUserStoreBetween(ai0);
         return false;
     }
     return sema.zDependentSnapshotDirty(zir_inst);
@@ -5009,7 +5054,11 @@ fn zDependentSnapshotDirty(sema: *Sema, zir_inst: Zir.Inst.Index) CompileError!b
         const datas = sema.air_instructions.items(.data);
         const rk = sema.zChainRootKind(ai);
         if (rk == .stack_local) return true; // V68: 未提升 local 的跨段值
-        if (rk != .slot) return false;
+        // V70: .derived（arg 尾帑内存派生根）与 .slot 同策略——纯读形态
+        // 读的是【内存内容】，重放会把它新鲜化为当前值；绑定时刻快照被
+        // 用户写穿越则拒绝（fail-ptr-arith-snapshot 实证：p[2] 内容读,
+        // arr[2]=9 在窗口内 → must reject）。无写则放行。
+        if (rk != .slot and rk != .derived) return false;
         if (!sema.zUserStoreBetween(ai)) return false;
         var i: Air.Inst.Index = @enumFromInt(@intFromEnum(ai) + 1);
         while (@intFromEnum(i) < sema.air_instructions.len) : (i = @enumFromInt(@intFromEnum(i) + 1)) {
@@ -5106,7 +5155,12 @@ fn zReanalyzeDependents(sema: *Sema, block: *Block) CompileError!void {
                 // 返回本段新鲜槽 load 值），不适用代际脏检查——快照语义已由
                 // 值入槽保证。
                 _ = rl;
-            } else if (try sema.zDependentSnapshotDirty(dep.inst)) {
+            } else if (try sema.zDependentSnapshotDirtyFull(dep.inst)) {
+                // V70: dep 守卫升级 Full 版——transform 形态（try/intcast/
+                // bitcast/optional_payload 等）的 const 快照读不再无条件
+                // 放行；配合 ZSegRange 进行中哨兵（框架回写排除），无写
+                // 的 z_call 结果槽照常放行，有用户写则拒绝（tests-bug
+                // 四个 9009 关账）。
                 try sema.zSnapshotViolationFail(block, dep.inst);
             }
         }
@@ -8596,7 +8650,11 @@ fn zirStoreToInferredPtr(sema: *Sema, block: *Block, inst: Zir.Inst.Index) Compi
             return sema.storeToInferredAlloc(block, src, ptr, operand, ia);
         },
         // F5 lift: the "inferred" pointer is already a concrete frame slot.
-        else => try sema.storePtr2(block, src, ptr, src, operand, src, .store),
+        else => {
+            sema.zMarkUserStoresBegin(block);
+            defer sema.zMarkUserStoresEnd(block);
+            return sema.storePtr2(block, src, ptr, src, operand, src, .store);
+        },
     }
 }
 
@@ -8698,6 +8756,8 @@ fn zirStoreNode(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!v
         .store_safe
     else
         .store;
+    sema.zMarkUserStoresBegin(block);
+    defer sema.zMarkUserStoresEnd(block);
     return sema.storePtr2(block, src, ptr, ptr_src, operand, operand_src, air_tag);
 }
 
@@ -23716,7 +23776,13 @@ fn zEnterResumeSegment(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError
     // B3：框架发射区间起点（reload 链里的 store 不算用户 store）
     sema.z_seg_ranges.append(sema.gpa, .{
         .start = @intCast(sema.air_instructions.len),
-        .end = 0,
+        // V70: 哨兵——本区间进行中（reload 链尚未发射完）；闭合时被
+        // 尾部赋值覆写为真实 end。zUserStoreBetween 据此把【当前正在
+        // 发射中的框架 reload 区】也排除出用户写窗口。
+        // 缺陷实证：边界守卫期扫描窗口含未闭区间（end=0 时判定失效）
+        // → 框架回写 store 被当用户写 → transform+slot 无写也误拒
+        // （zfn-try-call / slice-fill 实证）。
+        .end = std.math.maxInt(u32),
     }) catch unreachable;
     sema.z_frame_arg = try sema.zEmitZLoadFrameRoot(block);
     sema.z_task_arg = try sema.zEmitZLoadTaskRoot(block);

@@ -2629,3 +2629,47 @@ assert 兜底（rc==0 即绿），错值回归无法暴露。
 
 ### 验证
 x86_64 全量 pass=167 fail=0 abort=0；llvm 同 167 绿（断言增强零回归）。
+
+---
+
+## V70 · 用户写反打标：框架回写与用户赋值精确区分（交接优先级 2 完成）
+
+### 问题（V69 遗留）
+dep 边界守卫只接纯读形态版 → transform 形态（try/intcast/bitcast/
+optional_payload）的 const 快照读有用户写穿越时错值放行（9009，4 例在账
+tests-bug）。直接接 Full 版则双向踩坑：
+- 守卫期扫描窗口含【进行中 seg_range】（end=0 未闭合判定失效）→ 框架
+  reload 回写被当用户写 → 无写也误拒（zfn-try-call/slice-fill）；
+- 框架在用户代码位置内联发射的辅助 store（z_call 结果提升槽回写等，
+  AIR 实证 store@95 不在任何区间）同样落网。
+
+### 根治三件套
+1. **ZSegRange 进行中哨兵**：zEnterResumeSegment 登记区间 end=maxInt，
+   闭合时覆写真实 end；zUserStoreBetween 哨兵识别跳过当前发射区。
+2. **用户 store 反打标**：`sema.z_user_stores` 表——ZIR 层只有
+   store_node/store_to_inferred_ptr 两入口承载一切用户赋值（复合赋值
+   += 在 AstGen 即降级为 load+op+store_node，实证 assignOp），经
+   zMarkUserStoresBegin/End 扫发射增量登记；zUserStoreBetween 未命中
+   表条目的 store 一律视为框架辅助写跳过。
+3. **链尾 .arg 重新定性**：arg 终点 = 任务帧内派生地址链（生命周期随
+   帧担保），非栈悬垂——新 enum 成员 `.derived` 与真栈根（.alloc 分支
+   的 stack_local）分离。Full 版 .derived 如 .slot 查用户写窗口；纯读
+   版同策略（fail-ptr-arith 的 p[2] 内容读链尾也是 arg、但 arr[2]=9
+   是真用户写 → 正确拒绝；slice-fill 的 half=data[0..3] 是地址派生
+   绑定且无内容写穿越 → 放行——两形态由 ct0 是否 transform 天然分流）。
+
+### dep 守卫统一 Full 版
+zReanalyzeDependents 的 const 快照脏检查从纯读版升级 zDependentSnapshot
+DirtyFull（transform 下钻含 try/intcast/bitcast/payload 家族），配合
+反打标消除误拒面。
+
+### 验证（fresh cache 全量）
+- x86_64 pass=171 fail=0 abort=0；llvm 同 171 绿
+- tests-bug 四个 9009 全部变编译期 snapshot violation（rc=1）
+
+### 收纳
+- tests-bug → tests-fail ×4（fail-try-unwrap-snapshot /
+  fail-as-intcast-snapshot / fail-opt-unwrap-field-snapshot /
+  fail-bitcast-snapshot，头注释改 V70 关账语义）
+- tests-bug 在账 1：struct-method-call-link-crash（p14，独立 ZigObject
+  symbol 名空 assert，非 Sema 层——下轮顺手项）
