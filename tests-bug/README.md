@@ -92,3 +92,19 @@ job 的 nav_val 已 fully_resolved（值分析完成），但 body 无从入队�
 3. 复用取证工具：`work/tmp/p14-diag-instrumentation.patch`（queue-body-ask/
    TRANSITIVE-FAIL/full-ask/SNAPDIAG 全套插桩，**注意内联 if 改写曾破坏
    短路语义导致绿用例崩——使用时逐文件应用并复验**）。
+
+## nested-spawn-symtab-crash.zig（V72 发现，未结案）
+
+**症状**：z_fn 体内 `@spawn(leaf, ...)` → 链接器崩
+`assert(name.len > 0)` ZigObject.zig:845 updateSymtabSize
+（"signed symbol 1939 but not allocated!"）。
+
+**价值**：比 p14（struct-method-call-link-crash）更小的复现。p14 取证
+（ec331ca5）已定位 zirZSpawn（Sema.zig:10388）无 ensureFuncBodyAnalysisQueued
+调用——spawn 实参的 body 从未入队分析。绿用例的 @spawn 全在 plain main
+里；z_fn 体内 @spawn 是新语境，symtab 阶段 NAV 未分配。
+
+**期望**：编译+运行成功，mid 返回 71（leaf(7)*10+1）。
+
+**疑点**：与 p14 是否同根？两者都是"spawn 实参 body 未入队"——修复
+zirZSpawn 入队逻辑时一并验证。
