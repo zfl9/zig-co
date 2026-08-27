@@ -4434,7 +4434,11 @@ fn zAirPureRecomputable(tag: Air.Inst.Tag) bool {
         .bit_and, .bit_or, .xor, .shl, .shr, .shl_exact, .shr_exact,
         .cmp_eq, .cmp_neq, .cmp_lt, .cmp_lte, .cmp_gt, .cmp_gte,
         .is_null, .is_non_null, .is_null_ptr, .is_non_null_ptr,
-        .not, .bitcast, .trunc => true,
+        => true,
+        // V69: .not/.bitcast/.trunc 不再当纯重算——它们的源可能是
+        // stack_local var（跨段重算读旧值→静默错值/崩溃）。值变换走
+        // snapshot 守卫（zDependentSnapshotDirty 识别 zIsValueTransformUnOp，
+        // 源是 stack_local/slot 即拒绝）。纯位算 .not 同理（源 var 跨段不安全）。
         else => false,
     };
 }
@@ -4498,7 +4502,7 @@ fn zChainRootKind(sema: *Sema, ai0: Air.Inst.Index) ZChainRootKind {
     const t0 = tags[@intFromEnum(ai0)];
     if (t0 == .load) {
         cur = datas[@intFromEnum(ai0)].ty_op.operand;
-    } else if (t0 == .array_elem_val) {
+    } else if (t0 == .array_elem_val or t0 == .ptr_elem_val) {
         cur = datas[@intFromEnum(ai0)].bin_op.lhs;
     } else if (t0 == .struct_field_val) {
         // V68: 字段快照读（s.x 形态）——struct_field_val 是 ty_pl +
@@ -4536,6 +4540,32 @@ fn zChainRootKind(sema: *Sema, ai0: Air.Inst.Index) ZChainRootKind {
             // snapshot 探针链实证：array_elem_val 的 lhs 可经 load 中转
             .load,
             => datas[@intFromEnum(ai)].ty_op.operand,
+            // V69: 值变换 ty_op（读值类）——operand 是源值，下钻到源的
+            // 链根。optional_payload/unwrap_errunion_payload 是非 ptr 形态
+            // 的 unwrap（p3/p11 静默错值根因：原链不识别 → .none → 放行）。
+            // 这些 tag 是 ty_op 分组（{ty, operand}），非 un_op。
+            .optional_payload,
+            .unwrap_errunion_payload,
+            .unwrap_errunion_err,
+            .trunc, .intcast, .intcast_safe, .fpext, .fptrunc,
+            .not, .int_from_float, .int_from_float_optimized, .int_from_float_safe,
+            .int_from_float_optimized_safe, .float_from_int,
+            .byte_swap, .bit_reverse, .abs, .addrspace_cast,
+            => datas[@intFromEnum(ai)].ty_op.operand,
+            // V69: .try/.try_cold 是控制流 unwrap（err union payload），
+            // 结果跨段不安全；下钻 pl_op.operand 到源 err union。
+            .@"try", .try_cold => datas[@intFromEnum(ai)].pl_op.operand,
+            // V69: 链尾为 z_fn 框架参数（runtime param = task 句柄 /
+            // frame 指针）：帧槽派生链的自然终点（lift local 的地址即
+            // bitcast(frame_arg)→field_ptr… 展开，p17 全链实证）。
+            // 注意不得与 sema.z_task_arg/z_frame_ptr 字段做等值比对——
+            // 这些字段在边界重放时被重新赋值为新段 arg，老段链尾会错配
+            // （p17 实证：cur=ai1 vs 字段=ai45/47）。M1 双参数化保证
+            // z_fn 里一切 .arg 均为框架自产，直接栈根。
+            .arg => {
+                if (sema.func_is_z_fn) return .stack_local;
+                return .none;
+            },
             .ptr_elem_ptr, .ptr_add => blk: {
                 const x = datas[@intFromEnum(ai)].ty_pl.payload;
                 break :blk air_view.extraData(Air.Bin, x).data.lhs;
@@ -4616,6 +4646,24 @@ fn zCollectChainPath(
     return true;
 }
 
+/// 吞错场景（重放失败跳过）安全丢弃 sema.err：failWithOwnedErrorMsg 已把
+/// 消息登记进 zcu.failed_analysis[owner]，直接 destroy 会留下悬挂条目，
+/// 收集阶段读取已释放内存导致 InternPool 崩溃（p8/p16 根因）。此处若 map
+/// 条目恰为本消息则连登记一并移除；否则本消息是 found_existing 分支丢弃
+/// 的未登记临时件，直接销毁安全。
+fn zDiscardSemaErr(sema: *Sema, em: *Zcu.ErrorMsg) void {
+    sema.err = null;
+    const zcu = sema.pt.zcu;
+    if (zcu.failed_analysis.get(sema.owner)) |reg| {
+        if (reg == em) {
+            _ = zcu.failed_analysis.fetchSwapRemove(sema.owner);
+            em.destroy(sema.gpa);
+            return;
+        }
+    }
+    em.destroy(sema.gpa);
+}
+
 /// B3：立即重算一组 ZIR 指令（当前段、z_reanalyzing 抑制嵌套刷新）。
 /// 返回最后一条的新鲜值；无块上下文或重算失败返回 null（调用方落回拒绝）。
 fn zReplayNow(sema: *Sema, path: []const Zir.Inst.Index) CompileError!?Air.Inst.Ref {
@@ -4626,8 +4674,7 @@ fn zReplayNow(sema: *Sema, path: []const Zir.Inst.Index) CompileError!?Air.Inst.
         sema.analyzeBodyInner(blk2, &.{zi}) catch |err| switch (err) {
             error.AnalysisFail => {
                 if (sema.err) |em| {
-                    em.destroy(sema.gpa);
-                    sema.err = null;
+                    sema.zDiscardSemaErr(em);
                 }
                 sema.z_reanalyzing = false;
                 return null;
@@ -4665,7 +4712,7 @@ fn zMayFailCrossSegmentUse(sema: *Sema, block: *Block, inst: Zir.Inst.Index) Com
     if (sema.z_cross_seg_zir) |zir| {
         sema.z_cross_seg_zir = null;
         if (sema.zIsConstSnapshotTarget(zir) and !sema.z_call_result_reloads.contains(zir)) {
-            if (try sema.zDependentSnapshotDirty(zir)) {
+            if (try sema.zDependentSnapshotDirtyFull(zir)) {
                 try sema.zSnapshotViolationFail(block, zir);
             }
         }
@@ -4738,7 +4785,7 @@ fn zChainStackLocalRoot(sema: *Sema, ai0: Air.Inst.Index) ?Air.Inst.Index {
     const t0 = tags[@intFromEnum(ai0)];
     if (t0 == .load) {
         cur = datas[@intFromEnum(ai0)].ty_op.operand;
-    } else if (t0 == .array_elem_val) {
+    } else if (t0 == .array_elem_val or t0 == .ptr_elem_val) {
         cur = datas[@intFromEnum(ai0)].bin_op.lhs;
     } else if (t0 == .struct_field_val) {
         // V68: 字段快照读（s.x 形态）——struct_field_val 是 ty_pl +
@@ -4769,6 +4816,21 @@ fn zChainStackLocalRoot(sema: *Sema, ai0: Air.Inst.Index) ?Air.Inst.Index {
             .unwrap_errunion_err_ptr,
             .unwrap_errunion_payload_ptr,
             => datas[@intFromEnum(ai)].ty_op.operand,
+            // V69: 与 zChainRootKind 同构的值变换/控制流 unwrap 下钻。
+            .optional_payload,
+            .unwrap_errunion_payload,
+            .unwrap_errunion_err,
+            .trunc, .intcast, .intcast_safe, .fpext, .fptrunc,
+            .not, .int_from_float, .int_from_float_optimized, .int_from_float_safe,
+            .int_from_float_optimized_safe, .float_from_int,
+            .byte_swap, .bit_reverse, .abs, .addrspace_cast,
+            => datas[@intFromEnum(ai)].ty_op.operand,
+            .@"try", .try_cold => datas[@intFromEnum(ai)].pl_op.operand,
+            // V69: 与 zChainRootKind 同步的框架参数尾判定。
+            .arg => {
+                if (sema.func_is_z_fn) return ai;
+                return null;
+            },
             .ptr_elem_ptr, .ptr_add => blk: {
                 const x = datas[@intFromEnum(ai)].ty_pl.payload;
                 break :blk air_view.extraData(Air.Bin, x).data.lhs;
@@ -4900,30 +4962,82 @@ fn zAirReachable(sema: *Sema, from: Air.Inst.Index, to: Air.Inst.Index) CompileE
 /// tests-bug/snapshot-load-mid-mutation 实证 9009≠5009），应拒绝编译。
 /// 「下游回写」（+= 形态）不算污染：重放读到的是含该 load 输入的最新计
 /// 算值，与 Zig 语义一致。
+/// V66.5/V69 快照脏判定 · 完整版（值变换形态也覆盖）：保留给 xseg 即时
+/// 守卫与后续深化。当前 dep 边界守卫只接【纯读版】——transform 拦截要求
+/// 区分用户写与框架回填写（zReloadZCallResults 的 store 同形态），现有
+/// zUserStoreBetween 判不准 → 一刀切误伤 zfn-try-call 支持契约，放行又
+/// 放过 p11/p13 错值（两难实证见 work/log 180912 轮）。p11/p13/p3/p16
+/// 错值形态在账 tests-bug/probe-*-9009.*。
+///
+/// TODO(V70+): 引入「框架回填写」标记位（store 由边界代码发出时打 tag），
+/// 区分后 transform&&slot 的脏性 = zUserStoreBetweenExclFramework。
+///
+/// zDependentSnapshotDirty 是【纯读形态】子集：依赖边界守卫（依赖表内指
+/// 令将被重放刷新）不得拦截值变换链（try z_call 解包 / truncate 等）——
+/// 这些形态由重放机制保证新鲜（zfn-try-call 家族 V59 起的支持契约），
+/// 重放期读最新槽值是正确语义而非穿越。
+fn zDependentSnapshotDirtyFull(sema: *Sema, zir_inst: Zir.Inst.Index) CompileError!bool {
+    // 值变换形态（bitcast/trunc/intcast/optional_payload/unwrap_errunion_
+    // payload/try 等）：源若是栈 local/帧槽（会被用户写穿越或本就未提升）
+    // 即拒绝；常量/独立值（none）不脏。
+    const air_inst0 = sema.inst_map.get(zir_inst) orelse return false;
+    const ai0 = air_inst0.toIndex() orelse return false;
+    const tags0 = sema.air_instructions.items(.tag);
+    const ct0 = tags0[@intFromEnum(ai0)];
+    if (zIsValueTransformUnOp(ct0) or ct0 == .@"try" or ct0 == .try_cold) {
+        const rk = sema.zChainRootKind(ai0);
+        // stack_local：未提升栈 local 的读随段消亡，重放读必悬垂 → 一律拒。
+        // slot：帧槽有 reload/重放承载，只有当槽被【用户写】污染（绑定时刻
+        // 快照会被当前值覆盖穿越）才拒；无写的 z_call 结果槽（try z_call
+        // 解包跨挂起，V59 起支持契约）放行由重放保鲜。（p11 val=9 / p13
+        // small=9 实证拒绝侧；zfn-try-call 无写实证放行侧）
+        if (rk == .stack_local) return true;
+        if (rk == .slot) return sema.zUserStoreBetween(ai0);
+        return false;
+    }
+    return sema.zDependentSnapshotDirty(zir_inst);
+}
+
 fn zDependentSnapshotDirty(sema: *Sema, zir_inst: Zir.Inst.Index) CompileError!bool {
     const air_inst = sema.inst_map.get(zir_inst) orelse return false;
     const ai = air_inst.toIndex() orelse return false;
     const tags = sema.air_instructions.items(.tag);
     const cur_tag = tags[@intFromEnum(ai)];
-    // load/array_elem_val/struct_field_val 都是「从指针读值」形态
-    // （arr[0] 形态无 .load tag；s.x 字段读是 struct_field_val）
-    if (cur_tag != .load and cur_tag != .array_elem_val and cur_tag != .struct_field_val) return false;
-    const rk = sema.zChainRootKind(ai);
-    if (rk == .stack_local) return true; // V68: 未提升 local 的跨段值——重放段
-    // 读不到栈（匿名 struct 等声明期不可解类型）；宁可拒绝绝不崩。
-    if (rk != .slot) return false;
-    // 找窗口内的用户 store（复用 B3 的扫描；框架 reload 区间已跳过）
-    if (!sema.zUserStoreBetween(ai)) return false;
-    // 有用户写：逐一判断是否全部下游于该 load
-    const datas = sema.air_instructions.items(.data);
-    var i: Air.Inst.Index = @enumFromInt(@intFromEnum(ai) + 1);
-    while (@intFromEnum(i) < sema.air_instructions.len) : (i = @enumFromInt(@intFromEnum(i) + 1)) {
-        if (tags[@intFromEnum(i)] != .store) continue;
-        const val = datas[@intFromEnum(i)].bin_op.rhs; // store 的值端才承载依赖
-        const val_ai = val.toIndex() orelse return true; // 常量/独立写 → 污染
-        if (!try sema.zAirReachable(val_ai, ai)) return true; // 存在独立写 → 污染
+    // load/array_elem_val/struct_field_val 是「从指针读值」形态——查链根+
+    // 用户 store 判断快照是否脏（arr[0]/s.x 形态）。
+    if (cur_tag == .load or cur_tag == .array_elem_val or cur_tag == .struct_field_val or cur_tag == .ptr_elem_val) {
+        const datas = sema.air_instructions.items(.data);
+        const rk = sema.zChainRootKind(ai);
+        if (rk == .stack_local) return true; // V68: 未提升 local 的跨段值
+        if (rk != .slot) return false;
+        if (!sema.zUserStoreBetween(ai)) return false;
+        var i: Air.Inst.Index = @enumFromInt(@intFromEnum(ai) + 1);
+        while (@intFromEnum(i) < sema.air_instructions.len) : (i = @enumFromInt(@intFromEnum(i) + 1)) {
+            if (tags[@intFromEnum(i)] != .store) continue;
+            const val = datas[@intFromEnum(i)].bin_op.rhs;
+            const val_ai = val.toIndex() orelse return true;
+            if (!try sema.zAirReachable(val_ai, ai)) return true;
+        }
+        return false;
     }
-    return false; // 全部下游回写 → 良性刷新
+    // 注意：值变换形态（bitcast/trunc/@as intcast/try unwrap 等）不经此
+    // 函数拦截——依赖边界守卫场景下重放机制保证其新鲜性（见
+    // zDependentSnapshotDirtyFull 注释）；即时守卫场景应调用 Full 版。
+    return false;
+}
+
+/// V69: 值变换 un_op 指令集合——operand 是源值，快照脏性可下钻到源。
+/// 不含 wrap_*/ptr_*/set 类（构造/取指针/赋值，非读值）。
+fn zIsValueTransformUnOp(tag: Air.Inst.Tag) bool {
+    return switch (tag) {
+        .bitcast, .trunc, .intcast, .intcast_safe, .fpext, .fptrunc,
+        .optional_payload, .unwrap_errunion_payload, .unwrap_errunion_err,
+        .not, .int_from_float, .int_from_float_optimized, .int_from_float_safe,
+        .int_from_float_optimized_safe, .float_from_int, .splat, .get_union_tag,
+        .byte_swap, .bit_reverse, .abs, .clz, .ctz, .popcount, .addrspace_cast,
+        => true,
+        else => false,
+    };
 }
 
 /// V66 快照守卫：跨段依赖条目（登记时 ZIR 身份 + 指令）。原为匿名
@@ -5009,8 +5123,7 @@ fn zReanalyzeDependents(sema: *Sema, block: *Block) CompileError!void {
                 // 该指令的值要么是死值（不参与重放路径，如 while 条件），要么
                 // 由首次 inst_map 提供——跳过，保留首次结果。
                 if (sema.err) |em| {
-                    em.destroy(sema.gpa);
-                    sema.err = null;
+                    sema.zDiscardSemaErr(em);
                 }
             },
             error.ComptimeBreak => {

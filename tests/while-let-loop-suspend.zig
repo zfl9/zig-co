@@ -1,0 +1,21 @@
+const std = @import("std");
+// while-let 循环体内挂起：opt 3→2→1 逐轮递减、acc 累加，期望 3+2+1=6。
+z_fn job() u32 {
+    var opt: ?u32 = 3;
+    var acc: u32 = 0;
+    while (opt) |v| {
+        acc += v;
+        opt = if (v > 1) v - 1 else null;
+        @yield();
+    }
+    const result = acc;
+    if (result != 6) @panic("while-let loop suspend violated");
+    return result;
+}
+
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const rt = try @spawn(gpa.allocator(), job, .{});
+    while (@resume(rt) != 1) {}
+    if (rt.result != 6) @panic("wrong result");
+}

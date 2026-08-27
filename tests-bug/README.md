@@ -7,7 +7,21 @@
 > 注意：panic 路径存在固有线程池竞态，崩溃类用例本地复现 rc 可能是 134 或 124
 > （超时），均属同一 panic。
 
-## 当前状态（V68）：**0 项在账** ✅
+## 当前状态（V69）：**5 项在账**
+
+### V69 探针扫描（p3/p8/p11/p13/p16/p17，共 4 错值 + 1 link 崩）
+
+| 用例 | 场景 | 现状 |
+|---|---|---|
+| probe-bitcast-snapshot-crash-9009 | `@bitCast(f)` 快照跨挂起 | 编译期表现已稳定（不再 InternPool 崩），待深化拦截 |
+| probe-optional-unwrap-field-snapshot-9009 | `opt.?.x` 快照跨挂起 | 静默错值，待框架回填写标记位 |
+| probe-try-unwrap-snapshot-9009 | `try val` 快照跨挂起 | 同上 |
+| probe-as-intcast-snapshot-9009 | `@as(u32, small)` 快照跨挂起 | 同上 |
+| struct-method-call-link-crash | 方法调用 `c.get()` 跨挂起 | 独立 link 层 bug（symbol 名空 assert） |
+
+**根因与路线（V70+）**：dep 边界守卫现只接纯读形态；transform 形态的正确拦截需要区分【用户写】与【框架回填写】（zReloadZCallResults 的 store 形态相同、现有 zUserStoreBetween 判不准）——一刀切误伤 zfn-try-call 支持契约（V59 起实测通过），放行则放过 p11/p13。引入「框架回填写」store 标记位后收口（Sema.zig zDependentSnapshotDirtyFull 注释有完整推导）。
+
+## 已清账（历史）
 
 ### fail-snapshot-field-anon-crash（V68 发现 → **已修复，移入 tests-fail/**）
 
