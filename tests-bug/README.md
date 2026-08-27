@@ -65,3 +65,30 @@
 - `zBoundarySeq` + `zArgBodyPure`：analyzeCall 实参跨越检测
 - `scanZCallPromotions` + `z_fn_promoted_calls`：M2.5 提升机制
 - `zChainRootKind` / `zChainStackLocalRoot` / `zDependentSnapshotDirty`：V66.5+ 守卫链
+
+### struct-method-call-link-crash · V70 深挖取证（未结案，下次接手坐标）
+
+最小复现链（m1 家族，/tmp 已清、形态记录于此）：
+- 崩：`const v = Counter.get(c)`（struct decl 内方法，**或** 顶层 fn 但
+  参数为 struct 值）结果绑 const 跨段使用；
+- 过：同构顶层 fn + u32 参数（m4）/ const struct + 顶层 fn 值传参（m7）/
+  方法调用结果不跨段（m6）/ @yield 后才调用（m3）。
+- LLVM 同崩（`ptr @m1.job` external 无 body）——**非后端 bug，Sema/调度层**。
+
+**已排除**：analyzeFnBody 错误逃逸（插桩零命中）、zDiscardSemaErr 吞错（零）、
+transitive failure 分支（零）、typesFullyResolved 跳过（17 次跳过全是 std
+库函数常态，job 不在其中）、queue-body-ask（9063 次询问 0 次涉及 m1.*）。
+
+**核心事实**：m1.job 的 `ensureFuncBodyAnalysisQueued` **从未被调用** →
+analyze_func/codegen_func 从未调度 → NAV allocated=false → flush panic。
+job 的 nav_val 已 fully_resolved（值分析完成），但 body 无从入队。
+
+**待查（下次接手）**：
+1. @spawn 展开路径（zirZSpawn，Sema.zig:10388）无 ensureFuncBodyAnalysis-
+   Queued/addReferenceEntry——普通绿用例为何能入队？（疑经 decl_ref 的
+   analyzeNavRef:36554；m1 的 AstGen 形态可能走了 decl_val-only 路径）
+2. main 里 @spawn(alloc, job, .{}) 实参 job 的 ZIR 形态（decl_val vs
+   decl_ref）用 dump-zir 实证；对比绿用例差异。
+3. 复用取证工具：`work/tmp/p14-diag-instrumentation.patch`（queue-body-ask/
+   TRANSITIVE-FAIL/full-ask/SNAPDIAG 全套插桩，**注意内联 if 改写曾破坏
+   短路语义导致绿用例崩——使用时逐文件应用并复验**）。

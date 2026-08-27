@@ -4692,6 +4692,9 @@ fn zCollectChainPath(
 /// 条目恰为本消息则连登记一并移除；否则本消息是 found_existing 分支丢弃
 /// 的未登记临时件，直接销毁安全。
 fn zDiscardSemaErr(sema: *Sema, em: *Zcu.ErrorMsg) void {
+    if (std.posix.getenv("Z_CO_SNAPDIAG") != null) {
+        std.debug.print("SNAPDIAG discard err: {s}\n", .{em.msg});
+    }
     sema.err = null;
     const zcu = sema.pt.zcu;
     if (zcu.failed_analysis.get(sema.owner)) |reg| {

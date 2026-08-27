@@ -2673,3 +2673,29 @@ DirtyFull（transform 下钻含 try/intcast/bitcast/payload 家族），配合
   fail-bitcast-snapshot，头注释改 V70 关账语义）
 - tests-bug 在账 1：struct-method-call-link-crash（p14，独立 ZigObject
   symbol 名空 assert，非 Sema 层——下轮顺手项）
+
+---
+
+## V70-b · p14 struct 方法调用 link 崩深挖（取证完成，未结案）
+
+### 最小复现切分
+崩：`const v = Counter.get(c)` 结果绑 const 跨段（struct decl 内方法或
+struct 值参数顶层 fn）；过：u32 参数顶层 fn / 结果不跨段 / @yield 后调用 /
+const struct + 顶层 fn。LLVM 同崩（@m1.job external 无 body）→ Sema/调度层。
+
+### 核心事实（插桩实证）
+m1.job 的 ensureFuncBodyAnalysisQueued **从未被调用**（9063 次 queue-body-
+ask 零命中 m1.*）→ analyze_func/codegen_func 从未调度 → NAV .job
+allocated=false → flush "assigned symbol but not allocated" panic。
+已排除：analyzeFnBody 逃逸、zDiscardSemaErr 吞错、transitive 分支、
+typesFullyResolved 跳过（17 次全是 std 常态）。
+
+### 待查
+@spawn 展开（zirZSpawn 无 ensureFuncBodyAnalysisQueued）与 decl_ref/
+decl_val 形态差异；取证工具存 work/tmp/p14-diag-instrumentation.patch
+（含短路语义破坏教训：内联 if 改写曾致绿用例崩，逐文件应用+复验）。
+
+### 插桩纪律事故（自省）
+types_resolved.zig 批量内联改写破坏短路求值 → 绿用例 snapshot-load-mid-
+mutation 崩 → git stash 定位 → 已回滚并留存 patch。最终基线复验 x86_64
+171 绿（23:13 run）。
