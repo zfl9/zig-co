@@ -31,4 +31,6 @@ pub fn main() !void {
     const s2 = @resume(rt);
     const s3 = @resume(rt);
     std.debug.print("t:{d}{d}{d}\n", .{ s1, s2, s3 });
+    if (s2 != 1) @panic("nested cancel should complete by second resume");
+    if (s3 != 1) @panic("ldone broken");
 }

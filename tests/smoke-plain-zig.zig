@@ -1,4 +1,6 @@
 const std = @import("std");
 pub fn main() void {
-    std.debug.print("hi {d}\n", .{42});
+    const n = 40 + 2;
+    if (n != 42) @panic("plain zig arithmetic broken");
+    std.debug.print("hi {d}\n", .{n});
 }

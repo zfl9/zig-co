@@ -4,5 +4,6 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const root = try @spawn(alloc, counter, .{});
-    _ = root;
+    const s = @resume(root);
+    if (s != 1) @panic("empty z_fn should be immediately done"); // 1=done
 }

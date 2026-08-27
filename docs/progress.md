@@ -2601,3 +2601,31 @@ zChainRootKind / zChainStackLocalRoot 栈 local 识别只 switch `.alloc` →
 ### 交接
 docs/handoff-20260827-morning.md（公司侧接续指引：先修 alloc 家族识别，
 再查提升未生效，最后全量矩阵 145+7+1 双后端）
+
+---
+
+## V70-a · 存量测试断言审计补强（交接优先级 1）
+
+### 动机
+run-all 只判 rc 不看输出值；存量 tests/ 中早于 V69 的用例大量无 @panic/
+assert 兜底（rc==0 即绿），错值回归无法暴露。
+
+### 执行
+- 宽模式扫描（@panic/debug.panic/assert/unreachable/return error）：
+  无兜底 36 个 → 排查发现 net-* 与部分用例实为 std.debug.panic 断言
+  （grep 模式漏匹配）→ 真缺口 24 个。
+- 统一模板补强：核心值断言（rt.result 比对期望）+ drain-to-done 收敛
+  （var sig = @resume; while(sig!=1) ... 防中间边界数实现耦合）+
+  ldone 重入校验（done 后再 resume 必保持 1）。
+- 特殊处理：
+  - task-pointer：新增全局 seen_leaf/seen_parent，
+    @intFromPtr(@task()) == @intFromPtr(rt) 强校验（@task()=root 帧
+    是用例本意）。
+  - inferred-zcall-cross-suspend / locals-generic：头注释仍是老
+    expect-fail 语义但实测已通过——实测取值（各为 6）后改写注释并
+    补值断言。
+- 修正两处自伤：locals-generic 编辑丢 Box 定义、nested-single 变量名
+  笔误 rt→root。
+
+### 验证
+x86_64 全量 pass=167 fail=0 abort=0；llvm 同 167 绿（断言增强零回归）。

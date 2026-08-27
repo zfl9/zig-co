@@ -18,4 +18,6 @@ pub fn main() !void {
     const s1 = @resume(rt);
     const s2 = @resume(rt);
     std.debug.print("t:{d}{d}\n", .{ s1, s2 });
+    if (rt.result != 10) @panic("want if-branch z_call result 10");
+    if (s1 != 1 or s2 != 1) @panic("should finish on first resume + ldone");
 }

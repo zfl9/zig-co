@@ -15,4 +15,6 @@ pub fn main() !void {
     const s2 = @resume(root);
     const s3 = @resume(root);
     std.debug.print("s1={d} s2={d} s3={d}\n", .{ s1, s2, s3 });
+    if (root.result != 42) @panic("want child(41)+1=42");
+    if (s1 != 1 or s2 != 1 or s3 != 1) @panic("single yield chain should finish on first resume + ldone");
 }

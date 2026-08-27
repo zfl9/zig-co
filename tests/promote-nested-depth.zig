@@ -27,4 +27,5 @@ pub fn main() !void {
         if (sig == 1) break;
     }
     std.debug.print("n={d}\n", .{n});
+    if (rt.result != 11) @panic("want a=6 + m=5 = 11 across three suspend points");
 }

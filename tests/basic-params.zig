@@ -6,5 +6,6 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const root = try @spawn(alloc, counter, .{3});
-    _ = root;
+    const s = @resume(root);
+    if (s != 1) @panic("counter without yield should be immediately done"); // 1=done
 }

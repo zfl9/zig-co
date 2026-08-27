@@ -7,5 +7,6 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const root = try @spawn(alloc, counter, .{3});
     const s1 = @resume(root);
+    if (s1 != 1) @panic("counter without yield should be immediately done"); // 1=done
     std.debug.print("s1={d}\n", .{s1});
 }

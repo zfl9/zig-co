@@ -25,4 +25,6 @@ pub fn main() !void {
     const s2 = @resume(rt);        // leaf(2) 完成 → return → d3 d2 d1
     const s3 = @resume(rt);
     std.debug.print("t:{d}{d}{d}\n", .{ s1, s2, s3 });
+    if (rt.result != 30) @panic("want a=10 + b=20 = 30, defers in reverse");
+    if (s3 != 1) @panic("should complete by second resume + ldone");
 }

@@ -13,5 +13,10 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{});
-    _ = rt;
+    var sig = @resume(rt);
+    while (sig != 1) sig = @resume(rt);
+    if (@resume(rt) != 1) @panic("ldone broken");
+    // p.a=1+5=6, p.b=2+7=9 —— 双段帧槽各自存活
+    if (rt.result.a != 6) @panic("want a=6");
+    if (rt.result.b != 9) @panic("want b=9");
 }

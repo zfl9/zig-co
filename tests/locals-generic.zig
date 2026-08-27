@@ -1,6 +1,6 @@
 const std = @import("std");
-// 期望: 泛型实例化类型(函数调用表达式)的 locals 惰性解不可达(phase2 降级:
-// call 指令不在惰性解算集)→ 留栈 → 跨挂起使用编译拒绝
+// 泛型实例化类型(函数调用表达式 Box(u32))的 local 跨挂起：早前 phase2
+// 惰性解不可达(call 不在解算集)→ 留栈 → 编译拒绝；V69 已可正确处理。
 fn Box(comptime T: type) type {
     return struct { v: T = undefined };
 }
@@ -14,5 +14,9 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{});
-    _ = rt;
+    var sig = @resume(rt);
+    while (sig != 1) sig = @resume(rt);
+    if (@resume(rt) != 1) @panic("ldone broken");
+    if (rt.result != 6) @panic("want generic local b.v=6 across suspend");
+    std.debug.print("ok {d}\n", .{rt.result});
 }

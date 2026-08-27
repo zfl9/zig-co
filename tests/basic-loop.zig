@@ -7,5 +7,7 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const root = try @spawn(alloc, counter, .{3});
-    _ = root;
+    var sig0 = @resume(root);
+    while (sig0 != 1) sig0 = @resume(root); // 收敛到 done
+    if (@resume(root) != 1) @panic("ldone broken");
 }

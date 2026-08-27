@@ -16,5 +16,9 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{});
-    _ = rt;
+    var sig = @resume(rt);
+    while (sig != 1) sig = @resume(rt);
+    if (@resume(rt) != 1) @panic("ldone broken");
+    // grid[1][1]=5, opt.?=7, p.*=grid[0][2]=3 → 5+10+9(eu catch)=24
+    if (rt.result != 24) @panic("want 24");
 }

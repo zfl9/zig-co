@@ -23,4 +23,8 @@ pub fn main() !void {
     const s4 = @resume(rt);
     const s5 = @resume(rt);
     std.debug.print("t:{d}{d}{d}{d}{d}\n", .{ s1, s2, s3, s4, s5 });
+    if (rt.result != 3) @panic("want acc=1+2=3 from looped z_calls");
+    var sig = @resume(rt);
+    while (sig != 1) sig = @resume(rt);
+    if (@resume(rt) != 1) @panic("ldone broken");
 }

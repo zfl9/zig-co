@@ -16,4 +16,6 @@ pub fn main() !void {
     const s1 = @resume(rt);
     const s2 = @resume(rt);
     std.debug.print("t:{d}{d}\n", .{ s1, s2 });
+    if (rt.result != 9) @panic("discard path must still return worker's own value");
+    if (s1 != 1 or s2 != 1) @panic("single leaf yield should finish on first resume + ldone");
 }

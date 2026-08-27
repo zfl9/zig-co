@@ -19,4 +19,7 @@ pub fn main() !void {
     const s1 = @resume(rt);
     const s2 = @resume(rt);
     std.debug.print("t:{d}{d}\n", .{ s1, s2 });
+    var sig = @resume(rt);
+    while (sig != 1) sig = @resume(rt); // 取消路径收敛到 done
+    if (@resume(rt) != 1) @panic("ldone broken");
 }
