@@ -2699,3 +2699,52 @@ decl_val 形态差异；取证工具存 work/tmp/p14-diag-instrumentation.patch
 types_resolved.zig 批量内联改写破坏短路求值 → 绿用例 snapshot-load-mid-
 mutation 崩 → git stash 定位 → 已回滚并留存 patch。最终基线复验 x86_64
 171 绿（23:13 run）。
+
+---
+
+## V71 · 快照提升七形态收官（tests-fail 常用写法全面转正）
+
+### 用户驱动
+tests-fail 里除架构限制/设计如此守卫外，常用 zig 写法形态全部转正。
+
+### 三个编译器修复（Sema.zig）
+1. **识别臂统一重写**（scanZCallPromotions validate_const）：顶层值变换
+   as_node/bitcast（ty=dest_type）+ try（payload 反推）；链下潜收集
+   field/elem/opt_payload 步骤反推类型；透传加 make_ptr_const/
+   optional_payload_safe；嵌套 field_val 递归查字段。
+2. **interned 类型 ref 双路径解算**（zSnapDestTy 新函数）：@u32_type 等
+   Zir.Inst.Ref 前缀 interned 值 toIndex()==null——旧代码 alloc_tys/
+   dest_type 全部静默跳过，基础类型 local 永不入提升表（快照提升对
+   基础类型从未生效过的隐藏缺口！）。alloc_tys 登记与 dest_type 解析
+   统一走双路径。注意 u32_type 的 key 是 .int_type 非 .simple_type。
+3. **写目标根过滤**（zUserStoreBetween + zMemRootId 三态）：窗口内用户写
+   只有【写目标链根==读链根】才构成快照污染——enum 值复制形态（写 c
+   误杀读 v）根治；指针类型 alloc 标 ambiguous 保守拒（防别名漏判）。
+
+### 附带修复
+- no-op coerce 链 reload 全覆盖（as(bitcast(x)) 共享 AIR——消费者引用任一
+  ZIR inst 都须被 reload 接管，否则落旧段死 AIR → ZFN dead-track 崩）。
+- zStaticInitTy 加 .field_val case（var c = Color.green 枚举字面量 lift）。
+
+### 转正（7 个，全部实测快照语义正确）
+| tests-fail → tests | 期望值 |
+|---|---|
+| as-intcast-snapshot | 5009 |
+| try-unwrap-snapshot | 5009 |
+| bitcast-snapshot | 1084227584（@bitCast(5.0)）|
+| opt-unwrap-field-snapshot | 5009 |
+| nested-struct-field-snapshot | 5009 |
+| ptr-arith-snapshot | 7009 |
+| enum-var-copy-snapshot | 1002 |
+
+转正用例全部补核心值断言（rt.result==期望），杜绝静默错值伪装通过。
+
+### tests-fail 剩余定性（7 个，均非 bug）
+- 设计如此守卫 6：spawn-not-zfn / task-in-plain-fn / yield-in-plain-fn /
+  zfn-comptime-param / zfn-generic-param / zfn-recursive（架构限制：帧类型
+  合成/重入机制固有约束，注释已写替代方案）
+- 终态拒绝 1：snapshot-field-anon-crash（匿名 struct 类型声明期不可解）
+
+### 矩阵
+x86_64 171/171 + llvm 171/171 全绿（run-all-x86_64-0828-011843 /
+run-all-llvm-0828-012340）。
