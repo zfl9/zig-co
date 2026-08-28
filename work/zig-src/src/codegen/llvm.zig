@@ -4869,6 +4869,7 @@ pub const FuncGen = struct {
             const val: Builder.Value = switch (air_tags[@intFromEnum(inst)]) {
                 // zig fmt: off
                 .label_addr     => try self.airLabelAddr(inst),
+                .z_store_index => try self.airZStoreIndex(inst),
                 .z_load_frame_root => try self.airZLoadFrameRoot(inst),
                 .z_load_task_root => try self.airZLoadTaskRoot(inst),
                 .add            => try self.airAdd(inst, .normal),
@@ -6031,6 +6032,16 @@ pub const FuncGen = struct {
     /// (task, frame) 下 frame 是 args[1]。LLVM 语义：每次 resume 重入是独立
     /// 函数调用——参数每次调用都是 SSA fresh 值，无 x86 的 regalloc 槽残留
     /// 问题。直接返回 args[1] 参数值。
+    /// z_fn (V76): store the resume-label address into frame.index (offset
+    /// 0) — frame pointer re-read from the dedicated entry arg (args[1]) in
+    /// pointer form; register residue cannot be trusted at a suspend point.
+    fn airZStoreIndex(self: *FuncGen, inst: Air.Inst.Index) !Builder.Value {
+        const pl_op = self.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;
+        const val = try self.resolveInst(pl_op.operand);
+        _ = try self.wip.store(.normal, val, self.args[1], .default);
+        return .none;
+    }
+
     fn airZLoadFrameRoot(self: *FuncGen, inst: Air.Inst.Index) !Builder.Value {
         _ = inst;
         return self.args[1];

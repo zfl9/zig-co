@@ -467,6 +467,13 @@ pub const Inst = struct {
         /// 入口槽重读所属任务句柄（args[0]）。@task()/取消检查/z_call 下传
         /// 以此为根。Uses the `ty` data field.
         z_load_task_root,
+        /// z_fn: store the resume-label address (operand, a `label_addr`
+        /// ref) into frame.index (first field, offset 0). The frame base is
+        /// re-read from the dedicated entry slot (z_arg1_slot) in memory
+        /// form — register-resident frame pointers cannot be trusted at a
+        /// suspend point (try/is_non_err comparison chains clobber them;
+        /// V76 根治). Uses the `pl_op` data field.
+        z_store_index,
         /// Given an operand which is an error union, splits control flow. In
         /// case of error, control flow goes into the block that is part of this
         /// instruction, which is guaranteed to end with a return instruction
@@ -1719,6 +1726,7 @@ pub fn typeOfIndex(air: *const Air, inst: Air.Inst.Index, ip: *const InternPool)
         .frame_addr,
         .save_err_return_trace_index,
         .label_addr,
+        .z_store_index,
         => return .usize,
 
         .wasm_memory_grow => return .isize,
@@ -1849,6 +1857,7 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
         .indirect_jump,
         .label,
         .label_addr,
+        .z_store_index,
         .z_load_frame_root,
         .z_load_task_root,
         .@"try",

@@ -344,7 +344,7 @@ pub fn categorizeOperand(
         .work_item_id,
         .work_group_size,
         .work_group_id,
-        .label, .label_addr, .z_load_frame_root, .z_load_task_root,
+        .label, .label_addr, .z_store_index, .z_load_frame_root, .z_load_task_root,
         => return .none,
 
         .not,
@@ -988,6 +988,13 @@ fn analyzeInst(
         .z_load_frame_root,
         .z_load_task_root,
         => return analyzeOperands(a, pass, data, inst, .{ .none, .none, .none }),
+
+        .z_store_index => {
+            // V76: stores the label_addr operand into frame.index. The
+            // operand must be marked used (same protocol as indirect_jump).
+            const pl_op = inst_datas[@intFromEnum(inst)].pl_op;
+            return analyzeOperands(a, pass, data, inst, .{ pl_op.operand, .none, .none });
+        },
 
         .inferred_alloc, .inferred_alloc_comptime => unreachable,
 

@@ -24588,10 +24588,18 @@ fn zEmitSuspendExit(
     exit_kind: enum { yield, cancel },
 ) CompileError!void {
     const gpa = sema.gpa;
-    // fresh index ptr（见 deriveZIndexPtrForSuspend：不用 z_index_ptr，
-    // 它可能被别的分支段更新过，跨分支 def/use 会留 Liveness 残留）。
-    const index_ptr = try sema.deriveZIndexPtrForSuspend(block, src);
-    try sema.storePtr2(block, src, index_ptr, src, save_addr.toRef(), src, .store);
+    _ = src;
+    // V76（挂起 store 寄存器化根治）：不再派生 index_ptr 寄存器形态的
+    // field_ptr 链——它会被 try/is_non_err 比较链等临时 clobber 帧指针
+    // 寄存器后仍被 store 使用（200*2 溢出同款 RA 不同步，SIGSEGV@0）。
+    // 改用专用 z_store_index：Codegen 从 z_arg1_slot 以内存形态直接寻址
+    // frame.index（首字段偏移 0），与 airZLoadFrameRoot 同哲学。
+    const zsi_idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
+    try sema.air_instructions.append(gpa, .{
+        .tag = .z_store_index,
+        .data = .{ .pl_op = .{ .operand = save_addr.toRef(), .payload = 0 } },
+    });
+    try block.instructions.append(gpa, zsi_idx);
     switch (exit_kind) {
         .yield => {
             const exit_addr_idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);

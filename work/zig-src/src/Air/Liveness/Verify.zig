@@ -446,6 +446,11 @@ fn verifyBody(self: *Verify, body: []const Air.Inst.Index) Error!void {
                 try self.verifyOperand(inst, pl_op.operand, self.liveness.operandDies(inst, 0));
                 try self.verifyInst(inst);
             },
+            .z_store_index => {
+                const pl_op = data[@intFromEnum(inst)].pl_op;
+                try self.verifyOperand(inst, pl_op.operand, self.liveness.operandDies(inst, 0));
+                try self.verifyInst(inst);
+            },
             .br => {
                 const br = data[@intFromEnum(inst)].br;
                 const gop = try self.blocks.getOrPut(self.gpa, br.block_inst);

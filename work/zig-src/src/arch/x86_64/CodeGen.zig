@@ -2408,6 +2408,7 @@ fn genBody(cg: *CodeGen, body: []const Air.Inst.Index) InnerError!void {
             .label_addr => try cg.airLabelAddr(inst),
             .z_load_frame_root => try cg.airZLoadFrameRoot(inst),
             .z_load_task_root => try cg.airZLoadTaskRoot(inst),
+            .z_store_index => try cg.airZStoreIndex(inst),
             .select => try cg.airSelect(inst),
             .shuffle_one, .shuffle_two => @panic("x86_64 TODO: shuffle_one/shuffle_two"),
 
@@ -183495,6 +183496,28 @@ fn airZLoadFrameRoot(self: *CodeGen, inst: Air.Inst.Index) !void {
 fn airZLoadTaskRoot(self: *CodeGen, inst: Air.Inst.Index) !void {
     if (!self.z_arg0_slot_set) return self.fail("z_load_task_root: no z_arg0_slot (z_fn entry prologue missing)", .{});
     return self.finishAir(inst, .{ .load_frame = .{ .index = self.z_arg0_slot, .off = 0 } }, .{ .none, .none, .none });
+}
+
+/// z_fn (V76): store the resume-label address into frame.index (offset 0).
+/// The frame base is re-addressed from the dedicated entry slot (z_arg1_slot)
+/// in memory form — a register-resident frame pointer cannot be trusted at a
+/// suspend point: try/is_non_err comparison chains legitimately clobber the
+/// scratch register holding it, and the store must never observe the residue
+/// (container-readonly/cI 整族 SIGSEGV@0 铁证）。
+fn airZStoreIndex(self: *CodeGen, inst: Air.Inst.Index) !void {
+    const pt = self.pt;
+    const zcu = pt.zcu;
+    if (!self.z_arg1_slot_set) return self.fail("z_store_index: no z_arg1_slot (z_fn entry prologue missing)", .{});
+    const pl_op = self.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;
+    const val = try self.resolveInst(pl_op.operand);
+    // 两步寻址：z_arg1_slot 是"帧指针值"的存放槽——先把它 load 进寄存器，
+    // 再向 *(frame_ptr + 0) store。直接 .frame 寻址会覆盖槽本身（槽只有
+    // 8 字节且被 resume 入口重写，200*2 实验印证）。
+    const ptr_reg = try self.register_manager.allocReg(null, abi.RegisterClass.gp);
+    try self.genSetReg(ptr_reg, Type.usize, .{ .load_frame = .{ .index = self.z_arg1_slot, .off = 0 } }, .{});
+    try self.genSetMem(.{ .reg = ptr_reg }, 0, Type.usize, val, .{});
+    _ = zcu;
+    return self.finishAir(inst, .none, .{ pl_op.operand, .none, .none });
 }
 
 fn airLabel(self: *CodeGen, inst: Air.Inst.Index) !void {

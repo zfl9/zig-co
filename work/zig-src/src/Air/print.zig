@@ -310,6 +310,7 @@ const Writer = struct {
             .switch_dispatch => try w.writeBr(s, inst),
             .label => try w.writeLabel(s, inst),
             .label_addr => try w.writeLabelAddr(s, inst),
+            .z_store_index => try w.writeLabelAddr(s, inst),
             .z_load_frame_root => try s.print("z_load_frame_root", .{}),
             .z_load_task_root => try s.print("z_load_task_root", .{}),
             .indirect_jump => try w.writeIndirectJump(s, inst),
