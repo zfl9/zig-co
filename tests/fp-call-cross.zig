@@ -1,0 +1,25 @@
+const std = @import("std");
+// 探针：*const fn(u32) u32 指针值跨挂起后间接调用。
+// 期望：正常 42。
+const F = *const fn (u32) u32;
+var use_dbl: bool = true;
+fn dbl(x: u32) u32 { return x * 2; }
+fn inc(x: u32) u32 { return x + 1; }
+z_fn job() u32 {
+    var fp: F = undefined;
+    if (use_dbl) fp = dbl else fp = inc; // 运行时分支选择（全局 var 防折叠）
+    const f = fp;
+    @yield();
+    return f(21);
+}
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const rt = try @spawn(gpa.allocator(), job, .{});
+    while (@resume(rt) != 1) {}
+    const got: u32 = rt.result;
+    if (got != 42) {
+        std.debug.print("FAIL p04-fp-call-cross: got {d} want 42\n", .{got});
+        return error.SnapshotViolation;
+    }
+    std.debug.print("ok p04-fp-call-cross: {d}\n", .{got});
+}

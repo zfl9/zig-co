@@ -2784,3 +2784,32 @@ Air types_resolved），0 残留。
 ### 矩阵
 x86_64 184/184 + llvm 184/184 全绿（run-all-x86_64-0828-104949 /
 run-all-llvm-0828-105517）。
+
+## V73.5 覆盖率补强（2026-08-28 中午）：刁钻构造式探针矩阵 + run-probe.sh
+
+### run-probe.sh（work/ 自治脚本）
+tests-probe/ 探针矩阵专用：四态判定 PASS / REJECT（优雅拒绝）/
+CRASH（编译器崩溃）/ RUNFAIL（运行失败），-jN 并行 + keyword 过滤 +
+缓存隔离 + 日志自治落盘，与 run-all.sh 同框架。用法：
+`./work/run-probe.sh -j8 [keyword]`
+
+### 首批 14 探针四态（覆盖零散的刁钻构造式）
+- **9 PASS 转正 tests/**：@Vector 元素跨段（204）、for(a,b) zip+yield 捕获
+  （72）、@memcpy（41）、@constCast deref（6）、@call(.always_inline)（42）、
+  packed union 字段读（7）、运行时分支选函数指针跨段调用（42）、@field
+  动态字段（6）、@setRuntimeSafety(false)（55）——**守卫未误伤任何正常
+  构造式**
+- **1 REJECT 转 tests-fail/**：packed struct 位字段读+写跨段——字段访问走
+  backing int 值变换链，V69「值变换快照保守拒绝」既定策略（fail-packed-
+  field-cross）
+- **3 CRASH + 1 RUNFAIL 入账 tests-bug/**（新 bug，未修）：
+  - p06 @atomicLoad 跨挂起 → 编译期 panic「reached unreachable code」
+    （疑 Air atomic_load 未进跨段守卫/重放 tag switch）
+  - p10 @frameAddress 跨挂起 → 同款 panic（帧地址与帧提升机制交互）
+  - p12 @errorReturnTrace 跨挂起 → 同款 panic（疑三例同崩溃点）
+  - p14 std.StringHashMap local 跨挂起 → 运行期 SIGSEGV(0x0) @ @yield 行
+    （ArrayList 同形态正常 → 多 slice 容器与帧重放交互待查）
+
+### 矩阵
+x86_64 194/194 + llvm 194/194 全绿（run-all-x86_64-0828-114111 /
+run-all-llvm-0828-114659）。

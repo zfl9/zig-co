@@ -32,6 +32,7 @@ ABORT（0 容忍）。
 | 用例 | 拒绝原因 | 性质 |
 |---|---|---|
 | `fail-snapshot-field-anon-crash.zig` | 匿名 struct 字段快照读跨挂起：类型声明期不可解（zirTypeInstLazy），无法值入提升槽 | 类型可解性约束（文件内含路径 A/B 可行性评估，暂不实现） |
+| `fail-packed-field-cross.zig` | packed struct 位字段读+写跨挂起：字段访问走 backing int 值变换链（bitcast/trunc/intcast），V69 决策值变换快照保守拒绝 | 值变换守卫策略（普通字段读已转正；packed 如需支持需扩展值变换提升链） |
 
 ## 历史账本
 

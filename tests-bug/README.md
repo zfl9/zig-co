@@ -3,7 +3,16 @@
 每个文件是一个已定位/待修 bug 的最小复现。修复并验证后：转正 `tests/`
 （带严格断言）并从本目录移除。
 
-## 当前状态（V73 收口后）：**1 项在账**
+## 当前状态（V73.5 刁钻构造式探针）：**1 老账 + 4 新账**
+
+### p06-atomic-load-cross / p10-frameaddr-cross / p12-errtrace-cross（编译器 panic）
+@atomicLoad / @frameAddress / @errorReturnTrace 跨挂起 → 编译期
+SIGABRT "reached unreachable code"（三例同一 panic 形态，疑同崩溃点）。
+期望终态均为正常跑通（6 / 1 / 5）。
+
+### p14-string-hashmap-cross（运行期段错误）
+StringHashMap local 跨挂起编译通过，运行在 @yield() 行 SIGSEGV(0x0)；
+ArrayList 同形态正常 → 容器多 slice 字段与帧提升/重放交互待查。
 
 ### nested-spawn-symtab-crash.zig（V73 编译期已修 → 运行期死循环转在账）
 
