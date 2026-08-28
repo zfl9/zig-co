@@ -1483,9 +1483,6 @@ pub fn doZcuTask(comp: *Compilation, tid: usize, task: ZcuTask) void {
                 .pending => unreachable,
                 .ready => {},
                 .failed => {
-                    if (std.posix.getenv("Z_CO_QDIAG") != null) {
-                        std.debug.print("QDIAG link_func FAILED fn={d} nav={d}\n", .{ @intFromEnum(func.func), @intFromEnum(nav) });
-                    }
                     return;
                 },
             }

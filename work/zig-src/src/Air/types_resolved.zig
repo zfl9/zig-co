@@ -1,4 +1,3 @@
-const std = @import("std");
 const Air = @import("../Air.zig");
 const Zcu = @import("../Zcu.zig");
 const Type = @import("../Type.zig");
@@ -477,7 +476,6 @@ pub fn checkVal(val: Value, zcu: *Zcu) bool {
 pub fn checkType(ty: Type, zcu: *Zcu) bool {
     const ip = &zcu.intern_pool;
     if (ty.isGenericPoison()) return true;
-    const diag = std.posix.getenv("Z_CO_QDIAG") != null;
     return switch (ty.zigTypeTag(zcu)) {
         .type,
         .void,
@@ -522,9 +520,6 @@ pub fn checkType(ty: Type, zcu: *Zcu) bool {
                     .@"packed" => struct_obj.backingIntTypeUnordered(ip) != .none,
                     .auto, .@"extern" => struct_obj.flagsUnordered(ip).fully_resolved,
                 };
-                if (!r and diag) {
-                    std.debug.print("QDIAG checkType-fail kind=struct layout={s}\n", .{@tagName(struct_obj.layout)});
-                }
                 return r;
             },
             .tuple_type => |tuple| {

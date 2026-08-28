@@ -2748,3 +2748,39 @@ tests-fail 里除架构限制/设计如此守卫外，常用 zig 写法形态全
 ### 矩阵
 x86_64 171/171 + llvm 171/171 全绿（run-all-x86_64-0828-011843 /
 run-all-llvm-0828-012340）。
+
+## V73 收口（2026-08-28 上午）：方法调用/嵌套 spawn 提升三件套 + 双 bug 出账
+
+### 修复 F（方法调用 field_call 变体，p14 出账）
+zig 0.15 方法调用是独立 ZIR tag（field_call），此前按 `.call` 编写的机制
+（收集/类型推导/重放）全部漏网——`const v = c.get()` 绑 const 跨挂起：
+提升缺席 → 守卫拒 → z_fn body 分析失败 → 半成品 NAV 进链接 → 空名符号
+symtab assert 崩（tests-bug/struct-method-call-link-crash）。
+- scanZCallPromotions 收集 .field_call（auto/never_tail/always_inline）；
+  窗口 8→16（args body 内联 inst 占中间槽位，p14 的 %56..%57 与 p01 的
+  %41..%49 实证）
+- fieldCallRetTy：obj 值指令（resolve_inferred_alloc/alloc）→
+  zInferredLiftTy 推 struct → field func；数据字段查 fieldType 表
+- zirStructMethodRetTy：扫描期方法 nav 未创建（lazy decl 分析）→ 从
+  struct 声明期 ZIR（struct_decl extra 的 decls body）反查 declaration
+  → value_body → func ret_ty（布局推进与 zirStructDecl/zirFunc 同源）
+
+### 修复 G（@spawn 两跳收集 + 结果类型，p01 编译期出账）
+`const rt = try @spawn(...)` 的 AstGen 是 validate_const(try(call)) 两跳——
+收集判据放宽；plainCallRetTy 增 z_spawn_kw 分支：spawn 结果类型 =
+error{OutOfMemory}!*Task（非 callee ret ty），提升槽存完整错误联合，
+try 依赖重放链式刷新 payload。附带修复：zirZSpawn 显式
+ensureFuncBodyAnalysisQueued（spawn target body 入队，symtab 崩根因之一）。
+
+### 转正与在账
+- tests/method-call-snapshot.zig 转正（ok: 5006，严格断言）
+- tests-bug/nested-spawn-symtab-crash：编译期已修，**运行期死循环转在账**
+  （while (@resume(...)) 不退出；子任务完成信号传播待查）
+
+### 插桩清理
+Z_CO_QDIAG 全部移除（Sema/Compilation/link/Zcu/PerThread/ZigObject/
+Air types_resolved），0 残留。
+
+### 矩阵
+x86_64 184/184 + llvm 184/184 全绿（run-all-x86_64-0828-104949 /
+run-all-llvm-0828-105517）。

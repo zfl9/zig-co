@@ -1,12 +1,16 @@
-// 【tests-bug】嵌套 spawn 树：z_fn 体内 @spawn 子任务 → 链接器 symtab 崩
-// 症状: assert(name.len > 0) ZigObject.zig:845 updateSymtabSize
-//       "signed symbol 1939 but not allocated!"——与 p14（struct-method-call-
-//       link-crash）同款 flush 阶段 NAV 未分配崩。
-// 价值: 比 p14 更小的复现——z_fn 体内 @spawn 实参的 body 从未入队分析
-//       （p14 取证已定位 zirZSpawn 无 ensureFuncBodyAnalysisQueued 调用，
-//       见 ec331ca5 取证记录）；绿用例 @spawn 全在 plain main 里，z_fn 体内
-//       @spawn 是新语境。
-// 期望: 编译+运行成功，mid 返回 71（leaf(7)*10 + 1）。
+// 【tests-bug · V73 后状态】嵌套 spawn 树：z_fn 体内 @spawn 子任务。
+//
+// 原 symtab 崩（assert(name.len>0)）已随 V73 修复 A-G 收口：修复 A
+// （zirZSpawn ensureFuncBodyAnalysisQueued）+ B/G（收集 .z_spawn_kw call +
+// validate_const(try(call)) 两跳窗口 + plainCallRetTy spawn 结果类型
+// error{OOM}!*Task 推导）→ 编译期全链通过（提升生效、分析成功、无空名
+// 符号）。
+//
+// 当前在账：**运行期死循环**——main 的 while (@resume(mid) != 1) 或 mid
+// 内 while (@resume(leaf) != 1) 不退出（2026-08-28 取证：run 超时 rc=124）。
+// 属 nested-spawn 的运行期调度语义（子任务信号传播），非 Sema 提升层。
+// 下一步：运行期取证（yield 信号值/帧段切换），确认 leaf 第二段 return
+// 的完成信号是否正确回传 mid。
 const std = @import("std");
 z_fn leaf(x: u32) u32 {
     @yield();

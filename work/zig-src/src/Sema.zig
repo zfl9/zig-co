@@ -2559,15 +2559,23 @@ fn scanZCallPromotions(
                         try ctx2.events.append(sema2.gpa, .{ .zinst = zinst, .kind = .zcall, .depth = depth, .seq = cur_seq });
                     } else if (modifier == .auto or modifier == .never_tail or modifier == .always_inline or modifier == .z_spawn_kw) {
                         // 普通 const-call 候选：紧随窗口内 validate_const
-                        // 引用本 call → AstGen 的 `const x = f(...)` 形态
+                        // 引用本 call → AstGen 的 `const x = f(...)` 形态；
+                        // V73 修复 G：或引用 try(call) 两跳形态
+                        // （`const rt = try @spawn(...)`，p01 取证）。
                         const call_ref = zinst.toRef();
                         var j: u32 = @intFromEnum(zinst);
-                        const jend: u32 = @min(@as(u32, @intCast(ctx2.tags.len)), j + 8);
+                        const jend: u32 = @min(@as(u32, @intCast(ctx2.tags.len)), j + 16);
                         while (j < jend) : (j += 1) {
                             if (ctx2.tags[j] == .validate_const) {
                                 const ud = ctx2.datas[j].un_node;
-                                if (ud.operand == call_ref) {
-                                    if (std.posix.getenv("Z_CO_QDIAG") != null) std.debug.print("QDIAG scan-pcall collect zinst=%{d} tag=.call mod={s}\n", .{ @intFromEnum(zinst), @tagName(modifier) });
+                                var bound = ud.operand == call_ref;
+                                if (!bound) if (ud.operand.toIndex()) |ti| {
+                                    if (ctx2.tags[@intFromEnum(ti)] == .@"try") {
+                                        const td = ctx2.datas[@intFromEnum(ti)].pl_node;
+                                        bound = sema2.code.extraData(Zir.Inst.Try, td.payload_index).data.operand == call_ref;
+                                    }
+                                };
+                                if (bound) {
                                     try ctx2.pcalls.append(sema2.gpa, .{ .zinst = zinst, .seq = cur_seq });
                                 }
                                 break;
@@ -2592,8 +2600,14 @@ fn scanZCallPromotions(
                         while (j < jend) : (j += 1) {
                             if (ctx2.tags[j] == .validate_const) {
                                 const ud = ctx2.datas[j].un_node;
-                                if (ud.operand == call_ref) {
-                                    if (std.posix.getenv("Z_CO_QDIAG") != null) std.debug.print("QDIAG scan-pcall collect zinst=%{d}\n", .{@intFromEnum(zinst)});
+                                var bound = ud.operand == call_ref;
+                                if (!bound) if (ud.operand.toIndex()) |ti| {
+                                    if (ctx2.tags[@intFromEnum(ti)] == .@"try") {
+                                        const td = ctx2.datas[@intFromEnum(ti)].pl_node;
+                                        bound = sema2.code.extraData(Zir.Inst.Try, td.payload_index).data.operand == call_ref;
+                                    }
+                                };
+                                if (bound) {
                                     try ctx2.pcalls.append(sema2.gpa, .{ .zinst = zinst, .seq = cur_seq });
                                 }
                                 break;
@@ -2898,6 +2912,10 @@ fn hasLaterEvent(evs: anytype, from_i: usize, min_seq: u32) bool {
 fn plainCallRetTy(sema: *Sema, block: *Block, call_inst: Zir.Inst.Index) ?Type {
     const code = sema.code;
     const tags = code.instructions.items(.tag);
+    // V73: 方法调用变体（p14/p01 修复 F）——`c.get()` 的 AstGen tag 是
+    // .field_call，ret ty 推导走 obj 类型 → field func 链（与 .call 的
+    // decl_val 链不同）。收集判据同 .call：auto/never_tail/always_inline。
+    if (tags[@intFromEnum(call_inst)] == .field_call) return sema.fieldCallRetTy(block, call_inst);
     if (tags[@intFromEnum(call_inst)] != .call) return null;
     const inst_data = code.instructions.items(.data)[@intFromEnum(call_inst)].pl_node;
     const extra = code.extraData(Zir.Inst.Call, inst_data.payload_index);
@@ -2914,10 +2932,178 @@ fn plainCallRetTy(sema: *Sema, block: *Block, call_inst: Zir.Inst.Index) ?Type {
         .func => {},
         else => return null,
     }
+    // V73 修复 G：@spawn 的结果类型不是 callee 的 ret ty——是
+    // error{OutOfMemory}!*Task（提升槽存完整错误联合，try 依赖重放时经
+    // inst_map[call] 链式刷新 payload）。类型构造与 zirZSpawn 同源。
+    if (modifier == .z_spawn_kw) {
+        const fn_idx = func_val.toIntern();
+        const callee_tracked = zcu.funcInfo(fn_idx).zirBodyInstUnordered(ip);
+        const task_ty_idx = zcu.z_fn_task_tys.get(@intFromEnum(callee_tracked)) orelse return null;
+        const task_ty = Type.fromInterned(task_ty_idx);
+        const task_ptr_ty = pt.singleMutPtrType(task_ty) catch return null;
+        const oom_name = ip.getOrPutString(sema.gpa, pt.tid, "OutOfMemory", .no_embedded_nulls) catch return null;
+        const oom_set_ty = pt.singleErrorSetType(oom_name) catch return null;
+        return pt.errorUnionType(oom_set_ty, task_ptr_ty) catch return null;
+    }
     const ret_ty = Type.fromInterned(ip.funcTypeReturnType(zcu.intern_pool.toFunc(func_val.toIntern()).ty));
     if (ret_ty.isGenericPoison()) return null;
     if (ret_ty.comptimeOnlySema(pt) catch return null) return null;
     return ret_ty;
+}
+
+/// V73: 方法调用（field_call）的 ret ty 推导——obj 值指令 → struct 类型
+/// → field 函数类型 → 返回类型。obj 形态覆盖：resolve_inferred_alloc /
+/// alloc（值 obj，p14 `var c` 的 c.get()）；decl_val（全局对象）。指针
+/// obj（`pc.get()`，self:*T）先解一层 child。推导失败返回 null（保守
+/// 放弃提升 → 维持现状：守卫 REJECT），绝不发射 AIR 或改变扫描状态。
+fn fieldCallRetTy(sema: *Sema, block: *Block, call_inst: Zir.Inst.Index) ?Type {
+    const code = sema.code;
+    const tags = code.instructions.items(.tag);
+    const datas = code.instructions.items(.data);
+    const inst_data = datas[@intFromEnum(call_inst)].pl_node;
+    const extra = code.extraData(Zir.Inst.FieldCall, inst_data.payload_index);
+    const modifier: std.builtin.CallModifier = @enumFromInt(extra.data.flags.packed_modifier);
+    if (modifier != .auto and modifier != .never_tail and modifier != .always_inline) return null;
+    const pt = sema.pt;
+    const zcu = pt.zcu;
+    const ip = &zcu.intern_pool;
+    // obj 类型推导（扫描期）：obj_ptr 是对象【值 ref】，非类型表达式——
+    // 按值指令 tag 分派推导；zirTypeInstLazy 只适用类型表达式（不适用）。
+    const obj_ty: Type = blk: {
+        const oi = extra.data.obj_ptr.toIndex() orelse {
+            return null;
+        };
+        switch (tags[@intFromEnum(oi)]) {
+            .resolve_inferred_alloc => {
+                const ai = datas[@intFromEnum(oi)].un_node.operand.toIndex() orelse return null;
+                break :blk sema.zInferredLiftTy(block, ai) orelse {
+                    return null;
+                };
+            },
+            .alloc, .alloc_mut, .alloc_comptime_mut => {
+                break :blk sema.zInferredLiftTy(block, oi) orelse {
+                    return null;
+                };
+            },
+            .decl_val, .decl_ref => {
+                // 全局对象的类型：decl nav 的值类型
+                const dv = sema.zirDeclVal(block, oi) catch return null;
+                const dvv = (sema.resolveDefinedValue(block, block.nodeOffset(inst_data.src_node), dv) catch return null) orelse return null;
+                break :blk dvv.typeOf(zcu);
+            },
+            else => {
+                return null;
+            },
+        }
+    };
+    // 方法 obj 形态：值 T 或指针 *T（self:*T）；先剥指针再找 field。
+    var st = obj_ty;
+    if (st.zigTypeTag(zcu) == .pointer) st = st.childType(zcu);
+    const struct_ty = zcu.typeToStruct(st) orelse {
+        return null;
+    };
+    const fname = extra.data.field_name_start;
+    const ftypes = struct_ty.field_types.get(ip);
+    var field_i: ?usize = null;
+    for (0..struct_ty.field_types.len) |fi| {
+        const fn_opt = struct_ty.fieldName(ip, fi);
+        if (fn_opt == .none) continue;
+        const fn_name = fn_opt.unwrap() orelse continue;
+        if (@intFromEnum(fn_name) == @intFromEnum(fname)) {
+            field_i = fi;
+            break;
+        }
+    }
+    const fi = field_i orelse {
+        // V73: 方法调用形态——name 是 struct 的【decl】（fn），不在数据
+        // 字段表里（fcret 取证：Counter fields=1 但 "get" not-found）。
+        // namespace pub/priv decls 查 nav → func → ret ty。扫描期 nav 可能
+        // 未 resolve（声明顺序）——unresolved/type_resolved 拿不到 func 值
+        // 时保守 null（维持 REJECT 兜底）。
+        // 方法 nav 扫描期未创建（lazy decl 分析，namespace 表为空）→
+        // 改走 ZIR 反查（zirStructMethodRetTy）。
+        const ret = sema.zirStructMethodRetTy(block, st, fname) orelse {
+            return null;
+        };
+        if (ret.isGenericPoison()) return null;
+        if (ret.comptimeOnlySema(pt) catch return null) return null;
+        return ret;
+    };
+    const field_ty_idx = ftypes[fi];
+    // field 值是函数：类型 key == .func（字段值是 func decl 时其类型即 func type）
+    if (ip.indexToKey(field_ty_idx) != .func) return null;
+    const ret_ty = Type.fromInterned(ip.funcTypeReturnType(field_ty_idx));
+    if (ret_ty.isGenericPoison()) return null;
+    if (ret_ty.comptimeOnlySema(pt) catch return null) return null;
+    return ret_ty;
+}
+
+/// V73: 方法调用 ret ty 的 ZIR 反查——扫描期（z_fn 声明分析）方法 decl 的
+/// nav 尚未创建（lazy decl 分析），namespace pub/priv 表查不到；直接从
+/// struct 类型的声明期 ZIR（struct_decl extended 的 decls body）解析
+/// declaration → value_body → func 的 ret_ty。布局推进与 zirStructDecl /
+/// zirFunc 逐字段同源；解析失败返回 null（调用方保守放弃提升）。
+fn zirStructMethodRetTy(sema: *Sema, block: *Block, st: Type, fname: Zir.NullTerminatedString) ?Type {
+    const zcu = sema.pt.zcu;
+    const ip = &zcu.intern_pool;
+    const code = sema.code;
+    const sinfo = ip.loadStructType(st.toIntern());
+    const decl_zir = sinfo.zir_index.resolve(ip) orelse return null;
+    const tags = code.instructions.items(.tag);
+    if (tags[@intFromEnum(decl_zir)] != .extended) return null;
+    const inst_data = code.instructions.items(.data)[@intFromEnum(decl_zir)].extended;
+    if (inst_data.opcode != .struct_decl) return null;
+    const small: Zir.Inst.StructDecl.Small = @bitCast(inst_data.small);
+    const extra = code.extraData(Zir.Inst.StructDecl, inst_data.operand);
+    // extra 推进与 zirStructDecl 同源：可选长度头 + captures*2 + backing_int
+    var extra_index = extra.end;
+    const captures_len: u32 = if (small.has_captures_len) blk: {
+        const l = code.extra[extra_index];
+        extra_index += 1;
+        break :blk l;
+    } else 0;
+    if (small.has_fields_len) extra_index += 1;
+    const decls_len: u32 = if (small.has_decls_len) blk: {
+        const l = code.extra[extra_index];
+        extra_index += 1;
+        break :blk l;
+    } else 0;
+    if (small.has_backing_int) {
+        const bl = code.extra[extra_index];
+        extra_index += 1;
+        extra_index += if (bl == 0) 1 else bl;
+    }
+    extra_index += captures_len * 2;
+    if (decls_len == 0) return null;
+    const decls = code.bodySlice(extra_index, decls_len);
+    for (decls) |decl_inst| {
+        if (tags[@intFromEnum(decl_inst)] != .declaration) continue;
+        const decl = code.getDeclaration(decl_inst);
+        if (decl.kind != .@"const") continue;
+        if (@intFromEnum(decl.name) != @intFromEnum(fname)) continue;
+        const vb = decl.value_body orelse continue;
+        for (vb) |vi| {
+            const vt = tags[@intFromEnum(vi)];
+            if (vt != .func and vt != .func_inferred and vt != .func_fancy) continue;
+            const fd = code.instructions.items(.data)[@intFromEnum(vi)].pl_node;
+            const fe = code.extraData(Zir.Inst.Func, fd.payload_index);
+            const ret_ty_src = block.src(.{ .node_offset_fn_type_ret_ty = fd.src_node });
+            if (fe.data.ret_ty.is_generic) return null;
+            switch (fe.data.ret_ty.body_len) {
+                0 => return .void,
+                1 => {
+                    const ret_ref: Zir.Inst.Ref = @enumFromInt(code.extra[fe.end]);
+                    return sema.resolveType(block, ret_ty_src, ret_ref) catch return null;
+                },
+                else => {
+                    const ret_body = code.bodySlice(fe.end, fe.data.ret_ty.body_len);
+                    const ret_val = sema.resolveGenericBody(block, ret_ty_src, ret_body, vi, .type, .{ .simple = .function_ret_ty }) catch return null;
+                    return ret_val.toType();
+                },
+            }
+        }
+    }
+    return null;
 }
 
 /// z_fn: after a resume label (suspend-point boundary), re-load all promoted
@@ -4151,7 +4337,6 @@ fn zPromotePlainCallResult(
     result_ref: Air.Inst.Ref,
 ) CompileError!?Air.Inst.Ref {
     const zcu = sema.pt.zcu;
-    if (std.posix.getenv("Z_CO_QDIAG") != null) std.debug.print("QDIAG promote-call enter zinst=%{d} is_z_fn={}\n", .{ @intFromEnum(inst), sema.func_is_z_fn });
     if (!sema.func_is_z_fn or sema.z_fn_code != @intFromPtr(sema.code.instructions.items(.tag).ptr)) return null;
     const self_fn_tracked = zcu.funcInfo(sema.func_index).zirBodyInstUnordered(&zcu.intern_pool);
     var pmap = zcu.z_fn_promoted_calls.getPtr(@intFromEnum(self_fn_tracked)) orelse {
@@ -4943,9 +5128,6 @@ fn zCollectChainPath(
 /// 条目恰为本消息则连登记一并移除；否则本消息是 found_existing 分支丢弃
 /// 的未登记临时件，直接销毁安全。
 fn zDiscardSemaErr(sema: *Sema, em: *Zcu.ErrorMsg) void {
-    if (std.posix.getenv("Z_CO_QDIAG") != null) {
-        std.debug.print("QDIAG discard-err: {s}\n", .{em.msg});
-    }
     if (std.posix.getenv("Z_CO_SNAPDIAG") != null) {
         std.debug.print("SNAPDIAG discard err: {s}\n", .{em.msg});
     }
@@ -5072,9 +5254,6 @@ fn zMayFailCrossSegmentUse(sema: *Sema, block: *Block, inst: Zir.Inst.Index) Com
         if (sema.z_boundary_src) |bsrc| {
             try sema.errNote(bsrc, err_msg, "suspend point here", .{});
         }
-    }
-    if (std.posix.getenv("Z_CO_QDIAG") != null) {
-        std.debug.print("QDIAG cross-suspend REJECT: {s} [air %{d} {s}]\n", .{ msg, @intFromEnum(bad_ai), @tagName(bad_tag) });
     }
     return error.AnalysisFail;
 }
@@ -6069,9 +6248,6 @@ pub fn fail(
     args: anytype,
 ) CompileError {
     const err_msg = try sema.errMsg(src, format, args);
-    if (std.posix.getenv("Z_CO_QDIAG") != null and sema.func_is_z_fn) {
-        std.debug.print("QDIAG sema-fail: {s}\n", .{err_msg.msg});
-    }
     inline for (args) |arg| {
         if (@TypeOf(arg) == Type.Formatter) {
             try addDeclaredHereNote(sema, err_msg, arg.data.ty);
@@ -6084,9 +6260,6 @@ pub fn failWithOwnedErrorMsg(sema: *Sema, block: ?*Block, err_msg: *Zcu.ErrorMsg
     @branchHint(.cold);
     const gpa = sema.gpa;
     const zcu = sema.pt.zcu;
-    if (std.posix.getenv("Z_CO_QDIAG") != null) {
-        std.debug.print("QDIAG sema-err: {s}\n", .{err_msg.msg});
-    }
 
     if (build_options.enable_debug_extensions and zcu.comp.debug_compile_errors) {
         var wip_errors: std.zig.ErrorBundle.Wip = undefined;
@@ -10717,10 +10890,6 @@ fn zirZSpawn(
     // 去重），重复调用安全。
     try zcu.ensureFuncBodyAnalysisQueued(func_idx);
     const fn_tracked = zcu.funcInfo(func_idx).zirBodyInstUnordered(ip);
-    if (std.posix.getenv("Z_CO_QDIAG") != null) {
-        const own = zcu.funcInfo(func_idx).owner_nav;
-        std.debug.print("QDIAG zspawn-target fn={d} owner_nav={d} owner_fqn={s}\n", .{ @intFromEnum(func_idx), @intFromEnum(own), zcu.intern_pool.getNav(own).fqn.toSlice(&zcu.intern_pool) });
-    }
     const frame_ty_idx = zcu.z_fn_frame_ty.get(@intFromEnum(fn_tracked)) orelse
         return sema.fail(block, target_src, "@spawn target is a normal function, not a task function (z_fn); declare it as 'z_fn' to make it spawnable", .{});
     const frame_ty = Type.fromInterned(frame_ty_idx);

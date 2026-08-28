@@ -3579,9 +3579,6 @@ pub fn ensureFuncBodyAnalysisQueued(zcu: *Zcu, func_index: InternPool.Index) !vo
         }
     }
 
-    if (std.posix.getenv("Z_CO_QDIAG") != null) {
-        std.debug.print("QDIAG queue-body fn={d}\n", .{@intFromEnum(func_index)});
-    }
     try zcu.func_body_analysis_queued.ensureUnusedCapacity(zcu.gpa, 1);
     try zcu.comp.queueJob(.{ .analyze_func = func_index });
     zcu.func_body_analysis_queued.putAssumeCapacityNoClobber(func_index, {});

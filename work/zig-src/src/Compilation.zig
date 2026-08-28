@@ -5070,19 +5070,11 @@ fn processOneJob(tid: usize, comp: *Compilation, job: Job) JobError!void {
                 // Type resolution failed in a way which affects this function. This is a transitive
                 // failure, but it doesn't need recording, because this function semantically depends
                 // on the failed type, so when it is changed the function is updated.
-                if (std.posix.getenv("Z_CO_QDIAG") != null) {
-                    const ip0 = &zcu.intern_pool;
-                    const fi = zcu.funcInfo(func.func);
-                    std.debug.print("QDIAG codegen-skip fn={d}\n", .{@intFromEnum(func.func)});
-                    _ = ip0;
-                    _ = fi;
-                }
                 zcu.codegen_prog_node.completeOne();
                 comp.link_prog_node.completeOne();
                 air.deinit(gpa);
                 return;
             }
-            if (std.posix.getenv("Z_CO_QDIAG") != null) std.debug.print("QDIAG codegen-run fn={d} owner_nav={d}\n", .{ @intFromEnum(func.func), @intFromEnum(zcu.funcInfo(func.func).owner_nav) });
             const shared_mir = try gpa.create(link.ZcuTask.LinkFunc.SharedMir);
             shared_mir.* = .{
                 .status = .init(.pending),
