@@ -2872,3 +2872,29 @@ run-all filter 验证 11 新转正：x86_64 11/11 + llvm 11/11 绿（纯用例
 ### 矩阵
 run-all filter 9 新转正：x86_64 + llvm 双绿（纯用例增删，keyword
 子集验证）
+
+### V73.5-e 第五批 11 探针（收官收集）
+- **3 PASS 转正**：panic-zfn-safe（@panic 跨段正常路径 42）、
+  state-machine（bool 参数+双挂起分支 42）、enum-param（enum 参数
+  switch 42；0.15 switch 分支字面量需类型标注）
+- **7 入账（五大根因家族成型）**：
+  - **错值家族 2**：neg-arith 94 vs 42——`const v = x*2` 跨段**重放
+    重算**（槽引用）而非值快照，源写污染（errset-merge 58 同根因）；
+    upcast 溢出同指向「重放重算」路径
+  - **SYM-ZERO 家族 6**：+alloc-free（allocator.alloc/free 泛型
+    方法）、+slice-param（slice 参数跨段）
+  - **ZFN dead-track 崩 2**：errunion-param/optional-param——参数
+    值类型（错误联合/optional）跨段 → CodeGen.zig:185565 残留插桩
+    打印 dead 后 core dump（Sema.zig:23735 注释同族）
+  - **容器家族 4**：unmanaged ArrayList/StringHashMap 也崩（p14
+    同源，unmanaged 不豁免）
+  - panic-zfn-probe 行为观测：任务内 @panic → 进程 SIGABRT 消息
+    正常（符合 Zig 语义，非静默——不修）；残留无门控插桩两处
+    （CodeGen.zig:185565 + ZigObject.zig:846）记录待集中清理
+### 总账（收集阶段收官）
+tests/ 222 例 + tests-fail 10；tests-bug 23 文件（18 老+新账）。
+根因家族汇总：①重放重算/槽引用污染（错值 2+溢出 1）②SYM-ZERO
+（6 例：泛型方法/参数/slice）③编译器 panic「reached unreachable」
+（4 例 p06/p10/p12/comptime-if + int-ptr-roundtrip 报错路径 +
+shuffle poison）④ZFN dead-track 2 ⑤容器重放 4（managed/unmanaged）
+⑥结果槽/绑定误判 2 ⑦nested-spawn 死循环。

@@ -27,6 +27,17 @@ run-all 的 keyword filter 子集验证即可，勿跑全量矩阵；全量双�
 
 ## 历史
 
+- V73.5 第五批 11 探针（unmanaged 容器/参数跨段/@panic/状态机/负数）：
+  3 PASS 转正（panic-zfn-safe/state-machine/enum-param）；7 入账
+  （neg-arith **错值家族第 2 例** 94 vs 42——bin_op const 绑定重放
+  重算而非值快照，与 errset-merge 同根因；alloc-free/slice-param
+  = SYM-ZERO 泛型方法家族 5-6 例；errunion-param/optional-param =
+  ZFN dead-track 崩——CodeGen.zig:185565 残留插桩见证；unmanaged-
+  arraylist/unmanaged-hashmap = 容器家族 3-4 例——unmanaged 也崩）；
+  panic-zfn-probe 行为观测：任务内 @panic → 进程 SIGABRT 消息正常
+  （符合 Zig 语义，非静默——不修）。残留无门控插桩记录：
+  CodeGen.zig:185565（dead-track）+ ZigObject.zig:846（SYM-ZERO）
+  集中处理时清理。
 - V73.5 第四批 15 探针（迭代器状态机/sort/arena/@fieldParentPtr/
   SIMD 重排/指针↔整数/union 数组/大 union/无界指针/catch 链/errdefer）：
   9 PASS 转正（array-union/big-union/catch-chain/errdefer/
