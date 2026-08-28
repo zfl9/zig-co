@@ -169896,6 +169896,26 @@ pub fn spillCallerPreservedRegs(self: *CodeGen, cc: std.builtin.CallingConventio
             if (reg != ignore_reg) try self.register_manager.getKnownReg(reg, null),
         else => unreachable,
     }
+    // V78 兜底（nested-generic 根治）：多个 inst 的 short 形态可指向同一
+    // 物理寄存器（如 register_offset 共享帧基址寄存器），而 registers[]
+    // 只记录最后绑定者——上面的 getKnownReg 驱逐会漏掉其余占用者。call
+    // clobber 后这些 tracking 变成死寄存器（帧内 byref memcpy 源读到 0）。
+    // 全量扫描：short 落在 caller-saved 上的 tracking 一律落栈。
+    for (self.inst_tracking.keys(), self.inst_tracking.values()) |tracked_inst, *t| {
+        var need_spill = false;
+        for (t.short.getRegs()) |r| {
+            switch (cc) {
+                inline .auto, .x86_64_sysv, .x86_64_win => |tag| inline for (comptime abi.getCallerPreservedRegs(tag)) |reg| {
+                    if (r.id() == reg.id() and reg != ignore_reg) need_spill = true;
+                },
+                else => unreachable,
+            }
+        }
+        if (need_spill) {
+            try t.spill(self, tracked_inst);
+            try t.trackSpill(self, tracked_inst);
+        }
+    }
 }
 
 pub fn spillRegisters(self: *CodeGen, comptime registers: []const Register) !void {
