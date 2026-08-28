@@ -8,6 +8,7 @@
 | 文档 | 内容 |
 |---|---|
 | `progress.md` ★ | **实施日志（最权威）**：全部阶段、坑（1-46）、机制细节、测试矩阵、提交链 |
+| `conventions.md` ★ | **工作规范（强制）**：文件收纳（禁 /tmp）、脚本自治、断言纪律、日志取证、提交纪律 |
 | `discussion-ztask-realignment.md` | ztask 语义对齐的权威讨论（task 指针、取消传播、事件系统设计） |
 | `discussion-architecture-rethink.md` | 架构内省：层选择/重载机制先验化/结构化重构（2026-08-18 探讨） |
 | `gap-analysis-vs-ztask.md` | z 家族 vs ztask 能力差距清单 |
