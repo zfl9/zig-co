@@ -1,0 +1,19 @@
+const std = @import("std");
+// 12 参数 z_fn（寄存器溢出边界）跨挂起求和。
+// 期望：78（1..12）。
+z_fn job(a: u32, b: u32, c: u32, d: u32, e: u32, f: u32, g: u32, h: u32, i: u32, j: u32, k: u32, l: u32) u32 {
+    @yield();
+    return a + b + c + d + e + f + g + h + i + j + k + l;
+}
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const rt = try @spawn(gpa.allocator(), job, .{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 });
+    while (@resume(rt) != 1) {}
+    const got: u32 = rt.result;
+    if (got != 78) {
+        std.debug.print("FAIL manyarg-cross: got {d} want 78\n", .{got});
+        return error.SnapshotViolation;
+    }
+    std.debug.print("ok manyarg-cross: {d}\n", .{got});
+}
+

@@ -2832,3 +2832,20 @@ run-all-llvm-0828-114659）。
 x86_64 207/207 + llvm 207/207 全绿（run-all-x86_64-0828-120131 /
 run-all-llvm-0828-120751）（注：纯用例增删本可用 keyword filter
 子集验证，全量属保守操作；纪律见 conventions.md §2）
+
+### V73.5-c 第三批 15 探针（错误/位家族/指针链/SIMD 边界）
+- **11 PASS 转正 tests/**：错误集合并 E1→E2 跨段、**u32 二级指针双 deref、
+  @bitReverse+@byteSwap、@errorName+@intFromError、u8→u64 upcast、
+  *const [4]u32 数组指针下标、slice 元素写+重新切片+len 跨段、标量
+  switch、extern struct 字段+写、12 参数 z_fn（寄存器溢出边界）、
+  嵌套 optional ??*u32、空 struct、**返回帧内 slice（帧生命周期=rt
+  持有期，语义契约文档化）**、bufPrint 进帧内 buffer
+- **5 新账 tests-bug/**：comptime-if 编译期 panic（reached unreachable
+  code，疑与 p06/p10/p12 同崩点）；errset-merge **静默错值 58 vs 42**
+  （catch 解包绑定疑为 payload 引用被后续写污染——最严重形态）；
+  errset-error-path 帧结果槽类型跟随返回表达式（错误/成功路径呈现
+  不一致）；upcast @yield 处 integer overflow（帧保存路径窄类型重算）；
+  nested-generic 嵌套容器 yield 后 append SIGSEGV（p14 同源嫌疑）
+### 矩阵
+run-all filter 验证 11 新转正：x86_64 11/11 + llvm 11/11 绿（纯用例
+增删，未动机制照纪律用 keyword 子集，未跑全量）

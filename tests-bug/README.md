@@ -3,7 +3,23 @@
 每个文件是一个已定位/待修 bug 的最小复现。修复并验证后：转正 `tests/`
 （带严格断言）并从本目录移除。
 
-## 当前状态（V73.5 第二批探针后）：**1 老账 + 7 新账**
+## 当前状态（V73.5 第三批探针后）：**1 老账 + 12 新账**
+
+### 第三批 5 新账（comptime 分支 / catch 引用污染 / 结果槽类型 / 上溢 / 嵌套容器）
+- **comptime-if-cross**：z_fn 内 `if (comptime c)` → 编译器 panic
+  （reached unreachable code，与 p06/p10/p12 疑同崩点）
+- **errset-merge-cross**：错误联合 local 的 catch 解包绑定跨挂起 +
+  随后写源 local → **静默错值 58 vs 42**（绑定疑似 payload 引用
+  而非值，写后污染）——最严重形态优先修
+- **errset-error-path**：帧结果槽类型跟随返回表达式；错误路径=
+  错误联合、成功路径=裸 payload（与声明返回类型不一致）
+- **upcast-cross**：跨段值变换（u8→u64）在 @yield 处 integer
+  overflow——帧保存/重放 hidden 代码窄类型重算
+- **nested-generic-cross**：嵌套 ArrayList yield 后 append SIGSEGV
+### 第二批 2 新账（const-deref-binding / nested-generic 详见下）
+### 第一批 4 新账（p06/p10/p12 编译器 panic + p14 运行段错误，详见下）
+
+###（保留原分段标题）
 
 ### const-deref-binding（编译期类型错乱，新）
 z_fn 内 `const v = <@ptrCast 指针>.*` 拒绝（expected '*u8', found 'u8'），
