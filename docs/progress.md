@@ -2973,3 +2973,26 @@ tests/ 226 + tests-fail 10；tests-bug 31。根因家族：
 unmanaged×2/upcast 溢出）+ 编译崩 6（comptime-if/int-ptr-roundtrip/
 shuffle-splat/dead-track 参数族 errunion/optional/union）+
 死循环 1（nested-spawn）——共 15 项、16 文件（错值含 upcast）
+### V75（2026-08-28 夜）：catch/orelse 块家族根治——在账 16 → 12
+- **根因一（AIR 块延迟重放）**：zCheckCrossSegmentUse 的块分支登记依赖
+  + z_reanalyze_now 延迟重放——消费者 AIR（如 add）已固化旧段块值；
+  恢复段旧值 dead 化 → codegen ZFN dead-track 崩；重放 AIR 与旧 AIR
+  双份残留 body。改为**立即重放 + 新鲜值当场交回 resolveInst**（与 B1
+  纯值链同构）——errunion-param / optional-param（死参数族 2 例）根治
+- **根因二（catch 块缺快照提升）**：`const v = e catch 0` 的块结果
+  绑 const 跨段后重放重算 → 读 e 槽新值 → errset-merge 错值 58 vs 42
+  （catch 后源被写，最严重静默错值形态）。**zBlockSnapTy**：scan 期
+  block 形态纳入快照收集（块内 break 递归下钻 condbr 臂反推类型，
+  根=param/alloc 用 alloc_tys）→ 值在 catch 执行时刻入槽——errset-merge
+  根治（42 ✓ 快照语义保住）
+- **根因三（switch 块 def seq 缺登记）**：resolveAnalyzedBlock 通用，
+  但只有 zirBlock 登记 def seq——switch 漏 → z_inst_seq.get null →
+  跨段检查整段跳过 → 旧块结果直进恢复段 → codegen 崩。zirSwitchBlock/
+  zirSwitchBlockErrUnion 补登记 + 快照目标/非纯 block 不重放——
+  union-param 从 codegen 崩变**优雅拒绝**（switch 捕获臂 payload 类型
+  scan 期推不出 → 转正 tests-fail fail-union-switch-const-bind，
+  改写指引 var 显式逐臂赋值）
+- **转正 3**：errunion-param-cross（6 ✓）、optional-param-cross（6 ✓）、
+  errset-merge-cross（42 ✓）——全部实测值断言
+- **插桩**：本轮 QDIAG/AIRDUMP 全清（0 残留）
+- **结果**：在账 16 → 13 文件；双矩阵 255/255 双后端零回归

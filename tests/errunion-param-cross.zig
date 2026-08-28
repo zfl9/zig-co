@@ -1,9 +1,6 @@
-// 【tests-bug】错误联合值参数跨挂起 → **ZFN dead-track 崩**：c.log
-// 仅两行——CodeGen.zig:185565 残留插桩打印 "ZFN dead-track func=...
-// tag=block short=dead" 后 core dump。参数错误联合的帧槽/停止分析
-// 竞态（注释 Sema.zig:23735 fail-bitcast 同族）。顺带发现该打印
-// 为无门控残留插桩（集中处理时清理，连同 ZigObject.zig:846 SYM-ZERO）。
-// 期望终态: 正常 6 或优雅拒绝。
+// 【V75】错误联合值参数 + catch 解包绑定跨挂起。
+// 机制：catch 的 block 结果经 zBlockSnapTy（块内 break 反推类型）
+// 入快照槽——catch 执行时刻值定格，重放段从槽读（快照语义）。
 const std = @import("std");
 // E1!u32 错误联合值作参数，跨挂起解包。
 // 期望：6（5+1）。

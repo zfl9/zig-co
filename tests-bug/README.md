@@ -3,7 +3,13 @@
 每个文件是一个已定位/待修 bug 的最小复现。修复并验证后：转正 `tests/`
 （带严格断言）并从本目录移除。
 
-## 当前状态（V73.5 第三批探针后）：**1 老账 + 12 新账**
+## 当前状态（V75 后）：**13 文件在账**
+### V75 收口（-4）
+- **转正 3**：errunion-param-cross / optional-param-cross / errset-merge-cross
+  （catch/orelse 块家族根治：立即重放 + 块快照提升）
+- **归档 tests-fail 1**：union-param-cross → fail-union-switch-const-bind
+  （codegen 崩 → 优雅拒绝；switch 捕获臂 payload 类型 scan 期推不出，
+  改写指引 var 显式逐臂赋值）
 
 ### 第三批 5 新账（comptime 分支 / catch 引用污染 / 结果槽类型 / 上溢 / 嵌套容器）
 - **comptime-if-cross**：z_fn 内 `if (comptime c)` → 编译器 panic

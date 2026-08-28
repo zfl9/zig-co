@@ -1,6 +1,5 @@
-// 【tests-bug】optional 值参数（非指针）跨挂起 → 同 errunion-param
-// ZFN dead-track 崩（参数值类型跨段的帧槽/停止分析竞态）。
-// 期望终态: 正常 6 或优雅拒绝。
+// 【V75】optional 值参数 + orelse 解包绑定跨挂起。
+// 机制：同 errunion-param——orelse 块结果入快照槽（值快照）。
 const std = @import("std");
 // ?u32 值参数（optional 值，非指针）跨挂起 orelse 解包。
 // 期望：6（5+1）。

@@ -2703,6 +2703,21 @@ fn scanZCallPromotions(
                     var x = ctx2.datas[@intFromEnum(zinst)].un_node.operand.toIndex() orelse {
                         return;
                     };
+                    // V75: block 形态（catch/orelse/if 值承载）——
+                    // `const v = e catch 0` 的 validate_const operand 是
+                    // block。块结果类型从块内 break 的 operand 反推
+                    // （err_union/optional payload unwrap；根=param/alloc
+                    // 用 alloc_tys）。推不出 → 不入表 → 守卫按 const 快照
+                    // 目标拒绝（重放重算会穿越用户写——errset-merge 错值
+                    // 58 vs 42 实证，绝不静默重算）。
+                    if (ctx2.tags[@intFromEnum(x)] == .block) {
+                        if (try zBlockSnapTy(sema2, ctx2, x)) |bty| {
+                            if (!bty.isGenericPoison()) {
+                                try ctx2.snaps.append(sema2.gpa, .{ .zinst = @intFromEnum(zinst), .ty = bty.toIntern() });
+                            }
+                        }
+                        return;
+                    }
                     const TopKind = enum { plain, cast, try_unwrap, bin_expr };
                     var top: TopKind = .plain;
                     var top_ty: InternPool.Index = .none;
@@ -2981,6 +2996,80 @@ const ZSnapLeaf = struct { ty: ?InternPool.Index = null, unknown: bool = false }
 /// 递归 ZIR 操作数树到叶子；cmp 恒 bool；shift 结果类型 = lhs 类型
 /// （rhs 是独立类型域）；其余算术要求非常量叶子类型一致（不一致 =
 /// peer 无法确定 → null → 守卫拒绝兜底）。
+/// V75: block 形态 const 快照（catch/orelse 值绑定）——块结果类型从块内
+/// break 的 operand 反推（递归下钻 condbr 臂等嵌套 body——break 不在块体
+/// 顶层）。多 break 取第一个可推者（AstGen 已保证 coerce 一致；字面量
+/// break 的 operand 是常量 ref 无 inst，自动跳过）。推不出返回 null。
+const ZBlockSnapCtx = struct {
+    tags: []const Zir.Inst.Tag,
+    datas: []const Zir.Inst.Data,
+    alloc_tys: *std.AutoHashMapUnmanaged(u32, InternPool.Index),
+    zcu: *Zcu,
+    block_inst: Zir.Inst.Index,
+    found: ?InternPool.Index = null,
+};
+
+fn zBlockSnapCb(sema2: *Sema, c: *ZBlockSnapCtx, zinst: Zir.Inst.Index, depth: u32) CompileError!void {
+    _ = depth;
+    if (c.tags[@intFromEnum(zinst)] != .@"break") return;
+    if (c.found != null) return;
+    const br = sema2.code.extraData(Zir.Inst.Break, c.datas[@intFromEnum(zinst)].@"break".payload_index).data;
+    if (br.block_inst != c.block_inst) return; // 内层块/循环的 break
+    const op_idx = c.datas[@intFromEnum(zinst)].@"break".operand.toIndex() orelse return;
+    if (zBlockBreakOperandTy(c, op_idx, 0)) |ty| {
+        if (!ty.isGenericPoison()) c.found = ty.toIntern();
+    }
+}
+
+fn zBlockSnapTy(sema2: *Sema, ctx2: anytype, block_inst: Zir.Inst.Index) CompileError!?Type {
+    const tags = ctx2.tags;
+    if (tags[@intFromEnum(block_inst)] != .block) return null;
+    const pd = ctx2.datas[@intFromEnum(block_inst)].pl_node;
+    const extra = sema2.code.extraData(Zir.Inst.Block, pd.payload_index);
+    const body = sema2.code.bodySlice(extra.end, extra.data.body_len);
+    var c = ZBlockSnapCtx{
+        .tags = ctx2.tags,
+        .datas = ctx2.datas,
+        .alloc_tys = ctx2.alloc_tys,
+        .zcu = ctx2.zcu,
+        .block_inst = block_inst,
+    };
+    var defers: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    defer defers.deinit(sema2.gpa);
+    try zWalkBodyInsts(sema2, body, &defers, 0, null, false, &c, zBlockSnapCb);
+    if (c.found) |ft| return Type.fromInterned(ft);
+    return null;
+}
+
+fn zBlockBreakOperandTy(c: *ZBlockSnapCtx, x: Zir.Inst.Index, depth: u32) ?Type {
+    if (depth > 4) return null;
+    const tags = c.tags;
+    const datas = c.datas;
+    const zcu = c.zcu;
+    switch (tags[@intFromEnum(x)]) {
+        // 值 unwrap：err union / optional payload（catch/orelse 的取值臂）
+        .err_union_payload_unsafe, .optional_payload_safe, .optional_payload_unsafe => {
+            const op = datas[@intFromEnum(x)].un_node.operand.toIndex() orelse return null;
+            const src_ty = zBlockBreakOperandTy(c, op, depth + 1) orelse return null;
+            return switch (tags[@intFromEnum(x)]) {
+                .err_union_payload_unsafe => src_ty.errorUnionPayload(zcu),
+                else => src_ty.childType(zcu),
+            };
+        },
+        // 根：param/alloc（alloc_tys 声明期已登记）
+        .param, .param_comptime, .alloc, .alloc_mut, .alloc_inferred, .alloc_inferred_mut => {
+            const t = c.alloc_tys.get(@intFromEnum(x)) orelse return null;
+            return Type.fromInterned(t);
+        },
+        // 透传
+        .load, .resolve_inferred_alloc, .make_ptr_const => {
+            const op = datas[@intFromEnum(x)].un_node.operand.toIndex() orelse return null;
+            return zBlockBreakOperandTy(c, op, depth + 1);
+        },
+        else => return null,
+    }
+}
+
 fn zSnapOperandTy(
     sema: *Sema,
     block: *Block,
@@ -4620,18 +4709,31 @@ fn zCheckCrossSegmentUse(sema: *Sema, zir_inst: Zir.Inst.Index, air_inst: Air.In
     if (sema.z_inst_seq.get(ai)) |def_seq| {
         if (def_seq < sema.z_yield_seq) {
             if (tag == .block) {
-                // 块结果（catch/orelse 解包、if 值承载等）跨段：无挂起子树块
-                // → 登记依赖（段边界重分析重新生成块=搬运到新段=支持）；
-                // 含挂起子树（块内 @yield/z_call）→ 重分析会双执行子树 →
-                // 友好拒绝（提示显式类型 var 提升进帧）。
-                // B3 根治：逃逸 break 的块同样不可登记（重放在当前段 Block
-                // 链进行、无原 loop label → zirBreak null 崩）→ 落入拒绝路径。
-                if ((try sema.zBlockReplaySafe(zir_inst)) and
-                    !try sema.zBlockHasEscapingBreak(zir_inst))
-                {
-                    try sema.z_call_dependents.append(sema.gpa, .{ .code = @intFromPtr(sema.code.instructions.items(.tag).ptr), .inst = zir_inst });
-                    sema.z_reanalyze_now = true; // 使用点立即重分析（块搬运到当前段）
-                    return null; // 已登记：重分析承载搬运，不再拦
+                // V75: AIR tag .block 的跨段引用分三类——
+                // a) ZIR 是 .block 且为 const 快照目标：已提升在开头放行；
+                //    未提升 = scan 推不出类型 → 重放重算会穿越用户写
+                //    （errset-merge 错值 58 vs 42 实证）→ 落拒绝路径。
+                // b) ZIR 是 .block（纯 catch/orelse/if 值块，无挂起子树、
+                //    无逃逸 break）：立即重放块并把新鲜值交回 resolveInst
+                //    （与 B1 同构）。旧实现 z_reanalyze_now 延迟重放：消费
+                //    者如 `return (e catch 0) + 1` 的 add AIR 已固化旧段块
+                //    值——恢复段旧值 dead 化 → codegen 引用即崩，且重放
+                //    AIR 与旧 AIR 双份残留 body（errunion/optional 值参数
+                //    死参数族共同根因）。
+                // c) 其余（switch_block 等 pl_node 的 AIR tag 也是 .block，
+                //    但 extra 不是 Zir.Inst.Block——zBlockReplaySafe 不适
+                //    用）→ 落拒绝路径（union switch const 绑定本轮边界，
+                //    改写指引：var 提前声明逐臂赋值）。
+                const zir_tag = sema.code.instructions.items(.tag)[@intFromEnum(zir_inst)];
+                const is_snap_target = sema.zIsConstSnapshotTarget(zir_inst);
+                if (zir_tag == .block and !is_snap_target) {
+                    if ((try sema.zBlockReplaySafe(zir_inst)) and
+                        !try sema.zBlockHasEscapingBreak(zir_inst))
+                    {
+                        try sema.z_call_dependents.append(sema.gpa, .{ .code = @intFromPtr(sema.code.instructions.items(.tag).ptr), .inst = zir_inst });
+                        if (try sema.zReplayNow(&.{zir_inst})) |fresh| return fresh;
+                        return null; // 重放不成形（罕见）→ 落回原分类（保底拒绝）
+                    }
                 }
             }
             // B1：纯值链跨段搬运——纯算术/比较/位运算值可由重放【纯重算】
@@ -16478,7 +16580,13 @@ fn zirSwitchBlockErrUnion(sema: *Sema, block: *Block, inst: Zir.Inst.Index) Comp
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(true_instructions));
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(sub_block.instructions.items));
 
-    return sema.resolveAnalyzedBlock(block, main_src, &child_block, merges, false);
+    const sw_result = try sema.resolveAnalyzedBlock(block, main_src, &child_block, merges, false);
+    // V75: 同 zirSwitchBlock——switch_err_union 块结果的 def seq 登记
+    // （缺失 → 恢复段跨段检查跳过 → 旧块结果直进恢复段 → codegen 崩）。
+    if (sema.func_is_z_fn) {
+        if (sw_result.toIndex()) |ri| try sema.z_inst_seq.put(sema.gpa, ri, sema.z_yield_seq);
+    }
+    return sw_result;
 }
 
 fn zirSwitchBlock(sema: *Sema, block: *Block, inst: Zir.Inst.Index, operand_is_ref: bool) CompileError!Air.Inst.Ref {
@@ -17406,7 +17514,15 @@ fn zirSwitchBlock(sema: *Sema, block: *Block, inst: Zir.Inst.Index, operand_is_r
         sema.air_extra.appendSliceAssumeCapacity(@ptrCast(replacement_block.instructions.items));
     }
 
-    return sema.resolveAnalyzedBlock(block, src, &child_block, merges, false);
+    const sw_result = try sema.resolveAnalyzedBlock(block, src, &child_block, merges, false);
+    // V75（union-param 根治）：switch 块结果的 def seq 登记——zirBlock 有
+    // （坑 52 块出口伪段边界）、switch 漏。缺失时恢复段跨段检查的
+    // z_inst_seq.get 返回 null → 整段检查跳过 → 旧段块结果直进恢复段 →
+    // codegen 读 dead 值（ZFN dead-track tag=block short=dead 崩实证）。
+    if (sema.func_is_z_fn) {
+        if (sw_result.toIndex()) |ri| try sema.z_inst_seq.put(sema.gpa, ri, sema.z_yield_seq);
+    }
+    return sw_result;
 }
 
 const SpecialProng = struct {
