@@ -1,3 +1,7 @@
+// 【V75】指针 deref 值绑 const（`const v = p.*`，p 为 @ptrCast 产出）。
+// 机制：链下潜区分"一阶 load（读槽）"与"二阶 load（对值的 deref）"——
+// deref 记 step（类型 childType 降一层），否则根槽类型 *u8 被当 v 类型
+// （"expected '*u8', found 'u8'" 误拒，plain fn 同代码正常）。
 // 【tests-bug】z_fn 内 `const v = <@ptrCast/@volatileCast 产出的指针>.*`
 // → 编译期类型错乱拒绝（expected type '*u8', found 'u8'），非跨段专属。
 // 症状: 同一代码在 plain fn 编译+运行正常（52）；z_fn 内**无 @yield** 也报

@@ -2747,16 +2747,34 @@ fn scanZCallPromotions(
                         }
                     }
                     // 链下潜：收集 field/elem/opt_payload 步骤，直到根 alloc。
-                    const Step = union(enum) { field: InternPool.NullTerminatedString, elem, opt_payload };
+                    const Step = union(enum) { field: InternPool.NullTerminatedString, elem, opt_payload, deref };
                     var steps: [8]Step = undefined;
                     var nsteps: usize = 0;
                     var root: ?u32 = null;
                     while (true) {
                         const atag = ctx2.tags[@intFromEnum(x)];
                         switch (atag) {
-                            // 透传（无类型变换）：值读/推断 alloc 解引用/
-                            // const 指针化
-                            .load, .resolve_inferred_alloc, .make_ptr_const => {
+                            // V75（const-deref 根治）：load 的 operand 是槽
+                            // 链（load/make_ptr_const/alloc 家族）→ 透传
+                            // （一阶"读槽"）；operand 是普通值 load → 真正
+                            // 的 deref（`const v = p.*` 的二阶 load）——
+                            // 类型 childType 降一层，否则根槽类型 *u8 被当
+                            // v 类型（"expected '*u8', found 'u8'" 误拒）。
+                            .load => {
+                                const op = ctx2.datas[@intFromEnum(x)].un_node.operand.toIndex() orelse return;
+                                switch (ctx2.tags[@intFromEnum(op)]) {
+                                    .make_ptr_const, .alloc, .alloc_mut,
+                                    .alloc_inferred, .alloc_inferred_mut, .resolve_inferred_alloc => x = op,
+                                    else => {
+                                        if (nsteps >= steps.len) return;
+                                        steps[nsteps] = .deref;
+                                        nsteps += 1;
+                                        x = op;
+                                    },
+                                }
+                            },
+                            // 透传（无类型变换）：推断 alloc 解引用/const 指针化
+                            .resolve_inferred_alloc, .make_ptr_const => {
                                 x = ctx2.datas[@intFromEnum(x)].un_node.operand.toIndex() orelse return;
                             },
                             // V71: 链中值变换（as(bitcast(load)) 双层 cast——
@@ -2808,8 +2826,15 @@ fn scanZCallPromotions(
                                 // 兜底——绝不静默重算）；类型从操作数树推导，
                                 // 推不出同样不入表。
                                 if (zirIsBinExprTag(atag)) {
-                                    if (top != .plain) return;
-                                    bin_ty = zSnapOperandTy(sema2, ctx2.block, x, ctx2.alloc_tys, 0) orelse return;
+                                    if (top == .bin_expr or top == .try_unwrap) return;
+                                    // V75（upcast 根治）：top=cast 允许——
+                                    // `const b: u64 = @as(u64,a)*2` 的 coerce
+                                    // 包裹形态。槽类型=dest（显式给定，可信），
+                                    // 快照值=首次 bin 结果 coerce 到 dest。原
+                                    // 保守拒绝导致依赖表重放重算——重算宽度
+                                    // 受重放 as 形态影响（400 以 u8 乘 →
+                                    // integer overflow 运行期 panic 实证）。
+                                    bin_ty = if (top == .cast) top_ty else (zSnapOperandTy(sema2, ctx2.block, x, ctx2.alloc_tys, 0) orelse return);
                                     top = .bin_expr;
                                     break;
                                 }
@@ -2847,6 +2872,13 @@ fn scanZCallPromotions(
                             },
                             .elem => {
                                 ty = containerElemTy(ctx2.zcu, ty.toIntern()) orelse return;
+                            },
+                            .deref => {
+                                // 指针值的解引用：*T → T（optional 容忍
+                                // 同 optional_payload_safe 语义）
+                                while (ty.zigTypeTag(ctx2.zcu) == .@"optional") ty = ty.childType(ctx2.zcu);
+                                if (ty.zigTypeTag(ctx2.zcu) != .pointer) return;
+                                ty = ty.childType(ctx2.zcu);
                             },
                         }
                     }
@@ -4486,8 +4518,8 @@ fn zInstSrc(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!LazyS
             .decl_literal_no_coerce, .switch_block, .switch_block_ref, .switch_block_err_union, .validate_destructure, .field_type_ref,
             .coerce_ptr_elem_ty, .struct_init_anon, .struct_init, .struct_init_ref, .validate_ptr_struct_init, .struct_init_field_type,
             .struct_init_field_ptr, .array_init_anon, .array_init, .array_init_ref, .validate_array_init_ty, .validate_array_init_result_ty,
-            .validate_array_init_ref_ty, .validate_ptr_array_init, .array_init_elem_ptr, .union_init, .type_info, .size_of,
-            .bit_size_of, .int_from_ptr, .float_cast, .int_cast, .ptr_cast, .truncate,
+            .validate_array_init_ref_ty, .validate_ptr_array_init, .array_init_elem_ptr, .union_init,
+            .float_cast, .int_cast, .ptr_cast, .truncate,
             .has_decl, .has_field, .bit_offset_of, .offset_of, .splat, .reduce,
             .shuffle, .atomic_load, .atomic_rmw, .atomic_store, .mul_add, .memcpy,
             .memmove, .memset, .min, .max, .c_import,
@@ -4502,6 +4534,10 @@ fn zInstSrc(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!LazyS
             .embed_file, .error_name, .panic, .clz, .ctz, .pop_count,
             .byte_swap, .bit_reverse, .alloc, .alloc_mut, .alloc_comptime_mut, .resolve_inferred_alloc,
             .make_ptr_const, .restore_err_ret_index_unconditional, .restore_err_ret_index_fn_entry, .z_cancel,
+            // V75: int_from_ptr/type_info/size_of/bit_size_of 是 un_node
+            //（原误列 pl_node 组——@intFromPtr 拒绝路径取源 unreachable 崩，
+            // int-ptr-roundtrip-cross 实证；Zir 映射 1778 行为准）
+            .int_from_ptr, .type_info, .size_of, .bit_size_of,
             .load,
             => block.nodeOffset(d.un_node.src_node),
             .repeat, .repeat_inline, .ret_ptr, .ret_type, .trap, .set_runtime_safety,
@@ -4951,11 +4987,24 @@ fn zReplaySnapshotRead(sema: *Sema, inst: Zir.Inst.Index) ?Air.Inst.Ref {
 /// - 子树含 .suspend_block（裸 @yield）→ 不安全：重放会重新挂起；
 /// - 子树含不在重载表的 call → 不安全：重放重新生成调用 = 双执行副作用；
 /// - 其余（纯值链 + 已提升调用）→ 安全：重放只重新推导纯值。
-fn zBlockReplaySafe(sema: *Sema, inst: Zir.Inst.Index) CompileError!bool {
+/// V75: block / block_comptime 的 body 提取（extra 布局不同——
+/// Block={body_len}，BlockComptime={reason, body_len}；zBlockReplaySafe
+/// 曾对 block_comptime 按 Block 读 → body_len 错位 → walk 越界崩，
+/// comptime-if-cross 实证）。
+fn zBlockLikeBody(sema: *Sema, inst: Zir.Inst.Index) []const Zir.Inst.Index {
     const code = &sema.code;
     const inst_data = code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
+    const t = code.instructions.items(.tag)[@intFromEnum(inst)];
+    if (t == .block_comptime) {
+        const extra = code.extraData(Zir.Inst.BlockComptime, inst_data.payload_index);
+        return code.bodySlice(extra.end, extra.data.body_len);
+    }
     const extra = code.extraData(Zir.Inst.Block, inst_data.payload_index);
-    const body = code.bodySlice(extra.end, extra.data.body_len);
+    return code.bodySlice(extra.end, extra.data.body_len);
+}
+
+fn zBlockReplaySafe(sema: *Sema, inst: Zir.Inst.Index) CompileError!bool {
+    const body = sema.zBlockLikeBody(inst);
     var safe = true;
     const Ctx = struct { safe: *bool, sema: *Sema };
     var ctx = Ctx{ .safe = &safe, .sema = sema };
@@ -4975,6 +5024,10 @@ fn zBlockReplaySafe(sema: *Sema, inst: Zir.Inst.Index) CompileError!bool {
                 .call => {
                     if (!sema2.z_call_result_reloads.contains(zinst)) ctx2.safe.* = false;
                 },
+                // V75（comptime-if got 84 铁证）：块含 store → 重放双写
+                //（if 语句的 void 块体内 n*=2 的 store 重发）→ 重放安全
+                // 仅限纯读块（catch/orelse 值承载）。
+                .store_node, .store_to_inferred_ptr => ctx2.safe.* = false,
                 else => {},
             }
         }
@@ -4987,10 +5040,7 @@ fn zBlockReplaySafe(sema: *Sema, inst: Zir.Inst.Index) CompileError!bool {
 /// 不能登记为跨段依赖；纯值块（catch/orelse 解包结果、普通 if 等无挂起）
 /// 登记后由段边界重分析搬运块结果到新段（坑：value-block cross-segment）。
 fn zBlockBodyHasSuspend(sema: *Sema, inst: Zir.Inst.Index) CompileError!bool {
-    const code = &sema.code;
-    const inst_data = code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
-    const extra = code.extraData(Zir.Inst.Block, inst_data.payload_index);
-    const body = code.bodySlice(extra.end, extra.data.body_len);
+    const body = sema.zBlockLikeBody(inst);
     var found = false;
     const Ctx = struct { found: *bool };
     var ctx = Ctx{ .found = &found };
@@ -5033,10 +5083,7 @@ fn zBlockBodyHasSuspend(sema: *Sema, inst: Zir.Inst.Index) CompileError!bool {
 /// 可匹配 → "attempt to use null value"）。自包含块（break 只指向自己或
 /// 子树内部嵌套块）重放安全（label 链在重放中完整重建）。
 fn zBlockHasEscapingBreak(sema: *Sema, inst: Zir.Inst.Index) CompileError!bool {
-    const code = &sema.code;
-    const inst_data = code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
-    const extra = code.extraData(Zir.Inst.Block, inst_data.payload_index);
-    const body = code.bodySlice(extra.end, extra.data.body_len);
+    const body = sema.zBlockLikeBody(inst);
     var found = false;
     const Ctx = struct { found: *bool, root: Zir.Inst.Index };
     var ctx = Ctx{ .found = &found, .root = inst };
@@ -5958,6 +6005,17 @@ fn zReanalyzeDependents(sema: *Sema, block: *Block) CompileError!void {
                 if (sema.err) |em| {
                     sema.zDiscardSemaErr(em);
                 }
+                // V75（shuffle-splat 根治）：重放失败的依赖必须移出豁免表——
+                // 依赖表命中会让消费者（resolveInst 的 dep 扫描）拿到恢复段
+                // dead 的旧值 → ZFN dead-track 崩。移除后其引用落守卫拒绝
+                // 兜底（重放 poison 的 @shuffle elem_type 实证）。
+                var rm: usize = 0;
+                while (rm < sema.z_call_dependents.items.len) {
+                    const d2 = sema.z_call_dependents.items[rm];
+                    if (d2.inst == dep.inst and d2.code == dep.code) {
+                        _ = sema.z_call_dependents.swapRemove(rm);
+                    } else rm += 1;
+                }
             },
             error.ComptimeBreak => {
                 // 依赖指令位于 comptime 求值区域（如 inline for 展开体）。
@@ -6024,16 +6082,12 @@ pub fn resolveConstStringIntern(
 
 fn resolveTypeOrPoison(sema: *Sema, block: *Block, src: LazySrcLoc, zir_ref: Zir.Inst.Ref) !?Type {
     const air_inst = try sema.resolveInst(zir_ref);
-    if (sema.z_reanalyzing) {
-        // 重放漂移（坑 52）：依赖指令的类型参数可能是"前向引用"——首次分析时
-        // 目标指令未设（.none → poison → 匿名推断成功），重放时已设（如
-        // field_call 的结果 void_value）→ 类型解析会失败且创建错误消息。
-        // 重放的是首次已成功的指令，类型在首次已定；按 poison（匿名推断）
-        // 处理，结果类型与首次一致。提前返回不 try、不创建错误消息（避免
-        // sema.err 污染与差错处理）。注意：登记过滤（type/alloc/poison 结果
-        // 不入依赖表）保证重放指令通常不含类型解析；这里是兜底。
-        return null;
-    }
+    // V75（upcast 根治）：重放期不再无条件 poison——重放的 as_node 需要
+    // 真实 dest 类型做 coerce；无条件 null 曾让重放的 as 直接 return
+    // operand（u8 原值无 zext）→ mul 以 u8 宽度重算 → 200*2 溢出 panic。
+    // 坑 52 的"前向引用漂移"场景由失败路径承载：resolveType 失败 →
+    // AnalysisFail → zReanalyzeDependents 吞错并【移除依赖】→ 消费者落
+    // 守卫拒绝（不再静默拿旧值）。
     const ty = try sema.analyzeAsType(block, src, air_inst);
     if (ty.isGenericPoison()) return null;
     return ty;
@@ -29760,7 +29814,13 @@ fn zirShuffle(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air
     const elem_ty_src = block.builtinCallArgSrc(inst_data.src_node, 0);
     const mask_src = block.builtinCallArgSrc(inst_data.src_node, 3);
 
-    const elem_ty = try sema.resolveType(block, elem_ty_src, extra.elem_type);
+    // V75（shuffle-splat 根治）：elem_type 解析失败（poison）时优雅失败
+    // 而非 .? unwrap panic——重放期（zReanalyzeDependents）上下文漂移会
+    // poison 该 operand，AnalysisFail 由重放层吞掉保留首次值；panic 则
+    // 直接炸编译器（原症状）。shuffle 结果绑 const 跨段由守卫拒绝兜底
+    // （scan 期推不出 @shuffle 结果类型）。
+    const elem_ty = (try sema.resolveTypeOrPoison(block, elem_ty_src, extra.elem_type)) orelse
+        return sema.fail(block, elem_ty_src, "shuffle element type is not resolvable in this context", .{});
     try sema.checkVectorElemType(block, elem_ty_src, elem_ty);
     const a = try sema.resolveInst(extra.a);
     const b = try sema.resolveInst(extra.b);
@@ -29958,7 +30018,13 @@ fn zirSelect(sema: *Sema, block: *Block, extended: Zir.Inst.Extended.InstData) C
     const a_src = block.builtinCallArgSrc(extra.node, 2);
     const b_src = block.builtinCallArgSrc(extra.node, 3);
 
-    const elem_ty = try sema.resolveType(block, elem_ty_src, extra.elem_type);
+    // V75（shuffle-splat 根治）：elem_type 解析失败（poison）时优雅失败
+    // 而非 .? unwrap panic——重放期（zReanalyzeDependents）上下文漂移会
+    // poison 该 operand，AnalysisFail 由重放层吞掉保留首次值；panic 则
+    // 直接炸编译器（原症状）。shuffle 结果绑 const 跨段由守卫拒绝兜底
+    // （scan 期推不出 @shuffle 结果类型）。
+    const elem_ty = (try sema.resolveTypeOrPoison(block, elem_ty_src, extra.elem_type)) orelse
+        return sema.fail(block, elem_ty_src, "shuffle element type is not resolvable in this context", .{});
     try sema.checkVectorElemType(block, elem_ty_src, elem_ty);
     const pred_uncoerced = try sema.resolveInst(extra.pred);
     const pred_ty = sema.typeOf(pred_uncoerced);

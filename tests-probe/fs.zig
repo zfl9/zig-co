@@ -1,8 +1,11 @@
+// error: value computed before the suspend point would be lost on resume
 // 【tests-bug】zirShuffle（Sema.zig:29412）resolveTypeOrPoison 返回
 // null 后直接 .? unwrap → 编译器 panic。@shuffle 的 elem_type（u32
 // 字面）在 z_fn 上下文被 poison——扫描/收集 transform 干扰了 shuffle
 // inst 的 operand 解析。
-// 期望终态: 正常 49。
+// 期望终态（V75 后）：优雅拒绝（本文件）；改写 var 显式 lift → PASS
+// （tests/vector-shuffle-splat.zig 49 ✓）。@shuffle 结果类型 scan 期
+// 推不出（elem_type operand 在重放上下文 poison）→ 不入快照表。
 const std = @import("std");
 // @shuffle 反转 + @splat 填充跨挂起。
 // 期望：49（4*10+9）。
