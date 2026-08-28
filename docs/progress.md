@@ -2898,3 +2898,23 @@ tests/ 222 例 + tests-fail 10；tests-bug 23 文件（18 老+新账）。
 （4 例 p06/p10/p12/comptime-if + int-ptr-roundtrip 报错路径 +
 shuffle poison）④ZFN dead-track 2 ⑤容器重放 4（managed/unmanaged）
 ⑥结果槽/绑定误判 2 ⑦nested-spawn 死循环。
+
+### V73.5-f 第六波 12 探针（重放重算边界测绘 + 崩点变体）
+- **4 PASS 转正**：@atomicStore（p06 load 崩而 store 正常——崩点
+  在 load 侧）、comptime-if **表达式**形态（语句形态崩而表达式正常
+  ——崩点在语句/块路径）、replay-fncall（plain call 收集不受重算
+  怪癖波及）、@addWithOverflow（tuple{value,ovf} 跨段）
+- **8 入账（测绘结论 + 新崩点）**：
+  - **重放重算实锤 ×4**：算术/elem+算术/比较/移位 bin_op 绑定全错值
+    （10/10/5/20 vs 2/2/2/4）——边界收敛：**仅纯 load（const a=s）
+    与 plain call 落值槽，一切 bin_op 形态走槽引用重算**
+  - replay-load-chain：链式引用 const → 编译器 panic（A5，新崩点）
+  - custom-generic-method：泛型方法 SYM-ZERO 最小复现（修复首选）
+  - union-param：参数族 3/3 崩（erru/optional/union；基础参数正常）
+  - container-readonly：容器**只读**也崩 → 值保存损坏（非方法调用）
+### 总账更新
+tests/ 226 + tests-fail 10；tests-bug 31。根因家族：
+①重放重算 6（错值）+ 链引崩 1 ②SYM-ZERO 7 ③reached unreachable 5
+（p06/p10/p12/comptime-if 语句/load-chain）④dead-track 3 ⑤容器 5
+⑥呈现/绑定 2 ⑦nested-spawn。集中处理路线图：主攻①（边界已测绘
+收敛），②⑦用最小复现(custom-generic-method)验证。

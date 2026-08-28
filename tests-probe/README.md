@@ -27,6 +27,19 @@ run-all 的 keyword filter 子集验证即可，勿跑全量矩阵；全量双�
 
 ## 历史
 
+- V73.5 第六波 12 探针（重放重算边界测绘 + 崩点变体）：
+  4 PASS 转正（atomic-store/comptime-if-expr/replay-fncall/
+  add-overflow）；8 入账：
+  - **重放重算实锤 ×4**：u32 算术/elem+算术/比较/移位 bin_op const
+    绑定跨段全走槽引用重算（got 10/10/5/20 vs want 2/2/2/4）——
+    纯 load 与 plain call 除外，边界测绘收敛到「bin_op 结果未落值
+    槽」
+  - **replay-load-chain**：链式引用 const（w=v*2，v 先绑定）→ 编译器
+    panic（新崩点，比错值更早炸）
+  - **custom-generic-method**：SYM-ZERO 最小复现（用户级泛型方法）
+  - **union-param**：dead-track 参数家族 3/3 全崩（erru/optional/
+    union），基础参数正常
+  - **container-readonly**：容器只读也崩——值保存损坏根因判定
 - V73.5 第五批 11 探针（unmanaged 容器/参数跨段/@panic/状态机/负数）：
   3 PASS 转正（panic-zfn-safe/state-machine/enum-param）；7 入账
   （neg-arith **错值家族第 2 例** 94 vs 42——bin_op const 绑定重放
