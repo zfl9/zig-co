@@ -3,7 +3,18 @@
 每个文件是一个已定位/待修 bug 的最小复现。修复并验证后：转正 `tests/`
 （带严格断言）并从本目录移除。
 
-## 当前状态（V73.5 刁钻构造式探针）：**1 老账 + 4 新账**
+## 当前状态（V73.5 第二批探针后）：**1 老账 + 7 新账**
+
+### const-deref-binding（编译期类型错乱，新）
+z_fn 内 `const v = <@ptrCast 指针>.*` 拒绝（expected '*u8', found 'u8'），
+**无 @yield 也触发**（plain fn 同码正常）——z_fn const 绑定路径对跨类型
+指针 deref 误判，非跨段问题。
+
+### nested-generic-cross（运行期段错误，新）
+ArrayList(ArrayList(u8)) yield 后 outer.append 崩（SIGSEGV 0x30）；
+与 p14 StringHashMap 同源嫌疑（容器重放损坏），单层 ArrayList 正常。
+
+### 同一批（4 新账）
 
 ### p06-atomic-load-cross / p10-frameaddr-cross / p12-errtrace-cross（编译器 panic）
 @atomicLoad / @frameAddress / @errorReturnTrace 跨挂起 → 编译期

@@ -21,8 +21,21 @@
 （`if (got != WANT) return error.SnapshotViolation`）——PASS 即自带
 转正断言。
 
+**转正验证纪律**：纯用例增删（探针转正/入账，未改编译器代码）用
+run-all 的 keyword filter 子集验证即可，勿跑全量矩阵；全量双矩阵
+只留给机制改动（见 docs/conventions.md §2）。
+
 ## 历史
 
+- V73.5 第二批 14 探针（对齐/易变/重解释指针、enum/float 转换、
+  asm、SIMD 聚合、memset、comptime 展开、optional 指针、哨兵切片、
+  嵌套泛型容器）：13 PASS 转正 tests/（aligncast/asm/comptime-var/
+  enumfromint/float-roundtrip/intfromenum/memset/muladd/optional-ptr/
+  ptrcast/reduce/sentinel-slice/volatilecast）；1 RUNFAIL 入账
+  （nested-generic 容器崩）。另发现 1 新编译期 bug：
+  z_fn 内 `const v = <@ptrCast 指针>.*` 类型错乱拒绝（const-deref-
+  binding 入账，与跨段无关）——第二批实验全程用 run-probe.sh 四态
+  矩阵 + plain/z_fn 最小对照（t1-t8），零手拼命令行。
 - V73.5 首批 14 探针：9 PASS（vector/zip-for/memcpy/constcast/call-mod/
   packed-union/fp-call/@field/@setRuntimeSafety 全正常，转正 tests/）、
   1 REJECT（packed 位字段 → tests-fail）、4 bug（panic ×3 + 段错误 ×1

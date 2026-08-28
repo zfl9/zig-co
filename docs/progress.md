@@ -2813,3 +2813,22 @@ CRASH（编译器崩溃）/ RUNFAIL（运行失败），-jN 并行 + keyword 过
 ### 矩阵
 x86_64 194/194 + llvm 194/194 全绿（run-all-x86_64-0828-114111 /
 run-all-llvm-0828-114659）。
+
+### V73.5-b 第二批 14 探针（运行期/类型链刁钻构造式）
+- **13 PASS 转正 tests/**：@alignCast（对齐提升链）、asm volatile
+  （寄存器约束操作帧内 local，跨段正常！）、comptime var + inline for
+  展开、@enumFromInt（值变换+源写跨段，快照保持 23）、@intFromEnum、
+  f32→u32→f32 往返、@memset、@mulAdd、?*u32 payload deref 跨段
+  （快照指针+置 null）、@ptrCast 重解释 deref（yield 后读）、
+  @reduce(.Add) SIMD 聚合、[:0] 哨兵切片字段、@volatileCast
+- **1 RUNFAIL 入账 tests-bug/**：nested-generic（ArrayList(ArrayList(u8))
+  yield 后 append SIGSEGV）——与 p14 同源嫌疑
+- **1 新编译期 bug 入账 tests-bug/**：const-deref-binding——z_fn 内
+  `const v = <@ptrCast 指针>.*` 类型错乱拒绝（plain fn 正常、无
+  @yield 也触发 → z_fn const 绑定路径对跨类型指针 deref 误判）
+- 实验纪律：全程 run-probe.sh 四态矩阵 + plain/z_fn 最小对照（t1-t8），
+  定位出「报错与跨段无关」这一关键事实
+### 矩阵
+x86_64 207/207 + llvm 207/207 全绿（run-all-x86_64-0828-120131 /
+run-all-llvm-0828-120751）（注：纯用例增删本可用 keyword filter
+子集验证，全量属保守操作；纪律见 conventions.md §2）
