@@ -1,3 +1,7 @@
+// error: 递归 z_fn（z_call 调用自身）——frame 类型在声明期合成并内嵌
+//        children union，递归目标 frame 即自身 = 无限大小递归类型，
+//        声明期无法合成；应优雅拒绝，不得崩溃。
+//
 // 递归 z_fn（z_call 调用自身）——frame 类型在声明期合成并内嵌 children
 // union（每个 z_call 目标的 frame）——递归目标的 frame 即自身 = 无限大小
 // 的递归类型，声明期无法合成

@@ -44,6 +44,11 @@
   轮询 `work/log/build-fast-<mode>.pid`。
 - 判定语义：tests/ 编译+运行 rc==0 即 PASS（值对错靠文件内断言保证）；
   tests-fail/ 编译拒绝即 PASS；编译器崩溃计 ABORT（0 容忍）。
+- **矩阵规模按改动面匹配**：纯注释/单用例改动用 keyword 过滤子集即可
+  （如 `./work/run-all.sh -j8 fail-` 只跑 tests-fail 组、`-j8 method-call`
+  只跑相关用例）；**全量双矩阵只留给机制改动**（Sema/link 等核心改动
+  收口）。LLVM 对照同理，过滤是对称的（`--llvm -j8 fail-`）。
+  keyword 是文件名子串匹配，覆盖 tests/ 与 tests-fail/ 两目录。
 
 ## 3. 测试用例纪律
 

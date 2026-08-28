@@ -1,3 +1,5 @@
+// error: 匿名 struct 字段快照读跨挂起——类型声明期不可解（zirTypeInstLazy），
+//        无法值入提升槽；优雅拒绝是终态（详见下文可行性评估）。
 const std = @import("std");
 // V68 匿名 struct 字段快照读跨挂起 —— 期望编译拒绝（snapshot violation）。
 //
