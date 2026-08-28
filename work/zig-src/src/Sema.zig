@@ -2503,6 +2503,7 @@ fn scanZCallPromotions(
     var snap_pjs_out: std.ArrayListUnmanaged(PlainPJ) = .empty;
     defer snap_pjs_out.deinit(gpa);
 
+
     // Forward event scan (walk order = semantic analysis order, including
     // nested sub-bodies): every z_call and suspend point (@yield's
     // suspend_block) is an event; a z_call whose result may be used after a
@@ -2526,6 +2527,33 @@ fn scanZCallPromotions(
     // V67: local alloc inst -> 类型 InternPool.Index（快照读元素类型推导用）
     var alloc_tys: std.AutoHashMapUnmanaged(u32, InternPool.Index) = .empty;
     defer alloc_tys.deinit(gpa);
+    // V74: 用户参数槽类型登记——param inst 在 param_body（不在 body）。
+    // 用户参数类型不在 block.params（那里只有 ABI 隐式参数），在 param
+    // inst 的 extra type body——单 ref 形态走 zSnapDestTy；多 inst/generic
+    // 形态保守跳过（守卫拒绝兜底）。
+    if (fn_info.param_body.len > 0) {
+        for (fn_info.param_body) |pinst| {
+            const ptag = sema.code.instructions.items(.tag)[@intFromEnum(pinst)];
+            if (ptag != .param and ptag != .param_comptime) continue;
+            const itd = sema.code.instructions.items(.data)[@intFromEnum(pinst)].pl_tok;
+            const pe = sema.code.extraData(Zir.Inst.Param, itd.payload_index);
+            if (pe.data.type.is_generic) continue;
+            // 类型 body = [type_insts..., break_inline(val)]——取 break 的
+            // operand ref（[]u32 形态 = ptr_type inst；u32 形态 = interned）。
+            var ty_ref: ?Zir.Inst.Ref = null;
+            for (sema.code.bodySlice(pe.end, pe.data.type.body_len)) |tinst| {
+                if (sema.code.instructions.items(.tag)[@intFromEnum(tinst)] != .break_inline) continue;
+                ty_ref = sema.code.instructions.items(.data)[@intFromEnum(tinst)].@"break".operand;
+                break;
+            }
+            const tref = ty_ref orelse continue;
+            if (zSnapDestTy(sema, block, tref)) |t| {
+                if (!t.isGenericPoison() and !(t.comptimeOnlySema(pt) catch true)) {
+                    try alloc_tys.put(gpa, @intFromEnum(pinst), t.toIntern());
+                }
+            }
+        }
+    }
     const Ctx = struct {
         block: *Block,
         zcu: *Zcu,
@@ -2621,6 +2649,23 @@ fn scanZCallPromotions(
                 // V67: local alloc 类型登记（快照读元素类型推导用；与
                 // scanZFnLocals 同判据：显式 ty 走 zirTypeInstLazy/resolveType，
                 // inferred 走 zInferredLiftTy）
+                // V74: 用户参数槽类型登记（快照读链根为参数时——slice-param
+                // 的 elem 快照等）。用户参数类型不在 block.params（那里只有
+                // ABI 隐式参数），在 param inst 的 extra type body——单 ref
+                // 形态走 zSnapDestTy（interned/inst 双路径）；多 inst/generic
+                // 形态保守跳过（守卫拒绝兜底）。
+                .param, .param_comptime => {
+                    const itd = sema2.code.instructions.items(.data)[@intFromEnum(zinst)].pl_tok;
+                    const pe = sema2.code.extraData(Zir.Inst.Param, itd.payload_index);
+                    if (!pe.data.type.is_generic and pe.data.type.body_len == 1) {
+                        const ty_ref: Zir.Inst.Ref = @enumFromInt(sema2.code.extra[pe.end]);
+                        if (zSnapDestTy(sema2, ctx2.block, ty_ref)) |t| {
+                            if (!t.isGenericPoison() and !(t.comptimeOnlySema(ctx2.pt) catch true)) {
+                                try ctx2.alloc_tys.put(sema2.gpa, @intFromEnum(zinst), t.toIntern());
+                            }
+                        }
+                    }
+                },
                 .alloc, .alloc_mut, .alloc_comptime_mut => {
                     // 与 scanZFnLocals 同判据：显式 typed alloc 走惰性解算，
                     // 失败【绝不】fallback resolveType（声明期 inst_map 为空，
@@ -2730,6 +2775,11 @@ fn scanZCallPromotions(
                                 x = sema2.code.extraData(Zir.Inst.Bin, ctx2.datas[@intFromEnum(x)].pl_node.payload_index).data.lhs.toIndex() orelse return;
                             },
                             .alloc, .alloc_mut, .alloc_inferred, .alloc_inferred_mut, .alloc_comptime_mut => {
+                                root = @intFromEnum(x);
+                                break;
+                            },
+                            // V74: 参数槽根（alloc_tys 已由 .param 分支登记类型）
+                            .param, .param_comptime => {
                                 root = @intFromEnum(x);
                                 break;
                             },
@@ -2979,6 +3029,11 @@ fn zSnapLeafTy(
             return zSnapLeafTy(sema, block, datas[xii].un_node.operand, alloc_tys, depth + 1);
         },
         .alloc, .alloc_mut, .alloc_comptime_mut, .alloc_inferred, .alloc_inferred_mut, .alloc_inferred_comptime, .alloc_inferred_comptime_mut => {
+            if (alloc_tys.get(xii)) |ty| return .{ .ty = ty };
+            return .{ .unknown = true };
+        },
+        // V74: 参数槽（scan 期 .param 已登记进 alloc_tys 同表）
+        .param, .param_comptime => {
             if (alloc_tys.get(xii)) |ty| return .{ .ty = ty };
             return .{ .unknown = true };
         },
@@ -5393,7 +5448,10 @@ fn zMayFailCrossSegmentUse(sema: *Sema, block: *Block, inst: Zir.Inst.Index) Com
             try sema.errNote(bsrc, err_msg, "suspend point here", .{});
         }
     }
-    return error.AnalysisFail;
+    // V74: 交付错误消息（原实现创建后既不 put failed_analysis 也不
+    // sema.err —— 消息泄漏，用户看不到拒绝原因 → 编译 rc=0 + 坏二进制
+    // → link 层 "NAV ... assigned symbol but not allocated" 次生崩）。
+    return sema.failWithOwnedErrorMsg(block, err_msg);
 }
 
 /// V66：找 load 链的裸栈分配根（仅报错路径用；找不到返回 null）。

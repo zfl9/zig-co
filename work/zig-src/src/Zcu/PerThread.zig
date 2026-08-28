@@ -1627,7 +1627,9 @@ pub fn ensureFuncBodyUpToDate(pt: Zcu.PerThread, func_index: InternPool.Index) Z
         if (prev_failed) {
             return error.AnalysisFail;
         }
-        if (func.analysisUnordered(ip).is_analyzed) return;
+        if (func.analysisUnordered(ip).is_analyzed) {
+            return;
+        }
     }
 
     if (zcu.comp.debugIncremental()) {

@@ -3568,7 +3568,9 @@ pub fn ensureFuncBodyAnalysisQueued(zcu: *Zcu, func_index: InternPool.Index) !vo
 
     assert(func.ty == func.uncoerced_ty); // analyze the body of the original function, not a coerced one
 
-    if (zcu.func_body_analysis_queued.contains(func_index)) return;
+    if (zcu.func_body_analysis_queued.contains(func_index)) {
+        return;
+    }
 
     if (func.analysisUnordered(ip).is_analyzed) {
         if (!zcu.outdated.contains(.wrap(.{ .func = func_index })) and

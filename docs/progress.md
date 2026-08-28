@@ -2941,3 +2941,33 @@ tests/ 226 + tests-fail 10；tests-bug 31。根因家族：
   replay-elem-expr、replay-cmp 5→2、replay-shift 20→4、
   replay-load-chain 崩→2）——错值家族 bin_op 形态全清；双矩阵
   241/241 双后端零回归
+
+### V74 修复轮 2 · SYM-ZERO 根治 + 错误交付 + 参数槽（第二轮集中修复）
+- **普适修复 ①（错误交付）**：zMayFailCrossSegmentUse 创建 err_msg 后
+  既不 put failed_analysis 也不 sema.err——消息泄漏、rc=0、坏二进制、
+  link 层 "NAV assigned symbol but not allocated" 次生崩。改走
+  failWithOwnedErrorMsg——拒绝从此可见（坐标+suspend note+建议）
+- **普适修复 ②（symtab 健壮性）**：ZigObject updateSymtabSize 空名
+  local symbol 由 assert 改为 continue（分析失败 nav 的 atom 已分配
+  但名字未注册——跳过 symtab 输出）。**无门控 SYM-ZERO 打印顺带删除**
+- **根治 ③（参数槽快照登记）**：scan 期遍历 fn_info.param_body（param
+  inst 不在 body！）解析参数类型（type body 的 break_inline.operand →
+  zSnapDestTy）登记 alloc_tys；链下潜/zSnapLeafTy 加 .param 分支——
+  slice-param PASS（59 ✓ 参数跨段读写 main buffer）
+- **改写转正（显式类型 var lift 形态）**：p06 @atomicLoad、p10
+  @frameAddress、p12 @errorReturnTrace（跨段一致性断言）——原
+  reached-unreachable 三兄弟全部根治为 PASS；crypto-random（泛型
+  方法 var 显式）；custom-generic-method（泛型方法 var 显式，6 ✓）
+- **连带治愈**：errset-error-path——rt.result 现正确呈现 error{B}!u32
+  （err=B）——呈现修复生效，转正（if 解包断言版）
+- **拒绝边界文档化（tests-fail 新 3）**：fail-generic-method-const-bind
+  （泛型方法 const 推断绑定——is_generic 模板 ret ty 扫描期不可反推，
+  改写指引 var 显式）、fail-arena-methodchain-cross（方法链中间值）、
+  fail-splititerator-ptr-cross（迭代器指针形态）
+- **插桩**：QDIAG 9 处 + SNAPDIAG 残留全清
+- **结果**：在账 31 → 14；双矩阵 251/251 双后端零回归
+### 在账（14，家族收敛后）
+错值 1（errset-merge catch 解包）+ 误拒 1（const-deref-binding）+
+运行崩 6（alloc-free slice 槽/container-readonly/nested-generic/p14/
+unmanaged×2/upcast 溢出）+ 编译崩 6（comptime-if/int-ptr-roundtrip/
+shuffle-splat/dead-track 参数族 3）+ 死循环 1（nested-spawn）

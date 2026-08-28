@@ -19,5 +19,10 @@ pub fn main() !void {
     const rt = try @spawn(gpa.allocator(), job, .{});
     while (@resume(rt) != 1) {}
     const raw = rt.result;
-    std.debug.print("errset-error-path: raw={d} type={s}\n", .{ raw, @typeName(@TypeOf(raw)) });
+    if (raw) |v| {
+        std.debug.print("errset-error-path: BUG payload={d} type={s}（应走错误路径）\n", .{ v, @typeName(E2!u32) });
+        return error.SnapshotViolation;
+    } else |e| {
+        std.debug.print("ok errset-error-path: err={s} type={s}\n", .{ @errorName(e), @typeName(E2!u32) });
+    }
 }
