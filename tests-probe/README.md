@@ -27,6 +27,16 @@ run-all 的 keyword filter 子集验证即可，勿跑全量矩阵；全量双�
 
 ## 历史
 
+- V73.5 第四批 15 探针（迭代器状态机/sort/arena/@fieldParentPtr/
+  SIMD 重排/指针↔整数/union 数组/大 union/无界指针/catch 链/errdefer）：
+  9 PASS 转正（array-union/big-union/catch-chain/errdefer/
+  field-parent-ptr/manyitem-ptr/ret-frame-ptr/sort-slice/
+  tokenize-loop）；5 CRASH 入账（crypto-random/split-iterator/
+  arena-alloc = **SYM-ZERO 复发**——泛型方法调用收集缺口，p14 同族
+  第 5 例；int-ptr-roundtrip = 守卫报错路径自崩 zSnapshotViolationFail
+  Sema.zig:5556；shuffle-splat = zirShuffle resolveType poison unwrap
+  Sema.zig:29412）；comptime-len-array 优雅拒转 tests-fail（函数调用
+  长度数组判泛型——改善方向已注）。
 - V73.5 第二批 14 探针（对齐/易变/重解释指针、enum/float 转换、
   asm、SIMD 聚合、memset、comptime 展开、optional 指针、哨兵切片、
   嵌套泛型容器）：13 PASS 转正 tests/（aligncast/asm/comptime-var/

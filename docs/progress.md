@@ -2849,3 +2849,26 @@ run-all-llvm-0828-120751）（注：纯用例增删本可用 keyword filter
 ### 矩阵
 run-all filter 验证 11 新转正：x86_64 11/11 + llvm 11/11 绿（纯用例
 增删，未动机制照纪律用 keyword 子集，未跑全量）
+
+### V73.5-d 第四批 15 探针（std 生态惯用 + SIMD/指针边界）
+- **9 PASS 转正 tests/**：splitScalar 迭代器跨段（状态机）、
+  @fieldParentPtr 反推跨段、sort.block 排序+重写、@shuffle/@splat、
+  @intFromPtr/@ptrFromInt（组 2 崩了，见账）、[3]union 元素值快照+
+  tag 切换、128B 大 union、[*]u32 无界指针、comptime 长度数组（拒）、
+  tokenize 循环每段 yield、catch 链 f1()catch f2()catch 0、errdefer+
+  跨段错误返回（g_ev==100 传播正确）、返回帧内 struct 指针（生命周期
+  契约 = rt 持有期，与 ret-slice 同）
+- **5 CRASH 入账（4 组崩点）**：
+  ① **SYM-ZERO 复发 ×3**：crypto.random.int / splitScalar().next() /
+     arena.allocator().alloc()——**泛型方法调用**跨段收集缺口（p14
+     具体方法已修，泛型方法/泛型实例方法未覆盖）→ 分析失败 → 半成品
+     NAV → symtab assert（ZigObject.zig:848）——V73 同族第 5 例
+  ② int-ptr-roundtrip：**守卫报错路径自崩**——zSnapshotViolationFail
+     （Sema.zig:5556）zInstSrc 对 builtin src_node 取法 unreachable
+  ③ shuffle-splat：zirShuffle（Sema.zig:29412）resolveTypeOrPoison
+     返回 null 后 .? unwrap——扫描 transform 干扰 shuffle operand
+- **1 拒绝转 tests-fail**：comptime-len-array（[blen(4)]u32 判泛型，
+  优雅拒——改善方向注解：长度 const 折叠后与字面量同待遇）
+### 矩阵
+run-all filter 9 新转正：x86_64 + llvm 双绿（纯用例增删，keyword
+子集验证）

@@ -1,0 +1,23 @@
+const std = @import("std");
+// f1() catch f2() catch 0 链式（含错误路径求值）跨挂起。
+// 期望：42（f1 错→f2()=20→+22）。
+const E3 = error{C};
+fn f1() E3!u32 { return error.C; }
+fn f2() E3!u32 { return 20; }
+z_fn job() u32 {
+    const v: u32 = (f1() catch f2() catch 0) + 22;
+    @yield();
+    return v;
+}
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const rt = try @spawn(gpa.allocator(), job, .{});
+    while (@resume(rt) != 1) {}
+    const got: u32 = rt.result;
+    if (got != 42) {
+        std.debug.print("FAIL catch-chain-cross: got {d} want 42\n", .{got});
+        return error.SnapshotViolation;
+    }
+    std.debug.print("ok catch-chain-cross: {d}\n", .{got});
+}
+
