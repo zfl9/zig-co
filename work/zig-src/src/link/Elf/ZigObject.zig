@@ -842,6 +842,23 @@ pub fn updateSymtabSize(self: *ZigObject, elf_file: *Elf) !void {
         const local = &self.symbols.items[index];
         if (local.atom(elf_file)) |atom_ptr| if (!atom_ptr.alive) continue;
         const name = local.name(elf_file);
+        if (name.len == 0) {
+            std.debug.print("SYM-ZERO: idx={d} name_off={d} esym={d} val={d} ref={any}\n", .{ index, local.name_offset, local.esym_index, local.value, local.ref });
+            if (std.posix.getenv("Z_CO_QDIAG") != null) {
+                if (local.atom(elf_file)) |ap| {
+                    std.debug.print("SYM-ZERO: atom={d} alive={} size={d}\n", .{ local.ref.index, ap.alive, ap.size });
+                }
+                // 真反查：navs 的 symbol_index 是 fake_index（local_symbols 下标），
+                // 需经 local_symbols.items[fake] 解到真 symbols 下标再比对。
+                var nit = self.navs.iterator();
+                while (nit.next()) |entry| {
+                    const fake = entry.value_ptr.symbol_index;
+                    if (fake < self.local_symbols.items.len and self.local_symbols.items[fake] == index) {
+                        std.debug.print("SYM-ZERO: matched nav={d} fake={d}\n", .{ @intFromEnum(entry.key_ptr.*), fake });
+                    }
+                }
+            }
+        }
         assert(name.len > 0);
         const esym = local.elfSym(elf_file);
         switch (esym.st_type()) {
@@ -1079,6 +1096,9 @@ pub fn getOrCreateMetadataForLazySymbol(
 
 fn freeNavMetadata(self: *ZigObject, elf_file: *Elf, sym_index: Symbol.Index) void {
     const sym = self.symbol(sym_index);
+    if (std.posix.getenv("Z_CO_QDIAG") != null) {
+        std.debug.print("QDIAG freeNavMetadata sym={d} esym={d}\n", .{ sym_index, sym.esym_index });
+    }
     sym.atom(elf_file).?.free(elf_file);
     log.debug("adding %{d} to local symbols free list", .{sym_index});
     self.symbols.items[sym_index] = .{};
@@ -1107,6 +1127,10 @@ pub fn getOrCreateMetadataForNav(self: *ZigObject, zcu: *Zcu, nav_index: InternP
     const ip = &zcu.intern_pool;
     const gop = try self.navs.getOrPut(gpa, nav_index);
     if (!gop.found_existing) {
+        if (std.posix.getenv("Z_CO_QDIAG") != null) {
+            const ip0 = &zcu.intern_pool;
+            std.debug.print("QDIAG nav-create nav={d} fqn={s}\n", .{ @intFromEnum(nav_index), ip0.getNav(nav_index).fqn.toSlice(ip0) });
+        }
         const symbol_index = try self.newSymbolWithAtom(gpa, 0);
         const sym = self.symbol(symbol_index);
         if (ip.getNav(nav_index).isThreadlocal(ip) and zcu.comp.config.any_non_single_threaded) {
@@ -1369,6 +1393,12 @@ fn updateNavCode(
     const nav = ip.getNav(nav_index);
 
     log.debug("updateNavCode {f}({d})", .{ nav.fqn.fmt(ip), nav_index });
+    if (std.posix.getenv("Z_CO_QDIAG") != null) {
+        const fq0 = nav.fqn.toSlice(ip);
+        if (std.mem.indexOf(u8, fq0, "maybeIgnoreSigpipe") != null) {
+            std.debug.print("QDIAG updateNavCode {s} sym_index={d} esym={d} name_off={d}\n", .{ fq0, sym_index, self.symbol(sym_index).esym_index, self.symbol(sym_index).name_offset });
+        }
+    }
 
     const mod = zcu.navFileScope(nav_index).mod.?;
     const target = &mod.resolved_target.result;
@@ -1393,6 +1423,12 @@ fn updateNavCode(
     esym.st_name = name_offset;
     esym.st_info |= stt_bits;
     esym.st_size = code.len;
+    if (std.posix.getenv("Z_CO_QDIAG") != null) {
+        const fq1 = nav.fqn.toSlice(ip);
+        if (std.mem.indexOf(u8, fq1, "maybeIgnoreSigpipe") != null) {
+            std.debug.print("QDIAG updateNavCode DONE {s} sym={d} name_off={d} esym={d}\n", .{ fq1, sym_index, sym.name_offset, sym.esym_index });
+        }
+    }
 
     const old_size = atom_ptr.size;
     const old_vaddr = atom_ptr.value;
@@ -1529,6 +1565,12 @@ pub fn updateFunc(
     const func = zcu.funcInfo(func_index);
 
     log.debug("updateFunc {f}({d})", .{ ip.getNav(func.owner_nav).fqn.fmt(ip), func.owner_nav });
+    if (std.posix.getenv("Z_CO_QDIAG") != null) {
+        const fq2 = ip.getNav(func.owner_nav).fqn.toSlice(ip);
+        if (std.mem.indexOf(u8, fq2, "mid") != null or std.mem.indexOf(u8, fq2, "leaf") != null or std.mem.indexOf(u8, fq2, "counter") != null or std.mem.indexOf(u8, fq2, "job") != null) {
+            std.debug.print("QDIAG updateFunc {s} owner_nav={d}\n", .{ fq2, @intFromEnum(func.owner_nav) });
+        }
+    }
 
     const sym_index = try self.getOrCreateMetadataForNav(zcu, func.owner_nav);
     self.atom(self.symbol(sym_index).ref.index).?.freeRelocs(self);

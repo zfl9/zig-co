@@ -2557,7 +2557,7 @@ fn scanZCallPromotions(
                     const modifier: std.builtin.CallModifier = @enumFromInt(extra.data.flags.packed_modifier);
                     if (modifier == .z_call_kw) {
                         try ctx2.events.append(sema2.gpa, .{ .zinst = zinst, .kind = .zcall, .depth = depth, .seq = cur_seq });
-                    } else if (modifier == .auto or modifier == .never_tail or modifier == .always_inline) {
+                    } else if (modifier == .auto or modifier == .never_tail or modifier == .always_inline or modifier == .z_spawn_kw) {
                         // 普通 const-call 候选：紧随窗口内 validate_const
                         // 引用本 call → AstGen 的 `const x = f(...)` 形态
                         const call_ref = zinst.toRef();
@@ -2567,6 +2567,33 @@ fn scanZCallPromotions(
                             if (ctx2.tags[j] == .validate_const) {
                                 const ud = ctx2.datas[j].un_node;
                                 if (ud.operand == call_ref) {
+                                    if (std.posix.getenv("Z_CO_QDIAG") != null) std.debug.print("QDIAG scan-pcall collect zinst=%{d} tag=.call mod={s}\n", .{ @intFromEnum(zinst), @tagName(modifier) });
+                                    try ctx2.pcalls.append(sema2.gpa, .{ .zinst = zinst, .seq = cur_seq });
+                                }
+                                break;
+                            }
+                        }
+                    }
+                },
+                // V73: 方法调用收集（p14 修复）——`c.get()` 的 AstGen 形态
+                // 是 field_call（tag 非 .call），此前从不进 pcalls → 方法
+                // 调用结果绑 const 跨段无提升 → 守卫拒 → body 分析失败 →
+                // updateFunc 缺席 → symtab 空名崩。与 .call 同判据：
+                // auto/never_tail/always_inline modifier + 紧随
+                // validate_const 引用本 call。
+                .field_call => {
+                    const inst_data = sema2.code.instructions.items(.data)[@intFromEnum(zinst)].pl_node;
+                    const extra = sema2.code.extraData(Zir.Inst.FieldCall, inst_data.payload_index);
+                    const modifier: std.builtin.CallModifier = @enumFromInt(extra.data.flags.packed_modifier);
+                    if (modifier == .auto or modifier == .never_tail or modifier == .always_inline) {
+                        const call_ref = zinst.toRef();
+                        var j: u32 = @intFromEnum(zinst);
+                        const jend: u32 = @min(@as(u32, @intCast(ctx2.tags.len)), j + 8);
+                        while (j < jend) : (j += 1) {
+                            if (ctx2.tags[j] == .validate_const) {
+                                const ud = ctx2.datas[j].un_node;
+                                if (ud.operand == call_ref) {
+                                    if (std.posix.getenv("Z_CO_QDIAG") != null) std.debug.print("QDIAG scan-pcall collect zinst=%{d}\n", .{@intFromEnum(zinst)});
                                     try ctx2.pcalls.append(sema2.gpa, .{ .zinst = zinst, .seq = cur_seq });
                                 }
                                 break;
@@ -3128,7 +3155,12 @@ fn analyzeBodyInner(
                 if (sema.zReplayPromotedCall(inst)) |cur| break :blk cur;
                 break :blk try sema.zirCall(block, inst, .direct);
             },
-            .field_call                   => try sema.zirCall(block, inst, .field),
+            .field_call                   => blk: {
+                // V73: 重放期已提升方法调用的短路（与 .call 同构）——
+                // 块依赖重放会走到子树内的 field_call，重新分析会双执行。
+                if (sema.zReplayPromotedCall(inst)) |cur| break :blk cur;
+                break :blk try sema.zirCall(block, inst, .field);
+            },
             .cmp_lt                       => try sema.zirCmp(block, inst, .lt),
             .cmp_lte                      => try sema.zirCmp(block, inst, .lte),
             .cmp_eq                       => try sema.zirCmpEq(block, inst, .eq, Air.Inst.Tag.fromCmpOp(.eq, block.float_mode == .optimized)),
@@ -4119,6 +4151,7 @@ fn zPromotePlainCallResult(
     result_ref: Air.Inst.Ref,
 ) CompileError!?Air.Inst.Ref {
     const zcu = sema.pt.zcu;
+    if (std.posix.getenv("Z_CO_QDIAG") != null) std.debug.print("QDIAG promote-call enter zinst=%{d} is_z_fn={}\n", .{ @intFromEnum(inst), sema.func_is_z_fn });
     if (!sema.func_is_z_fn or sema.z_fn_code != @intFromPtr(sema.code.instructions.items(.tag).ptr)) return null;
     const self_fn_tracked = zcu.funcInfo(sema.func_index).zirBodyInstUnordered(&zcu.intern_pool);
     var pmap = zcu.z_fn_promoted_calls.getPtr(@intFromEnum(self_fn_tracked)) orelse {
@@ -4407,7 +4440,10 @@ fn zRegisterDependent(sema: *Sema, inst: Zir.Inst.Index, tag: Zir.Inst.Tag, air_
 fn zReplayPromotedCall(sema: *Sema, inst: Zir.Inst.Index) ?Air.Inst.Ref {
     if (!sema.z_reanalyzing) return null;
     const tags = sema.code.instructions.items(.tag);
-    if (tags[@intFromEnum(inst)] != .call) return null;
+    // V73: field_call（方法调用）与 .call 同样可提升登记——重放期都必须
+    // 短路（不短路则重放段重新执行方法调用 = 快照破坏 + 双执行）。
+    const t = tags[@intFromEnum(inst)];
+    if (t != .call and t != .field_call) return null;
     const entry = sema.z_call_result_reloads.getPtr(inst) orelse return null;
     return entry.cur;
 }
@@ -4907,6 +4943,9 @@ fn zCollectChainPath(
 /// 条目恰为本消息则连登记一并移除；否则本消息是 found_existing 分支丢弃
 /// 的未登记临时件，直接销毁安全。
 fn zDiscardSemaErr(sema: *Sema, em: *Zcu.ErrorMsg) void {
+    if (std.posix.getenv("Z_CO_QDIAG") != null) {
+        std.debug.print("QDIAG discard-err: {s}\n", .{em.msg});
+    }
     if (std.posix.getenv("Z_CO_SNAPDIAG") != null) {
         std.debug.print("SNAPDIAG discard err: {s}\n", .{em.msg});
     }
@@ -5033,6 +5072,9 @@ fn zMayFailCrossSegmentUse(sema: *Sema, block: *Block, inst: Zir.Inst.Index) Com
         if (sema.z_boundary_src) |bsrc| {
             try sema.errNote(bsrc, err_msg, "suspend point here", .{});
         }
+    }
+    if (std.posix.getenv("Z_CO_QDIAG") != null) {
+        std.debug.print("QDIAG cross-suspend REJECT: {s} [air %{d} {s}]\n", .{ msg, @intFromEnum(bad_ai), @tagName(bad_tag) });
     }
     return error.AnalysisFail;
 }
@@ -6027,6 +6069,9 @@ pub fn fail(
     args: anytype,
 ) CompileError {
     const err_msg = try sema.errMsg(src, format, args);
+    if (std.posix.getenv("Z_CO_QDIAG") != null and sema.func_is_z_fn) {
+        std.debug.print("QDIAG sema-fail: {s}\n", .{err_msg.msg});
+    }
     inline for (args) |arg| {
         if (@TypeOf(arg) == Type.Formatter) {
             try addDeclaredHereNote(sema, err_msg, arg.data.ty);
@@ -6039,6 +6084,9 @@ pub fn failWithOwnedErrorMsg(sema: *Sema, block: ?*Block, err_msg: *Zcu.ErrorMsg
     @branchHint(.cold);
     const gpa = sema.gpa;
     const zcu = sema.pt.zcu;
+    if (std.posix.getenv("Z_CO_QDIAG") != null) {
+        std.debug.print("QDIAG sema-err: {s}\n", .{err_msg.msg});
+    }
 
     if (build_options.enable_debug_extensions and zcu.comp.debug_compile_errors) {
         var wip_errors: std.zig.ErrorBundle.Wip = undefined;
@@ -10660,7 +10708,19 @@ fn zirZSpawn(
         else => return sema.fail(block, target_src, "@spawn target is not a task function: only 'z_fn' declarations can be spawned", .{}),
     }
     const func_idx = val_idx;
+    // V73 修复（p14/p01 同根）：@spawn 的 target body 必须入队分析。
+    // 正常 fn 调用走 zirCall → ensureFuncBodyAnalysisQueued；@spawn 是
+    // 自定义路径（zirZSpawn），此前完全依赖 decl nav_val 分析的副作用
+    // 排队——但 z_fn decl 的 nav_val 路径不排队 body（V73 实证：嵌套
+    // spawn 用例中 mid 的 body 从未 analyze → updateFunc 缺席 → 链接器
+    // symtab 空名符号 assert 崩）。幂等（内部 func_body_analysis_queued
+    // 去重），重复调用安全。
+    try zcu.ensureFuncBodyAnalysisQueued(func_idx);
     const fn_tracked = zcu.funcInfo(func_idx).zirBodyInstUnordered(ip);
+    if (std.posix.getenv("Z_CO_QDIAG") != null) {
+        const own = zcu.funcInfo(func_idx).owner_nav;
+        std.debug.print("QDIAG zspawn-target fn={d} owner_nav={d} owner_fqn={s}\n", .{ @intFromEnum(func_idx), @intFromEnum(own), zcu.intern_pool.getNav(own).fqn.toSlice(&zcu.intern_pool) });
+    }
     const frame_ty_idx = zcu.z_fn_frame_ty.get(@intFromEnum(fn_tracked)) orelse
         return sema.fail(block, target_src, "@spawn target is a normal function, not a task function (z_fn); declare it as 'z_fn' to make it spawnable", .{});
     const frame_ty = Type.fromInterned(frame_ty_idx);
@@ -10899,7 +10959,15 @@ fn zirZSpawn(
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(else_block.instructions.items));
     sema.air_instructions.items(.data)[@intFromEnum(cond_block_inst)].ty_pl.payload = sema.addExtraAssumeCapacity(Air.Block{ .body_len = 1 });
     sema.air_extra.appendAssumeCapacity(@intFromEnum(cond_br_inst));
-    return cond_block_inst.toRef();
+    const spawn_result = cond_block_inst.toRef();
+    // V73（p01 修复）：@spawn 结果提升——task 指针指向堆上永久地址，
+    // 跨挂起语义安全，但作为寄存器值不提升则在重放段丢失（守卫正确
+    // 拒绝）。收集层已把 z_spawn_kw call 纳入 pcalls（scanZCallPromotions），
+    // 此处与 zirCall 尾部同构：入槽 + reload 登记，边界后从槽重载。
+    if (try sema.zPromotePlainCallResult(block, call_src, inst, spawn_result)) |load_ref| {
+        return load_ref;
+    }
+    return spawn_result;
 }
 
 fn zirZCall(
@@ -10934,6 +11002,14 @@ fn zirZCall(
         else => return sema.fail(block, callee_src, "z_call target is not a task function: only 'z_fn' declarations can be z_call'ed", .{}),
     }
     const func_idx = val_idx;
+    // V73 修复（p14/p01 同根）：@spawn 的 target body 必须入队分析。
+    // 正常 fn 调用走 zirCall → ensureFuncBodyAnalysisQueued；@spawn 是
+    // 自定义路径（zirZSpawn），此前完全依赖 decl nav_val 分析的副作用
+    // 排队——但 z_fn decl 的 nav_val 路径不排队 body（V73 实证：嵌套
+    // spawn 用例中 mid 的 body 从未 analyze → updateFunc 缺席 → 链接器
+    // symtab 空名符号 assert 崩）。幂等（内部 func_body_analysis_queued
+    // 去重），重复调用安全。
+    try zcu.ensureFuncBodyAnalysisQueued(func_idx);
     const fn_tracked = zcu.funcInfo(func_idx).zirBodyInstUnordered(ip);
     const child_frame_ty_idx = zcu.z_fn_frame_ty.get(@intFromEnum(fn_tracked)) orelse
         return sema.fail(block, callee_src, "z_call target is a normal function, not a task function (z_fn); declare it as 'z_fn' to call it with z_call", .{});

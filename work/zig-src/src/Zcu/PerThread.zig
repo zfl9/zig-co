@@ -1643,10 +1643,20 @@ pub fn ensureFuncBodyUpToDate(pt: Zcu.PerThread, func_index: InternPool.Index) Z
     );
     defer unit_tracking.end(zcu);
 
+    if (std.posix.getenv("Z_CO_QDIAG") != null) std.debug.print("QDIAG analyze-body-enter fn={d}\n", .{@intFromEnum(func_index)});
     const ies_outdated, const new_failed = if (pt.analyzeFuncBody(func_index)) |result|
         .{ prev_failed or result.ies_outdated, false }
     else |err| switch (err) {
         error.AnalysisFail => res: {
+            if (std.posix.getenv("Z_CO_QDIAG") != null) {
+                std.debug.print("QDIAG analyze-body-FAIL fn={d}\n", .{@intFromEnum(func_index)});
+                if (zcu.failed_analysis.get(anal_unit)) |em| {
+                    std.debug.print("QDIAG fail-msg: {s}\n", .{em.msg});
+
+                } else {
+                    std.debug.print("QDIAG fail-msg: (not in failed_analysis)\n", .{});
+                }
+            }
             if (!zcu.failed_analysis.contains(anal_unit)) {
                 // If this function caused the error, it would have an entry in `failed_analysis`.
                 // Since it does not, this must be a transitive failure.
@@ -1742,6 +1752,7 @@ fn analyzeFuncBody(
     // This job depends on any resolve_type_fully jobs queued up before it.
     zcu.codegen_prog_node.increaseEstimatedTotalItems(1);
     comp.link_prog_node.increaseEstimatedTotalItems(1);
+    if (std.posix.getenv("Z_CO_QDIAG") != null) std.debug.print("QDIAG queue-codegen fn={d} owner_nav={d}\n", .{ @intFromEnum(func_index), @intFromEnum(zcu.funcInfo(func_index).owner_nav) });
     try comp.queueJob(.{ .codegen_func = .{
         .func = func_index,
         .air = air,
@@ -4790,6 +4801,9 @@ pub fn runCodegen(pt: Zcu.PerThread, func_index: InternPool.Index, air: *Air, ou
         out.value = mir;
         break :success true;
     } else |err| success: {
+        if (std.posix.getenv("Z_CO_QDIAG") != null) {
+            std.debug.print("QDIAG runCodegen FAILED fn={d} err={s}\n", .{ @intFromEnum(func_index), @errorName(err) });
+        }
         switch (err) {
             error.OutOfMemory => zcu.comp.setAllocFailure(),
             error.CodegenFail => zcu.assertCodegenFailed(zcu.funcInfo(func_index).owner_nav),

@@ -1482,7 +1482,12 @@ pub fn doZcuTask(comp: *Compilation, tid: usize, task: ZcuTask) void {
             switch (func.mir.status.load(.acquire)) {
                 .pending => unreachable,
                 .ready => {},
-                .failed => return,
+                .failed => {
+                    if (std.posix.getenv("Z_CO_QDIAG") != null) {
+                        std.debug.print("QDIAG link_func FAILED fn={d} nav={d}\n", .{ @intFromEnum(func.func), @intFromEnum(nav) });
+                    }
+                    return;
+                },
             }
             assert(zcu.llvm_object == null); // LLVM codegen doesn't produce MIR
             const mir = &func.mir.value;
