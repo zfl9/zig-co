@@ -1,6 +1,5 @@
-// 【tests-bug】容器家族第 4 例：StringHashMapUnmanaged 跨挂起
-// yield 后 put → 运行期 SIGABRT（p14 同源，unmanaged 也崩）。
-// 期望终态: 正常 42。
+// 【V77】StringHashMapUnmanaged 跨挂起（根治）：yield 前后各 put。
+// 根因同 container-readonly——V77 z_store_index 根治。
 const std = @import("std");
 // StringHashMapUnmanaged 跨挂起 put/get（对照 p14 managed 崩）。
 // 期望：42。

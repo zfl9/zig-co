@@ -1,7 +1,5 @@
-// 【tests-bug】容器家族第 3 例：ArrayListUnmanaged（unmanaged 推荐
-// 形态）跨挂起 yield 后 append → 运行期 SIGABRT（与 p14 managed
-// StringHashMap、nested-generic 同源：容器帧槽重放损坏）。
-// 期望终态: 正常 42。
+// 【V77】ArrayListUnmanaged 跨挂起 append（根治）：yield 前后各
+// append。根因同 container-readonly——V77 z_store_index 根治。
 const std = @import("std");
 // ArrayListUnmanaged（0.15 推荐形态）跨挂起 append。
 // 期望：42（6*7）。

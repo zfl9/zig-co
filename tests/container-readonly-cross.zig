@@ -1,8 +1,7 @@
-// 【tests-bug】容器家族根因判定：**只读也崩**（yield 前 append、
-// yield 后仅读 items[0] → SIGABRT）——不是「yield 后方法调用」问题，
-// 是**容器值在帧槽的保存/恢复本身损坏**（与 p14 崩在 @yield 行吻合）。
-// 对照 tests/arraylist-local-cross（managed ArrayList 通过）——单层
-// managed 通过 vs unmanaged/嵌套崩溃，差异点缩小到容器布局细节。
+// 【V77】容器只读跨挂起（根治）：yield 前 append、yield 后只读 items。
+// 根因：挂起序列的 frame.index store 依赖寄存器形态 index_ptr，被
+// try/is_non_err 比较链 clobber 后观察残留值 → SIGSEGV@0。V77 新增
+// z_store_index（Codegen 从 z_arg1_slot 两步寻址直写）根治。
 const std = @import("std");
 // 【崩点变体】容器只读跨挂起：yield 前 append，yield 后**只读 items
 // （不调方法）**。p14/nested/unmanaged 崩在 yield 行或方法调用——
