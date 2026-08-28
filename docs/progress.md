@@ -2965,9 +2965,11 @@ tests/ 226 + tests-fail 10；tests-bug 31。根因家族：
   改写指引 var 显式）、fail-arena-methodchain-cross（方法链中间值）、
   fail-splititerator-ptr-cross（迭代器指针形态）
 - **插桩**：QDIAG 9 处 + SNAPDIAG 残留全清
-- **结果**：在账 31 → 14；双矩阵 251/251 双后端零回归
-### 在账（14，家族收敛后）
+- **结果**：在账 31 → 16（9 根治转正 + 3 归档 tests-fail + 2 呈现
+  类连带清账）；双矩阵 251/251 双后端零回归
+### 在账（16 文件，家族收敛后）
 错值 1（errset-merge catch 解包）+ 误拒 1（const-deref-binding）+
 运行崩 6（alloc-free slice 槽/container-readonly/nested-generic/p14/
 unmanaged×2/upcast 溢出）+ 编译崩 6（comptime-if/int-ptr-roundtrip/
-shuffle-splat/dead-track 参数族 3）+ 死循环 1（nested-spawn）
+shuffle-splat/dead-track 参数族 errunion/optional/union）+
+死循环 1（nested-spawn）——共 15 项、16 文件（错值含 upcast）
