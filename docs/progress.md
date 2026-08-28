@@ -2918,3 +2918,26 @@ tests/ 226 + tests-fail 10；tests-bug 31。根因家族：
 （p06/p10/p12/comptime-if 语句/load-chain）④dead-track 3 ⑤容器 5
 ⑥呈现/绑定 2 ⑦nested-spawn。集中处理路线图：主攻①（边界已测绘
 收敛），②⑦用最小复现(custom-generic-method)验证。
+
+### V74 刀 1 · 重放重算错值家族根治（bin_op 快照提升三件套）
+- **根因**：V67 快照提升只收集 `validate_const→load/elem/field→alloc` 链，
+  bin_op 形态（`const v = x*2`）链下潜失败 → 不入表 → 重放期按槽引用
+  重算（x 被写 5 → 5*2=10），被守卫放行（zDependentSnapshotDirty 只认
+  load/transform 形态）→ 静默错值
+- **修复**（Sema.zig 三端）：
+  - scan 端：链下潜 else 分支识别算术/移位/位运算/比较表达式根
+    （zirIsBinExprTag——add/sub/mul/div/mod/shl/shr/and/or/xor/min/max/
+    cmp 六族），zSnapOperandTy/zSnapLeafTy 递归叶子推类型（alloc→
+    alloc_tys、elem、field、as/shift 显式、int/int_big/float/str/
+    enum_literal 常量跳过、嵌套算术递归；非常量叶子类型不一致 → 不入
+    表）；cmp 恒 bool；shift 结果 = lhs 类型
+  - 重放端：zReplaySnapshotRead tag 判定扩 bin_op 家族（reload 表接管
+    后短路返回槽 load，不重算）
+  - 守卫端：zDependentSnapshotDirty 加 bin_op 分支（zAirMemReadDirty
+    递归 AIR 操作数树找内存读，根 stack_local/被写槽 → 脏拒绝）——
+    推不出类型的形态优雅拒绝兜底，绝不静默重算
+- **插桩**：SNAPDIAG 全清 19 处（V71 残留 + 本轮新增）
+- **结果**：6/6 转正（neg-arith 94→42、replay-expr-u32 10→2、
+  replay-elem-expr、replay-cmp 5→2、replay-shift 20→4、
+  replay-load-chain 崩→2）——错值家族 bin_op 形态全清；双矩阵
+  241/241 双后端零回归

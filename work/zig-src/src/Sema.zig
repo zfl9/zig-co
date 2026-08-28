@@ -2655,26 +2655,23 @@ fn scanZCallPromotions(
                 //    make_ptr_const（显式类型 const 指针化）
                 //  - 嵌套 field_val 链（s.inner.x：逐层查字段类型）
                 .validate_const => {
-                    if (std.posix.getenv("Z_CO_SNAPDIAG") != null) std.debug.print("SNAPDIAG scan-vc vc=%{d}\n", .{@intFromEnum(zinst)});
                     var x = ctx2.datas[@intFromEnum(zinst)].un_node.operand.toIndex() orelse {
-                        if (std.posix.getenv("Z_CO_SNAPDIAG") != null) std.debug.print("SNAPDIAG scan-vc: operand not index\n", .{});
                         return;
                     };
-                    const TopKind = enum { plain, cast, try_unwrap };
+                    const TopKind = enum { plain, cast, try_unwrap, bin_expr };
                     var top: TopKind = .plain;
                     var top_ty: InternPool.Index = .none;
+                    var bin_ty: InternPool.Index = .none;
                     {
                         const t = ctx2.tags[@intFromEnum(x)];
                         if (t == .as_node) {
                             const ae = sema2.code.extraData(Zir.Inst.As, ctx2.datas[@intFromEnum(x)].pl_node.payload_index).data;
                             const dt = zSnapDestTy(sema2, ctx2.block, ae.dest_type) orelse {
-                                if (std.posix.getenv("Z_CO_SNAPDIAG") != null) std.debug.print("SNAPDIAG scan-vc: as dest type fail\n", .{});
                                 return;
                             };
                             top_ty = dt.toIntern();
                             top = .cast;
                             x = ae.operand.toIndex() orelse {
-                                if (std.posix.getenv("Z_CO_SNAPDIAG") != null) std.debug.print("SNAPDIAG scan-vc: as operand not index\n", .{});
                                 return;
                             };
                         } else if (t == .bitcast) {
@@ -2737,13 +2734,29 @@ fn scanZCallPromotions(
                                 break;
                             },
                             else => {
-                                if (std.posix.getenv("Z_CO_SNAPDIAG") != null) std.debug.print("SNAPDIAG scan-vc: chain stop at %{d} tag={s}\n", .{ @intFromEnum(x), @tagName(ctx2.tags[@intFromEnum(x)]) });
+                                // V74: 算术/移位/位运算/比较表达式根——快照
+                                // 目标 = bin_op inst 本身（无 root alloc，错值
+                                // 家族 replay-*/neg-arith/errset-merge 根治：
+                                // 定义时刻值入尾部提升槽，重放期不再按槽引用
+                                // 重算被后续用户写污染）。仅 plain 顶层
+                                // （cast(bin)/try(bin) 保守不入表，由守卫拒绝
+                                // 兜底——绝不静默重算）；类型从操作数树推导，
+                                // 推不出同样不入表。
+                                if (zirIsBinExprTag(atag)) {
+                                    if (top != .plain) return;
+                                    bin_ty = zSnapOperandTy(sema2, ctx2.block, x, ctx2.alloc_tys, 0) orelse return;
+                                    top = .bin_expr;
+                                    break;
+                                }
                                 return;
                             },
                         }
                     }
+                    if (top == .bin_expr) {
+                        try ctx2.snaps.append(sema2.gpa, .{ .zinst = @intFromEnum(zinst), .ty = bin_ty });
+                        return;
+                    }
                     const root_ty = ctx2.alloc_tys.get(root.?) orelse {
-                        if (std.posix.getenv("Z_CO_SNAPDIAG") != null) std.debug.print("SNAPDIAG scan-vc: root %{d} not in alloc_tys\n", .{root.?});
                         return;
                     };
                     // 反向应用（根→顶）：opt_payload 解 optional；field 查
@@ -2779,7 +2792,6 @@ fn scanZCallPromotions(
                         ty = ty.errorUnionPayload(ctx2.zcu);
                     }
                     if (ty.isGenericPoison()) return;
-                    if (std.posix.getenv("Z_CO_SNAPDIAG") != null) std.debug.print("SNAPDIAG scan-vc COLLECT vc=%{d}\n", .{@intFromEnum(zinst)});
                     try ctx2.snaps.append(sema2.gpa, .{ .zinst = @intFromEnum(zinst), .ty = ty.toIntern() });
                 },
                 else => {},
@@ -2867,26 +2879,153 @@ fn scanZCallPromotions(
 /// V71: as_node/bitcast 的 dest_type ref 解析——多为 interned 类型 ref
 /// （@u32_type 等，非 inst），inst 形态走 zirTypeInstLazy。失败 null。
 fn zSnapDestTy(sema: *Sema, block: *Block, ref: Zir.Inst.Ref) ?Type {
-    if (std.posix.getenv("Z_CO_SNAPDIAG") != null) std.debug.print("SNAPDIAG zSnapDestTy ref_int={d} toIndex={any}\n", .{ @intFromEnum(ref), ref.toIndex() != null });
     if (ref.toIndex()) |dti| {
         const r = (sema.zirTypeInstLazy(block, dti) catch {
-            if (std.posix.getenv("Z_CO_SNAPDIAG") != null) std.debug.print("SNAPDIAG zSnapDestTy: lazy err\n", .{});
             return null;
         }) orelse {
-            if (std.posix.getenv("Z_CO_SNAPDIAG") != null) std.debug.print("SNAPDIAG zSnapDestTy: lazy null\n", .{});
             return null;
         };
         return r;
     }
     const ipi: InternPool.Index = @enumFromInt(@intFromEnum(ref));
     const key = sema.pt.zcu.intern_pool.indexToKey(ipi);
-    if (std.posix.getenv("Z_CO_SNAPDIAG") != null) std.debug.print("SNAPDIAG zSnapDestTy: interned key={s}\n", .{@tagName(key)});
     // 注意：u32_type/i32_type 的 key 是 .int_type（参数化整型）、f32_type 是
     // .float_type——不是 .simple_type（V71 实证：@u32_type ref_int=8 → int_type）。
     return switch (key) {
         .simple_type, .int_type, .struct_type, .union_type, .enum_type, .opaque_type => Type.fromInterned(ipi),
         else => null,
     };
+}
+
+/// V74: ZIR 算术/移位/位运算/比较 bin_op tag 判定（快照表达式根支持）。
+/// 全族 pl_node + Bin{lhs,rhs} extra；cmp 结果恒 bool。
+fn zirIsBinExprTag(t: Zir.Inst.Tag) bool {
+    return switch (t) {
+        .add, .addwrap, .add_sat, .add_unsafe,
+        .sub, .subwrap, .sub_sat,
+        .mul, .mulwrap, .mul_sat,
+        .div, .div_exact, .div_floor, .div_trunc,
+        .mod, .rem, .mod_rem,
+        .shl, .shl_exact, .shl_sat, .shr, .shr_exact,
+        .bit_and, .bit_or, .xor,
+        .min, .max,
+        .cmp_lt, .cmp_lte, .cmp_eq, .cmp_gte, .cmp_gt, .cmp_neq,
+        => true,
+        else => false,
+    };
+}
+
+fn zirIsCmpExprTag(t: Zir.Inst.Tag) bool {
+    return switch (t) {
+        .cmp_lt, .cmp_lte, .cmp_eq, .cmp_gte, .cmp_gt, .cmp_neq => true,
+        else => false,
+    };
+}
+
+/// V74: bin_op 快照表达式叶子分类。unknown=true 推不出（不入表，守卫
+/// 拒绝兜底——绝不静默重算）；ty=null 且 unknown=false = interned 常量
+/// （不参与 peer 类型）；ty != null = 叶子类型。
+const ZSnapLeaf = struct { ty: ?InternPool.Index = null, unknown: bool = false };
+
+/// V74: bin_op 快照表达式的值类型推导（声明期，alloc_tys 已登记）。
+/// 递归 ZIR 操作数树到叶子；cmp 恒 bool；shift 结果类型 = lhs 类型
+/// （rhs 是独立类型域）；其余算术要求非常量叶子类型一致（不一致 =
+/// peer 无法确定 → null → 守卫拒绝兜底）。
+fn zSnapOperandTy(
+    sema: *Sema,
+    block: *Block,
+    zinst: Zir.Inst.Index,
+    alloc_tys: *const std.AutoHashMapUnmanaged(u32, InternPool.Index),
+    depth: u32,
+) ?InternPool.Index {
+    if (depth > 8) return null;
+    const tags = sema.code.instructions.items(.tag);
+    const datas = sema.code.instructions.items(.data);
+    const t = tags[@intFromEnum(zinst)];
+    if (zirIsCmpExprTag(t)) return .bool_type;
+    if (!zirIsBinExprTag(t)) return null;
+    const bd = sema.code.extraData(Zir.Inst.Bin, datas[@intFromEnum(zinst)].pl_node.payload_index).data;
+    const is_shift = switch (t) {
+        .shl, .shl_exact, .shl_sat, .shr, .shr_exact => true,
+        else => false,
+    };
+    if (is_shift) {
+        return zSnapLeafTy(sema, block, bd.lhs, alloc_tys, depth + 1).ty;
+    }
+    const l = zSnapLeafTy(sema, block, bd.lhs, alloc_tys, depth + 1);
+    const r = zSnapLeafTy(sema, block, bd.rhs, alloc_tys, depth + 1);
+    if (l.unknown or r.unknown) return null;
+    if (l.ty == null) return r.ty;
+    if (r.ty == null) return l.ty;
+    if (l.ty.? != r.ty.?) return null;
+    return l.ty;
+}
+
+fn zSnapLeafTy(
+    sema: *Sema,
+    block: *Block,
+    ref: Zir.Inst.Ref,
+    alloc_tys: *const std.AutoHashMapUnmanaged(u32, InternPool.Index),
+    depth: u32,
+) ZSnapLeaf {
+    if (depth > 8) return .{ .unknown = true };
+    const zcu = sema.pt.zcu;
+    const xi = ref.toIndex() orelse return .{}; // interned 常量叶子
+    const xii = @intFromEnum(xi);
+    const tags = sema.code.instructions.items(.tag);
+    const datas = sema.code.instructions.items(.data);
+    switch (tags[xii]) {
+        .load, .resolve_inferred_alloc => {
+            return zSnapLeafTy(sema, block, datas[xii].un_node.operand, alloc_tys, depth + 1);
+        },
+        .alloc, .alloc_mut, .alloc_comptime_mut, .alloc_inferred, .alloc_inferred_mut, .alloc_inferred_comptime, .alloc_inferred_comptime_mut => {
+            if (alloc_tys.get(xii)) |ty| return .{ .ty = ty };
+            return .{ .unknown = true };
+        },
+        .elem_val_node => {
+            const be = sema.code.extraData(Zir.Inst.Bin, datas[xii].pl_node.payload_index).data;
+            const pty = zSnapLeafTy(sema, block, be.lhs, alloc_tys, depth + 1);
+            if (pty.unknown or pty.ty == null) return .{ .unknown = true };
+            const et = containerElemTy(zcu, pty.ty.?) orelse return .{ .unknown = true };
+            return .{ .ty = et.toIntern() };
+        },
+        .field_val => {
+            const fe = sema.code.extraData(Zir.Inst.Field, datas[xii].pl_node.payload_index).data;
+            const lty = zSnapLeafTy(sema, block, fe.lhs, alloc_tys, depth + 1);
+            if (lty.unknown or lty.ty == null) return .{ .unknown = true };
+            var ty = Type.fromInterned(lty.ty.?);
+            while (ty.zigTypeTag(zcu) == .@"optional") ty = ty.childType(zcu);
+            if (ty.zigTypeTag(zcu) != .@"struct") return .{ .unknown = true };
+            const st = zcu.typeToStruct(ty) orelse return .{ .unknown = true };
+            const fname = sema.code.nullTerminatedString(fe.field_name_start);
+            const fns = zcu.intern_pool.getOrPutString(sema.gpa, sema.pt.tid, fname, .no_embedded_nulls) catch return .{ .unknown = true };
+            const idx = st.nameIndex(&zcu.intern_pool, fns) orelse return .{ .unknown = true };
+            const fts = st.field_types.get(&zcu.intern_pool);
+            if (idx >= fts.len) return .{ .unknown = true };
+            return .{ .ty = fts[idx] };
+        },
+        .as_node, .as_shift_operand => {
+            const ae = sema.code.extraData(Zir.Inst.As, datas[xii].pl_node.payload_index).data;
+            const dt = zSnapDestTy(sema, block, ae.dest_type) orelse return .{ .unknown = true };
+            return .{ .ty = dt.toIntern() };
+        },
+        .bool_not, .bit_not => {
+            return zSnapLeafTy(sema, block, datas[xii].un_node.operand, alloc_tys, depth + 1);
+        },
+        // V74: comptime 常量值指令（AstGen 字面量形态）——不参与 peer
+        // 类型（constant 叶子，语义由非常量叶子决定）。
+        .int, .int_big, .float, .str, .enum_literal => return .{},
+        .negate => {
+            return zSnapLeafTy(sema, block, datas[xii].un_node.operand, alloc_tys, depth + 1);
+        },
+        else => {
+            // 嵌套算术子树（(a+b)*(c-d) 形态）
+            if (zSnapOperandTy(sema, block, xi, alloc_tys, depth + 1)) |ty| {
+                return .{ .ty = ty };
+            }
+            return .{ .unknown = true };
+        },
+    }
 }
 
 /// V67: 容器类型的元素类型（快照读提升用）。array/vector/pointer（含
@@ -4641,7 +4780,9 @@ fn zReplaySnapshotRead(sema: *Sema, inst: Zir.Inst.Index) ?Air.Inst.Ref {
     if (!sema.z_reanalyzing) return null;
     const tags = sema.code.instructions.items(.tag);
     const tag = tags[@intFromEnum(inst)];
-    if (tag != .elem_val_node and tag != .load and tag != .field_val) return null;
+    // V74: 算术/比较 bin_op 快照（replay-* 家族）与 load/elem/field 同
+    // 待遇——reload 表接管后重放期短路返回槽 load，不重算。
+    if (tag != .elem_val_node and tag != .load and tag != .field_val and !zirIsBinExprTag(tag)) return null;
     const entry = sema.z_call_result_reloads.getPtr(inst) orelse return null;
     if (entry.pj == std.math.maxInt(u32)) return null;
     return entry.cur;
@@ -5128,9 +5269,6 @@ fn zCollectChainPath(
 /// 条目恰为本消息则连登记一并移除；否则本消息是 found_existing 分支丢弃
 /// 的未登记临时件，直接销毁安全。
 fn zDiscardSemaErr(sema: *Sema, em: *Zcu.ErrorMsg) void {
-    if (std.posix.getenv("Z_CO_SNAPDIAG") != null) {
-        std.debug.print("SNAPDIAG discard err: {s}\n", .{em.msg});
-    }
     sema.err = null;
     const zcu = sema.pt.zcu;
     if (zcu.failed_analysis.get(sema.owner)) |reg| {
@@ -5511,11 +5649,53 @@ fn zDependentSnapshotDirty(sema: *Sema, zir_inst: Zir.Inst.Index) CompileError!b
     // 注意：值变换形态（bitcast/trunc/@as intcast/try unwrap 等）不经此
     // 函数拦截——依赖边界守卫场景下重放机制保证其新鲜性（见
     // zDependentSnapshotDirtyFull 注释）；即时守卫场景应调用 Full 版。
+    // V74: 算术/比较 bin_op——快照值由操作数内存读合成；下钻操作数树
+    // 找内存读（load/elem/field），其根被用户写（或栈 local 悬垂）→ 脏
+    // （拒绝——绝不静默重算错值；scan 端入表提升成功的由 reload 接管
+    // 短路，不经此）。
+    if (zAirIsBinExprTag(cur_tag)) {
+        const bd = sema.air_instructions.items(.data)[@intFromEnum(ai)].bin_op;
+        return (try sema.zAirMemReadDirty(bd.lhs, 0)) or (try sema.zAirMemReadDirty(bd.rhs, 0));
+    }
     return false;
 }
 
 /// V69: 值变换 un_op 指令集合——operand 是源值，快照脏性可下钻到源。
 /// 不含 wrap_*/ptr_*/set 类（构造/取指针/赋值，非读值）。
+
+/// V74: AIR 算术/比较 bin_op tag 判定（快照守卫下钻用）。
+fn zAirIsBinExprTag(t: Air.Inst.Tag) bool {
+    return switch (t) {
+        .add, .sub, .mul, .div_trunc, .div_floor, .div_exact,
+        .rem, .rem_optimized,
+        .shl, .shl_exact, .shr, .shr_exact,
+        .bit_and, .bit_or, .xor, .min, .max,
+        .cmp_eq, .cmp_neq, .cmp_gt, .cmp_gte, .cmp_lt, .cmp_lte,
+        => true,
+        else => false,
+    };
+}
+
+/// V74: bin_op 快照守卫下钻——操作数树找内存读节点；其根是未提升栈
+/// local（悬垂）或帧槽被用户写（穿越）→ 脏。深度超限保守拒绝。
+fn zAirMemReadDirty(sema: *Sema, ref: Air.Inst.Ref, depth: u32) CompileError!bool {
+    if (depth > 8) return true;
+    const ai = ref.toIndex() orelse return false;
+    const tags = sema.air_instructions.items(.tag);
+    switch (tags[@intFromEnum(ai)]) {
+        .load, .array_elem_val, .struct_field_val, .ptr_elem_val, .slice_elem_val => {
+            const rk = sema.zChainRootKind(ai);
+            if (rk == .stack_local) return true;
+            if (rk == .slot or rk == .derived) return sema.zUserStoreBetween(ai, sema.zMemRootId(ai));
+            return false;
+        },
+        else => {
+            if (!zAirIsBinExprTag(tags[@intFromEnum(ai)])) return false;
+            const bd = sema.air_instructions.items(.data)[@intFromEnum(ai)].bin_op;
+            return (try sema.zAirMemReadDirty(bd.lhs, depth + 1)) or (try sema.zAirMemReadDirty(bd.rhs, depth + 1));
+        },
+    }
+}
 fn zIsValueTransformUnOp(tag: Air.Inst.Tag) bool {
     return switch (tag) {
         .bitcast, .trunc, .intcast, .intcast_safe, .fpext, .fptrunc,
@@ -8502,14 +8682,11 @@ fn zPromoteConstSnapshotRead(
     const smap = zcu.z_fn_snapshot_reads.getPtr(@intFromEnum(self_fn_tracked)) orelse return false;
     const pj = smap.get(@intFromEnum(vc_inst)) orelse return false;
     const x = sema.code.instructions.items(.data)[@intFromEnum(vc_inst)].un_node.operand.toIndex() orelse {
-        if (std.posix.getenv("Z_CO_SNAPDIAG") != null) std.debug.print("SNAPDIAG snap-promote: vc operand not index\n", .{});
         return false;
     };
     const val_ref = sema.inst_map.get(x) orelse {
-        if (std.posix.getenv("Z_CO_SNAPDIAG") != null) std.debug.print("SNAPDIAG snap-promote: no inst_map for operand\n", .{});
         return false;
     };
-    if (std.posix.getenv("Z_CO_SNAPDIAG") != null) std.debug.print("SNAPDIAG snap-promote HIT pj={d} val=%{d}\n", .{ pj, @intFromEnum(val_ref.toIndex().?) });
     const src = block.nodeOffset(sema.code.instructions.items(.data)[@intFromEnum(vc_inst)].un_node.src_node);
     const slot = try sema.deriveZResultSlotPtr(block, src, pj);
     try sema.storePtr2(block, src, slot, src, val_ref, src, .store);
