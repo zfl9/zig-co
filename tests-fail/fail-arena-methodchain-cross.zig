@@ -1,7 +1,9 @@
-// error: value computed before the suspend point would be lost on resume
-// 【拒绝边界（V74 确立）】ArenaAllocator 方法链（arena.allocator().alloc）
-// 的中间值跨挂起——var arena 显式类型 lift 也不够（链上 allocator()
-// 中间值无槽可落）。改写路径：arena 放 main 侧传入，或改用 gpa 直分。
+// error: 值域跨越两缺口（V81 定性）：① 方法链中间值（arena.allocator()
+//        的返回值）无 const 绑定无槽可落——提升机制只收 `const x = call`
+//        形态；② 链尾 alloc 是泛型方法（Allocator.alloc 泛型实例化）——
+//        scan 期类型推导需执行泛型 call，闭包上下文未建立（V80
+//        closure_get 空 captures panic 实证，同 fail-generic-method-
+//        const-bind 族）。改写路径：arena 放 main 侧传入，或改用 gpa 直分。
 // 【tests-bug】SYM-ZERO 复发（同族）：arena.allocator().alloc() 泛型
 // 方法调用 + slice 写跨段 → 分析失败 → symtab assert 崩（idx=1947）。
 // 期望终态: 正常 42 或优雅拒绝。

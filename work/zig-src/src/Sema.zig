@@ -2697,7 +2697,8 @@ fn scanZCallPromotions(
                     // zSnapDestTy 双路径解算（此前 toIndex null 静默跳过 →
                     // 基础类型 local 全部漏登记 → 快照提升不生效）。
                     const inst_data = sema2.code.instructions.items(.data)[@intFromEnum(zinst)].un_node;
-                    if (zSnapDestTy(sema2, ctx2.block, inst_data.operand)) |t| {
+                    const alloc_reg = zSnapDestTy(sema2, ctx2.block, inst_data.operand);
+                    if (alloc_reg) |t| {
                         if (t.isGenericPoison()) return;
                         if (t.comptimeOnlySema(ctx2.pt) catch true) return;
                         try ctx2.alloc_tys.put(sema2.gpa, @intFromEnum(zinst), t.toIntern());
@@ -2886,9 +2887,20 @@ fn scanZCallPromotions(
                             },
                             .field => |fname| {
                                 while (ty.zigTypeTag(ctx2.zcu) == .@"optional") ty = ty.childType(ctx2.zcu);
-                                if (ty.zigTypeTag(ctx2.zcu) != .@"struct") return;
+                                if (ty.zigTypeTag(ctx2.zcu) != .@"struct") {
+                                    return;
+                                }
                                 const st = ctx2.zcu.typeToStruct(ty) orelse return;
-                                const idx = st.nameIndex(&ctx2.zcu.intern_pool, fname) orelse return;
+                                const idx = st.nameIndex(&ctx2.zcu.intern_pool, fname) orelse blk: {
+                                    // V81: 字段名表 lazy——scan 期（声明期）
+                                    // 字段未 resolve（packed struct 实证）。
+                                    // 声明期可解类型（具体字段）→ resolveFields
+                                    // 后重查；仍 null（真不可解）→ 保守放弃。
+                                    ty.resolveFields(ctx2.pt) catch return;
+                                    break :blk st.nameIndex(&ctx2.zcu.intern_pool, fname) orelse {
+                                        return;
+                                    };
+                                };
                                 const fts = st.field_types.get(&ctx2.zcu.intern_pool);
                                 if (idx >= fts.len) return;
                                 ty = .fromInterned(fts[idx]);
@@ -5944,6 +5956,19 @@ fn zDependentSnapshotDirtyFull(sema: *Sema, zir_inst: Zir.Inst.Index) CompileErr
     const ct0 = tags0[@intFromEnum(ai0)];
     if (zIsValueTransformUnOp(ct0) or ct0 == .@"try" or ct0 == .try_cold) {
         const rk = sema.zChainRootKind(ai0);
+        // V81: 地址取值特判——@intFromPtr 的 AIR = bitcast(usize←指针)。
+        // 源链是【纯地址派生】（帧内槽指针，无内存读）→ 取的是槽【地址】
+        // 非槽【内容】：帧内存跨挂起持久、地址恒定，用户写穿越只改内容
+        // 不改地址 → 写穿越判据不适用 → 放行。（int-ptr-roundtrip 误杀
+        // 根治：rk=derived 但 zMemRootId 对派生链判 unknown → 全扫误把
+        // p 的初始化写当成对 x 槽的穿越写。stack_local 根的地址跨段悬垂，
+        // 仍落原判据拒绝。）
+        if (ct0 == .bitcast and (rk == .slot or rk == .derived)) {
+            const src_ref = sema.air_instructions.items(.data)[@intFromEnum(ai0)].ty_op.operand;
+            if (sema.typeOf(src_ref).zigTypeTag(sema.pt.zcu) == .pointer) {
+                return false;
+            }
+        }
         // stack_local：未提升栈 local 的读随段消亡，重放读必悬垂 → 一律拒。
         // slot：帧槽有 reload/重放承载，只有当槽被【用户写】污染（绑定时刻
         // 快照会被当前值覆盖穿越）才拒；无写的 z_call 结果槽（try z_call
@@ -6020,6 +6045,7 @@ fn zAirMemReadDirty(sema: *Sema, ref: Air.Inst.Ref, depth: u32) CompileError!boo
     if (depth > 8) return true;
     const ai = ref.toIndex() orelse return false;
     const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
     switch (tags[@intFromEnum(ai)]) {
         .load, .array_elem_val, .struct_field_val, .ptr_elem_val, .slice_elem_val => {
             const rk = sema.zChainRootKind(ai);
@@ -6028,6 +6054,21 @@ fn zAirMemReadDirty(sema: *Sema, ref: Air.Inst.Ref, depth: u32) CompileError!boo
             return false;
         },
         else => {
+            // V81: 值变换单目（bitcast/trunc/intcast 等）继续下钻——
+            // packed 位字段读链 load→bitcast→shr→trunc 的变换节点不能
+            // 断链（断链判 false → 重放静默错值：fail-packed-field
+            // p.b 读到写后值 4 实证）。快照红线：绝不静默重算错值。
+            switch (tags[@intFromEnum(ai)]) {
+                .bitcast, .trunc, .intcast, .intcast_safe, .fpext, .fptrunc,
+                .optional_payload, .unwrap_errunion_payload, .unwrap_errunion_err,
+                .not, .float_from_int, .get_union_tag, .addrspace_cast,
+                .byte_swap, .bit_reverse, .abs, .clz, .ctz, .popcount,
+                => {
+                    const op = datas[@intFromEnum(ai)].ty_op.operand;
+                    return (try sema.zAirMemReadDirty(op, depth + 1));
+                },
+                else => {},
+            }
             if (!zAirIsBinExprTag(tags[@intFromEnum(ai)])) return false;
             const bd = sema.air_instructions.items(.data)[@intFromEnum(ai)].bin_op;
             return (try sema.zAirMemReadDirty(bd.lhs, depth + 1)) or (try sema.zAirMemReadDirty(bd.rhs, depth + 1));

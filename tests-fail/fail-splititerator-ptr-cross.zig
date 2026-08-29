@@ -1,7 +1,8 @@
-// error: local variable of type ... is not stored in the task frame
-// 【拒绝边界（V74 确立）】splitScalar 迭代器指针形态跨挂起——迭代器
-// 内部指针指向栈扫描状态，无法帧槽化。改写路径：collect 到 slice 后
-// 跨段遍历。
+// error: 局部变量类型 = 泛型实例（SplitIterator(u8,…)）——声明期帧
+//        合成时类型不可解：var it 的帧槽化需声明期求值 splitScalar call
+//        （泛型实例化），闭包上下文未建立（V80 泛型族实证，同
+//        fail-generic-method-const-bind）→ 局部无法帧化 → 拒绝。
+//        改写路径：collect 到 slice 后跨段遍历（slice 是具体类型可帧化）。
 // 【tests-bug】SYM-ZERO 复发（同族）：std.mem.splitScalar 泛型迭代器
 // + it.next() 方法调用跨段 → 分析失败 → symtab assert 崩（idx=1947）。
 // 期望终态: 正常 16 或优雅拒绝。
