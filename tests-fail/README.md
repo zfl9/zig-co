@@ -14,17 +14,15 @@ ABORT（0 容忍）。
 （根因推导、可行性评估、替代方案）。「期待」由文件自身携带，不依赖
 目录名语义。
 
-## 当前定性表（9 项）
+## 当前定性表（7 项）
 
-### 设计如此守卫（6 项）——架构限制，替代方案已写入文件注释
+### 设计如此守卫（4 项）——架构限制，替代方案已写入文件注释
 
 | 用例 | 拒绝原因 | 性质 |
 |---|---|---|
 | `fail-spawn-not-zfn.zig` | @spawn 目标必须是 z_fn（普通函数无帧类型，无法合成 Task 帧） | 语义守卫 |
 | `fail-task-in-plain-fn.zig` | @task 只能在 z_fn 内使用 | 语义守卫 |
 | `fail-yield-in-plain-fn.zig` | @yield 只能在 z_fn 内使用 | 语义守卫 |
-| `fail-zfn-comptime-param.zig` | comptime 值参数：@resume 重入无法提供编译期参数值（替代：运行时参数 + 调用点常量） | 重入机制约束 |
-| `fail-zfn-generic-param.zig` | 泛型 z_fn：frame 声明期合成、泛型类型声明期不可布局 | 帧合成约束 |
 | `fail-zfn-recursive.zig` | 递归 z_fn：frame 自引用 = 无限大小递归类型，声明期无法合成 | 帧合成约束 |
 
 ### 终态拒绝（1 项）
@@ -40,14 +38,19 @@ ABORT（0 容忍）。
 | `fail-generic-method-const-bind.zig` | 泛型实例 obj（Wrap(u32).get()）结果提升需 scan 期执行泛型实例化 call——分析前扫描闭包上下文未建立（closure_get 读空 captures panic，V80 实证） | 扫描期执行环境约束（非泛型方法已转正 tests/plain-method-const-cross；改善方向：两阶段槽类型回填） |
 | `fail-alloc-free-cross.zig` | 同上（Allocator.alloc/free 泛型方法 + try 包裹收集窗口未命中双缺口） | 同上 |
 
-> V80/V81 转正记录：`fail-comptime-len-array` →
+> V80/V81/V82 转正记录：`fail-comptime-len-array` →
 > tests/comptime-len-array-cross（zirLenLazy block_comptime 官方求值）；
 > `fail-union-switch-const-bind` → tests/union-switch-const-bind
 > （switch_block 重放 + operand 窄守卫）；`fail-int-ptr-roundtrip` →
 > tests/int-ptr-roundtrip-cross（地址取值特判——帧内派生槽地址跨段恒定，
 > 写穿越判据不适用）；`fail-packed-field-cross` →
 > tests/packed-field-snapshot-cross（scan 期 resolveFields 补字段名表
-> lazy + zAirMemReadDirty 补值变换下钻防断链静默错值）。
+> lazy + zAirMemReadDirty 补值变换下钻防断链静默错值）；
+> V82 Phase 3 泛型族根治：`fail-zfn-generic-param` →
+> tests/zfn-generic-param-cross、`fail-zfn-comptime-param` →
+> tests/zfn-comptime-param-cross（spawn 点实例化：comptime 实参求值
+> 固化 → getFuncInstanceZFn（z_fn M1 ABI 专用变体）→ 实例帧合成
+> 全序列 → @resume 重入走实例 func，comptime 参数已固化无需再提供）。
 > 早期边界（arena-methodchain / splititerator-ptr / int-ptr-roundtrip /
 > comptime-len-array / generic-method / alloc-free）的定性注释见各文件头。
 

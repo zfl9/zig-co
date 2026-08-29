@@ -1884,8 +1884,17 @@ fn scanZCallTargets(
     // 当前正在声明的 z_fn 的名字（sema.owner 即该 decl 的 nav）——用于
     // 直接自递归前置拦截（必须在 zirDeclVal 触发自身 decl 分析**之前**，
     // 否则通用 "dependency loop detected" 先爆，诊断信息不可读）。
-    const self_nav = sema.owner.unwrap().nav_val;
-    const self_name = ip.getNav(self_nav).name.toSlice(ip);
+    // V82 3b: 自递归名字从 owner kind 判定——声明期合成（owner=nav_val）
+    // 取 decl 名；实例化路径（owner=func，spawn 调用）取不到（泛型自递
+    // 归本就不支持，退化为空名即可）。
+    const self_nav: ?InternPool.Nav.Index = switch (sema.owner.unwrap()) {
+        .nav_val => |nav| nav,
+        else => null,
+    };
+    const self_name: []const u8 = if (self_nav == null)
+        ""
+    else
+        ip.getNav(self_nav.?).name.toSlice(ip);
 
     const Ctx = struct {
         block: *Block,
@@ -11399,6 +11408,216 @@ fn zirCall(
     return call_inst;
 }
 
+/// V82 3b: 泛型/comptime z_fn 的 spawn 点实例化 + 实例帧合成。
+/// 模板 body 永不分析（spawn/z_call 排队的是实例 body）。每个 spawn 点
+/// （实参组合）得到独立实例 func：comptime 实参固化为 comptime_args
+/// （@resume 重入无需再提供参数值——实例即帧），实例帧（params 槽
+/// 类型按实例参数求值、locals/promotions 按实例上下文 scan）注册在
+/// 实例 func_index 下。返回实例 func_index。
+fn zSpawnInstantiateGenericZFn(
+    sema: *Sema,
+    block: *Block,
+    inst: Zir.Inst.Index,
+    call_src: LazySrcLoc,
+    template_func_idx: InternPool.Index,
+    args_body: []const Zir.Inst.Index,
+    args_len: u32,
+) CompileError!InternPool.Index {
+    const pt = sema.pt;
+    const zcu = pt.zcu;
+    const ip = &zcu.intern_pool;
+    const gpa = sema.gpa;
+
+    const tpl_info = zcu.funcInfo(template_func_idx);
+    const tpl_fn_ty_info = zcu.typeToFunc(Type.fromInterned(tpl_info.ty)).?;
+    if (!tpl_fn_ty_info.is_generic) {
+        return sema.fail(block, call_src, "@spawn target is a task function but its frame type is missing (compiler bug in the z_fn registry)", .{});
+    }
+
+    // 模板 ZIR（可能跨文件）——zirCall 泛型分支同款解析
+    const tpl_resolved = tpl_info.zir_body_inst.resolveFull(ip) orelse return error.AnalysisFail;
+    const tpl_file = zcu.fileByIndex(tpl_resolved.file);
+    const tpl_zir = tpl_file.zir.?;
+    const tpl_fn_info = tpl_zir.getFnInfo(tpl_resolved.inst);
+    const param_body = tpl_fn_info.param_body;
+    // V82 3b: 有效参数 = param 家族前缀（param_block 的 body 尾部含
+    // func inst + break_inline，不是参数——getFnInfo 返回整块 body）。
+    // 同时记录各自在 param_body 里的索引（comptime_args 按全长索引）。
+    var param_insts: std.ArrayListUnmanaged(Zir.Inst.Index) = .empty;
+    defer param_insts.deinit(gpa);
+    var param_body_idx: std.ArrayListUnmanaged(usize) = .empty;
+    defer param_body_idx.deinit(gpa);
+    for (param_body, 0..) |pi, bi| {
+        switch (tpl_zir.instructions.items(.tag)[@intFromEnum(pi)]) {
+            .param, .param_comptime, .param_anytype, .param_anytype_comptime => {
+                try param_insts.append(gpa, pi);
+                try param_body_idx.append(gpa, bi);
+            },
+            else => break,
+        }
+    }
+    if (param_insts.items.len < 2) return error.AnalysisFail;
+    const user_params = param_insts.items.len - 2;
+    const user_args_len: usize = args_len - 1;
+    if (user_args_len != user_params) {
+        return sema.fail(block, call_src, "@spawn expected {d} argument(s), found {d}", .{ user_params, user_args_len });
+    }
+
+    const tpl_tags = tpl_zir.instructions.items(.tag);
+    const tpl_datas = tpl_zir.instructions.items(.data);
+    const tpl_body_inst: Zir.Inst.Index = tpl_resolved.inst;
+
+    // 1. comptime 实参求值（调用方上下文——args body 在调用方 ZIR）。
+    //    值固化进 comptime_args（zirCall 同款），ref 存实例 map
+    //    （param 类型 expr 引用 T 时 resolveInst 解析）。
+    var synth_map: InstMap = .{};
+    try synth_map.ensureSpaceForInstructions(gpa, param_body);
+    defer synth_map.deinit(gpa);
+
+    const comptime_args = try gpa.alloc(InternPool.Index, param_body.len);
+    @memset(comptime_args, .none);
+
+    for (param_insts.items[2..], param_body_idx.items[2..], 0..) |param_inst, bi, j| {
+        const ptag = tpl_tags[@intFromEnum(param_inst)];
+        const is_comptime_param = ptag == .param_comptime or ptag == .param_anytype_comptime;
+        if (!is_comptime_param) continue;
+        const body_start = @intFromEnum(args_body[j]);
+        const body_end = @intFromEnum(args_body[j + 1]);
+        const arg_body = args_body[body_start..body_end];
+        sema.inst_map.putAssumeCapacity(inst, Air.internedToRef(@as(InternPool.Index, .generic_poison_type)));
+        const arg_ref = try sema.resolveInlineBody(block, arg_body, inst);
+        const val = try sema.resolveValue(arg_ref) orelse {
+            return sema.fail(block, call_src, "@spawn of generic z_fn requires comptime-known arguments for 'comptime' parameters", .{});
+        };
+        comptime_args[bi] = val.toIntern();
+        synth_map.items[@intFromEnum(param_inst) - @intFromEnum(synth_map.start)] = arg_ref;
+    }
+
+    // 2. getFuncInstance——z_fn ABI：双隐式指针参数（模板同款，用户参数
+    //    不进 ABI 而入帧槽），comptime_args 覆盖全 param_body（comptime
+    //    参数固化，runtime 槽 .none）。bare_return_type = actor yield 信号。
+    const func_instance = try ip.getFuncInstanceZFn(gpa, pt.tid, .{
+        .param_types = try gpa.dupe(InternPool.Index, tpl_fn_ty_info.param_types.get(ip)),
+        .noalias_bits = 0,
+        .bare_return_type = tpl_fn_ty_info.return_type,
+        .is_noinline = tpl_fn_ty_info.is_noinline,
+        .inferred_error_set = false,
+        .generic_owner = template_func_idx,
+        .comptime_args = comptime_args,
+    });
+
+    // 3. 实例上下文：切 code/inst_map 到模板 ZIR + 实例 map；param 类型
+    //    expr（如 []const T）的 T 从 map 解析——泛型依赖类型在实例化点
+    //    变为具体类型（这正是“先 comptime 评估，再 lower 为普通 fn”）。  
+    const tpl_nav = ip.getNav(tpl_info.owner_nav);
+    var synth_block: Block = .{
+        .parent = null,
+        .sema = sema,
+        .namespace = tpl_nav.analysis.?.namespace,
+        .instructions = .{},
+        .inlining = null,
+        .comptime_reason = null,
+        .src_base_inst = tpl_nav.analysis.?.zir_index,
+        .type_name_ctx = tpl_nav.fqn,
+    };
+    defer synth_block.instructions.deinit(gpa);
+
+    const old_code = sema.code;
+    const old_inst_map = sema.inst_map;
+    defer {
+        sema.code = old_code;
+        sema.inst_map = old_inst_map;
+    }
+    sema.code = tpl_zir;
+    sema.inst_map = synth_map;
+
+    // 用户参数类型（实例求值）——frame params 槽类型之源
+    const user_param_tys = try gpa.alloc(InternPool.Index, user_params);
+    var slot_tys: std.ArrayListUnmanaged(InternPool.Index) = .empty;
+    const tpl_func_src_node = tpl_datas[@intFromEnum(tpl_body_inst)].pl_node.src_node;
+    for (param_insts.items[2..], 0..) |param_inst, j| {
+        const ptag = tpl_tags[@intFromEnum(param_inst)];
+        var p_ty: Type = undefined;
+        switch (ptag) {
+            .param_anytype_comptime => {
+                // anytype comptime：类型 = 实参类型
+                p_ty = sema.typeOf(synth_map.get(param_inst).?);
+            },
+            .param, .param_comptime => {
+                const pl_tok = tpl_datas[@intFromEnum(param_inst)].pl_tok;
+                const pe = tpl_zir.extraData(Zir.Inst.Param, pl_tok.payload_index);
+                // V82 3b: is_generic（后参类型引用前参，AstGen 恒标）不拒收——
+                // 实例化语义正是此时解析：synth_map 已预填 comptime 实参
+                // （T→u8），类型表达式在此变为具体（与原生 analyzeArg 同构）。
+                // 仅拒收无类型 body（anytype runtime 变体）。
+                if (pe.data.type.body_len == 0) return error.AnalysisFail;
+                const param_src = synth_block.src(.{ .fn_proto_param = .{
+                    .fn_proto_node_offset = tpl_func_src_node,
+                    .param_index = @intCast(j),
+                } });
+                const ty_body = tpl_zir.bodySlice(pe.end, pe.data.type.body_len);
+                const ty_ref = try sema.resolveInlineBody(&synth_block, ty_body, param_inst);
+                p_ty = try sema.analyzeAsType(&synth_block, param_src, ty_ref);
+            },
+            else => return error.AnalysisFail,
+        }
+        if (p_ty.isGenericPoison()) {
+            return sema.fail(block, call_src, "@spawn: z_fn parameter type resolved to generic poison (compiler bug in z_fn instantiation)", .{});
+        }
+        user_param_tys[j] = p_ty.toIntern();
+        if (!(p_ty.comptimeOnlySema(pt) catch false)) {
+            try slot_tys.append(gpa, p_ty.toIntern());
+        }
+    }
+
+    // 4. 实例帧合成——声明期同款序列（scan 三件套 + synthesize + 注册表），
+    //    全部在实例上下文执行（comptime args 可解析）。z_call 泛型目标
+    //    暂不支持（scanZCallTargets 内查帧 miss 会友好 fail）。
+    const z_user_ret_ty_ip = zcu.z_fn_user_ret_ty.get(@intFromEnum(tpl_info.zir_body_inst)) orelse {
+        return sema.fail(block, call_src, "@spawn target is a normal function, not a task function (z_fn); declare it as 'z_fn' to make it spawnable", .{});
+    };
+    const child_frame_tys = try scanZCallTargets(sema, &synth_block, tpl_body_inst);
+    defer gpa.free(child_frame_tys);
+    const local_tys = try scanZFnLocals(sema, &synth_block, tpl_body_inst);
+    try zcu.z_fn_local_tys.put(gpa, @intFromEnum(func_instance), local_tys);
+    const promotions = try scanZCallPromotions(sema, &synth_block, tpl_body_inst);
+    try zcu.z_fn_promoted_tys.put(gpa, @intFromEnum(func_instance), promotions.tys);
+    try zcu.z_fn_promoted_zcalls.put(gpa, @intFromEnum(func_instance), promotions.indices);
+    if (promotions.plain_pjs.len != 0) {
+        var pmap: std.AutoHashMapUnmanaged(u32, u32) = .empty;
+        for (promotions.plain_pjs) |pp| try pmap.put(gpa, pp.zinst, pp.pj);
+        try zcu.z_fn_promoted_calls.put(gpa, @intFromEnum(func_instance), pmap);
+    }
+    if (promotions.snap_pjs.len != 0) {
+        var smap: std.AutoHashMapUnmanaged(u32, u32) = .empty;
+        for (promotions.snap_pjs) |sp| try smap.put(gpa, sp.zinst, sp.pj);
+        try zcu.z_fn_snapshot_reads.put(gpa, @intFromEnum(func_instance), smap);
+    }
+    try zcu.z_fn_user_param_tys.put(gpa, @intFromEnum(func_instance), user_param_tys);
+    const frame_ty = try synthesizeZFnFrameType(
+        sema,
+        &synth_block,
+        tpl_body_inst,
+        slot_tys.items,
+        z_user_ret_ty_ip,
+        child_frame_tys,
+        local_tys,
+        promotions.tys,
+    );
+    try zcu.z_fn_frame_ty.put(gpa, @intFromEnum(func_instance), frame_ty);
+    // 反查表：@resume 从帧类型找 actor（实例 func——重入无需再提供
+    // comptime 参数，已固化在实例里）。
+    try zcu.z_fn_frame_func.put(gpa, frame_ty, func_instance);
+    const bound_task_ty = try synthesizeBoundTaskType(sema, &synth_block, tpl_body_inst, frame_ty);
+    try zcu.z_bound_task_tys.put(gpa, bound_task_ty, {});
+    try zcu.z_fn_task_tys.put(gpa, @intFromEnum(func_instance), bound_task_ty);
+    if (zcu.z_any_task_ty == null) {
+        zcu.z_any_task_ty = try synthesizeAnyTaskType(sema, &synth_block, tpl_body_inst);
+    }
+
+    return func_instance;
+}
+
 /// `@spawn(allocator, callee, args)`: heap-allocate a root task frame via the
 /// provided std.mem.Allocator and run it to its first suspension point.
 /// Returns error{OutOfMemory}!*Task (a stable heap pointer — the frame is
@@ -11445,8 +11664,16 @@ fn zirZSpawn(
     // spawn 用例中 mid 的 body 从未 analyze → updateFunc 缺席 → 链接器
     // symtab 空名符号 assert 崩）。幂等（内部 func_body_analysis_queued
     // 去重），重复调用安全。
-    try zcu.ensureFuncBodyAnalysisQueued(func_idx);
-    const frame_ty_idx = zcu.z_fn_frame_ty.get(@intFromEnum(func_idx)) orelse
+    // V82 3b: args_body 提前构建——泛型 z_fn 模板的实例化需要从 args
+    // 提取 comptime 实参。非泛型（帧已注册）不走实例化。只排【实例】
+    // body（模板 body 永不分析——帧/槽信息都在实例上）。
+    const args_body: []const Zir.Inst.Index = @ptrCast(sema.code.extra[extra.end..]);
+    var target_func_idx = func_idx;
+    if (zcu.z_fn_frame_ty.get(@intFromEnum(func_idx)) == null) {
+        target_func_idx = try sema.zSpawnInstantiateGenericZFn(block, inst, call_src, func_idx, args_body, args_len);
+    }
+    try zcu.ensureFuncBodyAnalysisQueued(target_func_idx);
+    const frame_ty_idx = zcu.z_fn_frame_ty.get(@intFromEnum(target_func_idx)) orelse
         return sema.fail(block, target_src, "@spawn target is a normal function, not a task function (z_fn); declare it as 'z_fn' to make it spawnable", .{});
     const frame_ty = Type.fromInterned(frame_ty_idx);
     try frame_ty.resolveLayout(pt);
@@ -11457,7 +11684,7 @@ fn zirZSpawn(
     // （*@resume 的 isSynthesizedTaskPtrChild 识别失败 → "expects a task
     // handle" 误报；且 header 类型分裂破坏前缀位兼容）。@spawn 分配并返回
     // *@Task(f)；header 在此初始化（canceled/root_frame_ptr/actor_ptr）。
-    const task_ty_idx = zcu.z_fn_task_tys.get(@intFromEnum(func_idx)) orelse
+    const task_ty_idx = zcu.z_fn_task_tys.get(@intFromEnum(target_func_idx)) orelse
         return sema.fail(block, target_src, "@spawn target is a task function but its task type metadata is missing (compiler bug in the z_fn registry)", .{});
     const task_ty = Type.fromInterned(task_ty_idx);
     try task_ty.resolveLayout(pt);
@@ -11465,7 +11692,7 @@ fn zirZSpawn(
 
     // 2. Argument count check: args = [allocator, user args...].
     // M1: 用户参数类型从 z_fn_user_param_tys 取（fn type 已不含用户参数）。
-    const user_param_tys_entry = zcu.z_fn_user_param_tys.get(@intFromEnum(func_idx)) orelse
+    const user_param_tys_entry = zcu.z_fn_user_param_tys.get(@intFromEnum(target_func_idx)) orelse
         return sema.fail(block, target_src, "@spawn target is a task function but its parameter metadata is missing (compiler bug in the z_fn registry)", .{});
     const user_params = user_param_tys_entry.len;
     if (args_len != user_params + 1) {
@@ -11473,7 +11700,6 @@ fn zirZSpawn(
     }
 
     // 3. Analyze the allocator (arg body 0) — a runtime `mem.Allocator` value.
-    const args_body: []const Zir.Inst.Index = @ptrCast(sema.code.extra[extra.end..]);
     const alloc_body = blk: {
         const start = args_len;
         const end = @intFromEnum(args_body[0]);
@@ -11585,7 +11811,18 @@ fn zirZSpawn(
     // 先取函数地址（analyzeRef 对 func 值生成 nav 引用 *const fn），再
     // bitcast 成 *const anyopaque。不能直接 bitcast fn 类型的 comptime 常量：
     // x86_64 airBitCast 对非指针操作数调 abiSize 会撞 .func_type unreachable。
-    const actor_ref = try sema.analyzeRef(&else_block, call_src, func);
+    // V82 3b: actor 用实例 func（泛型模板 spawn 时 target_func_idx 是
+    // 实例化产物；非泛型两者相同）。actor_ptr 存实例地址，@resume 重入
+    // 无需再提供 comptime 参数（已固化在实例里）。
+    const actor_func_ref: Air.Inst.Ref = if (target_func_idx != func_idx)
+        Air.internedToRef(target_func_idx)
+    else
+        func;
+    const call_callee_ty: Type = if (target_func_idx != func_idx)
+        Type.fromInterned(zcu.funcInfo(target_func_idx).ty)
+    else
+        callee_ty;
+    const actor_ref = try sema.analyzeRef(&else_block, call_src, actor_func_ref);
     const actor_bit_idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
     try sema.air_instructions.append(gpa, .{
         .tag = .bitcast,
@@ -11658,7 +11895,7 @@ fn zirZSpawn(
         .src = call_src,
         .args = &first_args,
     } };
-    _ = try sema.analyzeCall(&else_block, func, callee_ty, callee_src, call_src, .auto, false, args_info, null, .call);
+    _ = try sema.analyzeCall(&else_block, actor_func_ref, call_callee_ty, callee_src, call_src, .auto, false, args_info, null, .call);
 
     // Wrap the task pointer (typed *@Task(f)) into the result error union.
     const wrapped_payload = try else_block.addTyOp(.wrap_errunion_payload, eu_ty, task_ptr);
@@ -14730,10 +14967,16 @@ fn funcCommon(
         );
     }
 
+    // V82 3b: z_fn 的 fn type 只含双隐式指针参数（effective_param_tys），
+    // comptime/noalias 位按源参数索引计算，与 effective 参数错位——清零
+    // （双隐式参数无 comptime/noalias）。泛型性由 is_generic 标记保留
+    // （getFuncType 无位/泛型一致性断言，is_generic=true + 具体 params 合法）。
+    const z_fn_ty_comptime_bits: u32 = if (is_z_fn) 0 else comptime_bits;
+    const z_fn_ty_noalias_bits: u32 = if (is_z_fn) 0 else noalias_bits;
     const func_ty = try ip.getFuncType(gpa, pt.tid, .{
         .param_types = effective_param_tys,
-        .noalias_bits = noalias_bits,
-        .comptime_bits = comptime_bits,
+        .noalias_bits = z_fn_ty_noalias_bits,
+        .comptime_bits = z_fn_ty_comptime_bits,
         .return_type = bare_return_type.toIntern(),
         .cc = cc,
         .is_var_args = var_args,
@@ -14756,38 +14999,13 @@ fn funcCommon(
 
         // z_fn: synthesize the frame type now (declaration analysis time), so
         // that @spawn / z_call can look it up when analyzing calls.
+        // V82 3b: 泛型/comptime z_fn 的帧合成推迟到 spawn 点实例化
+        // （zInstantiateGenericZFn——comptime 实参从 spawn args 提取固化，
+        // 实例帧按实例合成并注册）。模板只保留身份标记（z_fn_user_ret_ty，
+        // body inst key，zirFuncCommon 前 put）；模板 body 永不分析（
+        // spawn/z_call 排队的是实例 body）。非泛型 z_fn 声明期合成不变。
         if (is_z_fn) {
-            // Any comptime parameter (value or type) makes the function
-            // generic and cannot be resumed: @resume re-enters the actor by
-            // re-instantiating the generic function, which needs the
-            // comptime parameter value as a compile-time-known quantity at
-            // the resume point. The frame slot holds a *runtime* value, so
-            // the re-instantiation violates analyzeCall's comptime-arg
-            // invariant (assert(!declared_comptime)) — a compiler panic.
-            // Reject at declaration time with a friendly error; the caller
-            // should use a runtime parameter and pass the compile-time
-            // constant at the call site instead.
-            // V66 报错质量：type 参数与 comptime 值参数分开说——旧逻辑
-            // `comptime T: type` 也落进 "comptime parameters" 消息，用户
-            // 看不到泛型才是根因。
-            for (param_types[1..]) |p_ty| {
-                if (Type.fromInterned(p_ty).zigTypeTag(zcu) == .type) {
-                    return sema.fail(block, func_src, "z_fn with a type parameter is not supported yet: each choice of the type parameter needs its own frame type, which requires spawn-time monomorphization; declare a separate concrete z_fn per type for now", .{});
-                }
-            }
-            if (comptime_bits != 0) {
-                return sema.fail(block, func_src, "z_fn with comptime parameters is not supported: @resume re-enters the actor by re-instantiating the function, and a comptime parameter value cannot be provided at the resume point (frame slots hold runtime values); take it as a runtime parameter instead", .{});
-            }
-            // Generic/comptime-dependent params: the frame is synthesized at
-            // declaration time, but a comptime-dependent parameter type is
-            // generic poison until instantiation — it has no layout yet, and
-            // resolveStructLayout would hit abiSize(generic_poison) panic.
-            // Reject at declaration time (friendly error) instead.
-            for (param_types[1..]) |p_ty| {
-                if (Type.fromInterned(p_ty).isGenericPoison()) {
-                    return sema.fail(block, func_src, "z_fn with comptime-dependent (generic) parameters is not supported yet: the frame type is synthesized at declaration time, and a comptime-dependent parameter type (e.g. []const T) has no layout until instantiation", .{});
-                }
-            }
+            if (!is_generic) {
             const z_user_ret = z_user_ret_ty.toIntern();
             // V82 3a: 注册表 key 从 fn_tracked（body inst，泛型实例与模板
             // 共享）改为 func_index（实例级）——非泛型 1:1 行为不变；泛型
@@ -14865,6 +15083,7 @@ fn funcCommon(
             if (zcu.z_any_task_ty == null) {
                 zcu.z_any_task_ty = try synthesizeAnyTaskType(sema, block, func_inst);
             }
+            } // if (!is_generic) — V82 3b 泛型模板跳过声明期合成
         }
         return finishFunc(
             sema,
@@ -24957,12 +25176,18 @@ fn zDeriveParamPtr(sema: *Sema, block: *Block, src: LazySrcLoc, i: u32) CompileE
 /// （0x20(%rdx) 铁证：恢复段直入读 arg 的版本化/跨调用保存槽=残留/0）。
 pub fn zReloadUserParams(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!void {
     if (sema.z_param_insts.items.len == 0) return;
-    for (sema.z_param_insts.items, 0..) |inst, i| {
+    // V82 3b: 槽序对齐 spawn promotion——comptime-only 参数（如 type）
+    // 无帧槽，跳过且不占槽号；其 inst_map 保留 comptime_args 常量预填
+    // （泛型实例 body 分析时类型 expr 仍可解）。
+    var slot: u32 = 0;
+    for (sema.z_param_insts.items) |inst| {
         const arg = sema.inst_map.get(inst) orelse continue;
         const arg_ty = sema.typeOf(arg);
-        const p_ptr = try sema.zDeriveParamPtr(block, src, @intCast(i));
+        if (arg_ty.comptimeOnlySema(sema.pt) catch false) continue;
+        const p_ptr = try sema.zDeriveParamPtr(block, src, slot);
         const val = try block.addTyOp(.load, arg_ty, p_ptr);
         sema.zPutInstMap(inst, val);
+        slot += 1;
     }
 }
 

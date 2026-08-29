@@ -2311,7 +2311,9 @@ fn genMainBody(
             };
             defer zir_param_index += 1;
 
-            if (comptime_args.len > 0) switch (comptime_args.get(ip)[zir_param_index]) {
+            // V82 3b: comptime_args 覆盖全 param_body（含尾部 func/break），
+            // 此处只遍历 param 前缀，界内读取。
+            if (comptime_args.len > 0 and zir_param_index < comptime_args.len) switch (comptime_args.get(ip)[zir_param_index]) {
                 .none => {},
                 else => |comptime_arg| {
                     try cg.mir_locals.append(cg.gpa, .{ .name = name, .type = ip.typeOf(comptime_arg) });

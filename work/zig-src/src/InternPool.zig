@@ -9644,6 +9644,83 @@ pub fn getFuncInstance(
     return gop.put();
 }
 
+/// V82 3b: z_fn 泛型实例——z_fn 的 M1 ABI（fn ty 只含双隐式指针参数，
+/// 用户参数在帧里）与 getFuncInstance 的不变量（comptime_args.len ==
+/// generic_owner 的 param 数）冲突——去 assert，comptime_args 按
+/// param_body 全长（analyzeFnBodyInner 预填语义不变）。其余同
+/// getFuncInstance 非 IES 路径。
+pub fn getFuncInstanceZFn(
+    ip: *InternPool,
+    gpa: Allocator,
+    tid: Zcu.PerThread.Id,
+    arg: GetFuncInstanceKey,
+) Allocator.Error!Index {
+    const generic_owner = unwrapCoercedFunc(ip, arg.generic_owner);
+    const generic_owner_ty = ip.indexToKey(ip.funcDeclInfo(generic_owner).ty).func_type;
+
+    const func_ty = try ip.getFuncType(gpa, tid, .{
+        .param_types = arg.param_types,
+        .return_type = arg.bare_return_type,
+        .noalias_bits = arg.noalias_bits,
+        .cc = generic_owner_ty.cc,
+        .is_noinline = arg.is_noinline,
+    });
+
+    const local = ip.getLocal(tid);
+    const items = local.getMutableItems(gpa);
+    const extra = local.getMutableExtra(gpa);
+    try extra.ensureUnusedCapacity(@typeInfo(Tag.FuncInstance).@"struct".fields.len +
+        arg.comptime_args.len);
+
+    const prev_extra_len = extra.mutate.len;
+    errdefer extra.mutate.len = prev_extra_len;
+
+    const func_extra_index = addExtraAssumeCapacity(extra, Tag.FuncInstance{
+        .analysis = .{
+            .is_analyzed = false,
+            .branch_hint = .none,
+            .is_noinline = arg.is_noinline,
+            .has_error_trace = false,
+            .inferred_error_set = false,
+            .disable_instrumentation = false,
+            .disable_intrinsics = false,
+        },
+        // This is populated after we create the Nav below. It is not read
+        // by equality or hashing functions.
+        .owner_nav = undefined,
+        .ty = func_ty,
+        .branch_quota = 0,
+        .generic_owner = generic_owner,
+    });
+    extra.appendSliceAssumeCapacity(.{@ptrCast(arg.comptime_args)});
+
+    var gop = try ip.getOrPutKey(gpa, tid, .{
+        .func = ip.extraFuncInstance(tid, extra.list.*, func_extra_index),
+    });
+    defer gop.deinit();
+    if (gop == .existing) {
+        extra.mutate.len = prev_extra_len;
+        return gop.existing;
+    }
+
+    const func_index = Index.Unwrapped.wrap(.{ .tid = tid, .index = items.mutate.len }, ip);
+    try items.append(.{
+        .tag = .func_instance,
+        .data = func_extra_index,
+    });
+    errdefer items.mutate.len -= 1;
+    try finishFuncInstance(
+        ip,
+        gpa,
+        tid,
+        extra,
+        generic_owner,
+        func_index,
+        func_extra_index,
+    );
+    return gop.put();
+}
+
 /// This function exists separately than `getFuncInstance` because it needs to
 /// create 4 new items in the InternPool atomically before it can look for an
 /// existing item in the map.
