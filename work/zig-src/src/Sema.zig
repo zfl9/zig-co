@@ -2233,6 +2233,15 @@ fn zCallResultTy(sema: *Sema, block: *Block, alloc_zir: Zir.Inst.Index, vinst: Z
     // local's type is then the *payload* type.
     var call_inst = vinst;
     var unwrap_payload = false;
+    // V82-3d: `const p = try alloc2.alloc(...)`——init 是 try(call) 形态。
+    // 剥 try 得 call（field_call/call），置解包标记（try 解开 error
+    // union，local 类型 = payload）。
+    if (tags[@intFromEnum(vinst)] == .@"try") {
+        const td = code.instructions.items(.data)[@intFromEnum(vinst)].pl_node;
+        const te = code.extraData(Zir.Inst.Try, td.payload_index);
+        call_inst = te.data.operand.toIndex() orelse return null;
+        unwrap_payload = true;
+    }
     // B2: `catch |err| switch(err){...}` 包装（switch_block_err_union 操作数
     // = z_call）：local 类型 = 调用错误联合的载荷类型。non_err prong 的
     // err_union_payload_unsafe 即解包证据（fail-catch-errswitch-cross）。
@@ -2271,6 +2280,16 @@ fn zCallResultTy(sema: *Sema, block: *Block, alloc_zir: Zir.Inst.Index, vinst: Z
         }
         call_inst = found_call orelse return null;
         if (!unwrap_payload) return null;
+    }
+    if (tags[@intFromEnum(call_inst)] == .field_call) {
+        // V82-3d: field_call（alloc2.alloc 等泛型方法）——extra 布局不同，
+        // 直接走 plainCallRetTy（obj 链推导 + 方法 ret ty 反查）。
+        const ft = sema.plainCallRetTy(block, call_inst) orelse return null;
+        if (unwrap_payload) {
+            if (ft.zigTypeTag(sema.pt.zcu) != .error_union) return null;
+            return ft.errorUnionPayload(sema.pt.zcu);
+        }
+        return ft;
     }
     if (tags[@intFromEnum(call_inst)] != .call) return null;
     const inst_data = code.instructions.items(.data)[@intFromEnum(call_inst)].pl_node;
@@ -2655,7 +2674,7 @@ fn scanZCallPromotions(
                     if (modifier == .auto or modifier == .never_tail or modifier == .always_inline) {
                         const call_ref = zinst.toRef();
                         var j: u32 = @intFromEnum(zinst);
-                        const jend: u32 = @min(@as(u32, @intCast(ctx2.tags.len)), j + 8);
+                        const jend: u32 = @min(@as(u32, @intCast(ctx2.tags.len)), j + 16);
                         while (j < jend) : (j += 1) {
                             if (ctx2.tags[j] == .validate_const) {
                                 const ud = ctx2.datas[j].un_node;
@@ -3313,11 +3332,105 @@ fn plainCallRetTy(sema: *Sema, block: *Block, call_inst: Zir.Inst.Index) ?Type {
 /// alloc（值 obj，p14 `var c` 的 c.get()）；decl_val（全局对象）。指针
 /// obj（`pc.get()`，self:*T）先解一层 child。推导失败返回 null（保守
 /// 放弃提升 → 维持现状：守卫 REJECT），绝不发射 AIR 或改变扫描状态。
-fn fieldCallRetTy(sema: *Sema, block: *Block, call_inst: Zir.Inst.Index) ?Type {
+/// V82-3d: field_call obj 类型推导（递归）。obj_ptr 是对象【值 ref】，
+/// 非类型表达式——按值指令 tag 分派：alloc/make_ptr_const（const local
+/// 显式类型）→ zSnapDestTy；param（参数）→ 单 ref 走 zSnapDestTy、多
+/// inst body（std.mem.Allocator 形态）走 resolveGenericBody 求值器；
+/// ref/ref_const（alloc2.alloc——参数取引用）→ 剥 ref 递归。失败 → null
+/// （守卫兜底，优雅拒绝）。
+fn zFieldCallObjTy(
+    sema: *Sema,
+    block: *Block,
+    call_inst: Zir.Inst.Index,
+    inst_data: @FieldType(Zir.Inst.Data, "pl_node"),
+    obj_ref: Zir.Inst.Ref,
+) ?Type {
     const code = sema.code;
     const tags = code.instructions.items(.tag);
     const datas = code.instructions.items(.data);
-    const inst_data = datas[@intFromEnum(call_inst)].pl_node;
+    const zcu = sema.pt.zcu;
+    const oi = obj_ref.toIndex() orelse {
+        return null;
+    };
+    switch (tags[@intFromEnum(oi)]) {
+        .resolve_inferred_alloc => {
+            const ai = datas[@intFromEnum(oi)].un_node.operand.toIndex() orelse return null;
+            return sema.zInferredLiftTy(block, ai) orelse {
+                return null;
+            };
+        },
+        .alloc, .alloc_mut, .alloc_comptime_mut => {
+            return sema.zInferredLiftTy(block, oi) orelse {
+                return null;
+            };
+        },
+        .make_ptr_const => {
+            // V80: const local（`const w: T = ...`）——AstGen 形态
+            // alloc(type_ref) + make_ptr_const(alloc)，obj 引用 =
+            // make_ptr_const。类型 ref 统一走 zSnapDestTy（inst →
+            // zirTypeInstLazy：interned/decl_val 惰性读，block_comptime
+            // 泛型实例化 call 走 B3 执行门——V82-3b 后 scan 期闭包上下
+            // 文已完整（p10a 实证 var it: Wrap(u32) 同路径成功）；失败
+            // 保守拒绝。
+            const ai = datas[@intFromEnum(oi)].un_node.operand.toIndex() orelse return null;
+            const atag = tags[@intFromEnum(ai)];
+            if (atag != .alloc and atag != .alloc_mut and atag != .alloc_comptime_mut) return null;
+            const ty_ref = datas[@intFromEnum(ai)].un_node.operand;
+            return sema.zSnapDestTy(block, ty_ref) orelse {
+                return null;
+            };
+        },
+        .param, .param_comptime => {
+            // V80: 参数 obj（alloc2.alloc(...)——Allocator 参数的方法
+            // 调用）。单 ref 类型 body 走 zSnapDestTy（V74 先例：
+            // interned/decl_val 双路径）；多 inst body（decl_val+
+            // field_val 链——std.mem.Allocator 形态）走 body 求值器
+            // （resolveGenericBody，官方类型表达式语义：decl_val +
+            // 逐级 field_val）；is_generic 保守拒绝。失败→null（守卫
+            // 兜底）。
+            const itd = datas[@intFromEnum(oi)].pl_tok;
+            const pe = code.extraData(Zir.Inst.Param, itd.payload_index);
+            if (pe.data.type.is_generic or pe.data.type.body_len == 0) return null;
+            const ret_ty_src = block.src(.{ .node_offset_fn_type_ret_ty = inst_data.src_node });
+            if (pe.data.type.body_len == 1) {
+                const ty_ref: Zir.Inst.Ref = @enumFromInt(code.extra[pe.end]);
+                return sema.zSnapDestTy(block, ty_ref) orelse {
+                    return null;
+                };
+            }
+            var child_block = block.makeSubBlock();
+            defer child_block.instructions.deinit(sema.gpa);
+            const tbody = code.bodySlice(pe.end, pe.data.type.body_len);
+            const tval = sema.resolveGenericBody(&child_block, ret_ty_src, tbody, oi, .type, .{ .simple = .function_ret_ty }) catch return null;
+            const tty = tval.toType();
+            if (tty.isGenericPoison()) return null;
+            return tty;
+        },
+        .ref => {
+            // `alloc2.alloc(...)`：obj = ref(param)（参数取引用）。剥 ref
+            // 后递归推导（param/alloc/make_ptr_const 等）。ref 的 data 是
+            // un_tok{src_tok, operand}。
+            const rref = datas[@intFromEnum(oi)].un_tok.operand.toIndex() orelse return null;
+            if (rref == oi) return null;
+            return sema.zFieldCallObjTy(block, call_inst, inst_data, rref.toRef()) orelse {
+                return null;
+            };
+        },
+        .decl_val, .decl_ref => {
+            // 全局对象的类型：decl nav 的值类型
+            const dv = sema.zirDeclVal(block, oi) catch return null;
+            const dvv = (sema.resolveDefinedValue(block, block.nodeOffset(inst_data.src_node), dv) catch return null) orelse return null;
+            return dvv.typeOf(zcu);
+        },
+        else => {
+            return null;
+        },
+    }
+}
+
+fn fieldCallRetTy(sema: *Sema, block: *Block, call_inst: Zir.Inst.Index) ?Type {
+    const code = sema.code;
+    const inst_data = code.instructions.items(.data)[@intFromEnum(call_inst)].pl_node;
     const extra = code.extraData(Zir.Inst.FieldCall, inst_data.payload_index);
     const modifier: std.builtin.CallModifier = @enumFromInt(extra.data.flags.packed_modifier);
     if (modifier != .auto and modifier != .never_tail and modifier != .always_inline) return null;
@@ -3325,79 +3438,10 @@ fn fieldCallRetTy(sema: *Sema, block: *Block, call_inst: Zir.Inst.Index) ?Type {
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
     // obj 类型推导（扫描期）：obj_ptr 是对象【值 ref】，非类型表达式——
-    // 按值指令 tag 分派推导；zirTypeInstLazy 只适用类型表达式（不适用）。
-    const obj_ty: Type = blk: {
-        const oi = extra.data.obj_ptr.toIndex() orelse {
-            return null;
-        };
-        switch (tags[@intFromEnum(oi)]) {
-            .resolve_inferred_alloc => {
-                const ai = datas[@intFromEnum(oi)].un_node.operand.toIndex() orelse return null;
-                break :blk sema.zInferredLiftTy(block, ai) orelse {
-                    return null;
-                };
-            },
-            .alloc, .alloc_mut, .alloc_comptime_mut => {
-                break :blk sema.zInferredLiftTy(block, oi) orelse {
-                    return null;
-                };
-            },
-            .make_ptr_const => {
-                // V80: const local（`const w: T = ...`）——AstGen 形态
-                // alloc(type_ref) + make_ptr_const(alloc)，obj 引用 =
-                // make_ptr_const。类型 ref 窄分派：interned/decl_val/结构
-                // 类 inst 走 zSnapDestTy（无执行语义，安全）；block_comptime
-                // （泛型实例化 call——Wrap(u32) 形态）scan 期闭包上下文缺失
-                // （closure_get 空 captures panic 实证）→ 放弃（保守拒绝）。
-                const ai = datas[@intFromEnum(oi)].un_node.operand.toIndex() orelse return null;
-                const atag = tags[@intFromEnum(ai)];
-                if (atag != .alloc and atag != .alloc_mut and atag != .alloc_comptime_mut) return null;
-                const ty_ref = datas[@intFromEnum(ai)].un_node.operand;
-                const ti = ty_ref.toIndex() orelse return sema.zSnapDestTy(block, ty_ref);
-                if (tags[@intFromEnum(ti)] == .block_comptime) {
-                    // 只挡 B3 执行门（块尾 result=call/field_call=泛型实例化，
-                    // scan 期闭包上下文缺失 closure_get panic 实证）；纯
-                    // decl_val 包裹块（`const s: S`）无执行语义，安全放行。
-                    const bid = datas[@intFromEnum(ti)].pl_node;
-                    const bextra = code.extraData(Zir.Inst.BlockComptime, bid.payload_index);
-                    const sub = code.bodySlice(bextra.end, bextra.data.body_len);
-                    if (sub.len == 0) return null;
-                    const last = sub[sub.len - 1];
-                    const rref: Zir.Inst.Ref = switch (tags[@intFromEnum(last)]) {
-                        .break_inline, .@"break" => datas[@intFromEnum(last)].@"break".operand,
-                        else => last.toRef(),
-                    };
-                    if (rref.toIndex()) |ri| {
-                        const rtag = tags[@intFromEnum(ri)];
-                        if (rtag == .call or rtag == .field_call) return null;
-                    }
-                }
-                break :blk sema.zSnapDestTy(block, ty_ref) orelse {
-                    return null;
-                };
-            },
-            .param, .param_comptime => {
-                // V80: 参数 obj（alloc2.alloc(...)——Allocator 参数的方法
-                // 调用）。单 ref 类型 body 走 zSnapDestTy（V74 先例：
-                // interned/decl_val 双路径）；多 inst/generic 保守放弃。
-                const itd = datas[@intFromEnum(oi)].pl_tok;
-                const pe = code.extraData(Zir.Inst.Param, itd.payload_index);
-                if (pe.data.type.is_generic or pe.data.type.body_len != 1) return null;
-                const ty_ref: Zir.Inst.Ref = @enumFromInt(code.extra[pe.end]);
-                break :blk sema.zSnapDestTy(block, ty_ref) orelse {
-                    return null;
-                };
-            },
-            .decl_val, .decl_ref => {
-                // 全局对象的类型：decl nav 的值类型
-                const dv = sema.zirDeclVal(block, oi) catch return null;
-                const dvv = (sema.resolveDefinedValue(block, block.nodeOffset(inst_data.src_node), dv) catch return null) orelse return null;
-                break :blk dvv.typeOf(zcu);
-            },
-            else => {
-                return null;
-            },
-        }
+    // 按值指令 tag 分派推导（zFieldCallObjTy 递归支持 ref 包裹）；
+    // zirTypeInstLazy 只适用类型表达式（不适用）。
+    const obj_ty = sema.zFieldCallObjTy(block, call_inst, inst_data, extra.data.obj_ptr) orelse {
+        return null;
     };
     // 方法 obj 形态：值 T 或指针 *T（self:*T）；先剥指针再找 field。
     var st = obj_ty;
@@ -3500,7 +3544,17 @@ fn zirStructMethodRetTy(sema: *Sema, block: *Block, st: Type, fname: Zir.NullTer
                 },
                 else => {
                     const ret_body = code.bodySlice(fe.end, fe.data.ret_ty.body_len);
-                    const ret_val = sema.resolveGenericBody(block, ret_ty_src, ret_body, vi, .type, .{ .simple = .function_ret_ty }) catch return null;
+                    // 泛型实例方法（Wrap(u32).get()）：ret_ty body 含
+                    // closure_get(0)（模板 captures T）——必须从【实例类型】
+                    // 的 captures 取值（V82-3b 后实例 struct captures 已固化）。
+                    // 构造 child_block 把 namespace 切到实例 st 的
+                    // namespace（owner_type=实例，zirClosureGet 从 owner_type
+                    // 取 captures）；闭包上下文缺失则保守拒绝。
+                    const st_ns = st.getNamespace(zcu).unwrap() orelse return null;
+                    var child_block = block.makeSubBlock();
+                    defer child_block.instructions.deinit(sema.gpa);
+                    child_block.namespace = st_ns;
+                    const ret_val = sema.resolveGenericBody(&child_block, ret_ty_src, ret_body, vi, .type, .{ .simple = .function_ret_ty }) catch return null;
                     return ret_val.toType();
                 },
             }

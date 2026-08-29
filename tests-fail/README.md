@@ -31,12 +31,11 @@ ABORT（0 容忍）。
 |---|---|---|
 | `fail-snapshot-field-anon-crash.zig` | 匿名 struct 字段快照读跨挂起：类型声明期不可解（zirTypeInstLazy），无法值入提升槽 | 类型可解性约束（文件内含路径 A/B 可行性评估，暂不实现） |
 
-### 暂定边界·待攻（1 项）——泛型实例方法提升，scan 期闭包上下文缺失
+### 暂定边界·待攻（1 项）——泛型方法 ret_ty 实例化（方法级 comptime 实参）
 
 | 用例 | 拒绝原因 | 性质 |
 |---|---|---|
-| `fail-generic-method-const-bind.zig` | 泛型实例 obj（Wrap(u32).get()）结果提升需 scan 期执行泛型实例化 call——分析前扫描闭包上下文未建立（closure_get 读空 captures panic，V80 实证） | 扫描期执行环境约束（非泛型方法已转正 tests/plain-method-const-cross；改善方向：两阶段槽类型回填） |
-| `fail-alloc-free-cross.zig` | 同上（Allocator.alloc/free 泛型方法 + try 包裹收集窗口未命中双缺口） | 同上 |
+| `fail-alloc-free-cross.zig` | Allocator.alloc 的 ret_ty 依赖方法自身泛型参数（`Allocator.Error![]T`，T 来自调用点实参）——scan 期需执行方法级泛型实例化（zGenericCallRetTy）；struct 级 captures 已可解（generic-method-const-bind 已转正），方法级仍缺 | 扫描期方法级泛型实例化（改善方向：执行调用 comptime 实参求 ret_ty） |
 
 > V80/V81/V82 转正记录：`fail-comptime-len-array` →
 > tests/comptime-len-array-cross（zirLenLazy block_comptime 官方求值）；
@@ -51,8 +50,13 @@ ABORT（0 容忍）。
 > tests/zfn-comptime-param-cross（spawn 点实例化：comptime 实参求值
 > 固化 → getFuncInstanceZFn（z_fn M1 ABI 专用变体）→ 实例帧合成
 > 全序列 → @resume 重入走实例 func，comptime 参数已固化无需再提供）。
+> V82-3d：`fail-generic-method-const-bind` →
+> tests/generic-method-const-bind-cross（fieldCallRetTy obj 推导抽取
+> zFieldCallObjTy 递归支持 ref；make_ptr_const 的 block_comptime 类型
+> ref 走 B3 执行门；zirStructMethodRetTy ret_ty body 切实例 namespace
+> 取 closure_get captures）。
 > 早期边界（arena-methodchain / splititerator-ptr / int-ptr-roundtrip /
-> comptime-len-array / generic-method / alloc-free）的定性注释见各文件头。
+> comptime-len-array / alloc-free）的定性注释见各文件头。
 
 ## 历史账本
 
