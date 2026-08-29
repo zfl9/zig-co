@@ -1,8 +1,7 @@
-// error: 数组长度表达式来自（编译期可折叠的）函数调用 [blen(4)]u32 ——
-//        类型判为泛型实例（generic instantiation），帧提升不支持。
-//        （暂以优雅拒绝收口；改善方向：长度 const 折叠后再判——与
-//        字面量 [8]u32 同待遇。const N = blen(4) 形态是否放行待集中
-//        处理时验证。）
+// 【V80 转正】comptime 可折叠数组长度（[blen(4)]u32）跨挂起：
+// zirLenLazy 加 block_comptime 官方求值分支（resolveInlineBody，与 B3
+// 泛型实例化同款机制），长度与字面量 [8]u32 同待遇；求值失败/非整值
+// 降级留栈原拒绝路径。
 const std = @import("std");
 // 编译期求值的数组长度（blen(4)）跨挂起。
 // 期望：42。

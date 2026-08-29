@@ -14,7 +14,7 @@ ABORT（0 容忍）。
 （根因推导、可行性评估、替代方案）。「期待」由文件自身携带，不依赖
 目录名语义。
 
-## 当前定性表（7 项，全部终态）
+## 当前定性表（9 项）
 
 ### 设计如此守卫（6 项）——架构限制，替代方案已写入文件注释
 
@@ -27,12 +27,25 @@ ABORT（0 容忍）。
 | `fail-zfn-generic-param.zig` | 泛型 z_fn：frame 声明期合成、泛型类型声明期不可布局 | 帧合成约束 |
 | `fail-zfn-recursive.zig` | 递归 z_fn：frame 自引用 = 无限大小递归类型，声明期无法合成 | 帧合成约束 |
 
-### 终态拒绝（1 项）
+### 终态拒绝（2 项）
 
 | 用例 | 拒绝原因 | 性质 |
 |---|---|---|
 | `fail-snapshot-field-anon-crash.zig` | 匿名 struct 字段快照读跨挂起：类型声明期不可解（zirTypeInstLazy），无法值入提升槽 | 类型可解性约束（文件内含路径 A/B 可行性评估，暂不实现） |
 | `fail-packed-field-cross.zig` | packed struct 位字段读+写跨挂起：字段访问走 backing int 值变换链（bitcast/trunc/intcast），V69 决策值变换快照保守拒绝 | 值变换守卫策略（普通字段读已转正；packed 如需支持需扩展值变换提升链） |
+
+### 暂定边界·待攻（1 项）——泛型实例方法提升，scan 期闭包上下文缺失
+
+| 用例 | 拒绝原因 | 性质 |
+|---|---|---|
+| `fail-generic-method-const-bind.zig` | 泛型实例 obj（Wrap(u32).get()）结果提升需 scan 期执行泛型实例化 call——分析前扫描闭包上下文未建立（closure_get 读空 captures panic，V80 实证） | 扫描期执行环境约束（非泛型方法已转正 tests/plain-method-const-cross；改善方向：两阶段槽类型回填） |
+| `fail-alloc-free-cross.zig` | 同上（Allocator.alloc/free 泛型方法 + try 包裹收集窗口未命中双缺口） | 同上 |
+
+> V80 转正记录：`fail-comptime-len-array` → tests/comptime-len-array-cross
+> （zirLenLazy block_comptime 官方求值）；`fail-union-switch-const-bind` →
+> tests/union-switch-const-bind（switch_block 重放 + operand 窄守卫）。
+> 早期边界（arena-methodchain / splititerator-ptr / int-ptr-roundtrip /
+> comptime-len-array / generic-method / alloc-free）的定性注释见各文件头。
 
 ## 历史账本
 

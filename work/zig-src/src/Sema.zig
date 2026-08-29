@@ -1974,13 +1974,36 @@ fn scanZCallTargets(
 /// 查表）：AstGen 对数字字面量生成长度 .int 指令（直接读数据）；预置小整数
 /// 常量 ref（zero/one/four_u8 等）映射；其余（`[n]u32` 的 n 是 body 指令
 /// 引用——需前置分析）→ null（留栈降级）。
-fn zirLenLazy(sema: *Sema, ref: Zir.Inst.Ref) CompileError!?u64 {
+fn zirLenLazy(sema: *Sema, block: *Block, ref: Zir.Inst.Ref) CompileError!?u64 {
     const code = sema.code;
     if (ref.toIndex()) |li| {
-        return switch (code.instructions.items(.tag)[@intFromEnum(li)]) {
-            .int => code.instructions.items(.data)[@intFromEnum(li)].int,
-            else => null,
-        };
+        switch (code.instructions.items(.tag)[@intFromEnum(li)]) {
+            .int => return code.instructions.items(.data)[@intFromEnum(li)].int,
+            // B3 同款：数组长度位置的一般表达式被 AstGen 包成 block_comptime
+            // （长度上下文强制 comptime 求值，如 [blen(4)]u32）——官方机制
+            // 执行子体（resolveInlineBody，全 comptime 内容无运行时 AIR）取
+            // 整值。与字面量 [8]u32 同待遇放行帧提升；求值失败/非整值降级
+            // null（留栈原拒绝路径保底）。调用点唯一（zirTypeInstLazy
+            // .array_type），scanZFnLocals / zirAllocMut 两侧行为自动对齐。
+            .block_comptime => {
+                const inst_data = code.instructions.items(.data)[@intFromEnum(li)].pl_node;
+                const extra = code.extraData(Zir.Inst.BlockComptime, inst_data.payload_index);
+                const sub = code.bodySlice(extra.end, extra.data.body_len);
+                if (sub.len == 0) return null;
+                var child_block = block.makeSubBlock();
+                defer child_block.instructions.deinit(sema.gpa);
+                var lbl: Block.Label = .{ .zir_block = li, .merges = undefined };
+                child_block.label = &lbl;
+                child_block.comptime_reason = .{ .reason = .{
+                    .src = block.nodeOffset(inst_data.src_node),
+                    .r = .{ .simple = extra.data.reason },
+                } };
+                const call_ref = sema.resolveInlineBody(&child_block, sub, li) catch return null;
+                const val = (sema.resolveValue(call_ref) catch return null) orelse return null;
+                return val.getUnsignedIntSema(sema.pt) catch return null;
+            },
+            else => return null,
+        }
     }
     return switch (ref) {
         .zero, .zero_usize, .zero_u1, .zero_u8 => 0,
@@ -2090,7 +2113,7 @@ fn zirTypeInstLazy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileErro
             const extra = code.extraData(Zir.Inst.Bin, inst_data.payload_index).data;
             const src = block.nodeOffset(inst_data.src_node);
             // len 不能走 resolveInt（声明期 inst_map 空会崩）——惰性读。
-            const len = (try sema.zirLenLazy(extra.lhs)) orelse break :blk null;
+            const len = (try sema.zirLenLazy(block, extra.lhs)) orelse break :blk null;
             const elem_ty = (try sema.zirTypeRefLazy(block, src, extra.rhs)) orelse break :blk null;
             if (tags[@intFromEnum(inst)] == .vector_type) {
                 break :blk try sema.pt.vectorType(.{ .len = @intCast(len), .child = elem_ty.toIntern() });
@@ -3297,6 +3320,52 @@ fn fieldCallRetTy(sema: *Sema, block: *Block, call_inst: Zir.Inst.Index) ?Type {
             },
             .alloc, .alloc_mut, .alloc_comptime_mut => {
                 break :blk sema.zInferredLiftTy(block, oi) orelse {
+                    return null;
+                };
+            },
+            .make_ptr_const => {
+                // V80: const local（`const w: T = ...`）——AstGen 形态
+                // alloc(type_ref) + make_ptr_const(alloc)，obj 引用 =
+                // make_ptr_const。类型 ref 窄分派：interned/decl_val/结构
+                // 类 inst 走 zSnapDestTy（无执行语义，安全）；block_comptime
+                // （泛型实例化 call——Wrap(u32) 形态）scan 期闭包上下文缺失
+                // （closure_get 空 captures panic 实证）→ 放弃（保守拒绝）。
+                const ai = datas[@intFromEnum(oi)].un_node.operand.toIndex() orelse return null;
+                const atag = tags[@intFromEnum(ai)];
+                if (atag != .alloc and atag != .alloc_mut and atag != .alloc_comptime_mut) return null;
+                const ty_ref = datas[@intFromEnum(ai)].un_node.operand;
+                const ti = ty_ref.toIndex() orelse return sema.zSnapDestTy(block, ty_ref);
+                if (tags[@intFromEnum(ti)] == .block_comptime) {
+                    // 只挡 B3 执行门（块尾 result=call/field_call=泛型实例化，
+                    // scan 期闭包上下文缺失 closure_get panic 实证）；纯
+                    // decl_val 包裹块（`const s: S`）无执行语义，安全放行。
+                    const bid = datas[@intFromEnum(ti)].pl_node;
+                    const bextra = code.extraData(Zir.Inst.BlockComptime, bid.payload_index);
+                    const sub = code.bodySlice(bextra.end, bextra.data.body_len);
+                    if (sub.len == 0) return null;
+                    const last = sub[sub.len - 1];
+                    const rref: Zir.Inst.Ref = switch (tags[@intFromEnum(last)]) {
+                        .break_inline, .@"break" => datas[@intFromEnum(last)].@"break".operand,
+                        else => last.toRef(),
+                    };
+                    if (rref.toIndex()) |ri| {
+                        const rtag = tags[@intFromEnum(ri)];
+                        if (rtag == .call or rtag == .field_call) return null;
+                    }
+                }
+                break :blk sema.zSnapDestTy(block, ty_ref) orelse {
+                    return null;
+                };
+            },
+            .param, .param_comptime => {
+                // V80: 参数 obj（alloc2.alloc(...)——Allocator 参数的方法
+                // 调用）。单 ref 类型 body 走 zSnapDestTy（V74 先例：
+                // interned/decl_val 双路径）；多 inst/generic 保守放弃。
+                const itd = datas[@intFromEnum(oi)].pl_tok;
+                const pe = code.extraData(Zir.Inst.Param, itd.payload_index);
+                if (pe.data.type.is_generic or pe.data.type.body_len != 1) return null;
+                const ty_ref: Zir.Inst.Ref = @enumFromInt(code.extra[pe.end]);
+                break :blk sema.zSnapDestTy(block, ty_ref) orelse {
                     return null;
                 };
             },
@@ -4762,7 +4831,25 @@ fn zCheckCrossSegmentUse(sema: *Sema, zir_inst: Zir.Inst.Index, air_inst: Air.In
                 //    改写指引：var 提前声明逐臂赋值）。
                 const zir_tag = sema.code.instructions.items(.tag)[@intFromEnum(zir_inst)];
                 const is_snap_target = sema.zIsConstSnapshotTarget(zir_inst);
-                if (zir_tag == .block and !is_snap_target) {
+                // V80: switch 块结果重放（union switch const 绑定转正）——
+                // operand 必须是跨段持久值（参数/字面量，zSwitchOperand-
+                // Persistent 窄守卫）：重放重判 operand + 执行命中 prong，
+                // operand 未被写则结果恒等 = 快照等价；operand 链含 var
+                // local（跨段可能被写）→ 拒绝保持 V75 行为（errset-merge
+                // 同型风险）。prong 体无 call/store/suspend（zBlockReplay-
+                // Safe）+ 无逃逸 break → 安全。
+                const is_switch = zir_tag == .switch_block or zir_tag == .switch_block_ref;
+                if (is_switch) {
+                    const sw_extra = sema.code.extraData(Zir.Inst.SwitchBlock, sema.code.instructions.items(.data)[@intFromEnum(zir_inst)].pl_node.payload_index).data;
+                    if (try sema.zSwitchOperandPersistent(sw_extra.operand) and
+                        (try sema.zBlockReplaySafe(zir_inst)) and
+                        !try sema.zBlockHasEscapingBreak(zir_inst))
+                    {
+                        try sema.z_call_dependents.append(sema.gpa, .{ .code = @intFromPtr(sema.code.instructions.items(.tag).ptr), .inst = zir_inst });
+                        if (try sema.zReplayNow(&.{zir_inst})) |fresh| return fresh;
+                        return null; // 重放不成形（罕见）→ 落回原分类（保底拒绝）
+                    }
+                } else if (zir_tag == .block and !is_snap_target) {
                     if ((try sema.zBlockReplaySafe(zir_inst)) and
                         !try sema.zBlockHasEscapingBreak(zir_inst))
                     {
@@ -5003,14 +5090,43 @@ fn zBlockLikeBody(sema: *Sema, inst: Zir.Inst.Index) []const Zir.Inst.Index {
     return code.bodySlice(extra.end, extra.data.body_len);
 }
 
+/// 块/switch 子树遍历统一入口：block 系走 zBlockLikeBody body 切片；
+/// switch 系（extra 不是 Block——V75 曾按 Block 读乱崩）走
+/// zWalkSwitchBodyInsts 下钻全部 prong；其余 tag 以单元素 body 起走
+/// （walker 自见下钻）。zBlockReplaySafe / zBlockBodyHasSuspend /
+/// zBlockHasEscapingBreak 三判定共用。
+fn zWalkInstSubtree(
+    sema: *Sema,
+    inst: Zir.Inst.Index,
+    defers: *std.AutoHashMapUnmanaged(u32, void),
+    depth: u32,
+    loop_block: ?Zir.Inst.Index,
+    descend_call_args: bool,
+    ctx: anytype,
+    comptime cb: fn (sema: *Sema, ctx: @TypeOf(ctx), zinst: Zir.Inst.Index, depth: u32) CompileError!void,
+) CompileError!void {
+    const tags = sema.code.instructions.items(.tag);
+    switch (tags[@intFromEnum(inst)]) {
+        .switch_block, .switch_block_ref => {
+            try zWalkSwitchBodyInsts(sema, inst, defers, depth + 1, loop_block, descend_call_args, ctx, cb, .normal);
+        },
+        .switch_block_err_union => {
+            try zWalkSwitchBodyInsts(sema, inst, defers, depth + 1, loop_block, descend_call_args, ctx, cb, .err_union);
+        },
+        else => {
+            const body = sema.zBlockLikeBody(inst);
+            try zWalkBodyInsts(sema, body, defers, depth, loop_block, descend_call_args, ctx, cb);
+        },
+    }
+}
+
 fn zBlockReplaySafe(sema: *Sema, inst: Zir.Inst.Index) CompileError!bool {
-    const body = sema.zBlockLikeBody(inst);
     var safe = true;
     const Ctx = struct { safe: *bool, sema: *Sema };
     var ctx = Ctx{ .safe = &safe, .sema = sema };
     var defers: std.AutoHashMapUnmanaged(u32, void) = .empty;
     defer defers.deinit(sema.gpa);
-    try zWalkBodyInsts(sema, body, &defers, 0, null, true, &ctx, struct {
+    try sema.zWalkInstSubtree(inst, &defers, 0, null, true, &ctx, struct {
         fn cb(
             sema2: *Sema,
             ctx2: *Ctx,
@@ -5040,13 +5156,12 @@ fn zBlockReplaySafe(sema: *Sema, inst: Zir.Inst.Index) CompileError!bool {
 /// 不能登记为跨段依赖；纯值块（catch/orelse 解包结果、普通 if 等无挂起）
 /// 登记后由段边界重分析搬运块结果到新段（坑：value-block cross-segment）。
 fn zBlockBodyHasSuspend(sema: *Sema, inst: Zir.Inst.Index) CompileError!bool {
-    const body = sema.zBlockLikeBody(inst);
     var found = false;
     const Ctx = struct { found: *bool };
     var ctx = Ctx{ .found = &found };
     var defers: std.AutoHashMapUnmanaged(u32, void) = .empty;
     defer defers.deinit(sema.gpa);
-    try zWalkBodyInsts(sema, body, &defers, 0, null, true, &ctx, struct {
+    try sema.zWalkInstSubtree(inst, &defers, 0, null, true, &ctx, struct {
         fn cb(
             sema2: *Sema,
             ctx2: *Ctx,
@@ -5083,13 +5198,12 @@ fn zBlockBodyHasSuspend(sema: *Sema, inst: Zir.Inst.Index) CompileError!bool {
 /// 可匹配 → "attempt to use null value"）。自包含块（break 只指向自己或
 /// 子树内部嵌套块）重放安全（label 链在重放中完整重建）。
 fn zBlockHasEscapingBreak(sema: *Sema, inst: Zir.Inst.Index) CompileError!bool {
-    const body = sema.zBlockLikeBody(inst);
     var found = false;
     const Ctx = struct { found: *bool, root: Zir.Inst.Index };
     var ctx = Ctx{ .found = &found, .root = inst };
     var defers: std.AutoHashMapUnmanaged(u32, void) = .empty;
     defer defers.deinit(sema.gpa);
-    try zWalkBodyInsts(sema, body, &defers, 0, null, false, &ctx, struct {
+    try sema.zWalkInstSubtree(inst, &defers, 0, null, false, &ctx, struct {
         fn cb(
             sema2: *Sema,
             ctx2: *Ctx,
@@ -5126,6 +5240,23 @@ fn zAirPureRecomputable(tag: Air.Inst.Tag) bool {
         // 源是 stack_local/slot 即拒绝）。纯位算 .not 同理（源 var 跨段不安全）。
         else => false,
     };
+}
+
+/// V80: switch operand 跨段持久窄守卫——参数/字面量/常量链（剥 as_node
+/// 包裹）。var local（alloc/alloc_mut）不持久（跨段重放读新值≠快照）→
+/// false 落拒绝。比 zPureChainReplayable 严（后者把 alloc 当叶子——那
+/// 是纯值链场景的提升槽指针，这里 operand 是值语义必须排除）。
+fn zSwitchOperandPersistent(sema: *Sema, ref: Zir.Inst.Ref) CompileError!bool {
+    const oi = ref.toIndex() orelse return true; // 常量 ref
+    const tags = sema.code.instructions.items(.tag);
+    switch (tags[@intFromEnum(oi)]) {
+        .param, .int, .float => return true,
+        .as_node, .as_shift_operand => {
+            const as = sema.code.extraData(Zir.Inst.As, sema.code.instructions.items(.data)[@intFromEnum(oi)].pl_node.payload_index).data;
+            return sema.zSwitchOperandPersistent(as.operand);
+        },
+        else => return false,
+    }
 }
 
 /// B1：ZIR 侧操作数闭包检查——定义指令的重放是否只依赖【参数/编译期常量/
