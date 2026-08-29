@@ -1,10 +1,7 @@
-// error: 泛型实例方法（Allocator.alloc/free）结果提升，scan 期类型不可解
-//        （同 fail-generic-method-const-bind：scan 期闭包上下文缺失，
-//        closure_get 读空 captures panic 实证；另 try 包裹形态的收集
-//        窗口判定未命中，pcalls n=0 实证）。
-//        【V80 进展】非泛型方法已转正（tests/plain-method-const-cross）。
-//        改写指引不变：调用侧缓冲传入（main 分配好 slice 作参数），
-//        或封装非泛型 wrapper。
+// 已转正：方法级泛型实例化（Allocator.alloc/free ret_ty 依赖方法自身
+// 泛型参数 T，调用点 comptime 实参求值 → generic_inst_map → 声明文件
+// 切片 resolveGenericBody）+ 跨段提升（try 包裹 / 快照守卫指针派生写
+// 放行 / airArg 专用入口槽）后 42 ✓。
 const std = @import("std");
 // allocator.alloc/free（泛型方法调用）跨挂起两次分配。
 // 期望：42（6+36）。与 arena-alloc（SYM-ZERO 崩）同谱系对照。

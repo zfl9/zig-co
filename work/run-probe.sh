@@ -78,6 +78,9 @@ mkdir -p "$TMPDIR"
 
 OUT_DIR="${ZIG_CO_TMP:-$PROJ_ROOT/work/run/probe}"
 mkdir -p "$OUT_DIR" || OUT_DIR="${TMPDIR:-$PROJ_ROOT/work/tmp}"
+# V82-3d: zprobe_* 清理——保留最近 3 个，其余全删（同 run-all 策略）。
+find "$OUT_DIR" -maxdepth 1 -name 'zprobe_*' -type d -printf '%T@ %p\n' 2>/dev/null | \
+    sort -rn | tail -n +4 | awk '{print $2}' | xargs -r rm -rf
 RUN_DIR="$OUT_DIR/zprobe_$$"
 mkdir -p "$RUN_DIR" 2>/dev/null || RUN_DIR="$OUT_DIR"
 CC_T="${ZIG_CO_CC_T:-300}"
@@ -108,6 +111,8 @@ run_one() {
                 echo "RUNFAIL $name: 运行失败 rc=$rc $(tail -1 "$rl" | tr -d '\r')"
             fi
         fi
+        # V82-3d: 判定后即删二进制（探针产物一次性，日志留档判定依据）。
+        rm -f "$RUN_DIR/x_$name"
     else
         cc=$?
         if [ $cc -eq 124 ]; then

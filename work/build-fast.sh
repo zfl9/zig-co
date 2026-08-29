@@ -36,7 +36,14 @@ PROJ_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # stage3 大二进制链接曾参与写满 tmpfs；统一落 work/tmp 并定期清理。
 export TMPDIR="$PROJ_ROOT/work/tmp"
 mkdir -p "$TMPDIR"
-find "$TMPDIR" -depth -mindepth 1 -mmin +360 -delete 2>/dev/null || true
+# V82-3d: 链接临时文件 6h 太宽（连续迭代时永远新鲜）→ 改 2h。
+find "$TMPDIR" -depth -mindepth 1 -mmin +120 -delete 2>/dev/null || true
+# 探针缓存目录（qd/pNN+gpNN 对）——一次性调试产物，只保留最近 2 对。
+if [ -d "$TMPDIR/qd" ]; then
+    # 保留最近 3 项（探针调试中的缓存/二进制），其余全删——一次性产物。
+    find "$TMPDIR/qd" -maxdepth 1 -mindepth 1 -printf '%T@ %p\n' 2>/dev/null | \
+        sort -rn | tail -n +4 | awk '{print $2}' | xargs -r rm -rf
+fi
 cd "$(dirname "$0")/zig-src"
 
 MODE="${1:-llvm}"

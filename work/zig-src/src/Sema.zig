@@ -2687,6 +2687,15 @@ fn scanZCallPromotions(
                                 };
                                 if (bound) {
                                     try ctx2.pcalls.append(sema2.gpa, .{ .zinst = zinst, .seq = cur_seq });
+                                    // V82-3d: try 包裹形态（`const p = try alloc(...)`）——
+                                    // validate_const 目标是 try 而非 call 本身：call 的
+                                    // 提升只保鲜 error union 结果，try 解包结果（payload）
+                                    // 跨段由调用方在 zirTry 尾部提升（pcalls 加 try 条目）。
+                                    if (ud.operand.toIndex()) |ti| {
+                                        if (ctx2.tags[@intFromEnum(ti)] == .@"try") {
+                                            try ctx2.pcalls.append(sema2.gpa, .{ .zinst = ti, .seq = cur_seq });
+                                        }
+                                    }
                                 }
                                 break;
                             }
@@ -3016,7 +3025,18 @@ fn scanZCallPromotions(
             }
         }
         if (!later) continue;
-        const ty = sema.plainCallRetTy(block, pc.zinst) orelse continue; // 推导失败：保守放弃提升
+        // V82-3d: try 包裹条目（`const p = try alloc(...)`，scan 收集时
+        // 额外记录了 try zinst）——ret_ty 是 operand（call/field_call）
+        // 的 error union payload，不是 call 本身。
+        const maybe_ty: ?Type = if (sema.code.instructions.items(.tag)[@intFromEnum(pc.zinst)] == .@"try") blk: {
+            const td = sema.code.instructions.items(.data)[@intFromEnum(pc.zinst)].pl_node;
+            const op = sema.code.extraData(Zir.Inst.Try, td.payload_index).data.operand.toIndex() orelse break :blk null;
+            const call_ty = sema.plainCallRetTy(block, op) orelse break :blk null;
+            const zcu2 = sema.pt.zcu;
+            if (call_ty.zigTypeTag(zcu2) != .error_union) break :blk null;
+            break :blk call_ty.errorUnionPayload(zcu2);
+        } else sema.plainCallRetTy(block, pc.zinst);
+        const ty = maybe_ty orelse continue; // 推导失败：保守放弃提升
         const pj: u32 = @intCast(tys.items.len);
         try tys.append(gpa, ty.toIntern());
         try plain_pjs.append(gpa, .{ .zinst = @intFromEnum(pc.zinst), .pj = pj });
@@ -3469,7 +3489,7 @@ fn fieldCallRetTy(sema: *Sema, block: *Block, call_inst: Zir.Inst.Index) ?Type {
         // 时保守 null（维持 REJECT 兜底）。
         // 方法 nav 扫描期未创建（lazy decl 分析，namespace 表为空）→
         // 改走 ZIR 反查（zirStructMethodRetTy）。
-        const ret = sema.zirStructMethodRetTy(block, st, fname) orelse {
+        const ret = sema.zirStructMethodRetTy(block, st, fname, call_inst) orelse {
             return null;
         };
         if (ret.isGenericPoison()) return null;
@@ -3485,17 +3505,125 @@ fn fieldCallRetTy(sema: *Sema, block: *Block, call_inst: Zir.Inst.Index) ?Type {
     return ret_ty;
 }
 
+/// V82-3d: 泛型方法的 ret_ty 求值（方法级 comptime 实参实例化）。
+/// Allocator.alloc 的 ret_ty `Error![]T` 依赖方法自身泛型参数 T（不是
+/// struct captures）——从调用点实参（field_call args body）求 comptime
+/// 实参值，建 generic_inst_map（param_comptime inst → 实参值），切
+/// sema.code/inst_map 到声明文件后求 ret_ty body。官方 analyzeCall 泛型
+/// 实例化同构；失败 → null（守卫兜底）。
+fn zGenericMethodRetTy(
+    sema: *Sema,
+    block: *Block,
+    decl_code: Zir,
+    fn_inst: Zir.Inst.Index,
+    fn_info: Zir.FnInfo,
+    call_inst: Zir.Inst.Index,
+    st: Type,
+    ret_ty_src: LazySrcLoc,
+) ?Type {
+    const pt = sema.pt;
+    const zcu = pt.zcu;
+    const gpa = sema.gpa;
+
+    // 调用点（当前文件）实参 body：field_call 的 trailing args。
+    const c_inst_data = sema.code.instructions.items(.data)[@intFromEnum(call_inst)].pl_node;
+    const c_extra = sema.code.extraData(Zir.Inst.FieldCall, c_inst_data.payload_index);
+    const args_len: u32 = c_extra.data.flags.args_len;
+    const c_args_body = sema.code.extra[c_extra.end..];
+    var generic_inst_map: InstMap = .{};
+    defer generic_inst_map.deinit(gpa);
+    generic_inst_map.ensureSpaceForInstructions(gpa, fn_info.param_body) catch return null;
+
+    // param_body 扫描：param_comptime/param_anytype_comptime 用调用点实参
+    // 求值；runtime 参数（含 self——field_call 的 obj 隐式绑定）不参与
+    // ret_ty 求值（保守：跳过）。param_body 头部可能有 func 隐式指针参数
+    //（V82-3b 实证 param_body 含 2 个隐式 param）——按 tag 过滤。
+    // method 的 self（第一个 param）被 obj 绑定，不占 args_body 槽——
+    // 计数从第一个非 self 参数开始（官方 bound_arg 语义）。
+    const decl_tags = decl_code.instructions.items(.tag);
+    var arg_idx: u32 = 0;
+    var first_real: bool = true;
+    for (fn_info.param_body) |pinst| {
+        const ptag = decl_tags[@intFromEnum(pinst)];
+        const is_comptime = ptag == .param_comptime or ptag == .param_anytype_comptime;
+        if (ptag != .param and ptag != .param_comptime and
+            ptag != .param_anytype and ptag != .param_anytype_comptime) continue;
+        if (first_real) {
+            // 第一个真实参数 = self（method 隐式绑定）——跳过计数。
+            first_real = false;
+            continue;
+        }
+        if (!is_comptime) {
+            arg_idx += 1;
+            continue;
+        }
+        if (arg_idx >= args_len) {
+            return null;
+        }
+        // 实参 body = [start 偏移表, 指令数组]；arg_idx 的 body 从偏移读。
+        const start: u32 = if (arg_idx == 0) args_len else @intCast(c_args_body[arg_idx - 1]);
+        const end: u32 = @intCast(c_args_body[arg_idx]);
+        const sub = sema.code.bodySlice(c_extra.end + start, end - start);
+        // 求值 comptime 实参值（调用方上下文——sema.code 未切换，实参
+        // 在调用方文件）。
+        const arg_val = sema.resolveInlineBody(block, sub, call_inst) catch {
+            return null;
+        };
+        const arg_const = (sema.resolveValue(arg_val) catch {
+            return null;
+        }) orelse {
+            return null;
+        };
+        generic_inst_map.putAssumeCapacityNoClobber(pinst, Air.internedToRef(arg_const.toIntern()));
+        arg_idx += 1;
+    }
+
+    // 求 ret_ty body（声明文件上下文 + generic_inst_map）。
+    const old_code2 = sema.code;
+    const old_inst_map2 = sema.inst_map;
+    sema.code = decl_code;
+    sema.inst_map = generic_inst_map;
+    defer {
+        generic_inst_map = sema.inst_map;
+        sema.code = old_code2;
+        sema.inst_map = old_inst_map2;
+    }
+    const ret_ty_body = fn_info.ret_ty_body;
+    if (ret_ty_body.len == 0) {
+        if (fn_info.ret_ty_ref != .none) {
+            const t = sema.resolveType(block, ret_ty_src, fn_info.ret_ty_ref) catch return null;
+            return t;
+        }
+        return .void;
+    }
+    // 泛型 ret_ty 的 closure_get 从实例 struct captures 取（Wrap(u32) 族）。
+    var child_block = block.makeSubBlock();
+    defer child_block.instructions.deinit(gpa);
+    const st_ns = st.getNamespace(zcu).unwrap() orelse block.namespace;
+    child_block.namespace = st_ns;
+    const ret_val = sema.resolveGenericBody(&child_block, ret_ty_src, ret_ty_body, fn_inst, .type, .{ .simple = .function_ret_ty }) catch {
+        return null;
+    };
+    const rty = ret_val.toType();
+    if (rty.isGenericPoison()) {
+        return null;
+    }    return rty;
+}
+
 /// V73: 方法调用 ret ty 的 ZIR 反查——扫描期（z_fn 声明分析）方法 decl 的
 /// nav 尚未创建（lazy decl 分析），namespace pub/priv 表查不到；直接从
 /// struct 类型的声明期 ZIR（struct_decl extended 的 decls body）解析
 /// declaration → value_body → func 的 ret_ty。布局推进与 zirStructDecl /
 /// zirFunc 逐字段同源；解析失败返回 null（调用方保守放弃提升）。
-fn zirStructMethodRetTy(sema: *Sema, block: *Block, st: Type, fname: Zir.NullTerminatedString) ?Type {
+fn zirStructMethodRetTy(sema: *Sema, block: *Block, st: Type, fname: Zir.NullTerminatedString, call_inst: Zir.Inst.Index) ?Type {
     const zcu = sema.pt.zcu;
-    const ip = &zcu.intern_pool;
-    const code = sema.code;
-    const sinfo = ip.loadStructType(st.toIntern());
-    const decl_zir = sinfo.zir_index.resolve(ip) orelse return null;
+    const ip = &zcu.intern_pool;    const sinfo = ip.loadStructType(st.toIntern());
+    const zir_tracked = sinfo.zir_index.resolveFull(ip) orelse return null;
+    // 跨文件：struct 声明 ZIR 在【声明所在文件】（sema.code 是调用方
+    // 文件的 ZIR，索引错位读垃圾——V82-3d 实证 decls_len=3 假数据）。
+    const decl_file = zcu.fileByIndex(zir_tracked.file);
+    const code = decl_file.zir orelse return null;
+    const decl_zir = zir_tracked.inst;
     const tags = code.instructions.items(.tag);
     if (tags[@intFromEnum(decl_zir)] != .extended) return null;
     const inst_data = code.instructions.items(.data)[@intFromEnum(decl_zir)].extended;
@@ -3522,12 +3650,15 @@ fn zirStructMethodRetTy(sema: *Sema, block: *Block, st: Type, fname: Zir.NullTer
     }
     extra_index += captures_len * 2;
     if (decls_len == 0) return null;
-    const decls = code.bodySlice(extra_index, decls_len);
-    for (decls) |decl_inst| {
+    const decls = code.bodySlice(extra_index, decls_len);    for (decls) |decl_inst| {
         if (tags[@intFromEnum(decl_inst)] != .declaration) continue;
         const decl = code.getDeclaration(decl_inst);
         if (decl.kind != .@"const") continue;
-        if (@intFromEnum(decl.name) != @intFromEnum(fname)) continue;
+        // 跨文件：NullTerminatedString 是每文件 string_bytes 索引（非全局），
+        // 不能直接比索引——按字符串内容比较。
+        const decl_name = if (decl.name != .empty) code.nullTerminatedString(decl.name) else continue;
+        const want_name = sema.code.nullTerminatedString(fname);
+        if (!std.mem.eql(u8, decl_name, want_name)) continue;
         const vb = decl.value_body orelse continue;
         for (vb) |vi| {
             const vt = tags[@intFromEnum(vi)];
@@ -3535,11 +3666,23 @@ fn zirStructMethodRetTy(sema: *Sema, block: *Block, st: Type, fname: Zir.NullTer
             const fd = code.instructions.items(.data)[@intFromEnum(vi)].pl_node;
             const fe = code.extraData(Zir.Inst.Func, fd.payload_index);
             const ret_ty_src = block.src(.{ .node_offset_fn_type_ret_ty = fd.src_node });
-            if (fe.data.ret_ty.is_generic) return null;
+            // 跨文件求值：切换 sema.code 到声明文件 ZIR（官方泛型实例化
+            // 同构），求完恢复。泛型方法（Allocator.alloc——ret_ty 依赖
+            // 方法自身 comptime 参数 T）：建 generic_inst_map（comptime
+            // 实参从调用点求值），切 code+inst_map 后求 ret_ty body。
+            const fn_info = code.getFnInfo(vi);
+            if (fe.data.ret_ty.is_generic) {
+                return zGenericMethodRetTy(sema, block, code, vi, fn_info, call_inst, st, ret_ty_src) orelse {
+                    return null;
+                };
+            }
             switch (fe.data.ret_ty.body_len) {
                 0 => return .void,
                 1 => {
                     const ret_ref: Zir.Inst.Ref = @enumFromInt(code.extra[fe.end]);
+                    const old_code = sema.code;
+                    sema.code = code;
+                    defer sema.code = old_code;
                     return sema.resolveType(block, ret_ty_src, ret_ref) catch return null;
                 },
                 else => {
@@ -3554,6 +3697,9 @@ fn zirStructMethodRetTy(sema: *Sema, block: *Block, st: Type, fname: Zir.NullTer
                     var child_block = block.makeSubBlock();
                     defer child_block.instructions.deinit(sema.gpa);
                     child_block.namespace = st_ns;
+                    const old_code = sema.code;
+                    sema.code = code;
+                    defer sema.code = old_code;
                     const ret_val = sema.resolveGenericBody(&child_block, ret_ty_src, ret_body, vi, .type, .{ .simple = .function_ret_ty }) catch return null;
                     return ret_val.toType();
                 },
@@ -3596,32 +3742,46 @@ fn zReloadZCallResults(
     //   ② zReanalyzeDependents 后再 put——若 ensureSpaceForInstructions
     //     改变了 start，第二次 put 写入正确偏移（start 未变时 old==val，
     //     zPutInstMap 直接 return，无副作用）。
-    var it = sema.z_call_result_reloads.iterator();
-    while (it.next()) |entry| {
-        if (entry.value_ptr.pj != std.math.maxInt(u32)) {
-            entry.value_ptr.slot = try sema.deriveZResultSlotPtr(block, src, entry.value_ptr.pj);
-            entry.value_ptr.cur = try sema.analyzeLoad(block, src, entry.value_ptr.slot, src);
-        } else if (entry.value_ptr.kind == 1) {
+    // V82-3d 根治：两遍处理。kind=1 ref-copy 的 base=resolveInst(slot_src)
+    // 依赖【pj 槽条目先刷新】（HashMap 迭代无序，单循环混序时 ref-copy
+    // 会拿到旧段死 load 生成新链 → 段内 store 引用死指令 → Liveness
+    // dead-track 崩，alloc-free 实证：%85 store_safe 引用第一段 %55）。
+    // 第一遍：所有 pj 槽/帧槽条目（load 家族，刷新 inst_map 基础值）；
+    // 第二遍：kind=1 ref-copy（此时 base 已是本段新鲜 load）。
+    {
+        var it1 = sema.z_call_result_reloads.iterator();
+        while (it1.next()) |entry| {
+            if (entry.value_ptr.pj != std.math.maxInt(u32)) {
+                entry.value_ptr.slot = try sema.deriveZResultSlotPtr(block, src, entry.value_ptr.pj);
+                entry.value_ptr.cur = try sema.analyzeLoad(block, src, entry.value_ptr.slot, src);
+            } else if (entry.value_ptr.kind != 1) {
+                // 帧槽 load：按登记的槽指针 ZIR 来源现取（inst_map 已被本段
+                // 重载刷新——参数由 zReloadUserParams、locals 由 zRedriveLocals
+                // put），再 load。locals 与参数槽统一承载。
+                entry.value_ptr.slot = try sema.resolveInst(entry.value_ptr.slot_src.toRef());
+                entry.value_ptr.cur = try sema.analyzeLoad(block, src, entry.value_ptr.slot, src);
+            }
+            if (entry.value_ptr.kind != 1) {
+                sema.zPutInstMap(entry.key_ptr.*, entry.value_ptr.cur);
+            }
+        }
+    }
+    {
+        var it2 = sema.z_call_result_reloads.iterator();
+        while (it2.next()) |entry| {
+            if (entry.value_ptr.pj != std.math.maxInt(u32) or entry.value_ptr.kind != 1) continue;
             // ref-copy：用本段已刷新的基础值现发取址链（allocCopy），
             // putInstMap 覆盖让下游 field_ptr 等引用者拿到段内新链。
             const base = try sema.resolveInst(entry.value_ptr.slot_src.toRef());
             entry.value_ptr.cur = try sema.analyzeRef(block, src, base);
-        } else {
-            // 帧槽 load：按登记的槽指针 ZIR 来源现取（inst_map 已被本段
-            // 重载刷新——参数由 zReloadUserParams、locals 由 zRedriveLocals
-            // put），再 load。locals 与参数槽统一承载；旧方案按 locals 下标
-            // 现派生无法表达参数槽（zLocalSlotOf 回退 0 → 错槽），不登记则
-            // 依赖重放的 lhs 复用旧段死 load → Liveness dead-track 崩。
-            entry.value_ptr.slot = try sema.resolveInst(entry.value_ptr.slot_src.toRef());
-            entry.value_ptr.cur = try sema.analyzeLoad(block, src, entry.value_ptr.slot, src);
+            sema.zPutInstMap(entry.key_ptr.*, entry.value_ptr.cur);
         }
-        sema.zPutInstMap(entry.key_ptr.*, entry.value_ptr.cur);
     }
     try sema.zReanalyzeDependents(block);
     // 第二次 put：覆盖 ensureSpaceForInstructions 可能造成的 start 偏移
     // 变化（start 未变时 old==val 直接 return，零开销）。
-    it = sema.z_call_result_reloads.iterator();
-    while (it.next()) |entry| {
+    var it3 = sema.z_call_result_reloads.iterator();
+    while (it3.next()) |entry| {
         sema.zPutInstMap(entry.key_ptr.*, entry.value_ptr.cur);
     }
 }
@@ -4802,11 +4962,8 @@ fn zPromotePlainCallResult(
     };
     const pj = pmap.get(@intFromEnum(inst)) orelse {
         return null;
-    };
-    const slot = try sema.deriveZResultSlotPtr(block, src, pj);
-    try sema.storePtr2(block, src, slot, src, result_ref, src, .store);
-    const load_ref = try sema.analyzeLoad(block, src, slot, src);
-    try sema.z_call_result_reloads.put(sema.gpa, inst, .{ .slot = slot, .cur = load_ref, .pj = @intCast(pj) });
+    };    const slot = try sema.deriveZResultSlotPtr(block, src, pj);    try sema.storePtr2(block, src, slot, src, result_ref, src, .store);
+    const load_ref = try sema.analyzeLoad(block, src, slot, src);    try sema.z_call_result_reloads.put(sema.gpa, inst, .{ .slot = slot, .cur = load_ref, .pj = @intCast(pj) });
     return load_ref;
 }
 
@@ -5116,8 +5273,10 @@ fn zReplayPromotedCall(sema: *Sema, inst: Zir.Inst.Index) ?Air.Inst.Ref {
     const tags = sema.code.instructions.items(.tag);
     // V73: field_call（方法调用）与 .call 同样可提升登记——重放期都必须
     // 短路（不短路则重放段重新执行方法调用 = 快照破坏 + 双执行）。
+    // V82-3d: try 包裹（`const p = try alloc(...)`）同样可提升登记——
+    // 重放期短路，否则重复入槽生成新 load 悬空旧 load（Liveness dead-track）。
     const t = tags[@intFromEnum(inst)];
-    if (t != .call and t != .field_call) return null;
+    if (t != .call and t != .field_call and t != .@"try") return null;
     const entry = sema.z_call_result_reloads.getPtr(inst) orelse return null;
     return entry.cur;
 }
@@ -5503,6 +5662,46 @@ fn zMarkUserStoresEnd(sema: *Sema, block: *Block) void {
     }
 }
 
+/// V82-3d: 写目标链是否【指针派生写】——从 dest 沿 ptr_elem_ptr/ptr_add
+/// 下潜到根 rr，且根是帧槽：写的是指针所指内存（p[i] = v，p: []T），
+/// 根槽本身（slice 头/指针值）不变 → 不构成快照污染。链中任何其他形态
+/// → false（保守：走原判据）。
+fn zIsPtrDerivedStore(sema: *Sema, dest_ai: Air.Inst.Index) bool {
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    const air_view: Air = .{ .extra = .{ .items = sema.air_extra.items }, .instructions = sema.air_instructions.slice() };
+    var cur: Air.Inst.Ref = dest_ai.toRef();
+    var depth: u32 = 0;    while (depth < 16) : (depth += 1) {
+        if (sema.z_frame_slot_ptrs.contains(cur)) {
+            // 根是帧槽：若槽类型是指针/slice，派生写不污染槽；否则保守 false。
+            const slot_ty = sema.typeOf(cur);
+            if (slot_ty.zigTypeTag(sema.pt.zcu) == .pointer) return true;
+            return false;
+        }
+        const ai = cur.toIndex() orelse return false;
+        switch (tags[@intFromEnum(ai)]) {
+            .ptr_elem_ptr, .ptr_add, .slice_elem_ptr => {
+                const x = datas[@intFromEnum(ai)].ty_pl.payload;
+                cur = air_view.extraData(Air.Bin, x).data.lhs;
+            },
+            // 槽 load（p 的 slice 头从帧槽读回）——剥到槽 ptr 本身。
+            // bitcast：栈值↔槽引用转换（提升槽形态）。
+            .load => cur = datas[@intFromEnum(ai)].ty_op.operand,
+            .bitcast => cur = datas[@intFromEnum(ai)].ty_op.operand,
+            // alloc/inferred_alloc 是链根：指针/slice 类型的 alloc（p 的
+            // 栈槽存 slice 头）→ 派生写不污染；其他类型保守 false。
+            .alloc, .inferred_alloc => {
+                const alloc_ty = datas[@intFromEnum(ai)].ty;
+                return alloc_ty.zigTypeTag(sema.pt.zcu) == .pointer;
+            },
+            else => {
+                return false;
+            },
+        }
+    }
+    return false;
+}
+
 fn zUserStoreBetween(sema: *Sema, def_idx: Air.Inst.Index, read_root: ZMemRoot) bool {
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
@@ -5529,6 +5728,12 @@ fn zUserStoreBetween(sema: *Sema, def_idx: Air.Inst.Index, read_root: ZMemRoot) 
                     .root => |rr| {
                         const dest = datas[i].bin_op.lhs;
                         const dest_ai = dest.toIndex() orelse return true;
+                        // V82-3d: 指针派生写特判——写目标链含
+                        // ptr_elem_ptr/ptr_add（p[i] 形态，p: []T 槽）：
+                        // 写的是【指针所指内存】，不改根槽本身（slice 头
+                        // ptr+len 不变）。根槽类型为指针/slice 时这类派生
+                        // 写不构成快照污染（alloc-free 的 p[0]=6 误杀）。
+                        if (sema.zIsPtrDerivedStore(dest_ai)) continue :outer;
                         switch (sema.zMemRootId(dest_ai)) {
                             .root => |dr| if (dr != rr) continue :outer,
                             // 写目标根不明/指针中转：保守视为相关 → 拒。
@@ -9130,6 +9335,16 @@ fn zPromoteConstSnapshotRead(
     const val_ref = sema.inst_map.get(x) orelse {
         return false;
     };
+    // V82-3d: 目标已在 reload 表且是【真提升条目】（pj != maxInt，如
+    // `const p = try alloc(...)` 的 try 已由 zirTry 提升入槽）→ 跳过，避免
+    // 二次提升生成悬空 load（旧 load 被覆盖后 Liveness dead-track 崩）且
+    // 覆盖已登记的槽路径。帧槽 load 登记（pj == maxInt，zirLoad 的局部/
+    // 参数读取）【不】阻止快照提升——`const q = p` 的 q 快照需要独立槽
+    // （p 后续被用户写覆盖后 q 仍读旧值）；误跳过会致 q 无独立槽、seg2
+    // 读 p 槽的新值（optional-ptr-cross 的 q.? 读到 null 崩实证）。
+    if (sema.z_call_result_reloads.get(x)) |ent| {
+        if (ent.pj != std.math.maxInt(u32)) return false;
+    }
     const src = block.nodeOffset(sema.code.instructions.items(.data)[@intFromEnum(vc_inst)].un_node.src_node);
     const slot = try sema.deriveZResultSlotPtr(block, src, pj);
     try sema.storePtr2(block, src, slot, src, val_ref, src, .store);
@@ -24238,6 +24453,13 @@ fn zirCondbr(
 }
 
 fn zirTry(sema: *Sema, parent_block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
+    // V82-3d: 重放期短路必须在【任何 AIR 发射之前】——放尾部则重放已生
+    // 成新 try AIR（第二段重执行错误检查链，且其 operand 引用旧段值）。
+    if (sema.func_is_z_fn) {
+        if (sema.zReplayPromotedCall(inst)) |cur| {
+            return cur;
+        }
+    }
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
     const src = parent_block.nodeOffset(inst_data.src_node);
     const operand_src = parent_block.src(.{ .node_offset_try_operand = inst_data.src_node });
@@ -24308,6 +24530,15 @@ fn zirTry(sema: *Sema, parent_block: *Block, inst: Zir.Inst.Index) CompileError!
         } },
     });
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(sub_block.instructions.items));
+    // V82-3d: try 包裹的跨段提升（`const p = try alloc(...)`）——scan 期
+    // 收集了 try zinst 条目，此处把解包结果（payload）入槽登记 reload，
+    // 避免旧段 try AIR 跨段被引用（Liveness dead-track 崩）。重放期短路
+    // 已移至函数头部（避免重放先生成 AIR）。
+    if (sema.func_is_z_fn) {
+        if (try sema.zPromotePlainCallResult(parent_block, src, inst, try_inst)) |load_ref| {
+            return load_ref;
+        }
+    }
     return try_inst;
 }
 
@@ -25180,8 +25411,7 @@ fn zDeriveLocalPtr(sema: *Sema, block: *Block, src: LazySrcLoc, i: u32) CompileE
     try locals_field_ty.resolveLayout(pt);
     const l_name = try std.fmt.allocPrint(sema.arena, "l{d}", .{i});
     const l_str = try ip.getOrPutString(gpa, pt.tid, l_name, .no_embedded_nulls);
-    const l_ptr = try sema.structFieldPtr(block, src, locals_ptr, l_str, src, locals_field_ty, true);
-    sema.z_frame_slot_ptrs.put(sema.gpa, l_ptr, {}) catch unreachable;
+    const l_ptr = try sema.structFieldPtr(block, src, locals_ptr, l_str, src, locals_field_ty, true);    sema.z_frame_slot_ptrs.put(sema.gpa, l_ptr, {}) catch unreachable;
     return l_ptr;
 }
 

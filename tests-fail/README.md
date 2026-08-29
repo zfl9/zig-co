@@ -31,11 +31,7 @@ ABORT（0 容忍）。
 |---|---|---|
 | `fail-snapshot-field-anon-crash.zig` | 匿名 struct 字段快照读跨挂起：类型声明期不可解（zirTypeInstLazy），无法值入提升槽 | 类型可解性约束（文件内含路径 A/B 可行性评估，暂不实现） |
 
-### 暂定边界·待攻（1 项）——泛型方法 ret_ty 实例化（方法级 comptime 实参）
-
-| 用例 | 拒绝原因 | 性质 |
-|---|---|---|
-| `fail-alloc-free-cross.zig` | Allocator.alloc 的 ret_ty 依赖方法自身泛型参数（`Allocator.Error![]T`，T 来自调用点实参）——scan 期需执行方法级泛型实例化（zGenericCallRetTy）；struct 级 captures 已可解（generic-method-const-bind 已转正），方法级仍缺 | 扫描期方法级泛型实例化（改善方向：执行调用 comptime 实参求 ret_ty） |
+### 暂定边界·待攻（0 项）——已全部转正
 
 > V80/V81/V82 转正记录：`fail-comptime-len-array` →
 > tests/comptime-len-array-cross（zirLenLazy block_comptime 官方求值）；
@@ -45,6 +41,9 @@ ABORT（0 容忍）。
 > 写穿越判据不适用）；`fail-packed-field-cross` →
 > tests/packed-field-snapshot-cross（scan 期 resolveFields 补字段名表
 > lazy + zAirMemReadDirty 补值变换下钻防断链静默错值）；
+> `fail-alloc-free-cross` → tests/alloc-free-cross（方法级泛型实例化
+> zGenericMethodRetTy：调用点 comptime 实参求 ret_ty + 声明文件 ZIR
+> 切片 + try 包裹跨段提升 + 指针派生写守卫放行 + airArg 专用入口槽）；
 > V82 Phase 3 泛型族根治：`fail-zfn-generic-param` →
 > tests/zfn-generic-param-cross、`fail-zfn-comptime-param` →
 > tests/zfn-comptime-param-cross（spawn 点实例化：comptime 实参求值

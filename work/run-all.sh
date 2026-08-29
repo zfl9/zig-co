@@ -120,11 +120,21 @@ CACHE_ARGS=(--cache-dir "$TEST_CACHE" --global-cache-dir "$TEST_GCACHE")
 # 链接临时文件同样收敛进项目（理由同上）。
 export TMPDIR="$PROJ_ROOT/work/tmp"
 mkdir -p "$TMPDIR"
-find "$TMPDIR" -depth -mindepth 1 -mmin +360 -delete 2>/dev/null || true
+# V82-3d: 链接临时文件 6h 太宽 → 改 2h；探针 qd/ 缓存只留最近 2 对。
+find "$TMPDIR" -depth -mindepth 1 -mmin +120 -delete 2>/dev/null || true
+if [ -d "$TMPDIR/qd" ]; then
+    # 保留最近 3 项（探针调试中的缓存/二进制），其余全删——一次性产物。
+    find "$TMPDIR/qd" -maxdepth 1 -mindepth 1 -printf '%T@ %p\n' 2>/dev/null | \
+        sort -rn | tail -n +4 | awk '{print $2}' | xargs -r rm -rf
+fi
 
 OUT_DIR="${ZIG_CO_TMP:-$PROJ_ROOT/work/run}"
 mkdir -p "$OUT_DIR" 2>/dev/null || OUT_DIR="${TMPDIR:-/tmp}"
-find "$OUT_DIR" -maxdepth 1 -name 'zrun_*' -type d -mtime +3 -exec rm -rf {} + 2>/dev/null
+# V82-3d: zrun_* 清理策略改“保留最近 3 个、其余全删”（原 mtime+3 天：
+# 目录 mtime 随每次写入刷新，连续跑矩阵永远新鲜 → 67 目录 61G 膨胀实证）。
+# 最近 3 个内的失败日志还能翻查，更旧的判定已由汇总行 + 日志文件双留档。
+find "$OUT_DIR" -maxdepth 1 -name 'zrun_*' -type d -printf '%T@ %p\n' 2>/dev/null | \
+    sort -rn | tail -n +4 | awk '{print $2}' | xargs -r rm -rf
 
 # 磁盘预检：OUT_DIR 可用空间 < 4G 时拒跑。写满曾致矩阵大面积静默假失败
 # （编译产物/链接临时文件无处落盘，判定行丢失）（V64 教训）。
@@ -170,6 +180,10 @@ run_one() {
                 else
                     echo "FAIL $name: 运行失败/超时 rc=$? $(tail -1 "$rl" | tr -d '\r')"
                 fi
+                # V82-3d: 成功/失败判定后即删二进制（~8M/用例）——运行日志已
+                # 留档判定依据，重跑有编译缓存（秒级）；否则每轮矩阵 1.6G
+                # 磁盘膨胀（67 个 zrun_ 目录 61G 实证）。
+                rm -f "$RUN_DIR/t_$name"
             else
                 cc=$?
                 if [ $cc -eq 124 ]; then

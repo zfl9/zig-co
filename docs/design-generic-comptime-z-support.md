@@ -18,7 +18,7 @@ scan 求值路径没有走 zig 原生实例化流程。
 | B | fail-zfn-comptime-param | @resume 重入无法提供 comptime 参数 |
 | B | fail-snapshot-field-anon-crash | 匿名 struct 类型"声明期不可解" |
 | C | fail-generic-method-const-bind | 泛型方法调用结果提升 |
-| C | fail-alloc-free-cross | Allocator.alloc/free（泛型方法）|
+| C | ~~fail-alloc-free-cross~~ | ✅ 已转正 tests/alloc-free-cross（zGenericMethodRetTy 方法级泛型实例化 + try 提升 + airArg 专用槽） |
 | C | fail-arena-methodchain | 方法链中间值 + 泛型方法 |
 | C | fail-splititerator-ptr-cross | 局部变量类型 = 泛型实例 |
 

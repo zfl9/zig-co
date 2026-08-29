@@ -310,7 +310,7 @@ const Writer = struct {
             .switch_dispatch => try w.writeBr(s, inst),
             .label => try w.writeLabel(s, inst),
             .label_addr => try w.writeLabelAddr(s, inst),
-            .z_store_index => try w.writeLabelAddr(s, inst),
+            .z_store_index => try w.writeZStoreIndex(s, inst),
             .z_load_frame_root => try s.print("z_load_frame_root", .{}),
             .z_load_task_root => try s.print("z_load_task_root", .{}),
             .indirect_jump => try w.writeIndirectJump(s, inst),
@@ -768,6 +768,10 @@ const Writer = struct {
     fn writeLabelAddr(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {
         const d = w.air.instructions.items(.data)[@intFromEnum(inst)].label_addr;
         try s.print("label_addr -> %{d}", .{@intFromEnum(d.target)});
+    }
+    fn writeZStoreIndex(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {
+        const d = w.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;
+        try s.print("z_store_index(%{d})", .{@intFromEnum(d.operand.toIndex() orelse Air.Inst.Ref.none.toIndex().?)});
     }
     fn writeIndirectJump(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {
         const d = w.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;

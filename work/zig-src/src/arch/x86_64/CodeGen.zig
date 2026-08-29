@@ -161,6 +161,7 @@ fn_is_z: bool = false,
 /// (never used by other instructions), unlike stack_frame+0 which doubles as
 /// a general-purpose temp, and unlike the arg regalloc slots (0x48 residue)
 /// that a resume entry skips.
+z_airarg_count: u32 = 0,
 z_arg0_slot: FrameIndex = @enumFromInt(0),
 z_arg0_slot_set: bool = false,
 z_arg1_slot: FrameIndex = @enumFromInt(0),
@@ -178048,6 +178049,12 @@ fn airArg(self: *CodeGen, inst: Air.Inst.Index) !void {
     } else unreachable;
     const src_mcv = self.args[arg_index];
     self.args = self.args[arg_index + 1 ..];
+    // V82-3d 根治（alloc-free）：z_fn 隐式双参（task/frame）跨 call live，
+    // 通用 spill 分配的恢复槽可与其它指令结果槽复用冲突（alloc 返回值
+    // 落盘覆盖 frame 参数恢复槽 → 派生基址损坏）。改为：保留原寄存器
+    // 短形态（簿记不变），但立即把值冗余存入【专用入口槽】并把 long 绑
+    // 定到该槽——后续 spill() 见 long!=none 直接跳过，任何 call 破坏
+    // 寄存器后消费方都从专用槽取值（prologue 每次进入重写，永不漂移）。
     const result: MCValue = if (self.mod.strip and self.liveness.isUnused(inst)) .unreach else result: {
         const arg_ty = self.typeOfIndex(inst);
         switch (src_mcv) {
@@ -178154,7 +178161,23 @@ fn airArg(self: *CodeGen, inst: Air.Inst.Index) !void {
             else => return self.fail("TODO implement arg for {f}", .{src_mcv}),
         }
     };
-    return self.finishAir(inst, result, .{ .none, .none, .none });
+    // V82-3d 根治（alloc-free）：z_fn 隐式双参（task/frame）跨 call live。
+    // 原实现纯寄存器形态，call 后由通用 spill 恢复——恢复槽可能与其它
+    // 结果槽复用冲突（alloc 返回值落盘覆盖 frame 参数恢复槽 → 派生基
+    // 址损坏）。改为：前两个参数直接以【专用入口槽】形态返回，finishAir
+    // 会把 tracking 登记为 load_frame(专用槽)——后续 spill/消费全部走
+    // 专用槽（prologue 每次进入重写、dedicated，永不与其它槽冲突）。
+    var final_result = result;
+    if (self.fn_is_z and !self.mod.strip and self.z_airarg_count < 2) {
+        // 专用入口槽已在 prologue 由 allocFrameIndex 分配并写入（每次
+        // 进入重写）；这里只需让 tracking 指向它，无需再拷贝。
+        const slot = if (self.z_airarg_count == 0) self.z_arg0_slot else self.z_arg1_slot;
+        // 释放 result 占用的寄存器（tracking 不再持有它们）
+        for (result.getRegs()) |reg| self.register_manager.freeReg(reg);
+        final_result = .{ .load_frame = .{ .index = slot, .off = 0 } };
+        self.z_airarg_count += 1;
+    }
+    return self.finishAir(inst, final_result, .{ .none, .none, .none });
 }
 
 fn genLocalDebugInfo(cg: *CodeGen, air_tag: Air.Inst.Tag, ty: Type, mcv: MCValue) !void {
