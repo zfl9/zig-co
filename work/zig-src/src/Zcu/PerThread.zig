@@ -2922,7 +2922,10 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
     if (is_z_fn_analysis) {
         sema.func_is_z_fn = true;
         sema.z_fn_code = @intFromPtr(sema.code.instructions.items(.tag).ptr);
-        sema.z_frame_ty = Type.fromInterned(zcu.z_fn_frame_ty.get(@intFromEnum(fn_tracked)).?);
+        // V82 3a: 帧类型注册表 key = func_index（实例级）；非泛型模板 func
+        // 即唯一实例，行为不变。z_fn_user_ret_ty 仍是模板级（body inst）
+        // 标记，判 z_fn 身份。
+        sema.z_frame_ty = Type.fromInterned(zcu.z_fn_frame_ty.get(@intFromEnum(func_index)).?);
     } else {
         sema.func_is_z_fn = false;
     }
@@ -2941,7 +2944,7 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
     // 函数体引用参数名时 resolveInst 查表，zReloadUserParams 稍后用帧槽
     // load 覆盖这些条目。占位值 = 对应类型的 undef intern。
     const z_user_tys_for_placeholders: []const InternPool.Index = if (is_z_fn_analysis)
-        zcu.z_fn_user_param_tys.get(@intFromEnum(fn_tracked)) orelse &.{}
+        zcu.z_fn_user_param_tys.get(@intFromEnum(func_index)) orelse &.{}
     else
         &.{};
     for (fn_info.param_body[0..src_params_len], 0..) |inst, zir_param_index| {
@@ -3214,7 +3217,6 @@ fn setupZFnDispatch(sema: *Sema, inner_block: *Sema.Block) Zcu.SemaError!void {
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
     const gpa = sema.gpa;
-    const fn_tracked = zcu.funcInfo(sema.func_index).zirBodyInstUnordered(ip);
 
     // 1. bitcast self (*anyopaque) -> *Frame; all subsequent frame accesses
     //    (z_yield's index store, analyzeRet's result store) use this.
@@ -3250,7 +3252,7 @@ fn setupZFnDispatch(sema: *Sema, inner_block: *Sema.Block) Zcu.SemaError!void {
     //     in the prologue so that every segment/range can reference them
     //     without cross-body liveness issues. Constructed manually (Block
     //     helpers are not pub from PerThread).
-    const local_tys = zcu.z_fn_local_tys.get(@intFromEnum(fn_tracked)) orelse &.{};
+    const local_tys = zcu.z_fn_local_tys.get(@intFromEnum(sema.func_index)) orelse &.{};
     if (local_tys.len != 0) {
         try sema.z_frame_ty.resolveLayout(pt);
         const locals_name = try ip.getOrPutString(gpa, pt.tid, "locals", .no_embedded_nulls);
