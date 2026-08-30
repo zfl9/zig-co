@@ -979,6 +979,9 @@ pub fn abiAlignmentInner(
             .vector_type => |vector_type| {
                 if (vector_type.len == 0) return .{ .scalar = .@"1" };
                 switch (zcu.comp.getZigBackend()) {
+                    .stage2_c => {
+                        return Type.fromInterned(vector_type.child).abiAlignmentInner(strat, zcu, tid);
+                    },
                     else => {
                         // This is fine because the child type of a vector always has a bit-size known
                         // without needing any type resolution.
@@ -988,28 +991,8 @@ pub fn abiAlignmentInner(
                         const alignment = std.math.ceilPowerOfTwoAssert(u32, bytes);
                         return .{ .scalar = Alignment.fromByteUnits(alignment) };
                     },
-                    .stage2_c => {
-                        return Type.fromInterned(vector_type.child).abiAlignmentInner(strat, zcu, tid);
-                    },
-                    .stage2_x86_64 => {
-                        if (vector_type.child == .bool_type) {
-                            if (vector_type.len > 256 and target.cpu.has(.x86, .avx512f)) return .{ .scalar = .@"64" };
-                            if (vector_type.len > 128 and target.cpu.has(.x86, .avx)) return .{ .scalar = .@"32" };
-                            if (vector_type.len > 64) return .{ .scalar = .@"16" };
-                            const bytes = std.math.divCeil(u32, vector_type.len, 8) catch unreachable;
-                            const alignment = std.math.ceilPowerOfTwoAssert(u32, bytes);
-                            return .{ .scalar = Alignment.fromByteUnits(alignment) };
-                        }
-                        const elem_bytes: u32 = @intCast((try Type.fromInterned(vector_type.child).abiSizeInner(strat, zcu, tid)).scalar);
-                        if (elem_bytes == 0) return .{ .scalar = .@"1" };
-                        const bytes = elem_bytes * vector_type.len;
-                        if (bytes > 32 and target.cpu.has(.x86, .avx512f)) return .{ .scalar = .@"64" };
-                        if (bytes > 16 and target.cpu.has(.x86, .avx)) return .{ .scalar = .@"32" };
-                        return .{ .scalar = .@"16" };
-                    },
                 }
             },
-
             .opt_type => return ty.abiAlignmentInnerOptional(strat, zcu, tid),
             .error_union_type => |info| return ty.abiAlignmentInnerErrorUnion(
                 strat,
@@ -1345,11 +1328,6 @@ pub fn abiSizeInner(
                         const elem_bytes: u32 = @intCast((try Type.fromInterned(vector_type.child).abiSizeInner(strat, zcu, tid)).scalar);
                         break :total_bytes elem_bytes * vector_type.len;
                     },
-                    .stage2_x86_64 => total_bytes: {
-                        if (vector_type.child == .bool_type) break :total_bytes std.math.divCeil(u32, vector_type.len, 8) catch unreachable;
-                        const elem_bytes: u32 = @intCast((try Type.fromInterned(vector_type.child).abiSizeInner(strat, zcu, tid)).scalar);
-                        break :total_bytes elem_bytes * vector_type.len;
-                    },
                 };
                 return .{ .scalar = alignment.forward(total_bytes) };
             },
@@ -1643,10 +1621,6 @@ pub fn bitSizeInner(
                     if (elem_size == 0) return 0;
                     const elem_bit_size = try elem_ty.bitSizeInner(strat, zcu, tid);
                     return (len - 1) * 8 * elem_size + elem_bit_size;
-                },
-                .stage2_x86_64 => {
-                    const elem_bit_size = try elem_ty.bitSizeInner(strat, zcu, tid);
-                    return elem_bit_size * len;
                 },
             }
         },
@@ -3547,7 +3521,6 @@ pub fn packedStructFieldPtrInfo(struct_ty: Type, parent_ptr_ty: Type, field_idx:
     } else .{
         switch (zcu.comp.getZigBackend()) {
             else => (running_bits + 7) / 8,
-            .stage2_x86_64 => @intCast(struct_ty.abiSize(zcu)),
         },
         bit_offset,
     };

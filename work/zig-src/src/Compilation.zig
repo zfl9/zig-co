@@ -226,7 +226,7 @@ compiler_rt_lib: ?CrtFile = null,
 /// Populated when we build the compiler_rt_obj object. A Job to build this is indicated
 /// by setting `queued_jobs.compiler_rt_obj` and resolved before calling linker.flush().
 compiler_rt_obj: ?CrtFile = null,
-/// hack for stage2_x86_64 + coff
+/// 原 hack for stage2_x86_64 + coff（自研后端已移除，字段保留兼容）
 compiler_rt_dyn_lib: ?CrtFile = null,
 /// Populated when we build the libfuzzer static library. A Job to build this
 /// is indicated by setting `queued_jobs.fuzzer_lib` and resolved before
@@ -296,7 +296,7 @@ emit_llvm_bc: ?[]const u8,
 emit_docs: ?[]const u8,
 
 const QueuedJobs = struct {
-    /// hack for stage2_x86_64 + coff
+    /// 原 hack for stage2_x86_64 + coff（自研后端已移除，字段保留兼容）
     compiler_rt_dyn_lib: bool = false,
     compiler_rt_lib: bool = false,
     compiler_rt_obj: bool = false,
@@ -1990,12 +1990,9 @@ pub fn create(gpa: Allocator, arena: Allocator, diag: *CreateDiagnostic, options
             };
             if (have_zcu and (!need_llvm or use_llvm)) {
                 if (output_mode == .Obj) break :s .zcu;
-                switch (target_util.zigBackend(target, use_llvm)) {
-                    else => {},
-                    .stage2_aarch64, .stage2_x86_64 => if (target.ofmt == .coff) {
-                        break :s if (is_exe_or_dyn_lib) .dyn_lib else .zcu;
-                    },
-                }
+                // 【瘦身 V86】自研后端已移除（恒 LLVM），原 stage2_aarch64/
+                // x86_64 + coff 的 compiler_rt 策略 hack 不再适用。
+                _ = target_util.zigBackend(target, use_llvm);
             }
             if (need_llvm and !build_options.have_llvm) break :s .none; // impossible to build without llvm
             if (is_exe_or_dyn_lib) break :s .lib;
@@ -2669,7 +2666,7 @@ pub fn create(gpa: Allocator, arena: Allocator, diag: *CreateDiagnostic, options
                     comp.queued_jobs.compiler_rt_obj = true;
                 },
                 .dyn_lib => {
-                    // hack for stage2_x86_64 + coff
+                    // 原 hack for stage2_x86_64 + coff（自研后端已移除）
                     log.debug("queuing a job to build compiler_rt_dyn_lib", .{});
                     comp.queued_jobs.compiler_rt_dyn_lib = true;
                 },
@@ -4670,7 +4667,7 @@ fn performAllTheWork(
         });
     }
 
-    // hack for stage2_x86_64 + coff
+    // 原 hack for stage2_x86_64 + coff（自研后端已移除）
     if (comp.queued_jobs.compiler_rt_dyn_lib and comp.compiler_rt_dyn_lib == null) {
         comp.link_task_queue.startPrelinkItem();
         comp.link_task_wait_group.spawnManager(buildRt, .{

@@ -4998,37 +4998,9 @@ pub const Index = enum(u32) {
     comptime {
         if (!builtin.strip_debug_info) switch (builtin.zig_backend) {
             .stage2_llvm => _ = &dbHelper,
-            .stage2_x86_64 => for (@typeInfo(Tag).@"enum".fields) |tag| {
-                if (!@hasField(@TypeOf(Tag.encodings), tag.name)) @compileLog("missing: " ++ @typeName(Tag) ++ ".encodings." ++ tag.name);
-                const encoding = @field(Tag.encodings, tag.name);
-                if (@hasField(@TypeOf(encoding), "trailing")) for (@typeInfo(encoding.trailing).@"struct".fields) |field| {
-                    struct {
-                        fn checkConfig(name: []const u8) void {
-                            if (!@hasField(@TypeOf(encoding.config), name)) @compileError("missing field: " ++ @typeName(Tag) ++ ".encodings." ++ tag.name ++ ".config.@\"" ++ name ++ "\"");
-                            const FieldType = @TypeOf(@field(encoding.config, name));
-                            if (@typeInfo(FieldType) != .enum_literal) @compileError("expected enum literal: " ++ @typeName(Tag) ++ ".encodings." ++ tag.name ++ ".config.@\"" ++ name ++ "\": " ++ @typeName(FieldType));
-                        }
-                        fn checkField(name: []const u8, Type: type) void {
-                            switch (@typeInfo(Type)) {
-                                .int => {},
-                                .@"enum" => {},
-                                .@"struct" => |info| assert(info.layout == .@"packed"),
-                                .optional => |info| {
-                                    checkConfig(name ++ ".?");
-                                    checkField(name ++ ".?", info.child);
-                                },
-                                .pointer => |info| {
-                                    assert(info.size == .slice);
-                                    checkConfig(name ++ ".len");
-                                    checkField(name ++ "[0]", info.child);
-                                },
-                                else => @compileError("unsupported type: " ++ @typeName(Tag) ++ ".encodings." ++ tag.name ++ "." ++ name ++ ": " ++ @typeName(Type)),
-                            }
-                        }
-                    }.checkField("trailing." ++ field.name, field.type);
-                };
-            },
-            else => {},
+            // 【瘦身 V86】自研 x86_64 后端已移除，其 Tag.encodings 完整性
+            // 检查不再需要。
+            else => _ = &dbHelper,
         };
     }
 };
@@ -6941,8 +6913,8 @@ pub fn deactivate(ip: *const InternPool) void {
 /// For debugger access only.
 const debug_state = struct {
     const enable = switch (builtin.zig_backend) {
+        // 【瘦身 V86】自研 x86_64 后端已移除（其 debug_state 需 debug 编译）。
         else => false,
-        .stage2_x86_64 => !builtin.strip_debug_info,
     };
     const enable_checks = enable and !builtin.single_threaded;
     threadlocal var intern_pool: ?*const InternPool = null;

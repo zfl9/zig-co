@@ -4803,9 +4803,8 @@ pub fn runCodegen(pt: Zcu.PerThread, func_index: InternPool.Index, air: *Air, ou
                 zcu.comp.config.use_llvm,
             )) {
                 else => unreachable, // assertion failure
-                .stage2_spirv,
-                .stage2_llvm,
-                => {},
+                // 【瘦身 V86】SPIR-V 自研后端已移除，仅 LLVM 不产生 MIR。
+                .stage2_llvm => {},
             },
         }
         break :success false;
