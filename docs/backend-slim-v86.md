@@ -1,0 +1,68 @@
+# 大瘦身 V86：移除自研后端，LLVM 唯一机器码后端
+
+> 2026-08-30 决定：完全移除自研 native 后端，只保留 LLVM（机器码）+ C（bootstrap）。
+> 本文档记录决策依据、实施步骤（Step1-6）、保留/删除清单与后续维护原则。
+
+## 1. 决策依据
+
+- 自研后端（x86_64 19.5 万行 regalloc）从 V62 到 V84 持续出边界 bug
+  （spill/resurrect/快照覆盖族），本轮 nested-generic-cross 又暴露 2 个新回归
+  （zfn-try-two-call、try-unwrap-snapshot），均为自研后端专属——LLVM 下全绿。
+- LLVM 是数十年锤炼的成熟后端，z 扩展在 LLVM 路径支持完整
+  （airLabel/airLabelAddr/airIndirectJump/airTry/airZStoreIndex/... + genBody 段布局）。
+- 决定性验证：LLVM 矩阵基线 268/0 全绿；2 个回归用例在 LLVM 下全绿。
+
+## 2. 自举链研究结论（C 后端必须保留）
+
+```
+zig1.wasm → wasm2c → zig1（纯 C，无 LLVM）
+   └─ zig1 用 C 后端（build-exe -ofmt=c -OReleaseSmall）生成 zig2.c
+        └─ zig2（C++，带 LLVM）用 LLVM 后端构建 stage3
+```
+
+- **C 后端（codegen/c.zig）不能删**——自举链 stage1→stage2 的翻译器。
+- 自研 arch 后端只服务"生成可执行代码"路径，自举链不经过，可删。
+
+## 3. 实施步骤（每步提交）
+
+| Step | 提交 | 内容 |
+|---|---|---|
+| Step1 | ab356028 | zigBackend 收敛：恒返回 stage2_llvm（ofmt==.c 走 stage2_c）；use_llvm 参数保留兼容（-fllvm/-fno-llvm 静默忽略）；Config.zig use_llvm 推导恒 true |
+| Step2 | ddc8a82e | codegen.zig 派发收敛：importBackend/devFeatureForBackend/AnyMir/legalizeFeatures 只留 llvm+c；generateFunction 只留 c；emitFunction/generateLazyFunction 不可达壳；link/Wasm.zig updateFunc 不可达壳 |
+| Step3 | 986daf9d | 各文件 backend switch 分支收敛：Compilation/InternPool/Type/Zcu/PerThread 删 stage2_* 自研分支（Zig 穷尽性要求 else 而非 _） |
+| Step4 | 7c130989 | 删除 sparc64 后端（5 文件 7621 行，无任何引用） |
+| Step5 | b9a2e3ba | 脚本改造：build-fast.sh 删 native 模式；run-all.sh 删 --x86_64 |
+| Step5b | 6c5f2707 | run-all.sh 彻底精简（CI 脚本无 port 负担）：删 --llvm/--x86_64 参数与 LLVM_MODE/EXTRA_FLAGS |
+
+## 4. 保留/删除清单
+
+**删除**：
+- `arch/sparc64/` 全部（5 文件，无引用）
+- 编译产物中的自研代码生成器（nm 验证 0 符号——importBackend 不再引用，lazy 编译不产出）
+
+**保留**（LLVM/链接器依赖，且利于 port 到新上游）：
+- `arch/x86_64/abi.zig`（llvm.zig 用）、`bits.zig`/`encoder.zig`/`Disassembler.zig`（Dwarf/MachO/Elf 重定位）
+- `arch/riscv64/abi.zig`（llvm.zig 用）、`encoding.zig`（link/riscv.zig 用）
+- `arch/wasm/CodeGen.zig`（wasm 链接器依赖 typeToValtype/firstParamSRet）
+- `codegen/spirv/`（SPIR-V 链接器依赖）
+- `arch/x86_64/CodeGen.zig` 等自研代码生成器文件（依赖链纠缠：被 abi.zig 的
+  RegisterManagerFn 引用，删除需改逻辑；lazy 编译零成本，保留）
+
+**保留的代码生成器虽然文件在源码树，但已不在编译产物**——zig 天然 lazy
+分析/编译，importBackend 不引用即零成本。这对后续 port 到新上游（z 语义）
+至关重要：这些文件是 z 扩展在自研后端的完整实现参照。
+
+## 5. 维护原则
+
+- **上游升级（port）**：arch/ 下保留文件随上游更新即可，z 语义改动集中在
+  Sema.zig / codegen/llvm.zig / Air.zig（LLVM 路径），无自研后端维护负担。
+- **测试**：单矩阵（LLVM），run-all.sh 默认恒 LLVM。
+- **调试**：寄存器级日志（--debug-log tracking）随自研后端不可用；Sema/AIR
+  层日志仍在（LLVM 路径同样可用 --debug-log）。
+- **build.zig 的 -Duse-llvm 选项**：已失效（zigBackend 恒 LLVM）但保留兼容。
+
+## 6. 验证
+
+- 全量矩阵 274/0 全绿（268 基线 + 6 个 nested-generic-cross 转正用例）
+- -fno-llvm 静默忽略正常（走 LLVM）
+- 转正用例：tests/nested-generic-cross{,-nopanic,-nodefer,-only-outer,-only-inner,-double-append}
