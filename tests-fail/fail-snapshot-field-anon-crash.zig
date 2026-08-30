@@ -41,6 +41,13 @@ const std = @import("std");
 // （decl_val 声明期可惰性解析到已实例化类型）→ 5009 正确。错误消息
 // 引导"用具名 struct"是准确的。
 //
+// V83 补充：`const S = struct{...}` 在 z_fn 内（局部 const）也不行——
+// var s: S 的类型 ref 是局部 const S 的引用（decl_ref/validate_const
+// 链），scan 期需求值 extended(struct_decl) 同样解不了 → 拒绝。
+// 但 S 提到顶层（文件级 const S = struct{...}）→ 5009 正确（顶层
+// decl 声明分析完成，decl_val(S) 可解）。即：匿名 struct 必须经顶层
+// 具名 const 绑定才可跨挂起。
+//
 // 要支持匿名 struct（无论类型写左/右），必须上路径 A（扩展 zExprStaticType
 // 处理 .extended/.struct_decl，直接读 ZIR payload 的 field_type_ref）。
 //
