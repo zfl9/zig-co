@@ -357,6 +357,9 @@ pub fn resolve(options: Options) ResolveError!Config {
         // If we have no zig code to compile, no need for LLVM.
         if (!options.have_zcu) break :b false;
 
+        // ofmt==.c：走 C 后端（bootstrap 链路必需），不经过 LLVM 检查。
+        if (target.ofmt == .c) break :b false;
+
         // If emitting to LLVM bitcode object format, must use LLVM backend.
         if (options.emit_llvm_ir or options.emit_llvm_bc) {
             if (options.use_llvm == false)
