@@ -15,6 +15,8 @@
 | `build-guide.md` | 环境搭建与构建指南（cmake 全量 + build-fast 三模式增量） |
 | `workflow-optimization.md` | 构建/测试循环优化（llvmgen 主力、缓存策略、test.sh） |
 | `compiler-perf.md` | 编译器自身性能实验（LLVM-gen vs native，快 3 倍） |
+| `alloc-free-cross-ra.md` | alloc-free-cross 攻克全记录（方法级泛型实例化 + try 提升 + airArg 专用槽；调试方法论可复用） |
+| `design-generic-comptime-z-support.md` | 泛型/comptime z 支持设计（B/C 类用例定性 + zig 0.15.2 泛型机制源码实证） |
 
 ## 归档（docs/archive/）
 

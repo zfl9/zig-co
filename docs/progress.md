@@ -2996,3 +2996,133 @@ shuffle-splat/dead-track 参数族 errunion/optional/union）+
   errset-merge-cross（42 ✓）——全部实测值断言
 - **插桩**：本轮 QDIAG/AIRDUMP 全清（0 残留）
 - **结果**：在账 16 → 13 文件；双矩阵 255/255 双后端零回归
+
+## V76（2026-08-29）：重放期类型解析根治 + 5 转正 2 归档（在账 16 → 6）
+- **resolveTypeOrPoison 重放期不再无条件 poison**（坑 52 兜底移除）：
+  重放的 as_node 拿到真实 dest 类型做 coerce，mul 以正确宽度重算
+  （200*2 曾以 u8 乘 → integer overflow panic）；解析失败由
+  zReanalyzeDependents 吞错移除依赖 → 消费者落守卫拒绝
+- **链下潜区分一阶 load（读槽透传）与二阶 load（deref 记 step）**
+  → const-deref-binding 根治
+- **cast(bin) 形态入快照表**（dest 显式可信）
+- **转正 5**：upcast-cross(402)、shuffle-splat-const-bind(49)、
+  const-deref-binding(52)、vector-shuffle-splat(49)、comptime-if-cross(42)
+- **归档 2**：fail-int-ptr-roundtrip、fail-alloc-free-cross → tests-fail
+- **结果**：在账 16 → 6（容器家族 5 + nested-spawn 1）；双矩阵 262/262
+
+## V77（2026-08-29）：挂起 store 内存形态化（z_store_index）根治容器家族
+- **新增 AIR tag z_store_index**：@yield 挂起序列的 frame.index store
+  改由 Codegen 从 z_arg1_slot 两步寻址直写（load 槽 → *(frame+0)），
+  不再派生寄存器形态的 index_ptr 链——try/is_non_err 比较链等临时
+  clobber 帧指针寄存器后 store 观察残留值 → SIGSEGV@0
+  （cE/cI/cK 铁证：mov %rax,(%rdx) 且 rdx=0）
+- **容器家族根治**：container-readonly / p14-string-hashmap /
+  unmanaged-arraylist / unmanaged-hashmap 全部 PASS（探针验证）
+- Liveness/Verify/Legalize/print/llvm/aarch64/riscv64/sparc64/wasm/c
+  各 switch 同步覆盖新 tag；llvm 端 args[1] 直 store
+- **nested-generic-cross 确认复合深坑**（RA 帧基址跨 call clobber +
+  跨段指针值 + 24 字节 byref），三种改写形态均暴露不同层次问题，
+  保留在账（tests-bug），待专项 RA 会话
+- 双矩阵 262/262 全绿；插桩零残留
+
+## V78（2026-08-29）：nested-spawn 连带根治 + 容器家族 4 例转正
+- **nested-spawn-two-level 转正 tests/**：运行期死循环被 V76/V77 连带
+  根治（mid 内 @resume(leaf) 正常退出，71 断言通过）
+- **容器家族 4 例转正**：container-readonly-cross、p14-string-hashmap-
+  cross、unmanaged-arraylist-cross、unmanaged-hashmap-cross
+- **结果**：在账 8 → 1（仅剩 nested-generic-cross：RA 帧基址跨 call
+  clobber 复合深坑，待专项 RA 会话）；双矩阵 267/267 全绿
+
+## V79（2026-08-29）：spillCallerPreservedRegs 全量兜底扫描
+- **追加兜底**：全量扫描 inst_tracking，把 short 形态落在 caller-saved
+  寄存器上的 tracking 一律 spill 落栈。动因：多个 inst 的 short 可指向
+  同一物理寄存器（register_offset 共享基址），registers[] 只记最后绑定
+  者，getKnownReg 逐寄存器驱逐会漏掉其余占用者，call clobber 后变成
+  死寄存器引用
+- **nested-generic-cross 取证深化**（gdb 多轮）：崩点 jbe 成功续体
+  mov %rdx,%rax 假设 rdx=帧基址，但 rdx 被 airZStoreIndex 的无主临时
+  ptr_reg（allocReg(null)）覆盖；z_load_frame_root 本体 short 全程
+  load_frame（7 次消费验证），崩的是另一条经 register_offset 链持有
+  帧基址的指令。候选修复：无主临时分配时同步驱逐共享基址的
+  register_offset tracking，或 z 序列改用独立保留寄存器
+- 双矩阵 267/267 全绿
+
+## V80（2026-08-29）：tests-fail 分层转正——Tier A 四例
+- **fail-comptime-len-array → tests/comptime-len-array-cross**（42 ✓）：
+  zirLenLazy 加 block_comptime 官方求值分支（resolveInlineBody，B3
+  同款）——[blen(4)]u32 与字面量 [8]u32 同待遇；失败降级留栈
+- **fail-union-switch-const-bind → tests/union-switch-const-bind**（6 ✓）：
+  zCheckCrossSegmentUse (c) 分支扩展 switch_block/_ref 重放——operand
+  窄守卫 zSwitchOperandPersistent（参数/字面量，重放=快照等价）+
+  prong 无 call/store/suspend + 无逃逸 break；zWalkInstSubtree 统一
+  block/switch 子树 walk（V75 读乱崩根治）
+- **新增 tests/plain-method-const-cross**（6 ✓）：非泛型方法调用结果
+  绑 const 跨挂起——fieldCallRetTy 补 make_ptr_const/param obj 形态
+  （zSnapDestTy 窄分派），M2.5 普通 const-call 提升槽接管
+- 双矩阵 268/268 全绿（256 tests + 12 expect-fail）；QDIAG 零残留
+
+## V81（2026-08-29）：Tier B 攻坚——指针往返误杀根治 + packed 位字段快照
+- **fail-int-ptr-roundtrip → tests/int-ptr-roundtrip-cross**（42 ✓）：
+  误杀根治——@intFromPtr 的 AIR bitcast（usize←指针）取的是槽【地址】
+  非槽【内容】；帧内派生槽（derived/slot 根）地址跨挂起恒定，用户写
+  穿越只改内容不改地址 → 写穿越判据不适用 → zDependentSnapshotDirtyFull
+  地址取值特判放行。误杀机理：zMemRootId 对派生链判 unknown →
+  zUserStoreBetween 全扫误把 p 的初始化写当成对 x 槽的穿越写。
+  裸栈 local 根的地址跨段悬垂，仍拒绝
+- **fail-packed-field-cross → tests/packed-field-snapshot-cross**（709 ✓）：
+  ① scan 期字段名表 lazy——nameIndex null → resolveFields 后重查
+  （packed struct 字段表声明期未 resolve 实证），快照类型 u5 可推 →
+  值入尾部提升槽；② zAirMemReadDirty 补值变换单目下钻
+  （bitcast/trunc/intcast/optional_payload 等）——packed 读链
+  load→bitcast→shr→trunc 不再断链（曾放行重放 → 静默错值 409）
+- **arena-methodchain / splititerator-ptr 定性深化**：泛型族两缺口
+  （链中间值槽化缺失 + scan 期泛型实例化闭包上下文不可达 / 局部变量
+  泛型类型声明期帧化不可达）
+- 双矩阵 267/267 全绿
+
+## V82 Phase 3（2026-08-30）：泛型/comptime 族根治——在账 13 → 7
+### V82-3a：z_fn 注册表 key 实例化
+- fn_tracked(body inst) → func_index（实例级 key），z_fn 状态表
+  （z_fn_local_tys / z_fn_promoted_calls / z_fn_snapshot_reads 等）全部
+  按实例索引；模板 body 永不分析（spawn/z_call 排队的是实例 body）
+### V82-3b：泛型/comptime z_fn @spawn 点实例化（2 转正）
+- zSpawnInstantiateGenericZFn：comptime 实参求值固化 → getFuncInstanceZFn
+  （z_fn M1 ABI 专用变体，InternPool.zig 新增，绕过 comptime_args.len ==
+  generic_owner param 数不变量）→ 实例上下文 → 用户参数类型实例求值 →
+  scan 三件套 + synthesizeZFnFrameType → 注册表全挂实例 func_index
+  （@resume 重入无需再提供 comptime 参数）
+- 转正：zfn-generic-param-cross（type 参数）、zfn-comptime-param-cross
+  （comptime 值 + 混合形态）；tests-fail 定性表 9 → 7
+### V82-3c/3d：泛型方法调用结果跨挂起提升（generic-method-const-bind 转正）
+- zFieldCallObjTy 递归支持 ref 包裹（make_ptr_const 的 block_comptime
+  类型 ref 不再被 V80 陈旧守卫拦截——走 zirTypeInstLazy B3 执行门）；
+  param 多 inst body（decl_val+field_val 链）走 resolveGenericBody
+  求值器；ref/ref_const 剥壳递归（alloc2.alloc 形态）
+- zirStructMethodRetTy ret_ty body 求值切实例 namespace（closure_get
+  从实例类型 captures 取值）；zCallResultTy 补 try 包裹形态 +
+  field_call 放行；scanZCallPromotions field_call 收集窗口 8 → 16
+- 转正：generic-method-const-bind-cross；双矩阵 268/268 全绿
+### V82-3e：alloc-free-cross 转正（方法级泛型实例化 + try 提升 + airArg 专用槽）
+- **zGenericMethodRetTy（zGMRT）**：方法级泛型 ret_ty 实例化——调用点
+  comptime 实参 body 求值 → generic_inst_map → 声明文件 ZIR 切片
+  resolveGenericBody（zSMRT 跨文件：sinfo.zir_index.resolveFull 经
+  fileByIndex 读声明文件 ZIR，NullTerminatedString 每文件索引改字符串
+  内容比较，method self 不占 args_body 槽）
+- **try 包裹提升**：scan 期收集 try 条目进 pcalls；plainCallRetTy try
+  分支取 error_union payload 类型；zirTry 头部短路（重放期不再重复
+  发射 try AIR）+ 尾部 zPromotePlainCallResult 提升；zReplayPromotedCall
+  扩展 .try；zPromoteConstSnapshotRead 增加 pj!=maxInt 才跳过（帧槽
+  load 登记不阻止 const 快照提升——optional-ptr-cross q.? 读 null
+  回归实证）
+- **zIsPtrDerivedStore**：指针/slice 槽的派生写（p[0]=6 写堆）不污染
+  槽头，快照守卫放行
+- **zReloadZCallResults 两遍处理**（先 pj/帧槽 load，再 ref-copy）——
+  修 HashMap 无序迭代用旧段死 load 生成新链的 dead-track 崩
+- **airArg 专用入口槽**：z_fn 隐式双参（task/frame）跨 call live 由通用
+  spill 恢复，恢复槽与 alloc 返回值落盘槽冲突（frame 基址损坏）——
+  改为前两个参数以专用入口槽形态返回（prologue 每次进入重写），
+  finishAir 前释放源寄存器；删除 airAlloc 误插残留
+- 转正：tests/alloc-free-cross（42 ✓）；tests-fail 定性表 7 → 6
+- 磁盘清理策略：run-all/run-probe 目录保留最近 3 轮、运行后即删
+  二进制、tmp 2h + qd 探针保留 3 项
+- 双后端矩阵 268/268 全绿（x86_64 + LLVM）；QDIAG 全清零残留
