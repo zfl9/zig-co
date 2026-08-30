@@ -1,16 +1,13 @@
 #!/bin/bash
 # run-all.sh —— z 语言测试矩阵（编译+运行 tests/*.zig + tests-fail/*.zig 期望拒绝组）
-# 用法: run-all.sh [--x86_64|--llvm] [-jN] [keyword...]
-#   --x86_64 显式选择 x86_64 自研后端（与默认行为相同，写出来更自明）
-#   --llvm   stage3 并加 -fllvm（LLVM 后端）
-#   （llvmgen 已移除：stage3 功能完全覆盖它，陈旧二进制曾致 20 abort 假回归）
+# 用法: run-all.sh [-jN] [keyword...]
+#   【瘦身 V86】自研后端已移除，恒走 LLVM（-fllvm 显式传与默认等价，
+#   保留 --llvm 参数仅为兼容旧脚本）。
 #   -jN      每轮并行个数（默认 $ZIG_CO_JOBS 或 16）
 #   keyword  只运行文件名（basename）包含任一关键字的用例
 # 并行模型：轮次调度——每轮并行 N 个（编译+运行各自独立进程），wait 本轮
 # 全部结束后统一汇总计数，再进下一轮。避免一次全开打满 CPU/OOM，同时
 # 利用多核把编译密集型矩阵（每用例一次 stage3 编译 ~1-3s）显著提速。
-# 语义对照：默认/--x86_64 与 --llvm 考的是同一个 stage3 的两条代码生成路径
-# （自研 x86 后端 = 主产物；LLVM 后端 = 对照），双矩阵都绿才算过。
 # 环境变量: ZIG_CO_Z 编译器（默认随模式选择）
 #           ZIG_CO_ALLOW_STALE=1 放行陈旧编译器（二进制早于源码时默认报错拒跑——
 #             曾因默认模式拿陈旧 llvmgen 跑出 20 abort 假回归浪费整轮排查）
@@ -20,13 +17,13 @@
 #           ZIG_CO_CC_T 编译超时秒（默认 300）；ZIG_CO_RUN_T 运行超时秒（默认 60）
 #           ZIG_CO_JOBS 每轮并行数（默认 16）
 
-LLVM_MODE=0
+LLVM_MODE=1
 ARGS=()
 JOBS="${ZIG_CO_JOBS:-16}"
 for a in "$@"; do
     case "$a" in
         --llvm) LLVM_MODE=1 ;;
-        --x86_64) LLVM_MODE=0 ;;
+        --x86_64) ;; # 兼容旧调用：自研后端已移除，静默忽略
         -j[0-9]*) JOBS="${a#-j}" ;;
         *) ARGS+=("$a") ;;
     esac
@@ -49,7 +46,7 @@ PROJ_ROOT="$(dirname "$SCRIPT_DIR")"
 # ── 日志自治落盘（work/log/ 收纳纪律）：无需调用者手动重定向 ──
 # 全程输出留档 work/log/run-all-<backend>-<时间戳>.log，终端实时显示不变；
 # pid 文件供后台轮询: while kill -0 $(cat work/log/run-all-<tag>.pid); do sleep 15; done
-BACKEND_TAG=x86_64; [ "${LLVM_MODE:-0}" = 1 ] && BACKEND_TAG=llvm
+BACKEND_TAG=llvm
 LOG_DIR="$PROJ_ROOT/work/log"; mkdir -p "$LOG_DIR"
 LOG_FILE="$LOG_DIR/run-all-$BACKEND_TAG-$(date +%m%d-%H%M%S).log"
 PID_FILE="$LOG_DIR/run-all-$BACKEND_TAG.pid"
@@ -64,9 +61,8 @@ case "$LLVM_MODE" in
         EXTRA_FLAGS+=(-fllvm)
         ;;
     *)
-        # 默认 = stage3 自研后端（build-fast.sh 只重建它，永远是最新的）
+        # 【瘦身 V86】自研后端已移除，恒 LLVM（-fllvm 与默认等价）
         Z_BASE="$PROJ_ROOT/work/zig-src/build/stage3/bin/zig"
-        LLVM_MODE=0
         ;;
 esac
 

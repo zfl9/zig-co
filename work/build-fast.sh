@@ -9,18 +9,16 @@
 #       只要源码保持旧语法（坑 4 的 .@"z_yield" 转义），zig2 就能编译新源码，
 #       无需重建 zig2 本身。
 #
-# 用法: build-fast.sh [llvm|native]
-#   日志自治: 全程输出留档 work/log/build-fast-<mode>-<时间戳>.log（latest 符号
+# 用法: build-fast.sh
+#   日志自治: 全程输出留档 work/log/build-fast-<时间戳>.log（latest 符号
 #   链接指向最新），退出时自动展示错误摘要；无需手动重定向。后台运行:
 #     nohup ./work/build-fast.sh > /dev/null 2>&1 &
-#   等待: while kill -0 $(cat work/log/build-fast-<mode>.pid); do sleep 15; done
+#   等待: while kill -0 $(cat work/log/build-fast.pid); do sleep 15; done
 #   （或直接轮询 work/log/build-fast-latest.log 尾部看进度）
-#   llvm (默认)   : -Denable-llvm → 输出 build/stage3（LLVM 用户后端）
-#       z 的 x86_64 自研后端 + 可选 -fllvm LLVM 后端。日常迭代唯一主力。
+#   llvm (唯一)  : -Denable-llvm → 输出 build/stage3（LLVM 用户后端）。
+#       【瘦身 V86】自研后端已移除（zigBackend 恒 LLVM），native 模式
+#       （无 LLVM 库构建）已废弃——构建出的 zig 无后端可用。日常迭代唯一主力。
 #       （原 llvmgen 模式已移除：stage3 功能完全覆盖它，增量更快 ~4m vs ~6m）
-#   native        : 输出 build/stage3-native（自研后端生成自身）——对照/验证自研后端用。
-#                   ⚠ 独立前缀：曾因覆写 build/stage3 导致 run-all.sh --llvm 拿到
-#                   无 LLVM 用户后端的二进制直接失败（且 mtime 陈旧检测无法发现）。
 #
 # 注意：
 #   - 不带 -fincremental（实测更慢：7m38s vs 5m05s，函数粒度分析在巨型文件上开销大）
@@ -46,12 +44,9 @@ if [ -d "$TMPDIR/qd" ]; then
 fi
 cd "$(dirname "$0")/zig-src"
 
-MODE="${1:-llvm}"
-case "$MODE" in
-    llvm)    PREFIX=build/stage3;         EXTRA="-Denable-llvm";;
-    native)  PREFIX=build/stage3-native;     EXTRA="";;
-    *) echo "usage: build-fast.sh [llvm|native]"; exit 1;;
-esac
+MODE="llvm"
+PREFIX=build/stage3
+EXTRA="-Denable-llvm"
 
 # ── 日志自治落盘（work/log/ 收纳纪律）：无需调用者手动重定向 ──
 # 终端实时输出照旧（tee 双写），同时全文留档；退出时自动展示错误摘要。
