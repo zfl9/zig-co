@@ -4824,7 +4824,7 @@ const TrackedUnitSema = struct {
             gop.value_ptr.count += 1;
         }
         zcu.cur_analysis_timer = tus.old_analysis_timer;
-        if (zcu.cur_analysis_timer) |*t| t.resume();
+        if (zcu.cur_analysis_timer) |*t| t.@"resume"();
     }
 };
 pub fn trackUnitSema(zcu: *Zcu, name: []const u8, zir_inst: ?InternPool.TrackedInst.Index) TrackedUnitSema {
