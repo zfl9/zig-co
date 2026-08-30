@@ -28,6 +28,22 @@ const std = @import("std");
 // 查 field_types[idx] 拿不到有效类型。具名 struct 无此问题是因为顶层
 // 声明分析时已同步完成字段解析。
 //
+// ── V83 实证补充：类型写左侧（var s: struct{...} = ...）同样拒绝 ──
+//
+// 实测：`var s: struct { x: u32, y: u32 } = .{ .x = 5, .y = 3 };` 仍报
+// 同样的 snapshot violation——显式类型后走 alloc_mut（非 alloc_inferred），
+// 但 alloc_mut 的类型 ref 是 extended(struct_decl)，scan 期
+// zirTypeInstLazy 同样解不了（extended 不是类型表达式）→ s 不帧化 →
+// s.x 读取跨段 → 拒绝。与 inferred 路径同根：**都是"匿名 struct 类型
+// 声明期不可解"**——无论类型写左写右，都卡在 extended。
+//
+// 反例确认：具名 struct（var s: Pair = ...，Pair 顶层 decl）可解
+// （decl_val 声明期可惰性解析到已实例化类型）→ 5009 正确。错误消息
+// 引导"用具名 struct"是准确的。
+//
+// 要支持匿名 struct（无论类型写左/右），必须上路径 A（扩展 zExprStaticType
+// 处理 .extended/.struct_decl，直接读 ZIR payload 的 field_type_ref）。
+//
 // ── 如要支持的可行性评估（V68 评估结论：暂不实现） ──
 //
 // 字段类型 ref 在 ZIR payload 里显式存（zir.extra，见 Sema.zig:40663
