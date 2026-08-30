@@ -9610,7 +9610,6 @@ fn builtinCall(
         .This                    => return rvalue(gz, ri, try gz.addNodeExtended(.this,                    node), node),
         .return_address          => return rvalue(gz, ri, try gz.addNodeExtended(.ret_addr,                node), node),
         .error_return_trace      => return rvalue(gz, ri, try gz.addNodeExtended(.error_return_trace,      node), node),
-        .frame                   => return rvalue(gz, ri, try gz.addNodeExtended(.frame,                   node), node),
         .frame_address           => return rvalue(gz, ri, try gz.addNodeExtended(.frame_address,           node), node),
         .breakpoint              => return rvalue(gz, ri, try gz.addNodeExtended(.breakpoint,              node), node),
         .disable_instrumentation => return rvalue(gz, ri, try gz.addNodeExtended(.disable_instrumentation, node), node),
@@ -9645,7 +9644,6 @@ fn builtinCall(
         .round                 => return simpleUnOp(gz, scope, ri, node, .{ .rl = .none },                                     params[0], .round),
         .tag_name              => return simpleUnOp(gz, scope, ri, node, .{ .rl = .none },                                     params[0], .tag_name),
         .type_name             => return simpleUnOp(gz, scope, ri, node, .{ .rl = .none },                                     params[0], .type_name),
-        .Frame                 => return simpleUnOp(gz, scope, ri, node, .{ .rl = .none },                                     params[0], .frame_type),
 
         .int_from_float => return typeCast(gz, scope, ri, node, params[0], .int_from_float, builtin_name),
         .float_from_int => return typeCast(gz, scope, ri, node, params[0], .float_from_int, builtin_name),
@@ -10509,7 +10507,6 @@ fn calleeExpr(
 
 const primitive_instrs = std.StaticStringMap(Zir.Inst.Ref).initComptime(.{
     .{ "anyerror", .anyerror_type },
-    .{ "anyframe", .anyframe_type },
     .{ "anyopaque", .anyopaque_type },
     .{ "bool", .bool_type },
     .{ "c_int", .c_int_type },

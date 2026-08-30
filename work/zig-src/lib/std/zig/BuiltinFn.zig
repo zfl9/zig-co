@@ -51,8 +51,6 @@ pub const Tag = enum {
     FieldType,
     float_cast,
     int_from_float,
-    frame,
-    Frame,
     frame_address,
     has_decl,
     has_field,
@@ -521,20 +519,6 @@ pub const list = list: {
             "@intFromFloat",
             .{
                 .tag = .int_from_float,
-                .param_count = 1,
-            },
-        },
-        .{
-            "@frame",
-            .{
-                .tag = .frame,
-                .param_count = 0,
-            },
-        },
-        .{
-            "@Frame",
-            .{
-                .tag = .Frame,
                 .param_count = 1,
             },
         },

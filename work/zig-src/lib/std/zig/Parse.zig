@@ -937,15 +937,6 @@ fn expectStatement(p: *Parse, allow_defer_var: bool) Error!Node.Index {
                 .data = .{ .node = try p.expectBlockExprStatement() },
             });
         },
-        .keyword_suspend => {
-            const token = p.nextToken();
-            const block_expr = try p.expectBlockExprStatement();
-            return p.addNode(.{
-                .tag = .@"suspend",
-                .main_token = token,
-                .data = .{ .node = block_expr },
-            });
-        },
         .keyword_defer => if (allow_defer_var) return p.addNode(.{
             .tag = .@"defer",
             .main_token = p.nextToken(),
@@ -1699,17 +1690,6 @@ fn parseTypeExpr(p: *Parse) Error!?Node.Index {
             .main_token = p.nextToken(),
             .data = .{ .node = try p.expectTypeExpr() },
         }),
-        .keyword_anyframe => switch (p.tokenTag(p.tok_i + 1)) {
-            .arrow => return try p.addNode(.{
-                .tag = .anyframe_type,
-                .main_token = p.nextToken(),
-                .data = .{ .token_and_node = .{
-                    p.nextToken(),
-                    try p.expectTypeExpr(),
-                } },
-            }),
-            else => return try p.parseErrorUnionExpr(),
-        },
         .asterisk => {
             const asterisk = p.nextToken();
             const mods = try p.parsePtrModifiers();
@@ -2528,11 +2508,6 @@ fn parsePrimaryTypeExpr(p: *Parse) !?Node.Index {
         }),
         .keyword_unreachable => return try p.addNode(.{
             .tag = .unreachable_literal,
-            .main_token = p.nextToken(),
-            .data = undefined,
-        }),
-        .keyword_anyframe => return try p.addNode(.{
-            .tag = .anyframe_literal,
             .main_token = p.nextToken(),
             .data = undefined,
         }),
