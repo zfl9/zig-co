@@ -30,8 +30,9 @@ docs/
   progress.md              实施日志（全部坑 + 阶段成果，最权威）
   discussion-ztask-realignment.md  ztask 语义对齐权威讨论
   gap-analysis-vs-ztask.md 能力差距清单
-  compiler-perf.md         编译器自身性能实验（LLVM-gen vs native，日常主力切换）
-  workflow-optimization.md 构建/测试循环优化（三模式构建 + 测试脚本）
+  compiler-perf.md         编译器自身性能实验（LLVM-gen vs native，历史记录）
+  backend-slim-v86.md      ★ V86 大瘦身：移除自研后端，LLVM 唯一机器码后端
+  workflow-optimization.md 构建/测试循环优化（构建脚本 + 测试脚本）
   build-guide.md           环境搭建与构建指南（cmake 全量 + build-fast 增量）
   archive/                 历史/完成态文档（design/execution-model/语法重构记录等）
 ref/
@@ -40,14 +41,14 @@ ref/
   gcc/                     GCC 13/16 coroutines.cc（前端状态机 lowering 参考）
   llvm/                    01–06 号 LLVM IR 原型 + 官方协程文档（备选路线验证）
 work/
-  build-fast.sh            三模式增量构建（llvmgen 默认主力 / native / llvm）
+  build-fast.sh            单模式增量构建（LLVM，唯一）
   build.sh                 cmake 全量构建（首次/重建 zig2 用）
   ztest.sh                  快速测试循环（编译验证/运行/ast-check）
   zig-src/                 修改过的 zig 0.15.2 源码树（stage3 产物在其 build/ 下）
   zig-llvm-bin             LLVM 用户后端版二进制备份（478MB，git 忽略）
 tests/                     basic-*/nested-*/locals-*/control-*/task-*/cancel-*/
                            zcall-*/promote-*/hello-z.zig/plain-zig.zig（语义化命名）
-zig -> work/zig-src/build/stage3-llvmgen/bin/zig（符号链接，日常主力）
+zig -> work/zig-src/build/stage3/bin/zig（符号链接，日常主力）
 ```
 
 ## 原型验证结论（docs/llvm/proto/README.md）
@@ -69,9 +70,10 @@ zig -> work/zig-src/build/stage3-llvmgen/bin/zig（符号链接，日常主力�
 
 ## 实施进度（2026-08-14 起）
 
-语法层全链路 + Sema 计算 goto 架构 + 双后端（x86_64 自研 / LLVM）z 原语全绿；
+语法层全链路 + Sema 计算 goto 架构 + LLVM 后端 z 原语全绿；
 块内 z_call/循环内 z_call 支持（zWalk 递归扫描）。
-详细进度与坑见 `docs/progress.md`（当前最新：坑 43 分支内提升限制）。
+【V86】自研后端已移除，LLVM 唯一机器码后端（见 docs/backend-slim-v86.md）。
+详细进度与坑见 `docs/progress.md`。
 
 ```zig
 z_fn counter(limit: u32) void {   // z_fn：可挂起函数
