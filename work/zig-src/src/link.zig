@@ -23,6 +23,8 @@ const dev = @import("dev.zig");
 const target_util = @import("target.zig");
 const codegen = @import("codegen.zig");
 
+// aarch64 编码工具：MachO/Coff 链接器写重定位需要（LLVM 路径同样使用，
+// 与自研后端无关），保留。
 pub const aarch64 = @import("link/aarch64.zig");
 pub const LdScript = @import("link/LdScript.zig");
 pub const Queue = @import("link/Queue.zig");

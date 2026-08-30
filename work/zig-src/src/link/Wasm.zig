@@ -3173,88 +3173,14 @@ pub fn updateFunc(
     func_index: InternPool.Index,
     any_mir: *const codegen.AnyMir,
 ) !void {
-    if (build_options.skip_non_native and builtin.object_format != .wasm) {
-        @panic("Attempted to compile for object format that was disabled by build configuration");
-    }
-
-    dev.check(.wasm_backend);
-
-    // This linker implementation only works with codegen backend `.stage2_wasm`.
-    const mir = &any_mir.wasm;
-    const zcu = pt.zcu;
-    const gpa = zcu.gpa;
-    const ip = &zcu.intern_pool;
-    const is_obj = zcu.comp.config.output_mode == .Obj;
-    const target = &zcu.comp.root_mod.resolved_target.result;
-    const owner_nav = zcu.funcInfo(func_index).owner_nav;
-    log.debug("updateFunc {f}", .{ip.getNav(owner_nav).fqn.fmt(ip)});
-
-    // For Wasm, we do not lower the MIR to code just yet. That lowering happens during `flush`,
-    // after garbage collection, which can affect function and global indexes, which affects the
-    // LEB integer encoding, which affects the output binary size.
-
-    // However, we do move the MIR into a more efficient in-memory representation, where the arrays
-    // for all functions are packed together rather than keeping them each in their own `Mir`.
-    const mir_instructions_off: u32 = @intCast(wasm.mir_instructions.len);
-    const mir_extra_off: u32 = @intCast(wasm.mir_extra.items.len);
-    const mir_locals_off: u32 = @intCast(wasm.mir_locals.items.len);
-    {
-        // Copying MultiArrayList data is a little non-trivial. Resize, then memcpy both slices.
-        const old_len = wasm.mir_instructions.len;
-        try wasm.mir_instructions.resize(gpa, old_len + mir.instructions.len);
-        const dest_slice = wasm.mir_instructions.slice().subslice(old_len, mir.instructions.len);
-        const src_slice = mir.instructions;
-        @memcpy(dest_slice.items(.tag), src_slice.items(.tag));
-        @memcpy(dest_slice.items(.data), src_slice.items(.data));
-    }
-    try wasm.mir_extra.appendSlice(gpa, mir.extra);
-    try wasm.mir_locals.appendSlice(gpa, mir.locals);
-
-    // We also need to populate some global state from `mir`.
-    try wasm.zcu_indirect_function_set.ensureUnusedCapacity(gpa, mir.indirect_function_set.count());
-    for (mir.indirect_function_set.keys()) |nav| wasm.zcu_indirect_function_set.putAssumeCapacity(nav, {});
-    for (mir.func_tys.keys()) |func_ty| {
-        const fn_info = zcu.typeToFunc(.fromInterned(func_ty)).?;
-        _ = try wasm.internFunctionType(fn_info.cc, fn_info.param_types.get(ip), .fromInterned(fn_info.return_type), target);
-    }
-    wasm.error_name_table_ref_count += mir.error_name_table_ref_count;
-    // We need to populate UAV data. In theory, we can lower the UAV values while we fill `mir.uavs`.
-    // However, lowering the data might cause *more* UAVs to be created, and mixing them up would be
-    // a headache. So instead, just write `undefined` placeholder code and use the `ZcuDataStarts`.
-    const zds: ZcuDataStarts = .init(wasm);
-    for (mir.uavs.keys(), mir.uavs.values()) |uav_val, uav_align| {
-        if (uav_align != .none) {
-            const gop = try wasm.overaligned_uavs.getOrPut(gpa, uav_val);
-            gop.value_ptr.* = if (gop.found_existing) gop.value_ptr.maxStrict(uav_align) else uav_align;
-        }
-        if (is_obj) {
-            const gop = try wasm.uavs_obj.getOrPut(gpa, uav_val);
-            if (!gop.found_existing) gop.value_ptr.* = undefined; // `zds` handles lowering
-        } else {
-            const gop = try wasm.uavs_exe.getOrPut(gpa, uav_val);
-            if (!gop.found_existing) gop.value_ptr.* = .{
-                .code = undefined, // `zds` handles lowering
-                .count = 0,
-            };
-            gop.value_ptr.count += 1;
-        }
-    }
-    try zds.finish(wasm, pt); // actually generates the UAVs
-
-    try wasm.functions.ensureUnusedCapacity(gpa, 1);
-    try wasm.zcu_funcs.ensureUnusedCapacity(gpa, 1);
-
-    // This converts AIR to MIR but does not yet lower to wasm code.
-    wasm.zcu_funcs.putAssumeCapacity(func_index, .{ .function = .{
-        .instructions_off = mir_instructions_off,
-        .instructions_len = @intCast(mir.instructions.len),
-        .extra_off = mir_extra_off,
-        .extra_len = @intCast(mir.extra.len),
-        .locals_off = mir_locals_off,
-        .locals_len = @intCast(mir.locals.len),
-        .prologue = mir.prologue,
-    } });
-    wasm.functions.putAssumeCapacity(.pack(wasm, .{ .zcu_func = @enumFromInt(wasm.zcu_funcs.entries.len - 1) }), {});
+    // 【瘦身 V86】自研 wasm 后端已移除；LLVM 编 wasm 目标走
+    // llvm_object.updateFunc（PerThread 提前 return BackendDoesNotProduceMir），
+    // 此 MIR 管道不可达。保留签名供 link.zig 分发（inline else）。
+    _ = wasm;
+    _ = pt;
+    _ = func_index;
+    _ = any_mir;
+    unreachable;
 }
 
 // Generate code for the "Nav", storing it in memory to be later written to
