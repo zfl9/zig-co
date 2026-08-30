@@ -4,7 +4,7 @@
 #   --x86_64 显式选择 x86_64 自研后端（与默认行为相同，写出来更自明）
 #   --llvm   stage3 并加 -fllvm（LLVM 后端）
 #   （llvmgen 已移除：stage3 功能完全覆盖它，陈旧二进制曾致 20 abort 假回归）
-#   -jN      每轮并行个数（默认 $ZIG_CO_JOBS 或 8）
+#   -jN      每轮并行个数（默认 $ZIG_CO_JOBS 或 16）
 #   keyword  只运行文件名（basename）包含任一关键字的用例
 # 并行模型：轮次调度——每轮并行 N 个（编译+运行各自独立进程），wait 本轮
 # 全部结束后统一汇总计数，再进下一轮。避免一次全开打满 CPU/OOM，同时
@@ -18,11 +18,11 @@
 #             进项目目录；不再用 /tmp：tmpfs 容量小且与系统共享，写满曾致
 #             矩阵大面积静默假失败，跨机器行为也不一致）
 #           ZIG_CO_CC_T 编译超时秒（默认 300）；ZIG_CO_RUN_T 运行超时秒（默认 60）
-#           ZIG_CO_JOBS 每轮并行数（默认 6）
+#           ZIG_CO_JOBS 每轮并行数（默认 16）
 
 LLVM_MODE=0
 ARGS=()
-JOBS="${ZIG_CO_JOBS:-8}"
+JOBS="${ZIG_CO_JOBS:-16}"
 for a in "$@"; do
     case "$a" in
         --llvm) LLVM_MODE=1 ;;
