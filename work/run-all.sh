@@ -1,8 +1,7 @@
 #!/bin/bash
 # run-all.sh —— z 语言测试矩阵（编译+运行 tests/*.zig + tests-fail/*.zig 期望拒绝组）
 # 用法: run-all.sh [-jN] [keyword...]
-#   【瘦身 V86】自研后端已移除，恒走 LLVM（-fllvm 显式传与默认等价，
-#   保留 --llvm 参数仅为兼容旧脚本）。
+#   【瘦身 V86】自研后端已移除，恒走 LLVM。
 #   -jN      每轮并行个数（默认 $ZIG_CO_JOBS 或 16）
 #   keyword  只运行文件名（basename）包含任一关键字的用例
 # 并行模型：轮次调度——每轮并行 N 个（编译+运行各自独立进程），wait 本轮
@@ -17,19 +16,15 @@
 #           ZIG_CO_CC_T 编译超时秒（默认 300）；ZIG_CO_RUN_T 运行超时秒（默认 60）
 #           ZIG_CO_JOBS 每轮并行数（默认 16）
 
-LLVM_MODE=1
 ARGS=()
 JOBS="${ZIG_CO_JOBS:-16}"
 for a in "$@"; do
     case "$a" in
-        --llvm) LLVM_MODE=1 ;;
-        --x86_64) ;; # 兼容旧调用：自研后端已移除，静默忽略
         -j[0-9]*) JOBS="${a#-j}" ;;
         *) ARGS+=("$a") ;;
     esac
 done
 FILTER_ARGS=("${ARGS[@]}")
-EXTRA_FLAGS=()
 match_name() {
     local name="$1" kw
     [ ${#FILTER_ARGS[@]} -eq 0 ] && return 0
@@ -55,16 +50,8 @@ ln -sf "$(basename "$LOG_FILE")" "$LOG_DIR/run-all-latest.log"
 exec > >(tee "$LOG_FILE") 2>&1
 trap 'rm -f "$PID_FILE"; sleep 0.2' EXIT
 
-case "$LLVM_MODE" in
-    1)
-        Z_BASE="$PROJ_ROOT/work/zig-src/build/stage3/bin/zig"
-        EXTRA_FLAGS+=(-fllvm)
-        ;;
-    *)
-        # 【瘦身 V86】自研后端已移除，恒 LLVM（-fllvm 与默认等价）
-        Z_BASE="$PROJ_ROOT/work/zig-src/build/stage3/bin/zig"
-        ;;
-esac
+# 【瘦身 V86】自研后端已移除，恒 LLVM（-fllvm 与默认等价）。
+Z_BASE="$PROJ_ROOT/work/zig-src/build/stage3/bin/zig"
 
 # 陈旧检测：编译器二进制早于最新源码 → 结果不可信，报错拒跑。
 # 覆盖 src/ 与 lib/std/（AstGen/Sema 等都在后者）。ZIG_CO_ALLOW_STALE=1 可放行。
@@ -139,9 +126,8 @@ if [ "${avail_m:-0}" -lt 4096 ]; then
     echo "错误：$OUT_DIR 仅剩 ${avail_m}M 可用（需 ≥ 4G）。清理后重试，或 ZIG_CO_TMP= 指到大盘目录。" >&2
     exit 3
 fi
-# 每实例独立工作目录（PID 隔离）：并发跑多个矩阵（如默认与 --llvm
-# 同时开）时，轮次输出/二进制/日志互不覆盖、互不误删（曾因共享同名
-# _zjob 文件互相删除导致判定行丢失 5 个用例）。
+# 每实例独立工作目录（PID 隔离）：并发跑多个矩阵时，轮次输出/二进制/日志
+# 互不覆盖、互不误删（曾因共享同名 _zjob 文件互相删除导致判定行丢失 5 个用例）。
 RUN_DIR="$OUT_DIR/zrun_$$"
 mkdir -p "$RUN_DIR" 2>/dev/null || RUN_DIR="$OUT_DIR"
 CC_T="${ZIG_CO_CC_T:-300}"
@@ -170,7 +156,7 @@ run_one() {
     case "$kind" in
         tests)
             cl="$RUN_DIR/t_${name}.c.log"; rl="$RUN_DIR/t_${name}.r.log"
-            if timeout "$CC_T" $Z build-exe "$f" "${EXTRA_FLAGS[@]}" "${CACHE_ARGS[@]}" -femit-bin="$RUN_DIR/t_$name" >"$cl" 2>&1; then
+            if timeout "$CC_T" $Z build-exe "$f" "${CACHE_ARGS[@]}" -femit-bin="$RUN_DIR/t_$name" >"$cl" 2>&1; then
                 if timeout "$RUN_T" "$RUN_DIR/t_$name" >"$rl" 2>&1; then
                     echo "PASS $name"
                 else
@@ -193,7 +179,7 @@ run_one() {
             ;;
         tests-fail)
             cl="$RUN_DIR/tf_${name}.log"
-            if timeout "$CC_T" $Z build-exe "$f" "${EXTRA_FLAGS[@]}" "${CACHE_ARGS[@]}" -fno-emit-bin >"$cl" 2>&1; then
+            if timeout "$CC_T" $Z build-exe "$f" "${CACHE_ARGS[@]}" -fno-emit-bin >"$cl" 2>&1; then
                 echo "FAIL $name(expect-fail): 本应拒绝却编译成功"
             else
                 cc=$?
