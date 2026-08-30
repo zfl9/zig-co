@@ -13,7 +13,7 @@
 |---|---|---|---|
 | fail-splititerator-ptr-cross.zig | 16 | **强依赖** | `first = it.next().?` 无 alloc 表达式跨段（见 §2.3） |
 | fail-arena-methodchain-cross.zig | 42 | 弱依赖 | ① 方法链中间值 `arena.allocator()` 无槽可落（V81 定性）；② 链尾 alloc 是泛型方法——**zGenericMethodRetTy 已打通**（本次修复） |
-| fail-snapshot-field-anon-crash.zig | 5009 | 不依赖 | 匿名 struct 类型声明期不可解——zExprStaticType 无 .extended/struct_decl 分支 → 路径 A（~150 行，见 §6.3） |
+| fail-anon-struct-field-read-cross.zig | 5009 | 不依赖 | 匿名 struct 类型声明期不可解——zExprStaticType 无 .extended/struct_decl 分支 → 路径 A（~150 行，见 §6.3） |
 
 **共同底层件**：`zExprStaticType` 的扩展（optional_payload_safe / field_call / struct_decl 分支）——
 三个用例都要它，与 A/B 决策无关，无论如何都做。
