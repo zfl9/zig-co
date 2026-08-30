@@ -33,6 +33,13 @@ ABORT（0 容忍）。
 
 ### 暂定边界·待攻（0 项）——已全部转正
 
+> V83 转正记录：`fail-splititerator-ptr-cross` →
+> tests/splititerator-ptr-cross（validate_const 快照链支持 field_call 根：
+> it.next().? 链根用 fieldCallRetTy 推返回类型 + 帧槽 load 派生链豁免
+> is_frame_derived）；`fail-arena-methodchain-cross` →
+> tests/methodchain-arena-cross（方法链中间值提升：arena.allocator() 作为
+> alloc 的 obj 跨段，ref reload 重引用旧段死值 → scan 期提升方法链中间值
+> field_call）。
 > V80/V81/V82 转正记录：`fail-comptime-len-array` →
 > tests/comptime-len-array-cross（zirLenLazy block_comptime 官方求值）；
 > `fail-union-switch-const-bind` → tests/union-switch-const-bind

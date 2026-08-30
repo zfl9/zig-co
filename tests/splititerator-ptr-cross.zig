@@ -1,15 +1,9 @@
-// error: 局部变量类型 = 泛型实例（SplitIterator(u8,…)）——声明期帧
-//        合成时类型不可解：var it 的帧槽化需声明期求值 splitScalar call
-//        （泛型实例化），闭包上下文未建立（V80 泛型族实证，同
-//        fail-generic-method-const-bind）→ 局部无法帧化 → 拒绝。
-//        改写路径：collect 到 slice 后跨段遍历（slice 是具体类型可帧化）。
-// 【tests-bug】SYM-ZERO 复发（同族）：std.mem.splitScalar 泛型迭代器
-// + it.next() 方法调用跨段 → 分析失败 → symtab assert 崩（idx=1947）。
-// 期望终态: 正常 16 或优雅拒绝。
+// 已转正（V83）：validate_const 快照链支持 field_call 根（it.next().? 的
+// 链根是 field_call(next)，用 fieldCallRetTy 推返回类型）+ 帧槽 load 派生
+// 链豁免（is_frame_derived）后 16 ✓。
 const std = @import("std");
 // std.mem.splitScalar 迭代器跨挂起（迭代器状态机 = slice+索引 跨段）。
 // 期望：16（1*10 + 1("d") + 1*5）。
-
 z_fn job() u32 {
     const text = "a,b,c,d,e";
     var it = std.mem.splitScalar(u8, text, ',');
@@ -22,7 +16,7 @@ z_fn job() u32 {
     while (it.next()) |_| {
         n += 1;
     }
-    return first.len * 10 + nxt.len + n * 5;
+    return @intCast(first.len * 10 + nxt.len + n * 5);
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
@@ -35,4 +29,3 @@ pub fn main() !void {
     }
     std.debug.print("ok split-iterator-cross: {d}\n", .{got});
 }
-
