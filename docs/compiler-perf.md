@@ -1,5 +1,8 @@
 # 编译器自身性能实验：native vs LLVM codegen（Debug 构建）
 
+> ⚠ **历史记录（2026-08-16）**：自研 native 后端已于 V86 移除（见 docs/backend-slim-v86.md），
+> 本实验的对照对象已不存在。保留作为性能决策参考：LLVM 用户后端比 native 快 ~28%。
+
 > 2026-08-16 晚。动机：Debug 版 stage3/zig 编译单个 minN.zig 测试要 5-7 秒，
 > 严重拖慢迭代。调查"编译器二进制自身"的生成后端对运行性能的影响。
 

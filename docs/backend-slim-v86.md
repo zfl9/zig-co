@@ -33,6 +33,10 @@ zig1.wasm → wasm2c → zig1（纯 C，无 LLVM）
 | Step4 | 7c130989 | 删除 sparc64 后端（5 文件 7621 行，无任何引用） |
 | Step5 | b9a2e3ba | 脚本改造：build-fast.sh 删 native 模式；run-all.sh 删 --x86_64 |
 | Step5b | 6c5f2707 | run-all.sh 彻底精简（CI 脚本无 port 负担）：删 --llvm/--x86_64 参数与 LLVM_MODE/EXTRA_FLAGS |
+| Step6 | 6f9d4463 | docs/backend-slim-v86.md（本文档） |
+| fix1 | ea6c07bd | C 后端回归修复：ofmt==.c 时跳过 LLVM 检查走 C 后端（bootstrap 链断裂，全链路验证抓到） |
+| fix2 | 93cc8c35 | Zcu.zig t.@"resume"() 转义——官方 zig1.wasm tokenizer 兼容（全链路验证抓到） |
+| async1 | 99664a64 | 删除旧 async 残留关键字/内置（suspend/anyframe/@frame/@Frame）+ 前端拦截测试 |
 
 ## 4. 保留/删除清单
 
@@ -66,3 +70,27 @@ zig1.wasm → wasm2c → zig1（纯 C，无 LLVM）
 - 全量矩阵 274/0 全绿（268 基线 + 6 个 nested-generic-cross 转正用例）
 - -fno-llvm 静默忽略正常（走 LLVM）
 - 转正用例：tests/nested-generic-cross{,-nopanic,-nodefer,-only-outer,-only-inner,-double-append}
+
+## 7. 旧 async 残留清理（async1, 99664a64）
+
+**背景**：Zig 官方 0.10.1 时代 async/await 设计（suspend/resume/anyframe/nosuspend/async/await）
+在 0.15.2 骨架仍有语法层残留。z 语义已完备（@task/@spawn/@yield/@resume 内置），
+这些残留是死代码。step2.6（966c5dea）已删 resume 关键字（与 z 帧方法名冲突），
+本步延续同思路删其余。
+
+**删除**（骨架保留不可达，lazy 编译零成本）：
+- 关键字：suspend、anyframe（tokenizer + Parse + primitives 同步）
+- 内置函数：@frame、@Frame（BuiltinFn + AstGen/AstRlAnnotate 分发同步）
+- 附带清理：html_render 的 keyword_resume（step2.6 漏网）
+
+**保留**（合理）：
+- nosuspend：std 库 28 处活跃使用（log/SelfInfo/crash_report 等），ROI 低
+- @frameAddress：std/debug.zig 栈回溯在用（通用能力非 async 残留）
+- Ast @"suspend" tag / ZIR 指令 / Sema stub：骨架保留不可达
+
+**过程修复**：anyframe 类型曾触发 Sema typeHasOnePossibleValue 的 unreachable panic
+（primitive_instrs 残留映射）——删映射后走普通标识符解析（use of undeclared identifier）。
+
+**测试**（tests-fail 期望拒绝组，前端拦截无 panic）：
+fail-async-{async-kw,await-kw,suspend-kw,anyframe-type,frame-builtin,Frame-builtin}
+共 6 用例——矩阵中 expect-fail 验证，abort 计数兜底防 panic 回归。

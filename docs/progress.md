@@ -9,10 +9,29 @@
    否则视为未完成——不得让有效用例长期散落 /tmp。
 2. **多用例共享的辅助代码写成库**：`tests/lib/*.zig`，测试文件用相对路径
    `@import("lib/xxx.zig")` 导入（zig 相对路径 = 相对于导入文件所在目录）。
-3. 新增/转正测试后必须：本地验证 → 双后端全矩阵（./work/run-all.sh 与 ./work/run-all.sh --llvm）
+3. 新增/转正测试后必须：本地验证 → 全矩阵（./work/run-all.sh，单 LLVM）
    → 更新本文件 → git commit & push。
 4. 验证编译器行为用 fresh cache（--cache-dir/--global-cache-dir 临时目录）——
    zig 缓存不随编译器重建失效（version string 恒 0.15.2），旧产物会命中假象。
+
+---
+
+## ⚡ 会话续接点（2026-08-31 更新，V86 大瘦身收官）
+
+> **基线**：全链路干净 bootstrap 验证通过（zig1.wasm→zig1→zig2→stage3，7 分钟）；
+> 矩阵 280/0 全绿（274 基线 + 6 async 拦截用例）；HEAD=99664a64 已推送，树干净。
+>
+> **V86 大瘦身已完成**（详见 docs/backend-slim-v86.md）：
+> - 自研 native 后端全部退出编译产物（LLVM 唯一机器码后端 + C 后端 bootstrap 必需）
+> - sparc64 源码删除（7621 行）；x86_64/riscv64/wasm CodeGen 文件保留（lazy 零成本 + port 参照）
+> - 旧 async 残留关键字/内置清理：suspend/anyframe/@frame/@Frame 已删（99664a64），
+>   nosuspend/@frameAddress 保留（std 活跃使用）
+> - 脚本单矩阵化（build-fast.sh 删 native、run-all.sh 精简）
+>
+> **遗留**（有意保留）：
+> - nosuspend 关键字 + std 28 处使用（ROI 低）；Ast/ZIR/Sema 的 async 骨架（不可达）
+> - build.zig -Duse-llvm 选项（失效但兼容）；run-all.sh 陈旧检测的 restore 时间戳误报
+>   （内容未变时 ZIG_CO_ALLOW_STALE=1 放行）
 
 ---
 

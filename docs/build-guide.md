@@ -92,17 +92,14 @@ panic 会被优化成 unreachable（SIGSEGV 无输出），`-Dstrip` 再删调�
 = 7–17 分钟），直接用 zig2 增量构建 stage3（work/build-fast.sh）：
 
 ```bash
-work/build-fast.sh              # = build/zig2 build ... -Doptimize=Debug (默认 llvm 模式)
-
-work/build-fast.sh native       # 自研后端生成自身 → build/stage3
+work/build-fast.sh              # = build/zig2 build ... -Doptimize=Debug (唯一模式)
 ```
 
-**三模式（2026-08-24 更新：默认切为 llvm，见 docs/compiler-perf.md）**：
+**单模式（2026-08-31 V86 更新：自研后端已移除，恒 LLVM）**：
 
 | 模式 | 自举后端 | 输出 prefix | 用途 |
 |---|---|---|---|
-| `llvm`（默认 ★） | 自研 x86_64（`-Denable-llvm`） | `build/stage3` | **日常唯一主力**：x86 自研后端 + 可选 `-fllvm`（LLVM 用户后端）。原 llvmgen 模式已移除——stage3 功能完全覆盖它且增量更快（~4m vs ~6m） |
-| `native` | 自研 x86_64 | `build/stage3` | 自研后端对照/验证 |
+| `llvm`（唯一） | LLVM（`-Denable-llvm`） | `build/stage3` | **日常唯一主力**：LLVM 用户后端。原 llvmgen/native 模式已移除——自研后端退出，C 后端仅 bootstrap 用 |
 
 - 根目录 `zig` 符号链接 → `build/stage3/bin/zig`；`work/ztest.sh` 同步指向
 - `work/build-fast.sh.llvm` 已合并进 llvm 模式（删除）
@@ -209,8 +206,7 @@ work/build.pid    # 后台 PID
 **详见 `docs/workflow-optimization.md`**(自包含:命令/时间/背景坑/验证方法)。
 
 要点速览:
-- build-fast.sh 三模式:llvm(默认,-Denable-llvm,x86 自研后端+可选 -fllvm,日常主力) /
-  native;
+- build-fast.sh 单模式:llvm(唯一,-Denable-llvm,LLVM 用户后端;自研后端已移除,V86)
   LLVM-gen 编译用户代码 3.05s vs native 9.4s(快 ~3 倍,见 docs/compiler-perf.md)
 - 测试循环:ast-check(0.03s) → -fno-emit-bin 编译验证(~3s) → build-exe 运行
 - ~~日常不清 ~/.cache/zig(编译器哈希自动失效)~~ → **已废弃（V64 教训）**：
