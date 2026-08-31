@@ -14,8 +14,6 @@
 | `gap-analysis-vs-ztask.md` | z 家族 vs ztask 能力差距清单 |
 | `backend-slim-v86.md` ★ | **V86 大瘦身**：自研后端移除（LLVM 唯一机器码后端）、C 后端 bootstrap、async 残留清理、验证与维护原则 |
 | `build-guide.md` | 环境搭建与构建指南（cmake 全量 + build-fast 单模式增量） |
-| `workflow-optimization.md` | 构建/测试循环优化（历史：llvmgen 时代的方案，已过时） |
-| `compiler-perf.md` | 编译器自身性能实验（历史：LLVM-gen vs native 对照，已过时） |
 | `alloc-free-cross-ra.md` | alloc-free-cross 攻克全记录（方法级泛型实例化 + try 提升 + airArg 专用槽；调试方法论可复用） |
 | `design-generic-comptime-z-support.md` | 泛型/comptime z 支持设计（B/C 类用例定性 + zig 0.15.2 泛型机制源码实证） |
 | `sessions/` | 会话交接（按日归档，`YYYY-MM-DD-时段-主题`）：`2026-08-23-night` / `2026-08-25-bugfix, f5-spill` / `2026-08-26-morning/evening` ~ `2026-08-31-evening`（12 篇） |
@@ -31,6 +29,13 @@
 | `step3-plan.md` | 阶段 3 计划（已完成） |
 | `history-verification.md` | async 历史考古（完成态） |
 | `home-wsl2-handoff.md` | 环境交接备忘（完成态） |
+| `workflow-optimization.md` | 构建/测试循环优化（llvmgen 时代，已过时，完成态） |
+| `compiler-perf.md` | 编译器性能实验（LLVM-gen vs native，完成态） |
+| `m1-frame-task-rework.md` | M1 帧/任务重构完成态 |
+| `mechanism-reload.md` | 重载机制完成态 |
+| `nested-generic-cross-fix-v84.md` / `nested-generic-cross-ra2.md` | 嵌套泛型 cross 修复完成态 |
+| `review-tests-r1.md` / `r2` / `r3` / `r5.md` | 测试评审完成态 |
+| `tests-fail-classification.md` | tests-fail 分类完成态 |
 
 ## 参考材料（ref/，非文档）
 
