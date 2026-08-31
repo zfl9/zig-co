@@ -3,12 +3,18 @@
 每个文件是一个已定位/待修 bug 的最小复现。修复并验证后：转正 `tests/`
 （带严格断言）并从本目录移除。
 
-## 当前状态（2026-08-31 R5g 发散后）：**1 文件在账**
+## 当前状态（2026-08-31 R5g 收口后）：**0 文件在账**
 
-### R5g 新账（anytype）
-- **generic-anytype-crash**（`z_fn f(val: anytype) @TypeOf(val)` 单实例 @spawn）
-  → `LLVM ERROR: Broken module` / `Global is external`。根因：`param_anytype`
-  分支未纳入 `z_fn` 泛型实例化（comptime_args / 槽序仅处理 `param_comptime`）。
+### 最近出账（R5g anytype 根治）
+- **generic-anytype-crash**（`z_fn f(val: anytype) @TypeOf(val)` 双实例 @spawn）
+  → `LLVM ERROR: Broken module` / `r1.result=0` / `expected u32 found type`。
+  根因：`param_anytype`（runtime anytype）实例化未纳入去重/帧合成：
+  comptime_args 仅处理 `param_comptime`，`u32`/`f64` 共实例 23078；
+  synth_map 切 Zir 后上下文错误（`typeof` 崩）；`zReloadUserParams` 取
+  `typeOf(arg)=type` 而非具体类型。修复（Sema 4 处 + PerThread 1 处）：
+  comptime_args `j%len` 存具体类型去重 + synth_map 切回 old_code +
+  帧槽类型取具体类型 + reload 取 `z_fn_user_param_tys[slot]`。转正：
+  tests/zfn-generic-anytype-cross.zig（316/316）。
 
 ### 最近出账（R5）
 - **generic-return-T-poison-crash / generic-multi-instance-dedup**（R4 发现，R5 根治）：
