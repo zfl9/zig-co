@@ -39,7 +39,7 @@ project(zig
 
 set(ZIG_VERSION_MAJOR 0)
 set(ZIG_VERSION_MINOR 15)
-# z fork 版本策略（2026-08-31 定案，docs/design.md §版本策略）：
+# z fork 版本策略（2026-08-31 定案，docs/conventions.md §6 版本策略）：
 #   - patch 跟随上游（不改上游版本号，保兼容：程序检查 patch==2 等可通过）
 #   - 仅以 +ztask build metadata 标识 fork（ztask = ~/ztask 项目理念的 zig 移植，
 #     z_ 前缀命名亦源于此）：release = 0.15.2+ztask；dev = 0.15.2+ztask.<commit_hash>
@@ -85,6 +85,16 @@ if("${ZIG_VERSION}" STREQUAL "")
                 set(RESOLVED_ZIG_VERSION "${RESOLVED_ZIG_VERSION}.${GIT_COMMIT}")
             else()
                 message(WARNING "Failed to parse version from output of `git describe`.")
+                # describe 输出意外格式（如 tag 带 v 前缀）：回退 rev-parse 拿 hash
+                execute_process(
+                    COMMAND ${GIT_EXE} -C "${PROJECT_SOURCE_DIR}" rev-parse --short=9 HEAD
+                    RESULT_VARIABLE REV_EXIT2
+                    OUTPUT_VARIABLE GIT_COMMIT_HASH2
+                    OUTPUT_STRIP_TRAILING_WHITESPACE
+                    ERROR_QUIET)
+                if(REV_EXIT2 EQUAL "0")
+                    set(RESOLVED_ZIG_VERSION "${RESOLVED_ZIG_VERSION}.${GIT_COMMIT_HASH2}")
+                endif()
             endif()
         else()
             # 无 tag（本项目仓库无 tag）：git rev-parse 拿 commit hash

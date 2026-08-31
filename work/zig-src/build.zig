@@ -267,6 +267,7 @@ pub fn build(b: *std.Build) !void {
                 break :v version_string;
             };
             const git_rev_trimmed = mem.trim(u8, git_rev, " \n\r");
+            if (git_rev_trimmed.len == 0) break :v version_string;
             break :v b.fmt("{s}.{s}", .{ version_string, git_rev_trimmed });
         };
         const git_describe = mem.trim(u8, git_describe_untrimmed, " \n\r");
@@ -310,7 +311,18 @@ pub fn build(b: *std.Build) !void {
             },
             else => {
                 std.debug.print("Unexpected `git describe` output: {s}\n", .{git_describe});
-                break :v version_string;
+                // Unexpected format (e.g. tag with a `v` prefix): fall back to
+                // `git rev-parse` so the dev version still carries a commit hash.
+                const git_rev = b.runAllowFail(&[_][]const u8{
+                    "git",
+                    "-C", b.build_root.path orelse ".",
+                    "rev-parse", "--short=9", "HEAD",
+                }, &code, .Ignore) catch {
+                    break :v version_string;
+                };
+                const git_rev_trimmed = mem.trim(u8, git_rev, " \n\r");
+                if (git_rev_trimmed.len == 0) break :v version_string;
+                break :v b.fmt("{s}.{s}", .{ version_string, git_rev_trimmed });
             },
         }
     };
