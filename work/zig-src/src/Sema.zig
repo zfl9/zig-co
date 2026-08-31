@@ -10492,9 +10492,18 @@ fn zirLoop(sema: *Sema, parent_block: *Block, inst: Zir.Inst.Index) CompileError
                 const tag = s.code.instructions.items(.tag)[@intFromEnum(zinst)];
                 switch (tag) {
                     // z_yield=suspend_block 让出；z_call=call（modifier z_call_kw）
-                    // 在 child 未完成时让出。保守：任何 call 都算（普通 call 多
-                    // 刷新无害）；@spawn（z_spawn_kw）不让出但也无害。
-                    .suspend_block, .call => c.found = true,
+                    // 在 child 未完成时让出。普通 call（modifier != z_call_kw）
+                    // 不让出、不跨段，不计入——曾误计导致循环头刷新（
+                    // zEnterResumeSegment）注入循环内，Liveness 分析循环体
+                    // live_set 增长溢出崩（R2: bug-zfn-loop-plain-call，
+                    // p-r2-min7）。@spawn（z_spawn_kw）不让出但也无害。
+                    .suspend_block => c.found = true,
+                    .call => {
+                        const cd = s.code.instructions.items(.data)[@intFromEnum(zinst)].pl_node;
+                        const call_extra = s.code.extraData(Zir.Inst.Call, cd.payload_index);
+                        const modifier: std.builtin.CallModifier = @enumFromInt(call_extra.data.flags.packed_modifier);
+                        if (modifier == .z_call_kw) c.found = true;
+                    },
                     else => {},
                 }
             }

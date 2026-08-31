@@ -156,7 +156,12 @@ run_one() {
     case "$kind" in
         tests)
             cl="$RUN_DIR/t_${name}.c.log"; rl="$RUN_DIR/t_${name}.r.log"
-            if timeout "$CC_T" $Z build-exe "$f" "${CACHE_ARGS[@]}" -femit-bin="$RUN_DIR/t_$name" >"$cl" 2>&1; then
+            # R2: @cImport 测试需链接 libc（include 路径探测依赖 -lc）
+            local extra_args=()
+            case "$name" in
+                *cimport*) extra_args=(-lc) ;;
+            esac
+            if timeout "$CC_T" $Z build-exe "$f" "${CACHE_ARGS[@]}" "${extra_args[@]}" -femit-bin="$RUN_DIR/t_$name" >"$cl" 2>&1; then
                 if timeout "$RUN_T" "$RUN_DIR/t_$name" >"$rl" 2>&1; then
                     echo "PASS $name"
                 else
