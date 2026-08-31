@@ -23,7 +23,7 @@ ABORT（0 容忍）。
 | `fail-spawn-not-zfn.zig` | @spawn 目标必须是 z_fn（普通函数无帧类型，无法合成 Task 帧） | 语义守卫 |
 | `fail-task-in-plain-fn.zig` | @task 只能在 z_fn 内使用 | 语义守卫 |
 | `fail-yield-in-plain-fn.zig` | @yield 只能在 z_fn 内使用 | 语义守卫 |
-| `fail-zcall-in-plain-fn.zig` | z_call 只能在 z_fn 内使用（plain 中转 z_call 非法） | 语义守卫（2026-09-01 定性，见 discussions/2026-09-01-zcall-plain-rejection-and-test-gaps.md） |
+| `fail-zcall-in-plain-fn.zig` | z_call 只能在 z_fn 内使用（plain 中转 z_call 非法） | 语义守卫（2026-09-01 定性，见 discussions/2026-09-01-review-tests-coverage.md §1） |
 | `fail-zfn-recursive.zig` | 递归 z_fn：frame 自引用 = 无限大小递归类型，声明期无法合成 | 帧合成约束 |
 | `fail-call-auto-zfn.zig` / `fail-call-zmodifier.zig` | 普通 call 调 z_fn / z 修饰符滥用（需 z_call/@spawn） | 调用约定守卫 |
 
