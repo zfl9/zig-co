@@ -11904,10 +11904,10 @@ fn zSpawnInstantiateGenericZFn(
     try synth_map.ensureSpaceForInstructions(gpa, param_body);
     defer synth_map.deinit(gpa);
 
-    const comptime_args = try gpa.alloc(InternPool.Index, param_body.len);
+    const comptime_args = try gpa.alloc(InternPool.Index, tpl_fn_ty_info.param_types.len);
     @memset(comptime_args, .none);
 
-    for (param_insts.items[2..], param_body_idx.items[2..], 0..) |param_inst, bi, j| {
+    for (param_insts.items[2..], 0..) |param_inst, j| {
         const ptag = tpl_tags[@intFromEnum(param_inst)];
         const is_comptime_param = ptag == .param_comptime or ptag == .param_anytype_comptime;
         if (!is_comptime_param) continue;
@@ -11919,7 +11919,7 @@ fn zSpawnInstantiateGenericZFn(
         const val = try sema.resolveValue(arg_ref) orelse {
             return sema.fail(block, call_src, "@spawn of generic z_fn requires comptime-known arguments for 'comptime' parameters", .{});
         };
-        comptime_args[bi] = val.toIntern();
+        comptime_args[j] = val.toIntern();
         synth_map.items[@intFromEnum(param_inst) - @intFromEnum(synth_map.start)] = arg_ref;
     }
 
@@ -11995,7 +11995,8 @@ fn zSpawnInstantiateGenericZFn(
             return sema.fail(block, call_src, "@spawn: z_fn parameter type resolved to generic poison (compiler bug in z_fn instantiation)", .{});
         }
         user_param_tys[j] = p_ty.toIntern();
-        if (!(p_ty.comptimeOnlySema(pt) catch false)) {
+        const is_comptime = ptag == .param_comptime or ptag == .param_anytype_comptime;
+        if (!is_comptime and !(p_ty.comptimeOnlySema(pt) catch false)) {
             try slot_tys.append(gpa, p_ty.toIntern());
         }
     }
@@ -12006,6 +12007,45 @@ fn zSpawnInstantiateGenericZFn(
     const z_user_ret_ty_ip = zcu.z_fn_user_ret_ty.get(@intFromEnum(tpl_info.zir_body_inst)) orelse {
         return sema.fail(block, call_src, "@spawn target is a normal function, not a task function (z_fn); declare it as 'z_fn' to make it spawnable", .{});
     };
+    var z_user_ret_ty_final = z_user_ret_ty_ip;
+    if (Type.fromInterned(z_user_ret_ty_ip).isGenericPoison()) {
+        const tpl_inst_data = tpl_zir.instructions.items(.data)[@intFromEnum(tpl_resolved.inst)].pl_node;
+        const tpl_extra = tpl_zir.extraData(Zir.Inst.FuncFancy, tpl_inst_data.payload_index);
+        var extra_index: usize = tpl_extra.end;
+        if (tpl_extra.data.bits.has_cc_body) {
+            const body_len = tpl_zir.extra[extra_index];
+            extra_index += 1 + body_len;
+        } else if (tpl_extra.data.bits.has_cc_ref) {
+            extra_index += 1;
+        }
+        var ret_ty: Type = undefined;
+        if (tpl_extra.data.bits.has_ret_ty_body) {
+            const body_len = tpl_zir.extra[extra_index];
+            extra_index += 1;
+            const body = tpl_zir.bodySlice(extra_index, body_len);
+            const ty_ref = try sema.resolveInlineBody(&synth_block, body, tpl_resolved.inst);
+            ret_ty = try sema.analyzeAsType(&synth_block, call_src, ty_ref);
+        } else if (tpl_extra.data.bits.has_ret_ty_ref) {
+            const ret_ty_ref: Zir.Inst.Ref = @enumFromInt(tpl_zir.extra[extra_index]);
+            const air_ref = try sema.resolveInst(ret_ty_ref);
+            const val = try sema.resolveConstDefinedValue(&synth_block, call_src, air_ref, .{ .simple = .function_ret_ty });
+            ret_ty = val.toType();
+        } else {
+            ret_ty = Type.void;
+        }
+        if (tpl_extra.data.bits.is_inferred_error and ret_ty.zigTypeTag(zcu) != .error_union) {
+            ret_ty = try sema.pt.errorUnionType(.anyerror, ret_ty);
+        }
+        if (ret_ty.isGenericPoison()) {
+            return sema.fail(block, call_src, "@spawn: z_fn return type still generic after instantiation", .{});
+        }
+        z_user_ret_ty_final = ret_ty.toIntern();
+        if (std.posix.getenv("ZFN_DEBUG_RET") != null) {
+            std.debug.print("ZFN-RET recomputed {d} -> {d}\n", .{ z_user_ret_ty_ip, z_user_ret_ty_final });
+        }
+    } else if (std.posix.getenv("ZFN_DEBUG_RET") != null) {
+        std.debug.print("ZFN-RET keep {d} non-poison\n", .{z_user_ret_ty_ip});
+    }
     const child_frame_tys = try scanZCallTargets(sema, &synth_block, tpl_body_inst);
     defer gpa.free(child_frame_tys);
     const local_tys = try scanZFnLocals(sema, &synth_block, tpl_body_inst);
@@ -12029,7 +12069,7 @@ fn zSpawnInstantiateGenericZFn(
         &synth_block,
         tpl_body_inst,
         slot_tys.items,
-        z_user_ret_ty_ip,
+        z_user_ret_ty_final,
         child_frame_tys,
         local_tys,
         promotions.tys,
@@ -12300,8 +12340,20 @@ fn zirZSpawn(
     // un-layoutable). A *regular* comptime arg keeps its slot. The slot
     // numbering (runtime-only count) matches synthesize and every reload
     // consumer.
+    // R5 修复：comptime 值参数（如 comptime times: u32）无帧槽（与 type 同理），
+    // 此前仅判断 param_ty.comptimeOnlySema（仅覆盖 type），导致 comptime u32
+    // 的值参数（如 rep 的 times）被误认为有槽 → slot 错位（p1 不存在）。
+    const target_info = zcu.funcInfo(target_func_idx);
+    const target_resolved = target_info.zir_body_inst.resolveFull(ip) orelse return error.AnalysisFail;
+    const target_file = zcu.fileByIndex(target_resolved.file);
+    const target_zir = target_file.zir.?;
+    const target_fn_info = target_zir.getFnInfo(target_resolved.inst);
+    const target_param_body = target_fn_info.param_body;
     var param_slot: u32 = 0;
     for (0..user_params) |arg_index| {
+        const param_inst = target_param_body[2 + arg_index];
+        const ptag = target_zir.instructions.items(.tag)[@intFromEnum(param_inst)];
+        const is_comptime = ptag == .param_comptime or ptag == .param_anytype_comptime;
         const body_start = @intFromEnum(args_body[arg_index]);
         const body_end = @intFromEnum(args_body[arg_index + 1]);
         const arg_body = args_body[body_start..body_end];
@@ -12310,7 +12362,7 @@ fn zirZSpawn(
         sema.inst_map.putAssumeCapacity(inst, Air.internedToRef(param_ty.toIntern()));
         const arg_ref = try sema.resolveInlineBody(&else_block, arg_body, inst);
 
-        if (!try param_ty.comptimeOnlySema(pt)) {
+        if (!is_comptime and !try param_ty.comptimeOnlySema(pt)) {
             const p_name = try std.fmt.allocPrint(sema.arena, "p{d}", .{param_slot});
             const p_str = try ip.getOrPutString(gpa, pt.tid, p_name, .no_embedded_nulls);
             const p_ptr = try sema.structFieldPtr(&else_block, call_src, params_ptr, p_str, call_src, params_ty, true);
@@ -25626,6 +25678,11 @@ pub fn zReloadUserParams(sema: *Sema, block: *Block, src: LazySrcLoc) CompileErr
     var slot: u32 = 0;
     for (sema.z_param_insts.items) |inst| {
         const arg = sema.inst_map.get(inst) orelse continue;
+        const is_comptime_param = switch (sema.code.instructions.items(.tag)[@intFromEnum(inst)]) {
+            .param_comptime, .param_anytype_comptime => true,
+            else => false,
+        };
+        if (is_comptime_param) continue;
         const arg_ty = sema.typeOf(arg);
         if (arg_ty.comptimeOnlySema(sema.pt) catch false) continue;
         const p_ptr = try sema.zDeriveParamPtr(block, src, slot);

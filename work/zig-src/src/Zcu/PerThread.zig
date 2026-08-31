@@ -2908,13 +2908,21 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
     try sema.inst_map.ensureSpaceForInstructions(gpa, fn_info.param_body);
 
     // In the case of a generic function instance, pre-populate all the comptime args.
+    // R5 修复：z_fn 泛型实例的 param_body 前 2 个是隐式参数（*@Task, *Frame），
+    // comptime_args 从用户参数起（j 下标）对应；普通函数照旧从 0。
+    // 此前 z_fn 也绑 param_body[0..len]——comptime_args[0]（T 的值）错绑到隐式
+    // @Task param，T 的 inst_map 缺失 → 实例体里 v 的类型变成 type。
+    const z_fn_hidden: usize = if (user_ret_ty != null) @as(usize, 2) else @as(usize, 0);
     if (func.comptime_args.len != 0) {
-        for (
-            fn_info.param_body[0..func.comptime_args.len],
-            func.comptime_args.get(ip),
-        ) |inst, comptime_arg| {
-            if (comptime_arg == .none) continue;
-            sema.inst_map.putAssumeCapacityNoClobber(inst, Air.internedToRef(comptime_arg));
+        const bind_len = @min(func.comptime_args.len, fn_info.param_body.len -| z_fn_hidden);
+        if (bind_len > 0) {
+            for (
+                fn_info.param_body[z_fn_hidden .. z_fn_hidden + bind_len],
+                func.comptime_args.get(ip)[0..bind_len],
+            ) |inst, comptime_arg| {
+                if (comptime_arg == .none) continue;
+                sema.inst_map.putAssumeCapacityNoClobber(inst, Air.internedToRef(comptime_arg));
+            }
         }
     }
 
@@ -2951,10 +2959,12 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
         const gop = sema.inst_map.getOrPutAssumeCapacity(inst);
         if (gop.found_existing) continue; // provided above by comptime arg
 
-        // M1: 用户参数（runtime index >= 2）无 ABI 类型，取声明期登记的
-        // 用户参数类型放 undef 占位。
-        const u_placeholder_i: ?usize = if (is_z_fn_analysis and runtime_param_index >= 2)
-            runtime_param_index - 2
+        // M1: 用户参数（zir_param_index >= 2）无 ABI 类型，取声明期登记的
+        // 用户参数类型放 undef 占位。R5 修复：此前用 runtime_param_index-2，
+        // 但 comptime 参数虽占 zir_param_index 却不占 runtime_param_index
+        // （found_existing 跳过），导致后续 runtime 参数的占位错取。
+        const u_placeholder_i: ?usize = if (is_z_fn_analysis and zir_param_index >= 2)
+            zir_param_index - 2
         else
             null;
         if (u_placeholder_i) |u_i| {
