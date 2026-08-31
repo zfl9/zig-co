@@ -12,6 +12,7 @@
 | `build-guide.md` | 环境搭建与构建指南（cmake 全量 + build-fast 单模式增量） |
 | `discussions/` | 讨论/设计/实施记录（现行参考，6 篇）：`discussion-ztask-realignment` / `discussion-architecture-rethink` / `gap-analysis-vs-ztask` / `design-generic-comptime-z-support` / `alloc-free-cross-ra` / `backend-slim-v86` |
 | `sessions/` | 会话交接（按日归档，`YYYY-MM-DD-时段-主题`）：`2026-08-23-night` / `2026-08-25-bugfix, f5-spill` / `2026-08-26-morning/evening` ~ `2026-08-31-evening`（12 篇） |
+| `patches/` | 补丁备份（2 个）：`backup-x86-codegen-e4e5-20260830`（E4/E5 自研后端根治备份） / `wip-v66.5-snapshot-guard`（快照守卫 WIP） |
 
 ## 归档（docs/archive/）
 
