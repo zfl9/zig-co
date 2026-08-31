@@ -1,26 +1,14 @@
-# zig-co：为 zig 0.15.2 添加 async/await（suspend fn）
+# zig-co：为 zig 0.15.2 添加 ztask 语义（z_fn / @yield / z_call / @spawn）
 
-目标是给 zig 0.15.2 添加 async/await 支持：**可多次暂停&恢复的 suspend fn，
-零动态分配（值类型帧），帧布局最小化**。不需要 yield 生成器。
+目标是给 zig 0.15.2 添加 **ztask 风格的协作式并发原语**：`z_fn`（可挂起函数，值类型帧，零栈外分配；`@spawn` 时堆分配 `Task`）、`@yield`（挂起点，返回事件）、`z_call`（同栈嵌套调用，帧内联）、`@spawn`/`@resume`/`Task`（任务化与事件驱动），帧布局最小化（仅跨挂起点活值进帧）。非 async/await，非生成器。
 
-## 关键结论（调研已闭环）
+## 关键结论（调研已闭环，2026-08 定型）
 
-1. **LLVM 协程路线结构性出局**：switched ABI 的 `coro.size` 在 CoroSplit 之后才是常量，
-   与"帧必须是 comptime 可知大小的值类型"存在 sema/codegen 循环依赖（C++20 和
-   Zig 0.4.0 因此只能运行时分配帧）；retcon 有静默堆回退陷阱；async ABI 的官方
-   size 回写不消除循环依赖且无 destroy。
-2. **历史验证**：Zig 0.5–0.10 的 stage1 用自研状态机（resume_index 分发）生产验证
-   4 年；GCC 10–16 同样是前端自建帧布局。**前端自建帧布局是行业收敛形态**。
-3. **方案**：AIR 层自研状态机 lowering（帧=Sema 构建的普通 struct，切段+分发器），
-   一份实现全后端共享，零 LLVM 版本耦合。详见 `docs/archive/2026-08-13-design.md`。
-4. **执行模型（2026-08 定型）**：嵌套执行权传递（ztask 思想 × switch 分发）——await 子帧
-   内嵌父帧、yield 沿调用栈同步传播、resume 从根正向重放（全直接调用，可内联）；
-   无 awaiter 链、无原子协议、无级联唤醒。详见 `docs/archive/2026-08-13-execution-model.md`。
-5. **语法层现状（2026-08 GitHub API 实证）**：stage2 的 async 语法层（lib/std/zig 的
-   tokenizer/Parse/Ast/AstGen/Zir）从 0.10.1 保留到 0.14.1，**0.15.0 删除，0.15.2 已无任何
-   async 语法**（连关键字都没有）；语义层从未实现（Sema 报错残留至 0.15.2 `Sema.zig:2478`）。
-   → 语法层移植源 = **0.14.1**（同架构、只隔一次删除）；原计划的"挖 0.11.0 diff"已实证无意义。
-   详见 `docs/discussions/2026-08-13-history-verification.md`。
+1. **LLVM 协程路线结构性出局**：switched ABI 的 `coro.size` 在 CoroSplit 后才是常量，与“帧 comptime 可知大小的值类型”存在 sema/codegen 循环依赖（C++20/Zig 0.4 因此只能运行时分配帧）；retcon 有静默堆回退陷阱。详见 `docs/discussions/2026-08-13-history-verification.md`。
+2. **历史验证**：Zig 0.5–0.10 stage1 用自研状态机（resume_index 分发）生产验证 4 年；GCC 10–16 前端自建帧布局。**前端自建帧布局是行业收敛形态**。
+3. **方案**：AIR 层自研状态机 lowering（帧=Sema 构建的普通 struct，切段+计算 goto 分发器），一份实现全后端共享，零 LLVM 版本耦合。详见 `docs/archive/2026-08-13-design.md`。
+4. **执行模型**：嵌套执行权传递（ztask 思想 × 计算 goto）——`z_call` 子帧内嵌父帧、`@yield` 沿调用栈同步传播、`@resume` 从根正向重放（全直接调用，可内联）；无 awaiter 链、无原子协议、无级联唤醒。详见 `docs/archive/2026-08-13-execution-model.md`。
+5. **语法层现状（GitHub API 实证）**：stage2 的 async 语法层（tokenizer/Parse/Ast/AstGen/Zir）0.10.1→0.14.1 保留，**0.15.0 删除，0.15.2 已无 async 语法**（Sema 残留报错至 `Sema.zig:2478`）→ 移植源 **0.14.1**（同架构，仅隔一次删除）；`suspend`/`anyframe`/`@frame`/`@Frame` 已前端移除并优雅拦截（`tests-fail/fail-async-*.zig`）。
 
 ## 目录结构
 
