@@ -64,21 +64,5 @@ zig -> work/zig-src/build/stage3/bin/zig（符号链接，日常主力）
 语法层全链路 + Sema 计算 goto + LLVM 后端 z 原语 + 泛型/comptime 全绿；
 `work/run-all.sh -j16` 单 LLVM 矩阵 **316/316**（302 tests + 13 tests-fail 期望拒绝 + 1 zfn-generic-anytype），0 在账。
 【V86】自研后端已移除，LLVM 唯一机器码后端，C 后端仅 bootstrap（见 docs/discussions/2026-08-31-backend-slim-v86.md）。
-详细进度与坑（46 个）见 `docs/progress.md`。
-
-```zig
-z_fn counter(limit: u32) void {   // z_fn：可挂起函数
-    const ev = z_yield;            // z_yield：挂起点，返回事件
-    _ = ev;
-}
-z_fn parent() void {
-    const r = z_call child(42);    // z_call：嵌套一步式
-}
-pub fn main() void {
-    const root = try @spawn(std.heap.page_allocator, counter, .{3}); // @spawn：堆分配根任务帧，返回 error{OutOfMemory}!*Task
-    while (!root.done()) root.resume(.none);
-}
-```
-
 语言差异：`resume`/`suspend`/`anyframe`/`@frame`/`@Frame` 已移除（前端优雅拦截，见 tests-fail/fail-async-*.zig），`nosuspend`/`@frameAddress` 保留。
 完整历程与坑（46 个）见 `docs/progress.md`。
