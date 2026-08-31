@@ -9,13 +9,8 @@
 |---|---|
 | `progress.md` ★ | **实施日志（最权威）**：全部阶段、坑（1-46）、机制细节、测试矩阵、提交链 |
 | `conventions.md` ★ | **工作规范（强制）**：文件收纳（禁 /tmp）、脚本自治、断言纪律、日志取证、提交纪律 |
-| `discussion-ztask-realignment.md` | ztask 语义对齐的权威讨论（task 指针、取消传播、事件系统设计） |
-| `discussion-architecture-rethink.md` | 架构内省：层选择/重载机制先验化/结构化重构（2026-08-18 探讨） |
-| `gap-analysis-vs-ztask.md` | z 家族 vs ztask 能力差距清单 |
-| `backend-slim-v86.md` ★ | **V86 大瘦身**：自研后端移除（LLVM 唯一机器码后端）、C 后端 bootstrap、async 残留清理、验证与维护原则 |
 | `build-guide.md` | 环境搭建与构建指南（cmake 全量 + build-fast 单模式增量） |
-| `alloc-free-cross-ra.md` | alloc-free-cross 攻克全记录（方法级泛型实例化 + try 提升 + airArg 专用槽；调试方法论可复用） |
-| `design-generic-comptime-z-support.md` | 泛型/comptime z 支持设计（B/C 类用例定性 + zig 0.15.2 泛型机制源码实证） |
+| `discussions/` | 讨论/设计/实施记录（现行参考，6 篇）：`discussion-ztask-realignment` / `discussion-architecture-rethink` / `gap-analysis-vs-ztask` / `design-generic-comptime-z-support` / `alloc-free-cross-ra` / `backend-slim-v86` |
 | `sessions/` | 会话交接（按日归档，`YYYY-MM-DD-时段-主题`）：`2026-08-23-night` / `2026-08-25-bugfix, f5-spill` / `2026-08-26-morning/evening` ~ `2026-08-31-evening`（12 篇） |
 
 ## 归档（docs/archive/）
