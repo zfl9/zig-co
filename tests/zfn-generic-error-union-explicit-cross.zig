@@ -1,0 +1,18 @@
+const std = @import("std");
+// 显式错误集 E!T 返回——非 anyerror 推断
+const E = error{ Foo, Bar };
+z_fn f(comptime T: type, v: T) E!T {
+    @yield();
+    if (v == 0) return error.Foo;
+    return v;
+}
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const a = gpa.allocator();
+    const r1 = try @spawn(a, f, .{ u32, @as(u32, 5) });
+    while (@resume(r1) != 1) {}
+    if ((r1.result catch 0) != 5) @panic("want 5");
+    const r2 = try @spawn(a, f, .{ u32, @as(u32, 0) });
+    while (@resume(r2) != 1) {}
+    if (r2.result != error.Foo) @panic("want Foo");
+}
