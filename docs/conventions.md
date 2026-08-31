@@ -19,7 +19,6 @@
 | `work/tmp/` | 编译/运行临时产物（cache-dir、femit-bin 落点） | ❌ gitignore |
 | `work/log/` | 构建/矩阵日志（脚本自治落盘，latest 符号链接） | ❌ gitignore（.gitkeep 保留） |
 | `work/run/` | run-all 矩阵产物目录 | ❌ gitignore |
-| `work/probe/` | 已废除（V69 收纳后清空；探针一律进 tests-probe/） | — |
 
 - 背书：/tmp 是 tmpfs，与系统共享且重启即失；此前 /tmp/zig-co 下 36 个
   探针文件在会话交接后无法追溯到上下文（2026-08-28 全量人工清点后
