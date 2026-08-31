@@ -1,6 +1,6 @@
 # 工作规范（活文档 · 强制纪律）
 
-> 2026-08-28 定稿。违反本规范的直接后果是假回归/文件丢失/矩阵误判——
+> 2026-08-31 修订（V86 瘦身 + sessions 收纳后）。违反本规范的直接后果是假回归/文件丢失/矩阵误判——
 > 每条都有历史事故背书。持续维护，与 progress.md 同级权威。
 
 ## 1. 文件收纳纪律（0.9 定稿：禁用 /tmp）
@@ -24,37 +24,37 @@
   探针文件在会话交接后无法追溯到上下文（2026-08-28 全量人工清点后
   确认 0 遗漏才删除）。work/tmp 写满 tmpfs 曾致矩阵大面积静默假失败。
 - 编译用例的 cache-dir 必须用项目内路径：
-  `--cache-dir work/tmp/qd/fX --global-cache-dir work/tmp/qd/gX`。
-- build-fast.sh / run-all.sh 的 TMPDIR 已统一收敛到 work/tmp。
+  `--global-cache-dir work/tmp/gc-xxx --cache-dir work/tmp/cache-xxx`，femit-bin 同理 `work/tmp/...`。
+- build-fast.sh / run-all.sh 的 TMPDIR 已统一收敛到 work/tmp（run-all 产物 `work/run/zrun_<pid>/`）。
 
 ## 2. 构建与测试：一律走自治脚本（禁止手动重定向）
 
 ```bash
-./work/build-fast.sh              # 增量构建 stage3（~5m；日志自治）
-./work/run-all.sh -j8 [kw...]     # x86_64 矩阵（默认）
-./work/run-all.sh --llvm -j8      # LLVM 对照矩阵；双绿才算过
+./work/build-fast.sh              # 增量构建 stage3（LLVM 单模式，~4-5m；日志自治）
+./work/run-all.sh -j16 [kw...]    # LLVM 单矩阵（恒走 LLVM，-j16 默认，316/316）
+./work/run-all.sh -j16 fail-      # 仅 tests-fail 期望拒绝组
+./work/run-all.sh -j16 anytype    # 关键字过滤（basename 子串匹配）
 ```
 
-- 两脚本均 `exec > >(tee LOG) 2>&1` 自治落盘 work/log/，退出时自动展示
-  摘要（`==== 构建成功/失败 ====`）——**不要**再 `| grep`、`> file` 手动
+- 两脚本均 `exec > >(tee LOG) 2>&1` 自治落盘 `work/log/`（`build-fast-llvm-*.log` / `run-all-llvm-*.log` + `latest` 链接），退出时自动展示
+  摘要（`==== 构建成功/失败 ====` / `==== 结果汇总 ====`）——**不要**再 `| grep`、`> file` 手动
   重定向（会丢错误摘要行；2026-08-27 曾因 tail -1 吞掉构建失败信息，
   用旧二进制白跑一轮取证）。
 - 后台运行唯一姿势：`nohup ./work/build-fast.sh > /dev/null 2>&1 &`，
-  轮询 `work/log/build-fast-<mode>.pid`。
+  轮询 `work/log/build-fast-llvm.pid`（V86 后单 `llvm` 模式，无 `native/llvmgen` 多模式 pid）。
 - 判定语义：tests/ 编译+运行 rc==0 即 PASS（值对错靠文件内断言保证）；
   tests-fail/ 编译拒绝即 PASS；编译器崩溃计 ABORT（0 容忍）。
 - **矩阵规模按改动面匹配**：纯注释/单用例改动用 keyword 过滤子集即可
-  （如 `./work/run-all.sh -j8 fail-` 只跑 tests-fail 组、`-j8 method-call`
-  只跑相关用例）；**全量双矩阵只留给机制改动**（Sema/link 等核心改动
-  收口）。LLVM 对照同理，过滤是对称的（`--llvm -j8 fail-`）。
+  （如 `./work/run-all.sh -j16 fail-` 只跑 tests-fail 组）；**全量 316 单矩阵只留给机制改动**（Sema/PerThread 等核心改动收口）。
   keyword 是文件名子串匹配，覆盖 tests/ 与 tests-fail/ 两目录。
+- 历史：V86 前双矩阵（`--llvm`/`--x86_64`，`work/probe/`）已废除，C 后端仅 bootstrap 用，`work/ztest.sh` 已删（见 `docs/patches/` 与 `docs/discussions/backend-slim-v86.md`）。
 
 ## 3. 测试用例纪律
 
 - **严格断言强制**：结果不对直接 `@panic`（或 `return error.X`），
   杜绝只 print 不判——run-all 只看 rc，无断言的用例 = 假绿。
-- 转正模板见 tests/method-call-snapshot.zig（头部注释写场景语义 +
-  取证链，main 内断言期望值）。
+- 转正模板见 `tests/zfn-generic-anytype-cross.zig`（头部注释写场景语义 +
+  去重/帧槽/reload 覆盖点，main 内断言期望值）。
 - 探针四态分拣：ok+值对→转 tests/；优雅拒→tests-fail/；错值/崩→
   tests-bug/（记根因与路线）；废案→直接删，不留无断言文件。
 
@@ -63,16 +63,16 @@
 - fn id 每次编译漂移（cache 状态不同 InternPool 编号不同）——跨构建
   对照日志必然得出假结论；日志对照必须同一次构建的输出。
 - 编译器二进制陈旧检测：run-all 默认拒绝早于源码 mtime 的编译器
-  （ZIG_CO_ALLOW_STALE=1 放行）；**构建输出必须看到「构建成功」行**。
-- 取证插桩统一 env 开关（如 Z_CO_QDIAG），收口前 grep 确认 0 残留；
-  插桩清理本身要过全量矩阵。
+  （`ZIG_CO_ALLOW_STALE=1` 放行）；**构建输出必须看到「构建成功」行**，`find work/zig-src/src -newer build/stage3/bin/zig` 自检 stale。
+- 取证插桩统一 env 开关（如 `ZFN_DEBUG_ANYTYPE`），仅 env 开启时打印，收口前 grep 确认 0 残留；
+  插桩清理本身要过全量矩阵（316 单矩阵）。
 
 ## 5. 提交纪律
 
-- 每轮收口：progress.md 补章节 + tests-bug/README 同步 + 双矩阵全绿
+- 每轮收口：progress.md 补章节 + tests-bug/README 同步 + **单矩阵 316 全绿**
   → commit → push（`git push origin master`）。
-- 交接文档命名 `docs/handoff-YYYYMMDD-<段>.md`，收口状态必须写明
-  HEAD、矩阵数、在账清单、下一步精确坐标。
+- 交接文档收纳 `docs/sessions/YYYY-MM-DD-*.md`（按日归档，见 `docs/README.md`），收口状态必须写明
+  HEAD、矩阵数（`pass=316 fail=0`）、在账清单、下一步精确坐标。
 
 ## 6. 版本策略（2026-08-31 定案）
 
