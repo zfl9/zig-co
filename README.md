@@ -30,6 +30,8 @@ ref/
 work/
   build-fast.sh            单模式增量构建（LLVM，唯一）
   build.sh                 cmake 全量构建（首次/重建 zig2 用）
+  run-all.sh               单矩阵测试（316/316，-j16 并行，关键字过滤）
+  run-probe.sh             探针快速验证（开发用）
   zig-src/                 修改过的 zig 0.15.2 源码树（stage3 产物在其 build/ 下）
 tests/                     语义化命名（302 篇）：basic-*/nested-*/locals-*/control-*/task-*/cancel-*/
                            zcall-*/promote-*/zfn-*/alloc-*/net-*/hello-z.zig 等（316 单矩阵）
