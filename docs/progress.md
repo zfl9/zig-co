@@ -2483,7 +2483,7 @@ zWalkBodyInsts 原先不下钻 → 嵌在任意调用实参里的 z_call 对声�
 - tests-bug 新增 snapshot-load-mid-mutation（预存缺陷实证：stash 后 HEAD 复现同错值，
   9009≠5009 静默错值；机制自 B2/B3 依赖重放即有）
 - run-all.sh 全绿 rc=1 假象修复（显式 exit 0/1）
-- V66.5 快照代际溯源守卫立项：设计定稿 + WIP 补丁存档 docs/wip-v66.5-snapshot-guard.patch
+- V66.5 快照代际溯源守卫立项：设计定稿 + WIP 补丁存档 docs/patches/2026-08-26-wip-v66.5-snapshot-guard.patch
   （未决：zInstSrc str_tok/un_node 族崩、登记点判据、窗口起点取 orig_def_seq——
   详见 docs/handoff-20260826-evening.md）
 
@@ -2523,7 +2523,7 @@ zWalkBodyInsts 原先不下钻 → 嵌在任意调用实参里的 z_call 对声�
 ### 用例转正
 tests-bug/snapshot-load-mid-mutation.zig →
 tests-fail/fail-snapshot-load-mid-mutation.zig（expect-fail 守卫）；
-tests-bug README 当前状态归零。wip-v66.5-snapshot-guard.patch 已被实体化，
+tests-bug README 当前状态归零。2026-08-26-wip-v66.5-snapshot-guard.patch 已被实体化，
 可删（保留在 docs 作考古亦无害）。
 
 ### 下一步候选
