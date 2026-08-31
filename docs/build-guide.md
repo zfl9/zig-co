@@ -1,8 +1,8 @@
 # 编译器构建指南（zig 0.15.2）
 
-> 日期：2026-08-13 首版（WSL2 / Ubuntu 24.04 实测），2026-08-14 更新（混合模式定案）。
+> 日期：2026-08-13 首版，2026-08-31 修订（V86 瘦身 + 单 LLVM 模式 + sessions 收纳）。
 > 产物：`work/zig-src/build/stage3/bin/zig`（改过的编译器），用于开发与测试。
-> **两个脚本自动适配双环境**：`work/build.sh`（全量）+ `work/build-fast.sh`（增量），
+> **两个脚本自动适配双环境**：`work/build.sh`（全量）+ `work/build-fast.sh`（增量，LLVM 单模式），
 > LLVM 前缀自动检测（Ubuntu `/usr/lib/llvm-20` / Arch `/usr/lib/llvm20`）。
 
 ## 1. 环境要求（已验证全套就位）
@@ -86,7 +86,7 @@ panic 会被优化成 unreachable（SIGSEGV 无输出），`-Dstrip` 再删调�
 `x86_64-linux-gnu.2.39` 的 glibc 符号集 = Ubuntu 24.04 系统 glibc（2.39）——完全匹配，
 且避免 native 推断的任何意外（坑 14 的 R_X86_64_PC64 类问题）。
 
-## 2.6 快速迭代循环（2026-08-14 实测，比 cmake 全流程快 2–3 倍）
+## 2.1 快速迭代循环（2026-08-31 V86 单 LLVM 模式，比 cmake 全流程快 2–3 倍）
 
 改 `src/*.zig` / `lib/std/zig/*.zig` 后**不要跑 cmake 全流程**（zig2.c 重生成 + C 编译
 = 7–17 分钟），直接用 zig2 增量构建 stage3（work/build-fast.sh）：
@@ -95,14 +95,13 @@ panic 会被优化成 unreachable（SIGSEGV 无输出），`-Dstrip` 再删调�
 work/build-fast.sh              # = build/zig2 build ... -Doptimize=Debug (唯一模式)
 ```
 
-**单模式（2026-08-31 V86 更新：自研后端已移除，恒 LLVM）**：
+**单模式（V86 起：自研后端已移除，恒 LLVM，C 后端仅 bootstrap）**：
 
 | 模式 | 自举后端 | 输出 prefix | 用途 |
 |---|---|---|---|
-| `llvm`（唯一） | LLVM（`-Denable-llvm`） | `build/stage3` | **日常唯一主力**：LLVM 用户后端。原 llvmgen/native 模式已移除——自研后端退出，C 后端仅 bootstrap 用 |
+| `llvm`（唯一） | LLVM（`-Denable-llvm`） | `build/stage3` | **日常唯一主力**：LLVM 用户后端 |
 
-- 根目录 `zig` 符号链接 → `build/stage3/bin/zig`
-- `work/build-fast.sh.llvm` 已合并进 llvm 模式（删除）
+- 根目录 `zig` 符号链接 → `build/stage3/bin/zig`；详见 `docs/discussions/backend-slim-v86.md`
 
 **实测闭环时长**：
 
@@ -123,7 +122,7 @@ work/build-fast.sh              # = build/zig2 build ... -Doptimize=Debug (唯�
 
 **需要 cmake 全流程（重建 zig2）的场景**：zig1.wasm 快照与源码语法不兼容（官方同步）时。
 
-## 2.5 开发构建 vs 发布构建（坑 13 教训 + 最优方案，2026-08-14 定案）
+## 2.2 开发构建 vs 发布构建（坑 13 教训 + 最优方案）
 
 | 用途 | `-DCMAKE_BUILD_TYPE` | `-DZIG_STAGE3_OPTIMIZE` | 效果 |
 |---|---|---|---|
@@ -192,34 +191,28 @@ CMakeLists.txt 的 `-Dstrip` 只在 Debug/RelWithDebInfo 两种配置下不追�
 5. **Ubuntu 24.04 没有 llvm-20 官方包**（只有 llvm-18）——`apt install llvm-20-dev` 直接失败；必须 apt.llvm.org 的 `llvm.sh 20`（见 §1.1）。Ubuntu 隔离目录 `/usr/lib/llvm-20`（带横线）vs Arch `/usr/lib/llvm20`（无横线）——两个脚本已自动检测。
 6. **坑 13 重演（2026-08-14 晚，家里）**：纯 Release 构建的 stage3 无调试信息——编译器 panic 时零输出、gdb 全 ???，完全无法排查。**混合模式（`-DZIG_STAGE3_OPTIMIZE=Debug`）是唯一正确的开发构建**，见 §2。
 
-## 6. 后台构建（本项目脚本）
+## 6. 后台构建（本项目脚本，自治落盘）
 
 ```bash
-work/build.sh     # 完整构建脚本（configure + build + 验证）
-work/build.log    # 日志（完成标记 BUILD_DONE）
-work/build.pid    # 后台 PID
-# 观察：tail -5 work/build.log；判断完成：grep BUILD_DONE work/build.log
+work/build.sh              # 完整构建（configure + build + 验证，~7-20m）
+work/build-fast.sh         # 增量构建 stage3（~4-5m，单 LLVM 模式）
+work/log/build-*.log       # 全量日志（latest 链接，BUILD_DONE 标记）
+work/log/build-fast-llvm-*.log  # 增量日志（latest 链接）
+work/log/*.pid             # 后台 PID 句柄
+# 观察：tail -20 work/log/build-fast-llvm-latest.log；判断完成：grep BUILD_DONE work/log/build-latest.log
 ```
 
-## 构建/测试循环优化(2026-08-15)
+## 构建/测试循环优化
 
-**详见 `docs/workflow-optimization.md`**(自包含:命令/时间/背景坑/验证方法)。
+**现行见 `docs/conventions.md` §2 + `docs/discussions/backend-slim-v86.md`**（历史 `docs/archive/workflow-optimization.md` / `docs/archive/compiler-perf.md` 已归档）。
 
-要点速览:
-- build-fast.sh 单模式:llvm(唯一,-Denable-llvm,LLVM 用户后端;自研后端已移除,V86)
-  LLVM-gen 编译用户代码 3.05s vs native 9.4s(快 ~3 倍,见 docs/compiler-perf.md)
-- 测试循环:ast-check(0.03s) → -fno-emit-bin 编译验证(~3s) → build-exe 运行
-- ~~日常不清 ~/.cache/zig(编译器哈希自动失效)~~ → **已废弃（V64 教训）**：
-  manifest 以版本串为键而非二进制哈希，同名版本串跨编译器撞键曾致假编译
-  错；现一律用项目根 .zig-cache/.zig-global-cache（run-all.sh 自动管理）
+要点速览（V86 单 LLVM 模式）：
+- build-fast.sh 单模式 `llvm`（`-Denable-llvm`，恒 LLVM；自研后端已移除，C 仅 bootstrap）
+- 测试循环：`zig ast-check`（0.03s）→ `-fno-emit-bin` 编译验证（~3s）→ `build-exe` 运行
+- 缓存：一律项目根 `.zig-cache`/`.zig-global-cache`（run-all.sh 预算制自动管理），禁 `~/.cache/zig`（V64 同名版本串撞键教训）
 
-## 临时文件规约
+## 临时文件规约（见 `docs/conventions.md` §1）
 
-- **非必要不使用 /tmp**：临时产物（诊断日志、探针二进制、实验源码）一律落
-  项目内——日志/pid 统一 `work/log/`，实验临时 `work/tmp/`，矩阵产物
-  `work/run/`、诊断 `work/diag/`；work 根下禁止散件。
-  完整规约见 docs/workflow-optimization.md「工作文件收纳纪律」
-- `/tmp/zig-co/` 仅作最后兑底（工具强制 /tmp 绝对路径时），一键清空
-  `rm -rf /tmp/zig-co`；禁止在 /tmp 根下新建散件
-- 测试缓存：`.zig-cache/` 与 `.zig-global-cache/`（项目根，run-all.sh 自动管理，
-  版本戳守卫 + 预算制）；绝不使用默认 `~/.cache/zig`（与系统标准 zig 撞键）
+- **非必要不使用 /tmp**：临时产物一律落项目内——日志/pid 统一 `work/log/`，实验临时 `work/tmp/`，矩阵产物 `work/run/`；work 根下禁止散件。
+- `/tmp/zig-co/` 仅作最后兑底（工具强制 /tmp 绝对路径时），一键清空 `rm -rf /tmp/zig-co/*`；禁止在 /tmp 根下新建散件
+- 测试缓存：`.zig-cache/` 与 `.zig-global-cache/`（项目根，run-all.sh 版本戳守卫 + 预算制自动管理）；绝不使用默认 `~/.cache/zig`（与系统标准 zig 撞键）
