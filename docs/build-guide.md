@@ -204,7 +204,7 @@ work/log/*.pid             # 后台 PID 句柄
 
 ## 构建/测试循环优化
 
-**现行见 `docs/conventions.md` §2 + `docs/discussions/2026-08-31-backend-slim-v86.md`**（历史 `docs/archive/workflow-optimization.md` / `docs/archive/compiler-perf.md` 已归档）。
+**现行见 `docs/conventions.md` §2 + `docs/discussions/2026-08-31-backend-slim-v86.md`**（历史 `docs/archive/2026-08-16-workflow-optimization.md` / `docs/archive/2026-08-16-compiler-perf.md` 已归档）。
 
 要点速览（V86 单 LLVM 模式）：
 - build-fast.sh 单模式 `llvm`（`-Denable-llvm`，恒 LLVM；自研后端已移除，C 仅 bootstrap）

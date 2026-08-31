@@ -18,11 +18,11 @@
 
 | 文档 | 归档原因 |
 |---|---|
-| `design.md` | 早期设计（z_yield 关键字/帧方法 resume 语法），已被语法重构 + 计算 goto 推翻 |
-| `execution-model.md` | 早期执行模型（拒绝计算 goto 用 switch 分发），被 G1/G3/G5 计算 goto 重构推翻 |
-| `home-wsl2-handoff.md` | 环境交接备忘（完成态） |
-| `workflow-optimization.md` | 构建/测试循环优化（llvmgen 时代，已过时，完成态） |
-| `compiler-perf.md` | 编译器性能实验（LLVM-gen vs native，完成态） |
+| `2026-08-13-design.md` | 早期设计（z_yield 关键字/帧方法 resume 语法），已被语法重构 + 计算 goto 推翻 |
+| `2026-08-13-execution-model.md` | 早期执行模型（拒绝计算 goto 用 switch 分发），被 G1/G3/G5 计算 goto 重构推翻 |
+| `2026-08-14-home-wsl2-handoff.md` | 环境交接备忘（完成态） |
+| `2026-08-16-workflow-optimization.md` | 构建/测试循环优化（llvmgen 时代，已过时，完成态） |
+| `2026-08-16-compiler-perf.md` | 编译器性能实验（LLVM-gen vs native，完成态） |
 
 ## 参考材料（ref/，非文档）
 

@@ -16,7 +16,7 @@
 | 缓存 | 每次 `rm -rf ~/.cache/zig` | **不清**(编译器哈希变自动失效) | 仅 ZIR 布局变更才清 |
 
 配套脚本:`work/build-fast.sh`(见 §1)。
-完整实验记录与数据:`docs/compiler-perf.md`。
+完整实验记录与数据:`docs/archive/2026-08-16-compiler-perf.md`。
 
 ## 1. 构建循环(改编译器源码后)
 
@@ -33,7 +33,7 @@
   等广泛 import)→ 依赖者全量重编,反而比改 Sema.zig 慢
 
 **2026-08-16 定案:日常主力 = llvmgen 模式**(Debug 可调试 + LLVM 生成自身快 3 倍,
-44/44 全绿,详见 docs/compiler-perf.md)。
+44/44 全绿,详见 docs/archive/2026-08-16-compiler-perf.md)。
 
 ### 1.2 三模式构建(2026-08-16 落实)
 
@@ -104,7 +104,7 @@ zig build-obj test.zig -femit-bin=test.o     # ~6s
 ## 4. 关联记录
 
 - 坑 8/8b:ZIR 布局变更清缓存;坑 14/15/19:target 与 LLVM 链接
-- 编译器自身性能实验(LLVM-gen vs native):`docs/compiler-perf.md`
+- 编译器自身性能实验(LLVM-gen vs native):`docs/archive/2026-08-16-compiler-perf.md`
 - 帧 locals 实现与坑 36/37(regenerateZFnLoads 需自己 put inst_map):
   见 `docs/progress.md` 尾部
 - 测试矩阵:min1-min43 + minz 覆盖 z_yield/z_call/@zResume/@zResult/帧 locals/
@@ -117,7 +117,7 @@ zig build-obj test.zig -femit-bin=test.o     # ~6s
   - LLVM 版二进制备份:`work/zig-llvm-bin`(native/llvm 构建会覆盖 stage3/bin/zig)
   - 用 LLVM 版跑 tests/:用户代码走 LLVM 后端(blockaddress + indirectbr)
 - 日常主力 = llvmgen(stage3-llvmgen/bin/zig):LLVM 生成自身 + 自研用户后端,
-  编译用户代码 3.05s(native 9.4s),见 docs/compiler-perf.md
+  编译用户代码 3.05s(native 9.4s),见 docs/archive/2026-08-16-compiler-perf.md
 
 ## 工作文件收纳纪律（2026-08-26 定稿，家/公司双环境同步场景）
 

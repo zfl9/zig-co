@@ -110,5 +110,5 @@ git add -A && git commit -m "..." && git push origin master
 | `docs/progress.md` | 全部坑（1–18）+ 进度 + **下一步实施方案（尾部）** |
 | `docs/build-guide.md` | 构建指令（混合模式/LLVM 安装/WSL2 注意） |
 | `docs/step3-plan.md` | 步骤 3 设计（§3.11 无 pass 方案） |
-| `docs/design.md` | 总体设计（帧布局/执行模型） |
+| `docs/archive/2026-08-13-design.md` | 总体设计（帧布局/执行模型） |
 | `work/build.sh` / `build-fast.sh` | 全量 / 增量构建 |

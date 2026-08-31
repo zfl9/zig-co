@@ -12,10 +12,10 @@
 2. **历史验证**：Zig 0.5–0.10 的 stage1 用自研状态机（resume_index 分发）生产验证
    4 年；GCC 10–16 同样是前端自建帧布局。**前端自建帧布局是行业收敛形态**。
 3. **方案**：AIR 层自研状态机 lowering（帧=Sema 构建的普通 struct，切段+分发器），
-   一份实现全后端共享，零 LLVM 版本耦合。详见 `docs/design.md`。
+   一份实现全后端共享，零 LLVM 版本耦合。详见 `docs/archive/2026-08-13-design.md`。
 4. **执行模型（2026-08 定型）**：嵌套执行权传递（ztask 思想 × switch 分发）——await 子帧
    内嵌父帧、yield 沿调用栈同步传播、resume 从根正向重放（全直接调用，可内联）；
-   无 awaiter 链、无原子协议、无级联唤醒。详见 `docs/execution-model.md`。
+   无 awaiter 链、无原子协议、无级联唤醒。详见 `docs/archive/2026-08-13-execution-model.md`。
 5. **语法层现状（2026-08 GitHub API 实证）**：stage2 的 async 语法层（lib/std/zig 的
    tokenizer/Parse/Ast/AstGen/Zir）从 0.10.1 保留到 0.14.1，**0.15.0 删除，0.15.2 已无任何
    async 语法**（连关键字都没有）；语义层从未实现（Sema 报错残留至 0.15.2 `Sema.zig:2478`）。
@@ -54,7 +54,7 @@ zig -> work/zig-src/build/stage3/bin/zig（符号链接，日常主力）
 01 零分配基本模型 / 02 帧大小回读（仅 LLVM 路线需要）/ 03 多挂起点+coro.save /
 04 await 驱动循环 / 05 awaiter 链（Zig 0.9 风格）/ 06 子帧自动嵌套进父帧——
 六项全部通过。注意：01–06 验证的是**备选路线（LLVM coro）**的可行性；
-最终方案（自研 lowering）的图纸在 `ref/zig-0.10.1/` 和 `docs/design.md`。
+最终方案（自研 lowering）的图纸在 `ref/zig-0.10.1/` 和 `docs/archive/2026-08-13-design.md`。
 
 ## 下一步
 

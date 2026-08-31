@@ -818,7 +818,7 @@ scanZCallTargets/Promotions/Locals 只扫 `fn_info.body` 顶层，而 Zig 0.15 �
 
 **动机**：Debug 版 stage3/zig 编译单个 minN.zig 测试 5-9 秒，拖慢迭代。
 
-**实验**（详见 docs/compiler-perf.md）：
+**实验**（详见 docs/archive/2026-08-16-compiler-perf.md）：
 - 实验 1（用户代码后端）：LLVM 用户后端版编译 min41 5.16s vs 自研 7.11s（快 28%）
 - 实验 2（编译器自身生成后端）：zig2 `-Duse-llvm`（LLVM 生成自身，Debug）→
   **编译 min41x 3.05s vs native 生成版 9.4s（快 3.08 倍）**；产物 101MB（native 458MB）
@@ -862,9 +862,9 @@ condbr 的 else_body 检查 break 时**匹配目标块**（`Zir.Inst.Break.block
 ## 文档索引
 
 - **构建/测试循环优化**(无 LLVM 构建、ast-check、-fno-emit-bin、缓存策略、
-  增量实测):`docs/workflow-optimization.md`
-- **双环境交接**(家里 WSL2/公司,坑 14/15/19):`docs/home-wsl2-handoff.md`
-- **语法移植对照表**:`docs/discussions/2026-08-13-2026-08-13-syntax-porting-map.md`
+  增量实测):`docs/archive/2026-08-16-workflow-optimization.md`
+- **双环境交接**(家里 WSL2/公司,坑 14/15/19):`docs/archive/2026-08-14-home-wsl2-handoff.md`
+- **语法移植对照表**:`docs/discussions/2026-08-13-syntax-porting-map.md`
 
 ---
 
@@ -928,7 +928,7 @@ condbr 的 else_body 检查 break 时**匹配目标块**（`Zir.Inst.Break.block
 
 ## P0 结构化重构完成记录（2026-08-18，两轮，语义零变化 68/68 全绿）
 
-- **轮 1 提升/重载四层收敛**（commit 3d19ec73）：新增 docs/discussions/2026-08-18-2026-08-18-mechanism-reload.md
+- **轮 1 提升/重载四层收敛**（commit 3d19ec73）：新增 docs/discussions/2026-08-18-mechanism-reload.md
   机制全景（决策/登记/边界/消费四层 + 表职责 + 坑索引）；7 个 helper 替换嵌入式
   散落代码（zPromoteZCallResult / zRegisterFrameLoadReload / zCheckCrossSegmentUse /
   zNotePromotedResolve / zRegisterDependent / zMayFailCrossSegmentUse /
@@ -2266,7 +2266,7 @@ zWalkBodyInsts 原先不下钻 → 嵌在任意调用实参里的 z_call 对声�
 
 ## V63（完成）：M 系列帧布局重构——Task 类型系统 + 双指针 actor + z_results 并入 locals —— 双后端 146/146
 
-> 定稿方案：docs/discussions/2026-08-25-2026-08-25-m1-frame-task-rework.md（commit 40b1f0ff）。本轮一次性完成 M1+M2+M3，
+> 定稿方案：docs/discussions/2026-08-25-m1-frame-task-rework.md（commit 40b1f0ff）。本轮一次性完成 M1+M2+M3，
 > 测试矩阵 x86_64 与 --llvm 双后端各 146/146 全绿（含 1 个 expect-fail 转正）。
 
 ### M1：Task 类型系统 + 双指针 actor 签名
@@ -2364,7 +2364,7 @@ zWalkBodyInsts 原先不下钻 → 嵌在任意调用实参里的 z_call 对声�
 
 ## V65（完成）：tests-fail B 组清算——7 例全部转正，双矩阵 146+4 全绿
 
-> 分类基线：docs/discussions/2026-08-26-2026-08-26-tests-fail-classification.md（fab5f032）。B 组 7 个近期
+> 分类基线：docs/discussions/2026-08-26-tests-fail-classification.md（fab5f032）。B 组 7 个近期
 > 可实现用例全部转正，tests-fail 13→6（A 永久守卫 4 + C 远期单态化 2）。
 
 - **B2（9380050a）复合 z_call 形态 ×2**：值块登记判据改 zBlockReplaySafe
