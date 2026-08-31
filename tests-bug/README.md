@@ -3,18 +3,15 @@
 每个文件是一个已定位/待修 bug 的最小复现。修复并验证后：转正 `tests/`
 （带严格断言）并从本目录移除。
 
-## 当前状态（2026-08-31 R4 发现，待修）：**2 文件在账**
+## 当前状态（2026-08-31 R5 根治后）：**0 文件在账**
 
-### R4 新账（泛型 z_fn）
-- **generic-return-T-poison-crash**（最小：`z_fn gen(comptime T, v: T) T` 单实例 @spawn）
-  → 编译器崩溃 `reached unreachable code` @ `Type.abiSizeSema` / `Type.zigTypeTag`
-  （generic_poison_type）。根因：声明期 `zirFuncFancy` 对泛型返回存 poison，
-  实例化 `zSpawnInstantiateGenericZFn` 未重求值 → 帧 result 槽 poison。
-- **generic-multi-instance-dedup**（`u32(42)` + `f64(3.5)` 同模板两实例）
-  → `f64` 实例返回 `0`（`u32` 正常）。根因联动：`comptime_args` 布局与
-  `InternPool.extraFuncInstance` 去重 key（`funcTypeParamsLen`）不一致 +
-  `PerThread` 绑定对 z_fn 隐式参数（2 个）错位。单实例 `f64` 可 PASS，
-  多实例即现形（`zfn-generic-param-cross` 用 `[]const T` 绕过）。
+### 最近出账（R5）
+- **generic-return-T-poison-crash / generic-multi-instance-dedup**（R4 发现，R5 根治）：
+  泛型 `z_fn gen(comptime T, v:T) T` 单实例崩 `generic_poison` + 多实例 `f64=0` dedup。
+  根因 7 联动：声明期 poison 未重求值 + comptime_args 布局 vs 去重 key +
+  槽序（slot_tys / 存储 / 占位 / reload）对 `comptime` 值参数误判。修复
+  （Sema 3 处 + PerThread 2 处）：实例化期重求值返回类型 + comptime_args 改 j 序 +
+  4 处 `is_comptime` 判定。转正：tests/zfn-generic-return-T-cross + zfn-generic-multi-instance-cross。
 
 ### 最近出账（R2）
 - **bug-zfn-loop-plain-call / bug-task-pool-loop-spawn**（R2 发现）：
