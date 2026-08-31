@@ -27,6 +27,7 @@ ref/
   zig-history/             async 历史考古（0.3–0.4 LLVM coro / 0.5 起自研 / 0.11 移除）
   gcc/                     GCC 13/16 coroutines.cc（前端状态机 lowering 参考）
   llvm/                    01–06 号 LLVM IR 原型 + 官方协程文档（备选路线验证）
+  rust/                    Rust 协程布局参考（coroutine_drop/layout，V66.5 快照守卫用）
 work/
   build-fast.sh            单模式增量构建（LLVM，唯一）
   build.sh                 cmake 全量构建（首次/重建 zig2 用）
@@ -41,7 +42,7 @@ tests-probe/               探针暂存（分拣后转正/删除）
 zig -> work/zig-src/build/stage3/bin/zig（符号链接，日常主力）
 ```
 
-## 原型验证结论（docs/llvm/proto/README.md）
+## 原型验证结论（ref/llvm/proto/README.md）
 
 01 零分配基本模型 / 02 帧大小回读（仅 LLVM 路线需要）/ 03 多挂起点+coro.save /
 04 await 驱动循环 / 05 awaiter 链（Zig 0.9 风格）/ 06 子帧自动嵌套进父帧——

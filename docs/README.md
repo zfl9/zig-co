@@ -27,4 +27,5 @@
 ## 参考材料（ref/，非文档）
 
 - `ref/llvm/`：LLVM 协程文档与 01-06 号 IR 原型（备选路线验证记录，已在 ref/llvm 提交 5dcb9060）
+- `ref/rust/`：Rust 协程布局参考（coroutine_drop/layout，V66.5 快照守卫）
 - `ref/zig-0.10.1/`、`ref/zig-history/`、`ref/gcc/`：历史源码考古材料
