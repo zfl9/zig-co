@@ -3145,3 +3145,31 @@ shuffle-splat/dead-track 参数族 errunion/optional/union）+
 - 磁盘清理策略：run-all/run-probe 目录保留最近 3 轮、运行后即删
   二进制、tmp 2h + qd 探针保留 3 项
 - 双后端矩阵 268/268 全绿（x86_64 + LLVM）；QDIAG 全清零残留
+
+### V87：版本策略定案——0.15.2+ztask（2026-08-31）
+
+**背景**：0.15.2 骨架 vendor 后，为 V64 缓存隔离曾把 PATCH 提到 3
+（build-fast.sh 硬编码 `-Dversion-string=0.15.3` + CMakeLists PATCH 3），
+导致 `zig version` 显示 0.15.3——偏离上游版本号，破坏与 0.15.2 项目的
+兼容（如 subfetch 检查 `patch == 2`）。
+
+**定案**（docs/conventions.md §6 版本策略）：
+- patch 跟随上游（还原 2），仅以 **+ztask** build metadata 标识 fork
+- release：`0.15.2+ztask`；dev：`0.15.2+ztask.<commit_hash>`
+- 官方 dev 用 `-dev.N+hash`（pre-release 排序低于上游，可能被版本检查
+  误拒）；我们改用 build metadata（不参与优先级比较）——兼容性最优
+- 缓存隔离仍满足（版本串含 +ztask，cache manifest 键区分）
+
+**实施**（两处内化，脚本不再硬编码）：
+- CMakeLists.txt：PATCH 2 + `RESOLVED_ZIG_VERSION` 初始 `+ztask`；
+  describe 失败（fork 仓库无 tag）走 `git rev-parse --short=9` 追加
+  hash；VERSION_EQUAL/GREATER 比较前剥 `+` 后缀（CMake 不识别）
+- build.zig：version 逻辑同样处理（describe 失败 rev-parse fallback）
+- work/build-fast.sh：删除硬编码 `-Dversion-string=0.15.3`（不再需要）
+- work/zig-src 无 .git（主仓库子目录）：CMakeLists 不再检查
+  `EXISTS .git`，直接靠 git 命令退出码判断
+
+**验证**：
+- CMake 路径：`Configuring zig version 0.15.2+ztask.9dee61e97` ✓
+- 增量路径：`zig version` → `0.15.2+ztask.9dee61e97` ✓
+- 全矩阵 280/280 双后端全绿（版本串变更缓存键隔离验证）✓

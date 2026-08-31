@@ -247,7 +247,7 @@ pub fn build(b: *std.Build) !void {
             std.debug.print("error: version info cannot be retrieved from git. Zig version must be provided using -Dversion-string\n", .{});
             std.process.exit(1);
         }
-        const version_string = b.fmt("{d}.{d}.{d}", .{ zig_version.major, zig_version.minor, zig_version.patch });
+        const version_string = b.fmt("{d}.{d}.{d}+ztask", .{ zig_version.major, zig_version.minor, zig_version.patch });
 
         var code: u8 = undefined;
         const git_describe_untrimmed = b.runAllowFail(&[_][]const u8{
@@ -257,25 +257,41 @@ pub fn build(b: *std.Build) !void {
             "describe", "--match",    "*.*.*", //
             "--tags",   "--abbrev=9",
         }, &code, .Ignore) catch {
-            break :v version_string;
+            // No tag in this fork's repo: fall back to `git rev-parse` for the
+            // commit hash, giving the dev version 0.15.2+ztask.<commit_hash>.
+            const git_rev = b.runAllowFail(&[_][]const u8{
+                "git",
+                "-C", b.build_root.path orelse ".",
+                "rev-parse", "--short=9", "HEAD",
+            }, &code, .Ignore) catch {
+                break :v version_string;
+            };
+            const git_rev_trimmed = mem.trim(u8, git_rev, " \n\r");
+            break :v b.fmt("{s}.{s}", .{ version_string, git_rev_trimmed });
         };
         const git_describe = mem.trim(u8, git_describe_untrimmed, " \n\r");
 
         switch (mem.count(u8, git_describe, "-")) {
             0 => {
-                // Tagged release version (e.g. 0.10.0).
-                if (!mem.eql(u8, git_describe, version_string)) {
+                // Tagged release version (e.g. 0.10.0): 0.15.2+ztask（base 已含 +ztask）
+                const version_string_nosuffix = b.fmt("{d}.{d}.{d}", .{ zig_version.major, zig_version.minor, zig_version.patch });
+                if (!mem.eql(u8, git_describe, version_string_nosuffix)) {
                     std.debug.print("Zig version '{s}' does not match Git tag '{s}'\n", .{ version_string, git_describe });
                     std.process.exit(1);
                 }
                 break :v version_string;
             },
             2 => {
-                // Untagged development build (e.g. 0.10.0-dev.2025+ecf0050a9).
+                // Untagged development build: 0.15.2+ztask.<commit_hash>.
+                // (Official format is -dev.N+hash; we use +ztask.<hash> build metadata
+                // instead so that semver precedence equals upstream 0.15.2 and
+                // version checks like `patch == 2` keep passing.)
                 var it = mem.splitScalar(u8, git_describe, '-');
                 const tagged_ancestor = it.first();
                 const commit_height = it.next().?;
                 const commit_id = it.next().?;
+
+                _ = commit_height; // unused: we do not encode commit height
 
                 const ancestor_ver = try std.SemanticVersion.parse(tagged_ancestor);
                 if (zig_version.order(ancestor_ver) != .gt) {
@@ -290,7 +306,7 @@ pub fn build(b: *std.Build) !void {
                 }
 
                 // The version is reformatted in accordance with the https://semver.org specification.
-                break :v b.fmt("{s}-dev.{s}+{s}", .{ version_string, commit_height, commit_id[1..] });
+                break :v b.fmt("{s}.{s}", .{ version_string, commit_id[1..] });
             },
             else => {
                 std.debug.print("Unexpected `git describe` output: {s}\n", .{git_describe});

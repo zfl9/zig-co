@@ -39,16 +39,23 @@ project(zig
 
 set(ZIG_VERSION_MAJOR 0)
 set(ZIG_VERSION_MINOR 15)
-# PATCH 提到 3：与上游 stock zig 0.15.2 区分版本串。cache manifest 以
-# 版本串为键，同名会导致与系统标准 zig 及自家旧版二进制互相撞键复用
-# 旧缓存条目，以语义正确的假编译错呈现（V64 教训，详见 docs/progress.md）。
-set(ZIG_VERSION_PATCH 3)
+# z fork 版本策略（2026-08-31 定案，docs/design.md §版本策略）：
+#   - patch 跟随上游（不改上游版本号，保兼容：程序检查 patch==2 等可通过）
+#   - 仅以 +ztask build metadata 标识 fork（ztask = ~/ztask 项目理念的 zig 移植，
+#     z_ 前缀命名亦源于此）：release = 0.15.2+ztask；dev = 0.15.2+ztask.<commit_hash>
+#   - + 后是 build metadata，不参与 semver 优先级比较（与上游 0.15.2 排序相等）
+#   - 缓存隔离：cache manifest 以版本串为键，+ztask 后缀与上游/旧版区分（V64 教训）
+set(ZIG_VERSION_PATCH 2)
 set(ZIG_VERSION "" CACHE STRING "Override Zig version string. Default is to find out with git.")
 
 if("${ZIG_VERSION}" STREQUAL "")
-    set(RESOLVED_ZIG_VERSION "${ZIG_VERSION_MAJOR}.${ZIG_VERSION_MINOR}.${ZIG_VERSION_PATCH}")
+    set(RESOLVED_ZIG_VERSION "${ZIG_VERSION_MAJOR}.${ZIG_VERSION_MINOR}.${ZIG_VERSION_PATCH}+ztask")
     find_program(GIT_EXE NAMES git NAMES_PER_DIR)
-    if(GIT_EXE AND EXISTS "${PROJECT_SOURCE_DIR}/.git")
+    # 注意：本项目 work/zig-src 不是独立 git 仓库（无 .git），是主仓库 zig-co 的
+    # 子目录；git -C 会向上找到父仓库的 .git。因此不检查 EXISTS .git，
+    # 直接用 git 命令的退出码判断（无仓库时 git 报错，走 fallback）。
+    if(GIT_EXE)
+        # dev 构建：describe 失败（无 tag）或成功，都追加 commit hash（build metadata）
         execute_process(
             COMMAND ${GIT_EXE} -C "${PROJECT_SOURCE_DIR}" describe --match *.*.* --tags --abbrev=9
             RESULT_VARIABLE EXIT_STATUS
@@ -58,24 +65,38 @@ if("${ZIG_VERSION}" STREQUAL "")
         if(EXIT_STATUS EQUAL "0")
             set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/.git/HEAD")
             if(GIT_DESCRIBE MATCHES "^v?([0-9]+\\.[0-9]+\\.[0-9]+)$")
-                # Tagged release version.
+                # Tagged release version: 0.15.2+ztask（base 已含 +ztask，原样保留）
                 set(GIT_TAG ${CMAKE_MATCH_1})
-                if(NOT GIT_TAG VERSION_EQUAL RESOLVED_ZIG_VERSION)
+                # CMake VERSION_EQUAL 无法解析 +ztask 后缀（会误判不等），剥除后再比较
+                string(REGEX REPLACE "\\+.*$" "" RESOLVED_ZIG_VERSION_NOSUFFIX "${RESOLVED_ZIG_VERSION}")
+                if(NOT GIT_TAG VERSION_EQUAL RESOLVED_ZIG_VERSION_NOSUFFIX)
                     message(SEND_ERROR "Zig version (${RESOLVED_ZIG_VERSION}) does not match Git tag (${GIT_TAG}).")
                 endif()
             elseif(GIT_DESCRIBE MATCHES "^v?([0-9]+\\.[0-9]+\\.[0-9]+)-([0-9]+)-g(.+)$")
-                # Untagged pre-release. The Zig version is updated to include the number of commits
-                # since the last tagged version and the commit hash. The version is formatted in
-                # accordance with the https://semver.org specification.
+                # Untagged dev build: 0.15.2+ztask.<commit_hash>（原 -dev.N+hash 改为
+                # build metadata 形态——官方 -dev.N 是 pre-release，排序低于上游
+                # 0.15.2，可能被版本检查误拒；+ztask.<hash> 不参与排序，兼容性最优）
                 set(GIT_TAG ${CMAKE_MATCH_1})
-                set(GIT_COMMITS_AFTER_TAG ${CMAKE_MATCH_2})
                 set(GIT_COMMIT ${CMAKE_MATCH_3})
-                if(NOT RESOLVED_ZIG_VERSION VERSION_GREATER GIT_TAG)
+                string(REGEX REPLACE "\\+.*$" "" RESOLVED_ZIG_VERSION_NOSUFFIX "${RESOLVED_ZIG_VERSION}")
+                if(NOT RESOLVED_ZIG_VERSION_NOSUFFIX VERSION_GREATER GIT_TAG)
                     message(SEND_ERROR "Zig version (${RESOLVED_ZIG_VERSION}) must be greater than tagged ancestor (${GIT_TAG}).")
                 endif()
-                set(RESOLVED_ZIG_VERSION "${RESOLVED_ZIG_VERSION}-dev.${GIT_COMMITS_AFTER_TAG}+${GIT_COMMIT}")
+                set(RESOLVED_ZIG_VERSION "${RESOLVED_ZIG_VERSION}.${GIT_COMMIT}")
             else()
                 message(WARNING "Failed to parse version from output of `git describe`.")
+            endif()
+        else()
+            # 无 tag（本项目仓库无 tag）：git rev-parse 拿 commit hash
+            execute_process(
+                COMMAND ${GIT_EXE} -C "${PROJECT_SOURCE_DIR}" rev-parse --short=9 HEAD
+                RESULT_VARIABLE REV_EXIT
+                OUTPUT_VARIABLE GIT_COMMIT_HASH
+                OUTPUT_STRIP_TRAILING_WHITESPACE
+                ERROR_QUIET)
+            if(REV_EXIT EQUAL "0")
+                set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/.git/HEAD")
+                set(RESOLVED_ZIG_VERSION "${RESOLVED_ZIG_VERSION}.${GIT_COMMIT_HASH}")
             endif()
         endif()
     endif()

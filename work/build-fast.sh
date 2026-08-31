@@ -104,7 +104,7 @@ fi
 
 echo "=== [$(date '+%F %T')] zig2 build ${PREFIX} 增量 (mode=${MODE}) ==="
 time build/zig2 build --prefix "$PREFIX" --zig-lib-dir lib \
-    -Dversion-string=0.15.3 ${TARGET_ARGS} \
+    ${TARGET_ARGS} \
     -Dconfig_h=build/config.h -Dno-langref \
     -j6 -Doptimize=Debug $EXTRA
 echo "=== [$(date '+%F %T')] BUILD_DONE ==="

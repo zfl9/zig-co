@@ -74,3 +74,35 @@
   → commit → push（`git push origin master`）。
 - 交接文档命名 `docs/handoff-YYYYMMDD-<段>.md`，收口状态必须写明
   HEAD、矩阵数、在账清单、下一步精确坐标。
+
+## 6. 版本策略（2026-08-31 定案）
+
+**核心目标**：跟随上游 zig 版本，保持与现有 zig 代码库/项目兼容；
+本 fork 是「最小侵入性增加 z 语义扩展」。
+
+**版本格式**（semver build metadata，`+` 后不参与优先级比较）：
+
+```
+release：0.15.2+ztask
+  dev：  0.15.2+ztask.<commit_hash>
+```
+
+- **patch 跟随上游**（不改上游版本号）：程序检查 `patch == 2`、
+  `zig_version.order(上游) == .eq` 等均可通过——兼容性最优。
+- **+ztask 标识 fork**：ztask = ~/ztask 项目理念的 zig 移植（z_ 前缀
+  命名亦源于此）。官方 dev 用 `-dev.N+hash`（pre-release，排序低于
+  上游，可能被版本检查误拒）；我们用 `+ztask.<hash>`（build metadata，
+  与上游排序相等）——避免 pre-release 语义差异，兼容性更好。
+- **缓存隔离**（V64 教训，progress.md §V64）：cache manifest 以版本串
+  为键，+ztask 后缀与上游/自家旧版区分，防撞键复用旧缓存条目。
+
+**实施位置**（两处同步，勿再硬编码进脚本）：
+
+| 路径 | 位置 | 说明 |
+|---|---|---|
+| 全链（cmake） | `work/zig-src/CMakeLists.txt` ZIG_VERSION_* 块 | `RESOLVED_ZIG_VERSION` 初始 `+ztask`；describe 失败用 `git rev-parse --short=9` 追加 hash；CMake `VERSION_EQUAL/GREATER` 不识别 `+` 后缀，比较前剥除 |
+| 增量（zig build） | `work/zig-src/build.zig` version 逻辑 | `version_string` 初始 `+ztask`；describe 失败 rev-parse 追加；dev 分支产出 `+ztask.<hash>` |
+| 覆盖（特殊） | `-DZIG_VERSION`（cmake）/ `-Dversion-string`（zig build） | 构建时完全覆盖版本串 |
+
+**禁止**：把版本串硬编码进 work/build.sh / work/build-fast.sh（0.15.3
+历史遗留已清除，2026-08-31）。
