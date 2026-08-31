@@ -18,6 +18,7 @@
 | `compiler-perf.md` | 编译器自身性能实验（历史：LLVM-gen vs native 对照，已过时） |
 | `alloc-free-cross-ra.md` | alloc-free-cross 攻克全记录（方法级泛型实例化 + try 提升 + airArg 专用槽；调试方法论可复用） |
 | `design-generic-comptime-z-support.md` | 泛型/comptime z 支持设计（B/C 类用例定性 + zig 0.15.2 泛型机制源码实证） |
+| `sessions/` | 会话交接（按日归档，`YYYY-MM-DD-时段-主题`）：`2026-08-23-night` / `2026-08-25-bugfix, f5-spill` / `2026-08-26-morning/evening` ~ `2026-08-31-evening`（12 篇） |
 
 ## 归档（docs/archive/）
 
