@@ -3173,3 +3173,35 @@ shuffle-splat/dead-track 参数族 errunion/optional/union）+
 - CMake 路径：`Configuring zig version 0.15.2+ztask.9dee61e97` ✓
 - 增量路径：`zig version` → `0.15.2+ztask.9dee61e97` ✓
 - 全矩阵 280/280 双后端全绿（版本串变更缓存键隔离验证）✓
+
+## R1-R5：5 轮系统化测试/Review（2026-08-31）
+
+### R1 基线盘点（270 测试 A–K 分类）
+- 缺口：`@resume` 返回值、`@call z_modifier`、任务池循环、`std.io/fs`、`@cImport` 等
+- 产出：`docs/review-tests-r1.md`，1 测试转正（`resume-return-exact`）
+
+### R2 P0 崩溃根治（5008d45）
+- `z_fn` 内 `while` + 普通调用 → `Liveness` 溢出崩；`Sema.zig` `ZLoopSuspendScan` 误判 `.call` 为挂起
+- 修复：仅 `.z_call_kw` 计入；6 转正，`tests-bug` 清零，286/286
+
+### R3 真实场景 + 指针家族（e151783）
+- 11 探针（`atomic-shared`/`bigstruct`/`bufprint`/`ArrayList`/`HashMap`/`slice` + 指针家族 `*`/`**`/`*const`/`?*`/`*ArrayList`/多指针/透 `z_call`）全部 PASS → 11 转正，297/297
+
+### R4 泛型发现（2 在账）
+- `generic-return-T-poison-crash`（`z_fn gen(comptime T, v:T) T` 单实例崩 `generic_poison`）
+- `generic-multi-instance-dedup`（`u32+f64` 多实例 `f64=0`）
+- `@call` 诊断 2 转正（`fail-call-zmodifier`/`fail-call-auto-zfn`），299/299
+
+### R5 扫雷 9 转正（d26f14）
+- `errdefer`/`switch`/`100-task`/`big-frame`/`OOM`/`nested3`/`for-break`/`slice-opt`/`err-chain` 全部 PASS → 9 转正，308/308
+
+### R5-fix 泛型 7 联动根治（682db5）
+- `z_user_ret_ty` 存 poison → 实例化期重求值（`has_ret_ty_ref/body` + `anyerror!T`）；
+  `comptime_args` 布局 `param_body.len/bi`→`param_types.len/j`；
+  `slot_tys`/存储/`zReloadUserParams`/占位/绑定 5 处补 `is_comptime`（`comptime u32` 值参数如 `rep` 的 `times`）
+- 2 在账转正（`zfn-generic-return-T`/`multi-instance`），`zfn-comptime-param-cross` 回归，310/310
+
+### R5g 发散 5 转正 + 1 在账（419007）
+- `two-types`/`array-N`/`opt-return`/`error-union-explicit`/`nested-outer` PASS → 5 转正；
+  `generic-anytype-crash`（`z_fn f(val:anytype) @TypeOf(val)` → `LLVM Broken module`/`typeof` 崩，`param_anytype` 未补 `synth_map`）在账 1
+- 315/315 绿（302 `tests` +13 `tests-fail`），`zfn-generic` 8/8

@@ -11967,11 +11967,25 @@ fn zSpawnInstantiateGenericZFn(
     const tpl_func_src_node = tpl_datas[@intFromEnum(tpl_body_inst)].pl_node.src_node;
     for (param_insts.items[2..], 0..) |param_inst, j| {
         const ptag = tpl_tags[@intFromEnum(param_inst)];
+        if (std.posix.getenv("ZFN_DEBUG_ANYTYPE") != null) {
+            std.debug.print("ZFN-ANYTYPE j={d} ptag={s}\n", .{ j, @tagName(ptag) });
+        }
         var p_ty: Type = undefined;
         switch (ptag) {
-            .param_anytype_comptime => {
-                // anytype comptime：类型 = 实参类型
-                p_ty = sema.typeOf(synth_map.get(param_inst).?);
+            .param_anytype, .param_anytype_comptime => {
+                const arg_ref = synth_map.get(param_inst) orelse blk: {
+                    const body_start = @intFromEnum(args_body[j]);
+                    const body_end = @intFromEnum(args_body[j + 1]);
+                    const arg_body = args_body[body_start..body_end];
+                    break :blk try sema.resolveInlineBody(block, arg_body, inst);
+                };
+                p_ty = sema.typeOf(arg_ref);
+                // R5g: anytype runtime（如 val: anytype）的 arg_ref 未在首轮 comptime 绑定中
+                // 预填，需在此补入 synth_map，供后续返回类型 @TypeOf(val) 解析（否则 typeof 崩）
+                if (synth_map.get(param_inst) == null) {
+                    synth_map.items[@intFromEnum(param_inst) - @intFromEnum(synth_map.start)] = arg_ref;
+                    sema.inst_map = synth_map;
+                }
             },
             .param, .param_comptime => {
                 const pl_tok = tpl_datas[@intFromEnum(param_inst)].pl_tok;
@@ -12009,8 +12023,14 @@ fn zSpawnInstantiateGenericZFn(
     };
     var z_user_ret_ty_final = z_user_ret_ty_ip;
     if (Type.fromInterned(z_user_ret_ty_ip).isGenericPoison()) {
+        if (std.posix.getenv("ZFN_DEBUG_ANYTYPE") != null) {
+            std.debug.print("ZFN-RET is_poison, recomputing\n", .{});
+        }
         const tpl_inst_data = tpl_zir.instructions.items(.data)[@intFromEnum(tpl_resolved.inst)].pl_node;
         const tpl_extra = tpl_zir.extraData(Zir.Inst.FuncFancy, tpl_inst_data.payload_index);
+        if (std.posix.getenv("ZFN_DEBUG_ANYTYPE") != null) {
+            std.debug.print("ZFN-RET-ANYTYPE has_body={} has_ref={} is_generic={}\n", .{ tpl_extra.data.bits.has_ret_ty_body, tpl_extra.data.bits.has_ret_ty_ref, tpl_extra.data.bits.ret_ty_is_generic });
+        }
         var extra_index: usize = tpl_extra.end;
         if (tpl_extra.data.bits.has_cc_body) {
             const body_len = tpl_zir.extra[extra_index];
