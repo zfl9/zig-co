@@ -2795,6 +2795,10 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
 
     const anal_unit = AnalUnit.wrap(.{ .func = func_index });
     const func = zcu.funcInfo(func_index);
+    if (std.posix.getenv("ZFN_DEBUG_ANYTYPE") != null) {
+        const is_z = zcu.z_fn_frame_ty.get(@intFromEnum(func_index)) != null;
+        std.debug.print("PERTHREAD-ANALYZE func={d} owner={d} is_z={} \n", .{ @intFromEnum(func_index), @intFromEnum(func.generic_owner), is_z });
+    }
     const inst_info = func.zir_body_inst.resolveFull(ip) orelse return error.AnalysisFail;
     const file = zcu.fileByIndex(inst_info.file);
     const zir = file.zir.?;
@@ -2947,6 +2951,9 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
         func.comptime_args.len
     else
         runtime_params_len;
+    if (src_params_len > fn_info.param_body.len and std.posix.getenv("ZFN_DEBUG_ANYTYPE") != null) {
+        std.debug.print("SRC_PARAMS_LEN MISMATCH func={d} src_len={d} param_body_len={d} is_z={} comptime_args_len={d} runtime_params_len={d} owner={d}\n", .{ @intFromEnum(func_index), src_params_len, fn_info.param_body.len, is_z_fn_analysis, func.comptime_args.len, runtime_params_len, @intFromEnum(func.generic_owner) });
+    }
     // M1: 遍历全部 param_body（2 隐式 + N 用户）。只有前两个隐式参数 emit
     // airArg（task/frame）；用户参数不进 ABI，但必须占住 inst_map 条目——
     // 函数体引用参数名时 resolveInst 查表，zReloadUserParams 稍后用帧槽
@@ -2955,6 +2962,10 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
         zcu.z_fn_user_param_tys.get(@intFromEnum(func_index)) orelse &.{}
     else
         &.{};
+    if (std.posix.getenv("ZFN_DEBUG_ANYTYPE") != null and is_z_fn_analysis) {
+        const ty0: u32 = if (z_user_tys_for_placeholders.len > 0) @intFromEnum(z_user_tys_for_placeholders[0]) else 0;
+        std.debug.print("ZFN-PLACEHOLDER func={d} n={d} ty0={d}\n", .{ @intFromEnum(func_index), z_user_tys_for_placeholders.len, ty0 });
+    }
     for (fn_info.param_body[0..src_params_len], 0..) |inst, zir_param_index| {
         const gop = sema.inst_map.getOrPutAssumeCapacity(inst);
         if (gop.found_existing) continue; // provided above by comptime arg

@@ -11907,10 +11907,28 @@ fn zSpawnInstantiateGenericZFn(
     const comptime_args = try gpa.alloc(InternPool.Index, tpl_fn_ty_info.param_types.len);
     @memset(comptime_args, .none);
 
+    // anytype runtime dedup: concrete type -> comptime_args[j % len] (R5g)
+    // (param_types.len is 2 for z_fn hidden, anytype at j=0 uses slot 0)
     for (param_insts.items[2..], 0..) |param_inst, j| {
         const ptag = tpl_tags[@intFromEnum(param_inst)];
-        const is_comptime_param = ptag == .param_comptime or ptag == .param_anytype_comptime;
-        if (!is_comptime_param) continue;
+        if (ptag != .param_anytype) continue;
+        const body_start = @intFromEnum(args_body[j]);
+        const body_end = @intFromEnum(args_body[j + 1]);
+        const arg_body = args_body[body_start..body_end];
+        const arg_ref = try sema.resolveInlineBody(block, arg_body, inst);
+        const arg_ty = sema.typeOf(arg_ref);
+        if (arg_ty.isGenericPoison()) {
+            return sema.fail(block, call_src, "@spawn: z_fn anytype parameter type is generic poison", .{});
+        }
+        comptime_args[j % tpl_fn_ty_info.param_types.len] = arg_ty.toIntern();
+        synth_map.items[@intFromEnum(param_inst) - @intFromEnum(synth_map.start)] = arg_ref;
+    }
+
+    for (param_insts.items[2..], 0..) |param_inst, j| {
+        const ptag = tpl_tags[@intFromEnum(param_inst)];
+        const is_comptime = ptag == .param_comptime;
+        const is_anytype_comptime = ptag == .param_anytype_comptime;
+        if (!is_comptime and !is_anytype_comptime) continue;
         const body_start = @intFromEnum(args_body[j]);
         const body_end = @intFromEnum(args_body[j + 1]);
         const arg_body = args_body[body_start..body_end];
@@ -11919,13 +11937,20 @@ fn zSpawnInstantiateGenericZFn(
         const val = try sema.resolveValue(arg_ref) orelse {
             return sema.fail(block, call_src, "@spawn of generic z_fn requires comptime-known arguments for 'comptime' parameters", .{});
         };
-        comptime_args[j] = val.toIntern();
+        if (is_anytype_comptime) {
+            comptime_args[j % tpl_fn_ty_info.param_types.len] = val.toIntern();
+        } else {
+            comptime_args[j] = val.toIntern();
+        }
         synth_map.items[@intFromEnum(param_inst) - @intFromEnum(synth_map.start)] = arg_ref;
     }
 
     // 2. getFuncInstance——z_fn ABI：双隐式指针参数（模板同款，用户参数
     //    不进 ABI 而入帧槽），comptime_args 覆盖全 param_body（comptime
     //    参数固化，runtime 槽 .none）。bare_return_type = actor yield 信号。
+    if (std.posix.getenv("ZFN_DEBUG_ANYTYPE") != null) {
+        std.debug.print("ZFN-GET-INSTANCE template={d} n_user={d} comptime_args_len={d}\n", .{ @intFromEnum(template_func_idx), user_params, comptime_args.len });
+    }
     const func_instance = try ip.getFuncInstanceZFn(gpa, pt.tid, .{
         .param_types = try gpa.dupe(InternPool.Index, tpl_fn_ty_info.param_types.get(ip)),
         .noalias_bits = 0,
@@ -11935,6 +11960,9 @@ fn zSpawnInstantiateGenericZFn(
         .generic_owner = template_func_idx,
         .comptime_args = comptime_args,
     });
+    if (std.posix.getenv("ZFN_DEBUG_ANYTYPE") != null) {
+        std.debug.print("ZFN-INSTANCE template={d} instance={d}\n", .{ @intFromEnum(template_func_idx), @intFromEnum(func_instance) });
+    }
 
     // 3. 实例上下文：切 code/inst_map 到模板 ZIR + 实例 map；param 类型
     //    expr（如 []const T）的 T 从 map 解析——泛型依赖类型在实例化点
@@ -11974,6 +12002,15 @@ fn zSpawnInstantiateGenericZFn(
         switch (ptag) {
             .param_anytype, .param_anytype_comptime => {
                 const arg_ref = synth_map.get(param_inst) orelse blk: {
+                    // anytype 实参在调用方 ZIR，需切回 old_code 解析（当前 sema.code 为 tpl_zir）
+                    const prev_code = sema.code;
+                    const prev_map = sema.inst_map;
+                    sema.code = old_code;
+                    sema.inst_map = old_inst_map;
+                    defer {
+                        sema.code = prev_code;
+                        sema.inst_map = prev_map;
+                    }
                     const body_start = @intFromEnum(args_body[j]);
                     const body_end = @intFromEnum(args_body[j + 1]);
                     const arg_body = args_body[body_start..body_end];
@@ -12381,6 +12418,9 @@ fn zirZSpawn(
         const param_ty = Type.fromInterned(user_param_tys_entry[arg_index]);
         sema.inst_map.putAssumeCapacity(inst, Air.internedToRef(param_ty.toIntern()));
         const arg_ref = try sema.resolveInlineBody(&else_block, arg_body, inst);
+        if (std.posix.getenv("ZFN_DEBUG_ANYTYPE") != null) {
+            std.debug.print("ZFN-SPAWN-STORE arg={d} ptag={s} ty={d} ref={d} is_comptime={}\n", .{ arg_index, @tagName(ptag), param_ty.toIntern(), @intFromEnum(arg_ref), is_comptime });
+        }
 
         if (!is_comptime and !try param_ty.comptimeOnlySema(pt)) {
             const p_name = try std.fmt.allocPrint(sema.arena, "p{d}", .{param_slot});
@@ -25322,6 +25362,10 @@ fn analyzeRet(
         // 流出 loop（invalid liveness）。return 前再重派生一次，让 return
         // 表达式引用循环外（当前段）的派生链。
         try sema.zRedriveLocals(block, src);
+        if (std.posix.getenv("ZFN_DEBUG_ANYTYPE") != null) {
+            const op_ty = sema.typeOf(uncasted_operand);
+            std.debug.print("ZFN-RET-ANALYZE uncasted={d} ty={d} is_z={} seg={d}\n", .{ @intFromEnum(uncasted_operand), op_ty.toIntern(), sema.func_is_z_fn, sema.z_boundary_seq });
+        }
         const z_operand = sema.coerceExtra(block, sema.fn_ret_ty, uncasted_operand, operand_src, .{ .is_ret = true }) catch |err| switch (err) {
             error.NotCoercible => unreachable,
             else => |e| return e,
@@ -25703,10 +25747,28 @@ pub fn zReloadUserParams(sema: *Sema, block: *Block, src: LazySrcLoc) CompileErr
             else => false,
         };
         if (is_comptime_param) continue;
-        const arg_ty = sema.typeOf(arg);
+        const ptag = sema.code.instructions.items(.tag)[@intFromEnum(inst)];
+        const is_anytype = ptag == .param_anytype;
+        const arg_ty = if (is_anytype) blk: {
+            // anytype 的占位类型是具体类型（u32/f64），不是 typeOf(arg) 的 'type'
+            if (sema.func_index != .none) {
+                if (sema.pt.zcu.z_fn_user_param_tys.get(@intFromEnum(sema.func_index))) |tys| {
+                    if (slot < tys.len) break :blk Type.fromInterned(tys[slot]);
+                }
+            }
+            break :blk sema.typeOf(arg);
+        } else sema.typeOf(arg);
+        if (std.posix.getenv("ZFN_DEBUG_ANYTYPE") != null) {
+            const arg_tag = if (arg.toIndex()) |idx| @tagName(sema.air_instructions.items(.tag)[@intFromEnum(idx)]) else "interned";
+            std.debug.print("ZFN-RELOAD func={d} inst={d} slot={d} ty={d} arg={d} ({s}) is_anytype={}\n", .{ @intFromEnum(sema.func_index), @intFromEnum(inst), slot, arg_ty.toIntern(), @intFromEnum(arg), arg_tag, sema.code.instructions.items(.tag)[@intFromEnum(inst)] == .param_anytype });
+        }
         if (arg_ty.comptimeOnlySema(sema.pt) catch false) continue;
         const p_ptr = try sema.zDeriveParamPtr(block, src, slot);
         const val = try block.addTyOp(.load, arg_ty, p_ptr);
+        if (std.posix.getenv("ZFN_DEBUG_ANYTYPE") != null) {
+            const val_tag = if (val.toIndex()) |idx| @tagName(sema.air_instructions.items(.tag)[@intFromEnum(idx)]) else "interned";
+            std.debug.print("ZFN-RELOAD-DONE func={d} inst={d} val={d} ({s})\n", .{ @intFromEnum(sema.func_index), @intFromEnum(inst), @intFromEnum(val), val_tag });
+        }
         sema.zPutInstMap(inst, val);
         slot += 1;
     }
