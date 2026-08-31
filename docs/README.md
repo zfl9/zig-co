@@ -10,7 +10,7 @@
 | `progress.md` ★ | **实施日志（最权威）**：全部阶段、坑（1-46）、机制细节、测试矩阵、提交链 |
 | `conventions.md` ★ | **工作规范（强制）**：文件收纳（禁 /tmp）、脚本自治、断言纪律、日志取证、提交纪律 |
 | `build-guide.md` | 环境搭建与构建指南（cmake 全量 + build-fast 单模式增量） |
-| `discussions/` | 讨论/设计/实施记录（现行参考，17 篇）：`discussion-ztask-realignment` / `discussion-architecture-rethink` / `gap-analysis-vs-ztask` / `design-generic-comptime-z-support` / `alloc-free-cross-ra` / `backend-slim-v86` / `impl-z-grammar-rework` / `impl-z-grammar-rework-g3-g5` / `m1-frame-task-rework` / `mechanism-reload` / `nested-generic-cross-fix-v84, ra2` / `review-tests-r1/r2/r3/r5` / `tests-fail-classification` |
+| `discussions/` | 讨论/设计/实施记录（现行参考，20 篇）：`discussion-ztask-realignment` / `discussion-architecture-rethink` / `gap-analysis-vs-ztask` / `design-generic-comptime-z-support` / `alloc-free-cross-ra` / `backend-slim-v86` / `impl-z-grammar-rework` / `impl-z-grammar-rework-g3-g5` / `m1-frame-task-rework` / `mechanism-reload` / `nested-generic-cross-fix-v84, ra2` / `review-tests-r1/r2/r3/r5` / `tests-fail-classification` / `history-verification` / `step3-plan` / `syntax-porting-map` |
 | `sessions/` | 会话交接（按日归档，`YYYY-MM-DD-时段-主题`）：`2026-08-23-night` / `2026-08-25-bugfix, f5-spill` / `2026-08-26-morning/evening` ~ `2026-08-31-evening`（12 篇） |
 | `patches/` | 补丁备份（2 个）：`backup-x86-codegen-e4e5-20260830`（E4/E5 自研后端根治备份） / `wip-v66.5-snapshot-guard`（快照守卫 WIP） |
 
@@ -20,9 +20,6 @@
 |---|---|
 | `design.md` | 早期设计（z_yield 关键字/帧方法 resume 语法），已被语法重构 + 计算 goto 推翻 |
 | `execution-model.md` | 早期执行模型（拒绝计算 goto 用 switch 分发），被 G1/G3/G5 计算 goto 重构推翻 |
-| `syntax-porting-map.md` | 语法移植映射（完成态） |
-| `step3-plan.md` | 阶段 3 计划（已完成） |
-| `history-verification.md` | async 历史考古（完成态） |
 | `home-wsl2-handoff.md` | 环境交接备忘（完成态） |
 | `workflow-optimization.md` | 构建/测试循环优化（llvmgen 时代，已过时，完成态） |
 | `compiler-perf.md` | 编译器性能实验（LLVM-gen vs native，完成态） |
