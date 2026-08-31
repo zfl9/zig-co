@@ -7,7 +7,7 @@
 ## 一、本轮完成
 
 ### 1. llvmgen 彻底移除（79bd583e）
-- run-all.sh 删 `--llvmgen`；build-fast.sh 删 llvmgen 模式；ztest.sh 默认改指 stage3
+- run-all.sh 删 `--llvmgen`；build-fast.sh 删 llvmgen 模式（`work/ztest.sh` 已于 2026-08-31 删除）
 - 删除 build/stage3-llvmgen 二进制（101MB）；build-guide.md 同步
 - 历史脉络：llvmgen 曾是日常主力（自研 codegen 生成编译器太慢），后被
   -Denable-llvm 的 stage3 取代（增量 ~4m vs ~6m 且功能覆盖）

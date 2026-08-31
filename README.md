@@ -43,7 +43,6 @@ ref/
 work/
   build-fast.sh            单模式增量构建（LLVM，唯一）
   build.sh                 cmake 全量构建（首次/重建 zig2 用）
-  ztest.sh                  快速测试循环（编译验证/运行/ast-check）
   zig-src/                 修改过的 zig 0.15.2 源码树（stage3 产物在其 build/ 下）
   zig-llvm-bin             LLVM 用户后端版二进制备份（478MB，git 忽略）
 tests/                     basic-*/nested-*/locals-*/control-*/task-*/cancel-*/

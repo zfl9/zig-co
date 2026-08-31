@@ -101,7 +101,7 @@ work/build-fast.sh              # = build/zig2 build ... -Doptimize=Debug (唯�
 |---|---|---|---|
 | `llvm`（唯一） | LLVM（`-Denable-llvm`） | `build/stage3` | **日常唯一主力**：LLVM 用户后端。原 llvmgen/native 模式已移除——自研后端退出，C 后端仅 bootstrap 用 |
 
-- 根目录 `zig` 符号链接 → `build/stage3/bin/zig`；`work/ztest.sh` 同步指向
+- 根目录 `zig` 符号链接 → `build/stage3/bin/zig`
 - `work/build-fast.sh.llvm` 已合并进 llvm 模式（删除）
 
 **实测闭环时长**：
