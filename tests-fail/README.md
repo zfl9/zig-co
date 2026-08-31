@@ -14,16 +14,26 @@ ABORT（0 容忍）。
 （根因推导、可行性评估、替代方案）。「期待」由文件自身携带，不依赖
 目录名语义。
 
-## 当前定性表（7 项）
+## 当前定性表（14 项）
 
-### 设计如此守卫（4 项）——架构限制，替代方案已写入文件注释
+### 设计如此守卫（7 文件·6 组）——架构限制，替代方案已写入文件注释
 
 | 用例 | 拒绝原因 | 性质 |
 |---|---|---|
 | `fail-spawn-not-zfn.zig` | @spawn 目标必须是 z_fn（普通函数无帧类型，无法合成 Task 帧） | 语义守卫 |
 | `fail-task-in-plain-fn.zig` | @task 只能在 z_fn 内使用 | 语义守卫 |
 | `fail-yield-in-plain-fn.zig` | @yield 只能在 z_fn 内使用 | 语义守卫 |
+| `fail-zcall-in-plain-fn.zig` | z_call 只能在 z_fn 内使用（plain 中转 z_call 非法） | 语义守卫（2026-09-01 定性，见 discussions/2026-09-01-zcall-plain-rejection-and-test-gaps.md） |
 | `fail-zfn-recursive.zig` | 递归 z_fn：frame 自引用 = 无限大小递归类型，声明期无法合成 | 帧合成约束 |
+| `fail-call-auto-zfn.zig` / `fail-call-zmodifier.zig` | 普通 call 调 z_fn / z 修饰符滥用（需 z_call/@spawn） | 调用约定守卫 |
+
+### 前端已删关键字/内建优雅拦截（6 项）——保留 Zir 残骸但前端拦截为错误
+
+| 用例 | 拒绝原因 | 性质 |
+|---|---|---|
+| `fail-async-async-kw.zig` / `fail-async-await-kw.zig` / `fail-async-suspend-kw.zig` | `async`/`await`/`suspend` 关键字已删（Parse 阶段 `expected ';' after statement`） | 语法层守卫 |
+| `fail-async-anyframe-type.zig` | `anyframe` 类型已删（`undeclared identifier`） | 语法层守卫 |
+| `fail-async-frame-builtin.zig` / `fail-async-Frame-builtin.zig` | `@frame`/`@Frame` 内建已删（`invalid builtin function`） | 内建守卫 |
 
 ### 终态拒绝（1 项）
 
