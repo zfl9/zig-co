@@ -21,7 +21,7 @@
 > **基线**：全链路干净 bootstrap 验证通过（zig1.wasm→zig1→zig2→stage3，7 分钟）；
 > 矩阵 280/0 全绿（274 基线 + 6 async 拦截用例）；HEAD=99664a64 已推送，树干净。
 >
-> **V86 大瘦身已完成**（详见 docs/backend-slim-v86.md）：
+> **V86 大瘦身已完成**（详见 docs/discussions/2026-08-31-backend-slim-v86.md）：
 > - 自研 native 后端全部退出编译产物（LLVM 唯一机器码后端 + C 后端 bootstrap 必需）
 > - sparc64 源码删除（7621 行）；x86_64/riscv64/wasm CodeGen 文件保留（lazy 零成本 + port 参照）
 > - 旧 async 残留关键字/内置清理：suspend/anyframe/@frame/@Frame 已删（99664a64），
@@ -235,7 +235,7 @@ pub fn main() !void {
 
 **收获 1（重要）**：Zig 0.15 把语法层从 `src/` 移到了 **`lib/std/zig/`**（编译器即库方向）：
 tokenizer.zig / Parse.zig / Ast.zig / AstGen.zig / Zir.zig / BuiltinFn.zig 全部在 `lib/std/zig/` 下，
-`src/` 只剩 Sema 与后端。之前的"src 缺文件"是虚惊，syntax-porting-map.md 的路径本来就是对
+`src/` 只剩 Sema 与后端。之前的"src 缺文件"是虚惊，2026-08-13-syntax-porting-map.md 的路径本来就是对
 （`lib/std/zig/tokenizer.zig` 等）——文档无修正必要。
 
 **验证方式**：增量构建（自举链 zig1 → zig2 → stage3 全重编，因为 std 变了）；
@@ -864,13 +864,13 @@ condbr 的 else_body 检查 break 时**匹配目标块**（`Zir.Inst.Break.block
 - **构建/测试循环优化**(无 LLVM 构建、ast-check、-fno-emit-bin、缓存策略、
   增量实测):`docs/workflow-optimization.md`
 - **双环境交接**(家里 WSL2/公司,坑 14/15/19):`docs/home-wsl2-handoff.md`
-- **语法移植对照表**:`docs/syntax-porting-map.md`
+- **语法移植对照表**:`docs/discussions/2026-08-13-2026-08-13-syntax-porting-map.md`
 
 ---
 
 ## 探讨中:ztask 语义对齐(重要,权威记录)
 
-**`docs/discussion-ztask-realignment.md`** —— 重新精读 ztask 源码后发现
+**`docs/discussions/2026-08-17-ztask-realignment.md`** —— 重新精读 ztask 源码后发现
 核心偏差:z_yield 真实语义是"等待事件点"(恢复携带 WAITER/TIMER/CANCEL
 事件),zig 版一期简化成裸挂起;root task 缺类型擦除(事件循环需要
 通用运行时表示)。Q1-Q7 问题清单逐一探讨中,探讨期间不动编译器代码。
@@ -928,7 +928,7 @@ condbr 的 else_body 检查 break 时**匹配目标块**（`Zir.Inst.Break.block
 
 ## P0 结构化重构完成记录（2026-08-18，两轮，语义零变化 68/68 全绿）
 
-- **轮 1 提升/重载四层收敛**（commit 3d19ec73）：新增 docs/mechanism-reload.md
+- **轮 1 提升/重载四层收敛**（commit 3d19ec73）：新增 docs/discussions/2026-08-18-2026-08-18-mechanism-reload.md
   机制全景（决策/登记/边界/消费四层 + 表职责 + 坑索引）；7 个 helper 替换嵌入式
   散落代码（zPromoteZCallResult / zRegisterFrameLoadReload / zCheckCrossSegmentUse /
   zNotePromotedResolve / zRegisterDependent / zMayFailCrossSegmentUse /
@@ -936,7 +936,7 @@ condbr 的 else_body 检查 break 时**匹配目标块**（`Zir.Inst.Break.block
 - **轮 2 派生层收敛**（commit 36eb2f00 + c4dad1ff）：zEmitSuspendExit（yield/cancel
   退出模板，3 处挂起/取消动作收敛，含 fresh index ptr 派生 + store + jump + 登记表）、
   zEnterResumeSegment（6b 派生+重载配套，2 处 resume 段统一）；finalize 回填
-  （PerThread.zig finalizeZFnDispatch）确认已独立不动；mechanism-reload.md 补派生层章节。
+  （PerThread.zig finalizeZFnDispatch）确认已独立不动；2026-08-18-mechanism-reload.md 补派生层章节。
 - 产出接口：重载层/派生层调用点已封闭（sanity grep 验证），为 z_suspend 折叠
   （backlog 3 号）和未来先验化留出干净替换点。
 
@@ -2266,7 +2266,7 @@ zWalkBodyInsts 原先不下钻 → 嵌在任意调用实参里的 z_call 对声�
 
 ## V63（完成）：M 系列帧布局重构——Task 类型系统 + 双指针 actor + z_results 并入 locals —— 双后端 146/146
 
-> 定稿方案：docs/m1-frame-task-rework.md（commit 40b1f0ff）。本轮一次性完成 M1+M2+M3，
+> 定稿方案：docs/discussions/2026-08-25-2026-08-25-m1-frame-task-rework.md（commit 40b1f0ff）。本轮一次性完成 M1+M2+M3，
 > 测试矩阵 x86_64 与 --llvm 双后端各 146/146 全绿（含 1 个 expect-fail 转正）。
 
 ### M1：Task 类型系统 + 双指针 actor 签名
@@ -2364,7 +2364,7 @@ zWalkBodyInsts 原先不下钻 → 嵌在任意调用实参里的 z_call 对声�
 
 ## V65（完成）：tests-fail B 组清算——7 例全部转正，双矩阵 146+4 全绿
 
-> 分类基线：docs/tests-fail-classification.md（fab5f032）。B 组 7 个近期
+> 分类基线：docs/discussions/2026-08-26-2026-08-26-tests-fail-classification.md（fab5f032）。B 组 7 个近期
 > 可实现用例全部转正，tests-fail 13→6（A 永久守卫 4 + C 远期单态化 2）。
 
 - **B2（9380050a）复合 z_call 形态 ×2**：值块登记判据改 zBlockReplaySafe
@@ -3178,7 +3178,7 @@ shuffle-splat/dead-track 参数族 errunion/optional/union）+
 
 ### R1 基线盘点（270 测试 A–K 分类）
 - 缺口：`@resume` 返回值、`@call z_modifier`、任务池循环、`std.io/fs`、`@cImport` 等
-- 产出：`docs/review-tests-r1.md`，1 测试转正（`resume-return-exact`）
+- 产出：`docs/2026-08-31-review-tests-r1.md`，1 测试转正（`resume-return-exact`）
 
 ### R2 P0 崩溃根治（5008d45）
 - `z_fn` 内 `while` + 普通调用 → `Liveness` 溢出崩；`Sema.zig` `ZLoopSuspendScan` 误判 `.call` 为挂起

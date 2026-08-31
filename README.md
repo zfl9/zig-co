@@ -20,7 +20,7 @@
    tokenizer/Parse/Ast/AstGen/Zir）从 0.10.1 保留到 0.14.1，**0.15.0 删除，0.15.2 已无任何
    async 语法**（连关键字都没有）；语义层从未实现（Sema 报错残留至 0.15.2 `Sema.zig:2478`）。
    → 语法层移植源 = **0.14.1**（同架构、只隔一次删除）；原计划的"挖 0.11.0 diff"已实证无意义。
-   详见 `docs/history-verification.md`。
+   详见 `docs/discussions/2026-08-13-history-verification.md`。
 
 ## 目录结构
 
@@ -28,13 +28,12 @@
 docs/
   README.md                ★ 文档索引（活/归档状态标注）
   progress.md              实施日志（全部坑 + 阶段成果，最权威）
-  discussion-ztask-realignment.md  ztask 语义对齐权威讨论
-  gap-analysis-vs-ztask.md 能力差距清单
-  compiler-perf.md         编译器自身性能实验（LLVM-gen vs native，历史记录）
-  backend-slim-v86.md      ★ V86 大瘦身：移除自研后端，LLVM 唯一机器码后端
-  workflow-optimization.md 构建/测试循环优化（构建脚本 + 测试脚本）
+  conventions.md           工作规范（强制纪律）
   build-guide.md           环境搭建与构建指南（cmake 全量 + build-fast 增量）
-  archive/                 历史/完成态文档（design/execution-model/语法重构记录等）
+  discussions/             讨论/设计/实施记录（20 篇现行，按 YYYY-MM-DD-主题）
+  sessions/                会话交接（12 篇，按 YYYY-MM-DD-时段-主题）
+  archive/                 历史/完成态文档（5 篇纯历史）
+  patches/                 补丁备份（E4/E5 等）
 ref/
   zig-0.10.1/              stage1 自研 async 实现源码（codegen/ir/analyze）
   zig-history/             async 历史考古（0.3–0.4 LLVM coro / 0.5 起自研 / 0.11 移除）
@@ -62,16 +61,16 @@ zig -> work/zig-src/build/stage3/bin/zig（符号链接，日常主力）
 - [x] 拉取 zig 0.15.2 源码建 fork 工作区 + 0.14.1 源码（语法层移植源）
 - [x] ~~挖 0.11.0 移除 async 的 diff~~ —— 已用 GitHub API 实证：无意义（0.11.0 是删除整个
       C++ 编译器，async 随 stage1 消失；stage2 语法层 0.10.1–0.14.1 一直保留、0.15.0 才删除）。
-      替代：0.14.1↔0.15.2 语法文件 diff 提取 async 部分，见 docs/history-verification.md
+      替代：0.14.1↔0.15.2 语法文件 diff 提取 async 部分，见 docs/discussions/2026-08-13-history-verification.md
 - [x] 阶段 1 步骤 1–2：语法层（tokenizer 四关键字 + 9 个 Ast tag + Parse/AstGen/ZIR）
       —— **2026-08-14 完成，构建全绿**（见 docs/progress.md）
-- [ ] 阶段 1 步骤 3：Sema（z_fn 标记链已就位；z_yield 帧机制实现中，见 docs/step3-plan.md）
+- [ ] 阶段 1 步骤 3：Sema（z_fn 标记链已就位；z_yield 帧机制实现中，见 docs/discussions/2026-08-14-step3-plan.md）
 
 ## 实施进度（2026-08-14 起）
 
 语法层全链路 + Sema 计算 goto 架构 + LLVM 后端 z 原语全绿；
 块内 z_call/循环内 z_call 支持（zWalk 递归扫描）。
-【V86】自研后端已移除，LLVM 唯一机器码后端（见 docs/backend-slim-v86.md）。
+【V86】自研后端已移除，LLVM 唯一机器码后端（见 docs/discussions/2026-08-31-backend-slim-v86.md）。
 详细进度与坑见 `docs/progress.md`。
 
 ```zig
@@ -96,5 +95,5 @@ pub fn main() void {
 ```
 examples/hello_z.zig    z 语言示例（语法层已支持，Sema 实现中）
 docs/progress.md        实施日志（步骤 1–2 + 9 坑）
-docs/step3-plan.md      步骤 3（Sema）详细计划
+docs/discussions/2026-08-14-step3-plan.md      步骤 3（Sema）详细计划
 ```

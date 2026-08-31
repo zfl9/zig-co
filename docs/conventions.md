@@ -47,7 +47,7 @@
 - **矩阵规模按改动面匹配**：纯注释/单用例改动用 keyword 过滤子集即可
   （如 `./work/run-all.sh -j16 fail-` 只跑 tests-fail 组）；**全量 316 单矩阵只留给机制改动**（Sema/PerThread 等核心改动收口）。
   keyword 是文件名子串匹配，覆盖 tests/ 与 tests-fail/ 两目录。
-- 历史：V86 前双矩阵（`--llvm`/`--x86_64`，`work/probe/`）已废除，C 后端仅 bootstrap 用，`work/ztest.sh` 已删（见 `docs/patches/` 与 `docs/discussions/backend-slim-v86.md`）。
+- 历史：V86 前双矩阵（`--llvm`/`--x86_64`，`work/probe/`）已废除，C 后端仅 bootstrap 用，`work/ztest.sh` 已删（见 `docs/patches/` 与 `docs/discussions/2026-08-31-backend-slim-v86.md`）。
 
 ## 3. 测试用例纪律
 

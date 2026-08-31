@@ -33,7 +33,7 @@ zig1.wasm → wasm2c → zig1（纯 C，无 LLVM）
 | Step4 | 7c130989 | 删除 sparc64 后端（5 文件 7621 行，无任何引用） |
 | Step5 | b9a2e3ba | 脚本改造：build-fast.sh 删 native 模式；run-all.sh 删 --x86_64 |
 | Step5b | 6c5f2707 | run-all.sh 彻底精简（CI 脚本无 port 负担）：删 --llvm/--x86_64 参数与 LLVM_MODE/EXTRA_FLAGS |
-| Step6 | 6f9d4463 | docs/backend-slim-v86.md（本文档） |
+| Step6 | 6f9d4463 | docs/discussions/2026-08-31-backend-slim-v86.md（本文档） |
 | fix1 | ea6c07bd | C 后端回归修复：ofmt==.c 时跳过 LLVM 检查走 C 后端（bootstrap 链断裂，全链路验证抓到） |
 | fix2 | 93cc8c35 | Zcu.zig t.@"resume"() 转义——官方 zig1.wasm tokenizer 兼容（全链路验证抓到） |
 | async1 | 99664a64 | 删除旧 async 残留关键字/内置（suspend/anyframe/@frame/@Frame）+ 前端拦截测试 |
