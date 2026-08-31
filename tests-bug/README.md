@@ -3,10 +3,14 @@
 每个文件是一个已定位/待修 bug 的最小复现。修复并验证后：转正 `tests/`
 （带严格断言）并从本目录移除。
 
-## 当前状态（2026-09-01 P1 探针后）：**1 文件在账**
+## 当前状态（2026-09-01 P2 探针后）：**5 文件在账**
 
-### 在账（P1 D1）
-- **zfn-errunion-anytype-cross**（`z_fn worker(x: anytype) !@TypeOf(x)` 双实例 `u32`/`[]const u8`，`try mayFail` 跨 `@yield`）→ `SIGABRT` 编译器崩溃（`run-probe` CRASH，`work/run/probe/zprobe_*/t_zfn-errunion-anytype-cross.c.log` 栈尾 `0x15934e4`）。疑似 `anytype` + `errunion` + `try` 帧合成/类型推导路径未覆盖（待 Sema `z_fn` errunion payload 类型推导与帧槽提升联动排查）。
+### 在账（P1 D1 + P2 回溯 + P2 新探）
+- **zfn-errunion-anytype-cross**（P1 D1，`z_fn worker(x: anytype) !@TypeOf(x)` 双实例 `u32`/`[]const u8`，`try mayFail` 跨 `@yield`）→ `SIGABRT` 编译器崩溃（`run-probe` CRASH，`0x15934e4`）。疑似 `anytype` + `errunion` + `try` 帧合成/类型推导未覆盖。
+- **zfn-errunion-comptime-type-cross**（P1 遗漏回溯，`z_fn worker(comptime T, x: T) !T` 双实例 `u32`/`i32`，`@yield` 后 `return x`）→ `SIGABRT` 编译期崩溃（CRASH）。与 D1 同根，`errunion` + `comptime` 帧槽提升联动。
+- **inlinefor-yield-comptime-var-cross**（P2 A3，`inline for` 内 `comptime var v` + `@yield`）→ `RUNFAIL` 运行时 `SIGABRT`。疑似 `inline for` 展开后多段重载与 `comptime var` 帧槽。
+- **cancel-comptime-cond-cross**（P2 D2，`comptime do_cancel` 分支各 `@yield`）→ `RUNFAIL` 运行时 `SIGABRT`。疑似 `comptime` 分支帧合成。
+- **mixed-yield-zcall-defer-cross**（P2 C2，`@yield×3 + z_call×2 + defer/errdefer`）→ `RUNFAIL` 运行时 `SIGABRT`。疑似多事件交替与 `defer` 帧重载。
 
 ### 最近出账（R5g anytype 根治）
 - **generic-anytype-crash**（`z_fn f(val: anytype) @TypeOf(val)` 双实例 @spawn）
