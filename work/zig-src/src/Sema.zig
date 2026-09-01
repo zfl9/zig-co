@@ -1874,7 +1874,7 @@ fn zWalkSwitchBodyInsts(
 /// parent frame. Must be consistent with `zirZCall` (same scan order).
 /// Walks nested sub-bodies recursively (see zWalkBodyInsts).
 
-fn scanZCallTargets(
+pub fn scanZCallTargets(
     sema: *Sema,
     block: *Block,
     func_inst: Zir.Inst.Index,
@@ -2521,9 +2521,9 @@ fn scanZFnLocals(
 /// ZIR-body indices of those z_calls. Must be consistent with `zirZCall`
 /// (same scan order: the k-th z_call analyzed has ZIR index promotions[k]
 /// iff its result is promoted).
-const PlainPJ = struct { zinst: u32, pj: u32 };
+pub const PlainPJ = struct { zinst: u32, pj: u32 };
 
-const ZPromotions = struct {
+pub const ZPromotions = struct {
     tys: []const InternPool.Index,
     /// 被提升的 z_call 的序号列表（zirZCall 的 z_call_count 对齐）。
     indices: []const u32,
@@ -2534,7 +2534,7 @@ const ZPromotions = struct {
     /// 接管 inst_map，重放豁免——快照语义（const 绑定不被后续用户写穿越）。
     snap_pjs: []const PlainPJ,
 };
-fn scanZCallPromotions(
+pub fn scanZCallPromotions(
     sema: *Sema,
     block: *Block,
     func_inst: Zir.Inst.Index,
@@ -43377,7 +43377,7 @@ pub fn typeHasOnePossibleValue(sema: *Sema, ty: Type) CompileError!?Value {
 }
 
 /// Returns the type of the AIR instruction.
-fn typeOf(sema: *Sema, inst: Air.Inst.Ref) Type {
+pub fn typeOf(sema: *Sema, inst: Air.Inst.Ref) Type {
     return sema.getTmpAir().typeOf(inst, &sema.pt.zcu.intern_pool);
 }
 
