@@ -3081,6 +3081,19 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
         try finalizeZFnDispatch(&sema, &inner_block);
     }
 
+    // C2 校验：z_fn locals 的 Zir 预扫 vs Sema 期 z_local_ptrs（Air 具现后）对比，仅日志
+    if (is_z_fn_analysis and func.generic_owner == .none) {
+        const zir_local_tys = zcu.z_fn_local_tys.get(@intFromEnum(func_index)) orelse &[_]InternPool.Index{};
+        const sema_local_n = sema.z_local_ptrs.items.len;
+        const sema_inst_n = sema.z_local_insts.items.len;
+        if (zir_local_tys.len != sema_local_n or zir_local_tys.len != sema_inst_n) {
+            std.debug.print("C2-VERIFY func={d} zir={d} sema_ptrs={d} sema_insts={d} (mismatch expected before C2 switch)\n", .{ @intFromEnum(func_index), zir_local_tys.len, sema_local_n, sema_inst_n });
+        }
+        if (std.posix.getenv("ZFN_DEBUG_C2") != null) {
+            std.debug.print("C2-AIR func={d} zir={d} sema_ptrs={d} air_total={d}\n", .{ @intFromEnum(func_index), zir_local_tys.len, sema_local_n, sema.air_instructions.len });
+        }
+    }
+
     for (sema.unresolved_inferred_allocs.keys()) |ptr_inst| {
         // The lack of a resolve_inferred_alloc means that this instruction
         // is unused so it just has to be a no-op.
