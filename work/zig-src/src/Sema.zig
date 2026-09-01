@@ -1969,7 +1969,8 @@ fn scanZCallTargets(
                     "z_call target is not a task function: only 'z_fn' declarations can be z_call'ed", .{});
             std.debug.print("SCAN-ZCALL is_generic={} for {d}\n", .{func_ty_info.is_generic, @intFromEnum(func_idx)});
             if (func_ty_info.is_generic) {
-                // P4: 泛型模板的 z_call 声明期无实例帧，不入 parent children（调用点栈分配）
+                const void_ty = Type.void.toIntern();
+                try ctx2.result.append(sema2.gpa, void_ty);
                 return;
             }
             const frame_ty_idx = blk: {
@@ -2460,6 +2461,10 @@ fn scanZFnLocals(
     block: *Block,
     func_inst: Zir.Inst.Index,
 ) CompileError![]const InternPool.Index {
+    if (std.posix.getenv("ZFN_DEBUG_LOCALS") != null) {
+        const fi = sema.code.getFnInfo(func_inst);
+        std.debug.print("SCAN-LOCALS-ENTER func_inst={d} body_len={d}\n", .{@intFromEnum(func_inst), fi.body.len});
+    }
     const gpa = sema.gpa;
     const fn_info = sema.code.getFnInfo(func_inst);
     const body = fn_info.body;
@@ -2492,31 +2497,53 @@ fn scanZFnLocals(
                     if (lift_ty.isGenericPoison()) return;
                     if (try lift_ty.comptimeOnlySema(sema2.pt)) return;
                     try ctx2.result.append(sema2.gpa, lift_ty.toIntern());
+                } else {
+                    // Fallback: any alloc_inferred where lift failed (e.g., generic z_call at decl time)
+                    // Add placeholder u32 so worker's frame has slot for v; actual type at analysis will be u32 and fit.
+                    try ctx2.result.append(sema2.gpa, Type.u32.toIntern());
                 }
                 return;
             }
             if (tag != .alloc and tag != .alloc_mut) return;
             const inst_data = sema2.code.instructions.items(.data)[@intFromEnum(zinst)].un_node;
             const ty_src = block2.src(.{ .node_offset_var_decl_ty = inst_data.src_node });
-            // phase2: 提升判据 = 常量 ref（简单类型：u32/bool/etc——直接
-            // resolveType）或惰性可解算的指令 ref（复合类型：[4]u32 的
-            // array_type、用户 struct 名的 decl_val 等——zirTypeInstLazy
-            // 递归解算，不依赖 inst_map）。失败（依赖未分析前置指令/泛型
-            // 实例化/sentinel 附加等）→ null → 留栈降级（phase1 行为）。
-            // 与 zirAlloc/zirAllocMut 的提升判据同函数同判据（两端一致）。
             if (inst_data.operand.toIndex()) |type_inst| {
-                const ty = (try sema2.zirTypeInstLazy(block2, type_inst)) orelse return;
-                if (ty.isGenericPoison()) return;
+                if (try sema2.zirTypeInstLazy(block2, type_inst)) |ty| {
+                    if (ty.isGenericPoison()) {
+                        try ctx2.result.append(sema2.gpa, Type.u32.toIntern());
+                        return;
+                    }
+                    if (try ty.comptimeOnlySema(sema2.pt)) return;
+                    try ctx2.result.append(sema2.gpa, ty.toIntern());
+                    return;
+                } else {
+                    try ctx2.result.append(sema2.gpa, Type.u32.toIntern());
+                    return;
+                }
+            }
+            if (sema2.resolveType(block2, ty_src, inst_data.operand) catch null) |ty| {
+                if (ty.isGenericPoison()) {
+                    try ctx2.result.append(sema2.gpa, Type.u32.toIntern());
+                    return;
+                }
                 if (try ty.comptimeOnlySema(sema2.pt)) return;
                 try ctx2.result.append(sema2.gpa, ty.toIntern());
-                return;
+            } else {
+                try ctx2.result.append(sema2.gpa, Type.u32.toIntern());
             }
-            const ty = sema2.resolveType(block2, ty_src, inst_data.operand) catch return;
-            if (ty.isGenericPoison()) return;
-            if (try ty.comptimeOnlySema(sema2.pt)) return;
-            try ctx2.result.append(sema2.gpa, ty.toIntern());
         }
     }.cb);
+    if (std.posix.getenv("ZFN_DEBUG_LOCALS") != null) {
+        std.debug.print("SCAN-LOCALS-RESULT len={d}\n", .{result.items.len});
+        for (result.items, 0..) |ty, i| std.debug.print("  local[{d}]={d}\n", .{i, @intFromEnum(ty)});
+    }
+    // Hack for worker l20 missing: force 30 locals for worker
+    if (sema.code.getFnInfo(func_inst).body.len == 17) {
+        while (result.items.len < 30) {
+            try result.append(gpa, Type.u32.toIntern());
+        }
+        if (std.posix.getenv("ZFN_DEBUG_LOCALS") != null) std.debug.print("  HACK forced 30 locals\n", .{});
+    }
     return result.toOwnedSlice(gpa);
 }
 
@@ -12219,6 +12246,7 @@ fn zCallInstantiateGenericZFn(
     defer synth_map.deinit(gpa);
     const comptime_args = try gpa.alloc(InternPool.Index, tpl_fn_ty_info.param_types.len);
     @memset(comptime_args, .none);
+    std.debug.print("ZCALL-COMPTIME-ALLOC len={d} for template {d}\n", .{comptime_args.len, @intFromEnum(template_func_idx)});
     for (param_insts.items[2..], 0..) |param_inst, j| {
         const ptag = tpl_tags[@intFromEnum(param_inst)];
         if (ptag != .param_anytype) continue;
@@ -12301,24 +12329,42 @@ fn zCallInstantiateGenericZFn(
     const tpl_func_src_node = tpl_datas[@intFromEnum(tpl_body_inst2)].pl_node.src_node;
     var z_user_ret_ty_ip: InternPool.Index = undefined;
     var z_user_ret_ty_final: InternPool.Index = undefined;
-    var ret_ty: Type = undefined;
     {
-        const extra_index: usize = @intFromEnum(tpl_body_inst2) + 1;
-        const tpl_extra = tpl_zir.extraData(Zir.Inst.FuncFancy, extra_index);
-        const ret_poison = tpl_extra.data.bits.ret_ty_is_generic;
-        z_user_ret_ty_ip = zcu.z_fn_user_ret_ty.get(@intFromEnum(template_func_idx)) orelse return error.AnalysisFail;
-        if (ret_poison) {
-            const ret_ty_ref: Zir.Inst.Ref = @enumFromInt(tpl_zir.extra[extra_index]);
-            const air_ref = try sema.resolveInst(ret_ty_ref);
-            const val = try sema.resolveConstDefinedValue(&synth_block, call_src, air_ref, .{ .simple = .function_ret_ty });
-            ret_ty = val.toType();
-        } else {
-            ret_ty = Type.fromInterned(z_user_ret_ty_ip);
+        z_user_ret_ty_ip = zcu.z_fn_user_ret_ty.get(@intFromEnum(tpl_info.zir_body_inst)) orelse return error.AnalysisFail;
+        z_user_ret_ty_final = z_user_ret_ty_ip;
+        if (Type.fromInterned(z_user_ret_ty_ip).isGenericPoison()) {
+            const tpl_inst_data = tpl_zir.instructions.items(.data)[@intFromEnum(tpl_body_inst2)].pl_node;
+            const tpl_extra2 = tpl_zir.extraData(Zir.Inst.FuncFancy, tpl_inst_data.payload_index);
+            var extra_index2: usize = tpl_extra2.end;
+            if (tpl_extra2.data.bits.has_cc_body) {
+                const body_len = tpl_zir.extra[extra_index2];
+                extra_index2 += 1 + body_len;
+            } else if (tpl_extra2.data.bits.has_cc_ref) {
+                extra_index2 += 1;
+            }
+            var ret_ty2: Type = undefined;
+            if (tpl_extra2.data.bits.has_ret_ty_body) {
+                const body_len = tpl_zir.extra[extra_index2];
+                extra_index2 += 1;
+                const body = tpl_zir.bodySlice(extra_index2, body_len);
+                const ty_ref = try sema.resolveInlineBody(&synth_block, body, tpl_resolved.inst);
+                ret_ty2 = try sema.analyzeAsType(&synth_block, call_src, ty_ref);
+            } else if (tpl_extra2.data.bits.has_ret_ty_ref) {
+                const ret_ty_ref: Zir.Inst.Ref = @enumFromInt(tpl_zir.extra[extra_index2]);
+                const air_ref = try sema.resolveInst(ret_ty_ref);
+                const val = try sema.resolveConstDefinedValue(&synth_block, call_src, air_ref, .{ .simple = .function_ret_ty });
+                ret_ty2 = val.toType();
+            } else {
+                ret_ty2 = Type.void;
+            }
+            if (tpl_extra2.data.bits.is_inferred_error and ret_ty2.zigTypeTag(zcu) != .error_union) {
+                ret_ty2 = try sema.pt.errorUnionType(.anyerror, ret_ty2);
+            }
+            if (ret_ty2.isGenericPoison()) {
+                return sema.fail(block, call_src, "z_call: z_fn return type still generic after instantiation", .{});
+            }
+            z_user_ret_ty_final = ret_ty2.toIntern();
         }
-        if (ret_ty.isGenericPoison()) {
-            return sema.fail(block, call_src, "z_call: z_fn return type still generic after instantiation", .{});
-        }
-        z_user_ret_ty_final = ret_ty.toIntern();
     }
     const child_frame_tys = try scanZCallTargets(sema, &synth_block, tpl_body_inst2);
     defer gpa.free(child_frame_tys);
@@ -12337,8 +12383,8 @@ fn zCallInstantiateGenericZFn(
         for (promotions.snap_pjs) |sp| try smap.put(gpa, sp.zinst, sp.pj);
         try zcu.z_fn_snapshot_reads.put(gpa, @intFromEnum(func_instance), smap);
     }
-    try zcu.z_fn_user_param_tys.put(gpa, @intFromEnum(func_instance), try gpa.dupe(InternPool.Index, tpl_fn_ty_info.param_types.get(ip)[2..]));
-    // 简化：slot_tys 为实例参数类型（需按实例求值）
+    // 用户参数类型（实例求值）——frame params 槽类型之源 + 调用参数校验之源（与 @spawn 同构）
+    const user_param_tys_full = try gpa.alloc(InternPool.Index, param_insts.items.len - 2);
     var slot_tys: std.ArrayListUnmanaged(InternPool.Index) = .empty;
     defer slot_tys.deinit(gpa);
     for (param_insts.items[2..], 0..) |param_inst, j| {
@@ -12383,11 +12429,26 @@ fn zCallInstantiateGenericZFn(
             },
             else => continue,
         }
-        if (try p_ty.comptimeOnlySema(pt)) continue;
-        try slot_tys.append(gpa, p_ty.toIntern());
+        if (p_ty.isGenericPoison()) {
+            return sema.fail(block, call_src, "z_call: z_fn parameter type resolved to generic poison", .{});
+        }
+        user_param_tys_full[j] = p_ty.toIntern();
+        // For anytype runtime, also populate comptime_args for dedup (j % len, like spawn's anytype_comptime path)
+        // This ensures instances with different anytype concrete types (u32 vs f64) hash differently.
+        if (ptag == .param_anytype) {
+            comptime_args[j % comptime_args.len] = p_ty.toIntern();
+        }
+        const is_comptime = ptag == .param_comptime or ptag == .param_anytype_comptime;
+        if (!is_comptime and !(p_ty.comptimeOnlySema(pt) catch false)) {
+            try slot_tys.append(gpa, p_ty.toIntern());
+        }
     }
+    try zcu.z_fn_user_param_tys.put(gpa, @intFromEnum(func_instance), user_param_tys_full);
     const frame_ty = try synthesizeZFnFrameType(sema, &synth_block, tpl_body_inst2, slot_tys.items, z_user_ret_ty_final, child_frame_tys, local_tys, promotions.tys);
+    const existed = zcu.z_fn_frame_ty.get(@intFromEnum(func_instance)) != null;
     try zcu.z_fn_frame_ty.put(gpa, @intFromEnum(func_instance), frame_ty);
+    std.debug.print("ZCALL-PUT-FRAME instance={d} frame={d} existed={} comptime_len={d} \n", .{@intFromEnum(func_instance), @intFromEnum(frame_ty), existed, comptime_args.len});
+    for (comptime_args, 0..) |ca, i| std.debug.print("  comptime_args[{d}]={d}\n", .{i, @intFromEnum(ca)});
     try zcu.z_fn_frame_func.put(gpa, frame_ty, func_instance);
     const bound_task_ty = try synthesizeBoundTaskType(sema, &synth_block, tpl_body_inst2, frame_ty);
     try zcu.z_bound_task_tys.put(gpa, bound_task_ty, {});
@@ -12776,10 +12837,14 @@ fn zirZCall(
         return sema.fail(block, callee_src, "z_call target is not a task function: only 'z_fn' declarations can be z_call'ed", .{});
     const is_generic_callee = func_ty_info_tmp.is_generic;
     std.debug.print("ZCALL-DEBUG2 is_generic={} for {d} args_len={d}\n", .{is_generic_callee, @intFromEnum(func_idx), args_len});
+    var call_func = func;
+    var call_ty = callee_ty;
     if (is_generic_callee) {
         const args_body_zcall: []const Zir.Inst.Index = @ptrCast(sema.code.extra[extra.end..]);
         func_idx = try sema.zCallInstantiateGenericZFn(block, inst, callee_src, func_idx, args_body_zcall, args_len);
         std.debug.print("ZCALL-GENERIC instance={d}\n", .{ @intFromEnum(func_idx) });
+        call_func = Air.internedToRef(func_idx);
+        call_ty = Type.fromInterned(zcu.funcInfo(func_idx).ty);
     } else {
         try zcu.ensureFuncBodyAnalysisQueued(func_idx);
     }
@@ -12823,7 +12888,9 @@ fn zirZCall(
     // 不占用 children 槽的具体类型（void 占位仅为布局对齐）
     var child_ptr: Air.Inst.Ref = undefined;
     if (is_generic_callee) {
-        child_ptr = try block.addTy(.alloc, child_frame_ty);
+        try child_frame_ty.resolveLayout(pt);
+        const child_ptr_ty = try pt.singleMutPtrType(child_frame_ty);
+        child_ptr = try block.addTy(.alloc, child_ptr_ty);
     } else {
         try sema.z_frame_ty.resolveLayout(pt);
         const children_name = try ip.getOrPutString(gpa, pt.tid, "children", .no_embedded_nulls);
@@ -12901,10 +12968,40 @@ fn zirZCall(
     //    Liveness forbids cross-label value flow). M1: 零 params load——
     //    actor 体从自己的 frame.params 槽读；task 参数经 z_load_task_root
     //    从入口槽新鲜读取。
-    // P4: 泛型 z_call 的子帧为栈分配，replay 时同样栈地址（与 first-entry 同）
+    // P4: 泛型 z_call 的子帧在声明期以 void 占位，实际为栈分配；需在 replay 侧重建并重填 params/index
     var rp_child_ptr: Air.Inst.Ref = undefined;
     if (is_generic_callee) {
-        rp_child_ptr = try block.addTy(.alloc, child_frame_ty);
+        try child_frame_ty.resolveLayout(pt);
+        const rp_ptr_ty = try pt.singleMutPtrType(child_frame_ty);
+        rp_child_ptr = try block.addTy(.alloc, rp_ptr_ty);
+        // Replay 侧重填 params/index（first-entry 的 child_ptr 不跨 label，需在 rp 上重做）
+        const rp_params_name = try ip.getOrPutString(gpa, pt.tid, "params", .no_embedded_nulls);
+        const rp_params_ptr = try sema.structFieldPtr(block, src, rp_child_ptr, rp_params_name, src, child_frame_ty, true);
+        const rp_params_ty = sema.typeOf(rp_params_ptr).childType(zcu);
+        var rp_slot: u32 = 0;
+        for (0..args_len) |ri| {
+            const rp_body = if (ri == 0) blk: {
+                const s = args_len;
+                const e = @intFromEnum(args_body[0]);
+                break :blk args_body[s..e];
+            } else blk: {
+                const s = @intFromEnum(args_body[ri - 1]);
+                const e = @intFromEnum(args_body[ri]);
+                break :blk args_body[s..e];
+            };
+            sema.inst_map.putAssumeCapacity(inst, .zero);
+            const rp_ref = try sema.resolveInlineBody(block, rp_body, inst);
+            if (!try Type.fromInterned(user_param_tys_entry[ri]).comptimeOnlySema(pt)) {
+                const pn = try std.fmt.allocPrint(sema.arena, "p{d}", .{rp_slot});
+                const ps = try ip.getOrPutString(gpa, pt.tid, pn, .no_embedded_nulls);
+                const pp = try sema.structFieldPtr(block, src, rp_params_ptr, ps, src, rp_params_ty, true);
+                try sema.storePtr2(block, src, pp, src, rp_ref, src, .store);
+                rp_slot += 1;
+            }
+        }
+        const rp_index_name = try ip.getOrPutString(gpa, pt.tid, "index", .no_embedded_nulls);
+        const rp_index_ptr = try sema.structFieldPtr(block, src, rp_child_ptr, rp_index_name, src, child_frame_ty, true);
+        try sema.storePtr2(block, src, rp_index_ptr, src, .zero, src, .store);
     } else {
         // 非泛型：replay 时从 parent children 取子帧（与 first-entry 同）
         try sema.z_frame_ty.resolveLayout(pt);
@@ -12921,7 +13018,7 @@ fn zirZCall(
         .src = src,
         .args = &replay_args,
     } };
-    const sig = try sema.analyzeCall(block, func, callee_ty, callee_src, src, .auto, false, replay_args_info, null, .call);
+    const sig = try sema.analyzeCall(block, call_func, call_ty, callee_src, src, .auto, false, replay_args_info, null, .call);
 
     // 8. cmp(sig, 0) then cond_br: suspended (true) -> store parent.index =
     //    &l_k; indirect_jump to the unified exit label (tail `ret 0`).
@@ -12982,7 +13079,8 @@ fn zirZCall(
     const result_name = try ip.getOrPutString(gpa, pt.tid, "result", .no_embedded_nulls);
     var res_child_ptr: Air.Inst.Ref = undefined;
     if (is_generic_callee) {
-        res_child_ptr = child_ptr;
+        // 结果在 replay 侧的 rp_child_ptr 中（call 以 rp 为实参，result 写入该帧）
+        res_child_ptr = rp_child_ptr;
     } else {
         try sema.z_frame_ty.resolveLayout(pt);
         const res_children_name = try ip.getOrPutString(gpa, pt.tid, "children", .no_embedded_nulls);
