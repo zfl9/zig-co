@@ -281,14 +281,15 @@ Error resolve_async_frame(g, frame_type) {
 
 | 形态 | 布局 | 语义 | 对应 |
 |---|---|---|---|
-| `@Task(f)` | `struct{ header:Header, state: union(enum){ running:void, yielded:void, resuming:ResumeArg, done:T, canceled:void }, frame:@Frame(f) }`，外 `done` 直存（与 `frame.result` 同值双写至 `state.done`，`codegen` 别名投影） | 绑帧任务，`@spawn` 分配即 `@sizeOf(@Task(f)) = header+state+Frame` | `ztask RootTask<Ret>` / `0.10.1 FnFrame` |
-| `@Task(T)` | `struct{ header:Header, state: union(enum){ running:void, yielded:void, resuming:ResumeArg, done:T, canceled:void } }` | 绑结果的擦除任务（帧擦） | `z_Task+T` / `0.10.1 anyframe(T)` |
-| `@Task()` | `struct{ header:Header, state: union(enum){ running:void, yielded:void, resuming:ResumeArg, done:void, canceled:void } }` | 完全擦除（帧/结果皆擦，`done:void`） | `z_Task` 基类 |
+| `@Task(f)` | `struct{ header:Header, canceling:bool, state: union(enum){ running:void, yielded:void, resuming:ResumeArg, done:T, canceled:void }, frame:@Frame(f) }`，外 `done` 直存（与 `frame.result` 同值双写至 `state.done`，`codegen` 别名投影） | 绑帧任务，`@spawn` 分配即 `@sizeOf(@Task(f)) = header+canceling+state+Frame` | `ztask RootTask<Ret>` / `0.10.1 FnFrame` |
+| `@Task(T)` | `struct{ header:Header, canceling:bool, state: union(enum){ running:void, yielded:void, resuming:ResumeArg, done:T, canceled:void } }` | 绑结果的擦除任务（帧擦） | `z_Task+T` / `0.10.1 anyframe(T)` |
+| `@Task()` | `struct{ header:Header, canceling:bool, state: union(enum){ running:void, yielded:void, resuming:ResumeArg, done:void, canceled:void } }` | 完全擦除（帧/结果皆擦，`done:void`） | `z_Task` 基类 |
 
 * **`Header` 可插拔 TCB（唯一头）**：`Header = @TypeOf(root.ztask_header) or struct{}`（`root` 可选，无则 `struct{}` 零大小，`TaskHeader` 已移除）。`Header` 可为任意常规 `struct`（含字段/方法/`decl`/`usingnamespace`），`UserHeader` 语义即 `Header` 本身。
-* **`state` tagged union（新增 2026-09-02，闭环）**：`ResumeArg = root.resume_arg_type or void`（缺省 `void`，`0` 位 `ZST` 不占内存；`T=void/ZST` 同理）。`state: union(enum){ running:void, yielded:void, resuming:ResumeArg, done:T, canceled:void }` 为任务全生命周期状态机：`@spawn→running`，`@yield→yielded`，`@resume(arg)→resuming(arg)` 至叶 `@yield` 消费后切 `running`，`root return→done(result)` 或 `task.cancel()→canceled` 终态（`done/canceled` 互斥终态）。用户不可直访 `task.state.resuming/done` 的 `payload`（`private` 落脚），仅经 `@resume(task,arg)` 写入 `resuming`、`@yield()->ResumeArg` 读出（`load resuming` 后原子切 `running`），自然串联 `resume→yield`（对齐 `ztask event+event_ctx`，`user space` 完全定制）。`lazy` 期 `ResumeArg` 与 `Header` 同步 `lookupInRoot` 懒取，`ZST` 时 `union` 退化为单 `tag`。
-* **`result` 收尾拷贝（职责分离）**：`z_fn` 自身只 `store frame.result`（对 `@Task` 形态零感知，任意 `z_fn` 皆可作 root）；**`@spawn`/`@resume` 检测 `state==.done` 时负责 `frame.result → state.done` 收尾拷贝**。`Task(T)` 无 `Frame` 故仅外 `done`，形态统一；代价 `1×Ret` 冗余存储，换取 `*@Task(f)→*@Task(T)→*@Task()` 前缀 `bitcast` 逐级退化（见 §15）。`Debug/ReleaseSafe` 下 `tag` 越态读写直接 `panic`，`ReleaseFast` 消检零成本。
-* **前缀兼容**：三者 `header+state` 为公共前缀；`*@Task(f) ↔ *@Task(T)` 前 `header+state` 亦字节级一致，可 `bitcast` 读 `header` 与 `state`；`actor` ABI 即 `fn(task:*@Task(), frame:*@Frame(self))`，`task` 擦除故不知 `Ret`，只读 `header/state.tag`。
+* **`canceling` 隐藏 pending 位**：`canceling:bool`（`private`，初始 `false`），`task.cancel()` 时 `if(canceling) return; canceling=true; task.resume(arg)` 复用 `resuming` 通道唤醒叶 `@yield`。`canceling==true` 时任务仍 `running`，允许叶发 `async_cancel` 等清理并再次 `@yield` 等 `CQE`，直至叶最终 `return`。
+* **`state` tagged union（新增 2026-09-02，闭环）**：`ResumeArg = root.resume_arg_type or void`（缺省 `void`，`0` 位 `ZST` 不占内存；`T=void/ZST` 同理）。`state: union(enum){ running:void, yielded:void, resuming:ResumeArg, done:T, canceled:void }` 为任务全生命周期状态机：`@spawn→running`，`@yield→yielded`，`@resume(arg)→resuming(arg)` 至叶 `@yield` 消费后切 `running`，`root return→ done(result)` 或 `canceling` 终局 `→canceled` 终态（`done/canceled` 互斥）。用户不可直访 `task.state.resuming/done` 的 `payload`（`private` 落脚），仅经 `@resume(task,arg)` 写入 `resuming`、`@yield()->ResumeArg` 读出（`load resuming` 后原子切 `running`），自然串联 `resume→yield`（对齐 `ztask event+event_ctx`，`user space` 完全定制）。`lazy` 期 `ResumeArg` 与 `Header` 同步 `lookupInRoot` 懒取，`ZST` 时 `union` 退化为单 `tag`。
+* **`result` 收尾拷贝（职责分离）**：`z_fn` 自身只 `store frame.result`（对 `@Task` 形态零感知，任意 `z_fn` 皆可作 root）；**`@spawn`/`@resume` 检测 `state==.done/.canceled` 时负责 `frame.result → state.done` 或 `→canceled` 收尾**。`Task(T)` 无 `Frame` 故仅外 `done/canceled`，形态统一；代价 `1×Ret` 冗余存储，换取 `*@Task(f)→*@Task(T)→*@Task()` 前缀 `bitcast` 逐级退化（见 §15）。`Debug/ReleaseSafe` 下 `tag` 越态读写直接 `panic`，`ReleaseFast` 消检零成本。
+* **前缀兼容**：三者 `header+canceling+state` 为公共前缀；`*@Task(f) ↔ *@Task(T)` 前 `header+canceling+state` 亦字节级一致，可 `bitcast` 读 `header` 与 `state`；`actor` ABI 即 `fn(task:*@Task(), frame:*@Frame(self))`，`task` 擦除故不知 `Ret`，只读 `header/state.tag`。
 
 ### 13.3 `lazy frame` 下的解析
 
@@ -321,13 +322,13 @@ pub const ztask_header = struct {
 
 ```zig
 // 编译器 lazy 期 Header = @TypeOf(root.ztask_header)（取不到即 struct{}），ResumeArg = root.resume_arg_type or void，get/build 二段
-Task(f) = struct{ header: Header, state: union(enum){ running:void, yielded:void, resuming:ResumeArg, done:T, canceled:void }, frame:@Frame(f) } // done 由 spawn/resume 在 .done 时从 frame.result 拷贝
-Task(T) = struct{ header: Header, state: union(enum){ running:void, yielded:void, resuming:ResumeArg, done:T, canceled:void } }
-Task()  = struct{ header: Header, state: union(enum){ running:void, yielded:void, resuming:ResumeArg, done:void, canceled:void } }                  // actor ABI 首参 task:*@Task()
+Task(f) = struct{ header: Header, canceling: bool, state: union(enum){ running:void, yielded:void, resuming:ResumeArg, done:T, canceled:void }, frame:@Frame(f) } // done/canceled 由 spawn/resume 在终态时从 frame.result 拷贝或置位
+Task(T) = struct{ header: Header, canceling: bool, state: union(enum){ running:void, yielded:void, resuming:ResumeArg, done:T, canceled:void } }
+Task()  = struct{ header: Header, canceling: bool, state: union(enum){ running:void, yielded:void, resuming:ResumeArg, done:void, canceled:void } }                  // actor ABI 首参 task:*@Task()
 ```
 
 * `Header` 可为任意常规 Zig `struct`（含字段、方法、`decl`、`usingnamespace`），编译器仅作值字段嵌入，不特判语义；
-* `@sizeOf(@Task(f)) = header + state + Frame` 即 `@spawn` 分配大小（`state` 含 `ResumeArg/Result`，`void/ZST` 时仅 `tag`，零负载不膨胀）；
+* `canceling` 为隐藏 `bool`（`private`，不经 `Header` 糖暴露），`@sizeOf(@Task(f)) = header + canceling + state + Frame` 即 `@spawn` 分配大小（`state` 含 `ResumeArg/Result`，`void/ZST` 时仅 `tag`，零负载不膨胀）；
 * `getZFnFrameType` 壳后 `buildZFnFrameType` 定 `offset`，`Task(f).frame` 偏置含 `Header` 自然收敛；
 * `Header` 须为 `struct` 且无 `z_fn` 依赖，`lazy` 判 `is_comptime` 跳环。
 
@@ -341,7 +342,7 @@ task.myQueue    // → task.header.myQueue
 task.header     // 仍可显式兜底
 ```
 
-* `Sema.fieldAccess(task, name)` 回退链：`Task` 自身 → `Header`，命中即 `Gep` 重定向；
+* `Sema.fieldAccess(task, name)` 回退链：`Task` 自身 → `Header`（`canceling/state` 为 `private` 不参与糖），命中即 `Gep` 重定向；
 * `method` 同理，`task.cancel()` 等可后续经同一回退暴露。
 
 > 定稿：`§13` 三族 + `§14` 单头扁平共同为 `z-architecture-lazy-frame` 的类型基座。
@@ -350,7 +351,7 @@ task.header     // 仍可显式兜底
 
 ## 15. 退化规则：仅指针、`@ptrCast` 显式（定案）
 
-* `*@Task(f) → *@Task(T) → *@Task()` **逐级指针退化**，均 **须 `@ptrCast`** 显式（符合 Zig 显式优于隐式）：`f→T` 依 `header+state` 前缀 `bitcast`（`state` 含 `done/canceled tag`），`T→()` 依 `header+state` 前缀；
+* `*@Task(f) → *@Task(T) → *@Task()` **逐级指针退化**，均 **须 `@ptrCast`** 显式（符合 Zig 显式优于隐式）：`f→T` 依 `header+canceling+state` 前缀 `bitcast`（`state` 含 `done/canceled tag`），`T→()` 依 `header+canceling+state` 前缀；
 * **值类型 `Task` 不允许退化**（切片拷贝语义，避免 `Frame` 被切）；
 * 设计动机：`@spawn` 分配 `@Task(f)`（大小含 `result+frame`），用户 **必须 `@ptrCast` 为 `*@Task(T)` 或 `*@Task()`** 后存入容器（否则与具体 `z_fn` 绑定，失去类型擦除能力）。
 
@@ -358,7 +359,33 @@ task.header     // 仍可显式兜底
 
 ## 16. Task 方法化：`@cancel/@resume` 不作 builtin（定案）
 
-* `task.cancel()` / `task.resume(arg: ResumeArg)` 等 **作为 `@Task()` 的 `method`**（`Sema` 在 `buildTask*` 时为 `Task` 类型合成 `decl` 方法），而非 `@cancel(task)` / `@resume(task)` 独立 builtin，减少 builtin 污染，对齐 `task.canceled` 的扁平访问；
-* `actor` 内 `task.cancel()` 即 `state=.canceled` 后调度（终态，`Debug` 下再 `resume/done` 触发 `tag` 越态 `panic`），`task.resume(arg)` 即 `state=.resuming(arg)` 后 `resume` 分发（`state` 对用户隐藏落脚，仅 `@resume`/`@yield` 配对可见，`@yield` 处 `load resuming` 后原子切 `running`）；
+* `task.cancel()` / `task.resume(arg: ResumeArg)` 等 **作为 `@Task()` 的 `method`**（`Sema` 在 `buildTask*` 时为 `Task` 类型合成 `decl` 方法），而非 `@cancel(task)` / `@resume(task)` 独立 builtin，减少 builtin 污染；
+* `task.cancel()` 语义：`if(canceling) return; canceling=true; task.resume(arg)` 复用 `resuming` 通道唤醒叶 `@yield`，叶侧 `if(@task().canceling)` 自检后协作式清理（可再 `async_cancel→@yield→CQE`），仍 `running` 可被正常 `resume`；
+* `task.resume(arg)` 即 `state=.resuming(arg)` 后 `resume` 分发（`state` 对用户隐藏落脚，仅 `@resume`/`@yield` 配对可见，`@yield` 处 `load resuming` 后原子切 `running`）；
 * `@spawn` 保留 builtin（构造 `@Task(f)` 并 `alloc`），`@yield()` 为 builtin（挂起至调度），`@task()` 为 `actor` 内取首参 `*@Task()` 的 builtin 糖（`frame` 另由 `@frame()` 取 `*@Frame(self)`）。
 * `@cancel/@resume` 外，`@Task()` 方法优先，builtin 仅作语法糖兜底。
+
+---
+
+## 17. 取消语义：协作式 + 编译期强制回卷（定案 2026-09-02）
+
+> 两类取消通用：强制 `kill/pthread_kill` vs 协作式 `cancel→检查点`。`z` 选协作式为主、两段结合，避免强制 `kill` 的资源泄漏/状态损坏，同时消除用户层重复 `if(canceling) return`。（对齐 `~/ztask/README.md` 的同步/异步取消论述）
+
+### 17.1 两段式
+
+* **阶段一 协作**：`task.cancel()` 置 `canceling=true` 后走 `resume` 路径唤醒叶 `@yield`，叶 `if(@task().canceling)` 自行决定同步 `return` 或异步 `async_cancel→@yield→CQE→return`，期间 `state` 仍 `running`，可被正常 `resume`（`CQE` 才能回）。
+* **阶段二 强制**：叶最终 `return` 后，控制流回到 `z_call` 调用方，`z_call` `lower` 展开的尾段强制检查：
+  ```zig
+  // z_call 经 Sema lower 后伪码
+  %r = call actor(task, &frame.child)
+  if (task.canceling) return undefined; // 触发当前帧 defer/errdefer，返回值 poison，上层永不读
+  // 未取消路径续行，读 %r
+  ```
+  不经 `error.Canceled`（避免被 `catch` 吞），由编译器统一插入，省去用户层重复检测与吞错风险。
+* **终态**：沿 `z_call` 链逐帧强制 `return undefined` 直至 `root`，`root` 的 `return undefined` 处判 `canceling` 后 `state=.canceled`（非 `done`）；单层 `root==leaf` 亦同路径（`undefined` 永不拷贝至 `done`）。
+
+### 17.2 禁令：`canceling` 期禁新 `z_call`
+
+* **原因**：`canceling` 期再 `z_call newChild` 会偷换 `leaf` 归属，`newChild return` 后的强制回卷与叶原有清理（`async_cancel→CQE`）时序错位，致二次截断/`defer` 漏调。
+* **实现**：`z_call` `lower` 首条即 `if(task.canceling) unreachable`——`Debug/ReleaseSafe` 触发 `safety panic`，`ReleaseFast` 标 `cold+unreachable` 供 `LLVM` 消掉零成本。`async_cancel` 等非 `z_call` 的 `header` 直发不受限。
+
