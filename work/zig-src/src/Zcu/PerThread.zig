@@ -2937,15 +2937,7 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
         // V82 3a: 帧类型注册表 key = func_index（实例级）；非泛型模板 func
         // 即唯一实例，行为不变。z_fn_user_ret_ty 仍是模板级（body inst）
         // 标记，判 z_fn 身份。
-        const frame_ty_idx = zcu.z_fn_frame_ty.get(@intFromEnum(func_index)) orelse {
-            const fi = zcu.funcInfo(func_index);
-            const is_gen = if (zcu.typeToFunc(Type.fromInterned(fi.ty))) |info| info.is_generic else false;
-            const nav = zcu.intern_pool.getNav(fi.owner_nav);
-            const nav_name = nav.name.toSlice(&zcu.intern_pool);
-            std.debug.print("ZFN-FRAME-MISS func={d} is_generic={} ty={d} zir_body={d} owner_nav={d} nav_name={s} lbrace={d}:{d} \n", .{@intFromEnum(func_index), is_gen, @intFromEnum(fi.ty), @intFromEnum(fi.zir_body_inst), @intFromEnum(fi.owner_nav), nav_name, fi.lbrace_line, fi.lbrace_column});
-            @panic("z_fn frame type missing for instance");
-        };
-        sema.z_frame_ty = Type.fromInterned(frame_ty_idx);
+        sema.z_frame_ty = Type.fromInterned(zcu.z_fn_frame_ty.get(@intFromEnum(func_index)).?);
     } else {
         sema.func_is_z_fn = false;
     }

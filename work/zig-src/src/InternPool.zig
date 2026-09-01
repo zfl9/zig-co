@@ -9545,11 +9545,6 @@ pub fn getFuncInstance(
     tid: Zcu.PerThread.Id,
     arg: GetFuncInstanceKey,
 ) Allocator.Error!Index {
-    if (std.posix.getenv("ZFN_DEBUG_INST") != null and @intFromEnum(arg.generic_owner) == 23070) {
-        std.debug.print("GET-INSTANCE-FOR-GENERICADD generic_owner={d} comptime_len={d} \n", .{@intFromEnum(arg.generic_owner), arg.comptime_args.len});
-        for (arg.comptime_args, 0..) |ca, i| std.debug.print("  ca[{d}]={d}\n", .{i, @intFromEnum(ca)});
-        std.debug.dumpCurrentStackTrace(@returnAddress());
-    }
     if (arg.inferred_error_set)
         return getFuncInstanceIes(ip, gpa, tid, arg);
 
@@ -9675,10 +9670,6 @@ pub fn getFuncInstanceZFn(
         .func = ip.extraFuncInstance(tid, extra.list.*, func_extra_index),
     });
     defer gop.deinit();
-    if (std.posix.getenv("ZFN_DEBUG_INST") != null) {
-        std.debug.print("GET-INSTANCE-ZFN generic_owner={d} comptime_len={d} existing={} \n", .{@intFromEnum(generic_owner), arg.comptime_args.len, gop == .existing});
-        for (arg.comptime_args, 0..) |ca, i| std.debug.print("  ca[{d}]={d}\n", .{i, @intFromEnum(ca)});
-    }
     if (gop == .existing) {
         extra.mutate.len = prev_extra_len;
         return gop.existing;
