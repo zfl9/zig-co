@@ -65,6 +65,10 @@ z_fn_user_ret_ty: std.AutoHashMapUnmanaged(u32, InternPool.Index) = .empty,
 /// the built frame type (@Frame(f)). Populated in `analyzeFnBodyInner`,
 /// consumed by @spawn / z_call analysis.
 z_fn_frame_ty: std.AutoHashMapUnmanaged(u32, InternPool.Index) = .empty,
+/// C1 lazy shell: pendingBuild sentinel — frame type is being built (opaque
+/// placeholder in map), protects against self-recursive children cycle (like
+/// 0.10.1 resolve_loop_type).
+z_fn_frame_pending: std.AutoHashMapUnmanaged(u32, void) = .empty,
 /// For z_fn functions: maps the built frame type (InternPool index) back
 /// to the z_fn function (InternPool index). Populated in `funcCommon` (frame
 /// type synthesis), consumed by `@resume` analysis to find the actor.
@@ -2839,6 +2843,7 @@ pub fn deinit(zcu: *Zcu) void {
         zcu.module_roots.deinit(gpa);
         zcu.z_fn_user_ret_ty.deinit(gpa);
         zcu.z_fn_frame_ty.deinit(gpa);
+        zcu.z_fn_frame_pending.deinit(gpa);
         {
             var it = zcu.z_fn_local_tys.iterator();
             while (it.next()) |entry| gpa.free(entry.value_ptr.*);

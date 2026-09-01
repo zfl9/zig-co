@@ -1553,6 +1553,16 @@ pub fn buildBoundTaskType(sema: *Sema, block: *Block, inst: Zir.Inst.Index, fram
     return buildFieldStruct(sema, block, inst, "ztask_bound", &names, &tys, std.builtin.Type.ContainerLayout.@"extern");
 }
 
+/// C1 lazy shell: getZFnFrameType(instance) — hit 即返，未命中返回 null，
+/// pending sentinel（自递归环）返回 null 防无限递归（调用方给出诊断）。
+/// 后续 C2 将在未命中时创建 opaque 占位并在 @sizeOf 时触发 build。
+pub fn getZFnFrameType(sema: *Sema, func_index: InternPool.Index) ?InternPool.Index {
+    const zcu = sema.pt.zcu;
+    const key = @intFromEnum(func_index);
+    if (zcu.z_fn_frame_pending.contains(key)) return null;
+    return zcu.z_fn_frame_ty.get(key);
+}
+
 /// z_fn: 循环头段刷新预扫描上下文（zirLoop 用）：找挂起指令
 /// （suspend_block=@yield / call=z_call 等）。
 const ZLoopSuspendScan = struct {
@@ -1914,7 +1924,6 @@ fn scanZCallTargets(
         ) CompileError!void {
             _ = depth;
             const block2 = ctx2.block;
-            const zcu2 = ctx2.zcu;
             const ip2 = ctx2.ip;
             const tag = sema2.code.instructions.items(.tag)[@intFromEnum(zinst)];
             if (tag != .call) return;
@@ -1958,7 +1967,8 @@ fn scanZCallTargets(
             // 将内嵌自身帧 = 无限递归类型。这里给出专门诊断（比通用
             // "dependency loop detected" 精确）；间接环（A→B→A）仍由通用
             // 循环依赖检测兜底。
-            const frame_ty_idx = zcu2.z_fn_frame_ty.get(@intFromEnum(func_idx)) orelse
+            // C1 lazy shell: via getZFnFrameType（含 pending 哨兵）
+            const frame_ty_idx = sema2.getZFnFrameType(func_idx) orelse
                 return sema2.fail(block2, block2.nodeOffset(inst_data.src_node),
                     "z_call target is a normal function, not a task function (z_fn); declare it as 'z_fn' to call it with z_call", .{});
             try ctx2.result.append(sema2.gpa, frame_ty_idx);
@@ -2315,7 +2325,7 @@ fn zCallResultTy(sema: *Sema, block: *Block, alloc_zir: Zir.Inst.Index, vinst: Z
         else => return null,
     }
     const func_idx = func_val.toIntern();
-    const callee_frame_ty_idx = zcu.z_fn_frame_ty.get(@intFromEnum(func_idx)) orelse return null;
+    const callee_frame_ty_idx = sema.getZFnFrameType(func_idx) orelse return null;
     const callee_frame_ty = Type.fromInterned(callee_frame_ty_idx);
     callee_frame_ty.resolveLayout(pt) catch return null;
     const callee_struct = zcu.typeToStruct(callee_frame_ty).?;
@@ -3042,8 +3052,8 @@ fn scanZCallPromotions(
         // The z_call expression's type is the *user* return type of the
         // callee z_fn (the actor signature's return type is the u8 yield
         // signal). It is the frame's `result` field type.
-        // V82 3a: key 改 func_index（实例级）
-        const callee_frame_ty_idx = zcu.z_fn_frame_ty.get(@intFromEnum(func_idx)) orelse
+        // V82 3a: key 改 func_index（实例级） C1 lazy shell
+        const callee_frame_ty_idx = sema.getZFnFrameType(func_idx) orelse
             return sema.fail(block, block.nodeOffset(inst_data.src_node),
                 "z_call target is a normal function, not a task function (z_fn); declare it as 'z_fn' to call it with z_call", .{});
         const callee_frame_ty = Type.fromInterned(callee_frame_ty_idx);
@@ -12103,6 +12113,9 @@ fn zSpawnInstantiateGenericZFn(
     } else if (std.posix.getenv("ZFN_DEBUG_RET") != null) {
         std.debug.print("ZFN-RET keep {d} non-poison\n", .{z_user_ret_ty_ip});
     }
+    // C1 pendingBuild 哨兵：实例帧构建期间标记
+    try zcu.z_fn_frame_pending.put(gpa, @intFromEnum(func_instance), {});
+    defer _ = zcu.z_fn_frame_pending.remove(@intFromEnum(func_instance));
     const child_frame_tys = try scanZCallTargets(sema, &synth_block, tpl_body_inst);
     defer gpa.free(child_frame_tys);
     const local_tys = try scanZFnLocals(sema, &synth_block, tpl_body_inst);
@@ -12196,11 +12209,11 @@ fn zirZSpawn(
     // body（模板 body 永不分析——帧/槽信息都在实例上）。
     const args_body: []const Zir.Inst.Index = @ptrCast(sema.code.extra[extra.end..]);
     var target_func_idx = func_idx;
-    if (zcu.z_fn_frame_ty.get(@intFromEnum(func_idx)) == null) {
+    if (sema.getZFnFrameType(func_idx) == null) {
         target_func_idx = try sema.zSpawnInstantiateGenericZFn(block, inst, call_src, func_idx, args_body, args_len);
     }
     try zcu.ensureFuncBodyAnalysisQueued(target_func_idx);
-    const frame_ty_idx = zcu.z_fn_frame_ty.get(@intFromEnum(target_func_idx)) orelse
+    const frame_ty_idx = sema.getZFnFrameType(target_func_idx) orelse
         return sema.fail(block, target_src, "@spawn target is a normal function, not a task function (z_fn); declare it as 'z_fn' to make it spawnable", .{});
     const frame_ty = Type.fromInterned(frame_ty_idx);
     try frame_ty.resolveLayout(pt);
@@ -12514,7 +12527,7 @@ fn zirZCall(
     // symtab 空名符号 assert 崩）。幂等（内部 func_body_analysis_queued
     // 去重），重复调用安全。
     try zcu.ensureFuncBodyAnalysisQueued(func_idx);
-    const child_frame_ty_idx = zcu.z_fn_frame_ty.get(@intFromEnum(func_idx)) orelse
+    const child_frame_ty_idx = sema.getZFnFrameType(func_idx) orelse
         return sema.fail(block, callee_src, "z_call target is a normal function, not a task function (z_fn); declare it as 'z_fn' to call it with z_call", .{});
     const child_frame_ty = Type.fromInterned(child_frame_ty_idx);
 
@@ -15547,6 +15560,9 @@ fn funcCommon(
         // spawn/z_call 排队的是实例 body）。非泛型 z_fn 声明期合成不变。
         if (is_z_fn) {
             if (!is_generic) {
+            // C1 pendingBuild 哨兵：帧构建期间标记，防止自递归 children 环
+            try zcu.z_fn_frame_pending.put(gpa, @intFromEnum(func_index), {});
+            defer _ = zcu.z_fn_frame_pending.remove(@intFromEnum(func_index));
             const z_user_ret = z_user_ret_ty.toIntern();
             // V82 3a: 注册表 key 从 fn_tracked（body inst，泛型实例与模板
             // 共享）改为 func_index（实例级）——非泛型 1:1 行为不变；泛型
