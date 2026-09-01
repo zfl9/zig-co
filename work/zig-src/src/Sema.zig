@@ -62,7 +62,7 @@ func_index: InternPool.Index,
 /// Whether the type of func_index has a calling convention of `.naked`.
 func_is_naked: bool,
 /// z_fn (actor) state: this function is a z_fn, the frame pointer (the `self`
-/// parameter) and the synthesized frame type.
+/// parameter) and the built frame type.
 func_is_z_fn: bool = false,
 /// z_fn: the ZIR storage identity of the z_fn's own file (bytes.ptr of the
 /// ZIR instruction list), captured at analysis start. Comptime/generic
@@ -194,7 +194,7 @@ z_index_ptr: Air.Inst.Ref = .none,
 /// 闭包分四层（每层对应独立 helper 族）：
 ///   [决策层] 预扫描（分析前）：scanZFnLocals/scanZCallPromotions/
 ///            scanZCallTargets → locals（含提升结果尾部追加）/children 槽
-///            清单 → synthesizeZFnFrameType 一次性合成帧（extern 固定布局）
+///            清单 → buildZFnFrameType 一次性合成帧（extern 固定布局）
 ///   [登记层] 分析期：zPromoteZCallResult（zirZCall 9b，提升 z_call 结果
 ///            store→槽→登记）/ zRegisterFrameLoadReload（zirLoad，帧槽读）
 ///   [边界层] 每个 resume label 后：zReloadZCallResults 主循环（重派生槽
@@ -1278,7 +1278,7 @@ pub fn analyzeFnBody(
 }
 
 /// Synthesize a reified struct type with the given fields.
-fn synthesizeFieldStruct(
+fn buildFieldStruct(
     sema: *Sema,
     block: *Block,
     inst: Zir.Inst.Index,
@@ -1300,7 +1300,7 @@ fn synthesizeFieldStruct(
     // Use the containing declaration inst as the reified key (not the func inst):
     // Zcu.LazySrcLoc.resolveBaseNode only handles declaration/struct_init/reify
     // etc.; using the func_fancy inst would panic (`reached unreachable code`)
-    // when reporting errors on the synthesized frame type (e.g. "no field named
+    // when reporting errors on the built frame type (e.g. "no field named
     // 'done'" for the not-yet-injected frame methods).
     const tracked_inst = block.src_base_inst;
 
@@ -1341,7 +1341,7 @@ fn synthesizeFieldStruct(
             try zcu.comp.queueJob(.{ .resolve_type_fully = wip.index });
             codegen_type: {
                 if (block.ownerModule().strip) break :codegen_type;
-                // 坑 18: synthesized types never get a .link_type job from the
+                // 坑 18: built types never get a .link_type job from the
                 // normal struct_decl path, so DWARF leaves the debug_info entry
                 // empty -> "missing dwarf relocation target" panic on Debug builds.
                 // Emit the type like a declared one.
@@ -1360,7 +1360,7 @@ fn synthesizeFieldStruct(
 /// Used for the frame's `children` slot: z_call sites are strictly serial,
 /// so at most one child frame is live at a time — a union (max size) is
 /// always safe and shrinks the frame versus a struct (sum of sizes).
-fn synthesizeFieldUnion(
+fn buildFieldUnion(
     sema: *Sema,
     block: *Block,
     inst: Zir.Inst.Index,
@@ -1434,7 +1434,7 @@ fn synthesizeFieldUnion(
             try zcu.comp.queueJob(.{ .resolve_type_fully = wip.index });
             codegen_type: {
                 if (block.ownerModule().strip) break :codegen_type;
-                // 坑 18: synthesized types never get a .link_type job from the
+                // 坑 18: built types never get a .link_type job from the
                 // normal union_decl path; DWARF would be left incomplete.
                 zcu.comp.link_prog_node.increaseEstimatedTotalItems(1);
                 try zcu.comp.queueJob(.{ .link_type = wip.index });
@@ -1458,7 +1458,7 @@ fn synthesizeFieldUnion(
 /// }
 /// ```
 /// The `self` parameter (index 0, `*anyopaque`) is skipped.
-pub fn synthesizeZFnFrameType(
+pub fn buildZFnFrameType(
     sema: *Sema,
     block: *Block,
     inst: Zir.Inst.Index,
@@ -1482,14 +1482,14 @@ pub fn synthesizeZFnFrameType(
         combined_names[local_tys.len + j] = try std.fmt.allocPrint(sema.arena, "l{d}", .{local_tys.len + j});
         combined_tys[local_tys.len + j] = ty;
     }
-    const locals_ty = try synthesizeFieldStruct(sema, block, inst, "zframe_locals", combined_names, combined_tys, .auto);
+    const locals_ty = try buildFieldStruct(sema, block, inst, "zframe_locals", combined_names, combined_tys, .auto);
 
     // params: struct { p0: T0, p1: T1, ... }
     const param_names = try sema.arena.alloc([]const u8, param_tys.len);
     for (param_names, 0..) |*name, i| {
         name.* = try std.fmt.allocPrint(sema.arena, "p{d}", .{i});
     }
-    const params_ty = try synthesizeFieldStruct(sema, block, inst, "zframe_params", param_names, param_tys, .auto);
+    const params_ty = try buildFieldStruct(sema, block, inst, "zframe_params", param_names, param_tys, .auto);
 
     // children: union { c0: F0, c1: F1, ... } — one slot per z_call target.
     // z_call sites are strictly serial (no nesting/overlap), so at most one
@@ -1499,7 +1499,7 @@ pub fn synthesizeZFnFrameType(
     for (child_names, 0..) |*name, i| {
         name.* = try std.fmt.allocPrint(sema.arena, "c{d}", .{i});
     }
-    const children_ty = try synthesizeFieldUnion(sema, block, inst, "zframe_children", child_names, child_frame_tys);
+    const children_ty = try buildFieldUnion(sema, block, inst, "zframe_children", child_names, child_frame_tys);
 
     // frame: struct { index, params, locals, children, result }
     // M2：z_results 字段已并入 locals（提升结果槽追加在局部变量槽尾部）。
@@ -1509,48 +1509,48 @@ pub fn synthesizeZFnFrameType(
     const index_ty = Type.usize.toIntern();
     const frame_field_names = [_][]const u8{ "index", "params", "locals", "children", "result" };
     const frame_field_tys = [_]InternPool.Index{ index_ty, params_ty, locals_ty, children_ty, user_ret_ty };
-    return synthesizeFieldStruct(sema, block, inst, "zframe", &frame_field_names, &frame_field_tys, std.builtin.Type.ContainerLayout.@"extern");
+    return buildFieldStruct(sema, block, inst, "zframe", &frame_field_names, &frame_field_tys, std.builtin.Type.ContainerLayout.@"extern");
 }
 
-/// 合成 TaskHeader 类型（全局单例，synthesizeFieldStruct hash 去重）：
+/// 合成 TaskHeader 类型（全局单例，buildFieldStruct hash 去重）：
 /// extern struct { canceled: bool, root_frame_ptr: *anyopaque, actor_ptr: *const anyopaque }
 /// TCB 起步字段集：canceled 供 @cancel/@task() 协作取消；root_frame_ptr 与
 /// actor_ptr 让 @resume 对擦除句柄 *@Task() 直接重入（运行时多态，无需编译期反查）。
-pub fn synthesizeTaskHeaderType(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!InternPool.Index {
+pub fn buildTaskHeaderType(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!InternPool.Index {
     const pt = sema.pt;
     const op_ptr = (try pt.singleMutPtrType(Type.anyopaque)).toIntern();
     const c_op_ptr = (try pt.singleConstPtrType(Type.anyopaque)).toIntern();
     const names = [_][]const u8{ "canceled", "root_frame_ptr", "actor_ptr" };
     const tys = [_]InternPool.Index{ Type.bool.toIntern(), op_ptr, c_op_ptr };
-    return synthesizeFieldStruct(sema, block, inst, "ztask_header", &names, &tys, std.builtin.Type.ContainerLayout.@"extern");
+    return buildFieldStruct(sema, block, inst, "ztask_header", &names, &tys, std.builtin.Type.ContainerLayout.@"extern");
 }
 
 /// 合成擦除 Task 类型 @Task(): struct { header: TaskHeader }（全局单例）。
-pub fn synthesizeAnyTaskType(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!InternPool.Index {
+pub fn buildAnyTaskType(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!InternPool.Index {
     const header_ty = try sema.taskHeaderTy(block, inst);
     const names = [_][]const u8{"header"};
     const tys = [_]InternPool.Index{header_ty};
-    return synthesizeFieldStruct(sema, block, inst, "ztask_any", &names, &tys, .auto);
+    return buildFieldStruct(sema, block, inst, "ztask_any", &names, &tys, .auto);
 }
 
-/// TaskHeader 类型获取（全局单例）：synthesizeFieldStruct 的去重 key 含
+/// TaskHeader 类型获取（全局单例）：buildFieldStruct 的去重 key 含
 /// zir_index（per-decl），直接重复合成会在不同 decl 得到不同类型、破坏
 /// *@Task(f)→*@Task() 的前缀位兼容——必须经 Zcu 级缓存单例化。
 pub fn taskHeaderTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!InternPool.Index {
     const zcu = sema.pt.zcu;
     if (zcu.z_task_header_ty) |ty| return ty;
-    const ty = try synthesizeTaskHeaderType(sema, block, inst);
+    const ty = try buildTaskHeaderType(sema, block, inst);
     zcu.z_task_header_ty = ty;
     return ty;
 }
 
 /// 合成绑定 Task 类型 @Task(f): extern struct { header: TaskHeader, root_frame: Frame(f) }
 /// header@0 前缀位兼容 *@Task(f) → *@Task() 单向协变（值级别不转换）。
-pub fn synthesizeBoundTaskType(sema: *Sema, block: *Block, inst: Zir.Inst.Index, frame_ty: InternPool.Index) CompileError!InternPool.Index {
+pub fn buildBoundTaskType(sema: *Sema, block: *Block, inst: Zir.Inst.Index, frame_ty: InternPool.Index) CompileError!InternPool.Index {
     const header_ty = try sema.taskHeaderTy(block, inst);
     const names = [_][]const u8{ "header", "root_frame" };
     const tys = [_]InternPool.Index{ header_ty, frame_ty };
-    return synthesizeFieldStruct(sema, block, inst, "ztask_bound", &names, &tys, std.builtin.Type.ContainerLayout.@"extern");
+    return buildFieldStruct(sema, block, inst, "ztask_bound", &names, &tys, std.builtin.Type.ContainerLayout.@"extern");
 }
 
 /// z_fn: 循环头段刷新预扫描上下文（zirLoop 用）：找挂起指令
@@ -12052,7 +12052,7 @@ fn zSpawnInstantiateGenericZFn(
         }
     }
 
-    // 4. 实例帧合成——声明期同款序列（scan 三件套 + synthesize + 注册表），
+    // 4. 实例帧合成——声明期同款序列（scan 三件套 + build + 注册表），
     //    全部在实例上下文执行（comptime args 可解析）。z_call 泛型目标
     //    暂不支持（scanZCallTargets 内查帧 miss 会友好 fail）。
     const z_user_ret_ty_ip = zcu.z_fn_user_ret_ty.get(@intFromEnum(tpl_info.zir_body_inst)) orelse {
@@ -12121,7 +12121,7 @@ fn zSpawnInstantiateGenericZFn(
         try zcu.z_fn_snapshot_reads.put(gpa, @intFromEnum(func_instance), smap);
     }
     try zcu.z_fn_user_param_tys.put(gpa, @intFromEnum(func_instance), user_param_tys);
-    const frame_ty = try synthesizeZFnFrameType(
+    const frame_ty = try buildZFnFrameType(
         sema,
         &synth_block,
         tpl_body_inst,
@@ -12135,11 +12135,11 @@ fn zSpawnInstantiateGenericZFn(
     // 反查表：@resume 从帧类型找 actor（实例 func——重入无需再提供
     // comptime 参数，已固化在实例里）。
     try zcu.z_fn_frame_func.put(gpa, frame_ty, func_instance);
-    const bound_task_ty = try synthesizeBoundTaskType(sema, &synth_block, tpl_body_inst, frame_ty);
+    const bound_task_ty = try buildBoundTaskType(sema, &synth_block, tpl_body_inst, frame_ty);
     try zcu.z_bound_task_tys.put(gpa, bound_task_ty, {});
     try zcu.z_fn_task_tys.put(gpa, @intFromEnum(func_instance), bound_task_ty);
     if (zcu.z_any_task_ty == null) {
-        zcu.z_any_task_ty = try synthesizeAnyTaskType(sema, &synth_block, tpl_body_inst);
+        zcu.z_any_task_ty = try buildAnyTaskType(sema, &synth_block, tpl_body_inst);
     }
 
     return func_instance;
@@ -12150,7 +12150,7 @@ fn zSpawnInstantiateGenericZFn(
 /// Returns error{OutOfMemory}!*Task (a stable heap pointer — the frame is
 /// born at its permanent address and never copied).
 ///
-/// The frame is a plain synthesized struct (@Frame(f)); the callee's `self`
+/// The frame is a plain built struct (@Frame(f)); the callee's `self`
 /// parameter (a `*anyopaque` in the ZIR-level signature) receives a pointer to
 /// it. Arguments are evaluated exactly once and stored into the frame's
 /// `params` slot (parameter promotion), then passed to the actor call.
@@ -12206,7 +12206,7 @@ fn zirZSpawn(
     try frame_ty.resolveLayout(pt);
 
     // M1: 绑定 Task 类型 @Task(f) 从声明期注册表取（funcCommon 合成后 put）。
-    // 不能在此重复合成：synthesizeFieldStruct 的去重 key 含 per-decl
+    // 不能在此重复合成：buildFieldStruct 的去重 key 含 per-decl
     // zir_index，spawn 所在 decl 与被调 z_fn 声明不同时会合成出**不同类型**
     // （*@resume 的 isSynthesizedTaskPtrChild 识别失败 → "expects a task
     // handle" 误报；且 header 类型分裂破坏前缀位兼容）。@spawn 分配并返回
@@ -12393,9 +12393,9 @@ fn zirZSpawn(
     try else_block.instructions.append(gpa, frame_opaque_bit2);
 
     // Comptime-only args (e.g. `comptime T: type`) have no runtime slot in
-    // frame.params (synthesizeZFnFrameType filters them; a `type` slot is
+    // frame.params (buildZFnFrameType filters them; a `type` slot is
     // un-layoutable). A *regular* comptime arg keeps its slot. The slot
-    // numbering (runtime-only count) matches synthesize and every reload
+    // numbering (runtime-only count) matches build and every reload
     // consumer.
     // R5 修复：comptime 值参数（如 comptime times: u32）无帧槽（与 type 同理），
     // 此前仅判断 param_ty.comptimeOnlySema（仅覆盖 type），导致 comptime u32
@@ -12568,7 +12568,7 @@ fn zirZCall(
     const child_params_ty = sema.typeOf(child_params_ptr).childType(zcu);
     // Comptime-only args have no runtime slot; layoutable args are stored
     // once here. (z_fn 目前拒绝一切 comptime 参数，此分支实际不触发。) Slot
-    // numbering counts layoutable params only — matches synthesize and the
+    // numbering counts layoutable params only — matches build and the
     // actor body's slot reads.
     var param_slot: u32 = 0;
     for (0..args_len) |arg_index| {
@@ -15538,7 +15538,7 @@ fn funcCommon(
             .rbrace_column = @as(u16, @truncate(src_locs.columns >> 16)),
         });
 
-        // z_fn: synthesize the frame type now (declaration analysis time), so
+        // z_fn: build the frame type now (declaration analysis time), so
         // that @spawn / z_call can look it up when analyzing calls.
         // V82 3b: 泛型/comptime z_fn 的帧合成推迟到 spawn 点实例化
         // （zInstantiateGenericZFn——comptime 实参从 spawn args 提取固化，
@@ -15556,7 +15556,7 @@ fn funcCommon(
             // callee here triggers the child's own declaration analysis (and
             // therefore its frame type synthesis), which the slot needs.
             const child_frame_tys = try scanZCallTargets(sema, block, func_inst);
-            defer gpa.free(child_frame_tys); // consumed by synthesizeZFnFrameType (copies into the children union)
+            defer gpa.free(child_frame_tys); // consumed by buildZFnFrameType (copies into the children union)
             const local_tys = try scanZFnLocals(sema, block, func_inst);
             try zcu.z_fn_local_tys.put(gpa, @intFromEnum(func_index), local_tys);
             const promotions = try scanZCallPromotions(sema, block, func_inst);
@@ -15599,7 +15599,7 @@ fn funcCommon(
                 user_param_tys[user_param_n] = p_ty;
                 user_param_n += 1;
             }
-            const frame_ty = try synthesizeZFnFrameType(
+            const frame_ty = try buildZFnFrameType(
                 sema,
                 block,
                 func_inst,
@@ -15615,14 +15615,14 @@ fn funcCommon(
             try zcu.z_fn_frame_func.put(gpa, frame_ty, func_index);
             // M1: 合成绑定 Task 类型 @Task(f) 并注册（field 重定向识别用）；
             // 存入 fn_tracked 注册表——@spawn 处从这里取同一实例
-            // （synthesizeFieldStruct 去重 key 含 per-decl zir_index，跨 decl
+            // （buildFieldStruct 去重 key 含 per-decl zir_index，跨 decl
             // 重复合成会得到不同类型、破坏 *@Task(f)→*@Task() 位兼容）。
             // 顺带懒初始化全局擦除类型 @Task() 与 TaskHeader 单例。
-            const bound_task_ty = try synthesizeBoundTaskType(sema, block, func_inst, frame_ty);
+            const bound_task_ty = try buildBoundTaskType(sema, block, func_inst, frame_ty);
             try zcu.z_bound_task_tys.put(gpa, bound_task_ty, {});
             try zcu.z_fn_task_tys.put(gpa, @intFromEnum(func_index), bound_task_ty);
             if (zcu.z_any_task_ty == null) {
-                zcu.z_any_task_ty = try synthesizeAnyTaskType(sema, block, func_inst);
+                zcu.z_any_task_ty = try buildAnyTaskType(sema, block, func_inst);
             }
             } // if (!is_generic) — V82 3b 泛型模板跳过声明期合成
         }
@@ -27183,7 +27183,7 @@ fn zirZTask(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     // z_call 一路传递）。返回擦除形态 *@Task()——.canceled 经字段重定向
     // 落到 header.canceled。
     const any_task_ty_idx = zcu.z_any_task_ty orelse blk: {
-        const ty = try synthesizeAnyTaskType(sema, block, inst);
+        const ty = try buildAnyTaskType(sema, block, inst);
         zcu.z_any_task_ty = ty;
         break :blk ty;
     };

@@ -62,10 +62,10 @@ comp: *Compilation,
 /// `u8` instead). Populated in `zirFuncFancy`, consumed in `analyzeFnBodyInner`.
 z_fn_user_ret_ty: std.AutoHashMapUnmanaged(u32, InternPool.Index) = .empty,
 /// For z_fn functions: maps the `func_fancy` ZIR instruction index (as u32) to
-/// the synthesized frame type (@Frame(f)). Populated in `analyzeFnBodyInner`,
+/// the built frame type (@Frame(f)). Populated in `analyzeFnBodyInner`,
 /// consumed by @spawn / z_call analysis.
 z_fn_frame_ty: std.AutoHashMapUnmanaged(u32, InternPool.Index) = .empty,
-/// For z_fn functions: maps the synthesized frame type (InternPool index) back
+/// For z_fn functions: maps the built frame type (InternPool index) back
 /// to the z_fn function (InternPool index). Populated in `funcCommon` (frame
 /// type synthesis), consumed by `@resume` analysis to find the actor.
 z_fn_frame_func: std.AutoHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
@@ -75,7 +75,7 @@ z_fn_frame_func: std.AutoHashMapUnmanaged(InternPool.Index, InternPool.Index) = 
 z_fn_local_tys: std.AutoHashMapUnmanaged(u32, []const InternPool.Index) = .empty,
 /// func_tracked -> promoted z_call result types (M2: 存于 frame.locals 的
 /// 尾部追加槽 l{n_locals+j}；原独立 z_results 槽已并入 locals).
-/// Set at declaration analysis, consumed by synthesizeZFnFrameType.
+/// Set at declaration analysis, consumed by buildZFnFrameType.
 z_fn_promoted_tys: std.AutoHashMapUnmanaged(u32, []const InternPool.Index) = .empty,
 /// func_tracked -> 普通 const-call 提升表（ZIR call inst -> 尾部提升槽序号 pj）。
 z_fn_promoted_calls: std.AutoHashMapUnmanaged(u32, std.AutoHashMapUnmanaged(u32, u32)) = .empty,
@@ -92,7 +92,7 @@ z_fn_user_param_tys: std.AutoHashMapUnmanaged(u32, []const InternPool.Index) = .
 /// 合成擦除 Task 类型 @Task() 的 InternPool index（全局单例，懒初始化；
 /// null = 本 ZCU 未用到）。
 z_any_task_ty: ?InternPool.Index = null,
-/// TaskHeader 类型（全局单例，懒初始化）。synthesizeFieldStruct 的去重 key
+/// TaskHeader 类型（全局单例，懒初始化）。buildFieldStruct 的去重 key
 /// 含 per-decl zir_index，直接重复合成会在不同 decl 得到不同类型、破坏
 /// *@Task(f)→*@Task() 前缀位兼容——必须单例化。
 z_task_header_ty: ?InternPool.Index = null,
@@ -103,7 +103,7 @@ z_fn_task_tys: std.AutoHashMapUnmanaged(u32, InternPool.Index) = .empty,
 /// field 访问重定向识别（.canceled/.result）。
 z_bound_task_tys: std.AutoHashMapUnmanaged(InternPool.Index, void) = .empty,
 /// The builtin `Event` type (union(enum){ none, canceled }) returned by
-/// `z_yield` expressions. Lazily synthesized on first use; `none` if unused.
+/// `z_yield` expressions. Lazily built on first use; `none` if unused.
 /// If the ZCU is emitting an LLVM object (i.e. we are using the LLVM backend), then this is the
 /// `LlvmObject` we are emitting to.
 llvm_object: ?LlvmObject.Ptr,
