@@ -299,7 +299,22 @@ Error resolve_async_frame(g, frame_type) {
 * `pendingBuild` 哨兵同 `0.10.1 resolve_loop_type` 防 `Frame` 自递归环；
 * `@Task/@Frame` 类型解析亦二段式：`get` 壳不触 `SizeKnown`，仅 `@sizeOf`/`type_resolve(SizeKnown)` 触发 `build`，故 `lazy` 不引入新增循环依赖。
 
-### 13.4 开放点
+### 13.4 体裁二分：`compositor` vs `leaf`（定案 2026-09-02，硬约束）
+
+* **定义**：`z_fn` 体**二选一**，`Sema` 编译期强制检查，混用即 `error: z_fn cannot mix z_call and @yield; split into compositor and leaf`：
+  * `compositor z_fn`：体**仅含 `z_call`**（可含普通控制流/计算，但无 `@yield`）——纯编排，帧仅 `children`，`yield` 能力由子叶透传
+  * `leaf z_fn`：体**唯一 `@yield()`**（文本上一个，运行期在 `while(true){ const arg:ResumeArg = @yield(); ... }` 事件循环中反复触发）——纯事件循环，帧仅 `locals` 无 `children`
+* **等价改写**：需“先 `@yield` 再 `z_call`”时，将裸 `@yield()` 包装为 `leaf` 再 `z_call` 该叶，语义等价：
+  ```zig
+  // 禁止的混合
+  z_fn mixed() void { const a = @yield(); z_call foo(a); }
+  // 合法拆分
+  z_fn yieldLeaf() ResumeArg { return @yield(); }
+  z_fn mixed() void { const a = z_call yieldLeaf(); z_call foo(a); }
+  ```
+* **收益**：`leaf` 归属唯一，`§17` 的 `canceling` 禁新 `z_call` 无需判层级；帧合成极简 `compositor→state+children / leaf→state+locals` 二路径，无 `locals+children` 交织的 `largest` 复用；心智模型清晰，`defer` 分层与取消上卷天然对齐。
+
+### 13.5 开放点
 
 * `index` 后续可 `u32` 相对化；
 
