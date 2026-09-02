@@ -3,12 +3,12 @@
 每个文件是一个已定位/待修 bug 的最小复现。修复并验证后：转正 `tests/`
 （带严格断言）并从本目录移除。
 
-## 当前状态（2026-09-03 V84 修后复测，run-bug.sh）：**6 文件在账**
+## 当前状态（2026-09-03 V84 修后复测，run-bug.sh）：**4 文件在账**
 
 > 复测工具：`bash work/run-bug.sh [kw]`（复刻 run-probe 四态，扫本目录）。
-> 2026-09-03 复测：2 CRASH（errunion 泛型）已修转正 → 0；2 文件（cancel-\
-> comptime-cond / stress）实为**测试断言错**（行为正确，待修正断言转正）；
-> 剩余真 bug 4：inlinefor / mixed / zcall-generic ×2。
+> 2026-09-03 进展：2 CRASH（errunion 泛型）V84 修转正；cancel-comptime-cond
+> 与 stress 实测为**测试断言错**（行为正确，修正断言转正）；
+> 剩余：真 bug 2（inlinefor / mixed）+ z_call 泛型 2（reject）。
 
 ### 在账（2026-09-03 状态 + 定位更新）
 - **inlinefor-yield-comptime-var-cross**（P2 A3）→ `RUNFAIL` 错值：实际
@@ -23,15 +23,11 @@
   normal function`——z_call 泛型（anytype）未支持，与 @spawn 不对等。
 - **zcall-generic-comptime-cross**（P4b）→ `REJECT` 同上（comptime 泛型）。
 
-### 测试断言错（行为正确，非 bug——待修正断言转正）
-- **cancel-comptime-cond-cross**：实际 r1=11/r2=22（want 写 1/2 错——
-  忽略 yield 后 `v += 10/20`）。代码语义：true 分支 v=1+10=11、false 分支
-  v=2+20=22。**行为正确，断言 want 应 11/22**。
-- **stress-yield-zcall-mix-cross**：实际 31（want 5 错——误以为 leaf 每
-  次 +1 从 0 到 5；实际 s 作为参数传 leaf(s)=s+1，指数增长 0→1→3→7→
-  15→31）。**行为正确，断言 want 应 31**。
-
 ### 最近出账
+- **cancel-comptime-cond-cross / stress-yield-zcall-mix-cross**（2026-09-03
+  勘误）：非 bug——测试断言 want 写错。cancel：实际 11/22（want 1/2 忽略
+  了 yield 后 +=）；stress：实际 31（want 5 误以为 leaf 固定 +1，实际
+  leaf(s)=s+1 指数增长）。修正断言转正 tests/。
 - **zfn-errunion-anytype-cross / zfn-errunion-comptime-type-cross**（V84）：
   根因：泛型模板声明期 `ret_ty=generic_poison`（`!T` + anytype/comptime
   联动）→ `zirFuncFancy` z_user_ret_ty 分支对 poison 调 zigTypeTag →
