@@ -1,6 +1,7 @@
 # C2 Phase D 根治设计：探测数据 Zcu 级统一 + 泛型实例探测趟（2026-09-02）
 
-> 状态：设计中（Step 1 未开始）。分支 z-architecture-lazy-frame，基线 325/3。
+> 状态：**完成（328/0）**。Step 1 (03cb42a6) + Step 2 (faa76469) 已提交。
+> 分支 z-architecture-lazy-frame，矩阵 328 pass / 0 fail / 0 crash。
 > 相关：`2026-09-02-C2-handoff-v3.md`、`2026-09-02-C2-impl-handoff.md`
 
 ## 问题本质（3 失败测试根因，已实证）
@@ -31,7 +32,8 @@
 泛型实例的探测（若在 spawn 点）与正式趟（PerThread）跨函数 → **必须 Zcu 级，
 键 = func_index**。
 
-### Step 1：探测数据迁 Zcu（非泛型等价改造，行为不变）
+### Step 1：探测数据迁 Zcu（✅ 03cb42a6，325/3 无回归）
+已完成。新 Zcu 表 + helper + scan func_key 参数化 + PerThread 清理/读取改造。
 新 Zcu 表（deinit 释放嵌套）：
 1. `z_fn_probe_locals: AutoHashMap(u32 func, ArrayListUnmanaged(InternPool.Index))`
    —— 探测趟按分析序累计的帧槽候选类型（原 Sema.z_local_tys_tmp）。
@@ -84,8 +86,16 @@ spawn 点实例化后、建帧前跑探测趟（仿 PerThread 3059-3150 同构�
   （scan 占位填的 indices）——占位帧 promotions 须先填（现状 scan 全建）。
 - 成功判据：3 测试绿；全量 328/0。
 
+### Step 2：泛型实例同步探测趟（✅ faa76469，328/0）
+已完成。zSpawnInstantiateGenericZFn：scan 占位帧（空 locals）→ 新私有函数
+zProbeGenericZFnInstance（独立 Sema 探测，comptime binds 从 synth_map 提取）
+→ 探测收集写 Zcu 表（func_instance 键）→ 过滤重建真帧 + 重 scan promotions
+覆盖注册表 → 后续 task 类型基于真帧。
+
 ### Step 3（后续/Phase E 范畴）
 - 泛型路径 scan 猜型 fallback 保留（miss 兜底）——Phase E 随猜型家族删。
+- 两份探测实现（PerThread 内联 vs Sema zProbeGenericZFnInstance）结构同构，
+  可考虑日后抽取公共驱动（不紧急——各绑各的上下文形态）。
 - 文档更新 + 术语改名（lift→frame-spill）并入。
 
 ## 纪律
