@@ -166,6 +166,18 @@ z_frame_slot_ptrs: std.AutoHashMapUnmanaged(Air.Inst.Ref, void) = .empty,
 z_local_count: u32 = 0,
 /// C2: Air 后扫真实 locals 类型（comptime 已过滤），供 PerThread 建帧
 z_local_tys_tmp: std.ArrayListUnmanaged(InternPool.Index) = .empty,
+/// C2 (probe 两趟): 探测趟 resolve_inferred_alloc 点登记的“推断 alloc ZIR
+/// inst → 帧槽号”映射——正式趟 zirAllocInferred 在 alloc 点查表决定 lift
+/// （推断 alloc 的类型在 resolve 点才知，alloc 点无法实时计数取槽）。
+/// 探测趟结束后从 sema_probe 转移给主 sema；非 pending 分析恒空。
+z_probe_inferred_map: std.AutoHashMapUnmanaged(u32, u32) = .empty,
+/// C2 (probe 两趟): 探测趟登记的“ZIR alloc inst → 最终类型”全量映射
+/// （显式+推断；推断在 resolve 点，显式在 alloc 点）。供正式趟前声明期
+/// scan（scanZCallPromotions 快照链类型推导）查 Air-concrete 真相——
+/// 匿名 struct 等 init 形态旧猜型（zStaticInitTy/zInferredLiftTy）解不出，
+/// 但探测趟 analyzeFnBody 已拿到具体类型。探测趟结束后随
+/// z_probe_inferred_map 一起转移给主 sema；非 pending 分析恒空。
+z_probe_alloc_tys: std.AutoHashMapUnmanaged(u32, InternPool.Index) = .empty,
 /// C2: pending 时栈 alloc 的 Air ref，供后扫重写为帧槽
 z_local_alloc_refs_tmp: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty,
 /// z_fn state: ZIR alloc instructions for frame locals, in the same order as
@@ -1235,6 +1247,8 @@ pub fn deinit(sema: *Sema) void {
     sema.z_local_ptrs.deinit(gpa);
     sema.z_local_tys_tmp.deinit(gpa);
     sema.z_local_alloc_refs_tmp.deinit(gpa);
+    sema.z_probe_inferred_map.deinit(gpa);
+    sema.z_probe_alloc_tys.deinit(gpa);
     sema.z_frame_slot_ptrs.deinit(gpa);
     sema.z_seg_ranges.deinit(gpa);
     sema.z_user_stores.deinit(gpa);
@@ -2168,9 +2182,13 @@ fn zirTypeInstLazy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileErro
         },
         .ptr_type => blk: {
             const inst_data = datas[@intFromEnum(inst)].ptr_type;
-            // sentinel/align/addrspace/bit-range 附加操作数无法惰性复刻——留栈。
-            if (inst_data.flags.has_sentinel or inst_data.flags.has_align or
-                inst_data.flags.has_addrspace or inst_data.flags.has_bit_range) break :blk null;
+            // sentinel/addrspace/bit-range 附加操作数无法惰性复刻——留栈。
+            // align 附加操作数（*align(4) u8）只影响 ABI 对齐，不影响类型主体
+            // /hasRuntimeBits/槽大小——惰性近似放行（忽略 align 值），与
+            // zirAlloc 分析期 hasRuntimeBitsSema 判据保持一致（否则
+            // collectPendingLocalTys 预扫 vs 分析期槽序不一致）。
+            if (inst_data.flags.has_sentinel or inst_data.flags.has_addrspace or
+                inst_data.flags.has_bit_range) break :blk null;
             const extra = code.extraData(Zir.Inst.PtrType, inst_data.payload_index);
             const src = block.nodeOffset(extra.data.src_node);
             const elem_ty = (try sema.zirTypeRefLazy(block, src, extra.data.elem_type)) orelse break :blk null;
@@ -2520,6 +2538,55 @@ fn scanZFnLocals(
     return result.toOwnedSlice(gpa);
 }
 
+/// C2 pending: collect local types for Air后扫 without a full analyzeFnBody.
+/// Walks Zir body, for each explicit alloc/alloc_mut resolves its type via
+/// Sema and keeps those with runtime bits (comptimeOnly/genericPoison filtered).
+/// Inferred allocs use zInferredLiftTy as before.
+pub fn collectPendingLocalTys(sema: *Sema, block: *Block, func_inst: Zir.Inst.Index) CompileError![]const InternPool.Index {
+    const gpa = sema.gpa;
+    const fn_info = sema.code.getFnInfo(func_inst);
+    const body = fn_info.body;
+    var result: std.ArrayListUnmanaged(InternPool.Index) = .empty;
+    defer result.deinit(gpa);
+    var defers: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    defer defers.deinit(gpa);
+    const Ctx = struct { block: *Block, result: *std.ArrayListUnmanaged(InternPool.Index) };
+    var ctx = Ctx{ .block = block, .result = &result };
+    try zWalkBodyInsts(sema, body, &defers, 0, null, false, &ctx, struct {
+        fn cb(sema2: *Sema, ctx2: *Ctx, zinst: Zir.Inst.Index, depth: u32) CompileError!void {
+            _ = depth;
+            const block2 = ctx2.block;
+            const tag = sema2.code.instructions.items(.tag)[@intFromEnum(zinst)];
+            if (tag == .alloc_inferred or tag == .alloc_inferred_mut) {
+                if (sema2.zInferredLiftTy(block2, zinst)) |lift_ty| {
+                    if (lift_ty.isGenericPoison()) return;
+                    if (try lift_ty.comptimeOnlySema(sema2.pt)) return;
+                    if (!lift_ty.hasRuntimeBits(sema2.pt.zcu)) return;
+                    try ctx2.result.append(sema2.gpa, lift_ty.toIntern());
+                }
+                return;
+            }
+            if (tag != .alloc and tag != .alloc_mut) return;
+            const inst_data = sema2.code.instructions.items(.data)[@intFromEnum(zinst)].un_node;
+            const ty_src = block2.src(.{ .node_offset_var_decl_ty = inst_data.src_node });
+            // Try lazy first, but for has_align types (e.g. *align(4) u8) lazy returns null – fall back to resolveType + hasRuntimeBits
+            var ty_opt: ?Type = null;
+            if (inst_data.operand.toIndex()) |type_inst| {
+                ty_opt = (try sema2.zirTypeInstLazy(block2, type_inst));
+            }
+            if (ty_opt == null) {
+                ty_opt = sema2.resolveType(block2, ty_src, inst_data.operand) catch null;
+            }
+            const ty = ty_opt orelse return;
+            if (ty.isGenericPoison()) return;
+            if (try ty.comptimeOnlySema(sema2.pt)) return;
+            if (!ty.hasRuntimeBits(sema2.pt.zcu)) return;
+            try ctx2.result.append(sema2.gpa, ty.toIntern());
+        }
+    }.cb);
+    return result.toOwnedSlice(gpa);
+}
+
 /// Pre-scan the body ZIR for z_call results that need promotion to frame
 /// slots: a z_call whose result may be used after a *later* suspend point
 /// (z_yield or another z_call) cannot survive on the replay path (resuming
@@ -2761,6 +2828,9 @@ pub fn scanZCallPromotions(
                     }
                 },
                 .alloc, .alloc_mut, .alloc_comptime_mut => {
+                    // C2: 探测趟已收集 Air-concrete 类型（匿名 struct 等猜型
+                    // 解不出的形态）→ 优先查表。miss 才走旧猜型
+                    // （zSnapDestTy——泛型实例等无探测路径时保底）。
                     // 与 scanZFnLocals 同判据：显式 typed alloc 走惰性解算，
                     // 失败【绝不】fallback resolveType（声明期 inst_map 为空，
                     // resolveInst 的 .? 会 panic——struct 匿名类型实崩现场）。
@@ -2768,17 +2838,28 @@ pub fn scanZCallPromotions(
                     // zSnapDestTy 双路径解算（此前 toIndex null 静默跳过 →
                     // 基础类型 local 全部漏登记 → 快照提升不生效）。
                     const inst_data = sema2.code.instructions.items(.data)[@intFromEnum(zinst)].un_node;
-                    const alloc_reg = zSnapDestTy(sema2, ctx2.block, inst_data.operand);
-                    if (alloc_reg) |t| {
+                    const alloc_reg: ?InternPool.Index = sema2.z_probe_alloc_tys.get(@intFromEnum(zinst)) orelse blk: {
+                        const t = zSnapDestTy(sema2, ctx2.block, inst_data.operand);
+                        break :blk if (t) |x| x.toIntern() else null;
+                    };
+                    if (alloc_reg) |tyi| {
+                        const t = Type.fromInterned(tyi);
                         if (t.isGenericPoison()) return;
                         if (t.comptimeOnlySema(ctx2.pt) catch true) return;
-                        try ctx2.alloc_tys.put(sema2.gpa, @intFromEnum(zinst), t.toIntern());
+                        try ctx2.alloc_tys.put(sema2.gpa, @intFromEnum(zinst), tyi);
                     }
                 },
                 .alloc_inferred, .alloc_inferred_mut, .alloc_inferred_comptime, .alloc_inferred_comptime_mut => {
-                    if (sema2.zInferredLiftTy(ctx2.block, zinst)) |lift_ty| {
+                    // C2: 同上——探测趟 resolve 点登记的最终类型优先；miss 才
+                    // 旧猜型 zInferredLiftTy（无探测路径的保底）。
+                    const maybe_lift_ty = sema2.z_probe_alloc_tys.get(@intFromEnum(zinst)) orelse blk: {
+                        const lt = sema2.zInferredLiftTy(ctx2.block, zinst);
+                        break :blk if (lt) |x| x.toIntern() else null;
+                    };
+                    if (maybe_lift_ty) |tyi| {
+                        const lift_ty = Type.fromInterned(tyi);
                         if (!lift_ty.isGenericPoison() and !(lift_ty.comptimeOnlySema(ctx2.pt) catch true)) {
-                            try ctx2.alloc_tys.put(sema2.gpa, @intFromEnum(zinst), lift_ty.toIntern());
+                            try ctx2.alloc_tys.put(sema2.gpa, @intFromEnum(zinst), tyi);
                         }
                     }
                 },
@@ -5728,6 +5809,8 @@ fn zChainRootKind(sema: *Sema, ai0: Air.Inst.Index) ZChainRootKind {
     while (depth < 16) : (depth += 1) {
         if (std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, cur) != null or
             sema.z_frame_slot_ptrs.contains(cur)) return .slot;
+        // C2 pending：Air 后扫前栈 alloc 已登记为帧 slot（待 bitcast 重写）
+        for (sema.z_local_alloc_refs_tmp.items) |r| if (r == cur) return .slot;
         const ai = cur.toIndex() orelse return .none;
         switch (tags[@intFromEnum(ai)]) {
             // 裸栈分配：未提升 local 的本体——报错时能从 data.ty 拿到类型名。
@@ -5954,6 +6037,7 @@ fn zMemRootId(sema: *Sema, ai0: Air.Inst.Index) ZMemRoot {
     while (depth < 16) : (depth += 1) {
         if (std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, cur) != null or
             sema.z_frame_slot_ptrs.contains(cur)) return .{ .root = @intFromEnum(cur) };
+        for (sema.z_local_alloc_refs_tmp.items) |r| if (r == cur) return .{ .root = @intFromEnum(cur) };
         const ai = cur.toIndex() orelse return .unknown;
         switch (tags[@intFromEnum(ai)]) {
             .alloc, .inferred_alloc => {
@@ -6020,9 +6104,8 @@ fn zCollectChainPath(
     defer rev.deinit(sema.gpa);
     var cur: ?Zir.Inst.Index = target;
     var depth: u32 = 0;
-    while (cur) |zi| : (depth += 1) {
+    walk: while (cur) |zi| : (depth += 1) {
         if (depth > 16) return false;
-        try rev.append(sema.gpa, zi);
         cur = switch (tags[@intFromEnum(zi)]) {
             .load => datas[@intFromEnum(zi)].un_node.operand.toIndex(),
             .field_ptr => blk: {
@@ -6033,8 +6116,15 @@ fn zCollectChainPath(
                 const pd = datas[@intFromEnum(zi)].pl_node;
                 break :blk code.extraData(Zir.Inst.Bin, pd.payload_index).data.lhs.toIndex();
             },
+            // C2: resolve_inferred_alloc 是链尾（且本身不重放）——lift 后
+            // inst_map 已是帧槽 ptr（zRedriveLocals 维护），重放 resolve 会
+            // 重入 zirResolveInferredAlloc on non-inferred ptr（unreachable
+            // 崩，structarray-elem-cross 实证）。链停在 resolve：重放段
+            // load 的 operand 沿用 inst_map 原值（槽 ptr），fresh 值照常可得。
+            .resolve_inferred_alloc => break :walk,
             else => null, // 链尾（alloc/参数/常量）：停，不重放根
         };
+        try rev.append(sema.gpa, zi);
     }
     // 自外向内：先重建最外层 elem_ptr，再 field_ptr，再 load
     var k = rev.items.len;
@@ -6098,6 +6188,12 @@ fn zTryChainReplay(sema: *Sema, zir_inst: Zir.Inst.Index) CompileError!?Air.Inst
 /// z_fn 提升/重载机制 · 消费层（analyzeBodyInner）：把 resolveInst 标记的
 /// 跨段违规引用（z_cross_seg_use）转成用户可见报错（坑48）。
 fn zMayFailCrossSegmentUse(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!void {
+    // C2 pending：Air 后扫前不判跨段（帧尚未重建，待 PerThread 重写后自然消解）
+    if (sema.func_is_z_fn and sema.pt.zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index))) {
+        sema.z_cross_seg_use = null;
+        sema.z_cross_seg_zir = null;
+        return;
+    }
     const bad_ai = sema.z_cross_seg_use orelse return;
     sema.z_cross_seg_use = null;
     // V68.5：const 快照读（validate_const 目标）跨段——即时守卫补判。
@@ -6199,6 +6295,7 @@ fn zChainStackLocalRoot(sema: *Sema, ai0: Air.Inst.Index) ?Air.Inst.Index {
     while (depth < 16) : (depth += 1) {
         if (std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, cur) != null or
             sema.z_frame_slot_ptrs.contains(cur)) return null;
+        for (sema.z_local_alloc_refs_tmp.items) |r| if (r == cur) return null;
         const ai = cur.toIndex() orelse return null;
         switch (tags[@intFromEnum(ai)]) {
             .alloc, .inferred_alloc => return ai,
@@ -8931,31 +9028,31 @@ fn zirAlloc(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
         .child = var_ty.toIntern(),
         .flags = .{ .address_space = target_util.defaultAddressSpace(target, .local) },
     });
-    // z_fn: C2 Air后扫 — pending 时以 Air concrete 判定是否入帧
+    // z_fn: 帧槽 lift 判据（C2 探测/正式两趟统一）——类型指令可静态解（lift_ok，
+    // 保证帧槽类型有确定布局）+ 有 runtime bits（ZST 不入帧，避免 extern struct
+    // 槽序与收集序错位）。探测趟（pending）与正式趟（!pending）同判据同序。
     const lift_ok = if (inst_data.operand.toIndex()) |type_inst|
         (try sema.zirTypeInstLazy(block, type_inst)) != null
     else
         true;
-    if (sema.func_is_z_fn) {
+    if (sema.func_is_z_fn and lift_ok and (try var_ty.hasRuntimeBitsSema(pt))) {
         const zcu = sema.pt.zcu;
         const pending = zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index));
-        const should_lift = if (pending) try var_ty.hasRuntimeBitsSema(pt) else lift_ok;
-        if (should_lift) {
-            if (!pending) {
-                if (sema.z_local_count >= sema.z_local_ptrs.items.len) {
-                    const new_ptr = try sema.zDeriveLocalPtr(block, ty_src, @intCast(sema.z_local_count));
-                    try sema.z_local_ptrs.append(sema.gpa, new_ptr);
-                }
-                const slot_ptr = sema.z_local_ptrs.items[sema.z_local_count];
-                sema.z_local_count += 1;
-                try sema.z_local_insts.append(sema.gpa, inst);
-                try sema.z_local_tys_tmp.append(sema.gpa, var_ty.toIntern());
-                return slot_ptr;
-            } else {
-                try sema.z_local_tys_tmp.append(sema.gpa, var_ty.toIntern());
-                // pending 时不入 z_local_insts（避免 zLocalSlotOf 误判为帧槽，store 仍走栈）
-                sema.z_local_count += 1;
+        if (!pending) {
+            if (sema.z_local_count >= sema.z_local_ptrs.items.len) {
+                const new_ptr = try sema.zDeriveLocalPtr(block, ty_src, @intCast(sema.z_local_count));
+                try sema.z_local_ptrs.append(sema.gpa, new_ptr);
             }
+            const slot_ptr = sema.z_local_ptrs.items[sema.z_local_count];
+            sema.z_local_count += 1;
+            try sema.z_local_insts.append(sema.gpa, inst);
+            try sema.z_local_tys_tmp.append(sema.gpa, var_ty.toIntern());
+            return slot_ptr;
+        } else {
+            try sema.z_local_tys_tmp.append(sema.gpa, var_ty.toIntern());
+            // pending 时不入 z_local_insts（避免 zLocalSlotOf 误判为帧槽，store 仍走栈）
+            sema.z_local_count += 1;
+            try sema.z_probe_alloc_tys.put(sema.gpa, @intFromEnum(inst), var_ty.toIntern());
         }
     }
     const ptr = try block.addTy(.alloc, ptr_type);
@@ -8963,15 +9060,6 @@ fn zirAlloc(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     try sema.maybe_comptime_allocs.put(sema.gpa, ptr_inst, .{ .runtime_index = block.runtime_index });
     try sema.base_allocs.put(sema.gpa, ptr_inst, ptr_inst);
     if (sema.func_is_z_fn) try sema.z_alloc_seq.put(sema.gpa, ptr, sema.z_yield_seq);
-    // C2 pending: 记录栈 alloc 供后扫重写为帧槽
-    if (sema.func_is_z_fn) {
-        const zcu2 = sema.pt.zcu;
-        if (zcu2.z_fn_frame_pending.contains(@intFromEnum(sema.func_index))) {
-            if (sema.z_local_tys_tmp.items.len > 0 and sema.z_local_tys_tmp.items[sema.z_local_tys_tmp.items.len - 1] == var_ty.toIntern()) {
-                try sema.z_local_alloc_refs_tmp.append(sema.gpa, ptr);
-            }
-        }
-    }
     return ptr;
 }
 
@@ -9005,42 +9093,32 @@ fn zirAllocMut(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
         .child = var_ty.toIntern(),
         .flags = .{ .address_space = target_util.defaultAddressSpace(target, .local) },
     });
-    // (C2: pending 时 Air concrete)
+    // (C2 探测/正式两趟统一判据：lift_ok + hasRuntimeBits)
     const lift_ok = if (inst_data.operand.toIndex()) |type_inst|
         (try sema.zirTypeInstLazy(block, type_inst)) != null
     else
         true;
-    if (sema.func_is_z_fn) {
+    if (sema.func_is_z_fn and lift_ok and (try var_ty.hasRuntimeBitsSema(pt))) {
         const zcu = sema.pt.zcu;
         const pending = zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index));
-        const should_lift = if (pending) try var_ty.hasRuntimeBitsSema(pt) else lift_ok;
-        if (should_lift) {
-            if (!pending) {
-                if (sema.z_local_count >= sema.z_local_ptrs.items.len) {
-                    const new_ptr = try sema.zDeriveLocalPtr(block, ty_src, @intCast(sema.z_local_count));
-                    try sema.z_local_ptrs.append(sema.gpa, new_ptr);
-                }
-                const slot_ptr = sema.z_local_ptrs.items[sema.z_local_count];
-                sema.z_local_count += 1;
-                try sema.z_local_insts.append(sema.gpa, inst);
-                try sema.z_local_tys_tmp.append(sema.gpa, var_ty.toIntern());
-                return slot_ptr;
-            } else {
-                try sema.z_local_tys_tmp.append(sema.gpa, var_ty.toIntern());
-                sema.z_local_count += 1;
+        if (!pending) {
+            if (sema.z_local_count >= sema.z_local_ptrs.items.len) {
+                const new_ptr = try sema.zDeriveLocalPtr(block, ty_src, @intCast(sema.z_local_count));
+                try sema.z_local_ptrs.append(sema.gpa, new_ptr);
             }
+            const slot_ptr = sema.z_local_ptrs.items[sema.z_local_count];
+            sema.z_local_count += 1;
+            try sema.z_local_insts.append(sema.gpa, inst);
+            try sema.z_local_tys_tmp.append(sema.gpa, var_ty.toIntern());
+            return slot_ptr;
+        } else {
+            try sema.z_local_tys_tmp.append(sema.gpa, var_ty.toIntern());
+            sema.z_local_count += 1;
+            try sema.z_probe_alloc_tys.put(sema.gpa, @intFromEnum(inst), var_ty.toIntern());
         }
     }
     const ptr = try block.addTy(.alloc, ptr_type);
     if (sema.func_is_z_fn) try sema.z_alloc_seq.put(sema.gpa, ptr, sema.z_yield_seq);
-    if (sema.func_is_z_fn) {
-        const zcu2 = sema.pt.zcu;
-        if (zcu2.z_fn_frame_pending.contains(@intFromEnum(sema.func_index))) {
-            if (sema.z_local_tys_tmp.items.len > 0 and sema.z_local_tys_tmp.items[sema.z_local_tys_tmp.items.len - 1] == var_ty.toIntern()) {
-                try sema.z_local_alloc_refs_tmp.append(sema.gpa, ptr);
-            }
-        }
-    }
     return ptr;
 }
 
@@ -9055,26 +9133,22 @@ fn zirAllocInferred(
 
     const gpa = sema.gpa;
 
-    // z_fn inferred-type local lift (F5): pending 时 Air 后扫，不在此提升
+    // z_fn inferred-type local lift (C2 两趟): 探测趟在 resolve_inferred_alloc
+    // 点登记（z_probe_inferred_map: alloc inst → 槽号）——推断 alloc 的类型
+    // 在 resolve 点才知，alloc 点无法实时计数。正式趟在 alloc 点查表 lift；
+    // 探测趟（pending）落栈（类型未知，收集在 resolve 点）。
     if (sema.func_is_z_fn and !block.isComptime()) {
-        const zcu2 = sema.pt.zcu;
-        if (zcu2.z_fn_frame_pending.contains(@intFromEnum(sema.func_index))) {
-            // pending: fallback to stack alloc path below, Air 后扫时处理
-        } else {
-            const pt = sema.pt;
-            const maybe_lift = sema.zInferredLiftTy(block, inst);
-            if (maybe_lift) |lift_ty| {
-                if (!lift_ty.isGenericPoison() and !(try lift_ty.comptimeOnlySema(pt)) and try lift_ty.hasRuntimeBitsSema(pt)) {
-                    const ty_src = block.nodeOffset(sema.code.instructions.items(.data)[@intFromEnum(inst)].node);
-                    const new_slot_ptr = try sema.zDeriveLocalPtr(block, ty_src, @intCast(sema.z_local_count));
-                    if (sema.z_local_count >= sema.z_local_ptrs.items.len) {
-                        try sema.z_local_ptrs.append(gpa, new_slot_ptr);
-                    }
-                    sema.z_local_count += 1;
-                    try sema.z_local_insts.append(gpa, inst);
-                    try sema.z_inferred_lifts.put(gpa, inst, {});
-                    return new_slot_ptr;
+        if (!sema.pt.zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index))) {
+            if (sema.z_probe_inferred_map.get(@intFromEnum(inst))) |slot| {
+                const ty_src = block.nodeOffset(sema.code.instructions.items(.data)[@intFromEnum(inst)].node);
+                const new_slot_ptr = try sema.zDeriveLocalPtr(block, ty_src, slot);
+                if (sema.z_local_count >= sema.z_local_ptrs.items.len) {
+                    try sema.z_local_ptrs.append(gpa, new_slot_ptr);
                 }
+                sema.z_local_count += 1;
+                try sema.z_local_insts.append(gpa, inst);
+                try sema.z_inferred_lifts.put(gpa, inst, {});
+                return new_slot_ptr;
             }
         }
     }
@@ -9206,6 +9280,19 @@ fn zirResolveInferredAlloc(sema: *Sema, block: *Block, inst: Zir.Inst.Index) Com
             if (sema.func_is_naked and try final_elem_ty.hasRuntimeBitsSema(pt)) {
                 const mut_src = block.src(.{ .node_offset_store_ptr = inst_data.src_node });
                 return sema.fail(block, mut_src, "local variable in naked function", .{});
+            }
+            // C2 (probe): 探测趟（pending）在此登记推断 alloc → 帧槽（类型
+            // resolve 点才知）。槽号 = 当前收集数（显式 alloc 在 alloc 点已
+            // 收集；推断 alloc 按 resolve 点序追加，与正式趟查表一致）。
+            // 仅 runtime type 入帧（comptimeOnly 上面已拒；ZST 由建帧过滤）。
+            if (sema.func_is_z_fn and alloc_zir != null and
+                sema.pt.zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index)) and
+                (try final_elem_ty.hasRuntimeBitsSema(pt)))
+            {
+                const slot: u32 = @intCast(sema.z_local_tys_tmp.items.len);
+                try sema.z_local_tys_tmp.append(gpa, final_elem_ty.toIntern());
+                try sema.z_probe_inferred_map.put(gpa, @intFromEnum(alloc_zir.?), slot);
+                try sema.z_probe_alloc_tys.put(gpa, @intFromEnum(alloc_zir.?), final_elem_ty.toIntern());
             }
             // Change it to a normal alloc.
             sema.air_instructions.set(@intFromEnum(ptr_inst), .{
@@ -12261,6 +12348,14 @@ fn zirZSpawn(
         target_func_idx = try sema.zSpawnInstantiateGenericZFn(block, inst, call_src, func_idx, args_body, args_len);
     }
     try zcu.ensureFuncBodyAnalysisQueued(target_func_idx);
+    // 同步分析（幂等：已分析直接返回）
+    // 保证 spawn 点之后的类型绑定全部基于定稿帧。
+    // 防间接环（A spawn B、B spawn A：callee 正在分析中）→ 跳过同步，
+    // 后续 getZFnFrameType 失败会给出“normal function”报错（间接环由
+    // 通用循环依赖检测在正式趟兜底）。
+    if (!zcu.analysis_in_progress.contains(.wrap(.{ .func = target_func_idx }))) {
+        try sema.pt.ensureFuncBodyUpToDate(target_func_idx);
+    }
     const frame_ty_idx = sema.getZFnFrameType(target_func_idx) orelse
         return sema.fail(block, target_src, "@spawn target is a normal function, not a task function (z_fn); declare it as 'z_fn' to make it spawnable", .{});
     const frame_ty = Type.fromInterned(frame_ty_idx);
@@ -12574,7 +12669,11 @@ fn zirZCall(
     // spawn 用例中 mid 的 body 从未 analyze → updateFunc 缺席 → 链接器
     // symtab 空名符号 assert 崩）。幂等（内部 func_body_analysis_queued
     // 去重），重复调用安全。
-    try zcu.ensureFuncBodyAnalysisQueued(func_idx);
+    // C2 (probe) 帧类型一致性（同 zirZSpawn）：z_call 的 children 槽类型
+    // 必须是 callee 定稿帧。同步分析（幂等）；间接环时跳过（正式趟兜底报错）。
+    if (!zcu.analysis_in_progress.contains(.wrap(.{ .func = func_idx }))) {
+        try sema.pt.ensureFuncBodyUpToDate(func_idx);
+    }
     const child_frame_ty_idx = sema.getZFnFrameType(func_idx) orelse
         return sema.fail(block, callee_src, "z_call target is a normal function, not a task function (z_fn); declare it as 'z_fn' to call it with z_call", .{});
     const child_frame_ty = Type.fromInterned(child_frame_ty_idx);
@@ -38534,6 +38633,9 @@ fn checkZFnCrossSuspendUse(
     ptr: Air.Inst.Ref,
 ) CompileError!void {
     if (!sema.func_is_z_fn) return;
+    // C2 pending：Air 后扫前不判跨段（栈 alloc 会被重写为帧槽，待 PerThread
+    // 重写后自然消解——否则 pending 的 lift 候选全部误拒）。
+    if (sema.pt.zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index))) return;
     if (sema.z_yield_seq == 0) return;
     const alloc_seq = sema.z_alloc_seq.get(ptr) orelse return;
     if (sema.z_yield_seq > alloc_seq) {

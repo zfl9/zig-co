@@ -3308,6 +3308,18 @@ pub const Object = struct {
                         );
                     }
 
+                    if (std.posix.getenv("Z_LLVM_DBG_FIELD") != null) {
+                        const dbg_name = t.containerTypeName(ip).toSlice(ip);
+                        if (std.mem.indexOf(u8, dbg_name, "zframe") != null or std.mem.indexOf(u8, dbg_name, "ztask") != null) {
+                            std.debug.print("FIELDMAP struct={s} ty=0x{x} nfields={d}\n", .{ dbg_name, @intFromEnum(t.toIntern()), struct_type.field_types.len });
+                            var it2 = struct_type.iterateRuntimeOrder(ip);
+                            while (it2.next()) |fi| {
+                                const fm = o.struct_field_map.get(.{ .struct_ty = t.toIntern(), .field_index = fi });
+                                std.debug.print("  field {d} -> llvm {?d}\n", .{ fi, if (fm) |v| @as(?c_uint, v) else null });
+                            }
+                        }
+                    }
+
                     const ty = try o.builder.opaqueType(try o.builder.string(t.containerTypeName(ip).toSlice(ip)));
                     try o.type_map.put(o.gpa, t.toIntern(), ty);
 
@@ -11539,6 +11551,11 @@ pub const FuncGen = struct {
                         // end of the struct. Treat our struct pointer as an array of two and get
                         // the index to the element at index `1` to get a pointer to the end of
                         // the struct.
+                        if (std.posix.getenv("Z_LLVM_DBG_FIELD") != null) {
+                            const dbg_name = struct_ty.containerTypeName(&zcu.intern_pool).toSlice(&zcu.intern_pool);
+                            const st2 = zcu.typeToStruct(struct_ty).?;
+                            std.debug.print("FIELDMAP-MISS struct={s} nfields={d} field_index={d} has_rb={} ty=0x{x}\n", .{ dbg_name, st2.field_types.len, field_index, struct_ty.hasRuntimeBitsIgnoreComptime(zcu), @intFromEnum(struct_ty.toIntern()) });
+                        }
                         const llvm_index = try o.builder.intValue(
                             try o.lowerType(pt, Type.usize),
                             @intFromBool(struct_ty.hasRuntimeBitsIgnoreComptime(zcu)),

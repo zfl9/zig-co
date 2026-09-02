@@ -175,7 +175,15 @@ pub fn analyze(zcu: *Zcu, air: Air, intern_pool: *InternPool) Allocator.Error!Li
         data.old_extra = a.extra;
         a.extra = .{};
         try analyzeBody(&a, .main_analysis, &data, main_body);
-        assert(data.live_set.count() == 0);
+        if (data.live_set.count() != 0) {
+            std.debug.print("Liveness main_analysis live_set not empty: {d}\n", .{data.live_set.count()});
+            var it = data.live_set.keyIterator();
+            while (it.next()) |k| {
+                const idx = k.*;
+                std.debug.print("  live %{d} {s}\n", .{ @intFromEnum(idx), @tagName(a.air.instructions.items(.tag)[@intFromEnum(idx)]) });
+            }
+            unreachable;
+        }
     }
 
     return .{

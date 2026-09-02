@@ -5,7 +5,7 @@ const std = @import("std");
 z_fn job() u32 {
     var arr: [8]u8 = [_]u8{0} ** 8;
     const pa: *align(4) u8 = @alignCast(&arr[0]);
-    const p: *u32 = @as(*u32, @ptrCast(pa));
+    const p: *u32 = @ptrCast(pa);
     p.* = 5;
     @yield();
     return p.* + p.*;
