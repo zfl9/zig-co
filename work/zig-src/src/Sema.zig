@@ -164,6 +164,10 @@ z_frame_slot_ptrs: std.AutoHashMapUnmanaged(Air.Inst.Ref, void) = .empty,
     /// V70: 用户 store 打标区间起点（zMarkUserStoresBegin/End 配对）。
     z_mark_base: u32 = 0,
 z_local_count: u32 = 0,
+/// C2: Air 后扫真实 locals 类型（comptime 已过滤），供 PerThread 建帧
+z_local_tys_tmp: std.ArrayListUnmanaged(InternPool.Index) = .empty,
+/// C2: pending 时栈 alloc 的 Air ref，供后扫重写为帧槽
+z_local_alloc_refs_tmp: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty,
 /// z_fn state: ZIR alloc instructions for frame locals, in the same order as
 /// z_local_ptrs (registered by zirAlloc/zirAllocMut). zEnterResumeSegment
 /// re-derives the locals slot pointers after every resume label and
@@ -1229,6 +1233,8 @@ pub fn deinit(sema: *Sema) void {
     sema.z_alloc_seq.deinit(gpa);
     sema.z_inst_seq.deinit(gpa);
     sema.z_local_ptrs.deinit(gpa);
+    sema.z_local_tys_tmp.deinit(gpa);
+    sema.z_local_alloc_refs_tmp.deinit(gpa);
     sema.z_frame_slot_ptrs.deinit(gpa);
     sema.z_seg_ranges.deinit(gpa);
     sema.z_user_stores.deinit(gpa);
@@ -1559,6 +1565,7 @@ pub fn buildBoundTaskType(sema: *Sema, block: *Block, inst: Zir.Inst.Index, fram
 pub fn getZFnFrameType(sema: *Sema, func_index: InternPool.Index) ?InternPool.Index {
     const zcu = sema.pt.zcu;
     const key = @intFromEnum(func_index);
+    if (zcu.z_fn_frame_ty.get(key)) |frame| return frame;
     if (zcu.z_fn_frame_pending.contains(key)) return null;
     return zcu.z_fn_frame_ty.get(key);
 }
@@ -8898,6 +8905,13 @@ fn zirAlloc(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     const tracy = trace(@src());
     defer tracy.end();
 
+    if (@import("std").posix.getenv("ZFN_DEBUG_ALLOC") != null and sema.func_index != .none) {
+        const zcu = sema.pt.zcu;
+        if (zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index))) {
+            std.debug.print("ZALLOC func={d} inst={d} is_z={} pending={}\n", .{ @intFromEnum(sema.func_index), @intFromEnum(inst), sema.func_is_z_fn, zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index)) });
+        }
+    }
+
     const pt = sema.pt;
 
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
@@ -8917,42 +8931,60 @@ fn zirAlloc(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
         .child = var_ty.toIntern(),
         .flags = .{ .address_space = target_util.defaultAddressSpace(target, .local) },
     });
-    // z_fn: explicitly typed locals (simple constant-ref types *and*
-    // compound type expressions resolved by the same lazy resolver as
-    // scanZFnLocals — phase2) are lifted into the frame's `locals` slots
-    // (they survive suspend points; stack allocs would not exist on the
-    // replay path). The lift criterion is the same function as
-    // scanZFnLocals, so lift decisions and slot order agree everywhere.
-    // Inferred-type allocs stay on the stack.
+    // z_fn: C2 Air后扫 — pending 时以 Air concrete 判定是否入帧
     const lift_ok = if (inst_data.operand.toIndex()) |type_inst|
         (try sema.zirTypeInstLazy(block, type_inst)) != null
     else
         true;
-    if (sema.func_is_z_fn and lift_ok) {    // [zirAlloc]
-        // 惰性播种（帧槽机制）：首个提升 alloc 现派生自己的槽指针
-        // （frame.locals.l{i}），之后 zRedriveLocals 在 label 后批量
-        // 重派生覆盖。修复：帧槽列表此前从未播种（z_local_ptrs 恒空）
-        // → locals 跨挂起靠"单任务残留侥幸"、多任务交替读垃圾（坑50）。
-        if (sema.z_local_count >= sema.z_local_ptrs.items.len) {
-            const new_ptr = try sema.zDeriveLocalPtr(block, ty_src, @intCast(sema.z_local_count));
-            try sema.z_local_ptrs.append(sema.gpa, new_ptr);
+    if (sema.func_is_z_fn) {
+        const zcu = sema.pt.zcu;
+        const pending = zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index));
+        const should_lift = if (pending) try var_ty.hasRuntimeBitsSema(pt) else lift_ok;
+        if (should_lift) {
+            if (!pending) {
+                if (sema.z_local_count >= sema.z_local_ptrs.items.len) {
+                    const new_ptr = try sema.zDeriveLocalPtr(block, ty_src, @intCast(sema.z_local_count));
+                    try sema.z_local_ptrs.append(sema.gpa, new_ptr);
+                }
+                const slot_ptr = sema.z_local_ptrs.items[sema.z_local_count];
+                sema.z_local_count += 1;
+                try sema.z_local_insts.append(sema.gpa, inst);
+                try sema.z_local_tys_tmp.append(sema.gpa, var_ty.toIntern());
+                return slot_ptr;
+            } else {
+                try sema.z_local_tys_tmp.append(sema.gpa, var_ty.toIntern());
+                // pending 时不入 z_local_insts（避免 zLocalSlotOf 误判为帧槽，store 仍走栈）
+                sema.z_local_count += 1;
+            }
         }
-        const slot_ptr = sema.z_local_ptrs.items[sema.z_local_count];
-        sema.z_local_count += 1;
-        try sema.z_local_insts.append(sema.gpa, inst);
-        return slot_ptr;
     }
     const ptr = try block.addTy(.alloc, ptr_type);
     const ptr_inst = ptr.toIndex().?;
     try sema.maybe_comptime_allocs.put(sema.gpa, ptr_inst, .{ .runtime_index = block.runtime_index });
     try sema.base_allocs.put(sema.gpa, ptr_inst, ptr_inst);
     if (sema.func_is_z_fn) try sema.z_alloc_seq.put(sema.gpa, ptr, sema.z_yield_seq);
+    // C2 pending: 记录栈 alloc 供后扫重写为帧槽
+    if (sema.func_is_z_fn) {
+        const zcu2 = sema.pt.zcu;
+        if (zcu2.z_fn_frame_pending.contains(@intFromEnum(sema.func_index))) {
+            if (sema.z_local_tys_tmp.items.len > 0 and sema.z_local_tys_tmp.items[sema.z_local_tys_tmp.items.len - 1] == var_ty.toIntern()) {
+                try sema.z_local_alloc_refs_tmp.append(sema.gpa, ptr);
+            }
+        }
+    }
     return ptr;
 }
 
 fn zirAllocMut(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const tracy = trace(@src());
     defer tracy.end();
+
+    if (@import("std").posix.getenv("ZFN_DEBUG_ALLOC") != null and sema.func_index != .none) {
+        const zcu = sema.pt.zcu;
+        if (zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index))) {
+            std.debug.print("ZALLOC_MUT func={d} inst={d} is_z={} pending={}\n", .{ @intFromEnum(sema.func_index), @intFromEnum(inst), sema.func_is_z_fn, zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index)) });
+        }
+    }
 
     const pt = sema.pt;
 
@@ -8973,24 +9005,42 @@ fn zirAllocMut(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
         .child = var_ty.toIntern(),
         .flags = .{ .address_space = target_util.defaultAddressSpace(target, .local) },
     });
-    // (lift criterion identical to zirAlloc: same lazy resolver as
-    // scanZFnLocals — phase2; inferred-type allocs stay on the stack).
+    // (C2: pending 时 Air concrete)
     const lift_ok = if (inst_data.operand.toIndex()) |type_inst|
         (try sema.zirTypeInstLazy(block, type_inst)) != null
     else
         true;
-    if (sema.func_is_z_fn and lift_ok) {
-        if (sema.z_local_count >= sema.z_local_ptrs.items.len) {
-            const new_ptr = try sema.zDeriveLocalPtr(block, ty_src, @intCast(sema.z_local_count));
-            try sema.z_local_ptrs.append(sema.gpa, new_ptr);
+    if (sema.func_is_z_fn) {
+        const zcu = sema.pt.zcu;
+        const pending = zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index));
+        const should_lift = if (pending) try var_ty.hasRuntimeBitsSema(pt) else lift_ok;
+        if (should_lift) {
+            if (!pending) {
+                if (sema.z_local_count >= sema.z_local_ptrs.items.len) {
+                    const new_ptr = try sema.zDeriveLocalPtr(block, ty_src, @intCast(sema.z_local_count));
+                    try sema.z_local_ptrs.append(sema.gpa, new_ptr);
+                }
+                const slot_ptr = sema.z_local_ptrs.items[sema.z_local_count];
+                sema.z_local_count += 1;
+                try sema.z_local_insts.append(sema.gpa, inst);
+                try sema.z_local_tys_tmp.append(sema.gpa, var_ty.toIntern());
+                return slot_ptr;
+            } else {
+                try sema.z_local_tys_tmp.append(sema.gpa, var_ty.toIntern());
+                sema.z_local_count += 1;
+            }
         }
-        const slot_ptr = sema.z_local_ptrs.items[sema.z_local_count];
-        sema.z_local_count += 1;
-        try sema.z_local_insts.append(sema.gpa, inst);
-        return slot_ptr;
     }
     const ptr = try block.addTy(.alloc, ptr_type);
     if (sema.func_is_z_fn) try sema.z_alloc_seq.put(sema.gpa, ptr, sema.z_yield_seq);
+    if (sema.func_is_z_fn) {
+        const zcu2 = sema.pt.zcu;
+        if (zcu2.z_fn_frame_pending.contains(@intFromEnum(sema.func_index))) {
+            if (sema.z_local_tys_tmp.items.len > 0 and sema.z_local_tys_tmp.items[sema.z_local_tys_tmp.items.len - 1] == var_ty.toIntern()) {
+                try sema.z_local_alloc_refs_tmp.append(sema.gpa, ptr);
+            }
+        }
+    }
     return ptr;
 }
 
@@ -9005,28 +9055,26 @@ fn zirAllocInferred(
 
     const gpa = sema.gpa;
 
-    // z_fn inferred-type local lift (F5 phase 1): if the declaration-time
-    // scan could derive a concrete type for this local (direct z_call init),
-    // lift it at the alloc point itself — exactly like the explicitly-typed
-    // path in zirAlloc. The returned slot pointer flows through
-    // store_to_inferred_ptr / resolve_inferred_alloc unchanged (both relaxed
-    // below to pass concrete pointers through), so no inferred_alloc AIR is
-    // ever emitted and no placeholder replay is needed. Same helper on both
-    // sides (scanZFnLocals / here) keeps slot numbering aligned.
+    // z_fn inferred-type local lift (F5): pending 时 Air 后扫，不在此提升
     if (sema.func_is_z_fn and !block.isComptime()) {
-        const pt = sema.pt;
-        const maybe_lift = sema.zInferredLiftTy(block, inst);
-        if (maybe_lift) |lift_ty| {
-            if (!lift_ty.isGenericPoison() and !(try lift_ty.comptimeOnlySema(pt)) and try lift_ty.hasRuntimeBitsSema(pt)) {
-                const ty_src = block.nodeOffset(sema.code.instructions.items(.data)[@intFromEnum(inst)].node);
-                const new_slot_ptr = try sema.zDeriveLocalPtr(block, ty_src, @intCast(sema.z_local_count));
-                if (sema.z_local_count >= sema.z_local_ptrs.items.len) {
-                    try sema.z_local_ptrs.append(gpa, new_slot_ptr);
+        const zcu2 = sema.pt.zcu;
+        if (zcu2.z_fn_frame_pending.contains(@intFromEnum(sema.func_index))) {
+            // pending: fallback to stack alloc path below, Air 后扫时处理
+        } else {
+            const pt = sema.pt;
+            const maybe_lift = sema.zInferredLiftTy(block, inst);
+            if (maybe_lift) |lift_ty| {
+                if (!lift_ty.isGenericPoison() and !(try lift_ty.comptimeOnlySema(pt)) and try lift_ty.hasRuntimeBitsSema(pt)) {
+                    const ty_src = block.nodeOffset(sema.code.instructions.items(.data)[@intFromEnum(inst)].node);
+                    const new_slot_ptr = try sema.zDeriveLocalPtr(block, ty_src, @intCast(sema.z_local_count));
+                    if (sema.z_local_count >= sema.z_local_ptrs.items.len) {
+                        try sema.z_local_ptrs.append(gpa, new_slot_ptr);
+                    }
+                    sema.z_local_count += 1;
+                    try sema.z_local_insts.append(gpa, inst);
+                    try sema.z_inferred_lifts.put(gpa, inst, {});
+                    return new_slot_ptr;
                 }
-                sema.z_local_count += 1;
-                try sema.z_local_insts.append(gpa, inst);
-                try sema.z_inferred_lifts.put(gpa, inst, {});
-                return new_slot_ptr;
             }
         }
     }
@@ -15560,87 +15608,54 @@ fn funcCommon(
         // spawn/z_call 排队的是实例 body）。非泛型 z_fn 声明期合成不变。
         if (is_z_fn) {
             if (!is_generic) {
-            // C1 pendingBuild 哨兵：帧构建期间标记，防止自递归 children 环
-            try zcu.z_fn_frame_pending.put(gpa, @intFromEnum(func_index), {});
-            defer _ = zcu.z_fn_frame_pending.remove(@intFromEnum(func_index));
-            const z_user_ret = z_user_ret_ty.toIntern();
-            // V82 3a: 注册表 key 从 fn_tracked（body inst，泛型实例与模板
-            // 共享）改为 func_index（实例级）——非泛型 1:1 行为不变；泛型
-            // z_fn 的逐实例帧/槽信息不再互撞（3b 基建）。
-            // Pre-scan the body for z_call targets so the frame type can embed
-            // the children slots (each target's frame type). Resolving the
-            // callee here triggers the child's own declaration analysis (and
-            // therefore its frame type synthesis), which the slot needs.
-            const child_frame_tys = try scanZCallTargets(sema, block, func_inst);
-            defer gpa.free(child_frame_tys); // consumed by buildZFnFrameType (copies into the children union)
-            const local_tys = try scanZFnLocals(sema, block, func_inst);
-            try zcu.z_fn_local_tys.put(gpa, @intFromEnum(func_index), local_tys);
-            const promotions = try scanZCallPromotions(sema, block, func_inst);
-            try zcu.z_fn_promoted_tys.put(gpa, @intFromEnum(func_index), promotions.tys);
-            try zcu.z_fn_promoted_zcalls.put(gpa, @intFromEnum(func_index), promotions.indices);
-            if (promotions.plain_pjs.len != 0) {
-                var pmap: std.AutoHashMapUnmanaged(u32, u32) = .empty;
-                for (promotions.plain_pjs) |pp| try pmap.put(gpa, pp.zinst, pp.pj);
-                try zcu.z_fn_promoted_calls.put(gpa, @intFromEnum(func_index), pmap);
-            }
-            if (promotions.snap_pjs.len != 0) {
-                var smap: std.AutoHashMapUnmanaged(u32, u32) = .empty;
-                for (promotions.snap_pjs) |sp| try smap.put(gpa, sp.zinst, sp.pj);
-                try zcu.z_fn_snapshot_reads.put(gpa, @intFromEnum(func_index), smap);
-            }
-            // Comptime-only params (e.g. `comptime T: type` — no runtime
-            // bits) have no frame slot: a `type` field would be un-layoutable
-            // (resolveStructLayout abiSize panic — 崩现场). A *regular*
-            // comptime param (e.g. `comptime times: u32`) DOES have a layout
-            // and keeps its slot: the actor body reads it from the slot via
-            // zReloadUserParams. Frame slot numbering matches every consumer
-            // (@spawn store / z_call resume-segment reload), all of which
-            // skip only comptime-only params.
-            // M1: 源码用户参数从 block.params[2..] 取（前两项是隐式 task/frame）。
-            // 防御性守卫（曾以 unreachable panic 呈现）：z_fn 的隐式参数
-            // 未全部进入 block.params 时给出可读编译错误而非崩。实测触发
-            // 场景为陈旧 .zig-cache 跨编译器版本复用（fresh cache 即愈），
-            // 保留守卫把此类状态异常变成明确诊断。
-            if (param_types.len < z_hidden_params) {
-                const self_nav2 = sema.owner.unwrap().nav_val;
-                const nav_name = ip.getNav(self_nav2).name.toSlice(ip);
-                return sema.fail(block, func_src, "z_fn internal: param_types.len={d} < hidden={d} (fn '{s}') -- stale compiler cache? try clearing .zig-cache", .{ param_types.len, z_hidden_params, nav_name });
-            }
-            const src_param_tys = param_types[z_hidden_params..];
-            try zcu.z_fn_user_param_tys.put(gpa, @intFromEnum(func_index), try gpa.dupe(InternPool.Index, src_param_tys));
-            const user_param_tys = try sema.arena.alloc(InternPool.Index, src_param_tys.len);
-            var user_param_n: usize = 0;
-            for (src_param_tys) |p_ty| {
-                if (try Type.fromInterned(p_ty).comptimeOnlySema(pt)) continue;
-                user_param_tys[user_param_n] = p_ty;
-                user_param_n += 1;
-            }
-            const frame_ty = try buildZFnFrameType(
-                sema,
-                block,
-                func_inst,
-                user_param_tys[0..user_param_n], // skip self + comptime
-                z_user_ret,
-                child_frame_tys,
-                local_tys,
-                promotions.tys,
-            );
-            try zcu.z_fn_frame_ty.put(gpa, @intFromEnum(func_index), frame_ty);
-            // Reverse map (frame type -> z_fn) for @resume: from the frame
-            // value's type we must find the actor function to call.
-            try zcu.z_fn_frame_func.put(gpa, frame_ty, func_index);
-            // M1: 合成绑定 Task 类型 @Task(f) 并注册（field 重定向识别用）；
-            // 存入 fn_tracked 注册表——@spawn 处从这里取同一实例
-            // （buildFieldStruct 去重 key 含 per-decl zir_index，跨 decl
-            // 重复合成会得到不同类型、破坏 *@Task(f)→*@Task() 位兼容）。
-            // 顺带懒初始化全局擦除类型 @Task() 与 TaskHeader 单例。
-            const bound_task_ty = try buildBoundTaskType(sema, block, func_inst, frame_ty);
-            try zcu.z_bound_task_tys.put(gpa, bound_task_ty, {});
-            try zcu.z_fn_task_tys.put(gpa, @intFromEnum(func_index), bound_task_ty);
-            if (zcu.z_any_task_ty == null) {
-                zcu.z_any_task_ty = try buildAnyTaskType(sema, block, func_inst);
-            }
-            } // if (!is_generic) — V82 3b 泛型模板跳过声明期合成
+                // C2: 声明期仅登记用户参数类型，帧合成延迟至 PerThread Air 后扫
+                // 为满足 @spawn/z_call 在声明期即需帧类型（children 预扫描），
+                // 此处先以空 locals 占位建帧，供 getZFnFrameType 立即返回；
+                // PerThread Air 后扫时以真实 locals 重建并覆盖。
+                if (param_types.len < z_hidden_params) {
+                    const self_nav2 = sema.owner.unwrap().nav_val;
+                    const nav_name = ip.getNav(self_nav2).name.toSlice(ip);
+                    return sema.fail(block, func_src, "z_fn internal: param_types.len={d} < hidden={d} (fn '{s}') -- stale compiler cache? try clearing .zig-cache", .{ param_types.len, z_hidden_params, nav_name });
+                }
+                const src_param_tys = param_types[z_hidden_params..];
+                try zcu.z_fn_user_param_tys.put(gpa, @intFromEnum(func_index), try gpa.dupe(InternPool.Index, src_param_tys));
+                try zcu.z_fn_frame_pending.put(gpa, @intFromEnum(func_index), {});
+                // 占位帧：空 locals，仅 children/promotions 准确，locals 待 Air 后扫
+                const z_user_ret = z_user_ret_ty.toIntern();
+                const child_frame_tys = try scanZCallTargets(sema, block, func_inst);
+                defer gpa.free(child_frame_tys);
+                const promotions = try scanZCallPromotions(sema, block, func_inst);
+                try zcu.z_fn_promoted_tys.put(gpa, @intFromEnum(func_index), promotions.tys);
+                try zcu.z_fn_promoted_zcalls.put(gpa, @intFromEnum(func_index), promotions.indices);
+                if (promotions.plain_pjs.len != 0) {
+                    var pmap: std.AutoHashMapUnmanaged(u32, u32) = .empty;
+                    for (promotions.plain_pjs) |pp| try pmap.put(gpa, pp.zinst, pp.pj);
+                    try zcu.z_fn_promoted_calls.put(gpa, @intFromEnum(func_index), pmap);
+                }
+                if (promotions.snap_pjs.len != 0) {
+                    var smap: std.AutoHashMapUnmanaged(u32, u32) = .empty;
+                    for (promotions.snap_pjs) |sp| try smap.put(gpa, sp.zinst, sp.pj);
+                    try zcu.z_fn_snapshot_reads.put(gpa, @intFromEnum(func_index), smap);
+                }
+                const user_param_tys = try sema.arena.alloc(InternPool.Index, src_param_tys.len);
+                var user_param_n: usize = 0;
+                for (src_param_tys) |p_ty| {
+                    if (try Type.fromInterned(p_ty).comptimeOnlySema(pt)) continue;
+                    user_param_tys[user_param_n] = p_ty;
+                    user_param_n += 1;
+                }
+                const placeholder_local_tys: []const InternPool.Index = &.{ };
+                const frame_ty = try buildZFnFrameType(sema, block, func_inst, user_param_tys[0..user_param_n], z_user_ret, child_frame_tys, placeholder_local_tys, promotions.tys);
+                try zcu.z_fn_frame_ty.put(gpa, @intFromEnum(func_index), frame_ty);
+                try zcu.z_fn_frame_func.put(gpa, frame_ty, func_index);
+                const bound_task_ty = try buildBoundTaskType(sema, block, func_inst, frame_ty);
+                try zcu.z_bound_task_tys.put(gpa, bound_task_ty, {});
+                try zcu.z_fn_task_tys.put(gpa, @intFromEnum(func_index), bound_task_ty);
+                if (zcu.z_any_task_ty == null) {
+                    zcu.z_any_task_ty = try buildAnyTaskType(sema, block, func_inst);
+                }
+                try zcu.z_fn_local_tys.put(gpa, @intFromEnum(func_index), placeholder_local_tys);
+            } // if (!is_generic) — 占位帧已建，locals 待 PerThread Air 后扫重建
         }
         return finishFunc(
             sema,
@@ -25675,7 +25690,7 @@ fn zEnterResumeSegment(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError
 /// 保存）——重放路径（resume label 后 / 循环回跳后）无垃圾读。zRedriveLocals
 /// （label 后批量派生 + inst_map 覆盖）与 zirLoad/zirStore（使用点现派生）
 /// 共用。
-fn zDeriveLocalPtr(sema: *Sema, block: *Block, src: LazySrcLoc, i: u32) CompileError!Air.Inst.Ref {
+pub fn zDeriveLocalPtr(sema: *Sema, block: *Block, src: LazySrcLoc, i: u32) CompileError!Air.Inst.Ref {
     const pt = sema.pt;
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
