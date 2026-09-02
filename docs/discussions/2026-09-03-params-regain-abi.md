@@ -1,8 +1,8 @@
 # 决策：推翻 M1 双参数化 —— z_fn 参数回归 ABI + 按需 spill（方向 B）
 
 > 日期：2026-09-02 深夜 · 分支 `z-architecture-lazy-frame`
-> 状态：**方向 B + 6.1（类型化 ABI）+ 6.3（allocator 独立 builtin 参数，
-> 用户签名保留）已定案**；6.2（参数 spill 槽序）待细化。
+> 状态：**方向 B + 6.1（类型化 ABI）+ 6.3（allocator 不混入 callee args
+> 列表，用户签名保留）已定案**；6.2（参数 spill 槽序）待细化。
 > 关联：`docs/discussions/2026-08-25-m1-frame-task-rework.md`（被推翻的 M1）、
 > `docs/discussions/2026-09-02-astgen-zfn-hidden-params.md`（AstGen 隐式参数后移）、
 > `docs/discussions/2026-09-02-zig-0101-async-deepdive.md`（0.10.1 参照）。
@@ -142,11 +142,19 @@ Rust async / C++ coroutine：参数进入状态机（帧）仅在需要跨挂起
 ——allocator 混在参数列表导致 args_len-1 等偏移、泛型实例化 args_body[j]
 与 param_insts 对齐依赖 allocator_end 顶替用户0 起点的脆弱巧合。
 
-**已定：allocator 做成真正独立的 builtin 参数**（不复用 .call args 容器）
-——用户定性混入 @call 路径纯属"偷懒"，不干净。**用户签名保留
-`@spawn(allocator, f, args)`**（用户拍板）：显式优于隐式，spawn 会发生
-内存分配，按 Zig 惯例必须显式传分配器让用户掌控分配——仅 ZIR 内部
-allocator 独立成 builtin 操作数（不复用 .call args 容器），用户语法零变化。
+**已定：allocator 不混入 callee 的 args 列表**（用户拍板：只要不混入
+callee args 列表，形态都行——独立 ZIR 指令或 call extra 独立字段实施时
+细化）。用户签名保留 `@spawn(allocator, f, args)`：显式优于隐式，spawn
+会发生内存分配，按 Zig 惯例必须显式传分配器让用户掌控分配——仅 ZIR
+内部 allocator 独立，用户语法零变化。
+
+**事实核查（2026-09-02 夜）**：0.10.1 上游 @asyncCall 也是"上下文参数
+混入 builtin 参数"模式：`@asyncCall(frame_buffer, result_ptr, fn, args)`
+——frame_buffer/result_ptr 是前两个普通参数；stage1 元组形态走普通 Call
+指令 + `is_async_call_builtin=true` 标记（与我们 z_spawn_kw 几乎一样），
+非元组形态才有独立 AsyncCallExtra 指令。故我们 @spawn 复用 .call 容器是
+沿袭 0.10.1，非凭空偷懒；但 0.10.1 stage1 是老 C++ 架构且整体已被上游
+抛弃，我们可做得更干净。
 
 **allocator 必须保留的理由（用户澄清内存模型）**：
 - 异步 task 必须堆分配（root 帧生命周期脱离调用栈）——allocator 必需
@@ -154,11 +162,16 @@ allocator 独立成 builtin 操作数（不复用 .call args 容器），用户�
 - **整个异步 task 只需一次内存分配**，内部 z_call 全部"内联"进 task 内存块
   （children 槽），缓存友好
 
-**ZIR 形态候选**（实施时细化）：
-- @spawn 不用 .call(z_spawn_kw) 容器，改专用 extended 指令/独立操作数：
-  allocator 为第一操作数（独立字段），args 为独立参数表（长度 = 用户数，
-  无 allocator 混入）→ 消除全部 -1/顶替偏移；用户签名不变
-  （`@spawn(allocator, f, .{args})`）。
+**ZIR 形态候选**（实施时细化，满足"不混入 args 列表"即可）：
+- 候选 A：@spawn 不用 .call(z_spawn_kw) 容器，改专用 ZIR tag/extended
+  指令：allocator 独立字段 + args 独立参数表（长度 = 用户数）→ 消除
+  全部 -1/顶替偏移。偏离 0.10.1（其元组形态复用 call），但 @spawn 语义
+  与普通调用差异大（堆分配/!*@Task(f)/callee 必须 comptime z_fn），不伪
+  装成 call 更干净
+- 候选 B：保持 .call + .z_spawn_kw，allocator 移出 args_body 到独立字段
+  （需改 Zir.Inst.Call extra 结构或加条件字段）
+- 注：z_call（.z_call_kw）保留在 call 家族（语义上像同步子任务调用，
+  scan/事件机制已按 call 识别）——本次只独立 @spawn
 
 ### 6.4 与 AstGen 隐式参数后移的关系
 方向 B 天然包含后移（ZIR 无隐式实体 = 后移完成）。但后移本身（方案 1：
