@@ -94,13 +94,11 @@ z_fn_probe_inferred: std.AutoHashMapUnmanaged(u32, std.AutoHashMapUnmanaged(u32,
 /// scanZCallPromotions (snapshot-chain type derivation) before falling back
 /// to the declaration-time guessing family (generic/non-probed paths).
 z_fn_probe_alloc_tys: std.AutoHashMapUnmanaged(u32, std.AutoHashMapUnmanaged(u32, InternPool.Index)) = .empty,
-/// C2 (probe two-pass): func_index -> {const-binding ZIR inst -> Air-concrete
-/// value type}. Registered by the probe pass at const-call result points
-/// (zirCall/zirZSpawn/zirTry tails) and validate_const points (value already
-/// evaluated). Phase E: scanZCallPromotions' plain/snap derivation trees
-/// consult this table for the candidate's real type instead of guessing it
-/// from ZIR statically. Keys are the plain-call/validate_const ZIR insts
-/// (same key space scanZCallPromotions uses for pcalls/snaps candidates).
+/// C2 (probe two-pass): func_index -> {plain-call/try/spawn ZIR inst ->
+/// Air-concrete result type}. Registered by the probe pass at the call's
+/// definition point (zirCall/zirZSpawn/zirTry tails). Phase E:
+/// scanZCallPromotions' plain-call segment consults this table for the
+/// candidate's real type instead of guessing it from ZIR statically.
 z_fn_probe_const_tys: std.AutoHashMapUnmanaged(u32, std.AutoHashMapUnmanaged(u32, InternPool.Index)) = .empty,
 /// func_tracked -> promoted z_call result types (M2: 存于 frame.locals 的
 /// 尾部追加槽 l{n_locals+j}；原独立 z_results 槽已并入 locals).

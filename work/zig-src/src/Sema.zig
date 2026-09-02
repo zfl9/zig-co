@@ -2468,14 +2468,14 @@ fn zProbeRecordAllocTy(sema: *Sema, zinst: u32, ty: InternPool.Index) CompileErr
     try gop.value_ptr.put(sema.gpa, zinst, ty);
 }
 
-/// Phase E: probe-pass registration of a const-binding's Air-concrete value
-/// type at the binding's definition point (const-call result tails: zirCall/
-/// zirZSpawn/zirTry; const-snapshot reads: zirValidateConst). Only runs while
-/// the func is pending (probe pass); the formal pass (pending removed) never
-/// writes, so the table holds exactly the probe pass's analysis-order facts
-/// for scanZCallPromotions to consult (replacing the static derivation
-/// trees). Keys are ZIR insts — the same key space scanZCallPromotions uses
-/// for its pcalls/snaps candidate lists, so lookup is direct.
+/// Phase E: probe-pass registration of a plain-call const-binding result's
+/// Air-concrete type at the call's definition point (zirCall/zirZSpawn/
+/// zirTry tails). Only runs while the func is pending (probe pass); the
+/// formal pass (pending removed) never writes, so the table holds exactly
+/// the probe pass's analysis-order facts for scanZCallPromotions to consult
+/// (replacing the static plainCallRetTy/fieldCallRetTy derivation). Keys are
+/// the call/try ZIR insts — the same key space scanZCallPromotions uses for
+/// its pcalls candidate list, so lookup is direct.
 fn zProbeRecordConstTy(sema: *Sema, zinst: Zir.Inst.Index, ty: Type) CompileError!void {
     if (!sema.func_is_z_fn) return;
     if (!sema.pt.zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index))) return;
@@ -3146,10 +3146,16 @@ pub fn scanZCallPromotions(
             }
         }
         if (!later) continue;
-        // V82-3d: try 包裹条目（`const p = try alloc(...)`，scan 收集时
-        // 额外记录了 try zinst）——ret_ty 是 operand（call/field_call）
-        // 的 error union payload，不是 call 本身。
-        const maybe_ty: ?Type = if (sema.code.instructions.items(.tag)[@intFromEnum(pc.zinst)] == .@"try") blk: {
+        // Phase E (probe table first): the probe pass registered the plain
+        // call / try / spawn result type (key = the pcalls zinst). When
+        // present, use it directly instead of the static plainCallRetTy
+        // derivation (declaration-time fallback for un-probed scans).
+        const probe_ty: ?Type = blk: {
+            const cm = ctx.zcu.z_fn_probe_const_tys.get(ctx.func_key) orelse break :blk null;
+            const tyi = cm.get(@intFromEnum(pc.zinst)) orelse break :blk null;
+            break :blk Type.fromInterned(tyi);
+        };
+        const maybe_ty: ?Type = if (probe_ty) |pty0| pty0 else if (sema.code.instructions.items(.tag)[@intFromEnum(pc.zinst)] == .@"try") blk: {
             const td = sema.code.instructions.items(.data)[@intFromEnum(pc.zinst)].pl_node;
             const op = sema.code.extraData(Zir.Inst.Try, td.payload_index).data.operand.toIndex() orelse break :blk null;
             const call_ty = sema.plainCallRetTy(block, op) orelse break :blk null;
@@ -9645,23 +9651,6 @@ fn zPromoteConstSnapshotRead(
 }
 
 fn zirValidateConst(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!void {
-    // Phase E (probe): register the const-binding's Air-concrete value type at
-    // the validate point (probe pass only). The operand has been evaluated by
-    // the time validate_const runs (AstGen emits it after the value's
-    // producers); scanZCallPromotions later consults this table for snapshot
-    // candidates (key = validate_const ZIR inst) and derives the tail-slot
-    // type from the chain — the table replaces that static derivation. Use
-    // inst_map.get (not resolveInst) to avoid probe-time cross-segment
-    // checks/replays; the operand's AIR must already exist (same assumption
-    // as zPromoteConstSnapshotRead below).
-    if (sema.func_is_z_fn and sema.pt.zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index))) {
-        const vc_op = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node.operand;
-        if (vc_op.toIndex()) |op_i| {
-            if (sema.inst_map.get(op_i)) |init_ref| {
-                try sema.zProbeRecordConstTy(inst, sema.typeOf(init_ref));
-            }
-        }
-    }
     // V67: const 快照读提升——目标（elem_val_node/load 直指帧内 local）在
     // 此处已求值完毕，值写入尾部提升槽并登记边界 reload；后续使用点经
     // reload 表接管 inst_map，不再穿越用户写（快照语义）。
