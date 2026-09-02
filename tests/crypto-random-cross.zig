@@ -4,11 +4,9 @@
 // → 守卫拒 → body 分析失败 → 半成品 NAV → symtab assert 崩。
 // 同族: arena-alloc（allocator().alloc 泛型）/ split-iterator
 // （splitScalar 泛型迭代器 + it.next() 方法）。
-// 期望终态: 泛型方法调用跨段正常（或优雅拒绝不崩）。
-// 下一步: scanZCallPromotions/plainCallRetTy 补泛型 field_call 推导
-//        （comptime 参数类型 → 实例化 ret ty）。
+// V74 改写（var 显式类型 spill）转正；Phase E 后类型一律查探测表。
 const std = @import("std");
-// V74 改写（var 显式类型 lift）：std.crypto.random.int 泛型方法
+// V74 改写（var 显式类型 spill）：std.crypto.random.int 泛型方法
 // 跨挂起（随机值——范围断言）。期望：0..999。
 
 z_fn job() u32 {

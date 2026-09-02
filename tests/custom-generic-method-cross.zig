@@ -2,7 +2,7 @@
 // struct 方法 Wrap(u32).get() 跨挂起 → symtab assert 崩。泛型方法
 // 收集缺口纯净版——修复验证首选。
 const std = @import("std");
-// V74 改写（var 显式类型 lift）：用户级泛型 struct 方法调用跨挂起
+// V74 改写（var 显式类型 spill）：用户级泛型 struct 方法调用跨挂起
 // （Wrap(u32).get()）。const 推断绑定的拒绝边界见
 // tests-fail/fail-generic-method-const-bind.zig。
 // 期望：6（5+1）。

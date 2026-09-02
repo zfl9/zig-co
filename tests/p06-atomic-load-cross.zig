@@ -4,7 +4,7 @@
 //       unreachable code"（探针矩阵 CRASH）。原子读的 Air tag（atomic_load）
 //       或跨段守卫/重放链上有未处理分支。下一步：插桩抓 panic 栈，查
 //       zReloadZCallResults / 快照守卫的 tag switch 是否覆盖 atomic_load。
-// V74 改写（var 显式类型 lift）：期望 42/6。
+// V74 改写（var 显式类型 spill）：期望 42/6。
 const std = @import("std");
 // 探针：@atomicLoad 全局 u32 跨挂起。
 // 期望：正常 6。

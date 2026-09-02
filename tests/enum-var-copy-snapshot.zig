@@ -6,7 +6,7 @@ const std = @import("std");
 // interned 登记修复，帧槽提升直接承载。
 
 // V69 探针转正：enum 值复制 const 绑定跨挂起（var c 的值复制给 const v）
-// —— 期望编译期拒绝（enum 未 lift 到显式类型帧槽时链根为通用栈 local，
+// —— 期望编译期拒绝（enum 未 spill 到显式类型帧槽时链根为通用栈 local，
 // 走通用"local used across a suspend point"拒绝，非快照措辞）。
 const Color = enum { red, green, blue };
 

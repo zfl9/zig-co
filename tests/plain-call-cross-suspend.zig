@@ -1,7 +1,7 @@
 const std = @import("std");
 // M2.5 普通 const-call 结果提升：非 z_call 的普通函数调用，const 绑定后
 // 跨挂起使用。AstGen 对局部 const 不生成 alloc（裸 call + validate_const），
-// 无法走 locals/inferred-lift 槽机制 → 曾是坑 48 编译拒绝（更早为 x86
+// 无法走 locals/inferred-spill 槽机制 → 曾是坑 48 编译拒绝（更早为 x86
 // genSetReg panic）。V64 起 scanZCallPromotions 识别该形态（其后有挂起
 // 事件的候选），结果存帧槽 + 边界 reload，重放路径从槽读。
 fn helper(x: u32) u32 {
