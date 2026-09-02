@@ -11943,6 +11943,124 @@ fn zirCall(
     return call_inst;
 }
 
+/// C2 (probe two-pass, generic z_fn): spawn-point probe pass for a generic
+/// instance. Runs a full analyzeFnBody in an isolated Sema (placeholder
+/// frame, guards swallowed via z_fn_frame_pending, Air discarded) to collect
+/// Air-concrete frame data into the Zcu probe tables (func_instance key) —
+/// the same mechanism the non-generic path runs in PerThread. The generic
+/// instance's frame must be final *before* the spawn point builds task/
+/// bound-task types, and its formal pass runs later in PerThread (a
+/// different Sema invocation), hence Zcu-level collection (not Sema fields).
+/// comptime_binds: pre-bound comptime param entries (interned refs) from the
+/// synth_map; runtime params are emitted as .arg AIR refs (types from
+/// user_param_tys / instance ABI param types).
+fn zProbeGenericZFnInstance(
+    sema: *Sema,
+    block: *Block,
+    func_instance: InternPool.Index,
+    tpl_zir: Zir,
+    fn_info: Zir.FnInfo,
+    placeholder_frame_ty: InternPool.Index,
+    user_param_tys: []const InternPool.Index,
+    fn_ret_ty: InternPool.Index,
+    comptime_binds: []const ZirBind,
+) CompileError!void {
+    const pt = sema.pt;
+    const zcu = pt.zcu;
+    const gpa = sema.gpa;
+    const ip = &zcu.intern_pool;
+    const fn_ty_info = zcu.typeToFunc(Type.fromInterned(zcu.funcInfo(func_instance).ty)).?;
+
+    // ── 探测趟：独立 Sema + Block，完整 analyzeFnBody ──
+    var probe_arena = std.heap.ArenaAllocator.init(gpa);
+    defer probe_arena.deinit();
+    var probe_err_trace = std.array_list.Managed(Zcu.LazySrcLoc).init(gpa);
+    defer probe_err_trace.deinit();
+    var sema_probe: Sema = .{
+        .pt = pt,
+        .gpa = gpa,
+        .arena = probe_arena.allocator(),
+        .code = tpl_zir,
+        .owner = AnalUnit.wrap(.{ .func = func_instance }),
+        .func_index = func_instance,
+        .func_is_naked = fn_ty_info.cc == .naked,
+        .fn_ret_ty = Type.fromInterned(fn_ret_ty),
+        .fn_ret_ty_ies = null,
+        .branch_quota = @max(zcu.funcInfo(func_instance).branchQuotaUnordered(ip), Sema.default_branch_quota),
+        .comptime_err_ret_trace = &probe_err_trace,
+    };
+    defer sema_probe.deinit();
+    sema_probe.func_is_z_fn = true;
+    sema_probe.z_fn_code = @intFromPtr(sema_probe.code.instructions.items(.tag).ptr);
+    // 探测趟帧 = 占位帧（scan 猜型 locals，params/children/result 真）
+    sema_probe.z_frame_ty = Type.fromInterned(placeholder_frame_ty);
+    const probe_reserved_count = @typeInfo(Air.ExtraIndex).@"enum".fields.len;
+    try sema_probe.air_extra.ensureTotalCapacity(gpa, probe_reserved_count);
+    sema_probe.air_extra.items.len += probe_reserved_count;
+
+    var probe_block: Sema.Block = .{
+        .parent = null,
+        .sema = &sema_probe,
+        .namespace = block.namespace,
+        .instructions = .{},
+        .inlining = null,
+        .comptime_reason = null,
+        .src_base_inst = block.src_base_inst,
+        .type_name_ctx = block.type_name_ctx,
+    };
+    defer probe_block.instructions.deinit(gpa);
+    try probe_block.instructions.ensureTotalCapacityPrecise(gpa, fn_info.param_body.len);
+    try sema_probe.air_instructions.ensureUnusedCapacity(gpa, fn_info.param_body.len);
+    try sema_probe.inst_map.ensureSpaceForInstructions(gpa, fn_info.param_body);
+
+    // comptime binds（interned 常量，无 AIR）
+    for (comptime_binds) |bind| {
+        sema_probe.inst_map.putAssumeCapacityNoClobber(bind.inst, bind.ref);
+    }
+
+    // params 极简发射：运行时参数 emit .arg（type = 用户参数类型/隐式 ABI
+    // 类型）；comptime 参数已在 comptime_binds（跳过）。探测 Air 丢弃。
+    const hidden: usize = 2;
+    const runtime_params_len = fn_ty_info.param_types.len;
+    const n_user = user_param_tys.len;
+    for (fn_info.param_body[0 .. hidden + n_user], 0..) |p_inst, zir_param_index| {
+        if (sema_probe.inst_map.get(p_inst)) |existing| {
+            if (existing.toIndex() == null) continue; // comptime interned
+        }
+        const p_ty: InternPool.Index = blk: {
+            const u_i = zir_param_index -| hidden;
+            if (zir_param_index >= hidden and u_i < n_user) break :blk user_param_tys[u_i];
+            if (zir_param_index < runtime_params_len) break :blk fn_ty_info.param_types.get(ip)[zir_param_index];
+            break :blk Type.void.toIntern();
+        };
+        const arg_idx: Air.Inst.Index = @enumFromInt(sema_probe.air_instructions.len);
+        sema_probe.air_instructions.appendAssumeCapacity(.{
+            .tag = .arg,
+            .data = .{ .arg = .{
+                .ty = Air.internedToRef(p_ty),
+                .zir_param_index = @intCast(zir_param_index),
+            } },
+        });
+        probe_block.instructions.appendAssumeCapacity(arg_idx);
+        sema_probe.inst_map.putAssumeCapacityNoClobber(p_inst, arg_idx.toRef());
+        if (zir_param_index == 0) sema_probe.z_task_arg = arg_idx.toRef();
+        if (zir_param_index == 1) sema_probe.z_frame_arg = arg_idx.toRef();
+    }
+    const probe_ert = try sema_probe.analyzeSaveErrRetIndex(&probe_block);
+    sema_probe.error_return_trace_index_on_fn_entry = probe_ert;
+    probe_block.error_return_trace_index = probe_ert;
+
+    sema_probe.analyzeFnBody(&probe_block, fn_info.body) catch |err| switch (err) {
+        error.ComptimeReturn => unreachable,
+        else => |e| return e,
+    };
+}
+
+const ZirBind = struct {
+    inst: Zir.Inst.Index,
+    ref: Air.Inst.Ref,
+};
+
 /// V82 3b: 泛型/comptime z_fn 的 spawn 点实例化 + 实例帧合成。
 /// 模板 body 永不分析（spawn/z_call 排队的是实例 body）。每个 spawn 点
 /// （实参组合）得到独立实例 func：comptime 实参固化为 comptime_args
@@ -12208,13 +12326,73 @@ fn zSpawnInstantiateGenericZFn(
     } else if (std.posix.getenv("ZFN_DEBUG_RET") != null) {
         std.debug.print("ZFN-RET keep {d} non-poison\n", .{z_user_ret_ty_ip});
     }
-    // C1 pendingBuild 哨兵：实例帧构建期间标记
+    // C1 pendingBuild 哨兵：实例帧构建期间标记（探测趟守卫吞检查也依赖它）
     try zcu.z_fn_frame_pending.put(gpa, @intFromEnum(func_instance), {});
     defer _ = zcu.z_fn_frame_pending.remove(@intFromEnum(func_instance));
+    // C2: 泛型实例两趟——先建占位帧（空 locals，仅 params/children/
+    // result/promotions——探测趟的 z_frame_ty 需要；promotions 供探测趟
+    // 内 z_call 提升查表）。占位帧 locals 必须空（探测趟假设：
+    // zRedriveLocals n==0 跳过），探测趟收集 Air-concrete 类型（写 Zcu
+    // z_fn_probe_* 表，func_instance 键）后重建真帧覆盖。
     const child_frame_tys = try scanZCallTargets(sema, &synth_block, tpl_body_inst);
     defer gpa.free(child_frame_tys);
-    const local_tys = try scanZFnLocals(sema, &synth_block, tpl_body_inst);
-    try zcu.z_fn_local_tys.put(gpa, @intFromEnum(func_instance), local_tys);
+    const scan_promotions = try scanZCallPromotions(sema, &synth_block, tpl_body_inst, @intFromEnum(func_instance));
+    defer {
+        gpa.free(scan_promotions.tys);
+        gpa.free(scan_promotions.indices);
+        gpa.free(scan_promotions.plain_pjs);
+        gpa.free(scan_promotions.snap_pjs);
+    }
+    // 占位帧（空 locals + scan promotions——探测趟只用它做占位，稍后覆盖）
+    const placeholder_frame_ty = try buildZFnFrameType(
+        sema,
+        &synth_block,
+        tpl_body_inst,
+        slot_tys.items,
+        z_user_ret_ty_final,
+        child_frame_tys,
+        &.{},
+        scan_promotions.tys,
+    );
+    // 探测趟：comptime binds 从 synth_map 提取（param 家族中的 comptime/
+    // anytype-comptime 已绑 interned 常量）。
+    var comptime_binds: std.ArrayListUnmanaged(ZirBind) = .empty;
+    defer comptime_binds.deinit(gpa);
+    for (param_insts.items[2..]) |p_inst| {
+        if (synth_map.get(p_inst)) |ref| {
+            if (ref.toIndex() == null) {
+                try comptime_binds.append(gpa, .{ .inst = p_inst, .ref = ref });
+            }
+        }
+    }
+    // 清除该实例可能的残留探测数据（首次实例化无；重复实例化同 func 安全）
+    if (zcu.z_fn_probe_locals.getPtr(@intFromEnum(func_instance))) |pl| pl.clearRetainingCapacity();
+    if (zcu.z_fn_probe_inferred.getPtr(@intFromEnum(func_instance))) |pm| pm.clearRetainingCapacity();
+    if (zcu.z_fn_probe_alloc_tys.getPtr(@intFromEnum(func_instance))) |am| am.clearRetainingCapacity();
+    try zProbeGenericZFnInstance(
+        sema,
+        &synth_block,
+        func_instance,
+        tpl_zir,
+        tpl_fn_info,
+        placeholder_frame_ty,
+        user_param_tys,
+        z_user_ret_ty_final,
+        comptime_binds.items,
+    );
+    // ── 真帧：探测收集（Zcu z_fn_probe_locals，func_instance 键）过滤后重建 ──
+    const probe_locals_entry = zcu.z_fn_probe_locals.get(@intFromEnum(func_instance));
+    const probe_local_tys = if (probe_locals_entry) |pl| pl.items else &[_]InternPool.Index{};
+    var filtered_locals = std.ArrayListUnmanaged(InternPool.Index).empty;
+    defer filtered_locals.deinit(gpa);
+    for (probe_local_tys) |ty| {
+        const t = Type.fromInterned(ty);
+        if (t.isGenericPoison()) continue;
+        if (t.comptimeOnlySema(pt) catch false) continue;
+        if (!t.hasRuntimeBits(zcu)) continue;
+        try filtered_locals.append(gpa, ty);
+    }
+    // 重 scan promotions（探测表已填 → 快照链类型查 Air-concrete 真相）
     const promotions = try scanZCallPromotions(sema, &synth_block, tpl_body_inst, @intFromEnum(func_instance));
     try zcu.z_fn_promoted_tys.put(gpa, @intFromEnum(func_instance), promotions.tys);
     try zcu.z_fn_promoted_zcalls.put(gpa, @intFromEnum(func_instance), promotions.indices);
@@ -12229,6 +12407,7 @@ fn zSpawnInstantiateGenericZFn(
         try zcu.z_fn_snapshot_reads.put(gpa, @intFromEnum(func_instance), smap);
     }
     try zcu.z_fn_user_param_tys.put(gpa, @intFromEnum(func_instance), user_param_tys);
+    try zcu.z_fn_local_tys.put(gpa, @intFromEnum(func_instance), try gpa.dupe(InternPool.Index, filtered_locals.items));
     const frame_ty = try buildZFnFrameType(
         sema,
         &synth_block,
@@ -12236,7 +12415,7 @@ fn zSpawnInstantiateGenericZFn(
         slot_tys.items,
         z_user_ret_ty_final,
         child_frame_tys,
-        local_tys,
+        filtered_locals.items,
         promotions.tys,
     );
     try zcu.z_fn_frame_ty.put(gpa, @intFromEnum(func_instance), frame_ty);
