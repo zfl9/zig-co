@@ -145,8 +145,8 @@ z_cross_seg_use: ?Air.Inst.Index = null,
     /// 用——zMayFailCrossSegmentUse 消费时区分 const 快照读与普通跨段值）。
     z_cross_seg_zir: ?Zir.Inst.Index = null,
 /// z_fn state: frame `locals` slot pointers (generated in the prologue, in
-/// the same order as `scanZFnLocals`), plus the number of locals consumed so
-/// far during analysis (must match the pre-scan order).
+/// probe-table order), plus the number of locals consumed so far during
+/// analysis (must match the probe locals order).
 z_local_ptrs: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty,
 /// z_fn state: 所有帧槽指针（缓存链 + 使用点现派生）的识别集合（坑 52
 /// 扁平化）：zirLoad/zirStore 的现派生指针不在 z_local_ptrs 缓存链里，
@@ -192,9 +192,11 @@ z_index_ptr: Air.Inst.Ref = .none,
 /// z_fn 提升/重载机制 · 子系统总览（见 docs/mechanism-reload.md）
 /// 目标：跨挂起存活的值必须持久化于帧，重放路径每次用到都从帧读。
 /// 闭包分四层（每层对应独立 helper 族）：
-///   [决策层] 预扫描（分析前）：scanZFnLocals/scanZCallPromotions/
-///            scanZCallTargets → locals（含提升结果尾部追加）/children 槽
-///            清单 → buildZFnFrameType 一次性合成帧（extern 固定布局）
+///   [探测层] 分析前（pending）：探测趟全 body 分析 → Zcu 探测表
+///            （z_fn_probe_locals/inferred/alloc_tys/const_tys）——类型
+///            一律 Air-concrete；随后 scanZCallPromotions/scanZCallTargets
+///            只做结构收集（事件序/候选/children 槽清单）→
+///            buildZFnFrameType 一次性合成帧（extern 固定布局）
 ///   [登记层] 分析期：zPromoteZCallResult（zirZCall 9b，提升 z_call 结果
 ///            store→槽→登记）/ zRegisterFrameLoadReload（zirLoad，帧槽读）
 ///   [边界层] 每个 resume label 后：zReloadZCallResults 主循环（重派生槽
@@ -1618,9 +1620,9 @@ fn zWalkBodyInsts(
     loop_block: ?Zir.Inst.Index,
     /// V61：是否下钻 `.call/.field_call` 的实参 body。实参 body 自包含，
     /// 其中的 break 只指向自身（不可能逃逸到外层块），因此
-    /// zBlockHasEscapingBreak 不下钻；scanZFnLocals 不下钻（实参内的匿名
-    /// 聚合字面量 alloc 是表达式临时值，不是帧局部，且其类型操作数在 arg
-    /// body 上下文不可解析——曾致 resolveInst unreachable 崩溃）。
+    /// zBlockHasEscapingBreak 不下钻；scan 不下钻（实参内的匿名聚合字面
+    /// 量 alloc 是表达式临时值，不是帧局部，且其类型操作数在 arg body 上
+    /// 下文不可解析——曾致 resolveInst unreachable 崩溃）。
     descend_call_args: bool,
     ctx: anytype,
     comptime cb: fn (sema: *Sema, ctx: @TypeOf(ctx), zinst: Zir.Inst.Index, depth: u32) CompileError!void,
@@ -1978,20 +1980,8 @@ pub fn scanZCallTargets(
     return result.toOwnedSlice(gpa);
 }
 
-/// Pre-scan the body ZIR for explicitly typed local variable declarations
-/// 惰性类型指令解算（phase2 复合 locals 帧槽提升）：声明期 scanZFnLocals
-/// 时 inst_map 为空，复合类型表达式（指令 ref）无法走 resolveInst 的
-/// inst_map 查表——这里递归解算常见类型指令的操作数（常量直接取；指令
-/// 递归）、decl_val 触发惰性 decl 类型分析（官方机制，全局惰性），得到
-/// 完整类型。失败（依赖未分析的顺序前置指令——如 `[n]u32` 的 n 是 body
-/// 内指令、泛型实例化 call、sentinel/align/addrspace 附加等）→ null：
-/// 调用方留栈降级（phase1 行为），不产生错误消息——正常分析期仍会完整
-/// 分析该类型表达式。
-/// 分析期 zirAlloc/zirAllocMut 用同一函数做提升判据（两端一致：同输入
-/// 同输出，不依赖 inst_map——操作数常量直接 resolveType、decl_val 走
-/// lookup/ensure 而非 inst_map）。
-/// 数组/向量长度惰性读（声明期 inst_map 空，不能走 resolveInt 的 inst_map
-/// 查表）：AstGen 对数字字面量生成长度 .int 指令（直接读数据）；预置小整数
+/// 数组/向量长度惰性读（分析期 inst_map 可能空——长度表达式依赖前置分析
+/// 指令时）：AstGen 对数字字面量生成长度 .int 指令（直接读数据）；预置小整数
 /// 常量 ref（zero/one/four_u8 等）映射；其余（`[n]u32` 的 n 是 body 指令
 /// 引用——需前置分析）→ null（留栈降级）。
 fn zirLenLazy(sema: *Sema, block: *Block, ref: Zir.Inst.Ref) CompileError!?u64 {
@@ -2004,7 +1994,7 @@ fn zirLenLazy(sema: *Sema, block: *Block, ref: Zir.Inst.Ref) CompileError!?u64 {
             // 执行子体（resolveInlineBody，全 comptime 内容无运行时 AIR）取
             // 整值。与字面量 [8]u32 同待遇放行帧提升；求值失败/非整值降级
             // null（留栈原拒绝路径保底）。调用点唯一（zirTypeInstLazy
-            // .array_type），scanZFnLocals / zirAllocMut 两侧行为自动对齐。
+            // .array_type）。
             .block_comptime => {
                 const inst_data = code.instructions.items(.data)[@intFromEnum(li)].pl_node;
                 const extra = code.extraData(Zir.Inst.BlockComptime, inst_data.payload_index);
@@ -2060,8 +2050,8 @@ fn zirTypeInstLazy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileErro
             // B3：泛型实例化类型（解包结果=call 指令，如 Box(u32)、
             // std.ArrayList(T)）：官方机制执行整个子体（makeSubBlock +
             // resolveInlineBody——类型表达式全 comptime 内容，无运行时 AIR），
-            // 取块结果值的类型。惰性两侧（scanZFnLocals / zirAllocMut）同函数
-            // 同判据 → 槽序对齐保持；失败 catch 降级留栈（原友好报错路径）。
+            // 取块结果值的类型。探测与正式两趟同函数同判据（zirTypeInstLazy
+            // 不依赖 inst_map）→ 槽序对齐保持；失败 catch 降级留栈。
             if (result_ref.toIndex()) |ri| {
                 // .call（Box(u32)）/ .field_call（std.ArrayList(u32)）都进官方执行
                 if (tags[@intFromEnum(ri)] == .call or tags[@intFromEnum(ri)] == .field_call) {
@@ -2207,14 +2197,15 @@ fn zProbeRecordAllocTy(sema: *Sema, zinst: u32, ty: InternPool.Index) CompileErr
     try gop.value_ptr.put(sema.gpa, zinst, ty);
 }
 
-/// Phase E: probe-pass registration of a plain-call const-binding result's
-/// Air-concrete type at the call's definition point (zirCall/zirZSpawn/
-/// zirTry tails). Only runs while the func is pending (probe pass); the
-/// formal pass (pending removed) never writes, so the table holds exactly
-/// the probe pass's analysis-order facts for scanZCallPromotions to consult
-/// (replacing the static plainCallRetTy/fieldCallRetTy derivation). Keys are
-/// the call/try ZIR insts — the same key space scanZCallPromotions uses for
-/// its pcalls candidate list, so lookup is direct.
+/// Phase E: probe-pass registration of a const binding's Air-concrete type
+/// at its definition point (zirCall/zirZSpawn/zirTry tails: key = the
+/// call/try/spawn inst; zirValidateConst: key = the validate_const inst).
+/// Only runs while the func is pending (probe pass); the formal pass
+/// (pending removed) never writes, so the table holds exactly the probe
+/// pass's analysis-order facts for scanZCallPromotions to consult (the
+/// static ZIR derivation trees were deleted in Phase E). Keys are the same
+/// key spaces scanZCallPromotions uses for its pcalls/snaps candidate
+/// lists, so lookup is direct.
 fn zProbeRecordConstTy(sema: *Sema, zinst: Zir.Inst.Index, ty: Type) CompileError!void {
     if (!sema.func_is_z_fn) return;
     if (!sema.pt.zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index))) return;
@@ -2751,8 +2742,8 @@ fn deriveZResultSlotPtr(
 ) CompileError!Air.Inst.Ref {
     const pt = sema.pt;
     const zcu = pt.zcu;
-    // n_locals = 当前 z_fn 的纯局部变量槽数（声明期 scanZFnLocals 登记，
-    // V82 3a: key = func_index 实例级）。
+    // n_locals = 当前 z_fn 的纯局部变量槽数（探测后真帧重建时
+    // z_fn_local_tys 登记；V82 3a: key = func_index 实例级）。
     const local_tys = zcu.z_fn_local_tys.get(@intFromEnum(sema.func_index)) orelse &[_]InternPool.Index{};
     const base: u32 = @intCast(local_tys.len);
     return sema.zDeriveLocalPtr(block, src, base + pj);
@@ -8396,7 +8387,7 @@ fn zirValidateConst(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileErr
     // producers), so inst_map holds its Air ref. The formal pass (pending
     // removed) never writes. scanZCallPromotions' snapshot segment
     // consults this table for the candidate's real type — replacing the
-    // static chain-walk derivation (zSnapLeafTy/zBlockSnapTy/…). Note:
+    // deleted static chain-walk type derivation (Phase E). Note:
     // special-op values (error_name etc.) may fold to interned constants
     // whose typeOf differs from the user-visible type; scan never accepts
     // those shapes (its structural chain walk rejects non-alloc/param/
@@ -37544,12 +37535,12 @@ fn analyzeRef(
     return block.addBitCast(ptr_type, alloc);
 }
 
-/// z_fn: 未提升（留栈）的 local 跨挂起使用拒绝。提升集合=scanZFnLocals
-/// 判据（简单/惰性可解复合类型）；留栈=推断类型或不可解类型（泛型实例化
-/// 等）。segment 机制每次 resume 在全新 actor 调用中重放；挂起前定义的栈
-/// local 在重放路径不存在。直接 alloc 引用在此拦截（更友好消息——不再
-/// 误称 "inferred-typed"，显式类型但不可解也会走到）；指针链逃逸由
-/// zCheckCrossSegmentUse（坑48）兜底。
+/// z_fn: 未提升（留栈）的 local 跨挂起使用拒绝。提升集合=探测表登记的
+/// locals（z_fn_probe_locals，Air-concrete）；留栈=推断类型或不可解类型
+/// （泛型实例化等）。segment 机制每次 resume 在全新 actor 调用中重放；
+/// 挂起前定义的栈 local 在重放路径不存在。直接 alloc 引用在此拦截（更友
+/// 好消息——不再误称 "inferred-typed"，显式类型但不可解也会走到）；指针
+/// 链逃逸由 zCheckCrossSegmentUse（坑48）兜底。
 fn checkZFnCrossSuspendUse(
     sema: *Sema,
     block: *Block,
