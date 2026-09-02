@@ -3057,12 +3057,18 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
     // C2 (probe): pending 非泛型 z_fn — 先跑一趟“探测分析”（独立 Sema、占位帧、
     // 检查全吞、Air 整体丢弃）收集 Air-concrete 的 locals 类型，建真帧，再跑正式趟。
     // 探测趟期间 z_fn_frame_pending 仍在 → zirAlloc/zirAllocMut 只记录
-    // z_local_tys_tmp（不 lift）、跨段检查函数 early-return 全吞；占位帧 locals
+    // Zcu z_fn_probe_* 表（不 lift）、跨段检查函数 early-return 全吞；占位帧 locals
     // 空 → zRedriveLocals n==0 跳过、zReloadUserParams 走真 params 字段——探测趟
     // 只求“收集全 + 不崩”，不求语义正确（检查与提升都在正式趟完成）。
     const is_pending = is_z_fn_analysis and func.generic_owner == .none and zcu.z_fn_frame_pending.contains(@intFromEnum(func_index));
     if (is_pending) {
         const gpa2 = zcu.gpa;
+        // C2 (probe Zcu tables): 探测数据按 func 键存 Zcu（探测 sema 短命；
+        // 正式趟可能在另一 Sema/PerThread 调用读）。探测前清空该 func 残留
+        // （重分析/缓存场景），收集期间探测 sema 的 func_index 即本 func。
+        if (zcu.z_fn_probe_locals.getPtr(@intFromEnum(func_index))) |pl| pl.clearRetainingCapacity();
+        if (zcu.z_fn_probe_inferred.getPtr(@intFromEnum(func_index))) |pm| pm.clearRetainingCapacity();
+        if (zcu.z_fn_probe_alloc_tys.getPtr(@intFromEnum(func_index))) |am| am.clearRetainingCapacity();
         // ── 探测趟：独立 Sema + Block，完整 analyzeFnBody ──
         var probe_arena = std.heap.ArenaAllocator.init(gpa2);
         defer probe_arena.deinit();
@@ -3152,19 +3158,14 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
             else => |e| return e,
         };
 
-        // C2: 探测趟结束立即转移收集表给主 sema（scan/建帧/正式趟都要读）。
-        // sema_probe 的 deinit 不再释放它们。
-        sema.z_probe_inferred_map = sema_probe.z_probe_inferred_map;
-        sema_probe.z_probe_inferred_map = .empty;
-        sema.z_probe_alloc_tys = sema_probe.z_probe_alloc_tys;
-        sema_probe.z_probe_alloc_tys = .empty;
+        // C2: 探测收集已直接写入 Zcu 表（func 键）；无需转移。
 
         // ── 建真帧（探测趟 Air-concrete 产物）──
         const zir_inst = fn_tracked.resolve(ip) orelse return error.AnalysisFail;
         // children/promotions：声明期扫描仍可用（阶段1无 z_call → 空；嵌套阶段接入）
         const child_frame_tys = Sema.scanZCallTargets(&sema, &inner_block, zir_inst) catch |err| return toSemaError(err);
         defer gpa2.free(child_frame_tys);
-        const promotions = Sema.scanZCallPromotions(&sema, &inner_block, zir_inst) catch |err| return toSemaError(err);
+        const promotions = Sema.scanZCallPromotions(&sema, &inner_block, zir_inst, @intFromEnum(func_index)) catch |err| return toSemaError(err);
         // 过滤 comptime-only params（Air concrete 判定）
         const user_param_tys = zcu.z_fn_user_param_tys.get(@intFromEnum(func_index)) orelse &[_]InternPool.Index{};
         var filtered_params = std.ArrayListUnmanaged(InternPool.Index).empty;
@@ -3173,8 +3174,10 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
             if (Type.fromInterned(p_ty).comptimeOnlySema(pt) catch false) continue;
             filtered_params.append(gpa2, p_ty) catch continue;
         }
-        // locals：探测趟 zirAlloc/zirAllocMut（pending 分支）按 Air concrete 收集
-        const local_tys = sema_probe.z_local_tys_tmp.items;
+        // locals：探测趟收集已入 Zcu z_fn_probe_locals（func 键）——
+        // zirAlloc/zirAllocMut（pending 分支）按 Air concrete 写入。
+        const probe_locals_entry = zcu.z_fn_probe_locals.get(@intFromEnum(func_index));
+        const local_tys = if (probe_locals_entry) |pl| pl.items else &[_]InternPool.Index{};
         var filtered_locals = std.ArrayListUnmanaged(InternPool.Index).empty;
         defer filtered_locals.deinit(gpa2);
         for (local_tys) |ty| {
