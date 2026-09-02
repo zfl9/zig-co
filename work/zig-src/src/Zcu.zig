@@ -79,7 +79,7 @@ z_fn_frame_func: std.AutoHashMapUnmanaged(InternPool.Index, InternPool.Index) = 
 z_fn_local_tys: std.AutoHashMapUnmanaged(u32, []const InternPool.Index) = .empty,
 /// C2 (probe two-pass): func_index -> probe-pass collected frame-slot
 /// candidate types in analysis order (explicit allocs at alloc point,
-/// inferred at resolve point; already lift_ok/hasRuntimeBits). Written by
+/// inferred at resolve point; already spill_ok/hasRuntimeBits). Written by
 /// the probe pass (PerThread pending, or spawn-point generic instantiation),
 /// read by frame building (filtered) and inferred-slot numbering. The
 /// formal pass never writes it (ZIR-level counter keeps its own order).
@@ -87,7 +87,7 @@ z_fn_probe_locals: std.AutoHashMapUnmanaged(u32, std.ArrayListUnmanaged(InternPo
 /// C2 (probe two-pass): func_index -> {inferred alloc ZIR inst -> frame
 /// locals slot}. Probe pass registers at resolve_inferred_alloc points
 /// (type known only there); the formal pass's zirAllocInferred looks up at
-/// the alloc point to decide the lift. Empty for non-probed funcs.
+/// the alloc point to decide the spill. Empty for non-probed funcs.
 z_fn_probe_inferred: std.AutoHashMapUnmanaged(u32, std.AutoHashMapUnmanaged(u32, u32)) = .empty,
 /// C2 (probe two-pass): func_index -> {ZIR alloc inst -> Air-concrete final
 /// type} (explicit at alloc point, inferred at resolve point). Consulted by

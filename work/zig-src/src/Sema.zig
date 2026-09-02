@@ -129,7 +129,7 @@ z_done_label_inst: Air.Inst.Index = @enumFromInt(0),
 z_call_count: u32 = 0,
 /// z_fn state: suspend-point sequence number at which each local alloc was
 /// created, for rejecting locals used across a suspend point (for variables
-/// that are *not* lifted into the frame, e.g. inferred-type locals).
+/// that are *not* spilled into the frame, e.g. inferred-type locals).
 z_alloc_seq: std.AutoHashMapUnmanaged(Air.Inst.Ref, u32) = .empty,
 /// z_fn: AIR instruction -> segment where it was defined (z_yield_seq at def).
 /// Rejects plain (non-promoted, non-frame) values used across a suspend
@@ -171,11 +171,11 @@ z_local_count: u32 = 0,
 /// the segment-local pointers (坑 52: a prologue-derived pointer spilled
 /// across a leaf call reads garbage on the replay path).
 z_local_insts: std.ArrayListUnmanaged(Zir.Inst.Index) = .empty,
-/// z_fn state (F5 inferred-type lift): lifted alloc ZIR insts, and the
+/// z_fn state (F5 inferred-type spill): spilled alloc ZIR insts, and the
 /// resolve_inferred_alloc inst each one flows through. Ident references go
 /// through the resolve entry, so after a label boundary zRedriveLocals
 /// re-points both at the fresh slot pointer.
-z_inferred_lifts: std.AutoHashMapUnmanaged(Zir.Inst.Index, void) = .empty,
+z_frame_spills: std.AutoHashMapUnmanaged(Zir.Inst.Index, void) = .empty,
 z_inferred_resolve: std.AutoHashMapUnmanaged(Zir.Inst.Index, Zir.Inst.Index) = .empty,
 /// z_fn state: inst_map overwrite history for scoped rollback (坑 52 根治).
 /// zRedriveLocals / zReloadZCallResults overwrite inst_map through
@@ -1236,7 +1236,7 @@ pub fn deinit(sema: *Sema) void {
     sema.z_user_stores.deinit(gpa);
     sema.z_local_insts.deinit(gpa);
     sema.z_inferred_resolve.deinit(gpa);
-    sema.z_inferred_lifts.deinit(gpa);
+    sema.z_frame_spills.deinit(gpa);
     sema.z_inst_map_hist.deinit(gpa);
     sema.z_call_result_reloads.deinit(gpa);
     sema.z_call_dependents.deinit(gpa);
@@ -2281,7 +2281,7 @@ pub fn scanZCallPromotions(
     defer indices.deinit(gpa);
     // M2.5: 普通 const-call 结果提升（fail-cross-suspend-plain-fn 家族）。
     // `const x = plain_call(...)` 的 AstGen 形态是裸 call + validate_const
-    // （无 alloc），无法走 locals/inferred-lift 槽机制；跨挂起使用时旧段
+    // （无 alloc），无法走 locals/inferred-spill 槽机制；跨挂起使用时旧段
     // AIR 死亡。与 z_call 同构处理：结果存 locals 尾部提升槽，边界 reload。
     var plain_pjs: std.ArrayListUnmanaged(PlainPJ) = .empty; // zir inst -> pj
     defer plain_pjs.deinit(gpa);
@@ -4150,7 +4150,7 @@ fn zRegisterDependent(sema: *Sema, inst: Zir.Inst.Index, tag: Zir.Inst.Tag, air_
     // alloc 类生命周期指令不登记：它们的结果是帧槽/栈指针（prologue/段派生），
     // 重放它们会重复执行 resolveType（类型 operand 属针 ZIR 内联），在重放段
     // 漂移触发 null 强解 panic；指针本身由 zRedriveLocals / 6b 处理。
-    // resolve_inferred_alloc likewise: after an inferred-type lift its
+    // resolve_inferred_alloc likewise: after an inferred-type spill its
     // inst_map entry IS the frame slot pointer (maintained by zRedriveLocals
     // via z_inferred_resolve); replaying the resolve itself would re-enter
     // zirResolveInferredAlloc on a non-inferred pointer (unreachable).
@@ -4831,7 +4831,7 @@ fn zCollectChainPath(
                 const pd = datas[@intFromEnum(zi)].pl_node;
                 break :blk code.extraData(Zir.Inst.Bin, pd.payload_index).data.lhs.toIndex();
             },
-            // C2: resolve_inferred_alloc 是链尾（且本身不重放）——lift 后
+            // C2: resolve_inferred_alloc 是链尾（且本身不重放）——spill 后
             // inst_map 已是帧槽 ptr（zRedriveLocals 维护），重放 resolve 会
             // 重入 zirResolveInferredAlloc on non-inferred ptr（unreachable
             // 崩，structarray-elem-cross 实证）。链停在 resolve：重放段
@@ -4940,9 +4940,9 @@ fn zMayFailCrossSegmentUse(sema: *Sema, block: *Block, inst: Zir.Inst.Index) Com
         // 类型不可得，走无类型措辞。
         if (bad_tag == .alloc) {
             const ty = air_datas[@intFromEnum(bad_ai)].ty;
-            msg = std.fmt.allocPrint(sema.gpa, "local variable of type '{f}' is not stored in the task frame, so a pointer to it cannot survive the suspend point (the native stack frame is replaced on resume); declare the variable with an explicit storable type so it lifts into the task frame, or move this pointer's use before the suspend point", .{ty.fmt(sema.pt)}) catch return error.OutOfMemory;
+            msg = std.fmt.allocPrint(sema.gpa, "local variable of type '{f}' is not stored in the task frame, so a pointer to it cannot survive the suspend point (the native stack frame is replaced on resume); declare the variable with an explicit storable type so it spills into the task frame, or move this pointer's use before the suspend point", .{ty.fmt(sema.pt)}) catch return error.OutOfMemory;
         } else {
-            msg = std.fmt.allocPrint(sema.gpa, "local variable is not stored in the task frame, so a pointer to it cannot survive the suspend point (the native stack frame is replaced on resume); declare the variable with an explicit storable type so it lifts into the task frame, or move this pointer's use before the suspend point", .{}) catch return error.OutOfMemory;
+            msg = std.fmt.allocPrint(sema.gpa, "local variable is not stored in the task frame, so a pointer to it cannot survive the suspend point (the native stack frame is replaced on resume); declare the variable with an explicit storable type so it spills into the task frame, or move this pointer's use before the suspend point", .{}) catch return error.OutOfMemory;
         }
     } else switch (sema.zChainRootKind(bad_ai)) {
         .stack_local => {
@@ -5356,7 +5356,7 @@ fn zSnapshotViolationFail(sema: *Sema, block: *Block, zir_inst: Zir.Inst.Index) 
     return sema.fail(
         block,
         try sema.zInstSrc(block, zir_inst),
-        "this value is carried across a suspend point, but the variable it was read from is written between the read and the suspend; on resume the value would silently change (snapshot violation). Bind the value with 'var v: T = ...' (explicit type lifts it into the task frame), or move the read after the suspend point",
+        "this value is carried across a suspend point, but the variable it was read from is written between the read and the suspend; on resume the value would silently change (snapshot violation). Bind the value with 'var v: T = ...' (explicit type spills it into the task frame), or move the read after the suspend point",
         .{},
     );
 }
@@ -7735,14 +7735,14 @@ fn zirAlloc(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
         .child = var_ty.toIntern(),
         .flags = .{ .address_space = target_util.defaultAddressSpace(target, .local) },
     });
-    // z_fn: 帧槽 lift 判据（C2 探测/正式两趟统一）——类型指令可静态解（lift_ok，
+    // z_fn: 帧槽 spill 判据（C2 探测/正式两趟统一）——类型指令可静态解（spill_ok，
     // 保证帧槽类型有确定布局）+ 有 runtime bits（ZST 不入帧，避免 extern struct
     // 槽序与收集序错位）。探测趟（pending）与正式趟（!pending）同判据同序。
-    const lift_ok = if (inst_data.operand.toIndex()) |type_inst|
+    const spill_ok = if (inst_data.operand.toIndex()) |type_inst|
         (try sema.zirTypeInstLazy(block, type_inst)) != null
     else
         true;
-    if (sema.func_is_z_fn and lift_ok and (try var_ty.hasRuntimeBitsSema(pt))) {
+    if (sema.func_is_z_fn and spill_ok and (try var_ty.hasRuntimeBitsSema(pt))) {
         const zcu = sema.pt.zcu;
         const pending = zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index));
         if (!pending) {
@@ -7792,12 +7792,12 @@ fn zirAllocMut(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
         .child = var_ty.toIntern(),
         .flags = .{ .address_space = target_util.defaultAddressSpace(target, .local) },
     });
-    // (C2 探测/正式两趟统一判据：lift_ok + hasRuntimeBits)
-    const lift_ok = if (inst_data.operand.toIndex()) |type_inst|
+    // (C2 探测/正式两趟统一判据：spill_ok + hasRuntimeBits)
+    const spill_ok = if (inst_data.operand.toIndex()) |type_inst|
         (try sema.zirTypeInstLazy(block, type_inst)) != null
     else
         true;
-    if (sema.func_is_z_fn and lift_ok and (try var_ty.hasRuntimeBitsSema(pt))) {
+    if (sema.func_is_z_fn and spill_ok and (try var_ty.hasRuntimeBitsSema(pt))) {
         const zcu = sema.pt.zcu;
         const pending = zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index));
         if (!pending) {
@@ -7831,9 +7831,9 @@ fn zirAllocInferred(
 
     const gpa = sema.gpa;
 
-    // z_fn inferred-type local lift (C2 两趟): 探测趟在 resolve_inferred_alloc
+    // z_fn inferred-type local spill (C2 两趟): 探测趟在 resolve_inferred_alloc
     // 点登记 Zcu z_fn_probe_inferred（alloc inst → 槽号）——推断 alloc 的类型
-    // 在 resolve 点才知，alloc 点无法实时计数。正式趟在 alloc 点查表 lift；
+    // 在 resolve 点才知，alloc 点无法实时计数。正式趟在 alloc 点查表 spill；
     // 探测趟（pending）落栈（类型未知，收集在 resolve 点）。
     if (sema.func_is_z_fn and !block.isComptime()) {
         if (!sema.pt.zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index))) {
@@ -7845,7 +7845,7 @@ fn zirAllocInferred(
                 }
                 sema.z_local_count += 1;
                 try sema.z_local_insts.append(gpa, inst);
-                try sema.z_inferred_lifts.put(gpa, inst, {});
+                try sema.z_frame_spills.put(gpa, inst, {});
                 return new_slot_ptr;
             }
         }
@@ -7894,12 +7894,12 @@ fn zirResolveInferredAlloc(sema: *Sema, block: *Block, inst: Zir.Inst.Index) Com
     const ptr_inst = ptr.toIndex().?;
     const target = zcu.getTarget();
 
-    // F5 lift: the alloc was lifted to a frame slot at allocation time, so
+    // F5 spill: the alloc was spilled to a frame slot at allocation time, so
     // its pointer is already concrete. Register this resolve inst so
     // zRedriveLocals re-points ident references after label boundaries, and
     // pass the slot pointer straight through.
     if (alloc_zir) |az| {
-        if (sema.z_inferred_lifts.contains(az)) {
+        if (sema.z_frame_spills.contains(az)) {
             try sema.z_inferred_resolve.put(gpa, az, inst);
             return ptr;
         }
@@ -8969,7 +8969,7 @@ fn zirStoreToInferredPtr(sema: *Sema, block: *Block, inst: Zir.Inst.Index) Compi
             const ia = sema.unresolved_inferred_allocs.getPtr(ptr_inst).?;
             return sema.storeToInferredAlloc(block, src, ptr, operand, ia);
         },
-        // F5 lift: the "inferred" pointer is already a concrete frame slot.
+        // F5 spill: the "inferred" pointer is already a concrete frame slot.
         else => {
             sema.zMarkUserStoresBegin(block);
             defer sema.zMarkUserStoresEnd(block);
@@ -24835,7 +24835,7 @@ fn zRedriveLocals(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!void
         new_ptrs[i] = l_ptr;
         sema.z_frame_slot_ptrs.put(sema.gpa, l_ptr, {}) catch unreachable;
         sema.zPutInstMap(sema.z_local_insts.items[i], l_ptr);
-        // Inferred-type lift: ident references go through the resolve inst.
+        // Inferred-type spill: ident references go through the resolve inst.
         if (sema.z_inferred_resolve.get(sema.z_local_insts.items[i])) |resolve_zir| {
             sema.zPutInstMap(resolve_zir, l_ptr);
         }
@@ -37549,12 +37549,12 @@ fn checkZFnCrossSuspendUse(
 ) CompileError!void {
     if (!sema.func_is_z_fn) return;
     // C2 pending：Air 后扫前不判跨段（栈 alloc 会被重写为帧槽，待 PerThread
-    // 重写后自然消解——否则 pending 的 lift 候选全部误拒）。
+    // 重写后自然消解——否则 pending 的 spill 候选全部误拒）。
     if (sema.pt.zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index))) return;
     if (sema.z_yield_seq == 0) return;
     const alloc_seq = sema.z_alloc_seq.get(ptr) orelse return;
     if (sema.z_yield_seq > alloc_seq) {
-        return sema.fail(block, src, "local used across a suspend point is not supported yet; bind it to a liftable explicit type (arrays/structs/optionals/pointers/error unions lift into the frame; generic instantiations do not) or avoid using it after the suspend point", .{});
+        return sema.fail(block, src, "local used across a suspend point is not supported yet; bind it to a spillable explicit type (arrays/structs/optionals/pointers/error unions spill into the frame; generic instantiations do not) or avoid using it after the suspend point", .{});
     }
 }
 

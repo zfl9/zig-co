@@ -3057,7 +3057,7 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
     // C2 (probe): pending 非泛型 z_fn — 先跑一趟“探测分析”（独立 Sema、占位帧、
     // 检查全吞、Air 整体丢弃）收集 Air-concrete 的 locals 类型，建真帧，再跑正式趟。
     // 探测趟期间 z_fn_frame_pending 仍在 → zirAlloc/zirAllocMut 只记录
-    // Zcu z_fn_probe_* 表（不 lift）、跨段检查函数 early-return 全吞；占位帧 locals
+    // Zcu z_fn_probe_* 表（不 spill）、跨段检查函数 early-return 全吞；占位帧 locals
     // 空 → zRedriveLocals n==0 跳过、zReloadUserParams 走真 params 字段——探测趟
     // 只求“收集全 + 不崩”，不求语义正确（检查与提升都在正式趟完成）。
     const is_pending = is_z_fn_analysis and func.generic_owner == .none and zcu.z_fn_frame_pending.contains(@intFromEnum(func_index));
