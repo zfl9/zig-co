@@ -3,17 +3,21 @@
 每个文件是一个已定位/待修 bug 的最小复现。修复并验证后：转正 `tests/`
 （带严格断言）并从本目录移除。
 
-## 当前状态（2026-09-01 P4 探针后）：**8 文件在账**
+## 当前状态（2026-09-02 Phase E 后复测，run-bug.sh）：**8 文件在账**
 
-### 在账（P1 D1 + P2 回溯 + P2 新探 + P3 新探 + P4 z_call 泛型）
-- **zfn-errunion-anytype-cross**（P1 D1，`z_fn worker(x: anytype) !@TypeOf(x)` 双实例 `u32`/`[]const u8`，`try mayFail` 跨 `@yield`）→ `SIGABRT` 编译器崩溃（`run-probe` CRASH，`0x15934e4`）。疑似 `anytype` + `errunion` + `try` 帧合成/类型推导未覆盖。
-- **zfn-errunion-comptime-type-cross**（P1 遗漏回溯，`z_fn worker(comptime T, x: T) !T` 双实例 `u32`/`i32`，`@yield` 后 `return x`）→ `SIGABRT` 编译期崩溃（CRASH）。与 D1 同根，`errunion` + `comptime` 帧槽提升联动。
-- **inlinefor-yield-comptime-var-cross**（P2 A3，`inline for` 内 `comptime var v` + `@yield`）→ `RUNFAIL` 运行时 `SIGABRT`。疑似 `inline for` 展开后多段重载与 `comptime var` 帧槽。
-- **cancel-comptime-cond-cross**（P2 D2，`comptime do_cancel` 分支各 `@yield`）→ `RUNFAIL` 运行时 `SIGABRT`。疑似 `comptime` 分支帧合成。
-- **mixed-yield-zcall-defer-cross**（P2 C2，`@yield×3 + z_call×2 + defer/errdefer`）→ `RUNFAIL` 运行时 `SIGABRT`。疑似多事件交替与 `defer` 帧重载。
-- **stress-yield-zcall-mix-cross**（P3，深 `@yield×5 + z_call×5` 交替）→ `RUNFAIL` 运行时 `SIGABRT`。疑似多 children 槽与深帧链重载。
-- **zcall-generic-anytype-cross**（P4，`z_fn genericAdd(a: anytype, b: anytype)` 被 `z_call`，`@yield` 后 `return`）→ `REJECT` 编译期拒绝 `z_call target is a normal function`（`Sema.zig:1963/3048` `z_fn_frame_ty` 未含泛型模板，`@spawn` 侧已支持 `getFuncInstanceZFn`）。与 `@spawn` 泛型能力不对等。
-- **zcall-generic-comptime-cross**（P4b，`z_fn genericAdd(comptime T, a: T, b: T)` 被 `z_call`）→ `REJECT` 同上。
+> 复测工具：`bash work/run-bug.sh [kw]`（复刻 run-probe 四态，扫本目录）。
+> 2026-09-02 复测结果：pass=0 reject=2 crash=2 runfail=4。Phase E（推导树
+> 删除）后无一自动转正。
+
+### 在账（2026-09-02 复测状态 + 定位更新）
+- **zfn-errunion-anytype-cross**（P1 D1，`z_fn worker(x: anytype) !@TypeOf(x)` 双实例 `u32`/`[]const u8`）→ `CRASH`：InternPool.zig:12459 `generic_poison_type => unreachable`（zigTypeTag），栈：`zirFuncFancy` 31512 `z_user_ret_ty` 推导 `ret_ty.zigTypeTag` 遇 poison——泛型实例化期 ret_ty 未重求值（errunion + anytype 联动）。
+- **zfn-errunion-comptime-type-cross**（`z_fn worker(comptime T, x: T) !T` 双实例）→ `CRASH` 同栈（与 D1 同根）。
+- **inlinefor-yield-comptime-var-cross**（P2 A3）→ `RUNFAIL` 错值 panic（非 SIGABRT）：`inlinefor comptime var fail`，rt.result != 12。
+- **cancel-comptime-cond-cross**（P2 D2）→ `RUNFAIL` 错值：实测 `r1.result=11`（want 1）、`r2.result=22`（want 2）——comptime 分支的 v 赋值与 `v += 10/20` 都执行了（want 只是分支内先赋值后加？语义 bug：真/假分支都跑）；v 帧槽在 comptime 分支合并处重载错。
+- **mixed-yield-zcall-defer-cross**（P2 C2）→ `RUNFAIL` 错值 panic `mixed defer fail`（rt.result != 135）。
+- **stress-yield-zcall-mix-cross**（P3）→ `RUNFAIL` 错值 panic `stress mix fail`（rt.result != 5）。
+- **zcall-generic-anytype-cross**（P4）→ `REJECT`：`z_call target is a normal function`——z_call 泛型（anytype）未支持，与 @spawn 不对等。
+- **zcall-generic-comptime-cross**（P4b）→ `REJECT` 同上（comptime 泛型）。
 
 ### 最近出账（R5g anytype 根治）
 - **generic-anytype-crash**（`z_fn f(val: anytype) @TypeOf(val)` 双实例 @spawn）
