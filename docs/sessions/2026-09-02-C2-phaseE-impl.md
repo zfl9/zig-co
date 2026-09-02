@@ -1,47 +1,67 @@
-# 会话交接（2026-09-02 晚，Phase E 方案 X 实施中）
+# 会话交接（2026-09-02 深夜，Phase E 方案 X 完成推导树清除）
 
 ## 基线
-- 分支 `z-architecture-lazy-frame`，HEAD `9859ae5d`（已 +2 commit），`7fa5cce9` 拉取后本地推进中
+- 分支 `z-architecture-lazy-frame`，HEAD `d590c83c`（已 push 至 `63b4a40e`，之后 +4 commit 本地）
 - 矩阵：**328 pass / 0 fail / 0 crash**
-- 编译器：`work/zig-src/build/stage3/bin/zig 0.15.2+ztask.9859ae5d8`
+- 编译器：`./zig`（软链 → work/zig-src/build/stage3/bin/zig）
 
-## 已提交（本会话）
-- `e85ba475`：探测登记表 `z_fn_probe_const_tys`（Zcu，{func → {zinst → Air ty}}）+ helper
-  `zProbeRecordConstTy`（pending 才写）+ 3 登记点（zirCall/zirZSpawn/zirTry 尾部）+ 清残留
-- `9859ae5d`：scan plain 段查表（fallback 保留）；撤销 validate_const 登记（errname 教训：
-  error_name 等特殊指令探测 Air 折叠 interned 常量，typeOf 与用户可见类型不一致）
+## Phase E 方案 X 完成（本会话核心）
 
-## 未提交修正（关键 bug：登记点前移）
-- **教训**：登记点必须在 `zPromotePlainCallResult` **之前**——探测期查的是占位帧
-  promotions 表（占位 scan 用 fallback 已填）→ promote 命中即 return → 登记被绕过 →
-  探测表实际是空的（2a 的 328/0 全靠 fallback 兜底，查表未生效）
-- 前移后（zirCall/zirZSpawn/zirTry 三处）：build + 全量 328/0，ZFN_DEBUG_PHASEE
-  **全量零 miss**（探测登记覆盖 100% pcalls 候选）
-- 待提交：git diff = 登记前移 + scan 注释更新
+### 目标
+删除 scanZCallPromotions 的 ZIR 静态类型猜测推导树（~800+ 行，用户定性"ZIR
+期类型猜测/强行介入 Z 语义"= 架构错误）→ 类型一律来自探测趟的 Air-concrete
+事实表。scan 保留结构收集（词法窗口/链下潜/事件序/槽序）。
 
-## 2b miss-skip 尝试失败（已回退）
-- 曾试"表 contains 但 key miss → 跳过候选"（假设探测未达 = 正式趟不可达）
-- 5 例回归（alloc-free-cross/methodchain-arena-cross/nested-spawn-two-level/
-  plain-call-cross-suspend/zfn-calls-plain-fn）：l0 缺失 + 类型错
-- 根因（部分）：登记绕过 bug 致探测表空 → scan miss-skip 全跳 → 槽序错乱
-- **结论**：miss-skip 方向存疑（词法收集 vs 分析序差异），先回退 fallback 保留；
-  若将来要 skip，需以"登记 100% 覆盖"为前提重新评估
+### 提交链（本会话 8 commit）
+1. `e85ba475` 探测登记表 z_fn_probe_const_tys（Zcu 级 {func→{zinst→ty}}）+ 3 登记点
+2. `9859ae5d` scan plain 段查表（初版）；撤销 validate_const 无条件登记
+   （errname 教训：error_name 折叠常量 typeOf 与用户可见类型不一致）
+3. `63b4a40e` 登记点前移至 promote 钩子前——探测表真正生效（初版登记被
+   占位 promote 命中短路绕过，表恒空假 328/0）；ZFN_DEBUG_PHASEE 全量零 miss
+4. `bf7cf46b` 探测期登记 validate_const 绑定值类型（zirValidateConst 开头，
+   并存验证 328/0）
+5. `880b9592` 快照段类型改查探测表——validate_const 段瘦身为结构追根
+   （alloc/param/field_call/bin/block 根判定）+ appendSnap 查表（328/0，
+   净删 144 行）；修复链中 bitcast/as 用 pl_node+extra（曾 SIGABRT）
+6. `606a6f93` plain 段 fallback 删除——纯查探测表（328/0）
+7. `d590c83c` **删除推导树 1117 行**（328/0）：
+   - scanZFnLocals / zInferredLiftTy / zCallResultTy / zStaticInitTy /
+     zExprStaticType / zSnapDestTy / zirIsCmpExprTag / ZSnapLeaf /
+     ZBlockSnapCtx / zBlockSnapCb / zBlockSnapTy / zBlockBreakOperandTy /
+     zSnapOperandTy / zSnapLeafTy / containerElemTy / plainCallRetTy /
+     zFieldCallObjTy / fieldCallRetTy / zGenericMethodRetTy /
+     zirStructMethodRetTy + scan 内 alloc_tys 登记机制
+   - 保留：zirIsBinExprTag（结构追根判定）、hasLaterEvent、appendSnap
 
-## 下一步（按序）
-1. 提交登记前移修正（328/0 + 零 miss 实证已具备）
-2. snap 段（validate_const 链）替代评估：errname 教训后不能无条件登记 vc 值类型；
-   候选判定保留 scan 链下潜（结构判定），类型源逐步换（field_call 根 ret ty 等）
-3. 删推导树死代码（plainCallRetTy/fieldCallRetTy 若 plain 段不再 miss fallback——
-   注意占位 scan 仍需要 fallback，只能删"真帧 scan 不触达"的部分）
-4. 术语改名 lift→frame-spill（最后机械步）
-5. 文档收尾 + push
+### 最终 scan 架构（干净版）
+- **结构收集**（ZIR 词法）：zcall 事件序 + pcalls 候选（call/field_call/
+  try 窗口）+ snaps 候选（validate_const 链结构追根到 alloc/param/
+  field_call/bin/block）+ hasLaterEvent 跨段判定 + 槽序（zcall→plain→snap）
+- **类型**：全部查 z_fn_probe_const_tys（key = call/try/spawn inst 或
+  vc_inst；探测趟登记 typeOf）。miss（占位 scan 表空）→ 无槽
+- **推导树零残留**
 
-## 纪律
-- 纯注释/打印改动不跑全量（挑样本）；行为改动才 build + 全量
-- build 前 git diff 自审；/tmp 禁用；dump-zir 禁用（OOM，用 ast-check -t）
-- 日志：work/log/；测试探针 tests-probe/；tests/ 不可动
+### 关键教训
+- 登记点必须在 promote 钩子前（探测期占位表命中短路 return）
+- validate_const 无条件登记折叠常量类型不可信（errname）——scan 结构
+  判定不收纯值形态（error_name 等），表条目永不消费，安全
+- 占位 scan（探测前）表空 miss → 跳过是安全的：探测期 promote 查空表
+  miss、Air 丢弃无害；真帧 scan（探测后）表满全收
+- ZIR data 是 tagged union：bitcast/as_node 是 pl_node+extra（Bin/As），
+  load/resolve_inferred_alloc 等是 un_node——混用即 SIGABRT
+- 删死代码要逐簇小步（一次删 24 区间曾误删），删完 ast-check 快速验证
 
-## 验证命令
-- 全量：`bash work/run-all.sh`（328/0）
-- 带覆盖率：`ZFN_DEBUG_PHASEE=1 bash work/run-all.sh`（PHASEE-MISS 打印，需先在
-  scan plain 段加临时打印——已移除，如需重加在 maybe_ty 计算后）
+## 待办（下一步）
+1. **文档**：更新 phaseE-design.md 状态（已完成）+ 本交接；commit + push
+2. **术语改名 lift→frame-spill**（独立机械步，最后做）
+3. 回看 tests-bug 8 项与 P4 z_call 泛型在账状态
+4. C3（Header 单头/canceling/state 五态）代码落盘
+5. AstGen z_fn 隐式参数后移（docs/discussions/2026-09-02-astgen-zfn-hidden-params.md）
+
+## 纪律提醒
+- run-all 直接跑（自带汇总），加 2>&1 | tail 截断；kw 过滤用
+  `bash work/run-all.sh snapshot`；不用 -jN
+- 纯注释改动挑样本；行为改动 build + 全量
+- 删代码用 edit 或小步 python（逐簇），删完 ast-check 验证
+- 项目根 `./zig` 是编译器软链
+- 禁止 /tmp、dump-zir
