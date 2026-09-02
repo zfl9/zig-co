@@ -3067,6 +3067,8 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
         // 正式趟可能在另一 Sema/PerThread 调用读）。探测前清空该 func 残留
         // （重分析/缓存场景），收集期间探测 sema 的 func_index 即本 func。
         if (zcu.z_fn_probe_locals.getPtr(@intFromEnum(func_index))) |pl| pl.clearRetainingCapacity();
+        if (zcu.z_fn_probe_local_zinsts.getPtr(@intFromEnum(func_index))) |pz| pz.clearRetainingCapacity();
+        if (zcu.z_fn_probe_cross_locals.getPtr(@intFromEnum(func_index))) |pc| pc.clearRetainingCapacity();
         if (zcu.z_fn_probe_inferred.getPtr(@intFromEnum(func_index))) |pm| pm.clearRetainingCapacity();
         if (zcu.z_fn_probe_alloc_tys.getPtr(@intFromEnum(func_index))) |am| am.clearRetainingCapacity();
         if (zcu.z_fn_probe_const_tys.getPtr(@intFromEnum(func_index))) |cm| cm.clearRetainingCapacity();

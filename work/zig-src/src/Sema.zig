@@ -131,6 +131,12 @@ z_call_count: u32 = 0,
 /// created, for rejecting locals used across a suspend point (for variables
 /// that are *not* spilled into the frame, e.g. inferred-type locals).
 z_alloc_seq: std.AutoHashMapUnmanaged(Air.Inst.Ref, u32) = .empty,
+/// locals 按需 spill: probe pass only — stack alloc AIR inst -> ZIR inst,
+/// registered at the same three z_alloc_seq.put sites (zirAlloc/zirAllocMut/
+/// zirAllocInferred) while pending. Cross-segment hits backtrack to the
+/// alloc AIR inst (zChainStackLocalRoot) and need the ZIR inst to record
+/// into the cross-segment set (ZIR keys are shared across passes).
+z_probe_alloc_air_to_zir: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 /// z_fn: AIR instruction -> segment where it was defined (z_yield_seq at def).
 /// Rejects plain (non-promoted, non-frame) values used across a suspend
 /// point (坑 48: `const a = helper(); @yield(); use(a)` crashed x86_64
@@ -1229,6 +1235,7 @@ pub fn deinit(sema: *Sema) void {
     sema.z_yield_jumps.deinit(gpa);
     sema.z_cancel_jumps.deinit(gpa);
     sema.z_alloc_seq.deinit(gpa);
+    sema.z_probe_alloc_air_to_zir.deinit(gpa);
     sema.z_inst_seq.deinit(gpa);
     sema.z_local_ptrs.deinit(gpa);
     sema.z_frame_slot_ptrs.deinit(gpa);
@@ -2216,11 +2223,15 @@ fn zProbeRecordConstTy(sema: *Sema, zinst: Zir.Inst.Index, ty: Type) CompileErro
     try gop.value_ptr.put(sema.gpa, @intFromEnum(zinst), ty.toIntern());
 }
 
-fn zProbeAppendLocal(sema: *Sema, ty: InternPool.Index) CompileError!void {
+fn zProbeAppendLocal(sema: *Sema, ty: InternPool.Index, zinst: u32) CompileError!void {
     const zcu = sema.pt.zcu;
     const gop = try zcu.z_fn_probe_locals.getOrPut(sema.gpa, @intFromEnum(sema.func_index));
     if (!gop.found_existing) gop.value_ptr.* = .empty;
     try gop.value_ptr.append(sema.gpa, ty);
+    // 同序登记 ZIR inst（locals 按需 spill：建帧过滤查跨段集合用）
+    const gop2 = try zcu.z_fn_probe_local_zinsts.getOrPut(sema.gpa, @intFromEnum(sema.func_index));
+    if (!gop2.found_existing) gop2.value_ptr.* = .empty;
+    try gop2.value_ptr.append(sema.gpa, zinst);
 }
 
 fn zProbeInferredSlot(sema: *Sema, alloc_zinst: u32) ?u32 {
@@ -7755,7 +7766,7 @@ fn zirAlloc(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
             try sema.z_local_insts.append(sema.gpa, inst);
             return slot_ptr;
         } else {
-            try sema.zProbeAppendLocal(var_ty.toIntern());
+            try sema.zProbeAppendLocal(var_ty.toIntern(), @intFromEnum(inst));
             // pending 时不入 z_local_insts（避免 zLocalSlotOf 误判为帧槽，store 仍走栈）
             sema.z_local_count += 1;
             try sema.zProbeRecordAllocTy(@intFromEnum(inst), var_ty.toIntern());
@@ -7765,7 +7776,13 @@ fn zirAlloc(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     const ptr_inst = ptr.toIndex().?;
     try sema.maybe_comptime_allocs.put(sema.gpa, ptr_inst, .{ .runtime_index = block.runtime_index });
     try sema.base_allocs.put(sema.gpa, ptr_inst, ptr_inst);
-    if (sema.func_is_z_fn) try sema.z_alloc_seq.put(sema.gpa, ptr, sema.z_yield_seq);
+    if (sema.func_is_z_fn) {
+        try sema.z_alloc_seq.put(sema.gpa, ptr, sema.z_yield_seq);
+        if (sema.pt.zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index))) {
+            // locals 按需 spill: 登记栈 alloc AIR → ZIR（探测趟跨段回溯用）
+            try sema.z_probe_alloc_air_to_zir.put(sema.gpa, ptr_inst, @intFromEnum(inst));
+        }
+    }
     return ptr;
 }
 
@@ -7810,13 +7827,18 @@ fn zirAllocMut(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
             try sema.z_local_insts.append(sema.gpa, inst);
             return slot_ptr;
         } else {
-            try sema.zProbeAppendLocal(var_ty.toIntern());
+            try sema.zProbeAppendLocal(var_ty.toIntern(), @intFromEnum(inst));
             sema.z_local_count += 1;
             try sema.zProbeRecordAllocTy(@intFromEnum(inst), var_ty.toIntern());
         }
     }
     const ptr = try block.addTy(.alloc, ptr_type);
-    if (sema.func_is_z_fn) try sema.z_alloc_seq.put(sema.gpa, ptr, sema.z_yield_seq);
+    if (sema.func_is_z_fn) {
+        try sema.z_alloc_seq.put(sema.gpa, ptr, sema.z_yield_seq);
+        if (sema.pt.zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index))) {
+            try sema.z_probe_alloc_air_to_zir.put(sema.gpa, ptr.toIndex().?, @intFromEnum(inst));
+        }
+    }
     return ptr;
 }
 
@@ -7875,7 +7897,12 @@ fn zirAllocInferred(
         try sema.maybe_comptime_allocs.put(gpa, result_index, .{ .runtime_index = block.runtime_index });
         try sema.base_allocs.put(sema.gpa, result_index, result_index);
     }
-    if (sema.func_is_z_fn) try sema.z_alloc_seq.put(gpa, result_index.toRef(), sema.z_yield_seq);
+    if (sema.func_is_z_fn) {
+        try sema.z_alloc_seq.put(gpa, result_index.toRef(), sema.z_yield_seq);
+        if (sema.pt.zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index))) {
+            try sema.z_probe_alloc_air_to_zir.put(gpa, result_index, @intFromEnum(inst));
+        }
+    }
     return result_index.toRef();
 }
 
@@ -7990,7 +8017,7 @@ fn zirResolveInferredAlloc(sema: *Sema, block: *Block, inst: Zir.Inst.Index) Com
                 const zcu2 = sema.pt.zcu;
                 const locals_list = zcu2.z_fn_probe_locals.getPtr(@intFromEnum(sema.func_index));
                 const slot: u32 = if (locals_list) |ll| @intCast(ll.items.len) else 0;
-                try sema.zProbeAppendLocal(final_elem_ty.toIntern());
+                try sema.zProbeAppendLocal(final_elem_ty.toIntern(), @intFromEnum(alloc_zir.?));
                 try sema.zProbeRecordInferred(@intFromEnum(alloc_zir.?), slot);
                 try sema.zProbeRecordAllocTy(@intFromEnum(alloc_zir.?), final_elem_ty.toIntern());
             }
@@ -11135,6 +11162,8 @@ fn zSpawnInstantiateGenericZFn(
     }
     // 清除该实例可能的残留探测数据（首次实例化无；重复实例化同 func 安全）
     if (zcu.z_fn_probe_locals.getPtr(@intFromEnum(func_instance))) |pl| pl.clearRetainingCapacity();
+    if (zcu.z_fn_probe_local_zinsts.getPtr(@intFromEnum(func_instance))) |pz| pz.clearRetainingCapacity();
+    if (zcu.z_fn_probe_cross_locals.getPtr(@intFromEnum(func_instance))) |pc| pc.clearRetainingCapacity();
     if (zcu.z_fn_probe_inferred.getPtr(@intFromEnum(func_instance))) |pm| pm.clearRetainingCapacity();
     if (zcu.z_fn_probe_alloc_tys.getPtr(@intFromEnum(func_instance))) |am| am.clearRetainingCapacity();
     if (zcu.z_fn_probe_const_tys.getPtr(@intFromEnum(func_instance))) |cm| cm.clearRetainingCapacity();
