@@ -164,7 +164,10 @@ z_frame_slot_ptrs: std.AutoHashMapUnmanaged(Air.Inst.Ref, void) = .empty,
     /// V70: 用户 store 打标区间起点（zMarkUserStoresBegin/End 配对）。
     z_mark_base: u32 = 0,
 z_local_count: u32 = 0,
-/// C2: Air 后扫真实 locals 类型（comptime 已过滤），供 PerThread 建帧
+/// C2 (probe 两趟): 探测趟（pending）按分析序 append 的帧槽候选类型
+/// （显式 alloc 在 alloc 点、推断在 resolve 点；已过 lift_ok/hasRuntimeBits）。
+/// 供 PerThread 探测趟后建真帧（filtered_locals）与推断槽号计算。
+/// 正式趟恒空（!pending 不 append）。
 z_local_tys_tmp: std.ArrayListUnmanaged(InternPool.Index) = .empty,
 /// C2 (probe 两趟): 探测趟 resolve_inferred_alloc 点登记的“推断 alloc ZIR
 /// inst → 帧槽号”映射——正式趟 zirAllocInferred 在 alloc 点查表决定 lift
@@ -178,8 +181,6 @@ z_probe_inferred_map: std.AutoHashMapUnmanaged(u32, u32) = .empty,
 /// 但探测趟 analyzeFnBody 已拿到具体类型。探测趟结束后随
 /// z_probe_inferred_map 一起转移给主 sema；非 pending 分析恒空。
 z_probe_alloc_tys: std.AutoHashMapUnmanaged(u32, InternPool.Index) = .empty,
-/// C2: pending 时栈 alloc 的 Air ref，供后扫重写为帧槽
-z_local_alloc_refs_tmp: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty,
 /// z_fn state: ZIR alloc instructions for frame locals, in the same order as
 /// z_local_ptrs (registered by zirAlloc/zirAllocMut). zEnterResumeSegment
 /// re-derives the locals slot pointers after every resume label and
@@ -1246,7 +1247,6 @@ pub fn deinit(sema: *Sema) void {
     sema.z_inst_seq.deinit(gpa);
     sema.z_local_ptrs.deinit(gpa);
     sema.z_local_tys_tmp.deinit(gpa);
-    sema.z_local_alloc_refs_tmp.deinit(gpa);
     sema.z_probe_inferred_map.deinit(gpa);
     sema.z_probe_alloc_tys.deinit(gpa);
     sema.z_frame_slot_ptrs.deinit(gpa);
@@ -2532,55 +2532,6 @@ fn scanZFnLocals(
             const ty = sema2.resolveType(block2, ty_src, inst_data.operand) catch return;
             if (ty.isGenericPoison()) return;
             if (try ty.comptimeOnlySema(sema2.pt)) return;
-            try ctx2.result.append(sema2.gpa, ty.toIntern());
-        }
-    }.cb);
-    return result.toOwnedSlice(gpa);
-}
-
-/// C2 pending: collect local types for Air后扫 without a full analyzeFnBody.
-/// Walks Zir body, for each explicit alloc/alloc_mut resolves its type via
-/// Sema and keeps those with runtime bits (comptimeOnly/genericPoison filtered).
-/// Inferred allocs use zInferredLiftTy as before.
-pub fn collectPendingLocalTys(sema: *Sema, block: *Block, func_inst: Zir.Inst.Index) CompileError![]const InternPool.Index {
-    const gpa = sema.gpa;
-    const fn_info = sema.code.getFnInfo(func_inst);
-    const body = fn_info.body;
-    var result: std.ArrayListUnmanaged(InternPool.Index) = .empty;
-    defer result.deinit(gpa);
-    var defers: std.AutoHashMapUnmanaged(u32, void) = .empty;
-    defer defers.deinit(gpa);
-    const Ctx = struct { block: *Block, result: *std.ArrayListUnmanaged(InternPool.Index) };
-    var ctx = Ctx{ .block = block, .result = &result };
-    try zWalkBodyInsts(sema, body, &defers, 0, null, false, &ctx, struct {
-        fn cb(sema2: *Sema, ctx2: *Ctx, zinst: Zir.Inst.Index, depth: u32) CompileError!void {
-            _ = depth;
-            const block2 = ctx2.block;
-            const tag = sema2.code.instructions.items(.tag)[@intFromEnum(zinst)];
-            if (tag == .alloc_inferred or tag == .alloc_inferred_mut) {
-                if (sema2.zInferredLiftTy(block2, zinst)) |lift_ty| {
-                    if (lift_ty.isGenericPoison()) return;
-                    if (try lift_ty.comptimeOnlySema(sema2.pt)) return;
-                    if (!lift_ty.hasRuntimeBits(sema2.pt.zcu)) return;
-                    try ctx2.result.append(sema2.gpa, lift_ty.toIntern());
-                }
-                return;
-            }
-            if (tag != .alloc and tag != .alloc_mut) return;
-            const inst_data = sema2.code.instructions.items(.data)[@intFromEnum(zinst)].un_node;
-            const ty_src = block2.src(.{ .node_offset_var_decl_ty = inst_data.src_node });
-            // Try lazy first, but for has_align types (e.g. *align(4) u8) lazy returns null – fall back to resolveType + hasRuntimeBits
-            var ty_opt: ?Type = null;
-            if (inst_data.operand.toIndex()) |type_inst| {
-                ty_opt = (try sema2.zirTypeInstLazy(block2, type_inst));
-            }
-            if (ty_opt == null) {
-                ty_opt = sema2.resolveType(block2, ty_src, inst_data.operand) catch null;
-            }
-            const ty = ty_opt orelse return;
-            if (ty.isGenericPoison()) return;
-            if (try ty.comptimeOnlySema(sema2.pt)) return;
-            if (!ty.hasRuntimeBits(sema2.pt.zcu)) return;
             try ctx2.result.append(sema2.gpa, ty.toIntern());
         }
     }.cb);
@@ -5809,8 +5760,6 @@ fn zChainRootKind(sema: *Sema, ai0: Air.Inst.Index) ZChainRootKind {
     while (depth < 16) : (depth += 1) {
         if (std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, cur) != null or
             sema.z_frame_slot_ptrs.contains(cur)) return .slot;
-        // C2 pending：Air 后扫前栈 alloc 已登记为帧 slot（待 bitcast 重写）
-        for (sema.z_local_alloc_refs_tmp.items) |r| if (r == cur) return .slot;
         const ai = cur.toIndex() orelse return .none;
         switch (tags[@intFromEnum(ai)]) {
             // 裸栈分配：未提升 local 的本体——报错时能从 data.ty 拿到类型名。
@@ -6037,7 +5986,6 @@ fn zMemRootId(sema: *Sema, ai0: Air.Inst.Index) ZMemRoot {
     while (depth < 16) : (depth += 1) {
         if (std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, cur) != null or
             sema.z_frame_slot_ptrs.contains(cur)) return .{ .root = @intFromEnum(cur) };
-        for (sema.z_local_alloc_refs_tmp.items) |r| if (r == cur) return .{ .root = @intFromEnum(cur) };
         const ai = cur.toIndex() orelse return .unknown;
         switch (tags[@intFromEnum(ai)]) {
             .alloc, .inferred_alloc => {
@@ -6295,7 +6243,6 @@ fn zChainStackLocalRoot(sema: *Sema, ai0: Air.Inst.Index) ?Air.Inst.Index {
     while (depth < 16) : (depth += 1) {
         if (std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, cur) != null or
             sema.z_frame_slot_ptrs.contains(cur)) return null;
-        for (sema.z_local_alloc_refs_tmp.items) |r| if (r == cur) return null;
         const ai = cur.toIndex() orelse return null;
         switch (tags[@intFromEnum(ai)]) {
             .alloc, .inferred_alloc => return ai,
@@ -9002,13 +8949,6 @@ fn zirAlloc(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     const tracy = trace(@src());
     defer tracy.end();
 
-    if (@import("std").posix.getenv("ZFN_DEBUG_ALLOC") != null and sema.func_index != .none) {
-        const zcu = sema.pt.zcu;
-        if (zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index))) {
-            std.debug.print("ZALLOC func={d} inst={d} is_z={} pending={}\n", .{ @intFromEnum(sema.func_index), @intFromEnum(inst), sema.func_is_z_fn, zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index)) });
-        }
-    }
-
     const pt = sema.pt;
 
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
@@ -9046,7 +8986,6 @@ fn zirAlloc(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
             const slot_ptr = sema.z_local_ptrs.items[sema.z_local_count];
             sema.z_local_count += 1;
             try sema.z_local_insts.append(sema.gpa, inst);
-            try sema.z_local_tys_tmp.append(sema.gpa, var_ty.toIntern());
             return slot_ptr;
         } else {
             try sema.z_local_tys_tmp.append(sema.gpa, var_ty.toIntern());
@@ -9066,13 +9005,6 @@ fn zirAlloc(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
 fn zirAllocMut(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const tracy = trace(@src());
     defer tracy.end();
-
-    if (@import("std").posix.getenv("ZFN_DEBUG_ALLOC") != null and sema.func_index != .none) {
-        const zcu = sema.pt.zcu;
-        if (zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index))) {
-            std.debug.print("ZALLOC_MUT func={d} inst={d} is_z={} pending={}\n", .{ @intFromEnum(sema.func_index), @intFromEnum(inst), sema.func_is_z_fn, zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index)) });
-        }
-    }
 
     const pt = sema.pt;
 
@@ -9109,7 +9041,6 @@ fn zirAllocMut(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
             const slot_ptr = sema.z_local_ptrs.items[sema.z_local_count];
             sema.z_local_count += 1;
             try sema.z_local_insts.append(sema.gpa, inst);
-            try sema.z_local_tys_tmp.append(sema.gpa, var_ty.toIntern());
             return slot_ptr;
         } else {
             try sema.z_local_tys_tmp.append(sema.gpa, var_ty.toIntern());
