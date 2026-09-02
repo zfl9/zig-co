@@ -3002,28 +3002,21 @@ pub fn scanZCallPromotions(
             }
         }
         if (!later) continue;
-        // Phase E (probe table first): the probe pass registered the plain
-        // call / try / spawn result type (key = the pcalls zinst). When
-        // present, use it directly instead of the static plainCallRetTy
-        // derivation (declaration-time fallback). NB: miss (table absent or
-        // key absent) falls back to the static derivation — the probe pass
-        // does not necessarily reach every lexically-collected candidate
-        // (comptime divergence), and the placeholder scan runs before the
-        // probe pass; both need the fallback.
-        const probe_ty: ?Type = blk: {
+        // Phase E: plain-call promotion candidate's type comes exclusively
+        // from the probe table (key = the pcalls zinst — call/try/spawn;
+        // the probe pass registered the Air-concrete result type at the
+        // call's definition point). Miss (placeholder scan before the probe
+        // pass, or a probe-unreached candidate) → no slot: the placeholder
+        // frame's plain segment is empty (harmless — the probe pass's
+        // promote hooks miss the empty table and its Air is discarded),
+        // and the real-frame scan runs after the probe pass with a full
+        // table. No static ZIR type derivation remains.
+        const maybe_ty: ?Type = blk: {
             const cm = ctx.zcu.z_fn_probe_const_tys.get(ctx.func_key) orelse break :blk null;
             const tyi = cm.get(@intFromEnum(pc.zinst)) orelse break :blk null;
             break :blk Type.fromInterned(tyi);
         };
-        const maybe_ty: ?Type = if (probe_ty) |pty0| pty0 else if (sema.code.instructions.items(.tag)[@intFromEnum(pc.zinst)] == .@"try") blk: {
-            const td = sema.code.instructions.items(.data)[@intFromEnum(pc.zinst)].pl_node;
-            const op = sema.code.extraData(Zir.Inst.Try, td.payload_index).data.operand.toIndex() orelse break :blk null;
-            const call_ty = sema.plainCallRetTy(block, op) orelse break :blk null;
-            const zcu2 = sema.pt.zcu;
-            if (call_ty.zigTypeTag(zcu2) != .error_union) break :blk null;
-            break :blk call_ty.errorUnionPayload(zcu2);
-        } else sema.plainCallRetTy(block, pc.zinst);
-        const ty = maybe_ty orelse continue; // 推导失败：保守放弃提升
+        const ty = maybe_ty orelse continue; // 表 miss：占位 scan/探测未达 → 无槽
         const pj: u32 = @intCast(tys.items.len);
         try tys.append(gpa, ty.toIntern());
         try plain_pjs.append(gpa, .{ .zinst = @intFromEnum(pc.zinst), .pj = pj });
