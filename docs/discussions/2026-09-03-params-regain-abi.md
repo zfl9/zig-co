@@ -1,8 +1,8 @@
 # 决策：推翻 M1 双参数化 —— z_fn 参数回归 ABI + 按需 spill（方向 B）
 
 > 日期：2026-09-02 深夜 · 分支 `z-architecture-lazy-frame`
-> 状态：**方向 B 已定 + 6.1（类型化 ABI）/ 6.3（allocator 独立）已定案**；
-> 6.2（参数 spill 槽序）待细化。实施前需先讨论 6.2 并定 @spawn ZIR 形态。
+> 状态：**方向 B + 6.1（类型化 ABI）+ 6.3（allocator 独立 builtin 参数，
+> 用户签名保留）已定案**；6.2（参数 spill 槽序）待细化。
 > 关联：`docs/discussions/2026-08-25-m1-frame-task-rework.md`（被推翻的 M1）、
 > `docs/discussions/2026-09-02-astgen-zfn-hidden-params.md`（AstGen 隐式参数后移）、
 > `docs/discussions/2026-09-02-zig-0101-async-deepdive.md`（0.10.1 参照）。
@@ -143,9 +143,10 @@ Rust async / C++ coroutine：参数进入状态机（帧）仅在需要跨挂起
 与 param_insts 对齐依赖 allocator_end 顶替用户0 起点的脆弱巧合。
 
 **已定：allocator 做成真正独立的 builtin 参数**（不复用 .call args 容器）
-——用户定性混入 @call 路径纯属"偷懒"，不干净。用户签名
-`@spawn(allocator, f, args)` 是否保留待定（若 allocator 独立成 builtin
-操作数，则用户签名/语法可能也要调整——见下）。
+——用户定性混入 @call 路径纯属"偷懒"，不干净。**用户签名保留
+`@spawn(allocator, f, args)`**（用户拍板）：显式优于隐式，spawn 会发生
+内存分配，按 Zig 惯例必须显式传分配器让用户掌控分配——仅 ZIR 内部
+allocator 独立成 builtin 操作数（不复用 .call args 容器），用户语法零变化。
 
 **allocator 必须保留的理由（用户澄清内存模型）**：
 - 异步 task 必须堆分配（root 帧生命周期脱离调用栈）——allocator 必需
@@ -156,10 +157,8 @@ Rust async / C++ coroutine：参数进入状态机（帧）仅在需要跨挂起
 **ZIR 形态候选**（实施时细化）：
 - @spawn 不用 .call(z_spawn_kw) 容器，改专用 extended 指令/独立操作数：
   allocator 为第一操作数（独立字段），args 为独立参数表（长度 = 用户数，
-  无 allocator 混入）→ 消除全部 -1/顶替偏移
-- 用户签名 `@spawn(allocator, f, .{args})` 可保留（语法不变，仅 ZIR 内
-  部干净），也可改 @spawn(f, .{args}, allocator) 等——倾向保留现签名，
-  减少用户代码 churn（待定，可与 AstGen 清理一并评估）
+  无 allocator 混入）→ 消除全部 -1/顶替偏移；用户签名不变
+  （`@spawn(allocator, f, .{args})`）。
 
 ### 6.4 与 AstGen 隐式参数后移的关系
 方向 B 天然包含后移（ZIR 无隐式实体 = 后移完成）。但后移本身（方案 1：
