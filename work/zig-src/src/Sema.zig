@@ -2690,6 +2690,21 @@ pub fn scanZCallPromotions(
         tags: []const Zir.Inst.Tag,
         datas: []const Zir.Inst.Data,
         seq: u32 = 0,
+
+        // Phase E: snapshot candidate accepted by the structural walk —
+        // fetch its Air-concrete type from the probe table (key = the
+        // validate_const ZIR inst; the probe pass registered the value's
+        // typeOf at the validate point). Miss (placeholder scan before the
+        // probe pass, or a probe-unreached const) → no slot; the guard
+        // (cross-segment reject) is the backstop.
+        fn appendSnap(c: *@This(), sema2: *Sema, vc_key: u32) CompileError!void {
+            const cm = c.zcu.z_fn_probe_const_tys.get(c.func_key) orelse return;
+            const tyi = cm.get(vc_key) orelse return;
+            const t = Type.fromInterned(tyi);
+            if (t.isGenericPoison()) return;
+            if (t.comptimeOnlySema(c.pt) catch true) return;
+            try c.snaps.append(sema2.gpa, .{ .zinst = vc_key, .ty = tyi });
+        }
     };
     var ctx = Ctx{ .block = block, .zcu = zcu, .ip = ip, .pt = pt, .func_key = func_key, .events = &events, .pcalls = &pcalls, .snaps = &snaps, .alloc_tys = &alloc_tys, .tags = sema.code.instructions.items(.tag), .datas = sema.code.instructions.items(.data) };
     try zWalkBodyInsts(sema, body, &defers, 0, null, true, &ctx, struct {
@@ -2846,242 +2861,83 @@ pub fn scanZCallPromotions(
                         }
                     }
                 },
-                // V67/V68/V71: const 快照读候选——validate_const 目标沿 ZIR
-                // 链下潜到已提升 local（alloc 家族，alloc_tys 已登记类型），
-                // 链上逐层反推值类型 → 值入尾部提升槽（快照语义）。声明期
-                // 解不出的形态不入表，由守卫拒绝兜底（防崩/防穿越）。
-                //
-                // V71 扩展（此前仅 load/elem_val_node/field_val 直链）：
-                //  - 顶层值变换 as_node/bitcast：ty=dest_type 显式给定
-                //    （@as 隐式扩宽/@bitCast 形态），operand 继续下潜
-                //  - 顶层 try：ty=根 err union 的 payload 反推
-                //  - 链中转透传：optional_payload_safe（?T→T）、
-                //    make_ptr_const（显式类型 const 指针化）
-                //  - 嵌套 field_val 链（s.inner.x：逐层查字段类型）
+                // Phase E: 快照候选判定 = 结构追根。快照语义：const 绑定值
+                // 若来自可变内存读链（帧槽 alloc/param、方法调用 field_call、
+                // 表达式 bin、块 block），定义点值入尾部槽，重放不再重算（防
+                // 后续用户写污染）；纯值指令（error_name、字面量等）重放重算
+                // 安全，不是候选。判定只追 ZIR 链结构，【类型一律查探测表】
+                // （key = 本 validate_const inst——探测趟在值求值点登记的
+                // Air-concrete typeOf），不再做任何 ZIR 静态类型猜型。
                 .validate_const => {
+                    const vc_key = @intFromEnum(zinst);
                     var x = ctx2.datas[@intFromEnum(zinst)].un_node.operand.toIndex() orelse {
                         return;
                     };
-                    // V75: block 形态（catch/orelse/if 值承载）——
-                    // `const v = e catch 0` 的 validate_const operand 是
-                    // block。块结果类型从块内 break 的 operand 反推
-                    // （err_union/optional payload unwrap；根=param/alloc
-                    // 用 alloc_tys）。推不出 → 不入表 → 守卫按 const 快照
-                    // 目标拒绝（重放重算会穿越用户写——errset-merge 错值
-                    // 58 vs 42 实证，绝不静默重算）。
+                    // block 形态（catch/orelse/if 值承载）：值来自 err
+                    // union/optional 读链 → 直接是候选（类型查表）。
                     if (ctx2.tags[@intFromEnum(x)] == .block) {
-                        if (try zBlockSnapTy(sema2, ctx2, x)) |bty| {
-                            if (!bty.isGenericPoison()) {
-                                try ctx2.snaps.append(sema2.gpa, .{ .zinst = @intFromEnum(zinst), .ty = bty.toIntern() });
-                            }
-                        }
+                        try ctx2.appendSnap(sema2, vc_key);
                         return;
                     }
-                    const TopKind = enum { plain, cast, try_unwrap, bin_expr };
-                    var top: TopKind = .plain;
-                    var top_ty: InternPool.Index = .none;
-                    var bin_ty: InternPool.Index = .none;
-                    // V83: field_call 链根类型（方法调用 `const x = obj.m()...`）——
-                    // 链下潜到 field_call 时用 fieldCallRetTy 推返回类型作为
-                    // 根（非 alloc 根）。后续 steps（opt_payload 等）反向应用。
-                    var call_root_ty: ?InternPool.Index = null;
+                    // 顶层剥皮（至多一次）：as_node/bitcast 值变换、try
+                    // err-union 解包 → 追 operand。链中同形态继续追。
                     {
-                        const t = ctx2.tags[@intFromEnum(x)];
-                        if (t == .as_node) {
-                            const ae = sema2.code.extraData(Zir.Inst.As, ctx2.datas[@intFromEnum(x)].pl_node.payload_index).data;
-                            const dt = zSnapDestTy(sema2, ctx2.block, ae.dest_type) orelse {
-                                return;
-                            };
-                            top_ty = dt.toIntern();
-                            top = .cast;
-                            x = ae.operand.toIndex() orelse {
-                                return;
-                            };
-                        } else if (t == .bitcast) {
-                            const be = sema2.code.extraData(Zir.Inst.Bin, ctx2.datas[@intFromEnum(x)].pl_node.payload_index).data;
-                            const dt = zSnapDestTy(sema2, ctx2.block, be.lhs) orelse return;
-                            top_ty = dt.toIntern();
-                            top = .cast;
-                            x = be.rhs.toIndex() orelse return;
-                        } else if (t == .@"try") {
-                            const te = sema2.code.extraData(Zir.Inst.Try, ctx2.datas[@intFromEnum(x)].pl_node.payload_index).data;
-                            top = .try_unwrap;
-                            x = te.operand.toIndex() orelse return;
+                        const t0 = ctx2.tags[@intFromEnum(x)];
+                        if (t0 == .as_node) {
+                            x = sema2.code.extraData(Zir.Inst.As, ctx2.datas[@intFromEnum(x)].pl_node.payload_index).data.operand.toIndex() orelse return;
+                        } else if (t0 == .bitcast) {
+                            x = sema2.code.extraData(Zir.Inst.Bin, ctx2.datas[@intFromEnum(x)].pl_node.payload_index).data.rhs.toIndex() orelse return;
+                        } else if (t0 == .@"try") {
+                            x = sema2.code.extraData(Zir.Inst.Try, ctx2.datas[@intFromEnum(x)].pl_node.payload_index).data.operand.toIndex() orelse return;
                         }
                     }
-                    // 链下潜：收集 field/elem/opt_payload 步骤，直到根 alloc。
-                    const Step = union(enum) { field: InternPool.NullTerminatedString, elem, opt_payload, deref };
-                    var steps: [8]Step = undefined;
-                    var nsteps: usize = 0;
-                    var root: ?u32 = null;
-                    while (true) {
+                    var guard: u32 = 0;
+                    while (guard < 12) : (guard += 1) {
                         const atag = ctx2.tags[@intFromEnum(x)];
                         switch (atag) {
-                            // V75（const-deref 根治）：load 的 operand 是槽
-                            // 链（load/make_ptr_const/alloc 家族）→ 透传
-                            // （一阶"读槽"）；operand 是普通值 load → 真正
-                            // 的 deref（`const v = p.*` 的二阶 load）——
-                            // 类型 childType 降一层，否则根槽类型 *u8 被当
-                            // v 类型（"expected '*u8', found 'u8'" 误拒）。
-                            .load => {
-                                const op = ctx2.datas[@intFromEnum(x)].un_node.operand.toIndex() orelse return;
-                                switch (ctx2.tags[@intFromEnum(op)]) {
-                                    .make_ptr_const, .alloc, .alloc_mut,
-                                    .alloc_inferred, .alloc_inferred_mut, .resolve_inferred_alloc => x = op,
-                                    else => {
-                                        if (nsteps >= steps.len) return;
-                                        steps[nsteps] = .deref;
-                                        nsteps += 1;
-                                        x = op;
-                                    },
-                                }
-                            },
-                            // 透传（无类型变换）：推断 alloc 解引用/const 指针化
-                            .resolve_inferred_alloc, .make_ptr_const => {
-                                x = ctx2.datas[@intFromEnum(x)].un_node.operand.toIndex() orelse return;
-                            },
-                            // V71: 链中值变换（as(bitcast(load)) 双层 cast——
-                            // 顶层 cast 已定 ty，中间层安全剥过；非 cast 顶层
-                            // 的链中 cast 类型反推不可信 → 不入表）。
-                            .as_node => {
-                                if (top != .cast) return;
-                                x = sema2.code.extraData(Zir.Inst.As, ctx2.datas[@intFromEnum(x)].pl_node.payload_index).data.operand.toIndex() orelse return;
-                            },
-                            .bitcast => {
-                                if (top != .cast) return;
-                                x = sema2.code.extraData(Zir.Inst.Bin, ctx2.datas[@intFromEnum(x)].pl_node.payload_index).data.rhs.toIndex() orelse return;
-                            },
-                            .optional_payload_safe => {
-                                if (nsteps >= steps.len) return;
-                                steps[nsteps] = .opt_payload;
-                                nsteps += 1;
-                                x = ctx2.datas[@intFromEnum(x)].un_node.operand.toIndex() orelse return;
-                            },
-                            .field_val => {
-                                if (nsteps >= steps.len) return;
-                                const fe = sema2.code.extraData(Zir.Inst.Field, ctx2.datas[@intFromEnum(x)].pl_node.payload_index).data;
-                                steps[nsteps] = .{ .field = try ctx2.zcu.intern_pool.getOrPutString(sema2.gpa, ctx2.pt.tid, sema2.code.nullTerminatedString(fe.field_name_start), .no_embedded_nulls) };
-                                nsteps += 1;
-                                x = fe.lhs.toIndex() orelse return;
-                            },
-                            .elem_val_node => {
-                                if (nsteps >= steps.len) return;
-                                steps[nsteps] = .elem;
-                                nsteps += 1;
-                                x = sema2.code.extraData(Zir.Inst.Bin, ctx2.datas[@intFromEnum(x)].pl_node.payload_index).data.lhs.toIndex() orelse return;
-                            },
-                            .alloc, .alloc_mut, .alloc_inferred, .alloc_inferred_mut, .alloc_comptime_mut => {
-                                root = @intFromEnum(x);
-                                break;
-                            },
-                            // V74: 参数槽根（alloc_tys 已由 .param 分支登记类型）
-                            .param, .param_comptime => {
-                                root = @intFromEnum(x);
-                                break;
-                            },
-                            else => {
-                                // V74: 算术/移位/位运算/比较表达式根——快照
-                                // 目标 = bin_op inst 本身（无 root alloc，错值
-                                // 家族 replay-*/neg-arith/errset-merge 根治：
-                                // 定义时刻值入尾部提升槽，重放期不再按槽引用
-                                // 重算被后续用户写污染）。仅 plain 顶层
-                                // （cast(bin)/try(bin) 保守不入表，由守卫拒绝
-                                // 兜底——绝不静默重算）；类型从操作数树推导，
-                                // 推不出同样不入表。
-                                if (zirIsBinExprTag(atag)) {
-                                    if (top == .bin_expr or top == .try_unwrap) return;
-                                    // V75（upcast 根治）：top=cast 允许——
-                                    // `const b: u64 = @as(u64,a)*2` 的 coerce
-                                    // 包裹形态。槽类型=dest（显式给定，可信），
-                                    // 快照值=首次 bin 结果 coerce 到 dest。原
-                                    // 保守拒绝导致依赖表重放重算——重算宽度
-                                    // 受重放 as 形态影响（400 以 u8 乘 →
-                                    // integer overflow 运行期 panic 实证）。
-                                    bin_ty = if (top == .cast) top_ty else (zSnapOperandTy(sema2, ctx2.block, x, ctx2.alloc_tys, 0) orelse return);
-                                    top = .bin_expr;
-                                    break;
-                                }
-                                // V83: field_call 链根（方法调用跨段 const 快照）——
-                                // `const first = it.next().?` 的 validate_const 链根是
-                                // field_call(next)。用 fieldCallRetTy 推返回类型作为
-                                // 根类型，后续 steps（opt_payload 解 ?T）反向应用。
-                                // 推不出（obj 类型不可解/方法 ret ty 未知）→ 保守
-                                // 不入表 → 守卫 REJECT 兜底（绝不静默重算）。
-                                if (atag == .field_call) {
-                                    const ret = sema2.fieldCallRetTy(ctx2.block, @enumFromInt(@intFromEnum(x))) orelse {
-                                        return;
-                                    };
-                                    if (ret.isGenericPoison()) return;
-                                    if (ret.comptimeOnlySema(ctx2.pt) catch true) return;
-                                    call_root_ty = ret.toIntern();
-                                    break;
-                                }
+                            // 内存根：帧槽 alloc 家族 / 参数 / 方法调用结果
+                            .alloc, .alloc_mut, .alloc_inferred, .alloc_inferred_mut,
+                            .alloc_comptime_mut, .alloc_inferred_comptime, .alloc_inferred_comptime_mut,
+                            .param, .param_comptime,
+                            .field_call,
+                            => {
+                                try ctx2.appendSnap(sema2, vc_key);
                                 return;
                             },
-                        }
-                    }
-                    if (top == .bin_expr) {
-                        try ctx2.snaps.append(sema2.gpa, .{ .zinst = @intFromEnum(zinst), .ty = bin_ty });
-                        return;
-                    }
-                    const root_ty: InternPool.Index = if (call_root_ty) |crt|
-                        crt
-                    else blk: {
-                        const ri = root orelse return;
-                        break :blk ctx2.alloc_tys.get(ri) orelse return;
-                    };
-                    // 反向应用（根→顶）：opt_payload 解 optional；field 查
-                    // struct 字段（V68 判据：未解析字段不入表）；elem 取
-                    // 容器元素（array/vector/pointer，含 slice）。
-                    var ty: Type = .fromInterned(root_ty);
-                    var k = nsteps;
-                    while (k > 0) {
-                        k -= 1;
-                        switch (steps[k]) {
-                            .opt_payload => {
-                                if (ty.zigTypeTag(ctx2.zcu) != .@"optional") return;
-                                ty = ty.childType(ctx2.zcu);
-                            },
-                            .field => |fname| {
-                                while (ty.zigTypeTag(ctx2.zcu) == .@"optional") ty = ty.childType(ctx2.zcu);
-                                if (ty.zigTypeTag(ctx2.zcu) != .@"struct") {
+                            else => {
+                                // bin 表达式根（算术/位/比较：定义时刻值入槽，
+                                // 重放不重算被污染）
+                                if (zirIsBinExprTag(atag)) {
+                                    try ctx2.appendSnap(sema2, vc_key);
                                     return;
                                 }
-                                const st = ctx2.zcu.typeToStruct(ty) orelse return;
-                                const idx = st.nameIndex(&ctx2.zcu.intern_pool, fname) orelse blk: {
-                                    // V81: 字段名表 lazy——scan 期（声明期）
-                                    // 字段未 resolve（packed struct 实证）。
-                                    // 声明期可解类型（具体字段）→ resolveFields
-                                    // 后重查；仍 null（真不可解）→ 保守放弃。
-                                    ty.resolveFields(ctx2.pt) catch return;
-                                    break :blk st.nameIndex(&ctx2.zcu.intern_pool, fname) orelse {
-                                        return;
-                                    };
-                                };
-                                const fts = st.field_types.get(&ctx2.zcu.intern_pool);
-                                if (idx >= fts.len) return;
-                                ty = .fromInterned(fts[idx]);
-                            },
-                            .elem => {
-                                ty = containerElemTy(ctx2.zcu, ty.toIntern()) orelse return;
-                            },
-                            .deref => {
-                                // 指针值的解引用：*T → T（optional 容忍
-                                // 同 optional_payload_safe 语义）
-                                while (ty.zigTypeTag(ctx2.zcu) == .@"optional") ty = ty.childType(ctx2.zcu);
-                                if (ty.zigTypeTag(ctx2.zcu) != .pointer) return;
-                                ty = ty.childType(ctx2.zcu);
+                                switch (atag) {
+                                    // 透传/剥皮：继续追根（无类型变换——槽类型
+                                    // 由探测表整体给出）。un_node 形态：
+                                    .load, .resolve_inferred_alloc, .make_ptr_const,
+                                    .optional_payload_safe => {
+                                        x = ctx2.datas[@intFromEnum(x)].un_node.operand.toIndex() orelse return;
+                                    },
+                                    // pl_node + extra 形态：as/bitcast 值变换
+                                    .as_node => {
+                                        x = sema2.code.extraData(Zir.Inst.As, ctx2.datas[@intFromEnum(x)].pl_node.payload_index).data.operand.toIndex() orelse return;
+                                    },
+                                    .bitcast => {
+                                        x = sema2.code.extraData(Zir.Inst.Bin, ctx2.datas[@intFromEnum(x)].pl_node.payload_index).data.rhs.toIndex() orelse return;
+                                    },
+                                    // 字段/元素读：追容器根
+                                    .field_val => {
+                                        x = sema2.code.extraData(Zir.Inst.Field, ctx2.datas[@intFromEnum(x)].pl_node.payload_index).data.lhs.toIndex() orelse return;
+                                    },
+                                    .elem_val_node => {
+                                        x = sema2.code.extraData(Zir.Inst.Bin, ctx2.datas[@intFromEnum(x)].pl_node.payload_index).data.lhs.toIndex() orelse return;
+                                    },
+                                    // 非内存形态（纯值指令/常量）→ 不是快照候选
+                                    else => return,
+                                }
                             },
                         }
                     }
-                    if (top == .cast) {
-                        ty = .fromInterned(top_ty);
-                    } else if (top == .try_unwrap) {
-                        if (ty.zigTypeTag(ctx2.zcu) != .error_union) return;
-                        ty = ty.errorUnionPayload(ctx2.zcu);
-                    }
-                    if (ty.isGenericPoison()) return;
-                    try ctx2.snaps.append(sema2.gpa, .{ .zinst = @intFromEnum(zinst), .ty = ty.toIntern() });
                 },
                 else => {},
             }
