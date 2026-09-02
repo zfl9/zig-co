@@ -9655,6 +9655,25 @@ fn zPromoteConstSnapshotRead(
 }
 
 fn zirValidateConst(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!void {
+    // Phase E: probe-pass registration of the const binding's Air-concrete
+    // value type (key = this validate_const ZIR inst). Runs in the probe
+    // pass only (pending); the operand has been evaluated by the time
+    // validate_const executes (AstGen emits it after the value's
+    // producers), so inst_map holds its Air ref. The formal pass (pending
+    // removed) never writes. scanZCallPromotions' snapshot segment
+    // consults this table for the candidate's real type — replacing the
+    // static chain-walk derivation (zSnapLeafTy/zBlockSnapTy/…). Note:
+    // special-op values (error_name etc.) may fold to interned constants
+    // whose typeOf differs from the user-visible type; scan never accepts
+    // those shapes (its structural chain walk rejects non-alloc/param/
+    // field_call/bin roots), so the table entry is never consulted for
+    // them — safe.
+    const un_node0 = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
+    if (un_node0.operand.toIndex()) |op_i| {
+        if (sema.inst_map.get(op_i)) |op_ref| {
+            try sema.zProbeRecordConstTy(inst, sema.typeOf(op_ref));
+        }
+    }
     // V67: const 快照读提升——目标（elem_val_node/load 直指帧内 local）在
     // 此处已求值完毕，值写入尾部提升槽并登记边界 reload；后续使用点经
     // reload 表接管 inst_map，不再穿越用户写（快照语义）。
