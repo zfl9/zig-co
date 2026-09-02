@@ -3205,3 +3205,62 @@ shuffle-splat/dead-track 参数族 errunion/optional/union）+
 - `two-types`/`array-N`/`opt-return`/`error-union-explicit`/`nested-outer` PASS → 5 转正；
   `generic-anytype-crash`（`z_fn f(val:anytype) @TypeOf(val)` → `LLVM Broken module`/`typeof` 崩，`param_anytype` 未补 `synth_map`）在账 1
 - 315/315 绿（302 `tests` +13 `tests-fail`），`zfn-generic` 8/8
+
+## P0-P4 探针收敛（2026-09-01，见 docs/sessions/2026-09-01-probe-p0p4.md）
+
+- P0 2 转正（58a92e36）：comptime 分支/空块形态
+- P1 2 转正 + 1 入账（7d5164b0）：errunion+anytype 帧合成缺口（zfn-errunion-anytype）
+- P2 8 项分拣 4 转正 + 4 入账（14566c84）
+- P3 4 项分拣 3 转正 + 1 入账（481c0cb9）
+- P4 z_call 泛型同权 2 铁证（826fb68e，用户决策）
+- 矩阵 314 tests + 14 tests-fail = 328；tests-bug 8 在账
+
+## C2 两趟探测架构（2026-09-02，docs/sessions/2026-09-02-C2-*.md）
+
+**架构定案**（arch-decision）：旧"ZIR 预扫猜型建帧"是架构错误（无法处理
+comptime 语义/泛型实例化）→ 改为**探测趟 + 正式趟两遍 analyzeFnBody**：
+- 探测趟（pending）：独立 Sema、占位帧、Air 整体丢弃，收集 Air-concrete 事实
+- 建真帧：探测后按探测表（Zcu z_fn_probe_*）过滤 locals → buildZFnFrameType
+- 正式趟：查表 spill + 完整语义
+- 泛型实例（spawn 点）同样有探测趟（faa76469）
+- 两趟幂等：探测数据在 Zcu 级表（非 Sema 字段），泛型实例化共享
+
+**Frame 模型定稿**（frame-model-final，用户确认）：{index, params(仅 user),
+locals(局部++promotions 尾槽), children(leaf z_fn 空 union 零空间), result}；
+*task/*frame 纯 ABI 参数不入 params；children 必须保留（z_call 零堆分配复用）
+
+## Phase E 方案 X：推导树清除（2026-09-02 深夜，8 commit e85ba475..74cb4a25）
+
+**目标**：删 scanZCallPromotions 的 ZIR 静态类型猜测推导树（用户定性架构错误）
+→ 类型一律来自探测趟 Air-concrete 事实表 `z_fn_probe_const_tys`
+（key = call/try/spawn inst 或 vc_inst）。scan 保留结构收集（词法窗口/链
+下潜/事件序/槽序），miss 跳过。登记点教训：必须在 promote 钩子前（探测期
+占位命中短路 return 会绕过登记）；validate_const 折叠类型不可信（errname）
+——scan 结构追根不收纯值形态，安全。
+
+**最终净删 1117 行**（d590c83c）：scanZFnLocals/zInferredLiftTy/zCallResultTy/
+zStaticInitTy/zExprStaticType/zSnapDestTy/ZSnapLeaf/ZBlockSnapCtx/
+zBlockSnapCb/zBlockSnapTy/zBlockBreakOperandTy/zSnapOperandTy/zSnapLeafTy/
+containerElemTy/plainCallRetTy/zFieldCallObjTy/fieldCallRetTy/
+zGenericMethodRetTy/zirStructMethodRetTy。保留：zirIsBinExprTag（结构追根）、
+hasLaterEvent、appendSnap。每步 328/0 验证。
+
+## 架构对齐审计 + 收尾（2026-09-02 深夜，576e5aad..a857549b）
+
+- **架构原则**（用户）：Z 语义核心只在 Sema/AIR（探测/正式两趟、comptime
+  已求值、泛型已实例化）；更前端只允许语法/解析。审计：AstGen @spawn/@yield
+  等纯语法翻译干净；**唯一越界点 = AstGen z_fn 注入 2 隐式 *anyopaque 参数
+  (task, frame)**（Sema 内部 ABI 泄漏进前端）——已记录
+  docs/discussions/2026-09-02-astgen-zfn-hidden-params.md 待立项后移
+- **tests-bug 复测工具**：work/run-bug.sh（四态矩阵，965e9ac3）；
+  8 在账复测 pass=0（reject 2 + crash 2 + runfail 4），Phase E 后无一自动转正
+- **注释清理**：已删推导树 9 处过时注释引用清零（576e5aad）
+- **术语改名 lift→spill**（c46351d5 + a857549b，用户拍板裸 spill）：
+  z_inferred_lifts→z_frame_spills、lift_ok→spill_ok、消息/注释同步；
+  机器层 spill（CodeGen regalloc）与帧机制（Sema/Zcu 语义层）不同层不重名
+
+**在账待办**：tests-bug 8（crash 2：zfn-errunion-* 同根 zirFuncFancy ret_ty
+泛型期未重求值；runfail 4：comptime 分支帧槽重载；reject 2：z_call 泛型）；
+Spill 优化（只提升真跨段，liveness-spill.md 调研有结论未实施）；C3 代码落盘
+（Header 单头/canceling/state 五态，deepdive §13/14/16/17 定案）；AstGen
+隐式参数后移立项；progress.md 本段即补记。

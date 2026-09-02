@@ -1,8 +1,10 @@
-# Phase E 方案 X 操作方案（2026-09-02，待实施）
+# Phase E 方案 X 操作方案（2026-09-02，已实施）
 
-> 状态：**探索完成，待实施**。动机见 `2026-09-02-C2-phaseE.md` 与
-> `2026-09-02-C2-phased-probe-unify.md`。用户定性：ZIR 期静态类型猜测/
-> 强行介入 Z 语义 = 架构错误，必须删除（推导树 ~800 行 V67-V83 返修区）。
+> 状态：**✅ 已实施完成（2026-09-02 深夜，8 commit 链 e85ba475..74cb4a25）**。
+> 完成记录见 `2026-09-02-C2-phaseE-impl.md`。本文件保留设计过程供参考。
+> 动机见 `2026-09-02-C2-phaseE.md` 与 `2026-09-02-C2-phased-probe-unify.md`。
+> 用户定性：ZIR 期静态类型猜测/强行介入 Z 语义 = 架构错误，必须删除
+> （推导树 ~800 行 V67-V83 返修区，实际删 1117 行）。
 
 ## 已完成（可 push 状态）
 - 6617df7d：scan alloc 家族猜型 fallback（zSnapDestTy/zInferredLiftTy 登记
@@ -51,7 +53,7 @@ callee 帧 result 字段——已真实，非猜型）。
   + 跨段判定 + validate_const 消费点收集（若 A/B 全迁探测则 scan 只留
   zcall 段 + children 预扫描）。
 
-## 实施步骤（每步 build + 全量 + commit）
+## 实施步骤（✅ 全部完成，实际提交见 phaseE-impl.md）
 1. **探测期登记（并存验证）**：zirValidateConst 处 pending 分支登记
    plain/snap 候选到新表（func 键，{zinst, ty, kind}），scan 不动 →
    全量绿（行为不变，纯新增只读路径）。
