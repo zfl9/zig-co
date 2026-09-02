@@ -3,23 +3,41 @@
 每个文件是一个已定位/待修 bug 的最小复现。修复并验证后：转正 `tests/`
 （带严格断言）并从本目录移除。
 
-## 当前状态（2026-09-02 Phase E 后复测，run-bug.sh）：**8 文件在账**
+## 当前状态（2026-09-03 V84 修后复测，run-bug.sh）：**6 文件在账**
 
 > 复测工具：`bash work/run-bug.sh [kw]`（复刻 run-probe 四态，扫本目录）。
-> 2026-09-02 复测结果：pass=0 reject=2 crash=2 runfail=4。Phase E（推导树
-> 删除）后无一自动转正。
+> 2026-09-03 复测：2 CRASH（errunion 泛型）已修转正 → 0；2 文件（cancel-\
+> comptime-cond / stress）实为**测试断言错**（行为正确，待修正断言转正）；
+> 剩余真 bug 4：inlinefor / mixed / zcall-generic ×2。
 
-### 在账（2026-09-02 复测状态 + 定位更新）
-- **zfn-errunion-anytype-cross**（P1 D1，`z_fn worker(x: anytype) !@TypeOf(x)` 双实例 `u32`/`[]const u8`）→ `CRASH`：InternPool.zig:12459 `generic_poison_type => unreachable`（zigTypeTag），栈：`zirFuncFancy` 31512 `z_user_ret_ty` 推导 `ret_ty.zigTypeTag` 遇 poison——泛型实例化期 ret_ty 未重求值（errunion + anytype 联动）。
-- **zfn-errunion-comptime-type-cross**（`z_fn worker(comptime T, x: T) !T` 双实例）→ `CRASH` 同栈（与 D1 同根）。
-- **inlinefor-yield-comptime-var-cross**（P2 A3）→ `RUNFAIL` 错值 panic（非 SIGABRT）：`inlinefor comptime var fail`，rt.result != 12。
-- **cancel-comptime-cond-cross**（P2 D2）→ `RUNFAIL` 错值：实测 `r1.result=11`（want 1）、`r2.result=22`（want 2）——comptime 分支的 v 赋值与 `v += 10/20` 都执行了（want 只是分支内先赋值后加？语义 bug：真/假分支都跑）；v 帧槽在 comptime 分支合并处重载错。
-- **mixed-yield-zcall-defer-cross**（P2 C2）→ `RUNFAIL` 错值 panic `mixed defer fail`（rt.result != 135）。
-- **stress-yield-zcall-mix-cross**（P3）→ `RUNFAIL` 错值 panic `stress mix fail`（rt.result != 5）。
-- **zcall-generic-anytype-cross**（P4）→ `REJECT`：`z_call target is a normal function`——z_call 泛型（anytype）未支持，与 @spawn 不对等。
+### 在账（2026-09-03 状态 + 定位更新）
+- **inlinefor-yield-comptime-var-cross**（P2 A3）→ `RUNFAIL` 错值：实际
+  28（want 12），2 迭代 10（want 6）。**真 bug**：AIR 实证段 2 把两次
+  `sum += v` 都基于同一旧帧槽读（%85/%86 同源），且 inline for 展开在
+  重放段重复生成迭代体（%87/%88 并行 add，死代码残留）。根因：inline
+  for 展开 × z_fn 段切分交互错。
+- **mixed-yield-zcall-defer-cross**（P2 C2）→ `RUNFAIL` 错值：实际 35
+  （want 135）。**真 bug**：defer `sum += 100` 完全未执行（35 = 无 defer
+  的 2+3+10+20）。z_fn 跨段场景 defer 丢失。
+- **zcall-generic-anytype-cross**（P4）→ `REJECT`：`z_call target is a
+  normal function`——z_call 泛型（anytype）未支持，与 @spawn 不对等。
 - **zcall-generic-comptime-cross**（P4b）→ `REJECT` 同上（comptime 泛型）。
 
-### 最近出账（R5g anytype 根治）
+### 测试断言错（行为正确，非 bug——待修正断言转正）
+- **cancel-comptime-cond-cross**：实际 r1=11/r2=22（want 写 1/2 错——
+  忽略 yield 后 `v += 10/20`）。代码语义：true 分支 v=1+10=11、false 分支
+  v=2+20=22。**行为正确，断言 want 应 11/22**。
+- **stress-yield-zcall-mix-cross**：实际 31（want 5 错——误以为 leaf 每
+  次 +1 从 0 到 5；实际 s 作为参数传 leaf(s)=s+1，指数增长 0→1→3→7→
+  15→31）。**行为正确，断言 want 应 31**。
+
+### 最近出账
+- **zfn-errunion-anytype-cross / zfn-errunion-comptime-type-cross**（V84）：
+  根因：泛型模板声明期 `ret_ty=generic_poison`（`!T` + anytype/comptime
+  联动）→ `zirFuncFancy` z_user_ret_ty 分支对 poison 调 zigTypeTag →
+  InternPool unreachable。修：poison 时跳过 zigTypeTag（z_user_ret_ty 存
+  poison，实例化点 zSpawnInstantiateGenericZFn 11052 重求值）。转正
+  tests/zfn-errunion-{anytype,comptime-type}-cross.zig（329/0）。
 - **generic-anytype-crash**（`z_fn f(val: anytype) @TypeOf(val)` 双实例 @spawn）
   → `LLVM ERROR: Broken module` / `r1.result=0` / `expected u32 found type`。
   根因：`param_anytype`（runtime anytype）实例化未纳入去重/帧合成：

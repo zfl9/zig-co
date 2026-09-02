@@ -31500,7 +31500,11 @@ fn zirFuncFancy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!A
 
     // z_fn: the actor's AIR return type is the yield signal (u8); the user's
     // declared return type is stashed for the frame's result slot.
-    const z_user_ret_ty: Type = if (is_z_fn and is_inferred_error and ret_ty.zigTypeTag(pt.zcu) != .error_union)
+    // V84: 泛型模板（ret_ty_is_generic）声明期 ret_ty 是 generic_poison——
+    // 不能对其 zigTypeTag（unreachable）。z_user_ret_ty 直接存 poison，
+    // 由实例化点（zSpawnInstantiateGenericZFn 等）在实例上下文重求值。
+    const z_user_ret_ty: Type = if (is_z_fn and is_inferred_error and
+        !ret_ty.isGenericPoison() and ret_ty.zigTypeTag(pt.zcu) != .error_union)
         // `z_fn f() !T`: Parse eats the leading `!`, so what arrives here is a
         // bare T plus the is_inferred_error bit. An inferred error set has no
         // concrete layout at declaration time (the frame's result slot needs
