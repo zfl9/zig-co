@@ -3179,43 +3179,16 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
         }
         // locals：探测趟收集已入 Zcu z_fn_probe_locals（func 键）——
         // zirAlloc/zirAllocMut（pending 分支）按 Air concrete 写入。
-        // locals 按需 spill (2026-09-03)：只提升真跨段 alloc——zinsts（与
-        // types 同序）须命中 z_fn_probe_cross_locals；单段 alloc 留栈（每次
-        // resume 新 native 调用，段内 alloc+use 不跨 resume）。
         const probe_locals_entry = zcu.z_fn_probe_locals.get(@intFromEnum(func_index));
         const local_tys = if (probe_locals_entry) |pl| pl.items else &[_]InternPool.Index{};
-        const probe_zinsts_entry = zcu.z_fn_probe_local_zinsts.get(@intFromEnum(func_index));
-        const local_zinsts = if (probe_zinsts_entry) |pz| pz.items else &[_]u32{};
-        const cross_entry = zcu.z_fn_probe_cross_locals.get(@intFromEnum(func_index));
         var filtered_locals = std.ArrayListUnmanaged(InternPool.Index).empty;
         defer filtered_locals.deinit(gpa2);
-        // 收集序 → 新槽号（跨段保留项重编号）；推断 alloc slot 修正用
-        var slot_map: std.AutoHashMapUnmanaged(u32, u32) = .empty;
-        defer slot_map.deinit(gpa2);
-        for (local_tys, 0..) |ty, i| {
+        for (local_tys) |ty| {
             const t = Type.fromInterned(ty);
             if (t.isGenericPoison()) continue;
             if (t.comptimeOnlySema(pt) catch false) continue;
             if (!t.hasRuntimeBits(zcu)) continue;
-            // 跨段过滤：无集合（旧路径/异常）→ 保守全留；有集合 → 只留命中
-            if (cross_entry) |cross| {
-                const zi = if (i < local_zinsts.len) local_zinsts[i] else continue;
-                if (!cross.contains(zi)) continue;
-            }
-            try slot_map.put(gpa2, @intCast(i), @intCast(filtered_locals.items.len));
             filtered_locals.append(gpa2, ty) catch continue;
-        }
-        // 修正推断 alloc 槽号（探测趟记录的是收集序；过滤后重编号）。被滤
-        // （不跨段）→ 移除 → 正式趟查表 miss → 落栈。
-        if (zcu.z_fn_probe_inferred.getPtr(@intFromEnum(func_index))) |pm| {
-            var it = pm.iterator();
-            while (it.next()) |entry| {
-                if (slot_map.get(entry.value_ptr.*)) |new_slot| {
-                    entry.value_ptr.* = new_slot;
-                } else {
-                    _ = pm.remove(entry.key_ptr.*);
-                }
-            }
         }
         const z_user_ret = zcu.z_fn_user_ret_ty.get(@intFromEnum(fn_tracked)) orelse @as(InternPool.Index, @enumFromInt(0));
 
