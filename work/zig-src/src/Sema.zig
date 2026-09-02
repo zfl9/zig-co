@@ -4019,6 +4019,23 @@ fn zCheckCrossSegmentUse(sema: *Sema, zir_inst: Zir.Inst.Index, air_inst: Air.In
     }
     if (sema.z_inst_seq.get(ai)) |def_seq| {
         if (def_seq < sema.z_yield_seq) {
+            // locals 按需 spill (2026-09-03): 探测趟（pending）在此记录跨段
+            // 消费证据——命中即“消费发生在定义段之后”。回溯链根到栈 alloc
+            // （探测趟 local 全部落栈），AIR→ZIR 查表后记入 Zcu 跨段集合；
+            // 正式趟只提升命中集合内的 alloc（其余留栈）。放这里（分类前）
+            // 覆盖 B3 重放/标记全路径；豁免路径（帧槽 load/依赖等）在更
+            // 早 return——探测趟里 local 读不走豁免（z_local_ptrs 空），首次
+            // 跨段消费必达此处。
+            if (sema.pt.zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index))) {
+                if (sema.zChainStackLocalRoot(ai)) |alloc_ai| {
+                    if (sema.z_probe_alloc_air_to_zir.get(alloc_ai)) |alloc_zir| {
+                        const zcu_p = sema.pt.zcu;
+                        const gop = try zcu_p.z_fn_probe_cross_locals.getOrPut(sema.gpa, @intFromEnum(sema.func_index));
+                        if (!gop.found_existing) gop.value_ptr.* = .empty;
+                        try gop.value_ptr.put(sema.gpa, alloc_zir, {});
+                    }
+                }
+            }
             if (tag == .block) {
                 // V75: AIR tag .block 的跨段引用分三类——
                 // a) ZIR 是 .block 且为 const 快照目标：已提升在开头放行；
