@@ -1,8 +1,8 @@
 # 决策：推翻 M1 双参数化 —— z_fn 参数回归 ABI + 按需 spill（方向 B）
 
 > 日期：2026-09-02 深夜 · 分支 `z-architecture-lazy-frame`
-> 状态：**方向已定（用户拍板），精确语义待细化**——实施前需先讨论 @spawn
-> allocator 形态等问题（见 §6 开放问题）。
+> 状态：**方向 B 已定 + 6.1（类型化 ABI）/ 6.3（allocator 独立）已定案**；
+> 6.2（参数 spill 槽序）待细化。实施前需先讨论 6.2 并定 @spawn ZIR 形态。
 > 关联：`docs/discussions/2026-08-25-m1-frame-task-rework.md`（被推翻的 M1）、
 > `docs/discussions/2026-09-02-astgen-zfn-hidden-params.md`（AstGen 隐式参数后移）、
 > `docs/discussions/2026-09-02-zig-0101-async-deepdive.md`（0.10.1 参照）。
@@ -110,12 +110,25 @@ Rust async / C++ coroutine：参数进入状态机（帧）仅在需要跨挂起
 
 ### 6.1 task/frame 在目标模型中的形态
 - (a) 继续作 ABI 参数但类型化：fn type = [*@Task(), *Frame(f), user...]——
-  仍占 ABI 2 位（z_call 重入传参不变），但**类型化**（非 *anyopaque）且
-  ZIR 无实体（Sema 合成 .arg）
+  调用点（spawn/resume/z_call）ABI 不动，只把 ZIR 实体注入改为 Sema 类型化
+  合成。改动面最小、风险最低。
 - (b) 完全脱离参数列表：task/frame 作为独立通道（类似 0.10.1 的帧指针
   非参数模型）——调用约定大改，@resume 直入段的取参机制重设计
-- 倾向 (a)？——保持调用约定稳定（spawn/resume/z_call 三调用点不动 ABI），
-  只把"ZIR 注入实体 + *anyopaque"改为"Sema 类型化合成"
+- **已定：选 (a)**（用户拍板）——添加类型信息有用，*anyopaque 类型擦除
+  指针不安全。
+
+**可行性核查（2026-09-02 夜，已确认无类型环）**：
+- 当前类型图：Frame(f) = {index, params, locals, children, result} 不引用
+  fn type；Task(f) = {header, root_frame: Frame(f)}；Task() = {header}；
+  fn type = {*anyopaque, *anyopaque}→u8 不引用 Task/Frame（M1 用
+  *anyopaque 正是因为避免引用）。
+- 方向 B 类型化后：fn type → *@Task()（→ TaskHeader，无环）✓；
+  fn type → *Frame(f)（→ 用户参数类型/locals/children/result，无 fn type
+  回边；自递归 z_fn 已禁用）✓。
+- **唯一障碍是合成时序**：funcCommon 当前 fn type 先建（14590）、帧/task
+  类型后建（14650+）。类型化要求 *@Task()/*Frame(f) 先于 fn type 可得——
+  需调时序（Frame 不依赖 fn type，可提前合成；或帧类型继续懒建 + fn type
+  引用处懒解析）。实施时细究（与 C1 lazy shell 的交互）。
 
 ### 6.2 参数 spill 槽序与 locals 的关系
 - 参数 spill 槽 = locals 前缀（参数先于局部声明）？
@@ -124,23 +137,35 @@ Rust async / C++ coroutine：参数进入状态机（帧）仅在需要跨挂起
 - 帧 `result`/`index`/`children` 之外，params 字段删除后 extern struct 布局
   的稳定性（探测/正式两趟槽序一致）
 
-### 6.3 @spawn 的 allocator 形态（本次用户指出）
-@spawn 现形态 `.call(z_spawn_kw)` args_body = [allocator, 用户实参...]——
-allocator 混在参数列表导致 args_len-1 等偏移。方向 B 后：
-- allocator 是否独立（不占 args_body 位置）？如独立 ZIR 操作数/专用指令？
-- @spawn 是"语言构造"（allocator 注入是它的语义），不是普通调用——
-  allocator 混入 args 是复用 .call 容器的偷懒
-- 若 allocator 独立，args_len 直接 = 用户参数数，泛型实例化 args_body 对齐
-  彻底干净
-- 但 @spawn 返回值是 `!*@Task(f)`（错误联合），allocator.alloc 失败传播——
-  形态上 allocator 作为 @spawn 第一参数更接近 @asyncCall 之类 builtin？
-  （讨论：allocator 参数化是否该保留在 @spawn 签名里，还是改为根作用域
-  注入/全局分配器？）
+### 6.3 @spawn 的 allocator 形态（用户指出，已定）
+现状：@spawn 现形态 `.call(z_spawn_kw)` args_body = [allocator, 用户实参...]
+——allocator 混在参数列表导致 args_len-1 等偏移、泛型实例化 args_body[j]
+与 param_insts 对齐依赖 allocator_end 顶替用户0 起点的脆弱巧合。
+
+**已定：allocator 做成真正独立的 builtin 参数**（不复用 .call args 容器）
+——用户定性混入 @call 路径纯属"偷懒"，不干净。用户签名
+`@spawn(allocator, f, args)` 是否保留待定（若 allocator 独立成 builtin
+操作数，则用户签名/语法可能也要调整——见下）。
+
+**allocator 必须保留的理由（用户澄清内存模型）**：
+- 异步 task 必须堆分配（root 帧生命周期脱离调用栈）——allocator 必需
+- task 内部 z_call 寄生在 caller_frame.children.c{i} 槽（同一 task 内存块内）
+- **整个异步 task 只需一次内存分配**，内部 z_call 全部"内联"进 task 内存块
+  （children 槽），缓存友好
+
+**ZIR 形态候选**（实施时细化）：
+- @spawn 不用 .call(z_spawn_kw) 容器，改专用 extended 指令/独立操作数：
+  allocator 为第一操作数（独立字段），args 为独立参数表（长度 = 用户数，
+  无 allocator 混入）→ 消除全部 -1/顶替偏移
+- 用户签名 `@spawn(allocator, f, .{args})` 可保留（语法不变，仅 ZIR 内
+  部干净），也可改 @spawn(f, .{args}, allocator) 等——倾向保留现签名，
+  减少用户代码 churn（待定，可与 AstGen 清理一并评估）
 
 ### 6.4 与 AstGen 隐式参数后移的关系
 方向 B 天然包含后移（ZIR 无隐式实体 = 后移完成）。但后移本身（方案 1：
 Sema 合成 .arg 0/1）在"保留 M1"下也成立——**方向 B 是后移的超集**。
-实施顺序：先定 6.1-6.3 → 一并实施（避免两轮 ZIR 哈希变动）。
+已定 6.1（类型化 ABI 参数）+ 6.3（allocator 独立）后，实施顺序明确：
+一并实施（避免两轮 ZIR 哈希变动）。
 
 ### 6.5 帧模型文档更新
 `docs/sessions/2026-09-02-frame-model-final.md` 的 Frame 模型
