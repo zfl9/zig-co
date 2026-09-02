@@ -3069,6 +3069,7 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
         if (zcu.z_fn_probe_locals.getPtr(@intFromEnum(func_index))) |pl| pl.clearRetainingCapacity();
         if (zcu.z_fn_probe_inferred.getPtr(@intFromEnum(func_index))) |pm| pm.clearRetainingCapacity();
         if (zcu.z_fn_probe_alloc_tys.getPtr(@intFromEnum(func_index))) |am| am.clearRetainingCapacity();
+        if (zcu.z_fn_probe_const_tys.getPtr(@intFromEnum(func_index))) |cm| cm.clearRetainingCapacity();
         // ── 探测趟：独立 Sema + Block，完整 analyzeFnBody ──
         var probe_arena = std.heap.ArenaAllocator.init(gpa2);
         defer probe_arena.deinit();

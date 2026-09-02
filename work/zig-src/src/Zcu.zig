@@ -94,6 +94,14 @@ z_fn_probe_inferred: std.AutoHashMapUnmanaged(u32, std.AutoHashMapUnmanaged(u32,
 /// scanZCallPromotions (snapshot-chain type derivation) before falling back
 /// to the declaration-time guessing family (generic/non-probed paths).
 z_fn_probe_alloc_tys: std.AutoHashMapUnmanaged(u32, std.AutoHashMapUnmanaged(u32, InternPool.Index)) = .empty,
+/// C2 (probe two-pass): func_index -> {const-binding ZIR inst -> Air-concrete
+/// value type}. Registered by the probe pass at const-call result points
+/// (zirCall/zirZSpawn/zirTry tails) and validate_const points (value already
+/// evaluated). Phase E: scanZCallPromotions' plain/snap derivation trees
+/// consult this table for the candidate's real type instead of guessing it
+/// from ZIR statically. Keys are the plain-call/validate_const ZIR insts
+/// (same key space scanZCallPromotions uses for pcalls/snaps candidates).
+z_fn_probe_const_tys: std.AutoHashMapUnmanaged(u32, std.AutoHashMapUnmanaged(u32, InternPool.Index)) = .empty,
 /// func_tracked -> promoted z_call result types (M2: 存于 frame.locals 的
 /// 尾部追加槽 l{n_locals+j}；原独立 z_results 槽已并入 locals).
 /// Set at declaration analysis, consumed by buildZFnFrameType.
@@ -2881,6 +2889,11 @@ pub fn deinit(zcu: *Zcu) void {
             while (it.next()) |entry| entry.value_ptr.deinit(gpa);
         }
         zcu.z_fn_probe_alloc_tys.deinit(gpa);
+        {
+            var it = zcu.z_fn_probe_const_tys.iterator();
+            while (it.next()) |entry| entry.value_ptr.deinit(gpa);
+        }
+        zcu.z_fn_probe_const_tys.deinit(gpa);
         {
             var it = zcu.z_fn_promoted_tys.iterator();
             while (it.next()) |entry| gpa.free(entry.value_ptr.*);

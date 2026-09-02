@@ -2468,6 +2468,24 @@ fn zProbeRecordAllocTy(sema: *Sema, zinst: u32, ty: InternPool.Index) CompileErr
     try gop.value_ptr.put(sema.gpa, zinst, ty);
 }
 
+/// Phase E: probe-pass registration of a const-binding's Air-concrete value
+/// type at the binding's definition point (const-call result tails: zirCall/
+/// zirZSpawn/zirTry; const-snapshot reads: zirValidateConst). Only runs while
+/// the func is pending (probe pass); the formal pass (pending removed) never
+/// writes, so the table holds exactly the probe pass's analysis-order facts
+/// for scanZCallPromotions to consult (replacing the static derivation
+/// trees). Keys are ZIR insts — the same key space scanZCallPromotions uses
+/// for its pcalls/snaps candidate lists, so lookup is direct.
+fn zProbeRecordConstTy(sema: *Sema, zinst: Zir.Inst.Index, ty: Type) CompileError!void {
+    if (!sema.func_is_z_fn) return;
+    if (!sema.pt.zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index))) return;
+    if (ty.isGenericPoison()) return;
+    const zcu = sema.pt.zcu;
+    const gop = try zcu.z_fn_probe_const_tys.getOrPut(sema.gpa, @intFromEnum(sema.func_index));
+    if (!gop.found_existing) gop.value_ptr.* = .empty;
+    try gop.value_ptr.put(sema.gpa, @intFromEnum(zinst), ty.toIntern());
+}
+
 fn zProbeAppendLocal(sema: *Sema, ty: InternPool.Index) CompileError!void {
     const zcu = sema.pt.zcu;
     const gop = try zcu.z_fn_probe_locals.getOrPut(sema.gpa, @intFromEnum(sema.func_index));
@@ -9627,6 +9645,23 @@ fn zPromoteConstSnapshotRead(
 }
 
 fn zirValidateConst(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!void {
+    // Phase E (probe): register the const-binding's Air-concrete value type at
+    // the validate point (probe pass only). The operand has been evaluated by
+    // the time validate_const runs (AstGen emits it after the value's
+    // producers); scanZCallPromotions later consults this table for snapshot
+    // candidates (key = validate_const ZIR inst) and derives the tail-slot
+    // type from the chain — the table replaces that static derivation. Use
+    // inst_map.get (not resolveInst) to avoid probe-time cross-segment
+    // checks/replays; the operand's AIR must already exist (same assumption
+    // as zPromoteConstSnapshotRead below).
+    if (sema.func_is_z_fn and sema.pt.zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index))) {
+        const vc_op = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node.operand;
+        if (vc_op.toIndex()) |op_i| {
+            if (sema.inst_map.get(op_i)) |init_ref| {
+                try sema.zProbeRecordConstTy(inst, sema.typeOf(init_ref));
+            }
+        }
+    }
     // V67: const 快照读提升——目标（elem_val_node/load 直指帧内 local）在
     // 此处已求值完毕，值写入尾部提升槽并登记边界 reload；后续使用点经
     // reload 表接管 inst_map，不再穿越用户写（快照语义）。
@@ -11927,6 +11962,14 @@ fn zirCall(
     if (try sema.zPromotePlainCallResult(block, call_src, inst, call_inst)) |load_ref| {
         return load_ref;
     }
+    // Phase E (probe): register the plain-call result's Air-concrete type at
+    // the call point (probe pass only). scanZCallPromotions later consults
+    // this table for plain-call promotion candidates (key = call ZIR inst).
+    // z_spawn_kw/z_call_kw returned above; compile_time calls (comptime
+    // evaluation) never produce runtime slots — skip them.
+    if (modifier != .compile_time) {
+        try sema.zProbeRecordConstTy(inst, sema.typeOf(call_inst));
+    }
     return call_inst;
 }
 
@@ -12356,6 +12399,7 @@ fn zSpawnInstantiateGenericZFn(
     if (zcu.z_fn_probe_locals.getPtr(@intFromEnum(func_instance))) |pl| pl.clearRetainingCapacity();
     if (zcu.z_fn_probe_inferred.getPtr(@intFromEnum(func_instance))) |pm| pm.clearRetainingCapacity();
     if (zcu.z_fn_probe_alloc_tys.getPtr(@intFromEnum(func_instance))) |am| am.clearRetainingCapacity();
+    if (zcu.z_fn_probe_const_tys.getPtr(@intFromEnum(func_instance))) |cm| cm.clearRetainingCapacity();
     try zProbeGenericZFnInstance(
         sema,
         &synth_block,
@@ -12753,6 +12797,8 @@ fn zirZSpawn(
     if (try sema.zPromotePlainCallResult(block, call_src, inst, spawn_result)) |load_ref| {
         return load_ref;
     }
+    // Phase E (probe): @spawn result type (E!*@Task(f)) at the spawn point.
+    try sema.zProbeRecordConstTy(inst, sema.typeOf(spawn_result));
     return spawn_result;
 }
 
@@ -25067,6 +25113,8 @@ fn zirTry(sema: *Sema, parent_block: *Block, inst: Zir.Inst.Index) CompileError!
             return load_ref;
         }
     }
+    // Phase E (probe): try-unwrapped payload type at the try point.
+    try sema.zProbeRecordConstTy(inst, sema.typeOf(try_inst));
     return try_inst;
 }
 
