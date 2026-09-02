@@ -1,6 +1,7 @@
 const std = @import("std");
-// 简化版 aligncast：pa 为 *u8（无 has_align），p = @ptrCast(@alignCast(pa))
-// 用于隔离 has_align 误判，原始用例保留在 tests/aligncast-cross.zig
+// aligncast 变体：pa 为 *u8（无 has_align），p = @ptrCast(@alignCast(pa))——
+// 隔离 has_align 提升误判；互补用例 tests/aligncast-cross.zig 覆盖
+// *align(4) 有 align 形态。
 z_fn job() u32 {
     var arr: [8]u8 = [_]u8{0} ** 8;
     const pa: *u8 = &arr[0];
