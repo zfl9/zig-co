@@ -84,19 +84,6 @@ z_fn_local_tys: std.AutoHashMapUnmanaged(u32, []const InternPool.Index) = .empty
 /// read by frame building (filtered) and inferred-slot numbering. The
 /// formal pass never writes it (ZIR-level counter keeps its own order).
 z_fn_probe_locals: std.AutoHashMapUnmanaged(u32, std.ArrayListUnmanaged(InternPool.Index)) = .empty,
-/// locals 按需 spill (2026-09-03): func_index -> probe-pass collected local
-/// ZIR alloc insts in the SAME order as z_fn_probe_locals (types). Kept in
-/// lockstep: probe pass appends both at each zProbeAppendLocal call site.
-/// Frame building filters slots to cross-segment allocs only: an entry is
-/// kept iff its zinst is in z_fn_probe_cross_locals.
-z_fn_probe_local_zinsts: std.AutoHashMapUnmanaged(u32, std.ArrayListUnmanaged(u32)) = .empty,
-/// locals 按需 spill (2026-09-03): func_index -> {ZIR alloc inst} of locals
-/// whose value is consumed in a later segment (def_seq < use yield_seq),
-/// recorded by the probe pass at zCheckCrossSegmentUse hits (Sema 4063,
-/// covers B3-replay and reject paths). Formal pass lifts only these;
-/// others stay on the native stack (safe: each resume is a fresh native
-/// call; same-segment alloc+use never crosses a resume).
-z_fn_probe_cross_locals: std.AutoHashMapUnmanaged(u32, std.AutoHashMapUnmanaged(u32, void)) = .empty,
 /// C2 (probe two-pass): func_index -> {inferred alloc ZIR inst -> frame
 /// locals slot}. Probe pass registers at resolve_inferred_alloc points
 /// (type known only there); the formal pass's zirAllocInferred looks up at
@@ -2890,16 +2877,6 @@ pub fn deinit(zcu: *Zcu) void {
             while (it.next()) |entry| entry.value_ptr.deinit(gpa);
         }
         zcu.z_fn_probe_locals.deinit(gpa);
-        {
-            var it = zcu.z_fn_probe_local_zinsts.iterator();
-            while (it.next()) |entry| entry.value_ptr.deinit(gpa);
-        }
-        zcu.z_fn_probe_local_zinsts.deinit(gpa);
-        {
-            var it = zcu.z_fn_probe_cross_locals.iterator();
-            while (it.next()) |entry| entry.value_ptr.deinit(gpa);
-        }
-        zcu.z_fn_probe_cross_locals.deinit(gpa);
         {
             var it = zcu.z_fn_probe_inferred.iterator();
             while (it.next()) |entry| entry.value_ptr.deinit(gpa);
