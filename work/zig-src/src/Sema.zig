@@ -3149,7 +3149,11 @@ pub fn scanZCallPromotions(
         // Phase E (probe table first): the probe pass registered the plain
         // call / try / spawn result type (key = the pcalls zinst). When
         // present, use it directly instead of the static plainCallRetTy
-        // derivation (declaration-time fallback for un-probed scans).
+        // derivation (declaration-time fallback). NB: miss (table absent or
+        // key absent) falls back to the static derivation — the probe pass
+        // does not necessarily reach every lexically-collected candidate
+        // (comptime divergence), and the placeholder scan runs before the
+        // probe pass; both need the fallback.
         const probe_ty: ?Type = blk: {
             const cm = ctx.zcu.z_fn_probe_const_tys.get(ctx.func_key) orelse break :blk null;
             const tyi = cm.get(@intFromEnum(pc.zinst)) orelse break :blk null;
@@ -11948,16 +11952,17 @@ fn zirCall(
     // M2.5: 普通 const-call 结果提升（z_fn 内跨挂起候选）。
     // 注意：必须在 error_tracing 条件之外——普通路径（无错误追踪）也
     // 要提升，否则钩子永不执行（V64 卡点根因：曾嵌在条件分支内部）。
-    if (try sema.zPromotePlainCallResult(block, call_src, inst, call_inst)) |load_ref| {
-        return load_ref;
-    }
     // Phase E (probe): register the plain-call result's Air-concrete type at
-    // the call point (probe pass only). scanZCallPromotions later consults
-    // this table for plain-call promotion candidates (key = call ZIR inst).
+    // the call point BEFORE the promotion hook (the probe pass consults the
+    // placeholder frame's promotion tables, so the hook may return early in
+    // probe mode too — the registration must not be skipped).
     // z_spawn_kw/z_call_kw returned above; compile_time calls (comptime
     // evaluation) never produce runtime slots — skip them.
     if (modifier != .compile_time) {
         try sema.zProbeRecordConstTy(inst, sema.typeOf(call_inst));
+    }
+    if (try sema.zPromotePlainCallResult(block, call_src, inst, call_inst)) |load_ref| {
+        return load_ref;
     }
     return call_inst;
 }
@@ -12783,11 +12788,13 @@ fn zirZSpawn(
     // 跨挂起语义安全，但作为寄存器值不提升则在重放段丢失（守卫正确
     // 拒绝）。收集层已把 z_spawn_kw call 纳入 pcalls（scanZCallPromotions），
     // 此处与 zirCall 尾部同构：入槽 + reload 登记，边界后从槽重载。
+    // Phase E (probe): @spawn result type (E!*@Task(f)) — registered before
+    // the promotion hook for the same reason as zirCall (probe pass may hit
+    // the placeholder promotion tables and return early).
+    try sema.zProbeRecordConstTy(inst, sema.typeOf(spawn_result));
     if (try sema.zPromotePlainCallResult(block, call_src, inst, spawn_result)) |load_ref| {
         return load_ref;
     }
-    // Phase E (probe): @spawn result type (E!*@Task(f)) at the spawn point.
-    try sema.zProbeRecordConstTy(inst, sema.typeOf(spawn_result));
     return spawn_result;
 }
 
@@ -25097,13 +25104,14 @@ fn zirTry(sema: *Sema, parent_block: *Block, inst: Zir.Inst.Index) CompileError!
     // 收集了 try zinst 条目，此处把解包结果（payload）入槽登记 reload，
     // 避免旧段 try AIR 跨段被引用（Liveness dead-track 崩）。重放期短路
     // 已移至函数头部（避免重放先生成 AIR）。
+    // Phase E (probe): try-unwrapped payload type — registered before the
+    // promotion hook (probe pass may hit placeholder tables and return early).
+    try sema.zProbeRecordConstTy(inst, sema.typeOf(try_inst));
     if (sema.func_is_z_fn) {
         if (try sema.zPromotePlainCallResult(parent_block, src, inst, try_inst)) |load_ref| {
             return load_ref;
         }
     }
-    // Phase E (probe): try-unwrapped payload type at the try point.
-    try sema.zProbeRecordConstTy(inst, sema.typeOf(try_inst));
     return try_inst;
 }
 
