@@ -2800,22 +2800,12 @@ pub fn scanZCallPromotions(
                     }
                 },
                 .alloc, .alloc_mut, .alloc_comptime_mut => {
-                    // C2: 探测趟已收集 Air-concrete 类型（匿名 struct 等猜型
-                    // 解不出的形态）→ 优先查表。miss 才走旧猜型
-                    // （zSnapDestTy——泛型实例等无探测路径时保底）。
-                    // 与 scanZFnLocals 同判据：显式 typed alloc 走惰性解算，
-                    // 失败【绝不】fallback resolveType（声明期 inst_map 为空，
-                    // resolveInst 的 .? 会 panic——struct 匿名类型实崩现场）。
-                    // V71: ty ref 常为 interned（@u32_type 等，非 inst）——
-                    // zSnapDestTy 双路径解算（此前 toIndex null 静默跳过 →
-                    // 基础类型 local 全部漏登记 → 快照提升不生效）。
-                    const inst_data = sema2.code.instructions.items(.data)[@intFromEnum(zinst)].un_node;
+                    // C2: 显式 typed alloc 类型从探测表取（Air concrete）；
+                    // miss（探测未达/占位 scan）→ 不登记（快照链无根 →
+                    // 不入表，守卫兜底）。
                     const alloc_reg: ?InternPool.Index = blk: {
                         const m = ctx2.zcu.z_fn_probe_alloc_tys.get(ctx2.func_key) orelse break :blk null;
                         break :blk m.get(@intFromEnum(zinst));
-                    } orelse blk: {
-                        const t = zSnapDestTy(sema2, ctx2.block, inst_data.operand);
-                        break :blk if (t) |x| x.toIntern() else null;
                     };
                     if (alloc_reg) |tyi| {
                         const t = Type.fromInterned(tyi);
@@ -2825,14 +2815,11 @@ pub fn scanZCallPromotions(
                     }
                 },
                 .alloc_inferred, .alloc_inferred_mut, .alloc_inferred_comptime, .alloc_inferred_comptime_mut => {
-                    // C2: 同上——探测趟 resolve 点登记的最终类型优先；miss 才
-                    // 旧猜型 zInferredLiftTy（无探测路径的保底）。
+                    // C2: 推断 alloc 类型从探测表取（resolve 点登记的最终类型）；
+                    // miss → 不登记（守卫兜底）。
                     const maybe_lift_ty = blk: {
                         const m = ctx2.zcu.z_fn_probe_alloc_tys.get(ctx2.func_key) orelse break :blk null;
                         break :blk m.get(@intFromEnum(zinst));
-                    } orelse blk: {
-                        const lt = sema2.zInferredLiftTy(ctx2.block, zinst);
-                        break :blk if (lt) |x| x.toIntern() else null;
                     };
                     if (maybe_lift_ty) |tyi| {
                         const lift_ty = Type.fromInterned(tyi);
