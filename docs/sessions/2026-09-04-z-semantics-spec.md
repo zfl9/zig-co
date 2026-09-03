@@ -27,6 +27,7 @@ z_fn name(params) T { body }
 | @spawn | `@spawn(alloc, f, args) -> !*@Task()` | 任意 | 创建并立即执行 root task |
 | @resume | `@resume(t, arg) -> void` | 任意 | 恢复挂起的 task |
 | @cancel | `@cancel(t, arg) -> void` | 任意 | canceling=true + resume（幂等薄封装） |
+| @task | `@task() -> *@Task()` | **任意 z_fn 内** | 拿当前 task 指针（取 actor task 参，pass 映射） |
 
 - @resume/@cancel 返回 void；完成探测 = 用户 `switch (task.state)`
 - @spawn 目标约束：f 必须 z_fn 且 **user return type == ResultType**（Sema 纯类型检查，零函数体分析）
@@ -164,3 +165,5 @@ Frame(f) = {
   - Zig 无析构：子帧无需 RAII 清理（callee 自身 defer 负责）；唯一泄漏风险 = result
   - 用户责任条款：leaf cancel 分支不得返回需析构 result（见 §5.2）
   - leaf 取消感知双通道：@task().canceling 检查 或 resume_arg 携带取消信号（推荐，代码更干净）
+- **2026-09-04 R3（@task() 原语）**：`@task() -> *@Task()` 加入原语表；**任意 z_fn 内可用**
+  （不只 leaf）；实现 = actor 的 task 参数（pass 展开映射），用于 canceling 检查等
