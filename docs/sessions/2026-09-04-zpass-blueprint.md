@@ -161,3 +161,27 @@ Zcu 21 表。**不继承任何旧 lowering 结构**（不做占位帧/21 表/探
 7. **收尾**：Sema 全部 lowering 删除 + Zcu 21 表清理 + 334/0 全量
 
 每步：build + 对应测试子集 + 全量 334/0（结构改动跑全量保险）。
+
+## 5. 最终语法定案（全新架构，2026-09-04 逐步确认）
+
+### 5.1 z_fn 函数（定案）
+- 函数签名与普通函数**完全一致**：`z_fn foo(a: u32) u32 { ... }`，user params 原样保留，
+  **无隐式 task/frame 参数**（旧架构双隐参设计废弃）
+- 所有 rewrite/lowering 逻辑在 z_lower.zig（pass 自己注入所需指针/帧访问）
+- 语法层：fn_proto 检测 `z_fn` token → is_z_fn bit（参考 master 机制）
+
+### 5.2 z 原语 ZIR tag（定案）
+- **全部用独立 ZIR tag**，不用旧 suspend_block（0.10.1 残留）
+- @yield → 独立 tag（返回值 = ResumeArg）
+- 后续：@resume(task, arg) / @spawn / z_call 等各独立 tag
+
+### 5.3 @yield / @resume（定案）
+- `@yield() -> ResumeArg`：挂起并返回 ResumeArg（deepdive §13.2 state 机）
+- `@resume(task, arg)`：**内置函数**（用户本次定案，非方法化）
+- ResumeArg = root.resume_arg_type or void（默认 void）
+
+### 5.4 待定（需继续定案）
+- @spawn 形态（allocator 参数？返回 !*@Task(f)？）
+- z_call 是否需要（新架构下嵌套 z_fn 调用可否普通调用）
+- @Task 三族是否保留 / Task 布局细节
+- Header 可插拔（root.ztask_header）是否首期实现
