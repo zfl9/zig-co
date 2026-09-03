@@ -2836,6 +2836,26 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
     const fn_ty = Type.fromInterned(func.ty);
     const fn_ty_info = zcu.typeToFunc(fn_ty).?;
 
+    // z-pass：z_fn 的 sema.fn_ret_ty 必须为用户返回 R（FuncType 返回已是 ActorRet，
+    // body 期 return/try 按 R 检查）。R 由 funcCommon 登记于 z_fn_user_ret_types
+    // （key=func_index 或 owner_nav；泛型实例回退 owner，因实例无独立 R）。
+    const z_body_ret_ty: Type = if (!fn_ty.isZFn(zcu)) Type.fromInterned(fn_ty_info.return_type) else blk: {
+        zcu.comp.mutex.lock();
+        defer zcu.comp.mutex.unlock();
+        const nav_key: InternPool.Index = @enumFromInt(@intFromEnum(func.owner_nav));
+        // 泛型实例：owner_nav 是模板 decl 的 nav（16343 类）；模板自身 func decl 的
+        // owner_nav（992 类）才是登记 key。回退链：func → owner_nav → generic_owner 的 owner_nav。
+        const go_nav: InternPool.Index = if (func.generic_owner == .none) .none else go_nav_blk: {
+            const go_func = zcu.funcInfo(func.generic_owner);
+            break :go_nav_blk @enumFromInt(@intFromEnum(go_func.owner_nav));
+        };
+        const ip_ret = zcu.z_fn_user_ret_types.get(func_index) orelse
+            zcu.z_fn_user_ret_types.get(nav_key) orelse
+            (if (go_nav != .none) zcu.z_fn_user_ret_types.get(go_nav) else null) orelse
+            fn_ty_info.return_type;
+        break :blk .fromInterned(ip_ret);
+    };
+
     var sema: Sema = .{
         .pt = pt,
         .gpa = gpa,
@@ -2844,7 +2864,7 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
         .owner = anal_unit,
         .func_index = func_index,
         .func_is_naked = fn_ty_info.cc == .naked,
-        .fn_ret_ty = Type.fromInterned(fn_ty_info.return_type),
+        .fn_ret_ty = z_body_ret_ty,
         .fn_ret_ty_ies = null,
         .branch_quota = @max(func.branchQuotaUnordered(ip), Sema.default_branch_quota),
         .comptime_err_ret_trace = &comptime_err_ret_trace,

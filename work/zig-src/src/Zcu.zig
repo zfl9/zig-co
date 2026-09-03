@@ -178,6 +178,12 @@ intern_pool: InternPool = .empty,
 analysis_in_progress: std.AutoArrayHashMapUnmanaged(AnalUnit, void) = .empty,
 /// z-pass lowering 记录（key=func instance）。多线程分析期由 `comp.mutex` 守卫。
 z_lower_fns: std.AutoArrayHashMapUnmanaged(InternPool.Index, z_lower.FnRecord) = .empty,
+/// z-pass：z_fn 用户返回类型（key=func_index；key=owner_nav 存模板级）。
+/// ActorRet 是 ABI 返回，用户返回走 result 指针/state.done——边表记 R。
+/// 守卫：comp.mutex（多线程分析期）。
+z_fn_user_ret_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
+/// z-pass：`std.ztask.ActorRet` 类型（惰性求值一次，全部 z_fn 共用）。
+z_actor_ret_ty: InternPool.Index = .none,
 /// The ErrorMsg memory is owned by the `AnalUnit`, using Module's general purpose allocator.
 failed_analysis: std.AutoArrayHashMapUnmanaged(AnalUnit, *ErrorMsg) = .empty,
 /// This `AnalUnit` failed semantic analysis because it required analysis of another `AnalUnit` which itself failed.
@@ -2779,6 +2785,7 @@ pub fn deinit(zcu: *Zcu) void {
         for (zcu.failed_types.values()) |value| value.destroy(gpa);
         zcu.analysis_in_progress.deinit(gpa);
         zcu.z_lower_fns.deinit(gpa);
+        zcu.z_fn_user_ret_types.deinit(gpa);
         zcu.failed_analysis.deinit(gpa);
         zcu.transitive_failed_analysis.deinit(gpa);
         zcu.failed_codegen.deinit(gpa);

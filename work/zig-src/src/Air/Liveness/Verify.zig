@@ -361,8 +361,13 @@ fn verifyBody(self: *Verify, body: []const Air.Inst.Index) Error!void {
                 }
                 try self.verifyInst(inst);
             },
-            // z-pass：z_call 同载荷，操作数验证一致。
-            .call, .call_always_tail, .call_never_tail, .call_never_inline, .@"z_call" => {
+            // z-pass：z_call marker（ty_pl/Call，无引用操作数）。
+            .@"z_call" => {
+                const extra = self.air.extraData(Air.Call, data[@intFromEnum(inst)].ty_pl.payload);
+                _ = extra;
+                try self.verifyInst(inst);
+            },
+            .call, .call_always_tail, .call_never_tail, .call_never_inline => {
                 const pl_op = data[@intFromEnum(inst)].pl_op;
                 const extra = self.air.extraData(Air.Call, pl_op.payload);
                 const args = @as(

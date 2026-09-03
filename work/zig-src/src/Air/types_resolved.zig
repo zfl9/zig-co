@@ -361,13 +361,18 @@ fn checkBody(air: Air, body: []const Air.Inst.Index, zcu: *Zcu) bool {
             .call_always_tail,
             .call_never_tail,
             .call_never_inline,
-            // z-pass：z_call 同载荷，引用检查一致。
-            .@"z_call",
             => {
                 const extra = air.extraData(Air.Call, data.pl_op.payload);
                 const args: []const Air.Inst.Ref = @ptrCast(air.extra.items[extra.end..][0..extra.data.args_len]);
                 if (!checkRef(data.pl_op.operand, zcu)) return false;
                 for (args) |arg| if (!checkRef(arg, zcu)) return false;
+            },
+
+            // z-pass：z_call marker 载荷 = Call{args_len}（ty_pl；无 operand/args 引用——
+            // 用户侧信息全在 Sema 期完成，pass 展开时才回填）。
+            .@"z_call" => {
+                const extra = air.extraData(Air.Call, data.ty_pl.payload);
+                _ = extra;
             },
 
             .dbg_var_ptr,

@@ -508,7 +508,8 @@ pub fn categorizeOperand(
             return .none;
         },
 
-        .call, .call_always_tail, .call_never_tail, .call_never_inline, .@"z_call" => {
+        .@"z_call" => return .none, // marker（ty_pl/Call，无引用操作数）
+        .call, .call_always_tail, .call_never_tail, .call_never_inline => {
             const inst_data = air_datas[@intFromEnum(inst)].pl_op;
             const callee = inst_data.operand;
             const extra = air.extraData(Air.Call, inst_data.payload);
@@ -1149,7 +1150,8 @@ fn analyzeInst(
             return analyzeOperands(a, pass, data, inst, .{ extra.allocator, extra.call, .none });
         },
 
-        .call, .call_always_tail, .call_never_tail, .call_never_inline, .@"z_call" => {
+        .@"z_call" => return analyzeOperands(a, pass, data, inst, .{ .none, .none, .none }), // marker：无引用操作数
+        .call, .call_always_tail, .call_never_tail, .call_never_inline => {
             const inst_data = inst_datas[@intFromEnum(inst)].pl_op;
             const callee = inst_data.operand;
             const extra = a.air.extraData(Air.Call, inst_data.payload);

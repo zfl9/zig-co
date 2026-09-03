@@ -290,9 +290,10 @@ const Writer = struct {
             .call_always_tail,
             .call_never_tail,
             .call_never_inline,
-            // z-pass：z_call 与 .call 载荷布局相同（pass 在打印前一般已展开）。
-            .@"z_call",
             => try w.writeCall(s, inst),
+
+            // z-pass：z_call marker（ty_pl/Call，无操作数，只有 R 类型与 args_len）。
+            .@"z_call" => try w.writeZCallMarker(s, inst),
 
             // z-pass 原语标记打印（主要供 --verbose-air 验证 Sema 发射）。
             // z_task_ty 从不落盘，此 arm 恒不可达。
@@ -763,6 +764,13 @@ const Writer = struct {
         try w.writeOperand(s, inst, 0, extra.data.allocator);
         try s.writeAll(", ");
         try w.writeOperand(s, inst, 1, extra.data.call);
+    }
+
+    fn writeZCallMarker(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {
+        const ty_pl = w.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;
+        const extra = w.air.extraData(Air.Call, ty_pl.payload).data;
+        try w.writeType(s, ty_pl.ty.toType());
+        try s.print(", args_len={d}", .{extra.args_len});
     }
 
     fn writeCall(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {

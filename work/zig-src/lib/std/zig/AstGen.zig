@@ -81,6 +81,8 @@ const ZFnScope = struct {
     has_yield: bool,
     has_call: bool,
 };
+/// z-pass：z_fn 尾部隐藏 actor 参数个数（task/frame/result；Sema.zig 同名常量保持同步）。
+const z_hidden_param_count: u8 = 3;
 
 fn addExtra(astgen: *AstGen, extra: anytype) Allocator.Error!u32 {
     const fields = std.meta.fields(@TypeOf(extra));
@@ -4406,6 +4408,53 @@ fn fnDeclInner(
         }
         break :is_var_args false;
     };
+
+    // z-pass：变参（C ABI ...）与 actor 隐藏参数不兼容，禁。
+    if (is_z_fn and is_var_args) {
+        return astgen.failTok(fn_proto.ast.fn_token, "z_fn cannot be variadic", .{});
+    }
+    // z-pass：z_fn 尾部追加无名隐藏参数（actor ABI：task/frame/result）。
+    // 类型全布局无关（*anyopaque/?*anyopaque；Sema 按位置解释，pass 回填真实值）。
+    // 无名 .empty（不注册 scope，与 `_` 同款：进 ZIR 流，不进 param_insts）。
+    if (is_z_fn) {
+        for (0..z_hidden_param_count) |i| {
+            // 末位是 result: ?*anyopaque；其余 *anyopaque。
+            const is_optional = i == z_hidden_param_count - 1;
+            var hidden_gz = decl_gz.makeSubBlock(scope);
+            defer hidden_gz.unstack();
+            const anyopaque_ref: Zir.Inst.Ref = .anyopaque_type;
+            // 手工合成单指针（仿 ptrType 发射尾；无 sentinel/align/addrspace/bit_range）。
+            try astgen.extra.ensureUnusedCapacity(astgen.gpa, @typeInfo(Zir.Inst.PtrType).@"struct".fields.len);
+            try astgen.instructions.ensureUnusedCapacity(astgen.gpa, 1);
+            try hidden_gz.instructions.ensureUnusedCapacity(astgen.gpa, 1);
+            const hidden_payload = astgen.addExtraAssumeCapacity(Zir.Inst.PtrType{
+                .elem_type = anyopaque_ref,
+                .src_node = hidden_gz.nodeIndexToRelative(decl_node),
+            });
+            const hidden_index: Zir.Inst.Index = @enumFromInt(astgen.instructions.len);
+            astgen.instructions.appendAssumeCapacity(.{ .tag = .ptr_type, .data = .{
+                .ptr_type = .{
+                    .flags = .{
+                        .is_allowzero = false,
+                        .is_mutable = true,
+                        .is_volatile = false,
+                        .has_sentinel = false,
+                        .has_align = false,
+                        .has_addrspace = false,
+                        .has_bit_range = false,
+                    },
+                    .size = .one,
+                    .payload_index = hidden_payload,
+                },
+            } });
+            hidden_gz.instructions.appendAssumeCapacity(hidden_index);
+            var hidden_ty: Zir.Inst.Ref = hidden_index.toRef();
+            if (is_optional) hidden_ty = try hidden_gz.addUnNode(.optional_type, hidden_ty, decl_node);
+            const hidden_expected: Zir.Inst.Index = @enumFromInt(astgen.instructions.len + 1);
+            _ = try hidden_gz.addBreakWithSrcNode(.break_inline, hidden_expected, hidden_ty, decl_node);
+            _ = try decl_gz.addParam(&hidden_gz, param_insts.items, false, .param, fn_proto.ast.fn_token, .empty);
+        }
+    }
 
     // After creating the function ZIR instruction, it will need to update the break
     // instructions inside the expression blocks for cc and ret_ty to use the function

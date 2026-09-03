@@ -914,8 +914,9 @@ pub const Inst = struct {
         work_group_id,
 
         // ── z 协程原语标记（z-pass；Sema 发射，z_lower pass 展开重写，不得到达 codegen）──
-        /// `z_call callee(args)`：帧内联调用标记。Uses the `pl_op` field with the `Call`
-        /// payload (operand = callee)。结果类型 = callee 返回类型（同 `.call` 推导）。
+        /// `z_call callee(args)`：帧内联调用标记。Uses the `ty_pl` field with the
+        /// `Call` payload（operand = 内层 actor `.call`）。结果类型 = 用户返回 R
+        /// （ty 字段显式存储；pass 按 ty 建 result 槽）。
         @"z_call",
         /// `@Task()`：任务类型标记。Uses the `ty_op` field (operand = void_value)。
         /// 求值为 *@Task() 的类型值。
@@ -1286,14 +1287,13 @@ pub const Call = struct {
 };
 
 /// z-pass `@spawn` 标记载荷（存 extra，经 `ty_pl.payload` 传递）。
-/// `call` 链 Sema 同步发射的内层 `.z_call` ref（已做泛型实例化/实参检查；
+/// `call` 链 Sema 同步发射的内层 `.call` ref（已做泛型实例化/实参检查；
 /// 其 callee 即单态 actor，其 result 即 ResultType）。pass 展开时以前导
 /// alloc+头初始化 + 首调状态判定包裹该 inner call。
 pub const ZSpawn = struct {
     allocator: Inst.Ref,
     call: Inst.Ref,
 };
-
 /// This data is stored inside extra, with two sets of trailing `Inst.Ref`:
 /// * 0. the then body, according to `then_body_len`.
 /// * 1. the else body, according to `else_body_len`.
@@ -1731,8 +1731,9 @@ pub fn typeOfIndex(air: *const Air, inst: Air.Inst.Index, ip: *const InternPool)
 
         .tag_name, .error_name => return .slice_const_u8_sentinel_0,
 
-        // z-pass：z_call 与 .call 同载荷，类型同推导（pass 展开前类型已定）。
-        .call, .call_always_tail, .call_never_tail, .call_never_inline, .@"z_call" => {
+        // z-pass：z_call 的 R 显式存储于 ty（user 返回，ActorRet 是 callee 的 ABI 返回）。
+        .@"z_call" => return datas[@intFromEnum(inst)].ty_pl.ty.toType(),
+        .call, .call_always_tail, .call_never_tail, .call_never_inline => {
             const callee_ty = air.typeOf(datas[@intFromEnum(inst)].pl_op.operand, ip);
             return .fromInterned(ip.funcTypeReturnType(callee_ty.toIntern()));
         },
