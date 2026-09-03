@@ -397,6 +397,7 @@ fn renderExpression(r: *Render, node: Ast.Node.Index, space: Space) Error!void {
         .@"comptime",
         .@"nosuspend",
         .@"suspend",
+        .@"z_call",
         => {
             const main_token = tree.nodeMainToken(node);
             const item = tree.nodeData(node).node;

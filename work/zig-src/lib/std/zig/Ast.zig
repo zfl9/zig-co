@@ -634,6 +634,7 @@ pub fn firstToken(tree: Ast, node: Node.Index) TokenIndex {
         .error_set_decl,
         .@"comptime",
         .@"nosuspend",
+        .@"z_call",
         .asm_simple,
         .@"asm",
         .asm_legacy,
@@ -888,6 +889,7 @@ pub fn lastToken(tree: Ast, node: Node.Index) TokenIndex {
         .@"resume",
         .@"nosuspend",
         .@"comptime",
+        .@"z_call",
         => n = tree.nodeData(n).node,
 
         .@"catch",
@@ -3880,6 +3882,12 @@ pub const Node = struct {
         ///
         /// The `main_token` field is the `nosuspend` token.
         @"nosuspend",
+        /// `z_call expr`（z 协程子任务调用标记，操作数应为一次函数调用）。
+        ///
+        /// The `data` field is a `.node` to expr.
+        ///
+        /// The `main_token` field is the `z_call` token.
+        @"z_call",
         /// `{lhs rhs}`.
         ///
         /// The `data` field is a `.opt_node_and_opt_node`:

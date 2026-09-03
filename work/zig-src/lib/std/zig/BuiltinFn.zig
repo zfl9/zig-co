@@ -120,6 +120,12 @@ pub const Tag = enum {
     work_item_id,
     work_group_size,
     work_group_id,
+    // z 协程原语（z-pass 新架构；语义见 docs/sessions/2026-09-04-z-semantics-spec.md）
+    cancel,
+    @"resume",
+    spawn,
+    task,
+    yield,
 };
 
 pub const EvalToError = enum {
@@ -297,6 +303,13 @@ pub const list = list: {
                 .tag = .call,
                 .eval_to_error = .maybe,
                 .param_count = 3,
+            },
+        },
+        .{
+            "@cancel",
+            .{
+                .tag = .cancel,
+                .param_count = 2,
             },
         },
         .{
@@ -711,6 +724,13 @@ pub const list = list: {
             },
         },
         .{
+            "@resume",
+            .{
+                .tag = .@"resume",
+                .param_count = 2,
+            },
+        },
+        .{
             "@returnAddress",
             .{
                 .tag = .return_address,
@@ -779,6 +799,14 @@ pub const list = list: {
             .{
                 .tag = .size_of,
                 .param_count = 1,
+            },
+        },
+        .{
+            "@spawn",
+            .{
+                .tag = .spawn,
+                .eval_to_error = .maybe,
+                .param_count = 3,
             },
         },
         .{
@@ -916,6 +944,13 @@ pub const list = list: {
             },
         },
         .{
+            "@task",
+            .{
+                .tag = .task,
+                .param_count = 0,
+            },
+        },
+        .{
             "@This",
             .{
                 .tag = .This,
@@ -998,6 +1033,13 @@ pub const list = list: {
                 .tag = .work_group_size,
                 .param_count = 1,
                 .illegal_outside_function = true,
+            },
+        },
+        .{
+            "@yield",
+            .{
+                .tag = .yield,
+                .param_count = 0,
             },
         },
         .{

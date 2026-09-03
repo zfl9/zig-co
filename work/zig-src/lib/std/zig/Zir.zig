@@ -165,7 +165,9 @@ pub const Inst = struct {
 
     /// These names are used directly as the instruction names in the text format.
     /// See `data_field_map` for a list of which `Data` fields are used by each `Tag`.
-    pub const Tag = enum(u8) {
+    // z-pass：上游 u8 槽位耗尽（251/256），6 原语标记需 257 槽 → 拓宽 u16。
+    // port 备注：若上游后续自行拓宽/回收 tag，可回退（见 z-semantics-spec）。
+    pub const Tag = enum(u16) {
         /// Arithmetic addition, asserts no integer overflow.
         /// Uses the `pl_node` union field. Payload is `Bin`.
         add,
@@ -1075,6 +1077,23 @@ pub const Inst = struct {
         /// Uses the `extended` union field.
         extended,
 
+        // ── z 协程原语（z-pass 新架构；Sema 只做标记发射，语义由 z_lower pass 展开）──
+        /// `z_call callee(args)`：帧内联子任务调用标记。
+        /// Uses the `pl_node` union field with payload `Call`
+        /// (flags.packed_modifier 恒 auto)。AST node 是 z_call 包裹节点。
+        @"z_call",
+        /// `@yield()`：挂起标记（返回 ResumeArg）。Uses the `un_node` field。
+        z_yield,
+        /// `@spawn(alloc, f, args)`：任务创建标记。
+        /// Uses the `pl_node` union field with payload `ZSpawn`。
+        z_spawn,
+        /// `@resume(task, arg)`：恢复标记。Uses the `pl_node` with payload `Bin`。
+        z_resume,
+        /// `@cancel(task, arg)`：取消标记。Uses the `pl_node` with payload `Bin`。
+        z_cancel,
+        /// `@task()`：当前任务指针标记。Uses the `un_node` field。
+        z_task,
+
         /// Returns whether the instruction is one of the control flow "noreturn" types.
         /// Function calls do not count.
         pub fn isNoReturn(tag: Tag) bool {
@@ -1315,6 +1334,13 @@ pub const Inst = struct {
                 .validate_const,
                 .restore_err_ret_index_unconditional,
                 .restore_err_ret_index_fn_entry,
+                // z-pass：6 原语标记均有返回值（非 noreturn）
+                .@"z_call",
+                .z_yield,
+                .z_spawn,
+                .z_resume,
+                .z_cancel,
+                .z_task,
                 => false,
 
                 .@"break",
@@ -1595,6 +1621,14 @@ pub const Inst = struct {
                 .validate_array_init_ref_ty,
                 .array_init_elem_type,
                 .array_init_elem_ptr,
+                // z-pass：语法阶段保守全按非 always-void（Sema 桩拒绝先行，
+                // 标记发射阶段再按 ResumeArg/void 精化）
+                .@"z_call",
+                .z_yield,
+                .z_spawn,
+                .z_resume,
+                .z_cancel,
+                .z_task,
                 => false,
 
                 .extended => switch (data.extended.opcode) {
@@ -1876,6 +1910,13 @@ pub const Inst = struct {
                 .validate_ptr_array_init = .pl_node,
                 .array_init_elem_type = .bin,
                 .array_init_elem_ptr = .pl_node,
+                // z-pass 原语标记的数据形态（z_call 复用 Call 布局）
+                .@"z_call" = .pl_node,
+                .z_spawn = .pl_node,
+                .z_resume = .pl_node,
+                .z_cancel = .pl_node,
+                .z_yield = .un_node,
+                .z_task = .un_node,
 
                 .extended = .extended,
             });
@@ -2605,7 +2646,10 @@ pub const Inst = struct {
             has_ret_ty_body: bool,
             has_any_noalias: bool,
             ret_ty_is_generic: bool,
-            _: u23 = undefined,
+            /// z-pass：z_fn 标记（AstGen 据 fn_proto 的 main_token 置位；
+            /// Sema 据此识别协程函数并发射 z 原语标记）。
+            is_z_fn: bool,
+            _: u22 = undefined,
         };
     };
 
@@ -3058,6 +3102,15 @@ pub const Inst = struct {
         src_node: Ast.Node.Offset,
         body_len: u32,
         body_index: u32,
+    };
+
+    /// Payload for `z_spawn` (`@spawn(allocator, f, args)` 整体标记，
+    /// Sema 只发射、z_lower pass 展开；args 是源级的 tuple 表达式引用）。
+    /// Uses the `pl_node` union field.
+    pub const ZSpawn = struct {
+        allocator: Ref,
+        callee: Ref,
+        args: Ref,
     };
 
     pub const BuiltinCall = struct {
@@ -4371,6 +4424,12 @@ fn findTrackableInner(
         .save_err_ret_index,
         .restore_err_ret_index_unconditional,
         .restore_err_ret_index_fn_entry,
+        // z-pass 原语标记（除 z_call 外）：纯引用、无 body、无声明。
+        .z_yield,
+        .z_spawn,
+        .z_resume,
+        .z_cancel,
+        .z_task,
         => return,
 
         // Struct initializations need tracking, as they may create anonymous struct types.
@@ -4716,10 +4775,11 @@ fn findTrackableInner(
             try zir.findTrackableBody(gpa, contents, defers, body);
         },
 
-        inline .call, .field_call => |tag| {
+        // z-pass：z_call 复用 Call 载荷布局，参数体同样需要 defer 追踪。
+        inline .call, .field_call, .@"z_call" => |tag| {
             const inst_data = datas[@intFromEnum(inst)].pl_node;
             const extra = zir.extraData(switch (tag) {
-                .call => Inst.Call,
+                .call, .@"z_call" => Inst.Call,
                 .field_call => Inst.FieldCall,
                 else => unreachable,
             }, inst_data.payload_index);

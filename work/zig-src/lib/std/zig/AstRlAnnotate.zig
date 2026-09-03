@@ -350,6 +350,19 @@ fn expr(astrl: *AstRlAnnotate, node: Ast.Node.Index, block: ?*Block, ri: ResultI
             };
         },
 
+        // z-pass：透视包裹，对内层调用做同样的 rl 标注（调用不消费 result location；
+        // 非法内层留给 AstGen 报错，此处保守返回 false）。
+        .@"z_call" => {
+            const inner = tree.nodeData(node).node;
+            var buf: [1]Ast.Node.Index = undefined;
+            const full = tree.fullCall(&buf, inner) orelse return false;
+            _ = try astrl.expr(full.ast.fn_expr, block, ResultInfo.none);
+            for (full.ast.params) |param_node| {
+                _ = try astrl.expr(param_node, block, ResultInfo.type_only);
+            }
+            return false;
+        },
+
         .@"return" => {
             if (tree.nodeData(node).opt_node.unwrap()) |lhs| {
                 const ret_val_consumes_rl = try astrl.expr(lhs, block, ResultInfo.typed_ptr);
@@ -825,6 +838,13 @@ fn builtinCall(astrl: *AstRlAnnotate, block: ?*Block, ri: ResultInfo, node: Ast.
     }
     switch (info.tag) {
         .import => return false,
+        // z-pass 原语标记：参数均为普通表达式（无 result location 语义）。
+        .cancel, .@"resume", .spawn, .task, .yield => {
+            for (args) |arg_node| {
+                _ = try astrl.expr(arg_node, block, ResultInfo.none);
+            }
+            return false;
+        },
         .branch_hint => {
             _ = try astrl.expr(args[0], block, ResultInfo.type_only);
             return false;

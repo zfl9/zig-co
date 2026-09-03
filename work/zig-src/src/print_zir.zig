@@ -423,6 +423,11 @@ const Writer = struct {
 
             .call => try self.writeCall(stream, inst, .direct),
             .field_call => try self.writeCall(stream, inst, .field),
+            // z-pass：z_call 复用 Call 载荷，按直接调用打印。
+            .@"z_call" => try self.writeCall(stream, inst, .direct),
+            .z_resume, .z_cancel => try self.writePlNodeBin(stream, inst),
+            .z_yield, .z_task => try self.writeUnNode(stream, inst),
+            .z_spawn => try self.writeZSpawn(stream, inst),
 
             .block,
             .block_inline,
@@ -625,6 +630,22 @@ const Writer = struct {
         const inst_data = self.code.instructions.items(.data)[@intFromEnum(inst)].bin;
         try self.writeInstRef(stream, inst_data.lhs);
         try stream.print(", {d})", .{@intFromEnum(inst_data.rhs)});
+    }
+
+    fn writeZSpawn(
+        self: *Writer,
+        stream: *std.io.Writer,
+        inst: Zir.Inst.Index,
+    ) Error!void {
+        const inst_data = self.code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
+        const extra = self.code.extraData(Zir.Inst.ZSpawn, inst_data.payload_index);
+        try self.writeInstRef(stream, extra.data.allocator);
+        try stream.writeAll(", ");
+        try self.writeInstRef(stream, extra.data.callee);
+        try stream.writeAll(", ");
+        try self.writeInstRef(stream, extra.data.args);
+        try stream.writeAll(") ");
+        try self.writeSrcNode(stream, inst_data.src_node);
     }
 
     fn writeUnNode(

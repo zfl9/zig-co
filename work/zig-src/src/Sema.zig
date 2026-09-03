@@ -1300,6 +1300,13 @@ fn analyzeBodyInner(
             .atomic_rmw                   => try sema.zirAtomicRmw(block, inst),
             .mul_add                      => try sema.zirMulAdd(block, inst),
             .builtin_call                 => try sema.zirBuiltinCall(block, inst),
+            // z-pass 语法阶段桩：6 原语标记优雅拒绝（标记发射 + 展开归后续阶段）。
+            .@"z_call"                       => try sema.zirZTodo(block, inst, "z_call"),
+            .z_yield                      => try sema.zirZTodo(block, inst, "@yield"),
+            .z_spawn                      => try sema.zirZTodo(block, inst, "@spawn"),
+            .z_resume                     => try sema.zirZTodo(block, inst, "@resume"),
+            .z_cancel                     => try sema.zirZTodo(block, inst, "@cancel"),
+            .z_task                       => try sema.zirZTodo(block, inst, "@task"),
             .@"resume"                    => try sema.zirResume(block, inst),
             .for_len                      => try sema.zirForLen(block, inst),
             .validate_array_init_ref_ty   => try sema.zirValidateArrayInitRefTy(block, inst),
@@ -25338,6 +25345,23 @@ fn zirMemset(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!void
             .rhs = elem,
         } },
     });
+}
+
+/// z-pass 语法阶段桩：z 原语 ZIR 标记到达 Sema 即优雅报错（非崩溃），
+/// 待后续阶段替换为 AIR 标记发射。
+fn zirZTodo(sema: *Sema, block: *Block, inst: Zir.Inst.Index, name: []const u8) CompileError!Air.Inst.Ref {
+    const zir_tags = sema.code.instructions.items(.tag);
+    const zir_datas = sema.code.instructions.items(.data);
+    const src_node: std.zig.Ast.Node.Offset = switch (zir_tags[@intFromEnum(inst)]) {
+        .z_yield, .z_task => zir_datas[@intFromEnum(inst)].un_node.src_node,
+        else => zir_datas[@intFromEnum(inst)].pl_node.src_node,
+    };
+    const msg = msg: {
+        const msg = try sema.errMsg(block.nodeOffset(src_node), "z feature '{s}' is not implemented yet", .{name});
+        errdefer msg.destroy(sema.gpa);
+        break :msg msg;
+    };
+    return sema.failWithOwnedErrorMsg(block, msg);
 }
 
 fn zirResume(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {

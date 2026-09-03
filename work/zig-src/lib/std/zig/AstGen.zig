@@ -595,6 +595,7 @@ fn lvalExpr(gz: *GenZir, scope: *Scope, node: Ast.Node.Index) InnerError!Zir.Ins
         .tagged_union_enum_tag_trailing,
         .@"comptime",
         .@"nosuspend",
+        .@"z_call",
         .error_value,
         => return astgen.failNode(node, "invalid left-hand side to assignment", .{}),
 
@@ -840,8 +841,10 @@ fn expr(gz: *GenZir, scope: *Scope, ri: ResultInfo, node: Ast.Node.Index) InnerE
         .call_comma,
         => {
             var buf: [1]Ast.Node.Index = undefined;
-            return callExpr(gz, scope, ri, .none, node, tree.fullCall(&buf, node).?);
+            return callExpr(gz, scope, ri, .none, node, tree.fullCall(&buf, node).?, .call);
         },
+
+        .@"z_call" => return zCallExpr(gz, scope, ri, node),
 
         .unreachable_literal => {
             try emitDbgNode(gz, node);
@@ -1416,6 +1419,8 @@ fn fnProtoExprInner(
         .is_var_args = is_var_args,
         .is_inferred_error = false,
         .is_noinline = false,
+        // z-pass：函数类型不携带 z_fn 标记（无 body，无语义；Sema 阶段显式拒绝 z_fn 类型）
+        .is_z_fn = false,
         .noalias_bits = noalias_bits,
 
         .proto_hash = undefined, // ignored for `body_gz == null`
@@ -2655,7 +2660,8 @@ fn addEnsureResult(gz: *GenZir, maybe_unused_result: Zir.Inst.Ref, statement: As
         switch (zir_tags[@intFromEnum(inst)]) {
             // For some instructions, modify the zir data
             // so we can avoid a separate ensure_result_used instruction.
-            .call, .field_call => {
+            // z-pass：z_call 复用 Call 载荷，同等处理。
+            .call, .field_call, .@"z_call" => {
                 const break_extra = gz.astgen.instructions.items(.data)[@intFromEnum(inst)].pl_node.payload_index;
                 comptime assert(std.meta.fieldIndex(Zir.Inst.Call, "flags") ==
                     std.meta.fieldIndex(Zir.Inst.FieldCall, "flags"));
@@ -2876,6 +2882,12 @@ fn addEnsureResult(gz: *GenZir, maybe_unused_result: Zir.Inst.Ref, statement: As
             .validate_array_init_ref_ty,
             .array_init_elem_type,
             .array_init_elem_ptr,
+            // z-pass 原语标记：求值结果非 void/非 noreturn，保留 ensure 检查。
+            .z_yield,
+            .z_spawn,
+            .z_resume,
+            .z_cancel,
+            .z_task,
             => break :b false,
 
             .extended => switch (gz.astgen.instructions.items(.data)[@intFromEnum(inst)].extended.opcode) {
@@ -4241,6 +4253,8 @@ fn fnDeclInner(
         const maybe_noinline_token = fn_proto.extern_export_inline_token orelse break :blk false;
         break :blk tree.tokenTag(maybe_noinline_token) == .keyword_noinline;
     };
+    // z-pass：fn_proto 的 main_token 保留原始关键字，z_fn 即协程函数。
+    const is_z_fn = tree.tokenTag(fn_proto.ast.fn_token) == .keyword_z_fn;
     const has_inline_keyword = blk: {
         const maybe_inline_token = fn_proto.extern_export_inline_token orelse break :blk false;
         break :blk tree.tokenTag(maybe_inline_token) == .keyword_inline;
@@ -4489,6 +4503,7 @@ fn fnDeclInner(
         .is_var_args = is_var_args,
         .is_inferred_error = is_inferred_error,
         .is_noinline = is_noinline,
+        .is_z_fn = is_z_fn,
         .noalias_bits = noalias_bits,
         .proto_hash = proto_hash,
     });
@@ -4890,6 +4905,7 @@ fn testDecl(
         .is_var_args = false,
         .is_inferred_error = false,
         .is_noinline = false,
+        .is_z_fn = false,
         .noalias_bits = 0,
 
         // Tests don't have a prototype that needs hashing
@@ -5998,7 +6014,7 @@ fn tryExpr(
         var buf: [1]Ast.Node.Index = undefined;
         if (astgen.tree.fullCall(&buf, operand_node)) |full_call| {
             const res_ty: Zir.Inst.Ref = try ri.rl.resultType(parent_gz, operand_node) orelse .none;
-            break :operand try callExpr(parent_gz, scope, operand_ri, res_ty, operand_node, full_call);
+            break :operand try callExpr(parent_gz, scope, operand_ri, res_ty, operand_node, full_call, .call);
         }
 
         // This could be a pointer or value depending on the `ri` parameter.
@@ -9272,6 +9288,45 @@ fn builtinCall(
             }
             return rvalue(gz, ri, result, node);
         },
+        // ── z-pass 协程原语：只发射独立 ZIR 标记（Sema 桩拒绝先行，
+        // 标记发射 + 语义展开归 z_lower 阶段）。参数个数由 info.param_count 通用校验。
+        .yield => {
+            const result = try gz.addUnNode(.z_yield, .void_value, node);
+            return rvalue(gz, ri, result, node);
+        },
+        .task => {
+            const result = try gz.addUnNode(.z_task, .void_value, node);
+            return rvalue(gz, ri, result, node);
+        },
+        .@"resume" => {
+            const task = try expr(gz, scope, .{ .rl = .none }, params[0]);
+            const arg = try expr(gz, scope, .{ .rl = .none }, params[1]);
+            const result = try gz.addPlNode(.z_resume, node, Zir.Inst.Bin{
+                .lhs = task,
+                .rhs = arg,
+            });
+            return rvalue(gz, ri, result, node);
+        },
+        .cancel => {
+            const task = try expr(gz, scope, .{ .rl = .none }, params[0]);
+            const arg = try expr(gz, scope, .{ .rl = .none }, params[1]);
+            const result = try gz.addPlNode(.z_cancel, node, Zir.Inst.Bin{
+                .lhs = task,
+                .rhs = arg,
+            });
+            return rvalue(gz, ri, result, node);
+        },
+        .spawn => {
+            const allocator = try expr(gz, scope, .{ .rl = .none }, params[0]);
+            const callee = try expr(gz, scope, .{ .rl = .none }, params[1]);
+            const args = try expr(gz, scope, .{ .rl = .none }, params[2]);
+            const result = try gz.addPlNode(.z_spawn, node, Zir.Inst.ZSpawn{
+                .allocator = allocator,
+                .callee = callee,
+                .args = args,
+            });
+            return rvalue(gz, ri, result, node);
+        },
         .compile_log => {
             const payload_index = try addExtra(gz.astgen, Zir.Inst.NodeMultiOp{
                 .src_node = gz.nodeIndexToRelative(node),
@@ -10064,6 +10119,9 @@ fn callExpr(
     override_decl_literal_type: Zir.Inst.Ref,
     node: Ast.Node.Index,
     call: Ast.full.Call,
+    /// ZIR tag for the direct-callee case (`.call` normally; z-pass `.@"z_call"`
+    /// for z_call expressions, which reuse the `Call` payload layout).
+    direct_tag: Zir.Inst.Tag,
 ) InnerError!Zir.Inst.Ref {
     const astgen = gz.astgen;
 
@@ -10137,7 +10195,7 @@ fn callExpr(
                 try astgen.extra.appendSlice(astgen.gpa, astgen.scratch.items[scratch_top..]);
             }
             gz.astgen.instructions.set(@intFromEnum(call_index), .{
-                .tag = .call,
+                .tag = direct_tag,
                 .data = .{ .pl_node = .{
                     .src_node = gz.nodeIndexToRelative(node),
                     .payload_index = payload_index,
@@ -10167,6 +10225,28 @@ fn callExpr(
         },
     }
     return rvalue(gz, ri, call_inst, node); // TODO function call with result location
+}
+
+/// z-pass: `z_call callee(args)`。Ast 是单节点包裹（.@"z_call"{node=内层调用}），
+/// ZIR 复用 Call 载荷布局、tag 换 `.@"z_call"`（Sema 只做标记，展开归 z_lower）。
+/// 内层须为普通直接调用（方法语法暂不支持，由 Sema 阶段再放宽）。
+fn zCallExpr(
+    gz: *GenZir,
+    scope: *Scope,
+    ri: ResultInfo,
+    node: Ast.Node.Index,
+) InnerError!Zir.Inst.Ref {
+    const astgen = gz.astgen;
+    const tree = astgen.tree;
+    const inner = tree.nodeData(node).node;
+    var buf: [1]Ast.Node.Index = undefined;
+    const full = tree.fullCall(&buf, inner) orelse {
+        return astgen.failNode(inner, "z_call operand must be a function call", .{});
+    };
+    if (tree.nodeTag(full.ast.fn_expr) == .field_access) {
+        return astgen.failNode(inner, "z_call with method call syntax is not supported yet", .{});
+    }
+    return callExpr(gz, scope, ri, .none, inner, full, .@"z_call");
 }
 
 const Callee = union(enum) {
@@ -10376,6 +10456,8 @@ fn nodeMayEvalToError(tree: *const Ast, start_node: Ast.Node.Index) BuiltinFn.Ev
             .call_one_comma,
             .call,
             .call_comma,
+            // z-pass：z_call 包裹一次调用，同按可能求值为 error 处理。
+            .@"z_call",
             => return .maybe,
 
             .@"return",
@@ -10699,6 +10781,8 @@ fn nodeImpliesMoreThanOnePossibleValue(tree: *const Ast, start_node: Ast.Node.In
             .builtin_call_comma,
             .builtin_call_two,
             .builtin_call_two_comma,
+            // z-pass：z_call 是一次调用求值（单值、运行时）。
+            .@"z_call",
             // these are function bodies, not pointers
             .fn_proto_simple,
             .fn_proto_multi,
@@ -10938,6 +11022,8 @@ fn nodeImpliesComptimeOnly(tree: *const Ast, start_node: Ast.Node.Index) bool {
             .builtin_call_comma,
             .builtin_call_two,
             .builtin_call_two_comma,
+            // z-pass：z_call 是一次调用求值（运行时，非 comptime-only）。
+            .@"z_call",
             .ptr_type_aligned,
             .ptr_type_sentinel,
             .ptr_type,
@@ -12043,6 +12129,7 @@ const GenZir = struct {
             is_var_args: bool,
             is_inferred_error: bool,
             is_noinline: bool,
+            is_z_fn: bool,
 
             /// Ignored if `body_gz == null`.
             proto_hash: std.zig.SrcHash,
@@ -12109,8 +12196,9 @@ const GenZir = struct {
 
         const body_len = astgen.countBodyLenAfterFixupsExtraRefs(body, args.param_insts);
 
+        // z-pass：z_fn 强制走 func_fancy（plain .func 无 bits 位可记 is_z_fn）。
         const tag: Zir.Inst.Tag, const payload_index: u32 = if (args.cc_ref != .none or
-            args.is_var_args or args.noalias_bits != 0 or args.is_noinline)
+            args.is_var_args or args.noalias_bits != 0 or args.is_noinline or args.is_z_fn)
         inst_info: {
             try astgen.extra.ensureUnusedCapacity(
                 gpa,
@@ -12127,6 +12215,7 @@ const GenZir = struct {
                     .is_var_args = args.is_var_args,
                     .is_inferred_error = args.is_inferred_error,
                     .is_noinline = args.is_noinline,
+                    .is_z_fn = args.is_z_fn,
                     .has_any_noalias = args.noalias_bits != 0,
 
                     .has_cc_ref = args.cc_ref != .none,

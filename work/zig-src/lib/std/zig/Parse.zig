@@ -367,6 +367,7 @@ fn parseContainerMembers(p: *Parse) Allocator.Error!Members {
             .keyword_inline,
             .keyword_noinline,
             .keyword_fn,
+            .keyword_z_fn,
             => {
                 const opt_top_level_decl = try p.expectTopLevelDeclRecoverable();
                 if (opt_top_level_decl) |top_level_decl| {
@@ -490,6 +491,7 @@ fn findNextContainerMember(p: *Parse) void {
             .keyword_const,
             .keyword_var,
             .keyword_fn,
+            .keyword_z_fn,
             => {
                 if (level == 0) {
                     p.tok_i -= 1;
@@ -667,7 +669,10 @@ fn expectTopLevelDeclRecoverable(p: *Parse) error{OutOfMemory}!?Node.Index {
 
 /// FnProto <- KEYWORD_fn IDENTIFIER? LPAREN ParamDeclList RPAREN ByteAlign? AddrSpace? LinkSection? CallConv? EXCLAMATIONMARK? TypeExpr
 fn parseFnProto(p: *Parse) !?Node.Index {
-    const fn_token = p.eatToken(.keyword_fn) orelse return null;
+    // z_fn 与 fn 共用 fn_proto 节点：main_token 保留原始关键字（keyword_fn /
+    // keyword_z_fn），下游以 main_token 的 tag 区分是否为 z_fn（Render 零改动
+    // 直接还原源码关键字；AstGen 据此置 ZIR FuncFancy.is_z_fn）。
+    const fn_token = p.eatToken(.keyword_fn) orelse p.eatToken(.keyword_z_fn) orelse return null;
 
     // We want the fn proto node to be before its children in the array.
     const fn_proto_index = try p.reserveNode(.fn_proto);
@@ -2019,6 +2024,18 @@ fn parsePrimaryExpr(p: *Parse) !?Node.Index {
                 .data = .{ .node = try p.expectExpr() },
             });
         },
+        .keyword_z_call => {
+            // 操作数只取一个后缀表达式（parseCurlySuffixExpr：primary + 调用/下标/
+            // 成员后缀，不含二元运算符），保证 `z_call f() + 1` 解析为
+            // `(z_call f()) + 1`。是否为合法调用由 AstGen 校验。
+            const z_token = p.nextToken();
+            const operand = try p.parseCurlySuffixExpr() orelse return p.fail(.expected_expr);
+            return try p.addNode(.{
+                .tag = .@"z_call",
+                .main_token = z_token,
+                .data = .{ .node = operand },
+            });
+        },
         .keyword_return => {
             return try p.addNode(.{
                 .tag = .@"return",
@@ -2475,6 +2492,7 @@ fn parsePrimaryTypeExpr(p: *Parse) !?Node.Index {
 
         .builtin => return try p.parseBuiltinCall(),
         .keyword_fn => return try p.parseFnProto(),
+        .keyword_z_fn => return try p.parseFnProto(),
         .keyword_if => return try p.parseIf(expectTypeExpr),
         .keyword_switch => return try p.expectSwitchExpr(false),
 
