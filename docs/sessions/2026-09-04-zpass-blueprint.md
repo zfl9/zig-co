@@ -228,8 +228,8 @@ Frame(f) = { index/resume点, params, locals, children(union 内联子帧), resu
 |---|---|---|
 | z_fn | `z_fn foo(args) void` | 协程函数（root 必须 void） |
 | @yield | `@yield() -> ResumeArg` | 挂起，返回 ResumeArg |
-| @resume | `@resume(task: *@Task(), arg)` | 恢复 task（写 state.resuming） |
-| @cancel | `@cancel(task: *@Task())` | 协作取消 |
+| @resume | `@resume(task: *@Task(), arg) void` | 恢复 task（写 state.resuming；见 §5.17 R1） |
+| @cancel | `@cancel(task: *@Task(), arg) void` | 置 canceling + resume（薄封装） |
 | @spawn | `@spawn(alloc, f, args) -> !*@Task()` | 创建 root task（alloc size 占位→pass 回写） |
 | z_call | `z_call callee(args)` | 帧内联调用子 z_fn（可返回 T） |
 
@@ -249,7 +249,7 @@ Frame(f) = { index/resume点, params, locals, children(union 内联子帧), resu
   都应能简单改写为 z_fn（加 z_fn 标记即协程化）
 - **唯一限制**：@spawn 的直接目标（root z_fn）必须 void 返回（Sema 层检查）
 
-### 5.12 驱动 API 定案（2026-09-04）
+### 5.12 驱动 API 定案（~~2026-09-04~~ → **返回状态方案作废，§5.17 R1：返回 void + switch(task.state)**）
 - `@resume(task: *@Task(), arg: ResumeArg) -> 状态`：返回 resume 后 task 状态
   （yielded/done——task.state 字段现成，@resume 内部基于 state 返回）
 - 驱动侧轮询：`while (@resume(t, arg) == .yielded) {}` 或 `const s = @resume(t, arg);`
@@ -273,7 +273,8 @@ z_fn root() void {                             // root：void（被 @spawn）
 
 // 驱动侧
 const t = try @spawn(alloc, root, .{});        // !*@Task()
-while (@resume(t, .{}) == .yielded) {}         // 或 arg 传 ResumeArg
+@resume(t, .{});                               // void
+switch (t.state) { .yielded => ..., .done => ..., .canceled => ... }
 ```
 
 ### 5.14 @cancel 定案（2026-09-04）
