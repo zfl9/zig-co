@@ -240,3 +240,11 @@ Frame(f) = { index/resume点, params, locals, children(union 内联子帧), resu
 
 - @spawn/@yield/z_call/@resume/@cancel 都是 z 原语（ZIR/AIR 独立 tag），z pass 识别统一处理
 - Sema 只发原语 + 类型检查（root void 强制、z_fn 标记），不做任何 lowering
+
+### 5.10 state 机与 spawn 检查细化（2026-09-04 定案）
+- **state.done 保留**：root void 返回时 done 无 payload，仅作终态标记
+  `state: union(enum) { running, yielded, resumed: ResumeArg, done, canceled }`
+- **@spawn 合法性 = Sema 层检查**：检测目标 f 的 user return type（纯 Zig 层面，
+  声明期可得，零函数体分析）；非 void 直接 Sema 拒绝
+  （不依赖"是否被 spawn"上下文，纯类型检查）
+- root void 下结果获取：out 指针参数 / 共享状态 / ResumeArg 通道（用户侧设计）
