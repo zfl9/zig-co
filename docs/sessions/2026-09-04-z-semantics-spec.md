@@ -72,14 +72,16 @@ Frame(f) = {
     params,    // user params 槽（首入一次性 store）
     locals,    // 跨挂起局部变量槽（spill）
     children,  // z_call 子帧 union（帧内联，无动态分配）
-    result,    // f 的返回值（callee .done 时读）
 };
+// 无 result 字段！结果由发起者提供的 result 指针承接（见 §5.2/R4）
 ```
 
 ## 4. Lowering 模型（z_lower.zig pass 核心）
 
-**z_fn → actor**：`fn actor(task: *@Task(), frame: *Frame(f)) enum{yielded, done}`
-- **恒 2 ABI 参数**（task, frame）；user params 不在签名
+**z_fn → actor**：`fn actor(task: *@Task(), frame: *Frame(f), result: ?*T) enum{yielded, done}`
+- **恒 3 ABI 参数**（task, frame, result）；user params 不在签名
+- **result 指针由发起者提供**（spawn/resume/z_call 的 caller），callee 最终 return 时
+  lowering 为 `result.* = value; return .done`（无 result 时传 null，跳过 store）
 - 入口 dispatch：**恒 indirect_jump(frame.pc)**（无首入分支）；pc 初始化/重置 =
   静态 blockaddress（&start / callee 的 &start），@yield 后 = 恢复点 label 地址
 - 重复 resume 已终态（done/canceled）→ 入口 unreachable（UB，配对违反）
@@ -94,7 +96,9 @@ Frame(f) = {
 5. **立即 call root actor**（无 arg，不需要 .resuming）
 6. actor 返回：
    - `.yielded` → state = .yielded（task 挂起，spawn 返回 *@Task()）
-   - `.done` → 读 frame.result → store state.done → state = .done
+   - `.done` → 设 state tag = .done（payload 已由 callee 经 result 指针写入
+     —— result 指针 = &task.state.done 的 payload 槽，@Task() 是 Sema 可合成的
+     固定类型，零 frame 布局依赖）
 7. 返回 `!*@Task()`
 
 ### 5.2 z_call 展开（compositor 内）
@@ -149,7 +153,7 @@ Frame(f) = {
 1. **yield/resume 严格配对**：多少次 @yield 就多少次 @resume；多 resume = UB（unreachable）
 2. **参数不可变**：params 槽首入 store 后永不重写；重入只 dispatch 不重 store
 3. **帧内联**：z_call 子帧嵌 caller 帧（children union），全程零动态分配（除 @spawn 顶层一次）
-4. **结果传递**：leaf/compositor 结果走各自 frame.result；root 结果在 actor .done 时拷入 state.done
+4. **结果传递**：无 frame.result 字段——result 指针由发起者提供（spawn/resume 传 &task.state.done payload / z_call 传 caller 槽），callee 最终 return 时 result.* = value；无 result 传 null
 5. **state 观测性**：驱动侧可见 .yielded/.done/.canceled；.running/.resuming 是同步执行中的瞬态
 6. **取消协作式**：canceling 是请求标志，z_fn 侧自行清理；终态 .canceled 与 .done 互斥
 
@@ -167,3 +171,14 @@ Frame(f) = {
   - leaf 取消感知双通道：@task().canceling 检查 或 resume_arg 携带取消信号（推荐，代码更干净）
 - **2026-09-04 R3（@task() 原语）**：`@task() -> *@Task()` 加入原语表；**任意 z_fn 内可用**
   （不只 leaf）；实现 = actor 的 task 参数（pass 展开映射），用于 canceling 检查等
+- **2026-09-04 R4（result 指针模型，Frame 消除 result 字段）**：
+  - actor 恒 3 ABI 参数 `(task, frame, result: ?*T)`；result 指针由**发起者**提供
+  - spawn/resume：传 &task.state.done payload 槽（@Task() 固定类型，零 frame 布局依赖）
+  - z_call：传 caller 的槽（栈 local 或 frame.locals spill 槽）
+  - callee 最终 return → `result.* = value; return .done`；无 result 传 null 跳过 store
+  - **无悬空证明**：callee 只在最终 return（终止信号，单次执行）写 result；挂起期间
+    从不写。写与读发生在同一次 resume 的同一同步调用链内（caller 在 label 处重新
+    发起调用时传当前栈帧地址），跨挂起期间指针失效但无人使用
+  - **何时 spill**：res 在 z_call 返回后还要跨另一挂起点存活 → frame.locals 槽
+    （pass 活分析决定）；否则栈 local 即可
+  - Frame(f) = { pc, params, locals, children }（无 result 字段，内存最小化）
