@@ -65,7 +65,9 @@ pub const ztask_meta = struct {
 
 ```zig
 Frame(f) = {
-    index,     // 恢复点（computed-goto label 地址）；0 = 首入
+    pc,        // 程序计数器：下一个要执行的 label 地址（blockaddress）
+               // 首入 = &start（函数首 label），@yield 后 = 恢复点 label
+               // 恒有效，无 0 特殊值 → actor 入口恒 indirect_jump，无分支
     params,    // user params 槽（首入一次性 store）
     locals,    // 跨挂起局部变量槽（spill）
     children,  // z_call 子帧 union（帧内联，无动态分配）
@@ -77,7 +79,8 @@ Frame(f) = {
 
 **z_fn → actor**：`fn actor(task: *@Task(), frame: *Frame(f)) enum{yielded, done}`
 - **恒 2 ABI 参数**（task, frame）；user params 不在签名
-- 入口 dispatch：读 frame.index → computed-goto（0=从头，n=恢复点）
+- 入口 dispatch：**恒 indirect_jump(frame.pc)**（无首入分支）；pc 初始化/重置 =
+  静态 blockaddress（&start / callee 的 &start），@yield 后 = 恢复点 label 地址
 - 重复 resume 已终态（done/canceled）→ 入口 unreachable（UB，配对违反）
 
 ## 5. 生命周期闭环
@@ -85,7 +88,7 @@ Frame(f) = {
 ### 5.1 @spawn(alloc, f, args) —— 立即执行
 1. Sema 检查：f 是 z_fn 且返回 == ResultType
 2. `alloc(u8, @sizeOf(@Task()) + frame_size(f))` ← **size 占位，pass 回写**
-3. 初始化 @Task() 头（meta 默认、canceling=false、state=.running）+ Frame.index=0
+3. 初始化 @Task() 头（meta 默认、canceling=false、state=.running）+ Frame.pc = &start（首 label）
 4. **store args → frame.params 槽**（一次性）
 5. **立即 call root actor**（无 arg，不需要 .resuming）
 6. actor 返回：
@@ -94,21 +97,21 @@ Frame(f) = {
 7. 返回 `!*@Task()`
 
 ### 5.2 z_call 展开（compositor 内）
-1. 子帧（children.c{k}）index 重置 = 0
+1. 子帧（children.c{k}）pc 重置 = callee 的 &start（静态已知，无 0 特殊值）
 2. **store args → children.c{k}.params 槽**（首入一次性；参数不可变）
 3. call callee actor：
    - callee `.yielded` → **caller 存自己 frame.index = 恢复点（z_call 之后）→ return .yielded**（级联挂起）
    - callee `.done` → 读 children.c{k}.result → 作 z_call 表达式值 → 继续执行
 
 ### 5.3 leaf 的 @yield 展开
-1. 存自己 frame.index = &恢复点
+1. 存自己 frame.pc = &恢复点
 2. return .yielded（挂起，级联上浮到最近的 caller → … → resume/spawn 站点）
 3. 恢复点（label）处醒来：**读 task.state.resuming 作 @yield 表达式值 → 切 state = .running** → 继续执行
 
 ### 5.4 @resume(t, arg)
 1. store arg → task.state = .resuming(arg)
 2. call root actor → 入口 dispatch（root frame.index）→ 从恢复点继续
-   - 沿 z_call 链**递归下潜**（root→L1→L2→…→leaf，每级 actor 自己 dispatch 自己的 frame.index）
+   - 沿 z_call 链**递归下潜**（root→L1→L2→…→leaf，每级 actor 自己 dispatch 自己的 frame.pc）
    - 最终到上次 @yield 的 leaf 恢复点 → @yield 醒来消费 arg → .running → 继续
    - leaf 再 @yield → .yielded 上浮；或 return .done → 逐级上浮
 3. actor 最终返回：
@@ -145,4 +148,8 @@ Frame(f) = {
 
 ## 7. 用户核对修正记录
 
-（待补充：用户指出的大体问题的细节修正）
+- **2026-09-04 R1（pc 优化）**：Frame 恢复点字段 `index`（0=首入特殊值）→ **`pc`**
+  - 语义：下一个要执行的 label 地址（blockaddress），首入 = &start，恒有效无 0 特殊值
+  - 收益：actor 入口 dispatch **无首入分支**（恒 indirect_jump）；z_call 目标编译期静态
+    确定 → callee 的 &start 直接写入子帧 pc（编译期常量）
+  - 类型：usize（label 地址）
