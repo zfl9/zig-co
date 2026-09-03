@@ -106,6 +106,33 @@ pass 只回填 —— 但我们的 alloc 类型依赖布局，所以布局计算
 
 **请确认这个时序解，或提出更优方案** —— 这是新分支第一个施工决策。
 
+## 3.4 归零重启战略（用户定案 2026-09-04）
+
+**只保留两层，其余全部移除，干净开始（当作全新项目）**：
+1. **语法层**：z_fn 关键字（func_fancy is_z_fn bit）、z_call/z_spawn modifier、
+   @yield（→suspend_block）、@spawn（z_spawn_fn）、@resume（z_resume）、
+   @task（z_task）、@cancel（z_cancel）—— BuiltinFn/Zir/AstGen 定义
+2. **LLVM 后端层**：AIR label/label_addr/indirect_jump/z_store_index 的 LLVM 映射
+   （computed goto 支持，llvm.zig 现有）
+
+**删除**：Sema 全部 z 机制（85 函数/62 分支/40 字段）+ PerThread probe +
+Zcu 21 表。**不继承任何旧 lowering 结构**（不做占位帧/21 表/探测趟的迁移）。
+
+**先决——fail 化**：Sema 机制删净后遇 z 程序必须优雅报错而非 unreachable 崩：
+- z_fn 声明（func_fancy is_z_fn）→ fail（复用 failWithUseOfAsync 模式）
+- @yield/suspend_block → fail
+- z_call/z_spawn modifier → fail（在 zirCall 的 modifier 分支）
+- @resume/@task/@cancel builtin → fail
+- @spawn builtin → fail
+- 消息示例："z_fn has not been implemented in the new pass architecture yet"
+
+**流程**：
+1. 先做 fail 化（Sema 所有 z 入口先报错）——此时 334 测试全变"期望通过但失败"
+   → 但 tests-fail 的 expect-fail 仍需通过（fail 消息兼容）
+2. 全删 Sema z 机制（按 §3.5 分批，ast-check 每步）
+3. 在新分支从零写 z_lower.zig 独立 pass（施工顺序见 §4）
+4. 逐步恢复 334 tests 通过（pass 实现一个语义，一批测试复活）
+
 ## 3.5 删除纪律（用户定案 2026-09-04）
 
 - **不要一次性删太多**：Sema lowering 删除按依赖分批，每批只删一个自洽单元
