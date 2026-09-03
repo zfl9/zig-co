@@ -299,8 +299,8 @@ pub const ztask_meta = struct {
 - **@Task() 合成**（唯一形态）：
   ```zig
   @Task() = struct {
-      header: root.ztask_meta or struct{},  // 可插拔 TCB（无声明→struct{} ZST）
-      canceling: bool,                       // 隐藏位
+      meta: root.ztask_meta or struct{},   // 可插拔 TCB（无声明→struct{} ZST）
+      canceling: bool,                     // 隐藏位
       state: union(enum) {
           running,
           yielded,
@@ -310,6 +310,7 @@ pub const ztask_meta = struct {
       },
   };
   ```
+- header 字段名 = **`meta`**（与 ztask_meta 命名统一；deepdive 旧名 header 废弃）
 - @spawn 检查：目标 callee user return type == ResultType（纯声明期类型检查，零函数体分析）
 - 缺省：无 ztask_meta → header=struct{}，ResultType=void，ResumeArg=void
   （与 §5.4/§5.10 之前的 root.resume_arg_type/result_type 分散声明方案**作废**）
