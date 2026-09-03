@@ -216,3 +216,27 @@ Zcu 21 表。**不继承任何旧 lowering 结构**（不做占位帧/21 表/探
 };
 Frame(f) = { index/resume点, params, locals, children(union 内联子帧), result }
 ```
+
+### 5.8 @Task 唯一形态定案（2026-09-04，重大简化）
+- **root z_fn（@spawn 目标）只能 void 返回**（无值、无 error，编译器强制）
+  → 无 @Task(T) 变体；全程只有 **`*@Task()`** 一种形态，无值类型 Task，无其他变体
+- `@spawn(alloc, f, args) -> !*@Task()`：返回擦除 Task 指针
+- `@resume(t: *@Task(), arg)` / `@cancel(t: *@Task())`：擦除指针操作
+- **@Task() 与具体 root frame 零绑定**：Sema 无需知道 root frame 布局
+- 内部 z_fn（被 z_call）可有返回值：结果走帧 result 槽（pass 处理），用户不可见
+- Sema 真正做到**零感知**：唯一需求 = @spawn 内部 root frame size 回写（AIR 层，已定案）
+- 用户可见类型：`@Task()`（header+state 固定布局）；root frame 内存尾随 @Task() 之后
+  （@spawn 内部算总 size = @sizeOf(@Task()) + frame_size(f)，pass 回写 alloc size）
+
+### 5.9 z 原语清单（定案：全部独立 ZIR/AIR tag，pass 识别）
+| 原语 | 用户语法 | 语义 |
+|---|---|---|
+| z_fn | `z_fn foo(args) void` | 协程函数（root 必须 void） |
+| @yield | `@yield() -> ResumeArg` | 挂起，返回 ResumeArg |
+| @resume | `@resume(task: *@Task(), arg)` | 恢复 task（写 state.resumed） |
+| @cancel | `@cancel(task: *@Task())` | 协作取消 |
+| @spawn | `@spawn(alloc, f, args) -> !*@Task()` | 创建 root task（alloc size 占位→pass 回写） |
+| z_call | `z_call callee(args)` | 帧内联调用子 z_fn（可返回 T） |
+
+- @spawn/@yield/z_call/@resume/@cancel 都是 z 原语（ZIR/AIR 独立 tag），z pass 识别统一处理
+- Sema 只发原语 + 类型检查（root void 强制、z_fn 标记），不做任何 lowering
