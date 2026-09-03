@@ -295,3 +295,21 @@ z fork 核心代码量都在**新增 .zig 模块**；已有模块（Sema/Air/ZIR
     fn rewriteAllocSize(...)        // size 点替换
   ```
 - 模块占比（代码实证 4316 行 z 代码）：z_lower ~50-55%（2200-2500 行），z_sema ~15%（翻译层），z_layout ~16%（帧类型），快照族 ~18% 删除。AIR 重写辅助计入 z_lower。
+
+### §12 补充 2：AIR 重写本质 = 展开 z 原语为 LLVM 认识形态（定案）
+- z 原语在 ZIR/AIR 的真实形态（代码实证）：
+  | 原语 | ZIR | 语义 |
+  |---|---|---|
+  | @yield | suspend_block（.pl_node，body 一个 break_inline）| 挂起点标记 |
+  | z_call foo() | .call + modifier=.z_call_kw | 普通 call + 修饰位 |
+  | @spawn | 特殊 builtin | alloc + call |
+  | z_fn | .func + is_z_fn bit | 普通函数 + 标记 |
+- 当前 Sema 已展开成（要移给 z_lower 的）：suspend_block→label_addr+z_store_index+indirect_jump+ret 0；z_call→同步分析 callee+children 槽+call+cmp+condbr；入口→setupZFnDispatch 的 computed-goto 序列；帧→buildZFnFrameType extern struct。
+- 目标：Sema 只发原语 + 元数据；z_lower 展开：
+  ```
+  suspend_block → store frame.index=&L; ret 0; L:(resume label)
+  z_call        → call(actor); cmp sig; condbr → 级联挂起/继续
+  入口          → load index; computed-goto dispatch
+  spawn         → 回填 alloc size
+  ```
+- 只需考虑 LLVM（importBackend 只认 .stage2_llvm/.stage2_c；x86_64 死代码）：label_addr(blockaddress)/indirect_jump(indirectbr) 均 LLVM 原生，零后端适配。
