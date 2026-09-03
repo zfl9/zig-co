@@ -1,0 +1,148 @@
+# z 语义总纲（v1，2026-09-04 定稿）
+
+> 状态：用户核对通过（细节修正见 §7 记录）；这是后续代码实施的**总体指导方针**
+> 分支：z-pass（work/zig-src = 纯上游 0.15.2）；master 冻结为旧架构参考
+> 蓝图过程稿：`docs/sessions/2026-09-04-zpass-blueprint.md`（§5.1-5.19 逐条定案记录）
+
+## 1. 语言层（用户可见语法）
+
+### 1.1 z_fn 声明
+```zig
+z_fn name(params) T { body }
+```
+- 语法 = 普通 fn + `z_fn` 关键字标记；**签名与普通 fn 完全一致**（无隐参）
+- **z_fn 是普通 fn 的超集**：普通代码（计算/控制流/普通 call/defer/err 处理）全支持
+- 分类约束（z 元素间）：
+  - **compositor**：含 `z_call`（无 `@yield`）
+  - **leaf**：含 `@yield`（无 `z_call`）
+  - **混用 z_call 与 @yield → 编译错**
+  - **完全无 z 元素 → 编译错**（无挂起点无意义；AstGen/ZIR 层扫描确认）
+- z_call 的 callee 必须是 z_fn；普通 fn 调用用普通语法 `foo()`
+
+### 1.2 原语（全部独立 ZIR tag）
+| 原语 | 语法 | 可用位置 | 语义 |
+|---|---|---|---|
+| @yield | `@yield() -> ResumeArg` | leaf 内 | 挂起；返回本次 resume 注入的 arg |
+| z_call | `z_call callee(args) -> T` | compositor 内 | 帧内联子任务调用；callee 返回任意 T |
+| @spawn | `@spawn(alloc, f, args) -> !*@Task()` | 任意 | 创建并立即执行 root task |
+| @resume | `@resume(t, arg) -> void` | 任意 | 恢复挂起的 task |
+| @cancel | `@cancel(t, arg) -> void` | 任意 | canceling=true + resume（幂等薄封装） |
+
+- @resume/@cancel 返回 void；完成探测 = 用户 `switch (task.state)`
+- @spawn 目标约束：f 必须 z_fn 且 **user return type == ResultType**（Sema 纯类型检查，零函数体分析）
+- z_call callee 返回无限制（任何普通 fn 加 z_fn 标记即可协程化）
+
+### 1.3 root 声明（可选）
+```zig
+// root.zig（无声明则全缺省）
+pub const ztask_meta = struct {
+    pub const ResultType = u32;                       // spawn 目标返回检查
+    pub const ResumeArg = struct { fd: i32, ev: u32 }; // @yield 返回 / @resume 参数
+    timer: ?Timer = null,  // ... 任意运行时 TCB 字段（可插拔）
+};
+```
+
+## 2. 类型层（编译器合成）
+
+```zig
+@Task() = struct {
+    meta: ztask_meta or struct{},   // 可插拔 TCB
+    canceling: bool,                // 隐藏位（用户不可直写）
+    state: union(enum) {
+        running,                    // 执行中（瞬态）
+        yielded,                    // 挂起（驱动侧可见）
+        resuming: ResumeArg,        // resume 注入 arg（瞬态，几乎不可观测）
+        done: ResultType,           // 终态，payload = root 结果
+        canceled,                   // 终态（done/canceled 互斥）
+    },
+};
+```
+- **唯一形态**：只有 `*@Task()`（擦除），无值类型、无 @Task(T)/@Task(f) 变体
+- root frame 内存**尾随 @Task() 之后**（@spawn 分配总 size = @sizeOf(@Task()) + frame_size(f)）
+- 用户可见字段：`t.state`（switch 探测）；`t.meta`（TCB 字段）；`t.canceling` 只读可见性待定
+
+## 3. Frame 层（pass 内部，用户不可见）
+
+```zig
+Frame(f) = {
+    index,     // 恢复点（computed-goto label 地址）；0 = 首入
+    params,    // user params 槽（首入一次性 store）
+    locals,    // 跨挂起局部变量槽（spill）
+    children,  // z_call 子帧 union（帧内联，无动态分配）
+    result,    // f 的返回值（callee .done 时读）
+};
+```
+
+## 4. Lowering 模型（z_lower.zig pass 核心）
+
+**z_fn → actor**：`fn actor(task: *@Task(), frame: *Frame(f)) enum{yielded, done}`
+- **恒 2 ABI 参数**（task, frame）；user params 不在签名
+- 入口 dispatch：读 frame.index → computed-goto（0=从头，n=恢复点）
+- 重复 resume 已终态（done/canceled）→ 入口 unreachable（UB，配对违反）
+
+## 5. 生命周期闭环
+
+### 5.1 @spawn(alloc, f, args) —— 立即执行
+1. Sema 检查：f 是 z_fn 且返回 == ResultType
+2. `alloc(u8, @sizeOf(@Task()) + frame_size(f))` ← **size 占位，pass 回写**
+3. 初始化 @Task() 头（meta 默认、canceling=false、state=.running）+ Frame.index=0
+4. **store args → frame.params 槽**（一次性）
+5. **立即 call root actor**（无 arg，不需要 .resuming）
+6. actor 返回：
+   - `.yielded` → state = .yielded（task 挂起，spawn 返回 *@Task()）
+   - `.done` → 读 frame.result → store state.done → state = .done
+7. 返回 `!*@Task()`
+
+### 5.2 z_call 展开（compositor 内）
+1. 子帧（children.c{k}）index 重置 = 0
+2. **store args → children.c{k}.params 槽**（首入一次性；参数不可变）
+3. call callee actor：
+   - callee `.yielded` → **caller 存自己 frame.index = 恢复点（z_call 之后）→ return .yielded**（级联挂起）
+   - callee `.done` → 读 children.c{k}.result → 作 z_call 表达式值 → 继续执行
+
+### 5.3 leaf 的 @yield 展开
+1. 存自己 frame.index = &恢复点
+2. return .yielded（挂起，级联上浮到最近的 caller → … → resume/spawn 站点）
+3. 恢复点（label）处醒来：**读 task.state.resuming 作 @yield 表达式值 → 切 state = .running** → 继续执行
+
+### 5.4 @resume(t, arg)
+1. store arg → task.state = .resuming(arg)
+2. call root actor → 入口 dispatch（root frame.index）→ 从恢复点继续
+   - 沿 z_call 链**递归下潜**（root→L1→L2→…→leaf，每级 actor 自己 dispatch 自己的 frame.index）
+   - 最终到上次 @yield 的 leaf 恢复点 → @yield 醒来消费 arg → .running → 继续
+   - leaf 再 @yield → .yielded 上浮；或 return .done → 逐级上浮
+3. actor 最终返回：
+   - `.yielded` → state = .yielded（再次挂起）
+   - `.done` → 读 root frame.result → store state.done → state = .done
+
+### 5.5 @cancel(t, arg)
+1. `t.meta.canceling = true`（若已 true → 幂等直接返回）
+2. 同 @resume 路径（store .resuming + 调 actor 下潜）
+3. leaf 醒来观察 canceling → 自行清理后 return（或 z_call 返回处 pass 插入强制检查触发回卷，defer 链执行）
+4. 终局 → state = .canceled（与 .done 互斥）
+
+### 5.6 state 流转总图
+```
+@spawn → .running ──(遇 @yield)──→ .yielded
+  ↑                                  │
+  │           @resume(arg)           ↓
+  └────── .resuming(arg) ──(下潜)── @yield 醒来: 消费 arg → .running
+                                          │
+                                   继续执行 → 再 @yield → .yielded ...
+                                          │
+                                   return → .done（读 result 拷 payload）
+                                   cancel 终局 → .canceled
+```
+
+## 6. 关键不变量
+
+1. **yield/resume 严格配对**：多少次 @yield 就多少次 @resume；多 resume = UB（unreachable）
+2. **参数不可变**：params 槽首入 store 后永不重写；重入只 dispatch 不重 store
+3. **帧内联**：z_call 子帧嵌 caller 帧（children union），全程零动态分配（除 @spawn 顶层一次）
+4. **结果传递**：leaf/compositor 结果走各自 frame.result；root 结果在 actor .done 时拷入 state.done
+5. **state 观测性**：驱动侧可见 .yielded/.done/.canceled；.running/.resuming 是同步执行中的瞬态
+6. **取消协作式**：canceling 是请求标志，z_fn 侧自行清理；终态 .canceled 与 .done 互斥
+
+## 7. 用户核对修正记录
+
+（待补充：用户指出的大体问题的细节修正）
