@@ -180,14 +180,9 @@ Zcu 21 表。**不继承任何旧 lowering 结构**（不做占位帧/21 表/探
 - `@resume(task, arg)`：**内置函数**（用户本次定案，非方法化）
 - ResumeArg = root.resume_arg_type or void（默认 void）
 
-### 5.4 ResumeArg 来源（定案 2026-09-04）
-- `root.resume_arg_type`：**root 模块的 pub decl**（类似 `std_options` 模式）
-  ```zig
-  // root.zig
-  pub const resume_arg_type = struct { fd: i32, events: u32 };  // 缺省 void
-  ```
-- 编译器懒取：`root.resume_arg_type or void`（无声明即 void，零位 ZST 不占内存）
-- Header 同理可后续走 `root.ztask_header`（首期可 struct{}）
+### 5.4 ResumeArg 来源（~~定案~~ → **已作废，被 §5.15 ztask_meta 取代**）
+- ~~root.resume_arg_type~~ → 并入 ztask_meta.ResumeArg
+- ~~root.ztask_header~~ → ztask_meta 本身即 header
 
 ### 5.5 z_call 帧内联（定案 2026-09-04）
 - **z_call 保留，帧内联，不允许动态分配** —— 值帧模型是 z 相对 async/await 的
