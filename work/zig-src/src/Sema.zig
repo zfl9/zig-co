@@ -24657,35 +24657,6 @@ fn deriveZFnFramePointers(
     sema.z_index_ptr = index_ptr;
 }
 
-/// z_fn: derive a *fresh* index pointer for a suspend action, based on the
-/// `self` argument (never on sema.z_index_ptr, which may have been updated by
-/// a derive in another branch/segment — a cross-branch def/use would leave a
-/// Liveness residual). The suspend action is not executed on replay (the
-/// resume label follows it), so this only runs on the first pass.
-fn deriveZIndexPtrForSuspend(
-    sema: *Sema,
-    block: *Block,
-    src: LazySrcLoc,
-) CompileError!Air.Inst.Ref {
-    const pt = sema.pt;
-    const gpa = sema.gpa;
-    const ip = &pt.zcu.intern_pool;
-    const frame_ptr_ty = try pt.singleMutPtrType(sema.z_frame_ty);
-    const bitcast_idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
-    try sema.air_instructions.append(gpa, .{
-        .tag = .bitcast,
-        .data = .{ .ty_op = .{
-            .ty = Air.internedToRef(frame_ptr_ty.toIntern()),
-            .operand = sema.z_frame_arg,
-        } },
-    });
-    try block.instructions.append(gpa, bitcast_idx);
-    try sema.z_frame_ty.resolveLayout(pt);
-    const index_name = try ip.getOrPutString(gpa, pt.tid, "index", .no_embedded_nulls);
-    const index_ptr = try sema.structFieldPtr(block, src, bitcast_idx.toRef(), index_name, src, sema.z_frame_ty, true);
-    return index_ptr;
-}
-
 /// z_fn 派生层 · 挂起/取消退出模板（computed-goto 出口）：emit
 /// "store frame.index = &<save_addr> 然后 indirect_jump" 的跳出序列，并
 /// 登记进 yield/cancel jumps 表（exit 目标的回填统一由 finalizeZFnDispatch）。
