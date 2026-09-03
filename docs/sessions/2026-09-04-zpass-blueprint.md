@@ -190,13 +190,13 @@ Zcu 21 表。**不继承任何旧 lowering 结构**（不做占位帧/21 表/探
 - caller 帧内联 callee 帧（children union / 复用槽），pass 布局时算 size
 - @spawn 是顶层任务创建（唯一动态分配点，带 allocator）
 
-### 5.6 首期 Task 形态（定案 2026-09-04）
+### 5.6 首期 Task 形态（~~定案~~ → **已作废，被 §5.8 唯一形态取代**）
 - **单形态 `@Task(f)` 起步**，不做三族/类型擦除（@Task(T)/@Task() 二期）
 - 实证：net 类测试用 `@TypeOf(@spawn())` + 同型数组 [N]F，无擦除需求
 - `@spawn(alloc, f, args) -> !@Task(f)`（task 值，含内联帧；旧架构验证过）
 - `@resume(task, arg)` / `@cancel(task)` 内置（首期）
 
-### 5.7 首期 Task 布局（草案，z_layout 细化）
+### 5.7 首期 Task 布局（~~草案~~ → **已作废，被 §5.15 ztask_meta/@Task() 合成取代**）
 ```zig
 @Task(f) = struct {
     header: TaskHeader,     // 首期简化：canceled 等
