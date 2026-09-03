@@ -180,8 +180,17 @@ Zcu 21 表。**不继承任何旧 lowering 结构**（不做占位帧/21 表/探
 - `@resume(task, arg)`：**内置函数**（用户本次定案，非方法化）
 - ResumeArg = root.resume_arg_type or void（默认 void）
 
-### 5.4 待定（需继续定案）
-- @spawn 形态（allocator 参数？返回 !*@Task(f)？）
-- z_call 是否需要（新架构下嵌套 z_fn 调用可否普通调用）
-- @Task 三族是否保留 / Task 布局细节
-- Header 可插拔（root.ztask_header）是否首期实现
+### 5.4 ResumeArg 来源（定案 2026-09-04）
+- `root.resume_arg_type`：**root 模块的 pub decl**（类似 `std_options` 模式）
+  ```zig
+  // root.zig
+  pub const resume_arg_type = struct { fd: i32, events: u32 };  // 缺省 void
+  ```
+- 编译器懒取：`root.resume_arg_type or void`（无声明即 void，零位 ZST 不占内存）
+- Header 同理可后续走 `root.ztask_header`（首期可 struct{}）
+
+### 5.5 z_call 帧内联（定案 2026-09-04）
+- **z_call 保留，帧内联，不允许动态分配** —— 值帧模型是 z 相对 async/await 的
+  立身之本（帧链=逻辑栈、无堆分配，deepdive §10.2-6）
+- caller 帧内联 callee 帧（children union / 复用槽），pass 布局时算 size
+- @spawn 是顶层任务创建（唯一动态分配点，带 allocator）
