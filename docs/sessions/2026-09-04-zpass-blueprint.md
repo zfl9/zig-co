@@ -361,3 +361,45 @@ z_fn return         → state = .done（root 收尾；done 无 payload 时仅终
 
 **R4. @spawn allocator 确认**
 - `@spawn(alloc: std.mem.Allocator, f, args)`：标准 Zig allocator（vtable 接口），符合 Zig 惯例
+
+### 5.18 完整生命周期闭环（2026-09-04 演绎确认）
+
+**Lowering 形态**：z_fn → `fn actor(task: *@Task(), frame: *Frame(f), params...) enum{yielded, done}`
+（普通函数；frame.index 记录恢复点；@yield/z_call 展开为保存恢复点 + 级联返回）
+
+**@spawn(alloc, f, args)（立即执行，无 resume_arg）**：
+```
+1. Sema 检查：f 是 z_fn 且返回 == ResultType
+2. alloc(u8, @sizeOf(@Task()) + frame_size(f))     ← size pass 回写
+3. 初始化：@Task() 头（meta 默认/canceling=false）+ Frame.index=0
+4. store args -> root_frame.params 槽
+5. state = .running（无 arg，不需 .resuming）
+6. call actor(task, &frame)
+   - .yielded → state = .yielded（spawn 返回，驱动侧可见挂起）
+   - .done → 读 root_frame.result → state = .done
+7. 返回 *@Task()
+```
+
+**@resume(t, arg)**：
+```
+1. store arg -> task.state.resuming
+2. call root actor → 入口 dispatch（frame.index）→ 恢复点继续
+   - 沿 z_call 链递归下潜（各级 actor 重新入口 dispatch）
+   - 最终到上次 @yield 的 leaf：@yield 醒来读 resuming 作返回值，切 .running
+   - leaf 继续执行 → 再 @yield（.yielded 级联上浮）或 return .done
+   - compositor 的 z_call 看到 callee .yielded → 自己存 frame.index + return .yielded
+     callee .done → 继续（不挂起）
+3. actor 返回：
+   - .yielded → state = .yielded
+   - .done → 读 root_frame.result → state = .done
+```
+
+**@cancel(t, arg)**：canceling=true（已 true 幂等直接返回）+ 同 @resume 路径；
+leaf 观察 canceling 清理回卷；终局 state = .canceled（与 .done 互斥）
+
+**级联挂起模型**：z_call 的 callee .yielded → caller 存自己 frame.index 后 return .yielded
+→ 逐级上浮至 resume 站点 → state = .yielded。恢复 = resume 重新调 root actor，
+每级 dispatch 自己的 frame.index（root→L1→...→leaf LY1），z_call 前的子帧重置 index=0。
+
+**state 观测性**：对外可见 .yielded/.done/.canceled；.running 仅 spawn 后、@yield 消费后
+的瞬态；.resuming 仅 resume 站点与 @yield 醒来之间（actor 同步执行中，不可观测）
