@@ -400,6 +400,13 @@ z_fn return         → state = .done（root 收尾；done 无 payload 时仅终
 **@cancel(t, arg)**：canceling=true（已 true 幂等直接返回）+ 同 @resume 路径；
 leaf 观察 canceling 清理回卷；终局 state = .canceled（与 .done 互斥）
 
+**z_call 展开形态**：callee 子帧（children union 槽）index=0 重置 → store args ->
+callee_frame.params 槽（首入一次性）→ call callee actor：
+- callee .yielded → caller 存自己 frame.index（z_call 后恢复点）+ return .yielded（级联上浮）
+- callee .done → 读 callee_frame.result 作 z_call 表达式值，继续（不挂起）
+- **重入路径**：resume 重新 dispatch 到 caller 的 z_call 恢复点（z_call 之后），
+  不重跑 z_call（不重 store params——参数不可变，子帧 params 槽保留）
+
 **级联挂起模型**：z_call 的 callee .yielded → caller 存自己 frame.index 后 return .yielded
 → 逐级上浮至 resume 站点 → state = .yielded。恢复 = resume 重新调 root actor，
 每级 dispatch 自己的 frame.index（root→L1→...→leaf LY1），z_call 前的子帧重置 index=0。
