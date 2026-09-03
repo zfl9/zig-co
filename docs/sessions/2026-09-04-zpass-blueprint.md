@@ -349,10 +349,12 @@ z_fn return         → state = .done（root 收尾；done 无 payload 时仅终
 ```
 - ResumeArg 任意类型/大小：用户责任，编译器只保证正确语义
 
-**R3. z_fn 二分形态（§13.4 强化为编译错）**
-- z_fn 只有两种形态，**混用即编译错**：
-  - **compositor**：body 含 z_call（可含普通控制流/计算，**无 @yield**）；yield 能力由子叶透传
-  - **leaf**：body 含 @yield（**无 z_call**）；典型 `while(true){ const arg = @yield(); ... }`
+**R3. z_fn 二分形态（用户澄清 2026-09-04：z_fn = 普通 fn 超集）**
+- **z_fn 是普通 fn 的超集**：任何普通 fn 能写的代码（计算/控制流/普通 call）
+  z_fn 都支持；z_fn 只是增加了可 yield/resume 的特性
+- 唯一约束（z 元素间）：**z_call 与 @yield 不混用**（编译错）：
+  - **compositor z_fn**：任意普通代码 + z_call（无 @yield）；yield 由子叶透传
+  - **leaf z_fn**：任意普通代码 + @yield（无 z_call）；典型 `while(true){ const arg = @yield(); ... }`
 - **z_fn 内完全无 z 元素（无 z_call 无 @yield）→ 编译错**（无挂起点无意义，普通 fn 即可）
   —— AstGen/ZIR 层扫描即可确认（语法层检查，不需 Sema）
 - z_call callee **必须是 z_fn**（普通 fn 不允许）；普通 fn 调用用普通语法 `foo()`
