@@ -5113,6 +5113,15 @@ pub const FuncGen = struct {
                     if (self.typeOfIndex(inst).isNoReturn(zcu)) return;
                     break :res res;
                 },
+                // z-pass：标记泄漏到 codegen 说明 z_lower 未展开，干净报错（非 unreachable）。
+                // 其中 z_call 绝不可按普通调用 lowering（actor ABI 不一致）。
+                .@"z_call" => return self.todo("z_call marker reached codegen (z_lower NYI)", .{}),
+                .z_yield => return self.todo("z_yield marker reached codegen (z_lower NYI)", .{}),
+                .z_task_ty => return self.todo("z_task_ty marker reached codegen (z_lower NYI)", .{}),
+                .z_spawn => return self.todo("z_spawn marker reached codegen (z_lower NYI)", .{}),
+                .z_resume => return self.todo("z_resume marker reached codegen (z_lower NYI)", .{}),
+                .z_cancel => return self.todo("z_cancel marker reached codegen (z_lower NYI)", .{}),
+                .z_task => return self.todo("z_task marker reached codegen (z_lower NYI)", .{}),
                 .call, .call_always_tail, .call_never_tail, .call_never_inline => |tag| res: {
                     const res = try self.airCall(inst, switch (tag) {
                         .call              => .auto,

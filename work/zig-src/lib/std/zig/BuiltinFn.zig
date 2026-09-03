@@ -126,6 +126,7 @@ pub const Tag = enum {
     spawn,
     task,
     yield,
+    Task,
 };
 
 pub const EvalToError = enum {
@@ -941,6 +942,13 @@ pub const list = list: {
             .{
                 .tag = .tag_name,
                 .param_count = 1,
+            },
+        },
+        .{
+            "@Task",
+            .{
+                .tag = .Task,
+                .param_count = 0,
             },
         },
         .{

@@ -122,6 +122,10 @@ fn verifyBody(self: *Verify, body: []const Air.Inst.Index) Error!void {
             .c_va_arg,
             .c_va_copy,
             .abs,
+            // z-pass：单操作数标记（z_task_ty 从不落盘，arm 恒不可达）。
+            .z_yield,
+            .z_task,
+            .z_task_ty,
             => {
                 const ty_op = data[@intFromEnum(inst)].ty_op;
                 try self.verifyInstOperands(inst, .{ ty_op.operand, .none, .none });
@@ -285,10 +289,19 @@ fn verifyBody(self: *Verify, body: []const Air.Inst.Index) Error!void {
             .ptr_elem_ptr,
             .slice_elem_ptr,
             .slice,
+            .z_resume,
+            .z_cancel,
             => {
                 const ty_pl = data[@intFromEnum(inst)].ty_pl;
                 const extra = self.air.extraData(Air.Bin, ty_pl.payload).data;
                 try self.verifyInstOperands(inst, .{ extra.lhs, extra.rhs, .none });
+            },
+
+            // z-pass：spawn 标记（allocator + 内层 call）。
+            .z_spawn => {
+                const ty_pl = data[@intFromEnum(inst)].ty_pl;
+                const extra = self.air.extraData(Air.ZSpawn, ty_pl.payload).data;
+                try self.verifyInstOperands(inst, .{ extra.allocator, extra.call, .none });
             },
             .shuffle_one => {
                 const unwrapped = self.air.unwrapShuffleOne(self.zcu, inst);
@@ -348,7 +361,8 @@ fn verifyBody(self: *Verify, body: []const Air.Inst.Index) Error!void {
                 }
                 try self.verifyInst(inst);
             },
-            .call, .call_always_tail, .call_never_tail, .call_never_inline => {
+            // z-pass：z_call 同载荷，操作数验证一致。
+            .call, .call_always_tail, .call_never_tail, .call_never_inline, .@"z_call" => {
                 const pl_op = data[@intFromEnum(inst)].pl_op;
                 const extra = self.air.extraData(Air.Call, pl_op.payload);
                 const args = @as(

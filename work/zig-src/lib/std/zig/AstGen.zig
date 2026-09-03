@@ -50,6 +50,9 @@ within_fn: bool = false,
 /// The return type of the current function. This may be a trivial `Ref`, or
 /// otherwise it refers to a `ret_type` instruction.
 fn_ret_ty: Zir.Inst.Ref = .none,
+/// z-pass：函数嵌套栈（fnDeclInner 压栈，容器层空栈）。栈顶表最内层函数体；
+/// 嵌套函数各自压栈，父子标记天然隔离（has_yield/has_call 只统计本函数体）。
+z_fn_stack: std.ArrayListUnmanaged(ZFnScope) = .empty,
 /// Maps string table indexes to the first `@import` ZIR instruction
 /// that uses this string as the operand.
 imports: std.AutoArrayHashMapUnmanaged(Zir.NullTerminatedString, Ast.TokenIndex) = .empty,
@@ -72,6 +75,12 @@ ref_table: std.AutoHashMapUnmanaged(Zir.Inst.Index, Zir.Inst.Index) = .empty,
 src_hasher: std.zig.SrcHasher,
 
 const InnerError = error{ OutOfMemory, AnalysisFail };
+
+const ZFnScope = struct {
+    is_z_fn: bool,
+    has_yield: bool,
+    has_call: bool,
+};
 
 fn addExtra(astgen: *AstGen, extra: anytype) Allocator.Error!u32 {
     const fields = std.meta.fields(@TypeOf(extra));
@@ -260,6 +269,7 @@ fn deinit(astgen: *AstGen, gpa: Allocator) void {
     astgen.imports.deinit(gpa);
     astgen.scratch.deinit(gpa);
     astgen.ref_table.deinit(gpa);
+    astgen.z_fn_stack.deinit(gpa);
 }
 
 const ResultInfo = struct {
@@ -1419,8 +1429,8 @@ fn fnProtoExprInner(
         .is_var_args = is_var_args,
         .is_inferred_error = false,
         .is_noinline = false,
-        // z-pass：函数类型不携带 z_fn 标记（无 body，无语义；Sema 阶段显式拒绝 z_fn 类型）
-        .is_z_fn = false,
+        // z-pass：函数类型携带 z_fn 标记（与声明类型同一，供赋值兼容判定）。
+        .is_z_fn = tree.tokenTag(fn_proto.ast.fn_token) == .keyword_z_fn,
         .noalias_bits = noalias_bits,
 
         .proto_hash = undefined, // ignored for `body_gz == null`
@@ -2883,6 +2893,8 @@ fn addEnsureResult(gz: *GenZir, maybe_unused_result: Zir.Inst.Ref, statement: As
             .array_init_elem_type,
             .array_init_elem_ptr,
             // z-pass 原语标记：求值结果非 void/非 noreturn，保留 ensure 检查。
+            .z_task_ty,
+            .z_resume_arg_ty,
             .z_yield,
             .z_spawn,
             .z_resume,
@@ -4146,6 +4158,10 @@ fn fnDecl(
     const maybe_bang = tree.firstToken(return_type) - 1;
     const is_inferred_error = tree.tokenTag(maybe_bang) == .bang;
     if (body_node == .none) {
+        // z-pass：extern 原型无函数体可 lowering，显式拒绝（非静默降级）。
+        if (tree.tokenTag(fn_proto.ast.fn_token) == .keyword_z_fn) {
+            return astgen.failTok(fn_proto.ast.fn_token, "z_fn declaration requires a body", .{});
+        }
         if (!is_extern) {
             return astgen.failTok(fn_proto.ast.fn_token, "non-extern function has no body", .{});
         }
@@ -4255,6 +4271,21 @@ fn fnDeclInner(
     };
     // z-pass：fn_proto 的 main_token 保留原始关键字，z_fn 即协程函数。
     const is_z_fn = tree.tokenTag(fn_proto.ast.fn_token) == .keyword_z_fn;
+    // z-pass：actor ABI 由 pass 接管，inline/export/显式 callconv 互斥（noinline 无害，放行）。
+    if (is_z_fn) {
+        if (fn_proto.extern_export_inline_token) |tok| switch (tree.tokenTag(tok)) {
+            .keyword_inline => return astgen.failTok(tok, "z_fn cannot be inline", .{}),
+            .keyword_export => return astgen.failTok(tok, "z_fn cannot be exported", .{}),
+            else => {},
+        };
+        if (fn_proto.ast.callconv_expr != .none) {
+            return astgen.failNode(fn_proto.ast.callconv_expr.unwrap().?, "z_fn must use auto calling convention", .{});
+        }
+    }
+    // z-pass：函数作用域压栈（嵌套隔离；defer 保证失败路径也弹栈）。
+    const z_scope_base = astgen.z_fn_stack.items.len;
+    try astgen.z_fn_stack.append(astgen.gpa, .{ .is_z_fn = is_z_fn, .has_yield = false, .has_call = false });
+    defer astgen.z_fn_stack.shrinkRetainingCapacity(z_scope_base);
     const has_inline_keyword = blk: {
         const maybe_inline_token = fn_proto.extern_export_inline_token orelse break :blk false;
         break :blk tree.tokenTag(maybe_inline_token) == .keyword_inline;
@@ -4507,6 +4538,17 @@ fn fnDeclInner(
         .noalias_bits = noalias_bits,
         .proto_hash = proto_hash,
     });
+    // z-pass：z_fn 分类检查（compositor/leaf/空；AstGen 层单词法扫描，泛型实例化不重复查）。
+    // 下标直取本层（嵌套压栈可能重分配，存指针不安全；本层 defer 弹栈在后，下标恒有效）。
+    if (is_z_fn) {
+        const z_top = &astgen.z_fn_stack.items[z_scope_base];
+        if (z_top.has_yield and z_top.has_call) {
+            return astgen.failNode(decl_node, "z_fn cannot mix z_call and @yield", .{});
+        }
+        if (!z_top.has_yield and !z_top.has_call) {
+            return astgen.failNode(decl_node, "z_fn must contain z_call or @yield", .{});
+        }
+    }
     _ = try decl_gz.addBreakWithSrcNode(.break_inline, decl_inst, func_inst, decl_node);
 }
 
@@ -9291,16 +9333,27 @@ fn builtinCall(
         // ── z-pass 协程原语：只发射独立 ZIR 标记（Sema 桩拒绝先行，
         // 标记发射 + 语义展开归 z_lower 阶段）。参数个数由 info.param_count 通用校验。
         .yield => {
+            // z-pass：@yield 只允许 z_fn 内（leaf 判定 + 登记）。
+            try zNoteYield(gz.astgen, node);
             const result = try gz.addUnNode(.z_yield, .void_value, node);
             return rvalue(gz, ri, result, node);
         },
         .task => {
+            // z-pass：@task 只允许 z_fn 内（actor task 参映射）。
+            try zCheckInZFn(gz.astgen, node);
             const result = try gz.addUnNode(.z_task, .void_value, node);
+            return rvalue(gz, ri, result, node);
+        },
+        .Task => {
+            // z-pass：@Task() 类型标记（任意位置可用，驱动侧 plain fn 常需标注）。
+            const result = try gz.addUnNode(.z_task_ty, .void_value, node);
             return rvalue(gz, ri, result, node);
         },
         .@"resume" => {
             const task = try expr(gz, scope, .{ .rl = .none }, params[0]);
-            const arg = try expr(gz, scope, .{ .rl = .none }, params[1]);
+            // z-pass：实参以 ResumeArg 为 rl 分析，struct 字面量直按目标成形（@as 同款）。
+            const arg_ty_ref = try gz.addUnNode(.z_resume_arg_ty, .void_value, node);
+            const arg = try expr(gz, scope, .{ .rl = .{ .ty = arg_ty_ref } }, params[1]);
             const result = try gz.addPlNode(.z_resume, node, Zir.Inst.Bin{
                 .lhs = task,
                 .rhs = arg,
@@ -9309,7 +9362,9 @@ fn builtinCall(
         },
         .cancel => {
             const task = try expr(gz, scope, .{ .rl = .none }, params[0]);
-            const arg = try expr(gz, scope, .{ .rl = .none }, params[1]);
+            // z-pass：同 @resume（取消携带的 arg 亦 ResumeArg）。
+            const arg_ty_ref = try gz.addUnNode(.z_resume_arg_ty, .void_value, node);
+            const arg = try expr(gz, scope, .{ .rl = .{ .ty = arg_ty_ref } }, params[1]);
             const result = try gz.addPlNode(.z_cancel, node, Zir.Inst.Bin{
                 .lhs = task,
                 .rhs = arg,
@@ -10227,6 +10282,32 @@ fn callExpr(
     return rvalue(gz, ri, call_inst, node); // TODO function call with result location
 }
 
+/// z-pass：当前最内层函数作用域（null 表容器层）。
+fn zFnTop(astgen: *AstGen) ?*ZFnScope {
+    if (astgen.z_fn_stack.items.len == 0) return null;
+    return &astgen.z_fn_stack.items[astgen.z_fn_stack.items.len - 1];
+}
+
+/// z-pass：`@yield` 登记。须在 z_fn（leaf）内，否则优雅拒绝。
+fn zNoteYield(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
+    const top = astgen.zFnTop() orelse return astgen.failNode(node, "@yield outside z_fn", .{});
+    if (!top.is_z_fn) return astgen.failNode(node, "@yield outside z_fn", .{});
+    top.has_yield = true;
+}
+
+/// z-pass：`z_call` 登记。须在 z_fn（compositor）内，否则优雅拒绝。
+fn zNoteCall(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
+    const top = astgen.zFnTop() orelse return astgen.failNode(node, "z_call outside z_fn", .{});
+    if (!top.is_z_fn) return astgen.failNode(node, "z_call outside z_fn", .{});
+    top.has_call = true;
+}
+
+/// z-pass：`@task()` 须在任意 z_fn 内（取 actor task 参；plain fn 无 actor）。
+fn zCheckInZFn(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
+    const top = astgen.zFnTop() orelse return astgen.failNode(node, "@task outside z_fn", .{});
+    if (!top.is_z_fn) return astgen.failNode(node, "@task outside z_fn", .{});
+}
+
 /// z-pass: `z_call callee(args)`。Ast 是单节点包裹（.@"z_call"{node=内层调用}），
 /// ZIR 复用 Call 载荷布局、tag 换 `.@"z_call"`（Sema 只做标记，展开归 z_lower）。
 /// 内层须为普通直接调用（方法语法暂不支持，由 Sema 阶段再放宽）。
@@ -10246,6 +10327,8 @@ fn zCallExpr(
     if (tree.nodeTag(full.ast.fn_expr) == .field_access) {
         return astgen.failNode(inner, "z_call with method call syntax is not supported yet", .{});
     }
+    // z-pass：登记 compositor（须 z_fn 内；混用/空检查归 fnDeclInner 尾）。
+    try zNoteCall(gz.astgen, node);
     return callExpr(gz, scope, ri, .none, inner, full, .@"z_call");
 }
 

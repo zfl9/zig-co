@@ -138,6 +138,8 @@ fn checkBody(air: Air, body: []const Air.Inst.Index, zcu: *Zcu) bool {
             .addrspace_cast,
             .c_va_arg,
             .c_va_copy,
+            .z_yield,
+            .z_task,
             => {
                 if (!checkType(data.ty_op.ty.toType(), zcu)) return false;
                 if (!checkRef(data.ty_op.operand, zcu)) return false;
@@ -159,12 +161,25 @@ fn checkBody(air: Air, body: []const Air.Inst.Index, zcu: *Zcu) bool {
             .slice,
             .slice_elem_ptr,
             .ptr_elem_ptr,
+            .z_resume,
+            .z_cancel,
             => {
                 const bin = air.extraData(Air.Bin, data.ty_pl.payload).data;
                 if (!checkType(data.ty_pl.ty.toType(), zcu)) return false;
                 if (!checkRef(bin.lhs, zcu)) return false;
                 if (!checkRef(bin.rhs, zcu)) return false;
             },
+
+            // z-pass：spawn 标记引用检查（allocator + 内层 call）。
+            .z_spawn => {
+                const extra = air.extraData(Air.ZSpawn, data.ty_pl.payload).data;
+                if (!checkType(data.ty_pl.ty.toType(), zcu)) return false;
+                if (!checkRef(extra.allocator, zcu)) return false;
+                if (!checkRef(extra.call, zcu)) return false;
+            },
+
+            // z-pass：z_task_ty 从不落盘（Sema 直接返回类型值），无可检查。
+            .z_task_ty => {},
 
             .block,
             .loop,
@@ -346,6 +361,8 @@ fn checkBody(air: Air, body: []const Air.Inst.Index, zcu: *Zcu) bool {
             .call_always_tail,
             .call_never_tail,
             .call_never_inline,
+            // z-pass：z_call 同载荷，引用检查一致。
+            .@"z_call",
             => {
                 const extra = air.extraData(Air.Call, data.pl_op.payload);
                 const args: []const Air.Inst.Ref = @ptrCast(air.extra.items[extra.end..][0..extra.data.args_len]);

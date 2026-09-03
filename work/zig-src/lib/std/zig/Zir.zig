@@ -1082,6 +1082,12 @@ pub const Inst = struct {
         /// Uses the `pl_node` union field with payload `Call`
         /// (flags.packed_modifier 恒 auto)。AST node 是 z_call 包裹节点。
         @"z_call",
+        /// `@Task()`：任务类型标记（返回 *@Task() 的类型值）。Uses the `un_node` field。
+        z_task_ty,
+        /// `@resume/@cancel` 实参的目标类型标记（返回 ResumeArg 类型值）。
+        /// AstGen 以此为 rl 分析实参，struct 字面量直按 ResumeArg 成形（@as 同款）。
+        /// Uses the `un_node` field。
+        z_resume_arg_ty,
         /// `@yield()`：挂起标记（返回 ResumeArg）。Uses the `un_node` field。
         z_yield,
         /// `@spawn(alloc, f, args)`：任务创建标记。
@@ -1334,8 +1340,10 @@ pub const Inst = struct {
                 .validate_const,
                 .restore_err_ret_index_unconditional,
                 .restore_err_ret_index_fn_entry,
-                // z-pass：6 原语标记均有返回值（非 noreturn）
+                // z-pass：原语标记均有返回值（非 noreturn）
                 .@"z_call",
+                .z_task_ty,
+                .z_resume_arg_ty,
                 .z_yield,
                 .z_spawn,
                 .z_resume,
@@ -1399,6 +1407,9 @@ pub const Inst = struct {
                 .validate_ptr_array_init,
                 .validate_ref_ty,
                 .validate_const,
+                // z-pass：resume/cancel 标记恒 void。
+                .z_resume,
+                .z_cancel,
                 => true,
 
                 .param,
@@ -1621,13 +1632,12 @@ pub const Inst = struct {
                 .validate_array_init_ref_ty,
                 .array_init_elem_type,
                 .array_init_elem_ptr,
-                // z-pass：语法阶段保守全按非 always-void（Sema 桩拒绝先行，
-                // 标记发射阶段再按 ResumeArg/void 精化）
+                // z-pass：求类型/值的标记非 always-void（z_resume/z_cancel 在 true 组）。
                 .@"z_call",
+                .z_task_ty,
+                .z_resume_arg_ty,
                 .z_yield,
                 .z_spawn,
-                .z_resume,
-                .z_cancel,
                 .z_task,
                 => false,
 
@@ -1912,6 +1922,8 @@ pub const Inst = struct {
                 .array_init_elem_ptr = .pl_node,
                 // z-pass 原语标记的数据形态（z_call 复用 Call 布局）
                 .@"z_call" = .pl_node,
+                .z_task_ty = .un_node,
+                .z_resume_arg_ty = .un_node,
                 .z_spawn = .pl_node,
                 .z_resume = .pl_node,
                 .z_cancel = .pl_node,
@@ -4425,6 +4437,8 @@ fn findTrackableInner(
         .restore_err_ret_index_unconditional,
         .restore_err_ret_index_fn_entry,
         // z-pass 原语标记（除 z_call 外）：纯引用、无 body、无声明。
+        .z_task_ty,
+        .z_resume_arg_ty,
         .z_yield,
         .z_spawn,
         .z_resume,

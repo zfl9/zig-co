@@ -289,6 +289,8 @@ fn legalizeBody(l: *Legalize, body_start: usize, body_len: usize) Error!void {
         const inst: Air.Inst.Index = @enumFromInt(l.air_extra.items[body_start + body_index]);
         inst: switch (l.air_instructions.items(.tag)[@intFromEnum(inst)]) {
             .arg => {},
+            // z-pass：标记无需合法化（pass 在 Legalize 前已展开；残留则原样透传）。
+            .@"z_call", .z_task_ty, .z_yield, .z_spawn, .z_resume, .z_cancel, .z_task => {},
             inline .add,
             .add_optimized,
             .add_wrap,

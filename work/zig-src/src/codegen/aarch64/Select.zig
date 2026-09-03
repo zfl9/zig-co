@@ -251,6 +251,14 @@ pub fn analyze(isel: *Select, air_body: []const Air.Inst.Index) !void {
         .work_item_id,
         .work_group_size,
         .work_group_id,
+        // z-pass：标记在指令选择前由 pass 展开，不得到达后端。
+        .@"z_call",
+        .z_task_ty,
+        .z_yield,
+        .z_spawn,
+        .z_resume,
+        .z_cancel,
+        .z_task,
         => unreachable,
         .ret_ptr => {
             const ty = air_data[@intFromEnum(air_inst_index)].ty;

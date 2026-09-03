@@ -1389,6 +1389,8 @@ fn genBody(func: *Func, body: []const Air.Inst.Index) InnerError!void {
         const tag = air_tags[@intFromEnum(inst)];
         switch (tag) {
             // zig fmt: off
+            // z-pass：标记由 pass 展开，不得到达后端。
+            .@"z_call", .z_task_ty, .z_yield, .z_spawn, .z_resume, .z_cancel, .z_task => unreachable,
             .add,
             .add_wrap,
             .sub,

@@ -913,6 +913,29 @@ pub const Inst = struct {
         /// Operand is unused and set to Ref.none
         work_group_id,
 
+        // ── z 协程原语标记（z-pass；Sema 发射，z_lower pass 展开重写，不得到达 codegen）──
+        /// `z_call callee(args)`：帧内联调用标记。Uses the `pl_op` field with the `Call`
+        /// payload (operand = callee)。结果类型 = callee 返回类型（同 `.call` 推导）。
+        @"z_call",
+        /// `@Task()`：任务类型标记。Uses the `ty_op` field (operand = void_value)。
+        /// 求值为 *@Task() 的类型值。
+        z_task_ty,
+        /// `@yield()`：挂起标记。Uses the `ty_op` field (operand = void_value)。
+        /// 结果类型 = ResumeArg（@yield 表达式值）。
+        z_yield,
+        /// `@spawn(alloc, f, args)`：任务创建标记。Uses the `ty_pl` field with the
+        /// `ZSpawn` payload。结果类型 = `!*@Task()`。size 由 pass 回填。
+        z_spawn,
+        /// `@resume(task, arg)`：恢复标记。Uses the `ty_pl` field, payload is `Bin`
+        /// (lhs = task, rhs = arg)。结果类型 = void。
+        z_resume,
+        /// `@cancel(task, arg)`：取消标记（canceling=true + resume）。Uses the `ty_pl`
+        /// field, payload is `Bin` (lhs = task, rhs = arg)。结果类型 = void。
+        z_cancel,
+        /// `@task()`：当前任务指针标记。Uses the `ty_op` field (operand = void_value)。
+        /// 结果类型 = *@Task()（pass 映射为 actor task 参）。
+        z_task,
+
         pub fn fromCmpOp(op: std.math.CompareOperator, optimized: bool) Tag {
             switch (op) {
                 .lt => return if (optimized) .cmp_lt_optimized else .cmp_lt,
@@ -1262,6 +1285,15 @@ pub const Call = struct {
     args_len: u32,
 };
 
+/// z-pass `@spawn` 标记载荷（存 extra，经 `ty_pl.payload` 传递）。
+/// `call` 链 Sema 同步发射的内层 `.z_call` ref（已做泛型实例化/实参检查；
+/// 其 callee 即单态 actor，其 result 即 ResultType）。pass 展开时以前导
+/// alloc+头初始化 + 首调状态判定包裹该 inner call。
+pub const ZSpawn = struct {
+    allocator: Inst.Ref,
+    call: Inst.Ref,
+};
+
 /// This data is stored inside extra, with two sets of trailing `Inst.Ref`:
 /// * 0. the then body, according to `then_body_len`.
 /// * 1. the else body, according to `else_body_len`.
@@ -1599,6 +1631,9 @@ pub fn typeOfIndex(air: *const Air, inst: Air.Inst.Index, ip: *const InternPool)
         .try_ptr_cold,
         .shuffle_one,
         .shuffle_two,
+        .z_resume,
+        .z_cancel,
+        .z_spawn,
         => return datas[@intFromEnum(inst)].ty_pl.ty.toType(),
 
         .not,
@@ -1644,6 +1679,8 @@ pub fn typeOfIndex(air: *const Air, inst: Air.Inst.Index, ip: *const InternPool)
         .c_va_arg,
         .c_va_copy,
         .abs,
+        .z_yield,
+        .z_task,
         => return datas[@intFromEnum(inst)].ty_op.ty.toType(),
 
         .loop,
@@ -1694,10 +1731,14 @@ pub fn typeOfIndex(air: *const Air, inst: Air.Inst.Index, ip: *const InternPool)
 
         .tag_name, .error_name => return .slice_const_u8_sentinel_0,
 
-        .call, .call_always_tail, .call_never_tail, .call_never_inline => {
+        // z-pass：z_call 与 .call 同载荷，类型同推导（pass 展开前类型已定）。
+        .call, .call_always_tail, .call_never_tail, .call_never_inline, .@"z_call" => {
             const callee_ty = air.typeOf(datas[@intFromEnum(inst)].pl_op.operand, ip);
             return .fromInterned(ip.funcTypeReturnType(callee_ty.toIntern()));
         },
+
+        // z-pass：z_task_ty 从不落盘（Sema 直接返回类型值），此 arm 不可达。
+        .z_task_ty => unreachable,
 
         .slice_elem_val, .ptr_elem_val, .array_elem_val => {
             const ptr_ty = air.typeOf(datas[@intFromEnum(inst)].bin_op.lhs, ip);
@@ -1858,6 +1899,11 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
         .intcast_safe,
         .int_from_float_safe,
         .int_from_float_optimized_safe,
+        // z-pass：有副作用标记恒 lowering（调用/分配/状态变更；pass 在 Legalize 前已展开）。
+        .@"z_call",
+        .z_spawn,
+        .z_resume,
+        .z_cancel,
         => true,
 
         .add,
@@ -2003,6 +2049,10 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
         .work_item_id,
         .work_group_size,
         .work_group_id,
+        // z-pass：纯值标记（未用则可免 lowering）。
+        .z_yield,
+        .z_task,
+        .z_task_ty,
         => false,
 
         .is_non_null_ptr, .is_null_ptr, .is_non_err_ptr, .is_err_ptr => air.typeOf(data.un_op, ip).isVolatilePtrIp(ip),

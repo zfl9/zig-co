@@ -837,7 +837,8 @@ fn builtinCall(astrl: *AstRlAnnotate, block: ?*Block, ri: ResultInfo, node: Ast.
         if (expected != args.len) return false;
     }
     switch (info.tag) {
-        .import => return false,
+        // z-pass：@Task() 类型标记（0 参，无 result location 语义）。
+        .import, .Task => return false,
         // z-pass 原语标记：参数均为普通表达式（无 result location 语义）。
         .cancel, .@"resume", .spawn, .task, .yield => {
             for (args) |arg_node| {

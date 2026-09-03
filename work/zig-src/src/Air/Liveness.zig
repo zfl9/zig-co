@@ -483,7 +483,32 @@ pub fn categorizeOperand(
             return .none;
         },
 
-        .call, .call_always_tail, .call_never_tail, .call_never_inline => {
+        // z-pass：z_call 与 .call 载荷布局相同；其余标记按各自数据形态处理
+        // （pass 在 Liveness 前已展开，此处仅防御性正确）。
+        // z_task_ty 从不落盘（Sema 直接返回类型值），此 arm 恒不可达。
+        .z_yield, .z_task, .z_task_ty => {
+            const o = air_datas[@intFromEnum(inst)].ty_op;
+            if (o.operand == operand_ref) return matchOperandSmallIndex(l, inst, 0, .none);
+            return .none;
+        },
+
+        .z_resume, .z_cancel => {
+            const ty_pl = air_datas[@intFromEnum(inst)].ty_pl;
+            const extra = air.extraData(Air.Bin, ty_pl.payload).data;
+            if (extra.lhs == operand_ref) return matchOperandSmallIndex(l, inst, 0, .none);
+            if (extra.rhs == operand_ref) return matchOperandSmallIndex(l, inst, 1, .none);
+            return .none;
+        },
+
+        .z_spawn => {
+            const ty_pl = air_datas[@intFromEnum(inst)].ty_pl;
+            const extra = air.extraData(Air.ZSpawn, ty_pl.payload).data;
+            if (extra.allocator == operand_ref) return matchOperandSmallIndex(l, inst, 0, .none);
+            if (extra.call == operand_ref) return matchOperandSmallIndex(l, inst, 1, .none);
+            return .none;
+        },
+
+        .call, .call_always_tail, .call_never_tail, .call_never_inline, .@"z_call" => {
             const inst_data = air_datas[@intFromEnum(inst)].pl_op;
             const callee = inst_data.operand;
             const extra = air.extraData(Air.Call, inst_data.payload);
@@ -660,7 +685,7 @@ pub fn categorizeOperand(
                             if (br.block_inst != inst)
                                 return .complex;
                         },
-                        .call => {}, // Calls a noreturn function
+                        .call, .@"z_call" => {}, // Calls a noreturn function
                         else => return .complex,
                     }
                 }
@@ -1107,7 +1132,24 @@ fn analyzeInst(
             return analyzeOperands(a, pass, data, inst, .{ prefetch.ptr, .none, .none });
         },
 
-        .call, .call_always_tail, .call_never_tail, .call_never_inline => {
+        .z_yield, .z_task, .z_task_ty => {
+            const o = inst_datas[@intFromEnum(inst)].ty_op;
+            return analyzeOperands(a, pass, data, inst, .{ o.operand, .none, .none });
+        },
+
+        .z_resume, .z_cancel => {
+            const ty_pl = inst_datas[@intFromEnum(inst)].ty_pl;
+            const extra = a.air.extraData(Air.Bin, ty_pl.payload).data;
+            return analyzeOperands(a, pass, data, inst, .{ extra.lhs, extra.rhs, .none });
+        },
+
+        .z_spawn => {
+            const ty_pl = inst_datas[@intFromEnum(inst)].ty_pl;
+            const extra = a.air.extraData(Air.ZSpawn, ty_pl.payload).data;
+            return analyzeOperands(a, pass, data, inst, .{ extra.allocator, extra.call, .none });
+        },
+
+        .call, .call_always_tail, .call_never_tail, .call_never_inline, .@"z_call" => {
             const inst_data = inst_datas[@intFromEnum(inst)].pl_op;
             const callee = inst_data.operand;
             const extra = a.air.extraData(Air.Call, inst_data.payload);

@@ -425,6 +425,7 @@ const Writer = struct {
             .field_call => try self.writeCall(stream, inst, .field),
             // z-pass：z_call 复用 Call 载荷，按直接调用打印。
             .@"z_call" => try self.writeCall(stream, inst, .direct),
+            .z_task_ty, .z_resume_arg_ty => try self.writeUnNode(stream, inst),
             .z_resume, .z_cancel => try self.writePlNodeBin(stream, inst),
             .z_yield, .z_task => try self.writeUnNode(stream, inst),
             .z_spawn => try self.writeZSpawn(stream, inst),

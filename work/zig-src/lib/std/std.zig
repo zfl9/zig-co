@@ -105,6 +105,8 @@ pub const unicode = @import("unicode.zig");
 pub const valgrind = @import("valgrind.zig");
 pub const wasm = @import("wasm.zig");
 pub const zig = @import("zig.zig");
+/// z 协程任务头模板（Sema 合成 `@Task()` 用；见 `ztask.zig`）。
+pub const ztask = @import("ztask.zig");
 pub const zip = @import("zip.zig");
 pub const zon = @import("zon.zig");
 pub const start = @import("start.zig");

@@ -2418,6 +2418,14 @@ pub fn fnCallingConvention(ty: Type, zcu: *const Zcu) std.builtin.CallingConvent
     return zcu.intern_pool.indexToKey(ty.toIntern()).func_type.cc;
 }
 
+/// z-pass：函数类型是否为 z_fn（actor 语义，须经 z_lower lowering 后调用）。
+/// Asserts the type is a function (unwrap one pointer level beforehand if needed).
+pub fn isZFn(ty: Type, zcu: *const Zcu) bool {
+    // z-pass：非 fn 类型恒 false（InternPool key 为 union，无 tag 检查会读错字段）。
+    if (ty.zigTypeTag(zcu) != .@"fn") return false;
+    return zcu.intern_pool.indexToKey(ty.toIntern()).func_type.is_z_fn;
+}
+
 pub fn isValidParamType(self: Type, zcu: *const Zcu) bool {
     if (self.toIntern() == .generic_poison_type) return true;
     return switch (self.zigTypeTag(zcu)) {

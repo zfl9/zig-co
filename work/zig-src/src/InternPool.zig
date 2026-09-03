@@ -2211,6 +2211,8 @@ pub const Key = union(enum) {
         is_var_args: bool,
         is_generic: bool,
         is_noinline: bool,
+        /// z-pass：协程函数（actor ABI 由 z_lower pass 处理；禁与普通 fn 类型互换调）。
+        is_z_fn: bool,
 
         pub fn paramIsComptime(self: @This(), i: u5) bool {
             assert(i < self.param_types.len);
@@ -2230,6 +2232,7 @@ pub const Key = union(enum) {
                 a.is_var_args == b.is_var_args and
                 a.is_generic == b.is_generic and
                 a.is_noinline == b.is_noinline and
+                a.is_z_fn == b.is_z_fn and
                 std.meta.eql(a.cc, b.cc);
         }
 
@@ -2244,6 +2247,7 @@ pub const Key = union(enum) {
             std.hash.autoHash(hasher, self.is_var_args);
             std.hash.autoHash(hasher, self.is_generic);
             std.hash.autoHash(hasher, self.is_noinline);
+            std.hash.autoHash(hasher, self.is_z_fn);
         }
     };
 
@@ -6066,7 +6070,8 @@ pub const Tag = enum(u8) {
             has_comptime_bits: bool,
             has_noalias_bits: bool,
             is_noinline: bool,
-            _: u9 = 0,
+            is_z_fn: bool,
+            _: u8 = 0,
         };
     };
 
@@ -7522,6 +7527,7 @@ fn extraFuncType(tid: Zcu.PerThread.Id, extra: Local.Extra, extra_index: u32) Ke
         .is_var_args = type_function.data.flags.is_var_args,
         .is_noinline = type_function.data.flags.is_noinline,
         .is_generic = type_function.data.flags.is_generic,
+        .is_z_fn = type_function.data.flags.is_z_fn,
     };
 }
 
@@ -9130,6 +9136,7 @@ pub const GetFuncTypeKey = struct {
     is_var_args: bool = false,
     is_generic: bool = false,
     is_noinline: bool = false,
+    is_z_fn: bool = false,
     section_is_generic: bool = false,
     addrspace_is_generic: bool = false,
 };
@@ -9170,6 +9177,7 @@ pub fn getFuncType(
             .has_noalias_bits = key.noalias_bits != 0,
             .is_generic = key.is_generic,
             .is_noinline = key.is_noinline,
+            .is_z_fn = key.is_z_fn,
         },
     });
 
@@ -9348,6 +9356,7 @@ pub const GetFuncDeclIesKey = struct {
     is_var_args: bool,
     is_generic: bool,
     is_noinline: bool,
+    is_z_fn: bool,
     zir_body_inst: TrackedInst.Index,
     lbrace_line: u32,
     rbrace_line: u32,
@@ -9431,6 +9440,7 @@ pub fn getFuncDeclIes(
             .has_noalias_bits = key.noalias_bits != 0,
             .is_generic = key.is_generic,
             .is_noinline = key.is_noinline,
+            .is_z_fn = key.is_z_fn,
         },
     });
     if (key.comptime_bits != 0) extra.appendAssumeCapacity(.{key.comptime_bits});
@@ -9585,6 +9595,8 @@ pub fn getFuncInstance(
         .noalias_bits = arg.noalias_bits,
         .cc = generic_owner_ty.cc,
         .is_noinline = arg.is_noinline,
+        // z-pass：实例化透传 z_fn（泛型 z_fn 的每个单态保持 actor 语义）。
+        .is_z_fn = generic_owner_ty.is_z_fn,
     });
 
     const local = ip.getLocal(tid);
@@ -9727,6 +9739,8 @@ pub fn getFuncInstanceIes(
             .has_noalias_bits = arg.noalias_bits != 0,
             .is_generic = false,
             .is_noinline = arg.is_noinline,
+            // z-pass：实例化透传 z_fn（含 IES 路径）。
+            .is_z_fn = generic_owner_ty.is_z_fn,
         },
     });
     // no comptime_bits because has_comptime_bits is false
