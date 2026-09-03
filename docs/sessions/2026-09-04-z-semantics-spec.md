@@ -121,8 +121,14 @@ Frame(f) = {
 ### 5.5 @cancel(t, arg)
 1. `t.meta.canceling = true`（若已 true → 幂等直接返回）
 2. 同 @resume 路径（store .resuming + 调 actor 下潜）
-3. leaf 醒来观察 canceling → 自行清理后 return（或 z_call 返回处 pass 插入强制检查触发回卷，defer 链执行）
-4. 终局 → state = .canceled（与 .done 互斥）
+3. **取消是协作式，leaf 两种感知方式**：
+   - **`@task() -> *@Task()`**（内置 fn，拿当前 task 指针）→ 检查 `task.canceling` 状态
+   - **resume_arg 携带取消信号**（用户框架约定：cancel 时传的 arg 就是强取消信号）——
+     推荐：leaf 代码只需 `switch (@yield()) { .fd_readable => ..., .timeout => ..., .cancel => ... }`，
+     无需单独 `if (@task().canceling)` 检查（代码更干净）
+4. 回卷：z_call 的 .done case 强制检查 canceling → 逐级 return .done（defer 链执行），
+   frame.result 不 store/不读（undef），无泄漏（见 §5.2 用户责任条款）
+5. 终局 → state = .canceled（与 .done 互斥）
 
 ### 5.6 state 流转总图
 ```
@@ -153,3 +159,8 @@ Frame(f) = {
   - 收益：actor 入口 dispatch **无首入分支**（恒 indirect_jump）；z_call 目标编译期静态
     确定 → callee 的 &start 直接写入子帧 pc（编译期常量）
   - 类型：usize（label 地址）
+- **2026-09-04 R2（z_call 展开 + cancel 回卷，对照 ztask z_call 宏）**：
+  - 子帧 init 在 label 前（重入不重初始化）；.done case 先 cancel 检查再读 result
+  - Zig 无析构：子帧无需 RAII 清理（callee 自身 defer 负责）；唯一泄漏风险 = result
+  - 用户责任条款：leaf cancel 分支不得返回需析构 result（见 §5.2）
+  - leaf 取消感知双通道：@task().canceling 检查 或 resume_arg 携带取消信号（推荐，代码更干净）
