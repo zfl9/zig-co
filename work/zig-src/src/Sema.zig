@@ -131,6 +131,17 @@ z_call_count: u32 = 0,
 /// created, for rejecting locals used across a suspend point (for variables
 /// that are *not* spilled into the frame, e.g. inferred-type locals).
 z_alloc_seq: std.AutoHashMapUnmanaged(Air.Inst.Ref, u32) = .empty,
+/// locals 按需 spill: probe pass only — stack alloc AIR inst -> ZIR inst,
+/// registered at the same three z_alloc_seq.put sites (zirAlloc/zirAllocMut/
+/// zirAllocInferred) while pending. Cross-segment hits backtrack to the
+/// alloc AIR inst (zChainStackLocalRoot) and need the ZIR inst to record
+/// into the cross-segment set (ZIR keys are shared across passes).
+z_probe_alloc_air_to_zir: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+/// locals 按需 spill iterative: probe's pseudo frame-slot ptrs for the
+/// current cross set (incrementally grown). Hit in zNotePromotedResolve /
+/// zCheckCrossSegmentUse so dependents are registered and replayed during
+/// probe, allowing transitive closure to be discovered.
+z_probe_frame_slot_ptrs: std.AutoHashMapUnmanaged(Air.Inst.Ref, void) = .empty,
 /// z_fn: AIR instruction -> segment where it was defined (z_yield_seq at def).
 /// Rejects plain (non-promoted, non-frame) values used across a suspend
 /// point (坑 48: `const a = helper(); @yield(); use(a)` crashed x86_64
@@ -1229,6 +1240,8 @@ pub fn deinit(sema: *Sema) void {
     sema.z_yield_jumps.deinit(gpa);
     sema.z_cancel_jumps.deinit(gpa);
     sema.z_alloc_seq.deinit(gpa);
+    sema.z_probe_alloc_air_to_zir.deinit(gpa);
+    sema.z_probe_frame_slot_ptrs.deinit(gpa);
     sema.z_inst_seq.deinit(gpa);
     sema.z_local_ptrs.deinit(gpa);
     sema.z_frame_slot_ptrs.deinit(gpa);
@@ -2216,11 +2229,14 @@ fn zProbeRecordConstTy(sema: *Sema, zinst: Zir.Inst.Index, ty: Type) CompileErro
     try gop.value_ptr.put(sema.gpa, @intFromEnum(zinst), ty.toIntern());
 }
 
-fn zProbeAppendLocal(sema: *Sema, ty: InternPool.Index) CompileError!void {
+fn zProbeAppendLocal(sema: *Sema, ty: InternPool.Index, zinst: u32) CompileError!void {
     const zcu = sema.pt.zcu;
     const gop = try zcu.z_fn_probe_locals.getOrPut(sema.gpa, @intFromEnum(sema.func_index));
     if (!gop.found_existing) gop.value_ptr.* = .empty;
     try gop.value_ptr.append(sema.gpa, ty);
+    const gop2 = try zcu.z_fn_probe_local_zinsts.getOrPut(sema.gpa, @intFromEnum(sema.func_index));
+    if (!gop2.found_existing) gop2.value_ptr.* = .empty;
+    try gop2.value_ptr.append(sema.gpa, zinst);
 }
 
 fn zProbeInferredSlot(sema: *Sema, alloc_zinst: u32) ?u32 {
@@ -3958,7 +3974,25 @@ fn zRegisterFrameLoadReload(sema: *Sema, inst: Zir.Inst.Index, ptr: Air.Inst.Ref
 /// 注意：框架层豁免由 zReloadZCallResults（载荷）/帧槽 prologue 派生承载，
 /// 与依赖表登记（zRegisterDependent）共同构成"有恢复机制"的闭包。
 fn zCheckCrossSegmentUse(sema: *Sema, zir_inst: Zir.Inst.Index, air_inst: Air.Inst.Ref) CompileError!?Air.Inst.Ref {
-    if (!sema.func_is_z_fn or sema.z_yield_seq == 0 or sema.z_reanalyzing) return null;
+    if (sema.z_reanalyzing) {
+        if (sema.func_is_z_fn and sema.z_yield_seq != 0 and sema.pt.zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index))) {
+            const ai2 = air_inst.toIndex() orelse return null;
+            if (sema.z_inst_seq.get(ai2)) |def_seq| {
+                if (def_seq < sema.z_yield_seq) {
+                    if (sema.zChainStackLocalRoot(ai2)) |alloc_ai| {
+                        if (sema.z_probe_alloc_air_to_zir.get(alloc_ai)) |alloc_zir| {
+                            const zcu_p = sema.pt.zcu;
+                            const gop = try zcu_p.z_fn_probe_cross_locals.getOrPut(sema.gpa, @intFromEnum(sema.func_index));
+                            if (!gop.found_existing) gop.value_ptr.* = .empty;
+                            try gop.value_ptr.put(sema.gpa, alloc_zir, {});
+                        }
+                    }
+                }
+            }
+        }
+        return null;
+    }
+    if (!sema.func_is_z_fn or sema.z_yield_seq == 0) return null;
     // 有重载承载的 ZIR 引用（帧槽 load / ref-copy）放行：其 inst_map 值虽
     // def 于旧段，但每个边界 zReloadZCallResults 会现发新链覆盖——下游
     // 引用最终落在段内活值上（ref-copy 现场 AstGen 对 `p.f` lvalue 基础
@@ -3968,12 +4002,13 @@ fn zCheckCrossSegmentUse(sema: *Sema, zir_inst: Zir.Inst.Index, air_inst: Air.In
     const ai = air_inst.toIndex() orelse return null;
     const tag = sema.air_instructions.items(.tag)[@intFromEnum(ai)];
     if (tag == .arg) return null;
-    if (std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, air_inst) != null) return null;
+    if (std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, air_inst) != null or sema.z_probe_frame_slot_ptrs.contains(air_inst)) return null;
     const is_frame_load = blk: {
         const operand = if (tag == .load) sema.air_instructions.items(.data)[@intFromEnum(ai)].ty_op.operand else null;
         break :blk operand != null and
             (std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, operand.?) != null or
-            sema.z_frame_slot_ptrs.contains(operand.?));
+            sema.z_frame_slot_ptrs.contains(operand.?) or
+            sema.z_probe_frame_slot_ptrs.contains(operand.?));
     };
     // V83: 帧槽 load 的纯读派生链豁免——elem_val/field_val/array_elem_val 等
     // 从帧槽 load 派生的值（如 `a[0]` 的 elem_val(load(slot_a))）跨段时
@@ -3996,7 +4031,8 @@ fn zCheckCrossSegmentUse(sema: *Sema, zir_inst: Zir.Inst.Index, air_inst: Air.In
         if (otag != .load) break :blk false;
         const op = sema.air_instructions.items(.data)[@intFromEnum(oi)].ty_op.operand;
         break :blk (std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, op) != null or
-            sema.z_frame_slot_ptrs.contains(op));
+            sema.z_frame_slot_ptrs.contains(op) or
+            sema.z_probe_frame_slot_ptrs.contains(op));
     };
     if (is_frame_load or is_frame_derived) return null;
     if (sema.zCallCurContains(air_inst)) return null;
@@ -4008,6 +4044,16 @@ fn zCheckCrossSegmentUse(sema: *Sema, zir_inst: Zir.Inst.Index, air_inst: Air.In
     }
     if (sema.z_inst_seq.get(ai)) |def_seq| {
         if (def_seq < sema.z_yield_seq) {
+            if (sema.pt.zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index))) {
+                if (sema.zChainStackLocalRoot(ai)) |alloc_ai| {
+                    if (sema.z_probe_alloc_air_to_zir.get(alloc_ai)) |alloc_zir| {
+                        const zcu_p = sema.pt.zcu;
+                        const gop = try zcu_p.z_fn_probe_cross_locals.getOrPut(sema.gpa, @intFromEnum(sema.func_index));
+                        if (!gop.found_existing) gop.value_ptr.* = .empty;
+                        try gop.value_ptr.put(sema.gpa, alloc_zir, {});
+                    }
+                }
+            }
             if (tag == .block) {
                 // V75: AIR tag .block 的跨段引用分三类——
                 // a) ZIR 是 .block 且为 const 快照目标：已提升在开头放行；
@@ -4093,7 +4139,8 @@ fn zNotePromotedResolve(sema: *Sema, air_inst: Air.Inst.Ref) void {
     // 承载），登记 → 重放段重分析 resolveInst(alloc) 拿 zRedriveLocals 覆盖后
     // 的新指针（bug#1 根治：&i 跨挂起不再读入口段残留值）。
     if (std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, air_inst) != null or
-        sema.z_frame_slot_ptrs.contains(air_inst))
+        sema.z_frame_slot_ptrs.contains(air_inst) or
+        sema.z_probe_frame_slot_ptrs.contains(air_inst))
     {
         sema.z_resolve_hit_count += 1;
         return;
@@ -5009,7 +5056,8 @@ fn zChainStackLocalRoot(sema: *Sema, ai0: Air.Inst.Index) ?Air.Inst.Index {
     var depth: u32 = 0;
     while (depth < 16) : (depth += 1) {
         if (std.mem.indexOfScalar(Air.Inst.Ref, sema.z_local_ptrs.items, cur) != null or
-            sema.z_frame_slot_ptrs.contains(cur)) return null;
+            sema.z_frame_slot_ptrs.contains(cur) or
+            sema.z_probe_frame_slot_ptrs.contains(cur)) return null;
         const ai = cur.toIndex() orelse return null;
         switch (tags[@intFromEnum(ai)]) {
             .alloc, .inferred_alloc => return ai,
@@ -5389,20 +5437,24 @@ fn zReanalyzeDependents(sema: *Sema, block: *Block) CompileError!void {
         // 目标）；复合赋值（+=）等中间读的新鲜化是正确行为——其回写经常量
         // 折叠后 AIR 无数据边（store rhs 直变常量），BFS 无法区分下游性，
         // 故先按 ZIR validate_const 目标集合过滤再判脏。
-        const is_const_snapshot = sema.zIsConstSnapshotTarget(dep.inst);
-        if (is_const_snapshot) {
-            if (sema.z_call_result_reloads.getPtr(dep.inst)) |rl| {
-                // V67: 已提升的快照读由帧槽 + 边界 reload 接管（臂钩子短路
-                // 返回本段新鲜槽 load 值），不适用代际脏检查——快照语义已由
-                // 值入槽保证。
-                _ = rl;
-            } else if (try sema.zDependentSnapshotDirtyFull(dep.inst)) {
-                // V70: dep 守卫升级 Full 版——transform 形态（try/intcast/
-                // bitcast/optional_payload 等）的 const 快照读不再无条件
-                // 放行；配合 ZSegRange 进行中哨兵（框架回写排除），无写
-                // 的 z_call 结果槽照常放行，有用户写则拒绝（tests-bug
-                // 四个 9009 关账）。
-                try sema.zSnapshotViolationFail(block, dep.inst);
+        // Probe (iterative spill) 跳过快照脏检查：探测趟的 z_call_result_reloads 未建（promotions 未就绪），
+        // 误把已提升的快照判为脏（23 误拒根因）。Probe 只求传染闭包，不求快照语义。
+        if (!sema.pt.zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index))) {
+            const is_const_snapshot = sema.zIsConstSnapshotTarget(dep.inst);
+            if (is_const_snapshot) {
+                if (sema.z_call_result_reloads.getPtr(dep.inst)) |rl| {
+                    // V67: 已提升的快照读由帧槽 + 边界 reload 接管（臂钩子短路
+                    // 返回本段新鲜槽 load 值），不适用代际脏检查——快照语义已由
+                    // 值入槽保证。
+                    _ = rl;
+                } else if (try sema.zDependentSnapshotDirtyFull(dep.inst)) {
+                    // V70: dep 守卫升级 Full 版——transform 形态（try/intcast/
+                    // bitcast/optional_payload 等）的 const 快照读不再无条件
+                    // 放行；配合 ZSegRange 进行中哨兵（框架回写排除），无写
+                    // 的 z_call 结果槽照常放行，有用户写则拒绝（tests-bug
+                    // 四个 9009 关账）。
+                    try sema.zSnapshotViolationFail(block, dep.inst);
+                }
             }
         }
         sema.analyzeBodyInner(block, &.{dep.inst}) catch |err| switch (err) {
@@ -7746,16 +7798,20 @@ fn zirAlloc(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
         const zcu = sema.pt.zcu;
         const pending = zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index));
         if (!pending) {
-            if (sema.z_local_count >= sema.z_local_ptrs.items.len) {
-                const new_ptr = try sema.zDeriveLocalPtr(block, ty_src, @intCast(sema.z_local_count));
-                try sema.z_local_ptrs.append(sema.gpa, new_ptr);
+            const cross_entry = zcu.z_fn_probe_cross_locals.get(@intFromEnum(sema.func_index));
+            const should_spill = if (cross_entry) |cross| cross.contains(@intFromEnum(inst)) else true;
+            if (should_spill) {
+                if (sema.z_local_count >= sema.z_local_ptrs.items.len) {
+                    const new_ptr = try sema.zDeriveLocalPtr(block, ty_src, @intCast(sema.z_local_count));
+                    try sema.z_local_ptrs.append(sema.gpa, new_ptr);
+                }
+                const slot_ptr = sema.z_local_ptrs.items[sema.z_local_count];
+                sema.z_local_count += 1;
+                try sema.z_local_insts.append(sema.gpa, inst);
+                return slot_ptr;
             }
-            const slot_ptr = sema.z_local_ptrs.items[sema.z_local_count];
-            sema.z_local_count += 1;
-            try sema.z_local_insts.append(sema.gpa, inst);
-            return slot_ptr;
         } else {
-            try sema.zProbeAppendLocal(var_ty.toIntern());
+            try sema.zProbeAppendLocal(var_ty.toIntern(), @intFromEnum(inst));
             // pending 时不入 z_local_insts（避免 zLocalSlotOf 误判为帧槽，store 仍走栈）
             sema.z_local_count += 1;
             try sema.zProbeRecordAllocTy(@intFromEnum(inst), var_ty.toIntern());
@@ -7765,7 +7821,17 @@ fn zirAlloc(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     const ptr_inst = ptr.toIndex().?;
     try sema.maybe_comptime_allocs.put(sema.gpa, ptr_inst, .{ .runtime_index = block.runtime_index });
     try sema.base_allocs.put(sema.gpa, ptr_inst, ptr_inst);
-    if (sema.func_is_z_fn) try sema.z_alloc_seq.put(sema.gpa, ptr, sema.z_yield_seq);
+    if (sema.func_is_z_fn) {
+        try sema.z_alloc_seq.put(sema.gpa, ptr, sema.z_yield_seq);
+        if (sema.pt.zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index))) {
+            try sema.z_probe_alloc_air_to_zir.put(sema.gpa, ptr_inst, @intFromEnum(inst));
+            if (sema.pt.zcu.z_fn_probe_cross_locals.get(@intFromEnum(sema.func_index))) |cross| {
+                if (cross.contains(@intFromEnum(inst))) {
+                    try sema.z_probe_frame_slot_ptrs.put(sema.gpa, ptr, {});
+                }
+            }
+        }
+    }
     return ptr;
 }
 
@@ -7801,22 +7867,36 @@ fn zirAllocMut(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
         const zcu = sema.pt.zcu;
         const pending = zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index));
         if (!pending) {
-            if (sema.z_local_count >= sema.z_local_ptrs.items.len) {
-                const new_ptr = try sema.zDeriveLocalPtr(block, ty_src, @intCast(sema.z_local_count));
-                try sema.z_local_ptrs.append(sema.gpa, new_ptr);
+            const cross_entry = zcu.z_fn_probe_cross_locals.get(@intFromEnum(sema.func_index));
+            const should_spill = if (cross_entry) |cross| cross.contains(@intFromEnum(inst)) else true;
+            if (should_spill) {
+                if (sema.z_local_count >= sema.z_local_ptrs.items.len) {
+                    const new_ptr = try sema.zDeriveLocalPtr(block, ty_src, @intCast(sema.z_local_count));
+                    try sema.z_local_ptrs.append(sema.gpa, new_ptr);
+                }
+                const slot_ptr = sema.z_local_ptrs.items[sema.z_local_count];
+                sema.z_local_count += 1;
+                try sema.z_local_insts.append(sema.gpa, inst);
+                return slot_ptr;
             }
-            const slot_ptr = sema.z_local_ptrs.items[sema.z_local_count];
-            sema.z_local_count += 1;
-            try sema.z_local_insts.append(sema.gpa, inst);
-            return slot_ptr;
         } else {
-            try sema.zProbeAppendLocal(var_ty.toIntern());
+            try sema.zProbeAppendLocal(var_ty.toIntern(), @intFromEnum(inst));
             sema.z_local_count += 1;
             try sema.zProbeRecordAllocTy(@intFromEnum(inst), var_ty.toIntern());
         }
     }
     const ptr = try block.addTy(.alloc, ptr_type);
-    if (sema.func_is_z_fn) try sema.z_alloc_seq.put(sema.gpa, ptr, sema.z_yield_seq);
+    if (sema.func_is_z_fn) {
+        try sema.z_alloc_seq.put(sema.gpa, ptr, sema.z_yield_seq);
+        if (sema.pt.zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index))) {
+            try sema.z_probe_alloc_air_to_zir.put(sema.gpa, ptr.toIndex().?, @intFromEnum(inst));
+            if (sema.pt.zcu.z_fn_probe_cross_locals.get(@intFromEnum(sema.func_index))) |cross| {
+                if (cross.contains(@intFromEnum(inst))) {
+                    try sema.z_probe_frame_slot_ptrs.put(sema.gpa, ptr, {});
+                }
+            }
+        }
+    }
     return ptr;
 }
 
@@ -7875,7 +7955,17 @@ fn zirAllocInferred(
         try sema.maybe_comptime_allocs.put(gpa, result_index, .{ .runtime_index = block.runtime_index });
         try sema.base_allocs.put(sema.gpa, result_index, result_index);
     }
-    if (sema.func_is_z_fn) try sema.z_alloc_seq.put(gpa, result_index.toRef(), sema.z_yield_seq);
+    if (sema.func_is_z_fn) {
+        try sema.z_alloc_seq.put(gpa, result_index.toRef(), sema.z_yield_seq);
+        if (sema.pt.zcu.z_fn_frame_pending.contains(@intFromEnum(sema.func_index))) {
+            try sema.z_probe_alloc_air_to_zir.put(gpa, result_index, @intFromEnum(inst));
+            if (sema.pt.zcu.z_fn_probe_cross_locals.get(@intFromEnum(sema.func_index))) |cross| {
+                if (cross.contains(@intFromEnum(inst))) {
+                    try sema.z_probe_frame_slot_ptrs.put(sema.gpa, result_index.toRef(), {});
+                }
+            }
+        }
+    }
     return result_index.toRef();
 }
 
@@ -7990,7 +8080,7 @@ fn zirResolveInferredAlloc(sema: *Sema, block: *Block, inst: Zir.Inst.Index) Com
                 const zcu2 = sema.pt.zcu;
                 const locals_list = zcu2.z_fn_probe_locals.getPtr(@intFromEnum(sema.func_index));
                 const slot: u32 = if (locals_list) |ll| @intCast(ll.items.len) else 0;
-                try sema.zProbeAppendLocal(final_elem_ty.toIntern());
+                try sema.zProbeAppendLocal(final_elem_ty.toIntern(), @intFromEnum(alloc_zir.?));
                 try sema.zProbeRecordInferred(@intFromEnum(alloc_zir.?), slot);
                 try sema.zProbeRecordAllocTy(@intFromEnum(alloc_zir.?), final_elem_ty.toIntern());
             }
@@ -11135,10 +11225,22 @@ fn zSpawnInstantiateGenericZFn(
     }
     // 清除该实例可能的残留探测数据（首次实例化无；重复实例化同 func 安全）
     if (zcu.z_fn_probe_locals.getPtr(@intFromEnum(func_instance))) |pl| pl.clearRetainingCapacity();
+    if (zcu.z_fn_probe_local_zinsts.getPtr(@intFromEnum(func_instance))) |pz| pz.clearRetainingCapacity();
+    if (zcu.z_fn_probe_cross_locals.getPtr(@intFromEnum(func_instance))) |pc| pc.clearRetainingCapacity();
     if (zcu.z_fn_probe_inferred.getPtr(@intFromEnum(func_instance))) |pm| pm.clearRetainingCapacity();
     if (zcu.z_fn_probe_alloc_tys.getPtr(@intFromEnum(func_instance))) |am| am.clearRetainingCapacity();
     if (zcu.z_fn_probe_const_tys.getPtr(@intFromEnum(func_instance))) |cm| cm.clearRetainingCapacity();
-    try zProbeGenericZFnInstance(
+    var giter: u32 = 0;
+    while (giter < 5) : (giter += 1) {
+        const cross_before = if (zcu.z_fn_probe_cross_locals.get(@intFromEnum(func_instance))) |c| c.count() else 0;
+        if (giter != 0) {
+            if (zcu.z_fn_probe_locals.getPtr(@intFromEnum(func_instance))) |pl| pl.clearRetainingCapacity();
+            if (zcu.z_fn_probe_local_zinsts.getPtr(@intFromEnum(func_instance))) |pz| pz.clearRetainingCapacity();
+            if (zcu.z_fn_probe_inferred.getPtr(@intFromEnum(func_instance))) |pm| pm.clearRetainingCapacity();
+            if (zcu.z_fn_probe_alloc_tys.getPtr(@intFromEnum(func_instance))) |am| am.clearRetainingCapacity();
+            if (zcu.z_fn_probe_const_tys.getPtr(@intFromEnum(func_instance))) |cm| cm.clearRetainingCapacity();
+        }
+        try zProbeGenericZFnInstance(
         sema,
         &synth_block,
         func_instance,
@@ -11148,18 +11250,41 @@ fn zSpawnInstantiateGenericZFn(
         user_param_tys,
         z_user_ret_ty_final,
         comptime_binds.items,
-    );
+        );
+            const cross_after = if (zcu.z_fn_probe_cross_locals.get(@intFromEnum(func_instance))) |c| c.count() else 0;
+            if (cross_after == cross_before) break;
+        }
     // ── 真帧：探测收集（Zcu z_fn_probe_locals，func_instance 键）过滤后重建 ──
     const probe_locals_entry = zcu.z_fn_probe_locals.get(@intFromEnum(func_instance));
     const probe_local_tys = if (probe_locals_entry) |pl| pl.items else &[_]InternPool.Index{};
+    const probe_zinsts_entry = zcu.z_fn_probe_local_zinsts.get(@intFromEnum(func_instance));
+    const probe_local_zinsts = if (probe_zinsts_entry) |pz| pz.items else &[_]u32{};
+    const cross_entry_g = zcu.z_fn_probe_cross_locals.get(@intFromEnum(func_instance));
     var filtered_locals = std.ArrayListUnmanaged(InternPool.Index).empty;
     defer filtered_locals.deinit(gpa);
-    for (probe_local_tys) |ty| {
+    var slot_map_g: std.AutoHashMapUnmanaged(u32, u32) = .empty;
+    defer slot_map_g.deinit(gpa);
+    for (probe_local_tys, 0..) |ty, gi| {
         const t = Type.fromInterned(ty);
         if (t.isGenericPoison()) continue;
         if (t.comptimeOnlySema(pt) catch false) continue;
         if (!t.hasRuntimeBits(zcu)) continue;
+        if (cross_entry_g) |cross| {
+            const zi = if (gi < probe_local_zinsts.len) probe_local_zinsts[gi] else continue;
+            if (!cross.contains(zi)) continue;
+        }
+        try slot_map_g.put(gpa, @intCast(gi), @intCast(filtered_locals.items.len));
         try filtered_locals.append(gpa, ty);
+    }
+    if (zcu.z_fn_probe_inferred.getPtr(@intFromEnum(func_instance))) |pm| {
+        var it = pm.iterator();
+        while (it.next()) |entry| {
+            if (slot_map_g.get(entry.value_ptr.*)) |new_slot| {
+                entry.value_ptr.* = new_slot;
+            } else {
+                _ = pm.remove(entry.key_ptr.*);
+            }
+        }
     }
     // 重 scan promotions（探测表已填 → 快照链类型查 Air-concrete 真相）
     const promotions = try scanZCallPromotions(sema, &synth_block, tpl_body_inst, @intFromEnum(func_instance));

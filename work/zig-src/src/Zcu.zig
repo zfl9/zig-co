@@ -100,6 +100,14 @@ z_fn_probe_alloc_tys: std.AutoHashMapUnmanaged(u32, std.AutoHashMapUnmanaged(u32
 /// scanZCallPromotions' plain-call segment consults this table for the
 /// candidate's real type instead of guessing it from ZIR statically.
 z_fn_probe_const_tys: std.AutoHashMapUnmanaged(u32, std.AutoHashMapUnmanaged(u32, InternPool.Index)) = .empty,
+/// C2 (locals on-demand spill, 2026-09-03): func_index -> ZIR insts of
+/// explicit allocs, in same order as z_fn_probe_locals (for filtering).
+/// Probe writes in analysis order; frame building filters by cross set.
+z_fn_probe_local_zinsts: std.AutoHashMapUnmanaged(u32, std.ArrayListUnmanaged(u32)) = .empty,
+/// C2 (locals on-demand spill): func_index -> {ZIR alloc inst -> {}}
+/// cross-segment required set, built iteratively via probe's
+/// zCheckCrossSegmentUse hits (including transitive via pseudo-frame replay).
+z_fn_probe_cross_locals: std.AutoHashMapUnmanaged(u32, std.AutoHashMapUnmanaged(u32, void)) = .empty,
 /// func_tracked -> promoted z_call result types (M2: 存于 frame.locals 的
 /// 尾部追加槽 l{n_locals+j}；原独立 z_results 槽已并入 locals).
 /// Set at declaration analysis, consumed by buildZFnFrameType.
@@ -2892,6 +2900,16 @@ pub fn deinit(zcu: *Zcu) void {
             while (it.next()) |entry| entry.value_ptr.deinit(gpa);
         }
         zcu.z_fn_probe_const_tys.deinit(gpa);
+        {
+            var it = zcu.z_fn_probe_local_zinsts.iterator();
+            while (it.next()) |entry| entry.value_ptr.deinit(gpa);
+        }
+        zcu.z_fn_probe_local_zinsts.deinit(gpa);
+        {
+            var it = zcu.z_fn_probe_cross_locals.iterator();
+            while (it.next()) |entry| entry.value_ptr.deinit(gpa);
+        }
+        zcu.z_fn_probe_cross_locals.deinit(gpa);
         {
             var it = zcu.z_fn_promoted_tys.iterator();
             while (it.next()) |entry| gpa.free(entry.value_ptr.*);
