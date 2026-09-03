@@ -126,12 +126,12 @@ Zcu 21 表。**不继承任何旧 lowering 结构**（不做占位帧/21 表/探
 - @spawn builtin → fail
 - 消息示例："z_fn has not been implemented in the new pass architecture yet"
 
-**流程**：
-1. 先做 fail 化（Sema 所有 z 入口先报错）——此时 334 测试全变"期望通过但失败"
-   → 但 tests-fail 的 expect-fail 仍需通过（fail 消息兼容）
-2. 全删 Sema z 机制（按 §3.5 分批，ast-check 每步）
-3. 在新分支从零写 z_lower.zig 独立 pass（施工顺序见 §4）
-4. 逐步恢复 334 tests 通过（pass 实现一个语义，一批测试复活）
+**流程（方案 A 定案）**：
+1. **fail 化**：Sema 所有 z 入口先优雅报错（"未实现"，类 zig 0.10.1 async 现状）。
+   目标中间态：tests/ 全 FAIL（编译失败但 0 ABORT），tests-fail/ 全 PASS（expect-fail 兼容）。
+2. **分批删净** Sema z 机制（§3.5，ast-check 每步）。
+3. 从零写 z_lower.zig 独立 pass（AIR 层 size 回写 + AIR 层 lowering z 原语/AIR 重写）。
+4. pass 实现一个语义 → 对应 tests 复活一批。master 冻结为行为参照。
 
 ## 3.5 删除纪律（用户定案 2026-09-04）
 
