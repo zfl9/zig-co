@@ -248,3 +248,8 @@ Frame(f) = { index/resume点, params, locals, children(union 内联子帧), resu
   声明期可得，零函数体分析）；非 void 直接 Sema 拒绝
   （不依赖"是否被 spawn"上下文，纯类型检查）
 - root void 下结果获取：out 指针参数 / 共享状态 / ResumeArg 通道（用户侧设计）
+
+### 5.11 z_call callee 无返回限制（2026-09-04 定案）
+- **z_call 的 callee 无任何返回类型限制**（可返回 T/error 等）—— 任何普通 fn
+  都应能简单改写为 z_fn（加 z_fn 标记即协程化）
+- **唯一限制**：@spawn 的直接目标（root z_fn）必须 void 返回（Sema 层检查）
