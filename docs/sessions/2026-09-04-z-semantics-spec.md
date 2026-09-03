@@ -104,9 +104,9 @@ Frame(f) = {
 ### 5.2 z_call 展开（compositor 内）
 1. 子帧（children.c{k}）pc 重置 = callee 的 &start（静态已知，无 0 特殊值）
 2. **store args → children.c{k}.params 槽**（首入一次性；参数不可变）
-3. call callee actor：
-   - callee `.yielded` → **caller 存自己 frame.index = 恢复点（z_call 之后）→ return .yielded**（级联挂起）
-   - callee `.done` → 读 children.c{k}.result → 作 z_call 表达式值 → 继续执行
+3. call callee actor（传 result_ptr = caller 槽，见 §5.2 下方）：
+   - callee `.yielded` → **caller 存自己 frame.pc = 恢复点（z_call 之后）→ return .yielded**（级联挂起）
+   - callee `.done` → 读 result_ptr 指向处（callee 已 store）→ 作 z_call 表达式值 → 继续执行
 
 ### 5.3 leaf 的 @yield 展开
 1. 存自己 frame.pc = &恢复点
@@ -121,7 +121,8 @@ Frame(f) = {
    - leaf 再 @yield → .yielded 上浮；或 return .done → 逐级上浮
 3. actor 最终返回：
    - `.yielded` → state = .yielded（再次挂起）
-   - `.done` → 读 root frame.result → store state.done → state = .done
+   - `.done` → 设 state tag = .done（payload 已由 root callee 经 result 指针
+     = &task.state.done payload 槽直写，零 frame 布局依赖）
 
 ### 5.5 @cancel(t, arg)
 1. `t.meta.canceling = true`（若已 true → 幂等直接返回）
@@ -144,7 +145,7 @@ Frame(f) = {
                                           │
                                    继续执行 → 再 @yield → .yielded ...
                                           │
-                                   return → .done（读 result 拷 payload）
+                                   return → .done（result 指针已直写 payload）
                                    cancel 终局 → .canceled
 ```
 
