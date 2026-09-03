@@ -364,8 +364,11 @@ z_fn return         → state = .done（root 收尾；done 无 payload 时仅终
 
 ### 5.18 完整生命周期闭环（2026-09-04 演绎确认）
 
-**Lowering 形态**：z_fn → `fn actor(task: *@Task(), frame: *Frame(f), params...) enum{yielded, done}`
-（普通函数；frame.index 记录恢复点；@yield/z_call 展开为保存恢复点 + 级联返回）
+**Lowering 形态**：z_fn → `fn actor(task: *@Task(), frame: *Frame(f)) enum{yielded, done}`
+- **actor 恒 2 个 ABI 参数**（*@Task(), *Frame(f)），user params 不在签名里
+- user params 在 spawn/z_call 首入时**一次性 store 到 frame.params 槽**（参数不可变，
+  后续 resume/z_call 重入不重 store）；actor 内部从 params 槽 load
+- frame.index 记录恢复点；@yield/z_call 展开为保存恢复点 + 级联返回
 
 **@spawn(alloc, f, args)（立即执行，无 resume_arg）**：
 ```
