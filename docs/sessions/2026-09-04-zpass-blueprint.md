@@ -1,0 +1,136 @@
+# z-pass 新架构施工蓝图（z-pass 分支顶层设计）
+
+> 日期：2026-09-04；分支：z-pass（自 master fc300ecc 切出，master 冻结为旧架构参考）
+> 参考：`2026-09-03-slim-review-and-plan.md`（§1-12 定案）、`2026-09-04-z-inventory.md`（现状盘点）、
+>       `2026-09-04-framelayout-design.md`（表语义/生命周期）
+> 语义契约：334 tests 不动（run-all 334/0）+ run-bug 0/2/1
+
+## 0. 战略
+
+- **语法层**：与 master 相同（只收敛优化，不重写）—— AstGen 的 z 语法已最小
+- **Sema 层**：最小侵入（不可能 0，但控制范围/量）—— 只留"类型识别 + ZIR→AIR 原语翻译"
+- **lowering 机制层**：**删旧写新**（不在中间态停留）—— 新写独立 pass `z_lower.zig`
+- 新架构必须是**独立 PASS**，对上游语义/逻辑/源码做最小修改/侵入/耦合
+
+## 1. 三层清单（施工边界）
+
+### 1.1 保留（继承 master，只收敛）
+| 内容 | 位置 | 理由 |
+|---|---|---|
+| z 语法（z_fn/z_call/@yield/@spawn 等） | AstGen/Zir/Parse | 语言层，天然 |
+| z AIR tag（label/label_addr/indirect_jump/z_store_index 等） | Air.zig | LLVM 免费映射 |
+| @Task(f)/@Task()/@Frame 类型构建 | buildZFnFrameType 等（Sema 1476-1600 区） | 类型层，用户可见 |
+| 泛型实例化链 | zSpawnInstantiateGenericZFn 等 | 上游 Sema 机制 |
+| 334 tests + 测试基建 | tests/ tests-fail/ run-all.sh | 语义契约 |
+
+### 1.2 删除（lowering 机制，在 Sema 中彻底移除）
+| 族 | 代表函数 | 行数估算 |
+|---|---|---|
+| 探测趟/不动点 | zProbe*（6 函数）+ PerThread probe 循环 | ~400 |
+| 提升/重放 | scanZCallPromotions/zPromote*/zReplay*/zReloadZCallResults/zRegisterFrameLoadReload | ~600 |
+| 快照守卫 | zMarkUserStores*/zUserStoreBetween/zDependentSnapshot*/zSnapshotViolation/zReanalyzeDependents/zAirMemReadDirty/zSnapLocalScope/zRestoreLocalScope | ~500 |
+| 段管理/dispatch | setupZFnDispatch/finalizeZFnDispatch/zEnterResumeSegment/zRedriveLocals/zReloadUserParams/zLocalSlotOf/zEmitSuspendExit/deriveZFnFramePointers | ~700 |
+| 跨段检查 | zCheckCrossSegmentUse/zRegisterDependent/zMayFailCrossSegmentUse/zNotePromotedResolve | ~300 |
+| 链式重放 | zChain*/zPureChainReplayable/zBlockReplaySafe/zAirPureRecomputable 等 | ~400 |
+| 关联字段 | Sema 40 字段中 lowering 相关（z_yield_seq/z_suspend_labels/z_jump_inst/z_cancel_jumps/z_inst_seq/z_cross_seg_use/z_local_ptrs/z_seg_ranges/z_user_stores 等） | - |
+| Zcu 21 表 | 全部（frame_ty 保留为接口产物） | - |
+
+### 1.3 新写（z_lower.zig 独立 pass）
+```
+z_lower.zig（新模块，挂载于 PerThread.analyzeFnBodyInner 尾部）
+  pub fn lower(func, air) !Air
+  职责：
+    1. 读单态 AIR，找 z 原语点（suspend_block→yield 点、z_call 点、spawn alloc）
+    2. Liveness 活分析 → live across suspend 值 → spill 集
+    3. 算 FrameLayout（帧槽：params/locals/children/result）
+    4. 改写 AIR：入口 dispatch（load index→computed goto）、
+       yield 点后插 resume label、spill store/load、z_call 级联挂起展开
+    5. size 回填（spawn alloc 的 interned 占位 → 真值）
+  输入：单态 AIR + Sema 元数据（见 §2）
+  输出：改写后 AIR（codegen 直接消费）
+```
+
+## 2. Sema→pass 接口契约（施工前置，必须钉死）
+
+### 2.1 Sema 保留产出的"原语 AIR"
+Sema 分析 z_fn body 时**只发**（其余一律不收）：
+1. `suspend_block` → 一个 `z_yield` 标记 AIR 指令（或保留 suspend_block 语义 → pass 识别）
+   —— 现状是 Sema 直接展开成 label/store/jump，**改为只留标记**
+2. `z_call foo()` → 普通 `.call` + `z_call_kw` 标记（现状已在 ZIR，AIR 侧需标记）
+3. `@spawn` → 普通 `alloc(size=占位)` + call（占位 size pass 回填）
+4. `@yield` 返回值 → void（当前语义，不动）
+5. `ret` → 用户 return 的普通 ret（pass 负责改造成"done 时跳统一出口"）
+
+### 2.2 Sema 产出的元数据（每 z_fn 一份）
+```
+ZFnMeta {
+  func_index,
+  user_ret_ty,          // 声明期已知
+  user_param_tys,       // 声明期已知
+  is_generic_instance,  // 单态实例
+}
+```
+- **不需要**：yield 点清单（pass 自己扫 AIR 找）、locals 类型（pass 扫 alloc 找）、
+  children 帧（pass 沿 z_call 图递归查 callee meta）
+- Sema 侧新增/收敛：z_fn 声明时登记 ZFnMeta 到一个小 map（替换 21 表的身份部分）
+
+### 2.3 pass→codegen 产出
+- 改写后 AIR（含 label/label_addr/indirect_jump/z_store_index —— 这些 tag 保留在
+  Air.zig，只是**发射权从 Sema 移到 pass**）
+- @Task(f) 类型仍由 Sema 构建（§1.1 保留），但 frame 的 locals 槽由 pass 决定 →
+  **问题**：@Task(f) 类型构建需要 locals 类型，而 locals 由 pass 扫 AIR 才知 →
+  需解决"类型先行"死结（见 §3）
+
+## 3. 关键死结：@Task(f) 类型 vs pass 布局时序
+
+**矛盾**：@spawn 需 @Task(f) 类型（含 frame）做 alloc → 类型必须先于 pass 存在；
+但 frame 的 locals 槽（spill 集）需 pass 扫 AIR 才知。
+
+**候选解**（需选型）：
+1. **声明期占位 + pass 重建**（master 现状思路）：先建空 locals 占位帧，
+   pass 后重建覆盖。类型可能被多处引用（@sizeOf/@spawn），重建要处理引用一致性。
+2. **两段式类型**：@Task(f) 公开类型只有 header+state+frame_ptr（帧指针），
+   帧本体 opaque？—— 与 §7 否决的 opaque 冲突。
+3. **pass 先行算 locals，再触发类型构建**：@spawn 处 Sema 若发现 frame 未定稿，
+   **先跑 pass 的布局分析**（读 AIR）再继续 —— 即 pass 前置于 spawn 分析点。
+   （对应 0.10.1 的惰性 resolve：@sizeOf(@Task(f)) 触发 resolve_async_frame）
+4. **单态 AIR 先行**：@spawn 的目标 z_fn 是已单态化 func → 在 spawn 分析点
+   **先分析完 callee body 得 AIR**，pass 扫它算 locals → 建帧类型 → 再发 alloc。
+   —— 现状 zirZSpawn 已 ensureFuncBodyUpToDate(callee)，AIR 已可得，只差"pass 扫"。
+
+**我的倾向**：解 4 最干净 —— @spawn/z_call 分析点天然有 callee 的 func_index，
+先 ensureFuncBodyUpToDate 得单态 AIR → 调 z_lower 的 `computeLayout(air)` 得 locals →
+建帧类型 → 发 alloc。即 **pass 的"布局计算"部分前置于 spawn 点，AIR 改写部分后置**
+（同一 z_lower 模块两个入口）。这与 LLVM 一致：CoroSplit 前 coro.id/alloc 已发射，
+pass 只回填 —— 但我们的 alloc 类型依赖布局，所以布局计算必须先行。
+
+**请确认这个时序解，或提出更优方案** —— 这是新分支第一个施工决策。
+
+## 3.5 删除纪律（用户定案 2026-09-04）
+
+- **不要一次性删太多**：Sema lowering 删除按依赖分批，每批只删一个自洽单元
+  （一个函数 + 其专属调用点，或一组强耦合小函数）。
+- 每删一批：`zig ast-check src/Sema.zig`（+ 关联文件）通过，才删下一批。
+- 所有批次删完：最后 build 验证（334/0）。
+- 删除只在"pass 已接管该机制"之后进行（先建后拆，任何时刻可回退）。
+- 批次划分（删除执行清单，按依赖序）：
+  1. 探测趟中间态写表（zProbe* 写 Zcu 表）——pass 布局接管后
+  2. 跨段检查钩子（resolveInst/analyzeBodyInner 内）——pass spill 接管后
+  3. 提升/重放族（scanZCallPromotions/zPromote*/zReplay*）——pass 提升接管后
+  4. 快照守卫族（V66.5/V70 全族）——pass 全量 spill 后自然消解
+  5. 段管理/dispatch 发射（setup/finalize/zEnterResumeSegment/zRedrive*）——pass 改写接管后
+  6. Zcu 21 表清空（只留 ZFnMeta 身份部分）——以上全部完成后
+  7. Sema 40 字段清理——以上全部完成后
+
+## 4. 施工顺序（z-pass 分支内）
+
+1. **契约验证**：先写 pass 骨架 + 最小 z_fn（无 locals/无 z_call 的纯 yield）
+   跑通端到端（Sema 只发原语 → pass 展开 → 334 中最小子集通过）
+2. **locals spill**：pass 加 Liveness → spill 集 → 帧槽（对应测试：locals-* 系列）
+3. **z_call 级联**：pass 加子帧管理/级联挂起/结果读（对应：zcall-* 系列）
+4. **@spawn 类型时序**：按 §3 选定解实现
+5. **泛型实例**：pass 对每个单态实例独立 layout（对应：zfn-generic-* 系列）
+6. **错误/取消**：pass 加 err 传播/取消检查（对应：err-*/cancel-* 系列）
+7. **收尾**：Sema 全部 lowering 删除 + Zcu 21 表清理 + 334/0 全量
+
+每步：build + 对应测试子集 + 全量 334/0（结构改动跑全量保险）。
