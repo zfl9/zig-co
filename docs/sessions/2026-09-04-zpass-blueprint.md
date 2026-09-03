@@ -287,3 +287,34 @@ while (@resume(t, .{}) == .yielded) {}         // 或 arg 传 ResumeArg
 - 幂等：若 task.canceling 已设置 → 不重复 resume，直接返回适当状态
 - Task 布局含隐藏 `canceling: bool`（header 后、state 前，deepdive §14.1）
 - 取消是协作式：z_fn 侧观察 canceling 自行清理/回卷（z_call 尾段强制检查由 pass 插入）
+
+### 5.15 ztask_meta 统一声明（2026-09-04 定案，替换 5.4 分散方案）
+```zig
+// root.zig（可选；无声明则全缺省）
+pub const ztask_meta = struct {
+    pub const ResultType = u32;      // root z_fn 返回类型；spawn 时强制检查
+    pub const ResumeArg = struct { fd: i32, ev: u32 };  // @resume 参数 / @yield 返回
+    // 运行时字段（timer/waiter 等）——本 struct 即 @Task() 的 header
+    timer: ?Timer = null,
+    waiter: z_Waiter = .{},
+};
+```
+- **一个 decl 三职责**：ResultType + ResumeArg 两个编译期 decl + header 运行时字段
+- 收敛了 deepdive 的 Header 可插拔（ztask_header）+ ResumeArg/ResultType 声明为单一声明
+- **@Task() 合成**（唯一形态）：
+  ```zig
+  @Task() = struct {
+      header: root.ztask_meta or struct{},  // 可插拔 TCB（无声明→struct{} ZST）
+      canceling: bool,                       // 隐藏位
+      state: union(enum) {
+          running,
+          yielded,
+          resumed: ResumeArg,   // = ztask_meta.ResumeArg or void
+          done: ResultType,     // = ztask_meta.ResultType or void
+          canceled,
+      },
+  };
+  ```
+- @spawn 检查：目标 callee user return type == ResultType（纯声明期类型检查，零函数体分析）
+- 缺省：无 ztask_meta → header=struct{}，ResultType=void，ResumeArg=void
+  （与 §5.4/§5.10 之前的 root.resume_arg_type/result_type 分散声明方案**作废**）
