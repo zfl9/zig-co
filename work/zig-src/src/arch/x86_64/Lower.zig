@@ -192,13 +192,6 @@ pub fn lowerMir(lower: *Lower, index: Mir.Inst.Index) Error!struct {
                 });
             },
 
-            .pseudo_indirect_jump_r => {
-                assert(inst.data.r.fixes == ._);
-                try lower.encode(.none, .jmp, &.{
-                    .{ .reg = inst.data.r.r1 },
-                });
-            },
-
             .pseudo_probe_align_ri_s => {
                 try lower.encode(.none, .@"test", &.{
                     .{ .reg = inst.data.ri.r1 },

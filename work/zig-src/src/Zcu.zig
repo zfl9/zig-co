@@ -57,88 +57,6 @@ comptime {
 /// General-purpose allocator. Used for both temporary and long-term storage.
 gpa: Allocator,
 comp: *Compilation,
-/// For z_fn functions: maps the `func_fancy` ZIR instruction index (as u32) to the
-/// user-declared return type (the actor's AIR return type is the yield signal
-/// `u8` instead). Populated in `zirFuncFancy`, consumed in `analyzeFnBodyInner`.
-z_fn_user_ret_ty: std.AutoHashMapUnmanaged(u32, InternPool.Index) = .empty,
-/// For z_fn functions: maps the `func_fancy` ZIR instruction index (as u32) to
-/// the built frame type (@Frame(f)). Populated in `analyzeFnBodyInner`,
-/// consumed by @spawn / z_call analysis.
-z_fn_frame_ty: std.AutoHashMapUnmanaged(u32, InternPool.Index) = .empty,
-/// C1 lazy shell: pendingBuild sentinel — frame type is being built (opaque
-/// placeholder in map), protects against self-recursive children cycle (like
-/// 0.10.1 resolve_loop_type).
-z_fn_frame_pending: std.AutoHashMapUnmanaged(u32, void) = .empty,
-/// For z_fn functions: maps the built frame type (InternPool index) back
-/// to the z_fn function (InternPool index). Populated in `funcCommon` (frame
-/// type synthesis), consumed by `@resume` analysis to find the actor.
-z_fn_frame_func: std.AutoHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
-/// For z_fn functions: maps the tracked func instruction to the local-variable
-/// type list (the frame's `locals` slots). Populated in `funcCommon` (the
-/// pre-scan), consumed by the entry dispatch (slot pointers in the prologue).
-z_fn_local_tys: std.AutoHashMapUnmanaged(u32, []const InternPool.Index) = .empty,
-/// C2 (probe two-pass): func_index -> probe-pass collected frame-slot
-/// candidate types in analysis order (explicit allocs at alloc point,
-/// inferred at resolve point; already spill_ok/hasRuntimeBits). Written by
-/// the probe pass (PerThread pending, or spawn-point generic instantiation),
-/// read by frame building (filtered) and inferred-slot numbering. The
-/// formal pass never writes it (ZIR-level counter keeps its own order).
-z_fn_probe_locals: std.AutoHashMapUnmanaged(u32, std.ArrayListUnmanaged(InternPool.Index)) = .empty,
-/// C2 (probe two-pass): func_index -> {inferred alloc ZIR inst -> frame
-/// locals slot}. Probe pass registers at resolve_inferred_alloc points
-/// (type known only there); the formal pass's zirAllocInferred looks up at
-/// the alloc point to decide the spill. Empty for non-probed funcs.
-z_fn_probe_inferred: std.AutoHashMapUnmanaged(u32, std.AutoHashMapUnmanaged(u32, u32)) = .empty,
-/// C2 (probe two-pass): func_index -> {ZIR alloc inst -> Air-concrete final
-/// type} (explicit at alloc point, inferred at resolve point). Consulted by
-/// scanZCallPromotions (snapshot-chain type derivation) before falling back
-/// to the declaration-time guessing family (generic/non-probed paths).
-z_fn_probe_alloc_tys: std.AutoHashMapUnmanaged(u32, std.AutoHashMapUnmanaged(u32, InternPool.Index)) = .empty,
-/// C2 (probe two-pass): func_index -> {plain-call/try/spawn ZIR inst ->
-/// Air-concrete result type}. Registered by the probe pass at the call's
-/// definition point (zirCall/zirZSpawn/zirTry tails). Phase E:
-/// scanZCallPromotions' plain-call segment consults this table for the
-/// candidate's real type instead of guessing it from ZIR statically.
-z_fn_probe_const_tys: std.AutoHashMapUnmanaged(u32, std.AutoHashMapUnmanaged(u32, InternPool.Index)) = .empty,
-/// C2 (locals on-demand spill, 2026-09-03): func_index -> ZIR insts of
-/// explicit allocs, in same order as z_fn_probe_locals (for filtering).
-/// Probe writes in analysis order; frame building filters by cross set.
-z_fn_probe_local_zinsts: std.AutoHashMapUnmanaged(u32, std.ArrayListUnmanaged(u32)) = .empty,
-/// C2 (locals on-demand spill): func_index -> {ZIR alloc inst -> {}}
-/// cross-segment required set, built iteratively via probe's
-/// zCheckCrossSegmentUse hits (including transitive via pseudo-frame replay).
-z_fn_probe_cross_locals: std.AutoHashMapUnmanaged(u32, std.AutoHashMapUnmanaged(u32, void)) = .empty,
-/// func_tracked -> promoted z_call result types (M2: 存于 frame.locals 的
-/// 尾部追加槽 l{n_locals+j}；原独立 z_results 槽已并入 locals).
-/// Set at declaration analysis, consumed by buildZFnFrameType.
-z_fn_promoted_tys: std.AutoHashMapUnmanaged(u32, []const InternPool.Index) = .empty,
-/// func_tracked -> 普通 const-call 提升表（ZIR call inst -> 尾部提升槽序号 pj）。
-z_fn_promoted_calls: std.AutoHashMapUnmanaged(u32, std.AutoHashMapUnmanaged(u32, u32)) = .empty,
-/// func_tracked -> const 快照读提升表（validate_const inst -> 尾部提升槽序号
-/// pj，V67）。定义时刻值入帧槽，边界 reload 接管 inst_map，重放豁免——
-/// 快照语义：const 绑定不被定义与挂起点之间的用户写穿越。
-z_fn_snapshot_reads: std.AutoHashMapUnmanaged(u32, std.AutoHashMapUnmanaged(u32, u32)) = .empty,
-/// func_tracked -> ZIR-body indices of the z_calls whose results are
-/// promoted (see z_fn_promoted_tys). Consumed by zirZCall.
-z_fn_promoted_zcalls: std.AutoHashMapUnmanaged(u32, []const u32) = .empty,
-/// func_tracked -> 源码用户参数类型列表（不含两个隐式指针参数）。M1 双参数
-/// 化后 fn type 只含 (task, frame)，@spawn/@z_call 的实参检查与 store 从这里取。
-z_fn_user_param_tys: std.AutoHashMapUnmanaged(u32, []const InternPool.Index) = .empty,
-/// 合成擦除 Task 类型 @Task() 的 InternPool index（全局单例，懒初始化；
-/// null = 本 ZCU 未用到）。
-z_any_task_ty: ?InternPool.Index = null,
-/// TaskHeader 类型（全局单例，懒初始化）。buildFieldStruct 的去重 key
-/// 含 per-decl zir_index，直接重复合成会在不同 decl 得到不同类型、破坏
-/// *@Task(f)→*@Task() 前缀位兼容——必须单例化。
-z_task_header_ty: ?InternPool.Index = null,
-/// fn_tracked -> 声明期合成的绑定 Task 类型 @Task(f)（M1: spawn 处不再本地
-/// 重复合成，从这里取声明期实例，保证跨 decl 同型）。
-z_fn_task_tys: std.AutoHashMapUnmanaged(u32, InternPool.Index) = .empty,
-/// 已合成的绑定 Task 类型 @Task(f) 集合（key = task type index），用于
-/// field 访问重定向识别（.canceled/.result）。
-z_bound_task_tys: std.AutoHashMapUnmanaged(InternPool.Index, void) = .empty,
-/// The builtin `Event` type (union(enum){ none, canceled }) returned by
-/// `z_yield` expressions. Lazily built on first use; `none` if unused.
 /// If the ZCU is emitting an LLVM object (i.e. we are using the LLVM backend), then this is the
 /// `LlvmObject` we are emitting to.
 llvm_object: ?LlvmObject.Ptr,
@@ -1521,33 +1439,8 @@ pub const SrcLoc = struct {
                 const tree = try src_loc.file_scope.getTree(zcu);
                 const node = node_off.toAbsolute(src_loc.base_node);
                 var buf: [1]Ast.Node.Index = undefined;
-                // 防御（z 扩展 LazySrcLoc 兼容）：node 不是 call 节点时
-                // fullCall 返回 null——曾 panic（fail-spawn-not-zfn 的
-                // 错误渲染 abort）。退回 node 自身 span（位置略偏但不再崩）。
-                const full = tree.fullCall(&buf, node) orelse return tree.nodeToSpan(node);
+                const full = tree.fullCall(&buf, node).?;
                 return tree.nodeToSpan(full.ast.fn_expr);
-            },
-            .node_offset_zspawn_target => |node_off| {
-                const tree = try src_loc.file_scope.getTree(zcu);
-                const node = node_off.toAbsolute(src_loc.base_node);
-                // @spawn(alloc, target, args...) 的 AST 节点是 builtin_call（fullCall
-                // 不支持）——用 builtinCallParams；call 形态防御性兼容。
-                // target=参数 params[1]。params 不足退回 node span（不崩）。
-                switch (tree.nodeTag(node)) {
-                    .builtin_call, .builtin_call_comma, .builtin_call_two, .builtin_call_two_comma => {
-                        var buf: [2]Ast.Node.Index = undefined;
-                        const params = tree.builtinCallParams(&buf, node) orelse return tree.nodeToSpan(node);
-                        if (params.len < 2) return tree.nodeToSpan(node);
-                        return tree.nodeToSpan(params[1]);
-                    },
-                    .call_one, .call_one_comma, .call, .call_comma => {
-                        var buf: [1]Ast.Node.Index = undefined;
-                        const full = tree.fullCall(&buf, node) orelse return tree.nodeToSpan(node);
-                        if (full.ast.params.len < 2) return tree.nodeToSpan(node);
-                        return tree.nodeToSpan(full.ast.params[1]);
-                    },
-                    else => return tree.nodeToSpan(node),
-                }
             },
             .node_offset_field_name => |node_off| {
                 const tree = try src_loc.file_scope.getTree(zcu);
@@ -2448,11 +2341,6 @@ pub const LazySrcLoc = struct {
         /// base node, which points to a function call AST node. Next, navigate
         /// to the callee expression.
         node_offset_call_func: Ast.Node.Offset,
-        /// z 扩展：@spawn 的 target 参数（call 节点的 params[1]）。报错
-        /// "@spawn target is not a z_fn" 应指向 target 引用（函数名）而非
-        /// 整个 @spawn 表达式（node_offset_call_func 定位的是 call 的
-        /// callee=@spawn 内置名——位置略偏）。
-        node_offset_zspawn_target: Ast.Node.Offset,
         /// The payload is offset from the containing base node.
         /// The source location points to the field name of:
         ///  * a field access expression (`a.b`), or
@@ -2761,10 +2649,6 @@ pub const LazySrcLoc = struct {
 
         const ip = &zcu.intern_pool;
         const file_index, const zir_inst = inst: {
-            // 防御：非 tracked inst（普通 internee 被误传入）的位型会解出
-            // 越界 tid——错误消息降级为无位置而非崩溃（曾见 enumFromInt
-            // 运行时值跨挂起的 z_fn 分析失败消息触发）。
-            if (@intFromEnum(base_node_inst.unwrap(ip).tid) >= ip.locals.len) return null;
             const info = base_node_inst.resolveFull(ip) orelse return null;
             break :inst .{ info.file, info.inst };
         };
@@ -2872,68 +2756,6 @@ pub fn deinit(zcu: *Zcu) void {
 
         zcu.builtin_modules.deinit(gpa);
         zcu.module_roots.deinit(gpa);
-        zcu.z_fn_user_ret_ty.deinit(gpa);
-        zcu.z_fn_frame_ty.deinit(gpa);
-        zcu.z_fn_frame_pending.deinit(gpa);
-        {
-            var it = zcu.z_fn_local_tys.iterator();
-            while (it.next()) |entry| gpa.free(entry.value_ptr.*);
-        }
-        zcu.z_fn_local_tys.deinit(gpa);
-        {
-            var it = zcu.z_fn_probe_locals.iterator();
-            while (it.next()) |entry| entry.value_ptr.deinit(gpa);
-        }
-        zcu.z_fn_probe_locals.deinit(gpa);
-        {
-            var it = zcu.z_fn_probe_inferred.iterator();
-            while (it.next()) |entry| entry.value_ptr.deinit(gpa);
-        }
-        zcu.z_fn_probe_inferred.deinit(gpa);
-        {
-            var it = zcu.z_fn_probe_alloc_tys.iterator();
-            while (it.next()) |entry| entry.value_ptr.deinit(gpa);
-        }
-        zcu.z_fn_probe_alloc_tys.deinit(gpa);
-        {
-            var it = zcu.z_fn_probe_const_tys.iterator();
-            while (it.next()) |entry| entry.value_ptr.deinit(gpa);
-        }
-        zcu.z_fn_probe_const_tys.deinit(gpa);
-        {
-            var it = zcu.z_fn_probe_local_zinsts.iterator();
-            while (it.next()) |entry| entry.value_ptr.deinit(gpa);
-        }
-        zcu.z_fn_probe_local_zinsts.deinit(gpa);
-        {
-            var it = zcu.z_fn_probe_cross_locals.iterator();
-            while (it.next()) |entry| entry.value_ptr.deinit(gpa);
-        }
-        zcu.z_fn_probe_cross_locals.deinit(gpa);
-        {
-            var it = zcu.z_fn_promoted_tys.iterator();
-            while (it.next()) |entry| gpa.free(entry.value_ptr.*);
-        }
-        zcu.z_fn_promoted_tys.deinit(gpa);
-        {
-            var it = zcu.z_fn_promoted_zcalls.iterator();
-            while (it.next()) |entry| gpa.free(entry.value_ptr.*);
-        }
-        zcu.z_fn_promoted_zcalls.deinit(gpa);
-        {
-            var it = zcu.z_fn_promoted_calls.iterator();
-            while (it.next()) |entry| entry.value_ptr.deinit(gpa);
-        }
-        zcu.z_fn_promoted_calls.deinit(gpa);
-        {
-            var it = zcu.z_fn_snapshot_reads.iterator();
-            while (it.next()) |entry| entry.value_ptr.deinit(gpa);
-        }
-        zcu.z_fn_snapshot_reads.deinit(gpa);
-        zcu.z_fn_frame_func.deinit(gpa);
-        zcu.z_fn_user_param_tys.deinit(gpa);
-        zcu.z_bound_task_tys.deinit(gpa);
-        zcu.z_fn_task_tys.deinit(gpa);
         for (zcu.import_table.keys()) |file_index| {
             pt.destroyFile(file_index);
         }
@@ -3634,9 +3456,7 @@ pub fn ensureFuncBodyAnalysisQueued(zcu: *Zcu, func_index: InternPool.Index) !vo
 
     assert(func.ty == func.uncoerced_ty); // analyze the body of the original function, not a coerced one
 
-    if (zcu.func_body_analysis_queued.contains(func_index)) {
-        return;
-    }
+    if (zcu.func_body_analysis_queued.contains(func_index)) return;
 
     if (func.analysisUnordered(ip).is_analyzed) {
         if (!zcu.outdated.contains(.wrap(.{ .func = func_index })) and
@@ -4619,6 +4439,7 @@ pub fn callconvSupported(zcu: *Zcu, cc: std.builtin.CallingConvention) union(enu
     const backend_ok = switch (backend) {
         .stage1 => unreachable,
         .other => unreachable,
+        _ => unreachable,
 
         .stage2_llvm => @import("codegen/llvm.zig").toLlvmCallConv(cc, target) != null,
         .stage2_c => ok: {
@@ -4678,7 +4499,65 @@ pub fn callconvSupported(zcu: *Zcu, cc: std.builtin.CallingConvention) union(enu
                 else => false,
             };
         },
-        else => unreachable,
+        .stage2_wasm => switch (cc) {
+            .wasm_mvp => |opts| opts.incoming_stack_alignment == null,
+            else => false,
+        },
+        .stage2_arm => switch (cc) {
+            .arm_aapcs => |opts| opts.incoming_stack_alignment == null,
+            .naked => true,
+            else => false,
+        },
+        .stage2_x86_64 => switch (cc) {
+            .x86_64_sysv, .x86_64_win, .naked => true, // incoming stack alignment supported
+            else => false,
+        },
+        .stage2_aarch64 => switch (cc) {
+            .aarch64_aapcs, .aarch64_aapcs_darwin, .naked => true,
+            else => false,
+        },
+        .stage2_x86 => switch (cc) {
+            .x86_sysv,
+            .x86_win,
+            => |opts| opts.incoming_stack_alignment == null and opts.register_params == 0,
+            .naked => true,
+            else => false,
+        },
+        .stage2_powerpc => switch (target.cpu.arch) {
+            .powerpc, .powerpcle => switch (cc) {
+                .powerpc_sysv,
+                .powerpc_sysv_altivec,
+                .powerpc_aix,
+                .powerpc_aix_altivec,
+                .naked,
+                => true,
+                else => false,
+            },
+            .powerpc64, .powerpc64le => switch (cc) {
+                .powerpc64_elf,
+                .powerpc64_elf_altivec,
+                .powerpc64_elf_v2,
+                .naked,
+                => true,
+                else => false,
+            },
+            else => unreachable,
+        },
+        .stage2_riscv64 => switch (cc) {
+            .riscv64_lp64 => |opts| opts.incoming_stack_alignment == null,
+            .naked => true,
+            else => false,
+        },
+        .stage2_sparc64 => switch (cc) {
+            .sparc64_sysv => |opts| opts.incoming_stack_alignment == null,
+            .naked => true,
+            else => false,
+        },
+        .stage2_spirv => switch (cc) {
+            .spirv_device, .spirv_kernel => true,
+            .spirv_fragment, .spirv_vertex => target.os.tag == .vulkan or target.os.tag == .opengl,
+            else => false,
+        },
     };
     if (!backend_ok) return .{ .bad_backend = backend };
     return .ok;

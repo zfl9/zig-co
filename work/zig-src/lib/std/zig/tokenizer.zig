@@ -14,6 +14,7 @@ pub const Token = struct {
         .{ "align", .keyword_align },
         .{ "allowzero", .keyword_allowzero },
         .{ "and", .keyword_and },
+        .{ "anyframe", .keyword_anyframe },
         .{ "anytype", .keyword_anytype },
         .{ "asm", .keyword_asm },
         .{ "break", .keyword_break },
@@ -41,9 +42,11 @@ pub const Token = struct {
         .{ "orelse", .keyword_orelse },
         .{ "packed", .keyword_packed },
         .{ "pub", .keyword_pub },
+        .{ "resume", .keyword_resume },
         .{ "return", .keyword_return },
         .{ "linksection", .keyword_linksection },
         .{ "struct", .keyword_struct },
+        .{ "suspend", .keyword_suspend },
         .{ "switch", .keyword_switch },
         .{ "test", .keyword_test },
         .{ "threadlocal", .keyword_threadlocal },
@@ -53,8 +56,6 @@ pub const Token = struct {
         .{ "var", .keyword_var },
         .{ "volatile", .keyword_volatile },
         .{ "while", .keyword_while },
-        .{ "z_call", .keyword_z_call },
-        .{ "z_fn", .keyword_z_fn },
     });
 
     pub fn getKeyword(bytes: []const u8) ?Tag {
@@ -139,6 +140,7 @@ pub const Token = struct {
         keyword_align,
         keyword_allowzero,
         keyword_and,
+        keyword_anyframe,
         keyword_anytype,
         keyword_asm,
         keyword_break,
@@ -166,9 +168,11 @@ pub const Token = struct {
         keyword_orelse,
         keyword_packed,
         keyword_pub,
+        keyword_resume,
         keyword_return,
         keyword_linksection,
         keyword_struct,
+        keyword_suspend,
         keyword_switch,
         keyword_test,
         keyword_threadlocal,
@@ -178,8 +182,6 @@ pub const Token = struct {
         keyword_var,
         keyword_volatile,
         keyword_while,
-        keyword_z_call,
-        keyword_z_fn,
 
         pub fn lexeme(tag: Tag) ?[]const u8 {
             return switch (tag) {
@@ -262,6 +264,7 @@ pub const Token = struct {
                 .keyword_align => "align",
                 .keyword_allowzero => "allowzero",
                 .keyword_and => "and",
+                .keyword_anyframe => "anyframe",
                 .keyword_anytype => "anytype",
                 .keyword_asm => "asm",
                 .keyword_break => "break",
@@ -289,9 +292,11 @@ pub const Token = struct {
                 .keyword_orelse => "orelse",
                 .keyword_packed => "packed",
                 .keyword_pub => "pub",
+                .keyword_resume => "resume",
                 .keyword_return => "return",
                 .keyword_linksection => "linksection",
                 .keyword_struct => "struct",
+                .keyword_suspend => "suspend",
                 .keyword_switch => "switch",
                 .keyword_test => "test",
                 .keyword_threadlocal => "threadlocal",
@@ -301,8 +306,6 @@ pub const Token = struct {
                 .keyword_var => "var",
                 .keyword_volatile => "volatile",
                 .keyword_while => "while",
-                .keyword_z_call => "z_call",
-                .keyword_z_fn => "z_fn",
             };
         }
 

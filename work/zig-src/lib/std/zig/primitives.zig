@@ -4,6 +4,7 @@ const std = @import("std");
 /// Does not include `_` or integer type names.
 pub const names = std.StaticStringMap(void).initComptime(.{
     .{"anyerror"},
+    .{"anyframe"},
     .{"anyopaque"},
     .{"bool"},
     .{"c_int"},

@@ -4998,9 +4998,37 @@ pub const Index = enum(u32) {
     comptime {
         if (!builtin.strip_debug_info) switch (builtin.zig_backend) {
             .stage2_llvm => _ = &dbHelper,
-            // 【瘦身 V86】自研 x86_64 后端已移除，其 Tag.encodings 完整性
-            // 检查不再需要。
-            else => _ = &dbHelper,
+            .stage2_x86_64 => for (@typeInfo(Tag).@"enum".fields) |tag| {
+                if (!@hasField(@TypeOf(Tag.encodings), tag.name)) @compileLog("missing: " ++ @typeName(Tag) ++ ".encodings." ++ tag.name);
+                const encoding = @field(Tag.encodings, tag.name);
+                if (@hasField(@TypeOf(encoding), "trailing")) for (@typeInfo(encoding.trailing).@"struct".fields) |field| {
+                    struct {
+                        fn checkConfig(name: []const u8) void {
+                            if (!@hasField(@TypeOf(encoding.config), name)) @compileError("missing field: " ++ @typeName(Tag) ++ ".encodings." ++ tag.name ++ ".config.@\"" ++ name ++ "\"");
+                            const FieldType = @TypeOf(@field(encoding.config, name));
+                            if (@typeInfo(FieldType) != .enum_literal) @compileError("expected enum literal: " ++ @typeName(Tag) ++ ".encodings." ++ tag.name ++ ".config.@\"" ++ name ++ "\": " ++ @typeName(FieldType));
+                        }
+                        fn checkField(name: []const u8, Type: type) void {
+                            switch (@typeInfo(Type)) {
+                                .int => {},
+                                .@"enum" => {},
+                                .@"struct" => |info| assert(info.layout == .@"packed"),
+                                .optional => |info| {
+                                    checkConfig(name ++ ".?");
+                                    checkField(name ++ ".?", info.child);
+                                },
+                                .pointer => |info| {
+                                    assert(info.size == .slice);
+                                    checkConfig(name ++ ".len");
+                                    checkField(name ++ "[0]", info.child);
+                                },
+                                else => @compileError("unsupported type: " ++ @typeName(Tag) ++ ".encodings." ++ tag.name ++ "." ++ name ++ ": " ++ @typeName(Type)),
+                            }
+                        }
+                    }.checkField("trailing." ++ field.name, field.type);
+                };
+            },
+            else => {},
         };
     }
 };
@@ -6913,8 +6941,8 @@ pub fn deactivate(ip: *const InternPool) void {
 /// For debugger access only.
 const debug_state = struct {
     const enable = switch (builtin.zig_backend) {
-        // 【瘦身 V86】自研 x86_64 后端已移除（其 debug_state 需 debug 编译）。
         else => false,
+        .stage2_x86_64 => !builtin.strip_debug_info,
     };
     const enable_checks = enable and !builtin.single_threaded;
     threadlocal var intern_pool: ?*const InternPool = null;
@@ -9566,83 +9594,6 @@ pub fn getFuncInstance(
         arg.comptime_args.len);
 
     assert(arg.comptime_args.len == ip.funcTypeParamsLen(ip.typeOf(generic_owner)));
-
-    const prev_extra_len = extra.mutate.len;
-    errdefer extra.mutate.len = prev_extra_len;
-
-    const func_extra_index = addExtraAssumeCapacity(extra, Tag.FuncInstance{
-        .analysis = .{
-            .is_analyzed = false,
-            .branch_hint = .none,
-            .is_noinline = arg.is_noinline,
-            .has_error_trace = false,
-            .inferred_error_set = false,
-            .disable_instrumentation = false,
-            .disable_intrinsics = false,
-        },
-        // This is populated after we create the Nav below. It is not read
-        // by equality or hashing functions.
-        .owner_nav = undefined,
-        .ty = func_ty,
-        .branch_quota = 0,
-        .generic_owner = generic_owner,
-    });
-    extra.appendSliceAssumeCapacity(.{@ptrCast(arg.comptime_args)});
-
-    var gop = try ip.getOrPutKey(gpa, tid, .{
-        .func = ip.extraFuncInstance(tid, extra.list.*, func_extra_index),
-    });
-    defer gop.deinit();
-    if (gop == .existing) {
-        extra.mutate.len = prev_extra_len;
-        return gop.existing;
-    }
-
-    const func_index = Index.Unwrapped.wrap(.{ .tid = tid, .index = items.mutate.len }, ip);
-    try items.append(.{
-        .tag = .func_instance,
-        .data = func_extra_index,
-    });
-    errdefer items.mutate.len -= 1;
-    try finishFuncInstance(
-        ip,
-        gpa,
-        tid,
-        extra,
-        generic_owner,
-        func_index,
-        func_extra_index,
-    );
-    return gop.put();
-}
-
-/// V82 3b: z_fn 泛型实例——z_fn 的 M1 ABI（fn ty 只含双隐式指针参数，
-/// 用户参数在帧里）与 getFuncInstance 的不变量（comptime_args.len ==
-/// generic_owner 的 param 数）冲突——去 assert，comptime_args 按
-/// param_body 全长（analyzeFnBodyInner 预填语义不变）。其余同
-/// getFuncInstance 非 IES 路径。
-pub fn getFuncInstanceZFn(
-    ip: *InternPool,
-    gpa: Allocator,
-    tid: Zcu.PerThread.Id,
-    arg: GetFuncInstanceKey,
-) Allocator.Error!Index {
-    const generic_owner = unwrapCoercedFunc(ip, arg.generic_owner);
-    const generic_owner_ty = ip.indexToKey(ip.funcDeclInfo(generic_owner).ty).func_type;
-
-    const func_ty = try ip.getFuncType(gpa, tid, .{
-        .param_types = arg.param_types,
-        .return_type = arg.bare_return_type,
-        .noalias_bits = arg.noalias_bits,
-        .cc = generic_owner_ty.cc,
-        .is_noinline = arg.is_noinline,
-    });
-
-    const local = ip.getLocal(tid);
-    const items = local.getMutableItems(gpa);
-    const extra = local.getMutableExtra(gpa);
-    try extra.ensureUnusedCapacity(@typeInfo(Tag.FuncInstance).@"struct".fields.len +
-        arg.comptime_args.len);
 
     const prev_extra_len = extra.mutate.len;
     errdefer extra.mutate.len = prev_extra_len;

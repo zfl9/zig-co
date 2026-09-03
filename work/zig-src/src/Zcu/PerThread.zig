@@ -28,15 +28,6 @@ const Value = @import("../Value.zig");
 const Zcu = @import("../Zcu.zig");
 const Compilation = @import("../Compilation.zig");
 const codegen = @import("../codegen.zig");
-
-// Helper: CompileError -> SemaError, swallow comptime control flow (unreachable for runtime analyze)
-inline fn toSemaError(err: Zcu.CompileError) Zcu.SemaError {
-    return switch (err) {
-        error.ComptimeReturn => unreachable,
-        error.ComptimeBreak => unreachable,
-        else => |e| e,
-    };
-}
 const Zir = std.zig.Zir;
 const Zoir = std.zig.Zoir;
 const ZonGen = std.zig.ZonGen;
@@ -1636,9 +1627,7 @@ pub fn ensureFuncBodyUpToDate(pt: Zcu.PerThread, func_index: InternPool.Index) Z
         if (prev_failed) {
             return error.AnalysisFail;
         }
-        if (func.analysisUnordered(ip).is_analyzed) {
-            return;
-        }
+        if (func.analysisUnordered(ip).is_analyzed) return;
     }
 
     if (zcu.comp.debugIncremental()) {
@@ -2804,10 +2793,6 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
 
     const anal_unit = AnalUnit.wrap(.{ .func = func_index });
     const func = zcu.funcInfo(func_index);
-    if (std.posix.getenv("ZFN_DEBUG_ANYTYPE") != null) {
-        const is_z = zcu.z_fn_frame_ty.get(@intFromEnum(func_index)) != null;
-        std.debug.print("PERTHREAD-ANALYZE func={d} owner={d} is_z={} \n", .{ @intFromEnum(func_index), @intFromEnum(func.generic_owner), is_z });
-    }
     const inst_info = func.zir_body_inst.resolveFull(ip) orelse return error.AnalysisFail;
     const file = zcu.fileByIndex(inst_info.file);
     const zir = file.zir.?;
@@ -2850,17 +2835,6 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
     const fn_ty = Type.fromInterned(func.ty);
     const fn_ty_info = zcu.typeToFunc(fn_ty).?;
 
-    // z_fn: the function type's return type is the yield signal (u8); restore
-    // the user-declared return type for `return` statement checking. The map
-    // keys are global TrackedInst indexes (file-local ZIR indexes would
-    // collide across files, e.g. with std library functions).
-    const fn_tracked = func.zirBodyInstUnordered(ip);
-    const user_ret_ty: ?InternPool.Index = zcu.z_fn_user_ret_ty.get(@intFromEnum(fn_tracked));
-    const fn_ret_ty: Type = if (user_ret_ty) |ret_ty|
-        Type.fromInterned(ret_ty)
-    else
-        Type.fromInterned(fn_ty_info.return_type);
-
     var sema: Sema = .{
         .pt = pt,
         .gpa = gpa,
@@ -2869,7 +2843,7 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
         .owner = anal_unit,
         .func_index = func_index,
         .func_is_naked = fn_ty_info.cc == .naked,
-        .fn_ret_ty = fn_ret_ty,
+        .fn_ret_ty = Type.fromInterned(fn_ty_info.return_type),
         .fn_ret_ty_ies = null,
         .branch_quota = @max(func.branchQuotaUnordered(ip), Sema.default_branch_quota),
         .comptime_err_ret_trace = &comptime_err_ret_trace,
@@ -2921,90 +2895,33 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
     try sema.inst_map.ensureSpaceForInstructions(gpa, fn_info.param_body);
 
     // In the case of a generic function instance, pre-populate all the comptime args.
-    // R5 修复：z_fn 泛型实例的 param_body 前 2 个是隐式参数（*@Task, *Frame），
-    // comptime_args 从用户参数起（j 下标）对应；普通函数照旧从 0。
-    // 此前 z_fn 也绑 param_body[0..len]——comptime_args[0]（T 的值）错绑到隐式
-    // @Task param，T 的 inst_map 缺失 → 实例体里 v 的类型变成 type。
-    const z_fn_hidden: usize = if (user_ret_ty != null) @as(usize, 2) else @as(usize, 0);
     if (func.comptime_args.len != 0) {
-        const bind_len = @min(func.comptime_args.len, fn_info.param_body.len -| z_fn_hidden);
-        if (bind_len > 0) {
-            for (
-                fn_info.param_body[z_fn_hidden .. z_fn_hidden + bind_len],
-                func.comptime_args.get(ip)[0..bind_len],
-            ) |inst, comptime_arg| {
-                if (comptime_arg == .none) continue;
-                sema.inst_map.putAssumeCapacityNoClobber(inst, Air.internedToRef(comptime_arg));
-            }
+        for (
+            fn_info.param_body[0..func.comptime_args.len],
+            func.comptime_args.get(ip),
+        ) |inst, comptime_arg| {
+            if (comptime_arg == .none) continue;
+            sema.inst_map.putAssumeCapacityNoClobber(inst, Air.internedToRef(comptime_arg));
         }
     }
 
-    const is_z_fn_analysis = user_ret_ty != null;
-    if (is_z_fn_analysis) {
-        sema.func_is_z_fn = true;
-        sema.z_fn_code = @intFromPtr(sema.code.instructions.items(.tag).ptr);
-        // V82 3a: 帧类型注册表 key = func_index（实例级）；非泛型模板 func
-        // 即唯一实例，行为不变。z_fn_user_ret_ty 仍是模板级（body inst）
-        // 标记，判 z_fn 身份。
-        sema.z_frame_ty = Type.fromInterned(zcu.z_fn_frame_ty.get(@intFromEnum(func_index)).?);
-    } else {
-        sema.func_is_z_fn = false;
-    }
-
-    var runtime_param_index: usize = 0;
-    // M1: z_fn 遍历整个 param_body（2 隐式 + N 用户）；普通函数照旧。
-    // （z_fn 声明期拒绝 comptime/generic 参数，comptime_args 恒空。）
-    const src_params_len = if (is_z_fn_analysis)
-        fn_info.param_body.len
-    else if (func.comptime_args.len != 0)
+    const src_params_len = if (func.comptime_args.len != 0)
         func.comptime_args.len
     else
         runtime_params_len;
-    if (src_params_len > fn_info.param_body.len and std.posix.getenv("ZFN_DEBUG_ANYTYPE") != null) {
-        std.debug.print("SRC_PARAMS_LEN MISMATCH func={d} src_len={d} param_body_len={d} is_z={} comptime_args_len={d} runtime_params_len={d} owner={d}\n", .{ @intFromEnum(func_index), src_params_len, fn_info.param_body.len, is_z_fn_analysis, func.comptime_args.len, runtime_params_len, @intFromEnum(func.generic_owner) });
-    }
-    // M1: 遍历全部 param_body（2 隐式 + N 用户）。只有前两个隐式参数 emit
-    // airArg（task/frame）；用户参数不进 ABI，但必须占住 inst_map 条目——
-    // 函数体引用参数名时 resolveInst 查表，zReloadUserParams 稍后用帧槽
-    // load 覆盖这些条目。占位值 = 对应类型的 undef intern。
-    const z_user_tys_for_placeholders: []const InternPool.Index = if (is_z_fn_analysis)
-        zcu.z_fn_user_param_tys.get(@intFromEnum(func_index)) orelse &.{}
-    else
-        &.{};
-    if (std.posix.getenv("ZFN_DEBUG_ANYTYPE") != null and is_z_fn_analysis) {
-        const ty0: u32 = if (z_user_tys_for_placeholders.len > 0) @intFromEnum(z_user_tys_for_placeholders[0]) else 0;
-        std.debug.print("ZFN-PLACEHOLDER func={d} n={d} ty0={d}\n", .{ @intFromEnum(func_index), z_user_tys_for_placeholders.len, ty0 });
-    }
+
+    var runtime_param_index: usize = 0;
     for (fn_info.param_body[0..src_params_len], 0..) |inst, zir_param_index| {
         const gop = sema.inst_map.getOrPutAssumeCapacity(inst);
         if (gop.found_existing) continue; // provided above by comptime arg
 
-        // M1: 用户参数（zir_param_index >= 2）无 ABI 类型，取声明期登记的
-        // 用户参数类型放 undef 占位。R5 修复：此前用 runtime_param_index-2，
-        // 但 comptime 参数虽占 zir_param_index 却不占 runtime_param_index
-        // （found_existing 跳过），导致后续 runtime 参数的占位错取。
-        const u_placeholder_i: ?usize = if (is_z_fn_analysis and zir_param_index >= 2)
-            zir_param_index - 2
-        else
-            null;
-        if (u_placeholder_i) |u_i| {
-            const ph_ty_ip: InternPool.Index = if (u_i < z_user_tys_for_placeholders.len)
-                z_user_tys_for_placeholders[u_i]
-            else
-                Type.void.toIntern();
-            const undef_val = try pt.intern(.{ .undef = ph_ty_ip });
-            gop.value_ptr.* = Air.internedToRef(undef_val);
-            runtime_param_index += 1;
-            continue;
-        }
-
         const param_ty = fn_ty_info.param_types.get(ip)[runtime_param_index];
         runtime_param_index += 1;
 
-        const opt_opv = blk: {
-            // M1: 用户参数占位不查 OPV（类型可能无布局上下文）；隐式/普通参数照旧。
-            if (u_placeholder_i != null) break :blk null;
-            break :blk sema.typeHasOnePossibleValue(Type.fromInterned(param_ty)) catch |err| return toSemaError(err);
+        const opt_opv = sema.typeHasOnePossibleValue(Type.fromInterned(param_ty)) catch |err| switch (err) {
+            error.ComptimeReturn => unreachable,
+            error.ComptimeBreak => unreachable,
+            else => |e| return e,
         };
         if (opt_opv) |opv| {
             gop.value_ptr.* = Air.internedToRef(opv.toIntern());
@@ -3020,30 +2937,6 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
                 .zir_param_index = @intCast(zir_param_index),
             } },
         });
-
-        // z_fn (M1 双参数化): runtime param 0 = task 句柄（*@Task()，raw
-        // *anyopaque），runtime param 1 = frame 指针。用户参数不进 ABI——
-        // 调用点 store 进 frame.params，这里只登记 ZIR inst 供槽 load 映射。
-        if (is_z_fn_analysis and runtime_param_index == 1) {
-            sema.z_task_arg = arg_index.toRef();
-        }
-        if (is_z_fn_analysis and runtime_param_index == 2) {
-            sema.z_frame_ptr = arg_index.toRef();
-            sema.z_frame_arg = arg_index.toRef();
-        }
-    }
-
-    // M1: 用户参数不再有 ABI airArg，param_body[2..2+N] 显式登记进
-    // z_param_insts（键 = 槽号序，N = 用户参数数）。注意 param_body 是整个
-    // decl value body（尾部含 func_fancy/break 等 inst），必须按用户参数数
-    // 截断——否则把函数体的非 param inst 也当成参数槽登记
-    // （zReloadUserParams 会为它们派生不存在的 p{i} 槽 → bad field access）。
-    if (is_z_fn_analysis) {
-        const n_users = z_user_tys_for_placeholders.len;
-        for (fn_info.param_body[2..2 + n_users]) |p_inst| {
-            try sema.z_param_insts.append(sema.gpa, p_inst);
-        }
-        sema.zReloadUserParams(&inner_block, Zcu.LazySrcLoc.unneeded) catch |err| return toSemaError(err);
     }
 
     const last_arg_index = inner_block.instructions.items.len;
@@ -3054,226 +2947,10 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
     sema.error_return_trace_index_on_fn_entry = error_return_trace_index;
     inner_block.error_return_trace_index = error_return_trace_index;
 
-    // C2 (probe): pending 非泛型 z_fn — 先跑一趟“探测分析”（独立 Sema、占位帧、
-    // 检查全吞、Air 整体丢弃）收集 Air-concrete 的 locals 类型，建真帧，再跑正式趟。
-    // 探测趟期间 z_fn_frame_pending 仍在 → zirAlloc/zirAllocMut 只记录
-    // Zcu z_fn_probe_* 表（不 spill）、跨段检查函数 early-return 全吞；占位帧 locals
-    // 空 → zRedriveLocals n==0 跳过、zReloadUserParams 走真 params 字段——探测趟
-    // 只求“收集全 + 不崩”，不求语义正确（检查与提升都在正式趟完成）。
-    const is_pending = is_z_fn_analysis and func.generic_owner == .none and zcu.z_fn_frame_pending.contains(@intFromEnum(func_index));
-    if (is_pending) {
-        const gpa2 = zcu.gpa;
-        // C2 (probe Zcu tables): 探测数据按 func 键存 Zcu（探测 sema 短命；
-        // 正式趟可能在另一 Sema/PerThread 调用读）。探测前清空该 func 残留
-        // （重分析/缓存场景），收集期间探测 sema 的 func_index 即本 func。
-        if (zcu.z_fn_probe_locals.getPtr(@intFromEnum(func_index))) |pl| pl.clearRetainingCapacity();
-        if (zcu.z_fn_probe_local_zinsts.getPtr(@intFromEnum(func_index))) |pz| pz.clearRetainingCapacity();
-        if (zcu.z_fn_probe_cross_locals.getPtr(@intFromEnum(func_index))) |pc| pc.clearRetainingCapacity();
-        if (zcu.z_fn_probe_inferred.getPtr(@intFromEnum(func_index))) |pm| pm.clearRetainingCapacity();
-        if (zcu.z_fn_probe_alloc_tys.getPtr(@intFromEnum(func_index))) |am| am.clearRetainingCapacity();
-        if (zcu.z_fn_probe_const_tys.getPtr(@intFromEnum(func_index))) |cm| cm.clearRetainingCapacity();
-        // ── 探测趟 iterative fixed-point: 每次把当前 cross 集当伪帧槽重跑，捕获传染闭包 ──
-        var probe_iter: u32 = 0;
-        while (probe_iter < 5) : (probe_iter += 1) {
-            const cross_before = if (zcu.z_fn_probe_cross_locals.get(@intFromEnum(func_index))) |c| c.count() else 0;
-            if (probe_iter != 0) {
-                if (zcu.z_fn_probe_locals.getPtr(@intFromEnum(func_index))) |pl| pl.clearRetainingCapacity();
-                if (zcu.z_fn_probe_local_zinsts.getPtr(@intFromEnum(func_index))) |pz| pz.clearRetainingCapacity();
-                if (zcu.z_fn_probe_inferred.getPtr(@intFromEnum(func_index))) |pm| pm.clearRetainingCapacity();
-                if (zcu.z_fn_probe_alloc_tys.getPtr(@intFromEnum(func_index))) |am| am.clearRetainingCapacity();
-                if (zcu.z_fn_probe_const_tys.getPtr(@intFromEnum(func_index))) |cm| cm.clearRetainingCapacity();
-            }
-        // ── 探测趟：独立 Sema + Block，完整 analyzeFnBody ──
-        var probe_arena = std.heap.ArenaAllocator.init(gpa2);
-        defer probe_arena.deinit();
-        var probe_err_trace = std.array_list.Managed(Zcu.LazySrcLoc).init(gpa2);
-        defer probe_err_trace.deinit();
-        var sema_probe: Sema = .{
-            .pt = pt,
-            .gpa = gpa2,
-            .arena = probe_arena.allocator(),
-            .code = zir,
-            .owner = anal_unit,
-            .func_index = func_index,
-            .func_is_naked = fn_ty_info.cc == .naked,
-            .fn_ret_ty = fn_ret_ty,
-            .fn_ret_ty_ies = null,
-            .branch_quota = @max(func.branchQuotaUnordered(ip), Sema.default_branch_quota),
-            .comptime_err_ret_trace = &probe_err_trace,
-        };
-        defer sema_probe.deinit();
-        if (func.analysisUnordered(ip).inferred_error_set) {
-            const ies = try probe_arena.allocator().create(Sema.InferredErrorSet);
-            ies.* = .{ .func = func_index };
-            sema_probe.fn_ret_ty_ies = ies;
-        }
-        sema_probe.func_is_z_fn = true;
-        sema_probe.z_fn_code = @intFromPtr(sema_probe.code.instructions.items(.tag).ptr);
-        // 探测趟帧 = 声明期占位帧（locals 空，params/children/result/index 真）
-        sema_probe.z_frame_ty = Type.fromInterned(zcu.z_fn_frame_ty.get(@intFromEnum(func_index)).?);
-        const probe_reserved_count = @typeInfo(Air.ExtraIndex).@"enum".fields.len;
-        try sema_probe.air_extra.ensureTotalCapacity(gpa2, probe_reserved_count);
-        sema_probe.air_extra.items.len += probe_reserved_count;
-
-        var probe_block: Sema.Block = .{
-            .parent = null,
-            .sema = &sema_probe,
-            .namespace = decl_nav.analysis.?.namespace,
-            .instructions = .{},
-            .inlining = null,
-            .comptime_reason = null,
-            .src_base_inst = decl_nav.analysis.?.zir_index,
-            .type_name_ctx = func_nav.fqn,
-        };
-        defer probe_block.instructions.deinit(gpa2);
-        try probe_block.instructions.ensureTotalCapacityPrecise(gpa2, fn_info.total_params_len);
-        try sema_probe.air_instructions.ensureUnusedCapacity(gpa2, fn_info.total_params_len);
-        try sema_probe.inst_map.ensureSpaceForInstructions(gpa2, fn_info.param_body);
-
-        // params 极简发射：探测 Air 丢弃，但参数必须解析为【运行时】ref——
-        // 若是 undef/常量会被当 comptime 值，运行时表达式（如 while(i<times)）
-        // 误触发常量折叠报 "use of undefined value"。对每个运行时参数
-        // （2 隐式 + 用户）emit 一个 .arg 指令（ty = 参数类型；探测 Air 丢弃，
-        // ABI 语义无关）。comptime 参数保持 interned（z_fn 非泛型恒无）。
-        for (fn_info.param_body[0..src_params_len], 0..) |p_inst, zir_param_index| {
-            if (sema.inst_map.get(p_inst)) |existing| {
-                // comptime args 已绑（泛型实例）→ 沿用 interned 常量
-                if (existing.toIndex() == null) {
-                    sema_probe.inst_map.putAssumeCapacityNoClobber(p_inst, existing);
-                    continue;
-                }
-            }
-            const p_ty: InternPool.Index = blk: {
-                const u_i = zir_param_index -| 2;
-                if (zir_param_index >= 2 and u_i < z_user_tys_for_placeholders.len) break :blk z_user_tys_for_placeholders[u_i];
-                if (zir_param_index < runtime_params_len) break :blk fn_ty_info.param_types.get(ip)[zir_param_index];
-                break :blk Type.void.toIntern();
-            };
-            const arg_idx: Air.Inst.Index = @enumFromInt(sema_probe.air_instructions.len);
-            sema_probe.air_instructions.appendAssumeCapacity(.{
-                .tag = .arg,
-                .data = .{ .arg = .{
-                    .ty = Air.internedToRef(p_ty),
-                    .zir_param_index = @intCast(zir_param_index),
-                } },
-            });
-            probe_block.instructions.appendAssumeCapacity(arg_idx);
-            sema_probe.inst_map.putAssumeCapacityNoClobber(p_inst, arg_idx.toRef());
-            if (zir_param_index == 0) sema_probe.z_task_arg = arg_idx.toRef();
-            if (zir_param_index == 1) sema_probe.z_frame_arg = arg_idx.toRef();
-        }
-        // 错误追踪索引（分析内错误处理需要；探测 Air 丢弃）
-        const probe_ert = try sema_probe.analyzeSaveErrRetIndex(&probe_block);
-        sema_probe.error_return_trace_index_on_fn_entry = probe_ert;
-        probe_block.error_return_trace_index = probe_ert;
-
-        sema_probe.analyzeFnBody(&probe_block, fn_info.body) catch |err| switch (err) {
-            error.ComptimeReturn => unreachable,
-            else => |e| return e,
-        };
-            const cross_after = if (zcu.z_fn_probe_cross_locals.get(@intFromEnum(func_index))) |c| c.count() else 0;
-            if (cross_after == cross_before) break;
-        }
-
-        // C2: 探测收集已直接写入 Zcu 表（func 键）；无需转移。
-
-        // ── 建真帧（探测趟 Air-concrete 产物）──
-        const zir_inst = fn_tracked.resolve(ip) orelse return error.AnalysisFail;
-        // children/promotions：声明期扫描仍可用（阶段1无 z_call → 空；嵌套阶段接入）
-        const child_frame_tys = Sema.scanZCallTargets(&sema, &inner_block, zir_inst) catch |err| return toSemaError(err);
-        defer gpa2.free(child_frame_tys);
-        const promotions = Sema.scanZCallPromotions(&sema, &inner_block, zir_inst, @intFromEnum(func_index)) catch |err| return toSemaError(err);
-        // 过滤 comptime-only params（Air concrete 判定）
-        const user_param_tys = zcu.z_fn_user_param_tys.get(@intFromEnum(func_index)) orelse &[_]InternPool.Index{};
-        var filtered_params = std.ArrayListUnmanaged(InternPool.Index).empty;
-        defer filtered_params.deinit(gpa2);
-        for (user_param_tys) |p_ty| {
-            if (Type.fromInterned(p_ty).comptimeOnlySema(pt) catch false) continue;
-            filtered_params.append(gpa2, p_ty) catch continue;
-        }
-        // locals：探测趟收集已入 Zcu z_fn_probe_locals（func 键）——
-        // zirAlloc/zirAllocMut（pending 分支）按 Air concrete 写入。
-        // locals 按需 spill: 只保留 cross 集内的 alloc（迭代不动点已含传染闭包）
-        const probe_locals_entry = zcu.z_fn_probe_locals.get(@intFromEnum(func_index));
-        const local_tys = if (probe_locals_entry) |pl| pl.items else &[_]InternPool.Index{};
-        const probe_zinsts_entry = zcu.z_fn_probe_local_zinsts.get(@intFromEnum(func_index));
-        const local_zinsts = if (probe_zinsts_entry) |pz| pz.items else &[_]u32{};
-        const cross_entry = zcu.z_fn_probe_cross_locals.get(@intFromEnum(func_index));
-        var filtered_locals = std.ArrayListUnmanaged(InternPool.Index).empty;
-        defer filtered_locals.deinit(gpa2);
-        var slot_map: std.AutoHashMapUnmanaged(u32, u32) = .empty;
-        defer slot_map.deinit(gpa2);
-        for (local_tys, 0..) |ty, i| {
-            const t = Type.fromInterned(ty);
-            if (t.isGenericPoison()) continue;
-            if (t.comptimeOnlySema(pt) catch false) continue;
-            if (!t.hasRuntimeBits(zcu)) continue;
-            if (cross_entry) |cross| {
-                const zi = if (i < local_zinsts.len) local_zinsts[i] else continue;
-                if (!cross.contains(zi)) continue;
-            }
-            try slot_map.put(gpa2, @intCast(i), @intCast(filtered_locals.items.len));
-            filtered_locals.append(gpa2, ty) catch continue;
-        }
-        // inferred slot 重编号：被滤（单段）项移除，保留项映射到新槽号
-        if (zcu.z_fn_probe_inferred.getPtr(@intFromEnum(func_index))) |pm| {
-            var it = pm.iterator();
-            while (it.next()) |entry| {
-                if (slot_map.get(entry.value_ptr.*)) |new_slot| {
-                    entry.value_ptr.* = new_slot;
-                } else {
-                    _ = pm.remove(entry.key_ptr.*);
-                }
-            }
-        }
-        const z_user_ret = zcu.z_fn_user_ret_ty.get(@intFromEnum(fn_tracked)) orelse @as(InternPool.Index, @enumFromInt(0));
-
-        const frame_ty = Sema.buildZFnFrameType(&sema, &inner_block, zir_inst, filtered_params.items, z_user_ret, child_frame_tys, filtered_locals.items, promotions.tys) catch |err| return toSemaError(err);
-        try zcu.z_fn_frame_ty.put(gpa2, @intFromEnum(func_index), frame_ty);
-        try zcu.z_fn_local_tys.put(gpa2, @intFromEnum(func_index), try gpa2.dupe(InternPool.Index, filtered_locals.items));
-        try zcu.z_fn_promoted_tys.put(gpa2, @intFromEnum(func_index), try gpa2.dupe(InternPool.Index, promotions.tys));
-        try zcu.z_fn_promoted_zcalls.put(gpa2, @intFromEnum(func_index), try gpa2.dupe(u32, promotions.indices));
-        if (promotions.plain_pjs.len != 0) {
-            var pmap: std.AutoHashMapUnmanaged(u32, u32) = .empty;
-            for (promotions.plain_pjs) |pp| try pmap.put(gpa2, pp.zinst, pp.pj);
-            try zcu.z_fn_promoted_calls.put(gpa2, @intFromEnum(func_index), pmap);
-        }
-        if (promotions.snap_pjs.len != 0) {
-            var smap: std.AutoHashMapUnmanaged(u32, u32) = .empty;
-            for (promotions.snap_pjs) |sp| try smap.put(gpa2, sp.zinst, sp.pj);
-            try zcu.z_fn_snapshot_reads.put(gpa2, @intFromEnum(func_index), smap);
-        }
-        try zcu.z_fn_frame_func.put(gpa2, frame_ty, func_index);
-        const bound_task_ty = Sema.buildBoundTaskType(&sema, &inner_block, zir_inst, frame_ty) catch |err| switch (err) {
-            error.ComptimeReturn => unreachable,
-            error.ComptimeBreak => unreachable,
-            else => frame_ty,
-        };
-        try zcu.z_bound_task_tys.put(gpa2, bound_task_ty, {});
-        try zcu.z_fn_task_tys.put(gpa2, @intFromEnum(func_index), bound_task_ty);
-        if (zcu.z_any_task_ty == null) {
-            zcu.z_any_task_ty = Sema.buildAnyTaskType(&sema, &inner_block, zir_inst) catch null;
-        }
-        // 主 sema 在函数头构造时取的是占位帧；探测趟后未开始分析，直接更新为真帧
-        sema.z_frame_ty = Type.fromInterned(frame_ty);
-        _ = zcu.z_fn_frame_pending.remove(@intFromEnum(func_index));
-    }
-
-    // 正式趟（pending 已 remove）：非泛型 z_fn 走正常 dispatch + 全机制。
-    if (is_z_fn_analysis and !zcu.z_fn_frame_pending.contains(@intFromEnum(func_index))) {
-        const fn_zir_inst = fn_tracked.resolve(ip) orelse return error.AnalysisFail;
-        _ = countZSuspends(&sema, fn_zir_inst);
-        try setupZFnDispatch(&sema, &inner_block);
-    }
-
     sema.analyzeFnBody(&inner_block, fn_info.body) catch |err| switch (err) {
         error.ComptimeReturn => unreachable,
         else => |e| return e,
     };
-
-    if (is_z_fn_analysis and !zcu.z_fn_frame_pending.contains(@intFromEnum(func_index))) {
-        try finalizeZFnDispatch(&sema, &inner_block);
-    }
 
     for (sema.unresolved_inferred_allocs.keys()) |ptr_inst| {
         // The lack of a resolve_inferred_alloc means that this instruction
@@ -3289,19 +2966,20 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
     if (zcu.comp.config.any_error_tracing and func.analysisUnordered(ip).has_error_trace and fn_ty_info.cc != .auto) {
         // We're using an error trace, but didn't start out with one from the caller.
         // We'll have to create it at the start of the function.
-        sema.setupErrorReturnTrace(&inner_block, last_arg_index) catch |err| return toSemaError(err);
+        sema.setupErrorReturnTrace(&inner_block, last_arg_index) catch |err| switch (err) {
+            error.ComptimeReturn => unreachable,
+            error.ComptimeBreak => unreachable,
+            else => |e| return e,
+        };
     }
 
-    // Copy the block into place and mark that as the main block. For z_fn
-    // actors the main block is the whole body (prologue + instructions):
-    // the entry computed goto and the resume labels live inline in the
-    // linear instruction stream.
-    const main_body_len: usize = inner_block.instructions.items.len;
-    try sema.air_extra.ensureUnusedCapacity(gpa, @typeInfo(Air.Block).@"struct".fields.len + main_body_len);
+    // Copy the block into place and mark that as the main block.
+    try sema.air_extra.ensureUnusedCapacity(gpa, @typeInfo(Air.Block).@"struct".fields.len +
+        inner_block.instructions.items.len);
     const main_block_index = sema.addExtraAssumeCapacity(Air.Block{
-        .body_len = @intCast(main_body_len),
+        .body_len = @intCast(inner_block.instructions.items.len),
     });
-    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(inner_block.instructions.items[0..main_body_len]));
+    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(inner_block.instructions.items));
     sema.air_extra.items[@intFromEnum(Air.ExtraIndex.main_block)] = main_block_index;
 
     // Resolving inferred error sets is done *before* setting the function
@@ -3311,7 +2989,11 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
         sema.resolveInferredErrorSetPtr(&inner_block, .{
             .base_node_inst = inner_block.src_base_inst,
             .offset = Zcu.LazySrcLoc.Offset.nodeOffset(.zero),
-        }, ies) catch |err| return toSemaError(err);
+        }, ies) catch |err| switch (err) {
+            error.ComptimeReturn => unreachable,
+            error.ComptimeBreak => unreachable,
+            else => |e| return e,
+        };
         assert(ies.resolved != .none);
         func.setResolvedErrorSet(ip, ies.resolved);
     }
@@ -3341,295 +3023,6 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
         .instructions = sema.air_instructions.slice(),
         .extra = sema.air_extra,
     };
-}
-
-/// Count the suspend points in a function body's ZIR: `z_yield` (suspend_block
-/// with exactly one `break_inline`) plus `z_call` (a `.call` instruction with
-/// `.z_call_kw` modifier). Returns (suspend point count, has z_call). Must
-/// match `zirSuspendBlock` / `zirZCall` exactly.
-fn countZSuspends(sema: *Sema, func_inst: Zir.Inst.Index) struct { n: u32, has_z_call: bool } {
-    const fn_info = sema.code.getFnInfo(func_inst);
-    const body = fn_info.body;
-    var count: u32 = 0;
-    var has_z_call = false;
-    for (body) |zinst| {
-        const tag = sema.code.instructions.items(.tag)[@intFromEnum(zinst)];
-        if (tag == .suspend_block) {
-            const inst_data = sema.code.instructions.items(.data)[@intFromEnum(zinst)].pl_node;
-            const extra = sema.code.extraData(Zir.Inst.Block, inst_data.payload_index);
-            const sb_body = sema.code.bodySlice(extra.end, extra.data.body_len);
-            if (sb_body.len == 1 and sema.code.instructions.items(.tag)[@intFromEnum(sb_body[0])] == .break_inline) {
-                count += 1;
-            }
-        } else if (tag == .call) {
-            const inst_data = sema.code.instructions.items(.data)[@intFromEnum(zinst)].pl_node;
-            const extra = sema.code.extraData(Zir.Inst.Call, inst_data.payload_index);
-            const modifier: std.builtin.CallModifier = @enumFromInt(extra.data.flags.packed_modifier);
-            if (modifier == .z_call_kw) {
-                count += 1;
-                has_z_call = true;
-            }
-        }
-    }
-    return .{ .n = count, .has_z_call = has_z_call };
-}
-
-/// z_fn entry dispatch: emit, at the top of the main block view,
-/// `bitcast(self, *Frame)`, `load self.index`, and a switch_br over the index
-/// whose case bodies directly reference the segment instruction lists
-/// (0 -> segment 0, 2 -> segment 1, ..., 2N -> segment N). The case bodies are
-/// back-filled by `finalizeZFnDispatch` once the main view is complete.
-/// Manually construct a struct_field_ptr instruction (name lookups already
-/// resolved to indices); Block helpers are not pub from PerThread.
-fn addStructFieldPtrInst(
-    sema: *Sema,
-    inner_block: *Sema.Block,
-    struct_ptr: Air.Inst.Ref,
-    field_index: u32,
-    ptr_field_ty: Type,
-) Zcu.SemaError!Air.Inst.Ref {
-    const gpa = sema.gpa;
-    const inst: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
-    const ty = Air.internedToRef(ptr_field_ty.toIntern());
-    if (field_index < 4) {
-        const tag: Air.Inst.Tag = switch (field_index) {
-            0 => .struct_field_ptr_index_0,
-            1 => .struct_field_ptr_index_1,
-            2 => .struct_field_ptr_index_2,
-            3 => .struct_field_ptr_index_3,
-            else => unreachable,
-        };
-        try sema.air_instructions.append(gpa, .{
-            .tag = tag,
-            .data = .{ .ty_op = .{ .ty = ty, .operand = struct_ptr } },
-        });
-    } else {
-        try sema.air_instructions.append(gpa, .{
-            .tag = .struct_field_ptr,
-            .data = .{ .ty_pl = .{
-                .ty = ty,
-                .payload = try sema.addExtra(Air.StructField{
-                    .struct_operand = struct_ptr,
-                    .field_index = field_index,
-                }),
-            } },
-        });
-    }
-    try inner_block.instructions.append(gpa, inst);
-    return inst.toRef();
-}
-
-fn setupZFnDispatch(sema: *Sema, inner_block: *Sema.Block) Zcu.SemaError!void {
-    const pt = sema.pt;
-    const zcu = pt.zcu;
-    const ip = &zcu.intern_pool;
-    const gpa = sema.gpa;
-
-    // 1. bitcast self (*anyopaque) -> *Frame; all subsequent frame accesses
-    //    (z_yield's index store, analyzeRet's result store) use this.
-    //    (Constructed manually: Block helpers are not pub.)
-    const frame_ptr_ty = try pt.singleMutPtrType(sema.z_frame_ty);
-    const bitcast_idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
-    try sema.air_instructions.append(gpa, .{
-        .tag = .bitcast,
-        .data = .{ .ty_op = .{
-            .ty = Air.internedToRef(frame_ptr_ty.toIntern()),
-            .operand = sema.z_frame_ptr,
-        } },
-    });
-    try inner_block.instructions.append(gpa, bitcast_idx);
-    sema.z_frame_ptr = bitcast_idx.toRef();
-
-    // 2. self.index pointer (usize, named field — field 0 is the root
-    //    pointer). The pointer lives in the prologue so that every suspend
-    //    point can store into it.
-    try sema.z_frame_ty.resolveLayout(pt);
-    const frame_struct = zcu.typeToStruct(sema.z_frame_ty).?;
-    const index_name = try ip.getOrPutString(gpa, pt.tid, "index", .no_embedded_nulls);
-    const index_field_idx = frame_struct.nameIndex(ip, index_name).?;
-    const index_ptr = try addStructFieldPtrInst(sema, inner_block, sema.z_frame_ptr, index_field_idx, try pt.singleMutPtrType(Type.usize));
-    sema.z_index_ptr = index_ptr;
-
-    // 2b. (removed) M2: promoted z_call results live in locals tail slots
-    //     (l{n_locals+pj}); their segment-local pointers are re-derived at
-    //     each boundary by zReloadZCallResults (pj entries), no prologue
-    //     pre-derivation needed.
-
-    // 2c. Frame locals slot pointers (frame.locals.l{i}); the pointers live
-    //     in the prologue so that every segment/range can reference them
-    //     without cross-body liveness issues. Constructed manually (Block
-    //     helpers are not pub from PerThread).
-    //     pending 路径已在 analyzeFnBodyInner 重写块预派生（zDeriveLocalPtr
-    //     + 入口 arg1 根）——这里跳过避免重复/越界。
-    const local_tys = zcu.z_fn_local_tys.get(@intFromEnum(sema.func_index)) orelse &.{};
-    if (local_tys.len != 0 and sema.z_local_ptrs.items.len == 0) {
-        try sema.z_frame_ty.resolveLayout(pt);
-        const locals_name = try ip.getOrPutString(gpa, pt.tid, "locals", .no_embedded_nulls);
-        const locals_idx = frame_struct.nameIndex(ip, locals_name).?;
-        const locals_field_ty = Type.fromInterned(frame_struct.field_types.get(ip)[locals_idx]);
-        const locals_ptr = try addStructFieldPtrInst(sema, inner_block, sema.z_frame_ptr, locals_idx, try pt.singleMutPtrType(locals_field_ty));
-        try sema.z_local_ptrs.ensureUnusedCapacity(gpa, local_tys.len);
-        const locals_struct = zcu.typeToStruct(locals_field_ty).?;
-        for (0..local_tys.len) |i| {
-            const l_name = try std.fmt.allocPrint(sema.arena, "l{d}", .{i});
-            const l_str = try ip.getOrPutString(gpa, pt.tid, l_name, .no_embedded_nulls);
-            const l_idx = locals_struct.nameIndex(ip, l_str).?;
-            const l_ptr = try addStructFieldPtrInst(sema, inner_block, locals_ptr, l_idx, try pt.singleMutPtrType(Type.fromInterned(local_tys[i])));
-            sema.z_local_ptrs.appendAssumeCapacity(l_ptr);
-        }
-    }
-
-    // 3. Entry computed goto. Branch-free address selection (AIR `select` is
-    //    vector-only; a cond_br around the indirect_jump would trip the
-    //    mirror-death verifier because the jump operand is used inside the
-    //    branch body):
-    //      %idx      = load self.index            (usize; 0 = first entry)
-    //      %is_first = cmp_eq %idx, 0             (bool)
-    //      %l0_addr  = label_addr l0              (back-filled; l0 is the
-    //                                              function-body label)
-    //      %xb       = xor %l0_addr, %idx
-    //      %m        = int_from_bool %is_first    (usize mask)
-    //      %p        = mul %xb, %m
-    //      %addr     = xor %idx, %p               (l0 if first, idx otherwise)
-    //      indirect_jump %addr                    (targets back-filled)
-    const load_inst: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
-    try sema.air_instructions.append(gpa, .{
-        .tag = .load,
-        .data = .{ .ty_op = .{
-            .ty = Air.internedToRef(Type.usize.toIntern()),
-            .operand = sema.z_index_ptr,
-        } },
-    });
-    try inner_block.instructions.append(gpa, load_inst);
-
-    const cmp_inst: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
-    try sema.air_instructions.append(gpa, .{
-        .tag = .cmp_eq,
-        .data = .{ .bin_op = .{
-            .lhs = load_inst.toRef(),
-            .rhs = Air.internedToRef((try pt.intValue(Type.usize, 0)).toIntern()),
-        } },
-    });
-    try inner_block.instructions.append(gpa, cmp_inst);
-
-    const l0_addr_inst: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
-    try sema.air_instructions.append(gpa, .{
-        .tag = .label_addr,
-        .data = .{ .label_addr = .{ .target = @enumFromInt(0) } },
-    });
-    try inner_block.instructions.append(gpa, l0_addr_inst);
-
-    const xb_inst: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
-    try sema.air_instructions.append(gpa, .{
-        .tag = .xor,
-        .data = .{ .bin_op = .{
-            .lhs = l0_addr_inst.toRef(),
-            .rhs = load_inst.toRef(),
-        } },
-    });
-    try inner_block.instructions.append(gpa, xb_inst);
-
-    // bool -> u1 (bitcast; same bit representation), then zero-extend to
-    // usize. (AIR has no direct bool-to-int; zirIntFromBool lowers to a
-    // bitcast to u1, and intcast widens.)
-    const u1_inst: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
-    try sema.air_instructions.append(gpa, .{
-        .tag = .bitcast,
-        .data = .{ .ty_op = .{
-            .ty = Air.internedToRef(Type.u1.toIntern()),
-            .operand = cmp_inst.toRef(),
-        } },
-    });
-    try inner_block.instructions.append(gpa, u1_inst);
-
-    const mask_inst: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
-    try sema.air_instructions.append(gpa, .{
-        .tag = .intcast,
-        .data = .{ .ty_op = .{
-            .ty = Air.internedToRef(Type.usize.toIntern()),
-            .operand = u1_inst.toRef(),
-        } },
-    });
-    try inner_block.instructions.append(gpa, mask_inst);
-
-    const prod_inst: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
-    try sema.air_instructions.append(gpa, .{
-        .tag = .mul,
-        .data = .{ .bin_op = .{
-            .lhs = xb_inst.toRef(),
-            .rhs = mask_inst.toRef(),
-        } },
-    });
-    try inner_block.instructions.append(gpa, prod_inst);
-
-    const addr_inst: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
-    try sema.air_instructions.append(gpa, .{
-        .tag = .xor,
-        .data = .{ .bin_op = .{
-            .lhs = load_inst.toRef(),
-            .rhs = prod_inst.toRef(),
-        } },
-    });
-    try inner_block.instructions.append(gpa, addr_inst);
-
-    const jump_inst: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
-    try sema.air_instructions.append(gpa, .{
-        .tag = .indirect_jump,
-        .data = .{ .pl_op = .{
-            .operand = addr_inst.toRef(),
-            .payload = 0, // back-filled by finalize
-        } },
-    });
-    try inner_block.instructions.append(gpa, jump_inst);
-    sema.z_jump_inst = jump_inst;
-    sema.z_l0_addr_inst = l0_addr_inst;
-
-    // The function-body label l0: the function body instructions follow.
-    const l0_inst: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
-    try sema.air_instructions.append(gpa, .{
-        .tag = .label,
-        .data = .{ .no_op = {} },
-    });
-    try inner_block.instructions.append(gpa, l0_inst);
-    sema.air_instructions.items(.data)[@intFromEnum(l0_addr_inst)].label_addr.target = l0_inst;
-    try sema.z_suspend_labels.append(gpa, @intFromEnum(l0_inst));
-}
-
-fn finalizeZFnDispatch(sema: *Sema, inner_block: *Sema.Block) Zcu.SemaError!void {
-    _ = inner_block;
-    // Entry jump: IndirectJump header + target list. Each exit jump:
-    // IndirectJump header + 1 target. The done jump is back-filled inside
-    // analyzeRet with its own capacity reservation.
-    const labels = sema.z_suspend_labels.items;
-    try sema.air_extra.ensureUnusedCapacity(sema.gpa,
-        @typeInfo(Air.IndirectJump).@"struct".fields.len + labels.len +
-            sema.z_yield_jumps.items.len * (@typeInfo(Air.IndirectJump).@"struct".fields.len + 1) +
-            sema.z_cancel_jumps.items.len * (@typeInfo(Air.IndirectJump).@"struct".fields.len + 1));
-    // Back-fill the entry indirect_jump's target list with the resume labels
-    // (in analysis order: l0, z_yield/z_call labels, then the done label).
-    const payload = sema.addExtraAssumeCapacity(Air.IndirectJump{ .targets_len = @intCast(labels.len) });
-    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(labels));
-    sema.air_instructions.items(.data)[@intFromEnum(sema.z_jump_inst)].pl_op.payload = payload;
-
-    // Each suspend exit jump: label_addr(exit).target = lyield; jump.targets = [lyield].
-    const exit_idx = sema.z_yield_label_inst;
-    for (sema.z_yield_jumps.items) |ej| {
-        sema.air_instructions.items(.data)[@intFromEnum(ej.addr)].label_addr.target = exit_idx;
-        const p = sema.addExtraAssumeCapacity(Air.IndirectJump{ .targets_len = 1 });
-        sema.air_extra.appendAssumeCapacity(@intCast(@intFromEnum(exit_idx)));
-        sema.air_instructions.items(.data)[@intFromEnum(ej.jump)].pl_op.payload = p;
-    }
-
-    // Each cancellation jump: label_addr(ldone).target = last done label;
-    // jump.targets = [same]. The done label is the last one emitted by
-    // analyzeRet (all are equivalent: they fall into `ret 1`).
-    const done_idx = sema.z_done_label_inst;
-    for (sema.z_cancel_jumps.items) |cj| {
-        sema.air_instructions.items(.data)[@intFromEnum(cj.addr)].label_addr.target = done_idx;
-        const p = sema.addExtraAssumeCapacity(Air.IndirectJump{ .targets_len = 1 });
-        sema.air_extra.appendAssumeCapacity(@intCast(@intFromEnum(done_idx)));
-        sema.air_instructions.items(.data)[@intFromEnum(cj.jump)].pl_op.payload = p;
-    }
 }
 
 pub fn createNamespace(pt: Zcu.PerThread, initialization: Zcu.Namespace) !Zcu.Namespace.Index {
@@ -5012,8 +4405,9 @@ pub fn runCodegen(pt: Zcu.PerThread, func_index: InternPool.Index, air: *Air, ou
                 zcu.comp.config.use_llvm,
             )) {
                 else => unreachable, // assertion failure
-                // 【瘦身 V86】SPIR-V 自研后端已移除，仅 LLVM 不产生 MIR。
-                .stage2_llvm => {},
+                .stage2_spirv,
+                .stage2_llvm,
+                => {},
             },
         }
         break :success false;
@@ -5067,22 +4461,19 @@ fn runCodegenInner(pt: Zcu.PerThread, func_index: InternPool.Index, air: *Air) e
         try air.legalize(pt, features);
     }
 
-    // verbose-air dump BEFORE Liveness.analyze: if liveness crashes, we can
-    // still see the AIR of the crashing function (previously the dump ran
-    // after analyze, so a liveness panic hid the AIR entirely).
-    if (build_options.enable_debug_extensions and comp.verbose_air) {
-        const stderr = std.debug.lockStderrWriter(&.{});
-        defer std.debug.unlockStderrWriter();
-        stderr.print("# Begin Function AIR: {f}:\n", .{fqn.fmt(ip)}) catch {};
-        air.write(stderr, pt, null);
-        stderr.print("# End Function AIR: {f}\n\n", .{fqn.fmt(ip)}) catch {};
-    }
-
     var liveness: ?Air.Liveness = if (codegen.wantsLiveness(pt, nav))
         try .analyze(zcu, air.*, ip)
     else
         null;
     defer if (liveness) |*l| l.deinit(gpa);
+
+    if (build_options.enable_debug_extensions and comp.verbose_air) {
+        const stderr = std.debug.lockStderrWriter(&.{});
+        defer std.debug.unlockStderrWriter();
+        stderr.print("# Begin Function AIR: {f}:\n", .{fqn.fmt(ip)}) catch {};
+        air.write(stderr, pt, liveness);
+        stderr.print("# End Function AIR: {f}\n\n", .{fqn.fmt(ip)}) catch {};
+    }
 
     if (std.debug.runtime_safety) verify_liveness: {
         var verify: Air.Liveness.Verify = .{

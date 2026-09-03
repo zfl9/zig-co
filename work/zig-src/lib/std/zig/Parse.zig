@@ -367,7 +367,6 @@ fn parseContainerMembers(p: *Parse) Allocator.Error!Members {
             .keyword_inline,
             .keyword_noinline,
             .keyword_fn,
-            .keyword_z_fn,
             => {
                 const opt_top_level_decl = try p.expectTopLevelDeclRecoverable();
                 if (opt_top_level_decl) |top_level_decl| {
@@ -491,7 +490,6 @@ fn findNextContainerMember(p: *Parse) void {
             .keyword_const,
             .keyword_var,
             .keyword_fn,
-            .keyword_z_fn,
             => {
                 if (level == 0) {
                     p.tok_i -= 1;
@@ -667,9 +665,9 @@ fn expectTopLevelDeclRecoverable(p: *Parse) error{OutOfMemory}!?Node.Index {
     };
 }
 
-/// FnProto <- (KEYWORD_z_fn | KEYWORD_fn) IDENTIFIER? LPAREN ParamDeclList RPAREN ByteAlign? AddrSpace? LinkSection? CallConv? EXCLAMATIONMARK? TypeExpr
+/// FnProto <- KEYWORD_fn IDENTIFIER? LPAREN ParamDeclList RPAREN ByteAlign? AddrSpace? LinkSection? CallConv? EXCLAMATIONMARK? TypeExpr
 fn parseFnProto(p: *Parse) !?Node.Index {
-    const fn_token = p.eatToken(.keyword_z_fn) orelse p.eatToken(.keyword_fn) orelse return null;
+    const fn_token = p.eatToken(.keyword_fn) orelse return null;
 
     // We want the fn proto node to be before its children in the array.
     const fn_proto_index = try p.reserveNode(.fn_proto);
@@ -935,6 +933,15 @@ fn expectStatement(p: *Parse, allow_defer_var: bool) Error!Node.Index {
                 .tag = .@"nosuspend",
                 .main_token = p.nextToken(),
                 .data = .{ .node = try p.expectBlockExprStatement() },
+            });
+        },
+        .keyword_suspend => {
+            const token = p.nextToken();
+            const block_expr = try p.expectBlockExprStatement();
+            return p.addNode(.{
+                .tag = .@"suspend",
+                .main_token = token,
+                .data = .{ .node = block_expr },
             });
         },
         .keyword_defer => if (allow_defer_var) return p.addNode(.{
@@ -1690,6 +1697,17 @@ fn parseTypeExpr(p: *Parse) Error!?Node.Index {
             .main_token = p.nextToken(),
             .data = .{ .node = try p.expectTypeExpr() },
         }),
+        .keyword_anyframe => switch (p.tokenTag(p.tok_i + 1)) {
+            .arrow => return try p.addNode(.{
+                .tag = .anyframe_type,
+                .main_token = p.nextToken(),
+                .data = .{ .token_and_node = .{
+                    p.nextToken(),
+                    try p.expectTypeExpr(),
+                } },
+            }),
+            else => return try p.parseErrorUnionExpr(),
+        },
         .asterisk => {
             const asterisk = p.nextToken();
             const mods = try p.parsePtrModifiers();
@@ -1990,6 +2008,13 @@ fn parsePrimaryExpr(p: *Parse) !?Node.Index {
         .keyword_nosuspend => {
             return try p.addNode(.{
                 .tag = .@"nosuspend",
+                .main_token = p.nextToken(),
+                .data = .{ .node = try p.expectExpr() },
+            });
+        },
+        .keyword_resume => {
+            return try p.addNode(.{
+                .tag = .@"resume",
                 .main_token = p.nextToken(),
                 .data = .{ .node = try p.expectExpr() },
             });
@@ -2327,15 +2352,7 @@ fn parseErrorUnionExpr(p: *Parse) !?Node.Index {
 /// FnCallArguments <- LPAREN ExprList RPAREN
 ///
 /// ExprList <- (Expr COMMA)* Expr?
-/// SuffixExpr
-///     <- KEYWORD_z_call PrimaryTypeExpr SuffixOp* FnCallArguments
-///      / PrimaryTypeExpr (SuffixOp / FnCallArguments)*
-///
-/// FnCallArguments <- LPAREN ExprList RPAREN
-///
-/// ExprList <- (Expr COMMA)* Expr?
 fn parseSuffixExpr(p: *Parse) !?Node.Index {
-    if (p.eatToken(.keyword_z_call)) |_| return try p.parseZCallLikeExpr(.@"z_call");
     var res = try p.parsePrimaryTypeExpr() orelse return null;
     while (true) {
         const opt_suffix_op = try p.parseSuffixOp(res);
@@ -2382,75 +2399,6 @@ fn parseSuffixExpr(p: *Parse) !?Node.Index {
             }),
         };
     }
-}
-
-/// Parse `z_call callee(args)`, producing a node with
-/// one of the `z_call*` tags (mirrors the `.call*` family).
-fn parseZCallLikeExpr(p: *Parse, comptime z_tag: Ast.Node.Tag) !?Node.Index {
-    const tag_one: Ast.Node.Tag = switch (z_tag) {
-        .@"z_call" => .@"z_call_one",
-        else => unreachable,
-    };
-    const tag_one_comma: Ast.Node.Tag = switch (z_tag) {
-        .@"z_call" => .@"z_call_one_comma",
-        else => unreachable,
-    };
-    const tag_full: Ast.Node.Tag = switch (z_tag) {
-        .@"z_call" => .@"z_call",
-        else => unreachable,
-    };
-    const tag_full_comma: Ast.Node.Tag = switch (z_tag) {
-        .@"z_call" => .@"z_call_comma",
-        else => unreachable,
-    };
-    var res = try p.expectPrimaryTypeExpr();
-    while (true) {
-        if (try p.parseSuffixOp(res)) |suffix_op| {
-            res = suffix_op;
-        } else break;
-    }
-    const lparen = p.eatToken(.l_paren) orelse {
-        try p.warn(.expected_param_list);
-        return res;
-    };
-    const scratch_top = p.scratch.items.len;
-    defer p.scratch.shrinkRetainingCapacity(scratch_top);
-    while (true) {
-        if (p.eatToken(.r_paren)) |_| break;
-        const param = try p.expectExpr();
-        try p.scratch.append(p.gpa, param);
-        switch (p.tokenTag(p.tok_i)) {
-            .comma => p.tok_i += 1,
-            .r_paren => {
-                p.tok_i += 1;
-                break;
-            },
-            .colon, .r_brace, .r_bracket => return p.failExpected(.r_paren),
-            // Likely just a missing comma; give error but continue parsing.
-            else => try p.warn(.expected_comma_after_arg),
-        }
-    }
-    const comma = (p.tokenTag(p.tok_i - 2)) == .comma;
-    const params = p.scratch.items[scratch_top..];
-    const node = switch (params.len) {
-        0, 1 => try p.addNode(.{
-            .tag = if (comma) tag_one_comma else tag_one,
-            .main_token = lparen,
-            .data = .{ .node_and_opt_node = .{
-                res,
-                if (params.len >= 1) .fromOptional(params[0]) else .none,
-            } },
-        }),
-        else => try p.addNode(.{
-            .tag = if (comma) tag_full_comma else tag_full,
-            .main_token = lparen,
-            .data = .{ .node_and_extra = .{
-                res,
-                try p.addExtra(try p.listToSpan(params)),
-            } },
-        }),
-    };
-    return node;
 }
 
 /// PrimaryTypeExpr
@@ -2511,6 +2459,11 @@ fn parsePrimaryTypeExpr(p: *Parse) !?Node.Index {
             .main_token = p.nextToken(),
             .data = undefined,
         }),
+        .keyword_anyframe => return try p.addNode(.{
+            .tag = .anyframe_literal,
+            .main_token = p.nextToken(),
+            .data = undefined,
+        }),
         .string_literal => {
             const main_token = p.nextToken();
             return try p.addNode(.{
@@ -2521,7 +2474,7 @@ fn parsePrimaryTypeExpr(p: *Parse) !?Node.Index {
         },
 
         .builtin => return try p.parseBuiltinCall(),
-        .keyword_fn, .keyword_z_fn => return try p.parseFnProto(),
+        .keyword_fn => return try p.parseFnProto(),
         .keyword_if => return try p.parseIf(expectTypeExpr),
         .keyword_switch => return try p.expectSwitchExpr(false),
 

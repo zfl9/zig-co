@@ -1787,7 +1787,6 @@ fn genInst(cg: *CodeGen, inst: Air.Inst.Index) InnerError!void {
     const air_tags = cg.air.instructions.items(.tag);
     return switch (air_tags[@intFromEnum(inst)]) {
         .inferred_alloc, .inferred_alloc_comptime => unreachable,
-        .indirect_jump, .label, .label_addr, .z_store_index, .z_load_frame_root, .z_load_task_root => @panic("z_fn computed goto: wasm backend TODO"),
 
         .add => cg.airBinOp(inst, .add),
         .add_sat => cg.airSatBinOp(inst, .add),

@@ -56,7 +56,6 @@ fn verifyBody(self: *Verify, body: []const Air.Inst.Index) Error!void {
             .inferred_alloc_comptime,
             .ret_ptr,
             .breakpoint,
-            .label, .label_addr, .z_load_frame_root, .z_load_task_root,
             .dbg_stmt,
             .dbg_empty_stmt,
             .ret_addr,
@@ -74,12 +73,7 @@ fn verifyBody(self: *Verify, body: []const Air.Inst.Index) Error!void {
             .trap, .unreach => {
                 try self.verifyInstOperands(inst, .{ .none, .none, .none });
                 // This instruction terminates the function, so everything should be dead
-                if (self.live.count() > 0) {
-                    var it = self.live.keyIterator();
-                    while (it.next()) |key| std.debug.print(" %{d}({s})", .{ key.*, @tagName(self.air.instructions.items(.tag)[@intFromEnum(key.*)]) });
-                    std.debug.print("\n", .{});
-                    return invalid("%{f}: instructions still alive", .{inst});
-                }
+                if (self.live.count() > 0) return invalid("%{f}: instructions still alive", .{inst});
             },
 
             // unary
@@ -172,12 +166,7 @@ fn verifyBody(self: *Verify, body: []const Air.Inst.Index) Error!void {
                 const un_op = data[@intFromEnum(inst)].un_op;
                 try self.verifyInstOperands(inst, .{ un_op, .none, .none });
                 // This instruction terminates the function, so everything should be dead
-                if (self.live.count() > 0) {
-                    var it = self.live.keyIterator();
-                    while (it.next()) |key| std.debug.print(" %{d}({s})", .{ key.*, @tagName(self.air.instructions.items(.tag)[@intFromEnum(key.*)]) });
-                    std.debug.print("\n", .{});
-                    return invalid("%{f}: instructions still alive", .{inst});
-                }
+                if (self.live.count() > 0) return invalid("%{f}: instructions still alive", .{inst});
             },
             .dbg_var_ptr,
             .dbg_var_val,
@@ -441,16 +430,6 @@ fn verifyBody(self: *Verify, body: []const Air.Inst.Index) Error!void {
 
                 try self.verifyInst(inst);
             },
-            .indirect_jump => {
-                const pl_op = data[@intFromEnum(inst)].pl_op;
-                try self.verifyOperand(inst, pl_op.operand, self.liveness.operandDies(inst, 0));
-                try self.verifyInst(inst);
-            },
-            .z_store_index => {
-                const pl_op = data[@intFromEnum(inst)].pl_op;
-                try self.verifyOperand(inst, pl_op.operand, self.liveness.operandDies(inst, 0));
-                try self.verifyInst(inst);
-            },
             .br => {
                 const br = data[@intFromEnum(inst)].br;
                 const gop = try self.blocks.getOrPut(self.gpa, br.block_inst);
@@ -617,21 +596,11 @@ fn verifyOperand(self: *Verify, inst: Air.Inst.Index, op_ref: Air.Inst.Ref, dies
         return;
     };
     if (dies) {
-        if (!self.live.remove(operand)) {
-            var it = self.live.keyIterator();
-            while (it.next()) |key| std.debug.print(" %{d}({s})", .{ key.*, @tagName(self.air.instructions.items(.tag)[@intFromEnum(key.*)]) });
-            std.debug.print("\n", .{});
-            return invalid("%{f}: dead operand %{f} reused and killed again", .{
-                inst, operand,
-            });
-        }
+        if (!self.live.remove(operand)) return invalid("%{f}: dead operand %{f} reused and killed again", .{
+            inst, operand,
+        });
     } else {
-        if (!self.live.contains(operand)) {
-            var it = self.live.keyIterator();
-            while (it.next()) |key| std.debug.print(" %{d}({s})", .{ key.*, @tagName(self.air.instructions.items(.tag)[@intFromEnum(key.*)]) });
-            std.debug.print("\n", .{});
-            return invalid("%{f}: dead operand %{f} reused", .{ inst, operand });
-        }
+        if (!self.live.contains(operand)) return invalid("%{f}: dead operand %{f} reused", .{ inst, operand });
     }
 }
 

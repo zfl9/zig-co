@@ -3425,7 +3425,6 @@ fn genBodyInner(f: *Function, body: []const Air.Inst.Index) Error!void {
         const result_value = switch (air_tags[@intFromEnum(inst)]) {
             // zig fmt: off
             .inferred_alloc, .inferred_alloc_comptime => unreachable,
-            .indirect_jump, .label, .label_addr, .z_store_index, .z_load_frame_root, .z_load_task_root => @panic("z_fn computed goto: C backend TODO"),
 
             .arg      => try airArg(f, inst),
 

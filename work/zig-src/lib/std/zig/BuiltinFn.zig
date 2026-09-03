@@ -51,6 +51,8 @@ pub const Tag = enum {
     FieldType,
     float_cast,
     int_from_float,
+    frame,
+    Frame,
     frame_address,
     has_decl,
     has_field,
@@ -118,11 +120,6 @@ pub const Tag = enum {
     work_item_id,
     work_group_size,
     work_group_id,
-    z_resume,
-    z_task,
-    z_cancel,
-    @"z_yield",
-    z_spawn_fn,
 };
 
 pub const EvalToError = enum {
@@ -519,6 +516,20 @@ pub const list = list: {
             "@intFromFloat",
             .{
                 .tag = .int_from_float,
+                .param_count = 1,
+            },
+        },
+        .{
+            "@frame",
+            .{
+                .tag = .frame,
+                .param_count = 0,
+            },
+        },
+        .{
+            "@Frame",
+            .{
+                .tag = .Frame,
                 .param_count = 1,
             },
         },
@@ -994,46 +1005,6 @@ pub const list = list: {
             .{
                 .tag = .work_group_id,
                 .param_count = 1,
-                .illegal_outside_function = true,
-            },
-        },
-        .{
-            "@resume",
-            .{
-                .tag = .z_resume,
-                .param_count = 1,
-                .illegal_outside_function = true,
-            },
-        },
-        .{
-            "@spawn",
-            .{
-                .tag = .z_spawn_fn,
-                .param_count = 3,
-                .illegal_outside_function = true,
-            },
-        },
-        .{
-            "@task",
-            .{
-                .tag = .z_task,
-                .param_count = 0,
-                .illegal_outside_function = true,
-            },
-        },
-        .{
-            "@cancel",
-            .{
-                .tag = .z_cancel,
-                .param_count = 1,
-                .illegal_outside_function = true,
-            },
-        },
-        .{
-            "@yield",
-            .{
-                .tag = .@"z_yield",
-                .param_count = 0,
                 .illegal_outside_function = true,
             },
         },

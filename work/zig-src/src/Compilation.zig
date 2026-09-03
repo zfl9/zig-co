@@ -226,7 +226,7 @@ compiler_rt_lib: ?CrtFile = null,
 /// Populated when we build the compiler_rt_obj object. A Job to build this is indicated
 /// by setting `queued_jobs.compiler_rt_obj` and resolved before calling linker.flush().
 compiler_rt_obj: ?CrtFile = null,
-/// 原 hack for stage2_x86_64 + coff（自研后端已移除，字段保留兼容）
+/// hack for stage2_x86_64 + coff
 compiler_rt_dyn_lib: ?CrtFile = null,
 /// Populated when we build the libfuzzer static library. A Job to build this
 /// is indicated by setting `queued_jobs.fuzzer_lib` and resolved before
@@ -296,7 +296,7 @@ emit_llvm_bc: ?[]const u8,
 emit_docs: ?[]const u8,
 
 const QueuedJobs = struct {
-    /// 原 hack for stage2_x86_64 + coff（自研后端已移除，字段保留兼容）
+    /// hack for stage2_x86_64 + coff
     compiler_rt_dyn_lib: bool = false,
     compiler_rt_lib: bool = false,
     compiler_rt_obj: bool = false,
@@ -1990,9 +1990,12 @@ pub fn create(gpa: Allocator, arena: Allocator, diag: *CreateDiagnostic, options
             };
             if (have_zcu and (!need_llvm or use_llvm)) {
                 if (output_mode == .Obj) break :s .zcu;
-                // 【瘦身 V86】自研后端已移除（恒 LLVM），原 stage2_aarch64/
-                // x86_64 + coff 的 compiler_rt 策略 hack 不再适用。
-                _ = target_util.zigBackend(target, use_llvm);
+                switch (target_util.zigBackend(target, use_llvm)) {
+                    else => {},
+                    .stage2_aarch64, .stage2_x86_64 => if (target.ofmt == .coff) {
+                        break :s if (is_exe_or_dyn_lib) .dyn_lib else .zcu;
+                    },
+                }
             }
             if (need_llvm and !build_options.have_llvm) break :s .none; // impossible to build without llvm
             if (is_exe_or_dyn_lib) break :s .lib;
@@ -2666,7 +2669,7 @@ pub fn create(gpa: Allocator, arena: Allocator, diag: *CreateDiagnostic, options
                     comp.queued_jobs.compiler_rt_obj = true;
                 },
                 .dyn_lib => {
-                    // 原 hack for stage2_x86_64 + coff（自研后端已移除）
+                    // hack for stage2_x86_64 + coff
                     log.debug("queuing a job to build compiler_rt_dyn_lib", .{});
                     comp.queued_jobs.compiler_rt_dyn_lib = true;
                 },
@@ -4358,13 +4361,7 @@ pub fn addModuleErrorMsg(
 ) Allocator.Error!void {
     const gpa = eb.gpa;
     const ip = &zcu.intern_pool;
-    // 防御降级：src_loc 无法升级（非 tracked 的 base_node_inst——曾见 z_fn
-    // 内 @enumFromInt 运行时值的分析失败消息触发，其位型解出越界 tid）时
-    // 丢弃该条消息而非渲染崩溃；正常错误不受影响。
-    const err_src_loc = module_err_msg.src_loc.upgradeOrLost(zcu) orelse {
-        std.debug.print("ZFN warning: dropped error message with unresolvable src_loc\n", .{});
-        return;
-    };
+    const err_src_loc = module_err_msg.src_loc.upgrade(zcu);
     const err_source = err_src_loc.file_scope.getSource(zcu) catch |err| {
         return unableToLoadZcuFile(zcu, eb, err_src_loc.file_scope, err);
     };
@@ -4667,7 +4664,7 @@ fn performAllTheWork(
         });
     }
 
-    // 原 hack for stage2_x86_64 + coff（自研后端已移除）
+    // hack for stage2_x86_64 + coff
     if (comp.queued_jobs.compiler_rt_dyn_lib and comp.compiler_rt_dyn_lib == null) {
         comp.link_task_queue.startPrelinkItem();
         comp.link_task_wait_group.spawnManager(buildRt, .{

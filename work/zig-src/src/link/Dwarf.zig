@@ -4488,7 +4488,6 @@ fn updateContainerTypeWriterError(
             const decl_inst = file.zir.?.instructions.get(@intFromEnum(inst_info.inst));
             const name_strat: Zir.Inst.NameStrategy = switch (decl_inst.tag) {
                 .struct_init, .struct_init_ref, .struct_init_anon => .anon,
-                .declaration => .anon, // built frame types (z_fn) use the containing declaration inst as key (坑 16)
                 .extended => switch (decl_inst.data.extended.opcode) {
                     .struct_decl => @as(Zir.Inst.StructDecl.Small, @bitCast(decl_inst.data.extended.small)).name_strategy,
                     .enum_decl => @as(Zir.Inst.EnumDecl.Small, @bitCast(decl_inst.data.extended.small)).name_strategy,

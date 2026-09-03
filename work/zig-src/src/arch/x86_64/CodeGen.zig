@@ -128,58 +128,6 @@ mir_table: std.ArrayListUnmanaged(Mir.Inst.Index) = .empty,
 /// To perform the reloc, write 32-bit signed little-endian integer
 /// which is a relative jump, based on the address following the reloc.
 epilogue_relocs: std.ArrayListUnmanaged(Mir.Inst.Index) = .empty,
-/// z_fn computed goto: a full snapshot of the register-allocation state
-/// right after the entry dispatch (i.e. at l0). Every label (resume point /
-/// l0 / ldone) resets allocation to this snapshot: on replay the entry
-/// dispatch re-ran, so its registers/slots are valid again, while values
-/// spilled later in the first pass (function-body temp slots) are garbage in
-/// the new stack frame. (restoreState's `resurrect` would restore values
-/// from their last-known positions — possibly function-body temp slots — so
-/// we do a full reset to the snapshot instead.)
-z_entry_snap: ?struct {
-    state: State,
-    next_temp_index: Temp.Index,
-    inst_tracking_len: u32,
-    tracking: []InstTracking,
-} = null,
-z_entry_snap_saved: bool = false,
-/// True while generating a cond_br branch body. Resume labels inside a
-/// branch must NOT reset the allocation state: the branch's own
-/// saveState/restoreState machinery manages values across the branch, and a
-/// reset would desync its register tracking (verifyMaterialize failure).
-z_in_branch: bool = false,
-
-/// True for z_fn actors (their AIR has computed-goto resume labels), used to
-/// apply the multi-frame resume-slot fix in airArg (坑: alternate-driving
-/// value corruption).
-fn_is_z: bool = false,
-/// z_fn: dedicated frame slots for the two hidden pointer args (M1 双参数).
-/// args[0] = task 句柄 → z_task_root 读；args[1] = frame 指针 →
-/// z_load_frame_root 读。The entry prologue stores the delivery values here
-/// once per call; every resume label's segment roots re-read these slots
-/// (fresh — a resume entry always re-runs the entry prologue). Dedicated
-/// (never used by other instructions), unlike stack_frame+0 which doubles as
-/// a general-purpose temp, and unlike the arg regalloc slots (0x48 residue)
-/// that a resume entry skips.
-z_airarg_count: u32 = 0,
-z_arg0_slot: FrameIndex = @enumFromInt(0),
-z_arg0_slot_set: bool = false,
-z_arg1_slot: FrameIndex = @enumFromInt(0),
-z_arg1_slot_set: bool = false,
-/// z_fn computed goto: label anchors (AIR label instruction -> MIR anchor
-/// instruction index). airLabel records the anchor (a nop); airLabelAddr
-/// records the lea relocation. Both are resolved at the end of genMainBody
-/// (the lea for a suspend-point label may be emitted *after* the label
-/// itself, because the suspend action lives in a cond_br branch body).
-z_label_anchors: std.AutoHashMapUnmanaged(Air.Inst.Index, Mir.Inst.Index) = .empty,
-/// z_fn computed goto: pending label_addr -> label relocations.
-/// Each entry records a `lea reg, [rip+label]` MIR instruction (the label
-/// address); the rip-inst base is patched to the anchor once the whole body
-/// has been generated (see resolveZLabelAddrRelocs).
-z_label_addr_relocs: std.ArrayListUnmanaged(struct {
-    label: Air.Inst.Index,
-    lea: Mir.Inst.Index,
-}) = .empty,
 
 reused_operands: std.StaticBitSet(Air.Liveness.bpi - 1) = undefined,
 inst_tracking: InstTrackingMap = .empty,
@@ -687,7 +635,7 @@ const InstTracking = struct {
             .reserved_frame => |index| self.long = .{ .load_frame = .{ .index = index } },
             else => unreachable,
         }
-        tracking_log.debug("[{d}] spill {f} from {f} to {f}", .{ cg.air.instructions.len, inst, self.short, self.long });
+        tracking_log.debug("spill {f} from {f} to {f}", .{ inst, self.short, self.long });
         try cg.genCopy(cg.typeOfIndex(inst), self.long, self.short, .{});
         for (self.short.getRegs()) |reg| if (reg.isClass(.x87)) try cg.asmRegister(.{ .f_, .free }, reg);
     }
@@ -720,7 +668,7 @@ const InstTracking = struct {
             else => {}, // TODO process stack allocation death
         }
         self.reuseFrame();
-        tracking_log.debug("[{d}] {f} => {f} (spilled)", .{ function.air.instructions.len, inst, self.* });
+        tracking_log.debug("{f} => {f} (spilled)", .{ inst, self.* });
     }
 
     fn verifyMaterialize(self: InstTracking, target: InstTracking) void {
@@ -788,7 +736,7 @@ const InstTracking = struct {
         try function.genCopy(ty, target.short, self.short, .{});
     }
 
-    fn trackMaterialize(self: *InstTracking, cg: *CodeGen, inst: Air.Inst.Index, target: InstTracking) void {
+    fn trackMaterialize(self: *InstTracking, inst: Air.Inst.Index, target: InstTracking) void {
         self.verifyMaterialize(target);
         // Don't clobber reserved frame indices
         self.long = if (target.long == .none) switch (self.long) {
@@ -797,7 +745,7 @@ const InstTracking = struct {
             else => target.long,
         } else target.long;
         self.short = target.short;
-        tracking_log.debug("[{d}] {f} => {f} (materialize)", .{ cg.air.instructions.len, inst, self.* });
+        tracking_log.debug("{f} => {f} (materialize)", .{ inst, self.* });
     }
 
     fn resurrect(self: *InstTracking, function: *CodeGen, inst: Air.Inst.Index, scope_generation: u32) !void {
@@ -805,7 +753,7 @@ const InstTracking = struct {
             .dead => |die_generation| if (die_generation >= scope_generation) {
                 self.reuseFrame();
                 try function.getValue(self.short, inst);
-                tracking_log.debug("[{d}] {f} => {f} (resurrect)", .{ function.air.instructions.len, inst, self.* });
+                tracking_log.debug("{f} => {f} (resurrect)", .{ inst, self.* });
             },
             else => {},
         }
@@ -816,7 +764,7 @@ const InstTracking = struct {
         try function.freeValue(self.short, opts);
         if (self.long == .none) self.long = self.short;
         self.short = .{ .dead = function.scope_generation };
-        tracking_log.debug("[{d}] {f} => {f} (death)", .{ function.air.instructions.len, inst, self.* });
+        tracking_log.debug("{f} => {f} (death)", .{ inst, self.* });
     }
 
     fn reuse(
@@ -969,9 +917,6 @@ pub fn generate(
         function.blocks.deinit(gpa);
         function.inst_tracking.deinit(gpa);
         function.epilogue_relocs.deinit(gpa);
-        function.z_label_anchors.deinit(gpa);
-        function.z_label_addr_relocs.deinit(gpa);
-        if (function.z_entry_snap) |snap| function.gpa.free(snap.tracking);
         function.mir_instructions.deinit(gpa);
         function.mir_string_bytes.deinit(gpa);
         function.mir_strings.deinit(gpa);
@@ -2268,35 +2213,6 @@ fn genMainBody(
     const ip = &zcu.intern_pool;
 
     const main_body = cg.air.getMainBody();
-    {
-        const tags = cg.air.instructions.items(.tag);
-        for (main_body) |body_inst| {
-            if (tags[@intFromEnum(body_inst)] == .label) {
-                cg.fn_is_z = true;
-                break;
-            }
-        }
-    }
-    // z_fn: entry prologue — store the two hidden pointer args (M1 双参数:
-    // args[0]=task 句柄, args[1]=frame 指针) into dedicated slots (before
-    // the args body consumes `args`). Every resume entry re-runs this
-    // prologue, so z_load_frame_root/z_load_task_root (each resume label's
-    // segment roots) re-read them fresh; the slots are dedicated (never
-    // reused by other instructions), unlike stack_frame+0 which doubles as a
-    // general-purpose temp.
-    if (cg.fn_is_z and cg.args.len > 0) {
-        const slot = try cg.allocFrameIndex(.initSpill(.usize, zcu));
-        cg.z_arg0_slot = slot;
-        cg.z_arg0_slot_set = true;
-        try cg.genCopy(.usize, .{ .load_frame = .{ .index = slot } }, cg.args[0], .{});
-    }
-    if (cg.fn_is_z and cg.args.len > 1) {
-        const slot1 = try cg.allocFrameIndex(.initSpill(.usize, zcu));
-        cg.z_arg1_slot = slot1;
-        cg.z_arg1_slot_set = true;
-        try cg.genCopy(.usize, .{ .load_frame = .{ .index = slot1 } }, cg.args[1], .{});
-    }
-
     const air_args_body = main_body[0..air_arg_count];
     try cg.genBody(air_args_body);
 
@@ -2312,9 +2228,7 @@ fn genMainBody(
             };
             defer zir_param_index += 1;
 
-            // V82 3b: comptime_args 覆盖全 param_body（含尾部 func/break），
-            // 此处只遍历 param 前缀，界内读取。
-            if (comptime_args.len > 0 and zir_param_index < comptime_args.len) switch (comptime_args.get(ip)[zir_param_index]) {
+            if (comptime_args.len > 0) switch (comptime_args.get(ip)[zir_param_index]) {
                 .none => {},
                 else => |comptime_arg| {
                     try cg.mir_locals.append(cg.gpa, .{ .name = name, .type = ip.typeOf(comptime_arg) });
@@ -2327,15 +2241,6 @@ fn genMainBody(
                 },
             };
 
-            // M1 双参数化：z_fn 用户参数无 ABI airArg（fn type 只有 2 个
-            // 隐式指针参数），ABI 参数耗尽后不再索引 param_types。但仍要
-            // 占住一个 mir_locals 条目（emitMir 的 DWARF 路径按序消费），
-            // 并发 dbg_arg_none（这些参数在帧槽里，debug info 暂不提供）。
-            if (cg.fn_is_z and fn_param_index >= fn_info.param_types.len) {
-                try cg.mir_locals.append(cg.gpa, .{ .name = name, .type = Type.usize.toIntern() });
-                try cg.asmPseudo(.pseudo_dbg_arg_none);
-                continue;
-            }
             const arg_ty = fn_info.param_types.get(ip)[fn_param_index];
             try cg.mir_locals.append(cg.gpa, .{ .name = name, .type = arg_ty });
             fn_param_index += 1;
@@ -2361,11 +2266,6 @@ fn genMainBody(
     }
 
     try cg.genBody(main_body[air_arg_count..]);
-
-    // z_fn computed goto: patch label_addr lea relocations now that every
-    // label anchor (and every lea, including those in cond_br branch bodies)
-    // has been emitted.
-    if (cg.z_label_addr_relocs.items.len > 0) try cg.resolveZLabelAddrRelocs();
 }
 
 fn checkInvariantsAfterAirInst(cg: *CodeGen) void {
@@ -2406,12 +2306,6 @@ fn genBody(cg: *CodeGen, body: []const Air.Inst.Index) InnerError!void {
         cg.reused_operands = .initEmpty();
         try cg.inst_tracking.ensureUnusedCapacity(cg.gpa, 1);
         switch (air_tags[@intFromEnum(inst)]) {
-            .indirect_jump => try cg.airIndirectJump(inst),
-            .label => try cg.airLabel(inst),
-            .label_addr => try cg.airLabelAddr(inst),
-            .z_load_frame_root => try cg.airZLoadFrameRoot(inst),
-            .z_load_task_root => try cg.airZLoadTaskRoot(inst),
-            .z_store_index => try cg.airZStoreIndex(inst),
             .select => try cg.airSelect(inst),
             .shuffle_one, .shuffle_two => @panic("x86_64 TODO: shuffle_one/shuffle_two"),
 
@@ -169485,28 +169379,15 @@ fn feed(self: *CodeGen, bt: *Air.Liveness.BigTomb, operand: Air.Inst.Ref) !void 
 
 /// Asserts there is already capacity to insert into top branch inst_table.
 fn processDeath(self: *CodeGen, inst: Air.Inst.Index, comptime opts: FreeOptions) !void {
-    // The tracking may be missing: a z_fn resume label (airLabel) restarts
-    // allocation from the entry state (restoreState truncates inst_tracking),
-    // so instructions from the first pass may already be cleaned up even
-    // though Liveness still lists them in a cond_br mirrored-death set.
-    if (self.inst_tracking.getPtr(inst)) |tracking| {
-        try tracking.die(self, inst, opts);
-    }
+    try self.inst_tracking.getPtr(inst).?.die(self, inst, opts);
 }
 
 fn finishAirResult(self: *CodeGen, inst: Air.Inst.Index, result: MCValue) void {
-    const is_unused = self.liveness.isUnused(inst) and
-        self.air.instructions.items(.tag)[@intFromEnum(inst)] != .arg;
-    // z_fn computed goto 特赦：z_load_frame_root/z_load_task_root（每 resume
-    // 段首的派生链根）被 Liveness 段视图误标 unused（label 段 birth 未记录）
-    // ——但段内 bitcast/field_ptr 链真实消费其结果（op_dies 会 processDeath），
-    // 强制 track（否则后续消费 tempFromOperand 会 no-track abort）。
-    if (is_unused and self.air.instructions.items(.tag)[@intFromEnum(inst)] != .z_load_frame_root and
-        self.air.instructions.items(.tag)[@intFromEnum(inst)] != .z_load_task_root) switch (result) {
+    if (self.liveness.isUnused(inst) and self.air.instructions.items(.tag)[@intFromEnum(inst)] != .arg) switch (result) {
         .none, .dead, .unreach => {},
         else => unreachable, // Why didn't the result die?
     } else {
-        tracking_log.debug("[{d}] {f} => {f} (birth)", .{ self.air.instructions.len, inst, result });
+        tracking_log.debug("{f} => {f} (birth)", .{ inst, result });
         self.inst_tracking.putAssumeCapacityNoClobber(inst, .init(result));
         // In some cases, an operand may be reused as the result.
         // If that operand died and was a register, it was freed by
@@ -169853,7 +169734,7 @@ fn restoreState(self: *CodeGen, state: State, deaths: []const Air.Inst.Index, co
             }
             if (target_maybe_inst) |target_inst| {
                 self.register_manager.getRegIndexAssumeFree(reg_index, target_inst);
-                self.inst_tracking.getPtr(target_inst).?.trackMaterialize(self, target_inst, reg_tracking);
+                self.inst_tracking.getPtr(target_inst).?.trackMaterialize(target_inst, reg_tracking);
             }
         } else if (target_maybe_inst) |_|
             try reg_locks.append(self.register_manager.lockRegIndexAssumeUnused(reg_index));
@@ -169898,26 +169779,6 @@ pub fn spillCallerPreservedRegs(self: *CodeGen, cc: std.builtin.CallingConventio
         inline .auto, .x86_64_sysv, .x86_64_win => |tag| inline for (comptime abi.getCallerPreservedRegs(tag)) |reg|
             if (reg != ignore_reg) try self.register_manager.getKnownReg(reg, null),
         else => unreachable,
-    }
-    // V78 兜底（nested-generic 根治）：多个 inst 的 short 形态可指向同一
-    // 物理寄存器（如 register_offset 共享帧基址寄存器），而 registers[]
-    // 只记录最后绑定者——上面的 getKnownReg 驱逐会漏掉其余占用者。call
-    // clobber 后这些 tracking 变成死寄存器（帧内 byref memcpy 源读到 0）。
-    // 全量扫描：short 落在 caller-saved 上的 tracking 一律落栈。
-    for (self.inst_tracking.keys(), self.inst_tracking.values()) |tracked_inst, *t| {
-        var need_spill = false;
-        for (t.short.getRegs()) |r| {
-            switch (cc) {
-                inline .auto, .x86_64_sysv, .x86_64_win => |tag| inline for (comptime abi.getCallerPreservedRegs(tag)) |reg| {
-                    if (r.id() == reg.id() and reg != ignore_reg) need_spill = true;
-                },
-                else => unreachable,
-            }
-        }
-        if (need_spill) {
-            try t.spill(self, tracked_inst);
-            try t.trackSpill(self, tracked_inst);
-        }
     }
 }
 
@@ -178049,12 +177910,6 @@ fn airArg(self: *CodeGen, inst: Air.Inst.Index) !void {
     } else unreachable;
     const src_mcv = self.args[arg_index];
     self.args = self.args[arg_index + 1 ..];
-    // V82-3d 根治（alloc-free）：z_fn 隐式双参（task/frame）跨 call live，
-    // 通用 spill 分配的恢复槽可与其它指令结果槽复用冲突（alloc 返回值
-    // 落盘覆盖 frame 参数恢复槽 → 派生基址损坏）。改为：保留原寄存器
-    // 短形态（簿记不变），但立即把值冗余存入【专用入口槽】并把 long 绑
-    // 定到该槽——后续 spill() 见 long!=none 直接跳过，任何 call 破坏
-    // 寄存器后消费方都从专用槽取值（prologue 每次进入重写，永不漂移）。
     const result: MCValue = if (self.mod.strip and self.liveness.isUnused(inst)) .unreach else result: {
         const arg_ty = self.typeOfIndex(inst);
         switch (src_mcv) {
@@ -178161,23 +178016,7 @@ fn airArg(self: *CodeGen, inst: Air.Inst.Index) !void {
             else => return self.fail("TODO implement arg for {f}", .{src_mcv}),
         }
     };
-    // V82-3d 根治（alloc-free）：z_fn 隐式双参（task/frame）跨 call live。
-    // 原实现纯寄存器形态，call 后由通用 spill 恢复——恢复槽可能与其它
-    // 结果槽复用冲突（alloc 返回值落盘覆盖 frame 参数恢复槽 → 派生基
-    // 址损坏）。改为：前两个参数直接以【专用入口槽】形态返回，finishAir
-    // 会把 tracking 登记为 load_frame(专用槽)——后续 spill/消费全部走
-    // 专用槽（prologue 每次进入重写、dedicated，永不与其它槽冲突）。
-    var final_result = result;
-    if (self.fn_is_z and !self.mod.strip and self.z_airarg_count < 2) {
-        // 专用入口槽已在 prologue 由 allocFrameIndex 分配并写入（每次
-        // 进入重写）；这里只需让 tracking 指向它，无需再拷贝。
-        const slot = if (self.z_airarg_count == 0) self.z_arg0_slot else self.z_arg1_slot;
-        // 释放 result 占用的寄存器（tracking 不再持有它们）
-        for (result.getRegs()) |reg| self.register_manager.freeReg(reg);
-        final_result = .{ .load_frame = .{ .index = slot, .off = 0 } };
-        self.z_airarg_count += 1;
-    }
-    return self.finishAir(inst, final_result, .{ .none, .none, .none });
+    return self.finishAir(inst, result, .{ .none, .none, .none });
 }
 
 fn genLocalDebugInfo(cg: *CodeGen, air_tag: Air.Inst.Tag, ty: Type, mcv: MCValue) !void {
@@ -178489,7 +178328,7 @@ fn genCall(self: *CodeGen, info: union(enum) {
                 try reg_locks.append(self.register_manager.lockReg(call_info.err_ret_trace_reg));
 
                 try self.genSetReg(call_info.err_ret_trace_reg, .usize, err_ret_trace.short, .{});
-                err_ret_trace.trackMaterialize(self, err_ret_trace_index, .{
+                err_ret_trace.trackMaterialize(err_ret_trace_index, .{
                     .long = err_ret_trace.long,
                     .short = .{ .register = call_info.err_ret_trace_reg },
                 });
@@ -178632,14 +178471,8 @@ fn airRet(self: *CodeGen, inst: Air.Inst.Index, safety: bool) !void {
         if (self.inst_tracking.getPtr(err_ret_trace_index)) |err_ret_trace| {
             if (switch (err_ret_trace.short) {
                 .register => |reg| self.err_ret_trace_reg != reg,
-                // The trace was never loaded (e.g. a suspend/exit `ret` in
-                // the middle of a z_fn body after Liveness killed the save
-                // instruction); nothing to sync.
-                .none, .dead, .unreach => false,
-                // The trace value may be spilled to the frame (load_frame);
-                // genCopy (unlike genSetReg) handles that.
                 else => true,
-            }) try self.genCopy(.usize, .{ .register = self.err_ret_trace_reg }, err_ret_trace.short, .{});
+            }) try self.genSetReg(self.err_ret_trace_reg, .usize, err_ret_trace.short, .{});
             err_ret_trace.liveOut(self, err_ret_trace_index);
         }
     }
@@ -178669,14 +178502,8 @@ fn airRetLoad(self: *CodeGen, inst: Air.Inst.Index) !void {
         if (self.inst_tracking.getPtr(err_ret_trace_index)) |err_ret_trace| {
             if (switch (err_ret_trace.short) {
                 .register => |reg| self.err_ret_trace_reg != reg,
-                // The trace was never loaded (e.g. a suspend/exit `ret` in
-                // the middle of a z_fn body after Liveness killed the save
-                // instruction); nothing to sync.
-                .none, .dead, .unreach => false,
-                // The trace value may be spilled to the frame (load_frame);
-                // genCopy (unlike genSetReg) handles that.
                 else => true,
-            }) try self.genCopy(.usize, .{ .register = self.err_ret_trace_reg }, err_ret_trace.short, .{});
+            }) try self.genSetReg(self.err_ret_trace_reg, .usize, err_ret_trace.short, .{});
             err_ret_trace.liveOut(self, err_ret_trace_index);
         }
     }
@@ -179270,16 +179097,6 @@ fn airCondBr(self: *CodeGen, inst: Air.Inst.Index) !void {
     const state = try self.saveState();
     const reloc = try self.genCondBrMir(cond_ty, cond);
 
-    // Save/restore: branch bodies may contain nested cond_brs (e.g. the
-    // z_call suspend checks), and each nested cond_br sets this flag too.
-    // A plain `defer ... = false` would clear the outer branch's flag when
-    // a nested cond_br finishes, making labels in the rest of the outer
-    // branch body wrongly reset the entry state (坑 43: else-branch label
-    // wiped the reserved spill slots allocated in the then branch, so the
-    // merge point read slots that only one branch wrote → segfault).
-    const saved_z_in_branch = self.z_in_branch;
-    self.z_in_branch = true;
-    defer self.z_in_branch = saved_z_in_branch;
     for (liveness_cond_br.then_deaths) |death| try self.processDeath(death, .{});
     try self.genBodyBlock(then_body);
     try self.restoreState(state, &.{}, .{
@@ -179938,23 +179755,6 @@ fn airBr(self: *CodeGen, inst: Air.Inst.Index) !void {
     const first_br = block_data.relocs.items.len == 0;
     const block_result = result: {
         if (block_unused) break :result .none;
-
-        if (!first_br and block_tracking.short == .dead) {
-            // z_fn 跨段：resume 点 resetZEntryState 把快照后的 tracking 全部
-            // die（块结果槽的寄存器被回收）。但 die() 置 dead 前把原始位置
-            // 保存在 long ——复活它作为本段写入目标，维持"所有 br 汇聚同一
-            // 位置"的块不变量（其他执行路径的 br 已把值写在该处，块出口按
-            // 它读取；换新位置会让早先路径在块出口读到垃圾）。
-            switch (block_tracking.long) {
-                .register => |r| try self.register_manager.getRegIndex(
-                    RegisterManager.indexOfRegIntoTracked(r).?,
-                    br.block_inst,
-                ),
-                .load_frame => {}, // 内存槽无需登记占用
-                else => return self.fail("airBr: block result tracking died across z_fn resume (long={s})", .{@tagName(block_tracking.long)}),
-            }
-            block_tracking.short = block_tracking.long;
-        }
 
         if (!first_br) try self.getValue(block_tracking.short, null);
         const src_mcv = try self.resolveInst(br.operand);
@@ -182249,8 +182049,6 @@ fn airBitCast(self: *CodeGen, inst: Air.Inst.Index) !void {
 
     const result = result: {
         const src_mcv = try self.resolveInst(ty_op.operand);
-        // (z_fn self-bitcast fix lives in airLabel: the entry derivation loads
-        // from the prologue slot at every resume; nothing needed here)
         if (dst_ty.isPtrAtRuntime(zcu) and src_ty.isPtrAtRuntime(zcu)) switch (src_mcv) {
             .lea_frame => break :result src_mcv,
             else => if (self.reuseOperand(inst, ty_op.operand, 0, src_mcv)) break :result src_mcv,
@@ -183509,187 +183307,6 @@ fn airSplat(self: *CodeGen, inst: Air.Inst.Index) !void {
         return self.fail("TODO implement airSplat for {f}", .{vector_ty.fmt(pt)});
     };
     return self.finishAir(inst, result, .{ ty_op.operand, .none, .none });
-}
-
-/// z_fn computed goto: a label anchor. Emits a 1-byte nop whose address is
-/// what `label_addr` lea instructions resolve to. The anchor is recorded;
-/// lea relocations are patched by resolveZLabelAddrRelocs after the whole
-/// body has been generated (a suspend-point label may physically precede the
-/// lea that references it, since suspend actions live in cond_br branches).
-/// z_fn computed goto: reload the fresh frame pointer from the self arg's
-/// delivery location (resume entry always re-runs the entry dispatch, so the
-/// arg register/stack slot holds the fresh value at every label entry — note:
-/// stack_frame+0 is NOT reliable; it doubles as a general-purpose temp slot).
-/// Each resume label re-derives the frame/index pointers from this instead of
-/// the arg0 instruction, whose regalloc slot a resume entry skips (坑:
-/// alternate-driving residue — the 0x48 spill holds the previous task's value).
-fn airZLoadFrameRoot(self: *CodeGen, inst: Air.Inst.Index) !void {
-    if (!self.z_arg1_slot_set) return self.fail("z_load_frame_root: no z_arg1_slot (z_fn entry prologue missing)", .{});
-    // 帧根以内存形态（专用帧槽地址）给出，不占寄存器。resume 段首的派生链
-    // 消费它的地址（bitcast/field_ptr 链），最终 load 才读内存——寄存器形态
-    // 会让 Liveness 标 unused 的 z_load_frame_root 长期占寄存器（unused 消费
-    // 者被 genBody 跳过、op_dies 死亡处理不触发，finishAirResult 特赦又强制
-    // track）：块内（循环体等）first_br 追溯 saveRetroactiveState 时残留在
-    // reg 地图 → 块出口 restoreState close_scope shrink 截断其 tracking 后
-    // getIndex 失效 → assert 崩（control-yield-in-loop 铁证
-    // getIndex(%39 z_load_frame_root)=null）。
-    return self.finishAir(inst, .{ .load_frame = .{ .index = self.z_arg1_slot, .off = 0 } }, .{ .none, .none, .none });
-}
-
-/// z_fn (M1): 对称于 airZLoadFrameRoot——从 task 参数专用槽（args[0]）以
-/// 内存形态给出所属任务句柄。@task()/取消检查/z_call 下传以此为根。
-fn airZLoadTaskRoot(self: *CodeGen, inst: Air.Inst.Index) !void {
-    if (!self.z_arg0_slot_set) return self.fail("z_load_task_root: no z_arg0_slot (z_fn entry prologue missing)", .{});
-    return self.finishAir(inst, .{ .load_frame = .{ .index = self.z_arg0_slot, .off = 0 } }, .{ .none, .none, .none });
-}
-
-/// z_fn (V76): store the resume-label address into frame.index (offset 0).
-/// The frame base is re-addressed from the dedicated entry slot (z_arg1_slot)
-/// in memory form — a register-resident frame pointer cannot be trusted at a
-/// suspend point: try/is_non_err comparison chains legitimately clobber the
-/// scratch register holding it, and the store must never observe the residue
-/// (container-readonly/cI 整族 SIGSEGV@0 铁证）。
-fn airZStoreIndex(self: *CodeGen, inst: Air.Inst.Index) !void {
-    const pt = self.pt;
-    const zcu = pt.zcu;
-    if (!self.z_arg1_slot_set) return self.fail("z_store_index: no z_arg1_slot (z_fn entry prologue missing)", .{});
-    const pl_op = self.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;
-    const val = try self.resolveInst(pl_op.operand);
-    // 两步寻址：z_arg1_slot 是"帧指针值"的存放槽——先把它 load 进寄存器，
-    // 再向 *(frame_ptr + 0) store。直接 .frame 寻址会覆盖槽本身（槽只有
-    // 8 字节且被 resume 入口重写，200*2 实验印证）。
-    const ptr_reg = try self.register_manager.allocReg(null, abi.RegisterClass.gp);
-    try self.genSetReg(ptr_reg, Type.usize, .{ .load_frame = .{ .index = self.z_arg1_slot, .off = 0 } }, .{});
-    try self.genSetMem(.{ .reg = ptr_reg }, 0, Type.usize, val, .{});
-    _ = zcu;
-    return self.finishAir(inst, .none, .{ pl_op.operand, .none, .none });
-}
-
-fn airLabel(self: *CodeGen, inst: Air.Inst.Index) !void {
-    if (!self.z_entry_snap_saved) {
-        // The first label (l0) marks the end of the entry dispatch: snapshot
-        // the allocation state (tracking + register map) for resume points.
-        // (z_fn multi-frame fix: the slot refresh happens after the reset
-        // branch below; the snapshot itself is taken verbatim here.)
-        const len: u32 = @intCast(self.inst_tracking.count());
-        const tracking = try self.gpa.alloc(InstTracking, len);
-        @memcpy(tracking, self.inst_tracking.values()[0..len]);
-        self.z_entry_snap = .{
-            .state = try self.saveState(),
-            .next_temp_index = self.next_temp_index,
-            .inst_tracking_len = len,
-            .tracking = tracking,
-        };
-        self.z_entry_snap_saved = true;
-    } else if (!self.z_in_branch) {
-        try self.resetZEntryState();
-    }
-    try self.asmOpOnly(.{ ._, .nop });
-    const anchor: u32 = @intCast(self.mir_instructions.len - 1);
-    try self.z_label_anchors.put(self.gpa, inst, anchor);
-    return self.finishAir(inst, .none, .{ .none, .none, .none });
-}
-
-/// Reset the allocation state to the entry-dispatch snapshot: die all
-/// tracking after the snapshot, restore the snapshot tracking verbatim, and
-/// restore the register map. At a resume point the entry dispatch has just
-/// re-run, so its registers/slots hold the snapshot values again.
-fn resetZEntryState(self: *CodeGen) !void {
-    const snap = self.z_entry_snap.?;
-    // 1. Die tracking after the snapshot (release their registers).
-    for (
-        self.inst_tracking.keys()[@intFromEnum(snap.next_temp_index)..@intFromEnum(self.next_temp_index)],
-        self.inst_tracking.values()[@intFromEnum(snap.next_temp_index)..@intFromEnum(self.next_temp_index)],
-    ) |snap_inst, *t| try t.die(self, snap_inst, .{ .emit_instructions = false });
-    self.next_temp_index = snap.next_temp_index;
-    for (
-        self.inst_tracking.keys()[snap.inst_tracking_len..],
-        self.inst_tracking.values()[snap.inst_tracking_len..],
-    ) |snap_inst, *t| try t.die(self, snap_inst, .{ .emit_instructions = false });
-    // 2. Restore the snapshot tracking verbatim.
-    @memcpy(self.inst_tracking.values()[0..snap.inst_tracking_len], snap.tracking[0..snap.inst_tracking_len]);
-    // 3. Restore the register map (snapshot instructions occupy their
-    //    registers again; everything else is free).
-    for (0..self.register_manager.registers.len) |reg_i| {
-        const reg_index: RegisterManager.TrackedIndex = @intCast(reg_i);
-        const target_slot = snap.state.registers[reg_i];
-        if (snap.state.free_registers.isSet(reg_index)) {
-            if (!self.register_manager.isRegIndexFree(reg_index)) {
-                self.register_manager.freeRegIndex(reg_index);
-            }
-        } else {
-            if (self.register_manager.isRegIndexFree(reg_index)) {
-                self.register_manager.getRegIndexAssumeFree(reg_index, target_slot);
-            } else {
-                self.register_manager.registers[reg_index] = target_slot;
-            }
-        }
-    }
-    self.register_manager.free_registers = snap.state.free_registers;
-    self.eflags_inst = null;
-}
-
-/// Patch all pending label_addr lea relocations to their label anchors.
-fn resolveZLabelAddrRelocs(self: *CodeGen) !void {
-    for (self.z_label_addr_relocs.items) |reloc| {
-        const anchor = self.z_label_anchors.get(reloc.label) orelse
-            return self.fail("z_fn label_addr target not anchored: %{d}", .{@intFromEnum(reloc.label)});
-        const rx = self.mir_instructions.items(.data)[reloc.lea].rx;
-        assert(rx.fixes == ._);
-        const mem_info: Mir.Memory.Info = @bitCast(
-            self.mir_extra.items[rx.payload + std.meta.fieldIndex(Mir.Memory, "info").?],
-        );
-        assert(mem_info.base == .rip_inst);
-        self.mir_extra.items[rx.payload + std.meta.fieldIndex(Mir.Memory, "base").?] = anchor;
-    }
-    self.z_label_addr_relocs.clearRetainingCapacity();
-}
-
-/// z_fn computed goto: take the address of a label (`lea reg, [rip+label]`).
-/// The memory operand is a rip-relative relocation to the label's anchor
-/// (a nop emitted by airLabel); the base is patched there.
-fn airLabelAddr(self: *CodeGen, inst: Air.Inst.Index) !void {
-    const label_addr = self.air.instructions.items(.data)[@intFromEnum(inst)].label_addr;
-    const dst: Register = try self.register_manager.allocReg(null, abi.RegisterClass.gp);
-    const mem = Mir.Memory{
-        .info = .{
-            .base = .rip_inst,
-            .mod = .rm,
-            .size = .ptr,
-            .index = .none,
-            .scale = .@"1",
-        },
-        .base = 0, // patched by airLabel to the anchor instruction index
-        .off = 0,
-        .extra = 0,
-    };
-    const rx_payload = try self.addExtra(mem);
-    const lea_inst = try self.addInst(.{
-        .tag = .lea,
-        .ops = .rm,
-        .data = .{ .rx = .{
-            .fixes = ._,
-            .r1 = dst.to64(),
-            .payload = rx_payload,
-        } },
-    });
-    try self.z_label_addr_relocs.append(self.gpa, .{
-        .label = @enumFromInt(@intFromEnum(label_addr.target)),
-        .lea = lea_inst,
-    });
-    return self.finishAir(inst, .{ .register = dst.to64() }, .{ .none, .none, .none });
-}
-
-/// z_fn computed goto: `jmp *reg` through the resolved target address.
-fn airIndirectJump(self: *CodeGen, inst: Air.Inst.Index) !void {
-    const pl_op = self.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;
-    const addr = try self.resolveInst(pl_op.operand);
-    const reg = switch (addr) {
-        .register => |r| r,
-        else => try self.copyToTmpRegister(Type.usize, addr),
-    };
-    try self.asmPseudoRegister(.pseudo_indirect_jump_r, reg.to64());
-    try self.finishAir(inst, .none, .{ pl_op.operand, .none, .none });
 }
 
 fn airSelect(self: *CodeGen, inst: Air.Inst.Index) !void {
@@ -185615,25 +185232,9 @@ fn resolveInst(self: *CodeGen, ref: Air.Inst.Ref) InnerError!MCValue {
 }
 
 fn getResolvedInstValue(self: *CodeGen, inst: Air.Inst.Index) *InstTracking {
-    const tracking = self.inst_tracking.getPtr(inst) orelse {
-        var buf: [128]u8 = undefined;
-        const msg = std.fmt.bufPrint(&buf, "ZFN no-track inst=%{d} tag={s}\n", .{ @intFromEnum(inst), @tagName(self.air.instructions.items(.tag)[@intFromEnum(inst)]) }) catch unreachable;
-        _ = std.posix.write(2, msg) catch {};
-        std.posix.abort();
-    };
+    const tracking = self.inst_tracking.getPtr(inst).?;
     return switch (tracking.short) {
-        .none, .unreach, .dead => {
-            var buf: [160]u8 = undefined;
-            const ip2 = &self.pt.zcu.intern_pool;
-        const nav2 = switch (self.owner) {
-            .nav_index => |n| n,
-            else => @panic("dead-track owner"),
-        };
-        const fn_name = ip2.getNav(nav2).fqn.fmt(ip2);
-        const msg = std.fmt.bufPrint(&buf, "ZFN dead-track func={f} inst=%{d} tag={s} short={s}\n", .{ fn_name, @intFromEnum(inst), @tagName(self.air.instructions.items(.tag)[@intFromEnum(inst)]), @tagName(tracking.short) }) catch unreachable;
-            _ = std.posix.write(2, msg) catch {};
-            std.posix.abort();
-        },
+        .none, .unreach, .dead => unreachable,
         else => tracking,
     };
 }
@@ -192092,7 +191693,7 @@ const Temp = struct {
                             break :result result;
                         },
                     };
-                    tracking_log.debug("[{d}] {f} => {f} (birth)", .{ cg.air.instructions.len, inst, result });
+                    tracking_log.debug("{f} => {f} (birth)", .{ inst, result });
                     cg.inst_tracking.putAssumeCapacityNoClobber(inst, .init(result));
                 },
                 .temp => |temp_index| {

@@ -4684,12 +4684,6 @@ pub const FuncGen = struct {
     /// in other instructions. This table is cleared before every function is generated.
     func_inst_table: std.AutoHashMapUnmanaged(Air.Inst.Ref, Builder.Value),
 
-    /// z_fn computed goto: AIR .label instruction -> LLVM basic block.
-    /// Blocks are created lazily (airLabelAddr / airIndirectJump may run
-    /// before the corresponding airLabel — e.g. cancellation jumps target
-    /// the done label emitted by a later `return`), so a map is required.
-    z_label_blocks: std.AutoHashMapUnmanaged(Air.Inst.Index, Builder.Function.Block.Index) = .empty,
-
     /// If the return type is sret, this is the result pointer. Otherwise null.
     /// Note that this can disagree with isByRef for the return type in the case
     /// of C ABI functions.
@@ -4784,7 +4778,6 @@ pub const FuncGen = struct {
         if (self.fuzz) |*f| f.deinit(self.gpa);
         self.wip.deinit();
         self.func_inst_table.deinit(gpa);
-        self.z_label_blocks.deinit(gpa);
         self.blocks.deinit(gpa);
         self.loops.deinit(gpa);
         var it = self.switch_dispatch_info.valueIterator();
@@ -4868,10 +4861,6 @@ pub const FuncGen = struct {
 
             const val: Builder.Value = switch (air_tags[@intFromEnum(inst)]) {
                 // zig fmt: off
-                .label_addr     => try self.airLabelAddr(inst),
-                .z_store_index => try self.airZStoreIndex(inst),
-                .z_load_frame_root => try self.airZLoadFrameRoot(inst),
-                .z_load_task_root => try self.airZLoadTaskRoot(inst),
                 .add            => try self.airAdd(inst, .normal),
                 .add_optimized  => try self.airAdd(inst, .fast),
                 .add_wrap       => try self.airAddWrap(inst),
@@ -5107,41 +5096,9 @@ pub const FuncGen = struct {
                 .switch_br       => return self.airSwitchBr(inst, false),
                 .loop_switch_br  => return self.airSwitchBr(inst, true),
                 .loop            => return self.airLoop(inst),
-                // z_fn computed goto：indirect_jump 后是否仍在本 body
-                // 有后续指令分两种场景：
-                //  ① 顶层 body：indirect_jump（派发/段尾保存）后跟同 body 的
-                //     label（resume 段起点）——必须 continue 继续翻译后续段
-                //     （上游 return 会退出 genBody 跳过一切——IR 实证：Entry
-                //     后 5 个 zlabel 块全空）。
-                //  ② 嵌套 poi body（driver %47 block 的 then/if 分支）：段尾
-                //     保存以 indirect_jump 结尾、无同 body 后续（下一指令在
-                //     外层）——return（该块已被 indirectbr 终结，无需尾终结）。
-                // 判据 = i+1 < body.len（本 body 是否还有后续指令）。
-                .label           => { try self.airLabel(inst); continue; },
-                .indirect_jump   => {
-                    try self.airIndirectJump(inst);
-                    if (i + 1 < body.len) continue;
-                    return;
-                },
-                // z_fn 布局里 ret 后可能直接跟同 body 的 label（取消/零值返回
-                // 路径入口，例：AIR %83 ret → %84 label → %85 ret）——该 label
-                // 是 indirectbr 目标，若因 return 跳过则块被创建而无内容（空
-                // 块无终结，LLVM broken module）。有后续则 continue。
-                .ret             => {
-                    try self.airRet(inst, false);
-                    if (i + 1 < body.len) continue;
-                    return;
-                },
-                .ret_safe        => {
-                    try self.airRet(inst, true);
-                    if (i + 1 < body.len) continue;
-                    return;
-                },
-                .ret_load        => {
-                    try self.airRetLoad(inst);
-                    if (i + 1 < body.len) continue;
-                    return;
-                },
+                .ret             => return self.airRet(inst, false),
+                .ret_safe        => return self.airRet(inst, true),
+                .ret_load        => return self.airRetLoad(inst),
                 .trap            => return self.airTrap(inst),
                 .unreach         => return self.airUnreach(inst),
 
@@ -5310,7 +5267,7 @@ pub const FuncGen = struct {
         switch (modifier) {
             .auto, .always_tail => {},
             .never_tail, .never_inline => try attributes.addFnAttr(.@"noinline", &o.builder),
-            .no_suspend, .always_inline, .compile_time, .z_call_kw, .z_spawn_kw => unreachable,
+            .no_suspend, .always_inline, .compile_time => unreachable,
         }
 
         const ret_ptr = if (!sret) null else blk: {
@@ -5525,7 +5482,7 @@ pub const FuncGen = struct {
                 .auto, .never_inline => .normal,
                 .never_tail => .notail,
                 .always_tail => .musttail,
-                .no_suspend, .always_inline, .compile_time, .z_call_kw, .z_spawn_kw => unreachable,
+                .no_suspend, .always_inline, .compile_time => unreachable,
             },
             toLlvmCallConvTag(fn_info.cc, target).?,
             try attributes.finish(&o.builder),
@@ -6015,97 +5972,6 @@ pub const FuncGen = struct {
         }
     }
 
-    fn getZLabelBlock(self: *FuncGen, label_inst: Air.Inst.Index) !Builder.Function.Block.Index {
-        if (self.z_label_blocks.get(label_inst)) |bb| return bb;
-        const bb = try self.wip.block(0, "zlabel");
-        try self.z_label_blocks.put(self.gpa, label_inst, bb);
-        return bb;
-    }
-
-    fn zCurrentBlockTerminated(self: *FuncGen) bool {
-        const blk = self.wip.cursor.block.ptrConst(&self.wip);
-        if (blk.instructions.items.len == 0) return false;
-        return blk.instructions.items[blk.instructions.items.len - 1].isTerminatorWip(&self.wip);
-    }
-
-    /// z_fn computed goto: re-load the frame pointer. M1 双参数签名
-    /// (task, frame) 下 frame 是 args[1]。LLVM 语义：每次 resume 重入是独立
-    /// 函数调用——参数每次调用都是 SSA fresh 值，无 x86 的 regalloc 槽残留
-    /// 问题。直接返回 args[1] 参数值。
-    /// z_fn (V76): store the resume-label address into frame.index (offset
-    /// 0) — frame pointer re-read from the dedicated entry arg (args[1]) in
-    /// pointer form; register residue cannot be trusted at a suspend point.
-    fn airZStoreIndex(self: *FuncGen, inst: Air.Inst.Index) !Builder.Value {
-        const pl_op = self.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;
-        const val = try self.resolveInst(pl_op.operand);
-        _ = try self.wip.store(.normal, val, self.args[1], .default);
-        return .none;
-    }
-
-    fn airZLoadFrameRoot(self: *FuncGen, inst: Air.Inst.Index) !Builder.Value {
-        _ = inst;
-        return self.args[1];
-    }
-
-    /// z_fn (M1): 对称——重读所属任务句柄（args[0]）。@task()/取消检查/
-    /// z_call 下传以此为根。
-    fn airZLoadTaskRoot(self: *FuncGen, inst: Air.Inst.Index) !Builder.Value {
-        _ = inst;
-        return self.args[0];
-    }
-
-    /// z_fn computed goto anchor: a basic block boundary. If the current
-    /// block falls through (not yet terminated), emit a br to the anchor so
-    /// the label's block has a valid terminator and the fall-through path is
-    /// preserved; then switch the insertion cursor to the anchor block.
-    fn airLabel(self: *FuncGen, inst: Air.Inst.Index) !void {
-        const label_bb = try self.getZLabelBlock(inst);
-        if (!self.zCurrentBlockTerminated()) {
-            label_bb.ptr(&self.wip).incoming += 1;
-            _ = try self.wip.br(label_bb);
-        }
-        self.wip.cursor = .{ .block = label_bb };
-    }
-
-    /// `&label` as a usize value (AIR types label_addr as usize, matching the
-    /// frame's index slot). LLVM `blockaddress` is a pointer, so convert.
-    /// The target block is created on demand: a label_addr may precede its
-    /// label in AIR order (suspend/cancel actions reference labels emitted
-    /// later), which LLVM accepts as long as the block exists when the
-    /// constant is materialized.
-    fn airLabelAddr(self: *FuncGen, inst: Air.Inst.Index) !Builder.Value {
-        const o = self.ng.object;
-        const pt = self.ng.pt;
-        const ld = self.air.instructions.items(.data)[@intFromEnum(inst)].label_addr;
-        const target_bb = try self.getZLabelBlock(ld.target);
-        const block_addr = try o.builder.blockAddrValue(self.wip.function, target_bb);
-        const llvm_usize = try o.lowerType(pt, Type.usize);
-        return try self.wip.cast(.ptrtoint, block_addr, llvm_usize, "");
-    }
-
-    /// `jmp *addr` (LLVM `indirectbr`). The addr operand is the usize
-    /// label_addr value, so convert back to a pointer first. The target list
-    /// must contain every possible destination (blockaddress constants of
-    /// the label blocks).
-    fn airIndirectJump(self: *FuncGen, inst: Air.Inst.Index) !void {
-        const o = self.ng.object;
-        const pt = self.ng.pt;
-        const pl_op = self.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;
-        const addr = try self.resolveInst(pl_op.operand);
-        const extra = self.air.extraData(Air.IndirectJump, pl_op.payload);
-        const targets: []const Air.Inst.Index = @ptrCast(self.air.extra.items[extra.end..][0..extra.data.targets_len]);
-        const target_blocks = try self.gpa.alloc(Builder.Function.Block.Index, targets.len);
-        defer self.gpa.free(target_blocks);
-        for (targets, 0..) |t, i| {
-            target_blocks[i] = try self.getZLabelBlock(t);
-        }
-        const ptr_ty = try pt.singleMutPtrType(Type.anyopaque);
-        const addr_ptr = try self.wip.cast(.inttoptr, addr, try o.lowerType(pt, ptr_ty), "");
-        _ = try self.wip.indirectbr(addr_ptr, target_blocks);
-        // Mark all target blocks as having one more incoming branch
-        // (required by the Builder's incoming == branches invariant).
-        for (target_blocks) |tb| tb.ptr(&self.wip).incoming += 1;
-    }
     fn airBr(self: *FuncGen, inst: Air.Inst.Index) !void {
         const zcu = self.ng.pt.zcu;
         const branch = self.air.instructions.items(.data)[@intFromEnum(inst)].br;

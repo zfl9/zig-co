@@ -289,7 +289,6 @@ fn legalizeBody(l: *Legalize, body_start: usize, body_len: usize) Error!void {
         const inst: Air.Inst.Index = @enumFromInt(l.air_extra.items[body_start + body_index]);
         inst: switch (l.air_instructions.items(.tag)[@intFromEnum(inst)]) {
             .arg => {},
-            .indirect_jump, .label, .label_addr, .z_store_index, .z_load_frame_root, .z_load_task_root => {},
             inline .add,
             .add_optimized,
             .add_wrap,

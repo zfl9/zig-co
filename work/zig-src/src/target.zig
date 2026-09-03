@@ -840,13 +840,20 @@ pub fn fnCallConvAllowsZigTypes(cc: std.builtin.CallingConvention) bool {
 }
 
 pub fn zigBackend(target: *const std.Target, use_llvm: bool) std.builtin.CompilerBackend {
-    // 【瘦身 V86】自研 native 后端（x86_64/riscv64/sparc64/wasm/aarch64 等）
-    // 已全部移除，LLVM 是唯一的机器码后端。`use_llvm` 参数保留仅为兼容
-    // 调用点（-fllvm/-fno-llvm 均静默忽略，语义无差别）；ofmt==.c 时仍
-    // 走 C 后端（bootstrap 链路：zig1 用 -ofmt=c 生成 zig2.c，必需）。
-    _ = use_llvm;
+    if (use_llvm) return .stage2_llvm;
     if (target.ofmt == .c) return .stage2_c;
-    return .stage2_llvm;
+    return switch (target.cpu.arch) {
+        .aarch64, .aarch64_be => .stage2_aarch64,
+        .arm, .armeb, .thumb, .thumbeb => .stage2_arm,
+        .powerpc, .powerpcle, .powerpc64, .powerpc64le => .stage2_powerpc,
+        .riscv64 => .stage2_riscv64,
+        .sparc64 => .stage2_sparc64,
+        .spirv32, .spirv64 => .stage2_spirv,
+        .wasm32, .wasm64 => .stage2_wasm,
+        .x86 => .stage2_x86,
+        .x86_64 => .stage2_x86_64,
+        else => .other,
+    };
 }
 
 pub inline fn backendSupportsFeature(backend: std.builtin.CompilerBackend, comptime feature: Feature) bool {

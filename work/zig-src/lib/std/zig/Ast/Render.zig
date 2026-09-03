@@ -628,10 +628,6 @@ fn renderExpression(r: *Render, node: Ast.Node.Index, space: Space) Error!void {
         .call_one_comma,
         .call,
         .call_comma,
-        .@"z_call_one",
-        .@"z_call_one_comma",
-        .@"z_call",
-        .@"z_call_comma",
         => {
             var buf: [1]Ast.Node.Index = undefined;
             return renderCall(r, tree.fullCall(&buf, node).?, space);

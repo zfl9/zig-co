@@ -333,10 +333,6 @@ fn expr(astrl: *AstRlAnnotate, node: Ast.Node.Index, block: ?*Block, ri: ResultI
         .call_one_comma,
         .call,
         .call_comma,
-        .@"z_call_one",
-        .@"z_call_one_comma",
-        .@"z_call",
-        .@"z_call_comma",
         => {
             var buf: [1]Ast.Node.Index = undefined;
             const full = tree.fullCall(&buf, node).?;
@@ -349,10 +345,6 @@ fn expr(astrl: *AstRlAnnotate, node: Ast.Node.Index, block: ?*Block, ri: ResultI
                 .call_one_comma,
                 .call,
                 .call_comma,
-                .@"z_call_one",
-                .@"z_call_one_comma",
-                .@"z_call",
-                .@"z_call_comma",
                 => false, // TODO: once function calls are passed result locations this will change
                 else => unreachable,
             };
@@ -883,7 +875,7 @@ fn builtinCall(astrl: *AstRlAnnotate, block: ?*Block, ri: ResultInfo, node: Ast.
         .This,
         .return_address,
         .error_return_trace,
-        .z_task,
+        .frame,
         .breakpoint,
         .disable_instrumentation,
         .disable_intrinsics,
@@ -891,7 +883,6 @@ fn builtinCall(astrl: *AstRlAnnotate, block: ?*Block, ri: ResultInfo, node: Ast.
         .panic,
         .trap,
         .c_va_start,
-        .@"z_yield",
         => return false,
         // TODO: this is a workaround for llvm/llvm-project#68409
         // Zig tracking issue: #16876
@@ -928,8 +919,6 @@ fn builtinCall(astrl: *AstRlAnnotate, block: ?*Block, ri: ResultInfo, node: Ast.
         .int_from_ptr,
         .int_from_enum,
         .sqrt,
-        .z_resume,
-        .z_cancel,
         .sin,
         .cos,
         .tan,
@@ -945,6 +934,7 @@ fn builtinCall(astrl: *AstRlAnnotate, block: ?*Block, ri: ResultInfo, node: Ast.
         .round,
         .tag_name,
         .type_name,
+        .Frame,
         .int_from_float,
         .float_from_int,
         .ptr_from_int,
@@ -1106,7 +1096,5 @@ fn builtinCall(astrl: *AstRlAnnotate, block: ?*Block, ri: ResultInfo, node: Ast.
             _ = try astrl.expr(args[4], block, ResultInfo.type_only);
             return false;
         },
-        // @spawn: result-location annotation pass does not consume it.
-        .z_spawn_fn => return false,
     }
 }

@@ -842,12 +842,7 @@ pub fn updateSymtabSize(self: *ZigObject, elf_file: *Elf) !void {
         const local = &self.symbols.items[index];
         if (local.atom(elf_file)) |atom_ptr| if (!atom_ptr.alive) continue;
         const name = local.name(elf_file);
-        if (name.len == 0) {
-            // V74: 分析失败/收集缺口的 nav——atom 已分配但名字未注册。
-            // 跳过 symtab 输出（错误路径 flush 的次生崩）：原 assert 使
-            // 任何收集缺口都变成 symtab panic，掩盖真实编译错误。
-            continue;
-        }
+        assert(name.len > 0);
         const esym = local.elfSym(elf_file);
         switch (esym.st_type()) {
             elf.STT_SECTION, elf.STT_NOTYPE => continue,

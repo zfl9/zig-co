@@ -344,7 +344,6 @@ pub fn categorizeOperand(
         .work_item_id,
         .work_group_size,
         .work_group_id,
-        .label, .label_addr, .z_store_index, .z_load_frame_root, .z_load_task_root,
         => return .none,
 
         .not,
@@ -610,11 +609,6 @@ pub fn categorizeOperand(
         .br => {
             const br = air_datas[@intFromEnum(inst)].br;
             if (br.operand == operand_ref) return matchOperandSmallIndex(l, operand, 0, .noret);
-            return .noret;
-        },
-        .indirect_jump => {
-            const pl_op = air_datas[@intFromEnum(inst)].pl_op;
-            if (pl_op.operand == operand_ref) return matchOperandSmallIndex(l, inst, 0, .noret);
             return .noret;
         },
         .assembly => {
@@ -985,16 +979,7 @@ fn analyzeInst(
         .work_item_id,
         .work_group_size,
         .work_group_id,
-        .z_load_frame_root,
-        .z_load_task_root,
         => return analyzeOperands(a, pass, data, inst, .{ .none, .none, .none }),
-
-        .z_store_index => {
-            // V76: stores the label_addr operand into frame.index. The
-            // operand must be marked used (same protocol as indirect_jump).
-            const pl_op = inst_datas[@intFromEnum(inst)].pl_op;
-            return analyzeOperands(a, pass, data, inst, .{ pl_op.operand, .none, .none });
-        },
 
         .inferred_alloc, .inferred_alloc_comptime => unreachable,
 
@@ -1220,26 +1205,6 @@ fn analyzeInst(
         .br => return analyzeInstBr(a, pass, data, inst),
         .repeat => return analyzeInstRepeat(a, pass, data, inst),
         .switch_dispatch => return analyzeInstSwitchDispatch(a, pass, data, inst),
-
-        .label => {
-            // No operands and no result, but must go through analyzeOperands
-            // so the instruction is marked unused (otherwise Verify treats
-            // it as a live definition).
-            return analyzeOperands(a, pass, data, inst, .{ .none, .none, .none });
-        },
-        .label_addr => {
-            // Produces a value (the label address); the def must be removed
-            // from the live set when a later use (the suspend store) added it.
-            return analyzeOperands(a, pass, data, inst, .{ .none, .none, .none });
-        },
-        .indirect_jump => {
-            // Computed goto: the operand (target address) is used; the
-            // potential targets are independent path entries (their liveness
-            // is computed within their own segments; values do not cross
-            // labels — cross-suspend values live in frame slots).
-            const pl_op = inst_datas[@intFromEnum(inst)].pl_op;
-            return analyzeOperands(a, pass, data, inst, .{ pl_op.operand, .none, .none });
-        },
 
         .assembly => {
             const extra = a.air.extraData(Air.Asm, inst_datas[@intFromEnum(inst)].ty_pl.payload);

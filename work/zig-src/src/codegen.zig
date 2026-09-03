@@ -22,8 +22,6 @@ const Zir = std.zig.Zir;
 const Alignment = InternPool.Alignment;
 const dev = @import("dev.zig");
 
-// aarch64 编码工具（codegen/aarch64.zig）：MachO/Elf 链接器写重定位时
-// 需要（LLVM 路径同样使用，与自研后端无关），保留。
 pub const aarch64 = @import("codegen/aarch64.zig");
 
 pub const CodeGenError = GenerateSymbolError || error{
@@ -33,18 +31,36 @@ pub const CodeGenError = GenerateSymbolError || error{
 
 fn devFeatureForBackend(backend: std.builtin.CompilerBackend) dev.Feature {
     return switch (backend) {
-        // 【瘦身 V86】仅保留 LLVM（机器码）与 C（bootstrap）两个后端。
+        .other, .stage1 => unreachable,
+        .stage2_aarch64 => .aarch64_backend,
+        .stage2_arm => .arm_backend,
         .stage2_c => .c_backend,
         .stage2_llvm => .llvm_backend,
-        else => unreachable,
+        .stage2_powerpc => unreachable,
+        .stage2_riscv64 => .riscv64_backend,
+        .stage2_sparc64 => .sparc64_backend,
+        .stage2_spirv => .spirv_backend,
+        .stage2_wasm => .wasm_backend,
+        .stage2_x86 => .x86_backend,
+        .stage2_x86_64 => .x86_64_backend,
+        _ => unreachable,
     };
 }
 
 fn importBackend(comptime backend: std.builtin.CompilerBackend) type {
     return switch (backend) {
+        .other, .stage1 => unreachable,
+        .stage2_aarch64 => aarch64,
+        .stage2_arm => unreachable,
         .stage2_c => @import("codegen/c.zig"),
         .stage2_llvm => @import("codegen/llvm.zig"),
-        else => unreachable,
+        .stage2_powerpc => unreachable,
+        .stage2_riscv64 => @import("arch/riscv64/CodeGen.zig"),
+        .stage2_sparc64 => @import("arch/sparc64/CodeGen.zig"),
+        .stage2_spirv => @import("codegen/spirv/CodeGen.zig"),
+        .stage2_wasm => @import("arch/wasm/CodeGen.zig"),
+        .stage2_x86, .stage2_x86_64 => @import("arch/x86_64/CodeGen.zig"),
+        _ => unreachable,
     };
 }
 
@@ -53,7 +69,16 @@ pub fn legalizeFeatures(pt: Zcu.PerThread, nav_index: InternPool.Nav.Index) ?*co
     const target = &zcu.navFileScope(nav_index).mod.?.resolved_target.result;
     switch (target_util.zigBackend(target, zcu.comp.config.use_llvm)) {
         else => unreachable,
-        inline .stage2_llvm, .stage2_c => |backend| {
+        inline .stage2_llvm,
+        .stage2_c,
+        .stage2_wasm,
+        .stage2_x86_64,
+        .stage2_aarch64,
+        .stage2_x86,
+        .stage2_riscv64,
+        .stage2_sparc64,
+        .stage2_spirv,
+        => |backend| {
             dev.check(devFeatureForBackend(backend));
             return importBackend(backend).legalizeFeatures(target);
         },
@@ -65,18 +90,28 @@ pub fn wantsLiveness(pt: Zcu.PerThread, nav_index: InternPool.Nav.Index) bool {
     const target = &zcu.navFileScope(nav_index).mod.?.resolved_target.result;
     return switch (target_util.zigBackend(target, zcu.comp.config.use_llvm)) {
         else => true,
+        .stage2_aarch64 => false,
     };
 }
 
 /// Every code generation backend has a different MIR representation. However, we want to pass
 /// MIR from codegen to the linker *regardless* of which backend is in use. So, we use this: a
 /// union of all MIR types. The active tag is known from the backend in use; see `AnyMir.tag`.
-/// 【瘦身 V86】自研后端移除后仅剩 C 后端使用 MIR（LLVM 走独立路径）。
 pub const AnyMir = union {
+    aarch64: if (dev.env.supports(.aarch64_backend)) @import("codegen/aarch64/Mir.zig") else noreturn,
+    riscv64: if (dev.env.supports(.riscv64_backend)) @import("arch/riscv64/Mir.zig") else noreturn,
+    sparc64: if (dev.env.supports(.sparc64_backend)) @import("arch/sparc64/Mir.zig") else noreturn,
+    x86_64: if (dev.env.supports(.x86_64_backend)) @import("arch/x86_64/Mir.zig") else noreturn,
+    wasm: if (dev.env.supports(.wasm_backend)) @import("arch/wasm/Mir.zig") else noreturn,
     c: if (dev.env.supports(.c_backend)) @import("codegen/c.zig").Mir else noreturn,
 
     pub inline fn tag(comptime backend: std.builtin.CompilerBackend) []const u8 {
         return switch (backend) {
+            .stage2_aarch64 => "aarch64",
+            .stage2_riscv64 => "riscv64",
+            .stage2_sparc64 => "sparc64",
+            .stage2_x86_64 => "x86_64",
+            .stage2_wasm => "wasm",
             .stage2_c => "c",
             else => unreachable,
         };
@@ -87,7 +122,13 @@ pub const AnyMir = union {
         const backend = target_util.zigBackend(&zcu.root_mod.resolved_target.result, zcu.comp.config.use_llvm);
         switch (backend) {
             else => unreachable,
-            inline .stage2_c => |backend_ct| @field(mir, tag(backend_ct)).deinit(gpa),
+            inline .stage2_aarch64,
+            .stage2_riscv64,
+            .stage2_sparc64,
+            .stage2_x86_64,
+            .stage2_wasm,
+            .stage2_c,
+            => |backend_ct| @field(mir, tag(backend_ct)).deinit(gpa),
         }
     }
 };
@@ -110,7 +151,13 @@ pub fn generateFunction(
     const target = &zcu.navFileScope(func.owner_nav).mod.?.resolved_target.result;
     switch (target_util.zigBackend(target, false)) {
         else => unreachable,
-        inline .stage2_c => |backend| {
+        inline .stage2_aarch64,
+        .stage2_riscv64,
+        .stage2_sparc64,
+        .stage2_x86_64,
+        .stage2_wasm,
+        .stage2_c,
+        => |backend| {
             dev.check(devFeatureForBackend(backend));
             const CodeGen = importBackend(backend);
             const mir = try CodeGen.generate(lf, pt, src_loc, func_index, air, liveness);
@@ -135,17 +182,21 @@ pub fn emitFunction(
     code: *std.ArrayListUnmanaged(u8),
     debug_output: link.File.DebugInfoOutput,
 ) CodeGenError!void {
-    // 【瘦身 V86】emitFunction 仅服务自研后端的 MIR 管道；LLVM 与 C 后端
-    // 均不走此路径（C 后端由 link/C.zig 直接处理，注释见函数头）。自研
-    // 后端移除后此函数不可达，保留签名仅供 link/ 残留调用（Step4 清理）。
-    _ = lf;
-    _ = pt;
-    _ = src_loc;
-    _ = func_index;
-    _ = any_mir;
-    _ = code;
-    _ = debug_output;
-    unreachable;
+    const zcu = pt.zcu;
+    const func = zcu.funcInfo(func_index);
+    const target = &zcu.navFileScope(func.owner_nav).mod.?.resolved_target.result;
+    switch (target_util.zigBackend(target, zcu.comp.config.use_llvm)) {
+        else => unreachable,
+        inline .stage2_aarch64,
+        .stage2_riscv64,
+        .stage2_sparc64,
+        .stage2_x86_64,
+        => |backend| {
+            dev.check(devFeatureForBackend(backend));
+            const mir = &@field(any_mir, AnyMir.tag(backend));
+            return mir.emit(lf, pt, src_loc, func_index, code, debug_output);
+        },
+    }
 }
 
 pub fn generateLazyFunction(
@@ -156,15 +207,18 @@ pub fn generateLazyFunction(
     code: *std.ArrayListUnmanaged(u8),
     debug_output: link.File.DebugInfoOutput,
 ) CodeGenError!void {
-    // 【瘦身 V86】generateLazyFunction 仅服务自研后端的 MIR 管道；自研
-    // 后端移除后不可达（保留签名供残留调用，Step4 清理）。
-    _ = lf;
-    _ = pt;
-    _ = src_loc;
-    _ = lazy_sym;
-    _ = code;
-    _ = debug_output;
-    unreachable;
+    const zcu = pt.zcu;
+    const target = if (Type.fromInterned(lazy_sym.ty).typeDeclInstAllowGeneratedTag(zcu)) |inst_index|
+        &zcu.fileByIndex(inst_index.resolveFile(&zcu.intern_pool)).mod.?.resolved_target.result
+    else
+        zcu.getTarget();
+    switch (target_util.zigBackend(target, zcu.comp.config.use_llvm)) {
+        else => unreachable,
+        inline .stage2_riscv64, .stage2_x86_64 => |backend| {
+            dev.check(devFeatureForBackend(backend));
+            return importBackend(backend).generateLazy(lf, pt, src_loc, lazy_sym, code, debug_output);
+        },
+    }
 }
 
 fn writeFloat(comptime F: type, f: F, target: *const std.Target, endian: std.builtin.Endian, code: []u8) void {
@@ -1195,7 +1249,5 @@ pub fn fieldOffset(ptr_agg_ty: Type, ptr_field_ty: Type, field_index: u32, zcu: 
 }
 
 test {
-    _ = @import("codegen/llvm.zig");
-    _ = @import("codegen/c.zig");
     _ = aarch64;
 }

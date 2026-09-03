@@ -345,20 +345,18 @@ pub fn resolve(options: Options) ResolveError!Config {
         } else false;
     };
 
+    const is_dyn_lib = switch (options.output_mode) {
+        .Obj, .Exe => false,
+        .Lib => link_mode == .dynamic,
+    };
+
     // Make a decision on whether to use LLVM backend for machine code generation.
     // Note that using the LLVM backend does not necessarily mean using LLVM libraries.
     // For example, Zig can emit .bc and .ll files directly, and this is still considered
     // using "the LLVM backend".
-    // 【瘦身 V86】自研 native 后端已移除，LLVM 是唯一机器码后端：
-    // 只要 LLVM 支持该目标，use_llvm 恒为 true（-fllvm/-fno-llvm 的显式
-    // 请求不再区分，一律 LLVM；目标不支持时 -fno-llvm 也无法回退自研，
-    // 统一报错 LlvmLacksTargetSupport）。ofmt==.c 走 C 后端（bootstrap）。
     const use_llvm = b: {
         // If we have no zig code to compile, no need for LLVM.
         if (!options.have_zcu) break :b false;
-
-        // ofmt==.c：走 C 后端（bootstrap 链路必需），不经过 LLVM 检查。
-        if (target.ofmt == .c) break :b false;
 
         // If emitting to LLVM bitcode object format, must use LLVM backend.
         if (options.emit_llvm_ir or options.emit_llvm_bc) {
@@ -371,13 +369,35 @@ pub fn resolve(options: Options) ResolveError!Config {
         }
 
         // If LLVM does not support the target, then we can't use it.
-        // （自研后端已移除，无回退路径。）
         if (!target_util.hasLlvmSupport(target, target.ofmt)) {
-            if (options.emit_bin) return error.LlvmLacksTargetSupport;
+            if (options.use_llvm == true) return error.LlvmLacksTargetSupport;
             break :b false;
         }
 
-        break :b true;
+        // If Zig does not support the target, then we can't use it.
+        if (target_util.zigBackend(target, false) == .other) {
+            if (options.use_llvm == false) return error.ZigLacksTargetSupport;
+            break :b true;
+        }
+
+        if (options.use_llvm) |x| break :b x;
+
+        // If we cannot use LLVM libraries, then our own backends will be a
+        // better default since the LLVM backend can only produce bitcode
+        // and not an object file or executable.
+        if (!use_lib_llvm and options.emit_bin) break :b false;
+
+        // Prefer LLVM for release builds.
+        if (root_optimize_mode != .Debug) break :b true;
+
+        // load_dynamic_library standalone test not passing on this combination
+        // https://github.com/ziglang/zig/issues/24080
+        if (target.os.tag == .macos and is_dyn_lib) break :b true;
+
+        // At this point we would prefer to use our own self-hosted backend,
+        // because the compilation speed is better than LLVM. But only do it if
+        // we are confident in the robustness of the backend.
+        break :b !target_util.selfHostedBackendIsAsRobustAsLlvm(target);
     };
 
     if (options.emit_bin and options.have_zcu) {

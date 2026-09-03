@@ -1074,15 +1074,6 @@ pub const Inst = struct {
         /// The ZIR instruction tag is one of the `Extended` ones.
         /// Uses the `extended` union field.
         extended,
-        /// Implements the `@resume` builtin.
-        /// `operand` is payload index to `UnNode`.
-        z_resume,
-        /// Implements the `@task` builtin (the current execution chain's task pointer; a task is the root frame of a z_fn tree, the schedulable entity).
-        /// Uses the `node` field.
-        z_task,
-        /// Implements the `@cancel` builtin (set a frame's canceled flag).
-        /// Uses the `un_node` field.
-        z_cancel,
 
         /// Returns whether the instruction is one of the control flow "noreturn" types.
         /// Function calls do not count.
@@ -1235,9 +1226,6 @@ pub const Inst = struct {
                 .error_name,
                 .set_runtime_safety,
                 .sqrt,
-                .z_resume,
-                .z_task,
-                .z_cancel,
                 .sin,
                 .cos,
                 .tan,
@@ -1521,9 +1509,6 @@ pub const Inst = struct {
                 .embed_file,
                 .error_name,
                 .sqrt,
-                .z_resume,
-                .z_task,
-                .z_cancel,
                 .sin,
                 .cos,
                 .tan,
@@ -1787,9 +1772,6 @@ pub const Inst = struct {
                 .trap = .node,
                 .set_runtime_safety = .un_node,
                 .sqrt = .un_node,
-                .z_resume = .un_node,
-                .z_task = .node,
-                .z_cancel = .un_node,
                 .sin = .un_node,
                 .cos = .un_node,
                 .tan = .un_node,
@@ -2617,14 +2599,13 @@ pub const Inst = struct {
             is_var_args: bool,
             is_inferred_error: bool,
             is_noinline: bool,
-            is_z_fn: bool,
             has_cc_ref: bool,
             has_cc_body: bool,
             has_ret_ty_ref: bool,
             has_ret_ty_body: bool,
             has_any_noalias: bool,
             ret_ty_is_generic: bool,
-            _: u22 = undefined,
+            _: u23 = undefined,
         };
     };
 
@@ -3040,8 +3021,8 @@ pub const Inst = struct {
 
         pub const Flags = packed struct {
             /// std.builtin.CallModifier in packed form
-            pub const PackedModifier = u4;
-            pub const PackedArgsLen = u26;
+            pub const PackedModifier = u3;
+            pub const PackedArgsLen = u27;
 
             packed_modifier: PackedModifier,
             ensure_result_used: bool = false,
@@ -4332,9 +4313,6 @@ fn findTrackableInner(
         .trap,
         .set_runtime_safety,
         .sqrt,
-        .z_resume,
-        .z_task,
-        .z_cancel,
         .sin,
         .cos,
         .tan,

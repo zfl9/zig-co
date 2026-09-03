@@ -512,10 +512,6 @@ fn lvalExpr(gz: *GenZir, scope: *Scope, node: Ast.Node.Index) InnerError!Zir.Ins
         .call_comma,
         .call_one,
         .call_one_comma,
-        .@"z_call",
-        .@"z_call_comma",
-        .@"z_call_one",
-        .@"z_call_one_comma",
         .unreachable_literal,
         .@"return",
         .@"if",
@@ -842,10 +838,6 @@ fn expr(gz: *GenZir, scope: *Scope, ri: ResultInfo, node: Ast.Node.Index) InnerE
         .call_one_comma,
         .call,
         .call_comma,
-        .@"z_call_one",
-        .@"z_call_one_comma",
-        .@"z_call",
-        .@"z_call_comma",
         => {
             var buf: [1]Ast.Node.Index = undefined;
             return callExpr(gz, scope, ri, .none, node, tree.fullCall(&buf, node).?);
@@ -1262,45 +1254,6 @@ fn suspendExpr(
     return suspend_inst.toRef();
 }
 
-/// `@yield`.
-///
-/// Zero-operand expression. Generates a `.suspend_block` ZIR instruction with
-/// an empty body; the block's value is the resume event, provided by the Sema
-/// implementation (the frame's event slot written by `@resume`).
-fn zYieldExpr(
-    gz: *GenZir,
-    scope: *Scope,
-    node: Ast.Node.Index,
-) InnerError!Zir.Inst.Ref {
-    const astgen = gz.astgen;
-    const gpa = astgen.gpa;
-
-    if (gz.nosuspend_node.unwrap()) |nosuspend_node| {
-        return astgen.failNodeNotes(node, "@yield inside nosuspend block", .{}, &[_]u32{
-            try astgen.errNoteNode(nosuspend_node, "nosuspend block here", .{}),
-        });
-    }
-    if (gz.suspend_node.unwrap()) |suspend_node| {
-        return astgen.failNodeNotes(node, "cannot suspend inside suspend block", .{}, &[_]u32{
-            try astgen.errNoteNode(suspend_node, "other suspend block here", .{}),
-        });
-    }
-
-    const suspend_inst = try gz.makeBlockInst(.suspend_block, node);
-    try gz.instructions.append(gpa, suspend_inst);
-
-    var suspend_scope = gz.makeSubBlock(scope);
-    suspend_scope.suspend_node = node.toOptional();
-    defer suspend_scope.unstack();
-
-    // Empty body: the value of the suspend block is the resume event,
-    // provided by the Sema implementation of z_yield.
-    _ = try suspend_scope.addBreak(.break_inline, suspend_inst, .void_value);
-    try suspend_scope.setBlockBody(suspend_inst);
-
-    return suspend_inst.toRef();
-}
-
 fn resumeExpr(
     gz: *GenZir,
     scope: *Scope,
@@ -1463,7 +1416,6 @@ fn fnProtoExprInner(
         .is_var_args = is_var_args,
         .is_inferred_error = false,
         .is_noinline = false,
-        .is_z_fn = tree.tokenTag(fn_proto.ast.fn_token) == .keyword_z_fn,
         .noalias_bits = noalias_bits,
 
         .proto_hash = undefined, // ignored for `body_gz == null`
@@ -2707,9 +2659,9 @@ fn addEnsureResult(gz: *GenZir, maybe_unused_result: Zir.Inst.Ref, statement: As
                 const break_extra = gz.astgen.instructions.items(.data)[@intFromEnum(inst)].pl_node.payload_index;
                 comptime assert(std.meta.fieldIndex(Zir.Inst.Call, "flags") ==
                     std.meta.fieldIndex(Zir.Inst.FieldCall, "flags"));
-                const flags: *Zir.Inst.Call.Flags = @ptrCast(@alignCast(&gz.astgen.extra.items[
+                const flags: *Zir.Inst.Call.Flags = @ptrCast(&gz.astgen.extra.items[
                     break_extra + std.meta.fieldIndex(Zir.Inst.Call, "flags").?
-                ]));
+                ]);
                 flags.ensure_result_used = true;
                 break :b true;
             },
@@ -2853,9 +2805,6 @@ fn addEnsureResult(gz: *GenZir, maybe_unused_result: Zir.Inst.Ref, statement: As
             .embed_file,
             .error_name,
             .sqrt,
-            .z_resume,
-            .z_task,
-            .z_cancel,
             .sin,
             .cos,
             .tan,
@@ -3237,24 +3186,6 @@ fn deferStmt(
     return &defer_scope.base;
 }
 
-/// V61 修复②配套：init 子树是否含 z_call（窄域识别：直接调用 / catch·
-/// orelse·unwrap_optional·grouped 包裹）——未类型化 const 仅在此情形强制
-/// alloc 慢路径（F5 提升需要 alloc 抓手）；纯值表达式（a+b 等）维持快路径
-/// （值语义 + 依赖重放是既有安全机制，见 promote-const-chain 回归教训）。
-fn exprContainsZCall(tree: *const Ast, node: Ast.Node.Index) bool {
-    switch (tree.nodeTag(node)) {
-        .@"z_call", .@"z_call_comma", .@"z_call_one", .@"z_call_one_comma" => return true,
-        .@"catch", .@"orelse" => {
-            const children = tree.nodeData(node).node_and_node;
-            return exprContainsZCall(tree, children[0]) or exprContainsZCall(tree, children[1]);
-        },
-        .unwrap_optional, .grouped_expression => {
-            return exprContainsZCall(tree, tree.nodeData(node).node_and_token[0]);
-        },
-        else => return false,
-    }
-}
-
 fn varDecl(
     gz: *GenZir,
     scope: *Scope,
@@ -3310,22 +3241,8 @@ fn varDecl(
             // Depending on the type of AST the initialization expression is, we may need an lvalue
             // or an rvalue as a result location. If it is an rvalue, we can use the instruction as
             // the variable, no memory location needed.
-            // z_fn: always take the alloc path below — a const bound directly to
-            // its init value (no alloc) has nothing for the frame-lift machinery
-            // to grab onto, so `const b = z_call f() catch 7;` would be rejected
-            // as "used after a suspend point" even though the user explicitly
-            // named and typed the binding point. With an alloc + store, the
-            // existing explicitly-typed local promotion gives it a frame slot.
-            // V61 修复②：z_fn 门控=【显式类型】或【init 含 z_call 的未类型化
-            // const】才强制 alloc 慢路径。前者给提升机制抓手；后者让 F5 推断
-            // 提升（catch 解包 payload）能落地。其余未类型化 const 维持快路径
-            // （LocalVal 值语义 + 依赖重放是既有安全机制——全量慢路径曾使
-            // c=a+b 落栈 alloc_inferred，6 个测试回归；而全量快路径则让
-            // inferred-catch 无法提升。窄域判别 exprContainsZCall 兼顾两端。
             if (align_inst == .none and
-                !astgen.nodes_need_rl.contains(node) and
-                (!gz.is_z_fn or (var_decl.ast.type_node.unwrap() == null and
-                    !exprContainsZCall(tree, init_node))))
+                !astgen.nodes_need_rl.contains(node))
             {
                 const result_info: ResultInfo = if (var_decl.ast.type_node.unwrap()) |type_node| .{
                     .rl = .{ .ty = try typeExpr(gz, scope, type_node) },
@@ -4341,21 +4258,6 @@ fn fnDeclInner(
 
     var noalias_bits: u32 = 0;
     var params_scope = scope;
-    // z_fn: 隐式双指针参数（无名，均 *anyopaque）——(task, frame)。Sema 层解释
-    // 为 (*@Task(), *Frame(f))：task 是所属任务句柄（同一 task 内恒同值，由
-    // @spawn/@resume 注入后沿 z_call 一路传递），frame 是当前 z_fn 的帧指针。
-    const z_fn_tok_tag = tree.tokenTag(fn_proto.ast.fn_token);
-    if (z_fn_tok_tag == .keyword_z_fn) {
-        for (0..2) |_| {
-            var hidden_gz = decl_gz.makeSubBlock(scope);
-            defer hidden_gz.unstack();
-            const ty_ref = try hidden_gz.addPtrTypeAnyopaque(fn_proto.ast.proto_node);
-            const param_inst_expected: Zir.Inst.Index = @enumFromInt(astgen.instructions.len + 1);
-            _ = try hidden_gz.addBreakWithSrcNode(.break_inline, param_inst_expected, ty_ref, fn_proto.ast.proto_node);
-            const param_inst = try decl_gz.addParam(&hidden_gz, param_insts.items, false, .param, fn_proto.ast.fn_token, .empty);
-            try param_insts.append(astgen.arena, param_inst);
-        }
-    }
     const is_var_args = is_var_args: {
         var param_type_i: usize = 0;
         var it = fn_proto.iterate(tree);
@@ -4512,7 +4414,6 @@ fn fnDeclInner(
 
     var body_gz: GenZir = .{
         .is_comptime = false,
-        .is_z_fn = z_fn_tok_tag == .keyword_z_fn,
         .decl_node_index = fn_proto.ast.proto_node,
         .decl_line = decl_gz.decl_line,
         .parent = params_scope,
@@ -4588,7 +4489,6 @@ fn fnDeclInner(
         .is_var_args = is_var_args,
         .is_inferred_error = is_inferred_error,
         .is_noinline = is_noinline,
-        .is_z_fn = z_fn_tok_tag == .keyword_z_fn,
         .noalias_bits = noalias_bits,
         .proto_hash = proto_hash,
     });
@@ -9288,145 +9188,6 @@ fn minMax(
     return rvalue(gz, ri, result, node);
 }
 
-/// `@spawn(allocator, func, args: anytype)`: heap-allocate the root task
-/// frame via `allocator` (Sema performs the allocation), run `func` to its
-/// first suspension point, and return `error{OutOfMemory}!*Task`.
-///
-/// Generated as a `.call` instruction with modifier `.z_spawn_kw` whose args
-/// are `[allocator, args]` — Sema interprets them specially (the z_fn callee
-/// is direct; `args` is a parameter tuple, expanded by Sema).
-fn zSpawnExpr(
-    gz: *GenZir,
-    scope: *Scope,
-    ri: ResultInfo,
-    node: Ast.Node.Index,
-    params: []const Ast.Node.Index,
-) InnerError!Zir.Inst.Ref {
-    const astgen = gz.astgen;
-    const tree = astgen.tree;
-
-    if (params.len != 3) {
-        return astgen.failNode(node, "@spawn: expected 3 arguments (allocator, func, args), found {d}", .{
-            params.len,
-        });
-    }
-
-    // callee = func (params[1]). Only direct callees are supported (a z_fn
-    // is a comptime-known top-level function).
-    const callee = try calleeExpr(gz, scope, ri.rl, .none, params[1]);
-    switch (callee) {
-        .direct => |obj| assert(obj != .none),
-        .field => return astgen.failNode(node, "@spawn: z_fn callee must be a direct function reference", .{}),
-    }
-
-    // Build the argument list: [allocator, user args...]. A tuple literal
-    // (`.{ ... }` with no field names) is expanded into one parameter body per
-    // element; any other expression is a single parameter.
-    var arg_list: std.ArrayListUnmanaged(Ast.Node.Index) = .empty;
-    defer arg_list.deinit(astgen.gpa);
-    try arg_list.append(astgen.gpa, params[0]);
-
-    var args_buf: [2]Ast.Node.Index = undefined;
-    // A parameter tuple `. { ... }`: in this fork's parser it is an
-    // array-init-family node; expand its elements into one parameter body
-    // each. Any other expression is a single parameter.
-    if (tree.fullArrayInit(&args_buf, params[2])) |ai| {
-        if (ai.ast.type_expr == .none) {
-            for (ai.ast.elements) |elem| {
-                try arg_list.append(astgen.gpa, elem);
-            }
-        } else {
-            try arg_list.append(astgen.gpa, params[2]);
-        }
-    } else if (tree.fullStructInit(&args_buf, params[2])) |si| {
-        if (si.ast.type_expr == .none) {
-            // A struct literal is a parameter tuple iff no field is named
-            // (`name : expr` => the token preceding the value expr is a
-            // colon). An empty `.{ }` is a zero-parameter tuple.
-            var is_tuple = si.ast.fields.len == 0;
-            if (!is_tuple) {
-                is_tuple = true;
-                for (si.ast.fields) |field| {
-                    if (tree.tokenTag(tree.firstToken(field) - 1) == .colon) {
-                        is_tuple = false;
-                        break;
-                    }
-                }
-            }
-            if (is_tuple) {
-                for (si.ast.fields) |field| {
-                    try arg_list.append(astgen.gpa, field);
-                }
-            } else {
-                try arg_list.append(astgen.gpa, params[2]);
-            }
-        } else {
-            try arg_list.append(astgen.gpa, params[2]);
-        }
-    } else {
-        try arg_list.append(astgen.gpa, params[2]);
-    }
-
-    const call_index: Zir.Inst.Index = @enumFromInt(astgen.instructions.len);
-    const call_ref = call_index.toRef();
-    try gz.astgen.instructions.append(astgen.gpa, undefined);
-    try gz.instructions.append(astgen.gpa, call_index);
-
-    const scratch_top = astgen.scratch.items.len;
-    defer astgen.scratch.items.len = scratch_top;
-
-    var scratch_index = scratch_top;
-    try astgen.scratch.resize(astgen.gpa, scratch_top + arg_list.items.len);
-
-    for (arg_list.items) |param_node| {
-        var arg_block = gz.makeSubBlock(scope);
-        defer arg_block.unstack();
-
-        // @spawn arguments are resolved by zirZSpawn directly (no function
-        // signature to coerce against), so no coerced_ty here.
-        const arg_ref = try fullBodyExpr(&arg_block, &arg_block.base, .{ .rl = .none, .ctx = .fn_arg }, param_node, .normal);
-        _ = try arg_block.addBreakWithSrcNode(.break_inline, call_index, arg_ref, param_node);
-
-        const body = arg_block.instructionsSlice();
-        try astgen.scratch.ensureUnusedCapacity(astgen.gpa, countBodyLenAfterFixups(astgen, body));
-        appendBodyWithFixupsArrayList(astgen, &astgen.scratch, body);
-
-        astgen.scratch.items[scratch_index] = @intCast(astgen.scratch.items.len - scratch_top);
-        scratch_index += 1;
-    }
-
-    // If our result location is a try/catch/error-union-if/return, a function
-    // argument, or an initializer for a `const` variable, the error trace
-    // propagates. Otherwise, it should always be popped (handled in Sema).
-    const propagate_error_trace = switch (ri.ctx) {
-        .error_handling_expr, .@"return", .fn_arg, .const_init => true,
-        else => false,
-    };
-
-    const payload_index = switch (callee) {
-        .direct => |callee_obj| try addExtra(astgen, Zir.Inst.Call{
-            .callee = callee_obj,
-            .flags = .{
-                .pop_error_return_trace = !propagate_error_trace,
-                .packed_modifier = @intCast(@intFromEnum(std.builtin.CallModifier.z_spawn_kw)),
-                .args_len = @intCast(arg_list.items.len),
-            },
-        }),
-        .field => unreachable,
-    };
-    if (arg_list.items.len != 0) {
-        try astgen.extra.appendSlice(astgen.gpa, astgen.scratch.items[scratch_top..]);
-    }
-    gz.astgen.instructions.set(@intFromEnum(call_index), .{
-        .tag = .call,
-        .data = .{ .pl_node = .{
-            .src_node = gz.nodeIndexToRelative(node),
-            .payload_index = payload_index,
-        } },
-    });
-    return rvalue(gz, ri, call_ref, node);
-}
-
 fn builtinCall(
     gz: *GenZir,
     scope: *Scope,
@@ -9610,6 +9371,7 @@ fn builtinCall(
         .This                    => return rvalue(gz, ri, try gz.addNodeExtended(.this,                    node), node),
         .return_address          => return rvalue(gz, ri, try gz.addNodeExtended(.ret_addr,                node), node),
         .error_return_trace      => return rvalue(gz, ri, try gz.addNodeExtended(.error_return_trace,      node), node),
+        .frame                   => return rvalue(gz, ri, try gz.addNodeExtended(.frame,                   node), node),
         .frame_address           => return rvalue(gz, ri, try gz.addNodeExtended(.frame_address,           node), node),
         .breakpoint              => return rvalue(gz, ri, try gz.addNodeExtended(.breakpoint,              node), node),
         .disable_instrumentation => return rvalue(gz, ri, try gz.addNodeExtended(.disable_instrumentation, node), node),
@@ -9644,6 +9406,7 @@ fn builtinCall(
         .round                 => return simpleUnOp(gz, scope, ri, node, .{ .rl = .none },                                     params[0], .round),
         .tag_name              => return simpleUnOp(gz, scope, ri, node, .{ .rl = .none },                                     params[0], .tag_name),
         .type_name             => return simpleUnOp(gz, scope, ri, node, .{ .rl = .none },                                     params[0], .type_name),
+        .Frame                 => return simpleUnOp(gz, scope, ri, node, .{ .rl = .none },                                     params[0], .frame_type),
 
         .int_from_float => return typeCast(gz, scope, ri, node, params[0], .int_from_float, builtin_name),
         .float_from_int => return typeCast(gz, scope, ri, node, params[0], .float_from_int, builtin_name),
@@ -9979,33 +9742,6 @@ fn builtinCall(
             });
             return rvalue(gz, ri, result, node);
         },
-        .z_spawn_fn => {
-            return try zSpawnExpr(gz, scope, ri, node, params);
-        },
-        .z_resume => {
-            // The task handle is a pointer (`@spawn` returns `*Task`); resolve
-            // it as a plain value so the pointer itself is passed through.
-            const operand = try expr(gz, scope, .{ .rl = .none }, params[0]);
-            const result = try gz.addUnNode(.z_resume, operand, node);
-            return rvalue(gz, ri, result, node);
-        },
-        .z_task => {
-            // @task(): the current execution chain's task pointer (root
-            // frame — the schedulable entity; see Zir.Inst.Tag.z_task).
-            return rvalue(gz, ri, try gz.addNode(.z_task, node), node);
-        },
-        .z_cancel => {
-            // @cancel(task): set the frame's canceled flag (task is a pointer).
-            const operand = try expr(gz, scope, .{ .rl = .none }, params[0]);
-            return rvalue(gz, ri, try gz.addUnNode(.z_cancel, operand, node), node);
-        },
-        .@"z_yield" => {
-            // @yield(): zero-operand suspend primitive (symmetric with
-            // @resume). Generates a `.suspend_block` with an empty body;
-            // the block's value is the resume event (frame event slot),
-            // provided by the Sema implementation.
-            return zYieldExpr(gz, scope, node);
-        },
     }
 }
 fn builtinReify(
@@ -10330,14 +10066,9 @@ fn callExpr(
     call: Ast.full.Call,
 ) InnerError!Zir.Inst.Ref {
     const astgen = gz.astgen;
-    const tree = astgen.tree;
 
     const callee = try calleeExpr(gz, scope, ri.rl, override_decl_literal_type, call.ast.fn_expr);
     const modifier: std.builtin.CallModifier = blk: {
-        switch (tree.nodeTag(node)) {
-            .@"z_call", .@"z_call_comma", .@"z_call_one", .@"z_call_one_comma" => break :blk .z_call_kw,
-            else => {},
-        }
         if (gz.nosuspend_node != .none) {
             break :blk .no_suspend;
         }
@@ -10507,6 +10238,7 @@ fn calleeExpr(
 
 const primitive_instrs = std.StaticStringMap(Zir.Inst.Ref).initComptime(.{
     .{ "anyerror", .anyerror_type },
+    .{ "anyframe", .anyframe_type },
     .{ "anyopaque", .anyopaque_type },
     .{ "bool", .bool_type },
     .{ "c_int", .c_int_type },
@@ -10644,10 +10376,6 @@ fn nodeMayEvalToError(tree: *const Ast, start_node: Ast.Node.Index) BuiltinFn.Ev
             .call_one_comma,
             .call,
             .call_comma,
-            .@"z_call_one",
-            .@"z_call_one_comma",
-            .@"z_call",
-            .@"z_call_comma",
             => return .maybe,
 
             .@"return",
@@ -10963,10 +10691,6 @@ fn nodeImpliesMoreThanOnePossibleValue(tree: *const Ast, start_node: Ast.Node.In
             .call_one_comma,
             .call,
             .call_comma,
-            .@"z_call_one",
-            .@"z_call_one_comma",
-            .@"z_call",
-            .@"z_call_comma",
             .block_two,
             .block_two_semicolon,
             .block,
@@ -11206,10 +10930,6 @@ fn nodeImpliesComptimeOnly(tree: *const Ast, start_node: Ast.Node.Index) bool {
             .call_one_comma,
             .call,
             .call_comma,
-            .@"z_call_one",
-            .@"z_call_one_comma",
-            .@"z_call",
-            .@"z_call_comma",
             .block_two,
             .block_two_semicolon,
             .block,
@@ -12062,10 +11782,6 @@ const GenZir = struct {
     /// This is set to true for a `GenZir` of a `block_inline`, indicating that
     /// exits from this block should use `break_inline` rather than `break`.
     is_inline: bool = false,
-    /// Set to true for a `GenZir` that is inside a z_fn body. z_fn consts
-    /// take the alloc path in varDecl so their values get frame slots
-    /// (cross-suspend support) instead of being referenced in-place.
-    is_z_fn: bool = false,
     c_import: bool = false,
     /// The containing decl AST node.
     decl_node_index: Ast.Node.Index,
@@ -12137,7 +11853,6 @@ const GenZir = struct {
         return .{
             .is_comptime = gz.is_comptime,
             .is_typeof = gz.is_typeof,
-            .is_z_fn = gz.is_z_fn,
             .c_import = gz.c_import,
             .decl_node_index = gz.decl_node_index,
             .decl_line = gz.decl_line,
@@ -12328,7 +12043,6 @@ const GenZir = struct {
             is_var_args: bool,
             is_inferred_error: bool,
             is_noinline: bool,
-            is_z_fn: bool = false,
 
             /// Ignored if `body_gz == null`.
             proto_hash: std.zig.SrcHash,
@@ -12396,7 +12110,7 @@ const GenZir = struct {
         const body_len = astgen.countBodyLenAfterFixupsExtraRefs(body, args.param_insts);
 
         const tag: Zir.Inst.Tag, const payload_index: u32 = if (args.cc_ref != .none or
-            args.is_var_args or args.noalias_bits != 0 or args.is_noinline or args.is_z_fn)
+            args.is_var_args or args.noalias_bits != 0 or args.is_noinline)
         inst_info: {
             try astgen.extra.ensureUnusedCapacity(
                 gpa,
@@ -12413,7 +12127,6 @@ const GenZir = struct {
                     .is_var_args = args.is_var_args,
                     .is_inferred_error = args.is_inferred_error,
                     .is_noinline = args.is_noinline,
-                    .is_z_fn = args.is_z_fn,
                     .has_any_noalias = args.noalias_bits != 0,
 
                     .has_cc_ref = args.cc_ref != .none,
@@ -12633,40 +12346,6 @@ const GenZir = struct {
     }
 
     /// Supports `param_gz` stacked on `gz`. Assumes nothing stacked on `param_gz`. Unstacks `param_gz`.
-    /// Generate a `*anyopaque` pointer type instruction for the implicit
-    /// `self` parameter of a z_fn. The Sema layer reinterprets this as the
-    /// frame pointer (`*Frame`).
-    fn addPtrTypeAnyopaque(gz: *GenZir, node: Ast.Node.Index) !Zir.Inst.Ref {
-        const astgen = gz.astgen;
-        const gpa = astgen.gpa;
-        try gz.instructions.ensureUnusedCapacity(gpa, 1);
-        try astgen.instructions.ensureUnusedCapacity(gpa, 1);
-        try astgen.extra.ensureUnusedCapacity(gpa, @typeInfo(Zir.Inst.PtrType).@"struct".fields.len);
-        const payload_index = astgen.addExtraAssumeCapacity(Zir.Inst.PtrType{
-            .elem_type = .anyopaque_type,
-            .src_node = gz.nodeIndexToRelative(node),
-        });
-        const new_index: Zir.Inst.Index = @enumFromInt(astgen.instructions.len);
-        const result = new_index.toRef();
-        astgen.instructions.appendAssumeCapacity(.{ .tag = .ptr_type, .data = .{
-            .ptr_type = .{
-                .flags = .{
-                    .is_allowzero = false,
-                    .is_mutable = true,
-                    .is_volatile = false,
-                    .has_sentinel = false,
-                    .has_align = false,
-                    .has_addrspace = false,
-                    .has_bit_range = false,
-                },
-                .size = .one,
-                .payload_index = payload_index,
-            },
-        } });
-        gz.instructions.appendAssumeCapacity(new_index);
-        return result;
-    }
-
     fn addParam(
         gz: *GenZir,
         param_gz: *GenZir,
