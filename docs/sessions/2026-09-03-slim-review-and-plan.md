@@ -272,3 +272,26 @@ z fork 核心代码量都在**新增 .zig 模块**；已有模块（Sema/Air/ZIR
 5. comptime 已前移，pass 只见单态 AIR
 6. x86_64 196k 残留待删
 7. size 回填 = AIR 点替换（interned 常量换 arg 引用），非重编号
+
+### §12 补充：AIR 重写基础设施归属（定案）
+- **在 z_lower.zig 内部**（私有工具），不进 Air.zig/Sema.zig。
+- 理由：
+  1. AIR 重写是 z lowering 私有能力（只有 z_lower 需要改 AIR，普通 Zig 函数不碰）。
+  2. z_lower 改写的是自己刚生成的 AIR（label/store/indirectbr 自己插的），最清楚哪些 inst 可改。
+  3. 避免污染核心（Air 是纯数据结构，无需改其逻辑）。
+- 挂载点（代码实证）：`PerThread.analyzeFnBodyInner` 尾部（resolveFnTypes 后、return Air 前，PerThread ~3350 区）：
+  ```zig
+  return .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+  ```
+  → 插入 `if (is_z_fn) air = z_lower.lower(air);`（1 行接口）。
+- Air.instructions/extra 均 pub，z_lower 直接操作，无 Air.zig 改动。
+- 形态：
+  ```
+  z_lower.zig:
+    pub fn lower(func, air) !Air    // Sema 后 codegen 前
+    fn computeLayout(air) FrameLayout
+    fn insertDispatch(...)          // 入口 computed goto
+    fn insertLabels(...)            // yield 点后插 label
+    fn rewriteAllocSize(...)        // size 点替换
+  ```
+- 模块占比（代码实证 4316 行 z 代码）：z_lower ~50-55%（2200-2500 行），z_sema ~15%（翻译层），z_layout ~16%（帧类型），快照族 ~18% 删除。AIR 重写辅助计入 z_lower。
