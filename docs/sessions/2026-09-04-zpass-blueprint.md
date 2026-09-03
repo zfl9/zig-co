@@ -327,3 +327,34 @@ z_fn return         → state = .done（root 收尾；done 无 payload 时仅终
 - @spawn 检查：目标 callee user return type == ResultType（纯声明期类型检查，零函数体分析）
 - 缺省：无 ztask_meta → header=struct{}，ResultType=void，ResumeArg=void
   （与 §5.4/§5.10 之前的 root.resume_arg_type/result_type 分散声明方案**作废**）
+
+### 5.17 语法表核对修订（2026-09-04，最终版修订集）
+
+**R1. @resume/@cancel 返回 void（推翻 §5.12 返回状态）**
+- `@resume(t: *@Task(), arg: ResumeArg) -> void`
+- `@cancel(t: *@Task(), arg: ResumeArg) -> void`（置 canceling=true + resume，幂等：已 canceling 则不再 resume）
+- 完成探测 = **用户 switch(task.state)**（task.state 公开可读）——更符合 Zig 哲学
+- state 用户可见态：.yielded / .done / .canceled（.running 瞬态、.resuming 几乎不可观测）
+
+**R2. @yield 完整唤醒机制（语义精确化）**
+```
+@resume(t, arg):
+  1. store arg -> task.state.resuming
+  2. 调用 root actor（入口 computed-goto dispatch 跳到上次挂起的 z_call 恢复点）
+  3. 沿 z_call 链递归下潜（每个 actor 重新入口 dispatch）→ 最终进入上次
+     @yield 所在的 leaf z_fn
+  4. @yield 醒来：从 task.state.resuming 读 arg 作为表达式值
+  5. 同步切 state => .running（resuming 是瞬态，几乎无法被外界观测）
+```
+- ResumeArg 任意类型/大小：用户责任，编译器只保证正确语义
+
+**R3. z_fn 二分形态（§13.4 强化为编译错）**
+- z_fn 只有两种形态，**混用即编译错**：
+  - **compositor**：body 含 z_call（可含普通控制流/计算，**无 @yield**）；yield 能力由子叶透传
+  - **leaf**：body 含 @yield（**无 z_call**）；典型 `while(true){ const arg = @yield(); ... }`
+- **z_fn 内完全无 z 元素（无 z_call 无 @yield）→ 编译错**（无挂起点无意义，普通 fn 即可）
+  —— AstGen/ZIR 层扫描即可确认（语法层检查，不需 Sema）
+- z_call callee **必须是 z_fn**（普通 fn 不允许）；普通 fn 调用用普通语法 `foo()`
+
+**R4. @spawn allocator 确认**
+- `@spawn(alloc: std.mem.Allocator, f, args)`：标准 Zig allocator（vtable 接口），符合 Zig 惯例
