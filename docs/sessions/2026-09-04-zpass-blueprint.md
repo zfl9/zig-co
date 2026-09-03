@@ -203,7 +203,7 @@ Zcu 21 表。**不继承任何旧 lowering 结构**（不做占位帧/21 表/探
     state: union(enum) {
         running,
         yielded,
-        resumed: ResumeArg,  // @resume 注入，@yield 消费
+        resuming: ResumeArg, // @resume 注入（arg 暂存，等 @yield 消费）
         done: T,             // f 的返回类型
         canceled,
     },
@@ -228,7 +228,7 @@ Frame(f) = { index/resume点, params, locals, children(union 内联子帧), resu
 |---|---|---|
 | z_fn | `z_fn foo(args) void` | 协程函数（root 必须 void） |
 | @yield | `@yield() -> ResumeArg` | 挂起，返回 ResumeArg |
-| @resume | `@resume(task: *@Task(), arg)` | 恢复 task（写 state.resumed） |
+| @resume | `@resume(task: *@Task(), arg)` | 恢复 task（写 state.resuming） |
 | @cancel | `@cancel(task: *@Task())` | 协作取消 |
 | @spawn | `@spawn(alloc, f, args) -> !*@Task()` | 创建 root task（alloc size 占位→pass 回写） |
 | z_call | `z_call callee(args)` | 帧内联调用子 z_fn（可返回 T） |
@@ -238,7 +238,7 @@ Frame(f) = { index/resume点, params, locals, children(union 内联子帧), resu
 
 ### 5.10 state 机与 spawn 检查细化（2026-09-04 定案）
 - **state.done 保留**：root void 返回时 done 无 payload，仅作终态标记
-  `state: union(enum) { running, yielded, resumed: ResumeArg, done, canceled }`
+  `state: union(enum) { running, yielded, resuming: ResumeArg, done, canceled }`
 - **@spawn 合法性 = Sema 层检查**：检测目标 f 的 user return type（纯 Zig 层面，
   声明期可得，零函数体分析）；非 void 直接 Sema 拒绝
   （不依赖"是否被 spawn"上下文，纯类型检查）
@@ -304,13 +304,26 @@ pub const ztask_meta = struct {
       state: union(enum) {
           running,
           yielded,
-          resumed: ResumeArg,   // = ztask_meta.ResumeArg or void
+          resuming: ResumeArg,  // = ztask_meta.ResumeArg or void
           done: ResultType,     // = ztask_meta.ResultType or void
           canceled,
       },
   };
   ```
 - header 字段名 = **`meta`**（与 ztask_meta 命名统一；deepdive 旧名 header 废弃）
+
+### 5.16 state 流转语义（定案 2026-09-04，命名/流转精确化）
+```
+@spawn              → state = .running（首入）
+z_fn 内 @yield      → state = .yielded，挂起返回
+@resume(t, arg)     → state = .resuming(arg)，触发执行
+z_fn 恢复至 @yield 处 → @yield 语句【消费】arg 作返回值，state 同步切回 .running
+再 @yield           → state = .yielded ...
+z_fn return         → state = .done（root 收尾；done 无 payload 时仅终态标记）
+@cancel(t, arg)     → canceling = true + @resume 同路径
+```
+- 字段名 **`resuming`**（非 resumed）：arg 只在 .resuming 期间暂存，被 @yield 消费后即切 .running
+- @yield 返回值 = 消费的 arg（= ResumeArg）；.resuming 不残留
 - @spawn 检查：目标 callee user return type == ResultType（纯声明期类型检查，零函数体分析）
 - 缺省：无 ztask_meta → header=struct{}，ResultType=void，ResumeArg=void
   （与 §5.4/§5.10 之前的 root.resume_arg_type/result_type 分散声明方案**作废**）
