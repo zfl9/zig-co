@@ -235,3 +235,40 @@ callee 内部布局 Sema 无需知道 → 后移边界清晰。
 - V66.5 快照守卫 / V70 dirty / zUserStoreBetween / zAirMemReadDirty / zDependentSnapshotDirty*
 - zSnapLocalScope/zRestoreLocalScope/zMarkUserStoresBegin/End（快照脏窗口）
 - ~1500 行 + 相关补丁链（V67/V70/V75 等快照族）
+
+## 12. 最终架构形态定案：新增 z_*.zig 模块为主，Sema 接口化
+
+### 目标
+z fork 核心代码量都在**新增 .zig 模块**；已有模块（Sema/Air/ZIR）只做**接口式轻量适配**。Port 新 Zig 时核心模块随迁，Sema.zig 本体零冲突（fork 只改接口行）。
+
+### 代码实证（可行性）
+- z_fn 在 Sema 类型层已是普通函数：`funcCommon` 收到 is_z_fn → actor_ret_ty = u8（信号），用户 T 拆存 z_fn_user_ret_ty 表（Sema 31631-31648）。
+- @yield/z_call/@spawn = 普通原语（ret u8 / call / alloc+call）。
+- 机制（spill/提升/dispatch/layout/size回填）全在 pass。
+
+### 模块划分
+```
+新增（核心，~2000-3000 行）：
+  z_astgen.zig    —— AstGen 侧 z 语法（或并入 AstGen 小适配）
+  z_sema.zig      —— 被 Sema 在 3-5 点调用：zirCall 识别 z_call、zirZSpawn、zirZYield、is_z_fn 拆 T
+  z_lower.zig     —— 独立 pass：AIR 改写/layout/spill/dispatch/size 回填
+  z_layout.zig    —— FrameLayout 表（取代 17 张 Zcu 表）
+
+已有模块改动（接口化，~50 行）：
+  Sema.zig        —— 5 个调用点 + is_z_fn 标记
+  Zir.zig/Air.zig —— +tag（数据定义）
+```
+
+### 收益
+- Sema 本体：74 fn + 30 字段 + 510 分支 → **5 接口调用点**
+- Port 新 Zig：只改 z_sema 的调用点适配新 API；Sema.zig 零冲突
+- 心智：z 语义收进独立模块，与核心解耦
+
+### 已确认的架构前提（§8-11）
+1. Task(T)={header,state}，用户只用指针，t.result 语法不变
+2. @yield = 裸 ret（store index + ret u8=0），defer 由 AstGen 天然保证
+3. 无跨段拒绝：合法程序全编译，跨段活值自动 spill（LLVM CoroSplit 式）
+4. LLVM 后端 z tag 免费映射（args/blockaddress/indirectbr）
+5. comptime 已前移，pass 只见单态 AIR
+6. x86_64 196k 残留待删
+7. size 回填 = AIR 点替换（interned 常量换 arg 引用），非重编号
