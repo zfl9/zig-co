@@ -45,10 +45,12 @@ z_sema.zig      —— （后续阶段）zirZCall/zirZSpawn 翻译收进独立�
       支撑跨段值恢复），【不可提前删】。删除须等阶段 D/E pass 搬迁后自然消解。
       A2 改为：清理确认无引用的死函数。已完成：删 deriveZIndexPtrForSuspend
       （V76 寄存器化后无引用残留，334/0 验证）。zirTryOperandTy 属核心非 z 代码，留给核心清理。
-- [ ] A3. `Task={header,state}` 收敛：result 移 `state.done` 顶层；`"result"` 深访问 4 处收拢到 1 处；
-      `root_frame` 退出用户类型（§8 定案）—— 纯类型层重构
+- [ ] A3. ~~Task={header,state} 收敛~~ **已推迟**：代码实证当前语义（@yield=void/@resume→u8/
+      Task={header,root_frame}/结果=frame.result）与 deepdive §13.2 state 机是根本语义差距，
+      334 tests 全依赖当前语义。state.done/Event/ResumeArg 属【独立语义演进任务】，
+      留到新架构（pass 化）落地后再实现（届时 Sema 已解耦，语义改动面小）。
 
-### 阶段 B（FrameLayout 单表化）
+### 阶段 B（FrameLayout 单表化）※ 当前进行中
 - [ ] B1. 设计 FrameLayout 数据结构（key=func instance → {params tys, locals tys, children 帧列表,
       result ty, size/align, spill 集, promotions}）
 - [ ] B2. Zcu 17 表 → 1 map 迁移（每张表迁移一步，保持中间态可编译可测）
