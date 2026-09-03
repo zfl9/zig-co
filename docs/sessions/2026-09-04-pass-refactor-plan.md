@@ -38,7 +38,7 @@ z_sema.zig      —— （后续阶段）zirZCall/zirZSpawn 翻译收进独立�
 ## 3. 分阶段实施（每阶段结束：334/0 + git diff 自审 + 提交）
 
 ### 阶段 A（先行清理，无行为变化）
-- [ ] A1. 现状盘点：精确定位 Sema.zig 中所有 z 代码（74 fn/30 字段/510 分支）的边界，产出"搬迁清单"
+- [x] A1. 现状盘点：精确定位 Sema.zig 中所有 z 代码（74 fn/30 字段/510 分支）的边界，产出"搬迁清单"
       （每族：函数名、行号、依赖、目标模块）。存 `docs/sessions/2026-09-04-z-inventory.md`
 - [ ] A2. 删除已死代码：快照守卫族（§11 列出的 V66.5/V70/zUserStoreBetween/zAirMemReadDirty/
       zDependentSnapshotDirty*/zSnapLocalScope/zRestoreLocalScope/zMarkUserStoresBegin/End，
