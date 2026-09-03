@@ -253,3 +253,30 @@ Frame(f) = { index/resume点, params, locals, children(union 内联子帧), resu
 - **z_call 的 callee 无任何返回类型限制**（可返回 T/error 等）—— 任何普通 fn
   都应能简单改写为 z_fn（加 z_fn 标记即协程化）
 - **唯一限制**：@spawn 的直接目标（root z_fn）必须 void 返回（Sema 层检查）
+
+### 5.12 驱动 API 定案（2026-09-04）
+- `@resume(task: *@Task(), arg: ResumeArg) -> 状态`：返回 resume 后 task 状态
+  （yielded/done——task.state 字段现成，@resume 内部基于 state 返回）
+- 驱动侧轮询：`while (@resume(t, arg) == .yielded) {}` 或 `const s = @resume(t, arg);`
+- @resume/@spawn 无特殊上下文限制：z_fn 内可 resume 别的 task（普通调用语义）
+- 驱动侧与 z_fn 侧无硬边界
+
+### 5.13 最终语法全貌（首期）
+```zig
+// root.zig（可选）
+pub const resume_arg_type = struct { fd: i32, ev: u32 };  // 缺省 void
+
+// 用户 z_fn（签名 = 普通 fn + z_fn 标记）
+z_fn proc(id: u32, out: *i32) void {          // 内部 z_fn，可返回任意 T
+    @yield();                                  // -> ResumeArg
+    out.* = @as(i32, @intCast(id * 100));
+}
+z_fn root() void {                             // root：void（被 @spawn）
+    var r: i32 = 0;
+    z_call proc(42, &r);                       // z_call callee 无返回限制
+}
+
+// 驱动侧
+const t = try @spawn(alloc, root, .{});        // !*@Task()
+while (@resume(t, .{}) == .yielded) {}         // 或 arg 传 ResumeArg
+```
