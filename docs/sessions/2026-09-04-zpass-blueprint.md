@@ -280,3 +280,10 @@ z_fn root() void {                             // root：void（被 @spawn）
 const t = try @spawn(alloc, root, .{});        // !*@Task()
 while (@resume(t, .{}) == .yielded) {}         // 或 arg 传 ResumeArg
 ```
+
+### 5.14 @cancel 定案（2026-09-04）
+- `@cancel(task: *@Task(), arg: ResumeArg) -> 状态`（与 @resume 同形态）
+- 本质 = 薄封装：`set task.canceling = true; return @resume(task, arg);`
+- 幂等：若 task.canceling 已设置 → 不重复 resume，直接返回适当状态
+- Task 布局含隐藏 `canceling: bool`（header 后、state 前，deepdive §14.1）
+- 取消是协作式：z_fn 侧观察 canceling 自行清理/回卷（z_call 尾段强制检查由 pass 插入）
