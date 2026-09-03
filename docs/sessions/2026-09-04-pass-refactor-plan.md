@@ -40,11 +40,11 @@ z_sema.zig      —— （后续阶段）zirZCall/zirZSpawn 翻译收进独立�
 ### 阶段 A（先行清理，无行为变化）
 - [x] A1. 现状盘点：精确定位 Sema.zig 中所有 z 代码（74 fn/30 字段/510 分支）的边界，产出"搬迁清单"
       （每族：函数名、行号、依赖、目标模块）。存 `docs/sessions/2026-09-04-z-inventory.md`
-- [ ] A2. **修正**：快照守卫在当前 Sema 架构是【活机制】（实证：zMarkUserStoresBegin/
+- [x] A2. **修正**：快照守卫在当前 Sema 架构是【活机制】（实证：zMarkUserStoresBegin/
       zUserStoreBetween/zDependentSnapshotDirty/zReanalyzeDependents 等全被核心路径调用，
       支撑跨段值恢复），【不可提前删】。删除须等阶段 D/E pass 搬迁后自然消解。
-      A2 改为：清理确认无引用的死函数（deriveZIndexPtrForSuspend 24665、
-      zirTryOperandTy 8342 —— 全仓单引用仅定义）。
+      A2 改为：清理确认无引用的死函数。已完成：删 deriveZIndexPtrForSuspend
+      （V76 寄存器化后无引用残留，334/0 验证）。zirTryOperandTy 属核心非 z 代码，留给核心清理。
 - [ ] A3. `Task={header,state}` 收敛：result 移 `state.done` 顶层；`"result"` 深访问 4 处收拢到 1 处；
       `root_frame` 退出用户类型（§8 定案）—— 纯类型层重构
 
