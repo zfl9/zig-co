@@ -220,3 +220,18 @@ callee 内部布局 Sema 无需知道 → 后移边界清晰。
 - defer/errdefer 均不触发（AstGen 只在用户 return 展开 defer；@yield 非 return）。
 - 现状差异：yield 分支经 indirect_jump 汇聚到统一出口 lyield: ret 0（zEmitSuspendExit 注释：AIR Liveness 把中间 ret 当函数终结、清空 live set 会杀挂起点后要用的值）—— 单函数体 AIR 架构的 Liveness 工程约束，非语义必需。
 - 新架构（独立 pass + LLVM）：每 yield 点直接 store + ret 0 即可（LLVM 原生多 ret；每次 resume 独立调用，无 AIR Liveness 线性传播问题）→ 模型比现状更简单。
+
+## 11. 新架构下"跨段拒绝"消失（障碍 9 移除）
+
+### 定案
+- 旧架构拒绝（snapshot violation："bind it to var: T"）根源：spill 机制只覆盖 var(alloc)，不覆盖 const SSA 中间值 → 用拒绝当逃生口。
+- 新架构（独立 pass + 全自动 spill）：live across suspend 的值一律 spill 进帧（LLVM CoroSplit 标准行为）。
+  - const v = arr[0]; arr[0]=9; @yield(); use(v) → v 段 0 store 帧槽，resume load 得 5 → 快照语义天然成立，零拒绝。
+- 合法 Zig 程序 → 全部编译通过（跨段活值自动 spill，用户零负担）。
+- 唯一拒绝 = z_fn 递归（帧自引用/size 无限）—— 与现有 fail-zfn-recursive(expect-fail) 一致。
+- 快照类 19 tests（snapshot-field-mid-mutation 等）= 正确通过，非拒绝。
+
+### 连带删除（新架构不再需要）
+- V66.5 快照守卫 / V70 dirty / zUserStoreBetween / zAirMemReadDirty / zDependentSnapshotDirty*
+- zSnapLocalScope/zRestoreLocalScope/zMarkUserStoresBegin/End（快照脏窗口）
+- ~1500 行 + 相关补丁链（V67/V70/V75 等快照族）
