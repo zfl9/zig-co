@@ -39,6 +39,7 @@ const AnalUnit = InternPool.AnalUnit;
 const BuiltinFn = std.zig.BuiltinFn;
 const LlvmObject = @import("codegen/llvm.zig").Object;
 const dev = @import("dev.zig");
+const z_lower = @import("z_lower.zig");
 const Zoir = std.zig.Zoir;
 const ZonGen = std.zig.ZonGen;
 
@@ -175,6 +176,8 @@ embed_table: std.ArrayHashMapUnmanaged(
 intern_pool: InternPool = .empty,
 
 analysis_in_progress: std.AutoArrayHashMapUnmanaged(AnalUnit, void) = .empty,
+/// z-pass lowering 记录（key=func instance）。多线程分析期由 `comp.mutex` 守卫。
+z_lower_fns: std.AutoArrayHashMapUnmanaged(InternPool.Index, z_lower.FnRecord) = .empty,
 /// The ErrorMsg memory is owned by the `AnalUnit`, using Module's general purpose allocator.
 failed_analysis: std.AutoArrayHashMapUnmanaged(AnalUnit, *ErrorMsg) = .empty,
 /// This `AnalUnit` failed semantic analysis because it required analysis of another `AnalUnit` which itself failed.
@@ -2775,6 +2778,7 @@ pub fn deinit(zcu: *Zcu) void {
         for (zcu.failed_codegen.values()) |value| value.destroy(gpa);
         for (zcu.failed_types.values()) |value| value.destroy(gpa);
         zcu.analysis_in_progress.deinit(gpa);
+        zcu.z_lower_fns.deinit(gpa);
         zcu.failed_analysis.deinit(gpa);
         zcu.transitive_failed_analysis.deinit(gpa);
         zcu.failed_codegen.deinit(gpa);

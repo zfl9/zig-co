@@ -19,6 +19,7 @@ const introspect = @import("../introspect.zig");
 const log = std.log.scoped(.zcu);
 const Module = @import("../Package.zig").Module;
 const Sema = @import("../Sema.zig");
+const z_lower = @import("../z_lower.zig");
 const std = @import("std");
 const mem = std.mem;
 const target_util = @import("../target.zig");
@@ -3014,6 +3015,10 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
     };
 
     try sema.flushExports();
+
+    // z-pass lowering hook（骨架：普查标记并登记，不改写 AIR）。
+    // sema 存活、AIR 已定稿、Liveness 未起；失败走标准 AnalysisFail 通道。
+    try z_lower.lowerFnBody(pt, func_index, &sema);
 
     defer {
         sema.air_instructions = .empty;
