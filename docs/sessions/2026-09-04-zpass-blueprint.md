@@ -403,3 +403,10 @@ leaf 观察 canceling 清理回卷；终局 state = .canceled（与 .done 互斥
 
 **state 观测性**：对外可见 .yielded/.done/.canceled；.running 仅 spawn 后、@yield 消费后
 的瞬态；.resuming 仅 resume 站点与 @yield 醒来之间（actor 同步执行中，不可观测）
+
+### 5.19 语义闭环收尾定案（2026-09-04）
+- **.resuming 存活窗口** = resume 站点 store 到 leaf @yield 消费之间（actor 同步调用链，
+  无并发无观测者）；到达 leaf 即被 @yield 消费 → .running
+- **重复 resume 已终态 task = UB**：pass 在 actor 入口插 unreachable
+  （state==.done/.canceled 时触发；debug/release-safe 可查，release-fast 消检）
+  理由：多少次 @yield 就有多少次 @resume，严格配对；违反 = 驱动侧逻辑错误
