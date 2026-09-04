@@ -175,6 +175,10 @@ pub fn analyze(zcu: *Zcu, air: Air, intern_pool: *InternPool) Allocator.Error!Li
         data.old_extra = a.extra;
         a.extra = .{};
         try analyzeBody(&a, .main_analysis, &data, main_body);
+        // z-tmp: leak reporting (L2a investigation).
+        if (data.live_set.count() != 0) {
+            std.debug.print("z-tmp leak: {f}\n", .{fmtInstSet(&data.live_set)});
+        }
         assert(data.live_set.count() == 0);
     }
 

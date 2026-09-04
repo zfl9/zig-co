@@ -2784,7 +2784,8 @@ const ScanDeclIter = struct {
     }
 };
 
-fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaError!Air {
+/// z-pass L2a：spawn 展开 miss 时同步嵌套分析 callee 用（队列异步，caller 先跑）。
+pub fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaError!Air {
     const tracy = trace(@src());
     defer tracy.end();
 
@@ -4486,6 +4487,8 @@ fn runCodegenInner(pt: Zcu.PerThread, func_index: InternPool.Index, air: *Air) e
         try air.legalize(pt, features);
     }
 
+    // z-tmp: identify codegen-liveness crasher.
+    std.debug.print("z-tmp codegen {s}\n", .{fqn.toSlice(ip)});
     var liveness: ?Air.Liveness = if (codegen.wantsLiveness(pt, nav))
         try .analyze(zcu, air.*, ip)
     else
