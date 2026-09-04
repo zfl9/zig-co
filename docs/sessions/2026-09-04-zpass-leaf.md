@@ -18,9 +18,9 @@ leaf 例（arityok）：`arg(u32,0) + 3 hidden args(task,frame,result) + z_yield
 注意：这是 Sema 中间态（宽类型＋`arg`），目标 ABI（恒 3 参、无 user arg）由
 LLVM 原型收窄实现（Design W，见 D3），z_lower 的输入就是此宽形状。
 
-## 1. 切片（D1，待批）
+## 1. 切片（D1 已批；L1a 首刀已落地，见 §5）
 
-- **L1a body-only**：frame 合成＋`z_param`→frame load＋yield/done＋task 映射＋入口 dispatch；
+- **L1a body-only**：frame 合成＋user-arg uses→frame load＋yield/done＋task 映射＋入口 dispatch；
   driver 不动 → 探针仍 `TODO (LLVM)`，验证 = AIR 中 `z_yield/z_task` 消失，
   出现 frame/dispatch/`ret .done`（`--verbose-air` 核对）。
 - **L1b spill**：SSA/alloc 跨 yield 进 frame，一般 leaf 放行。
@@ -71,3 +71,27 @@ LLVM 原型收窄实现（Design W，见 D3），z_lower 的输入就是此宽�
 - 5 pass-through：仍 `TODO (LLVM)`（driver 未展开）＋ AIR 证据更新。
 - 11 拒绝：不变。
 - 新增 1 探针：跨 yield 数据 → clean error（L1b 时转正）。
+
+## 5. L1a 首刀落地记录（直线性 leaf：无参＋void＋单终结 ret）
+
+- 范围：`lowerLeaf` 只啃 `is_z_fn＋有 yield＋无 driver 标记＋R=void＋3 隐藏参＋顶层直连`
+  （arg/dbg/err_trace/z_yield/ret），其余一律跳过（标记残留→TODO，基线不变，16/16 ✅）。
+- 布局：主 body＝[透传＋地址类（bitcast/fieldptr/base 置顶）＋entry＋chunks]；
+  entry＝[load/intcast/add/indirectbr]；chunk＝[resume_marker?, sub, trunc, store, ret]；
+  终结 chunk 首另有未用锚点 marker（z-region 标识用，Liveness 跳过）。
+- 首刀实战修 7 处：①items 切片 append 后悬空（拷贝＋每轮重取）；②yield 存偏移应指
+  下一 chunk（否则首入自环）；③sub/trunc 须进 chunk body（操作数悬空）；
+  ④entry 内 def 不得被 chunk 用（Liveness 不知 indirectbr 边，地址类置顶）；
+  ⑤`struct_field_ptr` 类型须 *u32（非 u32）；⑥indirectbr 边记账 incoming+=1
+  （Builder finish 断言）；⑦Verify ret 检查 Verify 侧放宽（z_depth 计数，见下）。
+- Verify 结论（根因）：sibling noreturn-ret 块＋共享动态值 ⇒ forward-live 复活 ⇒
+  ret 检查必炸（Sema 从不发射此形状）。修法：Verify block arm 扫体含 z_blockaddr
+  即 z-region（z_depth++），ret arm 仅 z_depth==0 断言；操作数复用/死亡检查不变
+  （曾真抓到跨块复用 bug）。Liveness 分析、LLVM 不动。Sema 零影响
+  （从不发射 z_blockaddr）。
+- 证据：litresume.leaf 经 Sema→z_lower→Liveness→Verify→LLVM 全管线零报错
+  （仅剩 comp 的 z_call TODO，与基线同）；AIR 见 §1 验证项。
+- 残留（L2 时收）：LLVM verifier 未跑（comp TODO 阻断整模块验证）；真执行证明
+  待 L2（leaf 禁取址/禁调，孤立 codegen 不可达，by design）。
+- 增量 2（params）：frame 追加槽＋replaceRef 改写 uses；增量 3：z_task 映射；
+  L1b：spill；L2：driver。

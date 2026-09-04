@@ -1528,24 +1528,29 @@ pub const Object = struct {
         deinit_wip = false;
 
         // z-pass：actor 预扫描——AIR `.arg` 总数（前导 user arg 判别）＋
-        // labeled block 预建 LLVM BB（prologue 间接跳转目标必须先存在）。
+        // 主 body walk：首个 block = entry（BB 最先建，保证 LLVM 函数入口正确），
+        // 后续顶层 block 按序 = chunk（id 0,1,2…，与 z_lower 合成顺序一致；
+        // marker 只置用点，映射纯位置约定，不读 body[0]）。
         if (fn_info.is_z_fn) {
             const all_tags = air.instructions.items(.tag);
-            const all_datas = air.instructions.items(.data);
             var n_args: u32 = 0;
-            for (all_tags, 0..) |tag, i| {
+            for (all_tags) |tag| {
                 if (tag == .arg) n_args += 1;
-                if (tag != .block) continue;
-                const binst: Air.Inst.Index = @enumFromInt(i);
-                const bextra = air.extraData(Air.Block, all_datas[i].ty_pl.payload);
-                const bbody: []const Air.Inst.Index = @ptrCast(air.extra.items[bextra.end..][0..bextra.data.body_len]);
-                if (bbody.len == 0 or all_tags[@intFromEnum(bbody[0])] != .z_blockaddr) continue;
-                const zextra = air.extraData(Air.ZBlockAddr, all_datas[@intFromEnum(bbody[0])].ty_pl.payload).data;
-                const bb = try fg.wip.block(0, "ZLabel");
-                try fg.z_label_bbs.put(gpa, zextra.id, bb);
-                try fg.z_block_bbs.put(gpa, binst, bb);
             }
             fg.z_total_args = n_args;
+            var seen_entry = false;
+            var next_id: u32 = 0;
+            for (air.getMainBody()) |binst| {
+                if (all_tags[@intFromEnum(binst)] != .block) continue;
+                const bb = try fg.wip.block(0, if (!seen_entry) "ZEntry" else "ZLabel");
+                try fg.z_block_bbs.put(gpa, binst, bb);
+                if (!seen_entry) {
+                    seen_entry = true;
+                    continue;
+                }
+                try fg.z_label_bbs.put(gpa, next_id, bb);
+                next_id += 1;
+            }
         }
 
         fg.genBody(air.getMainBody(), .poi) catch |err| switch (err) {
@@ -6062,6 +6067,8 @@ pub const FuncGen = struct {
         for (ids) |id| targets.appendAssumeCapacity(self.z_label_bbs.get(id).?);
         const pc = try self.resolveInst(pl_op.operand);
         const ptr = try self.wip.cast(.inttoptr, pc, .ptr, "");
+        // indirectbr 边记账（同 airBr：incoming 与 Builder 内 branches 配对，finish 断言）。
+        for (targets.items) |t| t.ptr(&self.wip).incoming += 1;
         _ = try self.wip.indirectbr(ptr, targets.items);
     }
 
