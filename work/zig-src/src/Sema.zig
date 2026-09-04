@@ -6950,8 +6950,6 @@ pub fn zRecordUserRetTy(
     bare_return_type: Type,
     src: LazySrcLoc,
 ) CompileError!void {
-    _ = block;
-    _ = src;
     if (bare_return_type.isGenericPoison()) return;
     const ip = &sema.pt.zcu.intern_pool;
     const owner_nav = ip.indexToKey(func_index).func.owner_nav;
@@ -6960,6 +6958,10 @@ pub fn zRecordUserRetTy(
     // func（decl/instance）与 owner_nav 双 key：body 期可能从任一路径查。
     sema.pt.zcu.z_fn_user_ret_types.put(sema.gpa, func_index, bare_return_type.toIntern()) catch {};
     sema.pt.zcu.z_fn_user_ret_types.put(sema.gpa, @enumFromInt(@intFromEnum(owner_nav)), bare_return_type.toIntern()) catch {};
+    // Task 边表同构登记（隐藏 task 参擦除后 pass 唯一起源；mutex 已持有）。
+    const task_info = try sema.getZTaskInfo(block, src);
+    sema.pt.zcu.z_fn_task_types.put(sema.gpa, func_index, task_info.task_ty.toIntern()) catch {};
+    sema.pt.zcu.z_fn_task_types.put(sema.gpa, @enumFromInt(@intFromEnum(owner_nav)), task_info.task_ty.toIntern()) catch {};
 }
 
 /// z-pass：查 z_fn 用户返回 R。key 顺序：func（实例/decl）→ owner_nav（泛型 owner）。
@@ -9861,9 +9863,11 @@ fn funcCommon(
         const ret_idx = bare_return_type.toIntern();
         if (!ret_poison) {
             const nav_ty: InternPool.Index = @enumFromInt(@intFromEnum(sema.owner.unwrap().nav_val));
+            const tip_task = try sema.getZTaskInfo(block, ret_ty_src);
             zcu.comp.mutex.lock();
             defer zcu.comp.mutex.unlock();
             try zcu.z_fn_user_ret_types.put(sema.gpa, nav_ty, ret_idx);
+            try zcu.z_fn_task_types.put(sema.gpa, nav_ty, tip_task.task_ty.toIntern());
         }
         break :blk actor_ret;
     };

@@ -187,6 +187,10 @@ z_expand_active: std.AutoArrayHashMapUnmanaged(InternPool.Index, void) = .empty,
 /// ActorRet 是 ABI 返回，用户返回走 result 指针/state.done——边表记 R。
 /// 守卫：comp.mutex（多线程分析期）。
 z_fn_user_ret_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
+/// z-pass：z_fn 任务头类型（key=func_index；key=owner_nav 存模板级；与 R 边表同构）。
+/// 隐藏 task 参已擦除为 *anyopaque，pass 需真布局（state field 2／union payload）时查此表。
+/// 守卫：comp.mutex（多线程分析期）。
+z_fn_task_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
 /// z-pass：`std.ztask.ActorRet` 类型（惰性求值一次，全部 z_fn 共用）。
 z_actor_ret_ty: InternPool.Index = .none,
 /// The ErrorMsg memory is owned by the `AnalUnit`, using Module's general purpose allocator.
@@ -2793,6 +2797,7 @@ pub fn deinit(zcu: *Zcu) void {
         zcu.frame_ty_of.deinit(gpa);
         zcu.z_expand_active.deinit(gpa);
         zcu.z_fn_user_ret_types.deinit(gpa);
+        zcu.z_fn_task_types.deinit(gpa);
         zcu.failed_analysis.deinit(gpa);
         zcu.transitive_failed_analysis.deinit(gpa);
         zcu.failed_codegen.deinit(gpa);

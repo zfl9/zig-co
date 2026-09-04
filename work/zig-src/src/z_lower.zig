@@ -130,6 +130,14 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     defer spill_ty_of.deinit(gpa);
     var spill_slot_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
     defer spill_slot_of.deinit(gpa);
+    // L2c-yield 登记（z_yield 跨块 uses：槽位走 spill 系，物化走 resume_mat，不走 store_mat）。
+    var yield_defs: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
+    defer yield_defs.deinit(gpa);
+    const ResumeMat = struct { pp: Air.Inst.Index, ld: Air.Inst.Index, fp: Air.Inst.Index, st: Air.Inst.Index };
+    var resume_mat: std.AutoHashMapUnmanaged(Air.Inst.Index, ResumeMat) = .empty;
+    defer resume_mat.deinit(gpa);
+    var yield_top: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer yield_top.deinit(gpa);
 
     // 主 body 解码（注意：后续 append 会使 items 切片重分配，inst 索引先拷贝自有）。
     const main_idx = sema.air_extra.items[@intFromEnum(Air.ExtraIndex.main_block)];
@@ -249,7 +257,26 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 const uc = chunk_of.get(user) orelse return false;
                 if (uc == dc) continue;
                 if (uc == TOP) return false; // TOP 位用 chunk 值（透传无操作数，本不可达；防御）。
-                if (dtag == .z_yield) return false; // resume 值，L2 接。
+                // L2c-yield：z_yield 值跨块（caller 已把 arg 存入 state.resuming payload）。
+                // void→void 改写；零位宽留后刀；其余登记槽位＋边（物化见 resume_mat，
+                // 不走标量门——ResumeArg 可为任意有位宽类型）。
+                if (dtag == .z_yield) {
+                    const YT = tmp_air.typeOfIndex(def, ip);
+                    if (YT.toIntern() == .void_type) {
+                        try void_users.append(gpa, .{ .def = def, .user = user, .uchunk = uc });
+                        continue;
+                    }
+                    if (YT.toIntern() == .noreturn_type) return false;
+                    if ((YT.abiSizeSema(pt) catch return false) == 0) return false;
+                    try spill_edges.append(gpa, .{ .def = def, .user = user, .uchunk = uc });
+                    const ygop = try spill_ty_of.getOrPut(gpa, def);
+                    if (!ygop.found_existing) {
+                        ygop.value_ptr.* = YT;
+                        try spill_defs.append(gpa, def);
+                        try yield_defs.put(gpa, def, {});
+                    }
+                    continue;
+                }
                 const T = tmp_air.typeOfIndex(def, ip);
                 if (T.toIntern() == .void_type) {
                     try void_users.append(gpa, .{ .def = def, .user = user, .uchunk = uc });
@@ -373,6 +400,55 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         result_ptr_ref = res_cast.toRef();
         result_ptr_insts = .{ opt_any, res_cast };
     }
+    // L2c-yield 物化合成（顶层，头部插入消费，支配全块）：state_p（task field 2）＋
+    // 每 yield def 一组 [payload_ptr, load, slot_ptr, slot_store]（空集则全跳过，零残留）。
+    if (yield_defs.count() > 0) {
+        // Task 型走 Sema 登记边表（隐藏 task 参已擦除为 *anyopaque，直接 childType 得
+        // anyopaque、typeToStruct 为空——L2c-yield-arg 案；与 R 边表同构 func→owner_nav）。
+        const yt_task_ty = blk: {
+            zcu.comp.mutex.lock();
+            defer zcu.comp.mutex.unlock();
+            if (zcu.z_fn_task_types.get(func_index)) |t| break :blk Type.fromInterned(t);
+            if (zcu.z_fn_task_types.get(@enumFromInt(@intFromEnum(func.owner_nav)))) |t| break :blk Type.fromInterned(t);
+            return false;
+        };
+        try yt_task_ty.resolveFields(pt);
+        const yt_st = zcu.typeToStruct(yt_task_ty) orelse return false;
+        if (yt_st.field_types.len <= 2) return false;
+        const yt_state_u = Type.fromInterned(yt_st.field_types.get(ip)[2]);
+        const task_cast_idx = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
+            .ty = Air.internedToRef((try pt.singleMutPtrType(yt_task_ty)).toIntern()),
+            .operand = task_arg.toRef(),
+        } } });
+        try yield_top.append(gpa, task_cast_idx);
+        const state_p_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+            .ty = Air.internedToRef((try pt.singleMutPtrType(yt_state_u)).toIntern()),
+            .payload = try sema.addExtra(Air.StructField{ .struct_operand = task_cast_idx.toRef(), .field_index = 2 }),
+        } } });
+        try yield_top.append(gpa, state_p_idx);
+        for (spill_defs.items) |d| {
+            if (!yield_defs.contains(d)) continue;
+            const YT = spill_ty_of.get(d) orelse return false;
+            const yslot = spill_slot_of.get(d) orelse return false;
+            const yt_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(YT)).toIntern());
+            const pp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr_index_2, .data = .{ .ty_op = .{
+                .ty = yt_ptr_ref, .operand = state_p_idx.toRef(),
+            } } });
+            const ld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
+                .ty = Air.internedToRef(YT.toIntern()), .operand = pp.toRef(),
+            } } });
+            const sfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                .ty = yt_ptr_ref,
+                .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = yslot }),
+            } } });
+            const sst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+                .lhs = sfp.toRef(), .rhs = ld.toRef(),
+            } } });
+            try resume_mat.put(gpa, d, .{ .pp = pp, .ld = ld, .fp = sfp, .st = sst });
+            // 注意：mat 指令只住 chunk 头部（单归属，自支配），不得再进 yield_top——
+            // 同一索引进两个 body 即 liveness 双杀（L2c-yield-arg %%18 案）。
+        }
+    }
     const pc_idx = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
         .ty = u32_ref, .operand = pc_ptr_idx.toRef(),
     } } });
@@ -394,6 +470,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     defer load_of.deinit(gpa);
     {
         for (spill_defs.items) |d| {
+            if (yield_defs.contains(d)) continue; // L2c-yield：def 系丢弃 marker，物化走 resume_mat
             const T = spill_ty_of.get(d).?;
             const field = spill_slot_of.get(d).?;
             const t_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(T)).toIntern());
@@ -409,6 +486,11 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         for (spill_edges.items) |e| {
             const key: u64 = (@as(u64, @intFromEnum(e.def)) << 32) | e.uchunk;
             if (load_of.contains(key)) continue;
+            // L2c-yield：紧随 chunk（dc+1）用点直连 ld0，不建 frame load。
+            if (yield_defs.contains(e.def)) {
+                const ldc = chunk_of.get(e.def) orelse return false;
+                if (e.uchunk == ldc + 1) continue;
+            }
             const T = spill_ty_of.get(e.def).?;
             const field = spill_slot_of.get(e.def).?;
             const t_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(T)).toIntern());
@@ -481,6 +563,15 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                     const key: u64 = (@as(u64, @intFromEnum(d)) << 32) | next_id;
                     if (load_of.get(key)) |m| try chunk.appendSlice(gpa, &.{ m.fp, m.ld });
                 }
+                // L2c-yield：紧随 yield 的 chunk 头部先行物化（resuming payload→ld0→frame 槽；
+                // 后续 chunk 走 frame loads，本 chunk 用点直连 ld0）。
+                for (spill_defs.items) |d| {
+                    if (!yield_defs.contains(d)) continue;
+                    const hdc = chunk_of.get(d) orelse return false;
+                    if (hdc + 1 != next_id) continue;
+                    const hm = resume_mat.get(d) orelse return false;
+                    try chunk.appendSlice(gpa, &.{ hm.pp, hm.ld, hm.fp, hm.st });
+                }
             },
             .ret_safe, .ret => {
                 // 终结 chunk：L1b loads 头插（仅 chunk0 直终结时；否则起始已插）＋锚点 marker（未用，Liveness 跳过）＋
@@ -539,6 +630,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     try new_main.appendSlice(gpa, &.{ casted_idx, pc_ptr_idx, base_idx });
     try new_main.appendSlice(gpa, param_loads.items);
     if (result_ptr_ref != null) try new_main.appendSlice(gpa, &result_ptr_insts);
+    try new_main.appendSlice(gpa, yield_top.items);
     try new_main.append(gpa, entry_blk);
     try new_main.appendSlice(gpa, block_ids.items);
     try lw.setMainBody(new_main.items);
@@ -552,6 +644,19 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             if (!r.ok) return false;
         }
         for (spill_edges.items) |e| {
+            // L2c-yield 分流：紧随 chunk 用点直连 ld0，其余走 frame load。
+            if (yield_defs.contains(e.def)) {
+                const ydc = chunk_of.get(e.def) orelse return false;
+                const ynew: Air.Inst.Ref = if (e.uchunk == ydc + 1)
+                    (resume_mat.get(e.def) orelse return false).ld.toRef()
+                else blk: {
+                    const ykey: u64 = (@as(u64, @intFromEnum(e.def)) << 32) | e.uchunk;
+                    break :blk (load_of.get(ykey) orelse return false).ld.toRef();
+                };
+                const yr = try walker2.visit(e.user, .{ .replace = .{ .old = e.def, .new = ynew } });
+                if (!yr.ok) return false;
+                continue;
+            }
             const key: u64 = (@as(u64, @intFromEnum(e.def)) << 32) | e.uchunk;
             const m = load_of.get(key) orelse return false;
             const r = try walker2.visit(e.user, .{ .replace = .{ .old = e.def, .new = m.ld.toRef() } });

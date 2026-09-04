@@ -126,3 +126,16 @@ git pull  # 分支 z-pass
     l2b-r-done 升级 P0b（resume 后 state.done==7，result-store 端到端实证）。
   - 22 探针：9 RUN=0＋3 TODO（arityok/genspawn/litresume，compositor/cancel）＋10 拒绝＋genrule。
   - 留后：callee 侧 yield 值物化（z_yield 跨块 uses 仍 deny 跳过）＋@cancel＋跨函数 task。
+
+- **L2c-yield（2026-09-05 凌晨）**：callee 侧 `@yield()` 值物化首绿（双路径 RUN=0）。
+  - 登记：z_yield 跨块 uses 不再 deny；void→void 改写，零位宽留后刀，其余按 ResumeArg
+    全类型登记 spill 槽（不走标量门）；store_mat 跳过（def 系丢弃 marker）。
+  - 物化：紧随 chunk（dc+1）头部插 [payload_ptr, ld0, slot_ptr, slot_store]，用点直连
+    ld0；更晚 chunk 走 frame loads（二次 resume 改写 resuming payload 后仍正确）。
+  - 根因两则：①隐藏 task 参擦除为 *anyopaque，leaf 内无从得 Task 布局——新增
+    `Zcu.z_fn_task_types` 边表（Sema decl 期登记 func/owner_nav 双 key，与 R 同构），
+    另顺手把 state_p 操作数重类型化为真 *Task（擦除指针 struct_field_ptr 必错）；
+    ②mat 指令误入两处 body（yield_top＋chunk 头）致 liveness 双杀——单归属纪律：
+    顶层只留 task_cast/state_p，mat 只住 chunk 头（自支配）。
+  - 24 探针：11 RUN=0＋3 TODO（arityok/genspawn/litresume）＋10 拒绝＋genrule。
+  - 留后：@cancel＋跨函数 task＋泛型实例 R＋compositor。
