@@ -45,7 +45,32 @@ dev.zig 注释明说 full 会拖 networking 等链接符号进 zig2.c）、其�
  （信息明确指路；与上游 bootstrap 同款行为，v1 接受，暂不做 clean error）
 - zpass 探针 16/16：5 TODO（z_lower NYI）+ 10 干净拒绝 + genrule 上游锚点编译通过
 
-## 5. 心得
+## 5. 纠偏记录（2026-09-04 上午，用户质疑 size）
+
+用户质疑：346MB 不对，master 同样 Debug 不到 100MB；怀疑只是逻辑屏蔽、
+引用仍在导致 Sema 分析并发射。**质疑成立一半**：
+
+1. **nm 实证**：二进制确实含自研后端函数（`arch.wasm.CodeGen.*` 等）——
+   但来源是 **linker 层直接引用**（`link/Wasm.zig→arch/wasm/CodeGen`、
+   `link/C.zig→codegen/c.zig`、`link/SpirV.zig`、Elf/Macho Atom→x86_64 encoder），
+   不是 codegen.zig 派发点。master 的 link/Wasm.zig 同样保留这些引用。
+2. **曾尝试**给 codegen.zig 5 个 arm 加 comptime-if guard（引用包进未分析分支），
+   构建后 size **字节级无变化** → 怀疑 guard 无效。
+3. **微探针定案**（`work/tmp/noreturn-probe2.zig`）：noreturn 调用之后放
+   `@compileError`，构建**成功** → 证明 **Sema 天然不分析 comptime 已知 noreturn
+   之后的代码**。即：`dev.check(...)` 前置本身就已是真正的编译期排除，
+   guard 纯冗余 → **已 revert**（`git checkout codegen.zig`），保持 diff 最小。
+4. **.text 成分表**（nm，当前二进制）：总 52.7MB；自研后端合计 ~1.2MB
+   （spirv 0.8 / c 0.3 / wasm 0.1，x86_64/aarch64/riscv64 **0.0**）；
+   LLVM 后端层仅 1.1MB（薄封装，实体在共享 libLLVM）；linkers 5MB。
+   346MB 大头是 `.debug_info 66MB + .debug_line 22MB + .debug_str` 等调试段
+   ——Debug+共享 LLVM 的正常体量。
+5. **master <100MB 之谜（未解）**：同 flags（Release zig2 + Debug stage3 无 strip，
+   已核对 master build.sh 相同）、master 源码更多（z 机制 +7000 行）、linker 引用
+   相同 → <100MB 无法用现有证据解释。请用户复核当时那个 <100MB 二进制的
+   真实来源（zig2？strip？哪次构建？）。若有反例数据，随时重开此节。
+
+## 6. 心得
 
 1. **找现成钩子比手写开关强一个数量级**：`dev.Env` 是上游为 bootstrap 精心维护的
    排除机制（noreturn 传播 + else 分支），加一档 20 行达到"零 switch 改动"——
