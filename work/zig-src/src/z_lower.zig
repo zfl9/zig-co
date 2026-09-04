@@ -69,11 +69,12 @@ pub fn lowerFnBody(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         if (try lowerLeaf(pt, func_index, sema)) rec.lowered_leaf = true;
     }
 
-    // L2a/L2c：plain fn 内顶层 spawn/resume 展开（z_fn 内的 spawn 留 L2d；cancel 留后刀）。
+    // L2a/L2c：plain fn 内顶层 spawn/resume/cancel 展开（z_fn 内的 spawn 留 L2d；
+    // z_fn 内的 cancel（compositor 驱动子任务）留后刀）。
     // resume 先行：解码依赖 spawn 链完整（marker/zcall/inner），spawn 展开 clobber 链上 tag；
     // resume 合成只引用值/索引（append-only 稳定），spawn 后跑适配。
-    if (!is_z_fn and (rec.n_z_spawn > 0 or rec.n_z_resume > 0)) {
-        try expandResume(pt, func_index, sema);
+    if (!is_z_fn and (rec.n_z_spawn > 0 or rec.n_z_resume > 0 or rec.n_z_cancel > 0)) {
+        try expandDrive(pt, func_index, sema);
         // z-tmp: dump pre-expansion AIR（debug 形态限定：zig2.c/bootstrap 无
         // enable_debug_extensions，Air.write 顶有 comptime assert，无门必炸 bootstrap）。
         if (build_options.enable_debug_extensions) {
@@ -875,13 +876,13 @@ const RefWalker = struct {
     }
 };
 
-/// L2c：plain fn 内顶层 z_resume 逐个展开（caller 侧：state 置 .resuming＋arg 入槽＋
-/// frame/result 推导＋actor 重调＋yielded/done 分支；callee 侧 yield 值物化留后刀，
+/// L2c：plain fn 内顶层 z_resume/z_cancel 逐个展开（caller 侧 drive 共享；cancel 多
+/// canceling 置位＋已置跳过分支，spec §5.5）。callee 侧 yield 值物化留后刀，
 /// 故 z_yield 有跨块 uses 的 leaf 仍由 lowerLeaf 跳过——deny 复用）。
 /// 链路：lhs 须为同体 spawn 的 try 成功值（跨函数传 task 留后刀）；actor 即 spawn 内层
 /// callee（Task 头不存函数指针，同体反查零结构改动；跨函数方案待真需求再议）。
 /// per-marker 独立；任一步骤不合即跳过该 marker（残留 → codegen TODO，基线行为）。
-fn expandResume(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.SemaError!void {
+fn expandDrive(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.SemaError!void {
     _ = func_index;
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
@@ -894,30 +895,47 @@ fn expandResume(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zc
         const tags = sema.air_instructions.items(.tag);
         var target: ?Air.Inst.Index = null;
         for (cur_body) |inst| {
-            if (tags[@intFromEnum(inst)] == .z_resume and !skipped.contains(inst)) {
+            const it = tags[@intFromEnum(inst)];
+            if ((it == .z_resume or it == .z_cancel) and !skipped.contains(inst)) {
                 target = inst;
                 break;
             }
         }
         const marker = target orelse return;
-        if (!try expandResumeOne(pt, sema, marker)) {
+        const is_cancel = tags[@intFromEnum(marker)] == .z_cancel;
+        const ok = if (is_cancel) try expandCancelOne(pt, sema, marker) else try expandResumeOne(pt, sema, marker);
+        if (!ok) {
             try skipped.put(gpa, marker, {});
+        } else if (is_cancel) {
+            log.debug("cancel expanded", .{});
         } else {
             log.debug("resume expanded", .{});
         }
     }
 }
 
-/// 单个 z_resume 展开。成功 true；形状不合 false（调用方跳过，marker 残留保基线）。
-/// 约定同 expandSpawnOne：decode 期只读（append 可致重分配），合成期读重取、写按索引；
-/// Ref 值拷贝 owned，用户实参拷 owned 数组（F12 悬空切片纪律）。
-fn expandResumeOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.SemaError!bool {
+/// resume/cancel 共享 drive 解码结果（全 owned/值拷贝；user_args_owned 调用方释放）。
+const DriveDecode = struct {
+    t_ref: Air.Inst.Ref,
+    arg_ref: Air.Inst.Ref,
+    StateU: Type,
+    tag_ty: Type,
+    R: Type,
+    sizeT: u64,
+    callee_ref: Air.Inst.Ref,
+    user_args_owned: std.ArrayListUnmanaged(Air.Inst.Ref),
+    pos: usize,
+};
+
+/// drive 链解码（resume/cancel 共享；marker void＋Bin{t,arg}，t 须为同体 spawn try 值）。
+/// 成功 true（out 有效）；形状不合 false（调用方跳过，marker 残留保基线）。
+/// 约定：decode 期只读（append 可致重分配）；Ref 值拷贝 owned，用户实参拷 owned 数组（F12）。
+fn decodeDriveChain(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index, out: *DriveDecode) Zcu.SemaError!bool {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
     const ip = &zcu.intern_pool;
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
-    const tmp_air: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
 
     // —— decode 期（只读，无 append） ——
     // marker：void；Bin{t, arg}（Sema 已 coerce arg 到 ResumeArg）。
@@ -949,7 +967,6 @@ fn expandResumeOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.S
     const ic_args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[ic_pay + 1 ..][0..nargs]);
     const user_args = ic_args[0 .. nargs - 3];
     var user_args_owned: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
-    defer user_args_owned.deinit(gpa);
     try user_args_owned.appendSlice(gpa, user_args);
     const callee_ref = ic_pl_op.operand;
     const callee_val = (sema.resolveValue(callee_ref) catch return false) orelse return false;
@@ -982,6 +999,37 @@ fn expandResumeOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.S
         if (inst == marker) pm = k;
     }
     const pos = pm orelse return false;
+    out.* = .{
+        .t_ref = t_ref,
+        .arg_ref = arg_ref,
+        .StateU = StateU,
+        .tag_ty = tag_ty,
+        .R = R,
+        .sizeT = sizeT,
+        .callee_ref = callee_ref,
+        .user_args_owned = user_args_owned,
+        .pos = pos,
+    };
+    return true;
+}
+
+/// drive 合成（resume/cancel 共享）：state 置 .resuming＋arg 入槽＋frame/result 推导＋
+/// actor 重调＋yielded/done 原生 if。返回 exp（调用方负责 splice＋marker 处理）。
+/// 全输入经 DriveDecode 值拷贝；user_args 切片只读（调用方 ArrayList 合成期不再 append）。
+/// 形状性失败（理论不可达，decode 已验）返 null。
+fn driveActorInner(pt: Zcu.PerThread, sema: *Sema, d: *const DriveDecode) Zcu.SemaError!?std.ArrayListUnmanaged(Air.Inst.Index) {
+    const zcu = pt.zcu;
+    const gpa = zcu.gpa;
+    const ip = &zcu.intern_pool;
+    const t_ref = d.t_ref;
+    const arg_ref = d.arg_ref;
+    const StateU = d.StateU;
+    const tag_ty = d.tag_ty;
+    const R = d.R;
+    const sizeT = d.sizeT;
+    const callee_ref = d.callee_ref;
+    const user_args = d.user_args_owned.items;
+    const tmp_air: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
 
     // —— 合成期（append；读重取，写按索引） ——
     const usize_ty = Type.fromInterned(.usize_type);
@@ -998,17 +1046,16 @@ fn expandResumeOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.S
     const actor_ty = blk: {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
-        if (zcu.z_actor_ret_ty == .none) return false;
+        if (zcu.z_actor_ret_ty == .none) return null;
         break :blk Type.fromInterned(zcu.z_actor_ret_ty);
     };
     const ar_yielded = Air.internedToRef((try pt.enumValueFieldIndex(actor_ty, 0)).toIntern());
     // 零位宽 ResumeArg（void/struct{}）无 payload 可存，只置 tag（LLVM 无物可搬）。
     const arg_ty = tmp_air.typeOf(arg_ref, ip);
-    const need_payload = (arg_ty.abiSizeSema(pt) catch return false) != 0;
+    const need_payload = (arg_ty.abiSizeSema(pt) catch return null) != 0;
 
     var lw = LowerWriter{ .sema = sema };
     var exp: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    defer exp.deinit(gpa);
     // state 置 .resuming（瞬态；重调返回后按 ActorRet 改写 yielded/done）。
     const state_p_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
         .ty = state_ptr_ref,
@@ -1061,10 +1108,10 @@ fn expandResumeOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.S
         break :blk wrap_opt.toRef();
     };
     // actor 重调（新 .call：callee＋原用户实参＋隐藏三件套；形参与 inner 同源，类型天然对齐）。
-    const n_new: usize = user_args_owned.items.len + 3;
+    const n_new: usize = user_args.len + 3;
     const call_pay = try sema.addExtra(Air.Call{ .args_len = @intCast(n_new) });
     try sema.air_extra.ensureUnusedCapacity(gpa, n_new);
-    for (user_args_owned.items) |a| sema.air_extra.appendAssumeCapacity(@intFromEnum(a));
+    for (user_args) |a| sema.air_extra.appendAssumeCapacity(@intFromEnum(a));
     sema.air_extra.appendAssumeCapacity(@intFromEnum(t_ref));
     sema.air_extra.appendAssumeCapacity(@intFromEnum(frame_any_idx.toRef()));
     sema.air_extra.appendAssumeCapacity(@intFromEnum(res_ref));
@@ -1100,8 +1147,14 @@ fn expandResumeOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.S
         sema.air_extra.appendSliceAssumeCapacity(@ptrCast(&[_]Air.Inst.Index{cond_idx}));
         sema.air_instructions.items(.data)[@intFromEnum(ob_idx)].ty_pl.payload = ob_pay;
     }
-    // splice（marker 位插 exp；marker 自身 void 未用→dbg 空操作）。
-    // 主 body 重取：合成期 addExtra 可致 extra 重分配，decode 期切片悬空（F12）。
+    // drive 合成产物移交调用方（exp 所有权转移，不得 deinit）。
+    return exp;
+}
+
+/// 主 body 定点 splice（pos 处插入 items；合成期 extra 重分配后主 body 必重取，F12）。
+fn spliceAtMain(sema: *Sema, pos: usize, items: []const Air.Inst.Index) Zcu.SemaError!void {
+    const gpa = sema.gpa;
+    var lw = LowerWriter{ .sema = sema };
     var new_main: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer new_main.deinit(gpa);
     const nb_idx = sema.air_extra.items[@intFromEnum(Air.ExtraIndex.main_block)];
@@ -1109,15 +1162,83 @@ fn expandResumeOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.S
     const nb_body: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[nb_idx + 1 ..][0..nb_len]);
     for (nb_body, 0..) |inst, k| {
         try new_main.append(gpa, inst);
-        if (k == pos) try new_main.appendSlice(gpa, exp.items);
+        if (k == pos) try new_main.appendSlice(gpa, items);
     }
     try lw.setMainBody(new_main.items);
+}
+
+/// marker 残留清理（void 未用→dbg 空操作）。
+fn clobberMarker(sema: *Sema, marker: Air.Inst.Index) void {
+    const tags3 = sema.air_instructions.items(.tag);
+    const datas3 = sema.air_instructions.items(.data);
+    tags3[@intFromEnum(marker)] = .dbg_empty_stmt;
+    datas3[@intFromEnum(marker)] = .{ .no_op = {} };
+}
+
+/// 单个 z_resume 展开。成功 true；形状不合 false（调用方跳过，marker 残留保基线）。
+fn expandResumeOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.SemaError!bool {
+    const gpa = pt.zcu.gpa;
+    var d: DriveDecode = undefined;
+    if (!try decodeDriveChain(pt, sema, marker, &d)) return false;
+    defer d.user_args_owned.deinit(gpa);
+    var exp = (try driveActorInner(pt, sema, &d)) orelse return false;
+    defer exp.deinit(gpa);
+    try spliceAtMain(sema, d.pos, exp.items);
+    clobberMarker(sema, marker);
+    return true;
+}
+
+/// 单个 z_cancel 展开（spec §5.5：canceling 置位＋resume 薄封装；已置位则跳过驱动）。
+/// 成功 true；形状不合 false（调用方跳过，marker 残留保基线）。
+/// 外层原生 if（is_cancel?跳过:置位＋drive）；drive 全在 else 臂内，主 splice 只进
+/// [cancel_ptr, is_c, outer]（单归属，L2c-yield 案纪律）。.canceled 终局翻译留待
+/// compositor/root 边界（actor 只返 yielded/done）。
+fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.SemaError!bool {
+    const gpa = pt.zcu.gpa;
+    var d: DriveDecode = undefined;
+    if (!try decodeDriveChain(pt, sema, marker, &d)) return false;
+    defer d.user_args_owned.deinit(gpa);
+    // canceling 位（Task field 1: bool；meta0/state2，ztask.zig 同序）。
+    const bool_ty = Type.fromInterned(.bool_type);
+    var lw = LowerWriter{ .sema = sema };
+    const cancel_ptr_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+        .ty = Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern()),
+        .payload = try sema.addExtra(Air.StructField{ .struct_operand = d.t_ref, .field_index = 1 }),
+    } } });
+    const is_c_idx = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
+        .ty = Air.internedToRef(bool_ty.toIntern()), .operand = cancel_ptr_idx.toRef(),
+    } } });
+    const store_true_idx = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+        .lhs = cancel_ptr_idx.toRef(), .rhs = .bool_true,
+    } } });
+    var exp = (try driveActorInner(pt, sema, &d)) orelse return false;
+    defer exp.deinit(gpa);
+    const ob_idx = try lw.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
+        .ty = .void_type, .payload = 0,
+    } } });
+    const then_br_idx = try lw.appendInstIndex(.{ .tag = .br, .data = .{ .br = .{
+        .block_inst = ob_idx, .operand = .void_value,
+    } } });
+    const else_br_idx = try lw.appendInstIndex(.{ .tag = .br, .data = .{ .br = .{
+        .block_inst = ob_idx, .operand = .void_value,
+    } } });
+    var else_arm: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer else_arm.deinit(gpa);
+    try else_arm.append(gpa, store_true_idx);
+    try else_arm.appendSlice(gpa, exp.items);
+    try else_arm.append(gpa, else_br_idx);
+    const cond_idx = try lw.appendCondBr(is_c_idx.toRef(), &.{then_br_idx}, else_arm.items);
     {
-        const tags3 = sema.air_instructions.items(.tag);
-        const datas3 = sema.air_instructions.items(.data);
-        tags3[@intFromEnum(marker)] = .dbg_empty_stmt;
-        datas3[@intFromEnum(marker)] = .{ .no_op = {} };
+        const ob_pay = try sema.addExtra(Air.Block{ .body_len = 1 });
+        try sema.air_extra.ensureUnusedCapacity(gpa, 1);
+        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(&[_]Air.Inst.Index{cond_idx}));
+        sema.air_instructions.items(.data)[@intFromEnum(ob_idx)].ty_pl.payload = ob_pay;
     }
+    var top: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer top.deinit(gpa);
+    try top.appendSlice(gpa, &.{ cancel_ptr_idx, is_c_idx, ob_idx });
+    try spliceAtMain(sema, d.pos, top.items);
+    clobberMarker(sema, marker);
     return true;
 }
 

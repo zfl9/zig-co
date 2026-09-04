@@ -139,3 +139,17 @@ git pull  # 分支 z-pass
     顶层只留 task_cast/state_p，mat 只住 chunk 头（自支配）。
   - 24 探针：11 RUN=0＋3 TODO（arityok/genspawn/litresume）＋10 拒绝＋genrule。
   - 留后：@cancel＋跨函数 task＋泛型实例 R＋compositor。
+
+- **L2c-cancel（2026-09-05 凌晨）**：caller 侧 `@cancel(t, arg)` 展开首绿（RUN=0）。
+  - 重构：resume drive 拆 `decodeDriveChain`（链解码，out-param 零改动复用）＋
+    `driveActorInner`（合成，返 exp，形状失败 null）＋`spliceAtMain`＋`clobberMarker`；
+    `expandDrive` 双 tag 分发（expandResumeOne 瘦身直调，行为零改）。
+  - cancel：Task field 1 canceling 置 true＋外层原生 if（已置→单 br 跳过驱动，
+    spec §5.5 幂等；否则置位＋drive 全进 else 臂，主 splice 只进三件套）。
+  - 教训：`pt.intValue` 不接受 bool（intern assert 炸）——bool 字面量用
+    `Air.Inst.Ref.bool_true` 现成品。
+  - 探针语义修正案：cancel 是驱动不是冻结——单 yield leaf 一次 cancel 即 done；
+    双 yield 版可观测证伪跳过（重驱则变 done，实测仍 yielded）＋resume 收尾 done；
+    二次 cancel 跳过亦避开重驱已终态任务的 UB（resume 侧仍是用户责任）。
+  - 25 探针：12 RUN=0＋3 TODO（arityok/genspawn/litresume）＋10 拒绝＋genrule。
+  - 留后：.canceled 终局翻译（compositor/root 边界）＋泛型实例 R＋compositor z_call。
