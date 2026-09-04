@@ -66,15 +66,15 @@ on_exit() {
     local rc=$?
     rm -f "$PID_FILE"
     sleep 0.2   # 等 tee 刷盘
-    if grep -q "error:" "$LOG_FILE" 2>/dev/null; then
-        echo ""
-        echo "==== 构建失败 · 错误摘要 ===="
-        grep -m8 "error:" "$LOG_FILE" | sed 's/^/  /'
-        echo "  完整日志: $LOG_FILE"
-    elif [ "$rc" -eq 0 ] && grep -q BUILD_DONE "$LOG_FILE"; then
+    # 成功判定：以退出码＋BUILD_DONE 为准（日志里的 "error:" 不可靠：
+    # z-tmp instrument 行（"error: z-tmp codegen ..."）会误触发失败分支）。
+    if [ "$rc" -eq 0 ] && grep -q BUILD_DONE "$LOG_FILE"; then
         echo "==== 构建成功 · 日志: $LOG_FILE ===="
     else
-        echo "==== 异常退出 rc=$rc · 日志: $LOG_FILE ===="
+        echo ""
+        echo "==== 构建失败/异常 rc=$rc · 错误摘要 ===="
+        grep "error:" "$LOG_FILE" 2>/dev/null | grep -v "z-tmp" | head -8 | sed 's/^/  /'
+        echo "  完整日志: $LOG_FILE"
     fi
 }
 trap on_exit EXIT

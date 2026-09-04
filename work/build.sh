@@ -12,12 +12,14 @@ on_exit() {
     local rc=$?
     rm -f "$LOG_DIR/build-cmake.pid"
     sleep 0.2
-    if grep -q "error:" "$LOG_FILE" 2>/dev/null; then
-        echo "==== 构建失败 · 错误摘要 ===="
-        grep -m8 "error:" "$LOG_FILE" | sed 's/^/  /'
-        echo "  完整日志: $LOG_FILE"
-    else
+    # 成功判定：以退出码为准（日志里的 "error:" 不可靠：
+    # z-tmp instrument 行会误触发失败分支，见 build-fast.sh 同修）。
+    if [ "$rc" -eq 0 ]; then
         echo "==== 日志: $LOG_FILE ===="
+    else
+        echo "==== 构建失败/异常 rc=$rc · 错误摘要 ===="
+        grep "error:" "$LOG_FILE" 2>/dev/null | grep -v "z-tmp" | head -8 | sed 's/^/  /'
+        echo "  完整日志: $LOG_FILE"
     fi
 }
 trap on_exit EXIT
