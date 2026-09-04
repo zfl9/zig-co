@@ -176,6 +176,7 @@ fn verifyBody(self: *Verify, body: []const Air.Inst.Index) Error!void {
             .dbg_var_val,
             .dbg_arg_inline,
             .wasm_memory_grow,
+            .z_indirectbr,
             => {
                 const pl_op = data[@intFromEnum(inst)].pl_op;
                 try self.verifyInstOperands(inst, .{ pl_op.operand, .none, .none });
@@ -362,7 +363,8 @@ fn verifyBody(self: *Verify, body: []const Air.Inst.Index) Error!void {
                 try self.verifyInst(inst);
             },
             // z-pass：z_call marker（ty_pl/Call，无引用操作数）。
-            .@"z_call" => {
+            // z_blockaddr 同款（ty_pl/ZBlockAddr，id 立即数）。
+            .@"z_call", .z_blockaddr => {
                 const extra = self.air.extraData(Air.Call, data[@intFromEnum(inst)].ty_pl.payload);
                 _ = extra;
                 try self.verifyInst(inst);

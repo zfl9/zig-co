@@ -509,6 +509,12 @@ pub fn categorizeOperand(
         },
 
         .@"z_call" => return .none, // marker（ty_pl/Call，无引用操作数）
+        .z_blockaddr => return .none, // 地址占位（ty_pl/ZBlockAddr，id 立即数无引用）
+        .z_indirectbr => {
+            const o = air_datas[@intFromEnum(inst)].pl_op;
+            if (o.operand == operand_ref) return matchOperandSmallIndex(l, inst, 0, .none);
+            return .none;
+        },
         .call, .call_always_tail, .call_never_tail, .call_never_inline => {
             const inst_data = air_datas[@intFromEnum(inst)].pl_op;
             const callee = inst_data.operand;
@@ -1151,6 +1157,11 @@ fn analyzeInst(
         },
 
         .@"z_call" => return analyzeOperands(a, pass, data, inst, .{ .none, .none, .none }), // marker：无引用操作数
+        .z_blockaddr => return analyzeOperands(a, pass, data, inst, .{ .none, .none, .none }), // 地址占位：无引用操作数
+        .z_indirectbr => {
+            const o = inst_datas[@intFromEnum(inst)].pl_op.operand;
+            return analyzeOperands(a, pass, data, inst, .{ o, .none, .none });
+        },
         .call, .call_always_tail, .call_never_tail, .call_never_inline => {
             const inst_data = inst_datas[@intFromEnum(inst)].pl_op;
             const callee = inst_data.operand;

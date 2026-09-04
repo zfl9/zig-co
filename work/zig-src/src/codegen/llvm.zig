@@ -1522,9 +1522,31 @@ pub const Object = struct {
             .prev_dbg_column = 0,
             .err_ret_trace = err_ret_trace,
             .disable_intrinsics = disable_intrinsics,
+            .is_z_fn = fn_info.is_z_fn,
         };
         defer fg.deinit();
         deinit_wip = false;
+
+        // z-pass：actor 预扫描——AIR `.arg` 总数（前导 user arg 判别）＋
+        // labeled block 预建 LLVM BB（prologue 间接跳转目标必须先存在）。
+        if (fn_info.is_z_fn) {
+            const all_tags = air.instructions.items(.tag);
+            const all_datas = air.instructions.items(.data);
+            var n_args: u32 = 0;
+            for (all_tags, 0..) |tag, i| {
+                if (tag == .arg) n_args += 1;
+                if (tag != .block) continue;
+                const binst: Air.Inst.Index = @enumFromInt(i);
+                const bextra = air.extraData(Air.Block, all_datas[i].ty_pl.payload);
+                const bbody: []const Air.Inst.Index = @ptrCast(air.extra.items[bextra.end..][0..bextra.data.body_len]);
+                if (bbody.len == 0 or all_tags[@intFromEnum(bbody[0])] != .z_blockaddr) continue;
+                const zextra = air.extraData(Air.ZBlockAddr, all_datas[@intFromEnum(bbody[0])].ty_pl.payload).data;
+                const bb = try fg.wip.block(0, "ZLabel");
+                try fg.z_label_bbs.put(gpa, zextra.id, bb);
+                try fg.z_block_bbs.put(gpa, binst, bb);
+            }
+            fg.z_total_args = n_args;
+        }
 
         fg.genBody(air.getMainBody(), .poi) catch |err| switch (err) {
             error.CodegenFail => switch (zcu.codegenFailMsg(func.owner_nav, ng.err_msg.?)) {
@@ -2607,7 +2629,9 @@ pub const Object = struct {
                     debug_param_types.appendAssumeCapacity(try o.lowerDebugType(pt, .fromInterned(.ptr_usize_type)));
                 }
 
-                for (0..fn_info.param_types.len) |i| {
+                // z-pass：actor 只 lower 尾部 (task,frame,result)，与原型一致。
+                const z_start: u32 = if (fn_info.is_z_fn) fn_info.param_types.len - 3 else 0;
+                for (z_start..fn_info.param_types.len) |i| {
                     const param_ty = Type.fromInterned(fn_info.param_types.get(ip)[i]);
                     if (!param_ty.hasRuntimeBitsIgnoreComptime(zcu)) continue;
 
@@ -4699,6 +4723,17 @@ pub const FuncGen = struct {
     args: []const Builder.Value,
     arg_index: u32,
     arg_inline_index: u32,
+    /// z-pass：actor 函数（FuncType.is_z_fn）。原型/args 只含尾部
+    /// (task,frame,result)；前导 user arg 在 AIR 仍存在，lowering 给 undef。
+    is_z_fn: bool = false,
+    /// AIR `.arg` 总数（is_z_fn 预扫描；前导 user arg 判别用）。
+    z_total_args: u32 = 0,
+    /// 已消费的 AIR `.arg` 序数（含跳过的 user arg）。
+    z_arg_ordinal: u32 = 0,
+    /// label id → 预建 LLVM BB（z_blockaddr 目标；prologue 间接跳转用）。
+    z_label_bbs: std.AutoHashMapUnmanaged(u32, Builder.Function.Block.Index) = .{},
+    /// AIR block inst → 预建 LLVM BB（airBlock 复用，不另建）。
+    z_block_bbs: std.AutoHashMapUnmanaged(Air.Inst.Index, Builder.Function.Block.Index) = .{},
 
     err_ret_trace: Builder.Value = .none,
 
@@ -4785,6 +4820,8 @@ pub const FuncGen = struct {
             self.gpa.free(info.case_blocks);
         }
         self.switch_dispatch_info.deinit(gpa);
+        self.z_label_bbs.deinit(gpa);
+        self.z_block_bbs.deinit(gpa);
     }
 
     fn todo(self: *FuncGen, comptime format: []const u8, args: anytype) Error {
@@ -5122,6 +5159,8 @@ pub const FuncGen = struct {
                 .z_resume => return self.todo("z_resume marker reached codegen (z_lower NYI)", .{}),
                 .z_cancel => return self.todo("z_cancel marker reached codegen (z_lower NYI)", .{}),
                 .z_task => return self.todo("z_task marker reached codegen (z_lower NYI)", .{}),
+                .z_blockaddr      => try self.airZBlockAddr(inst),
+                .z_indirectbr     => return self.airZIndirectBr(inst),
                 .call, .call_always_tail, .call_never_tail, .call_never_inline => |tag| res: {
                     const res = try self.airCall(inst, switch (tag) {
                         .call              => .auto,
@@ -5937,6 +5976,8 @@ pub const FuncGen = struct {
         const inst_ty = self.typeOfIndex(inst);
 
         if (inst_ty.isNoReturn(zcu)) {
+            // z-pass: labeled resume block 复用预建 BB（仅经 dispatch 间接进入）。
+            if (self.z_block_bbs.get(inst)) |bb| self.wip.cursor = .{ .block = bb };
             try self.genBodyDebugScope(maybe_inline_func, body, .none);
             return .none;
         }
@@ -5946,7 +5987,7 @@ pub const FuncGen = struct {
         var breaks: BreakList = if (have_block_result) .{ .list = .{} } else .{ .len = 0 };
         defer if (have_block_result) breaks.list.deinit(self.gpa);
 
-        const parent_bb = try self.wip.block(0, "Block");
+        const parent_bb = if (self.z_block_bbs.get(inst)) |bb| bb else try self.wip.block(0, "Block");
         try self.blocks.putNoClobber(self.gpa, inst, .{
             .parent_bb = parent_bb,
             .breaks = &breaks,
@@ -5996,6 +6037,32 @@ pub const FuncGen = struct {
             try block.breaks.list.append(self.gpa, .{ .bb = self.wip.cursor.block, .val = val });
         } else block.breaks.len += 1;
         _ = try self.wip.br(block.parent_bb);
+    }
+
+    /// z-pass: `z_blockaddr(id)` lowering——取预建 labeled BB 地址（blockaddress→usize）。
+    fn airZBlockAddr(self: *FuncGen, inst: Air.Inst.Index) !Builder.Value {
+        const o = self.ng.object;
+        const pt = self.ng.pt;
+        const ty_pl = self.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;
+        const extra = self.air.extraData(Air.ZBlockAddr, ty_pl.payload).data;
+        const bb = self.z_label_bbs.get(extra.id).?; // 预扫描已建（updateFunc）
+        const addr_const = try o.builder.blockAddrConst(self.wip.function, bb);
+        const usize_ty = try o.lowerType(pt, Type.usize);
+        return try self.wip.cast(.ptrtoint, addr_const.toValue(), usize_ty, "");
+    }
+
+    /// z-pass: `z_indirectbr(pc, ids...)` lowering——纯间接跳转（计算 goto）。
+    fn airZIndirectBr(self: *FuncGen, inst: Air.Inst.Index) !void {
+        const pl_op = self.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;
+        const extra = self.air.extraData(Air.ZIndirectBr, pl_op.payload);
+        const ids = @as([]const u32, @ptrCast(self.air.extra.items[extra.end..][0..extra.data.ids_len]));
+        var targets: std.ArrayListUnmanaged(Builder.Function.Block.Index) = .empty;
+        defer targets.deinit(self.gpa);
+        try targets.ensureTotalCapacity(self.gpa, ids.len);
+        for (ids) |id| targets.appendAssumeCapacity(self.z_label_bbs.get(id).?);
+        const pc = try self.resolveInst(pl_op.operand);
+        const ptr = try self.wip.cast(.inttoptr, pc, .ptr, "");
+        _ = try self.wip.indirectbr(ptr, targets.items);
     }
 
     fn airRepeat(self: *FuncGen, inst: Air.Inst.Index) !void {
@@ -9553,6 +9620,16 @@ pub const FuncGen = struct {
         const o = self.ng.object;
         const pt = self.ng.pt;
         const zcu = pt.zcu;
+        // z-pass：actor 前导 user arg 无 LLVM 形参（原型已收窄），给 undef
+        //（z_lower 已将其 uses 改写为 frame load，此处无 uses；Liveness 会 tombstone；
+        // mustLower(.arg)=true 故仍会走到这里，必须显式处理）。
+        const is_user_arg = self.is_z_fn and self.z_arg_ordinal < self.z_total_args - 3;
+        self.z_arg_ordinal += 1;
+        if (is_user_arg) {
+            const inst_ty = self.typeOfIndex(inst);
+            const llvm_ty = try o.lowerType(pt, inst_ty);
+            return (try o.builder.undefConst(llvm_ty)).toValue();
+        }
         const arg_val = self.args[self.arg_index];
         self.arg_index += 1;
 
@@ -12661,11 +12738,15 @@ const ParamTypeIterator = struct {
 };
 
 fn iterateParamTypes(object: *Object, pt: Zcu.PerThread, fn_info: InternPool.Key.FuncType) ParamTypeIterator {
+    // z-pass：actor ABI 丢弃前导 user params（callee 从 frame load），
+    // 原型/args/call 一律只 lower 尾部 (task,frame,result)。zig_index 起跳
+    // 即收窄，各消费者（lowerTypeFn/args 填充/airCall）天然一致。
+    const z_skip: u32 = if (fn_info.is_z_fn) fn_info.param_types.len - 3 else 0;
     return .{
         .object = object,
         .pt = pt,
         .fn_info = fn_info,
-        .zig_index = 0,
+        .zig_index = z_skip,
         .llvm_index = 0,
         .types_len = 0,
         .types_buffer = undefined,

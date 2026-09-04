@@ -936,6 +936,14 @@ pub const Inst = struct {
         /// `@task()`：当前任务指针标记。Uses the `ty_op` field (operand = void_value)。
         /// 结果类型 = *@Task()（pass 映射为 actor task 参）。
         z_task,
+        /// `z_blockaddr(id)`：计算 goto 地址占位（z_lower 合成，Sema 不发射）。
+        /// 置于续点/入口处，既标定 LLVM 基本块起点、其值又为该块地址（blockaddress）。
+        /// Uses the `ty_pl` field with the `ZBlockAddr` payload。结果类型 = usize。
+        z_blockaddr,
+        /// `z_indirectbr(pc, ids...)`：计算 goto 间接跳转终结器（z_lower 合成）。
+        /// operand = pc 值；payload 为合法目标 id 表（LLVM indirectbr 必备）。
+        /// Uses the `pl_op` field with the `ZIndirectBr` payload。结果类型 = noreturn。
+        z_indirectbr,
 
         pub fn fromCmpOp(op: std.math.CompareOperator, optimized: bool) Tag {
             switch (op) {
@@ -1294,6 +1302,16 @@ pub const ZSpawn = struct {
     allocator: Inst.Ref,
     call: Inst.Ref,
 };
+/// z-pass `z_blockaddr` 载荷（存 extra，经 `ty_pl.payload` 传递）。
+/// `id` 为 pass 内分配的 label 编号（0 起，函数内唯一）。
+pub const ZBlockAddr = struct {
+    id: u32,
+};
+/// z-pass `z_indirectbr` 载荷（存 extra，经 `pl_op.payload` 传递）。Trailing:
+/// 0. id: u32 // for each `ids_len`（合法跳转目标表）。
+pub const ZIndirectBr = struct {
+    ids_len: u32,
+};
 /// This data is stored inside extra, with two sets of trailing `Inst.Ref`:
 /// * 0. the then body, according to `then_body_len`.
 /// * 1. the else body, according to `else_body_len`.
@@ -1634,6 +1652,7 @@ pub fn typeOfIndex(air: *const Air, inst: Air.Inst.Index, ip: *const InternPool)
         .z_resume,
         .z_cancel,
         .z_spawn,
+        .z_blockaddr,
         => return datas[@intFromEnum(inst)].ty_pl.ty.toType(),
 
         .not,
@@ -1690,6 +1709,7 @@ pub fn typeOfIndex(air: *const Air, inst: Air.Inst.Index, ip: *const InternPool)
         .switch_br,
         .loop_switch_br,
         .switch_dispatch,
+        .z_indirectbr,
         .ret,
         .ret_safe,
         .ret_load,
@@ -1856,6 +1876,7 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
         .switch_br,
         .loop_switch_br,
         .switch_dispatch,
+        .z_indirectbr,
         .@"try",
         .try_cold,
         .try_ptr,
@@ -2054,6 +2075,7 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
         .z_yield,
         .z_task,
         .z_task_ty,
+        .z_blockaddr,
         => false,
 
         .is_non_null_ptr, .is_null_ptr, .is_non_err_ptr, .is_err_ptr => air.typeOf(data.un_op, ip).isVolatilePtrIp(ip),

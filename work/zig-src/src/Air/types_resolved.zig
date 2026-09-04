@@ -178,6 +178,14 @@ fn checkBody(air: Air, body: []const Air.Inst.Index, zcu: *Zcu) bool {
                 if (!checkRef(extra.call, zcu)) return false;
             },
 
+            // z-pass：blockaddr 占位类型检查（usize）；indirectbr 验 pc 操作数。
+            .z_blockaddr => {
+                if (!checkType(data.ty_pl.ty.toType(), zcu)) return false;
+            },
+            .z_indirectbr => {
+                if (!checkRef(data.pl_op.operand, zcu)) return false;
+            },
+
             // z-pass：z_task_ty 从不落盘（Sema 直接返回类型值），无可检查。
             .z_task_ty => {},
 

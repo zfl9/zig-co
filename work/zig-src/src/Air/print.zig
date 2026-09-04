@@ -308,6 +308,10 @@ const Writer = struct {
 
             .z_spawn => try w.writeZSpawn(s, inst),
 
+            .z_blockaddr => try w.writeZBlockAddr(s, inst),
+
+            .z_indirectbr => try w.writeZIndirectBr(s, inst),
+
             .dbg_var_ptr,
             .dbg_var_val,
             .dbg_arg_inline,
@@ -764,6 +768,25 @@ const Writer = struct {
         try w.writeOperand(s, inst, 0, extra.data.allocator);
         try s.writeAll(", ");
         try w.writeOperand(s, inst, 1, extra.data.call);
+    }
+
+    fn writeZBlockAddr(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {
+        const ty_pl = w.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;
+        const extra = w.air.extraData(Air.ZBlockAddr, ty_pl.payload).data;
+        try s.print("id={d}", .{extra.id});
+    }
+
+    fn writeZIndirectBr(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {
+        const pl_op = w.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;
+        const extra = w.air.extraData(Air.ZIndirectBr, pl_op.payload);
+        try w.writeOperand(s, inst, 0, pl_op.operand);
+        try s.writeAll(", [");
+        const ids = @as([]const u32, @ptrCast(w.air.extra.items[extra.end..][0..extra.data.ids_len]));
+        for (ids, 0..) |id, i| {
+            if (i != 0) try s.writeAll(", ");
+            try s.print("{d}", .{id});
+        }
+        try s.writeAll("]");
     }
 
     fn writeZCallMarker(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {
