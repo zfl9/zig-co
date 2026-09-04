@@ -5,10 +5,13 @@
 
 ## L2a/L2b 运行时闭环（链接成功＋RUN=0）
 - l2a-spawn0 / l2a-spawn-yielded / l2a-spawn-ifcond / l2a-spawn-param（void R）
-- l2b-r-done（非 void R；首调 yield，done 路径待 L2c resume 触发）
+- l2b-r-done（非 void R；spawn yield＋resume done，out==99＋payload==7，P0b 闭环）
+## L2c resume（caller 侧展开，RUN=0）
+- l2c-resume-min（void R＋空 ResumeArg；yield→resume→done）
+- custommeta（非 void R＋真实 ResumeArg 入槽；已复绿）
 ## 通过 Sema（待 pass 展开）
-- litresume（L2c resume） / genspawn（泛型实例 R 登记） / taskanno
-- arityok（compositor，L2c/d） / custommeta（非 void R，已过 spawn，卡 z_resume）
+- litresume（compositor＋@cancel；卡 z_call/z_cancel） / genspawn（泛型实例 R 登记） / taskanno
+- arityok（compositor，L2c/d）
 ## 拒绝（消息即断言）
 - mix / empty / plaincall / fnptr / fnptr2 / ct2 / ext / inl / arity / arity2
 ## 上游行为锚点

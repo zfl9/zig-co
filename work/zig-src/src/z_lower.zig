@@ -69,8 +69,11 @@ pub fn lowerFnBody(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         if (try lowerLeaf(pt, func_index, sema)) rec.lowered_leaf = true;
     }
 
-    // L2a：plain fn 内顶层 spawn 展开（z_fn 内的 spawn 留 L2d；resume/cancel 留 L2c）。
-    if (!is_z_fn and rec.n_z_spawn > 0) {
+    // L2a/L2c：plain fn 内顶层 spawn/resume 展开（z_fn 内的 spawn 留 L2d；cancel 留后刀）。
+    // resume 先行：解码依赖 spawn 链完整（marker/zcall/inner），spawn 展开 clobber 链上 tag；
+    // resume 合成只引用值/索引（append-only 稳定），spawn 后跑适配。
+    if (!is_z_fn and (rec.n_z_spawn > 0 or rec.n_z_resume > 0)) {
+        try expandResume(pt, func_index, sema);
         // z-tmp: dump pre-expansion AIR（debug 形态限定：zig2.c/bootstrap 无
         // enable_debug_extensions，Air.write 顶有 comptime assert，无门必炸 bootstrap）。
         if (build_options.enable_debug_extensions) {
@@ -766,6 +769,252 @@ const RefWalker = struct {
         }
     }
 };
+
+/// L2c：plain fn 内顶层 z_resume 逐个展开（caller 侧：state 置 .resuming＋arg 入槽＋
+/// frame/result 推导＋actor 重调＋yielded/done 分支；callee 侧 yield 值物化留后刀，
+/// 故 z_yield 有跨块 uses 的 leaf 仍由 lowerLeaf 跳过——deny 复用）。
+/// 链路：lhs 须为同体 spawn 的 try 成功值（跨函数传 task 留后刀）；actor 即 spawn 内层
+/// callee（Task 头不存函数指针，同体反查零结构改动；跨函数方案待真需求再议）。
+/// per-marker 独立；任一步骤不合即跳过该 marker（残留 → codegen TODO，基线行为）。
+fn expandResume(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.SemaError!void {
+    _ = func_index;
+    const zcu = pt.zcu;
+    const gpa = zcu.gpa;
+    var skipped: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
+    defer skipped.deinit(gpa);
+    while (true) {
+        const main_idx = sema.air_extra.items[@intFromEnum(Air.ExtraIndex.main_block)];
+        const main_len: u32 = sema.air_extra.items[main_idx];
+        const cur_body: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[main_idx + 1 ..][0..main_len]);
+        const tags = sema.air_instructions.items(.tag);
+        var target: ?Air.Inst.Index = null;
+        for (cur_body) |inst| {
+            if (tags[@intFromEnum(inst)] == .z_resume and !skipped.contains(inst)) {
+                target = inst;
+                break;
+            }
+        }
+        const marker = target orelse return;
+        if (!try expandResumeOne(pt, sema, marker)) {
+            try skipped.put(gpa, marker, {});
+        } else {
+            log.debug("resume expanded", .{});
+        }
+    }
+}
+
+/// 单个 z_resume 展开。成功 true；形状不合 false（调用方跳过，marker 残留保基线）。
+/// 约定同 expandSpawnOne：decode 期只读（append 可致重分配），合成期读重取、写按索引；
+/// Ref 值拷贝 owned，用户实参拷 owned 数组（F12 悬空切片纪律）。
+fn expandResumeOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.SemaError!bool {
+    const zcu = pt.zcu;
+    const gpa = zcu.gpa;
+    const ip = &zcu.intern_pool;
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    const tmp_air: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+
+    // —— decode 期（只读，无 append） ——
+    // marker：void；Bin{t, arg}（Sema 已 coerce arg 到 ResumeArg）。
+    const m_pay = datas[@intFromEnum(marker)].ty_pl.payload;
+    const t_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[m_pay]);
+    const arg_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[m_pay + 1]);
+    // t 须为同体 spawn 的 try 成功值（`const t = try @spawn(...)` 形状；其余留后刀）。
+    const t_idx = t_ref.toIndexAllowNone() orelse return false;
+    if (tags[@intFromEnum(t_idx)] != .@"try") return false;
+    const spawn_marker = datas[@intFromEnum(t_idx)].pl_op.operand.toIndexAllowNone() orelse return false;
+    if (tags[@intFromEnum(spawn_marker)] != .z_spawn) return false;
+    // spawn 链子集解码（alloc/try 形状与 resume 无关，不碰）。
+    const sm_ty = datas[@intFromEnum(spawn_marker)].ty_pl.ty.toType();
+    if (sm_ty.zigTypeTag(zcu) != .error_union) return false;
+    const Eu = sm_ty;
+    const Task = Eu.errorUnionPayload(zcu).childType(zcu);
+    const sm_pay = datas[@intFromEnum(spawn_marker)].ty_pl.payload;
+    const zcall_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[sm_pay + 1]);
+    const zcall_idx = zcall_ref.toIndexAllowNone() orelse return false;
+    if (tags[@intFromEnum(zcall_idx)] != .@"z_call") return false;
+    const zc_ty_pl = datas[@intFromEnum(zcall_idx)].ty_pl;
+    const R = zc_ty_pl.ty.toType();
+    const inner_idx: Air.Inst.Index = @enumFromInt(sema.air_extra.items[zc_ty_pl.payload + 1]);
+    if (tags[@intFromEnum(inner_idx)] != .call) return false;
+    const ic_pl_op = datas[@intFromEnum(inner_idx)].pl_op;
+    const ic_pay = ic_pl_op.payload;
+    const nargs: usize = @intCast(sema.air_extra.items[ic_pay]);
+    if (nargs < 3) return false;
+    const ic_args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[ic_pay + 1 ..][0..nargs]);
+    const user_args = ic_args[0 .. nargs - 3];
+    var user_args_owned: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
+    defer user_args_owned.deinit(gpa);
+    try user_args_owned.appendSlice(gpa, user_args);
+    const callee_ref = ic_pl_op.operand;
+    const callee_val = (sema.resolveValue(callee_ref) catch return false) orelse return false;
+    // callee 进 codegen（幂等；spawn 后跑亦再保一次。cycle 即跳过，F7 复用）。
+    {
+        zcu.comp.mutex.lock();
+        defer zcu.comp.mutex.unlock();
+        const fi = callee_val.toIntern();
+        if (zcu.z_expand_active.contains(fi)) return false;
+        zcu.z_expand_active.put(gpa, fi, {}) catch return false;
+        zcu.comp.mutex.unlock();
+        defer zcu.comp.mutex.lock();
+        pt.ensureFuncBodyUpToDate(fi) catch return false;
+        _ = zcu.z_expand_active.swapRemove(fi);
+    }
+    // Task 度量（state 联合 field 2；tag 序 running0/yielded1/resuming2/done3，与 ztask.zig 同）。
+    try Task.resolveFields(pt);
+    const sizeT = Task.abiSizeSema(pt) catch return false;
+    const st = zcu.typeToStruct(Task) orelse return false;
+    if (st.field_types.len <= 2) return false;
+    const StateU = Type.fromInterned(st.field_types.get(ip)[2]);
+    if (StateU.zigTypeTag(zcu) != .@"union") return false;
+    const tag_ty = StateU.unionTagType(zcu) orelse return false;
+    // marker 顶层定位（值，不受合成期重分配影响）。
+    const main_idx = sema.air_extra.items[@intFromEnum(Air.ExtraIndex.main_block)];
+    const main_len: u32 = sema.air_extra.items[main_idx];
+    const cur_body: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[main_idx + 1 ..][0..main_len]);
+    var pm: ?usize = null;
+    for (cur_body, 0..) |inst, k| {
+        if (inst == marker) pm = k;
+    }
+    const pos = pm orelse return false;
+
+    // —— 合成期（append；读重取，写按索引） ——
+    const usize_ty = Type.fromInterned(.usize_type);
+    const u8_many_ref = Air.internedToRef((try pt.ptrType(.{ .child = .u8_type, .flags = .{ .size = .many } })).toIntern());
+    const state_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(StateU)).toIntern());
+    const r_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(R)).toIntern());
+    const anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type });
+    const anyopaque_ptr_ref = Air.internedToRef(anyopaque_ptr_ty.toIntern());
+    const opt_anyopaque_null_ref = Air.internedToRef((try pt.nullValue(try pt.optionalType(anyopaque_ptr_ty.toIntern()))).toIntern());
+    const frame_off_ref = Air.internedToRef((try pt.intValue(usize_ty, sizeT)).toIntern());
+    const resuming_c = Air.internedToRef((try pt.enumValueFieldIndex(tag_ty, 2)).toIntern());
+    const yielded_c = Air.internedToRef((try pt.enumValueFieldIndex(tag_ty, 1)).toIntern());
+    const done_c = Air.internedToRef((try pt.enumValueFieldIndex(tag_ty, 3)).toIntern());
+    const actor_ty = blk: {
+        zcu.comp.mutex.lock();
+        defer zcu.comp.mutex.unlock();
+        if (zcu.z_actor_ret_ty == .none) return false;
+        break :blk Type.fromInterned(zcu.z_actor_ret_ty);
+    };
+    const ar_yielded = Air.internedToRef((try pt.enumValueFieldIndex(actor_ty, 0)).toIntern());
+    // 零位宽 ResumeArg（void/struct{}）无 payload 可存，只置 tag（LLVM 无物可搬）。
+    const arg_ty = tmp_air.typeOf(arg_ref, ip);
+    const need_payload = (arg_ty.abiSizeSema(pt) catch return false) != 0;
+
+    var lw = LowerWriter{ .sema = sema };
+    var exp: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer exp.deinit(gpa);
+    // state 置 .resuming（瞬态；重调返回后按 ActorRet 改写 yielded/done）。
+    const state_p_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+        .ty = state_ptr_ref,
+        .payload = try sema.addExtra(Air.StructField{ .struct_operand = t_ref, .field_index = 2 }),
+    } } });
+    try exp.append(gpa, state_p_idx);
+    const resum_st_idx = try lw.appendInstIndex(.{ .tag = .set_union_tag, .data = .{ .bin_op = .{
+        .lhs = state_p_idx.toRef(), .rhs = resuming_c,
+    } } });
+    try exp.append(gpa, resum_st_idx);
+    if (need_payload) {
+        const pp_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr_index_2, .data = .{ .ty_op = .{
+            .ty = Air.internedToRef((try pt.singleMutPtrType(arg_ty)).toIntern()),
+            .operand = state_p_idx.toRef(),
+        } } });
+        const st_idx = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+            .lhs = pp_idx.toRef(), .rhs = arg_ref,
+        } } });
+        try exp.appendSlice(gpa, &.{ pp_idx, st_idx });
+    }
+    // frame 推导（task 基址＋sizeT；frame_ty 无关，Task 尺寸自足）。
+    const task_u8_idx = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
+        .ty = u8_many_ref, .operand = t_ref,
+    } } });
+    try exp.append(gpa, task_u8_idx);
+    const frame_u8_idx = try lw.appendInstIndex(.{ .tag = .ptr_add, .data = .{ .ty_pl = .{
+        .ty = u8_many_ref,
+        .payload = try sema.addExtra(Air.Bin{ .lhs = task_u8_idx.toRef(), .rhs = frame_off_ref }),
+    } } });
+    try exp.append(gpa, frame_u8_idx);
+    const frame_any_idx = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
+        .ty = anyopaque_ptr_ref, .operand = frame_u8_idx.toRef(),
+    } } });
+    try exp.append(gpa, frame_any_idx);
+    // result 槽（与 spawn 同形：void 传 typed null；非 void 取 state.done payload）。
+    const res_ref: Air.Inst.Ref = if (R.toIntern() == .void_type) opt_anyopaque_null_ref else blk: {
+        const rp_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr_index_3, .data = .{ .ty_op = .{
+            .ty = r_ptr_ref, .operand = state_p_idx.toRef(),
+        } } });
+        try exp.append(gpa, rp_idx);
+        const cast_any = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
+            .ty = anyopaque_ptr_ref, .operand = rp_idx.toRef(),
+        } } });
+        try exp.append(gpa, cast_any);
+        const wrap_opt = try lw.appendInstIndex(.{ .tag = .wrap_optional, .data = .{ .ty_op = .{
+            .ty = Air.internedToRef((try pt.optionalType(anyopaque_ptr_ty.toIntern())).toIntern()),
+            .operand = cast_any.toRef(),
+        } } });
+        try exp.append(gpa, wrap_opt);
+        break :blk wrap_opt.toRef();
+    };
+    // actor 重调（新 .call：callee＋原用户实参＋隐藏三件套；形参与 inner 同源，类型天然对齐）。
+    const n_new: usize = user_args_owned.items.len + 3;
+    const call_pay = try sema.addExtra(Air.Call{ .args_len = @intCast(n_new) });
+    try sema.air_extra.ensureUnusedCapacity(gpa, n_new);
+    for (user_args_owned.items) |a| sema.air_extra.appendAssumeCapacity(@intFromEnum(a));
+    sema.air_extra.appendAssumeCapacity(@intFromEnum(t_ref));
+    sema.air_extra.appendAssumeCapacity(@intFromEnum(frame_any_idx.toRef()));
+    sema.air_extra.appendAssumeCapacity(@intFromEnum(res_ref));
+    const rcall_idx = try lw.appendInstIndex(.{ .tag = .call, .data = .{ .pl_op = .{
+        .operand = callee_ref, .payload = call_pay,
+    } } });
+    try exp.append(gpa, rcall_idx);
+    // 状态分支（Sema 原生 if 同形：outer＋双臂 br，EXP-B spawn0 %32 案纪律）。
+    const is_y_idx = try lw.appendInstIndex(.{ .tag = .cmp_eq, .data = .{ .bin_op = .{
+        .lhs = rcall_idx.toRef(), .rhs = ar_yielded,
+    } } });
+    try exp.append(gpa, is_y_idx);
+    const ob_idx = try lw.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
+        .ty = .void_type, .payload = 0,
+    } } });
+    try exp.append(gpa, ob_idx);
+    const y_st_idx = try lw.appendInstIndex(.{ .tag = .set_union_tag, .data = .{ .bin_op = .{
+        .lhs = state_p_idx.toRef(), .rhs = yielded_c,
+    } } });
+    const y_br_idx = try lw.appendInstIndex(.{ .tag = .br, .data = .{ .br = .{
+        .block_inst = ob_idx, .operand = .void_value,
+    } } });
+    const d_st_idx = try lw.appendInstIndex(.{ .tag = .set_union_tag, .data = .{ .bin_op = .{
+        .lhs = state_p_idx.toRef(), .rhs = done_c,
+    } } });
+    const d_br_idx = try lw.appendInstIndex(.{ .tag = .br, .data = .{ .br = .{
+        .block_inst = ob_idx, .operand = .void_value,
+    } } });
+    const cond_idx = try lw.appendCondBr(is_y_idx.toRef(), &.{ y_st_idx, y_br_idx }, &.{ d_st_idx, d_br_idx });
+    {
+        const ob_pay = try sema.addExtra(Air.Block{ .body_len = 1 });
+        try sema.air_extra.ensureUnusedCapacity(gpa, 1);
+        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(&[_]Air.Inst.Index{cond_idx}));
+        sema.air_instructions.items(.data)[@intFromEnum(ob_idx)].ty_pl.payload = ob_pay;
+    }
+    // splice（marker 位插 exp；marker 自身 void 未用→dbg 空操作）。
+    // 主 body 重取：合成期 addExtra 可致 extra 重分配，decode 期切片悬空（F12）。
+    var new_main: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer new_main.deinit(gpa);
+    const nb_idx = sema.air_extra.items[@intFromEnum(Air.ExtraIndex.main_block)];
+    const nb_len: u32 = sema.air_extra.items[nb_idx];
+    const nb_body: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[nb_idx + 1 ..][0..nb_len]);
+    for (nb_body, 0..) |inst, k| {
+        try new_main.append(gpa, inst);
+        if (k == pos) try new_main.appendSlice(gpa, exp.items);
+    }
+    try lw.setMainBody(new_main.items);
+    {
+        const tags3 = sema.air_instructions.items(.tag);
+        const datas3 = sema.air_instructions.items(.data);
+        tags3[@intFromEnum(marker)] = .dbg_empty_stmt;
+        datas3[@intFromEnum(marker)] = .{ .no_op = {} };
+    }
+    return true;
+}
 
 /// L2a：plain fn 内顶层 z_spawn 逐个展开（alloc 判定＋头初始化＋首调＋状态分支）。
 /// per-marker 独立；任一步骤不合即跳过该 marker（残留 → codegen TODO，基线行为）。

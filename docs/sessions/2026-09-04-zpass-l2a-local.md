@@ -113,3 +113,16 @@ git pull  # 分支 z-pass
   - custommeta 越过错点：`z_call marker TODO` → `z_resume marker TODO`（L2c 边界）。
   - 21/21 基线：5 运行时 RUN=0＋拒绝 11＋genrule/taskanno＋3 TODO（litresume/genspawn/
     arityok）＋custommeta 卡 resume。
+
+- **L2c-caller（2026-09-05 凌晨）**：plain fn 内 `@resume` caller 侧展开首绿。
+  - 链路：lhs 须为同体 spawn 的 try 成功值 → z_spawn marker → z_call → inner call
+    callee（Task 头不存函数指针，同体反查零结构改动；跨函数传 task 留后刀 TODO）。
+  - 合成：state 置 .resuming（tag 2）＋arg 入槽（零位宽 ResumeArg 只置 tag）＋
+    frame 推导（task＋sizeT，与 frame_ty 无关）＋result 槽（spawn 同形）＋新 .call
+    重调 actor（callee＋原用户实参＋隐藏三件套）＋原生 if（yielded/done 分支）。
+  - 顺序 resume 先行（解码依赖 spawn 链完整；合成只引值/索引，spawn 后跑适配）；
+    callee 用 ensureFuncBodyUpToDate 幂等保 codegen（F7 复用）。
+  - 验证：l2c-resume-min（void）＋custommeta（非 void R＋真实 ResumeArg 入槽）复绿；
+    l2b-r-done 升级 P0b（resume 后 state.done==7，result-store 端到端实证）。
+  - 22 探针：9 RUN=0＋3 TODO（arityok/genspawn/litresume，compositor/cancel）＋10 拒绝＋genrule。
+  - 留后：callee 侧 yield 值物化（z_yield 跨块 uses 仍 deny 跳过）＋@cancel＋跨函数 task。
