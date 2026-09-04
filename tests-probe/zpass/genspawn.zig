@@ -1,4 +1,4 @@
-// 期望：Sema 通过（泛型双实例）→ TODO (LLVM)（泛型实例 Sema 未记 R，leaf 门跳过，L2b；正确跳过）。
+// 期望：链接成功，RUN=0（双实例 spawn；实例 R 经 generic_owner 三级回退，T1）。
 // 注意：comptime 参数须随 tuple positional 实传（`gen(u32)` 单参具现上游亦拒，见 genrule）。
 const std = @import("std");
 

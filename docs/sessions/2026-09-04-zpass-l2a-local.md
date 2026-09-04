@@ -153,3 +153,13 @@ git pull  # 分支 z-pass
     二次 cancel 跳过亦避开重驱已终态任务的 UB（resume 侧仍是用户责任）。
   - 25 探针：12 RUN=0＋3 TODO（arityok/genspawn/litresume）＋10 拒绝＋genrule。
   - 留后：.canceled 终局翻译（compositor/root 边界）＋泛型实例 R＋compositor z_call。
+
+- **T1 泛型实例 R（2026-09-05 凌晨）**：genspawn 复绿（BUILD=0 RUN=0，26 探针 13 RUN=0）。
+  - 定罪（临时探针，事后即删）：模板只登记一次（record func=23028 nav=992，
+    funcCommon 不经过实例）；实例（23038/16344）leaf-R-miss → lowerLeaf 失败 →
+    frame 未登记 → spawn 跳过 → z_call 泄漏。
+  - 方案选 marker-R 回退（弃 Sema 补记：实例化点重解 R 重复逻辑且易错）。
+    三处补第三级（generic_owner 模板 owner_nav，与 PerThread body hook 同链）：
+    lowerLeaf R 门（真 blocker）＋Task 边表（同构潜雷）＋Sema zCalleeUserRetTy（潜雷）。
+  - 正确性：模板仅 R 非 poison 才登记 → 命中即实例一致，miss 安全跳过；
+    frame 本体由实例 body 构建恒实例正确；body 期已信任同链（fn_ret_ty）。

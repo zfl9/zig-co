@@ -105,6 +105,12 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         defer zcu.comp.mutex.unlock();
         if (zcu.z_fn_user_ret_types.get(func_index)) |r| break :blk r;
         if (zcu.z_fn_user_ret_types.get(@enumFromInt(@intFromEnum(func.owner_nav)))) |r| break :blk r;
+        // 第三级：泛型实例回退 generic_owner（模板）的 owner_nav（PerThread body hook 同链；
+        // 模板仅 R 非 poison 才登记，故命中即实例 R 一致，miss 则安全跳过保基线）。
+        if (func.generic_owner != .none) {
+            const go_nav = zcu.funcInfo(func.generic_owner).owner_nav;
+            if (zcu.z_fn_user_ret_types.get(@enumFromInt(@intFromEnum(go_nav)))) |r| break :blk r;
+        }
         break :blk null;
     };
     const r_ty = user_ret orelse return false;
@@ -411,6 +417,11 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             defer zcu.comp.mutex.unlock();
             if (zcu.z_fn_task_types.get(func_index)) |t| break :blk Type.fromInterned(t);
             if (zcu.z_fn_task_types.get(@enumFromInt(@intFromEnum(func.owner_nav)))) |t| break :blk Type.fromInterned(t);
+            // 第三级：同 R 边表（泛型实例回退模板 owner_nav）。
+            if (func.generic_owner != .none) {
+                const go_nav = zcu.funcInfo(func.generic_owner).owner_nav;
+                if (zcu.z_fn_task_types.get(@enumFromInt(@intFromEnum(go_nav)))) |t| break :blk Type.fromInterned(t);
+            }
             return false;
         };
         try yt_task_ty.resolveFields(pt);

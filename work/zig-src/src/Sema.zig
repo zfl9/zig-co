@@ -6986,6 +6986,11 @@ pub fn zCalleeUserRetTy(
     defer zcu.comp.mutex.unlock();
     if (zcu.z_fn_user_ret_types.get(interned.toIntern())) |ret| return .fromInterned(ret);
     if (zcu.z_fn_user_ret_types.get(@enumFromInt(@intFromEnum(info.owner_nav)))) |ret| return .fromInterned(ret);
+    // 第三级：泛型实例回退 generic_owner（模板）的 owner_nav（与 PerThread body hook 同链）。
+    if (info.generic_owner != .none) {
+        const go_nav = zcu.funcInfo(info.generic_owner).owner_nav;
+        if (zcu.z_fn_user_ret_types.get(@enumFromInt(@intFromEnum(go_nav)))) |ret| return .fromInterned(ret);
+    }
     return sema.fail(block, src, "z_fn callee user return type not resolved yet", .{});
 }
 
