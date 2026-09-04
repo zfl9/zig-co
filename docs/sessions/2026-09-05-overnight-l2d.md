@@ -38,3 +38,14 @@ main spawn comp → comp drive leaf（无参）→ leaf yield → main resume(t,
 - compositor 非 void R（result 槽链）
 - @cancel 的 .canceled 终局翻译（root 边界）
 - taskanno 加 spawn 驱动探针
+
+## T3a：compositor 用户参数（2026-09-05 凌晨，续）
+
+- comp frame 布局改 `{pc, p0..pN, task, c0..}`（task 槽 1+n_users 位，spawn 的
+  params store field 1+ui 与 leaf 同约）；seg child_slot = 2+n_users+i。
+- 顶层 param loads（主 body，frame field 1+pi）+ 全 flat uses 改写 .arg→load。
+- **zcs.users_owned 二次替换**（解码早于 param 改写，拷到旧 .arg ref；seg 合成前
+  按 arg_load_of 映射换 load ref）——首跑 ParamLost 根因。
+- 探针 t3a-comp-param：comp(x)→z_call leaf(x)，leaf 写全局 g；yielded 时 g==42、
+  done 后 g==43（resume 二次执行 leaf 尾段，参数跨 resume 存活）→ BUILD=0 RUN=0。
+- 27+1 探针 16 RUN=0 零回归。

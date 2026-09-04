@@ -743,6 +743,7 @@ const CompCtx = struct {
     sema: *Sema,
     lw: *LowerWriter,
     nk: u32,
+    n_users: u32,
     zcs: []const CompZCall,
     casted: Air.Inst.Index,
     task_slot: Air.Inst.Index,
@@ -762,7 +763,7 @@ const CompCtx = struct {
     fn seg(c: *CompCtx, i: u32, do_setup: bool, body: *std.ArrayListUnmanaged(Air.Inst.Index)) Zcu.SemaError!void {
         const z = c.zcs[i];
         const gpa = c.pt.zcu.gpa;
-        const child_slot: u32 = 2 + i;
+        const child_slot: u32 = 2 + c.n_users + i;
         const child_ptr_r = Air.internedToRef((try c.pt.singleMutPtrType(z.child_ty)).toIntern());
         const ctp = try c.lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
             .ty = child_ptr_r,
@@ -876,14 +877,15 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
     try orig_body.appendSlice(gpa, main_body);
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
-    // user params 收集（同 leaf；minimal 要求零用户 param）。
+    // user params 收集（同 leaf：前导 .arg，尾部 3 恒 task/frame/result）。
+    var user_arg_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer user_arg_insts.deinit(gpa);
     var n_args: u32 = 0;
     for (orig_body.items) |inst| {
         if (tags[@intFromEnum(inst)] == .arg) n_args += 1;
     }
     if (n_args < z_hidden_param_count) return false;
     const n_users: u32 = n_args - z_hidden_param_count;
-    if (n_users != 0) return false;
     var task_arg: Air.Inst.Index = undefined;
     var frame_arg: Air.Inst.Index = undefined;
     {
@@ -891,7 +893,7 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         for (orig_body.items) |inst| {
             if (tags[@intFromEnum(inst)] != .arg) continue;
             seen += 1;
-            if (seen == n_users + 1) task_arg = inst else if (seen == n_users + 2) frame_arg = inst;
+            if (seen <= n_users) try user_arg_insts.append(gpa, inst) else if (seen == n_users + 1) task_arg = inst else if (seen == n_users + 2) frame_arg = inst;
         }
     }
     const frame_ref = frame_arg.toRef();
@@ -1017,14 +1019,24 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         }
     }
 
-    // frame 类型：tuple {pc: u32, task: *anyopaque, children...}＋登记。
+    // frame 类型：tuple {pc: u32, p0..pN, task: *anyopaque, children...}＋登记。
+    // （task 槽在 param 后 child 前：spawn 的 params store 按 field 1+ui，
+    // 与 leaf 布局一致——comp 只多 task 中转槽。）
+    const task_field: u32 = 1 + n_users;
     const frame_ty: Type = blk: {
         var ftypes: std.ArrayListUnmanaged(InternPool.Index) = .empty;
         defer ftypes.deinit(gpa);
         var fvals: std.ArrayListUnmanaged(InternPool.Index) = .empty;
         defer fvals.deinit(gpa);
-        try ftypes.appendSlice(gpa, &.{ .u32_type, anyopaque_ptr_ty.toIntern() });
-        try fvals.appendSlice(gpa, &.{ .none, .none });
+        try ftypes.append(gpa, .u32_type);
+        try fvals.append(gpa, .none);
+        for (user_arg_insts.items) |ainst| {
+            const aty = sema.air_instructions.items(.data)[@intFromEnum(ainst)].arg.ty.toType();
+            try ftypes.append(gpa, aty.toIntern());
+            try fvals.append(gpa, .none);
+        }
+        try ftypes.append(gpa, anyopaque_ptr_ty.toIntern());
+        try fvals.append(gpa, .none);
         for (zcs.items) |z| {
             try ftypes.append(gpa, z.child_ty.toIntern());
             try fvals.append(gpa, .none);
@@ -1051,11 +1063,56 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
     } } });
     const task_slot_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
         .ty = anyopaque_ptr_ptr_ref,
-        .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = 1 }),
+        .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = task_field }),
     } } });
     const base_idx = try lw.appendZBlockAddr(0, usize_ref);
     const base = base_idx.toRef();
     const pc_ptr = pc_ptr_idx.toRef();
+
+    // 用户 param 顶层 loads＋uses 改写（块不可直引 .arg；z_call inner args 恒在块内）。
+    // 只在有用户 param 时合成；无则跳过（纯转发探针形状不变）。
+    // 映射 arg inst → load ref：zcs 解码早于本段（users_owned 拷到旧 .arg），
+    // seg 合成前须二次替换（见下）。
+    var arg_load_of: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Ref) = .empty;
+    defer arg_load_of.deinit(gpa);
+    var param_loads: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer param_loads.deinit(gpa);
+    if (n_users > 0) {
+        var walker = RefWalker{ .sema = sema };
+        for (user_arg_insts.items, 0..) |ainst, pi| {
+            const pfield: u32 = @intCast(1 + pi);
+            const aty = sema.air_instructions.items(.data)[@intFromEnum(ainst)].arg.ty.toType();
+            const a_ref = Air.internedToRef(aty.toIntern());
+            const fp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                .ty = Air.internedToRef((try pt.singleMutPtrType(aty)).toIntern()),
+                .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = pfield }),
+            } } });
+            const ld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
+                .ty = a_ref, .operand = fp.toRef(),
+            } } });
+            try param_loads.appendSlice(gpa, &.{ fp, ld });
+            try arg_load_of.put(gpa, ainst, ld.toRef());
+            // uses 改写 arg→load（全 flat；walker 内禁 append，此处合成已定长）。
+            var j: u32 = 0;
+            const flat_len: u32 = @intCast(sema.air_instructions.len);
+            while (j < flat_len) : (j += 1) {
+                const user: Air.Inst.Index = @enumFromInt(j);
+                if (user == ainst) continue;
+                const r = try walker.visit(user, .{ .replace = .{ .old = ainst, .new = ld.toRef() } });
+                if (!r.ok) return false;
+            }
+        }
+    }
+    // zcs.users_owned 二次替换（解码时拷到 .arg；现换成顶层 load ref）。
+    if (arg_load_of.count() > 0) {
+        for (zcs.items) |*z| {
+            for (z.users_owned.items) |*u| {
+                if (u.toIndexAllowNone()) |ui| {
+                    if (arg_load_of.get(ui)) |lr| u.* = lr;
+                }
+            }
+        }
+    }
 
     // entry 块（首 block，fallthrough 可达；task 入帧槽＋dispatch）。
     // dispatch ids = 0..nk（drive0＋resume_i）；entry anchor 复用既有 label 0（值未用，
@@ -1085,7 +1142,7 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
     // drive_0（label 0；首入唯一）＋ resume_i（label i+1；重调＋后链，全新索引）。
     var ctx = CompCtx{
         .pt = pt, .sema = sema, .lw = &lw,
-        .nk = nk, .zcs = zcs.items,
+        .nk = nk, .n_users = n_users, .zcs = zcs.items,
         .casted = casted_idx, .task_slot = task_slot_idx,
         .base = base, .pc_ptr = pc_ptr, .yielded = yielded_ref,
         .u32_r = u32_ref, .usize_r = usize_ref, .null_opt = opt_anyopaque_null_ref,
@@ -1112,11 +1169,12 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         try fwd.append(gpa, try lw.appendBlock(rb.items, noreturn_ref));
     }
 
-    // 主 body 重建：透传＋prologue＋entry＋正序 blocks。
+    // 主 body 重建：透传＋prologue＋param loads＋entry＋正序 blocks。
     var new_main: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer new_main.deinit(gpa);
     try new_main.appendSlice(gpa, top_kept.items);
     try new_main.appendSlice(gpa, &.{ casted_idx, pc_ptr_idx, task_slot_idx, base_idx });
+    try new_main.appendSlice(gpa, param_loads.items);
     try new_main.append(gpa, entry_blk);
     try new_main.appendSlice(gpa, fwd.items);
     try lw.setMainBody(new_main.items);
