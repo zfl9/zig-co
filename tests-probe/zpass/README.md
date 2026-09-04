@@ -12,6 +12,8 @@
 ## L2c-yield 值物化（callee 侧，RUN=0）
 - l2c-yield-arg（ld0 直连：紧随 chunk 用 resume 点 load）
 - l2c-yield-spill（frame 路径：隔 chunk 用，二次 resume 改写后仍得首值）
+## L2c-cancel（caller 侧，RUN=0）
+- l2c-cancel-min（双 yield：cancel 驱动＋canceling 置位；二次 cancel 跳过仍 yielded；resume 收尾 done）
 ## 通过 Sema（待 pass 展开）
 - litresume（compositor＋@cancel；卡 z_call/z_cancel） / genspawn（泛型实例 R 登记） / taskanno
 - arityok（compositor，L2c/d）
