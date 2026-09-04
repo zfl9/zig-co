@@ -1,0 +1,59 @@
+# z-pass leaf 改写设计（2026-09-04，待批 D1–D4）
+
+> 前置：`2026-09-04-zpass-status.md`（恢复入口）、`zpass-abi.md`、
+> `2026-09-04-z-semantics-spec.md` §5。基线 `7de8d5a9`，工作区干净。
+
+## 0. 输入形状（已实证，探针 AIR）
+
+| 标记 | AIR 形状 | 值语义 |
+|---|---|---|
+| `z_yield` | `ty_op{ty=ResumeArg, operand=void_value}` | 值为 ResumeArg（醒来消费 `state.resuming`） |
+| `z_task` | `ty_op{ty=*@Task(), operand=void_value}` | 当前 task 指针 |
+| `z_call` marker | `ty_pl{ty=R, payload=Call{args_len}}`，无操作数 | 值为 callee 用户返回 R |
+| `z_spawn` | `ty_pl{ty=!*@Task(), payload=ZSpawn{allocator, call=marker}}` | Sema **未发 alloc**，内存分配全由 pass 合成（L2） |
+| `z_resume/z_cancel` | `ty_pl{ty=void, payload=Bin{t, coerced_arg}}` | driver 展开（L2） |
+| leaf 签名 | `(user..., task:*@Task(), frame:*anyopaque, result:?*anyopaque) ActorRet` | hidden params 恒尾部 3 个 |
+
+leaf 例（arityok）：`arg(u32,0) + 3 hidden args + z_yield + ret`。
+
+## 1. 切片（D1，待批）
+
+- **L1a body-only**：frame 合成＋params 落帧＋yield/done＋task 映射＋入口 dispatch；
+  driver 不动 → 探针仍 `TODO (LLVM)`，验证 = AIR 中 `z_yield/z_task` 消失，
+  出现 frame/dispatch/`ret .done`（`--verbose-air` 核对）。
+- **L1b spill**：SSA/alloc 跨 yield 进 frame，一般 leaf 放行。
+- **L2 driver**：spawn（alloc+init+首调）/resume（注 arg+调 actor）/cancel（置位+resume 路径）
+  ＋state 回写＋root result 经 `&task.state.done` payload → 真正可运行。
+
+## 2. 待批决策
+
+- **D2 pc 形态**：spec 定 blockaddress＋indirect jump，但 AIR 无间接分支原语
+  （仅 `switch_br`/`cond_br`/`br`）。提案 **u32 pc＋`switch_br` dispatch，首入 pc=0 落 start**；
+  "恒 dispatch、无首入分支"精神不变，纯 pass 内部细节。批则同步给 spec 打补丁。
+- **D3 params 存储责任**：spec 写 caller 存；提案改 **callee 首入自存**
+  （start 块 `frame.params = args`，resume 经 dispatch 跳过）。调用点零改动，
+  只动 callee；语义等价（同样一次性）。
+- **D4 L1a 跨 yield 从严**：线性 index 扫描，`def < yield < use`
+  （`arg` 豁免、dbg 操作数豁免）→ clean error（IES 同款 staged），L1b 消除。
+  代价：`const x=…; @yield(); f(x)` 类写法 L1a 拒、L1b 放行。
+
+## 3. 已定机械细节（实施照做）
+
+- frame 版式：扁平 `struct{pc: u32, p0..pn}`，field 按位直编，pass 内闭环；
+  L1b 尾部追加 spill 槽。
+- `z_task`：原地 tag→`bitcast`、operand 指 task 隐藏 arg（类型同，uses 不动，
+  零扫描；`air_instructions.set` 有 Sema 内先例）。
+- params 的 `arg` uses：新建 frame-load＋替换 uses；写集中式 `replaceRef`
+  全载荷 Ref 槽扫描器（对 `Air.zig` 穷举，一处维护，port 好搬）。
+- done 改写：非 void R → `cond(result != null)→store result.*→ret .done`；
+  void → 直 `ret .done`。
+- yield 改写：`store pc=N; ret .yielded`；恢复点读 `state.resuming`→切 `.running`
+  （void ResumeArg 跳过 load，直接 void_value）。
+- 文档债（L1a 顺手）：`abi.md §2`（ActorRet 否决论）标 superseded；
+  跨 yield 限制记入 status；spec D2 若批则补丁 pc 条款。
+
+## 4. L1a 验证基线
+
+- 5 pass-through：仍 `TODO (LLVM)`（driver 未展开）＋ AIR 证据更新。
+- 11 拒绝：不变。
+- 新增 1 探针：跨 yield 数据 → clean error（L1b 时转正）。
