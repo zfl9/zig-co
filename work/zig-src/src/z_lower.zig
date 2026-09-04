@@ -11,6 +11,7 @@ const InternPool = @import("InternPool.zig");
 const Sema = @import("Sema.zig");
 const Type = @import("Type.zig");
 const Zcu = @import("Zcu.zig");
+const build_options = @import("build_options");
 
 const assert = std.debug.assert;
 const log = std.log.scoped(.z_lower);
@@ -70,10 +71,13 @@ pub fn lowerFnBody(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
 
     // L2a：plain fn 内顶层 spawn 展开（z_fn 内的 spawn 留 L2d；resume/cancel 留 L2c）。
     if (!is_z_fn and rec.n_z_spawn > 0) {
-        // z-tmp: dump pre-expansion AIR.
-        const dbg_air: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
-        dbg_air.write(std.debug.lockStderrWriter(&.{}), pt, null);
-        std.debug.unlockStderrWriter();
+        // z-tmp: dump pre-expansion AIR（debug 形态限定：zig2.c/bootstrap 无
+        // enable_debug_extensions，Air.write 顶有 comptime assert，无门必炸 bootstrap）。
+        if (build_options.enable_debug_extensions) {
+            const dbg_air: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+            dbg_air.write(std.debug.lockStderrWriter(&.{}), pt, null);
+            std.debug.unlockStderrWriter();
+        }
         try expandSpawn(pt, func_index, sema);
     }
 
