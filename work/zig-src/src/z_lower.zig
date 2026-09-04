@@ -27,7 +27,12 @@ pub const FnRecord = struct {
     n_z_task: u32 = 0,
     /// L1a 已改写（leaf dispatch 落地；codegen 不应再见到标记）。
     lowered_leaf: bool = false,
+    /// L2d 已改写（纯转发 compositor 双 block 落地）。
+    lowered_comp: bool = false,
 };
+
+/// z-pass 隐藏参数个数（task/frame/result；AstGen.zig／Sema.zig 同名常量同步，禁魔术值）。
+const z_hidden_param_count: u32 = 3;
 
 /// analyzeFnBodyInner 尾调用：普查标记并登记；直连 leaf 首刀改写。
 pub fn lowerFnBody(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.SemaError!void {
@@ -67,6 +72,14 @@ pub fn lowerFnBody(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         rec.n_z_resume == 0 and rec.n_z_cancel == 0)
     {
         if (try lowerLeaf(pt, func_index, sema)) rec.lowered_leaf = true;
+    }
+
+    // L2d-minimal：纯转发 compositor（z_call 有、yield/spawn/resume/cancel 无）
+    // → 双 block 展开（callee 未登记/形状不合即跳过，marker 残留保基线）。
+    if (is_z_fn and rec.n_z_call > 0 and rec.n_z_yield == 0 and rec.n_z_spawn == 0 and
+        rec.n_z_resume == 0 and rec.n_z_cancel == 0)
+    {
+        if (try lowerCompositor(pt, func_index, sema)) rec.lowered_comp = true;
     }
 
     // L2a/L2c：plain fn 内顶层 spawn/resume/cancel 展开（z_fn 内的 spawn 留 L2d；
@@ -687,6 +700,428 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     }
 
     log.debug("leaf {} lowered: {} chunks", .{ func_index, block_ids.items.len });
+    return true;
+}
+
+/// compositor 子调用合成（callee＋用户实参 owned＋隐藏三件套；形参与 inner 同源）。
+fn compChildCall(
+    pt: Zcu.PerThread,
+    sema: *Sema,
+    lw: *LowerWriter,
+    callee: Air.Inst.Ref,
+    users: []const Air.Inst.Ref,
+    task_r: Air.Inst.Ref,
+    child_r: Air.Inst.Ref,
+    null_r: Air.Inst.Ref,
+) Zcu.SemaError!Air.Inst.Index {
+    const gpa = pt.zcu.gpa;
+    const n_new: usize = users.len + @as(usize, z_hidden_param_count);
+    const call_pay = try sema.addExtra(Air.Call{ .args_len = @intCast(n_new) });
+    try sema.air_extra.ensureUnusedCapacity(gpa, n_new);
+    for (users) |a| sema.air_extra.appendAssumeCapacity(@intFromEnum(a));
+    sema.air_extra.appendAssumeCapacity(@intFromEnum(task_r));
+    sema.air_extra.appendAssumeCapacity(@intFromEnum(child_r));
+    sema.air_extra.appendAssumeCapacity(@intFromEnum(null_r));
+    return lw.appendInstIndex(.{ .tag = .call, .data = .{ .pl_op = .{
+        .operand = callee, .payload = call_pay,
+    } } });
+}
+
+/// compositor z_call 解码产物（owned；合成期只读，F12 安全）。
+const CompZCall = struct {
+    marker: Air.Inst.Index,
+    callee: Air.Inst.Ref,
+    users_owned: std.ArrayListUnmanaged(Air.Inst.Ref),
+    ptypes_owned: std.ArrayListUnmanaged(InternPool.Index),
+    child_ty: Type,
+};
+
+/// compositor 合成上下文（flat 序列＋原生 outer-join；cond_br 系 genBody-noreturn，
+/// join 恒在外层 block 之后，br 恒指直接外层——上游 if 同形纪律）。
+const CompCtx = struct {
+    pt: Zcu.PerThread,
+    sema: *Sema,
+    lw: *LowerWriter,
+    nk: u32,
+    zcs: []const CompZCall,
+    casted: Air.Inst.Index,
+    task_slot: Air.Inst.Index,
+    base: Air.Inst.Ref,
+    pc_ptr: Air.Inst.Ref,
+    yielded: Air.Inst.Ref,
+    u32_r: Air.Inst.Ref,
+    usize_r: Air.Inst.Ref,
+    null_opt: Air.Inst.Ref,
+    anyopaque_ptr_r: Air.Inst.Ref,
+    u32_ptr_r: Air.Inst.Ref,
+    zero_u32: Air.Inst.Ref,
+
+    /// 单段：setup（可选）＋子帧指针＋task 装载＋首调／重调＋yield 分支。
+    /// yield 分支＝原生 if 同形：cond 在 outer 块体内（body=[cond]），then＝
+    /// store pc＋ret.yielded（noreturn），else＝br outer（join，同层语义，F3 纪律）。
+    fn seg(c: *CompCtx, i: u32, do_setup: bool, body: *std.ArrayListUnmanaged(Air.Inst.Index)) Zcu.SemaError!void {
+        const z = c.zcs[i];
+        const gpa = c.pt.zcu.gpa;
+        const child_slot: u32 = 2 + i;
+        const child_ptr_r = Air.internedToRef((try c.pt.singleMutPtrType(z.child_ty)).toIntern());
+        const ctp = try c.lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+            .ty = child_ptr_r,
+            .payload = try c.sema.addExtra(Air.StructField{ .struct_operand = c.casted.toRef(), .field_index = child_slot }),
+        } } });
+        try body.append(gpa, ctp);
+        if (do_setup) {
+            const cpp = try c.lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                .ty = c.u32_ptr_r,
+                .payload = try c.sema.addExtra(Air.StructField{ .struct_operand = ctp.toRef(), .field_index = 0 }),
+            } } });
+            try body.append(gpa, cpp);
+            const zs = try c.lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+                .lhs = cpp.toRef(), .rhs = c.zero_u32,
+            } } });
+            try body.append(gpa, zs);
+            for (z.users_owned.items, 0..) |u, j| {
+                const pj = Type.fromInterned(z.ptypes_owned.items[j]);
+                const pp = try c.lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                    .ty = Air.internedToRef((try c.pt.singleMutPtrType(pj)).toIntern()),
+                    .payload = try c.sema.addExtra(Air.StructField{ .struct_operand = ctp.toRef(), .field_index = @intCast(1 + j) }),
+                } } });
+                try body.append(gpa, pp);
+                const pst = try c.lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+                    .lhs = pp.toRef(), .rhs = u,
+                } } });
+                try body.append(gpa, pst);
+            }
+        }
+        const cany = try c.lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
+            .ty = c.anyopaque_ptr_r, .operand = ctp.toRef(),
+        } } });
+        try body.append(gpa, cany);
+        const tld = try c.lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
+            .ty = c.anyopaque_ptr_r, .operand = c.task_slot.toRef(),
+        } } });
+        try body.append(gpa, tld);
+        const call = try compChildCall(c.pt, c.sema, c.lw, z.callee, z.users_owned.items, tld.toRef(), cany.toRef(), c.null_opt);
+        try body.append(gpa, call);
+        // 原生 if（outer＋cond 独占一体；else br join＝outer 后继续）。
+        const ob = try c.lw.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
+            .ty = .void_type, .payload = 0,
+        } } });
+        const cmp = try c.lw.appendInstIndex(.{ .tag = .cmp_eq, .data = .{ .bin_op = .{
+            .lhs = call.toRef(), .rhs = c.yielded,
+        } } });
+        try body.append(gpa, cmp);
+        // 挂起恢复点＝本 z_call 的 resume 块（label i+1；drive_0 与 resume_i 同标同语义）。
+        const marker = try c.lw.appendZBlockAddr(i + 1, c.usize_r);
+        const sub = try c.lw.appendInstIndex(.{ .tag = .sub, .data = .{ .bin_op = .{
+            .lhs = marker.toRef(), .rhs = c.base,
+        } } });
+        const trunc = try c.lw.appendInstIndex(.{ .tag = .trunc, .data = .{ .ty_op = .{
+            .ty = c.u32_r, .operand = sub.toRef(),
+        } } });
+        const st = try c.lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+            .lhs = c.pc_ptr, .rhs = trunc.toRef(),
+        } } });
+        const ret = try c.lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = c.yielded } });
+        const ebr = try c.lw.appendInstIndex(.{ .tag = .br, .data = .{ .br = .{
+            .block_inst = ob, .operand = .void_value,
+        } } });
+        const cond = try c.lw.appendCondBr(cmp.toRef(), &.{ marker, sub, trunc, st, ret }, &.{ebr});
+        {
+            const ob_pay = try c.sema.addExtra(Air.Block{ .body_len = 1 });
+            try c.sema.air_extra.ensureUnusedCapacity(gpa, 1);
+            c.sema.air_extra.appendSliceAssumeCapacity(@ptrCast(&[_]Air.Inst.Index{cond}));
+            c.sema.air_instructions.items(.data)[@intFromEnum(ob)].ty_pl.payload = ob_pay;
+        }
+        try body.append(gpa, ob);
+    }
+
+    /// 后链：本段＋后续段恒 setup（纯转发链；每段自理原生 if 分支）。
+    fn chain(c: *CompCtx, i: u32, do_setup: bool, body: *std.ArrayListUnmanaged(Air.Inst.Index)) Zcu.SemaError!void {
+        try c.seg(i, do_setup, body);
+        if (i + 1 < c.nk) try c.chain(i + 1, true, body);
+    }
+};
+
+/// L2d-minimal：纯转发 compositor 展开。体形 = [3 隐藏 args, dbg 透传, z_call×K, ret]；
+/// comp R 与 callee R 恒 void；用户 params／普通代码／普通调用／多段留后增量。
+/// 每 z_call 双 block（drive＝子帧重置＋参 store＋首调／resume＝重调，id 2i／2i+1）；
+/// done 经 br 链到下一 drive，末 final ret.done。dispatch／地址差与 leaf 同机。
+/// 成功 true；形状不合 false（调用方跳过，marker 残留保基线）。
+fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.SemaError!bool {
+    const zcu = pt.zcu;
+    const gpa = zcu.gpa;
+    const ip = &zcu.intern_pool;
+    const func = zcu.funcInfo(func_index);
+
+    // comp 用户返回 R（恒 void；非 void 留后增量）。
+    const r_ty: Type = blk: {
+        zcu.comp.mutex.lock();
+        defer zcu.comp.mutex.unlock();
+        if (zcu.z_fn_user_ret_types.get(func_index)) |r| break :blk .fromInterned(r);
+        if (zcu.z_fn_user_ret_types.get(@enumFromInt(@intFromEnum(func.owner_nav)))) |r| break :blk .fromInterned(r);
+        if (func.generic_owner != .none) {
+            const go_nav = zcu.funcInfo(func.generic_owner).owner_nav;
+            if (zcu.z_fn_user_ret_types.get(@enumFromInt(@intFromEnum(go_nav)))) |r| break :blk .fromInterned(r);
+        }
+        return false;
+    };
+    if (r_ty.toIntern() != .void_type) return false;
+
+    // 主 body 解码。
+    const main_idx = sema.air_extra.items[@intFromEnum(Air.ExtraIndex.main_block)];
+    const main_len: u32 = sema.air_extra.items[main_idx];
+    const main_body: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[main_idx + 1 ..][0..main_len]);
+    var orig_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer orig_body.deinit(gpa);
+    try orig_body.appendSlice(gpa, main_body);
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    // user params 收集（同 leaf；minimal 要求零用户 param）。
+    var n_args: u32 = 0;
+    for (orig_body.items) |inst| {
+        if (tags[@intFromEnum(inst)] == .arg) n_args += 1;
+    }
+    if (n_args < z_hidden_param_count) return false;
+    const n_users: u32 = n_args - z_hidden_param_count;
+    if (n_users != 0) return false;
+    var task_arg: Air.Inst.Index = undefined;
+    var frame_arg: Air.Inst.Index = undefined;
+    {
+        var seen: u32 = 0;
+        for (orig_body.items) |inst| {
+            if (tags[@intFromEnum(inst)] != .arg) continue;
+            seen += 1;
+            if (seen == n_users + 1) task_arg = inst else if (seen == n_users + 2) frame_arg = inst;
+        }
+    }
+    const frame_ref = frame_arg.toRef();
+    const task_ref = task_arg.toRef();
+
+    // 体形门：仅 arg／dbg／z_call／ret；ret 唯一且居尾；z_call ≥ 1。
+    var top_kept: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer top_kept.deinit(gpa);
+    var zcalls: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer zcalls.deinit(gpa);
+    var ret_count: u32 = 0;
+    for (orig_body.items, 0..) |inst, k| {
+        switch (tags[@intFromEnum(inst)]) {
+            .arg, .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index => try top_kept.append(gpa, inst),
+            .@"z_call" => try zcalls.append(gpa, inst),
+            .ret, .ret_safe => {
+                if (k != orig_body.items.len - 1) return false;
+                if (datas[@intFromEnum(inst)].un_op != .void_value) return false;
+                ret_count += 1;
+            },
+            else => return false,
+        }
+    }
+    if (ret_count != 1 or zcalls.items.len == 0) return false;
+    const nk: u32 = @intCast(zcalls.items.len);
+
+    // 类型准备。
+    const u32_ty = Type.fromInterned(.u32_type);
+    const usize_ty = Type.fromInterned(.usize_type);
+    const u32_ref = Air.internedToRef(u32_ty.toIntern());
+    const usize_ref = Air.internedToRef(usize_ty.toIntern());
+    const noreturn_ty = Type.fromInterned(.noreturn_type);
+    const noreturn_ref = Air.internedToRef(noreturn_ty.toIntern());
+    const void_ref = Air.internedToRef(.void_type);
+    _ = void_ref;
+    const anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type });
+    const anyopaque_ptr_ref = Air.internedToRef(anyopaque_ptr_ty.toIntern());
+    const anyopaque_ptr_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(anyopaque_ptr_ty)).toIntern());
+    const u32_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(u32_ty)).toIntern());
+    const opt_anyopaque_null_ref = Air.internedToRef((try pt.nullValue(try pt.optionalType(anyopaque_ptr_ty.toIntern()))).toIntern());
+    const zero_u32 = Air.internedToRef((try pt.intValue(u32_ty, 0)).toIntern());
+    const actor_ty: Type = blk: {
+        zcu.comp.mutex.lock();
+        defer zcu.comp.mutex.unlock();
+        if (zcu.z_actor_ret_ty == .none) return false;
+        break :blk Type.fromInterned(zcu.z_actor_ret_ty);
+    };
+    const yielded_ref = Air.internedToRef((try pt.enumValueFieldIndex(actor_ty, 0)).toIntern());
+    const done_ref = Air.internedToRef((try pt.enumValueFieldIndex(actor_ty, 1)).toIntern());
+    var lw = LowerWriter{ .sema = sema };
+
+    // 逐 z_call 解码（decode 期只读；用户实参拷 owned，F12）。
+    const ZC = CompZCall;
+    var zcs: std.ArrayListUnmanaged(ZC) = .empty;
+    defer {
+        for (zcs.items) |*z| {
+            z.users_owned.deinit(gpa);
+            z.ptypes_owned.deinit(gpa);
+        }
+        zcs.deinit(gpa);
+    }
+    for (zcalls.items) |marker| {
+        const m_pay = datas[@intFromEnum(marker)].ty_pl.payload;
+        if (datas[@intFromEnum(marker)].ty_pl.ty.toType().toIntern() != .void_type) return false;
+        const inner_idx: Air.Inst.Index = @enumFromInt(sema.air_extra.items[m_pay + 1]);
+        if (tags[@intFromEnum(inner_idx)] != .call) return false;
+        const ic_pl_op = datas[@intFromEnum(inner_idx)].pl_op;
+        const ic_pay = ic_pl_op.payload;
+        const nargs: usize = @intCast(sema.air_extra.items[ic_pay]);
+        if (nargs < @as(usize, z_hidden_param_count)) return false;
+        const ic_args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[ic_pay + 1 ..][0..nargs]);
+        var users_owned: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
+        errdefer users_owned.deinit(gpa);
+        try users_owned.appendSlice(gpa, ic_args[0 .. nargs - @as(usize, z_hidden_param_count)]);
+        const callee_ref = ic_pl_op.operand;
+        const callee_val = (sema.resolveValue(callee_ref) catch return false) orelse return false;
+        // callee 形参核对（禁 comptime param；运行时用户参数计数须对齐，防槽错位）。
+        const fi = callee_val.toIntern();
+        if (ip.indexToKey(fi) != .func) return false;
+        const fty = Type.fromInterned(ip.indexToKey(fi).func.ty);
+        const finfo = zcu.typeToFunc(fty) orelse return false;
+        if (finfo.comptime_bits != 0) return false;
+        if (finfo.param_types.len < z_hidden_param_count) return false;
+        if (users_owned.items.len != finfo.param_types.len - @as(usize, z_hidden_param_count)) return false;
+        // 形参类型拷 owned（ensure 可致 InternPool 重分配，借切片悬空，F12 同理）。
+        var ptypes_owned: std.ArrayListUnmanaged(InternPool.Index) = .empty;
+        errdefer ptypes_owned.deinit(gpa);
+        for (0..users_owned.items.len) |j| try ptypes_owned.append(gpa, finfo.param_types.get(ip)[j]);
+        // callee 进 codegen（幂等；cycle 即跳过，F7 复用）。
+        {
+            zcu.comp.mutex.lock();
+            defer zcu.comp.mutex.unlock();
+            if (zcu.z_expand_active.contains(fi)) return false;
+            zcu.z_expand_active.put(gpa, fi, {}) catch return false;
+            zcu.comp.mutex.unlock();
+            defer zcu.comp.mutex.lock();
+            pt.ensureFuncBodyUpToDate(fi) catch return false;
+            _ = zcu.z_expand_active.swapRemove(fi);
+        }
+        const child_ty = blk: {
+            zcu.comp.mutex.lock();
+            defer zcu.comp.mutex.unlock();
+            const on = ip.indexToKey(fi).func.owner_nav;
+            if (zcu.frame_ty_of.get(fi)) |ft| break :blk Type.fromInterned(ft);
+            if (zcu.frame_ty_of.get(@enumFromInt(@intFromEnum(on)))) |ft| break :blk Type.fromInterned(ft);
+            return false;
+        };
+        try zcs.append(gpa, .{ .marker = marker, .callee = callee_ref, .users_owned = users_owned, .ptypes_owned = ptypes_owned, .child_ty = child_ty });
+    }
+
+    // void marker 用点改写（void 上下文恒合法；异形即跳过保基线）。
+    {
+        var walker = RefWalker{ .sema = sema };
+        for (zcs.items) |z| {
+            var i: u32 = 0;
+            const flat_len: u32 = @intCast(sema.air_instructions.len);
+            while (i < flat_len) : (i += 1) {
+                const user: Air.Inst.Index = @enumFromInt(i);
+                if (user == z.marker) continue;
+                const r = try walker.visit(user, .{ .replace = .{ .old = z.marker, .new = .void_value } });
+                if (!r.ok) return false;
+            }
+        }
+    }
+
+    // frame 类型：tuple {pc: u32, task: *anyopaque, children...}＋登记。
+    const frame_ty: Type = blk: {
+        var ftypes: std.ArrayListUnmanaged(InternPool.Index) = .empty;
+        defer ftypes.deinit(gpa);
+        var fvals: std.ArrayListUnmanaged(InternPool.Index) = .empty;
+        defer fvals.deinit(gpa);
+        try ftypes.appendSlice(gpa, &.{ .u32_type, anyopaque_ptr_ty.toIntern() });
+        try fvals.appendSlice(gpa, &.{ .none, .none });
+        for (zcs.items) |z| {
+            try ftypes.append(gpa, z.child_ty.toIntern());
+            try fvals.append(gpa, .none);
+        }
+        break :blk .fromInterned(try ip.getTupleType(gpa, pt.tid, .{ .types = ftypes.items, .values = fvals.items }));
+    };
+    const frame_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(frame_ty)).toIntern());
+    {
+        zcu.comp.mutex.lock();
+        defer zcu.comp.mutex.unlock();
+        zcu.frame_ty_of.put(gpa, func_index, frame_ty.toIntern()) catch {};
+        const on = ip.indexToKey(func_index).func.owner_nav;
+        zcu.frame_ty_of.put(gpa, @enumFromInt(@intFromEnum(on)), frame_ty.toIntern()) catch {};
+    }
+
+    // prologue（主 body，支配全块）：casted＋pc_ptr＋base＋task 槽位。
+    // task 经帧槽中转（entry 存、块内载；.arg 不可被 indirectbr 目标块直引，leaf 同例）。
+    const casted_idx = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
+        .ty = frame_ptr_ref, .operand = frame_ref,
+    } } });
+    const pc_ptr_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+        .ty = u32_ptr_ref,
+        .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = 0 }),
+    } } });
+    const task_slot_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+        .ty = anyopaque_ptr_ptr_ref,
+        .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = 1 }),
+    } } });
+    const base_idx = try lw.appendZBlockAddr(0, usize_ref);
+    const base = base_idx.toRef();
+    const pc_ptr = pc_ptr_idx.toRef();
+
+    // entry 块（首 block，fallthrough 可达；task 入帧槽＋dispatch）。
+    // dispatch ids = 0..nk（drive0＋resume_i）；entry anchor 复用既有 label 0（值未用，
+    // leaf 同纪律——airZBlockAddr 需 label 已预建，id 恒须命中表）。
+    var ids: std.ArrayListUnmanaged(u32) = .empty;
+    defer ids.deinit(gpa);
+    for (0..nk + 1) |id| try ids.append(gpa, @intCast(id));
+    const entry_store_idx = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+        .lhs = task_slot_idx.toRef(), .rhs = task_ref,
+    } } });
+    const epc_idx = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
+        .ty = u32_ref, .operand = pc_ptr,
+    } } });
+    const epc_wide_idx = try lw.appendInstIndex(.{ .tag = .intcast, .data = .{ .ty_op = .{
+        .ty = usize_ref, .operand = epc_idx.toRef(),
+    } } });
+    const etarget_idx = try lw.appendInstIndex(.{ .tag = .add, .data = .{ .bin_op = .{
+        .lhs = base, .rhs = epc_wide_idx.toRef(),
+    } } });
+    const edisp_idx = try lw.appendZIndirectBr(etarget_idx.toRef(), ids.items);
+    var entry_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer entry_body.deinit(gpa);
+    try entry_body.append(gpa, try lw.appendZBlockAddr(0, usize_ref));
+    try entry_body.appendSlice(gpa, &.{ entry_store_idx, epc_idx, epc_wide_idx, etarget_idx, edisp_idx });
+    const entry_blk = try lw.appendBlock(entry_body.items, noreturn_ref);
+
+    // drive_0（label 0；首入唯一）＋ resume_i（label i+1；重调＋后链，全新索引）。
+    var ctx = CompCtx{
+        .pt = pt, .sema = sema, .lw = &lw,
+        .nk = nk, .zcs = zcs.items,
+        .casted = casted_idx, .task_slot = task_slot_idx,
+        .base = base, .pc_ptr = pc_ptr, .yielded = yielded_ref,
+        .u32_r = u32_ref, .usize_r = usize_ref, .null_opt = opt_anyopaque_null_ref,
+        .anyopaque_ptr_r = anyopaque_ptr_ref, .u32_ptr_r = u32_ptr_ref, .zero_u32 = zero_u32,
+    };
+    var fwd: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer fwd.deinit(gpa);
+    {
+        var db0: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        defer db0.deinit(gpa);
+        try db0.append(gpa, try lw.appendZBlockAddr(0, usize_ref));
+        try ctx.chain(0, true, &db0);
+        try db0.append(gpa, try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = done_ref } }));
+        try fwd.append(gpa, try lw.appendBlock(db0.items, noreturn_ref));
+    }
+    for (1..nk + 1) |li| {
+        const i: u32 = @intCast(li - 1);
+        const lid: u32 = @intCast(li);
+        var rb: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        defer rb.deinit(gpa);
+        try rb.append(gpa, try lw.appendZBlockAddr(lid, usize_ref));
+        try ctx.chain(i, false, &rb);
+        try rb.append(gpa, try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = done_ref } }));
+        try fwd.append(gpa, try lw.appendBlock(rb.items, noreturn_ref));
+    }
+
+    // 主 body 重建：透传＋prologue＋entry＋正序 blocks。
+    var new_main: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer new_main.deinit(gpa);
+    try new_main.appendSlice(gpa, top_kept.items);
+    try new_main.appendSlice(gpa, &.{ casted_idx, pc_ptr_idx, task_slot_idx, base_idx });
+    try new_main.append(gpa, entry_blk);
+    try new_main.appendSlice(gpa, fwd.items);
+    try lw.setMainBody(new_main.items);
+    for (zcs.items) |z| clobberMarker(sema, z.marker);
+    log.debug("comp {} lowered: {} zcalls", .{ func_index, nk });
     return true;
 }
 

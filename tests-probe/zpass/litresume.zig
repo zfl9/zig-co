@@ -1,5 +1,6 @@
-// 期望：Sema 通过 → TODO (LLVM): z_call marker reached codegen (z_lower NYI)
-// 路径：@resume/@cancel 匿名 struct 字面量直传（z_resume_arg_ty 作 rl）。
+// 期望：链接成功，RUN=0（compositor＋字面量 resume/cancel 全链）。
+// 路径：@resume/@cancel 匿名 struct 字面量直传（z_resume_arg_ty 作 rl）；main spawn comp，
+// resume 驱动 comp z_call → leaf，cancel 同链；fd 经 z_call 无参透传（comp 无参转发）。
 const std = @import("std");
 
 pub const ztask_meta = struct {

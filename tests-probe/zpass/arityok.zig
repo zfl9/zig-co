@@ -1,4 +1,4 @@
-// 期望：Sema 通过（arity 正确）→ TODO (LLVM)（compositor 非 leaf，L2a 只展 leaf，正确跳过）。
+// 期望：链接成功，RUN=0（compositor 纯转发最小环：drive→leaf yield→resume 链→done）。
 const std = @import("std");
 
 z_fn leaf(a: u32) void {
