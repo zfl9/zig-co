@@ -104,7 +104,9 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         break :blk null;
     };
     const r_ty = user_ret orelse return false;
-    if (r_ty != .void_type) return false;
+    // 非 void R（P0/L2b）：放开 void-only 门。leaf 终结时须把用户 return 值
+    // store 到 caller 提供的 result 指针（result_arg，?*anyopaque）后 ret.done；
+    // 若 R 非 void 但无 result 实参（shape 异常），chunk 构建处会拒绝。
 
     // user params = 主 body 前导 .arg（尾部 3 个恒为 task/frame/result）。
     // （收集下移 orig_body 解码后，此处仅占位。）
@@ -112,6 +114,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     defer user_args.deinit(gpa);
     var task_arg: Air.Inst.Index = undefined;
     var frame_arg: Air.Inst.Index = undefined;
+    var result_arg: Air.Inst.Index = undefined; // 非 void R 时终结 store 目标（?*anyopaque）
     // L1b spill 计划（跨块检查产出，frame 布局＋构建期消费）。
     const SpillEdge = struct { def: Air.Inst.Index, user: Air.Inst.Index, uchunk: u32 };
     var spill_edges: std.ArrayListUnmanaged(SpillEdge) = .empty;
@@ -146,7 +149,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         for (orig_body.items) |inst| {
             if (tags[@intFromEnum(inst)] != .arg) continue;
             seen += 1;
-            if (seen <= n_users) try user_args.append(gpa, inst) else if (seen == n_users + 1) task_arg = inst else if (seen == n_users + 2) frame_arg = inst;
+            if (seen <= n_users) try user_args.append(gpa, inst) else if (seen == n_users + 1) task_arg = inst else if (seen == n_users + 2) frame_arg = inst else if (seen == n_users + 3) result_arg = inst;
         }
     }
     const frame_ref = frame_arg.toRef();
@@ -189,6 +192,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     const u32_ref = Air.internedToRef(u32_ty.toIntern());
     const usize_ref = Air.internedToRef(usize_ty.toIntern());
     const noreturn_ref = Air.internedToRef(noreturn_ty.toIntern());
+    const anyopaque_ptr_ref = Air.internedToRef((try pt.ptrType(.{ .child = .anyopaque_type })).toIntern());
     const actor_ty: Type = blk: {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
@@ -350,6 +354,22 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             }
         }
     }
+    // 非 void R：result 指针预合成（主 body 顶层；chunk 不可直接引用 .arg，
+    // 否则 Liveness 视 arg 主 body 用后即死，chunk 用 = dead reuse）。
+    // unwrap result_arg(?*anyopaque) → *anyopaque → bitcast *R。
+    var result_ptr_ref: ?Air.Inst.Ref = null;
+    var result_ptr_insts: [2]Air.Inst.Index = undefined;
+    if (r_ty != .void_type) {
+        const opt_any = try lw.appendInstIndex(.{ .tag = .optional_payload, .data = .{ .ty_op = .{
+            .ty = anyopaque_ptr_ref, .operand = result_arg.toRef(),
+        } } });
+        const res_cast = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
+            .ty = Air.internedToRef((try pt.singleMutPtrType(Type.fromInterned(r_ty))).toIntern()),
+            .operand = opt_any.toRef(),
+        } } });
+        result_ptr_ref = res_cast.toRef();
+        result_ptr_insts = .{ opt_any, res_cast };
+    }
     const pc_idx = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
         .ty = u32_ref, .operand = pc_ptr_idx.toRef(),
     } } });
@@ -460,8 +480,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 }
             },
             .ret_safe, .ret => {
-                // 终结 chunk：L1b loads 头插（仅 chunk0 直终结时；否则起始已插）＋锚点 marker（未用，Liveness 跳过）＋ ret.done。
-                // 锚点唯一作用：标识 z-region（Verify ret 检查放宽，见 Verify.zig）。
+                // 终结 chunk：L1b loads 头插（仅 chunk0 直终结时；否则起始已插）＋锚点 marker（未用，Liveness 跳过）＋
+                // （非 void R）result store ＋ ret.done。锚点唯一作用：标识 z-region（Verify ret 检查放宽，见 Verify.zig）。
                 spill_head.clearRetainingCapacity();
                 if (next_id == 0) {
                     for (spill_defs.items) |d| {
@@ -471,6 +491,16 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                     try chunk.insertSlice(gpa, 0, spill_head.items);
                 }
                 try chunk.insert(gpa, 0, try lw.appendZBlockAddr(next_id, usize_ref));
+                // 非 void R：先存用户 return 值到 result 指针再 ret.done。
+                // result 指针已在主 body 预合成（unwrap→bitcast *R，见上），
+                // chunk 只 store（不得引用 .arg，Liveness dead reuse）。
+                if (result_ptr_ref) |rp| {
+                    const ret_val_ref = sema.air_instructions.items(.data)[@intFromEnum(inst)].un_op;
+                    const res_store = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+                        .lhs = rp, .rhs = ret_val_ref,
+                    } } });
+                    try chunk.append(gpa, res_store);
+                }
                 try chunk.append(gpa, try lw.appendInstIndex(.{
                     .tag = .ret,
                     .data = .{ .un_op = done_ref },
@@ -505,6 +535,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     try new_main.appendSlice(gpa, top_kept.items);
     try new_main.appendSlice(gpa, &.{ casted_idx, pc_ptr_idx, base_idx });
     try new_main.appendSlice(gpa, param_loads.items);
+    if (result_ptr_ref != null) try new_main.appendSlice(gpa, &result_ptr_insts);
     try new_main.append(gpa, entry_blk);
     try new_main.appendSlice(gpa, block_ids.items);
     try lw.setMainBody(new_main.items);
@@ -982,12 +1013,22 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
         try exp_a.appendSlice(gpa, &.{ fp_idx, st_idx });
     }
     // result 槽：void R 传 typed null（callee 忽略）；非 void（L2b 就绪）取 state.done payload。
+    // 实参类型必须与 callee 形参（?*anyopaque）一致：*R → bitcast *anyopaque → wrap_optional。
     const res_ref: Air.Inst.Ref = if (R.toIntern() == .void_type) opt_anyopaque_null_ref else blk: {
         const rp_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr_index_3, .data = .{ .ty_op = .{
             .ty = r_ptr_ref, .operand = state_p_idx.toRef(),
         } } });
         try exp_a.append(gpa, rp_idx);
-        break :blk rp_idx.toRef();
+        const cast_any = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
+            .ty = anyopaque_ptr_ref, .operand = rp_idx.toRef(),
+        } } });
+        try exp_a.append(gpa, cast_any);
+        const wrap_opt = try lw.appendInstIndex(.{ .tag = .wrap_optional, .data = .{ .ty_op = .{
+            .ty = Air.internedToRef((try pt.optionalType(anyopaque_ptr_ty.toIntern())).toIntern()),
+            .operand = cast_any.toRef(),
+        } } });
+        try exp_a.append(gpa, wrap_opt);
+        break :blk wrap_opt.toRef();
     };
     // 隐藏槽回填（按索引写；extra 重分配不影响索引）。
     {

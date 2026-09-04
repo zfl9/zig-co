@@ -97,3 +97,19 @@ git pull  # 分支 z-pass
   - genspawn=泛型实例 Sema 未记 R（`z_fn_user_ret_types` 实例/模板双 miss →
     leaf 门跳过；L2b 修：实例路径补记或 marker-R 回退；comptime 实参映射同样待验）。
   - 19 探针基线：11 拒绝✓／5 链接✓（l2a 三件 RUN=0＋genrule/taskanno）／3 TODO 跳过（理由已写进各文件头）。
+
+- **L2b-P0a（2026-09-04 晚）**：非 void R leaf 首通（l2b-r-done RUN=0）。
+  - `lowerLeaf`：放开 void-only 门；收集 result_arg（第3隐藏参数）；ret 终结前
+    unwrap(?*anyopaque)→bitcast(*R)→store(用户 return 值)→ret.done。
+  - result 指针预合成必须在**主 body 顶层**（chunk 不可直接引用 .arg：Liveness 视
+    arg 主 body 用后即死）。教训：最初内联在 chunk 内 → `dead operand reused`。
+  - **Liveness z_depth 修复（真 bug）**：z-region 块（体含 z_blockaddr）的 ret 触发
+    analyzeFuncEnd 清空 live_set——多 chunk 顺序排列时前一 chunk 的 ret 误杀后一
+    chunk 需要的主 body def（%17 dead-reuse 案）。修：main pass 加 z_depth，
+    z 块内 ret 豁免清空，函数级终结清空移至 analyze(main_body) 后。Verify 侧
+    已有对称 z_depth（178 行 ret 放宽）。顺手清 `z-tmp leak` 残留 instrument。
+  - expandSpawnOne：非 void R 实参链 `*R→bitcast→*anyopaque→wrap_optional`（实参
+    AIR 类型必须匹配 callee 形参 `?*anyopaque`，LLVM airCall 按实参自身类型 lower）。
+  - custommeta 越过错点：`z_call marker TODO` → `z_resume marker TODO`（L2c 边界）。
+  - 21/21 基线：5 运行时 RUN=0＋拒绝 11＋genrule/taskanno＋3 TODO（litresume/genspawn/
+    arityok）＋custommeta 卡 resume。

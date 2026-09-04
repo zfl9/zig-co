@@ -110,6 +110,12 @@ fn LivenessPassData(comptime pass: LivenessPass) type {
             /// Every `block` and `loop` currently under analysis.
             block_scopes: std.AutoHashMapUnmanaged(Air.Inst.Index, BlockScope) = .empty,
 
+            /// z-pass：z-region 嵌套深度（当前反向分析正在处理的块体含 z_blockaddr）。
+            /// 其内 ret 非函数终结（sibling chunk 经 indirectbr 可达），analyzeFuncEnd
+            /// 不得清空 live_set（否则前一 chunk 的 ret 误杀后一 chunk 的值，
+            /// %17 dead-reuse 案）。Sema 从不发射 z_blockaddr，正常代码恒 0。
+            z_depth: u32 = 0,
+
             /// The set of instructions currently alive in the current control
             /// flow branch.
             live_set: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
@@ -175,10 +181,8 @@ pub fn analyze(zcu: *Zcu, air: Air, intern_pool: *InternPool) Allocator.Error!Li
         data.old_extra = a.extra;
         a.extra = .{};
         try analyzeBody(&a, .main_analysis, &data, main_body);
-        // z-tmp: leak reporting (L2a investigation).
-        if (data.live_set.count() != 0) {
-            std.debug.print("z-tmp leak: {f}\n", .{fmtInstSet(&data.live_set)});
-        }
+        // z-pass：z 函数体尾是 chunk ret（豁免清空），此处补函数级终结清空。
+        data.live_set.clearRetainingCapacity();
         assert(data.live_set.count() == 0);
     }
 
@@ -1412,7 +1416,10 @@ fn analyzeFuncEnd(
         },
 
         .main_analysis => {
-            data.live_set.clearRetainingCapacity();
+            // z-pass：z-region 块内 ret 非函数终结（sibling 经 indirectbr 可达），
+            // 清空会误杀后续 chunk 需要的值（前一 chunk 的 ret 清掉后一块 def 的
+            // 活跃性，%17 dead-reuse 案）；函数真终结（最外层）才清空。
+            if (data.z_depth == 0) data.live_set.clearRetainingCapacity();
         },
     }
 
@@ -1548,6 +1555,11 @@ fn analyzeInstBlock(
                 log.debug("[{}] %{f}: popped block scope", .{ pass, inst });
                 var scope = data.block_scopes.fetchRemove(inst).?.value;
                 scope.live_set.deinit(gpa);
+            }
+
+            if (is_z) data.z_depth += 1;
+            defer {
+                if (is_z) data.z_depth -= 1;
             }
 
             log.debug("[{}] %{f}: pushed new block scope", .{ pass, inst });

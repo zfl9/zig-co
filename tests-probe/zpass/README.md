@@ -3,10 +3,12 @@
 > 约定：`work/tmp/` 是草稿纸（GC＋gitignore），可同步的探针一律放这里。
 > 每个文件头注释写期望结果。`TODO (LLVM)` = Sema 通过、待 z_lower 展开。
 
+## L2a/L2b 运行时闭环（链接成功＋RUN=0）
+- l2a-spawn0 / l2a-spawn-yielded / l2a-spawn-ifcond / l2a-spawn-param（void R）
+- l2b-r-done（非 void R；首调 yield，done 路径待 L2c resume 触发）
 ## 通过 Sema（待 pass 展开）
-- litresume / genspawn / taskanno / custommeta / arityok
-## L2a 运行时闭环（链接成功＋RUN=0）
-- l2a-spawn0 / l2a-spawn-yielded / l2a-spawn-ifcond / l2a-spawn-param
+- litresume（L2c resume） / genspawn（泛型实例 R 登记） / taskanno
+- arityok（compositor，L2c/d） / custommeta（非 void R，已过 spawn，卡 z_resume）
 ## 拒绝（消息即断言）
 - mix / empty / plaincall / fnptr / fnptr2 / ct2 / ext / inl / arity / arity2
 ## 上游行为锚点
