@@ -905,16 +905,30 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
     var zcalls: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer zcalls.deinit(gpa);
     var ret_count: u32 = 0;
+    // 尾代码：最后 z_call 之后、ret 之前的直连指令（无控制/无标记），只进链尾。
+    var tail_code: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer tail_code.deinit(gpa);
+    var in_tail = false;
+    var zc_count: u32 = 0;
     for (orig_body.items, 0..) |inst, k| {
         switch (tags[@intFromEnum(inst)]) {
             .arg, .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index => try top_kept.append(gpa, inst),
-            .@"z_call" => try zcalls.append(gpa, inst),
+            .@"z_call" => {
+                try zcalls.append(gpa, inst);
+                zc_count += 1;
+                in_tail = false;
+            },
             .ret, .ret_safe => {
                 if (k != orig_body.items.len - 1) return false;
                 if (datas[@intFromEnum(inst)].un_op != .void_value) return false;
                 ret_count += 1;
             },
-            else => return false,
+            else => {
+                // z_call 之间或尾部的直连代码：在最后一个 z_call 之前则拒绝（留后刀），
+                // 之后（尾）收进 tail_code（链完成时执行一次）。
+                if (zc_count == 0 or zc_count < zcalls.items.len) return false;
+                try tail_code.append(gpa, inst);
+            },
         }
     }
     if (ret_count != 1 or zcalls.items.len == 0) return false;
@@ -1140,6 +1154,7 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
     const entry_blk = try lw.appendBlock(entry_body.items, noreturn_ref);
 
     // drive_0（label 0；首入唯一）＋ resume_i（label i+1；重调＋后链，全新索引）。
+    // 尾代码按链复制（原 inst 不进主 body；每条链独立 new index，防单归属双杀）。
     var ctx = CompCtx{
         .pt = pt, .sema = sema, .lw = &lw,
         .nk = nk, .n_users = n_users, .zcs = zcs.items,
@@ -1148,6 +1163,22 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         .u32_r = u32_ref, .usize_r = usize_ref, .null_opt = opt_anyopaque_null_ref,
         .anyopaque_ptr_r = anyopaque_ptr_ref, .u32_ptr_r = u32_ptr_ref, .zero_u32 = zero_u32,
     };
+    const TailClone = struct {
+        fn appendAll(
+            lw2: *LowerWriter,
+            sema2: *Sema,
+            tail: []const Air.Inst.Index,
+            out: *std.ArrayListUnmanaged(Air.Inst.Index),
+        ) Zcu.SemaError!void {
+            const tags2 = sema2.air_instructions.items(.tag);
+            const datas2 = sema2.air_instructions.items(.data);
+            for (tail) |ti| {
+                const t = tags2[@intFromEnum(ti)];
+                const d = datas2[@intFromEnum(ti)];
+                try out.append(lw2.sema.gpa, try lw2.appendInstIndex(.{ .tag = t, .data = d }));
+            }
+        }
+    };
     var fwd: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer fwd.deinit(gpa);
     {
@@ -1155,6 +1186,7 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         defer db0.deinit(gpa);
         try db0.append(gpa, try lw.appendZBlockAddr(0, usize_ref));
         try ctx.chain(0, true, &db0);
+        try TailClone.appendAll(&lw, sema, tail_code.items, &db0);
         try db0.append(gpa, try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = done_ref } }));
         try fwd.append(gpa, try lw.appendBlock(db0.items, noreturn_ref));
     }
@@ -1165,6 +1197,7 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         defer rb.deinit(gpa);
         try rb.append(gpa, try lw.appendZBlockAddr(lid, usize_ref));
         try ctx.chain(i, false, &rb);
+        try TailClone.appendAll(&lw, sema, tail_code.items, &rb);
         try rb.append(gpa, try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = done_ref } }));
         try fwd.append(gpa, try lw.appendBlock(rb.items, noreturn_ref));
     }

@@ -57,3 +57,11 @@ main spawn comp → comp drive leaf（无参）→ leaf yield → main resume(t,
   逐级下沉/上浮全链正确，首跑 RUN=0。
 - T3c（含普通语句 g=5/6 的 comp）暴露真缺口：comp 段间普通代码（非纯转发）留后
   增量（段间代码需插入各 resume 后链，架构级；记录待办）。
+
+## T4：compositor 段尾普通代码（2026-09-05 凌晨）
+
+- 体形门放行「最后 z_call 之后、ret 前」直连代码进 tail_code（z_call 之间代码仍拒）。
+- 尾代码按链复制（TailClone.appendAll）：原 inst 不进主 body，每条链独立 new index
+  （同 index 进多 body = 单归属双杀）。链完整走完（终局）恰执行一次。
+- T3c 复绿：outer z_call inner 尾代码 g=6、inner z_call leaf 尾代码 g=5，全链正确。
+- 留后：z_call 之间代码（需段间语义/复制＋跨段依赖分析）。
