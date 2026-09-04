@@ -89,3 +89,11 @@ git pull  # 分支 z-pass
   `zirZResumeCancel:7142` 缺 `ensureUnusedCapacity`（潜伏，加一行即修）。
 - **下轮第一刀**：F13（一行 ensure）→ litresume 复绿 → 三 skip 形状归因 →
   16/16 基线更新 → 晋升 tests-probe/zpass（spawn0/0b 类）。
+- **F13 收官＋三 skip 归因（本轮已做）**：
+  - F13：一行 `ensureUnusedCapacity`（`zirZResumeCancel:7142`），litresume 复绿；
+    审计其余 3 处 AssumeCapacity 皆有 ensure。
+  - arityok=compositor（L2a leaf-only，正确跳过）；custommeta=非 void R
+    （leaf `result-store` 未实现，`lowerLeaf:106` 故意门，L2b；synthesis 侧 res 分支已就绪）；
+  - genspawn=泛型实例 Sema 未记 R（`z_fn_user_ret_types` 实例/模板双 miss →
+    leaf 门跳过；L2b 修：实例路径补记或 marker-R 回退；comptime 实参映射同样待验）。
+  - 19 探针基线：11 拒绝✓／5 链接✓（l2a 三件 RUN=0＋genrule/taskanno）／3 TODO 跳过（理由已写进各文件头）。

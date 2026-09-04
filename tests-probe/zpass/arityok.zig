@@ -1,4 +1,4 @@
-// 期望：Sema 通过（arity 正确）→ TODO (LLVM): z_call marker reached codegen。
+// 期望：Sema 通过（arity 正确）→ TODO (LLVM)（compositor 非 leaf，L2a 只展 leaf，正确跳过）。
 const std = @import("std");
 
 z_fn leaf(a: u32) void {

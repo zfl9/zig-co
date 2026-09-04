@@ -7139,6 +7139,7 @@ fn zirZResumeCancel(
         return sema.fail(block, t_src, "expected '*@Task()', found '{f}'", .{sema.typeOf(t).fmt(sema.pt)});
     }
     const coerced_arg = try sema.coerce(block, info.resume_ty, arg, arg_src);
+    try sema.air_extra.ensureUnusedCapacity(sema.gpa, @typeInfo(Air.Bin).@"struct".fields.len);
     const payload = sema.addExtraAssumeCapacity(Air.Bin{
         .lhs = t,
         .rhs = coerced_arg,

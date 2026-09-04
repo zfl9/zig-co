@@ -1,4 +1,4 @@
-// 期望：Sema 通过（自定义 ztask_meta 三件套）→ TODO (LLVM)。
+// 期望：Sema 通过（自定义 ztask_meta 三件套）→ TODO (LLVM)（非 void R 须 leaf result-store，L2b；正确跳过）。
 const std = @import("std");
 
 pub const ztask_meta = struct {
