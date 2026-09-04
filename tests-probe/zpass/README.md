@@ -20,6 +20,8 @@
 - arityok（comp z_call leaf（带参）→ yield → resume 链 → done）
 - litresume（comp 链＋字面量 @resume/@cancel 直传；root 驱动全链）
 - t3a-comp-param（comp 用户参数 → z_call 实参 → leaf 全局副作用，resume 二次后验）
+- t3b-comp-multi（顺序双 z_call：A/B 各自 yield 段序推进）
+- t3c2-comp-nested（outer→inner→leaf 嵌套链，三次 resume 全链升降）
 ## 通过 Sema（待 pass 展开）
 - taskanno（@Task 注解/switch 全分支；无 spawn 驱动）
 - arityok（compositor，L2c/d）

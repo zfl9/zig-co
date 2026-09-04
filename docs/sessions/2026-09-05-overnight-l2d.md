@@ -49,3 +49,11 @@ main spawn comp → comp drive leaf（无参）→ leaf yield → main resume(t,
 - 探针 t3a-comp-param：comp(x)→z_call leaf(x)，leaf 写全局 g；yielded 时 g==42、
   done 后 g==43（resume 二次执行 leaf 尾段，参数跨 resume 存活）→ BUILD=0 RUN=0。
 - 27+1 探针 16 RUN=0 零回归。
+
+## T3b/T3c2：compositor 多段＋嵌套（2026-09-05 凌晨）
+
+- T3b 顺序双 z_call：flat 段链天然正确（每段独立原生 if，done 直连下段），首跑 RUN=0。
+- T3c2 嵌套 outer→inner→leaf：跨 comp 深度链（child 是 comp frame），三次 resume
+  逐级下沉/上浮全链正确，首跑 RUN=0。
+- T3c（含普通语句 g=5/6 的 comp）暴露真缺口：comp 段间普通代码（非纯转发）留后
+  增量（段间代码需插入各 resume 后链，架构级；记录待办）。
