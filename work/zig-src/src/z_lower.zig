@@ -60,10 +60,10 @@ pub fn lowerFnBody(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         rec.n_z_cancel, rec.n_z_task,
     });
 
-    // L1a 首刀：纯 leaf（有 yield、无 driver 标记）→ frame+dispatch 改写。
-    // 不合形状一律跳过（标记残留 → codegen 报 TODO，基线行为不变）。
+    // L1a 首刀＋增量 2/3：纯 leaf（有 yield、无 driver 标记；z_task 由 pass 原位展开）
+    // → frame+dispatch 改写。不合形状一律跳过（标记残留 → codegen 报 TODO，基线行为不变）。
     if (is_z_fn and rec.n_z_yield > 0 and rec.n_z_spawn == 0 and rec.n_z_call == 0 and
-        rec.n_z_resume == 0 and rec.n_z_cancel == 0 and rec.n_z_task == 0)
+        rec.n_z_resume == 0 and rec.n_z_cancel == 0)
     {
         if (try lowerLeaf(pt, func_index, sema)) rec.lowered_leaf = true;
     }
@@ -74,6 +74,7 @@ pub fn lowerFnBody(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
 }
 
 /// L1a：直线性 leaf（返回 void）改写。增量 2：user params 进 frame＋uses 改写。
+/// 增量 3：z_task 原位映射（见 task 改写块）。
 /// 成功返回 true；形状不合返回 false（调用方跳过，标记残留保基线）。
 fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.SemaError!bool {
     const zcu = pt.zcu;
@@ -96,6 +97,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // （收集下移 orig_body 解码后，此处仅占位。）
     var user_args: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer user_args.deinit(gpa);
+    var task_arg: Air.Inst.Index = undefined;
     var frame_arg: Air.Inst.Index = undefined;
 
     // 主 body 解码（注意：后续 append 会使 items 切片重分配，inst 索引先拷贝自有）。
@@ -119,10 +121,26 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         for (orig_body.items) |inst| {
             if (tags[@intFromEnum(inst)] != .arg) continue;
             seen += 1;
-            if (seen <= n_users) try user_args.append(gpa, inst) else if (seen == n_users + 2) frame_arg = inst;
+            if (seen <= n_users) try user_args.append(gpa, inst) else if (seen == n_users + 1) task_arg = inst else if (seen == n_users + 2) frame_arg = inst;
         }
     }
     const frame_ref = frame_arg.toRef();
+
+    // 增量 3（z_task 映射）：z_task 原位改写为 bitcast(task_arg)。
+    // Sema 侧 z_task 类型已是真 *@Task()（zirZTask 经 getZTaskInfo 具现），本改写即映射
+    // 本身：同 ty_op 形只换 tag，用点不动；残留 marker 清零，LLVM 走原生 bitcast，
+    // Liveness/Verify 按普通值处理（task 不可变，任意 chunk 用皆支配合法）。
+    {
+        const task_ref = task_arg.toRef();
+        const mut_tags = sema.air_instructions.items(.tag);
+        const mut_datas = sema.air_instructions.items(.data);
+        for (orig_body.items) |inst| {
+            if (mut_tags[@intFromEnum(inst)] != .z_task) continue;
+            const ty = mut_datas[@intFromEnum(inst)].ty_op.ty;
+            mut_tags[@intFromEnum(inst)] = .bitcast;
+            mut_datas[@intFromEnum(inst)] = .{ .ty_op = .{ .ty = ty, .operand = task_ref } };
+        }
+    }
 
     // 形状检查（deny-list）：顶层禁控制/嵌套体/发散（嵌套体破坏扁平 chunk 分配），
     // 其余直连值/标注/内存操作一律放行（walker＋跨块检查兜底）；终结须为 ret。

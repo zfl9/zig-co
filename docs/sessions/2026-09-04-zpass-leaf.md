@@ -93,7 +93,8 @@ LLVM 原型收窄实现（Design W，见 D3），z_lower 的输入就是此宽�
   （仅剩 comp 的 z_call TODO，与基线同）；AIR 见 §1 验证项。
 - 残留（L2 时收）：LLVM verifier 未跑（comp TODO 阻断整模块验证）；真执行证明
   待 L2（leaf 禁取址/禁调，孤立 codegen 不可达，by design）。
-- 增量 2（params）：frame 追加槽＋replaceRef 改写 uses；增量 3：z_task 映射；
+- 增量 2（params）：frame 追加槽＋replaceRef 改写 uses；增量 3（z_task 映射✅）：
+  z_task 原位改写 bitcast(task_arg)，类型复用 Sema 真 *@Task()，残留 marker 清零；
   L1b：spill；L2：driver。
 
 ## 6. 增量 2 落地记录（frame params＋RefWalker，解 arityok）
