@@ -505,6 +505,7 @@ pub fn categorizeOperand(
             const extra = air.extraData(Air.ZSpawn, ty_pl.payload).data;
             if (extra.allocator == operand_ref) return matchOperandSmallIndex(l, inst, 0, .none);
             if (extra.call == operand_ref) return matchOperandSmallIndex(l, inst, 1, .none);
+            if (extra.alloc == operand_ref) return matchOperandSmallIndex(l, inst, 2, .none);
             return .none;
         },
 
@@ -1153,7 +1154,7 @@ fn analyzeInst(
         .z_spawn => {
             const ty_pl = inst_datas[@intFromEnum(inst)].ty_pl;
             const extra = a.air.extraData(Air.ZSpawn, ty_pl.payload).data;
-            return analyzeOperands(a, pass, data, inst, .{ extra.allocator, extra.call, .none });
+            return analyzeOperands(a, pass, data, inst, .{ extra.allocator, extra.call, extra.alloc });
         },
 
         .@"z_call" => return analyzeOperands(a, pass, data, inst, .{ .none, .none, .none }), // marker：无引用操作数

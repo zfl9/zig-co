@@ -673,6 +673,21 @@ const RefWalker = struct {
             // ty_pl＋无 Ref extra（index 体/u32）：安全忽略。
             .block, .dbg_inline_block, .loop, .z_blockaddr,
             => return .{ .ok = true, .found = false },
+            // ty_pl＋z marker（含 Ref extra，L2a）：z_call trailing 唯一 inner `.call` ref
+            // （args_len 仅记数；用户实参归 inner 所有，不重复拥有）；
+            // z_spawn＝ZSpawn{allocator, call, alloc} 三槽全访。
+            .@"z_call" => {
+                const pay = datas[@intFromEnum(idx)].ty_pl.payload;
+                return w.slot(@ptrCast(&w.sema.air_extra.items[pay + 1]), ctx);
+            },
+            .z_spawn => {
+                const pay = datas[@intFromEnum(idx)].ty_pl.payload;
+                const items = w.sema.air_extra.items;
+                const r1 = w.slot(@ptrCast(&items[pay]), ctx);
+                const r2 = w.slot(@ptrCast(&items[pay + 1]), ctx);
+                const r3 = w.slot(@ptrCast(&items[pay + 2]), ctx);
+                return .{ .ok = r1.ok and r2.ok and r3.ok, .found = r1.found or r2.found or r3.found };
+            },
             // ty_pl＋Bin extra（TyPlBin 组＋z 双通道）：lhs/rhs。
             .slice, .slice_elem_ptr, .ptr_elem_ptr, .ptr_add, .ptr_sub,
             .add_with_overflow, .sub_with_overflow, .mul_with_overflow, .shl_with_overflow,

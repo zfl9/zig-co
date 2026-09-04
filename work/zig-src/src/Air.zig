@@ -915,7 +915,8 @@ pub const Inst = struct {
 
         // ── z 协程原语标记（z-pass；Sema 发射，z_lower pass 展开重写，不得到达 codegen）──
         /// `z_call callee(args)`：帧内联调用标记。Uses the `ty_pl` field with the
-        /// `Call` payload（operand = 内层 actor `.call`）。结果类型 = 用户返回 R
+        /// `Call` payload（args_len = 用户实参＋3 隐藏）＋ trailing 唯一 inner `.call`
+        /// ref（L2a；callee＋实参全在 inner 上，marker 不重复拥有）。结果类型 = 用户返回 R
         /// （ty 字段显式存储；pass 按 ty 建 result 槽）。
         @"z_call",
         /// `@Task()`：任务类型标记。Uses the `ty_op` field (operand = void_value)。
@@ -1298,9 +1299,14 @@ pub const Call = struct {
 /// `call` 链 Sema 同步发射的内层 `.call` ref（已做泛型实例化/实参检查；
 /// 其 callee 即单态 actor，其 result 即 ResultType）。pass 展开时以前导
 /// alloc+头初始化 + 首调状态判定包裹该 inner call。
+/// z-pass `@spawn` 标记载荷（存 extra，经 `ty_pl.payload` 传递）。
+/// `call` 链内层 z_call marker（其 trailing 即 inner `.call`：callee＋实参）；
+/// `alloc` 链 Sema 同步发射的 `spawn_alloc(alloc, 0)` call ref（?[]u8，size 占位 pass 回填）。
+/// pass 展开时以 alloc 判定＋头初始化＋首调用包裹 inner call。结果类型 = `!*@Task()`。
 pub const ZSpawn = struct {
     allocator: Inst.Ref,
     call: Inst.Ref,
+    alloc: Inst.Ref,
 };
 /// z-pass `z_blockaddr` 载荷（存 extra，经 `ty_pl.payload` 传递）。
 /// `id` 为 pass 内分配的 label 编号（0 起，函数内唯一）。

@@ -7207,16 +7207,21 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     // ensure_result_used=false：内层结果被切掉，用户级 discard 检查由外层 marker 承担
     //（marker 的 R 类型）；ActorRet 是 ABI 值，不能对用户报“ignored”。
     const call_start: usize = block.instructions.items.len;
-    _ = try sema.analyzeCall(block, func, func_ty, callee_src, call_src, .auto, false, args_info, call_dbg_node, .@"z_call");
+    const inner_call = try sema.analyzeCall(block, func, func_ty, callee_src, call_src, .auto, false, args_info, call_dbg_node, .@"z_call");
 
     // 从 block 流切掉内层 actor call 区间（analyzeCall 的 addInst 全在此区间内），
     // 用户只见外层 marker。
     block.instructions.items.len = call_start;
 
-    // outer `.z_call` marker：R 类型（用户返回）；payload = callee + args_len。
+    // outer `.z_call` marker：R 类型（用户返回）；payload = Call{args_len} ＋ trailing
+    // 内层 `.call` ref（L2a；callee＋实参全在 inner 上，marker 不重复拥有）。
+    try sema.air_extra.ensureUnusedCapacity(sema.gpa, @typeInfo(Air.Call).@"struct".fields.len + 1);
     const marker_payload = sema.addExtraAssumeCapacity(Air.Call{
         .args_len = @intCast(args_len + z_hidden_param_count),
     });
+    const inner_idx = inner_call.toIndexAllowNone() orelse
+        return sema.fail(block, call_src, "z_call inner call must be an instruction", .{});
+    sema.air_extra.appendAssumeCapacity(@as(u32, @intFromEnum(inner_idx)));
     const marker = try block.addInst(.{
         .tag = .@"z_call",
         .data = .{ .ty_pl = .{
@@ -7272,6 +7277,27 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
             elem.* = Air.internedToRef((try pt.undefValue(.fromInterned(raw))).toIntern());
         }
     }
+    // z-pass L2a：spawn_alloc(alloc, 0) 调用（?[]u8；size 占位 0，pass 回填总量）。
+    // Sema 只管发射（plain call，无 try——可选类型免处理）；marker 拥有该 ref。
+    // 必须在内层首调之前发射（pass 展开体插在 alloc 之后、首调之前）。
+    const sa_alloc = blk: {
+        const sa_file_scope = block.getFileScope(zcu);
+        const sa_ip = &zcu.intern_pool;
+        const sa_str_ztask = try sa_ip.getOrPutString(sema.gpa, pt.tid, "ztask", .no_embedded_nulls);
+        const sa_str_helper = try sa_ip.getOrPutString(sema.gpa, pt.tid, "spawn_alloc", .no_embedded_nulls);
+        const sa_std_file = (pt.doImport(sa_file_scope, "std") catch {
+            return sema.fail(block, src, "z feature requires the standard library", .{});
+        }).file;
+        try pt.ensureFileAnalyzed(sa_std_file);
+        const sa_std_ns = Type.fromInterned(zcu.fileRootType(sa_std_file)).getNamespaceIndex(zcu);
+        const sa_ztask_ref = (try sema.namespaceLookupVal(block, src, sa_std_ns, sa_str_ztask)) orelse
+            return sema.fail(block, src, "std.ztask not found", .{});
+        const sa_ztask_ns = try sema.analyzeAsType(block, src, sa_ztask_ref);
+        const sa_helper = (try sema.namespaceLookupVal(block, src, sa_ztask_ns.getNamespaceIndex(zcu), sa_str_helper)) orelse
+            return sema.fail(block, src, "std.ztask.spawn_alloc not found", .{});
+        var sa_args_buf: [2]Air.Inst.Ref = .{ alloc_ref, .zero_usize };
+        break :blk try sema.analyzeCall(block, sa_helper, sema.typeOf(sa_helper), src, src, .auto, false, .{ .resolved = .{ .src = src, .args = &sa_args_buf } }, null, .call);
+    };
     // 错误踪迹 save 点：内层实参求值之前（同普通调用后处理语义）。
     const block_index: Air.Inst.Index = @enumFromInt(block.instructions.items.len);
     // 内层首调：普通调用语义（actor ABI）。operation=.z_call 豁免 z_fn 拒
@@ -7280,14 +7306,18 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
         .src = src,
         .args = spread,
     } }, null, .@"z_call");
-    _ = inner;
     const user_ret_ty = try sema.zCalleeUserRetTy(block, func_src, func_ref);
     const info = try sema.getZTaskInfo(block, src);
     // marker：R 类型（用户返回），pass 据此做 ResultType 检查与结果槽；
+    // trailing 内层 `.call` ref（L2a；callee＋实参全在 inner 上）。
     // 内层 actor call 为 .call，marker 即 z_call 原语（LLVM todo 兜底）。
+    try sema.air_extra.ensureUnusedCapacity(sema.gpa, @typeInfo(Air.Call).@"struct".fields.len + 1);
     const zcall_payload = sema.addExtraAssumeCapacity(Air.Call{
         .args_len = @intCast(spread.len),
     });
+    const inner_idx = inner.toIndexAllowNone() orelse
+        return sema.fail(block, src, "z_spawn inner call must be an instruction", .{});
+    sema.air_extra.appendAssumeCapacity(@as(u32, @intFromEnum(inner_idx)));
     const marker = try block.addInst(.{
         .tag = .@"z_call",
         .data = .{ .ty_pl = .{
@@ -7307,9 +7337,11 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
             break;
         }
     }
+    try sema.air_extra.ensureUnusedCapacity(sema.gpa, @typeInfo(Air.ZSpawn).@"struct".fields.len);
     const payload = sema.addExtraAssumeCapacity(Air.ZSpawn{
         .allocator = alloc_ref,
         .call = marker,
+        .alloc = sa_alloc,
     });
     const spawn_inst = try block.addInst(.{
         .tag = .z_spawn,

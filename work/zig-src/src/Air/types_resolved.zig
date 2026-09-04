@@ -176,6 +176,7 @@ fn checkBody(air: Air, body: []const Air.Inst.Index, zcu: *Zcu) bool {
                 if (!checkType(data.ty_pl.ty.toType(), zcu)) return false;
                 if (!checkRef(extra.allocator, zcu)) return false;
                 if (!checkRef(extra.call, zcu)) return false;
+                if (!checkRef(extra.alloc, zcu)) return false;
             },
 
             // z-pass：blockaddr 占位类型检查（usize）；indirectbr 验 pc 操作数。

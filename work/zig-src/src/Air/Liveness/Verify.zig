@@ -306,11 +306,11 @@ fn verifyBody(self: *Verify, body: []const Air.Inst.Index) Error!void {
                 try self.verifyInstOperands(inst, .{ extra.lhs, extra.rhs, .none });
             },
 
-            // z-pass：spawn 标记（allocator + 内层 call）。
+            // z-pass：spawn 标记（allocator + 内层 call + alloc call，L2a；与 Liveness 分析臂同序）。
             .z_spawn => {
                 const ty_pl = data[@intFromEnum(inst)].ty_pl;
                 const extra = self.air.extraData(Air.ZSpawn, ty_pl.payload).data;
-                try self.verifyInstOperands(inst, .{ extra.allocator, extra.call, .none });
+                try self.verifyInstOperands(inst, .{ extra.allocator, extra.call, extra.alloc });
             },
             .shuffle_one => {
                 const unwrapped = self.air.unwrapShuffleOne(self.zcu, inst);

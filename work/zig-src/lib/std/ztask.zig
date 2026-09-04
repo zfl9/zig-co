@@ -9,7 +9,11 @@
 /// * `Meta`：用户 TCB 类型（`ztask_meta` 本体；无声明时为空 struct）
 /// * `ResultType`：`ztask_meta.ResultType`（root 结果类型；spawn 目标返回检查）
 /// * `ResumeArg`：`ztask_meta.ResumeArg`（`@yield` 返回 / `@resume` 参数）
-/// actor 同步返回协议（唯一 2 值；canceled 只在 root 边界翻译，不经 actor 返回）。
+/// z-pass L2a：spawn 分配 helper（Sema 发射调用，size 传占位 0，pass 回填总量）。
+/// 返回 ?[]u8（null = OOM；可选类型免 Sema try，pass 包裹 is_null 判定）。
+pub fn spawn_alloc(a: @import("mem.zig").Allocator, n: usize) ?[]u8 {
+    return a.alloc(u8, n) catch null;
+}
 /// z_fn 的 FuncType 返回类型即此（Sema 导航引用，见 `Sema.getZActorRetTy`）。
 pub const ActorRet = enum {
     /// 挂起（存 pc 后级联上浮；调用方读到即存自己的 pc 并上浮）。

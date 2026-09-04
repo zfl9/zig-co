@@ -768,6 +768,8 @@ const Writer = struct {
         try w.writeOperand(s, inst, 0, extra.data.allocator);
         try s.writeAll(", ");
         try w.writeOperand(s, inst, 1, extra.data.call);
+        try s.writeAll(", ");
+        try w.writeOperand(s, inst, 2, extra.data.alloc);
     }
 
     fn writeZBlockAddr(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {
