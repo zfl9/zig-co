@@ -29,11 +29,12 @@ LLVM 原型收窄实现（Design W，见 D3），z_lower 的输入就是此宽�
 
 ## 2. 待批决策
 
-- **D2 pc 形态**：spec 定 blockaddress＋indirect jump，但 AIR 无间接分支原语
-  （仅 `switch_br`/`cond_br`/`br`）。提案 **u32 pc＋`switch_br` dispatch，首入 pc=0 落 start**；
-  "恒 dispatch、无首入分支"精神不变，纯 pass 内部细节。批则同步给 spec 打补丁。
-  另 Sema 零改动（Design W，见 D3），故原语包共 2 个 tag：
-  `z_blockaddr`＋`z_indirectbr`（已落地 `8b1d18c6`）。
+- **D2 pc 形态（已决：dispatch-v3 base+offset，对照 ztask，总纲 R5）**：AIR 无间接分支
+  原语 → 新增 `z_blockaddr`（placed marker＋取值，usize）＋`z_indirectbr`（pc＋目标 id 表）
+  （已落地 `8b1d18c6`）。dispatch 式：入口恒 `indirect_jump(base + pc)`，base 在 actor 内
+  首 label 处命名；`pc: u32` 为相对偏移，首入 = 0（合法首入口）；@yield 存
+  `&&label − &&base`。caller 只写整数 0，无地址命名问题，root/嵌套统一；全程零分支
+  零哨兵。bool+select 备选（v2）、prologue init-check（cond_br）均作废。
 - **D3 params 存储责任（已决：caller 存，总纲不变；Design W：Sema 零改动）**：目标 ABI
   恒 3 参数 `(task, frame, result)`，user params 不在签名（总纲 §82）。spawn（总纲 §95）／
   z_call 首入（总纲 §106）一次性 store 到 callee `frame.params`，callee body 只 load
@@ -49,9 +50,8 @@ LLVM 原型收窄实现（Design W，见 D3），z_lower 的输入就是此宽�
 
 ## 3. 已定机械细节（实施照做）
 
-- frame 版式：扁平 `struct{pc, p0..pn}`（pc 类型随 D2 计算 goto 走 label 地址，
-  即 LLVM blockaddress，frame 内记为地址宽整数）；field 按位直编，pass 内闭环；
-  L1b 尾部追加 spill 槽。
+- frame 版式：扁平 tuple `{pc: u32, p0..pn}`（pc = 相对 &base 偏移，R5；`getTupleType`
+  合成，免 ZIR）；field 按位直编，pass 内闭环；L1b 尾部追加 spill 槽。
 - `z_task`：原地 tag→`bitcast`、operand 指 task 隐藏 arg（类型同，uses 不动，
   零扫描；`air_instructions.set` 有 Sema 内先例）。
 - params 的 user-`arg` uses：新建 frame-load＋替换 uses（集中式 `replaceRef` 待写，

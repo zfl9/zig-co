@@ -66,9 +66,10 @@ pub const ztask_meta = struct {
 
 ```zig
 Frame(f) = {
-    pc,        // 程序计数器：下一个要执行的 label 地址（blockaddress）
-               // 首入 = &start（函数首 label），@yield 后 = 恢复点 label
-               // 恒有效，无 0 特殊值 → actor 入口恒 indirect_jump，无分支
+    pc: u32,   // 程序计数器：相对 &base 的 label 偏移（base+offset 计算 goto，见 R5）
+               // 首入 = 0（= &base，函数首 label，合法首入口非哨兵），
+               // @yield 后 = 恢复点 label 偏移（&&label - &&base，actor 内计算）
+               // 全程无分支：入口恒 indirect_jump(base + pc)
     params,    // user params 槽（首入一次性 store）
     locals,    // 跨挂起局部变量槽（spill）
     children,  // z_call 子帧 union（帧内联，无动态分配）
@@ -82,8 +83,9 @@ Frame(f) = {
 - **恒 3 ABI 参数**（task, frame, result）；user params 不在签名
 - **result 指针由发起者提供**（spawn/resume/z_call 的 caller），callee 最终 return 时
   lowering 为 `result.* = value; return .done`（无 result 时传 null，跳过 store）
-- 入口 dispatch：**恒 indirect_jump(frame.pc)**（无首入分支）；pc 初始化/重置 =
-  静态 blockaddress（&start / callee 的 &start），@yield 后 = 恢复点 label 地址
+- 入口 dispatch：**恒 indirect_jump(base + frame.pc)**（无首入分支，零特殊技巧）；
+  base = actor 内首 label 地址（函数内命名，唯一合法位置），pc 初始化/重置 =
+  整数 0（= base 偏移，caller 可写），@yield 后 = 恢复点 label 偏移
 - 重复 resume 已终态（done/canceled）→ 入口 unreachable（UB，配对违反）
 
 ## 5. 生命周期闭环
@@ -91,7 +93,7 @@ Frame(f) = {
 ### 5.1 @spawn(alloc, f, args) —— 立即执行
 1. Sema 检查：f 是 z_fn 且返回 == ResultType
 2. `alloc(u8, @sizeOf(@Task()) + frame_size(f))` ← **size 占位，pass 回写**
-3. 初始化 @Task() 头（meta 默认、canceling=false、state=.running）+ Frame.pc = &start（首 label）
+3. 初始化 @Task() 头（meta 默认、canceling=false、state=.running）+ Frame.pc = 0（= &base 首 label，整数零，caller 直接写）
 4. **store args → frame.params 槽**（一次性）
 5. **立即 call root actor**（无 arg，不需要 .resuming）
 6. actor 返回：
@@ -102,20 +104,20 @@ Frame(f) = {
 7. 返回 `!*@Task()`
 
 ### 5.2 z_call 展开（compositor 内）
-1. 子帧（children.c{k}）pc 重置 = callee 的 &start（静态已知，无 0 特殊值）
+1. 子帧（children.c{k}）pc 重置 = 0（= callee 的 &base 偏移，整数零，无地址命名问题）
 2. **store args → children.c{k}.params 槽**（首入一次性；参数不可变）
 3. call callee actor（传 result_ptr = caller 槽，见 §5.2 下方）：
-   - callee `.yielded` → **caller 存自己 frame.pc = 恢复点（z_call 之后）→ return .yielded**（级联挂起）
+   - callee `.yielded` → **caller 存自己 frame.pc = 恢复点偏移（z_call 之后 label − &base）→ return .yielded**（级联挂起）
    - callee `.done` → 读 result_ptr 指向处（callee 已 store）→ 作 z_call 表达式值 → 继续执行
 
 ### 5.3 leaf 的 @yield 展开
-1. 存自己 frame.pc = &恢复点
+1. 存自己 frame.pc = 恢复点偏移（&&label − &&base，actor 内计算）
 2. return .yielded（挂起，级联上浮到最近的 caller → … → resume/spawn 站点）
 3. 恢复点（label）处醒来：**读 task.state.resuming 作 @yield 表达式值 → 切 state = .running** → 继续执行
 
 ### 5.4 @resume(t, arg)
 1. store arg → task.state = .resuming(arg)
-2. call root actor → 入口 dispatch（root frame.index）→ 从恢复点继续
+2. call root actor → 入口 dispatch（root frame.pc）→ 从恢复点继续
    - 沿 z_call 链**递归下潜**（root→L1→L2→…→leaf，每级 actor 自己 dispatch 自己的 frame.pc）
    - 最终到上次 @yield 的 leaf 恢复点 → @yield 醒来消费 arg → .running → 继续
    - leaf 再 @yield → .yielded 上浮；或 return .done → 逐级上浮
@@ -183,3 +185,13 @@ Frame(f) = {
   - **何时 spill**：res 在 z_call 返回后还要跨另一挂起点存活 → frame.locals 槽
     （pass 活分析决定）；否则栈 local 即可
   - Frame(f) = { pc, params, locals, children }（无 result 字段，内存最小化）
+- **2026-09-04 R5（dispatch-v3：base+offset 计算 goto，对照 ztask z_task.hpp）**：
+  - pc 语义：相对 &base 的 label 偏移 u32（R1 的绝对地址作废）；首入 = 0
+    （= &base 本身，合法首入口非哨兵，无分支检查）；@yield 后 = 恢复点偏移
+  - 入口恒 `indirect_jump(base + pc)`：base 在 actor 内命名（函数局部 blockaddress
+    唯一合法位置），offset 往返代数 `(L-B)+B ≡ L` 精确成立（intptr，无连续性假设）
+  - caller 只写整数 0（可命名），地址物化全在 actor 内 → root/嵌套统一，解决
+    caller 跨函数命名 callee label 的不可能性；bool+select 备选（v2）作废
+  - LLVM 全现成 IR（blockaddress/ptrtoint/sub/add/inttoptr/indirectbr），已落地
+    原语 `z_blockaddr`/`z_indirectbr`（`8b1d18c6`）零改动；offset 合成用现有 AIR sub/add
+  - 物理表示变更，可观察行为不变（首入→start、无分支、无哨兵）
