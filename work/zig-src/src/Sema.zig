@@ -7277,9 +7277,10 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
             elem.* = Air.internedToRef((try pt.undefValue(.fromInterned(raw))).toIntern());
         }
     }
-    // z-pass L2a：spawn_alloc(alloc, 0) 调用（?[]u8；size 占位 0，pass 回填总量）。
-    // Sema 只管发射（plain call，无 try——可选类型免处理）；marker 拥有该 ref。
-    // 必须在内层首调之前发射（pass 展开体插在 alloc 之后、首调之前）。
+    // z-pass L2a：spawn_alloc(alloc, 0) 调用＋原生 try（EU；size 占位 0，pass 回填总量）。
+    // 错误路径恒属 Sema（else 体手建：unwrap→analyzeRet 全套 trace/IES/coerce；
+    // pass 不可手造跨类型错误返回，见 spawn0 isNextRet/ret_ptr 案）。try 值即成功 []u8，
+    // marker 拥有该 ref。必须在内层首调之前发射（pass 展开体插在 alloc 之后、首调之前）。
     const sa_alloc = blk: {
         const sa_file_scope = block.getFileScope(zcu);
         const sa_ip = &zcu.intern_pool;
@@ -7296,7 +7297,26 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
         const sa_helper = (try sema.namespaceLookupVal(block, src, sa_ztask_ns.getNamespaceIndex(zcu), sa_str_helper)) orelse
             return sema.fail(block, src, "std.ztask.spawn_alloc not found", .{});
         var sa_args_buf: [2]Air.Inst.Ref = .{ alloc_ref, .zero_usize };
-        break :blk try sema.analyzeCall(block, sa_helper, sema.typeOf(sa_helper), src, src, .auto, false, .{ .resolved = .{ .src = src, .args = &sa_args_buf } }, null, .call);
+        const sa_call = try sema.analyzeCall(block, sa_helper, sema.typeOf(sa_helper), src, src, .auto, false, .{ .resolved = .{ .src = src, .args = &sa_args_buf } }, null, .call);
+        var sa_sub = block.makeSubBlock();
+        defer sa_sub.instructions.deinit(sema.gpa);
+        // unwrap 结果类型须显式存 ty_op（错误集类型，原生同形 addTyOp；
+        // 注意：else 体取的是错误码 error set，不是 payload）。
+        const sa_err = try sa_sub.addTyOp(.unwrap_errunion_err, sema.typeOf(sa_call).errorUnionSet(zcu), sa_call);
+        try sema.analyzeRet(&sa_sub, sa_err, src, src);
+        try sema.air_extra.ensureUnusedCapacity(sema.gpa, @typeInfo(Air.Try).@"struct".fields.len +
+            sa_sub.instructions.items.len);
+        const sa_try = try block.addInst(.{
+            .tag = .@"try",
+            .data = .{ .pl_op = .{
+                .operand = sa_call,
+                .payload = sema.addExtraAssumeCapacity(Air.Try{
+                    .body_len = @intCast(sa_sub.instructions.items.len),
+                }),
+            } },
+        });
+        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(sa_sub.instructions.items));
+        break :blk sa_try;
     };
     // 错误踪迹 save 点：内层实参求值之前（同普通调用后处理语义）。
     const block_index: Air.Inst.Index = @enumFromInt(block.instructions.items.len);

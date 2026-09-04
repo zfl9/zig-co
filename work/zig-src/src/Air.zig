@@ -1301,7 +1301,8 @@ pub const Call = struct {
 /// alloc+头初始化 + 首调状态判定包裹该 inner call。
 /// z-pass `@spawn` 标记载荷（存 extra，经 `ty_pl.payload` 传递）。
 /// `call` 链内层 z_call marker（其 trailing 即 inner `.call`：callee＋实参）；
-/// `alloc` 链 Sema 同步发射的 `spawn_alloc(alloc, 0)` call ref（?[]u8，size 占位 pass 回填）。
+/// `alloc` 链 Sema 同步发射的原生 try ref（操作数为 `spawn_alloc(alloc, 0)` call，
+/// size 占位 pass 回填；成功值即 []u8，错误路径 Sema 拥有，A方案）。
 /// pass 展开时以 alloc 判定＋头初始化＋首调用包裹 inner call。结果类型 = `!*@Task()`。
 pub const ZSpawn = struct {
     allocator: Inst.Ref,

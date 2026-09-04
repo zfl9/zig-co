@@ -4487,8 +4487,9 @@ fn runCodegenInner(pt: Zcu.PerThread, func_index: InternPool.Index, air: *Air) e
         try air.legalize(pt, features);
     }
 
-    // z-tmp: identify codegen-liveness crasher.
-    std.debug.print("z-tmp codegen {s}\n", .{fqn.toSlice(ip)});
+    // z-tmp: identify codegen-liveness crasher（已定位 spawn0.main，构建噪声太大先静默；
+    // 需要时取消注释。leak 打印＋hook dump 保留）。
+    // std.debug.print("z-tmp codegen {s}\n", .{fqn.toSlice(ip)});
     var liveness: ?Air.Liveness = if (codegen.wantsLiveness(pt, nav))
         try .analyze(zcu, air.*, ip)
     else

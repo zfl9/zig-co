@@ -1,0 +1,63 @@
+# L2a 本地续战记录（2026-09-04 夜，接公司交接，待续）
+
+> 基线：`67a161a2`＋WIP（本次同 push）。二进制 20:42 含全部 WIP。
+> 公司交接：`2026-09-04-zpass-l2a-handoff.md`（§4/§7 已部分证伪，见下）。
+
+## 1. 本轮战果（5 修，根因链）
+
+- **F1 bootstrap 修（已提交 `c32d26d7`）**：干净 `build.sh` 首爆两错——
+  hook dump 无条件调 `Air.write`（zig2.c 非 debug 形态，comptime assert 炸；
+  修：`build_options.enable_debug_extensions` 门）＋`aarch64/Select` 穷举缺
+  2 新 tag（修：6 后端臂统一补 `z_blockaddr/z_indirectbr → unreachable`，
+  与既有纪律一致）。教训：公司端加新 tag 后没跑过干净构建。
+- **F2 `%25` 泄漏（spawn0/1，交接 §4 定罪 Legalize＝误判）**：append 计数锁定
+  `%25`＝合成 `is_null` 本身（hook dump 是展开前 AIR，展开 append 才是来源，
+  无需 Legalize 差分）。根因：`exp_a=[oom_outer, isnull]` 顺序反 → 运行时
+  use-before-def 真错码（Liveness assert 立功）。修：isnull 先 append。
+- **F3 `%32` Verify 误杀（spawn0）**：EXP-B flat 重入体无 `br` →
+  cond mirror 数学崩（else 从空集起步，分支后 uses 被误杀；原生两臂恒 br
+  结尾重置 live，`condnative2.zig` 实证）。修：EXP-B 改原生 if 同形
+  （outer＋双臂 br，extra 独占）。交接 §2.3-3"flat 可行"作废（当时 Verify
+  从未跑通，latent bug）。
+- **F4 LLVM `ret_ptr` 垃圾崩（上报用户，批 A 方案）**：手造 `ret wrap(Eu)` 中
+  wrap 类型（by-ref）≠ main 返回 `!void`（by-value）→ `isNextRet` 走
+  `directReturn` 读垃圾 `ret_ptr`。结构性结论：**pass 不可手造跨类型错误返回，
+  错误 lowering 恒属 Sema**（用户已批 A，有问题升级汇报纪律）。
+- **F5 Sema 原生 try 发射三连错**：`addUnOp`→`addTyOp`（结果类型存 ty_op，
+  payload 不可推导）／payload→error set（else 体取错误码）／漏
+  `appendSliceAssumeCapacity(body)`（try 体悬空，print OOB）。
+- **F6 基建**：trap 改退出码＋BUILD_DONE 判定（`67a161a2`；旧逻辑被
+  `error: z-tmp codegen…` instrument 行误触发）；静默 codegen-fn instrument
+  （使命完成；构建洪水来自 zig2 老二进制，探针已安静）。
+
+## 2. A 方案改动（WIP，已验证到 Sema AIR 良构）
+
+`ztask.spawn_alloc: ?[]u8 → error{OutOfMemory}![]u8`／Sema 发原生 try
+（else 体手建 unwrap→analyzeRet 全套 trace/IES/coerce）／pass decode 认
+`try(call 2参)`＋删 OOM 合成整块（−50 行：is_null/outer/errwrap/ret/br/cond/
+optional_payload／err_val 注册需求消失）／`Air.ZSpawn.alloc` 文档更新。
+证据：hook dump `%15 = try(%9, { %10 = unwrap_errunion_err(error{OOM}, %9)…`
+形状正确（`work/log/spawn0-test3.log`）。
+
+## 3. 当前卡点（下轮第一刀）
+
+LLVM `lowerValue:3726 unreachable ← resolveValue ← resolveInst ← airCall:5348`
+（updateFunc，`spawn0-test3.log`）。嫌疑：崩 call 的某操作数 lowering
+（hidden undef／回填 ref／try 相关）。步骤：`-j1` 定函数＋临时 instrument
+（或 `--verbose-llvm-ir` 看断点）定位崩 call 与操作数索引。
+
+## 4. 待办（按序）
+
+1. 上述崩 call 定位＋修。2. `spawnskip %31`（skip 路径 Sema 原形泄漏，未查；
+   与展开无关，独立第二案）。3. `taskanno` OOB（疑并行噪声，`-j1` 重测）。
+2. 16 探针回归（行为已变：spawn 类不再 TODO，基线期望待更新）。
+3. 文档落字：F2/F3/A 方案记入 `leaf.md`；instrument 清理（L2a 结案时）。
+4. 可复用回归晋升 `tests-probe/zpass/`（现 `work/tmp/spawn*.zig`＋`condnative*.zig` 草稿）。
+
+## 5. 恢复命令
+
+```bash
+git pull  # 分支 z-pass
+./zig build-exe -fllvm work/tmp/spawn0.zig -femit-bin=work/tmp/spawn0  # 复现
+# 日志进 work/log/，禁 /tmp；build 直出不过滤；改代码前 ast-check＋git diff
+```
