@@ -1,7 +1,7 @@
 #!/bin/bash
 # run-bug.sh —— tests-bug/ 在账 bug 矩阵（复刻 run-probe.sh 四态判定）
 # 用法: run-bug.sh [-jN] [keyword...]
-#   -jN      每轮并行个数（默认 $ZIG_CO_JOBS 或 8）
+#   -jN      每轮并行个数（默认 $ZIG_CO_JOBS 或 16，与 run-all.sh 对齐）
 #   keyword  只运行文件名（basename）包含任一关键字的 bug 用例
 # 判定四态（与 run-probe.sh 同语义）：
 #   PASS    编译+运行成功（断言在文件内部）—— bug 已修复，可转正 tests/
@@ -12,7 +12,7 @@
 #           ZIG_CO_CC_T / ZIG_CO_RUN_T / ZIG_CO_JOBS），共享同一缓存隔离体系。
 
 ARGS=()
-JOBS="${ZIG_CO_JOBS:-8}"
+JOBS="${ZIG_CO_JOBS:-16}"
 for a in "$@"; do
     case "$a" in
         -j[0-9]*) JOBS="${a#-j}" ;;
