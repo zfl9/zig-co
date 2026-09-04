@@ -1,0 +1,40 @@
+# 通宵 T2：compositor 纯转发展开（L2d-minimal 首绿）
+
+> 2026-09-05 凌晨；分支 z-pass；基线 cb284a99a(T1 泛型 R 回退，26 探针 13 RUN=0)
+> 结果：`4fb71975` L2d-compositor 首绿（arityok＋litresume RUN=0，27 探针 15 RUN=0 零回归）
+
+## 设计定案（多轮 crash 演进）
+
+1. **形态**：体形 = [3 隐藏 args, dbg 透传, z_call×K, 尾 ret]（z_fn R 恒 void、
+   callee 恒 void R、无用户 params/普通代码/多段——留后增量）。
+2. **frame**：tuple {pc:u32, task:*anyopaque, child_0..K-1}（leaf 系同机；task 槽中转，
+   entry 存、块内载——.arg 不可被 indirectbr 目标块直引）。
+3. **双 block 语义**（与 z_call 语义对齐）：drive_i（label i，子帧 pc=0＋参数入槽＋首调）
+   恒只跑一次（首入）；resume_i（label i+1，重调）＝挂起恢复点。pc store 恒指向
+   resume_i（drive_i 与 resume_i 同标同语义——恢复点就是 resume 块）。
+4. **flat 段链**：drive_0 = [seg0, seg1, ..., segK-1, ret.done]；每个 resume_i 自带完整
+   后链 [seg_i(setup=false), seg_{i+1}(setup=true)..., ret.done]（子帧槽/参数跨重入保留，
+   重跑子调用须重置其子帧；后段 setup 恒跑）。
+
+## 关键教训（Liveness/LLVM 双约束）
+
+- **外层块必须 noreturn**：`fetchRemove(blocks).?` null panic ×3——非 noreturn block
+  Verify 须在 blocks 表；cond 后接 br join 的块，br 目标未注册（cond 非 noreturn 提前
+  出体）。修：drive0/resume 主块 ty=noreturn，ret.done 终结。
+- **br 恒指直接外层**：上游 br 是 block-exit 语义，块间跳转不合法（F3 纪律延伸）。
+  每段 cond 的 else 臂 = br 到本段自建 ob（[cond] 单指令体），cond then = store pc＋
+  ret.yielded（noreturn）——原生 if 同形，cond_br 整体 noreturn，后续段直连。
+- **anchor id 必须命中预建 label 表**：airZIndirectBr `z_label_bbs.get(id).?` null panic
+  ——旧 2K+1 索引方案残留（nlabels），改 ids=0..nk 后 entry anchor 复用 label 0。
+- 单归属：cond 双臂 def 只进臂体，ob 只住 [cond]，主 body 直连。
+
+## 已达成路径（litresume 全链实证）
+main spawn comp → comp drive leaf（无参）→ leaf yield → main resume(t, fd=41)
+→ comp resume_i 重调 leaf → leaf 二次 yield → main cancel 同链 → leaf 三次 yield …
+零跨函数 task 结构改动（Task 仍不存函数指针）。
+
+## 留后（下一批）
+- compositor 带用户参数/普通代码/多段（单段链已就绪，seg 前后需 pc 段索引）
+- compositor 非 void R（result 槽链）
+- @cancel 的 .canceled 终局翻译（root 边界）
+- taskanno 加 spawn 驱动探针

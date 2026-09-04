@@ -16,8 +16,11 @@
 - l2c-cancel-min（双 yield：cancel 驱动＋canceling 置位；二次 cancel 跳过仍 yielded；resume 收尾 done）
 ## L2b 泛型实例（RUN=0）
 - genspawn（双实例 spawn；模板登记＋实例三级回退 generic_owner owner_nav）
+## L2d compositor 纯转发（z_call 链，RUN=0）
+- arityok（comp z_call leaf（带参）→ yield → resume 链 → done）
+- litresume（comp 链＋字面量 @resume/@cancel 直传；root 驱动全链）
 ## 通过 Sema（待 pass 展开）
-- litresume（compositor＋@cancel；卡 z_call/z_cancel） / taskanno
+- taskanno（@Task 注解/switch 全分支；无 spawn 驱动）
 - arityok（compositor，L2c/d）
 ## 拒绝（消息即断言）
 - mix / empty / plaincall / fnptr / fnptr2 / ct2 / ext / inl / arity / arity2
