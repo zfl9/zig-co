@@ -1476,7 +1476,9 @@ fn buildOutputType(
                     } else if (mem.eql(u8, arg, "-fllvm")) {
                         create_module.opts.use_llvm = true;
                     } else if (mem.eql(u8, arg, "-fno-llvm")) {
-                        create_module.opts.use_llvm = false;
+                        // z-pass backend slimming: `-fno-llvm` is silently ignored.
+                        // The LLVM backend is always used (see Compilation/Config.zig);
+                        // non-LLVM backends are compiled out of this binary.
                     } else if (mem.eql(u8, arg, "-flibllvm")) {
                         create_module.opts.use_lib_llvm = true;
                     } else if (mem.eql(u8, arg, "-fno-libllvm")) {

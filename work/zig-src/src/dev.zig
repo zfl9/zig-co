@@ -11,6 +11,12 @@ pub const Env = enum {
     /// stage3 features
     full,
 
+    /// z-pass backend slimming: full commands, but only the LLVM codegen backend.
+    /// All self-hosted backends (x86_64/aarch64/wasm/c/...) are excluded at
+    /// compile time via the existing `dev.check`/`else noreturn` machinery.
+    /// - `zig build-*` (LLVM backend, silently forced; see Compilation/Config.zig)
+    llvm_only,
+
     /// - `zig cc`
     /// - `zig c++`
     /// - `zig translate-c`
@@ -55,6 +61,23 @@ pub const Env = enum {
     pub inline fn supports(comptime dev_env: Env, comptime feature: Feature) bool {
         return switch (dev_env) {
             .full => true,
+            .llvm_only => switch (feature) {
+                // Only the LLVM backend survives; every other backend is a
+                // compile-time exclusion (callers hit `dev.check` noreturn).
+                .llvm_backend => true,
+                .c_backend,
+                .wasm_backend,
+                .arm_backend,
+                .x86_64_backend,
+                .aarch64_backend,
+                .x86_backend,
+                .powerpc_backend,
+                .riscv64_backend,
+                .sparc64_backend,
+                .spirv_backend,
+                => false,
+                else => Env.full.supports(feature),
+            },
             .bootstrap => switch (feature) {
                 .build_exe_command,
                 .build_obj_command,

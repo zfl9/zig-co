@@ -40,6 +40,9 @@
 - 11 拒绝（消息即断言）：mix / empty / plaincall / fnptr / fnptr2 / ct2 / ext / inl / arity / arity2 / genrule。
 - AIR 证据：leaf = `3 arg + z_yield + ret`；comp/main = `z_call(R, args_len=3)`；
   main 另有 z_spawn / z_resume / z_cancel。
+- 后端瘦身（2026-09-04，详见 `2026-09-04-zpass-slim-backend.md`）：
+  stage3 = `dev=llvm_only`（346MB/-32%，-fno-llvm 静默忽略，-ofmt=c 明确 panic）；
+  探针基线不变（16/16 重验通过）。
 
 ## 下一步：pass 侧 leaf 改写（未开始）
 - 入口：`z_lower.lowerFnBody`（已有 hook＋sema 存活）。

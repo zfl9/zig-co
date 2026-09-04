@@ -16,8 +16,10 @@
 #   等待: while kill -0 $(cat work/log/build-fast.pid); do sleep 15; done
 #   （或直接轮询 work/log/build-fast-latest.log 尾部看进度）
 #   llvm (唯一)  : -Denable-llvm → 输出 build/stage3（LLVM 用户后端）。
-#       【瘦身 V86】自研后端已移除（zigBackend 恒 LLVM），native 模式
-#       （无 LLVM 库构建）已废弃——构建出的 zig 无后端可用。日常迭代唯一主力。
+#       【瘦身】stage3 = dev=llvm_only：自研后端（x86_64/aarch64/wasm/c/…）
+#       经 dev.zig 编译期排除 resident 代码；zigBackend/use_llvm 恒走 LLVM
+#       （-fno-llvm 静默忽略）。zig2 保持 full（bootstrap 安全）。
+#       日常迭代唯一主力。
 #       （原 llvmgen 模式已移除：stage3 功能完全覆盖它，增量更快 ~4m vs ~6m）
 #
 # 注意：
@@ -46,7 +48,9 @@ cd "$(dirname "$0")/zig-src"
 
 MODE="llvm"
 PREFIX=build/stage3
-EXTRA="-Denable-llvm"
+# z-pass 瘦身：stage3 只含 LLVM 后端（dev=llvm_only，自研后端编译期排除；
+# -fno-llvm 被静默忽略，见 src/Compilation/Config.zig）。
+EXTRA="-Denable-llvm -Ddev=llvm_only"
 
 # ── 日志自治落盘（work/log/ 收纳纪律）：无需调用者手动重定向 ──
 # 终端实时输出照旧（tee 双写），同时全文留档；退出时自动展示错误摘要。

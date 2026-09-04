@@ -358,6 +358,13 @@ pub fn resolve(options: Options) ResolveError!Config {
         // If we have no zig code to compile, no need for LLVM.
         if (!options.have_zcu) break :b false;
 
+        // z-pass backend slimming: silently always use the LLVM backend.
+        // Non-LLVM backends are compiled out (`dev.env == .llvm_only`),
+        // so any other choice would hit a `dev.check` noreturn. `-fno-llvm`
+        // is ignored at the CLI (see main.zig); exotic targets without LLVM
+        // support still fall through to the graceful errors below.
+        if (target_util.hasLlvmSupport(target, target.ofmt)) break :b true;
+
         // If emitting to LLVM bitcode object format, must use LLVM backend.
         if (options.emit_llvm_ir or options.emit_llvm_bc) {
             if (options.use_llvm == false)
