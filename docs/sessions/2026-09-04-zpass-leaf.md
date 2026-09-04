@@ -95,6 +95,7 @@ LLVM 原型收窄实现（Design W，见 D3），z_lower 的输入就是此宽�
   待 L2（leaf 禁取址/禁调，孤立 codegen 不可达，by design）。
 - 增量 2（params）：frame 追加槽＋replaceRef 改写 uses；增量 3（z_task 映射✅）：
   z_task 原位改写 bitcast(task_arg)，类型复用 Sema 真 *@Task()，残留 marker 清零；
+  L1b（spill✅）：跨 yield 标量值落 frame 槽（store 就地＋用 chunk 头 load＋改写用点）。
   L1b：spill；L2：driver。
 
 ## 6. 增量 2 落地记录（frame params＋RefWalker，解 arityok）
@@ -118,3 +119,18 @@ LLVM 原型收窄实现（Design W，见 D3），z_lower 的输入就是此宽�
   （body[0]，Liveness 跳过零 IR 影响）以被识别——base 在顶层，entry 本无 marker。
 - 证据：paramuse（add＋global store＋plain call 直传参三路）全管线零报错；
   arityok 帧 `{u32,u32}`；16/16 ✅。
+
+## 7. L1b 落地记录（跨 yield spill）
+
+- 动机：chunk_of 曾把非控制 tag 全标 TOP 漏检跨块边；spilluse（chunk0 的 add 被
+  chunk1 用）Liveness 响亮失败（非静默错）——spill 把边消掉，问题按构造消失。
+- 规则（从严）：跨块边中 void→void_value 改写（无槽）；标量（int/float/bool/enum/
+  error_set：无指针可能，store 即值捕获，来源无关，操作数侧免检）→spill；其余
+  （z_yield resume 值待 L2、alloc 栈槽不跨挂起、指针/聚合/零位宽/noreturn）→跳过函数。
+- 布局：frame 尾部追加 spill 槽 `{pc, p0.., s0..}`（field=1+n_users+k，与 L2 store 同序）。
+- 物料预合成（walker 未运行时）：每 def 一组 store（def 同 chunk 就地存，支配 suspend）；
+  每 (def,用 chunk) 一组 load（用 chunk 头部载；yield-arm 负责新 chunk 头，ret-arm 只在
+  chunk0 直终结时补——双插曾致同一 load 出现两次，death 记两次"killed again"）。
+- 改写（全部 append 后）：只改跨块用点，同 chunk 用保持直连。
+- 证据：spilluse（单 yield）/spilluse2（双 yield，中间 chunk 存载兼有）leaf 全 clean；
+  指针跨 yield（spillskip）优雅跳过无 panic；16/16 ✅。

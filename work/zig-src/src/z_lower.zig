@@ -74,7 +74,7 @@ pub fn lowerFnBody(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
 }
 
 /// L1a：直线性 leaf（返回 void）改写。增量 2：user params 进 frame＋uses 改写。
-/// 增量 3：z_task 原位映射（见 task 改写块）。
+/// 增量 3：z_task 原位映射。L1b：跨 yield 值 spill（标量落 frame 槽）。
 /// 成功返回 true；形状不合返回 false（调用方跳过，标记残留保基线）。
 fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.SemaError!bool {
     const zcu = pt.zcu;
@@ -99,6 +99,18 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     defer user_args.deinit(gpa);
     var task_arg: Air.Inst.Index = undefined;
     var frame_arg: Air.Inst.Index = undefined;
+    // L1b spill 计划（跨块检查产出，frame 布局＋构建期消费）。
+    const SpillEdge = struct { def: Air.Inst.Index, user: Air.Inst.Index, uchunk: u32 };
+    var spill_edges: std.ArrayListUnmanaged(SpillEdge) = .empty;
+    defer spill_edges.deinit(gpa);
+    var void_users: std.ArrayListUnmanaged(SpillEdge) = .empty;
+    defer void_users.deinit(gpa);
+    var spill_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer spill_defs.deinit(gpa);
+    var spill_ty_of: std.AutoHashMapUnmanaged(Air.Inst.Index, Type) = .empty;
+    defer spill_ty_of.deinit(gpa);
+    var spill_slot_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
+    defer spill_slot_of.deinit(gpa);
 
     // 主 body 解码（注意：后续 append 会使 items 切片重分配，inst 索引先拷贝自有）。
     const main_idx = sema.air_extra.items[@intFromEnum(Air.ExtraIndex.main_block)];
@@ -173,8 +185,73 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     const yielded_ref = Air.internedToRef((try pt.enumValueFieldIndex(actor_ty, 0)).toIntern());
     const done_ref = Air.internedToRef((try pt.enumValueFieldIndex(actor_ty, 1)).toIntern());
 
-    // frame 类型：tuple {pc: u32, p0..}（param 类型取自 .arg 自描述，与 Sema 发射序一致；
-    // L2 store 侧同谓词同序，布局闭环；L1b 尾部追加 spill）。
+    // （frame 类型构建已后移至 L1b 计划之后，见 prologue 前：spill 槽需先定。）
+
+    // L1b 前瞻 chunk 分配（与 chunk 构建一致：top_kept 留主 body 恒 TOP，其余进当前 chunk）。
+    // 跨块值边（def.chunk != use.chunk）即 spill/跳过依据（L1a 的 else→TOP 曾漏检；
+    // 证据 spilluse：chunk0 的 add 被 chunk1 用，Liveness 响亮失败而非静默错）。
+    var chunk_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
+    defer chunk_of.deinit(gpa);
+    {
+        const TOP: u32 = std.math.maxInt(u32);
+        var cur: u32 = 0;
+        for (orig_body.items) |inst| {
+            switch (tags[@intFromEnum(inst)]) {
+                // 主 body 透传（执行序先于 dispatch；无 Ref 操作数，支配全块恒安全）。
+                .arg, .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index => try chunk_of.put(gpa, inst, TOP),
+                .z_yield => {
+                    try chunk_of.put(gpa, inst, cur);
+                    cur += 1;
+                },
+                // 其余一律进当前 chunk（chunk 构建 else-arm 同）。
+                else => try chunk_of.put(gpa, inst, cur),
+            }
+        }
+        // L1b 边分类：TOP def（args/loads/透传）支配全块跳过；同 chunk 跳过；跨块边：
+        // void→void_value 改写（无槽）；标量（int/float/bool/enum/error_set：无指针可能，
+        // store 即值捕获，来源无关）→spill；其余（z_yield resume 值待 L2、alloc 栈槽不跨
+        // 挂起、指针/聚合/零位宽）→ 跳过函数（从严）。操作数侧无需检查：同 chunk/TOP
+        // 操作数恒先执行，唯一非法模式就是用点跨过 suspend（即本边）。
+        const tmp_air: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+        var walker = RefWalker{ .sema = sema };
+        for (orig_body.items) |def| {
+            const dc = chunk_of.get(def) orelse return false;
+            if (dc == TOP) continue;
+            const dtag = tags[@intFromEnum(def)];
+            var i: u32 = 0;
+            const flat_len: u32 = @intCast(sema.air_instructions.len);
+            while (i < flat_len) : (i += 1) {
+                const user: Air.Inst.Index = @enumFromInt(i);
+                if (user == def) continue;
+                const r = try walker.visit(user, .{ .find = def });
+                if (!r.ok) return false; // 未知形状，保守跳过。
+                if (!r.found) continue;
+                const uc = chunk_of.get(user) orelse return false;
+                if (uc == dc) continue;
+                if (uc == TOP) return false; // TOP 位用 chunk 值（透传无操作数，本不可达；防御）。
+                if (dtag == .z_yield) return false; // resume 值，L2 接。
+                const T = tmp_air.typeOfIndex(def, ip);
+                if (T.toIntern() == .void_type) {
+                    try void_users.append(gpa, .{ .def = def, .user = user, .uchunk = uc });
+                    continue;
+                }
+                if (T.toIntern() == .noreturn_type) return false;
+                switch (T.zigTypeTag(zcu)) {
+                    .int, .float, .comptime_int, .comptime_float, .bool, .@"enum", .error_set => {},
+                    else => return false,
+                }
+                try spill_edges.append(gpa, .{ .def = def, .user = user, .uchunk = uc });
+                const gop = try spill_ty_of.getOrPut(gpa, def);
+                if (!gop.found_existing) {
+                    gop.value_ptr.* = T;
+                    try spill_defs.append(gpa, def);
+                }
+            }
+        }
+    }
+
+    // frame 类型：tuple {pc: u32, p0.., s0..}（param 类型取自 .arg 自描述；
+    // L1b spill 槽尾部追加（field = 1 + n_users + k）；L2 store 侧同谓词同序闭环。
     var frame_types: std.ArrayListUnmanaged(InternPool.Index) = .empty;
     defer frame_types.deinit(gpa);
     var frame_values: std.ArrayListUnmanaged(InternPool.Index) = .empty;
@@ -188,6 +265,11 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             try frame_values.append(gpa, .none);
         }
     }
+    for (spill_defs.items) |d| {
+        try frame_types.append(gpa, spill_ty_of.get(d).?.toIntern());
+        try frame_values.append(gpa, .none);
+        try spill_slot_of.put(gpa, d, @intCast(frame_types.items.len - 1));
+    }
     const frame_ty: Type = .fromInterned(try ip.getTupleType(gpa, pt.tid, .{
         .types = frame_types.items,
         .values = frame_values.items,
@@ -195,45 +277,6 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     const frame_ptr_ty = try pt.singleMutPtrType(frame_ty);
     const frame_ptr_ref = Air.internedToRef(frame_ptr_ty.toIntern());
     const u32_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(u32_ty)).toIntern());
-
-    // D4 跨块检查（前瞻 chunk 分配；直连 gate 下嵌套体不存在，分配=顶层位置）：
-    // chunk 内 def 被他 chunk 用（@yield 值外传、alloc 跨挂起等）→ 跳过（L1b/后增量接）。
-    // 顶层 def（args/hoists/loads）支配全块，可任意用。z_yield 值检查被此包含。
-    var chunk_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
-    defer chunk_of.deinit(gpa);
-    {
-        const TOP: u32 = std.math.maxInt(u32);
-        var cur: u32 = 0;
-        for (orig_body.items) |inst| {
-            switch (tags[@intFromEnum(inst)]) {
-                // gate 已限顶层形状；非 chunk 结构 tag 恒 TOP（支配全块）。
-                .z_yield => {
-                    try chunk_of.put(gpa, inst, cur);
-                    cur += 1;
-                },
-                .ret_safe, .ret => try chunk_of.put(gpa, inst, cur),
-                // alloc 系归当前 chunk（栈槽不跨挂起，D4；跨块用即跳过）。
-                .alloc, .inferred_alloc, .inferred_alloc_comptime => try chunk_of.put(gpa, inst, cur),
-                else => try chunk_of.put(gpa, inst, TOP),
-            }
-        }
-        var walker = RefWalker{ .sema = sema };
-        for (orig_body.items) |def| {
-            const dc = chunk_of.get(def) orelse return false;
-            if (dc == TOP) continue;
-            var i: u32 = 0;
-            const flat_len: u32 = @intCast(sema.air_instructions.len);
-            while (i < flat_len) : (i += 1) {
-                const user: Air.Inst.Index = @enumFromInt(i);
-                if (user == def) continue;
-                const r = try walker.visit(user, .{ .find = def });
-                if (!r.ok) return false; // 未知形状，保守跳过。
-                if (!r.found) continue;
-                const uc = chunk_of.get(user) orelse return false;
-                if (uc != dc) return false; // 跨块用，跳过。
-            }
-        }
-    }
 
     var lw = LowerWriter{ .sema = sema };
 
@@ -306,9 +349,51 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     const pc_ptr = pc_ptr_idx.toRef();
     const target = target_idx.toRef();
 
+    // L1b spill 物料预合成（构建期只插索引；walker 未运行，append 安全）：
+    // 每 spill def 一组 store 物料（def 同 chunk 就地存）；每 (def,用 chunk) 一组 load 物料（用 chunk 头部载）。
+    const SpillMat = struct { fp: Air.Inst.Index, ld: Air.Inst.Index };
+    var store_mat: std.AutoHashMapUnmanaged(Air.Inst.Index, SpillMat) = .empty;
+    defer store_mat.deinit(gpa);
+    var load_of: std.AutoHashMapUnmanaged(u64, SpillMat) = .empty;
+    defer load_of.deinit(gpa);
+    {
+        for (spill_defs.items) |d| {
+            const T = spill_ty_of.get(d).?;
+            const field = spill_slot_of.get(d).?;
+            const t_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(T)).toIntern());
+            const sfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                .ty = t_ptr_ref,
+                .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = field }),
+            } } });
+            const sst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+                .lhs = sfp.toRef(), .rhs = d.toRef(),
+            } } });
+            try store_mat.put(gpa, d, .{ .fp = sfp, .ld = sst });
+        }
+        for (spill_edges.items) |e| {
+            const key: u64 = (@as(u64, @intFromEnum(e.def)) << 32) | e.uchunk;
+            if (load_of.contains(key)) continue;
+            const T = spill_ty_of.get(e.def).?;
+            const field = spill_slot_of.get(e.def).?;
+            const t_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(T)).toIntern());
+            const t_ref = Air.internedToRef(T.toIntern());
+            const lfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                .ty = t_ptr_ref,
+                .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = field }),
+            } } });
+            const lld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
+                .ty = t_ref, .operand = lfp.toRef(),
+            } } });
+            try load_of.put(gpa, key, .{ .fp = lfp, .ld = lld });
+        }
+    }
+
     // chunk 切分：z_yield 终结当前 chunk（store 偏移 + ret.yielded）。
     var chunk: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer chunk.deinit(gpa);
+    // L1b 用 chunk 头部 load 缓冲（ret-arm 非空 chunk 头插用；每轮复用）。
+    var spill_head: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer spill_head.deinit(gpa);
     var block_ids: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer block_ids.deinit(gpa);
     var next_id: u32 = 0;
@@ -355,10 +440,23 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 next_id += 1;
                 try ids.append(gpa, next_id);
                 chunk.clearRetainingCapacity();
+                // L1b：新 chunk 头部预置本 chunk 所用 spill loads（空 chunk 直接 append）。
+                for (spill_defs.items) |d| {
+                    const key: u64 = (@as(u64, @intFromEnum(d)) << 32) | next_id;
+                    if (load_of.get(key)) |m| try chunk.appendSlice(gpa, &.{ m.fp, m.ld });
+                }
             },
             .ret_safe, .ret => {
-                // 终结 chunk：锚点 marker（未用，Liveness 跳过）＋ ret.done。
+                // 终结 chunk：L1b loads 头插（仅 chunk0 直终结时；否则起始已插）＋锚点 marker（未用，Liveness 跳过）＋ ret.done。
                 // 锚点唯一作用：标识 z-region（Verify ret 检查放宽，见 Verify.zig）。
+                spill_head.clearRetainingCapacity();
+                if (next_id == 0) {
+                    for (spill_defs.items) |d| {
+                        const key: u64 = (@as(u64, @intFromEnum(d)) << 32) | next_id;
+                        if (load_of.get(key)) |m| try spill_head.appendSlice(gpa, &.{ m.fp, m.ld });
+                    }
+                    try chunk.insertSlice(gpa, 0, spill_head.items);
+                }
                 try chunk.insert(gpa, 0, try lw.appendZBlockAddr(next_id, usize_ref));
                 try chunk.append(gpa, try lw.appendInstIndex(.{
                     .tag = .ret,
@@ -369,7 +467,11 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 next_id += 1;
                 chunk.clearRetainingCapacity();
             },
-            else => try chunk.append(gpa, inst),
+            else => {
+                try chunk.append(gpa, inst);
+                // L1b：spill def 就地存槽（store 与 def 同 chunk，支配 suspend 点）。
+                if (store_mat.get(inst)) |m| try chunk.appendSlice(gpa, &.{ m.fp, m.ld });
+            },
         }
     }
 
@@ -393,6 +495,22 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     try new_main.append(gpa, entry_blk);
     try new_main.appendSlice(gpa, block_ids.items);
     try lw.setMainBody(new_main.items);
+
+    // L1b 改写（全部 append 已结束，walker 切片稳定）：void 边→void_value；
+    // spill 边→用 chunk 头部 load（同 chunk 内用保持直连，只改跨块用点）。
+    {
+        var walker2 = RefWalker{ .sema = sema };
+        for (void_users.items) |e| {
+            const r = try walker2.visit(e.user, .{ .replace = .{ .old = e.def, .new = .void_value } });
+            if (!r.ok) return false;
+        }
+        for (spill_edges.items) |e| {
+            const key: u64 = (@as(u64, @intFromEnum(e.def)) << 32) | e.uchunk;
+            const m = load_of.get(key) orelse return false;
+            const r = try walker2.visit(e.user, .{ .replace = .{ .old = e.def, .new = m.ld.toRef() } });
+            if (!r.ok) return false;
+        }
+    }
 
     log.debug("leaf {} lowered: {} chunks", .{ func_index, block_ids.items.len });
     return true;
