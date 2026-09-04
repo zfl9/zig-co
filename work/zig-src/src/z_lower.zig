@@ -73,7 +73,7 @@ pub fn lowerFnBody(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
     try zcu.z_lower_fns.put(gpa, func_index, rec);
 }
 
-/// L1a 首刀：直线性 leaf（无 user param、返回 void）改写。
+/// L1a：直线性 leaf（返回 void）改写。增量 2：user params 进 frame＋uses 改写。
 /// 成功返回 true；形状不合返回 false（调用方跳过，标记残留保基线）。
 fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.SemaError!bool {
     const zcu = pt.zcu;
@@ -92,10 +92,11 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     const r_ty = user_ret orelse return false;
     if (r_ty != .void_type) return false;
 
-    // user param：首刀只啃无参（use 改写 replaceRef 留给增量 2）。
-    const fn_ty_info = zcu.typeToFunc(Type.fromInterned(func.ty)).?;
-    const n_total_params: u32 = fn_ty_info.param_types.len;
-    if (n_total_params != 3) return false;
+    // user params = 主 body 前导 .arg（尾部 3 个恒为 task/frame/result）。
+    // （收集下移 orig_body 解码后，此处仅占位。）
+    var user_args: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer user_args.deinit(gpa);
+    var frame_arg: Air.Inst.Index = undefined;
 
     // 主 body 解码（注意：后续 append 会使 items 切片重分配，inst 索引先拷贝自有）。
     const main_idx = sema.air_extra.items[@intFromEnum(Air.ExtraIndex.main_block)];
@@ -105,15 +106,36 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     defer orig_body.deinit(gpa);
     try orig_body.appendSlice(gpa, main_body);
     const tags = sema.air_instructions.items(.tag);
+    // user params 收集：前导 .arg（尾部 3 恒 task/frame/result）；
+    // 零位宽/comptime param 无 .arg，前导数可能小于声明数——无 def 即无 uses，直接兼容。
+    {
+        var n_args: u32 = 0;
+        for (orig_body.items) |inst| {
+            if (tags[@intFromEnum(inst)] == .arg) n_args += 1;
+        }
+        if (n_args < 3) return false;
+        const n_users: u32 = n_args - 3;
+        var seen: u32 = 0;
+        for (orig_body.items) |inst| {
+            if (tags[@intFromEnum(inst)] != .arg) continue;
+            seen += 1;
+            if (seen <= n_users) try user_args.append(gpa, inst) else if (seen == n_users + 2) frame_arg = inst;
+        }
+    }
+    const frame_ref = frame_arg.toRef();
 
-    // 形状检查：顶层只允许 arg/dbg/err_trace/z_yield/终结 ret。
+    // 形状检查（deny-list）：顶层禁控制/嵌套体/发散（嵌套体破坏扁平 chunk 分配），
+    // 其余直连值/标注/内存操作一律放行（walker＋跨块检查兜底）；终结须为 ret。
     if (orig_body.items.len == 0) return false;
     const last_tag = tags[@intFromEnum(orig_body.items[orig_body.items.len - 1])];
     if (last_tag != .ret_safe and last_tag != .ret) return false;
-    for (main_body) |inst| {
+    for (orig_body.items) |inst| {
         switch (tags[@intFromEnum(inst)]) {
-            .arg, .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index, .z_yield, .ret_safe, .ret => {},
-            else => return false,
+            .cond_br, .switch_br, .loop_switch_br, .switch_dispatch, .loop,
+            .block, .dbg_inline_block, .@"try", .try_cold, .try_ptr, .try_ptr_cold,
+            .unreach, .trap,
+            => return false,
+            else => {},
         }
     }
 
@@ -133,29 +155,67 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     const yielded_ref = Air.internedToRef((try pt.enumValueFieldIndex(actor_ty, 0)).toIntern());
     const done_ref = Air.internedToRef((try pt.enumValueFieldIndex(actor_ty, 1)).toIntern());
 
-    // frame 类型：tuple {pc: u32}（首刀无参；增量 2 追加 params，L1b 追加 spill）。
+    // frame 类型：tuple {pc: u32, p0..}（param 类型取自 .arg 自描述，与 Sema 发射序一致；
+    // L2 store 侧同谓词同序，布局闭环；L1b 尾部追加 spill）。
+    var frame_types: std.ArrayListUnmanaged(InternPool.Index) = .empty;
+    defer frame_types.deinit(gpa);
+    var frame_values: std.ArrayListUnmanaged(InternPool.Index) = .empty;
+    defer frame_values.deinit(gpa);
+    try frame_types.append(gpa, .u32_type);
+    try frame_values.append(gpa, .none);
+    {
+        const datas_now = sema.air_instructions.items(.data);
+        for (user_args.items) |ainst| {
+            try frame_types.append(gpa, datas_now[@intFromEnum(ainst)].arg.ty.toType().toIntern());
+            try frame_values.append(gpa, .none);
+        }
+    }
     const frame_ty: Type = .fromInterned(try ip.getTupleType(gpa, pt.tid, .{
-        .types = &.{.u32_type},
-        .values = &.{.none},
+        .types = frame_types.items,
+        .values = frame_values.items,
     }));
     const frame_ptr_ty = try pt.singleMutPtrType(frame_ty);
     const frame_ptr_ref = Air.internedToRef(frame_ptr_ty.toIntern());
     const u32_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(u32_ty)).toIntern());
 
-    // hidden args = 主 body 尾部 3 个 .arg（task, frame, result）。
-    var n_args: u32 = 0;
-    for (orig_body.items) |inst| {
-        if (tags[@intFromEnum(inst)] == .arg) n_args += 1;
+    // D4 跨块检查（前瞻 chunk 分配；直连 gate 下嵌套体不存在，分配=顶层位置）：
+    // chunk 内 def 被他 chunk 用（@yield 值外传、alloc 跨挂起等）→ 跳过（L1b/后增量接）。
+    // 顶层 def（args/hoists/loads）支配全块，可任意用。z_yield 值检查被此包含。
+    var chunk_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
+    defer chunk_of.deinit(gpa);
+    {
+        const TOP: u32 = std.math.maxInt(u32);
+        var cur: u32 = 0;
+        for (orig_body.items) |inst| {
+            switch (tags[@intFromEnum(inst)]) {
+                // gate 已限顶层形状；非 chunk 结构 tag 恒 TOP（支配全块）。
+                .z_yield => {
+                    try chunk_of.put(gpa, inst, cur);
+                    cur += 1;
+                },
+                .ret_safe, .ret => try chunk_of.put(gpa, inst, cur),
+                // alloc 系归当前 chunk（栈槽不跨挂起，D4；跨块用即跳过）。
+                .alloc, .inferred_alloc, .inferred_alloc_comptime => try chunk_of.put(gpa, inst, cur),
+                else => try chunk_of.put(gpa, inst, TOP),
+            }
+        }
+        var walker = RefWalker{ .sema = sema };
+        for (orig_body.items) |def| {
+            const dc = chunk_of.get(def) orelse return false;
+            if (dc == TOP) continue;
+            var i: u32 = 0;
+            const flat_len: u32 = @intCast(sema.air_instructions.len);
+            while (i < flat_len) : (i += 1) {
+                const user: Air.Inst.Index = @enumFromInt(i);
+                if (user == def) continue;
+                const r = try walker.visit(user, .{ .find = def });
+                if (!r.ok) return false; // 未知形状，保守跳过。
+                if (!r.found) continue;
+                const uc = chunk_of.get(user) orelse return false;
+                if (uc != dc) return false; // 跨块用，跳过。
+            }
+        }
     }
-    if (n_args != 3) return false;
-    var arg_idx: u32 = 0;
-    var frame_arg: Air.Inst.Index = undefined;
-    for (orig_body.items) |inst| {
-        if (tags[@intFromEnum(inst)] != .arg) continue;
-        arg_idx += 1;
-        if (arg_idx == 2) frame_arg = inst; // task=1, frame=2, result=3
-    }
-    const frame_ref = frame_arg.toRef();
 
     var lw = LowerWriter{ .sema = sema };
 
@@ -170,6 +230,52 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = 0 }),
     } } });
     const base_idx = try lw.appendZBlockAddr(0, usize_ref);
+    const base = base_idx.toRef();
+    // param loads（顶层一次性；params 不可变，resume 重载无害；仅 used 才合成）。
+    var param_loads: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer param_loads.deinit(gpa);
+    {
+        var walker = RefWalker{ .sema = sema };
+        for (user_args.items, 0..) |ainst, pi| {
+            const field: u32 = @intCast(pi + 1);
+            const a_ty = sema.air_instructions.items(.data)[@intFromEnum(ainst)].arg.ty.toType();
+            const a_ref = Air.internedToRef(a_ty.toIntern());
+            const a_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(a_ty)).toIntern());
+            // 有 uses 才 load（无 uses 的 param 槽仍保留，L2 store 布局闭环）。
+            var used = false;
+            var i: u32 = 0;
+            const flat_len: u32 = @intCast(sema.air_instructions.len);
+            while (i < flat_len) : (i += 1) {
+                const user: Air.Inst.Index = @enumFromInt(i);
+                if (user == ainst) continue;
+                const r = try walker.visit(user, .{ .find = ainst });
+                if (!r.ok) return false;
+                if (r.found) {
+                    used = true;
+                    break;
+                }
+            }
+            if (!used) continue;
+            const fp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                .ty = a_ptr_ref,
+                .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = field }),
+            } } });
+            const ld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
+                .ty = a_ref, .operand = fp.toRef(),
+            } } });
+            try param_loads.append(gpa, fp);
+            try param_loads.append(gpa, ld);
+            // uses 改写 arg→load（全 flat 扫描；walker 内禁 append，切片稳定）。
+            var j: u32 = 0;
+            const flat_len2: u32 = @intCast(sema.air_instructions.len);
+            while (j < flat_len2) : (j += 1) {
+                const user: Air.Inst.Index = @enumFromInt(j);
+                if (user == ainst) continue;
+                const r = try walker.visit(user, .{ .replace = .{ .old = ainst, .new = ld.toRef() } });
+                if (!r.ok) return false;
+            }
+        }
+    }
     const pc_idx = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
         .ty = u32_ref, .operand = pc_ptr_idx.toRef(),
     } } });
@@ -180,7 +286,6 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         .lhs = base_idx.toRef(), .rhs = pc_wide_idx.toRef(),
     } } });
     const pc_ptr = pc_ptr_idx.toRef();
-    const base = base_idx.toRef();
     const target = target_idx.toRef();
 
     // chunk 切分：z_yield 终结当前 chunk（store 偏移 + ret.yielded）。
@@ -205,6 +310,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             .arg, .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index => {
                 try top_kept.append(gpa, inst);
             },
+            // 其余直连值（gate 已放行）：进当前 chunk（跨块检查已前置，无声破坏不可能）。
             .z_yield => {
                 // 恢复点偏移 = (resume marker − base)，marker 置用点（值物化＋用点合一，
                 // 无 мертвый head marker；id→BB 映射走主 body 块顺序，见 LLVM 预扫描）。
@@ -245,15 +351,18 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 next_id += 1;
                 chunk.clearRetainingCapacity();
             },
-            else => return false, // 上方形状检查已排除，防御。
+            else => try chunk.append(gpa, inst),
         }
     }
 
-    // entry 块：body = [load, intcast, add] + indirectbr（终结，恒最后）。
-    // entry 无 label id，body[0] 非 marker（LLVM 预扫描以此识别 entry）。
+    // entry 块：body = [anchor, load, intcast, add] + indirectbr（终结，恒最后）。
+    // anchor 系未用 z_blockaddr（Liveness 跳过，零 IR 影响），唯一作用：标识 entry
+    // 为 z-region 块（Liveness 分析改 clone 传递 needs；entry 自身无 marker 会走 move
+    // 丢弃 chunk needs，重蹈 %14 覆辙）。id 取 fresh（非 chunk，不进 dispatch 表）。
     const disp_idx = try lw.appendZIndirectBr(target, ids.items);
     var entry_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer entry_body.deinit(gpa);
+    try entry_body.append(gpa, try lw.appendZBlockAddr(next_id, usize_ref));
     try entry_body.appendSlice(gpa, &.{ pc_idx, pc_wide_idx, target_idx, disp_idx });
     const entry_blk = try lw.appendBlock(entry_body.items, noreturn_ref);
 
@@ -262,6 +371,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     defer new_main.deinit(gpa);
     try new_main.appendSlice(gpa, top_kept.items);
     try new_main.appendSlice(gpa, &.{ casted_idx, pc_ptr_idx, base_idx });
+    try new_main.appendSlice(gpa, param_loads.items);
     try new_main.append(gpa, entry_blk);
     try new_main.appendSlice(gpa, block_ids.items);
     try lw.setMainBody(new_main.items);
@@ -269,6 +379,188 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     log.debug("leaf {} lowered: {} chunks", .{ func_index, block_ids.items.len });
     return true;
 }
+
+/// AIR 全量 Ref 访问器（增量 2：param uses 改写＋跨块检查）。
+/// 设计：layer-1 按 Data 变体泛处理（全 tag 自动覆盖）；layer-2 按 tag 处理
+/// 含 Ref 的 extra；未知一律返回 ok=false（调用方跳过函数，保基线）。
+/// 约束：visit 内禁 append（切片稳定假设）；Ref 比对恒经 toIndex 守卫
+/// （类型/const 的 interned ref 自动排除，防串扰）。
+const RefWalker = struct {
+    sema: *Sema,
+
+    const Ctx = union(enum) {
+        find: Air.Inst.Index,
+        replace: struct { old: Air.Inst.Index, new: Air.Inst.Ref },
+    };
+    const Res = struct { ok: bool, found: bool };
+
+    fn slot(_: *RefWalker, ref_ptr: *Air.Inst.Ref, ctx: Ctx) Res {
+        const t = ref_ptr.*.toIndex() orelse return .{ .ok = true, .found = false };
+        switch (ctx) {
+            .find => |f| return .{ .ok = true, .found = t == f },
+            .replace => |r| {
+                if (t != r.old) return .{ .ok = true, .found = false };
+                ref_ptr.* = r.new;
+                return .{ .ok = true, .found = true };
+            },
+        }
+    }
+
+    fn extra(w: *RefWalker, tag: Air.Inst.Tag, payload: u32, ctx: Ctx) Res {
+        const items = w.sema.air_extra.items;
+        const bin2 = struct {
+            fn f(w2: *RefWalker, p: u32, ctx2: Ctx) Res {
+                const r1 = w2.slot(@ptrCast(&w2.sema.air_extra.items[p]), ctx2);
+                const r2 = w2.slot(@ptrCast(&w2.sema.air_extra.items[p + 1]), ctx2);
+                return .{ .ok = r1.ok and r2.ok, .found = r1.found or r2.found };
+            }
+        }.f;
+        switch (tag) {
+            // Bin 形 {lhs, rhs}（ty_pl 系 TyPlBin 组；pl_op 系 select/mul_add）。
+            .slice, .slice_elem_ptr, .ptr_elem_ptr, .ptr_add, .ptr_sub,
+            .add_with_overflow, .sub_with_overflow, .mul_with_overflow, .shl_with_overflow,
+            .select, .mul_add, .cmp_vector, .cmp_vector_optimized,
+            .z_resume, .z_cancel,
+            => return bin2(w, payload, ctx),
+            // vector_store_elem payload 同 Bin（vector_ptr 走变体层）。
+            .vector_store_elem => return bin2(w, payload, ctx),
+            .struct_field_ptr, .struct_field_val => {
+                return w.slot(@ptrCast(&items[payload]), ctx);
+            },
+            .union_init => return w.slot(@ptrCast(&items[payload + 1]), ctx),
+            .field_parent_ptr => return w.slot(@ptrCast(&items[payload]), ctx),
+            .cmpxchg_weak, .cmpxchg_strong => {
+                const r1 = w.slot(@ptrCast(&items[payload]), ctx);
+                const r2 = w.slot(@ptrCast(&items[payload + 1]), ctx);
+                const r3 = w.slot(@ptrCast(&items[payload + 2]), ctx);
+                return .{ .ok = r1.ok and r2.ok and r3.ok, .found = r1.found or r2.found or r3.found };
+            },
+            .atomic_rmw => return w.slot(@ptrCast(&items[payload]), ctx),
+            .call, .call_always_tail, .call_never_tail, .call_never_inline => {
+                const n: usize = @intCast(items[payload]);
+                var ok = true;
+                var found = false;
+                var k: usize = 0;
+                while (k < n) : (k += 1) {
+                    const r = w.slot(@ptrCast(&items[payload + 1 + k]), ctx);
+                    ok = ok and r.ok;
+                    found = found or r.found;
+                }
+                return .{ .ok = ok, .found = found };
+            },
+            // 无 Ref extra（体为 index 列表/u32/字符串/类型，安全忽略）。
+            .block, .dbg_inline_block, .loop, .cond_br,
+            .@"try", .try_cold, .try_ptr, .try_ptr_cold,
+            .z_blockaddr, .z_indirectbr,
+            .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline,
+            => return .{ .ok = true, .found = false },
+            // 未覆盖（含 Ref extra 或未知）：保守跳过函数。
+            else => return .{ .ok = false, .found = false },
+        }
+    }
+
+    fn visit(w: *RefWalker, idx: Air.Inst.Index, ctx: Ctx) Zcu.SemaError!Res {
+        const sema = w.sema;
+        const tags = sema.air_instructions.items(.tag);
+        const datas = sema.air_instructions.items(.data);
+        const tag = tags[@intFromEnum(idx)];
+        // tag switch：变体归属以 print.zig 分组为准（误归类=坏解码，宁可漏进 else 跳过）。
+        switch (tag) {
+            // un_op（print writeUnOp 组）：单值操作数。
+            .is_null, .is_non_null, .is_null_ptr, .is_non_null_ptr, .is_err, .is_non_err,
+            .is_err_ptr, .is_non_err_ptr, .ret, .ret_safe, .ret_load, .is_named_enum_value,
+            .tag_name, .error_name, .sqrt, .sin, .cos, .tan, .exp, .exp2, .log, .log2,
+            .log10, .floor, .ceil, .round, .trunc_float, .neg, .neg_optimized,
+            .cmp_lt_errors_len, .set_err_return_trace, .c_va_end,
+            => return w.slot(&datas[@intFromEnum(idx)].un_op, ctx),
+            // bin_op（print writeBinOp 组）：双值操作数。
+            .add, .add_optimized, .add_safe, .add_wrap, .add_sat, .sub, .sub_optimized,
+            .sub_safe, .sub_wrap, .sub_sat, .mul, .mul_optimized, .mul_safe, .mul_wrap,
+            .mul_sat, .div_float, .div_trunc, .div_floor, .div_exact, .rem, .mod,
+            .bit_and, .bit_or, .xor, .cmp_lt, .cmp_lte, .cmp_eq, .cmp_gte, .cmp_gt,
+            .cmp_neq, .bool_and, .bool_or, .store, .store_safe, .array_elem_val,
+            .slice_elem_val, .ptr_elem_val, .shl, .shl_exact, .shl_sat, .shr, .shr_exact,
+            .set_union_tag, .min, .max, .div_float_optimized, .div_trunc_optimized,
+            .div_floor_optimized, .div_exact_optimized, .rem_optimized, .mod_optimized,
+            .cmp_lt_optimized, .cmp_lte_optimized, .cmp_eq_optimized, .cmp_gte_optimized,
+            .cmp_gt_optimized, .cmp_neq_optimized, .memcpy, .memmove, .memset, .memset_safe,
+            => {
+                const r1 = w.slot(&datas[@intFromEnum(idx)].bin_op.lhs, ctx);
+                const r2 = w.slot(&datas[@intFromEnum(idx)].bin_op.rhs, ctx);
+                return .{ .ok = r1.ok and r2.ok, .found = r1.found or r2.found };
+            },
+            // ty_op（print writeTyOp 组＋z_yield 系）：只换 operand（ty 系类型串扰由 toIndex 守卫）。
+            .not, .bitcast, .load, .fptrunc, .fpext, .intcast, .intcast_safe, .trunc,
+            .optional_payload, .optional_payload_ptr, .optional_payload_ptr_set,
+            .errunion_payload_ptr_set, .wrap_optional, .unwrap_errunion_payload,
+            .unwrap_errunion_err, .unwrap_errunion_payload_ptr, .unwrap_errunion_err_ptr,
+            .wrap_errunion_payload, .wrap_errunion_err, .slice_ptr, .slice_len,
+            .ptr_slice_len_ptr, .ptr_slice_ptr_ptr, .struct_field_ptr_index_0,
+            .struct_field_ptr_index_1, .struct_field_ptr_index_2, .struct_field_ptr_index_3,
+            .array_to_slice, .float_from_int, .splat, .int_from_float,
+            .int_from_float_optimized, .int_from_float_safe, .int_from_float_optimized_safe,
+            .get_union_tag, .clz, .ctz, .popcount, .byte_swap, .bit_reverse, .abs,
+            .error_set_has_value, .addrspace_cast, .c_va_arg, .c_va_copy,
+            .z_yield, .z_task, .z_task_ty,
+            => return w.slot(&datas[@intFromEnum(idx)].ty_op.operand, ctx),
+            // 无值 Ref（no_op/.ty/.arg/dbg/repeat/inferred/ty_nav 系）：安全忽略。
+            .trap, .breakpoint, .dbg_empty_stmt, .unreach, .ret_addr, .frame_addr,
+            .save_err_return_trace_index, .alloc, .ret_ptr, .err_return_trace, .c_va_start,
+            .arg, .dbg_stmt, .repeat, .inferred_alloc, .inferred_alloc_comptime,
+            .runtime_nav_ptr,
+            => return .{ .ok = true, .found = false },
+            // br：只换 operand（block_inst 系 index）。switch_dispatch 另走 SKIP。
+            .br => return w.slot(&datas[@intFromEnum(idx)].br.operand, ctx),
+            // pl_op＋无 Ref extra：换 operand 即可。
+            .cond_br, .@"try", .try_cold, .try_ptr, .try_ptr_cold,
+            .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline, .wasm_memory_grow,
+            .z_indirectbr,
+            => return w.slot(&datas[@intFromEnum(idx)].pl_op.operand, ctx),
+            // pl_op＋Bin extra：operand＋lhs/rhs。
+            .select, .mul_add => {
+                const r1 = w.slot(&datas[@intFromEnum(idx)].pl_op.operand, ctx);
+                const r2 = w.extra(tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
+                return .{ .ok = r1.ok and r2.ok, .found = r1.found or r2.found };
+            },
+            // pl_op＋AtomicRmw extra：operand＋extra.operand。
+            .atomic_rmw => {
+                const r1 = w.slot(&datas[@intFromEnum(idx)].pl_op.operand, ctx);
+                const r2 = w.extra(tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
+                return .{ .ok = r1.ok and r2.ok, .found = r1.found or r2.found };
+            },
+            // pl_op＋Call extra：func（operand）＋args 表。
+            .call, .call_always_tail, .call_never_tail, .call_never_inline => {
+                const r1 = w.slot(&datas[@intFromEnum(idx)].pl_op.operand, ctx);
+                const r2 = w.extra(tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
+                return .{ .ok = r1.ok and r2.ok, .found = r1.found or r2.found };
+            },
+            // ty_pl＋无 Ref extra（index 体/u32）：安全忽略。
+            .block, .dbg_inline_block, .loop, .z_blockaddr,
+            => return .{ .ok = true, .found = false },
+            // ty_pl＋Bin extra（TyPlBin 组＋z 双通道）：lhs/rhs。
+            .slice, .slice_elem_ptr, .ptr_elem_ptr, .ptr_add, .ptr_sub,
+            .add_with_overflow, .sub_with_overflow, .mul_with_overflow, .shl_with_overflow,
+            .z_resume, .z_cancel,
+            => return w.extra(tag, datas[@intFromEnum(idx)].ty_pl.payload, ctx),
+            // ty_pl＋杂 Ref extra（各 1～3 槽，见 extra()）：逐 tag 处理。
+            .struct_field_ptr, .struct_field_val, .union_init, .field_parent_ptr,
+            .cmpxchg_weak, .cmpxchg_strong, .cmp_vector, .cmp_vector_optimized,
+            => return w.extra(tag, datas[@intFromEnum(idx)].ty_pl.payload, ctx),
+            // 独立变体：atomic_load/prefetch/reduce/vector_store_elem。
+            .atomic_load => return w.slot(&datas[@intFromEnum(idx)].atomic_load.ptr, ctx),
+            .prefetch => return w.slot(&datas[@intFromEnum(idx)].prefetch.ptr, ctx),
+            .reduce, .reduce_optimized => return w.slot(&datas[@intFromEnum(idx)].reduce.operand, ctx),
+            .vector_store_elem => {
+                const r1 = w.slot(&datas[@intFromEnum(idx)].vector_store_elem.vector_ptr, ctx);
+                const r2 = w.extra(tag, datas[@intFromEnum(idx)].vector_store_elem.payload, ctx);
+                return .{ .ok = r1.ok and r2.ok, .found = r1.found or r2.found };
+            },
+            // 未覆盖（含 Ref extra 或未知：switch/asm/shuffle/aggregate/z_driver 等）：
+            // 保守跳过函数（基线安全；覆盖度随探针增量扩展）。
+            else => return .{ .ok = false, .found = false },
+        }
+    }
+};
 
 /// AIR 追加写器（hook 点无 Block 上下文，直接操作 sema 数组）。
 const LowerWriter = struct {

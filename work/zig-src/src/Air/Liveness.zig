@@ -1521,8 +1521,23 @@ fn analyzeInstBlock(
             log.debug("[{}] %{f}: block live set is {f}", .{ pass, inst, fmtInstSet(&data.live_set) });
             // We can move the live set because the body should have a noreturn
             // instruction which overrides the set.
+            // z-pass：体含 z_blockaddr = z-region 块（entry/chunk）。其后继 sibling
+            // 经 indirectbr 可达（非真发散），move 会丢弃后继 needs（如 chunk 用的
+            // 顶层 load），致其 def 被误判 immediate_death。改 clone 保守传递
+            // （多活=多 lowering，正确；少活=跳过必需，错）。Sema 从不发射
+            // z_blockaddr，此分支正常代码不可达。
+            var is_z = false;
+            {
+                const tags = a.air.instructions.items(.tag);
+                for (body) |binst| {
+                    if (tags[@intFromEnum(binst)] == .z_blockaddr) {
+                        is_z = true;
+                        break;
+                    }
+                }
+            }
             try data.block_scopes.put(gpa, inst, .{
-                .live_set = data.live_set.move(),
+                .live_set = if (is_z) try data.live_set.clone(gpa) else data.live_set.move(),
             });
             defer {
                 log.debug("[{}] %{f}: popped block scope", .{ pass, inst });

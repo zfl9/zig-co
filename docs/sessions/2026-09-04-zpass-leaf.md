@@ -95,3 +95,25 @@ LLVM 原型收窄实现（Design W，见 D3），z_lower 的输入就是此宽�
   待 L2（leaf 禁取址/禁调，孤立 codegen 不可达，by design）。
 - 增量 2（params）：frame 追加槽＋replaceRef 改写 uses；增量 3：z_task 映射；
   L1b：spill；L2：driver。
+
+## 6. 增量 2 落地记录（frame params＋RefWalker，解 arityok）
+
+- frame：tuple `{pc: u32, p0..}`，param 类型取自前导 `.arg` 自描述（与 Sema 发射序
+  一致；L2 store 侧同谓词同序闭环）；无 uses 的 param 只留槽不 load（L2 布局不断）。
+- loads：仅 used param，顶层一次性（params 不可变，resume 重载无害），支配全块。
+- RefWalker（`z_lower.zig`）：layer-1 全 tag switch（变体归属以 print.zig 分组为
+  唯一真源——bare union 不可 switch/activeTag，只能手写映射；误归类=坏解码，
+  宁漏进 else）；layer-2 逐 tag 处理含 Ref extra（StructField/Call/Bin 系/
+  VectorCmp/UnionInit/FieldParentPtr/Cmpxchg/AtomicRmw）；未知→ok=false 跳过函数
+  （基线安全）。toIndex 守卫防类型/const 串扰。walker 内禁 append。
+- D4 跨块检查（前瞻 chunk 分配）：chunk 内 def 被他 chunk 用→跳过（含 @yield 值
+  外传，天然包含）；顶层 def 支配全块可任意用；alloc 系归当前 chunk（栈槽不跨挂起）。
+- 形状门转 deny-list（禁控制/嵌套体/发散；终结须 ret），dbg/调用/内存操作放行。
+- Liveness 根因（clone 修）：`analyzeInstBlock` 的 `move()` 丢弃后继 needs——对真发散
+  正确，对 entry（chunks 经 indirectbr 的前驱）致命：chunk 用的顶层 load 在 entry
+  处被 drop，def 误判 immediate_death。L1a 侥幸（entry 复用了全部 top def）。
+  修法：体含 z_blockaddr 的 z-region 块改 clone 保守传递（多活=多 lowering 正确；
+  少活=跳过必需致命）；Sema 零影响（从不发射该 tag）。entry 另加未用锚点 marker
+  （body[0]，Liveness 跳过零 IR 影响）以被识别——base 在顶层，entry 本无 marker。
+- 证据：paramuse（add＋global store＋plain call 直传参三路）全管线零报错；
+  arityok 帧 `{u32,u32}`；16/16 ✅。
