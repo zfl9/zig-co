@@ -1,7 +1,7 @@
 #!/bin/bash
 # run-probe.sh —— tests-probe/ 探针矩阵（分拣阶段专用）
 # 用法: run-probe.sh [-jN] [keyword...]
-#   -jN      每轮并行个数（默认 $ZIG_CO_JOBS 或 8）
+#   -jN      每轮并行个数（默认 $ZIG_CO_JOBS 或 16，与 run-all.sh 对齐）
 #   keyword  只运行文件名（basename）包含任一关键字的探针
 # 判定四态（探针暂存区专用，比 run-all 多 REJECT/CRASH 细分）：
 #   PASS    编译+运行成功（断言在探针文件内部：错值即 rc!=0）
@@ -15,7 +15,7 @@
 #           ZIG_CO_CC_T / ZIG_CO_RUN_T / ZIG_CO_JOBS），共享同一缓存隔离体系。
 
 ARGS=()
-JOBS="${ZIG_CO_JOBS:-8}"
+JOBS="${ZIG_CO_JOBS:-16}"
 for a in "$@"; do
     case "$a" in
         -j[0-9]*) JOBS="${a#-j}" ;;
