@@ -65,10 +65,12 @@ dev.zig 注释明说 full 会拖 networking 等链接符号进 zig2.c）、其�
    LLVM 后端层仅 1.1MB（薄封装，实体在共享 libLLVM）；linkers 5MB。
    346MB 大头是 `.debug_info 66MB + .debug_line 22MB + .debug_str` 等调试段
    ——Debug+共享 LLVM 的正常体量。
-5. **master <100MB 之谜（未解）**：同 flags（Release zig2 + Debug stage3 无 strip，
-   已核对 master build.sh 相同）、master 源码更多（z 机制 +7000 行）、linker 引用
-   相同 → <100MB 无法用现有证据解释。请用户复核当时那个 <100MB 二进制的
-   真实来源（zig2？strip？哪次构建？）。若有反例数据，随时重开此节。
+5. **master <100MB 之谜（已解，2026-09-04 09:50）**：用户怀疑增量编译陈旧，
+   全量干净构建（`./work/build.sh`，8m06s）→ stage3/zig = **78.6MB**（<100MB ✅，
+   与 master 记忆一致）。即：346MB 是 zig2 增量缓存的陈旧膨胀（被排除的后端
+   代码残留未被 GC），干净构建后瘦身真实生效：511MB → **78.6MB（-85%）**。
+   教训：**涉及 dev.Env/后端排除这类全局形态变更后，必须全量构建验 size**；
+   增量构建只保正确性（16/16 全绿），不保体积。
 
 ## 6. 心得
 
