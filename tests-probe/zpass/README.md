@@ -5,6 +5,8 @@
 
 ## 通过 Sema（待 pass 展开）
 - litresume / genspawn / taskanno / custommeta / arityok
+## L2a 运行时闭环（链接成功＋RUN=0）
+- l2a-spawn0 / l2a-spawn-yielded / l2a-spawn-ifcond
 ## 拒绝（消息即断言）
 - mix / empty / plaincall / fnptr / fnptr2 / ct2 / ext / inl / arity / arity2
 ## 上游行为锚点
