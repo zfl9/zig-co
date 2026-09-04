@@ -49,6 +49,31 @@
   keyword 是文件名子串匹配，覆盖 tests/ 与 tests-fail/ 两目录。
 - 历史：V86 前双矩阵（`--llvm`/`--x86_64`，`work/probe/`）已废除，C 后端仅 bootstrap 用，`work/ztest.sh` 已删（见 `docs/patches/` 与 `docs/discussions/2026-08-31-backend-slim-v86.md`）。
 
+## 2.5 脚本复用纪律（2026-09-05 定稿：禁止重复造轮子）
+
+**禁止自造新 run 脚本/矩阵脚本**；禁止手动拼 `./zig build-exe ...` 跑探针。
+现有设施已覆盖 99% 场景，重复造轮子 = 维护负担 + 判定口径漂移：
+
+| 需求 | 唯一正确工具 |
+|---|---|
+| 增量构建编译器 | `./work/build-fast.sh`（日志自治落盘） |
+| tests/ + tests-fail/ 全量矩阵 | `./work/run-all.sh [kw...]`（默认 -j16） |
+| tests-probe/ 探针四态（PASS/REJECT/CRASH/RUNFAIL） | `./work/run-probe.sh [kw...]`（默认 -j16） |
+| tests-bug/ 在账 bug 矩阵 | `./work/run-bug.sh [kw...]`（默认 -j16） |
+| 文件收纳 | 按 §1 表：tests*/ 与 work/tmp、work/log、work/run 各司其职 |
+
+- 探针/用例一律进 `tests-probe/`（git 跟踪），禁止放 `work/tmp/` 后手拼
+  命令行循环（2026-09-05 平铺教训：`work/triage-zpass.sh` 写死目录+串行
+  for 循环被废，统一 run-probe.sh 并行矩阵，基线 29 用例零口径变化）。
+- 三个 run 脚本默认并行**恒为 16**（`ZIG_CO_JOBS` 可覆写），互相之间及注释
+  保持一致，改动需同时过目另两个。
+- **例外（唯一允许手调 `./zig` 的场景）**：源码级诊断与单步取证——
+  `./zig ast-check <file>`、`./zig build-exe -fllvm --verbose-air <file>`、
+  `--debug-log <scope>`（如 `z_lower`）、`--verbose-llvm-ir` 等，产物落
+  `work/tmp|work/log`。
+- 背书：手动重定向丢错误摘要（2026-08-27）；写死目录脚本无法移植；
+  手拼命令行缺缓存隔离/陈旧检测/超时控制/自治日志，判定不可信。
+
 ## 3. 测试用例纪律
 
 - **严格断言强制**：结果不对直接 `@panic`（或 `return error.X`），
