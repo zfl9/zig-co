@@ -105,3 +105,27 @@ release：0.15.2+ztask
 
 **禁止**：把版本串硬编码进 work/build.sh / work/build-fast.sh（0.15.3
 历史遗留已清除，2026-08-31）。
+
+## 7. 代码纪律（2026-09-04 定案：高内聚·低耦合·最小侵入）
+
+> 背书：`15a2fd51→8b1d18c6 36 files 1522+` 实证（`Sema 526` 为 `12×` 收敛，`master 6324`），`port` 已纯机械。
+> 违反=后续 `port` 成本倍增、合并冲突面扩大。本节与 `docs/sessions/2026-09-04-z-semantics-spec.md §8` 同源。
+
+**目标**：`z` 语义对上游 `zig 0.15.2` 最小侵入；`99%` 变体逻辑收敛 `src/z_lower.zig` 单 `pass`，各层仅留标记/门禁，方便 `git diff --stat` 一键重放 `port` 到新版上游。
+
+**命名**：
+- 新增标识一律 `z_`/`Z` 前缀：`z_fn`/`z_call`/`z_yield`/`z_spawn`/`z_task`/`z_blockaddr`/`z_indirectbr`/`is_z_fn`/`isZFn`/`ZSpawn`/`ZBlockAddr`/`ZTask`/`ActorRet`/`ztask`/`z_lower`；
+- 常量跨文件同名：`z_hidden_param_count = 3`（`AstGen.zig` ↔ `Sema.zig` 显式注释同步）；
+- `Type.isZFn`/`FuncType.is_z_fn` 唯一判别位，不另建旁表。
+
+**注释**：
+- 每处新增首行 `// z-pass：` 或 `/// z-pass：` 段注，写清职责/时序/守卫原因（如 `AstGen hidden 3`、`Sema arity-3`、`comptime` 禁、`FuncType R→ActorRet`、`LLVM 原型收窄`），无注释的新分支视为未完成；
+- `Sema 526`（`446` 连续 `z_*` 块 + `~80` 钩子）为标记层必须下限——`Task` 合成/`R→ActorRet` 边表/`7×zirZ*` 复用 `analyzeCall` 推导，`port` 时整块 `cp` 即可；
+- `AIR` 新 `tag` 即 `z_lower` 输入契约，`Liveness/Verify/print/types` 仅防御透传，`LLVM` 仅 `4` 处 `if(is_z_fn)` 守卫 + `z_blockaddr/indirectbr` lowering。
+
+**分层**：
+- `tokenizer/Parse/Ast` 仅注关键字/节点；`Zir` `Tag u8→u16`（`251→257`，上游自拓后可回退）+ `6` 独立 `tag`；`InternPool/Type` 仅 `is_z_fn` 位；`Zcu/PerThread` 仅 `z_lower_fns/z_fn_user_ret_types` 3 表 + `analyzeFnBodyInner` 尾 `lowerFnBody` 单钩子；
+- `z_lower` 为唯一 `pass` 闭环（`frame pc/params/locals/children` + `spill` + `dispatch` + `spawn/resume/cancel driver`），`Sema` 不展开控制流；
+- `dev/llvm_only` 瘦身与 `Config` 强制 `LLVM` 属正交基建，不计 `z` 语义侵入。
+
+**可移植性**：`git diff 4f9203a4 HEAD -- work/zig-src` 的 `36` 文件清单即 `port` 清单；`grep -rn "z-pass\|z_\|isZFn" work/zig-src` 可一键抽补丁；后续 `L1a/L1b/L2` 只增 `z_lower`，`Sema` 不再膨胀。

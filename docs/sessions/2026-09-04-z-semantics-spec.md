@@ -195,3 +195,13 @@ Frame(f) = {
   - LLVM 全现成 IR（blockaddress/ptrtoint/sub/add/inttoptr/indirectbr），已落地
     原语 `z_blockaddr`/`z_indirectbr`（`8b1d18c6`）零改动；offset 合成用现有 AIR sub/add
   - 物理表示变更，可观察行为不变（首入→start、无分支、无哨兵）
+
+## 8. 工程纪律（2026-09-04 定案）
+
+> 与 `docs/conventions.md §7` 同源，语义侧重申分工边界。本次 `15a2fd51→8b1d18c6 36 files 1522+` 实证已达最优形态，后续 `L1a/L1b/L2` 延续此纪律。
+
+**分工**：`Sema` 只发类型正确的 `AIR` 标记（`z_call/z_yield/z_spawn/z_resume/z_cancel/z_task` + `z_blockaddr/z_indirectbr` 由 `z_lower` 合成），`frame` 布局/`spill`/`dispatch`/`driver` 全在 `src/z_lower.zig` 单 `pass` 闭环；`Sema` 不展开控制流、不定帧版式。
+
+**最小侵入**：`Sema 526`（`446` 连续 `z_*` 块 + `~80` 钩子）为标记层必须下限——`getZTaskInfo` 合成 `@Task()`、`zGetActorRetTy`/`zRecord`/`zCallee` 维护 `R→ActorRet` 边表、`7×zirZ*` 复用 `analyzeCall` 推导，`port` 时整块 `cp` 即可；其余 `tokenizer/Parse/Ast 20+`、`Zir 82`、`InternPool 16`、`Air 73` 均为定义/门禁，`LLVM 96` 仅 `4` 守卫。
+
+**命名/注释**：新增一律 `z_` 前缀 + 首行 `// z-pass：` 段注（职责/时序/守卫原因），`grep -rn "z-pass\\|z_\\|isZFn" work/zig-src` 即 `port` 补丁；`36` 文件清单即清单，`z_lower` 只增不扩 `Sema`。
