@@ -72,7 +72,21 @@ dev.zig 注释明说 full 会拖 networking 等链接符号进 zig2.c）、其�
    教训：**涉及 dev.Env/后端排除这类全局形态变更后，必须全量构建验 size**；
    增量构建只保正确性（16/16 全绿），不保体积。
 
-## 6. 心得
+## 6. 永久立场（2026-09-04 转正）
+
+- `dev` 是上游原生机制（build.zig `-Ddev` → build_options → dev.zig Env），
+  为"reduced feature set"而设计（bootstrap only-c 先例）；`llvm_only` 只是加一档，
+  port 友好是结构性的。
+- `-Ddev`（功能集）与 `-Doptimize`/`-Dstrip`（优化等级）正交：
+  release = ReleaseFast+strip+llvm_only，无需额外工作（cmake 去掉
+  ZIG_STAGE3_OPTIMIZE 即 Release+strip，ZIG_STAGE3_DEV_ENV 照跟）。
+- 缺省已转正：build.zig `-Ddev` 缺省 `full` → `llvm_only`（显式 `-Ddev=full`
+  可恢复全后端对照构建）；`zigBackend` 保持上游原样（合版干净，行为由
+  Config 强制等价覆盖）；zig2 维持 core（不发布的 bootstrap 工具）。
+- dev/release 全时期：强制 LLVM，其他一律编译时排除。linker 残留 ~1.2MB
+  （.text）接受并记录（见 §5.4）。
+
+## 7. 心得
 
 1. **找现成钩子比手写开关强一个数量级**：`dev.Env` 是上游为 bootstrap 精心维护的
    排除机制（noreturn 传播 + else 分支），加一档 20 行达到"零 switch 改动"——
