@@ -1545,6 +1545,7 @@ pub const Object = struct {
                 const bb = try fg.wip.block(0, if (!seen_entry) "ZEntry" else "ZLabel");
                 try fg.z_block_bbs.put(gpa, binst, bb);
                 if (!seen_entry) {
+                    fg.z_entry_bb = bb;
                     seen_entry = true;
                     continue;
                 }
@@ -4739,6 +4740,8 @@ pub const FuncGen = struct {
     z_label_bbs: std.AutoHashMapUnmanaged(u32, Builder.Function.Block.Index) = .{},
     /// AIR block inst → 预建 LLVM BB（airBlock 复用，不另建）。
     z_block_bbs: std.AutoHashMapUnmanaged(Air.Inst.Index, Builder.Function.Block.Index) = .{},
+    /// actor 入口 block 的预建 BB（entry 前驱 LLVM-Entry 需显式 br，LLVM 禁 fall-through）。
+    z_entry_bb: ?Builder.Function.Block.Index = null,
 
     err_ret_trace: Builder.Value = .none,
 
@@ -5147,7 +5150,20 @@ pub const FuncGen = struct {
                 // Instructions which may be `noreturn`.
                 .block => res: {
                     const res = try self.airBlock(inst);
-                    if (self.typeOfIndex(inst).isNoReturn(zcu)) return;
+                    if (self.typeOfIndex(inst).isNoReturn(zcu)) {
+                        // z-pass：预建 labeled chunk 经 dispatch 间接进入，后续顶层
+                        // block 仍可达，不可截断（上游单 noreturn 尾块假设在此不成立）；
+                        // 落完最后一个 chunk 后正常返回（Entry 靠 fall-through 进 ZEntry）。
+                        if (self.z_block_bbs.contains(inst)) {
+                            var more_z = false;
+                            var j: usize = i + 1;
+                            while (j < body.len) : (j += 1) {
+                                if (self.z_block_bbs.contains(body[j])) { more_z = true; break; }
+                            }
+                            if (more_z) break :res res;
+                        }
+                        return;
+                    }
                     break :res res;
                 },
                 .dbg_inline_block => res: {
@@ -5982,7 +5998,15 @@ pub const FuncGen = struct {
 
         if (inst_ty.isNoReturn(zcu)) {
             // z-pass: labeled resume block 复用预建 BB（仅经 dispatch 间接进入）。
-            if (self.z_block_bbs.get(inst)) |bb| self.wip.cursor = .{ .block = bb };
+            if (self.z_block_bbs.get(inst)) |bb| {
+                // entry 的前驱是 LLVM-Entry（prefix 无终结符），补显式 br
+                // （LLVM 基本块必须终结符结尾，块间 fall-through 非法）。
+                if (self.z_entry_bb) |ebb| if (ebb == bb) {
+                    bb.ptr(&self.wip).incoming += 1;
+                    _ = try self.wip.br(bb);
+                };
+                self.wip.cursor = .{ .block = bb };
+            }
             try self.genBodyDebugScope(maybe_inline_func, body, .none);
             return .none;
         }

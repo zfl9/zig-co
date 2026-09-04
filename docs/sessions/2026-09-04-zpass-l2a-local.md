@@ -61,3 +61,31 @@ git pull  # 分支 z-pass
 ./zig build-exe -fllvm work/tmp/spawn0.zig -femit-bin=work/tmp/spawn0  # 复现
 # 日志进 work/log/，禁 /tmp；build 直出不过滤；改代码前 ast-check＋git diff
 ```
+
+## 6. 夜战增补（706caa69 之后，未提交→本次同 push，基线不变）
+
+- **F7 ensure-path**：pass 直调 `analyzeFnBodyInner` 只置 `is_analyzed`，跳过
+  `analyzeFuncBody` 尾的 `queueJob(.codegen_func)` → callee 永不进 codegen
+  （`declare internal` 无定义，libLLVM parse abort）。改 `ensureFuncBodyUpToDate`
+  （完整管线＋幂等，leaf hook 正常登记 frame）。
+- **F8 genBody 截断**：上游 `.block` 臂 noreturn 即 `return`（单尾块假设）；L1a
+  entry+chunks 多 noreturn 块经 indirectbr 可达 → chunk 永不 lowering（空 label）。
+  修：z 预建块有后继则 `break` 继续，落完最后一块 `return`。
+- **F9 fall-through 非法**：LLVM 块间必须显式终结符。entry 前补 `br`
+  （`z_entry_bb` 字段判定，`llvm-as` 实证 normally + fallthrough 皆非法）。
+- **F10 ptr_add 载体**：字节运算须 `[*]u8`（`.many` 单索引 GEP）；`*u8` 上游按
+  指向数组发双索引（非法）。`llvm-as` 判官（`/usr/bin/llvm-as` 20.1.8 可用）。
+- **F11 frame 偏移**：`sizeT`（非总量；总量只用于分配 size）。
+- **F12 悬空切片（v6 案，大鱼）**：`cur_body`/`user_args` 借自 extra，合成期
+  `addExtra` 重分配即悬空（0xAA 释放填充写进新主 body，第二轮 scan OOB）。
+  spawn0 纯属容量幸运。修：splice 前重取 body，positions 用值，user 实参拷 owned。
+  纪律升级：跨 `expandSpawn→One` 边界同样适用 decode/合成分离。
+- **基建**：TMPDIR GC 吃掉 work/tmp 探针（spawn0 已重建；triage 脚本迁
+  `work/triage-zpass.sh` 进版本管理，输出仍落 work/tmp+work/log）。
+- **结果**：spawn0 链接＋RUN=0；spawn0b（state 必 `.yielded`）RUN=0 ——
+  **L2a 首程运行时闭环成立**（alloc→首调→yield→state 回写）。
+- **16 探针分诊**：11 拒绝全对；genrule/taskanno 链接✓；arityok/genspawn/
+  custommeta 保守跳过→TODO（缺形状原因待查）；**litresume 由 TODO 退化 abort** ——
+  `zirZResumeCancel:7142` 缺 `ensureUnusedCapacity`（潜伏，加一行即修）。
+- **下轮第一刀**：F13（一行 ensure）→ litresume 复绿 → 三 skip 形状归因 →
+  16/16 基线更新 → 晋升 tests-probe/zpass（spawn0/0b 类）。

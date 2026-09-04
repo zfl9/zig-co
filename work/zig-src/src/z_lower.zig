@@ -799,10 +799,19 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     if (nargs < 3) return false;
     const ic_args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[ic_pay + 1 ..][0..nargs]);
     // Call extra 不含 callee（callee 在 pl_op.operand）：[用户实参.., 隐藏×3]。
+    // user 实参拷进 owned 数组：合成期 addExtra 可致 extra 重分配， borrowed 切片悬空
+    // （v6 案：splice 读释放内存写垃圾 body）。Ref 是值类型，拷贝防重分配。
     const user_args = ic_args[0 .. nargs - 3];
+    var user_args_owned: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
+    defer user_args_owned.deinit(gpa);
+    try user_args_owned.appendSlice(gpa, user_args);
     const callee_val = (sema.resolveValue(ic_pl_op.operand) catch return false) orelse return false;
     // frame 查表（key 顺序：func 实例→owner_nav 模板，与 z_fn_user_ret_types 同）。
-    // miss 则同步嵌套分析 callee（队列异步，caller hook 注定先跑；generic 嵌套有先例）。
+    // miss 则走正常路径同步分析 callee（队列异步，caller hook 注定先跑；generic 嵌套有先例）。
+    // 必须用 ensureFuncBodyUpToDate 而非 analyzeFnBodyInner：后者只做 Sema 并置
+    // is_analyzed，却跳过 analyzeFuncBody 尾的 queueJob(.codegen_func)，导致 callee
+    // 永不进 codegen（declare internal 无定义，libLLVM parse abort；spawn0 案）。
+    // ensure 则跑完整管线（leaf hook 登记 frame＋排 codegen），已分析时幂等返回。
     // cycle-guard：递归 z_call 重入即跳过（无穷帧本就不合法，外层 L2b 再硬拒）。
     const frame_ty = blk: {
         zcu.comp.mutex.lock();
@@ -815,8 +824,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
         zcu.z_expand_active.put(gpa, fi, {}) catch return false;
         zcu.comp.mutex.unlock();
         defer zcu.comp.mutex.lock();
-        var nested_air = pt.analyzeFnBodyInner(fi) catch return false;
-        defer nested_air.deinit(gpa);
+        pt.ensureFuncBodyUpToDate(fi) catch return false;
         _ = zcu.z_expand_active.swapRemove(fi);
         if (zcu.frame_ty_of.get(fi)) |ft| break :blk Type.fromInterned(ft);
         if (zcu.frame_ty_of.get(@enumFromInt(@intFromEnum(on)))) |ft| break :blk Type.fromInterned(ft);
@@ -834,7 +842,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     // 用户实参类型（合成期 append 前一次取全）。
     var arg_tys: std.ArrayListUnmanaged(Type) = .empty;
     defer arg_tys.deinit(gpa);
-    for (user_args) |a| try arg_tys.append(gpa, tmp_air.typeOf(a, ip));
+    for (user_args_owned.items) |a| try arg_tys.append(gpa, tmp_air.typeOf(a, ip));
     // alloc 形状：Sema 原生 try（操作数为 helper .call，恰 2 实参；成功值即 []u8）。
     // A方案：错误路径 Sema 拥有（unwrap→analyzeRet），pass 只消费成功值。
     const alloc_idx = alloc_ref.toIndexAllowNone() orelse return false;
@@ -876,13 +884,22 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     const Eu_ref = Air.internedToRef(Eu.toIntern());
     const task_ptr_ref = Air.internedToRef(Eu.errorUnionPayload(zcu).toIntern());
     const u8_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(u8_ty)).toIntern());
+    // 字节运算载体必须 [*]u8（.many）：ptr_add 在 *u8（.one）上按“指向数组”发双索引
+    // GEP（非法），在 .many 上发单索引。slice_elem_ptr 结果仍是 *u8（上游形状）。
+    const u8_many_ref = Air.internedToRef((try pt.ptrType(.{ .child = .u8_type, .flags = .{ .size = .many } })).toIntern());
     const u32_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(u32_ty)).toIntern());
     const bool_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern());
     const state_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(StateU)).toIntern());
     const r_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(R)).toIntern());
     const frame_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(frame_ty)).toIntern());
-    const anyopaque_ptr_ref = Air.internedToRef((try pt.ptrType(.{ .child = .anyopaque_type })).toIntern());
+    const anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type });
+    const anyopaque_ptr_ref = Air.internedToRef(anyopaque_ptr_ty.toIntern());
+    // void-R result 槽的 typed null：无类型 .null_value 不可直接进 call 实参
+    // （LLVM lowerValue .null 即炸；正常路径 Sema 在调用点 coerce 成 typed null）。
+    const opt_anyopaque_null_ref = Air.internedToRef((try pt.nullValue(try pt.optionalType(anyopaque_ptr_ty.toIntern()))).toIntern());
     const total_ref = Air.internedToRef((try pt.intValue(usize_ty, sizeT + sizeF)).toIntern());
+    // frame 起始偏移 = sizeT（任务头之后；总量 sizeT+sizeF 只用于分配）。
+    const frame_off_ref = Air.internedToRef((try pt.intValue(usize_ty, sizeT)).toIntern());
     const zero_u32 = Air.internedToRef((try pt.intValue(u32_ty, 0)).toIntern());
     const running_c = Air.internedToRef((try pt.enumValueFieldIndex(tag_ty, 0)).toIntern());
     const yielded_c = Air.internedToRef((try pt.enumValueFieldIndex(tag_ty, 1)).toIntern());
@@ -929,12 +946,12 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     try exp_a.appendSlice(gpa, &.{ state_p_idx, running_st_idx });
     // meta 默认：分配器内存未初始化即默认，跳过 store。
     const task_u8_idx = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-        .ty = u8_ptr_ref, .operand = task_idx.toRef(),
+        .ty = u8_many_ref, .operand = task_idx.toRef(),
     } } });
     try exp_a.append(gpa, task_u8_idx);
     const frame_u8_idx = try lw.appendInstIndex(.{ .tag = .ptr_add, .data = .{ .ty_pl = .{
-        .ty = u8_ptr_ref,
-        .payload = try sema.addExtra(Air.Bin{ .lhs = task_u8_idx.toRef(), .rhs = total_ref }),
+        .ty = u8_many_ref,
+        .payload = try sema.addExtra(Air.Bin{ .lhs = task_u8_idx.toRef(), .rhs = frame_off_ref }),
     } } });
     try exp_a.append(gpa, frame_u8_idx);
     const frame_any_idx = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
@@ -953,7 +970,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
         .lhs = pc_p_idx.toRef(), .rhs = zero_u32,
     } } });
     try exp_a.appendSlice(gpa, &.{ pc_p_idx, pc_st_idx });
-    for (user_args, 0..) |a, ui| {
+    for (user_args_owned.items, 0..) |a, ui| {
         const T = arg_tys.items[ui];
         const fp_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
             .ty = Air.internedToRef((try pt.singleMutPtrType(T)).toIntern()),
@@ -964,8 +981,8 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
         } } });
         try exp_a.appendSlice(gpa, &.{ fp_idx, st_idx });
     }
-    // result 槽：void R 传 null（callee 忽略）；非 void（L2b 就绪）取 state.done payload。
-    const res_ref: Air.Inst.Ref = if (R.toIntern() == .void_type) .null_value else blk: {
+    // result 槽：void R 传 typed null（callee 忽略）；非 void（L2b 就绪）取 state.done payload。
+    const res_ref: Air.Inst.Ref = if (R.toIntern() == .void_type) opt_anyopaque_null_ref else blk: {
         const rp_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr_index_3, .data = .{ .ty_op = .{
             .ty = r_ptr_ref, .operand = state_p_idx.toRef(),
         } } });
@@ -1021,9 +1038,14 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
         sema.air_instructions.items(.data)[@intFromEnum(ob2_idx)].ty_pl.payload = ob2_pay;
     }
     // splice＋marker 原位消除（zcall 未用→dbg 空操作；zspawn→wrap payload 即任务值）。
+    // cur_body 必须重取：合成期 addExtra 可致 extra 重分配，decode 期借的切片悬空
+    // （v6 案：读释放内存写垃圾 body）。pa/pi 是位置值，不受重分配影响。
     var new_main: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer new_main.deinit(gpa);
-    for (cur_body, 0..) |inst, k| {
+    const nb_idx = sema.air_extra.items[@intFromEnum(Air.ExtraIndex.main_block)];
+    const nb_len: u32 = sema.air_extra.items[nb_idx];
+    const nb_body: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[nb_idx + 1 ..][0..nb_len]);
+    for (nb_body, 0..) |inst, k| {
         try new_main.append(gpa, inst);
         if (k == pa) try new_main.appendSlice(gpa, exp_a.items);
         if (k == pi) try new_main.appendSlice(gpa, exp_b.items);
