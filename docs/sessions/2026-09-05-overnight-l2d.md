@@ -65,3 +65,15 @@ main spawn comp → comp drive leaf（无参）→ leaf yield → main resume(t,
   （同 index 进多 body = 单归属双杀）。链完整走完（终局）恰执行一次。
 - T3c 复绿：outer z_call inner 尾代码 g=6、inner z_call leaf 尾代码 g=5，全链正确。
 - 留后：z_call 之间代码（需段间语义/复制＋跨段依赖分析）。
+
+## T5：comp task 槽 → 主 body task_alias（2026-09-05 上午）
+
+- **问题**：comp frame 曾含 task:*anyopaque 槽（entry store ＋ 每 seg load）。
+  task 是 actor ABI 每调用必传的真值（resume 也重传），帧槽纯 AIR 支配性
+  workaround，零语义增益——浪费每帧一指针字段＋entry store＋seg load 访存。
+- **修**：task_alias = bitcast(task_arg) 主 body 顶层（同型 bitcast 无 LLVM
+  指令，纯支配性 def，leaf z_task 同构）；seg 直引 c.task_alias。frame 回
+  {pc, p0..N, children}，child_slot = 1+n_users+i（删 task 槽后 -1）。
+- **合法性背书**：主 body def → indirectbr 块内 use 是 Liveness z-region
+  clone 机制支持的既有形状（leaf param_loads/result_ptr/yield_top 同例）。
+- 零回归：29 用例 19 PASS＋10 REJECT。
