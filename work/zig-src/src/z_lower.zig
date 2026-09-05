@@ -118,6 +118,76 @@ pub fn lowerFnBody(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
     try zcu.z_lower_fns.put(gpa, func_index, rec);
 }
 
+/// z-pass 1a-1：leaf 值窄门（终态前置）。直线体判据，与下游 L1b 边分类逐项同构：
+/// void 跨挂起→放行（void_users 改写）；z_yield 值跨挂起→noreturn/零位宽跳、其余放行
+/// （ResumeArg 可为任意有位宽类型）；其余值跨挂起→noreturn 跳、标量放行、非标量跳；
+/// Walker 未知形状（!ok）→不投票（下游兜底跳）；体外用点/TOP 位用点→跳（与下游同）。
+/// 等价性：本门 SKIP ⟹ 下游 L1b 对同一边必 SKIP（严格介于的 yield 蕴含 chunk 异块）；
+/// 本门放行＝不改变任何行为。故矩阵零变化；1a-2 解禁 (A) 并把跨挂起判定从文本序升级为
+/// 支配/CFG（值规则终态不动）。
+fn leafNarrowGate(pt: Zcu.PerThread, sema: *Sema, orig_body: []const Air.Inst.Index) Zcu.SemaError!bool {
+    const zcu = pt.zcu;
+    const ip = &zcu.intern_pool;
+    const gpa = zcu.gpa;
+    const tags = sema.air_instructions.items(.tag);
+    const tmp_air: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+    // 体内位置（直线体执行序＝文本序）；TOP 透传集与 chunk_of 同构（1a-2 合并）。
+    var pos_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
+    defer pos_of.deinit(gpa);
+    var yields: std.ArrayListUnmanaged(u32) = .empty;
+    defer yields.deinit(gpa);
+    for (orig_body, 0..) |inst, i| {
+        try pos_of.put(gpa, inst, @intCast(i));
+        if (tags[@intFromEnum(inst)] == .z_yield) try yields.append(gpa, @intCast(i));
+    }
+    var walker = RefWalker{ .sema = sema };
+    const flat_len: u32 = @intCast(sema.air_instructions.len);
+    for (orig_body) |def| {
+        const dtag = tags[@intFromEnum(def)];
+        switch (dtag) {
+            .arg, .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index => continue,
+            else => {},
+        }
+        const dp = pos_of.get(def).?;
+        var i: u32 = 0;
+        while (i < flat_len) : (i += 1) {
+            const user: Air.Inst.Index = @enumFromInt(i);
+            if (user == def) continue;
+            const r = try walker.visit(user, .{ .find = def });
+            if (!r.ok) continue; // 未知形状不投票，下游兜底跳。
+            if (!r.found) continue;
+            const up = pos_of.get(user) orelse return true;
+            switch (tags[@intFromEnum(user)]) {
+                .arg, .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index => return true,
+                else => {},
+            }
+            // 跨挂起：存在严格介于 def/user 之间的 z_yield（蕴含 chunk 异块）。
+            const lo = @min(dp, up);
+            const hi = @max(dp, up);
+            var cross = false;
+            for (yields.items) |yp| {
+                if (yp > lo and yp < hi) {
+                    cross = true;
+                    break;
+                }
+            }
+            if (!cross) continue;
+            const T = tmp_air.typeOfIndex(def, ip);
+            if (T.toIntern() == .void_type) continue;
+            if (T.toIntern() == .noreturn_type) return true;
+            if (dtag == .z_yield) {
+                if ((T.abiSizeSema(pt) catch return true) == 0) return true;
+                continue;
+            }
+            switch (T.zigTypeTag(zcu)) {
+                .int, .float, .comptime_int, .comptime_float, .bool, .@"enum", .error_set => {},
+                else => return true,
+            }
+        }
+    }
+    return false;
+}
+
 /// L1a：直线性 leaf（返回 void）改写。增量 2：user params 进 frame＋uses 改写。
 /// 增量 3：z_task 原位映射。L1b：跨 yield 值 spill（标量落 frame 槽）。
 /// 成功返回 true；形状不合返回 false（调用方跳过，标记残留保基线）。
@@ -216,20 +286,25 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         }
     }
 
-    // 形状检查（deny-list）：顶层禁控制/嵌套体/发散（嵌套体破坏扁平 chunk 分配），
-    // 其余直连值/标注/内存操作一律放行（walker＋跨块检查兜底）；终结须为 ret。
+    // 形状门（1a-1：旧 deny-list 按维度显式化，tag 集逐项同构，矩阵零变化）。
+    // 终结须为 ret（lowerLeaf 不变量）。
     if (orig_body.items.len == 0) return false;
     const last_tag = tags[@intFromEnum(orig_body.items[orig_body.items.len - 1])];
     if (last_tag != .ret_safe and last_tag != .ret) return false;
     for (orig_body.items) |inst| {
         switch (tags[@intFromEnum(inst)]) {
+            // (A) 控制流／嵌套体：扁平 chunk 分配要求直线体（1a-2 split 接管后解禁）。
             .cond_br, .switch_br, .loop_switch_br, .switch_dispatch, .loop,
             .block, .dbg_inline_block, .@"try", .try_cold, .try_ptr, .try_ptr_cold,
+            // (B) 发散：恒跳（防御性保留；直线体 AIR 中本不可达）。
             .unreach, .trap,
             => return false,
             else => {},
         }
     }
+    // (C) 值窄门（终态前置）：判据见 leafNarrowGate（与 L1b 同构，差集∅）；
+    // 1a-2 解禁 (A) 并把 (C) 跨挂起判定升级为支配/CFG（值规则不动），(B) 不动。
+    if (try leafNarrowGate(pt, sema, orig_body.items)) return false;
 
     // 类型准备。
     const u32_ty = Type.fromInterned(.u32_type);
