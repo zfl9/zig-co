@@ -2310,9 +2310,17 @@ fn driveActorInner(pt: Zcu.PerThread, sema: *Sema, d: *const DriveDecode) Zcu.Se
     // `unreachable` 指令（llvm.zig airUnreach），无 panic 调用——LLVM 见
     // `call panic; unreachable` 才保留 panic 路径，纯 unreach 块可被当作
     // 不可达剪枝（门卫探针 PASS 反证：终态重 drive 落入纯 unreach 块被静默跳过）。
-    // Sema.zirUnreachable 同款：wantSafety 时 safetyPanic(.reached_unreachable)。
+    // Sema.zirUnreachable 同款：wantSafety 时 safetyPanic(.reached_unreachable）。
+    // 官方语义：Debug/ReleaseSafe → panic；ReleaseFast/ReleaseSmall → 裸
+    // .unreach（零成本，UB）。pass 层无 Block（无 want_safety 覆盖），按函数级
+    // optimizeMode 判定（@setRuntimeSafety 细粒度覆盖暂不支持，见 Sema.wantSafety）。
     // t 是 *Task：state_p 经 field 2 直取（drive 侧 Task 型已知，无需边表）。
     log.debug("drive guard synth (t=*Task, field 2)", .{});
+    // 官方语义门控：仅 safety 模式合成 panic call（Sema.analyzeUnreachable 同款条件）。
+    const want_safety = switch (zcu.optimizeMode()) {
+        .Debug, .ReleaseSafe => true,
+        .ReleaseFast, .ReleaseSmall => false,
+    };
     const g_state_p = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
         .ty = state_ptr_ref,
         .payload = try sema.addExtra(Air.StructField{ .struct_operand = t_ref, .field_index = 2 }),
@@ -2340,6 +2348,7 @@ fn driveActorInner(pt: Zcu.PerThread, sema: *Sema, d: *const DriveDecode) Zcu.Se
     // 等价 Sema.getPanicIdFunc 内半；declareDependency 非增量下 no-op 故略）；
     // .call 手工合成（0 实参，actor 重调同款 appendInstIndex 直写，无需 Block）。
     const g_panic: ?Air.Inst.Index = blk: {
+        if (!want_safety) break :blk null;
         if (!zcu.backendSupportsFeature(.panic_fn)) break :blk null;
         try pt.ensureMemoizedStateUpToDate(.panic);
         const panic_fn_idx = zcu.builtin_decl_values.get(.@"panic.reachedUnreachable");
