@@ -143,3 +143,22 @@ main spawn comp → comp drive leaf（无参）→ leaf yield → main resume(t,
   分支（operand＋args 逐查 seg_of）。
 - 零回归：32 用例 22 PASS＋10 REJECT。探针 t7b-plaincall-seg（带参返回值＋void
   死值 call，pre/mid/tail 三段数值推演全对）。
+
+## T7b-2：z_call 实参紧前段同窗口放行（2026-09-05 上午）
+
+- **gate**：zcs 解码实参 ref 段号只许 == zk（紧前段 segs[zk]）或不在任何段；
+  其他段（跨 ≥1 z_call）仍拒（locals spill 后刀）。紧前段 def 与 z_call 之间
+  无其他 z_call = 同窗口不需 spill（用户裁定）。
+- **cur_map 机制**：CompCtx 增 seg_of（inst→段号）+ cur_map（当前链紧前段 clone
+  map，由 caller 持有、appendSegClone 填充）。链序契约：chain(i) 入口 cur_map =
+  segs[i] 的 clone map（db0 先 clone segs[0]；chain(i-1) 递归前 clone segs[i]）；
+  resume_i 链入口 cur_map 空（紧前段不执行）。appendSegClone 签名加 map 出参
+  （map.clearRetainingCapacity 复用，防每链重建）。
+- **argRefs（seg 内实参定 ref）**：①cur_map 命中 → clone ref（setup 链）；②seg_of
+  命中但 cur_map 无（重调链 do_setup=false）→ 子帧 param 槽 struct_field_ptr＋load
+  回传（= 首驱 store 值；resume 时 callee 用帧内存值，重调传值仅形式 ABI 对齐）；
+  ③外部（param load/全局/常量）原样。setup store 与 compChildCall 共用 arg_refs。
+- **语义验证**：resume 链重调实参值确实不用（callee 从 frame.pc 恢复，不重跑首段）
+  ——t7b2b 数值证明（leafC 首段只跑一次）。
+- 零回归：34 用例 24 PASS＋10 REJECT。探针 t7b2-prevseg-arg（z_call(1) 实参指
+  mid def）/ t7b2b-prevseg-arg0（z_call(0) 实参指 pre0 def）。

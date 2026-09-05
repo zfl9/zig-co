@@ -746,6 +746,8 @@ const CompCtx = struct {
     n_users: u32,
     segs: []const []const Air.Inst.Index,
     zcs: []const CompZCall,
+    seg_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, u32),
+    cur_map: *std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index),
     casted: Air.Inst.Index,
     task_alias: Air.Inst.Ref,
     max_child_ty: Type,
@@ -763,6 +765,46 @@ const CompCtx = struct {
     /// 单段：setup（可选）＋子帧指针＋task 装载＋首调／重调＋yield 分支。
     /// yield 分支＝原生 if 同形：cond 在 outer 块体内（body=[cond]），then＝
     /// store pc＋ret.yielded（noreturn），else＝br outer（join，同层语义，F3 纪律）。
+    /// 实参 refs（T7b-2 紧前段同窗口）：setup/重调链上实参逐项定 ref——
+    /// ①指紧前段（segs[i]）def：setup 链 cur_map 已含其 clone → 换 clone ref；
+    ///   重调链（do_setup=false）紧前段不执行不 clone → 换子帧 param 槽 load
+    ///   （首驱已 store 的值，类型匹配；resume 时 callee 用帧内存值，传值仅形式）。
+    /// ②指外部（param load/全局/常量）：原样。cur_map 查不到且非紧前段 def 的
+    ///   ref 不存在（gate 已限：实参段号只许 == i 或不在任何段）。
+    fn argRefs(c: *CompCtx, z: CompZCall, bcp: Air.Inst.Ref, body: *std.ArrayListUnmanaged(Air.Inst.Index)) Zcu.SemaError!std.ArrayListUnmanaged(Air.Inst.Ref) {
+        const gpa = c.pt.zcu.gpa;
+        var out: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
+        errdefer out.deinit(gpa);
+        const map = c.cur_map;
+        for (z.users_owned.items, 0..) |u, j| {
+            const oi = u.toIndexAllowNone() orelse {
+                try out.append(gpa, u);
+                continue;
+            };
+            if (map.get(oi)) |ni| {
+                try out.append(gpa, ni.toRef());
+                continue;
+            }
+            if (c.seg_of.get(oi) != null) {
+                // 紧前段 def 但 cur_map 无（重调链未 clone）：子帧 param 槽 load 回传。
+                const pj = Type.fromInterned(z.ptypes_owned.items[j]);
+                const fp = try c.lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                    .ty = Air.internedToRef((try c.pt.singleMutPtrType(pj)).toIntern()),
+                    .payload = try c.sema.addExtra(Air.StructField{ .struct_operand = bcp, .field_index = @intCast(1 + j) }),
+                } } });
+                try body.append(gpa, fp);
+                const ld = try c.lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
+                    .ty = Air.internedToRef(pj.toIntern()), .operand = fp.toRef(),
+                } } });
+                try body.append(gpa, ld);
+                try out.append(gpa, ld.toRef());
+                continue;
+            }
+            try out.append(gpa, u);
+        }
+        return out;
+    }
+
     fn seg(c: *CompCtx, i: u32, do_setup: bool, body: *std.ArrayListUnmanaged(Air.Inst.Index)) Zcu.SemaError!void {
         const z = c.zcs[i];
         const gpa = c.pt.zcu.gpa;
@@ -779,6 +821,10 @@ const CompCtx = struct {
             .operand = ctp.toRef(),
         } } });
         try body.append(gpa, bcp);
+        // 实参 refs（T7b-2 紧前段同窗口）：见 argRefs 注释。构造在 bcp 之后
+        // （重调链 param 槽 load 需 bcp）；setup store 与 compChildCall 共用。
+        var arg_refs = try c.argRefs(z, bcp.toRef(), body);
+        defer arg_refs.deinit(gpa);
         if (do_setup) {
             const cpp = try c.lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
                 .ty = c.u32_ptr_r,
@@ -789,7 +835,7 @@ const CompCtx = struct {
                 .lhs = cpp.toRef(), .rhs = c.zero_u32,
             } } });
             try body.append(gpa, zs);
-            for (z.users_owned.items, 0..) |u, j| {
+            for (arg_refs.items, 0..) |u, j| {
                 const pj = Type.fromInterned(z.ptypes_owned.items[j]);
                 const pp = try c.lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
                     .ty = Air.internedToRef((try c.pt.singleMutPtrType(pj)).toIntern()),
@@ -806,7 +852,7 @@ const CompCtx = struct {
             .ty = c.anyopaque_ptr_r, .operand = bcp.toRef(),
         } } });
         try body.append(gpa, cany);
-        const call = try compChildCall(c.pt, c.sema, c.lw, z.callee, z.users_owned.items, c.task_alias, cany.toRef(), c.null_opt);
+        const call = try compChildCall(c.pt, c.sema, c.lw, z.callee, arg_refs.items, c.task_alias, cany.toRef(), c.null_opt);
         try body.append(gpa, call);
         // 原生 if（outer＋cond 独占一体；else br join＝outer 后继续）。
         const ob = try c.lw.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
@@ -844,10 +890,12 @@ const CompCtx = struct {
     /// 后链：本段＋后续段恒 setup（纯转发链；每段自理原生 if 分支）。
     /// 段代码：seg(i)（z_call(i) 驱动）join 后插 segs[i+1]（z_call(i) 后代码段），
     /// 再递归 chain(i+1)（下一 z_call 首驱）。segs[0]（pre0）不进本链（只首驱链有）。
+    /// cur_map 契约：入口＝segs[i]（本段紧前段）的 clone map（调用方先 clone）；
+    /// 递归前清空并填 segs[i+1] 的 clone map（chain(i+1) 的 seg(i+1) 紧前段）。
     fn chain(c: *CompCtx, i: u32, do_setup: bool, body: *std.ArrayListUnmanaged(Air.Inst.Index)) Zcu.SemaError!void {
         try c.seg(i, do_setup, body);
         if (i + 1 < c.nk) {
-            try appendSegClone(c, i + 1, body);
+            try appendSegClone(c, i + 1, body, c.cur_map);
             try c.chain(i + 1, true, body);
         }
     }
@@ -857,11 +905,13 @@ const CompCtx = struct {
 /// 每链独立 new index（同 index 进多 body = 单归属双杀）。两遍：先浅拷建
 /// old→new（call 类同步深拷 Call extra：args_len＋args 表，payload 换新）；
 /// 再逐副本 inst 改写 data 内 ref＋extra 内 ref（若指向段内旧 inst → 换新）。
-/// 原 inst 及其 extra 残留原位不进主 body（无害）。
+/// 原 inst 及其 extra 残留原位不进主 body（无害）。map 由 caller 提供（链递归
+/// 需把紧前段 map 传给后续 seg 做实参 remap，T7b-2）。
 fn appendSegClone(
     c: *CompCtx,
     si: u32,
     body: *std.ArrayListUnmanaged(Air.Inst.Index),
+    map: *std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index),
 ) Zcu.SemaError!void {
     const gpa = c.pt.zcu.gpa;
     const seg = c.segs[si];
@@ -869,8 +919,7 @@ fn appendSegClone(
     const sema = c.sema;
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
-    var map: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty;
-    defer map.deinit(gpa);
+    map.clearRetainingCapacity();
     const first: usize = body.items.len;
     for (seg) |ti| {
         const tag = tags[@intFromEnum(ti)];
@@ -893,7 +942,7 @@ fn appendSegClone(
     for (seg) |_| {
         const ni = body.items[k];
         k += 1;
-        try remapDataRefs(sema, ni, &map);
+        try remapDataRefs(sema, ni, map);
     }
 }
 
@@ -1226,7 +1275,8 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         }
         zcs.deinit(gpa);
     }
-    for (zcalls.items) |marker| {
+    for (zcalls.items, 0..) |marker, zk_u| {
+        const zk: u32 = @intCast(zk_u);
         const m_pay = datas[@intFromEnum(marker)].ty_pl.payload;
         if (datas[@intFromEnum(marker)].ty_pl.ty.toType().toIntern() != .void_type) return false;
         const inner_idx: Air.Inst.Index = @enumFromInt(sema.air_extra.items[m_pay + 1]);
@@ -1239,14 +1289,17 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         var users_owned: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
         errdefer users_owned.deinit(gpa);
         try users_owned.appendSlice(gpa, ic_args[0 .. nargs - @as(usize, z_hidden_param_count)]);
-        // zcs 实参跨段检测（T7a）：实参不许指向任何段代码 def（含紧前段）——
-        // 段 def 只在本链 clone 存活，而 z_call 重调链（do_setup=false）不 clone 紧前
-        // 段却仍传实参（actor ABI 每调必传）→ 悬空。实参只许引外部（param load/全局/
-        // 常量）。「紧前段同窗口」放行留后刀 T7b（届时重调传值问题一并设计）。
+        // zcs 实参跨段检测（T7a 全拒 → T7b-2 紧前段同窗口放行）：实参指向段
+        // def 只许是紧前段（段号 == zk，def 与 z_call 之间无其他 z_call，同窗口
+        // 不需 spill——用户裁定）。其他段 def（跨 ≥1 z_call）→ 需 locals spill，拒。
+        // 合成期：setup 链（do_setup=true）紧前段 clone 已建（链序保证）→ cur_map
+        // remap；重调链（do_setup=false）不 clone 紧前段 → argRefs 子帧槽 load 回传。
         {
             for (users_owned.items) |u| {
                 if (u.toIndexAllowNone()) |oi| {
-                    if (seg_of.contains(oi)) return false;
+                    if (seg_of.get(oi)) |s| {
+                        if (s != zk) return false;
+                    }
                 }
             }
         }
@@ -1437,12 +1490,17 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
     // drive_0（label 0；首入唯一）＋ resume_i（label i+1；重调＋后链，全新索引）。
     // 段代码按链克隆（原 inst 不进主 body；每条链独立 new index，防单归属双杀）。
     // segs 视图：seg_code.items（ArrayList 数组）→ 扁平 slice（CompCtx 只读）。
+    // cur_map：每链紧前段 clone map（db0 链先 clone segs[0] 作 z_call(0) 紧前段；
+    // resume_i 链空（紧前段不执行）——重调不 store，实参走 argRefs param 槽回传）。
     var segs_owned: std.ArrayListUnmanaged([]const Air.Inst.Index) = .empty;
     defer segs_owned.deinit(gpa);
     for (seg_code.items) |*s| try segs_owned.append(gpa, s.items);
+    var seg_map: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty;
+    defer seg_map.deinit(gpa);
     var ctx = CompCtx{
         .pt = pt, .sema = sema, .lw = &lw,
         .nk = nk, .n_users = n_users, .segs = segs_owned.items, .zcs = zcs.items,
+        .seg_of = &seg_of, .cur_map = &seg_map,
         .casted = casted_idx, .task_alias = task_alias_idx.toRef(),
         .max_child_ty = max_child_ty.?, .child_slot = child_slot,
         .base = base, .pc_ptr = pc_ptr, .yielded = yielded_ref,
@@ -1456,10 +1514,10 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         defer db0.deinit(gpa);
         try db0.append(gpa, try lw.appendZBlockAddr(0, usize_ref));
         // pre0（segs[0]）：只在首驱链（label 0），位于第一个 z_call 首驱前。
-        try appendSegClone(&ctx, 0, &db0);
+        try appendSegClone(&ctx, 0, &db0, &seg_map);
         try ctx.chain(0, true, &db0);
         // 尾段（segs[nk]）：chain 不覆盖（循环 i+1<nk），链完成时执行一次。
-        try appendSegClone(&ctx, nk, &db0);
+        try appendSegClone(&ctx, nk, &db0, &seg_map);
         try db0.append(gpa, try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = done_ref } }));
         try fwd.append(gpa, try lw.appendBlock(db0.items, noreturn_ref));
     }
@@ -1469,8 +1527,9 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         var rb: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer rb.deinit(gpa);
         try rb.append(gpa, try lw.appendZBlockAddr(lid, usize_ref));
+        seg_map.clearRetainingCapacity();
         try ctx.chain(i, false, &rb);
-        try appendSegClone(&ctx, nk, &rb);
+        try appendSegClone(&ctx, nk, &rb, &seg_map);
         try rb.append(gpa, try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = done_ref } }));
         try fwd.append(gpa, try lw.appendBlock(rb.items, noreturn_ref));
     }
