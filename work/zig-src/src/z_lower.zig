@@ -901,6 +901,31 @@ const CompCtx = struct {
     }
 };
 
+/// 链尾合成：尾段 clone 后接 ret（R void：直接 ret.done；R 非 void：ret 值
+/// （尾段 def → cur_map remap，外部原样）store result_ptr 后 ret.done）。
+/// 调用时 seg_map 须刚填完尾段（segs[nk]）clone map。
+fn appendChainTail(
+    c: *CompCtx,
+    body: *std.ArrayListUnmanaged(Air.Inst.Index),
+    seg_map: *std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index),
+    ret_val_ref: ?Air.Inst.Ref,
+    result_ptr_ref: ?Air.Inst.Ref,
+    done_ref: Air.Inst.Ref,
+) Zcu.SemaError!void {
+    const gpa = c.pt.zcu.gpa;
+    if (ret_val_ref) |rv| {
+        const rp = result_ptr_ref orelse return error.OutOfMemory; // 形状已验，不可达
+        var val = rv;
+        if (rv.toIndexAllowNone()) |oi| {
+            if (seg_map.get(oi)) |ni| val = ni.toRef();
+        }
+        try body.append(gpa, try c.lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+            .lhs = rp, .rhs = val,
+        } } }));
+    }
+    try body.append(gpa, try c.lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = done_ref } }));
+}
+
 /// 段代码按链克隆（T7a：data 内联段；T7b：＋普通 call 带 extra 深拷）。
 /// 每链独立 new index（同 index 进多 body = 单归属双杀）。两遍：先浅拷建
 /// old→new（call 类同步深拷 Call extra：args_len＋args 表，payload 换新）；
@@ -1130,7 +1155,7 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
     const ip = &zcu.intern_pool;
     const func = zcu.funcInfo(func_index);
 
-    // comp 用户返回 R（恒 void；非 void 留后增量）。
+    // comp 用户返回 R（void 或标量/指针等；非 void 走 result 指针 store，见下）。
     const r_ty: Type = blk: {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
@@ -1142,7 +1167,6 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         }
         return false;
     };
-    if (r_ty.toIntern() != .void_type) return false;
 
     // 主 body 解码。
     const main_idx = sema.air_extra.items[@intFromEnum(Air.ExtraIndex.main_block)];
@@ -1164,12 +1188,13 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
     const n_users: u32 = n_args - z_hidden_param_count;
     var task_arg: Air.Inst.Index = undefined;
     var frame_arg: Air.Inst.Index = undefined;
+    var result_arg: Air.Inst.Index = undefined;
     {
         var seen: u32 = 0;
         for (orig_body.items) |inst| {
             if (tags[@intFromEnum(inst)] != .arg) continue;
             seen += 1;
-            if (seen <= n_users) try user_arg_insts.append(gpa, inst) else if (seen == n_users + 1) task_arg = inst else if (seen == n_users + 2) frame_arg = inst;
+            if (seen <= n_users) try user_arg_insts.append(gpa, inst) else if (seen == n_users + 1) task_arg = inst else if (seen == n_users + 2) frame_arg = inst else if (seen == n_users + 3) result_arg = inst;
         }
     }
     const frame_ref = frame_arg.toRef();
@@ -1186,6 +1211,7 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
     var zcalls: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer zcalls.deinit(gpa);
     var ret_count: u32 = 0;
+    var ret_val_ref: ?Air.Inst.Ref = null; // R 非 void 时 ret 的操作数（尾段 def 或外部）
     var seg_code: std.ArrayListUnmanaged(std.ArrayListUnmanaged(Air.Inst.Index)) = .empty;
     defer {
         for (seg_code.items) |*s| s.deinit(gpa);
@@ -1204,7 +1230,14 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
                 },
                 .ret, .ret_safe => {
                     if (k != orig_body.items.len - 1) return false;
-                    if (datas[@intFromEnum(inst)].un_op != .void_value) return false;
+                    const rv = datas[@intFromEnum(inst)].un_op;
+                    if (r_ty.toIntern() == .void_type) {
+                        if (rv != .void_value) return false;
+                    } else {
+                        // R 非 void：ret 值 = 尾段 def 或外部（跨段 def 需 spill，留后刀）。
+                        if (rv == .void_value) return false;
+                        ret_val_ref = rv;
+                    }
                     ret_count += 1;
                 },
                 else => {
@@ -1238,6 +1271,14 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         const own: u32 = @intCast(si);
         for (seg.items) |inst| {
             if (segRefCrosses(sema, inst, own, &seg_of)) return false;
+        }
+    }
+    // ret 值跨段检测（R 非 void）：值只许指尾段 def（nk）或外部；其他段 → 拒。
+    if (ret_val_ref) |rv| {
+        if (rv.toIndexAllowNone()) |oi| {
+            if (seg_of.get(oi)) |s| {
+                if (s != nk) return false;
+            }
         }
     }
 
@@ -1464,6 +1505,21 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
             }
         }
     }
+    // 非 void R：result 指针预合成（主 body 顶层，同 leaf；各链尾 store 用）。
+    // unwrap result_arg(?*anyopaque) → *anyopaque → bitcast *R。
+    var result_ptr_ref: ?Air.Inst.Ref = null;
+    var result_ptr_insts: [2]Air.Inst.Index = undefined;
+    if (r_ty.toIntern() != .void_type) {
+        const opt_any = try lw.appendInstIndex(.{ .tag = .optional_payload, .data = .{ .ty_op = .{
+            .ty = anyopaque_ptr_ref, .operand = result_arg.toRef(),
+        } } });
+        const res_cast = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
+            .ty = Air.internedToRef((try pt.singleMutPtrType(r_ty)).toIntern()),
+            .operand = opt_any.toRef(),
+        } } });
+        result_ptr_ref = res_cast.toRef();
+        result_ptr_insts = .{ opt_any, res_cast };
+    }
 
     // entry 块（首 block，fallthrough 可达；dispatch）。
     // dispatch ids = 0..nk（drive0＋resume_i）；entry anchor 复用既有 label 0（值未用，
@@ -1518,7 +1574,7 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         try ctx.chain(0, true, &db0);
         // 尾段（segs[nk]）：chain 不覆盖（循环 i+1<nk），链完成时执行一次。
         try appendSegClone(&ctx, nk, &db0, &seg_map);
-        try db0.append(gpa, try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = done_ref } }));
+        try appendChainTail(&ctx, &db0, &seg_map, ret_val_ref, result_ptr_ref, done_ref);
         try fwd.append(gpa, try lw.appendBlock(db0.items, noreturn_ref));
     }
     for (1..nk + 1) |li| {
@@ -1530,7 +1586,7 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         seg_map.clearRetainingCapacity();
         try ctx.chain(i, false, &rb);
         try appendSegClone(&ctx, nk, &rb, &seg_map);
-        try rb.append(gpa, try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = done_ref } }));
+        try appendChainTail(&ctx, &rb, &seg_map, ret_val_ref, result_ptr_ref, done_ref);
         try fwd.append(gpa, try lw.appendBlock(rb.items, noreturn_ref));
     }
 
@@ -1540,6 +1596,7 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
     try new_main.appendSlice(gpa, top_kept.items);
     try new_main.appendSlice(gpa, &.{ casted_idx, pc_ptr_idx, task_alias_idx, base_idx });
     try new_main.appendSlice(gpa, param_loads.items);
+    if (result_ptr_ref != null) try new_main.appendSlice(gpa, &result_ptr_insts);
     try new_main.append(gpa, entry_blk);
     try new_main.appendSlice(gpa, fwd.items);
     try lw.setMainBody(new_main.items);

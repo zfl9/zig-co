@@ -162,3 +162,19 @@ main spawn comp → comp drive leaf（无参）→ leaf yield → main resume(t,
   ——t7b2b 数值证明（leafC 首段只跑一次）。
 - 零回归：34 用例 24 PASS＋10 REJECT。探针 t7b2-prevseg-arg（z_call(1) 实参指
   mid def）/ t7b2b-prevseg-arg0（z_call(0) 实参指 pre0 def）。
+
+## comp 非 void R（#3 第一刀：comp 自身 R，子 actor 仍限 void，2026-09-05 上午）
+
+- **切片边界**：comp 返回非 void R（被 spawn/resume root 驱动，result = state.done
+  payload 槽——drive 侧已通用，l2b-r-done 同机）；z_call 子 actor 仍限 void R
+  （marker ty void gate 保持——子 actor 非 void 时父 comp 整体拒，防 compChildCall
+  null_opt store 崩）。
+- **实现**：①arg 收集加 result_arg（隐藏第 3）；②r_ty void 门删除；③ret gate：
+  R 非 void 允许带值，值只许尾段 def 或外部（跨段拒，spill 后刀）；④prologue
+  result_ptr 预合成（optional_payload→bitcast *R，主 body 顶层，同 leaf）；
+  ⑤appendChainTail：每链尾段 clone 后 ret 值 remap（尾段 def→cur_map 查 clone）
+  →store result_ptr→ret.done（R void 时纯 ret.done 不变）。
+- **教训**：断言数值推演两次算错（漏算 pre0 之后的 leafA 首段 +1）——探针先跑
+  debug 打印实际值再定断言。
+- 零回归：36 用例 26 PASS＋10 REJECT。探针 comp-nv-r（单 z_call）/comp-nv-r2
+  （双 z_call＋mid 段）。

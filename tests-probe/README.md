@@ -56,6 +56,8 @@ run-all 的 keyword filter 子集验证即可，勿跑全量矩阵；全量双�
 - t7b-plaincall-seg（段间普通 call：带参返回值＋void call 死值；Call extra 深拷＋remap）
 - t7b2-prevseg-arg（z_call 实参指紧前段 def：setup 链 remap＋重调链子帧槽回传）
 - t7b2b-prevseg-arg0（z_call(0) 实参指 pre0：label 0 链 clone remap，resume_0 槽回传）
+- comp-nv-r（comp 非 void R：单 z_call void 子 actor，result 指针各链尾 store）
+- comp-nv-r2（comp 非 void R 双 z_call：pre/mid/tail＋非 void R 共存，done payload 验证）
 ### 通过 Sema（待 pass 展开）
 - taskanno（@Task 注解/switch 全分支；无 spawn 驱动）
 ### 拒绝（消息即断言）
