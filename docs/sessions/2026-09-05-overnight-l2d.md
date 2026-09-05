@@ -201,3 +201,27 @@ main spawn comp → comp drive leaf（无参）→ leaf yield → main resume(t,
   （marker 残留保基线，无 crash）。
 - 零回归：38 用例 28 PASS＋10 REJECT。探针 zcall-nv-child（结果尾段用）/
   zcall-nv-mid（结果 mid 用＋第二 z_call＋comp 自身非 void R）。
+
+## locals spill 切片1：段内 def 跨段 use → frame.locals 槽（2026-09-05 下午）
+
+- **gate**：删 segRefCrosses 全拒 → spill 扫描（def 视角全 AIR RefWalker find
+  user）：use 段号 > def 段（含紧后段——resume_i 链不执行 def 段，值须 frame
+  持久）→ 登记 spill；dbg 系丢弃；非段内 user（ret 值/实参）走各自既有 gate。
+  标量门同 leaf（int/float/bool/enum/error_set）；void/零位宽/非标量拒。
+- **frame locals 区**：zres 后尾部按 spill_defs 逐槽追加（field=当前 len），
+  spill_slot_of/spill_ty_of 登记；无 spill 时布局不变（零回归）。
+- **合成**：appendSegClone 段头插 spill load（smap: def→load，remap 用）；
+  clone 循环内 spill def 紧跟 store 到槽；remapDataRefs 三查（map→smap→marker）。
+  跨链正确性：resume_i 链不执行 def 段 → 用 frame 旧值（=locals 语义）。
+- **血泪教训**：
+  ① appendSegClone 循环内 append 会 realloc air_instructions → 开头取的
+    tags/datas 视图悬空 → clone 读垃圾 tag（flat 84-86 变 reduce_optimized 案）。
+    修复：tag/data **每轮循环重取**（F13 先 append 后读切片即悬空）。
+  ② DIAG 临时打印清理时误删 `setMainBody(new_main.items)` → comp 空壳
+    （LLVM "Function return type does not match... ret void"）→ 12 crash。
+    教训：临时 DIAG 用独立标记块（TEMP-DIAG 起止），清理时精确核对。
+  ③ .zig-cache 缓存污染：旧崩溃产物致同文件跑出不同结果（loc2c 一度 FAIL、
+    重建后 PASS）——验证前必 `rm -rf .zig-cache` 全清（勿只清 tmp 子目录）。
+- 探针（tests-probe/）：loc1b-spill-pre0-cross（pre0 跨 2 z_call）、
+  loc2a-spill-mid-cross（mid 跨 1）、loc2c-spill-pre0-with-param（带参组合）、
+  loc2d-nospill-param-control（对照组）。42 探针 32 PASS+10 REJECT 零回归。

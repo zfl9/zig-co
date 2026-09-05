@@ -60,6 +60,11 @@ run-all 的 keyword filter 子集验证即可，勿跑全量矩阵；全量双�
 - comp-nv-r2（comp 非 void R 双 z_call：pre/mid/tail＋非 void R 共存，done payload 验证）
 - zcall-nv-child（z_call 子 actor 非 void R：zres 槽＋done 后 load，结果紧后段用）
 - zcall-nv-mid（非 void z_call 结果 mid 用＋第二 z_call＋comp 自身 R：zres 逻辑 union）
+### locals spill 切片1（段内 def 跨段 use → frame.locals 槽，RUN=0）
+- loc1b-spill-pre0-cross（seg0 def x 跨 2 z_call 存活 → 尾段 use；leafB 无参）
+- loc2a-spill-mid-cross（mid 段 def y 跨 1 z_call → 尾段 use；leafB(100) 带参）
+- loc2c-spill-pre0-with-param（seg0 def x 跨 2 z_call ＋ 带参 z_call(1) 组合）
+- loc2d-nospill-param-control（对照组：无跨段 def，带参链正常）
 ### 通过 Sema（待 pass 展开）
 - taskanno（@Task 注解/switch 全分支；无 spawn 驱动）
 ### 拒绝（消息即断言）

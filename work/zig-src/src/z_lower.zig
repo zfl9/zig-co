@@ -763,6 +763,12 @@ const CompCtx = struct {
     cur_marker: ?Air.Inst.Index,
     /// 当前链最近 z_call done 后的 zres load（紧后段 clone remap 的靶）。
     cur_zres_load: ?Air.Inst.Ref,
+    /// spill def → locals 槽号（frame 尾部追加区，见 lowerCompositor 收集）。
+    spill_slot_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, u32),
+    /// spill def → 类型（槽 load/store 类型）。
+    spill_ty_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Type),
+    /// seg_loads[use_seg] = 该段要头插 load 的 spill defs（低→高段序，同 use 段保序）。
+    seg_loads: []const []const Air.Inst.Index,
     base: Air.Inst.Ref,
     pc_ptr: Air.Inst.Ref,
     yielded: Air.Inst.Ref,
@@ -991,15 +997,36 @@ fn appendSegClone(
 ) Zcu.SemaError!void {
     const gpa = c.pt.zcu.gpa;
     const seg = c.segs[si];
-    if (seg.len == 0) return;
     const sema = c.sema;
-    const tags = sema.air_instructions.items(.tag);
-    const datas = sema.air_instructions.items(.data);
     map.clearRetainingCapacity();
+    // 段头 spill load（locals spill：use 段被执行前载入；同段多 def 按序）。
+    // def→load 表（smap）：remap 时 use ref（指 spill def 旧 inst）→ load。
+    var smap: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Ref) = .empty;
+    defer smap.deinit(gpa);
+    if (c.seg_loads[si].len > 0) {
+        for (c.seg_loads[si]) |d| {
+            const T = c.spill_ty_of.get(d) orelse return error.OutOfMemory;
+            const field = c.spill_slot_of.get(d) orelse return error.OutOfMemory;
+            const t_ptr_ref = Air.internedToRef((try c.pt.singleMutPtrType(T)).toIntern());
+            const sfp = try c.lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                .ty = t_ptr_ref,
+                .payload = try c.sema.addExtra(Air.StructField{ .struct_operand = c.casted.toRef(), .field_index = field }),
+            } } });
+            try body.append(gpa, sfp);
+            const lld = try c.lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
+                .ty = Air.internedToRef(T.toIntern()), .operand = sfp.toRef(),
+            } } });
+            try body.append(gpa, lld);
+            try smap.put(gpa, d, lld.toRef());
+        }
+    }
+    if (seg.len == 0) return;
     const first: usize = body.items.len;
     for (seg) |ti| {
-        const tag = tags[@intFromEnum(ti)];
-        var d = datas[@intFromEnum(ti)];
+        // 循环内 append（clone＋spill store）可致 air_instructions realloc——
+        // tag/data 视图每轮重取（F13：先 append 后读切片即悬空）。
+        const tag = sema.air_instructions.items(.tag)[@intFromEnum(ti)];
+        var d = sema.air_instructions.items(.data)[@intFromEnum(ti)];
         if (isCallTag(tag)) {
             // 深拷 Call extra（args_len＋args 表），payload 换新副本。
             const old_pay = d.pl_op.payload;
@@ -1012,13 +1039,30 @@ fn appendSegClone(
         const ni = try c.lw.appendInstIndex(.{ .tag = tag, .data = d });
         try body.append(gpa, ni);
         try map.put(gpa, ti, ni);
+        // spill def：值跨挂起存活 → 紧跟 clone store 到 locals 槽。
+        // （resume_i 链不执行 def 段 → store 不执行 → 用段 load 旧值，跨链正确。）
+        if (c.spill_slot_of.contains(ti)) {
+            const T = c.spill_ty_of.get(ti) orelse return error.OutOfMemory;
+            const field = c.spill_slot_of.get(ti) orelse return error.OutOfMemory;
+            const t_ptr_ref = Air.internedToRef((try c.pt.singleMutPtrType(T)).toIntern());
+            const sfp = try c.lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                .ty = t_ptr_ref,
+                .payload = try c.sema.addExtra(Air.StructField{ .struct_operand = c.casted.toRef(), .field_index = field }),
+            } } });
+            try body.append(gpa, sfp);
+            const sst = try c.lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+                .lhs = sfp.toRef(), .rhs = ni.toRef(),
+            } } });
+            try body.append(gpa, sst);
+        }
     }
-    // 改写副本 data/extra 内 ref：指向段内旧 inst → 新 inst。
+    // 改写副本 data/extra 内 ref：指向段内旧 inst → 新 inst（map）；
+    // 指向 spill def（跨段旧 inst）→ 段头 load（smap）。
     var k: usize = first;
     for (seg) |_| {
         const ni = body.items[k];
         k += 1;
-        try remapDataRefs(sema, ni, map, c.cur_marker, c.cur_zres_load);
+        try remapDataRefs(sema, ni, map, c.cur_marker, c.cur_zres_load, &smap);
     }
 }
 
@@ -1030,17 +1074,24 @@ fn remapDataRefs(
     map: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index),
     mref: ?Air.Inst.Index,
     mrep: ?Air.Inst.Ref,
+    smap: ?*const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Ref),
 ) Zcu.SemaError!void {
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     const tag = tags[@intFromEnum(idx)];
     var d = datas[@intFromEnum(idx)];
     const slot = struct {
-        fn f(r: *Air.Inst.Ref, map2: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index), mref2: ?Air.Inst.Index, mrep2: ?Air.Inst.Ref) void {
+        fn f(r: *Air.Inst.Ref, map2: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index), mref2: ?Air.Inst.Index, mrep2: ?Air.Inst.Ref, smap2: ?*const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Ref)) void {
             const oi = r.toIndexAllowNone() orelse return;
             if (map2.get(oi)) |ni| {
                 r.* = ni.toRef();
                 return;
+            }
+            if (smap2) |sm| {
+                if (sm.get(oi)) |lr| {
+                    r.* = lr;
+                    return;
+                }
             }
             if (mref2) |m| {
                 if (oi == m) {
@@ -1059,8 +1110,8 @@ fn remapDataRefs(
         .slice_elem_val, .ptr_elem_val, .shl, .shl_exact, .shl_sat, .shr, .shr_exact,
         .set_union_tag, .min, .max, .memcpy, .memmove, .memset, .memset_safe,
         => {
-            slot(&d.bin_op.lhs, map, mref, mrep);
-            slot(&d.bin_op.rhs, map, mref, mrep);
+            slot(&d.bin_op.lhs, map, mref, mrep, smap);
+            slot(&d.bin_op.rhs, map, mref, mrep, smap);
         },
         // ty_op（单 ref 槽 operand）。
         .not, .bitcast, .load, .intcast, .trunc, .optional_payload, .optional_payload_ptr,
@@ -1069,21 +1120,21 @@ fn remapDataRefs(
         .struct_field_ptr_index_2, .struct_field_ptr_index_3, .array_to_slice,
         .float_from_int, .splat, .int_from_float, .get_union_tag, .clz, .ctz,
         .popcount, .byte_swap, .bit_reverse, .abs, .error_set_has_value, .addrspace_cast,
-        => slot(&d.ty_op.operand, map, mref, mrep),
+        => slot(&d.ty_op.operand, map, mref, mrep, smap),
         // un_op（单 ref 槽）。
         .is_null, .is_non_null, .is_null_ptr, .is_non_null_ptr, .is_err, .is_non_err,
         .is_err_ptr, .is_non_err_ptr, .is_named_enum_value, .tag_name, .error_name,
         .sqrt, .sin, .cos, .tan, .exp, .exp2, .log, .log2, .log10, .floor, .ceil,
         .round, .trunc_float, .neg, .neg_optimized, .cmp_lt_errors_len,
-        => slot(&d.un_op, map, mref, mrep),
+        => slot(&d.un_op, map, mref, mrep, smap),
         // call 系：operand（callee ref）＋Call extra 内 args 表。
         // （clone 时 extra 已深拷新副本，payload 指向新 extra；就地改写 refs。）
         .call, .call_always_tail, .call_never_tail, .call_never_inline => {
-            slot(&d.pl_op.operand, map, mref, mrep);
+            slot(&d.pl_op.operand, map, mref, mrep, smap);
             const pay = d.pl_op.payload;
             const n: usize = @intCast(sema.air_extra.items[pay]);
             const args: []Air.Inst.Ref = @ptrCast(sema.air_extra.items[pay + 1 ..][0..n]);
-            for (args) |*a| slot(a, map, mref, mrep);
+            for (args) |*a| slot(a, map, mref, mrep, smap);
         },
         else => return,
     }
@@ -1149,65 +1200,6 @@ fn isCallTag(tag: Air.Inst.Tag) bool {
 /// 跨段引用检测：段内 inst 的 data refs 只许指向 ①本段 def（map remap）②主 body
 /// 透传 inst（arg/dbg 等）③interned 常量/全局（无 inst index）。指向其他段 def
 /// （= 跨 ≥1 个 z_call 存活）→ true（拒）。T7a 体形门限 data 内联，refs 只在 data。
-fn segRefCrosses(
-    sema: *Sema,
-    inst: Air.Inst.Index,
-    own_seg: u32,
-    seg_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, u32),
-) bool {
-    const tags = sema.air_instructions.items(.tag);
-    const datas = sema.air_instructions.items(.data);
-    const tag = tags[@intFromEnum(inst)];
-    const d = datas[@intFromEnum(inst)];
-    const chk = struct {
-        fn f(r: Air.Inst.Ref, own: u32, so: *const std.AutoHashMapUnmanaged(Air.Inst.Index, u32)) bool {
-            const oi = r.toIndexAllowNone() orelse return false;
-            const s = so.get(oi) orelse std.math.maxInt(u32);
-            return s != own and s != std.math.maxInt(u32);
-        }
-    }.f;
-    switch (tag) {
-        .add, .add_optimized, .add_safe, .add_wrap, .add_sat, .sub, .sub_optimized,
-        .sub_safe, .sub_wrap, .sub_sat, .mul, .mul_optimized, .mul_safe, .mul_wrap,
-        .mul_sat, .div_float, .div_trunc, .div_floor, .div_exact, .rem, .mod,
-        .bit_and, .bit_or, .xor, .cmp_lt, .cmp_lte, .cmp_eq, .cmp_gte, .cmp_gt,
-        .cmp_neq, .bool_and, .bool_or, .store, .store_safe, .array_elem_val,
-        .slice_elem_val, .ptr_elem_val, .shl, .shl_exact, .shl_sat, .shr, .shr_exact,
-        .set_union_tag, .min, .max, .memcpy, .memmove, .memset, .memset_safe,
-        .cmp_lt_optimized, .cmp_lte_optimized, .cmp_eq_optimized, .cmp_gte_optimized,
-        .cmp_gt_optimized, .cmp_neq_optimized,
-        => return chk(d.bin_op.lhs, own_seg, seg_of) or chk(d.bin_op.rhs, own_seg, seg_of),
-        .not, .bitcast, .load, .fptrunc, .fpext, .intcast, .intcast_safe, .trunc,
-        .optional_payload, .optional_payload_ptr, .optional_payload_ptr_set,
-        .errunion_payload_ptr_set, .wrap_optional, .unwrap_errunion_payload,
-        .unwrap_errunion_err, .unwrap_errunion_payload_ptr, .unwrap_errunion_err_ptr,
-        .wrap_errunion_payload, .wrap_errunion_err, .slice_ptr, .slice_len,
-        .ptr_slice_len_ptr, .ptr_slice_ptr_ptr, .struct_field_ptr_index_0,
-        .struct_field_ptr_index_1, .struct_field_ptr_index_2, .struct_field_ptr_index_3,
-        .array_to_slice, .float_from_int, .splat, .int_from_float,
-        .int_from_float_optimized, .int_from_float_safe, .int_from_float_optimized_safe,
-        .get_union_tag, .clz, .ctz, .popcount, .byte_swap, .bit_reverse, .abs,
-        .error_set_has_value, .addrspace_cast,
-        => return chk(d.ty_op.operand, own_seg, seg_of),
-        .is_null, .is_non_null, .is_null_ptr, .is_non_null_ptr, .is_err, .is_non_err,
-        .is_err_ptr, .is_non_err_ptr, .is_named_enum_value, .tag_name, .error_name,
-        .sqrt, .sin, .cos, .tan, .exp, .exp2, .log, .log2, .log10, .floor, .ceil,
-        .round, .trunc_float, .neg, .neg_optimized, .cmp_lt_errors_len,
-        => return chk(d.un_op, own_seg, seg_of),
-        // call 系：operand（callee ref）＋Call extra 内 args 表。
-        .call, .call_always_tail, .call_never_tail, .call_never_inline => {
-            if (chk(d.pl_op.operand, own_seg, seg_of)) return true;
-            const pay = d.pl_op.payload;
-            const n: usize = @intCast(sema.air_extra.items[pay]);
-            const args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[pay + 1 ..][0..n]);
-            for (args) |a| {
-                if (chk(a, own_seg, seg_of)) return true;
-            }
-            return false;
-        },
-        else => return false,
-    }
-}
 
 /// L2d-minimal：纯转发 compositor 展开。体形 = [3 隐藏 args, dbg 透传, z_call×K, ret]；
 /// comp R 与 callee R 恒 void；用户 params／普通代码／普通调用／多段留后增量。
@@ -1320,7 +1312,7 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         }
         try seg_code.append(gpa, cur);
     }
-    if (ret_count != 1 or zcalls.items.len == 0) return false;
+
     const nk: u32 = @intCast(zcalls.items.len);
     if (seg_code.items.len != nk + 1) return false;
 
@@ -1332,10 +1324,68 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
     for (seg_code.items, 0..) |seg, si| {
         for (seg.items) |inst| try seg_of.put(gpa, inst, @intCast(si));
     }
-    for (seg_code.items, 0..) |seg, si| {
-        const own: u32 = @intCast(si);
-        for (seg.items) |inst| {
-            if (segRefCrosses(sema, inst, own, &seg_of)) return false;
+    // 跨段引用检测（切片 1：段内 def 跨段 use → locals spill）。
+    // def 视角：扫段 0..nk-1 每个 def，全 AIR find user：
+    //  dbg 系 → 丢弃（不进 body，免改）；非段内 user（ret 值/实参/顶层）→
+    //  各自既有 gate 管（ret 值 gate／zcs 实参段号 gate）；同段 user → 直连
+    //  （clone remap）；段号 > def 段（跨 ≥1 个 z_call 边界：resume 链不重
+    //  执行 def 段）→ 放行并登记 spill：def 段 clone 尾 store 到 locals 槽，
+    //  use 段 clone 头 load 回（frame 持久，跨链天然正确）。
+    // 标量门同 leaf（int/float/bool/enum/error_set）；void/零位宽/非标量 → 拒。
+    var spill_ty_of: std.AutoHashMapUnmanaged(Air.Inst.Index, Type) = .empty;
+    defer spill_ty_of.deinit(gpa);
+    var spill_slot_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
+    defer spill_slot_of.deinit(gpa);
+    var spill_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer spill_defs.deinit(gpa);
+    var seg_loads_owned: std.ArrayListUnmanaged(std.ArrayListUnmanaged(Air.Inst.Index)) = .empty;
+    defer {
+        for (seg_loads_owned.items) |*s| s.deinit(gpa);
+        seg_loads_owned.deinit(gpa);
+    }
+    for (0..nk + 1) |_| try seg_loads_owned.append(gpa, .empty);
+    {
+        const tmp_air: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+        var walker = RefWalker{ .sema = sema };
+        for (seg_code.items[0..nk], 0..) |seg, si_u| {
+            const own: u32 = @intCast(si_u);
+            for (seg.items) |def| {
+                var ui: u32 = 0;
+                const flat_len: u32 = @intCast(sema.air_instructions.len);
+                while (ui < flat_len) : (ui += 1) {
+                    const user: Air.Inst.Index = @enumFromInt(ui);
+                    if (user == def) continue;
+                    const rr = walker.visit(user, .{ .find = def }) catch return false;
+                    if (!rr.ok) return false;
+                    if (!rr.found) continue;
+                    switch (tags[@intFromEnum(user)]) {
+                        .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => continue,
+                        else => {},
+                    }
+                    const us = seg_of.get(user) orelse continue; // 非段内 → 各自 gate
+                    if (us <= own) continue; // 同段直连
+                    // 跨段 use（us ≥ own+1）：登记 spill（去重）。
+                    if (!spill_ty_of.contains(def)) {
+                        const T = tmp_air.typeOfIndex(def, ip);
+                        if (T.toIntern() == .void_type or T.toIntern() == .noreturn_type) return false;
+                        switch (T.zigTypeTag(zcu)) {
+                            .int, .float, .comptime_int, .comptime_float, .bool, .@"enum", .error_set => {},
+                            else => return false,
+                        }
+                        try spill_ty_of.put(gpa, def, T);
+                        try spill_defs.append(gpa, def);
+                    }
+                    const sl = &seg_loads_owned.items[us];
+                    var dup = false;
+                    for (sl.items) |d| {
+                        if (d == def) {
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if (!dup) try sl.append(gpa, def);
+                }
+            }
         }
     }
     // ret 值跨段检测（R 非 void）：值只许指尾段 def（nk）或外部；其他段 → 拒。
@@ -1548,6 +1598,12 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
             try ftypes.append(gpa, zt.toIntern());
             try fvals.append(gpa, .none);
         }
+        // locals spill 区（切片 1）：每 spill def 尾部一槽（field = 当前 len）。
+        for (spill_defs.items) |d| {
+            try ftypes.append(gpa, spill_ty_of.get(d).?.toIntern());
+            try fvals.append(gpa, .none);
+            try spill_slot_of.put(gpa, d, @intCast(ftypes.items.len - 1));
+        }
         break :blk .fromInterned(try ip.getTupleType(gpa, pt.tid, .{ .types = ftypes.items, .values = fvals.items }));
     };
     const frame_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(frame_ty)).toIntern());
@@ -1678,6 +1734,10 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
     var segs_owned: std.ArrayListUnmanaged([]const Air.Inst.Index) = .empty;
     defer segs_owned.deinit(gpa);
     for (seg_code.items) |*s| try segs_owned.append(gpa, s.items);
+    // seg_loads 扁平视图（CompCtx 只读；对齐 segs）。
+    var seg_loads_flat: std.ArrayListUnmanaged([]const Air.Inst.Index) = .empty;
+    defer seg_loads_flat.deinit(gpa);
+    for (seg_loads_owned.items) |*s| try seg_loads_flat.append(gpa, s.items);
     var seg_map: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty;
     defer seg_map.deinit(gpa);
     var ctx = CompCtx{
@@ -1688,6 +1748,8 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         .max_child_ty = max_child_ty.?, .child_slot = child_slot,
         .zres_slot = zres_slot, .zres_ptr_ref = zres_ptr_ref,
         .cur_marker = null, .cur_zres_load = null,
+        .spill_slot_of = &spill_slot_of, .spill_ty_of = &spill_ty_of,
+        .seg_loads = seg_loads_flat.items,
         .base = base, .pc_ptr = pc_ptr, .yielded = yielded_ref,
         .u32_r = u32_ref, .usize_r = usize_ref, .null_opt = opt_anyopaque_null_ref,
         .anyopaque_ptr_r = anyopaque_ptr_ref, .opt_anyopaque_r = opt_anyopaque_ty_ref, .u32_ptr_r = u32_ptr_ref, .zero_u32 = zero_u32,
@@ -2412,9 +2474,16 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
         const fi = callee_val.toIntern();
-        if (zcu.frame_ty_of.get(fi)) |ft| break :blk Type.fromInterned(ft);
+        if (zcu.frame_ty_of.get(fi)) |ft| {
+            log.debug("spawn frame hit fi {}", .{fi});
+            break :blk Type.fromInterned(ft);
+        }
         const on = ip.indexToKey(fi).func.owner_nav;
-        if (zcu.frame_ty_of.get(@enumFromInt(@intFromEnum(on)))) |ft| break :blk Type.fromInterned(ft);
+        if (zcu.frame_ty_of.get(@enumFromInt(@intFromEnum(on)))) |ft| {
+            log.debug("spawn frame hit on {}", .{@intFromEnum(on)});
+            break :blk Type.fromInterned(ft);
+        }
+        log.debug("spawn frame miss {}", .{fi});
         if (zcu.z_expand_active.contains(fi)) return false;
         zcu.z_expand_active.put(gpa, fi, {}) catch return false;
         zcu.comp.mutex.unlock();
