@@ -261,6 +261,10 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     defer orig_body.deinit(gpa);
     try orig_body.appendSlice(gpa, main_body);
     const tags = sema.air_instructions.items(.tag);
+    // 2b-1：CFG survey（只观测不决策；跑在门与合成之前，REJECT 体亦覆盖）。
+    var survey = CfgSurvey{};
+    defer survey.deinit(gpa);
+    try survey.run(sema, func_index, main_body);
     // user params 收集：前导 .arg（尾部 3 恒 task/frame/result）；
     // 零位宽/comptime param 无 .arg，前导数可能小于声明数——无 def 即无 uses，直接兼容。
     {
@@ -2212,6 +2216,152 @@ const RefWalker = struct {
             // 未覆盖（含 Ref extra 或未知：switch/asm/shuffle/aggregate/z_driver 等）：
             // 保守跳过函数（基线安全；覆盖度随探针增量扩展）。
             else => return .{ .ok = false, .found = false },
+        }
+    }
+};
+
+/// z-pass 2b-1：CFG survey——递归体树遍历（只观测不决策；发射零行为变化）。
+/// 跑在一切门与合成之前（REJECT 体亦覆盖），输入 Sema 原始体（survey 期零 append，
+/// extra 切片借用稳定；记录全是索引，天然免疫重分配）。输出 body 归属＋suspend 点表
+/// （2b-2 切分／2c 结构门输入）。未知形状一律 complete=false（响亮，不跳函数）；
+/// OOM 向上传播。信任分层：体级切片手写守卫（fits），switch 内部复用上游实战迭代器
+/// （unwrapSwitch/CaseIterator，print＋Liveness 同款）；cond trailing 经 Sema 发射证实
+/// 为 Index 表（zirCondBr  append 的即 instructions.items []Index；Air.zig 注的 Ref 系宽松措辞），
+/// 直接按 Index 读；末尾扁平自审计（任一 z_yield 漏网即 incomplete，防 walker 盲区静默）。
+const CfgSurvey = struct {
+    const Slot = enum { main, block_body, loop_body, then_body, else_body, try_body, case_body, switch_else, inline_body };
+    const BodyInfo = struct { owner: ?Air.Inst.Index, slot: Slot, aux: u32, loop_depth: u32, len: u32 };
+    const YieldSite = struct { inst: Air.Inst.Index, body: u32, pos: u32 };
+
+    bodies: std.ArrayListUnmanaged(BodyInfo) = .empty,
+    body_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+    yields: std.ArrayListUnmanaged(YieldSite) = .empty,
+    complete: bool = true,
+    /// 首个降级原因（粘滞；取证用常驻）。
+    why: Why = .none,
+    const Why = enum { none, nest, fits_block, fits_cond, fits_try, fits_tryptr, fits_inline, audit };
+
+    fn deinit(s: *CfgSurvey, gpa: std.mem.Allocator) void {
+        s.bodies.deinit(gpa);
+        s.body_of.deinit(gpa);
+        s.yields.deinit(gpa);
+    }
+
+    /// 降级（首因粘滞＋响亮）。
+    fn mark(s: *CfgSurvey, w: Why) void {
+        if (s.why == .none) s.why = w;
+        s.complete = false;
+    }
+
+    /// 体级越界守卫（start+len 不出 total）。
+    fn fits(total: usize, start: usize, len: u32) bool {
+        const l: usize = len;
+        return start <= total and l <= total - start;
+    }
+
+    /// 任一 suspend 落在 loop 体内（2c 结构门输入；2b 只记录不决策）。
+    fn suspendInLoop(s: *const CfgSurvey) bool {
+        for (s.yields.items) |y| {
+            if (s.bodies.items[y.body].loop_depth > 0) return true;
+        }
+        return false;
+    }
+
+    fn run(s: *CfgSurvey, sema: *Sema, func_index: InternPool.Index, main_body: []const Air.Inst.Index) Zcu.SemaError!void {
+        const gpa = sema.gpa;
+        try s.bodies.append(gpa, .{ .owner = null, .slot = .main, .aux = 0, .loop_depth = 0, .len = @intCast(main_body.len) });
+        try s.walkBody(sema, 0, main_body, 0, 0);
+        // 自审计：扁平全部 z_yield 必须已入表（漏网＝walker 盲区）。
+        const tags = sema.air_instructions.items(.tag);
+        for (tags, 0..) |tag, i| {
+            if (tag != .z_yield) continue;
+            const yi: Air.Inst.Index = @enumFromInt(i);
+            var seen = false;
+            for (s.yields.items) |y| {
+                if (y.inst == yi) { seen = true; break; }
+            }
+            if (!seen) s.mark(.audit);
+        }
+        log.debug("cfg survey: func={} bodies={} yields={} in_loop={} complete={} why={s}", .{ func_index, s.bodies.items.len, s.yields.items.len, s.suspendInLoop(), s.complete, @tagName(s.why) });
+        for (s.bodies.items, 0..) |b, i| {
+            log.debug("cfg body{}: owner={} slot={s} loopdepth={} len={}", .{ i, if (b.owner) |o| @intFromEnum(o) else @as(u32, std.math.maxInt(u32)), @tagName(b.slot), b.loop_depth, b.len });
+        }
+        for (s.yields.items) |y| {
+            log.debug("cfg yield %{}: body{} pos={}", .{ @intFromEnum(y.inst), y.body, y.pos });
+        }
+    }
+
+    fn addBody(s: *CfgSurvey, sema: *Sema, owner: Air.Inst.Index, slot: Slot, aux: u32, loop_depth: u32, child: []const Air.Inst.Index, nest: u32) Zcu.SemaError!void {
+        const gpa = sema.gpa;
+        const id: u32 = @intCast(s.bodies.items.len);
+        try s.bodies.append(gpa, .{ .owner = owner, .slot = slot, .aux = aux, .loop_depth = loop_depth, .len = @intCast(child.len) });
+        try s.walkBody(sema, id, child, loop_depth, nest + 1);
+    }
+
+    fn walkBody(s: *CfgSurvey, sema: *Sema, body_id: u32, body: []const Air.Inst.Index, loop_depth: u32, nest: u32) Zcu.SemaError!void {
+        if (nest > 64) { s.mark(.nest); return; }
+        const gpa = sema.gpa;
+        const tags = sema.air_instructions.items(.tag);
+        const datas = sema.air_instructions.items(.data);
+        const extra = sema.air_extra.items;
+        const tmp_air: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+        for (body, 0..) |inst, pos| {
+            try s.body_of.put(gpa, inst, body_id);
+            const tag = tags[@intFromEnum(inst)];
+            if (tag == .z_yield) try s.yields.append(gpa, .{ .inst = inst, .body = body_id, .pos = @intCast(pos) });
+            switch (tag) {
+                .block, .loop => {
+                    const pay = datas[@intFromEnum(inst)].ty_pl.payload;
+                    const bex = tmp_air.extraData(Air.Block, pay);
+                    if (!fits(extra.len, bex.end, bex.data.body_len)) { s.mark(.fits_block); continue; }
+                    const idxs: []const Air.Inst.Index = @ptrCast(extra[bex.end..][0..bex.data.body_len]);
+                    const child_depth = if (tag == .loop) loop_depth + 1 else loop_depth;
+                    const slot: Slot = if (tag == .loop) .loop_body else .block_body;
+                    try s.addBody(sema, inst, slot, 0, child_depth, idxs, nest);
+                },
+                .cond_br => {
+                    const pay = datas[@intFromEnum(inst)].pl_op.payload;
+                    const cex = tmp_air.extraData(Air.CondBr, pay);
+                    const tl = cex.data.then_body_len;
+                    const el = cex.data.else_body_len;
+                    if (!fits(extra.len, cex.end, tl) or !fits(extra.len, @as(usize, cex.end) + tl, el)) { s.mark(.fits_cond); continue; }
+                    // trailing 经发射证实为 Index 表（非 Ref），直接读。
+                    const then_idxs: []const Air.Inst.Index = @ptrCast(extra[cex.end..][0..tl]);
+                    const else_idxs: []const Air.Inst.Index = @ptrCast(extra[cex.end + tl ..][0..el]);
+                    try s.addBody(sema, inst, .then_body, 0, loop_depth, then_idxs, nest);
+                    try s.addBody(sema, inst, .else_body, 0, loop_depth, else_idxs, nest);
+                },
+                .@"try", .try_cold => {
+                    const pay = datas[@intFromEnum(inst)].pl_op.payload;
+                    const tex = tmp_air.extraData(Air.Try, pay);
+                    if (!fits(extra.len, tex.end, tex.data.body_len)) { s.mark(.fits_try); continue; }
+                    const idxs: []const Air.Inst.Index = @ptrCast(extra[tex.end..][0..tex.data.body_len]);
+                    try s.addBody(sema, inst, .try_body, 0, loop_depth, idxs, nest);
+                },
+                .try_ptr, .try_ptr_cold => {
+                    const pay = datas[@intFromEnum(inst)].pl_op.payload;
+                    const tex = tmp_air.extraData(Air.TryPtr, pay);
+                    if (!fits(extra.len, tex.end, tex.data.body_len)) { s.mark(.fits_tryptr); continue; }
+                    const idxs: []const Air.Inst.Index = @ptrCast(extra[tex.end..][0..tex.data.body_len]);
+                    try s.addBody(sema, inst, .try_body, 0, loop_depth, idxs, nest);
+                },
+                .switch_br, .loop_switch_br => {
+                    const usw = tmp_air.unwrapSwitch(inst);
+                    var it = usw.iterateCases();
+                    while (it.next()) |c| {
+                        try s.addBody(sema, inst, .case_body, c.idx, loop_depth, c.body, nest);
+                    }
+                    try s.addBody(sema, inst, .switch_else, 0, loop_depth, it.elseBody(), nest);
+                },
+                .dbg_inline_block => {
+                    const pay = datas[@intFromEnum(inst)].ty_pl.payload;
+                    const dex = tmp_air.extraData(Air.DbgInlineBlock, pay);
+                    if (!fits(extra.len, dex.end, dex.data.body_len)) { s.mark(.fits_inline); continue; }
+                    const idxs: []const Air.Inst.Index = @ptrCast(extra[dex.end..][0..dex.data.body_len]);
+                    try s.addBody(sema, inst, .inline_body, 0, loop_depth, idxs, nest);
+                },
+                else => {},
+            }
         }
     }
 };
