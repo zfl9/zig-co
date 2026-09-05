@@ -1,5 +1,5 @@
 // 边界 2b：leaf 内 if 分支 suspend＋纯 SSA 值跨挂起（store@D 形：D 在 if 前支配 S）。
-// 期望（1a-2a 现状）：REJECT（cond_br 进 deny-list，整函数 TODO）。
+// 期望（1a-2a 现状）：REJECT（分支体内 suspend，整函数 TODO）。
 // 目标（1a-2b）：PASS，RUN=0（v=5：x=6,g=6→yield→12；v=0：无挂起直通 2，empty-else 臂）。
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };

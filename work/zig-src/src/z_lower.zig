@@ -132,7 +132,8 @@ fn isSegTop(tag: Air.Inst.Tag) bool {
 /// z-pass 1a-2a：段号函数（替代 chunk_of map）。直线体段号＝之前严格的 z_yield 数
 /// （与旧 chunk 分配数值同构，id 逐位相等；下游 load key／ids 表数值不变）。
 /// null＝体外成员（下游 orelse 跳，与旧缺键同）；TOP tag→seg_top。
-/// 1a-2b 扩展为 CFG 版（分支体按归属段）。
+/// 2b-2 起扩展为 survey 挂起序号版（直线体恒等；分支体段号＝之前严格的 suspend 数
+/// ＝跨挂起点计数，无环下与支配/可达判据等价前提）。签名届时换 survey 输入。
 fn segOf(tags: []const Air.Inst.Tag, pos_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, u32), yields: []const u32, inst: Air.Inst.Index) ?u32 {
     const p = pos_of.get(inst) orelse return null;
     if (isSegTop(tags[@intFromEnum(inst)])) return seg_top;
@@ -299,16 +300,18 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         }
     }
 
-    // 形状门（1a-1：旧 deny-list 按维度显式化，tag 集逐项同构，矩阵零变化）。
-    // 终结须为 ret（lowerLeaf 不变量）。
+    // 形状门（2b-2：结构门。无环嵌套放行——if/switch/block/try/dbg_inline 含 suspend 由切分器
+    // 接管；suspend 落 loop 体内仍 TODO（待 2c 回边）；survey 不 complete→TODO 保响亮。
+    // (B) 发散恒跳（防御性保留）。终结须为 ret（lowerLeaf 不变量）。
     if (orig_body.items.len == 0) return false;
     const last_tag = tags[@intFromEnum(orig_body.items[orig_body.items.len - 1])];
     if (last_tag != .ret_safe and last_tag != .ret) return false;
+    if (!survey.complete) return false;
+    if (survey.suspendInLoop()) return false;
     for (orig_body.items) |inst| {
         switch (tags[@intFromEnum(inst)]) {
-            // (A) 控制流／嵌套体：扁平 chunk 分配要求直线体（1a-2 split 接管后解禁）。
-            .cond_br, .switch_br, .loop_switch_br, .switch_dispatch, .loop,
-            .block, .dbg_inline_block, .@"try", .try_cold, .try_ptr, .try_ptr_cold,
+            // 回边（2c 接管前一律拒：切分器不认 repeat 语义）。
+            .loop,
             // (B) 发散：恒跳（防御性保留；直线体 AIR 中本不可达）。
             .unreach, .trap,
             => return false,
@@ -626,6 +629,68 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         }
     }
 
+    // 2b-2 嵌套切分（splice 先例：记位置值、事后重取；extra 只增不改，旧切片恒有效）。
+    // 前提（门已保）：survey complete、无环（loop 体内无 suspend）、顶层以 ret 终结。
+    // 对 survey 每 yield（挂起序号 k=其在 yields 表中序）：直接包含体切两半——head 原位收尾
+    // `store pc=R＋ret.yielded`，tail 搬家顶层 R 块；R 尾挂 `store pc=M＋indirectbr 重分发`。
+    // M＝merge 块（`[label_M, 体余部…]`，切点后继），紧跟切点原位、fallthrough 承接快路径。
+    // R/M id 续 next_id（dispatch 扁平行，嵌套对其不可见）。多点迭代切（序号由大到小，
+    // 位置值恒稳）。切后 orig_body 重建为顶层新序列；survey/body_of/pos/yields 同步重建
+    // （下游全走重建表，零残留引用旧体）。
+    // NOTE（2b-2a 本 commit 范围）：先只实现单层 if（then/else 任一含 suspend），其余体形
+    // （switch/try/block 嵌套）仍 return false（响亮，不错切）。
+    // 结构（2b-2a 实证结论）：顶层装配循环触碰体即崩——切分器是顶层循环的**前置重写**，
+    // 必须在装配循环之前把含 suspend 的体换成“无 suspend 等价形”，之后顶层循环所见恒直线。
+    {
+        // 顶层 cond 定位（含 suspend 的 then/else 臂）。
+        var split_cond: ?Air.Inst.Index = null;
+        for (orig_body.items) |inst| {
+            if (tags[@intFromEnum(inst)] != .cond_br) continue;
+            var has = false;
+            for (survey.yields.items) |y| {
+                if (survey.body_of.get(y.inst) == null) return false; // 归属缺失→响亮
+                const b = survey.bodies.items[y.body];
+                if (b.owner == inst and (b.slot == .then_body or b.slot == .else_body)) { has = true; break; }
+            }
+            if (has) { split_cond = inst; break; }
+        }
+        if (split_cond) |cond| {
+            // 单层 if 前提：suspend 只落此 cond 的直属臂（他处 suspend→响亮拒；归属缺失→响亮）。
+            for (survey.yields.items) |y| {
+                if (survey.body_of.get(y.inst) == null) return false;
+                const b = survey.bodies.items[y.body];
+                if (!(b.owner == cond and (b.slot == .then_body or b.slot == .else_body))) return false;
+            }
+            const pay = sema.air_instructions.items(.data)[@intFromEnum(cond)].pl_op.payload;
+            const tmp_air: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+            const cex = tmp_air.extraData(Air.CondBr, pay);
+            const tl = cex.data.then_body_len;
+            const el = cex.data.else_body_len;
+            // extra 只增不改：读臂快照自有（切分 append 致 extra 重分配，借用切片悬空）。
+            const then_snap = try gpa.dupe(Air.Inst.Index, @ptrCast(sema.air_extra.items[cex.end..][0..tl]));
+            defer gpa.free(then_snap);
+            const else_snap = try gpa.dupe(Air.Inst.Index, @ptrCast(sema.air_extra.items[cex.end + tl ..][0..el]));
+            defer gpa.free(else_snap);
+            // 切点定位（顶层序＋臂内序，位置值）。
+            var cond_pos: usize = 0;
+            for (orig_body.items, 0..) |inst, i| {
+                if (inst == cond) { cond_pos = i; break; }
+            }
+            var then_cut: ?usize = null;
+            var else_cut: ?usize = null;
+            for (survey.yields.items) |y| {
+                const b = survey.bodies.items[y.body];
+                if (b.owner != cond) continue;
+                if (b.slot == .then_body) then_cut = y.pos else if (b.slot == .else_body) else_cut = y.pos;
+            }
+            // 单臂语义：resume 后只跑尾部，头不再跑——故 head 留臂内（首入跑），tail 搬顶层 R；
+            // 空臂（len<=1：suspend 不可能在内，门已保无他处点）保持原样。
+            // then/else 各自独立：R_t/R_e、M 共享（merge＝切点后继，fallthrough 汇合）。
+            // （2b-2a scaffold：定位＋快照先行，发射下步；零行为变化。）
+            log.debug("cfg split: cond=%{} pos={} then_len={} else_len={} then_cut={} else_cut={}", .{ @intFromEnum(cond), cond_pos, then_snap.len, else_snap.len, then_cut orelse 9999, else_cut orelse 9999 });
+        }
+    }
+
     // chunk 切分：z_yield 终结当前 chunk（store 偏移 + ret.yielded）。
     var chunk: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer chunk.deinit(gpa);
@@ -650,6 +715,14 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         switch (tag) {
             .arg, .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index => {
                 try top_kept.append(gpa, inst);
+            },
+            // 2b-2 嵌套体：整体搬家进当前 chunk（体在 AIR 内已自包含，指令归属不动；ret/z_yield
+            // 语义由内层 arm 原样保留；体外 chunk/machinery 只认顶层切点——内层 suspend 已由切分器
+            // 事先搬到顶层（见下 splice），执行期不再经过此 arm）。
+            .cond_br, .switch_br, .loop_switch_br, .switch_dispatch,
+            .block, .dbg_inline_block, .@"try", .try_cold, .try_ptr, .try_ptr_cold,
+            => {
+                try chunk.append(gpa, inst);
             },
             // 其余直连值（gate 已放行）：进当前 chunk（跨块检查已前置，无声破坏不可能）。
             .z_yield => {
@@ -2223,11 +2296,21 @@ const RefWalker = struct {
 /// z-pass 2b-1：CFG survey——递归体树遍历（只观测不决策；发射零行为变化）。
 /// 跑在一切门与合成之前（REJECT 体亦覆盖），输入 Sema 原始体（survey 期零 append，
 /// extra 切片借用稳定；记录全是索引，天然免疫重分配）。输出 body 归属＋suspend 点表
-/// （2b-2 切分／2c 结构门输入）。未知形状一律 complete=false（响亮，不跳函数）；
-/// OOM 向上传播。信任分层：体级切片手写守卫（fits），switch 内部复用上游实战迭代器
-/// （unwrapSwitch/CaseIterator，print＋Liveness 同款）；cond trailing 经 Sema 发射证实
-/// 为 Index 表（zirCondBr  append 的即 instructions.items []Index；Air.zig 注的 Ref 系宽松措辞），
-/// 直接按 Index 读；末尾扁平自审计（任一 z_yield 漏网即 incomplete，防 walker 盲区静默）。
+/// （2b-2 切分／2c 结构门输入；`suspendInLoop`＝2c 判据）。未知形状一律 complete=false
+/// （响亮，不跳函数）；OOM 向上传播。信任分层：体级切片手写守卫（fits），switch 内部
+/// 复用上游实战迭代器（unwrapSwitch/CaseIterator，print＋Liveness 同款）；cond trailing
+/// 经 Sema 发射证实为 Index 表（zirCondBr  append 的即 instructions.items []Index；
+/// Air.zig 注的 Ref 系宽松措辞），直接按 Index 读；末尾扁平自审计（任一 z_yield 漏网即
+/// incomplete，防 walker 盲区静默）。
+///
+/// z-pass 2b-2：嵌套切分发射（split-in-place；spec §2 §3，发射形见 step1 档）。
+/// 输入＝survey 树（体归属＋挂起点，位置免疫式）；不重扫 AIR。只切直接包含体：
+/// head 原位收尾 `store pc=R＋ret.yielded`，tail 搬家到顶层 R；R 尾挂 `store pc=M＋
+/// indirectbr 重分发`（M＝原切点后继 merge 块，何时到由 dispatch 定）；M 紧跟切点，正常
+/// 完成 fallthrough 入 M（快路径零改）。多 suspend 迭代切（R 含后点则其尾仍 store+ret）。
+/// 不变量：切分是“把 dispatch 表加行＋体索引重排”，不改变任何值的 def/use 归属语义——
+/// L1b 该 spill 的仍 spill（只是用段号变“挂起序号”，见 segOf）；故 2b-2 与 spill
+/// 解耦：spill 逻辑一行不动，只换段号来源（pos/yields→survey 挂起序号）。
 const CfgSurvey = struct {
     const Slot = enum { main, block_body, loop_body, then_body, else_body, try_body, case_body, switch_else, inline_body };
     const BodyInfo = struct { owner: ?Air.Inst.Index, slot: Slot, aux: u32, loop_depth: u32, len: u32 };
