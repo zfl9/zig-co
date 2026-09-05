@@ -118,6 +118,31 @@ pub fn lowerFnBody(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
     try zcu.z_lower_fns.put(gpa, func_index, rec);
 }
 
+/// z-pass 1a-2a：段号哨兵（TOP 透传：args/标注，支配全块；与旧 chunk TOP 同值）。
+const seg_top: u32 = std.math.maxInt(u32);
+
+/// z-pass：TOP 透传 tag 集。segOf／窄门唯一源（组装侧字面 arm 待 2b 收敛）。
+fn isSegTop(tag: Air.Inst.Tag) bool {
+    return switch (tag) {
+        .arg, .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index => true,
+        else => false,
+    };
+}
+
+/// z-pass 1a-2a：段号函数（替代 chunk_of map）。直线体段号＝之前严格的 z_yield 数
+/// （与旧 chunk 分配数值同构，id 逐位相等；下游 load key／ids 表数值不变）。
+/// null＝体外成员（下游 orelse 跳，与旧缺键同）；TOP tag→seg_top。
+/// 1a-2b 扩展为 CFG 版（分支体按归属段）。
+fn segOf(tags: []const Air.Inst.Tag, pos_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, u32), yields: []const u32, inst: Air.Inst.Index) ?u32 {
+    const p = pos_of.get(inst) orelse return null;
+    if (isSegTop(tags[@intFromEnum(inst)])) return seg_top;
+    var seg: u32 = 0;
+    for (yields) |yp| {
+        if (yp < p) seg += 1 else break;
+    }
+    return seg;
+}
+
 /// z-pass 1a-1：leaf 值窄门（终态前置）。直线体判据，与下游 L1b 边分类逐项同构：
 /// void 跨挂起→放行（void_users 改写）；z_yield 值跨挂起→noreturn/零位宽跳、其余放行
 /// （ResumeArg 可为任意有位宽类型）；其余值跨挂起→noreturn 跳、标量放行、非标量跳；
@@ -125,29 +150,16 @@ pub fn lowerFnBody(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
 /// 等价性：本门 SKIP ⟹ 下游 L1b 对同一边必 SKIP（严格介于的 yield 蕴含 chunk 异块）；
 /// 本门放行＝不改变任何行为。故矩阵零变化；1a-2 解禁 (A) 并把跨挂起判定从文本序升级为
 /// 支配/CFG（值规则终态不动）。
-fn leafNarrowGate(pt: Zcu.PerThread, sema: *Sema, orig_body: []const Air.Inst.Index) Zcu.SemaError!bool {
+fn leafNarrowGate(pt: Zcu.PerThread, sema: *Sema, orig_body: []const Air.Inst.Index, pos_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, u32), yields: []const u32) Zcu.SemaError!bool {
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
-    const gpa = zcu.gpa;
     const tags = sema.air_instructions.items(.tag);
     const tmp_air: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
-    // 体内位置（直线体执行序＝文本序）；TOP 透传集与 chunk_of 同构（1a-2 合并）。
-    var pos_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
-    defer pos_of.deinit(gpa);
-    var yields: std.ArrayListUnmanaged(u32) = .empty;
-    defer yields.deinit(gpa);
-    for (orig_body, 0..) |inst, i| {
-        try pos_of.put(gpa, inst, @intCast(i));
-        if (tags[@intFromEnum(inst)] == .z_yield) try yields.append(gpa, @intCast(i));
-    }
     var walker = RefWalker{ .sema = sema };
     const flat_len: u32 = @intCast(sema.air_instructions.len);
     for (orig_body) |def| {
         const dtag = tags[@intFromEnum(def)];
-        switch (dtag) {
-            .arg, .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index => continue,
-            else => {},
-        }
+        if (isSegTop(dtag)) continue;
         const dp = pos_of.get(def).?;
         var i: u32 = 0;
         while (i < flat_len) : (i += 1) {
@@ -157,15 +169,12 @@ fn leafNarrowGate(pt: Zcu.PerThread, sema: *Sema, orig_body: []const Air.Inst.In
             if (!r.ok) continue; // 未知形状不投票，下游兜底跳。
             if (!r.found) continue;
             const up = pos_of.get(user) orelse return true;
-            switch (tags[@intFromEnum(user)]) {
-                .arg, .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index => return true,
-                else => {},
-            }
+            if (isSegTop(tags[@intFromEnum(user)])) return true;
             // 跨挂起：存在严格介于 def/user 之间的 z_yield（蕴含 chunk 异块）。
             const lo = @min(dp, up);
             const hi = @max(dp, up);
             var cross = false;
-            for (yields.items) |yp| {
+            for (yields) |yp| {
                 if (yp > lo and yp < hi) {
                     cross = true;
                     break;
@@ -302,9 +311,18 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             else => {},
         }
     }
+    // 1a-2a：体内位置＋suspend 点表（直线体执行序＝文本序；segOf／窄门共享唯一源）。
+    var pos_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
+    defer pos_of.deinit(gpa);
+    var yields: std.ArrayListUnmanaged(u32) = .empty;
+    defer yields.deinit(gpa);
+    for (orig_body.items, 0..) |inst, i| {
+        try pos_of.put(gpa, inst, @intCast(i));
+        if (tags[@intFromEnum(inst)] == .z_yield) try yields.append(gpa, @intCast(i));
+    }
     // (C) 值窄门（终态前置）：判据见 leafNarrowGate（与 L1b 同构，差集∅）；
     // 1a-2 解禁 (A) 并把 (C) 跨挂起判定升级为支配/CFG（值规则不动），(B) 不动。
-    if (try leafNarrowGate(pt, sema, orig_body.items)) return false;
+    if (try leafNarrowGate(pt, sema, orig_body.items, &pos_of, yields.items)) return false;
 
     // 类型准备。
     const u32_ty = Type.fromInterned(.u32_type);
@@ -325,26 +343,9 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
 
     // （frame 类型构建已后移至 L1b 计划之后，见 prologue 前：spill 槽需先定。）
 
-    // L1b 前瞻 chunk 分配（与 chunk 构建一致：top_kept 留主 body 恒 TOP，其余进当前 chunk）。
-    // 跨块值边（def.chunk != use.chunk）即 spill/跳过依据（L1a 的 else→TOP 曾漏检；
-    // 证据 spilluse：chunk0 的 add 被 chunk1 用，Liveness 响亮失败而非静默错）。
-    var chunk_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
-    defer chunk_of.deinit(gpa);
+    // 1a-2a：chunk_of map 已删（段号走 segOf 函数；跨段边即 spill/跳过依据，
+    // L1a 的 else→TOP 曾漏检，证据 spilluse：seg0 的 add 被 seg1 用即响亮失败而非静默错）。
     {
-        const TOP: u32 = std.math.maxInt(u32);
-        var cur: u32 = 0;
-        for (orig_body.items) |inst| {
-            switch (tags[@intFromEnum(inst)]) {
-                // 主 body 透传（执行序先于 dispatch；无 Ref 操作数，支配全块恒安全）。
-                .arg, .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index => try chunk_of.put(gpa, inst, TOP),
-                .z_yield => {
-                    try chunk_of.put(gpa, inst, cur);
-                    cur += 1;
-                },
-                // 其余一律进当前 chunk（chunk 构建 else-arm 同）。
-                else => try chunk_of.put(gpa, inst, cur),
-            }
-        }
         // L1b 边分类：TOP def（args/loads/透传）支配全块跳过；同 chunk 跳过；跨块边：
         // void→void_value 改写（无槽）；标量（int/float/bool/enum/error_set：无指针可能，
         // store 即值捕获，来源无关）→spill；其余（z_yield resume 值待 L2、alloc 栈槽不跨
@@ -353,8 +354,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         const tmp_air: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
         var walker = RefWalker{ .sema = sema };
         for (orig_body.items) |def| {
-            const dc = chunk_of.get(def) orelse return false;
-            if (dc == TOP) continue;
+            const dc = segOf(tags, &pos_of, yields.items, def) orelse return false;
+            if (dc == seg_top) continue;
             const dtag = tags[@intFromEnum(def)];
             var i: u32 = 0;
             const flat_len: u32 = @intCast(sema.air_instructions.len);
@@ -364,9 +365,9 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 const r = try walker.visit(user, .{ .find = def });
                 if (!r.ok) return false; // 未知形状，保守跳过。
                 if (!r.found) continue;
-                const uc = chunk_of.get(user) orelse return false;
+                const uc = segOf(tags, &pos_of, yields.items, user) orelse return false;
                 if (uc == dc) continue;
-                if (uc == TOP) return false; // TOP 位用 chunk 值（透传无操作数，本不可达；防御）。
+                if (uc == seg_top) return false; // TOP 位用 chunk 值（透传无操作数，本不可达；防御）。
                 // L2c-yield：z_yield 值跨块（caller 已把 arg 存入 state.resuming payload）。
                 // void→void 改写；零位宽留后刀；其余登记槽位＋边（物化见 resume_mat，
                 // 不走标量门——ResumeArg 可为任意有位宽类型）。
@@ -603,7 +604,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             if (load_of.contains(key)) continue;
             // L2c-yield：紧随 chunk（dc+1）用点直连 ld0，不建 frame load。
             if (yield_defs.contains(e.def)) {
-                const ldc = chunk_of.get(e.def) orelse return false;
+                const ldc = segOf(tags, &pos_of, yields.items, e.def) orelse return false;
                 if (e.uchunk == ldc + 1) continue;
             }
             const T = spill_ty_of.get(e.def).?;
@@ -682,7 +683,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 // 后续 chunk 走 frame loads，本 chunk 用点直连 ld0）。
                 for (spill_defs.items) |d| {
                     if (!yield_defs.contains(d)) continue;
-                    const hdc = chunk_of.get(d) orelse return false;
+                    const hdc = segOf(tags, &pos_of, yields.items, d) orelse return false;
                     if (hdc + 1 != next_id) continue;
                     const hm = resume_mat.get(d) orelse return false;
                     try chunk.appendSlice(gpa, &.{ hm.pp, hm.ld, hm.fp, hm.st });
@@ -761,7 +762,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         for (spill_edges.items) |e| {
             // L2c-yield 分流：紧随 chunk 用点直连 ld0，其余走 frame load。
             if (yield_defs.contains(e.def)) {
-                const ydc = chunk_of.get(e.def) orelse return false;
+                const ydc = segOf(tags, &pos_of, yields.items, e.def) orelse return false;
                 const ynew: Air.Inst.Ref = if (e.uchunk == ydc + 1)
                     (resume_mat.get(e.def) orelse return false).ld.toRef()
                 else blk: {
