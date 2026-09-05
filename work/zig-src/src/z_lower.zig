@@ -791,6 +791,25 @@ const CompCtx = struct {
     /// ③跨段 spill 实参（切片 3：def 段 s<k，值帧持久）：无条件帧槽 load——
     ///   首驱链（已执行 def 段）读新鲜 store 值；resume_i 链（前驱 store 或本链
     ///   先执行 def 段重 store）读持久值。setup store 照常用该值进子帧。
+    /// spill 帧槽 load 合成（段头 load／argRefs 实参／链尾 ret 共用）：
+    /// struct_field_ptr(casted, slot)＋load 进 body，结果 ref 返回。
+    fn spillLoad(c: *CompCtx, body: *std.ArrayListUnmanaged(Air.Inst.Index), def: Air.Inst.Index) Zcu.SemaError!Air.Inst.Ref {
+        const gpa = c.pt.zcu.gpa;
+        const T = c.spill_ty_of.get(def) orelse return error.OutOfMemory;
+        const field = c.spill_slot_of.get(def) orelse return error.OutOfMemory;
+        const t_ptr_ref = Air.internedToRef((try c.pt.singleMutPtrType(T)).toIntern());
+        const sfp = try c.lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+            .ty = t_ptr_ref,
+            .payload = try c.sema.addExtra(Air.StructField{ .struct_operand = c.casted.toRef(), .field_index = field }),
+        } } });
+        try body.append(gpa, sfp);
+        const lld = try c.lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
+            .ty = Air.internedToRef(T.toIntern()), .operand = sfp.toRef(),
+        } } });
+        try body.append(gpa, lld);
+        return lld.toRef();
+    }
+
     fn argRefs(c: *CompCtx, z: CompZCall, bcp: Air.Inst.Ref, body: *std.ArrayListUnmanaged(Air.Inst.Index)) Zcu.SemaError!std.ArrayListUnmanaged(Air.Inst.Ref) {
         const gpa = c.pt.zcu.gpa;
         var out: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
@@ -802,19 +821,8 @@ const CompCtx = struct {
                 continue;
             };
             // 切片 3：跨段 spill 实参 → 帧槽 load（全链正确，见上）。
-            if (c.spill_slot_of.get(oi)) |field| {
-                const T = c.spill_ty_of.get(oi) orelse return error.OutOfMemory;
-                const t_ptr_ref = Air.internedToRef((try c.pt.singleMutPtrType(T)).toIntern());
-                const fp = try c.lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                    .ty = t_ptr_ref,
-                    .payload = try c.sema.addExtra(Air.StructField{ .struct_operand = c.casted.toRef(), .field_index = field }),
-                } } });
-                try body.append(gpa, fp);
-                const ld = try c.lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-                    .ty = Air.internedToRef(T.toIntern()), .operand = fp.toRef(),
-                } } });
-                try body.append(gpa, ld);
-                try out.append(gpa, ld.toRef());
+            if (c.spill_slot_of.contains(oi)) {
+                try out.append(gpa, try c.spillLoad(body, oi));
                 continue;
             }
             if (map.get(oi)) |ni| {
@@ -981,7 +989,8 @@ const CompCtx = struct {
 };
 
 /// 链尾合成：尾段 clone 后接 ret（R void：直接 ret.done；R 非 void：ret 值
-/// （尾段 def → cur_map remap，外部原样）store result_ptr 后 ret.done）。
+/// （尾段 def → cur_map remap；跨段 spill def → 帧槽 load；外部原样）
+/// store result_ptr 后 ret.done）。
 /// 调用时 seg_map 须刚填完尾段（segs[nk]）clone map。
 fn appendChainTail(
     c: *CompCtx,
@@ -996,7 +1005,12 @@ fn appendChainTail(
         const rp = result_ptr_ref orelse return error.OutOfMemory; // 形状已验，不可达
         var val = rv;
         if (rv.toIndexAllowNone()) |oi| {
-            if (seg_map.get(oi)) |ni| val = ni.toRef();
+            if (seg_map.get(oi)) |ni| {
+                val = ni.toRef();
+            } else if (c.spill_slot_of.contains(oi)) {
+                // ret 跨段 def：尾段 clone 无此 inst（非尾段旧值）→ 帧槽 load。
+                val = try c.spillLoad(body, oi);
+            }
         }
         try body.append(gpa, try c.lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
             .lhs = rp, .rhs = val,
@@ -1027,19 +1041,7 @@ fn appendSegClone(
     defer smap.deinit(gpa);
     if (c.seg_loads[si].len > 0) {
         for (c.seg_loads[si]) |d| {
-            const T = c.spill_ty_of.get(d) orelse return error.OutOfMemory;
-            const field = c.spill_slot_of.get(d) orelse return error.OutOfMemory;
-            const t_ptr_ref = Air.internedToRef((try c.pt.singleMutPtrType(T)).toIntern());
-            const sfp = try c.lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                .ty = t_ptr_ref,
-                .payload = try c.sema.addExtra(Air.StructField{ .struct_operand = c.casted.toRef(), .field_index = field }),
-            } } });
-            try body.append(gpa, sfp);
-            const lld = try c.lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-                .ty = Air.internedToRef(T.toIntern()), .operand = sfp.toRef(),
-            } } });
-            try body.append(gpa, lld);
-            try smap.put(gpa, d, lld.toRef());
+            try smap.put(gpa, d, try c.spillLoad(body, d));
         }
     }
     if (seg.len == 0) return;
@@ -1410,11 +1412,34 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
             }
         }
     }
-    // ret 值跨段检测（R 非 void）：值只许指尾段 def（nk）或外部；其他段 → 拒。
+    // ret 值跨段放行（R 非 void）：尾段 def（nk）或外部直连；其他段 def →
+    // 登记 spill（标量门同切片 1；尾段 clone 头 load → appendChainTail 帧 load
+    // store result_ptr）。ret 是尾段的虚拟 use（us=nk），全链恒达故恒正确。
     if (ret_val_ref) |rv| {
         if (rv.toIndexAllowNone()) |oi| {
             if (seg_of.get(oi)) |s| {
-                if (s != nk) return false;
+                if (s != nk) {
+                    if (!spill_ty_of.contains(oi)) {
+                        const tmp_air: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+                        const T = tmp_air.typeOfIndex(oi, ip);
+                        if (T.toIntern() == .void_type or T.toIntern() == .noreturn_type) return false;
+                        switch (T.zigTypeTag(zcu)) {
+                            .int, .float, .comptime_int, .comptime_float, .bool, .@"enum", .error_set => {},
+                            else => return false,
+                        }
+                        try spill_ty_of.put(gpa, oi, T);
+                        try spill_defs.append(gpa, oi);
+                    }
+                    const sl = &seg_loads_owned.items[nk];
+                    var dup = false;
+                    for (sl.items) |d| {
+                        if (d == oi) {
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if (!dup) try sl.append(gpa, oi);
+                }
             }
         }
     }

@@ -254,3 +254,14 @@ main spawn comp → comp drive leaf（无参）→ leaf yield → main resume(t,
   持久值或本链重 store（def 段在链上时）。
 - 探针 argspill-cross-seg-arg（a=5 跨 z_call(0) 作 leafB 实参，1021）；
   44 探针 34 PASS+10 REJECT 零回归。
+
+## ret 值跨段放行＋spillLoad 抽取（2026-09-05 晚）
+
+- ret gate 放宽：旧 `s != nk → 拒` → 非尾段 def 登记 spill（标量门＋去重；
+  尾段登记段头 load）。ret 是尾段的虚拟 use（us=nk，全链恒达）→ 帧槽值恒正确。
+- 合成：appendChainTail 尾段 remap 未命中＋spill 命中 → 帧 load 再 store
+  result_ptr。尾段 clone 头 load 同机制（smap remap 覆盖段代码内 use）。
+- 重构：spill 帧槽 load 三处重复（段头／argRefs／链尾）抽 CompCtx.spillLoad
+  共用（struct_field_ptr＋load 进 body，返 ref）。
+- 探针 retspill-cross-seg-ret（seg0 x=5 作返回值，done==5）；
+  45 探针 35 PASS+10 REJECT 零回归。
