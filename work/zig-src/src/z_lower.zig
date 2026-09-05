@@ -735,8 +735,11 @@ const CompZCall = struct {
     ptypes_owned: std.ArrayListUnmanaged(InternPool.Index),
     child_ty: Type,
     /// z_call 表达式类型（= callee 用户 R）：void_type = void 子 actor。
-    /// 非 void 时结果 store 到本 comp 帧 zres 槽（见下），done 后 load 供紧后段。
+    /// 非 void 时 done 后 load 供紧后段（栈 local 同 drive 直连）；跨段 use
+    /// （j>k+1）走 locals spill（精确 R 槽，done 臂 store）。
     r_ty: Type,
+    /// 非 void marker 的栈 local（prologue alloc，精确 R；result 实参源）。
+    alloc_ref: ?Air.Inst.Ref,
 };
 
 /// compositor 合成上下文（flat 序列＋原生 outer-join；cond_br 系 genBody-noreturn，
@@ -755,14 +758,10 @@ const CompCtx = struct {
     task_alias: Air.Inst.Ref,
     max_child_ty: Type,
     child_slot: u32,
-    /// zres 槽（非 void z_call 结果，frame 最末字段；无则 maxInt）。
-    zres_slot: u32,
-    /// zres 槽指针（*max_zres_ty，prologue 预合成，主 body 顶层；链内 load/实参现合成）。
-    zres_ptr_ref: ?Air.Inst.Ref,
     /// 当前链最近驱动的非 void z_call（done 后 load 前设；remap 用）。
     cur_marker: ?Air.Inst.Index,
-    /// 当前链最近 z_call done 后的 zres load（紧后段 clone remap 的靶）。
-    cur_zres_load: ?Air.Inst.Ref,
+    /// 当前链最近 z_call done 后的栈 local load（紧后段 clone remap 的靶）。
+    cur_result_load: ?Air.Inst.Ref,
     /// spill def → locals 槽号（frame 尾部追加区，见 lowerCompositor 收集）。
     spill_slot_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, u32),
     /// spill def → 类型（槽 load/store 类型）。
@@ -870,18 +869,14 @@ const CompCtx = struct {
             .ty = c.anyopaque_ptr_r, .operand = bcp.toRef(),
         } } });
         try body.append(gpa, cany);
-        // result 实参：void 子 actor → typed null（现状）；非 void → zres 槽指针
-        // （bitcast *R → *anyopaque → wrap optional）。zres_ptr（主 body）可支配。
+        // result 实参：void 子 actor → typed null（现状）；非 void → 栈 local 指针
+        // （bitcast *R → *anyopaque → wrap optional）。local alloc prologue 合成、
+        // 全链支配；写＋读同 drive（done 路径），跨挂起不滞留（栈值已死则用 spill）。
         var res_arg: Air.Inst.Ref = c.null_opt;
         if (z.r_ty.toIntern() != .void_type) {
-            const rp = c.zres_ptr_ref orelse return error.OutOfMemory;
-            const r_cast = try c.lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-                .ty = Air.internedToRef((try c.pt.singleMutPtrType(z.r_ty)).toIntern()),
-                .operand = rp,
-            } } });
-            try body.append(gpa, r_cast);
+            const ap = z.alloc_ref orelse return error.OutOfMemory;
             const r_any = try c.lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-                .ty = c.anyopaque_ptr_r, .operand = r_cast.toRef(),
+                .ty = c.anyopaque_ptr_r, .operand = ap,
             } } });
             try body.append(gpa, r_any);
             const r_opt = try c.lw.appendInstIndex(.{ .tag = .wrap_optional, .data = .{ .ty_op = .{
@@ -923,24 +918,32 @@ const CompCtx = struct {
             c.sema.air_instructions.items(.data)[@intFromEnum(ob)].ty_pl.payload = ob_pay;
         }
         try body.append(gpa, ob);
-        // 非 void z_call：done（join ob）后 load zres 槽，供紧后段 clone remap
-        // （cur_marker/cur_zres_load 契约；yielded 臂 ret 不达此处）。
+        // 非 void z_call：done（join ob）后 load 栈 local，紧后段 clone remap 直连
+        // （cur_marker/cur_result_load 契约；yielded 臂 ret 不达此处）。
+        // spill 登记的 marker（跨段 use）：补 store 到帧槽（locals 持久，跨挂起）。
         if (z.r_ty.toIntern() != .void_type) {
-            const rp = c.zres_ptr_ref orelse return error.OutOfMemory;
-            const rc = try c.lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-                .ty = Air.internedToRef((try c.pt.singleMutPtrType(z.r_ty)).toIntern()),
-                .operand = rp,
-            } } });
-            try body.append(gpa, rc);
+            const ap = z.alloc_ref orelse return error.OutOfMemory;
             const rl = try c.lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-                .ty = Air.internedToRef(z.r_ty.toIntern()), .operand = rc.toRef(),
+                .ty = Air.internedToRef(z.r_ty.toIntern()), .operand = ap,
             } } });
             try body.append(gpa, rl);
             c.cur_marker = z.marker;
-            c.cur_zres_load = rl.toRef();
+            c.cur_result_load = rl.toRef();
+            if (c.spill_slot_of.get(z.marker)) |field| {
+                const t_ptr_ref = Air.internedToRef((try c.pt.singleMutPtrType(z.r_ty)).toIntern());
+                const sfp = try c.lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                    .ty = t_ptr_ref,
+                    .payload = try c.sema.addExtra(Air.StructField{ .struct_operand = c.casted.toRef(), .field_index = field }),
+                } } });
+                try body.append(gpa, sfp);
+                const sst = try c.lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+                    .lhs = sfp.toRef(), .rhs = rl.toRef(),
+                } } });
+                try body.append(gpa, sst);
+            }
         } else {
             c.cur_marker = null;
-            c.cur_zres_load = null;
+            c.cur_result_load = null;
         }
     }
 
@@ -1062,12 +1065,12 @@ fn appendSegClone(
     for (seg) |_| {
         const ni = body.items[k];
         k += 1;
-        try remapDataRefs(sema, ni, map, c.cur_marker, c.cur_zres_load, &smap);
+        try remapDataRefs(sema, ni, map, c.cur_marker, c.cur_result_load, &smap);
     }
 }
 
 /// 改写单个 inst 的 data/extra 内 ref：①map 旧键→新值（段内 def clone）；
-/// ②mref（当前链最近非 void z_call marker）→ mrep（zres load，紧后段 use remap）。
+/// ②mref（当前链最近非 void z_call marker）→ mrep（栈 local load，紧后段 use remap）。
 fn remapDataRefs(
     sema: *Sema,
     idx: Air.Inst.Index,
@@ -1438,8 +1441,11 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         const m_pay = datas[@intFromEnum(marker)].ty_pl.payload;
         const zc_r_ty = datas[@intFromEnum(marker)].ty_pl.ty.toType();
         if (zc_r_ty.toIntern() != .void_type) {
-            // 非 void z_call：结果 use 只许在紧后段（segs[zk+1]）或 dbg（丢弃）。
-            // 跨段/顶层/实参 use → 拒（zres 槽会被后续 z_call 覆盖，需 spill 后刀）。
+            // 非 void z_call 结果＝普通 def：use 段 j vs 本段 zk（marker 视为
+            // seg(zk) 的 def）：j=zk+1＝段内直连（同 drive 写读）；j>zk+1＝
+            // 跨挂起（resume 链跳过 seg(zk)）→ spill 登记（精确 R 槽）。
+            // 顶层/实参 use（无段号）→ 仍拒（各自 gate 管，切片 3 前）。
+            var has_cross = false;
             var w = RefWalker{ .sema = sema };
             var ui: u32 = 0;
             const flat_len: u32 = @intCast(sema.air_instructions.len);
@@ -1454,7 +1460,44 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
                     else => {},
                 }
                 const us = seg_of.get(user) orelse return false;
-                if (us != zk + 1) return false;
+                if (us < zk + 1) return false;
+                if (us > zk + 1) has_cross = true;
+            }
+            if (has_cross) {
+                // marker 成 spill def：槽类型＝精确 R（zcs 解码已知，无需 max）。
+                // gate＝spill 标量门同普通 def；void 已排除（上层 if）。
+                switch (zc_r_ty.zigTypeTag(zcu)) {
+                    .int, .float, .comptime_int, .comptime_float, .bool, .@"enum", .error_set => {},
+                    else => return false,
+                }
+                try spill_ty_of.put(gpa, marker, zc_r_ty);
+                try spill_defs.append(gpa, marker);
+                // use 段逐个登记段头 load。
+                var wi = RefWalker{ .sema = sema };
+                var uj: u32 = 0;
+                const flat2: u32 = @intCast(sema.air_instructions.len);
+                while (uj < flat2) : (uj += 1) {
+                    const user: Air.Inst.Index = @enumFromInt(uj);
+                    if (user == marker) continue;
+                    const rr = wi.visit(user, .{ .find = marker }) catch return false;
+                    if (!rr.ok) return false;
+                    if (!rr.found) continue;
+                    switch (tags[@intFromEnum(user)]) {
+                        .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => continue,
+                        else => {},
+                    }
+                    const us = seg_of.get(user) orelse return false;
+                    if (us <= zk + 1) continue;
+                    const sl = &seg_loads_owned.items[us];
+                    var dup = false;
+                    for (sl.items) |d| {
+                        if (d == marker) {
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if (!dup) try sl.append(gpa, marker);
+                }
             }
         }
         const inner_idx: Air.Inst.Index = @enumFromInt(sema.air_extra.items[m_pay + 1]);
@@ -1514,11 +1557,11 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
             if (zcu.frame_ty_of.get(@enumFromInt(@intFromEnum(on)))) |ft| break :blk Type.fromInterned(ft);
             return false;
         };
-        try zcs.append(gpa, .{ .marker = marker, .callee = callee_ref, .users_owned = users_owned, .ptypes_owned = ptypes_owned, .child_ty = child_ty, .r_ty = zc_r_ty });
+        try zcs.append(gpa, .{ .marker = marker, .callee = callee_ref, .users_owned = users_owned, .ptypes_owned = ptypes_owned, .child_ty = child_ty, .r_ty = zc_r_ty, .alloc_ref = null });
     }
 
     // marker 用点改写：void marker 全改 void_value（void 上下文恒合法）；
-    // 非 void marker 不改写（use 在紧后段 clone 时 remap 到 zres load，见下）。
+    // 非 void marker 不改写（use 在紧后段 clone 时 remap 到栈 local load，见下）。
     {
         var walker = RefWalker{ .sema = sema };
         for (zcs.items) |z| {
@@ -1535,14 +1578,14 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         }
     }
 
-    // frame 类型：tuple {pc: u32, p0..pN, children[, zres]}＋登记。
+    // frame 类型：tuple {pc: u32, p0..pN, children}＋spill 区＋登记。
     // （task 不经帧：主 body task_alias 中转直传 child（leaf z_task 同构），
     // 免每帧一指针字段＋entry store＋seg load 冗余访存。
     // children＝逻辑 union 单槽（spec §3）：所有子帧共享同一字段，占 max(size)
     // 内存（同一时刻至多一个 child 活跃：顺序 z_call，挂起/执行唯一），
     // seg 内 bitcast 到各自 callee frame 型。字段类型 = size/align 最大 child。
-    // zres＝逻辑 union 单槽（同 children 原理）：非 void z_call 结果槽，
-    // 占 max(size) R 类型；done 后 store/load 各按自己 R 型 bitcast。
+    // 非 void z_call 结果＝栈 local（prologue alloc，精确 R）＋可选 spill 槽
+    // （跨段 use 时，同普通 locals spill 机制；zres union 槽已删）。
     // 零动态分配核心优势（深度嵌套链 frame 不随链长爆）。）
     const child_slot: u32 = 1 + n_users;
     var max_child_ty: ?Type = null;
@@ -1561,25 +1604,6 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
             max_child_ty = zt;
         }
     }
-    // zres 槽：任意非 void z_call 存在 → 槽类型 = max size/align R（同 children）。
-    const zres_slot: u32 = child_slot + 1; // children 后一位（有无 zres 均此号；无则不用）
-    var max_zres_ty: ?Type = null;
-    for (zcs.items) |z| {
-        if (z.r_ty.toIntern() == .void_type) continue;
-        const zt = z.r_ty;
-        if (max_zres_ty == null) {
-            max_zres_ty = zt;
-            continue;
-        }
-        const cur = max_zres_ty.?;
-        const cur_sz = cur.abiSizeSema(pt) catch return false;
-        const zt_sz = zt.abiSizeSema(pt) catch return false;
-        const cur_al = (cur.abiAlignmentSema(pt) catch return false).toByteUnits() orelse 1;
-        const zt_al = (zt.abiAlignmentSema(pt) catch return false).toByteUnits() orelse 1;
-        if (zt_sz > cur_sz or (zt_sz == cur_sz and zt_al > cur_al)) {
-            max_zres_ty = zt;
-        }
-    }
     const frame_ty: Type = blk: {
         var ftypes: std.ArrayListUnmanaged(InternPool.Index) = .empty;
         defer ftypes.deinit(gpa);
@@ -1594,10 +1618,6 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         }
         try ftypes.append(gpa, max_child_ty.?.toIntern());
         try fvals.append(gpa, .none);
-        if (max_zres_ty) |zt| {
-            try ftypes.append(gpa, zt.toIntern());
-            try fvals.append(gpa, .none);
-        }
         // locals spill 区（切片 1）：每 spill def 尾部一槽（field = 当前 len）。
         for (spill_defs.items) |d| {
             try ftypes.append(gpa, spill_ty_of.get(d).?.toIntern());
@@ -1691,17 +1711,15 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         result_ptr_ref = res_cast.toRef();
         result_ptr_insts = .{ opt_any, res_cast };
     }
-    // zres 槽指针预合成（主 body 顶层；有非 void z_call 时）。
-    // 链内 done 后 load 与 compChildCall result 实参都从它派生（bitcast/现合成）。
-    var zres_ptr_ref: ?Air.Inst.Ref = null;
-    var zres_ptr_insts: [1]Air.Inst.Index = undefined;
-    if (max_zres_ty != null) {
-        const zres_p = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-            .ty = Air.internedToRef((try pt.singleMutPtrType(max_zres_ty.?)).toIntern()),
-            .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = zres_slot }),
-        } } });
-        zres_ptr_ref = zres_p.toRef();
-        zres_ptr_insts = .{zres_p};
+    // 非 void z_call 栈 local 逐个 alloc（prologue，主 body 顶层；精确 R）。
+    // alloc 形状 .ty = *R（同上游原生 var 声明语义）。
+    var result_alloc_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer result_alloc_insts.deinit(gpa);
+    for (zcs.items) |*z| {
+        if (z.r_ty.toIntern() == .void_type) continue;
+        const a = try lw.appendInstIndex(.{ .tag = .alloc, .data = .{ .ty = try pt.singleMutPtrType(z.r_ty) } });
+        z.alloc_ref = a.toRef();
+        try result_alloc_insts.append(gpa, a);
     }
 
     // entry 块（首 block，fallthrough 可达；dispatch）。
@@ -1746,8 +1764,7 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         .seg_of = &seg_of, .cur_map = &seg_map,
         .casted = casted_idx, .task_alias = task_alias_idx.toRef(),
         .max_child_ty = max_child_ty.?, .child_slot = child_slot,
-        .zres_slot = zres_slot, .zres_ptr_ref = zres_ptr_ref,
-        .cur_marker = null, .cur_zres_load = null,
+        .cur_marker = null, .cur_result_load = null,
         .spill_slot_of = &spill_slot_of, .spill_ty_of = &spill_ty_of,
         .seg_loads = seg_loads_flat.items,
         .base = base, .pc_ptr = pc_ptr, .yielded = yielded_ref,
@@ -1788,7 +1805,7 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
     try new_main.appendSlice(gpa, &.{ casted_idx, pc_ptr_idx, task_alias_idx, base_idx });
     try new_main.appendSlice(gpa, param_loads.items);
     if (result_ptr_ref != null) try new_main.appendSlice(gpa, &result_ptr_insts);
-    if (zres_ptr_ref != null) try new_main.appendSlice(gpa, &zres_ptr_insts);
+    if (result_alloc_insts.items.len > 0) try new_main.appendSlice(gpa, result_alloc_insts.items);
     try new_main.append(gpa, entry_blk);
     try new_main.appendSlice(gpa, fwd.items);
     try lw.setMainBody(new_main.items);

@@ -225,3 +225,19 @@ main spawn comp → comp drive leaf（无参）→ leaf yield → main resume(t,
 - 探针（tests-probe/）：loc1b-spill-pre0-cross（pre0 跨 2 z_call）、
   loc2a-spill-mid-cross（mid 跨 1）、loc2c-spill-pre0-with-param（带参组合）、
   loc2d-nospill-param-control（对照组）。42 探针 32 PASS+10 REJECT 零回归。
+
+## zres 统一：删 union 槽 → marker 走 locals spill（切片 2 前置，2026-09-05 晚）
+
+- 动因：zres（max-union 单槽＋bitcast 链）是 spill 框架前的临时桥；切片 1 落地
+  后 result ref 可当普通 local 统一处理（用户裁定）。
+- 新规则：marker 视为 seg(zk) 的 def——use j=zk+1＝段内直连（同 drive 写读，
+  栈 local 即可）；j>zk+1＝跨挂起 → spill 登记（精确 R 槽，done 臂 store）；
+  us<zk+1＝非法（拒）；顶层/实参 use 仍拒（切片 3 前）。
+- 合成：prologue 逐非 void marker 精确 R alloc（.ty=*R，上游 var 同形）→
+  result 实参 bitcast alloc→*anyopaque→wrap（省一跳）；done 臂 load alloc 供
+  紧后段 remap（cur_result_load）＋spilled marker 补 store 到帧槽。
+- 删：max_zres_ty 计算、frame zres 字段、zres_ptr prologue、CompCtx zres 字段。
+- 教训：AIR .alloc 的 Data.ty 是 `Type` 非 ref（Sema.set: `.data={.ty=final_ptr_ty}`）；
+  `.ty` 字段名与 ty_pl.ty 异构，合成时注意变体。
+- 探针：zresunify-cross-seg-result（r=7 跨 1 z_call，2118）；43 探针
+  33 PASS+10 REJECT 零回归（含 zcall-nv-child/mid 全过，走栈 local 路径）。
