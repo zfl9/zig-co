@@ -53,6 +53,9 @@ fn_ret_ty: Zir.Inst.Ref = .none,
 /// z-pass：函数嵌套栈（fnDeclInner 压栈，容器层空栈）。栈顶表最内层函数体；
 /// 嵌套函数各自压栈，父子标记天然隔离（has_yield/has_call 只统计本函数体）。
 z_fn_stack: std.ArrayListUnmanaged(ZFnScope) = .empty,
+/// z-pass：当前函数体内的 defer/errdefer 嵌套深度（deferStmt 分析期 +1；fnDeclInner 进出存档/恢复，
+/// 内层函数体不继承外层 defer 区）。suspend 系标记禁入（见 zNoteYield/zNoteCall）。
+z_defer_depth: u32 = 0,
 /// Maps string table indexes to the first `@import` ZIR instruction
 /// that uses this string as the operand.
 imports: std.AutoArrayHashMapUnmanaged(Zir.NullTerminatedString, Ast.TokenIndex) = .empty,
@@ -3188,6 +3191,9 @@ fn deferStmt(
         .defer_error => tree.nodeData(node).opt_token_and_node[1],
         else => unreachable,
     };
+    // z-pass：defer/errdefer 体分析期深度 +1（退出自动 -1，错误路径亦然），供 suspend 门判定。
+    gz.astgen.z_defer_depth += 1;
+    defer gz.astgen.z_defer_depth -= 1;
     _ = try unusedResultExpr(&defer_gen, sub_scope, expr_node);
     try checkUsed(gz, scope, sub_scope);
     _ = try defer_gen.addBreak(.break_inline, @enumFromInt(0), .void_value);
@@ -4288,6 +4294,10 @@ fn fnDeclInner(
     const z_scope_base = astgen.z_fn_stack.items.len;
     try astgen.z_fn_stack.append(astgen.gpa, .{ .is_z_fn = is_z_fn, .has_yield = false, .has_call = false });
     defer astgen.z_fn_stack.shrinkRetainingCapacity(z_scope_base);
+    // z-pass：defer 深度是函数体局部的（内层 fn 体从 0 起算；标记归属看最内层函数）。
+    const z_defer_saved = astgen.z_defer_depth;
+    astgen.z_defer_depth = 0;
+    defer astgen.z_defer_depth = z_defer_saved;
     const has_inline_keyword = blk: {
         const maybe_inline_token = fn_proto.extern_export_inline_token orelse break :blk false;
         break :blk tree.tokenTag(maybe_inline_token) == .keyword_inline;
@@ -10341,6 +10351,7 @@ fn zFnTop(astgen: *AstGen) ?*ZFnScope {
 fn zNoteYield(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
     const top = astgen.zFnTop() orelse return astgen.failNode(node, "@yield outside z_fn", .{});
     if (!top.is_z_fn) return astgen.failNode(node, "@yield outside z_fn", .{});
+    if (astgen.z_defer_depth > 0) return astgen.failNode(node, "@yield inside defer or errdefer", .{});
     top.has_yield = true;
 }
 
@@ -10348,6 +10359,7 @@ fn zNoteYield(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
 fn zNoteCall(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
     const top = astgen.zFnTop() orelse return astgen.failNode(node, "z_call outside z_fn", .{});
     if (!top.is_z_fn) return astgen.failNode(node, "z_call outside z_fn", .{});
+    if (astgen.z_defer_depth > 0) return astgen.failNode(node, "z_call inside defer or errdefer", .{});
     top.has_call = true;
 }
 

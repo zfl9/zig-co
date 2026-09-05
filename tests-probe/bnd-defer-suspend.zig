@@ -1,8 +1,8 @@
 // 边界普查 bnd-defer-suspend：defer 体内 @yield（窄拒绝候选）。
-// 证据（2026-09-05 跑验）：无任何层设防——Sema 放行，pass 照常展开，编过且运行；
-// 效果＝defer 内 @yield 化作第 2 次挂起（suspend 计数 1→2），main 只 resume 一次即查 done →
-// error.NotDone 响亮失败（运行期断言级，无静默错码，但语义含糊）。
-// 结论：step-1 带 Sema 侧窄拒绝门（一劳永逸，见 step-1 计划文档），本探针届时翻为 clean-error 断言。
+// 结论（2026-09-05）：AstGen 门拒收（@yield inside defer or errdefer，12:13 精确定位）。
+// 根因注记：Sema 深度计数对此形无能为力（defer 体首遍分析恒在深度 0，重分析只在退出点；
+// errdefer 无静态错误出口时根本无重分析）——门只能在 AstGen（语法作用域级）才完备。
+// 本探针转为永久拒绝锚点（定位＋文案回归用）。
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
