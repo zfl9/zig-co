@@ -144,6 +144,84 @@ fn segOf(tags: []const Air.Inst.Tag, pos_of: *const std.AutoHashMapUnmanaged(Air
     return seg;
 }
 
+/// z-pass 2b-2b：分类 TODO 行（变异前响亮拒；返回 false 供调用方直接 return）。
+fn splitTodo(cond: ?Air.Inst.Index, why: []const u8) bool {
+    if (cond) |c| {
+        log.debug("cfg split: TODO {s} cond=%{}", .{ why, @intFromEnum(c) });
+    } else {
+        log.debug("cfg split: TODO {s} (no-cond)", .{why});
+    }
+    return false;
+}
+
+/// z-pass 2b-2b Slice A：clone 形状门（tag→内联 data 类）。
+/// 分组与 RefWalker.visit 同源（print.zig 分组为准；port/新增 tag 时对齐）。
+/// 未知 tag→null→TODO（drift-safe 方向：宁可拒不错）。
+/// 仅内联 data（un/bin/ty_op＋无操作数）可浅 clone——extra 共享在改写下不安全。
+const SplitCloneKind = enum { none, un, bin, ty };
+fn splitCloneKind(tag: Air.Inst.Tag) ?SplitCloneKind {
+    return switch (tag) {
+        // 无值操作数（verbatim clone；remap noop）——walker 无值组。
+        .trap, .breakpoint, .dbg_empty_stmt, .unreach, .ret_addr, .frame_addr,
+        .save_err_return_trace_index, .alloc, .ret_ptr, .err_return_trace, .c_va_start,
+        .arg, .dbg_stmt, .repeat, .inferred_alloc, .inferred_alloc_comptime,
+        .runtime_nav_ptr,
+        => .none,
+        // un_op 组（walker writeUnOp 组 verbatim 拷贝）。
+        .is_null, .is_non_null, .is_null_ptr, .is_non_null_ptr, .is_err, .is_non_err,
+        .is_err_ptr, .is_non_err_ptr, .ret, .ret_safe, .ret_load, .is_named_enum_value,
+        .tag_name, .error_name, .sqrt, .sin, .cos, .tan, .exp, .exp2, .log, .log2,
+        .log10, .floor, .ceil, .round, .trunc_float, .neg, .neg_optimized,
+        .cmp_lt_errors_len, .set_err_return_trace, .c_va_end,
+        => .un,
+        // bin_op 组（walker writeBinOp 组 verbatim 拷贝）。
+        .add, .add_optimized, .add_safe, .add_wrap, .add_sat, .sub, .sub_optimized,
+        .sub_safe, .sub_wrap, .sub_sat, .mul, .mul_optimized, .mul_safe, .mul_wrap,
+        .mul_sat, .div_float, .div_trunc, .div_floor, .div_exact, .rem, .mod,
+        .bit_and, .bit_or, .xor, .cmp_lt, .cmp_lte, .cmp_eq, .cmp_gte, .cmp_gt,
+        .cmp_neq, .bool_and, .bool_or, .store, .store_safe, .array_elem_val,
+        .slice_elem_val, .ptr_elem_val, .shl, .shl_exact, .shl_sat, .shr, .shr_exact,
+        .set_union_tag, .min, .max, .div_float_optimized, .div_trunc_optimized,
+        .div_floor_optimized, .div_exact_optimized, .rem_optimized, .mod_optimized,
+        .cmp_lt_optimized, .cmp_lte_optimized, .cmp_eq_optimized, .cmp_gte_optimized,
+        .cmp_gt_optimized, .cmp_neq_optimized, .memcpy, .memmove, .memset, .memset_safe,
+        => .bin,
+        // ty_op 组（walker writeTyOp 组 verbatim 拷贝；只碰 operand，ty 非值跳过）。
+        .not, .bitcast, .load, .fptrunc, .fpext, .intcast, .intcast_safe, .trunc,
+        .optional_payload, .optional_payload_ptr, .optional_payload_ptr_set,
+        .errunion_payload_ptr_set, .wrap_optional, .unwrap_errunion_payload,
+        .unwrap_errunion_err, .unwrap_errunion_payload_ptr, .unwrap_errunion_err_ptr,
+        .wrap_errunion_payload, .wrap_errunion_err, .slice_ptr, .slice_len,
+        .ptr_slice_len_ptr, .ptr_slice_ptr_ptr, .struct_field_ptr_index_0,
+        .struct_field_ptr_index_1, .struct_field_ptr_index_2, .struct_field_ptr_index_3,
+        .array_to_slice, .float_from_int, .splat, .int_from_float,
+        .int_from_float_optimized, .int_from_float_safe, .int_from_float_optimized_safe,
+        .get_union_tag, .clz, .ctz, .popcount, .byte_swap, .bit_reverse, .abs,
+        .error_set_has_value, .addrspace_cast, .c_va_arg, .c_va_copy,
+        .z_yield, .z_task, .z_task_ty,
+        => .ty,
+        else => null,
+    };
+}
+
+/// z-pass 2b-2b：单条跨挂起边检查（detector 内用）。T 用 D 且 D 非集内/TOP 即跨边→true；
+/// walker 解码失败亦 true（fail-loud；嵌套体成员已由门拒出，所见 T 恒平面解码）。
+fn splitCrossEdge(w: *RefWalker, tags: []const Air.Inst.Tag, tset: []const Air.Inst.Index, t: Air.Inst.Index, d: Air.Inst.Index) Zcu.SemaError!bool {
+    const r = try w.visit(t, .{ .find = d });
+    if (!r.ok) return true;
+    if (!r.found) return false;
+    if (std.mem.indexOfScalar(Air.Inst.Index, tset, d) != null) return false;
+    if (isSegTop(tags[@intFromEnum(d)])) return false;
+    return true;
+}
+
+/// z-pass 2b-2b：clone 操作数重定向单槽（集内→clone；集外/常量原样）。
+fn splitRemapRef(map: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index), r: Air.Inst.Ref) Air.Inst.Ref {
+    if (r == .none) return r;
+    const di = r.toIndexAllowNone() orelse return r;
+    return if (map.get(di)) |m| m.toRef() else r;
+}
+
 /// z-pass 1a-1：leaf 值窄门（终态前置）。直线体判据，与下游 L1b 边分类逐项同构：
 /// void 跨挂起→放行（void_users 改写）；z_yield 值跨挂起→noreturn/零位宽跳、其余放行
 /// （ResumeArg 可为任意有位宽类型）；其余值跨挂起→noreturn 跳、标量放行、非标量跳；
@@ -323,40 +401,131 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             else => {},
         }
     }
-    // 2b-2 嵌套定位（发射待续；零变异，只读 survey）。
-    // 位置约束：本检查必须在任何变异之前（params 改写/prologue 合成皆不可回滚）——
-    // 旧址（物料合成后）return false 会留半成品 AIR（LivenessInvalid 铁证），故前移至此。
-    // 地形（取证结论，见 cfg container/arm 日志）：if 恒 `block{cond}` 双层，定位经 survey 直取；
-    // tail 实为 `br->if-block` 且后缀须复制进 R，朴素搬家断 br 作用域——发射留 TODO（见 step1 档 2b-2b）。
+    // 2b-2b 范围分类＋Slice A 发射输入定案（零变异，只读；发射期只执行不决策）。
+    // 位置约束：任何 TODO 必须在变异前（params 改写/prologue 合成不可回滚——后拒留半成品
+    // AIR 致 LivenessInvalid，前车之鉴）。地形见 cfg container/arm 日志：if 恒 `block{cond}`
+    // 双层，定位经 survey 直取；tail 实为 `br->if-block`，后缀须复制进 R。
+    // 步骤（码内序号即执行序）：(1)单挂起单cond-then臂 (2)无comp标记 (3)容器链顶层
+    // (4)切点z_yield (5)tail收尾br (6)if-block void (7)head无发散 (8)后缀单ret可clone
+    // (9)tail-move件 (10)投影交叉检测。全过→split_emit。
+    var split_emit = false; // Slice A 发射使能（发射期只读下面四件套，不再决策）。
+    var split_cond: Air.Inst.Index = undefined;
+    var split_cut: u32 = 0; // 臂内切点（suspend 位置，位置值）。
+    var split_bpos: usize = 0; // if-block 顶层位置（后缀起点 -1）。
+    var split_rid: u32 = 0; // R label id（发射期按 live next_id 推导填入）。
+    var split_rret: ?Air.Inst.Index = null; // R ret-clone（装配 ret 臂识别用）。
     {
-        // 任一 suspend 落非顶层体（body≠main）即嵌套→TODO 响亮拒（直线体全 body0，零行为）。
         var nested = false;
         for (survey.yields.items) |y| {
             if (y.body != 0) { nested = true; break; }
         }
         if (nested) {
-            var split_cond: ?Air.Inst.Index = null;
-            var multi = false;
+            const cl_tags = sema.air_instructions.items(.tag);
+            const cl_datas = sema.air_instructions.items(.data);
+            // (1) 单挂起＋单 cond 直属 then 臂（他形→TODO）。
+            if (survey.yields.items.len != 1) return splitTodo(null, "multi-suspend");
+            const y0 = survey.yields.items[0];
+            const yb = survey.bodies.items[y0.body];
+            if (yb.slot != .then_body) return splitTodo(yb.owner, "non-then-arm");
+            const cond = yb.owner orelse return splitTodo(null, "ownerless-arm");
+            if (cl_tags[@intFromEnum(cond)] != .cond_br) return splitTodo(cond, "owner-not-cond");
+            // (2) 体外 compositor 标记共存→TODO（1b territory；本探针 call=0）。
+            for (cl_tags) |tag| {
+                switch (tag) {
+                    .@"z_call", .z_spawn, .z_resume, .z_cancel => return splitTodo(cond, "comp-marker"),
+                    else => {},
+                }
+            }
+            // (3) 容器链：cond 容器须为顶层 if-block（深嵌套→TODO）。
+            const cbody = survey.body_of.get(cond) orelse return splitTodo(cond, "cond-bodyless");
+            const cblock = survey.bodies.items[cbody].owner orelse return splitTodo(cond, "cond-topless");
+            if (cl_tags[@intFromEnum(cblock)] != .block) return splitTodo(cond, "container-not-block");
+            if (survey.body_of.get(cblock) != 0) return splitTodo(cond, "deep-nest");
+            const bpos: usize = for (orig_body.items, 0..) |inst, i| {
+                if (inst == cblock) break i;
+            } else return splitTodo(cond, "block-offtop");
+            // 臂读（只读，extra 本阶段零 append，借用稳定）。
+            const tmp_air: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+            const cpay = cl_datas[@intFromEnum(cond)].pl_op.payload;
+            const cex = tmp_air.extraData(Air.CondBr, cpay);
+            const arm: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cex.end..][0..cex.data.then_body_len]);
+            // else 臂须无挂起（本刀 then-only；双臂→TODO）。
             for (survey.yields.items) |y| {
                 const b = survey.bodies.items[y.body];
-                if (b.slot != .then_body and b.slot != .else_body) { multi = true; break; }
-                const owner = b.owner orelse { multi = true; break; };
-                if (split_cond) |c| { if (c != owner) { multi = true; break; } } else split_cond = owner;
+                if (b.owner == cond and b.slot == .else_body) return splitTodo(cond, "else-arm");
             }
-            if (split_cond) |cond| {
-                var then_cut: ?u32 = null;
-                var else_cut: ?u32 = null;
-                for (survey.yields.items) |y| {
-                    const b = survey.bodies.items[y.body];
-                    if (b.owner != cond) continue;
-                    if (b.slot == .then_body) then_cut = y.pos else if (b.slot == .else_body) else_cut = y.pos;
+            // (4) 切点本体须为 z_yield（z_call 挂起→1b）。
+            if (y0.pos >= arm.len) return splitTodo(cond, "cut-oob");
+            if (cl_tags[@intFromEnum(arm[y0.pos])] != .z_yield) return splitTodo(cond, "non-yield-susp");
+            const tail: []const Air.Inst.Index = arm[y0.pos + 1 ..];
+            if (tail.len == 0) return splitTodo(cond, "empty-tail");
+            // (5) tail：末须为 `br->ifblock(void)`，中段禁 br（作用域搬不走）。
+            for (tail[0 .. tail.len - 1]) |t| {
+                if (cl_tags[@intFromEnum(t)] == .br) return splitTodo(cond, "mid-br");
+            }
+            const last_br = tail[tail.len - 1];
+            if (cl_tags[@intFromEnum(last_br)] != .br) return splitTodo(cond, "tail-not-br");
+            if (cl_datas[@intFromEnum(last_br)].br.block_inst != cblock) return splitTodo(cond, "br-foreign");
+            if (cl_datas[@intFromEnum(last_br)].br.operand != .void_value) return splitTodo(cond, "if-expr-value");
+            // (6) if-block 须 void（if-表达式→TODO）。
+            if (tmp_air.typeOfIndex(cblock, ip).toIntern() != .void_type) return splitTodo(cond, "block-valued");
+            // (7) head 禁早退/发散（suspend 后不可达形→TODO；loop 无挂起则不透明保留）。
+            for (arm[0..y0.pos]) |h| {
+                switch (cl_tags[@intFromEnum(h)]) {
+                    .ret, .ret_safe, .unreach, .trap => return splitTodo(cond, "head-diverge"),
+                    else => {},
                 }
-                const cbody = survey.body_of.get(cond) orelse std.math.maxInt(u32);
-                log.debug("cfg split: TODO nested cond=%{} cbody{} then_cut={} else_cut={} multi={}", .{ @intFromEnum(cond), cbody, then_cut orelse 9999, else_cut orelse 9999, multi });
-            } else {
-                log.debug("cfg split: TODO nested non-if multi={}", .{multi});
             }
-            return false; // 2b-2b 发射待续（响亮 TODO，不错码）。
+            // (8) 后缀：单 ret 收尾＋无嵌套体＋clone 安全形状（深 clone 前提）。
+            const suffix: []const Air.Inst.Index = orig_body.items[bpos + 1 ..];
+            if (suffix.len == 0) return splitTodo(cond, "empty-suffix");
+            const slast = suffix[suffix.len - 1];
+            if (cl_tags[@intFromEnum(slast)] != .ret_safe and cl_tags[@intFromEnum(slast)] != .ret) return splitTodo(cond, "suffix-no-ret");
+            for (suffix[0 .. suffix.len - 1]) |s| {
+                if (cl_tags[@intFromEnum(s)] == .ret or cl_tags[@intFromEnum(s)] == .ret_safe) return splitTodo(cond, "suffix-multiret");
+            }
+            for (suffix) |s| {
+                switch (cl_tags[@intFromEnum(s)]) {
+                    .block, .loop, .cond_br, .switch_br, .loop_switch_br, .switch_dispatch,
+                    .dbg_inline_block, .@"try", .try_cold, .try_ptr, .try_ptr_cold, .br,
+                    => return splitTodo(cond, "suffix-nested"),
+                    else => {},
+                }
+                if (splitCloneKind(cl_tags[@intFromEnum(s)]) == null) return splitTodo(cond, "suffix-shape");
+            }
+            // (9) tail-move 件：同后缀（禁嵌套体；br 已单列）。
+            for (tail[0 .. tail.len - 1]) |t| {
+                switch (cl_tags[@intFromEnum(t)]) {
+                    .block, .loop, .cond_br, .switch_br, .loop_switch_br, .switch_dispatch,
+                    .dbg_inline_block, .@"try", .try_cold, .try_ptr, .try_ptr_cold,
+                    => return splitTodo(cond, "tail-nested"),
+                    else => {},
+                }
+            }
+            // (10) 投影交叉检测（逆向 walker 全形状覆盖）：D ∈ pre区顶层＋head件＋suspend 本体；
+            // T ∈ tail-move＋suffix。任一跨边/解码失败→TODO（Slice B 接 spill）。
+            {
+                var detw = RefWalker{ .sema = sema };
+                var tset = std.ArrayListUnmanaged(Air.Inst.Index).empty;
+                defer tset.deinit(gpa);
+                try tset.appendSlice(gpa, tail[0 .. tail.len - 1]);
+                try tset.appendSlice(gpa, suffix);
+                for (tset.items) |t| {
+                    for (orig_body.items[0..bpos]) |d| {
+                        if (try splitCrossEdge(&detw, cl_tags, tset.items, t, d)) return splitTodo(cond, "pre-cross");
+                    }
+                    for (arm[0..y0.pos]) |d| {
+                        if (try splitCrossEdge(&detw, cl_tags, tset.items, t, d)) return splitTodo(cond, "head-cross");
+                    }
+                    if (try splitCrossEdge(&detw, cl_tags, tset.items, t, arm[y0.pos])) return splitTodo(cond, "susp-cross");
+                }
+            }
+            // 定案：Slice A 发射（发射期只执行）。
+            split_emit = true;
+            split_cond = cond;
+            split_cut = y0.pos;
+            split_bpos = bpos;
+            log.debug("cfg split: SIMPLE cond=%{} cblock=%{} cut={} taillen={} suffixlen={}", .{ @intFromEnum(cond), @intFromEnum(cblock), y0.pos, tail.len, suffix.len });
         }
     }
     // 1a-2a：体内位置＋suspend 点表（直线体执行序＝文本序；segOf／窄门共享唯一源）。
@@ -676,7 +845,107 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         }
     }
 
-    // （2b-2 嵌套定位已前移至结构门后，本处无切分器——直通装配；见彼处注释。）
+    // 2b-2b Slice A 发射（仅 split_emit 置位时；全部输入早期定案，此处只执行不决策）。
+    // 不变量（早期已证；其间变异仅 append 新索引＋z_task同形改写＋arg→load 操作数改写，
+    // 皆保 tag 形状类）：臂长/cut/tail/br/后缀形状不变。违反即代码 bug——assert 响亮
+    // （变异后无 clean-reject 路，见结构门后注释）。
+    // R 落点：orig 末尾（orig ret 之后）→装配收为第二 chunk（label=rid，进 dispatch 表）。
+    // chunk 规划：c0＝[pre, BLOCK'{head+store+ret,else}, SUFFIX, ret.done]，
+    // R＝[label_R, tail-br, SUFFIX-clone, ret.done]；ids=[0,R]。
+    var block_ids: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer block_ids.deinit(gpa);
+    var next_id: u32 = 0;
+    // entry 块 id 表：首元素恒 0（start）；Slice A 发射追加 R id（yield 臂照旧）。
+    var ids: std.ArrayListUnmanaged(u32) = .empty;
+    defer ids.deinit(gpa);
+    try ids.append(gpa, 0);
+    if (split_emit) {
+        const rid: u32 = next_id + 1; // live 推导（此处恒 1；禁写死，见纪律）。
+        split_rid = rid;
+        // 臂重读（extra 其间可能重分配；索引 append-only 稳定——先 dupe 再 append）。
+        const em_pay = sema.air_instructions.items(.data)[@intFromEnum(split_cond)].pl_op.payload;
+        const em_air: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+        const em_cex = em_air.extraData(Air.CondBr, em_pay);
+        const em_arm = try gpa.dupe(Air.Inst.Index, @ptrCast(sema.air_extra.items[em_cex.end..][0..em_cex.data.then_body_len]));
+        defer gpa.free(em_arm);
+        const em_else = try gpa.dupe(Air.Inst.Index, @ptrCast(sema.air_extra.items[em_cex.end + em_cex.data.then_body_len ..][0..em_cex.data.else_body_len]));
+        defer gpa.free(em_else);
+        std.debug.assert(split_cut < em_arm.len);
+        std.debug.assert(sema.air_instructions.items(.tag)[@intFromEnum(em_arm[split_cut])] == .z_yield);
+        // head 合成：arm[0..cut] ＋ [label_R 取址/sub/trunc/store/ret.yielded]（与顶层 yield 臂同构）。
+        const em_resume = try lw.appendZBlockAddr(rid, usize_ref);
+        const em_off = try lw.appendInstIndex(.{ .tag = .sub, .data = .{ .bin_op = .{
+            .lhs = em_resume.toRef(), .rhs = base,
+        } } });
+        const em_off32 = try lw.appendInstIndex(.{ .tag = .trunc, .data = .{ .ty_op = .{
+            .ty = u32_ref, .operand = em_off.toRef(),
+        } } });
+        const em_store = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+            .lhs = pc_ptr, .rhs = em_off32.toRef(),
+        } } });
+        const em_yret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = yielded_ref } });
+        {
+            const new_pay = try sema.addExtra(Air.CondBr{ .then_body_len = split_cut + 5, .else_body_len = @intCast(em_else.len), .branch_hints = em_cex.data.branch_hints });
+            try sema.air_extra.ensureUnusedCapacity(gpa, @as(usize, split_cut) + 5 + em_else.len);
+            sema.air_extra.appendSliceAssumeCapacity(@ptrCast(em_arm[0..split_cut]));
+            sema.air_extra.appendSliceAssumeCapacity(@ptrCast(&.{ em_resume, em_off, em_off32, em_store, em_yret }));
+            sema.air_extra.appendSliceAssumeCapacity(@ptrCast(em_else));
+            sema.air_instructions.items(.data)[@intFromEnum(split_cond)].pl_op.payload = new_pay;
+        }
+        // 后缀深 clone（orig 件留 else 路直通；clone 件归 R；操作数按 map 重定向集内边）。
+        const em_suffix: []const Air.Inst.Index = orig_body.items[split_bpos + 1 ..];
+        std.debug.assert(em_suffix.len > 0);
+        var clone_of: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty;
+        defer clone_of.deinit(gpa);
+        var clone_list: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        defer clone_list.deinit(gpa);
+        try clone_of.ensureTotalCapacity(gpa, @intCast(em_suffix.len));
+        try clone_list.ensureTotalCapacity(gpa, @intCast(em_suffix.len));
+        for (em_suffix) |s| {
+            // 切片现取（clone 期持续 append，items 重分配悬空）；形状门走 kind（tag 级）。
+            const stag = sema.air_instructions.items(.tag)[@intFromEnum(s)];
+            const sdata = sema.air_instructions.items(.data)[@intFromEnum(s)];
+            std.debug.assert(splitCloneKind(stag) != null);
+            const c = try lw.appendInstIndex(.{ .tag = stag, .data = sdata });
+            clone_of.putAssumeCapacity(s, c);
+            clone_list.appendAssumeCapacity(c);
+        }
+        // 操作数重定向（集内边→clone；kind 开关写已知字段；集外保持——detector 已证安全）。
+        {
+            var rmdatas = sema.air_instructions.items(.data);
+            for (clone_list.items) |c| {
+                const ck = splitCloneKind(sema.air_instructions.items(.tag)[@intFromEnum(c)]) orelse unreachable;
+                switch (ck) {
+                    .un => {
+                        var d = rmdatas[@intFromEnum(c)];
+                        d.un_op = splitRemapRef(&clone_of, d.un_op);
+                        rmdatas[@intFromEnum(c)] = d;
+                    },
+                    .bin => {
+                        var d = rmdatas[@intFromEnum(c)];
+                        d.bin_op.lhs = splitRemapRef(&clone_of, d.bin_op.lhs);
+                        d.bin_op.rhs = splitRemapRef(&clone_of, d.bin_op.rhs);
+                        rmdatas[@intFromEnum(c)] = d;
+                    },
+                    .ty => {
+                        var d = rmdatas[@intFromEnum(c)];
+                        d.ty_op.operand = splitRemapRef(&clone_of, d.ty_op.operand);
+                        rmdatas[@intFromEnum(c)] = d;
+                    },
+                    .none => {},
+                }
+            }
+        }
+        // R 落子：tail 去 br ＋ clone 件（orig ret 之后，装配收第二 chunk）。
+        const em_tail = em_arm[split_cut + 1 ..];
+        std.debug.assert(em_tail.len > 0);
+        std.debug.assert(sema.air_instructions.items(.tag)[@intFromEnum(em_tail[em_tail.len - 1])] == .br);
+        try orig_body.appendSlice(gpa, em_tail[0 .. em_tail.len - 1]);
+        try orig_body.appendSlice(gpa, clone_list.items);
+        split_rret = clone_list.items[clone_list.items.len - 1];
+        try ids.append(gpa, rid);
+        log.debug("cfg split: EMIT cond=%{} R={} tailmove={} clonen={}", .{ @intFromEnum(split_cond), rid, em_tail.len - 1, clone_list.items.len });
+    }
 
     // chunk 切分：z_yield 终结当前 chunk（store 偏移 + ret.yielded）。
     var chunk: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -684,13 +953,6 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // L1b 用 chunk 头部 load 缓冲（ret-arm 非空 chunk 头插用；每轮复用）。
     var spill_head: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer spill_head.deinit(gpa);
-    var block_ids: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    defer block_ids.deinit(gpa);
-    var next_id: u32 = 0;
-    // entry 块 id 表：首元素恒 0（start），每收一个 chunk 追加。
-    var ids: std.ArrayListUnmanaged(u32) = .empty;
-    defer ids.deinit(gpa);
-    try ids.append(gpa, 0);
 
     // 顶层透传（args/dbg/err_trace 留主 body）＋地址类提升（支配全块）。
     var top_kept: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -703,9 +965,9 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             .arg, .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index => {
                 try top_kept.append(gpa, inst);
             },
-            // 2b-2 嵌套体：整体搬家进当前 chunk（体在 AIR 内已自包含，指令归属不动；ret/z_yield
-            // 语义由内层 arm 原样保留；体外 chunk/machinery 只认顶层切点——内层 suspend 已由切分器
-            // 事先搬到顶层（见下 splice），执行期不再经过此 arm）。
+            // 嵌套体：整体搬家进当前 chunk（悬挂 suspend 的嵌套体早被结构门后分类拒，
+            // 到达此处的嵌套体恒 suspend-free；Slice A 发射把 head 收尾留在臂内、tail＋后缀
+            // 另收 R chunk——arm 内 ret.yielded 即 chunk 边界，无需顶层 marker）。
             .cond_br, .switch_br, .loop_switch_br, .switch_dispatch,
             .block, .dbg_inline_block, .@"try", .try_cold, .try_ptr, .try_ptr_cold,
             => {
@@ -765,7 +1027,9 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                     }
                     try chunk.insertSlice(gpa, 0, spill_head.items);
                 }
-                try chunk.insert(gpa, 0, try lw.appendZBlockAddr(next_id, usize_ref));
+                // 2b-2b Slice A：R ret-clone 用预留 rid 作 label（首 chunk 仍 next_id；无 R 时恒等）。
+                const ret_lid = if (split_rret) |rr| (if (rr == inst) split_rid else next_id) else next_id;
+                try chunk.insert(gpa, 0, try lw.appendZBlockAddr(ret_lid, usize_ref));
                 // 非 void R：先存用户 return 值到 result 指针再 ret.done。
                 // result 指针已在主 body 预合成（unwrap→bitcast *R，见上），
                 // chunk 只 store（不得引用 .arg，Liveness dead reuse）。
@@ -782,7 +1046,10 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 }));
                 const blk_inst = try lw.appendBlock(chunk.items, noreturn_ref);
                 try block_ids.append(gpa, blk_inst);
-                next_id += 1;
+                // R chunk 收尾后 id 前进（首 chunk 照旧；无 R 时恒等，entry anchor 不变）。
+                if (split_rret) |rr| {
+                    if (rr == inst) next_id = split_rid + 1 else next_id += 1;
+                } else next_id += 1;
                 chunk.clearRetainingCapacity();
             },
             else => {

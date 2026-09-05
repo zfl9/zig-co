@@ -1,6 +1,5 @@
 // 边界 2b：leaf 内 if 分支 suspend（纯控制：无跨挂起值边、无 var、无 promotion）。
-// 期望（1a-2a 现状）：REJECT（分支体内 suspend，整函数 TODO）。
-// 目标（1a-2b）：PASS，RUN=0（true 路：g=1→101，经一次 yield；false 路：g=1000，直通 done）。
+// 状态（Slice A 已落地）：PASS，RUN=0（true 路：g=1→101，经一次 yield；false 路：g=1000，直通 done）。
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
