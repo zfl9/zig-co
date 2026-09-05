@@ -261,6 +261,9 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     var orig_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer orig_body.deinit(gpa);
     try orig_body.appendSlice(gpa, main_body);
+    // tags 切片：append 致 items 重分配即悬空——本函数内凡 append 后重取（窄门/survey/切分
+    // 期零 append 借用稳定；门后一律经 sema.air_instructions.items(.tag) 现取，见各段注释）。
+    // （本行 tags 仅 params 收集段用，该段零 append。）
     const tags = sema.air_instructions.items(.tag);
     // 2b-1：CFG survey（只观测不决策；跑在门与合成之前，REJECT 体亦覆盖）。
     var survey = CfgSurvey{};
@@ -303,13 +306,15 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // 形状门（2b-2：结构门。无环嵌套放行——if/switch/block/try/dbg_inline 含 suspend 由切分器
     // 接管；suspend 落 loop 体内仍 TODO（待 2c 回边）；survey 不 complete→TODO 保响亮。
     // (B) 发散恒跳（防御性保留）。终结须为 ret（lowerLeaf 不变量）。
+    // tags 现取（切分前零 append，借用仍稳；统一现取防后人 append 悬空）。
     if (orig_body.items.len == 0) return false;
-    const last_tag = tags[@intFromEnum(orig_body.items[orig_body.items.len - 1])];
+    const gate_tags = sema.air_instructions.items(.tag);
+    const last_tag = gate_tags[@intFromEnum(orig_body.items[orig_body.items.len - 1])];
     if (last_tag != .ret_safe and last_tag != .ret) return false;
     if (!survey.complete) return false;
     if (survey.suspendInLoop()) return false;
     for (orig_body.items) |inst| {
-        switch (tags[@intFromEnum(inst)]) {
+        switch (gate_tags[@intFromEnum(inst)]) {
             // 回边（2c 接管前一律拒：切分器不认 repeat 语义）。
             .loop,
             // (B) 发散：恒跳（防御性保留；直线体 AIR 中本不可达）。
@@ -318,14 +323,52 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             else => {},
         }
     }
+    // 2b-2 嵌套定位（发射待续；零变异，只读 survey）。
+    // 位置约束：本检查必须在任何变异之前（params 改写/prologue 合成皆不可回滚）——
+    // 旧址（物料合成后）return false 会留半成品 AIR（LivenessInvalid 铁证），故前移至此。
+    // 地形（取证结论，见 cfg container/arm 日志）：if 恒 `block{cond}` 双层，定位经 survey 直取；
+    // tail 实为 `br->if-block` 且后缀须复制进 R，朴素搬家断 br 作用域——发射留 TODO（见 step1 档 2b-2b）。
+    {
+        // 任一 suspend 落非顶层体（body≠main）即嵌套→TODO 响亮拒（直线体全 body0，零行为）。
+        var nested = false;
+        for (survey.yields.items) |y| {
+            if (y.body != 0) { nested = true; break; }
+        }
+        if (nested) {
+            var split_cond: ?Air.Inst.Index = null;
+            var multi = false;
+            for (survey.yields.items) |y| {
+                const b = survey.bodies.items[y.body];
+                if (b.slot != .then_body and b.slot != .else_body) { multi = true; break; }
+                const owner = b.owner orelse { multi = true; break; };
+                if (split_cond) |c| { if (c != owner) { multi = true; break; } } else split_cond = owner;
+            }
+            if (split_cond) |cond| {
+                var then_cut: ?u32 = null;
+                var else_cut: ?u32 = null;
+                for (survey.yields.items) |y| {
+                    const b = survey.bodies.items[y.body];
+                    if (b.owner != cond) continue;
+                    if (b.slot == .then_body) then_cut = y.pos else if (b.slot == .else_body) else_cut = y.pos;
+                }
+                const cbody = survey.body_of.get(cond) orelse std.math.maxInt(u32);
+                log.debug("cfg split: TODO nested cond=%{} cbody{} then_cut={} else_cut={} multi={}", .{ @intFromEnum(cond), cbody, then_cut orelse 9999, else_cut orelse 9999, multi });
+            } else {
+                log.debug("cfg split: TODO nested non-if multi={}", .{multi});
+            }
+            return false; // 2b-2b 发射待续（响亮 TODO，不错码）。
+        }
+    }
     // 1a-2a：体内位置＋suspend 点表（直线体执行序＝文本序；segOf／窄门共享唯一源）。
+    // tags 现取（窄门前零 append；门段已现取，统一口径）。
     var pos_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
     defer pos_of.deinit(gpa);
     var yields: std.ArrayListUnmanaged(u32) = .empty;
     defer yields.deinit(gpa);
+    const py_tags = sema.air_instructions.items(.tag);
     for (orig_body.items, 0..) |inst, i| {
         try pos_of.put(gpa, inst, @intCast(i));
-        if (tags[@intFromEnum(inst)] == .z_yield) try yields.append(gpa, @intCast(i));
+        if (py_tags[@intFromEnum(inst)] == .z_yield) try yields.append(gpa, @intCast(i));
     }
     // (C) 值窄门（终态前置）：判据见 leafNarrowGate（与 L1b 同构，差集∅）；
     // 1a-2 解禁 (A) 并把 (C) 跨挂起判定升级为支配/CFG（值规则不动），(B) 不动。
@@ -360,10 +403,12 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         // 操作数恒先执行，唯一非法模式就是用点跨过 suspend（即本边）。
         const tmp_air: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
         var walker = RefWalker{ .sema = sema };
+        // tags 现取（物料合成期持续 append，切片逐段现取；与 segOf 现取口径一致）。
+        const lb_tags = sema.air_instructions.items(.tag);
         for (orig_body.items) |def| {
-            const dc = segOf(tags, &pos_of, yields.items, def) orelse return false;
+            const dc = segOf(lb_tags, &pos_of, yields.items, def) orelse return false;
             if (dc == seg_top) continue;
-            const dtag = tags[@intFromEnum(def)];
+            const dtag = lb_tags[@intFromEnum(def)];
             var i: u32 = 0;
             const flat_len: u32 = @intCast(sema.air_instructions.len);
             while (i < flat_len) : (i += 1) {
@@ -372,7 +417,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 const r = try walker.visit(user, .{ .find = def });
                 if (!r.ok) return false; // 未知形状，保守跳过。
                 if (!r.found) continue;
-                const uc = segOf(tags, &pos_of, yields.items, user) orelse return false;
+                const uc = segOf(lb_tags, &pos_of, yields.items, user) orelse return false;
                 if (uc == dc) continue;
                 if (uc == seg_top) return false; // TOP 位用 chunk 值（透传无操作数，本不可达；防御）。
                 // L2c-yield：z_yield 值跨块（caller 已把 arg 存入 state.resuming payload）。
@@ -591,7 +636,9 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     defer store_mat.deinit(gpa);
     var load_of: std.AutoHashMapUnmanaged(u64, SpillMat) = .empty;
     defer load_of.deinit(gpa);
+    // tags 现取（物料合成期持续 append，切片逐段现取，见各用点）。
     {
+        const mat_tags = sema.air_instructions.items(.tag);
         for (spill_defs.items) |d| {
             if (yield_defs.contains(d)) continue; // L2c-yield：def 系丢弃 marker，物化走 resume_mat
             const T = spill_ty_of.get(d).?;
@@ -611,7 +658,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             if (load_of.contains(key)) continue;
             // L2c-yield：紧随 chunk（dc+1）用点直连 ld0，不建 frame load。
             if (yield_defs.contains(e.def)) {
-                const ldc = segOf(tags, &pos_of, yields.items, e.def) orelse return false;
+                const ldc = segOf(mat_tags, &pos_of, yields.items, e.def) orelse return false;
                 if (e.uchunk == ldc + 1) continue;
             }
             const T = spill_ty_of.get(e.def).?;
@@ -629,81 +676,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         }
     }
 
-    // 2b-2 嵌套切分（splice 先例：记位置值、事后重取；extra 只增不改，旧切片恒有效）。
-    // 前提（门已保）：survey complete、无环（loop 体内无 suspend）、顶层以 ret 终结。
-    // ——2b-2b 实证结论（LLVM airCondBr）：cond_br lowering 是“双臂内联＋恒 noreturn”
-    // （then/else 各自 genBody，cond 自身 noreturn、无 merge 块概念；臂内 ret 即函数 ret）。
-    // 故发射形修正为**臂内自收尾**（Duff 式，spec §2 §2 原意）：head 臂原位收尾
-    // `store pc=R＋ret.yielded`（R＝tail 搬家后的顶层 resume 块）；tail＝臂内切点后全部指令
-    // （含原臂尾 ret）整体搬家到顶层 R（R 头 label，R 内 ret 原样保留——恢复后跑完 tail 即
-    // 经原 ret 语义终结，无需 M、无需重分发、无需 merge 块；merge 由“R 尾原 ret”自然实现）。
-    // 快路径零改：head 臂只截短（suspend 前指令全留），else/直通臂原样；首入行为不变。
-    // R id 续 next_id（dispatch 扁平行，嵌套对其不可见）。多点迭代切（序号由大到小，位置值恒稳）。
-    // 切后 orig_body 重建为顶层新序列；survey/body_of/pos/yields 同步重建
-    // （下游全走重建表，零残留引用旧体）。
-    // NOTE（2b-2a 本 commit 范围）：先只实现单层 if（then/else 任一含 suspend），其余体形
-    // （switch/try/block 嵌套）仍 return false（响亮，不错切）。
-    // 结构（2b-2a 实证结论）：顶层装配循环触碰体即崩——切分器是顶层循环的**前置重写**，
-    // 必须在装配循环之前把含 suspend 的体换成“无 suspend 等价形”，之后顶层循环所见恒直线。
-    {
-        // 顶层 cond 定位（含 suspend 的 then/else 臂）。
-        var split_cond: ?Air.Inst.Index = null;
-        for (orig_body.items) |inst| {
-            if (tags[@intFromEnum(inst)] != .cond_br) continue;
-            var has = false;
-            for (survey.yields.items) |y| {
-                if (survey.body_of.get(y.inst) == null) return false; // 归属缺失→响亮
-                const b = survey.bodies.items[y.body];
-                if (b.owner == inst and (b.slot == .then_body or b.slot == .else_body)) { has = true; break; }
-            }
-            if (has) { split_cond = inst; break; }
-        }
-        if (split_cond) |cond| {
-            // 单层 if 前提：suspend 只落此 cond 的直属臂（他处 suspend→响亮拒；归属缺失→响亮）。
-            for (survey.yields.items) |y| {
-                if (survey.body_of.get(y.inst) == null) return false;
-                const b = survey.bodies.items[y.body];
-                if (!(b.owner == cond and (b.slot == .then_body or b.slot == .else_body))) return false;
-            }
-            const pay = sema.air_instructions.items(.data)[@intFromEnum(cond)].pl_op.payload;
-            const tmp_air: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
-            const cex = tmp_air.extraData(Air.CondBr, pay);
-            const tl = cex.data.then_body_len;
-            const el = cex.data.else_body_len;
-            // extra 只增不改：读臂快照自有（切分 append 致 extra 重分配，借用切片悬空）。
-            const then_snap = try gpa.dupe(Air.Inst.Index, @ptrCast(sema.air_extra.items[cex.end..][0..tl]));
-            defer gpa.free(then_snap);
-            const else_snap = try gpa.dupe(Air.Inst.Index, @ptrCast(sema.air_extra.items[cex.end + tl ..][0..el]));
-            defer gpa.free(else_snap);
-            // 切点定位（臂内序，位置值；顶层序 cond_pos 切分发射用，装配侧重建 orig_body 时消费）。
-            const cond_pos: usize = for (orig_body.items, 0..) |inst, i| {
-                if (inst == cond) break i;
-            } else orig_body.items.len;
-            var then_cut: ?usize = null;
-            var else_cut: ?usize = null;
-            for (survey.yields.items) |y| {
-                const b = survey.bodies.items[y.body];
-                if (b.owner != cond) continue;
-                if (b.slot == .then_body) then_cut = y.pos else if (b.slot == .else_body) else_cut = y.pos;
-            }
-            // 臂内自收尾（2b-2b）：head＝臂[0..cut] 留臂内（首入跑），tail＝臂[cut+1..] 搬顶层 R；
-            // head 尾 append `store pc=R＋ret.yielded`；R＝顶层新 block `[label_R, tail…]`
-            // （tail 尾原 ret 保留即 merge）。臂 extra 重写（head 新 len＋tail 已搬走）；
-            // R 进 orig_body（dispatch 扁平行）。单臂有 tail 为空（suspend 为臂尾）则 R＝[label]＋原 ret
-            // 语义（恢复即终结）。双臂各走各 R（R_t/R_e）。
-            // 新 block 指令复用 appendBlock（extra 只增；顶层 block 索引进 orig_body 即本轮装配可见）。
-            // label_R id：切分器按挂起序号 k（＝yields 表序）从高分配，避与装配 next_id 碰撞——
-            // 本 commit 先用固定基址（见下），装配侧接管 ids 表后续行（2b-2c）。
-            if (cond_pos >= orig_body.items.len) return false; // 顶层定位失败→响亮
-            if (then_cut) |tc| {
-                _ = tc;
-            }
-            if (else_cut) |ec| {
-                _ = ec;
-            }
-            log.debug("cfg split: cond=%{} then_len={} else_len={} then_cut={} else_cut={}", .{ @intFromEnum(cond), then_snap.len, else_snap.len, then_cut orelse 9999, else_cut orelse 9999 });
-        }
-    }
+    // （2b-2 嵌套定位已前移至结构门后，本处无切分器——直通装配；见彼处注释。）
 
     // chunk 切分：z_yield 终结当前 chunk（store 偏移 + ret.yielded）。
     var chunk: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -774,7 +747,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 // 后续 chunk 走 frame loads，本 chunk 用点直连 ld0）。
                 for (spill_defs.items) |d| {
                     if (!yield_defs.contains(d)) continue;
-                    const hdc = segOf(tags, &pos_of, yields.items, d) orelse return false;
+                    const hdc_tags = sema.air_instructions.items(.tag);
+                    const hdc = segOf(hdc_tags, &pos_of, yields.items, d) orelse return false;
                     if (hdc + 1 != next_id) continue;
                     const hm = resume_mat.get(d) orelse return false;
                     try chunk.appendSlice(gpa, &.{ hm.pp, hm.ld, hm.fp, hm.st });
@@ -853,7 +827,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         for (spill_edges.items) |e| {
             // L2c-yield 分流：紧随 chunk 用点直连 ld0，其余走 frame load。
             if (yield_defs.contains(e.def)) {
-                const ydc = segOf(tags, &pos_of, yields.items, e.def) orelse return false;
+                const ydc_tags = sema.air_instructions.items(.tag);
+                const ydc = segOf(ydc_tags, &pos_of, yields.items, e.def) orelse return false;
                 const ynew: Air.Inst.Ref = if (e.uchunk == ydc + 1)
                     (resume_mat.get(e.def) orelse return false).ld.toRef()
                 else blk: {
@@ -2385,6 +2360,57 @@ const CfgSurvey = struct {
         }
         for (s.yields.items) |y| {
             log.debug("cfg yield %{}: body{} pos={}", .{ @intFromEnum(y.inst), y.body, y.pos });
+        }
+        // 臂内 tag 取证（2b-2b 发射输入：tail 有无 ret/内层 call 待定；常驻，零行为）。
+        // 取体：body_of 反查每条顶层归属？不——survey 只记 owner/payload，臂体走 extra 重读
+        // （survey 期零 append，借用稳定；只读 then/else 两臂，fits 已验）。
+        for (s.yields.items) |y| {
+            const b = s.bodies.items[y.body];
+            const owner = b.owner orelse continue;
+            if (tags[@intFromEnum(owner)] != .cond_br) continue;
+            const datas = sema.air_instructions.items(.data);
+            const cpay = datas[@intFromEnum(owner)].pl_op.payload;
+            const tmp2: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+            const cx = tmp2.extraData(Air.CondBr, cpay);
+            const arm: []const Air.Inst.Index = if (b.slot == .then_body)
+                @ptrCast(sema.air_extra.items[cx.end..][0..cx.data.then_body_len])
+            else
+                @ptrCast(sema.air_extra.items[cx.end + cx.data.then_body_len ..][0..cx.data.else_body_len]);
+            log.debug("cfg arm yield=%{} slot={s} cut={} arm_len={}", .{ @intFromEnum(y.inst), @tagName(b.slot), y.pos, arm.len });
+            for (arm, 0..) |ainst, k| {
+                if (tags[@intFromEnum(ainst)] == .br) {
+                    const bb = datas[@intFromEnum(ainst)].br.block_inst;
+                    log.debug("cfg arm Tag[{}]=%{} br->block %{}", .{ k, @intFromEnum(ainst), @intFromEnum(bb) });
+                } else {
+                    log.debug("cfg arm Tag[{}]=%{} {s}", .{ k, @intFromEnum(ainst), @tagName(tags[@intFromEnum(ainst)]) });
+                }
+            }
+        }
+        // 容器取证（2b-2c 输入：cond 直接容器成员＋顶层 main 布局；仅有 suspend 时输出）。
+        for (main_body, 0..) |minst, k| {
+            log.debug("cfg main Tag[{}]=%{} {s}", .{ k, @intFromEnum(minst), @tagName(tags[@intFromEnum(minst)]) });
+        }
+        for (s.yields.items) |y| {
+            const b = s.bodies.items[y.body];
+            const owner = b.owner orelse continue;
+            if (tags[@intFromEnum(owner)] != .cond_br) continue;
+            const cbody = s.body_of.get(owner) orelse continue;
+            const cb = s.bodies.items[cbody];
+            log.debug("cfg container cond=%{} cbody{} slot={s} len={}", .{ @intFromEnum(owner), cbody, @tagName(cb.slot), cb.len });
+            if (cbody == 0) continue; // main 已转储
+            const cowner = cb.owner orelse continue;
+            const cdatas = sema.air_instructions.items(.data);
+            if (tags[@intFromEnum(cowner)] != .block) {
+                log.debug("cfg container owner-kind {s} (non-block, 待查)", .{@tagName(tags[@intFromEnum(cowner)])});
+                continue;
+            }
+            const cpay = cdatas[@intFromEnum(cowner)].ty_pl.payload;
+            const tmp3: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+            const bx = tmp3.extraData(Air.Block, cpay);
+            const members: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[bx.end..][0..bx.data.body_len]);
+            for (members, 0..) |minst, k| {
+                log.debug("cfg container Tag[{}]=%{} {s}", .{ k, @intFromEnum(minst), @tagName(tags[@intFromEnum(minst)]) });
+            }
         }
     }
 
