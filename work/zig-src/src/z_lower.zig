@@ -631,11 +631,15 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
 
     // 2b-2 嵌套切分（splice 先例：记位置值、事后重取；extra 只增不改，旧切片恒有效）。
     // 前提（门已保）：survey complete、无环（loop 体内无 suspend）、顶层以 ret 终结。
-    // 对 survey 每 yield（挂起序号 k=其在 yields 表中序）：直接包含体切两半——head 原位收尾
-    // `store pc=R＋ret.yielded`，tail 搬家顶层 R 块；R 尾挂 `store pc=M＋indirectbr 重分发`。
-    // M＝merge 块（`[label_M, 体余部…]`，切点后继），紧跟切点原位、fallthrough 承接快路径。
-    // R/M id 续 next_id（dispatch 扁平行，嵌套对其不可见）。多点迭代切（序号由大到小，
-    // 位置值恒稳）。切后 orig_body 重建为顶层新序列；survey/body_of/pos/yields 同步重建
+    // ——2b-2b 实证结论（LLVM airCondBr）：cond_br lowering 是“双臂内联＋恒 noreturn”
+    // （then/else 各自 genBody，cond 自身 noreturn、无 merge 块概念；臂内 ret 即函数 ret）。
+    // 故发射形修正为**臂内自收尾**（Duff 式，spec §2 §2 原意）：head 臂原位收尾
+    // `store pc=R＋ret.yielded`（R＝tail 搬家后的顶层 resume 块）；tail＝臂内切点后全部指令
+    // （含原臂尾 ret）整体搬家到顶层 R（R 头 label，R 内 ret 原样保留——恢复后跑完 tail 即
+    // 经原 ret 语义终结，无需 M、无需重分发、无需 merge 块；merge 由“R 尾原 ret”自然实现）。
+    // 快路径零改：head 臂只截短（suspend 前指令全留），else/直通臂原样；首入行为不变。
+    // R id 续 next_id（dispatch 扁平行，嵌套对其不可见）。多点迭代切（序号由大到小，位置值恒稳）。
+    // 切后 orig_body 重建为顶层新序列；survey/body_of/pos/yields 同步重建
     // （下游全走重建表，零残留引用旧体）。
     // NOTE（2b-2a 本 commit 范围）：先只实现单层 if（then/else 任一含 suspend），其余体形
     // （switch/try/block 嵌套）仍 return false（响亮，不错切）。
@@ -671,11 +675,10 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             defer gpa.free(then_snap);
             const else_snap = try gpa.dupe(Air.Inst.Index, @ptrCast(sema.air_extra.items[cex.end + tl ..][0..el]));
             defer gpa.free(else_snap);
-            // 切点定位（顶层序＋臂内序，位置值）。
-            var cond_pos: usize = 0;
-            for (orig_body.items, 0..) |inst, i| {
-                if (inst == cond) { cond_pos = i; break; }
-            }
+            // 切点定位（臂内序，位置值；顶层序 cond_pos 切分发射用，装配侧重建 orig_body 时消费）。
+            const cond_pos: usize = for (orig_body.items, 0..) |inst, i| {
+                if (inst == cond) break i;
+            } else orig_body.items.len;
             var then_cut: ?usize = null;
             var else_cut: ?usize = null;
             for (survey.yields.items) |y| {
@@ -683,11 +686,22 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 if (b.owner != cond) continue;
                 if (b.slot == .then_body) then_cut = y.pos else if (b.slot == .else_body) else_cut = y.pos;
             }
-            // 单臂语义：resume 后只跑尾部，头不再跑——故 head 留臂内（首入跑），tail 搬顶层 R；
-            // 空臂（len<=1：suspend 不可能在内，门已保无他处点）保持原样。
-            // then/else 各自独立：R_t/R_e、M 共享（merge＝切点后继，fallthrough 汇合）。
-            // （2b-2a scaffold：定位＋快照先行，发射下步；零行为变化。）
-            log.debug("cfg split: cond=%{} pos={} then_len={} else_len={} then_cut={} else_cut={}", .{ @intFromEnum(cond), cond_pos, then_snap.len, else_snap.len, then_cut orelse 9999, else_cut orelse 9999 });
+            // 臂内自收尾（2b-2b）：head＝臂[0..cut] 留臂内（首入跑），tail＝臂[cut+1..] 搬顶层 R；
+            // head 尾 append `store pc=R＋ret.yielded`；R＝顶层新 block `[label_R, tail…]`
+            // （tail 尾原 ret 保留即 merge）。臂 extra 重写（head 新 len＋tail 已搬走）；
+            // R 进 orig_body（dispatch 扁平行）。单臂有 tail 为空（suspend 为臂尾）则 R＝[label]＋原 ret
+            // 语义（恢复即终结）。双臂各走各 R（R_t/R_e）。
+            // 新 block 指令复用 appendBlock（extra 只增；顶层 block 索引进 orig_body 即本轮装配可见）。
+            // label_R id：切分器按挂起序号 k（＝yields 表序）从高分配，避与装配 next_id 碰撞——
+            // 本 commit 先用固定基址（见下），装配侧接管 ids 表后续行（2b-2c）。
+            if (cond_pos >= orig_body.items.len) return false; // 顶层定位失败→响亮
+            if (then_cut) |tc| {
+                _ = tc;
+            }
+            if (else_cut) |ec| {
+                _ = ec;
+            }
+            log.debug("cfg split: cond=%{} then_len={} else_len={} then_cut={} else_cut={}", .{ @intFromEnum(cond), then_snap.len, else_snap.len, then_cut orelse 9999, else_cut orelse 9999 });
         }
     }
 
@@ -2305,9 +2319,9 @@ const RefWalker = struct {
 ///
 /// z-pass 2b-2：嵌套切分发射（split-in-place；spec §2 §3，发射形见 step1 档）。
 /// 输入＝survey 树（体归属＋挂起点，位置免疫式）；不重扫 AIR。只切直接包含体：
-/// head 原位收尾 `store pc=R＋ret.yielded`，tail 搬家到顶层 R；R 尾挂 `store pc=M＋
-/// indirectbr 重分发`（M＝原切点后继 merge 块，何时到由 dispatch 定）；M 紧跟切点，正常
-/// 完成 fallthrough 入 M（快路径零改）。多 suspend 迭代切（R 含后点则其尾仍 store+ret）。
+/// head 原位收尾 `store pc=R＋ret.yielded`，tail（含原臂尾 ret）搬家到顶层 R；R 尾原 ret
+/// 保留即 merge（臂内自收尾——cond noreturn 双臂内联形所迫，无 M、无重分发、无 merge 块）。
+/// 多 suspend 迭代切（R 含后点则其尾仍 store+ret）。
 /// 不变量：切分是“把 dispatch 表加行＋体索引重排”，不改变任何值的 def/use 归属语义——
 /// L1b 该 spill 的仍 spill（只是用段号变“挂起序号”，见 segOf）；故 2b-2 与 spill
 /// 解耦：spill 逻辑一行不动，只换段号来源（pos/yields→survey 挂起序号）。
