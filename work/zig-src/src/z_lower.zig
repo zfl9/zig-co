@@ -421,6 +421,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     var split_cond: Air.Inst.Index = undefined;
     var split_cut: u32 = 0; // 臂内切点（suspend 位置，位置值）。
     var split_bpos: usize = 0; // if-block 顶层位置（后缀起点 -1）。
+    var split_else: bool = false; // 挂起臂选择（false=then，true=else；发射期按槽读写）。
     var split_rid: u32 = 0; // R label id（发射期按 live next_id 推导填入）。
     var split_rret: ?Air.Inst.Index = null; // R ret-clone（装配 ret 臂识别用）。
     var split_rpos: usize = std.math.maxInt(usize); // R 区在 orig_body 中的起始位置（装配直收用；max＝禁用）。
@@ -437,15 +438,20 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         if (nested) {
             const cl_tags = sema.air_instructions.items(.tag);
             const cl_datas = sema.air_instructions.items(.data);
-            // (1) 单挂起＋单 cond 直属 then 臂（他形→TODO）；另禁顶层＋嵌套混合挂起
-            // （R id 与顶层 yield resume id 碰撞，见发射 rid 推导）。
+            // (1) 单挂起＋单 cond 直属 then/else 臂（双臂 Slice D，他槽泛化；他形→TODO）；
+            // 另禁顶层＋嵌套混合挂起（R id 与顶层 yield resume id 碰撞，见发射 rid 推导）。
             if (survey.yields.items.len != 1) return splitTodo(null, "multi-suspend");
             for (orig_body.items) |inst| {
                 if (cl_tags[@intFromEnum(inst)] == .z_yield) return splitTodo(null, "mixed-suspend");
             }
             const y0 = survey.yields.items[0];
             const yb = survey.bodies.items[y0.body];
-            if (yb.slot != .then_body) return splitTodo(yb.owner, "non-then-arm");
+            // Slice C：then/else 任一单臂（双臂→TODO Slice D；他槽→TODO 泛化）。
+            const is_else = switch (yb.slot) {
+                .then_body => false,
+                .else_body => true,
+                else => return splitTodo(yb.owner, "non-if-arm"),
+            };
             const cond = yb.owner orelse return splitTodo(null, "ownerless-arm");
             if (cl_tags[@intFromEnum(cond)] != .cond_br) return splitTodo(cond, "owner-not-cond");
             // (2) 体外 compositor 标记共存→TODO（1b territory；本探针 call=0）。
@@ -467,12 +473,11 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             const tmp_air: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
             const cpay = cl_datas[@intFromEnum(cond)].pl_op.payload;
             const cex = tmp_air.extraData(Air.CondBr, cpay);
-            const arm: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cex.end..][0..cex.data.then_body_len]);
-            // else 臂须无挂起（本刀 then-only；双臂→TODO）。
-            for (survey.yields.items) |y| {
-                const b = survey.bodies.items[y.body];
-                if (b.owner == cond and b.slot == .else_body) return splitTodo(cond, "else-arm");
-            }
+            const arm: []const Air.Inst.Index = if (is_else)
+                @ptrCast(sema.air_extra.items[cex.end + cex.data.then_body_len ..][0..cex.data.else_body_len])
+            else
+                @ptrCast(sema.air_extra.items[cex.end..][0..cex.data.then_body_len]);
+            // 对侧臂须无挂起（单臂前提；yields.len==1 已保证，双臂在 Slice D 接）。
             // (4) 切点本体须为 z_yield（z_call 挂起→1b）。
             if (y0.pos >= arm.len) return splitTodo(cond, "cut-oob");
             if (cl_tags[@intFromEnum(arm[y0.pos])] != .z_yield) return splitTodo(cond, "non-yield-susp");
@@ -591,7 +596,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             split_cond = cond;
             split_cut = y0.pos;
             split_bpos = bpos;
-            log.debug("cfg split: SIMPLE cond=%{} cblock=%{} cut={} taillen={} suffixlen={} demand={}", .{ @intFromEnum(cond), @intFromEnum(cblock), y0.pos, tail.len, suffix.len, split_demand.items.len });
+            split_else = is_else;
+            log.debug("cfg split: SIMPLE cond=%{} cblock=%{} cut={} taillen={} suffixlen={} demand={} else={}", .{ @intFromEnum(cond), @intFromEnum(cblock), y0.pos, tail.len, suffix.len, split_demand.items.len, is_else });
         }
     }
     // 1a-2a：体内位置＋suspend 点表（直线体执行序＝文本序；segOf／窄门共享唯一源）。
@@ -936,10 +942,13 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         const em_pay = sema.air_instructions.items(.data)[@intFromEnum(split_cond)].pl_op.payload;
         const em_air: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
         const em_cex = em_air.extraData(Air.CondBr, em_pay);
-        const em_arm = try gpa.dupe(Air.Inst.Index, @ptrCast(sema.air_extra.items[em_cex.end..][0..em_cex.data.then_body_len]));
-        defer gpa.free(em_arm);
+        const em_then = try gpa.dupe(Air.Inst.Index, @ptrCast(sema.air_extra.items[em_cex.end..][0..em_cex.data.then_body_len]));
+        defer gpa.free(em_then);
         const em_else = try gpa.dupe(Air.Inst.Index, @ptrCast(sema.air_extra.items[em_cex.end + em_cex.data.then_body_len ..][0..em_cex.data.else_body_len]));
         defer gpa.free(em_else);
+        // 挂起臂（em_arm）与对侧臂（em_other）：按 split_else 选槽读写。
+        const em_arm = if (split_else) em_else else em_then;
+        const em_other = if (split_else) em_then else em_else;
         std.debug.assert(split_cut < em_arm.len);
         std.debug.assert(sema.air_instructions.items(.tag)[@intFromEnum(em_arm[split_cut])] == .z_yield);
         // head 合成：arm[0..cut] ＋ [label_R 取址/sub/trunc/store/ret.yielded]（与顶层 yield 臂同构）。
@@ -955,11 +964,21 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         } } });
         const em_yret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = yielded_ref } });
         {
-            const new_pay = try sema.addExtra(Air.CondBr{ .then_body_len = split_cut + 5, .else_body_len = @intCast(em_else.len), .branch_hints = em_cex.data.branch_hints });
-            try sema.air_extra.ensureUnusedCapacity(gpa, @as(usize, split_cut) + 5 + em_else.len);
-            sema.air_extra.appendSliceAssumeCapacity(@ptrCast(em_arm[0..split_cut]));
+            // 按槽重写：挂起臂截短＋收尾 5 件，对侧臂原样（extra 内先 then 后 else 定序）。
+            const new_then_len: u32 = if (split_else) @intCast(em_then.len) else split_cut + 5;
+            const new_else_len: u32 = if (split_else) split_cut + 5 else @intCast(em_else.len);
+            const new_pay = try sema.addExtra(Air.CondBr{ .then_body_len = new_then_len, .else_body_len = new_else_len, .branch_hints = em_cex.data.branch_hints });
+            try sema.air_extra.ensureUnusedCapacity(gpa, em_then.len + 5 + em_else.len);
+            if (split_else) {
+                sema.air_extra.appendSliceAssumeCapacity(@ptrCast(em_other));
+                sema.air_extra.appendSliceAssumeCapacity(@ptrCast(em_arm[0..split_cut]));
+            } else {
+                sema.air_extra.appendSliceAssumeCapacity(@ptrCast(em_arm[0..split_cut]));
+            }
             sema.air_extra.appendSliceAssumeCapacity(@ptrCast(&.{ em_resume, em_off, em_off32, em_store, em_yret }));
-            sema.air_extra.appendSliceAssumeCapacity(@ptrCast(em_else));
+            if (!split_else) {
+                sema.air_extra.appendSliceAssumeCapacity(@ptrCast(em_other));
+            }
             sema.air_instructions.items(.data)[@intFromEnum(split_cond)].pl_op.payload = new_pay;
         }
         // 后缀深 clone（orig 件留 else 路直通；clone 件归 R；操作数按 map 重定向集内边）。
