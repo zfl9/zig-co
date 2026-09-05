@@ -1,0 +1,40 @@
+// 边界普查 bnd-early-ret：suspend 点之前的早退 return。
+// 期望（flatten 现状）：REJECT（cond_br 进 deny-list，整函数 TODO）。
+// 目标（keep-body）：PASS，RUN=0（c=false→999；c=true→leaf 后 g==1，顺测两路）。
+const std = @import("std");
+pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
+var g: u32 = 0;
+
+z_fn leaf(v: u32) void {
+    g += v;
+    _ = @yield();
+}
+z_fn comp(c: bool) u32 {
+    if (!c) return 999;
+    z_call leaf(1);
+    return g;
+}
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    g = 0;
+    const t1 = try @spawn(alloc, comp, .{false});
+    switch (t1.state) {
+        .done => |v| {
+            if (v != 999) return error.BadEarly;
+        },
+        else => return error.NotDoneEarly,
+    }
+    const t2 = try @spawn(alloc, comp, .{true});
+    switch (t2.state) {
+        .yielded => {},
+        else => return error.NotYielded,
+    }
+    @resume(t2, .{});
+    switch (t2.state) {
+        .done => |v| {
+            if (v != 1) return error.BadRes;
+        },
+        else => return error.NotDone,
+    }
+}
