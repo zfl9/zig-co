@@ -241,3 +241,16 @@ main spawn comp → comp drive leaf（无参）→ leaf yield → main resume(t,
   `.ty` 字段名与 ty_pl.ty 异构，合成时注意变体。
 - 探针：zresunify-cross-seg-result（r=7 跨 1 z_call，2118）；43 探针
   33 PASS+10 REJECT 零回归（含 zcall-nv-child/mid 全过，走栈 local 路径）。
+
+## 切片 3：z_call 实参引用跨段 def → frame spill（2026-09-05 晚）
+
+- gate 放宽：旧 `s != zk → 拒` → s==zk 紧前段同窗口（T7b-2 现状）；
+  s<zk 跨挂起 → 登记 spill（标量门同切片 1，去重 contains，不进 seg_loads——
+  load 在 seg() 内 argRefs 合成）；s>zk 先用后定 → 拒。
+- 合成：argRefs 首查 spill（map 之前）→ 帧槽 struct_field_ptr＋load 作实参；
+  setup store 照常用该值进子帧。登记点在 frame 构建前 → 槽自动分配＋def 段
+  自动 store，零新增 plumbing。
+- 正确性：无条件帧 load 全链正确——首驱链读新鲜 store；resume_i 链读前驱
+  持久值或本链重 store（def 段在链上时）。
+- 探针 argspill-cross-seg-arg（a=5 跨 z_call(0) 作 leafB 实参，1021）；
+  44 探针 34 PASS+10 REJECT 零回归。

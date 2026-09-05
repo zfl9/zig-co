@@ -788,6 +788,9 @@ const CompCtx = struct {
     ///   （首驱已 store 的值，类型匹配；resume 时 callee 用帧内存值，传值仅形式）。
     /// ②指外部（param load/全局/常量）：原样。cur_map 查不到且非紧前段 def 的
     ///   ref 不存在（gate 已限：实参段号只许 == i 或不在任何段）。
+    /// ③跨段 spill 实参（切片 3：def 段 s<k，值帧持久）：无条件帧槽 load——
+    ///   首驱链（已执行 def 段）读新鲜 store 值；resume_i 链（前驱 store 或本链
+    ///   先执行 def 段重 store）读持久值。setup store 照常用该值进子帧。
     fn argRefs(c: *CompCtx, z: CompZCall, bcp: Air.Inst.Ref, body: *std.ArrayListUnmanaged(Air.Inst.Index)) Zcu.SemaError!std.ArrayListUnmanaged(Air.Inst.Ref) {
         const gpa = c.pt.zcu.gpa;
         var out: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
@@ -798,6 +801,22 @@ const CompCtx = struct {
                 try out.append(gpa, u);
                 continue;
             };
+            // 切片 3：跨段 spill 实参 → 帧槽 load（全链正确，见上）。
+            if (c.spill_slot_of.get(oi)) |field| {
+                const T = c.spill_ty_of.get(oi) orelse return error.OutOfMemory;
+                const t_ptr_ref = Air.internedToRef((try c.pt.singleMutPtrType(T)).toIntern());
+                const fp = try c.lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                    .ty = t_ptr_ref,
+                    .payload = try c.sema.addExtra(Air.StructField{ .struct_operand = c.casted.toRef(), .field_index = field }),
+                } } });
+                try body.append(gpa, fp);
+                const ld = try c.lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
+                    .ty = Air.internedToRef(T.toIntern()), .operand = fp.toRef(),
+                } } });
+                try body.append(gpa, ld);
+                try out.append(gpa, ld.toRef());
+                continue;
+            }
             if (map.get(oi)) |ni| {
                 try out.append(gpa, ni.toRef());
                 continue;
@@ -1510,16 +1529,26 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         var users_owned: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
         errdefer users_owned.deinit(gpa);
         try users_owned.appendSlice(gpa, ic_args[0 .. nargs - @as(usize, z_hidden_param_count)]);
-        // zcs 实参跨段检测（T7a 全拒 → T7b-2 紧前段同窗口放行）：实参指向段
-        // def 只许是紧前段（段号 == zk，def 与 z_call 之间无其他 z_call，同窗口
-        // 不需 spill——用户裁定）。其他段 def（跨 ≥1 z_call）→ 需 locals spill，拒。
-        // 合成期：setup 链（do_setup=true）紧前段 clone 已建（链序保证）→ cur_map
-        // remap；重调链（do_setup=false）不 clone 紧前段 → argRefs 子帧槽 load 回传。
+        // zcs 实参跨段检测（T7a 全拒 → T7b-2 紧前段同窗口 → 切片 3 跨段 spill）：
+        // s==zk＝紧前段同窗口（cur_map remap／子帧回传）；s<zk＝跨挂起 →
+        // 登记 spill（frame 槽持久，argRefs 无条件帧 load，全链正确）；s>zk＝
+        // 先用后定 → 拒。登记点在 frame 构建前，槽自动分配＋def 段自动 store。
         {
             for (users_owned.items) |u| {
                 if (u.toIndexAllowNone()) |oi| {
                     if (seg_of.get(oi)) |s| {
-                        if (s != zk) return false;
+                        if (s > zk) return false;
+                        if (s < zk and !spill_ty_of.contains(oi)) {
+                            const tmp_air: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+                            const T = tmp_air.typeOfIndex(oi, ip);
+                            if (T.toIntern() == .void_type or T.toIntern() == .noreturn_type) return false;
+                            switch (T.zigTypeTag(zcu)) {
+                                .int, .float, .comptime_int, .comptime_float, .bool, .@"enum", .error_set => {},
+                                else => return false,
+                            }
+                            try spill_ty_of.put(gpa, oi, T);
+                            try spill_defs.append(gpa, oi);
+                        }
                     }
                 }
             }
