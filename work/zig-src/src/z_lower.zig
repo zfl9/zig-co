@@ -2305,8 +2305,12 @@ fn driveActorInner(pt: Zcu.PerThread, sema: *Sema, d: *const DriveDecode) Zcu.Se
     var exp: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     // drive 门卫（spec §4/§6.1 配对不变量，fail-fast）：resume 只许 .yielded 态；
     // cancel 只许 .yielded 态（已置位跳过分支在外层，见 expandCancelOne）。
-    // 其余（.running/.resuming/.done/.canceled）→ unreachable。合法路径零成本
-    // （单 tag 比较；Debug 安全模式 panic，ReleaseFast LLVM 剪枝）。
+    // 其余（.running/.resuming/.done/.canceled）→ safety panic（.reached_unreachable）。
+    // 合成 safetyPanic call 而非裸 .unreach：裸 .unreach 在 LLVM 层只是
+    // `unreachable` 指令（llvm.zig airUnreach），无 panic 调用——LLVM 见
+    // `call panic; unreachable` 才保留 panic 路径，纯 unreach 块可被当作
+    // 不可达剪枝（门卫探针 PASS 反证：终态重 drive 落入纯 unreach 块被静默跳过）。
+    // Sema.zirUnreachable 同款：wantSafety 时 safetyPanic(.reached_unreachable)。
     // t 是 *Task：state_p 经 field 2 直取（drive 侧 Task 型已知，无需边表）。
     log.debug("drive guard synth (t=*Task, field 2)", .{});
     const g_state_p = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
@@ -2329,11 +2333,32 @@ fn driveActorInner(pt: Zcu.PerThread, sema: *Sema, d: *const DriveDecode) Zcu.Se
     const g_ob = try lw.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
         .ty = .void_type, .payload = 0,
     } } });
+    // 坏臂：safety panic call（reached_unreachable）＋unreach 封尾——
+    // Sema.zirUnreachable 同款（wantSafety 时 safetyPanic；llvm.zig airUnreach
+    // 证实裸 .unreach 只是 `unreachable` 指令，无 panic 调用，LLVM 可剪枝）。
+    // panic_fn 取 builtin（ensureMemoizedStateUpToDate 由 pass 层直调，
+    // 等价 Sema.getPanicIdFunc 内半；declareDependency 非增量下 no-op 故略）；
+    // .call 手工合成（0 实参，actor 重调同款 appendInstIndex 直写，无需 Block）。
+    const g_panic: ?Air.Inst.Index = blk: {
+        if (!zcu.backendSupportsFeature(.panic_fn)) break :blk null;
+        try pt.ensureMemoizedStateUpToDate(.panic);
+        const panic_fn_idx = zcu.builtin_decl_values.get(.@"panic.reachedUnreachable");
+        if (panic_fn_idx == .none) break :blk null;
+        switch (sema.owner.unwrap()) {
+            .func => |owner_func| ip.funcSetHasErrorTrace(owner_func, true),
+            else => {},
+        }
+        try zcu.ensureFuncBodyAnalysisQueued(ip.unwrapCoercedFunc(panic_fn_idx));
+        const call_pay = try sema.addExtra(Air.Call{ .args_len = 0 });
+        break :blk try lw.appendInstIndex(.{ .tag = .call, .data = .{ .pl_op = .{
+            .operand = Air.internedToRef(panic_fn_idx), .payload = call_pay,
+        } } });
+    };
     const g_bad = try lw.appendInstIndex(.{ .tag = .unreach, .data = .{ .no_op = {} } });
     const g_join = try lw.appendInstIndex(.{ .tag = .br, .data = .{ .br = .{
         .block_inst = g_ob, .operand = .void_value,
     } } });
-    const g_cond = try lw.appendCondBr(g_cmp.toRef(), &.{g_join}, &.{g_bad});
+    const g_cond = if (g_panic) |pc| try lw.appendCondBr(g_cmp.toRef(), &.{g_join}, &.{ pc, g_bad }) else try lw.appendCondBr(g_cmp.toRef(), &.{g_join}, &.{g_bad});
     {
         const g_pay = try sema.addExtra(Air.Block{ .body_len = 1 });
         try sema.air_extra.ensureUnusedCapacity(gpa, 1);

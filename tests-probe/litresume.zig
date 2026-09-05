@@ -11,6 +11,7 @@ pub const ztask_meta = struct {
 
 z_fn leaf() void {
     _ = @yield();
+    _ = @yield();
 }
 
 z_fn comp() void {
@@ -21,8 +22,8 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const t = try @spawn(gpa.allocator(), comp, .{});
     @resume(t, .{ .fd = 41 });
-    // 门卫（drive 入口要求 state==.yielded）：首 resume 跑完 leaf（单 yield
-    // 即 done，实证以 state 为准而非猜测）；done 后 @cancel 的内嵌 resume
-    // 恒非法 drive → Debug panic。不断言中间态，RUN=0 即门卫放行合法 drive。
+    // 门卫（drive 入口要求 state==.yielded）：leaf 双 yield——spawn 停 yield1，
+    // 首 resume 跑 seg1 停 yield2（仍 yielded），@cancel 内嵌 drive 合法，
+    // 跑 seg2 至 done＋canceling → .canceled（l2c-cancel-min 同款双 yield 结构）。
     @cancel(t, .{ .fd = 0 });
 }
