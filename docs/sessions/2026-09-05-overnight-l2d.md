@@ -130,3 +130,16 @@ main spawn comp → comp drive leaf（无参）→ leaf yield → main resume(t,
      string"）——build 失败却以为成功（tail -1 只看末行），教训：build 必 tail -n 4。
 - 零回归：31 用例 21 PASS＋10 REJECT。探针 t7-mid-code（pre/mid/tail 全局副作用
   时序 + 段内 def-use）。
+
+## T7b-1：段间普通 call（extra 深拷，2026-09-05 上午）
+
+- **放行**：.call/.call_always_tail/.call_never_tail/.call_never_inline（拒
+  call_noreturn 发散）；callee 须静态 resolve 函数常量（段收集 gate 即查，
+  resolveValue→.func；z_fn 普通调用已被 Sema 拒不重查）。返回值段内 use 或死值
+  均合法（clone 后同段 remap；跨段 use 由 segRefCrosses 拒）。
+- **克隆**：appendSegClone 第一遍遇 call 深拷 Call extra（addExtra(Call) 新副本
+  ＋ensureUnusedCapacity(n)＋appendSlice 原 args），payload 换新；第二遍
+  remapDataRefs 加 call 分支（operand＋extra args 就地改写）。segRefCrosses 同款
+  分支（operand＋args 逐查 seg_of）。
+- 零回归：32 用例 22 PASS＋10 REJECT。探针 t7b-plaincall-seg（带参返回值＋void
+  死值 call，pre/mid/tail 三段数值推演全对）。

@@ -853,10 +853,11 @@ const CompCtx = struct {
     }
 };
 
-/// 段代码按链克隆（T7a：data 内联段；含段内 def-use remap）。
-/// 每链独立 new index（同 index 进多 body = 单归属双杀）。两遍：先全 inst 浅拷
-/// （data 内联无 payload，原 inst 不进主 body），建 old→new；再逐副本 inst
-/// 改写 data 内 ref（若指向段内旧 inst → 换新 inst ref）。extra 无（体形门已限）。
+/// 段代码按链克隆（T7a：data 内联段；T7b：＋普通 call 带 extra 深拷）。
+/// 每链独立 new index（同 index 进多 body = 单归属双杀）。两遍：先浅拷建
+/// old→new（call 类同步深拷 Call extra：args_len＋args 表，payload 换新）；
+/// 再逐副本 inst 改写 data 内 ref＋extra 内 ref（若指向段内旧 inst → 换新）。
+/// 原 inst 及其 extra 残留原位不进主 body（无害）。
 fn appendSegClone(
     c: *CompCtx,
     si: u32,
@@ -872,11 +873,22 @@ fn appendSegClone(
     defer map.deinit(gpa);
     const first: usize = body.items.len;
     for (seg) |ti| {
-        const ni = try c.lw.appendInstIndex(.{ .tag = tags[@intFromEnum(ti)], .data = datas[@intFromEnum(ti)] });
+        const tag = tags[@intFromEnum(ti)];
+        var d = datas[@intFromEnum(ti)];
+        if (isCallTag(tag)) {
+            // 深拷 Call extra（args_len＋args 表），payload 换新副本。
+            const old_pay = d.pl_op.payload;
+            const n: usize = @intCast(sema.air_extra.items[old_pay]);
+            const new_pay = try sema.addExtra(Air.Call{ .args_len = @intCast(n) });
+            try sema.air_extra.ensureUnusedCapacity(gpa, n);
+            sema.air_extra.appendSliceAssumeCapacity(sema.air_extra.items[old_pay + 1 ..][0..n]);
+            d.pl_op.payload = new_pay;
+        }
+        const ni = try c.lw.appendInstIndex(.{ .tag = tag, .data = d });
         try body.append(gpa, ni);
         try map.put(gpa, ti, ni);
     }
-    // 改写副本 data 内 ref：指向段内旧 inst → 新 inst。
+    // 改写副本 data/extra 内 ref：指向段内旧 inst → 新 inst。
     var k: usize = first;
     for (seg) |_| {
         const ni = body.items[k];
@@ -925,6 +937,15 @@ fn remapDataRefs(sema: *Sema, idx: Air.Inst.Index, map: *const std.AutoHashMapUn
         .sqrt, .sin, .cos, .tan, .exp, .exp2, .log, .log2, .log10, .floor, .ceil,
         .round, .trunc_float, .neg, .neg_optimized, .cmp_lt_errors_len,
         => slot(&d.un_op, map),
+        // call 系：operand（callee ref）＋Call extra 内 args 表。
+        // （clone 时 extra 已深拷新副本，payload 指向新 extra；就地改写 refs。）
+        .call, .call_always_tail, .call_never_tail, .call_never_inline => {
+            slot(&d.pl_op.operand, map);
+            const pay = d.pl_op.payload;
+            const n: usize = @intCast(sema.air_extra.items[pay]);
+            const args: []Air.Inst.Ref = @ptrCast(sema.air_extra.items[pay + 1 ..][0..n]);
+            for (args) |*a| slot(a, map);
+        },
         else => return,
     }
     datas[@intFromEnum(idx)] = d;
@@ -965,11 +986,23 @@ fn isDataInline(tag: Air.Inst.Tag) bool {
         .sqrt, .sin, .cos, .tan, .exp, .exp2, .log, .log2, .log10, .floor, .ceil,
         .round, .trunc_float, .neg, .neg_optimized, .cmp_lt_errors_len,
         => true,
+        // call 系（带 extra：args 表）。普通调用在段内直线执行；callee 必须
+        // 静态可 resolve（函数常量）；返回值段内 use 或死值均合法（clone 后
+        // 同段 remap）。z_fn 的普通调用已被 Sema 拒（plaincall 探针），不重查。
+        .call, .call_always_tail, .call_never_tail, .call_never_inline => true,
         // no_op 无 ref 组（无 payload 无 ref，克隆安全；含全局地址物化 runtime_nav_ptr）。
         // 拒控制流/终止（trap/breakpoint/unreach/ret 系）与 alloc（跨挂起栈失效）。
         .ret_addr, .frame_addr, .err_return_trace, .c_va_start, .runtime_nav_ptr,
         .save_err_return_trace_index,
         => true,
+        else => false,
+    };
+}
+
+/// call 系 tag（带 Call extra：args_len＋args 表；clone 需深拷 extra）。
+fn isCallTag(tag: Air.Inst.Tag) bool {
+    return switch (tag) {
+        .call, .call_always_tail, .call_never_tail, .call_never_inline => true,
         else => false,
     };
 }
@@ -1022,6 +1055,17 @@ fn segRefCrosses(
         .sqrt, .sin, .cos, .tan, .exp, .exp2, .log, .log2, .log10, .floor, .ceil,
         .round, .trunc_float, .neg, .neg_optimized, .cmp_lt_errors_len,
         => return chk(d.un_op, own_seg, seg_of),
+        // call 系：operand（callee ref）＋Call extra 内 args 表。
+        .call, .call_always_tail, .call_never_tail, .call_never_inline => {
+            if (chk(d.pl_op.operand, own_seg, seg_of)) return true;
+            const pay = d.pl_op.payload;
+            const n: usize = @intCast(sema.air_extra.items[pay]);
+            const args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[pay + 1 ..][0..n]);
+            for (args) |a| {
+                if (chk(a, own_seg, seg_of)) return true;
+            }
+            return false;
+        },
         else => return false,
     }
 }
@@ -1116,6 +1160,13 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
                 },
                 else => {
                     if (!isDataInline(tags[@intFromEnum(inst)])) return false;
+                    // call 系：callee 必须静态可 resolve（函数常量，非段 def/指针变量）。
+                    // （z_fn 普通调用已被 Sema 拒；此处防 fn ptr/间接调用混入。）
+                    if (isCallTag(tags[@intFromEnum(inst)])) {
+                        const callee_ref = datas[@intFromEnum(inst)].pl_op.operand;
+                        const callee_val = (sema.resolveValue(callee_ref) catch return false) orelse return false;
+                        if (ip.indexToKey(callee_val.toIntern()) != .func) return false;
+                    }
                     try cur.append(gpa, inst);
                 },
             }

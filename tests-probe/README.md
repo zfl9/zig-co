@@ -53,6 +53,7 @@ run-all 的 keyword filter 子集验证即可，勿跑全量矩阵；全量双�
 - t3c2-comp-nested（outer→inner→leaf 嵌套链，三次 resume 全链升降）
 - t3c-comp-nested（嵌套＋段尾代码 g=5/6：尾代码按链复制，终局执行一次）
 - t7-mid-code（段间代码：双 z_call 间 pre/mid/tail 全局副作用＋段内 def-use，多 resume 不重跑）
+- t7b-plaincall-seg（段间普通 call：带参返回值＋void call 死值；Call extra 深拷＋remap）
 ### 通过 Sema（待 pass 展开）
 - taskanno（@Task 注解/switch 全分支；无 spawn 驱动）
 ### 拒绝（消息即断言）
