@@ -56,10 +56,10 @@ if [ -z "${ZIG_CO_Z:-}" ] && [ "${ZIG_CO_ALLOW_STALE:-}" != "1" ] && [ -x "$Z_BA
 fi
 Z="${ZIG_CO_Z:-$Z_BASE}"
 
-# ── 缓存隔离（与 run-all.sh 同体系）──
+# ── 缓存隔离（与 run-all.sh 同体系；2026-09-06 sha256 戳，见 run-probe.sh）──
 TEST_CACHE="$PROJ_ROOT/.zig-cache"
 TEST_GCACHE="$PROJ_ROOT/.zig-global-cache"
-z_stamp="${Z}-$(stat -c '%Y:%s' "$Z" 2>/dev/null || echo unknown)"
+z_stamp="${Z}-$(sha256sum "$Z" 2>/dev/null | cut -d' ' -f1 || echo unknown)"
 stamp_file="$TEST_GCACHE/.stamp"
 old_stamp=$(cat "$stamp_file" 2>/dev/null || echo none)
 if [ "$old_stamp" != "$z_stamp" ]; then
@@ -68,6 +68,8 @@ if [ "$old_stamp" != "$z_stamp" ]; then
 fi
 mkdir -p "$TEST_CACHE" "$TEST_GCACHE"
 printf '%s' "$z_stamp" > "$stamp_file"
+# shellcheck disable=SC2206
+ZFLAGS=(${ZIG_CO_ZFLAGS:-})
 CACHE_ARGS=(--cache-dir "$TEST_CACHE" --global-cache-dir "$TEST_GCACHE")
 
 export TMPDIR="$PROJ_ROOT/work/tmp"
@@ -96,7 +98,7 @@ collect_cases() {
 run_one() {
     local name="$1" f="$2" cl rl cc
     cl="$RUN_DIR/x_${name}.c.log"; rl="$RUN_DIR/x_${name}.r.log"
-    if timeout "$CC_T" $Z build-exe "$f" "${CACHE_ARGS[@]}" -femit-bin="$RUN_DIR/x_$name" >"$cl" 2>&1; then
+    if timeout "$CC_T" $Z build-exe "$f" "${CACHE_ARGS[@]}" "${ZFLAGS[@]}" -femit-bin="$RUN_DIR/x_$name" >"$cl" 2>&1; then
         if timeout "$RUN_T" "$RUN_DIR/x_$name" >"$rl" 2>&1; then
             echo "PASS $name"
         else

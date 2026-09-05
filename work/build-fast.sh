@@ -96,6 +96,22 @@ fi
 # 两次实测：install 阶段 FileNotFound）。整体清空是唯一一致的安全删除单元。
 # 成本：全量重建实测 5m48s——阈值默认 4G（约 10 次全量构建体量），
 # 日常迭代几乎不触发；应急可用 ZIG_CO_CACHE_KEEP=1 跳过。
+# ── ast 前置检查（2026-09-06）：git worktree 脏 .zig 先 ast-check，不过即停，
+# 省一次无效 build（增量 ~2-5m）。stage3 二进制缺失（首次构建）则跳过。
+# ZIG_CO_NO_AST=1 可显式跳过。注意：ast-check 是纯源码检查（无类型检查），
+# 只能拦语法/结构低级错——类型错仍靠 build 本体暴露；且 upstream Zig 的
+# ast-check 不接受 --cache-dir 等 codegen flags（源码级诊断直接调 ./zig）。
+AST_ZIG="$PROJ_ROOT/work/zig-src/build/stage3/bin/zig"
+if [ -x "$AST_ZIG" ] && [ "${ZIG_CO_NO_AST:-}" != "1" ]; then
+    mapfile -t DIRTY_ZIG < <(git -C "$PROJ_ROOT" status --porcelain=v1 --untracked-files=all 2>/dev/null | awk '{print $2}' | grep -E '^work/zig-src/(src|lib/std/zig)/.*\.zig$' || true)
+    if [ "${#DIRTY_ZIG[@]}" -gt 0 ]; then
+        echo "=== ast 前置检查：${#DIRTY_ZIG[@]} 个脏文件 ==="
+        for f in "${DIRTY_ZIG[@]}"; do
+            "$AST_ZIG" ast-check "$PROJ_ROOT/$f" || { echo "ast-check 失败：$f，停 build" >&2; exit 4; }
+        done
+        echo "=== ast-check 全过 ==="
+    fi
+fi
 CACHE_DIR=".zig-cache"
 CACHE_BUDGET_M="${ZIG_CO_CACHE_BUDGET_M:-4096}"
 if [ -d "$CACHE_DIR" ] && [ "${ZIG_CO_CACHE_KEEP:-}" != "1" ]; then

@@ -60,9 +60,11 @@ fi
 Z="${ZIG_CO_Z:-$Z_BASE}"
 
 # ── 缓存隔离（与 run-all.sh 同体系：版本戳守卫自动清空，绝不落 ~/.cache）──
+# 2026-09-06：戳从 mtime:size 加固为 sha256（同 content 不同 mtime 必命中；
+# 同 mtime 不同 content（如 git 操作/时钟回拨）必清空——mtime:size 有假命中漏清空）。
 TEST_CACHE="$PROJ_ROOT/.zig-cache"
 TEST_GCACHE="$PROJ_ROOT/.zig-global-cache"
-z_stamp="${Z}-$(stat -c '%Y:%s' "$Z" 2>/dev/null || echo unknown)"
+z_stamp="${Z}-$(sha256sum "$Z" 2>/dev/null | cut -d' ' -f1 || echo unknown)"
 stamp_file="$TEST_GCACHE/.stamp"
 old_stamp=$(cat "$stamp_file" 2>/dev/null || echo none)
 if [ "$old_stamp" != "$z_stamp" ]; then
@@ -71,6 +73,12 @@ if [ "$old_stamp" != "$z_stamp" ]; then
 fi
 mkdir -p "$TEST_CACHE" "$TEST_GCACHE"
 printf '%s' "$z_stamp" > "$stamp_file"
+# ZIG_CO_ZFLAGS：透传额外 zig 编译 flags（如 --verbose-llvm-ir），走同一
+# 缓存隔离/超时/日志体系。注意：--verbose-air/--debug-log 需
+# enable_debug_extensions，在 stage3（dev=llvm_only 瘦身）上静默无输出——
+# AIR 取证改走 ZIG_CO_ZFLAGS="--debug-log z_lower"（log.debug 恒可用）。
+# shellcheck disable=SC2206
+ZFLAGS=(${ZIG_CO_ZFLAGS:-})
 CACHE_ARGS=(--cache-dir "$TEST_CACHE" --global-cache-dir "$TEST_GCACHE")
 
 export TMPDIR="$PROJ_ROOT/work/tmp"
@@ -100,7 +108,7 @@ collect_cases() {
 run_one() {
     local name="$1" f="$2" cl rl cc
     cl="$RUN_DIR/x_${name}.c.log"; rl="$RUN_DIR/x_${name}.r.log"
-    if timeout "$CC_T" $Z build-exe "$f" "${CACHE_ARGS[@]}" -femit-bin="$RUN_DIR/x_$name" >"$cl" 2>&1; then
+    if timeout "$CC_T" $Z build-exe "$f" "${CACHE_ARGS[@]}" "${ZFLAGS[@]}" -femit-bin="$RUN_DIR/x_$name" >"$cl" 2>&1; then
         if timeout "$RUN_T" "$RUN_DIR/x_$name" >"$rl" 2>&1; then
             echo "PASS $name"
         else

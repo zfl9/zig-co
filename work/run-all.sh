@@ -82,7 +82,8 @@ Z="${ZIG_CO_Z:-$Z_BASE}"
 #    zig 也会自动把本地缓存放到 <锚点目录>/.zig-cache 实现兜底隔离。
 TEST_CACHE="$PROJ_ROOT/.zig-cache"
 TEST_GCACHE="$PROJ_ROOT/.zig-global-cache"
-z_stamp="${Z}-$(stat -c '%Y:%s' "$Z" 2>/dev/null || echo unknown)"
+# 2026-09-06：戳从 mtime:size 加固为 sha256（理由见 run-probe.sh）。
+z_stamp="${Z}-$(sha256sum "$Z" 2>/dev/null | cut -d' ' -f1 || echo unknown)"
 stamp_file="$TEST_GCACHE/.stamp"
 old_stamp=$(cat "$stamp_file" 2>/dev/null || echo none)
 if [ "$old_stamp" != "$z_stamp" ]; then
@@ -98,6 +99,8 @@ if [ "${gc_size:-0}" -gt "$ZIG_CO_TEST_GC_BUDGET_M" ]; then
     rm -rf "$TEST_GCACHE"; mkdir -p "$TEST_GCACHE"
     printf '%s' "$z_stamp" > "$stamp_file"
 fi
+# shellcheck disable=SC2206
+ZFLAGS=(${ZIG_CO_ZFLAGS:-})
 CACHE_ARGS=(--cache-dir "$TEST_CACHE" --global-cache-dir "$TEST_GCACHE")
 
 # 链接临时文件同样收敛进项目（理由同上）。
@@ -161,7 +164,7 @@ run_one() {
             case "$name" in
                 *cimport*) extra_args=(-lc) ;;
             esac
-            if timeout "$CC_T" $Z build-exe "$f" "${CACHE_ARGS[@]}" "${extra_args[@]}" -femit-bin="$RUN_DIR/t_$name" >"$cl" 2>&1; then
+            if timeout "$CC_T" $Z build-exe "$f" "${CACHE_ARGS[@]}" "${ZFLAGS[@]}" "${extra_args[@]}" -femit-bin="$RUN_DIR/t_$name" >"$cl" 2>&1; then
                 if timeout "$RUN_T" "$RUN_DIR/t_$name" >"$rl" 2>&1; then
                     echo "PASS $name"
                 else
@@ -184,7 +187,7 @@ run_one() {
             ;;
         tests-fail)
             cl="$RUN_DIR/tf_${name}.log"
-            if timeout "$CC_T" $Z build-exe "$f" "${CACHE_ARGS[@]}" -fno-emit-bin >"$cl" 2>&1; then
+            if timeout "$CC_T" $Z build-exe "$f" "${CACHE_ARGS[@]}" "${ZFLAGS[@]}" -fno-emit-bin >"$cl" 2>&1; then
                 echo "FAIL $name(expect-fail): 本应拒绝却编译成功"
             else
                 cc=$?

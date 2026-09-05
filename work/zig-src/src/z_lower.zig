@@ -11,7 +11,6 @@ const InternPool = @import("InternPool.zig");
 const Sema = @import("Sema.zig");
 const Type = @import("Type.zig");
 const Zcu = @import("Zcu.zig");
-const build_options = @import("build_options");
 
 const assert = std.debug.assert;
 const log = std.log.scoped(.z_lower);
@@ -84,17 +83,13 @@ pub fn lowerFnBody(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
 
     // L2a/L2c：plain fn 内顶层 spawn/resume/cancel 展开（z_fn 内的 spawn 留 L2d；
     // z_fn 内的 cancel（compositor 驱动子任务）留后刀）。
-    // resume 先行：解码依赖 spawn 链完整（marker/zcall/inner），spawn 展开 clobber 链上 tag；
-    // resume 合成只引用值/索引（append-only 稳定），spawn 后跑适配。
+    // drive 先行：解码依赖 spawn 链完整（marker/zcall/inner），spawn 展开把
+    // z_spawn→wrap payload、z_call→dbg 空操作，亲手销毁 drive 解码输入；
+    // drive 合成只 append 不 clobber（值/索引引用稳定），spawn 后跑适配。
+    // 终止性：两内循环每轮恒消费一个 marker（成功→tag 消失，失败→进 skipped），
+    // 单调递减必收敛，无需轮数上限。
     if (!is_z_fn and (rec.n_z_spawn > 0 or rec.n_z_resume > 0 or rec.n_z_cancel > 0)) {
         try expandDrive(pt, func_index, sema);
-        // z-tmp: dump pre-expansion AIR（debug 形态限定：zig2.c/bootstrap 无
-        // enable_debug_extensions，Air.write 顶有 comptime assert，无门必炸 bootstrap）。
-        if (build_options.enable_debug_extensions) {
-            const dbg_air: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
-            dbg_air.write(std.debug.lockStderrWriter(&.{}), pt, null);
-            std.debug.unlockStderrWriter();
-        }
         try expandSpawn(pt, func_index, sema);
     }
 
@@ -2192,6 +2187,8 @@ fn decodeDriveChain(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index, out:
     const t_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[m_pay]);
     const arg_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[m_pay + 1]);
     // t 须为同体 spawn 的 try 成功值（`const t = try @spawn(...)` 形状；其余留后刀）。
+    // 不变量：drive 先行时 spawn 链恒完整（marker/zcall/inner 未动），try 核对恒可达；
+    // z_resume/z_cancel 为 void（Sema 强制 t:*@Task()），恒不能作 t，无链式回溯需求。
     const t_idx = t_ref.toIndexAllowNone() orelse return false;
     if (tags[@intFromEnum(t_idx)] != .@"try") return false;
     const spawn_marker = datas[@intFromEnum(t_idx)].pl_op.operand.toIndexAllowNone() orelse return false;
@@ -2306,6 +2303,44 @@ fn driveActorInner(pt: Zcu.PerThread, sema: *Sema, d: *const DriveDecode) Zcu.Se
 
     var lw = LowerWriter{ .sema = sema };
     var exp: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    // drive 门卫（spec §4/§6.1 配对不变量，fail-fast）：resume 只许 .yielded 态；
+    // cancel 只许 .yielded 态（已置位跳过分支在外层，见 expandCancelOne）。
+    // 其余（.running/.resuming/.done/.canceled）→ unreachable。合法路径零成本
+    // （单 tag 比较；Debug 安全模式 panic，ReleaseFast LLVM 剪枝）。
+    // t 是 *Task：state_p 经 field 2 直取（drive 侧 Task 型已知，无需边表）。
+    log.debug("drive guard synth (t=*Task, field 2)", .{});
+    const g_state_p = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+        .ty = state_ptr_ref,
+        .payload = try sema.addExtra(Air.StructField{ .struct_operand = t_ref, .field_index = 2 }),
+    } } });
+    try exp.append(gpa, g_state_p);
+    const g_state_v = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
+        .ty = Air.internedToRef(StateU.toIntern()), .operand = g_state_p.toRef(),
+    } } });
+    try exp.append(gpa, g_state_v);
+    const g_tag = try lw.appendInstIndex(.{ .tag = .get_union_tag, .data = .{ .ty_op = .{
+        .ty = Air.internedToRef(tag_ty.toIntern()), .operand = g_state_v.toRef(),
+    } } });
+    try exp.append(gpa, g_tag);
+    const g_cmp = try lw.appendInstIndex(.{ .tag = .cmp_eq, .data = .{ .bin_op = .{
+        .lhs = g_tag.toRef(), .rhs = yielded_c,
+    } } });
+    try exp.append(gpa, g_cmp);
+    const g_ob = try lw.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
+        .ty = .void_type, .payload = 0,
+    } } });
+    const g_bad = try lw.appendInstIndex(.{ .tag = .unreach, .data = .{ .no_op = {} } });
+    const g_join = try lw.appendInstIndex(.{ .tag = .br, .data = .{ .br = .{
+        .block_inst = g_ob, .operand = .void_value,
+    } } });
+    const g_cond = try lw.appendCondBr(g_cmp.toRef(), &.{g_join}, &.{g_bad});
+    {
+        const g_pay = try sema.addExtra(Air.Block{ .body_len = 1 });
+        try sema.air_extra.ensureUnusedCapacity(gpa, 1);
+        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(&[_]Air.Inst.Index{g_cond}));
+        sema.air_instructions.items(.data)[@intFromEnum(g_ob)].ty_pl.payload = g_pay;
+    }
+    try exp.append(gpa, g_ob);
     // state 置 .resuming（瞬态；重调返回后按 ActorRet 改写 yielded/done）。
     const state_p_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
         .ty = state_ptr_ref,
