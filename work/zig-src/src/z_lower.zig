@@ -137,11 +137,30 @@ fn isSegTop(tag: Air.Inst.Tag) bool {
 fn segOf(tags: []const Air.Inst.Tag, pos_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, u32), yields: []const u32, inst: Air.Inst.Index) ?u32 {
     const p = pos_of.get(inst) orelse return null;
     if (isSegTop(tags[@intFromEnum(inst)])) return seg_top;
+    return segAt(yields, p);
+}
+
+/// z-pass Slice B+：段号核心（yields 升序；之前严格的挂起点计数）。
+fn segAt(yields: []const u32, p: u32) u32 {
     var seg: u32 = 0;
     for (yields) |yp| {
         if (yp < p) seg += 1 else break;
     }
     return seg;
+}
+
+/// z-pass Slice B+：嵌套位置投影（最外层顶层容器位置；直线体恒直中）。
+/// 顶层直查；嵌套经 body_of 上溯（容器与成员同 chunk，投影即 chunk 归属）。
+/// 归属缺失→null（fail-loud；调用方沿旧口径 TODO）。
+fn outerTopPos(survey: *const CfgSurvey, pos_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, u32), inst: Air.Inst.Index) ?u32 {
+    if (pos_of.get(inst)) |p| return p;
+    var cur = inst;
+    while (true) {
+        const b = survey.body_of.get(cur) orelse return null;
+        if (b == 0) break; // cur 已是顶层成员
+        cur = survey.bodies.items[b].owner orelse return null;
+    }
+    return pos_of.get(cur);
 }
 
 /// z-pass 2b-2b：分类 TODO 行（变异前响亮拒；返回 false 供调用方直接 return）。
@@ -218,7 +237,7 @@ fn splitRemapRef(map: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.I
 /// 等价性：本门 SKIP ⟹ 下游 L1b 对同一边必 SKIP（严格介于的 yield 蕴含 chunk 异块）；
 /// 本门放行＝不改变任何行为。故矩阵零变化；1a-2 解禁 (A) 并把跨挂起判定从文本序升级为
 /// 支配/CFG（值规则终态不动）。
-fn leafNarrowGate(pt: Zcu.PerThread, sema: *Sema, orig_body: []const Air.Inst.Index, pos_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, u32), yields: []const u32) Zcu.SemaError!bool {
+fn leafNarrowGate(pt: Zcu.PerThread, sema: *Sema, survey: *const CfgSurvey, orig_body: []const Air.Inst.Index, pos_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, u32), yields: []const u32) Zcu.SemaError!bool {
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
     const tags = sema.air_instructions.items(.tag);
@@ -228,7 +247,8 @@ fn leafNarrowGate(pt: Zcu.PerThread, sema: *Sema, orig_body: []const Air.Inst.In
     for (orig_body) |def| {
         const dtag = tags[@intFromEnum(def)];
         if (isSegTop(dtag)) continue;
-        const dp = pos_of.get(def).?;
+        // Slice B+：嵌套位置投影（旧口径缺键即 panic/TODO；投影后直线体数值恒等）。
+        const dp = outerTopPos(survey, pos_of, def) orelse return true;
         var i: u32 = 0;
         while (i < flat_len) : (i += 1) {
             const user: Air.Inst.Index = @enumFromInt(i);
@@ -236,7 +256,7 @@ fn leafNarrowGate(pt: Zcu.PerThread, sema: *Sema, orig_body: []const Air.Inst.In
             const r = try walker.visit(user, .{ .find = def });
             if (!r.ok) continue; // 未知形状不投票，下游兜底跳。
             if (!r.found) continue;
-            const up = pos_of.get(user) orelse return true;
+            const up = outerTopPos(survey, pos_of, user) orelse return true;
             if (isSegTop(tags[@intFromEnum(user)])) return true;
             // 跨挂起：存在严格介于 def/user 之间的 z_yield（蕴含 chunk 异块）。
             const lo = @min(dp, up);
@@ -587,7 +607,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     }
     // (C) 值窄门（终态前置）：判据见 leafNarrowGate（与 L1b 同构，差集∅）；
     // 1a-2 解禁 (A) 并把 (C) 跨挂起判定升级为支配/CFG（值规则不动），(B) 不动。
-    if (try leafNarrowGate(pt, sema, orig_body.items, &pos_of, yields.items)) return false;
+    if (try leafNarrowGate(pt, sema, &survey, orig_body.items, &pos_of, yields.items)) return false;
 
     // 类型准备。
     const u32_ty = Type.fromInterned(.u32_type);
@@ -632,7 +652,11 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 const r = try walker.visit(user, .{ .find = def });
                 if (!r.ok) return false; // 未知形状，保守跳过。
                 if (!r.found) continue;
-                const uc = segOf(lb_tags, &pos_of, yields.items, user) orelse return false;
+                // Slice B+：嵌套用户按容器投影分段（同 chunk 恒同段；缺失→旧口径 TODO）。
+                const uc = segOf(lb_tags, &pos_of, yields.items, user) orelse blk: {
+                    const op = outerTopPos(&survey, &pos_of, user) orelse return false;
+                    break :blk segAt(yields.items, op);
+                };
                 if (uc == dc) continue;
                 if (uc == seg_top) return false; // TOP 位用 chunk 值（透传无操作数，本不可达；防御）。
                 // L2c-yield：z_yield 值跨块（caller 已把 arg 存入 state.resuming payload）。
