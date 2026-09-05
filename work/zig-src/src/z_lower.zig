@@ -744,6 +744,7 @@ const CompCtx = struct {
     lw: *LowerWriter,
     nk: u32,
     n_users: u32,
+    segs: []const []const Air.Inst.Index,
     zcs: []const CompZCall,
     casted: Air.Inst.Index,
     task_alias: Air.Inst.Ref,
@@ -841,11 +842,189 @@ const CompCtx = struct {
     }
 
     /// 后链：本段＋后续段恒 setup（纯转发链；每段自理原生 if 分支）。
+    /// 段代码：seg(i)（z_call(i) 驱动）join 后插 segs[i+1]（z_call(i) 后代码段），
+    /// 再递归 chain(i+1)（下一 z_call 首驱）。segs[0]（pre0）不进本链（只首驱链有）。
     fn chain(c: *CompCtx, i: u32, do_setup: bool, body: *std.ArrayListUnmanaged(Air.Inst.Index)) Zcu.SemaError!void {
         try c.seg(i, do_setup, body);
-        if (i + 1 < c.nk) try c.chain(i + 1, true, body);
+        if (i + 1 < c.nk) {
+            try appendSegClone(c, i + 1, body);
+            try c.chain(i + 1, true, body);
+        }
     }
 };
+
+/// 段代码按链克隆（T7a：data 内联段；含段内 def-use remap）。
+/// 每链独立 new index（同 index 进多 body = 单归属双杀）。两遍：先全 inst 浅拷
+/// （data 内联无 payload，原 inst 不进主 body），建 old→new；再逐副本 inst
+/// 改写 data 内 ref（若指向段内旧 inst → 换新 inst ref）。extra 无（体形门已限）。
+fn appendSegClone(
+    c: *CompCtx,
+    si: u32,
+    body: *std.ArrayListUnmanaged(Air.Inst.Index),
+) Zcu.SemaError!void {
+    const gpa = c.pt.zcu.gpa;
+    const seg = c.segs[si];
+    if (seg.len == 0) return;
+    const sema = c.sema;
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    var map: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty;
+    defer map.deinit(gpa);
+    const first: usize = body.items.len;
+    for (seg) |ti| {
+        const ni = try c.lw.appendInstIndex(.{ .tag = tags[@intFromEnum(ti)], .data = datas[@intFromEnum(ti)] });
+        try body.append(gpa, ni);
+        try map.put(gpa, ti, ni);
+    }
+    // 改写副本 data 内 ref：指向段内旧 inst → 新 inst。
+    var k: usize = first;
+    for (seg) |_| {
+        const ni = body.items[k];
+        k += 1;
+        try remapDataRefs(sema, ni, &map);
+    }
+}
+
+/// 改写单个 inst 的 data 内 ref（un_op/bin_op/ty_op.operand），若指向 map 旧键→新值。
+/// T7a 体形门限 data 内联（无 extra），故只需处理三种 data 变体的 ref 槽。
+fn remapDataRefs(sema: *Sema, idx: Air.Inst.Index, map: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index)) Zcu.SemaError!void {
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    const tag = tags[@intFromEnum(idx)];
+    var d = datas[@intFromEnum(idx)];
+    const slot = struct {
+        fn f(r: *Air.Inst.Ref, map2: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index)) void {
+            const oi = r.toIndexAllowNone() orelse return;
+            if (map2.get(oi)) |ni| r.* = ni.toRef();
+        }
+    }.f;
+    switch (tag) {
+        // bin_op（双 ref 槽）。
+        .add, .add_optimized, .add_safe, .add_wrap, .add_sat, .sub, .sub_optimized,
+        .sub_safe, .sub_wrap, .sub_sat, .mul, .mul_optimized, .mul_safe, .mul_wrap,
+        .mul_sat, .div_float, .div_trunc, .div_floor, .div_exact, .rem, .mod,
+        .bit_and, .bit_or, .xor, .cmp_lt, .cmp_lte, .cmp_eq, .cmp_gte, .cmp_gt,
+        .cmp_neq, .bool_and, .bool_or, .store, .store_safe, .array_elem_val,
+        .slice_elem_val, .ptr_elem_val, .shl, .shl_exact, .shl_sat, .shr, .shr_exact,
+        .set_union_tag, .min, .max, .memcpy, .memmove, .memset, .memset_safe,
+        => {
+            slot(&d.bin_op.lhs, map);
+            slot(&d.bin_op.rhs, map);
+        },
+        // ty_op（单 ref 槽 operand）。
+        .not, .bitcast, .load, .intcast, .trunc, .optional_payload, .optional_payload_ptr,
+        .wrap_optional, .unwrap_errunion_payload, .unwrap_errunion_err,
+        .slice_ptr, .slice_len, .struct_field_ptr_index_0, .struct_field_ptr_index_1,
+        .struct_field_ptr_index_2, .struct_field_ptr_index_3, .array_to_slice,
+        .float_from_int, .splat, .int_from_float, .get_union_tag, .clz, .ctz,
+        .popcount, .byte_swap, .bit_reverse, .abs, .error_set_has_value, .addrspace_cast,
+        => slot(&d.ty_op.operand, map),
+        // un_op（单 ref 槽）。
+        .is_null, .is_non_null, .is_null_ptr, .is_non_null_ptr, .is_err, .is_non_err,
+        .is_err_ptr, .is_non_err_ptr, .is_named_enum_value, .tag_name, .error_name,
+        .sqrt, .sin, .cos, .tan, .exp, .exp2, .log, .log2, .log10, .floor, .ceil,
+        .round, .trunc_float, .neg, .neg_optimized, .cmp_lt_errors_len,
+        => slot(&d.un_op, map),
+        else => return,
+    }
+    datas[@intFromEnum(idx)] = d;
+}
+
+/// 段代码 tag 白名单：纯 data 内联（refs 全在 data 内，无 extra/payload）非控制流指令。
+/// 与 remapDataRefs 的 tag 集一致（能安全克隆＋remap）；控制流/带 payload/未知全拒
+/// （留后刀 T7b：普通 call 等需 extra 深拷）。
+fn isDataInline(tag: Air.Inst.Tag) bool {
+    return switch (tag) {
+        // bin_op 组。
+        .add, .add_optimized, .add_safe, .add_wrap, .add_sat, .sub, .sub_optimized,
+        .sub_safe, .sub_wrap, .sub_sat, .mul, .mul_optimized, .mul_safe, .mul_wrap,
+        .mul_sat, .div_float, .div_trunc, .div_floor, .div_exact, .rem, .mod,
+        .bit_and, .bit_or, .xor, .cmp_lt, .cmp_lte, .cmp_eq, .cmp_gte, .cmp_gt,
+        .cmp_neq, .bool_and, .bool_or, .store, .store_safe, .array_elem_val,
+        .slice_elem_val, .ptr_elem_val, .shl, .shl_exact, .shl_sat, .shr, .shr_exact,
+        .set_union_tag, .min, .max, .memcpy, .memmove, .memset, .memset_safe,
+        .cmp_lt_optimized, .cmp_lte_optimized, .cmp_eq_optimized, .cmp_gte_optimized,
+        .cmp_gt_optimized, .cmp_neq_optimized,
+        => true,
+        // ty_op 组。
+        .not, .bitcast, .load, .fptrunc, .fpext, .intcast, .intcast_safe, .trunc,
+        .optional_payload, .optional_payload_ptr, .optional_payload_ptr_set,
+        .errunion_payload_ptr_set, .wrap_optional, .unwrap_errunion_payload,
+        .unwrap_errunion_err, .unwrap_errunion_payload_ptr, .unwrap_errunion_err_ptr,
+        .wrap_errunion_payload, .wrap_errunion_err, .slice_ptr, .slice_len,
+        .ptr_slice_len_ptr, .ptr_slice_ptr_ptr, .struct_field_ptr_index_0,
+        .struct_field_ptr_index_1, .struct_field_ptr_index_2, .struct_field_ptr_index_3,
+        .array_to_slice, .float_from_int, .splat, .int_from_float,
+        .int_from_float_optimized, .int_from_float_safe, .int_from_float_optimized_safe,
+        .get_union_tag, .clz, .ctz, .popcount, .byte_swap, .bit_reverse, .abs,
+        .error_set_has_value, .addrspace_cast,
+        => true,
+        // un_op 组。
+        .is_null, .is_non_null, .is_null_ptr, .is_non_null_ptr, .is_err, .is_non_err,
+        .is_err_ptr, .is_non_err_ptr, .is_named_enum_value, .tag_name, .error_name,
+        .sqrt, .sin, .cos, .tan, .exp, .exp2, .log, .log2, .log10, .floor, .ceil,
+        .round, .trunc_float, .neg, .neg_optimized, .cmp_lt_errors_len,
+        => true,
+        // no_op 无 ref 组（无 payload 无 ref，克隆安全；含全局地址物化 runtime_nav_ptr）。
+        // 拒控制流/终止（trap/breakpoint/unreach/ret 系）与 alloc（跨挂起栈失效）。
+        .ret_addr, .frame_addr, .err_return_trace, .c_va_start, .runtime_nav_ptr,
+        .save_err_return_trace_index,
+        => true,
+        else => false,
+    };
+}
+
+/// 跨段引用检测：段内 inst 的 data refs 只许指向 ①本段 def（map remap）②主 body
+/// 透传 inst（arg/dbg 等）③interned 常量/全局（无 inst index）。指向其他段 def
+/// （= 跨 ≥1 个 z_call 存活）→ true（拒）。T7a 体形门限 data 内联，refs 只在 data。
+fn segRefCrosses(
+    sema: *Sema,
+    inst: Air.Inst.Index,
+    own_seg: u32,
+    seg_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, u32),
+) bool {
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    const tag = tags[@intFromEnum(inst)];
+    const d = datas[@intFromEnum(inst)];
+    const chk = struct {
+        fn f(r: Air.Inst.Ref, own: u32, so: *const std.AutoHashMapUnmanaged(Air.Inst.Index, u32)) bool {
+            const oi = r.toIndexAllowNone() orelse return false;
+            const s = so.get(oi) orelse std.math.maxInt(u32);
+            return s != own and s != std.math.maxInt(u32);
+        }
+    }.f;
+    switch (tag) {
+        .add, .add_optimized, .add_safe, .add_wrap, .add_sat, .sub, .sub_optimized,
+        .sub_safe, .sub_wrap, .sub_sat, .mul, .mul_optimized, .mul_safe, .mul_wrap,
+        .mul_sat, .div_float, .div_trunc, .div_floor, .div_exact, .rem, .mod,
+        .bit_and, .bit_or, .xor, .cmp_lt, .cmp_lte, .cmp_eq, .cmp_gte, .cmp_gt,
+        .cmp_neq, .bool_and, .bool_or, .store, .store_safe, .array_elem_val,
+        .slice_elem_val, .ptr_elem_val, .shl, .shl_exact, .shl_sat, .shr, .shr_exact,
+        .set_union_tag, .min, .max, .memcpy, .memmove, .memset, .memset_safe,
+        .cmp_lt_optimized, .cmp_lte_optimized, .cmp_eq_optimized, .cmp_gte_optimized,
+        .cmp_gt_optimized, .cmp_neq_optimized,
+        => return chk(d.bin_op.lhs, own_seg, seg_of) or chk(d.bin_op.rhs, own_seg, seg_of),
+        .not, .bitcast, .load, .fptrunc, .fpext, .intcast, .intcast_safe, .trunc,
+        .optional_payload, .optional_payload_ptr, .optional_payload_ptr_set,
+        .errunion_payload_ptr_set, .wrap_optional, .unwrap_errunion_payload,
+        .unwrap_errunion_err, .unwrap_errunion_payload_ptr, .unwrap_errunion_err_ptr,
+        .wrap_errunion_payload, .wrap_errunion_err, .slice_ptr, .slice_len,
+        .ptr_slice_len_ptr, .ptr_slice_ptr_ptr, .struct_field_ptr_index_0,
+        .struct_field_ptr_index_1, .struct_field_ptr_index_2, .struct_field_ptr_index_3,
+        .array_to_slice, .float_from_int, .splat, .int_from_float,
+        .int_from_float_optimized, .int_from_float_safe, .int_from_float_optimized_safe,
+        .get_union_tag, .clz, .ctz, .popcount, .byte_swap, .bit_reverse, .abs,
+        .error_set_has_value, .addrspace_cast,
+        => return chk(d.ty_op.operand, own_seg, seg_of),
+        .is_null, .is_non_null, .is_null_ptr, .is_non_null_ptr, .is_err, .is_non_err,
+        .is_err_ptr, .is_non_err_ptr, .is_named_enum_value, .tag_name, .error_name,
+        .sqrt, .sin, .cos, .tan, .exp, .exp2, .log, .log2, .log10, .floor, .ceil,
+        .round, .trunc_float, .neg, .neg_optimized, .cmp_lt_errors_len,
+        => return chk(d.un_op, own_seg, seg_of),
+        else => return false,
+    }
+}
 
 /// L2d-minimal：纯转发 compositor 展开。体形 = [3 隐藏 args, dbg 透传, z_call×K, ret]；
 /// comp R 与 callee R 恒 void；用户 params／普通代码／普通调用／多段留后增量。
@@ -903,40 +1082,64 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
     const frame_ref = frame_arg.toRef();
     const task_ref = task_arg.toRef();
 
-    // 体形门：仅 arg／dbg／z_call／ret；ret 唯一且居尾；z_call ≥ 1。
+    // 体形门：仅 arg／dbg／z_call／ret／data 内联普通指令；ret 唯一且居尾；z_call ≥ 1。
+    // 普通指令按段分组：seg_code[0]＝首 z_call 前；seg_code[i]＝z_call(i-1) 后到
+    // z_call(i) 前（i≥1）；seg_code[nk]＝尾（最后 z_call 后到 ret）。每段只收
+    // data 内联无 payload 指令（算术/load/store/比较/位运算/neg/not 等；
+    // 普通 call/struct_field_ptr/ty_pl/pl_op/控制流全拒，留后刀 T7b）。
+    // 实现：逐 inst 归段，遇 z_call 关前段开新段；循环毕关末段。
     var top_kept: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer top_kept.deinit(gpa);
     var zcalls: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer zcalls.deinit(gpa);
     var ret_count: u32 = 0;
-    // 尾代码：最后 z_call 之后、ret 之前的直连指令（无控制/无标记），只进链尾。
-    var tail_code: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    defer tail_code.deinit(gpa);
-    var in_tail = false;
-    var zc_count: u32 = 0;
-    for (orig_body.items, 0..) |inst, k| {
-        switch (tags[@intFromEnum(inst)]) {
-            .arg, .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index => try top_kept.append(gpa, inst),
-            .@"z_call" => {
-                try zcalls.append(gpa, inst);
-                zc_count += 1;
-                in_tail = false;
-            },
-            .ret, .ret_safe => {
-                if (k != orig_body.items.len - 1) return false;
-                if (datas[@intFromEnum(inst)].un_op != .void_value) return false;
-                ret_count += 1;
-            },
-            else => {
-                // z_call 之间或尾部的直连代码：在最后一个 z_call 之前则拒绝（留后刀），
-                // 之后（尾）收进 tail_code（链完成时执行一次）。
-                if (zc_count == 0 or zc_count < zcalls.items.len) return false;
-                try tail_code.append(gpa, inst);
-            },
+    var seg_code: std.ArrayListUnmanaged(std.ArrayListUnmanaged(Air.Inst.Index)) = .empty;
+    defer {
+        for (seg_code.items) |*s| s.deinit(gpa);
+        seg_code.deinit(gpa);
+    }
+    {
+        var cur: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        for (orig_body.items, 0..) |inst, k| {
+            switch (tags[@intFromEnum(inst)]) {
+                .arg, .save_err_return_trace_index, .dbg_stmt, .dbg_empty_stmt => try top_kept.append(gpa, inst),
+                .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => {},
+                .@"z_call" => {
+                    try seg_code.append(gpa, cur);
+                    cur = .empty;
+                    try zcalls.append(gpa, inst);
+                },
+                .ret, .ret_safe => {
+                    if (k != orig_body.items.len - 1) return false;
+                    if (datas[@intFromEnum(inst)].un_op != .void_value) return false;
+                    ret_count += 1;
+                },
+                else => {
+                    if (!isDataInline(tags[@intFromEnum(inst)])) return false;
+                    try cur.append(gpa, inst);
+                },
+            }
         }
+        try seg_code.append(gpa, cur);
     }
     if (ret_count != 1 or zcalls.items.len == 0) return false;
     const nk: u32 = @intCast(zcalls.items.len);
+    if (seg_code.items.len != nk + 1) return false;
+
+    // 跨段引用检测（T7a）：段内 inst refs 只许指 ①本段 def ②外部（arg/常量/全局）。
+    // 指其他段 def = 跨 ≥1 个 z_call 存活 → 需 locals spill，本轮拒（留后刀）。
+    // seg_of：inst → 段号（只登记段代码 inst；arg/dbg/ret/z_call 不登记 = 外部）。
+    var seg_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
+    defer seg_of.deinit(gpa);
+    for (seg_code.items, 0..) |seg, si| {
+        for (seg.items) |inst| try seg_of.put(gpa, inst, @intCast(si));
+    }
+    for (seg_code.items, 0..) |seg, si| {
+        const own: u32 = @intCast(si);
+        for (seg.items) |inst| {
+            if (segRefCrosses(sema, inst, own, &seg_of)) return false;
+        }
+    }
 
     // 类型准备。
     const u32_ty = Type.fromInterned(.u32_type);
@@ -985,6 +1188,17 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         var users_owned: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
         errdefer users_owned.deinit(gpa);
         try users_owned.appendSlice(gpa, ic_args[0 .. nargs - @as(usize, z_hidden_param_count)]);
+        // zcs 实参跨段检测（T7a）：实参不许指向任何段代码 def（含紧前段）——
+        // 段 def 只在本链 clone 存活，而 z_call 重调链（do_setup=false）不 clone 紧前
+        // 段却仍传实参（actor ABI 每调必传）→ 悬空。实参只许引外部（param load/全局/
+        // 常量）。「紧前段同窗口」放行留后刀 T7b（届时重调传值问题一并设计）。
+        {
+            for (users_owned.items) |u| {
+                if (u.toIndexAllowNone()) |oi| {
+                    if (seg_of.contains(oi)) return false;
+                }
+            }
+        }
         const callee_ref = ic_pl_op.operand;
         const callee_val = (sema.resolveValue(callee_ref) catch return false) orelse return false;
         // callee 形参核对（禁 comptime param；运行时用户参数计数须对齐，防槽错位）。
@@ -1170,31 +1384,19 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
     const entry_blk = try lw.appendBlock(entry_body.items, noreturn_ref);
 
     // drive_0（label 0；首入唯一）＋ resume_i（label i+1；重调＋后链，全新索引）。
-    // 尾代码按链复制（原 inst 不进主 body；每条链独立 new index，防单归属双杀）。
+    // 段代码按链克隆（原 inst 不进主 body；每条链独立 new index，防单归属双杀）。
+    // segs 视图：seg_code.items（ArrayList 数组）→ 扁平 slice（CompCtx 只读）。
+    var segs_owned: std.ArrayListUnmanaged([]const Air.Inst.Index) = .empty;
+    defer segs_owned.deinit(gpa);
+    for (seg_code.items) |*s| try segs_owned.append(gpa, s.items);
     var ctx = CompCtx{
         .pt = pt, .sema = sema, .lw = &lw,
-        .nk = nk, .n_users = n_users, .zcs = zcs.items,
+        .nk = nk, .n_users = n_users, .segs = segs_owned.items, .zcs = zcs.items,
         .casted = casted_idx, .task_alias = task_alias_idx.toRef(),
         .max_child_ty = max_child_ty.?, .child_slot = child_slot,
         .base = base, .pc_ptr = pc_ptr, .yielded = yielded_ref,
         .u32_r = u32_ref, .usize_r = usize_ref, .null_opt = opt_anyopaque_null_ref,
         .anyopaque_ptr_r = anyopaque_ptr_ref, .u32_ptr_r = u32_ptr_ref, .zero_u32 = zero_u32,
-    };
-    const TailClone = struct {
-        fn appendAll(
-            lw2: *LowerWriter,
-            sema2: *Sema,
-            tail: []const Air.Inst.Index,
-            out: *std.ArrayListUnmanaged(Air.Inst.Index),
-        ) Zcu.SemaError!void {
-            const tags2 = sema2.air_instructions.items(.tag);
-            const datas2 = sema2.air_instructions.items(.data);
-            for (tail) |ti| {
-                const t = tags2[@intFromEnum(ti)];
-                const d = datas2[@intFromEnum(ti)];
-                try out.append(lw2.sema.gpa, try lw2.appendInstIndex(.{ .tag = t, .data = d }));
-            }
-        }
     };
     var fwd: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer fwd.deinit(gpa);
@@ -1202,8 +1404,11 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         var db0: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer db0.deinit(gpa);
         try db0.append(gpa, try lw.appendZBlockAddr(0, usize_ref));
+        // pre0（segs[0]）：只在首驱链（label 0），位于第一个 z_call 首驱前。
+        try appendSegClone(&ctx, 0, &db0);
         try ctx.chain(0, true, &db0);
-        try TailClone.appendAll(&lw, sema, tail_code.items, &db0);
+        // 尾段（segs[nk]）：chain 不覆盖（循环 i+1<nk），链完成时执行一次。
+        try appendSegClone(&ctx, nk, &db0);
         try db0.append(gpa, try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = done_ref } }));
         try fwd.append(gpa, try lw.appendBlock(db0.items, noreturn_ref));
     }
@@ -1214,7 +1419,7 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         defer rb.deinit(gpa);
         try rb.append(gpa, try lw.appendZBlockAddr(lid, usize_ref));
         try ctx.chain(i, false, &rb);
-        try TailClone.appendAll(&lw, sema, tail_code.items, &rb);
+        try appendSegClone(&ctx, nk, &rb);
         try rb.append(gpa, try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = done_ref } }));
         try fwd.append(gpa, try lw.appendBlock(rb.items, noreturn_ref));
     }

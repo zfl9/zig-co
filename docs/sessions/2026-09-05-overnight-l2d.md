@@ -105,3 +105,28 @@ main spawn comp → comp drive leaf（无参）→ leaf yield → main resume(t,
   （canceling=true 的任务终局一律 canceled，协作式取消请求后无自然 done）；
   新增 canceled-final（单 yield leaf：cancel 驱动一次即终局 .canceled）。
 - 30 用例 20 PASS＋10 REJECT 零回归。
+
+## T7a：comp 段间代码（data 内联子集，2026-09-05 上午）
+
+- **模型**：comp 体 = 直线普通代码段 + z_call 边界。seg_code[0]=pre0（首 z_call 前，
+  只首驱链）；seg_code[i]=z_call(i-1) 后到 z_call(i) 前（mid(i-1)，z_call(i-1) done
+  后执行一次，yield 多次不重跑）；seg_code[nk]=尾。z_call 实参引用判定（用户裁定）：
+  args def 与 z_call 同段（之间无其他 z_call）→ 无需 spill（首驱 setup 同窗口）；
+  跨段（隔 ≥1 个 z_call）→ 需 locals spill（留后刀）。
+- **体形门（T7a 子集）**：段只收 data 内联无 payload 指令（算术/load/store/比较/
+  位运算/neg/not/no_op 组）+ 段内 def-use；普通 call/控制流/alloc/带 payload 全拒
+  （留 T7b）。zcs 实参不许指任何段 def（含紧前段——重调链不 clone 紧前段却仍传
+  实参 → 悬空；「同窗口放行」留 T7b 与 locals 一并设计）。
+- **链复制**：appendSegClone 取代 TailClone——每链独立 new index，两遍（先浅拷建
+  old→new map，再 remapDataRefs 改写副本 data 内 ref）。chain(i) 在 seg(i) join 后
+  插 segs[i+1] 再递归；pre0 只在 db0（label 0）插；尾段由各链 fwd 尾 append。
+- **关键教训**：
+  1. dbg_stmt/dbg_empty_stmt 必须全收 top_kept（主 body 顶部透传）——LLVM 后端
+     dbg 位置是全局延续状态，丢弃 = 全函数 call 无 !dbg → "inlinable function
+     call in a function with debug info must have a !dbg location" + bitcode 解析失败。
+  2. dbg_var_ptr/dbg_var_val/dbg_arg_inline 段中丢弃（调试信息，无功能影响）。
+  3. runtime_nav_ptr 等 no_op 组须进白名单（全局地址物化，无 ref 克隆安全）。
+  4. log.debug 格式串 `{}` 对 enum 歧义会炸编译器自身构建（"ambiguous format
+     string"）——build 失败却以为成功（tail -1 只看末行），教训：build 必 tail -n 4。
+- 零回归：31 用例 21 PASS＋10 REJECT。探针 t7-mid-code（pre/mid/tail 全局副作用
+  时序 + 段内 def-use）。
