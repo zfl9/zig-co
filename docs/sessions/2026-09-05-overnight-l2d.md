@@ -265,3 +265,11 @@ main spawn comp → comp drive leaf（无参）→ leaf yield → main resume(t,
   共用（struct_field_ptr＋load 进 body，返 ref）。
 - 探针 retspill-cross-seg-ret（seg0 x=5 作返回值，done==5）；
   45 探针 35 PASS+10 REJECT 零回归。
+
+## 深度嵌套非 void R＋删 spawn 诊断日志（2026-09-05 晚）
+
+- 探针 nestnv-outer-inner-u32：outer comp u32 → z_call inner comp u32（inner
+  自含 z_call leafA）＋outer 层 r 跨段 spill；done==1118 一次过。
+- 删 expandSpawnOne 临时诊断日志（spawn frame hit/miss×3，loc2c 缓存污染
+  案遗留，已证伪）；常规 lowered/expanded 日志保留。
+- 46 探针 36 PASS+10 REJECT 零回归。

@@ -2545,16 +2545,9 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
         const fi = callee_val.toIntern();
-        if (zcu.frame_ty_of.get(fi)) |ft| {
-            log.debug("spawn frame hit fi {}", .{fi});
-            break :blk Type.fromInterned(ft);
-        }
+        if (zcu.frame_ty_of.get(fi)) |ft| break :blk Type.fromInterned(ft);
         const on = ip.indexToKey(fi).func.owner_nav;
-        if (zcu.frame_ty_of.get(@enumFromInt(@intFromEnum(on)))) |ft| {
-            log.debug("spawn frame hit on {}", .{@intFromEnum(on)});
-            break :blk Type.fromInterned(ft);
-        }
-        log.debug("spawn frame miss {}", .{fi});
+        if (zcu.frame_ty_of.get(@enumFromInt(@intFromEnum(on)))) |ft| break :blk Type.fromInterned(ft);
         if (zcu.z_expand_active.contains(fi)) return false;
         zcu.z_expand_active.put(gpa, fi, {}) catch return false;
         zcu.comp.mutex.unlock();
