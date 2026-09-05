@@ -77,3 +77,17 @@ main spawn comp → comp drive leaf（无参）→ leaf yield → main resume(t,
 - **合法性背书**：主 body def → indirectbr 块内 use 是 Liveness z-region
   clone 机制支持的既有形状（leaf param_loads/result_ptr/yield_top 同例）。
 - 零回归：29 用例 19 PASS＋10 REJECT。
+
+## T6：children 逻辑 union 单槽（spec §3，2026-09-05 上午）
+
+- **问题**：comp frame 曾平铺 child_0..K-1 各占独立字段（占 sum 内存）。
+  spec §3 Frame(f) = {pc, params, locals, children}，children = 子帧 union
+  （同一时刻至多一 child 活跃：顺序 z_call，挂起/执行唯一）——核心优势
+  = 帧内联零动态分配，深度嵌套链 frame 不随链长爆。
+- **实现（逻辑 union，无真 union 类型）**：frame children 单字段 = max child
+  frame（abiSize 最大，tie 取 abiAlign 最大）；child_slot 恒 1+n_users；
+  seg 内 ctp(*MaxChild) → bitcast *Frame(callee_i)（LLVM 双指针 bitcast
+  零指令，airBitCast 直返 operand）→ setup 重置/params store/call 全走 bcp。
+- **正确性**：顺序执行至多一 child 活跃；首入 setup 重写整槽（旧 child 已
+  done）；resume setup=false 续用槽内自己上次状态；嵌套 comp 递归自然。
+- 零回归：29 用例 19 PASS＋10 REJECT。

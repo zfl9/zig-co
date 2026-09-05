@@ -747,6 +747,8 @@ const CompCtx = struct {
     zcs: []const CompZCall,
     casted: Air.Inst.Index,
     task_alias: Air.Inst.Ref,
+    max_child_ty: Type,
+    child_slot: u32,
     base: Air.Inst.Ref,
     pc_ptr: Air.Inst.Ref,
     yielded: Air.Inst.Ref,
@@ -763,17 +765,23 @@ const CompCtx = struct {
     fn seg(c: *CompCtx, i: u32, do_setup: bool, body: *std.ArrayListUnmanaged(Air.Inst.Index)) Zcu.SemaError!void {
         const z = c.zcs[i];
         const gpa = c.pt.zcu.gpa;
-        const child_slot: u32 = 1 + c.n_users + i;
-        const child_ptr_r = Air.internedToRef((try c.pt.singleMutPtrType(z.child_ty)).toIntern());
+        // children union 单槽：恒取 child_slot 字段（= max child frame），
+        // bitcast 成各自 callee frame 型（LLVM 指针 bitcast 零指令，airBitCast
+        // 双指针直返 operand）。物理同一块内存，顺序执行至多一 child 活跃。
         const ctp = try c.lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-            .ty = child_ptr_r,
-            .payload = try c.sema.addExtra(Air.StructField{ .struct_operand = c.casted.toRef(), .field_index = child_slot }),
+            .ty = Air.internedToRef((try c.pt.singleMutPtrType(c.max_child_ty)).toIntern()),
+            .payload = try c.sema.addExtra(Air.StructField{ .struct_operand = c.casted.toRef(), .field_index = c.child_slot }),
         } } });
         try body.append(gpa, ctp);
+        const bcp = try c.lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
+            .ty = Air.internedToRef((try c.pt.singleMutPtrType(z.child_ty)).toIntern()),
+            .operand = ctp.toRef(),
+        } } });
+        try body.append(gpa, bcp);
         if (do_setup) {
             const cpp = try c.lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
                 .ty = c.u32_ptr_r,
-                .payload = try c.sema.addExtra(Air.StructField{ .struct_operand = ctp.toRef(), .field_index = 0 }),
+                .payload = try c.sema.addExtra(Air.StructField{ .struct_operand = bcp.toRef(), .field_index = 0 }),
             } } });
             try body.append(gpa, cpp);
             const zs = try c.lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
@@ -784,7 +792,7 @@ const CompCtx = struct {
                 const pj = Type.fromInterned(z.ptypes_owned.items[j]);
                 const pp = try c.lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
                     .ty = Air.internedToRef((try c.pt.singleMutPtrType(pj)).toIntern()),
-                    .payload = try c.sema.addExtra(Air.StructField{ .struct_operand = ctp.toRef(), .field_index = @intCast(1 + j) }),
+                    .payload = try c.sema.addExtra(Air.StructField{ .struct_operand = bcp.toRef(), .field_index = @intCast(1 + j) }),
                 } } });
                 try body.append(gpa, pp);
                 const pst = try c.lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
@@ -794,7 +802,7 @@ const CompCtx = struct {
             }
         }
         const cany = try c.lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-            .ty = c.anyopaque_ptr_r, .operand = ctp.toRef(),
+            .ty = c.anyopaque_ptr_r, .operand = bcp.toRef(),
         } } });
         try body.append(gpa, cany);
         const call = try compChildCall(c.pt, c.sema, c.lw, z.callee, z.users_owned.items, c.task_alias, cany.toRef(), c.null_opt);
@@ -1028,9 +1036,30 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         }
     }
 
-    // frame 类型：tuple {pc: u32, p0..pN, children...}＋登记。
+    // frame 类型：tuple {pc: u32, p0..pN, children}＋登记。
     // （task 不经帧：主 body task_alias 中转直传 child（leaf z_task 同构），
-    // 免每帧一指针字段＋entry store＋seg load 冗余访存。children 在 param 后。）
+    // 免每帧一指针字段＋entry store＋seg load 冗余访存。
+    // children＝逻辑 union 单槽（spec §3）：所有子帧共享同一字段，占 max(size)
+    // 内存（同一时刻至多一个 child 活跃：顺序 z_call，挂起/执行唯一），
+    // seg 内 bitcast 到各自 callee frame 型。字段类型 = size/align 最大 child。
+    // 零动态分配核心优势（深度嵌套链 frame 不随链长爆）。）
+    const child_slot: u32 = 1 + n_users;
+    var max_child_ty: ?Type = null;
+    for (zcs.items) |z| {
+        const zt = z.child_ty;
+        if (max_child_ty == null) {
+            max_child_ty = zt;
+            continue;
+        }
+        const cur = max_child_ty.?;
+        const cur_sz = cur.abiSizeSema(pt) catch return false;
+        const zt_sz = zt.abiSizeSema(pt) catch return false;
+        const cur_al = (cur.abiAlignmentSema(pt) catch return false).toByteUnits() orelse 1;
+        const zt_al = (zt.abiAlignmentSema(pt) catch return false).toByteUnits() orelse 1;
+        if (zt_sz > cur_sz or (zt_sz == cur_sz and zt_al > cur_al)) {
+            max_child_ty = zt;
+        }
+    }
     const frame_ty: Type = blk: {
         var ftypes: std.ArrayListUnmanaged(InternPool.Index) = .empty;
         defer ftypes.deinit(gpa);
@@ -1043,10 +1072,8 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
             try ftypes.append(gpa, aty.toIntern());
             try fvals.append(gpa, .none);
         }
-        for (zcs.items) |z| {
-            try ftypes.append(gpa, z.child_ty.toIntern());
-            try fvals.append(gpa, .none);
-        }
+        try ftypes.append(gpa, max_child_ty.?.toIntern());
+        try fvals.append(gpa, .none);
         break :blk .fromInterned(try ip.getTupleType(gpa, pt.tid, .{ .types = ftypes.items, .values = fvals.items }));
     };
     const frame_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(frame_ty)).toIntern());
@@ -1148,6 +1175,7 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         .pt = pt, .sema = sema, .lw = &lw,
         .nk = nk, .n_users = n_users, .zcs = zcs.items,
         .casted = casted_idx, .task_alias = task_alias_idx.toRef(),
+        .max_child_ty = max_child_ty.?, .child_slot = child_slot,
         .base = base, .pc_ptr = pc_ptr, .yielded = yielded_ref,
         .u32_r = u32_ref, .usize_r = usize_ref, .null_opt = opt_anyopaque_null_ref,
         .anyopaque_ptr_r = anyopaque_ptr_ref, .u32_ptr_r = u32_ptr_ref, .zero_u32 = zero_u32,
