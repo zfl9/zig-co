@@ -756,6 +756,8 @@ const CompCtx = struct {
     cur_map: *std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index),
     casted: Air.Inst.Index,
     task_alias: Air.Inst.Ref,
+    /// 当前 comp 的 func（cancelPtr 查 z_fn_task_types 真 Task 型用；InternPool.Index 原样存）。
+    task_fn: InternPool.Index,
     max_child_ty: Type,
     child_slot: u32,
     /// 当前链最近驱动的非 void z_call（done 后 load 前设；remap 用）。
@@ -771,6 +773,7 @@ const CompCtx = struct {
     base: Air.Inst.Ref,
     pc_ptr: Air.Inst.Ref,
     yielded: Air.Inst.Ref,
+    done_ref: Air.Inst.Ref,
     u32_r: Air.Inst.Ref,
     usize_r: Air.Inst.Ref,
     null_opt: Air.Inst.Ref,
@@ -808,6 +811,35 @@ const CompCtx = struct {
         } } });
         try body.append(gpa, lld);
         return lld.toRef();
+    }
+
+    /// task canceling 位指针（*bool，链内现合成；task_alias 中转＋真 Task 型
+    /// bitcast——task 隐藏参已擦除 *anyopaque，direct field 1 非法）。
+    /// 用途：z_call done 后强制 cancel 检查（spec §5.2/R2：comp 强制回卷）。
+    fn cancelPtr(c: *CompCtx, body: *std.ArrayListUnmanaged(Air.Inst.Index)) Zcu.SemaError!Air.Inst.Ref {
+        const gpa = c.pt.zcu.gpa;
+        const zcu = c.pt.zcu;
+        const pt = c.pt;
+        const task_ty = blk: {
+            zcu.comp.mutex.lock();
+            defer zcu.comp.mutex.unlock();
+            if (zcu.z_fn_task_types.get(c.task_fn)) |t| break :blk Type.fromInterned(t);
+            const on = zcu.funcInfo(c.task_fn).owner_nav;
+            if (zcu.z_fn_task_types.get(@enumFromInt(@intFromEnum(on)))) |t| break :blk Type.fromInterned(t);
+            return error.OutOfMemory;
+        };
+        const bool_ty = Type.fromInterned(.bool_type);
+        const tc = try c.lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
+            .ty = Air.internedToRef((try pt.singleMutPtrType(task_ty)).toIntern()),
+            .operand = c.task_alias,
+        } } });
+        try body.append(gpa, tc);
+        const cp = try c.lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+            .ty = Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern()),
+            .payload = try c.sema.addExtra(Air.StructField{ .struct_operand = tc.toRef(), .field_index = 1 }),
+        } } });
+        try body.append(gpa, cp);
+        return cp.toRef();
     }
 
     fn argRefs(c: *CompCtx, z: CompZCall, bcp: Air.Inst.Ref, body: *std.ArrayListUnmanaged(Air.Inst.Index)) Zcu.SemaError!std.ArrayListUnmanaged(Air.Inst.Ref) {
@@ -945,6 +977,34 @@ const CompCtx = struct {
             c.sema.air_instructions.items(.data)[@intFromEnum(ob)].ty_pl.payload = ob_pay;
         }
         try body.append(gpa, ob);
+        // comp 强制回卷（spec §5.2/R2，对标 ztask z_call 尾 is_canceled 检查）：
+        // done join 后查 task.canceling → true 则直接 ret .done（不读 result、
+        // 不执行后续段；defer 由本 actor 自然 return 触发，result 未写合语义）。
+        // 原生 if 同形（then＝ret.done，else＝br join 继续）。
+        {
+            const cob = try c.lw.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
+                .ty = .void_type, .payload = 0,
+            } } });
+            const cp = try c.cancelPtr(body);
+            const cld = try c.lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
+                .ty = Air.internedToRef(Type.fromInterned(.bool_type).toIntern()), .operand = cp,
+            } } });
+            try body.append(gpa, cld);
+            const cc = try c.lw.appendCondBr(cld.toRef(), &.{
+                try c.lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = c.done_ref } }),
+            }, &.{
+                try c.lw.appendInstIndex(.{ .tag = .br, .data = .{ .br = .{
+                    .block_inst = cob, .operand = .void_value,
+                } } }),
+            });
+            {
+                const cob_pay = try c.sema.addExtra(Air.Block{ .body_len = 1 });
+                try c.sema.air_extra.ensureUnusedCapacity(gpa, 1);
+                c.sema.air_extra.appendSliceAssumeCapacity(@ptrCast(&[_]Air.Inst.Index{cc}));
+                c.sema.air_instructions.items(.data)[@intFromEnum(cob)].ty_pl.payload = cob_pay;
+            }
+            try body.append(gpa, cob);
+        }
         // 非 void z_call：done（join ob）后 load 栈 local，紧后段 clone remap 直连
         // （cur_marker/cur_result_load 契约；yielded 臂 ret 不达此处）。
         // spill 登记的 marker（跨段 use）：补 store 到帧槽（locals 持久，跨挂起）。
@@ -1816,12 +1876,12 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         .pt = pt, .sema = sema, .lw = &lw,
         .nk = nk, .n_users = n_users, .segs = segs_owned.items, .zcs = zcs.items,
         .seg_of = &seg_of, .cur_map = &seg_map,
-        .casted = casted_idx, .task_alias = task_alias_idx.toRef(),
+        .casted = casted_idx, .task_alias = task_alias_idx.toRef(), .task_fn = func_index,
         .max_child_ty = max_child_ty.?, .child_slot = child_slot,
         .cur_marker = null, .cur_result_load = null,
         .spill_slot_of = &spill_slot_of, .spill_ty_of = &spill_ty_of,
         .seg_loads = seg_loads_flat.items,
-        .base = base, .pc_ptr = pc_ptr, .yielded = yielded_ref,
+        .base = base, .pc_ptr = pc_ptr, .yielded = yielded_ref, .done_ref = done_ref,
         .u32_r = u32_ref, .usize_r = usize_ref, .null_opt = opt_anyopaque_null_ref,
         .anyopaque_ptr_r = anyopaque_ptr_ref, .opt_anyopaque_r = opt_anyopaque_ty_ref, .u32_ptr_r = u32_ptr_ref, .zero_u32 = zero_u32,
     };

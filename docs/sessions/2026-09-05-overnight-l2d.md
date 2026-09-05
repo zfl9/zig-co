@@ -273,3 +273,16 @@ main spawn comp → comp drive leaf（无参）→ leaf yield → main resume(t,
 - 删 expandSpawnOne 临时诊断日志（spawn frame hit/miss×3，loc2c 缓存污染
   案遗留，已证伪）；常规 lowered/expanded 日志保留。
 - 46 探针 36 PASS+10 REJECT 零回归。
+
+## comp 强制回卷：z_call done 后 canceling 检查（spec §5.2/R2，2026-09-05 晚）
+
+- 对标 ztask z_call 尾 `if (is_canceled()) return true`：seg() done join 后
+  查 task.canceling → true 则直接 ret .done（不读 result、不执行后续段；
+  defer 由本 actor 自然 return 触发，result 未写合语义）。
+- 合成：原生 if 同形（then=ret.done，else=br join）。task 型经 z_fn_task_types
+  边表取真 Task 型（隐藏参已擦除 *anyopaque，direct field 1 非法）→ bitcast
+  task_alias → field 1 load。CompCtx 新增 task_fn（func_index）＋done_ref。
+-  Spawn 不可能 canceling=true（任务新生，canceling=false 初始化）——spawn
+  路径无检查，检查只在 comp seg done join＋resume root 终局翻译。
+- 探针 cancelrewind-comp-truncate（cancel 后 leafB 永不执行，g==11＋.canceled）；
+  47 探针 37 PASS+10 REJECT 零回归。
