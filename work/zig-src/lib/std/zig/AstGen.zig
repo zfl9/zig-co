@@ -81,8 +81,8 @@ const ZFnScope = struct {
     has_yield: bool,
     has_call: bool,
 };
-/// z-pass：z_fn 尾部隐藏 actor 参数个数（task/frame/result；Sema.zig 同名常量保持同步）。
-const z_hidden_param_count: u8 = 3;
+/// z-pass：z_fn 尾部隐藏 actor 参数个数（task/frame/result；Sema.zig 同名常量保持同步；无类型 comptime_int，各处免转换）。
+const z_hidden_param_count = 3;
 
 fn addExtra(astgen: *AstGen, extra: anytype) Allocator.Error!u32 {
     const fields = std.meta.fields(@TypeOf(extra));

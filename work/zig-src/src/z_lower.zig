@@ -31,7 +31,27 @@ pub const FnRecord = struct {
 };
 
 /// z-pass 隐藏参数个数（task/frame/result；AstGen.zig／Sema.zig 同名常量同步，禁魔术值）。
-const z_hidden_param_count: u32 = 3;
+/// 无类型（comptime_int）：u32/usize 上下文通吃，免 @as/@intCast
+///（定死 :usize 只会把转换搬到 u32 站点，还得用更重的 @intCast）。
+const z_hidden_param_count = 3;
+
+/// z-pass 版式常量：Task = lib/std/ztask.zig Task{ meta:0, canceling:1, state:2 }，
+/// frame tuple = { pc:0, params.., spills.. }（params/spill 槽恒 1+idx 派生，不另设常量）。
+/// 改 Task 字段序或 frame 布局时必须同步改。
+const z_task_field_canceling: u32 = 1;
+const z_task_field_state: u32 = 2;
+const z_frame_field_pc: u32 = 0;
+
+/// ActorRet = enum{ yielded:0, done:1 }（Sema z_actor_ret_ty 合成）；
+/// State union = { running:0, yielded:1, resuming:2, done:3, canceled:4 }（Task.state）。
+/// enumValueFieldIndex 按序取 tag 值，改枚举序时必须同步改。
+const z_actor_yielded: u32 = 0;
+const z_actor_done: u32 = 1;
+const z_state_running: u32 = 0;
+const z_state_yielded: u32 = 1;
+const z_state_resuming: u32 = 2;
+const z_state_done: u32 = 3;
+const z_state_canceled: u32 = 4;
 
 /// analyzeFnBodyInner 尾调用：普查标记并登记；直连 leaf 首刀改写。
 pub fn lowerFnBody(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.SemaError!void {
@@ -169,8 +189,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         for (orig_body.items) |inst| {
             if (tags[@intFromEnum(inst)] == .arg) n_args += 1;
         }
-        if (n_args < 3) return false;
-        const n_users: u32 = n_args - 3;
+        if (n_args < z_hidden_param_count) return false;
+        const n_users: u32 = n_args - z_hidden_param_count;
         var seen: u32 = 0;
         for (orig_body.items) |inst| {
             if (tags[@intFromEnum(inst)] != .arg) continue;
@@ -225,8 +245,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         if (zcu.z_actor_ret_ty == .none) return false;
         break :blk .fromInterned(zcu.z_actor_ret_ty);
     };
-    const yielded_ref = Air.internedToRef((try pt.enumValueFieldIndex(actor_ty, 0)).toIntern());
-    const done_ref = Air.internedToRef((try pt.enumValueFieldIndex(actor_ty, 1)).toIntern());
+    const yielded_ref = Air.internedToRef((try pt.enumValueFieldIndex(actor_ty, z_actor_yielded)).toIntern());
+    const done_ref = Air.internedToRef((try pt.enumValueFieldIndex(actor_ty, z_actor_done)).toIntern());
 
     // （frame 类型构建已后移至 L1b 计划之后，见 prologue 前：spill 槽需先定。）
 
@@ -350,7 +370,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     } } });
     const pc_ptr_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
         .ty = u32_ptr_ref,
-        .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = 0 }),
+        .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = z_frame_field_pc }),
     } } });
     const base_idx = try lw.appendZBlockAddr(0, usize_ref);
     const base = base_idx.toRef();
@@ -435,7 +455,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         try yt_task_ty.resolveFields(pt);
         const yt_st = zcu.typeToStruct(yt_task_ty) orelse return false;
         if (yt_st.field_types.len <= 2) return false;
-        const yt_state_u = Type.fromInterned(yt_st.field_types.get(ip)[2]);
+        const yt_state_u = Type.fromInterned(yt_st.field_types.get(ip)[z_task_field_state]);
         const task_cast_idx = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
             .ty = Air.internedToRef((try pt.singleMutPtrType(yt_task_ty)).toIntern()),
             .operand = task_arg.toRef(),
@@ -443,7 +463,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         try yield_top.append(gpa, task_cast_idx);
         const state_p_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
             .ty = Air.internedToRef((try pt.singleMutPtrType(yt_state_u)).toIntern()),
-            .payload = try sema.addExtra(Air.StructField{ .struct_operand = task_cast_idx.toRef(), .field_index = 2 }),
+            .payload = try sema.addExtra(Air.StructField{ .struct_operand = task_cast_idx.toRef(), .field_index = z_task_field_state }),
         } } });
         try yield_top.append(gpa, state_p_idx);
         for (spill_defs.items) |d| {
@@ -710,7 +730,7 @@ fn compChildCall(
     null_r: Air.Inst.Ref,
 ) Zcu.SemaError!Air.Inst.Index {
     const gpa = pt.zcu.gpa;
-    const n_new: usize = users.len + @as(usize, z_hidden_param_count);
+    const n_new: usize = users.len + z_hidden_param_count;
     const call_pay = try sema.addExtra(Air.Call{ .args_len = @intCast(n_new) });
     try sema.air_extra.ensureUnusedCapacity(gpa, n_new);
     for (users) |a| sema.air_extra.appendAssumeCapacity(@intFromEnum(a));
@@ -831,7 +851,7 @@ const CompCtx = struct {
         try body.append(gpa, tc);
         const cp = try c.lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
             .ty = Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern()),
-            .payload = try c.sema.addExtra(Air.StructField{ .struct_operand = tc.toRef(), .field_index = 1 }),
+            .payload = try c.sema.addExtra(Air.StructField{ .struct_operand = tc.toRef(), .field_index = z_task_field_canceling }),
         } } });
         try body.append(gpa, cp);
         return cp.toRef();
@@ -899,7 +919,7 @@ const CompCtx = struct {
         if (do_setup) {
             const cpp = try c.lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
                 .ty = c.u32_ptr_r,
-                .payload = try c.sema.addExtra(Air.StructField{ .struct_operand = bcp.toRef(), .field_index = 0 }),
+                .payload = try c.sema.addExtra(Air.StructField{ .struct_operand = bcp.toRef(), .field_index = z_frame_field_pc }),
             } } });
             try body.append(gpa, cpp);
             const zs = try c.lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
@@ -1521,8 +1541,8 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         if (zcu.z_actor_ret_ty == .none) return false;
         break :blk Type.fromInterned(zcu.z_actor_ret_ty);
     };
-    const yielded_ref = Air.internedToRef((try pt.enumValueFieldIndex(actor_ty, 0)).toIntern());
-    const done_ref = Air.internedToRef((try pt.enumValueFieldIndex(actor_ty, 1)).toIntern());
+    const yielded_ref = Air.internedToRef((try pt.enumValueFieldIndex(actor_ty, z_actor_yielded)).toIntern());
+    const done_ref = Air.internedToRef((try pt.enumValueFieldIndex(actor_ty, z_actor_done)).toIntern());
     var lw = LowerWriter{ .sema = sema };
 
     // 逐 z_call 解码（decode 期只读；用户实参拷 owned，F12）。
@@ -1604,11 +1624,11 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         const ic_pl_op = datas[@intFromEnum(inner_idx)].pl_op;
         const ic_pay = ic_pl_op.payload;
         const nargs: usize = @intCast(sema.air_extra.items[ic_pay]);
-        if (nargs < @as(usize, z_hidden_param_count)) return false;
+        if (nargs < z_hidden_param_count) return false;
         const ic_args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[ic_pay + 1 ..][0..nargs]);
         var users_owned: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
         errdefer users_owned.deinit(gpa);
-        try users_owned.appendSlice(gpa, ic_args[0 .. nargs - @as(usize, z_hidden_param_count)]);
+        try users_owned.appendSlice(gpa, ic_args[0 .. nargs - z_hidden_param_count]);
         // zcs 实参跨段检测（T7a 全拒 → T7b-2 紧前段同窗口 → 切片 3 跨段 spill）：
         // s==zk＝紧前段同窗口（cur_map remap／子帧回传）；s<zk＝跨挂起 →
         // 登记 spill（frame 槽持久，argRefs 无条件帧 load，全链正确）；s>zk＝
@@ -1642,7 +1662,7 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         const finfo = zcu.typeToFunc(fty) orelse return false;
         if (finfo.comptime_bits != 0) return false;
         if (finfo.param_types.len < z_hidden_param_count) return false;
-        if (users_owned.items.len != finfo.param_types.len - @as(usize, z_hidden_param_count)) return false;
+        if (users_owned.items.len != finfo.param_types.len - z_hidden_param_count) return false;
         // 形参类型拷 owned（ensure 可致 InternPool 重分配，借切片悬空，F12 同理）。
         var ptypes_owned: std.ArrayListUnmanaged(InternPool.Index) = .empty;
         errdefer ptypes_owned.deinit(gpa);
@@ -1752,7 +1772,7 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
     } } });
     const pc_ptr_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
         .ty = u32_ptr_ref,
-        .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = 0 }),
+        .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = z_frame_field_pc }),
     } } });
     const task_alias_idx = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
         .ty = anyopaque_ptr_ref, .operand = task_ref,
@@ -2209,9 +2229,9 @@ fn decodeDriveChain(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index, out:
     const ic_pl_op = datas[@intFromEnum(inner_idx)].pl_op;
     const ic_pay = ic_pl_op.payload;
     const nargs: usize = @intCast(sema.air_extra.items[ic_pay]);
-    if (nargs < 3) return false;
+    if (nargs < z_hidden_param_count) return false;
     const ic_args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[ic_pay + 1 ..][0..nargs]);
-    const user_args = ic_args[0 .. nargs - 3];
+    const user_args = ic_args[0 .. nargs - z_hidden_param_count];
     var user_args_owned: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
     try user_args_owned.appendSlice(gpa, user_args);
     const callee_ref = ic_pl_op.operand;
@@ -2286,17 +2306,17 @@ fn driveActorInner(pt: Zcu.PerThread, sema: *Sema, d: *const DriveDecode) Zcu.Se
     const anyopaque_ptr_ref = Air.internedToRef(anyopaque_ptr_ty.toIntern());
     const opt_anyopaque_null_ref = Air.internedToRef((try pt.nullValue(try pt.optionalType(anyopaque_ptr_ty.toIntern()))).toIntern());
     const frame_off_ref = Air.internedToRef((try pt.intValue(usize_ty, sizeT)).toIntern());
-    const resuming_c = Air.internedToRef((try pt.enumValueFieldIndex(tag_ty, 2)).toIntern());
-    const yielded_c = Air.internedToRef((try pt.enumValueFieldIndex(tag_ty, 1)).toIntern());
-    const done_c = Air.internedToRef((try pt.enumValueFieldIndex(tag_ty, 3)).toIntern());
-    const canceled_c = Air.internedToRef((try pt.enumValueFieldIndex(tag_ty, 4)).toIntern());
+    const resuming_c = Air.internedToRef((try pt.enumValueFieldIndex(tag_ty, z_state_resuming)).toIntern());
+    const yielded_c = Air.internedToRef((try pt.enumValueFieldIndex(tag_ty, z_state_yielded)).toIntern());
+    const done_c = Air.internedToRef((try pt.enumValueFieldIndex(tag_ty, z_state_done)).toIntern());
+    const canceled_c = Air.internedToRef((try pt.enumValueFieldIndex(tag_ty, z_state_canceled)).toIntern());
     const actor_ty = blk: {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
         if (zcu.z_actor_ret_ty == .none) return null;
         break :blk Type.fromInterned(zcu.z_actor_ret_ty);
     };
-    const ar_yielded = Air.internedToRef((try pt.enumValueFieldIndex(actor_ty, 0)).toIntern());
+    const ar_yielded = Air.internedToRef((try pt.enumValueFieldIndex(actor_ty, z_actor_yielded)).toIntern());
     // 零位宽 ResumeArg（void/struct{}）无 payload 可存，只置 tag（LLVM 无物可搬）。
     const arg_ty = tmp_air.typeOf(arg_ref, ip);
     const need_payload = (arg_ty.abiSizeSema(pt) catch return null) != 0;
@@ -2323,7 +2343,7 @@ fn driveActorInner(pt: Zcu.PerThread, sema: *Sema, d: *const DriveDecode) Zcu.Se
     };
     const g_state_p = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
         .ty = state_ptr_ref,
-        .payload = try sema.addExtra(Air.StructField{ .struct_operand = t_ref, .field_index = 2 }),
+        .payload = try sema.addExtra(Air.StructField{ .struct_operand = t_ref, .field_index = z_task_field_state }),
     } } });
     try exp.append(gpa, g_state_p);
     const g_state_v = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
@@ -2378,7 +2398,7 @@ fn driveActorInner(pt: Zcu.PerThread, sema: *Sema, d: *const DriveDecode) Zcu.Se
     // state 置 .resuming（瞬态；重调返回后按 ActorRet 改写 yielded/done）。
     const state_p_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
         .ty = state_ptr_ref,
-        .payload = try sema.addExtra(Air.StructField{ .struct_operand = t_ref, .field_index = 2 }),
+        .payload = try sema.addExtra(Air.StructField{ .struct_operand = t_ref, .field_index = z_task_field_state }),
     } } });
     try exp.append(gpa, state_p_idx);
     const resum_st_idx = try lw.appendInstIndex(.{ .tag = .set_union_tag, .data = .{ .bin_op = .{
@@ -2460,7 +2480,7 @@ fn driveActorInner(pt: Zcu.PerThread, sema: *Sema, d: *const DriveDecode) Zcu.Se
     const bool_ty = Type.fromInterned(.bool_type);
     const cancel_p_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
         .ty = Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern()),
-        .payload = try sema.addExtra(Air.StructField{ .struct_operand = t_ref, .field_index = 1 }),
+        .payload = try sema.addExtra(Air.StructField{ .struct_operand = t_ref, .field_index = z_task_field_canceling }),
     } } });
     const is_c_idx = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
         .ty = Air.internedToRef(bool_ty.toIntern()), .operand = cancel_p_idx.toRef(),
@@ -2554,7 +2574,7 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.S
     var lw = LowerWriter{ .sema = sema };
     const cancel_ptr_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
         .ty = Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern()),
-        .payload = try sema.addExtra(Air.StructField{ .struct_operand = d.t_ref, .field_index = 1 }),
+        .payload = try sema.addExtra(Air.StructField{ .struct_operand = d.t_ref, .field_index = z_task_field_canceling }),
     } } });
     const is_c_idx = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
         .ty = Air.internedToRef(bool_ty.toIntern()), .operand = cancel_ptr_idx.toRef(),
@@ -2653,12 +2673,12 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     const ic_pl_op = datas[@intFromEnum(inner_idx)].pl_op;
     const ic_pay = ic_pl_op.payload;
     const nargs: usize = @intCast(sema.air_extra.items[ic_pay]);
-    if (nargs < 3) return false;
+    if (nargs < z_hidden_param_count) return false;
     const ic_args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[ic_pay + 1 ..][0..nargs]);
     // Call extra 不含 callee（callee 在 pl_op.operand）：[用户实参.., 隐藏×3]。
     // user 实参拷进 owned 数组：合成期 addExtra 可致 extra 重分配， borrowed 切片悬空
     // （v6 案：splice 读释放内存写垃圾 body）。Ref 是值类型，拷贝防重分配。
-    const user_args = ic_args[0 .. nargs - 3];
+    const user_args = ic_args[0 .. nargs - z_hidden_param_count];
     var user_args_owned: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
     defer user_args_owned.deinit(gpa);
     try user_args_owned.appendSlice(gpa, user_args);
@@ -2758,16 +2778,16 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     // frame 起始偏移 = sizeT（任务头之后；总量 sizeT+sizeF 只用于分配）。
     const frame_off_ref = Air.internedToRef((try pt.intValue(usize_ty, sizeT)).toIntern());
     const zero_u32 = Air.internedToRef((try pt.intValue(u32_ty, 0)).toIntern());
-    const running_c = Air.internedToRef((try pt.enumValueFieldIndex(tag_ty, 0)).toIntern());
-    const yielded_c = Air.internedToRef((try pt.enumValueFieldIndex(tag_ty, 1)).toIntern());
-    const done_c = Air.internedToRef((try pt.enumValueFieldIndex(tag_ty, 3)).toIntern());
+    const running_c = Air.internedToRef((try pt.enumValueFieldIndex(tag_ty, z_state_running)).toIntern());
+    const yielded_c = Air.internedToRef((try pt.enumValueFieldIndex(tag_ty, z_state_yielded)).toIntern());
+    const done_c = Air.internedToRef((try pt.enumValueFieldIndex(tag_ty, z_state_done)).toIntern());
     const actor_ty = blk: {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
         if (zcu.z_actor_ret_ty == .none) return false;
         break :blk Type.fromInterned(zcu.z_actor_ret_ty);
     };
-    const ar_yielded = Air.internedToRef((try pt.enumValueFieldIndex(actor_ty, 0)).toIntern());
+    const ar_yielded = Air.internedToRef((try pt.enumValueFieldIndex(actor_ty, z_actor_yielded)).toIntern());
 
     var lw = LowerWriter{ .sema = sema };
     var exp_a: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -2787,7 +2807,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     try exp_a.append(gpa, task_idx);
     const cancel_p_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
         .ty = bool_ptr_ref,
-        .payload = try sema.addExtra(Air.StructField{ .struct_operand = task_idx.toRef(), .field_index = 1 }),
+        .payload = try sema.addExtra(Air.StructField{ .struct_operand = task_idx.toRef(), .field_index = z_task_field_canceling }),
     } } });
     const cancel_st_idx = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
         .lhs = cancel_p_idx.toRef(), .rhs = .bool_false,
@@ -2795,7 +2815,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     try exp_a.appendSlice(gpa, &.{ cancel_p_idx, cancel_st_idx });
     const state_p_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
         .ty = state_ptr_ref,
-        .payload = try sema.addExtra(Air.StructField{ .struct_operand = task_idx.toRef(), .field_index = 2 }),
+        .payload = try sema.addExtra(Air.StructField{ .struct_operand = task_idx.toRef(), .field_index = z_task_field_state }),
     } } });
     const running_st_idx = try lw.appendInstIndex(.{ .tag = .set_union_tag, .data = .{ .bin_op = .{
         .lhs = state_p_idx.toRef(), .rhs = running_c,
@@ -2821,7 +2841,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     try exp_a.append(gpa, frame_idx);
     const pc_p_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
         .ty = u32_ptr_ref,
-        .payload = try sema.addExtra(Air.StructField{ .struct_operand = frame_idx.toRef(), .field_index = 0 }),
+        .payload = try sema.addExtra(Air.StructField{ .struct_operand = frame_idx.toRef(), .field_index = z_frame_field_pc }),
     } } });
     const pc_st_idx = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
         .lhs = pc_p_idx.toRef(), .rhs = zero_u32,

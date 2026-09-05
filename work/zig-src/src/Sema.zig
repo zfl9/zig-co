@@ -7529,8 +7529,8 @@ const CallOperation = enum {
     /// z-pass：z_call 复用全部实参解析/泛型推导，仅 AIR tag 换标记（pass 展开）。
     @"z_call",
 };
-/// z-pass：z_fn 尾部隐藏 actor 参数个数（task/frame/result；AstGen.zig 同名常量保持同步）。
-const z_hidden_param_count: u8 = 3;
+/// z-pass：z_fn 尾部隐藏 actor 参数个数（task/frame/result；AstGen.zig 同名常量保持同步；无类型 comptime_int，各处免转换）。
+const z_hidden_param_count = 3;
 
 const CallArgsInfo = union(enum) {
     /// The full list of resolved (but uncoerced) arguments is known ahead of time.

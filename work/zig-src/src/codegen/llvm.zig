@@ -14,6 +14,10 @@ else
 const link = @import("../link.zig");
 const Compilation = @import("../Compilation.zig");
 const build_options = @import("build_options");
+
+/// z-pass 隐藏参数个数（task/frame/result；AstGen.zig／Sema.zig／z_lower.zig 同名常量同步，禁魔术值）。
+/// 无类型（comptime_int）：u32/usize 上下文通吃（z_lower 同例）。
+const z_hidden_param_count = 3;
 const Zcu = @import("../Zcu.zig");
 const InternPool = @import("../InternPool.zig");
 const Package = @import("../Package.zig");
@@ -2636,7 +2640,7 @@ pub const Object = struct {
                 }
 
                 // z-pass：actor 只 lower 尾部 (task,frame,result)，与原型一致。
-                const z_start: u32 = if (fn_info.is_z_fn) fn_info.param_types.len - 3 else 0;
+                const z_start: u32 = if (fn_info.is_z_fn) fn_info.param_types.len - z_hidden_param_count else 0;
                 for (z_start..fn_info.param_types.len) |i| {
                     const param_ty = Type.fromInterned(fn_info.param_types.get(ip)[i]);
                     if (!param_ty.hasRuntimeBitsIgnoreComptime(zcu)) continue;
@@ -9654,7 +9658,7 @@ pub const FuncGen = struct {
         // z-pass：actor 前导 user arg 无 LLVM 形参（原型已收窄），给 undef
         //（z_lower 已将其 uses 改写为 frame load，此处无 uses；Liveness 会 tombstone；
         // mustLower(.arg)=true 故仍会走到这里，必须显式处理）。
-        const is_user_arg = self.is_z_fn and self.z_arg_ordinal < self.z_total_args - 3;
+        const is_user_arg = self.is_z_fn and self.z_arg_ordinal < self.z_total_args - z_hidden_param_count;
         self.z_arg_ordinal += 1;
         if (is_user_arg) {
             const inst_ty = self.typeOfIndex(inst);
@@ -12772,7 +12776,7 @@ fn iterateParamTypes(object: *Object, pt: Zcu.PerThread, fn_info: InternPool.Key
     // z-pass：actor ABI 丢弃前导 user params（callee 从 frame load），
     // 原型/args/call 一律只 lower 尾部 (task,frame,result)。zig_index 起跳
     // 即收窄，各消费者（lowerTypeFn/args 填充/airCall）天然一致。
-    const z_skip: u32 = if (fn_info.is_z_fn) fn_info.param_types.len - 3 else 0;
+    const z_skip: u32 = if (fn_info.is_z_fn) fn_info.param_types.len - z_hidden_param_count else 0;
     return .{
         .object = object,
         .pt = pt,

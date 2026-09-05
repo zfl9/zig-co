@@ -86,7 +86,9 @@ Frame(f) = {
 - 入口 dispatch：**恒 indirect_jump(base + frame.pc)**（无首入分支，零特殊技巧）；
   base = actor 内首 label 地址（函数内命名，唯一合法位置），pc 初始化/重置 =
   整数 0（= base 偏移，caller 可写），@yield 后 = 恢复点 label 偏移
-- 重复 resume 已终态（done/canceled）→ 入口 unreachable（UB，配对违反）
+- 重复 resume 已终态（done/canceled）→ 入口 unreachable（UB，配对违反）；
+  门卫合成与否只看函数级 optimizeMode（Debug/ReleaseSafe 进 panic，ReleaseFast/Small
+  静默 UB）——`@setRuntimeSafety` 细粒度开关暂不识别（局限：marker 未载 safety 位，真需时再加）
 
 ## 5. 生命周期闭环
 
@@ -106,9 +108,15 @@ Frame(f) = {
 ### 5.2 z_call 展开（compositor 内）
 1. 子帧（children.c{k}）pc 重置 = 0（= callee 的 &base 偏移，整数零，无地址命名问题）
 2. **store args → children.c{k}.params 槽**（首入一次性；参数不可变）
-3. call callee actor（传 result_ptr = caller 槽，见 §5.2 下方）：
+3. call callee actor（传 result_ptr = caller 槽，见下条）：
    - callee `.yielded` → **caller 存自己 frame.pc = 恢复点偏移（z_call 之后 label − &base）→ return .yielded**（级联挂起）
    - callee `.done` → 读 result_ptr 指向处（callee 已 store）→ 作 z_call 表达式值 → 继续执行
+4. **用户责任条款（result_ptr 与取消路径）**：result_ptr = caller 的槽（栈 local
+   或 frame.locals spill 槽，pass 活分析决定）；callee 若因 canceling 提前
+   `return .done`，result_ptr 处**不 store**——此时 z_call 表达式值为 undef，
+   caller 不得读取（正确写法：查 canceling 后直接上浮，或任其逐级回卷）。
+   子帧无合成析构：回卷即逐级 `return .done`，每级的 `defer` 自然执行——
+   **用户 `defer` 就是子帧析构机制**（§7 R2）；leaf cancel 分支不得返回需析构的 result
 
 ### 5.3 leaf 的 @yield 展开
 1. 存自己 frame.pc = 恢复点偏移（&&label − &&base，actor 内计算）
@@ -133,7 +141,9 @@ Frame(f) = {
    - **`@task() -> *@Task()`**（内置 fn，拿当前 task 指针）→ 检查 `task.canceling` 状态
    - **resume_arg 携带取消信号**（用户框架约定：cancel 时传的 arg 就是强取消信号）——
      推荐：leaf 代码只需 `switch (@yield()) { .fd_readable => ..., .timeout => ..., .cancel => ... }`，
-     无需单独 `if (@task().canceling)` 检查（代码更干净）
+     无需单独 `if (@task().canceling)` 检查（代码更干净）。
+     注：该 arg 无编译器级标记——与普通 @resume 的 arg 同类型同通道，值本身不可区分
+     cancel 驱动；唯一依据是 `task.canceling`（`.cancel` 变体是框架层约定，编译器不强制）
 4. 回卷：z_call 的 .done case 强制检查 canceling → 逐级 return .done（defer 链执行），
    frame.result 不 store/不读（undef），无泄漏（见 §5.2 用户责任条款）
 5. 终局 → state = .canceled（与 .done 互斥）
