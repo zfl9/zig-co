@@ -178,3 +178,26 @@ main spawn comp → comp drive leaf（无参）→ leaf yield → main resume(t,
   debug 打印实际值再定断言。
 - 零回归：36 用例 26 PASS＋10 REJECT。探针 comp-nv-r（单 z_call）/comp-nv-r2
   （双 z_call＋mid 段）。
+
+## z_call 子 actor 非 void R（#3 第二刀：zres 槽＋marker 值流，2026-09-05 上午）
+
+- **gate**：z_call marker ty 放宽（非 void 放行）；use 扫描——marker 的 use（全
+  AIR RefWalker find）只许在紧后段（seg_of == zk+1）或 dbg 系（丢弃）；跨段/顶层/
+  其他 z_call 实参/ret 值 use → 拒（zres 槽会被后续 z_call 覆盖，spill 后刀）。
+  实参引用 marker（`z_call Y(a)` 传前一 z_call 结果）自动被拒（use inst = inner
+  call 无段号）。
+- **frame**：加 zres 槽（children 后一位），槽类型 = max size/align R（逻辑 union
+  单槽，同 children 原理——顺序 z_call 结果互斥：done 后立即 load/use 完才驱动
+  下一 z_call）。无非 void z_call 时 frame 不加字段（布局不变，零回归）。
+  child_slot 不变（1+n_users），zres_slot = child_slot+1。
+- **值流**：compChildCall result 实参——非 void 子 actor 传 zres 槽派生指针
+  （bitcast *R → *anyopaque → wrap optional）；void 仍传 typed null。seg() done
+  （ob join）后合成 zres load（bitcast *R + load），存 ctx.cur_marker/cur_zres_load；
+  紧后段 appendSegClone remap 时 ref == cur_marker → cur_zres_load（remapDataRefs
+  加 mref/mrep 参数）。yielded 臂 ret 不达 load（分支语义天然正确）。
+- **细节**：pt.optionalType 返回 Type（非 Index），nullValue 收 Type；opt 类型
+  预合成存 ctx.opt_anyopaque_r（链内 wrap_optional 复用）。
+- **保守拒**：非 void z_call 结果跨段 use（含传后续 z_call 实参）→ 整体拒
+  （marker 残留保基线，无 crash）。
+- 零回归：38 用例 28 PASS＋10 REJECT。探针 zcall-nv-child（结果尾段用）/
+  zcall-nv-mid（结果 mid 用＋第二 z_call＋comp 自身非 void R）。
