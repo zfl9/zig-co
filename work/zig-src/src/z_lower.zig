@@ -1597,6 +1597,7 @@ fn driveActorInner(pt: Zcu.PerThread, sema: *Sema, d: *const DriveDecode) Zcu.Se
     const resuming_c = Air.internedToRef((try pt.enumValueFieldIndex(tag_ty, 2)).toIntern());
     const yielded_c = Air.internedToRef((try pt.enumValueFieldIndex(tag_ty, 1)).toIntern());
     const done_c = Air.internedToRef((try pt.enumValueFieldIndex(tag_ty, 3)).toIntern());
+    const canceled_c = Air.internedToRef((try pt.enumValueFieldIndex(tag_ty, 4)).toIntern());
     const actor_ty = blk: {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
@@ -1688,13 +1689,45 @@ fn driveActorInner(pt: Zcu.PerThread, sema: *Sema, d: *const DriveDecode) Zcu.Se
     const y_br_idx = try lw.appendInstIndex(.{ .tag = .br, .data = .{ .br = .{
         .block_inst = ob_idx, .operand = .void_value,
     } } });
+    // done 终局翻译（spec §5.5；用户语义 2026-09-05：@cancel = 置位＋@resume，
+    // state 切换全在 @resume 内——actor 返 .done 时查 task.canceling：
+    // true = 被取消请求驱动（回卷或协作终局）→ .canceled；false = 自然完成 → .done）。
+    // canceling 位 = Task field 1（bool；meta0/state2，ztask.zig 同序，expandCancelOne 同款）。
+    const bool_ty = Type.fromInterned(.bool_type);
+    const cancel_p_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+        .ty = Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern()),
+        .payload = try sema.addExtra(Air.StructField{ .struct_operand = t_ref, .field_index = 1 }),
+    } } });
+    const is_c_idx = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
+        .ty = Air.internedToRef(bool_ty.toIntern()), .operand = cancel_p_idx.toRef(),
+    } } });
     const d_st_idx = try lw.appendInstIndex(.{ .tag = .set_union_tag, .data = .{ .bin_op = .{
+        .lhs = state_p_idx.toRef(), .rhs = canceled_c,
+    } } });
+    const d2_st_idx = try lw.appendInstIndex(.{ .tag = .set_union_tag, .data = .{ .bin_op = .{
         .lhs = state_p_idx.toRef(), .rhs = done_c,
     } } });
+    // 嵌套原生 if：actor done → (canceling ? canceled : done)。then/else 均 br join。
+    const d_ob_idx = try lw.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
+        .ty = .void_type, .payload = 0,
+    } } });
+    const d_then_br_idx = try lw.appendInstIndex(.{ .tag = .br, .data = .{ .br = .{
+        .block_inst = d_ob_idx, .operand = .void_value,
+    } } });
+    const d_else_br_idx = try lw.appendInstIndex(.{ .tag = .br, .data = .{ .br = .{
+        .block_inst = d_ob_idx, .operand = .void_value,
+    } } });
+    const d_cond_idx = try lw.appendCondBr(is_c_idx.toRef(), &.{ d_st_idx, d_then_br_idx }, &.{ d2_st_idx, d_else_br_idx });
+    {
+        const d_ob_pay = try sema.addExtra(Air.Block{ .body_len = 1 });
+        try sema.air_extra.ensureUnusedCapacity(gpa, 1);
+        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(&[_]Air.Inst.Index{d_cond_idx}));
+        sema.air_instructions.items(.data)[@intFromEnum(d_ob_idx)].ty_pl.payload = d_ob_pay;
+    }
     const d_br_idx = try lw.appendInstIndex(.{ .tag = .br, .data = .{ .br = .{
         .block_inst = ob_idx, .operand = .void_value,
     } } });
-    const cond_idx = try lw.appendCondBr(is_y_idx.toRef(), &.{ y_st_idx, y_br_idx }, &.{ d_st_idx, d_br_idx });
+    const cond_idx = try lw.appendCondBr(is_y_idx.toRef(), &.{ y_st_idx, y_br_idx }, &.{ cancel_p_idx, is_c_idx, d_ob_idx, d_br_idx });
     {
         const ob_pay = try sema.addExtra(Air.Block{ .body_len = 1 });
         try sema.air_extra.ensureUnusedCapacity(gpa, 1);

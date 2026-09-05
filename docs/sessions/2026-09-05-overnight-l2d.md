@@ -91,3 +91,17 @@ main spawn comp → comp drive leaf（无参）→ leaf yield → main resume(t,
 - **正确性**：顺序执行至多一 child 活跃；首入 setup 重写整槽（旧 child 已
   done）；resume setup=false 续用槽内自己上次状态；嵌套 comp 递归自然。
 - 零回归：29 用例 19 PASS＋10 REJECT。
+
+## #2：.canceled 终局翻译（spec §5.5，2026-09-05 上午）
+
+- **语义定案（用户）**：@cancel = if(canceling) return; canceling=true; @resume(task,arg)
+  薄封装；state 切换全在 @resume 内。driveActorInner done 臂查 task.canceling：
+  true（被取消驱动）→ state=.canceled；false（自然完成）→ .done。
+- **实现**：driveActorInner done 分支改嵌套原生 if：else 臂（actor done）先
+  cancel_p/load is_c（Task field 1 bool）→ d_ob 块内 d_cond：canceled_c(4)/done_c(3)
+  二选一 → d_br join。resume/cancel 共享（driveActorInner 唯一路径），spawn
+  首调（expandSpawnOne）独立不查（canceling 初始化 false 恒 done）。
+- **探针语义更新**：l2c-cancel-min 最后 resume 收尾断言 .done → .canceled
+  （canceling=true 的任务终局一律 canceled，协作式取消请求后无自然 done）；
+  新增 canceled-final（单 yield leaf：cancel 驱动一次即终局 .canceled）。
+- 30 用例 20 PASS＋10 REJECT 零回归。

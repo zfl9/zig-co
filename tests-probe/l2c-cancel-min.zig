@@ -1,6 +1,7 @@
 // L2c 最小 cancel：void R＋空 ResumeArg；双 yield leaf。
 // cancel 驱动到下一挂起点＋canceling 置位；二次 cancel 跳过驱动仍 yielded
-// （若重驱则会跑完变 done——可观测区分，spec §5.5 幂等）；最后 resume 收尾到 done。
+// （若重驱则会跑完变终局——可观测区分，spec §5.5 幂等）；最后 resume 收尾：
+// actor done ＋ canceling=true → 终局 .canceled（用户语义：@resume 查 canceling）。
 // 期望：链接成功，RUN=0。
 const std = @import("std");
 
@@ -30,7 +31,7 @@ pub fn main() !void {
     }
     @resume(t, .{});
     switch (t.state) {
-        .done => {},
-        else => return error.NotDone,
+        .canceled => {},
+        else => return error.NotCanceled,
     }
 }

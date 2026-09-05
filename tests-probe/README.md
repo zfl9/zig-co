@@ -41,7 +41,8 @@ run-all 的 keyword filter 子集验证即可，勿跑全量矩阵；全量双�
 - l2c-yield-arg（ld0 直连：紧随 chunk 用 resume 点 load）
 - l2c-yield-spill（frame 路径：隔 chunk 用，二次 resume 改写后仍得首值）
 ### L2c-cancel（caller 侧，RUN=0）
-- l2c-cancel-min（双 yield：cancel 驱动＋canceling 置位；二次 cancel 跳过仍 yielded；resume 收尾 done）
+- l2c-cancel-min（双 yield：cancel 驱动＋canceling 置位；二次 cancel 跳过仍 yielded；resume 收尾 canceled）
+- canceled-final（单 yield：cancel 驱动即终局 .canceled；无 cancel 对照 .done 见 l2c-resume-min）
 ### L2b 泛型实例（RUN=0）
 - genspawn（双实例 spawn；模板登记＋实例三级回退 generic_owner owner_nav）
 ### L2d compositor 链（z_call，RUN=0）
