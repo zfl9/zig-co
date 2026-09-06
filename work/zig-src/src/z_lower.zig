@@ -2187,7 +2187,7 @@ fn compPureData(tag: Air.Inst.Tag) bool {
 
 /// plant-comp 1b-1/2a/3：直线多 z_call（void 子）重驱发射（旧机发射形替换）。
 /// 1b-1：void R 单站点；1b-2a：＋非 void R（result 尾 store）＋站点前后纯数据段；
-/// 1b-4a：＋段源实参 load-back（setup 存子帧 param＋R 回读；child 槽即 spill，无新槽）。
+/// 1b-4b：＋跨段尾值 frame spill（段尾存＋用段头取＋逐用点 remap；定义序铁律＋首入先行）。
 /// 形状门（零变异；他形→false 由旧机接管，矩阵零风险）：顶层 N≥1 z_call＋尾单 ret＋
 /// 其余仅 arg/save/dbg/纯段/store；子 void；marker 无非 dbg 用点；无 alloc（1b-4）；
 /// 无控制流容器（1b-5）；walker 全 ok 预验（改写段 fail-fast，见下）。
@@ -2259,6 +2259,13 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         for (segs.items) |*sg| sg.deinit(gpa);
         segs.deinit(gpa);
     }
+    // 4b spill 登记（owned）：跨段用点的段值（去重）＋逐用点（user, val）。
+    // 槽位＝登记序，分配见 spill_base（child/zres 后）。
+    var spill_vals: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer spill_vals.deinit(gpa);
+    const ZSpillUse = struct { user: Air.Inst.Index, val: Air.Inst.Index };
+    var spill_uses: std.ArrayListUnmanaged(ZSpillUse) = .empty;
+    defer spill_uses.deinit(gpa);
     for (main_body) |inst| {
         switch (tags[@intFromEnum(inst)]) {
             .arg => {
@@ -2427,7 +2434,18 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     switch (tags[@intFromEnum(user)]) {
                         .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => continue,
                         .ret, .ret_safe => {
-                            if (user == zret and is_post) continue;
+                            if (user == zret and is_post) continue; // 本段（post）源直用
+                            // 跨段源＋尾 ret 用点→spill 登记（load 居末站 else 头，支配 res_store）。
+                            if (user == zret) {
+                                var known = false;
+                                for (spill_vals.items) |v| if (v == src) {
+                                    known = true;
+                                    break;
+                                };
+                                if (!known) try spill_vals.append(gpa, src);
+                                try spill_uses.append(gpa, .{ .user = user, .val = src });
+                                continue;
+                            }
                             return false;
                         },
                         else => {
@@ -2446,7 +2464,26 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                                 inside = true;
                                 break;
                             };
-                            if (!inside) return false;
+                            if (inside) continue;
+                            // 4b：后段用点→帧 spill 登记（晚段内用点；早段/他处→拒；
+                            // inner 他站已上分支，marker 非段员不至此）。
+                            var later = false;
+                            var lj: usize = if (li == n_seg) 0 else li + 1;
+                            while (lj < segs.items.len) : (lj += 1) {
+                                for (segs.items[lj].items) |m| if (m == user) {
+                                    later = true;
+                                    break;
+                                };
+                                if (later) break;
+                            }
+                            if (!later) return false;
+                            var known = false;
+                            for (spill_vals.items) |v| if (v == src) {
+                                known = true;
+                                break;
+                            };
+                            if (!known) try spill_vals.append(gpa, src);
+                            try spill_uses.append(gpa, .{ .user = user, .val = src });
                         },
                     }
                 }
@@ -2586,6 +2623,11 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             try ftypes.append(gpa, mzt.toIntern());
             try fvals.append(gpa, .none);
         }
+        // spill 槽（4b：跨段值各一槽，登记序，精确类型；空登记零槽）。
+        for (spill_vals.items) |sv| {
+            try ftypes.append(gpa, sema.typeOf(sv.toRef()).toIntern());
+            try fvals.append(gpa, .none);
+        }
         break :blk .fromInterned(try ip.getTupleType(gpa, pt.tid, .{ .types = ftypes.items, .values = fvals.items }));
     };
     const frame_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(frame_ty)).toIntern());
@@ -2593,6 +2635,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     const child_slot: u32 = 1 + n_users;
     // zres 槽位（max_zres_ty 非 null 时有效；frame 尾，child 槽后）。
     const zres_slot: u32 = child_slot + 1;
+    // spill 槽基（登记序；child 后＋zres（若有）后）。
+    const spill_base: u32 = zres_slot + @as(u32, if (max_zres_ty != null) 1 else 0);
     var lw = LowerWriter{ .sema = sema };
     var z_main: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer z_main.deinit(gpa);
@@ -2723,6 +2767,24 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     try z_main.appendSlice(gpa, &.{ z_pc_idx, z_pc_wide_idx, z_target_idx, z_disp_idx });
     try z_main.append(gpa, try lw.appendZLabel(0));
     try z_main.appendSlice(gpa, pre_code.items); // 前段首入一次（纯；resume 经 dispatch 跳过）
+    // 4b：pre 段 spill 存（首入一次，帧持久；slot＝spill_base＋登记序）。
+    for (spill_vals.items, 0..) |sv, si| {
+        var in_pre = false;
+        for (pre_code.items) |m| if (m == sv) {
+            in_pre = true;
+            break;
+        };
+        if (!in_pre) continue;
+        const sv_ty = sema.typeOf(sv.toRef());
+        const sfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+            .ty = Air.internedToRef((try pt.singleMutPtrType(sv_ty)).toIntern()),
+            .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = spill_base + @as(u32, @intCast(si)) }),
+        } } });
+        const sst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+            .lhs = sfp.toRef(), .rhs = sv.toRef(),
+        } } });
+        try z_main.appendSlice(gpa, &.{ sfp, sst });
+    }
     // 脊柱发射（由内向外组装；leaf 嵌套 splice 右嵌 cond 同构，无 join 标号）。
     // prefix[k]＝[setup_k, R_k head]；k=0 前缀落主 body（首入 fallthrough），k>0 嵌 else[k-1]。
     // else_k＝segs[k]＋（末站点：[res_store?]＋跳 DONE；非末：prefix[k+1]＋cond[k+1]）。
@@ -2871,8 +2933,74 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 if (!rr.ok) unreachable; // 门段同输入已验，确定性复跑必 ok
             }
         }
+        // 4b：本段用点 spill 取（段头 load 支配段体；单用户逐点 remap，多段各取互不串扰）。
+        for (spill_vals.items, 0..) |sv, si| {
+            var ulist: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+            defer ulist.deinit(gpa);
+            for (spill_uses.items) |su| {
+                if (su.val != sv or su.user == zret) continue;
+                for (segs.items[k].items) |m| if (m == su.user) {
+                    try ulist.append(gpa, su.user);
+                    break;
+                };
+            }
+            if (ulist.items.len == 0) continue;
+            const sv_ty = sema.typeOf(sv.toRef());
+            const lfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                .ty = Air.internedToRef((try pt.singleMutPtrType(sv_ty)).toIntern()),
+                .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = spill_base + @as(u32, @intCast(si)) }),
+            } } });
+            const lld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
+                .ty = Air.internedToRef(sv_ty.toIntern()), .operand = lfp.toRef(),
+            } } });
+            try else_arm_l.appendSlice(gpa, &.{ lfp, lld });
+            var walker = RefWalker{ .sema = sema };
+            for (ulist.items) |u| {
+                const rr = try walker.visit(u, .{ .replace = .{ .old = sv, .new = lld.toRef() } });
+                if (!rr.ok) unreachable; // 门段已登记，确定性复跑必 ok
+            }
+        }
         try else_arm_l.appendSlice(gpa, segs.items[k].items);
+        // 4b：本段定义 spill 存（段尾；后段/尾用点经帧续命，首入先行＋脊柱序铁律）。
+        for (spill_vals.items, 0..) |sv, si| {
+            var defined = false;
+            for (segs.items[k].items) |m| if (m == sv) {
+                defined = true;
+                break;
+            };
+            if (!defined) continue;
+            const sv_ty = sema.typeOf(sv.toRef());
+            const sfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                .ty = Air.internedToRef((try pt.singleMutPtrType(sv_ty)).toIntern()),
+                .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = spill_base + @as(u32, @intCast(si)) }),
+            } } });
+            const sst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+                .lhs = sfp.toRef(), .rhs = sv.toRef(),
+            } } });
+            try else_arm_l.appendSlice(gpa, &.{ sfp, sst });
+        }
         if (k + 1 == sites.items.len) {
+            // 4b：尾 ret 跨段用点 spill 取（末站 else 头，支配 res_store；单点 remap）。
+            for (spill_vals.items, 0..) |sv, si| {
+                var need = false;
+                for (spill_uses.items) |su| if (su.val == sv and su.user == zret) {
+                    need = true;
+                    break;
+                };
+                if (!need) continue;
+                const sv_ty = sema.typeOf(sv.toRef());
+                const lfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                    .ty = Air.internedToRef((try pt.singleMutPtrType(sv_ty)).toIntern()),
+                    .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = spill_base + @as(u32, @intCast(si)) }),
+                } } });
+                const lld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
+                    .ty = Air.internedToRef(sv_ty.toIntern()), .operand = lfp.toRef(),
+                } } });
+                try else_arm_l.appendSlice(gpa, &.{ lfp, lld });
+                var walker = RefWalker{ .sema = sema };
+                const rr = try walker.visit(zret, .{ .replace = .{ .old = sv, .new = lld.toRef() } });
+                if (!rr.ok) unreachable; // 门段已登记，确定性复跑必 ok
+            }
             // 尾 ret 操作数现读（marker remap 后鲜值；1b-4 接 spill 同步覆写本键）。
             const zret_ref: Air.Inst.Ref = sema.air_instructions.items(.data)[@intFromEnum(zret)].un_op;
             if (result_ptr_ref) |rp| {
