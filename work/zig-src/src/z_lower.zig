@@ -187,6 +187,8 @@ fn leafNarrowGate(pt: Zcu.PerThread, sema: *Sema, survey: *const CfgSurvey, orig
     for (orig_body) |def| {
         const dtag = tags[@intFromEnum(def)];
         if (isSegTop(dtag)) continue;
+        // plant var 帧化：alloc 将改为 frame 槽指针（无跨挂起值语义），窄门不适用。
+        if (dtag == .alloc) continue;
         // Slice B+：嵌套位置投影（旧口径缺键即 panic/TODO；投影后直线体数值恒等）。
         const dp = outerTopPos(survey, pos_of, def) orelse return true;
         var i: u32 = 0;
@@ -442,6 +444,30 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // 1a-2 解禁 (A) 并把 (C) 跨挂起判定升级为支配/CFG（值规则不动），(B) 不动。
     if (try leafNarrowGate(pt, sema, &survey, orig_body.items, &pos_of, yields.items)) return false;
 
+    // plant var 帧化（零变异门）：顶层 alloc（var 槽）→ frame 槽（resume 重入是
+    // 新调用新栈，真栈 alloc 旧值丢失；frame 持久内存跨挂起存活）。嵌套（block/臂内）
+    // alloc 暂拒（先顶层）。alloc 的 Ref 由 walker 全换入口派生的槽指针。
+    var alloc_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer alloc_defs.deinit(gpa);
+    {
+        const a_tags = sema.air_instructions.items(.tag);
+        for (orig_body.items) |ainst| {
+            if (a_tags[@intFromEnum(ainst)] != .alloc) continue;
+            const a_ty = sema.air_instructions.items(.data)[@intFromEnum(ainst)].ty;
+            const at = a_ty.toType().childType(zcu);
+            if (at.toIntern() == .void_type) return zTodo(null, "plant-alloc-void-nyi");
+            try alloc_defs.append(gpa, ainst);
+        }
+        // 嵌套 alloc（不在 orig_body 顶层）→ 暂拒。
+        const a_flat: u32 = @intCast(sema.air_instructions.len);
+        var a_i: u32 = 0;
+        while (a_i < a_flat) : (a_i += 1) {
+            const a_inst: Air.Inst.Index = @enumFromInt(a_i);
+            if (sema.air_instructions.items(.tag)[@intFromEnum(a_inst)] != .alloc) continue;
+            if (pos_of.get(a_inst) == null) return zTodo(null, "plant-alloc-slot-nyi");
+        }
+    }
+
     // 类型准备。
     const u32_ty = Type.fromInterned(.u32_type);
     const usize_ty = Type.fromInterned(.usize_type);
@@ -475,6 +501,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             const dc = segOf(lb_tags, &pos_of, yields.items, def) orelse return false;
             if (dc == seg_top) continue;
             const dtag = lb_tags[@intFromEnum(def)];
+            // plant var 帧化：alloc 将改为 frame 槽指针，非 SSA def，边分类不适用。
+            if (dtag == .alloc) continue;
             var i: u32 = 0;
             const flat_len: u32 = @intCast(sema.air_instructions.len);
             while (i < flat_len) : (i += 1) {
@@ -640,11 +668,13 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             const dp = pos_of.get(dinst) orelse continue;
             if (dp >= zcpos) continue;
             if (isSegTop(zsyn_tags[@intFromEnum(dinst)])) continue;
+            if (zsyn_tags[@intFromEnum(dinst)] == .alloc) continue; // var 帧化，非 SSA def
             try zdefs.append(gpa, dinst);
         }
         for (zarm.items, 0..) |dinst, k| {
             if (k >= zypos) break;
             if (isSegTop(zsyn_tags[@intFromEnum(dinst)])) continue;
+            if (zsyn_tags[@intFromEnum(dinst)] == .alloc) continue; // var 帧化，非 SSA def
             try zdefs.append(gpa, dinst);
         }
         var zsyn_walker = RefWalker{ .sema = sema };
@@ -681,9 +711,9 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 switch (zT.zigTypeTag(zcu)) {
                     .int, .float, .comptime_int, .comptime_float, .bool, .@"enum", .error_set => {},
                     else => {
-                    log.debug("leaf {} nested scalar-nyi: def=%{} tag={s} user=%{} tag={s}", .{ func_index, @intFromEnum(def), @tagName(zsyn_tags[@intFromEnum(def)]), @intFromEnum(zuser), @tagName(zsyn_tags[@intFromEnum(zuser)]) });
-                    return zTodo(null, "plant-nested-scalar-nyi");
-                },
+                        log.debug("leaf {} nested scalar-nyi: def=%{} tag={s} user=%{} tag={s}", .{ func_index, @intFromEnum(def), @tagName(zsyn_tags[@intFromEnum(def)]), @intFromEnum(zuser), @tagName(zsyn_tags[@intFromEnum(zuser)]) });
+                        return zTodo(null, "plant-nested-scalar-nyi");
+                    },
                 }
                 // 去重：同 (def,user) 首点认领（merge 用点多径同一 triple；R 区用点
                 // 天然单归属，他点分类必为首项序跳过）。
@@ -727,6 +757,15 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             try frame_types.append(gpa, datas_now[@intFromEnum(ainst)].arg.ty.toType().toIntern());
             try frame_values.append(gpa, .none);
         }
+    }
+    // plant var 帧化：alloc 槽（frame 固定区，spill 槽之前；槽指针 entry 派生）。
+    var alloc_slot_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
+    defer alloc_slot_of.deinit(gpa);
+    for (alloc_defs.items) |ad| {
+        const a_ty = sema.air_instructions.items(.data)[@intFromEnum(ad)].ty.toType();
+        try frame_types.append(gpa, a_ty.childType(zcu).toIntern());
+        try frame_values.append(gpa, .none);
+        try alloc_slot_of.put(gpa, ad, @intCast(frame_types.items.len - 1));
     }
     for (spill_defs.items) |d| {
         try frame_types.append(gpa, spill_ty_of.get(d).?.toIntern());
@@ -1130,6 +1169,21 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     try z_main.appendSlice(gpa, &.{ casted_idx, pc_ptr_idx, base_idx });
     try z_main.appendSlice(gpa, param_loads.items);
     if (result_ptr_ref != null) try z_main.appendSlice(gpa, &result_ptr_insts);
+    // plant var 帧化：alloc 槽指针（entry 派生——casted 支配全函数；frame 持久内存，
+    // 跨 resume 存活；装配跳过 alloc 原指令，walker 全换本指针）。
+    var alloc_ptr_of: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty;
+    defer alloc_ptr_of.deinit(gpa);
+    for (alloc_defs.items) |ad| {
+        const a_ty = sema.air_instructions.items(.data)[@intFromEnum(ad)].ty.toType();
+        const a_ref = Air.internedToRef(a_ty.toIntern());
+        const field = alloc_slot_of.get(ad).?;
+        const ap = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+            .ty = a_ref,
+            .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = field }),
+        } } });
+        try z_main.append(gpa, ap);
+        try alloc_ptr_of.put(gpa, ad, ap);
+    }
     // entry 区：[pc load, intcast, add, indirectbr]（dispatch；其后紧跟首标定 l0）。
     _ = z_base_addr;
     try z_main.appendSlice(gpa, &.{ z_pc_idx, z_pc_wide_idx, z_target_idx, z_disp_idx });
@@ -1139,6 +1193,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         const atag = sema.air_instructions.items(.tag)[@intFromEnum(inst)];
         switch (atag) {
             .arg, .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index => continue, // 已透传
+            .alloc => continue, // plant var 帧化：原指令删除，用户改指 entry 派生槽指针
             .z_yield => {
                 const zrid = z_rid_of.get(inst) orelse return zTodo(null, "plant-yield-mismatch");
                 // 挂起链现合成（逐点各一套：R 号不同；定义点先于使用点落主 body）。
@@ -1236,6 +1291,21 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             const m = z_load_of.get(e.def) orelse return false;
             const r = try walker2.visit(e.user, .{ .replace = .{ .old = e.def, .new = m.ld.toRef() } });
             if (!r.ok) return false;
+        }
+        // plant var 帧化：alloc 用户全换 entry 派生槽指针（alloc 指令已不在任何 body）。
+        for (alloc_defs.items) |ad| {
+            const ap = alloc_ptr_of.get(ad).?;
+            const a_flat: u32 = @intCast(sema.air_instructions.len);
+            var a_i: u32 = 0;
+            while (a_i < a_flat) : (a_i += 1) {
+                const au: Air.Inst.Index = @enumFromInt(a_i);
+                if (au == ad) continue;
+                const ar = try walker2.visit(au, .{ .find = ad });
+                if (!ar.ok) return false;
+                if (!ar.found) continue;
+                const rr = try walker2.visit(au, .{ .replace = .{ .old = ad, .new = ap.toRef() } });
+                if (!rr.ok) return false;
+            }
         }
     }
 
