@@ -562,17 +562,17 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // z-pass plant-label 发射（A3；最小直线形先行，嵌套随后）：挂起点原地展开。
     // 布局（主 body 顶层序列，原序）：
     //   [透传保留] prologue(casted/pc_ptr/base/param_loads/result)
-    //   entry: [z_blockaddr(0)=首入口标定, pc load, intcast, add, z_indirectbr(target,[0,R1..])]
+    //   entry: [z_label(0)=首入口标定, pc load, intcast, add, z_indirectbr(target,[0,R1..])]
     //   orig_body 原样（z_yield 原位展开为挂起序列；ret 原位展开为完成序列）
     // 挂起序列（z_yield 处，就地替换 1 条为 N 条；参考 comp 链挂起臂 §sys)：
-    //   [z_blockaddr(R)=R 标定, sub(R-base), trunc u32, store pc, ret.yielded,
-    //    z_indirectbr(pc重载,[0,R..])]
+    //   [z_blockaddr(R)=R 取址, sub(R-base), trunc u32, store pc, ret.yielded,
+    //    pc重载/load+intcast+add, z_indirectbr(重载pc,[0,R..]), z_label(R)=R 标定]
     // 设计依据（master zirZYield 三段式：suspend-store → indirect_jump(exit) → label l_k）：
     // 挂起动作必须以 indirectbr 终结（G3：ret 会清空 live-set，只有 indirect_jump 能保住
     // 后续 live）；ret.yielded 置于 store 后、indirectbr 前作统一挂起出口标记
     // （Liveness 视其终结本路径=正确：挂起确实不 fall-through；值全进 frame，
     // R 只经 dispatch 进入；LLVM continue 规则使其后 z_blockaddr 仍可达）。
-    // R 标定（z_blockaddr(R)）：紧跟挂起序列，R 体即其后原指令（不动）＋loads 前插。
+    // R 标定（z_label(R)）：紧跟挂起序列 indirectbr 后，R 体即其后原指令（不动）＋loads 前插。
     // 完成序列（ret 处，就地展开）：[result store?, ret.done]（ret 恒终结，无后续）。
     // spill：def 紧跟 store（D 支配 S 形＝直线体全部；三档一般形随嵌套来）；
     // R 用点改写为 R-head loads（walker 改写，全部 append 结束后）。
@@ -619,7 +619,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         } } });
         try z_load_of.put(gpa, d, .{ .fp = lfp, .ld = lld });
     }
-    // entry 物料：pc load/intcast/add（entry 块内，紧跟 z_blockaddr(0) 后）。
+    // entry 物料：pc load/intcast/add（entry 区内，紧跟 z_label(0) 标定后）。
     const z_pc_idx = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
         .ty = u32_ref, .operand = pc_ptr_idx.toRef(),
     } } });
@@ -630,10 +630,11 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         .lhs = base_idx.toRef(), .rhs = z_pc_wide_idx.toRef(),
     } } });
     const z_disp_idx = try lw.appendZIndirectBr(z_target_idx.toRef(), ids.items);
-    const z_entry_mark = try lw.appendZBlockAddr(0, usize_ref);
-    // 主序列装配：prologue 件＋entry 块＋orig 原位展开。
-    // R 标定（z_label(R)）先合成（挂起序列 sub 需其取址 ref——顺序约束）。
-    const z_rmark = try lw.appendZLabel(z_rid);
+    // base 取址（entry dispatch 加数；标定由首条 z_label(0) 落定，见装配）。
+    const z_base_addr = try lw.appendZBlockAddr(0, usize_ref);
+    // 主序列装配：prologue 件＋entry 区＋orig 原位展开。
+    // R 取址先合成（挂起序列 sub 需其 ref；标定 z_label(R) 在挂起序列后落定——
+    // 取址/标定分离正在于此：前向引用合法，BB 懒建）。
     const z_raddr = try lw.appendZBlockAddr(z_rid, usize_ref);
     // 挂起序列物料：sub(R-base)/trunc/store/ret.yielded/pc重载/indirectbr。
     // pc 重载（yield 尾 dispatch）：挂起后统一经 dispatch 进 R（master exit-label 同构；
@@ -673,10 +674,10 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     try z_main.appendSlice(gpa, &.{ casted_idx, pc_ptr_idx, base_idx });
     try z_main.appendSlice(gpa, param_loads.items);
     if (result_ptr_ref != null) try z_main.appendSlice(gpa, &result_ptr_insts);
-    // entry 块：[z_label(0) 标定, pc load, intcast, add, indirectbr]（首入口＋dispatch）。
-    // z_entry_mark 系取址（值未用：entry 经 fall-through 进入，标定只为 dispatch 表占位）。
+    // entry 区：[z_label(0) 标定, pc load, intcast, add, indirectbr]（首入口＋dispatch）。
+    // base 取址恒为首标定地址（pc=0 时 target=base+0=首标定；自举一致）。
     const z_entry_lbl = try lw.appendZLabel(0);
-    _ = z_entry_mark;
+    _ = z_base_addr;
     try z_main.appendSlice(gpa, &.{ z_entry_lbl, z_pc_idx, z_pc_wide_idx, z_target_idx, z_disp_idx });
     // orig 原位展开。
     const z_yinst = z_y0.inst;
@@ -687,6 +688,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             .z_yield => {
                 if (inst != z_yinst) return zTodo(null, "plant-yield-mismatch");
                 try z_main.appendSlice(gpa, &.{ z_raddr, z_off, z_off32, z_st, z_yret, z_pc2, z_pc2w, z_tgt2, z_exit });
+                // R 标定落定（indirectbr 后同 body 后续；LLVM continue 规则进 R 的 BB）。
+                const z_rmark = try lw.appendZLabel(z_rid);
                 try z_main.append(gpa, z_rmark);
                 // R-head loads：本 R 用到（spill_edges uchunk==1）的 def 逐个前插。
                 for (spill_edges.items) |e| {
