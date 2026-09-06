@@ -1455,11 +1455,16 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 var zret_ref: Air.Inst.Ref = sema.air_instructions.items(.data)[@intFromEnum(inst)].un_op;
                 for (spill_edges.items) |zme| {
                     if (zme.user != inst) continue;
-                    if (!z_merge_userset.contains(zme.user)) continue;
-                    const zmm = try plantEmitMergeLoad(pt, sema, &lw, casted_idx, &spill_ty_of, &spill_slot_of, zme.def);
-                    try z_main.appendSlice(gpa, &.{ zmm.fp, zmm.ld });
-                    try z_merge_ld.put(gpa, .{ .user = zme.user, .def = zme.def }, zmm.ld);
-                    zret_ref = zmm.ld.toRef();
+                    if (z_merge_userset.contains(zme.user)) {
+                        const zmm = try plantEmitMergeLoad(pt, sema, &lw, casted_idx, &spill_ty_of, &spill_slot_of, zme.def);
+                        try z_main.appendSlice(gpa, &.{ zmm.fp, zmm.ld });
+                        try z_merge_ld.put(gpa, .{ .user = zme.user, .def = zme.def }, zmm.ld);
+                        zret_ref = zmm.ld.toRef();
+                    } else if (z_r_ld.get(.{ .user = inst, .def = zme.def })) |zrld| {
+                        // R 区边（`return x` 直引跨挂起值）：R-head 现载已落主 body（yield 先于
+                        // ret 装配，plantEmitRHead 先行），直接同步新键；miss 即同段操作数，原样合法。
+                        zret_ref = zrld.toRef();
+                    }
                 }
                 if (result_ptr_ref) |rp| {
                     const res_store = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
