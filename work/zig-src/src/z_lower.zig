@@ -2300,6 +2300,10 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         }
         arm_sites.deinit(gpa);
     }
+    // 1b-1/2a/3 直线快道（纯直线：顶层 N≥1 z_call＋尾 ret；臂形（含混合形）
+    // 不得入内——臂站收敛在下 5a arm 路径；顶层 z_call 命中即非纯直线→false
+    // （1b-5c 他形，旧机接管）。
+    // 零变异：本 switch 内 try/append 全发生在 arm 路径判定之后，直线解码失败即 false。
     for (main_body) |inst| {
         switch (tags[@intFromEnum(inst)]) {
             .arg => {
