@@ -407,12 +407,13 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
 
     // 形状门（2b-2：结构门。无环嵌套放行——if/switch/block/try/dbg_inline 含 suspend 由切分器
     // 接管；suspend 落 loop 体内仍 TODO（待 2c 回边）；survey 不 complete→TODO 保响亮。
-    // (B) 发散恒跳（防御性保留）。终结须为 ret（lowerLeaf 不变量）。
+    // (B) 发散恒跳（防御性保留）。终结为 ret 或控制尾（plant：顶层 ret 装配收敛 DONE，
+    // 臂内 ret 由 ret-splice 收敛 DONE；fall-off 即 done，见 tail 论证）。
     // tags 现取（切分前零 append，借用仍稳；统一现取防后人 append 悬空）。
     if (orig_body.items.len == 0) return false;
     const gate_tags = sema.air_instructions.items(.tag);
     const last_tag = gate_tags[@intFromEnum(orig_body.items[orig_body.items.len - 1])];
-    if (last_tag != .ret_safe and last_tag != .ret) return false;
+    if (last_tag != .ret_safe and last_tag != .ret and last_tag != .cond_br and last_tag != .switch_br) return false;
     if (!survey.complete) return false;
     if (survey.suspendInLoop()) return false;
     for (orig_body.items) |inst| {
@@ -571,8 +572,30 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // 无物化致 plant-load-missing 后拒（变异已发生，脏 AIR）。
     if (yield_defs.count() != 0) return zTodo(null, "plant-yieldval-nyi");
     // merge 用户集（段 1 但居容器外：R-head 不支配，用点前现载；walker 键见发射段）。
+    // 嵌套 ret 用户亦入集（ret-splice 现载 triple，R-head 跳过其边）。
     var z_merge_userset: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer z_merge_userset.deinit(gpa);
+    // 嵌套 ret 预门（零变异；splice 在 yield splice 后做）：顶层 ret 装配收敛；
+    // 非主 then/else/block 臂直系 ret 由 ret-splice 收敛；他槽／loop 内响亮拒。
+    {
+        const zrtags = sema.air_instructions.items(.tag);
+        const zrflat: u32 = @intCast(sema.air_instructions.len);
+        var zri: u32 = 0;
+        while (zri < zrflat) : (zri += 1) {
+            const zrinst: Air.Inst.Index = @enumFromInt(zri);
+            const zrtag = zrtags[@intFromEnum(zrinst)];
+            if (zrtag != .ret and zrtag != .ret_safe) continue;
+            if (pos_of.get(zrinst) != null) continue;
+            const zrb = survey.body_of.get(zrinst) orelse return zTodo(null, "plant-ret-orphan-nyi");
+            const zrbi = survey.bodies.items[zrb];
+            if (zrbi.loop_depth > 0) return zTodo(null, "plant-ret-loop-nyi");
+            switch (zrbi.slot) {
+                .then_body, .else_body, .block_body => {},
+                else => return zTodo(null, "plant-ret-slot-nyi"),
+            }
+            try z_merge_userset.put(gpa, zrinst, {});
+        }
+    }
     // 嵌套边合成（逐挂起点；survey 段号：容器前／臂内挂起前＝段 0，臂内挂起后／
     // 容器后＝段 1；L1b 顶层段号在嵌套形下恒 0 误判，此处按体树重判。frame 槽分配
     // 前运行，槽号连续。同 (def,user) 首点认领（去重：merge 用点多径同一 triple 即可）。）
@@ -980,6 +1003,105 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         }
         log.debug("leaf {} nested splice: body{} slot={s} pos={} rid={}", .{ func_index, zny.body, @tagName(zbi.slot), zny.pos, zrid });
     }
+    // 嵌套 ret 收敛（所有非主 then/else/block 臂直系 ret→[store?, 跳 DONE]；
+    // ret≡带值完成，首项/resume 皆然——resume 只入 R 段，从不回放他臂。操作数跨挂起
+    // 则现载 triple（merge 键复用，支配恒成立）；yield splice 后重读臂体，ord 无关。）
+    for (survey.bodies.items, 0..) |zrb, zrbi| {
+        if (zrbi == 0) continue;
+        const zrcond = zrb.slot == .then_body or zrb.slot == .else_body;
+        if (!zrcond and zrb.slot != .block_body) continue; // 他槽预门已拒；无 ret 则无事
+        const zrowner = zrb.owner orelse return zTodo(null, "plant-ret-orphan-nyi");
+        var zrarm: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        defer zrarm.deinit(gpa);
+        if (zrcond) {
+            const zrp = sema.air_instructions.items(.data)[@intFromEnum(zrowner)].pl_op.payload;
+            const zrtmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+            const zrcx = zrtmp.extraData(Air.CondBr, zrp);
+            const zrsrc: []const Air.Inst.Index = if (zrb.slot == .then_body)
+                @ptrCast(sema.air_extra.items[zrcx.end..][0..zrcx.data.then_body_len])
+            else
+                @ptrCast(sema.air_extra.items[zrcx.end + zrcx.data.then_body_len ..][0..zrcx.data.else_body_len]);
+            try zrarm.appendSlice(gpa, zrsrc);
+        } else {
+            const zrp = sema.air_instructions.items(.data)[@intFromEnum(zrowner)].ty_pl.payload;
+            const zrtmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+            const zrbx = zrtmp.extraData(Air.Block, zrp);
+            const zrsrc: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[zrbx.end..][0..zrbx.data.body_len]);
+            try zrarm.appendSlice(gpa, zrsrc);
+        }
+        var zrhas = false;
+        for (zrarm.items) |zrainst| {
+            const zrt = sema.air_instructions.items(.tag)[@intFromEnum(zrainst)];
+            if (zrt == .ret or zrt == .ret_safe) {
+                zrhas = true;
+                break;
+            }
+        }
+        if (!zrhas) continue;
+        var zrnew: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        defer zrnew.deinit(gpa);
+        for (zrarm.items) |zrainst| {
+            const zrt = sema.air_instructions.items(.tag)[@intFromEnum(zrainst)];
+            if (zrt != .ret and zrt != .ret_safe) {
+                try zrnew.append(gpa, zrainst);
+                continue;
+            }
+            // 操作数决议：跨挂起边现载 triple（merge 键；walker 复用），否则原样
+            // （同臂线性支配／首项序——resume 从不回放非 R 段）。
+            var zrref: Air.Inst.Ref = sema.air_instructions.items(.data)[@intFromEnum(zrainst)].un_op;
+            for (spill_edges.items) |zre| {
+                if (zre.user != zrainst) continue;
+                const zrmm = try plantEmitMergeLoad(pt, sema, &lw, casted_idx, &spill_ty_of, &spill_slot_of, zre.def);
+                try zrnew.appendSlice(gpa, &.{ zrmm.fp, zrmm.ld });
+                try z_merge_ld.put(gpa, .{ .user = zre.user, .def = zre.def }, zrmm.ld);
+                zrref = zrmm.ld.toRef();
+            }
+            if (result_ptr_ref) |zrrp| {
+                const zrstore = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+                    .lhs = zrrp, .rhs = zrref,
+                } } });
+                try zrnew.append(gpa, zrstore);
+            }
+            const zrdone_addr = try lw.appendZBlockAddr(z_done_id, usize_ref);
+            try zrnew.append(gpa, zrdone_addr);
+            const zrdone_jump = try lw.appendZIndirectBr(zrdone_addr.toRef(), ids.items);
+            try zrnew.append(gpa, zrdone_jump);
+        }
+        if (zrcond) {
+            const zrin_then = zrb.slot == .then_body;
+            // 重读对端臂（yield splice 可能已改写同 owner 另一臂；内容现取）。
+            const zrp2 = sema.air_instructions.items(.data)[@intFromEnum(zrowner)].pl_op.payload;
+            const zrtmp2: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+            const zrcx2 = zrtmp2.extraData(Air.CondBr, zrp2);
+            var zrother: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+            defer zrother.deinit(gpa);
+            const zrosrc: []const Air.Inst.Index = if (zrin_then)
+                @ptrCast(sema.air_extra.items[zrcx2.end + zrcx2.data.then_body_len ..][0..zrcx2.data.else_body_len])
+            else
+                @ptrCast(sema.air_extra.items[zrcx2.end..][0..zrcx2.data.then_body_len]);
+            try zrother.appendSlice(gpa, zrosrc);
+            const zrnew_pay = try sema.addExtra(Air.CondBr{
+                .then_body_len = @intCast(if (zrin_then) zrnew.items.len else zrother.items.len),
+                .else_body_len = @intCast(if (zrin_then) zrother.items.len else zrnew.items.len),
+                .branch_hints = zrcx2.data.branch_hints,
+            });
+            try sema.air_extra.ensureUnusedCapacity(gpa, zrnew.items.len + zrother.items.len);
+            if (zrin_then) {
+                sema.air_extra.appendSliceAssumeCapacity(@ptrCast(zrnew.items));
+                sema.air_extra.appendSliceAssumeCapacity(@ptrCast(zrother.items));
+            } else {
+                sema.air_extra.appendSliceAssumeCapacity(@ptrCast(zrother.items));
+                sema.air_extra.appendSliceAssumeCapacity(@ptrCast(zrnew.items));
+            }
+            sema.air_instructions.items(.data)[@intFromEnum(zrowner)].pl_op.payload = zrnew_pay;
+        } else {
+            const zrnew_pay = try sema.addExtra(Air.Block{ .body_len = @intCast(zrnew.items.len) });
+            try sema.air_extra.ensureUnusedCapacity(gpa, zrnew.items.len);
+            sema.air_extra.appendSliceAssumeCapacity(@ptrCast(zrnew.items));
+            sema.air_instructions.items(.data)[@intFromEnum(zrowner)].ty_pl.payload = zrnew_pay;
+        }
+        log.debug("leaf {} nested ret: body{} slot={s}", .{ func_index, zrbi, @tagName(zrb.slot) });
+    }
     // 主 body 装配（orig 原序；z_yield 原位展开为挂起序列；ret 原位展开为完成序列；
     // spill store 紧跟 def；R-head loads 前插 R 标定后）。
     var z_main: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -1075,13 +1197,15 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             },
         }
     }
-    // 统一出口 tail（主 body 尾；真终结）：[z_label(EXIT), ret.yielded] 挂起唯一返回点；
-    // [z_label(DONE), ret.done] 完成唯一返回点（master ldone/lyield 双尾同构）。
-    const z_exit_lbl = try lw.appendZLabel(z_exit_id);
-    const z_yret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = yielded_ref } });
+    // 统一出口 tail（主 body 尾；真终结）：DONE 在前——fall-off（未挂起即完成；
+    // void 隐式返回／控制尾直通）即 done，语义恒对；非 void 缺 return 系上游非法，
+    // 到不了此处。[z_label(DONE), ret.done] 完成唯一返回点；[z_label(EXIT),
+    // ret.yielded] 挂起唯一返回点（master ldone/lyield 双尾同构，序换不影响跳转）。
     const z_done_lbl = try lw.appendZLabel(z_done_id);
     const z_dret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = done_ref } });
-    try z_main.appendSlice(gpa, &.{ z_exit_lbl, z_yret, z_done_lbl, z_dret });
+    const z_exit_lbl = try lw.appendZLabel(z_exit_id);
+    const z_yret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = yielded_ref } });
+    try z_main.appendSlice(gpa, &.{ z_done_lbl, z_dret, z_exit_lbl, z_yret });
     try lw.setMainBody(z_main.items);
     // walker 改写（全部 append 已结束，切片稳定）：void 边→void_value；
     // spill 边→R-head load；param 改写窄门前已做（arg→load）。
