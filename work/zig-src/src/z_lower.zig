@@ -3196,8 +3196,9 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         sema.air_instructions.items(.data)[@intFromEnum(co)].pl_op.payload = new_pay;
         // 主 body 装配：透传 prologue／dispatch／label0 已落 z_main；cond 原位保留（已回写），
         // 其余直线段（pre／post 纯段）按原序落主 body；尾 ret 原位跳 DONE。
+        // 包裹 block 必保留（臂尾 br 以其为目标；裸 cond 形时 wrap 为 null，直挂 co）。
         try z_main.appendSlice(gpa, pre_code.items);
-        try z_main.append(gpa, co);
+        try z_main.append(gpa, cond_wrap orelse co);
         for (segs.items) |sg| try z_main.appendSlice(gpa, sg.items);
         if (r_ty.toIntern() != .void_type) {
             const zret_ref: Air.Inst.Ref = sema.air_instructions.items(.data)[@intFromEnum(zret)].un_op;
