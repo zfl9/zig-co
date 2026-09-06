@@ -2625,7 +2625,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         }
         // spill 槽（4b：跨段值各一槽，登记序，精确类型；空登记零槽）。
         for (spill_vals.items) |sv| {
-            try ftypes.append(gpa, sema.typeOf(sv.toRef()).toIntern());
+            const tmp_air: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+            try ftypes.append(gpa, tmp_air.typeOf(sv.toRef(), ip).toIntern());
             try fvals.append(gpa, .none);
         }
         break :blk .fromInterned(try ip.getTupleType(gpa, pt.tid, .{ .types = ftypes.items, .values = fvals.items }));
@@ -2775,7 +2776,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             break;
         };
         if (!in_pre) continue;
-        const sv_ty = sema.typeOf(sv.toRef());
+        const tmp_air_pre: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+        const sv_ty = tmp_air_pre.typeOf(sv.toRef(), ip);
         const sfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
             .ty = Air.internedToRef((try pt.singleMutPtrType(sv_ty)).toIntern()),
             .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = spill_base + @as(u32, @intCast(si)) }),
@@ -2945,7 +2947,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 };
             }
             if (ulist.items.len == 0) continue;
-            const sv_ty = sema.typeOf(sv.toRef());
+            const tmp_air_ld: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+            const sv_ty = tmp_air_ld.typeOf(sv.toRef(), ip);
             const lfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
                 .ty = Air.internedToRef((try pt.singleMutPtrType(sv_ty)).toIntern()),
                 .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = spill_base + @as(u32, @intCast(si)) }),
@@ -2969,7 +2972,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 break;
             };
             if (!defined) continue;
-            const sv_ty = sema.typeOf(sv.toRef());
+            const tmp_air_st: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+            const sv_ty = tmp_air_st.typeOf(sv.toRef(), ip);
             const sfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
                 .ty = Air.internedToRef((try pt.singleMutPtrType(sv_ty)).toIntern()),
                 .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = spill_base + @as(u32, @intCast(si)) }),
@@ -2988,7 +2992,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     break;
                 };
                 if (!need) continue;
-                const sv_ty = sema.typeOf(sv.toRef());
+                const tmp_air_tl: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+                const sv_ty = tmp_air_tl.typeOf(sv.toRef(), ip);
                 const lfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
                     .ty = Air.internedToRef((try pt.singleMutPtrType(sv_ty)).toIntern()),
                     .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = spill_base + @as(u32, @intCast(si)) }),
