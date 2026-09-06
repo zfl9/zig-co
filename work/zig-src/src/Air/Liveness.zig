@@ -1169,9 +1169,27 @@ fn analyzeInst(
         // 记 unused，无操作数无结果）；z_blockaddr 纯取址值（master label_addr 同款）。
         .z_label => return analyzeOperands(a, pass, data, inst, .{ .none, .none, .none }),
         .z_blockaddr => return analyzeOperands(a, pass, data, inst, .{ .none, .none, .none }),
+        // z-pass plant-label：z_indirectbr 是 computed-goto（master indirect_jump
+        // 同款：operand 用后仍活——后继经 label 重进，值不死于此；ret 才是真终结）。
+        // analyzeOperands 恒记 tomb，故此处手写：operand 记活（不记 tomb），
+        // def 记 unused（noreturn 无结果，master label 同款）。
         .z_indirectbr => {
             const o = inst_datas[@intFromEnum(inst)].pl_op.operand;
-            return analyzeOperands(a, pass, data, inst, .{ o, .none, .none });
+            const gpa = a.gpa;
+            switch (pass) {
+                .loop_analysis => {
+                    _ = data.live_set.remove(inst);
+                    const operand = o.toIndexAllowNone() orelse return;
+                    _ = try data.live_set.put(gpa, operand, {});
+                },
+                .main_analysis => {
+                    // def unused（noreturn），operand 记活。
+                    _ = data.live_set.remove(inst);
+                    const operand = o.toIndexAllowNone() orelse return;
+                    try data.live_set.put(gpa, operand, {});
+                },
+            }
+            return;
         },
         .call, .call_always_tail, .call_never_tail, .call_never_inline => {
             const inst_data = inst_datas[@intFromEnum(inst)].pl_op;
