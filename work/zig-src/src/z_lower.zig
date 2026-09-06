@@ -1300,7 +1300,10 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 const au: Air.Inst.Index = @enumFromInt(a_i);
                 if (au == ad) continue;
                 const ar = try walker2.visit(au, .{ .find = ad });
-                if (!ar.ok) return false;
+                if (!ar.ok) {
+                    log.debug("leaf {} alloc-walk-nyi: alloc=%{} user=%{} tag={s}", .{ func_index, @intFromEnum(ad), @intFromEnum(au), @tagName(sema.air_instructions.items(.tag)[@intFromEnum(au)]) });
+                    return false;
+                }
                 if (!ar.found) continue;
                 const rr = try walker2.visit(au, .{ .replace = .{ .old = ad, .new = ap.toRef() } });
                 if (!rr.ok) return false;
