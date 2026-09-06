@@ -3366,9 +3366,15 @@ fn clobberMarker(sema: *Sema, marker: Air.Inst.Index) void {
 fn expandResumeOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.SemaError!bool {
     const gpa = pt.zcu.gpa;
     var d: DriveDecode = undefined;
-    if (!try decodeDriveChain(pt, sema, marker, &d)) return false;
+    if (!try decodeDriveChain(pt, sema, marker, &d)) {
+        log.debug("resume decode-fail marker=%{}", .{@intFromEnum(marker)});
+        return false;
+    }
     defer d.user_args_owned.deinit(gpa);
-    var exp = (try driveActorInner(pt, sema, &d)) orelse return false;
+    var exp = (try driveActorInner(pt, sema, &d)) orelse {
+        log.debug("resume inner-fail marker=%{} t=%{}", .{ @intFromEnum(marker), @intFromEnum(d.t_ref.toIndexAllowNone() orelse std.math.maxInt(u32)) });
+        return false;
+    };
     defer exp.deinit(gpa);
     try spliceAtMain(sema, d.pos, exp.items);
     clobberMarker(sema, marker);
