@@ -673,7 +673,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     var z_merge_userset: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer z_merge_userset.deinit(gpa);
     // 嵌套 ret 预门（零变异；splice 在 yield splice 后做）：顶层 ret 装配收敛；
-    // 非主 then/else/block 臂直系 ret 由 ret-splice 收敛；他槽／loop 内响亮拒。
+    // 非主 then/else/block/try 臂直系 ret 由 ret-splice 收敛；他槽／loop 内响亮拒。
     {
         const zrtags = sema.air_instructions.items(.tag);
         const zrflat: u32 = @intCast(sema.air_instructions.len);
@@ -687,7 +687,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             const zrbi = survey.bodies.items[zrb];
             if (zrbi.loop_depth > 0) return zTodo(null, "plant-ret-loop-nyi");
             switch (zrbi.slot) {
-                .then_body, .else_body, .block_body => {},
+                .then_body, .else_body, .block_body, .try_body => {},
                 else => return zTodo(null, "plant-ret-slot-nyi"),
             }
             try z_merge_userset.put(gpa, zrinst, {});
@@ -1181,13 +1181,13 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         }
         log.debug("leaf {} nested splice: body{} slot={s} pos={} rid={}", .{ func_index, zny.body, @tagName(zbi.slot), zny.pos, zrid });
     }
-    // 嵌套 ret 收敛（所有非主 then/else/block 臂直系 ret→[store?, 跳 DONE]；
+    // 嵌套 ret 收敛（所有非主 then/else/block/try 臂直系 ret→[store?, 跳 DONE]；
     // ret≡带值完成，首项/resume 皆然——resume 只入 R 段，从不回放他臂。操作数跨挂起
     // 则现载 triple（merge 键复用，支配恒成立）；yield splice 后重读臂体，ord 无关。）
     for (survey.bodies.items, 0..) |zrb, zrbi| {
         if (zrbi == 0) continue;
         const zrcond = zrb.slot == .then_body or zrb.slot == .else_body;
-        if (!zrcond and zrb.slot != .block_body) continue; // 他槽预门已拒；无 ret 则无事
+        if (!zrcond and zrb.slot != .block_body and zrb.slot != .try_body) continue; // 他槽预门已拒；无 ret 则无事
         const zrowner = zrb.owner orelse return zTodo(null, "plant-ret-orphan-nyi");
         var zrarm: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer zrarm.deinit(gpa);
@@ -1199,6 +1199,14 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 @ptrCast(sema.air_extra.items[zrcx.end..][0..zrcx.data.then_body_len])
             else
                 @ptrCast(sema.air_extra.items[zrcx.end + zrcx.data.then_body_len ..][0..zrcx.data.else_body_len]);
+            try zrarm.appendSlice(gpa, zrsrc);
+        } else if (zrb.slot == .try_body) {
+            // try 臂（Sema 错误路径：try_body 恒为错误返回段，用户挂起永不落此——
+            // ret 操作数为臂内错误值，同臂线性支配，原样 store；payload 须保 operand）。
+            const zrp = sema.air_instructions.items(.data)[@intFromEnum(zrowner)].pl_op;
+            const zrtmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+            const zrbx = zrtmp.extraData(Air.Try, zrp.payload);
+            const zrsrc: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[zrbx.end..][0..zrbx.data.body_len]);
             try zrarm.appendSlice(gpa, zrsrc);
         } else {
             const zrp = sema.air_instructions.items(.data)[@intFromEnum(zrowner)].ty_pl.payload;
@@ -1272,6 +1280,13 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 sema.air_extra.appendSliceAssumeCapacity(@ptrCast(zrnew.items));
             }
             sema.air_instructions.items(.data)[@intFromEnum(zrowner)].pl_op.payload = zrnew_pay;
+        } else if (zrb.slot == .try_body) {
+            // try 回写（operand 原样保留；body 换收敛后序列）。
+            const zrp3 = sema.air_instructions.items(.data)[@intFromEnum(zrowner)].pl_op;
+            const zrnew_pay = try sema.addExtra(Air.Try{ .body_len = @intCast(zrnew.items.len) });
+            try sema.air_extra.ensureUnusedCapacity(gpa, zrnew.items.len);
+            sema.air_extra.appendSliceAssumeCapacity(@ptrCast(zrnew.items));
+            sema.air_instructions.items(.data)[@intFromEnum(zrowner)].pl_op = .{ .operand = zrp3.operand, .payload = zrnew_pay };
         } else {
             const zrnew_pay = try sema.addExtra(Air.Block{ .body_len = @intCast(zrnew.items.len) });
             try sema.air_extra.ensureUnusedCapacity(gpa, zrnew.items.len);
