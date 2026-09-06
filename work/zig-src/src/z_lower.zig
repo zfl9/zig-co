@@ -737,7 +737,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     var z_merge_userset: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer z_merge_userset.deinit(gpa);
     // 嵌套 ret 预门（零变异；splice 在 yield splice 后做）：顶层 ret 装配收敛；
-    // 非主 then/else/block/try/case/else/loop 臂由 ret-splice 接管（loop_depth>0 的 ret 本体仍响亮拒）；他槽响亮拒。
+    // 非主 then/else/block/try/case/else/loop 臂由 ret-splice 接管（深度无关：首入执行
+    // ret→store＋DONE，resume 只入 R 从不回放，indirectbr 出循环 LLVM 合法）；他槽响亮拒。
     {
         const zrtags = sema.air_instructions.items(.tag);
         const zrflat: u32 = @intCast(sema.air_instructions.len);
@@ -749,9 +750,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             if (pos_of.get(zrinst) != null) continue;
             const zrb = survey.body_of.get(zrinst) orelse return zTodo(null, "plant-ret-orphan-nyi");
             const zrbi = survey.bodies.items[zrb];
-            if (zrbi.loop_depth > 0) return zTodo(null, "plant-ret-loop-nyi");
             switch (zrbi.slot) {
-                .then_body, .else_body, .block_body, .try_body, .case_body, .switch_else => {},
+                .then_body, .else_body, .block_body, .try_body, .case_body, .switch_else, .loop_body => {},
                 else => return zTodo(null, "plant-ret-slot-nyi"),
             }
             try z_merge_userset.put(gpa, zrinst, {});
