@@ -236,8 +236,21 @@ const SpillEdge = struct { def: Air.Inst.Index, user: Air.Inst.Index, uchunk: u3
 const ZPlantMat = struct { fp: Air.Inst.Index, ld: Air.Inst.Index };
 /// plant yield 值物化输入（R-head 内 Task.state.resuming payload→frame 槽现载；
 /// void 挂起传 null——R-head 无额外动作，行为与旧 void 路径逐字一致）。
-/// def＝本 R 对应的 z_yield；task＝隐藏 task_arg（R-head 内 bitcast 中转，rcasted 同款）。
-const ZYieldMat = struct { def: Air.Inst.Index, task: Air.Inst.Ref };
+/// def＝本 R 对应的 z_yield；task＝隐藏 task_arg；
+/// task_ty＝真 Task 型（z_fn_task_types 登记；隐藏参擦除为 *anyopaque 不可用，见 cancelPtr 同款）。
+const ZYieldMat = struct { def: Air.Inst.Index, task: Air.Inst.Ref, task_ty: Type };
+/// ZYieldMat 装配（yield 带值＋task 型已知才有效；任一不满足→null，R-head 无动作；
+/// task 型 miss 时 null→R-head 无物化→plant-load-missing 响亮拒，永不静默错码）。
+fn zYieldMatOf(
+    yield_defs: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
+    task_ty_opt: ?Type,
+    def: Air.Inst.Index,
+    task: Air.Inst.Ref,
+) ?ZYieldMat {
+    if (!yield_defs.contains(def)) return null;
+    const tt = task_ty_opt orelse return null;
+    return .{ .def = def, .task = task, .task_ty = tt };
+}
 /// plant R-head 发射（R 标定后：rcasted/rpc 重派生＋本 R 边逐个 loads；walker 键换新 load）。
 /// 直线 .z_yield 臂与嵌套 splice 共用（out＝z_main／新臂）。merge 集用户跳过
 /// （容器外用点 R-head 不支配，走用点前现载）。false＝干净拒（ defence 位无物化）。
@@ -261,7 +274,6 @@ fn plantEmitRHead(
 ) Zcu.SemaError!bool {
     const gpa = pt.zcu.gpa;
     const zcu = pt.zcu;
-    const ip = &zcu.intern_pool;
     const z_rcasted = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
         .ty = frame_ptr_ref, .operand = frame_ref,
     } } });
@@ -277,13 +289,12 @@ fn plantEmitRHead(
     // 置放正确性：R-head 仅 resume 路径执行（首入 dispatch pc=0 直落 body，挂起即
     // exit；resume 由 dispatch 直入本 R），此时 state 恒 .resuming，读 payload 合法。
     if (ymat) |ym| {
-        const ytmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
         const YT = spill_ty_of.get(ym.def).?;
         const yfield = spill_slot_of.get(ym.def).?;
-        const task_ptr_ty = ytmp.typeOf(ym.task, ip);
-        const state_ty = task_ptr_ty.childType(zcu).fieldType(@as(usize, z_task_field_state), zcu);
+        // 真 Task 型经登记来（隐藏参 *anyopaque 擦除无布局；cancelPtr 同款 typed bitcast）。
+        const state_ty = ym.task_ty.fieldType(@as(usize, z_task_field_state), zcu);
         const y_task = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-            .ty = Air.internedToRef(task_ptr_ty.toIntern()), .operand = ym.task,
+            .ty = Air.internedToRef((try pt.singleMutPtrType(ym.task_ty)).toIntern()), .operand = ym.task,
         } } });
         const y_state_p = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
             .ty = Air.internedToRef((try pt.singleMutPtrType(state_ty)).toIntern()),
@@ -371,6 +382,20 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         break :blk null;
     };
     const r_ty = user_ret orelse return false;
+    // 真 Task 型（隐藏 task 参擦除为 *anyopaque，布局不可用；yield 值物化需经
+    // Task.state 取 resuming payload，故与 user_ret 同链查登记表。miss→null
+    // （ymat 装配回落 null→plant-load-missing 响亮拒，理论不可达：user_ret 先行已保登记）。
+    const task_ty_opt: ?Type = blk: {
+        zcu.comp.mutex.lock();
+        defer zcu.comp.mutex.unlock();
+        if (zcu.z_fn_task_types.get(func_index)) |t| break :blk Type.fromInterned(t);
+        if (zcu.z_fn_task_types.get(@enumFromInt(@intFromEnum(func.owner_nav)))) |t| break :blk Type.fromInterned(t);
+        if (func.generic_owner != .none) {
+            const go_nav = zcu.funcInfo(func.generic_owner).owner_nav;
+            if (zcu.z_fn_task_types.get(@enumFromInt(@intFromEnum(go_nav)))) |t| break :blk Type.fromInterned(t);
+        }
+        break :blk null;
+    };
     // 非 void R（P0/L2b）：放开 void-only 门。leaf 终结时须把用户 return 值
     // store 到 caller 提供的 result 指针（result_arg，?*anyopaque）后 ret.done；
     // 若 R 非 void 但无 result 实参（shape 异常），chunk 构建处会拒绝。
@@ -1059,7 +1084,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             }
             try znew_arm.appendSlice(gpa, &.{ z_exit_addr, z_raddr, z_off, z_off32, z_st, z_exit, z_rmark });
             // R-head loads 共用发射（R 区用点；merge 集用户跳过，走用点前现载）。
-            const zymat: ?ZYieldMat = if (yield_defs.contains(zny.inst)) .{ .def = zny.inst, .task = task_arg.toRef() } else null;
+            const zymat: ?ZYieldMat = zYieldMatOf(&yield_defs, task_ty_opt, zny.inst, task_arg.toRef());
             if (!try plantEmitRHead(pt, sema, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc, &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_of, &z_merge_userset, zrid, &znew_arm, zymat, &yield_defs)) return false;
             for (ztgt.items[zypos + 1 ..]) |zainst| {
                 try znew_arm.append(gpa, zainst);
@@ -1087,7 +1112,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 if (z_store_mat.get(zainst)) |zm| try znew_arm.appendSlice(gpa, &.{ zm.fp, zm.ld });
             }
             try znew_arm.appendSlice(gpa, &.{ z_exit_addr, z_raddr, z_off, z_off32, z_st, z_exit, z_rmark });
-            const zymat: ?ZYieldMat = if (yield_defs.contains(zny.inst)) .{ .def = zny.inst, .task = task_arg.toRef() } else null;
+            const zymat: ?ZYieldMat = zYieldMatOf(&yield_defs, task_ty_opt, zny.inst, task_arg.toRef());
             if (!try plantEmitRHead(pt, sema, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc, &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_of, &z_merge_userset, zrid, &znew_arm, zymat, &yield_defs)) return false;
             for (zold_body.items[zypos + 1 ..]) |zainst| {
                 try znew_arm.append(gpa, zainst);
@@ -1266,7 +1291,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 const z_rmark = try lw.appendZLabel(zrid);
                 try z_main.append(gpa, z_rmark);
                 // R-head loads 共用发射（见 plantEmitRHead；直线形 merge 集恒空）。
-                const zymat: ?ZYieldMat = if (yield_defs.contains(inst)) .{ .def = inst, .task = task_arg.toRef() } else null;
+                const zymat: ?ZYieldMat = zYieldMatOf(&yield_defs, task_ty_opt, inst, task_arg.toRef());
                 if (!try plantEmitRHead(pt, sema, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc, &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_of, &z_merge_userset, zrid, &z_main, zymat, &yield_defs)) return false;
             },
             .ret, .ret_safe => {
