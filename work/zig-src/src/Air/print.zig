@@ -308,6 +308,8 @@ const Writer = struct {
 
             .z_spawn => try w.writeZSpawn(s, inst),
 
+            .z_label => try w.writeZLabel(s, inst),
+
             .z_blockaddr => try w.writeZBlockAddr(s, inst),
 
             .z_indirectbr => try w.writeZIndirectBr(s, inst),
@@ -770,6 +772,13 @@ const Writer = struct {
         try w.writeOperand(s, inst, 1, extra.data.call);
         try s.writeAll(", ");
         try w.writeOperand(s, inst, 2, extra.data.alloc);
+    }
+
+    // z-pass：z_label 纯标定（master writeLabel 同款只打名）；z_blockaddr 取址打 id。
+    fn writeZLabel(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {
+        const ty_pl = w.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;
+        const extra = w.air.extraData(Air.ZLabel, ty_pl.payload).data;
+        try s.print("id={d}", .{extra.id});
     }
 
     fn writeZBlockAddr(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {

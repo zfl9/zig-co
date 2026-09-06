@@ -68,6 +68,9 @@ fn verifyBody(self: *Verify, body: []const Air.Inst.Index) Error!void {
             .work_item_id,
             .work_group_size,
             .work_group_id,
+            // z-pass：z_label 纯标定（master Verify 同款列 label/label_addr）。
+            // z-pass：z_label/z_blockaddr 纯标定/取址（master Verify 同款列 label/label_addr）。
+            .z_label, .z_blockaddr,
             => try self.verifyInstOperands(inst, .{ .none, .none, .none }),
 
             .trap, .unreach => {
@@ -365,8 +368,7 @@ fn verifyBody(self: *Verify, body: []const Air.Inst.Index) Error!void {
                 try self.verifyInst(inst);
             },
             // z-pass：z_call marker（ty_pl/Call，无引用操作数）。
-            // z_blockaddr 同款（ty_pl/ZBlockAddr，id 立即数）。
-            .@"z_call", .z_blockaddr => {
+            .@"z_call" => {
                 const extra = self.air.extraData(Air.Call, data[@intFromEnum(inst)].ty_pl.payload);
                 _ = extra;
                 try self.verifyInst(inst);

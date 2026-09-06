@@ -512,7 +512,9 @@ pub fn categorizeOperand(
         },
 
         .@"z_call" => return .none, // marker（ty_pl/Call，无引用操作数）
-        .z_blockaddr => return .none, // 地址占位（ty_pl/ZBlockAddr，id 立即数无引用）
+        // z-pass plant-label：z_label 纯标定（master G1：label no-op）。
+        .z_label => return .none,
+        .z_blockaddr => return .none, // 取址纯值（ty_pl/ZBlockAddr，id 立即数无引用）
         .z_indirectbr => {
             const o = air_datas[@intFromEnum(inst)].pl_op;
             if (o.operand == operand_ref) return matchOperandSmallIndex(l, inst, 0, .none);
@@ -1160,10 +1162,9 @@ fn analyzeInst(
         },
 
         .@"z_call" => return analyzeOperands(a, pass, data, inst, .{ .none, .none, .none }), // marker：无引用操作数
-        // z-pass plant-label：z_blockaddr = master `label`＋`label_addr` 合体。
-        // label 部分（BB 分界）对 Liveness 无操作（master G1：label no-op）；
-        // label_addr 部分（产出地址值）走普通值流程（master：def 从 live 集移除）。
-        // 合体后行为 = 纯值指令（地址占位），与 master 两条分开语义之和一致。
+        // z-pass plant-label：z_label 纯标定（master G1：label 走 analyzeOperands
+        // 记 unused，无操作数无结果）；z_blockaddr 纯取址值（master label_addr 同款）。
+        .z_label => return analyzeOperands(a, pass, data, inst, .{ .none, .none, .none }),
         .z_blockaddr => return analyzeOperands(a, pass, data, inst, .{ .none, .none, .none }),
         .z_indirectbr => {
             const o = inst_datas[@intFromEnum(inst)].pl_op.operand;

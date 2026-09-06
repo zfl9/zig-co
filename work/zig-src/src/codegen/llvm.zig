@@ -5128,11 +5128,11 @@ pub const FuncGen = struct {
                 .switch_br       => return self.airSwitchBr(inst, false),
                 .loop_switch_br  => return self.airSwitchBr(inst, true),
                 .loop            => return self.airLoop(inst),
-                // z-pass plant-label：z_indirectbr 后同 body 仍有后续（resume 段起点
-                // z_blockaddr）时必须 continue（master V55 同款：上游 return 会退出
-                // genBody 跳过一切，后续 zlabel 块全空 → broken module）。无后续时
-                // return（块已被 indirectbr 终结）。ret 同理：plant 体内 ret 后可跟
-                // 同 body 的 z_blockaddr（R 标定），有后续则 continue。
+                // z-pass plant-label：z_indirectbr 后同 body 仍有后续（R 标定 z_label）
+                // 时必须 continue（master V55 同款：上游 return 会退出 genBody 跳过
+                // 一切，后续 zlabel 块全空 → broken module）。无后续时 return（块已
+                // 被 indirectbr 终结）。ret 同理：plant 体内 ret 后可跟同 body 的
+                // z_label（R 标定），有后续则 continue。
                 .z_indirectbr     => {
                     try self.airZIndirectBr(inst);
                     if (i + 1 < body.len) continue;
@@ -5176,9 +5176,10 @@ pub const FuncGen = struct {
                 .z_resume => return self.todo("z_resume marker reached codegen (z_lower NYI)", .{}),
                 .z_cancel => return self.todo("z_cancel marker reached codegen (z_lower NYI)", .{}),
                 .z_task => return self.todo("z_task marker reached codegen (z_lower NYI)", .{}),
-                // z-pass plant-label：z_blockaddr 是普通值指令（fall-through 进 label
-                // BB，见 airZBlockAddr），走通用 `try` 路径登记 func_inst_table；
+                // z-pass plant-label：z_label 纯标定（切块，无值，走 airZLabel）；
+                // z_blockaddr 纯取址值，走通用 `try` 路径登记 func_inst_table；
                 // z_indirectbr 是终结器，上方 noreturn 分支已处理，此处不可达。
+                .z_label          => { try self.airZLabel(inst); continue; },
                 .z_blockaddr      => try self.airZBlockAddr(inst),
                 .call, .call_always_tail, .call_never_tail, .call_never_inline => |tag| res: {
                     const res = try self.airCall(inst, switch (tag) {
@@ -6072,21 +6073,29 @@ pub const FuncGen = struct {
         return blk.instructions.items[blk.instructions.items.len - 1].isTerminatorWip(&self.wip);
     }
 
-    /// z-pass plant-label：`z_blockaddr(id)` lowering = master `airLabel`＋`airLabelAddr`
-    /// 合体：若当前块 fall-through（未终结），先 br 进 label 块保 fall-through 路径，
-    /// 再切 cursor 到 label 块（其后指令落进新块）；返回值恒为该块地址（blockaddress→usize）。
-    /// Upstream 对标：`airLabel`（锚点）＋`airLabelAddr`（取址）。
-    fn airZBlockAddr(self: *FuncGen, inst: Air.Inst.Index) !Builder.Value {
-        const o = self.ng.object;
-        const pt = self.ng.pt;
+    /// z-pass plant-label：`z_label(id)` lowering = master `airLabel` 同款（纯标定：
+    /// 若当前块 fall-through 则 br 进 label 块，其后指令落进新块；已终结则只切 cursor）。
+    /// Upstream 对标：`airLabel`。
+    fn airZLabel(self: *FuncGen, inst: Air.Inst.Index) !void {
         const ty_pl = self.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;
-        const extra = self.air.extraData(Air.ZBlockAddr, ty_pl.payload).data;
+        const extra = self.air.extraData(Air.ZLabel, ty_pl.payload).data;
         const bb = try self.zGetLabelBlock(extra.id);
         if (!self.zCurrentBlockTerminated()) {
             bb.ptr(&self.wip).incoming += 1;
             _ = try self.wip.br(bb);
         }
         self.wip.cursor = .{ .block = bb };
+    }
+
+    /// z-pass plant-label：`z_blockaddr(id)` lowering = master `airLabelAddr` 同款
+    /// （纯取址：blockaddress→usize，不切块；可前向引用尚未标定的 label，BB 懒建）。
+    /// Upstream 对标：`airLabelAddr`。
+    fn airZBlockAddr(self: *FuncGen, inst: Air.Inst.Index) !Builder.Value {
+        const o = self.ng.object;
+        const pt = self.ng.pt;
+        const ty_pl = self.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;
+        const extra = self.air.extraData(Air.ZBlockAddr, ty_pl.payload).data;
+        const bb = try self.zGetLabelBlock(extra.id);
         const addr_const = try o.builder.blockAddrConst(self.wip.function, bb);
         const usize_ty = try o.lowerType(pt, Type.usize);
         return try self.wip.cast(.ptrtoint, addr_const.toValue(), usize_ty, "");

@@ -291,7 +291,7 @@ fn legalizeBody(l: *Legalize, body_start: usize, body_len: usize) Error!void {
             .arg => {},
             // z-pass：标记无需合法化（pass 在 Legalize 前已展开；残留则原样透传）。
             .@"z_call", .z_task_ty, .z_yield, .z_spawn, .z_resume, .z_cancel, .z_task,
-            .z_blockaddr, .z_indirectbr,
+            .z_label, .z_blockaddr, .z_indirectbr,
             => {},
             inline .add,
             .add_optimized,
