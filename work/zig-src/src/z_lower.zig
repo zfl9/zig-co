@@ -2731,18 +2731,32 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     }
     // 子帧 max 选型（逻辑 union 单槽：zMaxUnionTy；任一子对齐超槽→false。
     // 探针帧皆 u32 元组恒过；异构大对齐→1b-4 真 union。他形→false，零变异。）
-    var max_child_ty: Type = sites.items[0].child_ty;
-    for (sites.items[1..]) |st| max_child_ty = zMaxUnionTy(max_child_ty, st.child_ty, zcu);
-    for (sites.items) |st| {
-        const ca = st.child_ty.abiAlignment(zcu).toByteUnits() orelse 0;
-        const ma = max_child_ty.abiAlignment(zcu).toByteUnits() orelse 0;
-        if (ca > ma) return false;
+    // 1b-5a：直线 sites／臂内 arm_sites 二选一（互斥，门段已保）。
+    var max_child_ty: Type = if (sites.items.len > 0) sites.items[0].child_ty else arm_sites.items[0].child_ty;
+    if (sites.items.len > 0) {
+        for (sites.items[1..]) |st| max_child_ty = zMaxUnionTy(max_child_ty, st.child_ty, zcu);
+        for (sites.items) |st| {
+            const ca = st.child_ty.abiAlignment(zcu).toByteUnits() orelse 0;
+            const ma = max_child_ty.abiAlignment(zcu).toByteUnits() orelse 0;
+            if (ca > ma) return false;
+        }
+    } else {
+        for (arm_sites.items[1..]) |as| max_child_ty = zMaxUnionTy(max_child_ty, as.child_ty, zcu);
+        for (arm_sites.items) |as| {
+            const ca = as.child_ty.abiAlignment(zcu).toByteUnits() orelse 0;
+            const ma = max_child_ty.abiAlignment(zcu).toByteUnits() orelse 0;
+            if (ca > ma) return false;
+        }
     }
     // zres max 选型（非 void 子结果 union；全 void→null 无槽，版式稳定）。
     var max_zres_ty: ?Type = null;
     for (sites.items) |st| {
         if (st.child_r_ty.toIntern() == .void_type) continue;
         max_zres_ty = zMaxUnionTy(max_zres_ty, st.child_r_ty, zcu);
+    }
+    for (arm_sites.items) |as| {
+        if (as.child_r_ty.toIntern() == .void_type) continue;
+        max_zres_ty = zMaxUnionTy(max_zres_ty, as.child_r_ty, zcu);
     }
     if (max_zres_ty) |mzt| {
         const ma = mzt.abiAlignment(zcu).toByteUnits() orelse 0;
@@ -2917,9 +2931,16 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 const rr = try walker.visit(user, .{ .replace = .{ .old = ainst, .new = ld.toRef() } });
                 if (!rr.ok) unreachable; // 门段同输入已全验 ok，确定性复跑必 ok
             }
-            // 站点实参同步（各站点 census 拷的是旧 .arg，現换 load）。
+            // 站点实参同步（各站点 census 拷的是旧 .arg，現换 load；臂内站点同）。
             for (sites.items) |*st| {
                 for (st.args.items) |*sr| {
+                    if (sr.toIndexAllowNone()) |oi| {
+                        if (oi == ainst) sr.* = ld.toRef();
+                    }
+                }
+            }
+            for (arm_sites.items) |*as| {
+                for (as.args.items) |*sr| {
                     if (sr.toIndexAllowNone()) |oi| {
                         if (oi == ainst) sr.* = ld.toRef();
                     }
@@ -2940,7 +2961,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     var ids: std.ArrayListUnmanaged(u32) = .empty;
     defer ids.deinit(gpa);
     // dispatch 表＝[0, R_1..R_N, EXIT, DONE]（R_k＝k；leaf 编号同构，N＝1 退化 1b-1）。
-    const z_ns: u32 = @intCast(sites.items.len);
+    // 1b-5a：臂内形 N＝臂站点数（2），R_k＝臂序＋1（then＝1，else＝2）。
+    const z_ns: u32 = @intCast(if (sites.items.len > 0) sites.items.len else arm_sites.items.len);
     {
         var i: u32 = 0;
         while (i <= z_ns + 2) : (i += 1) try ids.append(gpa, i);
@@ -2971,6 +2993,173 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             .lhs = sfp.toRef(), .rhs = sv.toRef(),
         } } });
         try z_main.appendSlice(gpa, &.{ sfp, sst });
+    }
+    // 1b-5a：臂内发射（cond 原位 splice；控制流不动，值走 frame）。
+    // 臂体新序列＝[前段][setup＋R 标定＋重派生＋call＋cmp＋cond{then:[存pc跳EXIT]else:[后段]}][br 终结]；
+    // R_k＝臂序＋1（then＝1，else＝2；EXIT/DONE 居后，与直线编号域统一）。
+    // 臂内实参恒 prologue 支配（门段已保），无 4a 回读；void 子无 zres（门段：非 void→5b/c）。
+    if (arm_sites.items.len > 0) {
+        const z_yret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = yielded_ref } });
+        const co = arm_sites.items[0].owner;
+        const tmp5e: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+        const cx5e = tmp5e.extraData(Air.CondBr, datas[@intFromEnum(co)].pl_op.payload);
+        const then5e: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx5e.end..][0..cx5e.data.then_body_len]);
+        const else5e: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx5e.end + cx5e.data.then_body_len ..][0..cx5e.data.else_body_len]);
+        var new_arms: [2]std.ArrayListUnmanaged(Air.Inst.Index) = .{ .empty, .empty };
+        defer {
+            for (new_arms[0..]) |*na| na.deinit(gpa);
+        }
+        for (arm_sites.items, 0..) |as, ai| {
+            const rid: u32 = @intCast(ai + 1);
+            const src_arm = if (as.then_arm) then5e else else5e;
+            var nb = &new_arms[if (as.then_arm) @as(usize, 0) else @as(usize, 1)];
+            // 前段（marker 前纯段；首入＋R 皆顺序执行，单复用合法——纯值无新鲜 def）。
+            for (src_arm[0..as.pos]) |pi2| try nb.append(gpa, pi2);
+            // setup（首入一次性；臂内 R 重入复跑 setup 会重调子——语义即重驱，幂等）。
+            const ctp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                .ty = Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
+                .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = child_slot }),
+            } } });
+            const ctp_k = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
+                .ty = Air.internedToRef((try pt.singleMutPtrType(as.child_ty)).toIntern()),
+                .operand = ctp.toRef(),
+            } } });
+            const cpp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                .ty = u32_ptr_ref,
+                .payload = try sema.addExtra(Air.StructField{ .struct_operand = ctp_k.toRef(), .field_index = 0 }),
+            } } });
+            const cps = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+                .lhs = cpp.toRef(), .rhs = zero_u32,
+            } } });
+            try nb.appendSlice(gpa, &.{ ctp, ctp_k, cpp, cps });
+            for (as.args.items, 0..) |aref, j| {
+                const pj = Type.fromInterned(as.ptypes.items[j]);
+                const pp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                    .ty = Air.internedToRef((try pt.singleMutPtrType(pj)).toIntern()),
+                    .payload = try sema.addExtra(Air.StructField{ .struct_operand = ctp_k.toRef(), .field_index = @intCast(1 + j) }),
+                } } });
+                const pst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+                    .lhs = pp.toRef(), .rhs = aref,
+                } } });
+                try nb.appendSlice(gpa, &.{ pp, pst });
+            }
+            // R 标定＋重派生＋call＋cmp＋cond（直线 then/else 同构；done 自然续行，后段落 else）。
+            try nb.append(gpa, try lw.appendZLabel(rid));
+            const ctp_r = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                .ty = Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
+                .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = child_slot }),
+            } } });
+            const ctp_rk = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
+                .ty = Air.internedToRef((try pt.singleMutPtrType(as.child_ty)).toIntern()),
+                .operand = ctp_r.toRef(),
+            } } });
+            try nb.appendSlice(gpa, &.{ ctp_r, ctp_rk });
+            const cany = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
+                .ty = anyopaque_ptr_ref, .operand = ctp_rk.toRef(),
+            } } });
+            try nb.append(gpa, cany);
+            const site_res: Air.Inst.Ref = blk: {
+                if (as.child_r_ty.toIntern() == .void_type) break :blk null_opt;
+                const mzt = max_zres_ty orelse unreachable;
+                const zrp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                    .ty = Air.internedToRef((try pt.singleMutPtrType(mzt)).toIntern()),
+                    .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = zres_slot }),
+                } } });
+                const zany = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
+                    .ty = anyopaque_ptr_ref, .operand = zrp.toRef(),
+                } } });
+                const zwo = try lw.appendInstIndex(.{ .tag = .wrap_optional, .data = .{ .ty_op = .{
+                    .ty = opt_anyopaque_ref, .operand = zany.toRef(),
+                } } });
+                try nb.appendSlice(gpa, &.{ zrp, zany, zwo });
+                break :blk zwo.toRef();
+            };
+            var r_args: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
+            defer r_args.deinit(gpa);
+            try r_args.appendSlice(gpa, as.args.items);
+            const call = try compChildCall(pt, sema, &lw, as.callee_ref, r_args.items, t_arg.toRef(), cany.toRef(), site_res);
+            try nb.append(gpa, call);
+            const cmp = try lw.appendInstIndex(.{ .tag = .cmp_eq, .data = .{ .bin_op = .{
+                .lhs = call.toRef(), .rhs = yielded_ref,
+            } } });
+            try nb.append(gpa, cmp);
+            const z_raddr = try lw.appendZBlockAddr(rid, usize_ref);
+            const z_off = try lw.appendInstIndex(.{ .tag = .sub, .data = .{ .bin_op = .{
+                .lhs = z_raddr.toRef(), .rhs = base_idx.toRef(),
+            } } });
+            const z_off32 = try lw.appendInstIndex(.{ .tag = .trunc, .data = .{ .ty_op = .{
+                .ty = u32_ref, .operand = z_off.toRef(),
+            } } });
+            const z_st = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+                .lhs = pc_ptr_idx.toRef(), .rhs = z_off32.toRef(),
+            } } });
+            const z_exit_addr = try lw.appendZBlockAddr(z_exit_id, usize_ref);
+            const z_exit = try lw.appendZIndirectBr(z_exit_addr.toRef(), ids.items);
+            const then_arm = [_]Air.Inst.Index{ z_raddr, z_off, z_off32, z_st, z_exit_addr, z_exit };
+            var else_arm_l: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+            defer else_arm_l.deinit(gpa);
+            // 后段（marker 后纯段，落 else 续行；done 自然落出 cond 续主路）。
+            for (src_arm[as.pos + 1 ..]) |pi2| {
+                if (tags[@intFromEnum(pi2)] == .br) continue; // 原终结 br 由外层 cond 接管
+                try else_arm_l.append(gpa, pi2);
+            }
+            const cond_pay = try sema.addExtra(Air.CondBr{
+                .then_body_len = @intCast(then_arm.len),
+                .else_body_len = @intCast(else_arm_l.items.len),
+                .branch_hints = .{},
+            });
+            try sema.air_extra.ensureUnusedCapacity(gpa, then_arm.len + else_arm_l.items.len);
+            sema.air_extra.appendSliceAssumeCapacity(@ptrCast(&then_arm));
+            sema.air_extra.appendSliceAssumeCapacity(@ptrCast(else_arm_l.items));
+            const cond = try lw.appendInstIndex(.{ .tag = .cond_br, .data = .{ .pl_op = .{
+                .operand = cmp.toRef(), .payload = cond_pay,
+            } } });
+            try nb.append(gpa, cond);
+            // 原终结 br 回补（臂闭合；br 指外层 block，splice 不动目标）。
+            try nb.append(gpa, src_arm[src_arm.len - 1]);
+        }
+        // cond 回写（双臂全量换新；operand/hints 原样）。
+        const cxrw = tmp5e.extraData(Air.CondBr, datas[@intFromEnum(co)].pl_op.payload);
+        const new_pay = try sema.addExtra(Air.CondBr{
+            .then_body_len = @intCast(new_arms[0].items.len),
+            .else_body_len = @intCast(new_arms[1].items.len),
+            .branch_hints = cxrw.data.branch_hints,
+        });
+        try sema.air_extra.ensureUnusedCapacity(gpa, new_arms[0].items.len + new_arms[1].items.len);
+        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(new_arms[0].items));
+        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(new_arms[1].items));
+        sema.air_instructions.items(.data)[@intFromEnum(co)].pl_op.payload = new_pay;
+        // 主 body 装配：透传 prologue／dispatch／label0 已落 z_main；cond 原位保留（已回写），
+        // 其余直线段（pre／post 纯段）按原序落主 body；尾 ret 原位跳 DONE。
+        try z_main.appendSlice(gpa, pre_code.items);
+        try z_main.append(gpa, co);
+        for (segs.items) |sg| try z_main.appendSlice(gpa, sg.items);
+        if (r_ty.toIntern() != .void_type) {
+            const zret_ref: Air.Inst.Ref = sema.air_instructions.items(.data)[@intFromEnum(zret)].un_op;
+            if (result_ptr_ref) |rp| {
+                const res_store = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+                    .lhs = rp, .rhs = zret_ref,
+                } } });
+                try z_main.append(gpa, res_store);
+            }
+        }
+        const z_done_addr = try lw.appendZBlockAddr(z_done_id, usize_ref);
+        const z_done_jump = try lw.appendZIndirectBr(z_done_addr.toRef(), ids.items);
+        try z_main.appendSlice(gpa, &.{ z_done_addr, z_done_jump });
+        const z_done_lbl = try lw.appendZLabel(z_done_id);
+        const z_dret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = done_ref } });
+        const z_exit_lbl = try lw.appendZLabel(z_exit_id);
+        try z_main.appendSlice(gpa, &.{ z_done_lbl, z_dret, z_exit_lbl, z_yret });
+        try lw.setMainBody(z_main.items);
+        {
+            zcu.comp.mutex.lock();
+            defer zcu.comp.mutex.unlock();
+            zcu.frame_ty_of.put(gpa, func_index, frame_ty.toIntern()) catch {};
+            const on = ip.indexToKey(func_index).func.owner_nav;
+            zcu.frame_ty_of.put(gpa, @enumFromInt(@intFromEnum(on)), frame_ty.toIntern()) catch {};
+        }
+        log.debug("comp {} lowered: plant-1b5a", .{func_index});
+        return true;
     }
     // 脊柱发射（由内向外组装；leaf 嵌套 splice 右嵌 cond 同构，无 join 标号）。
     // prefix[k]＝[setup_k, R_k head]；k=0 前缀落主 body（首入 fallthrough），k>0 嵌 else[k-1]。
