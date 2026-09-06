@@ -2378,7 +2378,9 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     var survey5 = CfgSurvey{};
     defer survey5.deinit(gpa);
     try survey5.run(sema, func_index, main_body);
-    log.debug("comp {} 5a-gate: sites={} main_len={}", .{ func_index, sites.items.len, main_body.len });
+    log.debug("comp {} 5a-gate: r_ty={} sites={} main_len={}", .{ func_index, @intFromEnum(r_ty.toIntern()), sites.items.len, main_body.len });
+    // 5a-gate 诊断二段：顶层 cond 直检（预期命中；main 内 cond_br 恒顶层直系——
+    // 若 sites==0 且 cond==null，说明 cond 被 block 包裹或另有结构，门形假设失效）。
     // 顶层 cond 容器唯一（阻断判据：双 cond／cond＋顶层站点→他形）。
     var cond_owner: ?Air.Inst.Index = null;
     for (main_body) |inst| {
@@ -2387,6 +2389,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         cond_owner = inst;
     }
     if (cond_owner) |co| {
+        log.debug("comp {} 5a-gate: cond=%{} sites={}", .{ func_index, @intFromEnum(co), sites.items.len });
         // 顶层站点与 cond 互斥（混合形→1b-5c，他形）。
         if (sites.items.len != 0) return false;
         // 臂快照（survey 期零 append，借用稳定；只读 then/else 两臂）。
