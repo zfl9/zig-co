@@ -3046,6 +3046,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     // 臂体新序列＝[前段][setup＋R 标定＋重派生＋call＋cmp＋cond{then:[存pc跳EXIT]else:[后段]}][br 终结]；
     // R_k＝臂序＋1（then＝1，else＝2；EXIT/DONE 居后，与直线编号域统一）。
     // 臂内实参恒 prologue 支配（门段已保），无 4a 回读；void 子无 zres（门段：非 void→5b/c）。
+    // 诊断（改写点前恒跑；premit 缺席即 task/actor/result/param 段静默 false）。
+    log.debug("comp {} 5a-premit: sites={} arms={}", .{ func_index, sites.items.len, arm_sites.items.len });
     if (arm_sites.items.len > 0) {
         const z_yret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = yielded_ref } });
         const co = arm_sites.items[0].owner;
