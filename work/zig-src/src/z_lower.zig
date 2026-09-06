@@ -457,7 +457,18 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // plant 范围门（零变异前拒：必须在任何 append/改写前；否则孤儿物料＋arg→load
     // 改写残留致 LivenessInvalid 后拒）。垂直切片序：先 spill-free 直线单挂起。
     if (survey.yields.items.len != 1) return zTodo(null, "plant-multi-nyi");
-    if (survey.yields.items[0].body != 0) return zTodo(null, "plant-nested-nyi");
+    // 嵌套单挂起结构门（零变异前拒；splice 在物料齐后做）：仅 then/else/block 臂、
+    // 非循环（loop 回边支配另议）、标量 spill 空（survey 段号下步来；L1b 顶层段号
+    // 在嵌套形下会误判，先以空断言钉住，误判即响亮拒不进错码）。
+    if (survey.yields.items[0].body != 0) {
+        const zbi = survey.bodies.items[survey.yields.items[0].body];
+        if (zbi.loop_depth > 0) return zTodo(null, "plant-loop-nyi");
+        switch (zbi.slot) {
+            .then_body, .else_body, .block_body => {},
+            else => return zTodo(null, "plant-slot-nyi"),
+        }
+        if (spill_edges.items.len != 0) return zTodo(null, "plant-nested-spill-nyi");
+    }
     // spill 门已开（直线单挂起标量 spill 发射随行：store 紧跟 def＋R-head loads＋walker）。
     // yield 值跨挂起（resume 物化：Task 边表/resuming payload，下步）仍拒——否则 R-head
     // 无物化致 plant-load-missing 后拒（变异已发生，脏 AIR）。
@@ -667,6 +678,81 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     const z_st = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
         .lhs = pc_ptr_idx.toRef(), .rhs = z_off32.toRef(),
     } } });
+    // 嵌套单挂起 splice（臂内原地展开；容器结构不动，值走 frame 不走 CFG）。
+    // then-empty 首形：then 臂 [.., z_yield, br] → [.., seq, z_label(R), br]。
+    // 旧臂先拷贝脱钩（extra 只读借用；后续 append 可能重分配）；新 payload 回指
+    // owner（append 后重取 data 切片，防 tags/extra 重分配悬空）。
+    if (z_y0.body != 0) {
+        const zbi = survey.bodies.items[z_y0.body];
+        const zowner = zbi.owner orelse return zTodo(null, "plant-orphan-nyi");
+        const zotag = sema.air_instructions.items(.tag)[@intFromEnum(zowner)];
+        const zcond = zbi.slot == .then_body or zbi.slot == .else_body;
+        if (zcond and zotag != .cond_br) return zTodo(null, "plant-arm-mismatch");
+        if (zbi.slot == .block_body and zotag != .block) return zTodo(null, "plant-arm-mismatch");
+        var zold_then: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        defer zold_then.deinit(gpa);
+        var zold_else: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        defer zold_else.deinit(gpa);
+        var zold_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        defer zold_body.deinit(gpa);
+        var zhints: Air.CondBr.BranchHints = .{};
+        if (zcond) {
+            const zp = sema.air_instructions.items(.data)[@intFromEnum(zowner)].pl_op.payload;
+            const ztmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+            const zcx = ztmp.extraData(Air.CondBr, zp);
+            zhints = zcx.data.branch_hints;
+            const zthen: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[zcx.end..][0..zcx.data.then_body_len]);
+            const zelse: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[zcx.end + zcx.data.then_body_len ..][0..zcx.data.else_body_len]);
+            try zold_then.appendSlice(gpa, zthen);
+            try zold_else.appendSlice(gpa, zelse);
+        } else {
+            const zp = sema.air_instructions.items(.data)[@intFromEnum(zowner)].ty_pl.payload;
+            const ztmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+            const zbx = ztmp.extraData(Air.Block, zp);
+            const zmar: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[zbx.end..][0..zbx.data.body_len]);
+            try zold_body.appendSlice(gpa, zmar);
+        }
+        // 挂起序列（与直线 .z_yield 臂同形；定义点落臂内，先于使用点）。
+        const z_exit_addr = try lw.appendZBlockAddr(z_exit_id, usize_ref);
+        const z_exit = try lw.appendZIndirectBr(z_exit_addr.toRef(), ids.items);
+        const z_rmark = try lw.appendZLabel(z_rid);
+        const zypos: usize = z_y0.pos;
+        var znew_arm: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        defer znew_arm.deinit(gpa);
+        if (zcond) {
+            const ztgt = if (zbi.slot == .then_body) &zold_then else &zold_else;
+            if (zypos >= ztgt.items.len or ztgt.items[zypos] != z_y0.inst) return zTodo(null, "plant-arm-mismatch");
+            try znew_arm.appendSlice(gpa, ztgt.items[0..zypos]);
+            try znew_arm.appendSlice(gpa, &.{ z_exit_addr, z_raddr, z_off, z_off32, z_st, z_exit, z_rmark });
+            try znew_arm.appendSlice(gpa, ztgt.items[zypos + 1 ..]);
+            const zin_then = zbi.slot == .then_body;
+            const znew_pay = try sema.addExtra(Air.CondBr{
+                .then_body_len = @intCast(if (zin_then) znew_arm.items.len else zold_then.items.len),
+                .else_body_len = @intCast(if (zin_then) zold_else.items.len else znew_arm.items.len),
+                .branch_hints = zhints,
+            });
+            const zother = if (zin_then) zold_else.items else zold_then.items;
+            try sema.air_extra.ensureUnusedCapacity(gpa, znew_arm.items.len + zother.len);
+            if (zin_then) {
+                sema.air_extra.appendSliceAssumeCapacity(@ptrCast(znew_arm.items));
+                sema.air_extra.appendSliceAssumeCapacity(@ptrCast(zother));
+            } else {
+                sema.air_extra.appendSliceAssumeCapacity(@ptrCast(zother));
+                sema.air_extra.appendSliceAssumeCapacity(@ptrCast(znew_arm.items));
+            }
+            sema.air_instructions.items(.data)[@intFromEnum(zowner)].pl_op.payload = znew_pay;
+        } else {
+            if (zypos >= zold_body.items.len or zold_body.items[zypos] != z_y0.inst) return zTodo(null, "plant-arm-mismatch");
+            try znew_arm.appendSlice(gpa, zold_body.items[0..zypos]);
+            try znew_arm.appendSlice(gpa, &.{ z_exit_addr, z_raddr, z_off, z_off32, z_st, z_exit, z_rmark });
+            try znew_arm.appendSlice(gpa, zold_body.items[zypos + 1 ..]);
+            const znew_pay = try sema.addExtra(Air.Block{ .body_len = @intCast(znew_arm.items.len) });
+            try sema.air_extra.ensureUnusedCapacity(gpa, znew_arm.items.len);
+            sema.air_extra.appendSliceAssumeCapacity(@ptrCast(znew_arm.items));
+            sema.air_instructions.items(.data)[@intFromEnum(zowner)].ty_pl.payload = znew_pay;
+        }
+        log.debug("leaf {} nested splice: body{} slot={s} pos={}", .{ func_index, z_y0.body, @tagName(zbi.slot), z_y0.pos });
+    }
     // 主 body 装配（orig 原序；z_yield 原位展开为挂起序列；ret 原位展开为完成序列；
     // spill store 紧跟 def；R-head loads 前插 R 标定后）。
     var z_main: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
