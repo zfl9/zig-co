@@ -453,8 +453,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         const a_tags = sema.air_instructions.items(.tag);
         for (orig_body.items) |ainst| {
             if (a_tags[@intFromEnum(ainst)] != .alloc) continue;
-            const a_ty = sema.air_instructions.items(.data)[@intFromEnum(ainst)].ty;
-            const at = a_ty.toType().childType(zcu);
+            const at = sema.air_instructions.items(.data)[@intFromEnum(ainst)].ty.childType(zcu);
             if (at.toIntern() == .void_type) return zTodo(null, "plant-alloc-void-nyi");
             try alloc_defs.append(gpa, ainst);
         }
@@ -762,8 +761,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     var alloc_slot_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
     defer alloc_slot_of.deinit(gpa);
     for (alloc_defs.items) |ad| {
-        const a_ty = sema.air_instructions.items(.data)[@intFromEnum(ad)].ty.toType();
-        try frame_types.append(gpa, a_ty.childType(zcu).toIntern());
+        const a_ty = sema.air_instructions.items(.data)[@intFromEnum(ad)].ty.childType(zcu);
+        try frame_types.append(gpa, a_ty.toIntern());
         try frame_values.append(gpa, .none);
         try alloc_slot_of.put(gpa, ad, @intCast(frame_types.items.len - 1));
     }
@@ -1174,7 +1173,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     var alloc_ptr_of: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty;
     defer alloc_ptr_of.deinit(gpa);
     for (alloc_defs.items) |ad| {
-        const a_ty = sema.air_instructions.items(.data)[@intFromEnum(ad)].ty.toType();
+        const a_ty = sema.air_instructions.items(.data)[@intFromEnum(ad)].ty;
         const a_ref = Air.internedToRef(a_ty.toIntern());
         const field = alloc_slot_of.get(ad).?;
         const ap = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
