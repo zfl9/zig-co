@@ -111,8 +111,9 @@ Frame(f) = {
     params,    // user params 槽（首入一次性 store）
     locals,    // 跨挂起局部变量槽（spill）
     promotes,  // 提升变量槽（§4 决策，地址跨 suspend 的 alloc 本体进帧；待实施，实施前无此分区）
-    children,  // z_call 子帧（帧内联，无动态分配；终态=union 同时只活一子，对齐 z_task _z_subtask_u；
-              // 1b 初版每站点一槽多存认账，phase-2 会计收紧为 union，见 §5.2 注）
+    children,  // z_call 子帧逻辑 union 单槽（帧内联，无动态分配；旧案 T6 `91dbed5c`：单字段 =
+              // max child frame（abiSize 最大，tie 取 abiAlign 最大），站点内 bitcast 到各自 callee
+              // 帧型（LLVM 零指令）；顺序 z_call 同时至多一子活跃；对齐 z_task _z_subtask_u）
 };
 // 无 result 字段！结果由发起者提供的 result 指针承接（见 §5.2/R4）
 ```
@@ -162,9 +163,9 @@ Frame(f) = {
    子帧无合成析构：回卷即逐级 `return .done`，每级的 `defer` 自然执行——
    **用户 `defer` 就是子帧析构机制**（§7 R2）；leaf cancel 分支不得返回需析构的 result
    （注·与 z_task 对等性：`z_call` 宏 = [placement-new 子（标定后故首入一次）＋label＋重调＋
-   子 done 显式析构＋`is_canceled → return`（≈§5.5.4 done-case 检查）]；差异仅三项语言/实施层：
-   (i) args 一次 vs 重传（上）；(ii) 析构由 defer 代（Zig 无构造语义，释放点一致）；
-   (iii) children 初版多槽 vs union（终态对齐，phase-2 收敛）。dispatch/label/cancel 逐字同构。）
+   子 done 显式析构＋`is_canceled → return`（≈§5.5.4 done-case 检查）]；差异仅两项语言层：
+   (i) args 一次 vs 重传（上）；(ii) 析构由 defer 代（Zig 无构造语义，释放点一致）。
+   dispatch/label/cancel/children-union 逐字同构（union 旧案 T6 `91dbed5c`）。）
 
 #### 5.3 leaf 的 @yield 展开
 1. 存自己 frame.pc = 恢复点偏移（&&label − &&base，actor 内计算）

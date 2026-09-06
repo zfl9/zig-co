@@ -17,8 +17,9 @@
 - **R 语义＝重驱（re-drive）**：resume 从头进＋dispatch 到 R_k；R_k ＝原站点代码原样重跑
   （子 frame 在父 frame 内持久，子内部分派到子 R 继续/完成；幂等，leaf"prologue 重算"同构）。
   故 splice 形状与 leaf 一致：`[store pc, 跳yielded] + [R_k 标定＋原站点代码]`，控制流零新增。
-- **frame 版式**：`{pc, params, allocs, spills, children}`；children 初版＝**每站点一槽**
-  （子 frame 类型内联；多子 canceled/union 复用是 phase-2 会计项，1b 先多存认账）。
+- **frame 版式**：`{pc, params, allocs, spills, children}`；children＝**逻辑 union 单槽**
+  （旧案 T6 `91dbed5c` 照搬：单字段＝max child frame，站点内 bitcast 到 callee 帧型，LLVM 零指令；
+  顺序 z_call 同时至多一子活跃；`child_slot` 恒为 params/allocs/spills 后首字段）。
 - **值**：子 done 值（non-void z_call）＝普通跨挂起值走 spill 槽（R-head 现载点在父 R_k 内，
   load 源为子 frame 结果槽/调用返回值——调用返回 SSA 在重驱路径上重算，同迭代有效）。
   注意：重驱后子 done 值是**新调用返回值**（SSA 重算），非 frame 装载——天然正确，无需 spill！
@@ -35,7 +36,7 @@
 - 1b-5：臂内 z_call（cond/switch/loop 臂；splice 复用 leaf 三槽＋loop 路径）。
 - 1b-6：嵌套 comp（comp 调 comp；children 槽套 frame）。
 - 1b-7：cancel 透传（`cancelrewind-comp-truncate` 等）。
-- 之后：44 红收敛＋phase-2 会计（children union 复用、重驱去冗）。
+- 之后：44 红收敛＋phase-2 会计（重驱去冗等；union 已终态，无收缩项）。
 
 ## 4. 验收线
 
