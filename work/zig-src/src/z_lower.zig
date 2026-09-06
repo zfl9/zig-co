@@ -2770,7 +2770,9 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             if (!rr.ok) return false;
             if (!rr.found) continue;
             switch (tags[@intFromEnum(user)]) {
-                .call, .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline, .ret, .ret_safe, .store, .store_safe => continue,
+                // 5a：cond 条件位消费 prologue 实参合法（cond 原位保留，改写期 arg→帧 load
+                // remap，prologue 支配全函数；直线形无 cond，本分支仅臂形可达）。
+                .call, .cond_br, .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline, .ret, .ret_safe, .store, .store_safe => continue,
                 else => {
                     if (!compPureData(tags[@intFromEnum(user)])) return false;
                 },
