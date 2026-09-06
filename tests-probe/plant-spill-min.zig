@@ -1,0 +1,32 @@
+// plant spill 最小闭环：直线单挂起＋标量跨挂起（x 在 yield 前定、后用，走 frame 槽）。
+// 期望：PASS，RUN=0（out == 5+1111 语义同 loc1b 叶子侧；此处单叶子 g: 0→1→11，x=5，out=16）。
+const std = @import("std");
+pub const ztask_meta = struct { pub const ResultType = void; pub const ResumeArg = struct {}; };
+var g: u32 = 0;
+
+z_fn leaf(out: *u32) void {
+    const x = g + 5; // seg0 def，跨挂起存活
+    _ = @yield();
+    g = g + 10;
+    out.* = x + g; // R 用点：x 经 frame 重载
+}
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    var out: u32 = 0;
+    g = 0;
+    const t = try @spawn(alloc, leaf, .{&out});
+    switch (t.state) {
+        .yielded => {},
+        else => return error.NotYielded,
+    }
+    if (g != 0) return error.WrongSeg1;
+    @resume(t, .{});
+    switch (t.state) {
+        .done => {},
+        else => return error.NotDone,
+    }
+    // 首段 g 未动（x=g+5 时 g=0 → x=5）；R 段 g=10；out=5+10=15。
+    if (out != 15) return error.BadVal;
+    if (g != 10) return error.BadG;
+}
