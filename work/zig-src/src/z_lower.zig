@@ -581,26 +581,22 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // 1a-2 解禁 (A) 并把 (C) 跨挂起判定升级为支配/CFG（值规则不动），(B) 不动。
     if (try leafNarrowGate(pt, sema, &survey, orig_body.items, &pos_of, yields.items)) return false;
 
-    // plant var 帧化（零变异门）：顶层 alloc（var 槽）→ frame 槽（resume 重入是
-    // 新调用新栈，真栈 alloc 旧值丢失；frame 持久内存跨挂起存活）。嵌套（block/臂内）
-    // alloc 暂拒（先顶层）。alloc 的 Ref 由 walker 全换入口派生的槽指针。
+    // plant var 帧化（零变异门）：全体 alloc（var 槽，顶层＋嵌套）→ frame 槽（resume 重入是
+    // 新调用新栈，真栈 alloc 旧值丢失；frame 持久内存跨挂起存活）。体无关：槽指针 entry 派生
+    // 支配全函数（条件未执行路径读未初始化槽＝用户自有 undefined 语义）；void 槽响亮拒。
+    // alloc 的 Ref 由 walker 全换入口派生的槽指针；臂内原 .alloc 指令 splice/ret 拷贝时跳过
+    // （顶层由装配跳过；残留即死 alloca，跳过保干净；位置会计不受影响——zypos 系原臂序）。
     var alloc_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer alloc_defs.deinit(gpa);
     {
-        const a_tags = sema.air_instructions.items(.tag);
-        for (orig_body.items) |ainst| {
-            if (a_tags[@intFromEnum(ainst)] != .alloc) continue;
-            const at = sema.air_instructions.items(.data)[@intFromEnum(ainst)].ty.childType(zcu);
-            if (at.toIntern() == .void_type) return zTodo(null, "plant-alloc-void-nyi");
-            try alloc_defs.append(gpa, ainst);
-        }
-        // 嵌套 alloc（不在 orig_body 顶层）→ 暂拒。
         const a_flat: u32 = @intCast(sema.air_instructions.len);
         var a_i: u32 = 0;
         while (a_i < a_flat) : (a_i += 1) {
             const a_inst: Air.Inst.Index = @enumFromInt(a_i);
             if (sema.air_instructions.items(.tag)[@intFromEnum(a_inst)] != .alloc) continue;
-            if (pos_of.get(a_inst) == null) return zTodo(null, "plant-alloc-slot-nyi");
+            const at = sema.air_instructions.items(.data)[@intFromEnum(a_inst)].ty.childType(zcu);
+            if (at.toIntern() == .void_type) return zTodo(null, "plant-alloc-void-nyi");
+            try alloc_defs.append(gpa, a_inst);
         }
     }
 
@@ -1213,8 +1209,10 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         // 臂源选择（三槽共用中段）：cond 取其一；block/loop 单体（loop 载荷与 block 同形）；switch 经 helper 快照。
         const ztgt = if (zcond) (if (zbi.slot == .then_body) &zold_then else &zold_else) else if (zbi.slot == .block_body or zbi.slot == .loop_body) &zold_body else &zold_sw;
         if (zypos >= ztgt.items.len or ztgt.items[zypos] != zny.inst) return zTodo(null, "plant-arm-mismatch");
-        // 臂内挂起前 def 的 store 就地跟（顶层 def 由装配 else 臂处理）。
+        // 臂内挂起前 def 的 store 就地跟（顶层 def 由装配 else 臂处理）；
+        // .alloc 跳过（帧化残留死指令，顶层装配同款；位置会计走原臂序不受影响）。
         for (ztgt.items[0..zypos]) |zainst| {
+            if (sema.air_instructions.items(.tag)[@intFromEnum(zainst)] == .alloc) continue;
             try znew_arm.append(gpa, zainst);
             if (z_store_mat.get(zainst)) |zm| try znew_arm.appendSlice(gpa, &.{ zm.fp, zm.ld });
         }
@@ -1223,6 +1221,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         const zymat: ?ZYieldMat = zYieldMatOf(&yield_defs, task_ty_opt, zny.inst, task_arg.toRef());
         if (!try plantEmitRHead(pt, sema, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc, &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_of, &z_merge_userset, zrid, &znew_arm, zymat, &yield_defs, &z_r_ld)) return false;
         for (ztgt.items[zypos + 1 ..]) |zainst| {
+            if (sema.air_instructions.items(.tag)[@intFromEnum(zainst)] == .alloc) continue;
             try znew_arm.append(gpa, zainst);
         }
         // 回写（三槽）：cond 双臂重组；block 单体；switch 全量重建（helper）。
@@ -1305,6 +1304,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         defer zrnew.deinit(gpa);
         for (zrarm.items) |zrainst| {
             const zrt = sema.air_instructions.items(.tag)[@intFromEnum(zrainst)];
+            if (zrt == .alloc) continue; // 帧化残留死指令，跳过（顶层装配同款）。
             if (zrt != .ret and zrt != .ret_safe) {
                 try zrnew.append(gpa, zrainst);
                 continue;
