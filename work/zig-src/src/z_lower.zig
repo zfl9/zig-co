@@ -2378,7 +2378,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     } } });
     const base_idx = try lw.appendZBlockAddr(0, usize_ref);
     try z_main.appendSlice(gpa, &.{ casted_idx, pc_ptr_idx, base_idx }); // leaf 同款缺失补回
-    // params 进帧（arg→load 改写；首入 store＋resume 重载幂等，leaf L1a 同构）。
+    // params 取帧（arg→load 改写；store 归 drive/spawn 侧，actor 只 load——leaf L1a 同构）。
     {
         var walker = RefWalker{ .sema = sema };
         var pi: u32 = 0;
@@ -2395,13 +2395,10 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 .ty = a_ptr_ref,
                 .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = field }),
             } } });
-            const st = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-                .lhs = fp.toRef(), .rhs = ainst.toRef(),
-            } } });
             const ld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
                 .ty = a_ref, .operand = fp.toRef(),
             } } });
-            try z_main.appendSlice(gpa, &.{ fp, st, ld });
+            try z_main.appendSlice(gpa, &.{ fp, ld });
             const flat_len: u32 = @intCast(sema.air_instructions.len);
             var j: u32 = 0;
             while (j < flat_len) : (j += 1) {
