@@ -567,8 +567,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
 
     // z-pass plant-label 发射（A3；最小直线形先行，嵌套随后）：挂起点原地展开。
     // 布局（主 body 顶层序列，原序）：
-    //   [透传保留] z_label(0) prologue(casted/pc_ptr/base/param_loads/result)
-    //   entry: [pc load, intcast, add, z_indirectbr(target,[0,R1..])]
+    //   [透传保留] prologue(casted/pc_ptr/base/param_loads/result)
+    //   entry: [pc load, intcast, add, z_indirectbr(target,[0,R1..]), z_label(0)]
     //   orig_body 原样（z_yield 原位展开为挂起序列；ret 原位展开为完成序列）
     //   tail: [z_label(EXIT) 统一挂起出口, ret.yielded]
     // 挂起序列（z_yield 处，就地替换 1 条为 N 条；master zirZYield 三段式：
@@ -670,18 +670,18 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             else => {},
         }
     }
-    // 首入口标定先落（base 取址自举：z_blockaddr(0) 的值恒为本标定地址；
-    // master label_addr 前向引用同款——取址与标定同 BB，前后序无关）。
+    // prologue 先落（dispatch 加数 base=blockaddr(0) 前向引用，标定在 dispatch 后落定；
+    // master 同构：entry dispatch 跳 [l0,R..]，l0 即 dispatch 后的首段标定——dispatch
+    // 是终结器，其后必须是标定（否则直行体被排进已终结块，LLVM no-BB）。首入经
+    // dispatch 跳 l0（pc=0），resume 跳 R；无 fall-through。）
     const z_entry_lbl = try lw.appendZLabel(0);
-    try z_main.append(gpa, z_entry_lbl);
     try z_main.appendSlice(gpa, &.{ casted_idx, pc_ptr_idx, base_idx });
     try z_main.appendSlice(gpa, param_loads.items);
     if (result_ptr_ref != null) try z_main.appendSlice(gpa, &result_ptr_insts);
-    // entry 区：[pc load, intcast, add, indirectbr]（dispatch；标定已在 prologue 前落定）。
-    // 主 body 头部 linear：透传/标定/prologue/dispatch 之后，首段体自然 fall-through（首入）
-    // 或经 dispatch 回跳（resume）——Liveness linear 语义成立，无需 block 包裹。
+    // entry 区：[pc load, intcast, add, indirectbr]（dispatch；其后紧跟首标定 l0）。
     _ = z_base_addr;
     try z_main.appendSlice(gpa, &.{ z_pc_idx, z_pc_wide_idx, z_target_idx, z_disp_idx });
+    try z_main.append(gpa, z_entry_lbl);
     // orig 原位展开。
     const z_yinst = z_y0.inst;
     for (orig_body.items) |inst| {
