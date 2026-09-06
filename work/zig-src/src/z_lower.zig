@@ -2235,6 +2235,20 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     var ret_inst: ?Air.Inst.Index = null;
     var seen: u32 = 0;
     // 1b-3：多站点＋分段（pre＝首站点前；segs[k]＝站点 k 后诸纯/存，segs[N-1] 即 post）。
+    // 1b-5a：臂内站点（arm_sites：cond 直系臂内 z_call；R＝臂内原地重驱，done 自然续行）。
+    const ZArmSite = struct {
+        owner: Air.Inst.Index, // cond_br 容器（顶层直系）
+        then_arm: bool, // true＝then 臂，false＝else 臂
+        pos: usize, // 臂内位置（挂起点，splice 切分点）
+        marker: Air.Inst.Index,
+        inner: Air.Inst.Index,
+        callee_ref: Air.Inst.Ref,
+        callee_fi: InternPool.Index,
+        args: std.ArrayListUnmanaged(Air.Inst.Ref),
+        ptypes: std.ArrayListUnmanaged(InternPool.Index),
+        child_ty: Type,
+        child_r_ty: Type,
+    };
     const ZSite = struct {
         marker: Air.Inst.Index,
         /// inner 原生 call（实参 census 源；4a 段源实参门辨内调用点用）。
@@ -2273,6 +2287,15 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     const ZSpillMark = struct { marker: Air.Inst.Index, si: usize };
     var zspill_marks: std.ArrayListUnmanaged(ZSpillMark) = .empty;
     defer zspill_marks.deinit(gpa);
+    // 1b-5a：臂内站点表（cond 直系臂内单 z_call；他形门段拒）。
+    var arm_sites: std.ArrayListUnmanaged(ZArmSite) = .empty;
+    defer {
+        for (arm_sites.items) |*as| {
+            as.args.deinit(gpa);
+            as.ptypes.deinit(gpa);
+        }
+        arm_sites.deinit(gpa);
+    }
     for (main_body) |inst| {
         switch (tags[@intFromEnum(inst)]) {
             .arg => {
@@ -2341,13 +2364,133 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 // 4e 回退：段内普通 `.call` 须由旧机 clone-remap 路径处理——plant 脊柱在重驱
                 // R 路径上复跑段代码，call 结果 def 的跨路复用违线性 liveness（t7b %%48/%%35
                 // 为证：复跑的 call def 重杀旧活值）。禁补丁式放行，根治＝1b-4 旧机 clone 独立 def。
+                // 1b-5a：顶层直系 cond_br 容器（单 cond＋双臂终结＋臂内单 z_call，他形→1b-5b/c）
+                // 交臂收集器处理；此处跳过（门后 survey 交验，零变异）。
                 const tg = tags[@intFromEnum(inst)];
+                if (tg == .cond_br) continue;
                 if (!compPureData(tg) and tg != .store and tg != .store_safe) return false;
                 if (sites.items.len == 0) try pre_code.append(gpa, inst) else try segs.items[segs.items.len - 1].append(gpa, inst);
             },
         }
     }
-    if (sites.items.len == 0) return false;
+    // 1b-5a：臂内站点收集（survey 体树定位；顶层直系单 cond＋双臂终结＋臂内单 z_call；
+    // 他形→false 零变异。门后 survey 交验＋发射，见下。）
+    var survey5 = CfgSurvey{};
+    defer survey5.deinit(gpa);
+    try survey5.run(sema, func_index, main_body);
+    // 顶层 cond 容器唯一（阻断判据：双 cond／cond＋顶层站点→他形）。
+    var cond_owner: ?Air.Inst.Index = null;
+    for (main_body) |inst| {
+        if (tags[@intFromEnum(inst)] != .cond_br) continue;
+        if (cond_owner != null) return false;
+        cond_owner = inst;
+    }
+    if (cond_owner) |co| {
+        // 顶层站点与 cond 互斥（混合形→1b-5c，他形）。
+        if (sites.items.len != 0) return false;
+        // 臂快照（survey 期零 append，借用稳定；只读 then/else 两臂）。
+        const tmp5: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+        const cx5 = tmp5.extraData(Air.CondBr, datas[@intFromEnum(co)].pl_op.payload);
+        const then5: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx5.end..][0..cx5.data.then_body_len]);
+        const else5: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx5.end + cx5.data.then_body_len ..][0..cx5.data.else_body_len]);
+        // 双臂须显式终结（终结器闭合：br／ret 系；fall-off 臂→他形）。
+        for ([2][]const Air.Inst.Index{ then5, else5 }) |arm| {
+            if (arm.len == 0) return false;
+            const lt = tags[@intFromEnum(arm[arm.len - 1])];
+            if (lt != .br and lt != .ret and lt != .ret_safe) return false;
+        }
+        // 逐臂单 z_call 收集（臂内他形：多 marker／控制流／call／alloc→他形）。
+        var arm_i: u32 = 0;
+        for ([2][]const Air.Inst.Index{ then5, else5 }) |arm| {
+            var found: ?usize = null;
+            for (arm, 0..) |ai, k| {
+                if (tags[@intFromEnum(ai)] == .@"z_call") {
+                    if (found != null) return false;
+                    found = k;
+                }
+            }
+            const pos = found orelse return false; // 无站点臂→他形（5b 单臂／纯控）
+            const marker = arm[pos];
+            // marker 即时解码（顶层站点同款 owned 先拷；失败→false 零变异）。
+            const child_r_ty: Type = datas[@intFromEnum(marker)].ty_pl.ty.toType();
+            const mp = datas[@intFromEnum(marker)].ty_pl.payload;
+            const iidx: Air.Inst.Index = @enumFromInt(sema.air_extra.items[mp + 1]);
+            if (tags[@intFromEnum(iidx)] != .call) return false;
+            const icp = datas[@intFromEnum(iidx)].pl_op;
+            const icp_pay = icp.payload;
+            const na: usize = @intCast(sema.air_extra.items[icp_pay]);
+            if (na < z_hidden_param_count) return false;
+            const ica: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[icp_pay + 1 ..][0..na]);
+            const s_users: []const Air.Inst.Ref = ica[0 .. na - z_hidden_param_count];
+            const cref = icp.operand;
+            const cval = (sema.resolveValue(cref) catch return false) orelse return false;
+            const cfi = cval.toIntern();
+            if (ip.indexToKey(cfi) != .func) return false;
+            const cfty = Type.fromInterned(ip.indexToKey(cfi).func.ty);
+            const cfinfo = zcu.typeToFunc(cfty) orelse return false;
+            if (cfinfo.comptime_bits != 0) return false;
+            if (cfinfo.param_types.len < z_hidden_param_count) return false;
+            if (s_users.len != cfinfo.param_types.len - z_hidden_param_count) return false;
+            var ast = ZArmSite{ .owner = co, .then_arm = arm_i == 0, .pos = pos, .marker = marker, .inner = iidx, .callee_ref = cref, .callee_fi = cfi, .args = .empty, .ptypes = .empty, .child_ty = undefined, .child_r_ty = child_r_ty };
+            errdefer {
+                ast.args.deinit(gpa);
+                ast.ptypes.deinit(gpa);
+            }
+            try ast.args.appendSlice(gpa, s_users);
+            try ast.ptypes.appendSlice(gpa, cfinfo.param_types.get(ip)[0..cfinfo.param_types.len]);
+            {
+                zcu.comp.mutex.lock();
+                defer zcu.comp.mutex.unlock();
+                if (zcu.z_expand_active.contains(cfi)) return false;
+                zcu.z_expand_active.put(gpa, cfi, {}) catch return false;
+                zcu.comp.mutex.unlock();
+                defer zcu.comp.mutex.lock();
+                pt.ensureFuncBodyUpToDate(cfi) catch return false;
+                _ = zcu.z_expand_active.swapRemove(cfi);
+            }
+            ast.child_ty = blk: {
+                zcu.comp.mutex.lock();
+                defer zcu.comp.mutex.unlock();
+                const on = ip.indexToKey(cfi).func.owner_nav;
+                if (zcu.frame_ty_of.get(cfi)) |ft| break :blk Type.fromInterned(ft);
+                if (zcu.frame_ty_of.get(@enumFromInt(@intFromEnum(on)))) |ft| break :blk Type.fromInterned(ft);
+                return false;
+            };
+            // 臂内除 marker／终结 br 外须纯段（他形→1b-5b/c；br 终结器除外）。
+            for (arm, 0..) |ai, k| {
+                if (k == pos) continue;
+                const at = tags[@intFromEnum(ai)];
+                if (at == .br) continue;
+                if (at == .ret or at == .ret_safe) return false; // 臂内早退→5c
+                if (at == .dbg_var_ptr or at == .dbg_var_val or at == .dbg_arg_inline) return false; // 臂内 dbg→5c
+                if (!compPureData(at) and at != .store and at != .store_safe) return false;
+            }
+            // 站点实参须 prologue 支配（.arg／常量直用；段值／非 void marker→5b/c）。
+            // 常量＝toIndex null（字面量内联进 extra，无 inst）；.arg＝prologue 支配。
+            // void marker 无值（发射丢弃）；非 void marker 跨挂起值→5b/c。
+            for (ast.args.items) |su| {
+                const oi = su.toIndexAllowNone() orelse continue;
+                if (tags[@intFromEnum(oi)] == .arg) continue;
+                var is_m = false;
+                for (arm_sites.items) |prev| {
+                    if (prev.marker == oi) {
+                        is_m = true;
+                        break;
+                    }
+                }
+                if (is_m) return false;
+                for (sites.items) |pst| {
+                    if (pst.marker == oi) return false;
+                }
+                // 非 .arg 非 marker 的段值（pre／臂内 def）→5b/c（臂内重驱不支配）。
+                return false;
+            }
+            try arm_sites.append(gpa, ast);
+            arm_i += 1;
+        }
+        if (arm_sites.items.len != 2) return false;
+    }
+    if (sites.items.len == 0 and arm_sites.items.len == 0) return false;
     const zret = ret_inst orelse return false;
     // 尾 ret 须居尾（首入 fallthrough 即 done；leaf 统一尾同构）。
     if (main_body[main_body.len - 1] != zret) return false;
