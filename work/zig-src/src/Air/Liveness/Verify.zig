@@ -8,10 +8,6 @@ live: LiveMap = .{},
 blocks: std.AutoHashMapUnmanaged(Air.Inst.Index, LiveMap) = .empty,
 loops: std.AutoHashMapUnmanaged(Air.Inst.Index, LiveMap) = .empty,
 intern_pool: *const InternPool,
-/// z-pass：z-region 嵌套深度（block 体含 z_blockaddr 即 z-lowered 块；其内 ret
-/// 非函数终结——sibling chunk 经 indirectbr 进入，live 集跨块复活合法，ret 检查放宽）。
-/// Sema 从不发射 z_blockaddr，正常代码恒 0，行为零影响。
-z_depth: u32 = 0,
 
 pub const Error = error{ LivenessInvalid, OutOfMemory };
 
@@ -173,12 +169,10 @@ fn verifyBody(self: *Verify, body: []const Air.Inst.Index) Error!void {
             => {
                 const un_op = data[@intFromEnum(inst)].un_op;
                 try self.verifyInstOperands(inst, .{ un_op, .none, .none });
-                // z-region 内 ret 非函数终结（sibling chunk），live 断言放宽；
-                // 操作数复用/死亡检查上方已执行，不受影响。
-                if (self.z_depth == 0) {
-                    // This instruction terminates the function, so everything should be dead
-                    if (self.live.count() > 0) return invalid("%{f}: instructions still alive", .{inst});
-                }
+                // z-pass plant-label：ret 恒为真函数终结（挂起走 z_indirectbr），
+                // 原生断言原样保留，无放宽。
+                // This instruction terminates the function, so everything should be dead
+                if (self.live.count() > 0) return invalid("%{f}: instructions still alive", .{inst});
             },
             .dbg_var_ptr,
             .dbg_var_val,
@@ -504,23 +498,11 @@ fn verifyBody(self: *Verify, body: []const Air.Inst.Index) Error!void {
                 });
                 const block_liveness = self.liveness.getBlock(inst);
 
-                // z-pass：体含 z_blockaddr = z-lowered 块（entry/chunk），ret 检查放宽。
-                var is_z = false;
-                for (block_body) |binst| {
-                    if (tags[@intFromEnum(binst)] == .z_blockaddr) {
-                        is_z = true;
-                        break;
-                    }
-                }
-                if (is_z) self.z_depth += 1;
-
                 var orig_live = try self.live.clone(self.gpa);
                 defer orig_live.deinit(self.gpa);
 
                 assert(!self.blocks.contains(inst));
                 try self.verifyBody(block_body);
-
-                if (is_z) self.z_depth -= 1;
 
                 // Liveness data after the block body is garbage, but we want to
                 // restore it to verify deaths

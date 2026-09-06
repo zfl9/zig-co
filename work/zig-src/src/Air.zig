@@ -937,11 +937,16 @@ pub const Inst = struct {
         /// `@task()`：当前任务指针标记。Uses the `ty_op` field (operand = void_value)。
         /// 结果类型 = *@Task()（pass 映射为 actor task 参）。
         z_task,
-        /// `z_blockaddr(id)`：计算 goto 地址占位（z_lower 合成，Sema 不发射）。
-        /// 置于续点/入口处，既标定 LLVM 基本块起点、其值又为该块地址（blockaddress）。
+        /// `z_blockaddr(id)`：计算 goto 的 label（z_lower 合成，Sema 不发射）。
+        /// 语义 = master `label`＋`label_addr` 合体：标定 LLVM 基本块起点（label），
+        /// 其值又为该块地址（label_addr → blockaddress→usize）。合体理由：z_lower
+        /// 合成时 label 与取址恒成对出现（挂起点紧跟 R 标定），分两条指令只增
+        /// Liveness/后端配对负担，零收益。Upstream 对标：`label`＋`label_addr`。
         /// Uses the `ty_pl` field with the `ZBlockAddr` payload。结果类型 = usize。
         z_blockaddr,
         /// `z_indirectbr(pc, ids...)`：计算 goto 间接跳转终结器（z_lower 合成）。
+        /// 语义 = master `indirect_jump`（含 extra 潜在目标表，供 LLVM indirectbr
+        /// 必备的目标列表）。Upstream 对标：`indirect_jump`＋`IndirectJump`。
         /// operand = pc 值；payload 为合法目标 id 表（LLVM indirectbr 必备）。
         /// Uses the `pl_op` field with the `ZIndirectBr` payload。结果类型 = noreturn。
         z_indirectbr,
