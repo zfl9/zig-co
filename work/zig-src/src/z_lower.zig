@@ -2460,10 +2460,16 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         } } });
         try z_main.appendSlice(gpa, &.{ pp, pst });
     }
-    // R1（重驱体）：label＋call＋判 yielded＋cond{then:[store pc=R1, 跳EXIT] else:[跳DONE]}。
+    // R1（重驱体）：label＋子指针重派生（setup 区值不支配 R——resume 直入 R1；
+    // leaf R-head 重派生同构，phase-2 清理）＋call＋判 yielded＋cond 双臂。
     try z_main.append(gpa, try lw.appendZLabel(z_r1));
+    const ctp_r = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+        .ty = Air.internedToRef((try pt.singleMutPtrType(child_ty)).toIntern()),
+        .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = child_slot }),
+    } } });
+    try z_main.append(gpa, ctp_r);
     const cany = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-        .ty = anyopaque_ptr_ref, .operand = ctp.toRef(),
+        .ty = anyopaque_ptr_ref, .operand = ctp_r.toRef(),
     } } });
     try z_main.append(gpa, cany);
     const call = try compChildCall(pt, sema, &lw, callee_ref, site_arg_refs.items, t_arg.toRef(), cany.toRef(), null_opt);
