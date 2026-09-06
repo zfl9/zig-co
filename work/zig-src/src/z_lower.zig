@@ -454,6 +454,12 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         }
     }
 
+    // plant 范围门（零变异前拒：必须在任何 append/改写前；否则孤儿物料＋arg→load
+    // 改写残留致 LivenessInvalid 后拒）。垂直切片序：先 spill-free 直线单挂起。
+    if (survey.yields.items.len != 1) return zTodo(null, "plant-multi-nyi");
+    if (survey.yields.items[0].body != 0) return zTodo(null, "plant-nested-nyi");
+    if (spill_edges.items.len != 0) return zTodo(null, "plant-spill-nyi");
+
     // frame 类型：tuple {pc: u32, p0.., s0..}（param 类型取自 .arg 自描述；
     // L1b spill 槽尾部追加（field = 1 + n_users + k）；L2 store 侧同谓词同序闭环。
     var frame_types: std.ArrayListUnmanaged(InternPool.Index) = .empty;
@@ -579,11 +585,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // R 用点改写为 R-head loads（walker 改写，全部 append 结束后）。
     // 主序列装配：R id 分配（0=首入口，挂起点逐个取号）＋prologue＋entry＋orig 原样
     // ＋z_yield/ret 原位展开＋walker 改写。
-    // 范围（垂直切片序）：先 spill-free 直线单挂起（spill_edges 空）；spill 形下步。
-    // 嵌套/多挂起/循环一律 zTodo 响亮拒（下步来）。
-    if (survey.yields.items.len != 1) return zTodo(null, "plant-multi-nyi");
-    if (survey.yields.items[0].body != 0) return zTodo(null, "plant-nested-nyi");
-    if (spill_edges.items.len != 0) return zTodo(null, "plant-spill-nyi");
+    // （plant 范围门已前移至 L1b 后零变异区，见上。）
     const z_y0 = survey.yields.items[0];
     // R id：0=首入口；本挂起点 R=1（单挂起恒 1；多挂起点逐个取号，下步）。
     // EXIT id：统一挂起出口（master lyield 同构；挂起 indirectbr 跳此返回 yielded）。
