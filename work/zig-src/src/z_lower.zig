@@ -2963,7 +2963,7 @@ const CfgSurvey = struct {
 /// callee（Task 头不存函数指针，同体反查零结构改动；跨函数方案待真需求再议）。
 /// per-marker 独立；任一步骤不合即跳过该 marker（残留 → codegen TODO，基线行为）。
 fn expandDrive(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.SemaError!void {
-    _ = func_index;
+    log.debug("expandDrive func={}", .{@intFromEnum(func_index)});
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
     var skipped: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
