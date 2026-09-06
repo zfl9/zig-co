@@ -215,7 +215,7 @@ fn leafNarrowGate(pt: Zcu.PerThread, sema: *Sema, survey: *const CfgSurvey, orig
             if (T.toIntern() == .void_type) continue;
             if (T.toIntern() == .noreturn_type) return true;
             if (dtag == .z_yield) {
-                if ((T.abiSizeSema(pt) catch return true) == 0) return true;
+                // 零位宽 ResumeArg 与有位宽同路（frame 零尺寸槽直通，见 L1b），窄门放行。
                 continue;
             }
             switch (T.zigTypeTag(zcu)) {
@@ -660,7 +660,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                         continue;
                     }
                     if (YT.toIntern() == .noreturn_type) return false;
-                    if ((YT.abiSizeSema(pt) catch return false) == 0) return zTodo(null, "plant-yieldval-zerowidth-nyi");
+                    // 零位宽 ResumeArg（struct{}/u0 等）：零比特值，槽零尺寸，load/store 直通；
+                    // 上游 AIR/LLVM 对零尺寸槽无特判（frame 元组空字段合法），与有位宽同路。
                     try spill_edges.append(gpa, .{ .def = def, .user = user, .uchunk = uc });
                     const ygop = try spill_ty_of.getOrPut(gpa, def);
                     if (!ygop.found_existing) {
@@ -907,7 +908,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                     continue;
                 }
                 if (zYT.toIntern() == .noreturn_type) return zTodo(null, "plant-nested-noret-nyi");
-                if ((zYT.abiSizeSema(pt) catch return false) == 0) return zTodo(null, "plant-nested-yieldval-zerowidth-nyi");
+                // 零位宽同上（L1b 同路，嵌套臂内 R 区现载亦直通）。
                 if (zymerge) return zTodo(null, "plant-nested-yieldval-merge-nyi");
                 var zy_dup = false;
                 for (spill_edges.items) |ze| {
