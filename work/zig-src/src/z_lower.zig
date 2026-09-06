@@ -2149,7 +2149,30 @@ fn isCallTag(tag: Air.Inst.Tag) bool {
 /// 每 z_call 双 block（drive＝子帧重置＋参 store＋首调／resume＝重调，id 2i／2i+1）；
 /// done 经 br 链到下一 drive，末 final ret.done。dispatch／地址差与 leaf 同机。
 /// 成功 true；形状不合 false（调用方跳过，marker 残留保基线）。
-/// plant-comp 1b-1：直线单 z_call（void 子）重驱发射（旧机发射形替换第一刀）。
+/// plant-comp 纯数据指令谓词（1b-2a：无副作用＋无控制＋非调用；store/调用/控制流全否，1b-4/5 扩展）。
+/// 前/后段 placement 语义不同（前段首入一次，后段每次完成重算——纯故幂等），谓词共用。
+fn compPureData(tag: Air.Inst.Tag) bool {
+    return switch (tag) {
+        .load,
+        .add, .add_safe, .add_optimized, .add_wrap, .add_sat,
+        .sub, .sub_safe, .sub_optimized, .sub_wrap, .sub_sat,
+        .mul, .mul_safe, .mul_optimized, .mul_wrap, .mul_sat,
+        .div_trunc, .div_trunc_optimized, .div_floor, .div_floor_optimized,
+        .div_exact, .div_exact_optimized, .rem, .rem_optimized, .mod, .mod_optimized,
+        .shl, .shl_exact, .shr, .shr_exact, .min, .max,
+        .cmp_lt, .cmp_lte, .cmp_eq, .cmp_gte, .cmp_gt, .cmp_neq,
+        .cmp_lt_optimized, .cmp_lte_optimized, .cmp_eq_optimized,
+        .cmp_gte_optimized, .cmp_gt_optimized, .cmp_neq_optimized,
+        .bool_and, .bool_or, .bit_and, .bit_or, .xor, .not,
+        .neg, .neg_optimized, .trunc, .intcast, .intcast_safe, .bitcast,
+        => true,
+        else => false,
+    };
+}
+
+/// plant-comp 1b-1/2a：直线单 z_call（void 子）重驱发射（旧机发射形替换）。
+/// 1b-1：void R；1b-2a：＋非 void R（result 尾 store）＋站点前后纯数据指令
+/// （前段首入一次，后段每次完成重算——纯故幂等；store/调用/控制流→1b-4/5 他形）。
 /// 形状门（零变异；他形→false 由旧机接管，矩阵零风险）：顶层恰一 z_call＋尾单 ret＋
 /// 其余仅 arg/save/dbg；子 void；comp R void；marker 无非 dbg 用点；无 alloc（1b-4）；
 /// 无控制流容器（1b-5）；walker 全 ok 预验（改写段 fail-fast，见下）。
@@ -2176,7 +2199,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         }
         return false;
     };
-    if (r_ty.toIntern() != .void_type) return false;
+    // r_ty void/non-void 本函数皆接（1b-1/2a；非 void 走 result 尾 store，见装配）。
     // 主 body 解码＋形状门（只读）。
     const main_idx = sema.air_extra.items[@intFromEnum(Air.ExtraIndex.main_block)];
     const main_len: u32 = sema.air_extra.items[main_idx];
@@ -2190,25 +2213,38 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     if (n_args < z_hidden_param_count) return false;
     const n_users: u32 = n_args - z_hidden_param_count;
     var task_arg: ?Air.Inst.Index = null;
+    var result_arg: ?Air.Inst.Index = null;
     var ret_inst: ?Air.Inst.Index = null;
     var marker: ?Air.Inst.Index = null;
     var seen: u32 = 0;
+    var seen_marker = false;
+    // 站点前后纯段（owned；前段 label0→setup 首入一次，后段 cond 后每次完成重算）。
+    var pre_code: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer pre_code.deinit(gpa);
+    var post_code: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer post_code.deinit(gpa);
     for (main_body) |inst| {
         switch (tags[@intFromEnum(inst)]) {
             .arg => {
                 seen += 1;
                 if (seen == n_users + 1) task_arg = inst;
+                if (seen == n_users + 3) result_arg = inst;
             },
             .save_err_return_trace_index, .dbg_stmt, .dbg_empty_stmt, .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => {},
             .@"z_call" => {
                 if (marker != null) return false; // 多站点→1b-3
                 marker = inst;
+                seen_marker = true;
             },
             .ret, .ret_safe => {
                 if (ret_inst != null) return false;
                 ret_inst = inst;
             },
-            else => return false, // 普通指令（1b-4）／控制流（1b-5）／alloc（1b-4）他形
+            else => {
+                // 纯数据指令按站点前后分段；他形（store/调用/控制流/alloc）→1b-4/5。
+                if (!compPureData(tags[@intFromEnum(inst)])) return false;
+                if (seen_marker) try post_code.append(gpa, inst) else try pre_code.append(gpa, inst);
+            },
         }
     }
     const zm = marker orelse return false;
@@ -2246,7 +2282,14 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     var ptypes_owned: std.ArrayListUnmanaged(InternPool.Index) = .empty;
     defer ptypes_owned.deinit(gpa);
     try ptypes_owned.appendSlice(gpa, finfo.param_types.get(ip)[0..finfo.param_types.len]);
-    // callee 进 codegen（幂等；旧机 census 同款）＋子帧型查询；缺失→他形。
+    // 站点实参支配门（重驱：R1 直用实参，须为 prologue 支配——.arg（→load）或常量；
+    // pre_code 值首入一次不支配 R1→1b-4。他形→false，零变异。）
+    for (site_users) |su| {
+        if (su.toIndexAllowNone()) |oi| {
+            if (tags[@intFromEnum(oi)] == .arg) continue;
+            return false;
+        }
+    }
     {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
@@ -2378,6 +2421,21 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     } } });
     const base_idx = try lw.appendZBlockAddr(0, usize_ref);
     try z_main.appendSlice(gpa, &.{ casted_idx, pc_ptr_idx, base_idx }); // leaf 同款缺失补回
+    // 非 void R：result 指针预合成（leaf 同构：unwrap result_arg→bitcast *R；
+    // chunk 不可直接引用 .arg，否则 Liveness 视 arg 主 body 用后即死）。
+    var result_ptr_ref: ?Air.Inst.Ref = null;
+    if (r_ty.toIntern() != .void_type) {
+        const r_arg = result_arg orelse return false; // append 前，可回退
+        const opt_any = try lw.appendInstIndex(.{ .tag = .optional_payload, .data = .{ .ty_op = .{
+            .ty = anyopaque_ptr_ref, .operand = r_arg.toRef(),
+        } } });
+        const res_cast = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
+            .ty = Air.internedToRef((try pt.singleMutPtrType(r_ty)).toIntern()),
+            .operand = opt_any.toRef(),
+        } } });
+        result_ptr_ref = res_cast.toRef();
+        try z_main.appendSlice(gpa, &.{ opt_any, res_cast });
+    }
     // params 取帧（arg→load 改写；store 归 drive/spawn 侧，actor 只 load——leaf L1a 同构）。
     {
         var walker = RefWalker{ .sema = sema };
@@ -2436,6 +2494,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     _ = z_base_addr;
     try z_main.appendSlice(gpa, &.{ z_pc_idx, z_pc_wide_idx, z_target_idx, z_disp_idx });
     try z_main.append(gpa, try lw.appendZLabel(0));
+    try z_main.appendSlice(gpa, pre_code.items); // 前段首入一次（纯；resume 经 dispatch 跳过）
     // setup（首入一次性：子pc=0＋arg stores；R 标定位其后——spec §5.2）。
     const ctp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
         .ty = Air.internedToRef((try pt.singleMutPtrType(child_ty)).toIntern()),
@@ -2510,7 +2569,16 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         .operand = cmp.toRef(), .payload = cond_pay,
     } } });
     try z_main.append(gpa, cond);
-    // 统一双尾（leaf 同构）：DONE 完成唯一返回点，EXIT 挂起唯一返回点。
+    try z_main.appendSlice(gpa, post_code.items); // 后段每次完成重算（纯故幂等：首入fallthrough＋R1完成续行）
+    // 统一双尾（leaf 同构）：DONE 完成唯一返回点（非 void R 先 res_store），EXIT 挂起唯一返回点。
+    // ret 操作数直引（同段纯值，线性支配；1b-4 接 spill 同步覆写本键）。
+    const zret_ref: Air.Inst.Ref = sema.air_instructions.items(.data)[@intFromEnum(zret)].un_op;
+    if (result_ptr_ref) |rp| {
+        const res_store = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+            .lhs = rp, .rhs = zret_ref,
+        } } });
+        try z_main.append(gpa, res_store);
+    }
     const z_done_lbl = try lw.appendZLabel(z_done_id);
     const z_dret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = done_ref } });
     const z_exit_lbl = try lw.appendZLabel(z_exit_id);
