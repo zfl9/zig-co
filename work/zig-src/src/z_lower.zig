@@ -2415,7 +2415,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             }
         }
     }
-    // dispatch（ids=[0,R1=1,DONE=2]）＋首标定。
+    // dispatch（ids=[0,R1=1,EXIT=2,DONE=3]，leaf 编号同构）＋首标定。
     const z_pc_idx = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
         .ty = u32_ref, .operand = pc_ptr_idx.toRef(),
     } } });
@@ -2427,7 +2427,10 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     } } });
     var ids: std.ArrayListUnmanaged(u32) = .empty;
     defer ids.deinit(gpa);
-    try ids.appendSlice(gpa, &.{ 0, 1, 2 });
+    try ids.appendSlice(gpa, &.{ 0, 1, 2, 3 });
+    const z_r1: u32 = 1;
+    const z_exit_id: u32 = 2;
+    const z_done_id: u32 = 3;
     const z_disp_idx = try lw.appendZIndirectBr(z_target_idx.toRef(), ids.items);
     const z_base_addr = try lw.appendZBlockAddr(0, usize_ref);
     _ = z_base_addr;
@@ -2457,8 +2460,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         } } });
         try z_main.appendSlice(gpa, &.{ pp, pst });
     }
-    // R1（重驱体）：label＋call＋判 yielded＋cond{then:[store pc=R1, ret yielded] else:[]}。
-    try z_main.append(gpa, try lw.appendZLabel(1));
+    // R1（重驱体）：label＋call＋判 yielded＋cond{then:[store pc=R1, 跳EXIT] else:[跳DONE]}。
+    try z_main.append(gpa, try lw.appendZLabel(z_r1));
     const cany = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
         .ty = anyopaque_ptr_ref, .operand = ctp.toRef(),
     } } });
@@ -2469,7 +2472,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         .lhs = call.toRef(), .rhs = yielded_ref,
     } } });
     try z_main.append(gpa, cmp);
-    const z_raddr = try lw.appendZBlockAddr(1, usize_ref);
+    const z_raddr = try lw.appendZBlockAddr(z_r1, usize_ref);
     const z_off = try lw.appendInstIndex(.{ .tag = .sub, .data = .{ .bin_op = .{
         .lhs = z_raddr.toRef(), .rhs = base_idx.toRef(),
     } } });
@@ -2480,22 +2483,31 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         .lhs = pc_ptr_idx.toRef(), .rhs = z_off32.toRef(),
     } } });
     const z_yret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = yielded_ref } });
-    const then_arm = [_]Air.Inst.Index{ z_raddr, z_off, z_off32, z_st, z_yret };
+    // exit 取址＋jump（挂起统一尾；leaf lyield 同构；then 臂内终结）。
+    const z_exit_addr = try lw.appendZBlockAddr(z_exit_id, usize_ref);
+    const z_exit = try lw.appendZIndirectBr(z_exit_addr.toRef(), ids.items);
+    const then_arm = [_]Air.Inst.Index{ z_raddr, z_off, z_off32, z_st, z_exit };
+    // else 臂显式跳 DONE（空臂后端 genBody crash——空 body 非法；双臂终结 leaf splice 同构）。
+    const z_done_addr0 = try lw.appendZBlockAddr(z_done_id, usize_ref);
+    const z_done_jump0 = try lw.appendZIndirectBr(z_done_addr0.toRef(), ids.items);
+    const else_arm = [_]Air.Inst.Index{z_done_jump0};
     const cond_pay = try sema.addExtra(Air.CondBr{
         .then_body_len = @intCast(then_arm.len),
-        .else_body_len = 0,
+        .else_body_len = @intCast(else_arm.len),
         .branch_hints = .{},
     });
-    try sema.air_extra.ensureUnusedCapacity(gpa, then_arm.len);
+    try sema.air_extra.ensureUnusedCapacity(gpa, then_arm.len + else_arm.len);
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(&then_arm));
+    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(&else_arm));
     const cond = try lw.appendInstIndex(.{ .tag = .cond_br, .data = .{ .pl_op = .{
         .operand = cmp.toRef(), .payload = cond_pay,
     } } });
     try z_main.append(gpa, cond);
-    // 统一尾 DONE（fallthrough 即 done；void R）＋提交＋登记。
-    const z_done_lbl = try lw.appendZLabel(2);
+    // 统一双尾（leaf 同构）：DONE 完成唯一返回点，EXIT 挂起唯一返回点。
+    const z_done_lbl = try lw.appendZLabel(z_done_id);
     const z_dret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = done_ref } });
-    try z_main.appendSlice(gpa, &.{ z_done_lbl, z_dret });
+    const z_exit_lbl = try lw.appendZLabel(z_exit_id);
+    try z_main.appendSlice(gpa, &.{ z_done_lbl, z_dret, z_exit_lbl, z_yret });
     try lw.setMainBody(z_main.items);
     {
         zcu.comp.mutex.lock();
