@@ -2678,6 +2678,7 @@ const RefWalker = struct {
             .save_err_return_trace_index, .alloc, .ret_ptr, .err_return_trace, .c_va_start,
             .arg, .dbg_stmt, .repeat, .inferred_alloc, .inferred_alloc_comptime,
             .runtime_nav_ptr,
+            .z_label,
             => return .{ .ok = true, .found = false },
             // br：只换 operand（block_inst 系 index）。switch_dispatch 另走 SKIP。
             .br => return w.slot(&datas[@intFromEnum(idx)].br.operand, ctx),
