@@ -586,11 +586,13 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     const z_y0 = survey.yields.items[0];
     // R id：0=首入口；本挂起点 R=1（单挂起恒 1；多挂起点逐个取号，下步）。
     // EXIT id：统一挂起出口（master lyield 同构；挂起 indirectbr 跳此返回 yielded）。
+    // DONE id：统一完成出口（master ldone 同构；ret 先跳此再 ret.done，真终结）。
     const z_rid: u32 = 1;
     const z_exit_id: u32 = 2;
+    const z_done_id: u32 = 3;
     var ids: std.ArrayListUnmanaged(u32) = .empty;
     defer ids.deinit(gpa);
-    try ids.appendSlice(gpa, &.{ 0, z_rid, z_exit_id });
+    try ids.appendSlice(gpa, &.{ 0, z_rid, z_exit_id, z_done_id });
     // spill 物料（plant 版：store 紧跟 def，load 前插 R 标定后；key=(def,rid))。
     // L2c-yield（z_yield 值跨挂起）：本形 resume 值恒 void（窄门已证非 void 即跳），
     // 物化走 void_users 改写，无 resume_mat。
@@ -726,7 +728,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 }
             },
             .ret, .ret_safe => {
-                // 完成序列：result store（非 void R）＋ret.done（ret 恒终结）。
+                // 完成序列：result store（非 void R）＋间接跳完成（ret 只留主 body 尾单条；
+                // master analyzeRet 同构：ret 前先 indirect_jump 到 ldone，再落标定 ret）。
                 if (result_ptr_ref) |rp| {
                     const ret_val_ref = sema.air_instructions.items(.data)[@intFromEnum(inst)].un_op;
                     const res_store = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
@@ -734,8 +737,11 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                     } } });
                     try z_main.append(gpa, res_store);
                 }
-                const done_ret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = done_ref } });
-                try z_main.append(gpa, done_ret);
+                // done 取址＋indirectbr 在此落主 body（定义点先于使用点；ldone 标定见尾）。
+                const z_done_addr = try lw.appendZBlockAddr(z_done_id, usize_ref);
+                try z_main.append(gpa, z_done_addr);
+                const z_done_jump = try lw.appendZIndirectBr(z_done_addr.toRef(), ids.items);
+                try z_main.append(gpa, z_done_jump);
             },
             else => {
                 try z_main.append(gpa, inst);
@@ -744,11 +750,13 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             },
         }
     }
-    // 统一出口 tail：[z_label(EXIT), ret.yielded]（主 body 尾；挂起 indirectbr 目标）。
-    // 统一出口 tail 物料：z_label(EXIT)＋ret.yielded（主 body 尾，挂起唯一返回点）。
+    // 统一出口 tail（主 body 尾；真终结）：[z_label(EXIT), ret.yielded] 挂起唯一返回点；
+    // [z_label(DONE), ret.done] 完成唯一返回点（master ldone/lyield 双尾同构）。
     const z_exit_lbl = try lw.appendZLabel(z_exit_id);
     const z_yret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = yielded_ref } });
-    try z_main.appendSlice(gpa, &.{ z_exit_lbl, z_yret });
+    const z_done_lbl = try lw.appendZLabel(z_done_id);
+    const z_dret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = done_ref } });
+    try z_main.appendSlice(gpa, &.{ z_exit_lbl, z_yret, z_done_lbl, z_dret });
     try lw.setMainBody(z_main.items);
     // walker 改写（全部 append 已结束，切片稳定）：void 边→void_value；
     // spill 边→R-head load；param 改写窄门前已做（arg→load）。
