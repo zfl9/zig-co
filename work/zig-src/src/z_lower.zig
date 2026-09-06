@@ -2166,6 +2166,7 @@ fn zMaxUnionTy(cur: ?Type, cand: Type, zcu: *const Zcu) Type {
 
 /// plant-comp 纯数据指令谓词（1b-2a：无副作用＋无控制＋非调用；store/调用/控制流全否，1b-4/5 扩展）。
 /// 前/后段 placement 语义不同（前段首入一次，后段每次完成重算——纯故幂等），谓词共用。
+/// 纯装饰 dbg_stmt/empty 恒含（Sema 逐语句发射，直线段与臂内皆有；isSegTop 同集）。
 fn compPureData(tag: Air.Inst.Tag) bool {
     return switch (tag) {
         .load,
@@ -2180,6 +2181,8 @@ fn compPureData(tag: Air.Inst.Tag) bool {
         .cmp_gte_optimized, .cmp_gt_optimized, .cmp_neq_optimized,
         .bool_and, .bool_or, .bit_and, .bit_or, .xor, .not,
         .neg, .neg_optimized, .trunc, .intcast, .intcast_safe, .bitcast,
+        // 纯装饰（无值语义；plant 重跑恒等，liveness 零影响）：
+        .dbg_stmt, .dbg_empty_stmt,
         => true,
         else => false,
     };
@@ -2379,14 +2382,32 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     var survey5 = CfgSurvey{};
     defer survey5.deinit(gpa);
     try survey5.run(sema, func_index, main_body);
-    // 顶层 cond 容器唯一（阻断判据：双 cond／cond＋顶层站点→他形；诊断落 survey 后
-    // 恒跑——5a-gate 行必现；r_ty 三级查在门首，miss 静默 false 连门都摸不到。
-    // 本次取证即此案：5a-gate 行缺席）。
+    // 顶层 cond 容器唯一（阻断判据：双 cond／cond＋顶层站点→他形）。
+    // 透视：Sema 常把 if 包成 block{cond_br{...}}（comp-if-yield-min.comp 实证：
+    // %6=block{cond_br{then:[dbg,z_call,br],else:[dbg,z_call,br]}}），cond 非顶层
+    // 直系而是 block 直系子体。门经单层 block 透视找唯一 cond：纯透视（顶层直系
+    // cond＋单 block 包 cond 二选一；双 cond／双 block／block 内多语句→他形）。
+    // 发射仍 cond 原位 splice（容器不动，值走 frame）。
     var cond_owner: ?Air.Inst.Index = null;
+    var cond_wrap: ?Air.Inst.Index = null; // block 透视时的外层 block（直系形时 null）
     for (main_body) |inst| {
-        if (tags[@intFromEnum(inst)] != .cond_br) continue;
+        const tg = tags[@intFromEnum(inst)];
+        if (tg == .cond_br) {
+            if (cond_owner != null) return false;
+            cond_owner = inst;
+            continue;
+        }
+        if (tg != .block) continue;
+        // 单层透视：block 体须恰一条 cond_br（他形→false，零变异）。
+        const bpay = datas[@intFromEnum(inst)].ty_pl.payload;
+        const btmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+        const bex = btmp.extraData(Air.Block, bpay);
+        if (bex.data.body_len != 1) return false;
+        const bbody: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[bex.end..][0..bex.data.body_len]);
+        if (tags[@intFromEnum(bbody[0])] != .cond_br) return false;
         if (cond_owner != null) return false;
-        cond_owner = inst;
+        cond_owner = bbody[0];
+        cond_wrap = inst;
     }
     if (cond_owner) |co| {
         // 顶层站点与 cond 互斥（混合形→1b-5c，他形）。
@@ -2462,6 +2483,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 return false;
             };
             // 臂内除 marker／终结 br 外须纯段（他形→1b-5b/c；br 终结器除外）。
+            // dbg_stmt 系恒纯装饰（Sema 逐语句发射，臂内必有；compPureData 已含，见下）。
             for (arm, 0..) |ai, k| {
                 if (k == pos) continue;
                 const at = tags[@intFromEnum(ai)];
