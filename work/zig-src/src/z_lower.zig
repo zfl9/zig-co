@@ -619,7 +619,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         } } });
         try z_load_of.put(gpa, d, .{ .fp = lfp, .ld = lld });
     }
-    // entry 物料：pc load/intcast/add（entry 区内，紧跟 z_label(0) 标定后）。
+    // entry 物料：pc load/intcast/add（entry 区内，主 body 头部 linear 段；
+    // 首入 fall-through 执行，dispatch 后 indirectbr 跳走——后段只经 dispatch 进入）。
     const z_pc_idx = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
         .ty = u32_ref, .operand = pc_ptr_idx.toRef(),
     } } });
@@ -633,9 +634,10 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // base 取址（entry dispatch 加数；标定由首条 z_label(0) 落定，见装配）。
     const z_base_addr = try lw.appendZBlockAddr(0, usize_ref);
     // 主序列装配：prologue 件＋entry 区＋orig 原位展开。
-    // R 取址先合成（挂起序列 sub 需其 ref；标定 z_label(R) 在挂起序列后落定——
+    // R 取址先合成（挂起序列 sub 需其 ref；标定 z_label(R)在挂起序列后落定——
     // 取址/标定分离正在于此：前向引用合法，BB 懒建）。
     const z_raddr = try lw.appendZBlockAddr(z_rid, usize_ref);
+    // 首入口标定 z_label(0) 在装配区落定（entry dispatch 之前，见下）。
     // 挂起序列物料：sub(R-base)/trunc/store/ret.yielded/pc重载/indirectbr。
     // pc 重载（yield 尾 dispatch）：挂起后统一经 dispatch 进 R（master exit-label 同构；
     // 本形 exit≡R，单挂起无需统一出口块，直跳 R；多 R 时 exit 再统一，下步）。
@@ -676,9 +678,13 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     if (result_ptr_ref != null) try z_main.appendSlice(gpa, &result_ptr_insts);
     // entry 区：[z_label(0) 标定, pc load, intcast, add, indirectbr]（首入口＋dispatch）。
     // base 取址恒为首标定地址（pc=0 时 target=base+0=首标定；自举一致）。
+    // 主 body 头部 linear：透传/标定/dispatch 之后，首段体自然 fall-through（首入）
+    // 或经 dispatch 回跳（resume）——Liveness linear 语义成立，无需 block 包裹。
     const z_entry_lbl = try lw.appendZLabel(0);
     _ = z_base_addr;
     try z_main.appendSlice(gpa, &.{ z_entry_lbl, z_pc_idx, z_pc_wide_idx, z_target_idx, z_disp_idx });
+    // 首入口标定 z_label(0) 落在 entry dispatch 之前（首入 fall-through 进入；
+    // dispatch 跳走后，首段体只经 dispatch(pc=0) 回到本标定——标定即首段入口）。
     // orig 原位展开。
     const z_yinst = z_y0.inst;
     for (orig_body.items) |inst| {
