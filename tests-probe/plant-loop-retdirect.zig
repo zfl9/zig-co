@@ -1,0 +1,27 @@
+// plant loop体直ret形：ret无条件直落loop_body（ret-splice loop读写路径覆盖）。
+// 期望：PASS，RUN=0（resume→done(7)）。
+const std = @import("std");
+pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
+
+z_fn leaf() u32 {
+    while (true) {
+        _ = @yield();
+        return 7;
+    }
+}
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const t = try @spawn(alloc, leaf, .{});
+    switch (t.state) {
+        .yielded => {},
+        else => return error.NotYielded,
+    }
+    @resume(t, 0);
+    switch (t.state) {
+        .done => |rv| {
+            if (rv != 7) return error.BadVal;
+        },
+        else => return error.NotDone,
+    }
+}
