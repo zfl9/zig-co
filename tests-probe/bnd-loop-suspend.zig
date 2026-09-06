@@ -17,14 +17,21 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const t = try @spawn(alloc, leaf, .{3});
-    var k: u32 = 0;
-    while (k < 3) : (k += 1) {
-        switch (t.state) {
-            .yielded => {},
-            else => return error.NotYielded,
-        }
-        @resume(t, .{});
+    switch (t.state) {
+        .yielded => {},
+        else => return error.NotYielded1,
     }
+    @resume(t, .{});
+    switch (t.state) {
+        .yielded => {},
+        else => return error.NotYielded2,
+    }
+    @resume(t, .{});
+    switch (t.state) {
+        .yielded => {},
+        else => return error.NotYielded3,
+    }
+    @resume(t, .{});
     switch (t.state) {
         .done => |rv| {
             if (rv != 6) return error.BadVal;
