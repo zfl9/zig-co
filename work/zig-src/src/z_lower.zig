@@ -458,7 +458,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // 改写残留致 LivenessInvalid 后拒）。垂直切片序：先 spill-free 直线单挂起。
     if (survey.yields.items.len != 1) return zTodo(null, "plant-multi-nyi");
     if (survey.yields.items[0].body != 0) return zTodo(null, "plant-nested-nyi");
-    if (spill_edges.items.len != 0) return zTodo(null, "plant-spill-nyi");
+    // spill 门已开（直线单挂起 spill 发射随行：store 紧跟 def＋R-head loads＋walker；
+    // 先看矩阵，红即停）。
     // resume 语义（已澄清，无门）：每次重入（首调/resume）都从函数头执行，
     // prologue（casted/pc_ptr/base/param-loads/result）恒重算＋dispatch 再跳 R——
     // 故 prologue 值全路径有效（param 跨挂起用、非 void R 的 result store 皆合法；
