@@ -2567,9 +2567,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         }
     }
     // F12 owned 拷贝（主 top 体；站点 args/ptypes 已逐站点 owned，见门段）。
-    // 5a 诊断（survey 后恒跑；门内静默 false 定位用，生产零影响）：
-    // sites/segs 皆空＋cond==null 即混合形（臂站点＋尾直线站点）先天拒——
-    // arm 收集在 cond 分支内，尾站点直收集，两者互斥门永假（见下）。
+    // 5a 诊断（survey 后恒跑；门内静默 false 定位用，生产零影响）。
     log.debug("comp {} 5a-survey: sites={} segs={} cond={}", .{ func_index, sites.items.len, segs.items.len, cond_owner != null });
     var oc_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer oc_body.deinit(gpa);
