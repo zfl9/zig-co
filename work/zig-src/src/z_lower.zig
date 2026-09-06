@@ -2838,6 +2838,10 @@ const RefWalker = struct {
             .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline, .wasm_memory_grow,
             .z_indirectbr,
             => return w.slot(&datas[@intFromEnum(idx)].pl_op.operand, ctx),
+            // pl_op＋switch extra：只换 operand（被测值真引用）；extra 全跳过——
+            // hints 系 u32 包、items/ranges 系 comptime 常量（toIndex 恒 null，换无妨但无谓）、
+            // bodies 系 index 表（flat 扫描逐条覆盖）。误换 match 表＝静默错码，故显式跳过。
+            .switch_br, .loop_switch_br => return w.slot(&datas[@intFromEnum(idx)].pl_op.operand, ctx),
             // pl_op＋Bin extra：operand＋lhs/rhs。
             .select, .mul_add => {
                 const r1 = w.slot(&datas[@intFromEnum(idx)].pl_op.operand, ctx);
