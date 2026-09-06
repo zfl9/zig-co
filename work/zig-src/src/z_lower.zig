@@ -2483,11 +2483,12 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         .lhs = pc_ptr_idx.toRef(), .rhs = z_off32.toRef(),
     } } });
     const z_yret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = yielded_ref } });
-    // exit 取址＋jump（挂起统一尾；leaf lyield 同构；then 臂内终结）。
+    // exit 取址＋jump（挂起统一尾；leaf lyield 同构；取址与 jump 同入 then 臂）。
     const z_exit_addr = try lw.appendZBlockAddr(z_exit_id, usize_ref);
     const z_exit = try lw.appendZIndirectBr(z_exit_addr.toRef(), ids.items);
-    const then_arm = [_]Air.Inst.Index{ z_raddr, z_off, z_off32, z_st, z_exit };
-    // else 臂显式跳 DONE（空臂后端 genBody crash——空 body 非法；双臂终结 leaf splice 同构）。
+    const then_arm = [_]Air.Inst.Index{ z_raddr, z_off, z_off32, z_st, z_exit_addr, z_exit };
+    // else 臂显式跳 DONE（空臂后端 genBody crash——空 body 非法；双臂终结 leaf splice 同构；
+    // 取址同入臂内，与 then 对称）。
     const z_done_addr0 = try lw.appendZBlockAddr(z_done_id, usize_ref);
     const z_done_jump0 = try lw.appendZIndirectBr(z_done_addr0.toRef(), ids.items);
     const else_arm = [_]Air.Inst.Index{z_done_jump0};
