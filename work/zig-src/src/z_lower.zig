@@ -234,6 +234,8 @@ fn leafNarrowGate(pt: Zcu.PerThread, sema: *Sema, survey: *const CfgSurvey, orig
 const SpillEdge = struct { def: Air.Inst.Index, user: Air.Inst.Index, uchunk: u32 };
 /// plant 物料对（槽指针＋值；store/load 各一）。
 const ZPlantMat = struct { fp: Air.Inst.Index, ld: Air.Inst.Index };
+/// plant 用点键（(user,def)→现载 load；merge／R-head 各一表，同 def 跨段多边各自精确）。
+const ZUseKey = struct { user: Air.Inst.Index, def: Air.Inst.Index };
 /// plant yield 值物化输入（R-head 内 Task.state.resuming payload→frame 槽现载；
 /// void 挂起传 null——R-head 无额外动作，行为与旧 void 路径逐字一致）。
 /// def＝本 R 对应的 z_yield；task＝隐藏 task_arg；
@@ -271,6 +273,7 @@ fn plantEmitRHead(
     out: *std.ArrayListUnmanaged(Air.Inst.Index),
     ymat: ?ZYieldMat,
     yield_defs: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
+    z_r_ld: *std.AutoHashMapUnmanaged(ZUseKey, Air.Inst.Index),
 ) Zcu.SemaError!bool {
     const gpa = pt.zcu.gpa;
     const zcu = pt.zcu;
@@ -334,6 +337,7 @@ fn plantEmitRHead(
         } } });
         try out.appendSlice(gpa, &.{ rfp, rld });
         try z_load_of.put(gpa, e.def, .{ .fp = rfp, .ld = rld });
+        try z_r_ld.put(gpa, .{ .user = e.user, .def = e.def }, rld);
     }
     return true;
 }
@@ -965,11 +969,14 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     var z_load_of: std.AutoHashMapUnmanaged(Air.Inst.Index, ZPlantMat) = .empty;
     defer z_load_of.deinit(gpa);
     // merge 置放键（(user,def)→用点前现载 load；同一 user 多 def 各一键，各一 triple）。
-    const ZMergeKey = struct { user: Air.Inst.Index, def: Air.Inst.Index };
-    var z_merge_ld: std.AutoHashMapUnmanaged(ZMergeKey, Air.Inst.Index) = .empty;
+    var z_merge_ld: std.AutoHashMapUnmanaged(ZUseKey, Air.Inst.Index) = .empty;
     defer z_merge_ld.deinit(gpa);
+    // R-head 置放键（(user,def)→本 R 现载 load；同 def 跨段多边各自精确，
+    // z_load_of 按 def 末写覆盖会致前段用点误链后段 load（use-before-def），见 yieldval-multi 案）。
+    var z_r_ld: std.AutoHashMapUnmanaged(ZUseKey, Air.Inst.Index) = .empty;
+    defer z_r_ld.deinit(gpa);
     for (spill_defs.items) |d| {
-        if (yield_defs.contains(d)) continue; // void-yield 本形无此项；防御
+        if (yield_defs.contains(d)) continue; // yield 边 def 时无值，store 预物化跳过（R-head 现载）。
         const T = spill_ty_of.get(d).?;
         const field = spill_slot_of.get(d).?;
         const t_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(T)).toIntern());
@@ -1085,7 +1092,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             try znew_arm.appendSlice(gpa, &.{ z_exit_addr, z_raddr, z_off, z_off32, z_st, z_exit, z_rmark });
             // R-head loads 共用发射（R 区用点；merge 集用户跳过，走用点前现载）。
             const zymat: ?ZYieldMat = zYieldMatOf(&yield_defs, task_ty_opt, zny.inst, task_arg.toRef());
-            if (!try plantEmitRHead(pt, sema, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc, &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_of, &z_merge_userset, zrid, &znew_arm, zymat, &yield_defs)) return false;
+            if (!try plantEmitRHead(pt, sema, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc, &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_of, &z_merge_userset, zrid, &znew_arm, zymat, &yield_defs, &z_r_ld)) return false;
             for (ztgt.items[zypos + 1 ..]) |zainst| {
                 try znew_arm.append(gpa, zainst);
             }
@@ -1113,7 +1120,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             }
             try znew_arm.appendSlice(gpa, &.{ z_exit_addr, z_raddr, z_off, z_off32, z_st, z_exit, z_rmark });
             const zymat: ?ZYieldMat = zYieldMatOf(&yield_defs, task_ty_opt, zny.inst, task_arg.toRef());
-            if (!try plantEmitRHead(pt, sema, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc, &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_of, &z_merge_userset, zrid, &znew_arm, zymat, &yield_defs)) return false;
+            if (!try plantEmitRHead(pt, sema, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc, &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_of, &z_merge_userset, zrid, &znew_arm, zymat, &yield_defs, &z_r_ld)) return false;
             for (zold_body.items[zypos + 1 ..]) |zainst| {
                 try znew_arm.append(gpa, zainst);
             }
@@ -1292,7 +1299,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 try z_main.append(gpa, z_rmark);
                 // R-head loads 共用发射（见 plantEmitRHead；直线形 merge 集恒空）。
                 const zymat: ?ZYieldMat = zYieldMatOf(&yield_defs, task_ty_opt, inst, task_arg.toRef());
-                if (!try plantEmitRHead(pt, sema, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc, &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_of, &z_merge_userset, zrid, &z_main, zymat, &yield_defs)) return false;
+                if (!try plantEmitRHead(pt, sema, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc, &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_of, &z_merge_userset, zrid, &z_main, zymat, &yield_defs, &z_r_ld)) return false;
             },
             .ret, .ret_safe => {
                 // 完成序列：result store（非 void R）＋间接跳完成（ret 只留主 body 尾单条；
@@ -1362,9 +1369,13 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 if (!r.ok) return false;
                 continue;
             }
-            const m = z_load_of.get(e.def) orelse return false;
-            const r = try walker2.visit(e.user, .{ .replace = .{ .old = e.def, .new = m.ld.toRef() } });
-            if (!r.ok) return false;
+            // R-head 键次之（同 def 跨段多边各自精确；z_load_of 末写覆盖不可用，见上）。
+            if (z_r_ld.get(.{ .user = e.user, .def = e.def })) |zrld| {
+                const r = try walker2.visit(e.user, .{ .replace = .{ .old = e.def, .new = zrld.toRef() } });
+                if (!r.ok) return false;
+                continue;
+            }
+            return false; // R 区边必经 R-head 现载；到此即漏装配，干净拒（理论不可达）。
         }
         // plant var 帧化：alloc 用户全换 entry 派生槽指针（alloc 指令已不在任何 body）。
         for (alloc_defs.items) |ad| {
