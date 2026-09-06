@@ -2378,6 +2378,17 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 // 交臂收集器处理；此处跳过（门后 survey 交验，零变异）。
                 const tg = tags[@intFromEnum(inst)];
                 if (tg == .cond_br) continue;
+                // 单 cond 包裹 block 透视跳过（与下 cond_owner 透视同谓词：体恰一条 cond_br；
+                // 他形 block（多语句/非 cond）仍下行拒。零变异：只跳过，不收集。）
+                if (tg == .block) {
+                    const wpay = datas[@intFromEnum(inst)].ty_pl.payload;
+                    const wtmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+                    const wex = wtmp.extraData(Air.Block, wpay);
+                    if (wex.data.body_len == 1) {
+                        const wbody: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[wex.end..][0..wex.data.body_len]);
+                        if (tags[@intFromEnum(wbody[0])] == .cond_br) continue;
+                    }
+                }
                 if (!compPureData(tg) and tg != .store and tg != .store_safe) return false;
                 if (sites.items.len == 0) try pre_code.append(gpa, inst) else try segs.items[segs.items.len - 1].append(gpa, inst);
             },
