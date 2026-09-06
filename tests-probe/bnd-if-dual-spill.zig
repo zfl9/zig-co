@@ -1,0 +1,50 @@
+// 边界 2b+：then/else 双臂各挂起一次＋跨挂起值 spill。
+// 状态（split 冻结，A 来收）：REJECT（multi-suspend 门）。
+// 目标（A）：PASS，RUN=0（v=5：x=6,g=6→yield→g=106，ret=112；v=0：x=1,g=2→yield→g=202，ret=203）。
+const std = @import("std");
+pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
+var g: u32 = 0;
+
+z_fn leaf(v: u32) u32 {
+    const x = v + 1;
+    if (v > 0) {
+        g += x;
+        _ = @yield();
+        g += 100;
+    } else {
+        g += x * 2;
+        _ = @yield();
+        g += 200;
+    }
+    return x + g;
+}
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    g = 0;
+    const t1 = try @spawn(alloc, leaf, .{5});
+    switch (t1.state) {
+        .yielded => {},
+        else => return error.NotYielded1,
+    }
+    @resume(t1, .{});
+    switch (t1.state) {
+        .done => |rv| {
+            if (rv != 112) return error.BadTrue;
+        },
+        else => return error.NotDone1,
+    }
+    g = 0;
+    const t2 = try @spawn(alloc, leaf, .{0});
+    switch (t2.state) {
+        .yielded => {},
+        else => return error.NotYielded2,
+    }
+    @resume(t2, .{});
+    switch (t2.state) {
+        .done => |rv| {
+            if (rv != 203) return error.BadFalse;
+        },
+        else => return error.NotDone2,
+    }
+}
