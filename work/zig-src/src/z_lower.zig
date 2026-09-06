@@ -2389,8 +2389,10 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         // 顶层站点与 cond 互斥（混合形→1b-5c，他形）。
         if (sites.items.len != 0) return false;
         // 臂快照（survey 期零 append，借用稳定；只读 then/else 两臂）。
-        const tmp5: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
-        const cx5 = tmp5.extraData(Air.CondBr, datas[@intFromEnum(co)].pl_op.payload);
+        const cx5 = blk: {
+            const tmp5: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+            break :blk tmp5.extraData(Air.CondBr, datas[@intFromEnum(co)].pl_op.payload);
+        };
         const then5: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx5.end..][0..cx5.data.then_body_len]);
         const else5: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx5.end + cx5.data.then_body_len ..][0..cx5.data.else_body_len]);
         // 双臂须显式终结（终结器闭合：br／ret 系；fall-off 臂→他形）。
@@ -3001,8 +3003,10 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     if (arm_sites.items.len > 0) {
         const z_yret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = yielded_ref } });
         const co = arm_sites.items[0].owner;
-        const tmp5e: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
-        const cx5e = tmp5e.extraData(Air.CondBr, datas[@intFromEnum(co)].pl_op.payload);
+        const cx5e = blk: {
+            const tmp5e: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+            break :blk tmp5e.extraData(Air.CondBr, datas[@intFromEnum(co)].pl_op.payload);
+        };
         const then5e: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx5e.end..][0..cx5e.data.then_body_len]);
         const else5e: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx5e.end + cx5e.data.then_body_len ..][0..cx5e.data.else_body_len]);
         var new_arms: [2]std.ArrayListUnmanaged(Air.Inst.Index) = .{ .empty, .empty };
@@ -3119,7 +3123,10 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             try nb.append(gpa, src_arm[src_arm.len - 1]);
         }
         // cond 回写（双臂全量换新；operand/hints 原样）。
-        const cxrw = tmp5e.extraData(Air.CondBr, datas[@intFromEnum(co)].pl_op.payload);
+        const cxrw = blk: {
+            const tmp5r: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+            break :blk tmp5r.extraData(Air.CondBr, sema.air_instructions.items(.data)[@intFromEnum(co)].pl_op.payload);
+        };
         const new_pay = try sema.addExtra(Air.CondBr{
             .then_body_len = @intCast(new_arms[0].items.len),
             .else_body_len = @intCast(new_arms[1].items.len),
