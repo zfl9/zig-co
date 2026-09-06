@@ -2187,7 +2187,7 @@ fn compPureData(tag: Air.Inst.Tag) bool {
 
 /// plant-comp 1b-1/2a/3：直线多 z_call（void 子）重驱发射（旧机发射形替换）。
 /// 1b-1：void R 单站点；1b-2a：＋非 void R（result 尾 store）＋站点前后纯数据段；
-/// 1b-2b：＋非 void 子值流（zres 槽＋done 后 load＋marker remap；跨段 marker 用点→1b-4）。
+/// 1b-4a：＋段源实参 load-back（setup 存子帧 param＋R 回读；child 槽即 spill，无新槽）。
 /// 形状门（零变异；他形→false 由旧机接管，矩阵零风险）：顶层 N≥1 z_call＋尾单 ret＋
 /// 其余仅 arg/save/dbg/纯段/store；子 void；marker 无非 dbg 用点；无 alloc（1b-4）；
 /// 无控制流容器（1b-5）；walker 全 ok 预验（改写段 fail-fast，见下）。
@@ -2377,14 +2377,28 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     var oc_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer oc_body.deinit(gpa);
     try oc_body.appendSlice(gpa, main_body);
-    // 站点实参支配门（逐站点；重驱 R 直用实参须 prologue 支配——.arg（→load）或常量；
-    // pre/inter 值首入一次不支配 R→1b-4。他形→false，零变异。）
-    for (sites.items) |st| {
+    // 站点实参源门（prologue .arg/常量直用；段值须早段（pre/本站前段）→4a load-back；
+    // 晚段/marker 他处→1b-4b/c。他形→false，零变异。）
+    for (sites.items, 0..) |st, sk| {
         for (st.args.items) |su| {
-            if (su.toIndexAllowNone()) |oi| {
-                if (tags[@intFromEnum(oi)] == .arg) continue;
-                return false;
+            const oi = su.toIndexAllowNone() orelse continue;
+            if (tags[@intFromEnum(oi)] == .arg) continue;
+            var early = false;
+            for (pre_code.items) |m| if (m == oi) {
+                early = true;
+                break;
+            };
+            if (!early) {
+                var j: usize = 0;
+                while (j < sk) : (j += 1) {
+                    for (segs.items[j].items) |m| if (m == oi) {
+                        early = true;
+                        break;
+                    };
+                    if (early) break;
+                }
             }
+            if (!early) return false;
         }
     }
     // 分段支配门（LLVM 真支配：resume 可跳过 pre 及任一段头；段值仅本段＋dbg 用，
@@ -2756,6 +2770,25 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             .ty = anyopaque_ptr_ref, .operand = ctp_rk.toRef(),
         } } });
         try head.append(gpa, cany);
+        // 4a：段源实参 load-back（R 直入跳过定义段；值＝setup 存入子帧 param 者，帧持久；
+        // prologue/常量直用，支配全函数。门段已保段源早段。）
+        var r_args: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
+        defer r_args.deinit(gpa);
+        try r_args.appendSlice(gpa, st.args.items);
+        for (r_args.items, 0..) |*ar, j| {
+            const oi = ar.*.toIndexAllowNone() orelse continue;
+            if (tags[@intFromEnum(oi)] == .arg) continue;
+            const pj = Type.fromInterned(st.ptypes.items[j]);
+            const fp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                .ty = Air.internedToRef((try pt.singleMutPtrType(pj)).toIntern()),
+                .payload = try sema.addExtra(Air.StructField{ .struct_operand = ctp_rk.toRef(), .field_index = @intCast(1 + j) }),
+            } } });
+            const ld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
+                .ty = Air.internedToRef(pj.toIntern()), .operand = fp.toRef(),
+            } } });
+            try head.appendSlice(gpa, &.{ fp, ld });
+            ar.* = ld.toRef();
+        }
         // 非 void 子：zres 结果指针（R 内重派生，casted 根；*MaxZres→*anyopaque→wrap，spawn 同款）。
         const site_res: Air.Inst.Ref = blk: {
             if (st.child_r_ty.toIntern() == .void_type) break :blk null_opt;
@@ -2773,7 +2806,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             try head.appendSlice(gpa, &.{ zrp, zany, zwo });
             break :blk zwo.toRef();
         };
-        const call = try compChildCall(pt, sema, &lw, st.callee_ref, st.args.items, t_arg.toRef(), cany.toRef(), site_res);
+        const call = try compChildCall(pt, sema, &lw, st.callee_ref, r_args.items, t_arg.toRef(), cany.toRef(), site_res);
         try head.append(gpa, call);
         const cmp = try lw.appendInstIndex(.{ .tag = .cmp_eq, .data = .{ .bin_op = .{
             .lhs = call.toRef(), .rhs = yielded_ref,
