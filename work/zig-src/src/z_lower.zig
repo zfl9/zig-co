@@ -2378,6 +2378,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     var survey5 = CfgSurvey{};
     defer survey5.deinit(gpa);
     try survey5.run(sema, func_index, main_body);
+    log.debug("comp {} 5a-gate: sites={} main_len={}", .{ func_index, sites.items.len, main_body.len });
     // 顶层 cond 容器唯一（阻断判据：双 cond／cond＋顶层站点→他形）。
     var cond_owner: ?Air.Inst.Index = null;
     for (main_body) |inst| {
