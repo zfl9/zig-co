@@ -2491,7 +2491,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     // 取址同入臂内，与 then 对称）。
     const z_done_addr0 = try lw.appendZBlockAddr(z_done_id, usize_ref);
     const z_done_jump0 = try lw.appendZIndirectBr(z_done_addr0.toRef(), ids.items);
-    const else_arm = [_]Air.Inst.Index{z_done_jump0};
+    const else_arm = [_]Air.Inst.Index{ z_done_addr0, z_done_jump0 };
     const cond_pay = try sema.addExtra(Air.CondBr{
         .then_body_len = @intCast(then_arm.len),
         .else_body_len = @intCast(else_arm.len),
