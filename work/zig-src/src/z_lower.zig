@@ -680,7 +680,10 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 if (zT.toIntern() == .noreturn_type) return zTodo(null, "plant-nested-noret-nyi");
                 switch (zT.zigTypeTag(zcu)) {
                     .int, .float, .comptime_int, .comptime_float, .bool, .@"enum", .error_set => {},
-                    else => return zTodo(null, "plant-nested-scalar-nyi"),
+                    else => {
+                    log.debug("leaf {} nested scalar-nyi: def=%{} tag={s} ty={} user=%{} tag={s}", .{ func_index, @intFromEnum(def), @tagName(zsyn_tags[@intFromEnum(def)]), zT.fmt(&pt.zcu), @intFromEnum(zuser), @tagName(zsyn_tags[@intFromEnum(zuser)]) });
+                    return zTodo(null, "plant-nested-scalar-nyi");
+                },
                 }
                 // 去重：同 (def,user) 首点认领（merge 用点多径同一 triple；R 区用点
                 // 天然单归属，他点分类必为首项序跳过）。
