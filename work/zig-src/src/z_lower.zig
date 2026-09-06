@@ -2379,17 +2379,20 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     var oc_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer oc_body.deinit(gpa);
     try oc_body.appendSlice(gpa, main_body);
-    // 站点实参源门（prologue .arg/常量直用；段值须早段（pre/本站前段）→4a load-back；
+    // 站点实参源门（prologue .arg/常量直用；段值须早段→4a load-back；
+    // setup_k 到达路径＝首入＋resume-R_<k 完成：pre 仅首入故只供站点 1，segs[j] 供 j<sk 站；
     // 晚段/marker 他处→1b-4b/c。他形→false，零变异。）
     for (sites.items, 0..) |st, sk| {
         for (st.args.items) |su| {
             const oi = su.toIndexAllowNone() orelse continue;
             if (tags[@intFromEnum(oi)] == .arg) continue;
             var early = false;
-            for (pre_code.items) |m| if (m == oi) {
-                early = true;
-                break;
-            };
+            if (sk == 0) {
+                for (pre_code.items) |m| if (m == oi) {
+                    early = true;
+                    break;
+                };
+            }
             if (!early) {
                 var j: usize = 0;
                 while (j < sk) : (j += 1) {
@@ -2428,11 +2431,13 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                             return false;
                         },
                         else => {
-                            // 4a：段值作后站实参（inner call 用点，站号须大于源段）容；余下须本段。
+                            // 4a：段值作后站实参（pre 源仅站点 1，segs[j] 源须站号>j）容；余下须本段。
                             if (tags[@intFromEnum(user)] == .call) {
-                                const srcpos: i32 = if (li == n_seg) -1 else @intCast(li);
                                 for (sites.items, 0..) |stu, sj| {
-                                    if (stu.inner == user and @as(i32, @intCast(sj)) > srcpos) break;
+                                    if (stu.inner != user) continue;
+                                    // li==n_seg 即 pre 哨兵（早于一切站）；余 li 即 segs[li]。
+                                    const ok = if (li == n_seg) sj == 0 else sj > li;
+                                    if (ok) break;
                                 } else return false;
                                 continue;
                             }
