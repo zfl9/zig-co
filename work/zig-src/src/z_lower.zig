@@ -2745,7 +2745,7 @@ const CfgSurvey = struct {
             }
             if (!seen) s.mark(.audit);
         }
-        log.debug("cfg survey: func={} bodies={} yields={} in_loop={} complete={} why={s}", .{ func_index, s.bodies.items.len, s.yields.items.len, s.suspendInLoop(), s.complete, @tagName(s.why) });
+        log.debug("cfg survey: func={} bodies={} yields={} in_loopbody={} complete={} why={s}", .{ func_index, s.bodies.items.len, s.yields.items.len, s.suspendInLoopBody(), s.complete, @tagName(s.why) });
         for (s.bodies.items, 0..) |b, i| {
             log.debug("cfg body{}: owner={} slot={s} loopdepth={} len={}", .{ i, if (b.owner) |o| @intFromEnum(o) else @as(u32, std.math.maxInt(u32)), @tagName(b.slot), b.loop_depth, b.len });
         }
