@@ -2187,7 +2187,10 @@ fn compPureData(tag: Air.Inst.Tag) bool {
 
 /// plant-comp 1b-1/2a/3：直线多 z_call（void 子）重驱发射（旧机发射形替换）。
 /// 1b-1：void R 单站点；1b-2a：＋非 void R（result 尾 store）＋站点前后纯数据段；
-/// 1b-4e：＋段内普通调用（重跑语义与纯指令同；t7b 数字 24 非 23 为证）。
+/// 1b-4e（回退记录）：段内普通 `.call` 须走旧机 clone 路径——plant 脊柱在重驱 R 路径上
+/// 复跑段代码，call 结果 def 的线性 liveness 无法以单 inst 复用满足（t7b %%48/%%35
+/// dead-reuse 为证；相邻纯 add 亦可复跑但 compPureData 值由其操作数支配性保证，
+/// call def 是新鲜值故不同）。根治＝1b-4 旧机 per-chain clone 独立 def，plant 此处禁收。
 /// 形状门（零变异；他形→false 由旧机接管，矩阵零风险）：顶层 N≥1 z_call＋尾单 ret＋
 /// 其余仅 arg/save/dbg/纯段/store；子 void；marker 无非 dbg 用点；无 alloc（1b-4）；
 /// 无控制流容器（1b-5）；walker 全 ok 预验（改写段 fail-fast，见下）。
@@ -2334,10 +2337,12 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 ret_inst = inst;
             },
             else => {
-                // 分段纯指令＋分段局部 store＋段内普通调用（重跑语义同纯指令，t7b 为证；
-                // z_fn 普通调用由 Sema plaincall 拒（职责单点），此处不查；他形→1b-5。
+                // 分段纯指令＋分段局部 store（原子存之外）；段内调用/控制流/alloc 等→1b-4/5。
+                // 4e 回退：段内普通 `.call` 须由旧机 clone-remap 路径处理——plant 脊柱在重驱
+                // R 路径上复跑段代码，call 结果 def 的跨路复用违线性 liveness（t7b %%48/%%35
+                // 为证：复跑的 call def 重杀旧活值）。禁补丁式放行，根治＝1b-4 旧机 clone 独立 def。
                 const tg = tags[@intFromEnum(inst)];
-                if (!compPureData(tg) and tg != .store and tg != .store_safe and tg != .call) return false;
+                if (!compPureData(tg) and tg != .store and tg != .store_safe) return false;
                 if (sites.items.len == 0) try pre_code.append(gpa, inst) else try segs.items[segs.items.len - 1].append(gpa, inst);
             },
         }
