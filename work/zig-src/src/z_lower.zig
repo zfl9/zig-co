@@ -2205,7 +2205,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     const gpa = zcu.gpa;
     const ip = &zcu.intern_pool;
     const func = zcu.funcInfo(func_index);
-    // comp 用户返回 R（leaf 同款三级查；非 void→1b-2 他形）。
+    // comp 用户返回 R（leaf 同款三级查；Sema zRecordUserRetTy 双 key 登记，见 Sema.zig）。
+    // miss→false（零变异；诊断：门首 r_ty 行缺席即此因，见上注释）。
     const r_ty: Type = blk: {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
@@ -2378,10 +2379,9 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     var survey5 = CfgSurvey{};
     defer survey5.deinit(gpa);
     try survey5.run(sema, func_index, main_body);
-    log.debug("comp {} 5a-gate: r_ty={} sites={} main_len={}", .{ func_index, @intFromEnum(r_ty.toIntern()), sites.items.len, main_body.len });
-    // 5a-gate 诊断二段：顶层 cond 直检（预期命中；main 内 cond_br 恒顶层直系——
-    // 若 sites==0 且 cond==null，说明 cond 被 block 包裹或另有结构，门形假设失效）。
-    // 顶层 cond 容器唯一（阻断判据：双 cond／cond＋顶层站点→他形）。
+    // 顶层 cond 容器唯一（阻断判据：双 cond／cond＋顶层站点→他形；诊断落 survey 后
+    // 恒跑——5a-gate 行必现；r_ty 三级查在门首，miss 静默 false 连门都摸不到。
+    // 本次取证即此案：5a-gate 行缺席）。
     var cond_owner: ?Air.Inst.Index = null;
     for (main_body) |inst| {
         if (tags[@intFromEnum(inst)] != .cond_br) continue;
@@ -2389,7 +2389,6 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         cond_owner = inst;
     }
     if (cond_owner) |co| {
-        log.debug("comp {} 5a-gate: cond=%{} sites={}", .{ func_index, @intFromEnum(co), sites.items.len });
         // 顶层站点与 cond 互斥（混合形→1b-5c，他形）。
         if (sites.items.len != 0) return false;
         // 臂快照（survey 期零 append，借用稳定；只读 then/else 两臂）。
