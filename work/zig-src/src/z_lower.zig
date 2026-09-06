@@ -228,7 +228,7 @@ fn leafNarrowGate(pt: Zcu.PerThread, sema: *Sema, survey: *const CfgSurvey, orig
 /// L1a：直线性 leaf（返回 void）改写。增量 2：user params 进 frame＋uses 改写。
 /// 增量 3：z_task 原位映射。L1b：跨 yield 值 spill（标量落 frame 槽）。
 /// 成功返回 true；形状不合返回 false（调用方跳过，标记残留保基线）。
-/// plant 边结构（def→user 跨挂起；uchunk＝用点段号：R 区 1／merge 后 2，见 z_rid 注）。
+/// plant 边结构（def→user 跨挂起；uchunk＝用点真实段号，直线段号／survey 段号）。
 const SpillEdge = struct { def: Air.Inst.Index, user: Air.Inst.Index, uchunk: u32 };
 /// plant 物料对（槽指针＋值；store/load 各一）。
 const ZPlantMat = struct { fp: Air.Inst.Index, ld: Air.Inst.Index };
@@ -531,12 +531,23 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
 
     // plant 范围门（零变异前拒：必须在任何 append/改写前；否则孤儿物料＋arg→load
     // 改写残留致 LivenessInvalid 后拒）。垂直切片序：先 spill-free 直线单挂起。
-    if (survey.yields.items.len != 1) return zTodo(null, "plant-multi-nyi");
-    // 嵌套单挂起结构门（零变异前拒；splice 在物料齐后做）：仅 then/else/block 臂、
+    // multi 门：空挂起拒；混合形（顶层＋嵌套并存）下步；全直／全嵌套本次支持。
+    // 逐点 id＝survey 序＋1（R1..RN），与 L1b 段号同源（直线段号＝之前严格挂起点计数）。
+    if (survey.yields.items.len == 0) return zTodo(null, "plant-empty-nyi");
+    {
+        var ztop = false;
+        var znest = false;
+        for (survey.yields.items) |zy| {
+            if (zy.body == 0) ztop = true else znest = true;
+        }
+        if (ztop and znest) return zTodo(null, "plant-mixed-nyi");
+    }
+    // 嵌套结构门（零变异前拒；splice 在物料齐后做）：逐点仅 then/else/block 臂、
     // 非循环（loop 回边支配另议）、标量 spill 空（survey 段号下步来；L1b 顶层段号
     // 在嵌套形下会误判，先以空断言钉住，误判即响亮拒不进错码）。
-    if (survey.yields.items[0].body != 0) {
-        const zbi = survey.bodies.items[survey.yields.items[0].body];
+    for (survey.yields.items) |zy| {
+        if (zy.body == 0) continue;
+        const zbi = survey.bodies.items[zy.body];
         if (zbi.loop_depth > 0) return zTodo(null, "plant-loop-nyi");
         switch (zbi.slot) {
             .then_body, .else_body, .block_body => {},
@@ -544,13 +555,17 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         }
         if (spill_edges.items.len != 0) return zTodo(null, "plant-nested-spill-nyi");
     }
-    // plant id 表（0=首入口；单挂起 R 恒 1；EXIT/DONE 统一双尾）。
+    // plant id 表（0=首入口；R1..RN 逐点 survey 序；EXIT/DONE 统一双尾居后）。
     // 此处定义供嵌套边合成与发射共用（直线 ids 列表仍在物料段组装）。
-    // 置放域说明：uchunk 恒为真实段号（R 区／merge 后同为段 1）；置放差异
+    // 置放域说明：uchunk 恒为真实段号（R 区／merge 后段号相同）；置放差异
     // （R-head 前插 vs 用点前载）由 z_merge_userset 区分，不另设伪段号。
-    const z_rid: u32 = 1;
-    const z_exit_id: u32 = 2;
-    const z_done_id: u32 = 3;
+    const zpoint_n: u32 = @intCast(survey.yields.items.len);
+    const z_exit_id: u32 = zpoint_n + 1;
+    const z_done_id: u32 = zpoint_n + 2;
+    // 挂起点→R 号映射（survey 序＋1；直线臂／splice 按 inst 取号）。
+    var z_rid_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
+    defer z_rid_of.deinit(gpa);
+    for (survey.yields.items, 0..) |zy, zk| try z_rid_of.put(gpa, zy.inst, @intCast(zk + 1));
     // spill 门已开（直线单挂起标量 spill 发射随行：store 紧跟 def＋R-head loads＋walker）。
     // yield 值跨挂起（resume 物化：Task 边表/resuming payload，下步）仍拒——否则 R-head
     // 无物化致 plant-load-missing 后拒（变异已发生，脏 AIR）。
@@ -558,14 +573,17 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // merge 用户集（段 1 但居容器外：R-head 不支配，用点前现载；walker 键见发射段）。
     var z_merge_userset: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer z_merge_userset.deinit(gpa);
-    // 嵌套单挂起边合成（survey 段号：容器前／臂内挂起前＝段 0，臂内挂起后／容器后＝段 1；
-    // L1b 顶层段号在嵌套形下恒 0 误判，此处按体树重判。frame 槽分配前运行，槽号连续。）
+    // 嵌套边合成（逐挂起点；survey 段号：容器前／臂内挂起前＝段 0，臂内挂起后／
+    // 容器后＝段 1；L1b 顶层段号在嵌套形下恒 0 误判，此处按体树重判。frame 槽分配
+    // 前运行，槽号连续。同 (def,user) 首点认领（去重：merge 用点多径同一 triple 即可）。）
     // 置放：臂内挂起后用点走 R-head（支配成立）；容器后用点入 merge 集（用点前现载）。
-    if (survey.yields.items[0].body != 0) {
-        const zbi = survey.bodies.items[survey.yields.items[0].body];
+    for (survey.yields.items) |zyn| {
+        if (zyn.body == 0) continue;
+        const zrid = z_rid_of.get(zyn.inst) orelse return zTodo(null, "plant-rid-missing");
+        const zbi = survey.bodies.items[zyn.body];
         const zowner = zbi.owner orelse return zTodo(null, "plant-orphan-nyi");
         const zcpos = pos_of.get(zowner) orelse outerTopPos(&survey, &pos_of, zowner) orelse return zTodo(null, "plant-orphan-nyi");
-        const zypos: u32 = survey.yields.items[0].pos;
+        const zypos: u32 = zyn.pos;
         const zsyn_datas = sema.air_instructions.items(.data);
         const zsyn_tags = sema.air_instructions.items(.tag);
         const zcond = zbi.slot == .then_body or zbi.slot == .else_body;
@@ -640,7 +658,17 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                     .int, .float, .comptime_int, .comptime_float, .bool, .@"enum", .error_set => {},
                     else => return zTodo(null, "plant-nested-scalar-nyi"),
                 }
-                try spill_edges.append(gpa, .{ .def = def, .user = zuser, .uchunk = z_rid });
+                // 去重：同 (def,user) 首点认领（merge 用点多径同一 triple；R 区用点
+                // 天然单归属，他点分类必为首项序跳过）。
+                var zdup = false;
+                for (spill_edges.items) |ze| {
+                    if (ze.def == def and ze.user == zuser) {
+                        zdup = true;
+                        break;
+                    }
+                }
+                if (zdup) continue;
+                try spill_edges.append(gpa, .{ .def = def, .user = zuser, .uchunk = zrid });
                 if (zmerge) try z_merge_userset.put(gpa, zuser, {});
                 const zgop = try spill_ty_of.getOrPut(gpa, def);
                 if (!zgop.found_existing) {
@@ -783,12 +811,14 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // R 用点改写为 R-head loads（walker 改写，全部 append 结束后）。
     // 主序列装配：R id 分配（0=首入口，挂起点逐个取号）＋prologue＋entry＋orig 原样
     // ＋z_yield/ret 原位展开＋walker 改写。
-    // （plant 范围门已前移至 L1b 后零变异区，见上。）
-    const z_y0 = survey.yields.items[0];
-    // R/EXIT/DONE id 见结构门后定义（嵌套合成共用）；此处组装跳转目标表。
+    // （plant 范围门已前移至 L1b 后零变异区，见上。挂起点逐点号见 z_rid_of。）
+    // R/EXIT/DONE id 见结构门后定义（嵌套合成共用）；此处组装跳转目标表
+    // [0, R1..RN, EXIT, DONE]（逐点号与 z_rid_of 同源 survey 序＋1）。
     var ids: std.ArrayListUnmanaged(u32) = .empty;
     defer ids.deinit(gpa);
-    try ids.appendSlice(gpa, &.{ 0, z_rid, z_exit_id, z_done_id });
+    try ids.append(gpa, 0);
+    for (survey.yields.items, 0..) |_, zk| try ids.append(gpa, @intCast(zk + 1));
+    try ids.appendSlice(gpa, &.{ z_exit_id, z_done_id });
     // spill 物料（plant 版：store 紧跟 def，load 前插 R 标定后；key=(def,rid))。
     // L2c-yield（z_yield 值跨挂起）：本形 resume 值恒 void（窄门已证非 void 即跳），
     // 物化走 void_users 改写，无 resume_mat。
@@ -838,28 +868,29 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // base 取址（entry dispatch 加数；标定由首条 z_label(0) 落定，见装配）。
     const z_base_addr = try lw.appendZBlockAddr(0, usize_ref);
     // 主序列装配：prologue 件＋entry 区＋orig 原位展开。
-    // R 取址先合成（挂起序列 sub 需其 ref；标定 z_label(R)在挂起序列后落定——
-    // 取址/标定分离正在于此：前向引用合法，BB 懒建）。
-    const z_raddr = try lw.appendZBlockAddr(z_rid, usize_ref);
-    // 挂起序列物料：sub(R-base)/trunc/store（indirectbr 与 tail 在装配区落定，
-    // 见 .z_yield 臂——operand 的 Liveness 定义点必须先于使用点落主 body）。
+    // 挂起序列物料按站点现合成（R 取址 sub/trunc/store 逐点各一套：R 号不同；
+    // 标定 z_label(R)在挂起序列后落定——取址/标定分离：前向引用合法，BB 懒建）。
     // base 自举：取址 z_blockaddr(0) 的值恒为首标定地址——首标定 z_label(0) 紧跟其后
     // 落定同一 BB（自举，无需预建；master label_addr 前向引用同款）。
-    const z_off = try lw.appendInstIndex(.{ .tag = .sub, .data = .{ .bin_op = .{
-        .lhs = z_raddr.toRef(), .rhs = base_idx.toRef(),
-    } } });
-    const z_off32 = try lw.appendInstIndex(.{ .tag = .trunc, .data = .{ .ty_op = .{
-        .ty = u32_ref, .operand = z_off.toRef(),
-    } } });
-    const z_st = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-        .lhs = pc_ptr_idx.toRef(), .rhs = z_off32.toRef(),
-    } } });
-    // 嵌套单挂起 splice（臂内原地展开；容器结构不动，值走 frame 不走 CFG）。
-    // then-empty 首形：then 臂 [.., z_yield, br] → [.., seq, z_label(R), br]。
+    // 嵌套挂起点 splice（逐点；同臂多点按 pos 降序——先扩后点，原下标不移；
+    // 异臂互不干扰；每轮重读 owner payload。臂内原地展开，容器结构不动。）
+    // dual 首形：then/else 臂各 [.., z_yield, ..] → [.., seq, z_label(Rk), ..]。
     // 旧臂先拷贝脱钩（extra 只读借用；后续 append 可能重分配）；新 payload 回指
     // owner（append 后重取 data 切片，防 tags/extra 重分配悬空）。
-    if (z_y0.body != 0) {
-        const zbi = survey.bodies.items[z_y0.body];
+    var znest: std.ArrayListUnmanaged(CfgSurvey.YieldSite) = .empty;
+    defer znest.deinit(gpa);
+    for (survey.yields.items) |zyn| {
+        if (zyn.body == 0) continue;
+        try znest.append(gpa, zyn);
+    }
+    std.mem.sort(CfgSurvey.YieldSite, znest.items, {}, struct {
+        fn lt(_: void, a: CfgSurvey.YieldSite, b: CfgSurvey.YieldSite) bool {
+            return a.pos > b.pos;
+        }
+    }.lt);
+    for (znest.items) |zny| {
+        const zrid = z_rid_of.get(zny.inst) orelse return zTodo(null, "plant-rid-missing");
+        const zbi = survey.bodies.items[zny.body];
         const zowner = zbi.owner orelse return zTodo(null, "plant-orphan-nyi");
         const zotag = sema.air_instructions.items(.tag)[@intFromEnum(zowner)];
         const zcond = zbi.slot == .then_body or zbi.slot == .else_body;
@@ -888,16 +919,26 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             const zmar: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[zbx.end..][0..zbx.data.body_len]);
             try zold_body.appendSlice(gpa, zmar);
         }
-        // 挂起序列（与直线 .z_yield 臂同形；定义点落臂内，先于使用点）。
+        // 挂起序列现合成（逐点各一套：R 号不同；定义点落臂内，先于使用点）。
+        const z_raddr = try lw.appendZBlockAddr(zrid, usize_ref);
+        const z_off = try lw.appendInstIndex(.{ .tag = .sub, .data = .{ .bin_op = .{
+            .lhs = z_raddr.toRef(), .rhs = base_idx.toRef(),
+        } } });
+        const z_off32 = try lw.appendInstIndex(.{ .tag = .trunc, .data = .{ .ty_op = .{
+            .ty = u32_ref, .operand = z_off.toRef(),
+        } } });
+        const z_st = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+            .lhs = pc_ptr_idx.toRef(), .rhs = z_off32.toRef(),
+        } } });
         const z_exit_addr = try lw.appendZBlockAddr(z_exit_id, usize_ref);
         const z_exit = try lw.appendZIndirectBr(z_exit_addr.toRef(), ids.items);
-        const z_rmark = try lw.appendZLabel(z_rid);
-        const zypos: usize = z_y0.pos;
+        const z_rmark = try lw.appendZLabel(zrid);
+        const zypos: usize = zny.pos;
         var znew_arm: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer znew_arm.deinit(gpa);
         if (zcond) {
             const ztgt = if (zbi.slot == .then_body) &zold_then else &zold_else;
-            if (zypos >= ztgt.items.len or ztgt.items[zypos] != z_y0.inst) return zTodo(null, "plant-arm-mismatch");
+            if (zypos >= ztgt.items.len or ztgt.items[zypos] != zny.inst) return zTodo(null, "plant-arm-mismatch");
             // 臂内挂起前 def 的 store 就地跟（顶层 def 由装配 else 臂处理）。
             for (ztgt.items[0..zypos]) |zainst| {
                 try znew_arm.append(gpa, zainst);
@@ -905,7 +946,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             }
             try znew_arm.appendSlice(gpa, &.{ z_exit_addr, z_raddr, z_off, z_off32, z_st, z_exit, z_rmark });
             // R-head loads 共用发射（R 区用点；merge 集用户跳过，走用点前现载）。
-            if (!try plantEmitRHead(pt, sema, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc, &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_of, &z_merge_userset, z_rid, &znew_arm)) return false;
+            if (!try plantEmitRHead(pt, sema, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc, &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_of, &z_merge_userset, zrid, &znew_arm)) return false;
             try znew_arm.appendSlice(gpa, ztgt.items[zypos + 1 ..]);
             const zin_then = zbi.slot == .then_body;
             const znew_pay = try sema.addExtra(Air.CondBr{
@@ -924,20 +965,20 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             }
             sema.air_instructions.items(.data)[@intFromEnum(zowner)].pl_op.payload = znew_pay;
         } else {
-            if (zypos >= zold_body.items.len or zold_body.items[zypos] != z_y0.inst) return zTodo(null, "plant-arm-mismatch");
+            if (zypos >= zold_body.items.len or zold_body.items[zypos] != zny.inst) return zTodo(null, "plant-arm-mismatch");
             for (zold_body.items[0..zypos]) |zainst| {
                 try znew_arm.append(gpa, zainst);
                 if (z_store_mat.get(zainst)) |zm| try znew_arm.appendSlice(gpa, &.{ zm.fp, zm.ld });
             }
             try znew_arm.appendSlice(gpa, &.{ z_exit_addr, z_raddr, z_off, z_off32, z_st, z_exit, z_rmark });
-            if (!try plantEmitRHead(pt, sema, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc, &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_of, &z_merge_userset, z_rid, &znew_arm)) return false;
+            if (!try plantEmitRHead(pt, sema, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc, &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_of, &z_merge_userset, zrid, &znew_arm)) return false;
             try znew_arm.appendSlice(gpa, zold_body.items[zypos + 1 ..]);
             const znew_pay = try sema.addExtra(Air.Block{ .body_len = @intCast(znew_arm.items.len) });
             try sema.air_extra.ensureUnusedCapacity(gpa, znew_arm.items.len);
             sema.air_extra.appendSliceAssumeCapacity(@ptrCast(znew_arm.items));
             sema.air_instructions.items(.data)[@intFromEnum(zowner)].ty_pl.payload = znew_pay;
         }
-        log.debug("leaf {} nested splice: body{} slot={s} pos={}", .{ func_index, z_y0.body, @tagName(zbi.slot), z_y0.pos });
+        log.debug("leaf {} nested splice: body{} slot={s} pos={} rid={}", .{ func_index, zny.body, @tagName(zbi.slot), zny.pos, zrid });
     }
     // 主 body 装配（orig 原序；z_yield 原位展开为挂起序列；ret 原位展开为完成序列；
     // spill store 紧跟 def；R-head loads 前插 R 标定后）。
@@ -963,25 +1004,35 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     _ = z_base_addr;
     try z_main.appendSlice(gpa, &.{ z_pc_idx, z_pc_wide_idx, z_target_idx, z_disp_idx });
     try z_main.append(gpa, z_entry_lbl);
-    // orig 原位展开。
-    const z_yinst = z_y0.inst;
+    // orig 原位展开（直线挂起点逐点：号按 z_rid_of，链现合成）。
     for (orig_body.items) |inst| {
         const atag = sema.air_instructions.items(.tag)[@intFromEnum(inst)];
         switch (atag) {
             .arg, .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index => continue, // 已透传
             .z_yield => {
-                if (inst != z_yinst) return zTodo(null, "plant-yield-mismatch");
-                // exit 取址＋indirectbr 在此落主 body（定义点先于使用点；统一尾见主 body 末）。
+                const zrid = z_rid_of.get(inst) orelse return zTodo(null, "plant-yield-mismatch");
+                // 挂起链现合成（逐点各一套：R 号不同；定义点先于使用点落主 body）。
+                const z_raddr = try lw.appendZBlockAddr(zrid, usize_ref);
+                const z_off = try lw.appendInstIndex(.{ .tag = .sub, .data = .{ .bin_op = .{
+                    .lhs = z_raddr.toRef(), .rhs = base_idx.toRef(),
+                } } });
+                const z_off32 = try lw.appendInstIndex(.{ .tag = .trunc, .data = .{ .ty_op = .{
+                    .ty = u32_ref, .operand = z_off.toRef(),
+                } } });
+                const z_st = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+                    .lhs = pc_ptr_idx.toRef(), .rhs = z_off32.toRef(),
+                } } });
+                // exit 取址＋indirectbr 在此落主 body（统一尾见主 body 末）。
                 // exit 取址（统一挂起出口；master lyield 同构——挂起存 pc 后跳统一尾返回）。
                 const z_exit_addr = try lw.appendZBlockAddr(z_exit_id, usize_ref);
                 try z_main.append(gpa, z_exit_addr);
                 const z_exit = try lw.appendZIndirectBr(z_exit_addr.toRef(), ids.items);
                 try z_main.appendSlice(gpa, &.{ z_raddr, z_off, z_off32, z_st, z_exit });
                 // R 标定落定（indirectbr 后同 body 后续；LLVM continue 规则进 R 的 BB）。
-                const z_rmark = try lw.appendZLabel(z_rid);
+                const z_rmark = try lw.appendZLabel(zrid);
                 try z_main.append(gpa, z_rmark);
                 // R-head loads 共用发射（见 plantEmitRHead；直线形 merge 集恒空）。
-                if (!try plantEmitRHead(pt, sema, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc, &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_of, &z_merge_userset, z_rid, &z_main)) return false;
+                if (!try plantEmitRHead(pt, sema, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc, &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_of, &z_merge_userset, zrid, &z_main)) return false;
             },
             .ret, .ret_safe => {
                 // 完成序列：result store（非 void R）＋间接跳完成（ret 只留主 body 尾单条；
@@ -990,7 +1041,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 //（walker 只改 ret 自身操作数，拷贝出的 res_store 须同步新键，否则悬空旧 def）。
                 var zret_ref: Air.Inst.Ref = sema.air_instructions.items(.data)[@intFromEnum(inst)].un_op;
                 for (spill_edges.items) |zme| {
-                    if (zme.uchunk != z_rid or zme.user != inst) continue;
+                    if (zme.user != inst) continue;
                     if (!z_merge_userset.contains(zme.user)) continue;
                     const zmm = try plantEmitMergeLoad(pt, sema, &lw, casted_idx, &spill_ty_of, &spill_slot_of, zme.def);
                     try z_main.appendSlice(gpa, &.{ zmm.fp, zmm.ld });
@@ -1012,7 +1063,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             else => {
                 // merge 置放（merge 集用点：用点前现载；同一 user 多 def 各一 triple）。
                 for (spill_edges.items) |zme| {
-                    if (zme.uchunk != z_rid or zme.user != inst) continue;
+                    if (zme.user != inst) continue;
                     if (!z_merge_userset.contains(zme.user)) continue;
                     const zmm = try plantEmitMergeLoad(pt, sema, &lw, casted_idx, &spill_ty_of, &spill_slot_of, zme.def);
                     try z_main.appendSlice(gpa, &.{ zmm.fp, zmm.ld });
