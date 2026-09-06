@@ -1160,7 +1160,11 @@ fn analyzeInst(
         },
 
         .@"z_call" => return analyzeOperands(a, pass, data, inst, .{ .none, .none, .none }), // marker：无引用操作数
-        .z_blockaddr => return analyzeOperands(a, pass, data, inst, .{ .none, .none, .none }), // 地址占位：无引用操作数
+        // z-pass plant-label：z_blockaddr = master `label`＋`label_addr` 合体。
+        // label 部分（BB 分界）对 Liveness 无操作（master G1：label no-op）；
+        // label_addr 部分（产出地址值）走普通值流程（master：def 从 live 集移除）。
+        // 合体后行为 = 纯值指令（地址占位），与 master 两条分开语义之和一致。
+        .z_blockaddr => return analyzeOperands(a, pass, data, inst, .{ .none, .none, .none }),
         .z_indirectbr => {
             const o = inst_datas[@intFromEnum(inst)].pl_op.operand;
             return analyzeOperands(a, pass, data, inst, .{ o, .none, .none });
