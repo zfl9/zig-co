@@ -2792,7 +2792,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         try r_args.appendSlice(gpa, st.args.items);
         for (r_args.items, 0..) |*ar, j| {
             const oi = ar.*.toIndexAllowNone() orelse continue;
-            if (tags[@intFromEnum(oi)] == .arg) continue;
+            // 切片卫生：改写期 tags 借用已悬空（append 重分配），逐项现取（文件纪律）。
+            if (sema.air_instructions.items(.tag)[@intFromEnum(oi)] == .arg) continue;
             const pj = Type.fromInterned(st.ptypes.items[j]);
             const fp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
                 .ty = Air.internedToRef((try pt.singleMutPtrType(pj)).toIntern()),
