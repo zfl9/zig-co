@@ -665,16 +665,9 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     var z_rid_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
     defer z_rid_of.deinit(gpa);
     for (survey.yields.items, 0..) |zy, zk| try z_rid_of.put(gpa, zy.inst, @intCast(zk + 1));
-    // yield 值物化门（resume_mat 今已建成，见 plantEmitRHead＋ZYieldMat）：直线形放行
-    // （R-head 内 Task.state.resuming→frame 装载，用点走既有 spill 通路）；嵌套挂起带值
-    // 仍拒——merge 用点可能是未悬挂路径（条件未取／走他臂），读未物化槽＝静默垃圾，先响亮拒。
-    {
-        var zhas_nested = false;
-        for (survey.yields.items) |zy| {
-            if (zy.body != 0) zhas_nested = true;
-        }
-        if (zhas_nested and yield_defs.count() != 0) return zTodo(null, "plant-nested-yieldval-nyi");
-    }
+    // yield 值物化门（已澄清§7.11：表面作用域禁悬挂臂外直引，merge-garbage 系 phantom；
+    // straight-prefix 带值＋嵌套臂内 R 区用点一律放行（R-head 逐点现载）；嵌套 z_yield 的
+    // 容器外直接用点（理论不可达）由合成期边级兜底 plant-nested-yieldval-merge-nyi 响亮拒。
     // merge 用户集（段 1 但居容器外：R-head 不支配，用点前现载；walker 键见发射段）。
     // 嵌套 ret 用户亦入集（ret-splice 现载 triple，R-head 跳过其边）。
     var z_merge_userset: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
@@ -756,7 +749,6 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         const zsyn_air: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
         const zflat_len: u32 = @intCast(sema.air_instructions.len);
         for (zdefs.items) |def| {
-            if (zsyn_tags[@intFromEnum(def)] == .z_yield) return zTodo(null, "plant-nested-yieldval-nyi");
             var zui: u32 = 0;
             while (zui < zflat_len) : (zui += 1) {
                 const zuser: Air.Inst.Index = @enumFromInt(zui);
@@ -800,6 +792,12 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                     }
                 }
                 if (zdup) continue;
+                // 悬挂臂外直接用点兜底（表面作用域禁直引，合式 AIR 罕见）：嵌套 z_yield
+                // 的值被容器外用点直引→未悬挂路径读未物化槽＝静默垃圾，响亮拒。
+                // straight-prefix yield（pos_of 有位）不受限：直线无条件悬挂先行，
+                // 首入必经其 R-head 物化，merge-load 恒有效。
+                if (zmerge and zsyn_tags[@intFromEnum(def)] == .z_yield and pos_of.get(def) == null)
+                    return zTodo(null, "plant-nested-yieldval-merge-nyi");
                 try spill_edges.append(gpa, .{ .def = def, .user = zuser, .uchunk = zrid });
                 if (zmerge) try z_merge_userset.put(gpa, zuser, {});
                 const zgop = try spill_ty_of.getOrPut(gpa, def);
