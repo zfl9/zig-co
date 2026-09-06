@@ -32,3 +32,16 @@ while (i < n) : (i += 1) { _ = @yield(); } 的 leaf AIR（上游 Sema 0.15.2）�
 门现状：形状门 418 suspendInLoop()（loop_depth>0 即拒）＋per-yield 552 同款＋ret 预门 591。
 最小放行切片：挂起臂 = cond_br then/else 或 block（祖先可含 loop），slot != loop_body；
 loop_body 直挂起仍拒。return 在 loop 内暂拒（ret-loop-nyi 保留）。
+
+## var（alloc）跨挂起 = frame 槽（plant var 帧化）
+
+循环挂起探针首个真实拒因：def=%6 tag=alloc user=%22 tag=load（plant-nested-scalar-nyi）。
+alloc 类型 *u32（指针）非标量 → 嵌套边分类拒。但根因是**架构缺口**：
+
+- plant 每次 resume = 同一 task frame 内重入（新函数调用、新栈帧）。
+- `alloc`（var 槽）若为真栈 alloc：resume 重入后旧值丢失（新栈未初始化）→ 跨挂起 var 全错。
+- 修法（plant var 帧化）：leaf 顶层 alloc → frame 尾部追加槽（T），prologue（entry 区）
+  合成 `struct_field_ptr`（casted 派生槽指针，支配全函数），walker 把 alloc 的 Ref 全换新指针，
+  装配跳过 alloc 原指令。store/load 经指针自动持久（frame 内存跨 resume 存活）。
+- 与 spill（SSA 值跨挂起）分工：spill 存"计算出的值"（每 R 重载），var 帧化存"可变槽"（指针直达）。
+- 嵌套 block 内 alloc 暂拒（先顶层）；alloc 无操作数故无 liveness 负担。
