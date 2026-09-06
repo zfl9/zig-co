@@ -2234,6 +2234,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     // 1b-3：多站点＋分段（pre＝首站点前；segs[k]＝站点 k 后诸纯/存，segs[N-1] 即 post）。
     const ZSite = struct {
         marker: Air.Inst.Index,
+        /// inner 原生 call（实参 census 源；4a 段源实参门辨内调用点用）。
+        inner: Air.Inst.Index,
         callee_ref: Air.Inst.Ref,
         callee_fi: InternPool.Index,
         args: std.ArrayListUnmanaged(Air.Inst.Ref),
@@ -2288,7 +2290,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 if (cfinfo.comptime_bits != 0) return false;
                 if (cfinfo.param_types.len < z_hidden_param_count) return false;
                 if (s_users.len != cfinfo.param_types.len - z_hidden_param_count) return false;
-                var st = ZSite{ .marker = inst, .callee_ref = cref, .callee_fi = cfi, .args = .empty, .ptypes = .empty, .child_ty = undefined, .child_r_ty = child_r_ty };
+                var st = ZSite{ .marker = inst, .inner = iidx, .callee_ref = cref, .callee_fi = cfi, .args = .empty, .ptypes = .empty, .child_ty = undefined, .child_r_ty = child_r_ty };
                 errdefer {
                     st.args.deinit(gpa);
                     st.ptypes.deinit(gpa);
@@ -2426,6 +2428,14 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                             return false;
                         },
                         else => {
+                            // 4a：段值作后站实参（inner call 用点，站号须大于源段）容；余下须本段。
+                            if (tags[@intFromEnum(user)] == .call) {
+                                const srcpos: i32 = if (li == n_seg) -1 else @intCast(li);
+                                for (sites.items, 0..) |stu, sj| {
+                                    if (stu.inner == user and @as(i32, @intCast(sj)) > srcpos) break;
+                                } else return false;
+                                continue;
+                            }
                             var inside = false;
                             for (sg) |m| if (m == user) {
                                 inside = true;
