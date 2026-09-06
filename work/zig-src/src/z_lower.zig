@@ -2533,11 +2533,13 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             arm_i += 1;
         }
         if (arm_sites.items.len != 2) return false;
+        log.debug("comp {} 5a-arms: n={}", .{ func_index, arm_sites.items.len });
     }
     if (sites.items.len == 0 and arm_sites.items.len == 0) return false;
     const zret = ret_inst orelse return false;
     // 尾 ret 须居尾（首入 fallthrough 即 done；leaf 统一尾同构）。
     if (main_body[main_body.len - 1] != zret) return false;
+    log.debug("comp {} 5a-ret: ok sites={} arms={}", .{ func_index, sites.items.len, arm_sites.items.len });
     // dbg 随值走 pass2（根治用点悬空：var/ptr/inline 的 pl_op.operand 落段值→附着源段尾；
     // 常量/.arg 源支配全函数→置顶；marker/ret 源→他形响亮拒，禁悬空）。
     for (main_body) |inst| {
