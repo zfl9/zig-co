@@ -3372,7 +3372,7 @@ fn expandResumeOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.S
     }
     defer d.user_args_owned.deinit(gpa);
     var exp = (try driveActorInner(pt, sema, &d)) orelse {
-        log.debug("resume inner-fail marker=%{} t=%{}", .{ @intFromEnum(marker), @intFromEnum(d.t_ref.toIndexAllowNone() orelse std.math.maxInt(u32)) });
+        log.debug("resume inner-fail marker=%{} t=%{}", .{ @intFromEnum(marker), @intFromEnum(d.t_ref) });
         return false;
     };
     defer exp.deinit(gpa);
