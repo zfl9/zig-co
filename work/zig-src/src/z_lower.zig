@@ -304,31 +304,6 @@ fn plantEmitMergeLoad(
     } } });
     return .{ .fp = mfp, .ld = mld };
 }
-/// plant 截断器包装（LLVM genBody 在 cond_br/switch_br/loop 后硬截断同 body 后续——
-/// upstream 不变量要求其恒居尾；plant 在其后恒有续体（统一出口／R 体／后段），故
-/// void/noreturn 形套 void block 过渡：block 非 noreturn 即续行，臂终结器与值语义
-/// 皆不动。值形响亮拒（Sema 值 if/switch 自带 join block，不应裸奔至此）。
-/// 非截断器原样落体。false＝干净拒。
-fn plantEmitTermWrap(
-    pt: Zcu.PerThread,
-    sema: *Sema,
-    lw: *LowerWriter,
-    inst: Air.Inst.Index,
-    out: *std.ArrayListUnmanaged(Air.Inst.Index),
-) Zcu.SemaError!bool {
-    const gpa = pt.zcu.gpa;
-    const tag = sema.air_instructions.items(.tag)[@intFromEnum(inst)];
-    if (tag != .cond_br and tag != .switch_br and tag != .loop) {
-        try out.append(gpa, inst);
-        return true;
-    }
-    const tmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
-    const ti = tmp.typeOfIndex(inst, &pt.zcu.intern_pool).toIntern();
-    if (ti != .void_type and ti != .noreturn_type) return zTodo(null, "plant-condval-nyi");
-    const nb = try lw.appendBlock(&.{inst}, .void_type);
-    try out.append(gpa, nb);
-    return true;
-}
 fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.SemaError!bool {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
@@ -987,17 +962,16 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         if (zcond) {
             const ztgt = if (zbi.slot == .then_body) &zold_then else &zold_else;
             if (zypos >= ztgt.items.len or ztgt.items[zypos] != zny.inst) return zTodo(null, "plant-arm-mismatch");
-            // 臂内挂起前 def 的 store 就地跟（顶层 def 由装配 else 臂处理；
-            // 截断器套 block，防 LLVM genBody 截断后续）。
+            // 臂内挂起前 def 的 store 就地跟（顶层 def 由装配 else 臂处理）。
             for (ztgt.items[0..zypos]) |zainst| {
-                if (!try plantEmitTermWrap(pt, sema, &lw, zainst, &znew_arm)) return false;
+                try znew_arm.append(gpa, zainst);
                 if (z_store_mat.get(zainst)) |zm| try znew_arm.appendSlice(gpa, &.{ zm.fp, zm.ld });
             }
             try znew_arm.appendSlice(gpa, &.{ z_exit_addr, z_raddr, z_off, z_off32, z_st, z_exit, z_rmark });
             // R-head loads 共用发射（R 区用点；merge 集用户跳过，走用点前现载）。
             if (!try plantEmitRHead(pt, sema, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc, &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_of, &z_merge_userset, zrid, &znew_arm)) return false;
             for (ztgt.items[zypos + 1 ..]) |zainst| {
-                if (!try plantEmitTermWrap(pt, sema, &lw, zainst, &znew_arm)) return false;
+                try znew_arm.append(gpa, zainst);
             }
             const zin_then = zbi.slot == .then_body;
             const znew_pay = try sema.addExtra(Air.CondBr{
@@ -1018,13 +992,13 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         } else {
             if (zypos >= zold_body.items.len or zold_body.items[zypos] != zny.inst) return zTodo(null, "plant-arm-mismatch");
             for (zold_body.items[0..zypos]) |zainst| {
-                if (!try plantEmitTermWrap(pt, sema, &lw, zainst, &znew_arm)) return false;
+                try znew_arm.append(gpa, zainst);
                 if (z_store_mat.get(zainst)) |zm| try znew_arm.appendSlice(gpa, &.{ zm.fp, zm.ld });
             }
             try znew_arm.appendSlice(gpa, &.{ z_exit_addr, z_raddr, z_off, z_off32, z_st, z_exit, z_rmark });
             if (!try plantEmitRHead(pt, sema, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc, &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_of, &z_merge_userset, zrid, &znew_arm)) return false;
             for (zold_body.items[zypos + 1 ..]) |zainst| {
-                if (!try plantEmitTermWrap(pt, sema, &lw, zainst, &znew_arm)) return false;
+                try znew_arm.append(gpa, zainst);
             }
             const znew_pay = try sema.addExtra(Air.Block{ .body_len = @intCast(znew_arm.items.len) });
             try sema.air_extra.ensureUnusedCapacity(gpa, znew_arm.items.len);
@@ -1073,7 +1047,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         for (zrarm.items) |zrainst| {
             const zrt = sema.air_instructions.items(.tag)[@intFromEnum(zrainst)];
             if (zrt != .ret and zrt != .ret_safe) {
-                if (!try plantEmitTermWrap(pt, sema, &lw, zrainst, &zrnew)) return false;
+                try zrnew.append(gpa, zrainst);
                 continue;
             }
             // 操作数决议：跨挂起边现载 triple（merge 键；walker 复用），否则原样
@@ -1221,8 +1195,9 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                     try z_main.appendSlice(gpa, &.{ zmm.fp, zmm.ld });
                     try z_merge_ld.put(gpa, .{ .user = zme.user, .def = zme.def }, zmm.ld);
                 }
-                // 截断器套 block（统一出口恒居尾，顶层 cond/switch/loop 后不断行）。
-                if (!try plantEmitTermWrap(pt, sema, &lw, inst, &z_main)) return false;
+                // 统一出口 tail 恒居尾（顶层 cond/switch/loop 后不断行——LLVM
+                // genBody 已放宽截断器判据，cursor 恒在已终结臂尾）。
+                try z_main.append(gpa, inst);
                 // spill store 紧跟 def（D 支配 S 形＝直线体全部）。
                 if (z_store_mat.get(inst)) |m| try z_main.appendSlice(gpa, &.{ m.fp, m.ld });
             },

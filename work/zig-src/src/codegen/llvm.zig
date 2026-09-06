@@ -5124,10 +5124,30 @@ pub const FuncGen = struct {
                 .br              => return self.airBr(inst),
                 .repeat          => return self.airRepeat(inst),
                 .switch_dispatch => return self.airSwitchDispatch(inst),
-                .cond_br         => return self.airCondBr(inst),
-                .switch_br       => return self.airSwitchBr(inst, false),
-                .loop_switch_br  => return self.airSwitchBr(inst, true),
-                .loop            => return self.airLoop(inst),
+                .cond_br         => {
+                    try self.airCondBr(inst);
+                    // z-pass plant：同 z_indirectbr/ret 判据——双臂以 z_indirectbr /
+                    // ret 终结时无汇聚块，其后同 body 的 z_label 仅切块（master V55
+                    // 同款宽松：cursor 已在终结臂尾，airZLabel 安全）；有后续则
+                    // continue 防截断。双臂 br 汇聚时 cursor 在汇聚块首，后续照落。
+                    if (i + 1 < body.len) continue;
+                    return;
+                },
+                .switch_br       => {
+                    try self.airSwitchBr(inst, false);
+                    if (i + 1 < body.len) continue;
+                    return;
+                },
+                .loop_switch_br  => {
+                    try self.airSwitchBr(inst, true);
+                    if (i + 1 < body.len) continue;
+                    return;
+                },
+                .loop            => {
+                    try self.airLoop(inst);
+                    if (i + 1 < body.len) continue;
+                    return;
+                },
                 // z-pass plant-label：z_indirectbr 后同 body 仍有后续（R 标定 z_label）
                 // 时必须 continue（master V55 同款：上游 return 会退出 genBody 跳过
                 // 一切，后续 zlabel 块全空 → broken module）。无后续时 return（块已
