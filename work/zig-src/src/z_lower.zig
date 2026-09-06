@@ -459,31 +459,12 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     if (survey.yields.items.len != 1) return zTodo(null, "plant-multi-nyi");
     if (survey.yields.items[0].body != 0) return zTodo(null, "plant-nested-nyi");
     if (spill_edges.items.len != 0) return zTodo(null, "plant-spill-nyi");
-    // resume 正确性门（静默错码防御：resume 经 dispatch 直入 R 段，prologue 的 SSA
-    // 在新栈帧全系垃圾；frame 槽才稳定）：非 void R 的 result 指针跨挂起即拒
-    // （result-ABI 待澄清：resume 入口 result_arg 是否有效未定）；任一 user param
-    // 在挂起点之后（顶层序；嵌套用点按容器投影）被使用即拒（param 重载下步来）。
-    // 纯 pre-yield param（如 arityok 的 `_=a`）放行——首段直行，prologue 值有效。
-    if (r_ty != .void_type) return zTodo(null, "plant-nonvoid-nyi");
-    {
-        const ypos = survey.yields.items[0].pos;
-        const pcross_tags = sema.air_instructions.items(.tag);
-        var walker = RefWalker{ .sema = sema };
-        const flat_len: u32 = @intCast(sema.air_instructions.len);
-        for (user_args.items) |ainst| {
-            var i: u32 = 0;
-            while (i < flat_len) : (i += 1) {
-                const user: Air.Inst.Index = @enumFromInt(i);
-                if (user == ainst) continue;
-                const r = try walker.visit(user, .{ .find = ainst });
-                if (!r.ok) return zTodo(null, "plant-param-cross-nyi");
-                if (!r.found) continue;
-                if (isSegTop(pcross_tags[@intFromEnum(user)])) continue;
-                const up = pos_of.get(user) orelse outerTopPos(&survey, &pos_of, user) orelse return zTodo(null, "plant-param-cross-nyi");
-                if (up > ypos) return zTodo(null, "plant-param-cross-nyi");
-            }
-        }
-    }
+    // resume 语义（已澄清，无门）：每次重入（首调/resume）都从函数头执行，
+    // prologue（casted/pc_ptr/base/param-loads/result）恒重算＋dispatch 再跳 R——
+    // 故 prologue 值全路径有效（param 跨挂起用、非 void R 的 result store 皆合法；
+    // l2b-r-done 实证：resume 项重跑 prologue 后 result 写入正确）。
+    // 唯段内 def（如 seg0 算术值）跨段用系垃圾，必须走 frame（即 spill 门）。
+    // R-head 的 rcasted/rpc/rfp 重派生系冗余（prologue 值本有效），留待 phase-2 清理。
 
     // frame 类型：tuple {pc: u32, p0.., s0..}（param 类型取自 .arg 自描述；
     // L1b spill 槽尾部追加（field = 1 + n_users + k）；L2 store 侧同谓词同序闭环。
