@@ -641,6 +641,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // 挂起序列物料：sub(R-base)/trunc/store/ret.yielded/pc重载/indirectbr。
     // pc 重载（yield 尾 dispatch）：挂起后统一经 dispatch 进 R（master exit-label 同构；
     // 本形 exit≡R，单挂起无需统一出口块，直跳 R；多 R 时 exit 再统一，下步）。
+    // base 自举：取址 z_blockaddr(0) 的值恒为首标定地址——首标定 z_label(0) 紧跟其后
+    // 落定同一 BB（自举，无需预建；master label_addr 前向引用同款）。
     const z_off = try lw.appendInstIndex(.{ .tag = .sub, .data = .{ .bin_op = .{
         .lhs = z_raddr.toRef(), .rhs = base_idx.toRef(),
     } } });
@@ -673,18 +675,18 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             else => {},
         }
     }
+    // 首入口标定先落（base 取址自举：z_blockaddr(0) 的值恒为本标定地址；
+    // master label_addr 前向引用同款——取址与标定同 BB，前后序无关）。
+    const z_entry_lbl = try lw.appendZLabel(0);
+    try z_main.append(gpa, z_entry_lbl);
     try z_main.appendSlice(gpa, &.{ casted_idx, pc_ptr_idx, base_idx });
     try z_main.appendSlice(gpa, param_loads.items);
     if (result_ptr_ref != null) try z_main.appendSlice(gpa, &result_ptr_insts);
-    // entry 区：[z_label(0) 标定, pc load, intcast, add, indirectbr]（首入口＋dispatch）。
-    // base 取址恒为首标定地址（pc=0 时 target=base+0=首标定；自举一致）。
-    // 主 body 头部 linear：透传/标定/dispatch 之后，首段体自然 fall-through（首入）
+    // entry 区：[pc load, intcast, add, indirectbr]（dispatch；标定已在 prologue 前落定）。
+    // 主 body 头部 linear：透传/标定/prologue/dispatch 之后，首段体自然 fall-through（首入）
     // 或经 dispatch 回跳（resume）——Liveness linear 语义成立，无需 block 包裹。
-    const z_entry_lbl = try lw.appendZLabel(0);
     _ = z_base_addr;
-    try z_main.appendSlice(gpa, &.{ z_entry_lbl, z_pc_idx, z_pc_wide_idx, z_target_idx, z_disp_idx });
-    // 首入口标定 z_label(0) 落在 entry dispatch 之前（首入 fall-through 进入；
-    // dispatch 跳走后，首段体只经 dispatch(pc=0) 回到本标定——标定即首段入口）。
+    try z_main.appendSlice(gpa, &.{ z_pc_idx, z_pc_wide_idx, z_target_idx, z_disp_idx });
     // orig 原位展开。
     const z_yinst = z_y0.inst;
     for (orig_body.items) |inst| {

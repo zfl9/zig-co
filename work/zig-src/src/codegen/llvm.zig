@@ -6075,7 +6075,7 @@ pub const FuncGen = struct {
 
     /// z-pass plant-label：`z_label(id)` lowering = master `airLabel` 同款（纯标定：
     /// 若当前块 fall-through 则 br 进 label 块，其后指令落进新块；已终结则只切 cursor）。
-    /// Upstream 对标：`airLabel`。
+    /// Upstream 对标：`airLabel`（逐字同构，不加幂等特例——master 无此分支）。
     fn airZLabel(self: *FuncGen, inst: Air.Inst.Index) !void {
         const ty_pl = self.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;
         const extra = self.air.extraData(Air.ZLabel, ty_pl.payload).data;
