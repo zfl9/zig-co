@@ -2187,7 +2187,7 @@ fn compPureData(tag: Air.Inst.Tag) bool {
 
 /// plant-comp 1b-1/2a/3：直线多 z_call（void 子）重驱发射（旧机发射形替换）。
 /// 1b-1：void R 单站点；1b-2a：＋非 void R（result 尾 store）＋站点前后纯数据段；
-/// 1b-4b：＋跨段尾值 frame spill（段尾存＋用段头取＋逐用点 remap；定义序铁律＋首入先行）。
+/// 1b-4d：＋setup-use spill（pre/早段值作后站实参：定义段存＋setup 头取，链式衔接 4a）。
 /// 形状门（零变异；他形→false 由旧机接管，矩阵零风险）：顶层 N≥1 z_call＋尾单 ret＋
 /// 其余仅 arg/save/dbg/纯段/store；子 void；marker 无非 dbg 用点；无 alloc（1b-4）；
 /// 无控制流容器（1b-5）；walker 全 ok 预验（改写段 fail-fast，见下）。
@@ -2390,29 +2390,35 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     var oc_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer oc_body.deinit(gpa);
     try oc_body.appendSlice(gpa, main_body);
-    // 站点实参源门（prologue .arg/常量直用；段值须早段→4a load-back；
-    // setup_k 到达路径＝首入＋resume-R_<k 完成：pre 仅首入故只供站点 1，segs[j] 供 j<sk 站；
-    // 晚段/marker 他处→1b-4b/c。他形→false，零变异。）
+    // 站点实参源门（prologue .arg/常量直用；pre 源站1直用，后站→4d setup-spill 登记；
+    // segs[j] 源 j<sk 站→4a load-back；晚段/marker 他处→拒。他形→false，零变异。）
     for (sites.items, 0..) |st, sk| {
         for (st.args.items) |su| {
             const oi = su.toIndexAllowNone() orelse continue;
             if (tags[@intFromEnum(oi)] == .arg) continue;
+            var in_pre = false;
+            for (pre_code.items) |m| if (m == oi) {
+                in_pre = true;
+                break;
+            };
+            if (in_pre) {
+                if (sk == 0) continue;
+                var known = false;
+                for (spill_vals.items) |v| if (v == oi) {
+                    known = true;
+                    break;
+                };
+                if (!known) try spill_vals.append(gpa, oi);
+                continue;
+            }
             var early = false;
-            if (sk == 0) {
-                for (pre_code.items) |m| if (m == oi) {
+            var j: usize = 0;
+            while (j < sk) : (j += 1) {
+                for (segs.items[j].items) |m| if (m == oi) {
                     early = true;
                     break;
                 };
-            }
-            if (!early) {
-                var j: usize = 0;
-                while (j < sk) : (j += 1) {
-                    for (segs.items[j].items) |m| if (m == oi) {
-                        early = true;
-                        break;
-                    };
-                    if (early) break;
-                }
+                if (early) break;
             }
             if (!early) return false;
         }
@@ -2453,12 +2459,13 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                             return false;
                         },
                         else => {
-                            // 4a：段值作后站实参（pre 源仅站点 1，segs[j] 源须站号>j）容；余下须本段。
+                            // 4a/4d：段值作站实参（pre 源任意站（4d setup-spill 衔接），
+                            // segs[j] 源须站号>j）容；余下须本段。
                             if (tags[@intFromEnum(user)] == .call) {
                                 for (sites.items, 0..) |stu, sj| {
                                     if (stu.inner != user) continue;
-                                    // li==n_seg 即 pre 哨兵（早于一切站）；余 li 即 segs[li]。
-                                    const ok = if (li == n_seg) sj == 0 else sj > li;
+                                    // li==n_seg 即 pre 哨兵（站门 4d 登记）；余 li 即 segs[li]。
+                                    const ok = if (li == n_seg) true else sj > li;
                                     if (ok) break;
                                 } else return false;
                                 continue;
@@ -2833,9 +2840,31 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         k -= 1;
         const st = sites.items[k];
         const rid: u32 = @intCast(k + 1); // R_k 标号＝k+1（0 首入；EXIT/DONE 居后）
-        // setup_k（首入一次性：子pc=0＋arg stores；单槽按各子帧型 bitcast，LLVM 零指令）。
         var head: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer head.deinit(gpa);
+        // 4d：setup 用点 spill 取（spill 登记值作本站实参：帧槽取→存子帧 param＋调参；
+        // 后续 R 经 4a 回读衔接，链式闭环。常量/.arg 不在登记中天然跳过。）
+        {
+            const sargs = &sites.items[k].args;
+            for (sargs.items) |*ar| {
+                const oi = ar.*.toIndexAllowNone() orelse continue;
+                var si: usize = 0;
+                while (si < spill_vals.items.len) : (si += 1) if (spill_vals.items[si] == oi) break;
+                if (si >= spill_vals.items.len) continue;
+                const tmp_air_su: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+                const sv_ty = tmp_air_su.typeOf(ar.*, ip);
+                const sfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                    .ty = Air.internedToRef((try pt.singleMutPtrType(sv_ty)).toIntern()),
+                    .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = spill_base + @as(u32, @intCast(si)) }),
+                } } });
+                const sld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
+                    .ty = Air.internedToRef(sv_ty.toIntern()), .operand = sfp.toRef(),
+                } } });
+                try head.appendSlice(gpa, &.{ sfp, sld });
+                ar.* = sld.toRef();
+            }
+        }
+        // setup_k（首入一次性：子pc=0＋arg stores；单槽按各子帧型 bitcast，LLVM 零指令）。
         const ctp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
             .ty = Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
             .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = child_slot }),
