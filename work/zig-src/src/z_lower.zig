@@ -2235,6 +2235,17 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     if (finfo.comptime_bits != 0) return false;
     if (finfo.param_types.len < z_hidden_param_count) return false;
     if (site_users.len != finfo.param_types.len - z_hidden_param_count) return false;
+    // F12 owned 拷贝（InternPool/air_extra append 可重分配，借用悬空；门段零变异但
+    // callee 进 codegen＋后续 interning 皆可致重分配，owned 脱钩保后用；须在 ensure 前拷）。
+    var oc_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer oc_body.deinit(gpa);
+    try oc_body.appendSlice(gpa, main_body);
+    var site_arg_refs: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
+    defer site_arg_refs.deinit(gpa);
+    try site_arg_refs.appendSlice(gpa, site_users);
+    var ptypes_owned: std.ArrayListUnmanaged(InternPool.Index) = .empty;
+    defer ptypes_owned.deinit(gpa);
+    try ptypes_owned.appendSlice(gpa, finfo.param_types.get(ip)[0..finfo.param_types.len]);
     // callee 进 codegen（幂等；旧机 census 同款）＋子帧型查询；缺失→他形。
     {
         zcu.comp.mutex.lock();
@@ -2254,7 +2265,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         if (zcu.frame_ty_of.get(@enumFromInt(@intFromEnum(on)))) |ft| break :blk Type.fromInterned(ft);
         return false;
     };
-    // marker 用点门：非 dbg 用点→他形（1b-4/5；t3a 系 `_ =` 丢弃零用点，本刀免改写）。
+    // marker 用点门（owned 体上跑，借用已脱钩）：非 dbg 用点→他形
+    // （1b-4/5；t3a 系 `_ =` 丢弃零用点，本刀免改写）。
     // walker 全 ok 预验（改写段同输入确定性复跑，门后 !ok 即门 bug→fail-fast，禁静默错码；
     // 回退旧机仅门段（零变异）允许，改写开始后无回退。）
     {
@@ -2273,9 +2285,9 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             }
         }
     }
-    // comp param 用点预验（改写段同输入确定性复跑，门后 !ok 即门 bug→fail-fast；
+    // comp param 用点预验（owned 体；改写段同输入确定性复跑，门后 !ok 即门 bug→fail-fast；
     // 允许形：站点 inner call 实参／dbg／尾 ret；他形→false 由旧机接管）。
-    for (main_body) |ainst| {
+    for (oc_body.items) |ainst| {
         if (tags[@intFromEnum(ainst)] != .arg) continue;
         var walker = RefWalker{ .sema = sema };
         const flat_len: u32 = @intCast(sema.air_instructions.len);
@@ -2320,7 +2332,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         try fvals.append(gpa, .none);
         const datas_now = sema.air_instructions.items(.data);
         var pi: u32 = 0;
-        for (main_body) |inst| {
+        for (oc_body.items) |inst| {
             if (tags[@intFromEnum(inst)] != .arg) continue;
             pi += 1;
             if (pi > n_users) break;
@@ -2342,7 +2354,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     var frame_arg: Air.Inst.Index = undefined;
     {
         var s2: u32 = 0;
-        for (main_body) |inst| {
+        for (oc_body.items) |inst| {
             if (tags[@intFromEnum(inst)] != .arg) continue;
             s2 += 1;
             if (s2 == n_users + 2) frame_arg = inst;
@@ -2350,7 +2362,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     }
     const frame_aref = frame_arg.toRef();
     // 透传保留（args/dbg 留主 body）。
-    for (main_body) |inst| {
+    for (oc_body.items) |inst| {
         switch (tags[@intFromEnum(inst)]) {
             .arg, .dbg_stmt, .dbg_empty_stmt, .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline, .save_err_return_trace_index => try z_main.append(gpa, inst),
             else => {},
@@ -2365,15 +2377,14 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = z_frame_field_pc }),
     } } });
     const base_idx = try lw.appendZBlockAddr(0, usize_ref);
+    try z_main.appendSlice(gpa, &.{ casted_idx, pc_ptr_idx, base_idx }); // leaf 同款缺失补回
     // params 进帧（arg→load 改写；首入 store＋resume 重载幂等，leaf L1a 同构）。
-    var site_arg_refs: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
-    defer site_arg_refs.deinit(gpa);
-    try site_arg_refs.appendSlice(gpa, site_users);
     {
         var walker = RefWalker{ .sema = sema };
         var pi: u32 = 0;
-        for (main_body) |ainst| {
-            if (tags[@intFromEnum(ainst)] != .arg) continue;
+        for (oc_body.items) |ainst| {
+            // 切片卫生：循环内 append 可重分配，逐项现取（文件纪律）。
+            if (sema.air_instructions.items(.tag)[@intFromEnum(ainst)] != .arg) continue;
             pi += 1;
             if (pi > n_users) break;
             const field: u32 = pi; // param 槽＝顺位（pc 占 0）
@@ -2439,7 +2450,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     } } });
     try z_main.appendSlice(gpa, &.{ ctp, cpp, cps });
     for (site_arg_refs.items, 0..) |aref, j| {
-        const pj = Type.fromInterned(finfo.param_types.get(ip)[j]);
+        const pj = Type.fromInterned(ptypes_owned.items[j]);
         const pp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
             .ty = Air.internedToRef((try pt.singleMutPtrType(pj)).toIntern()),
             .payload = try sema.addExtra(Air.StructField{ .struct_operand = ctp.toRef(), .field_index = @intCast(1 + j) }),
