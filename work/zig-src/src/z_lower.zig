@@ -561,19 +561,20 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
 
     // z-pass plant-label 发射（A3；最小直线形先行，嵌套随后）：挂起点原地展开。
     // 布局（主 body 顶层序列，原序）：
-    //   [透传保留] prologue(casted/pc_ptr/base/param_loads/result)
-    //   entry: [z_label(0)=首入口标定, pc load, intcast, add, z_indirectbr(target,[0,R1..])]
+    //   [透传保留] z_label(0) prologue(casted/pc_ptr/base/param_loads/result)
+    //   entry: [pc load, intcast, add, z_indirectbr(target,[0,R1..])]
     //   orig_body 原样（z_yield 原位展开为挂起序列；ret 原位展开为完成序列）
-    // 挂起序列（z_yield 处，就地替换 1 条为 N 条；参考 comp 链挂起臂 §sys)：
-    //   [z_blockaddr(R)=R 取址, sub(R-base), trunc u32, store pc, ret.yielded,
-    //    pc重载/load+intcast+add, z_indirectbr(重载pc,[0,R..]), z_label(R)=R 标定]
-    // 设计依据（master zirZYield 三段式：suspend-store → indirect_jump(exit) → label l_k）：
-    // 挂起动作必须以 indirectbr 终结（G3：ret 会清空 live-set，只有 indirect_jump 能保住
-    // 后续 live）；ret.yielded 置于 store 后、indirectbr 前作统一挂起出口标记
-    // （Liveness 视其终结本路径=正确：挂起确实不 fall-through；值全进 frame，
-    // R 只经 dispatch 进入；LLVM continue 规则使其后 z_blockaddr 仍可达）。
-    // R 标定（z_label(R)）：紧跟挂起序列 indirectbr 后，R 体即其后原指令（不动）＋loads 前插。
-    // 完成序列（ret 处，就地展开）：[result store?, ret.done]（ret 恒终结，无后续）。
+    //   tail: [z_label(EXIT) 统一挂起出口, ret.yielded]
+    // 挂起序列（z_yield 处，就地替换 1 条为 N 条；master zirZYield 三段式：
+    // suspend-store → indirect_jump(exit) → label l_k）：
+    //   [z_blockaddr(R)取址, sub(R-base), trunc u32, store pc, z_indirectbr(exit)]
+    //   ＋其后 [z_label(R)标定]（R 体即其后原指令不动＋loads 前插）。
+    // 设计依据（master G3 定论：挂起动作绝不能以 ret 结尾——ret 清空 live-set，
+    // 杀死跨挂起 SSA（pc_ptr/base/result_ptr/param-loads）；只有 indirect_jump
+    // 能保住 live-set；yield 尾重载多余，resume 经 entry dispatch 重进）。
+    // R 标定（z_label(R)）：紧跟挂起 indirectbr 后（LLVM continue 规则进 R 的 BB）。
+    // 完成序列（ret 处，就地展开）：[result store?, ret.done]（尾单 ret，真终结）。
+    // 统一出口 tail：[z_label(EXIT), ret.yielded]（master lyield 同构；挂起跳此返回）.
     // spill：def 紧跟 store（D 支配 S 形＝直线体全部；三档一般形随嵌套来）；
     // R 用点改写为 R-head loads（walker 改写，全部 append 结束后）。
     // 主序列装配：R id 分配（0=首入口，挂起点逐个取号）＋prologue＋entry＋orig 原样
@@ -584,10 +585,12 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     if (survey.yields.items[0].body != 0) return zTodo(null, "plant-nested-nyi");
     const z_y0 = survey.yields.items[0];
     // R id：0=首入口；本挂起点 R=1（单挂起恒 1；多挂起点逐个取号，下步）。
+    // EXIT id：统一挂起出口（master lyield 同构；挂起 indirectbr 跳此返回 yielded）。
     const z_rid: u32 = 1;
+    const z_exit_id: u32 = 2;
     var ids: std.ArrayListUnmanaged(u32) = .empty;
     defer ids.deinit(gpa);
-    try ids.appendSlice(gpa, &.{ 0, z_rid });
+    try ids.appendSlice(gpa, &.{ 0, z_rid, z_exit_id });
     // spill 物料（plant 版：store 紧跟 def，load 前插 R 标定后；key=(def,rid))。
     // L2c-yield（z_yield 值跨挂起）：本形 resume 值恒 void（窄门已证非 void 即跳），
     // 物化走 void_users 改写，无 resume_mat。
@@ -637,12 +640,11 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // R 取址先合成（挂起序列 sub 需其 ref；标定 z_label(R)在挂起序列后落定——
     // 取址/标定分离正在于此：前向引用合法，BB 懒建）。
     const z_raddr = try lw.appendZBlockAddr(z_rid, usize_ref);
-    // 首入口标定 z_label(0) 在装配区落定（entry dispatch 之前，见下）。
-    // 挂起序列物料：sub(R-base)/trunc/store/ret.yielded/pc重载/indirectbr。
-    // pc 重载（yield 尾 dispatch）：挂起后统一经 dispatch 进 R（master exit-label 同构；
-    // 本形 exit≡R，单挂起无需统一出口块，直跳 R；多 R 时 exit 再统一，下步）。
+    // 挂起序列物料：sub(R-base)/trunc/store/indirectbr(exit)。
+    // exit 取址（统一挂起出口；master lyield 同构——挂起存 pc 后跳统一尾返回）。
     // base 自举：取址 z_blockaddr(0) 的值恒为首标定地址——首标定 z_label(0) 紧跟其后
     // 落定同一 BB（自举，无需预建；master label_addr 前向引用同款）。
+    const z_exit_addr = try lw.appendZBlockAddr(z_exit_id, usize_ref);
     const z_off = try lw.appendInstIndex(.{ .tag = .sub, .data = .{ .bin_op = .{
         .lhs = z_raddr.toRef(), .rhs = base_idx.toRef(),
     } } });
@@ -652,17 +654,10 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     const z_st = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
         .lhs = pc_ptr_idx.toRef(), .rhs = z_off32.toRef(),
     } } });
+    const z_exit = try lw.appendZIndirectBr(z_exit_addr.toRef(), ids.items);
+    // 统一出口 tail 物料：z_label(EXIT)＋ret.yielded（主 body 尾，挂起唯一返回点）。
+    const z_exit_lbl = try lw.appendZLabel(z_exit_id);
     const z_yret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = yielded_ref } });
-    const z_pc2 = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-        .ty = u32_ref, .operand = pc_ptr_idx.toRef(),
-    } } });
-    const z_pc2w = try lw.appendInstIndex(.{ .tag = .intcast, .data = .{ .ty_op = .{
-        .ty = usize_ref, .operand = z_pc2.toRef(),
-    } } });
-    const z_tgt2 = try lw.appendInstIndex(.{ .tag = .add, .data = .{ .bin_op = .{
-        .lhs = base_idx.toRef(), .rhs = z_pc2w.toRef(),
-    } } });
-    const z_exit = try lw.appendZIndirectBr(z_tgt2.toRef(), ids.items);
     // 主 body 装配（orig 原序；z_yield 原位展开为挂起序列；ret 原位展开为完成序列；
     // spill store 紧跟 def；R-head loads 前插 R 标定后）。
     var z_main: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -695,15 +690,39 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             .arg, .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index => continue, // 已透传
             .z_yield => {
                 if (inst != z_yinst) return zTodo(null, "plant-yield-mismatch");
-                try z_main.appendSlice(gpa, &.{ z_raddr, z_off, z_off32, z_st, z_yret, z_pc2, z_pc2w, z_tgt2, z_exit });
+                try z_main.appendSlice(gpa, &.{ z_raddr, z_off, z_off32, z_st, z_exit });
                 // R 标定落定（indirectbr 后同 body 后续；LLVM continue 规则进 R 的 BB）。
                 const z_rmark = try lw.appendZLabel(z_rid);
                 try z_main.append(gpa, z_rmark);
                 // R-head loads：本 R 用到（spill_edges uchunk==1）的 def 逐个前插。
+                // R 段 prologue 重派生（master zEnterResumeSegment 同构：resume 是全新
+                // 栈帧，label 前 dispatch 派生的 casted/pc_ptr 皆垃圾）——R 体首条重建。
+                const z_rcasted = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
+                    .ty = frame_ptr_ref, .operand = frame_ref,
+                } } });
+                const z_rpc = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                    .ty = u32_ptr_ref,
+                    .payload = try sema.addExtra(Air.StructField{ .struct_operand = z_rcasted.toRef(), .field_index = z_frame_field_pc }),
+                } } });
+                try z_main.appendSlice(gpa, &.{ z_rcasted, z_rpc });
                 for (spill_edges.items) |e| {
                     if (e.uchunk != z_rid) continue;
-                    const m = z_load_of.get(e.def) orelse return zTodo(null, "plant-load-missing");
-                    try z_main.appendSlice(gpa, &.{ m.fp, m.ld });
+                    if (!z_load_of.contains(e.def)) return zTodo(null, "plant-load-missing");
+                    // R-head load 的槽指针须重派生（同上：label 前派生的 fp 是垃圾）。
+                    const T = spill_ty_of.get(e.def).?;
+                    const field = spill_slot_of.get(e.def).?;
+                    const t_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(T)).toIntern());
+                    const rfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                        .ty = t_ptr_ref,
+                        .payload = try sema.addExtra(Air.StructField{ .struct_operand = z_rcasted.toRef(), .field_index = field }),
+                    } } });
+                    const t_ref = Air.internedToRef(T.toIntern());
+                    const rld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
+                        .ty = t_ref, .operand = rfp.toRef(),
+                    } } });
+                    try z_main.appendSlice(gpa, &.{ rfp, rld });
+                    // walker 改写目标换 R-head 新 load（旧 z_load_of 只作占位键）。
+                    try z_load_of.put(gpa, e.def, .{ .fp = rfp, .ld = rld });
                 }
             },
             .ret, .ret_safe => {
@@ -725,6 +744,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             },
         }
     }
+    // 统一出口 tail：[z_label(EXIT), ret.yielded]（主 body 尾；挂起 indirectbr 目标）。
+    try z_main.appendSlice(gpa, &.{ z_exit_lbl, z_yret });
     try lw.setMainBody(z_main.items);
     // walker 改写（全部 append 已结束，切片稳定）：void 边→void_value；
     // spill 边→R-head load；param 改写窄门前已做（arg→load）。
