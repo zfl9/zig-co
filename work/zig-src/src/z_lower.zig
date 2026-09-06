@@ -2552,24 +2552,11 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     const z_exit_addr = try lw.appendZBlockAddr(z_exit_id, usize_ref);
     const z_exit = try lw.appendZIndirectBr(z_exit_addr.toRef(), ids.items);
     const then_arm = [_]Air.Inst.Index{ z_raddr, z_off, z_off32, z_st, z_exit_addr, z_exit };
-    // else 臂显式跳 DONE（空臂后端 genBody crash——空 body 非法；双臂终结 leaf splice 同构；
-    // 取址同入臂内，与 then 对称）。
-    const z_done_addr0 = try lw.appendZBlockAddr(z_done_id, usize_ref);
-    const z_done_jump0 = try lw.appendZIndirectBr(z_done_addr0.toRef(), ids.items);
-    const else_arm = [_]Air.Inst.Index{ z_done_addr0, z_done_jump0 };
-    const cond_pay = try sema.addExtra(Air.CondBr{
-        .then_body_len = @intCast(then_arm.len),
-        .else_body_len = @intCast(else_arm.len),
-        .branch_hints = .{},
-    });
-    try sema.air_extra.ensureUnusedCapacity(gpa, then_arm.len + else_arm.len);
-    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(&then_arm));
-    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(&else_arm));
-    const cond = try lw.appendInstIndex(.{ .tag = .cond_br, .data = .{ .pl_op = .{
-        .operand = cmp.toRef(), .payload = cond_pay,
-    } } });
-    try z_main.append(gpa, cond);
-    try z_main.appendSlice(gpa, post_code.items); // 后段每次完成重算（纯故幂等：首入fallthrough＋R1完成续行）
+    // else 臂＝done 续行：后段（每次完成重算，纯故幂等）＋result store＋跳 DONE 全入臂内——
+    // 后段不可落主 body 续行位（双臂皆跳走，续行位不可达；leaf R-label 可达性同理）。
+    var else_list: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer else_list.deinit(gpa);
+    try else_list.appendSlice(gpa, post_code.items);
     // 统一双尾（leaf 同构）：DONE 完成唯一返回点（非 void R 先 res_store），EXIT 挂起唯一返回点。
     // ret 操作数直引（同段纯值，线性支配；1b-4 接 spill 同步覆写本键）。
     const zret_ref: Air.Inst.Ref = sema.air_instructions.items(.data)[@intFromEnum(zret)].un_op;
@@ -2577,8 +2564,25 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         const res_store = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
             .lhs = rp, .rhs = zret_ref,
         } } });
-        try z_main.append(gpa, res_store);
+        try else_list.append(gpa, res_store);
     }
+    // else 取址＋跳 DONE 续尾（与 then 对称，取址入臂保 def 闭包）。
+    const z_done_addr0 = try lw.appendZBlockAddr(z_done_id, usize_ref);
+    const z_done_jump0 = try lw.appendZIndirectBr(z_done_addr0.toRef(), ids.items);
+    try else_list.appendSlice(gpa, &.{ z_done_addr0, z_done_jump0 });
+    const cond_pay = try sema.addExtra(Air.CondBr{
+        .then_body_len = @intCast(then_arm.len),
+        .else_body_len = @intCast(else_list.items.len),
+        .branch_hints = .{},
+    });
+    try sema.air_extra.ensureUnusedCapacity(gpa, then_arm.len + else_list.items.len);
+    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(&then_arm));
+    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(else_list.items));
+    const cond = try lw.appendInstIndex(.{ .tag = .cond_br, .data = .{ .pl_op = .{
+        .operand = cmp.toRef(), .payload = cond_pay,
+    } } });
+    try z_main.append(gpa, cond);
+    // 统一双尾（leaf 同构）：DONE 完成唯一返回点，EXIT 挂起唯一返回点。
     const z_done_lbl = try lw.appendZLabel(z_done_id);
     const z_dret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = done_ref } });
     const z_exit_lbl = try lw.appendZLabel(z_exit_id);
