@@ -234,6 +234,10 @@ fn leafNarrowGate(pt: Zcu.PerThread, sema: *Sema, survey: *const CfgSurvey, orig
 const SpillEdge = struct { def: Air.Inst.Index, user: Air.Inst.Index, uchunk: u32 };
 /// plant 物料对（槽指针＋值；store/load 各一）。
 const ZPlantMat = struct { fp: Air.Inst.Index, ld: Air.Inst.Index };
+/// plant yield 值物化输入（R-head 内 Task.state.resuming payload→frame 槽现载；
+/// void 挂起传 null——R-head 无额外动作，行为与旧 void 路径逐字一致）。
+/// def＝本 R 对应的 z_yield；task＝隐藏 task_arg（R-head 内 bitcast 中转，rcasted 同款）。
+const ZYieldMat = struct { def: Air.Inst.Index, task: Air.Inst.Ref };
 /// plant R-head 发射（R 标定后：rcasted/rpc 重派生＋本 R 边逐个 loads；walker 键换新 load）。
 /// 直线 .z_yield 臂与嵌套 splice 共用（out＝z_main／新臂）。merge 集用户跳过
 /// （容器外用点 R-head 不支配，走用点前现载）。false＝干净拒（ defence 位无物化）。
@@ -252,8 +256,12 @@ fn plantEmitRHead(
     merge_userset: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     rid: u32,
     out: *std.ArrayListUnmanaged(Air.Inst.Index),
+    ymat: ?ZYieldMat,
+    yield_defs: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
 ) Zcu.SemaError!bool {
     const gpa = pt.zcu.gpa;
+    const zcu = pt.zcu;
+    const ip = &zcu.intern_pool;
     const z_rcasted = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
         .ty = frame_ptr_ref, .operand = frame_ref,
     } } });
@@ -262,10 +270,46 @@ fn plantEmitRHead(
         .payload = try sema.addExtra(Air.StructField{ .struct_operand = z_rcasted.toRef(), .field_index = pc_field }),
     } } });
     try out.appendSlice(gpa, &.{ z_rcasted, z_rpc });
+    // yield 值物化（resume_mat：本 R 的 z_yield 非 void 结果＝drive 刚存入
+    // Task.state.resuming payload 的 arg；drive 置 tag＋存 arg 先行（need_payload
+    // 同谓词非零位宽，见 driveActorInner）。R-head 内现载→frame 槽（槽由 spill 系
+    // 预留；他 R 的 yield 边只读 frame，不过 Task——payload 每次 resume 不同）。
+    // 置放正确性：R-head 仅 resume 路径执行（首入 dispatch pc=0 直落 body，挂起即
+    // exit；resume 由 dispatch 直入本 R），此时 state 恒 .resuming，读 payload 合法。
+    if (ymat) |ym| {
+        const ytmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+        const YT = spill_ty_of.get(ym.def).?;
+        const yfield = spill_slot_of.get(ym.def).?;
+        const task_ptr_ty = ytmp.typeOf(ym.task, ip);
+        const state_ty = task_ptr_ty.childType(zcu).fieldType(@as(usize, z_task_field_state), zcu);
+        const y_task = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
+            .ty = Air.internedToRef(task_ptr_ty.toIntern()), .operand = ym.task,
+        } } });
+        const y_state_p = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+            .ty = Air.internedToRef((try pt.singleMutPtrType(state_ty)).toIntern()),
+            .payload = try sema.addExtra(Air.StructField{ .struct_operand = y_task.toRef(), .field_index = z_task_field_state }),
+        } } });
+        const y_ptr_ty = try pt.singleMutPtrType(YT);
+        const y_pp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr_index_2, .data = .{ .ty_op = .{
+            .ty = Air.internedToRef(y_ptr_ty.toIntern()), .operand = y_state_p.toRef(),
+        } } });
+        const y_ld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
+            .ty = Air.internedToRef(YT.toIntern()), .operand = y_pp.toRef(),
+        } } });
+        const y_fp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+            .ty = Air.internedToRef(y_ptr_ty.toIntern()),
+            .payload = try sema.addExtra(Air.StructField{ .struct_operand = z_rcasted.toRef(), .field_index = yfield }),
+        } } });
+        const y_st = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+            .lhs = y_fp.toRef(), .rhs = y_ld.toRef(),
+        } } });
+        try out.appendSlice(gpa, &.{ y_task, y_state_p, y_pp, y_ld, y_fp, y_st });
+    }
     for (spill_edges) |e| {
         if (e.uchunk != rid) continue;
         if (merge_userset.contains(e.user)) continue;
-        if (!z_load_of.contains(e.def)) return zTodo(null, "plant-load-missing");
+        // yield 边无 store 预物化（def 时无值），z_load_of 由本 R 现载回填，故放行。
+        if (!z_load_of.contains(e.def) and !yield_defs.contains(e.def)) return zTodo(null, "plant-load-missing");
         const T = spill_ty_of.get(e.def).?;
         const field = spill_slot_of.get(e.def).?;
         const t_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(T)).toIntern());
@@ -349,14 +393,11 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     defer spill_ty_of.deinit(gpa);
     var spill_slot_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
     defer spill_slot_of.deinit(gpa);
-    // L2c-yield 登记（z_yield 跨块 uses：槽位走 spill 系，物化走 resume_mat，不走 store_mat）。
+    // L2c-yield 登记（z_yield 非 void 结果跨挂起用：槽位走 spill 系（frame 槽预留），
+    // 物化走 R-head 内 Task.state.resuming→frame 装载（见 plantEmitRHead＋ZYieldMat；
+    // 旧 resume_mat 单点预物化已删：Task payload 每次 resume 不同，必须逐 R 现载）。
     var yield_defs: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer yield_defs.deinit(gpa);
-    const ResumeMat = struct { pp: Air.Inst.Index, ld: Air.Inst.Index, fp: Air.Inst.Index, st: Air.Inst.Index };
-    var resume_mat: std.AutoHashMapUnmanaged(Air.Inst.Index, ResumeMat) = .empty;
-    defer resume_mat.deinit(gpa);
-    var yield_top: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    defer yield_top.deinit(gpa);
 
     // 主 body 解码（注意：后续 append 会使 items 切片重分配，inst 索引先拷贝自有）。
     const main_idx = sema.air_extra.items[@intFromEnum(Air.ExtraIndex.main_block)];
@@ -527,7 +568,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                         continue;
                     }
                     if (YT.toIntern() == .noreturn_type) return false;
-                    if ((YT.abiSizeSema(pt) catch return false) == 0) return false;
+                    if ((YT.abiSizeSema(pt) catch return false) == 0) return zTodo(null, "plant-yieldval-zerowidth-nyi");
                     try spill_edges.append(gpa, .{ .def = def, .user = user, .uchunk = uc });
                     const ygop = try spill_ty_of.getOrPut(gpa, def);
                     if (!ygop.found_existing) {
@@ -595,10 +636,16 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     var z_rid_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
     defer z_rid_of.deinit(gpa);
     for (survey.yields.items, 0..) |zy, zk| try z_rid_of.put(gpa, zy.inst, @intCast(zk + 1));
-    // spill 门已开（直线单挂起标量 spill 发射随行：store 紧跟 def＋R-head loads＋walker）。
-    // yield 值跨挂起（resume 物化：Task 边表/resuming payload，下步）仍拒——否则 R-head
-    // 无物化致 plant-load-missing 后拒（变异已发生，脏 AIR）。
-    if (yield_defs.count() != 0) return zTodo(null, "plant-yieldval-nyi");
+    // yield 值物化门（resume_mat 今已建成，见 plantEmitRHead＋ZYieldMat）：直线形放行
+    // （R-head 内 Task.state.resuming→frame 装载，用点走既有 spill 通路）；嵌套挂起带值
+    // 仍拒——merge 用点可能是未悬挂路径（条件未取／走他臂），读未物化槽＝静默垃圾，先响亮拒。
+    {
+        var zhas_nested = false;
+        for (survey.yields.items) |zy| {
+            if (zy.body != 0) zhas_nested = true;
+        }
+        if (zhas_nested and yield_defs.count() != 0) return zTodo(null, "plant-nested-yieldval-nyi");
+    }
     // merge 用户集（段 1 但居容器外：R-head 不支配，用点前现载；walker 键见发射段）。
     // 嵌套 ret 用户亦入集（ret-splice 现载 triple，R-head 跳过其边）。
     var z_merge_userset: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
@@ -853,7 +900,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         result_ptr_ref = res_cast.toRef();
         result_ptr_insts = .{ opt_any, res_cast };
     }
-    // L2c-yield 物化合成（yield_top/resume_mat）：plant 下 R 标定后重建（见下步装配）。
+    // L2c-yield 物化（resume_mat）：plantEmitRHead 内 R-head 现载（见 ZYieldMat）。
     // dispatch 物料（pc load/intcast/add）：plant 下 entry 块内重建（见下步装配）。
 
     // z-pass plant-label 发射（A3；最小直线形先行，嵌套随后）：挂起点原地展开。
@@ -885,8 +932,9 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     for (survey.yields.items, 0..) |_, zk| try ids.append(gpa, @intCast(zk + 1));
     try ids.appendSlice(gpa, &.{ z_exit_id, z_done_id });
     // spill 物料（plant 版：store 紧跟 def，load 前插 R 标定后；key=(def,rid))。
-    // L2c-yield（z_yield 值跨挂起）：本形 resume 值恒 void（窄门已证非 void 即跳），
-    // 物化走 void_users 改写，无 resume_mat。
+    // L2c-yield（z_yield 值跨挂起）：def 时无值可存（resume 值到达于 resume 时），故跳过
+    // store 预物化；R-head 内 Task→frame 装载（见 plantEmitRHead），z_load_of 由 R-head
+    // 现载回填（guard 对 yield_defs 放行）。
     var z_store_mat: std.AutoHashMapUnmanaged(Air.Inst.Index, ZPlantMat) = .empty;
     defer z_store_mat.deinit(gpa);
     var z_load_of: std.AutoHashMapUnmanaged(Air.Inst.Index, ZPlantMat) = .empty;
@@ -1011,7 +1059,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             }
             try znew_arm.appendSlice(gpa, &.{ z_exit_addr, z_raddr, z_off, z_off32, z_st, z_exit, z_rmark });
             // R-head loads 共用发射（R 区用点；merge 集用户跳过，走用点前现载）。
-            if (!try plantEmitRHead(pt, sema, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc, &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_of, &z_merge_userset, zrid, &znew_arm)) return false;
+            const zymat: ?ZYieldMat = if (yield_defs.contains(zny.inst)) .{ .def = zny.inst, .task = task_arg.toRef() } else null;
+            if (!try plantEmitRHead(pt, sema, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc, &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_of, &z_merge_userset, zrid, &znew_arm, zymat, &yield_defs)) return false;
             for (ztgt.items[zypos + 1 ..]) |zainst| {
                 try znew_arm.append(gpa, zainst);
             }
@@ -1038,7 +1087,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 if (z_store_mat.get(zainst)) |zm| try znew_arm.appendSlice(gpa, &.{ zm.fp, zm.ld });
             }
             try znew_arm.appendSlice(gpa, &.{ z_exit_addr, z_raddr, z_off, z_off32, z_st, z_exit, z_rmark });
-            if (!try plantEmitRHead(pt, sema, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc, &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_of, &z_merge_userset, zrid, &znew_arm)) return false;
+            const zymat: ?ZYieldMat = if (yield_defs.contains(zny.inst)) .{ .def = zny.inst, .task = task_arg.toRef() } else null;
+            if (!try plantEmitRHead(pt, sema, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc, &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_of, &z_merge_userset, zrid, &znew_arm, zymat, &yield_defs)) return false;
             for (zold_body.items[zypos + 1 ..]) |zainst| {
                 try znew_arm.append(gpa, zainst);
             }
@@ -1216,7 +1266,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 const z_rmark = try lw.appendZLabel(zrid);
                 try z_main.append(gpa, z_rmark);
                 // R-head loads 共用发射（见 plantEmitRHead；直线形 merge 集恒空）。
-                if (!try plantEmitRHead(pt, sema, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc, &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_of, &z_merge_userset, zrid, &z_main)) return false;
+                const zymat: ?ZYieldMat = if (yield_defs.contains(inst)) .{ .def = inst, .task = task_arg.toRef() } else null;
+                if (!try plantEmitRHead(pt, sema, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc, &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_of, &z_merge_userset, zrid, &z_main, zymat, &yield_defs)) return false;
             },
             .ret, .ret_safe => {
                 // 完成序列：result store（非 void R）＋间接跳完成（ret 只留主 body 尾单条；
@@ -1280,7 +1331,6 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             if (!r.ok) return false;
         }
         for (spill_edges.items) |e| {
-            if (yield_defs.contains(e.def)) continue; // void-yield 本形无此项；防御
             // merge 键优先（用点前现载 triple；同一 user 多 def 各键各值）。
             if (z_merge_ld.get(.{ .user = e.user, .def = e.def })) |zmld| {
                 const r = try walker2.visit(e.user, .{ .replace = .{ .old = e.def, .new = zmld.toRef() } });
