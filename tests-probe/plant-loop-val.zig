@@ -1,0 +1,42 @@
+// plant loop体带值形：while(true)内yield值累加（payload逐resume不同，经frame跨迭代）。
+// 期望：PASS，RUN=0（10+20+30=60）。
+const std = @import("std");
+pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
+
+z_fn leaf(n: u32) u32 {
+    var i: u32 = 0;
+    var acc: u32 = 0;
+    while (true) {
+        if (i >= n) break;
+        const v = @yield();
+        acc += v;
+        i += 1;
+    }
+    return acc;
+}
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const t = try @spawn(alloc, leaf, .{3});
+    switch (t.state) {
+        .yielded => {},
+        else => return error.NotYielded1,
+    }
+    @resume(t, 10);
+    switch (t.state) {
+        .yielded => {},
+        else => return error.NotYielded2,
+    }
+    @resume(t, 20);
+    switch (t.state) {
+        .yielded => {},
+        else => return error.NotYielded3,
+    }
+    @resume(t, 30);
+    switch (t.state) {
+        .done => |rv| {
+            if (rv != 60) return error.BadVal;
+        },
+        else => return error.NotDone,
+    }
+}
