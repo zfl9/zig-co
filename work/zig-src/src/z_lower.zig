@@ -2859,7 +2859,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         const datas_now = sema.air_instructions.items(.data);
         var pi: u32 = 0;
         for (oc_body.items) |inst| {
-            if (tags[@intFromEnum(inst)] != .arg) continue;
+            // 切片卫生：改写期 tag 逐项现取（append 可致重分配，entry 切片悬空，见下）。
+            if (sema.air_instructions.items(.tag)[@intFromEnum(inst)] != .arg) continue;
             pi += 1;
             if (pi > n_users) break;
             try ftypes.append(gpa, datas_now[@intFromEnum(inst)].arg.ty.toType().toIntern());
@@ -2896,7 +2897,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     {
         var s2: u32 = 0;
         for (oc_body.items) |inst| {
-            if (tags[@intFromEnum(inst)] != .arg) continue;
+            if (sema.air_instructions.items(.tag)[@intFromEnum(inst)] != .arg) continue;
             s2 += 1;
             if (s2 == n_users + 2) frame_arg = inst;
         }
@@ -2904,7 +2905,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     const frame_aref = frame_arg.toRef();
     // 透传保留（args/dbg 留主 body）。
     for (oc_body.items) |inst| {
-        switch (tags[@intFromEnum(inst)]) {
+        switch (sema.air_instructions.items(.tag)[@intFromEnum(inst)]) {
             .arg, .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index => try z_main.append(gpa, inst),
             // 已附着段值者随段走（门段 pass2 附着）；常量/.arg 源置顶（支配全函数）。
             .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => {
@@ -3055,17 +3056,24 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         const co = arm_sites.items[0].owner;
         const cx5e = blk: {
             const tmp5e: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
-            break :blk tmp5e.extraData(Air.CondBr, datas[@intFromEnum(co)].pl_op.payload);
+            break :blk tmp5e.extraData(Air.CondBr, sema.air_instructions.items(.data)[@intFromEnum(co)].pl_op.payload);
         };
         const then5e: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx5e.end..][0..cx5e.data.then_body_len]);
         const else5e: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx5e.end + cx5e.data.then_body_len ..][0..cx5e.data.else_body_len]);
+        // owned 脱钩（下循环内 addExtra 可致 extra 重分配，borrowed 切片悬空；F12）。
+        var then_owned: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        defer then_owned.deinit(gpa);
+        var else_owned: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        defer else_owned.deinit(gpa);
+        try then_owned.appendSlice(gpa, then5e);
+        try else_owned.appendSlice(gpa, else5e);
         var new_arms: [2]std.ArrayListUnmanaged(Air.Inst.Index) = .{ .empty, .empty };
         defer {
             for (new_arms[0..]) |*na| na.deinit(gpa);
         }
         for (arm_sites.items, 0..) |as, ai| {
             const rid: u32 = @intCast(ai + 1);
-            const src_arm = if (as.then_arm) then5e else else5e;
+            const src_arm: []const Air.Inst.Index = if (as.then_arm) then_owned.items else else_owned.items;
             var nb = &new_arms[if (as.then_arm) @as(usize, 0) else @as(usize, 1)];
             // 前段（marker 前纯段；首入＋R 皆顺序执行，单复用合法——纯值无新鲜 def）。
             for (src_arm[0..as.pos]) |pi2| try nb.append(gpa, pi2);
@@ -3154,7 +3162,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             defer else_arm_l.deinit(gpa);
             // 后段（marker 后纯段，落 else 续行；done 自然落出 cond 续主路）。
             for (src_arm[as.pos + 1 ..]) |pi2| {
-                if (tags[@intFromEnum(pi2)] == .br) continue; // 原终结 br 由外层 cond 接管
+                if (sema.air_instructions.items(.tag)[@intFromEnum(pi2)] == .br) continue; // 原终结 br 由外层 cond 接管
                 try else_arm_l.append(gpa, pi2);
             }
             const cond_pay = try sema.addExtra(Air.CondBr{
