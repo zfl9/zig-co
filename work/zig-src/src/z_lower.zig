@@ -807,6 +807,58 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 }
             }
         }
+        // 挂起点自身的值用户（L1b 只见顶层 def，嵌套 yield 自身无人分类，此处补齐——
+        // if-expr 的 br-operand／var 的 store 皆此类，不补则悬空消费标记致 LivenessInvalid）。
+        // void→void_users 改写；noreturn／零位宽响亮拒（L1b 同谓词）；其余登记槽位＋边
+        // （不走标量门——ResumeArg 可为任意有位宽类型，L1b 同款）；
+        // 臂内挂起后＝R 区（R-head 现载＋ymat 物化）；顶层容器后＝merge（嵌套 yield 直引
+        // 容器外理论不可达，响亮拒）；其余（挂起前／容器前／他处）皆首项序，跳过。
+        {
+            const zYT = zsyn_air.typeOfIndex(zyn.inst, ip);
+            var zyui: u32 = 0;
+            while (zyui < zflat_len) : (zyui += 1) {
+                const zyuser: Air.Inst.Index = @enumFromInt(zyui);
+                if (zyuser == zyn.inst) continue;
+                const zyr = try zsyn_walker.visit(zyuser, .{ .find = zyn.inst });
+                if (!zyr.ok) return zTodo(null, "plant-nested-walk-nyi");
+                if (!zyr.found) continue;
+                var zycross = false;
+                var zymerge = false;
+                if (zarm_idx.get(zyuser)) |zyap| {
+                    if (zyap > zypos) zycross = true;
+                } else if (pos_of.get(zyuser)) |zyup| {
+                    if (zyup > zcpos) {
+                        zycross = true;
+                        zymerge = true;
+                    }
+                } else if (outerTopPos(&survey, &pos_of, zyuser)) |zyop| {
+                    if (zyop != zcpos) return zTodo(null, "plant-nested-use-nyi");
+                } else return zTodo(null, "plant-nested-use-nyi");
+                if (!zycross) continue;
+                if (zYT.toIntern() == .void_type) {
+                    try void_users.append(gpa, .{ .def = zyn.inst, .user = zyuser, .uchunk = zrid });
+                    continue;
+                }
+                if (zYT.toIntern() == .noreturn_type) return zTodo(null, "plant-nested-noret-nyi");
+                if ((zYT.abiSizeSema(pt) catch return false) == 0) return zTodo(null, "plant-nested-yieldval-zerowidth-nyi");
+                if (zymerge) return zTodo(null, "plant-nested-yieldval-merge-nyi");
+                var zy_dup = false;
+                for (spill_edges.items) |ze| {
+                    if (ze.def == zyn.inst and ze.user == zyuser) {
+                        zy_dup = true;
+                        break;
+                    }
+                }
+                if (zy_dup) continue;
+                try spill_edges.append(gpa, .{ .def = zyn.inst, .user = zyuser, .uchunk = zrid });
+                const zygop = try spill_ty_of.getOrPut(gpa, zyn.inst);
+                if (!zygop.found_existing) {
+                    zygop.value_ptr.* = zYT;
+                    try spill_defs.append(gpa, zyn.inst);
+                    try yield_defs.put(gpa, zyn.inst, {});
+                }
+            }
+        }
         log.debug("leaf {} nested spill: defs={} edges={} merge={}", .{ func_index, zdefs.items.len, spill_edges.items.len, z_merge_userset.count() });
     }
     // resume 语义（已澄清，无门）：每次重入（首调/resume）都从函数头执行，
