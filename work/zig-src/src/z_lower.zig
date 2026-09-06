@@ -2266,6 +2266,10 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     const ZSpillUse = struct { user: Air.Inst.Index, val: Air.Inst.Index };
     var spill_uses: std.ArrayListUnmanaged(ZSpillUse) = .empty;
     defer spill_uses.deinit(gpa);
+    // 4c marker 跨段登记：非 void marker 任一用点皆登记（含本站段内；发射按有无跨段二选一）。
+    const ZSpillMark = struct { marker: Air.Inst.Index, si: usize };
+    var zspill_marks: std.ArrayListUnmanaged(ZSpillMark) = .empty;
+    defer zspill_marks.deinit(gpa);
     for (main_body) |inst| {
         switch (tags[@intFromEnum(inst)]) {
             .arg => {
@@ -2494,8 +2498,9 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     // （1b-2b/4/5；`_ =` 丢弃零用点，本刀免改写）。
     // walker 全 ok 预验（改写段同输入确定性复跑，门后 !ok 即门 bug→fail-fast，禁静默错码；
     // 回退旧机仅门段（零变异）允许，改写开始后无回退。）
-    // marker 用点门（逐站点）：void 子→非 dbg 用点即他形；非 void 子→用点须落本站后段
-    // （segs[si]；尾 ret 直返（`return z_call`）亦容，load 支配同臂 store；跨段→1b-4）。
+    // marker 用点门（逐站点）：void 子→非 dbg 用点即他形；非 void 子→用点登记 spill
+    // （4c：本站段内直用走 else 头 load 全局 remap；任一跨段（后段/zret）则全用点逐段取；
+    // 早段（先用后定）/他处→拒）。
     for (sites.items, 0..) |st, si| {
         const zm = st.marker;
         const nonvoid_m = st.child_r_ty.toIntern() != .void_type;
@@ -2509,16 +2514,40 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             if (!rr.ok) return false;
             if (!rr.found) continue;
             switch (tags[@intFromEnum(user)]) {
-                .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => continue,
-                else => {
-                    if (!nonvoid_m) return false;
-                    if (user == zret) continue;
-                    var inside = false;
-                    for (segs.items[si].items) |m| if (m == user) {
-                        inside = true;
+                .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => {
+                    if (!nonvoid_m) continue;
+                    // 非 void marker dbg：登记（pass2 已附着站段，随发射二选一覆盖）。
+                    var known = false;
+                    for (zspill_marks.items) |z| if (z.marker == zm) {
+                        known = true;
                         break;
                     };
-                    if (!inside) return false;
+                    if (!known) try zspill_marks.append(gpa, .{ .marker = zm, .si = si });
+                    try spill_uses.append(gpa, .{ .user = user, .val = zm });
+                    continue;
+                },
+                else => {
+                    if (!nonvoid_m) return false;
+                    // 登记（去重 marker；用点全记，发射二选一）。
+                    var known = false;
+                    for (zspill_marks.items) |z| if (z.marker == zm) {
+                        known = true;
+                        break;
+                    };
+                    if (!known) try zspill_marks.append(gpa, .{ .marker = zm, .si = si });
+                    try spill_uses.append(gpa, .{ .user = user, .val = zm });
+                    // 早段/他处→拒（后段＋尾 ret 登记后容）。
+                    if (user == zret) continue;
+                    var in_later = false;
+                    var j: usize = si;
+                    while (j < segs.items.len) : (j += 1) {
+                        for (segs.items[j].items) |m| if (m == user) {
+                            in_later = true;
+                            break;
+                        };
+                        if (in_later) break;
+                    }
+                    if (!in_later) return false;
                 },
             }
         }
@@ -2911,7 +2940,24 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         defer else_arm_l.deinit(gpa);
         // else_k 组装（非 void 子先 zres 取值＋marker remap：load 居 else 头支配后段；
         // 门段已验用点⊆后段+dbg/zret，改写确定性复跑 !ok→unreachable）。
+        // 4c：任一跨段用点→走 spill 逐段取（下），此处不全局 remap（else 头 load 会被 resume 跳过）。
+        var has_xseg = false;
         if (st.child_r_ty.toIntern() != .void_type) {
+            for (spill_uses.items) |su| {
+                if (su.val != st.marker) continue;
+                if (su.user == zret and k + 1 == sites.items.len) continue; // 末站尾 ret＝段内
+                var in_own = false;
+                for (segs.items[k].items) |m| if (m == su.user) {
+                    in_own = true;
+                    break;
+                };
+                if (!in_own) {
+                    has_xseg = true;
+                    break;
+                }
+            }
+        }
+        if (st.child_r_ty.toIntern() != .void_type and !has_xseg) {
             const mzt = max_zres_ty orelse unreachable; // 门段保非 void 站必有槽
             const zrp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
                 .ty = Air.internedToRef((try pt.singleMutPtrType(mzt)).toIntern()),
@@ -2960,6 +3006,37 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             var walker = RefWalker{ .sema = sema };
             for (ulist.items) |u| {
                 const rr = try walker.visit(u, .{ .replace = .{ .old = sv, .new = lld.toRef() } });
+                if (!rr.ok) unreachable; // 门段已登记，确定性复跑必 ok
+            }
+        }
+        // 4c：marker 跨段用点取（zres 槽免存；子 R 类型；本站段＋末站尾 ret 用点各取）。
+        for (zspill_marks.items) |zmr| {
+            var ulist: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+            defer ulist.deinit(gpa);
+            for (spill_uses.items) |su| {
+                if (su.val != zmr.marker) continue;
+                if (su.user == zret) {
+                    if (k + 1 == sites.items.len) try ulist.append(gpa, su.user);
+                    continue;
+                }
+                for (segs.items[k].items) |m| if (m == su.user) {
+                    try ulist.append(gpa, su.user);
+                    break;
+                };
+            }
+            if (ulist.items.len == 0) continue;
+            const mr_ty = sites.items[zmr.si].child_r_ty;
+            const mlfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                .ty = Air.internedToRef((try pt.singleMutPtrType(mr_ty)).toIntern()),
+                .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = zres_slot }),
+            } } });
+            const mlld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
+                .ty = Air.internedToRef(mr_ty.toIntern()), .operand = mlfp.toRef(),
+            } } });
+            try else_arm_l.appendSlice(gpa, &.{ mlfp, mlld });
+            var walker = RefWalker{ .sema = sema };
+            for (ulist.items) |u| {
+                const rr = try walker.visit(u, .{ .replace = .{ .old = zmr.marker, .new = mlld.toRef() } });
                 if (!rr.ok) unreachable; // 门段已登记，确定性复跑必 ok
             }
         }
