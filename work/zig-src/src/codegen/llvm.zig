@@ -1531,10 +1531,10 @@ pub const Object = struct {
         defer fg.deinit();
         deinit_wip = false;
 
-        // z-pass：actor 预扫描——AIR `.arg` 总数（前导 user arg 判别）＋
-        // 主 body walk：首个 block = entry（BB 最先建，保证 LLVM 函数入口正确），
-        // 后续顶层 block 按序 = chunk（id 0,1,2…，与 z_lower 合成顺序一致；
-        // marker 只置用点，映射纯位置约定，不读 body[0]）。
+        // z-pass plant-label：actor 预扫描只数 AIR `.arg` 总数（前导 user arg
+        // 判别）。label BB 全懒建（getZLabelBlock 按需，master G4 同款）：
+        // z_blockaddr 可能先于/后于其逻辑位置出现，预建的位置约定（首 block =
+        // entry、后续按序 = chunk）在 plant-label 下不再成立，删。
         if (fn_info.is_z_fn) {
             const all_tags = air.instructions.items(.tag);
             var n_args: u32 = 0;
@@ -1542,20 +1542,6 @@ pub const Object = struct {
                 if (tag == .arg) n_args += 1;
             }
             fg.z_total_args = n_args;
-            var seen_entry = false;
-            var next_id: u32 = 0;
-            for (air.getMainBody()) |binst| {
-                if (all_tags[@intFromEnum(binst)] != .block) continue;
-                const bb = try fg.wip.block(0, if (!seen_entry) "ZEntry" else "ZLabel");
-                try fg.z_block_bbs.put(gpa, binst, bb);
-                if (!seen_entry) {
-                    fg.z_entry_bb = bb;
-                    seen_entry = true;
-                    continue;
-                }
-                try fg.z_label_bbs.put(gpa, next_id, bb);
-                next_id += 1;
-            }
         }
 
         fg.genBody(air.getMainBody(), .poi) catch |err| switch (err) {
@@ -4740,12 +4726,10 @@ pub const FuncGen = struct {
     z_total_args: u32 = 0,
     /// 已消费的 AIR `.arg` 序数（含跳过的 user arg）。
     z_arg_ordinal: u32 = 0,
-    /// label id → 预建 LLVM BB（z_blockaddr 目标；prologue 间接跳转用）。
+    /// z-pass plant-label：z_blockaddr id → LLVM BB（懒建；blockaddress/indirectbr
+    /// 目标。用 id 键而非 inst 键：同一 R 标定可能被深 clone 复制多份，id 是逻辑
+    /// label 身份，inst 只是某次出现。Upstream 对标 master `z_label_blocks`。）
     z_label_bbs: std.AutoHashMapUnmanaged(u32, Builder.Function.Block.Index) = .{},
-    /// AIR block inst → 预建 LLVM BB（airBlock 复用，不另建）。
-    z_block_bbs: std.AutoHashMapUnmanaged(Air.Inst.Index, Builder.Function.Block.Index) = .{},
-    /// actor 入口 block 的预建 BB（entry 前驱 LLVM-Entry 需显式 br，LLVM 禁 fall-through）。
-    z_entry_bb: ?Builder.Function.Block.Index = null,
 
     err_ret_trace: Builder.Value = .none,
 
@@ -4833,7 +4817,6 @@ pub const FuncGen = struct {
         }
         self.switch_dispatch_info.deinit(gpa);
         self.z_label_bbs.deinit(gpa);
-        self.z_block_bbs.deinit(gpa);
     }
 
     fn todo(self: *FuncGen, comptime format: []const u8, args: anytype) Error {
@@ -5145,29 +5128,38 @@ pub const FuncGen = struct {
                 .switch_br       => return self.airSwitchBr(inst, false),
                 .loop_switch_br  => return self.airSwitchBr(inst, true),
                 .loop            => return self.airLoop(inst),
-                .ret             => return self.airRet(inst, false),
-                .ret_safe        => return self.airRet(inst, true),
-                .ret_load        => return self.airRetLoad(inst),
+                // z-pass plant-label：z_indirectbr 后同 body 仍有后续（resume 段起点
+                // z_blockaddr）时必须 continue（master V55 同款：上游 return 会退出
+                // genBody 跳过一切，后续 zlabel 块全空 → broken module）。无后续时
+                // return（块已被 indirectbr 终结）。ret 同理：plant 体内 ret 后可跟
+                // 同 body 的 z_blockaddr（R 标定），有后续则 continue。
+                .z_indirectbr     => {
+                    try self.airZIndirectBr(inst);
+                    if (i + 1 < body.len) continue;
+                    return;
+                },
+                .ret             => {
+                    try self.airRet(inst, false);
+                    if (i + 1 < body.len) continue;
+                    return;
+                },
+                .ret_safe        => {
+                    try self.airRet(inst, true);
+                    if (i + 1 < body.len) continue;
+                    return;
+                },
+                .ret_load        => {
+                    try self.airRetLoad(inst);
+                    if (i + 1 < body.len) continue;
+                    return;
+                },
                 .trap            => return self.airTrap(inst),
                 .unreach         => return self.airUnreach(inst),
 
                 // Instructions which may be `noreturn`.
                 .block => res: {
                     const res = try self.airBlock(inst);
-                    if (self.typeOfIndex(inst).isNoReturn(zcu)) {
-                        // z-pass：预建 labeled chunk 经 dispatch 间接进入，后续顶层
-                        // block 仍可达，不可截断（上游单 noreturn 尾块假设在此不成立）；
-                        // 落完最后一个 chunk 后正常返回（Entry 靠 fall-through 进 ZEntry）。
-                        if (self.z_block_bbs.contains(inst)) {
-                            var more_z = false;
-                            var j: usize = i + 1;
-                            while (j < body.len) : (j += 1) {
-                                if (self.z_block_bbs.contains(body[j])) { more_z = true; break; }
-                            }
-                            if (more_z) break :res res;
-                        }
-                        return;
-                    }
+                    if (self.typeOfIndex(inst).isNoReturn(zcu)) return;
                     break :res res;
                 },
                 .dbg_inline_block => res: {
@@ -5184,8 +5176,10 @@ pub const FuncGen = struct {
                 .z_resume => return self.todo("z_resume marker reached codegen (z_lower NYI)", .{}),
                 .z_cancel => return self.todo("z_cancel marker reached codegen (z_lower NYI)", .{}),
                 .z_task => return self.todo("z_task marker reached codegen (z_lower NYI)", .{}),
+                // z-pass plant-label：z_blockaddr 是普通值指令（fall-through 进 label
+                // BB，见 airZBlockAddr），走通用 `try` 路径登记 func_inst_table；
+                // z_indirectbr 是终结器，上方 noreturn 分支已处理，此处不可达。
                 .z_blockaddr      => try self.airZBlockAddr(inst),
-                .z_indirectbr     => return self.airZIndirectBr(inst),
                 .call, .call_always_tail, .call_never_tail, .call_never_inline => |tag| res: {
                     const res = try self.airCall(inst, switch (tag) {
                         .call              => .auto,
@@ -6001,16 +5995,6 @@ pub const FuncGen = struct {
         const inst_ty = self.typeOfIndex(inst);
 
         if (inst_ty.isNoReturn(zcu)) {
-            // z-pass: labeled resume block 复用预建 BB（仅经 dispatch 间接进入）。
-            if (self.z_block_bbs.get(inst)) |bb| {
-                // entry 的前驱是 LLVM-Entry（prefix 无终结符），补显式 br
-                // （LLVM 基本块必须终结符结尾，块间 fall-through 非法）。
-                if (self.z_entry_bb) |ebb| if (ebb == bb) {
-                    bb.ptr(&self.wip).incoming += 1;
-                    _ = try self.wip.br(bb);
-                };
-                self.wip.cursor = .{ .block = bb };
-            }
             try self.genBodyDebugScope(maybe_inline_func, body, .none);
             return .none;
         }
@@ -6020,7 +6004,7 @@ pub const FuncGen = struct {
         var breaks: BreakList = if (have_block_result) .{ .list = .{} } else .{ .len = 0 };
         defer if (have_block_result) breaks.list.deinit(self.gpa);
 
-        const parent_bb = if (self.z_block_bbs.get(inst)) |bb| bb else try self.wip.block(0, "Block");
+        const parent_bb = try self.wip.block(0, "Block");
         try self.blocks.putNoClobber(self.gpa, inst, .{
             .parent_bb = parent_bb,
             .breaks = &breaks,
@@ -6072,19 +6056,45 @@ pub const FuncGen = struct {
         _ = try self.wip.br(block.parent_bb);
     }
 
-    /// z-pass: `z_blockaddr(id)` lowering——取预建 labeled BB 地址（blockaddress→usize）。
+    /// z-pass plant-label：id → LLVM BB 懒建（master `getZLabelBlock` 同款：
+    /// z_blockaddr 可先于其逻辑位置被引用——挂起动作的取址发生在标定出现前——
+    /// LLVM 允许 blockaddress 常量先物化，只要目标块最终存在）。
+    fn zGetLabelBlock(self: *FuncGen, id: u32) !Builder.Function.Block.Index {
+        if (self.z_label_bbs.get(id)) |bb| return bb;
+        const bb = try self.wip.block(0, "ZLabel");
+        try self.z_label_bbs.put(self.gpa, id, bb);
+        return bb;
+    }
+
+    fn zCurrentBlockTerminated(self: *FuncGen) bool {
+        const blk = self.wip.cursor.block.ptrConst(&self.wip);
+        if (blk.instructions.items.len == 0) return false;
+        return blk.instructions.items[blk.instructions.items.len - 1].isTerminatorWip(&self.wip);
+    }
+
+    /// z-pass plant-label：`z_blockaddr(id)` lowering = master `airLabel`＋`airLabelAddr`
+    /// 合体：若当前块 fall-through（未终结），先 br 进 label 块保 fall-through 路径，
+    /// 再切 cursor 到 label 块（其后指令落进新块）；返回值恒为该块地址（blockaddress→usize）。
+    /// Upstream 对标：`airLabel`（锚点）＋`airLabelAddr`（取址）。
     fn airZBlockAddr(self: *FuncGen, inst: Air.Inst.Index) !Builder.Value {
         const o = self.ng.object;
         const pt = self.ng.pt;
         const ty_pl = self.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;
         const extra = self.air.extraData(Air.ZBlockAddr, ty_pl.payload).data;
-        const bb = self.z_label_bbs.get(extra.id).?; // 预扫描已建（updateFunc）
+        const bb = try self.zGetLabelBlock(extra.id);
+        if (!self.zCurrentBlockTerminated()) {
+            bb.ptr(&self.wip).incoming += 1;
+            _ = try self.wip.br(bb);
+        }
+        self.wip.cursor = .{ .block = bb };
         const addr_const = try o.builder.blockAddrConst(self.wip.function, bb);
         const usize_ty = try o.lowerType(pt, Type.usize);
         return try self.wip.cast(.ptrtoint, addr_const.toValue(), usize_ty, "");
     }
 
-    /// z-pass: `z_indirectbr(pc, ids...)` lowering——纯间接跳转（计算 goto）。
+    /// z-pass plant-label：`z_indirectbr(pc, ids...)` lowering = master `airIndirectJump`
+    /// 同款（`jmp *addr` → LLVM `indirectbr`；目标表为全部合法 label，缺一即 broken
+    /// module）。Upstream 对标：`airIndirectJump`。
     fn airZIndirectBr(self: *FuncGen, inst: Air.Inst.Index) !void {
         const pl_op = self.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;
         const extra = self.air.extraData(Air.ZIndirectBr, pl_op.payload);
@@ -6092,7 +6102,7 @@ pub const FuncGen = struct {
         var targets: std.ArrayListUnmanaged(Builder.Function.Block.Index) = .empty;
         defer targets.deinit(self.gpa);
         try targets.ensureTotalCapacity(self.gpa, ids.len);
-        for (ids) |id| targets.appendAssumeCapacity(self.z_label_bbs.get(id).?);
+        for (ids) |id| targets.appendAssumeCapacity(try self.zGetLabelBlock(id));
         const pc = try self.resolveInst(pl_op.operand);
         const ptr = try self.wip.cast(.inttoptr, pc, .ptr, "");
         // indirectbr 边记账（同 airBr：incoming 与 Builder 内 branches 配对，finish 断言）。
