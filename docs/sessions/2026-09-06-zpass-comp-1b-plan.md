@@ -47,10 +47,22 @@
 ## 5. 待办（2026-09-06 夜追加，用户裁定）
 
 - [ ] **P0：5a 纯绿收官**。现状：`comp-if-pure-min` 已走通门全程，卡 codegen
-  `LivenessInvalid %6: different deaths`（内层 else_deaths `[%22,%19,%20]` 杀块后活值
-  `%22`；分析侧自洽，verify 回放分歧）。`Verify.zig` 有**未提交 TEMP 诊断**
-  （打印 mismatch 双方成员）且构建正断（`build-fast-llvm-0906-231137.log` 待读）。
-  顺序：读日志→修 TEMP 构建→拿证据→**回退 TEMP**→根治发射→首绿→全矩阵→记档 §7.29。
+  `LivenessInvalid %6: different deaths`。已取证定性（2026-09-07 晨，诊断3–18）：
+  - 现象：内层 cond（%50/%69）then＝挂起动作（z_indirectbr 终结）／else＝空续行
+    （纯形）→镜像死亡不对称（else_deaths `[%22,%19,%20]`，then 空）→外层 %6 回放
+    mismatch（首臂 record `{}` vs 次臂 live `{%22}`）。
+  - 根因：内层 cond 的挂起 then 臂以 z_indirectbr 终结、else 空续行，双臂不对称
+    破坏 mirror 数学（EXP-B/F3 同源：flat 重入体／空续行破坏 reconcile；
+    原生双臂恒 br 结尾重置 live）。appendCondBr 契约已明文（重入臂须 br 结尾）。
+  - 对照：诊断3–18（原生 plain-fn 复刻：noreturn-call 终结／可返回 call／块后
+    store／optional_payload／block 包裹，全 PASS）均绿——唯 z_indirectbr 终结形
+    无原生对照（上游无此终结器），系 plant 独有形状。
+  - 候选根治（待决策，见 §6）：A）else 空续行改 br 汇聚（需 join 标号——plant
+    无 join 模型，恐引入新结构）；B）挂起 then 臂改“store pc＋br 外层 block”
+    （退化成普通分支，挂起改由外层统一跳 EXIT——改语义模型）；C）内层 cond 改
+    Sema try 同形（outer Block＋else-br，F3 同款——结构最重）；D）重审 5a 发射
+    模型：臂内站点改直线脊柱式（cond 外提，站点落主路——即 5a/5c 统一模型）。
+  - 顺序：§6 决策→根治发射→首绿→全矩阵→记档 §7.29。TEMP 诊断已回退（工作区干净）。
 - [ ] **P1：zres 统一回迁（plant port 3291e57c）**。取证：2026-09-05 `3291e57c`
   已删 max-union zres 槽（marker 当 def 走 spill，A 档段内直连／B 档跨挂起登记，
   33 PASS；记档 overnight-l2d 末节）；2026-09-06 `bc871283`（1b-2b）plant 重写时
@@ -64,3 +76,23 @@
   ＋1b-5b 条件位消费（`bnd-zcall-in-cond`）＋旧机删除（`t7b-plaincall-seg`）。
 - [ ] **P3：1b-6 嵌套 comp → 1b-7 cancel 透传 → 44 红收敛 → 全矩阵＋ReleaseFast**
   → phase-2 会计。
+
+## 6. 需用户决策（P0 根治方向，2026-09-07 晨记）
+
+背景见 §5 P0 取证。内层 cond（站点 yielded 判分）`then＝挂起动作／else＝空续行`
+的不对称是 mismatch 之源。四个候选：
+
+- **A）else 空续行改 br 汇聚**：else 尾加 br→新 join 块。代价：plant 至今无 join
+  模型（脊柱/右嵌皆无 join），引入 join＝新结构＋新 liveness 形状，风险高。
+- **B）挂起 then 臂改普通分支**：then 改“store pc＋br 外层 block”，挂起改由外层
+  统一跳 EXIT。代价：改重驱语义模型（挂起点不再原地跳 EXIT），cancel 回卷点位
+  全动，牵连 1b-3/1b-7。
+- **C）Sema try 同形**：内层 cond 包 outer Block＋else-br（F3 同款修法）。
+  代价：每站点一层 block，结构最重，但全是原生已验形（F3 实证绿）。
+- **D）5a/5c 统一模型（推荐，但需拍板）**：臂内站点不原位 splice，改 cond 外提——
+  臂内站点＝直线脊柱式落主路（R 统编号，pre/post 切分由 5c 本就要做）。代价：
+  5a 与 5c 合并，纯形探针重标为 5c 首例；但消灭“臂内 cond”这一整类形状，
+  与 plan §2“R 语义＝重驱”正交（重驱点位从臂内搬到主路，语义不变）。
+
+推荐 D（一次消灭整类形状，无新结构），备选 C（结构重但全已验）。A/B 不推荐
+（新结构／改语义模型）。等用户起床拍板后推进。
