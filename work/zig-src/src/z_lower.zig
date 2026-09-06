@@ -459,6 +459,31 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     if (survey.yields.items.len != 1) return zTodo(null, "plant-multi-nyi");
     if (survey.yields.items[0].body != 0) return zTodo(null, "plant-nested-nyi");
     if (spill_edges.items.len != 0) return zTodo(null, "plant-spill-nyi");
+    // resume 正确性门（静默错码防御：resume 经 dispatch 直入 R 段，prologue 的 SSA
+    // 在新栈帧全系垃圾；frame 槽才稳定）：非 void R 的 result 指针跨挂起即拒
+    // （result-ABI 待澄清：resume 入口 result_arg 是否有效未定）；任一 user param
+    // 在挂起点之后（顶层序；嵌套用点按容器投影）被使用即拒（param 重载下步来）。
+    // 纯 pre-yield param（如 arityok 的 `_=a`）放行——首段直行，prologue 值有效。
+    if (r_ty != .void_type) return zTodo(null, "plant-nonvoid-nyi");
+    {
+        const ypos = survey.yields.items[0].pos;
+        const pcross_tags = sema.air_instructions.items(.tag);
+        var walker = RefWalker{ .sema = sema };
+        const flat_len: u32 = @intCast(sema.air_instructions.len);
+        for (user_args.items) |ainst| {
+            var i: u32 = 0;
+            while (i < flat_len) : (i += 1) {
+                const user: Air.Inst.Index = @enumFromInt(i);
+                if (user == ainst) continue;
+                const r = try walker.visit(user, .{ .find = ainst });
+                if (!r.ok) return zTodo(null, "plant-param-cross-nyi");
+                if (!r.found) continue;
+                if (isSegTop(pcross_tags[@intFromEnum(user)])) continue;
+                const up = pos_of.get(user) orelse outerTopPos(&survey, &pos_of, user) orelse return zTodo(null, "plant-param-cross-nyi");
+                if (up > ypos) return zTodo(null, "plant-param-cross-nyi");
+            }
+        }
+    }
 
     // frame 类型：tuple {pc: u32, p0.., s0..}（param 类型取自 .arg 自描述；
     // L1b spill 槽尾部追加（field = 1 + n_users + k）；L2 store 侧同谓词同序闭环。
