@@ -1,0 +1,47 @@
+// plant catch形：catch容错＋其后直线挂起（catch降为cond/块，无try_body）。
+// 期望：PASS，RUN=0（v=5→a=10→11；v=0→a=0→1）。
+const std = @import("std");
+pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
+var g: u32 = 0;
+
+fn fallible(v: u32) !u32 {
+    if (v == 0) return error.Zero;
+    return v * 2;
+}
+z_fn leaf(v: u32) u32 {
+    const a = fallible(v) catch 0;
+    _ = @yield();
+    g = a;
+    return a + 1;
+}
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    g = 0;
+    const t = try @spawn(alloc, leaf, .{5});
+    switch (t.state) {
+        .yielded => {},
+        else => return error.NotYielded,
+    }
+    @resume(t, 0);
+    switch (t.state) {
+        .done => |rv| {
+            if (rv != 11) return error.BadVal;
+        },
+        else => return error.NotDone,
+    }
+    if (g != 10) return error.BadG;
+    const t2 = try @spawn(alloc, leaf, .{0});
+    switch (t2.state) {
+        .yielded => {},
+        else => return error.NotYielded2,
+    }
+    @resume(t2, 0);
+    switch (t2.state) {
+        .done => |rv| {
+            if (rv != 1) return error.BadVal2;
+        },
+        else => return error.NotDone2,
+    }
+    if (g != 0) return error.BadG2;
+}

@@ -1,0 +1,32 @@
+// plant catch-handler挂起形：错误处理块内挂起再break出值（降为条件臂即现有通路）。
+// 期望：PASS，RUN=0（v=0→handler挂起→resume→a=99→100）。
+const std = @import("std");
+pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
+
+fn fallible(v: u32) !u32 {
+    if (v == 0) return error.Zero;
+    return v * 2;
+}
+z_fn leaf(v: u32) u32 {
+    const a = fallible(v) catch blk: {
+        _ = @yield();
+        break :blk 99;
+    };
+    return a + 1;
+}
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const t = try @spawn(alloc, leaf, .{0});
+    switch (t.state) {
+        .yielded => {},
+        else => return error.NotYielded,
+    }
+    @resume(t, 0);
+    switch (t.state) {
+        .done => |rv| {
+            if (rv != 100) return error.BadVal;
+        },
+        else => return error.NotDone,
+    }
+}
