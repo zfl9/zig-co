@@ -458,8 +458,10 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // 改写残留致 LivenessInvalid 后拒）。垂直切片序：先 spill-free 直线单挂起。
     if (survey.yields.items.len != 1) return zTodo(null, "plant-multi-nyi");
     if (survey.yields.items[0].body != 0) return zTodo(null, "plant-nested-nyi");
-    // spill 门已开（直线单挂起 spill 发射随行：store 紧跟 def＋R-head loads＋walker；
-    // 先看矩阵，红即停）。
+    // spill 门已开（直线单挂起标量 spill 发射随行：store 紧跟 def＋R-head loads＋walker）。
+    // yield 值跨挂起（resume 物化：Task 边表/resuming payload，下步）仍拒——否则 R-head
+    // 无物化致 plant-load-missing 后拒（变异已发生，脏 AIR）。
+    if (yield_defs.count() != 0) return zTodo(null, "plant-yieldval-nyi");
     // resume 语义（已澄清，无门）：每次重入（首调/resume）都从函数头执行，
     // prologue（casted/pc_ptr/base/param-loads/result）恒重算＋dispatch 再跳 R——
     // 故 prologue 值全路径有效（param 跨挂起用、非 void R 的 result store 皆合法；
