@@ -104,6 +104,23 @@ collect_cases() {
     done
 }
 
+# CRASH 误报防护（2026-09-06）：--verbose-air 时 .c.log 内含全量 AIR dump，
+# 其中的错误集名 OperationAborted／panic 字符串／unreach 指令会误触发裸关键字 grep。
+# 判定前先滤掉 AIR dump 行（段标记＋%数字开头指令行），再在诊断语境里匹配。
+# 真错误行锚定行首 file:line:col（正常 zig 诊断恒此形，AIR dump 里无此形）。
+crash_hint() {
+    local f="$1"
+    grep -vE 'Begin Function AIR|End Function AIR|^[[:space:]]*%[0-9]+' "$f" 2>/dev/null | grep -qiE 'panicked|internal compiler error|llvm error|segmentation fault|reached unreachable'
+}
+crash_hint_line() {
+    local f="$1"
+    grep -vE 'Begin Function AIR|End Function AIR|^[[:space:]]*%[0-9]+' "$f" 2>/dev/null | grep -m1 -iE 'panicked|internal compiler error|llvm error|segmentation fault|reached unreachable' | tr -d '\r'
+}
+first_error_line() {
+    local f="$1"
+    grep -m1 -E '^[^[:space:]%#].*error:' "$f" 2>/dev/null | tr -d '\r'
+}
+
 # 单探针判定四态
 run_one() {
     local name="$1" f="$2" cl rl cc
@@ -125,10 +142,10 @@ run_one() {
         cc=$?
         if [ $cc -eq 124 ]; then
             echo "TIMEOUT $name: 编译超时(>${CC_T}s)"
-        elif [ $cc -eq 134 ] || [ $cc -eq 139 ] || grep -qiE 'Panicked|reached unreachable code|Internal compiler error' "$cl"; then
-            echo "CRASH $name: 编译器崩溃 rc=$cc $(grep -m1 -E 'Panicked|Aborted|Segmentation|reached unreachable' "$cl" | tr -d '\r')"
+        elif [ $cc -eq 134 ] || [ $cc -eq 139 ] || crash_hint "$cl"; then
+            echo "CRASH $name: 编译器崩溃 rc=$cc $(crash_hint_line "$cl")"
         else
-            echo "REJECT $name: 编译期拒绝 $(grep -m1 'error:' "$cl" | tr -d '\r')"
+            echo "REJECT $name: 编译期拒绝 $(first_error_line "$cl")"
         fi
     fi
 }
@@ -196,12 +213,12 @@ echo "pass=${CNT[pass]} reject=${CNT[reject]} crash=${CNT[crash]} runfail=${CNT[
 show_detail() {
     local n="$1" base="$1" f
     f="$RUN_DIR/x_${base}.c.log"
-    if grep -q "error:" "$f" 2>/dev/null; then
+    if first_error_line "$f" | grep -q .; then
         echo "  ▸ $n — 编译错误行:"
-        grep -m3 "error:" "$f" | sed 's/^/      /'
+        grep -E '^[^[:space:]%#].*error:' "$f" 2>/dev/null | head -3 | sed 's/^/      /'
         return
     fi
-    if grep -qiE 'Panicked|reached unreachable|Aborted|Segmentation' "$f" 2>/dev/null; then
+    if crash_hint "$f"; then
         echo "  ▸ $n — 编译器崩溃栈尾部:"
         tail -6 "$f" | sed 's/^/      /'
         return
