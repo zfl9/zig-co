@@ -579,10 +579,11 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // R 用点改写为 R-head loads（walker 改写，全部 append 结束后）。
     // 主序列装配：R id 分配（0=首入口，挂起点逐个取号）＋prologue＋entry＋orig 原样
     // ＋z_yield/ret 原位展开＋walker 改写。
-    // 范围（本 commit）：顶层直线单挂起（survey.yields 全 body==0 且 len==1）；
-    // 其余一律 zTodo 响亮拒（嵌套/多挂起/循环下步来）。
+    // 范围（垂直切片序）：先 spill-free 直线单挂起（spill_edges 空）；spill 形下步。
+    // 嵌套/多挂起/循环一律 zTodo 响亮拒（下步来）。
     if (survey.yields.items.len != 1) return zTodo(null, "plant-multi-nyi");
     if (survey.yields.items[0].body != 0) return zTodo(null, "plant-nested-nyi");
+    if (spill_edges.items.len != 0) return zTodo(null, "plant-spill-nyi");
     const z_y0 = survey.yields.items[0];
     // R id：0=首入口；本挂起点 R=1（单挂起恒 1；多挂起点逐个取号，下步）。
     // EXIT id：统一挂起出口（master lyield 同构；挂起 indirectbr 跳此返回 yielded）。
@@ -784,7 +785,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         zcu.frame_ty_of.put(gpa, @enumFromInt(@intFromEnum(on)), frame_ty.toIntern()) catch {};
     }
 
-    log.debug("leaf {} lowered: plant-nyi", .{func_index});
+    log.debug("leaf {} lowered: plant-ok", .{func_index});
     return true;
 }
 
