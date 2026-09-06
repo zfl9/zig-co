@@ -681,7 +681,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 switch (zT.zigTypeTag(zcu)) {
                     .int, .float, .comptime_int, .comptime_float, .bool, .@"enum", .error_set => {},
                     else => {
-                    log.debug("leaf {} nested scalar-nyi: def=%{} tag={s} ty={} user=%{} tag={s}", .{ func_index, @intFromEnum(def), @tagName(zsyn_tags[@intFromEnum(def)]), zT.fmt(&pt.zcu), @intFromEnum(zuser), @tagName(zsyn_tags[@intFromEnum(zuser)]) });
+                    log.debug("leaf {} nested scalar-nyi: def=%{} tag={s} ty={} user=%{} tag={s}", .{ func_index, @intFromEnum(def), @tagName(zsyn_tags[@intFromEnum(def)]), zT.fmt(zcu), @intFromEnum(zuser), @tagName(zsyn_tags[@intFromEnum(zuser)]) });
                     return zTodo(null, "plant-nested-scalar-nyi");
                 },
                 }
