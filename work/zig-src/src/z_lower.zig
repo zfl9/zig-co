@@ -2304,6 +2304,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     // 不得入内——臂站收敛在下 5a arm 路径；顶层 z_call 命中即非纯直线→false
     // （1b-5c 他形，旧机接管）。
     // 零变异：本 switch 内 try/append 全发生在 arm 路径判定之后，直线解码失败即 false。
+    // 门首诊断（r_ty 三级查 miss 静默 false 定位用；恒跑，生产零影响）。
+    log.debug("comp {} 5a-gate: r_ty={}", .{ func_index, @intFromEnum(r_ty.toIntern()) });
     for (main_body) |inst| {
         switch (tags[@intFromEnum(inst)]) {
             .arg => {
