@@ -515,10 +515,13 @@ pub fn categorizeOperand(
         // z-pass plant-label：z_label 纯标定（master G1：label no-op）。
         .z_label => return .none,
         .z_blockaddr => return .none, // 取址纯值（ty_pl/ZBlockAddr，id 立即数无引用）
+        // z-pass plant-label：z_indirectbr 是 computed-goto 终结器（master 同款列
+        // `.noret`：后继经 label 重进，任何值都不死于此——`.none` 会把不死的
+        // operand 记 tomb，Verify 误报 dead-reuse）。
         .z_indirectbr => {
             const o = air_datas[@intFromEnum(inst)].pl_op;
-            if (o.operand == operand_ref) return matchOperandSmallIndex(l, inst, 0, .none);
-            return .none;
+            if (o.operand == operand_ref) return matchOperandSmallIndex(l, inst, 0, .noret);
+            return .noret;
         },
         .call, .call_always_tail, .call_never_tail, .call_never_inline => {
             const inst_data = air_datas[@intFromEnum(inst)].pl_op;
