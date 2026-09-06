@@ -415,7 +415,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     const last_tag = gate_tags[@intFromEnum(orig_body.items[orig_body.items.len - 1])];
     if (last_tag != .ret_safe and last_tag != .ret and last_tag != .cond_br and last_tag != .switch_br) return false;
     if (!survey.complete) return false;
-    if (survey.suspendInLoop()) return false;
+    if (survey.suspendInLoopBody()) return false;
     for (orig_body.items) |inst| {
         switch (gate_tags[@intFromEnum(inst)]) {
             // 回边（2c 接管前一律拒：切分器不认 repeat 语义）。
@@ -543,13 +543,14 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         }
         if (ztop and znest) return zTodo(null, "plant-mixed-nyi");
     }
-    // 嵌套结构门（零变异前拒；splice 在物料齐后做）：逐点仅 then/else/block 臂、
-    // 非循环（loop 回边支配另议）、标量 spill 空（survey 段号下步来；L1b 顶层段号
-    // 在嵌套形下会误判，先以空断言钉住，误判即响亮拒不进错码）。
+    // 嵌套结构门（零变异前拒；splice 在物料齐后做）：逐点仅 then/else/block 臂（祖先
+    // 可含 loop——臂内挂起由现有 splice 接管，回跳在 R 段后重算 cond 语义正确）、
+    // 非 loop_body 直体（loop 回边支配另议）、标量 spill 空（survey 段号下步来；L1b
+    // 顶层段号在嵌套形下会误判，先以空断言钉住，误判即响亮拒不进错码）。
     for (survey.yields.items) |zy| {
         if (zy.body == 0) continue;
         const zbi = survey.bodies.items[zy.body];
-        if (zbi.loop_depth > 0) return zTodo(null, "plant-loop-nyi");
+        if (zbi.slot == .loop_body) return zTodo(null, "plant-loop-nyi");
         switch (zbi.slot) {
             .then_body, .else_body, .block_body => {},
             else => return zTodo(null, "plant-slot-nyi"),
@@ -2720,10 +2721,11 @@ const CfgSurvey = struct {
         return start <= total and l <= total - start;
     }
 
-    /// 任一 suspend 落在 loop 体内（2c 结构门输入；2b 只记录不决策）。
-    fn suspendInLoop(s: *const CfgSurvey) bool {
+    /// 任一 suspend 落在 loop 体直体内（2c 结构门输入；臂内挂起——then/else/block——
+    /// 由现有 splice 接管，loop 仅是其祖先，不构成直挂拒因；2b 只记录不决策）。
+    fn suspendInLoopBody(s: *const CfgSurvey) bool {
         for (s.yields.items) |y| {
-            if (s.bodies.items[y.body].loop_depth > 0) return true;
+            if (s.bodies.items[y.body].slot == .loop_body) return true;
         }
         return false;
     }
