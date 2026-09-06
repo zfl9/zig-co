@@ -111,7 +111,8 @@ Frame(f) = {
     params,    // user params 槽（首入一次性 store）
     locals,    // 跨挂起局部变量槽（spill）
     promotes,  // 提升变量槽（§4 决策，地址跨 suspend 的 alloc 本体进帧；待实施，实施前无此分区）
-    children,  // z_call 子帧 union（帧内联，无动态分配）
+    children,  // z_call 子帧（帧内联，无动态分配；终态=union 同时只活一子，对齐 z_task _z_subtask_u；
+              // 1b 初版每站点一槽多存认账，phase-2 会计收紧为 union，见 §5.2 注）
 };
 // 无 result 字段！结果由发起者提供的 result 指针承接（见 §5.2/R4）
 ```
@@ -144,18 +145,26 @@ Frame(f) = {
      固定类型，零 frame 布局依赖）
 7. 返回 `!*@Task()`
 
-#### 5.2 z_call 展开（compositor 内）
-1. 子帧（children.c{k}）pc 重置 = 0（= callee 的 &base 偏移，整数零，无地址命名问题）
-2. **store args → children.c{k}.params 槽**（首入一次性；参数不可变）
-3. call callee actor（传 result_ptr = caller 槽，见下条）：
-   - callee `.yielded` → **caller 存自己 frame.pc = 恢复点偏移（z_call 之后 label − &base）→ return .yielded**（级联挂起）
+#### 5.2 z_call 展开（compositor 内；重驱语义＝§5.4.2 下潜的机械实现）
+1. 子帧（children.c{k}）pc 重置 = 0（= callee 的 &base 偏移，整数零，无地址命名问题；
+   **首入一次性**——R 标定位于其后，见下；每次重驱都重置则子无限重启，§5.4 整体不成立）
+2. **store args → children.c{k}.params 槽**（首入一次性；参数不可变——args 表达式求值一次；
+   z_task 侧为每次重传（调用实参语义），纯表达式不可区分，有副作用者以一次为准，属有意改进）
+3. **R_k 标定（恢复点；位于 call 之前、arg-store 之后）**＋call callee actor（传 result_ptr = caller 槽，见下条）：
+   - callee `.yielded` → **caller 存自己 frame.pc = R_k 偏移（label − &base）→ return .yielded**（级联挂起）
    - callee `.done` → 读 result_ptr 指向处（callee 已 store）→ 作 z_call 表达式值 → 继续执行
+   （注：旧文"z_call 之后 label"指"参数就绪之后"，非整个表达式之后——否则子永不推进，
+   与 §5.4.2 矛盾。label 在 call 前与 z_task `z_call` 宏逐字同构，见下注。）
 4. **用户责任条款（result_ptr 与取消路径）**：result_ptr = caller 的槽（栈 local
    或 frame.locals spill 槽，pass 活分析决定）；callee 若因 canceling 提前
    `return .done`，result_ptr 处**不 store**——此时 z_call 表达式值为 undef，
    caller 不得读取（正确写法：查 canceling 后直接上浮，或任其逐级回卷）。
    子帧无合成析构：回卷即逐级 `return .done`，每级的 `defer` 自然执行——
    **用户 `defer` 就是子帧析构机制**（§7 R2）；leaf cancel 分支不得返回需析构的 result
+   （注·与 z_task 对等性：`z_call` 宏 = [placement-new 子（标定后故首入一次）＋label＋重调＋
+   子 done 显式析构＋`is_canceled → return`（≈§5.5.4 done-case 检查）]；差异仅三项语言/实施层：
+   (i) args 一次 vs 重传（上）；(ii) 析构由 defer 代（Zig 无构造语义，释放点一致）；
+   (iii) children 初版多槽 vs union（终态对齐，phase-2 收敛）。dispatch/label/cancel 逐字同构。）
 
 #### 5.3 leaf 的 @yield 展开
 1. 存自己 frame.pc = 恢复点偏移（&&label − &&base，actor 内计算）
