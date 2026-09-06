@@ -253,6 +253,74 @@ fn zYieldMatOf(
     const tt = task_ty_opt orelse return null;
     return .{ .def = def, .task = task, .task_ty = tt };
 }
+/// switch 臂快照（target 由 slot＋aux 定：case_body→第 aux 个 case 体，
+/// switch_else→else 体；全拷贝脱钩。aux 失配→空表，下游 zypos 校验响亮拒）。
+fn zSwitchArm(
+    sema: *Sema,
+    owner: Air.Inst.Index,
+    slot: CfgSurvey.Slot,
+    aux: u32,
+    out: *std.ArrayListUnmanaged(Air.Inst.Index),
+) Zcu.SemaError!void {
+    const gpa = sema.gpa;
+    const tmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+    const usw = tmp.unwrapSwitch(owner);
+    if (slot == .switch_else) {
+        var it = usw.iterateCases();
+        while (it.next()) |_| {}
+        try out.appendSlice(gpa, it.elseBody());
+        return;
+    }
+    var it = usw.iterateCases();
+    while (it.next()) |c| {
+        if (c.idx == aux) {
+            try out.appendSlice(gpa, c.body);
+            return;
+        }
+    }
+}
+/// switch 回写（全量重建载荷：operand／hints／各 case{items,ranges,body}／else 原样搬运，
+/// 仅目标臂换 new_arm。快照先行脱钩→再 append→最后挂 payload，防重分配悬空；
+/// 容量一次备足（appendAssume 前必 ensure，纪律）。aux 失配→等价重建，下游校验响亮拒）。
+fn zSwitchRewrite(
+    sema: *Sema,
+    owner: Air.Inst.Index,
+    slot: CfgSurvey.Slot,
+    aux: u32,
+    new_arm: []const Air.Inst.Index,
+) Zcu.SemaError!void {
+    const gpa = sema.gpa;
+    const tmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+    const usw = tmp.unwrapSwitch(owner);
+    const op = usw.operand;
+    const ncase = usw.cases_len;
+    // 快照铺平（SwitchBr trailing 版式：hints 包→逐 case{头＋items＋ranges＋body}→else）。
+    var flat: std.ArrayListUnmanaged(u32) = .empty;
+    defer flat.deinit(gpa);
+    const nbag = std.math.divCeil(usize, @as(usize, ncase) + 1, 10) catch unreachable; // unwrapSwitch 同式
+    try flat.appendSlice(gpa, tmp.extra.items[usw.branch_hints_start..][0..nbag]);
+    var it = usw.iterateCases();
+    while (it.next()) |c| {
+        const body: []const Air.Inst.Index = if (slot == .case_body and c.idx == aux) new_arm else c.body;
+        try flat.appendSlice(gpa, &.{
+            @as(u32, @intCast(c.items.len)),
+            @as(u32, @intCast(c.ranges.len)),
+            @as(u32, @intCast(body.len)),
+        });
+        try flat.appendSlice(gpa, @ptrCast(c.items));
+        try flat.appendSlice(gpa, @ptrCast(c.ranges));
+        try flat.appendSlice(gpa, @ptrCast(body));
+    }
+    const else_body: []const Air.Inst.Index = if (slot == .switch_else) new_arm else it.elseBody();
+    try flat.appendSlice(gpa, @ptrCast(else_body));
+    const new_pay = try sema.addExtra(Air.SwitchBr{
+        .cases_len = ncase,
+        .else_body_len = @as(u32, @intCast(else_body.len)),
+    });
+    try sema.air_extra.ensureUnusedCapacity(gpa, flat.items.len);
+    sema.air_extra.appendSliceAssumeCapacity(flat.items);
+    sema.air_instructions.items(.data)[@intFromEnum(owner)].pl_op = .{ .operand = op, .payload = new_pay };
+}
 /// plant R-head 发射（R 标定后：rcasted/rpc 重派生＋本 R 边逐个 loads；walker 键换新 load）。
 /// 直线 .z_yield 臂与嵌套 splice 共用（out＝z_main／新臂）。merge 集用户跳过
 /// （容器外用点 R-head 不支配，走用点前现载）。false＝干净拒（ defence 位无物化）。
@@ -640,7 +708,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         }
         if (ztop and znest) return zTodo(null, "plant-mixed-nyi");
     }
-    // 嵌套结构门（零变异前拒；splice 在物料齐后做）：逐点仅 then/else/block 臂（祖先
+    // 嵌套结构门（零变异前拒；splice 在物料齐后做）：逐点仅 then/else/block/case/else 臂（祖先
     // 可含 loop——臂内挂起由现有 splice 接管，回跳在 R 段后重算 cond 语义正确）、
     // 非 loop_body 直体（loop 回边支配另议）、标量 spill 空（survey 段号下步来；L1b
     // 顶层段号在嵌套形下会误判，先以空断言钉住，误判即响亮拒不进错码）。
@@ -649,7 +717,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         const zbi = survey.bodies.items[zy.body];
         if (zbi.slot == .loop_body) return zTodo(null, "plant-loop-nyi");
         switch (zbi.slot) {
-            .then_body, .else_body, .block_body => {},
+            .then_body, .else_body, .block_body, .case_body, .switch_else => {},
             else => return zTodo(null, "plant-slot-nyi"),
         }
         if (spill_edges.items.len != 0) return zTodo(null, "plant-nested-spill-nyi");
@@ -673,7 +741,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     var z_merge_userset: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer z_merge_userset.deinit(gpa);
     // 嵌套 ret 预门（零变异；splice 在 yield splice 后做）：顶层 ret 装配收敛；
-    // 非主 then/else/block/try 臂直系 ret 由 ret-splice 收敛；他槽／loop 内响亮拒。
+    // 非主 then/else/block/try/case/else 臂直系 ret 由 ret-splice 收敛；他槽／loop 内响亮拒。
     {
         const zrtags = sema.air_instructions.items(.tag);
         const zrflat: u32 = @intCast(sema.air_instructions.len);
@@ -687,7 +755,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             const zrbi = survey.bodies.items[zrb];
             if (zrbi.loop_depth > 0) return zTodo(null, "plant-ret-loop-nyi");
             switch (zrbi.slot) {
-                .then_body, .else_body, .block_body, .try_body => {},
+                .then_body, .else_body, .block_body, .try_body, .case_body, .switch_else => {},
                 else => return zTodo(null, "plant-ret-slot-nyi"),
             }
             try z_merge_userset.put(gpa, zrinst, {});
@@ -719,6 +787,10 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             else
                 @ptrCast(sema.air_extra.items[zcx.end + zcx.data.then_body_len ..][0..zcx.data.else_body_len]);
             try zarm.appendSlice(gpa, zsrc);
+        } else if (zbi.slot == .case_body or zbi.slot == .switch_else) {
+            // switch 臂（helper 快照；loop_switch_br 下步，先响亮拒）。
+            if (zsyn_tags[@intFromEnum(zowner)] != .switch_br) return zTodo(null, "plant-switch-loop-nyi");
+            try zSwitchArm(sema, zowner, zbi.slot, zbi.aux, &zarm);
         } else {
             const zp = zsyn_datas[@intFromEnum(zowner)].ty_pl.payload;
             const ztmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
@@ -1089,14 +1161,19 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         const zowner = zbi.owner orelse return zTodo(null, "plant-orphan-nyi");
         const zotag = sema.air_instructions.items(.tag)[@intFromEnum(zowner)];
         const zcond = zbi.slot == .then_body or zbi.slot == .else_body;
+        const zsw = zbi.slot == .case_body or zbi.slot == .switch_else;
         if (zcond and zotag != .cond_br) return zTodo(null, "plant-arm-mismatch");
         if (zbi.slot == .block_body and zotag != .block) return zTodo(null, "plant-arm-mismatch");
+        if (zsw and zotag != .switch_br) return zTodo(null, "plant-switch-loop-nyi");
+        if (!zcond and zbi.slot != .block_body and !zsw) return zTodo(null, "plant-arm-mismatch");
         var zold_then: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer zold_then.deinit(gpa);
         var zold_else: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer zold_else.deinit(gpa);
         var zold_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer zold_body.deinit(gpa);
+        var zold_sw: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        defer zold_sw.deinit(gpa);
         var zhints: Air.CondBr.BranchHints = .{};
         if (zcond) {
             const zp = sema.air_instructions.items(.data)[@intFromEnum(zowner)].pl_op.payload;
@@ -1107,6 +1184,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             const zelse: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[zcx.end + zcx.data.then_body_len ..][0..zcx.data.else_body_len]);
             try zold_then.appendSlice(gpa, zthen);
             try zold_else.appendSlice(gpa, zelse);
+        } else if (zsw) {
+            try zSwitchArm(sema, zowner, zbi.slot, zbi.aux, &zold_sw);
         } else {
             const zp = sema.air_instructions.items(.data)[@intFromEnum(zowner)].ty_pl.payload;
             const ztmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
@@ -1131,21 +1210,23 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         const zypos: usize = zny.pos;
         var znew_arm: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer znew_arm.deinit(gpa);
+        // 臂源选择（三槽共用中段）：cond 取其一；block 单体；switch 经 helper 快照。
+        const ztgt = if (zcond) (if (zbi.slot == .then_body) &zold_then else &zold_else) else if (zbi.slot == .block_body) &zold_body else &zold_sw;
+        if (zypos >= ztgt.items.len or ztgt.items[zypos] != zny.inst) return zTodo(null, "plant-arm-mismatch");
+        // 臂内挂起前 def 的 store 就地跟（顶层 def 由装配 else 臂处理）。
+        for (ztgt.items[0..zypos]) |zainst| {
+            try znew_arm.append(gpa, zainst);
+            if (z_store_mat.get(zainst)) |zm| try znew_arm.appendSlice(gpa, &.{ zm.fp, zm.ld });
+        }
+        try znew_arm.appendSlice(gpa, &.{ z_exit_addr, z_raddr, z_off, z_off32, z_st, z_exit, z_rmark });
+        // R-head loads 共用发射（R 区用点；merge 集用户跳过，走用点前现载）。
+        const zymat: ?ZYieldMat = zYieldMatOf(&yield_defs, task_ty_opt, zny.inst, task_arg.toRef());
+        if (!try plantEmitRHead(pt, sema, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc, &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_of, &z_merge_userset, zrid, &znew_arm, zymat, &yield_defs, &z_r_ld)) return false;
+        for (ztgt.items[zypos + 1 ..]) |zainst| {
+            try znew_arm.append(gpa, zainst);
+        }
+        // 回写（三槽）：cond 双臂重组；block 单体；switch 全量重建（helper）。
         if (zcond) {
-            const ztgt = if (zbi.slot == .then_body) &zold_then else &zold_else;
-            if (zypos >= ztgt.items.len or ztgt.items[zypos] != zny.inst) return zTodo(null, "plant-arm-mismatch");
-            // 臂内挂起前 def 的 store 就地跟（顶层 def 由装配 else 臂处理）。
-            for (ztgt.items[0..zypos]) |zainst| {
-                try znew_arm.append(gpa, zainst);
-                if (z_store_mat.get(zainst)) |zm| try znew_arm.appendSlice(gpa, &.{ zm.fp, zm.ld });
-            }
-            try znew_arm.appendSlice(gpa, &.{ z_exit_addr, z_raddr, z_off, z_off32, z_st, z_exit, z_rmark });
-            // R-head loads 共用发射（R 区用点；merge 集用户跳过，走用点前现载）。
-            const zymat: ?ZYieldMat = zYieldMatOf(&yield_defs, task_ty_opt, zny.inst, task_arg.toRef());
-            if (!try plantEmitRHead(pt, sema, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc, &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_of, &z_merge_userset, zrid, &znew_arm, zymat, &yield_defs, &z_r_ld)) return false;
-            for (ztgt.items[zypos + 1 ..]) |zainst| {
-                try znew_arm.append(gpa, zainst);
-            }
             const zin_then = zbi.slot == .then_body;
             const znew_pay = try sema.addExtra(Air.CondBr{
                 .then_body_len = @intCast(if (zin_then) znew_arm.items.len else zold_then.items.len),
@@ -1162,32 +1243,23 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 sema.air_extra.appendSliceAssumeCapacity(@ptrCast(znew_arm.items));
             }
             sema.air_instructions.items(.data)[@intFromEnum(zowner)].pl_op.payload = znew_pay;
-        } else {
-            if (zypos >= zold_body.items.len or zold_body.items[zypos] != zny.inst) return zTodo(null, "plant-arm-mismatch");
-            for (zold_body.items[0..zypos]) |zainst| {
-                try znew_arm.append(gpa, zainst);
-                if (z_store_mat.get(zainst)) |zm| try znew_arm.appendSlice(gpa, &.{ zm.fp, zm.ld });
-            }
-            try znew_arm.appendSlice(gpa, &.{ z_exit_addr, z_raddr, z_off, z_off32, z_st, z_exit, z_rmark });
-            const zymat: ?ZYieldMat = zYieldMatOf(&yield_defs, task_ty_opt, zny.inst, task_arg.toRef());
-            if (!try plantEmitRHead(pt, sema, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc, &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_of, &z_merge_userset, zrid, &znew_arm, zymat, &yield_defs, &z_r_ld)) return false;
-            for (zold_body.items[zypos + 1 ..]) |zainst| {
-                try znew_arm.append(gpa, zainst);
-            }
+        } else if (zbi.slot == .block_body) {
             const znew_pay = try sema.addExtra(Air.Block{ .body_len = @intCast(znew_arm.items.len) });
             try sema.air_extra.ensureUnusedCapacity(gpa, znew_arm.items.len);
             sema.air_extra.appendSliceAssumeCapacity(@ptrCast(znew_arm.items));
             sema.air_instructions.items(.data)[@intFromEnum(zowner)].ty_pl.payload = znew_pay;
+        } else {
+            try zSwitchRewrite(sema, zowner, zbi.slot, zbi.aux, znew_arm.items);
         }
         log.debug("leaf {} nested splice: body{} slot={s} pos={} rid={}", .{ func_index, zny.body, @tagName(zbi.slot), zny.pos, zrid });
     }
-    // 嵌套 ret 收敛（所有非主 then/else/block/try 臂直系 ret→[store?, 跳 DONE]；
+    // 嵌套 ret 收敛（所有非主 then/else/block/try/case/else 臂直系 ret→[store?, 跳 DONE]；
     // ret≡带值完成，首项/resume 皆然——resume 只入 R 段，从不回放他臂。操作数跨挂起
     // 则现载 triple（merge 键复用，支配恒成立）；yield splice 后重读臂体，ord 无关。）
     for (survey.bodies.items, 0..) |zrb, zrbi| {
         if (zrbi == 0) continue;
         const zrcond = zrb.slot == .then_body or zrb.slot == .else_body;
-        if (!zrcond and zrb.slot != .block_body and zrb.slot != .try_body) continue; // 他槽预门已拒；无 ret 则无事
+        if (!zrcond and zrb.slot != .block_body and zrb.slot != .try_body and zrb.slot != .case_body and zrb.slot != .switch_else) continue; // 他槽预门已拒；无 ret 则无事
         const zrowner = zrb.owner orelse return zTodo(null, "plant-ret-orphan-nyi");
         var zrarm: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer zrarm.deinit(gpa);
@@ -1208,6 +1280,11 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             const zrbx = zrtmp.extraData(Air.Try, zrp.payload);
             const zrsrc: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[zrbx.end..][0..zrbx.data.body_len]);
             try zrarm.appendSlice(gpa, zrsrc);
+        } else if (zrb.slot == .case_body or zrb.slot == .switch_else) {
+            // switch 臂（helper 快照；loop_switch_br 下步，先响亮拒）。
+            const zrtag = sema.air_instructions.items(.tag)[@intFromEnum(zrowner)];
+            if (zrtag != .switch_br) return zTodo(null, "plant-switch-loop-nyi");
+            try zSwitchArm(sema, zrowner, zrb.slot, zrb.aux, &zrarm);
         } else {
             const zrp = sema.air_instructions.items(.data)[@intFromEnum(zrowner)].ty_pl.payload;
             const zrtmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
@@ -1287,6 +1364,9 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             try sema.air_extra.ensureUnusedCapacity(gpa, zrnew.items.len);
             sema.air_extra.appendSliceAssumeCapacity(@ptrCast(zrnew.items));
             sema.air_instructions.items(.data)[@intFromEnum(zrowner)].pl_op = .{ .operand = zrp3.operand, .payload = zrnew_pay };
+        } else if (zrb.slot == .case_body or zrb.slot == .switch_else) {
+            // switch 回写（helper 全量重建；yield splice 可能已改写同 owner 他臂，重建读现载荷）。
+            try zSwitchRewrite(sema, zrowner, zrb.slot, zrb.aux, zrnew.items);
         } else {
             const zrnew_pay = try sema.addExtra(Air.Block{ .body_len = @intCast(zrnew.items.len) });
             try sema.air_extra.ensureUnusedCapacity(gpa, zrnew.items.len);
