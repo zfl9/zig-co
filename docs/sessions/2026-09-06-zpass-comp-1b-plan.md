@@ -43,3 +43,24 @@
 - 每步：目标探针 PASS＋全矩阵零回归（crash/runfail 恒 0）。
 - 旧机代码整刀删除（不留双机并存；`lowerCompositor` 全文 plant 化）。
 - 语义 spec 对齐（`docs/sessions/2026-09-04-z-semantics-spec.md` comp 章；`z_task.hpp` 父子模型）。
+
+## 5. 待办（2026-09-06 夜追加，用户裁定）
+
+- [ ] **P0：5a 纯绿收官**。现状：`comp-if-pure-min` 已走通门全程，卡 codegen
+  `LivenessInvalid %6: different deaths`（内层 else_deaths `[%22,%19,%20]` 杀块后活值
+  `%22`；分析侧自洽，verify 回放分歧）。`Verify.zig` 有**未提交 TEMP 诊断**
+  （打印 mismatch 双方成员）且构建正断（`build-fast-llvm-0906-231137.log` 待读）。
+  顺序：读日志→修 TEMP 构建→拿证据→**回退 TEMP**→根治发射→首绿→全矩阵→记档 §7.29。
+- [ ] **P1：zres 统一回迁（plant port 3291e57c）**。取证：2026-09-05 `3291e57c`
+  已删 max-union zres 槽（marker 当 def 走 spill，A 档段内直连／B 档跨挂起登记，
+  33 PASS；记档 overnight-l2d 末节）；2026-09-06 `bc871283`（1b-2b）plant 重写时
+  未 port 回专用槽（本 plan §2 原文明示“子 done 值＝普通跨挂起值走 spill 槽”；
+  旧机 `lowerCompositor` 侧 `zres union 槽已删` 注释仍在，仅 plant 路径 regressed）。
+  范围（只动 plant）：删 `max_zres_ty`／`zres_slot`（`spill_base=child_slot+1`）；
+  site_res 改 prologue 精确 R 栈 alloc；段内 remap／跨段 done 臂 store＋逐段取
+  （4c 形保留只换源，删“zres 免存”优化，phase-1 多存认账）；5a 纯臂 void-only 不动；
+  step1 §7.21/7.23/7.26 作废另记 §7.30。**前置：P0 基线**（动共享 frame 版式）。
+- [ ] **P2：1b-5c 混合形**（`comp-if-yield-min`：臂站＋尾站，R 统编号＋pre/post 切分）
+  ＋1b-5b 条件位消费（`bnd-zcall-in-cond`）＋旧机删除（`t7b-plaincall-seg`）。
+- [ ] **P3：1b-6 嵌套 comp → 1b-7 cancel 透传 → 44 红收敛 → 全矩阵＋ReleaseFast**
+  → phase-2 会计。
