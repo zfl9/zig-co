@@ -246,6 +246,8 @@ const ZYieldMat = struct { def: Air.Inst.Index, task: Air.Inst.Ref, task_ty: Typ
 /// 装配只动挂起臂体，循环骨架（block/loop/repeat）原样保留。
 /// var 帧槽：循环携带 var（顶层 alloc，经 leaf `plant var 帧化`同构登记）随本快照
 /// 同步携带（alloc_defs owned 拷入，门后 frame 布局消费，见 lowerCompLoop 步骤一）。
+/// 槽类型取自 alloc 指令 Data.ty（`*T` 指针 Type，leaf 1534 行同款；禁 `.ty.childType`——
+/// 后者取 pointee，与槽指针类型差一层间接，port 时必错）。
 const ZLoopSite = struct {
     wrap: Air.Inst.Index,
     loop_body: Air.Inst.Index,
@@ -339,6 +341,7 @@ fn zLoopSiteOf(
     if (tags[@intFromEnum(inner)] != .call) return null;
     // var 帧槽：顶层 alloc 全登记（leaf `plant var 帧化`同构：void 槽响亮拒，他形 null）。
     // owned 拷入（门后 frame 布局消费；零 append 期借用稳定，拷贝防后人悬空）。
+    // 槽类型＝alloc 指令 Data.ty（`*T` 指针 Type，leaf 1534 行同款；frame 存指针槽，load/store 经指针直通）。
     var alloc_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     errdefer alloc_defs.deinit(sema.gpa);
     var alloc_tys: std.ArrayListUnmanaged(Type) = .empty;
@@ -348,8 +351,8 @@ fn zLoopSiteOf(
     while (a_i < a_flat) : (a_i += 1) {
         const a_inst: Air.Inst.Index = @enumFromInt(a_i);
         if (tags[@intFromEnum(a_inst)] != .alloc) continue;
-        const a_ty = datas[@intFromEnum(a_inst)].ty.childType(sema.pt.zcu);
-        if (a_ty.toIntern() == .void_type) return null;
+        const a_ty: Type = datas[@intFromEnum(a_inst)].ty;
+        if (a_ty.childType(sema.pt.zcu).toIntern() == .void_type) return null;
         alloc_defs.append(sema.gpa, a_inst) catch return null;
         alloc_tys.append(sema.gpa, a_ty) catch return null;
     }
