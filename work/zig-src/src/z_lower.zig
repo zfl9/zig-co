@@ -241,6 +241,117 @@ const ZUseKey = struct { user: Air.Inst.Index, def: Air.Inst.Index };
 /// def＝本 R 对应的 z_yield；task＝隐藏 task_arg；
 /// task_ty＝真 Task 型（z_fn_task_types 登记；隐藏参擦除为 *anyopaque 不可用，见 cancelPtr 同款）。
 const ZYieldMat = struct { def: Air.Inst.Index, task: Air.Inst.Ref, task_ty: Type };
+/// 循环挂起核心：loop 体内单挂起点的定位快照（P4-1 门唯一真相源，纯读零变异产出）。
+/// 祖先链：wrap（顶层 block）→ loop 体 → cond 分流 → 挂起臂内 marker。
+/// 装配只动挂起臂体，循环骨架（block/loop/repeat）原样保留。
+const ZLoopSite = struct {
+    wrap: Air.Inst.Index,
+    loop_body: Air.Inst.Index,
+    cond: Air.Inst.Index,
+    then_arm: bool, // 挂起点所在臂（false＝else 臂，P4-1 两臂皆接）
+    arm_len: usize, // 挂起臂原长（splice 位置会计校验）
+    pos: usize, // 挂起臂内 marker 位置（双置放切分点）
+    marker: Air.Inst.Index, // z_call 标记
+    inner: Air.Inst.Index, // marker trailing 内层原生 call
+    callee_ref: Air.Inst.Ref,
+    callee_fi: InternPool.Index,
+    args: std.ArrayListUnmanaged(Air.Inst.Ref),
+    ptypes: std.ArrayListUnmanaged(InternPool.Index),
+    child_ty: Type,
+    child_r_ty: Type,
+};
+/// 循环挂起点定位（P4-1 门唯一真相源，纯读零变异产出；失败→null）。
+/// 识别形：顶层＝透传（arg/dbg/alloc/store_safe）＋单循环容器＋尾 ret；
+/// 容器＝单 block 包单 loop；loop 体＝单 block（cond 计算块）；
+/// cond＝单 cond_br（循环条件）；挂起臂＝then/else 任一臂内单 z_call。
+/// 装配只动挂起臂体，循环骨架（block/loop/repeat）原样保留。
+fn zLoopSiteOf(
+    sema: *Sema,
+    main_body: []const Air.Inst.Index,
+    n_users: u32,
+) ?ZLoopSite {
+    _ = n_users;
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    const tmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+    const wrap: ?Air.Inst.Index = blk: {
+        var w: ?Air.Inst.Index = null;
+        for (main_body) |mb| {
+            switch (tags[@intFromEnum(mb)]) {
+                .arg, .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index,
+                .alloc, .store, .store_safe,
+                .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline,
+                .ret, .ret_safe,
+                => {},
+                .block => {
+                    if (w != null) break :blk null;
+                    w = mb;
+                },
+                else => break :blk null,
+            }
+        }
+        break :blk w;
+    };
+    const wrap_block = wrap orelse return null;
+    // 容器＝单 block 包单 loop（wrap 体经 S1-5b 归一后 loan 借用仍稳；body_len 现读）。
+    const wrap_pay = datas[@intFromEnum(wrap_block)].ty_pl.payload;
+    const wbx = tmp.extraData(Air.Block, wrap_pay);
+    if (wbx.data.body_len != 1) return null;
+    const wbody: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[wbx.end..][0..wbx.data.body_len]);
+    const loop_inst = wbody[0];
+    if (tags[@intFromEnum(loop_inst)] != .loop) return null;
+    // loop 体＝单 block（cond 计算块）＋尾 repeat。
+    const lbx = tmp.extraData(Air.Block, datas[@intFromEnum(loop_inst)].ty_pl.payload);
+    if (lbx.data.body_len != 2) return null;
+    const lbody: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[lbx.end..][0..lbx.data.body_len]);
+    const body_block = lbody[0];
+    if (tags[@intFromEnum(body_block)] != .block) return null;
+    if (tags[@intFromEnum(lbody[1])] != .repeat) return null;
+    const bbx = tmp.extraData(Air.Block, datas[@intFromEnum(body_block)].ty_pl.payload);
+    if (bbx.data.body_len == 0) return null;
+    const bbody: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[bbx.end..][0..bbx.data.body_len]);
+    // 体块尾必为 cond_br（Sema cond 求值＋分流；前置 dbg/load/cmp 皆容，零枚举）。
+    const cond = bbody[bbody.len - 1];
+    if (tags[@intFromEnum(cond)] != .cond_br) return null;
+    const cx = tmp.extraData(Air.CondBr, datas[@intFromEnum(cond)].pl_op.payload);
+    const then_arm_body: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx.end..][0..cx.data.then_body_len]);
+    const else_arm_body: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx.end + cx.data.then_body_len ..][0..cx.data.else_body_len]);
+    // while 形：then 臂挂起＋else 臂出循环（二选一：挂起臂恒为 then，else 为 br 出块）。
+    // P4-1 立柱只接此形（whiletrue 另形后续增量）；他形→null。
+    // 诊断（定位失败分级：门内唯一 log，失败即知哪级，生产零影响）。
+    var pos: ?usize = null;
+    for (then_arm_body, 0..) |ai, k| {
+        if (tags[@intFromEnum(ai)] == .@"z_call") {
+            if (pos != null) return null;
+            pos = k;
+        }
+    }
+    const at = pos orelse return null;
+    for (else_arm_body) |ai| {
+        if (tags[@intFromEnum(ai)] == .@"z_call") return null;
+    }
+    if (tags[@intFromEnum(else_arm_body[else_arm_body.len - 1])] != .br) return null;
+    const marker = then_arm_body[at];
+    const mp = datas[@intFromEnum(marker)].ty_pl.payload;
+    const inner: Air.Inst.Index = @enumFromInt(sema.air_extra.items[mp + 1]);
+    if (tags[@intFromEnum(inner)] != .call) return null;
+    return .{
+        .wrap = wrap_block,
+        .loop_body = body_block,
+        .cond = cond,
+        .then_arm = true,
+        .arm_len = then_arm_body.len,
+        .pos = at,
+        .marker = marker,
+        .inner = inner,
+        .callee_ref = undefined,
+        .callee_fi = undefined,
+        .args = .empty,
+        .ptypes = .empty,
+        .child_ty = undefined,
+        .child_r_ty = datas[@intFromEnum(marker)].ty_pl.ty.toType(),
+    };
+}
 /// ZYieldMat 装配（yield 带值＋task 型已知才有效；任一不满足→null，R-head 无动作；
 /// task 型 miss 时 null→R-head 无物化→plant-load-missing 响亮拒，永不静默错码）。
 fn zYieldMatOf(
@@ -1754,6 +1865,86 @@ fn zEarlyExitOf(sema: *Sema, blk: Air.Inst.Index, main_body: []const Air.Inst.In
     return .{ .blk = blk, .arg_pi = pi, .arg_ty = datas[@intFromEnum(arg_idx)].arg.ty.toType(), .is_not = is_not, .ret_payload = rp };
 }
 
+/// P4-1 循环装配：循环骨架原位保留，挂起臂 splice 重驱。
+/// 布局（主 body 顶层序列，原序）：
+///   [透传] prologue（上游已落 z_main：casted/base/param/result/dispatch/label0/pre）
+///   wrap 容器原样（block/loop/repeat/cond 全不动）
+///   挂起臂＝[臂头原码, setup（子 pc=0＋args）, R1 标＋重派生＋call＋cmp＋存 pc＋
+///     select(cmp→EXIT,CONT)+jump, CONT 标＋臂尾原码（i+=1＋br 回体块重算 cond）]
+///   尾 ret 改跳 DONE＋双尾（leaf 同构）。
+/// 不变量：R1 落臂内（首入必经臂头 setup，子帧持久；重入 dispatch 直达 R1 越过 setup）；
+/// CONT 落臂内（done 续体尾回跳，不经 dispatch）；循环条件每轮重算（语义天然）。
+fn lowerCompLoop(
+    pt: Zcu.PerThread,
+    sema: *Sema,
+    lw: *LowerWriter,
+    func_index: InternPool.Index,
+    r_ty: Type,
+    task_ty: Type,
+    n_users: u32,
+    ls: *ZLoopSite,
+    z_main: *std.ArrayListUnmanaged(Air.Inst.Index),
+    oc_body: []const Air.Inst.Index,
+    pre_code: []const Air.Inst.Index,
+    t_arg: Air.Inst.Index,
+    result_arg: ?Air.Inst.Index,
+    frame_arg: Air.Inst.Index,
+    zret: Air.Inst.Index,
+    casted_idx: Air.Inst.Index,
+    pc_ptr_idx: Air.Inst.Index,
+    base_idx: Air.Inst.Index,
+    frame_ptr_ref: Air.Inst.Ref,
+    u32_ptr_ref: Air.Inst.Ref,
+    u32_ref: Air.Inst.Ref,
+    usize_ref: Air.Inst.Ref,
+    zero_u32: Air.Inst.Ref,
+    yielded_ref: Air.Inst.Ref,
+    done_ref: Air.Inst.Ref,
+    anyopaque_ptr_ref: Air.Inst.Ref,
+    opt_anyopaque_ref: Air.Inst.Ref,
+    null_opt: Air.Inst.Ref,
+    child_slot: u32,
+    max_child_ty: Type,
+    spill_base: u32,
+    ids: *std.ArrayListUnmanaged(u32),
+    frame_ty: Type,
+) Zcu.SemaError!bool {
+    _ = pt;
+    _ = sema;
+    _ = lw;
+    _ = func_index;
+    _ = r_ty;
+    _ = n_users;
+    _ = oc_body;
+    _ = pre_code;
+    _ = result_arg;
+    _ = frame_arg;
+    _ = zret;
+    _ = pc_ptr_idx;
+    _ = base_idx;
+    _ = casted_idx;
+    _ = frame_ptr_ref;
+    _ = u32_ptr_ref;
+    _ = u32_ref;
+    _ = usize_ref;
+    _ = zero_u32;
+    _ = yielded_ref;
+    _ = done_ref;
+    _ = anyopaque_ptr_ref;
+    _ = opt_anyopaque_ref;
+    _ = null_opt;
+    _ = child_slot;
+    _ = max_child_ty;
+    _ = spill_base;
+    _ = ids;
+    _ = frame_ty;
+    _ = t_arg;
+    _ = task_ty;
+    _ = ls;
+    _ = z_main;
+    return false;
+}
+
 /// plant-comp 1b-1/2a/3：直线多 z_call（void 子）重驱发射（旧机发射形替换）。
 /// 1b-1：void R 单站点；1b-2a：＋非 void R（result 尾 store）＋站点前后纯数据段；
 /// 1b-4e（回退记录）：段内普通 `.call` 须走旧机 clone 路径——plant 脊柱在重驱 R 路径上
@@ -1926,6 +2117,17 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         }
         main_body = norm_body.items;
     }
+    // P4-1 循环门：顶层＝透传＋单循环容器＋尾 ret 者走循环定位（纯读零变异；
+    // 他形→null 落旧路，矩阵零风险）。门在主扫描前：循环体 marker 不在顶层，
+    // 旧扫描见之即拒（block 非纯→false），故须先行分流。
+    var loop_site: ?ZLoopSite = null;
+    var loop_owned = false;
+    defer if (loop_owned) {
+        if (loop_site) |*ls| {
+            ls.args.deinit(gpa);
+            ls.ptypes.deinit(gpa);
+        }
+    };
     for (main_body) |inst| {
         switch (tags[@intFromEnum(inst)]) {
             .arg => {
@@ -1990,13 +2192,20 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 ret_inst = inst;
             },
             else => {
-                // 分段纯指令＋分段局部 store（原子存之外）；段内调用/控制流/alloc 等→1b-4/5。
-                // 4e 回退：段内普通 `.call` 须由旧机 clone-remap 路径处理——plant 脊柱在重驱
-                // R 路径上复跑段代码，call 结果 def 的跨路复用违线性 liveness（t7b %%48/%%35
-                // 为证：复跑的 call def 重杀旧活值）。禁补丁式放行，根治＝1b-4 旧机 clone 独立 def。
-                // 1b-5a：顶层直系 cond_br 容器（单 cond＋双臂终结＋臂内单 z_call，他形→1b-5b/c）
-                // 交臂收集器处理；此处跳过（门后 survey 交验，零变异）。
                 const tg = tags[@intFromEnum(inst)];
+                // P4-1 循环门：顶层循环容器（单 block 包单 loop）先行定位。
+                // 旧扫描至此必拒（block 非纯），故循环形恒至此；定位失败→下行拒
+                // （他形循环：whiletrue／多站／嵌套，他轮增量）。
+                // 零变异：定位纯读；成功则跳过容器（marker 在臂内，不进 sites）。
+                if (tg == .block) {
+                    if (zLoopSiteOf(sema, main_body, n_users)) |ls| {
+                        if (inst == ls.wrap) {
+                            loop_site = ls;
+                            loop_owned = true;
+                            continue;
+                        }
+                    }
+                }
                 if (tg == .cond_br) continue;
                 // 单 cond 包裹 block 透视跳过（与下 cond_owner 透视同谓词：体恰一条 cond_br；
                 // 他形 block（多语句/非 cond）仍下行拒。零变异：只跳过，不收集。）
@@ -2017,6 +2226,13 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                         }
                     }
                 }
+                // 分段纯指令＋分段局部 store（原子存之外）；段内调用/控制流/alloc 等→1b-4/5。
+                // 4e 回退：段内普通 `.call` 须由旧机 clone-remap 路径处理——plant 脊柱在重驱
+                // R 路径上复跑段代码，call 结果 def 的跨路复用违线性 liveness（t7b %%48/%%35
+                // 为证：复跑的 call def 重杀旧活值）。禁补丁式放行，根治＝1b-4 旧机 clone 独立 def。
+                // 1b-5a：顶层直系 cond_br 容器（单 cond＋双臂终结＋臂内单 z_call，他形→1b-5b/c）
+                // 交臂收集器处理；此处跳过（门后 survey 交验，零变异）。
+                // P4-1 循环容器已上行认领（成功即 continue），至此的 block 皆他形。
                 if (!compPureData(tg) and tg != .store and tg != .store_safe) return false;
                 if (sites.items.len == 0) try pre_code.append(gpa, inst) else try segs.items[segs.items.len - 1].append(gpa, inst);
             },
@@ -2175,7 +2391,53 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         if (arm_sites.items.len != 2) return false;
         log.debug("comp {} 5a-arms: n={}", .{ func_index, arm_sites.items.len });
     }
-    if (sites.items.len == 0 and arm_sites.items.len == 0) return false;
+    // P4-1 循环门（顶层 sites/arm 皆空＋loop_site 命中者走循环分支；他形已上行拒）。
+    // 互斥：sites/arm 任一非空→loop_site 恒 null（定位器见顶层 z_call/cond 即 null，
+    // 结构上互斥；此处再显式断言，双保险）。
+    // 循环 marker 解码（sites 同款 owned 先拷；失败→false 零变异）。
+    if (loop_site) |*ls| {
+        if (sites.items.len != 0 or arm_sites.items.len != 0) return false;
+        const icp = datas[@intFromEnum(ls.inner)].pl_op;
+        const icp_pay = icp.payload;
+        const na: usize = @intCast(sema.air_extra.items[icp_pay]);
+        if (na < z_hidden_param_count) return false;
+        const ica: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[icp_pay + 1 ..][0..na]);
+        const s_users: []const Air.Inst.Ref = ica[0 .. na - z_hidden_param_count];
+        const cref = icp.operand;
+        const cval = (sema.resolveValue(cref) catch return false) orelse return false;
+        const cfi = cval.toIntern();
+        if (ip.indexToKey(cfi) != .func) return false;
+        const cfty = Type.fromInterned(ip.indexToKey(cfi).func.ty);
+        const cfinfo = zcu.typeToFunc(cfty) orelse return false;
+        if (cfinfo.comptime_bits != 0) return false;
+        if (cfinfo.param_types.len < z_hidden_param_count) return false;
+        if (s_users.len != cfinfo.param_types.len - z_hidden_param_count) return false;
+        try ls.args.appendSlice(gpa, s_users);
+        try ls.ptypes.appendSlice(gpa, cfinfo.param_types.get(ip)[0..cfinfo.param_types.len]);
+        ls.callee_ref = cref;
+        ls.callee_fi = cfi;
+        {
+            zcu.comp.mutex.lock();
+            defer zcu.comp.mutex.unlock();
+            if (zcu.z_expand_active.contains(cfi)) return false;
+            zcu.z_expand_active.put(gpa, cfi, {}) catch return false;
+            zcu.comp.mutex.unlock();
+            defer zcu.comp.mutex.lock();
+            pt.ensureFuncBodyUpToDate(cfi) catch return false;
+            _ = zcu.z_expand_active.swapRemove(cfi);
+        }
+        ls.child_ty = blk: {
+            zcu.comp.mutex.lock();
+            defer zcu.comp.mutex.unlock();
+            const on = ip.indexToKey(cfi).func.owner_nav;
+            if (zcu.frame_ty_of.get(cfi)) |ft| break :blk Type.fromInterned(ft);
+            if (zcu.frame_ty_of.get(@enumFromInt(@intFromEnum(on)))) |ft| break :blk Type.fromInterned(ft);
+            return false;
+        };
+        // P4-1 立柱：void 子（非 void 子值流他轮增量，零变异）。
+        if (ls.child_r_ty.toIntern() != .void_type) return false;
+    }
+    if (sites.items.len == 0 and arm_sites.items.len == 0 and loop_site == null) return false;
     // J1-5c 形（臂站＋尾站；5a＝sites 为空；直线＝arms 为空）。
     // S1-5b pre-driver 分区（sites 主序＝main 序，pre 恒前缀；npre＝锚点前 marker 数；
     // step-1 单 driver＋零尾站，co_cond 须直指该 marker）。
@@ -2572,7 +2834,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     // 子帧 max 选型（逻辑 union 单槽：zMaxUnionTy；任一子对齐超槽→false。
     // 探针帧皆 u32 元组恒过；异构大对齐→1b-4 真 union。他形→false，零变异。）
     // 1b-5a：直线 sites／臂内 arm_sites 二选一（互斥，门段已保）。
-    var max_child_ty: Type = if (sites.items.len > 0) sites.items[0].child_ty else arm_sites.items[0].child_ty;
+    // P4-1：循环单站（loop_site 唯一源；sites/arm 双空，门段已保）。
+    var max_child_ty: Type = if (sites.items.len > 0) sites.items[0].child_ty else if (arm_sites.items.len > 0) arm_sites.items[0].child_ty else loop_site.?.child_ty;
     if (sites.items.len > 0) {
         for (sites.items[1..]) |st| max_child_ty = zMaxUnionTy(max_child_ty, st.child_ty, zcu);
         for (sites.items) |st| {
@@ -2773,7 +3036,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 const rr = try walker.visit(user, .{ .replace = .{ .old = ainst, .new = ld.toRef() } });
                 if (!rr.ok) unreachable; // 门段同输入已全验 ok，确定性复跑必 ok
             }
-            // 站点实参同步（各站点 census 拷的是旧 .arg，現换 load；臂内站点同）。
+            // 站点实参同步（各站点 census 拷的是旧 .arg，現换 load；臂内站点同；循环站点同）。
             for (sites.items) |*st| {
                 for (st.args.items) |*sr| {
                     if (sr.toIndexAllowNone()) |oi| {
@@ -2783,6 +3046,13 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             }
             for (arm_sites.items) |*as| {
                 for (as.args.items) |*sr| {
+                    if (sr.toIndexAllowNone()) |oi| {
+                        if (oi == ainst) sr.* = ld.toRef();
+                    }
+                }
+            }
+            if (loop_site) |*ls| {
+                for (ls.args.items) |*sr| {
                     if (sr.toIndexAllowNone()) |oi| {
                         if (oi == ainst) sr.* = ld.toRef();
                     }
@@ -2814,7 +3084,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     // dispatch 表＝[0, R_1..R_N, EXIT, DONE]（R_k＝k；leaf 编号同构，N＝1 退化 1b-1）。
     // 1b-5a：臂内形 N＝臂站点数（2），R_k＝臂序＋1（then＝1，else＝2）。
     // J1：R 统编号（臂 R＝1..2 在前，尾站 R＝3.. 在后；5a／直线退化一致）。
-    const z_ns: u32 = @intCast(sites.items.len + arm_sites.items.len);
+    // P4-1：循环单站（N＝1 恒定；R_1 落挂起臂内，见装配）。
+    const z_ns: u32 = @intCast(sites.items.len + arm_sites.items.len + @as(usize, if (loop_site != null) 1 else 0));
     {
         var i: u32 = 0;
         while (i <= z_ns + 2) : (i += 1) try ids.append(gpa, i);
@@ -3325,7 +3596,12 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     // R_k＝重入段（label＋重派生＋call＋站内 cond；done 经 else 尾跳 S_{k+1}／DONE）。
     const is_flat_line: bool = arm_sites.items.len == 0 and !is_5b and sites.items.len > 0;
     // P3-2 early-exit 仅 flat 直线承接（5a/5b/5c/旧机＋early→false 响亮拒，零变异）。
+    // P4-1 循环分支与旧路互斥（loop_site 命中即旧路全拒，见门段）。
     if (early_exit != null and !is_flat_line) return false;
+    // P4-1 循环装配（循环骨架原位保留＋挂起臂 splice；旧路零触动，并列分支）。
+    if (loop_site) |*ls| {
+        return try lowerCompLoop(pt, sema, &lw, func_index, r_ty, task_ty, n_users, ls, &z_main, oc_body.items, pre_code.items, t_arg, result_arg, frame_arg, zret, casted_idx, pc_ptr_idx, base_idx, frame_ptr_ref, u32_ptr_ref, u32_ref, usize_ref, zero_u32, yielded_ref, done_ref, anyopaque_ptr_ref, opt_anyopaque_ref, null_opt, child_slot, max_child_ty, spill_base, &ids, frame_ty);
+    }
     if (is_flat_line) {
         const z_sbase: u32 = z_ns + 3;
         // P3-2 early-exit（R0 首入求值：select(cond,DONE,S_1)+jump；触发则
