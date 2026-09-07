@@ -244,6 +244,8 @@ const ZYieldMat = struct { def: Air.Inst.Index, task: Air.Inst.Ref, task_ty: Typ
 /// 循环挂起核心：loop 体内单挂起点的定位快照（P4-1 门唯一真相源，纯读零变异产出）。
 /// 祖先链：wrap（顶层 block）→ loop 体 → cond 分流 → 挂起臂内 marker。
 /// 装配只动挂起臂体，循环骨架（block/loop/repeat）原样保留。
+/// var 帧槽：循环携带 var（顶层 alloc，经 leaf `plant var 帧化`同构登记）随本快照
+/// 同步携带（alloc_defs owned 拷入，门后 frame 布局消费，见 lowerCompLoop 步骤一）。
 const ZLoopSite = struct {
     wrap: Air.Inst.Index,
     loop_body: Air.Inst.Index,
@@ -259,6 +261,8 @@ const ZLoopSite = struct {
     ptypes: std.ArrayListUnmanaged(InternPool.Index),
     child_ty: Type,
     child_r_ty: Type,
+    alloc_defs: std.ArrayListUnmanaged(Air.Inst.Index),
+    alloc_tys: std.ArrayListUnmanaged(Type),
 };
 /// 循环挂起点定位（P4-1 门唯一真相源，纯读零变异产出；失败→null）。
 /// 识别形：顶层＝透传（arg/dbg/alloc/store_safe）＋单循环容器＋尾 ret；
@@ -333,6 +337,22 @@ fn zLoopSiteOf(
     const mp = datas[@intFromEnum(marker)].ty_pl.payload;
     const inner: Air.Inst.Index = @enumFromInt(sema.air_extra.items[mp + 1]);
     if (tags[@intFromEnum(inner)] != .call) return null;
+    // var 帧槽：顶层 alloc 全登记（leaf `plant var 帧化`同构：void 槽响亮拒，他形 null）。
+    // owned 拷入（门后 frame 布局消费；零 append 期借用稳定，拷贝防后人悬空）。
+    var alloc_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    errdefer alloc_defs.deinit(sema.gpa);
+    var alloc_tys: std.ArrayListUnmanaged(Type) = .empty;
+    errdefer alloc_tys.deinit(sema.gpa);
+    const a_flat: u32 = @intCast(sema.air_instructions.len);
+    var a_i: u32 = 0;
+    while (a_i < a_flat) : (a_i += 1) {
+        const a_inst: Air.Inst.Index = @enumFromInt(a_i);
+        if (tags[@intFromEnum(a_inst)] != .alloc) continue;
+        const a_ty = datas[@intFromEnum(a_inst)].ty.childType(sema.pt.zcu);
+        if (a_ty.toIntern() == .void_type) return null;
+        alloc_defs.append(sema.gpa, a_inst) catch return null;
+        alloc_tys.append(sema.gpa, a_ty) catch return null;
+    }
     return .{
         .wrap = wrap_block,
         .loop_body = body_block,
@@ -348,6 +368,8 @@ fn zLoopSiteOf(
         .ptypes = .empty,
         .child_ty = undefined,
         .child_r_ty = datas[@intFromEnum(marker)].ty_pl.ty.toType(),
+        .alloc_defs = alloc_defs,
+        .alloc_tys = alloc_tys,
     };
 }
 /// ZYieldMat 装配（yield 带值＋task 型已知才有效；任一不满足→null，R-head 无动作；
@@ -2124,6 +2146,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         if (loop_site) |*ls| {
             ls.args.deinit(gpa);
             ls.ptypes.deinit(gpa);
+            ls.alloc_defs.deinit(gpa);
+            ls.alloc_tys.deinit(gpa);
         }
     };
     for (main_body) |inst| {
