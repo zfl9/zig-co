@@ -36,46 +36,46 @@ run-all 的 keyword filter 子集验证即可，勿跑全量矩阵；全量双�
 - l2b-r-done（非 void R；spawn yield＋resume done，out==99＋payload==7，P0b 闭环）
 ### L2c resume（caller 侧展开，RUN=0）
 - l2c-resume-min（void R＋空 ResumeArg；yield→resume→done）
-- custommeta（非 void R＋真实 ResumeArg 入槽；已复绿）
+- meta-custom-result-fd（非 void R＋真实 ResumeArg 入槽；已复绿）
 ### L2c-yield 值物化（callee 侧，RUN=0）
 - l2c-yield-arg（ld0 直连：紧随 chunk 用 resume 点 load）
 - l2c-yield-spill（frame 路径：隔 chunk 用，二次 resume 改写后仍得首值）
 ### L2c-cancel（caller 侧，RUN=0）
 - l2c-cancel-min（双 yield：cancel 驱动＋canceling 置位；二次 cancel 跳过仍 yielded；resume 收尾 canceled）
-- canceled-final（单 yield：cancel 驱动即终局 .canceled；无 cancel 对照 .done 见 l2c-resume-min）
+- cancel-final-state（单 yield：cancel 驱动即终局 .canceled；无 cancel 对照 .done 见 l2c-resume-min）
 ### L2b 泛型实例（RUN=0）
-- genspawn（双实例 spawn；模板登记＋实例三级回退 generic_owner owner_nav）
+- generic-spawn-two-instances（双实例 spawn；模板登记＋实例三级回退 generic_owner owner_nav）
 ### L2d compositor 链（z_call，RUN=0）
-- arityok（comp z_call leaf（带参）→ yield → resume 链 → done）
-- litresume（comp 链＋字面量 @resume/@cancel 直传；root 驱动全链）
-- t3a-comp-param（comp 用户参数 → z_call 实参 → leaf 全局副作用，resume 二次后验）
-- t3b-comp-multi（顺序双 z_call：A/B 各自 yield 段序推进）
-- t3c2-comp-nested（outer→inner→leaf 嵌套链，三次 resume 全链升降）
-- t3c-comp-nested（嵌套＋段尾代码 g=5/6：尾代码按链复制，终局执行一次）
-- t7-mid-code（段间代码：双 z_call 间 pre/mid/tail 全局副作用＋段内 def-use，多 resume 不重跑）
-- t7b-plaincall-seg（段间普通 call：带参返回值＋void call 死值；Call extra 深拷＋remap）
-- t7b2-prevseg-arg（z_call 实参指紧前段 def：setup 链 remap＋重调链子帧槽回传）
-- t7b2b-prevseg-arg0（z_call(0) 实参指 pre0：label 0 链 clone remap，resume_0 槽回传）
-- comp-nv-r（comp 非 void R：单 z_call void 子 actor，result 指针各链尾 store）
-- comp-nv-r2（comp 非 void R 双 z_call：pre/mid/tail＋非 void R 共存，done payload 验证）
-- zcall-nv-child（z_call 子 actor 非 void R：栈 local＋done 后 load，结果紧后段用）
-- zcall-nv-mid（非 void z_call 结果 mid 用＋第二 z_call＋comp 自身 R：精确 R local）
-- zresunify-cross-seg-result（zres 统一：非 void marker 结果跨 ≥2 段 → 精确 R spill 槽）
+- comp-passthrough-min（comp z_call leaf（带参）→ yield → resume 链 → done）
+- resume-cancel-literal-args（comp 链＋字面量 @resume/@cancel 直传；root 驱动全链）
+- comp-param-single-site（comp 用户参数 → z_call 实参 → leaf 全局副作用，resume 二次后验）
+- comp-two-sites-seq（顺序双 z_call：A/B 各自 yield 段序推进）
+- comp-nested-passthrough（outer→inner→leaf 嵌套链，三次 resume 全链升降）
+- comp-nested-with-tail（嵌套＋段尾代码 g=5/6：尾代码按链复制，终局执行一次）
+- comp-midcode-between-sites（段间代码：双 z_call 间 pre/mid/tail 全局副作用＋段内 def-use，多 resume 不重跑）
+- comp-plaincall-in-seg（段间普通 call：带参返回值＋void call 死值；Call extra 深拷＋remap）
+- comp-arg-from-prev-seg（z_call 实参指紧前段 def：setup 链 remap＋重调链子帧槽回传）
+- comp-arg-from-pre-seg（z_call(0) 实参指 pre0：label 0 链 clone remap，resume_0 槽回传）
+- comp-nonvoid-ret-single（comp 非 void R：单 z_call void 子 actor，result 指针各链尾 store）
+- comp-nonvoid-ret-two-sites（comp 非 void R 双 z_call：pre/mid/tail＋非 void R 共存，done payload 验证）
+- comp-nonvoid-child-next-seg（z_call 子 actor 非 void R：栈 local＋done 后 load，结果紧后段用）
+- comp-nonvoid-mid-use（非 void z_call 结果 mid 用＋第二 z_call＋comp 自身 R：精确 R local）
+- comp-nonvoid-cross-two-segs（zres 统一：非 void marker 结果跨 ≥2 段 → 精确 R spill 槽）
 - argspill-cross-seg-arg（切片 3：z_call 实参指跨段 def → 帧槽 load 全链正确）
-- retspill-cross-seg-ret（ret 跨段 def：seg0 def 作返回值 → 链尾帧 load）
-- nestnv-outer-inner-u32（深度嵌套非 void R：outer→inner comp u32 链＋跨段 spill）
+- comp-ret-spill-cross-segs（ret 跨段 def：seg0 def 作返回值 → 链尾帧 load）
+- comp-nested-nonvoid-u32（深度嵌套非 void R：outer→inner comp u32 链＋跨段 spill）
 - cancelrewind-comp-truncate（comp 强制回卷：cancel 后续 z_call 不执行，g 停 11＋.canceled）
 ### locals spill 切片1（段内 def 跨段 use → frame.locals 槽，RUN=0）
-- loc1b-spill-pre0-cross（seg0 def x 跨 2 z_call 存活 → 尾段 use；leafB 无参）
-- loc2a-spill-mid-cross（mid 段 def y 跨 1 z_call → 尾段 use；leafB(100) 带参）
-- loc2c-spill-pre0-with-param（seg0 def x 跨 2 z_call ＋ 带参 z_call(1) 组合）
-- loc2d-nospill-param-control（对照组：无跨段 def，带参链正常）
+- comp-spill-pre0-cross-calls（seg0 def x 跨 2 z_call 存活 → 尾段 use；leafB 无参）
+- comp-spill-mid-cross-call（mid 段 def y 跨 1 z_call → 尾段 use；leafB(100) 带参）
+- comp-spill-pre0-with-arg（seg0 def x 跨 2 z_call ＋ 带参 z_call(1) 组合）
+- comp-nospill-arg-control（对照组：无跨段 def，带参链正常）
 ### 通过 Sema（待 pass 展开）
-- taskanno（@Task 注解/switch 全分支；无 spawn 驱动）
+- task-anno-switch-arms（@Task 注解/switch 全分支；无 spawn 驱动）
 ### 拒绝（消息即断言）
-- mix / empty / plaincall / fnptr / fnptr2 / ct2 / ext / inl / arity / arity2
+- rej-mix-yield-zcall / rej-zfn-empty / rej-direct-call-zfn / rej-zfn-address / rej-zfn-as-fnptr / rej-zcall-in-comptime / rej-zfn-no-body / rej-zfn-inline / rej-zcall-arg-missing / rej-zcall-arg-extra
 ### 上游行为锚点
-- genrule（comptime 参数须 positional 实传；`gen(u32)` 单参具现上游亦拒）
+- anchor-generic-positional-args（comptime 参数须 positional 实传；`gen(u32)` 单参具现上游亦拒）
 
 ## 历史
 

@@ -1,5 +1,5 @@
 // locals spill 切片1 对照组：无跨段 def（x 定义在尾段），带参 z_call(1)。
-// 验证「无 spill 时带参链正常」——与 loc2c 对照隔离「x 跨段」变量。
+// 验证「无 spill 时带参链正常」——与 comp-spill-pre0-with-arg 对照隔离「x 跨段」变量。
 // 数值：leafA 尾 g=11；leafB(100) 尾 g=1111；x=1116；结果 1116。
 // 期望：链接成功，RUN=0（done payload == 1116）。
 const std = @import("std");

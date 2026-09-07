@@ -29,14 +29,14 @@ phase-1 目标：任何合法普通 fn 改 `z_fn`＋加 `@yield()`/`z_call` 即�
 
 | 探针 | 拒绝原因 | 备注 |
 |---|---|---|
-| arity／arity2 | `@spawn` 参数个数错 | 测的就是拒绝 |
-| ct2 | `z_call cannot be used in comptime blocks` | 语义禁区 |
-| empty | `z_fn must contain z_call or @yield` | 空函数无意义 |
-| ext | `z_fn declaration requires a body` | 无体 |
-| fnptr／fnptr2 | `cannot take address of z_fn`／`cannot convert` | z_fn 不可一等函数 |
-| inl | `z_fn cannot be inline` | 内联与帧模型冲突 |
-| mix | `z_fn cannot mix z_call and @yield` | **已知限制**：一函数只许一种挂起原语（目标口径"或"关系） |
-| plaincall | `call it with 'z_call'` | 普通调用 z_fn 必拒 |
+| rej-zcall-arg-missing／rej-zcall-arg-extra | `@spawn` 参数个数错 | 测的就是拒绝 |
+| rej-zcall-in-comptime | `z_call cannot be used in comptime blocks` | 语义禁区 |
+| rej-zfn-empty | `z_fn must contain z_call or @yield` | 空函数无意义 |
+| rej-zfn-no-body | `z_fn declaration requires a body` | 无体 |
+| rej-zfn-address／rej-zfn-as-fnptr | `cannot take address of z_fn`／`cannot convert` | z_fn 不可一等函数 |
+| rej-zfn-inline | `z_fn cannot be inline` | 内联与帧模型冲突 |
+| rej-mix-yield-zcall | `z_fn cannot mix z_call and @yield` | **已知限制**：一函数只许一种挂起原语（目标口径"或"关系） |
+| rej-direct-call-zfn | `call it with 'z_call'` | 普通调用 z_fn 必拒 |
 | bnd-defer-suspend／bnd-errdefer-suspend | `@yield inside defer or errdefer` | Sema 明确拒（defer 跨挂起语义未定） |
 | bnd-panic-parity | `z_call marker` TODO（整函数） | 探针自注"只收 REJECT 可接受"（panic 须子进程 harness，另议） |
 
@@ -59,8 +59,8 @@ phase-1 目标：任何合法普通 fn 改 `z_fn`＋加 `@yield()`/`z_call` 即�
 | | bnd-loop-yield | z_call marker TODO | while 内 z_call＋var（注释称 loop＋var-alloc） |
 | | bnd-while-capture | z_call marker TODO | while (opt)\|v\| 捕获＋变异＋z_call |
 | | bnd-event-loop | z_yield marker TODO | while(true)＋switch＋var 三重（leaf 形！） |
-| P4-5 残留 | t7b-plaincall-seg | z_call marker TODO | 段内普通 call（extra 深拷＋remap） |
-| C 红 | t7b2-prevseg-arg | `invalid liveness: LivenessInvalid` | pre 段值作站实参（stash 对照基线同错） |
+| P4-5 残留 | comp-plaincall-in-seg | z_call marker TODO | 段内普通 call（extra 深拷＋remap） |
+| C 红 | comp-arg-from-prev-seg | `invalid liveness: LivenessInvalid` | pre 段值作站实参（stash 对照基线同错） |
 | P4-5 残留 | bnd-task-canceling | z_task marker TODO | @task 跨块（注释：R 头物化后 PASS） |
 
 注：bnd-event-loop 是 leaf 形（z_yield marker）——leaf loop 已通，此例卡在三重组合门。
@@ -75,8 +75,8 @@ phase-1 目标：任何合法普通 fn 改 `z_fn`＋加 `@yield()`/`z_call` 即�
   call-min（var 跨挂起，promotion 衔接）→ whiletrue-min（早退＋R0-select 复用 §7.35）。
   路线：survey 识别 loop 体站点（leaf `plant-loop` 同构：R 原位标定＋回跳重算），
   站点 R＝loop 体内原地重驱，loop-carried var 走帧（var 帧化已验）。
-- **P4-5 普通 call＋残留（次优先，高频）**：t7b-plaincall-seg（段内普通 call：extra 深拷＋
-  同段 remap；跨挂起存活则帧化）→ t7b2 红（pre 段值，4d 链已通，查 liveness 断点）→
+- **P4-5 普通 call＋残留（次优先，高频）**：comp-plaincall-in-seg（段内普通 call：extra 深拷＋
+  同段 remap；跨挂起存活则帧化）→ comp-arg-from-prev-seg 红（pre 段值，4d 链已通，查 liveness 断点）→
   bnd-task-canceling（@task R 头物化，leaf 侧已熟）。
 - **P4-2 容器（中频）**：while-cond（条件位消费＝1b-5b 立项：marker 结果作 cond，
   flat 求值复用 R0-select）→ nested-block（break 带值收敛，DONE/EXIT 双尾复用）→
