@@ -78,8 +78,17 @@
   剩余：旧机删除（`t7b-plaincall-seg`）。
 - [ ] **P3：1b-6 嵌套 comp → 1b-7 cancel 透传 → 44 红收敛 → 全矩阵＋ReleaseFast**
   → phase-2 会计。
-- [ ] **early-ret 方案待拍板**（见 step1 §7.31 存疑注）：A 记 known-reject／B 立项
-  1b-5-early-exit。拍板前不动。
+- [ ] **early-ret 方案：选 B（立项 1b-5-early-exit），排 P3-2**（2026-09-07 晚用户拍板；
+  决策原则：最正确最根治，不怕工作量）。R0 首入区 flat 求值
+  `select(cond,DONE,NEXT)+indirectbr`，触发则 result-store 后直跳 DONE（禁 cond
+  重放——P0 红线）。排接管之后：R0 求值点位落在主路装配区，现在写是在旧机装配
+  上做两遍；期间探针保持响亮 REJECT。
+- [ ] **P3-1 切口：D-flat 接管直线多站，不修旧机**（2026-09-07 晚用户拍板，同上原则）。
+  根因性质：旧机 spill 站 R1 把 setup（含子帧 pc＝0）搬进重入路径，首入／重入不分
+  是结构 invariant 缺失（§7.33），点修只是堵出水口；D-flat carriers/setup 天生首入
+  一次是结构保证。且 plan §4 旧机删除既定，修旧机＝测试做两遍纯沉没。顺序：P3-1
+  接管（含 cancel flat 路由＋drive cancel-yield 翻译）→ P3-2 early-ret → 删旧机 →
+  全矩阵＋ReleaseFast → phase-2。
 
 ## 6. 需用户决策（P0 根治方向，2026-09-07 晨记）
 
