@@ -2332,7 +2332,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     var oc_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer oc_body.deinit(gpa);
     try oc_body.appendSlice(gpa, main_body);
-    // 站点实参源门（prologue .arg/常量直用；pre 源站1直用，后站→4d setup-spill 登记；
+    // 站点实参源门（prologue .arg/常量直用；pre 源全站经帧（R0→S 经 indirectbr，
+    // LLVM 真支配截断，站 1 直连同断——t7b2b 案；4d setup-spill 登记，S 段取）；
     // segs[j] 源 j<sk 站→4a load-back；晚段/marker 他处→拒。他形→false，零变异。）
     for (sites.items, 0..) |st, sk| {
         for (st.args.items) |su| {
@@ -2344,7 +2345,6 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 break;
             };
             if (in_pre) {
-                if (sk == 0) continue;
                 var known = false;
                 for (spill_vals.items) |v| if (v == oi) {
                     known = true;
@@ -3378,6 +3378,29 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 .ty = frame_ptr_ref, .operand = frame_aref,
             } } });
             try z_main.append(gpa, fs12);
+            // F 方案 4d 前移：spill 登记值作本站实参→S 段帧槽取（fs12）改 args；
+            // setup 存子帧＋R call 全用帧值，零 R0 直连（LLVM 真支配；旧脊柱 4d 在
+            // else 臂链内天然支配，flat S/R 分离后取须前移——argspill 跨挂起案根治）。
+            {
+                const sargs = &sites.items[fk].args;
+                for (sargs.items) |*far| {
+                    const foi = far.*.toIndexAllowNone() orelse continue;
+                    var fsi: usize = 0;
+                    while (fsi < spill_vals.items.len) : (fsi += 1) if (spill_vals.items[fsi] == foi) break;
+                    if (fsi >= spill_vals.items.len) continue;
+                    const tmp_air_fsu: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+                    const fv_ty = tmp_air_fsu.typeOf(far.*, ip);
+                    const fsfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                        .ty = Air.internedToRef((try pt.singleMutPtrType(fv_ty)).toIntern()),
+                        .payload = try sema.addExtra(Air.StructField{ .struct_operand = fs12.toRef(), .field_index = spill_base + @as(u32, @intCast(fsi)) }),
+                    } } });
+                    const fsld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
+                        .ty = Air.internedToRef(fv_ty.toIntern()), .operand = fsfp.toRef(),
+                    } } });
+                    try z_main.appendSlice(gpa, &.{ fsfp, fsld });
+                    far.* = fsld.toRef();
+                }
+            }
             const fctp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
                 .ty = Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
                 .payload = try sema.addExtra(Air.StructField{ .struct_operand = fs12.toRef(), .field_index = child_slot }),
