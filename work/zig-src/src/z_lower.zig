@@ -2275,8 +2275,10 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         args: std.ArrayListUnmanaged(Air.Inst.Ref),
         ptypes: std.ArrayListUnmanaged(InternPool.Index),
         child_ty: Type,
-        /// 子用户 R（marker 表达式类型；void＝void 子）。非 void 时 zres 槽取值 remap。
+        /// 子用户 R（marker 表达式类型；void＝void 子）。P1：非 void 站点 alloc 栈槽（下）。
         child_r_ty: Type,
+        /// P1：本站点结果栈 alloc（prologue 精确 R；非 void 站必备，void 站 null）。
+        alloc: ?Air.Inst.Index = null,
     };
     var sites: std.ArrayListUnmanaged(ZSite) = .empty;
     defer {
@@ -2792,6 +2794,15 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                         break;
                     };
                     if (!known) try zspill_marks.append(gpa, .{ .marker = zm, .si = si });
+                    // P1：marker 进 spill_vals 取帧槽（旧机 3291e57c port；槽类型＝子 R 精确）。
+                    {
+                        var has = false;
+                        for (spill_vals.items) |v| if (v == zm) {
+                            has = true;
+                            break;
+                        };
+                        if (!has) try spill_vals.append(gpa, zm);
+                    }
                     try spill_uses.append(gpa, .{ .user = user, .val = zm });
                     continue;
                 },
@@ -2804,6 +2815,15 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                         break;
                     };
                     if (!known) try zspill_marks.append(gpa, .{ .marker = zm, .si = si });
+                    // P1：marker 进 spill_vals 取帧槽（旧机 3291e57c port；槽类型＝子 R 精确）。
+                    {
+                        var has = false;
+                        for (spill_vals.items) |v| if (v == zm) {
+                            has = true;
+                            break;
+                        };
+                        if (!has) try spill_vals.append(gpa, zm);
+                    }
                     try spill_uses.append(gpa, .{ .user = user, .val = zm });
                     // 早段/他处→拒（后段＋尾 ret 登记后容）。
                     if (user == zret) continue;
@@ -2863,24 +2883,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             if (ca > ma) return false;
         }
     }
-    // zres max 选型（非 void 子结果 union；全 void→null 无槽，版式稳定）。
-    var max_zres_ty: ?Type = null;
-    for (sites.items) |st| {
-        if (st.child_r_ty.toIntern() == .void_type) continue;
-        max_zres_ty = zMaxUnionTy(max_zres_ty, st.child_r_ty, zcu);
-    }
-    for (arm_sites.items) |as| {
-        if (as.child_r_ty.toIntern() == .void_type) continue;
-        max_zres_ty = zMaxUnionTy(max_zres_ty, as.child_r_ty, zcu);
-    }
-    if (max_zres_ty) |mzt| {
-        const ma = mzt.abiAlignment(zcu).toByteUnits() orelse 0;
-        for (sites.items) |st| {
-            if (st.child_r_ty.toIntern() == .void_type) continue;
-            const ca = st.child_r_ty.abiAlignment(zcu).toByteUnits() orelse 0;
-            if (ca > ma) return false;
-        }
-    }
+    // P1：zres max-union 删（旧机 3291e57c port；子结果走栈 alloc＋spill 帧槽）。
     // 真 Task 型门查（回卷 canceling 位需 typed bitcast，cancelPtr 同款三级查；
     // miss→false。他形→false，零变异。）
     const task_ty: Type = blk: {
@@ -2941,11 +2944,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         try fvals.append(gpa, .none);
         try ftypes.append(gpa, opt_anyopaque_ty.toIntern());
         try fvals.append(gpa, .none);
-        // zres 槽（任一非 void 子结果 union；全 void 无槽，版式稳定）。
-        if (max_zres_ty) |mzt| {
-            try ftypes.append(gpa, mzt.toIntern());
-            try fvals.append(gpa, .none);
-        }
+        // P1：zres 槽删（子结果走栈 alloc＋spill 帧槽，版式恒定）。
         // spill 槽（4b：跨段值各一槽，登记序，精确类型；空登记零槽）。
         for (spill_vals.items) |sv| {
             const tmp_air: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
@@ -2961,10 +2960,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     const carrier_frame: u32 = child_slot + 1;
     const carrier_task: u32 = child_slot + 2;
     const carrier_result: u32 = child_slot + 3;
-    // zres 槽位（max_zres_ty 非 null 时有效；carriers 后）。
-    const zres_slot: u32 = child_slot + 4;
-    // spill 槽基（登记序；child 后＋zres（若有）后）。
-    const spill_base: u32 = zres_slot + @as(u32, if (max_zres_ty != null) 1 else 0);
+    // P1：zres 槽删；spill 槽基＝carriers 后（marker 帧槽走通用 spill 登记序）。
+    const spill_base: u32 = carrier_result + 1;
     var lw = LowerWriter{ .sema = sema };
     var z_main: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer z_main.deinit(gpa);
@@ -3032,6 +3029,13 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         } } });
         result_ptr_ref = res_cast.toRef();
         try z_main.appendSlice(gpa, &.{ opt_any, res_cast });
+    }
+    // P1：非 void 站点结果栈 alloc（prologue 顶层支配全函数；精确 R；旧机 3291e57c port）。
+    for (sites.items) |*st| {
+        if (st.child_r_ty.toIntern() == .void_type) continue;
+        const a = try lw.appendInstIndex(.{ .tag = .alloc, .data = .{ .ty = try pt.singleMutPtrType(st.child_r_ty) } });
+        st.alloc = a;
+        try z_main.append(gpa, a);
     }
     // params 取帧（arg→load 改写；store 归 drive/spawn 侧，actor 只 load——leaf L1a 同构）。
     {
@@ -3517,21 +3521,17 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             try head.appendSlice(gpa, &.{ fp, ld });
             ar.* = ld.toRef();
         }
-        // 非 void 子：zres 结果指针（R 内重派生，casted 根；*MaxZres→*anyopaque→wrap，spawn 同款）。
+        // P1：非 void 子结果指针＝本站点栈 alloc（prologue 精确 R；*R→*anyopaque→wrap）。
         const site_res: Air.Inst.Ref = blk: {
             if (st.child_r_ty.toIntern() == .void_type) break :blk null_opt;
-            const mzt = max_zres_ty orelse unreachable; // 门段保非 void 站必有槽
-            const zrp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                .ty = Air.internedToRef((try pt.singleMutPtrType(mzt)).toIntern()),
-                .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = zres_slot }),
-            } } });
+            const ap = st.alloc orelse unreachable; // prologue 必备（非 void 站）
             const zany = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-                .ty = anyopaque_ptr_ref, .operand = zrp.toRef(),
+                .ty = anyopaque_ptr_ref, .operand = ap.toRef(),
             } } });
             const zwo = try lw.appendInstIndex(.{ .tag = .wrap_optional, .data = .{ .ty_op = .{
                 .ty = opt_anyopaque_ref, .operand = zany.toRef(),
             } } });
-            try head.appendSlice(gpa, &.{ zrp, zany, zwo });
+            try head.appendSlice(gpa, &.{ zany, zwo });
             break :blk zwo.toRef();
         };
         const call = try compChildCall(pt, sema, &lw, st.callee_ref, r_args.items, t_arg.toRef(), cany.toRef(), site_res);
@@ -3576,20 +3576,27 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 }
             }
         }
-        if (st.child_r_ty.toIntern() != .void_type and !has_xseg) {
-            const mzt = max_zres_ty orelse unreachable; // 门段保非 void 站必有槽
-            const zrp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                .ty = Air.internedToRef((try pt.singleMutPtrType(mzt)).toIntern()),
-                .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = zres_slot }),
-            } } });
-            const zrp_k = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-                .ty = Air.internedToRef((try pt.singleMutPtrType(st.child_r_ty)).toIntern()),
-                .operand = zrp.toRef(),
-            } } });
+        // P1：else 头先 load 栈 alloc（同驱 done 值；xseg→存帧槽，余→全局 remap 段内直连）。
+        if (st.child_r_ty.toIntern() != .void_type) {
+            const ap2 = st.alloc orelse unreachable; // prologue 必备（非 void 站）
             const zld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-                .ty = Air.internedToRef(st.child_r_ty.toIntern()), .operand = zrp_k.toRef(),
+                .ty = Air.internedToRef(st.child_r_ty.toIntern()), .operand = ap2.toRef(),
             } } });
-            try else_arm_l.appendSlice(gpa, &.{ zrp, zrp_k, zld });
+            try else_arm_l.append(gpa, zld);
+            if (has_xseg) {
+                // 跨段：done 臂存帧槽（“zres 免存”优化删；phase-1 多存认账；4b/4c 逐段取）。
+                var msi: u32 = 0;
+                while (msi < spill_vals.items.len) : (msi += 1) if (spill_vals.items[msi] == st.marker) break;
+                if (msi >= spill_vals.items.len) unreachable; // survey 已登记
+                const mfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                    .ty = Air.internedToRef((try pt.singleMutPtrType(st.child_r_ty)).toIntern()),
+                    .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = spill_base + msi }),
+                } } });
+                const mst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+                    .lhs = mfp.toRef(), .rhs = zld.toRef(),
+                } } });
+                try else_arm_l.appendSlice(gpa, &.{ mfp, mst });
+            } else {
             var walker = RefWalker{ .sema = sema };
             const flat_len: u32 = @intCast(sema.air_instructions.len);
             var j: u32 = 0;
@@ -3599,9 +3606,19 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 const rr = try walker.visit(user, .{ .replace = .{ .old = st.marker, .new = zld.toRef() } });
                 if (!rr.ok) unreachable; // 门段同输入已验，确定性复跑必 ok
             }
+            }
         }
         // 4b：本段用点 spill 取（段头 load 支配段体；单用户逐点 remap，多段各取互不串扰）。
         for (spill_vals.items, 0..) |sv, si| {
+            // P1：marker 帧槽走 4c（4b 通用循环跳过，禁双取）。
+            {
+                var is_mark = false;
+                for (zspill_marks.items) |z| if (z.marker == sv) {
+                    is_mark = true;
+                    break;
+                };
+                if (is_mark) continue;
+            }
             var ulist: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
             defer ulist.deinit(gpa);
             for (spill_uses.items) |su| {
@@ -3645,9 +3662,13 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             }
             if (ulist.items.len == 0) continue;
             const mr_ty = sites.items[zmr.si].child_r_ty;
+            // P1：源＝marker spill 帧槽（done 臂已存；“zres 免存”删，4c 形保留只换源）。
+            var mr_si: u32 = 0;
+            while (mr_si < spill_vals.items.len) : (mr_si += 1) if (spill_vals.items[mr_si] == zmr.marker) break;
+            if (mr_si >= spill_vals.items.len) unreachable; // survey 已登记
             const mlfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
                 .ty = Air.internedToRef((try pt.singleMutPtrType(mr_ty)).toIntern()),
-                .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = zres_slot }),
+                .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = spill_base + mr_si }),
             } } });
             const mlld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
                 .ty = Air.internedToRef(mr_ty.toIntern()), .operand = mlfp.toRef(),
@@ -3681,7 +3702,16 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         }
         if (k + 1 == sites.items.len) {
             // 4b：尾 ret 跨段用点 spill 取（末站 else 头，支配 res_store；单点 remap）。
+            // P1：marker 尾 ret 走 4c（此处跳过，禁双取）。
             for (spill_vals.items, 0..) |sv, si| {
+                {
+                    var is_mark = false;
+                    for (zspill_marks.items) |z| if (z.marker == sv) {
+                        is_mark = true;
+                        break;
+                    };
+                    if (is_mark) continue;
+                }
                 var need = false;
                 for (spill_uses.items) |su| if (su.val == sv and su.user == zret) {
                     need = true;

@@ -63,12 +63,12 @@
     Sema try 同形（outer Block＋else-br，F3 同款——结构最重）；D）重审 5a 发射
     模型：臂内站点改直线脊柱式（cond 外提，站点落主路——即 5a/5c 统一模型）。
   - 顺序：§6 决策→根治发射→首绿→全矩阵→记档 §7.29。TEMP 诊断已回退（工作区干净）。
-- [ ] **P1：zres 统一回迁（plant port 3291e57c）**。取证：2026-09-05 `3291e57c`
+- [x] **P1：zres 统一回迁（plant port 3291e57c）**。已落地（2026-09-07 午，见 step1 §7.30）：
   已删 max-union zres 槽（marker 当 def 走 spill，A 档段内直连／B 档跨挂起登记，
   33 PASS；记档 overnight-l2d 末节）；2026-09-06 `bc871283`（1b-2b）plant 重写时
   未 port 回专用槽（本 plan §2 原文明示“子 done 值＝普通跨挂起值走 spill 槽”；
   旧机 `lowerCompositor` 侧 `zres union 槽已删` 注释仍在，仅 plant 路径 regressed）。
-  范围（只动 plant）：删 `max_zres_ty`／`zres_slot`（`spill_base=child_slot+1`）；
+  范围（只动 plant）：删 `max_zres_ty`／`zres_slot`（`spill_base＝carrier_result＋1`）；
   site_res 改 prologue 精确 R 栈 alloc；段内 remap／跨段 done 臂 store＋逐段取
   （4c 形保留只换源，删“zres 免存”优化，phase-1 多存认账）；5a 纯臂 void-only 不动；
   step1 §7.21/7.23/7.26 作废另记 §7.30。**前置：P0 基线**（动共享 frame 版式）。
@@ -125,3 +125,13 @@ D 按计划实施中发现 cond 本身即毒（见 7.2），最终形态取消�
   `%2` 系列消灭）；仅剩 main 侧 `@spawn` TODO（20:5，L2c 地盘，预期内）。
 - 全矩阵：80 PASS／36 REJECT／0 crash／0 runfail（total 116；PASS 数与基线齐平）。
 - P1（zres 回迁）路径已清：res_store 取 Sema ret 操作数（门保常量），5c 放宽即通。
+
+### 7.4 pure-min 残留 reject 根因（2026-09-07 午取证，非 liveness）
+- 现象：comp 侧全过；`20:5 TODO z_call marker` 来自 **main 的两个 `@spawn` 全跳过**
+  （log 无 `spawn expanded`）。
+- 根因：两 spawn 藏在 `{ }` 块内（非顶层），`expandSpawnOne` 定位期只扫
+  `main_block` 顶层（`pos_* orelse return false`）⟹ 双双 miss → marker 残留。
+  对照 `comp-nv-r`（spawn 全顶层）PASS。
+- 同理 `expandDrive`（resume）须验块嵌套覆盖（main 另有 resume=2 在块内）。
+- 处置：L2-driver 工作流内修（owner-body 定位＋块内 splice；Sema 零改动纪律下无他选，
+  方案唯一不议）。顺序仍按 P1→P2→P3→L2（P1 动共享 frame 版式，先行）。
