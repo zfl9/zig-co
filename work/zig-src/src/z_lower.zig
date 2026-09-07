@@ -246,8 +246,8 @@ const ZYieldMat = struct { def: Air.Inst.Index, task: Air.Inst.Ref, task_ty: Typ
 /// 装配只动挂起臂体，循环骨架（block/loop/repeat）原样保留。
 /// var 帧槽：循环携带 var（顶层 alloc，经 leaf `plant var 帧化`同构登记）随本快照
 /// 同步携带（alloc_defs owned 拷入，门后 frame 布局消费，见 lowerCompLoop 步骤一）。
-/// 槽类型取自 alloc 指令 Data.ty（`*T` 指针 Type，leaf 1534 行同款；禁 `.ty.childType`——
-/// 后者取 pointee，与槽指针类型差一层间接，port 时必错）。
+/// 槽类型取 pointee（`T` 值类型，leaf 1092 行同款 `a_ty.toIntern()`；alloc 指令 Data.ty
+/// 系 `*T` 指针型，frame 存值槽——禁整指针直存，port 时必错）。
 const ZLoopSite = struct {
     wrap: Air.Inst.Index,
     loop_body: Air.Inst.Index,
@@ -341,7 +341,7 @@ fn zLoopSiteOf(
     if (tags[@intFromEnum(inner)] != .call) return null;
     // var 帧槽：顶层 alloc 全登记（leaf `plant var 帧化`同构：void 槽响亮拒，他形 null）。
     // owned 拷入（门后 frame 布局消费；零 append 期借用稳定，拷贝防后人悬空）。
-    // 槽类型＝alloc 指令 Data.ty（`*T` 指针 Type，leaf 1534 行同款；frame 存指针槽，load/store 经指针直通）。
+    // 槽类型＝pointee 值类型（leaf 1092 行同款；frame 存值槽，改写经槽指针直通）。
     var alloc_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     errdefer alloc_defs.deinit(sema.gpa);
     var alloc_tys: std.ArrayListUnmanaged(Type) = .empty;
@@ -351,8 +351,8 @@ fn zLoopSiteOf(
     while (a_i < a_flat) : (a_i += 1) {
         const a_inst: Air.Inst.Index = @enumFromInt(a_i);
         if (tags[@intFromEnum(a_inst)] != .alloc) continue;
-        const a_ty: Type = datas[@intFromEnum(a_inst)].ty;
-        if (a_ty.childType(sema.pt.zcu).toIntern() == .void_type) return null;
+        const a_ty: Type = datas[@intFromEnum(a_inst)].ty.childType(sema.pt.zcu);
+        if (a_ty.toIntern() == .void_type) return null;
         alloc_defs.append(sema.gpa, a_inst) catch return null;
         alloc_tys.append(sema.gpa, a_ty) catch return null;
     }
@@ -3104,10 +3104,11 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         var walker = RefWalker{ .sema = sema };
         for (var_ls.alloc_defs.items, 0..) |ad, vi| {
             const vfield: u32 = var_base + @as(u32, @intCast(vi));
-            const a_ty = sema.air_instructions.items(.data)[@intFromEnum(ad)].ty;
-            const a_ref = Air.internedToRef(a_ty.toIntern());
+            // 槽指针类型＝`*T`（pointee 经 singleMutPtr 合成；leaf 1132 行同款，禁 Data.ty 直用）。
+            const v_ty = var_ls.alloc_tys.items[vi];
+            const v_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(v_ty)).toIntern());
             const vfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                .ty = a_ref,
+                .ty = v_ptr_ref,
                 .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = vfield }),
             } } });
             try z_main.append(gpa, vfp);
