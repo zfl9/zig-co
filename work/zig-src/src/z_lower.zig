@@ -2907,6 +2907,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     const null_opt = Air.internedToRef((try pt.nullValue(opt_anyopaque_ty)).toIntern());
     const opt_anyopaque_ref = Air.internedToRef(opt_anyopaque_ty.toIntern());
     // frame 类型 {pc:u32, params.., child}（单站点 union-of-one 即槽本身；1b-3 加 max＋bitcast）＋登记。
+    // P4-1：循环 var 帧槽（frame 固定区，child 槽之前；leaf `plant var 帧化`同构前移——
+    // comp 旧路无 var 帧化，循环分支在此首登记；槽指针 entry 派生，见 prologue 段）。
     const frame_ty: Type = blk: {
         var ftypes: std.ArrayListUnmanaged(InternPool.Index) = .empty;
         defer ftypes.deinit(gpa);
@@ -2923,6 +2925,12 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             if (pi > n_users) break;
             try ftypes.append(gpa, datas_now[@intFromEnum(inst)].arg.ty.toType().toIntern());
             try fvals.append(gpa, .none);
+        }
+        if (loop_site) |*frame_ls| {
+            for (frame_ls.alloc_tys.items) |a_ty| {
+                try ftypes.append(gpa, a_ty.toIntern());
+                try fvals.append(gpa, .none);
+            }
         }
         try ftypes.append(gpa, max_child_ty.toIntern());
         try fvals.append(gpa, .none);
@@ -2945,7 +2953,10 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     };
     const frame_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(frame_ty)).toIntern());
     const u32_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(u32_ty)).toIntern());
-    const child_slot: u32 = 1 + n_users;
+    // P4-1：var 帧槽基（params 后固定区；child/carriers/spill 依次后移，禁魔术值全派生）。
+    const var_base: u32 = 1 + n_users;
+    const var_slots: u32 = if (loop_site) |*slot_ls| @intCast(slot_ls.alloc_tys.items.len) else 0;
+    const child_slot: u32 = var_base + var_slots;
     // D carriers 槽位（frame/task/result；派生规则见上，索引禁魔术值）。
     const carrier_frame: u32 = child_slot + 1;
     const carrier_task: u32 = child_slot + 2;
