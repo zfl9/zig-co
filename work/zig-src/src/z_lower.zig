@@ -3015,6 +3015,20 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     try z_main.appendSlice(gpa, &.{ casted_idx, base_idx }); // leaf 同款缺失补回
     // D 臂形：pc 改挂起臂内新鲜派生；pc_ptr 不进 body（flat 孤儿，不可见，零税）。
     if (arm_sites.items.len == 0) try z_main.append(gpa, pc_ptr_idx);
+    // P4-1：循环 var 帧槽指针（entry 派生——casted 支配全函数；frame 持久内存跨 resume 存活；
+    // leaf `plant var 帧化`同构：槽指针落 prologue，alloc 原指令由装配跳过，用户 walker 全换）。
+    // 槽号＝var_base＋登记序（布局段已定，见 frame_ty；旧路 loop_site==null 恒零槽零变异）。
+    if (loop_site) |*var_ls| {
+        for (var_ls.alloc_defs.items, 0..) |ad, vi| {
+            const a_ty = sema.air_instructions.items(.data)[@intFromEnum(ad)].ty;
+            const a_ref = Air.internedToRef(a_ty.toIntern());
+            const vp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                .ty = a_ref,
+                .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = var_base + @as(u32, @intCast(vi)) }),
+            } } });
+            try z_main.append(gpa, vp);
+        }
+    }
     // 非 void R：result 指针预合成（leaf 同构：unwrap result_arg→bitcast *R；
     // chunk 不可直接引用 .arg，否则 Liveness 视 arg 主 body 用后即死）。
     var result_ptr_ref: ?Air.Inst.Ref = null;
