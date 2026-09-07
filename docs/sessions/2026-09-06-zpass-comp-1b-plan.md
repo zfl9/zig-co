@@ -96,3 +96,32 @@
 
 推荐 D（一次消灭整类形状，无新结构），备选 C（结构重但全已验）。A/B 不推荐
 （新结构／改语义模型）。等用户起床拍板后推进。
+
+## 7. D 落地记（2026-09-07 午，用户已拍板 D）
+
+### 7.1 最终形态：D-flat（零 cond 全 flat computed-goto）
+D 按计划实施中发现 cond 本身即毒（见 7.2），最终形态取消一切 cond：
+- R_sel：`cond` → `select(co_cond, S1addr, S2addr) + z_indirectbr`（flat）。
+- inner：`cond{then:存pc跳EXIT, else:dup跳DONE}` → 挂起存 pc＋res_store（双路无害：
+  yield 路 result 无人读，done 路 pc 残留不再用）＋`select(cmp, EXITaddr, DONEaddr)
+  + z_indirectbr`（flat）。
+- carriers：R_sel/段内分散存 → 装配期一次存（flat 首入必经，重驱越过读旧值）。
+- 删除：new_arms／keep-alive／then-else/cond_pay／pre_post 克隆／Ra／ai 换序
+  （顺序自由，ai 序直发）；约 -100 行净删。
+
+### 7.2 Liveness 定律（实证，verify 机制级确认）
+1. `else` 从空集分析（`live_set.move()` 置空，`analyzeInstCondBr` 实锤）。
+2. `else` 死亡最后应用（verify 先恢复 then 前现场再应用 else 死亡）。
+3. 空集起步的 use 必记 tomb（`fetchPut null → tomb`），forward 重放提前杀值
+   （`%88: dead operand %2 reused` 双 tomb 实锤）。
+- 推论：**post-live 值永不可出现在 else 臂**（mirror 杀）且**永不可只在 else
+  臂使用**（tomb 杀）——两者合取 ⟹ **发射体禁 cond**（P0 原始 `different deaths`
+  同源）。leaf 无此问题（全 flat，单 tomb 恒真）。
+- 副定律：`@ptrCast(&slice)` 取 fat-pointer 头地址（写坏 extra，`{ptr_lo,0,len,0}`
+  四字签名）；slice 本体禁 `&`（数组才要）。
+
+### 7.3 验收
+- `comp-if-pure-min`：comp 侧 liveness 全过（三种死亡先后 `%23/%19`→`%40/%18`→
+  `%2` 系列消灭）；仅剩 main 侧 `@spawn` TODO（20:5，L2c 地盘，预期内）。
+- 全矩阵：80 PASS／36 REJECT／0 crash／0 runfail（total 116；PASS 数与基线齐平）。
+- P1（zres 回迁）路径已清：res_store 取 Sema ret 操作数（门保常量），5c 放宽即通。
