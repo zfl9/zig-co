@@ -3251,6 +3251,15 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         // D 臂形：setup 入口 S1/S2 进表（直跳目标须在列；pc 永不取两者；
         // J1 JOIN（5c 臂→尾汇点）同进表——发射期快照，子集覆盖即合法，见 appendZIndirectBr）。
         if (arm_sites.items.len > 0) try ids.appendSlice(gpa, &.{ z_ns + 3, z_ns + 4 });
+        // P3-1 flat 直线：S_k＝N+3+k 进表（arms==0 时臂号段空闲复用；pc 永不取 S，
+        // 直跳目标须在列，appendZIndirectBr 快照覆盖即合法）。
+        if (arm_sites.items.len == 0 and !is_5b and sites.items.len > 0) {
+            var sk: u32 = 0;
+            while (sk < @as(u32, @intCast(sites.items.len))) : (sk += 1)
+                try ids.append(gpa, z_ns + 3 + sk);
+            // P3-1 F 方案：S_END（＝N+3+N）进表（末站 segs＋res_store 段，直跳目标）。
+            try ids.append(gpa, z_ns + 3 + @as(u32, @intCast(sites.items.len)));
+        }
         if (is_5c) try ids.append(gpa, z_ns + 5);
         // S1-5b 跳转标号进表（S_pre_j＝N+5+j，RSEL＝N+5+npre，SINK＝N+6+npre；
         // 5b∩5c＝∅，N+5 复用无冲突；三者直跳目标，pc 永不取）。
@@ -3738,6 +3747,427 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         const zdone_a = try lw.appendZBlockAddr(z_done_id, usize_ref);
         const zdone_j = try lw.appendZIndirectBr(zdone_a.toRef(), ids.items);
         try z_main.appendSlice(gpa, &.{ zdone_a, zdone_j });
+    }
+    // P3-1 flat 直线（arms==0 且非 5b；5b/5c sites 走旧脊柱，零触动）：
+    // 外层右嵌改顺序 flat。站内小 cond 保留（then 发散／else 续行对称形，P0 已验）；
+    // S_k＝首入 setup 段（首站 prologue 落入，后站 else 尾跳入；dispatch 不含 S，
+    // 首入一次 invariant 结构保证——§7.33 旧机 spill-R1 清子 pc 根治）；
+    // R_k＝重入段（label＋重派生＋call＋站内 cond；done 经 else 尾跳 S_{k+1}／DONE）。
+    const is_flat_line: bool = arm_sites.items.len == 0 and !is_5b and sites.items.len > 0;
+    if (is_flat_line) {
+        const z_sbase: u32 = z_ns + 3;
+        for (sites.items, 0..) |fst, fk| {
+            const frid: u32 = @intCast(fk + 1);
+            const fsk: u32 = z_sbase + @as(u32, @intCast(fk));
+            // S 段：标定＋setup（子 pc＝0＋args 存；首入顺序执行，重入永不至此）。
+            // S 段 frame 新鲜派生（prologue 值跨前站 cond 被 mirror 杀；段内 def 隔离）。
+            try z_main.append(gpa, try lw.appendZLabel(fsk));
+            const fs12 = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
+                .ty = frame_ptr_ref, .operand = frame_aref,
+            } } });
+            try z_main.append(gpa, fs12);
+            const fctp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                .ty = Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
+                .payload = try sema.addExtra(Air.StructField{ .struct_operand = fs12.toRef(), .field_index = child_slot }),
+            } } });
+            const fctp_k = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
+                .ty = Air.internedToRef((try pt.singleMutPtrType(fst.child_ty)).toIntern()),
+                .operand = fctp.toRef(),
+            } } });
+            const fcpp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                .ty = u32_ptr_ref,
+                .payload = try sema.addExtra(Air.StructField{ .struct_operand = fctp_k.toRef(), .field_index = 0 }),
+            } } });
+            const fcps = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+                .lhs = fcpp.toRef(), .rhs = zero_u32,
+            } } });
+            try z_main.appendSlice(gpa, &.{ fctp, fctp_k, fcpp, fcps });
+            for (fst.args.items, 0..) |faref, fj| {
+                const fpj = Type.fromInterned(fst.ptypes.items[fj]);
+                const fpp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                    .ty = Air.internedToRef((try pt.singleMutPtrType(fpj)).toIntern()),
+                    .payload = try sema.addExtra(Air.StructField{ .struct_operand = fctp_k.toRef(), .field_index = @intCast(1 + fj) }),
+                } } });
+                const fpst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+                    .lhs = fpp.toRef(), .rhs = faref,
+                } } });
+                try z_main.appendSlice(gpa, &.{ fpp, fpst });
+            }
+            // S 段头（F 方案：segs[fk-1] 移入 done 路专属；首站 fk==0 无。
+            // 4b 取／存＋4c 取下标同步 fk-1；cancel 检查独立逐站居 segs 后。)
+            if (fk > 0) {
+                const fpk: usize = fk - 1;
+                for (spill_vals.items, 0..) |fsv, fsi| {
+                    {
+                        var fis_mark = false;
+                        for (zspill_marks.items) |fz| if (fz.marker == fsv) {
+                            fis_mark = true;
+                            break;
+                        };
+                        if (fis_mark) continue;
+                    }
+                    var fulist: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+                    defer fulist.deinit(gpa);
+                    for (spill_uses.items) |fsu| {
+                        if (fsu.val != fsv or fsu.user == zret) continue;
+                        for (segs.items[fpk].items) |fm| if (fm == fsu.user) {
+                            try fulist.append(gpa, fsu.user);
+                            break;
+                        };
+                    }
+                    if (fulist.items.len == 0) continue;
+                    const tmp_air_fld: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+                    const fv_ty = tmp_air_fld.typeOf(fsv.toRef(), ip);
+                    const flfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                        .ty = Air.internedToRef((try pt.singleMutPtrType(fv_ty)).toIntern()),
+                        .payload = try sema.addExtra(Air.StructField{ .struct_operand = fs12.toRef(), .field_index = spill_base + @as(u32, @intCast(fsi)) }),
+                    } } });
+                    const flld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
+                        .ty = Air.internedToRef(fv_ty.toIntern()), .operand = flfp.toRef(),
+                    } } });
+                    try z_main.appendSlice(gpa, &.{ flfp, flld });
+                    var fwalker2 = RefWalker{ .sema = sema };
+                    for (fulist.items) |fu| {
+                        const frr2 = try fwalker2.visit(fu, .{ .replace = .{ .old = fsv, .new = flld.toRef() } });
+                        if (!frr2.ok) unreachable;
+                    }
+                }
+                for (zspill_marks.items) |fzmr| {
+                    var fulist: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+                    defer fulist.deinit(gpa);
+                    for (spill_uses.items) |fsu| {
+                        if (fsu.val != fzmr.marker) continue;
+                        if (fsu.user == zret) continue;
+                        for (segs.items[fpk].items) |fm| if (fm == fsu.user) {
+                            try fulist.append(gpa, fsu.user);
+                            break;
+                        };
+                    }
+                    if (fulist.items.len == 0) continue;
+                    const fmr_ty = sites.items[fzmr.si].child_r_ty;
+                    var fmr_si: u32 = 0;
+                    while (fmr_si < spill_vals.items.len) : (fmr_si += 1) if (spill_vals.items[fmr_si] == fzmr.marker) break;
+                    if (fmr_si >= spill_vals.items.len) unreachable;
+                    const fmlfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                        .ty = Air.internedToRef((try pt.singleMutPtrType(fmr_ty)).toIntern()),
+                        .payload = try sema.addExtra(Air.StructField{ .struct_operand = fs12.toRef(), .field_index = spill_base + fmr_si }),
+                    } } });
+                    const fmlld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
+                        .ty = Air.internedToRef(fmr_ty.toIntern()), .operand = fmlfp.toRef(),
+                    } } });
+                    try z_main.appendSlice(gpa, &.{ fmlfp, fmlld });
+                    var fwalker3 = RefWalker{ .sema = sema };
+                    for (fulist.items) |fu| {
+                        const frr3 = try fwalker3.visit(fu, .{ .replace = .{ .old = fzmr.marker, .new = fmlld.toRef() } });
+                        if (!frr3.ok) unreachable;
+                    }
+                }
+                try z_main.appendSlice(gpa, segs.items[fpk].items);
+                for (spill_vals.items, 0..) |fsv, fsi| {
+                    var fdefined = false;
+                    for (segs.items[fpk].items) |fm| if (fm == fsv) {
+                        fdefined = true;
+                        break;
+                    };
+                    if (!fdefined) continue;
+                    const tmp_air_fst: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+                    const fv_ty = tmp_air_fst.typeOf(fsv.toRef(), ip);
+                    const fsfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                        .ty = Air.internedToRef((try pt.singleMutPtrType(fv_ty)).toIntern()),
+                        .payload = try sema.addExtra(Air.StructField{ .struct_operand = fs12.toRef(), .field_index = spill_base + @as(u32, @intCast(fsi)) }),
+                    } } });
+                    const fsst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+                        .lhs = fsfp.toRef(), .rhs = fsv.toRef(),
+                    } } });
+                    try z_main.appendSlice(gpa, &.{ fsfp, fsst });
+                }
+            }
+            // cancel 检查（F 方案 select 版，零 cond，逐站统一含首站：
+            // 空 else 臂杀一切 S 后 live（定律 1 完全体）——select 纯数据无 mirror。
+            // select 跳 DONE／R（!cancel 路直跳 R 头，R 标前置头部派生，首入重入皆全）；
+            // 首站 setup 已在段头执行，cancel 跳 DONE 跳过 R 无害（首入即 cancel 直接终局）。
+            {
+                const fbool_ty = Type.fromInterned(.bool_type);
+                const fbool_ref = Air.internedToRef(fbool_ty.toIntern());
+                const ftc = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
+                    .ty = Air.internedToRef((try pt.singleMutPtrType(task_ty)).toIntern()),
+                    .operand = t_arg.toRef(),
+                } } });
+                const fcp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                    .ty = Air.internedToRef((try pt.singleMutPtrType(fbool_ty)).toIntern()),
+                    .payload = try sema.addExtra(Air.StructField{ .struct_operand = ftc.toRef(), .field_index = z_task_field_canceling }),
+                } } });
+                const fcld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
+                    .ty = fbool_ref, .operand = fcp.toRef(),
+                } } });
+                const fret_addr = try lw.appendZBlockAddr(z_done_id, usize_ref);
+                const fnext_addr = try lw.appendZBlockAddr(frid, usize_ref);
+                const fcsel_bin = try sema.addExtra(Air.Bin{ .lhs = fret_addr.toRef(), .rhs = fnext_addr.toRef() });
+                const fcsel = try lw.appendInstIndex(.{ .tag = .select, .data = .{ .pl_op = .{
+                    .operand = fcld.toRef(), .payload = fcsel_bin,
+                } } });
+                const fcjump = try lw.appendZIndirectBr(fcsel.toRef(), ids.items);
+                try z_main.appendSlice(gpa, &.{ ftc, fcp, fcld, fret_addr, fnext_addr, fcsel, fcjump });
+            }
+            // R 段缓冲（4d 取＋R 标＋重派生＋4a＋site_res＋call＋cmp；旧体同逻辑）。
+            var fhead: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+            defer fhead.deinit(gpa);
+            // R 段 frame/base 新鲜派生（同 S 段 mirror 隔离；段内 def，用站自闭包；
+            // 置 4d 之前，4d 取即用）。
+            const ffcasted = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
+                .ty = frame_ptr_ref, .operand = frame_aref,
+            } } });
+            const ffbase = try lw.appendZBlockAddr(0, usize_ref);
+            // R 标前置头部（cancel select !cancel 路直跳 R 头；头部派生首入重入皆全；
+            // 旧体 R 标居 4d 后，S_setup 占位已删，此处置头终结 S_k BB 划分）。
+            try fhead.appendSlice(gpa, &.{ try lw.appendZLabel(frid), ffcasted, ffbase });
+            {
+                const sargs = &sites.items[fk].args;
+                for (sargs.items) |*far| {
+                    const foi = far.*.toIndexAllowNone() orelse continue;
+                    var fsi: usize = 0;
+                    while (fsi < spill_vals.items.len) : (fsi += 1) if (spill_vals.items[fsi] == foi) break;
+                    if (fsi >= spill_vals.items.len) continue;
+                    const tmp_air_fsu: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+                    const fv_ty = tmp_air_fsu.typeOf(far.*, ip);
+                    const fsfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                        .ty = Air.internedToRef((try pt.singleMutPtrType(fv_ty)).toIntern()),
+                        .payload = try sema.addExtra(Air.StructField{ .struct_operand = ffcasted.toRef(), .field_index = spill_base + @as(u32, @intCast(fsi)) }),
+                    } } });
+                    const fsld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
+                        .ty = Air.internedToRef(fv_ty.toIntern()), .operand = fsfp.toRef(),
+                    } } });
+                    try fhead.appendSlice(gpa, &.{ fsfp, fsld });
+                    far.* = fsld.toRef();
+                }
+            }
+            const fctp_r = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                .ty = Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
+                .payload = try sema.addExtra(Air.StructField{ .struct_operand = ffcasted.toRef(), .field_index = child_slot }),
+            } } });
+            const fctp_rk = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
+                .ty = Air.internedToRef((try pt.singleMutPtrType(fst.child_ty)).toIntern()),
+                .operand = fctp_r.toRef(),
+            } } });
+            try fhead.appendSlice(gpa, &.{ fctp_r, fctp_rk });
+            const fcany = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
+                .ty = anyopaque_ptr_ref, .operand = fctp_rk.toRef(),
+            } } });
+            try fhead.append(gpa, fcany);
+            var fr_args: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
+            defer fr_args.deinit(gpa);
+            try fr_args.appendSlice(gpa, fst.args.items);
+            for (fr_args.items, 0..) |*far2, fj2| {
+                const foi2 = far2.*.toIndexAllowNone() orelse continue;
+                if (sema.air_instructions.items(.tag)[@intFromEnum(foi2)] == .arg) continue;
+                const fpj2 = Type.fromInterned(fst.ptypes.items[fj2]);
+                const ffp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                    .ty = Air.internedToRef((try pt.singleMutPtrType(fpj2)).toIntern()),
+                    .payload = try sema.addExtra(Air.StructField{ .struct_operand = fctp_rk.toRef(), .field_index = @intCast(1 + fj2) }),
+                } } });
+                const fld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
+                    .ty = Air.internedToRef(fpj2.toIntern()), .operand = ffp.toRef(),
+                } } });
+                try fhead.appendSlice(gpa, &.{ ffp, fld });
+                far2.* = fld.toRef();
+            }
+            const fsite_res: Air.Inst.Ref = blk: {
+                if (fst.child_r_ty.toIntern() == .void_type) break :blk null_opt;
+                const fap = fst.alloc orelse unreachable;
+                const fzany = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
+                    .ty = anyopaque_ptr_ref, .operand = fap.toRef(),
+                } } });
+                const fzwo = try lw.appendInstIndex(.{ .tag = .wrap_optional, .data = .{ .ty_op = .{
+                    .ty = opt_anyopaque_ref, .operand = fzany.toRef(),
+                } } });
+                try fhead.appendSlice(gpa, &.{ fzany, fzwo });
+                break :blk fzwo.toRef();
+            };
+            const fcall = try compChildCall(pt, sema, &lw, fst.callee_ref, fr_args.items, t_arg.toRef(), fcany.toRef(), fsite_res);
+            try fhead.append(gpa, fcall);
+            const fcmp = try lw.appendInstIndex(.{ .tag = .cmp_eq, .data = .{ .bin_op = .{
+                .lhs = fcall.toRef(), .rhs = yielded_ref,
+            } } });
+            try fhead.append(gpa, fcmp);
+            try z_main.appendSlice(gpa, fhead.items);
+            // R 段尾（F 方案零 cond：zld 先行＋存 pc 无条件＋select 路由＋jump；
+            // NEXT＝下站 S（末站 S_END）；done 路 segs 在 S 段，yield 永不执行）。
+            // R 段 zld（同驱 done 值直取；恒 xseg 存帧槽，S 段取；纯读幂等置 jump 前——
+            // 置 jump 后则 LLVM 无 BB（Invalid instruction with no BB），禁后置。
+            // 无登记即无用点（discard 形）：全跳过（无取无存，零动作即正确）。
+            const fz_raddr = try lw.appendZBlockAddr(frid, usize_ref);
+            const fz_off = try lw.appendInstIndex(.{ .tag = .sub, .data = .{ .bin_op = .{
+                .lhs = fz_raddr.toRef(), .rhs = ffbase.toRef(),
+            } } });
+            const fz_off32 = try lw.appendInstIndex(.{ .tag = .trunc, .data = .{ .ty_op = .{
+                .ty = u32_ref, .operand = fz_off.toRef(),
+            } } });
+            const fz_pcf = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                .ty = u32_ptr_ref,
+                .payload = try sema.addExtra(Air.StructField{ .struct_operand = ffcasted.toRef(), .field_index = z_frame_field_pc }),
+            } } });
+            const fz_st = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+                .lhs = fz_pcf.toRef(), .rhs = fz_off32.toRef(),
+            } } });
+            const fz_exit_addr = try lw.appendZBlockAddr(z_exit_id, usize_ref);
+            const fnx_id: u32 = if (fk + 1 == sites.items.len) z_sbase + @as(u32, @intCast(sites.items.len)) else z_sbase + @as(u32, @intCast(fk)) + 1;
+            const fnx_addr = try lw.appendZBlockAddr(fnx_id, usize_ref);
+            const frt_bin = try sema.addExtra(Air.Bin{ .lhs = fz_exit_addr.toRef(), .rhs = fnx_addr.toRef() });
+            const frt_sel = try lw.appendInstIndex(.{ .tag = .select, .data = .{ .pl_op = .{
+                .operand = fcmp.toRef(), .payload = frt_bin,
+            } } });
+            const frt_jump = try lw.appendZIndirectBr(frt_sel.toRef(), ids.items);
+            if (fst.child_r_ty.toIntern() != .void_type) {
+                var fmsi: u32 = 0;
+                while (fmsi < spill_vals.items.len) : (fmsi += 1) if (spill_vals.items[fmsi] == fst.marker) break;
+                if (fmsi < spill_vals.items.len) {
+                    const fap2 = fst.alloc orelse unreachable;
+                const fzld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
+                    .ty = Air.internedToRef(fst.child_r_ty.toIntern()), .operand = fap2.toRef(),
+                } } });
+                try z_main.append(gpa, fzld);
+                {
+                    // 登记下标复用外层 fmsi（本块即门内，必命中；禁二次查找）。
+                    const fmfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                        .ty = Air.internedToRef((try pt.singleMutPtrType(fst.child_r_ty)).toIntern()),
+                        .payload = try sema.addExtra(Air.StructField{ .struct_operand = ffcasted.toRef(), .field_index = spill_base + fmsi }),
+                    } } });
+                    const fmst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+                        .lhs = fmfp.toRef(), .rhs = fzld.toRef(),
+                    } } });
+                    try z_main.appendSlice(gpa, &.{ fmfp, fmst });
+                    }
+                }
+            }
+            try z_main.appendSlice(gpa, &.{ fz_raddr, fz_off, fz_off32, fz_pcf, fz_st, fz_exit_addr, fnx_addr, frt_sel, frt_jump });
+            // S 段已发（含 segs／cancel／尾逻辑；R 段仅路由）。
+        }
+        // S_END 段（F 方案：末站 segs＋res_store＋跳 DONE；cancel 回卷不经此，直 ret.done）。
+        {
+            const fsend_id: u32 = z_sbase + @as(u32, @intCast(sites.items.len));
+            const fsegs_last: usize = sites.items.len - 1;
+            // S_END frame 新鲜派生（段内 def 隔离）。
+            const fse12 = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
+                .ty = frame_ptr_ref, .operand = frame_aref,
+            } } });
+            try z_main.appendSlice(gpa, &.{ try lw.appendZLabel(fsend_id), fse12 });
+            for (spill_vals.items, 0..) |fsv, fsi| {
+                {
+                    var fis_mark = false;
+                    for (zspill_marks.items) |fz| if (fz.marker == fsv) {
+                        fis_mark = true;
+                        break;
+                    };
+                    if (fis_mark) continue;
+                }
+                var fulist: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+                defer fulist.deinit(gpa);
+                for (spill_uses.items) |fsu| {
+                    if (fsu.val != fsv) continue;
+                    if (fsu.user == zret) {
+                        try fulist.append(gpa, fsu.user);
+                        continue;
+                    }
+                    for (segs.items[fsegs_last].items) |fm| if (fm == fsu.user) {
+                        try fulist.append(gpa, fsu.user);
+                        break;
+                    };
+                }
+                if (fulist.items.len == 0) continue;
+                const tmp_air_fld: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+                const fv_ty = tmp_air_fld.typeOf(fsv.toRef(), ip);
+                const flfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                    .ty = Air.internedToRef((try pt.singleMutPtrType(fv_ty)).toIntern()),
+                    .payload = try sema.addExtra(Air.StructField{ .struct_operand = fse12.toRef(), .field_index = spill_base + @as(u32, @intCast(fsi)) }),
+                } } });
+                const flld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
+                    .ty = Air.internedToRef(fv_ty.toIntern()), .operand = flfp.toRef(),
+                } } });
+                try z_main.appendSlice(gpa, &.{ flfp, flld });
+                var fwalker2 = RefWalker{ .sema = sema };
+                for (fulist.items) |fu| {
+                    const frr2 = try fwalker2.visit(fu, .{ .replace = .{ .old = fsv, .new = flld.toRef() } });
+                    if (!frr2.ok) unreachable;
+                }
+            }
+            for (zspill_marks.items) |fzmr| {
+                var fulist: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+                defer fulist.deinit(gpa);
+                for (spill_uses.items) |fsu| {
+                    if (fsu.val != fzmr.marker) continue;
+                    if (fsu.user == zret) {
+                        try fulist.append(gpa, fsu.user);
+                        continue;
+                    }
+                    for (segs.items[fsegs_last].items) |fm| if (fm == fsu.user) {
+                        try fulist.append(gpa, fsu.user);
+                        break;
+                    };
+                }
+                if (fulist.items.len == 0) continue;
+                const fmr_ty = sites.items[fzmr.si].child_r_ty;
+                var fmr_si: u32 = 0;
+                while (fmr_si < spill_vals.items.len) : (fmr_si += 1) if (spill_vals.items[fmr_si] == fzmr.marker) break;
+                if (fmr_si >= spill_vals.items.len) unreachable;
+                const fmlfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                    .ty = Air.internedToRef((try pt.singleMutPtrType(fmr_ty)).toIntern()),
+                    .payload = try sema.addExtra(Air.StructField{ .struct_operand = fse12.toRef(), .field_index = spill_base + fmr_si }),
+                } } });
+                const fmlld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
+                    .ty = Air.internedToRef(fmr_ty.toIntern()), .operand = fmlfp.toRef(),
+                } } });
+                try z_main.appendSlice(gpa, &.{ fmlfp, fmlld });
+                var fwalker3 = RefWalker{ .sema = sema };
+                for (fulist.items) |fu| {
+                    const frr3 = try fwalker3.visit(fu, .{ .replace = .{ .old = fzmr.marker, .new = fmlld.toRef() } });
+                    if (!frr3.ok) unreachable;
+                }
+            }
+            try z_main.appendSlice(gpa, segs.items[fsegs_last].items);
+            for (spill_vals.items, 0..) |fsv, fsi| {
+                var fdefined = false;
+                for (segs.items[fsegs_last].items) |fm| if (fm == fsv) {
+                    fdefined = true;
+                    break;
+                };
+                if (!fdefined) continue;
+                const tmp_air_fst: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+                const fv_ty = tmp_air_fst.typeOf(fsv.toRef(), ip);
+                const fsfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                    .ty = Air.internedToRef((try pt.singleMutPtrType(fv_ty)).toIntern()),
+                    .payload = try sema.addExtra(Air.StructField{ .struct_operand = fse12.toRef(), .field_index = spill_base + @as(u32, @intCast(fsi)) }),
+                } } });
+                const fsst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+                    .lhs = fsfp.toRef(), .rhs = fsv.toRef(),
+                } } });
+                try z_main.appendSlice(gpa, &.{ fsfp, fsst });
+            }
+            const fzret_ref: Air.Inst.Ref = sema.air_instructions.items(.data)[@intFromEnum(zret)].un_op;
+            if (result_ptr_ref) |frp| {
+                const fres_store = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+                    .lhs = frp, .rhs = fzret_ref,
+                } } });
+                try z_main.append(gpa, fres_store);
+            }
+            const fz_done_addr = try lw.appendZBlockAddr(z_done_id, usize_ref);
+            const fz_done_jump = try lw.appendZIndirectBr(fz_done_addr.toRef(), ids.items);
+            try z_main.appendSlice(gpa, &.{ fz_done_addr, fz_done_jump });
+        }
+        // 统一双尾（leaf 同构；旧路同形复刻）。
+        const fz_done_lbl = try lw.appendZLabel(z_done_id);
+        const fz_dret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = done_ref } });
+        const fz_exit_lbl = try lw.appendZLabel(z_exit_id);
+        try z_main.appendSlice(gpa, &.{ fz_done_lbl, fz_dret, fz_exit_lbl, z_yret });
+        try lw.setMainBody(z_main.items);
+        {
+            zcu.comp.mutex.lock();
+            defer zcu.comp.mutex.unlock();
+            zcu.frame_ty_of.put(gpa, func_index, frame_ty.toIntern()) catch {};
+            const fon = ip.indexToKey(func_index).func.owner_nav;
+            zcu.frame_ty_of.put(gpa, @enumFromInt(@intFromEnum(fon)), frame_ty.toIntern()) catch {};
+        }
+        log.debug("comp {} lowered: plant-1b-flat", .{func_index});
+        return true;
     }
     for (sites.items) |_| try prefix.append(gpa, .empty);
     var inner: ?Air.Inst.Index = null; // cond[k+1]（嵌 else_k 尾）
