@@ -36,8 +36,9 @@ pub fn main() !void {
         else => return error.NotYielded,
     }
     if (g != 1) return error.BadG;
+    // 09-05 语义：@cancel＝置位＋驱动，一驱终局（canceled），禁再 @resume
+    // （终局后重驱撞 drive 门卫 panic；2026-09-07 晚 P3-1 F 接管实证，§7.34）。
     @cancel(t, .{});
-    @resume(t, .{});
     switch (t.state) {
         .canceled => {},
         else => return error.NotCanceled,
