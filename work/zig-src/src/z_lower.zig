@@ -2461,6 +2461,39 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         };
         // P4-1 立柱：void 子（非 void 子值流他轮增量，零变异）。
         if (ls.child_r_ty.toIntern() != .void_type) return false;
+        // P4-1 立柱：挂起臂体 discipline（leaf 嵌套 splice 同构前置版——门段纯读交验，
+        // 零变异；装配复用同一快照，禁二次定位漂移）。
+        // 臂内余项 ∈ dbg／纯数据／load／store／br（cond 求值外＋i+=1 尾＋回跳；call→他轮）。
+        // marker 紧随终结 br（臂内无后段之外的后段——后段即臂尾码，splice 双置放切分）。
+        // 实参须 prologue 支配（.arg／常量直用；段值／marker→他轮，臂内重驱不支配）。
+        {
+            const tmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+            const cx = tmp.extraData(Air.CondBr, datas[@intFromEnum(ls.cond)].pl_op.payload);
+            const arm: []const Air.Inst.Index = if (ls.then_arm)
+                @ptrCast(sema.air_extra.items[cx.end..][0..cx.data.then_body_len])
+            else
+                @ptrCast(sema.air_extra.items[cx.end + cx.data.then_body_len ..][0..cx.data.else_body_len]);
+            if (arm.len != ls.arm_len) return false;
+            if (arm[ls.pos] != ls.marker) return false;
+            for (arm, 0..) |ai, k| {
+                if (k == ls.pos) continue;
+                const at = tags[@intFromEnum(ai)];
+                if (at == .br) {
+                    if (k != ls.pos + 1 and k != arm.len - 1) return false;
+                    continue;
+                }
+                if (k > ls.pos and k != arm.len - 1 and k != arm.len - 2) {
+                    if (!compPureData(at) and at != .store and at != .store_safe and at != .load and at != .dbg_stmt and at != .dbg_empty_stmt) return false;
+                } else if (k < ls.pos) {
+                    if (at != .dbg_stmt and at != .dbg_empty_stmt) return false;
+                }
+            }
+            for (ls.args.items) |su| {
+                const oi = su.toIndexAllowNone() orelse continue;
+                if (tags[@intFromEnum(oi)] == .arg) continue;
+                return false;
+            }
+        }
     }
     if (sites.items.len == 0 and arm_sites.items.len == 0 and loop_site == null) return false;
     // J1-5c 形（臂站＋尾站；5a＝sites 为空；直线＝arms 为空）。
