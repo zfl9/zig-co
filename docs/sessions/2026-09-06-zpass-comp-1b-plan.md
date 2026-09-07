@@ -72,8 +72,8 @@
   site_res 改 prologue 精确 R 栈 alloc；段内 remap／跨段 done 臂 store＋逐段取
   （4c 形保留只换源，删“zres 免存”优化，phase-1 多存认账）；5a 纯臂 void-only 不动；
   step1 §7.21/7.23/7.26 作废另记 §7.30。**前置：P0 基线**（动共享 frame 版式）。
-- [ ] **P2：1b-5c 混合形**（`comp-if-yield-min`：臂站＋尾站，R 统编号＋pre/post 切分）
-  ＋1b-5b 条件位消费（`bnd-zcall-in-cond`）＋旧机删除（`t7b-plaincall-seg`）。
+- [x] **P2：1b-5c 混合形**（`comp-if-yield-min` J1 flat-join，见 step1 §7.31；83/34 total=117）。
+  剩余：1b-5b 条件位消费（`bnd-zcall-in-cond`）＋旧机删除（`t7b-plaincall-seg`）。
 - [ ] **P3：1b-6 嵌套 comp → 1b-7 cancel 透传 → 44 红收敛 → 全矩阵＋ReleaseFast**
   → phase-2 会计。
 

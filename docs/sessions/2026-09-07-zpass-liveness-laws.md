@@ -22,9 +22,12 @@
 
 **合取推论（P0 原始 `different deaths across branches` 同源）：**
 post-live 值永不可出现在 else 臂（mirror 杀）**且**永不可只在 else 臂使用
-（tomb 杀）⟹ **z_lower 发射体禁 `cond_br`**（及一切带臂镜像的分支：
-`switch_br` 同理）。分支语义一律用 flat 形状表达：
-`select`＋`z_indirectbr`（computed-goto），或无条件 stores（双路副作用经证明无害）。
+（tomb 杀）。精准毒判据（2026-09-07 午 5c 实证收紧：1b3  station 嵌套 cond
+`comp-nv-child-min.compB` 全程绿）：毒的是**块级 mirror 语境下的不对称臂**
+（R_sel 外层 block／臂内发散终结），不是 cond 本体——顶层直线脊柱嵌套 cond
+（station  spine，各臂自闭包＋值全帧载）暂绿。但新发射仍一律 flat（D-flat
+优先，零例外）；旧 sites 脊柱嵌套 cond 保留为回归危险区（动前重验，禁想当然
+推广）。
 
 ## 二、Flat 发射原则（leaf 同构）
 
@@ -60,3 +63,5 @@ post-live 值永不可出现在 else 臂（mirror 杀）**且**永不可只在 e
 - actor 三参 ABI `(task, frame, result)`＋caller-store；
 - Sema 零改动（收窄点在 LLVM `iterateParamTypes`）；
 - dispatch 全 actor 内物化（`blockaddress` 首 label，D 编号全 `z_ns` 相对派生）。
+- 挂起存 pc 根须主帧（`casted`，禁子帧 `ctp_rk`——field0 是子 pc，写错帧主 pc 恒 0）；
+  每挂起点新鲜派生 pc 字段（臂内自闭包；prologue 共享仅直线嵌套臂可用，5c 下孤儿）。
