@@ -571,8 +571,13 @@ const Writer = struct {
         const pl_op = w.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;
         const extra = w.air.extraData(Air.Bin, pl_op.payload).data;
 
-        const elem_ty = w.typeOfIndex(inst).childType(zcu);
-        try w.writeType(s, elem_ty);
+        // 上游 select 恒向量（取 childType 即元类型）；z-pass D-flat 发射标量
+        // select 做路由（Liveness/LLVM 均按标量处理合法），printer 兼容标量。
+        const sel_ty = w.typeOfIndex(inst);
+        if (sel_ty.zigTypeTag(zcu) == .vector) {
+            const elem_ty = sel_ty.childType(zcu);
+            try w.writeType(s, elem_ty);
+        } else try w.writeType(s, sel_ty);
         try s.writeAll(", ");
         try w.writeOperand(s, inst, 0, pl_op.operand);
         try s.writeAll(", ");

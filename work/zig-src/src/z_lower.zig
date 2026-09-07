@@ -3669,9 +3669,9 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         if (!is_5c and !is_5b) {
             // D：无共享 Ra（done 路各携 Ra-dup 跳 DONE；Sema 尾 ret 孤儿不可见；
             // Sema 已存结果（store42 克隆），res_store 冗余删除）。
-            const z_done_addr = try lw.appendZBlockAddr(z_done_id, usize_ref);
-            const z_done_jump = try lw.appendZIndirectBr(z_done_addr.toRef(), ids.items);
-            try z_main.appendSlice(gpa, &.{ z_done_addr, z_done_jump });
+            // 5a 尾跳删除：各站 select 已直达 DONE（z_end_a＝DONE），站段恒以
+            // indirectbr 终结——尾跳若保留则落终结器后（同 BB 双终结），LLVM 报
+            // Invalid instruction with no BB（pure-min 2026-09-07 实证）。
             const z_done_lbl = try lw.appendZLabel(z_done_id);
             const z_dret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = done_ref } });
             const z_exit_lbl = try lw.appendZLabel(z_exit_id);

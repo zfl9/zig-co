@@ -46,8 +46,9 @@
 
 ## 5. 待办（2026-09-06 夜追加，用户裁定）
 
-- [ ] **P0：5a 纯绿收官**。现状：`comp-if-pure-min` 已走通门全程，卡 codegen
-  `LivenessInvalid %6: different deaths`。已取证定性（2026-09-07 晨，诊断3–18）：
+- [x] **P0：5a 纯绿收官**。已首绿（2026-09-07 晚，见 step1 §7.29）：D 拍板落地
+  D-flat（plan §7）→ LLVM `no-BB` 尾跳死码删除 → printer 标量 select 兼容 →
+  `comp-if-pure-min` PASS；全矩阵 85/32/total117，reject 零漂移。
   - 现象：内层 cond（%50/%69）then＝挂起动作（z_indirectbr 终结）／else＝空续行
     （纯形）→镜像死亡不对称（else_deaths `[%22,%19,%20]`，then 空）→外层 %6 回放
     mismatch（首臂 record `{}` vs 次臂 live `{%22}`）。
@@ -72,10 +73,13 @@
   site_res 改 prologue 精确 R 栈 alloc；段内 remap／跨段 done 臂 store＋逐段取
   （4c 形保留只换源，删“zres 免存”优化，phase-1 多存认账）；5a 纯臂 void-only 不动；
   step1 §7.21/7.23/7.26 作废另记 §7.30。**前置：P0 基线**（动共享 frame 版式）。
-- [x] **P2：1b-5c 混合形**（`comp-if-yield-min` J1 flat-join，见 step1 §7.31；83/34 total=117）。
-  剩余：1b-5b 条件位消费（`bnd-zcall-in-cond`）＋旧机删除（`t7b-plaincall-seg`）。
+- [x] **P2：1b-5b 条件位消费**（`bnd-zcall-in-cond` S1＋L2-driver 块嵌套，见 step1
+  §7.32；84/33 total=117）。
+  剩余：旧机删除（`t7b-plaincall-seg`）。
 - [ ] **P3：1b-6 嵌套 comp → 1b-7 cancel 透传 → 44 红收敛 → 全矩阵＋ReleaseFast**
   → phase-2 会计。
+- [ ] **early-ret 方案待拍板**（见 step1 §7.31 存疑注）：A 记 known-reject／B 立项
+  1b-5-early-exit。拍板前不动。
 
 ## 6. 需用户决策（P0 根治方向，2026-09-07 晨记）
 
@@ -135,3 +139,5 @@ D 按计划实施中发现 cond 本身即毒（见 7.2），最终形态取消�
 - 同理 `expandDrive`（resume）须验块嵌套覆盖（main 另有 resume=2 在块内）。
 - 处置：L2-driver 工作流内修（owner-body 定位＋块内 splice；Sema 零改动纪律下无他选，
   方案唯一不议）。顺序仍按 P1→P2→P3→L2（P1 动共享 frame 版式，先行）。
+- **收官注**（2026-09-07 晚）：L2-driver 块嵌套已落地（step1 §7.32），pure-min PASS，
+  本节残留分析作废，以 §7.29 为准。
