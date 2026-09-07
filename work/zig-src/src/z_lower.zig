@@ -2201,6 +2201,112 @@ fn compPureData(tag: Air.Inst.Tag) bool {
     };
 }
 
+/// P3-2 early-exit（1b-5-early-exit）：首站前单 early 块识别（纯读零变异；
+/// 他形→null，门原样拒）。形：void block［not?＋cond］，cond＝not(arg)/arg
+/// （用户 param），then＝ret 常量（＋dbg，他形拒），else＝br 出块（＋dbg）。
+const ZEarlyExit = struct {
+    blk: Air.Inst.Index,
+    arg_pi: u32, // param 顺位（field＝pi，pc 占 0；prologue 同款）
+    arg_ty: Type,
+    is_not: bool,
+    ret_payload: Air.Inst.Ref, // ret 常量；void 早退时 .void_value
+};
+fn zEarlyExitOf(sema: *Sema, blk: Air.Inst.Index, main_body: []const Air.Inst.Index, n_users: u32) ?ZEarlyExit {
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    const tmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+    const bex = tmp.extraData(Air.Block, datas[@intFromEnum(blk)].ty_pl.payload);
+    const bbody: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[bex.end..][0..bex.data.body_len]);
+    var eff: [2]Air.Inst.Index = undefined;
+    var n: usize = 0;
+    for (bbody) |bi| {
+        const t = tags[@intFromEnum(bi)];
+        if (t == .dbg_stmt or t == .dbg_empty_stmt) continue;
+        if (n >= 2) {
+            return null;
+        }
+        eff[n] = bi;
+        n += 1;
+    }
+    if (n == 0) {
+        return null;
+    }
+    const co = eff[n - 1];
+    if (tags[@intFromEnum(co)] != .cond_br) {
+        return null;
+    }
+    const cond_op = datas[@intFromEnum(co)].pl_op.operand;
+    var is_not = false;
+    var arg_idx: Air.Inst.Index = undefined;
+    if (n == 2) {
+        const pre = eff[0];
+        if (tags[@intFromEnum(pre)] != .not) {
+            return null;
+        }
+        if ((cond_op.toIndexAllowNone() orelse return null) != pre) {
+            return null;
+        }
+        arg_idx = datas[@intFromEnum(pre)].ty_op.operand.toIndexAllowNone() orelse return null;
+        is_not = true;
+    } else {
+        arg_idx = cond_op.toIndexAllowNone() orelse return null;
+    }
+    if (tags[@intFromEnum(arg_idx)] != .arg) {
+        return null;
+    }
+    var pi: u32 = 0;
+    for (main_body) |mb| {
+        if (tags[@intFromEnum(mb)] != .arg) continue;
+        pi += 1;
+        if (mb == arg_idx) break;
+    } else return null;
+    if (pi > n_users) {
+        return null;
+    } // 非用户 param（隐藏参）→拒
+    const cx = tmp.extraData(Air.CondBr, datas[@intFromEnum(co)].pl_op.payload);
+    const then_b: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx.end..][0..cx.data.then_body_len]);
+    const else_b: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx.end + cx.data.then_body_len ..][0..cx.data.else_body_len]);
+    var ret_op: ?Air.Inst.Ref = null;
+    for (then_b) |ti| {
+        const t = tags[@intFromEnum(ti)];
+        if (t == .dbg_stmt or t == .dbg_empty_stmt) continue;
+        if (ret_op != null) {
+            return null;
+        }
+        if (t != .ret and t != .ret_safe) {
+            return null;
+        }
+        ret_op = datas[@intFromEnum(ti)].un_op;
+    }
+    const rp = ret_op orelse {
+        return null;
+    };
+    if (rp != .void_value) {
+        if ((sema.resolveValue(rp) catch return null) == null) {
+            return null;
+        }
+    }
+    var br_ok = false;
+    for (else_b) |ei| {
+        const t = tags[@intFromEnum(ei)];
+        if (t == .dbg_stmt or t == .dbg_empty_stmt) continue;
+        if (br_ok) {
+            return null;
+        }
+        if (t != .br) {
+            return null;
+        }
+        if (datas[@intFromEnum(ei)].br.block_inst != blk) {
+            return null;
+        }
+        br_ok = true;
+    }
+    if (!br_ok) {
+        return null;
+    }
+    return .{ .blk = blk, .arg_pi = pi, .arg_ty = datas[@intFromEnum(arg_idx)].arg.ty.toType(), .is_not = is_not, .ret_payload = rp };
+}
+
 /// plant-comp 1b-1/2a/3：直线多 z_call（void 子）重驱发射（旧机发射形替换）。
 /// 1b-1：void R 单站点；1b-2a：＋非 void R（result 尾 store）＋站点前后纯数据段；
 /// 1b-4e（回退记录）：段内普通 `.call` 须走旧机 clone 路径——plant 脊柱在重驱 R 路径上
@@ -2455,6 +2561,14 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                         const wbody: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[wex.end..][0..wex.data.body_len]);
                         if (tags[@intFromEnum(wbody[0])] == .cond_br) continue;
                     }
+                    // P3-2 early-exit：首站前单 early 块跳过（门后透视交验认领；
+                    // 他形（站后／多块／非 early）下行拒，零变异）。
+                    if (sites.items.len == 0) {
+                        if (zEarlyExitOf(sema, inst, main_body, n_users) != null) {
+                            log.debug("comp {} early-exit prescan hit", .{func_index});
+                            continue;
+                        }
+                    }
                 }
                 if (!compPureData(tg) and tg != .store and tg != .store_safe) return false;
                 if (sites.items.len == 0) try pre_code.append(gpa, inst) else try segs.items[segs.items.len - 1].append(gpa, inst);
@@ -2474,19 +2588,28 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     // 发射仍 cond 原位 splice（容器不动，值走 frame）。
     var cond_owner: ?Air.Inst.Index = null;
     var cond_wrap: ?Air.Inst.Index = null; // block 透视时的外层 block（直系形时 null）
+    var early_exit: ?ZEarlyExit = null; // P3-2：首站前单 early 块（R0 求值，装配认领）
+    var seen_top_site = false; // P3-2：early 须在首个顶层 z_call 之前（扫序位置判据）
     for (main_body) |inst| {
         const tg = tags[@intFromEnum(inst)];
+        if (tg == .@"z_call") seen_top_site = true;
         if (tg == .cond_br) {
             if (cond_owner != null) return false;
             cond_owner = inst;
             continue;
         }
         if (tg != .block) continue;
-        // 单层透视：block 体须恰一条 cond_br（他形→false，零变异）。
+        // 单层透视：block 体须恰一条 cond_br；多语句块先试 P3-2 early-exit
+        // （首站前单块；站后／多块／非 early→false 原行为，零变异）。
         const bpay = datas[@intFromEnum(inst)].ty_pl.payload;
         const btmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
         const bex = btmp.extraData(Air.Block, bpay);
-        if (bex.data.body_len != 1) return false;
+        if (bex.data.body_len != 1) {
+            if (seen_top_site or early_exit != null) return false;
+            early_exit = zEarlyExitOf(sema, inst, main_body, n_users) orelse return false;
+            log.debug("comp {} early-exit gate hit", .{func_index});
+            continue;
+        }
         const bbody: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[bex.end..][0..bex.data.body_len]);
         if (tags[@intFromEnum(bbody[0])] != .cond_br) return false;
         if (cond_owner != null) return false;
@@ -3754,8 +3877,50 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     // 首入一次 invariant 结构保证——§7.33 旧机 spill-R1 清子 pc 根治）；
     // R_k＝重入段（label＋重派生＋call＋站内 cond；done 经 else 尾跳 S_{k+1}／DONE）。
     const is_flat_line: bool = arm_sites.items.len == 0 and !is_5b and sites.items.len > 0;
+    // P3-2 early-exit 仅 flat 直线承接（5a/5b/5c/旧机＋early→false 响亮拒，零变异）。
+    if (early_exit != null and !is_flat_line) return false;
     if (is_flat_line) {
         const z_sbase: u32 = z_ns + 3;
+        // P3-2 early-exit（R0 首入求值：select(cond,DONE,S_1)+jump；触发则
+        // result-store 后直跳 DONE（禁 cond 重放，P0 红线）；重入永不到 R0
+        // （dispatch pc≥1），首入一次天然。store 无条件（未触发路尾段覆盖，认账）。
+        if (early_exit) |ee| {
+            log.debug("comp {} early-exit emit", .{func_index});
+            const ef = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
+                .ty = frame_ptr_ref, .operand = frame_aref,
+            } } });
+            const epp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                .ty = Air.internedToRef((try pt.singleMutPtrType(ee.arg_ty)).toIntern()),
+                .payload = try sema.addExtra(Air.StructField{ .struct_operand = ef.toRef(), .field_index = ee.arg_pi }),
+            } } });
+            const eld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
+                .ty = Air.internedToRef(ee.arg_ty.toIntern()), .operand = epp.toRef(),
+            } } });
+            const econd = if (ee.is_not) blk: {
+                const ebool_ty = Type.fromInterned(.bool_type);
+                break :blk try lw.appendInstIndex(.{ .tag = .not, .data = .{ .ty_op = .{
+                    .ty = Air.internedToRef(ebool_ty.toIntern()), .operand = eld.toRef(),
+                } } });
+            } else eld;
+            try z_main.appendSlice(gpa, &.{ ef, epp, eld });
+            if (ee.is_not) try z_main.append(gpa, econd);
+            if (result_ptr_ref) |erp| {
+                if (ee.ret_payload != .void_value) {
+                    const ers = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+                        .lhs = erp, .rhs = ee.ret_payload,
+                    } } });
+                    try z_main.append(gpa, ers);
+                }
+            }
+            const edone_addr = try lw.appendZBlockAddr(z_done_id, usize_ref);
+            const enext_addr = try lw.appendZBlockAddr(z_sbase, usize_ref);
+            const ert_bin = try sema.addExtra(Air.Bin{ .lhs = edone_addr.toRef(), .rhs = enext_addr.toRef() });
+            const ert_sel = try lw.appendInstIndex(.{ .tag = .select, .data = .{ .pl_op = .{
+                .operand = econd.toRef(), .payload = ert_bin,
+            } } });
+            const ert_jump = try lw.appendZIndirectBr(ert_sel.toRef(), ids.items);
+            try z_main.appendSlice(gpa, &.{ edone_addr, enext_addr, ert_sel, ert_jump });
+        }
         for (sites.items, 0..) |fst, fk| {
             const frid: u32 = @intCast(fk + 1);
             const fsk: u32 = z_sbase + @as(u32, @intCast(fk));
