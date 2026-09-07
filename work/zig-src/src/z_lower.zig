@@ -268,9 +268,7 @@ const ZLoopSite = struct {
 fn zLoopSiteOf(
     sema: *Sema,
     main_body: []const Air.Inst.Index,
-    n_users: u32,
 ) ?ZLoopSite {
-    _ = n_users;
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     const tmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
@@ -2198,7 +2196,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 // （他形循环：whiletrue／多站／嵌套，他轮增量）。
                 // 零变异：定位纯读；成功则跳过容器（marker 在臂内，不进 sites）。
                 if (tg == .block) {
-                    if (zLoopSiteOf(sema, main_body, n_users)) |ls| {
+                    if (zLoopSiteOf(sema, main_body)) |ls| {
                         if (inst == ls.wrap) {
                             loop_site = ls;
                             loop_owned = true;
