@@ -3015,20 +3015,6 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     try z_main.appendSlice(gpa, &.{ casted_idx, base_idx }); // leaf 同款缺失补回
     // D 臂形：pc 改挂起臂内新鲜派生；pc_ptr 不进 body（flat 孤儿，不可见，零税）。
     if (arm_sites.items.len == 0) try z_main.append(gpa, pc_ptr_idx);
-    // P4-1：循环 var 帧槽指针（entry 派生——casted 支配全函数；frame 持久内存跨 resume 存活；
-    // leaf `plant var 帧化`同构：槽指针落 prologue，alloc 原指令由装配跳过，用户 walker 全换）。
-    // 槽号＝var_base＋登记序（布局段已定，见 frame_ty；旧路 loop_site==null 恒零槽零变异）。
-    if (loop_site) |*var_ls| {
-        for (var_ls.alloc_defs.items, 0..) |ad, vi| {
-            const a_ty = sema.air_instructions.items(.data)[@intFromEnum(ad)].ty;
-            const a_ref = Air.internedToRef(a_ty.toIntern());
-            const vp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                .ty = a_ref,
-                .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = var_base + @as(u32, @intCast(vi)) }),
-            } } });
-            try z_main.append(gpa, vp);
-        }
-    }
     // 非 void R：result 指针预合成（leaf 同构：unwrap result_arg→bitcast *R；
     // chunk 不可直接引用 .arg，否则 Liveness 视 arg 主 body 用后即死）。
     var result_ptr_ref: ?Air.Inst.Ref = null;
@@ -3104,6 +3090,31 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                         if (oi == ainst) sr.* = ld.toRef();
                     }
                 }
+            }
+        }
+    }
+    // P4-1：循环 var 帧化改写（leaf `plant var 帧化`同构：alloc 用户全换 entry 派生槽指针；
+    // walker 全 flat 扫描；门段同输入已验，改写期 !ok 即门 bug→fail-fast，禁静默错码）。
+    // 位置：params 取帧后（改写期 append 互不干扰；切片卫生逐项现取，见上）。
+    // 旧路 loop_site==null 恒零改写零变异。
+    if (loop_site) |*var_ls| {
+        var walker = RefWalker{ .sema = sema };
+        for (var_ls.alloc_defs.items, 0..) |ad, vi| {
+            const vfield: u32 = var_base + @as(u32, @intCast(vi));
+            const a_ty = sema.air_instructions.items(.data)[@intFromEnum(ad)].ty;
+            const a_ref = Air.internedToRef(a_ty.toIntern());
+            const vfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                .ty = a_ref,
+                .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = vfield }),
+            } } });
+            try z_main.append(gpa, vfp);
+            const flat_len: u32 = @intCast(sema.air_instructions.len);
+            var ui: u32 = 0;
+            while (ui < flat_len) : (ui += 1) {
+                const user: Air.Inst.Index = @enumFromInt(ui);
+                if (user == ad) continue;
+                const rr = try walker.visit(user, .{ .replace = .{ .old = ad, .new = vfp.toRef() } });
+                if (!rr.ok) return false;
             }
         }
     }
