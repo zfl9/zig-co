@@ -82,6 +82,10 @@ exit/cont/done/join/sink→br）→ drive/spawn 门卫跳转 → loop（CONT/EXI
   纯搬运零收益＋回归风险；拆分服务 port 可读性，须在功能线冻结后做。
   顺序：P4 关账(104/13)→Release 全量→拆分→port。
 - §2-#1 更正：旧机删除已兑现（`c83ae8bb` -1192，P3-3），非剩余项。
+- 审计回执（2026-09-08 晚）：改名 `z_blockaddr`→`z_labeladdr` 已执行（`b377c588`，
+  14 文件 53/53 对称零行为，矩阵不动）；审计②疑似死 blockaddr（z_exit_addr）
+  已清（`1031a68f` 实锤删除）；审计①R-head 重派生冗余接受，进 phase-2 待办
+  （prologue 值复用，O0 可见，O2 自收）。
 
 ## 五、P5：删死械（关账条件）[原文存档]
 
