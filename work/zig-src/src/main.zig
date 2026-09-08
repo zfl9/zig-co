@@ -1486,7 +1486,9 @@ fn buildOutputType(
                     } else if (mem.eql(u8, arg, "-flld")) {
                         create_module.opts.use_lld = true;
                     } else if (mem.eql(u8, arg, "-fno-lld")) {
-                        create_module.opts.use_lld = false;
+                        // z-pass linker slimming (B): `-fno-lld` is silently ignored.
+                        // LLD is always used where supported (see Compilation/Config.zig);
+                        // formats without LLD support keep their native linker regardless.
                     } else if (mem.eql(u8, arg, "-fclang")) {
                         create_module.opts.use_clang = true;
                     } else if (mem.eql(u8, arg, "-fno-clang")) {
