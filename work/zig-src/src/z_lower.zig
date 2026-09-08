@@ -2034,7 +2034,7 @@ fn zEarlyExitOf(sema: *Sema, blk: Air.Inst.Index, main_body: []const Air.Inst.In
 }
 
 /// P4-1 循环装配：循环骨架原位保留，挂起臂 splice 重驱。
-/// 布局（主 body 顶层序列，原序）：
+/// 臂形布局（主 body 顶层序列，原序）：
 ///   [透传] prologue（上游已落 z_main：casted/base/param/result/dispatch/label0/pre）
 ///   wrap 容器原样（block/loop/repeat/cond 全不动）
 ///   挂起臂＝[臂头原码, setup（子 pc=0＋args）, R1 标＋重派生＋call＋cmp＋存 pc＋
@@ -2042,6 +2042,10 @@ fn zEarlyExitOf(sema: *Sema, blk: Air.Inst.Index, main_body: []const Air.Inst.In
 ///   尾 ret 改跳 DONE＋双尾（leaf 同构）。
 /// 不变量：R1 落臂内（首入必经臂头 setup，子帧持久；重入 dispatch 直达 R1 越过 setup）；
 /// CONT 落臂内（done 续体尾回跳，不经 dispatch）；循环条件每轮重算（语义天然）。
+/// 体形布局（whiletrue；loop 体直铺即挂起体，前导早退块不动）：
+///   挂起体＝[前导块原样, setup, R1…z_condbr(cmp→EXIT,CONT), CONT 标＋尾码原样, repeat]
+/// 不变量：break 出 wrap 者落 wrap 后主路（wrap 后紧跟跳 DONE，主结构保证）；
+/// 无前导纯 while(true)（EXIT 闲置“永 yield”）定位器已拒，无需处理。
 fn lowerCompLoop(
     pt: Zcu.PerThread,
     sema: *Sema,
@@ -2079,7 +2083,8 @@ fn lowerCompLoop(
     frame_ty: Type,
 ) Zcu.SemaError!bool {
     // P4-1 第一刀立柱门（他轮增量响亮拒，零变异；门段已保 void 子＋臂 discipline＋实参支配）。
-    if (!ls.then_arm) return false; // else 臂挂起（whiletrue 形）第三刀
+    // 体形 vs 臂形：回写目标不同（loop 载荷直铺 vs cond 臂），装配后段分流，物料合成共享。
+    if (!ls.then_arm) return false; // else 臂挂起他轮
     // 第二刀：非 void R 尾收敛（单 var load 形重载／常量直存；他形响亮拒）。
     // load 重载 sound：尾线性（load→dbg→ret，无夹存）＋单 var＋类型 match；值走 result_ptr（R4）。
     var tail_const: ?Air.Inst.Ref = null;
@@ -2203,31 +2208,48 @@ fn lowerCompLoop(
         if (sema.air_instructions.items(.tag)[@intFromEnum(ai)] == .alloc) continue;
         try new_then.append(gpa, ai);
     }
-    // cond 载荷重建（新 then＋旧 else 原样＋hints 快照保留；旧 then 孤儿）。
+    // cond 载荷重建（臂形；新 then＋旧 else 原样＋hints 快照保留；旧 then 孤儿）。
     // 切片卫生：keep 侧先 owned 拷（addExtra 重分配悬空，F12）；extraData 用现取 Air。
-    const fresh_air: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
-    const cx = fresh_air.extraData(Air.CondBr, sema.air_instructions.items(.data)[@intFromEnum(ls.cond)].pl_op.payload);
-    const old_then: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx.end..][0..cx.data.then_body_len]);
-    const old_else: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx.end + cx.data.then_body_len ..][0..cx.data.else_body_len]);
-    const keep_other: []const Air.Inst.Index = if (ls.then_arm) old_else else old_then;
-    var keep_owned: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    defer keep_owned.deinit(gpa);
-    try keep_owned.appendSlice(gpa, keep_other);
-    const hints = ls.arm_hints;
-    const new_pay = try sema.addExtra(Air.CondBr{
-        .then_body_len = @intCast(if (ls.then_arm) new_then.items.len else keep_owned.items.len),
-        .else_body_len = @intCast(if (ls.then_arm) keep_owned.items.len else new_then.items.len),
-        .branch_hints = hints,
-    });
-    try sema.air_extra.ensureUnusedCapacity(gpa, new_then.items.len + keep_owned.items.len);
-    if (ls.then_arm) {
-        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(new_then.items));
-        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(keep_owned.items));
+    if (!ls.body_line) {
+        const fresh_air: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+        const cx = fresh_air.extraData(Air.CondBr, sema.air_instructions.items(.data)[@intFromEnum(ls.cond)].pl_op.payload);
+        const old_then: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx.end..][0..cx.data.then_body_len]);
+        const old_else: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx.end + cx.data.then_body_len ..][0..cx.data.else_body_len]);
+        const keep_other: []const Air.Inst.Index = if (ls.then_arm) old_else else old_then;
+        var keep_owned: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        defer keep_owned.deinit(gpa);
+        try keep_owned.appendSlice(gpa, keep_other);
+        const hints = ls.arm_hints;
+        const new_pay = try sema.addExtra(Air.CondBr{
+            .then_body_len = @intCast(if (ls.then_arm) new_then.items.len else keep_owned.items.len),
+            .else_body_len = @intCast(if (ls.then_arm) keep_owned.items.len else new_then.items.len),
+            .branch_hints = hints,
+        });
+        try sema.air_extra.ensureUnusedCapacity(gpa, new_then.items.len + keep_owned.items.len);
+        if (ls.then_arm) {
+            sema.air_extra.appendSliceAssumeCapacity(@ptrCast(new_then.items));
+            sema.air_extra.appendSliceAssumeCapacity(@ptrCast(keep_owned.items));
+        } else {
+            sema.air_extra.appendSliceAssumeCapacity(@ptrCast(keep_owned.items));
+            sema.air_extra.appendSliceAssumeCapacity(@ptrCast(new_then.items));
+        }
+        sema.air_instructions.items(.data)[@intFromEnum(ls.cond)].pl_op.payload = new_pay;
     } else {
-        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(keep_owned.items));
-        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(new_then.items));
+        // loop 载荷重建（体形；前导块原样＋新体＋repeat；loop 指令 payload 回指，骨架成员索引不变）。
+        // 切片卫生：新体先落 ArrayList（append 期 extra 重分配安全），再整载荷回写。
+        const fresh_loop: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+        const lbx = fresh_loop.extraData(Air.Block, sema.air_instructions.items(.data)[@intFromEnum(ls.loop_body)].ty_pl.payload);
+        const old_lbody: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[lbx.end..][0..lbx.data.body_len]);
+        var new_lbody: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        defer new_lbody.deinit(gpa);
+        try new_lbody.appendSlice(gpa, old_lbody[0..ls.pos]);
+        try new_lbody.appendSlice(gpa, new_then.items);
+        try new_lbody.appendSlice(gpa, old_lbody[ls.pos + 1 ..]);
+        const new_loop_pay = try sema.addExtra(Air.Block{ .body_len = @intCast(new_lbody.items.len) });
+        try sema.air_extra.ensureUnusedCapacity(gpa, new_lbody.items.len);
+        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(new_lbody.items));
+        sema.air_instructions.items(.data)[@intFromEnum(ls.loop_body)].ty_pl.payload = new_loop_pay;
     }
-    sema.air_instructions.items(.data)[@intFromEnum(ls.cond)].pl_op.payload = new_pay;
     // 主路：wrap 容器原样附后（骨架不动；loop/体块载荷成员索引不变，零触动）。
     try z_main.append(gpa, ls.wrap);
     // 尾（loop 出→跳 DONE＋双尾；5a 尾同构，leaf 双尾）。
@@ -2463,9 +2485,13 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     };
     // P4-1 循环预定位（纯读零 AIR 变异；命中则主扫描内跳过二次定位＋放行顶层 alloc。
     // 旧路恒 null（非循环形定位失败），零触动。）
+    // 诊断（定位成败分级：门链唯一缺席即此因，5a-gate 后恒跑，生产零影响）。
     if (zLoopSiteOf(sema, main_body)) |pre_ls| {
         loop_site = pre_ls;
         loop_owned = true;
+        log.debug("comp {} loop-site: hit body_line={}", .{ func_index, pre_ls.body_line });
+    } else {
+        log.debug("comp {} loop-site: miss", .{func_index});
     }
     for (main_body) |inst| {
         switch (tags[@intFromEnum(inst)]) {
@@ -2790,7 +2816,31 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         // 臂内余项 ∈ dbg／纯数据／load／store／br（cond 求值外＋i+=1 尾＋回跳；call→他轮）。
         // marker 紧随终结 br（臂内无后段之外的后段——后段即臂尾码，splice 双置放切分）。
         // 实参须 prologue 支配（.arg／常量直用；段值／marker→他轮，臂内重驱不支配）。
-        {
+        // 体形（body_line）走体门（下分支）；两形实参支配门共享（末尾）。
+        if (ls.body_line) {
+            // 体快照一致（回写目标 loop 载荷现取；F12）＋体 discipline 双保险复核
+            // （定位器已验全量，此处仅防 append 期漂移：结构位＋禁入项）。
+            const tmp_b: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+            const lbx_b = tmp_b.extraData(Air.Block, datas[@intFromEnum(ls.loop_body)].ty_pl.payload);
+            const lbody_b: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[lbx_b.end..][0..lbx_b.data.body_len]);
+            if (lbody_b.len != ls.arm_len) return false;
+            if (lbody_b[ls.pos] != ls.marker) return false;
+            if (tags[@intFromEnum(lbody_b[lbody_b.len - 1])] != .repeat) return false;
+            for (lbody_b, 0..) |ai, k| {
+                if (k == ls.pos) continue;
+                const at = tags[@intFromEnum(ai)];
+                if (k < ls.pos) {
+                    if (at == .dbg_stmt or at == .dbg_empty_stmt) continue;
+                    if (at == .block) continue; // 前导早退块（定位器已验单 cond 早退）
+                    return false;
+                }
+                if (k == lbody_b.len - 1) {
+                    if (at != .repeat) return false;
+                    continue;
+                }
+                if (at == .call or at == .br or at == .cond_br or at == .block or at == .loop) return false;
+            }
+        } else {
             const tmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
             const cx = tmp.extraData(Air.CondBr, datas[@intFromEnum(ls.cond)].pl_op.payload);
             const arm: []const Air.Inst.Index = if (ls.then_arm)
@@ -2812,11 +2862,12 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     if (at != .dbg_stmt and at != .dbg_empty_stmt) return false;
                 }
             }
-            for (ls.args.items) |su| {
-                const oi = su.toIndexAllowNone() orelse continue;
-                if (tags[@intFromEnum(oi)] == .arg) continue;
-                return false;
-            }
+        }
+        // 两形共享：实参须 prologue 支配（.arg／常量直用；段值／marker→他轮）。
+        for (ls.args.items) |su| {
+            const oi = su.toIndexAllowNone() orelse continue;
+            if (tags[@intFromEnum(oi)] == .arg) continue;
+            return false;
         }
     }
     if (sites.items.len == 0 and arm_sites.items.len == 0 and loop_site == null) return false;
@@ -2857,10 +2908,34 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         zret_val = zop;
     }
     log.debug("comp {} 5a-ret: ok sites={} arms={}", .{ func_index, sites.items.len, arm_sites.items.len });
-    // P4-1 第二刀门（改写前置：params 取帧/var 改写为全局不可逆变异，其后一切他形
-    // 必须在此前拒；否则残留引用孤儿 vfp→codegen 崩（bnd-loop-yield 案：定位器容尾 load
-    // 放行 2-var→改写落盘→装配门拒→孤儿）。纯读零变异；装配内同判留作防御复核。
+    // P4-1 循环快道（loop_site 命中即承接装配；下行直线／臂形门全系该形假设，
+    // 循环形落入即变异（var-alloc 改写／dbg 附着）后装配门拒→残留泄漏，故此处短路）。
+    // 循环分支＝门段定位＋解码（上，已验）＋改写（params 取帧／var 帧化，下）＋装配
+    // （lowerCompLoop，主路附着＋回写，见装配区）。门段与装配复用同一快照，禁二次定位。
+    // 循环门复核（改写前置：params 取帧/var 改写为全局不可逆变异，其后一切他形
+    // 必须在此前拒；否则残留引用孤儿 vfp→codegen 崩。第二刀门即此，零变异。）
+    // 体形（body_line）前导门：顶层透传除 alloc／var-ptr 外只容行号，他物→响亮拒。
     if (loop_site) |*pre_ls| {
+        // 体形前导门：顶层透传除 alloc／var-ptr 外只容行号，他物→响亮拒
+        // （var-ptr operand 须 alloc 源，改写 walker 全换无孤儿）。
+        if (pre_ls.body_line) {
+            for (main_body) |mb| {
+                const mtg = tags[@intFromEnum(mb)];
+                if (mtg == .block or mtg == .ret or mtg == .ret_safe) continue;
+                if (mtg == .arg or mtg == .save_err_return_trace_index) continue;
+                if (mtg == .dbg_stmt or mtg == .dbg_empty_stmt) continue;
+                if (mtg == .alloc) continue;
+                if (mtg == .dbg_var_ptr or mtg == .dbg_var_val or mtg == .dbg_arg_inline) {
+                    const dop = datas[@intFromEnum(mb)].pl_op.operand;
+                    const doi = dop.toIndexAllowNone() orelse return false;
+                    if (tags[@intFromEnum(doi)] != .alloc) return false;
+                    continue;
+                }
+                if (mtg == .load) continue; // 第二刀尾 load（return i；下游尾收敛认领）
+                return false;
+            }
+        }
+        // 非 void R 尾收敛门（两形共享；第二刀）：load 形须单 var＋类型 match。
         if (r_ty.toIntern() != .void_type) {
             const zop = sema.air_instructions.items(.data)[@intFromEnum(zret)].un_op;
             if (zop.toIndexAllowNone()) |zoi| {
@@ -4025,7 +4100,28 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     // P4-1 循环分支与旧路互斥（loop_site 命中即旧路全拒，见门段）。
     if (early_exit != null and !is_flat_line) return false;
     // P4-1 循环装配（循环骨架原位保留＋挂起臂 splice；旧路零触动，并列分支）。
+    // 体形（body_line）前导物化：仅 var 帧槽存（alloc 源，首入一次，帧持久）＋
+    // 顶层 dbg_var_ptr 同源 replay（改写 walker 按身份全 flat 换新 operand，
+    // replay 不复活旧引用；pass2 附着不断，门已保）。非 alloc／非 var-ptr 一律禁入。
     if (loop_site) |*ls| {
+        if (ls.body_line) {
+            for (pre_code.items) |pi| {
+                const ptg = sema.air_instructions.items(.tag)[@intFromEnum(pi)];
+                if (ptg == .alloc) {
+                    try z_main.append(gpa, pi);
+                    continue;
+                }
+                if (ptg == .dbg_var_ptr) {
+                    const dop = sema.air_instructions.items(.data)[@intFromEnum(pi)].pl_op.operand;
+                    const doi = dop.toIndexAllowNone() orelse return false;
+                    if (sema.air_instructions.items(.tag)[@intFromEnum(doi)] != .alloc) return false;
+                    try z_main.append(gpa, pi);
+                    continue;
+                }
+                if (ptg == .dbg_stmt or ptg == .dbg_empty_stmt) continue;
+                return false; // 前导 store 等他物→响亮拒（禁静默复活）
+            }
+        }
         return try lowerCompLoop(pt, sema, &lw, func_index, r_ty, task_ty, n_users, ls, &z_main, oc_body.items, pre_code.items, t_arg, result_arg, frame_arg, zret, casted_idx, pc_ptr_idx, base_idx, frame_ptr_ref, u32_ptr_ref, u32_ref, usize_ref, zero_u32, yielded_ref, done_ref, anyopaque_ptr_ref, opt_anyopaque_ref, null_opt, result_ptr_ref, child_slot, max_child_ty, spill_base, &ids, frame_ty);
     }
     if (is_flat_line) {
