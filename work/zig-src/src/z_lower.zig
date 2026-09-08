@@ -2071,14 +2071,10 @@ fn lowerCompLoop(
     const pcst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
         .lhs = pcf.toRef(), .rhs = pcoff32.toRef(),
     } } });
-    const exit_a = try lw.appendZBlockAddr(z_exit_id, usize_ref);
-    const cont_a = try lw.appendZBlockAddr(z_cont_id, usize_ref);
-    const sel_bin = try sema.addExtra(Air.Bin{ .lhs = exit_a.toRef(), .rhs = cont_a.toRef() });
-    const sel = try lw.appendInstIndex(.{ .tag = .select, .data = .{ .pl_op = .{
-        .operand = cmp.toRef(), .payload = sel_bin,
-    } } });
-    const jmp = try lw.appendZIndirectBr(sel.toRef(), ids.items);
-    try new_then.appendSlice(gpa, &.{ pcf, r1addr, pcoff, pcoff32, pcst, exit_a, cont_a, sel, jmp });
+    // P4-station-1：yielded 判静态化（yielded→EXIT 挂起返回，否则→CONT 落臂；
+    // select＋双取址＋indirectbr 四件套退役，airZCondBr 活体首测）。
+    const jmp = try lw.appendZCondBr(cmp.toRef(), z_exit_id, z_cont_id);
+    try new_then.appendSlice(gpa, &.{ pcf, r1addr, pcoff, pcoff32, pcst, jmp });
     // CONT 标＋臂尾原码（i+=1＋br 回体块重算 cond；同身份过滤）。
     try new_then.append(gpa, try lw.appendZLabel(z_cont_id));
     for (ls.arm_owned.items[ls.pos + 1 ..]) |ai| {
@@ -2114,10 +2110,10 @@ fn lowerCompLoop(
     // 主路：wrap 容器原样附后（骨架不动；loop/体块载荷成员索引不变，零触动）。
     try z_main.append(gpa, ls.wrap);
     // 尾（loop 出→跳 DONE＋双尾；5a 尾同构，leaf 双尾）。
-    const tail_a = try lw.appendZBlockAddr(z_done_id, usize_ref);
-    const tail_j = try lw.appendZIndirectBr(tail_a.toRef(), ids.items);
+    // P4-station-1：loop 尾静态直跳 DONE（blockaddr＋indirectbr 退役）。
+    const tail_j = try lw.appendZBr(z_done_id);
     const done_lbl = try lw.appendZLabel(z_done_id);
-    try z_main.appendSlice(gpa, &.{ tail_a, tail_j, done_lbl });
+    try z_main.appendSlice(gpa, &.{ tail_j, done_lbl });
     // DONE 臂：void 直返 done；非 void 存 result_ptr 后返 done（flat 非 void 同构，R4）。
     if (r_ty.toIntern() == .void_type) {
         const dret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = done_ref } });
@@ -6407,6 +6403,14 @@ const LowerWriter = struct {
         const payload = try lw.sema.addExtra(Air.ZBr{ .id = id });
         return lw.appendInstIndex(.{ .tag = .z_br, .data = .{ .ty_pl = .{
             .ty = .void_type, .payload = payload,
+        } } });
+    }
+
+    // z-pass P4：z_condbr 合成（静态条件直跳；operand＝cond；目标经 ZCondBr 载荷）。
+    fn appendZCondBr(lw: *LowerWriter, cond: Air.Inst.Ref, t_id: u32, f_id: u32) Zcu.SemaError!Air.Inst.Index {
+        const payload = try lw.sema.addExtra(Air.ZCondBr{ .t_id = t_id, .f_id = f_id });
+        return lw.appendInstIndex(.{ .tag = .z_condbr, .data = .{ .pl_op = .{
+            .operand = cond, .payload = payload,
         } } });
     }
 
