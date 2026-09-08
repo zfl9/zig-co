@@ -2033,6 +2033,186 @@ fn zEarlyExitOf(sema: *Sema, blk: Air.Inst.Index, main_body: []const Air.Inst.In
     return .{ .blk = blk, .arg_pi = pi, .arg_ty = datas[@intFromEnum(arg_idx)].arg.ty.toType(), .is_not = is_not, .ret_payload = rp };
 }
 
+/// P4-2 早退容器溶解（comp flat 段内 `if (pred) return C;` 直通容器；P4-2 容器族地基）。
+/// 形：block 体去 dbg 后＝[谓词链…, cond_br]；cond_br then 臂＝[dbg*, ret 常量]，
+/// else 臂＝[dbg*, br 本块]。谓词链＝白名单纯读指令（compPureData∪sfp 取字段系），
+/// operand 源约束不自查：段 def 引用由“分段支配门”自动拒（链成员非段员→outside），
+/// .arg 由 params 取帧 remap（entry 帧 load 支配全函数），z_task 由发射链头派生。
+/// 溶解（LLVM native 计算 goto 同构）：链＋cond 落段流（容器骨架孤儿不可达）；
+/// cond payload 重建 then=[res_store?(C)＋z_br(DONE)] else=[z_br(CONT)]，
+/// z_label(CONT) 续行——多容器链式，值走 result_ptr，静态跳，零 select。
+/// ret payload 须常量（resolveValue 非 null）或 void（运行期交付值 he 轮）。
+const ZEarlyRet = struct {
+    blk: Air.Inst.Index,
+    /// then 交付值（ret 操作数；void R 时 .void_value）。
+    ret_payload: Air.Inst.Ref,
+    /// 谓词链引用的 z_task defs（发射链头逐 def 派生 bitcast(task_arg)）。
+    tasks: std.ArrayListUnmanaged(Air.Inst.Index),
+};
+
+/// 早退容器谓词链白名单（纯读；RefWalker 已覆 operand 访问，remap 安全）。
+fn zEarlyRetPure(tag: Air.Inst.Tag) bool {
+    return compPureData(tag) or switch (tag) {
+        .struct_field_ptr_index_0,
+        .struct_field_ptr_index_1,
+        .struct_field_ptr_index_2,
+        .struct_field_ptr_index_3,
+        => true,
+        else => false,
+    };
+}
+
+/// 早退容器验证（纯读零变异；非形→null，调用方原样拒）。bbody 借用仅本函数内，
+/// 零 append 稳定。tasks 收集：链内引用 z_tasks 的 defs（去重；owned 拷调用方 deinit）。
+fn zEarlyRetOf(sema: *Sema, blk: Air.Inst.Index, z_tasks: []const Air.Inst.Index) Zcu.SemaError!?ZEarlyRet {
+    const gpa = sema.gpa;
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    if (tags[@intFromEnum(blk)] != .block) return null;
+    const tmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+    const bex = tmp.extraData(Air.Block, datas[@intFromEnum(blk)].ty_pl.payload);
+    const bbody: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[bex.end..][0..bex.data.body_len]);
+    if (bbody.len == 0) return null;
+    const cond = bbody[bbody.len - 1];
+    if (tags[@intFromEnum(cond)] != .cond_br) return null;
+    // 双臂验证先行（tasks 收集前，零分配零泄漏；then=ret 常量／else=br 本块）。
+    const cx = tmp.extraData(Air.CondBr, datas[@intFromEnum(cond)].pl_op.payload);
+    const then_b: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx.end..][0..cx.data.then_body_len]);
+    const else_b: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx.end + cx.data.then_body_len ..][0..cx.data.else_body_len]);
+    var ret_op: ?Air.Inst.Ref = null;
+    for (then_b) |ti| {
+        const t = tags[@intFromEnum(ti)];
+        if (t == .dbg_stmt or t == .dbg_empty_stmt) continue;
+        if (ret_op != null) return null;
+        if (t != .ret and t != .ret_safe) return null;
+        ret_op = datas[@intFromEnum(ti)].un_op;
+    }
+    const rp = ret_op orelse return null;
+    if (rp != .void_value) {
+        if ((sema.resolveValue(rp) catch return null) == null) return null;
+    }
+    var br_ok = false;
+    for (else_b) |ei| {
+        const t = tags[@intFromEnum(ei)];
+        if (t == .dbg_stmt or t == .dbg_empty_stmt) continue;
+        if (br_ok) return null;
+        if (t != .br) return null;
+        if (datas[@intFromEnum(ei)].br.block_inst != blk) return null;
+        br_ok = true;
+    }
+    if (!br_ok) return null;
+    // 谓词链白名单＋z_task 引用收集（唯一失败点＝白名单；deinit 后 null，零泄漏）。
+    var tasks: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    errdefer tasks.deinit(gpa);
+    for (bbody[0 .. bbody.len - 1]) |bi| {
+        const t = tags[@intFromEnum(bi)];
+        if (t == .dbg_stmt or t == .dbg_empty_stmt) continue;
+        if (!zEarlyRetPure(t)) {
+            tasks.deinit(gpa);
+            return null;
+        }
+        // 链内 z_task 引用收集（发射链头派生源；RefWalker find 现取，零 append 稳定）。
+        var walker = RefWalker{ .sema = sema };
+        for (z_tasks) |zd| {
+            const rr = try walker.visit(bi, .{ .find = zd });
+            if (!rr.ok) return null;
+            if (!rr.found) continue;
+            var dup = false;
+            for (tasks.items) |t2| if (t2 == zd) {
+                dup = true;
+                break;
+            };
+            if (!dup) try tasks.append(gpa, zd);
+        }
+    }
+    return .{ .blk = blk, .ret_payload = rp, .tasks = tasks };
+}
+
+/// P4-2 段流发射：逐成员原样 append；遇早退容器占位（erets 命中）→ 溶解展开：
+/// 链头 z_task 派生（bitcast(task_arg)，task_arg 入口参数支配一切）＋谓词链原样
+/// （链内 z_task 引用已 remap）＋cond payload 重建 then=[res_store?(C)＋z_br(DONE)]
+/// else=[z_br(CONT)]＋z_label(CONT) 续行（原生 cond_br 双臂自成 LLVM BB，P4-1
+/// 三定律②；多容器链式 CONT）。容器骨架（block/br/ret 原样）孤儿不可达零残留。
+/// 值走 result_ptr（then 臂内 store，支配恒成），静态跳零 select——计算 goto 同构。
+/// F12：bbody/ocx 借用读后即用，一切 addExtra/append 在其后（重分配安全）。
+fn emitSegFlow(
+    pt: Zcu.PerThread,
+    sema: *Sema,
+    lw: *LowerWriter,
+    z_main: *std.ArrayListUnmanaged(Air.Inst.Index),
+    erets: []const ZEarlyRet,
+    r_ty: Type,
+    result_ptr_ref: ?Air.Inst.Ref,
+    done_id: u32,
+    task_ref: Air.Inst.Ref,
+    list: []const Air.Inst.Index,
+    cont: *u32,
+) Zcu.SemaError!void {
+    const gpa = pt.zcu.gpa;
+    for (list) |inst| {
+        var er: ?*const ZEarlyRet = null;
+        for (erets) |*e| {
+            if (e.blk == inst) {
+                er = e;
+                break;
+            }
+        }
+        const e = er orelse {
+            try z_main.append(gpa, inst);
+            continue;
+        };
+        const cid = cont.*;
+        cont.* += 1;
+        const datas = sema.air_instructions.items(.data);
+        const tmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+        const bex = tmp.extraData(Air.Block, datas[@intFromEnum(e.blk)].ty_pl.payload);
+        const bbody: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[bex.end..][0..bex.data.body_len]);
+        const cond = bbody[bbody.len - 1];
+        // 链头 z_task 派生（逐 def；链内引用 remap——链成员仅溶解点可达，改 data 安全）。
+        for (e.tasks.items) |td| {
+            const tty = sema.air_instructions.items(.data)[@intFromEnum(td)].ty_op.ty;
+            const bc = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
+                .ty = tty, .operand = task_ref,
+            } } });
+            try z_main.append(gpa, bc);
+            var walker = RefWalker{ .sema = sema };
+            for (bbody[0 .. bbody.len - 1]) |m| {
+                const rr = try walker.visit(m, .{ .replace = .{ .old = td, .new = bc.toRef() } });
+                if (!rr.ok) unreachable; // 门段同输入已验（白名单），确定性复跑必 ok
+            }
+        }
+        // 谓词链（含 dbg）原样落段流。
+        try z_main.appendSlice(gpa, bbody[0 .. bbody.len - 1]);
+        // cond payload 重建（hints 原样保留；双臂终结 z_br 静态跳）。
+        const ocx = tmp.extraData(Air.CondBr, datas[@intFromEnum(cond)].pl_op.payload);
+        var then_l: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        defer then_l.deinit(gpa);
+        var else_l: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        defer else_l.deinit(gpa);
+        if (r_ty.toIntern() != .void_type and e.ret_payload != .void_value) {
+            const rp = result_ptr_ref orelse unreachable; // 非 void 门保 prologue 已合成
+            const rst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+                .lhs = rp, .rhs = e.ret_payload,
+            } } });
+            try then_l.append(gpa, rst);
+        }
+        try then_l.append(gpa, try lw.appendZBr(done_id));
+        try else_l.append(gpa, try lw.appendZBr(cid));
+        const hints = ocx.data.branch_hints;
+        const new_pay = try sema.addExtra(Air.CondBr{
+            .then_body_len = @intCast(then_l.items.len),
+            .else_body_len = @intCast(else_l.items.len),
+            .branch_hints = hints,
+        });
+        try sema.air_extra.ensureUnusedCapacity(gpa, then_l.items.len + else_l.items.len);
+        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_l.items));
+        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(else_l.items));
+        sema.air_instructions.items(.data)[@intFromEnum(cond)].pl_op.payload = new_pay;
+        try z_main.append(gpa, cond);
+        try z_main.append(gpa, try lw.appendZLabel(cid));
+    }
+}
+
 /// P4-1 循环装配：循环骨架原位保留，挂起臂 splice 重驱。
 /// 臂形布局（主 body 顶层序列，原序）：
 ///   [透传] prologue（上游已落 z_main：casted/base/param/result/dispatch/label0/pre）
@@ -2802,6 +2982,16 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     }
     var pre_code: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer pre_code.deinit(gpa);
+    // P4-2 早退容器溶解表（收集期纯读验证，占位入 pre/segs；发射期段流内展开）。
+    var erets: std.ArrayListUnmanaged(ZEarlyRet) = .empty;
+    defer {
+        for (erets.items) |*e| e.tasks.deinit(gpa);
+        erets.deinit(gpa);
+    }
+    // z_task defs（comp 侧：不入段流，user 须被早退容器链吸收，门后统一验证；
+    // 发射链头逐容器派生 bitcast(task_arg)——task_arg 入口参数支配一切）。
+    var z_task_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer z_task_defs.deinit(gpa);
     // S1-5b 归一缓冲（容器内联 owned 常驻；main_body 重指其 items）。
     var norm_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer norm_body.deinit(gpa);
@@ -2919,6 +3109,11 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             .save_err_return_trace_index, .dbg_stmt, .dbg_empty_stmt => {},
             // var/ptr/inline 留 pass2（随值附着，见下；此处先跳过）。
             .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => {},
+            .@"z_task" => {
+                // P4-2：z_task＝运行期常量指针派生源（bitcast(task_arg)），不入段流；
+                // user 必须被早退容器链吸收（发射链头派生），门后统一验证。记录 defs。
+                try z_task_defs.append(gpa, inst);
+            },
             .@"z_call" => {
                 // 单站点即时解码（owned 先拷后 ensure，F12；失败→false，零变异）。
                 const child_r_ty: Type = datas[@intFromEnum(inst)].ty_pl.ty.toType();
@@ -3008,6 +3203,15 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                             continue;
                         }
                     }
+                    // P4-2 早退容器溶解认领（任意段位：pre/站后；old early-exit 形
+                    // （谓词 arg 源）已被上行 prescan 认领，此处只收 old 不识别的——
+                    // 链长>1／谓词源非 arg。占位入段流，发射期展开（emitSegFlow）。
+                    if (try zEarlyRetOf(sema, inst, z_task_defs.items)) |er| {
+                        try erets.append(gpa, er);
+                        if (sites.items.len == 0) try pre_code.append(gpa, inst) else try segs.items[segs.items.len - 1].append(gpa, inst);
+                        log.debug("comp {} early-ret dissolve blk={}", .{ func_index, @intFromEnum(inst) });
+                        continue;
+                    }
                 }
                 // 分段纯指令＋分段局部 store（原子存之外）＋段内普通 call（P4-5 收编）。
                 // 4e 回退曾拒 `.call`（旧脊柱复跑模型：同一 def 首入路/R 路复杀，t7b
@@ -3074,6 +3278,13 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         const btmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
         const bex = btmp.extraData(Air.Block, bpay);
         if (bex.data.body_len != 1) {
+            // P4-2：早退容器（溶解表命中）不参与 cond_owner（cond 随段流展开发射）。
+            var is_er = false;
+            for (erets.items) |*e| if (e.blk == inst) {
+                is_er = true;
+                break;
+            };
+            if (is_er) continue;
             if (seen_top_site or early_exit != null) return false;
             early_exit = zEarlyExitOf(sema, inst, main_body, n_users) orelse return false;
             log.debug("comp {} early-exit gate hit", .{func_index});
@@ -3084,6 +3295,40 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         if (cond_owner != null) return false;
         cond_owner = bbody[0];
         cond_wrap = inst;
+    }
+    // P4-2 溶解互斥门（零变异）：早退容器仅 flat 直线形（发射段流内展开）；
+    // 臂形（cond_owner）／循环形（loop_site）并存→他形响亮拒。
+    if (erets.items.len > 0 and cond_owner != null) return false;
+    // z_task user 门（零变异）：user ⊆ 早退容器链∪dbg（链头派生覆盖；段内直用/容器外→
+    // 他形——z_task 为 task 参数派生源，段内重派生能力 he 轮增量）。
+    for (z_task_defs.items) |zd| {
+        var walker = RefWalker{ .sema = sema };
+        const flat_len: u32 = @intCast(sema.air_instructions.len);
+        var ui: u32 = 0;
+        while (ui < flat_len) : (ui += 1) {
+            const user: Air.Inst.Index = @enumFromInt(ui);
+            if (user == zd) continue;
+            const rr = try walker.visit(user, .{ .find = zd });
+            if (!rr.ok) return false;
+            if (!rr.found) continue;
+            switch (tags[@intFromEnum(user)]) {
+                .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => continue,
+                else => {
+                    var in_chain = false;
+                    for (erets.items) |*e| {
+                        const tmp2: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+                        const bx = tmp2.extraData(Air.Block, datas[@intFromEnum(e.blk)].ty_pl.payload);
+                        const bd: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[bx.end..][0..bx.data.body_len]);
+                        for (bd[0 .. bd.len - 1]) |m| if (m == user) {
+                            in_chain = true;
+                            break;
+                        };
+                        if (in_chain) break;
+                    }
+                    if (!in_chain) return false;
+                },
+            }
+        }
     }
     if (cond_owner) |co| {
         // J1-5c（臂站＋尾站）：顶层站点＝尾站，与 cond 共存放行（交验门在后；零变异）。
@@ -3203,6 +3448,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     // 循环 marker 解码（sites 同款 owned 先拷；失败→false 零变异）。
     if (loop_site) |*ls| {
         if (sites.items.len != 0 or arm_sites.items.len != 0) return false;
+        // P4-2：早退容器与循环形互斥（循环发射路径无溶解展开，他轮增量）。
+        if (erets.items.len > 0) return false;
         const icp = datas[@intFromEnum(ls.inner)].pl_op;
         const icp_pay = icp.payload;
         const na: usize = @intCast(sema.air_extra.items[icp_pay]);
@@ -3485,6 +3732,16 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 const dop = datas[@intFromEnum(inst)].pl_op.operand;
                 const oi = dop.toIndexAllowNone() orelse continue;
                 if (tags[@intFromEnum(oi)] == .arg) continue;
+                // P4-2：z_task 源 dbg drop（z_task 不入段流，发射链头派生无固定附着点；
+                // 纯装饰无值语义，认账）。
+                {
+                    var is_ztask = false;
+                    for (z_task_defs.items) |zd| if (zd == oi) {
+                        is_ztask = true;
+                        break;
+                    };
+                    if (is_ztask) continue;
+                }
                 // marker 源：void 子（发射丢弃无替代）→响亮拒；非 void 子→附本站后段，
                 // 改写期 load remap 覆盖（load 居 else 头支配段尾）。
                 var is_marker = false;
@@ -3934,10 +4191,20 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     for (oc_body.items) |inst| {
         switch (sema.air_instructions.items(.tag)[@intFromEnum(inst)]) {
             .arg, .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index => try z_main.append(gpa, inst),
-            // 已附着段值者随段走（门段 pass2 附着）；常量/.arg 源置顶（支配全函数）。
+            // 已附着段值者随段走（门段 pass2 附着）；常量/.arg 源置顶（支配全函数）；
+            // z_task 源 drop（同 pass2，无固定附着点）。
             .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => {
                 var attached = false;
-                for (pre_code.items) |m| if (m == inst) {
+                {
+                    const dop = datas[@intFromEnum(inst)].pl_op.operand;
+                    if (dop.toIndexAllowNone()) |doi| {
+                        for (z_task_defs.items) |zd| if (zd == doi) {
+                            attached = true;
+                            break;
+                        };
+                    }
+                }
+                if (!attached) for (pre_code.items) |m| if (m == inst) {
                     attached = true;
                     break;
                 };
@@ -4133,8 +4400,16 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     _ = z_base_addr;
     try z_main.appendSlice(gpa, &.{ z_pc_idx, z_pc_wide_idx, z_target_idx, z_disp_idx });
     try z_main.append(gpa, try lw.appendZLabel(0));
+    // P4-2 溶解 CONT 标号基（S_END 后起；静态跳不进 dispatch ids 表；arm 形零使用零税）。
+    const z_cont_base: u32 = z_ns + 3 + @as(u32, @intCast(sites.items.len)) + 1;
+    var z_cont_id: u32 = z_cont_base;
     // D：臂形真前段落 R0（尾前纯段归 JOIN，5c；直线形 pre_code 即真前段，沿用）。
-    if (arm_sites.items.len > 0) try z_main.appendSlice(gpa, pre_pre.items) else try z_main.appendSlice(gpa, pre_code.items); // 前段首入一次（纯；resume 经 dispatch 跳过）
+    // P4-2：直线形 pre_code 段流按溶解点展开（emitSegFlow）；arm 形 pre_pre 无溶解（门）。
+    if (arm_sites.items.len > 0) {
+        try z_main.appendSlice(gpa, pre_pre.items);
+    } else {
+        try emitSegFlow(pt, sema, &lw, &z_main, erets.items, r_ty, result_ptr_ref, z_done_id, t_arg.toRef(), pre_code.items, &z_cont_id);
+    } // 前段首入一次（纯；resume 经 dispatch 跳过）
     // 4b：pre 段 spill 存（首入一次，帧持久；slot＝spill_base＋登记序）。
     // J1：5c 天然 no-op（pre_seg＝pre_pre 仅行号，spill vals 永不命中；尾前纯段存归 JOIN）。
     // D：臂形以前段分区为准（5c 尾前纯段存归 JOIN；纯形登记恒空）。
@@ -4795,7 +5070,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                         if (!frr3.ok) unreachable;
                     }
                 }
-                try z_main.appendSlice(gpa, segs.items[fpk].items);
+                // P4-2：segs 段流按溶解点展开（emitSegFlow，CONT 游标共享序列）。
+                try emitSegFlow(pt, sema, &lw, &z_main, erets.items, r_ty, result_ptr_ref, z_done_id, t_arg.toRef(), segs.items[fpk].items, &z_cont_id);
                 for (spill_vals.items, 0..) |fsv, fsi| {
                     var fdefined = false;
                     for (segs.items[fpk].items) |fm| if (fm == fsv) {
@@ -5067,7 +5343,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     if (!frr3.ok) unreachable;
                 }
             }
-            try z_main.appendSlice(gpa, segs.items[fsegs_last].items);
+            // P4-2：末段流按溶解点展开（emitSegFlow）。
+            try emitSegFlow(pt, sema, &lw, &z_main, erets.items, r_ty, result_ptr_ref, z_done_id, t_arg.toRef(), segs.items[fsegs_last].items, &z_cont_id);
             for (spill_vals.items, 0..) |fsv, fsi| {
                 var fdefined = false;
                 for (segs.items[fsegs_last].items) |fm| if (fm == fsv) {
