@@ -154,3 +154,10 @@ release：0.15.2+ztask
 - `dev/llvm_only` 瘦身与 `Config` 强制 `LLVM` 属正交基建，不计 `z` 语义侵入。
 
 **可移植性**：`git diff 4f9203a4 HEAD -- work/zig-src` 的 `36` 文件清单即 `port` 清单；`grep -rn "z-pass\|z_\|isZFn" work/zig-src` 可一键抽补丁；后续 `L1a/L1b/L2` 只增 `z_lower`，`Sema` 不再膨胀。
+
+**瘦身铁律（2026-09-08 定案：编译期剔除，禁止删上游文件）**：差集行数即 port 成本——
+删上游文件制造 git diff 噪音，上游更新 rebase 冲突爆炸，与 port-friendly 背道而驰。
+一律照抄后端瘦身做法：`dev.Env` 加环境分支 + `Feature` 开关 + 分发点 `dev.check`
+（编译期 `void else noreturn` 失活）+ `Config` 静默强制 + CLI 忽略对应 `-fno-*`。
+链接器瘦身即按此执行（`llvm_only` 加 6 行 linker 开关，`use_lld` 强制 5 行，
+main 忽略 `-fno-lld` 4 行，总计 ~15 行、0 删除；MachO 按 review §12.6 保留）。

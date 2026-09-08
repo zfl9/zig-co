@@ -352,6 +352,135 @@ call，ReleaseFast/Small 用裸 `.unreach`（z_lower.zig:5337，对标 Sema.anal
   双证伪：禁门复活 bly／prev-seg 孤儿，均被点火回滚转干净 TODO（原先崩），门恢复。
   附带教训：`ZIG_CO_ZFLAGS` 只经 run-probe.sh 透传，直接调 zig 须放 argv；
   版本号不变会命中 zig-cache 旧件（取证一律 `--cache-dir` 新目录）。
+- **改名提议（本侧只读 review，待作者侧执行）：`z_blockaddr`→`z_labeladdr`**。
+  理由：五原语 domain 词汇已统一在 label 上（`z_label`／`ZLabel` 载荷／
+  `zGetLabelBlock`／“标定”注释；`ZBlockAddr = ZLabel` 别名自证同一概念），
+  唯 `blockaddr` 把 LLVM-BB 词汇漏到 AIR 层；AIR 概念实为“取 z 站点标定地址”，
+  BB 只是 lowering 懒物化细节。反方（与 LLVM `blockaddress` 术语镜像断裂）用一行
+  lowering 注释对冲（`// lowers to LLVM blockaddress`）。范围：全仓库 65 处命中，
+  其中 `lib/std/zig/llvm/{ir,Builder}.zig` 是 LLVM 自有 `blockAddress` 须排除，
+  实际 `src/` 内约 60 处（tag 定义／载荷类型／`airZBlockAddr`／`appendZBlockAddr`／
+  print-Legalize-types_resolved-Liveness 条目／各 arch `unreachable` 穷举行），
+  文件全在 port 清单内、零新增面。时机：station-2b 落地后、P4 收尾时独立零行为
+  commit 做，勿与行为改动同 diff（当前工作区正改同一批行，直接改必冲突）。
+- **去 liveness 完成度审计（本侧只读，HEAD=`b6c928fe` P5，91/29/0/0×5 连）**：
+  机制层 100%（开关＋null 容忍＋verifier 常开；Liveness/Verify vs 上游仅 +6/+3
+  fail-loud 臂）；跳转层 100%（indirectbr 收敛至 leaf:1289／comp:3435 两个真 entry
+  派发点＋P5 铁律关账；select 派发 2c 清零，静态 18 处全走 br/condbr）。未竟两项：
+  ①R-head rcasted/rpc/rfp 重派生冗余仍在（z_lower:1110 自标 phase-2）——liveness 时代
+  “chunk 不敢用 prologue def”的活化石，去 liveness 后 prologue 值 LLVM 支配合法，
+  可直接复用；每站多余 bitcast/gep/load，O0 可见（O2 才被收），是“未完全发挥”的最大项；
+  ②疑似死 blockaddr 一处（z_lower:3633 `z_exit_addr`：值引用仅 def＋sg-append 两处，
+  消费者随 2b/2c select 退役；`appendZIndirectBr` 目标表为显式 ids 切片 誓不扫描 body，
+  且 BB 存在性由 mustLower 的 z_label 保证——故该取值零作用）。零运行时成本
+  （unused constant），纯 IR 噪音；P6 建议按“值引用数＝2 即死”逐个审计 13 处 blockaddr。
+  注释层约 80%：~8 处 Liveness 旧注残留（如 :1152“entry 内 def 不得被 chunk 用”——约束
+  已解除，留之误导后人；P5 扫雷漏网）。另：§11 记档停在 P2，P4 三站＋P5 未补；改名提议未回应。
+- **Liveness 主题总验收（本侧只读，HEAD=`aec6ee5b`，91/29/0/0×8 连，total=120）**：
+  ✅改名落地（`b377c588` 14 文件 53/53 对称零行为；代码零残留已验，仅 ~5 处历史注释
+  提“blockaddr”旧名如 :1549，可顺手刷）；✅死 labeladdr 清零（`1031a68f`；本侧按
+  “绑定变量引用恰==2 即死”重扫 15 处发射点，无漏网）；✅R-head 重派生入 phase-2
+  （对方审计回执接受，O0 可见/O2 自收，理由成立）；✅记档回填（P3-P5 入 plan＋回执）。
+  结论：**机制层＋跳转层完美收官；值复用层剩 R-head 一项（已认领延期，非遗漏）**。
+  仅剩注释卫生：~8 处 Liveness 旧注中 :6-7（时序契约，仍真）/:1798（中性）可留，
+  :708/:868/:1052/:1152/:1194/:2157（“不得被 chunk 用”“dead reuse”“LivenessInvalid 后拒”）
+  描述已不存在的约束，建议 P6 顺手清（审计回执未覆盖此项）。LLVM IR 优势发挥度：
+  跳转层 100%（br/condbr/indirectbr 三档各就其位＋铁律），值复用层 95%（差 R-head 一刀）。
+
+## 12. 链接器自研现状与“只留 LLD”可行性（2026-09-08 补，本侧只读 review）
+
+> 愿景：前端 Zig（AST/Sema/AIR）＋后端 LLVM（IR/CodeGen）＋链接 LLD（≈ Flang 模型）。
+> 结论：可行，且 70% 已自动实现；剩余是 macOS 与增量编译两个决策点。
+
+### 12.1 现状：自研链接器有 4 套＋若干小众格式
+
+`src/link/` 下：Elf.zig(＋Elf/ 目录)、MachO.zig(＋MachO/)、Coff.zig、Wasm.zig(＋Wasm/)
+为主力自研；Xcoff/Goff/SpirV 等为小众格式；Lld.zig 是 LLD 封装（`spawnLld` 起子进程调
+`ld.lld/lld-link/wasm-ld`，`!can_spawn` 时回退同进程 `lldMain`）。
+
+### 12.2 关键发现：fork 强制 use_llvm ⇒ LLD 已是默认链接器
+
+- 后端瘦身已落地：Config.zig:361 强制 `use_llvm=true`（有 LLVM 支持的目标），
+  `-fno-llvm` 静默忽略，非 LLVM 后端经 `dev.env == .llvm_only` 编译剔除。
+- 链接器决策跟随（Config.zig:456）：“有 zig 代码时 `use_lld` 默认跟随 `use_llvm`”——
+  于是 fork 上 **LLD 默认已生效**，无需任何改动（`‑fno‑lld` 显式传才绕开）。
+- 即愿景在 ELF/COFF 上**已经是现状**，不是未来工作。
+
+### 12.3 真删自研链接器前的三个 blocker
+
+1. **增量编译**：`LldCannotIncrementallyLink`——`-fincremental` 只能走自研链接器
+   （Elf/MachO）。矩阵一锤子 build-exe 不受影响；要不要保 `zig build` 的增量体验，
+   先决策。保 → Elf.zig＋MachO.zig 留；不保 → 可删。
+2. **macOS**：`hasLldSupport` 仅 elf/coff/wasm（target.zig:225），**MachO 被排除**——上游
+   即使 `-fllvm` 也走自研 MachO.zig（LLD-MachO 成熟度历史包袱）。只留 LLD 则 macOS
+   要么留 MachO.zig（仍砍掉 3/4），要么立项验证 ld64.lld。
+3. **小众格式**：XCOFF/AIX、GOFF/zOS、SPIR-V 等 LLD 不支持；fork 若只保主流目标，
+   删之即可（`LldIncompatibleObjectFormat` 优雅报错路径已存在）。
+
+### 12.4 建议路径（都是低风险、与 P4 正交）
+
+- A（零成本）：`--verbose` 确认一次矩阵二进制确经 lld 链接，把“已实现”坐实。
+- B（开关）：仿 `-fno-llvm` 把 `-fno-lld` 改静默忽略（LLD 支持的格式上），与后端瘦身同构。
+- C（编译剔除，不删文件——2026-09-08 晚修正：删文件制造 git diff 噪音，
+  与 port-friendly 背道而驰；照抄后端瘦身做法）：`Feature` 已有 per-linker 开关
+  （dev.zig:120 `.lld/.coff/.elf/.macho/.c/.wasm/.spirv/.plan9/.goff/.xcoff_linker`），
+  `llvm_only` 分支目前对 linker 全走 `else=>full`（未设防）。加 ~6 行：
+  `.lld_linker, .macho_linker => true`（MachO 按 §12.6 保留），其余 `*_linker => false`；
+  分发点经 `dev.check`（dev.zig:318，`void else noreturn` 编译期剔除）自动失活。
+  Config.zig 强制 `use_lld`（~5 行）＋main.zig 忽略 `-fno-lld`（~4 行），与 use_llvm
+  同构。总 diff ≈ 15 行、0 文件删除，上游 rebase 零冲突——这才是 port-friendly。
+  （原“按序真删”路线作废。）
+
+### 12.5 use_lld 决策全表（Config.zig:424 起，按求值序；`use_llvm=true` 前提下）
+
+| 条件 | 结果 | fork 下状态 |
+|---|---|---|
+| `!hasLldSupport(ofmt)`（macho/xcoff/goff/spirv…） | 强制 false，走自研（无则报错） | **活火**：macOS 上 LLVM 后端照样走自研 MachO.zig |
+| `!have_llvm`（无 LLVM 构建） | 强制 false | 死路（fork 恒有 LLVM） |
+| LTO 开启 | 强制 true | 活（与默认一致，无感） |
+| `use_llvm == false` | 强制 false（自研配自研） | 死路（fork 强制 true） |
+| 用户显式 `-flld`／`-fno-lld` | 听用户的 | **活火**：唯一用户可达的绕行 |
+| `!have_zcu`（无 zig 代码，如纯物链接） | true | 活（与默认一致） |
+| 缺省 | 跟随 `use_llvm`＝true | **主路径：LLD** |
+
+即：Linux/Windows/Wasm 上“LLVM 后端＝LLD”无例外；macOS 是系统性例外（格式级排除，
+不是个案）；`-fno-lld` 是唯一用户级例外。B 步（`-fno-lld` 静默忽略）堵住后，ELF/COFF/WASM
+即无例外路径，可视为“已只剩 LLD”。
+
+### 12.6 为何 macOS 是例外：故意为之，两条代码级硬理由
+
+- **① in-linker adhoc 签名**（MachO.zig:570/2997/3014/3021 `writeAdhocSignature`＋
+  `LC_CODE_SIGNATURE` 自发）：macOS arm64 内核对无签名二进制直接 SIGKILL；Apple 自家
+  ld64 都不干这活（Xcode 外调 codesign），LLD-MachO 亦无签名能力。Zig 自研链接器把
+  签名做进链接过程——且是 host-independent 的纯字节操作，**从 Linux 交叉编译 macOS
+  照样产出可运行二进制**（codesign 工具是苹果专有，跨平台无解）。换 LLD 即丢此能力。
+- **② 增量机器住在这里**（MachO.zig:78/84/265/3554 tracked segments＋SIGKILL 注记）：
+  LLD 原理上不支持增量，macOS 的增量只能自研。
+- 历史层：2021-22 定案时 LLD-MachO 成熟度不可用（chained fixups/arm64e/TBD 等坑）；
+  产品层：macOS 是上游主力开发平台，in-process 链接的 debug 周期速度是战略资产。
+- 对 fork 的含义：macOS 例外不是 TODO 是资产——**建议保留 MachO.zig**（仍砍掉 ELF/
+  COFF/WASM＋小众格式，即 3/4＋），除非 fork 明确放弃 macOS target。LLD-MachO 今日
+  虽可用度大涨，但签名（跨平台）＋增量两关仍在，验证成本远超保留一个已 work 的文件。
+
+### 12.7 瘦身即 Sema 期死亡：机制已就绪，只差翻开关
+
+> 问：`dev.check` 剔除后，自研链接器代码是否在 Sema 期即死（进不了 CodeGen）？
+> 答：是——且分发点的门上游已布好，`llvm_only` 翻 6 行即自动生效。
+
+- 门的位置（link.zig:525/549/535/558/652…）：`if (comp.config.use_lld)`（**运行时**条件）
+  内第一句即 `dev.check(.lld_linker)`；native 臂 `switch` 内 `dev.check(tag.devFeature())`
+  （`Tag→Feature` 映射 link.zig:1153，`@tagName++"_linker"`）。
+- 死亡链条：`llvm_only` 下 `dev.check(.elf_linker)` 返回类型为 `noreturn`（**编译期**已知）
+  → 该臂后续（`tag.Type().open(...)` 调用）被 Sema 标 unreachable → `Elf.open` 函数体
+  永不分析 → 传递闭包（整个 Elf 链接器实现）永不进 CodeGen。运行时 `if` 结构还在，
+  但一臂是编译期死臂——**门是 comptime 的，所以运行时 flag 不影响 pruning**。
+- 双保险：Config 强制 `use_lld=true`（运行时走不到）＋`dev.check`（编译期不存在）——
+  native 路径既走不到、也不存在。
+- 粒度是 per-decl（函数体）而非 per-file：共享 helper（StringTable 等）若被活路径引用
+  则正确存活；被用结构体的未调用方法照样死；签名中提及的类型定义零成本。
+  这正是非 LLVM codegen 后端在当前 fork 二进制里已经消失的同一机制。
+- 验证法（6 行落地时）：`nm stage3/bin/zig | grep -i "Elf.*[Ff]lush"` 消失即证；
+  或对比二进制体积。无需现在做，落地时顺手一验。
 - **P4 发射迁移收官（2026-09-08 晚，91/29/0/0×6 连）**：P3 新原语 `z_br`/`z_condbr`
   （14 文件，零行为）→ station-0 leaf R-exit→br → station-1 loop 站（yielded 判→
   condbr＋DONE 尾→br）→ station-2a leaf 残留 DONE → station-2b comp（D-inner→
