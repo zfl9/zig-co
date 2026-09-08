@@ -2410,6 +2410,86 @@ fn zEarlyRetOf(sema: *Sema, blk: Air.Inst.Index, z_tasks: []const Air.Inst.Index
     return .{ .blk = blk, .ret_payload = rp, .tasks = tasks };
 }
 
+/// P4-2 catch 容器识别（bnd-try-yield：try/catch 表达式展平容器——体＝普通
+/// fallible call＋is_non_err＋cond_br 双路汇聚（then 取 payload，else 写 err trace
+/// 后 catch 默认值），双臂 br 带值出容器；无挂起无 z_call。识别后容器原样发射
+/// （R0 区），容器结果（block 值）跨挂起帧化（4b/4d 登记复用，零新机制）。
+/// 他形→false，零变异。
+fn zCatchOf(sema: *Sema, blk: Air.Inst.Index) bool {
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    const pay = datas[@intFromEnum(blk)].ty_pl.payload;
+    const tmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+    const ex = tmp.extraData(Air.Block, pay);
+    if (ex.data.body_len < 3) return false;
+    const nbody: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[ex.end..][0..ex.data.body_len]);
+    // 体末项须 cond_br；体扫白名单＋恰一普通 call／is_non_err。
+    const cond = nbody[nbody.len - 1];
+    if (tags[@intFromEnum(cond)] != .cond_br) return false;
+    var n_call: usize = 0;
+    var n_err: usize = 0;
+    var fcall: Air.Inst.Index = undefined;
+    for (nbody) |nb| {
+        switch (tags[@intFromEnum(nb)]) {
+            .call, .call_always_tail, .call_never_tail, .call_never_inline => {
+                n_call += 1;
+                fcall = nb;
+            },
+            .is_non_err => n_err += 1,
+            .dbg_stmt, .dbg_empty_stmt, .cond_br, .save_err_return_trace_index => {},
+            else => return false,
+        }
+    }
+    if (n_call != 1 or n_err != 1) return false;
+    // is_non_err 直判 call；cond_br operand 直判 is_non_err。
+    const eno = datas[@intFromEnum(cond)].pl_op.operand.toIndex() orelse return false;
+    if (tags[@intFromEnum(eno)] != .is_non_err) return false;
+    if (datas[@intFromEnum(eno)].un_op.toIndex() != fcall) return false;
+    // 双臂读（then/else 体 index 表）。
+    const cx = tmp.extraData(Air.CondBr, datas[@intFromEnum(cond)].pl_op.payload);
+    const then_b: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx.end..][0..cx.data.then_body_len]);
+    const else_b: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx.end + cx.data.then_body_len..][0..cx.data.else_body_len]);
+    if (then_b.len == 0 or else_b.len == 0) return false;
+    // then 臂：至多 unwrap_errunion_payload＋尾 br（带值，目标=blk）。
+    const t_tail = then_b[then_b.len - 1];
+    if (tags[@intFromEnum(t_tail)] != .br) return false;
+    if (datas[@intFromEnum(t_tail)].br.block_inst != blk) return false;
+    if (datas[@intFromEnum(t_tail)].br.operand == .none) return false;
+    for (then_b[0 .. then_b.len - 1]) |ai| {
+        const t2 = tags[@intFromEnum(ai)];
+        if (t2 == .dbg_stmt or t2 == .dbg_empty_stmt) continue;
+        if (t2 == .unwrap_errunion_payload) {
+            if (datas[@intFromEnum(ai)].ty_op.operand.toIndex() != fcall) return false;
+            continue;
+        }
+        return false;
+    }
+    // else 臂：err 路径写链（unwrap_errunion_err／err trace 系）＋尾 br（带值，目标=blk）。
+    const e_tail = else_b[else_b.len - 1];
+    if (tags[@intFromEnum(e_tail)] != .br) return false;
+    if (datas[@intFromEnum(e_tail)].br.block_inst != blk) return false;
+    if (datas[@intFromEnum(e_tail)].br.operand == .none) return false;
+    var saw_erru = false;
+    for (else_b[0 .. else_b.len - 1]) |ai| {
+        const t2 = tags[@intFromEnum(ai)];
+        if (t2 == .dbg_stmt or t2 == .dbg_empty_stmt) continue;
+        if (t2 == .unwrap_errunion_err) {
+            if (datas[@intFromEnum(ai)].ty_op.operand.toIndex() != fcall) return false;
+            saw_erru = true;
+            continue;
+        }
+        if (t2 == .save_err_return_trace_index or t2 == .err_return_trace or
+            t2 == .struct_field_ptr_index_0 or t2 == .struct_field_ptr_index_1 or
+            t2 == .store or t2 == .store_safe or t2 == .bitcast)
+        {
+            continue;
+        }
+        return false;
+    }
+    if (!saw_erru) return false;
+    return true;
+}
+
 /// P4-2 段流发射：逐成员原样 append；遇早退容器占位（erets 命中）→ 溶解展开：
 /// 链头 z_task 派生（bitcast(task_arg)，task_arg 入口参数支配一切）＋谓词链原样
 /// （链内 z_task 引用已 remap）＋cond payload 重建 then=[res_store?(C)＋z_br(DONE)]
@@ -3830,6 +3910,16 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                         log.debug("comp {} early-ret dissolve blk={}", .{ func_index, @intFromEnum(inst) });
                         continue;
                     }
+                    // P4-2 catch 容器认领（bnd-try-yield：fallible call 双路汇聚，
+                    // 无挂起无站）。占位 pre_code（容器前站序保；R0 原样发射——块内
+                    // cond_br 双臂自成 LLVM BB）；容器结果跨挂起由 4b/4d 登记复用
+                    // （block 值如普通 pre 值：帧槽存取）。他形（handler 体／嵌套）
+                    // 下行拒，零变异。
+                    if (zCatchOf(sema, inst)) {
+                        if (sites.items.len == 0) try pre_code.append(gpa, inst) else try segs.items[segs.items.len - 1].append(gpa, inst);
+                        log.debug("comp {} catch container blk={}", .{ func_index, @intFromEnum(inst) });
+                        continue;
+                    }
                 }
                 // 分段纯指令＋分段局部 store（原子存之外）＋段内普通 call（P4-5 收编）。
                 // 4e 回退曾拒 `.call`（旧脊柱复跑模型：同一 def 首入路/R 路复杀，t7b
@@ -3909,6 +3999,9 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 break;
             };
             if (is_er) continue;
+            // P4-2：catch 容器（fallible 双路汇聚，识别同主扫描）不入 cond 收集
+            // （cond 在容器内随骨架原样发射；站后位也放行——catch 站后不设 early）。
+            if (zCatchOf(sema, inst)) continue;
             if (seen_top_site or early_exit != null) return false;
             early_exit = zEarlyExitOf(sema, inst, main_body, n_users) orelse return false;
             log.debug("comp {} early-exit gate hit", .{func_index});
