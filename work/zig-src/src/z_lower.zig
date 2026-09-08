@@ -90,7 +90,18 @@ pub fn lowerFnBody(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
     if (is_z_fn and rec.n_z_yield > 0 and rec.n_z_spawn == 0 and rec.n_z_call == 0 and
         rec.n_z_resume == 0 and rec.n_z_cancel == 0)
     {
-        if (try lowerLeaf(pt, func_index, sema)) rec.lowered_leaf = true;
+        // P2：快照＋断言＋回滚（非成功即恢复 lowering 前状态，marker 残留→TODO；
+        // 孤儿变异永不外泄——改写前置门原则的制度兜底）。
+        var snap = try ZSnap.capture(sema);
+        defer snap.release(sema);
+        const ok_leaf = try lowerLeaf(pt, func_index, sema);
+        if (ok_leaf and try zAssertLowered(sema)) {
+            rec.lowered_leaf = true;
+        } else {
+            if (ok_leaf) log.debug("zassert leaf rollback func={}", .{@intFromEnum(func_index)});
+            snap.restore(sema);
+            zDropFrameKeys(pt, func_index);
+        }
     }
 
     // L2d-minimal：纯转发 compositor（z_call 有、yield/spawn/resume/cancel 无）
@@ -98,7 +109,16 @@ pub fn lowerFnBody(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
     if (is_z_fn and rec.n_z_call > 0 and rec.n_z_yield == 0 and rec.n_z_spawn == 0 and
         rec.n_z_resume == 0 and rec.n_z_cancel == 0)
     {
-        if (try lowerCompositor(pt, func_index, sema)) rec.lowered_comp = true;
+        var snap_c = try ZSnap.capture(sema);
+        defer snap_c.release(sema);
+        const ok_comp = try lowerCompositor(pt, func_index, sema);
+        if (ok_comp and try zAssertLowered(sema)) {
+            rec.lowered_comp = true;
+        } else {
+            if (ok_comp) log.debug("zassert comp rollback func={}", .{@intFromEnum(func_index)});
+            snap_c.restore(sema);
+            zDropFrameKeys(pt, func_index);
+        }
     }
 
     // L2a/L2c：plain fn 内顶层 spawn/resume/cancel 展开（z_fn 内的 spawn 留 L2d；
@@ -4797,6 +4817,9 @@ const RefWalker = struct {
     const Ctx = union(enum) {
         find: Air.Inst.Index,
         replace: struct { old: Air.Inst.Index, new: Air.Inst.Ref },
+        // P2 自建断言：校验操作数引用完整性（defined-set 未命中即 dangling→ok=false；
+        // infallible：contains 纯读，诊断走 log）。
+        verify: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     };
     const Res = struct { ok: bool, found: bool };
 
@@ -4804,6 +4827,11 @@ const RefWalker = struct {
         const t = ref_ptr.*.toIndex() orelse return .{ .ok = true, .found = false };
         switch (ctx) {
             .find => |f| return .{ .ok = true, .found = t == f },
+            .verify => |set| {
+                if (set.contains(t)) return .{ .ok = true, .found = false };
+                log.debug("zassert: dangling operand ref %{}", .{@intFromEnum(t)});
+                return .{ .ok = false, .found = false };
+            },
             .replace => |r| {
                 if (t != r.old) return .{ .ok = true, .found = false };
                 ref_ptr.* = r.new;
@@ -4987,6 +5015,199 @@ const RefWalker = struct {
         }
     }
 };
+
+/// P2 自建断言配套：AIR 快照＋回滚（lowerLeaf/lowerCompositor 非成功即恢复 lowering 前
+/// 状态，marker 残留→codegen TODO 旧语义；孤儿变异永不外泄——改写前置门原则的制度兜底）。
+/// extra 全量拷贝（含隐藏槽回填等原位覆写位；main_block 槽在列，一并恢复）。
+const ZSnap = struct {
+    tags: []Air.Inst.Tag = &.{},
+    datas: []Air.Inst.Data = &.{},
+    extra: []u32 = &.{},
+
+    fn capture(sema: *Sema) Zcu.SemaError!ZSnap {
+        const gpa = sema.gpa;
+        return .{
+            .tags = try gpa.dupe(Air.Inst.Tag, sema.air_instructions.items(.tag)),
+            .datas = try gpa.dupe(Air.Inst.Data, sema.air_instructions.items(.data)),
+            .extra = try gpa.dupe(u32, sema.air_extra.items),
+        };
+    }
+    fn restore(s: *const ZSnap, sema: *Sema) void {
+        @memcpy(sema.air_instructions.items(.tag)[0..s.tags.len], s.tags);
+        @memcpy(sema.air_instructions.items(.data)[0..s.datas.len], s.datas);
+        sema.air_instructions.len = s.tags.len;
+        @memcpy(sema.air_extra.items[0..s.extra.len], s.extra);
+        sema.air_extra.shrinkRetainingCapacity(s.extra.len);
+    }
+    fn release(s: *ZSnap, sema: *Sema) void {
+        const gpa = sema.gpa;
+        gpa.free(s.tags);
+        gpa.free(s.datas);
+        gpa.free(s.extra);
+        s.* = .{};
+    }
+};
+
+/// P2 自建断言（成功路径专检）：①引用完整性（可达体一切操作数 ref 落常量/arg/体定义，
+/// 孤儿引用当场抓——bly/prev-seg 类）；②可达体零 marker 残留。支配/SSA 精查归 LLVM
+/// verifier。false＝回滚＋响亮拒（调用方执行）。switch 臂 v1 跳过（欠覆盖文档化）。
+fn zAssertLowered(sema: *Sema) Zcu.SemaError!bool {
+    const gpa = sema.gpa;
+    const tags = sema.air_instructions.items(.tag);
+    const xitems = sema.air_extra.items;
+    const main_idx = xitems[@intFromEnum(Air.ExtraIndex.main_block)];
+    if (main_idx + 1 >= xitems.len) return false;
+    const main_len: u32 = xitems[main_idx];
+    if (main_idx + 1 + main_len > xitems.len) return false;
+    const main_body: []const Air.Inst.Index = @ptrCast(xitems[main_idx + 1 ..][0..main_len]);
+    var bodies: std.ArrayListUnmanaged([]const Air.Inst.Index) = .empty;
+    defer bodies.deinit(gpa);
+    try bodies.append(gpa, main_body);
+    var bi: usize = 0;
+    while (bi < bodies.items.len) : (bi += 1) {
+        if (bodies.items.len > 1024) {
+            log.debug("zassert: body tree too big", .{});
+            return false;
+        }
+        for (bodies.items[bi]) |inst| {
+            if (@intFromEnum(inst) >= tags.len) {
+                log.debug("zassert: body lists unknown inst %{}", .{@intFromEnum(inst)});
+                return false;
+            }
+            const kids = zAssertKids(sema, inst) orelse return false;
+            if (kids.n >= 1) try bodies.append(gpa, kids.b[0]);
+            if (kids.n >= 2) try bodies.append(gpa, kids.b[1]);
+        }
+    }
+    var defined: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
+    defer defined.deinit(gpa);
+    for (bodies.items) |bd| { for (bd) |inst| try defined.put(gpa, inst, {}); }
+    // 发射序 DFS（顺序检查：flat 区 use-before-def 到不了 verifier，直接死 codegen；
+    // 合法 AIR 恒 def 先行，违例即孤儿/错序发射。结构引用（br/repeat）只查成员。
+    var seen: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
+    defer seen.deinit(gpa);
+    var walker = RefWalker{ .sema = sema };
+    if (!(try zAssertEmitOrder(sema, main_body, &defined, &seen, &walker, 0))) return false;
+    return true;
+}
+
+/// P2：嵌套体解码（纯读零变异；null＝越界/形状坏；switch 臂 v1 跳过欠覆盖文档化）。
+const ZKids = struct { n: usize, b: [2][]const Air.Inst.Index };
+fn zAssertKids(sema: *Sema, inst: Air.Inst.Index) ?ZKids {
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    const xitems = sema.air_extra.items;
+    const xl = xitems.len;
+    const ii = @intFromEnum(inst);
+    var r: ZKids = .{ .n = 0, .b = undefined };
+    switch (tags[ii]) {
+        .block, .loop => {
+            const pay = datas[ii].ty_pl.payload;
+            if (pay >= xl) return null;
+            const bl: u32 = xitems[pay];
+            if (pay + 1 + bl > xl) return null;
+            r.b[0] = @ptrCast(xitems[pay + 1 ..][0..bl]);
+            r.n = 1;
+        },
+        .dbg_inline_block => {
+            const pay = datas[ii].ty_pl.payload;
+            if (pay + 1 >= xl) return null;
+            const bl: u32 = xitems[pay + 1]; // {func, body_len}
+            if (pay + 2 + bl > xl) return null;
+            r.b[0] = @ptrCast(xitems[pay + 2 ..][0..bl]);
+            r.n = 1;
+        },
+        .cond_br => {
+            const pay = datas[ii].pl_op.payload;
+            const tmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+            const cex = tmp.extraData(Air.CondBr, pay);
+            if (cex.end + cex.data.then_body_len + cex.data.else_body_len > xl) return null;
+            r.b[0] = @ptrCast(xitems[cex.end..][0..cex.data.then_body_len]);
+            r.b[1] = @ptrCast(xitems[cex.end + cex.data.then_body_len ..][0..cex.data.else_body_len]);
+            r.n = 2;
+        },
+        .@"try", .try_cold => {
+            const pay = datas[ii].pl_op.payload;
+            if (pay >= xl) return null;
+            const bl: u32 = xitems[pay]; // Try{body_len}
+            if (pay + 1 + bl > xl) return null;
+            r.b[0] = @ptrCast(xitems[pay + 1 ..][0..bl]);
+            r.n = 1;
+        },
+        .try_ptr, .try_ptr_cold => {
+            const pay = datas[ii].pl_op.payload;
+            if (pay + 1 >= xl) return null;
+            const bl: u32 = xitems[pay + 1]; // TryPtr{ptr, body_len}
+            if (pay + 2 + bl > xl) return null;
+            r.b[0] = @ptrCast(xitems[pay + 2 ..][0..bl]);
+            r.n = 1;
+        },
+        else => {},
+    }
+    return r;
+}
+
+/// P2：真发射序 DFS（codegen 顺序直译，def 必须先行；合法 AIR 恒成立）。
+/// seen 单调不清零（终结/label 不清：引用已算出值即可发射不崩，真支配违例交 verifier）。
+/// 结构引用（br/repeat）只查全集成员（非值，无 null 风险）。
+fn zAssertEmitOrder(
+    sema: *Sema,
+    body: []const Air.Inst.Index,
+    full: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
+    seen: *std.AutoHashMapUnmanaged(Air.Inst.Index, void),
+    walker: *RefWalker,
+    depth: u32,
+) Zcu.SemaError!bool {
+    if (depth > 32) return false;
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    for (body) |inst| {
+        const ii = @intFromEnum(inst);
+        if (ii >= tags.len) return false;
+        const t = tags[ii];
+        switch (t) {
+            .z_yield, .z_task, .z_task_ty, .z_spawn, .z_resume, .z_cancel, .@"z_call" => {
+                log.debug("zassert: residual marker {s} %{}", .{ @tagName(t), ii });
+                return false;
+            },
+            else => {},
+        }
+        if (t == .br) {
+            const blk = datas[ii].br.block_inst;
+            if (!full.contains(blk)) {
+                log.debug("zassert: br to unknown block %{}", .{@intFromEnum(blk)});
+                return false;
+            }
+        } else if (t == .repeat) {
+            const lp = datas[ii].repeat.loop_inst;
+            if (!full.contains(lp)) {
+                log.debug("zassert: repeat of unknown loop %{}", .{@intFromEnum(lp)});
+                return false;
+            }
+        }
+        const rr = try walker.visit(inst, .{ .verify = seen });
+        if (!rr.ok) {
+            log.debug("zassert: dangling/out-of-order use at {s} %{}", .{ @tagName(t), ii });
+            return false;
+        }
+        try seen.put(sema.gpa, inst, {});
+        const kids = zAssertKids(sema, inst) orelse return false;
+        var k: usize = 0;
+        while (k < kids.n) : (k += 1) {
+            if (!(try zAssertEmitOrder(sema, kids.b[k], full, seen, walker, depth + 1))) return false;
+        }
+    }
+    return true;
+}
+
+/// P2 回滚卫生：drop 本函数 frame 登记（模板键同去；布局属被拒体，不可下游复用）。
+fn zDropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
+    const zcu = pt.zcu;
+    const ip = &zcu.intern_pool;
+    _ = zcu.frame_ty_of.swapRemove(func_index);
+    const on = ip.indexToKey(func_index).func.owner_nav;
+    _ = zcu.frame_ty_of.swapRemove(@enumFromInt(@intFromEnum(on)));
+}
 
 /// z-pass 2b-1：CFG survey——递归体树遍历（只观测不决策；发射零行为变化）。
 /// 跑在一切门与合成之前（REJECT 体亦覆盖），输入 Sema 原始体（survey 期零 append，

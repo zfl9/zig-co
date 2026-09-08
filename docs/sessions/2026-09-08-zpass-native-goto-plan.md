@@ -21,7 +21,7 @@
 （yielded/done 判、then/done/exit/cont/join/sink/pre/RSEL）全静态——
 今天它们都经过 select＋取址＋间接跳＋ids 表，全可直连。
 
-## 二、P2：自建结构断言（review §8.5-#2，Verify 替代品）
+## 二、P2：自建结构断言（review §8.5-#2，Verify 替代品）✅ 已落地证伪（2026-09-08 晚）
 
 分工：引用完整性归我们（线性一遍），SSA/支配归 LLVM verifier（天然覆盖）。
 - 时机：`lowerFnBody` 尾（plant＋drive/spawn splice 全完后），成功／失败路径都跑
@@ -29,7 +29,16 @@
 - 内容：①主 trivial 可达体（main＋block/loop 嵌套＋cond 双臂，复用定位器 DFS）
   内一切操作数 ref：常量／arg／体定义三者必居其一，否则 fail-loud（bly／prev-seg
   孤儿类当场抓）；②可达体内零 `z_yield/z_call/z_resume/z_spawn/z_task` 残留。
-- 非目标：不做支配精查（verifier 覆盖 use-before-def／跨块非法），不做死代码分析。
+- 非目标：不做支配精查（verifier 覆盖真支配违例），不做死代码分析。
+- 落地修正（关键）：初版“成员检查”漏过 prev-seg——flat 区 use-before-def 到不了
+  verifier，直接死 codegen（null 值）。补**顺序检查**：真发射序 DFS，def 必须先行
+  （合法 AIR 恒成立）；seen 单调不清零（引用已算出值即可发射不崩）＋结构引用
+  （br/repeat）只查成员。RefWalker 加 `verify` ctx（infallible，复用全 tag 覆盖）。
+- 配套**快照＋回滚**：ZSnap（tags/datas/extra 全拷）＋失败即 restore＋drop frame 登记
+  ——非成功（false 或断言挂）一律恢复 lowering 前状态，marker 残留→TODO。
+  改写前置门原则的制度兜底（孤儿变异永不外泄）。
+- 证伪记录：禁 tail 门→bly 孤儿被回滚转干净 TODO（原地崩）；禁 early 门→prev-seg
+  `dangling use at store %75` 点火回滚转 TODO。两门恢复后矩阵 91/29/0/0。
 
 ## 三、P3：新原语（零行为改动）
 

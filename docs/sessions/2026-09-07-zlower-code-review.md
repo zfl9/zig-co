@@ -345,3 +345,10 @@ call，ReleaseFast/Small 用裸 `.unreach`（z_lower.zig:5337，对标 Sema.anal
   真 liveness-only 的是**静态跳转全套动态派发**（select＋取址＋indirectbr＋ids）。
   P1 删 leaf param“used 才合成”整轮扫描（comp 侧本就无条件）；路线图锁
   `2026-09-08-zpass-native-goto-plan.md`（P2 自建断言→P3 z_br/z_condbr→P4 逐站→P5 删械）。
+- **P2 落地＋证伪（2026-09-08 晚，91/29/0/0）**：自建断言（引用完整性＋零 marker 残留）
+  ＋ZSnap 快照回滚（非成功即 restore＋drop frame 键，孤儿永不外泄）。落地中发现初版
+  设计洞：成员检查不够——flat 区 use-before-def 死在 codegen 到不了 verifier，
+  补真发射序 DFS 顺序检查（seen 单调不清零，真支配违例仍交 verifier）。
+  双证伪：禁门复活 bly／prev-seg 孤儿，均被点火回滚转干净 TODO（原先崩），门恢复。
+  附带教训：`ZIG_CO_ZFLAGS` 只经 run-probe.sh 透传，直接调 zig 须放 argv；
+  版本号不变会命中 zig-cache 旧件（取证一律 `--cache-dir` 新目录）。
