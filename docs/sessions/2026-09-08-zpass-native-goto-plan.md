@@ -92,3 +92,18 @@ exit/cont/done/join/sink→br）→ drive/spawn 门卫跳转 → loop（CONT/EXI
 静态目标的 `z_blockaddr` 物化、select 合成、ids 装配、appendCondBr mirror 契约中
 liveness 专属半（重评后）、`@ptrCast` 现取点顺带收敛。目标：plant1b1 显著瘦身，
 为 P4 关账后拆分（review §2-#3）铺路。
+
+## 六、linker C 落地记（2026-09-08 晚，review §12.4 收官）
+
+- 内容：dev.zig `llvm_only` 加 linker 开关（`.lld/.macho=>true`，其余 8 个
+  `*_linker=>false`，MachO 按 §12.6 保留）＋Config.zig `use_lld` 跟随后端
+  （`if (use_llvm) break :b true`，旧缺省 `break :b use_llvm` 的硬化版；
+  exotic 无 LLVM 目标仍走下游 graceful 路径）。总 +21/−0，无文件删除。
+- 取舍记录：初版无条件 `break :b true` 废弃——① Zig 报不可达代码；
+  ② m68k-elf 类目标（有 LLD 支持、无 LLVM 支持）会被误强制 LLD。
+  以 `use_llvm` 为条件即根治，且与 use_llvm 镜像注释同构。
+- 验证：矩阵 91/29/0/0 纹丝不动；nm 实证 `Elf/Coff/Wasm.flush/open` 全零、
+  `MachO.flush/Lld.flush` 存活；stage3 `81M→70M`（约 −11M）；
+  `-fno-lld` 显式传照样静默出二进制。Wasm 残留 65 text 符号全系泛型容器
+  dbHelper（挂存活 wasm 目标文件格式类型，非链接逻辑；§12.7 per-decl 粒度
+  预期内，不追）。
