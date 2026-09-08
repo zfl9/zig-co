@@ -268,8 +268,9 @@ const ZUseKey = struct { user: Air.Inst.Index, def: Air.Inst.Index };
 /// task_ty＝真 Task 型（z_fn_task_types 登记；隐藏参擦除为 *anyopaque 不可用，见 cancelPtr 同款）。
 const ZYieldMat = struct { def: Air.Inst.Index, task: Air.Inst.Ref, task_ty: Type };
 /// 循环挂起核心：loop 体内单挂起点的定位快照（P4-1 门唯一真相源，纯读零变异产出）。
-/// 祖先链：wrap（顶层 block）→ loop 体 → cond 分流 → 挂起臂内 marker。
-/// 装配只动挂起臂体，循环骨架（block/loop/repeat）原样保留。
+/// 祖先链：wrap（顶层 block）→ loop 体 → cond 分流 → 挂起臂内 marker（臂形）；
+/// 或 wrap → loop 体直系 marker（体形，whiletrue：前导早退块＋z_call＋尾码＋repeat）。
+/// 装配只动挂起臂体／loop 体，循环骨架（block/loop/repeat）原样保留。
 /// var 帧槽：循环携带 var（顶层 alloc，经 leaf `plant var 帧化`同构登记）随本快照
 /// 同步携带（alloc_defs owned 拷入，门后 frame 布局消费，见 lowerCompLoop 步骤一）。
 /// 臂快照：挂起臂体 owned 拷入（arm_owned；装配复用免二次定位，leaf znest 同构）。
@@ -279,7 +280,8 @@ const ZLoopSite = struct {
     wrap: Air.Inst.Index,
     loop_body: Air.Inst.Index,
     cond: Air.Inst.Index,
-    then_arm: bool, // 挂起点所在臂（false＝else 臂，P4-1 两臂皆接）
+    then_arm: bool, // 挂起点所在臂（false＝else 臂，P4-1 两臂皆接；体形恒 true）
+    body_line: bool, // true＝loop 体直挂形（whiletrue；挂起体即 loop 体，cond 系前导早退块）
     arm_len: usize, // 挂起臂原长（splice 位置会计校验）
     pos: usize, // 挂起臂内 marker 位置（双置放切分点）
     marker: Air.Inst.Index, // z_call 标记
@@ -297,13 +299,23 @@ const ZLoopSite = struct {
 };
 /// 循环挂起点定位（P4-1 门唯一真相源，纯读零变异产出；失败→null）。
 /// 识别形：顶层＝透传（arg/dbg/alloc/store_safe）＋单循环容器＋尾 ret；
-/// 容器＝单 block 包单 loop；loop 体＝单 block（cond 计算块）；
-/// cond＝单 cond_br（循环条件）；挂起臂＝then/else 任一臂内单 z_call。
+/// 容器＝单 block 包单 loop；loop 体＝单 block（cond 计算块）＋尾 repeat；
+/// 臂形：体块尾必为 cond_br（循环条件），挂起臂＝then/else 任一臂内单 z_call；
+/// 体形（whiletrue）：体＝[前导早退块（内单 cond，两臂 br，一臂出 wrap），单 z_call，尾码，repeat]。
 /// 装配只动挂起臂体，循环骨架（block/loop/repeat）原样保留。
-fn zLoopSiteOf(
+/// 循环容器帧（两形共享：臂形／体直挂；纯读零变异）。
+/// 顶层＝透传＋单 block 包单 loop＋尾 ret；loop 体尾必 repeat。
+/// 臂形 loop 体＝[单 block, repeat]；体形 loop 体＝[前导块, z_call, 尾码, repeat] 直铺。
+const ZLoopFrame = struct {
+    wrap: Air.Inst.Index,
+    loop_inst: Air.Inst.Index,
+    lbody: []const Air.Inst.Index, // loop 载荷体（借用，禁跨 append）
+};
+/// 容器识别（两形共享前段；失败→null）。
+fn zLoopFrameOf(
     sema: *Sema,
     main_body: []const Air.Inst.Index,
-) ?ZLoopSite {
+) ?ZLoopFrame {
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     const tmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
@@ -336,13 +348,31 @@ fn zLoopSiteOf(
     const wbody: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[wbx.end..][0..wbx.data.body_len]);
     const loop_inst = wbody[0];
     if (tags[@intFromEnum(loop_inst)] != .loop) return null;
-    // loop 体＝单 block（cond 计算块）＋尾 repeat。
+    // loop 体尾必 repeat（两形共有；臂形另要求 [单 block, repeat]，见臂分支）。
     const lbx = tmp.extraData(Air.Block, datas[@intFromEnum(loop_inst)].ty_pl.payload);
-    if (lbx.data.body_len != 2) return null;
+    if (lbx.data.body_len == 0) return null;
     const lbody: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[lbx.end..][0..lbx.data.body_len]);
+    if (tags[@intFromEnum(lbody[lbody.len - 1])] != .repeat) return null;
+    return .{
+        .wrap = wrap_block,
+        .loop_inst = loop_inst,
+        .lbody = lbody,
+    };
+}
+fn zLoopSiteOf(
+    sema: *Sema,
+    main_body: []const Air.Inst.Index,
+) ?ZLoopSite {
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    const tmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+    const fr = zLoopFrameOf(sema, main_body) orelse return null;
+    const wrap_block = fr.wrap;
+    const lbody = fr.lbody;
+    // 臂形：loop 体＝[单 block（cond 计算块）, repeat]；体块尾必为 cond_br
+    // （Sema cond 求值＋分流；前置 dbg/load/cmp 皆容，零枚举）。他形→体直挂分支试认领。
+    if (lbody.len != 2 or tags[@intFromEnum(lbody[0])] != .block) return zLoopBodySiteOf(sema, fr);
     const body_block = lbody[0];
-    if (tags[@intFromEnum(body_block)] != .block) return null;
-    if (tags[@intFromEnum(lbody[1])] != .repeat) return null;
     const bbx = tmp.extraData(Air.Block, datas[@intFromEnum(body_block)].ty_pl.payload);
     if (bbx.data.body_len == 0) return null;
     const bbody: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[bbx.end..][0..bbx.data.body_len]);
@@ -412,6 +442,103 @@ fn zLoopSiteOf(
         .alloc_tys = alloc_tys,
         .arm_owned = arm_owned,
         .arm_hints = cx.data.branch_hints,
+        .body_line = false,
+    };
+}
+/// 体直挂形定位（whiletrue；P4-1 第三刀；纯读零变异，失败→null）。
+/// 体＝loop 载荷直铺：[前导早退块（marker 前恰一 block，内单 cond，两臂单 br，
+/// 一臂出 wrap＝break，另一臂自块＝继续），单 z_call，尾码（load/store/add/纯/dbg），repeat]。
+/// 前导 cond 每轮重算天然支配，无需值门；break 出 wrap 落 wrap 后＝DONE 路，零改写。
+/// 无前导纯 while(true)（EXIT 闲置“永 yield”语义）他轮，容后再议。
+fn zLoopBodySiteOf(sema: *Sema, fr: ZLoopFrame) ?ZLoopSite {
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    const tmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+    const lbody = fr.lbody;
+    // 体直系单 z_call（两形互斥：臂形 loop 体首项 block，无直系 z_call 可误认）。
+    var pos: ?usize = null;
+    for (lbody, 0..) |ai, k| {
+        if (tags[@intFromEnum(ai)] == .@"z_call") {
+            if (pos != null) return null;
+            pos = k;
+        }
+    }
+    const at = pos orelse return null;
+    // marker 前：除 dbg 外恰一前导块。
+    var pre: ?Air.Inst.Index = null;
+    for (lbody[0..at]) |ai| {
+        const t = tags[@intFromEnum(ai)];
+        if (t == .dbg_stmt or t == .dbg_empty_stmt) continue;
+        if (t != .block or pre != null) return null;
+        pre = ai;
+    }
+    const pre_block = pre orelse return null;
+    // 前导块＝单 cond 早退：块体末 cond_br，两臂各单 br，一臂出 wrap，一臂自块。
+    const pbx = tmp.extraData(Air.Block, datas[@intFromEnum(pre_block)].ty_pl.payload);
+    if (pbx.data.body_len == 0) return null;
+    const pbody: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[pbx.end..][0..pbx.data.body_len]);
+    const pcond = pbody[pbody.len - 1];
+    if (tags[@intFromEnum(pcond)] != .cond_br) return null;
+    const pcx = tmp.extraData(Air.CondBr, datas[@intFromEnum(pcond)].pl_op.payload);
+    if (pcx.data.then_body_len != 1 or pcx.data.else_body_len != 1) return null;
+    const pthen: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[pcx.end..][0..1]);
+    const pelse: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[pcx.end + 1 ..][0..1]);
+    if (tags[@intFromEnum(pthen[0])] != .br or tags[@intFromEnum(pelse[0])] != .br) return null;
+    const bt0 = datas[@intFromEnum(pthen[0])].br.block_inst;
+    const bt1 = datas[@intFromEnum(pelse[0])].br.block_inst;
+    const breaks_out = (bt0 == fr.wrap and bt1 == pre_block) or (bt1 == fr.wrap and bt0 == pre_block);
+    if (!breaks_out) return null;
+    // marker 后（repeat 前）：尾码 discipline（k+=1 类；call/block/br→他轮）。
+    for (lbody[at + 1 .. lbody.len - 1]) |ai| {
+        const t = tags[@intFromEnum(ai)];
+        if (t == .dbg_stmt or t == .dbg_empty_stmt) continue;
+        if (t == .load or t == .store or t == .store_safe) continue;
+        if (compPureData(t)) continue;
+        return null;
+    }
+    const marker = lbody[at];
+    const mp = datas[@intFromEnum(marker)].ty_pl.payload;
+    const inner: Air.Inst.Index = @enumFromInt(sema.air_extra.items[mp + 1]);
+    if (tags[@intFromEnum(inner)] != .call) return null;
+    // 体快照 owned 拷入（装配复用，禁二次定位；F12）。
+    var arm_owned: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    errdefer arm_owned.deinit(sema.gpa);
+    arm_owned.appendSlice(sema.gpa, lbody) catch return null;
+    // var 帧槽登记（臂形尾同构复制；rule-of-three 内，P4-1 关账后收敛）。
+    var alloc_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    errdefer alloc_defs.deinit(sema.gpa);
+    var alloc_tys: std.ArrayListUnmanaged(Type) = .empty;
+    errdefer alloc_tys.deinit(sema.gpa);
+    const a_flat: u32 = @intCast(sema.air_instructions.len);
+    var a_i: u32 = 0;
+    while (a_i < a_flat) : (a_i += 1) {
+        const a_inst: Air.Inst.Index = @enumFromInt(a_i);
+        if (tags[@intFromEnum(a_inst)] != .alloc) continue;
+        const a_ty: Type = datas[@intFromEnum(a_inst)].ty.childType(sema.pt.zcu);
+        if (a_ty.toIntern() == .void_type) return null;
+        alloc_defs.append(sema.gpa, a_inst) catch return null;
+        alloc_tys.append(sema.gpa, a_ty) catch return null;
+    }
+    return .{
+        .wrap = fr.wrap,
+        .loop_body = fr.loop_inst, // 体形：回写目标即 loop 载荷（loop 体直铺无体块）
+        .cond = pcond, // 前导早退 cond（备查；装配不动）
+        .then_arm = true,
+        .arm_len = lbody.len,
+        .pos = at,
+        .marker = marker,
+        .inner = inner,
+        .callee_ref = undefined,
+        .callee_fi = undefined,
+        .args = .empty,
+        .ptypes = .empty,
+        .child_ty = undefined,
+        .child_r_ty = datas[@intFromEnum(marker)].ty_pl.ty.toType(),
+        .alloc_defs = alloc_defs,
+        .alloc_tys = alloc_tys,
+        .arm_owned = arm_owned,
+        .arm_hints = pcx.data.branch_hints,
+        .body_line = true,
     };
 }
 /// ZYieldMat 装配（yield 带值＋task 型已知才有效；任一不满足→null，R-head 无动作；
