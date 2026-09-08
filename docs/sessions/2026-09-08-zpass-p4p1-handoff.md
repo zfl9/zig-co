@@ -92,3 +92,17 @@ id 编号：`z_ns = sites+arms+1`（loop 占 1，已有 3088 行）；`R1=1, EXI
 - `arm_hints` 已快照，回写须保留（`writeBodyAt` 同款，否则 hints 丢）。
 - 循环形 `sites` 恒空：`segs/spill/zspill` 全空转；`max_child_ty` 取 `loop_site.child_ty`（2838 行已有三选一）；`is_flat_line` 为假（`sites==0`），循环分支须在 flat 前（已有 3602 行）。
 - 通宵纪律延续：架构／方案选择记 `.md` 跳过（除非依赖）；其余直接执行；禁魔术值；根治禁补丁；port friendly。
+
+## 10. 第一刀落盘实录（2026-09-08 公司场，`comp-loop-nospill-min` 转绿，90/30/0/0）
+
+- 装配 `lowerCompLoop` 写实（恒 false 骨架删除）：新臂＝[臂头原码, setup（子 pc=0＋args 存子帧）, R1 标＋重派生＋`compChildCall`＋cmp＋主帧存 pc＋select(EXIT,CONT)+jump, CONT 标＋臂尾原码]；cond 载荷重建（旧 then 孤儿，hints 保留）；wrap 原样附后；尾跳 DONE＋双尾；`setMainBody`＋`frame_ty_of` 双 key 登记。编号 R1=1/EXIT=2/DONE=3/CONT=4（N+3 进 ids 表）。
+- R 实参直用（门保 prologue 支配，flat 4a load-back 恒 no-op 故省）；setup 每轮重跑＝新子调用（旧子已 done，同一槽复用安全，手推闭环见会话记录）。
+- 装配联调根治 5 则（皆门侧漏接，零回归）：
+  1. 预定位命中后 wrap 分流被 `loop_site==null` 守卫跳过→落 early-exit-or-false：分流改预定位命中即 `continue`。
+  2. 顶层 alloc 扫描拒：alloc 进 pre_code（死 replay；`dbg_var_ptr` pass2 附着不断）。
+  3. dbg pass2 上条的另一面（先修 2 才暴露）：分段支配门把 var-alloc 源当跨段拒→帧化源豁免（改写全量替换＋fail-fast 兜底）。
+  4. `max_child_ty` else 分支空 `arm_sites[1..]` 切片 panic→loop 路（双空）跳过 union 循环。
+  5. 装配内缓存 `tags/datas/tmp_air` 切片跨 append 悬空（extraData crash）→F12 现取重写（`_ =` 误伤下函数注释一行已恢复）。
+- arm 内 select＋indirectbr 首跑即过（leaf 脊柱同构，`.noret` mid-body 有先例；无新定律）。
+- TEMP（`z-tmploop1` 系 8 处＋`gate-dump` 无残留）破案即删，已清零（`grep -c z-tmp == 0`）。
+- 下刀：call-min（非 void R 尾收敛＋spill；门 `r_ty void-only`／支配门豁免外的值流）→whiletrue（else 臂挂起；门 `then_arm`）。
