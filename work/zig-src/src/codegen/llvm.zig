@@ -5158,6 +5158,18 @@ pub const FuncGen = struct {
                     if (i + 1 < body.len) continue;
                     return;
                 },
+                // z-pass P3：静态跳转终结器（后跟同 body z_label 时 continue，
+                // indirectbr/ret 同款判据）。
+                .z_br             => {
+                    try self.airZBr(inst);
+                    if (i + 1 < body.len) continue;
+                    return;
+                },
+                .z_condbr         => {
+                    try self.airZCondBr(inst);
+                    if (i + 1 < body.len) continue;
+                    return;
+                },
                 .ret             => {
                     try self.airRet(inst, false);
                     if (i + 1 < body.len) continue;
@@ -6137,6 +6149,29 @@ pub const FuncGen = struct {
         // indirectbr 边记账（同 airBr：incoming 与 Builder 内 branches 配对，finish 断言）。
         for (targets.items) |t| t.ptr(&self.wip).incoming += 1;
         _ = try self.wip.indirectbr(ptr, targets.items);
+    }
+
+    /// z-pass P3：`z_br(id)` lowering = 静态直接跳转（`br label[id]`；entry 派发外
+    /// 一切静态目标走此条，动态 pc 派发才走 indirectbr。边记账同 indirectbr。
+    fn airZBr(self: *FuncGen, inst: Air.Inst.Index) !void {
+        const ty_pl = self.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;
+        const extra = self.air.extraData(Air.ZBr, ty_pl.payload).data;
+        const bb = try self.zGetLabelBlock(extra.id);
+        bb.ptr(&self.wip).incoming += 1;
+        _ = try self.wip.br(bb);
+    }
+
+    /// z-pass P3：`z_condbr(cond, t, f)` lowering = 静态条件跳转
+    /// （`brCond(cond, label[t], label[f])`；权重 none， hints 无处可存）。
+    fn airZCondBr(self: *FuncGen, inst: Air.Inst.Index) !void {
+        const pl_op = self.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;
+        const extra = self.air.extraData(Air.ZCondBr, pl_op.payload).data;
+        const cond = try self.resolveInst(pl_op.operand);
+        const t_bb = try self.zGetLabelBlock(extra.t_id);
+        const f_bb = try self.zGetLabelBlock(extra.f_id);
+        t_bb.ptr(&self.wip).incoming += 1;
+        f_bb.ptr(&self.wip).incoming += 1;
+        _ = try self.wip.brCond(cond, t_bb, f_bb, .none);
     }
 
     fn airRepeat(self: *FuncGen, inst: Air.Inst.Index) !void {

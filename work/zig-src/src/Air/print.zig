@@ -314,6 +314,10 @@ const Writer = struct {
 
             .z_indirectbr => try w.writeZIndirectBr(s, inst),
 
+            .z_br => try w.writeZBr(s, inst),
+
+            .z_condbr => try w.writeZCondBr(s, inst),
+
             .dbg_var_ptr,
             .dbg_var_val,
             .dbg_arg_inline,
@@ -803,6 +807,20 @@ const Writer = struct {
             try s.print("{d}", .{id});
         }
         try s.writeAll("]");
+    }
+
+    // z-pass P3：z_br 打目标 id；z_condbr 打 cond＋双目标。
+    fn writeZBr(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {
+        const ty_pl = w.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;
+        const extra = w.air.extraData(Air.ZBr, ty_pl.payload).data;
+        try s.print("id={d}", .{extra.id});
+    }
+
+    fn writeZCondBr(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {
+        const pl_op = w.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;
+        const extra = w.air.extraData(Air.ZCondBr, pl_op.payload).data;
+        try w.writeOperand(s, inst, 0, pl_op.operand);
+        try s.print(", t={d}, f={d}", .{ extra.t_id, extra.f_id });
     }
 
     fn writeZCallMarker(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {

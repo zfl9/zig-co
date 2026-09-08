@@ -955,6 +955,17 @@ pub const Inst = struct {
         /// operand = pc 值；payload 为合法目标 id 表（LLVM indirectbr 必备）。
         /// Uses the `pl_op` field with the `ZIndirectBr` payload。结果类型 = noreturn。
         z_indirectbr,
+        /// `z_br(id)`：静态直接跳转终结器（z_lower 合成，Sema 不发射）。
+        /// 语义 = master `br` 去 block 版：`br label[id]`（目标恒同函数标定，
+        /// BB 经 zGetLabelBlock 懒建）。entry 派发外一切静态目标走此条，
+        /// 动态 pc 派发才走 indirectbr。
+        /// Uses the `ty_pl` field with the `ZBr` payload。结果类型 = noreturn。
+        z_br,
+        /// `z_condbr(cond, t_id, f_id)`：静态条件跳转终结器（z_lower 合成）。
+        /// 语义 = master `cond_br` 去 body 版：`brCond(cond, label[t], label[f])`。
+        /// Uses the `pl_op` field（operand = cond）with the `ZCondBr` payload。
+        /// 结果类型 = noreturn。
+        z_condbr,
 
         pub fn fromCmpOp(op: std.math.CompareOperator, optimized: bool) Tag {
             switch (op) {
@@ -1331,6 +1342,13 @@ pub const ZBlockAddr = ZLabel;
 /// 0. id: u32 // for each `ids_len`（合法跳转目标表）。
 pub const ZIndirectBr = struct {
     ids_len: u32,
+};
+/// z-pass `z_br` 载荷（`ZLabel` 别名：同为 label id，单结构少一次 port 对齐）。
+pub const ZBr = ZLabel;
+/// z-pass `z_condbr` 载荷（存 extra，经 `pl_op.payload` 传递；operand = cond）。
+pub const ZCondBr = struct {
+    t_id: u32,
+    f_id: u32,
 };
 /// This data is stored inside extra, with two sets of trailing `Inst.Ref`:
 /// * 0. the then body, according to `then_body_len`.
@@ -1733,6 +1751,9 @@ pub fn typeOfIndex(air: *const Air, inst: Air.Inst.Index, ip: *const InternPool)
         .loop_switch_br,
         .switch_dispatch,
         .z_indirectbr,
+        // z-pass P3：静态跳转终结器（noreturn；master br/cond_br 同款）。
+        .z_br,
+        .z_condbr,
         .ret,
         .ret_safe,
         .ret_load,
@@ -1900,6 +1921,9 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
         .loop_switch_br,
         .switch_dispatch,
         .z_indirectbr,
+        // z-pass P3：静态跳转恒 lowering（BB 终结副作用；z_indirectbr 同组）。
+        .z_br,
+        .z_condbr,
         // z-pass：z_label 恒 lowering（BB 分界副作用；master mustLower 同款列 label）。
         .z_label,
         .@"try",

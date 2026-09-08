@@ -4943,6 +4943,8 @@ const RefWalker = struct {
             .arg, .dbg_stmt, .repeat, .inferred_alloc, .inferred_alloc_comptime,
             .runtime_nav_ptr,
             .z_label,
+            // z-pass P3：z_br 载荷纯 id（ZLabel 别名），无值引用。
+            .z_br,
             => return .{ .ok = true, .found = false },
             // br：只换 operand（block_inst 系 index）。switch_dispatch 另走 SKIP。
             .br => return w.slot(&datas[@intFromEnum(idx)].br.operand, ctx),
@@ -4950,6 +4952,8 @@ const RefWalker = struct {
             .cond_br, .@"try", .try_cold, .try_ptr, .try_ptr_cold,
             .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline, .wasm_memory_grow,
             .z_indirectbr,
+            // z-pass P3：z_condbr 载荷纯 id 对（ZCondBr），只 operand 真引用。
+            .z_condbr,
             => return w.slot(&datas[@intFromEnum(idx)].pl_op.operand, ctx),
             // pl_op＋switch extra：只换 operand（被测值真引用）；extra 全跳过——
             // hints 系 u32 包、items/ranges 系 comptime 常量（toIndex 恒 null，换无妨但无谓）、

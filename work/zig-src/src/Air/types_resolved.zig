@@ -188,6 +188,11 @@ fn checkBody(air: Air, body: []const Air.Inst.Index, zcu: *Zcu) bool {
             .z_indirectbr => {
                 if (!checkRef(data.pl_op.operand, zcu)) return false;
             },
+            // z-pass P3：z_br 无可检查（id 立即数）；z_condbr 验 cond 操作数。
+            .z_br => {},
+            .z_condbr => {
+                if (!checkRef(data.pl_op.operand, zcu)) return false;
+            },
 
             // z-pass：z_task_ty 从不落盘（Sema 直接返回类型值），无可检查。
             .z_task_ty => {},
