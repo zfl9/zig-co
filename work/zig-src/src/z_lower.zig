@@ -2600,9 +2600,21 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 // 1b-5a：顶层直系 cond_br 容器（单 cond＋双臂终结＋臂内单 z_call，他形→1b-5b/c）
                 // 交臂收集器处理；此处跳过（门后 survey 交验，零变异）。
                 // P4-1 循环容器已上行认领（成功即 continue），至此的 block 皆他形。
-                // P4-1：循环形顶层 alloc 进 pre_code（var 帧化改写后死 replay；dbg_var_ptr 附着不断，pass2 门）。
-                // 旧路 loop_site 恒 null（预定位失败），alloc 仍下行拒，零触动。
-                if (loop_site != null and tg == .alloc) {
+                // P4-1：循环形顶层 alloc/store 进 pre_code（var 帧化改写后死 replay；
+                // store 恒 var-alloc 源（前导门已保），改写 walker 全换新 operand 无孤儿；
+                // dbg_var_ptr 附着不断，pass2 门）。
+                // 旧路 loop_site 恒 null（预定位失败），alloc/store 仍下行拒，零触动。
+                if (loop_site != null and (tg == .alloc or tg == .store or tg == .store_safe)) {
+                    if (tg != .alloc) {
+                        const sbin = datas[@intFromEnum(inst)].bin_op;
+                        const dest = sbin.lhs.toIndex() orelse return false;
+                        var dest_is_valloc = false;
+                        if (loop_site) |*vls| for (vls.alloc_defs.items) |ad| if (ad == dest) {
+                            dest_is_valloc = true;
+                            break;
+                        };
+                        if (!dest_is_valloc) return false;
+                    }
                     try pre_code.append(gpa, inst);
                     continue;
                 }
