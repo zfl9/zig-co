@@ -1485,9 +1485,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 } } });
                 try zrnew.append(gpa, zrstore);
             }
-            const zrdone_addr = try lw.appendZBlockAddr(z_done_id, usize_ref);
-            try zrnew.append(gpa, zrdone_addr);
-            const zrdone_jump = try lw.appendZIndirectBr(zrdone_addr.toRef(), ids.items);
+            // P4-station-2a：R-done 收敛静态直跳 DONE（blockaddr＋indirectbr 退役）。
+            const zrdone_jump = try lw.appendZBr(z_done_id);
             try zrnew.append(gpa, zrdone_jump);
         }
         if (zrcond) {
@@ -1630,10 +1629,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                     } } });
                     try z_main.append(gpa, res_store);
                 }
-                // done 取址＋indirectbr 在此落主 body（定义点先于使用点；ldone 标定见尾）。
-                const z_done_addr = try lw.appendZBlockAddr(z_done_id, usize_ref);
-                try z_main.append(gpa, z_done_addr);
-                const z_done_jump = try lw.appendZIndirectBr(z_done_addr.toRef(), ids.items);
+                // P4-station-2a：done 静态直跳（定义点先于使用点；ldone 标定见尾）。
+                const z_done_jump = try lw.appendZBr(z_done_id);
                 try z_main.append(gpa, z_done_jump);
             },
             else => {
