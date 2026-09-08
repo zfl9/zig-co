@@ -2298,6 +2298,23 @@ fn lowerCompLoop(
     return true;
 }
 
+/// P4-1 体形快道（whiletrue；门段短路直承；主路零触动，独立实现，占位恒 false）。
+fn lowerCompLoopBodyFast(
+    pt: Zcu.PerThread,
+    sema: *Sema,
+    func_index: InternPool.Index,
+    r_ty: Type,
+    n_users: u32,
+    ls: *ZLoopSite,
+) Zcu.SemaError!bool {
+    _ = pt;
+    _ = sema;
+    _ = func_index;
+    _ = r_ty;
+    _ = n_users;
+    _ = ls;
+    return false;
+}
 /// plant-comp 1b-1/2a/3：直线多 z_call（void 子）重驱发射（旧机发射形替换）。
 /// 1b-1：void R 单站点；1b-2a：＋非 void R（result 尾 store）＋站点前后纯数据段；
 /// 1b-4e（回退记录）：段内普通 `.call` 曾走旧机 clone 路径（P3-3 删旧机，现他形→false 响亮拒）——plant 脊柱在重驱 R 路径上
@@ -2922,42 +2939,69 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     log.debug("comp {} 5a-ret: ok sites={} arms={}", .{ func_index, sites.items.len, arm_sites.items.len });
     // P4-1 循环快道（loop_site 命中即承接装配；下行直线／臂形门全系该形假设，
     // 循环形落入即变异（var-alloc 改写／dbg 附着）后装配门拒→残留泄漏，故此处短路）。
-    // 循环分支＝门段定位＋解码（上，已验）＋改写（params 取帧／var 帧化，下）＋装配
-    // （lowerCompLoop，主路附着＋回写，见装配区）。门段与装配复用同一快照，禁二次定位。
-    // 循环门复核（改写前置：params 取帧/var 改写为全局不可逆变异，其后一切他形
-    // 必须在此前拒；否则残留引用孤儿 vfp→codegen 崩。第二刀门即此，零变异。）
-    // 体形（body_line）前导门：顶层透传除 alloc／var-ptr 外只容行号，他物→响亮拒。
-    if (loop_site) |*pre_ls| {
-        // 体形前导门：顶层透传除 alloc／var-ptr 外只容行号，他物→响亮拒
-        // （var-ptr operand 须 alloc 源，改写 walker 全换无孤儿）。
-        if (pre_ls.body_line) {
-            for (main_body) |mb| {
-                const mtg = tags[@intFromEnum(mb)];
-                if (mtg == .block or mtg == .ret or mtg == .ret_safe) continue;
-                if (mtg == .arg or mtg == .save_err_return_trace_index) continue;
-                if (mtg == .dbg_stmt or mtg == .dbg_empty_stmt) continue;
-                if (mtg == .alloc) continue;
-                if (mtg == .dbg_var_ptr or mtg == .dbg_var_val or mtg == .dbg_arg_inline) {
-                    const dop = datas[@intFromEnum(mb)].pl_op.operand;
-                    const doi = dop.toIndexAllowNone() orelse return false;
-                    if (tags[@intFromEnum(doi)] != .alloc) return false;
-                    continue;
+    // 循环下行（params 取帧／spill／dbg pass2／实参源门…）全系直线／臂形假设——
+    // 对循环形（sites/arm 恒空相对）恒拒或恒空转：spill 登记（段值扫描）恒空、
+    // 实参源门（sites 遍历）恒空。唯 dbg pass2（段附着查找）恒落空→false 误杀，
+    // 故循环形须先行短路（改写＋装配直承，见改写区 params 取帧／var 帧化＋装配区
+    // lowerCompLoop；复用同一快照，禁二次定位）。
+    // 体形（body_line）前导短路判据：顶层透传除 alloc／store（var-alloc 源）／
+    // var-ptr（alloc 源）／行号／尾 load 外只容 wrap＋ret，他物→下行旧路（零变异）。
+    // 臂形恒下行旧路（旧路 loop_site 恒 null 零触动，改写区 var 帧化恒生效）。
+    if (loop_site) |*pre_ls| if (pre_ls.body_line) {
+        var body_pre_ok = true;
+        for (main_body) |mb| {
+            const mtg = tags[@intFromEnum(mb)];
+            if (mtg == .block or mtg == .ret or mtg == .ret_safe) continue;
+            if (mtg == .arg or mtg == .save_err_return_trace_index) continue;
+            if (mtg == .dbg_stmt or mtg == .dbg_empty_stmt) continue;
+            if (mtg == .alloc) continue;
+            if (mtg == .store or mtg == .store_safe) {
+                const sbin = datas[@intFromEnum(mb)].bin_op;
+                const dest = sbin.lhs.toIndex() orelse {
+                    body_pre_ok = false;
+                    break;
+                };
+                var dest_is_valloc = false;
+                for (pre_ls.alloc_defs.items) |ad| if (ad == dest) {
+                    dest_is_valloc = true;
+                    break;
+                };
+                if (!dest_is_valloc) {
+                    body_pre_ok = false;
+                    break;
                 }
-                if (mtg == .load) continue; // 第二刀尾 load（return i；下游尾收敛认领）
-                return false;
+                continue;
             }
-        }
-        // 非 void R 尾收敛门（两形共享；第二刀）：load 形须单 var＋类型 match。
-        if (r_ty.toIntern() != .void_type) {
-            const zop = sema.air_instructions.items(.data)[@intFromEnum(zret)].un_op;
-            if (zop.toIndexAllowNone()) |zoi| {
-                if (pre_ls.alloc_defs.items.len != 1) return false;
-                if (sema.air_instructions.items(.tag)[@intFromEnum(zoi)] != .load) return false;
-                const ldty = sema.air_instructions.items(.data)[@intFromEnum(zoi)].ty_op.ty.toType();
-                if (ldty.toIntern() != r_ty.toIntern()) return false;
+            if (mtg == .dbg_var_ptr or mtg == .dbg_var_val or mtg == .dbg_arg_inline) {
+                const dop = datas[@intFromEnum(mb)].pl_op.operand;
+                const doi = dop.toIndexAllowNone() orelse {
+                    body_pre_ok = false;
+                    break;
+                };
+                if (tags[@intFromEnum(doi)] != .alloc) {
+                    body_pre_ok = false;
+                    break;
+                }
+                continue;
             }
+            if (mtg == .load) continue; // 第二刀尾 load（return i；下游尾收敛认领）
+            body_pre_ok = false;
+            break;
         }
-    }
+        if (body_pre_ok) {
+            // 非 void R 尾收敛复核（第二刀门上移，零变异；装配内同判防御复核）。
+            if (r_ty.toIntern() != .void_type) {
+                const zop = sema.air_instructions.items(.data)[@intFromEnum(zret)].un_op;
+                if (zop.toIndexAllowNone()) |zoi| {
+                    if (pre_ls.alloc_defs.items.len != 1) return false;
+                    if (sema.air_instructions.items(.tag)[@intFromEnum(zoi)] != .load) return false;
+                    const ldty = sema.air_instructions.items(.data)[@intFromEnum(zoi)].ty_op.ty.toType();
+                    if (ldty.toIntern() != r_ty.toIntern()) return false;
+                }
+            }
+            return try lowerCompLoopBodyFast(pt, sema, func_index, r_ty, n_users, pre_ls);
+        }
+    };
     // D 分区（门后零变异：纯 list append，OOM 即 false）：pre_code 按 cond 容器位置
     // 切真前段（R0）与后段（Ra）。Sema 序保：pre_code 保持 main_body 序，切分点唯一。
     var pre_pre: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
