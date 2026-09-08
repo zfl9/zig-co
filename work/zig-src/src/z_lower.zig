@@ -3788,15 +3788,10 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 const pstx = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
                     .lhs = ppcf.toRef(), .rhs = poff32.toRef(),
                 } } });
-                // select（cmp→EXIT／NEXT；NEXT＝下 setup／RSEL，直跳）。
-                const pexit = try lw.appendZBlockAddr(z_exit_id, usize_ref);
-                const pnext = if (pj + 1 < npre) try lw.appendZBlockAddr(z_ns + 5 + @as(u32, @intCast(pj + 1)), usize_ref) else try lw.appendZBlockAddr(z_rsel_id, usize_ref);
-                const pbin = try sema.addExtra(Air.Bin{ .lhs = pexit.toRef(), .rhs = pnext.toRef() });
-                const psel = try lw.appendInstIndex(.{ .tag = .select, .data = .{ .pl_op = .{
-                    .operand = pcmp.toRef(), .payload = pbin,
-                } } });
-                const pjmp = try lw.appendZIndirectBr(psel.toRef(), ids.items);
-                try z_main.appendSlice(gpa, &.{ ppcf, prad, pbas, poff, poff32, pstx, pexit, pnext, psel, pjmp });
+                // P4-station-2c：pre-chain 判静态化（cmp→EXIT／NEXT；NEXT＝下setup／RSEL）。
+                const pnext_id: u32 = if (pj + 1 < npre) z_ns + 5 + @as(u32, @intCast(pj + 1)) else z_rsel_id;
+                const pjmp = try lw.appendZCondBr(pcmp.toRef(), z_exit_id, pnext_id);
+                try z_main.appendSlice(gpa, &.{ ppcf, prad, pbas, poff, poff32, pstx, pjmp });
             }
         }
         // S1-5b RSEL 入口（pre-chain done 跳转标号；5a/5c 无此标号零触动）。
@@ -3817,14 +3812,9 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             try z_main.appendSlice(gpa, &.{ qsf, qld });
             break :blk qld.toRef();
         } else co_cond;
-        const rs_s1 = try lw.appendZBlockAddr(z_s1_id, usize_ref);
-        const rs_s2 = try lw.appendZBlockAddr(z_s2_id, usize_ref);
-        const rs_bin = try sema.addExtra(Air.Bin{ .lhs = rs_s1.toRef(), .rhs = rs_s2.toRef() });
-        const rs_sel = try lw.appendInstIndex(.{ .tag = .select, .data = .{ .pl_op = .{
-            .operand = co_use, .payload = rs_bin,
-        } } });
-        const rs_jump = try lw.appendZIndirectBr(rs_sel.toRef(), ids.items);
-        try z_main.appendSlice(gpa, &.{ rs_s1, rs_s2, rs_sel, rs_jump });
+        // P4-station-2c：RSEL 选路静态化（cond→S1／S2）。
+        const rs_jump = try lw.appendZCondBr(co_use, z_s1_id, z_s2_id);
+        try z_main.appendSlice(gpa, &.{rs_jump});
         try z_main.appendSlice(gpa, seg_bufs[0].items);
         try z_main.appendSlice(gpa, seg_bufs[1].items);
         // J1：5c 跳过 5a 尾（DONE/EXIT 双尾＋封口归尾脊柱；此处直落 sites loop）。
@@ -3948,14 +3938,9 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     try z_main.append(gpa, ers);
                 }
             }
-            const edone_addr = try lw.appendZBlockAddr(z_done_id, usize_ref);
-            const enext_addr = try lw.appendZBlockAddr(z_sbase, usize_ref);
-            const ert_bin = try sema.addExtra(Air.Bin{ .lhs = edone_addr.toRef(), .rhs = enext_addr.toRef() });
-            const ert_sel = try lw.appendInstIndex(.{ .tag = .select, .data = .{ .pl_op = .{
-                .operand = econd.toRef(), .payload = ert_bin,
-            } } });
-            const ert_jump = try lw.appendZIndirectBr(ert_sel.toRef(), ids.items);
-            try z_main.appendSlice(gpa, &.{ edone_addr, enext_addr, ert_sel, ert_jump });
+            // P4-station-2c：站尾判静态化（econd→DONE／S_base）。
+            const ert_jump = try lw.appendZCondBr(econd.toRef(), z_done_id, z_sbase);
+            try z_main.appendSlice(gpa, &.{ert_jump});
         }
         for (sites.items, 0..) |fst, fk| {
             const frid: u32 = @intCast(fk + 1);
@@ -4124,14 +4109,9 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 const fcld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
                     .ty = fbool_ref, .operand = fcp.toRef(),
                 } } });
-                const fret_addr = try lw.appendZBlockAddr(z_done_id, usize_ref);
-                const fnext_addr = try lw.appendZBlockAddr(frid, usize_ref);
-                const fcsel_bin = try sema.addExtra(Air.Bin{ .lhs = fret_addr.toRef(), .rhs = fnext_addr.toRef() });
-                const fcsel = try lw.appendInstIndex(.{ .tag = .select, .data = .{ .pl_op = .{
-                    .operand = fcld.toRef(), .payload = fcsel_bin,
-                } } });
-                const fcjump = try lw.appendZIndirectBr(fcsel.toRef(), ids.items);
-                try z_main.appendSlice(gpa, &.{ ftc, fcp, fcld, fret_addr, fnext_addr, fcsel, fcjump });
+                // P4-station-2c：cancel 判静态化（canceling→DONE，否则→R）。
+                const fcjump = try lw.appendZCondBr(fcld.toRef(), z_done_id, frid);
+                try z_main.appendSlice(gpa, &.{ ftc, fcp, fcld, fcjump });
             }
             // R 段缓冲（4d 取＋R 标＋重派生＋4a＋site_res＋call＋cmp；旧体同逻辑）。
             var fhead: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -4233,14 +4213,9 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             const fz_st = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
                 .lhs = fz_pcf.toRef(), .rhs = fz_off32.toRef(),
             } } });
-            const fz_exit_addr = try lw.appendZBlockAddr(z_exit_id, usize_ref);
+            // P4-station-2c：R 判静态化（fcmp→EXIT／NEXT）。
             const fnx_id: u32 = if (fk + 1 == sites.items.len) z_sbase + @as(u32, @intCast(sites.items.len)) else z_sbase + @as(u32, @intCast(fk)) + 1;
-            const fnx_addr = try lw.appendZBlockAddr(fnx_id, usize_ref);
-            const frt_bin = try sema.addExtra(Air.Bin{ .lhs = fz_exit_addr.toRef(), .rhs = fnx_addr.toRef() });
-            const frt_sel = try lw.appendInstIndex(.{ .tag = .select, .data = .{ .pl_op = .{
-                .operand = fcmp.toRef(), .payload = frt_bin,
-            } } });
-            const frt_jump = try lw.appendZIndirectBr(frt_sel.toRef(), ids.items);
+            const frt_jump = try lw.appendZCondBr(fcmp.toRef(), z_exit_id, fnx_id);
             if (fst.child_r_ty.toIntern() != .void_type) {
                 var fmsi: u32 = 0;
                 while (fmsi < spill_vals.items.len) : (fmsi += 1) if (spill_vals.items[fmsi] == fst.marker) break;
@@ -4263,7 +4238,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     }
                 }
             }
-            try z_main.appendSlice(gpa, &.{ fz_raddr, fz_off, fz_off32, fz_pcf, fz_st, fz_exit_addr, fnx_addr, frt_sel, frt_jump });
+            try z_main.appendSlice(gpa, &.{ fz_raddr, fz_off, fz_off32, fz_pcf, fz_st, frt_jump });
             // S 段已发（含 segs／cancel／尾逻辑；R 段仅路由）。
         }
         // S_END 段（F 方案：末站 segs＋res_store＋跳 DONE；cancel 回卷不经此，直 ret.done）。
