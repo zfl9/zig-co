@@ -2033,6 +2033,31 @@ fn zEarlyExitOf(sema: *Sema, blk: Air.Inst.Index, main_body: []const Air.Inst.In
     return .{ .blk = blk, .arg_pi = pi, .arg_ty = datas[@intFromEnum(arg_idx)].arg.ty.toType(), .is_not = is_not, .ret_payload = rp };
 }
 
+/// 可达体成员集构建（main_body＋容器 kids DFS；供 comp 门扫描过滤孤儿引用）。
+/// 孤儿（Sema 内联残留 br 等：`break :blk 值` 值内联后 br 指令仍留 flat 但不在
+/// 任何体列表）非真实用点——全 flat 扫描会把跨段 def 被孤儿引用误拒
+/// （bnd-nested-block 实证：孤儿 br operand=段 mul）。zAssertKids 覆盖块/cond/loop/
+/// try/dbg_inline；switch 臂欠覆盖（comp 无 switch 容器放行，随容器增量升级）。
+fn zReachableSet(
+    sema: *Sema,
+    main_body: []const Air.Inst.Index,
+    set: *std.AutoHashMapUnmanaged(Air.Inst.Index, void),
+) Zcu.SemaError!void {
+    const gpa = sema.gpa;
+    var bodies: std.ArrayListUnmanaged([]const Air.Inst.Index) = .empty;
+    defer bodies.deinit(gpa);
+    try bodies.append(gpa, main_body);
+    var bi: usize = 0;
+    while (bi < bodies.items.len) : (bi += 1) {
+        for (bodies.items[bi]) |inst| {
+            try set.put(gpa, inst, {});
+            const kids = zAssertKids(sema, inst) orelse continue;
+            if (kids.n >= 1) try bodies.append(gpa, kids.b[0]);
+            if (kids.n >= 2) try bodies.append(gpa, kids.b[1]);
+        }
+    }
+}
+
 /// P4-2 早退容器溶解（comp flat 段内 `if (pred) return C;` 直通容器；P4-2 容器族地基）。
 /// 形：block 体去 dbg 后＝[谓词链…, cond_br]；cond_br then 臂＝[dbg*, ret 常量]，
 /// else 臂＝[dbg*, br 本块]。谓词链＝白名单纯读指令（compPureData∪sfp 取字段系），
@@ -3296,6 +3321,10 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         cond_owner = bbody[0];
         cond_wrap = inst;
     }
+    // 可达体成员集（门扫描过滤孤儿引用；构建后各全 flat 门共享）。
+    var reach_set: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
+    defer reach_set.deinit(gpa);
+    try zReachableSet(sema, main_body, &reach_set);
     // P4-2 溶解互斥门（零变异）：早退容器仅 flat 直线形（发射段流内展开）；
     // 臂形（cond_owner）／循环形（loop_site）并存→他形响亮拒。
     if (erets.items.len > 0 and cond_owner != null) return false;
@@ -3308,6 +3337,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         while (ui < flat_len) : (ui += 1) {
             const user: Air.Inst.Index = @enumFromInt(ui);
             if (user == zd) continue;
+            if (!reach_set.contains(user)) continue;
             const rr = try walker.visit(user, .{ .find = zd });
             if (!rr.ok) return false;
             if (!rr.found) continue;
@@ -3868,6 +3898,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 while (ui < flat_len) : (ui += 1) {
                     const user: Air.Inst.Index = @enumFromInt(ui);
                     if (user == src) continue;
+                    if (!reach_set.contains(user)) continue;
                     const rr = try walker.visit(user, .{ .find = src });
                     if (!rr.ok) return false;
                     if (!rr.found) continue;
@@ -3952,6 +3983,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         while (ui < flat_len) : (ui += 1) {
             const user: Air.Inst.Index = @enumFromInt(ui);
             if (user == zm) continue;
+            if (!reach_set.contains(user)) continue;
             const rr = try walker.visit(user, .{ .find = zm });
             if (!rr.ok) return false;
             if (!rr.found) continue;
@@ -4049,6 +4081,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         while (ui < flat_len) : (ui += 1) {
             const user: Air.Inst.Index = @enumFromInt(ui);
             if (user == ainst) continue;
+            if (!reach_set.contains(user)) continue;
             const rr = try walker.visit(user, .{ .find = ainst });
             if (!rr.ok) return false;
             if (!rr.found) continue;
