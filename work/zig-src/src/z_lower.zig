@@ -1139,7 +1139,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = z_frame_field_pc }),
     } } });
     const base_idx = try lw.appendZBlockAddr(0, usize_ref);
-    // param loads（顶层一次性；params 不可变，resume 重载无害；仅 used 才合成）。
+    // param loads（顶层一次性；params 不可变，resume 重载无害；去 liveness 后无条件合成——
+    // 死 load 由 LLVM DCE 兜底，省整轮全 AIR find 扫描；comp 侧本就无条件，同构）。
     var param_loads: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer param_loads.deinit(gpa);
     {
@@ -1149,21 +1150,6 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             const a_ty = sema.air_instructions.items(.data)[@intFromEnum(ainst)].arg.ty.toType();
             const a_ref = Air.internedToRef(a_ty.toIntern());
             const a_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(a_ty)).toIntern());
-            // 有 uses 才 load（无 uses 的 param 槽仍保留，L2 store 布局闭环）。
-            var used = false;
-            var i: u32 = 0;
-            const flat_len: u32 = @intCast(sema.air_instructions.len);
-            while (i < flat_len) : (i += 1) {
-                const user: Air.Inst.Index = @enumFromInt(i);
-                if (user == ainst) continue;
-                const r = try walker.visit(user, .{ .find = ainst });
-                if (!r.ok) return false;
-                if (r.found) {
-                    used = true;
-                    break;
-                }
-            }
-            if (!used) continue;
             const fp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
                 .ty = a_ptr_ref,
                 .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = field }),

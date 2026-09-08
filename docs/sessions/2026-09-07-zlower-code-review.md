@@ -340,3 +340,8 @@ call，ReleaseFast/Small 用裸 `.unreach`（z_lower.zig:5337，对标 Sema.anal
   前期已自然消亡（零悬空 blockaddr）；`save_err_return_trace` 补 `.none→0` spec 路。
   认知修正：LLVM verifier 接不住合成期错（跑在 module 管线口，崩在逐函数 codegen 途中），
   AIR Verify 的替代＝前置门＋崩溃 fail-loud，不是 verifier。ReleaseFast 四形状重抽全绿。
+- **原生化开刀（2026-09-08 晚，P1，91/29/0/0）**：通读 z_lower 定性——params 取帧
+  （ABI 承重，resume 重调参数位 undef）与 prologue 提升（支配承重）动不得；
+  真 liveness-only 的是**静态跳转全套动态派发**（select＋取址＋indirectbr＋ids）。
+  P1 删 leaf param“used 才合成”整轮扫描（comp 侧本就无条件）；路线图锁
+  `2026-09-08-zpass-native-goto-plan.md`（P2 自建断言→P3 z_br/z_condbr→P4 逐站→P5 删械）。
