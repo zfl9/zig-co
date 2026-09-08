@@ -703,9 +703,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     const frame_ref = frame_arg.toRef();
 
     // 增量 3（z_task 映射）：z_task 原位改写为 bitcast(task_arg)。
-    // Sema 侧 z_task 类型已是真 *@Task()（zirZTask 经 getZTaskInfo 具现），本改写即映射
-    // 本身：同 ty_op 形只换 tag，用点不动；残留 marker 清零，LLVM 走原生 bitcast，
-    // Liveness/Verify 按普通值处理（task 不可变，任意 chunk 用皆支配合法）。
+    // Sema 侧 z_task 类型已是真 *@Task()（zirZTask 经 getZTaskInfo 具现），改写即映射本身：
+    // 同 ty_op 形只换 tag，用点不动；残留 marker 清零，LLVM 走原生 bitcast（普通值，无特殊处理）。
     {
         const task_ref = task_arg.toRef();
         const mut_tags = sema.air_instructions.items(.tag);
@@ -864,8 +863,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         }
     }
 
-    // plant 范围门（零变异前拒：必须在任何 append/改写前；否则孤儿物料＋arg→load
-    // 改写残留致 LivenessInvalid 后拒）。垂直切片序：先 spill-free 直线单挂起。
+    // plant 范围门（零变异前拒：必须在任何 append/改写前；否则孤儿物料残留 P2 回滚后拒）。
     // multi 门：空挂起拒；混合形（顶层＋嵌套并存）下步；全直／全嵌套本次支持。
     // 逐点 id＝survey 序＋1（R1..RN），与 L1b 段号同源（直线段号＝之前严格挂起点计数）。
     if (survey.yields.items.len == 0) return zTodo(null, "plant-empty-nyi");
@@ -1049,7 +1047,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             }
         }
         // 挂起点自身的值用户（L1b 只见顶层 def，嵌套 yield 自身无人分类，此处补齐——
-        // if-expr 的 br-operand／var 的 store 皆此类，不补则悬空消费标记致 LivenessInvalid）。
+        // if-expr 的 br-operand／var 的 store 皆此类，不补则悬空消费标记（P2 断言点火回滚））。
         // void→void_users 改写；noreturn／零位宽响亮拒（L1b 同谓词）；其余登记槽位＋边
         // （不走标量门——ResumeArg 可为任意有位宽类型，L1b 同款）；
         // 臂内挂起后＝R 区（R-head 现载＋ymat 物化）；顶层容器后＝merge（嵌套 yield 直引
@@ -1148,8 +1146,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
 
     var lw = LowerWriter{ .sema = sema };
 
-    // prologue 合成：地址类（bitcast/field_ptr/base）提升顶层（跨块支配，
-    // Liveness 不知 indirectbr 边，entry 内 def 不得被 chunk 用）；
+    // prologue 合成：地址类（bitcast/field_ptr/base）提升顶层
+    // （LLVM 支配承重：entry def 支配全函数，跨块引用合法）；
     // 每次必经 dispatch（load/intcast/add/indirectbr）留 entry 块内。
     const casted_idx = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
         .ty = frame_ptr_ref, .operand = frame_ref,
@@ -1190,8 +1188,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             }
         }
     }
-    // 非 void R：result 指针预合成（主 body 顶层；chunk 不可直接引用 .arg，
-    // 否则 Liveness 视 arg 主 body 用后即死，chunk 用 = dead reuse）。
+    // 非 void R：result 指针预合成（主 body 顶层；ABI 承重：resume 重调参数位 undef，
+    // 跨挂起值须走帧，result_ptr entry 一次派生持久有效）。
     // unwrap result_arg(?*anyopaque) → *anyopaque → bitcast *R。
     var result_ptr_ref: ?Air.Inst.Ref = null;
     var result_ptr_insts: [2]Air.Inst.Index = undefined;
@@ -1360,7 +1358,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         const z_st = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
             .lhs = pc_ptr_idx.toRef(), .rhs = z_off32.toRef(),
         } } });
-        // P4-station-0：R 臂出口静态直跳（exit 恒标定；blockaddr＋indirectbr 退役）。
+        // P4-station-0：R 臂出口静态直跳（exit 恒标定；labeladdr＋indirectbr 退役）。
         const z_exit = try lw.appendZBr(z_exit_id);
         const z_rmark = try lw.appendZLabel(zrid);
         const zypos: usize = zny.pos;
@@ -1485,7 +1483,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 } } });
                 try zrnew.append(gpa, zrstore);
             }
-            // P4-station-2a：R-done 收敛静态直跳 DONE（blockaddr＋indirectbr 退役）。
+            // P4-station-2a：R-done 收敛静态直跳 DONE（labeladdr＋indirectbr 退役）。
             const zrdone_jump = try lw.appendZBr(z_done_id);
             try zrnew.append(gpa, zrdone_jump);
         }
@@ -1546,7 +1544,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             else => {},
         }
     }
-    // prologue 先落（dispatch 加数 base=blockaddr(0) 前向引用，标定在 dispatch 后落定；
+    // prologue 先落（dispatch 加数 base=labeladdr(0) 前向引用，标定在 dispatch 后落定；
     // master 同构：entry dispatch 跳 [l0,R..]，l0 即 dispatch 后的首段标定——dispatch
     // 是终结器，其后必须是标定（否则直行体被排进已终结块，LLVM no-BB）。首入经
     // dispatch 跳 l0（pc=0），resume 跳 R；无 fall-through。）
@@ -2106,7 +2104,7 @@ fn lowerCompLoop(
     // 主路：wrap 容器原样附后（骨架不动；loop/体块载荷成员索引不变，零触动）。
     try z_main.append(gpa, ls.wrap);
     // 尾（loop 出→跳 DONE＋双尾；5a 尾同构，leaf 双尾）。
-    // P4-station-1：loop 尾静态直跳 DONE（blockaddr＋indirectbr 退役）。
+    // P4-station-1：loop 尾静态直跳 DONE（labeladdr＋indirectbr 退役）。
     const tail_j = try lw.appendZBr(z_done_id);
     const done_lbl = try lw.appendZLabel(z_done_id);
     try z_main.appendSlice(gpa, &.{ tail_j, done_lbl });
@@ -2154,8 +2152,7 @@ fn lowerCompLoop(
 /// plant-comp 1b-1/2a/3：直线多 z_call（void 子）重驱发射（旧机发射形替换）。
 /// 1b-1：void R 单站点；1b-2a：＋非 void R（result 尾 store）＋站点前后纯数据段；
 /// 1b-4e（回退记录）：段内普通 `.call` 曾走旧机 clone 路径（P3-3 删旧机，现他形→false 响亮拒）——plant 脊柱在重驱 R 路径上
-/// 复跑段代码，call 结果 def 的线性 liveness 无法以单 inst 复用满足（t7b %%48/%%35
-/// dead-reuse 为证；相邻纯 add 亦可复跑但 compPureData 值由其操作数支配性保证，
+/// 复跑段代码——重跑的 call def 会重杀旧活值（t7b %%48/%%35 为证；相邻纯 add 亦可复跑但 compPureData 值由其操作数支配性保证，
 /// call def 是新鲜值故不同）。根治＝P4-5 段内 call 独立 clone def（plant 外另立），plant 此处禁收。
 /// 形状门（零变异；他形→false 响亮拒，P3-3 删旧机无回退，矩阵零风险）：顶层 N≥1 z_call＋尾单 ret＋
 /// 其余仅 arg/save/dbg/纯段/store；子 void；marker 无非 dbg 用点；无 alloc（1b-4）；
@@ -2445,7 +2442,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 }
                 // 分段纯指令＋分段局部 store（原子存之外）；段内调用/控制流/alloc 等→1b-4/5。
                 // 4e 回退：段内普通 `.call` 曾由旧机 clone-remap 路径处理（已删，现→false）——plant 脊柱在重驱
-                // R 路径上复跑段代码，call 结果 def 的跨路复用违线性 liveness（t7b %%48/%%35
+                // R 路径上复跑段代码——重跑的 call def 会重杀旧活值（t7b %%48/%%35
                 // 为证：复跑的 call def 重杀旧活值）。禁补丁式放行，根治＝P4-5 独立 clone def。
                 // 1b-5a：顶层直系 cond_br 容器（单 cond＋双臂终结＋臂内单 z_call，他形→1b-5b/c）
                 // 交臂收集器处理；此处跳过（门后 survey 交验，零变异）。

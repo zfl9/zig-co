@@ -352,3 +352,12 @@ call，ReleaseFast/Small 用裸 `.unreach`（z_lower.zig:5337，对标 Sema.anal
   双证伪：禁门复活 bly／prev-seg 孤儿，均被点火回滚转干净 TODO（原先崩），门恢复。
   附带教训：`ZIG_CO_ZFLAGS` 只经 run-probe.sh 透传，直接调 zig 须放 argv；
   版本号不变会命中 zig-cache 旧件（取证一律 `--cache-dir` 新目录）。
+- **P4 发射迁移收官（2026-09-08 晚，91/29/0/0×6 连）**：P3 新原语 `z_br`/`z_condbr`
+  （14 文件，零行为）→ station-0 leaf R-exit→br → station-1 loop 站（yielded 判→
+  condbr＋DONE 尾→br）→ station-2a leaf 残留 DONE → station-2b comp（D-inner→
+  condbr＋4 静态尾→br）→ station-2c comp select 清零。合成 select 零残留；
+  indirectbr 仅剩 2 处真 entry 派发（P5 铁律关账：静态目标禁单例 ids）。
+- **P5＋改名（2026-09-08 晚）**：注释扫雷（D-flat mirror→结构语言）；
+  `z_blockaddr`→`z_labeladdr`（14 文件 53/53 对称，LLVM 侧术语零触动）；
+  审计②死 blockaddr 实锤删除（`1031a68f`）；审计①R-head 重派生入 phase-2；
+  ids 缩动态集延后（S/pre id 仍存 pc，审计成本＞收益）；拆分延后（P4 关账后）。
