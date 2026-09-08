@@ -15,7 +15,7 @@ phase-1 目标：任何合法普通 fn 改 `z_fn`＋加 `@yield()`/`z_call` 即�
 | comp 直线多站 flat（零 cond） | ✅ | §7.34 F 接管 |
 | comp 非 void 值流＋spill 链（4a/4b/4c/4d，S 段取） | ✅ | §7.21–§7.27＋§7.36 |
 | comp 嵌套／臂内 z_call（纯臂）／early-ret／cancel | ✅ | §7.33、1b-5a、§7.35、P3-1 |
-| comp 循环内 z_call | 🔶 P4-1（1/3 转绿） | nospill-min ✅ 2026-09-08；call-min／whiletrue-min 待续 |
+| comp 循环内 z_call | 🔶 P4-1（2/3 转绿） | nospill-min／call-min ✅ 2026-09-08；whiletrue-min 待续 |
 | comp switch/try/block/while-cond 容器 | ❌ | P4-2（4 项） |
 | comp 指针/slice/errunion/errdefer 值流 | ❌ | P4-3（4 项） |
 | comp for／捕获／事件循环 | ❌ | P4-4（4 项） |

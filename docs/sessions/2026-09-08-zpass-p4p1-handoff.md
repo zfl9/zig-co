@@ -106,3 +106,9 @@ id 编号：`z_ns = sites+arms+1`（loop 占 1，已有 3088 行）；`R1=1, EXI
 - arm 内 select＋indirectbr 首跑即过（leaf 脊柱同构，`.noret` mid-body 有先例；无新定律）。
 - TEMP（`z-tmploop1` 系 8 处＋`gate-dump` 无残留）破案即删，已清零（`grep -c z-tmp == 0`）。
 - 下刀：call-min（非 void R 尾收敛＋spill；门 `r_ty void-only`／支配门豁免外的值流）→whiletrue（else 臂挂起；门 `then_arm`）。
+
+## 11. 第二刀落盘实录（2026-09-08 公司场，`comp-loop-call-min` 转绿，91/29/0/0）
+
+- 非 void R 尾收敛：DONE 臂＝[单 var 槽重载（entry 派生同构，slot0）／常量直存 → store result_ptr → ret done]（flat 非 void 同构，R4）；void 路不动。门：load 形须单 var＋类型 match（尾线性无夹存），常量直通。签名加 `result_ptr: ?Ref`（prologue 预合成透传）。
+- 联调根治 2 则：1. 定位器顶层 allow-list 无 `.load` → call-min 尾 `load i`（return i）在 wrap 扫描 `else→null`（nospill 尾无 load 故一直 HIT）：加 `.load`（主扫描收 pre_code＋支配门 spill 登记，下游全覆盖；死 spill 槽认账 4 字节）。2. 门内新取 `.load` Data 用错变体（ty_pl→ty_op，unreachable crash）。
+- 取证教训：TEMP interior walk 复刻了定位器 15 步却全绿——因为复刻时绕过了真正的拒点（wrap 扫描），用自实现代替被测实现做对照是无效取证；以后 TEMP 断言必须打在被测代码内部（分级 log），而不是外部复刻。

@@ -289,6 +289,9 @@ fn zLoopSiteOf(
                 .alloc, .store, .store_safe,
                 .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline,
                 .ret, .ret_safe,
+                // P4-1 第二刀：尾 load 容（loop 后取值返，如 return i；
+                // 主扫描收 pre_code＋支配门 spill 登记，下游全覆盖，定位器不设卡）。
+                .load,
                 => {},
                 .block => {
                     if (w != null) break :blk null;
@@ -1936,6 +1939,7 @@ fn lowerCompLoop(
     anyopaque_ptr_ref: Air.Inst.Ref,
     opt_anyopaque_ref: Air.Inst.Ref,
     null_opt: Air.Inst.Ref,
+    result_ptr: ?Air.Inst.Ref,
     child_slot: u32,
     max_child_ty: Type,
     spill_base: u32,
@@ -1944,15 +1948,27 @@ fn lowerCompLoop(
 ) Zcu.SemaError!bool {
     // P4-1 第一刀立柱门（他轮增量响亮拒，零变异；门段已保 void 子＋臂 discipline＋实参支配）。
     if (!ls.then_arm) return false; // else 臂挂起（whiletrue 形）第三刀
-    if (r_ty.toIntern() != .void_type) return false; // 非 void R 尾收敛第二刀（call-min）
+    // 第二刀：非 void R 尾收敛（单 var load 形重载／常量直存；他形响亮拒）。
+    // load 重载 sound：尾线性（load→dbg→ret，无夹存）＋单 var＋类型 match；值走 result_ptr（R4）。
+    var tail_const: ?Air.Inst.Ref = null;
+    var tail_slot_load = false;
+    if (r_ty.toIntern() != .void_type) {
+        _ = result_ptr orelse return false;
+        const zop = sema.air_instructions.items(.data)[@intFromEnum(zret)].un_op;
+        if (zop.toIndexAllowNone()) |zoi| {
+            if (ls.alloc_defs.items.len != 1) return false;
+            if (sema.air_instructions.items(.tag)[@intFromEnum(zoi)] != .load) return false;
+            const ldty = sema.air_instructions.items(.data)[@intFromEnum(zoi)].ty_op.ty.toType();
+            if (ldty.toIntern() != r_ty.toIntern()) return false;
+            tail_slot_load = true;
+        } else tail_const = zop;
+    }
     if (ls.pos >= ls.arm_owned.items.len) return false; // 位置会计（门快照一致，双保险）
     _ = task_ty;
-    _ = n_users;
     _ = oc_body;
     _ = pre_code;
     _ = result_arg;
     _ = frame_arg;
-    _ = zret;
     _ = pc_ptr_idx;
     _ = frame_ptr_ref;
     _ = anyopaque_ptr_ref;
@@ -2090,10 +2106,36 @@ fn lowerCompLoop(
     const tail_a = try lw.appendZBlockAddr(z_done_id, usize_ref);
     const tail_j = try lw.appendZIndirectBr(tail_a.toRef(), ids.items);
     const done_lbl = try lw.appendZLabel(z_done_id);
-    const dret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = done_ref } });
+    try z_main.appendSlice(gpa, &.{ tail_a, tail_j, done_lbl });
+    // DONE 臂：void 直返 done；非 void 存 result_ptr 后返 done（flat 非 void 同构，R4）。
+    if (r_ty.toIntern() == .void_type) {
+        const dret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = done_ref } });
+        try z_main.append(gpa, dret);
+    } else {
+        const rp = result_ptr.?;
+        var rval: Air.Inst.Ref = undefined;
+        if (tail_slot_load) {
+            // 单 var 槽重载（entry 派生同构：var_base＝1+n_users，slot0；支配恒成立）。
+            const var_base: u32 = 1 + n_users;
+            const vfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                .ty = Air.internedToRef((try pt.singleMutPtrType(ls.alloc_tys.items[0])).toIntern()),
+                .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = @intCast(var_base) }),
+            } } });
+            const vld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
+                .ty = Air.internedToRef(ls.alloc_tys.items[0].toIntern()), .operand = vfp.toRef(),
+            } } });
+            try z_main.appendSlice(gpa, &.{ vfp, vld });
+            rval = vld.toRef();
+        } else rval = tail_const.?;
+        const rst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+            .lhs = rp, .rhs = rval,
+        } } });
+        const dret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = done_ref } });
+        try z_main.appendSlice(gpa, &.{ rst, dret });
+    }
     const exit_lbl = try lw.appendZLabel(z_exit_id);
     const yret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = yielded_ref } });
-    try z_main.appendSlice(gpa, &.{ tail_a, tail_j, done_lbl, dret, exit_lbl, yret });
+    try z_main.appendSlice(gpa, &.{ exit_lbl, yret });
     try lw.setMainBody(z_main.items);
     {
         zcu.comp.mutex.lock();
@@ -3860,7 +3902,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     if (early_exit != null and !is_flat_line) return false;
     // P4-1 循环装配（循环骨架原位保留＋挂起臂 splice；旧路零触动，并列分支）。
     if (loop_site) |*ls| {
-        return try lowerCompLoop(pt, sema, &lw, func_index, r_ty, task_ty, n_users, ls, &z_main, oc_body.items, pre_code.items, t_arg, result_arg, frame_arg, zret, casted_idx, pc_ptr_idx, base_idx, frame_ptr_ref, u32_ptr_ref, u32_ref, usize_ref, zero_u32, yielded_ref, done_ref, anyopaque_ptr_ref, opt_anyopaque_ref, null_opt, child_slot, max_child_ty, spill_base, &ids, frame_ty);
+        return try lowerCompLoop(pt, sema, &lw, func_index, r_ty, task_ty, n_users, ls, &z_main, oc_body.items, pre_code.items, t_arg, result_arg, frame_arg, zret, casted_idx, pc_ptr_idx, base_idx, frame_ptr_ref, u32_ptr_ref, u32_ref, usize_ref, zero_u32, yielded_ref, done_ref, anyopaque_ptr_ref, opt_anyopaque_ref, null_opt, result_ptr_ref, child_slot, max_child_ty, spill_base, &ids, frame_ty);
     }
     if (is_flat_line) {
         const z_sbase: u32 = z_ns + 3;
