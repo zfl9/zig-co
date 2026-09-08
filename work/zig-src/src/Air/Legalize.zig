@@ -292,7 +292,7 @@ fn legalizeBody(l: *Legalize, body_start: usize, body_len: usize) Error!void {
             // z-pass：标记无需合法化（pass 在 Legalize 前已展开；残留则原样透传）。
             // z-pass P3：z_br/z_condbr 同款透传（z_lower 合成，终结器无可合法化）。
             .@"z_call", .z_task_ty, .z_yield, .z_spawn, .z_resume, .z_cancel, .z_task,
-            .z_label, .z_blockaddr, .z_indirectbr, .z_br, .z_condbr,
+            .z_label, .z_labeladdr, .z_indirectbr, .z_br, .z_condbr,
             => {},
             inline .add,
             .add_optimized,

@@ -1158,7 +1158,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         .ty = u32_ptr_ref,
         .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = z_frame_field_pc }),
     } } });
-    const base_idx = try lw.appendZBlockAddr(0, usize_ref);
+    const base_idx = try lw.appendZLabelAddr(0, usize_ref);
     // param loads（顶层一次性；params 不可变，resume 重载无害；去 liveness 后无条件合成——
     // 死 load 由 LLVM DCE 兜底，省整轮全 AIR find 扫描；comp 侧本就无条件，同构）。
     var param_loads: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -1217,7 +1217,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     //   tail: [z_label(EXIT) 统一挂起出口, ret.yielded]
     // 挂起序列（z_yield 处，就地替换 1 条为 N 条；master zirZYield 三段式：
     // suspend-store → indirect_jump(exit) → label l_k）：
-    //   [z_blockaddr(R)取址, sub(R-base), trunc u32, store pc, z_br(exit)]
+    //   [z_labeladdr(R)取址, sub(R-base), trunc u32, store pc, z_br(exit)]
     //   ＋其后 [z_label(R)标定]（R 体即其后原指令不动＋loads 前插）。
     // 设计依据（master G3 定论：挂起动作绝不能以 ret 结尾——ret 终结函数，
     // 后续 R 体／统一尾无处可落；须经 EXIT 统一尾返回。yield 尾重载多余，
@@ -1288,11 +1288,11 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     } } });
     const z_disp_idx = try lw.appendZIndirectBr(z_target_idx.toRef(), ids.items);
     // base 取址（entry dispatch 加数；标定由首条 z_label(0) 落定，见装配）。
-    const z_base_addr = try lw.appendZBlockAddr(0, usize_ref);
+    const z_base_addr = try lw.appendZLabelAddr(0, usize_ref);
     // 主序列装配：prologue 件＋entry 区＋orig 原位展开。
     // 挂起序列物料按站点现合成（R 取址 sub/trunc/store 逐点各一套：R 号不同；
     // 标定 z_label(R)在挂起序列后落定——取址/标定分离：前向引用合法，BB 懒建）。
-    // base 自举：取址 z_blockaddr(0) 的值恒为首标定地址——首标定 z_label(0) 紧跟其后
+    // base 自举：取址 z_labeladdr(0) 的值恒为首标定地址——首标定 z_label(0) 紧跟其后
     // 落定同一 BB（自举，无需预建；master label_addr 前向引用同款）。
     // 嵌套挂起点 splice（逐点；同臂多点按 pos 降序——先扩后点，原下标不移；
     // 异臂互不干扰；每轮重读 owner payload。臂内原地展开，容器结构不动。）
@@ -1350,7 +1350,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             try zold_body.appendSlice(gpa, zmar);
         }
         // 挂起序列现合成（逐点各一套：R 号不同；定义点落臂内，先于使用点）。
-        const z_raddr = try lw.appendZBlockAddr(zrid, usize_ref);
+        const z_raddr = try lw.appendZLabelAddr(zrid, usize_ref);
         const z_off = try lw.appendInstIndex(.{ .tag = .sub, .data = .{ .bin_op = .{
             .lhs = z_raddr.toRef(), .rhs = base_idx.toRef(),
         } } });
@@ -1582,7 +1582,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             .z_yield => {
                 const zrid = z_rid_of.get(inst) orelse return zTodo(null, "plant-yield-mismatch");
                 // 挂起链现合成（逐点各一套：R 号不同；定义点先于使用点落主 body）。
-                const z_raddr = try lw.appendZBlockAddr(zrid, usize_ref);
+                const z_raddr = try lw.appendZLabelAddr(zrid, usize_ref);
                 const z_off = try lw.appendInstIndex(.{ .tag = .sub, .data = .{ .bin_op = .{
                     .lhs = z_raddr.toRef(), .rhs = base_idx.toRef(),
                 } } });
@@ -2057,7 +2057,7 @@ fn lowerCompLoop(
         .ty = u32_ptr_ref,
         .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = z_frame_field_pc }),
     } } });
-    const r1addr = try lw.appendZBlockAddr(z_r1_id, usize_ref);
+    const r1addr = try lw.appendZLabelAddr(z_r1_id, usize_ref);
     const pcoff = try lw.appendInstIndex(.{ .tag = .sub, .data = .{ .bin_op = .{
         .lhs = r1addr.toRef(), .rhs = base_idx.toRef(),
     } } });
@@ -3267,7 +3267,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         .ty = u32_ptr_ref,
         .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = z_frame_field_pc }),
     } } });
-    const base_idx = try lw.appendZBlockAddr(0, usize_ref);
+    const base_idx = try lw.appendZLabelAddr(0, usize_ref);
     try z_main.appendSlice(gpa, &.{ casted_idx, base_idx }); // leaf 同款缺失补回
     // D 臂形：pc 改挂起臂内新鲜派生；pc_ptr 不进 body（flat 孤儿，不可见，零税）。
     if (arm_sites.items.len == 0) try z_main.append(gpa, pc_ptr_idx);
@@ -3433,7 +3433,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     const z_rsel_id: u32 = z_ns + 5 + @as(u32, @intCast(npre)); // R_sel 入口
     const z_sink_id: u32 = z_ns + 6 + @as(u32, @intCast(npre)); // arm-done 汇点
     const z_disp_idx = try lw.appendZIndirectBr(z_target_idx.toRef(), ids.items);
-    const z_base_addr = try lw.appendZBlockAddr(0, usize_ref);
+    const z_base_addr = try lw.appendZLabelAddr(0, usize_ref);
     _ = z_base_addr;
     try z_main.appendSlice(gpa, &.{ z_pc_idx, z_pc_wide_idx, z_target_idx, z_disp_idx });
     try z_main.append(gpa, try lw.appendZLabel(0));
@@ -3619,8 +3619,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 .ty = u32_ptr_ref,
                 .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = z_frame_field_pc }),
             } } });
-            const z_raddr = try lw.appendZBlockAddr(rid, usize_ref);
-            const z_base_f = try lw.appendZBlockAddr(0, usize_ref);
+            const z_raddr = try lw.appendZLabelAddr(rid, usize_ref);
+            const z_base_f = try lw.appendZLabelAddr(0, usize_ref);
             const z_off = try lw.appendInstIndex(.{ .tag = .sub, .data = .{ .bin_op = .{
                 .lhs = z_raddr.toRef(), .rhs = z_base_f.toRef(),
             } } });
@@ -3776,8 +3776,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     .ty = u32_ptr_ref,
                     .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = z_frame_field_pc }),
                 } } });
-                const prad = try lw.appendZBlockAddr(pre_rid, usize_ref);
-                const pbas = try lw.appendZBlockAddr(0, usize_ref);
+                const prad = try lw.appendZLabelAddr(pre_rid, usize_ref);
+                const pbas = try lw.appendZLabelAddr(0, usize_ref);
                 const poff = try lw.appendInstIndex(.{ .tag = .sub, .data = .{ .bin_op = .{
                     .lhs = prad.toRef(), .rhs = pbas.toRef(),
                 } } });
@@ -4120,7 +4120,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             const ffcasted = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
                 .ty = frame_ptr_ref, .operand = frame_aref,
             } } });
-            const ffbase = try lw.appendZBlockAddr(0, usize_ref);
+            const ffbase = try lw.appendZLabelAddr(0, usize_ref);
             // R 标前置头部（cancel select !cancel 路直跳 R 头；头部派生首入重入皆全；
             // 旧体 R 标居 4d 后，S_setup 占位已删，此处置头终结 S_k BB 划分）。
             try fhead.appendSlice(gpa, &.{ try lw.appendZLabel(frid), ffcasted, ffbase });
@@ -4198,7 +4198,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             // R 段 zld（同驱 done 值直取；恒 xseg 存帧槽，S 段取；纯读幂等置 jump 前——
             // 置 jump 后则 LLVM 无 BB（Invalid instruction with no BB），禁后置。
             // 无登记即无用点（discard 形）：全跳过（无取无存，零动作即正确）。
-            const fz_raddr = try lw.appendZBlockAddr(frid, usize_ref);
+            const fz_raddr = try lw.appendZLabelAddr(frid, usize_ref);
             const fz_off = try lw.appendInstIndex(.{ .tag = .sub, .data = .{ .bin_op = .{
                 .lhs = fz_raddr.toRef(), .rhs = ffbase.toRef(),
             } } });
@@ -4481,7 +4481,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         } } });
         try head.append(gpa, cmp);
         // then_k（悬挂臂；各臂自备取址，def 闭包）。
-        const z_raddr = try lw.appendZBlockAddr(rid, usize_ref);
+        const z_raddr = try lw.appendZLabelAddr(rid, usize_ref);
         // J1：臂形时 pc 字段臂内新鲜派生（5c 下 prologue pc_ptr 孤儿不可见；臂内自闭包零共享）。
         // 直线形沿用 prologue 共享（嵌套臂 reconcile 既有，不动）。
         const z_pc_ptr: Air.Inst.Ref = if (arm_sites.items.len > 0) blk: {
@@ -4848,7 +4848,7 @@ const RefWalker = struct {
             // 无 Ref extra（体为 index 列表/u32/字符串/类型，安全忽略）。
             .block, .dbg_inline_block, .loop, .cond_br,
             .@"try", .try_cold, .try_ptr, .try_ptr_cold,
-            .z_blockaddr, .z_indirectbr,
+            .z_labeladdr, .z_indirectbr,
             .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline,
             => return .{ .ok = true, .found = false },
             // 未覆盖（含 Ref extra 或未知）：保守跳过函数。
@@ -4941,7 +4941,7 @@ const RefWalker = struct {
                 return .{ .ok = r1.ok and r2.ok, .found = r1.found or r2.found };
             },
             // ty_pl＋无 Ref extra（index 体/u32）：安全忽略。
-            .block, .dbg_inline_block, .loop, .z_blockaddr,
+            .block, .dbg_inline_block, .loop, .z_labeladdr,
             => return .{ .ok = true, .found = false },
             // ty_pl＋z marker（含 Ref extra，L2a）：z_call trailing 唯一 inner `.call` ref
             // （args_len 仅记数；用户实参归 inner 所有，不重复拥有）；
@@ -6357,9 +6357,9 @@ const LowerWriter = struct {
         } } });
     }
 
-    fn appendZBlockAddr(lw: *LowerWriter, id: u32, usize_ref: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
-        const payload = try lw.sema.addExtra(Air.ZBlockAddr{ .id = id });
-        return lw.appendInstIndex(.{ .tag = .z_blockaddr, .data = .{ .ty_pl = .{
+    fn appendZLabelAddr(lw: *LowerWriter, id: u32, usize_ref: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
+        const payload = try lw.sema.addExtra(Air.ZLabelAddr{ .id = id });
+        return lw.appendInstIndex(.{ .tag = .z_labeladdr, .data = .{ .ty_pl = .{
             .ty = usize_ref, .payload = payload,
         } } });
     }

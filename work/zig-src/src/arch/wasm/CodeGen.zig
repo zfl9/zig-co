@@ -1788,7 +1788,7 @@ fn genInst(cg: *CodeGen, inst: Air.Inst.Index) InnerError!void {
     return switch (air_tags[@intFromEnum(inst)]) {
         .inferred_alloc, .inferred_alloc_comptime => unreachable,
         // z-pass：标记由 pass 展开，不得到达后端。
-        .@"z_call", .z_task_ty, .z_yield, .z_spawn, .z_resume, .z_cancel, .z_task, .z_label, .z_blockaddr, .z_indirectbr, .z_br, .z_condbr => unreachable,
+        .@"z_call", .z_task_ty, .z_yield, .z_spawn, .z_resume, .z_cancel, .z_task, .z_label, .z_labeladdr, .z_indirectbr, .z_br, .z_condbr => unreachable,
 
         .add => cg.airBinOp(inst, .add),
         .add_sat => cg.airSatBinOp(inst, .add),

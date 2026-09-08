@@ -182,7 +182,7 @@ fn checkBody(air: Air, body: []const Air.Inst.Index, zcu: *Zcu) bool {
             // z-pass：z_label 纯标定（void，无可检查；master 同款无检查）；
             // blockaddr 占位类型检查（usize）；indirectbr 验 pc 操作数。
             .z_label => {},
-            .z_blockaddr => {
+            .z_labeladdr => {
                 if (!checkType(data.ty_pl.ty.toType(), zcu)) return false;
             },
             .z_indirectbr => {

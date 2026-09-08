@@ -939,16 +939,16 @@ pub const Inst = struct {
         z_task,
         /// `z_label(id)`：计算 goto 的标定（z_lower 合成，Sema 不发射）。
         /// 语义 = master `label`：标定 LLVM 基本块起点（其后指令落进新块）。
-        /// 取址与标定分离：取址（`z_blockaddr`）发生在挂起点（前向引用未来标定），
+        /// 取址与标定分离：取址（`z_labeladdr`）发生在挂起点（前向引用未来标定），
         /// 标定落在 R 体首——合体设计在此不成立（取址处切块会提前截断挂起 BB），
         /// 故拆两条（master G1 同款分离）。Upstream 对标：`label`。
         /// Uses the `ty_pl` field with the `ZLabel` payload。结果类型 = void。
         z_label,
-        /// `z_blockaddr(id)`：取标定地址（z_lower 合成，Sema 不发射）。
+        /// `z_labeladdr(id)`：取标定地址（z_lower 合成，Sema 不发射）。
         /// 语义 = master `label_addr`：纯值指令（blockaddress→usize），不切块
         /// （可前向引用尚未标定的 label，BB 懒建）。Upstream 对标：`label_addr`。
-        /// Uses the `ty_pl` field with the `ZBlockAddr` payload。结果类型 = usize。
-        z_blockaddr,
+        /// Uses the `ty_pl` field with the `ZLabelAddr` payload。结果类型 = usize。
+        z_labeladdr,
         /// `z_indirectbr(pc, ids...)`：计算 goto 间接跳转终结器（z_lower 合成）。
         /// 语义 = master `indirect_jump`（含 extra 潜在目标表，供 LLVM indirectbr
         /// 必备的目标列表）。Upstream 对标：`indirect_jump`＋`IndirectJump`。
@@ -1330,14 +1330,14 @@ pub const ZSpawn = struct {
     call: Inst.Ref,
     alloc: Inst.Ref,
 };
-/// z-pass `z_label`/`z_blockaddr` 载荷（存 extra，经 `ty_pl.payload` 传递）。
+/// z-pass `z_label`/`z_labeladdr` 载荷（存 extra，经 `ty_pl.payload` 传递）。
 /// `id` 为 pass 内分配的 label 编号（0 起，函数内唯一）。
 /// 同一载荷结构（master `label` 无载荷、`label_addr` 另结构；此处合一：
 /// 两指令恒成对、id 恒一致，单结构少一次 port 对齐）。
 pub const ZLabel = struct {
     id: u32,
 };
-pub const ZBlockAddr = ZLabel;
+pub const ZLabelAddr = ZLabel;
 /// z-pass `z_indirectbr` 载荷（存 extra，经 `pl_op.payload` 传递）。Trailing:
 /// 0. id: u32 // for each `ids_len`（合法跳转目标表）。
 pub const ZIndirectBr = struct {
@@ -1690,7 +1690,7 @@ pub fn typeOfIndex(air: *const Air, inst: Air.Inst.Index, ip: *const InternPool)
         .z_resume,
         .z_cancel,
         .z_spawn,
-        .z_blockaddr,
+        .z_labeladdr,
         => return datas[@intFromEnum(inst)].ty_pl.ty.toType(),
 
         // z-pass：z_label 纯标定（void；master `label` 同款）。
@@ -2124,7 +2124,7 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
         .z_yield,
         .z_task,
         .z_task_ty,
-        .z_blockaddr,
+        .z_labeladdr,
         => false,
 
         .is_non_null_ptr, .is_null_ptr, .is_non_err_ptr, .is_err_ptr => air.typeOf(data.un_op, ip).isVolatilePtrIp(ip),

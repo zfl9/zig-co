@@ -1533,7 +1533,7 @@ pub const Object = struct {
 
         // z-pass plant-label：actor 预扫描只数 AIR `.arg` 总数（前导 user arg
         // 判别）。label BB 全懒建（getZLabelBlock 按需，master G4 同款）：
-        // z_blockaddr 可能先于/后于其逻辑位置出现，预建的位置约定（首 block =
+        // z_labeladdr 可能先于/后于其逻辑位置出现，预建的位置约定（首 block =
         // entry、后续按序 = chunk）在 plant-label 下不再成立，删。
         if (fn_info.is_z_fn) {
             const all_tags = air.instructions.items(.tag);
@@ -4726,7 +4726,7 @@ pub const FuncGen = struct {
     z_total_args: u32 = 0,
     /// 已消费的 AIR `.arg` 序数（含跳过的 user arg）。
     z_arg_ordinal: u32 = 0,
-    /// z-pass plant-label：z_blockaddr id → LLVM BB（懒建；blockaddress/indirectbr
+    /// z-pass plant-label：z_labeladdr id → LLVM BB（懒建；blockaddress/indirectbr
     /// 目标。用 id 键而非 inst 键：同一 R 标定可能被深 clone 复制多份，id 是逻辑
     /// label 身份，inst 只是某次出现。Upstream 对标 master `z_label_blocks`。）
     z_label_bbs: std.AutoHashMapUnmanaged(u32, Builder.Function.Block.Index) = .{},
@@ -5209,10 +5209,10 @@ pub const FuncGen = struct {
                 .z_cancel => return self.todo("z_cancel marker reached codegen (z_lower NYI)", .{}),
                 .z_task => return self.todo("z_task marker reached codegen (z_lower NYI)", .{}),
                 // z-pass plant-label：z_label 纯标定（切块，无值，走 airZLabel）；
-                // z_blockaddr 纯取址值，走通用 `try` 路径登记 func_inst_table；
+                // z_labeladdr 纯取址值，走通用 `try` 路径登记 func_inst_table；
                 // z_indirectbr 是终结器，上方 noreturn 分支已处理，此处不可达。
                 .z_label          => { try self.airZLabel(inst); continue; },
-                .z_blockaddr      => try self.airZBlockAddr(inst),
+                .z_labeladdr      => try self.airZLabelAddr(inst),
                 .call, .call_always_tail, .call_never_tail, .call_never_inline => |tag| res: {
                     const res = try self.airCall(inst, switch (tag) {
                         .call              => .auto,
@@ -6090,7 +6090,7 @@ pub const FuncGen = struct {
     }
 
     /// z-pass plant-label：id → LLVM BB 懒建（master `getZLabelBlock` 同款：
-    /// z_blockaddr 可先于其逻辑位置被引用——挂起动作的取址发生在标定出现前——
+    /// z_labeladdr 可先于其逻辑位置被引用——挂起动作的取址发生在标定出现前——
     /// LLVM 允许 blockaddress 常量先物化，只要目标块最终存在）。
     fn zGetLabelBlock(self: *FuncGen, id: u32) !Builder.Function.Block.Index {
         if (self.z_label_bbs.get(id)) |bb| return bb;
@@ -6119,14 +6119,14 @@ pub const FuncGen = struct {
         self.wip.cursor = .{ .block = bb };
     }
 
-    /// z-pass plant-label：`z_blockaddr(id)` lowering = master `airLabelAddr` 同款
+    /// z-pass plant-label：`z_labeladdr(id)` lowering = master `airLabelAddr` 同款
     /// （纯取址：blockaddress→usize，不切块；可前向引用尚未标定的 label，BB 懒建）。
-    /// Upstream 对标：`airLabelAddr`。
-    fn airZBlockAddr(self: *FuncGen, inst: Air.Inst.Index) !Builder.Value {
+    /// Upstream 对标：`airLabelAddr`。// lowers to LLVM blockaddress（AIR 概念＝取 z 站点标定地址）。
+    fn airZLabelAddr(self: *FuncGen, inst: Air.Inst.Index) !Builder.Value {
         const o = self.ng.object;
         const pt = self.ng.pt;
         const ty_pl = self.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;
-        const extra = self.air.extraData(Air.ZBlockAddr, ty_pl.payload).data;
+        const extra = self.air.extraData(Air.ZLabelAddr, ty_pl.payload).data;
         const bb = try self.zGetLabelBlock(extra.id);
         const addr_const = try o.builder.blockAddrConst(self.wip.function, bb);
         const usize_ty = try o.lowerType(pt, Type.usize);
