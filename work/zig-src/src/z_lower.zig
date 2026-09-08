@@ -1217,12 +1217,12 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     //   tail: [z_label(EXIT) 统一挂起出口, ret.yielded]
     // 挂起序列（z_yield 处，就地替换 1 条为 N 条；master zirZYield 三段式：
     // suspend-store → indirect_jump(exit) → label l_k）：
-    //   [z_blockaddr(R)取址, sub(R-base), trunc u32, store pc, z_indirectbr(exit)]
+    //   [z_blockaddr(R)取址, sub(R-base), trunc u32, store pc, z_br(exit)]
     //   ＋其后 [z_label(R)标定]（R 体即其后原指令不动＋loads 前插）。
-    // 设计依据（master G3 定论：挂起动作绝不能以 ret 结尾——ret 清空 live-set，
-    // 杀死跨挂起 SSA（pc_ptr/base/result_ptr/param-loads）；只有 indirect_jump
-    // 能保住 live-set；yield 尾重载多余，resume 经 entry dispatch 重进）。
-    // R 标定（z_label(R)）：紧跟挂起 indirectbr 后（LLVM continue 规则进 R 的 BB）。
+    // 设计依据（master G3 定论：挂起动作绝不能以 ret 结尾——ret 终结函数，
+    // 后续 R 体／统一尾无处可落；须经 EXIT 统一尾返回。yield 尾重载多余，
+    // resume 经 entry dispatch 重进）。
+    // R 标定（z_label(R)）：紧跟挂起 z_br 后（LLVM continue 规则进 R 的 BB）。
     // 完成序列（ret 处，就地展开）：[result store?, ret.done]（尾单 ret，真终结）。
     // 统一出口 tail：[z_label(EXIT), ret.yielded]（master lyield 同构；挂起跳此返回）.
     // spill：def 紧跟 store（D 支配 S 形＝直线体全部；三档一般形随嵌套来）；
@@ -1592,12 +1592,11 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 const z_st = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
                     .lhs = pc_ptr_idx.toRef(), .rhs = z_off32.toRef(),
                 } } });
-                // exit 取址＋indirectbr 在此落主 body（统一尾见主 body 末）。
-                // exit 取址（统一挂起出口；master lyield 同构——挂起存 pc 后跳统一尾返回）。
+                // 统一挂起出口（master lyield 同构——挂起存 pc 后跳统一尾返回）。
                 // P4-station-0：直线形 R 出口静态直跳（同上）。
                 const z_exit = try lw.appendZBr(z_exit_id);
                 try z_main.appendSlice(gpa, &.{ z_raddr, z_off, z_off32, z_st, z_exit });
-                // R 标定落定（indirectbr 后同 body 后续；LLVM continue 规则进 R 的 BB）。
+                // R 标定落定（z_br 后同 body 后续；LLVM continue 规则进 R 的 BB）。
                 const z_rmark = try lw.appendZLabel(zrid);
                 try z_main.append(gpa, z_rmark);
                 // R-head loads 共用发射（见 plantEmitRHead；直线形 merge 集恒空）。
@@ -1914,7 +1913,7 @@ fn zEarlyExitOf(sema: *Sema, blk: Air.Inst.Index, main_body: []const Air.Inst.In
 ///   [透传] prologue（上游已落 z_main：casted/base/param/result/dispatch/label0/pre）
 ///   wrap 容器原样（block/loop/repeat/cond 全不动）
 ///   挂起臂＝[臂头原码, setup（子 pc=0＋args）, R1 标＋重派生＋call＋cmp＋存 pc＋
-///     select(cmp→EXIT,CONT)+jump, CONT 标＋臂尾原码（i+=1＋br 回体块重算 cond）]
+///     z_condbr(cmp→EXIT,CONT), CONT 标＋臂尾原码（i+=1＋br 回体块重算 cond）]
 ///   尾 ret 改跳 DONE＋双尾（leaf 同构）。
 /// 不变量：R1 落臂内（首入必经臂头 setup，子帧持久；重入 dispatch 直达 R1 越过 setup）；
 /// CONT 落臂内（done 续体尾回跳，不经 dispatch）；循环条件每轮重算（语义天然）。
@@ -3491,7 +3490,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         defer else_owned.deinit(gpa);
         try then_owned.appendSlice(gpa, then5e);
         try else_owned.appendSlice(gpa, else5e);
-        // D flat：R_sel new_arms 删除（select 直达，无臂）。
+        // D flat：R_sel new_arms 删除（condbr 直达，无臂）。
         // D：R_sel 双臂删除＋主路段缓冲（ai 序发射；零 cond，顺序自由）。
         var seg_bufs: [2]std.ArrayListUnmanaged(Air.Inst.Index) = .{ .empty, .empty };
         defer {
@@ -3501,7 +3500,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         const z_s2_id: u32 = z_ns + 4;
         for (arm_sites.items, 0..) |as, ai| {
             const rid: u32 = @intCast(ai + 1);
-            // D flat：R_sel 臂删除（select 直达；Sema 臂前缀行号孤儿，零语义）。
+            // D flat：R_sel 臂删除（condbr 直达；Sema 臂前缀行号孤儿，零语义）。
             const sk_id: u32 = if (as.then_arm) z_s1_id else z_s2_id;
             // Rk 主路段（直线脊柱同构；Sk 标定＋setup 首入一次，R 标后重派生）。
             var sg = &seg_bufs[ai];
@@ -3670,8 +3669,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             const z_rj = try lw.appendZCondBr(cmp.toRef(), z_exit_id, z_end_id);
             try sg.appendSlice(gpa, &.{z_rj});
         }
-        // D 装配：prologue＋dispatch＋carriers（一次存 flat）＋R_sel select直达 → R1/R2 主路段 → 双尾。
-        // Sema cond／wrap 不再引用（行号孤儿；臂尾 br 同弃）。零 cond：全 flat computed-goto。
+        // D 装配：prologue＋dispatch＋carriers（一次存 flat）＋R_sel condbr直达 → R1/R2 主路段 → 双尾。
+        // Sema cond／wrap 不再引用（行号孤儿；臂尾 br 同弃）。零 cond：静态直跳＋entry 动态派发。
         const co_cond: Air.Inst.Ref = sema.air_instructions.items(.data)[@intFromEnum(co)].pl_op.operand;
         // D carriers 一次存（flat 首入必经；重驱越过经 dispatch 直达 R，读旧值）。
         const car_fr = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
@@ -3796,7 +3795,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         }
         // S1-5b RSEL 入口（pre-chain done 跳转标号；5a/5c 无此标号零触动）。
         if (is_5b) try z_main.append(gpa, try lw.appendZLabel(z_rsel_id));
-        // D R_sel select直达（cond→select＋indirectbr；flat 零镜像零 tomb，P0 整类消灭）。
+        // D R_sel condbr 直达（P0 整类消灭；flat 零镜像零 tomb）。
         // S1-5b：选路值改帧 load（cond 原操作数＝pre marker 孤儿；门已保 co_cond 直指 marker）。
         const co_use: Air.Inst.Ref = if (is_5b) blk: {
             var qsi: usize = 0;
@@ -6266,10 +6265,8 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
         ex[ic_pay2 + n2] = @intFromEnum(res_ref);
     }
     // EXP-B：首调状态分支（inner 之后插入；ar 值就地读）。
-    // Sema 原生 if 同形：outer block＋双臂 br。cond mirror 数学要求臂以 br 结尾
-    // （倒序分析中 br 把 live 重置为 block 入口集，两臂才能都看到分支后 uses）；
-    // flat 重入体（无 br）使 else 从空集起步，误杀分支后才用的值（spawn0 %32 案）。
-    // 交接 §2.3-3“flat 可行”作废（当时 Verify 从未跑通，latent bug）。
+    // Sema 原生 if 同形：outer block＋双臂 br。臂恒以 br 结尾（结构要求：
+    // block 臂须终结器收敛，br 携块结果；spawn0 %32 案为反例）。
     const ar_ref: Air.Inst.Ref = inner_idx.toRef();
     const is_y_idx = try lw.appendInstIndex(.{ .tag = .cmp_eq, .data = .{ .bin_op = .{
         .lhs = ar_ref, .rhs = ar_yielded,
@@ -6383,6 +6380,8 @@ const LowerWriter = struct {
         } } });
     }
 
+    // z-pass P4：仅 entry 动态派发用此条（target＝base+pc 运行时算出，目标表＝全部动态 pc）。
+    // 铁律：一切静态已知目标走 z_br／z_condbr，禁在此处传单例 ids（P5 关账）。
     fn appendZIndirectBr(lw: *LowerWriter, target: Air.Inst.Ref, ids: []const u32) Zcu.SemaError!Air.Inst.Index {
         const sema = lw.sema;
         const payload = try sema.addExtra(Air.ZIndirectBr{ .ids_len = @intCast(ids.len) });
@@ -6393,8 +6392,7 @@ const LowerWriter = struct {
         } } });
     }
 
-    /// cond_br 合成（分支体须 extra 独占，且重入臂以 br 结尾重置 live；
-    /// flat 重入体破坏 mirror 数学，见 EXP-B spawn0 %32 案）。
+    /// cond_br 合成（分支体须 extra 独占；重入臂恒以 br 结尾收敛，结构要求）。
     fn appendCondBr(lw: *LowerWriter, cond: Air.Inst.Ref, then_body: []const Air.Inst.Index, else_body: []const Air.Inst.Index) Zcu.SemaError!Air.Inst.Index {
         const sema = lw.sema;
         const payload = try sema.addExtra(Air.CondBr{
