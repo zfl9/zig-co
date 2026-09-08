@@ -40,7 +40,15 @@
 - 证伪记录：禁 tail 门→bly 孤儿被回滚转干净 TODO（原地崩）；禁 early 门→prev-seg
   `dangling use at store %75` 点火回滚转 TODO。两门恢复后矩阵 91/29/0/0。
 
-## 三、P3：新原语（零行为改动）
+## 三、P3：新原语 ✅ 已落地（2026-09-08 晚，`71a928d0`，14 文件 +98-9，矩阵不动）
+
+- `z_br`（ty_pl＋ZBr＝ZLabel 别名）＋`z_condbr`（pl_op＋ZCondBr{t,f}），双 noreturn；
+  Air.Tag/载荷/typeOf/mustLower＋Legalize 透传＋print writers＋types_resolved＋
+  RefWalker 入组＋Liveness/Verify/arch/c/aarch64 穷尽臂＋airZBr/airZCondBr
+ （`wip.br`／`brCond(..., .none)`，incoming 记账同 indirectbr）。
+- handler 落地时无发射方（死代码过渡），由 P4-station-0/1 活体验证。
+
+## 三、P3：新原语（零行为改动）[原文存档]
 
 - `z_br(label_id)` → `builder.br`（~6 行，对标 airZLabel 的 goto 语义）。
 - `z_condbr(cond, t_id, f_id)` → `builder.condBr`（~10 行）。
@@ -48,13 +56,34 @@
   **RefWalker 臂（关键：缺臂则门全拒）**。
 - 后端复用 `zGetLabelBlock` 懒建（前向引用已合法）。矩阵须纹丝不动（91/29）。
 
-## 四、P4：emitter 逐站迁移（每站独立矩阵）
+## 四、P4：emitter 逐站迁移 ✅ 发射侧收官（2026-09-08 晚，每站独立矩阵 91/29/0/0）
+
+- station-0（`b657609c`）：leaf R 臂 exit→z_br（臂改写＋直线双形，airZBr 活体）。
+- station-1（`75cdb6e2`）：loop 站 yielded 判 select 四件套→z_condbr＋DONE 尾→z_br。
+- station-2a（`91c3f9bb`）：leaf 残留 DONE×2→z_br。
+- station-2b（`fb69f333`）：comp D-inner→condbr＋4 纯静态尾→br。
+- station-2c（`8878aea2`）：comp select 清零（pre-chain/RSEL/站尾/cancel/R 判→condbr）。
+- 收官态：合成 select 零残留；indirectbr 仅剩 leaf:1289／comp:3439 两个真 entry 派发；
+  `z_blockaddr` 仅剩存 pc 算术＋dispatch 基址。drive/spawn 门卫为 Sema 原生 cond_br（保留）。
+
+## 四、P4：emitter 逐站迁移（每站独立矩阵）[原文存档]
 
 顺序（由小到大）：leaf 挂起臂（then/done）→ comp 站点（yielded/done 判→condbr；
 exit/cont/done/join/sink→br）→ drive/spawn 门卫跳转 → loop（CONT/EXIT/DONE）→
 5b RSEL select→condbr。entry 派发 stable indirectbr，ids 表缩到纯动态集。
 
-## 五、P5：删死械（关账条件）
+## 五、P5：删死械 ✅ 部分落地（`b6c928fe`，零功能）
+
+- 注释扫雷（D-flat mirror 遗迹→结构语言）＋appendZIndirectBr 铁律制度化
+  （仅 entry 动态派发可用，静态目标禁单例 ids）。
+- ⏸ ids 缩纯动态集延后：S/pre id 仍被存 pc（R0→S 经 dispatch），需全站 pc 值审计；
+  收益仅 indirectbr 元数据瘦身，留待拆分（§2-#3）时顺手做。
+- 📐 拆分开题决议（量体：plant1b1 2596 行占 40%、lowerLeaf 1110 行）：暂不开。
+  纯搬运零收益＋回归风险；拆分服务 port 可读性，须在功能线冻结后做。
+  顺序：P4 关账(104/13)→Release 全量→拆分→port。
+- §2-#1 更正：旧机删除已兑现（`c83ae8bb` -1192，P3-3），非剩余项。
+
+## 五、P5：删死械（关账条件）[原文存档]
 
 静态目标的 `z_blockaddr` 物化、select 合成、ids 装配、appendCondBr mirror 契约中
 liveness 专属半（重评后）、`@ptrCast` 现取点顺带收敛。目标：plant1b1 显著瘦身，

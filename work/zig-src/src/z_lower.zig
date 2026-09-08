@@ -3630,9 +3630,9 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             const z_st = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
                 .lhs = z_pc_f.toRef(), .rhs = z_off32.toRef(),
             } } });
-            const z_exit_addr = try lw.appendZBlockAddr(z_exit_id, usize_ref);
             // D flat：挂起存 pc（无条件；done 路 pc 残留无人读）。
-            try sg.appendSlice(gpa, &.{ z_pc_f, z_raddr, z_base_f, z_off, z_off32, z_st, z_exit_addr });
+            // P5：exit 取址已死（2b-condbr 化后无消费者），不合成。
+            try sg.appendSlice(gpa, &.{ z_pc_f, z_raddr, z_base_f, z_off, z_off32, z_st });
             // D flat dup：结果链派生（直挂 seg_f2；零 cond，flat 共享合法；void 无 rchain）。
             var dup_rc: ?Air.Inst.Ref = null;
             if (r_ty.toIntern() != .void_type) {
