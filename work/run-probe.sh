@@ -207,8 +207,6 @@ while [ "$idx" -lt "$total" ]; do
 done
 
 echo ""
-echo "==== 探针汇总 ===="
-echo "pass=${CNT[pass]} reject=${CNT[reject]} crash=${CNT[crash]} runfail=${CNT[runfail]} (total=$total)"
 
 show_detail() {
     local n="$1" base="$1" f
@@ -241,6 +239,8 @@ if [ ${#REJECTED[@]} -gt 0 ] || [ ${#CRASHED[@]} -gt 0 ] || [ ${#RUNFAILED[@]} -
     echo "runfail: ${RUNFAILED[*]}"
 fi
 echo "探针日志: $LOG_FILE"
+echo "==== 探针汇总 ===="
+echo "pass=${CNT[pass]} reject=${CNT[reject]} crash=${CNT[crash]} runfail=${CNT[runfail]} (total=$total)"
 if [ ${#CRASHED[@]} -gt 0 ] || [ ${#RUNFAILED[@]} -gt 0 ]; then
     exit 1
 fi

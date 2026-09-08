@@ -264,8 +264,6 @@ done
 
 echo ""
 echo "工作目录(日志): $RUN_DIR"
-echo "==== 结果汇总 ===="
-echo "pass=${CNT[pass]} fail=${CNT[fail]} tests-fail_abort=${CNT[abort]}"
 
 # 失败用例错误详情直出：编译错→ error: 行；运行失败→ 输出尾部；
 # 免去逐个翻 RUN_DIR 日志（日志本体仍全量保留在 RUN_DIR）。
@@ -300,6 +298,8 @@ fi
 [ ${#FAILED[@]} -gt 0 ] && echo "failed: ${FAILED[*]}"
 [ ${#ABORTED[@]} -gt 0 ] && echo "abort_compiler: ${ABORTED[*]}"
 echo "矩阵日志: $LOG_FILE"
+echo "==== 结果汇总 ===="
+echo "pass=${CNT[pass]} fail=${CNT[fail]} tests-fail_abort=${CNT[abort]}"
 # 显式退出码：0=全绿；1=有用例失败/编译器 abort。（此前脚本以末尾 [ ] 表达式
 # 的返回值收尾——全绿时恰好为假 → rc=1，曾造成「全绿却 rc!=0」的误读。）
 if [ ${#FAILED[@]} -gt 0 ] || [ ${#ABORTED[@]} -gt 0 ]; then
