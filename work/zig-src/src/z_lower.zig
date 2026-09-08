@@ -1360,8 +1360,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         const z_st = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
             .lhs = pc_ptr_idx.toRef(), .rhs = z_off32.toRef(),
         } } });
-        const z_exit_addr = try lw.appendZBlockAddr(z_exit_id, usize_ref);
-        const z_exit = try lw.appendZIndirectBr(z_exit_addr.toRef(), ids.items);
+        // P4-station-0：R 臂出口静态直跳（exit 恒标定；blockaddr＋indirectbr 退役）。
+        const z_exit = try lw.appendZBr(z_exit_id);
         const z_rmark = try lw.appendZLabel(zrid);
         const zypos: usize = zny.pos;
         var znew_arm: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -1376,7 +1376,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             try znew_arm.append(gpa, zainst);
             if (z_store_mat.get(zainst)) |zm| try znew_arm.appendSlice(gpa, &.{ zm.fp, zm.ld });
         }
-        try znew_arm.appendSlice(gpa, &.{ z_exit_addr, z_raddr, z_off, z_off32, z_st, z_exit, z_rmark });
+        try znew_arm.appendSlice(gpa, &.{ z_raddr, z_off, z_off32, z_st, z_exit, z_rmark });
         // R-head loads 共用发射（R 区用点；merge 集用户跳过，走用点前现载）。
         const zymat: ?ZYieldMat = zYieldMatOf(&yield_defs, task_ty_opt, zny.inst, task_arg.toRef());
         if (!try plantEmitRHead(pt, sema, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc, &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_of, &z_merge_userset, zrid, &znew_arm, zymat, &yield_defs, &z_r_ld)) return false;
@@ -1595,9 +1595,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 } } });
                 // exit 取址＋indirectbr 在此落主 body（统一尾见主 body 末）。
                 // exit 取址（统一挂起出口；master lyield 同构——挂起存 pc 后跳统一尾返回）。
-                const z_exit_addr = try lw.appendZBlockAddr(z_exit_id, usize_ref);
-                try z_main.append(gpa, z_exit_addr);
-                const z_exit = try lw.appendZIndirectBr(z_exit_addr.toRef(), ids.items);
+                // P4-station-0：直线形 R 出口静态直跳（同上）。
+                const z_exit = try lw.appendZBr(z_exit_id);
                 try z_main.appendSlice(gpa, &.{ z_raddr, z_off, z_off32, z_st, z_exit });
                 // R 标定落定（indirectbr 后同 body 后续；LLVM continue 规则进 R 的 BB）。
                 const z_rmark = try lw.appendZLabel(zrid);
@@ -6400,6 +6399,14 @@ const LowerWriter = struct {
         const payload = try lw.sema.addExtra(Air.ZBlockAddr{ .id = id });
         return lw.appendInstIndex(.{ .tag = .z_blockaddr, .data = .{ .ty_pl = .{
             .ty = usize_ref, .payload = payload,
+        } } });
+    }
+
+    // z-pass P4：z_br 合成（静态直跳；void 结果；id 经 ZBr 载荷）。
+    fn appendZBr(lw: *LowerWriter, id: u32) Zcu.SemaError!Air.Inst.Index {
+        const payload = try lw.sema.addExtra(Air.ZBr{ .id = id });
+        return lw.appendInstIndex(.{ .tag = .z_br, .data = .{ .ty_pl = .{
+            .ty = .void_type, .payload = payload,
         } } });
     }
 
