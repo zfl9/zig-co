@@ -246,6 +246,7 @@ const ZYieldMat = struct { def: Air.Inst.Index, task: Air.Inst.Ref, task_ty: Typ
 /// 装配只动挂起臂体，循环骨架（block/loop/repeat）原样保留。
 /// var 帧槽：循环携带 var（顶层 alloc，经 leaf `plant var 帧化`同构登记）随本快照
 /// 同步携带（alloc_defs owned 拷入，门后 frame 布局消费，见 lowerCompLoop 步骤一）。
+/// 臂快照：挂起臂体 owned 拷入（arm_owned；装配复用免二次定位，leaf znest 同构）。
 /// 槽类型取 pointee（`T` 值类型，leaf 1092 行同款 `a_ty.toIntern()`；alloc 指令 Data.ty
 /// 系 `*T` 指针型，frame 存值槽——禁整指针直存，port 时必错）。
 const ZLoopSite = struct {
@@ -265,6 +266,8 @@ const ZLoopSite = struct {
     child_r_ty: Type,
     alloc_defs: std.ArrayListUnmanaged(Air.Inst.Index),
     alloc_tys: std.ArrayListUnmanaged(Type),
+    arm_owned: std.ArrayListUnmanaged(Air.Inst.Index),
+    arm_hints: Air.CondBr.BranchHints,
 };
 /// 循环挂起点定位（P4-1 门唯一真相源，纯读零变异产出；失败→null）。
 /// 识别形：顶层＝透传（arg/dbg/alloc/store_safe）＋单循环容器＋尾 ret；
@@ -339,6 +342,11 @@ fn zLoopSiteOf(
     const mp = datas[@intFromEnum(marker)].ty_pl.payload;
     const inner: Air.Inst.Index = @enumFromInt(sema.air_extra.items[mp + 1]);
     if (tags[@intFromEnum(inner)] != .call) return null;
+    // 臂快照 owned 拷入（leaf znest 同构：extra 只读借用，append 期重分配悬空；
+    // 装配复用免二次定位，禁漂移）。hints 同步快照（回写保留，writeBodyAt 同款）。
+    var arm_owned: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    errdefer arm_owned.deinit(sema.gpa);
+    arm_owned.appendSlice(sema.gpa, then_arm_body) catch return null;
     // var 帧槽：顶层 alloc 全登记（leaf `plant var 帧化`同构：void 槽响亮拒，他形 null）。
     // owned 拷入（门后 frame 布局消费；零 append 期借用稳定，拷贝防后人悬空）。
     // 槽类型＝pointee 值类型（leaf 1092 行同款；frame 存值槽，改写经槽指针直通）。
@@ -373,6 +381,8 @@ fn zLoopSiteOf(
         .child_r_ty = datas[@intFromEnum(marker)].ty_pl.ty.toType(),
         .alloc_defs = alloc_defs,
         .alloc_tys = alloc_tys,
+        .arm_owned = arm_owned,
+        .arm_hints = cx.data.branch_hints,
     };
 }
 /// ZYieldMat 装配（yield 带值＋task 型已知才有效；任一不满足→null，R-head 无动作；
@@ -2151,6 +2161,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             ls.ptypes.deinit(gpa);
             ls.alloc_defs.deinit(gpa);
             ls.alloc_tys.deinit(gpa);
+            ls.arm_owned.deinit(gpa);
         }
     };
     for (main_body) |inst| {
