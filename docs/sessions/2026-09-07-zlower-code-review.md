@@ -328,3 +328,15 @@ call，ReleaseFast/Small 用裸 `.unreach`（z_lower.zig:5337，对标 Sema.anal
   级）＋重编，量级远超“5 行”。暂缓，等作者对齐或下次联调真需要时再议。
 - **§2-#3／§6／§7／§8**：未动。#3 恶化中（plant1b1 继续膨胀＋新增 lowerCompLoop
   ~150 行），重申 P4 关账后立刻拆；@ptrCast 88→111，第一刀新增现取点记入 A 类待收。
+- **§8 提前落地（2026-09-08 下午，去 liveness＋LLVM verifier 常开，91/29/0/0）**：
+  开关＝`wantsLiveness` 加 `.stage2_llvm=>false`（aarch64 先例）＋`fgIsUnused`
+  null 恒 false＋`canElideLoad` 早返；verifier＝`zig_llvm.cpp assertions_on` 常开
+  （全文件仅门控两处 `VerifierPass`，零 Zig 成本——§9.3 的绑定方案作废，更原生）。
+  代价＝两崩（被 liveness-skip 掩盖的合成期孤儿＋被 Verify 拦的坏 AIR），已根治／门回：
+  ①bnd-loop-yield→**改写前置门原则**（var 改写不可逆，tail 门前移 5a-ret 后）；
+  ②comp-arg-from-prev-seg→segs 早源实参门回 false（setup 存原始引用失支配，P4-5 根治）。
+  **workaround 同步拆除**：Liveness.zig／Verify.zig 整文件 revert 纯上游（＋82／＋68→
+  ＋6／＋3，三处穷尽 switch 加 `z_*=>unreachable` fail-loud 不变量臂）；entry anchor
+  前期已自然消亡（零悬空 blockaddr）；`save_err_return_trace` 补 `.none→0` spec 路。
+  认知修正：LLVM verifier 接不住合成期错（跑在 module 管线口，崩在逐函数 codegen 途中），
+  AIR Verify 的替代＝前置门＋崩溃 fail-loud，不是 verifier。ReleaseFast 四形状重抽全绿。

@@ -2736,6 +2736,20 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         zret_val = zop;
     }
     log.debug("comp {} 5a-ret: ok sites={} arms={}", .{ func_index, sites.items.len, arm_sites.items.len });
+    // P4-1 第二刀门（改写前置：params 取帧/var 改写为全局不可逆变异，其后一切他形
+    // 必须在此前拒；否则残留引用孤儿 vfp→codegen 崩（bnd-loop-yield 案：定位器容尾 load
+    // 放行 2-var→改写落盘→装配门拒→孤儿）。纯读零变异；装配内同判留作防御复核。
+    if (loop_site) |*pre_ls| {
+        if (r_ty.toIntern() != .void_type) {
+            const zop = sema.air_instructions.items(.data)[@intFromEnum(zret)].un_op;
+            if (zop.toIndexAllowNone()) |zoi| {
+                if (pre_ls.alloc_defs.items.len != 1) return false;
+                if (sema.air_instructions.items(.tag)[@intFromEnum(zoi)] != .load) return false;
+                const ldty = sema.air_instructions.items(.data)[@intFromEnum(zoi)].ty_op.ty.toType();
+                if (ldty.toIntern() != r_ty.toIntern()) return false;
+            }
+        }
+    }
     // D 分区（门后零变异：纯 list append，OOM 即 false）：pre_code 按 cond 容器位置
     // 切真前段（R0）与后段（Ra）。Sema 序保：pre_code 保持 main_body 序，切分点唯一。
     var pre_pre: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -2858,7 +2872,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     // 站点实参源门（prologue .arg/常量直用；pre 源全站经帧（R0→S 经 indirectbr，
     // LLVM 真支配截断，站 1 直连同断——t7b2b 案；4d setup-spill 登记，S 段取）；
     // segs[j] 源 j<sk 站→4a load-back；晚段/marker 他处→拒。他形→false，零变异。）
-    for (sites.items, 0..) |st, sk| {
+    for (sites.items) |st| {
         for (st.args.items) |su| {
             const oi = su.toIndexAllowNone() orelse continue;
             if (tags[@intFromEnum(oi)] == .arg) continue;
@@ -2876,16 +2890,12 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 if (!known) try spill_vals.append(gpa, oi);
                 continue;
             }
-            var early = false;
-            var j: usize = 0;
-            while (j < sk) : (j += 1) {
-                for (segs.items[j].items) |m| if (m == oi) {
-                    early = true;
-                    break;
-                };
-                if (early) break;
-            }
-            if (!early) return false;
+            // P4-5（去 liveness 案）：segs 早源实参→false 响亮拒（setup 存原始引用，
+            // 段重构后 def 不在 setup 文本支配前→孤儿崩；pre 源走 4d 帧链安全不动）。
+            // 根治＝P4-5（本探针即 spec：comp-arg-from-prev-seg）。
+            // 注：曾容 early 走 4a load-back（门注 segs[j]→4a），去 liveness 后证实
+            // setup Erstpfad 恒悬空——该容忍从未真正 work（旧 C 红 LivenessInvalid 为证）。
+            return false;
         }
     }
     // 分段支配门（LLVM 真支配：resume 可跳过 pre 及任一段头；段值仅本段＋dbg 用，

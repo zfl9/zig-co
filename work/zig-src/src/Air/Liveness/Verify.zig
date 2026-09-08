@@ -68,9 +68,6 @@ fn verifyBody(self: *Verify, body: []const Air.Inst.Index) Error!void {
             .work_item_id,
             .work_group_size,
             .work_group_id,
-            // z-pass：z_label 纯标定（master Verify 同款列 label/label_addr）。
-            // z-pass：z_label/z_blockaddr 纯标定/取址（master Verify 同款列 label/label_addr）。
-            .z_label, .z_blockaddr,
             => try self.verifyInstOperands(inst, .{ .none, .none, .none }),
 
             .trap, .unreach => {
@@ -125,10 +122,6 @@ fn verifyBody(self: *Verify, body: []const Air.Inst.Index) Error!void {
             .c_va_arg,
             .c_va_copy,
             .abs,
-            // z-pass：单操作数标记（z_task_ty 从不落盘，arm 恒不可达）。
-            .z_yield,
-            .z_task,
-            .z_task_ty,
             => {
                 const ty_op = data[@intFromEnum(inst)].ty_op;
                 try self.verifyInstOperands(inst, .{ ty_op.operand, .none, .none });
@@ -172,8 +165,6 @@ fn verifyBody(self: *Verify, body: []const Air.Inst.Index) Error!void {
             => {
                 const un_op = data[@intFromEnum(inst)].un_op;
                 try self.verifyInstOperands(inst, .{ un_op, .none, .none });
-                // z-pass plant-label：ret 恒为真函数终结（挂起走 z_indirectbr），
-                // 原生断言原样保留，无放宽。
                 // This instruction terminates the function, so everything should be dead
                 if (self.live.count() > 0) return invalid("%{f}: instructions still alive", .{inst});
             },
@@ -181,7 +172,6 @@ fn verifyBody(self: *Verify, body: []const Air.Inst.Index) Error!void {
             .dbg_var_val,
             .dbg_arg_inline,
             .wasm_memory_grow,
-            .z_indirectbr,
             => {
                 const pl_op = data[@intFromEnum(inst)].pl_op;
                 try self.verifyInstOperands(inst, .{ pl_op.operand, .none, .none });
@@ -295,19 +285,10 @@ fn verifyBody(self: *Verify, body: []const Air.Inst.Index) Error!void {
             .ptr_elem_ptr,
             .slice_elem_ptr,
             .slice,
-            .z_resume,
-            .z_cancel,
             => {
                 const ty_pl = data[@intFromEnum(inst)].ty_pl;
                 const extra = self.air.extraData(Air.Bin, ty_pl.payload).data;
                 try self.verifyInstOperands(inst, .{ extra.lhs, extra.rhs, .none });
-            },
-
-            // z-pass：spawn 标记（allocator + 内层 call + alloc call，L2a；与 Liveness 分析臂同序）。
-            .z_spawn => {
-                const ty_pl = data[@intFromEnum(inst)].ty_pl;
-                const extra = self.air.extraData(Air.ZSpawn, ty_pl.payload).data;
-                try self.verifyInstOperands(inst, .{ extra.allocator, extra.call, extra.alloc });
             },
             .shuffle_one => {
                 const unwrapped = self.air.unwrapShuffleOne(self.zcu, inst);
@@ -365,12 +346,6 @@ fn verifyBody(self: *Verify, body: []const Air.Inst.Index) Error!void {
                 for (elements) |element| {
                     try self.verifyOperand(inst, element, bt.feed());
                 }
-                try self.verifyInst(inst);
-            },
-            // z-pass：z_call marker（ty_pl/Call，无引用操作数）。
-            .@"z_call" => {
-                const extra = self.air.extraData(Air.Call, data[@intFromEnum(inst)].ty_pl.payload);
-                _ = extra;
                 try self.verifyInst(inst);
             },
             .call, .call_always_tail, .call_never_tail, .call_never_inline => {
@@ -607,6 +582,9 @@ fn verifyBody(self: *Verify, body: []const Air.Inst.Index) Error!void {
 
                 try self.verifyInst(inst);
             },
+            // z-pass: z_* never reaches liveness (LLVM path skips analysis;
+            // markers expanded pre-codegen). Fail loud if the invariant breaks.
+            .z_yield, .z_task, .z_task_ty, .z_spawn, .z_resume, .z_cancel, .@"z_call", .z_label, .z_blockaddr, .z_indirectbr => unreachable,
         }
     }
 }

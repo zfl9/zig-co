@@ -1505,7 +1505,7 @@ pub const Object = struct {
         var fg: FuncGen = .{
             .gpa = gpa,
             .air = air.*,
-            .liveness = liveness.*.?,
+            .liveness = liveness.*,
             .ng = &ng,
             .wip = wip,
             .is_naked = fn_info.cc == .naked,
@@ -4686,7 +4686,7 @@ pub const FuncGen = struct {
     gpa: Allocator,
     ng: *NavGen,
     air: Air,
-    liveness: Air.Liveness,
+    liveness: ?Air.Liveness,
     wip: Builder.WipFunction,
     is_naked: bool,
     fuzz: ?Fuzz,
@@ -4889,7 +4889,7 @@ pub const FuncGen = struct {
             },
         }
         for (body, 0..) |inst, i| {
-            if (self.liveness.isUnused(inst) and !self.air.mustLower(inst, ip)) continue;
+            if (fgIsUnused(self, inst) and !self.air.mustLower(inst, ip)) continue;
 
             const val: Builder.Value = switch (air_tags[@intFromEnum(inst)]) {
                 // zig fmt: off
@@ -5584,7 +5584,7 @@ pub const FuncGen = struct {
             return .none;
         }
 
-        if (self.liveness.isUnused(inst) or !return_type.hasRuntimeBitsIgnoreComptime(zcu)) {
+        if (fgIsUnused(self, inst) or !return_type.hasRuntimeBitsIgnoreComptime(zcu)) {
             return .none;
         }
 
@@ -6414,7 +6414,7 @@ pub const FuncGen = struct {
         const err_union_ty = self.typeOf(pl_op.operand);
         const payload_ty = self.typeOfIndex(inst);
         const can_elide_load = if (isByRef(payload_ty, zcu)) self.canElideLoad(body_tail) else false;
-        const is_unused = self.liveness.isUnused(inst);
+        const is_unused = fgIsUnused(self, inst);
         return lowerTry(self, err_union, body, err_union_ty, false, can_elide_load, is_unused, err_cold);
     }
 
@@ -6425,7 +6425,7 @@ pub const FuncGen = struct {
         const err_union_ptr = try self.resolveInst(extra.data.ptr);
         const body: []const Air.Inst.Index = @ptrCast(self.air.extra.items[extra.end..][0..extra.data.body_len]);
         const err_union_ty = self.typeOf(extra.data.ptr).childType(zcu);
-        const is_unused = self.liveness.isUnused(inst);
+        const is_unused = fgIsUnused(self, inst);
 
         self.maybeMarkAllowZeroAccess(self.typeOf(extra.data.ptr).ptrInfo(zcu));
 
@@ -7964,7 +7964,7 @@ pub const FuncGen = struct {
         _ = try self.wip.store(access_kind, non_null_bit, non_null_ptr, .default);
 
         // Then return the payload pointer (only if it's used).
-        if (self.liveness.isUnused(inst)) return .none;
+        if (fgIsUnused(self, inst)) return .none;
 
         return self.wip.gepStruct(optional_llvm_ty, operand, 0, "");
     }
@@ -8105,7 +8105,7 @@ pub const FuncGen = struct {
             _ = try self.wip.store(access_kind, non_error_val, non_null_ptr, error_alignment);
         }
         // Then return the payload pointer (only if it is used).
-        if (self.liveness.isUnused(inst)) return .none;
+        if (fgIsUnused(self, inst)) return .none;
 
         const payload_offset = try errUnionPayloadOffset(payload_ty, pt);
         return self.wip.gepStruct(err_union_llvm_ty, operand, payload_offset, "");
@@ -8133,11 +8133,16 @@ pub const FuncGen = struct {
 
         const struct_llvm_ty = try o.lowerType(pt, struct_ty);
         const llvm_field_index = o.llvmFieldIndex(struct_ty, field_index).?;
+        const field_alignment = struct_ty.fieldAlignment(field_index, zcu);
+        const field_ty = struct_ty.fieldType(field_index, zcu);
+        if (self.err_ret_trace == .none) {
+            // z-pass 去 liveness：旧剪枝下此指令恒 dead 而从未发射，现按 spec 取 0 路。
+            const field_llvm_ty = try o.lowerType(pt, field_ty);
+            return o.builder.intValue(field_llvm_ty, 0);
+        }
         assert(self.err_ret_trace != .none);
         const field_ptr =
             try self.wip.gepStruct(struct_llvm_ty, self.err_ret_trace, llvm_field_index, "");
-        const field_alignment = struct_ty.fieldAlignment(field_index, zcu);
-        const field_ty = struct_ty.fieldType(field_index, zcu);
         const field_ptr_ty = try pt.ptrType(.{
             .child = field_ty.toIntern(),
             .flags = .{ .alignment = field_alignment },
@@ -9896,11 +9901,18 @@ pub const FuncGen = struct {
     /// safely return the operand without making a copy.
     ///
     /// The first instruction of `body_tail` is the one whose copy we want to elide.
+    /// z-pass 去 liveness（review §8）：null＝全发射（保守正确，LLVM DCE 兜底）。
+    fn fgIsUnused(fg: *const FuncGen, inst: Air.Inst.Index) bool {
+        const l = fg.liveness orelse return false;
+        return l.isUnused(inst);
+    }
+
     fn canElideLoad(fg: *FuncGen, body_tail: []const Air.Inst.Index) bool {
+        if (fg.liveness == null) return false; // 去 liveness：恒不 elide（保守正确）。
         const zcu = fg.ng.pt.zcu;
         const ip = &zcu.intern_pool;
         for (body_tail[1..]) |body_inst| {
-            switch (fg.liveness.categorizeOperand(fg.air, zcu, body_inst, body_tail[0], ip)) {
+            switch (fg.liveness.?.categorizeOperand(fg.air, zcu, body_inst, body_tail[0], ip)) {
                 .none => continue,
                 .write, .noret, .complex => return false,
                 .tomb => return true,

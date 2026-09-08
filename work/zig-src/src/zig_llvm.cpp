@@ -74,11 +74,8 @@
 
 using namespace llvm;
 
-#ifndef NDEBUG
+// z-pass: LLVM verifier 常开（去 liveness 的替代门；本 flag 全文件仅门控两处 VerifierPass，无其他断言开销）。
 static const bool assertions_on = true;
-#else
-static const bool assertions_on = false;
-#endif
 
 LLVMTargetMachineRef ZigLLVMCreateTargetMachine(LLVMTargetRef T, const char *Triple,
     const char *CPU, const char *Features, LLVMCodeGenOptLevel Level, LLVMRelocMode Reloc,

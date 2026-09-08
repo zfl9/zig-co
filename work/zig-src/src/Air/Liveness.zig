@@ -175,8 +175,6 @@ pub fn analyze(zcu: *Zcu, air: Air, intern_pool: *InternPool) Allocator.Error!Li
         data.old_extra = a.extra;
         a.extra = .{};
         try analyzeBody(&a, .main_analysis, &data, main_body);
-        // z-pass：z 函数体尾是 chunk ret（豁免清空），此处补函数级终结清空。
-        data.live_set.clearRetainingCapacity();
         assert(data.live_set.count() == 0);
     }
 
@@ -485,44 +483,6 @@ pub fn categorizeOperand(
             return .none;
         },
 
-        // z-pass：z_call 与 .call 载荷布局相同；其余标记按各自数据形态处理
-        // （pass 在 Liveness 前已展开，此处仅防御性正确）。
-        // z_task_ty 从不落盘（Sema 直接返回类型值），此 arm 恒不可达。
-        .z_yield, .z_task, .z_task_ty => {
-            const o = air_datas[@intFromEnum(inst)].ty_op;
-            if (o.operand == operand_ref) return matchOperandSmallIndex(l, inst, 0, .none);
-            return .none;
-        },
-
-        .z_resume, .z_cancel => {
-            const ty_pl = air_datas[@intFromEnum(inst)].ty_pl;
-            const extra = air.extraData(Air.Bin, ty_pl.payload).data;
-            if (extra.lhs == operand_ref) return matchOperandSmallIndex(l, inst, 0, .none);
-            if (extra.rhs == operand_ref) return matchOperandSmallIndex(l, inst, 1, .none);
-            return .none;
-        },
-
-        .z_spawn => {
-            const ty_pl = air_datas[@intFromEnum(inst)].ty_pl;
-            const extra = air.extraData(Air.ZSpawn, ty_pl.payload).data;
-            if (extra.allocator == operand_ref) return matchOperandSmallIndex(l, inst, 0, .none);
-            if (extra.call == operand_ref) return matchOperandSmallIndex(l, inst, 1, .none);
-            if (extra.alloc == operand_ref) return matchOperandSmallIndex(l, inst, 2, .none);
-            return .none;
-        },
-
-        .@"z_call" => return .none, // marker（ty_pl/Call，无引用操作数）
-        // z-pass plant-label：z_label 纯标定（master G1：label no-op）。
-        .z_label => return .none,
-        .z_blockaddr => return .none, // 取址纯值（ty_pl/ZBlockAddr，id 立即数无引用）
-        // z-pass plant-label：z_indirectbr 是 computed-goto 终结器（master 同款列
-        // `.noret`：后继经 label 重进，任何值都不死于此——`.none` 会把不死的
-        // operand 记 tomb，Verify 误报 dead-reuse）。
-        .z_indirectbr => {
-            const o = air_datas[@intFromEnum(inst)].pl_op;
-            if (o.operand == operand_ref) return matchOperandSmallIndex(l, inst, 0, .noret);
-            return .noret;
-        },
         .call, .call_always_tail, .call_never_tail, .call_never_inline => {
             const inst_data = air_datas[@intFromEnum(inst)].pl_op;
             const callee = inst_data.operand;
@@ -700,7 +660,7 @@ pub fn categorizeOperand(
                             if (br.block_inst != inst)
                                 return .complex;
                         },
-                        .call, .@"z_call" => {}, // Calls a noreturn function
+                        .call => {}, // Calls a noreturn function
                         else => return .complex,
                     }
                 }
@@ -725,6 +685,9 @@ pub fn categorizeOperand(
             if (pl_op.operand == operand_ref) return matchOperandSmallIndex(l, inst, 0, .none);
             return .none;
         },
+        // z-pass: z_* never reaches liveness (LLVM path skips analysis;
+        // markers expanded pre-codegen). Fail loud if the invariant breaks.
+        .z_yield, .z_task, .z_task_ty, .z_spawn, .z_resume, .z_cancel, .@"z_call", .z_label, .z_blockaddr, .z_indirectbr => unreachable,
     }
 }
 
@@ -1022,6 +985,9 @@ fn analyzeInst(
         => return analyzeOperands(a, pass, data, inst, .{ .none, .none, .none }),
 
         .inferred_alloc, .inferred_alloc_comptime => unreachable,
+        // z-pass: z_* never reaches liveness (LLVM path skips analysis;
+        // markers expanded pre-codegen). Fail loud if the invariant breaks.
+        .z_yield, .z_task, .z_task_ty, .z_spawn, .z_resume, .z_cancel, .@"z_call", .z_label, .z_blockaddr, .z_indirectbr => unreachable,
 
         .trap,
         .unreach,
@@ -1147,41 +1113,6 @@ fn analyzeInst(
             return analyzeOperands(a, pass, data, inst, .{ prefetch.ptr, .none, .none });
         },
 
-        .z_yield, .z_task, .z_task_ty => {
-            const o = inst_datas[@intFromEnum(inst)].ty_op;
-            return analyzeOperands(a, pass, data, inst, .{ o.operand, .none, .none });
-        },
-
-        .z_resume, .z_cancel => {
-            const ty_pl = inst_datas[@intFromEnum(inst)].ty_pl;
-            const extra = a.air.extraData(Air.Bin, ty_pl.payload).data;
-            return analyzeOperands(a, pass, data, inst, .{ extra.lhs, extra.rhs, .none });
-        },
-
-        .z_spawn => {
-            const ty_pl = inst_datas[@intFromEnum(inst)].ty_pl;
-            const extra = a.air.extraData(Air.ZSpawn, ty_pl.payload).data;
-            return analyzeOperands(a, pass, data, inst, .{ extra.allocator, extra.call, extra.alloc });
-        },
-
-        .@"z_call" => return analyzeOperands(a, pass, data, inst, .{ .none, .none, .none }), // marker：无引用操作数
-        // z-pass plant-label：z_label 纯标定（master G1：label 走 analyzeOperands
-        // 记 unused，无操作数无结果）；z_blockaddr 纯取址值（master label_addr 同款）。
-        .z_label => return analyzeOperands(a, pass, data, inst, .{ .none, .none, .none }),
-        .z_blockaddr => return analyzeOperands(a, pass, data, inst, .{ .none, .none, .none }),
-        // z-pass plant-label：z_indirectbr 是 computed-goto（master indirect_jump
-        // 同款：operand 用后仍活——后继经 label 重进，值不死于此；ret 才是真终结）。
-        // analyzeOperands 恒记 tomb，故此处分两步：先 analyzeOperands（记 tomb +
-        // immediate-death 位，与 categorize .noret 同步），再把 operand 加回 live（复活）。
-        .z_indirectbr => {
-            const o = inst_datas[@intFromEnum(inst)].pl_op.operand;
-            try analyzeOperands(a, pass, data, inst, .{ o, .none, .none });
-            if (pass == .main_analysis) {
-                const operand = o.toIndexAllowNone() orelse return;
-                try data.live_set.put(a.gpa, operand, {});
-            }
-            return;
-        },
         .call, .call_always_tail, .call_never_tail, .call_never_inline => {
             const inst_data = inst_datas[@intFromEnum(inst)].pl_op;
             const callee = inst_data.operand;
@@ -1427,9 +1358,6 @@ fn analyzeFuncEnd(
         },
 
         .main_analysis => {
-            // z-pass plant-label：挂起动作以 z_indirectbr（非 ret）终结，ret 恒为
-            // 真函数终结（master G3 同款：ret 清空 live-set，只有 indirect_jump 能保住）。
-            // 跨挂起值不走 CFG（走 frame 槽），Liveness 按原生规则分析即可。
             data.live_set.clearRetainingCapacity();
         },
     }
@@ -1544,9 +1472,6 @@ fn analyzeInstBlock(
             log.debug("[{}] %{f}: block live set is {f}", .{ pass, inst, fmtInstSet(&data.live_set) });
             // We can move the live set because the body should have a noreturn
             // instruction which overrides the set.
-            // z-pass plant-label：z_blockaddr 只是块内普通值指令（地址占位），
-            // 不改变 block 的 noreturn 约定——挂起臂恒以 z_indirectbr 终结，其
-            // live-set 语义与原生 noreturn 一致，无需 clone/放宽。
             try data.block_scopes.put(gpa, inst, .{
                 .live_set = data.live_set.move(),
             });
