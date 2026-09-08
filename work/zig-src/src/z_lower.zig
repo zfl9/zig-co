@@ -3891,7 +3891,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         const zdone_j = try lw.appendZBr(z_done_id);
         try z_main.appendSlice(gpa, &.{zdone_j});
     }
-    // P3-1 flat 直线（arms==0 且非 5b；5b/5c sites 走旧脊柱，零触动）：
+    // P3-1 flat 直线（arms==0 且非 5b；5b/5c sites 走主脊柱，零触动）：
     // 外层右嵌改顺序 flat。站内小 cond 保留（then 发散／else 续行对称形，P0 已验）；
     // S_k＝首入 setup 段（首站 prologue 落入，后站 else 尾跳入；dispatch 不含 S，
     // 首入一次 invariant 结构保证——§7.33 旧机 spill-R1 清子 pc 根治）；
@@ -3952,7 +3952,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             } } });
             try z_main.append(gpa, fs12);
             // F 方案 4d 前移：spill 登记值作本站实参→S 段帧槽取（fs12）改 args；
-            // setup 存子帧＋R call 全用帧值，零 R0 直连（LLVM 真支配；旧脊柱 4d 在
+            // setup 存子帧＋R call 全用帧值，零 R0 直连（LLVM 真支配；主脊柱 4d 在
             // else 臂链内天然支配，flat S/R 分离后取须前移——argspill 跨挂起案根治）。
             {
                 const sargs = &sites.items[fk].args;
