@@ -2716,9 +2716,9 @@ fn lowerCompLoopBodyFast(
 }
 /// plant-comp 1b-1/2a/3：直线多 z_call（void 子）重驱发射（旧机发射形替换）。
 /// 1b-1：void R 单站点；1b-2a：＋非 void R（result 尾 store）＋站点前后纯数据段；
-/// 1b-4e（回退记录）：段内普通 `.call` 曾走旧机 clone 路径（P3-3 删旧机，现他形→false 响亮拒）——plant 脊柱在重驱 R 路径上
-/// 复跑段代码——重跑的 call def 会重杀旧活值（t7b %%48/%%35 为证；相邻纯 add 亦可复跑但 compPureData 值由其操作数支配性保证，
-/// call def 是新鲜值故不同）。根治＝P4-5 段内 call 独立 clone def（plant 外另立），plant 此处禁收。
+/// P4-5：＋段内普通 `.call`（4e 回退已收编——旧脊柱复跑模型下 call def 复杀；去 liveness＋
+/// F-flat 后段代码每段一次物理发射（segs[k] 原样落 else_k 臂），单定义单 kill；跨段 use/实参
+/// 走 4b 帧槽 spill（RefWalker 已覆 call extra），LLVM 真支配自然成立，无需旧机 per-chain clone）。
 /// 形状门（零变异；他形→false 响亮拒，P3-3 删旧机无回退，矩阵零风险）：顶层 N≥1 z_call＋尾单 ret＋
 /// 其余仅 arg/save/dbg/纯段/store；子 void；marker 无非 dbg 用点；无 alloc（1b-4）；
 /// 无控制流容器（1b-5）；walker 全 ok 预验（改写段 fail-fast，见下）。
@@ -3009,10 +3009,13 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                         }
                     }
                 }
-                // 分段纯指令＋分段局部 store（原子存之外）；段内调用/控制流/alloc 等→1b-4/5。
-                // 4e 回退：段内普通 `.call` 曾由旧机 clone-remap 路径处理（已删，现→false）——plant 脊柱在重驱
-                // R 路径上复跑段代码——重跑的 call def 会重杀旧活值（t7b %%48/%%35
-                // 为证：复跑的 call def 重杀旧活值）。禁补丁式放行，根治＝P4-5 独立 clone def。
+                // 分段纯指令＋分段局部 store（原子存之外）＋段内普通 call（P4-5 收编）。
+                // 4e 回退曾拒 `.call`（旧脊柱复跑模型：同一 def 首入路/R 路复杀，t7b
+                // %%48/%%35 为证）。去 liveness＋F-flat 后段代码每段一次物理发射（segs[k]
+                // 原样落 else_k 臂；pre 落 R0 首入区），call def 单定义单 kill；跨段 use/
+                // 实参由 4b 帧槽 spill 接管（RefWalker 已覆 call extra），LLVM 真支配自然
+                // 成立——与 C/C++ 计算 goto 同构，无需旧机 per-chain clone。
+                // 控制流/alloc 等→他形。
                 // 1b-5a：顶层直系 cond_br 容器（单 cond＋双臂终结＋臂内单 z_call，他形→1b-5b/c）
                 // 交臂收集器处理；此处跳过（门后 survey 交验，零变异）。
                 // P4-1 循环容器已上行认领（成功即 continue），至此的 block 皆他形。
@@ -3034,7 +3037,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     try pre_code.append(gpa, inst);
                     continue;
                 }
-                if (!compPureData(tg) and tg != .store and tg != .store_safe) return false;
+                if (!compPureData(tg) and tg != .store and tg != .store_safe and tg != .call) return false;
                 if (sites.items.len == 0) try pre_code.append(gpa, inst) else try segs.items[segs.items.len - 1].append(gpa, inst);
             },
         }
@@ -3523,8 +3526,13 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     try oc_body.appendSlice(gpa, main_body);
     // 站点实参源门（prologue .arg/常量直用；pre 源全站经帧（R0→S 经 indirectbr，
     // LLVM 真支配截断，站 1 直连同断——t7b2b 案；4d setup-spill 登记，S 段取）；
-    // segs[j] 源 j<sk 站→4a load-back；晚段/marker 他处→拒。他形→false，零变异。）
-    for (sites.items) |st| {
+    // segs 紧前段源（P4-5：def ∈ segs[sk-1]，本站 S 段内 segs 码后即算）→ late 机制
+    // （S 段 segs 码后直引存子帧；R 段子帧 load 回传——首驱存值，resume 复用，探针
+    // comp-arg-from-prev-seg 即 spec）。限制：仅 flat 直线形（arm 5b/5c 的 pre-chain
+    // setup 在 cond 前，紧前源未算即崩）；源 def 的 user 集 ⊆ 本站 inner call＋本段
+    // （4b 零登记→S 段 4d 不错读帧槽）；其余 segs 源（跨多段）/晚段/marker→拒
+    // （帧槽档推广留需要时）。他形→false，零变异。）
+    for (sites.items, 0..) |st, sk| {
         for (st.args.items) |su| {
             const oi = su.toIndexAllowNone() orelse continue;
             if (tags[@intFromEnum(oi)] == .arg) continue;
@@ -3542,12 +3550,40 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 if (!known) try spill_vals.append(gpa, oi);
                 continue;
             }
-            // P4-5（去 liveness 案）：segs 早源实参→false 响亮拒（setup 存原始引用，
-            // 段重构后 def 不在 setup 文本支配前→孤儿崩；pre 源走 4d 帧链安全不动）。
-            // 根治＝P4-5（本探针即 spec：comp-arg-from-prev-seg）。
-            // 注：曾容 early 走 4a load-back（门注 segs[j]→4a），去 liveness 后证实
-            // setup Erstpfad 恒悬空——该容忍从未真正 work（旧 C 红 LivenessInvalid 为证）。
-            return false;
+            if (arm_sites.items.len != 0 or sk == 0) return false;
+            var in_prev_seg = false;
+            for (segs.items[sk - 1].items) |m| if (m == oi) {
+                in_prev_seg = true;
+                break;
+            };
+            if (!in_prev_seg) return false;
+            // 紧前段源 user 集限制（4b 零登记；防其它后段 user 引 4d 错读）。
+            var walker = RefWalker{ .sema = sema };
+            const flat_len: u32 = @intCast(sema.air_instructions.len);
+            var ui: u32 = 0;
+            while (ui < flat_len) : (ui += 1) {
+                const user: Air.Inst.Index = @enumFromInt(ui);
+                if (user == oi) continue;
+                const rr = try walker.visit(user, .{ .find = oi });
+                if (!rr.ok) return false;
+                if (!rr.found) continue;
+                switch (tags[@intFromEnum(user)]) {
+                    .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => continue,
+                    .call => {
+                        if (user == st.inner) continue;
+                        return false;
+                    },
+                    else => {
+                        var inside = false;
+                        for (segs.items[sk - 1].items) |m2| if (m2 == user) {
+                            inside = true;
+                            break;
+                        };
+                        if (!inside) return false;
+                    },
+                }
+            }
+            continue;
         }
     }
     // 分段支配门（LLVM 真支配：resume 可跳过 pre 及任一段头；段值仅本段＋dbg 用，
@@ -3596,16 +3632,21 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                             return false;
                         },
                         else => {
-                            // 4a/4d：段值作站实参（pre 源任意站（4d setup-spill 衔接），
-                            // segs[j] 源须站号>j）容；余下须本段。
+                            // 站点 inner call 实参：pre 源任意站（4d setup-spill 衔接）、
+                            // segs[j] 源须站号>j 容；余下须本段。
+                            // P4-5：普通 call（非站点 inner）与其它指令同机制——段内
+                            // def-use 直连（LLVM 段内 SSA）；跨段实参走 4b 帧槽取 remap。
                             if (tags[@intFromEnum(user)] == .call) {
+                                var is_site_inner = false;
                                 for (sites.items, 0..) |stu, sj| {
                                     if (stu.inner != user) continue;
+                                    is_site_inner = true;
                                     // li==n_seg 即 pre 哨兵（站门 4d 登记）；余 li 即 segs[li]。
-                                    const ok = if (li == n_seg) true else sj > li;
-                                    if (ok) break;
-                                } else return false;
-                                continue;
+                                    if (li != n_seg and sj <= li) return false;
+                                    break;
+                                }
+                                if (is_site_inner) continue;
+                                // 普通 call：落到通用段检查（同段 inside／后段 4b 登记）。
                             }
                             var inside = false;
                             for (sg) |m| if (m == user) {
@@ -4663,6 +4704,18 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             } } });
             try z_main.appendSlice(gpa, &.{ fctp, fctp_k, fcpp, fcps });
             for (fst.args.items, 0..) |faref, fj| {
+                // P4-5：紧前段源（def ∈ segs[fk-1]）不在 setup 存——其值算于 S 段
+                // segs 码之后，此处引用即 use-before-def；晚存见 segs 码后（同义槽）。
+                if (fk > 0) {
+                    if (faref.toIndexAllowNone()) |foi| {
+                        var is_prev_seg = false;
+                        for (segs.items[fk - 1].items) |m| if (m == foi) {
+                            is_prev_seg = true;
+                            break;
+                        };
+                        if (is_prev_seg) continue;
+                    }
+                }
                 const fpj = Type.fromInterned(fst.ptypes.items[fj]);
                 const fpp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
                     .ty = Air.internedToRef((try pt.singleMutPtrType(fpj)).toIntern()),
@@ -4760,6 +4813,27 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                         .lhs = fsfp.toRef(), .rhs = fsv.toRef(),
                     } } });
                     try z_main.appendSlice(gpa, &.{ fsfp, fsst });
+                }
+                // P4-5：紧前段源实参晚存（segs[fpk] 码已执行，值就绪；直引存子帧 param
+                // 槽；R 段 call 实参自子帧 load——首驱存值，resume 直跳 R 越过本段仍读
+                // 子帧回传值，与探针注释“重调链不重跑 mid，实参走子帧 param 槽回传”一致）。
+                for (fst.args.items, 0..) |faref2, fj2| {
+                    const foi2 = faref2.toIndexAllowNone() orelse continue;
+                    var is_prev_seg = false;
+                    for (segs.items[fpk].items) |m| if (m == foi2) {
+                        is_prev_seg = true;
+                        break;
+                    };
+                    if (!is_prev_seg) continue;
+                    const fpj2 = Type.fromInterned(fst.ptypes.items[fj2]);
+                    const fpp2 = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                        .ty = Air.internedToRef((try pt.singleMutPtrType(fpj2)).toIntern()),
+                        .payload = try sema.addExtra(Air.StructField{ .struct_operand = fctp_k.toRef(), .field_index = @intCast(1 + fj2) }),
+                    } } });
+                    const fpst2 = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+                        .lhs = fpp2.toRef(), .rhs = faref2,
+                    } } });
+                    try z_main.appendSlice(gpa, &.{ fpp2, fpst2 });
                 }
             }
             // cancel 检查（F 方案 select 版，零 cond，逐站统一含首站：
