@@ -165,3 +165,166 @@ fn switchCaseOf(...) ...                              // case body 读取（zSwi
 两者合并 = “port 只改单点”的完整收敛纲领。实施顺序：A/G（§6 helper）→ D（zLowerHelper）
 → F（LowerWriter 收口）→ C（读侧单点）→ B（反射化）→ E（无需动）。
 每步均 ast-check + 探针回归，且等另一 pi P0/P3 收口后开工。
+
+## 8. Liveness 可绕过性评估（2026-09-07 补，潜在复杂度大头）
+
+> 问题：z_lower 大量报错/约束围绕 Liveness，LLVM-only fork 能否完全跳过它？
+> 结论：**分析本身可去，但 z_lower 的复杂度主要来自 llvm.zig 的 isUnused 剪枝（“准必需”
+> 约束），不是 Verify——方案 A（去 liveness + 自建断言）可实质降复杂度、消灭一类 P0 bug。**
+
+### 8.1 Liveness 做什么（代码级）
+
+`Air/Liveness.zig:140 analyze()`：反向数据流，产出 ①tomb_bits（每指令结果是否 unused +
+每操作数是否死亡）②cond_br 双臂死亡集/block 死亡集（extra 表）。核心 `analyzeInstCondBr`
+(:1739)：双臂各自从当前活集倒退——else 从空集起步、then 死亡先应用后恢复。
+“Liveness 数学”（liveness-laws §一）即源于此。
+
+### 8.2 三层消费者（谁真的需要它）
+
+| 消费者 | 用途 | LLVM-only 需要？ |
+|---|---|---|
+| native 后端 | 寄存器分配/死亡操作数原位复用 | ❌ |
+| llvm.zig（仅 7 处） | ①`isUnused` 剪枝：主循环 `if (isUnused and !mustLower) continue`（llvm.zig:4892）跳过死指令；②try/optional `is_unused` 微优化（:5587/:7967）；③`canElideLoad` 用 `categorizeOperand` 判 load 死前无副作用（:9903） | ①**准必需**（防 IR 膨胀）；②③可硬编码 false |
+| Verify（PerThread.zig:4507，仅 `std.debug.runtime_safety`） | 交叉验证 = AIR 合法性防火墙（def 支配 use/无 dead reuse/cond 臂死亡对称） | Debug 构建必跑——z_lower 报错主源 |
+
+**翻译本身不需要 liveness**：llvm.zig 逐指令 switch 直译（SSA→SSA），LLVM 自带 regalloc。
+
+### 8.3 为什么 z_lower 被 Liveness 困住（真实机制）
+
+不是 z_lower 需要 liveness 信息（它自算 spill 边/支配，`SpillEdge`/`RefWalker`），而是产物要过
+**isUnused 剪枝 + Verify**：
+
+- **isUnused 剪枝**：z_lower 产出“结果无 use 边”的指令（如 entry def 只被 `z_indirectbr` 目标块
+  引用——Liveness.zig:521 把 `z_indirectbr` 分 `.noret`，**不知道跳转目标块**）→ liveness 判死 →
+  llvm.zig 跳过生成 → 目标块悬空 → broken module/错码。z_lower 内“Liveness 视 arg 用后即死”
+  （:1179）、“entry 内 def 不得被 chunk 用”（:1123）、“chunk 不可引用 .arg”（:3066）全是绕剪枝
+  workaround。
+- **Verify**：`error(liveness_verify): different deaths across branches` 即它抛；build-fast 是
+  `-Doptimize=Debug`（build-fast.sh:129）→ 矩阵恒跑 Verify → z_lower 必须产“数学规范”AIR。
+
+### 8.4 能否完全跳过（三条路径）
+
+现状障碍：`wantsLiveness`（codegen.zig:88）对 LLVM 返 true，llvm.zig:1508 `liveness.*.?` 强制
+解包——需先改 llvm.zig。
+
+| 路径 | 改动面 | 收益 | 代价/风险 |
+|---|---|---|---|
+| A. 全跳过 | llvm.zig ~15 行（null 容忍：isUnused→false 不剪枝、is_unused→false 保守）+ codegen.zig 1 行 | 删“绕剪枝”workaround（arg 跨块限制/entry def 提升/死亡对称），复杂度实质下降；“different deaths”类问题消失 | LLVM IR 含死指令（LLVM DCE 兜底，编译略慢）；**失去 Verify 防火墙**——只剩 broken module（可见）或静默错码（最可怕） |
+| B. 保留现状 | 无 | Verify 免费逼规范 AIR | 复杂度债继续 |
+| C. 折中：Release 走 A，Debug 保留 analyze+verify 作 CI 自检 | 同 A + 开关 | 开发期仍有防火墙 | **矩阵是 Debug → 等于没省约束** |
+
+### 8.5 建议（方案 A + 自建轻量替代检查）
+
+1. llvm.zig 容忍 null liveness（纯机械 ~15 行）；
+2. z_lower 自建结构断言：改写完自检“所有被引用 def 都有定义路径”（已自算支配，加断言成本低）；
+3. tests-probe 严格值断言继续兜语义错误；
+4. Debug 下保留 `--debug-log` 开关手动跑 verify 作取证工具（不默认跑）。
+
+预计省 300~600 行且消灭整类 P0 型 bug（liveness-laws §一三定律的坑全在此域）。
+**待另一 pi P0/P3 收口后作为独立实验验证**（先实现 A 的开关，对比同批探针 Debug/无 verify 双跑）。
+
+### 8.6 实施清单（方案 A 落地版，2026-09-08 补）
+
+> 结论：文件保留，只动引用点。上游已预留此路（`stage2_aarch64` 的 wantsLiveness 即 false
+> 先例，`print.zig` 全是 `?Air.Liveness`）。真正的动手只有 3 处（约 20 行），其余零改动。
+
+| # | 文件 | 改动 | 说明 |
+|---|---|---|---|
+| 1 | `src/codegen.zig:88` wantsLiveness | LLVM 加一条返 `false` | 开关，仿 aarch64 先例 |
+| 2 | `src/codegen/llvm.zig:1508` | `.liveness = liveness.*.?` → 容忍 null | `FuncGen.liveness` 改 `?Air.Liveness` |
+| 3 | `src/codegen/llvm.zig` 7 处 | isUnused→false（全发射）、is_unused→false（不 elide）、canElideLoad→false（恒拷贝） | 全是自称 optimization 的点，保守值语义正确 |
+| 4 | `src/Zcu/PerThread.zig:4494` | wantsLiveness 已 false，走 else→null | **零改动**，开关自动生效 |
+| 5 | `src/Zcu/PerThread.zig:4507` verify 块 | `liveness orelse break` 已有 → 自动跳过 | **零改动** |
+| 6 | `src/Air/print.zig` | 全 `?Air.Liveness`，null 安全 | **零改动** |
+
+附带收益：`Liveness.zig +83 / Verify.zig +25` 的 z_* 分类代码变死代码 → 直接 revert，
+两文件恢复纯上游，port 清单 -2 文件。被禁用的后端（wasm/x86_64 等）只是类型引用，
+文件保留即照常编译。
+
+设计取舍（已验证）：不用“全 alive stub”而用 null——`BigTomb.feed()` 第 4 次起读
+`extra[]`，空 slice 会 OOB（`categorizeOperand` 的 `.call` 等路径 feed 多次，
+`canElideLoad` 可能撞上）；null 走上游现成 optional plumbing，无此风险。
+
+后续（另一 pi 收口后）：z_lower 删“绕剪枝”workaround 群（entry-def 提升/arg 中转/
+R-head 重派生/死亡对称），每删一处跑探针验证，预计省 300~600 行。
+
+## 9. 去 Liveness 的性能影响 + LLVM 自带 Verify（2026-09-08 补）
+
+### 9.1 性能：Release 零影响，Debug 仅膨胀（正确性无损）
+
+- 优化等级映射（llvm.zig:1018）：Debug→`CodeGenOptLevel.None`（O0，无中端优化），
+  非 Debug→Aggressive（O3）。Release 下 LLVM 的 DCE/GVN/SROA/memcpyopt 会收掉一切
+  前端 DCE 能收的东西，且更强（跨块跨函数）；regalloc 本来就是 LLVM 独立做的。
+- Zig 的 liveness 在 LLVM 路径上从来只是“发射过滤 + elide 提示”，不是优化器——拿掉它
+  不是换轮子，是拆滤网。`canElideLoad` 恒 false 导致的多余 memcpy，O3 下基本被收掉。
+- Debug（O0，矩阵模式）：死指令留在二进制里 → 代码稍大、栈流量稍多、测试二进制稍慢；
+  编译时间多一点 IR 开销，但省了 `analyze()` 本身 O(n) → 基本打平。**正确性不受影响**：
+  `mustLower` 共 218 条，副作用指令一律强制生成（全部 `div_*`、全部 `*_safe` 算术、
+  store/call/trap 全在列），`isUnused` 能跳过的只剩纯指令。
+
+### 9.2 心智模型修正：LLVM 默认不 verify IR
+
+实证（2026-09-08）：全仓库 grep `verifyFunction|verifyModule|LLVMVerify` → **零命中**；
+`bindings.zig` 无 verify 绑定——Zig 从不显式调 LLVM verifier。LLVM 哲学是 garbage in,
+garbage out，verifier 是 opt-in 调试工具，不是默认门。
+
+关键发现：`src/zig_llvm.cpp:320,361` 管线首尾其实埋了 `VerifierPass()`，但门控是
+`assertions_on`；本机 `llvm-config --assertion-mode` = **OFF** → 门实际关闭，坏 IR 可静默错编。
+去掉 liveness-verify 后，这就是唯一的真空——必须补一道门，而不是假设 LLVM 兜底。
+
+### 9.3 替代门：显式调 `LLVMVerifyModule`（5 行绑定 + 1 处调用）
+
+- `LLVMVerifyModule` 是十几年稳定的 LLVM C API；`bindings.zig` 是手写 extern（避 @cImport），
+  在 `Module` 段（约 :51）加 5 行声明即可，无需 C++ glue。
+- 调用点：`updateFunc` 尾（llvm.zig:1145，module 句柄在作用域内），`builtin.mode == .Debug`
+  门控，`Action=.ReturnStatus`，失败带函数名报错。per-function 粒度，定位比 module 级更准。
+- 它查的是 LLVM 真正的不变量（SSA dominance、类型一致、CFG 合法、`indirectbr` 目标表完备），
+  无 death 对称类噪音；开销 O(n) 只在 Debug；与 `assertions_on` 无关，OFF 环境照样工作。
+- 与 §8 关系：去 liveness（§8.6）+ 加 LLVM 门（本节）= 完整方案；且本节可独立先做，
+  不依赖去 liveness，正好给 P0/P3 当安全网。
+
+## 10. Release/Debug 差异的三层性（2026-09-08 补）
+
+> 结论：“release/debug 只差在 LLVM 内部”是**错的**——差异自上而下存在于 Sema→AIR、
+> AIR→LLVM IR 发射、LLVM 管线三层；矩阵目前只验了 Debug，ReleaseFast 形态尚未覆盖。
+
+### 10.1 三层实证
+
+| 层 | 差异 | 证据 |
+|---|---|---|
+| Sema→AIR（结构级） | `wantSafety` 按 mode 开关：Debug/ReleaseSafe 发 `add_safe`+检查块，ReleaseFast/Small 发裸 wrapping op；另有除零/越界检查、error trace | Sema.zig:537 |
+| AIR→LLVM IR 发射 | panic call vs trap（:9856）、Debug 专属 alloca（:7365）、ReleaseSafe 跳 jump table（:6553）、ReleaseSmall 尺寸优化（:2930）、float fast 标志、DWARF 有无 | llvm.zig 约 10 处 |
+| LLVM 内部 | Debug→None / 非 Debug→Aggressive | llvm.zig:1018 |
+
+连 z_lower 自身都按 mode 分支：drive 终态 guard 在 Debug/ReleaseSafe 合成 safetyPanic
+call，ReleaseFast/Small 用裸 `.unreach`（z_lower.zig:5337，对标 Sema.analyzeUnreachable）。
+
+### 10.2 对项目的影响
+
+1. **矩阵盲区**：run-probe.sh:128 裸 `build-exe`（无 `-O`，默认 Debug）→ 117 探针全是
+   Debug AIR 形态；ReleaseFast（少安全块、guard 变裸 unreach）**未被覆盖**。
+2. spec 已预见：zpass-final §5.1 step 7 验收线即“Debug/ReleaseFast 双模式行为一致”——
+   该条必要，非冗余。
+3. 对去 liveness 计划：开关本身与 mode 无关，但**验证必须双 mode**（guard 在两种 mode 下是
+   不同指令，isUnused 拿掉后两条路径都要重确认）。建议落地时探针矩阵加一轮
+   `-OReleaseFast` 全量双跑。
+
+## 11. 调整落地记录（2026-09-08 公司场，HEAD=`46e0ea14`，91/29/0/0）
+
+> 只做低风险收口；架构项（拆阶段／§6 helper／§8 去 liveness／§9）留待对齐后动。
+> 本节只追加，不改上文（作者另侧仍在写）。
+
+- **§2-#2 清零**：活代码零 `zres/max-union/走偏`；8 处“旧机接管”注释过期
+  （P3-3 后无旧机可接）→ 改“他形→false 响亮拒”措辞；`zMaxUnionTy` 剩 def＋2 真调用
+  （多站 union 仍需，非残留）；`plant-nested-spill-nyi` 等是 leaf 防火墙族（下）。
+- **§2-#4 归属**：`zTodo` 定义处加族→切片单点映射（调用处 30＋ 免逐条注；comp 侧
+  一律 `return false` 门拒，归 P4 各增量）。另两处 leaf 门注释“待 2c”术语作废
+  （切分器已接管嵌套 loop，plant-loop 系绿为证；顶层 `.loop` 恒拒不变）。
+- **§10 部分验证**：`ZIG_CO_ZFLAGS=-OReleaseFast` 抽跑
+  comp-loop-call-min／nospill-min／bnd-if-yield／comp-nonvoid-child-min 全绿——
+  “盲区”对已抽形状不成立；全量 ReleaseFast 双跑仍列 P4 关账硬门槛（脚本已支持透传）。
+- **§9 暂缓＋新发现**：§9.3 按裸 LLVM C API 设计，但本 fork llvm.zig 已切新 Builder
+  API（无 raw Module 句柄、无 verify 绑定），真做需 C++ glue（`ZigLLVMVerifyFunction`
+  级）＋重编，量级远超“5 行”。暂缓，等作者对齐或下次联调真需要时再议。
+- **§2-#3／§6／§7／§8**：未动。#3 恶化中（plant1b1 继续膨胀＋新增 lowerCompLoop
+  ~150 行），重申 P4 关账后立刻拆；@ptrCast 88→111，第一刀新增现取点记入 A 类待收。

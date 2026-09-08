@@ -161,6 +161,12 @@ fn outerTopPos(survey: *const CfgSurvey, pos_of: *const std.AutoHashMapUnmanaged
 }
 
 /// z-pass plant-label：分类 TODO 行（变异前响亮拒；返回 false 供调用方直接 return）。
+/// 切片归属（review §2-#4 单点映射，调用处免逐条标注）：
+/// - `plant-empty/mixed-nyi`＝语义恒拒（空函数／yield+zcall 混用，Sema 已拒，此处纵深）；
+/// - `plant-nested-*/plant-arm-*/plant-orphan/plant-rid/plant-ret-*/plant-slot/plant-load/plant-switch-loop/plant-yield-mismatch`
+///   ＝leaf survey 防火墙族（未知形状响亮拒，恒常驻；绿探针永不触发，矩阵为证）；
+/// - `plant-nested-spill/yieldval-merge/scalar/void/noret-nyi`＝leaf 值流边界（新形状先拒后收，归 leaf 切片）；
+/// - comp 侧（lowerCompPlant1b1/lowerCompLoop）不用 zTodo，一律 `return false` 门拒（归 P4 各增量）。
 fn zTodo(cond: ?Air.Inst.Index, why: []const u8) bool {
     if (cond) |c| {
         log.debug("cfg split: TODO {s} cond=%{}", .{ why, @intFromEnum(c) });
@@ -693,7 +699,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     }
 
     // 形状门（2b-2：结构门。无环嵌套放行——if/switch/block/try/dbg_inline 含 suspend 由切分器
-    // 接管；suspend 落 loop 体内仍 TODO（待 2c 回边）；survey 不 complete→TODO 保响亮。
+    // 接管（含 loop 体 suspend，plant-loop 系已绿）；survey 不 complete→TODO 保响亮。
     // (B) 发散恒跳（防御性保留）。终结为 ret 或控制尾（plant：顶层 ret 装配收敛 DONE，
     // 臂内 ret 由 ret-splice 收敛 DONE；fall-off 即 done，见 tail 论证）。
     // tags 现取（切分前零 append，借用仍稳；统一现取防后人 append 悬空）。
@@ -704,7 +710,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     if (!survey.complete) return false;
     for (orig_body.items) |inst| {
         switch (gate_tags[@intFromEnum(inst)]) {
-            // 回边（2c 接管前一律拒：切分器不认 repeat 语义）。
+            // 回边（顶层 .loop 恒拒：切分器只认嵌套体，顶层回边无段义）。
             .loop,
             // (B) 发散：恒跳（防御性保留；直线体 AIR 中本不可达）。
             .unreach, .trap,
@@ -2150,11 +2156,11 @@ fn lowerCompLoop(
 
 /// plant-comp 1b-1/2a/3：直线多 z_call（void 子）重驱发射（旧机发射形替换）。
 /// 1b-1：void R 单站点；1b-2a：＋非 void R（result 尾 store）＋站点前后纯数据段；
-/// 1b-4e（回退记录）：段内普通 `.call` 须走旧机 clone 路径——plant 脊柱在重驱 R 路径上
+/// 1b-4e（回退记录）：段内普通 `.call` 曾走旧机 clone 路径（P3-3 删旧机，现他形→false 响亮拒）——plant 脊柱在重驱 R 路径上
 /// 复跑段代码，call 结果 def 的线性 liveness 无法以单 inst 复用满足（t7b %%48/%%35
 /// dead-reuse 为证；相邻纯 add 亦可复跑但 compPureData 值由其操作数支配性保证，
-/// call def 是新鲜值故不同）。根治＝1b-4 旧机 per-chain clone 独立 def，plant 此处禁收。
-/// 形状门（零变异；他形→false 由旧机接管，矩阵零风险）：顶层 N≥1 z_call＋尾单 ret＋
+/// call def 是新鲜值故不同）。根治＝P4-5 段内 call 独立 clone def（plant 外另立），plant 此处禁收。
+/// 形状门（零变异；他形→false 响亮拒，P3-3 删旧机无回退，矩阵零风险）：顶层 N≥1 z_call＋尾单 ret＋
 /// 其余仅 arg/save/dbg/纯段/store；子 void；marker 无非 dbg 用点；无 alloc（1b-4）；
 /// 无控制流容器（1b-5）；walker 全 ok 预验（改写段 fail-fast，见下）。
 /// 发射（flat 主 body，无 wrap）：
@@ -2267,7 +2273,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     }
     // 1b-1/2a/3 直线快道（纯直线：顶层 N≥1 z_call＋尾 ret；臂形（含混合形）
     // 不得入内——臂站收敛在下 5a arm 路径；顶层 z_call 命中即非纯直线→false
-    // （1b-5c 他形，旧机接管）。
+    // （1b-5c 他形→false 响亮拒，旧机已删）。
     // 零变异：本 switch 内 try/append 全发生在 arm 路径判定之后，直线解码失败即 false。
     // 门首诊断（r_ty 三级查 miss 静默 false 定位用；恒跑，生产零影响）。
     log.debug("comp {} 5a-gate: r_ty={}", .{ func_index, @intFromEnum(r_ty.toIntern()) });
@@ -2276,7 +2282,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     // 主扫描只认顶层 marker，此处把“末项 cond＋余项直码”的容器内联展开（单 cond
     // block 沿用旧透视零触动）。展开门：块内须直含 z_call（5b 前站必要性；无 marker
     // 的纯 if（如 early-ret 的 if(!c)return）溶解会破坏下游 5a 容器透视，禁动）＋
-    // 余项 ∈ dbg／纯数据／store／z_call；他形（内嵌控制流）保留容器→旧机。
+    // 余项 ∈ dbg／纯数据／store／z_call；他形（内嵌控制流）保留容器→false（旧机已删）。
     // 臂尾 br 目标即容器，臂体整体丢弃故安全。
     {
         for (main_body) |mb| {
@@ -2441,9 +2447,9 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     }
                 }
                 // 分段纯指令＋分段局部 store（原子存之外）；段内调用/控制流/alloc 等→1b-4/5。
-                // 4e 回退：段内普通 `.call` 须由旧机 clone-remap 路径处理——plant 脊柱在重驱
+                // 4e 回退：段内普通 `.call` 曾由旧机 clone-remap 路径处理（已删，现→false）——plant 脊柱在重驱
                 // R 路径上复跑段代码，call 结果 def 的跨路复用违线性 liveness（t7b %%48/%%35
-                // 为证：复跑的 call def 重杀旧活值）。禁补丁式放行，根治＝1b-4 旧机 clone 独立 def。
+                // 为证：复跑的 call def 重杀旧活值）。禁补丁式放行，根治＝P4-5 独立 clone def。
                 // 1b-5a：顶层直系 cond_br 容器（单 cond＋双臂终结＋臂内单 z_call，他形→1b-5b/c）
                 // 交臂收集器处理；此处跳过（门后 survey 交验，零变异）。
                 // P4-1 循环容器已上行认领（成功即 continue），至此的 block 皆他形。
@@ -2973,7 +2979,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     // marker 用点门（逐站点；owned 体上跑，借用已脱钩）：非 dbg 用点→他形
     // （1b-2b/4/5；`_ =` 丢弃零用点，本刀免改写）。
     // walker 全 ok 预验（改写段同输入确定性复跑，门后 !ok 即门 bug→fail-fast，禁静默错码；
-    // 回退旧机仅门段（零变异）允许，改写开始后无回退。）
+    // 回退（return false）仅门段（零变异）允许，改写开始后无回退。）
     // marker 用点门（逐站点）：void 子→非 dbg 用点即他形；非 void 子→用点登记 spill
     // （4c：本站段内直用走 else 头 load 全局 remap；任一跨段（后段/zret）则全用点逐段取；
     // 早段（先用后定）/他处→拒）。
@@ -3074,7 +3080,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         }
     }
     // comp param 用点预验（owned 体；改写段同输入确定性复跑，门后 !ok 即门 bug→fail-fast；
-    // 允许形：站点 inner call 实参／分段纯存／dbg／尾 ret；他形→false 由旧机接管）。
+    // 允许形：站点 inner call 实参／分段纯存／dbg／尾 ret；他形→false 响亮拒）。
     for (oc_body.items) |ainst| {
         if (tags[@intFromEnum(ainst)] != .arg) continue;
         var walker = RefWalker{ .sema = sema };
@@ -3897,7 +3903,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     // 首入一次 invariant 结构保证——§7.33 旧机 spill-R1 清子 pc 根治）；
     // R_k＝重入段（label＋重派生＋call＋站内 cond；done 经 else 尾跳 S_{k+1}／DONE）。
     const is_flat_line: bool = arm_sites.items.len == 0 and !is_5b and sites.items.len > 0;
-    // P3-2 early-exit 仅 flat 直线承接（5a/5b/5c/旧机＋early→false 响亮拒，零变异）。
+    // P3-2 early-exit 仅 flat 直线承接（5a/5b/5c＋early→false 响亮拒，旧机已删，零变异）。
     // P4-1 循环分支与旧路互斥（loop_site 命中即旧路全拒，见门段）。
     if (early_exit != null and !is_flat_line) return false;
     // P4-1 循环装配（循环骨架原位保留＋挂起臂 splice；旧路零触动，并列分支）。
@@ -4523,7 +4529,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         // else_k 组装。
         var else_arm_l: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer else_arm_l.deinit(gpa);
-        // else_k 组装（非 void 子先 zres 取值＋marker remap：load 居 else 头支配后段；
+        // else_k 组装（非 void 子先取值＋marker remap：load 居 else 头支配后段；
         // 门段已验用点⊆后段+dbg/zret，改写确定性复跑 !ok→unreachable）。
         // 4c：任一跨段用点→走 spill 逐段取（下），此处不全局 remap（else 头 load 会被 resume 跳过）。
         var has_xseg = false;
