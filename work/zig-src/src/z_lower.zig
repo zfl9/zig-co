@@ -3664,14 +3664,11 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 } } });
                 try sg.append(gpa, rst);
             }
-            // D inner select直达（cmp→EXIT/END；J1-5c END＝JOIN，S1-5b END＝SINK，5a＝DONE）。
-            const z_end_a = if (is_5c) try lw.appendZBlockAddr(z_join_id, usize_ref) else if (is_5b) try lw.appendZBlockAddr(z_sink_id, usize_ref) else try lw.appendZBlockAddr(z_done_id, usize_ref);
-            const rt_bin = try sema.addExtra(Air.Bin{ .lhs = z_exit_addr.toRef(), .rhs = z_end_a.toRef() });
-            const z_rt = try lw.appendInstIndex(.{ .tag = .select, .data = .{ .pl_op = .{
-                .operand = cmp.toRef(), .payload = rt_bin,
-            } } });
-            const z_rj = try lw.appendZIndirectBr(z_rt.toRef(), ids.items);
-            try sg.appendSlice(gpa, &.{ z_end_a, z_rt, z_rj });
+            // P4-station-2b：D inner 判静态化（cmp→EXIT/END；END＝JOIN/SINK/DONE 静态已知；
+            // select＋取址＋indirectbr 退役）。
+            const z_end_id: u32 = if (is_5c) z_join_id else if (is_5b) z_sink_id else z_done_id;
+            const z_rj = try lw.appendZCondBr(cmp.toRef(), z_exit_id, z_end_id);
+            try sg.appendSlice(gpa, &.{z_rj});
         }
         // D 装配：prologue＋dispatch＋carriers（一次存 flat）＋R_sel select直达 → R1/R2 主路段 → 双尾。
         // Sema cond／wrap 不再引用（行号孤儿；臂尾 br 同弃）。零 cond：全 flat computed-goto。
@@ -3901,9 +3898,9 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             } } });
             try z_main.append(gpa, zrst);
         }
-        const zdone_a = try lw.appendZBlockAddr(z_done_id, usize_ref);
-        const zdone_j = try lw.appendZIndirectBr(zdone_a.toRef(), ids.items);
-        try z_main.appendSlice(gpa, &.{ zdone_a, zdone_j });
+        // P4-station-2b：静态直跳 DONE。
+        const zdone_j = try lw.appendZBr(z_done_id);
+        try z_main.appendSlice(gpa, &.{zdone_j});
     }
     // P3-1 flat 直线（arms==0 且非 5b；5b/5c sites 走旧脊柱，零触动）：
     // 外层右嵌改顺序 flat。站内小 cond 保留（then 发散／else 续行对称形，P0 已验）；
@@ -4376,9 +4373,9 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 } } });
                 try z_main.append(gpa, fres_store);
             }
-            const fz_done_addr = try lw.appendZBlockAddr(z_done_id, usize_ref);
-            const fz_done_jump = try lw.appendZIndirectBr(fz_done_addr.toRef(), ids.items);
-            try z_main.appendSlice(gpa, &.{ fz_done_addr, fz_done_jump });
+            // P4-station-2b：静态直跳 DONE。
+            const fz_done_jump = try lw.appendZBr(z_done_id);
+            try z_main.appendSlice(gpa, &.{fz_done_jump});
         }
         // 统一双尾（leaf 同构；旧路同形复刻）。
         const fz_done_lbl = try lw.appendZLabel(z_done_id);
@@ -4529,11 +4526,11 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         const z_st = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
             .lhs = z_pc_ptr, .rhs = z_off32.toRef(),
         } } });
-        const z_exit_addr = try lw.appendZBlockAddr(z_exit_id, usize_ref);
-        const z_exit = try lw.appendZIndirectBr(z_exit_addr.toRef(), ids.items);
+        // P4-station-2b：静态直跳 EXIT。
+        const z_exit = try lw.appendZBr(z_exit_id);
         const z_then_pre: ?Air.Inst.Index = if (arm_sites.items.len > 0) z_pc_ptr.toIndexAllowNone() else null;
-        const then_base = [_]Air.Inst.Index{ z_raddr, z_off, z_off32, z_st, z_exit_addr, z_exit };
-        const then_arm: []const Air.Inst.Index = if (z_then_pre) |zp| &[_]Air.Inst.Index{ z_raddr, zp, z_off, z_off32, z_st, z_exit_addr, z_exit } else &then_base;
+        const then_base = [_]Air.Inst.Index{ z_raddr, z_off, z_off32, z_st, z_exit };
+        const then_arm: []const Air.Inst.Index = if (z_then_pre) |zp| &[_]Air.Inst.Index{ z_raddr, zp, z_off, z_off32, z_st, z_exit } else &then_base;
         // else_k 组装。
         var else_arm_l: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer else_arm_l.deinit(gpa);
@@ -4720,9 +4717,9 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 } } });
                 try else_arm_l.append(gpa, res_store);
             }
-            const z_done_addr = try lw.appendZBlockAddr(z_done_id, usize_ref);
-            const z_done_jump = try lw.appendZIndirectBr(z_done_addr.toRef(), ids.items);
-            try else_arm_l.appendSlice(gpa, &.{ z_done_addr, z_done_jump });
+            // P4-station-2b：else 臂静态直跳 DONE。
+            const z_done_jump = try lw.appendZBr(z_done_id);
+            try else_arm_l.appendSlice(gpa, &.{z_done_jump});
         } else {
             // 强制回卷（spec §5.2/R2；旧机 cancelPtr 原生 if 同形）：done 后查 canceling→
             // then 直接 ret.done（截断后续站；defer 自然触发，result 未写合语义），else 续脊柱。
