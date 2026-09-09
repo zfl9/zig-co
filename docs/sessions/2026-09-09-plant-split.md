@@ -192,6 +192,20 @@ z_cont_id 等）需进会话或 PlantCtx 才能拆。plant(Y) 内的 return fals
   ReleaseFast 全矩阵，103/17/0/0 双绿（reject 集 diff 全同）。627+/933-。
 - 下波候选：.ret×15／.cmp_eq×11／.trunc×10／.sub×10（同 `.un_op`/`.bin_op` 形，已探明可套同脚本）。
 
+## P0-2 第二波落地（发射 helper ×10，103/17/0/0 双绿）
+
+- 新方法（沿第一波命名包装一致，不开 tag-泛型双机制）：appendRet（.un_op 单值）／
+  appendBr（.br 双键，block 取 Index 合 AIR 定义）／binop 四件（CmpEq/Sub/Add／
+  SetUnionTag）／tyop 四件（Trunc/WrapOptional/Intcast/OptionalPayload）。超宽三签名
+  预折行。77 站点（15+9+11+10+3+7+10+6+3+3）零跳过转换。
+- 脚本三修（conv.py 复用）：unop 解析 `}` 被括号分支影蔽致死循环→终结检查前置；
+  `.br` tag/key 同名→payload 键加锚 `.br = .{`；order 检查从 `tag=='store'` 扩 binop 族；
+  prefix 泛化字段赋值（`ctx.z_yret = try` 式）。另修第一波遗留：多行分支漏 `lw.`
+  receiver（2 处 appendWrapOptional，排查确认仅此两处）。
+- 验证：ast→build→单测 3→Debug 全矩阵→ReleaseFast 全矩阵，103/17/0/0 双绿全同。
+  153+/204-。剩余发射点：call/cond_br（.pl_op 复杂形）／block/ptr_add（.ty_pl 异形）／
+  零散 tag，第三波或随用随收。
+
 ## 纪律备忘
 
 - 单测先行：`./work/run-probe.sh <kw>` 过滤单跑（勿手拼 zig 命令行）。
