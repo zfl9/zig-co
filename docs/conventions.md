@@ -161,3 +161,5 @@ release：0.15.2+ztask
 （编译期 `void else noreturn` 失活）+ `Config` 静默强制 + CLI 忽略对应 `-fno-*`。
 链接器瘦身即按此执行（`llvm_only` 加 6 行 linker 开关，`use_lld` 强制 5 行，
 main 忽略 `-fno-lld` 4 行，总计 ~15 行、0 删除；MachO 按 review §12.6 保留）。
+瘦身终态（2026-09-09 定案）：codegen 仅 LLVM，link 仅 LLD＋MachO；交叉编译与平台支持
+零损失（xcoff/goff 系空桩、spirv/-ofmt=c 系 backend 阶段 pre-existing 出局，见 review §12.9）。

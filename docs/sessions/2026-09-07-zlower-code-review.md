@@ -386,6 +386,403 @@ call，ReleaseFast/Small 用裸 `.unreach`（z_lower.zig:5337，对标 Sema.anal
   :708/:868/:1052/:1152/:1194/:2157（“不得被 chunk 用”“dead reuse”“LivenessInvalid 后拒”）
   描述已不存在的约束，建议 P6 顺手清（审计回执未覆盖此项）。LLVM IR 优势发挥度：
   跳转层 100%（br/condbr/indirectbr 三档各就其位＋铁律），值复用层 95%（差 R-head 一刀）。
+- **P4-2/P4-3 进展验收（本侧只读，HEAD=`067644cb`，101/19/0/0 双模式）**：
+  ✅遗留项清零：上次 flag 的 3 处误导性 Liveness 旧注（不得 chunk 用/dead reuse/
+  LivenessInvalid 后拒）已消失，剩 9 处皆良性（时序契约/历史注/中性）；R-head 仍 phase-2
+  按计划（:1481）。✅§10 双模式建议被完整采纳：`ZIG_CO_ZFLAGS="-O ReleaseFast"` 全矩阵
+  第二轮＋§7.46 全同确认（Debug/ReleaseFast 双绿才算绿）。✅矩阵 91/29→101/19，
+  约 15 commits 零 crash 零 runfail；终局数学清晰（剩 8 可转＝P4-3 值流 3＋P4-4 难形 4，
+  恒红 13＝rej-*10＋defer-suspend×2＋panic-parity，关账目标 107/13/0/0）。
+  ✅P4-3 路线无偏离（三重门逐层剥＋`zEarlyRetOf` 加宽＋白名单，§7.47 同步，交接文档
+  156 行 P4-2 四刀复用手册）。⚠️唯一 watch 项：z_lower 8458 行（+2270），与收口目标
+  反向——但增长全由转绿驱动（每刀对应 pass+1），phase-2＋旧机删除是计划内收获，暂不告警，
+  关账时再算总账。Liveness 主题维持“收官”判定。
+- **Linker 瘦身总验收（本侧只读，`fc14b5ab`）：完美收官 ✅**。B（`-fno-lld` 忽略）＋C
+  （dev.zig 15 行 linker 开关＋Config 8 行跟随）共 +38/−0，零文件删除——与 §12.4-C
+  方案逐字对应。验证质量极高：nm 实证 Elf/Coff/Wasm.flush/open 全零、MachO/Lld 存活；
+  stage3 81M→70M（−11M，Sema 期死亡的二进制级证据）；矩阵纹丝不动；连初版无条件强制
+  的坑（m68k-elf 有 LLD 无 LLVM 会被误伤→改按 `use_llvm` 条件）都自己踩完填了；Wasm 残留
+  65 符号正确归因泛型容器（引 §12.7 per-decl 粒度）。**§12 全章关闭**（B/C/例外表/MachO
+  保留/Sema 死亡验证逐项落地）。fork 栈现为：前端 Zig＋后端 LLVM＋链接 LLD（＋MachO 资产）。
+
+### 12.8 fork 栈五件套确认（2026-09-09 补）：已达二进制级极简
+
+| 件 | 状态 | 证据/备注 |
+|---|---|---|
+| Zig 前端（AST/Sema/AIR/z_lower） | ✅ 本体，不可约 | z_lower 为 fork 增量 |
+| C/C++ 前端（Clang） | ✅ intact | translate_c.zig 6682 行、`-fclang`、`@cImport`；砍它＝砍 Zig 招牌特性，不可议 |
+| LLVM 后端 | ✅ 强制唯一 | use_llvm 硬化＋`llvm_only` 剔除 |
+| LLD（＋MachO 资产） | ✅ 默认唯一 | §12 全章关闭；81M→70M |
+| compiler_rt＋libc/C++ 全家桶 | ✅ 必要 | `lib/compiler_rt`、musl/glibc/mingw/wasi、libcxx(abi)/unwind/tsan；裸目标＋zig cc 的地基 |
+
+剩余重量仅两类，皆非技术债：①**有意的树内压舱物**（自研后端/链接器源码在树、
+二进制里已死——瘦身铁律要求，port-friendly 的代价就是树不极简）；②**产品级取舍**
+（zig cc 全家桶：libcxx＋libc 全集是最大重量级；动它＝回答“fork 还当不当 C 编译器用”，
+是产品决策不是 hygiene）。结论：**二进制层面已极简，树层面故意不极简**——这正是最优态。
+
+### 12.9 终态确认（2026-09-09 决策）：“LLD＋MachO 即最小形态”成立，零可用平台损失
+
+- 决策：codegen 只留 LLVM，link 只留 LLD＋MachO；不砍交叉编译与平台支持，只做 slim。
+- 闭环验证（“LLVM 支持但链接器被关”的目标对）：穷举 ofmt——elf/coff/wasm→LLD 全覆盖
+  主流（Linux/Windows/*BSD/裸机/UEFI/Wasm 全 arch）；macho→MachO.zig；plan9/.c 无 LLVM
+  本就出局（pre-existing）；**xcoff/goff（AIX/zOS）：`flush` 为 112 行空桩（`_ = self` 直接
+  返回，Xcoff.zig:104 实证），上游亦不可链接——关门无损失**；spirv/-ofmt=c 系 backend
+  强制阶段 pre-existing 出局，非 linker 范畴。结论：**所有上游可链接的目标在 fork 下
+  照样可链接**，“不砍平台支持”100% 成立。交叉编译完整：LLD 跨链 ELF/COFF/WASM，
+  MachO.zig 跨 host 链 macOS（含签名，§12.6）。
+- 执行状态：已落地（B/C），无需新动作；本节即关账标准。
+
+## 13. z_lower 体量系统性复查（2026-09-09 补，8683 行，plant1b1 占 3243=37%）
+
+### 13.1 解剖：行数去哪了（实测）
+
+| 成分 | 规模 | 占比 | 性质 |
+|---|---|---|---|
+| 通用 AIR 发射样板（208 处 append×~8 行） | ~1600 行 | ~50% 的 plant1b1 | API 税，可收 |
+| 154 道门（return false） | ~400-500 行 | ~15% | 防火墙，**不是债，不碰** |
+| 79 处形状分支×7 形态族 | 散布 | 结构 | 形状×阶段矩阵，可拆 |
+| 真核（frame/pc/dispatch 设计） | ~800-1000 行 | ~30% | 不可约 |
+| 注释 469 行（14%） | 健康 | — | 不是问题 |
+| 死代码 | 仅 `spliceAtMain` 1 函数 | ~0 | 卫生优秀 |
+
+### 13.2 根因：三个叠加
+
+1. **API 税（最大头）**：Zig AIR 构指令人均 5-10 行（类型求解＋addExtra＋append）；
+   LowerWriter 仅抽象了 z_*/结构指令（11 helper），200 处通用发射（store/load/gep/cmp…）
+   全裸写。`appendZBr` 范式已证可行，只是没推广。
+2. **形状×阶段矩阵 uno 函数**：7 形态族（直线/臂形/循环/switch/catch/errdefer/早退…）×
+   6 阶段（survey/门/分区/帧/派发/装配）全 inline 于一函数，靠共享可变状态黏合。
+   分层本身是对的（survey 纯读已基本外置：zLoopSiteOf/zSwitchSiteOf/zEarlyRetOf…），
+   错的是**包装**不是设计——15 commits 零 crash 恰证分层 sound。
+3. **三处同构重复**：var 帧化 leaf/loop/comp 三实现（注释自标“同构”＝作者已知）。
+
+### 13.3 改进清单（按 ROI，P4 关账后做，勿打断转绿）
+
+1. 通用发射 helper（`emitStore/emitLoad/emitBinOp/emitFieldPtr/emitConst…` ~15 个）：
+   **−600~800 行**，零行为，矩阵即证。ROI 最高。频次实证：struct_field_ptr×101／
+   bitcast×55／store×54／load×38——前 4 类 248 处×~2.5 行即 ~600 行。且 helper 防的不止
+   行数：每处发射＝“addExtra 手工装载荷＋appendSlice 手工线程索引”两步手工活，前者是
+   字段错位之源，后者是**孤儿引用之源**（P4-1/P4-2 的 crash 主因）；helper 把正确性推进
+   构造期，与 P2 断言防火墙同类收益。后续 P4-4 新形状臂用 helper 写，diff 天然短、可审。
+2. plant1b1 按阶段拆（各阶段 fn＋`PlantCtx` 显式 in/out）：行数不减，但杀死 3243 行巨兽，
+   reviewability++，且是 (3) 的前置。
+3. 装配按形状拆（assembleFlat/Arm/Loop/Switch/…）：plant1b1→~300 行 orchestrator。
+4. var 帧化三合一：−100~200 行。5. R-head＋旧机删除（phase-2 既定）：−~1000 行。
+6. 门 154 道**禁以行数为由删**——每道门都是 spec 条款＋探针覆盖，防火墙不是债。
+
+### 13.4 目标修正
+
+- 旧目标 3500~4000（5938 行时估算，前提已变）作废；现实目标：**P4 关账＋phase-2 后
+  5000~5500 行**（8683−800 helper−1000 旧机/R-head−零散）。
+- 架构 verdict：**设计 OK（分层 sound，有 101/19 实证），包装需拆（单函数反模式），
+  无方向性问题**。先转绿后收口的顺序正确——形状爆炸期拆函数只会制造冲突。
+
+### 13.5 发射 helper 之外的优化项（2026-09-09 补，按正确性 ROI 排序）
+
+1. **FrameLayout 结构体（正确性 ROI 最高）**：槽基派生散 leaf/loop/comp 三处（:1502/:5336/
+   :5393，均“禁魔术值全派生”）——槽索引重叠＝静默内存损坏，且只靠注释纪律保证。收进一处
+   算（输入 params/vars/children/carriers/spills 计数，输出全部基址），约 −50 行，
+   附带把“一处改三处忘”类 bug 杀死在结构里。
+2. **Dispatch 一处建**：leaf/comp 各造 entry 派发（base＋pc＋indirectbr 三件套，两处同构）。
+   收进 `emitEntryDispatch`，约 −40 行；更重要的是 leaf/comp 派发**必须同构**（resume 语义），
+   单一源头比“两处注释写同构”可靠一个量级。
+3. **拒因机制统一**：leaf 用 zTodo×37 软标、comp 用 return-false 硬拒（:189 明示分流）。
+   统一为一种＋已落地形状的 marker 顺手删，约 −50 行＋诊断一致。
+4. **识别器轻量归一**：10 个 z*Of 识别器各自步树；抽“块成员模式扫描”公共循环，约 −100 行。
+   点到为止——过度抽象（pattern DSL）风险大于收益，RefWalker 已有部分复用。
+5. **log.debug×58 scrub**：纯阅读噪音（~80 行，运行时已编译消除），留 ~10 个关键 trace 点。
+6. **编译期性能（不同轴，非行数）**：survey＋N 识别器多遍步树＝O(形状×函数体)的编译器自身耗时。
+   先量（大函数 --verbose 计时）再定夺，不预设优化。
+7. ✅好消息：13 条 TODO 全是“残留→TODO”优雅降级契约注记（:89/:93/:7077…），无隐藏缺口；
+   死代码仍仅 spliceAtMain。卫生底子比行数暗示的好。
+
+### 13.6 可维护性专项（2026-09-09 补：不数行数，只算理解成本与 bug 类）
+
+- **646 个局部变量**（plant1b1）：人脑工作集溢出，可维护性第一杀手。解法即 PlantCtx，
+  但论据换：不是为行数，是为把隐式全局可变状态变显式 in/out，让每阶段读写集可见。
+- **长参数表坏味道（2026-09-09 实证，P0）**：`lowerCompLoop` **35 参**、`lowerCompSwitch` 23 参、
+  `plantEmitRHead` 18 参（外层 lowerLeaf/Compositor/Drive 反而干净 3-4 参——烂在中间层）。
+  致命的不是数量，是**10 个连续 `Air.Inst.Ref` 同类型位置参数**（frame_ptr_ref…null_opt）：
+  任意两个写反都照常编译、静默错行为——这是活的 bug 农场，不是美学问题。另有 Index×6、
+  Type×4、u32×3 同类 cluster；7 处调用点，每加一个槽位全改。解法：PlantCtx 分三层收
+  （PassCtx{pt,sema,lw}＋TypeCtx{4 Type＋通用 refs}＋FrameCtx{slot 基址，兼 FrameLayout 项}），
+  Loop 35→~7，Switch 23→~6。ctx 在干净的外层一次建成向下传——与现有分层天然咬合。
+- **无术语表**：R0/Ra/SINK/JOIN/DONE/EXIT/主脊柱/真前段/carriers/spill/segs/erets…约 20
+  私语词汇零集中定义，新人靠 grep 反推词义。解法：一页 glossary（术语→一句话→代码行），
+  1 小时成本永久收益，直观性 cheapest win。
+- **互斥无类型保证**：loop/switch/arm/sites/erets 是散 optional，互斥靠 8 处注释＋79 处散判。
+  解法：Shape union enum survey 末一次决断，非法组合不可表示，散判收敛为 switch。
+- **拒因四机制无政策表**：return false×333／zTodo×36／zAssert×16／unreachable×37，何时用哪个
+  只有 :189 半句。解法：一张政策表（忽略/降级/断言/不可能×何时用×用例），0 代码纯文档。
+- **marker 生命周期无集中文档**：挂载→识别→改写→装配→残留五阶段散各函数头。解法：一张状态机
+  表（状态＋转移＋负责函数）——加新形状的人先看图，可扩展性的钥匙。
+- **变异纪律靠约定**：“纯读零变异”满天飞但 survey 拿 *Sema（可变），ZSnap 是事后回滚。
+  解法：survey 期改传 *const 视图（类型级强制纯读），改几个签名即可。
+- **魔法数字半集中**：field_index 裸 0/2 与命名常量混用（101 处 field_ptr）。随发射 helper 顺手收。
+- **测试只有 e2e**：120 探针全端到端，10 个纯函数识别器零单测。给最 tricky 的 3-4 个
+  （zEarlyRetOf/zSwitchSiteOf/zLoopSiteOf）加单测：e2e 崩需二分，单测直接点名。
+- 优先级：P0 术语表＋Shape 决断；P1 PlantCtx＋拒因政策表；P2 生命周期图＋survey const 化＋
+  FieldId；P3 识别器单测＋log scrub。P0/P1 两项无行为、全文档＋类型，P4 关账前即可做（不碰转绿）。
+
+### 13.8 P0 可读性 batch 验收（2026-09-09 补，HEAD=`b26aad81`，103/17/0/0）
+
+- ✅阶段标记 260→1（仅剩 :6233 “leaf L1a”历史参照，可接受；铁律达标 99.6%）。
+- ✅隐喻清零（税/溶解/认领/脊柱/搭便车/活体→0；手法超预期：对照表替换升级为**全英文**）。
+- ✅中文字符清零＋制度化：新 `AGENTS.md` 立 English-Only（§1）＋phase-marker 禁令（§2,
+  与本 iron law 同文），从“自觉”升级为“门禁”（§5 Review Diffs 自查项）。
+- ✅缩写实名（segs/erets/zres/tmp/ui/pi→0）；✅读侧 helper 落地（airViewOf/bodyOf/
+  fieldPayloadOf/spillSlot/actorFieldRef/routeTopInst/segOf——旧 §6 项 6.2/6.3 到位）。
+- 🔴**Batch 大重构后缺 Release 轮**：b26aad81（1214+/882-，动全身）commit 注“(Debug)”——
+  按双绿纪律必须补 `-OReleaseFast` 全矩阵轮，P0 未做事项第一位。
+- 🟡spliceAtMain 死函数仍在（两次 flag 未删，举手之劳，建议搭便车清掉）。
+- 🟡发射侧 helper 未动（§13.3-1，600 行最大项；b26aad81 只做读侧。下一 ROI 第一位）。
+- 🟢结构项未动（Shape/PlantCtx/FrameLayout/政策表/生命周期/术语表/单测——预期内，P4 刚关账）。
+- ℹ️行数 8683→9913：翻译膨胀（英文冗长）＋P4-3 特性。用可读性换行数符合既定优先级
+  （用户原话：可维护＞行数），但收口目标 5000~5500 需重定基线——关账时按英文基线重算。
+
+### 13.10 坏味道普查#2（2026-09-09 补，10135 行基线；目标：主干突出）
+
+- **双巨兽 51%**：plant1b1 3845（38%）＋lowerLeaf 1334（13%）。拆分计划已在 §13.3-2/3，
+  不新增动作；强调顺序：先 PlantCtx（治 35 参＋646 变量），巨兽自然裂成阶段函数。
+- **285 处裸 `.items(` 访问残留**：b26aad81 只加了 7 个读 helper，`air_instructions.items(.tag)
+  [@intFromEnum]` 式惯用法仍散 285 处——每处都是 OOB 风险点＋1-3 行惯用法噪音。动作：
+  补 `tagOf/dataOf` 两个 2 行 helper＋grep 驱动机械迁移，零行为。这是 §6 的尾巴，顺手收。
+- **✅好消息两则（勿动）**：73 处 `orelse early-return` 换来全文件仅 3 行深嵌套（≥40 空格）——
+  guard-clause 风格立功，333 道门再次被证明是资产不是债；zTodo 37 字符串经查全 write-only
+  （无处匹配消费），无字符串耦合，只是啰嗦（统一机制项 §13.5-3 理由改为 UX 一致即可）。
+- **fast-path 重复是故意的**：lowerCompLoopBodyFast 459 行与通用 loop 路径重复——常见形快道＋
+  通用路是刻意 tradeoff（主干可读），风险只在两者分叉。缓解＝共享 helper＋双路探针覆盖，
+  不合并（合并即回到巨兽）。
+- 主干突出公式：**PlantCtx（抽状态）＋emit helper（抽构造）＋tagOf（抽读取）＋阶段拆分
+  （抽结构）**——四刀后 plant1b1 剩编排逻辑（survey→门→分区→帧→派发→装配调用链），
+  即主干。细节全部下沉一层，调用点一行即一句人话。
+
+### 13.11 设计规范专项（2026-09-09 补：向优秀设计看齐，代码零改，多为 10 行文档）
+
+- **返回约定四制并存、无文**：识别器 `?T`（未命中=null）／`!?T`（可失败识别）／worker `!bool`
+ （false=优雅跳过留 marker）／谓词 bool——四制本身各有道理（语义不同），病在**无文**：新人
+  遇到新函数不知该用哪制。解：10 行约定文档（何制＋何义＋例），0 代码。
+- **动词基本 coherent，缺家法**：lower×7（顶层入口）／expand×5（marker 展开）／z*Of×22（识别器）
+  三族清晰；长尾单例（want/spill/route/owner…）＋plant/emit/assemble 混用（plantEmitRHead 集三姓）。
+  解：约定四动词（lower 入口／expand 展开／recognize 识别／emit 单发），杂牌.nominal 改名顺手机会主义。
+- **isomorphic 滥用 121 行**：词本身是对的（结构同构，真术语），病在当“同样地”万能代词。
+  解：表“同样”用 likewise/same as；真结构对应才用 isomorphic。风格项，顺手。
+- **“loud reject”零命中✅**：翻译没把响亮拒直译，译者找了地道英文——翻译质量整体可信，
+  机翻指控撤销（仅 isomorphic 一项注意）。
+- **pub 仅 2 个✅**：lowerFnBody＋FnRecord，封装满分，无泄漏，保持。
+- **零分区横幅**：10135 行无文件级导航（`// ==== Part N ====` 之类），找函数靠 grep。解：只加
+  横幅注释、**绝不移动代码**（保 git blame）——导航性与考古性兼得，最便宜的一刀。
+- **门惯用法维持原判**：`if (!) return false;` ×211 已是最简 Zig guard 惯用法，helper 化反而加间接层
+  ——经评审**不改**（显式记录“考虑过，驳回”，防后人重提）。
+- splice 系（splice×3 含已死 spliceAtMain）：MarkerLoc 时代残留，除死者外另两处存活使用中，
+  暂留，待阶段拆分时自然归位。
+
+### 13.12 命名专项审计（2026-09-09 补：标识符层已达标，剩定义层）
+
+- ✅**计划码标识符清零**：`lowerCompPlant1b1`→`lowerCompPlant`（与 Loop/Switch 成三件套，
+  采纳本 review 建议）；`is_5b/is_5c`→`has_sink_station/has_join_station`（比建议的 has_sink_arm
+  更准——station 才是语义主体）。对方 Batch 已先行，无需动作。
+- ✅**单字母/缩写合规**：残留全系窄作用域惯用法（p/b/i/r/w/t 皆 get-or-return/短循环）＋
+  Zig 标准后缀（_idx×N/_len×N，与上游一致）；tmp/ui/pi 已灭。抽查通过，无项。
+- ✅注释计划码清零（仅剩 :6233 “leaf L1a”历史参照一处，顺手级）。
+- ⚠️**唯一缺口：R 系运行时词汇无定义**（R0/R1/R_k/rid 共 ~60 处）：合法（resume 站点 id，
+  发射进 AIR 的运行时概念，非计划码），但零定义——新人无法区分“运行时词（R/DONE/EXIT/
+  mat，合法留）”与“计划词（1b/5x，已灭）”。解法唯一：术语表（§13.6 立项未交付）。
+  术语表即命名专项的关账标准：每个 R 系词＋mat＋carriers/spill/segs 一行定义，写完即结项。
+- 判定：**命名铁律在标识符层已落地**（对方执行力＋AGENTS 门禁双保险）；剩余全是“定义层”
+  （glossary），无“改名层”。下次抽查只查术语表有无。
+
+### 13.13 内存纪律审计＋style batch 验收（2026-09-09 补）
+
+- ✅**内存纪律满分（重点表扬）**：116 个容器声明逐个审计——plant 五元老 defer 链（:4434-4470）、
+  arm_owned/earm_owned 经 struct 转移＋errdefer/成功双路释放（:832-836/:4587-4591）、seg_bufs
+  errdefer（:6665）、new_arms（:3740）、user_args_owned（:9605）、exp（:9610）。**零泄漏**。
+  全文件零 arena、全手管 gpa 下做到零泄漏——比上游不少 pass 都干净，显式记一功。
+  唯一 micro：struct-move 前的 `try append` OOM 路径漏几个元素（reject 路径、可忽略，惯例容忍）。
+- ✅spliceAtMain 已删（`0ba8c1da`，161+/160- 纯改名零行为）——§13.8 🟡关闭。
+- ✅`b1d00206` 折行策略修正（仅包 >110 列）：对方对“全折行”的合理 pushback，批准——
+  规范是死的，判断是活的，这种回弹是健康信号。
+- ⚠️stale 一处：:4353 doc 注释残留 `segs_1`（改名漏网），顺手级。
+- ⏳R 改名未做（resume_id/dispatch_ids 零命中）——作者侧待办，不催（P4-4 优先）。
+- 方法论注记：内存审计证明“数数式 review”（声明数 vs deinit 数对账）对 Zig 手管内存高效——
+  以后每个大文件落地都可复用此手法（10 分钟，116 个容器全覆盖）。
+
+### 13.15 架构辩护：forward-call 调试器友好定理（2026-09-09 补）
+
+- **Verdict：用户判断正确，且是免费定理**：只要 resume＝普通 call（:2579/:9342/:9425 三处
+  实证）、suspend＝普通 ret（ret.yielded/ret.done），为 C 调用约定而生的调试器就天然理解一切。
+  对比三宗罪：C++ 对称转移（tail-call 断因果链，bt 丢帧）／Zig 0.10 旧 async（复活点非调用点）／
+  Rust poll 状态机（变量搬家改名）。z-pass 调用栈永不断裂（bt 恒见 drive→actor）、挂起态全物化
+  （`p pc` 即 R 号，`p *frame` 即全部溢出态）、用户体原样移动（行号变量名天然保留）——
+  `finish/up/down/p` 全套 C 调试动作逐个有效。
+- **交易视角**：传统 async 省一次 call/return（纳秒级），丢的是整个调试生态的理解力（人类小时级）；
+  z-pass 用多一次普通调用买断调试器兼容＋C 翻译天然性（port 红利）——极划算， symmetric-transfer
+  派将来质疑时以此条驳回（已预判，免议）。
+- **caveat 两则（诚实项，均有缓解）**：合成机械继承 ambient src（z_lower 零碰 sema.src，行号约等于；
+  缓解＝机械指令 src 定点到对应 yield，future 小项）；frame 字段匿名（:1864 getTupleType 只传
+  types+values，debugger 见 `frame.@"0"`；缓解＝传 names，`p frame.pc` 即出，debugger-P0 小项）。
+
+### 13.14 结构债验收＋待办总表（2026-09-09 补）
+
+- **超长参数：未动**（Loop 35／Switch 23／RHead 18／SegFlow 12，原样；PlantCtx 无）——
+  符合排期：P4-4 正在改这些签名，现在重写＝转绿期制造冲突。顺序：P4 关账→PlantCtx
+  （搭 R 改名＋is 系已改完的顺风车）→发射 helper。验收：Loop≤8／Switch≤7／RHead≤5。
+- **超长函数：未动**（Plant 3853／lowerLeaf 1334）——同上，PlantCtx 先行（状态抽离后巨兽
+  自然裂解，硬劈是下策）。验收：Plant 按阶段裂成 6-8 个 200-500 行函数＋主干编排。
+- **测量修正**：§13.10 “zDropFrameKeys 310 行”系误归因（`^fn` 切分把其后的 CfgSurvey struct
+  块算入；本体 ~35 行）。真实 Top3 起皆健康（459/456/444 皆职责单一）。特此更正。
+- **待办总表（open 项收敛，压线用）**：P0＝Release 轮补测＋PlantCtx（含 R 改名）＋发射 helper；
+  P1＝Shape 决断＋术语表（含 R 系）＋拒因政策表＋阶段拆分；P2＝tagOf 迁移＋生命周期图＋
+  survey const＋FieldId＋stale:4353；P3＝识别器单测＋log scrub＋isomorphic 收敛。
+  P0 三项是“关账即开工”项，其余按 §13.5/13.6 原顺序。
+
+### 13.16 结构重构 batch 验收（2026-09-09 补，HEAD=`1addff74`）
+
+- 🔴**回归：comp-whiletrue-min crash（rc=134 unreachable），矩阵 103→102**。重构系列引入，
+  对方正在单探针复现（total=1 日志即现场）。要求：根因修好＋该用例回归锁定；此回归与
+  §13.8 🔴同源教训（只验 Debug 即合批）——Release 轮从 P0 升级为**合批门禁**（无双绿不合批）。
+- ✅PlantCtx 落地（:3197 struct＋`ctx: *const` 只读穿透）：Loop 35→16（目标≤8，未竟，step 2）、
+  Switch 23→5（超额，目标≤7）。只读穿透值得表扬（防顺手写坏 survey，契约级 const）。
+- ✅BaseRefs（:122 单一派生点——FrameLayout 项落地）；✅tagOf/dataOf/dataPtrOf/setPayload
+  （处方级命中 §13.10）；✅R 改名 69 处；✅术语表 `docs/zpass-glossary.md` 101 行
+  （R 系＋5a/5b/5c 毕业对照表——§13.12 关账）；✅stale→0；✅PlantSurvey＋Outcome union
+  （:4489/:4574）——plant 3845→**2099（-1746）**，split step 1 见血。
+- ⚠️unreachable 37→49（+12）：新结构加的断言，其中一个已开火（本轮 crash）。要求：修好后
+  复查新增 12 处，每处配“为何不可能”注释（无注释的 unreachable＝裸奔断言，不许合批）。
+- ⏳未动：Shape 决断本体（Outcome 是前奏）、发射侧 helper 全量、阶段拆分后半（6-8 函数目标）、
+  lowerLeaf（1329，预期内）、Release 轮（仍零）。P0 更新＝crash 修＋Release 门禁，其余按表。
+
+### 13.17 split step 2 验收＋更正（2026-09-09 补，HEAD=`407a6aba`，103/17/0/0 恢复）
+
+- **更正（认错）**：§13.16 “plant 3845→2099（-1746）”是误读。实测 revision：1addff74 时
+  plant＝3805（step1 只加 struct＋ctx，未搬代码）；407a6aba 将其 guillotine-split 为
+  plantSurveyShape 1724＋lowerCompPlant 2099（1724+2099＝3823≈3805＋34 净增，吻合
+  186+/152-）。上轮脚本过滤名漏掉新函数，特此更正；“-1746 见血”收回，改为“断头台分家”。
+- ✅切面干净是真利好：diff 仅边界（新函数头＋接缝 glue），证明 survey 阶段代码原本就
+  连续成块、阶段天然正交——拆分计划被证实为“顺纹劈柴”，后半（装配/发射 phases）可复制。
+- ✅crash 修好（102+crash→103/17/0/0）。但 commit msg 未提根因——要求补：哪个 unreachable
+  开火、为什么、怎么修的（一句话入 commit 或注释，防复发；无根因的修复＝蒙对的修复）。
+- 🔴Release 轮仍零——现为唯一高优 open 项（P0 之 P0）。crash 修好更证明：Debug 全绿≠安全，
+  双绿门禁必须在下次合批前兑现。Shape 决断（0）、lowerLeaf（预期内）不变。
+
+### 13.18 plant 命名 verdict（2026-09-09 补，用户问：合适/专业/常见？）
+
+- **概念真**：plant＝in-situ lowering（把站点/标号/派发原地种进 body，不 outlining 另起函数），
+  与 outlining 相对的真实策略选择；术语表已定义为 comp 装配流水线（survey→门→分区→帧→
+  派发→装配）。生于 A3-min“挂起点 plant 发射”，96 处＋5 核心类型。
+- **动词意象准、名词化自造**：plant 作动词（plant a breakpoint/hook）是 debugger/profiler 文献现成
+  用法（把桩子打进 body，意象精准）；但作名词化流派名（PlantCtx/PlantSurvey/plant-split）编译器
+  文献无此派——对应标准词是 in-place/inline lowering。实测代码里动词用法零命中，全是名词化。
+- **判决：留但降权（轻症）**：对比 R0（必须改），plant 属“合法概念＋obscure 名字”——术语表已救一半；
+  处置：Plant 保留为 comp 流水线代号（术语表首条加粗），新代码优先标准动词（assemble/emit/lower），
+  `plant-*` 诊断前缀保留（外部可见诊断 ID，改则断工具链）。类比：plant≈Kleenex（品牌名，好用但要学），
+  emit/lower≈纸巾（通用名）——允许品牌存在，不许品牌替代通用词。命名三级至此闭环：全删／全改／留但降权。
+
+### 13.19 命名审计#3（2026-09-09 补，重构后现状；R改名质量✅附带验收）
+
+- ✅R 改名彻底：resume_id/resume_id_of/dispatch_ids＋诊断串 `plant-resume-id-missing` 联动，
+  无漏网。执行质量高。
+- 🔴`rp`×4＝result_ptr（全称就在同行：`const rp = result_ptr.?`）——毒在与注释“return point”
+  （:8386）撞车，resume/return/result 三 R 相杀。→result_ptr（够短，无需缩），4 处机械改。
+- 🔴`seg_cff`/`seg_ctf`＝不可解（相邻两段 struct_field_ptr，复合缩写；连本 reviewer 配上下文
+  解不出）——“我都看不懂”即最高毒性认证。→作者解码后改名（望：child_frame_ptr/current_task_ptr
+  之类，终名按语义）。
+- 🔴`zrcx`/`zrcx2`＝双重密码（4 字母缩写＋编号复本，condbr extra decode 域）——→first/second 解码名，
+  作者定终名。编号复本（*2 家族：t2/ai2/s2/w2/fj2…）通病：有复本即说明原名未表角色。
+- 🟡`as2`×36＝arms 循环变量（`for (arms.items) |as2|`）——窄作用域但 36 处，量变到质变。
+  →`arm`（循环内复数即单数，无需编号）。`ob_idx/ob_pay`×4＝outer block→outer_block_*。
+  `cont_id`×1→cont_label_id（CONT 系唯一残留缩写）。皆机械改，打包一批。
+- 🟢容忍：t2/ai2/fs12 等纯临时窄作用域（3-5 行）；label0/pass2 疑描述性数字（label id 0/第二遍），
+  下轮确认。新类型名家族（Ctx/Survey/Refs/Outcome）后缀一致，批准。
+- 本轮方法论：**“我都解不出”测试**——reviewer 配全文上下文仍解不出的名字，无需论证即判死刑。
+  seg_cff/ctf、zrcx 为此标准首批案例。
+
+### 13.20 命名审计#4（2026-09-09 补：WIP 改名方向验收＋Release 门禁关闭）
+
+- ✅WIP 改名（未提交 85+/85- 纯改名，方向逐项验证）：rp×16→result_ptr；ob_idx×10→
+  outer_block_idx（1:1 精确）；zrcx×3→cond_extra；seg_cff/ctf×6→seg_f/seg_t 家族。
+  **后两者优于本 review 处方**（cond_extra 表“是什么”而非“第几个”；seg_f/t 表臂极性 false/true）。
+- 🏆“我都解不出”测试的自我验证：本 reviewer 对 seg_cff 曾猜 child_frame/current_task，
+  正解是臂极性——**猜错本身即证明 obscure 名的危险**（连 careful reviewer 都解码错位）。
+  此案例永久收入方法论：猜错＝判死刑的充分条件。
+- ✅Release 双绿关闭（有据）：`ZIG_CO_ZFLAGS="-O ReleaseFast"` 全矩阵 103/17/0/0 与 Debug
+  全同（log 175050）；门禁规则已入作者侧 audit 文件。建议：门禁规则转抄 AGENTS.md（门禁要进门禁文件）。
+- ✅z_cont_id（×8）：采 z_ 域前缀而非本 review 的 cont_label_id——批准（更合既有惯例：
+  z_ 表 z-pass 域内实体）；附带要求 CONT 进术语表。
+- 🤝协作注记：作者侧 audit 文件（`2026-09-09-review-vs-code-audit.md`）自声明“唯一事实源”＋
+  明确本侧 review 文档“保持不动”——卫生协议良好，本侧 reciprocate（不碰作者侧文件）。
+- ⚠️本侧教训：`git status | head -n 3` 截断漏掉 work/ 脏态，导致 §13.19 把 WIP 当 HEAD 审计。
+  共享工作树下 status 永不截断；审计读数以 `git stash list`/diff --stat 先行为准。
+- **R 家族解码＋改名（2026-09-09，用户头疼专项）**：R＝resume station（恢复站点），编号规则
+  :1491/:1503（0＝首入口 first entry／R1..RN＝挂起点 survey 序取号／EXIT·DONE 特殊汇点）。
+  最毒的是 **R0——语义明明是“首入口”，名字却是字母＋数字的密码**；R 宽作用域 60+ 处亦违反
+  “单字母仅窄作用域”标准（此前漏网）。改名单（作者执行，零行为）：rid→resume_id；
+  z_rid_of→resume_id_of；R-head→resume head；R0→first_entry／entry；R1..RN→resume station
+  1..N（注释统一口径）；ids（派发表）→dispatch_ids；EXIT/DONE/JOIN/SINK 保留（英文实词，
+  自解释）。R 家族是“合法概念＋非法名字”的典型：概念发射进 AIR 留之，名字全改。
+
+### 13.9 破万归因（2026-09-09 补，10135 行，注释 21%）
+
+增长四段式（git 实测）：P4 特性 7100→8763（+1663，10 绿，按绿付费，关账即停）；
+英文翻译 8762→9587（**+825 纯注释膨胀**，1297→2137 行）；实名/折行重构 +326（长标识符＋
+折行天生加行）；未提交 polish +222（P4-4 进行中，勿碰）。结论：**真逻辑增长仅 +1663，
+其余 +2247 是用户亲令的可读性投资**（英文＋实名＋折行三样每样都以行数为代价）——
+文件变大恰因变可读，行数是可读性的影子。代码≈7876，注释 21% 健康。收口重算（英文基线）：
+helpers 600-800＋旧机/R-head/var 1300＋零散→**现实目标 7000~7500**（旧 5000~5500 作废，
+那是中文基线价）。形状矩阵增长随 107/13 关账自然封顶，无需干预。
+
+### 13.7 注释与命名可读性专项（2026-09-09 补，P0，作者侧执行）
+
+> 定级：比行数债更贵。人看不懂，port 时对方工程师也看不懂。好的保留：z*Of 命名一致、
+> `z-pass:` 前缀纪律、门注释写清拒因——这三样是榜样，只改坏的。
+
+**① 自造隐喻体系（最严重，非大厂黑话，是私人词典）**：税（常量税/零税）／刀（首刀/二刀）／
+活体／搭便车／脊柱／溶解／认领／透视／放行／响亮拒／同款……读者学编译器前先学作者语言。
+对照表（初版，执行时对齐后批量替换）：税→开销；溶解→展开/内联；认领→匹配/识别；透视→
+跳过单层包装；搭便车→顺带覆盖；活体→启用/生效；脊柱→主干；同款→同构（已部分用）/相同处理；
+响亮拒→明确拒绝（fail-loud 可保留英文）。commit 信息同收敛（首刀→落地，活体→启用）。
+**② 阶段标记禁入代码铁律（2026-09-09 定案，P0 硬性）**：实测 260 行注释（占全部注释 19%，
+五分之一！）带阶段标记——P4×120／1b-×27／S1×22／L1b×21／L2×20／station×16／P0-3/P5／phase-。
+这些是**项目管理元数据**（哪一刀加的、哪个阶段做的、临时 precious 标记），保质期＝该阶段结束；
+固化进代码＝把过期时间写进源码， permanent 噪音。铁律：**代码注释只讲“现在是什么＋为什么”，
+任何回答“何时/谁/哪一刀加的”的信息一律进 git log（commit message＋`git log -S` 可查），禁入源码**。
+执行：机械删前缀留现状（“P4-1：循环 var 帧槽”→“循环 var 帧槽”；“P4-station-0：R 臂出口静态
+直跳”→“R 臂出口静态直跳”），零行为、矩阵即证；“phase-2 清理”类前瞻标记改成中性 TODO
+（“待清理：原因”不加阶段号，阶段归属查 plan 文档）。此条与瘦身铁律同级，作者侧逐批清，
+本侧抽查（`grep -cE` 归零即结项）。
+**升级（2026-09-09）：阶段编号进函数名/变量名，比进注释毒十倍**（注释可跳过，标识符天天念）。
+实证：`lowerCompPlant1b1`（:4343）＝计划考古化石——生于 `77c2561b A3-comp1b1`（当时只处理
+直线单 void，现管全部 7 形态族）；引用仅 3 处（def＋:8195 一调用＋一注释），改名零成本。
+`is_5b`/`is_5c` 布尔（:5399 起 12+ 用处）＝形状代号进变量名。注意：对方自家 `AGENTS.md` §1/§2
+明文禁标识符含 transient phase markers——**这不是新要求，是执行已有门禁**。改名单：
+`lowerCompPlant1b1`→`lowerCompPlant`（与 lowerCompLoop/Switch 组成漂亮三件套；
+BodyFast 是性质描述可留， optionally →LoopFast 全对称）；`is_5b/is_5c`→描述性形状名
+（如 has_sink_arm/has_join_arms，作者按语义定终名）；形状代号词汇（1b-5x/L1a 系）进术语表
+做桥接定义，逐步毕业。零行为、矩阵即证，搭 PlantCtx 顺风车一起做（反正签名要重写）。
+**③ 设计文档进函数体**：:1587 式 23 行布局规约是好东西但放错地方——迁 docs/ 或函数头 doc comment
+一处，体内只留 1-2 行指针。标准：体内连续注释 ≤5 行，超了外迁。
+**④ 缩写无表**：segs×75/erets×18/zres×10/rcasted/mat/cont/tmp×21/ui/pi…标准：缩写并入术语表
+（与 §13.6 glossary 同一次做）；单字母仅限 5 行内循环；tmp/ui/pi 改实名。
+执行：分 4 批（对照表替换／历史前缀删／长块外迁／缩写实名），零行为、矩阵即证；先出对照表
+对齐再动手。P4 关账前可做（不碰转绿逻辑），与术语表同一次交付。
+附：**“物化”洗白（2026-09-09 查）**：标准编译器术语 materialize/materialization（LLVM ORC
+JIT `MaterializationUnit`、寄存器分配 rematerialization、后端注释 “materialize the constant”），
+中文标准译法即“物化”（物化视图同款）；作者 :989 自写英文原文 “Materialize the yield value” 自证
+非生造。在 z_lower 精确含义＝值抽象存在（Task/frame 槽，mat 表描述出处）→用点发射 loads 给出
+具体 SSA def（R-head 现载≈regalloc remat，无意复刻经典技巧）。**从黑名单移除**；但 `mat`
+缩写（ZPlantMat/resume_mat…）须进术语表一行，中英混用统一为中文——词对，包装错，术语表治。
+
+### 12.10 目标覆盖注记（2026-09-09 补）：wasm✅／eBPF 半✅
+
+- **wasm32/64 ✅ 完全支持**：LLVM WebAssembly 后端成熟 → fork 强制 LLVM 发 wasm .o →
+  `hasLldSupport(.wasm)` → wasm-ld 链接，全链路畅通（含 freestanding 与 wasi，均走 LLD）。
+- **eBPF（bpfel/bpfeb） codegen✅／link N/A**：LLVM BPF 后端是内核工具链日用的成熟度，
+  fork 下 `build-obj` 发 object 无碍；但 **LLD/ELF 无 BPF 后端**（`lld/ELF/Arch/` 实测仅
+  AArch64/AMDGPU/ARM/AVR/Hexagon/LoongArch/MSP430/Mips/PPC/RISCV/SPARCV9/SystemZ/
+  X86/X86_64——无 BPF，亦无 M68k/Xtensa/SH 等）。然而 BPF 生态本就**不链接**
+  （`clang --target=bpf -c` 单 .o 直交内核 loader，无静态链接步骤），且上游 bpf 亦只能
+  走 LLVM 后端（`zigBackend`=`.other` 无自研后端）——撞的是同一堵墙，fork 无回归。
+  结论：wasm 放心用；eBPF 用 `build-obj` 姿势，不触发链接即无事。
 
 ## 12. 链接器自研现状与“只留 LLD”可行性（2026-09-08 补，本侧只读 review）
 
@@ -458,6 +855,20 @@ call，ReleaseFast/Small 用裸 `.unreach`（z_lower.zig:5337，对标 Sema.anal
   LLD 原理上不支持增量，macOS 的增量只能自研。
 - 历史层：2021-22 定案时 LLD-MachO 成熟度不可用（chained fixups/arm64e/TBD 等坑）；
   产品层：macOS 是上游主力开发平台，in-process 链接的 debug 周期速度是战略资产。
+- 因果澄清（2026-09-09 补，有公开证据；ld-prime/Xcode15 默认一句因抓不到 Apple 一手源已删）：
+  不是“LLD 因签名问题不支持 macOS”——lld 的 Mach-O 后端（`ld64.lld`，`lld/MachO/` 整套
+  driver 在树，官方文档自称“drop-in replacement…接受相同命令行参数”）存在且可用；
+  而是 macOS 原生工具链**默认不用它**：Clang Darwin driver（`clang/lib/Driver/ToolChains/
+  Darwin.cpp`）满是 Apple ld 版本门控（ld64-605.1+/811.2+/1250+、给 ld64 传 `-no_deduplicate`
+  等）——调的是 Apple 自家 ld（开源于 apple-oss-distributions/ld64，随 Xcode/CLT 发布），
+  从不是 lld；LLD 官方文档明示 macOS 用法是 `-fuse-ld=/path/to/ld64.lld` **显式 opt-in**。
+  且 LLVM 官方 `ld64 vs LLD-MachO` 页亲口列出**故意行为差异**（dead-strip-duplicates 顺序、
+  `-no_deduplicate` 语义、ObjC 归档重名、aliases…）——“兼容但不等同”出自官方之口。
+  签名在苹果世界由 Xcode/codesign 流程负责（LLD 文档只字未提签名；Apple ld64 亦不管签名）。
+  所以 Zig 排除 MachO 是**主动选择**（要 in-linker 签名＋要增量＋要速度），不是 LLD 无能——
+  这反而印证保留 MachO.zig 正确：连苹果都在链接器上自研（且永不把 LLD 立为默认），
+  macOS 链接器从来是平台特殊资产而非可互换通用件；Zig 自研 MachO linker 恰好扮演了
+  “Apple ld”的角色（含签名），抽象位置是对的。
 - 对 fork 的含义：macOS 例外不是 TODO 是资产——**建议保留 MachO.zig**（仍砍掉 ELF/
   COFF/WASM＋小众格式，即 3/4＋），除非 fork 明确放弃 macOS target。LLD-MachO 今日
   虽可用度大涨，但签名（跨平台）＋增量两关仍在，验证成本远超保留一个已 work 的文件。
