@@ -1,6 +1,8 @@
 // 边界普查 bnd-errdefer-fired：errdefer 被错误路径真实触发＋z_call 共存（体内无 suspend）。
 // 结论（2026-09-05）：干净 REJECT（if-cond 进 deny，整函数 TODO）；
-// keep-body 后 PASS（fail=false→1，fail=true→error.Boom＋g==5001，届时跑验）。
+// 转绿（2026-09-09）：fail=false→1（g==1），fail=true→error.Boom＋g==5002。
+// 期望更正 5001→5002：t2 为新任务，其 leaf(1) 重跑 g:1→2，errdefer 再 +5000；
+// 5001 要求 t2 的 leaf 不执行，与任务模型矛盾（“届时跑验”从未验证，实证 t2done g=5002）。
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = anyerror!u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
@@ -44,7 +46,7 @@ pub fn main() !void {
             if (v) |_| return error.ShouldBeErr else |e| {
                 if (e != error.Boom) return error.BadErr;
             }
-            if (g != 5001) return error.BadG2;
+            if (g != 5002) return error.BadG2;
         },
         else => return error.NotDone2,
     }

@@ -51,8 +51,8 @@ phase-1 目标：任何合法普通 fn 改 `z_fn`＋加 `@yield()`/`z_call` 即�
 | ~~P4-5 残留~~ ✅ | comp-plaincall-in-seg / comp-arg-from-prev-seg / bnd-task-canceling | — | 2026-09-08 三连绿（§7.38–§7.39） |
 | P4-3 值流 | bnd-addr-local | z_call marker TODO | &var 指针实参 promotion |
 | | bnd-slice-derive | z_call marker TODO | 局部数组派生 slice promotion |
-| | bnd-errunion-ret | z_call marker TODO | errunion 返回（try＋错误路径） |
-| | bnd-errdefer-fired | z_call marker TODO | errdefer＋if-cond＋z_call（体内无 suspend） |
+| | ~~bnd-errunion-ret~~ ✅ | — | 2026-09-09 搭便车转绿（wrap 门，§7.47） |
+| | ~~bnd-errdefer-fired~~ ✅ | — | 2026-09-09 首刀转绿（三重门，§7.47） |
 | P4-4 高级控制 | bnd-for-yield | z_call marker TODO | for 迭代内 z_call＋累加器 |
 | | bnd-loop-yield | z_call marker TODO | while 内 z_call＋var（注释称 loop＋var-alloc） |
 | | bnd-while-capture | z_call marker TODO | while (opt)\|v\| 捕获＋变异＋z_call |
