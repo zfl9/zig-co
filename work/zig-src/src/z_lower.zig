@@ -3249,20 +3249,25 @@ const PlantCtx = struct {
     is_flat_line: bool,
 };
 
+/// Segment-flow expansion: splices a pure instruction list into the emission
+/// stream, expanding early-return predicate chains at their expansion points.
+/// Everything but the list arrives via ctx (unwrapped at the header); the list
+/// varies per call (pre-code, per-station segments).
 fn emitSegFlow(
     pt: Zcu.PerThread,
     sema: *Sema,
-    lw: *LowerWriter,
-    z_main: *std.ArrayListUnmanaged(Air.Inst.Index),
-    early_rets: []const ZEarlyRet,
-    r_ty: Type,
-    result_ptr_ref: ?Air.Inst.Ref,
-    done_id: u32,
-    task_ref: Air.Inst.Ref,
+    ctx: *PlantCtx,
     list: []const Air.Inst.Index,
-    cont: *u32,
 ) Zcu.SemaError!void {
     const gpa = pt.zcu.gpa;
+    const lw = ctx.lw;
+    const z_main = ctx.z_main;
+    const early_rets = ctx.survey.early_rets.items;
+    const r_ty = ctx.r_ty;
+    const result_ptr_ref = ctx.result_ptr;
+    const done_id = ctx.z_done_id;
+    const task_ref = ctx.t_arg.toRef();
+    const cont = ctx.z_cont_id;
     for (list) |inst| {
         var er: ?*const ZEarlyRet = null;
         for (early_rets) |*e| {
@@ -6830,7 +6835,6 @@ fn plantFrontAssemble(
     const ip = &zcu.intern_pool;
     const lw = ctx.lw;
     const z_main = ctx.z_main;
-    const z_cont_id = ctx.z_cont_id;
     // Arm-shape true pre-segments land in the entry (pre-tail pure segments go to JOIN);
     // straight-shape pre_code is the true pre-segment. Straight-shape pre_code
     // expands per expansion point in the segment flow (emitSegFlow); arm-shape pre_pre has
@@ -6841,10 +6845,7 @@ fn plantFrontAssemble(
     if (survey.arm_sites.items.len > 0) {
         try z_main.appendSlice(gpa, survey.pre_pre.items);
     } else if (survey.switch_site == null) {
-        try emitSegFlow(
-            pt, sema, lw, z_main, survey.early_rets.items, survey.r_ty, ctx.result_ptr, ctx.z_done_id,
-            ctx.t_arg.toRef(), survey.pre_code.items, z_cont_id,
-        );
+        try emitSegFlow(pt, sema, ctx, survey.pre_code.items);
     } // Pre-segments run once on first entry (pure; resume skips via dispatch)
     // Val-spill: pre-segment stores (once on first entry, frame persistent; slot =
     // spill_base + registration order; join naturally no-op - pre_seg = pre_pre holds
@@ -7423,7 +7424,6 @@ fn plantFlatSegments(
     const ip = &zcu.intern_pool;
     const lw = ctx.lw;
     const z_main = ctx.z_main;
-    const z_cont_id = ctx.z_cont_id;
         const z_sbase: u32 = ctx.z_ns + 3;
         // early-exit (entry evaluates on first entry: select(cond,DONE,S_1)+jump; on trigger
         // result-store then jump straight to DONE (cond-replay ban redline); re-entry never
@@ -7625,10 +7625,7 @@ fn plantFlatSegments(
                 }
                 // Expand segments segment flows per expansion point (emitSegFlow, CONT cursor
                 // shared sequence).
-                try emitSegFlow(
-                    pt, sema, lw, z_main, survey.early_rets.items, survey.r_ty, ctx.result_ptr, ctx.z_done_id,
-                    ctx.t_arg.toRef(), survey.segments.items[fpk].items, z_cont_id,
-                );
+                try emitSegFlow(pt, sema, ctx, survey.segments.items[fpk].items);
                 for (survey.spill_values.items, 0..) |fetch_val, fetch_idx| {
                     var fdefined = false;
                     for (survey.segments.items[fpk].items) |member| if (member == fetch_val) {
@@ -7946,10 +7943,7 @@ fn plantFlatSegments(
                 }
             }
             // Expand the last segment flow per expansion point (emitSegFlow).
-            try emitSegFlow(
-                pt, sema, lw, z_main, survey.early_rets.items, survey.r_ty, ctx.result_ptr, ctx.z_done_id,
-                ctx.t_arg.toRef(), survey.segments.items[last_seg].items, z_cont_id,
-            );
+            try emitSegFlow(pt, sema, ctx, survey.segments.items[last_seg].items);
             for (survey.spill_values.items, 0..) |fetch_val, fetch_idx| {
                 var fdefined = false;
                 for (survey.segments.items[last_seg].items) |member| if (member == fetch_val) {

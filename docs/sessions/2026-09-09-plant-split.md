@@ -159,6 +159,18 @@ z_cont_id 等）需进会话或 PlantCtx 才能拆。plant(Y) 内的 return fals
   join 系＋1 is_flat_line 快照）；债务移交：front/flat 超长＋
   emitSegFlow 12 参（设计 §5 顺带项，未动）。
 
+## P1-7 落地（emitSegFlow 收 ctx，103/17/0/0 双绿）
+
+- 11 参→4 参（pt/sema/ctx/list）：三处调用前 9 实参全同，仅 list 变化
+  （pre_code/segments[fpk]/segments[last_seg]）；8 参经头 unwrap 同名恢复，体逐字
+  不动；`survey` 在体零使用故不进签名；func_index/ip/zcu 体零用不引入。
+- 签名取 `*PlantCtx` 可变（与 6 个同族 pt/ctx 函数统一，不另立 const 特例；借用
+  契约在 prose，窄保护 theater 化不值得破统一）。
+- 连带删 front/flat 头 `z_cont_id` unwrap（调用改单行后失唯一用途，编译器证零他用）。
+- plantEmitResumeHead（17 参，leaf 域）不动：Y-split 设计 §5 已定本轮不动 leaf，
+  移交 leaf 裂解轮。
+- 验证：ast（一次修 unused 即过）→build→单测 4→Debug 全矩阵→ReleaseFast 全矩阵。
+
 ## 纪律备忘
 
 - 单测先行：`./work/run-probe.sh <kw>` 过滤单跑（勿手拼 zig 命令行）。
