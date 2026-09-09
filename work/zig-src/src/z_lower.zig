@@ -3220,13 +3220,12 @@ const PlantCtx = struct {
     spill_base: u32,
     dispatch_ids: *std.ArrayListUnmanaged(u32),
     frame_ty: Type,
-    // Y-assembly session carrier (Y-split Step A): everything the segment functions
-    // need beyond (pt, ctx) travels here, so Steps B-D stay pure code motion (cut +
-    // head-unwrap, zero renames in bodies). Borrow-only contract: plant owns the
-    // pointed-to storage (z_main/lw/dispatch_ids/z_cont_id/prefix) with plant-side
-    // defer deinit; ctx never owns (dispatch_ids precedent). survey stays mutable:
-    // delegates take mutable site pointers and setup-spill rewrites station args
-    // through survey (const-ification is audit follow-up, not this step).
+    // Assembly session carrier: everything plantPrepare, plantFrontAssemble and the
+    // tail need beyond (pt, ctx) travels here. Borrow-only contract: lowerCompPlant
+    // owns the pointed-to storage (z_main/lw/dispatch_ids/z_cont_id/prefix) with
+    // plant-side defer deinit; ctx never owns. survey stays mutable: switch/loop
+    // lowering takes mutable site pointers and setup-spill rewrites site args
+    // through survey.
     survey: *PlantSurvey,
     frame_aref: Air.Inst.Ref,
     z_ns: u32,
@@ -3235,17 +3234,19 @@ const PlantCtx = struct {
     z_cont_id: *u32,
     z_yret: Air.Inst.Index,
     prefix: *std.ArrayListUnmanaged(std.ArrayListUnmanaged(Air.Inst.Index)),
-    // Slot-layout carriers (P_a products used by the arm trunk in front assembly;
-    // pure functions of child_slot, carried for the same reason as the ids above).
+    // Slot-layout carriers (derived in plantPrepare, used by the arm trunk in
+    // plantFrontAssemble; pure functions of child_slot, carried like the ids above).
     carrier_frame: u32,
     carrier_task: u32,
     carrier_result: u32,
-    // Numbering ids derived in P_c but consumed by front assembly (declared in the
-    // cut zone, used downstream: the design note claiming P_d-locality was wrong,
-    // measured use sites decide).
+    // Numbering ids derived in plantPrepare, consumed by plantFrontAssemble.
     z_join_id: u32,
     z_rsel_id: u32,
     z_sink_id: u32,
+    // Flat-line predicate snapshot (computed by plantFrontAssemble, read by the flat
+    // fast-path gate after it returns; the snapshot keeps the value fixed across the
+    // switch/loop lowering calls in between).
+    is_flat_line: bool,
 };
 
 fn emitSegFlow(
@@ -6328,14 +6329,12 @@ fn plantSurveyShape(
 }
 
 
-/// Y-split Step B: P_a (derive/frame/slots/prologue) + P_b (rewrite) + P_c (dispatch
-/// tables), cut verbatim from lowerCompPlant. Backbone-wide signature: working storage
-/// (lw/z_main/dispatch_ids/z_cont_id) lives in the plant frame and arrives by pointer
-/// (ctx borrows it); products escape via the ctx fill at the tail (full-literal
-/// assignment, compiler-checked); survey mutations (site allocs/args sync) travel via
-/// the survey pointer. Exits: false = overall reject (3 pre-append rollbackable gates +
-/// 2 rewrite late-gates); true = proceed to front assembly. Zero behavior by
-/// construction (pure code motion), verified by the dual-green matrix.
+/// Type/frame derivation, AIR rewrite and dispatch-table emission for compositor
+/// lowering. Working storage (lw/z_main/dispatch_ids/z_cont_id) lives in the caller
+/// frame and arrives by pointer (ctx borrows it, see PlantCtx); derived products
+/// escape through the ctx fill at the tail; survey mutations (site allocs/args sync)
+/// travel via the survey pointer. Exits: false = overall reject (3 pre-append
+/// rollbackable gates + 2 rewrite late-gates); true = proceed to front assembly.
 fn plantPrepare(
     pt: Zcu.PerThread,
     func_index: InternPool.Index,
@@ -6797,11 +6796,12 @@ fn plantPrepare(
         .z_exit_id = z_exit_id,
         .z_done_id = z_done_id,
         .z_cont_id = z_cont_id,
-        // Front-owned (P_d products): assigned by plantFrontAssemble before any read
-        // (delegates never read them; flat/tail read post-front). Explicit undefined
-        // documents the phased-fill contract, see the PlantCtx comment.
+        // Assigned by plantFrontAssemble before any read (switch/loop lowering never
+        // reads them; the flat/tail code reads them after it returns). Explicit
+        // undefined marks deferred fields, see the PlantCtx comment.
         .z_yret = undefined,
         .prefix = undefined,
+        .is_flat_line = undefined, // Deferred snapshot (assigned by plantFrontAssemble).
         .carrier_frame = carrier_frame,
         .carrier_task = carrier_task,
         .carrier_result = carrier_result,
@@ -6812,37 +6812,25 @@ fn plantPrepare(
     return true;
 }
 
-fn lowerCompPlant(
+/// Arm/straight prologue + main trunk + flat-shape classification for compositor
+/// lowering. Slim signature: everything arrives via ctx (storage borrowed, products
+/// filled); survey stays a pointer like in plantPrepare. The header unwraps working
+/// names (lw/z_main/z_cont_id are pointers). Exits as ?bool: null = proceed to
+/// switch/loop lowering; true = join/sink-free shape completed to twin tails here
+/// (plant complete); false = early-exit gate reject.
+fn plantFrontAssemble(
     pt: Zcu.PerThread,
     func_index: InternPool.Index,
     sema: *Sema,
-) Zcu.SemaError!bool {
+    survey: *PlantSurvey,
+    ctx: *PlantCtx,
+) Zcu.SemaError!?bool {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
     const ip = &zcu.intern_pool;
-    var survey: PlantSurvey = .{};
-    defer survey.deinit(gpa);
-    switch (try plantSurveyShape(pt, func_index, sema, &survey)) {
-        .rejected => return false,
-        .fast_done => |b| return b,
-        .proceed => {},
-    }
-    // Y-assembly working storage (plant frame; ctx borrows it, see the PlantCtx
-    // contract). Hoisted here so plantPrepare receives it by pointer; products escape
-    // via the ctx fill at the prepare tail.
-    var lw = LowerWriter{ .sema = sema };
-    var z_main: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    defer z_main.deinit(gpa);
-    var dispatch_ids: std.ArrayListUnmanaged(u32) = .empty;
-    defer dispatch_ids.deinit(gpa);
-    // CONT cursor storage; dummy init (prepare assigns the real base unconditionally
-    // before first use in front assembly).
-    var z_cont_id: u32 = 0;
-    // Y-session carrier (filled by plantPrepare; front adds z_yret/prefix before reads).
-    var ctx: PlantCtx = undefined;
-    if (!try plantPrepare(
-        pt, func_index, sema, &survey, &lw, &z_main, &dispatch_ids, &z_cont_id, &ctx,
-    )) return false;
+    const lw = ctx.lw;
+    const z_main = ctx.z_main;
+    const z_cont_id = ctx.z_cont_id;
     // Arm-shape true pre-segments land in the entry (pre-tail pure segments go to JOIN);
     // straight-shape pre_code is the true pre-segment. Straight-shape pre_code
     // expands per expansion point in the segment flow (emitSegFlow); arm-shape pre_pre has
@@ -6854,8 +6842,8 @@ fn lowerCompPlant(
         try z_main.appendSlice(gpa, survey.pre_pre.items);
     } else if (survey.switch_site == null) {
         try emitSegFlow(
-            pt, sema, &lw, &z_main, survey.early_rets.items, survey.r_ty, ctx.result_ptr, ctx.z_done_id,
-            ctx.t_arg.toRef(), survey.pre_code.items, &z_cont_id,
+            pt, sema, lw, z_main, survey.early_rets.items, survey.r_ty, ctx.result_ptr, ctx.z_done_id,
+            ctx.t_arg.toRef(), survey.pre_code.items, z_cont_id,
         );
     } // Pre-segments run once on first entry (pure; resume skips via dispatch)
     // Val-spill: pre-segment stores (once on first entry, frame persistent; slot =
@@ -7060,7 +7048,7 @@ fn lowerCompPlant(
             defer r_args.deinit(gpa);
             try r_args.appendSlice(gpa, as.args.items);
             const call = try compChildCall(
-            pt, sema, &lw, as.callee_ref, r_args.items,
+            pt, sema, lw, as.callee_ref, r_args.items,
             seg_t.toRef(), cany.toRef(), ctx.refs.null_opt,
         );
             try seg.append(gpa, call);
@@ -7252,7 +7240,7 @@ fn lowerCompPlant(
                 } } });
                 try z_main.appendSlice(gpa, &.{ pctp_r, pctp_rk, pcany, psrp, psany, pswo });
                 const pcall = try compChildCall(
-                    pt, sema, &lw, pst.callee_ref, pst.args.items,
+                    pt, sema, lw, pst.callee_ref, pst.args.items,
                     ctx.t_arg.toRef(), pcany.toRef(), pswo.toRef(),
                 );
                 const pcmp = try lw.appendInstIndex(.{ .tag = .cmp_eq, .data = .{ .bin_op = .{
@@ -7345,14 +7333,9 @@ fn lowerCompPlant(
     // land in the main body (first-entry fallthrough), k>0 nest in else[k-1]. else_k =
     // segments[k] + (last station: [res_store?] + jump DONE; non-last: prefix[k+1] +
     // cond[k+1]).
-    const z_yret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = ctx.refs.yielded_ref } });
+    ctx.z_yret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = ctx.refs.yielded_ref } });
     // Read tail ret operands live (rewrite-time marker remap may have rewritten ret
     // operands; live reads keep res_store on the same key).
-    var prefix: std.ArrayListUnmanaged(std.ArrayListUnmanaged(Air.Inst.Index)) = .empty;
-    defer {
-        for (prefix.items) |*pf| pf.deinit(gpa);
-        prefix.deinit(gpa);
-    }
     // JOIN label: arm-done join point; pre-tail pure segments execute once (first entry
     // arrives via arms; resume goes straight to tail R, past).
     if (survey.has_join_station) {
@@ -7406,6 +7389,7 @@ fn lowerCompPlant(
     // jumps via else tails to S_{k+1} / DONE).
     const is_flat_line: bool = survey.arm_sites.items.len == 0 and !survey.has_sink_station and
         survey.sites.items.len > 0;
+    ctx.is_flat_line = is_flat_line;
     // Early-exit taken only by flat straight lines (arm shapes -> false explicitly
     // rejected, legacy lowering removed, zero mutation). Loop branches and the legacy
     // path are mutually exclusive (loop_site hit means the legacy path fully rejects;
@@ -7421,6 +7405,54 @@ fn lowerCompPlant(
     // stand separately (always dropped now). Switch container assembly (skeleton in place
     // + arm-body station-section splice; mutually exclusive with loop/legacy path, parallel
     // branch).
+    return null;
+}
+
+fn lowerCompPlant(
+    pt: Zcu.PerThread,
+    func_index: InternPool.Index,
+    sema: *Sema,
+) Zcu.SemaError!bool {
+    const zcu = pt.zcu;
+    const gpa = zcu.gpa;
+    const ip = &zcu.intern_pool;
+    var survey: PlantSurvey = .{};
+    defer survey.deinit(gpa);
+    switch (try plantSurveyShape(pt, func_index, sema, &survey)) {
+        .rejected => return false,
+        .fast_done => |b| return b,
+        .proceed => {},
+    }
+    // Compositor working storage (plant frame; ctx borrows it, see the PlantCtx
+    // contract). Addressed here so plantPrepare receives it by pointer; derived
+    // products escape via the ctx fill at the prepare tail.
+    var lw = LowerWriter{ .sema = sema };
+    var z_main: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer z_main.deinit(gpa);
+    var dispatch_ids: std.ArrayListUnmanaged(u32) = .empty;
+    defer dispatch_ids.deinit(gpa);
+    // Prefix-bucket storage (appended by the else/tail assembly below; untouched by
+    // plantFrontAssemble).
+    var prefix: std.ArrayListUnmanaged(std.ArrayListUnmanaged(Air.Inst.Index)) = .empty;
+    defer {
+        for (prefix.items) |*pf| pf.deinit(gpa);
+        prefix.deinit(gpa);
+    }
+    // CONT cursor storage; dummy init (plantPrepare assigns the real base
+    // unconditionally before first use in plantFrontAssemble).
+    var z_cont_id: u32 = 0;
+    // Assembly session carrier (filled by plantPrepare; plantFrontAssemble assigns
+    // z_yret/is_flat_line before any read; prefix address fixed below post-fill).
+    var ctx: PlantCtx = undefined;
+    if (!try plantPrepare(
+        pt, func_index, sema, &survey, &lw, &z_main, &dispatch_ids, &z_cont_id, &ctx,
+    )) return false;
+    // Prefix address fixed after the fill (plantPrepare leaves .prefix undefined).
+    ctx.prefix = &prefix;
+    // Arm/straight prologue + main trunk. Null = proceed to switch/loop lowering;
+    // non-null = plant verdict (true = join/sink-free shape completed to twin tails
+    // here; false = early-exit gate reject).
+    if (try plantFrontAssemble(pt, func_index, sema, &survey, &ctx)) |verdict| return verdict;
     if (ctx.survey.switch_site) |*swsp| {
         return try lowerCompSwitch(&ctx, swsp);
     }
@@ -7442,7 +7474,7 @@ fn lowerCompPlant(
         }
         return try lowerCompLoop(&ctx, ls);
     }
-    if (is_flat_line) {
+    if (ctx.is_flat_line) {
         const z_sbase: u32 = ctx.z_ns + 3;
         // early-exit (entry evaluates on first entry: select(cond,DONE,S_1)+jump; on trigger
         // result-store then jump straight to DONE (cond-replay ban redline); re-entry never
@@ -8005,7 +8037,7 @@ fn lowerCompPlant(
         const fz_done_lbl = try lw.appendZLabel(ctx.z_done_id);
         const fz_dret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = ctx.refs.done_ref } });
         const fz_exit_lbl = try lw.appendZLabel(ctx.z_exit_id);
-        try z_main.appendSlice(gpa, &.{ fz_done_lbl, fz_dret, fz_exit_lbl, z_yret });
+        try z_main.appendSlice(gpa, &.{ fz_done_lbl, fz_dret, fz_exit_lbl, ctx.z_yret });
         try lw.setMainBody(z_main.items);
         {
             zcu.comp.mutex.lock();
@@ -8017,7 +8049,7 @@ fn lowerCompPlant(
         log.debug("comp {} lowered: plant-flat", .{func_index});
         return true;
     }
-    for (survey.sites.items) |_| try prefix.append(gpa, .empty);
+    for (survey.sites.items) |_| try ctx.prefix.append(gpa, .empty);
     var inner: ?Air.Inst.Index = null; // cond[k+1] (nested at else_k tails)
     var k: usize = survey.sites.items.len;
     while (k > survey.npre) {
@@ -8426,7 +8458,7 @@ fn lowerCompPlant(
             try else_arm_l.appendSlice(gpa, &.{ tc, cp, cld });
             var ccont: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
             defer ccont.deinit(gpa);
-            try ccont.appendSlice(gpa, prefix.items[k + 1].items);
+            try ccont.appendSlice(gpa, ctx.prefix.items[k + 1].items);
             try ccont.append(gpa, inner.?);
             const cpay = try sema.addExtra(Air.CondBr{
                 .then_body_len = 1,
@@ -8453,7 +8485,7 @@ fn lowerCompPlant(
             .operand = cmp.toRef(), .payload = cond_pay,
         } } });
         if (k == survey.npre) try z_main.appendSlice(gpa, head.items);
-        if (k > survey.npre) try prefix.items[k].appendSlice(gpa, head.items);
+        if (k > survey.npre) try ctx.prefix.items[k].appendSlice(gpa, head.items);
         if (k == survey.npre) try z_main.append(gpa, cond);
         inner = cond;
     }
@@ -8462,7 +8494,7 @@ fn lowerCompPlant(
     const z_done_lbl = try lw.appendZLabel(ctx.z_done_id);
     const z_dret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = ctx.refs.done_ref } });
     const z_exit_lbl = try lw.appendZLabel(ctx.z_exit_id);
-    try z_main.appendSlice(gpa, &.{ z_done_lbl, z_dret, z_exit_lbl, z_yret });
+    try z_main.appendSlice(gpa, &.{ z_done_lbl, z_dret, z_exit_lbl, ctx.z_yret });
     try lw.setMainBody(z_main.items);
     {
         zcu.comp.mutex.lock();

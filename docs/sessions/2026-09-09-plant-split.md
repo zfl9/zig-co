@@ -92,6 +92,31 @@ z_cont_id 等）需进会话或 PlantCtx 才能拆。plant(Y) 内的 return fals
 - 验证：ast-check→build（3m47s）→单测 3 探针→Debug 全矩阵→ReleaseFast 全矩阵，
   103/17/0/0 双绿全同（reject 集 diff 全同）。
 
+## Step C 落地（plantFrontAssemble 剪切，103/17/0/0 双绿）
+
+- 新函数 `plantFrontAssemble`（596 行，prepare 之后/plant 之前，管线顺序）：
+  578 行逐字搬运＋头（ambient zcu/gpa/ip＋unwrap lw/z_main/z_cont_id 为指针同名）
+  ＋5 处 `&` 调整＋尾 `return null`。签名 5 参（pt/func_index/sema/survey/ctx，
+  存储全经 ctx，无 backbone 式宽参）。
+- 出口 `?bool` 三态：null＝继续委托；true＝无 join/sink 形双尾直完（plant 完工）；
+  false＝early-exit 门拒绝。E1 的 `return true` 无需转译（自动提升 ?bool）；
+  plant 侧 `if (try front(...)) |verdict| return verdict;`。
+- prefix 存储（decl＋defer）上移 head；`ctx.prefix = &prefix` 置 prepare 调用之后
+  （prepare 字面量覆盖 undefined 占位后 fixing，顺序不可换）；`var prefix` 在 front
+  体内零使用故 front 无需 unwrap。
+- 真穿越仅 3（brace-depth 归属精确判定，其余候选皆 P_g 自有遮蔽）：z_yret→ctx
+  （外层 decl，E1 内层无下游）2 处；prefix→ctx 3 处（全值式，指针自动解引用）；
+  is_flat_line→ctx 1 处（@7445 快道门）。快照语义强制进 ctx：@7407 一次求值、
+  @7445 读 const，委托区间若重算则语义漂移，故单定义＋快照（prepare 占位
+  undefined，front 赋值；委托构造性不读）。
+- 596 行超 500 验收：front 为最大段，接受并记档（后续按 review 意见再分子段）。
+- 阶段标记铁律合规清洗：本轮新增 15 处注释全部改现在时描述（删 Step B/C、
+  P_a..P_g、E1/E-gate、Y-split、cut verbatim、dual-green 验证声明等管理元数据；
+  引用统一用真实函数名 plantPrepare/plantFrontAssemble；station→site 类型名）。
+  历史遗留注释不动（作者侧逐批清，避免冲突）；commit 信息属 git log Proper 家，保留步骤记录。
+- 验证：ast-check（brace 归属精确，一次过零未声明/零死局部）→build→单测 3→
+  Debug 全矩阵→ReleaseFast 全矩阵，103/17/0/0 双绿全同（reject 集 diff 全同）。
+
 ## 纪律备忘
 
 - 单测先行：`./work/run-probe.sh <kw>` 过滤单跑（勿手拼 zig 命令行）。
