@@ -216,6 +216,15 @@ z_cont_id 等）需进会话或 PlantCtx 才能拆。plant(Y) 内的 return fals
 - 教训：E1 一次 edit 误吞 Flatten 注＋var/defer 四行，diff 自查捕获并恢复；已机械证明
   纯注释（12 改＋5 增，删行皆加行前缀或注释→注释扩展）。ast 过，宽过，无矩阵（非行为）。
 
+## 审计 #11 关闭（FieldId 裸索引清零，7+/7- 零行为双绿）
+
+- 全文件 field 实参普查（100 站）：命名常量（frame_pc×26/state/canceling/carrier 三件）／
+  变量（field/child_slot/spillSlot/**@intCast(1+j)** 子槽系）／裸数字仅 `0`×7——七处同构
+  （子帧 pc 清零 `u32_ptr, *_k, 0`＋存 zero），正为既有 `z_frame_field_pc = 0` 本义，
+  遂 7 处单 token 替换。fieldPayloadOf 无裸数；`_index_0/1/2` 系 tag 名非载荷，不在 scope。
+- 教训：edit 子串匹配含缩进（8 空格是 12 空格子串）→双胞胎一律三行锚定。
+- 验证：ast→build→Debug→ReleaseFast，103/17/0/0 双绿全同（`…212257`／`…212412`）。
+
 ## 纪律备忘
 
 - 单测先行：`./work/run-probe.sh <kw>` 过滤单跑（勿手拼 zig 命令行）。

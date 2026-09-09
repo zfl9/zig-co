@@ -3426,7 +3426,7 @@ fn lowerCompLoop(
         Air.internedToRef((try pt.singleMutPtrType(ls.child_ty)).toIntern()),
         sctp.toRef(),
     );
-    const scpp = try lw.appendFieldPtr(u32_ptr_ref, sctp_k.toRef(), 0);
+    const scpp = try lw.appendFieldPtr(u32_ptr_ref, sctp_k.toRef(), z_frame_field_pc);
     const scps = try lw.appendStore(scpp.toRef(), zero_u32);
     try new_then.appendSlice(gpa, &.{ sctp, sctp_k, scpp, scps });
     for (ls.args.items, 0..) |aref, aj| {
@@ -3518,7 +3518,7 @@ fn lowerCompLoop(
             Air.internedToRef((try pt.singleMutPtrType(ls.cond_child_ty)).toIntern()),
             cctp.toRef(),
         );
-        const ccpp = try lw.appendFieldPtr(u32_ptr_ref, cctp_k.toRef(), 0);
+        const ccpp = try lw.appendFieldPtr(u32_ptr_ref, cctp_k.toRef(), z_frame_field_pc);
         const ccps = try lw.appendStore(ccpp.toRef(), zero_u32);
         try new_bbody.appendSlice(gpa, &.{ cctp, cctp_k, ccpp, ccps });
         for (ls.cond_args.items, 0..) |caref, caj| {
@@ -3776,7 +3776,7 @@ fn lowerCompSwitch(
             Air.internedToRef((try pt.singleMutPtrType(arm.child_ty)).toIntern()),
             sctp.toRef(),
         );
-        const scpp = try lw.appendFieldPtr(u32_ptr_ref, sctp_k.toRef(), 0);
+        const scpp = try lw.appendFieldPtr(u32_ptr_ref, sctp_k.toRef(), z_frame_field_pc);
         const scps = try lw.appendStore(scpp.toRef(), zero_u32);
         try buf.appendSlice(gpa, &.{ sctp, sctp_k, scpp, scps });
         for (arm.args.items, 0..) |aref, aj| {
@@ -4198,7 +4198,7 @@ fn lowerCompLoopBodyFast(
         Air.internedToRef((try pt.singleMutPtrType(ls.child_ty)).toIntern()),
         sctp.toRef(),
     );
-    const scpp = try lw.appendFieldPtr(u32_ptr_ref, sctp_k.toRef(), 0);
+    const scpp = try lw.appendFieldPtr(u32_ptr_ref, sctp_k.toRef(), z_frame_field_pc);
     const scps = try lw.appendStore(scpp.toRef(), zero_u32);
     try new_body.appendSlice(gpa, &.{ sctp, sctp_k, scpp, scps });
     for (ls.args.items, 0..) |aref, aj| {
@@ -6771,7 +6771,7 @@ fn plantFrontAssemble(
                 Air.internedToRef((try pt.singleMutPtrType(as.child_ty)).toIntern()),
                 ctp.toRef(),
             );
-            const cpp = try lw.appendFieldPtr(ctx.refs.u32_ptr_ref, ctp_k.toRef(), 0);
+            const cpp = try lw.appendFieldPtr(ctx.refs.u32_ptr_ref, ctp_k.toRef(), z_frame_field_pc);
             const cps = try lw.appendStore(cpp.toRef(), ctx.refs.zero_u32);
             try seg.appendSlice(gpa, &.{ ctp, ctp_k, cpp, cps });
             for (as.args.items, 0..) |aref, j| {
@@ -7249,7 +7249,7 @@ fn plantFlatSegments(
                 Air.internedToRef((try pt.singleMutPtrType(fst.child_ty)).toIntern()),
                 fctp.toRef(),
             );
-            const fcpp = try lw.appendFieldPtr(ctx.refs.u32_ptr_ref, fctp_k.toRef(), 0);
+            const fcpp = try lw.appendFieldPtr(ctx.refs.u32_ptr_ref, fctp_k.toRef(), z_frame_field_pc);
             const fcps = try lw.appendStore(fcpp.toRef(), ctx.refs.zero_u32);
             try z_main.appendSlice(gpa, &.{ fctp, fctp_k, fcpp, fcps });
             for (fst.args.items, 0..) |faref, fj| {
@@ -7733,7 +7733,7 @@ fn plantElseTail(
             Air.internedToRef((try pt.singleMutPtrType(site.child_ty)).toIntern()),
             ctp.toRef(),
         );
-        const cpp = try lw.appendFieldPtr(ctx.refs.u32_ptr_ref, ctp_k.toRef(), 0);
+        const cpp = try lw.appendFieldPtr(ctx.refs.u32_ptr_ref, ctp_k.toRef(), z_frame_field_pc);
         const cps = try lw.appendStore(cpp.toRef(), ctx.refs.zero_u32);
         try head.appendSlice(gpa, &.{ ctp, ctp_k, cpp, cps });
         for (site.args.items, 0..) |aref, j| {
