@@ -66,6 +66,33 @@ fn airViewOf(sema: *Sema) Air {
     return .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
 }
 
+/// Live-fetch one instruction tag (single bounds point for the per-inst read).
+fn tagOf(sema: *Sema, inst: Air.Inst.Index) Air.Inst.Tag {
+    return sema.air_instructions.items(.tag)[@intFromEnum(inst)];
+}
+
+/// Live-fetch one instruction data payload (see tagOf).
+fn dataOf(sema: *Sema, inst: Air.Inst.Index) Air.Inst.Data {
+    return sema.air_instructions.items(.data)[@intFromEnum(inst)];
+}
+
+/// Mutable handle to one instruction's data slot (write counterpart of dataOf; take it
+/// fresh per write - appends may reallocate the backing store).
+fn dataPtrOf(sema: *Sema, inst: Air.Inst.Index) *Air.Inst.Data {
+    return &sema.air_instructions.items(.data)[@intFromEnum(inst)];
+}
+
+/// Store a fresh extra payload offset into a container inst. The carrier follows the
+/// tag (ty_pl for block/loop, pl_op for cond_br/try) - one place encoding that mapping.
+fn setPayload(sema: *Sema, inst: Air.Inst.Index, pay: u32) void {
+    const dp = dataPtrOf(sema, inst);
+    switch (tagOf(sema, inst)) {
+        .block, .loop => dp.ty_pl.payload = pay,
+        .cond_br, .@"try" => dp.pl_op.payload = pay,
+        else => unreachable, // payload-carrying container tags only
+    }
+}
+
 /// Trailing instruction table after an extra payload (block bodies, cond arms, call args).
 /// Same machine as Air.getMainBody (upstream @ptrCast idiom for the untyped trailing).
 fn bodyOf(extra: []const u32, end: usize, len: u32) []const Air.Inst.Index {
@@ -836,7 +863,7 @@ fn zSwitchSiteOf(sema: *Sema, main_body: []const Air.Inst.Index) Zcu.SemaError!?
         if (tags[@intFromEnum(arm[arm.len - 1])] != .br) return null; // Arms must end with br
         // (carrying a value out of the container)
         // The br target = the container block (exiting the block).
-        const brb = sema.air_instructions.items(.data)[@intFromEnum(arm[arm.len - 1])].br.block_inst;
+        const brb = dataOf(sema, arm[arm.len - 1]).br.block_inst;
         if (brb != wrap_block) return null;
         const marker = arm[at2];
         const mp = datas[@intFromEnum(marker)].ty_pl.payload;
@@ -869,7 +896,7 @@ fn zSwitchSiteOf(sema: *Sema, main_body: []const Air.Inst.Index) Zcu.SemaError!?
     }
     const eat = epos orelse return null;
     if (tags[@intFromEnum(ebody[ebody.len - 1])] != .br) return null;
-    const ebrb = sema.air_instructions.items(.data)[@intFromEnum(ebody[ebody.len - 1])].br.block_inst;
+    const ebrb = dataOf(sema, ebody[ebody.len - 1]).br.block_inst;
     if (ebrb != wrap_block) return null;
     const emarker = ebody[eat];
     const emp = datas[@intFromEnum(emarker)].ty_pl.payload;
@@ -978,7 +1005,7 @@ fn zSwitchRewrite(
     });
     try sema.air_extra.ensureUnusedCapacity(gpa, flat.items.len);
     sema.air_extra.appendSliceAssumeCapacity(flat.items);
-    sema.air_instructions.items(.data)[@intFromEnum(owner)].pl_op = .{
+    dataPtrOf(sema, owner).pl_op = .{
         .operand = op, .payload = new_pay,
     };
 }
@@ -1021,7 +1048,7 @@ fn zSwitchRewriteAll(
     });
     try sema.air_extra.ensureUnusedCapacity(gpa, flat.items.len);
     sema.air_extra.appendSliceAssumeCapacity(flat.items);
-    sema.air_instructions.items(.data)[@intFromEnum(owner)].pl_op = .{
+    dataPtrOf(sema, owner).pl_op = .{
         .operand = op, .payload = new_pay,
     };
     return true;
@@ -1340,8 +1367,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         var a_i: u32 = 0;
         while (a_i < a_flat) : (a_i += 1) {
             const a_inst: Air.Inst.Index = @enumFromInt(a_i);
-            if (sema.air_instructions.items(.tag)[@intFromEnum(a_inst)] != .alloc) continue;
-            const at = sema.air_instructions.items(.data)[@intFromEnum(a_inst)].ty.childType(zcu);
+            if (tagOf(sema, a_inst) != .alloc) continue;
+            const at = dataOf(sema, a_inst).ty.childType(zcu);
             if (at.toIntern() == .void_type) return zTodo(null, "plant-alloc-void-nyi");
             try alloc_defs.append(gpa, a_inst);
         }
@@ -1775,7 +1802,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     var alloc_slot_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
     defer alloc_slot_of.deinit(gpa);
     for (alloc_defs.items) |alloc_def| {
-        const a_ty = sema.air_instructions.items(.data)[@intFromEnum(alloc_def)].ty.childType(zcu);
+        const a_ty = dataOf(sema, alloc_def).ty.childType(zcu);
         try frame_types.append(gpa, a_ty.toIntern());
         try frame_values.append(gpa, .none);
         try alloc_slot_of.put(gpa, alloc_def, @intCast(frame_types.items.len - 1));
@@ -1817,7 +1844,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         var walker = RefWalker{ .sema = sema };
         for (user_args.items, 0..) |arg_inst, param_idx| {
             const field: u32 = @intCast(param_idx + 1);
-            const a_ty = sema.air_instructions.items(.data)[@intFromEnum(arg_inst)].arg.ty.toType();
+            const a_ty = dataOf(sema, arg_inst).arg.ty.toType();
             const a_ref = Air.internedToRef(a_ty.toIntern());
             const a_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(a_ty)).toIntern());
             const fp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
@@ -1984,7 +2011,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         const zrid = z_rid_of.get(zny.inst) orelse return zTodo(null, "plant-rid-missing");
         const zbi = survey.bodies.items[zny.body];
         const zowner = zbi.owner orelse return zTodo(null, "plant-orphan-nyi");
-        const zotag = sema.air_instructions.items(.tag)[@intFromEnum(zowner)];
+        const zotag = tagOf(sema, zowner);
         const zcond = zbi.slot == .then_body or zbi.slot == .else_body;
         const zsw = zbi.slot == .case_body or zbi.slot == .switch_else;
         if (zcond and zotag != .cond_br) return zTodo(null, "plant-arm-mismatch");
@@ -2003,7 +2030,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         defer zold_sw.deinit(gpa);
         var zhints: Air.CondBr.BranchHints = .{};
         if (zcond) {
-            const zp = sema.air_instructions.items(.data)[@intFromEnum(zowner)].pl_op.payload;
+            const zp = dataOf(sema, zowner).pl_op.payload;
             const view = airViewOf(sema);
             const zcx = view.extraData(Air.CondBr, zp);
             zhints = zcx.data.branch_hints;
@@ -2016,7 +2043,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         } else if (zsw) {
             try zSwitchArm(sema, zowner, zbi.slot, zbi.aux, &zold_sw);
         } else {
-            const zp = sema.air_instructions.items(.data)[@intFromEnum(zowner)].ty_pl.payload;
+            const zp = dataOf(sema, zowner).ty_pl.payload;
             const view = airViewOf(sema);
             const zbx = view.extraData(Air.Block, zp);
             const zmar = bodyOf(sema.air_extra.items, zbx.end, zbx.data.body_len);
@@ -2056,7 +2083,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         // instructions, isomorphic with top-level assembly; position accounting follows
         // original arm order, unaffected).
         for (ztgt.items[0..zypos]) |zainst| {
-            if (sema.air_instructions.items(.tag)[@intFromEnum(zainst)] == .alloc) continue;
+            if (tagOf(sema, zainst) == .alloc) continue;
             try znew_arm.append(gpa, zainst);
             if (z_store_mat.get(zainst)) |store_entry|
                 try znew_arm.appendSlice(gpa, &.{ store_entry.fp, store_entry.ld });
@@ -2071,7 +2098,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             zrid, &znew_arm, zymat, &yield_defs, &z_r_ld,
         )) return false;
         for (ztgt.items[zypos + 1 ..]) |zainst| {
-            if (sema.air_instructions.items(.tag)[@intFromEnum(zainst)] == .alloc) continue;
+            if (tagOf(sema, zainst) == .alloc) continue;
             try znew_arm.append(gpa, zainst);
         }
         // Write back (three slots): cond reassembles both arms; block is a singleton;
@@ -2092,12 +2119,12 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 sema.air_extra.appendSliceAssumeCapacity(@ptrCast(zother));
                 sema.air_extra.appendSliceAssumeCapacity(@ptrCast(znew_arm.items));
             }
-            sema.air_instructions.items(.data)[@intFromEnum(zowner)].pl_op.payload = znew_pay;
+            setPayload(sema, zowner, znew_pay);
         } else if (zbi.slot == .block_body or zbi.slot == .loop_body) {
             const znew_pay = try sema.addExtra(Air.Block{ .body_len = @intCast(znew_arm.items.len) });
             try sema.air_extra.ensureUnusedCapacity(gpa, znew_arm.items.len);
             sema.air_extra.appendSliceAssumeCapacity(@ptrCast(znew_arm.items));
-            sema.air_instructions.items(.data)[@intFromEnum(zowner)].ty_pl.payload = znew_pay;
+            setPayload(sema, zowner, znew_pay);
         } else {
             try zSwitchRewrite(sema, zowner, zbi.slot, zbi.aux, znew_arm.items);
         }
@@ -2125,7 +2152,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         var zrarm: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer zrarm.deinit(gpa);
         if (zrcond) {
-            const zrp = sema.air_instructions.items(.data)[@intFromEnum(zrowner)].pl_op.payload;
+            const zrp = dataOf(sema, zrowner).pl_op.payload;
             const view = airViewOf(sema);
             const zrcx = view.extraData(Air.CondBr, zrp);
             const zrsrc: []const Air.Inst.Index = if (zrb.slot == .then_body)
@@ -2139,7 +2166,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             // try arm (Sema error path: try_body is always the error-return section; user
             // suspends never land here - the ret operand is the in-arm error value,
             // linearly dominated within the arm, stored as-is; payload must keep the operand).
-            const zrp = sema.air_instructions.items(.data)[@intFromEnum(zrowner)].pl_op;
+            const zrp = dataOf(sema, zrowner).pl_op;
             const view = airViewOf(sema);
             const zrbx = view.extraData(Air.Try, zrp.payload);
             const zrsrc = bodyOf(sema.air_extra.items, zrbx.end, zrbx.data.body_len);
@@ -2147,11 +2174,11 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         } else if (zrb.slot == .case_body or zrb.slot == .switch_else) {
             // Switch arm (helper snapshot; loop_switch_br goes to the next step,
             // explicitly rejected first).
-            const zrtag = sema.air_instructions.items(.tag)[@intFromEnum(zrowner)];
+            const zrtag = tagOf(sema, zrowner);
             if (zrtag != .switch_br) return zTodo(null, "plant-switch-loop-nyi");
             try zSwitchArm(sema, zrowner, zrb.slot, zrb.aux, &zrarm);
         } else {
-            const zrp = sema.air_instructions.items(.data)[@intFromEnum(zrowner)].ty_pl.payload;
+            const zrp = dataOf(sema, zrowner).ty_pl.payload;
             const view = airViewOf(sema);
             const zrbx = view.extraData(Air.Block, zrp);
             const zrsrc = bodyOf(sema.air_extra.items, zrbx.end, zrbx.data.body_len);
@@ -2159,7 +2186,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         }
         var zrhas = false;
         for (zrarm.items) |zrainst| {
-            const zrt = sema.air_instructions.items(.tag)[@intFromEnum(zrainst)];
+            const zrt = tagOf(sema, zrainst);
             if (zrt == .ret or zrt == .ret_safe) {
                 zrhas = true;
                 break;
@@ -2169,7 +2196,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         var zrnew: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer zrnew.deinit(gpa);
         for (zrarm.items) |zrainst| {
-            const zrt = sema.air_instructions.items(.tag)[@intFromEnum(zrainst)];
+            const zrt = tagOf(sema, zrainst);
             if (zrt == .alloc) continue; // Framing leftover dead instruction, skipped
             // (isomorphic with top-level assembly).
             if (zrt != .ret and zrt != .ret_safe) {
@@ -2179,7 +2206,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             // Resolve operands: cross-suspend edges currently-load the triple (merge keys;
             // walker reused), otherwise as-is (linearly dominated within the arm /
             // first-item order - resume never replays non-R segments).
-            var zrref: Air.Inst.Ref = sema.air_instructions.items(.data)[@intFromEnum(zrainst)].un_op;
+            var zrref: Air.Inst.Ref = dataOf(sema, zrainst).un_op;
             for (spill_edges.items) |zre| {
                 if (zre.user != zrainst) continue;
                 const zrmm = try plantEmitMergeLoad(
@@ -2204,7 +2231,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             const zrin_then = zrb.slot == .then_body;
             // Re-read the peer arm (yield splicing may have rewritten the same owner's
             // other arm; fetch contents live).
-            const zrp2 = sema.air_instructions.items(.data)[@intFromEnum(zrowner)].pl_op.payload;
+            const zrp2 = dataOf(sema, zrowner).pl_op.payload;
             const zrtmp2 = airViewOf(sema);
             const zrcx2 = zrtmp2.extraData(Air.CondBr, zrp2);
             var zrother: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -2229,14 +2256,14 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 sema.air_extra.appendSliceAssumeCapacity(@ptrCast(zrother.items));
                 sema.air_extra.appendSliceAssumeCapacity(@ptrCast(zrnew.items));
             }
-            sema.air_instructions.items(.data)[@intFromEnum(zrowner)].pl_op.payload = zrnew_pay;
+            setPayload(sema, zrowner, zrnew_pay);
         } else if (zrb.slot == .try_body) {
             // Write back try (operand kept as-is; body takes the converged sequence).
-            const zrp3 = sema.air_instructions.items(.data)[@intFromEnum(zrowner)].pl_op;
+            const zrp3 = dataOf(sema, zrowner).pl_op;
             const zrnew_pay = try sema.addExtra(Air.Try{ .body_len = @intCast(zrnew.items.len) });
             try sema.air_extra.ensureUnusedCapacity(gpa, zrnew.items.len);
             sema.air_extra.appendSliceAssumeCapacity(@ptrCast(zrnew.items));
-            sema.air_instructions.items(.data)[@intFromEnum(zrowner)].pl_op = .{
+            dataPtrOf(sema, zrowner).pl_op = .{
                 .operand = zrp3.operand, .payload = zrnew_pay,
             };
         } else if (zrb.slot == .case_body or zrb.slot == .switch_else) {
@@ -2247,7 +2274,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             const zrnew_pay = try sema.addExtra(Air.Block{ .body_len = @intCast(zrnew.items.len) });
             try sema.air_extra.ensureUnusedCapacity(gpa, zrnew.items.len);
             sema.air_extra.appendSliceAssumeCapacity(@ptrCast(zrnew.items));
-            sema.air_instructions.items(.data)[@intFromEnum(zrowner)].ty_pl.payload = zrnew_pay;
+            setPayload(sema, zrowner, zrnew_pay);
         }
         log.debug("leaf {} nested ret: body{} slot={s}", .{ func_index, zrbi, @tagName(zrb.slot) });
     }
@@ -2259,7 +2286,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // Keep passthrough (args/dbg/err_trace stay in the main body; isomorphic with comp's
     // top_kept discipline).
     for (orig_body.items) |inst| {
-        const atag = sema.air_instructions.items(.tag)[@intFromEnum(inst)];
+        const atag = tagOf(sema, inst);
         switch (atag) {
             .arg, .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index =>
                 try z_main.append(gpa, inst),
@@ -2282,7 +2309,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     var alloc_ptr_of: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty;
     defer alloc_ptr_of.deinit(gpa);
     for (alloc_defs.items) |alloc_def| {
-        const a_ty = sema.air_instructions.items(.data)[@intFromEnum(alloc_def)].ty;
+        const a_ty = dataOf(sema, alloc_def).ty;
         const a_ref = Air.internedToRef(a_ty.toIntern());
         const field = alloc_slot_of.get(alloc_def).?;
         const ap = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
@@ -2300,7 +2327,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // Expand orig in place (straight-line suspend points one by one: numbers from
     // z_rid_of, chains synthesized live).
     for (orig_body.items) |inst| {
-        const atag = sema.air_instructions.items(.tag)[@intFromEnum(inst)];
+        const atag = tagOf(sema, inst);
         switch (atag) {
             // Already passed through.
             .arg, .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index => continue,
@@ -2346,7 +2373,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 // the store takes the fresh ref (the walker rewrites only ret's own operands;
                 // the copied-out res_store must sync the fresh key, otherwise it dangles on
                 // the old def).
-                var zret_ref: Air.Inst.Ref = sema.air_instructions.items(.data)[@intFromEnum(inst)].un_op;
+                var zret_ref: Air.Inst.Ref = dataOf(sema, inst).un_op;
                 for (spill_edges.items) |zme| {
                     if (zme.user != inst) continue;
                     if (z_merge_userset.contains(zme.user)) {
@@ -2453,7 +2480,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                         "leaf {} alloc-walk-nyi: alloc=%{} user=%{} tag={s}",
                         .{
                             func_index, @intFromEnum(alloc_def), @intFromEnum(au),
-                            @tagName(sema.air_instructions.items(.tag)[@intFromEnum(au)]),
+                            @tagName(tagOf(sema, au)),
                         },
                     );
                     return false;
@@ -3154,7 +3181,7 @@ fn emitSegFlow(
         // Derive chain-head z_tasks (per def; remap in-chain references - chain members
         // are reachable only at expansion points, mutating data is safe).
         for (e.tasks.items) |td| {
-            const tty = sema.air_instructions.items(.data)[@intFromEnum(td)].ty_op.ty;
+            const tty = dataOf(sema, td).ty_op.ty;
             const bc = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
                 .ty = tty, .operand = task_ref,
             } } });
@@ -3170,7 +3197,7 @@ fn emitSegFlow(
             // Take replace together for then real code too (landing in the same R-road then
             // arm after expansion; ret becomes res_store, nothing else changes).
             for (then_b) |m| {
-                const mt = sema.air_instructions.items(.tag)[@intFromEnum(m)];
+                const mt = tagOf(sema, m);
                 if (mt == .dbg_stmt or mt == .dbg_empty_stmt or mt == .ret or mt == .ret_safe) continue;
                 const outcome = try walker.visit(m, .{
                     .replace = .{ .old = td, .new = bc.toRef() },
@@ -3192,7 +3219,7 @@ fn emitSegFlow(
         // verified: allowlist + no-escape; the skeleton goes orphan so the original body
         // never emits, effects happen once; ret becomes res_store + z_br (below), dbg kept).
         for (then_b) |tbi| {
-            const tt = sema.air_instructions.items(.tag)[@intFromEnum(tbi)];
+            const tt = tagOf(sema, tbi);
             if (tt == .ret or tt == .ret_safe) continue;
             try then_l.append(gpa, tbi);
         }
@@ -3215,7 +3242,7 @@ fn emitSegFlow(
         try sema.air_extra.ensureUnusedCapacity(gpa, then_l.items.len + else_l.items.len);
         sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_l.items));
         sema.air_extra.appendSliceAssumeCapacity(@ptrCast(else_l.items));
-        sema.air_instructions.items(.data)[@intFromEnum(cond)].pl_op.payload = new_pay;
+        setPayload(sema, cond, new_pay);
         try z_main.append(gpa, cond);
         try z_main.append(gpa, try lw.appendZLabel(cid));
     }
@@ -3294,12 +3321,12 @@ fn lowerCompLoop(
     var tail_glob_ptr: Air.Inst.Ref = undefined;
     if (r_ty.toIntern() != .void_type) {
         _ = result_ptr orelse return false;
-        const zop = sema.air_instructions.items(.data)[@intFromEnum(zret)].un_op;
+        const zop = dataOf(sema, zret).un_op;
         if (zop.toIndexAllowNone()) |zoi| {
-            if (sema.air_instructions.items(.tag)[@intFromEnum(zoi)] != .load) return false;
-            const ldty = sema.air_instructions.items(.data)[@intFromEnum(zoi)].ty_op.ty.toType();
+            if (tagOf(sema, zoi) != .load) return false;
+            const ldty = dataOf(sema, zoi).ty_op.ty.toType();
             if (ldty.toIntern() != r_ty.toIntern()) return false;
-            const ldp = sema.air_instructions.items(.data)[@intFromEnum(zoi)].ty_op.operand;
+            const ldp = dataOf(sema, zoi).ty_op.operand;
             if (ldp.toIndexAllowNone() != null) {
                 if (ls.alloc_defs.items.len != 1) return false;
                 tail_slot_load = true;
@@ -3344,7 +3371,7 @@ fn lowerCompLoop(
     defer new_then.deinit(gpa);
     for (ls.arm_owned.items[0..ls.pos]) |ai| {
         if (ai == ls.marker or ai == ls.inner) continue;
-        if (sema.air_instructions.items(.tag)[@intFromEnum(ai)] == .alloc) continue;
+        if (tagOf(sema, ai) == .alloc) continue;
         try new_then.append(gpa, ai);
     }
     // setup (child pc=0 + args stored into the child frame; first entry executes in
@@ -3430,7 +3457,7 @@ fn lowerCompLoop(
     try new_then.append(gpa, try lw.appendZLabel(z_cont_id));
     for (ls.arm_owned.items[ls.pos + 1 ..]) |ai| {
         if (ai == ls.marker or ai == ls.inner) continue;
-        if (sema.air_instructions.items(.tag)[@intFromEnum(ai)] == .alloc) continue;
+        if (tagOf(sema, ai) == .alloc) continue;
         try new_then.append(gpa, ai);
     }
     // cond-bit consumption: rebuild the cond block payload (bbody = [pre-station original
@@ -3446,7 +3473,7 @@ fn lowerCompLoop(
         const fresh_cb = airViewOf(sema);
         const cbx = fresh_cb.extraData(
             Air.Block,
-            sema.air_instructions.items(.data)[@intFromEnum(ls.loop_body)].ty_pl.payload,
+            dataOf(sema, ls.loop_body).ty_pl.payload,
         );
         const bbody_old = bodyOf(sema.air_extra.items, cbx.end, cbx.data.body_len);
         var new_bbody: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -3552,10 +3579,10 @@ fn lowerCompLoop(
         const new_cb_pay = try sema.addExtra(Air.Block{ .body_len = @intCast(new_bbody.items.len) });
         try sema.air_extra.ensureUnusedCapacity(gpa, new_bbody.items.len);
         sema.air_extra.appendSliceAssumeCapacity(@ptrCast(new_bbody.items));
-        sema.air_instructions.items(.data)[@intFromEnum(ls.loop_body)].ty_pl.payload = new_cb_pay;
+        setPayload(sema, ls.loop_body, new_cb_pay);
         // cond_br operand rewritten = bool load ref (the original marker orphaned,
         // unreachable).
-        sema.air_instructions.items(.data)[@intFromEnum(ls.cond)].pl_op.operand = ccld.toRef();
+        dataPtrOf(sema, ls.cond).pl_op.operand = ccld.toRef();
     }
     // Rebuild the cond payload (arm shape; fresh then + old else as-is + hints snapshot
     // kept; old then orphaned). Slice hygiene: copy the keep side owned first (addExtra
@@ -3564,7 +3591,7 @@ fn lowerCompLoop(
         const fresh_air = airViewOf(sema);
         const cx = fresh_air.extraData(
             Air.CondBr,
-            sema.air_instructions.items(.data)[@intFromEnum(ls.cond)].pl_op.payload,
+            dataOf(sema, ls.cond).pl_op.payload,
         );
         const old_then = bodyOf(sema.air_extra.items, cx.end, cx.data.then_body_len);
         const old_else = bodyOf(
@@ -3588,7 +3615,7 @@ fn lowerCompLoop(
             sema.air_extra.appendSliceAssumeCapacity(@ptrCast(keep_owned.items));
             sema.air_extra.appendSliceAssumeCapacity(@ptrCast(new_then.items));
         }
-        sema.air_instructions.items(.data)[@intFromEnum(ls.cond)].pl_op.payload = new_pay;
+        setPayload(sema, ls.cond, new_pay);
     } else {
         // Rebuild the loop payload (body shape; leading block as-is + fresh body + repeat;
         // the loop instruction payload points back, skeleton member indices unchanged).
@@ -3597,7 +3624,7 @@ fn lowerCompLoop(
         const fresh_loop = airViewOf(sema);
         const lbx = fresh_loop.extraData(
             Air.Block,
-            sema.air_instructions.items(.data)[@intFromEnum(ls.loop_body)].ty_pl.payload,
+            dataOf(sema, ls.loop_body).ty_pl.payload,
         );
         const old_lbody = bodyOf(sema.air_extra.items, lbx.end, lbx.data.body_len);
         var new_lbody: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -3608,7 +3635,7 @@ fn lowerCompLoop(
         const new_loop_pay = try sema.addExtra(Air.Block{ .body_len = @intCast(new_lbody.items.len) });
         try sema.air_extra.ensureUnusedCapacity(gpa, new_lbody.items.len);
         sema.air_extra.appendSliceAssumeCapacity(@ptrCast(new_lbody.items));
-        sema.air_instructions.items(.data)[@intFromEnum(ls.loop_body)].ty_pl.payload = new_loop_pay;
+        setPayload(sema, ls.loop_body, new_loop_pay);
     }
     // Main road: append the wrap container as-is (skeleton untouched; loop/body-block
     // payload member indices unchanged, zero touching).
@@ -3810,9 +3837,9 @@ fn lowerCompSwitch(
         try buf.append(gpa, try lw.appendZLabel(cont_id));
         for (as2.arm_owned.items[as2.pos + 1 ..]) |ai2| {
             if (ai2 == as2.marker or ai2 == as2.inner) continue;
-            const at3 = sema.air_instructions.items(.tag)[@intFromEnum(ai2)];
+            const at3 = tagOf(sema, ai2);
             if (at3 == .br) {
-                sema.air_instructions.items(.data)[@intFromEnum(ai2)].br.operand = .void_value;
+                dataPtrOf(sema, ai2).br.operand = .void_value;
             }
             try buf.append(gpa, ai2);
         }
@@ -3840,7 +3867,7 @@ fn lowerCompSwitch(
     // tail zone / constant).
     if (r_ty.toIntern() != .void_type) {
         const rpr = result_ptr orelse return false;
-        const zop = sema.air_instructions.items(.data)[@intFromEnum(zret)].un_op;
+        const zop = dataOf(sema, zret).un_op;
         const rst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
             .lhs = rpr, .rhs = zop,
         } } });
@@ -3905,7 +3932,7 @@ fn lowerCompLoopBodyFast(
     var t_arg_f: ?Air.Inst.Index = null;
     var seen: u32 = 0;
     for (main_body) |mb| {
-        const mtg = sema.air_instructions.items(.tag)[@intFromEnum(mb)];
+        const mtg = tagOf(sema, mb);
         if (mtg == .arg) {
             seen += 1;
             if (seen == n_users + 1) t_arg_f = mb;
@@ -3919,15 +3946,15 @@ fn lowerCompLoopBodyFast(
     const t_arg = t_arg_f orelse return false;
     for (ls.args.items) |setup_arg| {
         const oi = setup_arg.toIndexAllowNone() orelse continue;
-        if (sema.air_instructions.items(.tag)[@intFromEnum(oi)] == .arg) continue;
+        if (tagOf(sema, oi) == .arg) continue;
         return false;
     }
     // Decode the marker (isomorphic with gate-section sites; split inner into native
     // call / callee / hidden).
-    const mp = sema.air_instructions.items(.data)[@intFromEnum(ls.marker)].ty_pl.payload;
+    const mp = dataOf(sema, ls.marker).ty_pl.payload;
     const inner: Air.Inst.Index = @enumFromInt(sema.air_extra.items[mp + 1]);
-    if (sema.air_instructions.items(.tag)[@intFromEnum(inner)] != .call) return false;
-    const icp = sema.air_instructions.items(.data)[@intFromEnum(inner)].pl_op;
+    if (tagOf(sema, inner) != .call) return false;
+    const icp = dataOf(sema, inner).pl_op;
     const icp_pay = icp.payload;
     const na: usize = @intCast(sema.air_extra.items[icp_pay]);
     if (na < z_hidden_param_count) return false;
@@ -4017,7 +4044,7 @@ fn lowerCompLoopBodyFast(
         const datas_now = sema.air_instructions.items(.data);
         var param_idx: u32 = 0;
         for (main_body) |inst| {
-            if (sema.air_instructions.items(.tag)[@intFromEnum(inst)] != .arg) continue;
+            if (tagOf(sema, inst) != .arg) continue;
             param_idx += 1;
             if (param_idx > n_users) break;
             try ftypes.append(gpa, datas_now[@intFromEnum(inst)].arg.ty.toType().toIntern());
@@ -4060,14 +4087,14 @@ fn lowerCompLoopBodyFast(
     {
         var s2: u32 = 0;
         for (main_body) |inst| {
-            if (sema.air_instructions.items(.tag)[@intFromEnum(inst)] != .arg) continue;
+            if (tagOf(sema, inst) != .arg) continue;
             s2 += 1;
             if (s2 == n_users + 2) frame_arg = inst;
         }
     }
     const frame_aref = frame_arg.toRef();
     for (main_body) |inst| {
-        switch (sema.air_instructions.items(.tag)[@intFromEnum(inst)]) {
+        switch (tagOf(sema, inst)) {
             .arg, .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index =>
                 try z_main.append(gpa, inst),
             // dbg attachments follow the rewrite: var-ptr operands are old allocs, the
@@ -4089,9 +4116,9 @@ fn lowerCompLoopBodyFast(
     var init_replay: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer init_replay.deinit(gpa);
     for (main_body) |inst| {
-        const itg = sema.air_instructions.items(.tag)[@intFromEnum(inst)];
+        const itg = tagOf(sema, inst);
         if (itg == .store or itg == .store_safe) {
-            const sbin = sema.air_instructions.items(.data)[@intFromEnum(inst)].bin_op;
+            const sbin = dataOf(sema, inst).bin_op;
             const dest = sbin.lhs.toIndex() orelse return false;
             var is_valloc = false;
             for (ls.alloc_defs.items) |alloc_def| if (alloc_def == dest) {
@@ -4103,7 +4130,7 @@ fn lowerCompLoopBodyFast(
             continue;
         }
         if (itg == .dbg_var_ptr or itg == .dbg_var_val) {
-            const dop = sema.air_instructions.items(.data)[@intFromEnum(inst)].pl_op.operand;
+            const dop = dataOf(sema, inst).pl_op.operand;
             const doi = dop.toIndexAllowNone() orelse return false;
             var is_valloc = false;
             for (ls.alloc_defs.items) |alloc_def| if (alloc_def == doi) {
@@ -4184,7 +4211,7 @@ fn lowerCompLoopBodyFast(
     // (1) leading block + arm-head dbg (arm_owned[0..pos]; the gate already guarantees
     // only block/dbg) -> new_body.
     for (ls.arm_owned.items[0..ls.pos]) |ai| {
-        const at = sema.air_instructions.items(.tag)[@intFromEnum(ai)];
+        const at = tagOf(sema, ai);
         if (at == .block or at == .dbg_stmt or at == .dbg_empty_stmt) {
             try new_body.append(gpa, ai);
             continue;
@@ -4270,7 +4297,7 @@ fn lowerCompLoopBodyFast(
     var else_go: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer else_go.deinit(gpa);
     for (ls.arm_owned.items[ls.pos + 1 ..]) |ai| {
-        const at = sema.air_instructions.items(.tag)[@intFromEnum(ai)];
+        const at = tagOf(sema, ai);
         if (ai == ls.marker or ai == inner) continue;
         if (at == .repeat or at == .dbg_stmt or at == .dbg_empty_stmt or at == .load or
             at == .store or at == .store_safe or compPureData(at)) {
@@ -4290,7 +4317,7 @@ fn lowerCompLoopBodyFast(
         const fresh_loop = airViewOf(sema);
         const lbx = fresh_loop.extraData(
             Air.Block,
-            sema.air_instructions.items(.data)[@intFromEnum(ls.loop_body)].ty_pl.payload,
+            dataOf(sema, ls.loop_body).ty_pl.payload,
         );
         const old_lbody = bodyOf(sema.air_extra.items, lbx.end, lbx.data.body_len);
         if (old_lbody.len != ls.arm_len) return false;
@@ -4298,7 +4325,7 @@ fn lowerCompLoopBodyFast(
         const new_loop_pay = try sema.addExtra(Air.Block{ .body_len = @intCast(new_body.items.len) });
         try sema.air_extra.ensureUnusedCapacity(gpa, new_body.items.len);
         sema.air_extra.appendSliceAssumeCapacity(@ptrCast(new_body.items));
-        sema.air_instructions.items(.data)[@intFromEnum(ls.loop_body)].ty_pl.payload = new_loop_pay;
+        setPayload(sema, ls.loop_body, new_loop_pay);
     }
     // Main road: append the wrap container as-is (skeleton untouched).
     try z_main.append(gpa, ls.wrap);
@@ -5320,7 +5347,7 @@ fn lowerCompPlant(
         if (sites.items.len != 0 or arm_sites.items.len != 0 or loop_site != null) return false;
         if (early_rets.items.len > 0) return false;
         if (ret_inst == null) return false;
-        const sw_op = sema.air_instructions.items(.data)[@intFromEnum(sws.sw)].pl_op.operand;
+        const sw_op = dataOf(sema, sws.sw).pl_op.operand;
         if (sw_op.toIndexAllowNone()) |soi| {
             if (tags[@intFromEnum(soi)] != .arg) return false;
         }
@@ -5413,7 +5440,7 @@ fn lowerCompPlant(
     // skips).
     var zret_val: ?Air.Inst.Ref = null;
     if (arm_sites.items.len == 2 and sites.items.len == 0 and r_ty.toIntern() != .void_type) {
-        const zop: Air.Inst.Ref = sema.air_instructions.items(.data)[@intFromEnum(zret)].un_op;
+        const zop: Air.Inst.Ref = dataOf(sema, zret).un_op;
         if (zop.toIndexAllowNone() != null) return false;
         zret_val = zop;
     }
@@ -5480,11 +5507,11 @@ fn lowerCompPlant(
             // Non-void R tail-convergence re-check (second-increment gate moved up, zero
             // mutation; same check inside assembly as defensive re-check).
             if (r_ty.toIntern() != .void_type) {
-                const zop = sema.air_instructions.items(.data)[@intFromEnum(zret)].un_op;
+                const zop = dataOf(sema, zret).un_op;
                 if (zop.toIndexAllowNone()) |zoi| {
                     if (pre_ls.alloc_defs.items.len != 1) return false;
-                    if (sema.air_instructions.items(.tag)[@intFromEnum(zoi)] != .load) return false;
-                    const ldty = sema.air_instructions.items(.data)[@intFromEnum(zoi)].ty_op.ty.toType();
+                    if (tagOf(sema, zoi) != .load) return false;
+                    const ldty = dataOf(sema, zoi).ty_op.ty.toType();
                     if (ldty.toIntern() != r_ty.toIntern()) return false;
                 }
             }
@@ -5522,15 +5549,15 @@ fn lowerCompPlant(
     // numbers; Ra-dup clones per arm). Other shapes -> false.
     if (cond_owner != null and sites.items.len == 0 and arm_sites.items.len == 2) {
         for (pre_pre.items) |ppi| {
-            const ptg = sema.air_instructions.items(.tag)[@intFromEnum(ppi)];
+            const ptg = tagOf(sema, ppi);
             if (ptg != .dbg_stmt and ptg != .dbg_empty_stmt) return false;
         }
         for (pre_post.items) |ppi| {
-            const ptg = sema.air_instructions.items(.tag)[@intFromEnum(ppi)];
+            const ptg = tagOf(sema, ppi);
             switch (ptg) {
                 .dbg_stmt, .dbg_empty_stmt => {},
                 .store, .store_safe => {
-                    const pbin = sema.air_instructions.items(.data)[@intFromEnum(ppi)].bin_op;
+                    const pbin = dataOf(sema, ppi).bin_op;
                     if (pbin.rhs.toIndexAllowNone() != null) return false; // Values must be
                     // constant (SSA never crosses segments)
                     if (!destIsResultChain(sema, pbin.lhs, result_arg)) return false;
@@ -5545,7 +5572,7 @@ fn lowerCompPlant(
     // gate above (takes effect when sites is empty).
     if (has_join_station) {
         for (pre_pre.items) |ppi| {
-            const ptg = sema.air_instructions.items(.tag)[@intFromEnum(ppi)];
+            const ptg = tagOf(sema, ppi);
             if (ptg != .dbg_stmt and ptg != .dbg_empty_stmt) return false;
         }
         for (pre_post.items) |ppi| {
@@ -6174,7 +6201,7 @@ fn lowerCompPlant(
         for (oc_body.items) |inst| {
             // Slice hygiene: fetch tags live per item at rewrite time (appends may
             // reallocate, entry slices dangle, see below).
-            if (sema.air_instructions.items(.tag)[@intFromEnum(inst)] != .arg) continue;
+            if (tagOf(sema, inst) != .arg) continue;
             param_idx += 1;
             if (param_idx > n_users) break;
             try ftypes.append(gpa, datas_now[@intFromEnum(inst)].arg.ty.toType().toIntern());
@@ -6252,7 +6279,7 @@ fn lowerCompPlant(
     {
         var s2: u32 = 0;
         for (oc_body.items) |inst| {
-            if (sema.air_instructions.items(.tag)[@intFromEnum(inst)] != .arg) continue;
+            if (tagOf(sema, inst) != .arg) continue;
             s2 += 1;
             if (s2 == n_users + 2) frame_arg = inst;
         }
@@ -6260,7 +6287,7 @@ fn lowerCompPlant(
     const frame_aref = frame_arg.toRef();
     // Keep passthrough (args/dbg stay in the main body).
     for (oc_body.items) |inst| {
-        switch (sema.air_instructions.items(.tag)[@intFromEnum(inst)]) {
+        switch (tagOf(sema, inst)) {
             .arg, .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index =>
                 try z_main.append(gpa, inst),
             // Already-attached segment values travel with their segments (gate-section
@@ -6347,11 +6374,11 @@ fn lowerCompPlant(
         for (oc_body.items) |arg_inst| {
             // Slice hygiene: appends inside loops may reallocate; fetch live per item (file
             // discipline).
-            if (sema.air_instructions.items(.tag)[@intFromEnum(arg_inst)] != .arg) continue;
+            if (tagOf(sema, arg_inst) != .arg) continue;
             param_idx += 1;
             if (param_idx > n_users) break;
             const field: u32 = param_idx; // param slot = ordinal (pc takes 0)
-            const a_ty = sema.air_instructions.items(.data)[@intFromEnum(arg_inst)].arg.ty.toType();
+            const a_ty = dataOf(sema, arg_inst).arg.ty.toType();
             const a_ref = Air.internedToRef(a_ty.toIntern());
             const a_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(a_ty)).toIntern());
             const fp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
@@ -6626,7 +6653,7 @@ fn lowerCompPlant(
             const cond_air = airViewOf(sema);
             break :blk cond_air.extraData(
                 Air.CondBr,
-                sema.air_instructions.items(.data)[@intFromEnum(co)].pl_op.payload,
+                dataOf(sema, co).pl_op.payload,
             );
         };
         const then_body = bodyOf(sema.air_extra.items, cond_x.end, cond_x.data.then_body_len);
@@ -6700,7 +6727,7 @@ fn lowerCompPlant(
                 // segments).
                 const aop: Air.Inst.Ref = blk: {
                     const aoi = aref.toIndexAllowNone() orelse break :blk aref;
-                    if (sema.air_instructions.items(.tag)[@intFromEnum(aoi)] != .arg) break :blk aref;
+                    if (tagOf(sema, aoi) != .arg) break :blk aref;
                     const apf = try lw.appendInstIndex(.{
                         .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
                         .ty = Air.internedToRef((try pt.singleMutPtrType(pj)).toIntern()),
@@ -6853,7 +6880,7 @@ fn lowerCompPlant(
         // direct -> R1/R2 main-road sections -> twin tails. Sema cond/wrap referenced no
         // more (line-number orphans; arm-tail br dropped too). Zero cond: static direct
         // jumps + entry dynamic dispatch.
-        const co_cond: Air.Inst.Ref = sema.air_instructions.items(.data)[@intFromEnum(co)].pl_op.operand;
+        const co_cond: Air.Inst.Ref = dataOf(sema, co).pl_op.operand;
         // Carriers stored once (flat first entry must pass; re-drives pass over, reaching
         // R straight via dispatch, reading old values).
         const car_fr = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
@@ -7094,7 +7121,7 @@ fn lowerCompPlant(
         try z_main.append(gpa, try lw.appendZLabel(z_sink_id));
         try z_main.appendSlice(gpa, pre_post.items);
         if (r_ty.toIntern() != .void_type) {
-            const zop = sema.air_instructions.items(.data)[@intFromEnum(zret)].un_op;
+            const zop = dataOf(sema, zret).un_op;
             const rpr = result_ptr_ref orelse unreachable; // The gate guarantees sites
             // non-empty, already synthesized
             const zrst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
@@ -7140,7 +7167,7 @@ fn lowerCompPlant(
     if (loop_site) |*ls| {
         if (ls.body_line) {
             for (pre_code.items) |param_idx| {
-                const ptg = sema.air_instructions.items(.tag)[@intFromEnum(param_idx)];
+                const ptg = tagOf(sema, param_idx);
                 if (ptg == .alloc) {
                     try z_main.append(gpa, param_idx);
                     continue;
@@ -7499,7 +7526,7 @@ fn lowerCompPlant(
             try fr_args.appendSlice(gpa, fst.args.items);
             for (fr_args.items, 0..) |*far2, fj2| {
                 const foi2 = far2.*.toIndexAllowNone() orelse continue;
-                if (sema.air_instructions.items(.tag)[@intFromEnum(foi2)] == .arg) continue;
+                if (tagOf(sema, foi2) == .arg) continue;
                 const fpj2 = Type.fromInterned(fst.ptypes.items[fj2]);
                 const ffp = try lw.appendInstIndex(.{
                     .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
@@ -7710,7 +7737,7 @@ fn lowerCompPlant(
                 } } });
                 try z_main.appendSlice(gpa, &.{ fsfp, fsst });
             }
-            const fzret_ref: Air.Inst.Ref = sema.air_instructions.items(.data)[@intFromEnum(zret)].un_op;
+            const fzret_ref: Air.Inst.Ref = dataOf(sema, zret).un_op;
             if (result_ptr_ref) |frp| {
                 const fres_store = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
                     .lhs = frp, .rhs = fzret_ref,
@@ -7832,7 +7859,7 @@ fn lowerCompPlant(
             const oi = ar.*.toIndexAllowNone() orelse continue;
             // Slice hygiene: rewrite-time tags borrows already dangle (append reallocation);
             // fetch live per item (file discipline).
-            if (sema.air_instructions.items(.tag)[@intFromEnum(oi)] == .arg) continue;
+            if (tagOf(sema, oi) == .arg) continue;
             const pj = Type.fromInterned(site.ptypes.items[j]);
             const fp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
                 .ty = Air.internedToRef((try pt.singleMutPtrType(pj)).toIntern()),
@@ -8109,7 +8136,7 @@ fn lowerCompPlant(
             }
             // Read tail ret operands live (fresh values after marker remap; spill sync
             // overwrites this key).
-            const zret_ref: Air.Inst.Ref = sema.air_instructions.items(.data)[@intFromEnum(zret)].un_op;
+            const zret_ref: Air.Inst.Ref = dataOf(sema, zret).un_op;
             if (result_ptr_ref) |rp| {
                 const res_store = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
                     .lhs = rp, .rhs = zret_ref,
@@ -9235,7 +9262,7 @@ fn driveActorInner(
         const g_pay = try sema.addExtra(Air.Block{ .body_len = 1 });
         try sema.air_extra.ensureUnusedCapacity(gpa, 1);
         sema.air_extra.appendSliceAssumeCapacity(@ptrCast(&[_]Air.Inst.Index{g_cond}));
-        sema.air_instructions.items(.data)[@intFromEnum(g_ob)].ty_pl.payload = g_pay;
+        setPayload(sema, g_ob, g_pay);
     }
     try exp.append(gpa, g_ob);
     // Set state to .resuming (transient; rewritten to yielded/done by ActorRet after the
@@ -9360,7 +9387,7 @@ fn driveActorInner(
         const d_ob_pay = try sema.addExtra(Air.Block{ .body_len = 1 });
         try sema.air_extra.ensureUnusedCapacity(gpa, 1);
         sema.air_extra.appendSliceAssumeCapacity(@ptrCast(&[_]Air.Inst.Index{d_cond_idx}));
-        sema.air_instructions.items(.data)[@intFromEnum(d_ob_idx)].ty_pl.payload = d_ob_pay;
+        setPayload(sema, d_ob_idx, d_ob_pay);
     }
     const d_br_idx = try lw.appendInstIndex(.{ .tag = .br, .data = .{ .br = .{
         .block_inst = ob_idx, .operand = .void_value,
@@ -9373,7 +9400,7 @@ fn driveActorInner(
         const ob_pay = try sema.addExtra(Air.Block{ .body_len = 1 });
         try sema.air_extra.ensureUnusedCapacity(gpa, 1);
         sema.air_extra.appendSliceAssumeCapacity(@ptrCast(&[_]Air.Inst.Index{cond_idx}));
-        sema.air_instructions.items(.data)[@intFromEnum(ob_idx)].ty_pl.payload = ob_pay;
+        setPayload(sema, ob_idx, ob_pay);
     }
     // Hand drive synthesis products to the caller (exp ownership transfers, never deinit).
     return exp;
@@ -9486,7 +9513,7 @@ fn locateMarkerRec(
 /// cond arm read/write (symmetric: read arm slices / write back the whole cond payload;
 /// hints kept).
 fn condArmOf(sema: *Sema, owner: Air.Inst.Index, arm: Arm) []const Air.Inst.Index {
-    const pay = sema.air_instructions.items(.data)[@intFromEnum(owner)].pl_op.payload;
+    const pay = dataOf(sema, owner).pl_op.payload;
     const view = airViewOf(sema);
     const cex = view.extraData(Air.CondBr, pay);
     if (arm == .then_b) return bodyOf(sema.air_extra.items, cex.end, cex.data.then_body_len);
@@ -9501,7 +9528,7 @@ fn ownerBodyOf(sema: *Sema, loc: MarkerLoc) []const Air.Inst.Index {
     if (owner == null) {
         return airViewOf(sema).getMainBody();
     }
-    const pay = sema.air_instructions.items(.data)[@intFromEnum(owner.?)].ty_pl.payload;
+    const pay = dataOf(sema, owner.?).ty_pl.payload;
     const view = airViewOf(sema);
     const bex = view.extraData(Air.Block, pay);
     return bodyOf(sema.air_extra.items, bex.end, bex.data.body_len);
@@ -9520,11 +9547,11 @@ fn writeBodyAt(sema: *Sema, loc: MarkerLoc, new_body: []const Air.Inst.Index) Zc
         const pay = try sema.addExtra(Air.Block{ .body_len = @intCast(new_body.len) });
         try sema.air_extra.ensureUnusedCapacity(gpa, new_body.len);
         sema.air_extra.appendSliceAssumeCapacity(@ptrCast(new_body));
-        sema.air_instructions.items(.data)[@intFromEnum(loc.owner.?)].ty_pl.payload = pay;
+        setPayload(sema, loc.owner.?, pay);
         return;
     }
     const owner = loc.owner.?;
-    const cpay = sema.air_instructions.items(.data)[@intFromEnum(owner)].pl_op.payload;
+    const cpay = dataOf(sema, owner).pl_op.payload;
     const view = airViewOf(sema);
     const cex = view.extraData(Air.CondBr, cpay);
     const other: []const Air.Inst.Index = if (loc.arm == .then_b)
@@ -9543,7 +9570,7 @@ fn writeBodyAt(sema: *Sema, loc: MarkerLoc, new_body: []const Air.Inst.Index) Zc
     try sema.air_extra.ensureUnusedCapacity(gpa, new_then.len + new_else.len);
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(new_then));
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(new_else));
-    sema.air_instructions.items(.data)[@intFromEnum(owner)].pl_op.payload = npay;
+    setPayload(sema, owner, npay);
 }
 
 /// Splice the owner body (insert items at pos; via readBody/writeBody, main/block/cond
@@ -9643,7 +9670,7 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.S
         const ob_pay = try sema.addExtra(Air.Block{ .body_len = 1 });
         try sema.air_extra.ensureUnusedCapacity(gpa, 1);
         sema.air_extra.appendSliceAssumeCapacity(@ptrCast(&[_]Air.Inst.Index{cond_idx}));
-        sema.air_instructions.items(.data)[@intFromEnum(ob_idx)].ty_pl.payload = ob_pay;
+        setPayload(sema, ob_idx, ob_pay);
     }
     var top: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer top.deinit(gpa);
@@ -9972,7 +9999,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
         const ob2_pay = try sema.addExtra(Air.Block{ .body_len = 1 });
         try sema.air_extra.ensureUnusedCapacity(gpa, 1);
         sema.air_extra.appendSliceAssumeCapacity(@ptrCast(&[_]Air.Inst.Index{cond2_idx}));
-        sema.air_instructions.items(.data)[@intFromEnum(ob2_idx)].ty_pl.payload = ob2_pay;
+        setPayload(sema, ob2_idx, ob2_pay);
     }
     // splice + marker eliminated in place (unused zcall -> dbg no-op; zspawn -> wrap payload
     // which is the task value). cur_body must be re-fetched: synthesis-time addExtra may
