@@ -69,7 +69,7 @@
 | 13 | 识别器单测（zEarlyRetOf/zSwitchSiteOf/zLoopSiteOf 3-4 个） | §13.6 P3 | 无；120 探针全 e2e，崩需二分 |
 | 14 | ✅ log.debug scrub（58→18） | §13.5-5 | 删 40＋级联 7（见已关闭 #21） | 留 18（预算 ~10 超 8，理由记档） |
 | 15 | ✅ isomorphic 分诊（7 改 68 留） | §13.11 | 真结构对应保留（见已关闭 #22） | |
-| 16 | R 系局部缩写残余 | §13.17 | `pre_rid/frid` 剩 7 处（术语表已毕业，尾差顺手级） |
+| 16 | ✅ R 系局部缩写残余 | §13.17 | pre_rid/frid→pre_resume_id/site_resume_id（7 处，6a7b2af0，双绿）＋识别词汇 9 处 station→site |
 | 17 | ✅ unreachable 断言注释补全 | §13.16 ⚠️ | 16 裸点全配 why（见已关闭 #22）；合批门禁解除 |
 | 18 | ✅ 返回约定文档 | §13.11 | docs/zpass-policy.md（见已关闭 #18） | |
 | 19 | 动词家法（lower/expand/recognize/emit 四动词，杂牌机会主义改名） | §13.11 | 未动（plantEmitResumeHead 集三姓仍在） |
