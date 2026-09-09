@@ -26,7 +26,7 @@ pub const FnRecord = struct {
     n_z_task: u32 = 0,
     /// L1a 已改写（leaf dispatch 落地；codegen 不应再见到标记）。
     lowered_leaf: bool = false,
-    /// L2d 已改写（纯转发 compositor 双 block 落地）。
+    /// 已改写（纯转发 compositor 双 block 落地）。
     lowered_comp: bool = false,
 };
 
@@ -85,7 +85,7 @@ pub fn lowerFnBody(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         rec.n_z_cancel, rec.n_z_task,
     });
 
-    // L1a 首刀＋增量 2/3：纯 leaf（有 yield、无 driver 标记；z_task 由 pass 原位展开）
+    // 纯 leaf（有 yield、无 driver 标记；z_task 由 pass 原位展开）
     // → frame+dispatch 改写。不合形状一律跳过（标记残留 → codegen 报 TODO，基线行为不变）。
     if (is_z_fn and rec.n_z_yield > 0 and rec.n_z_spawn == 0 and rec.n_z_call == 0 and
         rec.n_z_resume == 0 and rec.n_z_cancel == 0)
@@ -104,7 +104,7 @@ pub fn lowerFnBody(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         }
     }
 
-    // L2d-minimal：纯转发 compositor（z_call 有、yield/spawn/resume/cancel 无）
+    // 纯转发 compositor（z_call 有、yield/spawn/resume/cancel 无）
     // → 双 block 展开（callee 未登记/形状不合即跳过，marker 残留保基线）。
     if (is_z_fn and rec.n_z_call > 0 and rec.n_z_yield == 0 and rec.n_z_spawn == 0 and
         rec.n_z_resume == 0 and rec.n_z_cancel == 0)
@@ -121,7 +121,7 @@ pub fn lowerFnBody(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         }
     }
 
-    // L2a/L2c：plain fn 内顶层 spawn/resume/cancel 展开（z_fn 内的 spawn 留 L2d；
+    // plain fn 内顶层 spawn/resume/cancel 展开（z_fn 内的 spawn 留驱动层；
     // z_fn 内的 cancel（compositor 驱动子任务）留后刀）。
     // drive 先行：解码依赖 spawn 链完整（marker/zcall/inner），spawn 展开把
     // z_spawn→wrap payload、z_call→dbg 空操作，亲手销毁 drive 解码输入；
@@ -138,7 +138,7 @@ pub fn lowerFnBody(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
     try zcu.z_lower_fns.put(gpa, func_index, rec);
 }
 
-/// z-pass 1a-2a：段号哨兵（TOP 透传：args/标注，支配全块；与旧 chunk TOP 同值）。
+/// z-pass：段号哨兵（TOP 透传：args/标注，支配全块；与旧 chunk TOP 同值）。
 const seg_top: u32 = std.math.maxInt(u32);
 
 /// z-pass：TOP 透传 tag 集。segOf／窄门唯一源（组装侧字面 arm 待 2b 收敛）。
@@ -149,7 +149,7 @@ fn isSegTop(tag: Air.Inst.Tag) bool {
     };
 }
 
-/// z-pass 段号函数（L1b 旧边分类用；plant 发射走 survey 体树，不在此）。
+/// z-pass 段号函数（旧边分类用；plant 发射走 survey 体树，不在此）。
 /// 直线体段号＝之前严格的 z_yield 数。null＝体外成员；TOP tag→seg_top。
 fn segOf(tags: []const Air.Inst.Tag, pos_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, u32), yields: []const u32, inst: Air.Inst.Index) ?u32 {
     const p = pos_of.get(inst) orelse return null;
@@ -186,7 +186,7 @@ fn outerTopPos(survey: *const CfgSurvey, pos_of: *const std.AutoHashMapUnmanaged
 /// - `plant-nested-*/plant-arm-*/plant-orphan/plant-rid/plant-ret-*/plant-slot/plant-load/plant-switch-loop/plant-yield-mismatch`
 ///   ＝leaf survey 防火墙族（未知形状响亮拒，恒常驻；绿探针永不触发，矩阵为证）；
 /// - `plant-nested-spill/yieldval-merge/scalar/void/noret-nyi`＝leaf 值流边界（新形状先拒后收，归 leaf 切片）；
-/// - comp 侧（lowerCompPlant1b1/lowerCompLoop）不用 zTodo，一律 `return false` 门拒（归 P4 各增量）。
+/// - comp 侧（lowerCompPlant1b1/lowerCompLoop）不用 zTodo，一律 `return false` 门拒。
 fn zTodo(cond: ?Air.Inst.Index, why: []const u8) bool {
     if (cond) |c| {
         log.debug("cfg split: TODO {s} cond=%{}", .{ why, @intFromEnum(c) });
@@ -196,12 +196,12 @@ fn zTodo(cond: ?Air.Inst.Index, why: []const u8) bool {
     return false;
 }
 
-/// z-pass 1a-1：leaf 值窄门（终态前置）。直线体判据，与下游 L1b 边分类逐项同构：
+/// z-pass：leaf 值窄门（终态前置）。直线体判据，与下游边分类逐项同构：
 /// void 跨挂起→放行（void_users 改写）；z_yield 值跨挂起→noreturn/零位宽跳、其余放行
 /// （ResumeArg 可为任意有位宽类型）；其余值跨挂起→noreturn 跳、标量放行、非标量跳；
 /// Walker 未知形状（!ok）→不投票（下游兜底跳）；体外用点/TOP 位用点→跳（与下游同）。
-/// 等价性：本门 SKIP ⟹ 下游 L1b 对同一边必 SKIP（严格介于的 yield 蕴含 chunk 异块）；
-/// 本门放行＝不改变任何行为。故矩阵零变化；1a-2 解禁 (A) 并把跨挂起判定从文本序升级为
+/// 等价性：本门 SKIP ⟹ 下游对同一边必 SKIP（严格介于的 yield 蕴含 chunk 异块）；
+/// 本门放行＝不改变任何行为。故矩阵零变化；解禁 (A) 并把跨挂起判定从文本序升级为
 /// 支配/CFG（值规则终态不动）。
 fn leafNarrowGate(pt: Zcu.PerThread, sema: *Sema, survey: *const CfgSurvey, orig_body: []const Air.Inst.Index, pos_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, u32), yields: []const u32) Zcu.SemaError!bool {
     const zcu = pt.zcu;
@@ -241,10 +241,10 @@ fn leafNarrowGate(pt: Zcu.PerThread, sema: *Sema, survey: *const CfgSurvey, orig
             if (T.toIntern() == .void_type) continue;
             if (T.toIntern() == .noreturn_type) return true;
             if (dtag == .z_yield) {
-                // 零位宽 ResumeArg 与有位宽同路（frame 零尺寸槽直通，见 L1b），窄门放行。
+                // 零位宽 ResumeArg 与有位宽同路（frame 零尺寸槽直通），窄门放行。
                 continue;
             }
-            // P4-3：指针跨挂起放行（plant var 帧化 flat 全扫全体 alloc，门期一切 Sema 指针恒
+            // 指针跨挂起放行（plant var 帧化 flat 全扫全体 alloc，门期一切 Sema 指针恒
             // frame-稳定（alloc→帧／.arg／常量，无栈残留可能）→下游通用 spill 槽直存合法）。
             switch (T.zigTypeTag(zcu)) {
                 .int, .float, .comptime_int, .comptime_float, .bool, .@"enum", .error_set, .pointer => {},
@@ -255,8 +255,8 @@ fn leafNarrowGate(pt: Zcu.PerThread, sema: *Sema, survey: *const CfgSurvey, orig
     return false;
 }
 
-/// L1a：直线性 leaf（返回 void）改写。增量 2：user params 进 frame＋uses 改写。
-/// 增量 3：z_task 原位映射。L1b：跨 yield 值 spill（标量落 frame 槽）。
+/// 直线性 leaf（返回 void）改写。user params 进 frame＋uses 改写。
+/// z_task 原位映射。跨 yield 值 spill（标量落 frame 槽）。
 /// 成功返回 true；形状不合返回 false（调用方跳过，标记残留保基线）。
 /// plant 边结构（def→user 跨挂起；uchunk＝用点真实段号，直线段号／survey 段号）。
 const SpillEdge = struct { def: Air.Inst.Index, user: Air.Inst.Index, uchunk: u32 };
@@ -269,7 +269,7 @@ const ZUseKey = struct { user: Air.Inst.Index, def: Air.Inst.Index };
 /// def＝本 R 对应的 z_yield；task＝隐藏 task_arg；
 /// task_ty＝真 Task 型（z_fn_task_types 登记；隐藏参擦除为 *anyopaque 不可用，见 cancelPtr 同款）。
 const ZYieldMat = struct { def: Air.Inst.Index, task: Air.Inst.Ref, task_ty: Type };
-/// 循环挂起核心：loop 体内单挂起点的定位快照（P4-1 门唯一真相源，纯读零变异产出）。
+/// 循环挂起核心：loop 体内单挂起点的定位快照（门唯一真相源，纯读零变异产出）。
 /// 祖先链：wrap（顶层 block）→ loop 体 → cond 分流 → 挂起臂内 marker（臂形）；
 /// 或 wrap → loop 体直系 marker（体形，whiletrue：前导早退块＋z_call＋尾码＋repeat）。
 /// 装配只动挂起臂体／loop 体，循环骨架（block/loop/repeat）原样保留。
@@ -298,8 +298,8 @@ const ZLoopSite = struct {
     alloc_tys: std.ArrayListUnmanaged(Type),
     arm_owned: std.ArrayListUnmanaged(Air.Inst.Index),
     arm_hints: Air.CondBr.BranchHints,
-    // P4-2 cond 位消费站（bnd-while-cond：cond 计算含挂起站，值直作 cond_br 条件位）。
-    // cond_site=false＝P4-1 纯计算 cond（零触动）；true＝cond 块内恰一 z_call，
+    // cond 位消费站（bnd-while-cond：cond 计算含挂起站，值直作 cond_br 条件位）。
+    // cond_site=false＝纯计算 cond（零触动）；true＝cond 块内恰一 z_call，
     // cond_br operand 直指其 marker。站装配与体站同构（每轮 setup＋新子），
     // done 后续行（CONT_c）取 bool 接 cond_br；callee/args/child_ty 由 loop 门补全。
     cond_site: bool,
@@ -313,7 +313,7 @@ const ZLoopSite = struct {
     cond_child_ty: Type,
     cond_child_r_ty: Type,
 };
-/// 循环挂起点定位（P4-1 门唯一真相源，纯读零变异产出；失败→null）。
+/// 循环挂起点定位（门唯一真相源，纯读零变异产出；失败→null）。
 /// 识别形：顶层＝透传（arg/dbg/alloc/store_safe）＋单循环容器＋尾 ret；
 /// 容器＝单 block 包单 loop；loop 体＝单 block（cond 计算块）＋尾 repeat；
 /// 臂形：体块尾必为 cond_br（循环条件），挂起臂＝then/else 任一臂内单 z_call；
@@ -343,7 +343,7 @@ fn zLoopFrameOf(
                 .alloc, .store, .store_safe,
                 .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline,
                 .ret, .ret_safe,
-                // P4-1 第二刀：尾 load 容（loop 后取值返，如 return i；
+                // 第二刀：尾 load 容（loop 后取值返，如 return i；
                 // 主扫描收 pre_code＋支配门 spill 登记，下游全覆盖，定位器不设卡）。
                 .load,
                 => {},
@@ -357,7 +357,7 @@ fn zLoopFrameOf(
         break :blk w;
     };
     const wrap_block = wrap orelse return null;
-    // 容器＝单 block 包单 loop（wrap 体经 S1-5b 归一后 loan 借用仍稳；body_len 现读）。
+    // 容器＝单 block 包单 loop（wrap 体经容器归一后 loan 借用仍稳；body_len 现读）。
     const wrap_pay = datas[@intFromEnum(wrap_block)].ty_pl.payload;
     const wbx = tmp.extraData(Air.Block, wrap_pay);
     if (wbx.data.body_len != 1) return null;
@@ -399,10 +399,10 @@ fn zLoopSiteOf(
     const then_arm_body: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx.end..][0..cx.data.then_body_len]);
     const else_arm_body: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx.end + cx.data.then_body_len ..][0..cx.data.else_body_len]);
     // while 形：then 臂挂起＋else 臂出循环（二选一：挂起臂恒为 then，else 为 br 出块）。
-    // P4-1 立柱只接此形（whiletrue 另形后续增量）；他形→null。
-    // P4-2 cond 位消费：cond 块内（cond_br 前）恰一 z_call（cond 站），cond_br
+    // 立柱只接此形（whiletrue 另形除外）；他形→null。
+    // cond 位消费：cond 块内（cond_br 前）恰一 z_call（cond 站），cond_br
     // operand 直指其 marker（bool 直作条件位）；marker 后 cond_br 前只容 dbg；
-    // 无 cond 站→P4-1 纯 cond 计算原样（cond_site=false）。
+    // 无 cond 站→纯 cond 计算原样（cond_site=false）。
     var cpos: ?usize = null;
     for (bbody[0 .. bbody.len - 1], 0..) |ai, k| {
         const at = tags[@intFromEnum(ai)];
@@ -413,7 +413,7 @@ fn zLoopSiteOf(
             continue;
         }
         if (cpos == null) {
-            // cond 站前：纯 cond 计算容（P4-1 纯 cond 形同构：load/cmp 前置）。
+            // cond 站前：纯 cond 计算容（纯 cond 形同构：load/cmp 前置）。
             if (compPureData(at) or at == .load or at == .store or at == .store_safe) continue;
         }
         // 站后余项只容 dbg（装配落 CONT_c 后 cond_br 前）。
@@ -567,7 +567,7 @@ fn zLoopBodySiteOf(sema: *Sema, fr: ZLoopFrame) ?ZLoopSite {
     var arm_owned: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     errdefer arm_owned.deinit(sema.gpa);
     arm_owned.appendSlice(sema.gpa, lbody) catch return null;
-    // var 帧槽登记（臂形尾同构复制；rule-of-three 内，P4-1 关账后收敛）。
+    // var 帧槽登记（臂形尾同构复制；rule-of-three，待收敛）。
     var alloc_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     errdefer alloc_defs.deinit(sema.gpa);
     var alloc_tys: std.ArrayListUnmanaged(Type) = .empty;
@@ -614,7 +614,7 @@ fn zLoopBodySiteOf(sema: *Sema, fr: ZLoopFrame) ?ZLoopSite {
         .cond_child_r_ty = undefined,
     };
 }
-/// P4-2 comp switch 容器臂站（bnd-switch-yield：switch 各臂单 z_call，跨段 use）。
+/// comp switch 容器臂站（bnd-switch-yield：switch 各臂单 z_call，跨段 use）。
 /// 形：顶层恰一 block 包单 switch_br；每臂体＝[dbg*, 恰一 z_call, br（带 void 值）出容器]；
 /// operand（选路值）prologue 支配（param/常量——首驱前已定，resume 越过后仍稳态）。
 const ZSwitchArmSite = struct {
@@ -987,7 +987,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     const ip = &zcu.intern_pool;
     const func = zcu.funcInfo(func_index);
 
-    // 用户返回 R：非 void 留给后续增量（需 result-store）。
+    // 用户返回 R：非 void（需 result-store）。
     const user_ret = blk: {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
@@ -1016,7 +1016,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         }
         break :blk null;
     };
-    // 非 void R（P0/L2b）：放开 void-only 门。leaf 终结时须把用户 return 值
+    // 非 void R：放开 void-only 门。leaf 终结时须把用户 return 值
     // store 到 caller 提供的 result 指针（result_arg，?*anyopaque）后 ret.done；
     // 若 R 非 void 但无 result 实参（shape 异常），chunk 构建处会拒绝。
 
@@ -1027,7 +1027,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     var task_arg: Air.Inst.Index = undefined;
     var frame_arg: Air.Inst.Index = undefined;
     var result_arg: Air.Inst.Index = undefined; // 非 void R 时终结 store 目标（?*anyopaque）
-    // L1b spill 计划（跨块检查产出，frame 布局＋构建期消费）。
+    // spill 计划（跨块检查产出，frame 布局＋构建期消费）。
     var spill_edges: std.ArrayListUnmanaged(SpillEdge) = .empty;
     defer spill_edges.deinit(gpa);
     var void_users: std.ArrayListUnmanaged(SpillEdge) = .empty;
@@ -1038,7 +1038,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     defer spill_ty_of.deinit(gpa);
     var spill_slot_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
     defer spill_slot_of.deinit(gpa);
-    // L2c-yield 登记（z_yield 非 void 结果跨挂起用：槽位走 spill 系（frame 槽预留），
+    // 登记（z_yield 非 void 结果跨挂起用：槽位走 spill 系（frame 槽预留），
     // 物化走 R-head 内 Task.state.resuming→frame 装载（见 plantEmitRHead＋ZYieldMat；
     // 旧 resume_mat 单点预物化已删：Task payload 每次 resume 不同，必须逐 R 现载）。
     var yield_defs: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
@@ -1077,7 +1077,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     }
     const frame_ref = frame_arg.toRef();
 
-    // 增量 3（z_task 映射）：z_task 原位改写为 bitcast(task_arg)。
+    // z_task 原位改写为 bitcast(task_arg)。
     // Sema 侧 z_task 类型已是真 *@Task()（zirZTask 经 getZTaskInfo 具现），改写即映射本身：
     // 同 ty_op 形只换 tag，用点不动；残留 marker 清零，LLVM 走原生 bitcast（普通值，无特殊处理）。
     {
@@ -1113,7 +1113,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         }
     }
     // z-pass plant-label：挂起点表（survey.yields 全覆盖顶层/嵌套；pos_of/yields
-    // 直线段号仅 L1b 旧边分类用，plant 发射走 survey 体树定位，不在此表）。
+    // 直线段号仅旧边分类用，plant 发射走 survey 体树定位，不在此表）。
     // tags 现取（窄门前零 append；门段已现取，统一口径）。
     var pos_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
     defer pos_of.deinit(gpa);
@@ -1124,8 +1124,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         try pos_of.put(gpa, inst, @intCast(i));
         if (py_tags[@intFromEnum(inst)] == .z_yield) try yields.append(gpa, @intCast(i));
     }
-    // (C) 值窄门（终态前置）：判据见 leafNarrowGate（与 L1b 同构，差集∅）；
-    // 1a-2 解禁 (A) 并把 (C) 跨挂起判定升级为支配/CFG（值规则不动），(B) 不动。
+    // (C) 值窄门（终态前置）：判据见 leafNarrowGate（与 spill 边分类同构，差集∅）；
+    // 解禁 (A) 并把 (C) 跨挂起判定升级为支配/CFG（值规则不动），(B) 不动。
     if (try leafNarrowGate(pt, sema, &survey, orig_body.items, &pos_of, yields.items)) return false;
 
     // plant var 帧化（零变异门）：全体 alloc（var 槽，顶层＋嵌套）→ frame 槽（resume 重入是
@@ -1162,14 +1162,14 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     const yielded_ref = Air.internedToRef((try pt.enumValueFieldIndex(actor_ty, z_actor_yielded)).toIntern());
     const done_ref = Air.internedToRef((try pt.enumValueFieldIndex(actor_ty, z_actor_done)).toIntern());
 
-    // （frame 类型构建已后移至 L1b 计划之后，见 prologue 前：spill 槽需先定。）
+    // （frame 类型构建已后移至 spill 计划之后，见 prologue 前：spill 槽需先定。）
 
-    // 1a-2a：chunk_of map 已删（段号走 segOf 函数；跨段边即 spill/跳过依据，
+    // chunk_of map 已删（段号走 segOf 函数；跨段边即 spill/跳过依据，
     // L1a 的 else→TOP 曾漏检，证据 spilluse：seg0 的 add 被 seg1 用即响亮失败而非静默错）。
     {
-        // L1b 边分类：TOP def（args/loads/透传）支配全块跳过；同 chunk 跳过；跨块边：
+        // 边分类：TOP def（args/loads/透传）支配全块跳过；同 chunk 跳过；跨块边：
         // void→void_value 改写（无槽）；标量（int/float/bool/enum/error_set：无指针可能，
-        // store 即值捕获，来源无关）→spill；其余（z_yield resume 值待 L2、alloc 栈槽不跨
+        // store 即值捕获，来源无关）→spill；其余（z_yield resume 值待驱动层、alloc 栈槽不跨
         // 挂起、指针/聚合/零位宽）→ 跳过函数（从严）。操作数侧无需检查：同 chunk/TOP
         // 操作数恒先执行，唯一非法模式就是用点跨过 suspend（即本边）。
         const tmp_air: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
@@ -1197,7 +1197,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 };
                 if (uc == dc) continue;
                 if (uc == seg_top) return false; // TOP 位用 chunk 值（透传无操作数，本不可达；防御）。
-                // L2c-yield：z_yield 值跨块（caller 已把 arg 存入 state.resuming payload）。
+                // z_yield 值跨块（caller 已把 arg 存入 state.resuming payload）。
                 // void→void 改写；零位宽留后刀；其余登记槽位＋边（物化见 resume_mat，
                 // 不走标量门——ResumeArg 可为任意有位宽类型）。
                 if (dtag == .z_yield) {
@@ -1224,7 +1224,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                     continue;
                 }
                 if (T.toIntern() == .noreturn_type) return false;
-                // P4-3：指针跨挂起登记 spill（窄门同不变量：门期指针恒 frame-稳定；槽存指针值，
+                // 指针跨挂起登记 spill（窄门同不变量：门期指针恒 frame-稳定；槽存指针值，
                 // R-head 回载；load/store 物化泛型，类型无关）。
                 switch (T.zigTypeTag(zcu)) {
                     .int, .float, .comptime_int, .comptime_float, .bool, .@"enum", .error_set, .pointer => {},
@@ -1242,7 +1242,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
 
     // plant 范围门（零变异前拒：必须在任何 append/改写前；否则孤儿物料残留 P2 回滚后拒）。
     // multi 门：空挂起拒；混合形（顶层＋嵌套并存）下步；全直／全嵌套本次支持。
-    // 逐点 id＝survey 序＋1（R1..RN），与 L1b 段号同源（直线段号＝之前严格挂起点计数）。
+    // 逐点 id＝survey 序＋1（R1..RN），与 spill 段号同源（直线段号＝之前严格挂起点计数）。
     if (survey.yields.items.len == 0) return zTodo(null, "plant-empty-nyi");
     {
         var ztop = false;
@@ -1255,7 +1255,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // 嵌套结构门（零变异前拒；splice 在物料齐后做）：逐点仅 then/else/block/case/else/loop 臂
     // （祖先可含 loop——臂内挂起由现有 splice 接管，回跳在 R 段后重算 cond 语义正确；
     // loop 直体由 block 同形路径接管——载荷皆 ty_pl＋Block，repeat 原位保留，重入只入 R 段；
-    // 标量 spill 空（survey 段号下步来；L1b
+    // 标量 spill 空（survey 段号下步来；spill
     // 顶层段号在嵌套形下会误判，先以空断言钉住，误判即响亮拒不进错码）。
     for (survey.yields.items) |zy| {
         if (zy.body == 0) continue;
@@ -1306,7 +1306,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         }
     }
     // 嵌套边合成（逐挂起点；survey 段号：容器前／臂内挂起前＝段 0，臂内挂起后／
-    // 容器后＝段 1；L1b 顶层段号在嵌套形下恒 0 误判，此处按体树重判。frame 槽分配
+    // 容器后＝段 1；spill 顶层段号在嵌套形下恒 0 误判，此处按体树重判。frame 槽分配
     // 前运行，槽号连续。同 (def,user) 首点认领（去重：merge 用点多径同一 triple 即可）。）
     // 置放：臂内挂起后用点走 R-head（支配成立）；容器后用点入 merge 集（用点前现载）。
     for (survey.yields.items) |zyn| {
@@ -1387,7 +1387,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                     if (zop != zcpos) return zTodo(null, "plant-nested-use-nyi");
                 } else return zTodo(null, "plant-nested-use-nyi");
                 if (!zcross) continue;
-                // L1b 同谓词（void／noreturn／非标量从严拒；指针聚合等下步）。
+                // 同谓词（void／noreturn／非标量从严拒；指针聚合等下步）。
                 const zT = zsyn_air.typeOfIndex(def, ip);
                 if (zT.toIntern() == .void_type) return zTodo(null, "plant-nested-void-nyi");
                 if (zT.toIntern() == .noreturn_type) return zTodo(null, "plant-nested-noret-nyi");
@@ -1423,10 +1423,10 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 }
             }
         }
-        // 挂起点自身的值用户（L1b 只见顶层 def，嵌套 yield 自身无人分类，此处补齐——
+        // 挂起点自身的值用户（spill 只见顶层 def，嵌套 yield 自身无人分类，此处补齐——
         // if-expr 的 br-operand／var 的 store 皆此类，不补则悬空消费标记（P2 断言点火回滚））。
-        // void→void_users 改写；noreturn／零位宽响亮拒（L1b 同谓词）；其余登记槽位＋边
-        // （不走标量门——ResumeArg 可为任意有位宽类型，L1b 同款）；
+        // void→void_users 改写；noreturn／零位宽响亮拒（spill 同谓词）；其余登记槽位＋边
+        // （不走标量门——ResumeArg 可为任意有位宽类型，spill 相同处理）；
         // 臂内挂起后＝R 区（R-head 现载＋ymat 物化）；顶层容器后＝merge（嵌套 yield 直引
         // 容器外理论不可达，响亮拒）；其余（挂起前／容器前／他处）皆首项序，跳过。
         {
@@ -1456,7 +1456,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                     continue;
                 }
                 if (zYT.toIntern() == .noreturn_type) return zTodo(null, "plant-nested-noret-nyi");
-                // 零位宽同上（L1b 同路，嵌套臂内 R 区现载亦直通）。
+                // 零位宽同上（spill 同路，嵌套臂内 R 区现载亦直通）。
                 if (zymerge) return zTodo(null, "plant-nested-yieldval-merge-nyi");
                 var zy_dup = false;
                 for (spill_edges.items) |ze| {
@@ -1482,10 +1482,10 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // 故 prologue 值全路径有效（param 跨挂起用、非 void R 的 result store 皆合法；
     // l2b-r-done 实证：resume 项重跑 prologue 后 result 写入正确）。
     // 唯段内 def（如 seg0 算术值）跨段用系垃圾，必须走 frame（即 spill 门）。
-    // R-head 的 rcasted/rpc/rfp 重派生系冗余（prologue 值本有效），留待 phase-2 清理。
+    // R-head 的 rcasted/rpc/rfp 重派生系冗余（prologue 值本有效；TODO：复用 prologue 值）。
 
     // frame 类型：tuple {pc: u32, p0.., s0..}（param 类型取自 .arg 自描述；
-    // L1b spill 槽尾部追加（field = 1 + n_users + k）；L2 store 侧同谓词同序闭环。
+    // spill 槽尾部追加（field = 1 + n_users + k）；store 侧同谓词同序闭环。
     var frame_types: std.ArrayListUnmanaged(InternPool.Index) = .empty;
     defer frame_types.deinit(gpa);
     var frame_values: std.ArrayListUnmanaged(InternPool.Index) = .empty;
@@ -1581,7 +1581,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         result_ptr_ref = res_cast.toRef();
         result_ptr_insts = .{ opt_any, res_cast };
     }
-    // L2c-yield 物化（resume_mat）：plantEmitRHead 内 R-head 现载（见 ZYieldMat）。
+    // 物化（resume_mat）：plantEmitRHead 内 R-head 现载（见 ZYieldMat）。
     // dispatch 物料（pc load/intcast/add）：plant 下 entry 块内重建（见下步装配）。
 
     // z-pass plant-label 发射（A3；最小直线形先行，嵌套随后）：挂起点原地展开。
@@ -1604,7 +1604,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // R 用点改写为 R-head loads（walker 改写，全部 append 结束后）。
     // 主序列装配：R id 分配（0=首入口，挂起点逐个取号）＋prologue＋entry＋orig 原样
     // ＋z_yield/ret 原位展开＋walker 改写。
-    // （plant 范围门已前移至 L1b 后零变异区，见上。挂起点逐点号见 z_rid_of。）
+    // （plant 范围门已前移至 spill 后零变异区，见上。挂起点逐点号见 z_rid_of。）
     // R/EXIT/DONE id 见结构门后定义（嵌套合成共用）；此处组装跳转目标表
     // [0, R1..RN, EXIT, DONE]（逐点号与 z_rid_of 同源 survey 序＋1）。
     var ids: std.ArrayListUnmanaged(u32) = .empty;
@@ -1613,7 +1613,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     for (survey.yields.items, 0..) |_, zk| try ids.append(gpa, @intCast(zk + 1));
     try ids.appendSlice(gpa, &.{ z_exit_id, z_done_id });
     // spill 物料（plant 版：store 紧跟 def，load 前插 R 标定后；key=(def,rid))。
-    // L2c-yield（z_yield 值跨挂起）：def 时无值可存（resume 值到达于 resume 时），故跳过
+    // z_yield 值跨挂起：def 时无值可存（resume 值到达于 resume 时），故跳过
     // store 预物化；R-head 内 Task→frame 装载（见 plantEmitRHead），z_load_of 由 R-head
     // 现载回填（guard 对 yield_defs 放行）。
     var z_store_mat: std.AutoHashMapUnmanaged(Air.Inst.Index, ZPlantMat) = .empty;
@@ -1735,7 +1735,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         const z_st = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
             .lhs = pc_ptr_idx.toRef(), .rhs = z_off32.toRef(),
         } } });
-        // P4-station-0：R 臂出口静态直跳（exit 恒标定；labeladdr＋indirectbr 退役）。
+        // R 臂出口静态直跳（exit 恒标定；labeladdr＋indirectbr 退役）。
         const z_exit = try lw.appendZBr(z_exit_id);
         const z_rmark = try lw.appendZLabel(zrid);
         const zypos: usize = zny.pos;
@@ -1860,7 +1860,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 } } });
                 try zrnew.append(gpa, zrstore);
             }
-            // P4-station-2a：R-done 收敛静态直跳 DONE（labeladdr＋indirectbr 退役）。
+            // R-done 收敛静态直跳 DONE（labeladdr＋indirectbr 退役）。
             const zrdone_jump = try lw.appendZBr(z_done_id);
             try zrnew.append(gpa, zrdone_jump);
         }
@@ -1968,7 +1968,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                     .lhs = pc_ptr_idx.toRef(), .rhs = z_off32.toRef(),
                 } } });
                 // 统一挂起出口（master lyield 同构——挂起存 pc 后跳统一尾返回）。
-                // P4-station-0：直线形 R 出口静态直跳（同上）。
+                // 直线形 R 出口静态直跳（同上）。
                 const z_exit = try lw.appendZBr(z_exit_id);
                 try z_main.appendSlice(gpa, &.{ z_raddr, z_off, z_off32, z_st, z_exit });
                 // R 标定落定（z_br 后同 body 后续；LLVM continue 规则进 R 的 BB）。
@@ -2003,7 +2003,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                     } } });
                     try z_main.append(gpa, res_store);
                 }
-                // P4-station-2a：done 静态直跳（定义点先于使用点；ldone 标定见尾）。
+                // done 静态直跳（定义点先于使用点；ldone 标定见尾）。
                 const z_done_jump = try lw.appendZBr(z_done_id);
                 try z_main.append(gpa, z_done_jump);
             },
@@ -2077,7 +2077,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         }
     }
 
-    // frame 类型登记（L2a spawn／compositor 内联子帧用；callee 未登记则调用方跳过）。
+    // frame 类型登记（spawn／compositor 内联子帧用；callee 未登记则调用方跳过）。
     // func＋owner_nav 双 key（与 z_fn_user_ret_types 同；body 期可能从任一路径查）。
     {
         zcu.comp.mutex.lock();
@@ -2120,8 +2120,8 @@ fn compChildCall(
 /// 透传 inst（arg/dbg 等）③interned 常量/全局（无 inst index）。指向其他段 def
 /// （= 跨 ≥1 个 z_call 存活）→ true（拒）。T7a 体形门限 data 内联，refs 只在 data。
 
-/// L2d-minimal：纯转发 compositor 展开。体形 = [3 隐藏 args, dbg 透传, z_call×K, ret]；
-/// comp R 与 callee R 恒 void；用户 params／普通代码／普通调用／多段留后增量。
+/// 纯转发 compositor 展开。体形 = [3 隐藏 args, dbg 透传, z_call×K, ret]；
+/// comp R 与 callee R 恒 void；用户 params／普通代码／普通调用／多段他形拒。
 /// 每 z_call 双 block（drive＝子帧重置＋参 store＋首调／resume＝重调，id 2i／2i+1）；
 /// done 经 br 链到下一 drive，末 final ret.done。dispatch／地址差与 leaf 同机。
 /// 成功 true；形状不合 false（调用方跳过，marker 残留保基线）。
@@ -2153,7 +2153,7 @@ fn zMaxUnionTy(cur: ?Type, cand: Type, zcu: *const Zcu) Type {
     return c;
 }
 
-/// plant-comp 纯数据指令谓词（1b-2a：无副作用＋无控制＋非调用；store/调用/控制流全否，1b-4/5 扩展）。
+/// plant-comp 纯数据指令谓词（无副作用＋无控制＋非调用；store/调用/控制流全否）。
 /// 前/后段 placement 语义不同（前段首入一次，后段每次完成重算——纯故幂等），谓词共用。
 /// 纯装饰 dbg_stmt/empty 恒含（Sema 逐语句发射，直线段与臂内皆有；isSegTop 同集）。
 fn compPureData(tag: Air.Inst.Tag) bool {
@@ -2177,7 +2177,7 @@ fn compPureData(tag: Air.Inst.Tag) bool {
     };
 }
 
-/// P3-2 early-exit（1b-5-early-exit）：首站前单 early 块识别（纯读零变异；
+/// early-exit：首站前单 early 块识别（纯读零变异；
 /// 他形→null，门原样拒）。形：void block［not?＋cond］，cond＝not(arg)/arg
 /// （用户 param），then＝ret 常量（＋dbg，他形拒），else＝br 出块（＋dbg）。
 const ZEarlyExit = struct {
@@ -2287,7 +2287,7 @@ fn zEarlyExitOf(sema: *Sema, blk: Air.Inst.Index, main_body: []const Air.Inst.In
 /// 孤儿（Sema 内联残留 br 等：`break :blk 值` 值内联后 br 指令仍留 flat 但不在
 /// 任何体列表）非真实用点——全 flat 扫描会把跨段 def 被孤儿引用误拒
 /// （bnd-nested-block 实证：孤儿 br operand=段 mul）。zAssertKids 覆盖块/cond/loop/
-/// try/dbg_inline；switch 臂欠覆盖（comp 无 switch 容器放行，随容器增量升级）。
+/// try/dbg_inline；switch 臂欠覆盖（comp 无 switch 容器放行，后续形状覆盖）。
 fn zReachableSet(
     sema: *Sema,
     main_body: []const Air.Inst.Index,
@@ -2302,7 +2302,7 @@ fn zReachableSet(
         const tags = sema.air_instructions.items(.tag);
         for (bodies.items[bi]) |inst| {
             try set.put(gpa, inst, {});
-            // switch 臂展开（P4-2 comp switch 容器；zAssertKids 定长槽装不下多臂）。
+            // switch 臂展开（comp switch 容器；zAssertKids 定长槽装不下多臂）。
             const itag = tags[@intFromEnum(inst)];
             if (itag == .switch_br or itag == .loop_switch_br) {
                 const tmp_s: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
@@ -2319,7 +2319,7 @@ fn zReachableSet(
     }
 }
 
-/// P4-2 早退容器溶解（comp flat 段内 `if (pred) return C;` 直通容器；P4-2 容器族地基）。
+/// 早退容器溶解（comp flat 段内 `if (pred) return C;` 直通容器；容器族地基）。
 /// 形：block 体去 dbg 后＝[谓词链…, cond_br]；cond_br then 臂＝[dbg*, ret 常量]，
 /// else 臂＝[dbg*, br 本块]。谓词链＝白名单纯读指令（compPureData∪sfp 取字段系），
 /// operand 源约束不自查：段 def 引用由“分段支配门”自动拒（链成员非段员→outside），
@@ -2336,7 +2336,7 @@ const ZEarlyRet = struct {
     tasks: std.ArrayListUnmanaged(Air.Inst.Index),
 };
 
-/// P4-3 安全断言块（guard block）识别器（纯读零变异；他形→false）。
+/// 安全断言块（guard block）识别器（纯读零变异；他形→false）。
 /// 形：单 cond 包裹块，一臂单 br，另一臂 unreach 收尾（冷路发散），
 /// 两臂皆平直（无嵌套控制／无 ret／无 z 控制 marker；普通 call 允许——outOfBounds 即实例）。
 /// 语义：断言式守卫（Sema bounds-check 即此形；用户 `if (x) unreachable` 同构）。
@@ -2406,7 +2406,7 @@ fn zInGuard(sema: *Sema, guards: []const Air.Inst.Index, user: Air.Inst.Index) b
     return false;
 }
 
-/// P4-3 单 cond 包裹块分流谓词（纯读）：then 臂含实码（非 dbg／非 ret）即 true。
+/// 单 cond 包裹块分流谓词（纯读）：then 臂含实码（非 dbg／非 ret）即 true。
 /// 旧透视只能承载裸 ret 臂（5a／old early-exit）；携实码臂（errdefer 内联体）须走
 /// 溶解，分流互斥保证裸形零行为变化。
 fn zThenHasBody(sema: *Sema, cond: Air.Inst.Index) bool {
@@ -2464,7 +2464,7 @@ fn zEarlyRetOf(sema: *Sema, blk: Air.Inst.Index, z_tasks: []const Air.Inst.Index
             continue;
         }
         if (ret_op != null) return null; // 交付须为臂末（ret 后无实码）
-        // P4-3 then 实码白名单（errdefer 内联体／err trace 写链）：纯数据＋store(_safe)
+        // then 实码白名单（errdefer 内联体／err trace 写链）：纯数据＋store(_safe)
         // ＋普通 call 族；marker（挂起）禁入臂——溶解区为 R 路重跑段，无 dispatch 承重。
         if (t == .@"z_call" or t == .z_yield or t == .z_spawn or t == .z_resume or t == .z_cancel) return null;
         if (!zEarlyRetPure(t) and t != .store and t != .store_safe and
@@ -2526,7 +2526,7 @@ fn zEarlyRetOf(sema: *Sema, blk: Air.Inst.Index, z_tasks: []const Air.Inst.Index
             if (!dup) try tasks.append(gpa, zd);
         }
     }
-    // then 实码防外逃（P4-2 ①段门同构）：溶解后实码落 R 路 then 臂内，其 SSA def
+    // then 实码防外逃（①段门同构）：溶解后实码落 R 路 then 臂内，其 SSA def
     // 不得出臂（store/call 效应经内存／全局；dbg 用点豁免，同段门）。RefWalker 不进
     // 容器体——体外顶层用点全覆盖（!ok 响亮拒）；嵌套区用点归各容器门／P2 断网。
     // 误拒（孤儿引用）可接受，误放行不可。
@@ -2559,7 +2559,7 @@ fn zEarlyRetOf(sema: *Sema, blk: Air.Inst.Index, z_tasks: []const Air.Inst.Index
     return .{ .blk = blk, .ret_payload = rp, .tasks = tasks };
 }
 
-/// P4-2 catch 容器识别（bnd-try-yield：try/catch 表达式展平容器——体＝普通
+/// catch 容器识别（bnd-try-yield：try/catch 表达式展平容器——体＝普通
 /// fallible call＋is_non_err＋cond_br 双路汇聚（then 取 payload，else 写 err trace
 /// 后 catch 默认值），双臂 br 带值出容器；无挂起无 z_call。识别后容器原样发射
 /// （R0 区），容器结果（block 值）跨挂起帧化（4b/4d 登记复用，零新机制）。
@@ -2639,11 +2639,10 @@ fn zCatchOf(sema: *Sema, blk: Air.Inst.Index) bool {
     return true;
 }
 
-/// P4-2 段流发射：逐成员原样 append；遇早退容器占位（erets 命中）→ 溶解展开：
+/// 段流发射：逐成员原样 append；遇早退容器占位（erets 命中）→ 溶解展开：
 /// 链头 z_task 派生（bitcast(task_arg)，task_arg 入口参数支配一切）＋谓词链原样
 /// （链内 z_task 引用已 remap）＋cond payload 重建 then=[res_store?(C)＋z_br(DONE)]
-/// else=[z_br(CONT)]＋z_label(CONT) 续行（原生 cond_br 双臂自成 LLVM BB，P4-1
-/// 三定律②；多容器链式 CONT）。容器骨架（block/br/ret 原样）孤儿不可达零残留。
+/// else=[z_br(CONT)]＋z_label(CONT) 续行（原生 cond_br 双臂自成 LLVM BB，三定律②；多容器链式 CONT）。容器骨架（block/br/ret 原样）孤儿不可达零残留。
 /// 值走 result_ptr（then 臂内 store，支配恒成），静态跳零 select——计算 goto 同构。
 /// F12：bbody/ocx 借用读后即用，一切 addExtra/append 在其后（重分配安全）。
 fn emitSegFlow(
@@ -2742,7 +2741,7 @@ fn emitSegFlow(
     }
 }
 
-/// P4-1 循环装配：循环骨架原位保留，挂起臂 splice 重驱。
+/// 循环装配：循环骨架原位保留，挂起臂 splice 重驱。
 /// 臂形布局（主 body 顶层序列，原序）：
 ///   [透传] prologue（上游已落 z_main：casted/base/param/result/dispatch/label0/pre）
 ///   wrap 容器原样（block/loop/repeat/cond 全不动）
@@ -2791,12 +2790,12 @@ fn lowerCompLoop(
     ids: *std.ArrayListUnmanaged(u32),
     frame_ty: Type,
 ) Zcu.SemaError!bool {
-    // P4-1 第一刀立柱门（他轮增量响亮拒，零变异；门段已保 void 子＋臂 discipline＋实参支配）。
+    // 第一刀立柱门（他形响亮拒，零变异；门段已保 void 子＋臂 discipline＋实参支配）。
     // 体形 vs 臂形：回写目标不同（loop 载荷直铺 vs cond 臂），装配后段分流，物料合成共享。
     if (!ls.then_arm) return false; // else 臂挂起他轮
     // 第二刀：非 void R 尾收敛（单 var load 形重载／常量直存；他形响亮拒）。
     // load 重载 sound：尾线性（load→dbg→ret，无夹存）＋类型 match；值走 result_ptr（R4）。
-    // P4-2 泛化：尾 load ptr 分两形——inst ptr（var 帧槽 sfp，改写期 remap）→单 var 槽
+    // 泛化：尾 load ptr 分两形——inst ptr（var 帧槽 sfp，改写期 remap）→单 var 槽
     // 重载（vfp 派生）；interned ptr（全局常量地址，无 inst 依赖）→DONE 臂同 ptr 重算
     // load（循环后一次执行，恒支配）。他形（alloc_defs≠1 的 inst ptr）→响亮拒。
     var tail_const: ?Air.Inst.Ref = null;
@@ -2920,7 +2919,7 @@ fn lowerCompLoop(
     const pcst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
         .lhs = pcf.toRef(), .rhs = pcoff32.toRef(),
     } } });
-    // P4-station-1：yielded 判静态化（yielded→EXIT 挂起返回，否则→CONT 落臂；
+    // yielded 判静态化（yielded→EXIT 挂起返回，否则→CONT 落臂；
     // select＋双取址＋indirectbr 四件套退役，airZCondBr 活体首测）。
     const jmp = try lw.appendZCondBr(cmp.toRef(), z_exit_id, z_cont_id);
     try new_then.appendSlice(gpa, &.{ pcf, r1addr, pcoff, pcoff32, pcst, jmp });
@@ -2931,7 +2930,7 @@ fn lowerCompLoop(
         if (sema.air_instructions.items(.tag)[@intFromEnum(ai)] == .alloc) continue;
         try new_then.append(gpa, ai);
     }
-    // P4-2 cond 位消费：cond 块载荷重建（bbody＝[站前原码, cond 站装配, cond_br]）。
+    // cond 位消费：cond 块载荷重建（bbody＝[站前原码, cond 站装配, cond_br]）。
     // cond 站装配（体站同构）：setup（child 槽 pc=0＋args，每轮回绕自块头落入＝新子）
     // →R_cond 标（重入直达）→重派生＋res 槽（spill_base 恒位，frame 已含槽）→call
     // →cmp→存 pc（R_cond 偏移）→z_condbr(cmp→EXIT,CONT_c)；CONT_c 标→bool load
@@ -3084,7 +3083,7 @@ fn lowerCompLoop(
     // 主路：wrap 容器原样附后（骨架不动；loop/体块载荷成员索引不变，零触动）。
     try z_main.append(gpa, ls.wrap);
     // 尾（loop 出→跳 DONE＋双尾；5a 尾同构，leaf 双尾）。
-    // P4-station-1：loop 尾静态直跳 DONE（labeladdr＋indirectbr 退役）。
+    // loop 尾静态直跳 DONE（labeladdr＋indirectbr 退役）。
     const tail_j = try lw.appendZBr(z_done_id);
     const done_lbl = try lw.appendZLabel(z_done_id);
     try z_main.appendSlice(gpa, &.{ tail_j, done_lbl });
@@ -3136,7 +3135,7 @@ fn lowerCompLoop(
     return true;
 }
 
-/// P4-2 comp switch 容器装配：骨架原位（wrap block＋switch_br 选路保留），臂体 splice
+/// comp switch 容器装配：骨架原位（wrap block＋switch_br 选路保留），臂体 splice
 /// 站装配段。形：每臂＝[臂前码（dbg）, 单 z_call（站）, 臂尾码（br 出容器）]。
 /// 布局：
 ///   prologue（上游已落 z_main：casted/base/dispatch/label0）
@@ -3320,7 +3319,7 @@ fn lowerCompSwitch(
     return true;
 }
 
-/// P4-1 体形快道（whiletrue；门段短路直承；主路零触动，独立实现）。
+/// 体形快道（whiletrue；门段短路直承；主路零触动，独立实现）。
 /// 形：顶层＝透传＋单 wrap＋尾 ret；loop 体＝[前导早退块, 单 z_call, 尾码, repeat]；
 /// var（顶层 alloc）帧化，全量自含 prologue（casted/vfp/base/dispatch/label0）＋
 /// 顶层 init store replay（label0 后首入一次）＋ wrap 容器 splice（新 loop 载荷＝
@@ -3736,14 +3735,14 @@ fn lowerCompLoopBodyFast(
     log.debug("comp {} lowered: plant-1b-loopbody", .{func_index});
     return true;
 }
-/// plant-comp 1b-1/2a/3：直线多 z_call（void 子）重驱发射（旧机发射形替换）。
-/// 1b-1：void R 单站点；1b-2a：＋非 void R（result 尾 store）＋站点前后纯数据段；
-/// P4-5：＋段内普通 `.call`（4e 回退已收编——旧脊柱复跑模型下 call def 复杀；去 liveness＋
+/// plant-comp：直线多 z_call（void 子）重驱发射（旧机发射形替换）。
+/// void R 单站点；非 void R（result 尾 store）＋站点前后纯数据段；
+/// 段内普通 `.call`（4e 回退已收编——旧脊柱复跑模型下 call def 复杀；去 liveness＋
 /// F-flat 后段代码每段一次物理发射（segs[k] 原样落 else_k 臂），单定义单 kill；跨段 use/实参
 /// 走 4b 帧槽 spill（RefWalker 已覆 call extra），LLVM 真支配自然成立，无需旧机 per-chain clone）。
 /// 形状门（零变异；他形→false 响亮拒，P3-3 删旧机无回退，矩阵零风险）：顶层 N≥1 z_call＋尾单 ret＋
-/// 其余仅 arg/save/dbg/纯段/store；子 void；marker 无非 dbg 用点；无 alloc（1b-4）；
-/// 无控制流容器（1b-5）；walker 全 ok 预验（改写段 fail-fast，见下）。
+/// 其余仅 arg/save/dbg/纯段/store；子 void；marker 无非 dbg 用点；无 alloc；
+/// 无控制流容器；walker 全 ok 预验（改写段 fail-fast，见下）。
 /// 发射（flat 主 body，无 wrap）：
 ///   [透传] prologue(casted/pc_ptr/base/param loads) dispatch
 ///   [label 0] pre setup_1 [label R_1] call_1＋cmp＋cond{then:[store pc＋跳EXIT]
@@ -3768,7 +3767,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         }
         return false;
     };
-    // r_ty void/non-void 本函数皆接（1b-1/2a；非 void 走 result 尾 store，见装配）。
+    // r_ty void/non-void 本函数皆接（非 void 走 result 尾 store，见装配）。
     // 主 body 解码＋形状门（只读）。
     const main_idx = sema.air_extra.items[@intFromEnum(Air.ExtraIndex.main_block)];
     const main_len: u32 = sema.air_extra.items[main_idx];
@@ -3785,8 +3784,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     var result_arg: ?Air.Inst.Index = null;
     var ret_inst: ?Air.Inst.Index = null;
     var seen: u32 = 0;
-    // 1b-3：多站点＋分段（pre＝首站点前；segs[k]＝站点 k 后诸纯/存，segs[N-1] 即 post）。
-    // 1b-5a：臂内站点（arm_sites：cond 直系臂内 z_call；R＝臂内原地重驱，done 自然续行）。
+    // 多站点＋分段（pre＝首站点前；segs[k]＝站点 k 后诸纯/存，segs[N-1] 即 post）。
+    // 臂内站点（arm_sites：cond 直系臂内 z_call；R＝臂内原地重驱，done 自然续行）。
     const ZArmSite = struct {
         owner: Air.Inst.Index, // cond_br 容器（顶层直系）
         then_arm: bool, // true＝then 臂，false＝else 臂
@@ -3824,7 +3823,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     }
     var pre_code: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer pre_code.deinit(gpa);
-    // P4-2 早退容器溶解表（收集期纯读验证，占位入 pre/segs；发射期段流内展开）。
+    // 早退容器溶解表（收集期纯读验证，占位入 pre/segs；发射期段流内展开）。
     var erets: std.ArrayListUnmanaged(ZEarlyRet) = .empty;
     defer {
         for (erets.items) |*e| e.tasks.deinit(gpa);
@@ -3834,7 +3833,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     // 发射链头逐容器派生 bitcast(task_arg)——task_arg 入口参数支配一切）。
     var z_task_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer z_task_defs.deinit(gpa);
-    // S1-5b 归一缓冲（容器内联 owned 常驻；main_body 重指其 items）。
+    // 归一缓冲（容器内联 owned 常驻；main_body 重指其 items）。
     var norm_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer norm_body.deinit(gpa);
     var segs: std.ArrayListUnmanaged(std.ArrayListUnmanaged(Air.Inst.Index)) = .empty;
@@ -3853,7 +3852,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     const ZSpillMark = struct { marker: Air.Inst.Index, si: usize };
     var zspill_marks: std.ArrayListUnmanaged(ZSpillMark) = .empty;
     defer zspill_marks.deinit(gpa);
-    // 1b-5a：臂内站点表（cond 直系臂内单 z_call；他形门段拒）。
+    // 臂内站点表（cond 直系臂内单 z_call；他形门段拒）。
     var arm_sites: std.ArrayListUnmanaged(ZArmSite) = .empty;
     defer {
         for (arm_sites.items) |*as| {
@@ -3862,13 +3861,13 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         }
         arm_sites.deinit(gpa);
     }
-    // 1b-1/2a/3 直线快道（纯直线：顶层 N≥1 z_call＋尾 ret；臂形（含混合形）
+    // 直线快道（纯直线：顶层 N≥1 z_call＋尾 ret；臂形（含混合形）
     // 不得入内——臂站收敛在下 5a arm 路径；顶层 z_call 命中即非纯直线→false
-    // （1b-5c 他形→false 响亮拒，旧机已删）。
+    // （他形→false 响亮拒，旧机已删）。
     // 零变异：本 switch 内 try/append 全发生在 arm 路径判定之后，直线解码失败即 false。
     // 门首诊断（r_ty 三级查 miss 静默 false 定位用；恒跑，生产零影响）。
     log.debug("comp {} 5a-gate: r_ty={}", .{ func_index, @intFromEnum(r_ty.toIntern()) });
-    // S1-5b 容器归一（零变异延续）：Sema 把条件位调用的 if 包成多语句 block
+    // 容器归一（零变异延续）：Sema 把条件位调用的 if 包成多语句 block
     // （block{…, z_call B, cond}，bnd-zcall-in-cond 实证 blk5=[dbg,z_call,cond]）；
     // 主扫描只认顶层 marker，此处把“末项 cond＋余项直码”的容器内联展开（单 cond
     // block 沿用旧透视零触动）。展开门：块内须直含 z_call（5b 前站必要性；无 marker
@@ -3917,7 +3916,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         }
         main_body = norm_body.items;
     }
-    // P4-1 循环门：顶层＝透传＋单循环容器＋尾 ret 者走循环定位（纯读零变异；
+    // 循环门：顶层＝透传＋单循环容器＋尾 ret 者走循环定位（纯读零变异；
     // 他形→null 落旧路，矩阵零风险）。门在主扫描前：循环体 marker 不在顶层，
     // 旧扫描见之即拒（block 非纯→false），故须先行分流。
     var loop_site: ?ZLoopSite = null;
@@ -3931,7 +3930,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             ls.arm_owned.deinit(gpa);
         }
     };
-    // P4-1 循环预定位（纯读零 AIR 变异；命中则主扫描内跳过二次定位＋放行顶层 alloc。
+    // 循环预定位（纯读零 AIR 变异；命中则主扫描内跳过二次定位＋放行顶层 alloc。
     // 旧路恒 null（非循环形定位失败），零触动。）
     // 诊断（定位成败分级：门链唯一缺席即此因，5a-gate 后恒跑，生产零影响）。
     if (zLoopSiteOf(sema, main_body)) |pre_ls| {
@@ -3941,7 +3940,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     } else {
         log.debug("comp {} loop-site: miss", .{func_index});
     }
-    // P4-2 switch 容器预定位（同 loop 模式：纯读；命中则主扫描跳过容器。与 loop 天然
+    // switch 容器预定位（同 loop 模式：纯读；命中则主扫描跳过容器。与 loop 天然
     // 互斥：wrap 体＝switch_br 非 loop（loop 定位 null）／＝loop 非 switch_br（switch 定位 null）。
     var switch_site: ?ZSwitchSite = null;
     var switch_owned = false;
@@ -3960,7 +3959,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         switch_owned = true;
         log.debug("comp {} switch-site: hit arms={}", .{ func_index, pre_sws.n_arms });
     }
-    // P4-3 直线 var 提升（promotion）收集：顶层 alloc 全登记（leaf／loop `plant var 帧化`
+    // 直线 var 提升（promotion）收集：顶层 alloc 全登记（leaf／loop `plant var 帧化`
     // 同构：frame 值槽＋entry 派生槽指针＋walker 全改写；void 槽响亮拒）。
     // alloc 只进集合、不进段成员（段门见的是改写后世界；发射零改动）。纯收集零变异；
     // 旧路顶层 alloc 恒拒（数据门），集合恒空零触动。互斥门在后（溶解互斥门处）。
@@ -3968,7 +3967,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     defer straight_allocs.deinit(gpa);
     var straight_tys: std.ArrayListUnmanaged(Type) = .empty;
     defer straight_tys.deinit(gpa);
-    // P4-3 guard 块登记（识别器认领即入；cond 收集豁免＋段门内边跳过消费；发射随段流原样）。
+    // guard 块登记（识别器认领即入；cond 收集豁免＋段门内边跳过消费；发射随段流原样）。
     var guard_blks: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer guard_blks.deinit(gpa);
     for (main_body) |mb| {
@@ -3999,7 +3998,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             // var/ptr/inline 留 pass2（随值附着，见下；此处先跳过）。
             .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => {},
             .@"z_task" => {
-                // P4-2：z_task＝运行期常量指针派生源（bitcast(task_arg)），不入段流；
+                // z_task＝运行期常量指针派生源（bitcast(task_arg)），不入段流；
                 // user 必须被早退容器链吸收（发射链头派生），门后统一验证。记录 defs。
                 try z_task_defs.append(gpa, inst);
             },
@@ -4058,12 +4057,12 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             },
             else => {
                 const tg = tags[@intFromEnum(inst)];
-                // P4-1 循环门：顶层循环容器（单 block 包单 loop）先行定位。
+                // 循环门：顶层循环容器（单 block 包单 loop）先行定位。
                 // 旧扫描至此必拒（block 非纯），故循环形恒至此；定位失败→下行拒
-                // （他形循环：whiletrue／多站／嵌套，他轮增量）。
+                // （循环他形：whiletrue／多站／嵌套）。
                 // 零变异：定位纯读；成功则跳过容器（marker 在臂内，不进 sites）。
                 if (tg == .block) {
-                    // P4-3 guard 块（安全断言：单 cond＋br 出臂＋unreach 冷臂；直线段流
+                    // guard 块（安全断言：单 cond＋br 出臂＋unreach 冷臂；直线段流
                     // 原样发射，不入 cond 收集——臂门无站臂恒拒，旧路至此必死）。
                     // 纯识别零变异；非 guard 落下行旧路，零触动。
                     if (zGuardOf(sema, inst)) {
@@ -4081,7 +4080,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                             continue;
                         }
                     }
-                    // P4-2 switch 容器（预定位命中即跳过；臂内站不进 sites）。
+                    // switch 容器（预定位命中即跳过；臂内站不进 sites）。
                     if (switch_site) |*sws2| {
                         if (inst == sws2.wrap) continue;
                     }
@@ -4096,7 +4095,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     if (wex.data.body_len == 1) {
                         const wbody: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[wex.end..][0..wex.data.body_len]);
                         if (tags[@intFromEnum(wbody[0])] == .cond_br) {
-                            // P4-3：then 携实码的早退体块先走溶解认领（旧透视承载不了
+                            // then 携实码的早退体块先走溶解认领（旧透视承载不了
                             // divergent 实码臂，下行恒拒；裸 ret 形沿旧透视，零触动）。
                             // 认领失败仍落旧透视（他形→下行既有路径）。
                             if (zThenHasBody(sema, wbody[0])) {
@@ -4118,7 +4117,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                             continue;
                         }
                     }
-                    // P4-2 早退容器溶解认领（任意段位：pre/站后；old early-exit 形
+                    // 早退容器溶解认领（任意段位：pre/站后；old early-exit 形
                     // （谓词 arg 源）已被上行 prescan 认领，此处只收 old 不识别的——
                     // 链长>1／谓词源非 arg。占位入段流，发射期展开（emitSegFlow）。
                     if (try zEarlyRetOf(sema, inst, z_task_defs.items)) |er| {
@@ -4127,7 +4126,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                         log.debug("comp {} early-ret dissolve blk={}", .{ func_index, @intFromEnum(inst) });
                         continue;
                     }
-                    // P4-2 catch 容器认领（bnd-try-yield：fallible call 双路汇聚，
+                    // catch 容器认领（bnd-try-yield：fallible call 双路汇聚，
                     // 无挂起无站）。占位 pre_code（容器前站序保；R0 原样发射——块内
                     // cond_br 双臂自成 LLVM BB）；容器结果跨挂起由 4b/4d 登记复用
                     // （block 值如普通 pre 值：帧槽存取）。他形（handler 体／嵌套）
@@ -4138,17 +4137,17 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                         continue;
                     }
                 }
-                // 分段纯指令＋分段局部 store（原子存之外）＋段内普通 call（P4-5 收编）。
+                // 分段纯指令＋分段局部 store（原子存之外）＋段内普通 call。
                 // 4e 回退曾拒 `.call`（旧脊柱复跑模型：同一 def 首入路/R 路复杀，t7b
                 // %%48/%%35 为证）。去 liveness＋F-flat 后段代码每段一次物理发射（segs[k]
                 // 原样落 else_k 臂；pre 落 R0 首入区），call def 单定义单 kill；跨段 use/
                 // 实参由 4b 帧槽 spill 接管（RefWalker 已覆 call extra），LLVM 真支配自然
                 // 成立——与 C/C++ 计算 goto 同构，无需旧机 per-chain clone。
                 // 控制流/alloc 等→他形。
-                // 1b-5a：顶层直系 cond_br 容器（单 cond＋双臂终结＋臂内单 z_call，他形→1b-5b/c）
+                // 顶层直系 cond_br 容器（单 cond＋双臂终结＋臂内单 z_call，他形→5b/c）
                 // 交臂收集器处理；此处跳过（门后 survey 交验，零变异）。
-                // P4-1 循环容器已上行认领（成功即 continue），至此的 block 皆他形。
-                // P4-1：循环形顶层 alloc/store 进 pre_code（var 帧化改写后死 replay；
+                // 循环容器已上行认领（成功即 continue），至此的 block 皆他形。
+                // 循环形顶层 alloc/store 进 pre_code（var 帧化改写后死 replay；
                 // store 恒 var-alloc 源（前导门已保），改写 walker 全换新 operand 无孤儿；
                 // dbg_var_ptr 附着不断，pass2 门）。
                 // 旧路 loop_site 恒 null（预定位失败），alloc/store 仍下行拒，零触动。
@@ -4166,7 +4165,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     try pre_code.append(gpa, inst);
                     continue;
                 }
-                // P4-3：直线 var 提升 admit（loop 臂同构，loop_site 无关：alloc 只登记（上集合，
+                // 直线 var 提升 admit（loop 臂同构，loop_site 无关：alloc 只登记（上集合，
                 // 不进段）；store(_safe) 须 dest∈集合（改写后 dest＝槽指针，段内发射）；
                 // 非集合 store 落下行旧路（store 豁免在数据门）；dbg 系主扫描恒跳过（上行），
                 // pass2 凭集合附着。旧路顶层 alloc／外指 store 仍下行拒，零触动。
@@ -4192,12 +4191,12 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                         continue;
                     }
                 }
-                // 纯投影族（slice/聚合派生：无副作用无控制，与 bitcast 同类；P4-3 slice-derive）。
+                // 纯投影族（slice/聚合派生：无副作用无控制，与 bitcast 同类）。
                 // surgical：只开主扫描门（段内直连），compPureData 不动（D 纯形克隆门零触动）。
                 if (!compPureData(tg) and tg != .store and tg != .store_safe and tg != .call and
                     tg != .wrap_errunion_payload and tg != .wrap_errunion_err and tg != .wrap_optional and
                     tg != .ptr_add and tg != .array_elem_val) return false;
-                // P4-2 switch：容器后尾码（dbg/load）不收集——lowerCompSwitch 尾码统一
+                // switch：容器后尾码（dbg/load）不收集——lowerCompSwitch 尾码统一
                 // 发射（块后语义）；收集则 4b pre spill 存误发（use-before-def，zassert 实证）。
                 if (switch_site == null) {
                     if (sites.items.len == 0) try pre_code.append(gpa, inst) else try segs.items[segs.items.len - 1].append(gpa, inst);
@@ -4205,7 +4204,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             },
         }
     }
-    // 1b-5a：臂内站点收集（survey 体树定位；顶层直系单 cond＋双臂终结＋臂内单 z_call；
+    // 臂内站点收集（survey 体树定位；顶层直系单 cond＋双臂终结＋臂内单 z_call；
     // 他形→false 零变异。门后 survey 交验＋发射，见下。）
     var survey5 = CfgSurvey{};
     defer survey5.deinit(gpa);
@@ -4229,12 +4228,12 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             continue;
         }
         if (tg != .block) continue;
-        // P4-3：guard 块不参与 cond_owner（cond 随段流原样发射；单／多语句分支同豁免，
+        // guard 块不参与 cond_owner（cond 随段流原样发射；单／多语句分支同豁免，
         // guard 恒单 cond，直接跳过认领）。
         if (zGuardOf(sema, inst)) continue;
-        // P4-1：循环容器跳过（骨架原位保留，survey 不认领；旧路 loop_site 恒 null 零触动）。
+        // 循环容器跳过（骨架原位保留，survey 不认领；旧路 loop_site 恒 null 零触动）。
         if (loop_site) |*sls| if (inst == sls.wrap) continue;
-        // P4-2：switch 容器跳过（骨架原位保留，臂站不入 cond/arm 收集）。
+        // switch 容器跳过（骨架原位保留，臂站不入 cond/arm 收集）。
         if (switch_site) |*sws4| if (inst == sws4.wrap) continue;
         // 单层透视：block 体须恰一条 cond_br；多语句块先试 P3-2 early-exit
         // （首站前单块；站后／多块／非 early→false 原行为，零变异）。
@@ -4242,14 +4241,14 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         const btmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
         const bex = btmp.extraData(Air.Block, bpay);
         if (bex.data.body_len != 1) {
-            // P4-2：早退容器（溶解表命中）不参与 cond_owner（cond 随段流展开发射）。
+            // 早退容器（溶解表命中）不参与 cond_owner（cond 随段流展开发射）。
             var is_er = false;
             for (erets.items) |*e| if (e.blk == inst) {
                 is_er = true;
                 break;
             };
             if (is_er) continue;
-            // P4-2：catch 容器（fallible 双路汇聚，识别同主扫描）不入 cond 收集
+            // catch 容器（fallible 双路汇聚，识别同主扫描）不入 cond 收集
             // （cond 在容器内随骨架原样发射；站后位也放行——catch 站后不设 early）。
             if (zCatchOf(sema, inst)) continue;
             if (seen_top_site or early_exit != null) return false;
@@ -4258,7 +4257,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             continue;
         }
         const bbody: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[bex.end..][0..bex.data.body_len]);
-        // P4-3：溶解认领的单 cond 块不参与 cond_owner（cond 随段流溶解展开；
+        // 溶解认领的单 cond 块不参与 cond_owner（cond 随段流溶解展开；
         // 多语句块豁免在上分支（is_er），单语句块此处补齐——否则互斥门误杀）。
         var is_er = false;
         for (erets.items) |*e| if (e.blk == inst) {
@@ -4275,15 +4274,15 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     var reach_set: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer reach_set.deinit(gpa);
     try zReachableSet(sema, main_body, &reach_set);
-    // P4-2 溶解互斥门（零变异）：早退容器仅 flat 直线形（发射段流内展开）；
+    // 溶解互斥门（零变异）：早退容器仅 flat 直线形（发射段流内展开）；
     // 臂形（cond_owner）／循环形（loop_site）并存→他形响亮拒。
     if (erets.items.len > 0 and cond_owner != null) return false;
-    // P4-3 直线 var 提升互斥门（零变异）：直线槽仅 flat 直线装配知晓；臂形
+    // 直线 var 提升互斥门（零变异）：直线槽仅 flat 直线装配知晓；臂形
     // （cond_owner／arm）／循环形（loop_site）／switch 形并存→他形响亮拒
     // （彼等装配不知直线槽，改写缺席即悬空）。
     if (straight_allocs.items.len > 0 and (cond_owner != null or arm_sites.items.len != 0 or loop_site != null or switch_site != null)) return false;
     // z_task user 门（零变异）：user ⊆ 早退容器链∪dbg（链头派生覆盖；段内直用/容器外→
-    // 他形——z_task 为 task 参数派生源，段内重派生能力 he 轮增量）。
+    // 他形——z_task 为 task 参数派生源，段内无重派生能力）。
     for (z_task_defs.items) |zd| {
         var walker = RefWalker{ .sema = sema };
         const flat_len: u32 = @intCast(sema.air_instructions.len);
@@ -4426,13 +4425,13 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         if (arm_sites.items.len != 2) return false;
         log.debug("comp {} 5a-arms: n={}", .{ func_index, arm_sites.items.len });
     }
-    // P4-1 循环门（顶层 sites/arm 皆空＋loop_site 命中者走循环分支；他形已上行拒）。
+    // 循环门（顶层 sites/arm 皆空＋loop_site 命中者走循环分支；他形已上行拒）。
     // 互斥：sites/arm 任一非空→loop_site 恒 null（定位器见顶层 z_call/cond 即 null，
     // 结构上互斥；此处再显式断言，双保险）。
     // 循环 marker 解码（sites 同款 owned 先拷；失败→false 零变异）。
     if (loop_site) |*ls| {
         if (sites.items.len != 0 or arm_sites.items.len != 0) return false;
-        // P4-2：早退容器与循环形互斥（循环发射路径无溶解展开，他轮增量）。
+        // 早退容器与循环形互斥（循环发射路径无溶解展开，他形）。
         if (erets.items.len > 0) return false;
         const icp = datas[@intFromEnum(ls.inner)].pl_op;
         const icp_pay = icp.payload;
@@ -4471,9 +4470,9 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             if (zcu.frame_ty_of.get(@enumFromInt(@intFromEnum(on)))) |ft| break :blk Type.fromInterned(ft);
             return false;
         };
-        // P4-1 立柱：void 子（非 void 子值流他轮增量，零变异）。
+        // 立柱：void 子（非 void 子值流他形，零变异）。
         if (ls.child_r_ty.toIntern() != .void_type) return false;
-        // P4-2 cond 位消费站补全（cond_site：inner 现解 callee/args/child_ty，体站同款；
+        // cond 位消费站补全（cond_site：inner 现解 callee/args/child_ty，体站同款；
         // 值流＝bool 直作 cond 位——cond_child_r_ty 非 void（装配 load 回读）；
         // 子帧异型容（child 槽 max union，装配区对齐验）；实参 prologue 支配）。
         if (ls.cond_site) {
@@ -4521,7 +4520,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 return false;
             }
         }
-        // P4-1 立柱：挂起臂体 discipline（leaf 嵌套 splice 同构前置版——门段纯读交验，
+        // 立柱：挂起臂体 discipline（leaf 嵌套 splice 同构前置版——门段纯读交验，
         // 零变异；装配复用同一快照，禁二次定位漂移）。
         // 臂内余项 ∈ dbg／纯数据／load／store／br（cond 求值外＋i+=1 尾＋回跳；call→他轮）。
         // marker 紧随终结 br（臂内无后段之外的后段——后段即臂尾码，splice 双置放切分）。
@@ -4580,7 +4579,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             return false;
         }
     }
-    // P4-2 switch 容器门（臂站解码＋discipline；loop 门同构。互斥：sites/arm/loop/erets
+    // switch 容器门（臂站解码＋discipline；loop 门同构。互斥：sites/arm/loop/erets
     // 皆空（定位器纯读已保结构互斥，此处显式断言双保险）。选路值（switch operand）
     // prologue 支配（.arg／常量——首驱前已定，resume 直达臂内 R 越过后稳态）。
     // 臂 discipline：定位器已验（dbg＋单 z_call＋尾 br 出容器）；此处解码＋实参门。
@@ -4593,7 +4592,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             if (tags[@intFromEnum(soi)] != .arg) return false;
         }
         for (sws.arms.items) |*as2| {
-            // P4-2 立柱：void 子（非 void 臂值流他轮增量，零变异）。
+            // 立柱：void 子（非 void 臂值流他形，零变异）。
             if (as2.child_r_ty.toIntern() != .void_type) return false;
             const sicp = datas[@intFromEnum(as2.inner)].pl_op;
             const sicp_pay = sicp.payload;
@@ -4642,7 +4641,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     }
     if (sites.items.len == 0 and arm_sites.items.len == 0 and loop_site == null and switch_site == null) return false;
     // J1-5c 形（臂站＋尾站；5a＝sites 为空；直线＝arms 为空）。
-    // S1-5b pre-driver 分区（sites 主序＝main 序，pre 恒前缀；npre＝锚点前 marker 数；
+    // pre-driver 分区（sites 主序＝main 序，pre 恒前缀；npre＝锚点前 marker 数；
     // step-1 单 driver＋零尾站，co_cond 须直指该 marker）。
     var npre: usize = 0;
     if (cond_owner != null and arm_sites.items.len == 2) {
@@ -4678,7 +4677,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         zret_val = zop;
     }
     log.debug("comp {} 5a-ret: ok sites={} arms={}", .{ func_index, sites.items.len, arm_sites.items.len });
-    // P4-1 循环快道（loop_site 命中即承接装配；下行直线／臂形门全系该形假设，
+    // 循环快道（loop_site 命中即承接装配；下行直线／臂形门全系该形假设，
     // 循环形落入即变异（var-alloc 改写／dbg 附着）后装配门拒→残留泄漏，故此处短路）。
     // 循环下行（params 取帧／spill／dbg pass2／实参源门…）全系直线／臂形假设——
     // 对循环形（sites/arm 恒空相对）恒拒或恒空转：spill 登记（段值扫描）恒空、
@@ -4796,7 +4795,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             if (!compPureData(tags[@intFromEnum(ppi)])) return false;
         }
     }
-    // S1-5b zret 门：非 void R 时 ret 操作数须常量或 post 码内定义（SINK 一次求值；
+    // zret 门：非 void R 时 ret 操作数须常量或 post 码内定义（SINK 一次求值；
     // .arg／跨段 SSA 不支配 SINK，禁）。post 码落 segs[0]（B 先解码致 sites 非空，
     // 后码入段）；判定并入，发射并入 pre_post（SINK 唯一发射）。
     if (is_5b and r_ty.toIntern() != .void_type) {
@@ -4814,7 +4813,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             if (!in_post) return false;
         }
     }
-    // S1：post 码（segs[0]，同上）并入 pre_post（SINK 一次执行；零变异 owned 拷）。
+    // post 码（segs[0]，同上）并入 pre_post（SINK 一次执行；零变异 owned 拷）。
     if (is_5b) try pre_post.appendSlice(gpa, segs.items[0].items);
     // dbg 随值走 pass2（根治用点悬空：var/ptr/inline 的 pl_op.operand 落段值→附着源段尾；
     // 常量/.arg 源支配全函数→置顶；marker/ret 源→他形响亮拒，禁悬空）。
@@ -4824,7 +4823,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 const dop = datas[@intFromEnum(inst)].pl_op.operand;
                 const oi = dop.toIndexAllowNone() orelse continue;
                 if (tags[@intFromEnum(oi)] == .arg) continue;
-                // P4-2：z_task 源 dbg drop（z_task 不入段流，发射链头派生无固定附着点；
+                // z_task 源 dbg drop（z_task 不入段流，发射链头派生无固定附着点；
                 // 纯装饰无值语义，认账）。
                 {
                     var is_ztask = false;
@@ -4863,7 +4862,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     }
                 }
                 if (!done) {
-                    // P4-3：直线 var 源 dbg 附着（operand＝集合 alloc；附 pre_code 首入一次，
+                    // 直线 var 源 dbg 附着（operand＝集合 alloc；附 pre_code 首入一次，
                     // 支配全用——改写后 operand 即槽指针，一次附着无复活）。
                     for (straight_allocs.items) |sa| if (sa == oi) {
                         try pre_code.append(gpa, inst);
@@ -4884,13 +4883,13 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     try oc_body.appendSlice(gpa, main_body);
     // 站点实参源门（prologue .arg/常量直用；pre 源全站经帧（R0→S 经 indirectbr，
     // LLVM 真支配截断，站 1 直连同断——t7b2b 案；4d setup-spill 登记，S 段取）；
-    // segs 紧前段源（P4-5：def ∈ segs[sk-1]，本站 S 段内 segs 码后即算）→ late 机制
+    // segs 紧前段源（def ∈ segs[sk-1]，本站 S 段内 segs 码后即算）→ late 机制
     // （S 段 segs 码后直引存子帧；R 段子帧 load 回传——首驱存值，resume 复用，探针
     // comp-arg-from-prev-seg 即 spec）。限制：仅 flat 直线形（arm 5b/5c 的 pre-chain
     // setup 在 cond 前，紧前源未算即崩）；源 def 的 user 集 ⊆ 本站 inner call＋本段
     // （4b 零登记→S 段 4d 不错读帧槽）；其余 segs 源（跨多段）/晚段/marker→拒
     // （帧槽档推广留需要时）。他形→false，零变异。）
-    // P4-3 实参派生链 member 化（零 AIR 变异，list only）：非顶层成员实参（Sema 合成
+    // 实参派生链 member 化（零 AIR 变异，list only）：非顶层成员实参（Sema 合成
     // coercion，如 array_to_slice）须纯链入段——链节入 pre（首入一次，支配 setup；
     // R 恒 4a 子帧 load-back，不用 pre 值）。链＝ty_op 纯派生族（bitcast／array_to_slice）
     // ＋深≤2；根∈{直线集合，pre 成员，.arg}∪常量（seg 成员根支配不成立→他形）。
@@ -4979,7 +4978,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         for (st.args.items) |su| {
             const oi = su.toIndexAllowNone() orelse continue;
             if (tags[@intFromEnum(oi)] == .arg) continue;
-            // P4-3：直线 var 实参（&var）直通（改写后为 entry 派生槽指针，支配全函数，
+            // 直线 var 实参（&var）直通（改写后为 entry 派生槽指针，支配全函数，
             // 与 .arg／常量同类；禁 spill 登记——槽指针非值可存，登记即悬空）。
             var is_varg = false;
             for (straight_allocs.items) |sa| if (sa == oi) {
@@ -5038,7 +5037,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         }
     }
     // 分段支配门（LLVM 真支配：resume 可跳过 pre 及任一段头；段值仅本段＋dbg 用，
-    // 末段（post）另容尾 ret 操作数；跨段值流→1b-4 frame。他形→false，零变异。）
+    // 末段（post）另容尾 ret 操作数；跨段值流→frame。他形→false，零变异。）
     {
         const n_seg: usize = segs.items.len; // segs[0..N-1]；pre 哨兵位 n_seg
         var li: usize = 0;
@@ -5046,7 +5045,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             const sg: []const Air.Inst.Index = if (li == n_seg) pre_code.items else segs.items[li].items;
             const is_post = li + 1 == n_seg;
             for (sg) |src| {
-                // P4-1：循环 var 帧化源跳过（改写期 walker 全量替换为帧槽＋!ok fail-fast；
+                // 循环 var 帧化源跳过（改写期 walker 全量替换为帧槽＋!ok fail-fast；
                 // 旧路 loop_site 恒 null 零触动）。
                 if (loop_site) |*dls| {
                     var is_valloc = false;
@@ -5066,7 +5065,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     const rr = try walker.visit(user, .{ .find = src });
                     if (!rr.ok) return false;
                     if (!rr.found) continue;
-                    // P4-3 guard 内用点跳过（守卫随段流原位发射，块内边位序邻接支配成立，
+                    // guard 内用点跳过（守卫随段流原位发射，块内边位序邻接支配成立，
                     // P2 发射序交验兜底；块体对段门不透明则误杀——RefWalker 不进体，唯此显式跳过）。
                     if (zInGuard(sema, guard_blks.items, user)) continue;
                     switch (tags[@intFromEnum(user)]) {
@@ -5089,7 +5088,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                         else => {
                             // 站点 inner call 实参：pre 源任意站（4d setup-spill 衔接）、
                             // segs[j] 源须站号>j 容；余下须本段。
-                            // P4-5：普通 call（非站点 inner）与其它指令同机制——段内
+                            // 普通 call（非站点 inner）与其它指令同机制——段内
                             // def-use 直连（LLVM 段内 SSA）；跨段实参走 4b 帧槽取 remap。
                             if (tags[@intFromEnum(user)] == .call) {
                                 var is_site_inner = false;
@@ -5135,7 +5134,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         }
     }
     // marker 用点门（逐站点；owned 体上跑，借用已脱钩）：非 dbg 用点→他形
-    // （1b-2b/4/5；`_ =` 丢弃零用点，本刀免改写）。
+    // （`_ =` 丢弃零用点，本刀免改写）。
     // walker 全 ok 预验（改写段同输入确定性复跑，门后 !ok 即门 bug→fail-fast，禁静默错码；
     // 回退（return false）仅门段（零变异）允许，改写开始后无回退。）
     // marker 用点门（逐站点）：void 子→非 dbg 用点即他形；非 void 子→用点登记 spill
@@ -5177,7 +5176,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     continue;
                 },
                 else => {
-                    // S1-5b：pre-driver 的 cond 条件位消费（值走帧 spill 槽，R_sel 帧 load
+                    // pre-driver 的 cond 条件位消费（值走帧 spill 槽，R_sel 帧 load
                     // 选路；原 cond 孤儿；发射见 pre-chain＋SINK。非 pre 沿用下）。
                     if (si < npre and cond_owner != null and user == cond_owner.?) {
                         if (!nonvoid_m) return false; // void 值不可作条件（fail-fast）
@@ -5263,9 +5262,9 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         }
     }
     // 子帧 max 选型（逻辑 union 单槽：zMaxUnionTy；任一子对齐超槽→false。
-    // 探针帧皆 u32 元组恒过；异构大对齐→1b-4 真 union。他形→false，零变异。）
-    // 1b-5a：直线 sites／臂内 arm_sites 二选一（互斥，门段已保）。
-    // P4-1：循环单站（loop_site 唯一源；sites/arm 双空，门段已保）。
+    // 探针帧皆 u32 元组恒过；异构大对齐→真 union。他形→false，零变异。）
+    // 直线 sites／臂内 arm_sites 二选一（互斥，门段已保）。
+    // 循环单站（loop_site 唯一源；sites/arm 双空，门段已保）。
     var max_child_ty: Type = if (sites.items.len > 0) sites.items[0].child_ty else if (arm_sites.items.len > 0) arm_sites.items[0].child_ty else if (loop_site) |*lsp| lsp.child_ty else if (switch_site) |*swsp| swsp.arms.items[0].child_ty else unreachable;
     if (sites.items.len > 0) {
         for (sites.items[1..]) |st| max_child_ty = zMaxUnionTy(max_child_ty, st.child_ty, zcu);
@@ -5282,7 +5281,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             if (ca > ma) return false;
         }
     } else if (loop_site) |*lsp| {
-        // P4-2 cond 位消费双站：cond/体站帧可异型（more 有局部 var 槽 vs bump 无）
+        // cond 位消费双站：cond/体站帧可异型（more 有局部 var 槽 vs bump 无）
         // ——child 槽走 max union（直线多站同机制），对齐验同款。
         if (lsp.cond_site) {
             max_child_ty = zMaxUnionTy(max_child_ty, lsp.cond_child_ty, zcu);
@@ -5291,7 +5290,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             if (ca > ma) return false;
         }
     } else if (switch_site) |*swsp| {
-        // P4-2 switch 容器：臂帧可异型（child 槽 max union，对齐验同款）。
+        // switch 容器：臂帧可异型（child 槽 max union，对齐验同款）。
         for (swsp.arms.items[1..]) |as2| max_child_ty = zMaxUnionTy(max_child_ty, as2.child_ty, zcu);
         for (swsp.arms.items) |as2| {
             const ca = as2.child_ty.abiAlignment(zcu).toByteUnits() orelse 0;
@@ -5332,8 +5331,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     const opt_anyopaque_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
     const null_opt = Air.internedToRef((try pt.nullValue(opt_anyopaque_ty)).toIntern());
     const opt_anyopaque_ref = Air.internedToRef(opt_anyopaque_ty.toIntern());
-    // frame 类型 {pc:u32, params.., child}（单站点 union-of-one 即槽本身；1b-3 加 max＋bitcast）＋登记。
-    // P4-1：循环 var 帧槽（frame 固定区，child 槽之前；leaf `plant var 帧化`同构前移——
+    // frame 类型 {pc:u32, params.., child}（单站点 union-of-one 即槽本身；加 max＋bitcast）＋登记。
+    // 循环 var 帧槽（frame 固定区，child 槽之前；leaf `plant var 帧化`同构前移——
     // comp 旧路无 var 帧化，循环分支在此首登记；槽指针 entry 派生，见 prologue 段）。
     const frame_ty: Type = blk: {
         var ftypes: std.ArrayListUnmanaged(InternPool.Index) = .empty;
@@ -5358,7 +5357,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 try fvals.append(gpa, .none);
             }
         }
-        // P4-3：直线 var 槽（var_base＋loop 槽数起，pointee 值类型；child／carriers／spill 派生后移）。
+        // 直线 var 槽（var_base＋loop 槽数起，pointee 值类型；child／carriers／spill 派生后移）。
         for (straight_tys.items) |a_ty| {
             try ftypes.append(gpa, a_ty.toIntern());
             try fvals.append(gpa, .none);
@@ -5374,7 +5373,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         try ftypes.append(gpa, opt_anyopaque_ty.toIntern());
         try fvals.append(gpa, .none);
         // P1：zres 槽删（子结果走栈 alloc＋spill 帧槽，版式恒定）。
-        // P4-2：loop cond 站 res 槽（非 void cond 子结果回读；位＝spill_base 恒——
+        // loop cond 站 res 槽（非 void cond 子结果回读；位＝spill_base 恒——
         // loop 形 spill_vals 恒空（无 4b 登记，sites=0），槽序无冲突，装配同引用）。
         if (loop_site) |*fls| if (fls.cond_site) {
             try ftypes.append(gpa, fls.cond_child_r_ty.toIntern());
@@ -5390,7 +5389,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     };
     const frame_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(frame_ty)).toIntern());
     const u32_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(u32_ty)).toIntern());
-    // P4-1：var 帧槽基（params 后固定区；child/carriers/spill 依次后移，禁魔术值全派生）。
+    // var 帧槽基（params 后固定区；child/carriers/spill 依次后移，禁魔术值全派生）。
     const var_base: u32 = 1 + n_users;
     const var_slots: u32 = (if (loop_site) |*slot_ls| @as(u32, @intCast(slot_ls.alloc_tys.items.len)) else 0) +
         @as(u32, @intCast(straight_tys.items.len));
@@ -5480,7 +5479,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         try z_main.appendSlice(gpa, &.{ opt_any, res_cast });
     }
     // P1：非 void 站点结果栈 alloc（prologue 顶层支配全函数；精确 R；旧机 3291e57c port）。
-    // S1：pre-driver 跳过（slot-direct，子写帧槽，零 alloc）。
+    // pre-driver 跳过（slot-direct，子写帧槽，零 alloc）。
     for (sites.items, 0..) |*st, sti| {
         if (sti < npre) continue;
         if (st.child_r_ty.toIntern() == .void_type) continue;
@@ -5541,7 +5540,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             }
         }
     }
-    // P4-1：循环 var 帧化改写（leaf `plant var 帧化`同构：alloc 用户全换 entry 派生槽指针；
+    // 循环 var 帧化改写（leaf `plant var 帧化`同构：alloc 用户全换 entry 派生槽指针；
     // walker 全 flat 扫描；门段同输入已验，改写期 !ok 即门 bug→fail-fast，禁静默错码）。
     // 位置：params 取帧后（改写期 append 互不干扰；切片卫生逐项现取，见上）。
     // 旧路 loop_site==null 恒零改写零变异。
@@ -5567,7 +5566,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             }
         }
     }
-    // P4-3：直线 var 提升改写（loop 块同构：alloc 用户全换 entry 派生槽指针；
+    // 直线 var 提升改写（loop 块同构：alloc 用户全换 entry 派生槽指针；
     // walker 全 flat 扫描；改写期 !ok 即门 bug→fail-fast；直线槽＝var_base＋loop 槽数＋vi）。
     // 旧路集合恒空零改写。站点实参同步（census 旧 alloc 现换槽指针；臂／循环站点同——
     // 互斥门已保彼等恒空，同步防御性）。位置：params 取帧后（append 互不干扰，逐项现取）。
@@ -5636,19 +5635,19 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     } } });
     var ids: std.ArrayListUnmanaged(u32) = .empty;
     defer ids.deinit(gpa);
-    // dispatch 表＝[0, R_1..R_N, EXIT, DONE]（R_k＝k；leaf 编号同构，N＝1 退化 1b-1）。
-    // 1b-5a：臂内形 N＝臂站点数（2），R_k＝臂序＋1（then＝1，else＝2）。
+    // dispatch 表＝[0, R_1..R_N, EXIT, DONE]（R_k＝k；leaf 编号同构，N＝1 时退化直线单站）。
+    // 臂内形 N＝臂站点数（2），R_k＝臂序＋1（then＝1，else＝2）。
     // J1：R 统编号（臂 R＝1..2 在前，尾站 R＝3.. 在后；5a／直线退化一致）。
-    // P4-1：循环单站（N＝1 恒定；R_1 落挂起臂内，见装配）。
-    // P4-2：cond 位消费循环双站（cond 站 R_cond＝1＋体站 R_body＝2，各存 pc）。
-    // P4-2：switch 容器 N＝臂数（各臂 R_臂＝臂序＋1，resume pc 落实际执行臂）。
+    // 循环单站（N＝1 恒定；R_1 落挂起臂内，见装配）。
+    // cond 位消费循环双站（cond 站 R_cond＝1＋体站 R_body＝2，各存 pc）。
+    // switch 容器 N＝臂数（各臂 R_臂＝臂序＋1，resume pc 落实际执行臂）。
     const loop_ns: usize = if (loop_site) |*lsp| (if (lsp.cond_site) 2 else 1) else 0;
     const sw_ns: usize = if (switch_site) |*swsp| swsp.n_arms else 0;
     const z_ns: u32 = @intCast(sites.items.len + arm_sites.items.len + loop_ns + sw_ns);
     {
         var i: u32 = 0;
         while (i <= z_ns + 2) : (i += 1) try ids.append(gpa, i);
-        // D 臂形：setup 入口 S1/S2 进表（直跳目标须在列；pc 永不取两者；
+        // D 臂形：setup 入口进表（直跳目标须在列；pc 永不取 setup 入口；
         // J1 JOIN（5c 臂→尾汇点）同进表——发射期快照，子集覆盖即合法，见 appendZIndirectBr）。
         if (arm_sites.items.len > 0) try ids.appendSlice(gpa, &.{ z_ns + 3, z_ns + 4 });
         // P3-1 flat 直线：S_k＝N+3+k 进表（arms==0 时臂号段空闲复用；pc 永不取 S，
@@ -5661,7 +5660,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             try ids.append(gpa, z_ns + 3 + @as(u32, @intCast(sites.items.len)));
         }
         if (is_5c) try ids.append(gpa, z_ns + 5);
-        // S1-5b 跳转标号进表（S_pre_j＝N+5+j，RSEL＝N+5+npre，SINK＝N+6+npre；
+        // 跳转标号进表（S_pre_j＝N+5+j，RSEL＝N+5+npre，SINK＝N+6+npre；
         // 5b∩5c＝∅，N+5 复用无冲突；三者直跳目标，pc 永不取）。
         if (is_5b) {
             var pjj: u32 = 0;
@@ -5673,7 +5672,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     const z_done_id: u32 = z_ns + 2;
     // J1 JOIN id（5c 臂→尾汇点；直跳目标，pc 永不取；N+5 派生，禁魔术值）。
     const z_join_id: u32 = z_ns + 5;
-    // S1 id（5b 跳转标号；静态引用即使用，见下运行时分支；pc 永不取）。
+    // id（5b 跳转标号；静态引用即使用，见下运行时分支；pc 永不取）。
     const z_rsel_id: u32 = z_ns + 5 + @as(u32, @intCast(npre)); // R_sel 入口
     const z_sink_id: u32 = z_ns + 6 + @as(u32, @intCast(npre)); // arm-done 汇点
     const z_disp_idx = try lw.appendZIndirectBr(z_target_idx.toRef(), ids.items);
@@ -5681,12 +5680,12 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     _ = z_base_addr;
     try z_main.appendSlice(gpa, &.{ z_pc_idx, z_pc_wide_idx, z_target_idx, z_disp_idx });
     try z_main.append(gpa, try lw.appendZLabel(0));
-    // P4-2 溶解 CONT 标号基（S_END 后起；静态跳不进 dispatch ids 表；arm 形零使用零税）。
+    // 溶解 CONT 标号基（S_END 后起；静态跳不进 dispatch ids 表；arm 形零使用零税）。
     const z_cont_base: u32 = z_ns + 3 + @as(u32, @intCast(sites.items.len)) + 1;
     var z_cont_id: u32 = z_cont_base;
     // D：臂形真前段落 R0（尾前纯段归 JOIN，5c；直线形 pre_code 即真前段，沿用）。
-    // P4-2：直线形 pre_code 段流按溶解点展开（emitSegFlow）；arm 形 pre_pre 无溶解（门）。
-    // P4-2 switch：pre_code＝容器后尾码（含 load/ret），不进 prologue——lowerCompSwitch
+    // 直线形 pre_code 段流按溶解点展开（emitSegFlow）；arm 形 pre_pre 无溶解（门）。
+    // switch：pre_code＝容器后尾码（含 load/ret），不进 prologue——lowerCompSwitch
     // 尾码处理统一发射（块后语义：done 出块后线性执行；resume 直达臂内 R 不经此处）。
     if (arm_sites.items.len > 0) {
         try z_main.appendSlice(gpa, pre_pre.items);
@@ -5715,15 +5714,15 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         } } });
         try z_main.appendSlice(gpa, &.{ sfp, sst });
     }
-    // 1b-5a（D 统一模型＋frame-carrier）：Sema cond 只做选路（R_sel：双臂先写 carriers
-    // 再直跳本站 setup 入口 S1/S2，双臂皆发散、自闭包、零镜像死亡，无站点无 br 无 block）；
+    // D 统一模型（frame-carrier）：Sema cond 只做选路（R_sel：双臂先写 carriers
+    // 再直跳本站 setup 入口，双臂皆发散、自闭包、零镜像死亡，无站点无 br 无 block）；
     // 双臂站点落主路直线段（Sk 标定＋setup 首入＋R 标定＋重派生＋call＋cmp＋cond
     // {then:[存pc跳EXIT]else:[Ra-dup 跳DONE]}）；后段按臂复制进 Ra-dup。
     // 不变量（liveness 数学要求）：SSA 不跨 cond——跨段值（frame/task/result）走帧槽，
     // 段内全新鲜派生；else 臂传递消费一切 post-live（%18 经 Ra-dup 结果链）。
-    // R_k＝臂序＋1（then＝1，else＝2）；S1/S2＝N+3/N+4（setup 入口，首入直跳）；
+    // R_k＝臂序＋1（then＝1，else＝2）；setup 入口＝N+3/N+4（首入直跳）；
     // EXIT/DONE 居 N+1/N+2 不动。R_sel 无标号（首入 fallthrough 直达，重驱越过）。
-    // R_k＝臂序＋1（then＝1，else＝2）；S1/S2＝N+3/N+4（setup 入口，首入直跳）；
+    // R_k＝臂序＋1（then＝1，else＝2）；setup 入口＝N+3/N+4（首入直跳）；
     // J1 JOIN＝N+5（5c 臂→尾汇点，直跳目标，进 ids 表，pc 永不取）；EXIT/DONE 居 N+1/N+2 不动。
     // R_sel 无标号（首入 fallthrough 直达，重驱 dispatch 越过）。门段已保 void 子。
     // 诊断（改写点前恒跑；premit 缺席即 task/actor/result/param 段静默 false）。
@@ -5885,7 +5884,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 .lhs = z_pc_f.toRef(), .rhs = z_off32.toRef(),
             } } });
             // D flat：挂起存 pc（无条件；done 路 pc 残留无人读）。
-            // P5：exit 取址已死（2b-condbr 化后无消费者），不合成。
+            // exit 取址已死（2b-condbr 化后无消费者），不合成。
             try sg.appendSlice(gpa, &.{ z_pc_f, z_raddr, z_base_f, z_off, z_off32, z_st });
             // D flat dup：结果链派生（直挂 seg_f2；零 cond，flat 共享合法；void 无 rchain）。
             var dup_rc: ?Air.Inst.Ref = null;
@@ -5917,7 +5916,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 } } });
                 try sg.append(gpa, rst);
             }
-            // P4-station-2b：D inner 判静态化（cmp→EXIT/END；END＝JOIN/SINK/DONE 静态已知；
+            // D inner 判静态化（cmp→EXIT/END；END＝JOIN/SINK/DONE 静态已知；
             // select＋取址＋indirectbr 退役）。
             const z_end_id: u32 = if (is_5c) z_join_id else if (is_5b) z_sink_id else z_done_id;
             const z_rj = try lw.appendZCondBr(cmp.toRef(), z_exit_id, z_end_id);
@@ -5955,7 +5954,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             } } });
             try z_main.appendSlice(gpa, &.{ car_rf, car_rs });
         }
-        // S1-5b pre-chain（R0 区 flat 直链：cond-driver 先行求值，结果直写帧 spill 槽；
+        // pre-chain（R0 区 flat 直链：cond-driver 先行求值，结果直写帧 spill 槽；
         // setup 首入一次（resume 经 R_pre 越过）；done 直落下一 setup／RSEL；零 cond 全 flat）。
         if (is_5b) {
             // slot 定位（门已登记；缺席即门 bug→fail-fast，禁静默错码）。
@@ -6041,16 +6040,16 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 const pstx = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
                     .lhs = ppcf.toRef(), .rhs = poff32.toRef(),
                 } } });
-                // P4-station-2c：pre-chain 判静态化（cmp→EXIT／NEXT；NEXT＝下setup／RSEL）。
+                // pre-chain 判静态化（cmp→EXIT／NEXT；NEXT＝下setup／RSEL）。
                 const pnext_id: u32 = if (pj + 1 < npre) z_ns + 5 + @as(u32, @intCast(pj + 1)) else z_rsel_id;
                 const pjmp = try lw.appendZCondBr(pcmp.toRef(), z_exit_id, pnext_id);
                 try z_main.appendSlice(gpa, &.{ ppcf, prad, pbas, poff, poff32, pstx, pjmp });
             }
         }
-        // S1-5b RSEL 入口（pre-chain done 跳转标号；5a/5c 无此标号零触动）。
+        // RSEL 入口（pre-chain done 跳转标号；5a/5c 无此标号零触动）。
         if (is_5b) try z_main.append(gpa, try lw.appendZLabel(z_rsel_id));
-        // D R_sel condbr 直达（P0 整类消灭；flat 零镜像零 tomb）。
-        // S1-5b：选路值改帧 load（cond 原操作数＝pre marker 孤儿；门已保 co_cond 直指 marker）。
+        // D R_sel condbr 直达（flat 零镜像零 tomb）。
+        // 选路值改帧 load（cond 原操作数＝pre marker 孤儿；门已保 co_cond 直指 marker）。
         const co_use: Air.Inst.Ref = if (is_5b) blk: {
             var qsi: usize = 0;
             while (qsi < spill_vals.items.len) : (qsi += 1) if (spill_vals.items[qsi] == sites.items[0].marker) break;
@@ -6065,13 +6064,13 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             try z_main.appendSlice(gpa, &.{ qsf, qld });
             break :blk qld.toRef();
         } else co_cond;
-        // P4-station-2c：RSEL 选路静态化（cond→S1／S2）。
+        // RSEL 选路静态化（cond→setup 入口）。
         const rs_jump = try lw.appendZCondBr(co_use, z_s1_id, z_s2_id);
         try z_main.appendSlice(gpa, &.{rs_jump});
         try z_main.appendSlice(gpa, seg_bufs[0].items);
         try z_main.appendSlice(gpa, seg_bufs[1].items);
         // J1：5c 跳过 5a 尾（DONE/EXIT 双尾＋封口归尾脊柱；此处直落 sites loop）。
-        // S1：5b 同跳过（双尾＋封口归共享尾；SINK＋sites loop（零尾站天然空转）在后）。
+        // 5b 同跳过（双尾＋封口归共享尾；SINK＋sites loop（零尾站天然空转）在后）。
         if (!is_5c and !is_5b) {
             // D：无共享 Ra（done 路各携 Ra-dup 跳 DONE；Sema 尾 ret 孤儿不可见；
             // Sema 已存结果（store42 克隆），res_store 冗余删除）。
@@ -6128,7 +6127,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             try z_main.appendSlice(gpa, &.{ sfp, sst });
         }
     }
-    // S1 SINK（5b）：arm-done 汇点＋post 码一次执行（经臂至此；resume 直达臂 R 越过）
+    // SINK（5b）：arm-done 汇点＋post 码一次执行（经臂至此；resume 直达臂 R 越过）
     // ＋res_store（非 void R；操作数门已保常量/post 内定义，支配成立）。
     if (is_5b) {
         try z_main.append(gpa, try lw.appendZLabel(z_sink_id));
@@ -6141,25 +6140,25 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             } } });
             try z_main.append(gpa, zrst);
         }
-        // P4-station-2b：静态直跳 DONE。
+        // 静态直跳 DONE。
         const zdone_j = try lw.appendZBr(z_done_id);
         try z_main.appendSlice(gpa, &.{zdone_j});
     }
     // P3-1 flat 直线（arms==0 且非 5b；5b/5c sites 走主脊柱，零触动）：
-    // 外层右嵌改顺序 flat。站内小 cond 保留（then 发散／else 续行对称形，P0 已验）；
+    // 外层右嵌改顺序 flat。站内小 cond 保留（then 发散／else 续行对称形，已验）；
     // S_k＝首入 setup 段（首站 prologue 落入，后站 else 尾跳入；dispatch 不含 S，
     // 首入一次 invariant 结构保证——§7.33 旧机 spill-R1 清子 pc 根治）；
     // R_k＝重入段（label＋重派生＋call＋站内 cond；done 经 else 尾跳 S_{k+1}／DONE）。
     const is_flat_line: bool = arm_sites.items.len == 0 and !is_5b and sites.items.len > 0;
     // P3-2 early-exit 仅 flat 直线承接（5a/5b/5c＋early→false 响亮拒，旧机已删，零变异）。
-    // P4-1 循环分支与旧路互斥（loop_site 命中即旧路全拒，见门段）。
+    // 循环分支与旧路互斥（loop_site 命中即旧路全拒，见门段）。
     if (early_exit != null and !is_flat_line) return false;
-    // P4-1 循环装配（循环骨架原位保留＋挂起臂 splice；旧路零触动，并列分支）。
+    // 循环装配（循环骨架原位保留＋挂起臂 splice；旧路零触动，并列分支）。
     // 体形（body_line）前导物化：仅 var 帧槽存（alloc 源，首入一次，帧持久）。
     // dbg_var_ptr 改写区 walker 已换槽（ dysfunction 旧 operand 恒新，无复活）；
     // 快道透传禁一切旧引用（zassert 发射序：旧 inst 未落 z_main 即 dangling，见上透传）。
     // 非 alloc／非 var-ptr 一律禁入。若 dbg 附着需保留，他刀另立（当前恒 drop）。
-    // P4-2 switch 容器装配（骨架原位＋臂体站段 splice；与 loop/旧路互斥，并列分支）。
+    // switch 容器装配（骨架原位＋臂体站段 splice；与 loop/旧路互斥，并列分支）。
     if (switch_site) |*swsp| {
         return try lowerCompSwitch(pt, sema, &lw, func_index, r_ty, swsp, &z_main, zret, casted_idx, base_idx, u32_ptr_ref, u32_ref, usize_ref, zero_u32, yielded_ref, done_ref, null_opt, result_ptr_ref, t_arg, child_slot, max_child_ty, frame_ty);
     }
@@ -6182,7 +6181,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     if (is_flat_line) {
         const z_sbase: u32 = z_ns + 3;
         // P3-2 early-exit（R0 首入求值：select(cond,DONE,S_1)+jump；触发则
-        // result-store 后直跳 DONE（禁 cond 重放，P0 红线）；重入永不到 R0
+        // result-store 后直跳 DONE（禁 cond 重放红线）；重入永不到 R0
         // （dispatch pc≥1），首入一次天然。store 无条件（未触发路尾段覆盖，认账）。
         if (early_exit) |ee| {
             log.debug("comp {} early-exit emit", .{func_index});
@@ -6212,7 +6211,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     try z_main.append(gpa, ers);
                 }
             }
-            // P4-station-2c：站尾判静态化（econd→DONE／S_base）。
+            // 站尾判静态化（econd→DONE／S_base）。
             const ert_jump = try lw.appendZCondBr(econd.toRef(), z_done_id, z_sbase);
             try z_main.appendSlice(gpa, &.{ert_jump});
         }
@@ -6266,7 +6265,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             } } });
             try z_main.appendSlice(gpa, &.{ fctp, fctp_k, fcpp, fcps });
             for (fst.args.items, 0..) |faref, fj| {
-                // P4-5：紧前段源（def ∈ segs[fk-1]）不在 setup 存——其值算于 S 段
+                // 紧前段源（def ∈ segs[fk-1]）不在 setup 存——其值算于 S 段
                 // segs 码之后，此处引用即 use-before-def；晚存见 segs 码后（同义槽）。
                 if (fk > 0) {
                     if (faref.toIndexAllowNone()) |foi| {
@@ -6357,7 +6356,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                         if (!frr3.ok) unreachable;
                     }
                 }
-                // P4-2：segs 段流按溶解点展开（emitSegFlow，CONT 游标共享序列）。
+                // segs 段流按溶解点展开（emitSegFlow，CONT 游标共享序列）。
                 try emitSegFlow(pt, sema, &lw, &z_main, erets.items, r_ty, result_ptr_ref, z_done_id, t_arg.toRef(), segs.items[fpk].items, &z_cont_id);
                 for (spill_vals.items, 0..) |fsv, fsi| {
                     var fdefined = false;
@@ -6377,7 +6376,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     } } });
                     try z_main.appendSlice(gpa, &.{ fsfp, fsst });
                 }
-                // P4-5：紧前段源实参晚存（segs[fpk] 码已执行，值就绪；直引存子帧 param
+                // 紧前段源实参晚存（segs[fpk] 码已执行，值就绪；直引存子帧 param
                 // 槽；R 段 call 实参自子帧 load——首驱存值，resume 直跳 R 越过本段仍读
                 // 子帧回传值，与探针注释“重调链不重跑 mid，实参走子帧 param 槽回传”一致）。
                 for (fst.args.items, 0..) |faref2, fj2| {
@@ -6417,7 +6416,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 const fcld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
                     .ty = fbool_ref, .operand = fcp.toRef(),
                 } } });
-                // P4-station-2c：cancel 判静态化（canceling→DONE，否则→R）。
+                // cancel 判静态化（canceling→DONE，否则→R）。
                 const fcjump = try lw.appendZCondBr(fcld.toRef(), z_done_id, frid);
                 try z_main.appendSlice(gpa, &.{ ftc, fcp, fcld, fcjump });
             }
@@ -6521,7 +6520,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             const fz_st = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
                 .lhs = fz_pcf.toRef(), .rhs = fz_off32.toRef(),
             } } });
-            // P4-station-2c：R 判静态化（fcmp→EXIT／NEXT）。
+            // R 判静态化（fcmp→EXIT／NEXT）。
             const fnx_id: u32 = if (fk + 1 == sites.items.len) z_sbase + @as(u32, @intCast(sites.items.len)) else z_sbase + @as(u32, @intCast(fk)) + 1;
             const frt_jump = try lw.appendZCondBr(fcmp.toRef(), z_exit_id, fnx_id);
             if (fst.child_r_ty.toIntern() != .void_type) {
@@ -6630,7 +6629,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     if (!frr3.ok) unreachable;
                 }
             }
-            // P4-2：末段流按溶解点展开（emitSegFlow）。
+            // 末段流按溶解点展开（emitSegFlow）。
             try emitSegFlow(pt, sema, &lw, &z_main, erets.items, r_ty, result_ptr_ref, z_done_id, t_arg.toRef(), segs.items[fsegs_last].items, &z_cont_id);
             for (spill_vals.items, 0..) |fsv, fsi| {
                 var fdefined = false;
@@ -6657,7 +6656,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 } } });
                 try z_main.append(gpa, fres_store);
             }
-            // P4-station-2b：静态直跳 DONE。
+            // 静态直跳 DONE。
             const fz_done_jump = try lw.appendZBr(z_done_id);
             try z_main.appendSlice(gpa, &.{fz_done_jump});
         }
@@ -6810,7 +6809,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         const z_st = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
             .lhs = z_pc_ptr, .rhs = z_off32.toRef(),
         } } });
-        // P4-station-2b：静态直跳 EXIT。
+        // 静态直跳 EXIT。
         const z_exit = try lw.appendZBr(z_exit_id);
         const z_then_pre: ?Air.Inst.Index = if (arm_sites.items.len > 0) z_pc_ptr.toIndexAllowNone() else null;
         const then_base = [_]Air.Inst.Index{ z_raddr, z_off, z_off32, z_st, z_exit };
@@ -6845,7 +6844,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             } } });
             try else_arm_l.append(gpa, zld);
             if (has_xseg) {
-                // 跨段：done 臂存帧槽（“zres 免存”优化删；phase-1 多存认账；4b/4c 逐段取）。
+                // 跨段：done 臂存帧槽（“zres 免存”优化删；现为多存；4b/4c 逐段取）。
                 var msi: u32 = 0;
                 while (msi < spill_vals.items.len) : (msi += 1) if (spill_vals.items[msi] == st.marker) break;
                 if (msi >= spill_vals.items.len) unreachable; // survey 已登记
@@ -6993,7 +6992,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 const rr = try walker.visit(zret, .{ .replace = .{ .old = sv, .new = lld.toRef() } });
                 if (!rr.ok) unreachable; // 门段已登记，确定性复跑必 ok
             }
-            // 尾 ret 操作数现读（marker remap 后鲜值；1b-4 接 spill 同步覆写本键）。
+            // 尾 ret 操作数现读（marker remap 后鲜值；接 spill 同步覆写本键）。
             const zret_ref: Air.Inst.Ref = sema.air_instructions.items(.data)[@intFromEnum(zret)].un_op;
             if (result_ptr_ref) |rp| {
                 const res_store = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
@@ -7001,7 +7000,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 } } });
                 try else_arm_l.append(gpa, res_store);
             }
-            // P4-station-2b：else 臂静态直跳 DONE。
+            // else 臂静态直跳 DONE。
             const z_done_jump = try lw.appendZBr(z_done_id);
             try else_arm_l.appendSlice(gpa, &.{z_done_jump});
         } else {
@@ -7079,7 +7078,7 @@ fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
     return try lowerCompPlant1b1(pt, func_index, sema);
 }
 
-/// AIR 全量 Ref 访问器（增量 2：param uses 改写＋跨块检查）。
+/// AIR 全量 Ref 访问器（param uses 改写＋跨块检查）。
 /// 设计：layer-1 按 Data 变体泛处理（全 tag 自动覆盖）；layer-2 按 tag 处理
 /// 含 Ref 的 extra；未知一律返回 ok=false（调用方跳过函数，保基线）。
 /// 约束：visit 内禁 append（切片稳定假设）；Ref 比对恒经 toIndex 守卫
@@ -7253,7 +7252,7 @@ const RefWalker = struct {
             // ty_pl＋无 Ref extra（index 体/u32）：安全忽略。
             .block, .dbg_inline_block, .loop, .z_labeladdr,
             => return .{ .ok = true, .found = false },
-            // ty_pl＋z marker（含 Ref extra，L2a）：z_call trailing 唯一 inner `.call` ref
+            // ty_pl＋z marker（含 Ref extra）：z_call trailing 唯一 inner `.call` ref
             // （args_len 仅记数；用户实参归 inner 所有，不重复拥有）；
             // z_spawn＝ZSpawn{allocator, call, alloc} 三槽全访。
             .@"z_call" => {
@@ -7351,7 +7350,7 @@ fn zAssertLowered(sema: *Sema) Zcu.SemaError!bool {
                 log.debug("zassert: body lists unknown inst %{}", .{@intFromEnum(inst)});
                 return false;
             }
-            // switch 臂展开（P4-2 comp switch 容器；zAssertKids 定长槽装不下多臂）。
+            // switch 臂展开（comp switch 容器；zAssertKids 定长槽装不下多臂）。
             const itag = tags[@intFromEnum(inst)];
             if (itag == .switch_br or itag == .loop_switch_br) {
                 const tmp_s: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
@@ -7482,7 +7481,7 @@ fn zAssertEmitOrder(
             return false;
         }
         try seen.put(sema.gpa, inst, {});
-        // switch 臂展开（P4-2 comp switch 容器；zAssertKids 定长槽装不下多臂）。
+        // switch 臂展开（comp switch 容器；zAssertKids 定长槽装不下多臂）。
         if (t == .switch_br or t == .loop_switch_br) {
             const tmp_s: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
             const usw = tmp_s.unwrapSwitch(inst);
@@ -7527,7 +7526,7 @@ fn zDropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
 /// 保留即 merge（臂内自收尾——cond noreturn 双臂内联形所迫，无 M、无重分发、无 merge 块）。
 /// 多 suspend 迭代切（R 含后点则其尾仍 store+ret）。
 /// 不变量：切分是“把 dispatch 表加行＋体索引重排”，不改变任何值的 def/use 归属语义——
-/// L1b 该 spill 的仍 spill（只是用段号变“挂起序号”，见 segOf）；故 2b-2 与 spill
+/// 该 spill 的仍 spill（只是用段号变“挂起序号”，见 segOf）；故 2b-2 与 spill
 /// 解耦：spill 逻辑一行不动，只换段号来源（pos/yields→survey 挂起序号）。
 const CfgSurvey = struct {
     const Slot = enum { main, block_body, loop_body, then_body, else_body, try_body, case_body, switch_else, inline_body };
@@ -7719,7 +7718,7 @@ const CfgSurvey = struct {
     }
 };
 
-/// L2c：plain fn 内顶层 z_resume/z_cancel 逐个展开（caller 侧 drive 共享；cancel 多
+/// plain fn 内顶层 z_resume/z_cancel 逐个展开（caller 侧 drive 共享；cancel 多
 /// canceling 置位＋已置跳过分支，spec §5.5）。callee 侧 yield 值物化留后刀，
 /// 故 z_yield 有跨块 uses 的 leaf 仍由 lowerLeaf 跳过——deny 复用）。
 /// 链路：lhs 须为同体 spawn 的 try 成功值（跨函数传 task 留后刀）；actor 即 spawn 内层
@@ -8286,7 +8285,7 @@ fn expandResumeOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.S
 /// 单个 z_cancel 展开（spec §5.5：canceling 置位＋resume 薄封装；已置位则跳过驱动）。
 /// 成功 true；形状不合 false（调用方跳过，marker 残留保基线）。
 /// 外层原生 if（is_cancel?跳过:置位＋drive）；drive 全在 else 臂内，主 splice 只进
-/// [cancel_ptr, is_c, outer]（单归属，L2c-yield 案纪律）。.canceled 终局翻译留待
+/// [cancel_ptr, is_c, outer]（单归属，yield 值纪律）。.canceled 终局翻译留待
 /// compositor/root 边界（actor 只返 yielded/done）。
 fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.SemaError!bool {
     const gpa = pt.zcu.gpa;
@@ -8337,7 +8336,7 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.S
     return true;
 }
 
-/// L2a：plain fn 内顶层 z_spawn 逐个展开（alloc 判定＋头初始化＋首调＋状态分支）。
+/// plain fn 内顶层 z_spawn 逐个展开（alloc 判定＋头初始化＋首调＋状态分支）。
 /// per-marker 独立；任一步骤不合即跳过该 marker（残留 → codegen TODO，基线行为）。
 fn expandSpawn(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.SemaError!void {
     _ = func_index;
@@ -8404,7 +8403,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     // is_analyzed，却跳过 analyzeFuncBody 尾的 queueJob(.codegen_func)，导致 callee
     // 永不进 codegen（declare internal 无定义，libLLVM parse abort；spawn0 案）。
     // ensure 则跑完整管线（leaf hook 登记 frame＋排 codegen），已分析时幂等返回。
-    // cycle-guard：递归 z_call 重入即跳过（无穷帧本就不合法，外层 L2b 再硬拒）。
+    // cycle-guard：递归 z_call 重入即跳过（无穷帧本就不合法，外层再硬拒）。
     const frame_ty = blk: {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
@@ -8567,7 +8566,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
         } } });
         try exp_a.appendSlice(gpa, &.{ fp_idx, st_idx });
     }
-    // result 槽：void R 传 typed null（callee 忽略）；非 void（L2b 就绪）取 state.done payload。
+    // result 槽：void R 传 typed null（callee 忽略）；非 void 取 state.done payload。
     // 实参类型必须与 callee 形参（?*anyopaque）一致：*R → bitcast *anyopaque → wrap_optional。
     const res_ref: Air.Inst.Ref = if (R.toIntern() == .void_type) opt_anyopaque_null_ref else blk: {
         const rp_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr_index_3, .data = .{ .ty_op = .{
@@ -8634,7 +8633,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     // splice＋marker 原位消除（zcall 未用→dbg 空操作；zspawn→wrap payload 即任务值）。
     // cur_body 必须重取：合成期 addExtra 可致 extra 重分配，decode 期借的切片悬空
     // （v6 案：读释放内存写垃圾 body）。pa/pi 是位置值，不受重分配影响。
-    // L2-driver 块嵌套：归属体内双点插入（main/块体/cond 臂统一经 writeBodyAt）。
+    // 块嵌套：归属体内双点插入（main/块体/cond 臂统一经 writeBodyAt）。
     var new_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer new_body.deinit(gpa);
     const obody = ownerBodyOf(sema, bloc);
@@ -8699,7 +8698,7 @@ const LowerWriter = struct {
         } } });
     }
 
-    // z-pass P4：z_br 合成（静态直跳；void 结果；id 经 ZBr 载荷）。
+    // z-pass：z_br 合成（静态直跳；void 结果；id 经 ZBr 载荷）。
     fn appendZBr(lw: *LowerWriter, id: u32) Zcu.SemaError!Air.Inst.Index {
         const payload = try lw.sema.addExtra(Air.ZBr{ .id = id });
         return lw.appendInstIndex(.{ .tag = .z_br, .data = .{ .ty_pl = .{
@@ -8707,7 +8706,7 @@ const LowerWriter = struct {
         } } });
     }
 
-    // z-pass P4：z_condbr 合成（静态条件直跳；operand＝cond；目标经 ZCondBr 载荷）。
+    // z-pass：z_condbr 合成（静态条件直跳；operand＝cond；目标经 ZCondBr 载荷）。
     fn appendZCondBr(lw: *LowerWriter, cond: Air.Inst.Ref, t_id: u32, f_id: u32) Zcu.SemaError!Air.Inst.Index {
         const payload = try lw.sema.addExtra(Air.ZCondBr{ .t_id = t_id, .f_id = f_id });
         return lw.appendInstIndex(.{ .tag = .z_condbr, .data = .{ .pl_op = .{
@@ -8715,8 +8714,8 @@ const LowerWriter = struct {
         } } });
     }
 
-    // z-pass P4：仅 entry 动态派发用此条（target＝base+pc 运行时算出，目标表＝全部动态 pc）。
-    // 铁律：一切静态已知目标走 z_br／z_condbr，禁在此处传单例 ids（P5 关账）。
+    // z-pass：仅 entry 动态派发用此条（target＝base+pc 运行时算出，目标表＝全部动态 pc）。
+    // 铁律：一切静态已知目标走 z_br／z_condbr，禁在此处传单例 ids。
     fn appendZIndirectBr(lw: *LowerWriter, target: Air.Inst.Ref, ids: []const u32) Zcu.SemaError!Air.Inst.Index {
         const sema = lw.sema;
         const payload = try sema.addExtra(Air.ZIndirectBr{ .ids_len = @intCast(ids.len) });
