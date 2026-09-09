@@ -856,7 +856,7 @@ fn zLoopBodySiteOf(sema: *Sema, fr: ZLoopFrame) ?ZLoopSite {
     };
 }
 // ==== Part 6: switch recognizers + rewrite (ZSwitchSite/...) ====
-/// comp switch-container arm station (bnd-switch-yield: single z_call per switch arm,
+/// comp switch-container arm site (bnd-switch-yield: single z_call per switch arm,
 /// cross-segment uses). Shape: top level = exactly one block wrapping a single switch_br;
 /// each arm body = [dbg*, exactly one z_call, br (carrying a void value) out of the
 /// container]; the operand (routing value) dominates the prologue (params/constants -
@@ -4500,7 +4500,7 @@ fn plantSurveyShape(
     var ret_inst: ?Air.Inst.Index = null;
     var seen: u32 = 0;
     // Multi-station + segmentation (pre = before the first station; segments[k] = pure/stores
-    // after station k; segments[N-1] is post). In-arm stations (arm_sites: z_call directly
+    // after station k; segments[N-1] is post). In-arm sites (arm_sites: z_call directly
     // inside cond arms; R = in-arm in-place re-drive, done continues naturally).
     // Early-exit container expansion table (collect-time read-only validation,
     // placeholders into pre/segments; expanded inside the segment flow at emission).
@@ -4517,7 +4517,7 @@ fn plantSurveyShape(
     // (after child/result slots).
     // Marker-spill registration: every use point of non-void markers registers
     // (including inside this station's segment; emission picks by cross-segment-or-not).
-    // In-arm station table (single z_call directly inside cond arms; other shapes rejected
+    // In-arm site table (single z_call directly inside cond arms; other shapes rejected
     // at the gate section).
     // Straight-line fast path (pure straight: top-level N>=1 z_call + tail ret; arm shapes
     // (including mixed) must not enter - the arm path below lowers them;
@@ -4653,7 +4653,7 @@ fn plantSurveyShape(
                 try survey.z_task_defs.append(gpa, inst);
             },
             .@"z_call" => {
-                // Decode single stations immediately (copy owned first, then ensure;
+                // Decode single sites immediately (copy owned first, then ensure;
                 // failure -> false, zero mutation).
                 const child_r_ty: Type = datas[@intFromEnum(inst)].ty_pl.ty.toType();
                 const mp = datas[@intFromEnum(inst)].ty_pl.payload;
@@ -4901,7 +4901,7 @@ fn plantSurveyShape(
             },
         }
     }
-    // Collect in-arm stations (survey body-tree locating; top-level direct single cond +
+    // Collect in-arm sites (survey body-tree locating; top-level direct single cond +
     // dual-arm termination + single in-arm z_call; other shapes -> false, zero mutation.
     // Post-gate survey cross-check + emission, see below.)
     var cfg_survey = CfgSurvey{};
@@ -4937,7 +4937,7 @@ fn plantSurveyShape(
         // Loop containers skipped (skeleton kept in place, survey doesn't recognize; the
         // legacy path's loop_site stays null, untouched).
         if (survey.loop_site) |*sls| if (inst == sls.wrap) continue;
-        // Switch containers skipped (skeleton kept in place; arm stations stay out of
+        // Switch containers skipped (skeleton kept in place; arm sites stay out of
         // cond/arm collection).
         if (survey.switch_site) |*sws4| if (inst == sws4.wrap) continue;
         // Single-layer skip: the block body must hold exactly one cond_br; multi-statement
@@ -5061,7 +5061,7 @@ fn plantSurveyShape(
                     found = k;
                 }
             }
-            const pos = found orelse return .rejected; // Arms without stations -> other shapes
+            const pos = found orelse return .rejected; // Arms without sites -> other shapes
             // (single-arm / pure-control)
             const marker = arm[pos];
             // Decode markers immediately (owned copied first, isomorphic with top-level
@@ -5332,7 +5332,7 @@ fn plantSurveyShape(
             return .rejected;
         }
     }
-    // Switch container gate (arm-station decode + discipline; isomorphic with the loop
+    // Switch container gate (arm-site decode + discipline; isomorphic with the loop
     // gate. Mutual exclusion: sites/arm/loop/early_rets all empty (the read-only locator
     // already guarantees structural exclusion; asserted explicitly here, belt and
     // suspenders). Routing values (switch operand) prologue-dominated (.arg / constants -
@@ -6510,7 +6510,7 @@ fn plantPrepare(
     const z_target_idx = try lw.appendAdd(base_idx.toRef(), z_pc_wide_idx.toRef());
     // dispatch table = [0, resume 1..N, EXIT, DONE] (resume id = k; numbering
     // isomorphic with leaf, degenerating to a straight single station when N = 1).
-    // In-arm shape N = arm station count (2), resume id = arm order + 1 (then = 1,
+    // In-arm shape N = arm site count (2), resume id = arm order + 1 (then = 1,
     // else = 2); unified resume numbering (arm resume ids 1..2 first, tail station ids
     // 3.. after; plain-arm / straight degenerate identically). Loop single station
     // (N = 1 fixed; resume 1 lands inside the suspend arm, see assembly). cond-bit
@@ -6929,7 +6929,7 @@ fn plantFrontAssemble(
             // (sites[0].marker is surveyed, same source as the qsi chain)
             const tail_count: usize = survey.sites.items.len - survey.npre;
             for (survey.sites.items[0..survey.npre], 0..) |pst, pj| {
-                const pre_rid: u32 = @as(u32, @intCast(survey.arm_sites.items.len)) +
+                const pre_resume_id: u32 = @as(u32, @intCast(survey.arm_sites.items.len)) +
                     @as(u32, @intCast(tail_count)) + @as(u32, @intCast(pj)) + 1;
                 const spre_id: u32 = ctx.z_ns + 5 + @as(u32, @intCast(pj));
                 try z_main.append(gpa, try lw.appendZLabel(spre_id));
@@ -6959,7 +6959,7 @@ fn plantFrontAssemble(
                 }
                 // R_pre head (label + child pointer re-derived: setup values don't dominate
                 // R).
-                try z_main.append(gpa, try lw.appendZLabel(pre_rid));
+                try z_main.append(gpa, try lw.appendZLabel(pre_resume_id));
                 const pctp_r = try lw.appendFieldPtr(
                     Air.internedToRef((try pt.singleMutPtrType(survey.max_child_ty)).toIntern()),
                     ctx.casted_idx.toRef(),
@@ -6993,7 +6993,7 @@ fn plantFrontAssemble(
                     ctx.casted_idx.toRef(),
                     z_frame_field_pc,
                 );
-                const prad = try lw.appendZLabelAddr(pre_rid, ctx.refs.usize_ref);
+                const prad = try lw.appendZLabelAddr(pre_resume_id, ctx.refs.usize_ref);
                 const pbas = try lw.appendZLabelAddr(0, ctx.refs.usize_ref);
                 const poff = try lw.appendSub(prad.toRef(), pbas.toRef());
                 const poff32 = try lw.appendTrunc(ctx.refs.u32_ref, poff.toRef());
@@ -7187,7 +7187,7 @@ fn plantFlatSegments(
             try z_main.appendSlice(gpa, &.{ert_jump});
         }
         for (survey.sites.items, 0..) |fst, fk| {
-            const frid: u32 = @intCast(fk + 1);
+            const site_resume_id: u32 = @intCast(fk + 1);
             const fsk: u32 = z_sbase + @as(u32, @intCast(fk));
             // S segment: labeled + setup (child pc=0 + args stored; first entry executes in
             // order, re-entry never arrives). S-segment frame freshly derived (prologue
@@ -7395,7 +7395,7 @@ fn plantFlatSegments(
                 );
                 const fcld = try lw.appendLoad(fbool_ref, fcp.toRef());
                 // cancel staticized (canceling -> DONE, else -> R).
-                const fcjump = try lw.appendZCondBr(fcld.toRef(), ctx.z_done_id, frid);
+                const fcjump = try lw.appendZCondBr(fcld.toRef(), ctx.z_done_id, site_resume_id);
                 try z_main.appendSlice(gpa, &.{ ftc, fcp, fcld, fcjump });
             }
             // R segment buffer (setup-spill fetch + R label + re-derive + arg-back +
@@ -7411,7 +7411,7 @@ fn plantFlatSegments(
             // head; header derivations complete for first entry and re-entry alike (unlike
             // the body layout, where setup-spill derivations sat before the label); placing
             // the head here terminates the S_k BB partition).
-            try fhead.appendSlice(gpa, &.{ try lw.appendZLabel(frid), ffcasted, ffbase });
+            try fhead.appendSlice(gpa, &.{ try lw.appendZLabel(site_resume_id), ffcasted, ffbase });
             {
                 const sargs = &survey.sites.items[fk].args;
                 for (sargs.items) |*far| {
@@ -7485,7 +7485,7 @@ fn plantFlatSegments(
             // LLVM with no BB (Invalid instruction with no BB), never post-place. No
             // registration means no use points (discard shapes): skip everything (no fetch,
             // no store; zero action is correct).
-            const fz_raddr = try lw.appendZLabelAddr(frid, ctx.refs.usize_ref);
+            const fz_raddr = try lw.appendZLabelAddr(site_resume_id, ctx.refs.usize_ref);
             const fz_off = try lw.appendSub(fz_raddr.toRef(), ffbase.toRef());
             const fz_off32 = try lw.appendTrunc(ctx.refs.u32_ref, fz_off.toRef());
             const fz_pcf = try lw.appendFieldPtr(ctx.refs.u32_ptr_ref, ffcasted.toRef(), z_frame_field_pc);
