@@ -3839,7 +3839,7 @@ fn lowerCompSwitch(
         var buf: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         errdefer buf.deinit(gpa);
         const resume_id: u32 = @intCast(ai + 1);
-        const cont_label_id: u32 = z_ns + 3 + @as(u32, @intCast(ai));
+        const z_cont_id: u32 = z_ns + 3 + @as(u32, @intCast(ai));
         // Pre-arm code (dbg etc.).
         for (arm.arm_owned.items[0..arm.pos]) |ai2| {
             if (ai2 == arm.marker or ai2 == arm.inner) continue;
@@ -3914,12 +3914,12 @@ fn lowerCompSwitch(
         const pcst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
             .lhs = pcf.toRef(), .rhs = pcoff32.toRef(),
         } } });
-        const jmp = try lw.appendZCondBr(cmp.toRef(), z_exit_id, cont_label_id);
+        const jmp = try lw.appendZCondBr(cmp.toRef(), z_exit_id, z_cont_id);
         try buf.appendSlice(gpa, &.{ pcf, raddr, pcoff, pcoff32, pcst, jmp });
         // CONT label + arm-tail code (br out of container; as-is). The arm-tail br's
         // operand rewritten: was = marker void value (marker filtered, never emitted ->
         // dangling, zassert proves it) -> .void_value equivalent.
-        try buf.append(gpa, try lw.appendZLabel(cont_label_id));
+        try buf.append(gpa, try lw.appendZLabel(z_cont_id));
         for (arm.arm_owned.items[arm.pos + 1 ..]) |ai2| {
             if (ai2 == arm.marker or ai2 == arm.inner) continue;
             const at3 = tagOf(sema, ai2);

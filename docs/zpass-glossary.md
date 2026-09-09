@@ -11,7 +11,7 @@
 |---|---|---|
 | leaf | 直线/简单双臂形状的 lowering 域（无嵌套子帧调用） | `lowerLeaf` |
 | comp | compositor 域：含嵌套子帧调用的形状（multi-station） | `lowerCompositor` |
-| plant | comp 的装配机（survey→门→分区→帧→派发→装配） | `lowerCompPlant` |
+| **plant** | comp 的装配机（survey→门→分区→帧→派发→装配；in-situ lowering，不 outlining；代号保留，新代码优先 assemble/emit/lower） | `lowerCompPlant` |
 | drive | resume/cancel 合成（actor 驱动帧） | `driveActorInner` / `expandDrive` |
 | spawn | z_spawn 展开（alloc size 回写 + entry store） | `expandSpawnOne` |
 
@@ -70,6 +70,7 @@
 | SINK | 双臂完成汇入点（sink shape 单站；pc 永不取） | `z_sink_id` |
 | R_sel / RSEL | 条件路由选择标签（condbr 直接路由；无臂时零开销） | `z_rsel_id` |
 | R_cond / R_arm | 条件站 / 臂站 resume 标签（loop/switch 装配） | loop/switch 装配注释 |
+| CONT | 继续标签（cond 展开的 continuation 游标；switch 臂尾跳回点 / 段流展开指针） | `z_cont_id` |
 
 ## 机制 / 纪律
 
