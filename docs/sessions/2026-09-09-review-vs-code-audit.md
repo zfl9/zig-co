@@ -60,7 +60,7 @@
 |---|---|---|---|
 | 8 | tagOf/dataOf 迁移不全 | §13.10（285 处→处方） | `air_instructions.items` 直碰 **72 处**（helper 波带走 2 处；残余为 OOB 风险点＋惯用法噪音） |
 | 9 | ✅ marker 生命周期五阶段文档 | §13.6 P2 | docs/zpass-marker-lifecycle.md（挂载→识别→改写→装配→残留＋跃迁守卫） |
-| 10 | survey 期 const 化（类型级强制纯读） | §13.6 P2 | 7 识别器已验证零 sema 写（实证只读）；阻塞点＝RefWalker 持 *Sema（含 replace 写路径）＋airViewOf 等读 helper 级联，需先做读写拆分（半日级另立项） |
+| 10 | survey 期 const 化（类型级强制纯读） | §13.6 P2 | 7 识别器已验证零 sema 写（实证只读）；阻塞点＝RefWalker 持 *Sema（含 replace 写路径）＋airViewOf 等读 helper 级联，需先做读写拆分（半日级：Walker 230 行 comptime 泛化＋~10 helper 翻签名＋triage＋双矩阵；排期建议＝P4-3 前置，新门代码生而带 guard） |
 | 11 | ✅ FieldId（裸索引清零） | §13.6 P2 | 7 裸 0→z_frame_field_pc（见已关闭 #19） |
 | 12 | ✅ 文件级导航横幅 | §13.11 | 17 横幅＋19 行 TOC，纯增（见已关闭 #20） |
 
