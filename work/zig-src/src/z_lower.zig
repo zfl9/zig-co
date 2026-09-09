@@ -114,6 +114,59 @@ fn actorFieldRef(pt: Zcu.PerThread, actor_ty: Type, field: u32) !Air.Inst.Ref {
     return Air.internedToRef((try pt.enumValueFieldIndex(actor_ty, field)).toIntern());
 }
 
+/// Base interned types/refs every comp-lowering domain derives identically (leaf,
+/// loop-fast and plant used to hand-roll the same ~15 derivation lines each; drive/spawn
+/// keep their own blocks - the member set differs). Pure intern-pool values: one derive
+/// call per domain at entry, then unwrap only the members used here. The mutex for the
+/// actor ret type lives in actorRetTyOf (call it first - it doubles as the gate).
+const BaseRefs = struct {
+    u32_ty: Type,
+    usize_ty: Type,
+    u32_ref: Air.Inst.Ref,
+    usize_ref: Air.Inst.Ref,
+    zero_u32: Air.Inst.Ref,
+    u32_ptr_ref: Air.Inst.Ref,
+    yielded_ref: Air.Inst.Ref,
+    done_ref: Air.Inst.Ref,
+    anyopaque_ptr_ty: Type,
+    anyopaque_ptr_ref: Air.Inst.Ref,
+    opt_anyopaque_ty: Type,
+    opt_anyopaque_ref: Air.Inst.Ref,
+    null_opt: Air.Inst.Ref,
+
+    fn derive(pt: Zcu.PerThread, actor_ty: Type) Zcu.SemaError!BaseRefs {
+        const u32_ty = Type.fromInterned(.u32_type);
+        const usize_ty = Type.fromInterned(.usize_type);
+        const anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type });
+        const opt_anyopaque_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
+        return .{
+            .u32_ty = u32_ty,
+            .usize_ty = usize_ty,
+            .u32_ref = Air.internedToRef(u32_ty.toIntern()),
+            .usize_ref = Air.internedToRef(usize_ty.toIntern()),
+            .zero_u32 = Air.internedToRef((try pt.intValue(u32_ty, 0)).toIntern()),
+            .u32_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(u32_ty)).toIntern()),
+            .yielded_ref = try actorFieldRef(pt, actor_ty, z_actor_yielded),
+            .done_ref = try actorFieldRef(pt, actor_ty, z_actor_done),
+            .anyopaque_ptr_ref = Air.internedToRef(anyopaque_ptr_ty.toIntern()),
+            .opt_anyopaque_ref = Air.internedToRef(opt_anyopaque_ty.toIntern()),
+            .null_opt = Air.internedToRef((try pt.nullValue(opt_anyopaque_ty)).toIntern()),
+            .anyopaque_ptr_ty = anyopaque_ptr_ty,
+            .opt_anyopaque_ty = opt_anyopaque_ty,
+        };
+    }
+};
+
+/// Actor ret type of the function being lowered (set by Sema per z function;
+/// mutex-guarded read). Null = not an actor function - every comp domain gates on this
+/// before deriving base refs.
+fn actorRetTyOf(zcu: *Zcu) ?Type {
+    zcu.comp.mutex.lock();
+    defer zcu.comp.mutex.unlock();
+    if (zcu.z_actor_ret_ty == .none) return null;
+    return .fromInterned(zcu.z_actor_ret_ty);
+}
+
 /// Top-level inst routing: no stations yet -> pre_code, else the current last segment.
 fn routeTopInst(
     sites_len: usize,
@@ -1375,19 +1428,15 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     }
 
     // Type preparation.
-    const u32_ty = Type.fromInterned(.u32_type);
-    const usize_ty = Type.fromInterned(.usize_type);
-    const u32_ref = Air.internedToRef(u32_ty.toIntern());
-    const usize_ref = Air.internedToRef(usize_ty.toIntern());
-    const anyopaque_ptr_ref = Air.internedToRef((try pt.ptrType(.{ .child = .anyopaque_type })).toIntern());
-    const actor_ty: Type = blk: {
-        zcu.comp.mutex.lock();
-        defer zcu.comp.mutex.unlock();
-        if (zcu.z_actor_ret_ty == .none) return false;
-        break :blk .fromInterned(zcu.z_actor_ret_ty);
-    };
-    const yielded_ref = try actorFieldRef(pt, actor_ty, z_actor_yielded);
-    const done_ref = try actorFieldRef(pt, actor_ty, z_actor_done);
+    const actor_ty = actorRetTyOf(zcu) orelse return false;
+    const base_refs = try BaseRefs.derive(pt, actor_ty);
+    const u32_ref = base_refs.u32_ref;
+    const usize_ref = base_refs.usize_ref;
+    const u32_ptr_ref = base_refs.u32_ptr_ref;
+    const yielded_ref = base_refs.yielded_ref;
+    const done_ref = base_refs.done_ref;
+    const anyopaque_ptr_ref = base_refs.anyopaque_ptr_ref;
+
 
     // (Frame type construction moved past spill planning, see before the prologue:
     // spill slots must be fixed first.)
@@ -1818,7 +1867,6 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     }));
     const frame_ptr_ty = try pt.singleMutPtrType(frame_ty);
     const frame_ptr_ref = Air.internedToRef(frame_ptr_ty.toIntern());
-    const u32_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(u32_ty)).toIntern());
 
     var lw = LowerWriter{ .sema = sema };
 
@@ -3144,7 +3192,8 @@ fn zCatchOf(sema: *Sema, blk: Air.Inst.Index) bool {
 /// Terminal-shape shared state for comp assembly (switch/loop): lowerCompPlant builds
 /// it once before the terminal branch; shape functions unwrap what they need. Kills the
 /// 35/23-arg positional signatures (long same-type Ref runs were silent swap bugs in
-/// waiting) in favor of two-arg calls; stage splits later read/write this object.
+/// waiting) in favor of two-arg calls. Base interned refs travel as ctx.refs (derived
+/// once via BaseRefs.derive); stage splits later read/write this object.
 const PlantCtx = struct {
     pt: Zcu.PerThread,
     sema: *Sema,
@@ -3164,15 +3213,7 @@ const PlantCtx = struct {
     pc_ptr_idx: Air.Inst.Index,
     base_idx: Air.Inst.Index,
     frame_ptr_ref: Air.Inst.Ref,
-    u32_ptr_ref: Air.Inst.Ref,
-    u32_ref: Air.Inst.Ref,
-    usize_ref: Air.Inst.Ref,
-    zero_u32: Air.Inst.Ref,
-    yielded_ref: Air.Inst.Ref,
-    done_ref: Air.Inst.Ref,
-    anyopaque_ptr_ref: Air.Inst.Ref,
-    opt_anyopaque_ref: Air.Inst.Ref,
-    null_opt: Air.Inst.Ref,
+    refs: BaseRefs,
     result_ptr: ?Air.Inst.Ref,
     child_slot: u32,
     max_child_ty: Type,
@@ -3328,15 +3369,15 @@ fn lowerCompLoop(
     const pc_ptr_idx = ctx.pc_ptr_idx;
     const base_idx = ctx.base_idx;
     const frame_ptr_ref = ctx.frame_ptr_ref;
-    const u32_ptr_ref = ctx.u32_ptr_ref;
-    const u32_ref = ctx.u32_ref;
-    const usize_ref = ctx.usize_ref;
-    const zero_u32 = ctx.zero_u32;
-    const yielded_ref = ctx.yielded_ref;
-    const done_ref = ctx.done_ref;
-    const anyopaque_ptr_ref = ctx.anyopaque_ptr_ref;
-    const opt_anyopaque_ref = ctx.opt_anyopaque_ref;
-    const null_opt = ctx.null_opt;
+    const u32_ptr_ref = ctx.refs.u32_ptr_ref;
+    const u32_ref = ctx.refs.u32_ref;
+    const usize_ref = ctx.refs.usize_ref;
+    const zero_u32 = ctx.refs.zero_u32;
+    const yielded_ref = ctx.refs.yielded_ref;
+    const done_ref = ctx.refs.done_ref;
+    const anyopaque_ptr_ref = ctx.refs.anyopaque_ptr_ref;
+    const opt_anyopaque_ref = ctx.refs.opt_anyopaque_ref;
+    const null_opt = ctx.refs.null_opt;
     const result_ptr = ctx.result_ptr;
     const child_slot = ctx.child_slot;
     const max_child_ty = ctx.max_child_ty;
@@ -3765,13 +3806,13 @@ fn lowerCompSwitch(
     const zret = ctx.zret;
     const casted_idx = ctx.casted_idx;
     const base_idx = ctx.base_idx;
-    const u32_ptr_ref = ctx.u32_ptr_ref;
-    const u32_ref = ctx.u32_ref;
-    const usize_ref = ctx.usize_ref;
-    const zero_u32 = ctx.zero_u32;
-    const yielded_ref = ctx.yielded_ref;
-    const done_ref = ctx.done_ref;
-    const null_opt = ctx.null_opt;
+    const u32_ptr_ref = ctx.refs.u32_ptr_ref;
+    const u32_ref = ctx.refs.u32_ref;
+    const usize_ref = ctx.refs.usize_ref;
+    const zero_u32 = ctx.refs.zero_u32;
+    const yielded_ref = ctx.refs.yielded_ref;
+    const done_ref = ctx.refs.done_ref;
+    const null_opt = ctx.refs.null_opt;
     const result_ptr = ctx.result_ptr;
     const t_arg = ctx.t_arg;
     const child_slot = ctx.child_slot;
@@ -4058,24 +4099,20 @@ fn lowerCompLoopBodyFast(
             if (zcu.z_fn_task_types.get(@enumFromInt(@intFromEnum(go_nav))) == null) return false;
         } else if (!has_task) return false;
     }
-    const u32_ty = Type.fromInterned(.u32_type);
-    const usize_ty = Type.fromInterned(.usize_type);
-    const u32_ref = Air.internedToRef(u32_ty.toIntern());
-    const usize_ref = Air.internedToRef(usize_ty.toIntern());
-    const zero_u32 = Air.internedToRef((try pt.intValue(u32_ty, 0)).toIntern());
-    const actor_ty: Type = blk: {
-        zcu.comp.mutex.lock();
-        defer zcu.comp.mutex.unlock();
-        if (zcu.z_actor_ret_ty == .none) return false;
-        break :blk .fromInterned(zcu.z_actor_ret_ty);
-    };
-    const yielded_ref = try actorFieldRef(pt, actor_ty, z_actor_yielded);
-    const done_ref = try actorFieldRef(pt, actor_ty, z_actor_done);
-    const anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type });
+    const actor_ty = actorRetTyOf(zcu) orelse return false;
+    const base_refs = try BaseRefs.derive(pt, actor_ty);
+    const u32_ref = base_refs.u32_ref;
+    const usize_ref = base_refs.usize_ref;
+    const zero_u32 = base_refs.zero_u32;
+    const u32_ptr_ref = base_refs.u32_ptr_ref;
+    const yielded_ref = base_refs.yielded_ref;
+    const done_ref = base_refs.done_ref;
+    const anyopaque_ptr_ty = base_refs.anyopaque_ptr_ty;
+    const opt_anyopaque_ty = base_refs.opt_anyopaque_ty;
+    const null_opt = base_refs.null_opt;
     // carriers always registered as three slots in frame_ty (bitcasts synthesized on
     // site, no need to pre-store refs).
-    const opt_anyopaque_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
-    const null_opt = Air.internedToRef((try pt.nullValue(opt_anyopaque_ty)).toIntern());
+
     // Frame type {pc:u32, params.., var slot, child, carriersx3} (fixed for the body
     // shape; spill always empty).
     const frame_ty: Type = blk: {
@@ -4111,7 +4148,6 @@ fn lowerCompLoopBodyFast(
         ));
     };
     const frame_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(frame_ty)).toIntern());
-    const u32_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(u32_ty)).toIntern());
     const var_base: u32 = 1 + n_users;
     const child_slot: u32 = var_base + @as(u32, @intCast(ls.alloc_tys.items.len));
     // Numbering (loop takes 1; resume 1 = 1, EXIT/DONE = 2/3).
@@ -6210,24 +6246,20 @@ fn lowerCompPlant(
     };
     // ===== Rewrite point (no rollback after the gate; walker !ok -> unreachable fail-fast)
     // =====
-    const u32_ty = Type.fromInterned(.u32_type);
-    const usize_ty = Type.fromInterned(.usize_type);
-    const u32_ref = Air.internedToRef(u32_ty.toIntern());
-    const usize_ref = Air.internedToRef(usize_ty.toIntern());
-    const zero_u32 = Air.internedToRef((try pt.intValue(u32_ty, 0)).toIntern());
-    const actor_ty: Type = blk: {
-        zcu.comp.mutex.lock();
-        defer zcu.comp.mutex.unlock();
-        if (zcu.z_actor_ret_ty == .none) return false; // Before appends, rollbackable
-        break :blk .fromInterned(zcu.z_actor_ret_ty);
-    };
-    const yielded_ref = try actorFieldRef(pt, actor_ty, z_actor_yielded);
-    const done_ref = try actorFieldRef(pt, actor_ty, z_actor_done);
-    const anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type });
-    const anyopaque_ptr_ref = Air.internedToRef(anyopaque_ptr_ty.toIntern());
-    const opt_anyopaque_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
-    const null_opt = Air.internedToRef((try pt.nullValue(opt_anyopaque_ty)).toIntern());
-    const opt_anyopaque_ref = Air.internedToRef(opt_anyopaque_ty.toIntern());
+    const actor_ty = actorRetTyOf(zcu) orelse return false; // Before appends, rollbackable
+    const base_refs = try BaseRefs.derive(pt, actor_ty);
+    const u32_ref = base_refs.u32_ref;
+    const usize_ref = base_refs.usize_ref;
+    const zero_u32 = base_refs.zero_u32;
+    const u32_ptr_ref = base_refs.u32_ptr_ref;
+    const yielded_ref = base_refs.yielded_ref;
+    const done_ref = base_refs.done_ref;
+    const anyopaque_ptr_ty = base_refs.anyopaque_ptr_ty;
+    const anyopaque_ptr_ref = base_refs.anyopaque_ptr_ref;
+    const opt_anyopaque_ty = base_refs.opt_anyopaque_ty;
+    const opt_anyopaque_ref = base_refs.opt_anyopaque_ref;
+    const null_opt = base_refs.null_opt;
+
     // Frame type {pc:u32, params.., child} (single-station union-of-one is the slot itself;
     // plus max + bitcast) + registration. Loop var frame slots (fixed frame zone, before
     // child slots; moved forward isomorphically with leaf `plant var framing` - the comp
@@ -6296,7 +6328,6 @@ fn lowerCompPlant(
         ));
     };
     const frame_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(frame_ty)).toIntern());
-    const u32_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(u32_ty)).toIntern());
     // var frame slot base (fixed zone after params; child/carriers/spill shift back in
     // turn, all derived, no magic values).
     const var_base: u32 = 1 + n_users;
@@ -7222,15 +7253,7 @@ fn lowerCompPlant(
         .pc_ptr_idx = pc_ptr_idx,
         .base_idx = base_idx,
         .frame_ptr_ref = frame_ptr_ref,
-        .u32_ptr_ref = u32_ptr_ref,
-        .u32_ref = u32_ref,
-        .usize_ref = usize_ref,
-        .zero_u32 = zero_u32,
-        .yielded_ref = yielded_ref,
-        .done_ref = done_ref,
-        .anyopaque_ptr_ref = anyopaque_ptr_ref,
-        .opt_anyopaque_ref = opt_anyopaque_ref,
-        .null_opt = null_opt,
+        .refs = base_refs,
         .result_ptr = result_ptr_ref,
         .child_slot = child_slot,
         .max_child_ty = max_child_ty,
