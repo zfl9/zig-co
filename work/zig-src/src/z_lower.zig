@@ -3220,6 +3220,21 @@ const PlantCtx = struct {
     spill_base: u32,
     dispatch_ids: *std.ArrayListUnmanaged(u32),
     frame_ty: Type,
+    // Y-assembly session carrier (Y-split Step A): everything the segment functions
+    // need beyond (pt, ctx) travels here, so Steps B-D stay pure code motion (cut +
+    // head-unwrap, zero renames in bodies). Borrow-only contract: plant owns the
+    // pointed-to storage (z_main/lw/dispatch_ids/z_cont_id/prefix) with plant-side
+    // defer deinit; ctx never owns (dispatch_ids precedent). survey stays mutable:
+    // delegates take mutable site pointers and setup-spill rewrites station args
+    // through survey (const-ification is audit follow-up, not this step).
+    survey: *PlantSurvey,
+    frame_aref: Air.Inst.Ref,
+    z_ns: u32,
+    z_exit_id: u32,
+    z_done_id: u32,
+    z_cont_id: *u32,
+    z_yret: Air.Inst.Index,
+    prefix: *std.ArrayListUnmanaged(std.ArrayListUnmanaged(Air.Inst.Index)),
 };
 
 fn emitSegFlow(
@@ -7320,7 +7335,7 @@ fn lowerCompPlant(
     // stand separately (always dropped now). Switch container assembly (skeleton in place
     // + arm-body station-section splice; mutually exclusive with loop/legacy path, parallel
     // branch).
-    const plant_ctx = PlantCtx{
+    const ctx = PlantCtx{
         .pt = pt,
         .sema = sema,
         .lw = &lw,
@@ -7346,16 +7361,24 @@ fn lowerCompPlant(
         .spill_base = spill_base,
         .dispatch_ids = &dispatch_ids,
         .frame_ty = frame_ty,
+        .survey = &survey,
+        .frame_aref = frame_aref,
+        .z_ns = z_ns,
+        .z_exit_id = z_exit_id,
+        .z_done_id = z_done_id,
+        .z_cont_id = &z_cont_id,
+        .z_yret = z_yret,
+        .prefix = &prefix,
     };
-    if (survey.switch_site) |*swsp| {
-        return try lowerCompSwitch(&plant_ctx, swsp);
+    if (ctx.survey.switch_site) |*swsp| {
+        return try lowerCompSwitch(&ctx, swsp);
     }
-    if (survey.loop_site) |*ls| {
+    if (ctx.survey.loop_site) |*ls| {
         if (ls.body_line) {
-            for (survey.pre_code.items) |param_idx| {
-                const ptg = tagOf(sema, param_idx);
+            for (ctx.survey.pre_code.items) |param_idx| {
+                const ptg = tagOf(ctx.sema, param_idx);
                 if (ptg == .alloc) {
-                    try z_main.append(gpa, param_idx);
+                    try ctx.z_main.append(gpa, param_idx);
                     continue;
                 }
                 // dbg attachments always skipped (old operand references must not enter the
@@ -7366,7 +7389,7 @@ fn lowerCompPlant(
                 // resurrection)
             }
         }
-        return try lowerCompLoop(&plant_ctx, ls);
+        return try lowerCompLoop(&ctx, ls);
     }
     if (is_flat_line) {
         const z_sbase: u32 = z_ns + 3;

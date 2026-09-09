@@ -31,6 +31,8 @@ d6dca7f5）。本专项解决函数体本身，按「谷线 L6247 Rewrite point�
 
 ## Y 段下一步分析（Step 3 开工单）
 
+(开工单已由 `2026-09-09-plant-y-split-design.md` 接管，下述为执行前分析存档。)
+
 plant 剩 2099 行 / 62 个局部，子段边界（当前行号）：
 
 | 区间 | 内容 | 规模 |
@@ -48,6 +50,22 @@ plant 剩 2099 行 / 62 个局部，子段边界（当前行号）：
 拆函数前需先统计段间共享（62 局部中跨段者），预计装配游标（z_main/lw/dispatch_ids/
 z_cont_id 等）需进会话或 PlantCtx 才能拆。plant(Y) 内的 return false 是 plant 级原样
 保留（无出口语义陷阱）。lowerLeaf 1334 行尚未开始（裂解依赖 leaf 侧同类会话对象）。
+
+## Step A 落地（Y-split，103/17/0/0 双绿）
+
+- PlantCtx 25→33 字段：+survey（*PlantSurvey，可变——委托取可变站点指针且
+  setup-spill 经 survey 写 args；const 化是 audit #10 未来项）+frame_aref/z_ns/
+  z_exit_id/z_done_id（PREP 产物，P_d/P_f/P_g 用）+z_cont_id: *u32（游标指针，
+  plant 持有）+z_yret（P_d 产物，双尾用）+prefix（指针，plant 持有+defer，
+  dispatch_ids 先例）。借用-only 契约写入 struct 注释。
+- `plant_ctx` 局部改名 `ctx`（3 处）+字面量补 8 初始化+P_e 委托区改 ctx 字段
+  （survey/z_main/sema 经 ctx；两委托调用取 &ctx）。
+- 穿越集脚本实测：z_join/rsel/sink 与 carriers 为 P_d 内聚（last use < 委托区），
+  留段内；is_flat_line 为 survey 纯函数（段函数可重算，不进 ctx）。
+- 前移安全证明：P_d（6745-7312）零 survey 变异（全 append 落 z_main/局部 buf；
+  frame_ty_of.put 为共享编译态与 ctx 快照无关；z_cont_id 仅经 & 游标推进），故
+  25 字段字面量求值在 6745 与 7323 等价（本次字面量位置未动，B-D 剪切时再定）。
+- 验证：ast-check→build→单测 3 探针→Debug 全矩阵→ReleaseFast 全矩阵，103/17/0/0 双绿全同。
 
 ## 纪律备忘
 
