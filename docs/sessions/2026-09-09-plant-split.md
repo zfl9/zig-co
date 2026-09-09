@@ -244,6 +244,17 @@ z_cont_id 等）需进会话或 PlantCtx 才能拆。plant(Y) 内的 return fals
   （comp 侧零使用，与其 doc 断言一致）。
 - 用户指示：纯注释/docs 只跑 ast（免 build/run，已执行：WIDTH-OK＋AST-OK）。
 
+## 审计 #14 关闭（log 58→18，双绿）
+
+- 去留：留 18（生命周期 11：census＋rollback×2＋lowered×7＋drive 无→resume-fail×2；
+  机制 2：zTodo 双则；不变式 3：dangling×2＋residual marker；cfg 汇总 1）。超 ~10 预算
+  的解释：7 则 stage-lifecycle 为必备完成信号，resume-fail 为失败信号（皆 per-func
+  低频）；删 40 皆 per-item dump 与过程 chatter。
+- 级联 7 处（编译器仲裁）：空 yields 循环、arm 取证循环（含悬空注释）、tmp3/bx/
+  members/cpay/cdatas/bb 声明链、expandDrive 丢 func_index 形参（3→2 参，单调用点
+  同步）。删文皆纯读＋日志发射，零行为；try 扫描＋孤儿预判＋逐批内容锚定（行号漂移
+  教训）。2+/138-，双绿（`…214322`／`…214437`）。
+
 ## 纪律备忘
 
 - 单测先行：`./work/run-probe.sh <kw>` 过滤单跑（勿手拼 zig 命令行）。

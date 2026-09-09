@@ -290,7 +290,7 @@ pub fn lowerFnBody(
     // (success -> tag gone, failure -> skipped), monotonically decreasing so it converges
     // with no round cap.
     if (!is_z_fn and (rec.n_z_spawn > 0 or rec.n_z_resume > 0 or rec.n_z_cancel > 0)) {
-        try expandDrive(pt, func_index, sema);
+        try expandDrive(pt, sema);
         try expandSpawn(pt, func_index, sema);
     }
 
@@ -1722,14 +1722,6 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 switch (zT.zigTypeTag(zcu)) {
                     .int, .float, .comptime_int, .comptime_float, .bool, .@"enum", .error_set => {},
                     else => {
-                        log.debug(
-                            "leaf {} nested scalar-nyi: def=%{} tag={s} user=%{} tag={s}",
-                            .{
-                                func_index, @intFromEnum(def),
-                                @tagName(zsyn_tags[@intFromEnum(def)]), @intFromEnum(zuser),
-                                @tagName(zsyn_tags[@intFromEnum(zuser)]),
-                            },
-                        );
                         return zTodo(null, "plant-nested-scalar-nyi");
                     },
                 }
@@ -1820,10 +1812,6 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 }
             }
         }
-        log.debug(
-            "leaf {} nested spill: defs={} edges={} merge={}",
-            .{ func_index, zdefs.items.len, spill_edges.items.len, z_merge_userset.count() },
-        );
     }
     // Resume semantics (clarified, no gate): every re-entry (first call / resume) executes
     // from the function head; the prologue (casted/pc_ptr/base/param-loads/result) always
@@ -2147,10 +2135,6 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         } else {
             try zSwitchRewrite(sema, zowner, zbi.slot, zbi.aux, znew_arm.items);
         }
-        log.debug(
-            "leaf {} nested splice: body{} slot={s} pos={} resume_id={}",
-            .{ func_index, zny.body, @tagName(zbi.slot), zny.pos, resume_id },
-        );
     }
     // Converge nested rets (direct rets in all non-main then/else/block/try/case/else/loop
     // arms -> [store?, jump DONE]; ret = valued completion, same for first-item/resume -
@@ -2293,7 +2277,6 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             sema.air_extra.appendSliceAssumeCapacity(@ptrCast(zrnew.items));
             setPayload(sema, zrowner, zrnew_pay);
         }
-        log.debug("leaf {} nested ret: body{} slot={s}", .{ func_index, zrbi, @tagName(zrb.slot) });
     }
     // Assemble the main body (orig in original order; z_yield expanded in place into
     // suspend sequences; ret expanded in place into completion sequences; spill stores
@@ -2481,13 +2464,6 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 if (au == alloc_def) continue;
                 const ar = try walker2.visit(au, .{ .find = alloc_def });
                 if (!ar.ok) {
-                    log.debug(
-                        "leaf {} alloc-walk-nyi: alloc=%{} user=%{} tag={s}",
-                        .{
-                            func_index, @intFromEnum(alloc_def), @intFromEnum(au),
-                            @tagName(tagOf(sema, au)),
-                        },
-                    );
                     return false;
                 }
                 if (!ar.found) continue;
@@ -4550,7 +4526,6 @@ fn plantSurveyShape(
     // switch happens after the arm-path decision; straight-line decode failure means
     // false. Gate-head diagnostics (locating silent-false from r_ty three-level-lookup
     // miss; always runs, zero production impact).
-    log.debug("comp {} arm-gate: r_ty={}", .{ func_index, @intFromEnum(survey.r_ty.toIntern()) });
     // Container normalization (zero-mutation continued): Sema wraps ifs of condition-bit
     // calls into multi-statement blocks (block{..., z_call B, cond}; bnd-zcall-in-cond
     // proves blk5=[dbg,z_call,cond]); the main scan only recognizes top-level markers, so
@@ -4620,16 +4595,13 @@ fn plantSurveyShape(
     // impact).
     if (zLoopSiteOf(sema, main_body)) |pre_ls| {
         survey.loop_site = pre_ls;
-        log.debug("comp {} loop-site: hit body_line={}", .{ func_index, pre_ls.body_line });
     } else {
-        log.debug("comp {} loop-site: miss", .{func_index});
     }
     // Switch container pre-locating (same mode as loop: read-only; on hit the main scan
     // skips the container. Naturally mutually exclusive with loop: wrap body = switch_br
     // not loop (loop locating nulls) / = loop not switch_br (switch locating nulls).
     if (try zSwitchSiteOf(sema, main_body)) |pre_sws| {
         survey.switch_site = pre_sws;
-        log.debug("comp {} switch-site: hit arms={}", .{ func_index, pre_sws.n_arms });
     }
     // Straight-line var promotion collection: register every top-level alloc (isomorphic
     // with leaf/loop `plant var framing`: frame value slots + entry-derived slot pointers
@@ -4759,7 +4731,6 @@ fn plantSurveyShape(
                             survey.sites.items.len, &survey.segments,
                             &survey.pre_code, gpa, inst,
                             );
-                        log.debug("comp {} guard blk={}", .{ func_index, @intFromEnum(inst) });
                         continue;
                     }
                     if (survey.loop_site) |*ls| {
@@ -4800,10 +4771,6 @@ fn plantSurveyShape(
                                     try routeTopInst(
                                         survey.sites.items.len, &survey.segments, &survey.pre_code, gpa, inst,
                                     );
-                                    log.debug(
-                                        "comp {} early-ret expand blk={} (single-cond divert)",
-                                        .{ func_index, @intFromEnum(inst) },
-                                    );
                                     continue;
                                 }
                             }
@@ -4816,7 +4783,6 @@ fn plantSurveyShape(
                     // mutation).
                     if (survey.sites.items.len == 0) {
                         if (zEarlyExitOf(sema, inst, main_body, survey.n_users) != null) {
-                            log.debug("comp {} early-exit prescan hit", .{func_index});
                             continue;
                         }
                     }
@@ -4831,7 +4797,6 @@ fn plantSurveyShape(
                             survey.sites.items.len, &survey.segments,
                             &survey.pre_code, gpa, inst,
                             );
-                        log.debug("comp {} early-ret expand blk={}", .{ func_index, @intFromEnum(inst) });
                         continue;
                     }
                     // catch container recognition (bnd-try-yield: fallible call two-road
@@ -4846,7 +4811,6 @@ fn plantSurveyShape(
                             survey.sites.items.len, &survey.segments,
                             &survey.pre_code, gpa, inst,
                             );
-                        log.debug("comp {} catch container blk={}", .{ func_index, @intFromEnum(inst) });
                         continue;
                     }
                 }
@@ -4998,7 +4962,6 @@ fn plantSurveyShape(
             if (zCatchOf(sema, inst)) continue;
             if (seen_top_site or survey.early_exit != null) return .rejected;
             survey.early_exit = zEarlyExitOf(sema, inst, main_body, survey.n_users) orelse return .rejected;
-            log.debug("comp {} early-exit gate hit", .{func_index});
             continue;
         }
         const bbody = bodyOf(sema.air_extra.items, bex.end, bex.data.body_len);
@@ -5195,7 +5158,6 @@ fn plantSurveyShape(
             arm_i += 1;
         }
         if (survey.arm_sites.items.len != 2) return .rejected;
-        log.debug("comp {} arm-sites: n={}", .{ func_index, survey.arm_sites.items.len });
     }
     // Loop gate (top-level sites/arms both empty + loop_site hits take the loop branch;
     // other shapes already rejected upstream). Mutual exclusion: either of sites/arms
@@ -5481,10 +5443,6 @@ fn plantSurveyShape(
         if (zop.toIndexAllowNone() != null) return .rejected;
         survey.zret_val = zop;
     }
-    log.debug(
-        "comp {} arm-ret: ok sites={} arms={}",
-        .{ func_index, survey.sites.items.len, survey.arm_sites.items.len },
-        );
     // Loop fast path (loop_site hits take assembly directly; downstream straight/arm
     // gates all assume those shapes - loop shapes falling in would mutate (var-alloc
     // rewrite / dbg attach) then hit assembly-gate rejection -> residue leaks, so
@@ -5555,7 +5513,6 @@ fn plantSurveyShape(
                     if (ldty.toIntern() != survey.r_ty.toIntern()) return .rejected;
                 }
             }
-            log.debug("comp {} bodyfast: enter", .{func_index});
             return .{ .fast_done = try lowerCompLoopBodyFast(pt, sema, func_index, survey.r_ty, survey.n_users, pre_ls) };
         }
     };
@@ -5707,10 +5664,6 @@ fn plantSurveyShape(
     // args/ptypes already owned per station, see the gate section). Arm-shape
     // diagnostics (always runs after survey; locating silent-false inside gates, zero
     // production impact).
-    log.debug(
-        "comp {} arm-survey: sites={} segments={} cond={}",
-        .{ func_index, survey.sites.items.len, survey.segments.items.len, cond_owner != null },
-    );
     try survey.oc_body.appendSlice(gpa, main_body);
     // Station arg-source gate (prologue .arg / constants used directly; pre sources reach
     // all stations through the frame (entry -> S via indirectbr, LLVM true dominance cut off,
@@ -5812,7 +5765,6 @@ fn plantSurveyShape(
                 };
                 if (!dup) try survey.pre_code.append(gpa, chain[ci]);
             }
-            log.debug("comp {} argderiv oi=%{} n={}", .{ func_index, @intFromEnum(oi), nchain });
         }
     }
     for (survey.sites.items, 0..) |site, sk| {
@@ -6737,10 +6689,6 @@ fn plantFrontAssemble(
     // sit at N+1/N+2. Gate section already guarantees void children. Diagnostics (always
     // runs before the rewrite point; a missing premit means task/actor/result/param
     // sections silently false).
-    log.debug(
-        "comp {} arm-premit: sites={} arms={}",
-        .{ func_index, survey.sites.items.len, survey.arm_sites.items.len },
-        );
     if (survey.arm_sites.items.len > 0) {
         const z_yret = try lw.appendRet(ctx.refs.yielded_ref);
         const co = survey.arm_sites.items[0].owner;
@@ -7213,7 +7161,6 @@ fn plantFlatSegments(
         // reaches entry (dispatch pc>=1), first-entry-once natural. Stores unconditional
         // (untriggered roads covered by tail segments, accepted as-is).
         if (survey.early_exit) |ee| {
-            log.debug("comp {} early-exit emit", .{func_index});
             const ef = try lw.appendBitcast(ctx.frame_ptr_ref, ctx.frame_aref);
             const epp = try lw.appendFieldPtr(
                 Air.internedToRef((try pt.singleMutPtrType(ee.arg_ty)).toIntern()),
@@ -8506,12 +8453,10 @@ fn zAssertLowered(sema: *Sema) Zcu.SemaError!bool {
     var bi: usize = 0;
     while (bi < bodies.items.len) : (bi += 1) {
         if (bodies.items.len > 1024) {
-            log.debug("zassert: body tree too big", .{});
             return false;
         }
         for (bodies.items[bi]) |inst| {
             if (@intFromEnum(inst) >= tags.len) {
-                log.debug("zassert: body lists unknown inst %{}", .{@intFromEnum(inst)});
                 return false;
             }
             // Expand switch arms (comp switch container; zAssertKids fixed slots cannot
@@ -8636,13 +8581,11 @@ fn zAssertEmitOrder(
         if (t == .br) {
             const blk = datas[ii].br.block_inst;
             if (!full.contains(blk)) {
-                log.debug("zassert: br to unknown block %{}", .{@intFromEnum(blk)});
                 return false;
             }
         } else if (t == .repeat) {
             const lp = datas[ii].repeat.loop_inst;
             if (!full.contains(lp)) {
-                log.debug("zassert: repeat of unknown loop %{}", .{@intFromEnum(lp)});
                 return false;
             }
         }
@@ -8785,91 +8728,20 @@ const CfgSurvey = struct {
                 s.complete, @tagName(s.why),
             },
         );
-        for (s.bodies.items, 0..) |b, i| {
-            log.debug(
-                "cfg body{}: owner={} slot={s} loopdepth={} len={}",
-                .{
-                    i, if (b.owner) |o| @intFromEnum(o) else @as(u32, std.math.maxInt(u32)),
-                    @tagName(b.slot), b.loop_depth, b.len,
-                },
-            );
-        }
-        for (s.yields.items) |y| {
-            log.debug("cfg yield %{}: body{} pos={}", .{ @intFromEnum(y.inst), y.body, y.pos });
-        }
         // In-arm tag forensics (arm assembly input: whether tail has ret / inner call
         // pending; resident, zero behavior).
-        // Take bodies: body_of reverse-looks-up each top-level membership? No - survey
-        // records only owner/payload; arm bodies re-read extra (zero appends at survey
-        // time, borrowing stable; reads only then/else arms, fits verified).
-        for (s.yields.items) |y| {
-            const b = s.bodies.items[y.body];
-            const owner = b.owner orelse continue;
-            if (tags[@intFromEnum(owner)] != .cond_br) continue;
-            const datas = sema.air_instructions.items(.data);
-            const cpay = datas[@intFromEnum(owner)].pl_op.payload;
-            const tmp2 = airViewOf(sema);
-            const cx = tmp2.extraData(Air.CondBr, cpay);
-            const arm: []const Air.Inst.Index = if (b.slot == .then_body)
-                bodyOf(sema.air_extra.items, cx.end, cx.data.then_body_len)
-            else
-                bodyOf(sema.air_extra.items, cx.end + cx.data.then_body_len, cx.data.else_body_len);
-            log.debug(
-                "cfg arm yield=%{} slot={s} cut={} arm_len={}",
-                .{ @intFromEnum(y.inst), @tagName(b.slot), y.pos, arm.len },
-            );
-            for (arm, 0..) |arg_inst, k| {
-                if (tags[@intFromEnum(arg_inst)] == .br) {
-                    const bb = datas[@intFromEnum(arg_inst)].br.block_inst;
-                    log.debug(
-                        "cfg arm Tag[{}]=%{} br->block %{}",
-                        .{ k, @intFromEnum(arg_inst), @intFromEnum(bb) },
-                    );
-                } else {
-                    log.debug(
-                        "cfg arm Tag[{}]=%{} {s}",
-                        .{ k, @intFromEnum(arg_inst), @tagName(tags[@intFromEnum(arg_inst)]) },
-                    );
-                }
-            }
-        }
         // Container forensics (structure-gate input: cond direct-container membership +
         // top-level main layout; outputs only when suspends exist).
-        for (main_body, 0..) |minst, k| {
-            log.debug(
-                "cfg main Tag[{}]=%{} {s}",
-                .{ k, @intFromEnum(minst), @tagName(tags[@intFromEnum(minst)]) },
-            );
-        }
         for (s.yields.items) |y| {
             const b = s.bodies.items[y.body];
             const owner = b.owner orelse continue;
             if (tags[@intFromEnum(owner)] != .cond_br) continue;
             const cbody = s.body_of.get(owner) orelse continue;
             const cb = s.bodies.items[cbody];
-            log.debug(
-                "cfg container cond=%{} cbody{} slot={s} len={}",
-                .{ @intFromEnum(owner), cbody, @tagName(cb.slot), cb.len },
-            );
             if (cbody == 0) continue; // main already dumped
             const cowner = cb.owner orelse continue;
-            const cdatas = sema.air_instructions.items(.data);
             if (tags[@intFromEnum(cowner)] != .block) {
-                log.debug(
-                    "cfg container owner-kind {s} (non-block, pending)",
-                    .{ @tagName(tags[@intFromEnum(cowner)]) },
-                );
                 continue;
-            }
-            const cpay = cdatas[@intFromEnum(cowner)].ty_pl.payload;
-            const tmp3 = airViewOf(sema);
-            const bx = tmp3.extraData(Air.Block, cpay);
-            const members = bodyOf(sema.air_extra.items, bx.end, bx.data.body_len);
-            for (members, 0..) |minst, k| {
-                log.debug(
-                    "cfg container Tag[{}]=%{} {s}",
-                    .{ k, @intFromEnum(minst), @tagName(tags[@intFromEnum(minst)]) },
-                );
             }
         }
     }
@@ -8986,8 +8858,7 @@ const CfgSurvey = struct {
 /// changes; cross-function plans wait for true demand).
 /// Per-marker independent; any ill-fitting step skips that marker (residue -> codegen
 /// TODO, baseline behavior).
-fn expandDrive(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.SemaError!void {
-    log.debug("expandDrive func={}", .{@intFromEnum(func_index)});
+fn expandDrive(pt: Zcu.PerThread, sema: *Sema) Zcu.SemaError!void {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
     var skipped: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
@@ -9004,10 +8875,6 @@ fn expandDrive(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu
             else try expandResumeOne(pt, sema, marker);
         if (!ok) {
             try skipped.put(gpa, marker, {});
-        } else if (is_cancel) {
-            log.debug("cancel expanded", .{});
-        } else {
-            log.debug("resume expanded", .{});
         }
     }
 }
@@ -9191,7 +9058,6 @@ fn driveActorInner(
     // override); decide by function-level optimizeMode (@setRuntimeSafety fine-grained
     // override not yet supported, see Sema.wantSafety). t is *Task: state_p taken straight
     // through field 2 (the drive side knows the Task type, no side table needed).
-    log.debug("drive guard synth (t=*Task, field 2)", .{});
     // Official-semantics gate: synthesize panic calls only in safety mode (isomorphic
     // with Sema.analyzeUnreachable conditions).
     const want_safety = switch (zcu.optimizeMode()) {
@@ -9640,8 +9506,6 @@ fn expandSpawn(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu
         const marker = target orelse return;
         if (!try expandSpawnOne(pt, sema, marker)) {
             try skipped.put(gpa, marker, {});
-        } else {
-            log.debug("spawn expanded", .{});
         }
     }
 }
