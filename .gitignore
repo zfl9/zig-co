@@ -18,3 +18,6 @@
 # 后台任务日志与 pid（build-fast/run-all 调用侧重定向统一落点，见 workflow 文档）
 /work/log/*
 !/work/log/.gitkeep
+
+# zig2 增量构建在 zig-src 根产生的临时源码快照（勿入库）
+/work/zig-src/tmp*.tmp

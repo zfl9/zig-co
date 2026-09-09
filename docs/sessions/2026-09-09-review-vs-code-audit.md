@@ -20,12 +20,16 @@
 | 11 | 缩写实名（segs/erets/zres/tmp/ui/pi） | §13.7 ④ | 0（已核） |
 | 12 | 隐喻/中文清零制度化 | §13.7/13.8 | AGENTS.md English-Only 门禁 |
 | 13 | linker 瘦身（LLD+MachO 终态） | §12/13.8 | 对方侧 B/C 已落地验收（fc14b5ab），零文件删除 |
+| 14 | **ReleaseFast 双绿轮**（合批门禁解锁） | §13.8 🔴→§13.17 | 2026-09-09 `ZIG_CO_ZFLAGS="-O ReleaseFast"` 全矩阵 = **103/17/0/0**（与 Debug 全同）；log `work/log/run-probe-0909-175050.log`；门禁规则：行为改动合批前 Debug+ReleaseFast 双跑 |
+
+> 注：本文件为作者侧唯一事实源；其余 open 项见下。docs/conventions.md 与
+> 2026-09-07-zlower-code-review.md 的工作树脏改动属另一侧在用，保持不动。
 
 ## 二、仍 open——P0（合批门禁级）
 
 | # | 项 | 出处 | 实测现状 | 备注 |
 |---|---|---|---|---|
-| 1 | **ReleaseFast 双绿轮仍为零** | §13.8 🔴 → §13.16/13.17 连升“P0 之 P0” | work/log 无 ReleaseFast 矩阵日志；且 review 定案：**行为改动合批前必须 Debug+Release 双绿** | 用户此前说“先不着急”；此条目在清单中保持 open，等用户下令 |
+| 1 | ~~ReleaseFast 双绿轮~~ | §13.8 🔴 → §13.16/13.17 | ✅ 已关闭（见已关闭表 #14） | |
 | 2 | **发射侧 helper 全量**（emitStore/Load/BinOp/FieldPtr/Const…~15 个，−600~800 行） | §13.3-1（ROI 最高） | `^fn emit*` 命中 = 0 | 每处发射＝addExtra 手工装载荷＋append 手工线程索引两步手工活；helper 把字段错位/孤儿引用推进构造期（P4-1/P4-2 crash 主因同类） |
 | 3 | 巨兽裂解后半（6-8 个 200-500 行函数验收） | §13.3-2/3、§13.14 | plant 合成 3823 = plantSurveyShape 1724 + lowerCompPlant 2099（Step 1+2 已完，开工单在 `2026-09-09-plant-split.md`）；lowerCompLoopBodyFast 586/Loop 446 已健康 | 下一步：Y 装配区再裂（flat/arm/join/sink→S/R 段展开→else_k+双尾） |
 | 4 | lowerLeaf 1329 行 | §13.10 双巨兽 | 未动 | 需 leaf 侧会话对象（PlantSurvey 同款模式） |
@@ -79,8 +83,8 @@
 
 ## 七、建议下一步（按合批收益排序）
 
-1. 跑一次 ReleaseFast 全矩阵（把 #P0-1 关掉，门禁解锁——只读验证，零代码风险）。
-2. Y 装配区再裂（#P0-3 开工单已就绪）＋顺带 emitSegFlow/plantEmitResumeHead 收 ctx（#P1-7）。
+1. ✅ ReleaseFast 双绿轮（2026-09-09，已关闭 #14）。
+2. Y 装配区再裂（#P0-3 开工单已就绪）＋顺带 emitSegFlow/plantEmitResumeHead 收 ctx（#P1-7）——进行中。
 3. 发射侧 helper 第一波（#P0-2：最高 ROI，zero-behavior，矩阵即证）。
 4. lowerLeaf 会话化（#P0-4）。
 5. P2/P3 零散项多为纯文档/纯机械，可插空；unreachable 注释补全（#17）随手做。
