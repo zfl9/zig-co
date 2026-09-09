@@ -1,26 +1,32 @@
-//! z 协程运行时任务头类型（z-pass 新架构）。
+//! z coroutine runtime task header type (z-pass new architecture).
 //!
-//! `@Task()` 由 Sema 按 root 的 `ztask_meta` 实例化本文件 `Task` 泛型合成，
-//! 语义见 `docs/sessions/2026-09-04-z-semantics-spec.md` §2。
-//! 唯一形态：只有 `*@Task()`（擦除），无值类型、无变体。
-//! root frame 内存尾随 `@Task()` 之后（`@spawn` 分配总量 = `@sizeOf(@Task()) + frame_size`）。
+//! `@Task()` is synthesized by Sema instantiating this file's `Task` generic per the
+//! root `ztask_meta`. See `docs/sessions/2026-09-04-z-semantics-spec.md` section 2.
+//! Single shape only: only `*@Task()` (erased); no value types, no variants.
+//! root frame memory trails after `@Task()` (`@spawn` total allocation =
+//! `@sizeOf(@Task()) + frame_size`).
 
-/// 编译器合成 `@Task()` 的模板。参数全由 Sema 按 `ztask_meta`（缺省 void/struct{}）具现：
-/// * `Meta`：用户 TCB 类型（`ztask_meta` 本体；无声明时为空 struct）
-/// * `ResultType`：`ztask_meta.ResultType`（root 结果类型；spawn 目标返回检查）
-/// * `ResumeArg`：`ztask_meta.ResumeArg`（`@yield` 返回 / `@resume` 参数）
-/// z-pass L2a：spawn 分配 helper（Sema 发射调用，size 传占位 0，pass 回填总量）。
-/// 返回 error union（Sema 发原生 try 拥有错误路径，pass 只消费成功值。
-/// A方案：pass 不可手造跨类型错误返回（isNextRet/ret_ptr 陷阱，见 spawn0 案），
-/// 错误 lowering 恒属 Sema）。
+/// Template from which the compiler synthesizes `@Task()`. All params instantiated by
+/// Sema from `ztask_meta` (default void/struct{}):
+/// * `Meta`: user TCB type (the `ztask_meta` body; empty struct when undeclared)
+/// * `ResultType`: `ztask_meta.ResultType` (root result type; spawn target return check)
+/// * `ResumeArg`: `ztask_meta.ResumeArg` (`@yield` return / `@resume` argument)
+/// z-pass L2a: spawn allocation helper (Sema emits the call, size passed as placeholder
+/// 0, the pass backfills the total). Returns an error union (Sema emits the native try
+/// owning the error road; the pass consumes only success values. Plan A: the pass must
+/// never hand-make cross-type error returns (isNextRet/ret_ptr traps, see the spawn0
+/// case); error lowering always belongs to Sema).
 pub fn spawn_alloc(a: @import("mem.zig").Allocator, n: usize) error{OutOfMemory}![]u8 {
     return a.alloc(u8, n);
 }
-/// z_fn 的 FuncType 返回类型即此（Sema 导航引用，见 `Sema.getZActorRetTy`）。
+/// z_fn FuncTypes return exactly this (Sema navigational reference, see
+/// `Sema.getZActorRetTy`).
 pub const ActorRet = enum {
-    /// 挂起（存 pc 后级联上浮；调用方读到即存自己的 pc 并上浮）。
+    /// Suspended (after storing pc, bubbles up the chain; the caller stores its own pc on
+    /// read and bubbles up).
     yielded,
-    /// 完成（result 已写入 caller 槽或 `state.done`；调用方读 canceling 决定继续/上浮）。
+    /// Done (result already written to the caller slot or `state.done`; the caller reads
+    /// canceling to decide continue/bubble-up).
     done,
 };
 
@@ -31,18 +37,21 @@ pub fn Task(
 ) type {
     return struct {
         meta: Meta,
-        /// 隐藏位：取消请求标志（协作式；leaf 经 `@task().canceling` 或 resume_arg 感知）。
+        /// Hidden bit: cancel-request flag (cooperative; leaf senses via `@task().canceling`
+        /// or resume_arg).
         canceling: bool,
         state: union(enum) {
-            /// 执行中（瞬态，驱动侧不可见）。
+            /// Running (transient, invisible to the driver side).
             running,
-            /// 挂起（驱动侧可见，可 `@resume`）。
+            /// Suspended (visible to the driver side, `@resume`-able).
             yielded,
-            /// resume 注入 arg（瞬态；`@yield` 醒来消费后切回 `.running`）。
+            /// resume injects arg (transient; consumed by the waking `@yield`, then back to
+            /// `.running`).
             resuming: ResumeArg,
-            /// 终态，payload = root 结果（callee 经 result 指针直写）。
+            /// Terminal state, payload = root result (callee writes straight through the
+            /// result pointer).
             done: ResultType,
-            /// 终态（与 `.done` 互斥，协作式取消终局）。
+            /// Terminal state (mutually exclusive with `.done`; cooperative cancel finale).
             canceled,
         },
     };

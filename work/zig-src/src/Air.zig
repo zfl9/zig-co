@@ -913,58 +913,66 @@ pub const Inst = struct {
         /// Operand is unused and set to Ref.none
         work_group_id,
 
-        // ── z 协程原语标记（z-pass；Sema 发射，z_lower pass 展开重写，不得到达 codegen）──
-        /// `z_call callee(args)`：帧内联调用标记。Uses the `ty_pl` field with the
-        /// `Call` payload（args_len = 用户实参＋3 隐藏）＋ trailing 唯一 inner `.call`
-        /// ref（L2a；callee＋实参全在 inner 上，marker 不重复拥有）。结果类型 = 用户返回 R
-        /// （ty 字段显式存储；pass 按 ty 建 result 槽）。
+        // -- z coroutine primitive markers (z-pass; Sema emits, the z_lower pass expands
+        // and rewrites, must never reach codegen) --
+        /// `z_call callee(args)`: in-frame inline call marker. Uses the `ty_pl` field with
+        /// the `Call` payload (args_len = user args + 3 hidden) + trailing unique inner
+        /// `.call` ref (L2a; callee + args all live on inner, the marker owns no
+        /// duplicates). Result type = user return R (ty field stored explicitly; the pass
+        /// builds result slots from ty).
         @"z_call",
-        /// `@Task()`：任务类型标记。Uses the `ty_op` field (operand = void_value)。
-        /// 求值为 *@Task() 的类型值。
+        /// `@Task()`: task type marker. Uses the `ty_op` field (operand = void_value).
+        /// Evaluates to a *@Task() type value.
         z_task_ty,
-        /// `@yield()`：挂起标记。Uses the `ty_op` field (operand = void_value)。
-        /// 结果类型 = ResumeArg（@yield 表达式值）。
+        /// `@yield()`: suspend marker. Uses the `ty_op` field (operand = void_value).
+        /// Result type = ResumeArg (the @yield expression value).
         z_yield,
-        /// `@spawn(alloc, f, args)`：任务创建标记。Uses the `ty_pl` field with the
-        /// `ZSpawn` payload。结果类型 = `!*@Task()`。size 由 pass 回填。
+        /// `@spawn(alloc, f, args)`: task creation marker. Uses the `ty_pl` field with the
+        /// `ZSpawn` payload. Result type = `!*@Task()`. size backfilled by the pass.
         z_spawn,
-        /// `@resume(task, arg)`：恢复标记。Uses the `ty_pl` field, payload is `Bin`
-        /// (lhs = task, rhs = arg)。结果类型 = void。
+        /// `@resume(task, arg)`: resume marker. Uses the `ty_pl` field, payload is `Bin`
+        /// (lhs = task, rhs = arg). Result type = void.
         z_resume,
-        /// `@cancel(task, arg)`：取消标记（canceling=true + resume）。Uses the `ty_pl`
-        /// field, payload is `Bin` (lhs = task, rhs = arg)。结果类型 = void。
+        /// `@cancel(task, arg)`: cancel marker (canceling=true + resume). Uses the `ty_pl`
+        /// field, payload is `Bin` (lhs = task, rhs = arg). Result type = void.
         z_cancel,
-        /// `@task()`：当前任务指针标记。Uses the `ty_op` field (operand = void_value)。
-        /// 结果类型 = *@Task()（pass 映射为 actor task 参）。
+        /// `@task()`: current task pointer marker. Uses the `ty_op` field (operand =
+        /// void_value). Result type = *@Task() (the pass maps it to the actor task param).
         z_task,
-        /// `z_label(id)`：计算 goto 的标定（z_lower 合成，Sema 不发射）。
-        /// 语义 = master `label`：标定 LLVM 基本块起点（其后指令落进新块）。
-        /// 取址与标定分离：取址（`z_labeladdr`）发生在挂起点（前向引用未来标定），
-        /// 标定落在 R 体首——合体设计在此不成立（取址处切块会提前截断挂起 BB），
-        /// 故拆两条（master G1 同款分离）。Upstream 对标：`label`。
-        /// Uses the `ty_pl` field with the `ZLabel` payload。结果类型 = void。
+        /// `z_label(id)`: computed-goto label (synthesized by z_lower, never emitted by
+        /// Sema). Semantics = master `label`: labels the start of an LLVM basic block
+        /// (following instructions land in the new block). Address-taking separated from
+        /// labeling: address-taking (`z_labeladdr`) happens at suspend points (forward
+        /// references to future labels), labeling lands at R body heads - the combined
+        /// design fails here (cutting the block at the address-take would truncate the
+        /// suspend BB early), so split in two (same separation as master G1). Upstream
+        /// counterpart: `label`. Uses the `ty_pl` field with the `ZLabel` payload. Result
+        /// type = void.
         z_label,
-        /// `z_labeladdr(id)`：取标定地址（z_lower 合成，Sema 不发射）。
-        /// 语义 = master `label_addr`：纯值指令（blockaddress→usize），不切块
-        /// （可前向引用尚未标定的 label，BB 懒建）。Upstream 对标：`label_addr`。
-        /// Uses the `ty_pl` field with the `ZLabelAddr` payload。结果类型 = usize。
+        /// `z_labeladdr(id)`: take a label address (synthesized by z_lower, never emitted
+        /// by Sema). Semantics = master `label_addr`: a pure value instruction
+        /// (blockaddress->usize), never cuts blocks (may forward-reference not-yet-labeled
+        /// labels, BBs built lazily). Upstream counterpart: `label_addr`. Uses the `ty_pl`
+        /// field with the `ZLabelAddr` payload. Result type = usize.
         z_labeladdr,
-        /// `z_indirectbr(pc, ids...)`：计算 goto 间接跳转终结器（z_lower 合成）。
-        /// 语义 = master `indirect_jump`（含 extra 潜在目标表，供 LLVM indirectbr
-        /// 必备的目标列表）。Upstream 对标：`indirect_jump`＋`IndirectJump`。
-        /// operand = pc 值；payload 为合法目标 id 表（LLVM indirectbr 必备）。
-        /// Uses the `pl_op` field with the `ZIndirectBr` payload。结果类型 = noreturn。
+        /// `z_indirectbr(pc, ids...)`: computed-goto indirect jump terminator (synthesized
+        /// by z_lower). Semantics = master `indirect_jump` (with the extra potential-target
+        /// table LLVM indirectbr needs). Upstream counterparts: `indirect_jump` +
+        /// `IndirectJump`. operand = the pc value; payload is the legal target id table
+        /// (required by LLVM indirectbr). Uses the `pl_op` field with the `ZIndirectBr`
+        /// payload. Result type = noreturn.
         z_indirectbr,
-        /// `z_br(id)`：静态直接跳转终结器（z_lower 合成，Sema 不发射）。
-        /// 语义 = master `br` 去 block 版：`br label[id]`（目标恒同函数标定，
-        /// BB 经 zGetLabelBlock 懒建）。entry 派发外一切静态目标走此条，
-        /// 动态 pc 派发才走 indirectbr。
-        /// Uses the `ty_pl` field with the `ZBr` payload。结果类型 = noreturn。
+        /// `z_br(id)`: static direct jump terminator (synthesized by z_lower, never emitted
+        /// by Sema). Semantics = master `br` minus the block version: `br label[id]`
+        /// (targets always label in the same function, BBs lazily built via
+        /// zGetLabelBlock). Every static target outside entry dispatch takes this; only
+        /// dynamic pc dispatch takes indirectbr. Uses the `ty_pl` field with the `ZBr`
+        /// payload. Result type = noreturn.
         z_br,
-        /// `z_condbr(cond, t_id, f_id)`：静态条件跳转终结器（z_lower 合成）。
-        /// 语义 = master `cond_br` 去 body 版：`brCond(cond, label[t], label[f])`。
-        /// Uses the `pl_op` field（operand = cond）with the `ZCondBr` payload。
-        /// 结果类型 = noreturn。
+        /// `z_condbr(cond, t_id, f_id)`: static conditional jump terminator (synthesized by
+        /// z_lower). Semantics = master `cond_br` minus the body version:
+        /// `brCond(cond, label[t], label[f])`. Uses the `pl_op` field (operand = cond) with
+        /// the `ZCondBr` payload. Result type = noreturn.
         z_condbr,
 
         pub fn fromCmpOp(op: std.math.CompareOperator, optimized: bool) Tag {
@@ -1316,36 +1324,41 @@ pub const Call = struct {
     args_len: u32,
 };
 
-/// z-pass `@spawn` 标记载荷（存 extra，经 `ty_pl.payload` 传递）。
-/// `call` 链 Sema 同步发射的内层 `.call` ref（已做泛型实例化/实参检查；
-/// 其 callee 即单态 actor，其 result 即 ResultType）。pass 展开时以前导
-/// alloc+头初始化 + 首调状态判定包裹该 inner call。
-/// z-pass `@spawn` 标记载荷（存 extra，经 `ty_pl.payload` 传递）。
-/// `call` 链内层 z_call marker（其 trailing 即 inner `.call`：callee＋实参）；
-/// `alloc` 链 Sema 同步发射的原生 try ref（操作数为 `spawn_alloc(alloc, 0)` call，
-/// size 占位 pass 回填；成功值即 []u8，错误路径 Sema 拥有，A方案）。
-/// pass 展开时以 alloc 判定＋头初始化＋首调用包裹 inner call。结果类型 = `!*@Task()`。
+/// z-pass `@spawn` marker payload (stored in extra, passed via `ty_pl.payload`).
+/// The `call` chain's Sema co-emitted inner `.call` ref (generic instantiation / arg
+/// checks done; its callee is the monomorphic actor, its result is ResultType). At
+/// expansion the pass wraps that inner call with leading alloc + head init + first-call
+/// state branching.
+/// z-pass `@spawn` marker payload (stored in extra, passed via `ty_pl.payload`).
+/// The `call` chain's inner z_call marker (its trailing is the inner `.call`:
+/// callee + args); the `alloc` chain's Sema co-emitted native try ref (operand is the
+/// `spawn_alloc(alloc, 0)` call, size placeholder backfilled by the pass; success value
+/// is []u8, Sema owns the error road, plan A). At expansion the pass wraps the inner
+/// call with alloc adjudication + head init + first call. Result type = `!*@Task()`.
 pub const ZSpawn = struct {
     allocator: Inst.Ref,
     call: Inst.Ref,
     alloc: Inst.Ref,
 };
-/// z-pass `z_label`/`z_labeladdr` 载荷（存 extra，经 `ty_pl.payload` 传递）。
-/// `id` 为 pass 内分配的 label 编号（0 起，函数内唯一）。
-/// 同一载荷结构（master `label` 无载荷、`label_addr` 另结构；此处合一：
-/// 两指令恒成对、id 恒一致，单结构少一次 port 对齐）。
+/// z-pass `z_label`/`z_labeladdr` payload (stored in extra, passed via `ty_pl.payload`).
+/// `id` is the pass-assigned label number (from 0, unique within the function). Same
+/// payload struct (master `label` has no payload, `label_addr` another struct; unified
+/// here: the two instructions always pair up with always-equal ids, one struct means
+/// one fewer port alignment).
 pub const ZLabel = struct {
     id: u32,
 };
 pub const ZLabelAddr = ZLabel;
-/// z-pass `z_indirectbr` 载荷（存 extra，经 `pl_op.payload` 传递）。Trailing:
-/// 0. id: u32 // for each `ids_len`（合法跳转目标表）。
+/// z-pass `z_indirectbr` payload (stored in extra, passed via `pl_op.payload`).
+/// Trailing: 0. id: u32 // for each `ids_len` (legal jump target table).
 pub const ZIndirectBr = struct {
     ids_len: u32,
 };
-/// z-pass `z_br` 载荷（`ZLabel` 别名：同为 label id，单结构少一次 port 对齐）。
+/// z-pass `z_br` payload (a `ZLabel` alias: same label id, one struct means one fewer
+/// port alignment).
 pub const ZBr = ZLabel;
-/// z-pass `z_condbr` 载荷（存 extra，经 `pl_op.payload` 传递；operand = cond）。
+/// z-pass `z_condbr` payload (stored in extra, passed via `pl_op.payload`; operand =
+/// cond).
 pub const ZCondBr = struct {
     t_id: u32,
     f_id: u32,
@@ -1693,7 +1706,7 @@ pub fn typeOfIndex(air: *const Air, inst: Air.Inst.Index, ip: *const InternPool)
         .z_labeladdr,
         => return datas[@intFromEnum(inst)].ty_pl.ty.toType(),
 
-        // z-pass：z_label 纯标定（void；master `label` 同款）。
+        // z-pass: z_label pure labeling (void; isomorphic with master `label`).
         .z_label => return .void,
 
         .not,
@@ -1751,7 +1764,8 @@ pub fn typeOfIndex(air: *const Air, inst: Air.Inst.Index, ip: *const InternPool)
         .loop_switch_br,
         .switch_dispatch,
         .z_indirectbr,
-        // z-pass P3：静态跳转终结器（noreturn；master br/cond_br 同款）。
+        // z-pass P3: static jump terminators (noreturn; isomorphic with master
+        // br/cond_br).
         .z_br,
         .z_condbr,
         .ret,
@@ -1795,14 +1809,16 @@ pub fn typeOfIndex(air: *const Air, inst: Air.Inst.Index, ip: *const InternPool)
 
         .tag_name, .error_name => return .slice_const_u8_sentinel_0,
 
-        // z-pass：z_call 的 R 显式存储于 ty（user 返回，ActorRet 是 callee 的 ABI 返回）。
+        // z-pass: z_call's R explicitly stored in ty (user return; ActorRet is the
+        // callee's ABI return).
         .@"z_call" => return datas[@intFromEnum(inst)].ty_pl.ty.toType(),
         .call, .call_always_tail, .call_never_tail, .call_never_inline => {
             const callee_ty = air.typeOf(datas[@intFromEnum(inst)].pl_op.operand, ip);
             return .fromInterned(ip.funcTypeReturnType(callee_ty.toIntern()));
         },
 
-        // z-pass：z_task_ty 从不落盘（Sema 直接返回类型值），此 arm 不可达。
+        // z-pass: z_task_ty never hits the disk (Sema returns the type value directly);
+        // this arm unreachable.
         .z_task_ty => unreachable,
 
         .slice_elem_val, .ptr_elem_val, .array_elem_val => {
@@ -1921,10 +1937,12 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
         .loop_switch_br,
         .switch_dispatch,
         .z_indirectbr,
-        // z-pass P3：静态跳转恒 lowering（BB 终结副作用；z_indirectbr 同组）。
+        // z-pass P3: static jumps always lower (BB termination side effect; same group as
+        // z_indirectbr).
         .z_br,
         .z_condbr,
-        // z-pass：z_label 恒 lowering（BB 分界副作用；master mustLower 同款列 label）。
+        // z-pass: z_label always lowers (BB boundary side effect; mustLower lists label
+        // isomorphically with master).
         .z_label,
         .@"try",
         .try_cold,
@@ -1970,7 +1988,8 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
         .intcast_safe,
         .int_from_float_safe,
         .int_from_float_optimized_safe,
-        // z-pass：有副作用标记恒 lowering（调用/分配/状态变更；pass 在 Legalize 前已展开）。
+        // z-pass: effectful markers always lower (calls/allocs/state changes; the pass
+        // expands before Legalize).
         .@"z_call",
         .z_spawn,
         .z_resume,
@@ -2120,7 +2139,7 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
         .work_item_id,
         .work_group_size,
         .work_group_id,
-        // z-pass：纯值标记（未用则可免 lowering）。
+        // z-pass: pure-value markers (skipping lowering when unused is fine).
         .z_yield,
         .z_task,
         .z_task_ty,

@@ -15,8 +15,9 @@ const link = @import("../link.zig");
 const Compilation = @import("../Compilation.zig");
 const build_options = @import("build_options");
 
-/// z-pass 隐藏参数个数（task/frame/result；AstGen.zig／Sema.zig／z_lower.zig 同名常量同步，禁魔术值）。
-/// 无类型（comptime_int）：u32/usize 上下文通吃（z_lower 同例）。
+/// z-pass hidden param count (task/frame/result; keep the same-named constants in
+/// AstGen.zig / Sema.zig / z_lower.zig in sync, no magic values). Untyped
+/// (comptime_int): fits both u32 and usize contexts (same pattern as z_lower).
 const z_hidden_param_count = 3;
 const Zcu = @import("../Zcu.zig");
 const InternPool = @import("../InternPool.zig");
@@ -1531,10 +1532,11 @@ pub const Object = struct {
         defer fg.deinit();
         deinit_wip = false;
 
-        // z-pass plant-label：actor 预扫描只数 AIR `.arg` 总数（前导 user arg
-        // 判别）。label BB 全懒建（getZLabelBlock 按需，master G4 同款）：
-        // z_labeladdr 可能先于/后于其逻辑位置出现，预建的位置约定（首 block =
-        // entry、后续按序 = chunk）在 plant-label 下不再成立，删。
+        // z-pass plant-label: actor pre-scan counts only total AIR `.arg` (leading user
+        // arg discrimination). label BBs all lazily built (getZLabelBlock on demand,
+        // isomorphic with master G4): z_labeladdr may appear before/after its logical
+        // position; the pre-built position convention (first block = entry, following in
+        // order = chunk) no longer holds under plant-label, deleted.
         if (fn_info.is_z_fn) {
             const all_tags = air.instructions.items(.tag);
             var n_args: u32 = 0;
@@ -2625,7 +2627,8 @@ pub const Object = struct {
                     debug_param_types.appendAssumeCapacity(try o.lowerDebugType(pt, .fromInterned(.ptr_usize_type)));
                 }
 
-                // z-pass：actor 只 lower 尾部 (task,frame,result)，与原型一致。
+                // z-pass: actors lower only the trailing (task,frame,result), matching the
+                // prototype.
                 const z_start: u32 = if (fn_info.is_z_fn) fn_info.param_types.len - z_hidden_param_count else 0;
                 for (z_start..fn_info.param_types.len) |i| {
                     const param_ty = Type.fromInterned(fn_info.param_types.get(ip)[i]);
@@ -4719,16 +4722,17 @@ pub const FuncGen = struct {
     args: []const Builder.Value,
     arg_index: u32,
     arg_inline_index: u32,
-    /// z-pass：actor 函数（FuncType.is_z_fn）。原型/args 只含尾部
-    /// (task,frame,result)；前导 user arg 在 AIR 仍存在，lowering 给 undef。
+    /// z-pass: actor functions (FuncType.is_z_fn). Prototypes/args hold only the trailing
+    /// (task,frame,result); leading user args still exist in AIR, lowering gives undef.
     is_z_fn: bool = false,
-    /// AIR `.arg` 总数（is_z_fn 预扫描；前导 user arg 判别用）。
+    /// Total AIR `.arg` count (is_z_fn pre-scan; leading user arg discrimination).
     z_total_args: u32 = 0,
-    /// 已消费的 AIR `.arg` 序数（含跳过的 user arg）。
+    /// Consumed AIR `.arg` ordinals (including skipped user args).
     z_arg_ordinal: u32 = 0,
-    /// z-pass plant-label：z_labeladdr id → LLVM BB（懒建；blockaddress/indirectbr
-    /// 目标。用 id 键而非 inst 键：同一 R 标定可能被深 clone 复制多份，id 是逻辑
-    /// label 身份，inst 只是某次出现。Upstream 对标 master `z_label_blocks`。）
+    /// z-pass plant-label: z_labeladdr id -> LLVM BB (lazily built; blockaddress /
+    /// indirectbr targets. Keyed by id, not inst: the same R label may be deep-cloned
+    /// into many copies; id is the logical label identity, inst only one occurrence.
+    /// Upstream counterpart: master `z_label_blocks`).
     z_label_bbs: std.AutoHashMapUnmanaged(u32, Builder.Function.Block.Index) = .{},
 
     err_ret_trace: Builder.Value = .none,
@@ -5126,10 +5130,13 @@ pub const FuncGen = struct {
                 .switch_dispatch => return self.airSwitchDispatch(inst),
                 .cond_br         => {
                     try self.airCondBr(inst);
-                    // z-pass plant：同 z_indirectbr/ret 判据——双臂以 z_indirectbr /
-                    // ret 终结时无汇聚块，其后同 body 的 z_label 仅切块（master V55
-                    // 同款宽松：cursor 已在终结臂尾，airZLabel 安全）；有后续则
-                    // continue 防截断。双臂 br 汇聚时 cursor 在汇聚块首，后续照落。
+                    // z-pass plant: same criterion as z_indirectbr/ret - when both arms end
+                    // with z_indirectbr / ret there is no convergence block; following
+                    // z_labels in the same body only cut blocks (master V55 relaxed
+                    // isomorphically: cursor already rests at a terminated arm tail, airZLabel
+                    // safe); with followers, continue guards against truncation. Dual-arm br
+                    // convergence leaves the cursor at the convergence block head; followers
+                    // land normally.
                     if (i + 1 < body.len) continue;
                     return;
                 },
@@ -5148,18 +5155,19 @@ pub const FuncGen = struct {
                     if (i + 1 < body.len) continue;
                     return;
                 },
-                // z-pass plant-label：z_indirectbr 后同 body 仍有后续（R 标定 z_label）
-                // 时必须 continue（master V55 同款：上游 return 会退出 genBody 跳过
-                // 一切，后续 zlabel 块全空 → broken module）。无后续时 return（块已
-                // 被 indirectbr 终结）。ret 同理：plant 体内 ret 后可跟同 body 的
-                // z_label（R 标定），有后续则 continue。
+                // z-pass plant-label: after z_indirectbr, followers in the same body (R
+                // label z_label) must continue (master V55 isomorphic: upstream return would
+                // exit genBody skipping everything, leaving follower zlabel blocks all empty
+                // -> broken module). With no followers, return (the block already terminated
+                // by indirectbr). Same for ret: ret inside plant bodies may be followed by
+                // same-body z_label (R labels); with followers, continue.
                 .z_indirectbr     => {
                     try self.airZIndirectBr(inst);
                     if (i + 1 < body.len) continue;
                     return;
                 },
-                // z-pass P3：静态跳转终结器（后跟同 body z_label 时 continue，
-                // indirectbr/ret 同款判据）。
+                // z-pass P3: static jump terminators (with follower same-body z_label,
+                // continue; same criterion as indirectbr/ret).
                 .z_br             => {
                     try self.airZBr(inst);
                     if (i + 1 < body.len) continue;
@@ -5199,8 +5207,9 @@ pub const FuncGen = struct {
                     if (self.typeOfIndex(inst).isNoReturn(zcu)) return;
                     break :res res;
                 },
-                // z-pass：标记泄漏到 codegen 说明 z_lower 未展开，干净报错（非 unreachable）。
-                // 其中 z_call 绝不可按普通调用 lowering（actor ABI 不一致）。
+                // z-pass: markers leaking to codegen mean z_lower never expanded; report
+                // cleanly (not unreachable). z_call must never lower as an ordinary call
+                // (actor ABI inconsistent).
                 .@"z_call" => return self.todo("z_call marker reached codegen (z_lower NYI)", .{}),
                 .z_yield => return self.todo("z_yield marker reached codegen (z_lower NYI)", .{}),
                 .z_task_ty => return self.todo("z_task_ty marker reached codegen (z_lower NYI)", .{}),
@@ -5208,9 +5217,10 @@ pub const FuncGen = struct {
                 .z_resume => return self.todo("z_resume marker reached codegen (z_lower NYI)", .{}),
                 .z_cancel => return self.todo("z_cancel marker reached codegen (z_lower NYI)", .{}),
                 .z_task => return self.todo("z_task marker reached codegen (z_lower NYI)", .{}),
-                // z-pass plant-label：z_label 纯标定（切块，无值，走 airZLabel）；
-                // z_labeladdr 纯取址值，走通用 `try` 路径登记 func_inst_table；
-                // z_indirectbr 是终结器，上方 noreturn 分支已处理，此处不可达。
+                // z-pass plant-label: z_label pure labeling (cuts blocks, no value, via
+                // airZLabel); z_labeladdr pure address-take values, registered through the
+                // generic `try` road into func_inst_table; z_indirectbr is a terminator,
+                // handled by the noreturn branch above, unreachable here.
                 .z_label          => { try self.airZLabel(inst); continue; },
                 .z_labeladdr      => try self.airZLabelAddr(inst),
                 .call, .call_always_tail, .call_never_tail, .call_never_inline => |tag| res: {
@@ -6089,9 +6099,11 @@ pub const FuncGen = struct {
         _ = try self.wip.br(block.parent_bb);
     }
 
-    /// z-pass plant-label：id → LLVM BB 懒建（master `getZLabelBlock` 同款：
-    /// z_labeladdr 可先于其逻辑位置被引用——挂起动作的取址发生在标定出现前——
-    /// LLVM 允许 blockaddress 常量先物化，只要目标块最终存在）。
+    /// z-pass plant-label: id -> LLVM BB lazily built (isomorphic with master
+    /// `getZLabelBlock`: z_labeladdr may be referenced before its logical position - the
+    /// suspend action's address-taking happens before the label appears - LLVM allows
+    /// blockaddress constants materialized first, as long as the target block finally
+    /// exists).
     fn zGetLabelBlock(self: *FuncGen, id: u32) !Builder.Function.Block.Index {
         if (self.z_label_bbs.get(id)) |bb| return bb;
         const bb = try self.wip.block(0, "ZLabel");
@@ -6105,9 +6117,11 @@ pub const FuncGen = struct {
         return blk.instructions.items[blk.instructions.items.len - 1].isTerminatorWip(&self.wip);
     }
 
-    /// z-pass plant-label：`z_label(id)` lowering = master `airLabel` 同款（纯标定：
-    /// 若当前块 fall-through 则 br 进 label 块，其后指令落进新块；已终结则只切 cursor）。
-    /// Upstream 对标：`airLabel`（逐字同构，不加幂等特例——master 无此分支）。
+    /// z-pass plant-label: `z_label(id)` lowering = isomorphic with master `airLabel`
+    /// (pure labeling: br into the label block on fall-through, following instructions
+    /// land in the new block; on terminated blocks only move the cursor). Upstream
+    /// counterpart: `airLabel` (verbatim isomorphic, no idempotence special case -
+    /// master has no such branch).
     fn airZLabel(self: *FuncGen, inst: Air.Inst.Index) !void {
         const ty_pl = self.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;
         const extra = self.air.extraData(Air.ZLabel, ty_pl.payload).data;
@@ -6119,9 +6133,11 @@ pub const FuncGen = struct {
         self.wip.cursor = .{ .block = bb };
     }
 
-    /// z-pass plant-label：`z_labeladdr(id)` lowering = master `airLabelAddr` 同款
-    /// （纯取址：blockaddress→usize，不切块；可前向引用尚未标定的 label，BB 懒建）。
-    /// Upstream 对标：`airLabelAddr`。// lowers to LLVM blockaddress（AIR 概念＝取 z 站点标定地址）。
+    /// z-pass plant-label: `z_labeladdr(id)` lowering = isomorphic with master
+    /// `airLabelAddr` (pure address-taking: blockaddress->usize, never cuts blocks; may
+    /// forward-reference not-yet-labeled labels, BBs built lazily). Upstream counterpart:
+    /// `airLabelAddr`. lowers to LLVM blockaddress (the AIR concept = taking a z station
+    /// label address).
     fn airZLabelAddr(self: *FuncGen, inst: Air.Inst.Index) !Builder.Value {
         const o = self.ng.object;
         const pt = self.ng.pt;
@@ -6133,9 +6149,10 @@ pub const FuncGen = struct {
         return try self.wip.cast(.ptrtoint, addr_const.toValue(), usize_ty, "");
     }
 
-    /// z-pass plant-label：`z_indirectbr(pc, ids...)` lowering = master `airIndirectJump`
-    /// 同款（`jmp *addr` → LLVM `indirectbr`；目标表为全部合法 label，缺一即 broken
-    /// module）。Upstream 对标：`airIndirectJump`。
+    /// z-pass plant-label: `z_indirectbr(pc, ids...)` lowering = isomorphic with master
+    /// `airIndirectJump` (`jmp *addr` -> LLVM `indirectbr`; the target table holds every
+    /// legal label, one missing means broken module). Upstream counterpart:
+    /// `airIndirectJump`.
     fn airZIndirectBr(self: *FuncGen, inst: Air.Inst.Index) !void {
         const pl_op = self.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;
         const extra = self.air.extraData(Air.ZIndirectBr, pl_op.payload);
@@ -6146,13 +6163,15 @@ pub const FuncGen = struct {
         for (ids) |id| targets.appendAssumeCapacity(try self.zGetLabelBlock(id));
         const pc = try self.resolveInst(pl_op.operand);
         const ptr = try self.wip.cast(.inttoptr, pc, .ptr, "");
-        // indirectbr 边记账（同 airBr：incoming 与 Builder 内 branches 配对，finish 断言）。
+        // indirectbr edge bookkeeping (same as airBr: incoming paired with Builder-internal
+        // branches, asserted at finish).
         for (targets.items) |t| t.ptr(&self.wip).incoming += 1;
         _ = try self.wip.indirectbr(ptr, targets.items);
     }
 
-    /// z-pass P3：`z_br(id)` lowering = 静态直接跳转（`br label[id]`；entry 派发外
-    /// 一切静态目标走此条，动态 pc 派发才走 indirectbr。边记账同 indirectbr。
+    /// z-pass P3: `z_br(id)` lowering = static direct jump (`br label[id]`; every static
+    /// target outside entry dispatch takes this; dynamic pc dispatch takes indirectbr.
+    /// Edge bookkeeping same as indirectbr.
     fn airZBr(self: *FuncGen, inst: Air.Inst.Index) !void {
         const ty_pl = self.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;
         const extra = self.air.extraData(Air.ZBr, ty_pl.payload).data;
@@ -6161,8 +6180,8 @@ pub const FuncGen = struct {
         _ = try self.wip.br(bb);
     }
 
-    /// z-pass P3：`z_condbr(cond, t, f)` lowering = 静态条件跳转
-    /// （`brCond(cond, label[t], label[f])`；权重 none， hints 无处可存）。
+    /// z-pass P3: `z_condbr(cond, t, f)` lowering = static conditional jump
+    /// (`brCond(cond, label[t], label[f])`; weights none, hints have nowhere to live).
     fn airZCondBr(self: *FuncGen, inst: Air.Inst.Index) !void {
         const pl_op = self.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;
         const extra = self.air.extraData(Air.ZCondBr, pl_op.payload).data;
@@ -8171,7 +8190,8 @@ pub const FuncGen = struct {
         const field_alignment = struct_ty.fieldAlignment(field_index, zcu);
         const field_ty = struct_ty.fieldType(field_index, zcu);
         if (self.err_ret_trace == .none) {
-            // z-pass 去 liveness：旧剪枝下此指令恒 dead 而从未发射，现按 spec 取 0 路。
+            // z-pass deliveness: under the old pruning this instruction always died before
+            // ever emitting; now take the 0 road per spec.
             const field_llvm_ty = try o.lowerType(pt, field_ty);
             return o.builder.intValue(field_llvm_ty, 0);
         }
@@ -9734,9 +9754,10 @@ pub const FuncGen = struct {
         const o = self.ng.object;
         const pt = self.ng.pt;
         const zcu = pt.zcu;
-        // z-pass：actor 前导 user arg 无 LLVM 形参（原型已收窄），给 undef
-        //（z_lower 已将其 uses 改写为 frame load，此处无 uses；Liveness 会 tombstone；
-        // mustLower(.arg)=true 故仍会走到这里，必须显式处理）。
+        // z-pass: actor leading user args have no LLVM params (the prototype already
+        // narrowed); give undef (z_lower already rewrote their uses into frame loads, no
+        // uses here; Liveness would tombstone; mustLower(.arg)=true so it still reaches
+        // here, must handle explicitly).
         const is_user_arg = self.is_z_fn and self.z_arg_ordinal < self.z_total_args - z_hidden_param_count;
         self.z_arg_ordinal += 1;
         if (is_user_arg) {
@@ -9936,14 +9957,16 @@ pub const FuncGen = struct {
     /// safely return the operand without making a copy.
     ///
     /// The first instruction of `body_tail` is the one whose copy we want to elide.
-    /// z-pass 去 liveness（review §8）：null＝全发射（保守正确，LLVM DCE 兜底）。
+    /// z-pass deliveness (review section 8): null = emit everything (conservatively
+    /// correct, LLVM DCE as backstop).
     fn fgIsUnused(fg: *const FuncGen, inst: Air.Inst.Index) bool {
         const l = fg.liveness orelse return false;
         return l.isUnused(inst);
     }
 
     fn canElideLoad(fg: *FuncGen, body_tail: []const Air.Inst.Index) bool {
-        if (fg.liveness == null) return false; // 去 liveness：恒不 elide（保守正确）。
+        if (fg.liveness == null) return false; // deliveness: never elide (conservatively
+        // correct).
         const zcu = fg.ng.pt.zcu;
         const ip = &zcu.intern_pool;
         for (body_tail[1..]) |body_inst| {
@@ -12859,9 +12882,10 @@ const ParamTypeIterator = struct {
 };
 
 fn iterateParamTypes(object: *Object, pt: Zcu.PerThread, fn_info: InternPool.Key.FuncType) ParamTypeIterator {
-    // z-pass：actor ABI 丢弃前导 user params（callee 从 frame load），
-    // 原型/args/call 一律只 lower 尾部 (task,frame,result)。zig_index 起跳
-    // 即收窄，各消费者（lowerTypeFn/args 填充/airCall）天然一致。
+    // z-pass: the actor ABI drops leading user params (callee loads from frame);
+    // prototypes/args/calls uniformly lower only the trailing (task,frame,result).
+    // zig_index jumping is the narrowing; all consumers (lowerTypeFn/args fill/airCall)
+    // naturally agree.
     const z_skip: u32 = if (fn_info.is_z_fn) fn_info.param_types.len - z_hidden_param_count else 0;
     return .{
         .object = object,

@@ -176,22 +176,26 @@ embed_table: std.ArrayHashMapUnmanaged(
 intern_pool: InternPool = .empty,
 
 analysis_in_progress: std.AutoArrayHashMapUnmanaged(AnalUnit, void) = .empty,
-/// z-pass lowering 记录（key=func instance）。多线程分析期由 `comp.mutex` 守卫。
+/// z-pass lowering records (key=func instance). Guarded by `comp.mutex` during
+/// multithreaded analysis.
 z_lower_fns: std.AutoArrayHashMapUnmanaged(InternPool.Index, z_lower.FnRecord) = .empty,
-/// z-pass：z_fn frame 类型（key=func instance；L2a spawn/compositor 内联子帧用）。
-/// 成功 lowering 登记；缺失则调用方跳过。comp.mutex 守卫。
+/// z-pass: z_fn frame types (key=func instance; used by L2a spawn/compositor inlined
+/// child frames). Registered on successful lowering; callers skip when missing.
+/// Guarded by comp.mutex.
 frame_ty_of: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
-/// z-pass：spawn 展开嵌套分析重入守卫（key=func；递归 z_call 即跳过）。comp.mutex 守卫。
+/// z-pass: spawn-expansion nested-analysis re-entry guard (key=func; recursive z_call
+/// means skip). Guarded by comp.mutex.
 z_expand_active: std.AutoArrayHashMapUnmanaged(InternPool.Index, void) = .empty,
-/// z-pass：z_fn 用户返回类型（key=func_index；key=owner_nav 存模板级）。
-/// ActorRet 是 ABI 返回，用户返回走 result 指针/state.done——边表记 R。
-/// 守卫：comp.mutex（多线程分析期）。
+/// z-pass: z_fn user return types (key=func_index; key=owner_nav stores template level).
+/// ActorRet is the ABI return; user returns travel the result pointer/state.done - the
+/// side table records R. Guard: comp.mutex (multithreaded analysis).
 z_fn_user_ret_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
-/// z-pass：z_fn 任务头类型（key=func_index；key=owner_nav 存模板级；与 R 边表同构）。
-/// 隐藏 task 参已擦除为 *anyopaque，pass 需真布局（state field 2／union payload）时查此表。
-/// 守卫：comp.mutex（多线程分析期）。
+/// z-pass: z_fn task header types (key=func_index; key=owner_nav stores template level;
+/// isomorphic with the R side table). Hidden task params already erased to *anyopaque;
+/// the pass consults this table when it needs the true layout (state field 2 / union
+/// payload). Guard: comp.mutex (multithreaded analysis).
 z_fn_task_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
-/// z-pass：`std.ztask.ActorRet` 类型（惰性求值一次，全部 z_fn 共用）。
+/// z-pass: the `std.ztask.ActorRet` type (lazily evaluated once, shared by all z_fns).
 z_actor_ret_ty: InternPool.Index = .none,
 /// The ErrorMsg memory is owned by the `AnalUnit`, using Module's general purpose allocator.
 failed_analysis: std.AutoArrayHashMapUnmanaged(AnalUnit, *ErrorMsg) = .empty,

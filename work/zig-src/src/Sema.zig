@@ -1300,7 +1300,8 @@ fn analyzeBodyInner(
             .atomic_rmw                   => try sema.zirAtomicRmw(block, inst),
             .mul_add                      => try sema.zirMulAdd(block, inst),
             .builtin_call                 => try sema.zirBuiltinCall(block, inst),
-            // z-pass 语法阶段桩：6 原语标记优雅拒绝（标记发射 + 展开归后续阶段）。
+            // z-pass syntax-stage stub: 6 primitive markers rejected gracefully (marker
+            // emission + expansion belong to later stages).
             .@"z_call"                     => try sema.zirZCall(block, inst),
             .z_task_ty                    => try sema.zirZTaskTy(block, inst),
             .z_resume_arg_ty              => try sema.zirZResumeArgTy(block, inst),
@@ -3612,7 +3613,8 @@ fn zirRef(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Ins
 
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_tok;
     const operand = try sema.resolveInst(inst_data.operand);
-    // z-pass：z_fn 无函数指针语义（actor 须经 z_call/pass 展开），禁显式取址。
+    // z-pass: z_fn has no function-pointer semantics (actors must go through
+    // z_call/pass expansion); explicit addressing banned.
     const operand_ty = sema.typeOf(operand);
     if (operand_ty.zigTypeTag(sema.pt.zcu) == .@"fn" and operand_ty.isZFn(sema.pt.zcu)) {
         return sema.fail(block, block.tokenOffset(inst_data.src_tok), "cannot take address of z_fn", .{});
@@ -6549,8 +6551,9 @@ fn zirDeclRef(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air
         .no_embedded_nulls,
     );
     const nav_index = try sema.lookupIdentifier(block, decl_name);
-    // z-pass：`&decl` 经 decl_ref 直达 nav 指针（不走 zirRef），z_fn 在此拦截。
-    // （decl_ref 恒对应 rl.ref，即显式取址上下文；取值走 decl_val，不受影响。）
+    // z-pass: `&decl` reaches the nav pointer straight through decl_ref (never via
+    // zirRef); z_fn intercepted here. (decl_ref always matches rl.ref, i.e. the
+    // explicit-addressing context; value-taking goes through decl_val, unaffected.)
     try sema.ensureNavResolved(block, src, nav_index, .type);
     const nav_ty = Type.fromInterned(sema.pt.zcu.intern_pool.getNav(nav_index).typeOf(&sema.pt.zcu.intern_pool));
     if (nav_ty.isZFn(zcu)) {
@@ -6823,8 +6826,9 @@ fn zirCall(
     };
 
     const callee_ty = sema.typeOf(func);
-    // z-pass：z_fn 禁普通调用——检查必须在 arity 之前，否则隐藏参数把 arity 撑大，
-    // 把“须 z_call”掩盖成 arity 错误（0 参 z_fn 首当其冲）。
+    // z-pass: z_fn bans ordinary calls - the check must precede arity, otherwise the
+    // hidden params inflate arity, masking "must z_call" as an arity error (0-param
+    // z_fns hit first).
     if (callee_ty.zigTypeTag(zcu) == .@"fn" and callee_ty.isZFn(zcu)) {
         return sema.fail(block, callee_src, "function is a z_fn; call it with 'z_call'", .{});
     }
@@ -6905,8 +6909,8 @@ const ZTaskInfo = struct {
     spawn_ret_ty: Type,
 };
 
-/// z-pass：解析 `std.ztask.ActorRet` 类型（惰性缓存于 `Zcu.z_actor_ret_ty`，
-/// comp.mutex 守卫）。供 funcCommon（z_fn 声明期返回类型改写）调用。
+/// z-pass: resolve the `std.ztask.ActorRet` type (lazily cached in `Zcu.z_actor_ret_ty`,
+/// guarded by comp.mutex). Called by funcCommon (rewriting z_fn declared return types).
 pub fn zGetActorRetTy(
     sema: *Sema,
     block: *Block,
@@ -6940,9 +6944,10 @@ pub fn zGetActorRetTy(
     return actor_ty;
 }
 
-/// z-pass：登记 z_fn 的 func_index → 用户返回 R（供 body 期/调用点/instance 查）。
-/// 泛型 owner：声明 tip 时登记（func key 暂无——tip 只有 nav）；
-/// 非泛型：funcCommon 出 func_index 后登记（nav+func 双 key）。
+/// z-pass: register z_fn func_index -> user return R (for body-time / call-site /
+/// instance lookup). Generic owners: register at declaration tip (no func key yet - tips
+/// have only nav); non-generics: register after funcCommon produces func_index (nav +
+/// func dual keys).
 pub fn zRecordUserRetTy(
     sema: *Sema,
     block: *Block,
@@ -6955,17 +6960,20 @@ pub fn zRecordUserRetTy(
     const owner_nav = ip.indexToKey(func_index).func.owner_nav;
     sema.pt.zcu.comp.mutex.lock();
     defer sema.pt.zcu.comp.mutex.unlock();
-    // func（decl/instance）与 owner_nav 双 key：body 期可能从任一路径查。
+    // func (decl/instance) and owner_nav dual keys: body time may look up from either
+    // path.
     sema.pt.zcu.z_fn_user_ret_types.put(sema.gpa, func_index, bare_return_type.toIntern()) catch {};
     sema.pt.zcu.z_fn_user_ret_types.put(sema.gpa, @enumFromInt(@intFromEnum(owner_nav)), bare_return_type.toIntern()) catch {};
-    // Task 边表同构登记（隐藏 task 参擦除后 pass 唯一起源；mutex 已持有）。
+    // Task side table registered isomorphically (hidden task params erased, the pass's
+    // only origin; mutex already held).
     const task_info = try sema.getZTaskInfo(block, src);
     sema.pt.zcu.z_fn_task_types.put(sema.gpa, func_index, task_info.task_ty.toIntern()) catch {};
     sema.pt.zcu.z_fn_task_types.put(sema.gpa, @enumFromInt(@intFromEnum(owner_nav)), task_info.task_ty.toIntern()) catch {};
 }
 
-/// z-pass：查 z_fn 用户返回 R。key 顺序：func（实例/decl）→ owner_nav（泛型 owner）。
-/// 均 miss → 编译错误（不该发生：z_fn 声明必过 funcCommon 登记）。
+/// z-pass: look up a z_fn user return R. Key order: func (instance/decl) -> owner_nav
+/// (generic owner). All miss -> compile error (should never happen: z_fn declarations
+/// always pass funcCommon registration).
 pub fn zCalleeUserRetTy(
     sema: *Sema,
     block: *Block,
@@ -6986,7 +6994,8 @@ pub fn zCalleeUserRetTy(
     defer zcu.comp.mutex.unlock();
     if (zcu.z_fn_user_ret_types.get(interned.toIntern())) |ret| return .fromInterned(ret);
     if (zcu.z_fn_user_ret_types.get(@enumFromInt(@intFromEnum(info.owner_nav)))) |ret| return .fromInterned(ret);
-    // 第三级：泛型实例回退 generic_owner（模板）的 owner_nav（与 PerThread body hook 同链）。
+    // Third level: generic instances fall back to the generic_owner (template)'s
+    // owner_nav (same chain as the PerThread body hook).
     if (info.generic_owner != .none) {
         const go_nav = zcu.funcInfo(info.generic_owner).owner_nav;
         if (zcu.z_fn_user_ret_types.get(@enumFromInt(@intFromEnum(go_nav)))) |ret| return .fromInterned(ret);
@@ -7007,7 +7016,7 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
     const str_ztask = try ip.getOrPutString(gpa, pt.tid, "ztask", .no_embedded_nulls);
     const str_task = try ip.getOrPutString(gpa, pt.tid, "Task", .no_embedded_nulls);
 
-    // root 的 ztask_meta（缺省：无 TCB，结果/恢复参数均为 void）。
+    // root ztask_meta (defaults: no TCB, result/resume params all void).
     const root_file = (pt.doImport(file_scope, "root") catch {
         return sema.fail(block, src, "z feature requires compilation root", .{});
     }).file;
@@ -7018,7 +7027,7 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
     else
         .void;
 
-    // void meta 无命名空间（且语义等价于无 TCB），直接缺省。
+    // void meta has no namespace (and semantically equals no TCB), default directly.
     const result_ty: Type, const resume_ty: Type = if (meta_ty.toIntern() == .void_type) .{ .void, .void } else blk: {
         const meta_ns = meta_ty.getNamespaceIndex(zcu);
         const result_ty: Type = if (try sema.namespaceLookupVal(block, src, meta_ns, str_result)) |r|
@@ -7032,7 +7041,8 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
         break :blk .{ result_ty, resume_ty };
     };
 
-    // std.ztask.Task 泛型具现（实例化由 InternPool 记忆化，重复调用低成本；TODO：Sema 级 memo）。
+    // Instantiate std.ztask.Task generic (instantiation memoized by InternPool, repeat
+    // calls cheap; TODO: Sema-level memo).
     const std_file = (pt.doImport(file_scope, "std") catch {
         return sema.fail(block, src, "z feature requires the standard library", .{});
     }).file;
@@ -7055,7 +7065,7 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
     try sema.declareDependency(.{ .interned = task_ty.toIntern() });
 
     const task_ptr_ty = try pt.ptrType(.{ .child = task_ty.toIntern() });
-    // `!*@Task()`：显式错误集（spawn 失败唯 OOM，无需推导）。
+    // `!*@Task()`: explicit error set (spawn failure only OOM, no deduction needed).
     const str_oom = try ip.getOrPutString(gpa, pt.tid, "OutOfMemory", .no_embedded_nulls);
     const oom_set_ty = Type.fromInterned(try ip.getErrorSetType(gpa, pt.tid, &.{str_oom}));
     const spawn_ret_ty = try pt.errorUnionType(oom_set_ty, task_ptr_ty);
@@ -7068,14 +7078,16 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
     };
 }
 
-/// z-pass 共用：comptime 内禁用 z 原语（挂起/任务无运行时语义）。
+/// z-pass shared: z primitives banned inside comptime (suspends/tasks have no runtime
+/// semantics).
 fn zGuardRuntime(sema: *Sema, block: *Block, src: LazySrcLoc, name: []const u8) CompileError!void {
     if (block.isComptime()) {
         return sema.fail(block, src, "{s} cannot be used in comptime blocks", .{name});
     }
 }
 
-/// z-pass：`@yield()` → z_yield 标记（类型 ResumeArg，pass 展开为挂起/恢复）。
+/// z-pass: `@yield()` -> z_yield marker (type ResumeArg; the pass expands into
+/// suspend/resume).
 fn zirZYield(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const src = block.nodeOffset(inst_data.src_node);
@@ -7090,7 +7102,8 @@ fn zirZYield(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     });
 }
 
-/// z-pass：`@task()` → z_task 标记（类型 *@Task()，pass 映射为 actor task 参）。
+/// z-pass: `@task()` -> z_task marker (type *@Task(); the pass maps to the actor task
+/// param).
 fn zirZTask(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const src = block.nodeOffset(inst_data.src_node);
@@ -7105,8 +7118,9 @@ fn zirZTask(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     });
 }
 
-/// z-pass：`@resume/@cancel` 实参的目标类型值（ResumeArg，供 AstGen rl 分析实参）。
-/// 纯类型合成，无运行时语义；comptime 放行（类型位计算恒合法）。
+/// z-pass: target type-values of `@resume/@cancel` args (ResumeArg, for AstGen rl
+/// analysis of args). Pure type synthesis, no runtime semantics; comptime admitted
+/// (type-bit computation always legal).
 fn zirZResumeArgTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const src = block.nodeOffset(inst_data.src_node);
@@ -7114,9 +7128,10 @@ fn zirZResumeArgTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileErro
     return Air.internedToRef(info.resume_ty.toIntern());
 }
 
-/// z-pass：`@Task()` → 任务类型值（*@Task() 的类型，供驱动侧标注）。
-/// 纯类型合成（具现 std.ztask.Task，不含运行时语义），comptime/类型位放行
-/// （函数签名标注走 comptime 类型分析，此处禁则驱动代码无法写类型）。
+/// z-pass: `@Task()` -> task type-value (the type of *@Task(), for driver-side
+/// annotations). Pure type synthesis (instantiating std.ztask.Task, no runtime
+/// semantics), admitted at comptime/type bits (function signature annotations go through
+/// comptime type analysis; banning here would leave driver code typeless).
 fn zirZTaskTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const src = block.nodeOffset(inst_data.src_node);
@@ -7124,8 +7139,9 @@ fn zirZTaskTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air
     return Air.internedToRef(info.task_ty.toIntern());
 }
 
-/// z-pass：`@resume/@cancel(t, arg)` → z_resume/z_cancel 标记（void）。
-/// t 须为 *@Task()（严格相等；合法程序恒成立），arg 向 ResumeArg 常规 coerce。
+/// z-pass: `@resume/@cancel(t, arg)` -> z_resume/z_cancel markers (void). t must be
+/// *@Task() (strictly equal; always holds in legal programs), arg conventionally
+/// coerced toward ResumeArg.
 fn zirZResumeCancel(
     sema: *Sema,
     block: *Block,
@@ -7160,9 +7176,10 @@ fn zirZResumeCancel(
     });
 }
 
-/// z-pass：`z_call callee(args)`。复用普通直接调用的全部语义（实参解析、
-/// 泛型推导、错误集推导、错误踪迹），仅 AIR tag 换 `.z_call` 供 pass 展开。
-/// callee 须为 z_fn（类型位判定，函数指针同样覆盖）；comptime 内禁用。
+/// z-pass: `z_call callee(args)`. Reuses every semantic of ordinary direct calls (arg
+/// resolution, generic deduction, error-set deduction, error traces); only the AIR tag
+/// becomes `.z_call` for pass expansion. callee must be a z_fn (type-bit decision,
+/// function pointers covered the same); banned inside comptime.
 fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const tracy = trace(@src());
     defer tracy.end();
@@ -7172,7 +7189,7 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
     const callee_src = block.src(.{ .node_offset_call_func = inst_data.src_node });
     const call_src = block.nodeOffset(inst_data.src_node);
-    // z_call 复用 Call 载荷（modifier 恒 auto，AstGen 保证）。
+    // z_call reuses the Call payload (modifier always auto, AstGen guarantees).
     const extra = sema.code.extraData(Zir.Inst.Call, inst_data.payload_index);
     const args_len = extra.data.flags.args_len;
     const ensure_result_used = extra.data.flags.ensure_result_used;
@@ -7183,7 +7200,8 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
 
     const func = try sema.resolveInst(extra.data.callee);
     const callee_ty = sema.typeOf(func);
-    // z-pass：隐藏参数不计入用户 arity（错参报用户侧数字；下游再按 N+3 全量检查）。
+    // z-pass: hidden params excluded from user arity (arity errors report user-side
+    // numbers; downstream re-checks the full N+3).
     if (callee_ty.zigTypeTag(zcu) == .@"fn") {
         const pre_n = zcu.typeToFunc(callee_ty).?.param_types.len;
         if (args_len != pre_n - z_hidden_param_count) {
@@ -7194,7 +7212,8 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     if (!func_ty.isZFn(zcu)) {
         return sema.fail(block, callee_src, "z_call callee must be a z_fn", .{});
     }
-    // 用户返回 R（FuncType 已改 ActorRet，R 由 decl 期登记/边表查得，供 marker）。
+    // User return R (FuncType already rewritten to ActorRet; R comes from decl-time
+    // registration / side-table lookup, feeding the marker).
     const user_ret_ty = try sema.zCalleeUserRetTy(block, callee_src, func);
 
     var input_is_error = false;
@@ -7211,18 +7230,20 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
 
     // AstGen ensures that a call instruction is always preceded by a dbg_stmt instruction.
     const call_dbg_node: Zir.Inst.Index = @enumFromInt(@intFromEnum(inst) - 1);
-    // 内层 actor 调用：普通调用语义（operation=.z_call 豁免 z_fn 拒），返回 ActorRet。
-    // ensure_result_used=false：内层结果被切掉，用户级 discard 检查由外层 marker 承担
-    //（marker 的 R 类型）；ActorRet 是 ABI 值，不能对用户报“ignored”。
+    // Inner actor call: ordinary call semantics (operation=.z_call exempts the z_fn
+    // rejection), returning ActorRet. ensure_result_used=false: the inner result is cut
+    // off; user-level discard checks are borne by the outer marker (the marker's R
+    // type); ActorRet is an ABI value, never report "ignored" to users.
     const call_start: usize = block.instructions.items.len;
     const inner_call = try sema.analyzeCall(block, func, func_ty, callee_src, call_src, .auto, false, args_info, call_dbg_node, .@"z_call");
 
-    // 从 block 流切掉内层 actor call 区间（analyzeCall 的 addInst 全在此区间内），
-    // 用户只见外层 marker。
+    // Cut the inner actor call interval out of the block flow (analyzeCall's addInst all
+    // land inside this interval); users see only the outer marker.
     block.instructions.items.len = call_start;
 
-    // outer `.z_call` marker：R 类型（用户返回）；payload = Call{args_len} ＋ trailing
-    // 内层 `.call` ref（L2a；callee＋实参全在 inner 上，marker 不重复拥有）。
+    // outer `.z_call` marker: R type (user return); payload = Call{args_len} + trailing
+    // inner `.call` ref (L2a; callee + args all live on inner, the marker owns no
+    // duplicates).
     try sema.air_extra.ensureUnusedCapacity(sema.gpa, @typeInfo(Air.Call).@"struct".fields.len + 1);
     const marker_payload = sema.addExtraAssumeCapacity(Air.Call{
         .args_len = @intCast(args_len + z_hidden_param_count),
@@ -7237,14 +7258,16 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
             .payload = marker_payload,
         } },
     });
-    // 用户级 discard 检查（R 类型；与普通调用 ensure_result_used 语义一致）。
+    // User-level discard checks (R type; same semantics as ordinary calls'
+    // ensure_result_used).
     if (ensure_result_used) try sema.ensureResultUsed(block, user_ret_ty, call_src);
     return marker;
 }
-/// z-pass：`@spawn(alloc, f, args)` → z_spawn 标记（类型 `!*@Task()`）。
-/// 设计：Sema 同步发射内层 `.z_call`（复用实参检查/泛型实例化/函数体排队），
-/// marker 仅链 `{allocator, inner_call}`；pass 以 alloc+头初始化+首调包裹展开。
-/// f 须为 z_fn 且（单态）返回 == ResultType；args 须为 tuple（逐元展开）。
+/// z-pass: `@spawn(alloc, f, args)` -> z_spawn marker (type `!*@Task()`). Design: Sema
+/// co-emits the inner `.z_call` (reusing arg checks / generic instantiation / body
+/// queueing); the marker only chains `{allocator, inner_call}`; the pass expands wrapped
+/// in alloc + head init + first call. f must be a z_fn with (monomorphic) return ==
+/// ResultType; args must be a tuple (expanded per element).
 fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const pt = sema.pt;
     const zcu = pt.zcu;
@@ -7263,7 +7286,8 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
         return sema.fail(block, args_src, "@spawn args must be a tuple", .{});
     }
     const args_len = args_ty.structFieldCount(zcu);
-    // z-pass：spread 尾部追加 3 个隐藏参数 undef（task/frame/result），pass 回填。
+    // z-pass: spread tail-appends 3 hidden undef params (task/frame/result), the pass
+    // backfills.
     const spread = try sema.arena.alloc(Air.Inst.Ref, args_len + z_hidden_param_count);
     for (spread[0..args_len], 0..) |*elem, i| {
         elem.* = try sema.tupleFieldValByIndex(block, args_ref, @intCast(i), args_ty);
@@ -7285,10 +7309,12 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
             elem.* = Air.internedToRef((try pt.undefValue(.fromInterned(raw))).toIntern());
         }
     }
-    // z-pass L2a：spawn_alloc(alloc, 0) 调用＋原生 try（EU；size 占位 0，pass 回填总量）。
-    // 错误路径恒属 Sema（else 体手建：unwrap→analyzeRet 全套 trace/IES/coerce；
-    // pass 不可手造跨类型错误返回，见 spawn0 isNextRet/ret_ptr 案）。try 值即成功 []u8，
-    // marker 拥有该 ref。必须在内层首调之前发射（pass 展开体插在 alloc 之后、首调之前）。
+    // z-pass L2a: spawn_alloc(alloc, 0) call + native try (EU; size placeholder 0, the
+    // pass backfills the total). The error road always belongs to Sema (hand-built else
+    // body: unwrap -> analyzeRet with full trace/IES/coerce; the pass must never hand-make
+    // cross-type error returns, see the spawn0 isNextRet/ret_ptr case). The try value is
+    // the success []u8; the marker owns that ref. Must emit before the inner first call
+    // (the pass expansion body inserts after alloc, before the first call).
     const sa_alloc = blk: {
         const sa_file_scope = block.getFileScope(zcu);
         const sa_ip = &zcu.intern_pool;
@@ -7308,8 +7334,8 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
         const sa_call = try sema.analyzeCall(block, sa_helper, sema.typeOf(sa_helper), src, src, .auto, false, .{ .resolved = .{ .src = src, .args = &sa_args_buf } }, null, .call);
         var sa_sub = block.makeSubBlock();
         defer sa_sub.instructions.deinit(sema.gpa);
-        // unwrap 结果类型须显式存 ty_op（错误集类型，原生同形 addTyOp；
-        // 注意：else 体取的是错误码 error set，不是 payload）。
+        // unwrap result types explicitly stored in ty_op (error-set type, native-isomorphic
+        // addTyOp; note: the else body takes the error code error set, not the payload).
         const sa_err = try sa_sub.addTyOp(.unwrap_errunion_err, sema.typeOf(sa_call).errorUnionSet(zcu), sa_call);
         try sema.analyzeRet(&sa_sub, sa_err, src, src);
         try sema.air_extra.ensureUnusedCapacity(sema.gpa, @typeInfo(Air.Try).@"struct".fields.len +
@@ -7326,19 +7352,21 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
         sema.air_extra.appendSliceAssumeCapacity(@ptrCast(sa_sub.instructions.items));
         break :blk sa_try;
     };
-    // 错误踪迹 save 点：内层实参求值之前（同普通调用后处理语义）。
+    // Error-trace save point: before inner arg evaluation (same as ordinary call
+    // post-handling semantics).
     const block_index: Air.Inst.Index = @enumFromInt(block.instructions.items.len);
-    // 内层首调：普通调用语义（actor ABI）。operation=.z_call 豁免 z_fn 拒
-    //（emit 层恒发 .call）。用户返回 R 经 zCalleeUserRetTy 查（FuncType 已是 ActorRet）。
+    // Inner first call: ordinary call semantics (actor ABI). operation=.z_call exempts
+    // the z_fn rejection (the emit layer always emits .call). User return R looked up via
+    // zCalleeUserRetTy (FuncType already ActorRet).
     const inner = try sema.analyzeCall(block, func_ref, func_ty, func_src, src, .auto, false, .{ .resolved = .{
         .src = src,
         .args = spread,
     } }, null, .@"z_call");
     const user_ret_ty = try sema.zCalleeUserRetTy(block, func_src, func_ref);
     const info = try sema.getZTaskInfo(block, src);
-    // marker：R 类型（用户返回），pass 据此做 ResultType 检查与结果槽；
-    // trailing 内层 `.call` ref（L2a；callee＋实参全在 inner 上）。
-    // 内层 actor call 为 .call，marker 即 z_call 原语（LLVM todo 兜底）。
+    // marker: R type (user return); the pass uses it for ResultType checks and result
+    // slots; trailing inner `.call` ref (L2a; callee + args all live on inner). Inner
+    // actor calls are .call; markers are the z_call primitive (LLVM todo backstop).
     try sema.air_extra.ensureUnusedCapacity(sema.gpa, @typeInfo(Air.Call).@"struct".fields.len + 1);
     const zcall_payload = sema.addExtraAssumeCapacity(Air.Call{
         .args_len = @intCast(spread.len),
@@ -7378,7 +7406,8 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
             .payload = payload,
         } },
     });
-    // 错误踪迹：输入含 error 值时弹出（逻辑同普通调用后处理）。
+    // Error traces: popped when the input holds error values (same logic as ordinary
+    // call post-handling).
     if (block.ownerModule().error_tracing and !block.isComptime() and !block.is_typeof and input_is_error) {
         const stack_trace_ty = try sema.getBuiltinType(src, .StackTrace);
         try stack_trace_ty.resolveFields(pt);
@@ -7526,10 +7555,13 @@ const CallOperation = enum {
     @"@panic",
     @"safety check",
     @"error return",
-    /// z-pass：z_call 复用全部实参解析/泛型推导，仅 AIR tag 换标记（pass 展开）。
+    /// z-pass: z_call reuses all arg resolution / generic deduction, only the AIR tag
+    /// becomes the marker (pass expansion).
     @"z_call",
 };
-/// z-pass：z_fn 尾部隐藏 actor 参数个数（task/frame/result；AstGen.zig 同名常量保持同步；无类型 comptime_int，各处免转换）。
+/// z-pass: z_fn trailing hidden actor param count (task/frame/result; keep the
+/// same-named constant in AstGen.zig in sync; untyped comptime_int, no conversions
+/// anywhere).
 const z_hidden_param_count = 3;
 
 const CallArgsInfo = union(enum) {
@@ -7563,8 +7595,9 @@ const CallArgsInfo = union(enum) {
         call_node_offset: std.zig.Ast.Node.Offset,
         /// The number of arguments to this call, not including `bound_arg`.
         num_args: u32,
-        /// z-pass：尾部隐藏 actor 参数个数（task/frame/result），恒 0 或 3。
-        /// 超出 `num_args` 的索引由 analyzeArg 填类型化 undef，pass 回填。
+        /// z-pass: trailing hidden actor param count (task/frame/result), always 0 or 3.
+        /// Indices past `num_args` get typed undef filled by analyzeArg; the pass
+        /// backfills.
         trailing_undefs: u8 = 0,
         /// The ZIR corresponding to all function arguments (other than `bound_arg`, if it
         /// is not `none`). Format is precisely the same as trailing data of ZIR `call`.
@@ -7623,8 +7656,9 @@ const CallArgsInfo = union(enum) {
                     break :arg_val zir_call.bound_arg;
                 }
                 const real_arg_idx = arg_index - @intFromBool(has_bound_arg);
-                // z-pass：z_fn 尾部隐藏参数（task/frame/result）填类型化 undef
-                //（声明期类型已知，无需布局；pass 回填真实指针）。
+                // z-pass: z_fn trailing hidden params (task/frame/result) filled with typed
+                // undef (declaration-time types known, no layout needed; the pass backfills
+                // true pointers).
                 if (real_arg_idx >= zir_call.num_args) {
                     const hidden_ty: Type = .fromInterned(func_ty_info.param_types.get(&zcu.intern_pool)[arg_index]);
                     break :arg_val Air.internedToRef((try pt.undefValue(hidden_ty)).toIntern());
@@ -7732,8 +7766,9 @@ fn analyzeCall(
     } else func_src;
 
     const func_ty_info = zcu.typeToFunc(func_ty).?;
-    // z-pass：z_fn 禁普通调用（actor ABI 与普通调用不一致；须 `z_call`）。
-    // 泛型 z_fn 的声明类型已带位，实例化透传（见 InternPool.getFuncInstance）。
+    // z-pass: z_fn bans ordinary calls (actor ABI inconsistent with ordinary calls;
+    // must `z_call`). Generic z_fn declared types already carry the bit, instantiation
+    // passes through (see InternPool.getFuncInstance).
     if (operation != .@"z_call" and func_ty.isZFn(zcu)) {
         return sema.fail(block, func_src, "function is a z_fn; call it with 'z_call'", .{});
     }
@@ -8131,8 +8166,9 @@ fn analyzeCall(
             .compile_time,
             => unreachable,
         };
-        // z-pass：z_fn 内部 actor 调用恒发普通 .call（外层 R 型 marker 由
-        // zirZCall/zirZSpawn 按用户返回包；operation 仅控制 z_fn 拒绝豁免）。
+        // z-pass: inner actor calls inside z_fn always emit ordinary .call (outer R-type
+        // markers wrapped by zirZCall/zirZSpawn per user return; operation only controls
+        // the z_fn rejection exemption).
         const call_tag: Air.Inst.Tag = call_tag_by_modifier;
 
         try sema.air_extra.ensureUnusedCapacity(gpa, @typeInfo(Air.Call).@"struct".fields.len + runtime_args.len);
@@ -9856,10 +9892,11 @@ fn funcCommon(
 
     const ret_poison = bare_return_type.isGenericPoison();
 
-    // z-pass：z_fn 声明期返回类型改写 —— FuncType 返回 = ActorRet（ABI），
-    // 用户返回 R 进边表（decl/nav 双 key，实例回退 owner）。
-    // IES/error union 的 R 不能直接换 ActorRet（IES 决议/并集语义是 Sema 核心），
-    // 暂不支持（明确报错，避免半吊子状态）。
+    // z-pass: z_fn declaration-time return type rewrite - FuncType return = ActorRet
+    // (ABI); user return R enters the side table (decl/nav dual keys, instances fall
+    // back to owner). IES/error-union R cannot swap ActorRet in directly (IES
+    // resolution / union semantics are Sema core), unsupported for now (explicit error,
+    // no half-baked states).
     const z_user_ret: ?Type = if (!is_z_fn) null else blk: {
         if (inferred_error_set) {
             return sema.fail(block, ret_ty_src, "z_fn with inferred error set is not supported yet", .{});
@@ -28987,8 +29024,9 @@ fn coerceExtra(
     // If the types are the same, we can return the operand.
     if (dest_ty.eql(inst_ty, zcu))
         return inst;
-    // z-pass：z_fn 不参与任何跨类型隐式转换（actor 语义须静态精确，防 ABI 混调；
-    // 两侧同为 z_fn 时走下游既有逻辑，IES/泛型实例流不受影响）。
+    // z-pass: z_fn takes part in no cross-type implicit conversions (actor semantics must
+    // stay statically exact, guarding against ABI mixed calls; both sides z_fn flows to
+    // downstream existing logic, IES/generic-instance flows unaffected).
     if (inst_ty.isZFn(zcu) != dest_ty.isZFn(zcu)) {
         if (!opts.report_err) return error.NotCoercible;
         if (inst_ty.isZFn(zcu)) {
@@ -29067,7 +29105,8 @@ fn coerceExtra(
             const dest_info = dest_ty.ptrInfo(zcu);
 
             // Function body to function pointer.
-            // （z-pass：z_fn 到指针的衰变已由 coerceExtra 顶部总闸拦截，此处恒非 z_fn。）
+            // (z-pass: z_fn-to-pointer decay already intercepted by coerceExtra's top gate;
+            // always non-z_fn here.)
             if (inst_ty.zigTypeTag(zcu) == .@"fn") {
                 const fn_val = try sema.resolveConstDefinedValue(block, LazySrcLoc.unneeded, inst, undefined);
                 const fn_nav = switch (zcu.intern_pool.indexToKey(fn_val.toIntern())) {

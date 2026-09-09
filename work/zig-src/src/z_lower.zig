@@ -1,10 +1,12 @@
 //! z-pass lowering pass.
 //!
-//! 职责：Sema 只发标记（z_call/z_spawn/z_yield/z_resume/z_cancel/z_task），
-//! frame layout 与 AIR 改写完全由本 pass 自我闭环，最终产出 codegen 可直接消费的 AIR。
+//! Responsibility: Sema emits only markers (z_call/z_spawn/z_yield/z_resume/z_cancel/z_task);
+//! frame layout and AIR rewriting are fully self-closed inside this pass, finally producing
+//! AIR that codegen can consume directly.
 //!
-//! 挂载点：`PerThread.analyzeFnBodyInner` 尾（sema 存活、AIR 已定稿、Liveness 未起）。
-//! 时序契约：pass 跑在 Liveness/Legalize/各后端之前，必须无条件展开全部标记。
+//! Hook point: end of `PerThread.analyzeFnBodyInner` (Sema alive, AIR finalized, Liveness not started).
+//! Ordering contract: the pass runs before Liveness/Legalize/all backends and must
+//! unconditionally expand every marker.
 const std = @import("std");
 const Air = @import("Air.zig");
 const InternPool = @import("InternPool.zig");
@@ -15,7 +17,8 @@ const Zcu = @import("Zcu.zig");
 const assert = std.debug.assert;
 const log = std.log.scoped(.z_lower);
 
-/// 每个已分析函数一份的 lowering 记录（骨架：标记普查；布局字段随 leaf 切片加入）。
+/// One lowering record per analyzed function (skeleton: marker census;
+/// layout fields accrue as leaf slices land).
 pub const FnRecord = struct {
     is_z_fn: bool,
     n_z_call: u32 = 0,
@@ -24,27 +27,28 @@ pub const FnRecord = struct {
     n_z_resume: u32 = 0,
     n_z_cancel: u32 = 0,
     n_z_task: u32 = 0,
-    /// L1a 已改写（leaf dispatch 落地；codegen 不应再见到标记）。
+    /// Lowered (leaf dispatch landed; codegen must not see markers again).
     lowered_leaf: bool = false,
-    /// 已改写（纯转发 compositor 双 block 落地）。
+    /// Lowered (pure-forwarding compositor dual-block landed).
     lowered_comp: bool = false,
 };
 
-/// z-pass 隐藏参数个数（task/frame/result；AstGen.zig／Sema.zig 同名常量同步，禁魔术值）。
-/// 无类型（comptime_int）：u32/usize 上下文通吃，免 @as/@intCast
-///（定死 :usize 只会把转换搬到 u32 站点，还得用更重的 @intCast）。
+/// z-pass hidden parameter count (task/frame/result; keep in sync with the
+/// same-named constant in AstGen.zig/Sema.zig, no magic values).
+/// Untyped (comptime_int): fits both u32 and usize contexts, avoiding @as/@intCast
+/// (pinning :usize would only move conversions to u32 sites, needing heavier @intCast).
 const z_hidden_param_count = 3;
 
-/// z-pass 版式常量：Task = lib/std/ztask.zig Task{ meta:0, canceling:1, state:2 }，
-/// frame tuple = { pc:0, params.., spills.. }（params/spill 槽恒 1+idx 派生，不另设常量）。
-/// 改 Task 字段序或 frame 布局时必须同步改。
+/// z-pass layout constants: Task = lib/std/ztask.zig Task{ meta:0, canceling:1, state:2 },
+/// frame tuple = { pc:0, params.., spills.. } (param/spill slots always derive as 1+idx,
+/// no separate constants). Keep in sync when changing Task field order or frame layout.
 const z_task_field_canceling: u32 = 1;
 const z_task_field_state: u32 = 2;
 const z_frame_field_pc: u32 = 0;
 
-/// ActorRet = enum{ yielded:0, done:1 }（Sema z_actor_ret_ty 合成）；
-/// State union = { running:0, yielded:1, resuming:2, done:3, canceled:4 }（Task.state）。
-/// enumValueFieldIndex 按序取 tag 值，改枚举序时必须同步改。
+/// ActorRet = enum{ yielded:0, done:1 } (synthesized by Sema z_actor_ret_ty);
+/// State union = { running:0, yielded:1, resuming:2, done:3, canceled:4 } (Task.state).
+/// enumValueFieldIndex reads tag values by order; keep in sync when reordering the enums.
 const z_actor_yielded: u32 = 0;
 const z_actor_done: u32 = 1;
 const z_state_running: u32 = 0;
@@ -53,7 +57,7 @@ const z_state_resuming: u32 = 2;
 const z_state_done: u32 = 3;
 const z_state_canceled: u32 = 4;
 
-/// analyzeFnBodyInner 尾调用：普查标记并登记；直连 leaf 首个增量改写。
+/// Census markers and register at the end of analyzeFnBodyInner; straight-line leaf rewrite.
 pub fn lowerFnBody(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.SemaError!void {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
@@ -72,8 +76,9 @@ pub fn lowerFnBody(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
             .z_task => rec.n_z_task += 1,
             else => {},
         }
-        // z_yield/z_task 只可能出现在 z_fn 体内（AstGen 门禁；z_fn 禁 inline，
-        // 内联搬运带不过来；comptime 块禁标记）。违反 = Sema 侧 bug。
+        // z_yield/z_task may only appear inside z_fn bodies (gated by AstGen;
+        // z_fn cannot be inline so inlining cannot carry them along; markers are
+        // banned in comptime blocks). Violation = Sema-side bug.
         assert(tag != .z_yield or is_z_fn);
         assert(tag != .z_task or is_z_fn);
     }
@@ -85,13 +90,15 @@ pub fn lowerFnBody(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         rec.n_z_cancel, rec.n_z_task,
     });
 
-    // 纯 leaf（有 yield、无 driver 标记；z_task 由 pass 原位展开）
-    // → frame+dispatch 改写。不合形状一律跳过（标记残留 → codegen 报 TODO，基线行为不变）。
+    // Pure leaf (has yield, no driver markers; z_task is expanded in place by the pass)
+    // -> frame+dispatch rewrite. Skip on any shape mismatch (leftover markers ->
+    // codegen reports TODO, baseline behavior unchanged).
     if (is_z_fn and rec.n_z_yield > 0 and rec.n_z_spawn == 0 and rec.n_z_call == 0 and
         rec.n_z_resume == 0 and rec.n_z_cancel == 0)
     {
-        // P2：快照＋断言＋回滚（非成功即恢复 lowering 前状态，marker 残留→TODO；
-        // 孤儿变异永不外泄——改写前置门原则的制度兜底）。
+        // Snapshot + assert + rollback (restore the pre-lowering state on anything
+        // but success; leftover markers -> TODO; orphaned mutations never leak -
+        // the institutional backstop of the mutate-then-read-only principle).
         var snap = try ZSnap.capture(sema);
         defer snap.release(sema);
         const ok_leaf = try lowerLeaf(pt, func_index, sema);
@@ -104,8 +111,9 @@ pub fn lowerFnBody(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         }
     }
 
-    // 纯转发 compositor（z_call 有、yield/spawn/resume/cancel 无）
-    // → 双 block 展开（callee 未登记/形状不合即跳过，marker 残留保基线）。
+    // Pure-forwarding compositor (has z_call, no yield/spawn/resume/cancel)
+    // -> dual-block expansion (skip when the callee is unregistered or the shape
+    // mismatches; leftover markers preserve the baseline).
     if (is_z_fn and rec.n_z_call > 0 and rec.n_z_yield == 0 and rec.n_z_spawn == 0 and
         rec.n_z_resume == 0 and rec.n_z_cancel == 0)
     {
@@ -121,13 +129,15 @@ pub fn lowerFnBody(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
         }
     }
 
-    // plain fn 内顶层 spawn/resume/cancel 展开（z_fn 内的 spawn 留驱动层；
-    // z_fn 内的 cancel（compositor 驱动子任务）留待后续实现）。
-    // drive 先行：解码依赖 spawn 链完整（marker/zcall/inner），spawn 展开把
-    // z_spawn→wrap payload、z_call→dbg 空操作，亲手销毁 drive 解码输入；
-    // drive 合成只 append 不 clobber（值/索引引用稳定），spawn 后跑适配。
-    // 终止性：两内循环每轮恒消费一个 marker（成功→tag 消失，失败→进 skipped），
-    // 单调递减必收敛，无需轮数上限。
+    // Expand top-level spawn/resume/cancel in plain fns (spawn inside z_fn belongs to
+    // the driver layer; cancel inside z_fn (the compositor drives subtasks) is left
+    // for later implementation). Drive runs first: decoding needs the spawn chain
+    // intact (marker/zcall/inner); spawn expansion rewrites z_spawn -> wrap payload and
+    // z_call -> dbg no-op, destroying drive's decode input by hand; drive synthesis only
+    // appends, never clobbers (value/index references stay stable), so running after
+    // spawn fits. Termination: each inner loop always consumes one marker per round
+    // (success -> tag gone, failure -> skipped), monotonically decreasing so it converges
+    // with no round cap.
     if (!is_z_fn and (rec.n_z_spawn > 0 or rec.n_z_resume > 0 or rec.n_z_cancel > 0)) {
         try expandDrive(pt, func_index, sema);
         try expandSpawn(pt, func_index, sema);
@@ -138,10 +148,11 @@ pub fn lowerFnBody(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema)
     try zcu.z_lower_fns.put(gpa, func_index, rec);
 }
 
-/// z-pass：段号哨兵（TOP 透传：args/标注，支配全块；与旧 chunk TOP 同值）。
+/// z-pass: segment-number sentinel (TOP passthrough: args/annotations dominate the whole
+/// body; same value as the old chunk TOP).
 const seg_top: u32 = std.math.maxInt(u32);
 
-/// z-pass：TOP 透传 tag 集。segOf／窄门唯一源（组装侧字面 arm 待 2b 收敛）。
+/// z-pass: TOP passthrough tag set. The sole source used by segOf and the narrow gate.
 fn isSegTop(tag: Air.Inst.Tag) bool {
     return switch (tag) {
         .arg, .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index => true,
@@ -149,15 +160,16 @@ fn isSegTop(tag: Air.Inst.Tag) bool {
     };
 }
 
-/// z-pass 段号函数（旧边分类用；plant 发射走 survey 体树，不在此）。
-/// 直线体段号＝之前严格的 z_yield 数。null＝体外成员；TOP tag→seg_top。
+/// z-pass segment-number function (used by the edge classifier; plant emission walks the
+/// survey body tree instead). A straight-line body segment number = the count of
+/// strictly-earlier z_yields. null = off-body member; TOP tag -> seg_top.
 fn segOf(tags: []const Air.Inst.Tag, pos_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, u32), yields: []const u32, inst: Air.Inst.Index) ?u32 {
     const p = pos_of.get(inst) orelse return null;
     if (isSegTop(tags[@intFromEnum(inst)])) return seg_top;
     return segAt(yields, p);
 }
 
-/// z-pass Slice B+：段号核心（yields 升序；之前严格的挂起点计数）。
+/// Segment-number core (yields ascending; count of strictly-earlier suspend points).
 fn segAt(yields: []const u32, p: u32) u32 {
     var seg: u32 = 0;
     for (yields) |yp| {
@@ -166,27 +178,33 @@ fn segAt(yields: []const u32, p: u32) u32 {
     return seg;
 }
 
-/// z-pass Slice B+：嵌套位置投影（最外层顶层容器位置；直线体恒直中）。
-/// 顶层直查；嵌套经 body_of 上溯（容器与成员同 chunk，投影即 chunk 归属）。
-/// 归属缺失→null（fail-loud；调用方沿旧口径 TODO）。
+/// Nested position projection (outermost top-level container position; a straight-line
+/// body always hits directly). Direct lookup at top level; nested positions walk up via
+/// body_of (a container shares the chunk with its members, so projection is chunk
+/// membership). Missing membership -> null (fail-loud; callers fall back to TODO as before).
 fn outerTopPos(survey: *const CfgSurvey, pos_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, u32), inst: Air.Inst.Index) ?u32 {
     if (pos_of.get(inst)) |p| return p;
     var cur = inst;
     while (true) {
         const b = survey.body_of.get(cur) orelse return null;
-        if (b == 0) break; // cur 已是顶层成员
+        if (b == 0) break; // cur is already a top-level member
         cur = survey.bodies.items[b].owner orelse return null;
     }
     return pos_of.get(cur);
 }
 
-/// z-pass plant-label：分类 TODO 行（变异前明确拒绝；返回 false 供调用方直接 return）。
-/// 切片归属（review §2-#4 单点映射，调用处免逐条标注）：
-/// - `plant-empty/mixed-nyi`＝语义恒拒（空函数／yield+zcall 混用，Sema 已拒，此处纵深）；
+/// plant-label: classified TODO lines (explicitly reject before mutating; return false
+/// for the caller to return directly). Slice ownership (single mapping point, so call
+/// sites need no per-line notes):
+/// - `plant-empty/mixed-nyi` = permanently rejected semantics (empty fn / yield+zcall
+///   mixing, already rejected by Sema; defense in depth here);
 /// - `plant-nested-*/plant-arm-*/plant-orphan/plant-rid/plant-ret-*/plant-slot/plant-load/plant-switch-loop/plant-yield-mismatch`
-///   ＝leaf survey 防火墙族（未知形状明确拒绝，恒常驻；绿探针永不触发，矩阵为证）；
-/// - `plant-nested-spill/yieldval-merge/scalar/void/noret-nyi`＝leaf 值流边界（新形状先拒后收，归 leaf 切片）；
-/// - comp 侧（lowerCompPlant1b1/lowerCompLoop）不用 zTodo，一律 `return false` 门拒。
+///   = leaf survey firewall family (unknown shapes explicitly rejected, permanently
+///   resident; green probes never trigger, the matrix is the proof);
+/// - `plant-nested-spill/yieldval-merge/scalar/void/noret-nyi` = leaf value-flow boundary
+///   (new shapes rejected first, admitted later; owned by leaf slices);
+/// - the comp side (lowerCompPlant1b1/lowerCompLoop) never uses zTodo; gates always
+///   reject with `return false`.
 fn zTodo(cond: ?Air.Inst.Index, why: []const u8) bool {
     if (cond) |c| {
         log.debug("cfg split: TODO {s} cond=%{}", .{ why, @intFromEnum(c) });
@@ -196,13 +214,16 @@ fn zTodo(cond: ?Air.Inst.Index, why: []const u8) bool {
     return false;
 }
 
-/// z-pass：leaf 值窄门（终态前置）。直线体判据，与下游边分类逐项同构：
-/// void 跨挂起→放行（void_users 改写）；z_yield 值跨挂起→noreturn/零位宽跳、其余放行
-/// （ResumeArg 可为任意有位宽类型）；其余值跨挂起→noreturn 跳、标量放行、非标量跳；
-/// Walker 未知形状（!ok）→不投票（下游兜底跳）；体外用点/TOP 位用点→跳（与下游同）。
-/// 等价性：本门 SKIP ⟹ 下游对同一边必 SKIP（严格介于的 yield 蕴含 chunk 异块）；
-/// 本门放行＝不改变任何行为。故矩阵零变化；解禁 (A) 并把跨挂起判定从文本序升级为
-/// 支配/CFG（值规则终态不动）。
+/// leaf value narrow gate (front gate of the final shape). Straight-line body criterion,
+/// item-for-item isomorphic with the downstream edge classifier: void across suspend ->
+/// admit (void_users rewrite); z_yield value across suspend -> skip noreturn/zero-width,
+/// admit the rest (ResumeArg may be any type with bit width); other values across
+/// suspend -> skip noreturn, admit scalars, skip non-scalars; Walker unknown shape (!ok)
+/// -> abstain (downstream falls back to skip); off-body use points / TOP uses -> skip
+/// (same as downstream). Equivalence: this gate SKIP ==> downstream must SKIP the same
+/// edge (a strictly-intervening yield implies different chunks); this gate admit =
+/// changes no behavior, so the matrix cannot change. Cross-suspend judgment is
+/// dominance/CFG-based, not textual order (the value rules are final).
 fn leafNarrowGate(pt: Zcu.PerThread, sema: *Sema, survey: *const CfgSurvey, orig_body: []const Air.Inst.Index, pos_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, u32), yields: []const u32) Zcu.SemaError!bool {
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
@@ -213,20 +234,22 @@ fn leafNarrowGate(pt: Zcu.PerThread, sema: *Sema, survey: *const CfgSurvey, orig
     for (orig_body) |def| {
         const dtag = tags[@intFromEnum(def)];
         if (isSegTop(dtag)) continue;
-        // plant var 帧化：alloc 将改为 frame 槽指针（无跨挂起值语义），窄门不适用。
+        // plant var framing: alloc will become a frame slot pointer (no cross-suspend
+        // value semantics), so the narrow gate does not apply.
         if (dtag == .alloc) continue;
-        // Slice B+：嵌套位置投影（旧口径缺键即 panic/TODO；投影后直线体数值恒等）。
+        // Nested position projection (the old caliber panics/TODOs on missing keys;
+        // values are identical for straight-line bodies after projection).
         const dp = outerTopPos(survey, pos_of, def) orelse return true;
         var i: u32 = 0;
         while (i < flat_len) : (i += 1) {
             const user: Air.Inst.Index = @enumFromInt(i);
             if (user == def) continue;
             const r = try walker.visit(user, .{ .find = def });
-            if (!r.ok) continue; // 未知形状不投票，下游兜底跳。
+            if (!r.ok) continue; // Unknown shapes abstain; downstream falls back to skip.
             if (!r.found) continue;
             const up = outerTopPos(survey, pos_of, user) orelse return true;
             if (isSegTop(tags[@intFromEnum(user)])) return true;
-            // 跨挂起：存在严格介于 def/user 之间的 z_yield（蕴含 chunk 异块）。
+            // Cross-suspend: a z_yield strictly between def/user (implies different chunks).
             const lo = @min(dp, up);
             const hi = @max(dp, up);
             var cross = false;
@@ -241,11 +264,14 @@ fn leafNarrowGate(pt: Zcu.PerThread, sema: *Sema, survey: *const CfgSurvey, orig
             if (T.toIntern() == .void_type) continue;
             if (T.toIntern() == .noreturn_type) return true;
             if (dtag == .z_yield) {
-                // 零位宽 ResumeArg 与有位宽同路（frame 零尺寸槽直通），窄门放行。
+                // Zero-width ResumeArg takes the same road as with-width ones (zero-size
+                // frame slots pass through); the narrow gate admits.
                 continue;
             }
-            // 指针跨挂起放行（plant var 帧化 flat 全扫全体 alloc，门期一切 Sema 指针恒
-            // frame-稳定（alloc→帧／.arg／常量，无栈残留可能）→下游通用 spill 槽直存合法）。
+            // Admit pointers across suspend (plant var framing flat-scans every alloc;
+            // at gate time every Sema pointer is permanently frame-stable (alloc -> frame /
+            // .arg / constants, no stack residue possible) -> downstream may store directly
+            // into generic spill slots).
             switch (T.zigTypeTag(zcu)) {
                 .int, .float, .comptime_int, .comptime_float, .bool, .@"enum", .error_set, .pointer => {},
                 else => return true,
@@ -255,39 +281,51 @@ fn leafNarrowGate(pt: Zcu.PerThread, sema: *Sema, survey: *const CfgSurvey, orig
     return false;
 }
 
-/// 直线性 leaf（返回 void）改写。user params 进 frame＋uses 改写。
-/// z_task 原位映射。跨 yield 值 spill（标量落 frame 槽）。
-/// 成功返回 true；形状不合返回 false（调用方跳过，标记残留保基线）。
-/// plant 边结构（def→user 跨挂起；uchunk＝用点真实段号，直线段号／survey 段号）。
+/// Rewrite a straight-line leaf (returns void). Move user params into the frame +
+/// rewrite uses. Map z_task in place. Spill values across yield (scalars land in frame
+/// slots). Return true on success; false on shape mismatch (the caller skips; leftover
+/// markers preserve the baseline).
+/// plant edge struct (def->user across suspend; uchunk = the use point's true segment
+/// number: straight-line number / survey number).
 const SpillEdge = struct { def: Air.Inst.Index, user: Air.Inst.Index, uchunk: u32 };
-/// plant 物料对（槽指针＋值；store/load 各一）。
+/// plant material pair (slot pointer + value; one each for store/load).
 const ZPlantMat = struct { fp: Air.Inst.Index, ld: Air.Inst.Index };
-/// plant 用点键（(user,def)→现载 load；merge／R-head 各一表，同 def 跨段多边各自精确）。
+/// plant use-point key ((user,def) -> currently-loaded load; merge / R-head each keep
+/// one table; multiple cross-segment edges of the same def stay each exact).
 const ZUseKey = struct { user: Air.Inst.Index, def: Air.Inst.Index };
-/// plant yield 值物化输入（R-head 内 Task.state.resuming payload→frame 槽现载；
-/// void 挂起传 null——R-head 无额外动作，行为与旧 void 路径逐字一致）。
-/// def＝本 R 对应的 z_yield；task＝隐藏 task_arg；
-/// task_ty＝真 Task 型（z_fn_task_types 登记；隐藏参擦除为 *anyopaque 不可用，见 cancelPtr 同构）。
+/// plant yield-value materialization input (inside R-head: Task.state.resuming payload ->
+/// currently-loaded frame slot; void suspends pass null - R-head takes no extra action,
+/// behavior identical word-for-word with the old void path).
+/// def = this R's z_yield; task = hidden task_arg;
+/// task_ty = the true Task type (registered in z_fn_task_types; the hidden param erases to
+/// *anyopaque which is unusable, see the cancelPtr isomorphism).
 const ZYieldMat = struct { def: Air.Inst.Index, task: Air.Inst.Ref, task_ty: Type };
-/// 循环挂起核心：loop 体内单挂起点的定位快照（门唯一真相源，纯读零变异产出）。
-/// 祖先链：wrap（顶层 block）→ loop 体 → cond 分流 → 挂起臂内 marker（臂形）；
-/// 或 wrap → loop 体直系 marker（体形，whiletrue：前导早退块＋z_call＋尾码＋repeat）。
-/// 装配只动挂起臂体／loop 体，循环骨架（block/loop/repeat）原样保留。
-/// var 帧槽：循环携带 var（顶层 alloc，经 leaf `plant var 帧化`同构登记）随本快照
-/// 同步携带（alloc_defs owned 拷入，门后 frame 布局消费，见 lowerCompLoop 步骤一）。
-/// 臂快照：挂起臂体 owned 拷入（arm_owned；装配复用免二次定位，leaf znest 同构）。
-/// 槽类型取 pointee（`T` 值类型，leaf 1092 行同构 `a_ty.toIntern()`；alloc 指令 Data.ty
-/// 系 `*T` 指针型，frame 存值槽——禁整指针直存，port 时必错）。
+/// Loop-suspend core: locating snapshot of the single suspend point inside a loop body
+/// (the gate's sole source of truth, produced read-only with zero mutation). Ancestor
+/// chain: wrap (top-level block) -> loop body -> cond fork -> marker inside the suspend
+/// arm (arm shape); or wrap -> direct marker in the loop body (body shape; whiletrue:
+/// leading early-exit block + z_call + tail code + repeat). Assembly touches only the
+/// suspend arm body / loop body; the loop skeleton (block/loop/repeat) stays as-is.
+/// var frame slots: loop-carried vars (top-level allocs, registered isomorphically with
+/// leaf `plant var framing`) ride along with this snapshot (alloc_defs copied owned;
+/// consumed by frame layout after the gate, see lowerCompLoop step one). Arm snapshot:
+/// the suspend arm body copied owned (arm_owned; assembly reuses it to skip re-locating,
+/// isomorphic with leaf znest). Slot types take the pointee (`T` value type, isomorphic
+/// with leaf line 1092 `a_ty.toIntern()`; an alloc instruction's Data.ty is the `*T`
+/// pointer type while the frame stores value slots - never store the whole pointer
+/// directly, it breaks at port time).
 const ZLoopSite = struct {
     wrap: Air.Inst.Index,
     loop_body: Air.Inst.Index,
     cond: Air.Inst.Index,
-    then_arm: bool, // 挂起点所在臂（false＝else 臂，P4-1 两臂皆接；体形恒 true）
-    body_line: bool, // true＝loop 体直挂形（whiletrue；挂起体即 loop 体，cond 系前导早退块）
-    arm_len: usize, // 挂起臂原长（splice 位置会计校验）
-    pos: usize, // 挂起臂内 marker 位置（双置放切分点）
-    marker: Air.Inst.Index, // z_call 标记
-    inner: Air.Inst.Index, // marker trailing 内层原生 call
+    then_arm: bool, // The arm holding the suspend point (false = else arm; both arms admitted;
+    // always true for the body shape)
+    body_line: bool, // true = loop-body-direct shape (whiletrue; the suspend body is the
+    // loop body, cond is the leading early-exit block)
+    arm_len: usize, // Original suspend-arm length (splice position accounting check)
+    pos: usize, // Marker position inside the suspend arm (dual-placement split point)
+    marker: Air.Inst.Index, // The z_call marker
+    inner: Air.Inst.Index, // The marker trailing's inner native call
     callee_ref: Air.Inst.Ref,
     callee_fi: InternPool.Index,
     args: std.ArrayListUnmanaged(Air.Inst.Ref),
@@ -298,12 +336,15 @@ const ZLoopSite = struct {
     alloc_tys: std.ArrayListUnmanaged(Type),
     arm_owned: std.ArrayListUnmanaged(Air.Inst.Index),
     arm_hints: Air.CondBr.BranchHints,
-    // cond 位消费站（bnd-while-cond：cond 计算含挂起站，值直作 cond_br 条件位）。
-    // cond_site=false＝纯计算 cond（零触动）；true＝cond 块内恰一 z_call，
-    // cond_br operand 直指其 marker。站装配与体站同构（每轮 setup＋新子），
-    // done 后续行（CONT_c）取 bool 接 cond_br；callee/args/child_ty 由 loop 门补全。
+    // cond-bit consumer station (bnd-while-cond: cond computation contains a suspend
+    // station whose value feeds the cond_br condition bit directly).
+    // cond_site=false = purely computed cond (untouched); true = exactly one z_call
+    // inside the cond block, with the cond_br operand pointing at its marker. Station
+    // assembly is isomorphic with body stations (setup + fresh child per round);
+    // the done-continuation (CONT_c) takes a bool into cond_br; the loop gate fills in
+    // callee/args/child_ty.
     cond_site: bool,
-    cond_pos: usize, // bbody 内 marker 位置（splice 切分点）
+    cond_pos: usize, // Marker position inside bbody (splice split point)
     cond_marker: Air.Inst.Index,
     cond_inner: Air.Inst.Index,
     cond_callee_ref: Air.Inst.Ref,
@@ -313,21 +354,25 @@ const ZLoopSite = struct {
     cond_child_ty: Type,
     cond_child_r_ty: Type,
 };
-/// 循环挂起点定位（门唯一真相源，纯读零变异产出；失败→null）。
-/// 识别形：顶层＝透传（arg/dbg/alloc/store_safe）＋单循环容器＋尾 ret；
-/// 容器＝单 block 包单 loop；loop 体＝单 block（cond 计算块）＋尾 repeat；
-/// 臂形：体块尾必为 cond_br（循环条件），挂起臂＝then/else 任一臂内单 z_call；
-/// 体形（whiletrue）：体＝[前导早退块（内单 cond，两臂 br，一臂出 wrap），单 z_call，尾码，repeat]。
-/// 装配只动挂起臂体，循环骨架（block/loop/repeat）原样保留。
-/// 循环容器帧（两形共享：臂形／体直挂；纯读零变异）。
-/// 顶层＝透传＋单 block 包单 loop＋尾 ret；loop 体尾必 repeat。
-/// 臂形 loop 体＝[单 block, repeat]；体形 loop 体＝[前导块, z_call, 尾码, repeat] 直铺。
+/// Locate the loop suspend point (the gate's sole source of truth, produced read-only
+/// with zero mutation; null on failure). Recognized shapes: top level = passthrough
+/// (arg/dbg/alloc/store_safe) + single loop container + tail ret; container = single
+/// block wrapping a single loop; loop body = single block (cond computation block) +
+/// trailing repeat; arm shape: the body block must end with cond_br (the loop condition),
+/// the suspend arm = a single z_call in either the then or else arm; body shape
+/// (whiletrue): body = [leading early-exit block (single cond inside, both arms br, one
+/// arm exits the wrap), single z_call, tail code, repeat]. Assembly touches only the
+/// suspend arm body; the loop skeleton (block/loop/repeat) stays as-is.
+/// Loop container frame (shared by both shapes: arm / body-direct; read-only, zero
+/// mutation). Top level = passthrough + single block wrapping a single loop + tail ret;
+/// the loop body must end with repeat. Arm-shape loop body = [single block, repeat];
+/// body-shape loop body = [leading block, z_call, tail code, repeat] laid flat.
 const ZLoopFrame = struct {
     wrap: Air.Inst.Index,
     loop_inst: Air.Inst.Index,
-    lbody: []const Air.Inst.Index, // loop 载荷体（借用，禁跨 append）
+    lbody: []const Air.Inst.Index, // The loop payload body (borrowed; must not cross append)
 };
-/// 容器识别（两形共享前段；失败→null）。
+/// Recognize the container (front section shared by both shapes; null on failure).
 fn zLoopFrameOf(
     sema: *Sema,
     main_body: []const Air.Inst.Index,
@@ -343,8 +388,9 @@ fn zLoopFrameOf(
                 .alloc, .store, .store_safe,
                 .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline,
                 .ret, .ret_safe,
-                // 增量二：尾 load 容（loop 后取值返，如 return i；
-                // 主扫描收 pre_code＋支配门 spill 登记，下游全覆盖，定位器不设卡）。
+                // Admit tail loads (post-loop value return, e.g. return i; the main scan
+                // collects pre_code + the dominance gate registers spills with full
+                // downstream coverage, so the locator sets no bar).
                 .load,
                 => {},
                 .block => {
@@ -357,14 +403,16 @@ fn zLoopFrameOf(
         break :blk w;
     };
     const wrap_block = wrap orelse return null;
-    // 容器＝单 block 包单 loop（wrap 体经容器归一后 loan 借用仍稳；body_len 现读）。
+    // Container = single block wrapping a single loop (the wrap body stays stably
+    // borrowed after container normalization; body_len read live).
     const wrap_pay = datas[@intFromEnum(wrap_block)].ty_pl.payload;
     const wbx = tmp.extraData(Air.Block, wrap_pay);
     if (wbx.data.body_len != 1) return null;
     const wbody: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[wbx.end..][0..wbx.data.body_len]);
     const loop_inst = wbody[0];
     if (tags[@intFromEnum(loop_inst)] != .loop) return null;
-    // loop 体尾必 repeat（两形共有；臂形另要求 [单 block, repeat]，见臂分支）。
+    // The loop body must end with repeat (shared by both shapes; the arm shape
+    // additionally requires [single block, repeat], see the arm branch).
     const lbx = tmp.extraData(Air.Block, datas[@intFromEnum(loop_inst)].ty_pl.payload);
     if (lbx.data.body_len == 0) return null;
     const lbody: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[lbx.end..][0..lbx.data.body_len]);
@@ -385,24 +433,28 @@ fn zLoopSiteOf(
     const fr = zLoopFrameOf(sema, main_body) orelse return null;
     const wrap_block = fr.wrap;
     const lbody = fr.lbody;
-    // 臂形：loop 体＝[单 block（cond 计算块）, repeat]；体块尾必为 cond_br
-    // （Sema cond 求值＋分流；前置 dbg/load/cmp 皆容，零枚举）。他形→体直挂分支试识别。
+    // Arm shape: loop body = [single block (cond computation block), repeat]; the body
+    // block must end with cond_br (Sema cond evaluates + forks; leading dbg/load/cmp
+    // all admitted, zero enumeration). Other shapes -> try the body-direct branch.
     if (lbody.len != 2 or tags[@intFromEnum(lbody[0])] != .block) return zLoopBodySiteOf(sema, fr);
     const body_block = lbody[0];
     const bbx = tmp.extraData(Air.Block, datas[@intFromEnum(body_block)].ty_pl.payload);
     if (bbx.data.body_len == 0) return null;
     const bbody: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[bbx.end..][0..bbx.data.body_len]);
-    // 体块尾必为 cond_br（Sema cond 求值＋分流；前置 dbg/load/cmp 皆容，零枚举）。
+    // The body block must end with cond_br (Sema cond evaluates + forks; leading
+    // dbg/load/cmp all admitted, zero enumeration).
     const cond = bbody[bbody.len - 1];
     if (tags[@intFromEnum(cond)] != .cond_br) return null;
     const cx = tmp.extraData(Air.CondBr, datas[@intFromEnum(cond)].pl_op.payload);
     const then_arm_body: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx.end..][0..cx.data.then_body_len]);
     const else_arm_body: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx.end + cx.data.then_body_len ..][0..cx.data.else_body_len]);
-    // while 形：then 臂挂起＋else 臂出循环（二选一：挂起臂恒为 then，else 为 br 出块）。
-    // 立柱只接此形（whiletrue 另形除外）；他形→null。
-    // cond 位消费：cond 块内（cond_br 前）恰一 z_call（cond 站），cond_br
-    // operand 直指其 marker（bool 直作条件位）；marker 后 cond_br 前只容 dbg；
-    // 无 cond 站→纯 cond 计算原样（cond_site=false）。
+    // While shape: then arm suspends + else arm exits the loop (exclusive: the suspend
+    // arm is always then, else is br-out-of-block). The pillar admits only this shape
+    // (whiletrue takes the other shape); other shapes -> null.
+    // cond-bit consumption: exactly one z_call inside the cond block before cond_br
+    // (the cond station), with the cond_br operand pointing at its marker (the bool
+    // feeds the condition bit directly); only dbg admitted between marker and cond_br;
+    // No cond station -> pure cond computation as-is (cond_site=false).
     var cpos: ?usize = null;
     for (bbody[0 .. bbody.len - 1], 0..) |ai, k| {
         const at = tags[@intFromEnum(ai)];
@@ -413,31 +465,36 @@ fn zLoopSiteOf(
             continue;
         }
         if (cpos == null) {
-            // cond 站前：纯 cond 计算容（纯 cond 形同构：load/cmp 前置）。
+            // Before the cond station: pure cond computation admitted (isomorphic with
+            // the pure-cond shape: leading load/cmp).
             if (compPureData(at) or at == .load or at == .store or at == .store_safe) continue;
         }
-        // 站后余项只容 dbg（装配落 CONT_c 后 cond_br 前）。
+        // Only dbg admitted in the post-station remainder (assembly lands after CONT_c,
+        // before cond_br).
         return null;
     }
     var cond_marker: Air.Inst.Index = undefined;
     var cond_inner: Air.Inst.Index = undefined;
     const cond_site = if (cpos) |cp| blk: {
         cond_marker = bbody[cp];
-        // cond 位直指 cond 站 marker（operand 在 data.pl_op，extra 记录无此字段）。
+        // The cond bit points at the cond station marker (the operand lives in
+        // data.pl_op; the extra record has no such field).
         if (datas[@intFromEnum(cond)].pl_op.operand.toIndexAllowNone()) |op_i| {
             if (op_i != cond_marker) return null;
         } else return null;
         const cmp2 = datas[@intFromEnum(cond_marker)].ty_pl.payload;
         cond_inner = @enumFromInt(sema.air_extra.items[cmp2 + 1]);
         if (tags[@intFromEnum(cond_inner)] != .call) return null;
-        // cond 站后余项（marker 后 cond_br 前）只容 dbg（装配落 CONT_c 后）。
+        // Post-cond-station remainder (after marker, before cond_br) admits only dbg
+        // (assembly lands after CONT_c).
         for (bbody[cp + 1 .. bbody.len - 1]) |ai2| {
             const t2 = tags[@intFromEnum(ai2)];
             if (t2 != .dbg_stmt and t2 != .dbg_empty_stmt) return null;
         }
         break :blk true;
     } else false;
-    // 诊断（定位失败分级：门内唯一 log，失败即知哪级，生产零影响）。
+    // Diagnostics (graded locate failures: the only log inside the gate; a failure
+    // tells which grade; zero production impact).
     var pos: ?usize = null;
     for (then_arm_body, 0..) |ai, k| {
         if (tags[@intFromEnum(ai)] == .@"z_call") {
@@ -454,14 +511,18 @@ fn zLoopSiteOf(
     const mp = datas[@intFromEnum(marker)].ty_pl.payload;
     const inner: Air.Inst.Index = @enumFromInt(sema.air_extra.items[mp + 1]);
     if (tags[@intFromEnum(inner)] != .call) return null;
-    // 臂快照 owned 拷入（leaf znest 同构：extra 只读借用，append 期重分配悬空；
-    // 装配复用免二次定位，禁漂移）。hints 同步快照（回写保留，writeBodyAt 同构）。
+    // Arm snapshot copied owned (isomorphic with leaf znest: extra is read-only borrowed
+    // and dangles across append-era reallocation; assembly reuses it to skip re-locating,
+    // no drift). Hints snapshotted in sync (kept for write-back, isomorphic with
+    // writeBodyAt).
     var arm_owned: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     errdefer arm_owned.deinit(sema.gpa);
     arm_owned.appendSlice(sema.gpa, then_arm_body) catch return null;
-    // var 帧槽：顶层 alloc 全登记（leaf `plant var 帧化`同构：void 槽明确拒绝，他形 null）。
-    // owned 拷入（门后 frame 布局消费；零 append 期借用稳定，拷贝防后人悬空）。
-    // 槽类型＝pointee 值类型（leaf 1092 行同构；frame 存值槽，改写经槽指针直通）。
+    // var frame slots: register every top-level alloc (isomorphic with leaf `plant var
+    // framing`: void slots explicitly rejected, other shapes null). Copied owned
+    // (consumed by frame layout after the gate; no append-era borrow-stability, copies
+    // guard against later dangling). Slot types = pointee value types (isomorphic with
+    // leaf line 1092; the frame stores value slots, rewrites pass through slot pointers).
     var alloc_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     errdefer alloc_defs.deinit(sema.gpa);
     var alloc_tys: std.ArrayListUnmanaged(Type) = .empty;
@@ -508,17 +569,21 @@ fn zLoopSiteOf(
         .cond_child_r_ty = if (cond_site) datas[@intFromEnum(cond_marker)].ty_pl.ty.toType() else undefined,
     };
 }
-/// 体直挂形定位（whiletrue；增量三；纯读零变异，失败→null）。
-/// 体＝loop 载荷直铺：[前导早退块（marker 前恰一 block，内单 cond，两臂单 br，
-/// 一臂出 wrap＝break，另一臂自块＝继续），单 z_call，尾码（load/store/add/纯/dbg），repeat]。
-/// 前导 cond 每轮重算天然支配，无需值门；break 出 wrap 落 wrap 后＝DONE 路，零改写。
-/// 无前导纯 while(true)（EXIT 闲置“永 yield”语义）他轮，容后再议。
+/// Locate the body-direct shape (whiletrue; read-only, zero mutation; null on failure).
+/// Body = loop payload laid flat: [leading early-exit block (exactly one block before
+/// the marker, single cond inside, single br per arm, one arm exits the wrap = break,
+/// the other returns to its own block = continue), single z_call, tail code
+/// (load/store/add/pure/dbg), repeat]. The leading cond recomputes every round so it
+/// dominates naturally; no value gate needed; break-out-of-wrap lands after the wrap =
+/// the DONE road, zero rewriting. Bare while(true) with no leading block (EXIT-idle
+/// "yield forever" semantics) is another shape, deferred until admitted.
 fn zLoopBodySiteOf(sema: *Sema, fr: ZLoopFrame) ?ZLoopSite {
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     const tmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
     const lbody = fr.lbody;
-    // 体直系单 z_call（两形互斥：臂形 loop 体首项 block，无直系 z_call 可误认）。
+    // Direct single z_call in the body (the two shapes are mutually exclusive: an
+    // arm-shape loop body starts with a block, so no direct z_call can be mistaken).
     var pos: ?usize = null;
     for (lbody, 0..) |ai, k| {
         if (tags[@intFromEnum(ai)] == .@"z_call") {
@@ -527,7 +592,7 @@ fn zLoopBodySiteOf(sema: *Sema, fr: ZLoopFrame) ?ZLoopSite {
         }
     }
     const at = pos orelse return null;
-    // marker 前：除 dbg 外恰一前导块。
+    // Before the marker: exactly one leading block besides dbg.
     var pre: ?Air.Inst.Index = null;
     for (lbody[0..at]) |ai| {
         const t = tags[@intFromEnum(ai)];
@@ -536,7 +601,8 @@ fn zLoopBodySiteOf(sema: *Sema, fr: ZLoopFrame) ?ZLoopSite {
         pre = ai;
     }
     const pre_block = pre orelse return null;
-    // 前导块＝单 cond 早退：块体末 cond_br，两臂各单 br，一臂出 wrap，一臂自块。
+    // Leading block = single-cond early exit: body ends with cond_br, single br per
+    // arm, one arm exits the wrap, one returns to its own block.
     const pbx = tmp.extraData(Air.Block, datas[@intFromEnum(pre_block)].ty_pl.payload);
     if (pbx.data.body_len == 0) return null;
     const pbody: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[pbx.end..][0..pbx.data.body_len]);
@@ -551,7 +617,8 @@ fn zLoopBodySiteOf(sema: *Sema, fr: ZLoopFrame) ?ZLoopSite {
     const bt1 = datas[@intFromEnum(pelse[0])].br.block_inst;
     const breaks_out = (bt0 == fr.wrap and bt1 == pre_block) or (bt1 == fr.wrap and bt0 == pre_block);
     if (!breaks_out) return null;
-    // marker 后（repeat 前）：尾码 discipline（k+=1 类；call/block/br→他轮）。
+    // After the marker (before repeat): tail-code discipline (k+=1 class;
+    // call/block/br -> other shapes).
     for (lbody[at + 1 .. lbody.len - 1]) |ai| {
         const t = tags[@intFromEnum(ai)];
         if (t == .dbg_stmt or t == .dbg_empty_stmt) continue;
@@ -563,11 +630,12 @@ fn zLoopBodySiteOf(sema: *Sema, fr: ZLoopFrame) ?ZLoopSite {
     const mp = datas[@intFromEnum(marker)].ty_pl.payload;
     const inner: Air.Inst.Index = @enumFromInt(sema.air_extra.items[mp + 1]);
     if (tags[@intFromEnum(inner)] != .call) return null;
-    // 体快照 owned 拷入（装配复用，禁二次定位；F12）。
+    // Body snapshot copied owned (reused by assembly, no re-locating; F12).
     var arm_owned: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     errdefer arm_owned.deinit(sema.gpa);
     arm_owned.appendSlice(sema.gpa, lbody) catch return null;
-    // var 帧槽登记（臂形尾同构复制；rule-of-three，待收敛）。
+    // var frame slot registration (isomorphic copy of the arm-shape tail;
+    // TODO: converge the three copies).
     var alloc_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     errdefer alloc_defs.deinit(sema.gpa);
     var alloc_tys: std.ArrayListUnmanaged(Type) = .empty;
@@ -584,8 +652,9 @@ fn zLoopBodySiteOf(sema: *Sema, fr: ZLoopFrame) ?ZLoopSite {
     }
     return .{
         .wrap = fr.wrap,
-        .loop_body = fr.loop_inst, // 体形：回写目标即 loop 载荷（loop 体直铺无体块）
-        .cond = pcond, // 前导早退 cond（备查；装配不动）
+        .loop_body = fr.loop_inst, // Body shape: the write-back target is the loop payload
+        // (loop body laid flat, no body block)
+        .cond = pcond, // Leading early-exit cond (for reference; assembly leaves it alone)
         .then_arm = true,
         .arm_len = lbody.len,
         .pos = at,
@@ -614,11 +683,13 @@ fn zLoopBodySiteOf(sema: *Sema, fr: ZLoopFrame) ?ZLoopSite {
         .cond_child_r_ty = undefined,
     };
 }
-/// comp switch 容器臂站（bnd-switch-yield：switch 各臂单 z_call，跨段 use）。
-/// 形：顶层恰一 block 包单 switch_br；每臂体＝[dbg*, 恰一 z_call, br（带 void 值）出容器]；
-/// operand（选路值）prologue 支配（param/常量——首驱前已定，resume 越过后仍稳态）。
+/// comp switch-container arm station (bnd-switch-yield: single z_call per switch arm,
+/// cross-segment uses). Shape: top level = exactly one block wrapping a single switch_br;
+/// each arm body = [dbg*, exactly one z_call, br (carrying a void value) out of the
+/// container]; the operand (routing value) dominates the prologue (params/constants -
+/// fixed before the first drive, still steady-state after resume passes over).
 const ZSwitchArmSite = struct {
-    pos: usize, // 臂内 marker 位置（splice 切分点）
+    pos: usize, // In-arm marker position (splice split point)
     marker: Air.Inst.Index,
     inner: Air.Inst.Index,
     callee_ref: Air.Inst.Ref,
@@ -627,15 +698,17 @@ const ZSwitchArmSite = struct {
     ptypes: std.ArrayListUnmanaged(InternPool.Index),
     child_ty: Type,
     child_r_ty: Type,
-    arm_owned: std.ArrayListUnmanaged(Air.Inst.Index), // 臂快照（装配复用，禁二次定位漂移）
+    arm_owned: std.ArrayListUnmanaged(Air.Inst.Index), // Arm snapshot (reused by assembly;
+    // no re-locating, no drift)
 };
 const ZSwitchSite = struct {
-    wrap: Air.Inst.Index, // 容器 block
-    sw: Air.Inst.Index, // switch_br
+    wrap: Air.Inst.Index, // The container block
+    sw: Air.Inst.Index, // The switch_br
     n_arms: usize,
     arms: std.ArrayListUnmanaged(ZSwitchArmSite),
 };
-/// switch 容器定位（纯读零变异，失败→null）。顶层 block 体恰一 switch_br（他形 null）。
+/// Locate the switch container (read-only, zero mutation; null on failure). The top-level
+/// block body holds exactly one switch_br (other shapes -> null).
 fn zSwitchSiteOf(sema: *Sema, main_body: []const Air.Inst.Index) Zcu.SemaError!?ZSwitchSite {
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
@@ -644,7 +717,8 @@ fn zSwitchSiteOf(sema: *Sema, main_body: []const Air.Inst.Index) Zcu.SemaError!?
     for (main_body) |mb| {
         const mt = tags[@intFromEnum(mb)];
         if (wrap == null) {
-            // 容器前：只容透传（arg/dbg/save；值流零风险——容器后 resume 不回头）。
+            // Before the container: only passthrough admitted (arg/dbg/save; zero
+            // value-flow risk - resume never returns past the container).
             switch (mt) {
                 .arg, .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index => {},
                 .block => {
@@ -653,7 +727,8 @@ fn zSwitchSiteOf(sema: *Sema, main_body: []const Air.Inst.Index) Zcu.SemaError!?
                 else => return null,
             }
         } else {
-            // 容器后：尾码（load/ret 容；他形拒——尾码零控流线性）。
+            // After the container: tail code (load/ret admitted; other shapes rejected -
+            // tail code is linear with zero control flow).
             switch (mt) {
                 .load, .ret, .ret_safe, .dbg_stmt, .dbg_empty_stmt => {},
                 else => return null,
@@ -690,8 +765,9 @@ fn zSwitchSiteOf(sema: *Sema, main_body: []const Air.Inst.Index) Zcu.SemaError!?
             pos = k;
         }
         const at2 = pos orelse return null;
-        if (tags[@intFromEnum(arm[arm.len - 1])] != .br) return null; // 臂尾必 br（带值出容器）
-        // br 目标＝容器 block（出块）。
+        if (tags[@intFromEnum(arm[arm.len - 1])] != .br) return null; // Arms must end with br
+        // (carrying a value out of the container)
+        // The br target = the container block (exiting the block).
         const brb = sema.air_instructions.items(.data)[@intFromEnum(arm[arm.len - 1])].br.block_inst;
         if (brb != wrap_block) return null;
         const marker = arm[at2];
@@ -713,7 +789,7 @@ fn zSwitchSiteOf(sema: *Sema, main_body: []const Air.Inst.Index) Zcu.SemaError!?
             .arm_owned = arm_owned,
         });
     }
-    // else 臂同构（case 计数后补；iterateCases 的 elseBody）。
+    // The else arm is isomorphic (counted after cases; iterateCases' elseBody).
     const ebody = it.elseBody();
     var epos: ?usize = null;
     for (ebody[0 .. ebody.len - 1], 0..) |ai, k| {
@@ -749,8 +825,10 @@ fn zSwitchSiteOf(sema: *Sema, main_body: []const Air.Inst.Index) Zcu.SemaError!?
     if (site.n_arms < 2) return null;
     return site;
 }
-/// ZYieldMat 装配（yield 带值＋task 型已知才有效；任一不满足→null，R-head 无动作；
-/// task 型 miss 时 null→R-head 无物化→plant-load-missing 明确拒绝，永不静默错码）。
+/// Assemble a ZYieldMat (valid only with a valued yield + known task type; null when
+/// either is missing, and R-head takes no action; task-type miss -> null -> R-head
+/// materializes nothing -> plant-load-missing explicitly rejects, never silently
+/// miscompiles).
 fn zYieldMatOf(
     yield_defs: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     task_ty_opt: ?Type,
@@ -761,8 +839,9 @@ fn zYieldMatOf(
     const tt = task_ty_opt orelse return null;
     return .{ .def = def, .task = task, .task_ty = tt };
 }
-/// switch 臂快照（target 由 slot＋aux 定：case_body→第 aux 个 case 体，
-/// switch_else→else 体；全拷贝脱钩。aux 失配→空表，下游 zypos 校验明确拒绝）。
+/// Snapshot a switch arm (target fixed by slot+aux: case_body -> the aux-th case body,
+/// switch_else -> the else body; fully copied and detached. aux mismatch -> empty table;
+/// downstream zypos checking explicitly rejects).
 fn zSwitchArm(
     sema: *Sema,
     owner: Air.Inst.Index,
@@ -787,9 +866,11 @@ fn zSwitchArm(
         }
     }
 }
-/// switch 回写（全量重建载荷：operand／hints／各 case{items,ranges,body}／else 原样搬运，
-/// 仅目标臂换 new_arm。快照先行脱钩→再 append→最后挂 payload，防重分配悬空；
-/// 容量一次备足（appendAssume 前必 ensure，纪律）。aux 失配→等价重建，下游校验明确拒绝）。
+/// Write back a switch (rebuild the payload wholesale: operand/hints/each
+/// case{items,ranges,body}/else carried over as-is, only the target arm takes new_arm.
+/// Snapshot first to detach -> then append -> hang the payload last, guarding against
+/// reallocation dangling; reserve full capacity up front (ensure before appendAssume,
+/// discipline). aux mismatch -> equivalent rebuild, downstream checking explicitly rejects).
 fn zSwitchRewrite(
     sema: *Sema,
     owner: Air.Inst.Index,
@@ -802,10 +883,11 @@ fn zSwitchRewrite(
     const usw = tmp.unwrapSwitch(owner);
     const op = usw.operand;
     const ncase = usw.cases_len;
-    // 快照铺平（SwitchBr trailing 版式：hints 包→逐 case{头＋items＋ranges＋body}→else）。
+    // Flatten the snapshot (SwitchBr trailing layout: hints bag -> per case
+    // {header+items+ranges+body} -> else).
     var flat: std.ArrayListUnmanaged(u32) = .empty;
     defer flat.deinit(gpa);
-    const nbag = std.math.divCeil(usize, @as(usize, ncase) + 1, 10) catch unreachable; // unwrapSwitch 同式
+    const nbag = std.math.divCeil(usize, @as(usize, ncase) + 1, 10) catch unreachable; // Same formula as unwrapSwitch
     try flat.appendSlice(gpa, tmp.extra.items[usw.branch_hints_start..][0..nbag]);
     var it = usw.iterateCases();
     while (it.next()) |c| {
@@ -829,9 +911,10 @@ fn zSwitchRewrite(
     sema.air_extra.appendSliceAssumeCapacity(flat.items);
     sema.air_instructions.items(.data)[@intFromEnum(owner)].pl_op = .{ .operand = op, .payload = new_pay };
 }
-/// switch 载荷全臂重建（comp switch 容器：每 case 体＋else 全换新；operand／hints／
-/// items／ranges 原样搬运。new_arms[c.idx]＝case 新体，new_arms[ncase]＝else 新体。
-/// 快照先行（flat owned 铺平），再 ensure＋append 回写，防重分配悬空。
+/// Rebuild a switch payload for all arms (comp switch container: every case body + else
+/// all replaced; operand/hints/items/ranges carried over as-is. new_arms[c.idx] = the
+/// case's new body, new_arms[ncase] = the else's new body. Snapshot first (flat owned
+/// flattening), then ensure+append to write back, guarding against reallocation dangling.
 fn zSwitchRewriteAll(
     sema: *Sema,
     owner: Air.Inst.Index,
@@ -844,7 +927,7 @@ fn zSwitchRewriteAll(
     const ncase = usw.cases_len;
     var flat: std.ArrayListUnmanaged(u32) = .empty;
     defer flat.deinit(gpa);
-    const nbag = std.math.divCeil(usize, @as(usize, ncase) + 1, 10) catch unreachable; // unwrapSwitch 同式
+    const nbag = std.math.divCeil(usize, @as(usize, ncase) + 1, 10) catch unreachable; // Same formula as unwrapSwitch
     try flat.appendSlice(gpa, tmp.extra.items[usw.branch_hints_start..][0..nbag]);
     var it = usw.iterateCases();
     while (it.next()) |c| {
@@ -858,7 +941,7 @@ fn zSwitchRewriteAll(
         try flat.appendSlice(gpa, @ptrCast(c.ranges));
         try flat.appendSlice(gpa, @ptrCast(body));
     }
-    const ebody: []const Air.Inst.Index = new_arms[ncase].items; // 末位＝else 新体
+    const ebody: []const Air.Inst.Index = new_arms[ncase].items; // Last slot = the else's new body
     try flat.appendSlice(gpa, @ptrCast(ebody));
     const new_pay = try sema.addExtra(Air.SwitchBr{
         .cases_len = ncase,
@@ -869,9 +952,11 @@ fn zSwitchRewriteAll(
     sema.air_instructions.items(.data)[@intFromEnum(owner)].pl_op = .{ .operand = op, .payload = new_pay };
     return true;
 }
-/// plant R-head 发射（R 标定后：rcasted/rpc 重派生＋本 R 边逐个 loads；walker 键换新 load）。
-/// 直线 .z_yield 臂与嵌套 splice 共用（out＝z_main／新臂）。merge 集用户跳过
-/// （容器外用点 R-head 不支配，走用点前现载）。false＝干净拒（ defence 位无物化）。
+/// Emit the plant R-head (after R is labeled: rcasted/rpc re-derived + per-edge loads for
+/// this R; walker keys swapped to the fresh loads). Shared by straight-line .z_yield
+/// arms and nested splices (out = z_main / fresh arm). Merge-set users skipped (R-head
+/// does not dominate off-container use points; they take the currently-loaded value
+/// before the use point). false = clean reject (the defence position materializes nothing).
 fn plantEmitRHead(
     pt: Zcu.PerThread,
     sema: *Sema,
@@ -901,16 +986,20 @@ fn plantEmitRHead(
         .payload = try sema.addExtra(Air.StructField{ .struct_operand = z_rcasted.toRef(), .field_index = pc_field }),
     } } });
     try out.appendSlice(gpa, &.{ z_rcasted, z_rpc });
-    // yield 值物化（resume_mat：本 R 的 z_yield 非 void 结果＝drive 刚存入
-    // Task.state.resuming payload 的 arg；drive 置 tag＋存 arg 先行（need_payload
-    // 同谓词非零位宽，见 driveActorInner）。R-head 内现载→frame 槽（槽由 spill 系
-    // 预留；他 R 的 yield 边只读 frame，不过 Task——payload 每次 resume 不同）。
-    // 置放正确性：R-head 仅 resume 路径执行（首入 dispatch pc=0 直落 body，挂起即
-    // exit；resume 由 dispatch 直入本 R），此时 state 恒 .resuming，读 payload 合法。
+    // Materialize the yield value (resume_mat: this R's z_yield non-void result = the arg
+    // drive just stored into the Task.state.resuming payload; drive sets the tag + stores
+    // the arg first (need_payload with the same non-zero-width predicate, see
+    // driveActorInner). Inside R-head, currently-load -> frame slot (slots reserved by
+    // the spill family; other R's yield edges read only the frame, never the Task - the
+    // payload differs on every resume). Placement correctness: R-head runs only on the
+    // resume path (first entry: dispatch pc=0 falls into the body, suspend exits
+    // immediately; resume enters this R straight from dispatch), so state is always
+    // .resuming and reading the payload is legal.
     if (ymat) |ym| {
         const YT = spill_ty_of.get(ym.def).?;
         const yfield = spill_slot_of.get(ym.def).?;
-        // 真 Task 型经登记来（隐藏参 *anyopaque 擦除无布局；cancelPtr 同构 typed bitcast）。
+        // The true Task type comes from registration (the hidden param erases to
+        // *anyopaque with no layout; cancelPtr-isomorphic typed bitcast).
         const state_ty = ym.task_ty.fieldType(@as(usize, z_task_field_state), zcu);
         const y_task = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
             .ty = Air.internedToRef((try pt.singleMutPtrType(ym.task_ty)).toIntern()), .operand = ym.task,
@@ -938,7 +1027,8 @@ fn plantEmitRHead(
     for (spill_edges) |e| {
         if (e.uchunk != rid) continue;
         if (merge_userset.contains(e.user)) continue;
-        // yield 边无 store 预物化（def 时无值），z_load_of 由本 R 现载回填，故放行。
+        // Yield edges have no store pre-materialization (no value exists at def time);
+        // z_load_of is backfilled by this R's current load, so admit.
         if (!z_load_of.contains(e.def) and !yield_defs.contains(e.def)) return zTodo(null, "plant-load-missing");
         const T = spill_ty_of.get(e.def).?;
         const field = spill_slot_of.get(e.def).?;
@@ -957,8 +1047,10 @@ fn plantEmitRHead(
     }
     return true;
 }
-/// plant merge 置放（容器外用点前现载：槽指针由 prologue casted 派生——entry 块支配
-/// 全主 body；frame 稳定即正确）。只合成指令（体表由调用方落），返回物料对。
+/// Place the plant merge (currently-load before off-container use points: slot pointers
+/// derive from the prologue casted - the entry block dominates the whole main body;
+/// frame stability is correctness). Synthesize instructions only (the caller lays the
+/// body); return the material pair.
 fn plantEmitMergeLoad(
     pt: Zcu.PerThread,
     sema: *Sema,
@@ -987,14 +1079,16 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     const ip = &zcu.intern_pool;
     const func = zcu.funcInfo(func_index);
 
-    // 用户返回 R：非 void（需 result-store）。
+    // The user's return R: non-void (needs result-store).
     const user_ret = blk: {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
         if (zcu.z_fn_user_ret_types.get(func_index)) |r| break :blk r;
         if (zcu.z_fn_user_ret_types.get(@enumFromInt(@intFromEnum(func.owner_nav)))) |r| break :blk r;
-        // 第三级：泛型实例回退 generic_owner（模板）的 owner_nav（PerThread body hook 同链；
-        // 模板仅 R 非 poison 才登记，故命中即实例 R 一致，miss 则安全跳过保基线）。
+        // Third level: a generic instance falls back to the generic_owner (template)'s
+        // owner_nav (same chain as the PerThread body hook; the template registers only
+        // when R is non-poison, so a hit means the instance R agrees, and a miss safely
+        // skips to preserve the baseline).
         if (func.generic_owner != .none) {
             const go_nav = zcu.funcInfo(func.generic_owner).owner_nav;
             if (zcu.z_fn_user_ret_types.get(@enumFromInt(@intFromEnum(go_nav)))) |r| break :blk r;
@@ -1002,9 +1096,11 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         break :blk null;
     };
     const r_ty = user_ret orelse return false;
-    // 真 Task 型（隐藏 task 参擦除为 *anyopaque，布局不可用；yield 值物化需经
-    // Task.state 取 resuming payload，故与 user_ret 同链查登记表。miss→null
-    // （ymat 装配回落 null→plant-load-missing 明确拒绝，理论不可达：user_ret 先行已保登记）。
+    // The true Task type (the hidden task param erases to *anyopaque, layout unusable;
+    // yield-value materialization must fetch the resuming payload via Task.state, so
+    // consult the registry on the same chain as user_ret. miss -> null (ymat assembly
+    // falls back to null -> plant-load-missing explicitly rejects, theoretically
+    // unreachable: user_ret ahead already guarantees registration).
     const task_ty_opt: ?Type = blk: {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
@@ -1016,18 +1112,19 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         }
         break :blk null;
     };
-    // 非 void R：放开 void-only 门。leaf 终结时须把用户 return 值
-    // store 到 caller 提供的 result 指针（result_arg，?*anyopaque）后 ret.done；
-    // 若 R 非 void 但无 result 实参（shape 异常），chunk 构建处会拒绝。
+    // Non-void R: open the void-only gate. When the leaf terminates, store the user's
+    // return value into the caller-provided result pointer (result_arg, ?*anyopaque),
+    // then ret.done; if R is non-void but has no result argument (shape anomaly), the
+    // chunk builder rejects.
 
-    // user params = 主 body 前导 .arg（尾部 3 个恒为 task/frame/result）。
-    // （收集下移 orig_body 解码后，此处仅占位。）
+    // user params = leading .arg of the main body (the trailing 3 are always
+    // task/frame/result). (Collection moved down past orig_body decoding; placeholder here.)
     var user_args: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer user_args.deinit(gpa);
     var task_arg: Air.Inst.Index = undefined;
     var frame_arg: Air.Inst.Index = undefined;
-    var result_arg: Air.Inst.Index = undefined; // 非 void R 时终结 store 目标（?*anyopaque）
-    // spill 计划（跨块检查产出，frame 布局＋构建期消费）。
+    var result_arg: Air.Inst.Index = undefined; // store target at termination for non-void R (?*anyopaque)
+    // Spill plan (produced by the cross-block check; consumed by frame layout + build time).
     var spill_edges: std.ArrayListUnmanaged(SpillEdge) = .empty;
     defer spill_edges.deinit(gpa);
     var void_users: std.ArrayListUnmanaged(SpillEdge) = .empty;
@@ -1038,29 +1135,36 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     defer spill_ty_of.deinit(gpa);
     var spill_slot_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
     defer spill_slot_of.deinit(gpa);
-    // 登记（z_yield 非 void 结果跨挂起用：槽位走 spill 系（frame 槽预留），
-    // 物化走 R-head 内 Task.state.resuming→frame 装载（见 plantEmitRHead＋ZYieldMat；
-    // 旧 resume_mat 单点预物化已删：Task payload 每次 resume 不同，必须逐 R 现载）。
+    // Registry (z_yield non-void results used across suspend: slots go through the spill
+    // family (frame slots reserved); materialization loads Task.state.resuming -> frame
+    // inside R-head (see plantEmitRHead + ZYieldMat; the old resume_mat single-point
+    // pre-materialization is gone: the Task payload differs on every resume, so each R
+    // must currently-load).
     var yield_defs: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer yield_defs.deinit(gpa);
 
-    // 主 body 解码（注意：后续 append 会使 items 切片重分配，inst 索引先拷贝自有）。
+    // Decode the main body (note: later appends reallocate the items slice, so copy
+    // inst indices owned first).
     const main_idx = sema.air_extra.items[@intFromEnum(Air.ExtraIndex.main_block)];
     const main_len: u32 = sema.air_extra.items[main_idx];
     const main_body: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[main_idx + 1 ..][0..main_len]);
     var orig_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer orig_body.deinit(gpa);
     try orig_body.appendSlice(gpa, main_body);
-    // tags 切片：append 致 items 重分配即悬空——本函数内凡 append 后重取（窄门/survey/切分
-    // 期零 append 借用稳定；门后一律经 sema.air_instructions.items(.tag) 现取，见各段注释）。
-    // （本行 tags 仅 params 收集段用，该段零 append。）
+    // tags slice: appends reallocate items and dangle - re-fetch after every append in
+    // this function (borrowing stays stable through the zero-append narrow-gate/survey/
+    // split phases; after the gate always fetch live via sema.air_instructions.items(.tag),
+    // see the notes in each section). (This tags line serves only the params-collection
+    // section, which performs zero appends.)
     const tags = sema.air_instructions.items(.tag);
-    // 2b-1：CFG survey（只观测不决策；跑在门与合成之前，REJECT 体亦覆盖）。
+    // CFG survey (observes only, never decides; runs before gates and synthesis;
+    // covers REJECT bodies too).
     var survey = CfgSurvey{};
     defer survey.deinit(gpa);
     try survey.run(sema, func_index, main_body);
-    // user params 收集：前导 .arg（尾部 3 恒 task/frame/result）；
-    // 零位宽/comptime param 无 .arg，前导数可能小于声明数——无 def 即无 uses，直接兼容。
+    // Collect user params: leading .arg (the trailing 3 are always task/frame/result);
+    // zero-width/comptime params have no .arg, so the leading count may fall short of
+    // the declared count - no def means no uses, directly compatible.
     {
         var n_args: u32 = 0;
         for (orig_body.items) |inst| {
@@ -1077,9 +1181,11 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     }
     const frame_ref = frame_arg.toRef();
 
-    // z_task 原位改写为 bitcast(task_arg)。
-    // Sema 侧 z_task 类型已是真 *@Task()（zirZTask 经 getZTaskInfo 具现），改写即映射本身：
-    // 同 ty_op 形只换 tag，用点不动；残留 marker 清零，LLVM 走原生 bitcast（普通值，无特殊处理）。
+    // Rewrite z_task in place as bitcast(task_arg). The Sema-side z_task type is already
+    // the true *@Task() (zirZTask instantiated via getZTaskInfo); the rewrite is the
+    // mapping itself: same ty_op shape with only the tag swapped, use points untouched;
+    // leftover markers zeroed, LLVM takes the native bitcast (an ordinary value, no
+    // special handling).
     {
         const task_ref = task_arg.toRef();
         const mut_tags = sema.air_instructions.items(.tag);
@@ -1092,11 +1198,14 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         }
     }
 
-    // 形状门（2b-2：结构门。无环嵌套放行——if/switch/block/try/dbg_inline 含 suspend 由切分器
-    // 接管（含 loop 体 suspend，plant-loop 系已绿）；survey 不 complete→TODO 保响亮。
-    // (B) 发散恒跳（防御性保留）。终结为 ret 或控制尾（plant：顶层 ret 装配收敛 DONE，
-    // 臂内 ret 由 ret-splice 收敛 DONE；fall-off 即 done，见 tail 论证）。
-    // tags 现取（切分前零 append，借用仍稳；统一现取防后人 append 悬空）。
+    // Shape gate (structure gate. Admits nesting without loops - if/switch/block/try/
+    // dbg_inline containing suspends go to the splitter (including suspends in loop
+    // bodies; the plant-loop family is green); survey incomplete -> TODO to stay loud.
+    // Divergent always skipped (kept defensively). Termination is ret or a control tail
+    // (plant: top-level ret converges to DONE at assembly, in-arm ret converges to DONE
+    // via ret-splice; falling off the end is done, see the tail argument).
+    // Fetch tags live (zero appends before splitting, borrowing still stable; fetch live
+    // uniformly to guard against later append-dangling).
     if (orig_body.items.len == 0) return false;
     const gate_tags = sema.air_instructions.items(.tag);
     const last_tag = gate_tags[@intFromEnum(orig_body.items[orig_body.items.len - 1])];
@@ -1104,17 +1213,21 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     if (!survey.complete) return false;
     for (orig_body.items) |inst| {
         switch (gate_tags[@intFromEnum(inst)]) {
-            // 回边（顶层 .loop 恒拒：切分器只认嵌套体，顶层回边无段义）。
+            // Back edges (top-level .loop always rejected: the splitter only recognizes
+            // nested bodies; a top-level back edge has no segment meaning).
             .loop,
-            // (B) 发散：恒跳（防御性保留；直线体 AIR 中本不可达）。
+            // Divergent: always skipped (kept defensively; unreachable in
+            // straight-line-body AIR anyway).
             .unreach, .trap,
             => return false,
             else => {},
         }
     }
-    // z-pass plant-label：挂起点表（survey.yields 全覆盖顶层/嵌套；pos_of/yields
-    // 直线段号仅旧边分类用，plant 发射走 survey 体树定位，不在此表）。
-    // tags 现取（窄门前零 append；门段已现取，统一口径）。
+    // plant-label: suspend-point table (survey.yields fully covers top-level/nested;
+    // pos_of/yields straight-line numbers serve only the old edge classifier; plant
+    // emission locates via the survey body tree, not this table).
+    // Fetch tags live (zero appends before the narrow gate; the gate section already
+    // fetches live; uniform caliber).
     var pos_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
     defer pos_of.deinit(gpa);
     var yields: std.ArrayListUnmanaged(u32) = .empty;
@@ -1124,15 +1237,21 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         try pos_of.put(gpa, inst, @intCast(i));
         if (py_tags[@intFromEnum(inst)] == .z_yield) try yields.append(gpa, @intCast(i));
     }
-    // (C) 值窄门（终态前置）：判据见 leafNarrowGate（与 spill 边分类同构，差集∅）；
-    // 解禁 (A) 并把 (C) 跨挂起判定升级为支配/CFG（值规则不动），(B) 不动。
+    // Value narrow gate (front gate of the final shape): criterion in leafNarrowGate
+    // (isomorphic with the spill edge classifier, empty difference); cross-suspend
+    // judgment upgraded to dominance/CFG (value rules unchanged).
     if (try leafNarrowGate(pt, sema, &survey, orig_body.items, &pos_of, yields.items)) return false;
 
-    // plant var 帧化（零变异门）：全体 alloc（var 槽，顶层＋嵌套）→ frame 槽（resume 重入是
-    // 新调用新栈，真栈 alloc 旧值丢失；frame 持久内存跨挂起存活）。体无关：槽指针 entry 派生
-    // 支配全函数（条件未执行路径读未初始化槽＝用户自有 undefined 语义）；void 槽明确拒绝。
-    // alloc 的 Ref 由 walker 全换入口派生的槽指针；臂内原 .alloc 指令 splice/ret 拷贝时跳过
-    // （顶层由装配跳过；残留即死 alloca，跳过保干净；位置会计不受影响——zypos 系原臂序）。
+    // plant var framing (zero-mutation gate): every alloc (var slots, top-level + nested)
+    // -> frame slots (resume re-entry is a fresh call on a fresh stack, so a true stack
+    // alloc loses its old value; frame memory is persistent and survives suspends).
+    // Body-independent: slot pointers derived at entry dominate the whole function
+    // (reading an uninitialized slot on a conditionally unexecuted path = the user's own
+    // undefined semantics); void slots explicitly rejected. The walker's alloc Refs all
+    // swap to entry-derived slot pointers; original in-arm .alloc instructions are skipped
+    // when splicing/ret-copying (the top level skips at assembly; leftovers are dead
+    // allocas, skipping keeps clean; position accounting unaffected - zypos follows
+    // original arm order).
     var alloc_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer alloc_defs.deinit(gpa);
     {
@@ -1147,7 +1266,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         }
     }
 
-    // 类型准备。
+    // Type preparation.
     const u32_ty = Type.fromInterned(.u32_type);
     const usize_ty = Type.fromInterned(.usize_type);
     const u32_ref = Air.internedToRef(u32_ty.toIntern());
@@ -1162,25 +1281,32 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     const yielded_ref = Air.internedToRef((try pt.enumValueFieldIndex(actor_ty, z_actor_yielded)).toIntern());
     const done_ref = Air.internedToRef((try pt.enumValueFieldIndex(actor_ty, z_actor_done)).toIntern());
 
-    // （frame 类型构建已后移至 spill 计划之后，见 prologue 前：spill 槽需先定。）
+    // (Frame type construction moved past spill planning, see before the prologue:
+    // spill slots must be fixed first.)
 
-    // chunk_of map 已删（段号走 segOf 函数；跨段边即 spill/跳过依据，
-    // L1a 的 else→TOP 曾漏检，证据 spilluse：seg0 的 add 被 seg1 用即响亮失败而非静默错）。
+    // The chunk_of map is gone (segment numbers go through segOf; cross-segment edges
+    // are the spill/skip basis; the old else->TOP miss is on record: a seg0 add used by
+    // seg1 fails loudly instead of silently miscompiling).
     {
-        // 边分类：TOP def（args/loads/透传）支配全块跳过；同 chunk 跳过；跨块边：
-        // void→void_value 改写（无槽）；标量（int/float/bool/enum/error_set：无指针可能，
-        // store 即值捕获，来源无关）→spill；其余（z_yield resume 值待驱动层、alloc 栈槽不跨
-        // 挂起、指针/聚合/零位宽）→ 跳过函数（从严）。操作数侧无需检查：同 chunk/TOP
-        // 操作数恒先执行，唯一非法模式就是用点跨过 suspend（即本边）。
+        // Edge classification: TOP defs (args/loads/passthrough) dominate the whole
+        // block -> skip; same chunk -> skip; cross-block edges: void -> void_value rewrite
+        // (no slot); scalars (int/float/bool/enum/error_set: no pointer possible, store
+        // captures the value, source irrelevant) -> spill; everything else (z_yield resume
+        // values await the driver layer, alloc stack slots never cross suspends,
+        // pointers/aggregates/zero-width) -> skip the function (strict). No need to check
+        // the operand side: same-chunk/TOP operands always execute first; the only
+        // illegal pattern is a use point crossing a suspend (i.e. this edge).
         const tmp_air: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
         var walker = RefWalker{ .sema = sema };
-        // tags 现取（物料合成期持续 append，切片逐段现取；与 segOf 现取口径一致）。
+        // Fetch tags live (material synthesis keeps appending; re-fetch the slice per
+        // section; same live-fetch caliber as segOf).
         const lb_tags = sema.air_instructions.items(.tag);
         for (orig_body.items) |def| {
             const dc = segOf(lb_tags, &pos_of, yields.items, def) orelse return false;
             if (dc == seg_top) continue;
             const dtag = lb_tags[@intFromEnum(def)];
-            // plant var 帧化：alloc 将改为 frame 槽指针，非 SSA def，边分类不适用。
+            // plant var framing: alloc will become a frame slot pointer, not an SSA def;
+            // edge classification does not apply.
             if (dtag == .alloc) continue;
             var i: u32 = 0;
             const flat_len: u32 = @intCast(sema.air_instructions.len);
@@ -1188,18 +1314,22 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 const user: Air.Inst.Index = @enumFromInt(i);
                 if (user == def) continue;
                 const r = try walker.visit(user, .{ .find = def });
-                if (!r.ok) return false; // 未知形状，保守跳过。
+                if (!r.ok) return false; // Unknown shape; skip conservatively.
                 if (!r.found) continue;
-                // Slice B+：嵌套用户按容器投影分段（同 chunk 恒同段；缺失→旧口径 TODO）。
+                // Nested users segment by container projection (same chunk is always the
+                // same segment; missing -> TODO as before).
                 const uc = segOf(lb_tags, &pos_of, yields.items, user) orelse blk: {
                     const op = outerTopPos(&survey, &pos_of, user) orelse return false;
                     break :blk segAt(yields.items, op);
                 };
                 if (uc == dc) continue;
-                if (uc == seg_top) return false; // TOP 位用 chunk 值（透传无操作数，本不可达；防御）。
-                // z_yield 值跨块（caller 已把 arg 存入 state.resuming payload）。
-                // void→void 改写；零位宽留待后续实现；其余登记槽位＋边（物化见 resume_mat，
-                // 不走标量门——ResumeArg 可为任意有位宽类型）。
+                if (uc == seg_top) return false; // A TOP use takes a chunk value (passthrough
+                // has no operands, unreachable anyway; defensive).
+                // z_yield values across blocks (the caller already stored the arg into the
+                // state.resuming payload).
+                // void->void rewrite; zero-width left for later implementation; the rest
+                // register slots + edges (materialization in resume_mat, bypassing the
+                // scalar gate - ResumeArg may be any type with bit width).
                 if (dtag == .z_yield) {
                     const YT = tmp_air.typeOfIndex(def, ip);
                     if (YT.toIntern() == .void_type) {
@@ -1207,8 +1337,10 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                         continue;
                     }
                     if (YT.toIntern() == .noreturn_type) return false;
-                    // 零位宽 ResumeArg（struct{}/u0 等）：零比特值，槽零尺寸，load/store 直通；
-                    // 上游 AIR/LLVM 对零尺寸槽无特判（frame 元组空字段合法），与有位宽同路。
+                    // Zero-width ResumeArg (struct{}/u0 etc.): zero-bit values, zero-size slots,
+                    // loads/stores pass through;
+                    // Upstream AIR/LLVM has no special case for zero-size slots (empty fields
+                    // in the frame tuple are legal); same road as with-width.
                     try spill_edges.append(gpa, .{ .def = def, .user = user, .uchunk = uc });
                     const ygop = try spill_ty_of.getOrPut(gpa, def);
                     if (!ygop.found_existing) {
@@ -1224,8 +1356,10 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                     continue;
                 }
                 if (T.toIntern() == .noreturn_type) return false;
-                // 指针跨挂起登记 spill（窄门同不变量：门期指针恒 frame-稳定；槽存指针值，
-                // R-head 回载；load/store 物化泛型，类型无关）。
+                // Register pointers across suspend for spill (same invariant as the narrow
+                // gate: pointers are permanently frame-stable at gate time; slots store
+                // pointer values, R-head loads them back; load/store materialization is
+                // generic, type-independent).
                 switch (T.zigTypeTag(zcu)) {
                     .int, .float, .comptime_int, .comptime_float, .bool, .@"enum", .error_set, .pointer => {},
                     else => return false,
@@ -1240,9 +1374,12 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         }
     }
 
-    // plant 范围门（零变异前拒：必须在任何 append/改写前；否则孤儿物料残留 P2 回滚后拒）。
-    // multi 门：空挂起拒；混合形（顶层＋嵌套并存）下步；全直／全嵌套本次支持。
-    // 逐点 id＝survey 序＋1（R1..RN），与 spill 段号同源（直线段号＝之前严格挂起点计数）。
+    // plant scope gate (reject before zero mutation: must precede any append/rewrite,
+    // otherwise orphaned material lingers past rollback and the rollback rejects).
+    // multi gate: empty suspends rejected; mixed shapes (top-level + nested coexisting)
+    // go to the next step; fully-straight / fully-nested supported here. Per-point id =
+    // survey order + 1 (R1..RN), same source as spill segment numbers (straight-line
+    // number = count of strictly-earlier suspend points).
     if (survey.yields.items.len == 0) return zTodo(null, "plant-empty-nyi");
     {
         var ztop = false;
@@ -1252,11 +1389,15 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         }
         if (ztop and znest) return zTodo(null, "plant-mixed-nyi");
     }
-    // 嵌套结构门（零变异前拒；splice 在物料齐后做）：逐点仅 then/else/block/case/else/loop 臂
-    // （祖先可含 loop——臂内挂起由现有 splice 接管，回跳在 R 段后重算 cond 语义正确；
-    // loop 直体由 block 同形路径接管——载荷皆 ty_pl＋Block，repeat 原位保留，重入只入 R 段；
-    // 标量 spill 空（survey 段号下步来；spill
-    // 顶层段号在嵌套形下会误判，先以空断言钉住，误判即明确拒绝不进错码）。
+    // Nested structure gate (reject before zero mutation; splicing happens once materials
+    // are ready): each point admits only then/else/block/case/else/loop arms (ancestors
+    // may contain loops - in-arm suspends are taken over by the existing splice;
+    // recomputing cond after the R segment keeps back-jump semantics correct;
+    // loop-direct bodies are taken over by the block-isomorphic path - payloads are all
+    // ty_pl+Block, repeat stays in place, re-entry enters only R segments; scalar spill
+    // is empty (survey segment numbers come in the next step; spill's top-level numbers
+    // misjudge under nested shapes, so pin with an empty assert first - a misjudgment
+    // explicitly rejects instead of miscompiling).
     for (survey.yields.items) |zy| {
         if (zy.body == 0) continue;
         const zbi = survey.bodies.items[zy.body];
@@ -1266,27 +1407,37 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         }
         if (spill_edges.items.len != 0) return zTodo(null, "plant-nested-spill-nyi");
     }
-    // plant id 表（0=首入口；R1..RN 逐点 survey 序；EXIT/DONE 统一双尾居后）。
-    // 此处定义供嵌套边合成与发射共用（直线 ids 列表仍在物料段组装）。
-    // 置放域说明：uchunk 恒为真实段号（R 区／merge 后段号相同）；置放差异
-    // （R-head 前插 vs 用点前载）由 z_merge_userset 区分，不另设伪段号。
+    // plant id table (0 = first entry; R1..RN in per-point survey order; EXIT/DONE
+    // uniformly trailing as the twin tails). Defined here for shared use by nested-edge
+    // synthesis and emission (the straight-line ids list is still assembled in the
+    // material section). Placement-domain note: uchunk is always the true segment number
+    // (same number for the R region / after merge); placement differences (pre-insert at
+    // R-head vs load-before-use-point) are distinguished by z_merge_userset, with no
+    // extra pseudo numbers.
     const zpoint_n: u32 = @intCast(survey.yields.items.len);
     const z_exit_id: u32 = zpoint_n + 1;
     const z_done_id: u32 = zpoint_n + 2;
-    // 挂起点→R 号映射（survey 序＋1；直线臂／splice 按 inst 取号）。
+    // Suspend-point -> R-number map (survey order + 1; straight-line arms / splices take
+    // numbers by inst).
     var z_rid_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
     defer z_rid_of.deinit(gpa);
     for (survey.yields.items, 0..) |zy, zk| try z_rid_of.put(gpa, zy.inst, @intCast(zk + 1));
-    // yield 值物化门（已澄清§7.11：表面作用域禁悬挂臂外直引，merge-garbage 系 phantom；
-    // straight-prefix 带值＋嵌套臂内 R 区用点一律放行（R-head 逐点现载）；嵌套 z_yield 的
-    // 容器外直接用点（理论不可达）由合成期边级兜底 plant-nested-yieldval-merge-nyi 明确拒绝。
-    // merge 用户集（段 1 但居容器外：R-head 不支配，用点前现载；walker 键见发射段）。
-    // 嵌套 ret 用户亦入集（ret-splice 现载 triple，R-head 跳过其边）。
+    // Yield-value materialization gate (clarified: surface scope forbids dangling direct
+    // references outside arms; merge-garbage is phantom; straight-prefix with value +
+    // R-region use points inside nested arms are all admitted (R-head currently-loads
+    // per point); direct off-container use points of nested z_yields (theoretically
+    // unreachable) are caught at synthesis time per edge with
+    // plant-nested-yieldval-merge-nyi explicitly rejecting. Merge user set (segment 1
+    // but off-container: R-head does not dominate, currently-load before the use point;
+    // walker keys in the emission section). Nested ret users join the set too (ret-splice
+    // currently-loads the triple; R-head skips their edges).
     var z_merge_userset: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer z_merge_userset.deinit(gpa);
-    // 嵌套 ret 预门（零变异；splice 在 yield splice 后做）：顶层 ret 装配收敛；
-    // 非主 then/else/block/try/case/else/loop 臂由 ret-splice 接管（深度无关：首入执行
-    // ret→store＋DONE，resume 只入 R 从不回放，indirectbr 出循环 LLVM 合法）；他槽明确拒绝。
+    // Nested ret pre-gate (zero mutation; splicing runs after yield splicing): top-level
+    // ret converges at assembly; non-main then/else/block/try/case/else/loop arms are
+    // taken over by ret-splice (depth-independent: first entry executes ret -> store +
+    // DONE, resume enters only R and never replays, indirectbr out of loops is
+    // LLVM-legal); other slots explicitly rejected.
     {
         const zrtags = sema.air_instructions.items(.tag);
         const zrflat: u32 = @intCast(sema.air_instructions.len);
@@ -1305,10 +1456,14 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             try z_merge_userset.put(gpa, zrinst, {});
         }
     }
-    // 嵌套边合成（逐挂起点；survey 段号：容器前／臂内挂起前＝段 0，臂内挂起后／
-    // 容器后＝段 1；spill 顶层段号在嵌套形下恒 0 误判，此处按体树重判。frame 槽分配
-    // 前运行，槽号连续。同 (def,user) 首点识别（去重：merge 用点多径同一 triple 即可）。）
-    // 置放：臂内挂起后用点走 R-head（支配成立）；容器后用点入 merge 集（用点前现载）。
+    // Nested-edge synthesis (per suspend point; survey segment numbers: before-container /
+    // before-in-arm-suspend = segment 0, after-in-arm-suspend / after-container =
+    // segment 1; spill's top-level numbers always misjudge as 0 under nested shapes,
+    // re-judged here by body tree. Runs before frame slot allocation, slot numbers
+    // contiguous. First-point recognition per (def,user) pair (dedupe: merge use points
+    // take the same triple over multiple paths). Placement: post-in-arm-suspend use
+    // points go through R-head (dominance holds); post-container use points join the
+    // merge set (currently-load before the use point).
     for (survey.yields.items) |zyn| {
         if (zyn.body == 0) continue;
         const zrid = z_rid_of.get(zyn.inst) orelse return zTodo(null, "plant-rid-missing");
@@ -1319,7 +1474,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         const zsyn_datas = sema.air_instructions.items(.data);
         const zsyn_tags = sema.air_instructions.items(.tag);
         const zcond = zbi.slot == .then_body or zbi.slot == .else_body;
-        // 挂起臂拷贝（后段 append 不动旧内容但借用跨 append 即悬空，先拷贝脱钩）。
+        // Copy the suspend arm (later appends leave old contents alone, but borrowing
+        // dangles across appends - copy first to detach).
         var zarm: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer zarm.deinit(gpa);
         if (zcond) {
@@ -1332,7 +1488,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 @ptrCast(sema.air_extra.items[zcx.end + zcx.data.then_body_len ..][0..zcx.data.else_body_len]);
             try zarm.appendSlice(gpa, zsrc);
         } else if (zbi.slot == .case_body or zbi.slot == .switch_else) {
-            // switch 臂（helper 快照；loop_switch_br 下步，先明确拒绝）。
+            // Switch arm (helper snapshot; loop_switch_br goes to the next step,
+            // explicitly rejected first).
             if (zsyn_tags[@intFromEnum(zowner)] != .switch_br) return zTodo(null, "plant-switch-loop-nyi");
             try zSwitchArm(sema, zowner, zbi.slot, zbi.aux, &zarm);
         } else {
@@ -1345,20 +1502,21 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         var zarm_idx: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
         defer zarm_idx.deinit(gpa);
         for (zarm.items, 0..) |ainst, k| try zarm_idx.put(gpa, ainst, @intCast(k));
-        // 候选 def：顶层容器前非 TOP＋臂内挂起前非 TOP（挂起点自身排除在外）。
+        // Candidate defs: non-TOP before the top-level container + non-TOP before the
+        // in-arm suspend (the suspend point itself excluded).
         var zdefs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer zdefs.deinit(gpa);
         for (orig_body.items) |dinst| {
             const dp = pos_of.get(dinst) orelse continue;
             if (dp >= zcpos) continue;
             if (isSegTop(zsyn_tags[@intFromEnum(dinst)])) continue;
-            if (zsyn_tags[@intFromEnum(dinst)] == .alloc) continue; // var 帧化，非 SSA def
+            if (zsyn_tags[@intFromEnum(dinst)] == .alloc) continue; // var framing, not an SSA def
             try zdefs.append(gpa, dinst);
         }
         for (zarm.items, 0..) |dinst, k| {
             if (k >= zypos) break;
             if (isSegTop(zsyn_tags[@intFromEnum(dinst)])) continue;
-            if (zsyn_tags[@intFromEnum(dinst)] == .alloc) continue; // var 帧化，非 SSA def
+            if (zsyn_tags[@intFromEnum(dinst)] == .alloc) continue; // var framing, not an SSA def
             try zdefs.append(gpa, dinst);
         }
         var zsyn_walker = RefWalker{ .sema = sema };
@@ -1372,8 +1530,10 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 const zr = try zsyn_walker.visit(zuser, .{ .find = def });
                 if (!zr.ok) return zTodo(null, "plant-nested-walk-nyi");
                 if (!zr.found) continue;
-                // 用点分段：臂内挂起后＝R 区；顶层容器后＝merge；其余（臂内挂起前／
-                // 顶层容器前／容器自身／同容器他处）皆首项序，无跨挂起。
+                // Segment use points: after-in-arm-suspend = R region; after-top-level-container
+                // = merge; everything else (before-in-arm-suspend / before-top-level-container /
+                // the container itself / elsewhere in the same container) is first-item order,
+                // no cross-suspend.
                 var zcross = false;
                 var zmerge = false;
                 if (zarm_idx.get(zuser)) |zap| {
@@ -1387,7 +1547,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                     if (zop != zcpos) return zTodo(null, "plant-nested-use-nyi");
                 } else return zTodo(null, "plant-nested-use-nyi");
                 if (!zcross) continue;
-                // 同谓词（void／noreturn／非标量从严拒；指针聚合等下步）。
+                // Same predicate (void / noreturn / non-scalars strictly rejected; pointers
+                // and aggregates go to the next step).
                 const zT = zsyn_air.typeOfIndex(def, ip);
                 if (zT.toIntern() == .void_type) return zTodo(null, "plant-nested-void-nyi");
                 if (zT.toIntern() == .noreturn_type) return zTodo(null, "plant-nested-noret-nyi");
@@ -1398,8 +1559,9 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                         return zTodo(null, "plant-nested-scalar-nyi");
                     },
                 }
-                // 去重：同 (def,user) 首点识别（merge 用点多径同一 triple；R 区用点
-                // 天然单归属，他点分类必为首项序跳过）。
+                // Dedupe: first-point recognition per (def,user) pair (merge use points take
+                // the same triple over multiple paths; R-region use points are naturally
+                // single-homed, other points necessarily classify as first-item order and skip).
                 var zdup = false;
                 for (spill_edges.items) |ze| {
                     if (ze.def == def and ze.user == zuser) {
@@ -1408,10 +1570,13 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                     }
                 }
                 if (zdup) continue;
-                // 悬挂臂外直接用点兜底（表面作用域禁直引，合式 AIR 罕见）：嵌套 z_yield
-                // 的值被容器外用点直引→未悬挂路径读未物化槽＝静默垃圾，明确拒绝。
-                // straight-prefix yield（pos_of 有位）不受限：直线无条件悬挂先行，
-                // 首入必经其 R-head 物化，merge-load 恒有效。
+                // Backstop for dangling direct off-arm use points (surface scope forbids direct
+                // references; rare in well-formed AIR): a nested z_yield's value referenced
+                // directly by an off-container use point -> the unsuspended path reads an
+                // unmaterialized slot = silent garbage, explicitly rejected. straight-prefix
+                // yields (positioned in pos_of) are unrestricted: straight lines suspend
+                // unconditionally first, first entry always passes through their R-head
+                // materialization, merge-load always valid.
                 if (zmerge and zsyn_tags[@intFromEnum(def)] == .z_yield and pos_of.get(def) == null)
                     return zTodo(null, "plant-nested-yieldval-merge-nyi");
                 try spill_edges.append(gpa, .{ .def = def, .user = zuser, .uchunk = zrid });
@@ -1423,12 +1588,17 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 }
             }
         }
-        // 挂起点自身的值用户（spill 只见顶层 def，嵌套 yield 自身无人分类，此处补齐——
-        // if-expr 的 br-operand／var 的 store 皆此类，不补则悬空消费标记（P2 断言点火回滚））。
-        // void→void_users 改写；noreturn／零位宽明确拒绝（spill 同谓词）；其余登记槽位＋边
-        // （不走标量门——ResumeArg 可为任意有位宽类型，spill 相同处理）；
-        // 臂内挂起后＝R 区（R-head 现载＋ymat 物化）；顶层容器后＝merge（嵌套 yield 直引
-        // 容器外理论不可达，明确拒绝）；其余（挂起前／容器前／他处）皆首项序，跳过。
+        // Value users of the suspend point itself (spill sees only top-level defs; nobody
+        // classifies nested yields themselves, filled in here - if-expr br-operands / var
+        // stores are all of this kind; without the fill, dangling consumption of markers
+        // (P2 assertion fires, rollback)). void -> void_users rewrite; noreturn /
+        // zero-width explicitly rejected (same predicate as spill); the rest register slots
+        // + edges (bypassing the scalar gate - ResumeArg may be any type with bit width,
+        // spill treats it the same); after-in-arm-suspend = R region (R-head
+        // currently-loads + ymat materializes); after-top-level-container = merge (nested
+        // yields directly referenced outside the container are theoretically unreachable,
+        // explicitly rejected); everything else (before-suspend / before-container /
+        // elsewhere) is first-item order, skip.
         {
             const zYT = zsyn_air.typeOfIndex(zyn.inst, ip);
             var zyui: u32 = 0;
@@ -1456,7 +1626,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                     continue;
                 }
                 if (zYT.toIntern() == .noreturn_type) return zTodo(null, "plant-nested-noret-nyi");
-                // 零位宽同上（spill 同路，嵌套臂内 R 区现载亦直通）。
+                // Zero-width same as above (same road as spill; currently-loaded R-region
+                // values inside nested arms pass through too).
                 if (zymerge) return zTodo(null, "plant-nested-yieldval-merge-nyi");
                 var zy_dup = false;
                 for (spill_edges.items) |ze| {
@@ -1477,15 +1648,19 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         }
         log.debug("leaf {} nested spill: defs={} edges={} merge={}", .{ func_index, zdefs.items.len, spill_edges.items.len, z_merge_userset.count() });
     }
-    // resume 语义（已澄清，无门）：每次重入（首调/resume）都从函数头执行，
-    // prologue（casted/pc_ptr/base/param-loads/result）恒重算＋dispatch 再跳 R——
-    // 故 prologue 值全路径有效（param 跨挂起用、非 void R 的 result store 皆合法；
-    // l2b-r-done 实证：resume 项重跑 prologue 后 result 写入正确）。
-    // 唯段内 def（如 seg0 算术值）跨段用系垃圾，必须走 frame（即 spill 门）。
-    // R-head 的 rcasted/rpc/rfp 重派生系冗余（prologue 值本有效；TODO：复用 prologue 值）。
+    // Resume semantics (clarified, no gate): every re-entry (first call / resume) executes
+    // from the function head; the prologue (casted/pc_ptr/base/param-loads/result) always
+    // recomputes + dispatches to R again - so prologue values are valid on all paths
+    // (params used across suspends, result stores of non-void R all legal; l2b-r-done
+    // proves it: the resume item re-runs the prologue and the result write lands
+    // correctly). Only in-segment defs (e.g. a seg0 arithmetic value) used across
+    // segments are garbage and must go through the frame (i.e. the spill gate). R-head's
+    // rcasted/rpc/rfp re-derivation is redundant (prologue values are already valid;
+    // TODO: reuse the prologue values).
 
-    // frame 类型：tuple {pc: u32, p0.., s0..}（param 类型取自 .arg 自描述；
-    // spill 槽尾部追加（field = 1 + n_users + k）；store 侧同谓词同序闭环。
+    // Frame type: tuple {pc: u32, p0.., s0..} (param types come from .arg
+    // self-description; spill slots appended at the tail (field = 1 + n_users + k); the
+    // store side closes the loop with the same predicate in the same order.
     var frame_types: std.ArrayListUnmanaged(InternPool.Index) = .empty;
     defer frame_types.deinit(gpa);
     var frame_values: std.ArrayListUnmanaged(InternPool.Index) = .empty;
@@ -1499,7 +1674,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             try frame_values.append(gpa, .none);
         }
     }
-    // plant var 帧化：alloc 槽（frame 固定区，spill 槽之前；槽指针 entry 派生）。
+    // plant var framing: alloc slots (fixed frame zone, before spill slots; slot pointers
+    // derived at entry).
     var alloc_slot_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
     defer alloc_slot_of.deinit(gpa);
     for (alloc_defs.items) |ad| {
@@ -1523,9 +1699,10 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
 
     var lw = LowerWriter{ .sema = sema };
 
-    // prologue 合成：地址类（bitcast/field_ptr/base）提升顶层
-    // （LLVM 支配承重：entry def 支配全函数，跨块引用合法）；
-    // 每次必经 dispatch（load/intcast/add/indirectbr）留 entry 块内。
+    // Synthesize the prologue: address-class instructions (bitcast/field_ptr/base)
+    // hoisted to the top level (LLVM dominance load-bearing: entry defs dominate the
+    // whole function, cross-block references legal); the per-pass dispatch
+    // (load/intcast/add/indirectbr) stays inside the entry block.
     const casted_idx = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
         .ty = frame_ptr_ref, .operand = frame_ref,
     } } });
@@ -1534,8 +1711,10 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = z_frame_field_pc }),
     } } });
     const base_idx = try lw.appendZLabelAddr(0, usize_ref);
-    // param loads（顶层一次性；params 不可变，resume 重载无害；去 liveness 后无条件合成——
-    // 死 load 由 LLVM DCE 兜底，省整轮全 AIR find 扫描；comp 侧本就无条件，同构）。
+    // param loads (once at top level; params are immutable, reloading on resume harmless;
+    // synthesized unconditionally after deliveness - dead loads are LLVM-DCE's backstop,
+    // saving a whole-AIR find scan per round; the comp side was unconditional all along,
+    // isomorphic).
     var param_loads: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer param_loads.deinit(gpa);
     {
@@ -1554,7 +1733,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             } } });
             try param_loads.append(gpa, fp);
             try param_loads.append(gpa, ld);
-            // uses 改写 arg→load（全 flat 扫描；walker 内禁 append，切片稳定）。
+            // Rewrite uses arg->load (full flat scan; no appends inside the walker, slices
+            // stable).
             var j: u32 = 0;
             const flat_len2: u32 = @intCast(sema.air_instructions.len);
             while (j < flat_len2) : (j += 1) {
@@ -1565,9 +1745,10 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             }
         }
     }
-    // 非 void R：result 指针预合成（主 body 顶层；ABI 承重：resume 重调参数位 undef，
-    // 跨挂起值须走帧，result_ptr entry 一次派生持久有效）。
-    // unwrap result_arg(?*anyopaque) → *anyopaque → bitcast *R。
+    // Non-void R: pre-synthesize the result pointer (main body top level; ABI
+    // load-bearing: resume re-calls leave parameter slots undef, cross-suspend values
+    // must travel the frame, result_ptr derived once at entry stays valid).
+    // Unwrap result_arg(?*anyopaque) -> *anyopaque -> bitcast *R.
     var result_ptr_ref: ?Air.Inst.Ref = null;
     var result_ptr_insts: [2]Air.Inst.Index = undefined;
     if (r_ty != .void_type) {
@@ -1581,54 +1762,62 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         result_ptr_ref = res_cast.toRef();
         result_ptr_insts = .{ opt_any, res_cast };
     }
-    // 物化（resume_mat）：plantEmitRHead 内 R-head 现载（见 ZYieldMat）。
-    // dispatch 物料（pc load/intcast/add）：plant 下 entry 块内重建（见下步装配）。
+    // Materialization (resume_mat): R-head currently-loads inside plantEmitRHead (see
+    // ZYieldMat). Dispatch material (pc load/intcast/add): rebuilt inside the entry
+    // block further below (see assembly next).
 
-    // z-pass plant-label 发射（A3；最小直线形先行，嵌套随后）：挂起点原地展开。
-    // 布局（主 body 顶层序列，原序）：
-    //   [透传保留] prologue(casted/pc_ptr/base/param_loads/result)
-    //   entry: [pc load, intcast, add, z_indirectbr(target,[0,R1..]), z_label(0)]
-    //   orig_body 原样（z_yield 原位展开为挂起序列；ret 原位展开为完成序列）
-    //   tail: [z_label(EXIT) 统一挂起出口, ret.yielded]
-    // 挂起序列（z_yield 处，就地替换 1 条为 N 条；master zirZYield 三段式：
-    // suspend-store → indirect_jump(exit) → label l_k）：
-    //   [z_labeladdr(R)取址, sub(R-base), trunc u32, store pc, z_br(exit)]
-    //   ＋其后 [z_label(R)标定]（R 体即其后原指令不动＋loads 前插）。
-    // 设计依据（master G3 定论：挂起动作绝不能以 ret 结尾——ret 终结函数，
-    // 后续 R 体／统一尾无处可落；须经 EXIT 统一尾返回。yield 尾重载多余，
-    // resume 经 entry dispatch 重进）。
-    // R 标定（z_label(R)）：紧跟挂起 z_br 后（LLVM continue 规则进 R 的 BB）。
-    // 完成序列（ret 处，就地展开）：[result store?, ret.done]（尾单 ret，真终结）。
-    // 统一出口 tail：[z_label(EXIT), ret.yielded]（master lyield 同构；挂起跳此返回）.
-    // spill：def 紧跟 store（D 支配 S 形＝直线体全部；三档一般形随嵌套来）；
-    // R 用点改写为 R-head loads（walker 改写，全部 append 结束后）。
-    // 主序列装配：R id 分配（0=首入口，挂起点逐个取号）＋prologue＋entry＋orig 原样
-    // ＋z_yield/ret 原位展开＋walker 改写。
-    // （plant 范围门已前移至 spill 后零变异区，见上。挂起点逐点号见 z_rid_of。）
-    // R/EXIT/DONE id 见结构门后定义（嵌套合成共用）；此处组装跳转目标表
-    // [0, R1..RN, EXIT, DONE]（逐点号与 z_rid_of 同源 survey 序＋1）。
+    // plant-label emission: expand suspend points in place. Layout (main body top-level
+    // sequence, original order): [passthrough kept] prologue(casted/pc_ptr/base/
+    // param_loads/result) entry: [pc load, intcast, add, z_indirectbr(target,[0,R1..]),
+    // z_label(0)] orig_body as-is (z_yield expanded in place into suspend sequences; ret
+    // expanded in place into completion sequences) tail: [z_label(EXIT) unified suspend
+    // exit, ret.yielded]. Suspend sequence (at z_yield, replacing 1 instruction with N
+    // in place; three-stage shape: suspend-store -> indirect_jump(exit) -> label l_k):
+    // [z_labeladdr(R) address-take, sub(R-base), trunc u32, store pc, z_br(exit)] +
+    // following [z_label(R) label] (the R body = following original instructions untouched
+    // + loads pre-inserted). Design rationale: a suspend action must never end with ret -
+    // ret terminates the function, leaving the following R bodies / unified tail nowhere
+    // to land; it must return through the EXIT unified tail. Reloading the yield tail is
+    // redundant; resume re-enters through the entry dispatch. R labeling (z_label(R)):
+    // immediately after the suspend z_br (LLVM continue rule enters R's BB). Completion
+    // sequence (at ret, expanded in place): [result store?, ret.done] (single tail ret,
+    // true termination). Unified exit tail: [z_label(EXIT), ret.yielded] (suspends jump
+    // here to return). spill: store immediately after def; R use points rewritten to
+    // R-head loads (walker rewrite, after all appends finish). Main sequence assembly:
+    // R id allocation (0 = first entry, suspend points numbered one by one) + prologue +
+    // entry + orig as-is + z_yield/ret in-place expansion + walker rewrite. (The plant
+    // scope gate moved before the post-spill zero-mutation zone, see above. Per-point
+    // suspend numbers in z_rid_of.) R/EXIT/DONE ids are defined after the structure gate
+    // (shared with nested synthesis); assemble the jump target table here:
+    // [0, R1..RN, EXIT, DONE] (per-point numbers share the survey-order+1 source with
+    // z_rid_of).
     var ids: std.ArrayListUnmanaged(u32) = .empty;
     defer ids.deinit(gpa);
     try ids.append(gpa, 0);
     for (survey.yields.items, 0..) |_, zk| try ids.append(gpa, @intCast(zk + 1));
     try ids.appendSlice(gpa, &.{ z_exit_id, z_done_id });
-    // spill 物料（plant 版：store 紧跟 def，load 前插 R 标定后；key=(def,rid))。
-    // z_yield 值跨挂起：def 时无值可存（resume 值到达于 resume 时），故跳过
-    // store 预物化；R-head 内 Task→frame 装载（见 plantEmitRHead），z_load_of 由 R-head
-    // 现载回填（guard 对 yield_defs 放行）。
+    // spill materials (plant version: store immediately after def, loads pre-inserted
+    // after R labeling; key=(def,rid)). z_yield values across suspend: no value exists to
+    // store at def time (resume values arrive at resume time), so skip store
+    // pre-materialization; Task->frame loading happens inside R-head (see plantEmitRHead),
+    // z_load_of backfilled by R-head's current load (the guard admits yield_defs).
     var z_store_mat: std.AutoHashMapUnmanaged(Air.Inst.Index, ZPlantMat) = .empty;
     defer z_store_mat.deinit(gpa);
     var z_load_of: std.AutoHashMapUnmanaged(Air.Inst.Index, ZPlantMat) = .empty;
     defer z_load_of.deinit(gpa);
-    // merge 置放键（(user,def)→用点前现载 load；同一 user 多 def 各一键，各一 triple）。
+    // Merge placement keys ((user,def) -> currently-load load before the use point;
+    // multiple defs of the same user each get one key, each one triple).
     var z_merge_ld: std.AutoHashMapUnmanaged(ZUseKey, Air.Inst.Index) = .empty;
     defer z_merge_ld.deinit(gpa);
-    // R-head 置放键（(user,def)→本 R 现载 load；同 def 跨段多边各自精确，
-    // z_load_of 按 def 末写覆盖会致前段用点误链后段 load（use-before-def），见 yieldval-multi 案）。
+    // R-head placement keys ((user,def) -> this R's currently-loaded load; multiple
+    // cross-segment edges of the same def each stay exact - z_load_of overwritten by the
+    // last write per def would mischain an early-segment use point to a later-segment
+    // load (use-before-def), see the yieldval-multi case).
     var z_r_ld: std.AutoHashMapUnmanaged(ZUseKey, Air.Inst.Index) = .empty;
     defer z_r_ld.deinit(gpa);
     for (spill_defs.items) |d| {
-        if (yield_defs.contains(d)) continue; // yield 边 def 时无值，store 预物化跳过（R-head 现载）。
+        if (yield_defs.contains(d)) continue; // Yield edges have no value at def time;
+        // store pre-materialization skipped (R-head currently-loads).
         const T = spill_ty_of.get(d).?;
         const field = spill_slot_of.get(d).?;
         const t_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(T)).toIntern());
@@ -1650,8 +1839,9 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         } } });
         try z_load_of.put(gpa, d, .{ .fp = lfp, .ld = lld });
     }
-    // entry 物料：pc load/intcast/add（entry 区内，主 body 头部 linear 段；
-    // 首入 fall-through 执行，dispatch 后 indirectbr 跳走——后段只经 dispatch 进入）。
+    // Entry material: pc load/intcast/add (inside the entry zone, the linear section at
+    // the main body head; first entry executes by fall-through, indirectbr jumps away
+    // after dispatch - later sections enter only through dispatch).
     const z_pc_idx = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
         .ty = u32_ref, .operand = pc_ptr_idx.toRef(),
     } } });
@@ -1662,18 +1852,26 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         .lhs = base_idx.toRef(), .rhs = z_pc_wide_idx.toRef(),
     } } });
     const z_disp_idx = try lw.appendZIndirectBr(z_target_idx.toRef(), ids.items);
-    // base 取址（entry dispatch 加数；标定由首条 z_label(0) 落定，见装配）。
+    // base address-taking (entry dispatch addend; labeled by the first z_label(0), see
+    // assembly).
     const z_base_addr = try lw.appendZLabelAddr(0, usize_ref);
-    // 主序列装配：prologue 件＋entry 区＋orig 原位展开。
-    // 挂起序列物料按站点现合成（R 取址 sub/trunc/store 逐点各一套：R 号不同；
-    // 标定 z_label(R)在挂起序列后落定——取址/标定分离：前向引用合法，BB 懒建）。
-    // base 自举：取址 z_labeladdr(0) 的值恒为首标定地址——首标定 z_label(0) 紧跟其后
-    // 落定同一 BB（自举，无需预建；master label_addr 前向引用同构）。
-    // 嵌套挂起点 splice（逐点；同臂多点按 pos 降序——先扩后点，原下标不移；
-    // 异臂互不干扰；每轮重读 owner payload。臂内原地展开，容器结构不动。）
-    // dual 首形：then/else 臂各 [.., z_yield, ..] → [.., seq, z_label(Rk), ..]。
-    // 旧臂先拷贝脱钩（extra 只读借用；后续 append 可能重分配）；新 payload 回指
-    // owner（append 后重取 data 切片，防 tags/extra 重分配悬空）。
+    // Assemble the main sequence: prologue pieces + entry zone + orig in-place expansion.
+    // Suspend-sequence materials synthesized live per station (R address-take sub/trunc/
+    // store one set per point: R numbers differ; label z_label(R) lands after the suspend
+    // sequence - address-take/label separation: forward references legal, BBs built
+    // lazily).
+    // base bootstrapping: the address-taken z_labeladdr(0) always equals the first label's
+    // address - the first label z_label(0) lands in the same BB right after
+    // (bootstrapped, no pre-building needed; isomorphic with master label_addr forward
+    // references).
+    // Splice nested suspend points (per point; multiple points in one arm go in descending
+    // pos order - expand the later point first so earlier indices don't move; different
+    // arms never interfere; re-read the owner payload every round. Expand in place inside
+    // the arm; container structure untouched. dual first shape: then/else arms each
+    // [.., z_yield, ..] -> [.., seq, z_label(Rk), ..]. Copy old arms first to detach
+    // (extra is read-only borrowed; later appends may reallocate); new payloads point back
+    // at the owner (re-fetch data slices after appends, guarding against tags/extra
+    // reallocation dangling).
     var znest: std.ArrayListUnmanaged(CfgSurvey.YieldSite) = .empty;
     defer znest.deinit(gpa);
     for (survey.yields.items) |zyn| {
@@ -1724,7 +1922,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             const zmar: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[zbx.end..][0..zbx.data.body_len]);
             try zold_body.appendSlice(gpa, zmar);
         }
-        // 挂起序列现合成（逐点各一套：R 号不同；定义点落臂内，先于使用点）。
+        // Synthesize the suspend sequence now (one set per point: R numbers differ;
+        // definition points land inside the arm, before use points).
         const z_raddr = try lw.appendZLabelAddr(zrid, usize_ref);
         const z_off = try lw.appendInstIndex(.{ .tag = .sub, .data = .{ .bin_op = .{
             .lhs = z_raddr.toRef(), .rhs = base_idx.toRef(),
@@ -1735,31 +1934,38 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         const z_st = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
             .lhs = pc_ptr_idx.toRef(), .rhs = z_off32.toRef(),
         } } });
-        // R 臂出口静态直跳（exit 恒标定；labeladdr＋indirectbr 退役）。
+        // R arm exits converge with a static direct jump (exit always labeled;
+        // labeladdr+indirectbr retired).
         const z_exit = try lw.appendZBr(z_exit_id);
         const z_rmark = try lw.appendZLabel(zrid);
         const zypos: usize = zny.pos;
         var znew_arm: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer znew_arm.deinit(gpa);
-        // 臂源选择（三槽共用中段）：cond 取其一；block/loop 单体（loop 载荷与 block 同形）；switch 经 helper 快照。
+        // Arm source selection (three slots share the middle section): cond takes one side;
+        // block/loop are singletons (loop payloads share the block shape); switch goes
+        // through the helper snapshot.
         const ztgt = if (zcond) (if (zbi.slot == .then_body) &zold_then else &zold_else) else if (zbi.slot == .block_body or zbi.slot == .loop_body) &zold_body else &zold_sw;
         if (zypos >= ztgt.items.len or ztgt.items[zypos] != zny.inst) return zTodo(null, "plant-arm-mismatch");
-        // 臂内挂起前 def 的 store 就地跟（顶层 def 由装配 else 臂处理）；
-        // .alloc 跳过（帧化残留死指令，顶层装配同构；位置会计走原臂序不受影响）。
+        // Stores of pre-suspend defs inside the arm follow in place (top-level defs are
+        // handled by the assembly's else arm); skip .alloc (framing leftover dead
+        // instructions, isomorphic with top-level assembly; position accounting follows
+        // original arm order, unaffected).
         for (ztgt.items[0..zypos]) |zainst| {
             if (sema.air_instructions.items(.tag)[@intFromEnum(zainst)] == .alloc) continue;
             try znew_arm.append(gpa, zainst);
             if (z_store_mat.get(zainst)) |zm| try znew_arm.appendSlice(gpa, &.{ zm.fp, zm.ld });
         }
         try znew_arm.appendSlice(gpa, &.{ z_raddr, z_off, z_off32, z_st, z_exit, z_rmark });
-        // R-head loads 共用发射（R 区用点；merge 集用户跳过，走用点前现载）。
+        // R-head loads emitted once for shared use (R-region use points; merge-set users
+        // skipped, taking currently-load before the use point).
         const zymat: ?ZYieldMat = zYieldMatOf(&yield_defs, task_ty_opt, zny.inst, task_arg.toRef());
         if (!try plantEmitRHead(pt, sema, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc, &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_of, &z_merge_userset, zrid, &znew_arm, zymat, &yield_defs, &z_r_ld)) return false;
         for (ztgt.items[zypos + 1 ..]) |zainst| {
             if (sema.air_instructions.items(.tag)[@intFromEnum(zainst)] == .alloc) continue;
             try znew_arm.append(gpa, zainst);
         }
-        // 回写（三槽）：cond 双臂重组；block 单体；switch 全量重建（helper）。
+        // Write back (three slots): cond reassembles both arms; block is a singleton;
+        // switch rebuilds wholesale (helper).
         if (zcond) {
             const zin_then = zbi.slot == .then_body;
             const znew_pay = try sema.addExtra(Air.CondBr{
@@ -1787,13 +1993,15 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         }
         log.debug("leaf {} nested splice: body{} slot={s} pos={} rid={}", .{ func_index, zny.body, @tagName(zbi.slot), zny.pos, zrid });
     }
-    // 嵌套 ret 收敛（所有非主 then/else/block/try/case/else/loop 臂直系 ret→[store?, 跳 DONE]；
-    // ret≡带值完成，首项/resume 皆然——resume 只入 R 段，从不回放他臂。操作数跨挂起
-    // 则现载 triple（merge 键复用，支配恒成立）；yield splice 后重读臂体，ord 无关。）
+    // Converge nested rets (direct rets in all non-main then/else/block/try/case/else/loop
+    // arms -> [store?, jump DONE]; ret = valued completion, same for first-item/resume -
+    // resume enters only R segments and never replays other arms. Operands across suspends
+    // currently-load the triple (merge keys reused, dominance always holds); re-read arm
+    // bodies after yield splicing, ord irrelevant).
     for (survey.bodies.items, 0..) |zrb, zrbi| {
         if (zrbi == 0) continue;
         const zrcond = zrb.slot == .then_body or zrb.slot == .else_body;
-        if (!zrcond and zrb.slot != .block_body and zrb.slot != .loop_body and zrb.slot != .try_body and zrb.slot != .case_body and zrb.slot != .switch_else) continue; // 他槽预门已拒；无 ret 则无事
+        if (!zrcond and zrb.slot != .block_body and zrb.slot != .loop_body and zrb.slot != .try_body and zrb.slot != .case_body and zrb.slot != .switch_else) continue; // Other slots already rejected by the pre-gate; nothing to do without ret
         const zrowner = zrb.owner orelse return zTodo(null, "plant-ret-orphan-nyi");
         var zrarm: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer zrarm.deinit(gpa);
@@ -1807,15 +2015,17 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 @ptrCast(sema.air_extra.items[zrcx.end + zrcx.data.then_body_len ..][0..zrcx.data.else_body_len]);
             try zrarm.appendSlice(gpa, zrsrc);
         } else if (zrb.slot == .try_body) {
-            // try 臂（Sema 错误路径：try_body 恒为错误返回段，用户挂起永不落此——
-            // ret 操作数为臂内错误值，同臂线性支配，原样 store；payload 须保 operand）。
+            // try arm (Sema error path: try_body is always the error-return section; user
+            // suspends never land here - the ret operand is the in-arm error value,
+            // linearly dominated within the arm, stored as-is; payload must keep the operand).
             const zrp = sema.air_instructions.items(.data)[@intFromEnum(zrowner)].pl_op;
             const zrtmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
             const zrbx = zrtmp.extraData(Air.Try, zrp.payload);
             const zrsrc: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[zrbx.end..][0..zrbx.data.body_len]);
             try zrarm.appendSlice(gpa, zrsrc);
         } else if (zrb.slot == .case_body or zrb.slot == .switch_else) {
-            // switch 臂（helper 快照；loop_switch_br 下步，先明确拒绝）。
+            // Switch arm (helper snapshot; loop_switch_br goes to the next step,
+            // explicitly rejected first).
             const zrtag = sema.air_instructions.items(.tag)[@intFromEnum(zrowner)];
             if (zrtag != .switch_br) return zTodo(null, "plant-switch-loop-nyi");
             try zSwitchArm(sema, zrowner, zrb.slot, zrb.aux, &zrarm);
@@ -1839,13 +2049,15 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         defer zrnew.deinit(gpa);
         for (zrarm.items) |zrainst| {
             const zrt = sema.air_instructions.items(.tag)[@intFromEnum(zrainst)];
-            if (zrt == .alloc) continue; // 帧化残留死指令，跳过（顶层装配同构）。
+            if (zrt == .alloc) continue; // Framing leftover dead instruction, skipped
+            // (isomorphic with top-level assembly).
             if (zrt != .ret and zrt != .ret_safe) {
                 try zrnew.append(gpa, zrainst);
                 continue;
             }
-            // 操作数决议：跨挂起边现载 triple（merge 键；walker 复用），否则原样
-            // （同臂线性支配／首项序——resume 从不回放非 R 段）。
+            // Resolve operands: cross-suspend edges currently-load the triple (merge keys;
+            // walker reused), otherwise as-is (linearly dominated within the arm /
+            // first-item order - resume never replays non-R segments).
             var zrref: Air.Inst.Ref = sema.air_instructions.items(.data)[@intFromEnum(zrainst)].un_op;
             for (spill_edges.items) |zre| {
                 if (zre.user != zrainst) continue;
@@ -1860,13 +2072,15 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 } } });
                 try zrnew.append(gpa, zrstore);
             }
-            // R-done 收敛静态直跳 DONE（labeladdr＋indirectbr 退役）。
+            // R-done converges with a static direct jump to DONE (labeladdr+indirectbr
+            // retired).
             const zrdone_jump = try lw.appendZBr(z_done_id);
             try zrnew.append(gpa, zrdone_jump);
         }
         if (zrcond) {
             const zrin_then = zrb.slot == .then_body;
-            // 重读对端臂（yield splice 可能已改写同 owner 另一臂；内容现取）。
+            // Re-read the peer arm (yield splicing may have rewritten the same owner's
+            // other arm; fetch contents live).
             const zrp2 = sema.air_instructions.items(.data)[@intFromEnum(zrowner)].pl_op.payload;
             const zrtmp2: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
             const zrcx2 = zrtmp2.extraData(Air.CondBr, zrp2);
@@ -1892,14 +2106,15 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             }
             sema.air_instructions.items(.data)[@intFromEnum(zrowner)].pl_op.payload = zrnew_pay;
         } else if (zrb.slot == .try_body) {
-            // try 回写（operand 原样保留；body 换收敛后序列）。
+            // Write back try (operand kept as-is; body takes the converged sequence).
             const zrp3 = sema.air_instructions.items(.data)[@intFromEnum(zrowner)].pl_op;
             const zrnew_pay = try sema.addExtra(Air.Try{ .body_len = @intCast(zrnew.items.len) });
             try sema.air_extra.ensureUnusedCapacity(gpa, zrnew.items.len);
             sema.air_extra.appendSliceAssumeCapacity(@ptrCast(zrnew.items));
             sema.air_instructions.items(.data)[@intFromEnum(zrowner)].pl_op = .{ .operand = zrp3.operand, .payload = zrnew_pay };
         } else if (zrb.slot == .case_body or zrb.slot == .switch_else) {
-            // switch 回写（helper 全量重建；yield splice 可能已改写同 owner 他臂，重建读现载荷）。
+            // Write back switch (helper rebuilds wholesale; yield splicing may have
+            // rewritten the same owner's other arms, the rebuild reads the current payload).
             try zSwitchRewrite(sema, zrowner, zrb.slot, zrb.aux, zrnew.items);
         } else {
             const zrnew_pay = try sema.addExtra(Air.Block{ .body_len = @intCast(zrnew.items.len) });
@@ -1909,11 +2124,13 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         }
         log.debug("leaf {} nested ret: body{} slot={s}", .{ func_index, zrbi, @tagName(zrb.slot) });
     }
-    // 主 body 装配（orig 原序；z_yield 原位展开为挂起序列；ret 原位展开为完成序列；
-    // spill store 紧跟 def；R-head loads 前插 R 标定后）。
+    // Assemble the main body (orig in original order; z_yield expanded in place into
+    // suspend sequences; ret expanded in place into completion sequences; spill stores
+    // immediately after defs; R-head loads pre-inserted after R labeling).
     var z_main: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer z_main.deinit(gpa);
-    // 透传保留（args/dbg/err_trace 留主 body；comp 同构 top_kept 纪律）。
+    // Keep passthrough (args/dbg/err_trace stay in the main body; isomorphic with comp's
+    // top_kept discipline).
     for (orig_body.items) |inst| {
         const atag = sema.air_instructions.items(.tag)[@intFromEnum(inst)];
         switch (atag) {
@@ -1921,16 +2138,19 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             else => {},
         }
     }
-    // prologue 先落（dispatch 加数 base=labeladdr(0) 前向引用，标定在 dispatch 后落定；
-    // master 同构：entry dispatch 跳 [l0,R..]，l0 即 dispatch 后的首段标定——dispatch
-    // 是终结器，其后必须是标定（否则直行体被排进已终结块，LLVM no-BB）。首入经
-    // dispatch 跳 l0（pc=0），resume 跳 R；无 fall-through。）
+    // Land the prologue first (the dispatch addend base=labeladdr(0) is a forward
+    // reference, labeled after dispatch lands. Entry dispatch jumps [l0,R..]; l0 is the
+    // first section label after dispatch - dispatch is a terminator, so a label must
+    // follow (otherwise straight-line bodies land in an already-terminated block, LLVM
+    // no-BB). First entry jumps to l0 via dispatch (pc=0), resume jumps to R; no
+    // fall-through.)
     const z_entry_lbl = try lw.appendZLabel(0);
     try z_main.appendSlice(gpa, &.{ casted_idx, pc_ptr_idx, base_idx });
     try z_main.appendSlice(gpa, param_loads.items);
     if (result_ptr_ref != null) try z_main.appendSlice(gpa, &result_ptr_insts);
-    // plant var 帧化：alloc 槽指针（entry 派生——casted 支配全函数；frame 持久内存，
-    // 跨 resume 存活；装配跳过 alloc 原指令，walker 全换本指针）。
+    // plant var framing: alloc slot pointers (derived at entry - casted dominates the
+    // whole function; frame memory is persistent, surviving across resumes; assembly
+    // skips the original alloc instructions, the walker swaps everything to these pointers).
     var alloc_ptr_of: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty;
     defer alloc_ptr_of.deinit(gpa);
     for (alloc_defs.items) |ad| {
@@ -1944,19 +2164,23 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         try z_main.append(gpa, ap);
         try alloc_ptr_of.put(gpa, ad, ap);
     }
-    // entry 区：[pc load, intcast, add, indirectbr]（dispatch；其后紧跟首标定 l0）。
+    // Entry zone: [pc load, intcast, add, indirectbr] (dispatch; immediately followed by
+    // the first label l0).
     _ = z_base_addr;
     try z_main.appendSlice(gpa, &.{ z_pc_idx, z_pc_wide_idx, z_target_idx, z_disp_idx });
     try z_main.append(gpa, z_entry_lbl);
-    // orig 原位展开（直线挂起点逐点：号按 z_rid_of，链现合成）。
+    // Expand orig in place (straight-line suspend points one by one: numbers from
+    // z_rid_of, chains synthesized live).
     for (orig_body.items) |inst| {
         const atag = sema.air_instructions.items(.tag)[@intFromEnum(inst)];
         switch (atag) {
-            .arg, .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index => continue, // 已透传
-            .alloc => continue, // plant var 帧化：原指令删除，用户改指 entry 派生槽指针
+            .arg, .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index => continue, // Already passed through
+            .alloc => continue, // plant var framing: original instructions deleted, users
+            // redirected to entry-derived slot pointers
             .z_yield => {
                 const zrid = z_rid_of.get(inst) orelse return zTodo(null, "plant-yield-mismatch");
-                // 挂起链现合成（逐点各一套：R 号不同；定义点先于使用点落主 body）。
+                // Synthesize the suspend chain live (one set per point: R numbers differ;
+                // definition points land in the main body before use points).
                 const z_raddr = try lw.appendZLabelAddr(zrid, usize_ref);
                 const z_off = try lw.appendInstIndex(.{ .tag = .sub, .data = .{ .bin_op = .{
                     .lhs = z_raddr.toRef(), .rhs = base_idx.toRef(),
@@ -1967,22 +2191,27 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 const z_st = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
                     .lhs = pc_ptr_idx.toRef(), .rhs = z_off32.toRef(),
                 } } });
-                // 统一挂起出口（master lyield 同构——挂起存 pc 后跳统一尾返回）。
-                // 直线形 R 出口静态直跳（同上）。
+                // Unified suspend exit (suspends store pc then jump to the unified tail to
+                // return). Straight-line R exits take the static direct jump (same as above).
                 const z_exit = try lw.appendZBr(z_exit_id);
                 try z_main.appendSlice(gpa, &.{ z_raddr, z_off, z_off32, z_st, z_exit });
-                // R 标定落定（z_br 后同 body 后续；LLVM continue 规则进 R 的 BB）。
+                // Land the R label (following z_br in the same body; LLVM continue rule
+                // enters R's BB).
                 const z_rmark = try lw.appendZLabel(zrid);
                 try z_main.append(gpa, z_rmark);
-                // R-head loads 共用发射（见 plantEmitRHead；直线形 merge 集恒空）。
+                // R-head loads emitted once for shared use (see plantEmitRHead; the merge set
+                // is always empty for straight-line shapes).
                 const zymat: ?ZYieldMat = zYieldMatOf(&yield_defs, task_ty_opt, inst, task_arg.toRef());
                 if (!try plantEmitRHead(pt, sema, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc, &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_of, &z_merge_userset, zrid, &z_main, zymat, &yield_defs, &z_r_ld)) return false;
             },
             .ret, .ret_safe => {
-                // 完成序列：result store（非 void R）＋间接跳完成（ret 只留主 body 尾单条；
-                // master analyzeRet 同构：ret 前先 indirect_jump 到 ldone，再落标定 ret）。
-                // ret 直引 spill def（`return x` 形）：merge triple 先行，store 用新 ref
-                //（walker 只改 ret 自身操作数，拷贝出的 res_store 须同步新键，否则悬空旧 def）。
+                // Completion sequence: result store (non-void R) + indirect jump to
+                // completion (ret keeps only the single tail instruction of the main body:
+                // before ret, indirect_jump to ldone first, then land the labeled ret).
+                // ret directly referencing a spill def (`return x` shape): merge triple first,
+                // the store takes the fresh ref (the walker rewrites only ret's own operands;
+                // the copied-out res_store must sync the fresh key, otherwise it dangles on
+                // the old def).
                 var zret_ref: Air.Inst.Ref = sema.air_instructions.items(.data)[@intFromEnum(inst)].un_op;
                 for (spill_edges.items) |zme| {
                     if (zme.user != inst) continue;
@@ -1992,8 +2221,10 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                         try z_merge_ld.put(gpa, .{ .user = zme.user, .def = zme.def }, zmm.ld);
                         zret_ref = zmm.ld.toRef();
                     } else if (z_r_ld.get(.{ .user = inst, .def = zme.def })) |zrld| {
-                        // R 区边（`return x` 直引跨挂起值）：R-head 现载已落主 body（yield 先于
-                        // ret 装配，plantEmitRHead 先行），直接同步新键；miss 即同段操作数，原样合法。
+                        // R-region edge (`return x` directly referencing a cross-suspend value):
+                        // R-head's current load already landed in the main body (yield assembles
+                        // before ret, plantEmitRHead ran first), so sync the fresh key directly;
+                        // a miss means a same-segment operand, as-is is legal.
                         zret_ref = zrld.toRef();
                     }
                 }
@@ -2003,12 +2234,14 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                     } } });
                     try z_main.append(gpa, res_store);
                 }
-                // done 静态直跳（定义点先于使用点；ldone 标定见尾）。
+                // Static direct jump to done (definition point precedes use points; ldone
+                // labeled at the tail).
                 const z_done_jump = try lw.appendZBr(z_done_id);
                 try z_main.append(gpa, z_done_jump);
             },
             else => {
-                // merge 置放（merge 集用点：用点前现载；同一 user 多 def 各一 triple）。
+                // Merge placement (merge-set use points: currently-load before the use point;
+                // multiple defs of the same user each get one triple).
                 for (spill_edges.items) |zme| {
                     if (zme.user != inst) continue;
                     if (!z_merge_userset.contains(zme.user)) continue;
@@ -2016,26 +2249,29 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                     try z_main.appendSlice(gpa, &.{ zmm.fp, zmm.ld });
                     try z_merge_ld.put(gpa, .{ .user = zme.user, .def = zme.def }, zmm.ld);
                 }
-                // 统一出口 tail 恒居尾（顶层 cond/switch/loop 后不断行——LLVM
-                // genBody 已放宽截断器判据，cursor 恒在已终结臂尾）。
+                // The unified-exit tail always sits at the end (no line break after top-level
+                // cond/switch/loop - LLVM genBody already relaxed the truncator criterion;
+                // the cursor always rests at terminated arm ends).
                 try z_main.append(gpa, inst);
-                // spill store 紧跟 def（D 支配 S 形＝直线体全部）。
+                // spill stores immediately after defs.
                 if (z_store_mat.get(inst)) |m| try z_main.appendSlice(gpa, &.{ m.fp, m.ld });
             },
         }
     }
-    // 统一出口 tail（主 body 尾；真终结）：DONE 在前——fall-off（未挂起即完成；
-    // void 隐式返回／控制尾直通）即 done，语义恒对；非 void 缺 return 系上游非法，
-    // 到不了此处。[z_label(DONE), ret.done] 完成唯一返回点；[z_label(EXIT),
-    // ret.yielded] 挂起唯一返回点（master ldone/lyield 双尾同构，序换不影响跳转）。
+    // Unified exit tail (main body tail; true termination): DONE first - fall-off
+    // (completing without suspending; void implicit return / control tails passing
+    // through) is done, semantics always right; non-void missing return is
+    // upstream-illegal and never reaches here. [z_label(DONE), ret.done] is the sole
+    // completion return point; [z_label(EXIT), ret.yielded] is the sole suspend return
+    // point (order swap does not affect jumps).
     const z_done_lbl = try lw.appendZLabel(z_done_id);
     const z_dret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = done_ref } });
     const z_exit_lbl = try lw.appendZLabel(z_exit_id);
     const z_yret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = yielded_ref } });
     try z_main.appendSlice(gpa, &.{ z_done_lbl, z_dret, z_exit_lbl, z_yret });
     try lw.setMainBody(z_main.items);
-    // walker 改写（全部 append 已结束，切片稳定）：void 边→void_value；
-    // spill 边→R-head load；param 改写窄门前已做（arg→load）。
+    // walker rewrite (all appends finished, slices stable): void edges -> void_value;
+    // spill edges -> R-head loads; param rewriting done before the narrow gate (arg->load).
     {
         var walker2 = RefWalker{ .sema = sema };
         for (void_users.items) |e| {
@@ -2043,21 +2279,25 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             if (!r.ok) return false;
         }
         for (spill_edges.items) |e| {
-            // merge 键优先（用点前现载 triple；同一 user 多 def 各键各值）。
+            // Merge keys first (currently-load triple before the use point; multiple defs
+            // of the same user each get their own key and value).
             if (z_merge_ld.get(.{ .user = e.user, .def = e.def })) |zmld| {
                 const r = try walker2.visit(e.user, .{ .replace = .{ .old = e.def, .new = zmld.toRef() } });
                 if (!r.ok) return false;
                 continue;
             }
-            // R-head 键次之（同 def 跨段多边各自精确；z_load_of 末写覆盖不可用，见上）。
+            // R-head keys second (multiple cross-segment edges of the same def each stay
+            // exact; z_load_of's last-write-wins is unusable, see above).
             if (z_r_ld.get(.{ .user = e.user, .def = e.def })) |zrld| {
                 const r = try walker2.visit(e.user, .{ .replace = .{ .old = e.def, .new = zrld.toRef() } });
                 if (!r.ok) return false;
                 continue;
             }
-            return false; // R 区边必经 R-head 现载；到此即漏装配，干净拒（理论不可达）。
+            return false; // R-region edges must pass through R-head currently-loading;
+            // reaching here means missed assembly, clean reject (theoretically unreachable).
         }
-        // plant var 帧化：alloc 用户全换 entry 派生槽指针（alloc 指令已不在任何 body）。
+        // plant var framing: swap all alloc users to entry-derived slot pointers (alloc
+        // instructions are in no body anymore).
         for (alloc_defs.items) |ad| {
             const ap = alloc_ptr_of.get(ad).?;
             const a_flat: u32 = @intCast(sema.air_instructions.len);
@@ -2077,8 +2317,9 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         }
     }
 
-    // frame 类型登记（spawn／compositor 内联子帧用；callee 未登记则调用方跳过）。
-    // func＋owner_nav 双 key（与 z_fn_user_ret_types 同；body 期可能从任一路径查）。
+    // Register the frame type (used by spawn / compositor inlined child frames; callers
+    // skip unregistered callees). func + owner_nav dual keys (same as z_fn_user_ret_types;
+    // body time may look up from either path).
     {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
@@ -2091,7 +2332,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     return true;
 }
 
-/// compositor 子调用合成（callee＋用户实参 owned＋隐藏三件套；形参与 inner 同源）。
+/// Synthesize a compositor child call (callee + owned user args + the hidden triple;
+/// params share the source with inner).
 fn compChildCall(
     pt: Zcu.PerThread,
     sema: *Sema,
@@ -2116,18 +2358,25 @@ fn compChildCall(
 }
 
 
-/// 跨段引用检测：段内 inst 的 data refs 只许指向 ①本段 def（map remap）②主 body
-/// 透传 inst（arg/dbg 等）③interned 常量/全局（无 inst index）。指向其他段 def
-/// （= 跨 ≥1 个 z_call 存活）→ true（拒）。T7a 体形门限 data 内联，refs 只在 data。
+/// Cross-segment reference check: an in-segment inst's data refs may point only at (1)
+/// same-segment defs (map remap), (2) main-body passthrough insts (arg/dbg etc.), (3)
+/// interned constants/globals (no inst index). Pointing at another segment's def
+/// (= surviving across 1+ z_calls) -> true (reject). T7a gates body shapes on data
+/// inlining; refs live only in data.
 
-/// 纯转发 compositor 展开。体形 = [3 隐藏 args, dbg 透传, z_call×K, ret]；
-/// comp R 与 callee R 恒 void；用户 params／普通代码／普通调用／多段他形拒。
-/// 每 z_call 双 block（drive＝子帧重置＋参 store＋首调／resume＝重调，id 2i／2i+1）；
-/// done 经 br 链到下一 drive，末 final ret.done。dispatch／地址差与 leaf 同机。
-/// 成功 true；形状不合 false（调用方跳过，marker 残留保基线）。
-/// union 槽 max 选型（children/zres 单槽共用规则：尺寸最大，尺寸并列取对齐大者）。
-    // D：后段 store 目标须为 Sema result 链（bitcast←optional_payload←result_arg；
-    // 克隆时无条件换新鲜 dest，语义守恒；他形→5c）。纯读零变异，门期可调 false。
+/// Expand the pure-forwarding compositor. Body shape = [3 hidden args, dbg passthrough,
+/// z_callxK, ret]; comp R and callee R are always void; user params / ordinary code /
+/// ordinary calls / multi-segment other shapes rejected. Each z_call takes dual blocks
+/// (drive = child-frame reset + param stores + first call / resume = re-call, ids 2i /
+/// 2i+1); done chains via br to the next drive, ending with final ret.done. Dispatch /
+/// address deltas use the same machine as leaf. true on success; false on shape mismatch
+/// (caller skips, leftover markers preserve the baseline). union slots take max sizing
+/// (children/zres single-slot sharing rule: largest size wins, ties broken by larger
+/// alignment).
+    // D: post-segment store targets must be the Sema result chain
+    // (bitcast<-optional_payload<-result_arg; cloning always swaps in a fresh dest,
+    // semantics conserved; other shapes -> 5c). Read-only, zero mutation; may return
+    // false at gate time.
     fn destIsResultChain(sema: *Sema, dest: Air.Inst.Ref, result_arg: ?Air.Inst.Index) bool {
         const ra = result_arg orelse return false;
         const di = dest.toIndexAllowNone() orelse return false;
@@ -2153,9 +2402,12 @@ fn zMaxUnionTy(cur: ?Type, cand: Type, zcu: *const Zcu) Type {
     return c;
 }
 
-/// plant-comp 纯数据指令谓词（无副作用＋无控制＋非调用；store/调用/控制流全否）。
-/// 前/后段 placement 语义不同（前段首入一次，后段每次完成重算——纯故幂等），谓词共用。
-/// 纯装饰 dbg_stmt/empty 恒含（Sema 逐语句发射，直线段与臂内皆有；isSegTop 同集）。
+/// plant-comp pure-data instruction predicate (no side effects + no control + non-call;
+/// store/calls/control flow all excluded). Pre/post segment placement differs
+/// semantically (pre segments run once on first entry, post segments recompute on every
+/// completion - pure hence idempotent); the predicate is shared. Pure-decoration
+/// dbg_stmt/empty always included (Sema emits per statement, present in both straight
+/// segments and arms; same set as isSegTop).
 fn compPureData(tag: Air.Inst.Tag) bool {
     return switch (tag) {
         .load,
@@ -2170,22 +2422,24 @@ fn compPureData(tag: Air.Inst.Tag) bool {
         .cmp_gte_optimized, .cmp_gt_optimized, .cmp_neq_optimized,
         .bool_and, .bool_or, .bit_and, .bit_or, .xor, .not,
         .neg, .neg_optimized, .trunc, .intcast, .intcast_safe, .bitcast,
-        // 纯装饰（无值语义；plant 重跑恒等，liveness 零影响）：
+        // Pure decoration (no value semantics; plant re-runs identically, zero liveness
+        // impact):
         .dbg_stmt, .dbg_empty_stmt,
         => true,
         else => false,
     };
 }
 
-/// early-exit：首站前单 early 块识别（纯读零变异；
-/// 他形→null，门原样拒）。形：void block［not?＋cond］，cond＝not(arg)/arg
-/// （用户 param），then＝ret 常量（＋dbg，他形拒），else＝br 出块（＋dbg）。
+/// early-exit: recognize the single early block before the first station (read-only,
+/// zero mutation; other shapes -> null, the gate rejects as-is). Shape: void block
+/// [not? + cond], cond = not(arg)/arg (a user param), then = ret constant (+dbg, other
+/// shapes rejected), else = br out of the block (+dbg).
 const ZEarlyExit = struct {
     blk: Air.Inst.Index,
-    arg_pi: u32, // param 顺位（field＝pi，pc 占 0；prologue 同构）
+    arg_pi: u32, // param ordinal (field=pi, pc takes 0; isomorphic with prologue)
     arg_ty: Type,
     is_not: bool,
-    ret_payload: Air.Inst.Ref, // ret 常量；void 早退时 .void_value
+    ret_payload: Air.Inst.Ref, // ret constant; .void_value on void early exit
 };
 fn zEarlyExitOf(sema: *Sema, blk: Air.Inst.Index, main_body: []const Air.Inst.Index, n_users: u32) ?ZEarlyExit {
     const tags = sema.air_instructions.items(.tag);
@@ -2238,7 +2492,7 @@ fn zEarlyExitOf(sema: *Sema, blk: Air.Inst.Index, main_body: []const Air.Inst.In
     } else return null;
     if (pi > n_users) {
         return null;
-    } // 非用户 param（隐藏参）→拒
+    } // Non-user param (hidden param) -> reject
     const cx = tmp.extraData(Air.CondBr, datas[@intFromEnum(co)].pl_op.payload);
     const then_b: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx.end..][0..cx.data.then_body_len]);
     const else_b: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx.end + cx.data.then_body_len ..][0..cx.data.else_body_len]);
@@ -2283,11 +2537,13 @@ fn zEarlyExitOf(sema: *Sema, blk: Air.Inst.Index, main_body: []const Air.Inst.In
     return .{ .blk = blk, .arg_pi = pi, .arg_ty = datas[@intFromEnum(arg_idx)].arg.ty.toType(), .is_not = is_not, .ret_payload = rp };
 }
 
-/// 可达体成员集构建（main_body＋容器 kids DFS；供 comp 门扫描过滤孤儿引用）。
-/// 孤儿（Sema 内联残留 br 等：`break :blk 值` 值内联后 br 指令仍留 flat 但不在
-/// 任何体列表）非真实用点——全 flat 扫描会把跨段 def 被孤儿引用误拒
-/// （bnd-nested-block 实证：孤儿 br operand=段 mul）。zAssertKids 覆盖块/cond/loop/
-/// try/dbg_inline；switch 臂欠覆盖（comp 无 switch 容器放行，后续形状覆盖）。
+/// Build the reachable-body-member set (main_body + container kids DFS; lets comp gates
+/// filter orphan references when scanning). Orphans (Sema inlining leftovers like br:
+/// after `break :blk value` inlines the value, the br instruction stays in flat but in no
+/// body list) are not true use points - full flat scans would wrongly reject
+/// cross-segment defs referenced by orphans (bnd-nested-block proves it: an orphan br
+/// operand = a segment mul). zAssertKids covers blocks/cond/loop/try/dbg_inline; switch
+/// arms under-covered (comp admits switch-less containers; later shapes cover).
 fn zReachableSet(
     sema: *Sema,
     main_body: []const Air.Inst.Index,
@@ -2302,7 +2558,8 @@ fn zReachableSet(
         const tags = sema.air_instructions.items(.tag);
         for (bodies.items[bi]) |inst| {
             try set.put(gpa, inst, {});
-            // switch 臂展开（comp switch 容器；zAssertKids 定长槽装不下多臂）。
+            // Expand switch arms (comp switch container; zAssertKids fixed slots cannot
+            // hold multiple arms).
             const itag = tags[@intFromEnum(inst)];
             if (itag == .switch_br or itag == .loop_switch_br) {
                 const tmp_s: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
@@ -2319,30 +2576,41 @@ fn zReachableSet(
     }
 }
 
-/// 早退容器展开（comp flat 段内 `if (pred) return C;` 直通容器；容器族地基）。
-/// 形：block 体去 dbg 后＝[谓词链…, cond_br]；cond_br then 臂＝[dbg*, ret 常量]，
-/// else 臂＝[dbg*, br 本块]。谓词链＝白名单纯读指令（compPureData∪sfp 取字段系），
-/// operand 源约束不自查：段 def 引用由“分段支配门”自动拒（链成员非段员→outside），
-/// .arg 由 params 取帧 remap（entry 帧 load 支配全函数），z_task 由发射链头派生。
-/// 展开（LLVM native 计算 goto 同构）：链＋cond 落段流（容器骨架孤儿不可达）；
-/// cond payload 重建 then=[res_store?(C)＋z_br(DONE)] else=[z_br(CONT)]，
-/// z_label(CONT) 续行——多容器链式，值走 result_ptr，静态跳，零 select。
-/// ret payload 须常量（resolveValue 非 null）或 void（运行期交付值 he 轮）。
+/// Expand early-exit containers (an `if (pred) return C;` straight-through container
+/// inside comp flat segments; foundation of the container family). Shape: block body
+/// minus dbg = [predicate chain..., cond_br]; cond_br then arm = [dbg*, ret constant],
+/// else arm = [dbg*, br to own block]. Predicate chain = allowlisted pure-read
+/// instructions (compPureData + sfp field-take family); operand source constraints are
+/// not self-checked: segment-def references are auto-rejected by the segment-dominance
+/// gate (chain members outside the segment -> outside), .arg remaps through
+/// params-take-frame (entry frame loads dominate the whole function), z_task derives
+/// from the emission chain head. Expansion (LLVM native computed-goto isomorphic):
+/// chain + cond land in the segment flow (the container skeleton goes
+/// orphan-unreachable); cond payload rebuilt as then=[res_store?(C) + z_br(DONE)]
+/// else=[z_br(CONT)], z_label(CONT) continues the line - multi-container chaining,
+/// values travel result_ptr, static jumps, zero select. ret payload must be constant
+/// (resolveValue non-null) or void (runtime-delivered values are other shapes).
 const ZEarlyRet = struct {
     blk: Air.Inst.Index,
-    /// then 交付值（ret 操作数；void R 时 .void_value）。
+    /// then delivered value (ret operand; .void_value for void R).
     ret_payload: Air.Inst.Ref,
-    /// 谓词链引用的 z_task defs（发射链头逐 def 派生 bitcast(task_arg)）。
+    /// z_task defs referenced by the predicate chain (the emission chain head derives
+    /// bitcast(task_arg) per def).
     tasks: std.ArrayListUnmanaged(Air.Inst.Index),
 };
 
-/// 安全断言块（guard block）识别器（纯读零变异；他形→false）。
-/// 形：单 cond 包裹块，一臂单 br，另一臂 unreach 收尾（冷路发散），
-/// 两臂皆平直（无嵌套控制／无 ret／无 z 控制 marker；普通 call 允许——outOfBounds 即实例）。
-/// 语义：断言式守卫（Sema bounds-check 即此形；用户 `if (x) unreachable` 同构）。
-/// 直线段流原样发射即正确（块内 cond 双臂自成 LLVM BB，catch 容器同构；逐字发射保内 CFG；
-/// 操作数 Sema 恒邻接（check 紧贴 access），位序发射支配成立，P2 发射序交验兜底）。
-/// 与展开互斥（展开 then＝ret 交付，guard 则臂＝unreach 发散，天然不交）。
+/// Recognize safety-assertion blocks (guard blocks) (read-only, zero mutation; other
+/// shapes -> false). Shape: a block wrapping a single cond, one arm a single br, the
+/// other arm ending with unreach (cold-path divergence); both arms flat (no nested
+/// control / no ret / no z control markers; ordinary calls allowed - outOfBounds is an
+/// instance). Semantics: assertion-style guards (Sema bounds-checks take this shape;
+/// user `if (x) unreachable` is isomorphic). Emitting the straight-line segment flow
+/// verbatim is correct (both arms of the in-block cond form their own LLVM BBs,
+/// isomorphic with catch containers; verbatim emission preserves the inner CFG; operands
+/// are always Sema-adjacent (check hugs access), in-order emission keeps dominance
+/// valid, with emission-order cross-checking as backstop). Mutually exclusive with
+/// expansion (expansion then = ret delivery, guard arms = unreach divergence, naturally
+/// disjoint).
 fn zGuardOf(sema: *Sema, blk: Air.Inst.Index) bool {
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
@@ -2379,13 +2647,15 @@ fn zGuardOf(sema: *Sema, blk: Air.Inst.Index) bool {
     }.f;
     const t_br = isBrArm(tags, then_b);
     const e_br = isBrArm(tags, else_b);
-    if (t_br == e_br) return false; // 须恰一 br 臂（双 br／零 br→他形）
+    if (t_br == e_br) return false; // Must have exactly one br arm (dual br / zero br ->
+    // other shapes)
     if (t_br) return isColdArm(tags, else_b);
     return isColdArm(tags, then_b);
 }
 
-/// guard 块内成员判定（纯读）：user 落任一 guard 体树（块体／cond／双臂成员；
-/// guard 平直二层即完备，嵌套恒非 guard）。段门内边跳过用。
+/// Decide guard-block membership (read-only): user lands in some guard body tree (block
+/// body / cond / both-arm members; two flat guard levels are complete, nesting is never
+/// guard). Used to skip in-segment-gate edges.
 fn zInGuard(sema: *Sema, guards: []const Air.Inst.Index, user: Air.Inst.Index) bool {
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
@@ -2406,9 +2676,10 @@ fn zInGuard(sema: *Sema, guards: []const Air.Inst.Index, user: Air.Inst.Index) b
     return false;
 }
 
-/// 单 cond 包裹块分流谓词（纯读）：then 臂含实码（非 dbg／非 ret）即 true。
-/// 旧单层包装跳过只能承载裸 ret 臂（5a／old early-exit）；携实码臂（errdefer 内联体）须走
-/// 展开，分流互斥保证裸形零行为变化。
+/// Fork predicate for single-cond wrapper blocks (read-only): true when the then arm holds
+/// real code (non-dbg / non-ret). The old single-layer skip carries only bare-ret arms;
+/// arms carrying real code (errdefer inline bodies) must go through expansion; the fork's
+/// mutual exclusion keeps bare shapes behavior-identical.
 fn zThenHasBody(sema: *Sema, cond: Air.Inst.Index) bool {
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
@@ -2424,7 +2695,8 @@ fn zThenHasBody(sema: *Sema, cond: Air.Inst.Index) bool {
     return false;
 }
 
-/// 早退容器谓词链白名单（纯读；RefWalker 已覆 operand 访问，remap 安全）。
+/// Early-exit container predicate-chain allowlist (read-only; RefWalker already covers
+/// operand visits, remap safe).
 fn zEarlyRetPure(tag: Air.Inst.Tag) bool {
     return compPureData(tag) or switch (tag) {
         .struct_field_ptr_index_0,
@@ -2436,8 +2708,10 @@ fn zEarlyRetPure(tag: Air.Inst.Tag) bool {
     };
 }
 
-/// 早退容器验证（纯读零变异；非形→null，调用方原样拒）。bbody 借用仅本函数内，
-/// 零 append 稳定。tasks 收集：链内引用 z_tasks 的 defs（去重；owned 拷调用方 deinit）。
+/// Validate an early-exit container (read-only, zero mutation; non-shapes -> null, the
+/// caller rejects as-is). bbody borrows stay inside this function, stable with zero
+/// appends. tasks collection: defs in the chain referencing z_tasks (deduped; copied
+/// owned, caller deinits).
 fn zEarlyRetOf(sema: *Sema, blk: Air.Inst.Index, z_tasks: []const Air.Inst.Index) Zcu.SemaError!?ZEarlyRet {
     const gpa = sema.gpa;
     const tags = sema.air_instructions.items(.tag);
@@ -2449,12 +2723,14 @@ fn zEarlyRetOf(sema: *Sema, blk: Air.Inst.Index, z_tasks: []const Air.Inst.Index
     if (bbody.len == 0) return null;
     const cond = bbody[bbody.len - 1];
     if (tags[@intFromEnum(cond)] != .cond_br) return null;
-    // 双臂验证先行（tasks 收集前，零分配零泄漏；then=ret 常量／else=br 本块）。
+    // Validate both arms first (before tasks collection; zero allocation, zero leak;
+    // then = ret constant / else = br to own block).
     const cx = tmp.extraData(Air.CondBr, datas[@intFromEnum(cond)].pl_op.payload);
     const then_b: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx.end..][0..cx.data.then_body_len]);
     const else_b: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx.end + cx.data.then_body_len ..][0..cx.data.else_body_len]);
     var ret_op: ?Air.Inst.Ref = null;
-    var then_nret: usize = 0; // then 实码计数（errdefer 内联体；裸 ret 形恒 0）
+    var then_nret: usize = 0; // then real-code count (errdefer inline bodies; always 0 for
+    // bare-ret shapes)
     for (then_b) |ti| {
         const t = tags[@intFromEnum(ti)];
         if (t == .dbg_stmt or t == .dbg_empty_stmt) continue;
@@ -2463,9 +2739,11 @@ fn zEarlyRetOf(sema: *Sema, blk: Air.Inst.Index, z_tasks: []const Air.Inst.Index
             ret_op = datas[@intFromEnum(ti)].un_op;
             continue;
         }
-        if (ret_op != null) return null; // 交付须为臂末（ret 后无实码）
-        // then 实码白名单（errdefer 内联体／err trace 写链）：纯数据＋store(_safe)
-        // ＋普通 call 族；marker（挂起）禁入臂——展开区为 R 路重跑段，无 dispatch 承重。
+        if (ret_op != null) return null; // Delivery must end the arm (no real code after ret)
+        // then real-code allowlist (errdefer inline bodies / err trace write chains):
+        // pure data + store(_safe) + the ordinary call family; markers (suspends) banned
+        // from arms - the expansion zone is an R-road re-run section with no dispatch
+        // load-bearing.
         if (t == .@"z_call" or t == .z_yield or t == .z_spawn or t == .z_resume or t == .z_cancel) return null;
         if (!zEarlyRetPure(t) and t != .store and t != .store_safe and
             t != .call and t != .call_never_tail and t != .call_always_tail and t != .call_never_inline) return null;
@@ -2485,7 +2763,8 @@ fn zEarlyRetOf(sema: *Sema, blk: Air.Inst.Index, z_tasks: []const Air.Inst.Index
         br_ok = true;
     }
     if (!br_ok) return null;
-    // 谓词链白名单＋z_task 引用收集（唯一失败点＝白名单；deinit 后 null，零泄漏）。
+    // Predicate-chain allowlist + z_task reference collection (the allowlist is the only
+    // failure point; deinit then null, zero leak).
     var tasks: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     errdefer tasks.deinit(gpa);
     for (bbody[0 .. bbody.len - 1]) |bi| {
@@ -2495,7 +2774,8 @@ fn zEarlyRetOf(sema: *Sema, blk: Air.Inst.Index, z_tasks: []const Air.Inst.Index
             tasks.deinit(gpa);
             return null;
         }
-        // 链内 z_task 引用收集（发射链头派生源；RefWalker find 现取，零 append 稳定）。
+        // Collect in-chain z_task references (derivation source for the emission chain
+        // head; RefWalker find fetches live, stable with zero appends).
         var walker = RefWalker{ .sema = sema };
         for (z_tasks) |zd| {
             const rr = try walker.visit(bi, .{ .find = zd });
@@ -2509,7 +2789,8 @@ fn zEarlyRetOf(sema: *Sema, blk: Air.Inst.Index, z_tasks: []const Air.Inst.Index
             if (!dup) try tasks.append(gpa, zd);
         }
     }
-    // then 实码链内 z_task 引用同收（发射期同走 replace；白名单已验改 data 安全）。
+    // Collect in-chain z_task references from then real code the same way (they take
+    // replace together at emission; the allowlist already verified data mutation safe).
     for (then_b) |ti| {
         const t = tags[@intFromEnum(ti)];
         if (t == .dbg_stmt or t == .dbg_empty_stmt or t == .ret or t == .ret_safe) continue;
@@ -2526,10 +2807,13 @@ fn zEarlyRetOf(sema: *Sema, blk: Air.Inst.Index, z_tasks: []const Air.Inst.Index
             if (!dup) try tasks.append(gpa, zd);
         }
     }
-    // then 实码防外逃（①段门同构）：展开后实码落 R 路 then 臂内，其 SSA def
-    // 不得出臂（store/call 效应经内存／全局；dbg 用点豁免，同段门）。RefWalker 不进
-    // 容器体——体外顶层用点全覆盖（!ok 明确拒绝）；嵌套区用点归各容器门／P2 断言。
-    // 误拒（孤儿引用）可接受，误放行不可。
+    // Keep then real code from escaping (isomorphic with segment-gate (1)): after
+    // expansion the real code lands inside the R-road then arm; its SSA defs must not
+    // leave the arm (store/call effects travel memory/globals; dbg use points exempted,
+    // same as the segment gate). RefWalker never enters container bodies - off-body
+    // top-level use points fully covered (!ok explicitly rejects); nested-region use
+    // points belong to their container gates / P2 assertions. False rejects (orphan
+    // references) acceptable, false admits never.
     if (then_nret > 0) {
         for (then_b) |ti| {
             const t = tags[@intFromEnum(ti)];
@@ -2559,11 +2843,12 @@ fn zEarlyRetOf(sema: *Sema, blk: Air.Inst.Index, z_tasks: []const Air.Inst.Index
     return .{ .blk = blk, .ret_payload = rp, .tasks = tasks };
 }
 
-/// catch 容器识别（bnd-try-yield：try/catch 表达式展平容器——体＝普通
-/// fallible call＋is_non_err＋cond_br 双路汇聚（then 取 payload，else 写 err trace
-/// 后 catch 默认值），双臂 br 带值出容器；无挂起无 z_call。识别后容器原样发射
-/// （R0 区），容器结果（block 值）跨挂起帧化（4b/4d 登记复用，零新机制）。
-/// 他形→false，零变异。
+/// Recognize catch containers (bnd-try-yield: try/catch expressions flattened into a
+/// container - body = ordinary fallible call + is_non_err + cond_br two-road convergence
+/// (then takes the payload, else writes err trace then the catch default), both arms br
+/// valued out of the container; no suspends, no z_call. After recognition the container
+/// emits as-is (R0 zone); the container result (block value) frames across suspends (4b/4d
+/// registration reused, zero new machinery). Other shapes -> false, zero mutation.
 fn zCatchOf(sema: *Sema, blk: Air.Inst.Index) bool {
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
@@ -2572,7 +2857,8 @@ fn zCatchOf(sema: *Sema, blk: Air.Inst.Index) bool {
     const ex = tmp.extraData(Air.Block, pay);
     if (ex.data.body_len < 3) return false;
     const nbody: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[ex.end..][0..ex.data.body_len]);
-    // 体末项须 cond_br；体扫白名单＋恰一普通 call／is_non_err。
+    // The body must end with cond_br; body scan allowlists + exactly one ordinary
+    // call / is_non_err.
     const cond = nbody[nbody.len - 1];
     if (tags[@intFromEnum(cond)] != .cond_br) return false;
     var n_call: usize = 0;
@@ -2590,16 +2876,16 @@ fn zCatchOf(sema: *Sema, blk: Air.Inst.Index) bool {
         }
     }
     if (n_call != 1 or n_err != 1) return false;
-    // is_non_err 直判 call；cond_br operand 直判 is_non_err。
+    // is_non_err judges the call directly; the cond_br operand judges is_non_err directly.
     const eno = datas[@intFromEnum(cond)].pl_op.operand.toIndex() orelse return false;
     if (tags[@intFromEnum(eno)] != .is_non_err) return false;
     if (datas[@intFromEnum(eno)].un_op.toIndex() != fcall) return false;
-    // 双臂读（then/else 体 index 表）。
+    // Read both arms (then/else body index tables).
     const cx = tmp.extraData(Air.CondBr, datas[@intFromEnum(cond)].pl_op.payload);
     const then_b: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx.end..][0..cx.data.then_body_len]);
     const else_b: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx.end + cx.data.then_body_len..][0..cx.data.else_body_len]);
     if (then_b.len == 0 or else_b.len == 0) return false;
-    // then 臂：至多 unwrap_errunion_payload＋尾 br（带值，目标=blk）。
+    // then arm: at most unwrap_errunion_payload + tail br (valued, target = blk).
     const t_tail = then_b[then_b.len - 1];
     if (tags[@intFromEnum(t_tail)] != .br) return false;
     if (datas[@intFromEnum(t_tail)].br.block_inst != blk) return false;
@@ -2613,7 +2899,8 @@ fn zCatchOf(sema: *Sema, blk: Air.Inst.Index) bool {
         }
         return false;
     }
-    // else 臂：err 路径写链（unwrap_errunion_err／err trace 系）＋尾 br（带值，目标=blk）。
+    // else arm: err-path write chain (unwrap_errunion_err / err trace family) + tail br
+    // (valued, target = blk).
     const e_tail = else_b[else_b.len - 1];
     if (tags[@intFromEnum(e_tail)] != .br) return false;
     if (datas[@intFromEnum(e_tail)].br.block_inst != blk) return false;
@@ -2639,12 +2926,16 @@ fn zCatchOf(sema: *Sema, blk: Air.Inst.Index) bool {
     return true;
 }
 
-/// 段流发射：逐成员原样 append；遇早退容器占位（erets 命中）→ 展开：
-/// 链头 z_task 派生（bitcast(task_arg)，task_arg 入口参数支配一切）＋谓词链原样
-/// （链内 z_task 引用已 remap）＋cond payload 重建 then=[res_store?(C)＋z_br(DONE)]
-/// else=[z_br(CONT)]＋z_label(CONT) 续行（原生 cond_br 双臂自成 LLVM BB，三定律②；多容器链式 CONT）。容器骨架（block/br/ret 原样）孤儿不可达零残留。
-/// 值走 result_ptr（then 臂内 store，支配恒成），静态跳零 select——计算 goto 同构。
-/// F12：bbody/ocx 借用读后即用，一切 addExtra/append 在其后（重分配安全）。
+/// Emit the segment flow: append each member as-is; on an early-exit container
+/// placeholder (erets hit) -> expand: chain-head z_task derivation (bitcast(task_arg);
+/// the task_arg entry parameter dominates everything) + predicate chain as-is (in-chain
+/// z_task references already remapped) + cond payload rebuilt as then=[res_store?(C) +
+/// z_br(DONE)] else=[z_br(CONT)] + z_label(CONT) continuing the line (native cond_br
+/// arms each form their own LLVM BB; multi-container chained CONT). Container skeletons
+/// (block/br/ret as-is) go orphan-unreachable with zero residue. Values travel
+/// result_ptr (store inside the then arm, dominance always holds), static jumps, zero
+/// select - computed-goto isomorphic. F12: bbody/ocx borrows are used right after
+/// reading; all addExtra/append come after (reallocation-safe).
 fn emitSegFlow(
     pt: Zcu.PerThread,
     sema: *Sema,
@@ -2678,11 +2969,12 @@ fn emitSegFlow(
         const bex = tmp.extraData(Air.Block, datas[@intFromEnum(e.blk)].ty_pl.payload);
         const bbody: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[bex.end..][0..bex.data.body_len]);
         const cond = bbody[bbody.len - 1];
-        // then 实码借用（F12：addExtra 前派生、addExtra 前用尽；extra 只被
-        // appendInstIndex（instructions 区）穿插，不搬移）。
+        // Borrow then real code (F12: derive before addExtra, exhaust before addExtra;
+        // extra is only interleaved by appendInstIndex (instructions zone), never moved).
         const ocx0 = tmp.extraData(Air.CondBr, datas[@intFromEnum(cond)].pl_op.payload);
         const then_b: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[ocx0.end..][0..ocx0.data.then_body_len]);
-        // 链头 z_task 派生（逐 def；链内引用 remap——链成员仅展开点可达，改 data 安全）。
+        // Derive chain-head z_tasks (per def; remap in-chain references - chain members
+        // are reachable only at expansion points, mutating data is safe).
         for (e.tasks.items) |td| {
             const tty = sema.air_instructions.items(.data)[@intFromEnum(td)].ty_op.ty;
             const bc = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
@@ -2692,33 +2984,39 @@ fn emitSegFlow(
             var walker = RefWalker{ .sema = sema };
             for (bbody[0 .. bbody.len - 1]) |m| {
                 const rr = try walker.visit(m, .{ .replace = .{ .old = td, .new = bc.toRef() } });
-                if (!rr.ok) unreachable; // 门段同输入已验（白名单），确定性复跑必 ok
+                if (!rr.ok) unreachable; // Same input already verified at the gate section
+                // (allowlist); deterministic re-runs must be ok
             }
-            // then 实码同走 replace（展开后落同一 R 路 then 臂；ret 转 res_store 不换）。
+            // Take replace together for then real code too (landing in the same R-road then
+            // arm after expansion; ret becomes res_store, nothing else changes).
             for (then_b) |m| {
                 const mt = sema.air_instructions.items(.tag)[@intFromEnum(m)];
                 if (mt == .dbg_stmt or mt == .dbg_empty_stmt or mt == .ret or mt == .ret_safe) continue;
                 const rr = try walker.visit(m, .{ .replace = .{ .old = td, .new = bc.toRef() } });
-                if (!rr.ok) unreachable; // 门段同输入已验（白名单），确定性复跑必 ok
+                if (!rr.ok) unreachable; // Same input already verified at the gate section
+                // (allowlist); deterministic re-runs must be ok
             }
         }
-        // 谓词链（含 dbg）原样落段流。
+        // Predicate chain (with dbg) lands in the segment flow as-is.
         try z_main.appendSlice(gpa, bbody[0 .. bbody.len - 1]);
-        // cond payload 重建（hints 原样保留；双臂终结 z_br 静态跳）。
+        // Rebuild the cond payload (hints kept as-is; both arms terminate with static-jump
+        // z_br).
         const ocx = tmp.extraData(Air.CondBr, datas[@intFromEnum(cond)].pl_op.payload);
         var then_l: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer then_l.deinit(gpa);
         var else_l: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer else_l.deinit(gpa);
-        // then 实码（errdefer 内联体）原样落 then 臂（门段已验：白名单＋防外逃；
-        // 骨架孤儿后原体永不发射，效应单次；ret 转 res_store＋z_br（下），dbg 保留）。
+        // then real code (errdefer inline bodies) lands in the then arm as-is (gate section
+        // verified: allowlist + no-escape; the skeleton goes orphan so the original body
+        // never emits, effects happen once; ret becomes res_store + z_br (below), dbg kept).
         for (then_b) |tbi| {
             const tt = sema.air_instructions.items(.tag)[@intFromEnum(tbi)];
             if (tt == .ret or tt == .ret_safe) continue;
             try then_l.append(gpa, tbi);
         }
         if (r_ty.toIntern() != .void_type and e.ret_payload != .void_value) {
-            const rp = result_ptr_ref orelse unreachable; // 非 void 门保 prologue 已合成
+            const rp = result_ptr_ref orelse unreachable; // The non-void gate guarantees the
+            // prologue already synthesized
             const rst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
                 .lhs = rp, .rhs = e.ret_payload,
             } } });
@@ -2741,19 +3039,24 @@ fn emitSegFlow(
     }
 }
 
-/// 循环装配：循环骨架原位保留，挂起臂 splice 重驱。
-/// 臂形布局（主 body 顶层序列，原序）：
-///   [透传] prologue（上游已落 z_main：casted/base/param/result/dispatch/label0/pre）
-///   wrap 容器原样（block/loop/repeat/cond 全不动）
-///   挂起臂＝[臂头原码, setup（子 pc=0＋args）, R1 标＋重派生＋call＋cmp＋存 pc＋
-///     z_condbr(cmp→EXIT,CONT), CONT 标＋臂尾原码（i+=1＋br 回体块重算 cond）]
-///   尾 ret 改跳 DONE＋双尾（leaf 同构）。
-/// 不变量：R1 落臂内（首入必经臂头 setup，子帧持久；重入 dispatch 直达 R1 越过 setup）；
-/// CONT 落臂内（done 续体尾回跳，不经 dispatch）；循环条件每轮重算（语义天然）。
-/// 体形布局（whiletrue；loop 体直铺即挂起体，前导早退块不动）：
-///   挂起体＝[前导块原样, setup, R1…z_condbr(cmp→EXIT,CONT), CONT 标＋尾码原样, repeat]
-/// 不变量：break 出 wrap 者落 wrap 后主路（wrap 后紧跟跳 DONE，主结构保证）；
-/// 无前导纯 while(true)（EXIT 闲置“永 yield”）定位器已拒，无需处理。
+/// Assemble the loop: the loop skeleton stays in place, the suspend arm splices a
+/// re-drive. Arm-shape layout (main body top-level sequence, original order):
+/// [passthrough] prologue (upstream already landed in z_main:
+/// casted/base/param/result/dispatch/label0/pre) wrap container as-is (block/loop/repeat/
+/// cond all untouched) suspend arm = [arm-head original code, setup (child pc=0 + args),
+/// R1 label + re-derive + call + cmp + store pc + z_condbr(cmp->EXIT,CONT), CONT label +
+/// arm-tail original code (i+=1 + br back to the body block to recompute cond)] tail ret
+/// rerouted to DONE + twin tails (isomorphic with leaf). Invariants: R1 lands inside the
+/// arm (first entry must pass the arm-head setup, child frame persistent; re-entry
+/// dispatches straight to R1 past setup); CONT lands inside the arm (done continues with
+/// a body-tail back-jump, no dispatch); the loop condition recomputes every round
+/// (natural semantics). Body-shape layout (whiletrue; the loop body laid flat is the
+/// suspend body, leading early-exit block untouched): suspend body = [leading block
+/// as-is, setup, R1...z_condbr(cmp->EXIT,CONT), CONT label + tail code as-is, repeat].
+/// Invariants: break-out-of-wrap lands on the post-wrap main road (a jump to DONE
+/// immediately follows the wrap, guaranteed by the main structure); bare while(true) with
+/// no leading block (EXIT-idle "yield forever") already rejected by the locator, nothing
+/// to handle.
 fn lowerCompLoop(
     pt: Zcu.PerThread,
     sema: *Sema,
@@ -2790,14 +3093,19 @@ fn lowerCompLoop(
     ids: *std.ArrayListUnmanaged(u32),
     frame_ty: Type,
 ) Zcu.SemaError!bool {
-    // 增量一立柱门（他形明确拒绝，零变异；门段已保 void 子＋臂 discipline＋实参支配）。
-    // 体形 vs 臂形：回写目标不同（loop 载荷直铺 vs cond 臂），装配后段分流，物料合成共享。
-    if (!ls.then_arm) return false; // else 臂挂起他轮
-    // 增量二：非 void R 尾收敛（单 var load 形重载／常量直存；他形明确拒绝）。
-    // load 重载 sound：尾线性（load→dbg→ret，无夹存）＋类型 match；值走 result_ptr（R4）。
-    // 泛化：尾 load ptr 分两形——inst ptr（var 帧槽 sfp，改写期 remap）→单 var 槽
-    // 重载（vfp 派生）；interned ptr（全局常量地址，无 inst 依赖）→DONE 臂同 ptr 重算
-    // load（循环后一次执行，恒支配）。他形（alloc_defs≠1 的 inst ptr）→明确拒绝。
+    // First-increment pillar gate (other shapes explicitly rejected, zero mutation; the
+    // gate section already guarantees void children + arm discipline + arg dominance).
+    // Body shape vs arm shape: different write-back targets (loop payload laid flat vs
+    // cond arm); assembly forks downstream, material synthesis shared.
+    if (!ls.then_arm) return false; // else-arm suspends are another round
+    // Second increment: non-void R tail convergence (single-var load-shape reload /
+    // constant direct-store; other shapes explicitly rejected). Load-reload soundness:
+    // tail linearity (load->dbg->ret, no interleaved stores) + type match; values travel
+    // result_ptr. Generalization: tail load ptrs split in two - inst ptr (var frame slot
+    // sfp, remapped at rewrite time) -> single var slot reload (vfp derived); interned ptr
+    // (global constant address, no inst dependency) -> DONE arm recomputes load with the
+    // same ptr (executes once after the loop, always dominates). Other shapes (inst ptr
+    // with alloc_defs!=1) -> explicitly rejected.
     var tail_const: ?Air.Inst.Ref = null;
     var tail_slot_load = false;
     var tail_glob_load = false;
@@ -2819,7 +3127,8 @@ fn lowerCompLoop(
             }
         } else tail_const = zop;
     }
-    if (ls.pos >= ls.arm_owned.items.len) return false; // 位置会计（门快照一致，双保险）
+    if (ls.pos >= ls.arm_owned.items.len) return false; // Position accounting (consistent
+    // with the gate snapshot, belt and suspenders)
     _ = task_ty;
     _ = oc_body;
     _ = pre_code;
@@ -2831,21 +3140,25 @@ fn lowerCompLoop(
     const gpa = sema.gpa;
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
-    // 切片卫生（F12）：tags/datas/extra 禁缓存跨 append；下统一现取（items() 每次回最新头）。
-    // 编号（门保 sites/arms 空，loop 站数 N＝1 或 2（cond 位消费双站）；
-    // R_k＝1..N（cond 站＝1，体站＝2），EXIT/DONE＝N+1/N+2，CONT_b/ CONT_c＝N+3/N+4
-    // 静态跳不进 dispatch 表（pc 永不取），id 唯一即可）。
+    // Slice hygiene (F12): never cache tags/datas/extra across appends; fetch live
+    // uniformly below (items() returns the newest head each time). Numbering (the gate
+    // guarantees sites/arms... loop station count N = 1 or 2 (cond-bit consumption takes
+    // two stations); R_k = 1..N (cond station = 1, body station = 2), EXIT/DONE = N+1/N+2,
+    // CONT_b/CONT_c = N+3/N+4; static jumps never enter the dispatch table (pc never takes
+    // them), ids only need uniqueness).
     const has_cond = ls.cond_site;
     const z_ns: u32 = if (has_cond) 2 else 1;
     const z_r_cond_id: u32 = 1;
     const z_r1_id: u32 = if (has_cond) 2 else 1;
     const z_exit_id: u32 = z_ns + 1;
     const z_done_id: u32 = z_ns + 2;
-    const z_cont_id: u32 = z_ns + 3; // 体站 CONT（done 续臂尾码）
-    const z_cont_c_id: u32 = z_ns + 4; // cond 站 CONT（done 续 bool 判定）
+    const z_cont_id: u32 = z_ns + 3; // Body-station CONT (done continues arm-tail code)
+    const z_cont_c_id: u32 = z_ns + 4; // cond-station CONT (done continues bool decision)
     try ids.appendSlice(gpa, &.{ z_cont_id, z_cont_c_id });
-    // 新挂起臂＝[臂头原码, setup, R1…CONT, 臂尾原码]（marker＋inner 按身份过滤＋alloc 跳过；
-    // owned 快照复用，禁二次定位漂移；位置值＋owned 拷，append 重分配安全 F12）。
+    // New suspend arm = [arm-head original code, setup, R1...CONT, arm-tail original code]
+    // (marker + inner filtered by identity + alloc skipped; owned snapshot reused, no
+    // re-locating drift; positional values + owned copies, append-reallocation safe per
+    // F12).
     var new_then: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer new_then.deinit(gpa);
     for (ls.arm_owned.items[0..ls.pos]) |ai| {
@@ -2853,7 +3166,8 @@ fn lowerCompLoop(
         if (sema.air_instructions.items(.tag)[@intFromEnum(ai)] == .alloc) continue;
         try new_then.append(gpa, ai);
     }
-    // setup（子 pc＝0＋args 存子帧；首入顺序执行，重入 dispatch 越过；每轮重跑＝新子调用）。
+    // setup (child pc=0 + args stored into the child frame; first entry executes in
+    // order, re-entry dispatches past; re-running every round = a fresh child call).
     const sctp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
         .ty = Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
         .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = child_slot }),
@@ -2881,8 +3195,10 @@ fn lowerCompLoop(
         } } });
         try new_then.appendSlice(gpa, &.{ app, apst });
     }
-    // R1（重入段；setup 值重入不支配，子槽＋实参全新鲜派生／直引）。
-    // 实参直用（门保 prologue 支配：.arg 已同步帧 load／常量；flat 4a load-back 在此恒 no-op，故省）。
+    // R1 (re-entry section; setup values don't dominate on re-entry - child slots + args
+    // all freshly derived / directly referenced). Args used directly (the gate guarantees
+    // prologue dominance: .arg already synced to frame loads / constants; flat 4a
+    // load-back is always a no-op here, so skipped).
     try new_then.append(gpa, try lw.appendZLabel(z_r1_id));
     const ctp_r = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
         .ty = Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
@@ -2904,7 +3220,8 @@ fn lowerCompLoop(
         .lhs = call.toRef(), .rhs = yielded_ref,
     } } });
     try new_then.append(gpa, cmp);
-    // 挂起存 pc（主帧 casted field0 臂内新鲜派生；J1 根规则：禁子帧 ctp_rk）。
+    // Suspend stores pc (main-frame casted field0 freshly derived inside the arm; J1 root
+    // rule: child-frame ctp_rk banned).
     const pcf = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
         .ty = u32_ptr_ref,
         .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = z_frame_field_pc }),
@@ -2919,32 +3236,39 @@ fn lowerCompLoop(
     const pcst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
         .lhs = pcf.toRef(), .rhs = pcoff32.toRef(),
     } } });
-    // yielded 判静态化（yielded→EXIT 挂起返回，否则→CONT 落臂；
-    // select＋双取址＋indirectbr 四件套退役，airZCondBr 启用首测）。
+    // yielded staticized (yielded -> EXIT suspend-return, else -> CONT lands in arm; the
+    // select + dual-address-take + indirectbr four-piece set retired; airZCondBr's first
+    // enabled test).
     const jmp = try lw.appendZCondBr(cmp.toRef(), z_exit_id, z_cont_id);
     try new_then.appendSlice(gpa, &.{ pcf, r1addr, pcoff, pcoff32, pcst, jmp });
-    // CONT 标＋臂尾原码（i+=1＋br 回体块重算 cond；同身份过滤）。
+    // CONT label + arm-tail original code (i+=1 + br back to the body block to recompute
+    // cond; same identity filtering).
     try new_then.append(gpa, try lw.appendZLabel(z_cont_id));
     for (ls.arm_owned.items[ls.pos + 1 ..]) |ai| {
         if (ai == ls.marker or ai == ls.inner) continue;
         if (sema.air_instructions.items(.tag)[@intFromEnum(ai)] == .alloc) continue;
         try new_then.append(gpa, ai);
     }
-    // cond 位消费：cond 块载荷重建（bbody＝[站前原码, cond 站装配, cond_br]）。
-    // cond 站装配（体站同构）：setup（child 槽 pc=0＋args，每轮回绕自块头落入＝新子）
-    // →R_cond 标（重入直达）→重派生＋res 槽（spill_base 恒位，frame 已含槽）→call
-    // →cmp→存 pc（R_cond 偏移）→z_condbr(cmp→EXIT,CONT_c)；CONT_c 标→bool load
-    // （res 槽）→cond_br operand 改写＝load ref（原 marker 孤儿）。cond_br 双臂
-    // extra 独立重建（下段：then＝bump 站装配 new_then，else 原样）。
+    // cond-bit consumption: rebuild the cond block payload (bbody = [pre-station original
+    // code, cond station assembly, cond_br]). Cond station assembly (isomorphic with body
+    // stations): setup (child slot pc=0 + args; every round wraps back falling in from
+    // the block head = a fresh child) -> R_cond label (re-entry goes straight) ->
+    // re-derive + res slot (spill_base fixed position, frame already holds the slot) ->
+    // call -> cmp -> store pc (R_cond offset) -> z_condbr(cmp->EXIT,CONT_c); CONT_c label ->
+    // bool load (res slot) -> cond_br operand rewritten = load ref (the original marker
+    // orphaned). cond_br arms rebuilt with independent extras (next section: then = bump
+    // station assembly new_then, else as-is).
     if (ls.cond_site) {
         const fresh_cb: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
         const cbx = fresh_cb.extraData(Air.Block, sema.air_instructions.items(.data)[@intFromEnum(ls.loop_body)].ty_pl.payload);
         const bbody_old: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cbx.end..][0..cbx.data.body_len]);
         var new_bbody: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer new_bbody.deinit(gpa);
-        // 站前原码（dbg 等；定位器门保 marker 前只容 dbg，原样搬运）。
+        // Pre-station original code (dbg etc.; the locator gate guarantees only dbg before
+        // the marker, carried over as-is).
         try new_bbody.appendSlice(gpa, bbody_old[0..ls.cond_pos]);
-        // setup：子 pc＝0＋args 存子帧（体站同构；child_ty 同型门保＝ls.child_ty）。
+        // setup: child pc=0 + args stored into the child frame (isomorphic with body
+        // stations; same-type gate guarantees child_ty = ls.child_ty).
         const cctp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
             .ty = Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
             .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = child_slot }),
@@ -2972,9 +3296,10 @@ fn lowerCompLoop(
             } } });
             try new_bbody.appendSlice(gpa, &.{ capp, capst });
         }
-        // R_cond（重入标；resume pc＝R_cond 偏移直达，越过 setup）。
+        // R_cond (re-entry label; resume pc = R_cond offset goes straight, past setup).
         try new_bbody.append(gpa, try lw.appendZLabel(z_r_cond_id));
-        // 重派生＋res 槽（子结果写主帧 spill_base 槽；call 时经 opt ptr 传入）。
+        // Re-derive + res slot (child results written to the main-frame spill_base slot;
+        // passed in via opt ptr at call time).
         const crtp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
             .ty = Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
             .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = child_slot }),
@@ -3004,7 +3329,8 @@ fn lowerCompLoop(
             .lhs = ccall.toRef(), .rhs = yielded_ref,
         } } });
         try new_bbody.appendSlice(gpa, &.{ ccall, ccmp });
-        // 挂起存 pc（R_cond 偏移；主帧根，done 路残留无人读）。
+        // Suspend stores pc (R_cond offset; main-frame root, done-road residue read by
+        // nobody).
         const cpcf = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
             .ty = u32_ptr_ref,
             .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = z_frame_field_pc }),
@@ -3021,25 +3347,29 @@ fn lowerCompLoop(
         } } });
         const cjmp = try lw.appendZCondBr(ccmp.toRef(), z_exit_id, z_cont_c_id);
         try new_bbody.appendSlice(gpa, &.{ cpcf, cr1addr, cpoff, cpoff32, cpcst, cjmp });
-        // CONT_c 标＋bool load（res 槽；cond 值作 cond_br 条件位）。
+        // CONT_c label + bool load (res slot; the cond value feeds the cond_br condition
+        // bit).
         try new_bbody.append(gpa, try lw.appendZLabel(z_cont_c_id));
         const ccld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
             .ty = Air.internedToRef(ls.cond_child_r_ty.toIntern()), .operand = crsp.toRef(),
         } } });
         try new_bbody.append(gpa, ccld);
-        // marker 后余项（门保只容 dbg）＋cond_br 原位。
+        // Post-marker remainder (the gate admits only dbg) + cond_br in place.
         for (bbody_old[ls.cond_pos + 1 .. bbody_old.len - 1]) |ai| try new_bbody.append(gpa, ai);
         try new_bbody.append(gpa, ls.cond);
-        // 回写 cond 块载荷（Block payload；成员含装配新 inst＋原 cond_br）。
+        // Write back the cond block payload (Block payload; members include
+        // assembly-fresh insts + the original cond_br).
         const new_cb_pay = try sema.addExtra(Air.Block{ .body_len = @intCast(new_bbody.items.len) });
         try sema.air_extra.ensureUnusedCapacity(gpa, new_bbody.items.len);
         sema.air_extra.appendSliceAssumeCapacity(@ptrCast(new_bbody.items));
         sema.air_instructions.items(.data)[@intFromEnum(ls.loop_body)].ty_pl.payload = new_cb_pay;
-        // cond_br operand 改写＝bool load ref（原 marker 孤儿不可达）。
+        // cond_br operand rewritten = bool load ref (the original marker orphaned,
+        // unreachable).
         sema.air_instructions.items(.data)[@intFromEnum(ls.cond)].pl_op.operand = ccld.toRef();
     }
-    // cond 载荷重建（臂形；新 then＋旧 else 原样＋hints 快照保留；旧 then 孤儿）。
-    // 切片卫生：keep 侧先 owned 拷（addExtra 重分配悬空，F12）；extraData 用现取 Air。
+    // Rebuild the cond payload (arm shape; fresh then + old else as-is + hints snapshot
+    // kept; old then orphaned). Slice hygiene: copy the keep side owned first (addExtra
+    // reallocation dangles, F12); extraData uses a live-fetched Air.
     if (!ls.body_line) {
         const fresh_air: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
         const cx = fresh_air.extraData(Air.CondBr, sema.air_instructions.items(.data)[@intFromEnum(ls.cond)].pl_op.payload);
@@ -3065,8 +3395,10 @@ fn lowerCompLoop(
         }
         sema.air_instructions.items(.data)[@intFromEnum(ls.cond)].pl_op.payload = new_pay;
     } else {
-        // loop 载荷重建（体形；前导块原样＋新体＋repeat；loop 指令 payload 回指，骨架成员索引不变）。
-        // 切片卫生：新体先落 ArrayList（append 期 extra 重分配安全），再整载荷回写。
+        // Rebuild the loop payload (body shape; leading block as-is + fresh body + repeat;
+        // the loop instruction payload points back, skeleton member indices unchanged).
+        // Slice hygiene: land the fresh body in an ArrayList first (extra
+        // reallocation-safe during appends), then write back the whole payload.
         const fresh_loop: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
         const lbx = fresh_loop.extraData(Air.Block, sema.air_instructions.items(.data)[@intFromEnum(ls.loop_body)].ty_pl.payload);
         const old_lbody: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[lbx.end..][0..lbx.data.body_len]);
@@ -3080,14 +3412,16 @@ fn lowerCompLoop(
         sema.air_extra.appendSliceAssumeCapacity(@ptrCast(new_lbody.items));
         sema.air_instructions.items(.data)[@intFromEnum(ls.loop_body)].ty_pl.payload = new_loop_pay;
     }
-    // 主路：wrap 容器原样附后（骨架不动；loop/体块载荷成员索引不变，零触动）。
+    // Main road: append the wrap container as-is (skeleton untouched; loop/body-block
+    // payload member indices unchanged, zero touching).
     try z_main.append(gpa, ls.wrap);
-    // 尾（loop 出→跳 DONE＋双尾；5a 尾同构，leaf 双尾）。
-    // loop 尾静态直跳 DONE（labeladdr＋indirectbr 退役）。
+    // Tail (loop exit -> jump DONE + twin tails; isomorphic with leaf twin tails). The
+    // loop tail statically jumps straight to DONE (labeladdr+indirectbr retired).
     const tail_j = try lw.appendZBr(z_done_id);
     const done_lbl = try lw.appendZLabel(z_done_id);
     try z_main.appendSlice(gpa, &.{ tail_j, done_lbl });
-    // DONE 臂：void 直返 done；非 void 存 result_ptr 后返 done（flat 非 void 同构，R4）。
+    // DONE arm: void returns done directly; non-void stores result_ptr then returns done
+    // (isomorphic with flat non-void).
     if (r_ty.toIntern() == .void_type) {
         const dret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = done_ref } });
         try z_main.append(gpa, dret);
@@ -3095,7 +3429,8 @@ fn lowerCompLoop(
         const rp = result_ptr.?;
         var rval: Air.Inst.Ref = undefined;
         if (tail_slot_load) {
-            // 单 var 槽重载（entry 派生同构：var_base＝1+n_users，slot0；支配恒成立）。
+            // Single var slot reload (entry-derivation isomorphic: var_base = 1+n_users,
+            // slot0; dominance always holds).
             const var_base: u32 = 1 + n_users;
             const vfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
                 .ty = Air.internedToRef((try pt.singleMutPtrType(ls.alloc_tys.items[0])).toIntern()),
@@ -3107,7 +3442,8 @@ fn lowerCompLoop(
             try z_main.appendSlice(gpa, &.{ vfp, vld });
             rval = vld.toRef();
         } else if (tail_glob_load) {
-            // 全局常量地址重算（interned ptr 无 inst 依赖；循环后一次执行，恒支配）。
+            // Recompute the global constant address (interned ptr has no inst dependency;
+            // executes once after the loop, always dominates).
             const gld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
                 .ty = Air.internedToRef(r_ty.toIntern()), .operand = tail_glob_ptr,
             } } });
@@ -3135,18 +3471,20 @@ fn lowerCompLoop(
     return true;
 }
 
-/// comp switch 容器装配：骨架原位（wrap block＋switch_br 选路保留），臂体 splice
-/// 站装配段。形：每臂＝[臂前码（dbg）, 单 z_call（站）, 臂尾码（br 出容器）]。
-/// 布局：
-///   prologue（上游已落 z_main：casted/base/dispatch/label0）
-///   wrap 容器原样（block 体＝switch_br 载荷重建：臂体→站段）
-///   块后尾码原样（load 等；ret remap＝[store?]＋z_br DONE）
-///   DONE/EXIT 双尾。
-/// 臂站段＝[臂前码, setup（子 pc=0＋args）, R_臂标（重入直达）, 重派生＋res 槽（非
-/// void 子）…call…cmp…存 pc（R_臂偏移）…z_condbr(cmp→EXIT,CONT_臂), CONT_臂标,
-/// 臂尾码（br 出容器）]。选路运行时（switch_br 原生），resume pc 落实际执行臂。
-/// 不变量：R_臂落臂内（首入必经臂头 setup；重入 dispatch 直达越过）；CONT_臂落臂内
-/// （done 续臂尾出块）；EXIT/DONE 居 z_main 尾。
+/// Assemble the comp switch container: skeleton in place (wrap block + switch_br routing
+/// kept), arm bodies spliced into station-assembly sections. Shape: each arm = [pre-arm
+/// code (dbg), single z_call (station), arm-tail code (br out of the container)]. Layout:
+/// prologue (upstream already landed in z_main: casted/base/dispatch/label0) wrap
+/// container as-is (block body = switch_br payload rebuilt: arm bodies -> station
+/// sections) post-block tail code as-is (loads etc.; ret remapped = [store?] + z_br DONE)
+/// DONE/EXIT twin tails. Arm station section = [pre-arm code, setup (child pc=0 + args),
+/// R_arm label (re-entry goes straight), re-derive + res slot (non-void children)
+/// ...call...cmp...store pc (R_arm offset)...z_condbr(cmp->EXIT,CONT_arm), CONT_arm label,
+/// arm-tail code (br out of container)]. Routing runs at runtime (native switch_br);
+/// resume pc lands in the actually-executed arm. Invariants: R_arm lands inside the arm
+/// (first entry must pass the arm-head setup; re-entry dispatches straight past);
+/// CONT_arm lands inside the arm (done continues with arm-tail out-of-block); EXIT/DONE
+/// sit at the z_main tail.
 fn lowerCompSwitch(
     pt: Zcu.PerThread,
     sema: *Sema,
@@ -3174,12 +3512,14 @@ fn lowerCompSwitch(
     const gpa = sema.gpa;
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
-    // 编号：N＝臂数；R_臂＝臂序＋1（1..N）；EXIT/DONE＝N+1/N+2；CONT_臂＝N+3+i（静态跳）。
+    // Numbering: N = arm count; R_arm = arm order + 1 (1..N); EXIT/DONE = N+1/N+2;
+    // CONT_arm = N+3+i (static jumps).
     const z_ns: u32 = @intCast(sws.n_arms);
     const z_exit_id: u32 = z_ns + 1;
     const z_done_id: u32 = z_ns + 2;
-    // 逐臂站段生成（splice：臂前码＋setup＋R 标＋重派生＋call＋cmp＋存 pc＋跳＋
-    // CONT 标＋臂尾码。marker/inner 按身份过滤；alloc 不存在（定位器门）。
+    // Generate per-arm station sections (splice: pre-arm code + setup + R label +
+    // re-derive + call + cmp + store pc + jump + CONT label + arm-tail code.
+    // marker/inner filtered by identity; alloc absent (locator gate).
     var new_arms: std.ArrayListUnmanaged(std.ArrayListUnmanaged(Air.Inst.Index)) = .empty;
     defer {
         for (new_arms.items) |*na| na.deinit(gpa);
@@ -3190,12 +3530,13 @@ fn lowerCompSwitch(
         errdefer buf.deinit(gpa);
         const rid: u32 = @intCast(ai + 1);
         const cont_id: u32 = z_ns + 3 + @as(u32, @intCast(ai));
-        // 臂前码（dbg 等）。
+        // Pre-arm code (dbg etc.).
         for (as2.arm_owned.items[0..as2.pos]) |ai2| {
             if (ai2 == as2.marker or ai2 == as2.inner) continue;
             try buf.append(gpa, ai2);
         }
-        // setup（子 pc＝0＋args 存子帧；首入顺序执行，重入 dispatch 越过 R 标）。
+        // setup (child pc=0 + args stored into the child frame; first entry executes in
+        // order, re-entry dispatches past the R label).
         const sctp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
             .ty = Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
             .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = child_slot }),
@@ -3223,9 +3564,9 @@ fn lowerCompSwitch(
             } } });
             try buf.appendSlice(gpa, &.{ app, apst });
         }
-        // R 标（重入点；resume pc＝R 偏移直达，越过 setup）。
+        // R label (re-entry point; resume pc = R offset goes straight, past setup).
         try buf.append(gpa, try lw.appendZLabel(rid));
-        // 重派生（child 槽新鲜；void 子无 res 槽）。
+        // Re-derive (child slot fresh; void children have no res slot).
         const ctp_r = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
             .ty = Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
             .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = child_slot }),
@@ -3244,7 +3585,8 @@ fn lowerCompSwitch(
             .lhs = call.toRef(), .rhs = yielded_ref,
         } } });
         try buf.appendSlice(gpa, &.{ call, cmp });
-        // 挂起存 pc（R_臂 偏移；主帧根，done 路残留无人读）。
+        // Suspend stores pc (R_arm offset; main-frame root, done-road residue read by
+        // nobody).
         const pcf = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
             .ty = u32_ptr_ref,
             .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = z_frame_field_pc }),
@@ -3261,8 +3603,9 @@ fn lowerCompSwitch(
         } } });
         const jmp = try lw.appendZCondBr(cmp.toRef(), z_exit_id, cont_id);
         try buf.appendSlice(gpa, &.{ pcf, raddr, pcoff, pcoff32, pcst, jmp });
-        // CONT 标＋臂尾码（br 出容器；原样）。臂尾 br 的 operand 重写：原＝marker
-        // void 值（marker 已过滤不发射→dangling，zassert 实证）→ .void_value 等价。
+        // CONT label + arm-tail code (br out of container; as-is). The arm-tail br's
+        // operand rewritten: was = marker void value (marker filtered, never emitted ->
+        // dangling, zassert proves it) -> .void_value equivalent.
         try buf.append(gpa, try lw.appendZLabel(cont_id));
         for (as2.arm_owned.items[as2.pos + 1 ..]) |ai2| {
             if (ai2 == as2.marker or ai2 == as2.inner) continue;
@@ -3274,12 +3617,14 @@ fn lowerCompSwitch(
         }
         try new_arms.append(gpa, buf);
     }
-    // switch 载荷全臂重建（臂体→站段；骨架原位）。
+    // Rebuild the switch payload for all arms (arm bodies -> station sections; skeleton
+    // in place).
     if (!(try zSwitchRewriteAll(sema, sws.sw, new_arms.items))) return false;
-    // 主路：wrap 容器附后（骨架零触动）。
+    // Main road: append the wrap container (skeleton untouched).
     try z_main.append(gpa, sws.wrap);
-    // 块后尾码原样（容器后线性；done 唯一路径出块）+ ret remap：
-    // ret→[store result_ptr?(op 值直链——尾码区 def 先于其发射)]＋z_br DONE。
+    // Post-block tail code as-is (linear past the container; done is the only path out of
+    // the block) + ret remap: ret -> [store result_ptr? (op value chained directly -
+    // tail-zone defs emit before it)] + z_br DONE.
     const main_idx2 = sema.air_extra.items[@intFromEnum(Air.ExtraIndex.main_block)];
     const main_len2: u32 = sema.air_extra.items[main_idx2];
     const main_body2: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[main_idx2 + 1 ..][0..main_len2]);
@@ -3289,10 +3634,11 @@ fn lowerCompSwitch(
             if (mb2 == sws.wrap) past_wrap = true;
             continue;
         }
-        if (mb2 == zret) continue; // ret 原位替换（下）
+        if (mb2 == zret) continue; // ret replaced in place (below)
         try z_main.append(gpa, mb2);
     }
-    // 非 void R：res_store 直链（zret op 值在尾码区已发射/常量）。
+    // Non-void R: res_store chained directly (the zret op value already emitted in the
+    // tail zone / constant).
     if (r_ty.toIntern() != .void_type) {
         const rpr = result_ptr orelse return false;
         const zop = sema.air_instructions.items(.data)[@intFromEnum(zret)].un_op;
@@ -3319,17 +3665,22 @@ fn lowerCompSwitch(
     return true;
 }
 
-/// 体形快道（whiletrue；门段短路直承；主路零触动，独立实现）。
-/// 形：顶层＝透传＋单 wrap＋尾 ret；loop 体＝[前导早退块, 单 z_call, 尾码, repeat]；
-/// var（顶层 alloc）帧化，全量自含 prologue（casted/vfp/base/dispatch/label0）＋
-/// 顶层 init store replay（label0 后首入一次）＋ wrap 容器 splice（新 loop 载荷＝
-/// [前导块, dbg, setup, R1标, 重派生, call, cmp, cond_br{then:[存pc＋跳EXIT],
-/// else:[尾码, repeat]}]——R1 在 setup 后，resume 直达跳过前导/setup）＋尾 DONE/EXIT 双尾。
-/// frame 布局＝{pc,params..,var槽,child,carriers×3}。
-/// 关键定律：①vfp 等 loop 内用值必须 entry 区（dispatch 前）定义——dispatch 后
-/// 定义不支配 resume 直跳的 R1（indirectbr 目标同层）；②原生 cond_br 双臂自成
-/// LLVM BB，尾码/repeat 落 else 臂无 no-BB 问题（z_condbr 平铺会断）；③init store
-/// 禁 entry（resume 重跑清零）禁 loop 载荷（每轮清零），只可 label0 后首入一次。
+/// Body-shape fast path (whiletrue; the gate section short-circuits straight here; main
+/// road untouched, independent implementation). Shape: top level = passthrough + single
+/// wrap + tail ret; loop body = [leading early-exit block, single z_call, tail code,
+/// repeat]; vars (top-level allocs) framed, fully self-contained prologue
+/// (casted/vfp/base/dispatch/label0) + top-level init store replay (once on first entry
+/// after label0) + wrap container splice (new loop payload = [leading block, dbg, setup,
+/// R1 label, re-derive, call, cmp, cond_br{then:[store pc + jump EXIT], else:[tail code,
+/// repeat]}] - R1 sits after setup, resume goes straight past the leading block/setup) +
+/// tail DONE/EXIT twin tails. Frame layout = {pc, params.., var slot, child, carriersx3}.
+/// Key laws: (1) values used inside the loop like vfp must be defined in the entry zone
+/// (before dispatch) - definitions after dispatch don't dominate R1 which resume jumps
+/// to directly (same level as indirectbr targets); (2) native cond_br arms each form
+/// their own LLVM BB, so tail code/repeat landing in the else arm has no no-BB problem
+/// (flat z_condbr would break); (3) init stores banned from entry (resume re-runs would
+/// zero them) and from the loop payload (every round would zero them); only once on
+/// first entry after label0.
 fn lowerCompLoopBodyFast(
     pt: Zcu.PerThread,
     sema: *Sema,
@@ -3343,8 +3694,9 @@ fn lowerCompLoopBodyFast(
     const ip = &zcu.intern_pool;
     const func = zcu.funcInfo(func_index);
     var lw = LowerWriter{ .sema = sema };
-    // 要件（门段已保大部，此处防御复核，改写前可回退）：
-    // 体形／单 var／void 子（非 void 他形）／实参 prologue 支配／尾码 discipline。
+    // Requirements (the gate section already guarantees most; defensive re-check here,
+    // still rollbackable before rewriting): body shape / single var / void child
+    // (non-void are other shapes) / args dominate the prologue / tail-code discipline.
     if (!ls.body_line) return false;
     if (ls.alloc_defs.items.len != 1) return false;
     if (ls.child_r_ty.toIntern() != .void_type) return false;
@@ -3373,7 +3725,8 @@ fn lowerCompLoopBodyFast(
         if (sema.air_instructions.items(.tag)[@intFromEnum(oi)] == .arg) continue;
         return false;
     }
-    // marker 解码（门段 sites 同构；inner 原生 call／callee／hidden 切分）。
+    // Decode the marker (isomorphic with gate-section sites; split inner into native
+    // call / callee / hidden).
     const mp = sema.air_instructions.items(.data)[@intFromEnum(ls.marker)].ty_pl.payload;
     const inner: Air.Inst.Index = @enumFromInt(sema.air_extra.items[mp + 1]);
     if (sema.air_instructions.items(.tag)[@intFromEnum(inner)] != .call) return false;
@@ -3423,7 +3776,9 @@ fn lowerCompLoopBodyFast(
         return false;
     };
     const max_child_ty = ls.child_ty;
-    // 真 Task 型门查（三级查；miss→false，改写前可回退）。task 经 t_arg 直引（臂内线性支配）。
+    // Gate-check the true Task type (three-level lookup; miss -> false, still rollbackable
+    // before rewriting). task referenced directly via t_arg (linearly dominated inside
+    // the arm).
     {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
@@ -3447,10 +3802,12 @@ fn lowerCompLoopBodyFast(
     const yielded_ref = Air.internedToRef((try pt.enumValueFieldIndex(actor_ty, z_actor_yielded)).toIntern());
     const done_ref = Air.internedToRef((try pt.enumValueFieldIndex(actor_ty, z_actor_done)).toIntern());
     const anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type });
-    // carriers 恒三槽登记于 frame_ty（bitcast 现场合成，无需预存 ref）。
+    // carriers always registered as three slots in frame_ty (bitcasts synthesized on
+    // site, no need to pre-store refs).
     const opt_anyopaque_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
     const null_opt = Air.internedToRef((try pt.nullValue(opt_anyopaque_ty)).toIntern());
-    // frame 类型 {pc:u32, params.., var槽, child, carriers×3}（体形恒定；spill 恒空）。
+    // Frame type {pc:u32, params.., var slot, child, carriersx3} (fixed for the body
+    // shape; spill always empty).
     const frame_ty: Type = blk: {
         var ftypes: std.ArrayListUnmanaged(InternPool.Index) = .empty;
         defer ftypes.deinit(gpa);
@@ -3485,7 +3842,7 @@ fn lowerCompLoopBodyFast(
     const u32_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(u32_ty)).toIntern());
     const var_base: u32 = 1 + n_users;
     const child_slot: u32 = var_base + @as(u32, @intCast(ls.alloc_tys.items.len));
-    // 编号（loop 占 1；R1＝1，EXIT/DONE＝2/3）。
+    // Numbering (loop takes 1; R1 = 1, EXIT/DONE = 2/3).
     const z_ns: u32 = 1;
     const z_r1_id: u32 = 1;
     const z_exit_id: u32 = z_ns + 1;
@@ -3511,17 +3868,22 @@ fn lowerCompLoopBodyFast(
     for (main_body) |inst| {
         switch (sema.air_instructions.items(.tag)[@intFromEnum(inst)]) {
             .arg, .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index => try z_main.append(gpa, inst),
-            // dbg 附着随改写走：var-ptr operand 系旧 alloc，改写后由 walker 换槽指针；
-            // 此处先 drop（旧 alloc 引用不可入可达体，否则 zassert dangling 误杀）。
+            // dbg attachments follow the rewrite: var-ptr operands are old allocs, the
+            // walker swaps them to slot pointers after rewriting; drop here first (old
+            // alloc references must not enter the reachable body, otherwise zassert kills
+            // them as dangling by mistake).
             .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => {},
             else => {},
         }
     }
-    // 顶层 var 初始化 replay 收集（体形前导物化；body_pre_ok 门已保顶层除透传外
-    // 仅 alloc／store（var-alloc 源）／dbg-var（alloc 源）／wrap／ret）：
-    // 旧 alloc 本体 drop（帧化后无运行时语义）；store（k=0 类）须 label0 后首入
-    // 一次 replay——禁 entry（resume 每驱重跑会清零）亦禁 loop 载荷（每轮清零）。
-    // walker 已把 operand/dest 全换 vfp（entry 定义，支配 label0 首入路径）。
+    // Collect top-level var init replay (body-shape leading materialization; the
+    // body_pre_ok gate already guarantees the top level holds only alloc / store
+    // (var-alloc sourced) / dbg-var (alloc sourced) / wrap / ret besides passthrough):
+    // drop old alloc bodies (no runtime semantics after framing); stores (k=0 class) must
+    // replay once on first entry after label0 - banned from entry (every driven resume
+    // re-run would zero them) and from the loop payload (every round would zero them).
+    // The walker already swapped all operands/dests to vfp (defined at entry, dominating
+    // the label0 first-entry path).
     var init_replay: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer init_replay.deinit(gpa);
     for (main_body) |inst| {
@@ -3551,7 +3913,7 @@ fn lowerCompLoopBodyFast(
             continue;
         }
     }
-    // prologue（主路同构）：casted/pc_ptr/base＋dispatch＋label0。
+    // prologue (isomorphic with the main road): casted/pc_ptr/base + dispatch + label0.
     const casted_idx = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
         .ty = frame_ptr_ref, .operand = frame_aref,
     } } });
@@ -3571,10 +3933,11 @@ fn lowerCompLoopBodyFast(
         .lhs = base_idx.toRef(), .rhs = z_pc_wide_idx.toRef(),
     } } });
     const z_disp_idx = try lw.appendZIndirectBr(z_target_idx.toRef(), ids.items);
-    // var 帧化改写（主路 params 取帧同构：旧 alloc→entry 槽指针，全 flat 替换）。
-    // ★ vfp 必须落 dispatch 前（entry 区）：dispatch 后定义不支配 resume 直跳的
-    // R1（indirectbr 目标同层兄弟 BB），LLVM verifier 判不支配（zprobe_542253
-    // 实证 %42 gep 不支配 loop 内 load/store）。casted/base 本在 dispatch 前无碍。
+    // var framing rewrite (isomorphic with main-road params-take-frame: old alloc ->
+    // entry slot pointer, full flat replacement). vfp must land before dispatch (entry
+    // zone): definitions after dispatch don't dominate R1 which resume jumps to directly
+    // (sibling BBs at the same level as indirectbr targets); the LLVM verifier judges no
+    // dominance. casted/base already sit before dispatch, no obstacle.
     {
         var walker = RefWalker{ .sema = sema };
         for (ls.alloc_defs.items, 0..) |ad, vi| {
@@ -3598,28 +3961,34 @@ fn lowerCompLoopBodyFast(
     }
     try z_main.appendSlice(gpa, &.{ z_pc_idx, z_pc_wide_idx, z_target_idx, z_disp_idx });
     try z_main.append(gpa, try lw.appendZLabel(0));
-    // var 初始化 replay（label0 后首入一次；resume pc≥1 直跳 R1 不经此，语义守恒）。
+    // Replay var init (once on first entry after label0; resume pc>=1 jumps straight to
+    // R1 past this, semantics conserved).
     try z_main.appendSlice(gpa, init_replay.items);
-    // 新 loop 体（体形快道最终形）：＝[前导块, dbg*, setup, R1标, 重派生, call, cmp,
-    // cond_br{then:[存pc＋跳EXIT] 发散, else:[尾码, repeat]} 续行]。
-    // 语义：首入/每轮 done 续行自 loop 头顺序执行——前导早退块重算（break 出 wrap）；
-    // setup 每轮重跑（新子调用）；R1 标定在 setup 后——resume dispatch 直达 R1，
-    // 跳过前导与 setup（重调子而非重跑），与臂形 loop lowerCompLoop 同构。
-    // 尾码（k+=1）＋repeat 落 cond_br else 臂（done 续行；原生 cond_br 双臂自成
-    // LLVM BB，无 no-BB/支配问题）；then 臂发散（存 pc＋跳 EXIT）。
-    // 切片卫生：arm_owned 为 owned 快照，append 期 tags/datas 逐项现取（F12）。
+    // New loop body (body-shape fast path, final form): = [leading block, dbg*, setup,
+    // R1 label, re-derive, call, cmp, cond_br{then:[store pc + jump EXIT] divergent,
+    // else:[tail code, repeat]} continuing]. Semantics: first entry / every done-round
+    // continues in order from the loop head - the leading early-exit block recomputes
+    // (break out of wrap); setup re-runs every round (fresh child call); R1 labeled after
+    // setup - resume dispatches straight to R1, skipping the leading block and setup
+    // (re-calling the child, not re-running), isomorphic with arm-shape loop
+    // lowerCompLoop. Tail code (k+=1) + repeat land in the cond_br else arm (done
+    // continues; native cond_br arms each form their own LLVM BB, no no-BB/dominance
+    // problem); the then arm diverges (store pc + jump EXIT). Slice hygiene: arm_owned is
+    // an owned snapshot; fetch tags/datas live per item during appends (F12).
     var new_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer new_body.deinit(gpa);
-    // ① 前导块＋臂头 dbg（arm_owned[0..pos]；门已保仅 block/dbg）→ new_body。
+    // (1) leading block + arm-head dbg (arm_owned[0..pos]; the gate already guarantees
+    // only block/dbg) -> new_body.
     for (ls.arm_owned.items[0..ls.pos]) |ai| {
         const at = sema.air_instructions.items(.tag)[@intFromEnum(ai)];
         if (at == .block or at == .dbg_stmt or at == .dbg_empty_stmt) {
             try new_body.append(gpa, ai);
             continue;
         }
-        return false; // 前段他物→明确拒绝（禁静默复活）
+        return false; // Front-segment other shapes -> explicitly rejected (no silent resurrection)
     }
-    // setup（子 pc＝0＋args 存子帧；首入顺序执行，重入 dispatch 越过；每轮重跑＝新子调用）。
+    // setup (child pc=0 + args stored into the child frame; first entry executes in
+    // order, re-entry dispatches past; re-running every round = a fresh child call).
     const sctp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
         .ty = Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
         .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = child_slot }),
@@ -3647,7 +4016,8 @@ fn lowerCompLoopBodyFast(
         } } });
         try new_body.appendSlice(gpa, &.{ app, apst });
     }
-    // R1（重入段；setup 值重入不支配，子槽＋task 全新鲜派生）。
+    // R1 (re-entry section; setup values don't dominate on re-entry - child slots + task
+    // all freshly derived).
     try new_body.append(gpa, try lw.appendZLabel(z_r1_id));
     const ctp_r = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
         .ty = Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
@@ -3683,10 +4053,12 @@ fn lowerCompLoopBodyFast(
     const pcst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
         .lhs = pcf.toRef(), .rhs = pcoff32.toRef(),
     } } });
-    // ④ 判路：原生 cond_br（then 发散／else 续行；双臂自成 LLVM BB，尾码/repeat 落
-    // else 臂无 no-BB 问题；cmp 定义在双臂前支配成立）。then＝[存pc＋跳EXIT]；
-    // else＝臂尾原码（marker 后尾码：k+=1 类 load/add/store＋dbg＋repeat；
-    // call/block/br 他物→明确拒绝，禁静默复活）。
+    // (4) routing: native cond_br (then diverges / else continues; arms each form their
+    // own LLVM BB, tail code/repeat landing in the else arm has no no-BB problem; cmp
+    // defined before both arms so dominance holds). then = [store pc + jump EXIT];
+    // else = arm-tail original code (post-marker tail code: k+=1 class load/add/store +
+    // dbg + repeat; call/block/br other shapes -> explicitly rejected, no silent
+    // resurrection).
     const then_exit = try lw.appendZBr(z_exit_id);
     var else_go: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer else_go.deinit(gpa);
@@ -3697,11 +4069,13 @@ fn lowerCompLoopBodyFast(
             try else_go.append(gpa, ai);
             continue;
         }
-        return false; // 尾码他物（call/block/br…）→明确拒绝（禁静默复活）
+        return false; // Tail-code other shapes (call/block/br...) -> explicitly rejected
+        // (no silent resurrection)
     }
     const susp_br = try lw.appendCondBr(cmp.toRef(), &.{ pcf, r1addr, pcoff, pcoff32, pcst, then_exit }, else_go.items);
     try new_body.append(gpa, susp_br);
-    // loop 载荷回写：新体整体替换（骨架成员索引重建；loop 指令 payload 回指）。
+    // Write back the loop payload: replace the whole fresh body (skeleton member indices
+    // rebuilt; the loop instruction payload points back).
     {
         const fresh_loop: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
         const lbx = fresh_loop.extraData(Air.Block, sema.air_instructions.items(.data)[@intFromEnum(ls.loop_body)].ty_pl.payload);
@@ -3713,9 +4087,9 @@ fn lowerCompLoopBodyFast(
         sema.air_extra.appendSliceAssumeCapacity(@ptrCast(new_body.items));
         sema.air_instructions.items(.data)[@intFromEnum(ls.loop_body)].ty_pl.payload = new_loop_pay;
     }
-    // 主路：wrap 容器原样附后（骨架不动）。
+    // Main road: append the wrap container as-is (skeleton untouched).
     try z_main.append(gpa, ls.wrap);
-    // 尾（loop 出→跳 DONE＋双尾；臂形 loop 同构）。
+    // Tail (loop exit -> jump DONE + twin tails; isomorphic with arm-shape loop).
     const tail_j = try lw.appendZBr(z_done_id);
     const done_lbl = try lw.appendZLabel(z_done_id);
     try z_main.appendSlice(gpa, &.{ tail_j, done_lbl });
@@ -3735,27 +4109,31 @@ fn lowerCompLoopBodyFast(
     log.debug("comp {} lowered: plant-1b-loopbody", .{func_index});
     return true;
 }
-/// plant-comp：直线多 z_call（void 子）重驱发射（旧机发射形替换）。
-/// void R 单站点；非 void R（result 尾 store）＋站点前后纯数据段；
-/// 段内普通 `.call`（4e 回退已收编——旧主干复跑模型下 call def 复杀；去 liveness＋
-/// F-flat 后段代码每段一次物理发射（segs[k] 原样落 else_k 臂），单定义单 kill；跨段 use/实参
-/// 走 4b 帧槽 spill（RefWalker 已覆 call extra），LLVM 真支配自然成立，无需旧机 per-chain clone）。
-/// 形状门（零变异；他形→false 明确拒绝，删旧机无回退，矩阵零风险）：顶层 N≥1 z_call＋尾单 ret＋
-/// 其余仅 arg/save/dbg/纯段/store；子 void；marker 无非 dbg 用点；无 alloc；
-/// 无控制流容器；walker 全 ok 预验（改写段 fail-fast，见下）。
-/// 发射（flat 主 body，无 wrap）：
-///   [透传] prologue(casted/pc_ptr/base/param loads) dispatch
-///   [label 0] pre setup_1 [label R_1] call_1＋cmp＋cond{then:[store pc＋跳EXIT]
-///     else:[segs_1 setup_2 [label R_2] call_2＋cmp＋cond{then:.. else:[.. 末站 post＋store?＋跳DONE]}]}
-///   [label DONE, ret done] [label EXIT, ret yielded]。
-/// 重驱：resume dispatch→R_k 重调子 k（子 frame 持久＋子内部分派，幂等）；首入经 0 做 setup_1。
+/// plant-comp: straight-line multi-z_call (void children) re-drive emission. void R single
+/// station; non-void R (result tail store) + pure data segments around stations; ordinary
+/// `.call` inside segments. Post-deliveness, post-segment code emits physically once per
+/// segment (segs[k] lands in the else_k arm as-is), single definition single kill;
+/// cross-segment uses/args travel 4b frame-slot spill, LLVM true dominance holds
+/// naturally, no per-chain cloning needed. Shape gate (zero mutation; other shapes ->
+/// false explicitly rejected, no rollback after old-machine deletion, zero matrix risk):
+/// top level N>=1 z_call + single tail ret + everything else only arg/save/dbg/
+/// pure-segments/store; void children; markers have no non-dbg use points; no alloc; no
+/// control-flow containers; walker all-ok pre-verified (rewrite section fail-fast, see
+/// below). Emission (flat main body, no wrap): [passthrough]
+/// prologue(casted/pc_ptr/base/param loads) dispatch [label 0] pre setup_1 [label R_1]
+/// call_1 + cmp + cond{then:[store pc + jump EXIT] else:[segs_1 setup_2 [label R_2] call_2
+/// + cmp + cond{then:.. else:[.. last-station post + store? + jump DONE]}]} [label DONE,
+/// ret done] [label EXIT, ret yielded]. Re-drive: resume dispatch -> R_k re-calls child k
+/// (child frame persistent + child-internal dispatch, idempotent); first entry does
+/// setup_1 via 0.
 fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.SemaError!bool {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
     const ip = &zcu.intern_pool;
     const func = zcu.funcInfo(func_index);
-    // comp 用户返回 R（leaf 同构三级查；Sema zRecordUserRetTy 双 key 登记，见 Sema.zig）。
-    // miss→false（零变异；诊断：门首 r_ty 行缺席即此因，见上注释）。
+    // comp user return R (three-level lookup isomorphic with leaf; Sema zRecordUserRetTy
+    // dual-key registration, see Sema.zig). miss -> false (zero mutation; diagnostics: a
+    // missing r_ty line at the gate head means this cause, see the note above).
     const r_ty: Type = blk: {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
@@ -3767,11 +4145,11 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         }
         return false;
     };
-    // r_ty void/non-void 本函数皆接（非 void 走 result 尾 store，见装配）。
-    // 主 body 解码＋形状门（只读）。
+    // This function admits both void and non-void r_ty (non-void takes the result tail
+    // store, see assembly). Decode the main body + shape gate (read-only).
     const main_idx = sema.air_extra.items[@intFromEnum(Air.ExtraIndex.main_block)];
     const main_len: u32 = sema.air_extra.items[main_idx];
-    var main_body: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[main_idx + 1 ..][0..main_len]); // S1：var 化（5b 容器归一下重指）
+    var main_body: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[main_idx + 1 ..][0..main_len]); // var-ified (re-pointed after container normalization)
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     var n_args: u32 = 0;
@@ -3784,12 +4162,13 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     var result_arg: ?Air.Inst.Index = null;
     var ret_inst: ?Air.Inst.Index = null;
     var seen: u32 = 0;
-    // 多站点＋分段（pre＝首站点前；segs[k]＝站点 k 后诸纯/存，segs[N-1] 即 post）。
-    // 臂内站点（arm_sites：cond 直系臂内 z_call；R＝臂内原地重驱，done 自然续行）。
+    // Multi-station + segmentation (pre = before the first station; segs[k] = pure/stores
+    // after station k; segs[N-1] is post). In-arm stations (arm_sites: z_call directly
+    // inside cond arms; R = in-arm in-place re-drive, done continues naturally).
     const ZArmSite = struct {
-        owner: Air.Inst.Index, // cond_br 容器（顶层直系）
-        then_arm: bool, // true＝then 臂，false＝else 臂
-        pos: usize, // 臂内位置（挂起点，splice 切分点）
+        owner: Air.Inst.Index, // cond_br container (top-level direct)
+        then_arm: bool, // true = then arm, false = else arm
+        pos: usize, // In-arm position (suspend point, splice split point)
         marker: Air.Inst.Index,
         inner: Air.Inst.Index,
         callee_ref: Air.Inst.Ref,
@@ -3801,16 +4180,19 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     };
     const ZSite = struct {
         marker: Air.Inst.Index,
-        /// inner 原生 call（实参 census 源；4a 段源实参门辨内调用点用）。
+        /// inner native call (arg census source; the segment-source arg gate uses it to
+        /// tell inner call sites apart).
         inner: Air.Inst.Index,
         callee_ref: Air.Inst.Ref,
         callee_fi: InternPool.Index,
         args: std.ArrayListUnmanaged(Air.Inst.Ref),
         ptypes: std.ArrayListUnmanaged(InternPool.Index),
         child_ty: Type,
-        /// 子用户 R（marker 表达式类型；void＝void 子）。P1：非 void 站点 alloc 栈槽（下）。
+        /// Child user R (marker expression type; void = void child). Non-void stations
+        /// alloc stack slots (below).
         child_r_ty: Type,
-        /// P1：本站点结果栈 alloc（prologue 精确 R；非 void 站必备，void 站 null）。
+        /// This station's result stack alloc (prologue exact R; required for non-void
+        /// stations, null for void stations).
         alloc: ?Air.Inst.Index = null,
     };
     var sites: std.ArrayListUnmanaged(ZSite) = .empty;
@@ -3823,17 +4205,21 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     }
     var pre_code: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer pre_code.deinit(gpa);
-    // 早退容器展开表（收集期纯读验证，占位入 pre/segs；发射期段流内展开）。
+    // Early-exit container expansion table (collect-time read-only validation,
+    // placeholders into pre/segs; expanded inside the segment flow at emission).
     var erets: std.ArrayListUnmanaged(ZEarlyRet) = .empty;
     defer {
         for (erets.items) |*e| e.tasks.deinit(gpa);
         erets.deinit(gpa);
     }
-    // z_task defs（comp 侧：不入段流，user 须被早退容器链吸收，门后统一验证；
-    // 发射链头逐容器派生 bitcast(task_arg)——task_arg 入口参数支配一切）。
+    // z_task defs (comp side: never enter the segment flow; users must be absorbed by the
+    // early-exit container chain, uniformly verified after the gate; the emission chain
+    // head derives bitcast(task_arg) per container - the task_arg entry parameter
+    // dominates everything).
     var z_task_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer z_task_defs.deinit(gpa);
-    // 归一缓冲（容器内联 owned 常驻；main_body 重指其 items）。
+    // Normalization buffer (container inlining owned resident; main_body re-points at its
+    // items).
     var norm_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer norm_body.deinit(gpa);
     var segs: std.ArrayListUnmanaged(std.ArrayListUnmanaged(Air.Inst.Index)) = .empty;
@@ -3841,18 +4227,21 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         for (segs.items) |*sg| sg.deinit(gpa);
         segs.deinit(gpa);
     }
-    // 4b spill 登记（owned）：跨段用点的段值（去重）＋逐用点（user, val）。
-    // 槽位＝登记序，分配见 spill_base（child/zres 后）。
+    // 4b spill registration (owned): segment values of cross-segment use points (deduped)
+    // + per-use (user, val). Slots = registration order; allocation in spill_base
+    // (after child/zres).
     var spill_vals: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer spill_vals.deinit(gpa);
     const ZSpillUse = struct { user: Air.Inst.Index, val: Air.Inst.Index };
     var spill_uses: std.ArrayListUnmanaged(ZSpillUse) = .empty;
     defer spill_uses.deinit(gpa);
-    // 4c marker 跨段登记：非 void marker 任一用点皆登记（含本站段内；发射按有无跨段二选一）。
+    // 4c marker cross-segment registration: every use point of non-void markers registers
+    // (including inside this station's segment; emission picks by cross-segment-or-not).
     const ZSpillMark = struct { marker: Air.Inst.Index, si: usize };
     var zspill_marks: std.ArrayListUnmanaged(ZSpillMark) = .empty;
     defer zspill_marks.deinit(gpa);
-    // 臂内站点表（cond 直系臂内单 z_call；他形门段拒）。
+    // In-arm station table (single z_call directly inside cond arms; other shapes rejected
+    // at the gate section).
     var arm_sites: std.ArrayListUnmanaged(ZArmSite) = .empty;
     defer {
         for (arm_sites.items) |*as| {
@@ -3861,19 +4250,24 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         }
         arm_sites.deinit(gpa);
     }
-    // 直线快道（纯直线：顶层 N≥1 z_call＋尾 ret；臂形（含混合形）
-    // 不得入内——臂站收敛在下 5a arm 路径；顶层 z_call 命中即非纯直线→false
-    // （他形→false 明确拒绝，旧机已删）。
-    // 零变异：本 switch 内 try/append 全发生在 arm 路径判定之后，直线解码失败即 false。
-    // 门首诊断（r_ty 三级查 miss 静默 false 定位用；恒跑，生产零影响）。
+    // Straight-line fast path (pure straight: top-level N>=1 z_call + tail ret; arm shapes
+    // (including mixed) must not enter - arm stations converge on the 5a arm path below;
+    // a top-level z_call hit means not purely straight -> false (other shapes -> false
+    // explicitly rejected, old machine gone). Zero mutation: every try/append in this
+    // switch happens after the arm-path decision; straight-line decode failure means
+    // false. Gate-head diagnostics (locating silent-false from r_ty three-level-lookup
+    // miss; always runs, zero production impact).
     log.debug("comp {} 5a-gate: r_ty={}", .{ func_index, @intFromEnum(r_ty.toIntern()) });
-    // 容器归一（零变异延续）：Sema 把条件位调用的 if 包成多语句 block
-    // （block{…, z_call B, cond}，bnd-zcall-in-cond 实证 blk5=[dbg,z_call,cond]）；
-    // 主扫描只认顶层 marker，此处把“末项 cond＋余项直码”的容器内联展开（单 cond
-    // block 沿用旧单层包装跳过零触动）。展开门：块内须直含 z_call（5b 前站必要性；无 marker
-    // 的纯 if（如 early-ret 的 if(!c)return）展开会破坏下游 5a 容器单层包装跳过，禁动）＋
-    // 余项 ∈ dbg／纯数据／store／z_call；他形（内嵌控制流）保留容器→false（旧机已删）。
-    // 臂尾 br 目标即容器，臂体整体丢弃故安全。
+    // Container normalization (zero-mutation continued): Sema wraps ifs of condition-bit
+    // calls into multi-statement blocks (block{..., z_call B, cond}; bnd-zcall-in-cond
+    // proves blk5=[dbg,z_call,cond]); the main scan only recognizes top-level markers, so
+    // inline-expand here containers of "last-item cond + remaining straight code"
+    // (single-cond blocks keep the old single-layer skip, untouched). Expansion gate: the
+    // block must directly contain a z_call (pre-station necessity; expanding marker-less
+    // pure ifs (like early-ret's if(!c)return) would break the downstream 5a container
+    // single-layer skip, forbidden) + remaining items in dbg / pure data / store / z_call;
+    // other shapes (nested control flow) keep the container -> false (old machine gone).
+    // Arm-tail br targets are the container itself, so dropping whole arm bodies is safe.
     {
         for (main_body) |mb| {
             if (tags[@intFromEnum(mb)] != .block) {
@@ -3884,7 +4278,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             const ntmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
             const nex = ntmp.extraData(Air.Block, npay);
             const nbody: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[nex.end..][0..nex.data.body_len]);
-            // 前站必要性：直含 z_call 才有内联意义，否则沿旧单层包装跳过（early-ret 案）。
+            // Pre-station necessity: inlining means something only with a directly-contained
+            // z_call; otherwise follow the old single-layer skip (early-ret case).
             var has_zcall = false;
             for (nbody) |nb| {
                 if (tags[@intFromEnum(nb)] == .@"z_call") {
@@ -3897,7 +4292,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 for (nbody) |nb| {
                     const nt = tags[@intFromEnum(nb)];
                     const is_last_cond = nt == .cond_br and nb == nbody[nbody.len - 1];
-                    // 末项 cond 唯一允许；余项禁一切控制流（含嵌套 block）。
+                    // Only the last-item cond allowed; remaining items ban all control flow
+                    // (including nested blocks).
                     if ((nt == .cond_br or nt == .br or nt == .ret or nt == .ret_safe or nt == .loop or nt == .switch_br or nt == .block) and !is_last_cond) {
                         ok = false;
                         break;
@@ -3916,9 +4312,11 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         }
         main_body = norm_body.items;
     }
-    // 循环门：顶层＝透传＋单循环容器＋尾 ret 者走循环定位（纯读零变异；
-    // 他形→null 落旧路，矩阵零风险）。门在主扫描前：循环体 marker 不在顶层，
-    // 旧扫描见之即拒（block 非纯→false），故须先行分流。
+    // Loop gate: top level = passthrough + single loop container + tail ret goes to loop
+    // locating (read-only, zero mutation; other shapes -> null fall to the old road, zero
+    // matrix risk). The gate precedes the main scan: loop-body markers are not at top
+    // level, and the old scan rejects on sight (impure block -> false), so it must fork
+    // first.
     var loop_site: ?ZLoopSite = null;
     var loop_owned = false;
     defer if (loop_owned) {
@@ -3930,9 +4328,11 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             ls.arm_owned.deinit(gpa);
         }
     };
-    // 循环预定位（纯读零 AIR 变异；命中则主扫描内跳过二次定位＋放行顶层 alloc。
-    // 旧路恒 null（非循环形定位失败），零触动。）
-    // 诊断（定位成败分级：门链唯一缺席即此因，5a-gate 后恒跑，生产零影响）。
+    // Loop pre-locating (read-only, zero AIR mutation; on hit the main scan skips
+    // re-locating + admits top-level allocs. The old road is always null (non-loop shapes
+    // fail locating), untouched.) Diagnostics (graded locate success/failure: the gate
+    // chain's only absence means this cause; always runs after 5a-gate, zero production
+    // impact).
     if (zLoopSiteOf(sema, main_body)) |pre_ls| {
         loop_site = pre_ls;
         loop_owned = true;
@@ -3940,8 +4340,9 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     } else {
         log.debug("comp {} loop-site: miss", .{func_index});
     }
-    // switch 容器预定位（同 loop 模式：纯读；命中则主扫描跳过容器。与 loop 天然
-    // 互斥：wrap 体＝switch_br 非 loop（loop 定位 null）／＝loop 非 switch_br（switch 定位 null）。
+    // Switch container pre-locating (same mode as loop: read-only; on hit the main scan
+    // skips the container. Naturally mutually exclusive with loop: wrap body = switch_br
+    // not loop (loop locating nulls) / = loop not switch_br (switch locating nulls).
     var switch_site: ?ZSwitchSite = null;
     var switch_owned = false;
     defer if (switch_owned) {
@@ -3959,21 +4360,28 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         switch_owned = true;
         log.debug("comp {} switch-site: hit arms={}", .{ func_index, pre_sws.n_arms });
     }
-    // 直线 var 提升（promotion）收集：顶层 alloc 全登记（leaf／loop `plant var 帧化`
-    // 同构：frame 值槽＋entry 派生槽指针＋walker 全改写；void 槽明确拒绝）。
-    // alloc 只进集合、不进段成员（段门见的是改写后世界；发射零改动）。纯收集零变异；
-    // 旧路顶层 alloc 恒拒（数据门），集合恒空零触动。互斥门在后（展开互斥门处）。
+    // Straight-line var promotion collection: register every top-level alloc (isomorphic
+    // with leaf/loop `plant var framing`: frame value slots + entry-derived slot pointers
+    // + walker rewrites everything; void slots explicitly rejected). allocs enter only
+    // the set, never segment members (the segment gate sees the post-rewrite world;
+    // emission unchanged). Pure collection, zero mutation; the old road always rejects
+    // top-level allocs (data gate), the set stays empty, untouched. The mutual-exclusion
+    // gate comes later (at the expansion exclusion gate).
     var straight_allocs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer straight_allocs.deinit(gpa);
     var straight_tys: std.ArrayListUnmanaged(Type) = .empty;
     defer straight_tys.deinit(gpa);
-    // guard 块登记（识别即入；cond 收集豁免＋段门内边跳过消费；发射随段流原样）。
+    // Register guard blocks (admitted on recognition; cond-collection exempted + consumed
+    // by skipping in-segment-gate edges; emitted as-is with the segment flow).
     var guard_blks: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer guard_blks.deinit(gpa);
     for (main_body) |mb| {
         if (tags[@intFromEnum(mb)] != .alloc) continue;
-        // 所有权分区：loop 径 var 归 loop（定位器已登记；直线集合排除——否则互斥门误杀
-        // loop 形）。剩余顶层 alloc 方为直线候选（他容器＋直线并存由互斥门拒）。
+        // Ownership partition: loop-path vars belong to loop (the locator already
+        // registered them; the straight-line set excludes them - otherwise the exclusion
+        // gate would wrongly kill loop shapes). Remaining top-level allocs are
+        // straight-line candidates (other containers coexisting with straight lines are
+        // rejected by the exclusion gate).
         if (loop_site) |*pls| {
             var owned = false;
             for (pls.alloc_defs.items) |lad| if (lad == mb) {
@@ -3995,15 +4403,19 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 if (seen == n_users + 3) result_arg = inst;
             },
             .save_err_return_trace_index, .dbg_stmt, .dbg_empty_stmt => {},
-            // var/ptr/inline 留 pass2（随值附着，见下；此处先跳过）。
+            // var/ptr/inline left for pass2 (attached with values, see below; skipped here
+            // first).
             .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => {},
             .@"z_task" => {
-                // z_task＝运行期常量指针派生源（bitcast(task_arg)），不入段流；
-                // user 必须被早退容器链吸收（发射链头派生），门后统一验证。记录 defs。
+                // z_task = runtime-constant pointer derivation source (bitcast(task_arg)),
+                // never enters the segment flow; users must be absorbed by the early-exit
+                // container chain (derived at the emission chain head), uniformly verified
+                // after the gate. Record defs.
                 try z_task_defs.append(gpa, inst);
             },
             .@"z_call" => {
-                // 单站点即时解码（owned 先拷后 ensure，F12；失败→false，零变异）。
+                // Decode single stations immediately (copy owned first, then ensure, F12;
+                // failure -> false, zero mutation).
                 const child_r_ty: Type = datas[@intFromEnum(inst)].ty_pl.ty.toType();
                 const mp = datas[@intFromEnum(inst)].ty_pl.payload;
                 const iidx: Air.Inst.Index = @enumFromInt(sema.air_extra.items[mp + 1]);
@@ -4057,14 +4469,17 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             },
             else => {
                 const tg = tags[@intFromEnum(inst)];
-                // 循环门：顶层循环容器（单 block 包单 loop）先行定位。
-                // 旧扫描至此必拒（block 非纯），故循环形恒至此；定位失败→下行拒
-                // （循环他形：whiletrue／多站／嵌套）。
-                // 零变异：定位纯读；成功则跳过容器（marker 在臂内，不进 sites）。
+                // Loop gate: locate top-level loop containers (single block wrapping a single
+                // loop) first. The old scan always rejects here (impure block), so loop shapes
+                // always arrive here; locate failure -> rejected downstream (loop other shapes:
+                // whiletrue / multi-station / nested). Zero mutation: locating is read-only;
+                // on success skip the container (markers live in arms, never enter sites).
                 if (tg == .block) {
-                    // guard 块（安全断言：单 cond＋br 出臂＋unreach 冷臂；直线段流
-                    // 原样发射，不入 cond 收集——臂门无站臂恒拒，旧路至此必死）。
-                    // 纯识别零变异；非 guard 落下行旧路，零触动。
+                    // guard blocks (safety assertions: single cond + br-out arm + unreach cold
+                    // arm; straight-line segment flow emits as-is, never entering cond
+                    // collection - armless gates always reject, the old road always dies here).
+                    // Pure recognition, zero mutation; non-guards fall to the old road below,
+                    // untouched.
                     if (zGuardOf(sema, inst)) {
                         try guard_blks.append(gpa, inst);
                         if (sites.items.len == 0) try pre_code.append(gpa, inst) else try segs.items[segs.items.len - 1].append(gpa, inst);
@@ -4080,14 +4495,17 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                             continue;
                         }
                     }
-                    // switch 容器（预定位命中即跳过；臂内站不进 sites）。
+                    // switch containers (skip on pre-locate hit; in-arm stations never enter
+                    // sites).
                     if (switch_site) |*sws2| {
                         if (inst == sws2.wrap) continue;
                     }
                 }
                 if (tg == .cond_br) continue;
-                // 单 cond 包裹 block 跳过（与下 cond_owner 单层包装跳过同谓词：体恰一条 cond_br；
-                // 他形 block（多语句/非 cond）仍下行拒。零变异：只跳过，不收集。）
+                // Skip single-cond wrapper blocks (same predicate as the cond_owner
+                // single-layer skip below: body holds exactly one cond_br; other-shape blocks
+                // (multi-statement / non-cond) still rejected downstream. Zero mutation: skip
+                // only, collect nothing.)
                 if (tg == .block) {
                     const wpay = datas[@intFromEnum(inst)].ty_pl.payload;
                     const wtmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
@@ -4095,62 +4513,76 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     if (wex.data.body_len == 1) {
                         const wbody: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[wex.end..][0..wex.data.body_len]);
                         if (tags[@intFromEnum(wbody[0])] == .cond_br) {
-                            // then 携实码的早退体块先走展开识别（旧单层包装跳过承载不了
-                            // divergent 实码臂，下行恒拒；裸 ret 形沿旧单层包装跳过，零触动）。
-                            // 识别失败仍落旧单层包装跳过（他形→下行既有路径）。
+                            // Early-exit body blocks carrying then real code go through expansion
+                            // recognition first (the old single-layer skip cannot carry divergent
+                            // real-code arms, always rejected downstream; bare-ret shapes follow the
+                            // old single-layer skip, untouched). Failed recognition still falls to
+                            // the old single-layer skip (other shapes -> the existing downstream
+                            // path).
                             if (zThenHasBody(sema, wbody[0])) {
                                 if (try zEarlyRetOf(sema, inst, z_task_defs.items)) |er| {
                                     try erets.append(gpa, er);
                                     if (sites.items.len == 0) try pre_code.append(gpa, inst) else try segs.items[segs.items.len - 1].append(gpa, inst);
-                                    log.debug("comp {} early-ret dissolve blk={} (single-cond divert)", .{ func_index, @intFromEnum(inst) });
+                                    log.debug("comp {} early-ret expand blk={} (single-cond divert)", .{ func_index, @intFromEnum(inst) });
                                     continue;
                                 }
                             }
                             continue;
                         }
                     }
-                    // early-exit：首站前单 early 块跳过（门后单层包装跳过交验识别；
-                    // 他形（站后／多块／非 early）下行拒，零变异）。
+                    // early-exit: skip the single early block before the first station
+                    // (post-gate single-layer skip cross-checks recognition; other shapes
+                    // (post-station / multi-block / non-early) rejected downstream, zero
+                    // mutation).
                     if (sites.items.len == 0) {
                         if (zEarlyExitOf(sema, inst, main_body, n_users) != null) {
                             log.debug("comp {} early-exit prescan hit", .{func_index});
                             continue;
                         }
                     }
-                    // 早退容器展开识别（任意段位：pre/站后；old early-exit 形
-                    // （谓词 arg 源）已被上行 prescan 识别，此处只收 old 不识别的——
-                    // 链长>1／谓词源非 arg。占位入段流，发射期展开（emitSegFlow）。
+                    // Early-exit container expansion recognition (any segment: pre /
+                    // post-station; old early-exit shapes (predicate arg-sourced) already
+                    // recognized by the upstream prescan - this collects only what old
+                    // recognition misses: chain length > 1 / non-arg predicate sources.
+                    // Placeholders into the segment flow, expanded at emission (emitSegFlow).
                     if (try zEarlyRetOf(sema, inst, z_task_defs.items)) |er| {
                         try erets.append(gpa, er);
                         if (sites.items.len == 0) try pre_code.append(gpa, inst) else try segs.items[segs.items.len - 1].append(gpa, inst);
-                        log.debug("comp {} early-ret dissolve blk={}", .{ func_index, @intFromEnum(inst) });
+                        log.debug("comp {} early-ret expand blk={}", .{ func_index, @intFromEnum(inst) });
                         continue;
                     }
-                    // catch 容器识别（bnd-try-yield：fallible call 双路汇聚，
-                    // 无挂起无站）。占位 pre_code（容器前站序保；R0 原样发射——块内
-                    // cond_br 双臂自成 LLVM BB）；容器结果跨挂起由 4b/4d 登记复用
-                    // （block 值如普通 pre 值：帧槽存取）。他形（handler 体／嵌套）
-                    // 下行拒，零变异。
+                    // catch container recognition (bnd-try-yield: fallible call two-road
+                    // convergence, no suspends, no stations). Placeholders into pre_code
+                    // (pre-container station order kept; R0 emits as-is - both arms of the
+                    // in-block cond_br form their own LLVM BBs); container results across
+                    // suspends reuse 4b/4d registration (block values like ordinary pre values:
+                    // frame-slot access). Other shapes (handler bodies / nesting) rejected
+                    // downstream, zero mutation.
                     if (zCatchOf(sema, inst)) {
                         if (sites.items.len == 0) try pre_code.append(gpa, inst) else try segs.items[segs.items.len - 1].append(gpa, inst);
                         log.debug("comp {} catch container blk={}", .{ func_index, @intFromEnum(inst) });
                         continue;
                     }
                 }
-                // 分段纯指令＋分段局部 store（原子存之外）＋段内普通 call。
-                // 4e 回退曾拒 `.call`（旧主干复跑模型：同一 def 首入路/R 路复杀，t7b
-                // %%48/%%35 为证）。去 liveness＋F-flat 后段代码每段一次物理发射（segs[k]
-                // 原样落 else_k 臂；pre 落 R0 首入区），call def 单定义单 kill；跨段 use/
-                // 实参由 4b 帧槽 spill 接管（RefWalker 已覆 call extra），LLVM 真支配自然
-                // 成立——与 C/C++ 计算 goto 同构，无需旧机 per-chain clone。
-                // 控制流/alloc 等→他形。
-                // 顶层直系 cond_br 容器（单 cond＋双臂终结＋臂内单 z_call，他形→5b/c）
-                // 交臂收集器处理；此处跳过（门后 survey 交验，零变异）。
-                // 循环容器已上行识别（成功即 continue），至此的 block 皆他形。
-                // 循环形顶层 alloc/store 进 pre_code（var 帧化改写后死 replay；
-                // store 恒 var-alloc 源（前导门已保），改写 walker 全换新 operand 无孤儿；
-                // dbg_var_ptr 附着不断，pass2 门）。
-                // 旧路 loop_site 恒 null（预定位失败），alloc/store 仍下行拒，零触动。
+                // Segmented pure instructions + segmented local stores (except atomic stores)
+                // + ordinary in-segment calls. 4e once rejected `.call` (the old re-run model:
+                // the same def killed on both the first-entry road and the R road). Post-
+                // deliveness, post-segment code emits physically once per segment (segs[k]
+                // lands in the else_k arm as-is; pre lands in the R0 first-entry zone), call
+                // defs single-defined single-killed; cross-segment uses / args are taken over
+                // by 4b frame-slot spill (RefWalker already covers call extra), LLVM true
+                // dominance holds naturally - isomorphic with C/C++ computed goto, no
+                // per-chain cloning needed. Control flow / alloc etc. -> other shapes.
+                // Top-level direct cond_br containers (single cond + dual-arm termination +
+                // single in-arm z_call, other shapes -> 5b/c) handled by the arm collector;
+                // skipped here (post-gate survey cross-checks, zero mutation). Loop containers
+                // already recognized upstream (success means continue); blocks reaching here
+                // are all other shapes. Loop-shape top-level alloc/store enter pre_code (dead
+                // replay after var-framing rewrite; stores are always var-alloc sourced (the
+                // leading gate already guarantees it), the rewrite walker swaps all operands
+                // fresh with no orphans; dbg_var_ptr attachments unbroken, pass2 gate). The
+                // old road's loop_site is always null (pre-locating failed); alloc/store still
+                // rejected downstream, untouched.
                 if (loop_site != null and (tg == .alloc or tg == .store or tg == .store_safe)) {
                     if (tg != .alloc) {
                         const sbin = datas[@intFromEnum(inst)].bin_op;
@@ -4165,10 +4597,13 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     try pre_code.append(gpa, inst);
                     continue;
                 }
-                // 直线 var 提升 admit（loop 臂同构，loop_site 无关：alloc 只登记（上集合，
-                // 不进段）；store(_safe) 须 dest∈集合（改写后 dest＝槽指针，段内发射）；
-                // 非集合 store 落下行旧路（store 豁免在数据门）；dbg 系主扫描恒跳过（上行），
-                // pass2 凭集合附着。旧路顶层 alloc／外指 store 仍下行拒，零触动。
+                // Straight-line var promotion admit (isomorphic with loop arms,
+                // loop_site-independent: allocs only register (into the upper set, never
+                // segments); store(_safe) requires dest in the set (post-rewrite dest = slot
+                // pointer, emitted inside the segment); non-set stores fall to the old road
+                // below (store exemption lives in the data gate); dbg family always skipped by
+                // the main scan (above), pass2 attaches by the set. The old road still rejects
+                // top-level allocs / outward stores downstream, untouched).
                 if (tg == .alloc) {
                     var known = false;
                     for (straight_allocs.items) |sa| if (sa == inst) {
@@ -4191,34 +4626,42 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                         continue;
                     }
                 }
-                // 纯投影族（slice/聚合派生：无副作用无控制，与 bitcast 同类）。
-                // surgical：只开主扫描门（段内直连），compPureData 不动（D 纯形克隆门零触动）。
+                // Pure projection family (slice/aggregate derivation: no side effects, no
+                // control, same class as bitcast). surgical: open only the main-scan gate
+                // (in-segment direct links), compPureData untouched (D pure-shape clone gate
+                // untouched).
                 if (!compPureData(tg) and tg != .store and tg != .store_safe and tg != .call and
                     tg != .wrap_errunion_payload and tg != .wrap_errunion_err and tg != .wrap_optional and
                     tg != .ptr_add and tg != .array_elem_val) return false;
-                // switch：容器后尾码（dbg/load）不收集——lowerCompSwitch 尾码统一
-                // 发射（块后语义）；收集则 4b pre spill 存误发（use-before-def，zassert 实证）。
+                // switch: post-container tail code (dbg/load) not collected - lowerCompSwitch
+                // emits tail code uniformly (post-block semantics); collecting would mis-emit
+                // 4b pre spill stores (use-before-def, zassert proves it).
                 if (switch_site == null) {
                     if (sites.items.len == 0) try pre_code.append(gpa, inst) else try segs.items[segs.items.len - 1].append(gpa, inst);
                 }
             },
         }
     }
-    // 臂内站点收集（survey 体树定位；顶层直系单 cond＋双臂终结＋臂内单 z_call；
-    // 他形→false 零变异。门后 survey 交验＋发射，见下。）
+    // Collect in-arm stations (survey body-tree locating; top-level direct single cond +
+    // dual-arm termination + single in-arm z_call; other shapes -> false, zero mutation.
+    // Post-gate survey cross-check + emission, see below.)
     var survey5 = CfgSurvey{};
     defer survey5.deinit(gpa);
     try survey5.run(sema, func_index, main_body);
-    // 顶层 cond 容器唯一（阻断判据：双 cond／cond＋顶层站点→他形）。
-    // 单层包装跳过：Sema 常把 if 包成 block{cond_br{...}}（comp-if-yield-min.comp 实证：
-    // %6=block{cond_br{then:[dbg,z_call,br],else:[dbg,z_call,br]}}），cond 非顶层
-    // 直系而是 block 直系子体。门经单层 block 跳过找唯一 cond：纯跳过（顶层直系
-    // cond＋单 block 包 cond 二选一；双 cond／双 block／block 内多语句→他形）。
-    // 发射仍 cond 原位 splice（容器不动，值走 frame）。
+    // Top-level cond containers unique (blocking criterion: dual cond / cond + top-level
+    // station -> other shapes). Single-layer skip: Sema often wraps ifs as
+    // block{cond_br{...}}; the cond is not top-level-direct but a direct child of the
+    // block. The gate skips through single-layer blocks to find the unique cond: pure
+    // skip (top-level-direct cond vs single-block-wrapped cond, pick one; dual cond /
+    // dual block / multi-statement inside block -> other shapes). Emission still splices
+    // cond in place (container untouched, values travel the frame).
     var cond_owner: ?Air.Inst.Index = null;
-    var cond_wrap: ?Air.Inst.Index = null; // block 透视时的外层 block（直系形时 null）
-    var early_exit: ?ZEarlyExit = null; // P3-2：首站前单 early 块（R0 求值，装配认领）
-    var seen_top_site = false; // P3-2：early 须在首个顶层 z_call 之前（扫序位置判据）
+    var cond_wrap: ?Air.Inst.Index = null; // Outer block when seen through a single layer
+    // (null for the direct shape)
+    var early_exit: ?ZEarlyExit = null; // First-station single early block (R0 evaluates,
+    // assembly recognizes)
+    var seen_top_site = false; // early must precede the first top-level z_call (scan-order
+    // position criterion)
     for (main_body) |inst| {
         const tg = tags[@intFromEnum(inst)];
         if (tg == .@"z_call") seen_top_site = true;
@@ -4228,28 +4671,35 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             continue;
         }
         if (tg != .block) continue;
-        // guard 块不参与 cond_owner（cond 随段流原样发射；单／多语句分支同豁免，
-        // guard 恒单 cond，直接跳过识别）。
+        // guard blocks stay out of cond_owner (cond emits as-is with the segment flow;
+        // single/multi-statement branches equally exempted, guards always hold a single
+        // cond, skip recognition directly).
         if (zGuardOf(sema, inst)) continue;
-        // 循环容器跳过（骨架原位保留，survey 不识别；旧路 loop_site 恒 null 零触动）。
+        // Loop containers skipped (skeleton kept in place, survey doesn't recognize; the
+        // old road's loop_site always null, untouched).
         if (loop_site) |*sls| if (inst == sls.wrap) continue;
-        // switch 容器跳过（骨架原位保留，臂站不入 cond/arm 收集）。
+        // Switch containers skipped (skeleton kept in place; arm stations stay out of
+        // cond/arm collection).
         if (switch_site) |*sws4| if (inst == sws4.wrap) continue;
-        // 单层包装跳过：block 体须恰一条 cond_br；多语句块先试 early-exit
-        // （首站前单块；站后／多块／非 early→false 原行为，零变异）。
+        // Single-layer skip: the block body must hold exactly one cond_br; multi-statement
+        // blocks try early-exit first (single pre-first-station block; post-station /
+        // multi-block / non-early -> false as before, zero mutation).
         const bpay = datas[@intFromEnum(inst)].ty_pl.payload;
         const btmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
         const bex = btmp.extraData(Air.Block, bpay);
         if (bex.data.body_len != 1) {
-            // 早退容器（展开表命中）不参与 cond_owner（cond 随段流展开发射）。
+            // Early-exit containers (expansion-table hits) stay out of cond_owner (cond emits
+            // with the segment-flow expansion).
             var is_er = false;
             for (erets.items) |*e| if (e.blk == inst) {
                 is_er = true;
                 break;
             };
             if (is_er) continue;
-            // catch 容器（fallible 双路汇聚，识别同主扫描）不入 cond 收集
-            // （cond 在容器内随骨架原样发射；站后位也放行——catch 站后不设 early）。
+            // catch containers (fallible two-road convergence, recognized as in the main
+            // scan) stay out of cond collection (cond emits as-is with the skeleton inside
+            // the container; post-station positions admitted too - no early after catch
+            // stations).
             if (zCatchOf(sema, inst)) continue;
             if (seen_top_site or early_exit != null) return false;
             early_exit = zEarlyExitOf(sema, inst, main_body, n_users) orelse return false;
@@ -4257,8 +4707,10 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             continue;
         }
         const bbody: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[bex.end..][0..bex.data.body_len]);
-        // 展开识别的单 cond 块不参与 cond_owner（cond 随段流展开；
-        // 多语句块豁免在上分支（is_er），单语句块此处补齐——否则互斥门误杀）。
+        // Expansion-recognized single-cond blocks stay out of cond_owner (cond expands with
+        // the segment flow; multi-statement blocks exempted in the upper branch (is_er),
+        // single-statement blocks filled in here - otherwise the exclusion gate would
+        // wrongly kill).
         var is_er = false;
         for (erets.items) |*e| if (e.blk == inst) {
             is_er = true;
@@ -4270,19 +4722,25 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         cond_owner = bbody[0];
         cond_wrap = inst;
     }
-    // 可达体成员集（门扫描过滤孤儿引用；构建后各全 flat 门共享）。
+    // Reachable-body-member set (gate scans filter orphan references; shared by all
+    // full-flat gates after building).
     var reach_set: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer reach_set.deinit(gpa);
     try zReachableSet(sema, main_body, &reach_set);
-    // 展开互斥门（零变异）：早退容器仅 flat 直线形（发射段流内展开）；
-    // 臂形（cond_owner）／循环形（loop_site）并存→他形明确拒绝。
+    // Expansion exclusion gate (zero mutation): early-exit containers take only flat
+    // straight-line shapes (expanded inside the emission segment flow); arm shapes
+    // (cond_owner) / loop shapes (loop_site) coexisting -> other shapes explicitly
+    // rejected.
     if (erets.items.len > 0 and cond_owner != null) return false;
-    // 直线 var 提升互斥门（零变异）：直线槽仅 flat 直线装配知晓；臂形
-    // （cond_owner／arm）／循环形（loop_site）／switch 形并存→他形明确拒绝
-    // （彼等装配不知直线槽，改写缺席即悬空）。
+    // Straight-line var promotion exclusion gate (zero mutation): only flat straight-line
+    // assembly knows straight slots; arm shapes (cond_owner/arm) / loop shapes (loop_site)
+    // / switch shapes coexisting -> other shapes explicitly rejected (those assemblies
+    // don't know straight slots; missing rewrites mean dangling).
     if (straight_allocs.items.len > 0 and (cond_owner != null or arm_sites.items.len != 0 or loop_site != null or switch_site != null)) return false;
-    // z_task user 门（零变异）：user ⊆ 早退容器链∪dbg（链头派生覆盖；段内直用/容器外→
-    // 他形——z_task 为 task 参数派生源，段内无重派生能力）。
+    // z_task user gate (zero mutation): users subset of the early-exit container chain
+    // + dbg (chain-head derivation covers; in-segment direct use / off-container -> other
+    // shapes - z_task is the task-param derivation source with no in-segment
+    // re-derivation ability).
     for (z_task_defs.items) |zd| {
         var walker = RefWalker{ .sema = sema };
         const flat_len: u32 = @intCast(sema.air_instructions.len);
@@ -4314,21 +4772,24 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         }
     }
     if (cond_owner) |co| {
-        // J1-5c（臂站＋尾站）：顶层站点＝尾站，与 cond 共存放行（交验门在后；零变异）。
-        // 臂快照（survey 期零 append，借用稳定；只读 then/else 两臂）。
+        // J1-5c (arm stations + tail station): top-level stations = tail stations, coexisting
+        // with cond admitted (cross-check gate after; zero mutation). Arm snapshots
+        // (zero appends at survey time, borrowing stable; read-only then/else arms).
         const cx5 = blk: {
             const tmp5: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
             break :blk tmp5.extraData(Air.CondBr, datas[@intFromEnum(co)].pl_op.payload);
         };
         const then5: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx5.end..][0..cx5.data.then_body_len]);
         const else5: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx5.end + cx5.data.then_body_len ..][0..cx5.data.else_body_len]);
-        // 双臂须显式终结（终结器闭合：br／ret 系；fall-off 臂→他形）。
+        // Both arms must terminate explicitly (terminator closure: br/ret family; fall-off
+        // arms -> other shapes).
         for ([2][]const Air.Inst.Index{ then5, else5 }) |arm| {
             if (arm.len == 0) return false;
             const lt = tags[@intFromEnum(arm[arm.len - 1])];
             if (lt != .br and lt != .ret and lt != .ret_safe) return false;
         }
-        // 逐臂单 z_call 收集（臂内他形：多 marker／控制流／call／alloc→他形）。
+        // Collect single z_call per arm (in-arm other shapes: multi marker / control flow /
+        // call / alloc -> other shapes).
         var arm_i: u32 = 0;
         for ([2][]const Air.Inst.Index{ then5, else5 }) |arm| {
             var found: ?usize = null;
@@ -4338,9 +4799,11 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     found = k;
                 }
             }
-            const pos = found orelse return false; // 无站点臂→他形（5b 单臂／纯控）
+            const pos = found orelse return false; // Arms without stations -> other shapes
+            // (single-arm / pure-control)
             const marker = arm[pos];
-            // marker 即时解码（顶层站点同构 owned 先拷；失败→false 零变异）。
+            // Decode markers immediately (owned copied first, isomorphic with top-level
+            // stations; failure -> false, zero mutation).
             const child_r_ty: Type = datas[@intFromEnum(marker)].ty_pl.ty.toType();
             const mp = datas[@intFromEnum(marker)].ty_pl.payload;
             const iidx: Air.Inst.Index = @enumFromInt(sema.air_extra.items[mp + 1]);
@@ -4385,10 +4848,12 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 if (zcu.frame_ty_of.get(@enumFromInt(@intFromEnum(on)))) |ft| break :blk Type.fromInterned(ft);
                 return false;
             };
-            // D 纯形：void 子（非 void→5b/c，zres 回迁见 P1；5a 纯臂 void-only）。
+            // D pure shape: void children (non-void -> 5b/c; 5a pure arms void-only).
             if (child_r_ty.toIntern() != .void_type) return false;
-            // D 纯形臂：前段仅行号装饰（R_sel 选路臂首入一次，重驱越过，下游不可见）；
-            // marker 紧随终结 br（臂内无后段，后段→5c）；余形→他形，零变异。
+            // D pure-shape arms: pre-segments hold only line-number decoration (R_sel routing
+            // arms run once on first entry, re-drives pass over, invisible downstream);
+            // markers sit right before the terminating br (no post-segment inside arms;
+            // post-segments -> 5c); remaining shapes -> other shapes, zero mutation.
             for (arm, 0..) |ai, k| {
                 if (k == pos) continue;
                 const at = tags[@intFromEnum(ai)];
@@ -4399,9 +4864,10 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 if (k > pos) return false;
                 if (at != .dbg_stmt and at != .dbg_empty_stmt) return false;
             }
-            // 站点实参须 prologue 支配（.arg／常量直用；段值／非 void marker→5b/c）。
-            // 常量＝toIndex null（字面量内联进 extra，无 inst）；.arg＝prologue 支配。
-            // void marker 无值（发射丢弃）；非 void marker 跨挂起值→5b/c。
+            // Station args must be prologue-dominated (.arg / constants used directly;
+            // segment values / non-void markers -> 5b/c). Constants = toIndex null (literals
+            // inlined into extra, no inst); .arg = prologue-dominated. void markers carry no
+            // value (dropped at emission); non-void marker values across suspends -> 5b/c.
             for (ast.args.items) |su| {
                 const oi = su.toIndexAllowNone() orelse continue;
                 if (tags[@intFromEnum(oi)] == .arg) continue;
@@ -4416,7 +4882,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 for (sites.items) |pst| {
                     if (pst.marker == oi) return false;
                 }
-                // 非 .arg 非 marker 的段值（pre／臂内 def）→5b/c（臂内重驱不支配）。
+                // Segment values that are neither .arg nor markers (pre / in-arm defs) -> 5b/c
+                // (in-arm re-drives don't dominate).
                 return false;
             }
             try arm_sites.append(gpa, ast);
@@ -4425,13 +4892,16 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         if (arm_sites.items.len != 2) return false;
         log.debug("comp {} 5a-arms: n={}", .{ func_index, arm_sites.items.len });
     }
-    // 循环门（顶层 sites/arm 皆空＋loop_site 命中者走循环分支；他形已上行拒）。
-    // 互斥：sites/arm 任一非空→loop_site 恒 null（定位器见顶层 z_call/cond 即 null，
-    // 结构上互斥；此处再显式断言，双保险）。
-    // 循环 marker 解码（sites 同构 owned 先拷；失败→false 零变异）。
+    // Loop gate (top-level sites/arms both empty + loop_site hits take the loop branch;
+    // other shapes already rejected upstream). Mutual exclusion: either of sites/arms
+    // non-empty -> loop_site always null (the locator nulls on top-level z_call/cond;
+    // structurally mutually exclusive; asserted explicitly here again, belt and
+    // suspenders). Decode loop markers (owned copied first, isomorphic with sites;
+    // failure -> false, zero mutation).
     if (loop_site) |*ls| {
         if (sites.items.len != 0 or arm_sites.items.len != 0) return false;
-        // 早退容器与循环形互斥（循环发射路径无展开，他形）。
+        // Early-exit containers and loop shapes are mutually exclusive (the loop emission
+        // path has no expansion; other shapes).
         if (erets.items.len > 0) return false;
         const icp = datas[@intFromEnum(ls.inner)].pl_op;
         const icp_pay = icp.payload;
@@ -4470,11 +4940,14 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             if (zcu.frame_ty_of.get(@enumFromInt(@intFromEnum(on)))) |ft| break :blk Type.fromInterned(ft);
             return false;
         };
-        // 立柱：void 子（非 void 子值流他形，零变异）。
+        // Pillar: void children (non-void child value flows are other shapes, zero
+        // mutation).
         if (ls.child_r_ty.toIntern() != .void_type) return false;
-        // cond 位消费站补全（cond_site：inner 现解 callee/args/child_ty，体站同构；
-        // 值流＝bool 直作 cond 位——cond_child_r_ty 非 void（装配 load 回读）；
-        // 子帧异型容（child 槽 max union，装配区对齐验）；实参 prologue 支配）。
+        // Fill in the cond-bit consumer station (cond_site: inner decodes callee/args/
+        // child_ty live, isomorphic with body stations; value flow = bool feeds the cond
+        // bit directly - cond_child_r_ty non-void (assembly loads back to read); child
+        // frames tolerate hetero-types (child slot max union, alignment checked in the
+        // assembly zone); args prologue-dominated).
         if (ls.cond_site) {
             if (ls.cond_child_r_ty.toIntern() == .void_type) return false;
             const cicp = datas[@intFromEnum(ls.cond_inner)].pl_op;
@@ -4520,15 +4993,21 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 return false;
             }
         }
-        // 立柱：挂起臂体 discipline（leaf 嵌套 splice 同构前置版——门段纯读交验，
-        // 零变异；装配复用同一快照，禁二次定位漂移）。
-        // 臂内余项 ∈ dbg／纯数据／load／store／br（cond 求值外＋i+=1 尾＋回跳；call→他轮）。
-        // marker 紧随终结 br（臂内无后段之外的后段——后段即臂尾码，splice 双置放切分）。
-        // 实参须 prologue 支配（.arg／常量直用；段值／marker→他轮，臂内重驱不支配）。
-        // 体形（body_line）走体门（下分支）；两形实参支配门共享（末尾）。
+        // Pillar: suspend-arm-body discipline (front-loaded version isomorphic with leaf
+        // nested splice - the gate section cross-checks read-only, zero mutation; assembly
+        // reuses the same snapshot, no re-locating drift). Remaining in-arm items in dbg /
+        // pure data / load / store / br (outside cond evaluation + i+=1 tail + back-jump;
+        // call -> another round). Markers sit right before the terminating br (no
+        // post-segment beyond post-segments - post-segments are arm-tail code, splice
+        // dual-placement split). Args must be prologue-dominated (.arg / constants used
+        // directly; segment values / markers -> another round, in-arm re-drives don't
+        // dominate). The body shape (body_line) takes the body gate (branch below); both
+        // shapes share the arg-dominance gate (at the end).
         if (ls.body_line) {
-            // 体快照一致（回写目标 loop 载荷现取；F12）＋体 discipline 双保险复核
-            // （定位器已验全量，此处仅防 append 期漂移：结构位＋禁入项）。
+            // Body snapshot consistency (write-back target loop payload fetched live; F12)
+            // + body discipline belt-and-suspenders re-check (the locator already verified
+            // everything; this only guards against append-era drift: structural positions +
+            // banned items).
             const tmp_b: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
             const lbx_b = tmp_b.extraData(Air.Block, datas[@intFromEnum(ls.loop_body)].ty_pl.payload);
             const lbody_b: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[lbx_b.end..][0..lbx_b.data.body_len]);
@@ -4540,7 +5019,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 const at = tags[@intFromEnum(ai)];
                 if (k < ls.pos) {
                     if (at == .dbg_stmt or at == .dbg_empty_stmt) continue;
-                    if (at == .block) continue; // 前导早退块（定位器已验单 cond 早退）
+                    if (at == .block) continue; // Leading early-exit block (the locator
+                    // already verified single-cond early exit)
                     return false;
                 }
                 if (k == lbody_b.len - 1) {
@@ -4572,17 +5052,21 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 }
             }
         }
-        // 两形共享：实参须 prologue 支配（.arg／常量直用；段值／marker→他轮）。
+        // Shared by both shapes: args must be prologue-dominated (.arg / constants used
+        // directly; segment values / markers -> another round).
         for (ls.args.items) |su| {
             const oi = su.toIndexAllowNone() orelse continue;
             if (tags[@intFromEnum(oi)] == .arg) continue;
             return false;
         }
     }
-    // switch 容器门（臂站解码＋discipline；loop 门同构。互斥：sites/arm/loop/erets
-    // 皆空（定位器纯读已保结构互斥，此处显式断言双保险）。选路值（switch operand）
-    // prologue 支配（.arg／常量——首驱前已定，resume 直达臂内 R 越过后稳态）。
-    // 臂 discipline：定位器已验（dbg＋单 z_call＋尾 br 出容器）；此处解码＋实参门。
+    // Switch container gate (arm-station decode + discipline; isomorphic with the loop
+    // gate. Mutual exclusion: sites/arm/loop/erets all empty (the read-only locator
+    // already guarantees structural exclusion; asserted explicitly here, belt and
+    // suspenders). Routing values (switch operand) prologue-dominated (.arg / constants -
+    // fixed before the first drive, steady-state after resume goes straight past into arm
+    // R). Arm discipline: the locator already verified (dbg + single z_call + tail br out
+    // of container); decode + arg gate here.
     if (switch_site) |*sws| {
         if (sites.items.len != 0 or arm_sites.items.len != 0 or loop_site != null) return false;
         if (erets.items.len > 0) return false;
@@ -4592,7 +5076,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             if (tags[@intFromEnum(soi)] != .arg) return false;
         }
         for (sws.arms.items) |*as2| {
-            // 立柱：void 子（非 void 臂值流他形，零变异）。
+            // Pillar: void children (non-void arm value flows are other shapes, zero
+            // mutation).
             if (as2.child_r_ty.toIntern() != .void_type) return false;
             const sicp = datas[@intFromEnum(as2.inner)].pl_op;
             const sicp_pay = sicp.payload;
@@ -4631,7 +5116,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 if (zcu.frame_ty_of.get(@enumFromInt(@intFromEnum(son)))) |ft| break :blk Type.fromInterned(ft);
                 return false;
             };
-            // 实参 prologue 支配（.arg／常量）。
+            // Args prologue-dominated (.arg / constants).
             for (as2.args.items) |su| {
                 const oi = su.toIndexAllowNone() orelse continue;
                 if (tags[@intFromEnum(oi)] == .arg) continue;
@@ -4640,9 +5125,10 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         }
     }
     if (sites.items.len == 0 and arm_sites.items.len == 0 and loop_site == null and switch_site == null) return false;
-    // J1-5c 形（臂站＋尾站；5a＝sites 为空；直线＝arms 为空）。
-    // pre-driver 分区（sites 主序＝main 序，pre 恒前缀；npre＝锚点前 marker 数；
-    // step-1 单 driver＋零尾站，co_cond 须直指该 marker）。
+    // J1-5c shape (arm stations + tail station; 5a = sites empty; straight = arms empty).
+    // pre-driver partition (sites main order = main order, pre always prefix; npre =
+    // marker count before the anchor; step-1 single driver + zero tail stations, co_cond
+    // must point at that marker).
     var npre: usize = 0;
     if (cond_owner != null and arm_sites.items.len == 2) {
         const anchor5 = cond_wrap orelse cond_owner.?;
@@ -4667,9 +5153,11 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         break :blk cci == sites.items[0].marker;
     };
     const zret = ret_inst orelse return false;
-    // 尾 ret 须居尾（首入 fallthrough 即 done；leaf 统一尾同构）。
+    // Tail ret must sit at the tail (first-entry fallthrough is done; isomorphic with the
+    // leaf unified tail).
     if (main_body[main_body.len - 1] != zret) return false;
-    // D 臂形非 void：ret 操作数须常量（5a res_store 直引；5c 尾站 res_store 接管，此门跳过）。
+    // D arm-shape non-void: ret operands must be constant (5a res_store referenced
+    // directly; 5c tail-station res_store takes over, this gate skips).
     var zret_val: ?Air.Inst.Ref = null;
     if (arm_sites.items.len == 2 and sites.items.len == 0 and r_ty.toIntern() != .void_type) {
         const zop: Air.Inst.Ref = sema.air_instructions.items(.data)[@intFromEnum(zret)].un_op;
@@ -4677,16 +5165,22 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         zret_val = zop;
     }
     log.debug("comp {} 5a-ret: ok sites={} arms={}", .{ func_index, sites.items.len, arm_sites.items.len });
-    // 循环快道（loop_site 命中即承接装配；下行直线／臂形门全系该形假设，
-    // 循环形落入即变异（var-alloc 改写／dbg 附着）后装配门拒→残留泄漏，故此处短路）。
-    // 循环下行（params 取帧／spill／dbg pass2／实参源门…）全系直线／臂形假设——
-    // 对循环形（sites/arm 恒空相对）恒拒或恒空转：spill 登记（段值扫描）恒空、
-    // 实参源门（sites 遍历）恒空。唯 dbg pass2（段附着查找）恒落空→false 误杀，
-    // 故循环形须先行短路（改写＋装配直承，见改写区 params 取帧／var 帧化＋装配区
-    // lowerCompLoop；复用同一快照，禁二次定位）。
-    // 体形（body_line）前导短路判据：顶层透传除 alloc／store（var-alloc 源）／
-    // var-ptr（alloc 源）／行号／尾 load 外只容 wrap＋ret，他物→下行旧路（零变异）。
-    // 臂形恒下行旧路（旧路 loop_site 恒 null 零触动，改写区 var 帧化恒生效）。
+    // Loop fast path (loop_site hits take assembly directly; downstream straight/arm
+    // gates all assume those shapes - loop shapes falling in would mutate (var-alloc
+    // rewrite / dbg attach) then hit assembly-gate rejection -> residue leaks, so
+    // short-circuit here). Downstream loop handling (params-take-frame / spill / dbg
+    // pass2 / arg-source gate...) all assumes straight/arm shapes - for loop shapes
+    // (sites/arm always empty in comparison) always rejects or always vacuous: spill
+    // registration (segment-value scan) always empty, arg-source gate (sites traversal)
+    // always empty. Only dbg pass2 (segment-attach lookup) always misses -> false
+    // friendly-fire, so loop shapes must short-circuit first (rewrite + assembly take
+    // directly, see params-take-frame / var framing in the rewrite zone + lowerCompLoop
+    // in the assembly zone; reuse the same snapshot, no re-locating). Body-shape
+    // (body_line) leading short-circuit criterion: top-level passthrough admits only wrap
+    // + ret besides alloc / store (var-alloc sourced) / var-ptr (alloc sourced) / line
+    // numbers / tail loads; other things -> the old road below (zero mutation). Arm shapes
+    // always go the old road below (the old road's loop_site always null, untouched;
+    // rewrite-zone var framing always in effect).
     if (loop_site) |*pre_ls| if (pre_ls.body_line) {
         var body_pre_ok = true;
         for (main_body) |mb| {
@@ -4724,12 +5218,14 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 }
                 continue;
             }
-            if (mtg == .load) continue; // 第二刀尾 load（return i；下游尾收敛认领）
+            if (mtg == .load) continue; // Second-increment tail load (return i; downstream
+            // tail convergence recognizes)
             body_pre_ok = false;
             break;
         }
         if (body_pre_ok) {
-            // 非 void R 尾收敛复核（增量二门上移，零变异；装配内同判防御复核）。
+            // Non-void R tail-convergence re-check (second-increment gate moved up, zero
+            // mutation; same check inside assembly as defensive re-check).
             if (r_ty.toIntern() != .void_type) {
                 const zop = sema.air_instructions.items(.data)[@intFromEnum(zret)].un_op;
                 if (zop.toIndexAllowNone()) |zoi| {
@@ -4743,8 +5239,10 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             return try lowerCompLoopBodyFast(pt, sema, func_index, r_ty, n_users, pre_ls);
         }
     };
-    // D 分区（门后零变异：纯 list append，OOM 即 false）：pre_code 按 cond 容器位置
-    // 切真前段（R0）与后段（Ra）。Sema 序保：pre_code 保持 main_body 序，切分点唯一。
+    // D partition (zero mutation after the gate: pure list append, OOM means false):
+    // pre_code splits by cond container position into the true pre-segment (R0) and
+    // post-segment (Ra). Sema order kept: pre_code keeps main_body order, unique split
+    // point.
     var pre_pre: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer pre_pre.deinit(gpa);
     var pre_post: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -4761,11 +5259,14 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 try (if (past_anchor) &pre_post else &pre_pre).append(gpa, m);
             };
         }
-        // D 分区（门后零变异）：pre_code 按 cond 容器位置切分（纯形恒空，门已保）。
+        // D partition (zero mutation after the gate): pre_code splits by cond container
+        // position (always empty for pure shapes, the gate already guarantees).
     }
-    // D 纯形分区门（零变异延续）：真前段仅行号（R0 首入一次）；后段仅可克隆纯形
-    // （store［const 值＋result 链 dest］／行号；Ra-dup 逐臂新鲜克隆，5c 再推广）。
-    // 他形→false（5c：pre/post 切分＋carriers 推广时放宽）。
+    // D pure-shape partition gate (zero mutation continued): the true pre-segment holds
+    // only line numbers (R0 runs once on first entry); post-segments hold only clonable
+    // pure shapes (store [const value + result-chain dest] / line numbers; Ra-dup freshly
+    // clones per arm, generalized later for 5c). Other shapes -> false (5c: relaxed when
+    // pre/post split + carriers generalize).
     if (cond_owner != null and sites.items.len == 0 and arm_sites.items.len == 2) {
         for (pre_pre.items) |ppi| {
             const ptg = sema.air_instructions.items(.tag)[@intFromEnum(ppi)];
@@ -4777,15 +5278,18 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 .dbg_stmt, .dbg_empty_stmt => {},
                 .store, .store_safe => {
                     const pbin = sema.air_instructions.items(.data)[@intFromEnum(ppi)].bin_op;
-                    if (pbin.rhs.toIndexAllowNone() != null) return false; // 值须常量（SSA 不跨段）
+                    if (pbin.rhs.toIndexAllowNone() != null) return false; // Values must be
+                    // constant (SSA never crosses segments)
                     if (!destIsResultChain(sema, pbin.lhs, result_arg)) return false;
                 },
                 else => return false,
             }
         }
     }
-    // J1-5c 门（零变异延续）：真前段仅行号；尾前纯段仅纯数据（JOIN 一次执行，值跨挂起
-    // 走 spill 登记；调用／控制流／alloc→他形）。5a 纯形门在上（sites 为空时生效）。
+    // J1-5c gate (zero mutation continued): the true pre-segment holds only line numbers;
+    // pure pre-tail segments hold only pure data (JOIN executes once; cross-suspend values
+    // go through spill registration; calls / control flow / alloc -> other shapes). The 5a
+    // pure-shape gate above (takes effect when sites is empty).
     if (is_5c) {
         for (pre_pre.items) |ppi| {
             const ptg = sema.air_instructions.items(.tag)[@intFromEnum(ppi)];
@@ -4795,9 +5299,10 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             if (!compPureData(tags[@intFromEnum(ppi)])) return false;
         }
     }
-    // zret 门：非 void R 时 ret 操作数须常量或 post 码内定义（SINK 一次求值；
-    // .arg／跨段 SSA 不支配 SINK，禁）。post 码落 segs[0]（B 先解码致 sites 非空，
-    // 后码入段）；判定并入，发射并入 pre_post（SINK 唯一发射）。
+    // zret gate: for non-void R, ret operands must be constant or defined inside post code
+    // (SINK evaluates once; .arg / cross-segment SSA doesn't dominate SINK, banned).
+    // Post code lands in segs[0] (B decodes first making sites non-empty, later code enters
+    // segments); judged merged, emitted merged into pre_post (SINK emits exactly once).
     if (is_5b and r_ty.toIntern() != .void_type) {
         const zop5 = datas[@intFromEnum(zret)].un_op;
         if (zop5.toIndexAllowNone()) |zoi| {
@@ -4813,18 +5318,22 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             if (!in_post) return false;
         }
     }
-    // post 码（segs[0]，同上）并入 pre_post（SINK 一次执行；零变异 owned 拷）。
+    // Post code (segs[0], same as above) merged into pre_post (SINK executes once;
+    // zero-mutation owned copy).
     if (is_5b) try pre_post.appendSlice(gpa, segs.items[0].items);
-    // dbg 随值走 pass2（根治用点悬空：var/ptr/inline 的 pl_op.operand 落段值→附着源段尾；
-    // 常量/.arg 源支配全函数→置顶；marker/ret 源→他形明确拒绝，禁悬空）。
+    // dbg follows values in pass2 (curing use-point dangling: var/ptr/inline pl_op
+    // operands landing on segment values -> attach at the source segment tail;
+    // constant/.arg sources dominate the whole function -> pin at top; marker/ret sources
+    // -> other shapes explicitly rejected, no dangling).
     for (main_body) |inst| {
         switch (tags[@intFromEnum(inst)]) {
             .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => {
                 const dop = datas[@intFromEnum(inst)].pl_op.operand;
                 const oi = dop.toIndexAllowNone() orelse continue;
                 if (tags[@intFromEnum(oi)] == .arg) continue;
-                // z_task 源 dbg drop（z_task 不入段流，发射链头派生无固定附着点；
-                // 纯装饰无值语义，认账）。
+                // Drop z_task-sourced dbg (z_task never enters the segment flow;
+                // emission-chain-head derivation has no fixed attach point; pure decoration
+                // has no value semantics, accepted as-is).
                 {
                     var is_ztask = false;
                     for (z_task_defs.items) |zd| if (zd == oi) {
@@ -4833,8 +5342,10 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     };
                     if (is_ztask) continue;
                 }
-                // marker 源：void 子（发射丢弃无替代）→明确拒绝；非 void 子→附本站后段，
-                // 改写期 load remap 覆盖（load 居 else 头支配段尾）。
+                // marker sources: void children (dropped at emission, no substitute) ->
+                // explicitly rejected; non-void children -> attach to this station's
+                // post-segment, covered by load remap at rewrite time (loads sit at else heads
+                // dominating segment tails).
                 var is_marker = false;
                 for (sites.items, 0..) |st, si| {
                     if (st.marker != oi) continue;
@@ -4862,8 +5373,9 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     }
                 }
                 if (!done) {
-                    // 直线 var 源 dbg 附着（operand＝集合 alloc；附 pre_code 首入一次，
-                    // 支配全用——改写后 operand 即槽指针，一次附着无复活）。
+                    // Straight-line var-sourced dbg attach (operand = set alloc; attach to
+                    // pre_code once on first entry, dominating all uses - post-rewrite
+                    // operands are slot pointers, one attach never resurrects).
                     for (straight_allocs.items) |sa| if (sa == oi) {
                         try pre_code.append(gpa, inst);
                         done = true;
@@ -4875,25 +5387,34 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             else => {},
         }
     }
-    // F12 owned 拷贝（主 top 体；站点 args/ptypes 已逐站点 owned，见门段）。
-    // 5a 诊断（survey 后恒跑；门内静默 false 定位用，生产零影响）。
+    // F12 owned copy (main top body; station args/ptypes already owned per station, see
+    // the gate section). 5a diagnostics (always runs after survey; locating silent-false
+    // inside gates, zero production impact).
     log.debug("comp {} 5a-survey: sites={} segs={} cond={}", .{ func_index, sites.items.len, segs.items.len, cond_owner != null });
     var oc_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer oc_body.deinit(gpa);
     try oc_body.appendSlice(gpa, main_body);
-    // 站点实参源门（prologue .arg/常量直用；pre 源全站经帧（R0→S 经 indirectbr，
-    // LLVM 真支配截断，站 1 直连同断——t7b2b 案；4d setup-spill 登记，S 段取）；
-    // segs 紧前段源（def ∈ segs[sk-1]，本站 S 段内 segs 码后即算）→ late 机制
-    // （S 段 segs 码后直引存子帧；R 段子帧 load 回传——首驱存值，resume 复用，探针
-    // comp-arg-from-prev-seg 即 spec）。限制：仅 flat 直线形（arm 5b/5c 的 pre-chain
-    // setup 在 cond 前，紧前源未算即崩）；源 def 的 user 集 ⊆ 本站 inner call＋本段
-    // （4b 零登记→S 段 4d 不错读帧槽）；其余 segs 源（跨多段）/晚段/marker→拒
-    // （帧槽档推广留需要时）。他形→false，零变异。）
-    // 实参派生链 member 化（零 AIR 变异，list only）：非顶层成员实参（Sema 合成
-    // coercion，如 array_to_slice）须纯链入段——链节入 pre（首入一次，支配 setup；
-    // R 恒 4a 子帧 load-back，不用 pre 值）。链＝ty_op 纯派生族（bitcast／array_to_slice）
-    // ＋深≤2；根∈{直线集合，pre 成员，.arg}∪常量（seg 成员根支配不成立→他形）。
-    // 零回归：旧路非 member 实参恒拒（in_pre miss→sk 门），本 pass 只增识别。
+    // Station arg-source gate (prologue .arg / constants used directly; pre sources reach
+    // all stations through the frame (R0->S via indirectbr, LLVM true dominance cut off,
+    // station 1's direct link cut the same - the t7b2b case; 4d setup-spill registration,
+    // S segments fetch); segs immediate-predecessor sources (def in segs[sk-1], computed
+    // right after segs code inside this station's S segment) -> late mechanism (S-segment
+    // segs code directly referenced then stored into the child frame; R-segment
+    // child-frame loads pass back - first drive stores the value, resume reuses; probe
+    // comp-arg-from-prev-seg is the spec). Limits: flat straight-line shapes only (arm
+    // 5b/5c pre-chain setups sit before cond; crashing on uncomputed predecessor
+    // sources); the source def's user set stays inside this station's inner call + this
+    // segment (4b zero registration -> S-segment 4d never misreads frame slots); other
+    // segs sources (multi-segment spans) / late segments / markers -> rejected
+    // (frame-slot-grade promotion when needed). Other shapes -> false, zero mutation.)
+    // Arg derivation chains member-ized (zero AIR mutation, list only): non-top-level-
+    // member args (Sema-synthesized coercions like array_to_slice) must chain purely into
+    // segments - chain links enter pre (once on first entry, dominating setup; R always
+    // 4a child-frame load-back, never pre values). Chain = ty_op pure-derivation family
+    // (bitcast / array_to_slice) + depth <= 2; roots in {straight set, pre members, .arg}
+    // + constants (seg-member roots fail dominance -> other shapes). Zero regression: the
+    // old road always rejects non-member args (in_pre miss -> sk gate); this pass only adds
+    // recognition.
     for (sites.items) |st| {
         for (st.args.items) |su| {
             const oi = su.toIndexAllowNone() orelse continue;
@@ -4926,7 +5447,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 if (op.toIndexAllowNone() == null) {
                     ok = true;
                     break;
-                } // 常量根
+                } // Constant root
                 const ro = op.toIndexAllowNone().?;
                 if (tags[@intFromEnum(ro)] == .arg) {
                     ok = true;
@@ -4949,7 +5470,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     ok = true;
                     break;
                 }
-                // 非根：seg 成员→支配不成立拒；非成员→续爬（下轮验纯）。
+                // Non-root: seg members -> dominance fails, reject; non-members -> keep
+                // climbing (next round checks purity).
                 var rmem = false;
                 for (segs.items) |*sg| {
                     for (sg.items) |m| if (m == ro) {
@@ -4961,7 +5483,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 if (rmem) break;
                 cur = ro;
             }
-            if (!ok) continue; // 他形→下行旧路拒
+            if (!ok) continue; // Other shapes -> rejected by the old road below
             var ci: usize = 0;
             while (ci < nchain) : (ci += 1) {
                 var dup = false;
@@ -4978,8 +5500,10 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         for (st.args.items) |su| {
             const oi = su.toIndexAllowNone() orelse continue;
             if (tags[@intFromEnum(oi)] == .arg) continue;
-            // 直线 var 实参（&var）直通（改写后为 entry 派生槽指针，支配全函数，
-            // 与 .arg／常量同类；禁 spill 登记——槽指针非值可存，登记即悬空）。
+            // Straight-line var args (&var) pass straight through (post-rewrite they are
+            // entry-derived slot pointers dominating the whole function, same class as .arg
+            // / constants; spill registration banned - slot pointers are not storable
+            // values, registering means dangling).
             var is_varg = false;
             for (straight_allocs.items) |sa| if (sa == oi) {
                 is_varg = true;
@@ -5007,7 +5531,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 break;
             };
             if (!in_prev_seg) return false;
-            // 紧前段源 user 集限制（4b 零登记；防其它后段 user 引 4d 错读）。
+            // Immediate-predecessor-source user-set limit (4b zero registration; keeps other
+            // post-segment users from causing 4d misreads).
             var walker = RefWalker{ .sema = sema };
             const flat_len: u32 = @intCast(sema.air_instructions.len);
             var ui: u32 = 0;
@@ -5036,17 +5561,21 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             continue;
         }
     }
-    // 分段支配门（LLVM 真支配：resume 可跳过 pre 及任一段头；段值仅本段＋dbg 用，
-    // 末段（post）另容尾 ret 操作数；跨段值流→frame。他形→false，零变异。）
+    // Segment dominance gate (LLVM true dominance: resume may skip pre and any segment
+    // head; segment values serve only their own segment + dbg; the last segment (post)
+    // additionally admits tail ret operands; cross-segment value flows -> frame. Other
+    // shapes -> false, zero mutation.)
     {
-        const n_seg: usize = segs.items.len; // segs[0..N-1]；pre 哨兵位 n_seg
+        const n_seg: usize = segs.items.len; // segs[0..N-1]; pre takes the sentinel slot
+        // n_seg
         var li: usize = 0;
         while (li <= n_seg) : (li += 1) {
             const sg: []const Air.Inst.Index = if (li == n_seg) pre_code.items else segs.items[li].items;
             const is_post = li + 1 == n_seg;
             for (sg) |src| {
-                // 循环 var 帧化源跳过（改写期 walker 全量替换为帧槽＋!ok fail-fast；
-                // 旧路 loop_site 恒 null 零触动）。
+                // Skip loop var-framing sources (at rewrite time the walker
+                // wholesale-replaces with frame slots + !ok fail-fast; the old road's
+                // loop_site always null, untouched).
                 if (loop_site) |*dls| {
                     var is_valloc = false;
                     for (dls.alloc_defs.items) |ad| if (ad == src) {
@@ -5065,14 +5594,19 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     const rr = try walker.visit(user, .{ .find = src });
                     if (!rr.ok) return false;
                     if (!rr.found) continue;
-                    // guard 内用点跳过（守卫随段流原位发射，块内边位序邻接支配成立，
-                    // P2 发射序交验兜底；块体对段门不透明则误杀——RefWalker 不进体，唯此显式跳过）。
+                    // Skip in-guard use points (guards emit in place with the segment flow;
+                    // in-block edges adjacent in order keep dominance valid, with P2
+                    // emission-order cross-checking as backstop; block bodies opaque to the
+                    // segment gate would friendly-fire - RefWalker never enters bodies, so this
+                    // is the only explicit skip).
                     if (zInGuard(sema, guard_blks.items, user)) continue;
                     switch (tags[@intFromEnum(user)]) {
                         .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => continue,
                         .ret, .ret_safe => {
-                            if (user == zret and is_post) continue; // 本段（post）源直用
-                            // 跨段源＋尾 ret 用点→spill 登记（load 居末站 else 头，支配 res_store）。
+                            if (user == zret and is_post) continue; // Same-segment (post)
+                            // source used directly
+                            // Cross-segment source + tail ret use point -> spill registration
+                            // (loads sit at last-station else heads, dominating res_store).
                             if (user == zret) {
                                 var known = false;
                                 for (spill_vals.items) |v| if (v == src) {
@@ -5086,21 +5620,24 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                             return false;
                         },
                         else => {
-                            // 站点 inner call 实参：pre 源任意站（4d setup-spill 衔接）、
-                            // segs[j] 源须站号>j 容；余下须本段。
-                            // 普通 call（非站点 inner）与其它指令同机制——段内
-                            // def-use 直连（LLVM 段内 SSA）；跨段实参走 4b 帧槽取 remap。
+                            // Station inner call args: pre sources serve any station (4d setup-spill
+                            // links); segs[j] sources require station number > j; the rest must be
+                            // same-segment. Ordinary calls (non-station inner) share the mechanism
+                            // with other instructions - in-segment def-use directly linked (LLVM
+                            // in-segment SSA); cross-segment args take 4b frame-slot fetch remap.
                             if (tags[@intFromEnum(user)] == .call) {
                                 var is_site_inner = false;
                                 for (sites.items, 0..) |stu, sj| {
                                     if (stu.inner != user) continue;
                                     is_site_inner = true;
-                                    // li==n_seg 即 pre 哨兵（站门 4d 登记）；余 li 即 segs[li]。
+                                    // li==n_seg is the pre sentinel (station gate 4d registration);
+                                    // other li means segs[li].
                                     if (li != n_seg and sj <= li) return false;
                                     break;
                                 }
                                 if (is_site_inner) continue;
-                                // 普通 call：落到通用段检查（同段 inside／后段 4b 登记）。
+                                // Ordinary calls: fall to the generic segment check (same-segment
+                                // inside / post-segment 4b registration).
                             }
                             var inside = false;
                             for (sg) |m| if (m == user) {
@@ -5108,8 +5645,10 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                                 break;
                             };
                             if (inside) continue;
-                            // 4b：后段用点→帧 spill 登记（晚段内用点；早段/他处→拒；
-                            // inner 他站已上分支，marker 非段员不至此）。
+                            // 4b: post-segment use points -> frame spill registration (use points
+                            // inside late segments; early segments / elsewhere -> rejected; inner
+                            // other-stations handled in the upper branch, non-segment-member markers
+                            // never reach here).
                             var later = false;
                             var lj: usize = if (li == n_seg) 0 else li + 1;
                             while (lj < segs.items.len) : (lj += 1) {
@@ -5133,13 +5672,16 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             }
         }
     }
-    // marker 用点门（逐站点；owned 体上跑，借用已脱钩）：非 dbg 用点→他形
-    // （`_ =` 丢弃零用点，本增量免改写）。
-    // walker 全 ok 预验（改写段同输入确定性复跑，门后 !ok 即门 bug→fail-fast，禁静默错码；
-    // 回退（return false）仅门段（零变异）允许，改写开始后无回退。）
-    // marker 用点门（逐站点）：void 子→非 dbg 用点即他形；非 void 子→用点登记 spill
-    // （4c：本站段内直用走 else 头 load 全局 remap；任一跨段（后段/zret）则全用点逐段取；
-    // 早段（先用后定）/他处→拒）。
+    // Marker use-point gate (per station; runs on owned bodies, borrows detached):
+    // non-dbg use points -> other shapes (`_ =` drops have zero use points, no rewrite in
+    // this increment). Walker all-ok pre-verified (the rewrite section deterministically
+    // re-runs the same input; post-gate !ok means a gate bug -> fail-fast, no silent
+    // miscompiles; rolling back (return false) allowed only in gate sections (zero
+    // mutation), never after rewriting starts.) Marker use-point gate (per station): void
+    // children -> non-dbg use points mean other shapes; non-void children -> use points
+    // register spill (4c: in-station-segment direct uses take else-head load global remap;
+    // any cross-segment (post-segment/zret) makes all use points fetch per segment; early
+    // segments (use-before-def) / elsewhere -> rejected).
     for (sites.items, 0..) |st, si| {
         const zm = st.marker;
         const nonvoid_m = st.child_r_ty.toIntern() != .void_type;
@@ -5156,14 +5698,16 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             switch (tags[@intFromEnum(user)]) {
                 .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => {
                     if (!nonvoid_m) continue;
-                    // 非 void marker dbg：登记（pass2 已附着站段，随发射二选一覆盖）。
+                    // Non-void marker dbg: register (pass2 already attached to the station
+                    // segment, covered by either emission choice).
                     var known = false;
                     for (zspill_marks.items) |z| if (z.marker == zm) {
                         known = true;
                         break;
                     };
                     if (!known) try zspill_marks.append(gpa, .{ .marker = zm, .si = si });
-                    // P1：marker 进 spill_vals 取帧槽（旧机 3291e57c port；槽类型＝子 R 精确）。
+                    // P1: markers enter spill_vals to take frame slots (exact slot types =
+                    // child R).
                     {
                         var has = false;
                         for (spill_vals.items) |v| if (v == zm) {
@@ -5176,11 +5720,14 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     continue;
                 },
                 else => {
-                    // pre-driver 的 cond 条件位消费（值走帧 spill 槽，R_sel 帧 load
-                    // 选路；原 cond 孤儿；发射见 pre-chain＋SINK。非 pre 沿用下）。
+                    // pre-driver cond condition-bit consumption (values travel frame spill
+                    // slots, R_sel routes via frame load; the original cond orphaned; emission
+                    // in pre-chain + SINK. Non-pre follows below).
                     if (si < npre and cond_owner != null and user == cond_owner.?) {
-                        if (!nonvoid_m) return false; // void 值不可作条件（fail-fast）
-                        // pre 实参须 .arg／常量直用（setup 首入一次，entry 支配；段值→未来）。
+                        if (!nonvoid_m) return false; // void values cannot serve as conditions
+                        // (fail-fast)
+                        // pre args must use .arg / constants directly (setup runs once on first
+                        // entry, entry dominates; segment values -> later).
                         for (st.args.items) |sa| {
                             const sai = sa.toIndexAllowNone() orelse continue;
                             if (tags[@intFromEnum(sai)] == .arg) continue;
@@ -5204,14 +5751,15 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                         continue;
                     }
                     if (!nonvoid_m) return false;
-                    // 登记（去重 marker；用点全记，发射二选一）。
+                    // Register (dedupe markers; record all use points, emission picks either).
                     var known = false;
                     for (zspill_marks.items) |z| if (z.marker == zm) {
                         known = true;
                         break;
                     };
                     if (!known) try zspill_marks.append(gpa, .{ .marker = zm, .si = si });
-                    // P1：marker 进 spill_vals 取帧槽（旧机 3291e57c port；槽类型＝子 R 精确）。
+                    // P1: markers enter spill_vals to take frame slots (exact slot types =
+                    // child R).
                     {
                         var has = false;
                         for (spill_vals.items) |v| if (v == zm) {
@@ -5221,7 +5769,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                         if (!has) try spill_vals.append(gpa, zm);
                     }
                     try spill_uses.append(gpa, .{ .user = user, .val = zm });
-                    // 早段/他处→拒（后段＋尾 ret 登记后容）。
+                    // Early segments / elsewhere -> rejected (post-segments + tail ret admitted
+                    // after registration).
                     if (user == zret) continue;
                     var in_later = false;
                     var j: usize = si;
@@ -5237,8 +5786,10 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             }
         }
     }
-    // comp param 用点预验（owned 体；改写段同输入确定性复跑，门后 !ok 即门 bug→fail-fast；
-    // 允许形：站点 inner call 实参／分段纯存／dbg／尾 ret；他形→false 明确拒绝）。
+    // comp param use-point pre-verification (owned bodies; the rewrite section
+    // deterministically re-runs the same input; post-gate !ok means a gate bug ->
+    // fail-fast; admitted shapes: station inner call args / segmented pure stores / dbg /
+    // tail ret; other shapes -> false explicitly rejected).
     for (oc_body.items) |ainst| {
         if (tags[@intFromEnum(ainst)] != .arg) continue;
         var walker = RefWalker{ .sema = sema };
@@ -5252,8 +5803,10 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             if (!rr.ok) return false;
             if (!rr.found) continue;
             switch (tags[@intFromEnum(user)]) {
-                // 5a：cond 条件位消费 prologue 实参合法（cond 原位保留，改写期 arg→帧 load
-                // remap，prologue 支配全函数；直线形无 cond，本分支仅臂形可达）。
+                // 5a: cond condition-bit consumption of prologue args legal (cond kept in
+                // place; at rewrite time arg -> frame load remap, prologue dominates the whole
+                // function; straight shapes have no cond, this branch reachable only for arm
+                // shapes).
                 .call, .cond_br, .switch_br, .loop_switch_br, .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline, .ret, .ret_safe, .store, .store_safe => continue,
                 else => {
                     if (!compPureData(tags[@intFromEnum(user)])) return false;
@@ -5261,10 +5814,12 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             }
         }
     }
-    // 子帧 max 选型（逻辑 union 单槽：zMaxUnionTy；任一子对齐超槽→false。
-    // 探针帧皆 u32 元组恒过；异构大对齐→真 union。他形→false，零变异。）
-    // 直线 sites／臂内 arm_sites 二选一（互斥，门段已保）。
-    // 循环单站（loop_site 唯一源；sites/arm 双空，门段已保）。
+    // Child-frame max sizing (logical union single slot: zMaxUnionTy; any child alignment
+    // exceeding the slot -> false. Probe frames all u32 tuples, always passing; hetero
+    // big-alignment -> true union. Other shapes -> false, zero mutation.) Straight-line
+    // sites / in-arm arm_sites pick one (mutually exclusive, the gate section already
+    // guarantees). Loop single station (loop_site sole source; sites/arm both empty, the
+    // gate section already guarantees).
     var max_child_ty: Type = if (sites.items.len > 0) sites.items[0].child_ty else if (arm_sites.items.len > 0) arm_sites.items[0].child_ty else if (loop_site) |*lsp| lsp.child_ty else if (switch_site) |*swsp| swsp.arms.items[0].child_ty else unreachable;
     if (sites.items.len > 0) {
         for (sites.items[1..]) |st| max_child_ty = zMaxUnionTy(max_child_ty, st.child_ty, zcu);
@@ -5281,8 +5836,9 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             if (ca > ma) return false;
         }
     } else if (loop_site) |*lsp| {
-        // cond 位消费双站：cond/体站帧可异型（more 有局部 var 槽 vs bump 无）
-        // ——child 槽走 max union（直线多站同机制），对齐验同构。
+        // cond-bit consumption twin stations: cond/body station frames may hetero-type -
+        // child slots take max union (same mechanism as straight multi-station), alignment
+        // checked isomorphically.
         if (lsp.cond_site) {
             max_child_ty = zMaxUnionTy(max_child_ty, lsp.cond_child_ty, zcu);
             const ca = lsp.cond_child_ty.abiAlignment(zcu).toByteUnits() orelse 0;
@@ -5290,7 +5846,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             if (ca > ma) return false;
         }
     } else if (switch_site) |*swsp| {
-        // switch 容器：臂帧可异型（child 槽 max union，对齐验同构）。
+        // switch containers: arm frames may hetero-type (child slot max union, alignment
+        // checked isomorphically).
         for (swsp.arms.items[1..]) |as2| max_child_ty = zMaxUnionTy(max_child_ty, as2.child_ty, zcu);
         for (swsp.arms.items) |as2| {
             const ca = as2.child_ty.abiAlignment(zcu).toByteUnits() orelse 0;
@@ -5298,9 +5855,10 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             if (ca > ma) return false;
         }
     }
-    // P1：zres max-union 删（旧机 3291e57c port；子结果走栈 alloc＋spill 帧槽）。
-    // 真 Task 型门查（回卷 canceling 位需 typed bitcast，cancelPtr 同构三级查；
-    // miss→false。他形→false，零变异。）
+    // P1: zres max-union gone (child results travel stack allocs + spill frame slots).
+    // Gate-check the true Task type (rolling back the canceling bit needs typed bitcast,
+    // cancelPtr-isomorphic three-level lookup; miss -> false. Other shapes -> false, zero
+    // mutation.)
     const task_ty: Type = blk: {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
@@ -5312,7 +5870,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         }
         return false;
     };
-    // ===== 改写点（门后无回退；walker !ok→unreachable fail-fast）=====
+    // ===== Rewrite point (no rollback after the gate; walker !ok -> unreachable fail-fast)
+    // =====
     const u32_ty = Type.fromInterned(.u32_type);
     const usize_ty = Type.fromInterned(.usize_type);
     const u32_ref = Air.internedToRef(u32_ty.toIntern());
@@ -5321,7 +5880,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     const actor_ty: Type = blk: {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
-        if (zcu.z_actor_ret_ty == .none) return false; // append 前，可回退
+        if (zcu.z_actor_ret_ty == .none) return false; // Before appends, rollbackable
         break :blk .fromInterned(zcu.z_actor_ret_ty);
     };
     const yielded_ref = Air.internedToRef((try pt.enumValueFieldIndex(actor_ty, z_actor_yielded)).toIntern());
@@ -5331,9 +5890,11 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     const opt_anyopaque_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
     const null_opt = Air.internedToRef((try pt.nullValue(opt_anyopaque_ty)).toIntern());
     const opt_anyopaque_ref = Air.internedToRef(opt_anyopaque_ty.toIntern());
-    // frame 类型 {pc:u32, params.., child}（单站点 union-of-one 即槽本身；加 max＋bitcast）＋登记。
-    // 循环 var 帧槽（frame 固定区，child 槽之前；leaf `plant var 帧化`同构前移——
-    // comp 旧路无 var 帧化，循环分支在此首登记；槽指针 entry 派生，见 prologue 段）。
+    // Frame type {pc:u32, params.., child} (single-station union-of-one is the slot itself;
+    // plus max + bitcast) + registration. Loop var frame slots (fixed frame zone, before
+    // child slots; moved forward isomorphically with leaf `plant var framing` - the comp
+    // old road has no var framing, the loop branch registers first here; slot pointers
+    // derived at entry, see the prologue section).
     const frame_ty: Type = blk: {
         var ftypes: std.ArrayListUnmanaged(InternPool.Index) = .empty;
         defer ftypes.deinit(gpa);
@@ -5344,7 +5905,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         const datas_now = sema.air_instructions.items(.data);
         var pi: u32 = 0;
         for (oc_body.items) |inst| {
-            // 切片卫生：改写期 tag 逐项现取（append 可致重分配，entry 切片悬空，见下）。
+            // Slice hygiene: fetch tags live per item at rewrite time (appends may
+            // reallocate, entry slices dangle, see below).
             if (sema.air_instructions.items(.tag)[@intFromEnum(inst)] != .arg) continue;
             pi += 1;
             if (pi > n_users) break;
@@ -5357,29 +5919,35 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 try fvals.append(gpa, .none);
             }
         }
-        // 直线 var 槽（var_base＋loop 槽数起，pointee 值类型；child／carriers／spill 派生后移）。
+        // Straight-line var slots (starting at var_base + loop slot count, pointee value
+        // types; child / carriers / spill derived after, shifted back).
         for (straight_tys.items) |a_ty| {
             try ftypes.append(gpa, a_ty.toIntern());
             try fvals.append(gpa, .none);
         }
         try ftypes.append(gpa, max_child_ty.toIntern());
         try fvals.append(gpa, .none);
-        // D carriers（跨段值走帧存，SSA 不跨 cond：frame/task/result 各一槽，固定三槽，
-        // 直线形共用版式忽略（24B 常量开销，spawn 侧经 frame_ty_of 自动对齐）。
+        // D carriers (cross-segment values stored in the frame, SSA never crosses cond:
+        // one slot each for frame/task/result, three fixed slots; straight shapes share the
+        // layout ignoring it (24B constant overhead, the spawn side auto-aligns via
+        // frame_ty_of).
         try ftypes.append(gpa, anyopaque_ptr_ty.toIntern());
         try fvals.append(gpa, .none);
         try ftypes.append(gpa, anyopaque_ptr_ty.toIntern());
         try fvals.append(gpa, .none);
         try ftypes.append(gpa, opt_anyopaque_ty.toIntern());
         try fvals.append(gpa, .none);
-        // P1：zres 槽删（子结果走栈 alloc＋spill 帧槽，版式恒定）。
-        // loop cond 站 res 槽（非 void cond 子结果回读；位＝spill_base 恒——
-        // loop 形 spill_vals 恒空（无 4b 登记，sites=0），槽序无冲突，装配同引用）。
+        // P1: zres slot gone (child results travel stack allocs + spill frame slots,
+        // layout fixed).
+        // loop cond-station res slot (non-void cond child results read back; position =
+        // spill_base fixed - loop shapes always have empty spill_vals (no 4b registration,
+        // sites=0), no slot-order conflict, assembly references the same).
         if (loop_site) |*fls| if (fls.cond_site) {
             try ftypes.append(gpa, fls.cond_child_r_ty.toIntern());
             try fvals.append(gpa, .none);
         };
-        // spill 槽（4b：跨段值各一槽，登记序，精确类型；空登记零槽）。
+        // spill slots (4b: one slot per cross-segment value, registration order, exact
+        // types; empty registration means zero slots).
         for (spill_vals.items) |sv| {
             const tmp_air: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
             try ftypes.append(gpa, tmp_air.typeOf(sv.toRef(), ip).toIntern());
@@ -5389,22 +5957,27 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     };
     const frame_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(frame_ty)).toIntern());
     const u32_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(u32_ty)).toIntern());
-    // var 帧槽基（params 后固定区；child/carriers/spill 依次后移，禁魔术值全派生）。
+    // var frame slot base (fixed zone after params; child/carriers/spill shift back in
+    // turn, all derived, no magic values).
     const var_base: u32 = 1 + n_users;
     const var_slots: u32 = (if (loop_site) |*slot_ls| @as(u32, @intCast(slot_ls.alloc_tys.items.len)) else 0) +
         @as(u32, @intCast(straight_tys.items.len));
     const child_slot: u32 = var_base + var_slots;
-    // D carriers 槽位（frame/task/result；派生规则见上，索引禁魔术值）。
+    // D carrier slots (frame/task/result; derivation rules above, no magic values in
+    // indices).
     const carrier_frame: u32 = child_slot + 1;
     const carrier_task: u32 = child_slot + 2;
     const carrier_result: u32 = child_slot + 3;
-    // P1：zres 槽删；spill 槽基＝carriers 后（marker 帧槽走通用 spill 登记序）。
+    // P1: zres slot gone; spill slot base = after carriers (marker frame slots take the
+    // generic spill registration order).
     const spill_base: u32 = carrier_result + 1;
     var lw = LowerWriter{ .sema = sema };
     var z_main: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer z_main.deinit(gpa);
-    const t_arg = task_arg orelse return false; // 门计数保 task 位存在，双保险（append 前，可回退）
-    // frame/result arg 取位（隐藏参顺位 task/frame/result；门计数保 n_args≥3）。
+    const t_arg = task_arg orelse return false; // The gate count guarantees the task slot
+    // exists, belt and suspenders (before appends, rollbackable)
+    // Take frame/result arg positions (hidden param order task/frame/result; the gate
+    // count guarantees n_args>=3).
     var frame_arg: Air.Inst.Index = undefined;
     {
         var s2: u32 = 0;
@@ -5415,12 +5988,13 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         }
     }
     const frame_aref = frame_arg.toRef();
-    // 透传保留（args/dbg 留主 body）。
+    // Keep passthrough (args/dbg stay in the main body).
     for (oc_body.items) |inst| {
         switch (sema.air_instructions.items(.tag)[@intFromEnum(inst)]) {
             .arg, .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index => try z_main.append(gpa, inst),
-            // 已附着段值者随段走（门段 pass2 附着）；常量/.arg 源置顶（支配全函数）；
-            // z_task 源 drop（同 pass2，无固定附着点）。
+            // Already-attached segment values travel with their segments (gate-section
+            // pass2 attached); constant/.arg sources pinned at top (dominating the whole
+            // function); z_task sources dropped (same as pass2, no fixed attach point).
             .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => {
                 var attached = false;
                 {
@@ -5450,7 +6024,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             else => {},
         }
     }
-    // prologue（leaf 同构）：casted/pc_ptr/base＋param stores/loads＋dispatch＋label0。
+    // prologue (isomorphic with leaf): casted/pc_ptr/base + param stores/loads + dispatch
+    // + label0.
     const casted_idx = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
         .ty = frame_ptr_ref, .operand = frame_aref,
     } } });
@@ -5459,15 +6034,19 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = z_frame_field_pc }),
     } } });
     const base_idx = try lw.appendZLabelAddr(0, usize_ref);
-    try z_main.appendSlice(gpa, &.{ casted_idx, base_idx }); // leaf 同构缺失补回
-    // D 臂形：pc 改挂起臂内新鲜派生；pc_ptr 不进 body（flat 孤儿，不可见，零开销）。
+    try z_main.appendSlice(gpa, &.{ casted_idx, base_idx }); // Missing piece filled back,
+    // isomorphic with leaf
+    // D arm shape: pc freshly derived inside the suspend arm instead; pc_ptr never enters
+    // the body (flat orphan, invisible, zero overhead).
     if (arm_sites.items.len == 0) try z_main.append(gpa, pc_ptr_idx);
-    // 非 void R：result 指针预合成（leaf 同构：unwrap result_arg→bitcast *R；
-    // chunk 不可直接引用 .arg，否则 Liveness 视 arg 主 body 用后即死）。
+    // Non-void R: pre-synthesize the result pointer (isomorphic with leaf: unwrap
+    // result_arg -> bitcast *R; chunks must not reference .arg directly, otherwise Liveness
+    // treats args as dead after main-body use).
     var result_ptr_ref: ?Air.Inst.Ref = null;
-    // D 臂形：result 改 Ra-dup 内新鲜派生（禁跨段 SSA）；5c 尾站 res_store 需 prologue 预合成。
+    // D arm shape: result freshly derived inside Ra-dup instead (no cross-segment SSA);
+    // 5c tail-station res_store needs prologue pre-synthesis.
     if (r_ty.toIntern() != .void_type and (arm_sites.items.len == 0 or sites.items.len > 0)) {
-        const r_arg = result_arg orelse return false; // append 前，可回退
+        const r_arg = result_arg orelse return false; // Before appends, rollbackable
         const opt_any = try lw.appendInstIndex(.{ .tag = .optional_payload, .data = .{ .ty_op = .{
             .ty = anyopaque_ptr_ref, .operand = r_arg.toRef(),
         } } });
@@ -5478,8 +6057,9 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         result_ptr_ref = res_cast.toRef();
         try z_main.appendSlice(gpa, &.{ opt_any, res_cast });
     }
-    // P1：非 void 站点结果栈 alloc（prologue 顶层支配全函数；精确 R；旧机 3291e57c port）。
-    // pre-driver 跳过（slot-direct，子写帧槽，零 alloc）。
+    // P1: non-void station result stack allocs (prologue top level dominates the whole
+    // function; exact R). pre-drivers skipped (slot-direct, children write frame slots,
+    // zero alloc).
     for (sites.items, 0..) |*st, sti| {
         if (sti < npre) continue;
         if (st.child_r_ty.toIntern() == .void_type) continue;
@@ -5487,16 +6067,18 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         st.alloc = a;
         try z_main.append(gpa, a);
     }
-    // params 取帧（arg→load 改写；store 归 drive/spawn 侧，actor 只 load——leaf L1a 同构）。
+    // params take frame (arg->load rewrite; stores belong to the drive/spawn side, actors
+    // only load - isomorphic with leaf L1a).
     {
         var walker = RefWalker{ .sema = sema };
         var pi: u32 = 0;
         for (oc_body.items) |ainst| {
-            // 切片卫生：循环内 append 可重分配，逐项现取（文件纪律）。
+            // Slice hygiene: appends inside loops may reallocate; fetch live per item (file
+            // discipline).
             if (sema.air_instructions.items(.tag)[@intFromEnum(ainst)] != .arg) continue;
             pi += 1;
             if (pi > n_users) break;
-            const field: u32 = pi; // param 槽＝顺位（pc 占 0）
+            const field: u32 = pi; // param slot = ordinal (pc takes 0)
             const a_ty = sema.air_instructions.items(.data)[@intFromEnum(ainst)].arg.ty.toType();
             const a_ref = Air.internedToRef(a_ty.toIntern());
             const a_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(a_ty)).toIntern());
@@ -5514,9 +6096,11 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 const user: Air.Inst.Index = @enumFromInt(j);
                 if (user == ainst) continue;
                 const rr = try walker.visit(user, .{ .replace = .{ .old = ainst, .new = ld.toRef() } });
-                if (!rr.ok) unreachable; // 门段同输入已全验 ok，确定性复跑必 ok
+                if (!rr.ok) unreachable; // Same input fully verified ok at the gate section;
+                // deterministic re-runs must be ok
             }
-            // 站点实参同步（各站点 census 拷的是旧 .arg，現换 load；臂内站点同；循环站点同）。
+            // Sync station args (each station's census copied the old .arg, now swapped to
+            // load; same for in-arm stations; same for loop stations).
             for (sites.items) |*st| {
                 for (st.args.items) |*sr| {
                     if (sr.toIndexAllowNone()) |oi| {
@@ -5540,15 +6124,18 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             }
         }
     }
-    // 循环 var 帧化改写（leaf `plant var 帧化`同构：alloc 用户全换 entry 派生槽指针；
-    // walker 全 flat 扫描；门段同输入已验，改写期 !ok 即门 bug→fail-fast，禁静默错码）。
-    // 位置：params 取帧后（改写期 append 互不干扰；切片卫生逐项现取，见上）。
-    // 旧路 loop_site==null 恒零改写零变异。
+    // Loop var-framing rewrite (isomorphic with leaf `plant var framing`: swap all alloc
+    // users to entry-derived slot pointers; walker full flat scan; same input verified at
+    // the gate section, rewrite-time !ok means a gate bug -> fail-fast, no silent
+    // miscompiles). Position: after params-take-frame (rewrite-time appends don't
+    // interfere; slice hygiene fetches live per item, see above). The old road's
+    // loop_site==null always means zero rewriting, zero mutation.
     if (loop_site) |*var_ls| {
         var walker = RefWalker{ .sema = sema };
         for (var_ls.alloc_defs.items, 0..) |ad, vi| {
             const vfield: u32 = var_base + @as(u32, @intCast(vi));
-            // 槽指针类型＝`*T`（pointee 经 singleMutPtr 合成；leaf 1132 行同构，禁 Data.ty 直用）。
+            // Slot pointer types = `*T` (pointee synthesized via singleMutPtr; isomorphic
+            // with leaf line 1132, never use Data.ty directly).
             const v_ty = var_ls.alloc_tys.items[vi];
             const v_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(v_ty)).toIntern());
             const vfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
@@ -5566,16 +6153,20 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             }
         }
     }
-    // 直线 var 提升改写（loop 块同构：alloc 用户全换 entry 派生槽指针；
-    // walker 全 flat 扫描；改写期 !ok 即门 bug→fail-fast；直线槽＝var_base＋loop 槽数＋vi）。
-    // 旧路集合恒空零改写。站点实参同步（census 旧 alloc 现换槽指针；臂／循环站点同——
-    // 互斥门已保彼等恒空，同步防御性）。位置：params 取帧后（append 互不干扰，逐项现取）。
+    // Straight-line var promotion rewrite (isomorphic with loop blocks: swap all alloc
+    // users to entry-derived slot pointers; walker full flat scan; rewrite-time !ok means
+    // a gate bug -> fail-fast; straight slots = var_base + loop slot count + vi). The old
+    // road's set always empty, zero rewriting. Sync station args (census old allocs now
+    // swapped to slot pointers; same for arm/loop stations - the exclusion gate already
+    // guarantees those stay empty, syncing defensively). Position: after
+    // params-take-frame (appends don't interfere, fetch live per item).
     if (straight_allocs.items.len > 0) {
         var walker = RefWalker{ .sema = sema };
         const loop_n: u32 = if (loop_site) |*vls2| @as(u32, @intCast(vls2.alloc_tys.items.len)) else 0;
         for (straight_allocs.items, 0..) |ad, vi| {
             const vfield: u32 = var_base + loop_n + @as(u32, @intCast(vi));
-            // 槽指针类型＝`*T`（pointee 经 singleMutPtr 合成；loop 块同构）。
+            // Slot pointer types = `*T` (pointee synthesized via singleMutPtr; isomorphic
+            // with loop blocks).
             const v_ty = straight_tys.items[vi];
             const v_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(v_ty)).toIntern());
             const vfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
@@ -5614,8 +6205,9 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             }
         }
     }
-    // dispatch（ids=[0,R1=1,EXIT=2,DONE=3]，leaf 编号同构）＋首标定。
-    // D 臂形：dispatch 用新鲜派生（pc_ptr 孤儿不可见；首入/重驱皆读帧真值）。
+    // dispatch (ids=[0,R1=1,EXIT=2,DONE=3], numbering isomorphic with leaf) + first
+    // label. D arm shape: dispatch uses a fresh derivation (pc_ptr orphaned, invisible;
+    // first entry / re-drives all read the frame's true value).
     const disp_pc_ptr: Air.Inst.Ref = if (arm_sites.items.len == 0) pc_ptr_idx.toRef() else blk: {
         const dpf = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
             .ty = u32_ptr_ref,
@@ -5635,33 +6227,39 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     } } });
     var ids: std.ArrayListUnmanaged(u32) = .empty;
     defer ids.deinit(gpa);
-    // dispatch 表＝[0, R_1..R_N, EXIT, DONE]（R_k＝k；leaf 编号同构，N＝1 时退化直线单站）。
-    // 臂内形 N＝臂站点数（2），R_k＝臂序＋1（then＝1，else＝2）。
-    // J1：R 统编号（臂 R＝1..2 在前，尾站 R＝3.. 在后；5a／直线退化一致）。
-    // 循环单站（N＝1 恒定；R_1 落挂起臂内，见装配）。
-    // cond 位消费循环双站（cond 站 R_cond＝1＋体站 R_body＝2，各存 pc）。
-    // switch 容器 N＝臂数（各臂 R_臂＝臂序＋1，resume pc 落实际执行臂）。
+    // dispatch table = [0, R_1..R_N, EXIT, DONE] (R_k = k; numbering isomorphic with
+    // leaf, degenerating to a straight single station when N = 1). In-arm shape N = arm
+    // station count (2), R_k = arm order + 1 (then = 1, else = 2). J1: unified R numbering
+    // (arm R = 1..2 first, tail station R = 3.. after; 5a / straight degenerate
+    // identically). Loop single station (N = 1 fixed; R_1 lands inside the suspend arm,
+    // see assembly). cond-bit consumption loop twin stations (cond station R_cond = 1 +
+    // body station R_body = 2, each storing pc). switch containers N = arm count (each arm
+    // R_arm = arm order + 1, resume pc lands in the actually-executed arm).
     const loop_ns: usize = if (loop_site) |*lsp| (if (lsp.cond_site) 2 else 1) else 0;
     const sw_ns: usize = if (switch_site) |*swsp| swsp.n_arms else 0;
     const z_ns: u32 = @intCast(sites.items.len + arm_sites.items.len + loop_ns + sw_ns);
     {
         var i: u32 = 0;
         while (i <= z_ns + 2) : (i += 1) try ids.append(gpa, i);
-        // D 臂形：setup 入口进表（直跳目标须在列；pc 永不取 setup 入口；
-        // J1 JOIN（5c 臂→尾汇点）同进表——发射期快照，子集覆盖即合法，见 appendZIndirectBr）。
+        // D arm shape: setup entries enter the table (direct-jump targets must be listed;
+        // pc never takes setup entries; J1 JOIN (5c arms -> tail join point) enters the table
+        // too - emission-time snapshot, subset coverage is legal, see appendZIndirectBr).
         if (arm_sites.items.len > 0) try ids.appendSlice(gpa, &.{ z_ns + 3, z_ns + 4 });
-        // flat 直线：S_k＝N+3+k 进表（arms==0 时臂号段空闲复用；pc 永不取 S，
-        // 直跳目标须在列，appendZIndirectBr 快照覆盖即合法）。
+        // flat straight: S_k = N+3+k enters the table (arm-number range free for reuse
+        // when arms==0; pc never takes S, direct-jump targets must be listed,
+        // appendZIndirectBr snapshot coverage is legal).
         if (arm_sites.items.len == 0 and !is_5b and sites.items.len > 0) {
             var sk: u32 = 0;
             while (sk < @as(u32, @intCast(sites.items.len))) : (sk += 1)
                 try ids.append(gpa, z_ns + 3 + sk);
-            // F 方案：S_END（＝N+3+N）进表（末站 segs＋res_store 段，直跳目标）。
+            // F plan: S_END (=N+3+N) enters the table (last-station segs + res_store
+            // segment, direct-jump target).
             try ids.append(gpa, z_ns + 3 + @as(u32, @intCast(sites.items.len)));
         }
         if (is_5c) try ids.append(gpa, z_ns + 5);
-        // 跳转标号进表（S_pre_j＝N+5+j，RSEL＝N+5+npre，SINK＝N+6+npre；
-        // 5b∩5c＝∅，N+5 复用无冲突；三者直跳目标，pc 永不取）。
+        // Jump labels enter the table (S_pre_j = N+5+j, RSEL = N+5+npre, SINK = N+6+npre;
+        // 5b and 5c disjoint, N+5 reuse conflict-free; all three are direct-jump targets,
+        // pc never takes them).
         if (is_5b) {
             var pjj: u32 = 0;
             while (pjj < @as(u32, @intCast(npre))) : (pjj += 1) try ids.append(gpa, z_ns + 5 + pjj);
@@ -5670,31 +6268,39 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     }
     const z_exit_id: u32 = z_ns + 1;
     const z_done_id: u32 = z_ns + 2;
-    // J1 JOIN id（5c 臂→尾汇点；直跳目标，pc 永不取；N+5 派生，禁魔术值）。
+    // J1 JOIN id (5c arms -> tail join point; direct-jump target, pc never takes it;
+    // derived from N+5, no magic values).
     const z_join_id: u32 = z_ns + 5;
-    // id（5b 跳转标号；静态引用即使用，见下运行时分支；pc 永不取）。
-    const z_rsel_id: u32 = z_ns + 5 + @as(u32, @intCast(npre)); // R_sel 入口
-    const z_sink_id: u32 = z_ns + 6 + @as(u32, @intCast(npre)); // arm-done 汇点
+    // ids (5b jump labels; statically referenced means used, see runtime branches below;
+    // pc never takes them).
+    const z_rsel_id: u32 = z_ns + 5 + @as(u32, @intCast(npre)); // R_sel entry
+    const z_sink_id: u32 = z_ns + 6 + @as(u32, @intCast(npre)); // arm-done join point
     const z_disp_idx = try lw.appendZIndirectBr(z_target_idx.toRef(), ids.items);
     const z_base_addr = try lw.appendZLabelAddr(0, usize_ref);
     _ = z_base_addr;
     try z_main.appendSlice(gpa, &.{ z_pc_idx, z_pc_wide_idx, z_target_idx, z_disp_idx });
     try z_main.append(gpa, try lw.appendZLabel(0));
-    // 展开 CONT 标号基（S_END 后起；静态跳不进 dispatch ids 表；arm 形零使用零开销）。
+    // Expansion CONT label base (starts after S_END; static jumps never enter the dispatch
+    // ids table; arm shapes zero-use zero-overhead).
     const z_cont_base: u32 = z_ns + 3 + @as(u32, @intCast(sites.items.len)) + 1;
     var z_cont_id: u32 = z_cont_base;
-    // D：臂形真前段落 R0（尾前纯段归 JOIN，5c；直线形 pre_code 即真前段，沿用）。
-    // 直线形 pre_code 段流按展开点展开（emitSegFlow）；arm 形 pre_pre 无展开（门）。
-    // switch：pre_code＝容器后尾码（含 load/ret），不进 prologue——lowerCompSwitch
-    // 尾码处理统一发射（块后语义：done 出块后线性执行；resume 直达臂内 R 不经此处）。
+    // D: arm-shape true pre-segments land in R0 (pre-tail pure segments go to JOIN, 5c;
+    // straight-shape pre_code is the true pre-segment, reused). Straight-shape pre_code
+    // expands per expansion point in the segment flow (emitSegFlow); arm-shape pre_pre has
+    // no expansion (gate). switch: pre_code = post-container tail code (with load/ret),
+    // never entering the prologue - lowerCompSwitch emits tail-code handling uniformly
+    // (post-block semantics: linear execution after done exits the block; resume goes
+    // straight to in-arm R, never passing here).
     if (arm_sites.items.len > 0) {
         try z_main.appendSlice(gpa, pre_pre.items);
     } else if (switch_site == null) {
         try emitSegFlow(pt, sema, &lw, &z_main, erets.items, r_ty, result_ptr_ref, z_done_id, t_arg.toRef(), pre_code.items, &z_cont_id);
-    } // 前段首入一次（纯；resume 经 dispatch 跳过）
-    // 4b：pre 段 spill 存（首入一次，帧持久；slot＝spill_base＋登记序）。
-    // J1：5c 天然 no-op（pre_seg＝pre_pre 仅行号，spill vals 永不命中；尾前纯段存归 JOIN）。
-    // D：臂形以前段分区为准（5c 尾前纯段存归 JOIN；纯形登记恒空）。
+    } // Pre-segments run once on first entry (pure; resume skips via dispatch)
+    // 4b: pre-segment spill stores (once on first entry, frame persistent; slot =
+    // spill_base + registration order). J1: 5c naturally no-op (pre_seg = pre_pre holds
+    // only line numbers, spill vals never hit; pre-tail pure-segment stores go to JOIN).
+    // D: arm shapes follow the pre-segment partition (5c pre-tail pure-segment stores go
+    // to JOIN; pure-shape registration always empty).
     const pre_seg: []const Air.Inst.Index = if (arm_sites.items.len > 0) pre_pre.items else pre_code.items;
     for (spill_vals.items, 0..) |sv, si| {
         var in_pre = false;
@@ -5714,18 +6320,21 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         } } });
         try z_main.appendSlice(gpa, &.{ sfp, sst });
     }
-    // D 统一模型（frame-carrier）：Sema cond 只做选路（R_sel：双臂先写 carriers
-    // 再直跳本站 setup 入口，双臂皆发散、自闭包、零镜像死亡，无站点无 br 无 block）；
-    // 双臂站点落主路直线段（Sk 标定＋setup 首入＋R 标定＋重派生＋call＋cmp＋cond
-    // {then:[存pc跳EXIT]else:[Ra-dup 跳DONE]}）；后段按臂复制进 Ra-dup。
-    // 不变量（liveness 数学要求）：SSA 不跨 cond——跨段值（frame/task/result）走帧槽，
-    // 段内全新鲜派生；else 臂传递消费一切 post-live（%18 经 Ra-dup 结果链）。
-    // R_k＝臂序＋1（then＝1，else＝2）；setup 入口＝N+3/N+4（首入直跳）；
-    // EXIT/DONE 居 N+1/N+2 不动。R_sel 无标号（首入 fallthrough 直达，重驱越过）。
-    // R_k＝臂序＋1（then＝1，else＝2）；setup 入口＝N+3/N+4（首入直跳）；
-    // J1 JOIN＝N+5（5c 臂→尾汇点，直跳目标，进 ids 表，pc 永不取）；EXIT/DONE 居 N+1/N+2 不动。
-    // R_sel 无标号（首入 fallthrough 直达，重驱 dispatch 越过）。门段已保 void 子。
-    // 诊断（改写点前恒跑；premit 缺席即 task/actor/result/param 段静默 false）。
+    // D unified model (frame-carrier): Sema cond only routes (R_sel: both arms first write
+    // carriers then jump straight to this station's setup entry; both arms divergent,
+    // self-closed, zero mirror death; no stations, no br, no block); both-arm stations
+    // land in main-road straight segments (Sk labeled + setup on first entry + R labeled +
+    // re-derive + call + cmp + cond {then:[store pc jump EXIT] else:[Ra-dup jump DONE]});
+    // post-segments copied per arm into Ra-dup. Invariants: SSA never crosses cond -
+    // cross-segment values (frame/task/result) travel frame slots, everything freshly
+    // derived inside segments; the else arm transitively consumes all post-live (%18 via
+    // the Ra-dup result chain). R_k = arm order + 1 (then = 1, else = 2); setup entries =
+    // N+3/N+4 (first-entry direct jump); EXIT/DONE sit at N+1/N+2. R_sel unlabeled (first
+    // entry arrives by fallthrough, re-drives pass over). J1 JOIN = N+5 (5c arms -> tail
+    // join point, direct-jump target, enters the ids table, pc never takes it); EXIT/DONE
+    // sit at N+1/N+2. Gate section already guarantees void children. Diagnostics (always
+    // runs before the rewrite point; a missing premit means task/actor/result/param
+    // sections silently false).
     log.debug("comp {} 5a-premit: sites={} arms={}", .{ func_index, sites.items.len, arm_sites.items.len });
     if (arm_sites.items.len > 0) {
         const z_yret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = yielded_ref } });
@@ -5736,15 +6345,17 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         };
         const then5e: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx5e.end..][0..cx5e.data.then_body_len]);
         const else5e: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx5e.end + cx5e.data.then_body_len ..][0..cx5e.data.else_body_len]);
-        // owned 脱钩（下循环内 addExtra 可致 extra 重分配，borrowed 切片悬空；F12）。
+        // Detach owned (addExtra inside the loop below may reallocate extra, borrowed
+        // slices dangle; F12).
         var then_owned: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer then_owned.deinit(gpa);
         var else_owned: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer else_owned.deinit(gpa);
         try then_owned.appendSlice(gpa, then5e);
         try else_owned.appendSlice(gpa, else5e);
-        // D flat：R_sel new_arms 删除（condbr 直达，无臂）。
-        // D：R_sel 双臂删除＋主路段缓冲（ai 序发射；零 cond，顺序自由）。
+        // D flat: R_sel new_arms deleted (condbr reaches directly, no arms). D: R_sel
+        // deletes both arms + main-road section buffers (emitted in ai order; zero cond,
+        // free order).
         var seg_bufs: [2]std.ArrayListUnmanaged(Air.Inst.Index) = .{ .empty, .empty };
         defer {
             for (seg_bufs[0..]) |*sb| sb.deinit(gpa);
@@ -5753,13 +6364,16 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         const z_s2_id: u32 = z_ns + 4;
         for (arm_sites.items, 0..) |as, ai| {
             const rid: u32 = @intCast(ai + 1);
-            // D flat：R_sel 臂删除（condbr 直达；Sema 臂前缀行号孤儿，零语义）。
+            // D flat: R_sel arms deleted (condbr reaches directly; Sema arm-prefix line
+            // numbers orphaned, zero semantics).
             const sk_id: u32 = if (as.then_arm) z_s1_id else z_s2_id;
-            // Rk 主路段（直线主干同构；Sk 标定＋setup 首入一次，R 标后重派生）。
+            // Rk main-road section (isomorphic with the straight main trunk; Sk labeled +
+            // setup once on first entry, re-derived after the R label).
             var sg = &seg_bufs[ai];
             try sg.append(gpa, try lw.appendZLabel(sk_id));
-            // D：段内新鲜帧指针（槽载；SSA 不跨段。R 越过 setup，下重派生 f2）。
-            // D flat：段内帧链直挂 %18（零 cond，flat 共享合法，leaf 同构）。
+            // D: fresh in-segment frame pointer (slot-loaded; SSA never crosses segments. R
+            // passes over setup, re-derived below. D flat: in-segment frame chain hangs %18
+            // directly (zero cond, flat sharing legal, isomorphic with leaf).
             const seg_cff = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
                 .ty = Air.internedToRef((try pt.singleMutPtrType(anyopaque_ptr_ty)).toIntern()),
                 .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = carrier_frame }),
@@ -5771,8 +6385,9 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 .ty = frame_ptr_ref, .operand = seg_f_any.toRef(),
             } } });
             try sg.appendSlice(gpa, &.{ seg_cff, seg_f_any, seg_f });
-            // setup（首入一次性；R 重入越过 setup，子帧持久——直线 R-head 同构）。
-            // D：子帧派生挂段内新鲜 f（禁 prologue 共享，SSA 不跨段）。
+            // setup (once on first entry; R re-entry passes over setup, child frame
+            // persistent - isomorphic with straight R-head). D: child-frame derivation hangs
+            // on the in-segment fresh f (no prologue sharing, SSA never crosses segments).
             const ctp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
                 .ty = Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
                 .payload = try sema.addExtra(Air.StructField{ .struct_operand = seg_f.toRef(), .field_index = child_slot }),
@@ -5791,7 +6406,9 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             try sg.appendSlice(gpa, &.{ ctp, ctp_k, cpp, cps });
             for (as.args.items, 0..) |aref, j| {
                 const pj = Type.fromInterned(as.ptypes.items[j]);
-                // D：.arg 实参段内新鲜装载（params 帧槽常驻调用方已存；常量直用；SSA 不跨段）。
+                // D: .arg args freshly loaded inside the segment (params frame slots
+                // resident, caller already stored; constants used directly; SSA never crosses
+                // segments).
                 const aop: Air.Inst.Ref = blk: {
                     const aoi = aref.toIndexAllowNone() orelse break :blk aref;
                     if (sema.air_instructions.items(.tag)[@intFromEnum(aoi)] != .arg) break :blk aref;
@@ -5814,10 +6431,11 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 } } });
                 try sg.appendSlice(gpa, &.{ pp, pst });
             }
-            // R 标定＋重派生＋call＋cmp＋cond（直线同构；门段保 void 子，res 恒 null）。
-            // D：R 越过 setup，帧/task 全新鲜重派生（槽载；SSA 不跨段）。
+            // R labeled + re-derived + call + cmp + cond (isomorphic with straight; the gate
+            // section guarantees void children, res always null). D: R passes over setup;
+            // frame/task all freshly re-derived (slot-loaded; SSA never crosses segments).
             try sg.append(gpa, try lw.appendZLabel(rid));
-            // D flat：直挂 %18（零 cond，flat 共享合法）。
+            // D flat: hangs %18 directly (zero cond, flat sharing legal).
             const seg_cff2 = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
                 .ty = Air.internedToRef((try pt.singleMutPtrType(anyopaque_ptr_ty)).toIntern()),
                 .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = carrier_frame }),
@@ -5842,8 +6460,9 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 .ty = anyopaque_ptr_ref, .operand = ctp_rk.toRef(),
             } } });
             try sg.append(gpa, cany);
-            // D：task 段内新鲜（槽载；首入值经 carriers 读旧值，drive-invariant）。
-            // D flat：直挂 %18（零 cond，flat 共享合法）。
+            // D: task fresh inside the segment (slot-loaded; first-entry values read old
+            // values through carriers, drive-invariant). D flat: hangs %18 directly (zero
+            // cond, flat sharing legal).
             const seg_ctf = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
                 .ty = Air.internedToRef((try pt.singleMutPtrType(anyopaque_ptr_ty)).toIntern()),
                 .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = carrier_task }),
@@ -5856,7 +6475,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 .operand = seg_t_any.toRef(),
             } } });
             try sg.appendSlice(gpa, &.{ seg_ctf, seg_t_any, seg_t });
-            // D：门段保 void 子，res 恒 null（zres 回迁见 P1；上块删除）。
+            // D: the gate section guarantees void children, res always null (see P1 for the
+            // zres move-back; deleted in the block above).
             var r_args: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
             defer r_args.deinit(gpa);
             try r_args.appendSlice(gpa, as.args.items);
@@ -5866,8 +6486,10 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 .lhs = call.toRef(), .rhs = yielded_ref,
             } } });
             try sg.append(gpa, cmp);
-            // D：挂起存 pc 进主帧（根＝casted 主帧；禁 ctp_rk 子帧——子帧 field0 是子 pc，
-            // 写错帧则主 pc 恒 0，每驱重跑 setup（5c 实证 g=2 连爆）；每挂起点新鲜派生。
+            // D: suspends store pc into the main frame (root = casted main frame;
+            // child-frame ctp_rk banned - a child frame's field0 is the child pc; writing
+            // the wrong frame pins the main pc at 0 and every drive re-runs setup; freshly
+            // derived per suspend point.
             const z_pc_f = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
                 .ty = u32_ptr_ref,
                 .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = z_frame_field_pc }),
@@ -5883,13 +6505,15 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             const z_st = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
                 .lhs = z_pc_f.toRef(), .rhs = z_off32.toRef(),
             } } });
-            // D flat：挂起存 pc（无条件；done 路 pc 残留无人读）。
-            // exit 取址已死（2b-condbr 化后无消费者），不合成。
+            // D flat: suspends store pc (unconditionally; done-road pc residue read by
+            // nobody). exit address-taking is dead (no consumers after condbr-ization),
+            // never synthesized.
             try sg.appendSlice(gpa, &.{ z_pc_f, z_raddr, z_base_f, z_off, z_off32, z_st });
-            // D flat dup：结果链派生（直挂 seg_f2；零 cond，flat 共享合法；void 无 rchain）。
+            // D flat dup: result-chain derivation (hangs seg_f2 directly; zero cond, flat
+            // sharing legal; void has no rchain).
             var dup_rc: ?Air.Inst.Ref = null;
             if (r_ty.toIntern() != .void_type) {
-                // D flat：直挂 seg_f2（段内 flat 共享合法）。
+                // D flat: hangs seg_f2 directly (in-segment flat sharing legal).
                 const drf = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
                     .ty = Air.internedToRef((try pt.singleMutPtrType(opt_anyopaque_ty)).toIntern()),
                     .payload = try sema.addExtra(Air.StructField{ .struct_operand = seg_f2.toRef(), .field_index = carrier_result }),
@@ -5907,25 +6531,31 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 try sg.appendSlice(gpa, &.{ drf, drl, dop, drc });
                 dup_rc = drc.toRef();
             }
-            // D flat：pre_post 克隆删除（Sema 无尾存；结果经 res_store flat 交付；分区门保留校验）。
-            // D 结果交付（flat 无条件；yield 路无人读；void 无；门保 zret 常量）。
+            // D flat: pre_post cloning deleted (Sema has no tail stores; results delivered
+            // flat via res_store; the partition gate keeps checking). D result delivery
+            // (flat unconditional; nobody reads on the yield road; void has none; the gate
+            // guarantees constant zret).
             if (zret_val) |zv| {
                 const rst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-                    .lhs = dup_rc orelse unreachable, // 门保非 void（zret_val 非空即非 void）
+                    .lhs = dup_rc orelse unreachable, // The gate guarantees non-void
+                    // (non-null zret_val means non-void)
                     .rhs = zv,
                 } } });
                 try sg.append(gpa, rst);
             }
-            // D inner 判静态化（cmp→EXIT/END；END＝JOIN/SINK/DONE 静态已知；
-            // select＋取址＋indirectbr 退役）。
+            // D inner staticized (cmp -> EXIT/END; END = JOIN/SINK/DONE statically known;
+            // select + address-take + indirectbr retired).
             const z_end_id: u32 = if (is_5c) z_join_id else if (is_5b) z_sink_id else z_done_id;
             const z_rj = try lw.appendZCondBr(cmp.toRef(), z_exit_id, z_end_id);
             try sg.appendSlice(gpa, &.{z_rj});
         }
-        // D 装配：prologue＋dispatch＋carriers（一次存 flat）＋R_sel condbr直达 → R1/R2 主路段 → 双尾。
-        // Sema cond／wrap 不再引用（行号孤儿；臂尾 br 同弃）。零 cond：静态直跳＋entry 动态派发。
+        // D assembly: prologue + dispatch + carriers (stored once flat) + R_sel condbr
+        // direct -> R1/R2 main-road sections -> twin tails. Sema cond/wrap referenced no
+        // more (line-number orphans; arm-tail br dropped too). Zero cond: static direct
+        // jumps + entry dynamic dispatch.
         const co_cond: Air.Inst.Ref = sema.air_instructions.items(.data)[@intFromEnum(co)].pl_op.operand;
-        // D carriers 一次存（flat 首入必经；重驱越过经 dispatch 直达 R，读旧值）。
+        // D carriers stored once (flat first entry must pass; re-drives pass over, reaching
+        // R straight via dispatch, reading old values).
         const car_fr = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
             .ty = frame_ptr_ref, .operand = frame_aref,
         } } });
@@ -5954,10 +6584,13 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             } } });
             try z_main.appendSlice(gpa, &.{ car_rf, car_rs });
         }
-        // pre-chain（R0 区 flat 直链：cond-driver 先行求值，结果直写帧 spill 槽；
-        // setup 首入一次（resume 经 R_pre 越过）；done 直落下一 setup／RSEL；零 cond 全 flat）。
+        // pre-chain (R0-zone flat straight chain: cond-drivers evaluate first, results
+        // written straight into frame spill slots; setup once on first entry (resume passes
+        // over via R_pre); done falls straight into the next setup / RSEL; zero cond, all
+        // flat).
         if (is_5b) {
-            // slot 定位（门已登记；缺席即门 bug→fail-fast，禁静默错码）。
+            // Locate the slot (the gate already registered; absence means a gate bug ->
+            // fail-fast, no silent miscompiles).
             var psi: usize = 0;
             while (psi < spill_vals.items.len) : (psi += 1) if (spill_vals.items[psi] == sites.items[0].marker) break;
             if (psi >= spill_vals.items.len) unreachable;
@@ -5966,7 +6599,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 const pre_rid: u32 = @as(u32, @intCast(arm_sites.items.len)) + @as(u32, @intCast(ntail5)) + @as(u32, @intCast(pj)) + 1;
                 const spre_id: u32 = z_ns + 5 + @as(u32, @intCast(pj));
                 try z_main.append(gpa, try lw.appendZLabel(spre_id));
-                // setup（首入一次；子 pc＝0＋args；.arg／常量门已保，entry 支配）。
+                // setup (once on first entry; child pc=0 + args; .arg / constants
+                // guaranteed by the gate, entry dominates).
                 const pctp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
                     .ty = Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
                     .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = child_slot }),
@@ -5994,7 +6628,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     } } });
                     try z_main.appendSlice(gpa, &.{ ppp, ppst });
                 }
-                // R_pre head（label＋子指针重派生：setup 值不支配 R）。
+                // R_pre head (label + child pointer re-derived: setup values don't dominate
+                // R).
                 try z_main.append(gpa, try lw.appendZLabel(pre_rid));
                 const pctp_r = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
                     .ty = Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
@@ -6007,7 +6642,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 const pcany = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
                     .ty = anyopaque_ptr_ref, .operand = pctp_rk.toRef(),
                 } } });
-                // site_res slot-direct（*R→*anyopaque→wrap；子结果直写帧槽，零 alloc）。
+                // site_res slot-direct (*R -> *anyopaque -> wrap; child results written
+                // straight into frame slots, zero alloc).
                 const psrp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
                     .ty = Air.internedToRef((try pt.singleMutPtrType(pst.child_r_ty)).toIntern()),
                     .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = spill_base + @as(u32, @intCast(psi)) }),
@@ -6024,7 +6660,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     .lhs = pcall.toRef(), .rhs = yielded_ref,
                 } } });
                 try z_main.appendSlice(gpa, &.{ pcall, pcmp });
-                // 挂起存 pc（无条件 flat；新鲜字段，主帧根；done 路残留无人读）。
+                // Suspends store pc (unconditional flat; fresh field, main-frame root;
+                // done-road residue read by nobody).
                 const ppcf = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
                     .ty = u32_ptr_ref,
                     .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = z_frame_field_pc }),
@@ -6040,20 +6677,22 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 const pstx = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
                     .lhs = ppcf.toRef(), .rhs = poff32.toRef(),
                 } } });
-                // pre-chain 判静态化（cmp→EXIT／NEXT；NEXT＝下setup／RSEL）。
+                // pre-chain staticized (cmp -> EXIT / NEXT; NEXT = next setup / RSEL).
                 const pnext_id: u32 = if (pj + 1 < npre) z_ns + 5 + @as(u32, @intCast(pj + 1)) else z_rsel_id;
                 const pjmp = try lw.appendZCondBr(pcmp.toRef(), z_exit_id, pnext_id);
                 try z_main.appendSlice(gpa, &.{ ppcf, prad, pbas, poff, poff32, pstx, pjmp });
             }
         }
-        // RSEL 入口（pre-chain done 跳转标号；5a/5c 无此标号零触动）。
+        // RSEL entry (pre-chain done jump label; 5a/5c have no such label, untouched).
         if (is_5b) try z_main.append(gpa, try lw.appendZLabel(z_rsel_id));
-        // D R_sel condbr 直达（flat 零镜像零 tomb）。
-        // 选路值改帧 load（cond 原操作数＝pre marker 孤儿；门已保 co_cond 直指 marker）。
+        // D R_sel condbr direct (flat zero-mirror zero-tomb). Routing values become frame
+        // loads (the cond's original operand = pre marker orphaned; the gate already
+        // guarantees co_cond points at the marker).
         const co_use: Air.Inst.Ref = if (is_5b) blk: {
             var qsi: usize = 0;
             while (qsi < spill_vals.items.len) : (qsi += 1) if (spill_vals.items[qsi] == sites.items[0].marker) break;
-            if (qsi >= spill_vals.items.len) unreachable; // 门已登记（上 pre-chain 同源）
+            if (qsi >= spill_vals.items.len) unreachable; // The gate already registered
+            // (same source as the pre-chain above)
             const qsf = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
                 .ty = Air.internedToRef((try pt.singleMutPtrType(sites.items[0].child_r_ty)).toIntern()),
                 .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = spill_base + @as(u32, @intCast(qsi)) }),
@@ -6064,19 +6703,22 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             try z_main.appendSlice(gpa, &.{ qsf, qld });
             break :blk qld.toRef();
         } else co_cond;
-        // RSEL 选路静态化（cond→setup 入口）。
+        // RSEL routing staticized (cond -> setup entries).
         const rs_jump = try lw.appendZCondBr(co_use, z_s1_id, z_s2_id);
         try z_main.appendSlice(gpa, &.{rs_jump});
         try z_main.appendSlice(gpa, seg_bufs[0].items);
         try z_main.appendSlice(gpa, seg_bufs[1].items);
-        // J1：5c 跳过 5a 尾（DONE/EXIT 双尾＋封口归尾主干；此处直落 sites loop）。
-        // 5b 同跳过（双尾＋封口归共享尾；SINK＋sites loop（零尾站天然空转）在后）。
+        // J1: 5c skips the 5a tail (DONE/EXIT twin tails + sealing back to the tail main
+        // trunk; falls straight into the sites loop here). 5b skips the same (twin tails +
+        // sealing back to the shared tail; SINK + sites loop (zero tail stations idle
+        // naturally) after).
         if (!is_5c and !is_5b) {
-            // D：无共享 Ra（done 路各携 Ra-dup 跳 DONE；Sema 尾 ret 孤儿不可见；
-            // Sema 已存结果（store42 克隆），res_store 冗余删除）。
-            // 5a 尾跳删除：各站 select 已直达 DONE（z_end_a＝DONE），站段恒以
-            // indirectbr 终结——尾跳若保留则落终结器后（同 BB 双终结），LLVM 报
-            // Invalid instruction with no BB（pure-min 2026-09-07 实证）。
+            // D: no shared Ra (done roads each carry Ra-dup jumping DONE; the Sema tail ret
+            // orphaned, invisible; Sema already stored results (store42 clone), res_store
+            // redundantly deleted). 5a tail jumps deleted: each station's select already
+            // reaches DONE directly; station sections always end with indirectbr - a kept
+            // tail jump would land after a terminator (twin terminators in one BB), and LLVM
+            // reports Invalid instruction with no BB.
             const z_done_lbl = try lw.appendZLabel(z_done_id);
             const z_dret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = done_ref } });
             const z_exit_lbl = try lw.appendZLabel(z_exit_id);
@@ -6093,21 +6735,25 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             return true;
         }
     }
-    // 主干发射（由内向外组装；leaf 嵌套 splice 右嵌 cond 同构，无 join 标号）。
-    // prefix[k]＝[setup_k, R_k head]；k=0 前缀落主 body（首入 fallthrough），k>0 嵌 else[k-1]。
-    // else_k＝segs[k]＋（末站点：[res_store?]＋跳 DONE；非末：prefix[k+1]＋cond[k+1]）。
+    // Emit the main trunk (assembled inside-out; isomorphic with leaf nested splice
+    // right-nested cond, no join labels). prefix[k] = [setup_k, R_k head]; k=0 prefixes
+    // land in the main body (first-entry fallthrough), k>0 nest in else[k-1]. else_k =
+    // segs[k] + (last station: [res_store?] + jump DONE; non-last: prefix[k+1] +
+    // cond[k+1]).
     const z_yret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = yielded_ref } });
-    // 尾 ret 操作数现读（改写期 marker remap 可能已重写 ret 操作数；鲜读保 res_store 同键）。
+    // Read tail ret operands live (rewrite-time marker remap may have rewritten ret
+    // operands; live reads keep res_store on the same key).
     var prefix: std.ArrayListUnmanaged(std.ArrayListUnmanaged(Air.Inst.Index)) = .empty;
     defer {
         for (prefix.items) |*pf| pf.deinit(gpa);
         prefix.deinit(gpa);
     }
-    // J1 JOIN（5c）：arm-done 汇点＋尾前纯段一次执行（首入经臂至此；resume 直达尾 R 越过）。
+    // J1 JOIN (5c): arm-done join point + pre-tail pure segments execute once (first entry
+    // arrives via arms; resume goes straight to tail R, past).
     if (is_5c) {
         try z_main.append(gpa, try lw.appendZLabel(z_join_id));
         try z_main.appendSlice(gpa, pre_post.items);
-        // 尾前纯段 spill 存（JOIN 一次存，帧持久；3125 R0 循环 5c 跳过 counterpart）。
+        // Pre-tail pure-segment spill stores (JOIN stores once, frame persistent).
         for (spill_vals.items, 0..) |sv, si| {
             var in_post = false;
             for (pre_post.items) |m| if (m == sv) {
@@ -6127,38 +6773,48 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             try z_main.appendSlice(gpa, &.{ sfp, sst });
         }
     }
-    // SINK（5b）：arm-done 汇点＋post 码一次执行（经臂至此；resume 直达臂 R 越过）
-    // ＋res_store（非 void R；操作数门已保常量/post 内定义，支配成立）。
+    // SINK (5b): arm-done join point + post code executes once (arrives via arms; resume
+    // goes straight to arm R, past) + res_store (non-void R; operands guaranteed constant
+    // / defined inside post by the gate, dominance holds).
     if (is_5b) {
         try z_main.append(gpa, try lw.appendZLabel(z_sink_id));
         try z_main.appendSlice(gpa, pre_post.items);
         if (r_ty.toIntern() != .void_type) {
             const zop = sema.air_instructions.items(.data)[@intFromEnum(zret)].un_op;
-            const rpr = result_ptr_ref orelse unreachable; // 门保 sites 非空已合成
+            const rpr = result_ptr_ref orelse unreachable; // The gate guarantees sites
+            // non-empty, already synthesized
             const zrst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
                 .lhs = rpr, .rhs = zop,
             } } });
             try z_main.append(gpa, zrst);
         }
-        // 静态直跳 DONE。
+        // Static direct jump to DONE.
         const zdone_j = try lw.appendZBr(z_done_id);
         try z_main.appendSlice(gpa, &.{zdone_j});
     }
-    // flat 直线（arms==0 且非 5b；5b/5c sites 走主干，零触动）：
-    // 外层右嵌改顺序 flat。站内小 cond 保留（then 发散／else 续行对称形，已验）；
-    // S_k＝首入 setup 段（首站 prologue 落入，后站 else 尾跳入；dispatch 不含 S，
-    // 首入一次 invariant 结构保证——§7.33 旧机 spill-R1 清子 pc 根治）；
-    // R_k＝重入段（label＋重派生＋call＋站内 cond；done 经 else 尾跳 S_{k+1}／DONE）。
+    // flat straight (arms==0 and not 5b; 5b/5c sites take the main trunk, untouched):
+    // outer right-nesting reordered flat. Small in-station conds kept (then divergent /
+    // else continuing symmetric shapes, verified); S_k = first-entry setup sections (first
+    // station falls in from the prologue, later stations jumped in from else tails;
+    // dispatch excludes S, first-entry-once guaranteed by invariant structure); R_k =
+    // re-entry sections (label + re-derive + call + in-station cond; done jumps via else
+    // tails to S_{k+1} / DONE).
     const is_flat_line: bool = arm_sites.items.len == 0 and !is_5b and sites.items.len > 0;
-    // early-exit 仅 flat 直线承接（5a/5b/5c＋early→false 明确拒绝，旧机已删，零变异）。
-    // 循环分支与旧路互斥（loop_site 命中即旧路全拒，见门段）。
+    // early-exit taken only by flat straight lines (5a/5b/5c + early -> false explicitly
+    // rejected, old machine gone, zero mutation). Loop branches and the old road are
+    // mutually exclusive (loop_site hit means the old road fully rejects, see the gate
+    // section).
     if (early_exit != null and !is_flat_line) return false;
-    // 循环装配（循环骨架原位保留＋挂起臂 splice；旧路零触动，并列分支）。
-    // 体形（body_line）前导物化：仅 var 帧槽存（alloc 源，首入一次，帧持久）。
-    // dbg_var_ptr 改写区 walker 已换槽（ dysfunction 旧 operand 恒新，无复活）；
-    // 快道透传禁一切旧引用（zassert 发射序：旧 inst 未落 z_main 即 dangling，见上透传）。
-    // 非 alloc／非 var-ptr 一律禁入。若 dbg 附着需保留，他形另立（当前恒 drop）。
-    // switch 容器装配（骨架原位＋臂体站段 splice；与 loop/旧路互斥，并列分支）。
+    // Loop assembly (loop skeleton kept in place + suspend-arm splice; old road untouched,
+    // parallel branch). Body-shape (body_line) leading materialization: only var
+    // frame-slot stores (alloc sourced, once on first entry, frame persistent).
+    // dbg_var_ptr rewrite-zone walker already swapped slots (old operands always fresh, no
+    // resurrection); fast-path passthrough bans all old references (zassert emission
+    // order: old insts not landed in z_main mean dangling, see passthrough above).
+    // Non-alloc / non-var-ptr all banned. If dbg attachments must be kept, other shapes
+    // stand separately (always dropped now). Switch container assembly (skeleton in place
+    // + arm-body station-section splice; mutually exclusive with loop/old road, parallel
+    // branch).
     if (switch_site) |*swsp| {
         return try lowerCompSwitch(pt, sema, &lw, func_index, r_ty, swsp, &z_main, zret, casted_idx, base_idx, u32_ptr_ref, u32_ref, usize_ref, zero_u32, yielded_ref, done_ref, null_opt, result_ptr_ref, t_arg, child_slot, max_child_ty, frame_ty);
     }
@@ -6170,19 +6826,22 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     try z_main.append(gpa, pi);
                     continue;
                 }
-                // dbg 附着恒 skip（旧 operand 引用不可入可达体；改写已换新，无需 replay）。
+                // dbg attachments always skipped (old operand references must not enter the
+                // reachable body; rewriting already swapped fresh, no replay needed).
                 if (ptg == .dbg_var_ptr or ptg == .dbg_var_val or ptg == .dbg_arg_inline) continue;
                 if (ptg == .dbg_stmt or ptg == .dbg_empty_stmt) continue;
-                return false; // 前导 store 等他物→明确拒绝（禁静默复活）
+                return false; // Front-segment other shapes -> explicitly rejected (no silent
+                // resurrection)
             }
         }
         return try lowerCompLoop(pt, sema, &lw, func_index, r_ty, task_ty, n_users, ls, &z_main, oc_body.items, pre_code.items, t_arg, result_arg, frame_arg, zret, casted_idx, pc_ptr_idx, base_idx, frame_ptr_ref, u32_ptr_ref, u32_ref, usize_ref, zero_u32, yielded_ref, done_ref, anyopaque_ptr_ref, opt_anyopaque_ref, null_opt, result_ptr_ref, child_slot, max_child_ty, spill_base, &ids, frame_ty);
     }
     if (is_flat_line) {
         const z_sbase: u32 = z_ns + 3;
-        // early-exit（R0 首入求值：select(cond,DONE,S_1)+jump；触发则
-        // result-store 后直跳 DONE（禁 cond 重放红线）；重入永不到 R0
-        // （dispatch pc≥1），首入一次天然。store 无条件（未触发路尾段覆盖，认账）。
+        // early-exit (R0 evaluates on first entry: select(cond,DONE,S_1)+jump; on trigger
+        // result-store then jump straight to DONE (cond-replay ban redline); re-entry never
+        // reaches R0 (dispatch pc>=1), first-entry-once natural. Stores unconditional
+        // (untriggered roads covered by tail segments, accepted as-is).
         if (early_exit) |ee| {
             log.debug("comp {} early-exit emit", .{func_index});
             const ef = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
@@ -6211,23 +6870,27 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     try z_main.append(gpa, ers);
                 }
             }
-            // 站尾判静态化（econd→DONE／S_base）。
+            // Station-tail staticized (econd -> DONE / S_base).
             const ert_jump = try lw.appendZCondBr(econd.toRef(), z_done_id, z_sbase);
             try z_main.appendSlice(gpa, &.{ert_jump});
         }
         for (sites.items, 0..) |fst, fk| {
             const frid: u32 = @intCast(fk + 1);
             const fsk: u32 = z_sbase + @as(u32, @intCast(fk));
-            // S 段：标定＋setup（子 pc＝0＋args 存；首入顺序执行，重入永不至此）。
-            // S 段 frame 新鲜派生（prologue 值跨前站 cond 被 mirror 杀；段内 def 隔离）。
+            // S segment: labeled + setup (child pc=0 + args stored; first entry executes in
+            // order, re-entry never arrives). S-segment frame freshly derived (prologue
+            // values killed by mirror across pre-station conds; in-segment def isolation).
             try z_main.append(gpa, try lw.appendZLabel(fsk));
             const fs12 = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
                 .ty = frame_ptr_ref, .operand = frame_aref,
             } } });
             try z_main.append(gpa, fs12);
-            // F 方案 4d 前移：spill 登记值作本站实参→S 段帧槽取（fs12）改 args；
-            // setup 存子帧＋R call 全用帧值，零 R0 直连（LLVM 真支配；主干 4d 在
-            // else 臂链内天然支配，flat S/R 分离后取须前移——argspill 跨挂起案根治）。
+            // F plan 4d moved forward: spill-registered values serving as this station's
+            // args -> fetch from S-segment frame slots (fs12), rewriting args; setup stores
+            // into the child frame + R calls use frame values throughout, zero R0 direct
+            // links (LLVM true dominance; main-trunk 4d naturally dominates inside
+            // else-arm chains; after flat S/R separation the fetch must move forward -
+            // curing the argspill-across-suspend case).
             {
                 const sargs = &sites.items[fk].args;
                 for (sargs.items) |*far| {
@@ -6265,8 +6928,9 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             } } });
             try z_main.appendSlice(gpa, &.{ fctp, fctp_k, fcpp, fcps });
             for (fst.args.items, 0..) |faref, fj| {
-                // 紧前段源（def ∈ segs[fk-1]）不在 setup 存——其值算于 S 段
-                // segs 码之后，此处引用即 use-before-def；晚存见 segs 码后（同义槽）。
+                // Immediate-predecessor sources (def in segs[fk-1]) are not stored at setup
+                // - their values compute after segs code inside the S segment; referencing
+                // here means use-before-def; late stores come after segs code (same slot).
                 if (fk > 0) {
                     if (faref.toIndexAllowNone()) |foi| {
                         var is_prev_seg = false;
@@ -6287,8 +6951,9 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 } } });
                 try z_main.appendSlice(gpa, &.{ fpp, fpst });
             }
-            // S 段头（F 方案：segs[fk-1] 移入 done 路专属；首站 fk==0 无。
-            // 4b 取／存＋4c 取下标同步 fk-1；cancel 检查独立逐站居 segs 后。)
+            // S segment head (F plan: segs[fk-1] moved exclusively into the done road; the
+            // first station fk==0 has none. 4b fetch/store + 4c fetch subscripts sync to
+            // fk-1; cancel checks stand independently per station after segs.)
             if (fk > 0) {
                 const fpk: usize = fk - 1;
                 for (spill_vals.items, 0..) |fsv, fsi| {
@@ -6356,7 +7021,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                         if (!frr3.ok) unreachable;
                     }
                 }
-                // segs 段流按展开点展开（emitSegFlow，CONT 游标共享序列）。
+                // Expand segs segment flows per expansion point (emitSegFlow, CONT cursor
+                // shared sequence).
                 try emitSegFlow(pt, sema, &lw, &z_main, erets.items, r_ty, result_ptr_ref, z_done_id, t_arg.toRef(), segs.items[fpk].items, &z_cont_id);
                 for (spill_vals.items, 0..) |fsv, fsi| {
                     var fdefined = false;
@@ -6376,9 +7042,11 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     } } });
                     try z_main.appendSlice(gpa, &.{ fsfp, fsst });
                 }
-                // 紧前段源实参晚存（segs[fpk] 码已执行，值就绪；直引存子帧 param
-                // 槽；R 段 call 实参自子帧 load——首驱存值，resume 直跳 R 越过本段仍读
-                // 子帧回传值，与探针注释“重调链不重跑 mid，实参走子帧 param 槽回传”一致）。
+                // Late-store immediate-predecessor-source args (segs[fpk] code already
+                // executed, values ready; referenced directly into child-frame param slots;
+                // R-segment call args loaded from the child frame - the first drive stores
+                // the value, resume jumps straight to R past this section yet still reads
+                // the child-frame passed-back value).
                 for (fst.args.items, 0..) |faref2, fj2| {
                     const foi2 = faref2.toIndexAllowNone() orelse continue;
                     var is_prev_seg = false;
@@ -6398,10 +7066,13 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     try z_main.appendSlice(gpa, &.{ fpp2, fpst2 });
                 }
             }
-            // cancel 检查（F 方案 select 版，零 cond，逐站统一含首站：
-            // 空 else 臂杀一切 S 后 live（定律 1 完全体）——select 纯数据无 mirror。
-            // select 跳 DONE／R（!cancel 路直跳 R 头，R 标前置头部派生，首入重入皆全）；
-            // 首站 setup 已在段头执行，cancel 跳 DONE 跳过 R 无害（首入即 cancel 直接终局）。
+            // cancel checks (F-plan select version, zero cond, uniform per station including
+            // the first: empty else arms kill all post-S live - pure-data select has no
+            // mirror. select jumps DONE / R (the !cancel road jumps straight to the R head;
+            // the R label sits before head derivations, complete for first entry and re-entry
+            // alike); the first station's setup already executed at the segment head, so
+            // cancel jumping DONE past R is harmless (cancel-on-first-entry ends the game
+            // directly).
             {
                 const fbool_ty = Type.fromInterned(.bool_type);
                 const fbool_ref = Air.internedToRef(fbool_ty.toIntern());
@@ -6416,21 +7087,25 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 const fcld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
                     .ty = fbool_ref, .operand = fcp.toRef(),
                 } } });
-                // cancel 判静态化（canceling→DONE，否则→R）。
+                // cancel staticized (canceling -> DONE, else -> R).
                 const fcjump = try lw.appendZCondBr(fcld.toRef(), z_done_id, frid);
                 try z_main.appendSlice(gpa, &.{ ftc, fcp, fcld, fcjump });
             }
-            // R 段缓冲（4d 取＋R 标＋重派生＋4a＋site_res＋call＋cmp；旧体同逻辑）。
+            // R segment buffer (4d fetch + R label + re-derive + 4a + site_res + call + cmp;
+            // same logic as the old body).
             var fhead: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
             defer fhead.deinit(gpa);
-            // R 段 frame/base 新鲜派生（同 S 段 mirror 隔离；段内 def，用站自闭包；
-            // 置 4d 之前，4d 取即用）。
+            // R-segment frame/base freshly derived (same S-segment mirror isolation;
+            // in-segment defs, per-station self-closure; placed before 4d, fetched for
+            // immediate 4d use).
             const ffcasted = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
                 .ty = frame_ptr_ref, .operand = frame_aref,
             } } });
             const ffbase = try lw.appendZLabelAddr(0, usize_ref);
-            // R 标前置头部（cancel select !cancel 路直跳 R 头；头部派生首入重入皆全；
-            // 旧体 R 标居 4d 后，S_setup 占位已删，此处置头终结 S_k BB 划分）。
+            // R label heads the header (cancel select's !cancel road jumps straight to the R
+            // head; header derivations complete for first entry and re-entry alike; the old
+            // body's R label sat after 4d with S_setup taking space - deleted; placing the
+            // head here terminates the S_k BB partition).
             try fhead.appendSlice(gpa, &.{ try lw.appendZLabel(frid), ffcasted, ffbase });
             {
                 const sargs = &sites.items[fk].args;
@@ -6501,11 +7176,14 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             } } });
             try fhead.append(gpa, fcmp);
             try z_main.appendSlice(gpa, fhead.items);
-            // R 段尾（F 方案零 cond：zld 先行＋存 pc 无条件＋select 路由＋jump；
-            // NEXT＝下站 S（末站 S_END）；done 路 segs 在 S 段，yield 永不执行）。
-            // R 段 zld（同驱 done 值直取；恒 xseg 存帧槽，S 段取；纯读幂等置 jump 前——
-            // 置 jump 后则 LLVM 无 BB（Invalid instruction with no BB），禁后置。
-            // 无登记即无用点（discard 形）：全跳过（无取无存，零动作即正确）。
+            // R segment tail (F-plan zero cond: zld first + unconditional pc store + select
+            // routing + jump; NEXT = next station's S (last station S_END); done-road segs
+            // live in S segments, yield never executes). R-segment zld (same-drive done
+            // values fetched directly; always xseg stored to frame slots, fetched in S
+            // segments; pure-read idempotent placed before jump - placing after jump leaves
+            // LLVM with no BB (Invalid instruction with no BB), never post-place. No
+            // registration means no use points (discard shapes): skip everything (no fetch,
+            // no store; zero action is correct).
             const fz_raddr = try lw.appendZLabelAddr(frid, usize_ref);
             const fz_off = try lw.appendInstIndex(.{ .tag = .sub, .data = .{ .bin_op = .{
                 .lhs = fz_raddr.toRef(), .rhs = ffbase.toRef(),
@@ -6520,7 +7198,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             const fz_st = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
                 .lhs = fz_pcf.toRef(), .rhs = fz_off32.toRef(),
             } } });
-            // R 判静态化（fcmp→EXIT／NEXT）。
+            // R staticized (fcmp -> EXIT / NEXT).
             const fnx_id: u32 = if (fk + 1 == sites.items.len) z_sbase + @as(u32, @intCast(sites.items.len)) else z_sbase + @as(u32, @intCast(fk)) + 1;
             const frt_jump = try lw.appendZCondBr(fcmp.toRef(), z_exit_id, fnx_id);
             if (fst.child_r_ty.toIntern() != .void_type) {
@@ -6533,7 +7211,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 } } });
                 try z_main.append(gpa, fzld);
                 {
-                    // 登记下标复用外层 fmsi（本块即门内，必命中；禁二次查找）。
+                    // Reuse the outer fmsi subscript (this block is inside the gate, must hit;
+                    // no second lookup).
                     const fmfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
                         .ty = Air.internedToRef((try pt.singleMutPtrType(fst.child_r_ty)).toIntern()),
                         .payload = try sema.addExtra(Air.StructField{ .struct_operand = ffcasted.toRef(), .field_index = spill_base + fmsi }),
@@ -6546,13 +7225,15 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 }
             }
             try z_main.appendSlice(gpa, &.{ fz_raddr, fz_off, fz_off32, fz_pcf, fz_st, frt_jump });
-            // S 段已发（含 segs／cancel／尾逻辑；R 段仅路由）。
+            // S segments already emitted (with segs / cancel / tail logic; R segments route
+            // only).
         }
-        // S_END 段（F 方案：末站 segs＋res_store＋跳 DONE；cancel 回卷不经此，直 ret.done）。
+        // S_END segment (F plan: last-station segs + res_store + jump DONE; cancel rollback
+        // never passes here, straight ret.done).
         {
             const fsend_id: u32 = z_sbase + @as(u32, @intCast(sites.items.len));
             const fsegs_last: usize = sites.items.len - 1;
-            // S_END frame 新鲜派生（段内 def 隔离）。
+            // S_END frame freshly derived (in-segment def isolation).
             const fse12 = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
                 .ty = frame_ptr_ref, .operand = frame_aref,
             } } });
@@ -6629,7 +7310,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     if (!frr3.ok) unreachable;
                 }
             }
-            // 末段流按展开点展开（emitSegFlow）。
+            // Expand the last segment flow per expansion point (emitSegFlow).
             try emitSegFlow(pt, sema, &lw, &z_main, erets.items, r_ty, result_ptr_ref, z_done_id, t_arg.toRef(), segs.items[fsegs_last].items, &z_cont_id);
             for (spill_vals.items, 0..) |fsv, fsi| {
                 var fdefined = false;
@@ -6656,11 +7337,11 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 } } });
                 try z_main.append(gpa, fres_store);
             }
-            // 静态直跳 DONE。
+            // Static direct jump to DONE.
             const fz_done_jump = try lw.appendZBr(z_done_id);
             try z_main.appendSlice(gpa, &.{fz_done_jump});
         }
-        // 统一双尾（leaf 同构；旧路同形复刻）。
+        // Unified twin tails (isomorphic with leaf; the old road replicates the same shape).
         const fz_done_lbl = try lw.appendZLabel(z_done_id);
         const fz_dret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = done_ref } });
         const fz_exit_lbl = try lw.appendZLabel(z_exit_id);
@@ -6677,16 +7358,19 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         return true;
     }
     for (sites.items) |_| try prefix.append(gpa, .empty);
-    var inner: ?Air.Inst.Index = null; // cond[k+1]（嵌 else_k 尾）
+    var inner: ?Air.Inst.Index = null; // cond[k+1] (nested at else_k tails)
     var k: usize = sites.items.len;
     while (k > npre) {
         k -= 1;
         const st = sites.items[k];
-        const rid: u32 = @as(u32, @intCast(k - npre + 1)) + @as(u32, @intCast(arm_sites.items.len)); // J1：臂 R 在前，尾站 R 顺延（S1：pre 前缀扣减；直线退化不变）
+        const rid: u32 = @as(u32, @intCast(k - npre + 1)) + @as(u32, @intCast(arm_sites.items.len)); // J1: arm R first, tail-station R continuing in order (pre-prefix deducted;
+        // straight degeneration unchanged)
         var head: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer head.deinit(gpa);
-        // 4d：setup 用点 spill 取（spill 登记值作本站实参：帧槽取→存子帧 param＋调参；
-        // 后续 R 经 4a 回读衔接，链式闭环。常量/.arg 不在登记中天然跳过。）
+        // 4d: setup use-point spill fetch (spill-registered values serving as this
+        // station's args: frame-slot fetch -> stored into child-frame params + call params;
+        // later R links back via 4a reads, closing the chain loop. Constants/.arg
+        // naturally skipped, absent from registration.)
         {
             const sargs = &sites.items[k].args;
             for (sargs.items) |*ar| {
@@ -6707,7 +7391,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 ar.* = sld.toRef();
             }
         }
-        // setup_k（首入一次性：子pc=0＋arg stores；单槽按各子帧型 bitcast，LLVM 零指令）。
+        // setup_k (once on first entry: child pc=0 + arg stores; single slot bitcast per
+        // child frame type, zero LLVM instructions).
         const ctp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
             .ty = Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
             .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = child_slot }),
@@ -6735,7 +7420,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             } } });
             try head.appendSlice(gpa, &.{ pp, pst });
         }
-        // R_k head（label＋子指针重派生：setup 值不支配 R，leaf R-head 同构）。
+        // R_k head (label + child pointer re-derived: setup values don't dominate R,
+        // isomorphic with leaf R-head).
         try head.append(gpa, try lw.appendZLabel(rid));
         const ctp_r = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
             .ty = Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
@@ -6750,14 +7436,17 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             .ty = anyopaque_ptr_ref, .operand = ctp_rk.toRef(),
         } } });
         try head.append(gpa, cany);
-        // 4a：段源实参 load-back（R 直入跳过定义段；值＝setup 存入子帧 param 者，帧持久；
-        // prologue/常量直用，支配全函数。门段已保段源早段。）
+        // 4a: segment-source arg load-back (R entering directly skips definition segments;
+        // values = what setup stored into child-frame params, frame persistent;
+        // prologue/constants used directly, dominating the whole function. The gate section
+        // already guarantees early segment sources.)
         var r_args: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
         defer r_args.deinit(gpa);
         try r_args.appendSlice(gpa, st.args.items);
         for (r_args.items, 0..) |*ar, j| {
             const oi = ar.*.toIndexAllowNone() orelse continue;
-            // 切片卫生：改写期 tags 借用已悬空（append 重分配），逐项现取（文件纪律）。
+            // Slice hygiene: rewrite-time tags borrows already dangle (append reallocation);
+            // fetch live per item (file discipline).
             if (sema.air_instructions.items(.tag)[@intFromEnum(oi)] == .arg) continue;
             const pj = Type.fromInterned(st.ptypes.items[j]);
             const fp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
@@ -6770,10 +7459,12 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             try head.appendSlice(gpa, &.{ fp, ld });
             ar.* = ld.toRef();
         }
-        // P1：非 void 子结果指针＝本站点栈 alloc（prologue 精确 R；*R→*anyopaque→wrap）。
+        // P1: non-void child result pointer = this station's stack alloc (prologue exact R;
+        // *R -> *anyopaque -> wrap).
         const site_res: Air.Inst.Ref = blk: {
             if (st.child_r_ty.toIntern() == .void_type) break :blk null_opt;
-            const ap = st.alloc orelse unreachable; // prologue 必备（非 void 站）
+            const ap = st.alloc orelse unreachable; // Required by the prologue (non-void
+            // stations)
             const zany = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
                 .ty = anyopaque_ptr_ref, .operand = ap.toRef(),
             } } });
@@ -6789,10 +7480,12 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             .lhs = call.toRef(), .rhs = yielded_ref,
         } } });
         try head.append(gpa, cmp);
-        // then_k（悬挂臂；各臂自备取址，def 闭包）。
+        // then_k (suspend arm; each arm takes addresses on its own, def closure).
         const z_raddr = try lw.appendZLabelAddr(rid, usize_ref);
-        // J1：臂形时 pc 字段臂内新鲜派生（5c 下 prologue pc_ptr 孤儿不可见；臂内自闭包零共享）。
-        // 直线形沿用 prologue 共享（嵌套臂 reconcile 既有，不动）。
+        // J1: for arm shapes the pc field freshly derives inside the arm (under 5c the
+        // prologue pc_ptr orphaned, invisible; in-arm self-closure, zero sharing).
+        // Straight shapes keep the prologue sharing (nested-arm reconcile already exists,
+        // untouched).
         const z_pc_ptr: Air.Inst.Ref = if (arm_sites.items.len > 0) blk: {
             const zpf = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
                 .ty = u32_ptr_ref,
@@ -6809,22 +7502,25 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         const z_st = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
             .lhs = z_pc_ptr, .rhs = z_off32.toRef(),
         } } });
-        // 静态直跳 EXIT。
+        // Static direct jump to EXIT.
         const z_exit = try lw.appendZBr(z_exit_id);
         const z_then_pre: ?Air.Inst.Index = if (arm_sites.items.len > 0) z_pc_ptr.toIndexAllowNone() else null;
         const then_base = [_]Air.Inst.Index{ z_raddr, z_off, z_off32, z_st, z_exit };
         const then_arm: []const Air.Inst.Index = if (z_then_pre) |zp| &[_]Air.Inst.Index{ z_raddr, zp, z_off, z_off32, z_st, z_exit } else &then_base;
-        // else_k 组装。
+        // Assemble else_k.
         var else_arm_l: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer else_arm_l.deinit(gpa);
-        // else_k 组装（非 void 子先取值＋marker remap：load 居 else 头支配后段；
-        // 门段已验用点⊆后段+dbg/zret，改写确定性复跑 !ok→unreachable）。
-        // 4c：任一跨段用点→走 spill 逐段取（下），此处不全局 remap（else 头 load 会被 resume 跳过）。
+        // Assemble else_k (non-void children fetch the value first + marker remap: loads
+        // sit at else heads dominating post-segments; the gate section already verified use
+        // points stay inside post-segments + dbg/zret, rewrite-time deterministic re-runs
+        // !ok -> unreachable). 4c: any cross-segment use point -> spill per-segment fetch
+        // (below); no global remap here (resume skips else-head loads).
         var has_xseg = false;
         if (st.child_r_ty.toIntern() != .void_type) {
             for (spill_uses.items) |su| {
                 if (su.val != st.marker) continue;
-                if (su.user == zret and k + 1 == sites.items.len) continue; // 末站尾 ret＝段内
+                if (su.user == zret and k + 1 == sites.items.len) continue; // Last-station
+                // tail ret = in-segment
                 var in_own = false;
                 for (segs.items[k].items) |m| if (m == su.user) {
                     in_own = true;
@@ -6836,18 +7532,21 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 }
             }
         }
-        // P1：else 头先 load 栈 alloc（同驱 done 值；xseg→存帧槽，余→全局 remap 段内直连）。
+        // P1: else heads first load the stack alloc (same-drive done value; xseg -> stored
+        // into frame slots, the rest -> global remap directly linked in-segment).
         if (st.child_r_ty.toIntern() != .void_type) {
-            const ap2 = st.alloc orelse unreachable; // prologue 必备（非 void 站）
+            const ap2 = st.alloc orelse unreachable; // Required by the prologue (non-void
+            // stations)
             const zld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
                 .ty = Air.internedToRef(st.child_r_ty.toIntern()), .operand = ap2.toRef(),
             } } });
             try else_arm_l.append(gpa, zld);
             if (has_xseg) {
-                // 跨段：done 臂存帧槽（“zres 免存”优化删；现为多存；4b/4c 逐段取）。
+                // Cross-segment: done arms store into frame slots (the "zres no-store"
+                // optimization gone; now multi-store; 4b/4c fetch per segment).
                 var msi: u32 = 0;
                 while (msi < spill_vals.items.len) : (msi += 1) if (spill_vals.items[msi] == st.marker) break;
-                if (msi >= spill_vals.items.len) unreachable; // survey 已登记
+                if (msi >= spill_vals.items.len) unreachable; // survey already registered
                 const mfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
                     .ty = Air.internedToRef((try pt.singleMutPtrType(st.child_r_ty)).toIntern()),
                     .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = spill_base + msi }),
@@ -6864,13 +7563,17 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 const user: Air.Inst.Index = @enumFromInt(j);
                 if (user == st.marker) continue;
                 const rr = try walker.visit(user, .{ .replace = .{ .old = st.marker, .new = zld.toRef() } });
-                if (!rr.ok) unreachable; // 门段同输入已验，确定性复跑必 ok
+                if (!rr.ok) unreachable; // Same input verified at the gate section;
+                // deterministic re-runs must be ok
             }
             }
         }
-        // 4b：本段用点 spill 取（段头 load 支配段体；单用户逐点 remap，多段各取互不串扰）。
+        // 4b: in-segment use-point spill fetch (segment-head loads dominate segment
+        // bodies; single users remapped per point, multiple segments fetch without
+        // crosstalk).
         for (spill_vals.items, 0..) |sv, si| {
-            // P1：marker 帧槽走 4c（4b 通用循环跳过，禁双取）。
+            // P1: marker frame slots take 4c (the 4b generic loop skips them, no double
+            // fetch).
             {
                 var is_mark = false;
                 for (zspill_marks.items) |z| if (z.marker == sv) {
@@ -6902,10 +7605,12 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             var walker = RefWalker{ .sema = sema };
             for (ulist.items) |u| {
                 const rr = try walker.visit(u, .{ .replace = .{ .old = sv, .new = lld.toRef() } });
-                if (!rr.ok) unreachable; // 门段已登记，确定性复跑必 ok
+                if (!rr.ok) unreachable; // Registered at the gate section; deterministic
+                // re-runs must be ok
             }
         }
-        // 4c：marker 跨段用点取（zres 槽免存；子 R 类型；本站段＋末站尾 ret 用点各取）。
+        // 4c: marker cross-segment use-point fetch (zres slots need no store; child R
+        // types; this-station segments + last-station tail ret use points each fetch).
         for (zspill_marks.items) |zmr| {
             var ulist: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
             defer ulist.deinit(gpa);
@@ -6922,10 +7627,11 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             }
             if (ulist.items.len == 0) continue;
             const mr_ty = sites.items[zmr.si].child_r_ty;
-            // P1：源＝marker spill 帧槽（done 臂已存；“zres 免存”删，4c 形保留只换源）。
+            // P1: source = marker spill frame slots (done arms already stored; "zres
+            // no-store" gone, the 4c shape kept with only the source swapped).
             var mr_si: u32 = 0;
             while (mr_si < spill_vals.items.len) : (mr_si += 1) if (spill_vals.items[mr_si] == zmr.marker) break;
-            if (mr_si >= spill_vals.items.len) unreachable; // survey 已登记
+            if (mr_si >= spill_vals.items.len) unreachable; // survey already registered
             const mlfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
                 .ty = Air.internedToRef((try pt.singleMutPtrType(mr_ty)).toIntern()),
                 .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = spill_base + mr_si }),
@@ -6937,11 +7643,14 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             var walker = RefWalker{ .sema = sema };
             for (ulist.items) |u| {
                 const rr = try walker.visit(u, .{ .replace = .{ .old = zmr.marker, .new = mlld.toRef() } });
-                if (!rr.ok) unreachable; // 门段已登记，确定性复跑必 ok
+                if (!rr.ok) unreachable; // Registered at the gate section; deterministic
+                // re-runs must be ok
             }
         }
         try else_arm_l.appendSlice(gpa, segs.items[k].items);
-        // 4b：本段定义 spill 存（段尾；后段/尾用点经帧续命，首入先行＋主干序铁律）。
+        // 4b: in-segment definitions spilled at stores (segment tails; post-segment/tail
+        // use points live on through the frame, first entry ahead + main-trunk order
+        // iron rule).
         for (spill_vals.items, 0..) |sv, si| {
             var defined = false;
             for (segs.items[k].items) |m| if (m == sv) {
@@ -6961,8 +7670,9 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             try else_arm_l.appendSlice(gpa, &.{ sfp, sst });
         }
         if (k + 1 == sites.items.len) {
-            // 4b：尾 ret 跨段用点 spill 取（末站 else 头，支配 res_store；单点 remap）。
-            // P1：marker 尾 ret 走 4c（此处跳过，禁双取）。
+            // 4b: tail ret cross-segment use-point spill fetch (last-station else head,
+            // dominating res_store; single-point remap).
+            // P1: marker tail rets take 4c (skipped here, no double fetch).
             for (spill_vals.items, 0..) |sv, si| {
                 {
                     var is_mark = false;
@@ -6990,9 +7700,11 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 try else_arm_l.appendSlice(gpa, &.{ lfp, lld });
                 var walker = RefWalker{ .sema = sema };
                 const rr = try walker.visit(zret, .{ .replace = .{ .old = sv, .new = lld.toRef() } });
-                if (!rr.ok) unreachable; // 门段已登记，确定性复跑必 ok
+                if (!rr.ok) unreachable; // Registered at the gate section; deterministic
+                // re-runs must be ok
             }
-            // 尾 ret 操作数现读（marker remap 后鲜值；接 spill 同步覆写本键）。
+            // Read tail ret operands live (fresh values after marker remap; spill sync
+            // overwrites this key).
             const zret_ref: Air.Inst.Ref = sema.air_instructions.items(.data)[@intFromEnum(zret)].un_op;
             if (result_ptr_ref) |rp| {
                 const res_store = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
@@ -7000,12 +7712,14 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 } } });
                 try else_arm_l.append(gpa, res_store);
             }
-            // else 臂静态直跳 DONE。
+            // else arm statically jumps straight to DONE.
             const z_done_jump = try lw.appendZBr(z_done_id);
             try else_arm_l.appendSlice(gpa, &.{z_done_jump});
         } else {
-            // 强制回卷（spec §5.2/R2；旧机 cancelPtr 原生 if 同形）：done 后查 canceling→
-            // then 直接 ret.done（截断后续站；defer 自然触发，result 未写合语义），else 续主干。
+            // Force rollback (spec section 5.2/R2; the old cancelPtr native-if isomorphic
+            // shape): after done check canceling -> then returns ret.done directly (cutting
+            // later stations; defer triggers naturally, result unwritten matches
+            // semantics), else continues the main trunk.
             const bool_ty = Type.fromInterned(.bool_type);
             const bool_ref = Air.internedToRef(bool_ty.toIntern());
             const tc = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
@@ -7020,7 +7734,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 .ty = bool_ref, .operand = cp.toRef(),
             } } });
             const cret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = done_ref } });
-            // cret 仅居 then 臂（线性流禁 ret，否则截断后续；def 闭包：then 自备）。
+            // cret lives only in the then arm (linear flow bans ret, otherwise later code
+            // cut off; def closure: then self-sufficient).
             try else_arm_l.appendSlice(gpa, &.{ tc, cp, cld });
             var ccont: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
             defer ccont.deinit(gpa);
@@ -7055,7 +7770,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         if (k == npre) try z_main.append(gpa, cond);
         inner = cond;
     }
-    // 统一双尾（leaf 同构）：DONE 完成唯一返回点，EXIT 挂起唯一返回点。
+    // Unified twin tails (isomorphic with leaf): DONE the sole completion return point,
+    // EXIT the sole suspend return point.
     const z_done_lbl = try lw.appendZLabel(z_done_id);
     const z_dret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = done_ref } });
     const z_exit_lbl = try lw.appendZLabel(z_exit_id);
@@ -7073,24 +7789,27 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
 }
 
 fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.SemaError!bool {
-    // 删旧机：plant 全接管（他形明确拒绝，marker 残留→codegen TODO 旧语义）。
-    // 旧机（CompCtx/chain/seg/clone＋isDataInline/isCallTag）已删，见 git 历史。
+    // Delete the old machine: plant takes everything over (other shapes explicitly
+    // rejected, leftover markers -> codegen TODO with old semantics). Old machine
+    // (CompCtx/chain/seg/clone + isDataInline/isCallTag) deleted, see git history.
     return try lowerCompPlant1b1(pt, func_index, sema);
 }
 
-/// AIR 全量 Ref 访问器（param uses 改写＋跨块检查）。
-/// 设计：layer-1 按 Data 变体泛处理（全 tag 自动覆盖）；layer-2 按 tag 处理
-/// 含 Ref 的 extra；未知一律返回 ok=false（调用方跳过函数，保基线）。
-/// 约束：visit 内禁 append（切片稳定假设）；Ref 比对恒经 toIndex 守卫
-/// （类型/const 的 interned ref 自动排除，防串扰）。
+/// AIR omniscient Ref visitor (param uses rewriting + cross-block checks).
+/// Design: layer-1 generically handles Data variants (all tags auto-covered); layer-2
+/// handles per-tag extras containing Refs; anything unknown returns ok=false (callers skip
+/// the function, preserving the baseline).
+/// Constraints: no appends inside visit (slice-stability assumption); Ref comparison
+/// always passes the toIndex guard (interned refs of types/consts auto-excluded,
+/// preventing crosstalk).
 const RefWalker = struct {
     sema: *Sema,
 
     const Ctx = union(enum) {
         find: Air.Inst.Index,
         replace: struct { old: Air.Inst.Index, new: Air.Inst.Ref },
-        // P2 自建断言：校验操作数引用完整性（defined-set 未命中即 dangling→ok=false；
-        // infallible：contains 纯读，诊断走 log）。
+        // P2 home-grown assertion: verify operand reference integrity (defined-set miss =
+        // dangling -> ok=false; infallible: contains is read-only, diagnostics go to log).
         verify: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     };
     const Res = struct { ok: bool, found: bool };
@@ -7122,13 +7841,15 @@ const RefWalker = struct {
             }
         }.f;
         switch (tag) {
-            // Bin 形 {lhs, rhs}（ty_pl 系 TyPlBin 组；pl_op 系 select/mul_add）。
+            // Bin shape {lhs, rhs} (ty_pl family is the TyPlBin group; pl_op family is
+            // select/mul_add).
             .slice, .slice_elem_ptr, .ptr_elem_ptr, .ptr_add, .ptr_sub,
             .add_with_overflow, .sub_with_overflow, .mul_with_overflow, .shl_with_overflow,
             .select, .mul_add, .cmp_vector, .cmp_vector_optimized,
             .z_resume, .z_cancel,
             => return bin2(w, payload, ctx),
-            // vector_store_elem payload 同 Bin（vector_ptr 走变体层）。
+            // vector_store_elem payload same as Bin (vector_ptr handled at the variant
+            // layer).
             .vector_store_elem => return bin2(w, payload, ctx),
             .struct_field_ptr, .struct_field_val => {
                 return w.slot(@ptrCast(&items[payload]), ctx);
@@ -7154,13 +7875,13 @@ const RefWalker = struct {
                 }
                 return .{ .ok = ok, .found = found };
             },
-            // 无 Ref extra（体为 index 列表/u32/字符串/类型，安全忽略）。
+            // No Ref extra (bodies are index lists/u32/strings/types, safely ignored).
             .block, .dbg_inline_block, .loop, .cond_br,
             .@"try", .try_cold, .try_ptr, .try_ptr_cold,
             .z_labeladdr, .z_indirectbr,
             .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline,
             => return .{ .ok = true, .found = false },
-            // 未覆盖（含 Ref extra 或未知）：保守跳过函数。
+            // Uncovered (with Ref extra or unknown): conservatively skip the function.
             else => return .{ .ok = false, .found = false },
         }
     }
@@ -7170,16 +7891,17 @@ const RefWalker = struct {
         const tags = sema.air_instructions.items(.tag);
         const datas = sema.air_instructions.items(.data);
         const tag = tags[@intFromEnum(idx)];
-        // tag switch：变体归属以 print.zig 分组为准（误归类=坏解码，宁可漏进 else 跳过）。
+        // tag switch: variant membership follows print.zig grouping (miscategorization =
+        // bad decoding; better to leak into else and skip).
         switch (tag) {
-            // un_op（print writeUnOp 组）：单值操作数。
+            // un_op (print writeUnOp group): single value operand.
             .is_null, .is_non_null, .is_null_ptr, .is_non_null_ptr, .is_err, .is_non_err,
             .is_err_ptr, .is_non_err_ptr, .ret, .ret_safe, .ret_load, .is_named_enum_value,
             .tag_name, .error_name, .sqrt, .sin, .cos, .tan, .exp, .exp2, .log, .log2,
             .log10, .floor, .ceil, .round, .trunc_float, .neg, .neg_optimized,
             .cmp_lt_errors_len, .set_err_return_trace, .c_va_end,
             => return w.slot(&datas[@intFromEnum(idx)].un_op, ctx),
-            // bin_op（print writeBinOp 组）：双值操作数。
+            // bin_op (print writeBinOp group): dual value operands.
             .add, .add_optimized, .add_safe, .add_wrap, .add_sat, .sub, .sub_optimized,
             .sub_safe, .sub_wrap, .sub_sat, .mul, .mul_optimized, .mul_safe, .mul_wrap,
             .mul_sat, .div_float, .div_trunc, .div_floor, .div_exact, .rem, .mod,
@@ -7195,7 +7917,8 @@ const RefWalker = struct {
                 const r2 = w.slot(&datas[@intFromEnum(idx)].bin_op.rhs, ctx);
                 return .{ .ok = r1.ok and r2.ok, .found = r1.found or r2.found };
             },
-            // ty_op（print writeTyOp 组＋z_yield 系）：只换 operand（ty 系类型串扰由 toIndex 守卫）。
+            // ty_op (print writeTyOp group + z_yield family): swap only the operand (type
+            // crosstalk on ty handled by the toIndex guard).
             .not, .bitcast, .load, .fptrunc, .fpext, .intcast, .intcast_safe, .trunc,
             .optional_payload, .optional_payload_ptr, .optional_payload_ptr_set,
             .errunion_payload_ptr_set, .wrap_optional, .unwrap_errunion_payload,
@@ -7209,52 +7932,57 @@ const RefWalker = struct {
             .error_set_has_value, .addrspace_cast, .c_va_arg, .c_va_copy,
             .z_yield, .z_task, .z_task_ty,
             => return w.slot(&datas[@intFromEnum(idx)].ty_op.operand, ctx),
-            // 无值 Ref（no_op/.ty/.arg/dbg/repeat/inferred/ty_nav 系）：安全忽略。
+            // Value-less Refs (no_op/.ty/.arg/dbg/repeat/inferred/ty_nav family): safely
+            // ignored.
             .trap, .breakpoint, .dbg_empty_stmt, .unreach, .ret_addr, .frame_addr,
             .save_err_return_trace_index, .alloc, .ret_ptr, .err_return_trace, .c_va_start,
             .arg, .dbg_stmt, .repeat, .inferred_alloc, .inferred_alloc_comptime,
             .runtime_nav_ptr,
             .z_label,
-            // z-pass P3：z_br 载荷纯 id（ZLabel 别名），无值引用。
+            // z-pass P3: z_br payload is a pure id (ZLabel alias), no value references.
             .z_br,
             => return .{ .ok = true, .found = false },
-            // br：只换 operand（block_inst 系 index）。switch_dispatch 另走 SKIP。
+            // br: swap only the operand (block_inst is an index). switch_dispatch takes
+            // the SKIP road.
             .br => return w.slot(&datas[@intFromEnum(idx)].br.operand, ctx),
-            // pl_op＋无 Ref extra：换 operand 即可。
+            // pl_op + no Ref extra: swapping the operand suffices.
             .cond_br, .@"try", .try_cold, .try_ptr, .try_ptr_cold,
             .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline, .wasm_memory_grow,
             .z_indirectbr,
-            // z-pass P3：z_condbr 载荷纯 id 对（ZCondBr），只 operand 真引用。
+            // z-pass P3: z_condbr payload is a pure id pair (ZCondBr); only the operand is
+            // a true reference.
             .z_condbr,
             => return w.slot(&datas[@intFromEnum(idx)].pl_op.operand, ctx),
-            // pl_op＋switch extra：只换 operand（被测值真引用）；extra 全跳过——
-            // hints 系 u32 包、items/ranges 系 comptime 常量（toIndex 恒 null，换无妨但无谓）、
-            // bodies 系 index 表（flat 扫描逐条覆盖）。误换 match 表＝静默错码，故显式跳过。
+            // pl_op + switch extra: swap only the operand (the tested value is the true
+            // reference); skip all of extra - hints are u32 bags, items/ranges are
+            // comptime constants (toIndex always null, swapping harmless but pointless),
+            // bodies are index tables (flat scan covers each). Swapping the match table by
+            // mistake = silent miscompile, so explicitly skipped.
             .switch_br, .loop_switch_br => return w.slot(&datas[@intFromEnum(idx)].pl_op.operand, ctx),
-            // pl_op＋Bin extra：operand＋lhs/rhs。
+            // pl_op+Bin extra:operand+lhs/rhs.
             .select, .mul_add => {
                 const r1 = w.slot(&datas[@intFromEnum(idx)].pl_op.operand, ctx);
                 const r2 = w.extra(tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
                 return .{ .ok = r1.ok and r2.ok, .found = r1.found or r2.found };
             },
-            // pl_op＋AtomicRmw extra：operand＋extra.operand。
+            // pl_op+AtomicRmw extra:operand+extra.operand.
             .atomic_rmw => {
                 const r1 = w.slot(&datas[@intFromEnum(idx)].pl_op.operand, ctx);
                 const r2 = w.extra(tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
                 return .{ .ok = r1.ok and r2.ok, .found = r1.found or r2.found };
             },
-            // pl_op＋Call extra：func（operand）＋args 表。
+            // pl_op + Call extra: func (operand) + args table.
             .call, .call_always_tail, .call_never_tail, .call_never_inline => {
                 const r1 = w.slot(&datas[@intFromEnum(idx)].pl_op.operand, ctx);
                 const r2 = w.extra(tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
                 return .{ .ok = r1.ok and r2.ok, .found = r1.found or r2.found };
             },
-            // ty_pl＋无 Ref extra（index 体/u32）：安全忽略。
+            // ty_pl + no Ref extra (index bodies/u32): safely ignored.
             .block, .dbg_inline_block, .loop, .z_labeladdr,
             => return .{ .ok = true, .found = false },
-            // ty_pl＋z marker（含 Ref extra）：z_call trailing 唯一 inner `.call` ref
-            // （args_len 仅记数；用户实参归 inner 所有，不重复拥有）；
-            // z_spawn＝ZSpawn{allocator, call, alloc} 三槽全访。
+            // ty_pl + z marker (with Ref extra): z_call trailing's unique inner `.call` ref
+            // (args_len counts only; user args belong to inner, no double ownership);
+            // z_spawn = ZSpawn{allocator, call, alloc}, visit all three slots.
             .@"z_call" => {
                 const pay = datas[@intFromEnum(idx)].ty_pl.payload;
                 return w.slot(@ptrCast(&w.sema.air_extra.items[pay + 1]), ctx);
@@ -7267,16 +7995,16 @@ const RefWalker = struct {
                 const r3 = w.slot(@ptrCast(&items[pay + 2]), ctx);
                 return .{ .ok = r1.ok and r2.ok and r3.ok, .found = r1.found or r2.found or r3.found };
             },
-            // ty_pl＋Bin extra（TyPlBin 组＋z 双通道）：lhs/rhs。
+            // ty_pl + Bin extra (TyPlBin group + z dual channel): lhs/rhs.
             .slice, .slice_elem_ptr, .ptr_elem_ptr, .ptr_add, .ptr_sub,
             .add_with_overflow, .sub_with_overflow, .mul_with_overflow, .shl_with_overflow,
             .z_resume, .z_cancel,
             => return w.extra(tag, datas[@intFromEnum(idx)].ty_pl.payload, ctx),
-            // ty_pl＋杂 Ref extra（各 1～3 槽，见 extra()）：逐 tag 处理。
+            // ty_pl + misc Ref extra (1-3 slots each, see extra()): handle per tag.
             .struct_field_ptr, .struct_field_val, .union_init, .field_parent_ptr,
             .cmpxchg_weak, .cmpxchg_strong, .cmp_vector, .cmp_vector_optimized,
             => return w.extra(tag, datas[@intFromEnum(idx)].ty_pl.payload, ctx),
-            // 独立变体：atomic_load/prefetch/reduce/vector_store_elem。
+            // Independent variants: atomic_load/prefetch/reduce/vector_store_elem.
             .atomic_load => return w.slot(&datas[@intFromEnum(idx)].atomic_load.ptr, ctx),
             .prefetch => return w.slot(&datas[@intFromEnum(idx)].prefetch.ptr, ctx),
             .reduce, .reduce_optimized => return w.slot(&datas[@intFromEnum(idx)].reduce.operand, ctx),
@@ -7285,16 +8013,20 @@ const RefWalker = struct {
                 const r2 = w.extra(tag, datas[@intFromEnum(idx)].vector_store_elem.payload, ctx);
                 return .{ .ok = r1.ok and r2.ok, .found = r1.found or r2.found };
             },
-            // 未覆盖（含 Ref extra 或未知：switch/asm/shuffle/aggregate/z_driver 等）：
-            // 保守跳过函数（基线安全；覆盖度随探针增量扩展）。
+            // Uncovered (with Ref extra or unknown: switch/asm/shuffle/aggregate/z_driver
+            // etc.): conservatively skip the function (baseline-safe; coverage grows with
+            // probes).
             else => return .{ .ok = false, .found = false },
         }
     }
 };
 
-/// P2 自建断言配套：AIR 快照＋回滚（lowerLeaf/lowerCompositor 非成功即恢复 lowering 前
-/// 状态，marker 残留→codegen TODO 旧语义；孤儿变异永不外泄——改写前置门原则的制度兜底）。
-/// extra 全量拷贝（含隐藏槽回填等原位覆写位；main_block 槽在列，一并恢复）。
+/// P2 home-grown assertion kit: AIR snapshot + rollback (lowerLeaf/lowerCompositor
+/// restore the pre-lowering state on anything but success, leftover markers -> codegen
+/// TODO with old semantics; orphaned mutations never leak - the institutional backstop
+/// of the mutate-then-read-only principle).
+/// extra fully copied (including hidden-slot backfills and other in-place overwrite
+/// slots; the main_block slot listed, restored together).
 const ZSnap = struct {
     tags: []Air.Inst.Tag = &.{},
     datas: []Air.Inst.Data = &.{},
@@ -7324,9 +8056,12 @@ const ZSnap = struct {
     }
 };
 
-/// P2 自建断言（成功路径专检）：①引用完整性（可达体一切操作数 ref 落常量/arg/体定义，
-/// 孤儿引用当场抓——bly/prev-seg 类）；②可达体零 marker 残留。支配/SSA 精查归 LLVM
-/// verifier。false＝回滚＋明确拒绝（调用方执行）。switch 臂 v1 跳过（欠覆盖文档化）。
+/// P2 home-grown assertion (success-path-only check): (1) reference integrity (every
+/// operand ref of reachable bodies lands on constants/args/body definitions - orphan
+/// references caught on the spot); (2) zero marker residue in reachable bodies.
+/// Dominance/SSA fine checks belong to the LLVM verifier. false = rollback + explicit
+/// rejection (executed by the caller). switch arms v1 skipped (under-coverage
+/// documented).
 fn zAssertLowered(sema: *Sema) Zcu.SemaError!bool {
     const gpa = sema.gpa;
     const tags = sema.air_instructions.items(.tag);
@@ -7350,7 +8085,8 @@ fn zAssertLowered(sema: *Sema) Zcu.SemaError!bool {
                 log.debug("zassert: body lists unknown inst %{}", .{@intFromEnum(inst)});
                 return false;
             }
-            // switch 臂展开（comp switch 容器；zAssertKids 定长槽装不下多臂）。
+            // Expand switch arms (comp switch container; zAssertKids fixed slots cannot
+            // hold multiple arms).
             const itag = tags[@intFromEnum(inst)];
             if (itag == .switch_br or itag == .loop_switch_br) {
                 const tmp_s: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
@@ -7372,8 +8108,10 @@ fn zAssertLowered(sema: *Sema) Zcu.SemaError!bool {
     var defined: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer defined.deinit(gpa);
     for (bodies.items) |bd| { for (bd) |inst| try defined.put(gpa, inst, {}); }
-    // 发射序 DFS（顺序检查：flat 区 use-before-def 到不了 verifier，直接死 codegen；
-    // 合法 AIR 恒 def 先行，违例即孤儿/错序发射。结构引用（br/repeat）只查成员。
+    // Emission-order DFS (order check: use-before-def in flat zones never reaches the
+    // verifier, dying straight in codegen; legal AIR always defines first, violations
+    // mean orphan/misordered emission. Structural references (br/repeat) check membership
+    // only.
     var seen: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer seen.deinit(gpa);
     var walker = RefWalker{ .sema = sema };
@@ -7381,7 +8119,8 @@ fn zAssertLowered(sema: *Sema) Zcu.SemaError!bool {
     return true;
 }
 
-/// P2：嵌套体解码（纯读零变异；null＝越界/形状坏；switch 臂 v1 跳过欠覆盖文档化）。
+/// P2: nested-body decoding (read-only, zero mutation; null = out-of-bounds / bad shape;
+/// switch arms v1 skipped, under-coverage documented).
 const ZKids = struct { n: usize, b: [2][]const Air.Inst.Index };
 fn zAssertKids(sema: *Sema, inst: Air.Inst.Index) ?ZKids {
     const tags = sema.air_instructions.items(.tag);
@@ -7437,9 +8176,12 @@ fn zAssertKids(sema: *Sema, inst: Air.Inst.Index) ?ZKids {
     return r;
 }
 
-/// P2：真发射序 DFS（codegen 顺序直译，def 必须先行；合法 AIR 恒成立）。
-/// seen 单调不清零（终结/label 不清：引用已算出值即可发射不崩，真支配违例交 verifier）。
-/// 结构引用（br/repeat）只查全集成员（非值，无 null 风险）。
+/// P2: true emission-order DFS (codegen translates in order straight through, defs must
+/// come first; always holds for legal AIR).
+/// seen monotonically never cleared (terminators/labels don't clear: emitting needs only
+/// computed values to not crash; true dominance violations go to the verifier).
+/// Structural references (br/repeat) check only full-set members (non-values, no null
+/// risk).
 fn zAssertEmitOrder(
     sema: *Sema,
     body: []const Air.Inst.Index,
@@ -7481,7 +8223,8 @@ fn zAssertEmitOrder(
             return false;
         }
         try seen.put(sema.gpa, inst, {});
-        // switch 臂展开（comp switch 容器；zAssertKids 定长槽装不下多臂）。
+        // Expand switch arms (comp switch container; zAssertKids fixed slots cannot hold
+        // multiple arms).
         if (t == .switch_br or t == .loop_switch_br) {
             const tmp_s: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
             const usw = tmp_s.unwrapSwitch(inst);
@@ -7501,7 +8244,8 @@ fn zAssertEmitOrder(
     return true;
 }
 
-/// P2 回滚卫生：drop 本函数 frame 登记（模板键同去；布局属被拒体，不可下游复用）。
+/// P2 rollback hygiene: drop this function's frame registration (template keys go too;
+/// layouts belong to rejected bodies, never reused downstream).
 fn zDropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
@@ -7510,24 +8254,33 @@ fn zDropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
     _ = zcu.frame_ty_of.swapRemove(@enumFromInt(@intFromEnum(on)));
 }
 
-/// z-pass 2b-1：CFG survey——递归体树遍历（只观测不决策；发射零行为变化）。
-/// 跑在一切门与合成之前（REJECT 体亦覆盖），输入 Sema 原始体（survey 期零 append，
-/// extra 切片借用稳定；记录全是索引，天然免疫重分配）。输出 body 归属＋suspend 点表
-/// （2b-2 切分／2c 结构门输入；`suspendInLoop`＝2c 判据）。未知形状一律 complete=false
-/// （响亮，不跳函数）；OOM 向上传播。信任分层：体级切片手写守卫（fits），switch 内部
-/// 复用上游实战迭代器（unwrapSwitch/CaseIterator，print＋Liveness 同构）；cond trailing
-/// 经 Sema 发射证实为 Index 表（zirCondBr  append 的即 instructions.items []Index；
-/// Air.zig 注的 Ref 系宽松措辞），直接按 Index 读；末尾扁平自审计（任一 z_yield 漏网即
-/// incomplete，防 walker 盲区静默）。
+/// z-pass 2b-1: CFG survey - recursive body-tree walk (observes only, never decides;
+/// emission changes zero behavior). Runs before all gates and synthesis (REJECT bodies
+/// covered too), taking Sema's original bodies as input (zero appends at survey time,
+/// extra slice borrows stable; every record is an index, naturally immune to
+/// reallocation). Outputs body membership + suspend point table (inputs to the 2b-2
+/// split / 2c structure gate; `suspendInLoop` = the 2c criterion). Unknown shapes always
+/// yield complete=false (loud, never skipping functions); OOM propagates upward. Trust
+/// layering: body-level slices hand-guarded (fits); switch internals reuse upstream
+/// battle-tested iterators (unwrapSwitch/CaseIterator, isomorphic with print+Liveness);
+/// cond trailing confirmed via Sema emission as an Index table (zirCondBr appends
+/// instructions.items []Index; Air.zig's Ref note is loose wording), read directly as
+/// Index; flat self-audit at the end (any z_yield slipping the net means incomplete,
+/// guarding against walker blind spots).
 ///
-/// z-pass 2b-2：嵌套切分发射（split-in-place；spec §2 §3，发射形见 step1 档）。
-/// 输入＝survey 树（体归属＋挂起点，位置免疫式）；不重扫 AIR。只切直接包含体：
-/// head 原位收尾 `store pc=R＋ret.yielded`，tail（含原臂尾 ret）搬家到顶层 R；R 尾原 ret
-/// 保留即 merge（臂内自收尾——cond noreturn 双臂内联形所迫，无 M、无重分发、无 merge 块）。
-/// 多 suspend 迭代切（R 含后点则其尾仍 store+ret）。
-/// 不变量：切分是“把 dispatch 表加行＋体索引重排”，不改变任何值的 def/use 归属语义——
-/// 该 spill 的仍 spill（只是用段号变“挂起序号”，见 segOf）；故 2b-2 与 spill
-/// 解耦：spill 逻辑一行不动，只换段号来源（pos/yields→survey 挂起序号）。
+/// z-pass 2b-2: nested split emission (split-in-place; spec sections 2 and 3, emission
+/// shapes in the step1 file). Input = the survey tree (body membership + suspend points,
+/// position-immune); never re-scans AIR. Splits only directly-containing bodies: head
+/// ends in place with `store pc=R + ret.yielded`, tail (with the original arm-tail ret)
+/// moves to a top-level R; a kept original ret at the R tail is a merge (self-terminating
+/// inside the arm - forced by the cond-noreturn dual-arm inline shape, no M, no
+/// redistribution, no merge blocks). Multiple suspends split iteratively (an R containing
+/// later points still ends store+ret). Invariant: splitting only adds dispatch-table
+/// rows + reorders body indices, never changing any value's def/use membership
+/// semantics - whatever spills still spills (only the segment numbers become suspend
+/// ordinals, see segOf); so 2b-2 decouples from spill: spill logic untouched line by
+/// line, only the segment-number source changes (pos/yields -> survey suspend
+/// ordinals).
 const CfgSurvey = struct {
     const Slot = enum { main, block_body, loop_body, then_body, else_body, try_body, case_body, switch_else, inline_body };
     const BodyInfo = struct { owner: ?Air.Inst.Index, slot: Slot, aux: u32, loop_depth: u32, len: u32 };
@@ -7537,7 +8290,7 @@ const CfgSurvey = struct {
     body_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
     yields: std.ArrayListUnmanaged(YieldSite) = .empty,
     complete: bool = true,
-    /// 首个降级原因（粘滞；取证用常驻）。
+    /// First downgrade reason (sticky; resident for forensics).
     why: Why = .none,
     const Why = enum { none, nest, fits_block, fits_cond, fits_try, fits_tryptr, fits_inline, audit };
 
@@ -7547,20 +8300,22 @@ const CfgSurvey = struct {
         s.yields.deinit(gpa);
     }
 
-    /// 降级（首因粘滞＋响亮）。
+    /// Downgrade (first-cause sticky + loud).
     fn mark(s: *CfgSurvey, w: Why) void {
         if (s.why == .none) s.why = w;
         s.complete = false;
     }
 
-    /// 体级越界守卫（start+len 不出 total）。
+    /// Body-level bounds guard (start+len stays inside total).
     fn fits(total: usize, start: usize, len: u32) bool {
         const l: usize = len;
         return start <= total and l <= total - start;
     }
 
-    /// 任一 suspend 落在 loop 体直体内（2c 结构门输入；臂内挂起——then/else/block——
-    /// 由现有 splice 接管，loop 仅是其祖先，不构成直挂拒因；2b 只记录不决策）。
+    /// Any suspend landing directly inside a loop body (2c structure-gate input; in-arm
+    // suspends - then/else/block - taken over by the existing splice, loops merely
+    /// their ancestors, never constituting direct-hang rejection; 2b only records, never
+    /// decides).
     fn suspendInLoopBody(s: *const CfgSurvey) bool {
         for (s.yields.items) |y| {
             if (s.bodies.items[y.body].slot == .loop_body) return true;
@@ -7572,7 +8327,8 @@ const CfgSurvey = struct {
         const gpa = sema.gpa;
         try s.bodies.append(gpa, .{ .owner = null, .slot = .main, .aux = 0, .loop_depth = 0, .len = @intCast(main_body.len) });
         try s.walkBody(sema, 0, main_body, 0, 0);
-        // 自审计：扁平全部 z_yield 必须已入表（漏网＝walker 盲区）。
+        // Self-audit: every flat z_yield must be tabled (slipping the net = walker blind
+        // spot).
         const tags = sema.air_instructions.items(.tag);
         for (tags, 0..) |tag, i| {
             if (tag != .z_yield) continue;
@@ -7590,9 +8346,11 @@ const CfgSurvey = struct {
         for (s.yields.items) |y| {
             log.debug("cfg yield %{}: body{} pos={}", .{ @intFromEnum(y.inst), y.body, y.pos });
         }
-        // 臂内 tag 取证（2b-2b 发射输入：tail 有无 ret/内层 call 待定；常驻，零行为）。
-        // 取体：body_of 反查每条顶层归属？不——survey 只记 owner/payload，臂体走 extra 重读
-        // （survey 期零 append，借用稳定；只读 then/else 两臂，fits 已验）。
+        // In-arm tag forensics (2b-2b emission input: whether tail has ret / inner call
+        // pending; resident, zero behavior).
+        // Take bodies: body_of reverse-looks-up each top-level membership? No - survey
+        // records only owner/payload; arm bodies re-read extra (zero appends at survey
+        // time, borrowing stable; reads only then/else arms, fits verified).
         for (s.yields.items) |y| {
             const b = s.bodies.items[y.body];
             const owner = b.owner orelse continue;
@@ -7615,7 +8373,8 @@ const CfgSurvey = struct {
                 }
             }
         }
-        // 容器取证（2b-2c 输入：cond 直接容器成员＋顶层 main 布局；仅有 suspend 时输出）。
+        // Container forensics (2b-2c input: cond direct-container membership + top-level
+        // main layout; outputs only when suspends exist).
         for (main_body, 0..) |minst, k| {
             log.debug("cfg main Tag[{}]=%{} {s}", .{ k, @intFromEnum(minst), @tagName(tags[@intFromEnum(minst)]) });
         }
@@ -7626,11 +8385,11 @@ const CfgSurvey = struct {
             const cbody = s.body_of.get(owner) orelse continue;
             const cb = s.bodies.items[cbody];
             log.debug("cfg container cond=%{} cbody{} slot={s} len={}", .{ @intFromEnum(owner), cbody, @tagName(cb.slot), cb.len });
-            if (cbody == 0) continue; // main 已转储
+            if (cbody == 0) continue; // main already dumped
             const cowner = cb.owner orelse continue;
             const cdatas = sema.air_instructions.items(.data);
             if (tags[@intFromEnum(cowner)] != .block) {
-                log.debug("cfg container owner-kind {s} (non-block, 待查)", .{@tagName(tags[@intFromEnum(cowner)])});
+                log.debug("cfg container owner-kind {s} (non-block, pending)", .{@tagName(tags[@intFromEnum(cowner)])});
                 continue;
             }
             const cpay = cdatas[@intFromEnum(cowner)].ty_pl.payload;
@@ -7677,7 +8436,8 @@ const CfgSurvey = struct {
                     const tl = cex.data.then_body_len;
                     const el = cex.data.else_body_len;
                     if (!fits(extra.len, cex.end, tl) or !fits(extra.len, @as(usize, cex.end) + tl, el)) { s.mark(.fits_cond); continue; }
-                    // trailing 经发射证实为 Index 表（非 Ref），直接读。
+                    // trailing confirmed via emission as an Index table (not Ref); read
+                    // directly.
                     const then_idxs: []const Air.Inst.Index = @ptrCast(extra[cex.end..][0..tl]);
                     const else_idxs: []const Air.Inst.Index = @ptrCast(extra[cex.end + tl ..][0..el]);
                     try s.addBody(sema, inst, .then_body, 0, loop_depth, then_idxs, nest);
@@ -7718,12 +8478,16 @@ const CfgSurvey = struct {
     }
 };
 
-/// plain fn 内顶层 z_resume/z_cancel 逐个展开（caller 侧 drive 共享；cancel 多
-/// canceling 置位＋已置跳过分支，spec §5.5）。callee 侧 yield 值物化留待后续实现，
-/// 故 z_yield 有跨块 uses 的 leaf 仍由 lowerLeaf 跳过——deny 复用）。
-/// 链路：lhs 须为同体 spawn 的 try 成功值（跨函数传 task 留待后续实现）；actor 即 spawn 内层
-/// callee（Task 头不存函数指针，同体反查零结构改动；跨函数方案待真需求再议）。
-/// per-marker 独立；任一步骤不合即跳过该 marker（残留 → codegen TODO，基线行为）。
+/// Expand top-level z_resume/z_cancel one by one in plain fns (caller-side drive shared;
+/// cancel sets canceling + skips already-set branches, spec section 5.5). Yield-value
+/// materialization on the callee side left for later implementation, so leaves with
+/// cross-block uses of z_yield are still skipped by lowerLeaf - deny reuse).
+/// Links: lhs must be a try-success value of a same-body spawn (passing tasks across
+/// functions left for later implementation); actor is the spawn's inner callee (Task
+/// heads store no function pointer, same-body reverse lookup with zero structural
+/// changes; cross-function plans wait for true demand).
+/// Per-marker independent; any ill-fitting step skips that marker (residue -> codegen
+/// TODO, baseline behavior).
 fn expandDrive(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.SemaError!void {
     log.debug("expandDrive func={}", .{@intFromEnum(func_index)});
     const zcu = pt.zcu;
@@ -7732,8 +8496,9 @@ fn expandDrive(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu
     defer skipped.deinit(gpa);
     while (true) {
         const tags = sema.air_instructions.items(.tag);
-        // 块嵌套定位（main＋block/loop 体＋cond 双臂递归 DFS；首个未跳过 wins；
-        // 归属＋位置由 decodeDriveChain 定位，此处只找 target）。
+        // Block-nested locating (main + block/loop bodies + cond both-arm recursive DFS;
+        // first unskipped wins; decodeDriveChain locates membership + position, this only
+        // finds the target).
         const target = findUnskipped(sema, .drive, &skipped);
         const marker = target orelse return;
         const is_cancel = tags[@intFromEnum(marker)] == .z_cancel;
@@ -7748,7 +8513,8 @@ fn expandDrive(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu
     }
 }
 
-/// resume/cancel 共享 drive 解码结果（全 owned/值拷贝；user_args_owned 调用方释放）。
+/// resume/cancel share drive decode results (all owned/value copies; caller frees
+/// user_args_owned).
 const DriveDecode = struct {
     t_ref: Air.Inst.Ref,
     arg_ref: Air.Inst.Ref,
@@ -7758,12 +8524,15 @@ const DriveDecode = struct {
     sizeT: u64,
     callee_ref: Air.Inst.Ref,
     user_args_owned: std.ArrayListUnmanaged(Air.Inst.Ref),
-    loc: MarkerLoc, // L2-driver 块嵌套：marker 归属（体/cond 臂）＋位置
+    loc: MarkerLoc, // L2-driver block nesting: marker membership (body/cond arm) +
+    // position
 };
 
-/// drive 链解码（resume/cancel 共享；marker void＋Bin{t,arg}，t 须为同体 spawn try 值）。
-/// 成功 true（out 有效）；形状不合 false（调用方跳过，marker 残留保基线）。
-/// 约定：decode 期只读（append 可致重分配）；Ref 值拷贝 owned，用户实参拷 owned 数组（F12）。
+/// Decode the drive chain (shared by resume/cancel; marker void + Bin{t,arg}, t must be a
+/// same-body spawn try value). true on success (out valid); false on shape mismatch
+/// (caller skips, leftover markers preserve the baseline). Convention: decode time
+/// read-only (appends may reallocate); Ref values copied owned, user args copied into an
+/// owned array (F12).
 fn decodeDriveChain(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index, out: *DriveDecode) Zcu.SemaError!bool {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
@@ -7771,19 +8540,22 @@ fn decodeDriveChain(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index, out:
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
 
-    // —— decode 期（只读，无 append） ——
-    // marker：void；Bin{t, arg}（Sema 已 coerce arg 到 ResumeArg）。
+    // -- decode time (read-only, no appends) --
+    // marker: void; Bin{t, arg} (Sema already coerced arg to ResumeArg).
     const m_pay = datas[@intFromEnum(marker)].ty_pl.payload;
     const t_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[m_pay]);
     const arg_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[m_pay + 1]);
-    // t 须为同体 spawn 的 try 成功值（`const t = try @spawn(...)` 形状；其余留待后续实现）。
-    // 不变量：drive 先行时 spawn 链恒完整（marker/zcall/inner 未动），try 核对恒可达；
-    // z_resume/z_cancel 为 void（Sema 强制 t:*@Task()），恒不能作 t，无链式回溯需求。
+    // t must be a try-success value of a same-body spawn (the `const t = try @spawn(...)`
+    // shape; everything else left for later implementation).
+    // Invariant: when drive runs first the spawn chain stays complete
+    // (marker/zcall/inner untouched), so try matching always reaches; z_resume/z_cancel
+    // are void (Sema forces t:*@Task()), can never serve as t, no chained backtracking
+    // needed.
     const t_idx = t_ref.toIndexAllowNone() orelse return false;
     if (tags[@intFromEnum(t_idx)] != .@"try") return false;
     const spawn_marker = datas[@intFromEnum(t_idx)].pl_op.operand.toIndexAllowNone() orelse return false;
     if (tags[@intFromEnum(spawn_marker)] != .z_spawn) return false;
-    // spawn 链子集解码（alloc/try 形状与 resume 无关，不碰）。
+    // Decode the spawn-chain subset (alloc/try shapes independent of resume, untouched).
     const sm_ty = datas[@intFromEnum(spawn_marker)].ty_pl.ty.toType();
     if (sm_ty.zigTypeTag(zcu) != .error_union) return false;
     const Eu = sm_ty;
@@ -7806,7 +8578,8 @@ fn decodeDriveChain(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index, out:
     try user_args_owned.appendSlice(gpa, user_args);
     const callee_ref = ic_pl_op.operand;
     const callee_val = (sema.resolveValue(callee_ref) catch return false) orelse return false;
-    // callee 进 codegen（幂等；spawn 后跑亦再保一次。cycle 即跳过，F7 复用）。
+    // Bring callee into codegen (idempotent; running after spawn re-guarantees. cycle
+    // means skip, F7 reused).
     {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
@@ -7818,7 +8591,8 @@ fn decodeDriveChain(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index, out:
         pt.ensureFuncBodyUpToDate(fi) catch return false;
         _ = zcu.z_expand_active.swapRemove(fi);
     }
-    // Task 度量（state 联合 field 2；tag 序 running0/yielded1/resuming2/done3，与 ztask.zig 同）。
+    // Measure Task (state union field 2; tag order running0/yielded1/resuming2/done3,
+    // same as ztask.zig).
     try Task.resolveFields(pt);
     const sizeT = Task.abiSizeSema(pt) catch return false;
     const st = zcu.typeToStruct(Task) orelse return false;
@@ -7826,7 +8600,8 @@ fn decodeDriveChain(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index, out:
     const StateU = Type.fromInterned(st.field_types.get(ip)[2]);
     if (StateU.zigTypeTag(zcu) != .@"union") return false;
     const tag_ty = StateU.unionTagType(zcu) orelse return false;
-    // marker 归属定位（main 顶层＋block/loop 嵌套；decode 期只读，位置值为准）。
+    // Locate marker membership (main top level + block/loop nesting; decode-time
+    // read-only, positions authoritative).
     const loc = locateMarkerBody(sema, marker) orelse return false;
     out.* = .{
         .t_ref = t_ref,
@@ -7842,10 +8617,11 @@ fn decodeDriveChain(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index, out:
     return true;
 }
 
-/// drive 合成（resume/cancel 共享）：state 置 .resuming＋arg 入槽＋frame/result 推导＋
-/// actor 重调＋yielded/done 原生 if。返回 exp（调用方负责 splice＋marker 处理）。
-/// 全输入经 DriveDecode 值拷贝；user_args 切片只读（调用方 ArrayList 合成期不再 append）。
-/// 形状性失败（理论不可达，decode 已验）返 null。
+/// Synthesize drive (shared by resume/cancel): state set to .resuming + arg into slot +
+/// frame/result derivation + actor re-call + yielded/done native if. Return exp (the
+/// caller handles splice + marker). All inputs value-copied through DriveDecode;
+/// user_args slices read-only (the caller's ArrayList never appends during synthesis).
+/// Shape failures (theoretically unreachable, decode already verified) return null.
 fn driveActorInner(pt: Zcu.PerThread, sema: *Sema, d: *const DriveDecode) Zcu.SemaError!?std.ArrayListUnmanaged(Air.Inst.Index) {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
@@ -7860,7 +8636,7 @@ fn driveActorInner(pt: Zcu.PerThread, sema: *Sema, d: *const DriveDecode) Zcu.Se
     const user_args = d.user_args_owned.items;
     const tmp_air: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
 
-    // —— 合成期（append；读重取，写按索引） ——
+    // -- synthesis time (appends; re-fetch reads, index writes) --
     const usize_ty = Type.fromInterned(.usize_type);
     const u8_many_ref = Air.internedToRef((try pt.ptrType(.{ .child = .u8_type, .flags = .{ .size = .many } })).toIntern());
     const state_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(StateU)).toIntern());
@@ -7880,26 +8656,31 @@ fn driveActorInner(pt: Zcu.PerThread, sema: *Sema, d: *const DriveDecode) Zcu.Se
         break :blk Type.fromInterned(zcu.z_actor_ret_ty);
     };
     const ar_yielded = Air.internedToRef((try pt.enumValueFieldIndex(actor_ty, z_actor_yielded)).toIntern());
-    // 零位宽 ResumeArg（void/struct{}）无 payload 可存，只置 tag（LLVM 无物可搬）。
+    // Zero-width ResumeArg (void/struct{}) has no payload to store; set only the tag
+    // (LLVM has nothing to move).
     const arg_ty = tmp_air.typeOf(arg_ref, ip);
     const need_payload = (arg_ty.abiSizeSema(pt) catch return null) != 0;
 
     var lw = LowerWriter{ .sema = sema };
     var exp: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    // drive 门卫（spec §4/§6.1 配对不变量，fail-fast）：resume 只许 .yielded 态；
-    // cancel 只许 .yielded 态（已置位跳过分支在外层，见 expandCancelOne）。
-    // 其余（.running/.resuming/.done/.canceled）→ safety panic（.reached_unreachable）。
-    // 合成 safetyPanic call 而非裸 .unreach：裸 .unreach 在 LLVM 层只是
-    // `unreachable` 指令（llvm.zig airUnreach），无 panic 调用——LLVM 见
-    // `call panic; unreachable` 才保留 panic 路径，纯 unreach 块可被当作
-    // 不可达剪枝（门卫探针 PASS 反证：终态重 drive 落入纯 unreach 块被静默跳过）。
-    // Sema.zirUnreachable 同构：wantSafety 时 safetyPanic(.reached_unreachable）。
-    // 官方语义：Debug/ReleaseSafe → panic；ReleaseFast/ReleaseSmall → 裸
-    // .unreach（零成本，UB）。pass 层无 Block（无 want_safety 覆盖），按函数级
-    // optimizeMode 判定（@setRuntimeSafety 细粒度覆盖暂不支持，见 Sema.wantSafety）。
-    // t 是 *Task：state_p 经 field 2 直取（drive 侧 Task 型已知，无需边表）。
+    // drive guard (spec sections 4/6.1 pairing invariant, fail-fast): resume admits only
+    // .yielded states; cancel admits only .yielded states (already-set skip branches live
+    // outside, see expandCancelOne). Everything else
+    // (.running/.resuming/.done/.canceled) -> safety panic (.reached_unreachable).
+    // Synthesize a safetyPanic call, not a bare .unreach: bare .unreach is only an
+    // `unreachable` instruction at the LLVM layer (llvm.zig airUnreach) with no panic
+    // call - LLVM keeps the panic path only on seeing `call panic; unreachable`; pure
+    // unreach blocks may be pruned as unreachable (guard probes prove by passing:
+    // terminal re-drives landing in pure unreach blocks get silently skipped).
+    // Isomorphic with Sema.zirUnreachable: safetyPanic(.reached_unreachable) when
+    // wantSafety. Official semantics: Debug/ReleaseSafe -> panic; ReleaseFast/ReleaseSmall
+    // -> bare .unreach (zero cost, UB). The pass layer has no Block (no want_safety
+    // override); decide by function-level optimizeMode (@setRuntimeSafety fine-grained
+    // override not yet supported, see Sema.wantSafety). t is *Task: state_p taken straight
+    // through field 2 (the drive side knows the Task type, no side table needed).
     log.debug("drive guard synth (t=*Task, field 2)", .{});
-    // 官方语义门控：仅 safety 模式合成 panic call（Sema.analyzeUnreachable 同构条件）。
+    // Official-semantics gate: synthesize panic calls only in safety mode (isomorphic
+    // with Sema.analyzeUnreachable conditions).
     const want_safety = switch (zcu.optimizeMode()) {
         .Debug, .ReleaseSafe => true,
         .ReleaseFast, .ReleaseSmall => false,
@@ -7924,12 +8705,14 @@ fn driveActorInner(pt: Zcu.PerThread, sema: *Sema, d: *const DriveDecode) Zcu.Se
     const g_ob = try lw.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
         .ty = .void_type, .payload = 0,
     } } });
-    // 坏臂：safety panic call（reached_unreachable）＋unreach 封尾——
-    // Sema.zirUnreachable 同构（wantSafety 时 safetyPanic；llvm.zig airUnreach
-    // 证实裸 .unreach 只是 `unreachable` 指令，无 panic 调用，LLVM 可剪枝）。
-    // panic_fn 取 builtin（ensureMemoizedStateUpToDate 由 pass 层直调，
-    // 等价 Sema.getPanicIdFunc 内半；declareDependency 非增量下 no-op 故略）；
-    // .call 手工合成（0 实参，actor 重调同构 appendInstIndex 直写，无需 Block）。
+    // Bad arm: safety panic call (reached_unreachable) + unreach sealing the tail -
+    // isomorphic with Sema.zirUnreachable (safetyPanic when wantSafety; llvm.zig
+    // airUnreach confirms a bare .unreach is only an `unreachable` instruction with no
+    // panic call, prunable by LLVM). panic_fn taken from builtin
+    // (ensureMemoizedStateUpToDate called straight from the pass layer, equivalent to
+    // Sema.getPanicIdFunc's inner half; declareDependency is a no-op off-incremental, so
+    // skipped); .call hand-synthesized (0 args, actor re-call isomorphic appendInstIndex
+    // written directly, no Block needed).
     const g_panic: ?Air.Inst.Index = blk: {
         if (!want_safety) break :blk null;
         if (!zcu.backendSupportsFeature(.panic_fn)) break :blk null;
@@ -7958,7 +8741,8 @@ fn driveActorInner(pt: Zcu.PerThread, sema: *Sema, d: *const DriveDecode) Zcu.Se
         sema.air_instructions.items(.data)[@intFromEnum(g_ob)].ty_pl.payload = g_pay;
     }
     try exp.append(gpa, g_ob);
-    // state 置 .resuming（瞬态；重调返回后按 ActorRet 改写 yielded/done）。
+    // Set state to .resuming (transient; rewritten to yielded/done by ActorRet after the
+    // re-call returns).
     const state_p_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
         .ty = state_ptr_ref,
         .payload = try sema.addExtra(Air.StructField{ .struct_operand = t_ref, .field_index = z_task_field_state }),
@@ -7978,7 +8762,7 @@ fn driveActorInner(pt: Zcu.PerThread, sema: *Sema, d: *const DriveDecode) Zcu.Se
         } } });
         try exp.appendSlice(gpa, &.{ pp_idx, st_idx });
     }
-    // frame 推导（task 基址＋sizeT；frame_ty 无关，Task 尺寸自足）。
+    // Derive frame (task base + sizeT; frame_ty irrelevant, Task size self-sufficient).
     const task_u8_idx = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
         .ty = u8_many_ref, .operand = t_ref,
     } } });
@@ -7992,7 +8776,8 @@ fn driveActorInner(pt: Zcu.PerThread, sema: *Sema, d: *const DriveDecode) Zcu.Se
         .ty = anyopaque_ptr_ref, .operand = frame_u8_idx.toRef(),
     } } });
     try exp.append(gpa, frame_any_idx);
-    // result 槽（与 spawn 同形：void 传 typed null；非 void 取 state.done payload）。
+    // result slot (same shape as spawn: void passes typed null; non-void takes the
+    // state.done payload).
     const res_ref: Air.Inst.Ref = if (R.toIntern() == .void_type) opt_anyopaque_null_ref else blk: {
         const rp_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr_index_3, .data = .{ .ty_op = .{
             .ty = r_ptr_ref, .operand = state_p_idx.toRef(),
@@ -8009,7 +8794,8 @@ fn driveActorInner(pt: Zcu.PerThread, sema: *Sema, d: *const DriveDecode) Zcu.Se
         try exp.append(gpa, wrap_opt);
         break :blk wrap_opt.toRef();
     };
-    // actor 重调（新 .call：callee＋原用户实参＋隐藏三件套；形参与 inner 同源，类型天然对齐）。
+    // Re-call the actor (fresh .call: callee + original user args + the hidden triple;
+    // params share the source with inner, types naturally aligned).
     const n_new: usize = user_args.len + 3;
     const call_pay = try sema.addExtra(Air.Call{ .args_len = @intCast(n_new) });
     try sema.air_extra.ensureUnusedCapacity(gpa, n_new);
@@ -8021,7 +8807,8 @@ fn driveActorInner(pt: Zcu.PerThread, sema: *Sema, d: *const DriveDecode) Zcu.Se
         .operand = callee_ref, .payload = call_pay,
     } } });
     try exp.append(gpa, rcall_idx);
-    // 状态分支（Sema 原生 if 同形：outer＋双臂 br，EXP-B spawn0 %32 案纪律）。
+    // State branch (Sema native-if isomorphic: outer + dual-arm br, EXP-B spawn0 case
+    // discipline).
     const is_y_idx = try lw.appendInstIndex(.{ .tag = .cmp_eq, .data = .{ .bin_op = .{
         .lhs = rcall_idx.toRef(), .rhs = ar_yielded,
     } } });
@@ -8036,10 +8823,11 @@ fn driveActorInner(pt: Zcu.PerThread, sema: *Sema, d: *const DriveDecode) Zcu.Se
     const y_br_idx = try lw.appendInstIndex(.{ .tag = .br, .data = .{ .br = .{
         .block_inst = ob_idx, .operand = .void_value,
     } } });
-    // done 终局翻译（spec §5.5；用户语义 2026-09-05：@cancel = 置位＋@resume，
-    // state 切换全在 @resume 内——actor 返 .done 时查 task.canceling：
-    // true = 被取消请求驱动（回卷或协作终局）→ .canceled；false = 自然完成 → .done）。
-    // canceling 位 = Task field 1（bool；meta0/state2，ztask.zig 同序，expandCancelOne 同构）。
+    // Translate the done finale (spec section 5.5: @cancel = set-bit + @resume, all state
+    // switching inside @resume - when the actor returns .done check task.canceling:
+    // true = driven by a cancel request (rollback or cooperative finale) -> .canceled;
+    // false = natural completion -> .done). canceling bit = Task field 1 (bool;
+    // meta0/state2, same order as ztask.zig, isomorphic with expandCancelOne).
     const bool_ty = Type.fromInterned(.bool_type);
     const cancel_p_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
         .ty = Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern()),
@@ -8054,7 +8842,8 @@ fn driveActorInner(pt: Zcu.PerThread, sema: *Sema, d: *const DriveDecode) Zcu.Se
     const d2_st_idx = try lw.appendInstIndex(.{ .tag = .set_union_tag, .data = .{ .bin_op = .{
         .lhs = state_p_idx.toRef(), .rhs = done_c,
     } } });
-    // 嵌套原生 if：actor done → (canceling ? canceled : done)。then/else 均 br join。
+    // Nested native if: actor done -> (canceling ? canceled : done). Both then/else br to
+    // join.
     const d_ob_idx = try lw.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
         .ty = .void_type, .payload = 0,
     } } });
@@ -8081,16 +8870,18 @@ fn driveActorInner(pt: Zcu.PerThread, sema: *Sema, d: *const DriveDecode) Zcu.Se
         sema.air_extra.appendSliceAssumeCapacity(@ptrCast(&[_]Air.Inst.Index{cond_idx}));
         sema.air_instructions.items(.data)[@intFromEnum(ob_idx)].ty_pl.payload = ob_pay;
     }
-    // drive 合成产物移交调用方（exp 所有权转移，不得 deinit）。
+    // Hand drive synthesis products to the caller (exp ownership transfers, never deinit).
     return exp;
 }
 
-/// 主 body 定点 splice（pos 处插入 items；合成期 extra 重分配后主 body 必重取，F12）。
+/// Splice at a fixed main-body point (insert items at pos; main body must be re-fetched
+/// after synthesis-time extra reallocation, F12).
 fn spliceAtMain(sema: *Sema, pos: usize, items: []const Air.Inst.Index) Zcu.SemaError!void {
     try spliceAtOwner(sema, null, pos, items);
 }
 
-/// owner 体定位结果（owner null＝main；arm＝体归属：整段体或 cond 某臂）。
+/// Owner-body locate result (owner null = main; arm = body membership: whole body or some
+/// cond arm).
 const Arm = enum { body, then_b, else_b };
 const MarkerLoc = struct { owner: ?Air.Inst.Index, arm: Arm, pos: usize };
 
@@ -8102,8 +8893,10 @@ fn wantMarkTag(w: WantMark, tg: Air.Inst.Tag) bool {
     };
 }
 
-/// 首个未跳过 marker 递归 DFS（main＋block/loop 体＋cond 双臂；switch 臂载荷多分支
-/// 暂不进（残留保基线）；depth 限 8 超限保守停。只读，无 append，借用安全。
+/// Recursively DFS for the first unskipped marker (main + block/loop bodies + cond both
+/// arms; switch-arm payload multi-branches stay out for now (residue preserves the
+/// baseline); depth capped at 8, conservatively stopping past the cap. Read-only, no
+/// appends, borrowing safe.
 fn findUnskipped(sema: *Sema, w: WantMark, skipped: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void)) ?Air.Inst.Index {
     const main_idx = sema.air_extra.items[@intFromEnum(Air.ExtraIndex.main_block)];
     const main_len: u32 = sema.air_extra.items[main_idx];
@@ -8176,7 +8969,8 @@ fn locateMarkerRec(sema: *Sema, body: []const Air.Inst.Index, target: Air.Inst.I
     return null;
 }
 
-/// cond 臂读写（对称：读臂切片／写回整 cond 载荷；hints 保留）。
+/// cond arm read/write (symmetric: read arm slices / write back the whole cond payload;
+/// hints kept).
 fn condArmOf(sema: *Sema, owner: Air.Inst.Index, arm: Arm) []const Air.Inst.Index {
     const pay = sema.air_instructions.items(.data)[@intFromEnum(owner)].pl_op.payload;
     const tmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
@@ -8185,7 +8979,8 @@ fn condArmOf(sema: *Sema, owner: Air.Inst.Index, arm: Arm) []const Air.Inst.Inde
     return @ptrCast(sema.air_extra.items[cex.end + cex.data.then_body_len ..][0..cex.data.else_body_len]);
 }
 
-/// owner 体重取（合成后调用；借用即时有效，禁跨 append）。
+/// Re-fetch the owner body (called after synthesis; borrows valid immediately, never
+/// across appends).
 fn ownerBodyOf(sema: *Sema, loc: MarkerLoc) []const Air.Inst.Index {
     if (loc.arm != .body) return condArmOf(sema, loc.owner.?, loc.arm);
     const owner = loc.owner;
@@ -8200,7 +8995,8 @@ fn ownerBodyOf(sema: *Sema, loc: MarkerLoc) []const Air.Inst.Index {
     return @ptrCast(sema.air_extra.items[bex.end..][0..bex.data.body_len]);
 }
 
-/// owner 体回写（新载荷重指，旧体孤儿；cond 臂重建整载荷，体序 then→else 不变）。
+/// Write back the owner body (new payload re-pointed, old body orphaned; cond arms
+/// rebuild the whole payload, body order then->else unchanged).
 fn writeBodyAt(sema: *Sema, loc: MarkerLoc, new_body: []const Air.Inst.Index) Zcu.SemaError!void {
     const gpa = sema.gpa;
     var lw = LowerWriter{ .sema = sema };
@@ -8225,7 +9021,7 @@ fn writeBodyAt(sema: *Sema, loc: MarkerLoc, new_body: []const Air.Inst.Index) Zc
         @ptrCast(sema.air_extra.items[cex.end..][0..cex.data.then_body_len]);
     const new_then = if (loc.arm == .then_b) new_body else other;
     const new_else = if (loc.arm == .then_b) other else new_body;
-    // 重建前快照 hints（addExtra 重分配不影响值拷贝）。
+    // Snapshot hints before rebuilding (addExtra reallocation never affects value copies).
     const hints = cex.data.branch_hints;
     const npay = try sema.addExtra(Air.CondBr{
         .then_body_len = @intCast(new_then.len),
@@ -8238,7 +9034,8 @@ fn writeBodyAt(sema: *Sema, loc: MarkerLoc, new_body: []const Air.Inst.Index) Zc
     sema.air_instructions.items(.data)[@intFromEnum(owner)].pl_op.payload = npay;
 }
 
-/// owner 体 splice（pos 处插入 items；经 readBody/writeBody，main/块/cond 臂统一）。
+/// Splice the owner body (insert items at pos; via readBody/writeBody, main/block/cond
+/// arms unified).
 fn spliceAtLoc(sema: *Sema, loc: MarkerLoc, items: []const Air.Inst.Index) Zcu.SemaError!void {
     const gpa = sema.gpa;
     var new_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -8255,7 +9052,7 @@ fn spliceAtOwner(sema: *Sema, owner: ?Air.Inst.Index, pos: usize, items: []const
     try spliceAtLoc(sema, .{ .owner = owner, .arm = .body, .pos = pos }, items);
 }
 
-/// marker 残留清理（void 未用→dbg 空操作）。
+/// Clean up marker residue (unused void -> dbg no-op).
 fn clobberMarker(sema: *Sema, marker: Air.Inst.Index) void {
     const tags3 = sema.air_instructions.items(.tag);
     const datas3 = sema.air_instructions.items(.data);
@@ -8263,7 +9060,8 @@ fn clobberMarker(sema: *Sema, marker: Air.Inst.Index) void {
     datas3[@intFromEnum(marker)] = .{ .no_op = {} };
 }
 
-/// 单个 z_resume 展开。成功 true；形状不合 false（调用方跳过，marker 残留保基线）。
+/// Expand a single z_resume. true on success; false on shape mismatch (caller skips,
+/// leftover markers preserve the baseline).
 fn expandResumeOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.SemaError!bool {
     const gpa = pt.zcu.gpa;
     var d: DriveDecode = undefined;
@@ -8282,17 +9080,18 @@ fn expandResumeOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.S
     return true;
 }
 
-/// 单个 z_cancel 展开（spec §5.5：canceling 置位＋resume 薄封装；已置位则跳过驱动）。
-/// 成功 true；形状不合 false（调用方跳过，marker 残留保基线）。
-/// 外层原生 if（is_cancel?跳过:置位＋drive）；drive 全在 else 臂内，主 splice 只进
-/// [cancel_ptr, is_c, outer]（单归属，yield 值纪律）。.canceled 终局翻译留待
-/// compositor/root 边界（actor 只返 yielded/done）。
+/// Expand a single z_cancel (spec section 5.5: canceling set-bit + thin resume wrapper;
+/// already-set skips driving). true on success; false on shape mismatch (caller skips,
+/// leftover markers preserve the baseline). Outer native if (is_cancel? skip : set-bit +
+/// drive); drive all inside the else arm, the main splice takes only [cancel_ptr, is_c,
+/// outer] (single home, yield-value discipline). .canceled finale translation left to the
+/// compositor/root boundary (actors return only yielded/done).
 fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.SemaError!bool {
     const gpa = pt.zcu.gpa;
     var d: DriveDecode = undefined;
     if (!try decodeDriveChain(pt, sema, marker, &d)) return false;
     defer d.user_args_owned.deinit(gpa);
-    // canceling 位（Task field 1: bool；meta0/state2，ztask.zig 同序）。
+    // canceling bit (Task field 1: bool; meta0/state2, same order as ztask.zig).
     const bool_ty = Type.fromInterned(.bool_type);
     var lw = LowerWriter{ .sema = sema };
     const cancel_ptr_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
@@ -8336,8 +9135,9 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.S
     return true;
 }
 
-/// plain fn 内顶层 z_spawn 逐个展开（alloc 判定＋头初始化＋首调＋状态分支）。
-/// per-marker 独立；任一步骤不合即跳过该 marker（残留 → codegen TODO，基线行为）。
+/// Expand top-level z_spawns one by one in plain fns (alloc adjudication + head init +
+/// first call + state branch). Per-marker independent; any ill-fitting step skips that
+/// marker (residue -> codegen TODO, baseline behavior).
 fn expandSpawn(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.SemaError!void {
     _ = func_index;
     const zcu = pt.zcu;
@@ -8345,7 +9145,7 @@ fn expandSpawn(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu
     var skipped: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer skipped.deinit(gpa);
     while (true) {
-        // 块嵌套定位（递归 DFS；首个未跳过 z_spawn wins）。
+        // Block-nested locating (recursive DFS; first unskipped z_spawn wins).
         const target = findUnskipped(sema, .spawn, &skipped);
         const marker = target orelse return;
         if (!try expandSpawnOne(pt, sema, marker)) {
@@ -8356,9 +9156,11 @@ fn expandSpawn(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu
     }
 }
 
-/// 单个 z_spawn 展开。成功 true；形状不合 false（调用方跳过，marker 残留保基线）。
-/// 约定：decode 期（读）与合成期（append）严格分离——append 可致数组重分配，
-/// decode 持有的 items 切片此后失效；合成期读一律重取，写一律按索引。
+/// Expand a single z_spawn. true on success; false on shape mismatch (caller skips,
+/// leftover markers preserve the baseline). Convention: decode time (reads) strictly
+/// separated from synthesis time (appends) - appends may reallocate arrays,
+/// invalidating items slices held by decode; synthesis-time reads always re-fetch,
+/// writes always by index.
 fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.SemaError!bool {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
@@ -8367,8 +9169,8 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     const datas = sema.air_instructions.items(.data);
     const tmp_air: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
 
-    // —— decode 期（只读，无 append） ——
-    // marker：Eu = !*@Task()；ZSpawn{allocator, zcall, alloc}。
+    // -- decode time (read-only, no appends) --
+    // marker: Eu = !*@Task(); ZSpawn{allocator, zcall, alloc}.
     const m_ty = datas[@intFromEnum(marker)].ty_pl.ty.toType();
     if (m_ty.zigTypeTag(zcu) != .error_union) return false;
     const Eu = m_ty;
@@ -8376,34 +9178,38 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     const m_pay = datas[@intFromEnum(marker)].ty_pl.payload;
     const zcall_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[m_pay + 1]);
     const alloc_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[m_pay + 2]);
-    // zcall：R＋inner .call ref（trailing）。
+    // zcall: R + inner .call ref (trailing).
     const zcall_idx = zcall_ref.toIndexAllowNone() orelse return false;
     if (tags[@intFromEnum(zcall_idx)] != .@"z_call") return false;
     const zc_ty_pl = datas[@intFromEnum(zcall_idx)].ty_pl;
     const R = zc_ty_pl.ty.toType();
     const inner_idx: Air.Inst.Index = @enumFromInt(sema.air_extra.items[zc_ty_pl.payload + 1]);
-    // inner .call：callee＋用户实参（尾 3 隐藏待回填）。
+    // inner .call: callee + user args (trailing 3 hidden slots backfilled later).
     if (tags[@intFromEnum(inner_idx)] != .call) return false;
     const ic_pl_op = datas[@intFromEnum(inner_idx)].pl_op;
     const ic_pay = ic_pl_op.payload;
     const nargs: usize = @intCast(sema.air_extra.items[ic_pay]);
     if (nargs < z_hidden_param_count) return false;
     const ic_args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[ic_pay + 1 ..][0..nargs]);
-    // Call extra 不含 callee（callee 在 pl_op.operand）：[用户实参.., 隐藏×3]。
-    // user 实参拷进 owned 数组：合成期 addExtra 可致 extra 重分配， borrowed 切片悬空
-    // （v6 案：splice 读释放内存写垃圾 body）。Ref 是值类型，拷贝防重分配。
+    // Call extra holds no callee (callee lives in pl_op.operand): [user args.., hidden
+    // x3]. Copy user args into an owned array: synthesis-time addExtra may reallocate
+    // extra, dangling borrowed slices (the v6 case: splice reading freed memory writes
+    // garbage bodies). Refs are value types; copying guards against reallocation.
     const user_args = ic_args[0 .. nargs - z_hidden_param_count];
     var user_args_owned: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
     defer user_args_owned.deinit(gpa);
     try user_args_owned.appendSlice(gpa, user_args);
     const callee_val = (sema.resolveValue(ic_pl_op.operand) catch return false) orelse return false;
-    // frame 查表（key 顺序：func 实例→owner_nav 模板，与 z_fn_user_ret_types 同）。
-    // miss 则走正常路径同步分析 callee（队列异步，caller hook 注定先跑；generic 嵌套有先例）。
-    // 必须用 ensureFuncBodyUpToDate 而非 analyzeFnBodyInner：后者只做 Sema 并置
-    // is_analyzed，却跳过 analyzeFuncBody 尾的 queueJob(.codegen_func)，导致 callee
-    // 永不进 codegen（declare internal 无定义，libLLVM parse abort；spawn0 案）。
-    // ensure 则跑完整管线（leaf hook 登记 frame＋排 codegen），已分析时幂等返回。
-    // cycle-guard：递归 z_call 重入即跳过（无穷帧本就不合法，外层再硬拒）。
+    // Look up frame in the table (key order: func instance -> owner_nav template, same as
+    // z_fn_user_ret_types). On miss synchronously analyze callee through the normal path
+    // (queue async, the caller hook always runs first; generic nesting sets precedent).
+    // Must use ensureFuncBodyUpToDate, never analyzeFnBodyInner: the latter only sets
+    // Sema's is_analyzed flag yet skips analyzeFuncBody's trailing
+    // queueJob(.codegen_func), so callee never enters codegen (declare internal with no
+    // definition, libLLVM parse abort; the spawn0 case). ensure runs the full pipeline
+    // (leaf hook registers frame + queues codegen), returning idempotently when already
+    // analyzed. cycle-guard: recursive z_call re-entry means skip (infinite frames
+    // illegal anyway, the outer layer rejects harder).
     const frame_ty = blk: {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
@@ -8421,7 +9227,8 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
         if (zcu.frame_ty_of.get(@enumFromInt(@intFromEnum(on)))) |ft| break :blk Type.fromInterned(ft);
         return false;
     };
-    // Task 度量＋state 联合（resolveFields 失败即 propagate，任务头坏=系统性错误响亮报）。
+    // Measure Task + state union (resolveFields failure propagates; a broken task head =
+    // a systemic error reported loudly).
     try Task.resolveFields(pt);
     const sizeT = Task.abiSizeSema(pt) catch return false;
     const sizeF = frame_ty.abiSizeSema(pt) catch return false;
@@ -8430,12 +9237,13 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     const StateU = Type.fromInterned(st.field_types.get(ip)[2]);
     if (StateU.zigTypeTag(zcu) != .@"union") return false;
     const tag_ty = StateU.unionTagType(zcu) orelse return false;
-    // 用户实参类型（合成期 append 前一次取全）。
+    // User arg types (fetched all at once before synthesis-time appends).
     var arg_tys: std.ArrayListUnmanaged(Type) = .empty;
     defer arg_tys.deinit(gpa);
     for (user_args_owned.items) |a| try arg_tys.append(gpa, tmp_air.typeOf(a, ip));
-    // alloc 形状：Sema 原生 try（操作数为 helper .call，恰 2 实参；成功值即 []u8）。
-    // A方案：错误路径 Sema 拥有（unwrap→analyzeRet），pass 只消费成功值。
+    // alloc shape: Sema native try (operand is a helper .call with exactly 2 args; success
+    // value is []u8). Plan A: Sema owns the error road (unwrap -> analyzeRet); the pass
+    // consumes only success values.
     const alloc_idx = alloc_ref.toIndexAllowNone() orelse return false;
     if (tags[@intFromEnum(alloc_idx)] != .@"try") return false;
     const sa_call_ref = datas[@intFromEnum(alloc_idx)].pl_op.operand;
@@ -8443,9 +9251,11 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     if (tags[@intFromEnum(sa_call_idx)] != .call) return false;
     const a_pay = datas[@intFromEnum(sa_call_idx)].pl_op.payload;
     if (sema.air_extra.items[a_pay] != 2) return false;
-    // try 成功值不得为错误并集（helper 签名固定 EU![]u8，成功值恒 []u8）。
+    // try success values must not be error unions (helper signature fixed at EU![]u8,
+    // success values always []u8).
     if (tmp_air.typeOf(alloc_ref, ip).zigTypeTag(zcu) == .error_union) return false;
-    // 定位（全须同体命中且 alloc < inner < zcall < marker；块嵌套 owner 一致）。
+    // Locate (all must hit in the same body with alloc < inner < zcall < marker;
+    // block-nested owners consistent).
     const loc_a = locateMarkerBody(sema, alloc_idx) orelse return false;
     const loc_i = locateMarkerBody(sema, inner_idx) orelse return false;
     const loc_z = locateMarkerBody(sema, zcall_idx) orelse return false;
@@ -8459,7 +9269,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     const pm = loc_m.pos;
     if (!(pa < pi and pi < pz and pz < pm)) return false;
 
-    // —— 合成期（append；读重取，写按索引） ——
+    // -- synthesis time (appends; re-fetch reads, index writes) --
     const usize_ty = Type.fromInterned(.usize_type);
     const u32_ty = Type.fromInterned(.u32_type);
     const u8_ty = Type.fromInterned(.u8_type);
@@ -8469,8 +9279,9 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     const Eu_ref = Air.internedToRef(Eu.toIntern());
     const task_ptr_ref = Air.internedToRef(Eu.errorUnionPayload(zcu).toIntern());
     const u8_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(u8_ty)).toIntern());
-    // 字节运算载体必须 [*]u8（.many）：ptr_add 在 *u8（.one）上按“指向数组”发双索引
-    // GEP（非法），在 .many 上发单索引。slice_elem_ptr 结果仍是 *u8（上游形状）。
+    // Byte-arithmetic carriers must be [*]u8 (.many): ptr_add on *u8 (.one) emits a
+    // dual-index GEP as if "pointing at an array" (illegal); on .many it emits a single
+    // index. slice_elem_ptr results are still *u8 (upstream shape).
     const u8_many_ref = Air.internedToRef((try pt.ptrType(.{ .child = .u8_type, .flags = .{ .size = .many } })).toIntern());
     const u32_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(u32_ty)).toIntern());
     const bool_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern());
@@ -8479,11 +9290,13 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     const frame_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(frame_ty)).toIntern());
     const anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type });
     const anyopaque_ptr_ref = Air.internedToRef(anyopaque_ptr_ty.toIntern());
-    // void-R result 槽的 typed null：无类型 .null_value 不可直接进 call 实参
-    // （LLVM lowerValue .null 即炸；正常路径 Sema 在调用点 coerce 成 typed null）。
+    // void-R result slot's typed null: untyped .null_value must not enter call args
+    // directly (LLVM lowerValue .null explodes; the normal road has Sema coerce to typed
+    // null at call sites).
     const opt_anyopaque_null_ref = Air.internedToRef((try pt.nullValue(try pt.optionalType(anyopaque_ptr_ty.toIntern()))).toIntern());
     const total_ref = Air.internedToRef((try pt.intValue(usize_ty, sizeT + sizeF)).toIntern());
-    // frame 起始偏移 = sizeT（任务头之后；总量 sizeT+sizeF 只用于分配）。
+    // Frame start offset = sizeT (after the task head; the sizeT+sizeF total only sizes
+    // the allocation).
     const frame_off_ref = Air.internedToRef((try pt.intValue(usize_ty, sizeT)).toIntern());
     const zero_u32 = Air.internedToRef((try pt.intValue(u32_ty, 0)).toIntern());
     const running_c = Air.internedToRef((try pt.enumValueFieldIndex(tag_ty, z_state_running)).toIntern());
@@ -8502,8 +9315,9 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     defer exp_a.deinit(gpa);
     var exp_b: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer exp_b.deinit(gpa);
-    // EXP-A：片头初始化＋frame 落位＋params＋result 槽（alloc 已是 Sema try 成功值
-    // []u8，无解包；OOM 错误路径 Sema 原生 try 拥有，A方案）。
+    // EXP-A: slice-head init + frame placement + params + result slot (alloc is already
+    // the Sema try success value []u8, no unpacking; the OOM error road owned by Sema's
+    // native try, plan A).
     const base_idx = try lw.appendInstIndex(.{ .tag = .slice_elem_ptr, .data = .{ .ty_pl = .{
         .ty = u8_ptr_ref,
         .payload = try sema.addExtra(Air.Bin{ .lhs = alloc_ref, .rhs = .zero_usize }),
@@ -8529,7 +9343,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
         .lhs = state_p_idx.toRef(), .rhs = running_c,
     } } });
     try exp_a.appendSlice(gpa, &.{ state_p_idx, running_st_idx });
-    // meta 默认：分配器内存未初始化即默认，跳过 store。
+    // meta defaults: allocator memory uninitialized means default, skip the store.
     const task_u8_idx = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
         .ty = u8_many_ref, .operand = task_idx.toRef(),
     } } });
@@ -8566,8 +9380,9 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
         } } });
         try exp_a.appendSlice(gpa, &.{ fp_idx, st_idx });
     }
-    // result 槽：void R 传 typed null（callee 忽略）；非 void 取 state.done payload。
-    // 实参类型必须与 callee 形参（?*anyopaque）一致：*R → bitcast *anyopaque → wrap_optional。
+    // result slot: void R passes typed null (callee ignores); non-void takes the
+    // state.done payload. Arg types must match callee params (?*anyopaque): *R -> bitcast
+    // *anyopaque -> wrap_optional.
     const res_ref: Air.Inst.Ref = if (R.toIntern() == .void_type) opt_anyopaque_null_ref else blk: {
         const rp_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr_index_3, .data = .{ .ty_op = .{
             .ty = r_ptr_ref, .operand = state_p_idx.toRef(),
@@ -8584,7 +9399,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
         try exp_a.append(gpa, wrap_opt);
         break :blk wrap_opt.toRef();
     };
-    // 隐藏槽回填（按索引写；extra 重分配不影响索引）。
+    // Backfill hidden slots (write by index; extra reallocation never affects indices).
     {
         const ex = sema.air_extra.items;
         ex[a_pay + 2] = @intFromEnum(total_ref);
@@ -8598,9 +9413,10 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
         ex[ic_pay2 + n2 - 1] = @intFromEnum(frame_any_idx.toRef());
         ex[ic_pay2 + n2] = @intFromEnum(res_ref);
     }
-    // EXP-B：首调状态分支（inner 之后插入；ar 值就地读）。
-    // Sema 原生 if 同形：outer block＋双臂 br。臂恒以 br 结尾（结构要求：
-    // block 臂须终结器收敛，br 携块结果；spawn0 %32 案为反例）。
+    // EXP-B: first-call state branch (inserted after inner; ar value read in place). Sema
+    // native-if isomorphic: outer block + dual-arm br. Arms always end with br
+    // (structural requirement: block arms must converge with a terminator, br carrying
+    // the block result; the spawn0 case is the counterexample).
     const ar_ref: Air.Inst.Ref = inner_idx.toRef();
     const is_y_idx = try lw.appendInstIndex(.{ .tag = .cmp_eq, .data = .{ .bin_op = .{
         .lhs = ar_ref, .rhs = ar_yielded,
@@ -8623,17 +9439,20 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
         .block_inst = ob2_idx, .operand = .void_value,
     } } });
     const cond2_idx = try lw.appendCondBr(is_y_idx.toRef(), &.{ y_st_idx, y_br_idx }, &.{ d_st_idx, d_br_idx });
-    // cond2 只活在 ob2 体内（extra 独占；进 main body 即被走两遍，见 §6.8）。
+    // cond2 lives only inside the ob2 body (extra exclusive; entering the main body means
+    // walked twice, see section 6.8).
     {
         const ob2_pay = try sema.addExtra(Air.Block{ .body_len = 1 });
         try sema.air_extra.ensureUnusedCapacity(gpa, 1);
         sema.air_extra.appendSliceAssumeCapacity(@ptrCast(&[_]Air.Inst.Index{cond2_idx}));
         sema.air_instructions.items(.data)[@intFromEnum(ob2_idx)].ty_pl.payload = ob2_pay;
     }
-    // splice＋marker 原位消除（zcall 未用→dbg 空操作；zspawn→wrap payload 即任务值）。
-    // cur_body 必须重取：合成期 addExtra 可致 extra 重分配，decode 期借的切片悬空
-    // （v6 案：读释放内存写垃圾 body）。pa/pi 是位置值，不受重分配影响。
-    // 块嵌套：归属体内双点插入（main/块体/cond 臂统一经 writeBodyAt）。
+    // splice + marker eliminated in place (unused zcall -> dbg no-op; zspawn -> wrap payload
+    // which is the task value). cur_body must be re-fetched: synthesis-time addExtra may
+    // reallocate extra, dangling decode-time borrowed slices (the v6 case: reading freed
+    // memory writes garbage bodies). pa/pi are position values, immune to reallocation.
+    // Block nesting: dual-point insertion inside the home body (main/block bodies/cond
+    // arms uniformly through writeBodyAt).
     var new_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer new_body.deinit(gpa);
     const obody = ownerBodyOf(sema, bloc);
@@ -8654,7 +9473,8 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     return true;
 }
 
-/// AIR 追加写器（hook 点无 Block 上下文，直接操作 sema 数组）。
+/// AIR append writer (hook points have no Block context; operate on sema arrays
+/// directly).
 const LowerWriter = struct {
     sema: *Sema,
 
@@ -8683,7 +9503,8 @@ const LowerWriter = struct {
         } } });
     }
 
-    // z-pass plant-label：z_label 纯标定（void 结果；id 经 ZLabel 载荷）。
+    // z-pass plant-label: z_label pure labeling (void result; id carried by the ZLabel
+    // payload).
     fn appendZLabel(lw: *LowerWriter, id: u32) Zcu.SemaError!Air.Inst.Index {
         const payload = try lw.sema.addExtra(Air.ZLabel{ .id = id });
         return lw.appendInstIndex(.{ .tag = .z_label, .data = .{ .ty_pl = .{
@@ -8698,7 +9519,8 @@ const LowerWriter = struct {
         } } });
     }
 
-    // z-pass：z_br 合成（静态直跳；void 结果；id 经 ZBr 载荷）。
+    // z-pass: synthesize z_br (static direct jump; void result; id carried by the ZBr
+    // payload).
     fn appendZBr(lw: *LowerWriter, id: u32) Zcu.SemaError!Air.Inst.Index {
         const payload = try lw.sema.addExtra(Air.ZBr{ .id = id });
         return lw.appendInstIndex(.{ .tag = .z_br, .data = .{ .ty_pl = .{
@@ -8706,7 +9528,8 @@ const LowerWriter = struct {
         } } });
     }
 
-    // z-pass：z_condbr 合成（静态条件直跳；operand＝cond；目标经 ZCondBr 载荷）。
+    // z-pass: synthesize z_condbr (static conditional direct jump; operand = cond;
+    // targets carried by the ZCondBr payload).
     fn appendZCondBr(lw: *LowerWriter, cond: Air.Inst.Ref, t_id: u32, f_id: u32) Zcu.SemaError!Air.Inst.Index {
         const payload = try lw.sema.addExtra(Air.ZCondBr{ .t_id = t_id, .f_id = f_id });
         return lw.appendInstIndex(.{ .tag = .z_condbr, .data = .{ .pl_op = .{
@@ -8714,8 +9537,9 @@ const LowerWriter = struct {
         } } });
     }
 
-    // z-pass：仅 entry 动态派发用此条（target＝base+pc 运行时算出，目标表＝全部动态 pc）。
-    // 铁律：一切静态已知目标走 z_br／z_condbr，禁在此处传单例 ids。
+    // z-pass: only entry dynamic dispatch uses this (target = base+pc computed at
+    // runtime; target table = all dynamic pcs). Iron rule: every statically-known target
+    // takes z_br / z_condbr; passing singleton ids here is banned.
     fn appendZIndirectBr(lw: *LowerWriter, target: Air.Inst.Ref, ids: []const u32) Zcu.SemaError!Air.Inst.Index {
         const sema = lw.sema;
         const payload = try sema.addExtra(Air.ZIndirectBr{ .ids_len = @intCast(ids.len) });
@@ -8726,7 +9550,8 @@ const LowerWriter = struct {
         } } });
     }
 
-    /// cond_br 合成（分支体须 extra 独占；重入臂恒以 br 结尾收敛，结构要求）。
+    /// Synthesize cond_br (branch bodies need exclusive extra; re-entry arms always end
+    /// with br to converge, a structural requirement).
     fn appendCondBr(lw: *LowerWriter, cond: Air.Inst.Ref, then_body: []const Air.Inst.Index, else_body: []const Air.Inst.Index) Zcu.SemaError!Air.Inst.Index {
         const sema = lw.sema;
         const payload = try sema.addExtra(Air.CondBr{
