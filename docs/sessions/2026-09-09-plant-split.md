@@ -136,6 +136,29 @@ z_cont_id 等）需进会话或 PlantCtx 才能拆。plant(Y) 内的 return fals
   2 族名，做完后若仍要换则一次 pass 全覆盖。用户接受（A），Step D 后重估。
   （本节可由作者侧 port 为 review §13.21。）
 
+## Step D 落地（plantFlatSegments＋plantElseTail 剪切，103/17/0/0 双绿，Y-split 收官）
+
+- 两 cut 一次验证（build 便宜 3min，矩阵贵；每 cut 独立 ast＋build＋单测，矩阵共用）：
+  flat 体 573 行→`plantFlatSegments`（591 行）；else 体 456 行→`plantElseTail`
+  （470 行）。皆 5 参瘦签名（与 front 统一）；单尾 `return true` 零转译（E4/E5
+  即函数尾，设计 bool 成立）；`&` 调整 flat 7 处（lw×3/z_main×2/z_cont_id×2）＋
+  else 1 处（lw）；unwrap 按实使用（flat 含 z_cont_id——其 `&` 两处被 attribution
+  守卫隐去，人工复核补回；else 无 z_cont_id 不 unwrap，未用即错）；dispatch_ids
+  两体零用（表在 front 已消费完），prefix/z_yret/is_flat_line 全 ctx 形零改名。
+- 穿越：flat→else 零外流（brace 归属空集，无需新字段）；head→体仅 ambient＋存储
+  ＋ctx（预分析弱屏蔽漏计 `&z_main/z_cont_id` 各 1，motion 强断言拦截，教训：预分析
+  与 motion 必须同屏蔽函数）。
+- motion 事故两起皆 fail-fast 捕获：else 切尾多跳 16 字节啃掉 `fn lowerCompos`
+  （edit 修）；新函数签名漏 `Zcu.` 前缀＋plant 头 `ip` 变死局部（ast-check 报）。
+- 终态：lowerCompPlant 71 行编排（survey→prepare→front→委托→flat/tail 二选一），
+  超设计 200 行预期；四段 483/593/591/470（front/flat 超 500 验收，接受记档，
+  后续按 review 再分子段）；阶段标记铁律：新 SIG 注释现在时＋真实函数名，零残留。
+- 验证：ast→build→单测 4→Debug 全矩阵→ReleaseFast 全矩阵，103/17/0/0 双绿全同。
+- Y-split 关账：A（会话载体）→B（prepare）→C（front＋?bool）→D（flat＋else），
+  lowerCompPlant 2099→71 行；PlantCtx 40 字段（25＋8 survey/产物/游标＋6 carriers/
+  join 系＋1 is_flat_line 快照）；债务移交：front/flat 超长＋
+  emitSegFlow 12 参（设计 §5 顺带项，未动）。
+
 ## 纪律备忘
 
 - 单测先行：`./work/run-probe.sh <kw>` 过滤单跑（勿手拼 zig 命令行）。
