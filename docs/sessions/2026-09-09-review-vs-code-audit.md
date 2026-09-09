@@ -1,4 +1,6 @@
-# Review ↔ 代码现状核对清单（2026-09-09，HEAD=`efc1cb91`，103/17/0/0）
+# Review ↔ 代码现状核对清单（2026-09-09，HEAD=`a27da90c`，103/17/0/0）
+
+> 更新志：09-09 夜批量刷新（P0-2/P0-3 部分/P1-6/P1-7 部分/P2-11/P2-12/P3-14/P3-15/P3-17/P3-18 关闭；计测全重跑）。
 
 > 依据：`docs/sessions/2026-09-07-zlower-code-review.md`（854 行，含 §13.x 历次验收）逐章
 > open 项提取 → 对 `src/z_lower.zig` 10345 行与 `docs/` 实测核对。目的：合批前唯一事实源。
@@ -22,6 +24,14 @@
 | 13 | linker 瘦身（LLD+MachO 终态） | §12/13.8 | 对方侧 B/C 已落地验收（fc14b5ab），零文件删除 |
 | 14 | **ReleaseFast 双绿轮**（合批门禁解锁） | §13.8 🔴→§13.17 | 2026-09-09 `ZIG_CO_ZFLAGS="-O ReleaseFast"` 全矩阵 = **103/17/0/0**（与 Debug 全同）；log `work/log/run-probe-0909-175050.log`；门禁规则：行为改动合批前 Debug+ReleaseFast 双跑 |
 
+| 15 | 发射 helper 两波（14 方法／324 站／净 -357 行） | §13.3-1 P0-2 | 20da9cf6＋131c2e95；FieldPtr/Store/Bitcast/Load＋Ret/Br/BinOp×4/TyOp×4；103/17/0/0 双绿 |
+| 16 | Y-split 全收官（lowerCompPlant 2099→71 行） | P0-3 | 57512aa9→c5fe33f3→0297a7d6→f3b04b7a；PlantCtx 40 字段＋5 函数；双绿 |
+| 17 | emitSegFlow 收 ctx（11→4 参；resumeHead 17→16 顺带） | P1-7 | 32bcb7cb |
+| 18 | 拒因政策表＋返回约定文档 | P1-6/P3-18 | docs/zpass-policy.md（五通道表＋决策梯＋六约定） |
+| 19 | FieldId 裸索引清零（7 裸 0→z_frame_field_pc） | P2-11 | dd51231c，7+/7-，双绿 |
+| 20 | 文件导航横幅＋TOC（17＋19 行，纯增） | P2-12 | 74c22c8b |
+| 21 | log scrub（58→18，删 40＋级联 7） | P3-14 | 4b269cb0，2+/138-，双绿；保留清单见记档 |
+| 22 | isomorphic 分诊（7 改 68 留）＋unreachable 补 why（16 点） | P3-15/P3-17 | 4391670c＋fc7757f2，纯注释 |
 > 注：本文件为作者侧唯一事实源；其余 open 项见下。docs/conventions.md 与
 > 2026-09-07-zlower-code-review.md 的工作树脏改动属另一侧在用，保持不动。
 
@@ -30,38 +40,38 @@
 | # | 项 | 出处 | 实测现状 | 备注 |
 |---|---|---|---|---|
 | 1 | ~~ReleaseFast 双绿轮~~ | §13.8 🔴 → §13.16/13.17 | ✅ 已关闭（见已关闭表 #14） | |
-| 2 | **发射侧 helper 全量**（emitStore/Load/BinOp/FieldPtr/Const…~15 个，−600~800 行） | §13.3-1（ROI 最高） | `^fn emit*` 命中 = 0 | 每处发射＝addExtra 手工装载荷＋append 手工线程索引两步手工活；helper 把字段错位/孤儿引用推进构造期（P4-1/P4-2 crash 主因同类） |
-| 3 | 巨兽裂解后半（6-8 个 200-500 行函数验收） | §13.3-2/3、§13.14 | plant 合成 3823 = plantSurveyShape 1724 + lowerCompPlant 2099（Step 1+2 已完，开工单在 `2026-09-09-plant-split.md`）；lowerCompLoopBodyFast 586/Loop 446 已健康 | 下一步：Y 装配区再裂（flat/arm/join/sink→S/R 段展开→else_k+双尾） |
-| 4 | lowerLeaf 1329 行 | §13.10 双巨兽 | 未动 | 需 leaf 侧会话对象（PlantSurvey 同款模式） |
+| 2 | ✅ 发射 helper 两波已完 | §13.3-1 | 14 方法／324 站／净 -357（见已关闭 #15） | 残余 ~20 异形站（call/cond_br/block），ROI 低，随用随收 |
+| 3 | 巨兽裂解后半（Y-split 已完，剩 front/flat 子裂） | §13.3-2/3、§13.14 | lowerCompPlant 71 行；plantSurveyShape 1707；front 520／flat 511；LoopBodyFast 426／Loop 408 已健康 | 下一步：front/flat 500+ 子裂（开工单 `2026-09-09-plant-split.md` 记有债务） |
+| 4 | lowerLeaf 1258 行（设计已完，Step A 待开） | §13.10 双巨兽 | 设计 `2026-09-09-leaf-split.md`：32 var／37 const 全盘点，四段已定 | LeafCtx＋S1..S4 切分，照 Y-split 节奏（每步双绿） |
 
 ## 三、仍 open——P1
 
 | # | 项 | 出处 | 实测现状 |
 |---|---|---|---|
 | 5 | Shape 决断 union（loop/switch/arm/erets 散 optional 互斥 → 类型不可表示，散判收敛为 switch） | §13.6 P1 | `Shape = union` 命中 0；Outcome 只是前奏 |
-| 6 | 拒因政策表（return false×~333／zTodo×37／zAssert×16／unreachable×49 何时用哪个，纯文档） | §13.6 P1 | docs/ 无此文档 |
-| 7 | plantEmitResumeHead 17 参 / emitSegFlow 12 参（验收 ≤5 未达） | §13.14 验收线 | 实测 17/12（3 调用点）；BodyFast 7 已达中间态——收 ctx 或并入装配拆分轮 |
+| 6 | ✅ 拒因政策表 | §13.6 P1 | docs/zpass-policy.md（见已关闭 #18） | |
+| 7 | plantEmitResumeHead 16 参 / emitSegFlow ✅4 参（验收 ≤5 未达） | §13.14 验收线 | resumeHead 17→16（helper 吸收 sema）；segFlow 11→4；BodyFast 7 | resumeHead 进 ≤5 需 leaf 会话化顺带 |
 
 ## 四、仍 open——P2
 
 | # | 项 | 出处 | 实测现状 |
 |---|---|---|---|
-| 8 | tagOf/dataOf 迁移不全 | §13.10（285 处→处方） | `air_instructions.items` 直碰仍 **74 处**（helper 内仅 3 处，残余 ~70 为 OOB 风险点＋惯用法噪音） |
+| 8 | tagOf/dataOf 迁移不全 | §13.10（285 处→处方） | `air_instructions.items` 直碰 **72 处**（helper 波带走 2 处；残余为 OOB 风险点＋惯用法噪音） |
 | 9 | marker 生命周期图（挂载→识别→改写→装配→残留五阶段状态机，纯文档） | §13.6 P2 | 无 |
 | 10 | survey 期 const 化（类型级强制纯读） | §13.6 P2 | zLoopSiteOf/zSwitchSiteOf/zEarlyRetOf/plantSurveyShape 全 `sema: *Sema`（可变） |
-| 11 | FieldId（field_index 裸 0/2 → 命名常量，随发射 helper 收） | §13.6 P2 | 未动（101 处 field_ptr 中部分仍裸值） |
-| 12 | 文件级导航横幅（只加注释不挪码，保 blame） | §13.11 | `// ={3,}` = 0 |
+| 11 | ✅ FieldId（裸索引清零） | §13.6 P2 | 7 裸 0→z_frame_field_pc（见已关闭 #19） | |
+| 12 | ✅ 文件级导航横幅 | §13.11 | 17 横幅＋19 行 TOC，纯增（见已关闭 #20） | |
 
 ## 五、仍 open——P3 及零散
 
 | # | 项 | 出处 | 实测现状 |
 |---|---|---|---|
 | 13 | 识别器单测（zEarlyRetOf/zSwitchSiteOf/zLoopSiteOf 3-4 个） | §13.6 P3 | 无；120 探针全 e2e，崩需二分 |
-| 14 | log.debug×58 scrub（留 ~10 关键 trace） | §13.5-5 | 58 原样 |
-| 15 | isomorphic 收敛（“同样地”→likewise/same as） | §13.11 | 75 处（grep -ci） |
-| 16 | R 系局部缩写残余 | §13.17 | `pre_rid/frid` 局部名＋注释 spec 引用 `R2`（12 处级；术语表已毕业，此为尾差，顺手级） |
-| 17 | unreachable 断言注释补全 | §13.16 ⚠️（新增 12 处须配“为何不可能”） | 代码级 24 处中 ~11 处无行内注释（:6246/:7083/:7533/:7552/:7568/:7723/:7776/:7852/:7874/:7890 等）——裸奔断言，不许合批 |
-| 18 | 返回约定四制文档（?T / !?T / !bool / 谓词，10 行） | §13.11 | 无 |
+| 14 | ✅ log.debug scrub（58→18） | §13.5-5 | 删 40＋级联 7（见已关闭 #21） | 留 18（预算 ~10 超 8，理由记档） |
+| 15 | ✅ isomorphic 分诊（7 改 68 留） | §13.11 | 真结构对应保留（见已关闭 #22） | |
+| 16 | R 系局部缩写残余 | §13.17 | `pre_rid/frid` 剩 7 处（术语表已毕业，尾差顺手级） |
+| 17 | ✅ unreachable 断言注释补全 | §13.16 ⚠️ | 16 裸点全配 why（见已关闭 #22）；合批门禁解除 |
+| 18 | ✅ 返回约定文档 | §13.11 | docs/zpass-policy.md（见已关闭 #18） | |
 | 19 | 动词家法（lower/expand/recognize/emit 四动词，杂牌机会主义改名） | §13.11 | 未动（plantEmitResumeHead 集三姓仍在） |
 | 20 | 拒因机制统一（zTodo 37 全 write-only → 统一软标 UX） | §13.5-3/§13.10 | 37 原样 |
 | 21 | 识别器轻量归一（10 个 z*Of 步树公共循环，−~100 行） | §13.5-4 | 未动（点到为止，防过度抽象） |
@@ -81,10 +91,11 @@
 - **物化/materialize 词合法**（标准术语），只须 `mat` 缩写进术语表（已进，§13.7 附）。
 - **release 轮以外的双绿轮**：合批门禁 = Debug 矩阵＋ReleaseFast 矩阵，缺一不合批。
 
-## 七、建议下一步（按合批收益排序）
+## 七、建议下一步（按合批收益排序，09-09 夜刷新）
 
-1. ✅ ReleaseFast 双绿轮（2026-09-09，已关闭 #14）。
-2. Y 装配区再裂（#P0-3 开工单已就绪）＋顺带 emitSegFlow/plantEmitResumeHead 收 ctx（#P1-7）——进行中。
-3. 发射侧 helper 第一波（#P0-2：最高 ROI，zero-behavior，矩阵即证）。
-4. lowerLeaf 会话化（#P0-4）。
-5. P2/P3 零散项多为纯文档/纯机械，可插空；unreachable 注释补全（#17）随手做。
+1. ✅ ReleaseFast 双绿轮（已关闭 #14）。
+2. ✅ Y-split＋emitSegFlow 收 ctx（#P0-3 主体／#P1-7 部分）——剩 front/flat 500+ 子裂。
+3. ✅ 发射 helper 两波（#P0-2 主体，14 方法／324 站）——剩 ~20 异形站随用随收。
+4. lowerLeaf 会话化（#P0-4，设计已完，Step A 待开）。
+5. ✅ P2/P3 文档机械项（#6/#11/#12/#14/#15/#17/#18 全关）。
+6. 下一硬仗候选：#8 直碰收敛（72 处）或 P4-3 值流；#5 Shape union 放 P4 关账后。
