@@ -1,8 +1,9 @@
-# Review ↔ 代码现状核对清单（2026-09-09，HEAD=`2fdaaa66`，103/17/0/0）
+# Review ↔ 代码现状核对清单（2026-09-09，HEAD=`2f8aca57`，103/17/0/0）
 
 > 更新志：09-09 夜批量刷新（P0-2/P0-3 部分/P1-6/P1-7 部分/P2-11/P2-12/P3-14/P3-15/P3-17/P3-18 关闭；计测全重跑）。
 > 更新志2：夜 #16 关账＋site/station 术语纠正＋#9 生命周期交付；#13 记阻塞证据；修 4列表多余空列。
-> 更新志3：夜 #10 关账（61560bd9，双绿；HEAD 同步下轮）。
+> 更新志3：夜 #10 关账（61560bd9，双绿）。
+> 更新志4：夜坏味道普查关账（零 A 级不改码；pin bb6d24eb＋port-checklist 2f8aca57；P3 五项补理由；HEAD→2f8aca57）。
 
 > 依据：`docs/sessions/2026-09-07-zlower-code-review.md`（854 行，含 §13.x 历次验收）逐章
 > open 项提取 → 对 `src/z_lower.zig` 10345 行与 `docs/` 实测核对。目的：合批前唯一事实源。
@@ -36,6 +37,7 @@
 | 22 | isomorphic 分诊（7 改 68 留）＋unreachable 补 why（16 点） | P3-15/P3-17 | 4391670c＋fc7757f2，纯注释 |
 | 23 | R 缩写尾差＋识别词汇 station→site 对齐（9 处） | §13.17 | 6a7b2af0；7 改名＋9 注释；103/17/0/0 双绿 |
 | 24 | survey 期 const（Walker 泛化＋签名翻转＋shadow） | §13.6 P2 | 61560bd9；170+/76-；103/17/0/0 双绿 |
+| 25 | 坏味道普查关账（60 ptrCast＋35 else 全定级，零 A 级不改码） | 夜普查 | B1/B2 记局限（OOM 误诊／emit-drop 门链）；pin bb6d24eb；`docs/zpass-port-checklist.md` |
 > 注：本文件为作者侧唯一事实源；其余 open 项见下。docs/conventions.md 与
 > 2026-09-07-zlower-code-review.md 的工作树脏改动属另一侧在用，保持不动。
 
@@ -76,13 +78,13 @@
 | 16 | ✅ R 系局部缩写残余 | §13.17 | pre_rid/frid→pre_resume_id/site_resume_id（7 处，6a7b2af0，双绿）＋识别词汇 9 处 station→site |
 | 17 | ✅ unreachable 断言注释补全 | §13.16 ⚠️ | 16 裸点全配 why（见已关闭 #22）；合批门禁解除 |
 | 18 | ✅ 返回约定文档 | §13.11 | docs/zpass-policy.md（见已关闭 #18） |
-| 19 | 动词家法（lower/expand/recognize/emit 四动词，杂牌机会主义改名） | §13.11 | 未动（plantEmitResumeHead 集三姓仍在） |
-| 20 | 拒因机制统一（zTodo 37 全 write-only → 统一软标 UX） | §13.5-3/§13.10 | 37 原样 |
+| 19 | 动词家法（lower/expand/recognize/emit 四动词，杂牌机会主义改名） | §13.11 | 未动（改名 pass 另立项：三姓收口需全文件 sweep，与行为改动解耦） |
+| 20 | 拒因机制统一（zTodo 37 全 write-only → 统一软标 UX） | §13.5-3/§13.10 | 37 原样（诊断 UX 统一涉行为面，与坏味道 B1 同批暂不动） |
 | 21 | 识别器轻量归一（10 个 z*Of 步树公共循环，−~100 行） | §13.5-4 | 未动（点到为止，防过度抽象） |
-| 22 | Dispatch 一处建（emitEntryDispatch，leaf/comp 两处同构收口） | §13.5-2 | 未动 |
-| 23 | var 帧化三合一（leaf/loop/comp 同构重复，−100~200 行） | §13.3-4 | 未动 |
+| 22 | Dispatch 一处建（emitEntryDispatch，leaf/comp 两处同构收口） | §13.5-2 | 未动（两处同构各带门上下文，硬收口省行不增安全） |
+| 23 | var 帧化三合一（leaf/loop/comp 同构重复，−100~200 行） | §13.3-4 | 未动（三语境各异，硬合一增耦合） |
 | 24 | 旧机/R-head 删除（phase-2 既定，−~1000 行） | §13.3-5 | 未启动（**计划内，勿提前**——5b 删除与其同批） |
-| 25 | 编译期性能测量（survey 多遍步树，先量再定） | §13.5-6 | 未做 |
+| 25 | 编译期性能测量（survey 多遍步树，先量再定） | §13.5-6 | 未做（功能关账优先；关账后先量再定） |
 | 26 | debugger caveat 两项（合成指令 src 归属；frame 字段匿名传 names） | §13.15 | 未动（future 小项，均有缓解） |
 
 ## 六、勿动清单（已驳回/非债，防后人重提）
