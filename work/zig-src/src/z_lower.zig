@@ -3141,6 +3141,46 @@ fn zCatchOf(sema: *Sema, blk: Air.Inst.Index) bool {
 /// result_ptr (store inside the then arm, dominance always holds), static jumps, zero
 /// select - computed-goto isomorphic. bbody/ocx borrows are used right after
 /// reading; all addExtra/append come after (reallocation-safe).
+/// Terminal-shape shared state for comp assembly (switch/loop): lowerCompPlant builds
+/// it once before the terminal branch; shape functions unwrap what they need. Kills the
+/// 35/23-arg positional signatures (long same-type Ref runs were silent swap bugs in
+/// waiting) in favor of two-arg calls; stage splits later read/write this object.
+const PlantCtx = struct {
+    pt: Zcu.PerThread,
+    sema: *Sema,
+    lw: *LowerWriter,
+    func_index: InternPool.Index,
+    r_ty: Type,
+    task_ty: Type,
+    n_users: u32,
+    z_main: *std.ArrayListUnmanaged(Air.Inst.Index),
+    oc_body: []const Air.Inst.Index,
+    pre_code: []const Air.Inst.Index,
+    t_arg: Air.Inst.Index,
+    result_arg: ?Air.Inst.Index,
+    frame_arg: Air.Inst.Index,
+    zret: Air.Inst.Index,
+    casted_idx: Air.Inst.Index,
+    pc_ptr_idx: Air.Inst.Index,
+    base_idx: Air.Inst.Index,
+    frame_ptr_ref: Air.Inst.Ref,
+    u32_ptr_ref: Air.Inst.Ref,
+    u32_ref: Air.Inst.Ref,
+    usize_ref: Air.Inst.Ref,
+    zero_u32: Air.Inst.Ref,
+    yielded_ref: Air.Inst.Ref,
+    done_ref: Air.Inst.Ref,
+    anyopaque_ptr_ref: Air.Inst.Ref,
+    opt_anyopaque_ref: Air.Inst.Ref,
+    null_opt: Air.Inst.Ref,
+    result_ptr: ?Air.Inst.Ref,
+    child_slot: u32,
+    max_child_ty: Type,
+    spill_base: u32,
+    dispatch_ids: *std.ArrayListUnmanaged(u32),
+    frame_ty: Type,
+};
+
 fn emitSegFlow(
     pt: Zcu.PerThread,
     sema: *Sema,
@@ -3267,41 +3307,43 @@ fn emitSegFlow(
 /// no leading block (EXIT-idle "yield forever") already rejected by the locator, nothing
 /// to handle.
 fn lowerCompLoop(
-    pt: Zcu.PerThread,
-    sema: *Sema,
-    lw: *LowerWriter,
-    func_index: InternPool.Index,
-    r_ty: Type,
-    task_ty: Type,
-    n_users: u32,
+    ctx: *const PlantCtx,
     ls: *ZLoopSite,
-    z_main: *std.ArrayListUnmanaged(Air.Inst.Index),
-    oc_body: []const Air.Inst.Index,
-    pre_code: []const Air.Inst.Index,
-    t_arg: Air.Inst.Index,
-    result_arg: ?Air.Inst.Index,
-    frame_arg: Air.Inst.Index,
-    zret: Air.Inst.Index,
-    casted_idx: Air.Inst.Index,
-    pc_ptr_idx: Air.Inst.Index,
-    base_idx: Air.Inst.Index,
-    frame_ptr_ref: Air.Inst.Ref,
-    u32_ptr_ref: Air.Inst.Ref,
-    u32_ref: Air.Inst.Ref,
-    usize_ref: Air.Inst.Ref,
-    zero_u32: Air.Inst.Ref,
-    yielded_ref: Air.Inst.Ref,
-    done_ref: Air.Inst.Ref,
-    anyopaque_ptr_ref: Air.Inst.Ref,
-    opt_anyopaque_ref: Air.Inst.Ref,
-    null_opt: Air.Inst.Ref,
-    result_ptr: ?Air.Inst.Ref,
-    child_slot: u32,
-    max_child_ty: Type,
-    spill_base: u32,
-    dispatch_ids: *std.ArrayListUnmanaged(u32),
-    frame_ty: Type,
-) Zcu.SemaError!bool {
+)  Zcu.SemaError!bool {
+    const pt = ctx.pt;
+    const sema = ctx.sema;
+    const lw = ctx.lw;
+    const func_index = ctx.func_index;
+    const r_ty = ctx.r_ty;
+    const task_ty = ctx.task_ty;
+    const n_users = ctx.n_users;
+    const z_main = ctx.z_main;
+    const oc_body = ctx.oc_body;
+    const pre_code = ctx.pre_code;
+    const t_arg = ctx.t_arg;
+    const result_arg = ctx.result_arg;
+    const frame_arg = ctx.frame_arg;
+    const zret = ctx.zret;
+    const casted_idx = ctx.casted_idx;
+    const pc_ptr_idx = ctx.pc_ptr_idx;
+    const base_idx = ctx.base_idx;
+    const frame_ptr_ref = ctx.frame_ptr_ref;
+    const u32_ptr_ref = ctx.u32_ptr_ref;
+    const u32_ref = ctx.u32_ref;
+    const usize_ref = ctx.usize_ref;
+    const zero_u32 = ctx.zero_u32;
+    const yielded_ref = ctx.yielded_ref;
+    const done_ref = ctx.done_ref;
+    const anyopaque_ptr_ref = ctx.anyopaque_ptr_ref;
+    const opt_anyopaque_ref = ctx.opt_anyopaque_ref;
+    const null_opt = ctx.null_opt;
+    const result_ptr = ctx.result_ptr;
+    const child_slot = ctx.child_slot;
+    const max_child_ty = ctx.max_child_ty;
+    const spill_base = ctx.spill_base;
+    const dispatch_ids = ctx.dispatch_ids;
+    const frame_ty = ctx.frame_ty;
+
     // First-increment pillar gate (other shapes explicitly rejected, zero mutation; the
     // gate section already guarantees void children + arm discipline + arg dominance).
     // Body shape vs arm shape: different write-back targets (loop payload laid flat vs
@@ -3711,29 +3753,31 @@ fn lowerCompLoop(
 /// CONT_arm lands inside the arm (done continues with arm-tail out-of-block); EXIT/DONE
 /// sit at the z_main tail.
 fn lowerCompSwitch(
-    pt: Zcu.PerThread,
-    sema: *Sema,
-    lw: *LowerWriter,
-    func_index: InternPool.Index,
-    r_ty: Type,
+    ctx: *const PlantCtx,
     sws: *ZSwitchSite,
-    z_main: *std.ArrayListUnmanaged(Air.Inst.Index),
-    zret: Air.Inst.Index,
-    casted_idx: Air.Inst.Index,
-    base_idx: Air.Inst.Index,
-    u32_ptr_ref: Air.Inst.Ref,
-    u32_ref: Air.Inst.Ref,
-    usize_ref: Air.Inst.Ref,
-    zero_u32: Air.Inst.Ref,
-    yielded_ref: Air.Inst.Ref,
-    done_ref: Air.Inst.Ref,
-    null_opt: Air.Inst.Ref,
-    result_ptr: ?Air.Inst.Ref,
-    t_arg: Air.Inst.Index,
-    child_slot: u32,
-    max_child_ty: Type,
-    frame_ty: Type,
-) Zcu.SemaError!bool {
+)  Zcu.SemaError!bool {
+    const pt = ctx.pt;
+    const sema = ctx.sema;
+    const lw = ctx.lw;
+    const func_index = ctx.func_index;
+    const r_ty = ctx.r_ty;
+    const z_main = ctx.z_main;
+    const zret = ctx.zret;
+    const casted_idx = ctx.casted_idx;
+    const base_idx = ctx.base_idx;
+    const u32_ptr_ref = ctx.u32_ptr_ref;
+    const u32_ref = ctx.u32_ref;
+    const usize_ref = ctx.usize_ref;
+    const zero_u32 = ctx.zero_u32;
+    const yielded_ref = ctx.yielded_ref;
+    const done_ref = ctx.done_ref;
+    const null_opt = ctx.null_opt;
+    const result_ptr = ctx.result_ptr;
+    const t_arg = ctx.t_arg;
+    const child_slot = ctx.child_slot;
+    const max_child_ty = ctx.max_child_ty;
+    const frame_ty = ctx.frame_ty;
+
     const gpa = sema.gpa;
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
@@ -7159,12 +7203,43 @@ fn lowerCompPlant(
     // stand separately (always dropped now). Switch container assembly (skeleton in place
     // + arm-body station-section splice; mutually exclusive with loop/legacy path, parallel
     // branch).
+    const plant_ctx = PlantCtx{
+        .pt = pt,
+        .sema = sema,
+        .lw = &lw,
+        .func_index = func_index,
+        .r_ty = r_ty,
+        .task_ty = task_ty,
+        .n_users = n_users,
+        .z_main = &z_main,
+        .oc_body = oc_body.items,
+        .pre_code = pre_code.items,
+        .t_arg = t_arg,
+        .result_arg = result_arg,
+        .frame_arg = frame_arg,
+        .zret = zret,
+        .casted_idx = casted_idx,
+        .pc_ptr_idx = pc_ptr_idx,
+        .base_idx = base_idx,
+        .frame_ptr_ref = frame_ptr_ref,
+        .u32_ptr_ref = u32_ptr_ref,
+        .u32_ref = u32_ref,
+        .usize_ref = usize_ref,
+        .zero_u32 = zero_u32,
+        .yielded_ref = yielded_ref,
+        .done_ref = done_ref,
+        .anyopaque_ptr_ref = anyopaque_ptr_ref,
+        .opt_anyopaque_ref = opt_anyopaque_ref,
+        .null_opt = null_opt,
+        .result_ptr = result_ptr_ref,
+        .child_slot = child_slot,
+        .max_child_ty = max_child_ty,
+        .spill_base = spill_base,
+        .dispatch_ids = &dispatch_ids,
+        .frame_ty = frame_ty,
+    };
     if (switch_site) |*swsp| {
-        return try lowerCompSwitch(
-            pt, sema, &lw, func_index, r_ty, swsp, &z_main, zret, casted_idx,
-            base_idx, u32_ptr_ref, u32_ref, usize_ref, zero_u32, yielded_ref, done_ref,
-            null_opt, result_ptr_ref, t_arg, child_slot, max_child_ty, frame_ty,
-        );
+        return try lowerCompSwitch(&plant_ctx, swsp);
     }
     if (loop_site) |*ls| {
         if (ls.body_line) {
@@ -7182,14 +7257,7 @@ fn lowerCompPlant(
                 // resurrection)
             }
         }
-        return try lowerCompLoop(
-            pt, sema, &lw, func_index, r_ty, task_ty, n_users, ls, &z_main,
-            oc_body.items, pre_code.items, t_arg, result_arg, frame_arg, zret,
-            casted_idx, pc_ptr_idx, base_idx, frame_ptr_ref, u32_ptr_ref, u32_ref,
-            usize_ref, zero_u32, yielded_ref, done_ref, anyopaque_ptr_ref,
-            opt_anyopaque_ref, null_opt, result_ptr_ref, child_slot, max_child_ty,
-            spill_base, &dispatch_ids, frame_ty,
-        );
+        return try lowerCompLoop(&plant_ctx, ls);
     }
     if (is_flat_line) {
         const z_sbase: u32 = z_ns + 3;
