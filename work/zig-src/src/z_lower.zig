@@ -3368,16 +3368,18 @@ fn lowerCompLoop(
     // Body shape vs arm shape: different write-back targets (loop payload laid flat vs
     // cond arm); assembly forks downstream, material synthesis shared.
     if (!ls.then_arm) return false; // else-arm suspends are another round
-    // Second increment: non-void R tail convergence (single-var load-shape reload /
+    // Second increment: non-void R tail convergence (multi-var load-shape reload /
     // constant direct-store; other shapes explicitly rejected). Load-reload soundness:
     // tail linearity (load->dbg->ret, no interleaved stores) + type match; values travel
     // result_ptr. Generalization: tail load ptrs split in two - inst ptr (var frame slot
-    // sfp, remapped at rewrite time) -> single var slot reload (vfp derived); interned ptr
+    // sfp, remapped at rewrite time) -> the framed slot it reads (the gate resolves the
+    // raw alloc or its entry-derived slot pointer; non-tail allocs ride along untouched); interned ptr
     // (global constant address, no inst dependency) -> DONE arm recomputes load with the
     // same ptr (executes once after the loop, always dominates). Other shapes (inst ptr
-    // with alloc_defs!=1) -> explicitly rejected.
+    // outside alloc_defs) -> explicitly rejected.
     var tail_const: ?Air.Inst.Ref = null;
     var tail_slot_load = false;
+    var tail_slot: u32 = 0;
     var tail_glob_load = false;
     var tail_glob_ptr: Air.Inst.Ref = undefined;
     if (r_ty.toIntern() != .void_type) {
@@ -3388,8 +3390,30 @@ fn lowerCompLoop(
             const ldty = dataOf(sema, zoi).ty_op.ty.toType();
             if (ldty.toIntern() != r_ty.toIntern()) return false;
             const ldp = dataOf(sema, zoi).ty_op.operand;
-            if (ldp.toIndexAllowNone() != null) {
-                if (ls.alloc_defs.items.len != 1) return false;
+            if (ldp.toIndexAllowNone()) |ldp_i| {
+                // Tail-slot resolution, dual world: plantPrepare rewrote every alloc user
+                // to its entry-derived slot pointer before dispatch, so the tail load
+                // normally references a vfp (struct_field_ptr into the frame); the raw
+                // arm covers pre-rewrite order. Single-alloc shapes resolve slot 0.
+                const tail_view = airViewOf(sema);
+                const slot: ?u32 = blk: {
+                    for (ls.alloc_defs.items, 0..) |alloc_def, ai| {
+                        if (alloc_def == ldp_i) break :blk @intCast(ai);
+                    }
+                    if (tagOf(sema, ldp_i) == .struct_field_ptr) {
+                        const sfpay = dataOf(sema, ldp_i).ty_pl.payload;
+                        const sfx = tail_view.extraData(Air.StructField, sfpay);
+                        const obj = sfx.data.struct_operand.toIndexAllowNone() orelse break :blk null;
+                        if (obj != casted_idx) break :blk null;
+                        const field = sfx.data.field_index;
+                        const base: u32 = 1 + n_users;
+                        const nalloc: u32 = @intCast(ls.alloc_defs.items.len);
+                        if (field < base or field >= base + nalloc) break :blk null;
+                        break :blk field - base;
+                    }
+                    break :blk null;
+                };
+                tail_slot = slot orelse return false;
                 tail_slot_load = true;
             } else {
                 tail_glob_load = true;
@@ -3682,15 +3706,16 @@ fn lowerCompLoop(
         const result_ptr_val = result_ptr.?;
         var rval: Air.Inst.Ref = undefined;
         if (tail_slot_load) {
-            // Single var slot reload (entry-derivation isomorphic: var_base = 1+n_users,
-            // slot0; dominance always holds).
+            // Var slot reload (entry-derivation isomorphic: var_base = 1+n_users + slot;
+            // dominance always holds).
             const var_base: u32 = 1 + n_users;
+            const slot_ty = ls.alloc_tys.items[tail_slot];
             const vfp = try lw.appendFieldPtr(
-                Air.internedToRef((try pt.singleMutPtrType(ls.alloc_tys.items[0])).toIntern()),
+                Air.internedToRef((try pt.singleMutPtrType(slot_ty)).toIntern()),
                 casted_idx.toRef(),
-                @intCast(var_base),
+                @intCast(var_base + tail_slot),
             );
-            const vld = try lw.appendLoad(Air.internedToRef(ls.alloc_tys.items[0].toIntern()), vfp.toRef());
+            const vld = try lw.appendLoad(Air.internedToRef(slot_ty.toIntern()), vfp.toRef());
             try z_main.appendSlice(gpa, &.{ vfp, vld });
             rval = vld.toRef();
         } else if (tail_glob_load) {
