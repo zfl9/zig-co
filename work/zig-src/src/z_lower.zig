@@ -1035,7 +1035,7 @@ fn zSwitchRewrite(
     // {header+items+ranges+body} -> else).
     var flat: std.ArrayListUnmanaged(u32) = .empty;
     defer flat.deinit(gpa);
-    // Same formula as unwrapSwitch.
+    // Same formula as unwrapSwitch (the divisor 10 is nonzero, so divCeil cannot fail).
     const nbag = std.math.divCeil(usize, @as(usize, ncase) + 1, 10) catch unreachable;
     try flat.appendSlice(gpa, view.extra.items[usw.branch_hints_start..][0..nbag]);
     var it = usw.iterateCases();
@@ -1078,7 +1078,7 @@ fn zSwitchRewriteAll(
     const ncase = usw.cases_len;
     var flat: std.ArrayListUnmanaged(u32) = .empty;
     defer flat.deinit(gpa);
-    // Same formula as unwrapSwitch.
+    // Same formula as unwrapSwitch (the divisor 10 is nonzero, so divCeil cannot fail).
     const nbag = std.math.divCeil(usize, @as(usize, ncase) + 1, 10) catch unreachable;
     try flat.appendSlice(gpa, view.extra.items[usw.branch_hints_start..][0..nbag]);
     var it = usw.iterateCases();
@@ -6117,7 +6117,7 @@ fn plantSurveyShape(
         lsp.child_ty
     else if (survey.switch_site) |*swsp|
         swsp.arms.items[0].child_ty
-    else unreachable;
+    else unreachable; // All four sources empty returns .rejected at the gate above.
     if (survey.sites.items.len > 0) {
         for (survey.sites.items[1..]) |site|
             survey.max_child_ty = zMaxUnionTy(survey.max_child_ty, site.child_ty, zcu);
@@ -6930,6 +6930,7 @@ fn plantFrontAssemble(
                 car_fr.toRef(),
                 ctx.carrier_result,
             );
+            // The prepare gate rejects non-void shapes missing result_arg (hidden triple).
             const car_rs = try lw.appendStore(car_rf.toRef(), (survey.result_arg orelse unreachable).toRef());
             try z_main.appendSlice(gpa, &.{ car_rf, car_rs });
         }
@@ -6943,7 +6944,8 @@ fn plantFrontAssemble(
             var psi: usize = 0;
             while (psi < survey.spill_values.items.len) : (psi += 1)
                 if (survey.spill_values.items[psi] == survey.sites.items[0].marker) break;
-            if (psi >= survey.spill_values.items.len) unreachable;
+            if (psi >= survey.spill_values.items.len) unreachable; // The gate already registered
+            // (sites[0].marker is surveyed, same source as the qsi chain)
             const tail_count: usize = survey.sites.items.len - survey.npre;
             for (survey.sites.items[0..survey.npre], 0..) |pst, pj| {
                 const pre_rid: u32 = @as(u32, @intCast(survey.arm_sites.items.len)) +
@@ -7312,7 +7314,7 @@ fn plantFlatSegments(
                             fetch_user,
                             .{ .replace = .{ .old = fetch_val, .new = flld.toRef() } },
                         );
-                        if (!fetch_outcome.ok) unreachable;
+                        if (!fetch_outcome.ok) unreachable; // the walker covers all surveyed shapes
                     }
                 }
                 for (survey.zspill_marks.items) |fzmr| {
@@ -7331,7 +7333,8 @@ fn plantFlatSegments(
                     var fmr_si: u32 = 0;
                     while (fmr_si < survey.spill_values.items.len) : (fmr_si += 1)
                         if (survey.spill_values.items[fmr_si] == fzmr.marker) break;
-                    if (fmr_si >= survey.spill_values.items.len) unreachable;
+                    if (fmr_si >= survey.spill_values.items.len) unreachable; // The gate already registered
+                    // (zspill_marks are surveyed, all registered in spill_values)
                     const fmlfp = try lw.appendFieldPtr(
                         Air.internedToRef((try pt.singleMutPtrType(fmr_ty)).toIntern()),
                         fs12.toRef(),
@@ -7345,7 +7348,7 @@ fn plantFlatSegments(
                             fetch_user,
                             .{ .replace = .{ .old = fzmr.marker, .new = fmlld.toRef() } },
                         );
-                        if (!fetch_outcome.ok) unreachable;
+                        if (!fetch_outcome.ok) unreachable; // the walker covers all surveyed shapes
                     }
                 }
                 // Expand segments segment flows per expansion point (emitSegFlow, CONT cursor
@@ -7479,7 +7482,8 @@ fn plantFlatSegments(
             }
             const fsite_res: Air.Inst.Ref = blk: {
                 if (fst.child_r_ty.toIntern() == .void_type) break :blk ctx.refs.null_opt;
-                const fap = fst.alloc orelse unreachable;
+                const fap = fst.alloc orelse unreachable; // Required by the prologue (non-void
+                // stations)
                 const fzany = try lw.appendBitcast(ctx.refs.anyopaque_ptr_ref, fap.toRef());
                 const fzwo = try lw.appendWrapOptional(ctx.refs.opt_anyopaque_ref, fzany.toRef());
                 try fhead.appendSlice(gpa, &.{ fzany, fzwo });
@@ -7516,7 +7520,7 @@ fn plantFlatSegments(
                 while (fmsi < survey.spill_values.items.len) : (fmsi += 1)
                     if (survey.spill_values.items[fmsi] == fst.marker) break;
                 if (fmsi < survey.spill_values.items.len) {
-                    const fap2 = fst.alloc orelse unreachable;
+                    const fap2 = fst.alloc orelse unreachable; // hit above, so the alloc is registered
                 const fzld = try lw.appendLoad(Air.internedToRef(fst.child_r_ty.toIntern()), fap2.toRef());
                 try z_main.append(gpa, fzld);
                 {
@@ -7582,7 +7586,7 @@ fn plantFlatSegments(
                         fetch_user,
                         .{ .replace = .{ .old = fetch_val, .new = flld.toRef() } },
                     );
-                    if (!fetch_outcome.ok) unreachable;
+                    if (!fetch_outcome.ok) unreachable; // the walker covers all surveyed shapes
                 }
             }
             for (survey.zspill_marks.items) |fzmr| {
@@ -7604,7 +7608,8 @@ fn plantFlatSegments(
                 var fmr_si: u32 = 0;
                 while (fmr_si < survey.spill_values.items.len) : (fmr_si += 1)
                     if (survey.spill_values.items[fmr_si] == fzmr.marker) break;
-                if (fmr_si >= survey.spill_values.items.len) unreachable;
+                if (fmr_si >= survey.spill_values.items.len) unreachable; // The gate already registered
+                // (zspill_marks are surveyed, all registered in spill_values)
                 const fmlfp = try lw.appendFieldPtr(
                     Air.internedToRef((try pt.singleMutPtrType(fmr_ty)).toIntern()),
                     fse12.toRef(),
@@ -7618,7 +7623,7 @@ fn plantFlatSegments(
                         fetch_user,
                         .{ .replace = .{ .old = fzmr.marker, .new = fmlld.toRef() } },
                     );
-                    if (!fetch_outcome.ok) unreachable;
+                    if (!fetch_outcome.ok) unreachable; // the walker covers all surveyed shapes
                 }
             }
             // Expand the last segment flow per expansion point (emitSegFlow).

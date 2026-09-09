@@ -206,6 +206,16 @@ z_cont_id 等）需进会话或 PlantCtx 才能拆。plant(Y) 内的 return fals
   153+/204-。剩余发射点：call/cond_br（.pl_op 复杂形）／block/ptr_add（.ty_pl 异形）／
   零散 tag，第三波或随用随收。
 
+## 审计 #17 关闭（unreachable 裸断言补 why，纯注释零行为）
+
+- 16 裸点逐点取证后配注：divCeil×2（除数 10 非零，并入既有 Same-formula 行）；6120
+  else（四源全空即 5408 门的 reject 条件，链与门精确对应）；6933 result_arg（hidden
+  triple 惯例＋prepare 门，前置注因此行已 112 宽）；psi/fmr_si×3（门已登记，套 7037
+  双行体）；fetch_outcome×4（walker 覆盖全部被测形）；fap/fap2（prologue 非 void 站
+  必备／命中 marker 即已登记 alloc）。6896 误报（上行 gate 注已覆盖）。
+- 教训：E1 一次 edit 误吞 Flatten 注＋var/defer 四行，diff 自查捕获并恢复；已机械证明
+  纯注释（12 改＋5 增，删行皆加行前缀或注释→注释扩展）。ast 过，宽过，无矩阵（非行为）。
+
 ## 纪律备忘
 
 - 单测先行：`./work/run-probe.sh <kw>` 过滤单跑（勿手拼 zig 命令行）。
