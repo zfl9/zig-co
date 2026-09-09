@@ -283,7 +283,7 @@ fn outerTopPos(
 /// sites need no per-line notes):
 /// - `plant-empty/mixed-nyi` = permanently rejected semantics (empty fn / yield+zcall
 ///   mixing, already rejected by Sema; defense in depth here);
-/// - `plant-nested-*/plant-arm-*/plant-orphan/plant-rid/plant-ret-*/plant-slot/
+/// - `plant-nested-*/plant-arm-*/plant-orphan/plant-resume_id/plant-ret-*/plant-slot/
 ///   plant-load/plant-switch-loop/plant-yield-mismatch`
 ///   = leaf survey firewall family (unknown shapes explicitly rejected, permanently
 ///   resident; green probes never trigger, the matrix is the proof);
@@ -383,11 +383,11 @@ fn leafNarrowGate(
 const SpillEdge = struct { def: Air.Inst.Index, user: Air.Inst.Index, uchunk: u32 };
 /// plant material pair (slot pointer + value; one each for store/load).
 const ZPlantMat = struct { fp: Air.Inst.Index, ld: Air.Inst.Index };
-/// plant use-point key ((user,def) -> currently-loaded load; merge / R-head each keep
+/// plant use-point key ((user,def) -> currently-loaded load; merge / resume head each keep
 /// one table; multiple cross-segment edges of the same def stay each exact).
 const ZUseKey = struct { user: Air.Inst.Index, def: Air.Inst.Index };
-/// plant yield-value materialization input (inside R-head: Task.state.resuming payload ->
-/// currently-loaded frame slot; void suspends pass null - R-head takes no extra action,
+/// plant yield-value materialization input (inside resume head: Task.state.resuming payload ->
+/// currently-loaded frame slot; void suspends pass null - resume head takes no extra action,
 /// behavior identical word-for-word with the old void path).
 /// def = this R's z_yield; task = hidden task_arg;
 /// task_ty = the true Task type (registered in z_fn_task_types; the hidden param erases to
@@ -921,7 +921,7 @@ fn zSwitchSiteOf(sema: *Sema, main_body: []const Air.Inst.Index) Zcu.SemaError!?
     return site;
 }
 /// Assemble a ZYieldMat (valid only with a valued yield + known task type; null when
-/// either is missing, and R-head takes no action; task-type miss -> null -> R-head
+/// either is missing, and resume head takes no action; task-type miss -> null -> resume head
 /// materializes nothing -> plant-load-missing explicitly rejects, never silently
 /// miscompiles).
 fn zYieldMatOf(
@@ -1053,12 +1053,12 @@ fn zSwitchRewriteAll(
     };
     return true;
 }
-/// Emit the plant R-head (after R is labeled: rcasted/rpc re-derived + per-edge loads for
+/// Emit the plant resume head (after R is labeled: rcasted/rpc re-derived + per-edge loads for
 /// this R; walker keys swapped to the fresh loads). Shared by straight-line .z_yield
-/// arms and nested splices (out = z_main / fresh arm). Merge-set users skipped (R-head
+/// arms and nested splices (out = z_main / fresh arm). Merge-set users skipped (resume head
 /// does not dominate off-container use points; they take the currently-loaded value
 /// before the use point). false = clean reject (the defence position materializes nothing).
-fn plantEmitRHead(
+fn plantEmitResumeHead(
     pt: Zcu.PerThread,
     sema: *Sema,
     lw: *LowerWriter,
@@ -1071,7 +1071,7 @@ fn plantEmitRHead(
     spill_edges: []const SpillEdge,
     z_load_of: *std.AutoHashMapUnmanaged(Air.Inst.Index, ZPlantMat),
     merge_userset: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
-    rid: u32,
+    resume_id: u32,
     out: *std.ArrayListUnmanaged(Air.Inst.Index),
     ymat: ?ZYieldMat,
     yield_defs: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
@@ -1090,9 +1090,9 @@ fn plantEmitRHead(
     // Materialize the yield value (resume_mat: this R's z_yield non-void result = the arg
     // drive just stored into the Task.state.resuming payload; drive sets the tag + stores
     // the arg first (need_payload with the same non-zero-width predicate, see
-    // driveActorInner). Inside R-head, currently-load -> frame slot (slots reserved by
+    // driveActorInner). Inside resume head, currently-load -> frame slot (slots reserved by
     // the spill family; other R's yield edges read only the frame, never the Task - the
-    // payload differs on every resume). Placement correctness: R-head runs only on the
+    // payload differs on every resume). Placement correctness: resume head runs only on the
     // resume path (first entry: dispatch pc=0 falls into the body, suspend exits
     // immediately; resume enters this R straight from dispatch), so state is always
     // .resuming and reading the payload is legal.
@@ -1127,7 +1127,7 @@ fn plantEmitRHead(
         try out.appendSlice(gpa, &.{ y_task, y_state_p, y_pp, y_ld, y_fp, y_st });
     }
     for (spill_edges) |e| {
-        if (e.uchunk != rid) continue;
+        if (e.uchunk != resume_id) continue;
         if (merge_userset.contains(e.user)) continue;
         // Yield edges have no store pre-materialization (no value exists at def time);
         // z_load_of is backfilled by this R's current load, so admit.
@@ -1243,7 +1243,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     defer spill_slot_of.deinit(gpa);
     // Registry (z_yield non-void results used across suspend: slots go through the spill
     // family (frame slots reserved); materialization loads Task.state.resuming -> frame
-    // inside R-head (see plantEmitRHead + ZYieldMat; the old resume_mat single-point
+    // inside resume head (see plantEmitResumeHead + ZYieldMat; the old resume_mat single-point
     // pre-materialization is gone: the Task payload differs on every resume, so each R
     // must currently-load).
     var yield_defs: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
@@ -1466,7 +1466,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 if (T.toIntern() == .noreturn_type) return false;
                 // Register pointers across suspend for spill (same invariant as the narrow
                 // gate: pointers are permanently frame-stable at gate time; slots store
-                // pointer values, R-head loads them back; load/store materialization is
+                // pointer values, resume head loads them back; load/store materialization is
                 // generic, type-independent).
                 switch (T.zigTypeTag(zcu)) {
                     .int, .float, .comptime_int, .comptime_float, .bool, .@"enum", .error_set, .pointer => {},
@@ -1486,7 +1486,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // otherwise orphaned material lingers past rollback and the rollback rejects).
     // multi gate: empty suspends rejected; mixed shapes (top-level + nested coexisting)
     // go to the next step; fully-straight / fully-nested supported here. Per-point id =
-    // survey order + 1 (R1..RN), same source as spill segment numbers (straight-line
+    // survey order + 1 (resume ids 1..N), same source as spill segment numbers (straight-line
     // number = count of strictly-earlier suspend points).
     if (survey.yields.items.len == 0) return zTodo(null, "plant-empty-nyi");
     {
@@ -1515,30 +1515,30 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         }
         if (spill_edges.items.len != 0) return zTodo(null, "plant-nested-spill-nyi");
     }
-    // plant id table (0 = first entry; R1..RN in per-point survey order; EXIT/DONE
+    // plant id table (0 = first entry; resume ids 1..N in per-point survey order; EXIT/DONE
     // uniformly trailing as the twin tails). Defined here for shared use by nested-edge
-    // synthesis and emission (the straight-line ids list is still assembled in the
+    // synthesis and emission (the straight-line dispatch_ids list is still assembled in the
     // material section). Placement-domain note: uchunk is always the true segment number
     // (same number for the R region / after merge); placement differences (pre-insert at
-    // R-head vs load-before-use-point) are distinguished by z_merge_userset, with no
+    // resume head vs load-before-use-point) are distinguished by z_merge_userset, with no
     // extra pseudo numbers.
     const zpoint_n: u32 = @intCast(survey.yields.items.len);
     const z_exit_id: u32 = zpoint_n + 1;
     const z_done_id: u32 = zpoint_n + 2;
     // Suspend-point -> R-number map (survey order + 1; straight-line arms / splices take
     // numbers by inst).
-    var z_rid_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
-    defer z_rid_of.deinit(gpa);
-    for (survey.yields.items, 0..) |zy, zk| try z_rid_of.put(gpa, zy.inst, @intCast(zk + 1));
+    var resume_id_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
+    defer resume_id_of.deinit(gpa);
+    for (survey.yields.items, 0..) |zy, zk| try resume_id_of.put(gpa, zy.inst, @intCast(zk + 1));
     // Yield-value materialization gate (clarified: surface scope forbids dangling direct
     // references outside arms; merge-garbage is phantom; straight-prefix with value +
-    // R-region use points inside nested arms are all admitted (R-head currently-loads
+    // R-region use points inside nested arms are all admitted (resume head currently-loads
     // per point); direct off-container use points of nested z_yields (theoretically
     // unreachable) are caught at synthesis time per edge with
     // plant-nested-yieldval-merge-nyi explicitly rejecting. Merge user set (segment 1
-    // but off-container: R-head does not dominate, currently-load before the use point;
+    // but off-container: resume head does not dominate, currently-load before the use point;
     // walker keys in the emission section). Nested ret users join the set too (ret-splice
-    // currently-loads the triple; R-head skips their edges).
+    // currently-loads the triple; resume head skips their edges).
     var z_merge_userset: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer z_merge_userset.deinit(gpa);
     // Nested ret pre-gate (zero mutation; splicing runs after yield splicing): top-level
@@ -1571,11 +1571,11 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // re-judged here by body tree. Runs before frame slot allocation, slot numbers
     // contiguous. First-point recognition per (def,user) pair (dedupe: merge use points
     // take the same triple over multiple paths). Placement: post-in-arm-suspend use
-    // points go through R-head (dominance holds); post-container use points join the
+    // points go through resume head (dominance holds); post-container use points join the
     // merge set (currently-load before the use point).
     for (survey.yields.items) |zyn| {
         if (zyn.body == 0) continue;
-        const zrid = z_rid_of.get(zyn.inst) orelse return zTodo(null, "plant-rid-missing");
+        const resume_id = resume_id_of.get(zyn.inst) orelse return zTodo(null, "plant-resume-id-missing");
         const zbi = survey.bodies.items[zyn.body];
         const zowner = zbi.owner orelse return zTodo(null, "plant-orphan-nyi");
         const zcpos = pos_of.get(zowner) orelse outerTopPos(&survey, &pos_of, zowner) orelse
@@ -1695,11 +1695,11 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 // directly by an off-container use point -> the unsuspended path reads an
                 // unmaterialized slot = silent garbage, explicitly rejected. straight-prefix
                 // yields (positioned in pos_of) are unrestricted: straight lines suspend
-                // unconditionally first, first entry always passes through their R-head
+                // unconditionally first, first entry always passes through their resume head
                 // materialization, merge-load always valid.
                 if (zmerge and zsyn_tags[@intFromEnum(def)] == .z_yield and pos_of.get(def) == null)
                     return zTodo(null, "plant-nested-yieldval-merge-nyi");
-                try spill_edges.append(gpa, .{ .def = def, .user = zuser, .uchunk = zrid });
+                try spill_edges.append(gpa, .{ .def = def, .user = zuser, .uchunk = resume_id });
                 if (zmerge) try z_merge_userset.put(gpa, zuser, {});
                 const zgop = try spill_ty_of.getOrPut(gpa, def);
                 if (!zgop.found_existing) {
@@ -1714,7 +1714,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         // (self-check assertion fires, rollback)). void -> void_users rewrite; noreturn /
         // zero-width explicitly rejected (same predicate as spill); the rest register slots
         // + edges (bypassing the scalar gate - ResumeArg may be any type with bit width,
-        // spill treats it the same); after-in-arm-suspend = R region (R-head
+        // spill treats it the same); after-in-arm-suspend = R region (resume head
         // currently-loads + ymat materializes); after-top-level-container = merge (nested
         // yields directly referenced outside the container are theoretically unreachable,
         // explicitly rejected); everything else (before-suspend / before-container /
@@ -1742,7 +1742,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 } else return zTodo(null, "plant-nested-use-nyi");
                 if (!zycross) continue;
                 if (zYT.toIntern() == .void_type) {
-                    try void_users.append(gpa, .{ .def = zyn.inst, .user = zyuser, .uchunk = zrid });
+                    try void_users.append(gpa, .{ .def = zyn.inst, .user = zyuser, .uchunk = resume_id });
                     continue;
                 }
                 if (zYT.toIntern() == .noreturn_type) return zTodo(null, "plant-nested-noret-nyi");
@@ -1757,7 +1757,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                     }
                 }
                 if (zy_dup) continue;
-                try spill_edges.append(gpa, .{ .def = zyn.inst, .user = zyuser, .uchunk = zrid });
+                try spill_edges.append(gpa, .{ .def = zyn.inst, .user = zyuser, .uchunk = resume_id });
                 const zygop = try spill_ty_of.getOrPut(gpa, zyn.inst);
                 if (!zygop.found_existing) {
                     zygop.value_ptr.* = zYT;
@@ -1777,7 +1777,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // (params used across suspends, result stores of non-void R all legal; probe
     // comp-nonvoid-child-next-seg: the resume item re-runs the prologue and the result
     // write lands correctly). Only in-segment defs (e.g. a seg0 arithmetic value) used across
-    // segments are garbage and must go through the frame (i.e. the spill gate). R-head's
+    // segments are garbage and must go through the frame (i.e. the spill gate). resume head's
     // rcasted/rpc/rfp re-derivation is redundant (prologue values are already valid;
     // TODO: reuse the prologue values).
 
@@ -1886,13 +1886,13 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         result_ptr_ref = res_cast.toRef();
         result_ptr_insts = .{ opt_any, res_cast };
     }
-    // Materialization (resume_mat): R-head currently-loads inside plantEmitRHead (see
+    // Materialization (resume_mat): resume head currently-loads inside plantEmitResumeHead (see
     // ZYieldMat). Dispatch material (pc load/intcast/add): rebuilt inside the entry
     // block further below (see assembly next).
 
     // plant-label emission: expand suspend points in place. Layout (main body top-level
     // sequence, original order): [passthrough kept] prologue(casted/pc_ptr/base/
-    // param_loads/result) entry: [pc load, intcast, add, z_indirectbr(target,[0,R1..]),
+    // param_loads/result) entry: [pc load, intcast, add, z_indirectbr(target,[0,resume ids]),
     // z_label(0)] orig_body as-is (z_yield expanded in place into suspend sequences; ret
     // expanded in place into completion sequences) tail: [z_label(EXIT) unified suspend
     // exit, ret.yielded]. Suspend sequence (at z_yield, replacing 1 instruction with N
@@ -1907,24 +1907,24 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // sequence (at ret, expanded in place): [result store?, ret.done] (single tail ret,
     // true termination). Unified exit tail: [z_label(EXIT), ret.yielded] (suspends jump
     // here to return). spill: store immediately after def; R use points rewritten to
-    // R-head loads (walker rewrite, after all appends finish). Main sequence assembly:
+    // resume head loads (walker rewrite, after all appends finish). Main sequence assembly:
     // R id allocation (0 = first entry, suspend points numbered one by one) + prologue +
     // entry + orig as-is + z_yield/ret in-place expansion + walker rewrite. (The plant
     // scope gate moved before the post-spill zero-mutation zone, see above. Per-point
-    // suspend numbers in z_rid_of.) R/EXIT/DONE ids are defined after the structure gate
+    // suspend numbers in resume_id_of.) R/EXIT/DONE dispatch_ids are defined after the structure gate
     // (shared with nested synthesis); assemble the jump target table here:
-    // [0, R1..RN, EXIT, DONE] (per-point numbers share the survey-order+1 source with
-    // z_rid_of).
-    var ids: std.ArrayListUnmanaged(u32) = .empty;
-    defer ids.deinit(gpa);
-    try ids.append(gpa, 0);
-    for (survey.yields.items, 0..) |_, zk| try ids.append(gpa, @intCast(zk + 1));
-    try ids.appendSlice(gpa, &.{ z_exit_id, z_done_id });
+    // [0, resume1..N, EXIT, DONE] (per-point numbers share the survey-order+1 source with
+    // resume_id_of).
+    var dispatch_ids: std.ArrayListUnmanaged(u32) = .empty;
+    defer dispatch_ids.deinit(gpa);
+    try dispatch_ids.append(gpa, 0);
+    for (survey.yields.items, 0..) |_, zk| try dispatch_ids.append(gpa, @intCast(zk + 1));
+    try dispatch_ids.appendSlice(gpa, &.{ z_exit_id, z_done_id });
     // spill materials (plant version: store immediately after def, loads pre-inserted
-    // after R labeling; key=(def,rid)). z_yield values across suspend: no value exists to
+    // after R labeling; key=(def,resume_id)). z_yield values across suspend: no value exists to
     // store at def time (resume values arrive at resume time), so skip store
-    // pre-materialization; Task->frame loading happens inside R-head (see plantEmitRHead),
-    // z_load_of backfilled by R-head's current load (the guard admits yield_defs).
+    // pre-materialization; Task->frame loading happens inside resume head (see plantEmitResumeHead),
+    // z_load_of backfilled by resume head's current load (the guard admits yield_defs).
     var z_store_mat: std.AutoHashMapUnmanaged(Air.Inst.Index, ZPlantMat) = .empty;
     defer z_store_mat.deinit(gpa);
     var z_load_of: std.AutoHashMapUnmanaged(Air.Inst.Index, ZPlantMat) = .empty;
@@ -1933,7 +1933,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // multiple defs of the same user each get one key, each one triple).
     var z_merge_ld: std.AutoHashMapUnmanaged(ZUseKey, Air.Inst.Index) = .empty;
     defer z_merge_ld.deinit(gpa);
-    // R-head placement keys ((user,def) -> this R's currently-loaded load; multiple
+    // resume head placement keys ((user,def) -> this R's currently-loaded load; multiple
     // cross-segment edges of the same def each stay exact - z_load_of overwritten by the
     // last write per def would mischain an early-segment use point to a later-segment
     // load (use-before-def), see the yieldval-multi case).
@@ -1941,7 +1941,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     defer z_r_ld.deinit(gpa);
     for (spill_defs.items) |d| {
         if (yield_defs.contains(d)) continue; // Yield edges have no value at def time;
-        // store pre-materialization skipped (R-head currently-loads).
+        // store pre-materialization skipped (resume head currently-loads).
         const T = spill_ty_of.get(d).?;
         const field = spill_slot_of.get(d).?;
         const t_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(T)).toIntern());
@@ -1975,7 +1975,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     const z_target_idx = try lw.appendInstIndex(.{ .tag = .add, .data = .{ .bin_op = .{
         .lhs = base_idx.toRef(), .rhs = z_pc_wide_idx.toRef(),
     } } });
-    const z_disp_idx = try lw.appendZIndirectBr(z_target_idx.toRef(), ids.items);
+    const z_disp_idx = try lw.appendZIndirectBr(z_target_idx.toRef(), dispatch_ids.items);
     // base address-taking (entry dispatch addend; labeled by the first z_label(0), see
     // assembly).
     const z_base_addr = try lw.appendZLabelAddr(0, usize_ref);
@@ -2008,7 +2008,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         }
     }.lt);
     for (znest.items) |zny| {
-        const zrid = z_rid_of.get(zny.inst) orelse return zTodo(null, "plant-rid-missing");
+        const resume_id = resume_id_of.get(zny.inst) orelse return zTodo(null, "plant-resume-id-missing");
         const zbi = survey.bodies.items[zny.body];
         const zowner = zbi.owner orelse return zTodo(null, "plant-orphan-nyi");
         const zotag = tagOf(sema, zowner);
@@ -2051,7 +2051,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         }
         // Synthesize the suspend sequence now (one set per point: R numbers differ;
         // definition points land inside the arm, before use points).
-        const z_raddr = try lw.appendZLabelAddr(zrid, usize_ref);
+        const z_raddr = try lw.appendZLabelAddr(resume_id, usize_ref);
         const z_off = try lw.appendInstIndex(.{ .tag = .sub, .data = .{ .bin_op = .{
             .lhs = z_raddr.toRef(), .rhs = base_idx.toRef(),
         } } });
@@ -2064,7 +2064,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         // R arm exits converge with a static direct jump (exit always labeled;
         // labeladdr+indirectbr retired).
         const z_exit = try lw.appendZBr(z_exit_id);
-        const z_rmark = try lw.appendZLabel(zrid);
+        const z_rmark = try lw.appendZLabel(resume_id);
         const zypos: usize = zny.pos;
         var znew_arm: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer znew_arm.deinit(gpa);
@@ -2089,13 +2089,13 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 try znew_arm.appendSlice(gpa, &.{ store_entry.fp, store_entry.ld });
         }
         try znew_arm.appendSlice(gpa, &.{ z_raddr, z_off, z_off32, z_st, z_exit, z_rmark });
-        // R-head loads emitted once for shared use (R-region use points; merge-set users
+        // resume head loads emitted once for shared use (R-region use points; merge-set users
         // skipped, taking currently-load before the use point).
         const zymat: ?ZYieldMat = zYieldMatOf(&yield_defs, task_ty_opt, zny.inst, task_arg.toRef());
-        if (!try plantEmitRHead(
+        if (!try plantEmitResumeHead(
             pt, sema, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc,
             &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_of, &z_merge_userset,
-            zrid, &znew_arm, zymat, &yield_defs, &z_r_ld,
+            resume_id, &znew_arm, zymat, &yield_defs, &z_r_ld,
         )) return false;
         for (ztgt.items[zypos + 1 ..]) |zainst| {
             if (tagOf(sema, zainst) == .alloc) continue;
@@ -2129,8 +2129,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             try zSwitchRewrite(sema, zowner, zbi.slot, zbi.aux, znew_arm.items);
         }
         log.debug(
-            "leaf {} nested splice: body{} slot={s} pos={} rid={}",
-            .{ func_index, zny.body, @tagName(zbi.slot), zny.pos, zrid },
+            "leaf {} nested splice: body{} slot={s} pos={} resume_id={}",
+            .{ func_index, zny.body, @tagName(zbi.slot), zny.pos, resume_id },
         );
     }
     // Converge nested rets (direct rets in all non-main then/else/block/try/case/else/loop
@@ -2280,7 +2280,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     }
     // Assemble the main body (orig in original order; z_yield expanded in place into
     // suspend sequences; ret expanded in place into completion sequences; spill stores
-    // immediately after defs; R-head loads pre-inserted after R labeling).
+    // immediately after defs; resume head loads pre-inserted after R labeling).
     var z_main: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer z_main.deinit(gpa);
     // Keep passthrough (args/dbg/err_trace stay in the main body; isomorphic with comp's
@@ -2325,7 +2325,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     try z_main.appendSlice(gpa, &.{ z_pc_idx, z_pc_wide_idx, z_target_idx, z_disp_idx });
     try z_main.append(gpa, z_entry_lbl);
     // Expand orig in place (straight-line suspend points one by one: numbers from
-    // z_rid_of, chains synthesized live).
+    // resume_id_of, chains synthesized live).
     for (orig_body.items) |inst| {
         const atag = tagOf(sema, inst);
         switch (atag) {
@@ -2334,10 +2334,10 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             .alloc => continue, // plant var framing: original instructions deleted, users
             // redirected to entry-derived slot pointers
             .z_yield => {
-                const zrid = z_rid_of.get(inst) orelse return zTodo(null, "plant-yield-mismatch");
+                const resume_id = resume_id_of.get(inst) orelse return zTodo(null, "plant-yield-mismatch");
                 // Synthesize the suspend chain live (one set per point: R numbers differ;
                 // definition points land in the main body before use points).
-                const z_raddr = try lw.appendZLabelAddr(zrid, usize_ref);
+                const z_raddr = try lw.appendZLabelAddr(resume_id, usize_ref);
                 const z_off = try lw.appendInstIndex(.{ .tag = .sub, .data = .{ .bin_op = .{
                     .lhs = z_raddr.toRef(), .rhs = base_idx.toRef(),
                 } } });
@@ -2353,16 +2353,16 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 try z_main.appendSlice(gpa, &.{ z_raddr, z_off, z_off32, z_st, z_exit });
                 // Land the R label (following z_br in the same body; LLVM continue rule
                 // enters R's BB).
-                const z_rmark = try lw.appendZLabel(zrid);
+                const z_rmark = try lw.appendZLabel(resume_id);
                 try z_main.append(gpa, z_rmark);
-                // R-head loads emitted once for shared use (see plantEmitRHead; the merge set
+                // resume head loads emitted once for shared use (see plantEmitResumeHead; the merge set
                 // is always empty for straight-line shapes).
                 const zymat: ?ZYieldMat =
                     zYieldMatOf(&yield_defs, task_ty_opt, inst, task_arg.toRef());
-                if (!try plantEmitRHead(
+                if (!try plantEmitResumeHead(
                     pt, sema, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc,
                     &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_of, &z_merge_userset,
-                    zrid, &z_main, zymat, &yield_defs, &z_r_ld,
+                    resume_id, &z_main, zymat, &yield_defs, &z_r_ld,
                 )) return false;
             },
             .ret, .ret_safe => {
@@ -2385,8 +2385,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                         zret_ref = zmm.ld.toRef();
                     } else if (z_r_ld.get(.{ .user = inst, .def = zme.def })) |zrld| {
                         // R-region edge (`return x` directly referencing a cross-suspend value):
-                        // R-head's current load already landed in the main body (yield assembles
-                        // before ret, plantEmitRHead ran first), so sync the fresh key directly;
+                        // resume head's current load already landed in the main body (yield assembles
+                        // before ret, plantEmitResumeHead ran first), so sync the fresh key directly;
                         // a miss means a same-segment operand, as-is is legal.
                         zret_ref = zrld.toRef();
                     }
@@ -2437,7 +2437,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     try z_main.appendSlice(gpa, &.{ z_done_lbl, z_dret, z_exit_lbl, z_yret });
     try lw.setMainBody(z_main.items);
     // walker rewrite (all appends finished, slices stable): void edges -> void_value;
-    // spill edges -> R-head loads; param rewriting done before the narrow gate (arg->load).
+    // spill edges -> resume head loads; param rewriting done before the narrow gate (arg->load).
     {
         var walker2 = RefWalker{ .sema = sema };
         for (void_users.items) |e| {
@@ -2454,7 +2454,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 if (!r.ok) return false;
                 continue;
             }
-            // R-head keys second (multiple cross-segment edges of the same def each stay
+            // resume head keys second (multiple cross-segment edges of the same def each stay
             // exact; z_load_of's last-write-wins is unusable, see above).
             if (z_r_ld.get(.{ .user = e.user, .def = e.def })) |zrld| {
                 const r = try walker2.visit(e.user,
@@ -2462,7 +2462,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 if (!r.ok) return false;
                 continue;
             }
-            return false; // R-region edges must pass through R-head currently-loading;
+            return false; // R-region edges must pass through resume head currently-loading;
             // reaching here means missed assembly, clean reject (theoretically unreachable).
         }
         // plant var framing: swap all alloc users to entry-derived slot pointers (alloc
@@ -2543,7 +2543,7 @@ fn compChildCall(
 /// Expand the pure-forwarding compositor. Body shape = [3 hidden args, dbg passthrough,
 /// z_callxK, ret]; comp R and callee R are always void; user params / ordinary code /
 /// ordinary calls / multi-segment other shapes rejected. Each z_call takes dual blocks
-/// (drive = child-frame reset + param stores + first call / resume = re-call, ids 2i /
+/// (drive = child-frame reset + param stores + first call / resume = re-call, dispatch_ids 2i /
 /// 2i+1); done chains via br to the next drive, ending with final ret.done. Dispatch /
 /// address deltas use the same machine as leaf. true on success; false on shape mismatch
 /// (caller skips, leftover markers preserve the baseline). union slots take max sizing
@@ -3049,7 +3049,7 @@ fn zEarlyRetOf(
 /// container - body = ordinary fallible call + is_non_err + cond_br two-road convergence
 /// (then takes the payload, else writes err trace then the catch default), both arms br
 /// valued out of the container; no suspends, no z_call. After recognition the container
-/// emits as-is (R0 zone); the container result (block value) rides frame slots across
+/// emits as-is (entry zone); the container result (block value) rides frame slots across
 /// suspends (value/setup spill registration reused, zero new machinery). Other shapes ->
 /// false, zero mutation.
 fn zCatchOf(sema: *Sema, blk: Air.Inst.Index) bool {
@@ -3253,15 +3253,15 @@ fn emitSegFlow(
 /// [passthrough] prologue (upstream already landed in z_main:
 /// casted/base/param/result/dispatch/label0/pre) wrap container as-is (block/loop/repeat/
 /// cond all untouched) suspend arm = [arm-head original code, setup (child pc=0 + args),
-/// R1 label + re-derive + call + cmp + store pc + z_condbr(cmp->EXIT,CONT), CONT label +
+/// Resume 1 label + re-derive + call + cmp + store pc + z_condbr(cmp->EXIT,CONT), CONT label +
 /// arm-tail original code (i+=1 + br back to the body block to recompute cond)] tail ret
-/// rerouted to DONE + twin tails (isomorphic with leaf). Invariants: R1 lands inside the
+/// rerouted to DONE + twin tails (isomorphic with leaf). Invariants: resume 1 lands inside the
 /// arm (first entry must pass the arm-head setup, child frame persistent; re-entry
-/// dispatches straight to R1 past setup); CONT lands inside the arm (done continues with
+/// dispatches straight to resume 1 past setup); CONT lands inside the arm (done continues with
 /// a body-tail back-jump, no dispatch); the loop condition recomputes every round
 /// (natural semantics). Body-shape layout (whiletrue; the loop body laid flat is the
 /// suspend body, leading early-exit block untouched): suspend body = [leading block
-/// as-is, setup, R1...z_condbr(cmp->EXIT,CONT), CONT label + tail code as-is, repeat].
+/// as-is, setup, resume 1...z_condbr(cmp->EXIT,CONT), CONT label + tail code as-is, repeat].
 /// Invariants: break-out-of-wrap lands on the post-wrap main road (a jump to DONE
 /// immediately follows the wrap, guaranteed by the main structure); bare while(true) with
 /// no leading block (EXIT-idle "yield forever") already rejected by the locator, nothing
@@ -3299,7 +3299,7 @@ fn lowerCompLoop(
     child_slot: u32,
     max_child_ty: Type,
     spill_base: u32,
-    ids: *std.ArrayListUnmanaged(u32),
+    dispatch_ids: *std.ArrayListUnmanaged(u32),
     frame_ty: Type,
 ) Zcu.SemaError!bool {
     // First-increment pillar gate (other shapes explicitly rejected, zero mutation; the
@@ -3352,9 +3352,9 @@ fn lowerCompLoop(
     // Slice hygiene: never cache tags/datas/extra across appends; fetch live
     // uniformly below (items() returns the newest head each time). Numbering (the gate
     // guarantees sites/arms... loop station count N = 1 or 2 (cond-bit consumption takes
-    // two stations); R_k = 1..N (cond station = 1, body station = 2), EXIT/DONE = N+1/N+2,
+    // two stations); resume id = 1..N (cond station = 1, body station = 2), EXIT/DONE = N+1/N+2,
     // CONT_b/CONT_c = N+3/N+4; static jumps never enter the dispatch table (pc never takes
-    // them), ids only need uniqueness).
+    // them), dispatch_ids only need uniqueness).
     const has_cond = ls.cond_site;
     const z_ns: u32 = if (has_cond) 2 else 1;
     const z_r_cond_id: u32 = 1;
@@ -3363,8 +3363,8 @@ fn lowerCompLoop(
     const z_done_id: u32 = z_ns + 2;
     const z_cont_id: u32 = z_ns + 3; // Body-station CONT (done continues arm-tail code)
     const z_cont_c_id: u32 = z_ns + 4; // cond-station CONT (done continues bool decision)
-    try ids.appendSlice(gpa, &.{ z_cont_id, z_cont_c_id });
-    // New suspend arm = [arm-head original code, setup, R1...CONT, arm-tail original code]
+    try dispatch_ids.appendSlice(gpa, &.{ z_cont_id, z_cont_c_id });
+    // New suspend arm = [arm-head original code, setup, resume 1...CONT, arm-tail original code]
     // (marker + inner filtered by identity + alloc skipped; owned snapshot reused, no
     // re-locating drift; positional values + owned copies, append-reallocation safe).
     var new_then: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -3403,7 +3403,7 @@ fn lowerCompLoop(
         } } });
         try new_then.appendSlice(gpa, &.{ app, apst });
     }
-    // R1 (re-entry section; setup values don't dominate on re-entry - child slots + args
+    // Resume 1 (re-entry section; setup values don't dominate on re-entry - child slots + args
     // all freshly derived / directly referenced). Args used directly (the gate guarantees
     // prologue dominance: .arg already synced to frame loads / constants; flat arg-back
     // is always a no-op here, so skipped).
@@ -3753,7 +3753,7 @@ fn lowerCompSwitch(
     for (sws.arms.items, 0..) |*as2, ai| {
         var buf: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         errdefer buf.deinit(gpa);
-        const rid: u32 = @intCast(ai + 1);
+        const resume_id: u32 = @intCast(ai + 1);
         const cont_id: u32 = z_ns + 3 + @as(u32, @intCast(ai));
         // Pre-arm code (dbg etc.).
         for (as2.arm_owned.items[0..as2.pos]) |ai2| {
@@ -3790,7 +3790,7 @@ fn lowerCompSwitch(
             try buf.appendSlice(gpa, &.{ app, apst });
         }
         // R label (re-entry point; resume pc = R offset goes straight, past setup).
-        try buf.append(gpa, try lw.appendZLabel(rid));
+        try buf.append(gpa, try lw.appendZLabel(resume_id));
         // Re-derive (child slot fresh; void children have no res slot).
         const ctp_r = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
             .ty = Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
@@ -3819,7 +3819,7 @@ fn lowerCompSwitch(
             .ty = u32_ptr_ref,
             .payload = try fieldPayloadOf(sema, casted_idx.toRef(), z_frame_field_pc),
         } } });
-        const raddr = try lw.appendZLabelAddr(rid, usize_ref);
+        const raddr = try lw.appendZLabelAddr(resume_id, usize_ref);
         const pcoff = try lw.appendInstIndex(.{ .tag = .sub, .data = .{ .bin_op = .{
             .lhs = raddr.toRef(), .rhs = base_idx.toRef(),
         } } });
@@ -3897,11 +3897,11 @@ fn lowerCompSwitch(
 /// repeat]; vars (top-level allocs) framed, fully self-contained prologue
 /// (casted/vfp/base/dispatch/label0) + top-level init store replay (once on first entry
 /// after label0) + wrap container splice (new loop payload = [leading block, dbg, setup,
-/// R1 label, re-derive, call, cmp, cond_br{then:[store pc + jump EXIT], else:[tail code,
-/// repeat]}] - R1 sits after setup, resume goes straight past the leading block/setup) +
+/// Resume 1 label, re-derive, call, cmp, cond_br{then:[store pc + jump EXIT], else:[tail code,
+/// repeat]}] - resume 1 sits after setup, resume goes straight past the leading block/setup) +
 /// tail DONE/EXIT twin tails. Frame layout = {pc, params.., var slot, child, carriersx3}.
 /// Key laws: (1) values used inside the loop like vfp must be defined in the entry zone
-/// (before dispatch) - definitions after dispatch don't dominate R1 which resume jumps
+// (before dispatch) - definitions after dispatch don't dominate resume 1 which resume jumps
 /// to directly (same level as indirectbr targets); (2) native cond_br arms each form
 /// their own LLVM BB, so tail code/repeat landing in the else arm has no no-BB problem
 /// (flat z_condbr would break); (3) init stores banned from entry (resume re-runs would
@@ -4070,16 +4070,16 @@ fn lowerCompLoopBodyFast(
     const u32_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(u32_ty)).toIntern());
     const var_base: u32 = 1 + n_users;
     const child_slot: u32 = var_base + @as(u32, @intCast(ls.alloc_tys.items.len));
-    // Numbering (loop takes 1; R1 = 1, EXIT/DONE = 2/3).
+    // Numbering (loop takes 1; resume 1 = 1, EXIT/DONE = 2/3).
     const z_ns: u32 = 1;
     const z_r1_id: u32 = 1;
     const z_exit_id: u32 = z_ns + 1;
     const z_done_id: u32 = z_ns + 2;
-    var ids: std.ArrayListUnmanaged(u32) = .empty;
-    defer ids.deinit(gpa);
+    var dispatch_ids: std.ArrayListUnmanaged(u32) = .empty;
+    defer dispatch_ids.deinit(gpa);
     {
         var i: u32 = 0;
-        while (i <= z_ns + 2) : (i += 1) try ids.append(gpa, i);
+        while (i <= z_ns + 2) : (i += 1) try dispatch_ids.append(gpa, i);
     }
     var z_main: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer z_main.deinit(gpa);
@@ -4161,10 +4161,10 @@ fn lowerCompLoopBodyFast(
     const z_target_idx = try lw.appendInstIndex(.{ .tag = .add, .data = .{ .bin_op = .{
         .lhs = base_idx.toRef(), .rhs = z_pc_wide_idx.toRef(),
     } } });
-    const z_disp_idx = try lw.appendZIndirectBr(z_target_idx.toRef(), ids.items);
+    const z_disp_idx = try lw.appendZIndirectBr(z_target_idx.toRef(), dispatch_ids.items);
     // var framing rewrite (isomorphic with main-road params-take-frame: old alloc ->
     // entry slot pointer, full flat replacement). vfp must land before dispatch (entry
-    // zone): definitions after dispatch don't dominate R1 which resume jumps to directly
+    // zone): definitions after dispatch don't dominate resume 1 which resume jumps to directly
     // (sibling BBs at the same level as indirectbr targets); the LLVM verifier judges no
     // dominance. casted/base already sit before dispatch, no obstacle.
     {
@@ -4193,14 +4193,14 @@ fn lowerCompLoopBodyFast(
     try z_main.appendSlice(gpa, &.{ z_pc_idx, z_pc_wide_idx, z_target_idx, z_disp_idx });
     try z_main.append(gpa, try lw.appendZLabel(0));
     // Replay var init (once on first entry after label0; resume pc>=1 jumps straight to
-    // R1 past this, semantics conserved).
+    // Resume 1 past this, semantics conserved).
     try z_main.appendSlice(gpa, init_replay.items);
     // New loop body (body-shape fast path, final form): = [leading block, dbg*, setup,
-    // R1 label, re-derive, call, cmp, cond_br{then:[store pc + jump EXIT] divergent,
+    // Resume 1 label, re-derive, call, cmp, cond_br{then:[store pc + jump EXIT] divergent,
     // else:[tail code, repeat]} continuing]. Semantics: first entry / every done-round
     // continues in order from the loop head - the leading early-exit block recomputes
-    // (break out of wrap); setup re-runs every round (fresh child call); R1 labeled after
-    // setup - resume dispatches straight to R1, skipping the leading block and setup
+    // (break out of wrap); setup re-runs every round (fresh child call); resume 1 labeled after
+    // setup - resume dispatches straight to resume 1, skipping the leading block and setup
     // (re-calling the child, not re-running), isomorphic with arm-shape loop
     // lowerCompLoop. Tail code (k+=1) + repeat land in the cond_br else arm (done
     // continues; native cond_br arms each form their own LLVM BB, no no-BB/dominance
@@ -4247,7 +4247,7 @@ fn lowerCompLoopBodyFast(
         } } });
         try new_body.appendSlice(gpa, &.{ app, apst });
     }
-    // R1 (re-entry section; setup values don't dominate on re-entry - child slots + task
+    // Resume 1 (re-entry section; setup values don't dominate on re-entry - child slots + task
     // all freshly derived).
     try new_body.append(gpa, try lw.appendZLabel(z_r1_id));
     const ctp_r = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
@@ -4360,10 +4360,10 @@ fn lowerCompLoopBodyFast(
 /// pure-segments/store; void children; markers have no non-dbg use points; no alloc; no
 /// control-flow containers; walker all-ok pre-verified (rewrite section fail-fast, see
 /// below). Emission (flat main body, no wrap): [passthrough]
-/// prologue(casted/pc_ptr/base/param loads) dispatch [label 0] pre setup_1 [label R_1]
-/// call_1 + cmp + cond{then:[store pc + jump EXIT] else:[segs_1 setup_2 [label R_2] call_2
+/// prologue(casted/pc_ptr/base/param loads) dispatch [label 0] pre setup_1 [label resume_1]
+/// call_1 + cmp + cond{then:[store pc + jump EXIT] else:[segments_1 setup_2 [label resume_2] call_2
 /// + cmp + cond{then:.. else:[.. last-station post + store? + jump DONE]}]} [label DONE,
-/// ret done] [label EXIT, ret yielded]. Re-drive: resume dispatch -> R_k re-calls child k
+/// ret done] [label EXIT, ret yielded]. Re-drive: resume dispatch -> resume_k re-calls child k
 /// (child frame persistent + child-internal dispatch, idempotent); first entry does
 /// setup_1 via 0.
 fn lowerCompPlant(
@@ -4811,7 +4811,7 @@ fn lowerCompPlant(
                     }
                     // catch container recognition (bnd-try-yield: fallible call two-road
                     // convergence, no suspends, no stations). Placeholders into pre_code
-                    // (pre-container station order kept; R0 emits as-is - both arms of the
+                    // (pre-container station order kept; entry emits as-is - both arms of the
                     // in-block cond_br form their own LLVM BBs); container results across
                     // suspends reuse val/setup spill registration (block values like pre values):
                     // frame-slot access). Other shapes (handler bodies / nesting) rejected
@@ -4826,7 +4826,7 @@ fn lowerCompPlant(
                 // + ordinary in-segment calls. 4e once rejected `.call` (the old re-run model:
                 // the same def killed on both the first-entry road and the R road). Post-
                 // deliveness, post-segment code emits physically once per segment (segments[k]
-                // lands in the else_k arm as-is; pre lands in the R0 first-entry zone), call
+                // lands in the else_k arm as-is; pre lands in the entry first-entry zone), call
                 // defs single-defined single-killed; cross-segment uses / args are taken over
                 // by val-spill frame slots (RefWalker already covers call extra), LLVM true
                 // dominance holds naturally - isomorphic with C/C++ computed goto, no
@@ -4920,7 +4920,7 @@ fn lowerCompPlant(
     var cond_owner: ?Air.Inst.Index = null;
     var cond_wrap: ?Air.Inst.Index = null; // Outer block when seen through a single layer
     // (null for the direct shape)
-    var early_exit: ?ZEarlyExit = null; // First-station single early block (R0 evaluates,
+    var early_exit: ?ZEarlyExit = null; // First-station single early block (entry evaluates,
     // assembly recognizes)
     var seen_top_site = false; // early must precede the first top-level z_call (scan-order
     // position criterion)
@@ -5520,7 +5520,7 @@ fn lowerCompPlant(
         }
     };
     // Partition (zero mutation after the gate: pure list append, OOM means false):
-    // pre_code splits by cond container position into the true pre-segment (R0) and
+    // pre_code splits by cond container position into the true pre-segment (entry) and
     // post-segment (Ra). Sema order kept: pre_code keeps main_body order, unique split
     // point.
     var pre_pre: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -5544,7 +5544,7 @@ fn lowerCompPlant(
     }
     // Pure-shape partition gate (zero mutation continued): applies to plain-arm cond
     // shapes (sites empty; sink/join shapes carry their own store gates below) - true
-    // pre-segment holds line numbers only (R0 runs once on first entry); post-segments
+    // pre-segment holds line numbers only (entry runs once on first entry); post-segments
     // hold clonable pure shapes only (store [const value + result-chain dest] / line
     // numbers; Ra-dup clones per arm). Other shapes -> false.
     if (cond_owner != null and sites.items.len == 0 and arm_sites.items.len == 2) {
@@ -5679,7 +5679,7 @@ fn lowerCompPlant(
     defer oc_body.deinit(gpa);
     try oc_body.appendSlice(gpa, main_body);
     // Station arg-source gate (prologue .arg / constants used directly; pre sources reach
-    // all stations through the frame (R0->S via indirectbr, LLVM true dominance cut off,
+    // all stations through the frame (entry -> S via indirectbr, LLVM true dominance cut off,
     // station 1's direct link cut the same (probe comp-arg-from-prev-seg); setup-spill
     // registration, S segments fetch); segments immediate-predecessor sources (def in
     // segments[sk-1], computed
@@ -6367,7 +6367,7 @@ fn lowerCompPlant(
         try z_main.append(gpa, a);
     }
     // params take frame (arg->load rewrite; stores belong to the drive/spawn side, actors
-    // only load - isomorphic with leaf L1a).
+    // only load - same as the leaf lowering).
     {
         var walker = RefWalker{ .sema = sema };
         var param_idx: u32 = 0;
@@ -6510,7 +6510,7 @@ fn lowerCompPlant(
             }
         }
     }
-    // dispatch (ids=[0,R1=1,EXIT=2,DONE=3], numbering isomorphic with leaf) + first
+    // dispatch (dispatch_ids=[0,resume1=1,EXIT=2,DONE=3], numbering isomorphic with leaf) + first
     // label. D arm shape: dispatch uses a fresh derivation (pc_ptr orphaned, invisible;
     // first entry / re-drives all read the frame's true value).
     const disp_pc_ptr: Air.Inst.Ref = if (arm_sites.items.len == 0) pc_ptr_idx.toRef() else blk: {
@@ -6530,45 +6530,46 @@ fn lowerCompPlant(
     const z_target_idx = try lw.appendInstIndex(.{ .tag = .add, .data = .{ .bin_op = .{
         .lhs = base_idx.toRef(), .rhs = z_pc_wide_idx.toRef(),
     } } });
-    var ids: std.ArrayListUnmanaged(u32) = .empty;
-    defer ids.deinit(gpa);
-    // dispatch table = [0, R_1..R_N, EXIT, DONE] (R_k = k; numbering isomorphic with
-    // leaf, degenerating to a straight single station when N = 1). In-arm shape N = arm
-    // station count (2), R_k = arm order + 1 (then = 1, else = 2); unified R numbering
-    // (arm R = 1..2 first, tail station R = 3.. after; plain-arm / straight degenerate
-    // identically). Loop single station (N = 1 fixed; R_1 lands inside the suspend arm,
-    // see assembly). cond-bit consumption loop twin stations (cond station R_cond = 1 +
-    // body station R_body = 2, each storing pc). switch containers N = arm count (each arm
-    // R_arm = arm order + 1, resume pc lands in the actually-executed arm).
+    var dispatch_ids: std.ArrayListUnmanaged(u32) = .empty;
+    defer dispatch_ids.deinit(gpa);
+    // dispatch table = [0, resume 1..N, EXIT, DONE] (resume id = k; numbering
+    // isomorphic with leaf, degenerating to a straight single station when N = 1).
+    // In-arm shape N = arm station count (2), resume id = arm order + 1 (then = 1,
+    // else = 2); unified resume numbering (arm resume ids 1..2 first, tail station ids
+    // 3.. after; plain-arm / straight degenerate identically). Loop single station
+    // (N = 1 fixed; resume 1 lands inside the suspend arm, see assembly). cond-bit
+    // consumption loop twin stations (cond station id 1 + body station id 2, each
+    // storing pc). switch containers N = arm count (each arm resume id = arm order +
+    // 1, resume pc lands in the actually-executed arm).
     const loop_ns: usize = if (loop_site) |*lsp| (if (lsp.cond_site) 2 else 1) else 0;
     const sw_ns: usize = if (switch_site) |*swsp| swsp.n_arms else 0;
     const z_ns: u32 = @intCast(sites.items.len + arm_sites.items.len + loop_ns + sw_ns);
     {
         var i: u32 = 0;
-        while (i <= z_ns + 2) : (i += 1) try ids.append(gpa, i);
+        while (i <= z_ns + 2) : (i += 1) try dispatch_ids.append(gpa, i);
         // Arm shape: setup entries enter the table (direct-jump targets must be listed;
         // pc never takes setup entries; JOIN (arm-done -> tail join point) enters the table
         // too - emission-time snapshot, subset coverage is legal, see appendZIndirectBr).
-        if (arm_sites.items.len > 0) try ids.appendSlice(gpa, &.{ z_ns + 3, z_ns + 4 });
+        if (arm_sites.items.len > 0) try dispatch_ids.appendSlice(gpa, &.{ z_ns + 3, z_ns + 4 });
         // flat straight: S_k = N+3+k enters the table (arm-number range free for reuse
         // when arms==0; pc never takes S, direct-jump targets must be listed,
         // appendZIndirectBr snapshot coverage is legal).
         if (arm_sites.items.len == 0 and !has_sink_station and sites.items.len > 0) {
             var sk: u32 = 0;
             while (sk < @as(u32, @intCast(sites.items.len))) : (sk += 1)
-                try ids.append(gpa, z_ns + 3 + sk);
+                try dispatch_ids.append(gpa, z_ns + 3 + sk);
             // S_END (=N+3+N) enters the table (last-station segments + res_store
             // segment, direct-jump target).
-            try ids.append(gpa, z_ns + 3 + @as(u32, @intCast(sites.items.len)));
+            try dispatch_ids.append(gpa, z_ns + 3 + @as(u32, @intCast(sites.items.len)));
         }
-        if (has_join_station) try ids.append(gpa, z_ns + 5);
+        if (has_join_station) try dispatch_ids.append(gpa, z_ns + 5);
         // Jump labels enter the table (S_pre_j = N+5+j, RSEL = N+5+npre, SINK = N+6+npre;
         // sink and join are disjoint, N+5 reuse conflict-free; all three are direct-jump
         // targets, pc never takes them).
         if (has_sink_station) {
             var pjj: u32 = 0;
-            while (pjj < @as(u32, @intCast(npre))) : (pjj += 1) try ids.append(gpa, z_ns + 5 + pjj);
-            try ids.appendSlice(gpa, &.{
+            while (pjj < @as(u32, @intCast(npre))) : (pjj += 1) try dispatch_ids.append(gpa, z_ns + 5 + pjj);
+            try dispatch_ids.appendSlice(gpa, &.{
                 z_ns + 5 + @as(u32, @intCast(npre)), z_ns + 6 + @as(u32, @intCast(npre)),
             });
         }
@@ -6578,20 +6579,20 @@ fn lowerCompPlant(
     // JOIN id (arm-done -> tail join point; direct-jump target, pc never takes it;
     // derived from N+5, no magic values).
     const z_join_id: u32 = z_ns + 5;
-    // ids (sink-shape jump labels; statically referenced means used, see runtime branches
+    // dispatch_ids (sink-shape jump labels; statically referenced means used, see runtime branches
     // below; pc never takes them).
     const z_rsel_id: u32 = z_ns + 5 + @as(u32, @intCast(npre)); // R_sel entry
     const z_sink_id: u32 = z_ns + 6 + @as(u32, @intCast(npre)); // arm-done join point
-    const z_disp_idx = try lw.appendZIndirectBr(z_target_idx.toRef(), ids.items);
+    const z_disp_idx = try lw.appendZIndirectBr(z_target_idx.toRef(), dispatch_ids.items);
     const z_base_addr = try lw.appendZLabelAddr(0, usize_ref);
     _ = z_base_addr;
     try z_main.appendSlice(gpa, &.{ z_pc_idx, z_pc_wide_idx, z_target_idx, z_disp_idx });
     try z_main.append(gpa, try lw.appendZLabel(0));
     // Expansion CONT label base (starts after S_END; static jumps never enter the dispatch
-    // ids table; arm shapes zero-use zero-overhead).
+    // dispatch_ids table; arm shapes zero-use zero-overhead).
     const z_cont_base: u32 = z_ns + 3 + @as(u32, @intCast(sites.items.len)) + 1;
     var z_cont_id: u32 = z_cont_base;
-    // Arm-shape true pre-segments land in R0 (pre-tail pure segments go to JOIN);
+    // Arm-shape true pre-segments land in the entry (pre-tail pure segments go to JOIN);
     // straight-shape pre_code is the true pre-segment. Straight-shape pre_code
     // expands per expansion point in the segment flow (emitSegFlow); arm-shape pre_pre has
     // no expansion (gate). switch: pre_code = post-container tail code (with load/ret),
@@ -6638,10 +6639,11 @@ fn lowerCompPlant(
     // post-segments copied per arm into Ra-dup. Invariants: SSA never crosses cond -
     // cross-segment values (frame/task/result) travel frame slots, everything freshly
     // derived inside segments; the else arm transitively consumes all post-live (%18 via
-    // the Ra-dup result chain). R_k = arm order + 1 (then = 1, else = 2); setup entries =
-    // N+3/N+4 (first-entry direct jump); EXIT/DONE sit at N+1/N+2. R_sel unlabeled (first
+    // the Ra-dup result chain). resume id = arm order + 1 (then = 1, else = 2);
+    // setup entries = N+3/N+4 (first-entry direct jump); EXIT/DONE sit at N+1/N+2.
+    // R_sel unlabeled (first
     // entry arrives by fallthrough, re-drives pass over). JOIN = N+5 (arm-done -> tail
-    // join point, direct-jump target, enters the ids table, pc never takes it); EXIT/DONE
+    // join point, direct-jump target, enters the dispatch_ids table, pc never takes it); EXIT/DONE
     // sit at N+1/N+2. Gate section already guarantees void children. Diagnostics (always
     // runs before the rewrite point; a missing premit means task/actor/result/param
     // sections silently false).
@@ -6678,7 +6680,7 @@ fn lowerCompPlant(
         const z_s1_id: u32 = z_ns + 3;
         const z_s2_id: u32 = z_ns + 4;
         for (arm_sites.items, 0..) |as, ai| {
-            const rid: u32 = @intCast(ai + 1);
+            const resume_id: u32 = @intCast(ai + 1);
             // D flat: R_sel arms deleted (condbr reaches directly; Sema arm-prefix line
             // numbers orphaned, zero semantics).
             const sk_id: u32 = if (as.then_arm) z_s1_id else z_s2_id;
@@ -6702,7 +6704,7 @@ fn lowerCompPlant(
             } } });
             try seg.appendSlice(gpa, &.{ seg_cff, seg_f_any, seg_f });
             // setup (once on first entry; R re-entry passes over setup, child frame
-            // persistent - isomorphic with straight R-head). D: child-frame derivation hangs
+            // persistent - isomorphic with straight resume head). D: child-frame derivation hangs
             // on the in-segment fresh f (no prologue sharing, SSA never crosses segments).
             const ctp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
                 .ty = Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
@@ -6752,7 +6754,7 @@ fn lowerCompPlant(
             // R labeled + re-derived + call + cmp + cond (isomorphic with straight; the gate
             // section guarantees void children, res always null). D: R passes over setup;
             // frame/task all freshly re-derived (slot-loaded; SSA never crosses segments).
-            try seg.append(gpa, try lw.appendZLabel(rid));
+            try seg.append(gpa, try lw.appendZLabel(resume_id));
             // D flat: hangs %18 directly (zero cond, flat sharing legal).
             const seg_cff2 = try lw.appendInstIndex(.{
                 .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
@@ -6818,7 +6820,7 @@ fn lowerCompPlant(
                 .ty = u32_ptr_ref,
                 .payload = try fieldPayloadOf(sema, casted_idx.toRef(), z_frame_field_pc),
             } } });
-            const z_raddr = try lw.appendZLabelAddr(rid, usize_ref);
+            const z_raddr = try lw.appendZLabelAddr(resume_id, usize_ref);
             const z_base_f = try lw.appendZLabelAddr(0, usize_ref);
             const z_off = try lw.appendInstIndex(.{ .tag = .sub, .data = .{ .bin_op = .{
                 .lhs = z_raddr.toRef(), .rhs = z_base_f.toRef(),
@@ -6877,7 +6879,7 @@ fn lowerCompPlant(
             try seg.appendSlice(gpa, &.{z_rj});
         }
         // Assembly: prologue + dispatch + carriers (stored once flat) + R_sel condbr
-        // direct -> R1/R2 main-road sections -> twin tails. Sema cond/wrap referenced no
+        // direct -> the two main-road resume sections -> twin tails. Sema cond/wrap referenced no
         // more (line-number orphans; arm-tail br dropped too). Zero cond: static direct
         // jumps + entry dynamic dispatch.
         const co_cond: Air.Inst.Ref = dataOf(sema, co).pl_op.operand;
@@ -6912,7 +6914,7 @@ fn lowerCompPlant(
             } } });
             try z_main.appendSlice(gpa, &.{ car_rf, car_rs });
         }
-        // pre-chain (R0-zone flat straight chain: cond-drivers evaluate first, results
+        // pre-chain (entry-zone flat straight chain: cond-drivers evaluate first, results
         // written straight into frame spill slots; setup once on first entry (resume passes
         // over via R_pre); done falls straight into the next setup / RSEL; zero cond, all
         // flat).
@@ -7077,7 +7079,7 @@ fn lowerCompPlant(
         }
     }
     // Emit the main trunk (assembled inside-out; isomorphic with leaf nested splice
-    // right-nested cond, no join labels). prefix[k] = [setup_k, R_k head]; k=0 prefixes
+    // right-nested cond, no join labels). prefix[k] = [setup_k, resume_k head]; k=0 prefixes
     // land in the main body (first-entry fallthrough), k>0 nest in else[k-1]. else_k =
     // segments[k] + (last station: [res_store?] + jump DONE; non-last: prefix[k+1] +
     // cond[k+1]).
@@ -7137,9 +7139,9 @@ fn lowerCompPlant(
     // outer right-nesting reordered flat. Small in-station conds kept (then divergent /
     // else continuing symmetric shapes, verified); S_k = first-entry setup sections (first
     // station falls in from the prologue, later stations jumped in from else tails;
-    // dispatch excludes S, first-entry-once guaranteed by invariant structure); R_k =
-    // re-entry sections (label + re-derive + call + in-station cond; done jumps via else
-    // tails to S_{k+1} / DONE).
+    // dispatch excludes S, first-entry-once guaranteed by invariant structure); resume
+    // sections are the re-entry code (label + re-derive + call + in-station cond; done
+    // jumps via else tails to S_{k+1} / DONE).
     const is_flat_line: bool = arm_sites.items.len == 0 and !has_sink_station and
         sites.items.len > 0;
     // Early-exit taken only by flat straight lines (arm shapes -> false explicitly
@@ -7186,14 +7188,14 @@ fn lowerCompPlant(
             casted_idx, pc_ptr_idx, base_idx, frame_ptr_ref, u32_ptr_ref, u32_ref,
             usize_ref, zero_u32, yielded_ref, done_ref, anyopaque_ptr_ref,
             opt_anyopaque_ref, null_opt, result_ptr_ref, child_slot, max_child_ty,
-            spill_base, &ids, frame_ty,
+            spill_base, &dispatch_ids, frame_ty,
         );
     }
     if (is_flat_line) {
         const z_sbase: u32 = z_ns + 3;
-        // early-exit (R0 evaluates on first entry: select(cond,DONE,S_1)+jump; on trigger
+        // early-exit (entry evaluates on first entry: select(cond,DONE,S_1)+jump; on trigger
         // result-store then jump straight to DONE (cond-replay ban redline); re-entry never
-        // reaches R0 (dispatch pc>=1), first-entry-once natural. Stores unconditional
+        // reaches entry (dispatch pc>=1), first-entry-once natural. Stores unconditional
         // (untriggered roads covered by tail segments, accepted as-is).
         if (early_exit) |ee| {
             log.debug("comp {} early-exit emit", .{func_index});
@@ -7772,7 +7774,7 @@ fn lowerCompPlant(
         const site = sites.items[k];
         // Arm R first, tail-station R continuing in order (pre-prefix deducted;
         // straight degeneration unchanged).
-        const rid: u32 = @as(u32, @intCast(k - npre + 1)) +
+        const resume_id: u32 = @as(u32, @intCast(k - npre + 1)) +
             @as(u32, @intCast(arm_sites.items.len));
         var head: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer head.deinit(gpa);
@@ -7832,9 +7834,9 @@ fn lowerCompPlant(
             } } });
             try head.appendSlice(gpa, &.{ pp, pst });
         }
-        // R_k head (label + child pointer re-derived: setup values don't dominate R,
-        // isomorphic with leaf R-head).
-        try head.append(gpa, try lw.appendZLabel(rid));
+        // Resume k head (label + child pointer re-derived: setup values don't dominate
+        // the station; same as the leaf resume head).
+        try head.append(gpa, try lw.appendZLabel(resume_id));
         const ctp_r = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
             .ty = Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
             .payload = try fieldPayloadOf(sema, casted_idx.toRef(), child_slot),
@@ -7896,7 +7898,7 @@ fn lowerCompPlant(
         } } });
         try head.append(gpa, cmp);
         // then_k (suspend arm; each arm takes addresses on its own, def closure).
-        const z_raddr = try lw.appendZLabelAddr(rid, usize_ref);
+        const z_raddr = try lw.appendZLabelAddr(resume_id, usize_ref);
         // For arm shapes the pc field freshly derives inside the arm (in-arm self-closure;
         // the prologue pc_ptr stays invisible, zero sharing).
         // Straight shapes keep the prologue sharing (nested-arm reconcile already exists,
@@ -10102,16 +10104,16 @@ const LowerWriter = struct {
 
     // z-pass: only entry dynamic dispatch uses this (target = base+pc computed at
     // runtime; target table = all dynamic pcs). Iron rule: every statically-known target
-    // takes z_br / z_condbr; passing singleton ids here is banned.
+    // takes z_br / z_condbr; passing singleton dispatch_ids here is banned.
     fn appendZIndirectBr(
         lw: *LowerWriter,
         target: Air.Inst.Ref,
-        ids: []const u32,
+        dispatch_ids: []const u32,
     ) Zcu.SemaError!Air.Inst.Index {
         const sema = lw.sema;
-        const payload = try sema.addExtra(Air.ZIndirectBr{ .ids_len = @intCast(ids.len) });
-        try sema.air_extra.ensureUnusedCapacity(sema.gpa, ids.len);
-        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(ids));
+        const payload = try sema.addExtra(Air.ZIndirectBr{ .ids_len = @intCast(dispatch_ids.len) });
+        try sema.air_extra.ensureUnusedCapacity(sema.gpa, dispatch_ids.len);
+        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(dispatch_ids));
         return lw.appendInstIndex(.{ .tag = .z_indirectbr, .data = .{ .pl_op = .{
             .operand = target, .payload = payload,
         } } });
