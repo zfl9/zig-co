@@ -117,6 +117,25 @@ z_cont_id 等）需进会话或 PlantCtx 才能拆。plant(Y) 内的 return fals
 - 验证：ast-check（brace 归属精确，一次过零未声明/零死局部）→build→单测 3→
   Debug 全矩阵→ReleaseFast 全矩阵，103/17/0/0 双绿全同（reject 集 diff 全同）。
 
+## plant 命名复评估（2026-09-09 晚，用户问：换专业常用词？关联 §13.18）
+
+- 现状锚点：§13.18 verdict＝留但降权（概念真 in-situ lowering；名词化学派无先例；
+  新代码用 assemble/emit/lower，`plant-*` 诊断保留）。rename 波及实测约 60 处
+  （PlantCtx/Survey 20＋plant* 五函数 35＋lowerCompPlant 5；诊断串 17 外部 ID 不动）。
+- 承认成本：日常词碰撞（工厂/植物误读）、零文献、glossary 税真实存在。
+- 候选过秤（标准：领域常用＋准确＋与 lower*/emit* 正交＋可类型化）：assemble 窄／
+  dispatch 偏＋OO 误读／multi 错（flat-line 也走 plant）／state-machine 灾难（撞
+  MachineInstr）／coroutine 错族（运行时词是 task；LLVM coro 特指 intrinsics）／
+  splice 系换病／legalize 撞车（已有 Air/Legalize）／elaborate-desugar 层错
+  （本 pass AIR→AIR 同层）／shape 偏科（类型名极佳 `ShapeSurvey`，阶段函数套不上＋
+  array-shape 误读）／expand 最不坏动词（GCC expand_expr 先例，但丢特异性）／
+  删词归宗 `CompCtx` 最不坏整体（借 lowerComp* 命名空间，但 comp 缩写更 vague＋
+  grep 区分度倒退）。无候选全面占优。
+- 结论：维持 verdict 走完 Y-split（缓解措施生效中：A-C 新代码动词全标准词，plant
+  仅剩 3 族函数名＋2 类型名＋必留诊断；split 后 blast radius 更小）。Step D 只增
+  2 族名，做完后若仍要换则一次 pass 全覆盖。用户接受（A），Step D 后重估。
+  （本节可由作者侧 port 为 review §13.21。）
+
 ## 纪律备忘
 
 - 单测先行：`./work/run-probe.sh <kw>` 过滤单跑（勿手拼 zig 命令行）。
