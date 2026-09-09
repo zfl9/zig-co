@@ -1,6 +1,7 @@
-# Review ↔ 代码现状核对清单（2026-09-09，HEAD=`a27da90c`，103/17/0/0）
+# Review ↔ 代码现状核对清单（2026-09-09，HEAD=`2fdaaa66`，103/17/0/0）
 
 > 更新志：09-09 夜批量刷新（P0-2/P0-3 部分/P1-6/P1-7 部分/P2-11/P2-12/P3-14/P3-15/P3-17/P3-18 关闭；计测全重跑）。
+> 更新志2：夜 #16 关账＋site/station 术语纠正＋#9 生命周期交付；#10/#13 记阻塞证据；修 4列表多余空列。
 
 > 依据：`docs/sessions/2026-09-07-zlower-code-review.md`（854 行，含 §13.x 历次验收）逐章
 > open 项提取 → 对 `src/z_lower.zig` 10345 行与 `docs/` 实测核对。目的：合批前唯一事实源。
@@ -32,6 +33,7 @@
 | 20 | 文件导航横幅＋TOC（17＋19 行，纯增） | P2-12 | 74c22c8b |
 | 21 | log scrub（58→18，删 40＋级联 7） | P3-14 | 4b269cb0，2+/138-，双绿；保留清单见记档 |
 | 22 | isomorphic 分诊（7 改 68 留）＋unreachable 补 why（16 点） | P3-15/P3-17 | 4391670c＋fc7757f2，纯注释 |
+| 23 | R 缩写尾差＋识别词汇 station→site 对齐（9 处） | §13.17 | 6a7b2af0；7 改名＋9 注释；103/17/0/0 双绿 |
 > 注：本文件为作者侧唯一事实源；其余 open 项见下。docs/conventions.md 与
 > 2026-09-07-zlower-code-review.md 的工作树脏改动属另一侧在用，保持不动。
 
@@ -49,29 +51,29 @@
 | # | 项 | 出处 | 实测现状 |
 |---|---|---|---|
 | 5 | Shape 决断 union（loop/switch/arm/erets 散 optional 互斥 → 类型不可表示，散判收敛为 switch） | §13.6 P1 | `Shape = union` 命中 0；Outcome 只是前奏 |
-| 6 | ✅ 拒因政策表 | §13.6 P1 | docs/zpass-policy.md（见已关闭 #18） | |
-| 7 | plantEmitResumeHead 16 参 / emitSegFlow ✅4 参（验收 ≤5 未达） | §13.14 验收线 | resumeHead 17→16（helper 吸收 sema）；segFlow 11→4；BodyFast 7 | resumeHead 进 ≤5 需 leaf 会话化顺带 |
+| 6 | ✅ 拒因政策表 | §13.6 P1 | docs/zpass-policy.md（见已关闭 #18） |
+| 7 | plantEmitResumeHead 16 参 / emitSegFlow ✅4 参（验收 ≤5 未达） | §13.14 验收线 | resumeHead 17→16（helper 吸收 sema）；segFlow 11→4；BodyFast 7（resumeHead 进 ≤5 需 leaf 会话化顺带） |
 
 ## 四、仍 open——P2
 
 | # | 项 | 出处 | 实测现状 |
 |---|---|---|---|
 | 8 | tagOf/dataOf 迁移不全 | §13.10（285 处→处方） | `air_instructions.items` 直碰 **72 处**（helper 波带走 2 处；残余为 OOB 风险点＋惯用法噪音） |
-| 9 | marker 生命周期图（挂载→识别→改写→装配→残留五阶段状态机，纯文档） | §13.6 P2 | 无 |
-| 10 | survey 期 const 化（类型级强制纯读） | §13.6 P2 | zLoopSiteOf/zSwitchSiteOf/zEarlyRetOf/plantSurveyShape 全 `sema: *Sema`（可变） |
-| 11 | ✅ FieldId（裸索引清零） | §13.6 P2 | 7 裸 0→z_frame_field_pc（见已关闭 #19） | |
-| 12 | ✅ 文件级导航横幅 | §13.11 | 17 横幅＋19 行 TOC，纯增（见已关闭 #20） | |
+| 9 | ✅ marker 生命周期五阶段文档 | §13.6 P2 | docs/zpass-marker-lifecycle.md（挂载→识别→改写→装配→残留＋跃迁守卫） |
+| 10 | survey 期 const 化（类型级强制纯读） | §13.6 P2 | 7 识别器已验证零 sema 写（实证只读）；阻塞点＝RefWalker 持 *Sema（含 replace 写路径）＋airViewOf 等读 helper 级联，需先做读写拆分（半日级另立项） |
+| 11 | ✅ FieldId（裸索引清零） | §13.6 P2 | 7 裸 0→z_frame_field_pc（见已关闭 #19） |
+| 12 | ✅ 文件级导航横幅 | §13.11 | 17 横幅＋19 行 TOC，纯增（见已关闭 #20） |
 
 ## 五、仍 open——P3 及零散
 
 | # | 项 | 出处 | 实测现状 |
 |---|---|---|---|
-| 13 | 识别器单测（zEarlyRetOf/zSwitchSiteOf/zLoopSiteOf 3-4 个） | §13.6 P3 | 无；120 探针全 e2e，崩需二分 |
-| 14 | ✅ log.debug scrub（58→18） | §13.5-5 | 删 40＋级联 7（见已关闭 #21） | 留 18（预算 ~10 超 8，理由记档） |
-| 15 | ✅ isomorphic 分诊（7 改 68 留） | §13.11 | 真结构对应保留（见已关闭 #22） | |
+| 13 | 识别器单测（zEarlyRetOf/zSwitchSiteOf/zLoopSiteOf 3-4 个） | §13.6 P3 | 无；Sema/Air 零 test 块（既有 harness 全管线 e2e）；单测需在进程内搭 Sema→AIR fixture（无先例，日级另立项） |
+| 14 | ✅ log.debug scrub（58→18） | §13.5-5 | 删 40＋级联 7（见已关闭 #21；留 18，预算 ~10 超 8，理由记档） |
+| 15 | ✅ isomorphic 分诊（7 改 68 留） | §13.11 | 真结构对应保留（见已关闭 #22） |
 | 16 | ✅ R 系局部缩写残余 | §13.17 | pre_rid/frid→pre_resume_id/site_resume_id（7 处，6a7b2af0，双绿）＋识别词汇 9 处 station→site |
 | 17 | ✅ unreachable 断言注释补全 | §13.16 ⚠️ | 16 裸点全配 why（见已关闭 #22）；合批门禁解除 |
-| 18 | ✅ 返回约定文档 | §13.11 | docs/zpass-policy.md（见已关闭 #18） | |
+| 18 | ✅ 返回约定文档 | §13.11 | docs/zpass-policy.md（见已关闭 #18） |
 | 19 | 动词家法（lower/expand/recognize/emit 四动词，杂牌机会主义改名） | §13.11 | 未动（plantEmitResumeHead 集三姓仍在） |
 | 20 | 拒因机制统一（zTodo 37 全 write-only → 统一软标 UX） | §13.5-3/§13.10 | 37 原样 |
 | 21 | 识别器轻量归一（10 个 z*Of 步树公共循环，−~100 行） | §13.5-4 | 未动（点到为止，防过度抽象） |
