@@ -171,6 +171,27 @@ z_cont_id 等）需进会话或 PlantCtx 才能拆。plant(Y) 内的 return fals
   移交 leaf 裂解轮。
 - 验证：ast（一次修 unused 即过）→build→单测 4→Debug 全矩阵→ReleaseFast 全矩阵。
 
+## P0-2 第一波落地（发射 helper ×4，103/17/0/0 双绿，-306 行）
+
+- LowerWriter 新方法（跟 append* 族，不另立 emit* 姓——§13.19 三姓已够，不加第四姓；
+  audit 的 emit 名是暂用名，意图（杀样板）全兑现）：appendFieldPtr（sema 经 lw.sema
+  内取，少一参且永同对象——全文件 `LowerWriter{ .sema = sema }` 零例外已证）／
+  appendStore／appendBitcast／appendLoad（纯字面组装）。死 helper appendTyPl（零调用）
+  删除，被新家族替换。
+- 247 站点转换（sfp100/bitcast55/store54/load38）：平衡扫描＋offset 精确切片＋
+  注释/串掩码；实参逐字直通（求值序：字面量 ty→payload 与 helper 形参 ty→base→field
+  同序，`try` 效应全同）；超 110 行转单参单行；尾注原样缀回；交集标点间隙原文断言
+  无注释（1 处 7113 命中转手工保注转换）。
+- 方法化红利：调用点 `&lw`/值二形统一由方法语法消化（leaf 域 `&lw` 传值点零
+  处理）；附带 `plantEmitResumeHead` 17→16 参、`plantEmitMergeLoad` 7→6 参（sema 唯一
+  用途被吸收，5 裸参调用点同步删实参，§13.14 验收顺方向）。
+- 事故两起：脚本漏 receiver（prefix 止于 `try `）→247 补 `lw.`（手工 7113 已带，断言
+  246 计数自证）；预分析弱屏蔽漏计 `&`（motion 强断言拦，与 Step D 同教训：两处屏蔽
+  函数必须同一实现）。
+- 验证：ast（unused 驱出两死 unwrap＋两死形参）→build→单测 4→Debug 全矩阵→
+  ReleaseFast 全矩阵，103/17/0/0 双绿（reject 集 diff 全同）。627+/933-。
+- 下波候选：.ret×15／.cmp_eq×11／.trunc×10／.sub×10（同 `.un_op`/`.bin_op` 形，已探明可套同脚本）。
+
 ## 纪律备忘
 
 - 单测先行：`./work/run-probe.sh <kw>` 过滤单跑（勿手拼 zig 命令行）。

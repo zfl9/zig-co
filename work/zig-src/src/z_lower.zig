@@ -1113,7 +1113,6 @@ fn zSwitchRewriteAll(
 /// before the use point). false = clean reject (the defence position materializes nothing).
 fn plantEmitResumeHead(
     pt: Zcu.PerThread,
-    sema: *Sema,
     lw: *LowerWriter,
     frame_ptr_ref: Air.Inst.Ref,
     frame_ref: Air.Inst.Ref,
@@ -1132,13 +1131,8 @@ fn plantEmitResumeHead(
 ) Zcu.SemaError!bool {
     const gpa = pt.zcu.gpa;
     const zcu = pt.zcu;
-    const z_rcasted = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-        .ty = frame_ptr_ref, .operand = frame_ref,
-    } } });
-    const z_rpc = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-        .ty = u32_ptr_ref,
-        .payload = try fieldPayloadOf(sema, z_rcasted.toRef(), pc_field),
-    } } });
+    const z_rcasted = try lw.appendBitcast(frame_ptr_ref, frame_ref);
+    const z_rpc = try lw.appendFieldPtr(u32_ptr_ref, z_rcasted.toRef(), pc_field);
     try out.appendSlice(gpa, &.{ z_rcasted, z_rpc });
     // Materialize the yield value (resume_mat: this R's z_yield non-void result = the arg
     // drive just stored into the Task.state.resuming payload; drive sets the tag + stores
@@ -1155,28 +1149,23 @@ fn plantEmitResumeHead(
         // The true Task type comes from registration (the hidden param erases to
         // *anyopaque with no layout; cancelPtr-isomorphic typed bitcast).
         const state_ty = ym.task_ty.fieldType(@as(usize, z_task_field_state), zcu);
-        const y_task = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-            .ty = Air.internedToRef((try pt.singleMutPtrType(ym.task_ty)).toIntern()), .operand = ym.task,
-        } } });
-        const y_state_p = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-            .ty = Air.internedToRef((try pt.singleMutPtrType(state_ty)).toIntern()),
-            .payload = try fieldPayloadOf(sema, y_task.toRef(), z_task_field_state),
-        } } });
+        const y_task = try lw.appendBitcast(
+            Air.internedToRef((try pt.singleMutPtrType(ym.task_ty)).toIntern()),
+            ym.task,
+        );
+        const y_state_p = try lw.appendFieldPtr(
+            Air.internedToRef((try pt.singleMutPtrType(state_ty)).toIntern()),
+            y_task.toRef(),
+            z_task_field_state,
+        );
         const y_ptr_ty = try pt.singleMutPtrType(YT);
         const y_pp = try lw.appendInstIndex(.{
             .tag = .struct_field_ptr_index_2, .data = .{ .ty_op = .{
             .ty = Air.internedToRef(y_ptr_ty.toIntern()), .operand = y_state_p.toRef(),
         } } });
-        const y_ld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-            .ty = Air.internedToRef(YT.toIntern()), .operand = y_pp.toRef(),
-        } } });
-        const y_fp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-            .ty = Air.internedToRef(y_ptr_ty.toIntern()),
-            .payload = try fieldPayloadOf(sema, z_rcasted.toRef(), yfield),
-        } } });
-        const y_st = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-            .lhs = y_fp.toRef(), .rhs = y_ld.toRef(),
-        } } });
+        const y_ld = try lw.appendLoad(Air.internedToRef(YT.toIntern()), y_pp.toRef());
+        const y_fp = try lw.appendFieldPtr(Air.internedToRef(y_ptr_ty.toIntern()), z_rcasted.toRef(), yfield);
+        const y_st = try lw.appendStore(y_fp.toRef(), y_ld.toRef());
         try out.appendSlice(gpa, &.{ y_task, y_state_p, y_pp, y_ld, y_fp, y_st });
     }
     for (spill_edges) |e| {
@@ -1189,14 +1178,9 @@ fn plantEmitResumeHead(
         const T = spill_ty_of.get(e.def).?;
         const field = spill_slot_of.get(e.def).?;
         const t_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(T)).toIntern());
-        const rfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-            .ty = t_ptr_ref,
-            .payload = try fieldPayloadOf(sema, z_rcasted.toRef(), field),
-        } } });
+        const rfp = try lw.appendFieldPtr(t_ptr_ref, z_rcasted.toRef(), field);
         const t_ref = Air.internedToRef(T.toIntern());
-        const rld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-            .ty = t_ref, .operand = rfp.toRef(),
-        } } });
+        const rld = try lw.appendLoad(t_ref, rfp.toRef());
         try out.appendSlice(gpa, &.{ rfp, rld });
         try z_load_of.put(gpa, e.def, .{ .fp = rfp, .ld = rld });
         try z_r_ld.put(gpa, .{ .user = e.user, .def = e.def }, rld);
@@ -1209,7 +1193,6 @@ fn plantEmitResumeHead(
 /// body); return the material pair.
 fn plantEmitMergeLoad(
     pt: Zcu.PerThread,
-    sema: *Sema,
     lw: *LowerWriter,
     casted: Air.Inst.Index,
     spill_ty_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Type),
@@ -1219,14 +1202,9 @@ fn plantEmitMergeLoad(
     const T = spill_ty_of.get(def).?;
     const field = spill_slot_of.get(def).?;
     const t_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(T)).toIntern());
-    const mfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-        .ty = t_ptr_ref,
-        .payload = try fieldPayloadOf(sema, casted.toRef(), field),
-    } } });
+    const mfp = try lw.appendFieldPtr(t_ptr_ref, casted.toRef(), field);
     const t_ref = Air.internedToRef(T.toIntern());
-    const mld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-        .ty = t_ref, .operand = mfp.toRef(),
-    } } });
+    const mld = try lw.appendLoad(t_ref, mfp.toRef());
     return .{ .fp = mfp, .ld = mld };
 }
 fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.SemaError!bool {
@@ -1874,13 +1852,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // hoisted to the top level (LLVM dominance load-bearing: entry defs dominate the
     // whole function, cross-block references legal); the per-pass dispatch
     // (load/intcast/add/indirectbr) stays inside the entry block.
-    const casted_idx = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-        .ty = frame_ptr_ref, .operand = frame_ref,
-    } } });
-    const pc_ptr_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-        .ty = u32_ptr_ref,
-        .payload = try fieldPayloadOf(sema, casted_idx.toRef(), z_frame_field_pc),
-    } } });
+    const casted_idx = try lw.appendBitcast(frame_ptr_ref, frame_ref);
+    const pc_ptr_idx = try lw.appendFieldPtr(u32_ptr_ref, casted_idx.toRef(), z_frame_field_pc);
     const base_idx = try lw.appendZLabelAddr(0, usize_ref);
     // param loads (once at top level; params are immutable, reloading on resume harmless;
     // synthesized unconditionally after deliveness - dead loads are LLVM-DCE's backstop,
@@ -1895,13 +1868,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             const a_ty = dataOf(sema, arg_inst).arg.ty.toType();
             const a_ref = Air.internedToRef(a_ty.toIntern());
             const a_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(a_ty)).toIntern());
-            const fp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                .ty = a_ptr_ref,
-                .payload = try fieldPayloadOf(sema, casted_idx.toRef(), field),
-            } } });
-            const ld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-                .ty = a_ref, .operand = fp.toRef(),
-            } } });
+            const fp = try lw.appendFieldPtr(a_ptr_ref, casted_idx.toRef(), field);
+            const ld = try lw.appendLoad(a_ref, fp.toRef());
             try param_loads.append(gpa, fp);
             try param_loads.append(gpa, ld);
             // Rewrite uses arg->load (full flat scan; no appends inside the walker, slices
@@ -1927,10 +1895,10 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         const opt_any = try lw.appendInstIndex(.{ .tag = .optional_payload, .data = .{ .ty_op = .{
             .ty = anyopaque_ptr_ref, .operand = result_arg.toRef(),
         } } });
-        const res_cast = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-            .ty = Air.internedToRef((try pt.singleMutPtrType(Type.fromInterned(r_ty))).toIntern()),
-            .operand = opt_any.toRef(),
-        } } });
+        const res_cast = try lw.appendBitcast(
+            Air.internedToRef((try pt.singleMutPtrType(Type.fromInterned(r_ty))).toIntern()),
+            opt_any.toRef(),
+        );
         result_ptr_ref = res_cast.toRef();
         result_ptr_insts = .{ opt_any, res_cast };
     }
@@ -1993,30 +1961,18 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         const T = spill_ty_of.get(d).?;
         const field = spill_slot_of.get(d).?;
         const t_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(T)).toIntern());
-        const sfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-            .ty = t_ptr_ref,
-            .payload = try fieldPayloadOf(sema, casted_idx.toRef(), field),
-        } } });
-        const sst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-            .lhs = sfp.toRef(), .rhs = d.toRef(),
-        } } });
+        const sfp = try lw.appendFieldPtr(t_ptr_ref, casted_idx.toRef(), field);
+        const sst = try lw.appendStore(sfp.toRef(), d.toRef());
         try z_store_mat.put(gpa, d, .{ .fp = sfp, .ld = sst });
         const t_ref = Air.internedToRef(T.toIntern());
-        const lfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-            .ty = t_ptr_ref,
-            .payload = try fieldPayloadOf(sema, casted_idx.toRef(), field),
-        } } });
-        const lld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-            .ty = t_ref, .operand = lfp.toRef(),
-        } } });
+        const lfp = try lw.appendFieldPtr(t_ptr_ref, casted_idx.toRef(), field);
+        const lld = try lw.appendLoad(t_ref, lfp.toRef());
         try z_load_of.put(gpa, d, .{ .fp = lfp, .ld = lld });
     }
     // Entry material: pc load/intcast/add (inside the entry zone, the linear section at
     // the main body head; first entry executes by fall-through, indirectbr jumps away
     // after dispatch - later sections enter only through dispatch).
-    const z_pc_idx = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-        .ty = u32_ref, .operand = pc_ptr_idx.toRef(),
-    } } });
+    const z_pc_idx = try lw.appendLoad(u32_ref, pc_ptr_idx.toRef());
     const z_pc_wide_idx = try lw.appendInstIndex(.{ .tag = .intcast, .data = .{ .ty_op = .{
         .ty = usize_ref, .operand = z_pc_idx.toRef(),
     } } });
@@ -2106,9 +2062,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         const z_off32 = try lw.appendInstIndex(.{ .tag = .trunc, .data = .{ .ty_op = .{
             .ty = u32_ref, .operand = z_off.toRef(),
         } } });
-        const z_st = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-            .lhs = pc_ptr_idx.toRef(), .rhs = z_off32.toRef(),
-        } } });
+        const z_st = try lw.appendStore(pc_ptr_idx.toRef(), z_off32.toRef());
         // R arm exits converge with a static direct jump (exit always labeled;
         // labeladdr+indirectbr retired).
         const z_exit = try lw.appendZBr(z_exit_id);
@@ -2141,7 +2095,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         // skipped, taking currently-load before the use point).
         const zymat: ?ZYieldMat = zYieldMatOf(&yield_defs, task_ty_opt, zny.inst, task_arg.toRef());
         if (!try plantEmitResumeHead(
-            pt, sema, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc,
+            pt, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc,
             &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_of, &z_merge_userset,
             resume_id, &znew_arm, zymat, &yield_defs, &z_r_ld,
         )) return false;
@@ -2258,16 +2212,14 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             for (spill_edges.items) |zre| {
                 if (zre.user != zrainst) continue;
                 const zrmm = try plantEmitMergeLoad(
-                    pt, sema, &lw, casted_idx, &spill_ty_of, &spill_slot_of, zre.def,
+                    pt, &lw, casted_idx, &spill_ty_of, &spill_slot_of, zre.def,
                 );
                 try zrnew.appendSlice(gpa, &.{ zrmm.fp, zrmm.ld });
                 try z_merge_ld.put(gpa, .{ .user = zre.user, .def = zre.def }, zrmm.ld);
                 zrref = zrmm.ld.toRef();
             }
             if (result_ptr_ref) |zrrp| {
-                const zrstore = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-                    .lhs = zrrp, .rhs = zrref,
-                } } });
+                const zrstore = try lw.appendStore(zrrp, zrref);
                 try zrnew.append(gpa, zrstore);
             }
             // R-done converges with a static direct jump to DONE (labeladdr+indirectbr
@@ -2360,10 +2312,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         const a_ty = dataOf(sema, alloc_def).ty;
         const a_ref = Air.internedToRef(a_ty.toIntern());
         const field = alloc_slot_of.get(alloc_def).?;
-        const ap = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-            .ty = a_ref,
-            .payload = try fieldPayloadOf(sema, casted_idx.toRef(), field),
-        } } });
+        const ap = try lw.appendFieldPtr(a_ref, casted_idx.toRef(), field);
         try z_main.append(gpa, ap);
         try alloc_ptr_of.put(gpa, alloc_def, ap);
     }
@@ -2392,9 +2341,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 const z_off32 = try lw.appendInstIndex(.{ .tag = .trunc, .data = .{ .ty_op = .{
                     .ty = u32_ref, .operand = z_off.toRef(),
                 } } });
-                const z_st = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-                    .lhs = pc_ptr_idx.toRef(), .rhs = z_off32.toRef(),
-                } } });
+                const z_st = try lw.appendStore(pc_ptr_idx.toRef(), z_off32.toRef());
                 // Unified suspend exit (suspends store pc then jump to the unified tail to
                 // return). Straight-line R exits take the static direct jump (same as above).
                 const z_exit = try lw.appendZBr(z_exit_id);
@@ -2408,7 +2355,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 const zymat: ?ZYieldMat =
                     zYieldMatOf(&yield_defs, task_ty_opt, inst, task_arg.toRef());
                 if (!try plantEmitResumeHead(
-                    pt, sema, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc,
+                    pt, &lw, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc,
                     &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_of, &z_merge_userset,
                     resume_id, &z_main, zymat, &yield_defs, &z_r_ld,
                 )) return false;
@@ -2426,7 +2373,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                     if (zme.user != inst) continue;
                     if (z_merge_userset.contains(zme.user)) {
                         const zmm = try plantEmitMergeLoad(
-                            pt, sema, &lw, casted_idx, &spill_ty_of, &spill_slot_of, zme.def,
+                            pt, &lw, casted_idx, &spill_ty_of, &spill_slot_of, zme.def,
                         );
                         try z_main.appendSlice(gpa, &.{ zmm.fp, zmm.ld });
                         try z_merge_ld.put(gpa, .{ .user = zme.user, .def = zme.def }, zmm.ld);
@@ -2440,10 +2387,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                     }
                 }
                 if (result_ptr_ref) |result_ptr| {
-                    const res_store = try lw.appendInstIndex(.{
-                        .tag = .store, .data = .{ .bin_op = .{
-                        .lhs = result_ptr, .rhs = zret_ref,
-                    } } });
+                    const res_store = try lw.appendStore(result_ptr, zret_ref);
                     try z_main.append(gpa, res_store);
                 }
                 // Static direct jump to done (definition point precedes use points; ldone
@@ -2458,7 +2402,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                     if (zme.user != inst) continue;
                     if (!z_merge_userset.contains(zme.user)) continue;
                     const zmm = try plantEmitMergeLoad(
-                        pt, sema, &lw, casted_idx, &spill_ty_of, &spill_slot_of, zme.def,
+                        pt, &lw, casted_idx, &spill_ty_of, &spill_slot_of, zme.def,
                     );
                     try z_main.appendSlice(gpa, &.{ zmm.fp, zmm.ld });
                     try z_merge_ld.put(gpa, .{ .user = zme.user, .def = zme.def }, zmm.ld);
@@ -3295,9 +3239,7 @@ fn emitSegFlow(
         // are reachable only at expansion points, mutating data is safe).
         for (e.tasks.items) |td| {
             const tty = dataOf(sema, td).ty_op.ty;
-            const bc = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-                .ty = tty, .operand = task_ref,
-            } } });
+            const bc = try lw.appendBitcast(tty, task_ref);
             try z_main.append(gpa, bc);
             var walker = RefWalker{ .sema = sema };
             for (bbody[0 .. bbody.len - 1]) |m| {
@@ -3339,9 +3281,7 @@ fn emitSegFlow(
         if (r_ty.toIntern() != .void_type and e.ret_payload != .void_value) {
             const result_ptr_val = result_ptr_ref orelse unreachable; // The non-void gate
             // guarantees the prologue already synthesized
-            const rst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-                .lhs = result_ptr_val, .rhs = e.ret_payload,
-            } } });
+            const rst = try lw.appendStore(result_ptr_val, e.ret_payload);
             try then_l.append(gpa, rst);
         }
         try then_l.append(gpa, try lw.appendZBr(done_id));
@@ -3491,31 +3431,26 @@ fn lowerCompLoop(
     }
     // setup (child pc=0 + args stored into the child frame; first entry executes in
     // order, re-entry dispatches past; re-running every round = a fresh child call).
-    const sctp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-        .ty = Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
-        .payload = try fieldPayloadOf(sema, casted_idx.toRef(), child_slot),
-    } } });
-    const sctp_k = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-        .ty = Air.internedToRef((try pt.singleMutPtrType(ls.child_ty)).toIntern()),
-        .operand = sctp.toRef(),
-    } } });
-    const scpp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-        .ty = u32_ptr_ref,
-        .payload = try fieldPayloadOf(sema, sctp_k.toRef(), 0),
-    } } });
-    const scps = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-        .lhs = scpp.toRef(), .rhs = zero_u32,
-    } } });
+    const sctp = try lw.appendFieldPtr(
+        Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
+        casted_idx.toRef(),
+        child_slot,
+    );
+    const sctp_k = try lw.appendBitcast(
+        Air.internedToRef((try pt.singleMutPtrType(ls.child_ty)).toIntern()),
+        sctp.toRef(),
+    );
+    const scpp = try lw.appendFieldPtr(u32_ptr_ref, sctp_k.toRef(), 0);
+    const scps = try lw.appendStore(scpp.toRef(), zero_u32);
     try new_then.appendSlice(gpa, &.{ sctp, sctp_k, scpp, scps });
     for (ls.args.items, 0..) |aref, aj| {
         const apj = Type.fromInterned(ls.ptypes.items[aj]);
-        const app = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-            .ty = Air.internedToRef((try pt.singleMutPtrType(apj)).toIntern()),
-            .payload = try fieldPayloadOf(sema, sctp_k.toRef(), @intCast(1 + aj)),
-        } } });
-        const apst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-            .lhs = app.toRef(), .rhs = aref,
-        } } });
+        const app = try lw.appendFieldPtr(
+            Air.internedToRef((try pt.singleMutPtrType(apj)).toIntern()),
+            sctp_k.toRef(),
+            @intCast(1 + aj),
+        );
+        const apst = try lw.appendStore(app.toRef(), aref);
         try new_then.appendSlice(gpa, &.{ app, apst });
     }
     // Resume 1 (re-entry section; setup values don't dominate on re-entry - child slots + args
@@ -3523,19 +3458,20 @@ fn lowerCompLoop(
     // prologue dominance: .arg already synced to frame loads / constants; flat arg-back
     // is always a no-op here, so skipped).
     try new_then.append(gpa, try lw.appendZLabel(z_r1_id));
-    const ctp_r = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-        .ty = Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
-        .payload = try fieldPayloadOf(sema, casted_idx.toRef(), child_slot),
-    } } });
-    const ctp_rk = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-        .ty = Air.internedToRef((try pt.singleMutPtrType(ls.child_ty)).toIntern()),
-        .operand = ctp_r.toRef(),
-    } } });
+    const ctp_r = try lw.appendFieldPtr(
+        Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
+        casted_idx.toRef(),
+        child_slot,
+    );
+    const ctp_rk = try lw.appendBitcast(
+        Air.internedToRef((try pt.singleMutPtrType(ls.child_ty)).toIntern()),
+        ctp_r.toRef(),
+    );
     try new_then.appendSlice(gpa, &.{ ctp_r, ctp_rk });
-    const rcany = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-        .ty = Air.internedToRef((try pt.ptrType(.{ .child = .anyopaque_type })).toIntern()),
-        .operand = ctp_rk.toRef(),
-    } } });
+    const rcany = try lw.appendBitcast(
+        Air.internedToRef((try pt.ptrType(.{ .child = .anyopaque_type })).toIntern()),
+        ctp_rk.toRef(),
+    );
     try new_then.append(gpa, rcany);
     const call = try compChildCall(
         pt, sema, lw, ls.callee_ref, ls.args.items,
@@ -3548,10 +3484,7 @@ fn lowerCompLoop(
     try new_then.append(gpa, cmp);
     // Suspend stores pc (main-frame casted field0 freshly derived inside the arm;
     // child-frame pc banned: writing it pins the main pc at 0).
-    const pcf = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-        .ty = u32_ptr_ref,
-        .payload = try fieldPayloadOf(sema, casted_idx.toRef(), z_frame_field_pc),
-    } } });
+    const pcf = try lw.appendFieldPtr(u32_ptr_ref, casted_idx.toRef(), z_frame_field_pc);
     const r1addr = try lw.appendZLabelAddr(z_r1_id, usize_ref);
     const pcoff = try lw.appendInstIndex(.{ .tag = .sub, .data = .{ .bin_op = .{
         .lhs = r1addr.toRef(), .rhs = base_idx.toRef(),
@@ -3559,9 +3492,7 @@ fn lowerCompLoop(
     const pcoff32 = try lw.appendInstIndex(.{ .tag = .trunc, .data = .{ .ty_op = .{
         .ty = u32_ref, .operand = pcoff.toRef(),
     } } });
-    const pcst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-        .lhs = pcf.toRef(), .rhs = pcoff32.toRef(),
-    } } });
+    const pcst = try lw.appendStore(pcf.toRef(), pcoff32.toRef());
     // yielded staticized (yielded -> EXIT suspend-return, else -> CONT lands in arm; the
     // select + dual-address-take + indirectbr four-piece set retired; airZCondBr's first
     // enabled test).
@@ -3598,57 +3529,54 @@ fn lowerCompLoop(
         try new_bbody.appendSlice(gpa, bbody_old[0..ls.cond_pos]);
         // setup: child pc=0 + args stored into the child frame (isomorphic with body
         // stations; same-type gate guarantees child_ty = ls.child_ty).
-        const cctp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-            .ty = Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
-            .payload = try fieldPayloadOf(sema, casted_idx.toRef(), child_slot),
-        } } });
-        const cctp_k = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-            .ty = Air.internedToRef((try pt.singleMutPtrType(ls.cond_child_ty)).toIntern()),
-            .operand = cctp.toRef(),
-        } } });
-        const ccpp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-            .ty = u32_ptr_ref,
-            .payload = try fieldPayloadOf(sema, cctp_k.toRef(), 0),
-        } } });
-        const ccps = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-            .lhs = ccpp.toRef(), .rhs = zero_u32,
-        } } });
+        const cctp = try lw.appendFieldPtr(
+            Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
+            casted_idx.toRef(),
+            child_slot,
+        );
+        const cctp_k = try lw.appendBitcast(
+            Air.internedToRef((try pt.singleMutPtrType(ls.cond_child_ty)).toIntern()),
+            cctp.toRef(),
+        );
+        const ccpp = try lw.appendFieldPtr(u32_ptr_ref, cctp_k.toRef(), 0);
+        const ccps = try lw.appendStore(ccpp.toRef(), zero_u32);
         try new_bbody.appendSlice(gpa, &.{ cctp, cctp_k, ccpp, ccps });
         for (ls.cond_args.items, 0..) |caref, caj| {
             const capj = Type.fromInterned(ls.cond_ptypes.items[caj]);
-            const capp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                .ty = Air.internedToRef((try pt.singleMutPtrType(capj)).toIntern()),
-                .payload = try fieldPayloadOf(sema, cctp_k.toRef(), @intCast(1 + caj)),
-            } } });
-            const capst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-                .lhs = capp.toRef(), .rhs = caref,
-            } } });
+            const capp = try lw.appendFieldPtr(
+                Air.internedToRef((try pt.singleMutPtrType(capj)).toIntern()),
+                cctp_k.toRef(),
+                @intCast(1 + caj),
+            );
+            const capst = try lw.appendStore(capp.toRef(), caref);
             try new_bbody.appendSlice(gpa, &.{ capp, capst });
         }
         // R_cond (re-entry label; resume pc = R_cond offset goes straight, past setup).
         try new_bbody.append(gpa, try lw.appendZLabel(z_r_cond_id));
         // Re-derive + res slot (child results written to the main-frame spill_base slot;
         // passed in via opt ptr at call time).
-        const crtp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-            .ty = Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
-            .payload = try fieldPayloadOf(sema, casted_idx.toRef(), child_slot),
-        } } });
-        const crtp_k = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-            .ty = Air.internedToRef((try pt.singleMutPtrType(ls.cond_child_ty)).toIntern()),
-            .operand = crtp.toRef(),
-        } } });
-        const crcany = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-            .ty = Air.internedToRef((try pt.ptrType(.{ .child = .anyopaque_type })).toIntern()),
-            .operand = crtp_k.toRef(),
-        } } });
-        const crsp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-            .ty = Air.internedToRef((try pt.singleMutPtrType(ls.cond_child_r_ty)).toIntern()),
-            .payload = try fieldPayloadOf(sema, casted_idx.toRef(), spill_base),
-        } } });
-        const crsany = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-            .ty = Air.internedToRef((try pt.ptrType(.{ .child = .anyopaque_type })).toIntern()),
-            .operand = crsp.toRef(),
-        } } });
+        const crtp = try lw.appendFieldPtr(
+            Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
+            casted_idx.toRef(),
+            child_slot,
+        );
+        const crtp_k = try lw.appendBitcast(
+            Air.internedToRef((try pt.singleMutPtrType(ls.cond_child_ty)).toIntern()),
+            crtp.toRef(),
+        );
+        const crcany = try lw.appendBitcast(
+            Air.internedToRef((try pt.ptrType(.{ .child = .anyopaque_type })).toIntern()),
+            crtp_k.toRef(),
+        );
+        const crsp = try lw.appendFieldPtr(
+            Air.internedToRef((try pt.singleMutPtrType(ls.cond_child_r_ty)).toIntern()),
+            casted_idx.toRef(),
+            spill_base,
+        );
+        const crsany = try lw.appendBitcast(
+            Air.internedToRef((try pt.ptrType(.{ .child = .anyopaque_type })).toIntern()),
+            crsp.toRef(),
+        );
         const crswo = try lw.appendInstIndex(.{ .tag = .wrap_optional, .data = .{ .ty_op = .{
             .ty = opt_anyopaque_ref, .operand = crsany.toRef(),
         } } });
@@ -3663,10 +3591,7 @@ fn lowerCompLoop(
         try new_bbody.appendSlice(gpa, &.{ ccall, ccmp });
         // Suspend stores pc (R_cond offset; main-frame root, done-road residue read by
         // nobody).
-        const cpcf = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-            .ty = u32_ptr_ref,
-            .payload = try fieldPayloadOf(sema, casted_idx.toRef(), z_frame_field_pc),
-        } } });
+        const cpcf = try lw.appendFieldPtr(u32_ptr_ref, casted_idx.toRef(), z_frame_field_pc);
         const cr1addr = try lw.appendZLabelAddr(z_r_cond_id, usize_ref);
         const cpoff = try lw.appendInstIndex(.{ .tag = .sub, .data = .{ .bin_op = .{
             .lhs = cr1addr.toRef(), .rhs = base_idx.toRef(),
@@ -3674,17 +3599,13 @@ fn lowerCompLoop(
         const cpoff32 = try lw.appendInstIndex(.{ .tag = .trunc, .data = .{ .ty_op = .{
             .ty = u32_ref, .operand = cpoff.toRef(),
         } } });
-        const cpcst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-            .lhs = cpcf.toRef(), .rhs = cpoff32.toRef(),
-        } } });
+        const cpcst = try lw.appendStore(cpcf.toRef(), cpoff32.toRef());
         const cjmp = try lw.appendZCondBr(ccmp.toRef(), z_exit_id, z_cont_c_id);
         try new_bbody.appendSlice(gpa, &.{ cpcf, cr1addr, cpoff, cpoff32, cpcst, cjmp });
         // CONT_c label + bool load (res slot; the cond value feeds the cond_br condition
         // bit).
         try new_bbody.append(gpa, try lw.appendZLabel(z_cont_c_id));
-        const ccld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-            .ty = Air.internedToRef(ls.cond_child_r_ty.toIntern()), .operand = crsp.toRef(),
-        } } });
+        const ccld = try lw.appendLoad(Air.internedToRef(ls.cond_child_r_ty.toIntern()), crsp.toRef());
         try new_bbody.append(gpa, ccld);
         // Post-marker remainder (the gate admits only dbg) + cond_br in place.
         for (bbody_old[ls.cond_pos + 1 .. bbody_old.len - 1]) |ai| try new_bbody.append(gpa, ai);
@@ -3772,27 +3693,22 @@ fn lowerCompLoop(
             // Single var slot reload (entry-derivation isomorphic: var_base = 1+n_users,
             // slot0; dominance always holds).
             const var_base: u32 = 1 + n_users;
-            const vfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                .ty = Air.internedToRef((try pt.singleMutPtrType(ls.alloc_tys.items[0])).toIntern()),
-                .payload = try fieldPayloadOf(sema, casted_idx.toRef(), @intCast(var_base)),
-            } } });
-            const vld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-                .ty = Air.internedToRef(ls.alloc_tys.items[0].toIntern()), .operand = vfp.toRef(),
-            } } });
+            const vfp = try lw.appendFieldPtr(
+                Air.internedToRef((try pt.singleMutPtrType(ls.alloc_tys.items[0])).toIntern()),
+                casted_idx.toRef(),
+                @intCast(var_base),
+            );
+            const vld = try lw.appendLoad(Air.internedToRef(ls.alloc_tys.items[0].toIntern()), vfp.toRef());
             try z_main.appendSlice(gpa, &.{ vfp, vld });
             rval = vld.toRef();
         } else if (tail_glob_load) {
             // Recompute the global constant address (interned ptr has no inst dependency;
             // executes once after the loop, always dominates).
-            const gld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-                .ty = Air.internedToRef(r_ty.toIntern()), .operand = tail_glob_ptr,
-            } } });
+            const gld = try lw.appendLoad(Air.internedToRef(r_ty.toIntern()), tail_glob_ptr);
             try z_main.append(gpa, gld);
             rval = gld.toRef();
         } else rval = tail_const.?;
-        const rst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-            .lhs = result_ptr_val, .rhs = rval,
-        } } });
+        const rst = try lw.appendStore(result_ptr_val, rval);
         const dret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = done_ref } });
         try z_main.appendSlice(gpa, &.{ rst, dret });
     }
@@ -3879,48 +3795,44 @@ fn lowerCompSwitch(
         }
         // setup (child pc=0 + args stored into the child frame; first entry executes in
         // order, re-entry dispatches past the R label).
-        const sctp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-            .ty = Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
-            .payload = try fieldPayloadOf(sema, casted_idx.toRef(), child_slot),
-        } } });
-        const sctp_k = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-            .ty = Air.internedToRef((try pt.singleMutPtrType(arm.child_ty)).toIntern()),
-            .operand = sctp.toRef(),
-        } } });
-        const scpp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-            .ty = u32_ptr_ref,
-            .payload = try fieldPayloadOf(sema, sctp_k.toRef(), 0),
-        } } });
-        const scps = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-            .lhs = scpp.toRef(), .rhs = zero_u32,
-        } } });
+        const sctp = try lw.appendFieldPtr(
+            Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
+            casted_idx.toRef(),
+            child_slot,
+        );
+        const sctp_k = try lw.appendBitcast(
+            Air.internedToRef((try pt.singleMutPtrType(arm.child_ty)).toIntern()),
+            sctp.toRef(),
+        );
+        const scpp = try lw.appendFieldPtr(u32_ptr_ref, sctp_k.toRef(), 0);
+        const scps = try lw.appendStore(scpp.toRef(), zero_u32);
         try buf.appendSlice(gpa, &.{ sctp, sctp_k, scpp, scps });
         for (arm.args.items, 0..) |aref, aj| {
             const apj = Type.fromInterned(arm.ptypes.items[aj]);
-            const app = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                .ty = Air.internedToRef((try pt.singleMutPtrType(apj)).toIntern()),
-                .payload = try fieldPayloadOf(sema, sctp_k.toRef(), @intCast(1 + aj)),
-            } } });
-            const apst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-                .lhs = app.toRef(), .rhs = aref,
-            } } });
+            const app = try lw.appendFieldPtr(
+                Air.internedToRef((try pt.singleMutPtrType(apj)).toIntern()),
+                sctp_k.toRef(),
+                @intCast(1 + aj),
+            );
+            const apst = try lw.appendStore(app.toRef(), aref);
             try buf.appendSlice(gpa, &.{ app, apst });
         }
         // R label (re-entry point; resume pc = R offset goes straight, past setup).
         try buf.append(gpa, try lw.appendZLabel(resume_id));
         // Re-derive (child slot fresh; void children have no res slot).
-        const ctp_r = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-            .ty = Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
-            .payload = try fieldPayloadOf(sema, casted_idx.toRef(), child_slot),
-        } } });
-        const ctp_rk = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-            .ty = Air.internedToRef((try pt.singleMutPtrType(arm.child_ty)).toIntern()),
-            .operand = ctp_r.toRef(),
-        } } });
-        const cany = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-            .ty = Air.internedToRef((try pt.ptrType(.{ .child = .anyopaque_type })).toIntern()),
-            .operand = ctp_rk.toRef(),
-        } } });
+        const ctp_r = try lw.appendFieldPtr(
+            Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
+            casted_idx.toRef(),
+            child_slot,
+        );
+        const ctp_rk = try lw.appendBitcast(
+            Air.internedToRef((try pt.singleMutPtrType(arm.child_ty)).toIntern()),
+            ctp_r.toRef(),
+        );
+        const cany = try lw.appendBitcast(
+            Air.internedToRef((try pt.ptrType(.{ .child = .anyopaque_type })).toIntern()),
+            ctp_rk.toRef(),
+        );
         try buf.appendSlice(gpa, &.{ ctp_r, ctp_rk, cany });
         const call = try compChildCall(
             pt, sema, lw, arm.callee_ref, arm.args.items,
@@ -3932,10 +3844,7 @@ fn lowerCompSwitch(
         try buf.appendSlice(gpa, &.{ call, cmp });
         // Suspend stores pc (R_arm offset; main-frame root, done-road residue read by
         // nobody).
-        const pcf = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-            .ty = u32_ptr_ref,
-            .payload = try fieldPayloadOf(sema, casted_idx.toRef(), z_frame_field_pc),
-        } } });
+        const pcf = try lw.appendFieldPtr(u32_ptr_ref, casted_idx.toRef(), z_frame_field_pc);
         const raddr = try lw.appendZLabelAddr(resume_id, usize_ref);
         const pcoff = try lw.appendInstIndex(.{ .tag = .sub, .data = .{ .bin_op = .{
             .lhs = raddr.toRef(), .rhs = base_idx.toRef(),
@@ -3943,9 +3852,7 @@ fn lowerCompSwitch(
         const pcoff32 = try lw.appendInstIndex(.{ .tag = .trunc, .data = .{ .ty_op = .{
             .ty = u32_ref, .operand = pcoff.toRef(),
         } } });
-        const pcst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-            .lhs = pcf.toRef(), .rhs = pcoff32.toRef(),
-        } } });
+        const pcst = try lw.appendStore(pcf.toRef(), pcoff32.toRef());
         const jmp = try lw.appendZCondBr(cmp.toRef(), z_exit_id, z_cont_id);
         try buf.appendSlice(gpa, &.{ pcf, raddr, pcoff, pcoff32, pcst, jmp });
         // CONT label + arm-tail code (br out of container; as-is). The arm-tail br's
@@ -3985,9 +3892,7 @@ fn lowerCompSwitch(
     if (r_ty.toIntern() != .void_type) {
         const rpr = result_ptr orelse return false;
         const zop = dataOf(sema, zret).un_op;
-        const rst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-            .lhs = rpr, .rhs = zop,
-        } } });
+        const rst = try lw.appendStore(rpr, zop);
         try z_main.append(gpa, rst);
     }
     const tail_j = try lw.appendZBr(z_done_id);
@@ -4255,18 +4160,11 @@ fn lowerCompLoopBodyFast(
         }
     }
     // prologue (isomorphic with the main road): casted/pc_ptr/base + dispatch + label0.
-    const casted_idx = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-        .ty = frame_ptr_ref, .operand = frame_aref,
-    } } });
-    const pc_ptr_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-        .ty = u32_ptr_ref,
-        .payload = try fieldPayloadOf(sema, casted_idx.toRef(), z_frame_field_pc),
-    } } });
+    const casted_idx = try lw.appendBitcast(frame_ptr_ref, frame_aref);
+    const pc_ptr_idx = try lw.appendFieldPtr(u32_ptr_ref, casted_idx.toRef(), z_frame_field_pc);
     const base_idx = try lw.appendZLabelAddr(0, usize_ref);
     try z_main.appendSlice(gpa, &.{ casted_idx, pc_ptr_idx, base_idx });
-    const z_pc_idx = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-        .ty = u32_ref, .operand = pc_ptr_idx.toRef(),
-    } } });
+    const z_pc_idx = try lw.appendLoad(u32_ref, pc_ptr_idx.toRef());
     const z_pc_wide_idx = try lw.appendInstIndex(.{ .tag = .intcast, .data = .{ .ty_op = .{
         .ty = usize_ref, .operand = z_pc_idx.toRef(),
     } } });
@@ -4285,10 +4183,7 @@ fn lowerCompLoopBodyFast(
             const vfield: u32 = var_base + @as(u32, @intCast(vi));
             const v_ty = ls.alloc_tys.items[vi];
             const v_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(v_ty)).toIntern());
-            const vfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                .ty = v_ptr_ref,
-                .payload = try fieldPayloadOf(sema, casted_idx.toRef(), vfield),
-            } } });
+            const vfp = try lw.appendFieldPtr(v_ptr_ref, casted_idx.toRef(), vfield);
             try z_main.append(gpa, vfp);
             const flat_len: u32 = @intCast(sema.air_instructions.len);
             var cursor: u32 = 0;
@@ -4332,49 +4227,45 @@ fn lowerCompLoopBodyFast(
     }
     // setup (child pc=0 + args stored into the child frame; first entry executes in
     // order, re-entry dispatches past; re-running every round = a fresh child call).
-    const sctp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-        .ty = Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
-        .payload = try fieldPayloadOf(sema, casted_idx.toRef(), child_slot),
-    } } });
-    const sctp_k = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-        .ty = Air.internedToRef((try pt.singleMutPtrType(ls.child_ty)).toIntern()),
-        .operand = sctp.toRef(),
-    } } });
-    const scpp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-        .ty = u32_ptr_ref,
-        .payload = try fieldPayloadOf(sema, sctp_k.toRef(), 0),
-    } } });
-    const scps = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-        .lhs = scpp.toRef(), .rhs = zero_u32,
-    } } });
+    const sctp = try lw.appendFieldPtr(
+        Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
+        casted_idx.toRef(),
+        child_slot,
+    );
+    const sctp_k = try lw.appendBitcast(
+        Air.internedToRef((try pt.singleMutPtrType(ls.child_ty)).toIntern()),
+        sctp.toRef(),
+    );
+    const scpp = try lw.appendFieldPtr(u32_ptr_ref, sctp_k.toRef(), 0);
+    const scps = try lw.appendStore(scpp.toRef(), zero_u32);
     try new_body.appendSlice(gpa, &.{ sctp, sctp_k, scpp, scps });
     for (ls.args.items, 0..) |aref, aj| {
         const apj = Type.fromInterned(ls.ptypes.items[aj]);
-        const app = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-            .ty = Air.internedToRef((try pt.singleMutPtrType(apj)).toIntern()),
-            .payload = try fieldPayloadOf(sema, sctp_k.toRef(), @intCast(1 + aj)),
-        } } });
-        const apst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-            .lhs = app.toRef(), .rhs = aref,
-        } } });
+        const app = try lw.appendFieldPtr(
+            Air.internedToRef((try pt.singleMutPtrType(apj)).toIntern()),
+            sctp_k.toRef(),
+            @intCast(1 + aj),
+        );
+        const apst = try lw.appendStore(app.toRef(), aref);
         try new_body.appendSlice(gpa, &.{ app, apst });
     }
     // Resume 1 (re-entry section; setup values don't dominate on re-entry - child slots + task
     // all freshly derived).
     try new_body.append(gpa, try lw.appendZLabel(z_r1_id));
-    const ctp_r = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-        .ty = Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
-        .payload = try fieldPayloadOf(sema, casted_idx.toRef(), child_slot),
-    } } });
-    const ctp_rk = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-        .ty = Air.internedToRef((try pt.singleMutPtrType(ls.child_ty)).toIntern()),
-        .operand = ctp_r.toRef(),
-    } } });
+    const ctp_r = try lw.appendFieldPtr(
+        Air.internedToRef((try pt.singleMutPtrType(max_child_ty)).toIntern()),
+        casted_idx.toRef(),
+        child_slot,
+    );
+    const ctp_rk = try lw.appendBitcast(
+        Air.internedToRef((try pt.singleMutPtrType(ls.child_ty)).toIntern()),
+        ctp_r.toRef(),
+    );
     try new_body.appendSlice(gpa, &.{ ctp_r, ctp_rk });
-    const rcany = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-        .ty = Air.internedToRef((try pt.ptrType(.{ .child = .anyopaque_type })).toIntern()),
-        .operand = ctp_rk.toRef(),
-    } } });
+    const rcany = try lw.appendBitcast(
+        Air.internedToRef((try pt.ptrType(.{ .child = .anyopaque_type })).toIntern()),
+        ctp_rk.toRef(),
+    );
     try new_body.append(gpa, rcany);
     const call = try compChildCall(
         pt, sema, &lw, ls.callee_ref, ls.args.items,
@@ -4385,10 +4276,7 @@ fn lowerCompLoopBodyFast(
         .lhs = call.toRef(), .rhs = yielded_ref,
     } } });
     try new_body.append(gpa, cmp);
-    const pcf = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-        .ty = u32_ptr_ref,
-        .payload = try fieldPayloadOf(sema, casted_idx.toRef(), z_frame_field_pc),
-    } } });
+    const pcf = try lw.appendFieldPtr(u32_ptr_ref, casted_idx.toRef(), z_frame_field_pc);
     const r1addr = try lw.appendZLabelAddr(z_r1_id, usize_ref);
     const pcoff = try lw.appendInstIndex(.{ .tag = .sub, .data = .{ .bin_op = .{
         .lhs = r1addr.toRef(), .rhs = base_idx.toRef(),
@@ -4396,9 +4284,7 @@ fn lowerCompLoopBodyFast(
     const pcoff32 = try lw.appendInstIndex(.{ .tag = .trunc, .data = .{ .ty_op = .{
         .ty = u32_ref, .operand = pcoff.toRef(),
     } } });
-    const pcst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-        .lhs = pcf.toRef(), .rhs = pcoff32.toRef(),
-    } } });
+    const pcst = try lw.appendStore(pcf.toRef(), pcoff32.toRef());
     // (4) routing: native cond_br (then diverges / else continues; arms each form their
     // own LLVM BB, tail code/repeat landing in the else arm has no no-BB problem; cmp
     // defined before both arms so dominance holds). then = [store pc + jump EXIT];
@@ -6501,13 +6387,8 @@ fn plantPrepare(
     }
     // prologue (isomorphic with leaf): casted/pc_ptr/base + param stores/loads + dispatch
     // + label0.
-    const casted_idx = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-        .ty = frame_ptr_ref, .operand = frame_aref,
-    } } });
-    const pc_ptr_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-        .ty = u32_ptr_ref,
-        .payload = try fieldPayloadOf(sema, casted_idx.toRef(), z_frame_field_pc),
-    } } });
+    const casted_idx = try lw.appendBitcast(frame_ptr_ref, frame_aref);
+    const pc_ptr_idx = try lw.appendFieldPtr(u32_ptr_ref, casted_idx.toRef(), z_frame_field_pc);
     const base_idx = try lw.appendZLabelAddr(0, usize_ref);
     try z_main.appendSlice(gpa, &.{ casted_idx, base_idx }); // Missing piece filled back,
     // isomorphic with leaf
@@ -6526,10 +6407,10 @@ fn plantPrepare(
         const opt_any = try lw.appendInstIndex(.{ .tag = .optional_payload, .data = .{ .ty_op = .{
             .ty = anyopaque_ptr_ref, .operand = r_arg.toRef(),
         } } });
-        const res_cast = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-            .ty = Air.internedToRef((try pt.singleMutPtrType(survey.r_ty)).toIntern()),
-            .operand = opt_any.toRef(),
-        } } });
+        const res_cast = try lw.appendBitcast(
+            Air.internedToRef((try pt.singleMutPtrType(survey.r_ty)).toIntern()),
+            opt_any.toRef(),
+        );
         result_ptr_ref = res_cast.toRef();
         try z_main.appendSlice(gpa, &.{ opt_any, res_cast });
     }
@@ -6559,13 +6440,8 @@ fn plantPrepare(
             const a_ty = dataOf(sema, arg_inst).arg.ty.toType();
             const a_ref = Air.internedToRef(a_ty.toIntern());
             const a_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(a_ty)).toIntern());
-            const fp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                .ty = a_ptr_ref,
-                .payload = try fieldPayloadOf(sema, casted_idx.toRef(), field),
-            } } });
-            const ld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-                .ty = a_ref, .operand = fp.toRef(),
-            } } });
+            const fp = try lw.appendFieldPtr(a_ptr_ref, casted_idx.toRef(), field);
+            const ld = try lw.appendLoad(a_ref, fp.toRef());
             try z_main.appendSlice(gpa, &.{ fp, ld });
             const flat_len: u32 = @intCast(sema.air_instructions.len);
             var j: u32 = 0;
@@ -6617,10 +6493,7 @@ fn plantPrepare(
             // with leaf line 1132, never use Data.ty directly).
             const v_ty = var_ls.alloc_tys.items[vi];
             const v_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(v_ty)).toIntern());
-            const vfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                .ty = v_ptr_ref,
-                .payload = try fieldPayloadOf(sema, casted_idx.toRef(), vfield),
-            } } });
+            const vfp = try lw.appendFieldPtr(v_ptr_ref, casted_idx.toRef(), vfield);
             try z_main.append(gpa, vfp);
             const flat_len: u32 = @intCast(sema.air_instructions.len);
             var cursor: u32 = 0;
@@ -6650,10 +6523,7 @@ fn plantPrepare(
             // with loop blocks).
             const v_ty = survey.straight_tys.items[vi];
             const v_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(v_ty)).toIntern());
-            const vfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                .ty = v_ptr_ref,
-                .payload = try fieldPayloadOf(sema, casted_idx.toRef(), vfield),
-            } } });
+            const vfp = try lw.appendFieldPtr(v_ptr_ref, casted_idx.toRef(), vfield);
             try z_main.append(gpa, vfp);
             const flat_len: u32 = @intCast(sema.air_instructions.len);
             var cursor: u32 = 0;
@@ -6692,16 +6562,11 @@ fn plantPrepare(
     // label. D arm shape: dispatch uses a fresh derivation (pc_ptr orphaned, invisible;
     // first entry / re-drives all read the frame's true value).
     const disp_pc_ptr: Air.Inst.Ref = if (survey.arm_sites.items.len == 0) pc_ptr_idx.toRef() else blk: {
-        const dpf = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-            .ty = u32_ptr_ref,
-            .payload = try fieldPayloadOf(sema, casted_idx.toRef(), z_frame_field_pc),
-        } } });
+        const dpf = try lw.appendFieldPtr(u32_ptr_ref, casted_idx.toRef(), z_frame_field_pc);
         try z_main.append(gpa, dpf);
         break :blk dpf.toRef();
     };
-    const z_pc_idx = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-        .ty = u32_ref, .operand = disp_pc_ptr,
-    } } });
+    const z_pc_idx = try lw.appendLoad(u32_ref, disp_pc_ptr);
     const z_pc_wide_idx = try lw.appendInstIndex(.{ .tag = .intcast, .data = .{ .ty_op = .{
         .ty = usize_ref, .operand = z_pc_idx.toRef(),
     } } });
@@ -6865,13 +6730,12 @@ fn plantFrontAssemble(
         if (!in_pre) continue;
         const tmp_air_pre = airViewOf(sema);
         const sv_ty = tmp_air_pre.typeOf(sv.toRef(), ip);
-        const sfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-            .ty = Air.internedToRef((try pt.singleMutPtrType(sv_ty)).toIntern()),
-            .payload = try fieldPayloadOf(sema, ctx.casted_idx.toRef(), spillSlot(ctx.spill_base, si)),
-        } } });
-        const sst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-            .lhs = sfp.toRef(), .rhs = sv.toRef(),
-        } } });
+        const sfp = try lw.appendFieldPtr(
+            Air.internedToRef((try pt.singleMutPtrType(sv_ty)).toIntern()),
+            ctx.casted_idx.toRef(),
+            spillSlot(ctx.spill_base, si),
+        );
+        const sst = try lw.appendStore(sfp.toRef(), sv.toRef());
         try z_main.appendSlice(gpa, &.{ sfp, sst });
     }
     // Unified model (frame-carrier): Sema cond only routes (R_sel: both arms first write
@@ -6937,36 +6801,28 @@ fn plantFrontAssemble(
             // Fresh in-segment frame pointer (slot-loaded; SSA never crosses segments. R
             // passes over setup, re-derived below. D flat: in-segment frame chain hangs %18
             // directly (zero cond, flat sharing legal, isomorphic with leaf).
-            const frame_carrier_ptr = try lw.appendInstIndex(.{
-                .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                .ty = Air.internedToRef((try pt.singleMutPtrType(ctx.refs.anyopaque_ptr_ty)).toIntern()),
-                .payload = try fieldPayloadOf(sema, ctx.casted_idx.toRef(), ctx.carrier_frame),
-            } } });
-            const seg_f_any = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-                .ty = ctx.refs.anyopaque_ptr_ref, .operand = frame_carrier_ptr.toRef(),
-            } } });
-            const seg_f = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-                .ty = ctx.frame_ptr_ref, .operand = seg_f_any.toRef(),
-            } } });
+            const frame_carrier_ptr = try lw.appendFieldPtr(
+                Air.internedToRef((try pt.singleMutPtrType(ctx.refs.anyopaque_ptr_ty)).toIntern()),
+                ctx.casted_idx.toRef(),
+                ctx.carrier_frame,
+            );
+            const seg_f_any = try lw.appendLoad(ctx.refs.anyopaque_ptr_ref, frame_carrier_ptr.toRef());
+            const seg_f = try lw.appendBitcast(ctx.frame_ptr_ref, seg_f_any.toRef());
             try seg.appendSlice(gpa, &.{ frame_carrier_ptr, seg_f_any, seg_f });
             // setup (once on first entry; R re-entry passes over setup, child frame
             // persistent - isomorphic with straight resume head). D: child-frame derivation hangs
             // on the in-segment fresh f (no prologue sharing, SSA never crosses segments).
-            const ctp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                .ty = Air.internedToRef((try pt.singleMutPtrType(survey.max_child_ty)).toIntern()),
-                .payload = try fieldPayloadOf(sema, seg_f.toRef(), ctx.child_slot),
-            } } });
-            const ctp_k = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-                .ty = Air.internedToRef((try pt.singleMutPtrType(as.child_ty)).toIntern()),
-                .operand = ctp.toRef(),
-            } } });
-            const cpp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                .ty = ctx.refs.u32_ptr_ref,
-                .payload = try fieldPayloadOf(sema, ctp_k.toRef(), 0),
-            } } });
-            const cps = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-                .lhs = cpp.toRef(), .rhs = ctx.refs.zero_u32,
-            } } });
+            const ctp = try lw.appendFieldPtr(
+                Air.internedToRef((try pt.singleMutPtrType(survey.max_child_ty)).toIntern()),
+                seg_f.toRef(),
+                ctx.child_slot,
+            );
+            const ctp_k = try lw.appendBitcast(
+                Air.internedToRef((try pt.singleMutPtrType(as.child_ty)).toIntern()),
+                ctp.toRef(),
+            );
+            const cpp = try lw.appendFieldPtr(ctx.refs.u32_ptr_ref, ctp_k.toRef(), 0);
+            const cps = try lw.appendStore(cpp.toRef(), ctx.refs.zero_u32);
             try seg.appendSlice(gpa, &.{ ctp, ctp_k, cpp, cps });
             for (as.args.items, 0..) |aref, j| {
                 const pj = Type.fromInterned(as.ptypes.items[j]);
@@ -6976,25 +6832,21 @@ fn plantFrontAssemble(
                 const aop: Air.Inst.Ref = blk: {
                     const aoi = aref.toIndexAllowNone() orelse break :blk aref;
                     if (tagOf(sema, aoi) != .arg) break :blk aref;
-                    const apf = try lw.appendInstIndex(.{
-                        .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                        .ty = Air.internedToRef((try pt.singleMutPtrType(pj)).toIntern()),
-                        .payload = try fieldPayloadOf(sema, seg_f.toRef(), @intCast(1 + j)),
-                    } } });
-                    const ald = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-                        .ty = Air.internedToRef(pj.toIntern()), .operand = apf.toRef(),
-                    } } });
+                    const apf = try lw.appendFieldPtr(
+                        Air.internedToRef((try pt.singleMutPtrType(pj)).toIntern()),
+                        seg_f.toRef(),
+                        @intCast(1 + j),
+                    );
+                    const ald = try lw.appendLoad(Air.internedToRef(pj.toIntern()), apf.toRef());
                     try seg.appendSlice(gpa, &.{ apf, ald });
                     break :blk ald.toRef();
                 };
-                const pp = try lw.appendInstIndex(.{
-                    .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                    .ty = Air.internedToRef((try pt.singleMutPtrType(pj)).toIntern()),
-                    .payload = try fieldPayloadOf(sema, ctp_k.toRef(), @intCast(1 + j)),
-                } } });
-                const pst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-                    .lhs = pp.toRef(), .rhs = aop,
-                } } });
+                const pp = try lw.appendFieldPtr(
+                    Air.internedToRef((try pt.singleMutPtrType(pj)).toIntern()),
+                    ctp_k.toRef(),
+                    @intCast(1 + j),
+                );
+                const pst = try lw.appendStore(pp.toRef(), aop);
                 try seg.appendSlice(gpa, &.{ pp, pst });
             }
             // R labeled + re-derived + call + cmp + cond (isomorphic with straight; the gate
@@ -7002,46 +6854,39 @@ fn plantFrontAssemble(
             // frame/task all freshly re-derived (slot-loaded; SSA never crosses segments).
             try seg.append(gpa, try lw.appendZLabel(resume_id));
             // D flat: hangs %18 directly (zero cond, flat sharing legal).
-            const frame_carrier_ptr2 = try lw.appendInstIndex(.{
-                .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                .ty = Air.internedToRef((try pt.singleMutPtrType(ctx.refs.anyopaque_ptr_ty)).toIntern()),
-                .payload = try fieldPayloadOf(sema, ctx.casted_idx.toRef(), ctx.carrier_frame),
-            } } });
-            const seg_f2_any = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-                .ty = ctx.refs.anyopaque_ptr_ref, .operand = frame_carrier_ptr2.toRef(),
-            } } });
-            const seg_f2 = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-                .ty = ctx.frame_ptr_ref, .operand = seg_f2_any.toRef(),
-            } } });
+            const frame_carrier_ptr2 = try lw.appendFieldPtr(
+                Air.internedToRef((try pt.singleMutPtrType(ctx.refs.anyopaque_ptr_ty)).toIntern()),
+                ctx.casted_idx.toRef(),
+                ctx.carrier_frame,
+            );
+            const seg_f2_any = try lw.appendLoad(ctx.refs.anyopaque_ptr_ref, frame_carrier_ptr2.toRef());
+            const seg_f2 = try lw.appendBitcast(ctx.frame_ptr_ref, seg_f2_any.toRef());
             try seg.appendSlice(gpa, &.{ frame_carrier_ptr2, seg_f2_any, seg_f2 });
-            const ctp_r = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                .ty = Air.internedToRef((try pt.singleMutPtrType(survey.max_child_ty)).toIntern()),
-                .payload = try fieldPayloadOf(sema, seg_f2.toRef(), ctx.child_slot),
-            } } });
-            const ctp_rk = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-                .ty = Air.internedToRef((try pt.singleMutPtrType(as.child_ty)).toIntern()),
-                .operand = ctp_r.toRef(),
-            } } });
+            const ctp_r = try lw.appendFieldPtr(
+                Air.internedToRef((try pt.singleMutPtrType(survey.max_child_ty)).toIntern()),
+                seg_f2.toRef(),
+                ctx.child_slot,
+            );
+            const ctp_rk = try lw.appendBitcast(
+                Air.internedToRef((try pt.singleMutPtrType(as.child_ty)).toIntern()),
+                ctp_r.toRef(),
+            );
             try seg.appendSlice(gpa, &.{ ctp_r, ctp_rk });
-            const cany = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-                .ty = ctx.refs.anyopaque_ptr_ref, .operand = ctp_rk.toRef(),
-            } } });
+            const cany = try lw.appendBitcast(ctx.refs.anyopaque_ptr_ref, ctp_rk.toRef());
             try seg.append(gpa, cany);
             // Task fresh inside the segment (slot-loaded; first-entry values read old
             // values through carriers, drive-invariant). D flat: hangs %18 directly (zero
             // cond, flat sharing legal).
-            const task_carrier_ptr = try lw.appendInstIndex(.{
-                .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                .ty = Air.internedToRef((try pt.singleMutPtrType(ctx.refs.anyopaque_ptr_ty)).toIntern()),
-                .payload = try fieldPayloadOf(sema, ctx.casted_idx.toRef(), ctx.carrier_task),
-            } } });
-            const seg_t_any = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-                .ty = ctx.refs.anyopaque_ptr_ref, .operand = task_carrier_ptr.toRef(),
-            } } });
-            const seg_t = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-                .ty = Air.internedToRef((try pt.singleMutPtrType(survey.task_ty)).toIntern()),
-                .operand = seg_t_any.toRef(),
-            } } });
+            const task_carrier_ptr = try lw.appendFieldPtr(
+                Air.internedToRef((try pt.singleMutPtrType(ctx.refs.anyopaque_ptr_ty)).toIntern()),
+                ctx.casted_idx.toRef(),
+                ctx.carrier_task,
+            );
+            const seg_t_any = try lw.appendLoad(ctx.refs.anyopaque_ptr_ref, task_carrier_ptr.toRef());
+            const seg_t = try lw.appendBitcast(
+                Air.internedToRef((try pt.singleMutPtrType(survey.task_ty)).toIntern()),
+                seg_t_any.toRef(),
+            );
             try seg.appendSlice(gpa, &.{ task_carrier_ptr, seg_t_any, seg_t });
             // The gate section guarantees void children, so res stays null (child results
             // travel stack allocs; see the site_res block above).
@@ -7061,11 +6906,11 @@ fn plantFrontAssemble(
             // child-frame ctp_rk banned - a child frame's field0 is the child pc; writing
             // the wrong frame pins the main pc at 0 and every drive re-runs setup; freshly
             // derived per suspend point.
-            const z_pc_f = try lw.appendInstIndex(.{
-                .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                .ty = ctx.refs.u32_ptr_ref,
-                .payload = try fieldPayloadOf(sema, ctx.casted_idx.toRef(), z_frame_field_pc),
-            } } });
+            const z_pc_f = try lw.appendFieldPtr(
+                ctx.refs.u32_ptr_ref,
+                ctx.casted_idx.toRef(),
+                z_frame_field_pc,
+            );
             const z_raddr = try lw.appendZLabelAddr(resume_id, ctx.refs.usize_ref);
             const z_base_f = try lw.appendZLabelAddr(0, ctx.refs.usize_ref);
             const z_off = try lw.appendInstIndex(.{ .tag = .sub, .data = .{ .bin_op = .{
@@ -7074,9 +6919,7 @@ fn plantFrontAssemble(
             const z_off32 = try lw.appendInstIndex(.{ .tag = .trunc, .data = .{ .ty_op = .{
                 .ty = ctx.refs.u32_ref, .operand = z_off.toRef(),
             } } });
-            const z_st = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-                .lhs = z_pc_f.toRef(), .rhs = z_off32.toRef(),
-            } } });
+            const z_st = try lw.appendStore(z_pc_f.toRef(), z_off32.toRef());
             // D flat: suspends store pc (unconditionally; done-road pc residue read by
             // nobody). exit address-taking is dead (no consumers after condbr-ization),
             // never synthesized.
@@ -7086,22 +6929,20 @@ fn plantFrontAssemble(
             var dup_rc: ?Air.Inst.Ref = null;
             if (survey.r_ty.toIntern() != .void_type) {
                 // D flat: hangs seg_f2 directly (in-segment flat sharing legal).
-                const drf = try lw.appendInstIndex(.{
-                    .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                    .ty = Air.internedToRef((try pt.singleMutPtrType(ctx.refs.opt_anyopaque_ty)).toIntern()),
-                    .payload = try fieldPayloadOf(sema, seg_f2.toRef(), ctx.carrier_result),
-                } } });
-                const drl = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-                    .ty = ctx.refs.opt_anyopaque_ref, .operand = drf.toRef(),
-                } } });
+                const drf = try lw.appendFieldPtr(
+                    Air.internedToRef((try pt.singleMutPtrType(ctx.refs.opt_anyopaque_ty)).toIntern()),
+                    seg_f2.toRef(),
+                    ctx.carrier_result,
+                );
+                const drl = try lw.appendLoad(ctx.refs.opt_anyopaque_ref, drf.toRef());
                 const dop = try lw.appendInstIndex(.{
                     .tag = .optional_payload, .data = .{ .ty_op = .{
                     .ty = ctx.refs.anyopaque_ptr_ref, .operand = drl.toRef(),
                 } } });
-                const drc = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-                    .ty = Air.internedToRef((try pt.singleMutPtrType(survey.r_ty)).toIntern()),
-                    .operand = dop.toRef(),
-                } } });
+                const drc = try lw.appendBitcast(
+                    Air.internedToRef((try pt.singleMutPtrType(survey.r_ty)).toIntern()),
+                    dop.toRef(),
+                );
                 try seg.appendSlice(gpa, &.{ drf, drl, dop, drc });
                 dup_rc = drc.toRef();
             }
@@ -7110,11 +6951,8 @@ fn plantFrontAssemble(
             // (flat unconditional; nobody reads on the yield road; void has none; the gate
             // guarantees constant zret).
             if (survey.zret_val) |zv| {
-                const rst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-                    .lhs = dup_rc orelse unreachable, // The gate guarantees non-void
-                    // (non-null zret_val means non-void)
-                    .rhs = zv,
-                } } });
+                // The gate guarantees non-void (non-null zret_val means non-void).
+                const rst = try lw.appendStore(dup_rc orelse unreachable, zv);
                 try seg.append(gpa, rst);
             }
             // Inner staticized (cmp -> EXIT/END; END = JOIN/SINK/DONE statically known;
@@ -7131,33 +6969,27 @@ fn plantFrontAssemble(
         const co_cond: Air.Inst.Ref = dataOf(sema, co).pl_op.operand;
         // Carriers stored once (flat first entry must pass; re-drives pass over, reaching
         // R straight via dispatch, reading old values).
-        const car_fr = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-            .ty = ctx.frame_ptr_ref, .operand = ctx.frame_aref,
-        } } });
-        const car_ff = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-            .ty = Air.internedToRef((try pt.singleMutPtrType(ctx.refs.anyopaque_ptr_ty)).toIntern()),
-            .payload = try fieldPayloadOf(sema, car_fr.toRef(), ctx.carrier_frame),
-        } } });
-        const car_fs = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-            .lhs = car_ff.toRef(), .rhs = ctx.frame_aref,
-        } } });
-        const car_tf = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-            .ty = Air.internedToRef((try pt.singleMutPtrType(ctx.refs.anyopaque_ptr_ty)).toIntern()),
-            .payload = try fieldPayloadOf(sema, car_fr.toRef(), ctx.carrier_task),
-        } } });
-        const car_ts = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-            .lhs = car_tf.toRef(), .rhs = ctx.t_arg.toRef(),
-        } } });
+        const car_fr = try lw.appendBitcast(ctx.frame_ptr_ref, ctx.frame_aref);
+        const car_ff = try lw.appendFieldPtr(
+            Air.internedToRef((try pt.singleMutPtrType(ctx.refs.anyopaque_ptr_ty)).toIntern()),
+            car_fr.toRef(),
+            ctx.carrier_frame,
+        );
+        const car_fs = try lw.appendStore(car_ff.toRef(), ctx.frame_aref);
+        const car_tf = try lw.appendFieldPtr(
+            Air.internedToRef((try pt.singleMutPtrType(ctx.refs.anyopaque_ptr_ty)).toIntern()),
+            car_fr.toRef(),
+            ctx.carrier_task,
+        );
+        const car_ts = try lw.appendStore(car_tf.toRef(), ctx.t_arg.toRef());
         try z_main.appendSlice(gpa, &.{ car_fr, car_ff, car_fs, car_tf, car_ts });
         if (survey.r_ty.toIntern() != .void_type) {
-            const car_rf = try lw.appendInstIndex(.{
-                .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                .ty = Air.internedToRef((try pt.singleMutPtrType(ctx.refs.opt_anyopaque_ty)).toIntern()),
-                .payload = try fieldPayloadOf(sema, car_fr.toRef(), ctx.carrier_result),
-            } } });
-            const car_rs = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-                .lhs = car_rf.toRef(), .rhs = (survey.result_arg orelse unreachable).toRef(),
-            } } });
+            const car_rf = try lw.appendFieldPtr(
+                Air.internedToRef((try pt.singleMutPtrType(ctx.refs.opt_anyopaque_ty)).toIntern()),
+                car_fr.toRef(),
+                ctx.carrier_result,
+            );
+            const car_rs = try lw.appendStore(car_rf.toRef(), (survey.result_arg orelse unreachable).toRef());
             try z_main.appendSlice(gpa, &.{ car_rf, car_rs });
         }
         // pre-chain (entry-zone flat straight chain: cond-drivers evaluate first, results
@@ -7179,63 +7011,49 @@ fn plantFrontAssemble(
                 try z_main.append(gpa, try lw.appendZLabel(spre_id));
                 // setup (once on first entry; child pc=0 + args; .arg / constants
                 // guaranteed by the gate, entry dominates).
-                const pctp = try lw.appendInstIndex(.{
-                    .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                    .ty = Air.internedToRef((try pt.singleMutPtrType(survey.max_child_ty)).toIntern()),
-                    .payload = try fieldPayloadOf(sema, ctx.casted_idx.toRef(), ctx.child_slot),
-                } } });
-                const pctp_k = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-                    .ty = Air.internedToRef((try pt.singleMutPtrType(pst.child_ty)).toIntern()),
-                    .operand = pctp.toRef(),
-                } } });
-                const pcpp = try lw.appendInstIndex(.{
-                    .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                    .ty = ctx.refs.u32_ptr_ref,
-                    .payload = try fieldPayloadOf(sema, pctp_k.toRef(), z_frame_field_pc),
-                } } });
-                const pcps = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-                    .lhs = pcpp.toRef(), .rhs = ctx.refs.zero_u32,
-                } } });
+                const pctp = try lw.appendFieldPtr(
+                    Air.internedToRef((try pt.singleMutPtrType(survey.max_child_ty)).toIntern()),
+                    ctx.casted_idx.toRef(),
+                    ctx.child_slot,
+                );
+                const pctp_k = try lw.appendBitcast(
+                    Air.internedToRef((try pt.singleMutPtrType(pst.child_ty)).toIntern()),
+                    pctp.toRef(),
+                );
+                const pcpp = try lw.appendFieldPtr(ctx.refs.u32_ptr_ref, pctp_k.toRef(), z_frame_field_pc);
+                const pcps = try lw.appendStore(pcpp.toRef(), ctx.refs.zero_u32);
                 try z_main.appendSlice(gpa, &.{ pctp, pctp_k, pcpp, pcps });
                 for (pst.args.items, 0..) |paref, j| {
                     const ppj = Type.fromInterned(pst.ptypes.items[j]);
-                    const ppp = try lw.appendInstIndex(.{
-                        .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                        .ty = Air.internedToRef((try pt.singleMutPtrType(ppj)).toIntern()),
-                        .payload = try fieldPayloadOf(sema, pctp_k.toRef(), @intCast(1 + j)),
-                    } } });
-                    const ppst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-                        .lhs = ppp.toRef(), .rhs = paref,
-                    } } });
+                    const ppp = try lw.appendFieldPtr(
+                        Air.internedToRef((try pt.singleMutPtrType(ppj)).toIntern()),
+                        pctp_k.toRef(),
+                        @intCast(1 + j),
+                    );
+                    const ppst = try lw.appendStore(ppp.toRef(), paref);
                     try z_main.appendSlice(gpa, &.{ ppp, ppst });
                 }
                 // R_pre head (label + child pointer re-derived: setup values don't dominate
                 // R).
                 try z_main.append(gpa, try lw.appendZLabel(pre_rid));
-                const pctp_r = try lw.appendInstIndex(.{
-                    .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                    .ty = Air.internedToRef((try pt.singleMutPtrType(survey.max_child_ty)).toIntern()),
-                    .payload = try fieldPayloadOf(sema, ctx.casted_idx.toRef(), ctx.child_slot),
-                } } });
-                const pctp_rk = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-                    .ty = Air.internedToRef((try pt.singleMutPtrType(pst.child_ty)).toIntern()),
-                    .operand = pctp_r.toRef(),
-                } } });
-                const pcany = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-                    .ty = ctx.refs.anyopaque_ptr_ref, .operand = pctp_rk.toRef(),
-                } } });
+                const pctp_r = try lw.appendFieldPtr(
+                    Air.internedToRef((try pt.singleMutPtrType(survey.max_child_ty)).toIntern()),
+                    ctx.casted_idx.toRef(),
+                    ctx.child_slot,
+                );
+                const pctp_rk = try lw.appendBitcast(
+                    Air.internedToRef((try pt.singleMutPtrType(pst.child_ty)).toIntern()),
+                    pctp_r.toRef(),
+                );
+                const pcany = try lw.appendBitcast(ctx.refs.anyopaque_ptr_ref, pctp_rk.toRef());
                 // site_res slot-direct (*R -> *anyopaque -> wrap; child results written
                 // straight into frame slots, zero alloc).
-                const psrp = try lw.appendInstIndex(.{
-                    .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                    .ty = Air.internedToRef((try pt.singleMutPtrType(pst.child_r_ty)).toIntern()),
-                    .payload = try fieldPayloadOf(
-                        sema, ctx.casted_idx.toRef(), spillSlot(ctx.spill_base, psi),
-                    ),
-                } } });
-                const psany = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-                    .ty = ctx.refs.anyopaque_ptr_ref, .operand = psrp.toRef(),
-                } } });
+                const psrp = try lw.appendFieldPtr(
+                    Air.internedToRef((try pt.singleMutPtrType(pst.child_r_ty)).toIntern()),
+                    ctx.casted_idx.toRef(),
+                    spillSlot(ctx.spill_base, psi),
+                );
+                const psany = try lw.appendBitcast(ctx.refs.anyopaque_ptr_ref, psrp.toRef());
                 const pswo = try lw.appendInstIndex(.{ .tag = .wrap_optional, .data = .{ .ty_op = .{
                     .ty = ctx.refs.opt_anyopaque_ref, .operand = psany.toRef(),
                 } } });
@@ -7250,11 +7068,11 @@ fn plantFrontAssemble(
                 try z_main.appendSlice(gpa, &.{ pcall, pcmp });
                 // Suspends store pc (unconditional flat; fresh field, main-frame root;
                 // done-road residue read by nobody).
-                const ppcf = try lw.appendInstIndex(.{
-                    .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                    .ty = ctx.refs.u32_ptr_ref,
-                    .payload = try fieldPayloadOf(sema, ctx.casted_idx.toRef(), z_frame_field_pc),
-                } } });
+                const ppcf = try lw.appendFieldPtr(
+                    ctx.refs.u32_ptr_ref,
+                    ctx.casted_idx.toRef(),
+                    z_frame_field_pc,
+                );
                 const prad = try lw.appendZLabelAddr(pre_rid, ctx.refs.usize_ref);
                 const pbas = try lw.appendZLabelAddr(0, ctx.refs.usize_ref);
                 const poff = try lw.appendInstIndex(.{ .tag = .sub, .data = .{ .bin_op = .{
@@ -7263,9 +7081,7 @@ fn plantFrontAssemble(
                 const poff32 = try lw.appendInstIndex(.{ .tag = .trunc, .data = .{ .ty_op = .{
                     .ty = ctx.refs.u32_ref, .operand = poff.toRef(),
                 } } });
-                const pstx = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-                    .lhs = ppcf.toRef(), .rhs = poff32.toRef(),
-                } } });
+                const pstx = try lw.appendStore(ppcf.toRef(), poff32.toRef());
                 // pre-chain staticized (cmp -> EXIT / NEXT; NEXT = next setup / RSEL).
                 const pnext_id: u32 = if (pj + 1 < survey.npre)
                     ctx.z_ns + 5 + @as(u32, @intCast(pj + 1))
@@ -7287,15 +7103,17 @@ fn plantFrontAssemble(
                 if (survey.spill_values.items[qsi] == survey.sites.items[0].marker) break;
             if (qsi >= survey.spill_values.items.len) unreachable; // The gate already registered
             // (same source as the pre-chain above)
-            const qsf = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                .ty = Air.internedToRef(
+            const qsf = try lw.appendFieldPtr(
+                Air.internedToRef(
                     (try pt.singleMutPtrType(survey.sites.items[0].child_r_ty)).toIntern(),
                     ),
-                .payload = try fieldPayloadOf(sema, ctx.casted_idx.toRef(), spillSlot(ctx.spill_base, qsi)),
-            } } });
-            const qld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-                .ty = Air.internedToRef(survey.sites.items[0].child_r_ty.toIntern()), .operand = qsf.toRef(),
-            } } });
+                ctx.casted_idx.toRef(),
+                spillSlot(ctx.spill_base, qsi),
+            );
+            const qld = try lw.appendLoad(
+                Air.internedToRef(survey.sites.items[0].child_r_ty.toIntern()),
+                qsf.toRef(),
+            );
             try z_main.appendSlice(gpa, &.{ qsf, qld });
             break :blk qld.toRef();
         } else co_cond;
@@ -7352,13 +7170,12 @@ fn plantFrontAssemble(
             if (!in_post) continue;
             const tmp_air_jn = airViewOf(sema);
             const sv_ty = tmp_air_jn.typeOf(sv.toRef(), ip);
-            const sfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                .ty = Air.internedToRef((try pt.singleMutPtrType(sv_ty)).toIntern()),
-                .payload = try fieldPayloadOf(sema, ctx.casted_idx.toRef(), spillSlot(ctx.spill_base, si)),
-            } } });
-            const sst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-                .lhs = sfp.toRef(), .rhs = sv.toRef(),
-            } } });
+            const sfp = try lw.appendFieldPtr(
+                Air.internedToRef((try pt.singleMutPtrType(sv_ty)).toIntern()),
+                ctx.casted_idx.toRef(),
+                spillSlot(ctx.spill_base, si),
+            );
+            const sst = try lw.appendStore(sfp.toRef(), sv.toRef());
             try z_main.appendSlice(gpa, &.{ sfp, sst });
         }
     }
@@ -7372,9 +7189,7 @@ fn plantFrontAssemble(
             const zop = dataOf(sema, survey.zret).un_op;
             const rpr = ctx.result_ptr orelse unreachable; // The gate guarantees sites
             // non-empty, already synthesized
-            const zrst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-                .lhs = rpr, .rhs = zop,
-            } } });
+            const zrst = try lw.appendStore(rpr, zop);
             try z_main.append(gpa, zrst);
         }
         // Static direct jump to DONE.
@@ -7431,16 +7246,13 @@ fn plantFlatSegments(
         // (untriggered roads covered by tail segments, accepted as-is).
         if (survey.early_exit) |ee| {
             log.debug("comp {} early-exit emit", .{func_index});
-            const ef = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-                .ty = ctx.frame_ptr_ref, .operand = ctx.frame_aref,
-            } } });
-            const epp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                .ty = Air.internedToRef((try pt.singleMutPtrType(ee.arg_ty)).toIntern()),
-                .payload = try fieldPayloadOf(sema, ef.toRef(), ee.arg_pi),
-            } } });
-            const eld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-                .ty = Air.internedToRef(ee.arg_ty.toIntern()), .operand = epp.toRef(),
-            } } });
+            const ef = try lw.appendBitcast(ctx.frame_ptr_ref, ctx.frame_aref);
+            const epp = try lw.appendFieldPtr(
+                Air.internedToRef((try pt.singleMutPtrType(ee.arg_ty)).toIntern()),
+                ef.toRef(),
+                ee.arg_pi,
+            );
+            const eld = try lw.appendLoad(Air.internedToRef(ee.arg_ty.toIntern()), epp.toRef());
             const econd = if (ee.is_not) blk: {
                 const ebool_ty = Type.fromInterned(.bool_type);
                 break :blk try lw.appendInstIndex(.{ .tag = .not, .data = .{ .ty_op = .{
@@ -7451,9 +7263,7 @@ fn plantFlatSegments(
             if (ee.is_not) try z_main.append(gpa, econd);
             if (ctx.result_ptr) |erp| {
                 if (ee.ret_payload != .void_value) {
-                    const ers = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-                        .lhs = erp, .rhs = ee.ret_payload,
-                    } } });
+                    const ers = try lw.appendStore(erp, ee.ret_payload);
                     try z_main.append(gpa, ers);
                 }
             }
@@ -7468,9 +7278,7 @@ fn plantFlatSegments(
             // order, re-entry never arrives). S-segment frame freshly derived (prologue
             // values killed by mirror across pre-station conds; in-segment def isolation).
             try z_main.append(gpa, try lw.appendZLabel(fsk));
-            const fs12 = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-                .ty = ctx.frame_ptr_ref, .operand = ctx.frame_aref,
-            } } });
+            const fs12 = try lw.appendBitcast(ctx.frame_ptr_ref, ctx.frame_aref);
             try z_main.append(gpa, fs12);
             // Setup-spill fetch moved forward under the S/R split: spill-registered values
             // serving as this station's args fetch from S-segment frame slots (fs12),
@@ -7487,35 +7295,27 @@ fn plantFlatSegments(
                     if (fetch_idx >= survey.spill_values.items.len) continue;
                     const tmp_air_fsu = airViewOf(sema);
                     const fv_ty = tmp_air_fsu.typeOf(far.*, ip);
-                    const fsfp = try lw.appendInstIndex(.{
-                        .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                        .ty = Air.internedToRef((try pt.singleMutPtrType(fv_ty)).toIntern()),
-                        .payload = try fieldPayloadOf(
-                            sema, fs12.toRef(), spillSlot(ctx.spill_base, fetch_idx),
-                        ),
-                    } } });
-                    const fsld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-                        .ty = Air.internedToRef(fv_ty.toIntern()), .operand = fsfp.toRef(),
-                    } } });
+                    const fsfp = try lw.appendFieldPtr(
+                        Air.internedToRef((try pt.singleMutPtrType(fv_ty)).toIntern()),
+                        fs12.toRef(),
+                        spillSlot(ctx.spill_base, fetch_idx),
+                    );
+                    const fsld = try lw.appendLoad(Air.internedToRef(fv_ty.toIntern()), fsfp.toRef());
                     try z_main.appendSlice(gpa, &.{ fsfp, fsld });
                     far.* = fsld.toRef();
                 }
             }
-            const fctp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                .ty = Air.internedToRef((try pt.singleMutPtrType(survey.max_child_ty)).toIntern()),
-                .payload = try fieldPayloadOf(sema, fs12.toRef(), ctx.child_slot),
-            } } });
-            const fctp_k = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-                .ty = Air.internedToRef((try pt.singleMutPtrType(fst.child_ty)).toIntern()),
-                .operand = fctp.toRef(),
-            } } });
-            const fcpp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                .ty = ctx.refs.u32_ptr_ref,
-                .payload = try fieldPayloadOf(sema, fctp_k.toRef(), 0),
-            } } });
-            const fcps = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-                .lhs = fcpp.toRef(), .rhs = ctx.refs.zero_u32,
-            } } });
+            const fctp = try lw.appendFieldPtr(
+                Air.internedToRef((try pt.singleMutPtrType(survey.max_child_ty)).toIntern()),
+                fs12.toRef(),
+                ctx.child_slot,
+            );
+            const fctp_k = try lw.appendBitcast(
+                Air.internedToRef((try pt.singleMutPtrType(fst.child_ty)).toIntern()),
+                fctp.toRef(),
+            );
+            const fcpp = try lw.appendFieldPtr(ctx.refs.u32_ptr_ref, fctp_k.toRef(), 0);
+            const fcps = try lw.appendStore(fcpp.toRef(), ctx.refs.zero_u32);
             try z_main.appendSlice(gpa, &.{ fctp, fctp_k, fcpp, fcps });
             for (fst.args.items, 0..) |faref, fj| {
                 // Immediate-predecessor sources (def in segments[fk-1]) are not stored at setup
@@ -7532,14 +7332,12 @@ fn plantFlatSegments(
                     }
                 }
                 const fpj = Type.fromInterned(fst.ptypes.items[fj]);
-                const fpp = try lw.appendInstIndex(.{
-                    .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                    .ty = Air.internedToRef((try pt.singleMutPtrType(fpj)).toIntern()),
-                    .payload = try fieldPayloadOf(sema, fctp_k.toRef(), @intCast(1 + fj)),
-                } } });
-                const fpst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-                    .lhs = fpp.toRef(), .rhs = faref,
-                } } });
+                const fpp = try lw.appendFieldPtr(
+                    Air.internedToRef((try pt.singleMutPtrType(fpj)).toIntern()),
+                    fctp_k.toRef(),
+                    @intCast(1 + fj),
+                );
+                const fpst = try lw.appendStore(fpp.toRef(), faref);
                 try z_main.appendSlice(gpa, &.{ fpp, fpst });
             }
             // S segment head (S/R split: segments[fk-1] moved exclusively into the done road;
@@ -7568,16 +7366,12 @@ fn plantFlatSegments(
                     if (fetch_users.items.len == 0) continue;
                     const tmp_air_fld = airViewOf(sema);
                     const fv_ty = tmp_air_fld.typeOf(fetch_val.toRef(), ip);
-                    const flfp = try lw.appendInstIndex(.{
-                        .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                        .ty = Air.internedToRef((try pt.singleMutPtrType(fv_ty)).toIntern()),
-                        .payload = try fieldPayloadOf(
-                            sema, fs12.toRef(), spillSlot(ctx.spill_base, fetch_idx),
-                        ),
-                    } } });
-                    const flld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-                        .ty = Air.internedToRef(fv_ty.toIntern()), .operand = flfp.toRef(),
-                    } } });
+                    const flfp = try lw.appendFieldPtr(
+                        Air.internedToRef((try pt.singleMutPtrType(fv_ty)).toIntern()),
+                        fs12.toRef(),
+                        spillSlot(ctx.spill_base, fetch_idx),
+                    );
+                    const flld = try lw.appendLoad(Air.internedToRef(fv_ty.toIntern()), flfp.toRef());
                     try z_main.appendSlice(gpa, &.{ flfp, flld });
                     var fetch_walker = RefWalker{ .sema = sema };
                     for (fetch_users.items) |fetch_user| {
@@ -7605,14 +7399,12 @@ fn plantFlatSegments(
                     while (fmr_si < survey.spill_values.items.len) : (fmr_si += 1)
                         if (survey.spill_values.items[fmr_si] == fzmr.marker) break;
                     if (fmr_si >= survey.spill_values.items.len) unreachable;
-                    const fmlfp = try lw.appendInstIndex(.{
-                        .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                        .ty = Air.internedToRef((try pt.singleMutPtrType(fmr_ty)).toIntern()),
-                        .payload = try fieldPayloadOf(sema, fs12.toRef(), ctx.spill_base + fmr_si),
-                    } } });
-                    const fmlld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-                        .ty = Air.internedToRef(fmr_ty.toIntern()), .operand = fmlfp.toRef(),
-                    } } });
+                    const fmlfp = try lw.appendFieldPtr(
+                        Air.internedToRef((try pt.singleMutPtrType(fmr_ty)).toIntern()),
+                        fs12.toRef(),
+                        ctx.spill_base + fmr_si,
+                    );
+                    const fmlld = try lw.appendLoad(Air.internedToRef(fmr_ty.toIntern()), fmlfp.toRef());
                     try z_main.appendSlice(gpa, &.{ fmlfp, fmlld });
                     var fetch_walker = RefWalker{ .sema = sema };
                     for (fetch_users.items) |fetch_user| {
@@ -7635,16 +7427,12 @@ fn plantFlatSegments(
                     if (!fdefined) continue;
                     const tmp_air_fst = airViewOf(sema);
                     const fv_ty = tmp_air_fst.typeOf(fetch_val.toRef(), ip);
-                    const fsfp = try lw.appendInstIndex(.{
-                        .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                        .ty = Air.internedToRef((try pt.singleMutPtrType(fv_ty)).toIntern()),
-                        .payload = try fieldPayloadOf(
-                            sema, fs12.toRef(), spillSlot(ctx.spill_base, fetch_idx),
-                        ),
-                    } } });
-                    const fsst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-                        .lhs = fsfp.toRef(), .rhs = fetch_val.toRef(),
-                    } } });
+                    const fsfp = try lw.appendFieldPtr(
+                        Air.internedToRef((try pt.singleMutPtrType(fv_ty)).toIntern()),
+                        fs12.toRef(),
+                        spillSlot(ctx.spill_base, fetch_idx),
+                    );
+                    const fsst = try lw.appendStore(fsfp.toRef(), fetch_val.toRef());
                     try z_main.appendSlice(gpa, &.{ fsfp, fsst });
                 }
                 // Late-store immediate-predecessor-source args (segments[fpk] code already
@@ -7661,14 +7449,12 @@ fn plantFlatSegments(
                     };
                     if (!is_prev_seg) continue;
                     const fpj2 = Type.fromInterned(fst.ptypes.items[fj2]);
-                    const fpp2 = try lw.appendInstIndex(.{
-                        .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                        .ty = Air.internedToRef((try pt.singleMutPtrType(fpj2)).toIntern()),
-                        .payload = try fieldPayloadOf(sema, fctp_k.toRef(), @intCast(1 + fj2)),
-                    } } });
-                    const fpst2 = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-                        .lhs = fpp2.toRef(), .rhs = faref2,
-                    } } });
+                    const fpp2 = try lw.appendFieldPtr(
+                        Air.internedToRef((try pt.singleMutPtrType(fpj2)).toIntern()),
+                        fctp_k.toRef(),
+                        @intCast(1 + fj2),
+                    );
+                    const fpst2 = try lw.appendStore(fpp2.toRef(), faref2);
                     try z_main.appendSlice(gpa, &.{ fpp2, fpst2 });
                 }
             }
@@ -7682,18 +7468,16 @@ fn plantFlatSegments(
             {
                 const fbool_ty = Type.fromInterned(.bool_type);
                 const fbool_ref = Air.internedToRef(fbool_ty.toIntern());
-                const ftc = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-                    .ty = Air.internedToRef((try pt.singleMutPtrType(survey.task_ty)).toIntern()),
-                    .operand = ctx.t_arg.toRef(),
-                } } });
-                const fcp = try lw.appendInstIndex(.{
-                    .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                    .ty = Air.internedToRef((try pt.singleMutPtrType(fbool_ty)).toIntern()),
-                    .payload = try fieldPayloadOf(sema, ftc.toRef(), z_task_field_canceling),
-                } } });
-                const fcld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-                    .ty = fbool_ref, .operand = fcp.toRef(),
-                } } });
+                const ftc = try lw.appendBitcast(
+                    Air.internedToRef((try pt.singleMutPtrType(survey.task_ty)).toIntern()),
+                    ctx.t_arg.toRef(),
+                );
+                const fcp = try lw.appendFieldPtr(
+                    Air.internedToRef((try pt.singleMutPtrType(fbool_ty)).toIntern()),
+                    ftc.toRef(),
+                    z_task_field_canceling,
+                );
+                const fcld = try lw.appendLoad(fbool_ref, fcp.toRef());
                 // cancel staticized (canceling -> DONE, else -> R).
                 const fcjump = try lw.appendZCondBr(fcld.toRef(), ctx.z_done_id, frid);
                 try z_main.appendSlice(gpa, &.{ ftc, fcp, fcld, fcjump });
@@ -7705,9 +7489,7 @@ fn plantFlatSegments(
             // R-segment frame/base freshly derived (same S-segment mirror isolation;
             // in-segment defs, per-station self-closure; placed before setup-spill, fetched
             // for immediate use).
-            const ffcasted = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-                .ty = ctx.frame_ptr_ref, .operand = ctx.frame_aref,
-            } } });
+            const ffcasted = try lw.appendBitcast(ctx.frame_ptr_ref, ctx.frame_aref);
             const ffbase = try lw.appendZLabelAddr(0, ctx.refs.usize_ref);
             // R label heads the header (cancel select's !cancel road jumps straight to the R
             // head; header derivations complete for first entry and re-entry alike (unlike
@@ -7724,33 +7506,27 @@ fn plantFlatSegments(
                     if (fetch_idx >= survey.spill_values.items.len) continue;
                     const tmp_air_fsu = airViewOf(sema);
                     const fv_ty = tmp_air_fsu.typeOf(far.*, ip);
-                    const fsfp = try lw.appendInstIndex(.{
-                        .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                        .ty = Air.internedToRef((try pt.singleMutPtrType(fv_ty)).toIntern()),
-                        .payload = try fieldPayloadOf(
-                            sema, ffcasted.toRef(), spillSlot(ctx.spill_base, fetch_idx),
-                        ),
-                    } } });
-                    const fsld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-                        .ty = Air.internedToRef(fv_ty.toIntern()), .operand = fsfp.toRef(),
-                    } } });
+                    const fsfp = try lw.appendFieldPtr(
+                        Air.internedToRef((try pt.singleMutPtrType(fv_ty)).toIntern()),
+                        ffcasted.toRef(),
+                        spillSlot(ctx.spill_base, fetch_idx),
+                    );
+                    const fsld = try lw.appendLoad(Air.internedToRef(fv_ty.toIntern()), fsfp.toRef());
                     try fhead.appendSlice(gpa, &.{ fsfp, fsld });
                     far.* = fsld.toRef();
                 }
             }
-            const fctp_r = try lw.appendInstIndex(.{
-                .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                .ty = Air.internedToRef((try pt.singleMutPtrType(survey.max_child_ty)).toIntern()),
-                .payload = try fieldPayloadOf(sema, ffcasted.toRef(), ctx.child_slot),
-            } } });
-            const fctp_rk = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-                .ty = Air.internedToRef((try pt.singleMutPtrType(fst.child_ty)).toIntern()),
-                .operand = fctp_r.toRef(),
-            } } });
+            const fctp_r = try lw.appendFieldPtr(
+                Air.internedToRef((try pt.singleMutPtrType(survey.max_child_ty)).toIntern()),
+                ffcasted.toRef(),
+                ctx.child_slot,
+            );
+            const fctp_rk = try lw.appendBitcast(
+                Air.internedToRef((try pt.singleMutPtrType(fst.child_ty)).toIntern()),
+                fctp_r.toRef(),
+            );
             try fhead.appendSlice(gpa, &.{ fctp_r, fctp_rk });
-            const fcany = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-                .ty = ctx.refs.anyopaque_ptr_ref, .operand = fctp_rk.toRef(),
-            } } });
+            const fcany = try lw.appendBitcast(ctx.refs.anyopaque_ptr_ref, fctp_rk.toRef());
             try fhead.append(gpa, fcany);
             var fr_args: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
             defer fr_args.deinit(gpa);
@@ -7759,23 +7535,19 @@ fn plantFlatSegments(
                 const foi2 = far2.*.toIndexAllowNone() orelse continue;
                 if (tagOf(sema, foi2) == .arg) continue;
                 const fpj2 = Type.fromInterned(fst.ptypes.items[fj2]);
-                const ffp = try lw.appendInstIndex(.{
-                    .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                    .ty = Air.internedToRef((try pt.singleMutPtrType(fpj2)).toIntern()),
-                    .payload = try fieldPayloadOf(sema, fctp_rk.toRef(), @intCast(1 + fj2)),
-                } } });
-                const fld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-                    .ty = Air.internedToRef(fpj2.toIntern()), .operand = ffp.toRef(),
-                } } });
+                const ffp = try lw.appendFieldPtr(
+                    Air.internedToRef((try pt.singleMutPtrType(fpj2)).toIntern()),
+                    fctp_rk.toRef(),
+                    @intCast(1 + fj2),
+                );
+                const fld = try lw.appendLoad(Air.internedToRef(fpj2.toIntern()), ffp.toRef());
                 try fhead.appendSlice(gpa, &.{ ffp, fld });
                 far2.* = fld.toRef();
             }
             const fsite_res: Air.Inst.Ref = blk: {
                 if (fst.child_r_ty.toIntern() == .void_type) break :blk ctx.refs.null_opt;
                 const fap = fst.alloc orelse unreachable;
-                const fzany = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-                    .ty = ctx.refs.anyopaque_ptr_ref, .operand = fap.toRef(),
-                } } });
+                const fzany = try lw.appendBitcast(ctx.refs.anyopaque_ptr_ref, fap.toRef());
                 const fzwo = try lw.appendInstIndex(.{ .tag = .wrap_optional, .data = .{ .ty_op = .{
                     .ty = ctx.refs.opt_anyopaque_ref, .operand = fzany.toRef(),
                 } } });
@@ -7807,14 +7579,8 @@ fn plantFlatSegments(
             const fz_off32 = try lw.appendInstIndex(.{ .tag = .trunc, .data = .{ .ty_op = .{
                 .ty = ctx.refs.u32_ref, .operand = fz_off.toRef(),
             } } });
-            const fz_pcf = try lw.appendInstIndex(.{
-                .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                .ty = ctx.refs.u32_ptr_ref,
-                .payload = try fieldPayloadOf(sema, ffcasted.toRef(), z_frame_field_pc),
-            } } });
-            const fz_st = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-                .lhs = fz_pcf.toRef(), .rhs = fz_off32.toRef(),
-            } } });
+            const fz_pcf = try lw.appendFieldPtr(ctx.refs.u32_ptr_ref, ffcasted.toRef(), z_frame_field_pc);
+            const fz_st = try lw.appendStore(fz_pcf.toRef(), fz_off32.toRef());
             // R staticized (fcmp -> EXIT / NEXT).
             const fnx_id: u32 = if (fk + 1 == survey.sites.items.len)
                 z_sbase + @as(u32, @intCast(survey.sites.items.len))
@@ -7826,21 +7592,17 @@ fn plantFlatSegments(
                     if (survey.spill_values.items[fmsi] == fst.marker) break;
                 if (fmsi < survey.spill_values.items.len) {
                     const fap2 = fst.alloc orelse unreachable;
-                const fzld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-                    .ty = Air.internedToRef(fst.child_r_ty.toIntern()), .operand = fap2.toRef(),
-                } } });
+                const fzld = try lw.appendLoad(Air.internedToRef(fst.child_r_ty.toIntern()), fap2.toRef());
                 try z_main.append(gpa, fzld);
                 {
                     // Reuse the outer fmsi subscript (this block is inside the gate, must hit;
                     // no second lookup).
-                    const fmfp = try lw.appendInstIndex(.{
-                        .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                        .ty = Air.internedToRef((try pt.singleMutPtrType(fst.child_r_ty)).toIntern()),
-                        .payload = try fieldPayloadOf(sema, ffcasted.toRef(), ctx.spill_base + fmsi),
-                    } } });
-                    const fmst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-                        .lhs = fmfp.toRef(), .rhs = fzld.toRef(),
-                    } } });
+                    const fmfp = try lw.appendFieldPtr(
+                        Air.internedToRef((try pt.singleMutPtrType(fst.child_r_ty)).toIntern()),
+                        ffcasted.toRef(),
+                        ctx.spill_base + fmsi,
+                    );
+                    const fmst = try lw.appendStore(fmfp.toRef(), fzld.toRef());
                     try z_main.appendSlice(gpa, &.{ fmfp, fmst });
                     }
                 }
@@ -7855,9 +7617,7 @@ fn plantFlatSegments(
             const fsend_id: u32 = z_sbase + @as(u32, @intCast(survey.sites.items.len));
             const last_seg: usize = survey.sites.items.len - 1;
             // S_END frame freshly derived (in-segment def isolation).
-            const fse12 = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-                .ty = ctx.frame_ptr_ref, .operand = ctx.frame_aref,
-            } } });
+            const fse12 = try lw.appendBitcast(ctx.frame_ptr_ref, ctx.frame_aref);
             try z_main.appendSlice(gpa, &.{ try lw.appendZLabel(fsend_id), fse12 });
             for (survey.spill_values.items, 0..) |fetch_val, fetch_idx| {
                 {
@@ -7884,16 +7644,12 @@ fn plantFlatSegments(
                 if (fetch_users.items.len == 0) continue;
                 const tmp_air_fld = airViewOf(sema);
                 const fv_ty = tmp_air_fld.typeOf(fetch_val.toRef(), ip);
-                const flfp = try lw.appendInstIndex(.{
-                    .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                    .ty = Air.internedToRef((try pt.singleMutPtrType(fv_ty)).toIntern()),
-                    .payload = try fieldPayloadOf(
-                        sema, fse12.toRef(), spillSlot(ctx.spill_base, fetch_idx),
-                    ),
-                } } });
-                const flld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-                    .ty = Air.internedToRef(fv_ty.toIntern()), .operand = flfp.toRef(),
-                } } });
+                const flfp = try lw.appendFieldPtr(
+                    Air.internedToRef((try pt.singleMutPtrType(fv_ty)).toIntern()),
+                    fse12.toRef(),
+                    spillSlot(ctx.spill_base, fetch_idx),
+                );
+                const flld = try lw.appendLoad(Air.internedToRef(fv_ty.toIntern()), flfp.toRef());
                 try z_main.appendSlice(gpa, &.{ flfp, flld });
                 var fetch_walker = RefWalker{ .sema = sema };
                 for (fetch_users.items) |fetch_user| {
@@ -7924,14 +7680,12 @@ fn plantFlatSegments(
                 while (fmr_si < survey.spill_values.items.len) : (fmr_si += 1)
                     if (survey.spill_values.items[fmr_si] == fzmr.marker) break;
                 if (fmr_si >= survey.spill_values.items.len) unreachable;
-                const fmlfp = try lw.appendInstIndex(.{
-                    .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                    .ty = Air.internedToRef((try pt.singleMutPtrType(fmr_ty)).toIntern()),
-                    .payload = try fieldPayloadOf(sema, fse12.toRef(), ctx.spill_base + fmr_si),
-                } } });
-                const fmlld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-                    .ty = Air.internedToRef(fmr_ty.toIntern()), .operand = fmlfp.toRef(),
-                } } });
+                const fmlfp = try lw.appendFieldPtr(
+                    Air.internedToRef((try pt.singleMutPtrType(fmr_ty)).toIntern()),
+                    fse12.toRef(),
+                    ctx.spill_base + fmr_si,
+                );
+                const fmlld = try lw.appendLoad(Air.internedToRef(fmr_ty.toIntern()), fmlfp.toRef());
                 try z_main.appendSlice(gpa, &.{ fmlfp, fmlld });
                 var fetch_walker = RefWalker{ .sema = sema };
                 for (fetch_users.items) |fetch_user| {
@@ -7953,23 +7707,17 @@ fn plantFlatSegments(
                 if (!fdefined) continue;
                 const tmp_air_fst = airViewOf(sema);
                 const fv_ty = tmp_air_fst.typeOf(fetch_val.toRef(), ip);
-                const fsfp = try lw.appendInstIndex(.{
-                    .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                    .ty = Air.internedToRef((try pt.singleMutPtrType(fv_ty)).toIntern()),
-                    .payload = try fieldPayloadOf(
-                        sema, fse12.toRef(), spillSlot(ctx.spill_base, fetch_idx),
-                    ),
-                } } });
-                const fsst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-                    .lhs = fsfp.toRef(), .rhs = fetch_val.toRef(),
-                } } });
+                const fsfp = try lw.appendFieldPtr(
+                    Air.internedToRef((try pt.singleMutPtrType(fv_ty)).toIntern()),
+                    fse12.toRef(),
+                    spillSlot(ctx.spill_base, fetch_idx),
+                );
+                const fsst = try lw.appendStore(fsfp.toRef(), fetch_val.toRef());
                 try z_main.appendSlice(gpa, &.{ fsfp, fsst });
             }
             const fzret_ref: Air.Inst.Ref = dataOf(sema, survey.zret).un_op;
             if (ctx.result_ptr) |frp| {
-                const fres_store = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-                    .lhs = frp, .rhs = fzret_ref,
-                } } });
+                const fres_store = try lw.appendStore(frp, fzret_ref);
                 try z_main.append(gpa, fres_store);
             }
             // Static direct jump to DONE.
@@ -8034,64 +7782,54 @@ fn plantElseTail(
                 if (si >= survey.spill_values.items.len) continue;
                 const tmp_air_su = airViewOf(sema);
                 const sv_ty = tmp_air_su.typeOf(ar.*, ip);
-                const sfp = try lw.appendInstIndex(.{
-                    .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                    .ty = Air.internedToRef((try pt.singleMutPtrType(sv_ty)).toIntern()),
-                    .payload = try fieldPayloadOf(
-                        sema, ctx.casted_idx.toRef(), spillSlot(ctx.spill_base, si),
-                    ),
-                } } });
-                const sld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-                    .ty = Air.internedToRef(sv_ty.toIntern()), .operand = sfp.toRef(),
-                } } });
+                const sfp = try lw.appendFieldPtr(
+                    Air.internedToRef((try pt.singleMutPtrType(sv_ty)).toIntern()),
+                    ctx.casted_idx.toRef(),
+                    spillSlot(ctx.spill_base, si),
+                );
+                const sld = try lw.appendLoad(Air.internedToRef(sv_ty.toIntern()), sfp.toRef());
                 try head.appendSlice(gpa, &.{ sfp, sld });
                 ar.* = sld.toRef();
             }
         }
         // setup_k (once on first entry: child pc=0 + arg stores; single slot bitcast per
         // child frame type, zero LLVM instructions).
-        const ctp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-            .ty = Air.internedToRef((try pt.singleMutPtrType(survey.max_child_ty)).toIntern()),
-            .payload = try fieldPayloadOf(sema, ctx.casted_idx.toRef(), ctx.child_slot),
-        } } });
-        const ctp_k = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-            .ty = Air.internedToRef((try pt.singleMutPtrType(site.child_ty)).toIntern()),
-            .operand = ctp.toRef(),
-        } } });
-        const cpp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-            .ty = ctx.refs.u32_ptr_ref,
-            .payload = try fieldPayloadOf(sema, ctp_k.toRef(), 0),
-        } } });
-        const cps = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-            .lhs = cpp.toRef(), .rhs = ctx.refs.zero_u32,
-        } } });
+        const ctp = try lw.appendFieldPtr(
+            Air.internedToRef((try pt.singleMutPtrType(survey.max_child_ty)).toIntern()),
+            ctx.casted_idx.toRef(),
+            ctx.child_slot,
+        );
+        const ctp_k = try lw.appendBitcast(
+            Air.internedToRef((try pt.singleMutPtrType(site.child_ty)).toIntern()),
+            ctp.toRef(),
+        );
+        const cpp = try lw.appendFieldPtr(ctx.refs.u32_ptr_ref, ctp_k.toRef(), 0);
+        const cps = try lw.appendStore(cpp.toRef(), ctx.refs.zero_u32);
         try head.appendSlice(gpa, &.{ ctp, ctp_k, cpp, cps });
         for (site.args.items, 0..) |aref, j| {
             const pj = Type.fromInterned(site.ptypes.items[j]);
-            const pp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                .ty = Air.internedToRef((try pt.singleMutPtrType(pj)).toIntern()),
-                .payload = try fieldPayloadOf(sema, ctp_k.toRef(), @intCast(1 + j)),
-            } } });
-            const pst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-                .lhs = pp.toRef(), .rhs = aref,
-            } } });
+            const pp = try lw.appendFieldPtr(
+                Air.internedToRef((try pt.singleMutPtrType(pj)).toIntern()),
+                ctp_k.toRef(),
+                @intCast(1 + j),
+            );
+            const pst = try lw.appendStore(pp.toRef(), aref);
             try head.appendSlice(gpa, &.{ pp, pst });
         }
         // Resume k head (label + child pointer re-derived: setup values don't dominate
         // the station; same as the leaf resume head).
         try head.append(gpa, try lw.appendZLabel(resume_id));
-        const ctp_r = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-            .ty = Air.internedToRef((try pt.singleMutPtrType(survey.max_child_ty)).toIntern()),
-            .payload = try fieldPayloadOf(sema, ctx.casted_idx.toRef(), ctx.child_slot),
-        } } });
-        const ctp_rk = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-            .ty = Air.internedToRef((try pt.singleMutPtrType(site.child_ty)).toIntern()),
-            .operand = ctp_r.toRef(),
-        } } });
+        const ctp_r = try lw.appendFieldPtr(
+            Air.internedToRef((try pt.singleMutPtrType(survey.max_child_ty)).toIntern()),
+            ctx.casted_idx.toRef(),
+            ctx.child_slot,
+        );
+        const ctp_rk = try lw.appendBitcast(
+            Air.internedToRef((try pt.singleMutPtrType(site.child_ty)).toIntern()),
+            ctp_r.toRef(),
+        );
         try head.appendSlice(gpa, &.{ ctp_r, ctp_rk });
-        const cany = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-            .ty = ctx.refs.anyopaque_ptr_ref, .operand = ctp_rk.toRef(),
-        } } });
+        const cany = try lw.appendBitcast(ctx.refs.anyopaque_ptr_ref, ctp_rk.toRef());
         try head.append(gpa, cany);
         // Arg-back: segment-source args (R entering directly skips definition segments;
         // values = what setup stored into child-frame params, frame persistent;
@@ -8106,13 +7844,12 @@ fn plantElseTail(
             // fetch live per item (file discipline).
             if (tagOf(sema, oi) == .arg) continue;
             const pj = Type.fromInterned(site.ptypes.items[j]);
-            const fp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                .ty = Air.internedToRef((try pt.singleMutPtrType(pj)).toIntern()),
-                .payload = try fieldPayloadOf(sema, ctp_rk.toRef(), @intCast(1 + j)),
-            } } });
-            const ld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-                .ty = Air.internedToRef(pj.toIntern()), .operand = fp.toRef(),
-            } } });
+            const fp = try lw.appendFieldPtr(
+                Air.internedToRef((try pt.singleMutPtrType(pj)).toIntern()),
+                ctp_rk.toRef(),
+                @intCast(1 + j),
+            );
+            const ld = try lw.appendLoad(Air.internedToRef(pj.toIntern()), fp.toRef());
             try head.appendSlice(gpa, &.{ fp, ld });
             ar.* = ld.toRef();
         }
@@ -8122,9 +7859,7 @@ fn plantElseTail(
             if (site.child_r_ty.toIntern() == .void_type) break :blk ctx.refs.null_opt;
             const ap = site.alloc orelse unreachable; // Required by the prologue (non-void
             // stations)
-            const zany = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-                .ty = ctx.refs.anyopaque_ptr_ref, .operand = ap.toRef(),
-            } } });
+            const zany = try lw.appendBitcast(ctx.refs.anyopaque_ptr_ref, ap.toRef());
             const zwo = try lw.appendInstIndex(.{ .tag = .wrap_optional, .data = .{ .ty_op = .{
                 .ty = ctx.refs.opt_anyopaque_ref, .operand = zany.toRef(),
             } } });
@@ -8147,10 +7882,7 @@ fn plantElseTail(
         // Straight shapes keep the prologue sharing (nested-arm reconcile already exists,
         // untouched).
         const z_pc_ptr: Air.Inst.Ref = if (survey.arm_sites.items.len > 0) blk: {
-            const zpf = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                .ty = ctx.refs.u32_ptr_ref,
-                .payload = try fieldPayloadOf(sema, ctx.casted_idx.toRef(), z_frame_field_pc),
-            } } });
+            const zpf = try lw.appendFieldPtr(ctx.refs.u32_ptr_ref, ctx.casted_idx.toRef(), z_frame_field_pc);
             break :blk zpf.toRef();
         } else ctx.pc_ptr_idx.toRef();
         const z_off = try lw.appendInstIndex(.{ .tag = .sub, .data = .{ .bin_op = .{
@@ -8159,9 +7891,7 @@ fn plantElseTail(
         const z_off32 = try lw.appendInstIndex(.{ .tag = .trunc, .data = .{ .ty_op = .{
             .ty = ctx.refs.u32_ref, .operand = z_off.toRef(),
         } } });
-        const z_st = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-            .lhs = z_pc_ptr, .rhs = z_off32.toRef(),
-        } } });
+        const z_st = try lw.appendStore(z_pc_ptr, z_off32.toRef());
         // Static direct jump to EXIT.
         const z_exit = try lw.appendZBr(ctx.z_exit_id);
         const z_then_pre: ?Air.Inst.Index = if (survey.arm_sites.items.len > 0)
@@ -8202,9 +7932,7 @@ fn plantElseTail(
         if (site.child_r_ty.toIntern() != .void_type) {
             const ap2 = site.alloc orelse unreachable; // Required by the prologue (non-void
             // stations)
-            const zld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-                .ty = Air.internedToRef(site.child_r_ty.toIntern()), .operand = ap2.toRef(),
-            } } });
+            const zld = try lw.appendLoad(Air.internedToRef(site.child_r_ty.toIntern()), ap2.toRef());
             try else_arm_l.append(gpa, zld);
             if (has_cross_seg) {
                 // Cross-segment: done arms store into frame slots (multi-store; val/marker
@@ -8213,14 +7941,12 @@ fn plantElseTail(
                 while (msi < survey.spill_values.items.len) : (msi += 1)
                     if (survey.spill_values.items[msi] == site.marker) break;
                 if (msi >= survey.spill_values.items.len) unreachable; // survey already registered
-                const mfp = try lw.appendInstIndex(.{
-                    .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                    .ty = Air.internedToRef((try pt.singleMutPtrType(site.child_r_ty)).toIntern()),
-                    .payload = try fieldPayloadOf(sema, ctx.casted_idx.toRef(), ctx.spill_base + msi),
-                } } });
-                const mst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-                    .lhs = mfp.toRef(), .rhs = zld.toRef(),
-                } } });
+                const mfp = try lw.appendFieldPtr(
+                    Air.internedToRef((try pt.singleMutPtrType(site.child_r_ty)).toIntern()),
+                    ctx.casted_idx.toRef(),
+                    ctx.spill_base + msi,
+                );
+                const mst = try lw.appendStore(mfp.toRef(), zld.toRef());
                 try else_arm_l.appendSlice(gpa, &.{ mfp, mst });
             } else {
             var walker = RefWalker{ .sema = sema };
@@ -8262,13 +7988,12 @@ fn plantElseTail(
             if (ulist.items.len == 0) continue;
             const tmp_air_ld = airViewOf(sema);
             const sv_ty = tmp_air_ld.typeOf(sv.toRef(), ip);
-            const lfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                .ty = Air.internedToRef((try pt.singleMutPtrType(sv_ty)).toIntern()),
-                .payload = try fieldPayloadOf(sema, ctx.casted_idx.toRef(), spillSlot(ctx.spill_base, si)),
-            } } });
-            const lld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-                .ty = Air.internedToRef(sv_ty.toIntern()), .operand = lfp.toRef(),
-            } } });
+            const lfp = try lw.appendFieldPtr(
+                Air.internedToRef((try pt.singleMutPtrType(sv_ty)).toIntern()),
+                ctx.casted_idx.toRef(),
+                spillSlot(ctx.spill_base, si),
+            );
+            const lld = try lw.appendLoad(Air.internedToRef(sv_ty.toIntern()), lfp.toRef());
             try else_arm_l.appendSlice(gpa, &.{ lfp, lld });
             var walker = RefWalker{ .sema = sema };
             for (ulist.items) |u| {
@@ -8303,13 +8028,12 @@ fn plantElseTail(
             while (mr_si < survey.spill_values.items.len) : (mr_si += 1)
                 if (survey.spill_values.items[mr_si] == zmr.marker) break;
             if (mr_si >= survey.spill_values.items.len) unreachable; // survey already registered
-            const mlfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                .ty = Air.internedToRef((try pt.singleMutPtrType(mr_ty)).toIntern()),
-                .payload = try fieldPayloadOf(sema, ctx.casted_idx.toRef(), ctx.spill_base + mr_si),
-            } } });
-            const mlld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-                .ty = Air.internedToRef(mr_ty.toIntern()), .operand = mlfp.toRef(),
-            } } });
+            const mlfp = try lw.appendFieldPtr(
+                Air.internedToRef((try pt.singleMutPtrType(mr_ty)).toIntern()),
+                ctx.casted_idx.toRef(),
+                ctx.spill_base + mr_si,
+            );
+            const mlld = try lw.appendLoad(Air.internedToRef(mr_ty.toIntern()), mlfp.toRef());
             try else_arm_l.appendSlice(gpa, &.{ mlfp, mlld });
             var walker = RefWalker{ .sema = sema };
             for (ulist.items) |u| {
@@ -8332,13 +8056,12 @@ fn plantElseTail(
             if (!defined) continue;
             const tmp_air_st = airViewOf(sema);
             const sv_ty = tmp_air_st.typeOf(sv.toRef(), ip);
-            const sfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                .ty = Air.internedToRef((try pt.singleMutPtrType(sv_ty)).toIntern()),
-                .payload = try fieldPayloadOf(sema, ctx.casted_idx.toRef(), spillSlot(ctx.spill_base, si)),
-            } } });
-            const sst = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-                .lhs = sfp.toRef(), .rhs = sv.toRef(),
-            } } });
+            const sfp = try lw.appendFieldPtr(
+                Air.internedToRef((try pt.singleMutPtrType(sv_ty)).toIntern()),
+                ctx.casted_idx.toRef(),
+                spillSlot(ctx.spill_base, si),
+            );
+            const sst = try lw.appendStore(sfp.toRef(), sv.toRef());
             try else_arm_l.appendSlice(gpa, &.{ sfp, sst });
         }
         if (k + 1 == survey.sites.items.len) {
@@ -8363,16 +8086,12 @@ fn plantElseTail(
                 if (!need) continue;
                 const tmp_air_tl = airViewOf(sema);
                 const sv_ty = tmp_air_tl.typeOf(sv.toRef(), ip);
-                const lfp = try lw.appendInstIndex(.{
-                    .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                    .ty = Air.internedToRef((try pt.singleMutPtrType(sv_ty)).toIntern()),
-                    .payload = try fieldPayloadOf(
-                        sema, ctx.casted_idx.toRef(), spillSlot(ctx.spill_base, si),
-                    ),
-                } } });
-                const lld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-                    .ty = Air.internedToRef(sv_ty.toIntern()), .operand = lfp.toRef(),
-                } } });
+                const lfp = try lw.appendFieldPtr(
+                    Air.internedToRef((try pt.singleMutPtrType(sv_ty)).toIntern()),
+                    ctx.casted_idx.toRef(),
+                    spillSlot(ctx.spill_base, si),
+                );
+                const lld = try lw.appendLoad(Air.internedToRef(sv_ty.toIntern()), lfp.toRef());
                 try else_arm_l.appendSlice(gpa, &.{ lfp, lld });
                 var walker = RefWalker{ .sema = sema };
                 const outcome = try walker.visit(survey.zret, .{
@@ -8385,9 +8104,7 @@ fn plantElseTail(
             // overwrites this key).
             const zret_ref: Air.Inst.Ref = dataOf(sema, survey.zret).un_op;
             if (ctx.result_ptr) |result_ptr| {
-                const res_store = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-                    .lhs = result_ptr, .rhs = zret_ref,
-                } } });
+                const res_store = try lw.appendStore(result_ptr, zret_ref);
                 try else_arm_l.append(gpa, res_store);
             }
             // else arm statically jumps straight to DONE.
@@ -8400,17 +8117,16 @@ fn plantElseTail(
             // semantics), else continues the main trunk.
             const bool_ty = Type.fromInterned(.bool_type);
             const bool_ref = Air.internedToRef(bool_ty.toIntern());
-            const tc = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-                .ty = Air.internedToRef((try pt.singleMutPtrType(survey.task_ty)).toIntern()),
-                .operand = ctx.t_arg.toRef(),
-            } } });
-            const cp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-                .ty = Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern()),
-                .payload = try fieldPayloadOf(sema, tc.toRef(), z_task_field_canceling),
-            } } });
-            const cld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-                .ty = bool_ref, .operand = cp.toRef(),
-            } } });
+            const tc = try lw.appendBitcast(
+                Air.internedToRef((try pt.singleMutPtrType(survey.task_ty)).toIntern()),
+                ctx.t_arg.toRef(),
+            );
+            const cp = try lw.appendFieldPtr(
+                Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern()),
+                tc.toRef(),
+                z_task_field_canceling,
+            );
+            const cld = try lw.appendLoad(bool_ref, cp.toRef());
             const cret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = ctx.refs.done_ref } });
             // cret lives only in the then arm (linear flow bans ret, otherwise later code
             // cut off; def closure: then self-sufficient).
@@ -9524,14 +9240,9 @@ fn driveActorInner(
         .Debug, .ReleaseSafe => true,
         .ReleaseFast, .ReleaseSmall => false,
     };
-    const g_state_p = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-        .ty = state_ptr_ref,
-        .payload = try fieldPayloadOf(sema, t_ref, z_task_field_state),
-    } } });
+    const g_state_p = try lw.appendFieldPtr(state_ptr_ref, t_ref, z_task_field_state);
     try exp.append(gpa, g_state_p);
-    const g_state_v = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-        .ty = Air.internedToRef(StateU.toIntern()), .operand = g_state_p.toRef(),
-    } } });
+    const g_state_v = try lw.appendLoad(Air.internedToRef(StateU.toIntern()), g_state_p.toRef());
     try exp.append(gpa, g_state_v);
     const g_tag = try lw.appendInstIndex(.{ .tag = .get_union_tag, .data = .{ .ty_op = .{
         .ty = Air.internedToRef(tag_ty.toIntern()), .operand = g_state_v.toRef(),
@@ -9585,10 +9296,7 @@ fn driveActorInner(
     try exp.append(gpa, g_ob);
     // Set state to .resuming (transient; rewritten to yielded/done by ActorRet after the
     // re-call returns).
-    const state_p_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-        .ty = state_ptr_ref,
-        .payload = try fieldPayloadOf(sema, t_ref, z_task_field_state),
-    } } });
+    const state_p_idx = try lw.appendFieldPtr(state_ptr_ref, t_ref, z_task_field_state);
     try exp.append(gpa, state_p_idx);
     const resum_st_idx = try lw.appendInstIndex(.{ .tag = .set_union_tag, .data = .{ .bin_op = .{
         .lhs = state_p_idx.toRef(), .rhs = resuming_c,
@@ -9600,24 +9308,18 @@ fn driveActorInner(
             .ty = Air.internedToRef((try pt.singleMutPtrType(arg_ty)).toIntern()),
             .operand = state_p_idx.toRef(),
         } } });
-        const st_idx = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-            .lhs = pp_idx.toRef(), .rhs = arg_ref,
-        } } });
+        const st_idx = try lw.appendStore(pp_idx.toRef(), arg_ref);
         try exp.appendSlice(gpa, &.{ pp_idx, st_idx });
     }
     // Derive frame (task base + sizeT; frame_ty irrelevant, Task size self-sufficient).
-    const task_u8_idx = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-        .ty = u8_many_ref, .operand = t_ref,
-    } } });
+    const task_u8_idx = try lw.appendBitcast(u8_many_ref, t_ref);
     try exp.append(gpa, task_u8_idx);
     const frame_u8_idx = try lw.appendInstIndex(.{ .tag = .ptr_add, .data = .{ .ty_pl = .{
         .ty = u8_many_ref,
         .payload = try sema.addExtra(Air.Bin{ .lhs = task_u8_idx.toRef(), .rhs = frame_off_ref }),
     } } });
     try exp.append(gpa, frame_u8_idx);
-    const frame_any_idx = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-        .ty = anyopaque_ptr_ref, .operand = frame_u8_idx.toRef(),
-    } } });
+    const frame_any_idx = try lw.appendBitcast(anyopaque_ptr_ref, frame_u8_idx.toRef());
     try exp.append(gpa, frame_any_idx);
     // result slot (same shape as spawn: void passes typed null; non-void takes the
     // state.done payload).
@@ -9627,9 +9329,7 @@ fn driveActorInner(
             .ty = r_ptr_ref, .operand = state_p_idx.toRef(),
         } } });
         try exp.append(gpa, rp_idx);
-        const cast_any = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-            .ty = anyopaque_ptr_ref, .operand = rp_idx.toRef(),
-        } } });
+        const cast_any = try lw.appendBitcast(anyopaque_ptr_ref, rp_idx.toRef());
         try exp.append(gpa, cast_any);
         const wrap_opt = try lw.appendInstIndex(.{ .tag = .wrap_optional, .data = .{ .ty_op = .{
             .ty = Air.internedToRef((try pt.optionalType(anyopaque_ptr_ty.toIntern())).toIntern()),
@@ -9673,13 +9373,12 @@ fn driveActorInner(
     // false = natural completion -> .done). canceling bit = Task field 1 (bool;
     // meta0/state2, same order as ztask.zig, isomorphic with expandCancelOne).
     const bool_ty = Type.fromInterned(.bool_type);
-    const cancel_p_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-        .ty = Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern()),
-        .payload = try fieldPayloadOf(sema, t_ref, z_task_field_canceling),
-    } } });
-    const is_c_idx = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-        .ty = Air.internedToRef(bool_ty.toIntern()), .operand = cancel_p_idx.toRef(),
-    } } });
+    const cancel_p_idx = try lw.appendFieldPtr(
+        Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern()),
+        t_ref,
+        z_task_field_canceling,
+    );
+    const is_c_idx = try lw.appendLoad(Air.internedToRef(bool_ty.toIntern()), cancel_p_idx.toRef());
     const d_st_idx = try lw.appendInstIndex(.{ .tag = .set_union_tag, .data = .{ .bin_op = .{
         .lhs = state_p_idx.toRef(), .rhs = canceled_c,
     } } });
@@ -9956,17 +9655,13 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.S
     // canceling bit (Task field 1: bool; meta0/state2, same order as ztask.zig).
     const bool_ty = Type.fromInterned(.bool_type);
     var lw = LowerWriter{ .sema = sema };
-    const cancel_ptr_idx = try lw.appendInstIndex(.{
-        .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-        .ty = Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern()),
-        .payload = try fieldPayloadOf(sema, d.t_ref, z_task_field_canceling),
-    } } });
-    const is_c_idx = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
-        .ty = Air.internedToRef(bool_ty.toIntern()), .operand = cancel_ptr_idx.toRef(),
-    } } });
-    const store_true_idx = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-        .lhs = cancel_ptr_idx.toRef(), .rhs = .bool_true,
-    } } });
+    const cancel_ptr_idx = try lw.appendFieldPtr(
+        Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern()),
+        d.t_ref,
+        z_task_field_canceling,
+    );
+    const is_c_idx = try lw.appendLoad(Air.internedToRef(bool_ty.toIntern()), cancel_ptr_idx.toRef());
+    const store_true_idx = try lw.appendStore(cancel_ptr_idx.toRef(), .bool_true);
     var exp = (try driveActorInner(pt, sema, &d)) orelse return false;
     defer exp.deinit(gpa);
     const outer_block_idx = try lw.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
@@ -10192,61 +9887,39 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
         .payload = try sema.addExtra(Air.Bin{ .lhs = alloc_ref, .rhs = .zero_usize }),
     } } });
     try exp_a.append(gpa, base_idx);
-    const task_idx = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-        .ty = task_ptr_ref, .operand = base_idx.toRef(),
-    } } });
+    const task_idx = try lw.appendBitcast(task_ptr_ref, base_idx.toRef());
     try exp_a.append(gpa, task_idx);
-    const cancel_p_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-        .ty = bool_ptr_ref,
-        .payload = try fieldPayloadOf(sema, task_idx.toRef(), z_task_field_canceling),
-    } } });
-    const cancel_st_idx = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-        .lhs = cancel_p_idx.toRef(), .rhs = .bool_false,
-    } } });
+    const cancel_p_idx = try lw.appendFieldPtr(bool_ptr_ref, task_idx.toRef(), z_task_field_canceling);
+    const cancel_st_idx = try lw.appendStore(cancel_p_idx.toRef(), .bool_false);
     try exp_a.appendSlice(gpa, &.{ cancel_p_idx, cancel_st_idx });
-    const state_p_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-        .ty = state_ptr_ref,
-        .payload = try fieldPayloadOf(sema, task_idx.toRef(), z_task_field_state),
-    } } });
+    const state_p_idx = try lw.appendFieldPtr(state_ptr_ref, task_idx.toRef(), z_task_field_state);
     const running_st_idx = try lw.appendInstIndex(.{ .tag = .set_union_tag, .data = .{ .bin_op = .{
         .lhs = state_p_idx.toRef(), .rhs = running_c,
     } } });
     try exp_a.appendSlice(gpa, &.{ state_p_idx, running_st_idx });
     // meta defaults: allocator memory uninitialized means default, skip the store.
-    const task_u8_idx = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-        .ty = u8_many_ref, .operand = task_idx.toRef(),
-    } } });
+    const task_u8_idx = try lw.appendBitcast(u8_many_ref, task_idx.toRef());
     try exp_a.append(gpa, task_u8_idx);
     const frame_u8_idx = try lw.appendInstIndex(.{ .tag = .ptr_add, .data = .{ .ty_pl = .{
         .ty = u8_many_ref,
         .payload = try sema.addExtra(Air.Bin{ .lhs = task_u8_idx.toRef(), .rhs = frame_off_ref }),
     } } });
     try exp_a.append(gpa, frame_u8_idx);
-    const frame_any_idx = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-        .ty = anyopaque_ptr_ref, .operand = frame_u8_idx.toRef(),
-    } } });
+    const frame_any_idx = try lw.appendBitcast(anyopaque_ptr_ref, frame_u8_idx.toRef());
     try exp_a.append(gpa, frame_any_idx);
-    const frame_idx = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-        .ty = frame_ptr_ref, .operand = frame_any_idx.toRef(),
-    } } });
+    const frame_idx = try lw.appendBitcast(frame_ptr_ref, frame_any_idx.toRef());
     try exp_a.append(gpa, frame_idx);
-    const pc_p_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-        .ty = u32_ptr_ref,
-        .payload = try fieldPayloadOf(sema, frame_idx.toRef(), z_frame_field_pc),
-    } } });
-    const pc_st_idx = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-        .lhs = pc_p_idx.toRef(), .rhs = zero_u32,
-    } } });
+    const pc_p_idx = try lw.appendFieldPtr(u32_ptr_ref, frame_idx.toRef(), z_frame_field_pc);
+    const pc_st_idx = try lw.appendStore(pc_p_idx.toRef(), zero_u32);
     try exp_a.appendSlice(gpa, &.{ pc_p_idx, pc_st_idx });
     for (user_args_owned.items, 0..) |a, cursor| {
         const T = arg_tys.items[cursor];
-        const fp_idx = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-            .ty = Air.internedToRef((try pt.singleMutPtrType(T)).toIntern()),
-            .payload = try fieldPayloadOf(sema, frame_idx.toRef(), @intCast(1 + cursor)),
-        } } });
-        const st_idx = try lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
-            .lhs = fp_idx.toRef(), .rhs = a,
-        } } });
+        const fp_idx = try lw.appendFieldPtr(
+            Air.internedToRef((try pt.singleMutPtrType(T)).toIntern()),
+            frame_idx.toRef(),
+            @intCast(1 + cursor),
+        );
+        const st_idx = try lw.appendStore(fp_idx.toRef(), a);
         try exp_a.appendSlice(gpa, &.{ fp_idx, st_idx });
     }
     // result slot: void R passes typed null (callee ignores); non-void takes the
@@ -10258,9 +9931,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
             .ty = r_ptr_ref, .operand = state_p_idx.toRef(),
         } } });
         try exp_a.append(gpa, rp_idx);
-        const cast_any = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
-            .ty = anyopaque_ptr_ref, .operand = rp_idx.toRef(),
-        } } });
+        const cast_any = try lw.appendBitcast(anyopaque_ptr_ref, rp_idx.toRef());
         try exp_a.append(gpa, cast_any);
         const wrap_opt = try lw.appendInstIndex(.{ .tag = .wrap_optional, .data = .{ .ty_op = .{
             .ty = Air.internedToRef((try pt.optionalType(anyopaque_ptr_ty.toIntern())).toIntern()),
@@ -10368,10 +10039,33 @@ const LowerWriter = struct {
         return @as(Air.Inst.Index, @enumFromInt(sema.air_instructions.len - 1)).toRef();
     }
 
-    fn appendTyPl(lw: *LowerWriter, extra: anytype, ty: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Ref {
-        const payload = try lw.sema.addExtra(extra);
-        return lw.append(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
-            .ty = ty, .payload = payload,
+    fn appendFieldPtr(
+        lw: *LowerWriter,
+        ty: Air.Inst.Ref,
+        base: Air.Inst.Ref,
+        field: u32,
+    ) Zcu.SemaError!Air.Inst.Index {
+        return lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+            .ty = ty,
+            .payload = try fieldPayloadOf(lw.sema, base, field),
+        } } });
+    }
+
+    fn appendStore(lw: *LowerWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
+        return lw.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
+            .lhs = lhs, .rhs = rhs,
+        } } });
+    }
+
+    fn appendBitcast(lw: *LowerWriter, ty: Air.Inst.Ref, operand: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
+        return lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
+            .ty = ty, .operand = operand,
+        } } });
+    }
+
+    fn appendLoad(lw: *LowerWriter, ty: Air.Inst.Ref, operand: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
+        return lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
+            .ty = ty, .operand = operand,
         } } });
     }
 
