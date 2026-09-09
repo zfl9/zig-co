@@ -2371,7 +2371,7 @@ fn compChildCall(
 /// 2i+1); done chains via br to the next drive, ending with final ret.done. Dispatch /
 /// address deltas use the same machine as leaf. true on success; false on shape mismatch
 /// (caller skips, leftover markers preserve the baseline). union slots take max sizing
-/// (children/zres single-slot sharing rule: largest size wins, ties broken by larger
+/// (child/result single-slot sharing rule: largest size wins, ties broken by larger
 /// alignment).
     // Post-segment store targets must be the Sema result chain
     // (bitcast<-optional_payload<-result_arg; cloning always swaps in a fresh dest,
@@ -2928,7 +2928,7 @@ fn zCatchOf(sema: *Sema, blk: Air.Inst.Index) bool {
 }
 
 /// Emit the segment flow: append each member as-is; on an early-exit container
-/// placeholder (erets hit) -> expand: chain-head z_task derivation (bitcast(task_arg);
+/// placeholder (early_rets hit) -> expand: chain-head z_task derivation (bitcast(task_arg);
 /// the task_arg entry parameter dominates everything) + predicate chain as-is (in-chain
 /// z_task references already remapped) + cond payload rebuilt as then=[res_store?(C) +
 /// z_br(DONE)] else=[z_br(CONT)] + z_label(CONT) continuing the line (native cond_br
@@ -2942,7 +2942,7 @@ fn emitSegFlow(
     sema: *Sema,
     lw: *LowerWriter,
     z_main: *std.ArrayListUnmanaged(Air.Inst.Index),
-    erets: []const ZEarlyRet,
+    early_rets: []const ZEarlyRet,
     r_ty: Type,
     result_ptr_ref: ?Air.Inst.Ref,
     done_id: u32,
@@ -2953,7 +2953,7 @@ fn emitSegFlow(
     const gpa = pt.zcu.gpa;
     for (list) |inst| {
         var er: ?*const ZEarlyRet = null;
-        for (erets) |*e| {
+        for (early_rets) |*e| {
             if (e.blk == inst) {
                 er = e;
                 break;
@@ -4113,7 +4113,7 @@ fn lowerCompLoopBodyFast(
 /// plant-comp: straight-line multi-z_call (void children) re-drive emission. void R single
 /// station; non-void R (result tail store) + pure data segments around stations; ordinary
 /// `.call` inside segments. Post-deliveness, post-segment code emits physically once per
-/// segment (segs[k] lands in the else_k arm as-is), single definition single kill;
+/// segment (segments[k] lands in the else_k arm as-is), single definition single kill;
 /// cross-segment uses/args spill to frame slots (val-spill); LLVM true dominance holds
 /// naturally, no per-chain cloning needed. Shape gate (zero mutation; other shapes ->
 /// false explicitly rejected, no rollback, zero matrix risk):
@@ -4163,8 +4163,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     var result_arg: ?Air.Inst.Index = null;
     var ret_inst: ?Air.Inst.Index = null;
     var seen: u32 = 0;
-    // Multi-station + segmentation (pre = before the first station; segs[k] = pure/stores
-    // after station k; segs[N-1] is post). In-arm stations (arm_sites: z_call directly
+    // Multi-station + segmentation (pre = before the first station; segments[k] = pure/stores
+    // after station k; segments[N-1] is post). In-arm stations (arm_sites: z_call directly
     // inside cond arms; R = in-arm in-place re-drive, done continues naturally).
     const ZArmSite = struct {
         owner: Air.Inst.Index, // cond_br container (top-level direct)
@@ -4207,11 +4207,11 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     var pre_code: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer pre_code.deinit(gpa);
     // Early-exit container expansion table (collect-time read-only validation,
-    // placeholders into pre/segs; expanded inside the segment flow at emission).
-    var erets: std.ArrayListUnmanaged(ZEarlyRet) = .empty;
+    // placeholders into pre/segments; expanded inside the segment flow at emission).
+    var early_rets: std.ArrayListUnmanaged(ZEarlyRet) = .empty;
     defer {
-        for (erets.items) |*e| e.tasks.deinit(gpa);
-        erets.deinit(gpa);
+        for (early_rets.items) |*e| e.tasks.deinit(gpa);
+        early_rets.deinit(gpa);
     }
     // z_task defs (comp side: never enter the segment flow; users must be absorbed by the
     // early-exit container chain, uniformly verified after the gate; the emission chain
@@ -4223,14 +4223,14 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     // items).
     var norm_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer norm_body.deinit(gpa);
-    var segs: std.ArrayListUnmanaged(std.ArrayListUnmanaged(Air.Inst.Index)) = .empty;
+    var segments: std.ArrayListUnmanaged(std.ArrayListUnmanaged(Air.Inst.Index)) = .empty;
     defer {
-        for (segs.items) |*sg| sg.deinit(gpa);
-        segs.deinit(gpa);
+        for (segments.items) |*sg| sg.deinit(gpa);
+        segments.deinit(gpa);
     }
     // Val-spill registration (owned): segment values of cross-segment use points (deduped)
     // + per-use (user, val). Slots = registration order; allocation in spill_base
-    // (after child/zres).
+    // (after child/result slots).
     var spill_vals: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer spill_vals.deinit(gpa);
     const ZSpillUse = struct { user: Air.Inst.Index, val: Air.Inst.Index };
@@ -4254,7 +4254,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     // Straight-line fast path (pure straight: top-level N>=1 z_call + tail ret; arm shapes
     // (including mixed) must not enter - arm stations converge on the 5a arm path below;
     // a top-level z_call hit means not purely straight -> false (other shapes -> false
-    // explicitly rejected, old machine gone). Zero mutation: every try/append in this
+    // explicitly rejected, legacy lowering removed). Zero mutation: every try/append in this
     // switch happens after the arm-path decision; straight-line decode failure means
     // false. Gate-head diagnostics (locating silent-false from r_ty three-level-lookup
     // miss; always runs, zero production impact).
@@ -4267,7 +4267,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     // block must directly contain a z_call (pre-station necessity; expanding marker-less
     // pure ifs (like early-ret's if(!c)return) would break the downstream 5a container
     // single-layer skip, forbidden) + remaining items in dbg / pure data / store / z_call;
-    // other shapes (nested control flow) keep the container -> false (old machine gone).
+    // other shapes (nested control flow) keep the container -> false (legacy gone).
     // Arm-tail br targets are the container itself, so dropping whole arm bodies is safe.
     {
         for (main_body) |mb| {
@@ -4314,9 +4314,9 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         main_body = norm_body.items;
     }
     // Loop gate: top level = passthrough + single loop container + tail ret goes to loop
-    // locating (read-only, zero mutation; other shapes -> null fall to the old road, zero
-    // matrix risk). The gate precedes the main scan: loop-body markers are not at top
-    // level, and the old scan rejects on sight (impure block -> false), so it must fork
+    // locating (read-only, zero mutation; other shapes -> null fall through to the legacy
+    // path below, zero matrix risk). The gate precedes the main scan: loop-body markers
+    // level, and the legacy scan rejects on sight (impure block -> false), so it must fork
     // first.
     var loop_site: ?ZLoopSite = null;
     var loop_owned = false;
@@ -4330,8 +4330,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         }
     };
     // Loop pre-locating (read-only, zero AIR mutation; on hit the main scan skips
-    // re-locating + admits top-level allocs. The old road is always null (non-loop shapes
-    // fail locating), untouched.) Diagnostics (graded locate success/failure: the gate
+    // re-locating + admits top-level allocs. The legacy path's loop_site stays null
+    // (non-loop shapes fail locating), untouched.) Diagnostics (graded locate success/failure:
     // chain's only absence means this cause; always runs after 5a-gate, zero production
     // impact).
     if (zLoopSiteOf(sema, main_body)) |pre_ls| {
@@ -4365,7 +4365,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     // with leaf/loop `plant var framing`: frame value slots + entry-derived slot pointers
     // + walker rewrites everything; void slots explicitly rejected). allocs enter only
     // the set, never segment members (the segment gate sees the post-rewrite world;
-    // emission unchanged). Pure collection, zero mutation; the old road always rejects
+    // emission unchanged). Pure collection, zero mutation; the legacy path always rejects
     // top-level allocs (data gate), the set stays empty, untouched. The mutual-exclusion
     // gate comes later (at the expansion exclusion gate).
     var straight_allocs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -4462,7 +4462,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     return false;
                 };
                 try sites.append(gpa, st);
-                try segs.append(gpa, .empty);
+                try segments.append(gpa, .empty);
             },
             .ret, .ret_safe => {
                 if (ret_inst != null) return false;
@@ -4471,19 +4471,19 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             else => {
                 const tg = tags[@intFromEnum(inst)];
                 // Loop gate: locate top-level loop containers (single block wrapping a single
-                // loop) first. The old scan always rejects here (impure block), so loop shapes
+                // loop) first. The legacy scan always rejects here (impure block), so loop shapes
                 // always arrive here; locate failure -> rejected downstream (loop other shapes:
                 // whiletrue / multi-station / nested). Zero mutation: locating is read-only;
                 // on success skip the container (markers live in arms, never enter sites).
                 if (tg == .block) {
                     // guard blocks (safety assertions: single cond + br-out arm + unreach cold
                     // arm; straight-line segment flow emits as-is, never entering cond
-                    // collection - armless gates always reject, the old road always dies here).
-                    // Pure recognition, zero mutation; non-guards fall to the old road below,
+                    // collection - armless gates always reject, the legacy path rejects here).
+                    // Pure recognition, zero mutation; non-guards fall to the legacy path below,
                     // untouched.
                     if (zGuardOf(sema, inst)) {
                         try guard_blks.append(gpa, inst);
-                        if (sites.items.len == 0) try pre_code.append(gpa, inst) else try segs.items[segs.items.len - 1].append(gpa, inst);
+                        if (sites.items.len == 0) try pre_code.append(gpa, inst) else try segments.items[segments.items.len - 1].append(gpa, inst);
                         log.debug("comp {} guard blk={}", .{ func_index, @intFromEnum(inst) });
                         continue;
                     }
@@ -4522,8 +4522,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                             // path).
                             if (zThenHasBody(sema, wbody[0])) {
                                 if (try zEarlyRetOf(sema, inst, z_task_defs.items)) |er| {
-                                    try erets.append(gpa, er);
-                                    if (sites.items.len == 0) try pre_code.append(gpa, inst) else try segs.items[segs.items.len - 1].append(gpa, inst);
+                                    try early_rets.append(gpa, er);
+                                    if (sites.items.len == 0) try pre_code.append(gpa, inst) else try segments.items[segments.items.len - 1].append(gpa, inst);
                                     log.debug("comp {} early-ret expand blk={} (single-cond divert)", .{ func_index, @intFromEnum(inst) });
                                     continue;
                                 }
@@ -4547,8 +4547,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     // recognition misses: chain length > 1 / non-arg predicate sources.
                     // Placeholders into the segment flow, expanded at emission (emitSegFlow).
                     if (try zEarlyRetOf(sema, inst, z_task_defs.items)) |er| {
-                        try erets.append(gpa, er);
-                        if (sites.items.len == 0) try pre_code.append(gpa, inst) else try segs.items[segs.items.len - 1].append(gpa, inst);
+                        try early_rets.append(gpa, er);
+                        if (sites.items.len == 0) try pre_code.append(gpa, inst) else try segments.items[segments.items.len - 1].append(gpa, inst);
                         log.debug("comp {} early-ret expand blk={}", .{ func_index, @intFromEnum(inst) });
                         continue;
                     }
@@ -4560,7 +4560,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     // frame-slot access). Other shapes (handler bodies / nesting) rejected
                     // downstream, zero mutation.
                     if (zCatchOf(sema, inst)) {
-                        if (sites.items.len == 0) try pre_code.append(gpa, inst) else try segs.items[segs.items.len - 1].append(gpa, inst);
+                        if (sites.items.len == 0) try pre_code.append(gpa, inst) else try segments.items[segments.items.len - 1].append(gpa, inst);
                         log.debug("comp {} catch container blk={}", .{ func_index, @intFromEnum(inst) });
                         continue;
                     }
@@ -4568,7 +4568,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 // Segmented pure instructions + segmented local stores (except atomic stores)
                 // + ordinary in-segment calls. 4e once rejected `.call` (the old re-run model:
                 // the same def killed on both the first-entry road and the R road). Post-
-                // deliveness, post-segment code emits physically once per segment (segs[k]
+                // deliveness, post-segment code emits physically once per segment (segments[k]
                 // lands in the else_k arm as-is; pre lands in the R0 first-entry zone), call
                 // defs single-defined single-killed; cross-segment uses / args are taken over
                 // by val-spill frame slots (RefWalker already covers call extra), LLVM true
@@ -4582,7 +4582,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 // replay after var-framing rewrite; stores are always var-alloc sourced (the
                 // leading gate already guarantees it), the rewrite walker swaps all operands
                 // fresh with no orphans; dbg_var_ptr attachments unbroken, pass2 gate). The
-                // old road's loop_site is always null (pre-locating failed); alloc/store still
+                // legacy path's loop_site stays null (pre-locating failed); alloc/store still
                 // rejected downstream, untouched.
                 if (loop_site != null and (tg == .alloc or tg == .store or tg == .store_safe)) {
                     if (tg != .alloc) {
@@ -4601,9 +4601,9 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 // Straight-line var promotion admit (isomorphic with loop arms,
                 // loop_site-independent: allocs only register (into the upper set, never
                 // segments); store(_safe) requires dest in the set (post-rewrite dest = slot
-                // pointer, emitted inside the segment); non-set stores fall to the old road
+                // pointer, emitted inside the segment); non-set stores fall to the legacy path
                 // below (store exemption lives in the data gate); dbg family always skipped by
-                // the main scan (above), pass2 attaches by the set. The old road still rejects
+                // the main scan (above), pass2 attaches by the set. The legacy path still rejects
                 // top-level allocs / outward stores downstream, untouched).
                 if (tg == .alloc) {
                     var known = false;
@@ -4623,7 +4623,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                         };
                     }
                     if (is_vstore) {
-                        if (sites.items.len == 0) try pre_code.append(gpa, inst) else try segs.items[segs.items.len - 1].append(gpa, inst);
+                        if (sites.items.len == 0) try pre_code.append(gpa, inst) else try segments.items[segments.items.len - 1].append(gpa, inst);
                         continue;
                     }
                 }
@@ -4638,7 +4638,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 // emits tail code uniformly (post-block semantics); collecting would mis-emit
                 // Val-spill pre stores (use-before-def, zassert proves it).
                 if (switch_site == null) {
-                    if (sites.items.len == 0) try pre_code.append(gpa, inst) else try segs.items[segs.items.len - 1].append(gpa, inst);
+                    if (sites.items.len == 0) try pre_code.append(gpa, inst) else try segments.items[segments.items.len - 1].append(gpa, inst);
                 }
             },
         }
@@ -4677,7 +4677,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         // cond, skip recognition directly).
         if (zGuardOf(sema, inst)) continue;
         // Loop containers skipped (skeleton kept in place, survey doesn't recognize; the
-        // old road's loop_site always null, untouched).
+        // legacy path's loop_site stays null, untouched).
         if (loop_site) |*sls| if (inst == sls.wrap) continue;
         // Switch containers skipped (skeleton kept in place; arm stations stay out of
         // cond/arm collection).
@@ -4692,7 +4692,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             // Early-exit containers (expansion-table hits) stay out of cond_owner (cond emits
             // with the segment-flow expansion).
             var is_er = false;
-            for (erets.items) |*e| if (e.blk == inst) {
+            for (early_rets.items) |*e| if (e.blk == inst) {
                 is_er = true;
                 break;
             };
@@ -4713,7 +4713,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         // single-statement blocks filled in here - otherwise the exclusion gate would
         // wrongly kill).
         var is_er = false;
-        for (erets.items) |*e| if (e.blk == inst) {
+        for (early_rets.items) |*e| if (e.blk == inst) {
             is_er = true;
             break;
         };
@@ -4732,7 +4732,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     // straight-line shapes (expanded inside the emission segment flow); arm shapes
     // (cond_owner) / loop shapes (loop_site) coexisting -> other shapes explicitly
     // rejected.
-    if (erets.items.len > 0 and cond_owner != null) return false;
+    if (early_rets.items.len > 0 and cond_owner != null) return false;
     // Straight-line var promotion exclusion gate (zero mutation): only flat straight-line
     // assembly knows straight slots; arm shapes (cond_owner/arm) / loop shapes (loop_site)
     // / switch shapes coexisting -> other shapes explicitly rejected (those assemblies
@@ -4757,7 +4757,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => continue,
                 else => {
                     var in_chain = false;
-                    for (erets.items) |*e| {
+                    for (early_rets.items) |*e| {
                         const tmp2: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
                         const bx = tmp2.extraData(Air.Block, datas[@intFromEnum(e.blk)].ty_pl.payload);
                         const bd: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[bx.end..][0..bx.data.body_len]);
@@ -4903,7 +4903,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         if (sites.items.len != 0 or arm_sites.items.len != 0) return false;
         // Early-exit containers and loop shapes are mutually exclusive (the loop emission
         // path has no expansion; other shapes).
-        if (erets.items.len > 0) return false;
+        if (early_rets.items.len > 0) return false;
         const icp = datas[@intFromEnum(ls.inner)].pl_op;
         const icp_pay = icp.payload;
         const na: usize = @intCast(sema.air_extra.items[icp_pay]);
@@ -5062,7 +5062,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         }
     }
     // Switch container gate (arm-station decode + discipline; isomorphic with the loop
-    // gate. Mutual exclusion: sites/arm/loop/erets all empty (the read-only locator
+    // gate. Mutual exclusion: sites/arm/loop/early_rets all empty (the read-only locator
     // already guarantees structural exclusion; asserted explicitly here, belt and
     // suspenders). Routing values (switch operand) prologue-dominated (.arg / constants -
     // fixed before the first drive, steady-state after resume goes straight past into arm
@@ -5070,7 +5070,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     // of container); decode + arg gate here.
     if (switch_site) |*sws| {
         if (sites.items.len != 0 or arm_sites.items.len != 0 or loop_site != null) return false;
-        if (erets.items.len > 0) return false;
+        if (early_rets.items.len > 0) return false;
         if (ret_inst == null) return false;
         const sw_op = sema.air_instructions.items(.data)[@intFromEnum(sws.sw)].pl_op.operand;
         if (sw_op.toIndexAllowNone()) |soi| {
@@ -5179,8 +5179,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     // in the assembly zone; reuse the same snapshot, no re-locating). Body-shape
     // (body_line) leading short-circuit criterion: top-level passthrough admits only wrap
     // + ret besides alloc / store (var-alloc sourced) / var-ptr (alloc sourced) / line
-    // numbers / tail loads; other things -> the old road below (zero mutation). Arm shapes
-    // always go the old road below (the old road's loop_site always null, untouched;
+    // numbers / tail loads; other things -> the legacy path below (zero mutation). Arm shapes
+    // always go the legacy path below (its loop_site stays null, untouched;
     // rewrite-zone var framing always in effect).
     if (loop_site) |*pre_ls| if (pre_ls.body_line) {
         var body_pre_ok = true;
@@ -5302,7 +5302,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     }
     // zret gate: for non-void R, ret operands must be constant or defined inside post code
     // (SINK evaluates once; .arg / cross-segment SSA doesn't dominate SINK, banned).
-    // Post code lands in segs[0] (B decodes first making sites non-empty, later code enters
+    // Post code lands in segments[0] (B decodes first making sites non-empty, later code enters
     // segments); judged merged, emitted merged into pre_post (SINK emits exactly once).
     if (is_5b and r_ty.toIntern() != .void_type) {
         const zop5 = datas[@intFromEnum(zret)].un_op;
@@ -5312,16 +5312,16 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 in_post = true;
                 break;
             };
-            if (!in_post) for (segs.items[0].items) |m| if (m == zoi) {
+            if (!in_post) for (segments.items[0].items) |m| if (m == zoi) {
                 in_post = true;
                 break;
             };
             if (!in_post) return false;
         }
     }
-    // Post code (segs[0], same as above) merged into pre_post (SINK executes once;
+    // Post code (segments[0], same as above) merged into pre_post (SINK executes once;
     // zero-mutation owned copy).
-    if (is_5b) try pre_post.appendSlice(gpa, segs.items[0].items);
+    if (is_5b) try pre_post.appendSlice(gpa, segments.items[0].items);
     // dbg follows values in pass2 (curing use-point dangling: var/ptr/inline pl_op
     // operands landing on segment values -> attach at the source segment tail;
     // constant/.arg sources dominate the whole function -> pin at top; marker/ret sources
@@ -5352,7 +5352,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     if (st.marker != oi) continue;
                     is_marker = true;
                     if (st.child_r_ty.toIntern() == .void_type) return false;
-                    try segs.items[si].append(gpa, inst);
+                    try segments.items[si].append(gpa, inst);
                     break;
                 }
                 if (is_marker) continue;
@@ -5364,7 +5364,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     break;
                 };
                 if (!done) {
-                    for (segs.items) |*sg| {
+                    for (segments.items) |*sg| {
                         for (sg.items) |m| if (m == oi) {
                             try sg.append(gpa, inst);
                             done = true;
@@ -5391,22 +5391,22 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     // F12 owned copy (main top body; station args/ptypes already owned per station, see
     // the gate section). 5a diagnostics (always runs after survey; locating silent-false
     // inside gates, zero production impact).
-    log.debug("comp {} 5a-survey: sites={} segs={} cond={}", .{ func_index, sites.items.len, segs.items.len, cond_owner != null });
+    log.debug("comp {} 5a-survey: sites={} segments={} cond={}", .{ func_index, sites.items.len, segments.items.len, cond_owner != null });
     var oc_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer oc_body.deinit(gpa);
     try oc_body.appendSlice(gpa, main_body);
     // Station arg-source gate (prologue .arg / constants used directly; pre sources reach
     // all stations through the frame (R0->S via indirectbr, LLVM true dominance cut off,
     // station 1's direct link cut the same - the t7b2b case; setup-spill registration,
-    // S segments fetch); segs immediate-predecessor sources (def in segs[sk-1], computed
-    // right after segs code inside this station's S segment) -> late mechanism (S-segment
-    // segs code directly referenced then stored into the child frame; R-segment
+    // S segments fetch); segments immediate-predecessor sources (def in segments[sk-1], computed
+    // right after segments code inside this station's S segment) -> late mechanism (S-segment
+    // segments code directly referenced then stored into the child frame; R-segment
     // child-frame loads pass back - first drive stores the value, resume reuses; probe
     // comp-arg-from-prev-seg is the spec). Limits: flat straight-line shapes only (arm
     // 5b/5c pre-chain setups sit before cond; crashing on uncomputed predecessor
     // sources); the source def's user set stays inside this station's inner call + this
     // segment (val-spill zero registration -> S-segment setup-spill never misreads); other
-    // segs sources (multi-segment spans) / late segments / markers -> rejected
+    // segments sources (multi-segment spans) / late segments / markers -> rejected
     // (frame-slot-grade promotion when needed). Other shapes -> false, zero mutation.)
     // Arg derivation chains member-ized (zero AIR mutation, list only): non-top-level-
     // member args (Sema-synthesized coercions like array_to_slice) must chain purely into
@@ -5414,7 +5414,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     // arg-back (child frame, never pre values). Chain = ty_op pure-derivation family
     // (bitcast / array_to_slice) + depth <= 2; roots in {straight set, pre members, .arg}
     // + constants (seg-member roots fail dominance -> other shapes). Zero regression: the
-    // old road always rejects non-member args (in_pre miss -> sk gate); this pass only adds
+    // legacy path always rejects non-member args (in_pre miss -> sk gate); this adds
     // recognition.
     for (sites.items) |st| {
         for (st.args.items) |su| {
@@ -5425,7 +5425,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 is_mem = true;
                 break;
             };
-            if (!is_mem) for (segs.items) |*sg| {
+            if (!is_mem) for (segments.items) |*sg| {
                 for (sg.items) |m| if (m == oi) {
                     is_mem = true;
                     break;
@@ -5474,7 +5474,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 // Non-root: seg members -> dominance fails, reject; non-members -> keep
                 // climbing (next round checks purity).
                 var rmem = false;
-                for (segs.items) |*sg| {
+                for (segments.items) |*sg| {
                     for (sg.items) |m| if (m == ro) {
                         rmem = true;
                         break;
@@ -5484,7 +5484,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 if (rmem) break;
                 cur = ro;
             }
-            if (!ok) continue; // Other shapes -> rejected by the old road below
+            if (!ok) continue; // Other shapes -> rejected by the legacy path below
             var ci: usize = 0;
             while (ci < nchain) : (ci += 1) {
                 var dup = false;
@@ -5527,7 +5527,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             }
             if (arm_sites.items.len != 0 or sk == 0) return false;
             var in_prev_seg = false;
-            for (segs.items[sk - 1].items) |m| if (m == oi) {
+            for (segments.items[sk - 1].items) |m| if (m == oi) {
                 in_prev_seg = true;
                 break;
             };
@@ -5551,7 +5551,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     },
                     else => {
                         var inside = false;
-                        for (segs.items[sk - 1].items) |m2| if (m2 == user) {
+                        for (segments.items[sk - 1].items) |m2| if (m2 == user) {
                             inside = true;
                             break;
                         };
@@ -5567,16 +5567,16 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     // additionally admits tail ret operands; cross-segment value flows -> frame. Other
     // shapes -> false, zero mutation.)
     {
-        const n_seg: usize = segs.items.len; // segs[0..N-1]; pre takes the sentinel slot
+        const n_seg: usize = segments.items.len; // segments[0..N-1]; pre takes the sentinel slot
         // n_seg
         var li: usize = 0;
         while (li <= n_seg) : (li += 1) {
-            const sg: []const Air.Inst.Index = if (li == n_seg) pre_code.items else segs.items[li].items;
+            const sg: []const Air.Inst.Index = if (li == n_seg) pre_code.items else segments.items[li].items;
             const is_post = li + 1 == n_seg;
             for (sg) |src| {
                 // Skip loop var-framing sources (at rewrite time the walker
-                // wholesale-replaces with frame slots + !ok fail-fast; the old road's
-                // loop_site always null, untouched).
+                // wholesale-replaces with frame slots + !ok fail-fast; the legacy path's
+                // loop_site stays null, untouched).
                 if (loop_site) |*dls| {
                     var is_valloc = false;
                     for (dls.alloc_defs.items) |ad| if (ad == src) {
@@ -5622,7 +5622,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                         },
                         else => {
                             // Station inner call args: pre sources serve any station (setup-spill
-                            // links); segs[j] sources require station number > j; the rest must be
+                            // links); segments[j] needs station number > j; the rest must be
                             // same-segment. Ordinary calls (non-station inner) share the mechanism
                             // with other instructions - in-segment def-use directly linked (LLVM
                             // in-segment SSA); cross-segment args take val-spill fetch remap.
@@ -5632,7 +5632,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                                     if (stu.inner != user) continue;
                                     is_site_inner = true;
                                     // li==n_seg is the pre sentinel (station-gate setup-spill);
-                                    // other li means segs[li].
+                                    // other li means segments[li].
                                     if (li != n_seg and sj <= li) return false;
                                     break;
                                 }
@@ -5652,8 +5652,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                             // never reach here).
                             var later = false;
                             var lj: usize = if (li == n_seg) 0 else li + 1;
-                            while (lj < segs.items.len) : (lj += 1) {
-                                for (segs.items[lj].items) |m| if (m == user) {
+                            while (lj < segments.items.len) : (lj += 1) {
+                                for (segments.items[lj].items) |m| if (m == user) {
                                     later = true;
                                     break;
                                 };
@@ -5773,8 +5773,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     if (user == zret) continue;
                     var in_later = false;
                     var j: usize = si;
-                    while (j < segs.items.len) : (j += 1) {
-                        for (segs.items[j].items) |m| if (m == user) {
+                    while (j < segments.items.len) : (j += 1) {
+                        for (segments.items[j].items) |m| if (m == user) {
                             in_later = true;
                             break;
                         };
@@ -5892,7 +5892,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     // Frame type {pc:u32, params.., child} (single-station union-of-one is the slot itself;
     // plus max + bitcast) + registration. Loop var frame slots (fixed frame zone, before
     // child slots; moved forward isomorphically with leaf `plant var framing` - the comp
-    // old road has no var framing, the loop branch registers first here; slot pointers
+    // Legacy path has no var framing; the loop branch registers first here (slot pointers
     // derived at entry, see the prologue section).
     const frame_ty: Type = blk: {
         var ftypes: std.ArrayListUnmanaged(InternPool.Index) = .empty;
@@ -6010,7 +6010,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     break;
                 };
                 if (!attached) {
-                    for (segs.items) |sg| {
+                    for (segments.items) |sg| {
                         for (sg.items) |m| if (m == inst) {
                             attached = true;
                             break;
@@ -6127,7 +6127,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     // users to entry-derived slot pointers; walker full flat scan; same input verified at
     // the gate section, rewrite-time !ok means a gate bug -> fail-fast, no silent
     // miscompiles). Position: after params-take-frame (rewrite-time appends don't
-    // interfere; slice hygiene fetches live per item, see above). The old road's
+    // interfere; slice hygiene fetches live per item, see above). The legacy path's
     // loop_site==null always means zero rewriting, zero mutation.
     if (loop_site) |*var_ls| {
         var walker = RefWalker{ .sema = sema };
@@ -6251,7 +6251,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             var sk: u32 = 0;
             while (sk < @as(u32, @intCast(sites.items.len))) : (sk += 1)
                 try ids.append(gpa, z_ns + 3 + sk);
-            // S_END (=N+3+N) enters the table (last-station segs + res_store
+            // S_END (=N+3+N) enters the table (last-station segments + res_store
             // segment, direct-jump target).
             try ids.append(gpa, z_ns + 3 + @as(u32, @intCast(sites.items.len)));
         }
@@ -6293,7 +6293,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     if (arm_sites.items.len > 0) {
         try z_main.appendSlice(gpa, pre_pre.items);
     } else if (switch_site == null) {
-        try emitSegFlow(pt, sema, &lw, &z_main, erets.items, r_ty, result_ptr_ref, z_done_id, t_arg.toRef(), pre_code.items, &z_cont_id);
+        try emitSegFlow(pt, sema, &lw, &z_main, early_rets.items, r_ty, result_ptr_ref, z_done_id, t_arg.toRef(), pre_code.items, &z_cont_id);
     } // Pre-segments run once on first entry (pure; resume skips via dispatch)
     // Val-spill: pre-segment stores (once on first entry, frame persistent; slot =
     // spill_base + registration order; 5c naturally no-op - pre_seg = pre_pre holds
@@ -6734,7 +6734,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     // Emit the main trunk (assembled inside-out; isomorphic with leaf nested splice
     // right-nested cond, no join labels). prefix[k] = [setup_k, R_k head]; k=0 prefixes
     // land in the main body (first-entry fallthrough), k>0 nest in else[k-1]. else_k =
-    // segs[k] + (last station: [res_store?] + jump DONE; non-last: prefix[k+1] +
+    // segments[k] + (last station: [res_store?] + jump DONE; non-last: prefix[k+1] +
     // cond[k+1]).
     const z_yret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = yielded_ref } });
     // Read tail ret operands live (rewrite-time marker remap may have rewritten ret
@@ -6797,11 +6797,11 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     // tails to S_{k+1} / DONE).
     const is_flat_line: bool = arm_sites.items.len == 0 and !is_5b and sites.items.len > 0;
     // early-exit taken only by flat straight lines (5a/5b/5c + early -> false explicitly
-    // rejected, old machine gone, zero mutation). Loop branches and the old road are
-    // mutually exclusive (loop_site hit means the old road fully rejects, see the gate
-    // section).
+    // rejected, legacy lowering removed, zero mutation). Loop branches and the legacy
+    // path are mutually exclusive (loop_site hit means the legacy path fully rejects;
+    // see the gate section).
     if (early_exit != null and !is_flat_line) return false;
-    // Loop assembly (loop skeleton kept in place + suspend-arm splice; old road untouched,
+    // Loop assembly (loop skeleton kept in place + suspend-arm splice; legacy path untouched,
     // parallel branch). Body-shape (body_line) leading materialization: only var
     // frame-slot stores (alloc sourced, once on first entry, frame persistent).
     // dbg_var_ptr rewrite-zone walker already swapped slots (old operands always fresh, no
@@ -6809,7 +6809,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     // order: old insts not landed in z_main mean dangling, see passthrough above).
     // Non-alloc / non-var-ptr all banned. If dbg attachments must be kept, other shapes
     // stand separately (always dropped now). Switch container assembly (skeleton in place
-    // + arm-body station-section splice; mutually exclusive with loop/old road, parallel
+    // + arm-body station-section splice; mutually exclusive with loop/legacy path, parallel
     // branch).
     if (switch_site) |*swsp| {
         return try lowerCompSwitch(pt, sema, &lw, func_index, r_ty, swsp, &z_main, zret, casted_idx, base_idx, u32_ptr_ref, u32_ref, usize_ref, zero_u32, yielded_ref, done_ref, null_opt, result_ptr_ref, t_arg, child_slot, max_child_ty, frame_ty);
@@ -6923,13 +6923,13 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             } } });
             try z_main.appendSlice(gpa, &.{ fctp, fctp_k, fcpp, fcps });
             for (fst.args.items, 0..) |faref, fj| {
-                // Immediate-predecessor sources (def in segs[fk-1]) are not stored at setup
-                // - their values compute after segs code inside the S segment; referencing
-                // here means use-before-def; late stores come after segs code (same slot).
+                // Immediate-predecessor sources (def in segments[fk-1]) are not stored at setup
+                // - their values compute after segments code inside the S segment; referencing
+                // here means use-before-def; late stores come after segments code (same slot).
                 if (fk > 0) {
                     if (faref.toIndexAllowNone()) |foi| {
                         var is_prev_seg = false;
-                        for (segs.items[fk - 1].items) |m| if (m == foi) {
+                        for (segments.items[fk - 1].items) |m| if (m == foi) {
                             is_prev_seg = true;
                             break;
                         };
@@ -6946,7 +6946,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 } } });
                 try z_main.appendSlice(gpa, &.{ fpp, fpst });
             }
-            // S segment head (S/R split: segs[fk-1] moved exclusively into the done road;
+            // S segment head (S/R split: segments[fk-1] moved exclusively into the done road;
             // the first station fk==0 has none. val-spill fetch/store + marker-spill fetch
             // subscripts sync to fk-1; cancel checks stand independently per station.)
             if (fk > 0) {
@@ -6964,7 +6964,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     defer fulist.deinit(gpa);
                     for (spill_uses.items) |fsu| {
                         if (fsu.val != fsv or fsu.user == zret) continue;
-                        for (segs.items[fpk].items) |fm| if (fm == fsu.user) {
+                        for (segments.items[fpk].items) |fm| if (fm == fsu.user) {
                             try fulist.append(gpa, fsu.user);
                             break;
                         };
@@ -6992,7 +6992,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     for (spill_uses.items) |fsu| {
                         if (fsu.val != fzmr.marker) continue;
                         if (fsu.user == zret) continue;
-                        for (segs.items[fpk].items) |fm| if (fm == fsu.user) {
+                        for (segments.items[fpk].items) |fm| if (fm == fsu.user) {
                             try fulist.append(gpa, fsu.user);
                             break;
                         };
@@ -7016,12 +7016,12 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                         if (!frr3.ok) unreachable;
                     }
                 }
-                // Expand segs segment flows per expansion point (emitSegFlow, CONT cursor
+                // Expand segments segment flows per expansion point (emitSegFlow, CONT cursor
                 // shared sequence).
-                try emitSegFlow(pt, sema, &lw, &z_main, erets.items, r_ty, result_ptr_ref, z_done_id, t_arg.toRef(), segs.items[fpk].items, &z_cont_id);
+                try emitSegFlow(pt, sema, &lw, &z_main, early_rets.items, r_ty, result_ptr_ref, z_done_id, t_arg.toRef(), segments.items[fpk].items, &z_cont_id);
                 for (spill_vals.items, 0..) |fsv, fsi| {
                     var fdefined = false;
-                    for (segs.items[fpk].items) |fm| if (fm == fsv) {
+                    for (segments.items[fpk].items) |fm| if (fm == fsv) {
                         fdefined = true;
                         break;
                     };
@@ -7037,7 +7037,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     } } });
                     try z_main.appendSlice(gpa, &.{ fsfp, fsst });
                 }
-                // Late-store immediate-predecessor-source args (segs[fpk] code already
+                // Late-store immediate-predecessor-source args (segments[fpk] code already
                 // executed, values ready; referenced directly into child-frame param slots;
                 // R-segment call args loaded from the child frame - the first drive stores
                 // the value, resume jumps straight to R past this section yet still reads
@@ -7045,7 +7045,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 for (fst.args.items, 0..) |faref2, fj2| {
                     const foi2 = faref2.toIndexAllowNone() orelse continue;
                     var is_prev_seg = false;
-                    for (segs.items[fpk].items) |m| if (m == foi2) {
+                    for (segments.items[fpk].items) |m| if (m == foi2) {
                         is_prev_seg = true;
                         break;
                     };
@@ -7172,10 +7172,10 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             try fhead.append(gpa, fcmp);
             try z_main.appendSlice(gpa, fhead.items);
             // R segment tail (F-plan zero cond: zld first + unconditional pc store + select
-            // routing + jump; NEXT = next station's S (last station S_END); done-road segs
+            // routing + jump; NEXT = next station's S (last station S_END); done-road segments
             // live in S segments, yield never executes). R-segment zld (same-drive done
-            // values fetched directly; always xseg stored to frame slots, fetched in S
-            // segments; pure-read idempotent placed before jump - placing after jump leaves
+            // values fetched directly; cross-segment values always stored to frame slots,
+            // fetched in S segments; pure-read idempotent placed before jump - placing after
             // LLVM with no BB (Invalid instruction with no BB), never post-place. No
             // registration means no use points (discard shapes): skip everything (no fetch,
             // no store; zero action is correct).
@@ -7220,14 +7220,14 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 }
             }
             try z_main.appendSlice(gpa, &.{ fz_raddr, fz_off, fz_off32, fz_pcf, fz_st, frt_jump });
-            // S segments already emitted (with segs / cancel / tail logic; R segments route
+            // S segments already emitted (with segments / cancel / tail logic; R segments route
             // only).
         }
-        // S_END segment (last-station segs + res_store + jump DONE; cancel rollback
+        // S_END segment (last-station segments + res_store + jump DONE; cancel rollback
         // never passes here, straight ret.done).
         {
             const fsend_id: u32 = z_sbase + @as(u32, @intCast(sites.items.len));
-            const fsegs_last: usize = sites.items.len - 1;
+            const last_seg: usize = sites.items.len - 1;
             // S_END frame freshly derived (in-segment def isolation).
             const fse12 = try lw.appendInstIndex(.{ .tag = .bitcast, .data = .{ .ty_op = .{
                 .ty = frame_ptr_ref, .operand = frame_aref,
@@ -7250,7 +7250,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                         try fulist.append(gpa, fsu.user);
                         continue;
                     }
-                    for (segs.items[fsegs_last].items) |fm| if (fm == fsu.user) {
+                    for (segments.items[last_seg].items) |fm| if (fm == fsu.user) {
                         try fulist.append(gpa, fsu.user);
                         break;
                     };
@@ -7281,7 +7281,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                         try fulist.append(gpa, fsu.user);
                         continue;
                     }
-                    for (segs.items[fsegs_last].items) |fm| if (fm == fsu.user) {
+                    for (segments.items[last_seg].items) |fm| if (fm == fsu.user) {
                         try fulist.append(gpa, fsu.user);
                         break;
                     };
@@ -7306,10 +7306,10 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 }
             }
             // Expand the last segment flow per expansion point (emitSegFlow).
-            try emitSegFlow(pt, sema, &lw, &z_main, erets.items, r_ty, result_ptr_ref, z_done_id, t_arg.toRef(), segs.items[fsegs_last].items, &z_cont_id);
+            try emitSegFlow(pt, sema, &lw, &z_main, early_rets.items, r_ty, result_ptr_ref, z_done_id, t_arg.toRef(), segments.items[last_seg].items, &z_cont_id);
             for (spill_vals.items, 0..) |fsv, fsi| {
                 var fdefined = false;
-                for (segs.items[fsegs_last].items) |fm| if (fm == fsv) {
+                for (segments.items[last_seg].items) |fm| if (fm == fsv) {
                     fdefined = true;
                     break;
                 };
@@ -7336,7 +7336,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             const fz_done_jump = try lw.appendZBr(z_done_id);
             try z_main.appendSlice(gpa, &.{fz_done_jump});
         }
-        // Unified twin tails (isomorphic with leaf; the old road replicates the same shape).
+        // Unified twin tails (isomorphic with leaf; the legacy path replicates the same shape).
         const fz_done_lbl = try lw.appendZLabel(z_done_id);
         const fz_dret = try lw.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = done_ref } });
         const fz_exit_lbl = try lw.appendZLabel(z_exit_id);
@@ -7510,19 +7510,19 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         // points stay inside post-segments + dbg/zret, rewrite-time deterministic re-runs
         // !ok -> unreachable). Marker-spill: any cross-segment use -> per-segment fetch
         // (below); no global remap here (resume skips else-head loads).
-        var has_xseg = false;
+        var has_cross_seg = false;
         if (st.child_r_ty.toIntern() != .void_type) {
             for (spill_uses.items) |su| {
                 if (su.val != st.marker) continue;
                 if (su.user == zret and k + 1 == sites.items.len) continue; // Last-station
                 // tail ret = in-segment
                 var in_own = false;
-                for (segs.items[k].items) |m| if (m == su.user) {
+                for (segments.items[k].items) |m| if (m == su.user) {
                     in_own = true;
                     break;
                 };
                 if (!in_own) {
-                    has_xseg = true;
+                    has_cross_seg = true;
                     break;
                 }
             }
@@ -7536,7 +7536,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 .ty = Air.internedToRef(st.child_r_ty.toIntern()), .operand = ap2.toRef(),
             } } });
             try else_arm_l.append(gpa, zld);
-            if (has_xseg) {
+            if (has_cross_seg) {
                 // Cross-segment: done arms store into frame slots (multi-store; val/marker
                 // spill fetch per segment).
                 var msi: u32 = 0;
@@ -7581,7 +7581,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             defer ulist.deinit(gpa);
             for (spill_uses.items) |su| {
                 if (su.val != sv or su.user == zret) continue;
-                for (segs.items[k].items) |m| if (m == su.user) {
+                for (segments.items[k].items) |m| if (m == su.user) {
                     try ulist.append(gpa, su.user);
                     break;
                 };
@@ -7615,7 +7615,7 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     if (k + 1 == sites.items.len) try ulist.append(gpa, su.user);
                     continue;
                 }
-                for (segs.items[k].items) |m| if (m == su.user) {
+                for (segments.items[k].items) |m| if (m == su.user) {
                     try ulist.append(gpa, su.user);
                     break;
                 };
@@ -7642,13 +7642,13 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 // re-runs must be ok
             }
         }
-        try else_arm_l.appendSlice(gpa, segs.items[k].items);
+        try else_arm_l.appendSlice(gpa, segments.items[k].items);
         // Val-spill: in-segment definitions spilled at stores (segment tails;
         // post-segment/tail use points live on through the frame, first entry ahead +
         // main-trunk order iron rule).
         for (spill_vals.items, 0..) |sv, si| {
             var defined = false;
-            for (segs.items[k].items) |m| if (m == sv) {
+            for (segments.items[k].items) |m| if (m == sv) {
                 defined = true;
                 break;
             };
@@ -7784,9 +7784,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
 }
 
 fn lowerCompositor(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.SemaError!bool {
-    // Delete the old machine: plant takes everything over (other shapes explicitly
-    // rejected, leftover markers -> codegen TODO with old semantics). Old machine
-    // (CompCtx/chain/seg/clone + isDataInline/isCallTag) deleted, see git history.
+    // Plant handles every shape (other shapes explicitly rejected, leftover markers ->
+    // codegen TODO with old semantics).
     return try lowerCompPlant1b1(pt, func_index, sema);
 }
 
