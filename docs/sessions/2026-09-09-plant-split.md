@@ -67,6 +67,31 @@ z_cont_id 等）需进会话或 PlantCtx 才能拆。plant(Y) 内的 return fals
   25 字段字面量求值在 6745 与 7323 等价（本次字面量位置未动，B-D 剪切时再定）。
 - 验证：ast-check→build→单测 3 探针→Debug 全矩阵→ReleaseFast 全矩阵，103/17/0/0 双绿全同。
 
+## Step B 落地（plantPrepare 剪切，103/17/0/0 双绿）
+
+- 新函数 `plantPrepare`（485 行，`lowerCompPlant` 之前）：P_a+P_b+P_c 共 424 行
+  逐字搬运（仅删 5 行 storage 声明：lw/z_main+defer/dispatch_ids+defer；cut 区内
+  零 `&` 获取，指针形参自动解引用故零改名）。宽签名 9 参（backbone 临时形态，
+  doc 注释说明；storage 驻 plant 帧经指针传入，产物经尾部 ctx 全字面量填充
+  逃逸——编译器校验 39 字段完备，survey 变异经指针）。
+- 出口：5 个 `return false` 保留（3 预追加可回滚+2 G-late），单尾 `return true`
+  直通 front；`SemaError!bool` 无快道陷阱（Step 2 式出口枚举已做）。
+- plant 头：storage 上移（lw/z_main+defer/dispatch_ids+defer/z_cont_id=0 哑初值）
+  +`var ctx: PlantCtx = undefined`+调用；7338 字面量删除（委托读 prepare 填充值，
+  等价性由 P_d 零 survey 变异证明覆盖）；`const ip` 上移 head（prepare 头重派生，
+  同地址零行为）。
+- 下游 173 处改 `ctx.*`/`ctx.refs.*`（31 名全部单声明验证，无遮蔽；注释/字符串
+  屏蔽+`&`/`.`守卫+`|捕获|`断言；编译器校验完备性）。
+- **纠正 Step A 误判**：z_join/rsel/sink 非 P_d 自产自销（声明在 P_c，消费在
+  P_d），已进 ctx（+3 字段）并改 6 处；prepare 内 5 个死 unpack 删除（使用端已走
+  ctx.refs）。另修：残留 `var z_cont_id` 重声明行；`result_ptr_ref`→字段实为
+  `result_ptr`（7 处）。
+- 分阶段填充契约：`.z_yret`/`.prefix` 在 prepare 字面量中显式 `undefined`（注释
+  说明），由 Step C front 在读前赋值；委托永不读（构造性证明：委托切分时 ctx
+  无此二字段）；z_cont_id 哑 0 永不可观察（prepare 成功路径必赋实值）。
+- 验证：ast-check→build（3m47s）→单测 3 探针→Debug 全矩阵→ReleaseFast 全矩阵，
+  103/17/0/0 双绿全同（reject 集 diff 全同）。
+
 ## 纪律备忘
 
 - 单测先行：`./work/run-probe.sh <kw>` 过滤单跑（勿手拼 zig 命令行）。
