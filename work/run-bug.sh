@@ -1,15 +1,20 @@
 #!/bin/bash
-# run-bug.sh —— tests-bug/ 在账 bug 矩阵（复刻 run-probe.sh 四态判定）
-# 用法: run-bug.sh [-jN] [keyword...]
-#   -jN      每轮并行个数（默认 $ZIG_CO_JOBS 或 16，与 run-all.sh 对齐）
-#   keyword  只运行文件名（basename）包含任一关键字的 bug 用例
-# 判定四态（与 run-probe.sh 同语义）：
-#   PASS    编译+运行成功（断言在文件内部）—— bug 已修复，可转正 tests/
-#   REJECT  编译期优雅拒绝 —— 若 bug 期待通过则仍是 bug（守卫过严）
-#   CRASH   编译器崩溃（SIGABRT/SIGSEGV/panic）—— 仍在账
-#   RUNFAIL 编译成功但运行失败/超时/断言失败（错值）—— 仍在账
-# 环境变量: 同 run-all.sh（ZIG_CO_Z / ZIG_CO_ALLOW_STALE / ZIG_CO_TMP /
-#           ZIG_CO_CC_T / ZIG_CO_RUN_T / ZIG_CO_JOBS），共享同一缓存隔离体系。
+# run-bug.sh -- tests-bug/ booked-bug matrix (replicates run-probe.sh four-state
+# verdicts)
+# Usage: run-bug.sh [-jN] [keyword...]
+#   -jN      jobs per round (default $ZIG_CO_JOBS or 16, aligned with run-all.sh)
+#   keyword  run only bug cases whose filename (basename) contains any keyword
+# Four verdict states (same semantics as run-probe.sh):
+#   PASS    compile+run success (asserts inside files) - bug fixed, promotable to
+#           tests/
+#   REJECT  graceful compile-time rejection - still a bug if the bug expects pass
+#           (over-strict guard)
+#   CRASH   compiler crash (SIGABRT/SIGSEGV/panic) - still booked
+#   RUNFAIL compile ok but run failed/timed out/assertion failed (wrong values) -
+#           still booked
+# Env vars: same as run-all.sh (ZIG_CO_Z / ZIG_CO_ALLOW_STALE / ZIG_CO_TMP /
+#           ZIG_CO_CC_T / ZIG_CO_RUN_T / ZIG_CO_JOBS), sharing the cache isolation
+#           system.
 
 ARGS=()
 JOBS="${ZIG_CO_JOBS:-16}"
@@ -33,7 +38,8 @@ match_name() {
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJ_ROOT="$(dirname "$SCRIPT_DIR")"
 
-# ── 日志自治落盘（同 run-probe.sh）：终端实时 + work/log/ 留档 ──
+# -- Self-contained logging (same as run-probe.sh): live terminal + work/log/ archive
+# --
 LOG_DIR="$PROJ_ROOT/work/log"; mkdir -p "$LOG_DIR"
 LOG_FILE="$LOG_DIR/run-bug-$(date +%m%d-%H%M%S).log"
 PID_FILE="$LOG_DIR/run-bug.pid"
@@ -43,27 +49,29 @@ exec > >(tee "$LOG_FILE") 2>&1
 trap 'rm -f "$PID_FILE"; sleep 0.2' EXIT
 
 Z_BASE="$PROJ_ROOT/work/zig-src/build/stage3/bin/zig"
-# 陈旧检测（同 run-probe：吃的是编译器行为，陈旧二进制=假分拣）
+# Staleness check (same as run-probe: eats compiler behavior, stale binaries mean
+# false triage)
 if [ -z "${ZIG_CO_Z:-}" ] && [ "${ZIG_CO_ALLOW_STALE:-}" != "1" ] && [ -x "$Z_BASE" ]; then
     stale=$(find "$PROJ_ROOT/work/zig-src/src" \
                  "$PROJ_ROOT/work/zig-src/lib/std/zig" \
                  -name '*.zig' -newer "$Z_BASE" -print -quit 2>/dev/null)
     if [ -n "$stale" ]; then
-        echo "错误：编译器 $Z_BASE 早于最新源码（如 ${stale#$PROJ_ROOT/}），bug 判定不可信。" >&2
-        echo "  先重建：./work/build-fast.sh ；或 ZIG_CO_ALLOW_STALE=1 显式放行。" >&2
+        echo "ERROR: compiler $Z_BASE older than newest sources (e.g. ${stale#$PROJ_ROOT/}), bug verdicts untrusted." >&2
+        echo "  rebuild first: ./work/build-fast.sh ; or ZIG_CO_ALLOW_STALE=1 to admit explicitly." >&2
         exit 2
     fi
 fi
 Z="${ZIG_CO_Z:-$Z_BASE}"
 
-# ── 缓存隔离（与 run-all.sh 同体系；2026-09-06 sha256 戳，见 run-probe.sh）──
+# -- Cache isolation (same system as run-all.sh; 2026-09-06 sha256 stamp, see
+# run-probe.sh) --
 TEST_CACHE="$PROJ_ROOT/.zig-cache"
 TEST_GCACHE="$PROJ_ROOT/.zig-global-cache"
 z_stamp="${Z}-$(sha256sum "$Z" 2>/dev/null | cut -d' ' -f1 || echo unknown)"
 stamp_file="$TEST_GCACHE/.stamp"
 old_stamp=$(cat "$stamp_file" 2>/dev/null || echo none)
 if [ "$old_stamp" != "$z_stamp" ]; then
-    echo "=== 缓存隔离：编译器变化，清空测试缓存 ==="
+    echo "=== cache isolation: compiler changed, clearing test caches ==="
     rm -rf "$TEST_CACHE" "$TEST_GCACHE"
 fi
 mkdir -p "$TEST_CACHE" "$TEST_GCACHE"
@@ -94,11 +102,12 @@ collect_cases() {
     done
 }
 
-# CRASH 误报防护（2026-09-06）：--verbose-air 时 .c.log 内含全量 AIR dump，
-# 其中的错误集名 OperationAborted／panic 字符串／unreach 指令会误触发裸关键字 grep。
-# 判定前先滤掉 AIR dump 行（段标记＋%数字开头指令行），再在诊断语境里匹配。
-# 与 run-probe.sh 同构（双脚本判定一致）。
-# 真错误行锚定行首 file:line:col（正常 zig 诊断恒此形，AIR dump 里无此形）。
+# CRASH false-positive guard (2026-09-06): with --verbose-air, .c.log holds full AIR
+# dumps whose error-set names OperationAborted / panic strings / unreach instructions
+# trip bare-keyword grep. Filter AIR dump lines first (section marks + %number-led
+# instruction lines), then match in diagnostic context. Isomorphic with run-probe.sh
+# (both scripts judge identically). True error lines anchor at file:line:col (normal
+# zig diagnostics always this shape, never in AIR dumps).
 crash_hint() {
     local f="$1"
     grep -vE 'Begin Function AIR|End Function AIR|^[[:space:]]*%[0-9]+' "$f" 2>/dev/null | grep -qiE 'panicked|internal compiler error|llvm error|segmentation fault|reached unreachable'
@@ -112,7 +121,7 @@ first_error_line() {
     grep -m1 -E '^[^[:space:]%#].*error:' "$f" 2>/dev/null | tr -d '\r'
 }
 
-# 单用例判定四态（与 run-probe.sh run_one 同构）
+# Single-case four-state verdict (isomorphic with run-probe.sh run_one)
 run_one() {
     local name="$1" f="$2" cl rl cc
     cl="$RUN_DIR/x_${name}.c.log"; rl="$RUN_DIR/x_${name}.r.log"
@@ -122,20 +131,20 @@ run_one() {
         else
             rc=$?
             if [ $rc -eq 124 ]; then
-                echo "RUNFAIL $name: 运行超时(>${RUN_T}s)"
+                echo "RUNFAIL $name: run timeout(>${RUN_T}s)"
             else
-                echo "RUNFAIL $name: 运行失败 rc=$rc $(tail -1 "$rl" | tr -d '\r')"
+                echo "RUNFAIL $name: run failed rc=$rc $(tail -1 "$rl" | tr -d '\r')"
             fi
         fi
         rm -f "$RUN_DIR/x_$name"
     else
         cc=$?
         if [ $cc -eq 124 ]; then
-            echo "TIMEOUT $name: 编译超时(>${CC_T}s)"
+            echo "TIMEOUT $name: compile timeout(>${CC_T}s)"
         elif [ $cc -eq 134 ] || [ $cc -eq 139 ] || crash_hint "$cl"; then
-            echo "CRASH $name: 编译器崩溃 rc=$cc $(crash_hint_line "$cl")"
+            echo "CRASH $name: compiler crash rc=$cc $(crash_hint_line "$cl")"
         else
-            echo "REJECT $name: 编译期拒绝 $(first_error_line "$cl")"
+            echo "REJECT $name: compile-time rejection $(first_error_line "$cl")"
         fi
     fi
 }
@@ -152,8 +161,8 @@ classify() {
 
 mapfile -t CASES < <(collect_cases)
 total=${#CASES[@]}
-[ "$total" -eq 0 ] && { echo "no cases matched (tests-bug/ 为空?)"; exit 0; }
-echo "=== 在账 bug 矩阵开始: $total 用例, 每轮并行 $JOBS ==="
+[ "$total" -eq 0 ] && { echo "no cases matched (tests-bug/ empty?)"; exit 0; }
+echo "=== booked-bug matrix start: $total cases, $JOBS parallel per round ==="
 
 declare -A CNT=([pass]=0 [reject]=0 [crash]=0 [runfail]=0)
 declare -a REJECTED=() CRASHED=() RUNFAILED=()
@@ -189,8 +198,8 @@ while [ "$idx" -lt "$total" ]; do
         if [ "$got" -eq 0 ]; then
             CNT[runfail]=$((CNT[runfail]+1))
             jname=$(basename "${files[$i]}" .out); jname=${jname#_zjob_}
-            RUNFAILED+=("$jname(无判定输出)")
-            echo "RUNFAIL $jname: 作业无判定输出"
+            RUNFAILED+=("$jname(no-verdict)")
+            echo "RUNFAIL $jname: job produced no verdict"
         fi
         rm -f "${files[$i]}"
     done
@@ -202,25 +211,25 @@ show_detail() {
     local n="$1" base="$1" f
     f="$RUN_DIR/x_${base}.c.log"
     if first_error_line "$f" | grep -q .; then
-        echo "  ▸ $n — 编译错误行:"
+        echo "  > $n - compile error lines:"
         grep -E '^[^[:space:]%#].*error:' "$f" 2>/dev/null | head -3 | sed 's/^/      /'
         return
     fi
     if crash_hint "$f"; then
-        echo "  ▸ $n — 编译器崩溃栈尾部:"
+        echo "  > $n - compiler crash stack tail:"
         tail -6 "$f" | sed 's/^/      /'
         return
     fi
     f="$RUN_DIR/x_${base}.r.log"
     if [ -s "$f" ]; then
-        echo "  ▸ $n — 运行输出尾部:"
+        echo "  > $n - run output tail:"
         tail -3 "$f" | sed 's/^/      /'
     else
-        echo "  ▸ $n — 详情见 $RUN_DIR/"
+        echo "  > $n - see $RUN_DIR/ for details"
     fi
 }
 if [ ${#REJECTED[@]} -gt 0 ] || [ ${#CRASHED[@]} -gt 0 ] || [ ${#RUNFAILED[@]} -gt 0 ]; then
-    echo "---- 非 PASS 详情 ----"
+    echo "---- non-PASS details ----"
     for n in "${REJECTED[@]}"; do show_detail "$n"; done
     for n in "${CRASHED[@]}"; do show_detail "$n"; done
     for n in "${RUNFAILED[@]}"; do show_detail "$n"; done
@@ -228,8 +237,8 @@ if [ ${#REJECTED[@]} -gt 0 ] || [ ${#CRASHED[@]} -gt 0 ] || [ ${#RUNFAILED[@]} -
     echo "crash: ${CRASHED[*]}"
     echo "runfail: ${RUNFAILED[*]}"
 fi
-echo "bug 矩阵日志: $LOG_FILE"
-echo "==== 在账 bug 汇总 ===="
+echo "bug matrix log: $LOG_FILE"
+echo "==== booked-bug summary ===="
 echo "pass=${CNT[pass]} reject=${CNT[reject]} crash=${CNT[crash]} runfail=${CNT[runfail]} (total=$total)"
 if [ ${#CRASHED[@]} -gt 0 ] || [ ${#RUNFAILED[@]} -gt 0 ]; then
     exit 1

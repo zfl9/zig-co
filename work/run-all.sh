@@ -1,20 +1,25 @@
 #!/bin/bash
-# run-all.sh —— z 语言测试矩阵（编译+运行 tests/*.zig + tests-fail/*.zig 期望拒绝组）
-# 用法: run-all.sh [-jN] [keyword...]
-#   【瘦身 V86】自研后端已移除，恒走 LLVM。
-#   -jN      每轮并行个数（默认 $ZIG_CO_JOBS 或 16）
-#   keyword  只运行文件名（basename）包含任一关键字的用例
-# 并行模型：轮次调度——每轮并行 N 个（编译+运行各自独立进程），wait 本轮
-# 全部结束后统一汇总计数，再进下一轮。避免一次全开打满 CPU/OOM，同时
-# 利用多核把编译密集型矩阵（每用例一次 stage3 编译 ~1-3s）显著提速。
-# 环境变量: ZIG_CO_Z 编译器（默认随模式选择）
-#           ZIG_CO_ALLOW_STALE=1 放行陈旧编译器（二进制早于源码时默认报错拒跑——
-#             曾因默认模式拿陈旧 llvmgen 跑出 20 abort 假回归浪费整轮排查）
-#           ZIG_CO_TMP 输出目录（默认 $PROJ_ROOT/work/run —— 一切产物收敛
-#             进项目目录；不再用 /tmp：tmpfs 容量小且与系统共享，写满曾致
-#             矩阵大面积静默假失败，跨机器行为也不一致）
-#           ZIG_CO_CC_T 编译超时秒（默认 300）；ZIG_CO_RUN_T 运行超时秒（默认 60）
-#           ZIG_CO_JOBS 每轮并行数（默认 16）
+# run-all.sh -- z language test matrix (compile+run tests/*.zig + tests-fail/*.zig
+# expected-reject group)
+# Usage: run-all.sh [-jN] [keyword...]
+#   [slim V86] home-grown backends removed, always LLVM.
+#   -jN      jobs per round (default $ZIG_CO_JOBS or 16)
+#   keyword  run only cases whose filename (basename) contains any keyword
+# Parallel model: round-robin scheduling - N jobs per round (compile+run each its own
+# process); summarize counts uniformly after the whole round waits, then next round.
+# Avoids blowing up CPU/OOM by opening everything at once while using cores to
+# significantly speed the compile-heavy matrix (~1-3s stage3 compile per case).
+# Env vars: ZIG_CO_Z compiler (default per mode)
+#           ZIG_CO_ALLOW_STALE=1 admits stale compilers (binary older than sources
+#             errors out by default - once wasted a whole round chasing 20 aborts of
+#             false regression from a stale llvmgen in default mode)
+#           ZIG_CO_TMP output dir (default $PROJ_ROOT/work/run - all products converge
+#             into the project dir; /tmp no longer used: tmpfs is small and shared with
+#             the system; filling it once caused wide silent false failures, and behavior
+#             differs across machines)
+#           ZIG_CO_CC_T compile timeout seconds (default 300); ZIG_CO_RUN_T run timeout
+#           seconds (default 60)
+#           ZIG_CO_JOBS jobs per round (default 16)
 
 ARGS=()
 JOBS="${ZIG_CO_JOBS:-16}"
@@ -38,9 +43,10 @@ match_name() {
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJ_ROOT="$(dirname "$SCRIPT_DIR")"
 
-# ── 日志自治落盘（work/log/ 收纳纪律）：无需调用者手动重定向 ──
-# 全程输出留档 work/log/run-all-<backend>-<时间戳>.log，终端实时显示不变；
-# pid 文件供后台轮询: while kill -0 $(cat work/log/run-all-<tag>.pid); do sleep 15; done
+# -- Self-contained logging (work/log/ rules): callers never redirect manually --
+# Full output archived to work/log/run-all-<backend>-<timestamp>.log, terminal stays
+# live; pid file for background polling: while kill -0 $(cat work/log/run-all-<tag>.pid);
+# do sleep 15; done
 BACKEND_TAG=llvm
 LOG_DIR="$PROJ_ROOT/work/log"; mkdir -p "$LOG_DIR"
 LOG_FILE="$LOG_DIR/run-all-$BACKEND_TAG-$(date +%m%d-%H%M%S).log"
@@ -50,44 +56,48 @@ ln -sf "$(basename "$LOG_FILE")" "$LOG_DIR/run-all-latest.log"
 exec > >(tee "$LOG_FILE") 2>&1
 trap 'rm -f "$PID_FILE"; sleep 0.2' EXIT
 
-# 【瘦身 V86】自研后端已移除，恒 LLVM（-fllvm 与默认等价）。
+# [slim V86] home-grown backends removed, always LLVM (-fllvm equals default).
 Z_BASE="$PROJ_ROOT/work/zig-src/build/stage3/bin/zig"
 
-# 陈旧检测：编译器二进制早于最新源码 → 结果不可信，报错拒跑。
-# 覆盖 src/ 与 lib/std/（AstGen/Sema 等都在后者）。ZIG_CO_ALLOW_STALE=1 可放行。
+# Staleness check: compiler binary older than newest sources -> results untrusted,
+# refuse to run with an error. Covers src/ and lib/std/ (AstGen/Sema live in the
+# latter). ZIG_CO_ALLOW_STALE=1 admits.
 if [ -z "${ZIG_CO_Z:-}" ] && [ "${ZIG_CO_ALLOW_STALE:-}" != "1" ] && [ -x "$Z_BASE" ]; then
     stale=$(find "$PROJ_ROOT/work/zig-src/src" \
                  "$PROJ_ROOT/work/zig-src/lib/std/zig" \
                  -name '*.zig' -newer "$Z_BASE" -print -quit 2>/dev/null)
     if [ -n "$stale" ]; then
-        echo "错误：编译器 $Z_BASE 早于最新源码（如 ${stale#$PROJ_ROOT/}），结果会是假回归。" >&2
-        echo "  先重建：./work/build-fast.sh ；或 ZIG_CO_ALLOW_STALE=1 显式放行。" >&2
+        echo "ERROR: compiler $Z_BASE older than newest sources (e.g. ${stale#$PROJ_ROOT/}), results would falsely regress." >&2
+        echo "  rebuild first: ./work/build-fast.sh ; or ZIG_CO_ALLOW_STALE=1 to admit explicitly." >&2
         exit 2
     fi
 fi
 Z="${ZIG_CO_Z:-$Z_BASE}"
 
-# ===== 测试缓存隔离（教训：V64 矩阵 128 假失败，详见 docs/progress.md）=====
-# ① 本地+全局缓存一律用项目专属目录，绝不落默认 ~/.cache/zig：本 fork 与
-#    标准版 zig 同报 "0.15.2"，cache manifest 以版本串为键 → 与系统标准
-#    zig 及自家旧版编译器的条目互相撞键；旧条目被新二进制复用后以【语义
-#    正确的假编译错】呈现（@spawn arity 错误 / z_fn 内部参数断言），极易
-#    误判为代码 bug 白白排查。
-# ② 版本戳守卫：编译器二进制重建后（mtime 变化）自动清空测试缓存，
-#    杜绝旧缓存毒新二进制。代价是每次重建后首轮矩阵冷启动变慢，可接受。
-# ③ 预算制：测试全局缓存超限整体清空（防吃满磁盘；与 build-fast.sh 的
-#    .zig-cache 预算制同理）。
-# ④ 命名规范（用户定）：本地缓存 .zig-cache、全局缓存 .zig-global-cache，
-#    都在项目根；配合根目录占位 build.zig 锚点，即使忘传 --cache-dir，
-#    zig 也会自动把本地缓存放到 <锚点目录>/.zig-cache 实现兜底隔离。
+# ===== Test cache isolation (lesson: V64 matrix 128 false failures, see
+# docs/progress.md) =====
+# (1) Local+global caches always use project-private dirs, never default ~/.cache/zig:
+# this fork and stock zig both report "0.15.2", cache manifests key on the version
+# string -> entries collide with system stock zig and our own older compiler builds;
+# old entries reused by new binaries surface as [semantically correct-looking false
+# compile errors] (@spawn arity errors / z_fn internal param asserts), easily misjudged
+# as code bugs wasting triage.
+# (2) Version-stamp guard: test caches auto-cleared after compiler binary rebuilds
+# (mtime change), ending old-cache poisoning of new binaries. Cost: first matrix round
+# after each rebuild cold-starts slower, acceptable.
+# (3) Budget: over-limit global test cache cleared wholesale (no disk eating; same as
+# build-fast.sh's .zig-cache budget).
+# (4) Naming (user-set): local cache .zig-cache, global cache .zig-global-cache, both
+# at project root; with the root placeholder build.zig anchor, even a forgotten
+# --cache-dir lands local caches at <anchor-dir>/.zig-cache as backstop isolation.
 TEST_CACHE="$PROJ_ROOT/.zig-cache"
 TEST_GCACHE="$PROJ_ROOT/.zig-global-cache"
-# 2026-09-06：戳从 mtime:size 加固为 sha256（理由见 run-probe.sh）。
+# 2026-09-06: stamp hardened from mtime:size to sha256 (rationale in run-probe.sh).
 z_stamp="${Z}-$(sha256sum "$Z" 2>/dev/null | cut -d' ' -f1 || echo unknown)"
 stamp_file="$TEST_GCACHE/.stamp"
 old_stamp=$(cat "$stamp_file" 2>/dev/null || echo none)
 if [ "$old_stamp" != "$z_stamp" ]; then
-    echo "=== 缓存隔离：编译器变化（旧戳 ${old_stamp%%-*-*} → 新戳）清空测试缓存 ==="
+    echo "=== cache isolation: compiler changed (old stamp ${old_stamp%%-*-*} -> new) clearing test caches ==="
     rm -rf "$TEST_CACHE" "$TEST_GCACHE"
 fi
 mkdir -p "$TEST_CACHE" "$TEST_GCACHE"
@@ -95,7 +105,7 @@ printf '%s' "$z_stamp" > "$stamp_file"
 ZIG_CO_TEST_GC_BUDGET_M="${ZIG_CO_TEST_GC_BUDGET_M:-8192}"
 gc_size=$(du -sm "$TEST_GCACHE" 2>/dev/null | cut -f1)
 if [ "${gc_size:-0}" -gt "$ZIG_CO_TEST_GC_BUDGET_M" ]; then
-    echo "=== 缓存清理：$TEST_GCACHE ${gc_size}M > ${ZIG_CO_TEST_GC_BUDGET_M}M，清空重建 ==="
+    echo "=== cache clear: $TEST_GCACHE ${gc_size}M > ${ZIG_CO_TEST_GC_BUDGET_M}M, rebuild wholesale ==="
     rm -rf "$TEST_GCACHE"; mkdir -p "$TEST_GCACHE"
     printf '%s' "$z_stamp" > "$stamp_file"
 fi
@@ -103,40 +113,46 @@ fi
 ZFLAGS=(${ZIG_CO_ZFLAGS:-})
 CACHE_ARGS=(--cache-dir "$TEST_CACHE" --global-cache-dir "$TEST_GCACHE")
 
-# 链接临时文件同样收敛进项目（理由同上）。
+# Link temp files likewise converge into the project (same rationale).
 export TMPDIR="$PROJ_ROOT/work/tmp"
 mkdir -p "$TMPDIR"
-# V82-3d: 链接临时文件 6h 太宽 → 改 2h；探针 qd/ 缓存只留最近 2 对。
+# V82-3d: link temp file TTL 6h too generous -> 2h; probe qd/ caches keep newest 2
+# pairs.
 find "$TMPDIR" -depth -mindepth 1 -mmin +120 -delete 2>/dev/null || true
 if [ -d "$TMPDIR/qd" ]; then
-    # 保留最近 3 项（探针调试中的缓存/二进制），其余全删——一次性产物。
+    # Keep newest 3 entries (in-flight probe caches/binaries), delete the rest -
+    # one-shot products.
     find "$TMPDIR/qd" -maxdepth 1 -mindepth 1 -printf '%T@ %p\n' 2>/dev/null | \
         sort -rn | tail -n +4 | awk '{print $2}' | xargs -r rm -rf
 fi
 
 OUT_DIR="${ZIG_CO_TMP:-$PROJ_ROOT/work/run}"
 mkdir -p "$OUT_DIR" 2>/dev/null || OUT_DIR="${TMPDIR:-/tmp}"
-# V82-3d: zrun_* 清理策略改“保留最近 3 个、其余全删”（原 mtime+3 天：
-# 目录 mtime 随每次写入刷新，连续跑矩阵永远新鲜 → 67 目录 61G 膨胀实证）。
-# 最近 3 个内的失败日志还能翻查，更旧的判定已由汇总行 + 日志文件双留档。
+# V82-3d: zrun_* cleanup keeps "newest 3, delete rest" (was mtime+3 days: dir mtime
+# refreshes on every write, continuous matrix runs stay forever fresh -> 67 dirs 61G
+# bloat proven).
+# Failure logs inside the newest 3 still reviewable; older verdicts double-archived by
+# summary lines + log files.
 find "$OUT_DIR" -maxdepth 1 -name 'zrun_*' -type d -printf '%T@ %p\n' 2>/dev/null | \
     sort -rn | tail -n +4 | awk '{print $2}' | xargs -r rm -rf
 
-# 磁盘预检：OUT_DIR 可用空间 < 4G 时拒跑。写满曾致矩阵大面积静默假失败
-# （编译产物/链接临时文件无处落盘，判定行丢失）（V64 教训）。
+# Disk pre-check: refuse to run with OUT_DIR free < 4G. Full disks once caused wide
+# silent false failures (compile products/link temps nowhere to land, verdict lines
+# lost) (V64 lesson).
 avail_m=$(df -m "$OUT_DIR" 2>/dev/null | awk 'NR==2{print $4}')
 if [ "${avail_m:-0}" -lt 4096 ]; then
-    echo "错误：$OUT_DIR 仅剩 ${avail_m}M 可用（需 ≥ 4G）。清理后重试，或 ZIG_CO_TMP= 指到大盘目录。" >&2
+    echo "ERROR: $OUT_DIR only ${avail_m}M free (need >= 4G). Clean up and retry, or point ZIG_CO_TMP= at a big disk." >&2
     exit 3
 fi
-# 每实例独立工作目录（PID 隔离）：并发跑多个矩阵时，轮次输出/二进制/日志
-# 互不覆盖、互不误删（曾因共享同名 _zjob 文件互相删除导致判定行丢失 5 个用例）。
+# Per-instance work dirs (PID isolation): concurrent matrices never overwrite/erase
+# each other's round outputs/binaries/logs (once lost 5 cases' verdict lines to shared
+# _zjob files deleting each other).
 RUN_DIR="$OUT_DIR/zrun_$$"
 mkdir -p "$RUN_DIR" 2>/dev/null || RUN_DIR="$OUT_DIR"
 CC_T="${ZIG_CO_CC_T:-300}"
 RUN_T="${ZIG_CO_RUN_T:-60}"
 
-# 收集用例: "kind name file"
+# Collect cases: "kind name file"
 collect_cases() {
     local f name
     for f in "$PROJ_ROOT"/tests/*.zig; do
@@ -152,14 +168,14 @@ collect_cases() {
     done
 }
 
-# 单用例判定（判定逻辑与原串行版完全一致）
-# 输出: "VERDICT  name[: 详细]" 到 stdout
+# Single-case verdict (logic identical to the original serial version)
+# Output: "VERDICT  name[: detail]" to stdout
 run_one() {
     local kind="$1" name="$2" f="$3" cl rl cc
     case "$kind" in
         tests)
             cl="$RUN_DIR/t_${name}.c.log"; rl="$RUN_DIR/t_${name}.r.log"
-            # R2: @cImport 测试需链接 libc（include 路径探测依赖 -lc）
+            # R2: @cImport tests need libc linkage (include path probing depends on -lc)
             local extra_args=()
             case "$name" in
                 *cimport*) extra_args=(-lc) ;;
@@ -168,33 +184,34 @@ run_one() {
                 if timeout "$RUN_T" "$RUN_DIR/t_$name" >"$rl" 2>&1; then
                     echo "PASS $name"
                 else
-                    echo "FAIL $name: 运行失败/超时 rc=$? $(tail -1 "$rl" | tr -d '\r')"
+                    echo "FAIL $name: run failed/timed out rc=$? $(tail -1 "$rl" | tr -d '\r')"
                 fi
-                # V82-3d: 成功/失败判定后即删二进制（~8M/用例）——运行日志已
-                # 留档判定依据，重跑有编译缓存（秒级）；否则每轮矩阵 1.6G
-                # 磁盘膨胀（67 个 zrun_ 目录 61G 实证）。
+                # V82-3d: delete binaries right after pass/fail verdict (~8M/case) -
+                # run logs already archive the verdict basis, reruns have compile cache
+                # (seconds); otherwise 1.6G disk bloat per matrix round (67 zrun_ dirs 61G
+                # proven).
                 rm -f "$RUN_DIR/t_$name"
             else
                 cc=$?
                 if [ $cc -eq 124 ]; then
-                    echo "FAIL $name: 编译超时(>${CC_T}s)"
+                    echo "FAIL $name: compile timeout(>${CC_T}s)"
                 elif [ $cc -eq 134 ] || [ $cc -eq 139 ]; then
-                    echo "ABORT $name: 编译器崩溃(SIGABRT/SIGSEGV) $(grep -m1 -E 'Aborted|Segmentation' "$cl" | tr -d '\r')"
+                    echo "ABORT $name: compiler crash(SIGABRT/SIGSEGV) $(grep -m1 -E 'Aborted|Segmentation' "$cl" | tr -d '\r')"
                 else
-                    echo "FAIL $name: 编译失败 rc=$cc $(grep -m1 'error:' "$cl" | tr -d '\r')"
+                    echo "FAIL $name: compile failed rc=$cc $(grep -m1 'error:' "$cl" | tr -d '\r')"
                 fi
             fi
             ;;
         tests-fail)
             cl="$RUN_DIR/tf_${name}.log"
             if timeout "$CC_T" $Z build-exe "$f" "${CACHE_ARGS[@]}" "${ZFLAGS[@]}" -fno-emit-bin >"$cl" 2>&1; then
-                echo "FAIL $name(expect-fail): 本应拒绝却编译成功"
+                echo "FAIL $name(expect-fail): should have been rejected but compiled"
             else
                 cc=$?
                 if [ $cc -eq 124 ]; then
-                    echo "FAIL $name(expect-fail): 编译超时"
+                    echo "FAIL $name(expect-fail): compile timeout"
                 elif [ $cc -eq 134 ] || [ $cc -eq 139 ]; then
-                    echo "ABORT $name(expect-fail): 编译器崩溃(应优雅拒绝) $(grep -m1 -E 'Aborted|Segmentation' "$cl" | tr -d '\r')"
+                    echo "ABORT $name(expect-fail): compiler crash (should reject gracefully) $(grep -m1 -E 'Aborted|Segmentation' "$cl" | tr -d '\r')"
                 else
                     echo "PASS $name(expect-fail)"
                 fi
@@ -203,7 +220,7 @@ run_one() {
     esac
 }
 
-# 判定行 -> 计分类别
+# verdict line -> count category
 classify() {
     case "$1" in
         PASS*) echo pass ;;
@@ -216,7 +233,7 @@ classify() {
 mapfile -t CASES < <(collect_cases)
 total=${#CASES[@]}
 [ "$total" -eq 0 ] && { echo "no cases matched"; exit 0; }
-echo "=== 矩阵开始: $total 用例, 每轮并行 $JOBS ==="
+echo "=== matrix start: $total cases, $JOBS parallel per round ==="
 
 declare -A CNT=([pass]=0 [fail]=0 [abort]=0)
 declare -a FAILED=()
@@ -242,7 +259,8 @@ while [ "$idx" -lt "$total" ]; do
             kind=$(classify "$line")
             CNT[$kind]=$((CNT[$kind]+1))
             name=$(echo "$line" | awk '{print $2}')
-            name="${name%:}"   # 去掉 verdict 行粘连的冒号（详情直出靠它匹配日志文件名）
+            name="${name%:}"   # strip the verdict line's glued colon (detail dump matches
+            # log filenames through it)
             case "$kind" in
                 fail) FAILED+=("$name") ;;
                 abort) ABORTED+=("$name") ;;
@@ -250,58 +268,59 @@ while [ "$idx" -lt "$total" ]; do
             esac
             echo "$line"
         done < "${files[$i]}"
-        # 防静默漏计：作业无任何判定行（如 OUT 文件未创建/为空——磁盘满等）
-        # 按 FAIL 计，绝不让用例凭空消失。
+        # Guard against silent undercount: jobs with zero verdict lines (OUT file missing/
+        # empty - disk full etc.) count as FAIL, never let cases vanish.
         if [ "$got" -eq 0 ]; then
             CNT[fail]=$((CNT[fail]+1))
             jname=$(basename "${files[$i]}" .out); jname=${jname#_zjob_}
-            FAILED+=("$jname(无判定输出)")
-            echo "FAIL $jname: 作业无判定输出（OUT 目录写满或调度异常？）"
+            FAILED+=("$jname(no-verdict)")
+            echo "FAIL $jname: job produced no verdict (OUT dir full or scheduler anomaly?)"
         fi
         rm -f "${files[$i]}"
     done
 done
 
 echo ""
-echo "工作目录(日志): $RUN_DIR"
+echo "work dir (logs): $RUN_DIR"
 
-# 失败用例错误详情直出：编译错→ error: 行；运行失败→ 输出尾部；
-# 免去逐个翻 RUN_DIR 日志（日志本体仍全量保留在 RUN_DIR）。
+# Failed-case error details dumped directly: compile errors -> error: lines; run failures
+# -> output tails; no per-case RUN_DIR digging (log bodies still fully kept in RUN_DIR).
 show_detail() {
     local n="$1" base f
-    base="${n%(expect-fail)}"; base="${base%(无判定输出)}"
+    base="${n%(expect-fail)}"; base="${base%(no-verdict)}"
     for f in "$RUN_DIR/t_${base}.c.log" "$RUN_DIR/tf_${base}.log"; do
         [ -f "$f" ] || continue
         if grep -q "error:" "$f" 2>/dev/null; then
-            echo "  ▸ $n — 编译错误 (${f#$PROJ_ROOT/}) :"
+            echo "  > $n - compile error (${f#$PROJ_ROOT/}) :"
             grep -m3 "error:" "$f" | sed 's/^/      /'
             return
         fi
     done
     f="$RUN_DIR/t_${base}.r.log"
     if [ -s "$f" ]; then
-        echo "  ▸ $n — 运行输出尾部 (${f#$PROJ_ROOT/}) :"
+        echo "  > $n - run output tail (${f#$PROJ_ROOT/}) :"
         tail -3 "$f" | sed 's/^/      /'
     else
-        echo "  ▸ $n — 详情见 $RUN_DIR/"
+        echo "  > $n - see $RUN_DIR/ for details"
     fi
 }
 if [ ${#FAILED[@]} -gt 0 ] || [ ${#ABORTED[@]} -gt 0 ]; then
-    echo "---- 失败详情 ----"
+    echo "---- failure details ----"
     for n in "${FAILED[@]}"; do show_detail "$n"; done
     for n in "${ABORTED[@]}"; do
         base="${n%(expect-fail)}"
-        echo "  ▸ $n — 编译器崩溃栈尾部 (t_${base}.c.log):"
+        echo "  > $n - compiler crash stack tail (t_${base}.c.log):"
         tail -5 "$RUN_DIR/t_${base}.c.log" 2>/dev/null | sed 's/^/      /'
     done
 fi
 [ ${#FAILED[@]} -gt 0 ] && echo "failed: ${FAILED[*]}"
 [ ${#ABORTED[@]} -gt 0 ] && echo "abort_compiler: ${ABORTED[*]}"
-echo "矩阵日志: $LOG_FILE"
-echo "==== 结果汇总 ===="
+echo "matrix log: $LOG_FILE"
+echo "==== summary ===="
 echo "pass=${CNT[pass]} fail=${CNT[fail]} tests-fail_abort=${CNT[abort]}"
-# 显式退出码：0=全绿；1=有用例失败/编译器 abort。（此前脚本以末尾 [ ] 表达式
-# 的返回值收尾——全绿时恰好为假 → rc=1，曾造成「全绿却 rc!=0」的误读。）
+# Explicit exit codes: 0=all green; 1=cases failed/compiler abort. (Scripts used to end
+# on a trailing [ ] expression's value - false exactly when all green -> rc=1, once
+# misread as "green but rc!=0".)
 if [ ${#FAILED[@]} -gt 0 ] || [ ${#ABORTED[@]} -gt 0 ]; then
     exit 1
 fi
