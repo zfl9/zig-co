@@ -95,7 +95,11 @@ fn routeTopInst(
     gpa: std.mem.Allocator,
     inst: Air.Inst.Index,
 ) !void {
-    if (sites_len == 0) try pre_code.append(gpa, inst) else try segments.items[segments.items.len - 1].append(gpa, inst);
+    if (sites_len == 0) {
+        try pre_code.append(gpa, inst);
+    } else {
+        try segments.items[segments.items.len - 1].append(gpa, inst);
+    }
 }
 
 /// Census markers and register at the end of analyzeFnBodyInner; straight-line leaf rewrite.
@@ -252,7 +256,8 @@ fn outerTopPos(
 /// sites need no per-line notes):
 /// - `plant-empty/mixed-nyi` = permanently rejected semantics (empty fn / yield+zcall
 ///   mixing, already rejected by Sema; defense in depth here);
-/// - `plant-nested-*/plant-arm-*/plant-orphan/plant-rid/plant-ret-*/plant-slot/plant-load/plant-switch-loop/plant-yield-mismatch`
+/// - `plant-nested-*/plant-arm-*/plant-orphan/plant-rid/plant-ret-*/plant-slot/
+///   plant-load/plant-switch-loop/plant-yield-mismatch`
 ///   = leaf survey firewall family (unknown shapes explicitly rejected, permanently
 ///   resident; green probes never trigger, the matrix is the proof);
 /// - `plant-nested-spill/yieldval-merge/scalar/void/noret-nyi` = leaf value-flow boundary
@@ -1248,7 +1253,10 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         for (orig_body.items) |inst| {
             if (tags[@intFromEnum(inst)] != .arg) continue;
             seen += 1;
-            if (seen <= n_users) try user_args.append(gpa, inst) else if (seen == n_users + 1) task_arg = inst else if (seen == n_users + 2) frame_arg = inst else if (seen == n_users + 3) result_arg = inst;
+            if (seen <= n_users) try user_args.append(gpa, inst)
+                else if (seen == n_users + 1) task_arg = inst
+                else if (seen == n_users + 2) frame_arg = inst
+                else if (seen == n_users + 3) result_arg = inst;
         }
     }
     const frame_ref = frame_arg.toRef();
@@ -1281,7 +1289,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     if (orig_body.items.len == 0) return false;
     const gate_tags = sema.air_instructions.items(.tag);
     const last_tag = gate_tags[@intFromEnum(orig_body.items[orig_body.items.len - 1])];
-    if (last_tag != .ret_safe and last_tag != .ret and last_tag != .cond_br and last_tag != .switch_br) return false;
+    if (last_tag != .ret_safe and last_tag != .ret and last_tag != .cond_br and
+        last_tag != .switch_br) return false;
     if (!survey.complete) return false;
     for (orig_body.items) |inst| {
         switch (gate_tags[@intFromEnum(inst)]) {
@@ -1632,7 +1641,14 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 switch (zT.zigTypeTag(zcu)) {
                     .int, .float, .comptime_int, .comptime_float, .bool, .@"enum", .error_set => {},
                     else => {
-                        log.debug("leaf {} nested scalar-nyi: def=%{} tag={s} user=%{} tag={s}", .{ func_index, @intFromEnum(def), @tagName(zsyn_tags[@intFromEnum(def)]), @intFromEnum(zuser), @tagName(zsyn_tags[@intFromEnum(zuser)]) });
+                        log.debug(
+                            "leaf {} nested scalar-nyi: def=%{} tag={s} user=%{} tag={s}",
+                            .{
+                                func_index, @intFromEnum(def),
+                                @tagName(zsyn_tags[@intFromEnum(def)]), @intFromEnum(zuser),
+                                @tagName(zsyn_tags[@intFromEnum(zuser)]),
+                            },
+                        );
                         return zTodo(null, "plant-nested-scalar-nyi");
                     },
                 }
@@ -1723,7 +1739,10 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 }
             }
         }
-        log.debug("leaf {} nested spill: defs={} edges={} merge={}", .{ func_index, zdefs.items.len, spill_edges.items.len, z_merge_userset.count() });
+        log.debug(
+            "leaf {} nested spill: defs={} edges={} merge={}",
+            .{ func_index, zdefs.items.len, spill_edges.items.len, z_merge_userset.count() },
+        );
     }
     // Resume semantics (clarified, no gate): every re-entry (first call / resume) executes
     // from the function head; the prologue (casted/pc_ptr/base/param-loads/result) always
@@ -2025,7 +2044,11 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         // Arm source selection (three slots share the middle section): cond takes one side;
         // block/loop are singletons (loop payloads share the block shape); switch goes
         // through the helper snapshot.
-        const ztgt = if (zcond) (if (zbi.slot == .then_body) &zold_then else &zold_else) else if (zbi.slot == .block_body or zbi.slot == .loop_body) &zold_body else &zold_sw;
+        const ztgt = if (zcond)
+            (if (zbi.slot == .then_body) &zold_then else &zold_else)
+        else if (zbi.slot == .block_body or zbi.slot == .loop_body)
+            &zold_body
+        else &zold_sw;
         if (zypos >= ztgt.items.len or ztgt.items[zypos] != zny.inst)
             return zTodo(null, "plant-arm-mismatch");
         // Stores of pre-suspend defs inside the arm follow in place (top-level defs are
@@ -2035,7 +2058,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         for (ztgt.items[0..zypos]) |zainst| {
             if (sema.air_instructions.items(.tag)[@intFromEnum(zainst)] == .alloc) continue;
             try znew_arm.append(gpa, zainst);
-            if (z_store_mat.get(zainst)) |store_entry| try znew_arm.appendSlice(gpa, &.{ store_entry.fp, store_entry.ld });
+            if (z_store_mat.get(zainst)) |store_entry|
+                try znew_arm.appendSlice(gpa, &.{ store_entry.fp, store_entry.ld });
         }
         try znew_arm.appendSlice(gpa, &.{ z_raddr, z_off, z_off32, z_st, z_exit, z_rmark });
         // R-head loads emitted once for shared use (R-region use points; merge-set users
@@ -2077,7 +2101,10 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         } else {
             try zSwitchRewrite(sema, zowner, zbi.slot, zbi.aux, znew_arm.items);
         }
-        log.debug("leaf {} nested splice: body{} slot={s} pos={} rid={}", .{ func_index, zny.body, @tagName(zbi.slot), zny.pos, zrid });
+        log.debug(
+            "leaf {} nested splice: body{} slot={s} pos={} rid={}",
+            .{ func_index, zny.body, @tagName(zbi.slot), zny.pos, zrid },
+        );
     }
     // Converge nested rets (direct rets in all non-main then/else/block/try/case/else/loop
     // arms -> [store?, jump DONE]; ret = valued completion, same for first-item/resume -
@@ -2087,7 +2114,13 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     for (survey.bodies.items, 0..) |zrb, zrbi| {
         if (zrbi == 0) continue;
         const zrcond = zrb.slot == .then_body or zrb.slot == .else_body;
-        if (!zrcond and zrb.slot != .block_body and zrb.slot != .loop_body and zrb.slot != .try_body and zrb.slot != .case_body and zrb.slot != .switch_else) continue; // Other slots already rejected by the pre-gate; nothing to do without ret
+        // Other slots already rejected by the pre-gate; nothing to do without ret.
+        if (!zrcond and
+            zrb.slot != .block_body and
+            zrb.slot != .loop_body and
+            zrb.slot != .try_body and
+            zrb.slot != .case_body and
+            zrb.slot != .switch_else) continue;
         const zrowner = zrb.owner orelse return zTodo(null, "plant-ret-orphan-nyi");
         var zrarm: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer zrarm.deinit(gpa);
@@ -2203,7 +2236,9 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             const zrnew_pay = try sema.addExtra(Air.Try{ .body_len = @intCast(zrnew.items.len) });
             try sema.air_extra.ensureUnusedCapacity(gpa, zrnew.items.len);
             sema.air_extra.appendSliceAssumeCapacity(@ptrCast(zrnew.items));
-            sema.air_instructions.items(.data)[@intFromEnum(zrowner)].pl_op = .{ .operand = zrp3.operand, .payload = zrnew_pay };
+            sema.air_instructions.items(.data)[@intFromEnum(zrowner)].pl_op = .{
+                .operand = zrp3.operand, .payload = zrnew_pay,
+            };
         } else if (zrb.slot == .case_body or zrb.slot == .switch_else) {
             // Write back switch (helper rebuilds wholesale; yield splicing may have
             // rewritten the same owner's other arms, the rebuild reads the current payload).
@@ -2267,7 +2302,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     for (orig_body.items) |inst| {
         const atag = sema.air_instructions.items(.tag)[@intFromEnum(inst)];
         switch (atag) {
-            .arg, .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index => continue, // Already passed through
+            // Already passed through.
+            .arg, .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index => continue,
             .alloc => continue, // plant var framing: original instructions deleted, users
             // redirected to entry-derived slot pointers
             .z_yield => {
@@ -2413,7 +2449,13 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 if (au == alloc_def) continue;
                 const ar = try walker2.visit(au, .{ .find = alloc_def });
                 if (!ar.ok) {
-                    log.debug("leaf {} alloc-walk-nyi: alloc=%{} user=%{} tag={s}", .{ func_index, @intFromEnum(alloc_def), @intFromEnum(au), @tagName(sema.air_instructions.items(.tag)[@intFromEnum(au)]) });
+                    log.debug(
+                        "leaf {} alloc-walk-nyi: alloc=%{} user=%{} tag={s}",
+                        .{
+                            func_index, @intFromEnum(alloc_def), @intFromEnum(au),
+                            @tagName(sema.air_instructions.items(.tag)[@intFromEnum(au)]),
+                        },
+                    );
                     return false;
                 }
                 if (!ar.found) continue;
@@ -2649,7 +2691,13 @@ fn zEarlyExitOf(
     if (!br_ok) {
         return null;
     }
-    return .{ .blk = blk, .arg_pi = param_idx, .arg_ty = datas[@intFromEnum(arg_idx)].arg.ty.toType(), .is_not = is_not, .ret_payload = rp };
+    return .{
+        .blk = blk,
+        .arg_pi = param_idx,
+        .arg_ty = datas[@intFromEnum(arg_idx)].arg.ty.toType(),
+        .is_not = is_not,
+        .ret_payload = rp,
+    };
 }
 
 /// Build the reachable-body-member set (main_body + container kids DFS; lets comp gates
@@ -2869,9 +2917,11 @@ fn zEarlyRetOf(
         // pure data + store(_safe) + the ordinary call family; markers (suspends) banned
         // from arms - the expansion zone is an R-road re-run section with no dispatch
         // load-bearing.
-        if (t == .@"z_call" or t == .z_yield or t == .z_spawn or t == .z_resume or t == .z_cancel) return null;
+        if (t == .@"z_call" or t == .z_yield or t == .z_spawn or t == .z_resume or
+            t == .z_cancel) return null;
         if (!zEarlyRetPure(t) and t != .store and t != .store_safe and
-            t != .call and t != .call_never_tail and t != .call_always_tail and t != .call_never_inline) return null;
+            t != .call and t != .call_never_tail and t != .call_always_tail and
+                t != .call_never_inline) return null;
         then_nret += 1;
     }
     const rp = ret_op orelse return null;
@@ -3346,7 +3396,10 @@ fn lowerCompLoop(
         .operand = ctp_rk.toRef(),
     } } });
     try new_then.append(gpa, rcany);
-    const call = try compChildCall(pt, sema, lw, ls.callee_ref, ls.args.items, t_arg.toRef(), rcany.toRef(), null_opt);
+    const call = try compChildCall(
+        pt, sema, lw, ls.callee_ref, ls.args.items,
+        t_arg.toRef(), rcany.toRef(), null_opt,
+    );
     try new_then.append(gpa, call);
     const cmp = try lw.appendInstIndex(.{ .tag = .cmp_eq, .data = .{ .bin_op = .{
         .lhs = call.toRef(), .rhs = yielded_ref,
@@ -3392,7 +3445,10 @@ fn lowerCompLoop(
     // station assembly new_then, else as-is).
     if (ls.cond_site) {
         const fresh_cb = airViewOf(sema);
-        const cbx = fresh_cb.extraData(Air.Block, sema.air_instructions.items(.data)[@intFromEnum(ls.loop_body)].ty_pl.payload);
+        const cbx = fresh_cb.extraData(
+            Air.Block,
+            sema.air_instructions.items(.data)[@intFromEnum(ls.loop_body)].ty_pl.payload,
+        );
         const bbody_old = bodyOf(sema.air_extra.items, cbx.end, cbx.data.body_len);
         var new_bbody: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer new_bbody.deinit(gpa);
@@ -3456,7 +3512,10 @@ fn lowerCompLoop(
             .ty = opt_anyopaque_ref, .operand = crsany.toRef(),
         } } });
         try new_bbody.appendSlice(gpa, &.{ crtp, crtp_k, crcany, crsp, crsany, crswo });
-        const ccall = try compChildCall(pt, sema, lw, ls.cond_callee_ref, ls.cond_args.items, t_arg.toRef(), crcany.toRef(), crswo.toRef());
+        const ccall = try compChildCall(
+            pt, sema, lw, ls.cond_callee_ref, ls.cond_args.items,
+            t_arg.toRef(), crcany.toRef(), crswo.toRef(),
+        );
         const ccmp = try lw.appendInstIndex(.{ .tag = .cmp_eq, .data = .{ .bin_op = .{
             .lhs = ccall.toRef(), .rhs = yielded_ref,
         } } });
@@ -3504,7 +3563,10 @@ fn lowerCompLoop(
     // reallocation dangles, F12); extraData uses a live-fetched Air.
     if (!ls.body_line) {
         const fresh_air = airViewOf(sema);
-        const cx = fresh_air.extraData(Air.CondBr, sema.air_instructions.items(.data)[@intFromEnum(ls.cond)].pl_op.payload);
+        const cx = fresh_air.extraData(
+            Air.CondBr,
+            sema.air_instructions.items(.data)[@intFromEnum(ls.cond)].pl_op.payload,
+        );
         const old_then = bodyOf(sema.air_extra.items, cx.end, cx.data.then_body_len);
         const old_else = bodyOf(
             sema.air_extra.items, cx.end + cx.data.then_body_len, cx.data.else_body_len,
@@ -3717,7 +3779,10 @@ fn lowerCompSwitch(
             .operand = ctp_rk.toRef(),
         } } });
         try buf.appendSlice(gpa, &.{ ctp_r, ctp_rk, cany });
-        const call = try compChildCall(pt, sema, lw, as2.callee_ref, as2.args.items, t_arg.toRef(), cany.toRef(), null_opt);
+        const call = try compChildCall(
+            pt, sema, lw, as2.callee_ref, as2.args.items,
+            t_arg.toRef(), cany.toRef(), null_opt,
+        );
         const cmp = try lw.appendInstIndex(.{ .tag = .cmp_eq, .data = .{ .bin_op = .{
             .lhs = call.toRef(), .rhs = yielded_ref,
         } } });
@@ -3916,7 +3981,8 @@ fn lowerCompLoopBodyFast(
     {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
-        const has_task = zcu.z_fn_task_types.get(func_index) != null or zcu.z_fn_task_types.get(@enumFromInt(@intFromEnum(func.owner_nav))) != null;
+        const has_task = zcu.z_fn_task_types.get(func_index) != null or
+            zcu.z_fn_task_types.get(@enumFromInt(@intFromEnum(func.owner_nav))) != null;
         if (!has_task and func.generic_owner != .none) {
             const go_nav = zcu.funcInfo(func.generic_owner).owner_nav;
             if (zcu.z_fn_task_types.get(@enumFromInt(@intFromEnum(go_nav))) == null) return false;
@@ -4172,7 +4238,10 @@ fn lowerCompLoopBodyFast(
         .operand = ctp_rk.toRef(),
     } } });
     try new_body.append(gpa, rcany);
-    const call = try compChildCall(pt, sema, &lw, ls.callee_ref, ls.args.items, t_arg.toRef(), rcany.toRef(), null_opt);
+    const call = try compChildCall(
+        pt, sema, &lw, ls.callee_ref, ls.args.items,
+        t_arg.toRef(), rcany.toRef(), null_opt,
+    );
     try new_body.append(gpa, call);
     const cmp = try lw.appendInstIndex(.{ .tag = .cmp_eq, .data = .{ .bin_op = .{
         .lhs = call.toRef(), .rhs = yielded_ref,
@@ -4204,14 +4273,17 @@ fn lowerCompLoopBodyFast(
     for (ls.arm_owned.items[ls.pos + 1 ..]) |ai| {
         const at = sema.air_instructions.items(.tag)[@intFromEnum(ai)];
         if (ai == ls.marker or ai == inner) continue;
-        if (at == .repeat or at == .dbg_stmt or at == .dbg_empty_stmt or at == .load or at == .store or at == .store_safe or compPureData(at)) {
+        if (at == .repeat or at == .dbg_stmt or at == .dbg_empty_stmt or at == .load or
+            at == .store or at == .store_safe or compPureData(at)) {
             try else_go.append(gpa, ai);
             continue;
         }
         return false; // Tail-code other shapes (call/block/br...) -> explicitly rejected
         // (no silent resurrection)
     }
-    const susp_br = try lw.appendCondBr(cmp.toRef(), &.{ pcf, r1addr, pcoff, pcoff32, pcst, then_exit }, else_go.items);
+    const susp_br = try lw.appendCondBr(
+        cmp.toRef(), &.{ pcf, r1addr, pcoff, pcoff32, pcst, then_exit }, else_go.items,
+    );
     try new_body.append(gpa, susp_br);
     // Write back the loop payload: replace the whole fresh body (skeleton member indices
     // rebuilt; the loop instruction payload points back).
@@ -4440,11 +4512,14 @@ fn lowerCompPlant1b1(
                     const is_last_cond = nt == .cond_br and nb == nbody[nbody.len - 1];
                     // Only the last-item cond allowed; remaining items ban all control flow
                     // (including nested blocks).
-                    if ((nt == .cond_br or nt == .br or nt == .ret or nt == .ret_safe or nt == .loop or nt == .switch_br or nt == .block) and !is_last_cond) {
+                    if ((nt == .cond_br or nt == .br or nt == .ret or nt == .ret_safe or
+                        nt == .loop or nt == .switch_br or nt == .block) and !is_last_cond) {
                         ok = false;
                         break;
                     }
-                    if (!compPureData(nt) and nt != .store and nt != .store_safe and nt != .@"z_call" and nt != .cond_br and nt != .dbg_stmt and nt != .dbg_empty_stmt) {
+                    if (!compPureData(nt) and nt != .store and nt != .store_safe and
+                        nt != .@"z_call" and nt != .cond_br and nt != .dbg_stmt and
+                        nt != .dbg_empty_stmt) {
                         ok = false;
                         break;
                     }
@@ -4582,7 +4657,11 @@ fn lowerCompPlant1b1(
                 if (cfinfo.comptime_bits != 0) return false;
                 if (cfinfo.param_types.len < z_hidden_param_count) return false;
                 if (s_users.len != cfinfo.param_types.len - z_hidden_param_count) return false;
-                var site = ZSite{ .marker = inst, .inner = iidx, .callee_ref = cref, .callee_fi = cfi, .args = .empty, .ptypes = .empty, .child_ty = undefined, .child_r_ty = child_r_ty };
+                var site = ZSite{
+                    .marker = inst, .inner = iidx, .callee_ref = cref, .callee_fi = cfi,
+                    .args = .empty, .ptypes = .empty, .child_ty = undefined,
+                    .child_r_ty = child_r_ty,
+                };
                 errdefer {
                     site.args.deinit(gpa);
                     site.ptypes.deinit(gpa);
@@ -4673,7 +4752,10 @@ fn lowerCompPlant1b1(
                                     try routeTopInst(
                                         sites.items.len, &segments, &pre_code, gpa, inst,
                                     );
-                                    log.debug("comp {} early-ret expand blk={} (single-cond divert)", .{ func_index, @intFromEnum(inst) });
+                                    log.debug(
+                                        "comp {} early-ret expand blk={} (single-cond divert)",
+                                        .{ func_index, @intFromEnum(inst) },
+                                    );
                                     continue;
                                 }
                             }
@@ -4733,7 +4815,8 @@ fn lowerCompPlant1b1(
                 // fresh with no orphans; dbg_var_ptr attachments unbroken, pass2 gate). The
                 // legacy path's loop_site stays null (pre-locating failed); alloc/store still
                 // rejected downstream, untouched.
-                if (loop_site != null and (inst_tag == .alloc or inst_tag == .store or inst_tag == .store_safe)) {
+                if (loop_site != null and (inst_tag == .alloc or inst_tag == .store or
+                    inst_tag == .store_safe)) {
                     if (inst_tag != .alloc) {
                         const sbin = datas[@intFromEnum(inst)].bin_op;
                         const dest = sbin.lhs.toIndex() orelse return false;
@@ -4780,9 +4863,12 @@ fn lowerCompPlant1b1(
                 // control, same class as bitcast). surgical: open only the main-scan gate
                 // (in-segment direct links), compPureData untouched (D pure-shape clone gate
                 // untouched).
-                if (!compPureData(inst_tag) and inst_tag != .store and inst_tag != .store_safe and inst_tag != .call and
-                    inst_tag != .wrap_errunion_payload and inst_tag != .wrap_errunion_err and inst_tag != .wrap_optional and
-                    inst_tag != .ptr_add and inst_tag != .array_elem_val) return false;
+                if (!compPureData(inst_tag) and inst_tag != .store and
+                    inst_tag != .store_safe and inst_tag != .call and
+                    inst_tag != .wrap_errunion_payload and
+                    inst_tag != .wrap_errunion_err and
+                    inst_tag != .wrap_optional and inst_tag != .ptr_add and
+                    inst_tag != .array_elem_val) return false;
                 // switch: post-container tail code (dbg/load) not collected - lowerCompSwitch
                 // emits tail code uniformly (post-block semantics); collecting would mis-emit
                 // Val-spill pre stores (use-before-def, zassert proves it).
@@ -4886,7 +4972,8 @@ fn lowerCompPlant1b1(
     // assembly knows straight slots; arm shapes (cond_owner/arm) / loop shapes (loop_site)
     // / switch shapes coexisting -> other shapes explicitly rejected (those assemblies
     // don't know straight slots; missing rewrites mean dangling).
-    if (straight_allocs.items.len > 0 and (cond_owner != null or arm_sites.items.len != 0 or loop_site != null or switch_site != null)) return false;
+    if (straight_allocs.items.len > 0 and (cond_owner != null or
+        arm_sites.items.len != 0 or loop_site != null or switch_site != null)) return false;
     // z_task user gate (zero mutation): users subset of the early-exit container chain
     // + dbg (chain-head derivation covers; in-segment direct use / off-container -> other
     // shapes - z_task is the task-param derivation source with no in-segment
@@ -4975,7 +5062,11 @@ fn lowerCompPlant1b1(
             if (cfinfo.comptime_bits != 0) return false;
             if (cfinfo.param_types.len < z_hidden_param_count) return false;
             if (s_users.len != cfinfo.param_types.len - z_hidden_param_count) return false;
-            var ast = ZArmSite{ .owner = co, .then_arm = arm_i == 0, .pos = pos, .marker = marker, .inner = iidx, .callee_ref = cref, .callee_fi = cfi, .args = .empty, .ptypes = .empty, .child_ty = undefined, .child_r_ty = child_r_ty };
+            var ast = ZArmSite{
+                .owner = co, .then_arm = arm_i == 0, .pos = pos, .marker = marker,
+                .inner = iidx, .callee_ref = cref, .callee_fi = cfi, .args = .empty,
+                .ptypes = .empty, .child_ty = undefined, .child_r_ty = child_r_ty,
+            };
             errdefer {
                 ast.args.deinit(gpa);
                 ast.ptypes.deinit(gpa);
@@ -5202,7 +5293,9 @@ fn lowerCompPlant1b1(
                     continue;
                 }
                 if (k > ls.pos and k != arm.len - 1 and k != arm.len - 2) {
-                    if (!compPureData(at) and at != .store and at != .store_safe and at != .load and at != .dbg_stmt and at != .dbg_empty_stmt) return false;
+                    if (!compPureData(at) and at != .store and at != .store_safe and
+                        at != .load and at != .dbg_stmt and at != .dbg_empty_stmt)
+                        return false;
                 } else if (k < ls.pos) {
                     if (at != .dbg_stmt and at != .dbg_empty_stmt) return false;
                 }
@@ -5282,7 +5375,8 @@ fn lowerCompPlant1b1(
             }
         }
     }
-    if (sites.items.len == 0 and arm_sites.items.len == 0 and loop_site == null and switch_site == null) return false;
+    if (sites.items.len == 0 and arm_sites.items.len == 0 and loop_site == null and
+        switch_site == null) return false;
     // 5c shape: arm stations + tail station (5a = sites empty; straight = arms empty).
     // pre-driver partition (sites main order = main order, pre always prefix; npre =
     // marker count before the anchor; step-1 single driver + zero tail stations, co_cond
@@ -5548,7 +5642,10 @@ fn lowerCompPlant1b1(
     // F12 owned copy (main top body; station args/ptypes already owned per station, see
     // the gate section). 5a diagnostics (always runs after survey; locating silent-false
     // inside gates, zero production impact).
-    log.debug("comp {} 5a-survey: sites={} segments={} cond={}", .{ func_index, sites.items.len, segments.items.len, cond_owner != null });
+    log.debug(
+        "comp {} 5a-survey: sites={} segments={} cond={}",
+        .{ func_index, sites.items.len, segments.items.len, cond_owner != null },
+    );
     var oc_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer oc_body.deinit(gpa);
     try oc_body.appendSlice(gpa, main_body);
@@ -5963,7 +6060,8 @@ fn lowerCompPlant1b1(
                 // place; at rewrite time arg -> frame load remap, prologue dominates the whole
                 // function; straight shapes have no cond, this branch reachable only for arm
                 // shapes).
-                .call, .cond_br, .switch_br, .loop_switch_br, .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline, .ret, .ret_safe, .store, .store_safe => continue,
+                .call, .cond_br, .switch_br, .loop_switch_br, .dbg_var_ptr, .dbg_var_val,
+                .dbg_arg_inline, .ret, .ret_safe, .store, .store_safe => continue,
                 else => {
                     if (!compPureData(tags[@intFromEnum(user)])) return false;
                 },
@@ -5976,7 +6074,15 @@ fn lowerCompPlant1b1(
     // sites / in-arm arm_sites pick one (mutually exclusive, the gate section already
     // guarantees). Loop single station (loop_site sole source; sites/arm both empty, the
     // gate section already guarantees).
-    var max_child_ty: Type = if (sites.items.len > 0) sites.items[0].child_ty else if (arm_sites.items.len > 0) arm_sites.items[0].child_ty else if (loop_site) |*lsp| lsp.child_ty else if (switch_site) |*swsp| swsp.arms.items[0].child_ty else unreachable;
+    var max_child_ty: Type = if (sites.items.len > 0)
+        sites.items[0].child_ty
+    else if (arm_sites.items.len > 0)
+        arm_sites.items[0].child_ty
+    else if (loop_site) |*lsp|
+        lsp.child_ty
+    else if (switch_site) |*swsp|
+        swsp.arms.items[0].child_ty
+    else unreachable;
     if (sites.items.len > 0) {
         for (sites.items[1..]) |site| max_child_ty = zMaxUnionTy(max_child_ty, site.child_ty, zcu);
         for (sites.items) |site| {
@@ -6120,7 +6226,8 @@ fn lowerCompPlant1b1(
     // var frame slot base (fixed zone after params; child/carriers/spill shift back in
     // turn, all derived, no magic values).
     const var_base: u32 = 1 + n_users;
-    const var_slots: u32 = (if (loop_site) |*slot_ls| @as(u32, @intCast(slot_ls.alloc_tys.items.len)) else 0) +
+    const var_slots: u32 = (if (loop_site) |*slot_ls|
+        @as(u32, @intCast(slot_ls.alloc_tys.items.len)) else 0) +
         @as(u32, @intCast(straight_tys.items.len));
     const child_slot: u32 = var_base + var_slots;
     // Carrier slots (frame/task/result; derivation rules above, no magic values in
@@ -6431,7 +6538,9 @@ fn lowerCompPlant1b1(
         if (is_5b) {
             var pjj: u32 = 0;
             while (pjj < @as(u32, @intCast(npre))) : (pjj += 1) try ids.append(gpa, z_ns + 5 + pjj);
-            try ids.appendSlice(gpa, &.{ z_ns + 5 + @as(u32, @intCast(npre)), z_ns + 6 + @as(u32, @intCast(npre)) });
+            try ids.appendSlice(gpa, &.{
+                z_ns + 5 + @as(u32, @intCast(npre)), z_ns + 6 + @as(u32, @intCast(npre)),
+            });
         }
     }
     const z_exit_id: u32 = z_ns + 1;
@@ -6512,7 +6621,10 @@ fn lowerCompPlant1b1(
         const co = arm_sites.items[0].owner;
         const cx5e = blk: {
             const tmp5e = airViewOf(sema);
-            break :blk tmp5e.extraData(Air.CondBr, sema.air_instructions.items(.data)[@intFromEnum(co)].pl_op.payload);
+            break :blk tmp5e.extraData(
+                Air.CondBr,
+                sema.air_instructions.items(.data)[@intFromEnum(co)].pl_op.payload,
+            );
         };
         const then5e = bodyOf(sema.air_extra.items, cx5e.end, cx5e.data.then_body_len);
         const else5e = bodyOf(
@@ -6658,7 +6770,10 @@ fn lowerCompPlant1b1(
             var r_args: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
             defer r_args.deinit(gpa);
             try r_args.appendSlice(gpa, as.args.items);
-            const call = try compChildCall(pt, sema, &lw, as.callee_ref, r_args.items, seg_t.toRef(), cany.toRef(), null_opt);
+            const call = try compChildCall(
+            pt, sema, &lw, as.callee_ref, r_args.items,
+            seg_t.toRef(), cany.toRef(), null_opt,
+        );
             try seg.append(gpa, call);
             const cmp = try lw.appendInstIndex(.{ .tag = .cmp_eq, .data = .{ .bin_op = .{
                 .lhs = call.toRef(), .rhs = yielded_ref,
@@ -6774,11 +6889,13 @@ fn lowerCompPlant1b1(
             // Locate the slot (the gate already registered; absence means a gate bug ->
             // fail-fast, no silent miscompiles).
             var psi: usize = 0;
-            while (psi < spill_values.items.len) : (psi += 1) if (spill_values.items[psi] == sites.items[0].marker) break;
+            while (psi < spill_values.items.len) : (psi += 1)
+                if (spill_values.items[psi] == sites.items[0].marker) break;
             if (psi >= spill_values.items.len) unreachable;
             const ntail5: usize = sites.items.len - npre;
             for (sites.items[0..npre], 0..) |pst, pj| {
-                const pre_rid: u32 = @as(u32, @intCast(arm_sites.items.len)) + @as(u32, @intCast(ntail5)) + @as(u32, @intCast(pj)) + 1;
+                const pre_rid: u32 = @as(u32, @intCast(arm_sites.items.len)) +
+                    @as(u32, @intCast(ntail5)) + @as(u32, @intCast(pj)) + 1;
                 const spre_id: u32 = z_ns + 5 + @as(u32, @intCast(pj));
                 try z_main.append(gpa, try lw.appendZLabel(spre_id));
                 // setup (once on first entry; child pc=0 + args; .arg / constants
@@ -6844,7 +6961,10 @@ fn lowerCompPlant1b1(
                     .ty = opt_anyopaque_ref, .operand = psany.toRef(),
                 } } });
                 try z_main.appendSlice(gpa, &.{ pctp_r, pctp_rk, pcany, psrp, psany, pswo });
-                const pcall = try compChildCall(pt, sema, &lw, pst.callee_ref, pst.args.items, t_arg.toRef(), pcany.toRef(), pswo.toRef());
+                const pcall = try compChildCall(
+                    pt, sema, &lw, pst.callee_ref, pst.args.items,
+                    t_arg.toRef(), pcany.toRef(), pswo.toRef(),
+                );
                 const pcmp = try lw.appendInstIndex(.{ .tag = .cmp_eq, .data = .{ .bin_op = .{
                     .lhs = pcall.toRef(), .rhs = yielded_ref,
                 } } });
@@ -6880,7 +7000,8 @@ fn lowerCompPlant1b1(
         // guarantees co_cond points at the marker).
         const co_use: Air.Inst.Ref = if (is_5b) blk: {
             var qsi: usize = 0;
-            while (qsi < spill_values.items.len) : (qsi += 1) if (spill_values.items[qsi] == sites.items[0].marker) break;
+            while (qsi < spill_values.items.len) : (qsi += 1)
+                if (spill_values.items[qsi] == sites.items[0].marker) break;
             if (qsi >= spill_values.items.len) unreachable; // The gate already registered
             // (same source as the pre-chain above)
             const qsf = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
@@ -7003,7 +7124,11 @@ fn lowerCompPlant1b1(
     // + arm-body station-section splice; mutually exclusive with loop/legacy path, parallel
     // branch).
     if (switch_site) |*swsp| {
-        return try lowerCompSwitch(pt, sema, &lw, func_index, r_ty, swsp, &z_main, zret, casted_idx, base_idx, u32_ptr_ref, u32_ref, usize_ref, zero_u32, yielded_ref, done_ref, null_opt, result_ptr_ref, t_arg, child_slot, max_child_ty, frame_ty);
+        return try lowerCompSwitch(
+            pt, sema, &lw, func_index, r_ty, swsp, &z_main, zret, casted_idx,
+            base_idx, u32_ptr_ref, u32_ref, usize_ref, zero_u32, yielded_ref, done_ref,
+            null_opt, result_ptr_ref, t_arg, child_slot, max_child_ty, frame_ty,
+        );
     }
     if (loop_site) |*ls| {
         if (ls.body_line) {
@@ -7021,7 +7146,14 @@ fn lowerCompPlant1b1(
                 // resurrection)
             }
         }
-        return try lowerCompLoop(pt, sema, &lw, func_index, r_ty, task_ty, n_users, ls, &z_main, oc_body.items, pre_code.items, t_arg, result_arg, frame_arg, zret, casted_idx, pc_ptr_idx, base_idx, frame_ptr_ref, u32_ptr_ref, u32_ref, usize_ref, zero_u32, yielded_ref, done_ref, anyopaque_ptr_ref, opt_anyopaque_ref, null_opt, result_ptr_ref, child_slot, max_child_ty, spill_base, &ids, frame_ty);
+        return try lowerCompLoop(
+            pt, sema, &lw, func_index, r_ty, task_ty, n_users, ls, &z_main,
+            oc_body.items, pre_code.items, t_arg, result_arg, frame_arg, zret,
+            casted_idx, pc_ptr_idx, base_idx, frame_ptr_ref, u32_ptr_ref, u32_ref,
+            usize_ref, zero_u32, yielded_ref, done_ref, anyopaque_ptr_ref,
+            opt_anyopaque_ref, null_opt, result_ptr_ref, child_slot, max_child_ty,
+            spill_base, &ids, frame_ty,
+        );
     }
     if (is_flat_line) {
         const z_sbase: u32 = z_ns + 3;
@@ -7181,7 +7313,10 @@ fn lowerCompPlant1b1(
                     try z_main.appendSlice(gpa, &.{ flfp, flld });
                     var fetch_walker = RefWalker{ .sema = sema };
                     for (fetch_users.items) |fetch_user| {
-                        const fetch_outcome = try fetch_walker.visit(fetch_user, .{ .replace = .{ .old = fetch_val, .new = flld.toRef() } });
+                        const fetch_outcome = try fetch_walker.visit(
+                            fetch_user,
+                            .{ .replace = .{ .old = fetch_val, .new = flld.toRef() } },
+                        );
                         if (!fetch_outcome.ok) unreachable;
                     }
                 }
@@ -7199,7 +7334,8 @@ fn lowerCompPlant1b1(
                     if (fetch_users.items.len == 0) continue;
                     const fmr_ty = sites.items[fzmr.si].child_r_ty;
                     var fmr_si: u32 = 0;
-                    while (fmr_si < spill_values.items.len) : (fmr_si += 1) if (spill_values.items[fmr_si] == fzmr.marker) break;
+                    while (fmr_si < spill_values.items.len) : (fmr_si += 1)
+                        if (spill_values.items[fmr_si] == fzmr.marker) break;
                     if (fmr_si >= spill_values.items.len) unreachable;
                     const fmlfp = try lw.appendInstIndex(.{
                         .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
@@ -7212,7 +7348,10 @@ fn lowerCompPlant1b1(
                     try z_main.appendSlice(gpa, &.{ fmlfp, fmlld });
                     var fetch_walker = RefWalker{ .sema = sema };
                     for (fetch_users.items) |fetch_user| {
-                        const fetch_outcome = try fetch_walker.visit(fetch_user, .{ .replace = .{ .old = fzmr.marker, .new = fmlld.toRef() } });
+                        const fetch_outcome = try fetch_walker.visit(
+                            fetch_user,
+                            .{ .replace = .{ .old = fzmr.marker, .new = fmlld.toRef() } },
+                        );
                         if (!fetch_outcome.ok) unreachable;
                     }
                 }
@@ -7378,7 +7517,10 @@ fn lowerCompPlant1b1(
                 try fhead.appendSlice(gpa, &.{ fzany, fzwo });
                 break :blk fzwo.toRef();
             };
-            const fcall = try compChildCall(pt, sema, &lw, fst.callee_ref, fr_args.items, t_arg.toRef(), fcany.toRef(), fsite_res);
+            const fcall = try compChildCall(
+                pt, sema, &lw, fst.callee_ref, fr_args.items,
+                t_arg.toRef(), fcany.toRef(), fsite_res,
+            );
             try fhead.append(gpa, fcall);
             const fcmp = try lw.appendInstIndex(.{ .tag = .cmp_eq, .data = .{ .bin_op = .{
                 .lhs = fcall.toRef(), .rhs = yielded_ref,
@@ -7409,11 +7551,14 @@ fn lowerCompPlant1b1(
                 .lhs = fz_pcf.toRef(), .rhs = fz_off32.toRef(),
             } } });
             // R staticized (fcmp -> EXIT / NEXT).
-            const fnx_id: u32 = if (fk + 1 == sites.items.len) z_sbase + @as(u32, @intCast(sites.items.len)) else z_sbase + @as(u32, @intCast(fk)) + 1;
+            const fnx_id: u32 = if (fk + 1 == sites.items.len)
+                z_sbase + @as(u32, @intCast(sites.items.len))
+            else z_sbase + @as(u32, @intCast(fk)) + 1;
             const frt_jump = try lw.appendZCondBr(fcmp.toRef(), z_exit_id, fnx_id);
             if (fst.child_r_ty.toIntern() != .void_type) {
                 var fmsi: u32 = 0;
-                while (fmsi < spill_values.items.len) : (fmsi += 1) if (spill_values.items[fmsi] == fst.marker) break;
+                while (fmsi < spill_values.items.len) : (fmsi += 1)
+                    if (spill_values.items[fmsi] == fst.marker) break;
                 if (fmsi < spill_values.items.len) {
                     const fap2 = fst.alloc orelse unreachable;
                 const fzld = try lw.appendInstIndex(.{ .tag = .load, .data = .{ .ty_op = .{
@@ -7487,7 +7632,10 @@ fn lowerCompPlant1b1(
                 try z_main.appendSlice(gpa, &.{ flfp, flld });
                 var fetch_walker = RefWalker{ .sema = sema };
                 for (fetch_users.items) |fetch_user| {
-                    const fetch_outcome = try fetch_walker.visit(fetch_user, .{ .replace = .{ .old = fetch_val, .new = flld.toRef() } });
+                    const fetch_outcome = try fetch_walker.visit(
+                        fetch_user,
+                        .{ .replace = .{ .old = fetch_val, .new = flld.toRef() } },
+                    );
                     if (!fetch_outcome.ok) unreachable;
                 }
             }
@@ -7508,7 +7656,8 @@ fn lowerCompPlant1b1(
                 if (fetch_users.items.len == 0) continue;
                 const fmr_ty = sites.items[fzmr.si].child_r_ty;
                 var fmr_si: u32 = 0;
-                while (fmr_si < spill_values.items.len) : (fmr_si += 1) if (spill_values.items[fmr_si] == fzmr.marker) break;
+                while (fmr_si < spill_values.items.len) : (fmr_si += 1)
+                    if (spill_values.items[fmr_si] == fzmr.marker) break;
                 if (fmr_si >= spill_values.items.len) unreachable;
                 const fmlfp = try lw.appendInstIndex(.{
                     .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
@@ -7521,7 +7670,10 @@ fn lowerCompPlant1b1(
                 try z_main.appendSlice(gpa, &.{ fmlfp, fmlld });
                 var fetch_walker = RefWalker{ .sema = sema };
                 for (fetch_users.items) |fetch_user| {
-                    const fetch_outcome = try fetch_walker.visit(fetch_user, .{ .replace = .{ .old = fzmr.marker, .new = fmlld.toRef() } });
+                    const fetch_outcome = try fetch_walker.visit(
+                        fetch_user,
+                        .{ .replace = .{ .old = fzmr.marker, .new = fmlld.toRef() } },
+                    );
                     if (!fetch_outcome.ok) unreachable;
                 }
             }
@@ -7584,8 +7736,10 @@ fn lowerCompPlant1b1(
     while (k > npre) {
         k -= 1;
         const site = sites.items[k];
-        const rid: u32 = @as(u32, @intCast(k - npre + 1)) + @as(u32, @intCast(arm_sites.items.len)); // arm R first, tail-station R continuing in order (pre-prefix deducted;
-        // straight degeneration unchanged)
+        // Arm R first, tail-station R continuing in order (pre-prefix deducted;
+        // straight degeneration unchanged).
+        const rid: u32 = @as(u32, @intCast(k - npre + 1)) +
+            @as(u32, @intCast(arm_sites.items.len));
         var head: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer head.deinit(gpa);
         // Setup-spill: use-point fetch (spill-registered values serving as this station's
@@ -7698,7 +7852,10 @@ fn lowerCompPlant1b1(
             try head.appendSlice(gpa, &.{ zany, zwo });
             break :blk zwo.toRef();
         };
-        const call = try compChildCall(pt, sema, &lw, site.callee_ref, r_args.items, t_arg.toRef(), cany.toRef(), site_res);
+        const call = try compChildCall(
+            pt, sema, &lw, site.callee_ref, r_args.items,
+            t_arg.toRef(), cany.toRef(), site_res,
+        );
         try head.append(gpa, call);
         const cmp = try lw.appendInstIndex(.{ .tag = .cmp_eq, .data = .{ .bin_op = .{
             .lhs = call.toRef(), .rhs = yielded_ref,
@@ -7728,9 +7885,13 @@ fn lowerCompPlant1b1(
         } } });
         // Static direct jump to EXIT.
         const z_exit = try lw.appendZBr(z_exit_id);
-        const z_then_pre: ?Air.Inst.Index = if (arm_sites.items.len > 0) z_pc_ptr.toIndexAllowNone() else null;
+        const z_then_pre: ?Air.Inst.Index = if (arm_sites.items.len > 0)
+            z_pc_ptr.toIndexAllowNone()
+        else null;
         const then_base = [_]Air.Inst.Index{ z_raddr, z_off, z_off32, z_st, z_exit };
-        const then_arm: []const Air.Inst.Index = if (z_then_pre) |zp| &[_]Air.Inst.Index{ z_raddr, zp, z_off, z_off32, z_st, z_exit } else &then_base;
+        const then_arm: []const Air.Inst.Index = if (z_then_pre) |zp|
+            &[_]Air.Inst.Index{ z_raddr, zp, z_off, z_off32, z_st, z_exit }
+        else &then_base;
         // Assemble else_k.
         var else_arm_l: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer else_arm_l.deinit(gpa);
@@ -7769,7 +7930,8 @@ fn lowerCompPlant1b1(
                 // Cross-segment: done arms store into frame slots (multi-store; val/marker
                 // spill fetch per segment).
                 var msi: u32 = 0;
-                while (msi < spill_values.items.len) : (msi += 1) if (spill_values.items[msi] == site.marker) break;
+                while (msi < spill_values.items.len) : (msi += 1)
+                    if (spill_values.items[msi] == site.marker) break;
                 if (msi >= spill_values.items.len) unreachable; // survey already registered
                 const mfp = try lw.appendInstIndex(.{
                     .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
@@ -7858,7 +8020,8 @@ fn lowerCompPlant1b1(
             // Source = marker spill frame slots (done arms already stored; only the source
             // swapped).
             var mr_si: u32 = 0;
-            while (mr_si < spill_values.items.len) : (mr_si += 1) if (spill_values.items[mr_si] == zmr.marker) break;
+            while (mr_si < spill_values.items.len) : (mr_si += 1)
+                if (spill_values.items[mr_si] == zmr.marker) break;
             if (mr_si >= spill_values.items.len) unreachable; // survey already registered
             const mlfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
                 .ty = Air.internedToRef((try pt.singleMutPtrType(mr_ty)).toIntern()),
@@ -8523,7 +8686,8 @@ fn zDropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
 /// line, only the segment-number source changes (pos/yields -> survey suspend
 /// ordinals).
 const CfgSurvey = struct {
-    const Slot = enum { main, block_body, loop_body, then_body, else_body, try_body, case_body, switch_else, inline_body };
+    const Slot = enum { main, block_body, loop_body, then_body, else_body, try_body,
+        case_body, switch_else, inline_body };
     const BodyInfo = struct { owner: ?Air.Inst.Index, slot: Slot, aux: u32, loop_depth: u32, len: u32 };
     const YieldSite = struct { inst: Air.Inst.Index, body: u32, pos: u32 };
 
@@ -8571,7 +8735,10 @@ const CfgSurvey = struct {
         main_body: []const Air.Inst.Index,
     ) Zcu.SemaError!void {
         const gpa = sema.gpa;
-        try s.bodies.append(gpa, .{ .owner = null, .slot = .main, .aux = 0, .loop_depth = 0, .len = @intCast(main_body.len) });
+        try s.bodies.append(gpa, .{
+            .owner = null, .slot = .main, .aux = 0, .loop_depth = 0,
+            .len = @intCast(main_body.len),
+        });
         try s.walkBody(sema, 0, main_body, 0, 0);
         // Self-audit: every flat z_yield must be tabled (slipping the net = walker blind
         // spot).
@@ -8585,9 +8752,21 @@ const CfgSurvey = struct {
             }
             if (!seen) s.mark(.audit);
         }
-        log.debug("cfg survey: func={} bodies={} yields={} in_loopbody={} complete={} why={s}", .{ func_index, s.bodies.items.len, s.yields.items.len, s.suspendInLoopBody(), s.complete, @tagName(s.why) });
+        log.debug(
+            "cfg survey: func={} bodies={} yields={} in_loopbody={} complete={} why={s}",
+            .{
+                func_index, s.bodies.items.len, s.yields.items.len, s.suspendInLoopBody(),
+                s.complete, @tagName(s.why),
+            },
+        );
         for (s.bodies.items, 0..) |b, i| {
-            log.debug("cfg body{}: owner={} slot={s} loopdepth={} len={}", .{ i, if (b.owner) |o| @intFromEnum(o) else @as(u32, std.math.maxInt(u32)), @tagName(b.slot), b.loop_depth, b.len });
+            log.debug(
+                "cfg body{}: owner={} slot={s} loopdepth={} len={}",
+                .{
+                    i, if (b.owner) |o| @intFromEnum(o) else @as(u32, std.math.maxInt(u32)),
+                    @tagName(b.slot), b.loop_depth, b.len,
+                },
+            );
         }
         for (s.yields.items) |y| {
             log.debug("cfg yield %{}: body{} pos={}", .{ @intFromEnum(y.inst), y.body, y.pos });
@@ -8609,20 +8788,32 @@ const CfgSurvey = struct {
                 bodyOf(sema.air_extra.items, cx.end, cx.data.then_body_len)
             else
                 bodyOf(sema.air_extra.items, cx.end + cx.data.then_body_len, cx.data.else_body_len);
-            log.debug("cfg arm yield=%{} slot={s} cut={} arm_len={}", .{ @intFromEnum(y.inst), @tagName(b.slot), y.pos, arm.len });
+            log.debug(
+                "cfg arm yield=%{} slot={s} cut={} arm_len={}",
+                .{ @intFromEnum(y.inst), @tagName(b.slot), y.pos, arm.len },
+            );
             for (arm, 0..) |arg_inst, k| {
                 if (tags[@intFromEnum(arg_inst)] == .br) {
                     const bb = datas[@intFromEnum(arg_inst)].br.block_inst;
-                    log.debug("cfg arm Tag[{}]=%{} br->block %{}", .{ k, @intFromEnum(arg_inst), @intFromEnum(bb) });
+                    log.debug(
+                        "cfg arm Tag[{}]=%{} br->block %{}",
+                        .{ k, @intFromEnum(arg_inst), @intFromEnum(bb) },
+                    );
                 } else {
-                    log.debug("cfg arm Tag[{}]=%{} {s}", .{ k, @intFromEnum(arg_inst), @tagName(tags[@intFromEnum(arg_inst)]) });
+                    log.debug(
+                        "cfg arm Tag[{}]=%{} {s}",
+                        .{ k, @intFromEnum(arg_inst), @tagName(tags[@intFromEnum(arg_inst)]) },
+                    );
                 }
             }
         }
         // Container forensics (2b-2c input: cond direct-container membership + top-level
         // main layout; outputs only when suspends exist).
         for (main_body, 0..) |minst, k| {
-            log.debug("cfg main Tag[{}]=%{} {s}", .{ k, @intFromEnum(minst), @tagName(tags[@intFromEnum(minst)]) });
+            log.debug(
+                "cfg main Tag[{}]=%{} {s}",
+                .{ k, @intFromEnum(minst), @tagName(tags[@intFromEnum(minst)]) },
+            );
         }
         for (s.yields.items) |y| {
             const b = s.bodies.items[y.body];
@@ -8630,12 +8821,18 @@ const CfgSurvey = struct {
             if (tags[@intFromEnum(owner)] != .cond_br) continue;
             const cbody = s.body_of.get(owner) orelse continue;
             const cb = s.bodies.items[cbody];
-            log.debug("cfg container cond=%{} cbody{} slot={s} len={}", .{ @intFromEnum(owner), cbody, @tagName(cb.slot), cb.len });
+            log.debug(
+                "cfg container cond=%{} cbody{} slot={s} len={}",
+                .{ @intFromEnum(owner), cbody, @tagName(cb.slot), cb.len },
+            );
             if (cbody == 0) continue; // main already dumped
             const cowner = cb.owner orelse continue;
             const cdatas = sema.air_instructions.items(.data);
             if (tags[@intFromEnum(cowner)] != .block) {
-                log.debug("cfg container owner-kind {s} (non-block, pending)", .{@tagName(tags[@intFromEnum(cowner)])});
+                log.debug(
+                    "cfg container owner-kind {s} (non-block, pending)",
+                    .{ @tagName(tags[@intFromEnum(cowner)]) },
+                );
                 continue;
             }
             const cpay = cdatas[@intFromEnum(cowner)].ty_pl.payload;
@@ -8643,7 +8840,10 @@ const CfgSurvey = struct {
             const bx = tmp3.extraData(Air.Block, cpay);
             const members = bodyOf(sema.air_extra.items, bx.end, bx.data.body_len);
             for (members, 0..) |minst, k| {
-                log.debug("cfg container Tag[{}]=%{} {s}", .{ k, @intFromEnum(minst), @tagName(tags[@intFromEnum(minst)]) });
+                log.debug(
+                    "cfg container Tag[{}]=%{} {s}",
+                    .{ k, @intFromEnum(minst), @tagName(tags[@intFromEnum(minst)]) },
+                );
             }
         }
     }
@@ -8660,7 +8860,10 @@ const CfgSurvey = struct {
     ) Zcu.SemaError!void {
         const gpa = sema.gpa;
         const id: u32 = @intCast(s.bodies.items.len);
-        try s.bodies.append(gpa, .{ .owner = owner, .slot = slot, .aux = aux, .loop_depth = loop_depth, .len = @intCast(child.len) });
+        try s.bodies.append(gpa, .{
+            .owner = owner, .slot = slot, .aux = aux,
+            .loop_depth = loop_depth, .len = @intCast(child.len),
+        });
         try s.walkBody(sema, id, child, loop_depth, nest + 1);
     }
 
@@ -8681,7 +8884,9 @@ const CfgSurvey = struct {
         for (body, 0..) |inst, pos| {
             try s.body_of.put(gpa, inst, body_id);
             const tag = tags[@intFromEnum(inst)];
-            if (tag == .z_yield) try s.yields.append(gpa, .{ .inst = inst, .body = body_id, .pos = @intCast(pos) });
+            if (tag == .z_yield) try s.yields.append(gpa, .{
+                .inst = inst, .body = body_id, .pos = @intCast(pos),
+            });
             switch (tag) {
                 .block, .loop => {
                     const pay = datas[@intFromEnum(inst)].ty_pl.payload;
@@ -8697,7 +8902,12 @@ const CfgSurvey = struct {
                     const cex = view.extraData(Air.CondBr, pay);
                     const tl = cex.data.then_body_len;
                     const el = cex.data.else_body_len;
-                    if (!fits(extra.len, cex.end, tl) or !fits(extra.len, @as(usize, cex.end) + tl, el)) { s.mark(.fits_cond); continue; }
+                    if (!fits(extra.len, cex.end, tl) or !fits(
+                        extra.len, @as(usize, cex.end) + tl, el))
+                    {
+                        s.mark(.fits_cond);
+                        continue;
+                    }
                     // trailing confirmed via emission as an Index table (not Ref); read
                     // directly.
                     const then_idxs: []const Air.Inst.Index = @ptrCast(extra[cex.end..][0..tl]);
@@ -8764,7 +8974,8 @@ fn expandDrive(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu
         const target = findUnskipped(sema, .drive, &skipped);
         const marker = target orelse return;
         const is_cancel = tags[@intFromEnum(marker)] == .z_cancel;
-        const ok = if (is_cancel) try expandCancelOne(pt, sema, marker) else try expandResumeOne(pt, sema, marker);
+        const ok = if (is_cancel) try expandCancelOne(pt, sema, marker)
+            else try expandResumeOne(pt, sema, marker);
         if (!ok) {
             try skipped.put(gpa, marker, {});
         } else if (is_cancel) {
@@ -9009,7 +9220,10 @@ fn driveActorInner(
     const g_join = try lw.appendInstIndex(.{ .tag = .br, .data = .{ .br = .{
         .block_inst = g_ob, .operand = .void_value,
     } } });
-    const g_cond = if (g_panic) |pc| try lw.appendCondBr(g_cmp.toRef(), &.{g_join}, &.{ pc, g_bad }) else try lw.appendCondBr(g_cmp.toRef(), &.{g_join}, &.{g_bad});
+    const g_cond = if (g_panic) |pc|
+        try lw.appendCondBr(g_cmp.toRef(), &.{ g_join }, &.{ pc, g_bad })
+    else
+        try lw.appendCondBr(g_cmp.toRef(), &.{ g_join }, &.{ g_bad });
     {
         const g_pay = try sema.addExtra(Air.Block{ .body_len = 1 });
         try sema.air_extra.ensureUnusedCapacity(gpa, 1);
@@ -9131,7 +9345,10 @@ fn driveActorInner(
     const d_else_br_idx = try lw.appendInstIndex(.{ .tag = .br, .data = .{ .br = .{
         .block_inst = d_ob_idx, .operand = .void_value,
     } } });
-    const d_cond_idx = try lw.appendCondBr(is_c_idx.toRef(), &.{ d_st_idx, d_then_br_idx }, &.{ d2_st_idx, d_else_br_idx });
+    const d_cond_idx = try lw.appendCondBr(
+        is_c_idx.toRef(), &.{ d_st_idx, d_then_br_idx },
+        &.{ d2_st_idx, d_else_br_idx },
+    );
     {
         const d_ob_pay = try sema.addExtra(Air.Block{ .body_len = 1 });
         try sema.air_extra.ensureUnusedCapacity(gpa, 1);
@@ -9141,7 +9358,10 @@ fn driveActorInner(
     const d_br_idx = try lw.appendInstIndex(.{ .tag = .br, .data = .{ .br = .{
         .block_inst = ob_idx, .operand = .void_value,
     } } });
-    const cond_idx = try lw.appendCondBr(is_y_idx.toRef(), &.{ y_st_idx, y_br_idx }, &.{ cancel_p_idx, is_c_idx, d_ob_idx, d_br_idx });
+    const cond_idx = try lw.appendCondBr(
+        is_y_idx.toRef(), &.{ y_st_idx, y_br_idx },
+        &.{ cancel_p_idx, is_c_idx, d_ob_idx, d_br_idx },
+    );
     {
         const ob_pay = try sema.addExtra(Air.Block{ .body_len = 1 });
         try sema.air_extra.ensureUnusedCapacity(gpa, 1);
@@ -9742,7 +9962,9 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     const d_br_idx = try lw.appendInstIndex(.{ .tag = .br, .data = .{ .br = .{
         .block_inst = ob2_idx, .operand = .void_value,
     } } });
-    const cond2_idx = try lw.appendCondBr(is_y_idx.toRef(), &.{ y_st_idx, y_br_idx }, &.{ d_st_idx, d_br_idx });
+    const cond2_idx = try lw.appendCondBr(
+        is_y_idx.toRef(), &.{ y_st_idx, y_br_idx }, &.{ d_st_idx, d_br_idx },
+    );
     // cond2 lives only inside the ob2 body (extra exclusive; entering the main body means
     // walked twice, see section 6.8).
     {
