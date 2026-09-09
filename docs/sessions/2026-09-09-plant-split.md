@@ -225,6 +225,14 @@ z_cont_id 等）需进会话或 PlantCtx 才能拆。plant(Y) 内的 return fals
 - 教训：edit 子串匹配含缩进（8 空格是 12 空格子串）→双胞胎一律三行锚定。
 - 验证：ast→build→Debug→ReleaseFast，103/17/0/0 双绿全同（`…212257`／`…212412`）。
 
+## 审计 #15 关闭（isomorphic 分诊：7 改 68 留，纯注释）
+
+- 按 §13.11 原案（真结构对应保留，仅“同样地”代词改 likewise/same as）逐点分诊 75 处：
+  68 处保留（with-leaf/Top/body/sites/edge-classifier/computed-goto/zirUnreachable 等真对应，
+  940 else-arm 同构计数亦留）；7 处改（checked×2→likewise；moved/registered→the same
+  way as；1861 尾 likewise；1987→the same as；8036 删冗余 isomorphic）。术语表无此词，
+  故非术语冲突，纯风格收敛。ast＋宽度过，无矩阵（非行为）。
+
 ## 纪律备忘
 
 - 单测先行：`./work/run-probe.sh <kw>` 过滤单跑（勿手拼 zig 命令行）。

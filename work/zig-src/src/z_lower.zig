@@ -452,7 +452,7 @@ const ZYieldMat = struct { def: Air.Inst.Index, task: Air.Inst.Ref, task_ty: Typ
 /// arm (arm shape); or wrap -> direct marker in the loop body (body shape; whiletrue:
 /// leading early-exit block + z_call + tail code + repeat). Assembly touches only the
 /// suspend arm body / loop body; the loop skeleton (block/loop/repeat) stays as-is.
-/// var frame slots: loop-carried vars (top-level allocs, registered isomorphically with
+/// var frame slots: loop-carried vars (top-level allocs, registered the same way as
 /// leaf `plant var framing`) ride along with this snapshot (alloc_defs copied owned;
 /// consumed by frame layout after the gate, see lowerCompLoop step one). Arm snapshot:
 /// the suspend arm body copied owned (arm_owned; assembly reuses it to skip re-locating,
@@ -1858,7 +1858,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // param loads (once at top level; params are immutable, reloading on resume harmless;
     // synthesized unconditionally after deliveness - dead loads are LLVM-DCE's backstop,
     // saving a whole-AIR find scan per round; the comp side was unconditional all along,
-    // isomorphic).
+    // likewise).
     var param_loads: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer param_loads.deinit(gpa);
     {
@@ -1984,7 +1984,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // lazily).
     // base bootstrapping: the address-taken z_labeladdr(0) always equals the first label's
     // address - the first label z_label(0) lands in the same BB right after
-    // (bootstrapped, no pre-building needed; isomorphic with master label_addr forward
+    // (bootstrapped, no pre-building needed; the same as master label_addr forward
     // references).
     // Splice nested suspend points (per point; multiple points in one arm go in descending
     // pos order - expand the later point first so earlier indices don't move; different
@@ -6137,7 +6137,7 @@ fn plantSurveyShape(
     } else if (survey.loop_site) |*lsp| {
         // cond-bit consumption twin stations: cond/body station frames may hetero-type -
         // child slots take max union (same mechanism as straight multi-station), alignment
-        // checked isomorphically.
+        // checked likewise.
         if (lsp.cond_site) {
             survey.max_child_ty = zMaxUnionTy(survey.max_child_ty, lsp.cond_child_ty, zcu);
             const ca = lsp.cond_child_ty.abiAlignment(zcu).toByteUnits() orelse 0;
@@ -6146,7 +6146,7 @@ fn plantSurveyShape(
         }
     } else if (survey.switch_site) |*swsp| {
         // switch containers: arm frames may hetero-type (child slot max union, alignment
-        // checked isomorphically).
+        // checked likewise).
         for (swsp.arms.items[1..]) |arm|
             survey.max_child_ty = zMaxUnionTy(survey.max_child_ty, arm.child_ty, zcu);
         for (swsp.arms.items) |arm| {
@@ -6209,7 +6209,7 @@ fn plantPrepare(
 
     // Frame type {pc:u32, params.., child} (single-station union-of-one is the slot itself;
     // plus max + bitcast) + registration. Loop var frame slots (fixed frame zone, before
-    // child slots; moved forward isomorphically with leaf `plant var framing` - the comp
+    // child slots; moved forward the same way as leaf `plant var framing` - the comp
     // Legacy path has no var framing; the loop branch registers first here (slot pointers
     // derived at entry, see the prologue section).
     const frame_ty: Type = blk: {
@@ -8033,7 +8033,7 @@ fn plantElseTail(
             const z_done_jump = try lw.appendZBr(ctx.z_done_id);
             try else_arm_l.appendSlice(gpa, &.{z_done_jump});
         } else {
-            // Force rollback (spec section 5.2/R2; the old cancelPtr native-if isomorphic
+            // Force rollback (spec section 5.2/R2; the old cancelPtr native-if
             // shape): after done check canceling -> then returns ret.done directly (cutting
             // later stations; defer triggers naturally, result unwritten matches
             // semantics), else continues the main trunk.
