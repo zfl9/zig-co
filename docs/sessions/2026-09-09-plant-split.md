@@ -233,6 +233,17 @@ z_cont_id 等）需进会话或 PlantCtx 才能拆。plant(Y) 内的 return fals
   way as；1861 尾 likewise；1987→the same as；8036 删冗余 isomorphic）。术语表无此词，
   故非术语冲突，纯风格收敛。ast＋宽度过，无矩阵（非行为）。
 
+## 审计 #12/#6/#18 关闭（导航横幅＋政策文档，纯注释/docs，ast 过）
+
+- #12：18 段横幅（`// ==== Part N: 名 ====`）＋首部 19 行 TOC（无行号防腐）；纯增行，
+  零挪码，blame 全保。段界按函数地图划（reader/路由/zTodo+gate/材料+loop 识别／
+  switch／resume 发射／lowerLeaf／comp 小件／early-exit／PlantCtx／comp 三件／survey／
+  装配四件＋Plant/Compositor／RefWalker／zAssert／drive+marker／LowerWriter）。
+- #6＋#18：`docs/zpass-policy.md`（拒因五通道表：false 192／.rejected 146／zTodo 37／
+  zAssert 16／unreachable ~30＋决策梯；返回六约定，紧凑）；zTodo 叶侧独占已实证
+  （comp 侧零使用，与其 doc 断言一致）。
+- 用户指示：纯注释/docs 只跑 ast（免 build/run，已执行：WIDTH-OK＋AST-OK）。
+
 ## 纪律备忘
 
 - 单测先行：`./work/run-probe.sh <kw>` 过滤单跑（勿手拼 zig 命令行）。

@@ -7,6 +7,26 @@
 //! Hook point: end of `PerThread.analyzeFnBodyInner` (Sema alive, AIR finalized, Liveness not started).
 //! Ordering contract: the pass runs before Liveness/Legalize/all backends and must
 //! unconditionally expand every marker.
+// Navigation map (file order; section banners mark each part; banners are
+// comment-only, code never moves for them):
+//   Part 1: file header (the doc comment above) + this map.
+//   Part 2: AIR reader helpers (airViewOf/tagOf/dataOf/...).
+//   Part 3: frame/task routing (BaseRefs/routeTopInst/seg*).
+//   Part 4: zTodo + leaf narrow gate.
+//   Part 5: plant materials + loop recognizers (ZLoopSite/...).
+//   Part 6: switch recognizers + rewrite (ZSwitchSite/...).
+//   Part 7: plant resume-head/merge-load emitters.
+//   Part 8: lowerLeaf (leaf lowering).
+//   Part 9: comp small helpers (compChildCall/zMaxUnionTy/...).
+//   Part 10: early-exit family (ZEarlyExit/zEarlyRetOf/zCatchOf/...).
+//   Part 11: PlantCtx session carrier + emitSegFlow.
+//   Part 12: comp lowering (lowerCompLoop/Switch/LoopBodyFast).
+//   Part 13: survey types + plantSurveyShape.
+//   Part 14: plant assembly (Prepare/Front/Flat/Else) + lowerCompPlant/Compositor.
+//   Part 15: RefWalker (operand find/replace/verify).
+//   Part 16: zAssert self-verification family.
+//   Part 17: drive/expand/spawn/marker machinery.
+//   Part 18: LowerWriter + emission helpers.
 const std = @import("std");
 const Air = @import("Air.zig");
 const InternPool = @import("InternPool.zig");
@@ -57,6 +77,7 @@ const z_state_resuming: u32 = 2;
 const z_state_done: u32 = 3;
 const z_state_canceled: u32 = 4;
 
+// ==== Part 2: AIR reader helpers (airViewOf/tagOf/dataOf/...) ====
 /// AIR layout/emission helpers: upstream trailing-layout knowledge lives only here, so
 /// logic functions below stay on the semantic backbone. Port touches this section.
 /// Views rebuild on every call: appends may reallocate, never hold one across appends.
@@ -114,6 +135,7 @@ fn actorFieldRef(pt: Zcu.PerThread, actor_ty: Type, field: u32) !Air.Inst.Ref {
     return Air.internedToRef((try pt.enumValueFieldIndex(actor_ty, field)).toIntern());
 }
 
+// ==== Part 3: frame/task routing (BaseRefs/routeTopInst/seg*) ====
 /// Base interned types/refs every comp-lowering domain derives identically (leaf,
 /// loop-fast and plant used to hand-roll the same ~15 derivation lines each; drive/spawn
 /// keep their own blocks - the member set differs). Pure intern-pool values: one derive
@@ -331,6 +353,7 @@ fn outerTopPos(
     return pos_of.get(cur);
 }
 
+// ==== Part 4: zTodo + leaf narrow gate ====
 /// plant-label: classified TODO lines (explicitly reject before mutating; return false
 /// for the caller to return directly). Slice ownership (single mapping point, so call
 /// sites need no per-line notes):
@@ -427,6 +450,7 @@ fn leafNarrowGate(
     return false;
 }
 
+// ==== Part 5: plant materials + loop recognizers (ZLoopSite/...) ====
 /// Rewrite a straight-line leaf (returns void). Move user params into the frame +
 /// rewrite uses. Map z_task in place. Spill values across yield (scalars land in frame
 /// slots). Return true on success; false on shape mismatch (the caller skips; leftover
@@ -831,6 +855,7 @@ fn zLoopBodySiteOf(sema: *Sema, fr: ZLoopFrame) ?ZLoopSite {
         .cond_child_r_ty = undefined,
     };
 }
+// ==== Part 6: switch recognizers + rewrite (ZSwitchSite/...) ====
 /// comp switch-container arm station (bnd-switch-yield: single z_call per switch arm,
 /// cross-segment uses). Shape: top level = exactly one block wrapping a single switch_br;
 /// each arm body = [dbg*, exactly one z_call, br (carrying a void value) out of the
@@ -1106,6 +1131,7 @@ fn zSwitchRewriteAll(
     };
     return true;
 }
+// ==== Part 7: plant resume-head/merge-load emitters ====
 /// Emit the plant resume head (after R is labeled: rcasted/rpc re-derived + per-edge loads for
 /// this R; walker keys swapped to the fresh loads). Shared by straight-line .z_yield
 /// arms and nested splices (out = z_main / fresh arm). Merge-set users skipped (resume head
@@ -1207,6 +1233,7 @@ fn plantEmitMergeLoad(
     const mld = try lw.appendLoad(t_ref, mfp.toRef());
     return .{ .fp = mfp, .ld = mld };
 }
+// ==== Part 8: lowerLeaf (leaf lowering) ====
 fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.SemaError!bool {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
@@ -2486,6 +2513,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     return true;
 }
 
+// ==== Part 9: comp small helpers (compChildCall/zMaxUnionTy/...) ====
 /// Synthesize a compositor child call (callee + owned user args + the hidden triple;
 /// params share the source with inner).
 fn compChildCall(
@@ -2585,6 +2613,7 @@ fn compPureData(tag: Air.Inst.Tag) bool {
     };
 }
 
+// ==== Part 10: early-exit family (ZEarlyExit/zEarlyRetOf/zCatchOf/...) ====
 /// early-exit: recognize the single early block before the first station (read-only,
 /// zero mutation; other shapes -> null, the gate rejects as-is). Shape: void block
 /// [not? + cond], cond = not(arg)/arg (a user param), then = ret constant (+dbg, other
@@ -3109,6 +3138,7 @@ fn zCatchOf(sema: *Sema, blk: Air.Inst.Index) bool {
     return true;
 }
 
+// ==== Part 11: PlantCtx session carrier + emitSegFlow ====
 /// Emit the segment flow: append each member as-is; on an early-exit container
 /// placeholder (early_rets hit) -> expand: chain-head z_task derivation (bitcast(task_arg);
 /// the task_arg entry parameter dominates everything) + predicate chain as-is (in-chain
@@ -3287,6 +3317,7 @@ fn emitSegFlow(
     }
 }
 
+// ==== Part 12: comp lowering (lowerCompLoop/Switch/LoopBodyFast) ====
 /// Assemble the loop: the loop skeleton stays in place, the suspend arm splices a
 /// re-drive. Arm-shape layout (main body top-level sequence, original order):
 /// [passthrough] prologue (upstream already landed in z_main:
@@ -4303,6 +4334,7 @@ fn lowerCompLoopBodyFast(
     log.debug("comp {} lowered: plant-loopbody", .{func_index});
     return true;
 }
+// ==== Part 13: survey types + plantSurveyShape ====
 /// plant-comp: straight-line multi-z_call (void children) re-drive emission. void R single
 /// station; non-void R (result tail store) + pure data segments around stations; ordinary
 /// `.call` inside segments. Post-deliveness, post-segment code emits physically once per
@@ -6176,6 +6208,7 @@ fn plantSurveyShape(
 }
 
 
+// ==== Part 14: plant assembly (Prepare/Front/Flat/Else) + lowerCompPlant/Compositor ====
 /// Type/frame derivation, AIR rewrite and dispatch-table emission for compositor
 /// lowering. Working storage (lw/z_main/dispatch_ids/z_cont_id) lives in the caller
 /// frame and arrives by pointer (ctx borrows it, see PlantCtx); derived products
@@ -8185,6 +8218,7 @@ fn lowerCompositor(
     return try lowerCompPlant(pt, func_index, sema);
 }
 
+// ==== Part 15: RefWalker (operand find/replace/verify) ====
 /// AIR omniscient Ref visitor (param uses rewriting + cross-block checks).
 /// Design: layer-1 generically handles Data variants (all tags auto-covered); layer-2
 /// handles per-tag extras containing Refs; anything unknown returns ok=false (callers skip
@@ -8415,6 +8449,7 @@ const RefWalker = struct {
     }
 };
 
+// ==== Part 16: zAssert self-verification family ====
 /// Assertion kit: AIR snapshot + rollback (lowerLeaf/lowerCompositor
 /// restore the pre-lowering state on anything but success, leftover markers -> codegen
 /// TODO with old semantics; orphaned mutations never leak - the institutional backstop
@@ -8638,6 +8673,7 @@ fn zAssertEmitOrder(
     return true;
 }
 
+// ==== Part 17: drive/expand/spawn/marker machinery ====
 /// Rollback hygiene: drop this function's frame registration (template keys go too;
 /// layouts belong to rejected bodies, never reused downstream).
 fn zDropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
@@ -9900,6 +9936,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     return true;
 }
 
+// ==== Part 18: LowerWriter + emission helpers ====
 /// AIR append writer (hook points have no Block context; operate on sema arrays
 /// directly).
 const LowerWriter = struct {
