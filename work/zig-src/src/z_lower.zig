@@ -29,6 +29,15 @@
 //   Part 18: LowerWriter + emission helpers.
 const std = @import("std");
 const Air = @import("Air.zig");
+
+// Layout pin: the ~60 @ptrCast sites in this file reinterpret between u32 (AIR extra
+// storage) and Index/Ref. Both enums are u32-tagged (4 bytes, align 4) by construction;
+// this pins that assumption at compile time so a future tag-type change fails loudly
+// here instead of silently corrupting extra traffic.
+comptime {
+    std.debug.assert(@sizeOf(Air.Inst.Index) == 4);
+    std.debug.assert(@sizeOf(Air.Inst.Ref) == 4);
+}
 const InternPool = @import("InternPool.zig");
 const Sema = @import("Sema.zig");
 const Type = @import("Type.zig");
