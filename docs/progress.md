@@ -16,6 +16,30 @@
 
 ---
 
+## ⚡ 会话续接点（2026-09-09 晨更新，z-pass P4-2 容器族全收官）
+
+> **基线**：分支 `z-pass`，HEAD=`6818577a` 已推，树干净；探针矩阵 **99/21/0/0
+> total=120（Debug/ReleaseFast 双模式全同）**。总账/机制细节见
+> `docs/sessions/2026-09-09-handoff-morning.md`（详细交接）、
+> `docs/sessions/2026-09-05-zpass-step1.md §7.40–§7.46`（逐刀设计）、
+> `docs/sessions/2026-09-08-zpass-p4-plan.md`（P4 计划与 31 reject 定性）。
+>
+> **z-pass 收官路线（phase-1）**：P4-1 循环 ✅ → P4-5 普通 call＋早退 ✅ → P4-2 容器族 ✅
+> （nested-block/while-cond/switch-yield/try-yield 四刀全绿）→ **剩余真缺口 8 项**：
+> P4-3 值流四刀（bnd-errdefer-fired/bnd-errunion-ret/bnd-addr-local/bnd-slice-derive）
+> ＋P4-4 难形四刀（bnd-loop-yield/bnd-while-capture/bnd-for-yield/bnd-event-loop）。
+> 8 刀全绿 → 107/13/0/0 → 双模式对齐 → 回查 plan §4 关账口径 → phase-2（IR 会计＋
+> spill/promote 收紧）。恒红 13 项不变（rej-* 10＋defer-suspend×2＋panic-parity）。
+>
+> **P4-2 机制速记**：孤儿引用过滤（真实用点＝zReachableSet 可达体成员，四处全 flat
+> 门过滤——孤儿 br 误拒根治）；loop cond 位消费站（双站化：R_cond=1/R_body=2，cond
+> res 槽 spill_base 恒位）；comp switch 容器臂站（骨架原位＋臂 splice，switch 形
+> pre_code 不收集防 4b use-before-def，臂尾 br operand 重写 void_value）；catch 容器
+> 原样发射＋结果帧化（zCatchOf 识别→占位 pre_code→4b/4d 登记全复用，零新装配）。
+> 文件锚点与排障 signature 见交接文档。
+
+---
+
 ## ⚡ 会话续接点（2026-08-31 更新，V86 大瘦身收官）
 
 > **基线**：全链路干净 bootstrap 验证通过（zig1.wasm→zig1→zig2→stage3，7 分钟）；
