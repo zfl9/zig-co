@@ -49,8 +49,8 @@ phase-1 目标：任何合法普通 fn 改 `z_fn`＋加 `@yield()`/`z_call` 即�
 | ~~P4-1 loop 内 z_call~~ ✅ | comp-loop-call-min / comp-loop-nospill-min / comp-whiletrue-min | — | 2026-09-08 三连绿（§7.37） |
 | ~~P4-2 容器~~ ✅ | bnd-switch-yield / bnd-try-yield / bnd-nested-block / bnd-while-cond | — | 2026-09-09 四刀全绿（§7.40–§7.46） |
 | ~~P4-5 残留~~ ✅ | comp-plaincall-in-seg / comp-arg-from-prev-seg / bnd-task-canceling | — | 2026-09-08 三连绿（§7.38–§7.39） |
-| P4-3 值流 | bnd-addr-local | z_call marker TODO | &var 指针实参 promotion |
-| | bnd-slice-derive | z_call marker TODO | 局部数组派生 slice promotion |
+| P4-3 值流 | ~~bnd-addr-local~~ ✅ | — | 2026-09-09 直线 promotion（§7.48） |
+| | ~~bnd-slice-derive~~ ✅ | — | 2026-09-09 派生链＋guard＋leaf 指针（§7.48） |
 | | ~~bnd-errunion-ret~~ ✅ | — | 2026-09-09 搭便车转绿（wrap 门，§7.47） |
 | | ~~bnd-errdefer-fired~~ ✅ | — | 2026-09-09 首刀转绿（三重门，§7.47） |
 | P4-4 高级控制 | bnd-for-yield | z_call marker TODO | for 迭代内 z_call＋累加器 |

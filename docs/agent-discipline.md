@@ -22,3 +22,5 @@
 - 机制级确认的结论（liveness 定律、extra 卫生、forensics 打法等）必须记 `.md`
   （见 `docs/sessions/2026-09-07-zpass-liveness-laws.md`），避免重推重踩。
 - TEMP 调试打印（`z-tmp*`）破案后必删；报案时贴“症状→抓手”而非原始 log 堆砌。
+- Zig 语法坑：块体 `for` 后禁 `;`（单语句体 `for ... if ... {};` 才可）；`z_*` tag 用引号形式
+ （`.@"z_call"`）；Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。

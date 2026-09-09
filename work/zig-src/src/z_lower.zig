@@ -244,8 +244,10 @@ fn leafNarrowGate(pt: Zcu.PerThread, sema: *Sema, survey: *const CfgSurvey, orig
                 // 零位宽 ResumeArg 与有位宽同路（frame 零尺寸槽直通，见 L1b），窄门放行。
                 continue;
             }
+            // P4-3：指针跨挂起放行（plant var 帧化 flat 全扫全体 alloc，门期一切 Sema 指针恒
+            // frame-稳定（alloc→帧／.arg／常量，无栈残留可能）→下游通用 spill 槽直存合法）。
             switch (T.zigTypeTag(zcu)) {
-                .int, .float, .comptime_int, .comptime_float, .bool, .@"enum", .error_set => {},
+                .int, .float, .comptime_int, .comptime_float, .bool, .@"enum", .error_set, .pointer => {},
                 else => return true,
             }
         }
@@ -1222,8 +1224,10 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                     continue;
                 }
                 if (T.toIntern() == .noreturn_type) return false;
+                // P4-3：指针跨挂起登记 spill（窄门同不变量：门期指针恒 frame-稳定；槽存指针值，
+                // R-head 回载；load/store 物化泛型，类型无关）。
                 switch (T.zigTypeTag(zcu)) {
-                    .int, .float, .comptime_int, .comptime_float, .bool, .@"enum", .error_set => {},
+                    .int, .float, .comptime_int, .comptime_float, .bool, .@"enum", .error_set, .pointer => {},
                     else => return false,
                 }
                 try spill_edges.append(gpa, .{ .def = def, .user = user, .uchunk = uc });
@@ -2331,6 +2335,76 @@ const ZEarlyRet = struct {
     /// 谓词链引用的 z_task defs（发射链头逐 def 派生 bitcast(task_arg)）。
     tasks: std.ArrayListUnmanaged(Air.Inst.Index),
 };
+
+/// P4-3 安全断言块（guard block）识别器（纯读零变异；他形→false）。
+/// 形：单 cond 包裹块，一臂单 br，另一臂 unreach 收尾（冷路发散），
+/// 两臂皆平直（无嵌套控制／无 ret／无 z 控制 marker；普通 call 允许——outOfBounds 即实例）。
+/// 语义：断言式守卫（Sema bounds-check 即此形；用户 `if (x) unreachable` 同构）。
+/// 直线段流原样发射即正确（块内 cond 双臂自成 LLVM BB，catch 容器同构；逐字发射保内 CFG；
+/// 操作数 Sema 恒邻接（check 紧贴 access），位序发射支配成立，P2 发射序交验兜底）。
+/// 与溶解互斥（溶解 then＝ret 交付，guard 则臂＝unreach 发散，天然不交）。
+fn zGuardOf(sema: *Sema, blk: Air.Inst.Index) bool {
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    if (tags[@intFromEnum(blk)] != .block) return false;
+    const tmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+    const bex = tmp.extraData(Air.Block, datas[@intFromEnum(blk)].ty_pl.payload);
+    if (bex.data.body_len != 1) return false;
+    const bbody: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[bex.end..][0..bex.data.body_len]);
+    const cond = bbody[0];
+    if (tags[@intFromEnum(cond)] != .cond_br) return false;
+    const cx = tmp.extraData(Air.CondBr, datas[@intFromEnum(cond)].pl_op.payload);
+    const then_b: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx.end..][0..cx.data.then_body_len]);
+    const else_b: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx.end + cx.data.then_body_len ..][0..cx.data.else_body_len]);
+    const isBrArm = struct {
+        fn f(tg: []const Air.Inst.Tag, arm: []const Air.Inst.Index) bool {
+            if (arm.len != 1) return false;
+            return tg[@intFromEnum(arm[0])] == .br;
+        }
+    }.f;
+    const isColdArm = struct {
+        fn f(tg: []const Air.Inst.Tag, arm: []const Air.Inst.Index) bool {
+            if (arm.len == 0) return false;
+            const lt = tg[@intFromEnum(arm[arm.len - 1])];
+            if (lt != .unreach) return false;
+            for (arm) |m| {
+                switch (tg[@intFromEnum(m)]) {
+                    .@"z_call", .@"z_yield", .@"z_spawn", .@"z_resume", .@"z_cancel",
+                    .ret, .ret_safe, .block, .cond_br, .loop, .switch_br, .loop_switch_br => return false,
+                    else => {},
+                }
+            }
+            return true;
+        }
+    }.f;
+    const t_br = isBrArm(tags, then_b);
+    const e_br = isBrArm(tags, else_b);
+    if (t_br == e_br) return false; // 须恰一 br 臂（双 br／零 br→他形）
+    if (t_br) return isColdArm(tags, else_b);
+    return isColdArm(tags, then_b);
+}
+
+/// guard 块内成员判定（纯读）：user 落任一 guard 体树（块体／cond／双臂成员；
+/// guard 平直二层即完备，嵌套恒非 guard）。段门内边跳过用。
+fn zInGuard(sema: *Sema, guards: []const Air.Inst.Index, user: Air.Inst.Index) bool {
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    const tmp: Air = .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+    for (guards) |g| {
+        const bex = tmp.extraData(Air.Block, datas[@intFromEnum(g)].ty_pl.payload);
+        const bbody: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[bex.end..][0..bex.data.body_len]);
+        for (bbody) |m| {
+            if (m == user) return true;
+            if (tags[@intFromEnum(m)] != .cond_br) continue;
+            const cx = tmp.extraData(Air.CondBr, datas[@intFromEnum(m)].pl_op.payload);
+            const then_b: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx.end..][0..cx.data.then_body_len]);
+            for (then_b) |a| if (a == user) return true;
+            const else_b: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[cx.end + cx.data.then_body_len ..][0..cx.data.else_body_len]);
+            for (else_b) |a| if (a == user) return true;
+        }
+    }
+    return false;
+}
 
 /// P4-3 单 cond 包裹块分流谓词（纯读）：then 臂含实码（非 dbg／非 ret）即 true。
 /// 旧透视只能承载裸 ret 臂（5a／old early-exit）；携实码臂（errdefer 内联体）须走
@@ -3886,6 +3960,34 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
         switch_owned = true;
         log.debug("comp {} switch-site: hit arms={}", .{ func_index, pre_sws.n_arms });
     }
+    // P4-3 直线 var 提升（promotion）收集：顶层 alloc 全登记（leaf／loop `plant var 帧化`
+    // 同构：frame 值槽＋entry 派生槽指针＋walker 全改写；void 槽响亮拒）。
+    // alloc 只进集合、不进段成员（段门见的是改写后世界；发射零改动）。纯收集零变异；
+    // 旧路顶层 alloc 恒拒（数据门），集合恒空零触动。互斥门在后（溶解互斥门处）。
+    var straight_allocs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer straight_allocs.deinit(gpa);
+    var straight_tys: std.ArrayListUnmanaged(Type) = .empty;
+    defer straight_tys.deinit(gpa);
+    // P4-3 guard 块登记（识别器认领即入；cond 收集豁免＋段门内边跳过消费；发射随段流原样）。
+    var guard_blks: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer guard_blks.deinit(gpa);
+    for (main_body) |mb| {
+        if (tags[@intFromEnum(mb)] != .alloc) continue;
+        // 所有权分区：loop 径 var 归 loop（定位器已登记；直线集合排除——否则互斥门误杀
+        // loop 形）。剩余顶层 alloc 方为直线候选（他容器＋直线并存由互斥门拒）。
+        if (loop_site) |*pls| {
+            var owned = false;
+            for (pls.alloc_defs.items) |lad| if (lad == mb) {
+                owned = true;
+                break;
+            };
+            if (owned) continue;
+        }
+        const a_ty: Type = datas[@intFromEnum(mb)].ty.childType(sema.pt.zcu);
+        if (a_ty.toIntern() == .void_type) return false;
+        try straight_allocs.append(gpa, mb);
+        try straight_tys.append(gpa, a_ty);
+    }
     for (main_body) |inst| {
         switch (tags[@intFromEnum(inst)]) {
             .arg => {
@@ -3961,6 +4063,15 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 // （他形循环：whiletrue／多站／嵌套，他轮增量）。
                 // 零变异：定位纯读；成功则跳过容器（marker 在臂内，不进 sites）。
                 if (tg == .block) {
+                    // P4-3 guard 块（安全断言：单 cond＋br 出臂＋unreach 冷臂；直线段流
+                    // 原样发射，不入 cond 收集——臂门无站臂恒拒，旧路至此必死）。
+                    // 纯识别零变异；非 guard 落下行旧路，零触动。
+                    if (zGuardOf(sema, inst)) {
+                        try guard_blks.append(gpa, inst);
+                        if (sites.items.len == 0) try pre_code.append(gpa, inst) else try segs.items[segs.items.len - 1].append(gpa, inst);
+                        log.debug("comp {} guard blk={}", .{ func_index, @intFromEnum(inst) });
+                        continue;
+                    }
                     if (loop_site) |*ls| {
                         if (inst == ls.wrap) continue;
                     } else if (zLoopSiteOf(sema, main_body)) |ls| {
@@ -4055,9 +4166,37 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     try pre_code.append(gpa, inst);
                     continue;
                 }
-                // wrap 族＝纯值构造（无副作用无控制，与 bitcast 同类；P4-3 errdefer 尾).
+                // P4-3：直线 var 提升 admit（loop 臂同构，loop_site 无关：alloc 只登记（上集合，
+                // 不进段）；store(_safe) 须 dest∈集合（改写后 dest＝槽指针，段内发射）；
+                // 非集合 store 落下行旧路（store 豁免在数据门）；dbg 系主扫描恒跳过（上行），
+                // pass2 凭集合附着。旧路顶层 alloc／外指 store 仍下行拒，零触动。
+                if (tg == .alloc) {
+                    var known = false;
+                    for (straight_allocs.items) |sa| if (sa == inst) {
+                        known = true;
+                        break;
+                    };
+                    if (known) continue;
+                }
+                if (tg == .store or tg == .store_safe) {
+                    const sbin = datas[@intFromEnum(inst)].bin_op;
+                    var is_vstore = false;
+                    if (sbin.lhs.toIndexAllowNone()) |dest| {
+                        for (straight_allocs.items) |sa| if (sa == dest) {
+                            is_vstore = true;
+                            break;
+                        };
+                    }
+                    if (is_vstore) {
+                        if (sites.items.len == 0) try pre_code.append(gpa, inst) else try segs.items[segs.items.len - 1].append(gpa, inst);
+                        continue;
+                    }
+                }
+                // 纯投影族（slice/聚合派生：无副作用无控制，与 bitcast 同类；P4-3 slice-derive）。
+                // surgical：只开主扫描门（段内直连），compPureData 不动（D 纯形克隆门零触动）。
                 if (!compPureData(tg) and tg != .store and tg != .store_safe and tg != .call and
-                    tg != .wrap_errunion_payload and tg != .wrap_errunion_err and tg != .wrap_optional) return false;
+                    tg != .wrap_errunion_payload and tg != .wrap_errunion_err and tg != .wrap_optional and
+                    tg != .ptr_add and tg != .array_elem_val) return false;
                 // P4-2 switch：容器后尾码（dbg/load）不收集——lowerCompSwitch 尾码统一
                 // 发射（块后语义）；收集则 4b pre spill 存误发（use-before-def，zassert 实证）。
                 if (switch_site == null) {
@@ -4090,6 +4229,9 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
             continue;
         }
         if (tg != .block) continue;
+        // P4-3：guard 块不参与 cond_owner（cond 随段流原样发射；单／多语句分支同豁免，
+        // guard 恒单 cond，直接跳过认领）。
+        if (zGuardOf(sema, inst)) continue;
         // P4-1：循环容器跳过（骨架原位保留，survey 不认领；旧路 loop_site 恒 null 零触动）。
         if (loop_site) |*sls| if (inst == sls.wrap) continue;
         // P4-2：switch 容器跳过（骨架原位保留，臂站不入 cond/arm 收集）。
@@ -4136,6 +4278,10 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     // P4-2 溶解互斥门（零变异）：早退容器仅 flat 直线形（发射段流内展开）；
     // 臂形（cond_owner）／循环形（loop_site）并存→他形响亮拒。
     if (erets.items.len > 0 and cond_owner != null) return false;
+    // P4-3 直线 var 提升互斥门（零变异）：直线槽仅 flat 直线装配知晓；臂形
+    // （cond_owner／arm）／循环形（loop_site）／switch 形并存→他形响亮拒
+    // （彼等装配不知直线槽，改写缺席即悬空）。
+    if (straight_allocs.items.len > 0 and (cond_owner != null or arm_sites.items.len != 0 or loop_site != null or switch_site != null)) return false;
     // z_task user 门（零变异）：user ⊆ 早退容器链∪dbg（链头派生覆盖；段内直用/容器外→
     // 他形——z_task 为 task 参数派生源，段内重派生能力 he 轮增量）。
     for (z_task_defs.items) |zd| {
@@ -4716,6 +4862,15 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                         if (done) break;
                     }
                 }
+                if (!done) {
+                    // P4-3：直线 var 源 dbg 附着（operand＝集合 alloc；附 pre_code 首入一次，
+                    // 支配全用——改写后 operand 即槽指针，一次附着无复活）。
+                    for (straight_allocs.items) |sa| if (sa == oi) {
+                        try pre_code.append(gpa, inst);
+                        done = true;
+                        break;
+                    };
+                }
                 if (!done) return false;
             },
             else => {},
@@ -4735,10 +4890,103 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     // setup 在 cond 前，紧前源未算即崩）；源 def 的 user 集 ⊆ 本站 inner call＋本段
     // （4b 零登记→S 段 4d 不错读帧槽）；其余 segs 源（跨多段）/晚段/marker→拒
     // （帧槽档推广留需要时）。他形→false，零变异。）
+    // P4-3 实参派生链 member 化（零 AIR 变异，list only）：非顶层成员实参（Sema 合成
+    // coercion，如 array_to_slice）须纯链入段——链节入 pre（首入一次，支配 setup；
+    // R 恒 4a 子帧 load-back，不用 pre 值）。链＝ty_op 纯派生族（bitcast／array_to_slice）
+    // ＋深≤2；根∈{直线集合，pre 成员，.arg}∪常量（seg 成员根支配不成立→他形）。
+    // 零回归：旧路非 member 实参恒拒（in_pre miss→sk 门），本 pass 只增认领。
+    for (sites.items) |st| {
+        for (st.args.items) |su| {
+            const oi = su.toIndexAllowNone() orelse continue;
+            if (tags[@intFromEnum(oi)] == .arg) continue;
+            var is_mem = false;
+            for (pre_code.items) |m| if (m == oi) {
+                is_mem = true;
+                break;
+            };
+            if (!is_mem) for (segs.items) |*sg| {
+                for (sg.items) |m| if (m == oi) {
+                    is_mem = true;
+                    break;
+                };
+                if (is_mem) break;
+            };
+            if (is_mem) continue;
+            var chain: [3]Air.Inst.Index = undefined;
+            var nchain: usize = 0;
+            var cur = oi;
+            var depth: u32 = 0;
+            var ok = false;
+            while (depth < 2) : (depth += 1) {
+                const ct = tags[@intFromEnum(cur)];
+                if (ct != .bitcast and ct != .array_to_slice) break;
+                if (nchain >= chain.len) break;
+                chain[nchain] = cur;
+                nchain += 1;
+                const op = datas[@intFromEnum(cur)].ty_op.operand;
+                if (op.toIndexAllowNone() == null) {
+                    ok = true;
+                    break;
+                } // 常量根
+                const ro = op.toIndexAllowNone().?;
+                if (tags[@intFromEnum(ro)] == .arg) {
+                    ok = true;
+                    break;
+                }
+                var rooted = false;
+                for (straight_allocs.items) |sa| if (sa == ro) {
+                    rooted = true;
+                    break;
+                };
+                if (!rooted) {
+                    for (pre_code.items) |m| {
+                        if (m == ro) {
+                            rooted = true;
+                            break;
+                        }
+                    }
+                }
+                if (rooted) {
+                    ok = true;
+                    break;
+                }
+                // 非根：seg 成员→支配不成立拒；非成员→续爬（下轮验纯）。
+                var rmem = false;
+                for (segs.items) |*sg| {
+                    for (sg.items) |m| if (m == ro) {
+                        rmem = true;
+                        break;
+                    };
+                    if (rmem) break;
+                }
+                if (rmem) break;
+                cur = ro;
+            }
+            if (!ok) continue; // 他形→下行旧路拒
+            var ci: usize = 0;
+            while (ci < nchain) : (ci += 1) {
+                var dup = false;
+                for (pre_code.items) |m| if (m == chain[ci]) {
+                    dup = true;
+                    break;
+                };
+                if (!dup) try pre_code.append(gpa, chain[ci]);
+            }
+            log.debug("comp {} argderiv oi=%{} n={}", .{ func_index, @intFromEnum(oi), nchain });
+        }
+    }
     for (sites.items, 0..) |st, sk| {
         for (st.args.items) |su| {
             const oi = su.toIndexAllowNone() orelse continue;
             if (tags[@intFromEnum(oi)] == .arg) continue;
+            // P4-3：直线 var 实参（&var）直通（改写后为 entry 派生槽指针，支配全函数，
+            // 与 .arg／常量同类；禁 spill 登记——槽指针非值可存，登记即悬空）。
+            var is_varg = false;
+            for (straight_allocs.items) |sa| if (sa == oi) {
+                is_varg = true;
+                break;
+            };
+            if (is_varg) continue;
             var in_pre = false;
             for (pre_code.items) |m| if (m == oi) {
                 in_pre = true;
@@ -4818,6 +5066,9 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                     const rr = try walker.visit(user, .{ .find = src });
                     if (!rr.ok) return false;
                     if (!rr.found) continue;
+                    // P4-3 guard 内用点跳过（守卫随段流原位发射，块内边位序邻接支配成立，
+                    // P2 发射序交验兜底；块体对段门不透明则误杀——RefWalker 不进体，唯此显式跳过）。
+                    if (zInGuard(sema, guard_blks.items, user)) continue;
                     switch (tags[@intFromEnum(user)]) {
                         .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => continue,
                         .ret, .ret_safe => {
@@ -5107,6 +5358,11 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 try fvals.append(gpa, .none);
             }
         }
+        // P4-3：直线 var 槽（var_base＋loop 槽数起，pointee 值类型；child／carriers／spill 派生后移）。
+        for (straight_tys.items) |a_ty| {
+            try ftypes.append(gpa, a_ty.toIntern());
+            try fvals.append(gpa, .none);
+        }
         try ftypes.append(gpa, max_child_ty.toIntern());
         try fvals.append(gpa, .none);
         // D carriers（跨段值走帧存，SSA 不跨 cond：frame/task/result 各一槽，固定三槽，
@@ -5136,7 +5392,8 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
     const u32_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(u32_ty)).toIntern());
     // P4-1：var 帧槽基（params 后固定区；child/carriers/spill 依次后移，禁魔术值全派生）。
     const var_base: u32 = 1 + n_users;
-    const var_slots: u32 = if (loop_site) |*slot_ls| @intCast(slot_ls.alloc_tys.items.len) else 0;
+    const var_slots: u32 = (if (loop_site) |*slot_ls| @as(u32, @intCast(slot_ls.alloc_tys.items.len)) else 0) +
+        @as(u32, @intCast(straight_tys.items.len));
     const child_slot: u32 = var_base + var_slots;
     // D carriers 槽位（frame/task/result；派生规则见上，索引禁魔术值）。
     const carrier_frame: u32 = child_slot + 1;
@@ -5307,6 +5564,54 @@ fn lowerCompPlant1b1(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sem
                 if (user == ad) continue;
                 const rr = try walker.visit(user, .{ .replace = .{ .old = ad, .new = vfp.toRef() } });
                 if (!rr.ok) return false;
+            }
+        }
+    }
+    // P4-3：直线 var 提升改写（loop 块同构：alloc 用户全换 entry 派生槽指针；
+    // walker 全 flat 扫描；改写期 !ok 即门 bug→fail-fast；直线槽＝var_base＋loop 槽数＋vi）。
+    // 旧路集合恒空零改写。站点实参同步（census 旧 alloc 现换槽指针；臂／循环站点同——
+    // 互斥门已保彼等恒空，同步防御性）。位置：params 取帧后（append 互不干扰，逐项现取）。
+    if (straight_allocs.items.len > 0) {
+        var walker = RefWalker{ .sema = sema };
+        const loop_n: u32 = if (loop_site) |*vls2| @as(u32, @intCast(vls2.alloc_tys.items.len)) else 0;
+        for (straight_allocs.items, 0..) |ad, vi| {
+            const vfield: u32 = var_base + loop_n + @as(u32, @intCast(vi));
+            // 槽指针类型＝`*T`（pointee 经 singleMutPtr 合成；loop 块同款）。
+            const v_ty = straight_tys.items[vi];
+            const v_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(v_ty)).toIntern());
+            const vfp = try lw.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+                .ty = v_ptr_ref,
+                .payload = try sema.addExtra(Air.StructField{ .struct_operand = casted_idx.toRef(), .field_index = vfield }),
+            } } });
+            try z_main.append(gpa, vfp);
+            const flat_len: u32 = @intCast(sema.air_instructions.len);
+            var ui: u32 = 0;
+            while (ui < flat_len) : (ui += 1) {
+                const user: Air.Inst.Index = @enumFromInt(ui);
+                if (user == ad) continue;
+                const rr = try walker.visit(user, .{ .replace = .{ .old = ad, .new = vfp.toRef() } });
+                if (!rr.ok) return false;
+            }
+            for (sites.items) |*st| {
+                for (st.args.items) |*sr| {
+                    if (sr.toIndexAllowNone()) |sri| {
+                        if (sri == ad) sr.* = vfp.toRef();
+                    }
+                }
+            }
+            for (arm_sites.items) |*as| {
+                for (as.args.items) |*sr| {
+                    if (sr.toIndexAllowNone()) |sri| {
+                        if (sri == ad) sr.* = vfp.toRef();
+                    }
+                }
+            }
+            if (loop_site) |*lls| {
+                for (lls.args.items) |*sr| {
+                    if (sr.toIndexAllowNone()) |sri| {
+                        if (sri == ad) sr.* = vfp.toRef();
+                    }
+                }
             }
         }
     }
