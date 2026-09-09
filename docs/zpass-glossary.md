@@ -24,8 +24,8 @@
 | segment（段） | 直线切分单元；段号 = 挂起点 survey 序（suspend ordinal），与 resume id 同源 | `segOf` / `segAt` |
 | body | AIR block/loop/cond 臂等指令体（成员表由 survey 记录） | `CfgSurvey.BodyInfo` |
 | suspend point | z_yield/z_call 挂起点（跨它 def→use 需 spill 或经帧） | `CfgSurvey.YieldSite` |
-| station（站点） | comp 域挂起边界执行单元：子帧调用 + 重入 + setup/resume 段 | `zLoopSiteOf` 等识别器 |
-| site | 站点的别名（arm_sites = 臂内站点表；sites = 主干站点表） | `zSwitchSiteOf` |
+| station（站点） | 运行期挂起槽位（R 编号执行单元；直段常一 site 对一 station；loop-cond 一 site 含 cond＋body 双站；join/sink/tail 站无 site 记录，仅 bool 旗） | `has_join_station` 等 |
+| site | 识别期容器记录（*Of 识别器产物：marker＋args＋child_ty…；sites＝主干容器表，arm_sites＝臂内容器表，loop/switch_site＝容器描述） | `ZSite` 族 |
 | early-exit | 首站单提前退出块（entry 求值 select(cond,DONE,S_1)） | `zEarlyExitOf` |
 | carrier | 首次进入一次性写入帧的跨重驱值（re-drive 经 dispatch 直跳 resume 段读旧值） | comp 装配 prologue 注释 |
 | twin tails | EXIT/DONE 双尾（ret.yielded / ret.done 出口对） | `zAssertLowered` 附近 |
