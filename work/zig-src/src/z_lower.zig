@@ -83,17 +83,17 @@ const z_state_canceled: u32 = 4;
 /// Views rebuild on every call: appends may reallocate, never hold one across appends.
 
 /// Read-only AIR view over the live Sema tables.
-fn airViewOf(sema: *Sema) Air {
+fn airViewOf(sema: *const Sema) Air {
     return .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
 }
 
 /// Live-fetch one instruction tag (single bounds point for the per-inst read).
-fn tagOf(sema: *Sema, inst: Air.Inst.Index) Air.Inst.Tag {
+fn tagOf(sema: *const Sema, inst: Air.Inst.Index) Air.Inst.Tag {
     return sema.air_instructions.items(.tag)[@intFromEnum(inst)];
 }
 
 /// Live-fetch one instruction data payload (see tagOf).
-fn dataOf(sema: *Sema, inst: Air.Inst.Index) Air.Inst.Data {
+fn dataOf(sema: *const Sema, inst: Air.Inst.Index) Air.Inst.Data {
     return sema.air_instructions.items(.data)[@intFromEnum(inst)];
 }
 
@@ -544,7 +544,7 @@ const ZLoopFrame = struct {
 };
 /// Recognize the container (front section shared by both shapes; null on failure).
 fn zLoopFrameOf(
-    sema: *Sema,
+    sema: *const Sema,
     main_body: []const Air.Inst.Index,
 ) ?ZLoopFrame {
     const tags = sema.air_instructions.items(.tag);
@@ -594,7 +594,7 @@ fn zLoopFrameOf(
     };
 }
 fn zLoopSiteOf(
-    sema: *Sema,
+    sema: *const Sema,
     main_body: []const Air.Inst.Index,
 ) ?ZLoopSite {
     const tags = sema.air_instructions.items(.tag);
@@ -749,7 +749,7 @@ fn zLoopSiteOf(
 /// dominates naturally; no value gate needed; break-out-of-wrap lands after the wrap =
 /// the DONE road, zero rewriting. Bare while(true) with no leading block (EXIT-idle
 /// "yield forever" semantics) is another shape, deferred until admitted.
-fn zLoopBodySiteOf(sema: *Sema, fr: ZLoopFrame) ?ZLoopSite {
+fn zLoopBodySiteOf(sema: *const Sema, fr: ZLoopFrame) ?ZLoopSite {
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     const view = airViewOf(sema);
@@ -882,7 +882,7 @@ const ZSwitchSite = struct {
 };
 /// Locate the switch container (read-only, zero mutation; null on failure). The top-level
 /// block body holds exactly one switch_br (other shapes -> null).
-fn zSwitchSiteOf(sema: *Sema, main_body: []const Air.Inst.Index) Zcu.SemaError!?ZSwitchSite {
+fn zSwitchSiteOf(sema: *const Sema, main_body: []const Air.Inst.Index) Zcu.SemaError!?ZSwitchSite {
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     const view = airViewOf(sema);
@@ -2535,7 +2535,7 @@ fn compChildCall(
     // optional_payload<-result_arg; cloning always swaps in a fresh dest, semantics
     // conserved). Other store shapes -> the join path. Read-only, zero mutation; may
     // return false at gate time.
-    fn destIsResultChain(sema: *Sema, dest: Air.Inst.Ref, result_arg: ?Air.Inst.Index) bool {
+    fn destIsResultChain(sema: *const Sema, dest: Air.Inst.Ref, result_arg: ?Air.Inst.Index) bool {
         const ra = result_arg orelse return false;
         const di = dest.toIndexAllowNone() orelse return false;
         const dtags = sema.air_instructions.items(.tag);
@@ -2602,11 +2602,13 @@ const ZEarlyExit = struct {
     ret_payload: Air.Inst.Ref, // ret constant; .void_value on void early exit
 };
 fn zEarlyExitOf(
-    sema: *Sema,
+    sema_mut: *Sema,
     blk: Air.Inst.Index,
     main_body: []const Air.Inst.Index,
     n_users: u32,
 ) ?ZEarlyExit {
+    // Const shadow: survey reads stay compiler-checked; sema_mut serves the single resolveValue below.
+    const sema: *const Sema = sema_mut;
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     const view = airViewOf(sema);
@@ -2679,7 +2681,7 @@ fn zEarlyExitOf(
         return null;
     };
     if (ret_val != .void_value) {
-        if ((sema.resolveValue(ret_val) catch return null) == null) {
+        if ((sema_mut.resolveValue(ret_val) catch return null) == null) {
             return null;
         }
     }
@@ -2718,7 +2720,7 @@ fn zEarlyExitOf(
 /// operand = a segment mul). zAssertKids covers blocks/cond/loop/try/dbg_inline; switch
 /// arms under-covered (comp admits switch-less containers; later shapes cover).
 fn zReachableSet(
-    sema: *Sema,
+    sema: *const Sema,
     main_body: []const Air.Inst.Index,
     set: *std.AutoHashMapUnmanaged(Air.Inst.Index, void),
 ) Zcu.SemaError!void {
@@ -2784,7 +2786,7 @@ const ZEarlyRet = struct {
 /// valid, with emission-order cross-checking as backstop). Mutually exclusive with
 /// expansion (expansion then = ret delivery, guard arms = unreach divergence, naturally
 /// disjoint).
-fn zGuardOf(sema: *Sema, blk: Air.Inst.Index) bool {
+fn zGuardOf(sema: *const Sema, blk: Air.Inst.Index) bool {
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     if (tags[@intFromEnum(blk)] != .block) return false;
@@ -2831,7 +2833,7 @@ fn zGuardOf(sema: *Sema, blk: Air.Inst.Index) bool {
 /// Decide guard-block membership (read-only): user lands in some guard body tree (block
 /// body / cond / both-arm members; two flat guard levels are complete, nesting is never
 /// guard). Used to skip in-segment-gate edges.
-fn zInGuard(sema: *Sema, guards: []const Air.Inst.Index, user: Air.Inst.Index) bool {
+fn zInGuard(sema: *const Sema, guards: []const Air.Inst.Index, user: Air.Inst.Index) bool {
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     const view = airViewOf(sema);
@@ -2857,7 +2859,7 @@ fn zInGuard(sema: *Sema, guards: []const Air.Inst.Index, user: Air.Inst.Index) b
 /// real code (non-dbg / non-ret). The old single-layer skip carries only bare-ret arms;
 /// arms carrying real code (errdefer inline bodies) must go through expansion; the fork's
 /// mutual exclusion keeps bare shapes behavior-identical.
-fn zThenHasBody(sema: *Sema, cond: Air.Inst.Index) bool {
+fn zThenHasBody(sema: *const Sema, cond: Air.Inst.Index) bool {
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     if (tags[@intFromEnum(cond)] != .cond_br) return false;
@@ -2890,10 +2892,12 @@ fn zEarlyRetPure(tag: Air.Inst.Tag) bool {
 /// appends. tasks collection: defs in the chain referencing z_tasks (deduped; copied
 /// owned, caller deinits).
 fn zEarlyRetOf(
-    sema: *Sema,
+    sema_mut: *Sema,
     blk: Air.Inst.Index,
     z_tasks: []const Air.Inst.Index,
 ) Zcu.SemaError!?ZEarlyRet {
+    // Const shadow: survey reads stay compiler-checked; sema_mut serves the single resolveValue below.
+    const sema: *const Sema = sema_mut;
     const gpa = sema.gpa;
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
@@ -2936,7 +2940,7 @@ fn zEarlyRetOf(
     }
     const ret_val = ret_op orelse return null;
     if (ret_val != .void_value) {
-        if ((sema.resolveValue(ret_val) catch return null) == null) return null;
+        if ((sema_mut.resolveValue(ret_val) catch return null) == null) return null;
     }
     var br_ok = false;
     for (else_b) |ei| {
@@ -2961,7 +2965,7 @@ fn zEarlyRetOf(
         }
         // Collect in-chain z_task references (derivation source for the emission chain
         // head; RefWalker find fetches live, stable with zero appends).
-        var walker = RefWalker{ .sema = sema };
+        var walker = FindWalker{ .sema = sema };
         for (z_tasks) |zd| {
             const outcome = try walker.visit(bi, .{ .find = zd });
             if (!outcome.ok) return null;
@@ -2979,7 +2983,7 @@ fn zEarlyRetOf(
     for (then_b) |ti| {
         const t = tags[@intFromEnum(ti)];
         if (t == .dbg_stmt or t == .dbg_empty_stmt or t == .ret or t == .ret_safe) continue;
-        var walker = RefWalker{ .sema = sema };
+        var walker = FindWalker{ .sema = sema };
         for (z_tasks) |zd| {
             const outcome = try walker.visit(ti, .{ .find = zd });
             if (!outcome.ok) return null;
@@ -3003,7 +3007,7 @@ fn zEarlyRetOf(
         for (then_b) |ti| {
             const t = tags[@intFromEnum(ti)];
             if (t == .dbg_stmt or t == .dbg_empty_stmt or t == .ret or t == .ret_safe) continue;
-            var walker = RefWalker{ .sema = sema };
+            var walker = FindWalker{ .sema = sema };
             const flat_len: u32 = @intCast(sema.air_instructions.len);
             var cursor: u32 = 0;
             while (cursor < flat_len) : (cursor += 1) {
@@ -3035,7 +3039,7 @@ fn zEarlyRetOf(
 /// emits as-is (entry zone); the container result (block value) rides frame slots across
 /// suspends (value/setup spill registration reused, zero new machinery). Other shapes ->
 /// false, zero mutation.
-fn zCatchOf(sema: *Sema, blk: Air.Inst.Index) bool {
+fn zCatchOf(sema: *const Sema, blk: Air.Inst.Index) bool {
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     const pay = datas[@intFromEnum(blk)].ty_pl.payload;
@@ -4463,9 +4467,14 @@ const PlantSurveyOutcome = union(enum) {
 fn plantSurveyShape(
     pt: Zcu.PerThread,
     func_index: InternPool.Index,
-    sema: *Sema,
+    sema_mut: *Sema,
     survey: *PlantSurvey,
 ) Zcu.SemaError!PlantSurveyOutcome {
+    // Survey reads go through the const shadow (compiler-enforced zero mutation).
+    // sema_mut exists solely for the resolveValue calls below (upstream Sema
+    // method, mutable for error emission; survey converts all its failures to
+    // .rejected — restructuring it is upstream scope, not this pass).
+    const sema: *const Sema = sema_mut;
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
     const ip = &zcu.intern_pool;
@@ -4667,7 +4676,7 @@ fn plantSurveyShape(
                     @ptrCast(sema.air_extra.items[icp_pay + 1 ..][0..na]);
                 const s_users: []const Air.Inst.Ref = ica[0 .. na - z_hidden_param_count];
                 const cref = icp.operand;
-                const cval = (sema.resolveValue(cref) catch return .rejected) orelse return .rejected;
+                const cval = (sema_mut.resolveValue(cref) catch return .rejected) orelse return .rejected;
                 const cfi = cval.toIntern();
                 if (ip.indexToKey(cfi) != .func) return .rejected;
                 const cfty = Type.fromInterned(ip.indexToKey(cfi).func.ty);
@@ -4766,7 +4775,7 @@ fn plantSurveyShape(
                             // the old single-layer skip (other shapes -> the existing downstream
                             // path).
                             if (zThenHasBody(sema, wbody[0])) {
-                                if (try zEarlyRetOf(sema, inst, survey.z_task_defs.items)) |er| {
+                                if (try zEarlyRetOf(sema_mut, inst, survey.z_task_defs.items)) |er| {
                                     try survey.early_rets.append(gpa, er);
                                     try routeTopInst(
                                         survey.sites.items.len, &survey.segments, &survey.pre_code, gpa, inst,
@@ -4782,7 +4791,7 @@ fn plantSurveyShape(
                     // (post-station / multi-block / non-early) rejected downstream, zero
                     // mutation).
                     if (survey.sites.items.len == 0) {
-                        if (zEarlyExitOf(sema, inst, main_body, survey.n_users) != null) {
+                        if (zEarlyExitOf(sema_mut, inst, main_body, survey.n_users) != null) {
                             continue;
                         }
                     }
@@ -4791,7 +4800,7 @@ fn plantSurveyShape(
                     // recognized by the upstream prescan - this collects only what old
                     // recognition misses: chain length > 1 / non-arg predicate sources.
                     // Placeholders into the segment flow, expanded at emission (emitSegFlow).
-                    if (try zEarlyRetOf(sema, inst, survey.z_task_defs.items)) |er| {
+                    if (try zEarlyRetOf(sema_mut, inst, survey.z_task_defs.items)) |er| {
                         try survey.early_rets.append(gpa, er);
                         try routeTopInst(
                             survey.sites.items.len, &survey.segments,
@@ -4961,7 +4970,8 @@ fn plantSurveyShape(
             // stations).
             if (zCatchOf(sema, inst)) continue;
             if (seen_top_site or survey.early_exit != null) return .rejected;
-            survey.early_exit = zEarlyExitOf(sema, inst, main_body, survey.n_users) orelse return .rejected;
+            survey.early_exit =
+                zEarlyExitOf(sema_mut, inst, main_body, survey.n_users) orelse return .rejected;
             continue;
         }
         const bbody = bodyOf(sema.air_extra.items, bex.end, bex.data.body_len);
@@ -5002,7 +5012,7 @@ fn plantSurveyShape(
     // shapes - z_task is the task-param derivation source with no in-segment
     // re-derivation ability).
     for (survey.z_task_defs.items) |zd| {
-        var walker = RefWalker{ .sema = sema };
+        var walker = FindWalker{ .sema = sema };
         const flat_len: u32 = @intCast(sema.air_instructions.len);
         var cursor: u32 = 0;
         while (cursor < flat_len) : (cursor += 1) {
@@ -5077,7 +5087,7 @@ fn plantSurveyShape(
             const ica: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[icp_pay + 1 ..][0..na]);
             const s_users: []const Air.Inst.Ref = ica[0 .. na - z_hidden_param_count];
             const cref = icp.operand;
-            const cval = (sema.resolveValue(cref) catch return .rejected) orelse return .rejected;
+            const cval = (sema_mut.resolveValue(cref) catch return .rejected) orelse return .rejected;
             const cfi = cval.toIntern();
             if (ip.indexToKey(cfi) != .func) return .rejected;
             const cfty = Type.fromInterned(ip.indexToKey(cfi).func.ty);
@@ -5177,7 +5187,7 @@ fn plantSurveyShape(
         const ica: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[icp_pay + 1 ..][0..na]);
         const s_users: []const Air.Inst.Ref = ica[0 .. na - z_hidden_param_count];
         const cref = icp.operand;
-        const cval = (sema.resolveValue(cref) catch return .rejected) orelse return .rejected;
+        const cval = (sema_mut.resolveValue(cref) catch return .rejected) orelse return .rejected;
         const cfi = cval.toIntern();
         if (ip.indexToKey(cfi) != .func) return .rejected;
         const cfty = Type.fromInterned(ip.indexToKey(cfi).func.ty);
@@ -5226,7 +5236,7 @@ fn plantSurveyShape(
                 @ptrCast(sema.air_extra.items[cicp_pay + 1 ..][0..c_na]);
             const cs_users: []const Air.Inst.Ref = c_ica[0 .. c_na - z_hidden_param_count];
             const ccref = cicp.operand;
-            const ccval = (sema.resolveValue(ccref) catch return .rejected) orelse return .rejected;
+            const ccval = (sema_mut.resolveValue(ccref) catch return .rejected) orelse return .rejected;
             const ccfi = ccval.toIntern();
             if (ip.indexToKey(ccfi) != .func) return .rejected;
             const ccfty = Type.fromInterned(ip.indexToKey(ccfi).func.ty);
@@ -5360,7 +5370,7 @@ fn plantSurveyShape(
                 @ptrCast(sema.air_extra.items[sicp_pay + 1 ..][0..s_na]);
             const ss_users: []const Air.Inst.Ref = s_ica[0 .. s_na - z_hidden_param_count];
             const scref = sicp.operand;
-            const scval = (sema.resolveValue(scref) catch return .rejected) orelse return .rejected;
+            const scval = (sema_mut.resolveValue(scref) catch return .rejected) orelse return .rejected;
             const scfi = scval.toIntern();
             if (ip.indexToKey(scfi) != .func) return .rejected;
             const scfty = Type.fromInterned(ip.indexToKey(scfi).func.ty);
@@ -5513,7 +5523,14 @@ fn plantSurveyShape(
                     if (ldty.toIntern() != survey.r_ty.toIntern()) return .rejected;
                 }
             }
-            return .{ .fast_done = try lowerCompLoopBodyFast(pt, sema, func_index, survey.r_ty, survey.n_users, pre_ls) };
+            return .{ .fast_done = try lowerCompLoopBodyFast(
+                pt,
+                sema_mut,
+                func_index,
+                survey.r_ty,
+                survey.n_users,
+                pre_ls,
+            ) };
         }
     };
     // Partition (zero mutation after the gate: pure list append, OOM means false):
@@ -5804,7 +5821,7 @@ fn plantSurveyShape(
             if (!in_prev_seg) return .rejected;
             // Immediate-predecessor-source user-set limit (no val-spill registration; keeps
             // other post-segment users from causing setup-spill misreads).
-            var walker = RefWalker{ .sema = sema };
+            var walker = FindWalker{ .sema = sema };
             const flat_len: u32 = @intCast(sema.air_instructions.len);
             var cursor: u32 = 0;
             while (cursor < flat_len) : (cursor += 1) {
@@ -5858,7 +5875,7 @@ fn plantSurveyShape(
                     };
                     if (is_valloc) continue;
                 }
-                var walker = RefWalker{ .sema = sema };
+                var walker = FindWalker{ .sema = sema };
                 const flat_len: u32 = @intCast(sema.air_instructions.len);
                 var cursor: u32 = 0;
                 while (cursor < flat_len) : (cursor += 1) {
@@ -5959,7 +5976,7 @@ fn plantSurveyShape(
     for (survey.sites.items, 0..) |site, si| {
         const site_marker = site.marker;
         const nonvoid_m = site.child_r_ty.toIntern() != .void_type;
-        var walker = RefWalker{ .sema = sema };
+        var walker = FindWalker{ .sema = sema };
         const flat_len: u32 = @intCast(sema.air_instructions.len);
         var cursor: u32 = 0;
         while (cursor < flat_len) : (cursor += 1) {
@@ -6064,7 +6081,7 @@ fn plantSurveyShape(
     // tail ret; other shapes -> false explicitly rejected).
     for (survey.oc_body.items) |arg_inst| {
         if (tags[@intFromEnum(arg_inst)] != .arg) continue;
-        var walker = RefWalker{ .sema = sema };
+        var walker = FindWalker{ .sema = sema };
         const flat_len: u32 = @intCast(sema.air_instructions.len);
         var cursor: u32 = 0;
         while (cursor < flat_len) : (cursor += 1) {
@@ -8173,8 +8190,16 @@ fn lowerCompositor(
 /// Constraints: no appends inside visit (slice-stability assumption); Ref comparison
 /// always passes the toIndex guard (interned refs of types/consts auto-excluded,
 /// preventing crosstalk).
-const RefWalker = struct {
-    sema: *Sema,
+/// Operand walker generic over Sema constness (single traversal, zero drift).
+/// FindWalker (*const Sema) is structurally write-incapable: replace writes need a
+/// caller-supplied mutable pointer, and apRef/apExtra prune the mutable address before
+/// analysis (comptime branch), so const-side slot calls always carry null (a replace
+/// ctx arriving with null fails loudly in slot, never silently).
+fn Walker(comptime SemaPtr: type) type {
+    const read_only = SemaPtr == *const Sema;
+    return struct {
+        sema: SemaPtr,
+        const W = @This();
 
     const Ctx = union(enum) {
         find: Air.Inst.Index,
@@ -8185,8 +8210,17 @@ const RefWalker = struct {
     };
     const Res = struct { ok: bool, found: bool };
 
-    fn slot(_: *RefWalker, ref_ptr: *Air.Inst.Ref, ctx: Ctx) Res {
-        const t = ref_ptr.*.toIndex() orelse return .{ .ok = true, .found = false };
+    /// Mutable-address supplier for replace writes (const side prunes to null).
+    fn apRef(_: *W, ptr: anytype) ?*Air.Inst.Ref {
+        if (read_only) return null;
+        return ptr;
+    }
+    fn apExtra(_: *W, ptr: anytype) ?*Air.Inst.Ref {
+        if (read_only) return null;
+        return @ptrCast(ptr);
+    }
+    fn slot(_: *W, val: Air.Inst.Ref, ptr: ?*Air.Inst.Ref, ctx: Ctx) Res {
+        const t = val.toIndex() orelse return .{ .ok = true, .found = false };
         switch (ctx) {
             .find => |f| return .{ .ok = true, .found = t == f },
             .verify => |set| {
@@ -8196,18 +8230,24 @@ const RefWalker = struct {
             },
             .replace => |r| {
                 if (t != r.old) return .{ .ok = true, .found = false };
-                ref_ptr.* = r.new;
+                const p = ptr orelse {
+                    log.debug("zassert: replace on read-only walker", .{});
+                    return .{ .ok = false, .found = false };
+                };
+                p.* = r.new;
                 return .{ .ok = true, .found = true };
             },
         }
     }
 
-    fn extra(w: *RefWalker, tag: Air.Inst.Tag, payload: u32, ctx: Ctx) Res {
+    fn extra(w: *W, tag: Air.Inst.Tag, payload: u32, ctx: Ctx) Res {
         const items = w.sema.air_extra.items;
         const bin2 = struct {
-            fn f(w2: *RefWalker, p: u32, ctx2: Ctx) Res {
-                const r1 = w2.slot(@ptrCast(&w2.sema.air_extra.items[p]), ctx2);
-                const r2 = w2.slot(@ptrCast(&w2.sema.air_extra.items[p + 1]), ctx2);
+            fn f(w2: *W, p: u32, ctx2: Ctx) Res {
+                const ea = &w2.sema.air_extra.items[p];
+                const eb = &w2.sema.air_extra.items[p + 1];
+                const r1 = w2.slot(@as(Air.Inst.Ref, @enumFromInt(ea.*)), w2.apExtra(ea), ctx2);
+                const r2 = w2.slot(@as(Air.Inst.Ref, @enumFromInt(eb.*)), w2.apExtra(eb), ctx2);
                 return .{ .ok = r1.ok and r2.ok, .found = r1.found or r2.found };
             }
         }.f;
@@ -8223,26 +8263,40 @@ const RefWalker = struct {
             // layer).
             .vector_store_elem => return bin2(w, payload, ctx),
             .struct_field_ptr, .struct_field_val => {
-                return w.slot(@ptrCast(&items[payload]), ctx);
+                const e = &items[payload];
+                return w.slot(@as(Air.Inst.Ref, @enumFromInt(e.*)), w.apExtra(e), ctx);
             },
-            .union_init => return w.slot(@ptrCast(&items[payload + 1]), ctx),
-            .field_parent_ptr => return w.slot(@ptrCast(&items[payload]), ctx),
+            .union_init => {
+                const e = &items[payload + 1];
+                return w.slot(@as(Air.Inst.Ref, @enumFromInt(e.*)), w.apExtra(e), ctx);
+            },
+            .field_parent_ptr => {
+                const e = &items[payload];
+                return w.slot(@as(Air.Inst.Ref, @enumFromInt(e.*)), w.apExtra(e), ctx);
+            },
             .cmpxchg_weak, .cmpxchg_strong => {
-                const r1 = w.slot(@ptrCast(&items[payload]), ctx);
-                const r2 = w.slot(@ptrCast(&items[payload + 1]), ctx);
-                const r3 = w.slot(@ptrCast(&items[payload + 2]), ctx);
+                const e0 = &items[payload];
+                const e1 = &items[payload + 1];
+                const e2 = &items[payload + 2];
+                const r1 = w.slot(@as(Air.Inst.Ref, @enumFromInt(e0.*)), w.apExtra(e0), ctx);
+                const r2 = w.slot(@as(Air.Inst.Ref, @enumFromInt(e1.*)), w.apExtra(e1), ctx);
+                const r3 = w.slot(@as(Air.Inst.Ref, @enumFromInt(e2.*)), w.apExtra(e2), ctx);
                 return .{
                     .ok = r1.ok and r2.ok and r3.ok, .found = r1.found or r2.found or r3.found,
                 };
             },
-            .atomic_rmw => return w.slot(@ptrCast(&items[payload]), ctx),
+            .atomic_rmw => {
+                const e = &items[payload];
+                return w.slot(@as(Air.Inst.Ref, @enumFromInt(e.*)), w.apExtra(e), ctx);
+            },
             .call, .call_always_tail, .call_never_tail, .call_never_inline => {
                 const n: usize = @intCast(items[payload]);
                 var ok = true;
                 var found = false;
                 var k: usize = 0;
                 while (k < n) : (k += 1) {
-                    const r = w.slot(@ptrCast(&items[payload + 1 + k]), ctx);
+                    const e = &items[payload + 1 + k];
+                    const r = w.slot(@as(Air.Inst.Ref, @enumFromInt(e.*)), w.apExtra(e), ctx);
                     ok = ok and r.ok;
                     found = found or r.found;
                 }
@@ -8259,7 +8313,7 @@ const RefWalker = struct {
         }
     }
 
-    fn visit(w: *RefWalker, idx: Air.Inst.Index, ctx: Ctx) Zcu.SemaError!Res {
+    fn visit(w: *W, idx: Air.Inst.Index, ctx: Ctx) Zcu.SemaError!Res {
         const sema = w.sema;
         const tags = sema.air_instructions.items(.tag);
         const datas = sema.air_instructions.items(.data);
@@ -8273,7 +8327,10 @@ const RefWalker = struct {
             .tag_name, .error_name, .sqrt, .sin, .cos, .tan, .exp, .exp2, .log, .log2,
             .log10, .floor, .ceil, .round, .trunc_float, .neg, .neg_optimized,
             .cmp_lt_errors_len, .set_err_return_trace, .c_va_end,
-            => return w.slot(&datas[@intFromEnum(idx)].un_op, ctx),
+            => {
+                const d = &datas[@intFromEnum(idx)].un_op;
+                return w.slot(d.*, w.apRef(d), ctx);
+            },
             // bin_op (print writeBinOp group): dual value operands.
             .add, .add_optimized, .add_safe, .add_wrap, .add_sat, .sub, .sub_optimized,
             .sub_safe, .sub_wrap, .sub_sat, .mul, .mul_optimized, .mul_safe, .mul_wrap,
@@ -8286,8 +8343,10 @@ const RefWalker = struct {
             .cmp_lt_optimized, .cmp_lte_optimized, .cmp_eq_optimized, .cmp_gte_optimized,
             .cmp_gt_optimized, .cmp_neq_optimized, .memcpy, .memmove, .memset, .memset_safe,
             => {
-                const r1 = w.slot(&datas[@intFromEnum(idx)].bin_op.lhs, ctx);
-                const r2 = w.slot(&datas[@intFromEnum(idx)].bin_op.rhs, ctx);
+                const dl = &datas[@intFromEnum(idx)].bin_op.lhs;
+                const dr = &datas[@intFromEnum(idx)].bin_op.rhs;
+                const r1 = w.slot(dl.*, w.apRef(dl), ctx);
+                const r2 = w.slot(dr.*, w.apRef(dr), ctx);
                 return .{ .ok = r1.ok and r2.ok, .found = r1.found or r2.found };
             },
             // ty_op (print writeTyOp group + z_yield family): swap only the operand (type
@@ -8304,7 +8363,10 @@ const RefWalker = struct {
             .get_union_tag, .clz, .ctz, .popcount, .byte_swap, .bit_reverse, .abs,
             .error_set_has_value, .addrspace_cast, .c_va_arg, .c_va_copy,
             .z_yield, .z_task, .z_task_ty,
-            => return w.slot(&datas[@intFromEnum(idx)].ty_op.operand, ctx),
+            => {
+                const d = &datas[@intFromEnum(idx)].ty_op.operand;
+                return w.slot(d.*, w.apRef(d), ctx);
+            },
             // Value-less Refs (no_op/.ty/.arg/dbg/repeat/inferred/ty_nav family): safely
             // ignored.
             .trap, .breakpoint, .dbg_empty_stmt, .unreach, .ret_addr, .frame_addr,
@@ -8317,7 +8379,10 @@ const RefWalker = struct {
             => return .{ .ok = true, .found = false },
             // br: swap only the operand (block_inst is an index). switch_dispatch takes
             // the SKIP road.
-            .br => return w.slot(&datas[@intFromEnum(idx)].br.operand, ctx),
+            .br => {
+                const d = &datas[@intFromEnum(idx)].br.operand;
+                return w.slot(d.*, w.apRef(d), ctx);
+            },
             // pl_op + no Ref extra: swapping the operand suffices.
             .cond_br, .@"try", .try_cold, .try_ptr, .try_ptr_cold,
             .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline, .wasm_memory_grow,
@@ -8325,28 +8390,37 @@ const RefWalker = struct {
             // z_condbr payload is a pure id pair (ZCondBr); only the operand is
             // a true reference.
             .z_condbr,
-            => return w.slot(&datas[@intFromEnum(idx)].pl_op.operand, ctx),
+            => {
+                const d = &datas[@intFromEnum(idx)].pl_op.operand;
+                return w.slot(d.*, w.apRef(d), ctx);
+            },
             // pl_op + switch extra: swap only the operand (the tested value is the true
             // reference); skip all of extra - hints are u32 bags, items/ranges are
             // comptime constants (toIndex always null, swapping harmless but pointless),
             // bodies are index tables (flat scan covers each). Swapping the match table by
             // mistake = silent miscompile, so explicitly skipped.
-            .switch_br, .loop_switch_br => return w.slot(&datas[@intFromEnum(idx)].pl_op.operand, ctx),
+            .switch_br, .loop_switch_br => {
+                const d = &datas[@intFromEnum(idx)].pl_op.operand;
+                return w.slot(d.*, w.apRef(d), ctx);
+            },
             // pl_op+Bin extra:operand+lhs/rhs.
             .select, .mul_add => {
-                const r1 = w.slot(&datas[@intFromEnum(idx)].pl_op.operand, ctx);
+                const d = &datas[@intFromEnum(idx)].pl_op.operand;
+                const r1 = w.slot(d.*, w.apRef(d), ctx);
                 const r2 = w.extra(tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
                 return .{ .ok = r1.ok and r2.ok, .found = r1.found or r2.found };
             },
             // pl_op+AtomicRmw extra:operand+extra.operand.
             .atomic_rmw => {
-                const r1 = w.slot(&datas[@intFromEnum(idx)].pl_op.operand, ctx);
+                const d = &datas[@intFromEnum(idx)].pl_op.operand;
+                const r1 = w.slot(d.*, w.apRef(d), ctx);
                 const r2 = w.extra(tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
                 return .{ .ok = r1.ok and r2.ok, .found = r1.found or r2.found };
             },
             // pl_op + Call extra: func (operand) + args table.
             .call, .call_always_tail, .call_never_tail, .call_never_inline => {
-                const r1 = w.slot(&datas[@intFromEnum(idx)].pl_op.operand, ctx);
+                const d = &datas[@intFromEnum(idx)].pl_op.operand;
+                const r1 = w.slot(d.*, w.apRef(d), ctx);
                 const r2 = w.extra(tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
                 return .{ .ok = r1.ok and r2.ok, .found = r1.found or r2.found };
             },
@@ -8358,14 +8432,18 @@ const RefWalker = struct {
             // z_spawn = ZSpawn{allocator, call, alloc}, visit all three slots.
             .@"z_call" => {
                 const pay = datas[@intFromEnum(idx)].ty_pl.payload;
-                return w.slot(@ptrCast(&w.sema.air_extra.items[pay + 1]), ctx);
+                const e = &w.sema.air_extra.items[pay + 1];
+                return w.slot(@as(Air.Inst.Ref, @enumFromInt(e.*)), w.apExtra(e), ctx);
             },
             .z_spawn => {
                 const pay = datas[@intFromEnum(idx)].ty_pl.payload;
                 const items = w.sema.air_extra.items;
-                const r1 = w.slot(@ptrCast(&items[pay]), ctx);
-                const r2 = w.slot(@ptrCast(&items[pay + 1]), ctx);
-                const r3 = w.slot(@ptrCast(&items[pay + 2]), ctx);
+                const e0 = &items[pay];
+                const e1 = &items[pay + 1];
+                const e2 = &items[pay + 2];
+                const r1 = w.slot(@as(Air.Inst.Ref, @enumFromInt(e0.*)), w.apExtra(e0), ctx);
+                const r2 = w.slot(@as(Air.Inst.Ref, @enumFromInt(e1.*)), w.apExtra(e1), ctx);
+                const r3 = w.slot(@as(Air.Inst.Ref, @enumFromInt(e2.*)), w.apExtra(e2), ctx);
                 return .{
                     .ok = r1.ok and r2.ok and r3.ok, .found = r1.found or r2.found or r3.found,
                 };
@@ -8380,11 +8458,21 @@ const RefWalker = struct {
             .cmpxchg_weak, .cmpxchg_strong, .cmp_vector, .cmp_vector_optimized,
             => return w.extra(tag, datas[@intFromEnum(idx)].ty_pl.payload, ctx),
             // Independent variants: atomic_load/prefetch/reduce/vector_store_elem.
-            .atomic_load => return w.slot(&datas[@intFromEnum(idx)].atomic_load.ptr, ctx),
-            .prefetch => return w.slot(&datas[@intFromEnum(idx)].prefetch.ptr, ctx),
-            .reduce, .reduce_optimized => return w.slot(&datas[@intFromEnum(idx)].reduce.operand, ctx),
+            .atomic_load => {
+                const d = &datas[@intFromEnum(idx)].atomic_load.ptr;
+                return w.slot(d.*, w.apRef(d), ctx);
+            },
+            .prefetch => {
+                const d = &datas[@intFromEnum(idx)].prefetch.ptr;
+                return w.slot(d.*, w.apRef(d), ctx);
+            },
+            .reduce, .reduce_optimized => {
+                const d = &datas[@intFromEnum(idx)].reduce.operand;
+                return w.slot(d.*, w.apRef(d), ctx);
+            },
             .vector_store_elem => {
-                const r1 = w.slot(&datas[@intFromEnum(idx)].vector_store_elem.vector_ptr, ctx);
+                const d = &datas[@intFromEnum(idx)].vector_store_elem.vector_ptr;
+                const r1 = w.slot(d.*, w.apRef(d), ctx);
                 const r2 = w.extra(tag, datas[@intFromEnum(idx)].vector_store_elem.payload, ctx);
                 return .{ .ok = r1.ok and r2.ok, .found = r1.found or r2.found };
             },
@@ -8395,6 +8483,12 @@ const RefWalker = struct {
         }
     }
 };
+
+}
+
+const RefWalker = Walker(*Sema);
+/// Survey-phase read-only walker (find/verify only; replace structurally impossible).
+const FindWalker = Walker(*const Sema);
 
 // ==== Part 16: zAssert self-verification family ====
 /// Assertion kit: AIR snapshot + rollback (lowerLeaf/lowerCompositor
@@ -8496,7 +8590,7 @@ fn zAssertLowered(sema: *Sema) Zcu.SemaError!bool {
 /// Nested-body decoding (read-only, zero mutation; null = out-of-bounds / bad shape;
 /// switch arms v1 skipped, under-coverage documented).
 const ZKids = struct { n: usize, b: [2][]const Air.Inst.Index };
-fn zAssertKids(sema: *Sema, inst: Air.Inst.Index) ?ZKids {
+fn zAssertKids(sema: *const Sema, inst: Air.Inst.Index) ?ZKids {
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     const xitems = sema.air_extra.items;
@@ -8699,7 +8793,7 @@ const CfgSurvey = struct {
 
     fn run(
         s: *CfgSurvey,
-        sema: *Sema,
+        sema: *const Sema,
         func_index: InternPool.Index,
         main_body: []const Air.Inst.Index,
     ) Zcu.SemaError!void {
@@ -8748,7 +8842,7 @@ const CfgSurvey = struct {
 
     fn addBody(
         s: *CfgSurvey,
-        sema: *Sema,
+        sema: *const Sema,
         owner: Air.Inst.Index,
         slot: Slot,
         aux: u32,
@@ -8767,7 +8861,7 @@ const CfgSurvey = struct {
 
     fn walkBody(
         s: *CfgSurvey,
-        sema: *Sema,
+        sema: *const Sema,
         body_id: u32,
         body: []const Air.Inst.Index,
         loop_depth: u32,
