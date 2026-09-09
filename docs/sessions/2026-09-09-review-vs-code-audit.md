@@ -1,7 +1,8 @@
 # Review ↔ 代码现状核对清单（2026-09-09，HEAD=`2fdaaa66`，103/17/0/0）
 
 > 更新志：09-09 夜批量刷新（P0-2/P0-3 部分/P1-6/P1-7 部分/P2-11/P2-12/P3-14/P3-15/P3-17/P3-18 关闭；计测全重跑）。
-> 更新志2：夜 #16 关账＋site/station 术语纠正＋#9 生命周期交付；#10/#13 记阻塞证据；修 4列表多余空列。
+> 更新志2：夜 #16 关账＋site/station 术语纠正＋#9 生命周期交付；#13 记阻塞证据；修 4列表多余空列。
+> 更新志3：夜 #10 关账（61560bd9，双绿；HEAD 同步下轮）。
 
 > 依据：`docs/sessions/2026-09-07-zlower-code-review.md`（854 行，含 §13.x 历次验收）逐章
 > open 项提取 → 对 `src/z_lower.zig` 10345 行与 `docs/` 实测核对。目的：合批前唯一事实源。
@@ -34,6 +35,7 @@
 | 21 | log scrub（58→18，删 40＋级联 7） | P3-14 | 4b269cb0，2+/138-，双绿；保留清单见记档 |
 | 22 | isomorphic 分诊（7 改 68 留）＋unreachable 补 why（16 点） | P3-15/P3-17 | 4391670c＋fc7757f2，纯注释 |
 | 23 | R 缩写尾差＋识别词汇 station→site 对齐（9 处） | §13.17 | 6a7b2af0；7 改名＋9 注释；103/17/0/0 双绿 |
+| 24 | survey 期 const（Walker 泛化＋签名翻转＋shadow） | §13.6 P2 | 61560bd9；170+/76-；103/17/0/0 双绿 |
 > 注：本文件为作者侧唯一事实源；其余 open 项见下。docs/conventions.md 与
 > 2026-09-07-zlower-code-review.md 的工作树脏改动属另一侧在用，保持不动。
 
@@ -60,7 +62,7 @@
 |---|---|---|---|
 | 8 | tagOf/dataOf 迁移不全 | §13.10（285 处→处方） | `air_instructions.items` 直碰 **72 处**（helper 波带走 2 处；残余为 OOB 风险点＋惯用法噪音） |
 | 9 | ✅ marker 生命周期五阶段文档 | §13.6 P2 | docs/zpass-marker-lifecycle.md（挂载→识别→改写→装配→残留＋跃迁守卫） |
-| 10 | survey 期 const 化（类型级强制纯读） | §13.6 P2 | 7 识别器已验证零 sema 写（实证只读）；阻塞点＝RefWalker 持 *Sema（含 replace 写路径）＋airViewOf 等读 helper 级联，需先做读写拆分（半日级：Walker 230 行 comptime 泛化＋~10 helper 翻签名＋triage＋双矩阵；排期建议＝P4-3 前置，新门代码生而带 guard） |
+| 10 | ✅ survey 期 const 化（类型级强制纯读） | §13.6 P2 | 61560bd9：6 识别器签名 const＋3 大 root 内部 shadow（sema_mut 17 处点名：7 resolveValue＋3 兄弟调用＋1 相变分发）；Walker(SemaPtr) 单遍历零漂移＋8 find 迁 FindWalker；零 constCast；8 轮 triage 全良性；双绿 |
 | 11 | ✅ FieldId（裸索引清零） | §13.6 P2 | 7 裸 0→z_frame_field_pc（见已关闭 #19） |
 | 12 | ✅ 文件级导航横幅 | §13.11 | 17 横幅＋19 行 TOC，纯增（见已关闭 #20） |
 
