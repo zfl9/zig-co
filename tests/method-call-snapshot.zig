@@ -1,4 +1,8 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // V73 closeout (formerly tests-bug/struct-method-call-link-crash.zig): a struct method
 // call snapshot read across a suspend.
 //
@@ -30,15 +34,15 @@ z_fn job() u32 {
     var c = Counter{ .n = 5 };
     const v = c.get();
     c.inc();
-    @yield();
+    _ = @yield();
     return v * 1000 + c.n;
 }
 
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), job, .{});
-    while (@resume(rt) != 1) {}
-    const got: u32 = rt.result;
+    while (rt.state == .yielded) @resume(rt, .{});
+    const got: u32 = rt.state.done;
     if (got != 5006) {
         std.debug.print("FAIL method-call-snapshot: got {d} want 5006\n", .{got});
         return error.SnapshotViolation;
