@@ -4,8 +4,13 @@
 
 const std = @import("std");
 
+pub const ztask_meta = struct {
+    pub const ResultType = []u32;
+    pub const ResumeArg = struct {};
+};
+
 z_fn fill_slice(buf: []u32) []u32 {
-    @yield();
+    _ = @yield();
     for (buf) |*b| b.* = 99;
     return buf;
 }
@@ -15,15 +20,15 @@ pub fn main() !void {
     const gpa = gpa_state.allocator();
     var buf: [4]u32 = .{ 1, 2, 3, 4 };
     const rt = try @spawn(gpa, fill_slice, .{&buf});
-    while (@resume(rt) != 1) {}
+    while (rt.state == .yielded) @resume(rt, .{});
     // the returned slice should point at main's buf (the write-back takes effect)
-    const s = rt.result;
-    if (s.len != 4) std.debug.panic("len want 4, got {d}", .{s.len});
+    const s = rt.state.done;
+    if (s.len != 4) return error.LenWant4;
     var ok = true;
     for (s) |v| {
         if (v != 99) ok = false;
     }
-    if (!ok) std.debug.panic("fill failed: {d}{d}{d}{d}", .{ s[0], s[1], s[2], s[3] });
-    if (buf[0] != 99 or buf[3] != 99) std.debug.panic("main buf not written", .{});
+    if (!ok) return error.FillFailed;
+    if (buf[0] != 99 or buf[3] != 99) return error.MainBufNotWritten;
     std.debug.print("ok: slice write-back\n", .{});
 }
