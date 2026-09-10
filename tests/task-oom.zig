@@ -19,17 +19,20 @@ var failing_vtable: std.mem.Allocator.VTable = .{
 };
 var failing_alloc: std.mem.Allocator = .{ .ptr = &null_ctx, .vtable = &failing_vtable };
 
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 z_fn counter() u32 {
-    @yield();
+    _ = @yield();
     return 7;
 }
-pub fn main() void {
-    const r = @spawn(failing_alloc, counter, .{});
-    const err = r catch |e| {
+pub fn main() !void {
+    const r = @spawn(failing_alloc, counter, .{}) catch |e| {
         std.debug.print("oom: {s}\n", .{@errorName(e)});
         if (e == error.OutOfMemory) return;
         @panic("unexpected error");
     };
-    _ = err;
+    _ = r;
     @panic("spawn should have failed with OutOfMemory");
 }

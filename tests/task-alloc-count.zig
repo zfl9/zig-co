@@ -30,18 +30,22 @@ var count_vtable: std.mem.Allocator.VTable = .{
 };
 var count_alloc: std.mem.Allocator = .{ .ptr = &calls, .vtable = &count_vtable };
 
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 z_fn worker(n: u32) u32 {
-    @yield();
+    _ = @yield();
     return n + 1;
 }
-pub fn main() void {
+pub fn main() !void {
     const rt = @spawn(count_alloc, worker, .{41}) catch return;
-    const s1 = @resume(rt);
-    const s2 = @resume(rt);
-    std.debug.print("calls={d} len={d} t:{d}{d} r={d}\n", .{ calls, last_len, s1, s2, rt.result });
+    // One suspension; drive exactly to completion (signals are gone).
+    while (rt.state == .yielded) @resume(rt, .{});
+    std.debug.print("calls={d} len={d} r={d}\n", .{ calls, last_len, rt.state.done });
     if (calls != 1) @panic("alloc should be called exactly once");
     if (last_len == 0) @panic("frame size should be nonzero");
-    if (rt.result != 42) @panic("value mismatch");
+    if (rt.state.done != 42) @panic("value mismatch");
     // A task frame is never reclaimed (design item 1): here it is freed explicitly to avoid a leak
     const bytes: []u8 = @as([*]u8, @ptrCast(rt))[0..last_len];
     count_alloc.free(bytes);

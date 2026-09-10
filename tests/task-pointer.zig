@@ -3,11 +3,15 @@ const std = @import("std");
 // even inside a nested leaf it returns the root, not its own child frame)
 var seen_leaf: usize = 0;
 var seen_parent: usize = 0;
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 z_fn leaf(v: u32) u32 {
-    @yield();
+    _ = @yield();
     const me = @task();
     seen_leaf = @intFromPtr(me);
-    std.debug.print("leaf zself={*} idx={d}\n", .{ me, me.index });
+    std.debug.print("leaf zself={*}\n", .{me});
     return v + 1;
 }
 z_fn parent() u32 {
@@ -21,12 +25,11 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, parent, .{});
-    const s1 = @resume(rt);
-    const s2 = @resume(rt);
-    std.debug.print("t:{d}{d}\n", .{ s1, s2 });
+    // One suspension (leaf's yield); drive exactly to completion (re-driving done
+    // is UB, so the original second resume is inexpressible).
+    while (rt.state == .yielded) @resume(rt, .{});
     const expect = @intFromPtr(rt);
-    if (seen_leaf != expect) @panic("@task() in nested leaf must be the root frame");
-    if (seen_parent != expect) @panic("@task() in worker must be the root frame");
-    if (rt.result != 42) @panic("want leaf(41)+1=42");
-    if (s1 != 1 or s2 != 1) @panic("chain should complete on first resume + ldone");
+    if (seen_leaf != expect) return error.LeafTaskMustBeRoot;
+    if (seen_parent != expect) return error.ParentTaskMustBeRoot;
+    if (rt.state.done != 42) return error.Want42;
 }

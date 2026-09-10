@@ -4,8 +4,13 @@
 
 const std = @import("std");
 
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
+
 z_fn leaf(v: u32) u32 {
-    @yield();
+    _ = @yield();
     return v;
 }
 
@@ -14,7 +19,7 @@ z_fn mid(v: u32) u32 {
     const r = z_call leaf(v);
     // after resuming: @task() should still point at the root frame (mid's root)
     const t = @task();
-    if (t.canceled) return 0;
+    if (t.canceling) return 0;
     return r + 1;
 }
 
@@ -23,13 +28,13 @@ pub fn main() !void {
     const gpa = gpa_state.allocator();
     // Scenario A: normal completion
     const rt = try @spawn(gpa, mid, .{7});
-    while (@resume(rt) != 1) {}
-    if (rt.result != 8) std.debug.panic("A want 8, got {d}", .{rt.result});
-    // Scenario B: cancel during the suspend -> after mid resumes it checks @task().canceled ->
+    while (rt.state == .yielded) @resume(rt, .{});
+    if (rt.state.done != 8) return error.AWant8;
+    // Scenario B: cancel during the suspend -> after mid resumes it checks @task().canceling ->
     // returns 0 early
     const rt2 = try @spawn(gpa, mid, .{7});
-    @cancel(rt2);
-    while (@resume(rt2) != 1) {}
-    if (rt2.result != 0) std.debug.panic("B want 0, got {d}", .{rt2.result});
+    @cancel(rt2, .{});
+    while (rt2.state == .yielded) @resume(rt2, .{});
+    if (rt2.state.done != 0) return error.BWant0;
     std.debug.print("ok: @task in nested z_call\n", .{});
 }
