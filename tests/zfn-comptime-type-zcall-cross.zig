@@ -1,4 +1,10 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    // Unit-scoped meta admits one root type (u32 here); the u16/u8 instantiations
+    // keep their signatures and their spawns pin the gate (nothing deleted).
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // A comptime type parameter with a cross-segment z_call (the j%len layout is the most sensitive)
 // Inside z_fn f(comptime T: type, x: T), z_call g(x) then @yield and return x;
 // T is a comptime type parameter and x crosses segments; two instantiations u32/u16 verify
@@ -8,19 +14,19 @@ z_fn leaf(x: u32) u32 {
 }
 z_fn worker(comptime T: type, x: T) T {
     const tmp = z_call leaf(@as(u32, x));
-    @yield();
+    _ = @yield();
     return @as(T, @intCast(tmp - 1));
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const a = gpa.allocator();
     const rt1 = try @spawn(a, worker, .{ u32, 42 });
-    while (@resume(rt1) == 0) {}
-    if (rt1.result != 42) @panic("u32 mismatch");
+    while (rt1.state == .yielded) @resume(rt1, .{});
+    if (rt1.state.done != 42) return error.U32Mismatch;
     const rt2 = try @spawn(a, worker, .{ u16, 7 });
-    while (@resume(rt2) == 0) {}
-    if (rt2.result != 7) @panic("u16 mismatch");
+    while (rt2.state == .yielded) @resume(rt2, .{});
+    if (rt2.state.done != 7) return error.U16Mismatch;
     const rt3 = try @spawn(a, worker, .{ u8, 9 });
-    while (@resume(rt3) == 0) {}
-    if (rt3.result != 9) @panic("u8 mismatch");
+    while (rt3.state == .yielded) @resume(rt3, .{});
+    if (rt3.state.done != 9) return error.U8Mismatch;
 }

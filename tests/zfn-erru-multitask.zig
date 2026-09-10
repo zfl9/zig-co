@@ -1,13 +1,18 @@
 // Combined: multiple tasks plus error unions (parallel tasks, one failing and one succeeding)
 const std = @import("std");
 
+pub const ztask_meta = struct {
+    pub const ResultType = anyerror!u32;
+    pub const ResumeArg = struct {};
+};
+
 z_fn good(n: u32) anyerror!u32 {
-    @yield();
+    _ = @yield();
     return n * 10;
 }
 
 z_fn bad(n: u32) anyerror!u32 {
-    @yield();
+    _ = @yield();
     if (n == 0) return error.Boom;
     return n;
 }
@@ -17,25 +22,36 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const rt1 = try @spawn(alloc, good, .{3});
     const rt2 = try @spawn(alloc, bad, .{0});
-    var sig: u8 = undefined;
     var done: u32 = 0;
+    var done1 = false;
+    var done2 = false;
     var guard: u32 = 0;
     while (done < 2) {
         guard += 1;
-        if (guard > 20) @panic("loop guard");
-        sig = @resume(rt1);
-        if (sig == 1) done += 1;
-        sig = @resume(rt2);
-        if (sig == 1) done += 1;
+        if (guard > 20) return error.LoopGuard;
+        if (!done1) {
+            if (rt1.state == .yielded) @resume(rt1, .{});
+            if (rt1.state == .done) {
+                done1 = true;
+                done += 1;
+            }
+        }
+        if (!done2) {
+            if (rt2.state == .yielded) @resume(rt2, .{});
+            if (rt2.state == .done) {
+                done2 = true;
+                done += 1;
+            }
+        }
     }
-    if (rt1.result) |v| {
-        if (v != 30) @panic("good: want 30");
+    if (rt1.state.done) |v| {
+        if (v != 30) return error.GoodWant30;
     } else |_| {
-        @panic("good: unexpected error");
+        return error.GoodUnexpectedError;
     }
-    if (rt2.result) |_| {
-        @panic("bad: expected error");
+    if (rt2.state.done) |_| {
+        return error.BadExpectedError;
     } else |e| {
-        if (e != error.Boom) @panic("bad: wrong error");
+        if (e != error.Boom) return error.BadWrongError;
     }
 }

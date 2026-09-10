@@ -5,8 +5,13 @@
 //   - after @resume completes, main unwraps rt.result (the error union) with if/else
 const std = @import("std");
 
+pub const ztask_meta = struct {
+    pub const ResultType = anyerror!u32;
+    pub const ResumeArg = struct {};
+};
+
 z_fn half(id: u32) anyerror!u32 {
-    @yield();
+    _ = @yield();
     if (id > 10) return error.TooBig;
     return id * 2;
 }
@@ -15,14 +20,10 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, half, .{4});
-    var sig: u8 = undefined;
-    while (true) {
-        sig = @resume(rt);
-        if (sig == 1) break;
-    }
-    if (rt.result) |v| {
-        if (v != 8) @panic("zfn-error-union: value mismatch");
+    while (rt.state == .yielded) @resume(rt, .{});
+    if (rt.state.done) |v| {
+        if (v != 8) return error.ValueMismatch;
     } else |_| {
-        @panic("zfn-error-union: unexpected error");
+        return error.UnexpectedError;
     }
 }

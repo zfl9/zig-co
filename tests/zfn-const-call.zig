@@ -6,8 +6,13 @@
 // suspend -- covering the "constant call" path.
 const std = @import("std");
 
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
+
 z_fn rep(seed: u32) u32 {
-    @yield();
+    _ = @yield();
     return seed * 3; // 3: a compile-time constant; seed: passed in at the call site (5)
 }
 
@@ -15,13 +20,11 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, rep, .{5});
-    var sig: u8 = undefined;
     var n: u32 = 0;
-    while (true) {
-        sig = @resume(rt);
+    while (rt.state == .yielded) {
+        @resume(rt, .{});
         n += 1;
-        if (n > 5) @panic("too many resumes");
-        if (sig == 1) break;
+        if (n > 5) return error.TooManyResumes;
     }
-    if (rt.result != 15) @panic("zfn-const-call: want 15");
+    if (rt.state.done != 15) return error.Want15;
 }
