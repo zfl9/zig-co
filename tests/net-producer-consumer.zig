@@ -6,6 +6,11 @@
 // lost or duplicated).
 const std = @import("std");
 
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
+
 var g_slot: u32 = 0;
 var g_in: u32 = 0;
 var g_out: u32 = 0;
@@ -15,7 +20,7 @@ z_fn producer(items: u32) u32 {
     while (i < items) : (i += 1) {
         g_slot = i + 1;
         g_in += 1;
-        @yield();
+        _ = @yield();
     }
     return g_in;
 }
@@ -27,7 +32,7 @@ z_fn consumer(limit: u32) u32 {
             g_out += 1;
             g_slot = 0;
         }
-        @yield();
+        _ = @yield();
     }
     return g_out;
 }
@@ -37,19 +42,26 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const p = try @spawn(alloc, producer, .{4});
     const c = try @spawn(alloc, consumer, .{4});
-    var sp: u8 = 0;
-    var sc: u8 = 0;
+    var done_p = false;
+    var done_c = false;
     var round: u32 = 0;
     // Alternate driving: produce one beat -> consume one beat (a cooperative event loop)
-    while (!(sp == 1 and sc == 1)) {
+    while (!(done_p and done_c)) {
         round += 1;
-        if (round > 12) std.debug.panic("producer-consumer: too many rounds", .{});
-        if (sp != 1) sp = @resume(p);
-        if (sc != 1) sc = @resume(c);
+        if (round > 12) return error.TooManyRounds;
+        if (!done_p) {
+            if (p.state == .yielded) @resume(p, .{});
+            if (p.state == .done) done_p = true;
+        }
+        if (!done_c) {
+            if (c.state == .yielded) @resume(c, .{});
+            if (c.state == .done) done_c = true;
+        }
         // when the producer finishes early, give the consumer an extra beat
-        if (sp == 1 and sc != 1) sc = @resume(c);
+        if (done_p and !done_c and c.state == .yielded) @resume(c, .{});
+        if (c.state == .done) done_c = true;
     }
-    if (g_in != 4) std.debug.panic("produced want 4, got {d}", .{g_in});
-    if (g_out != 4) std.debug.panic("consumed want 4, got {d}", .{g_out});
-    if (p.result != 4 or c.result != 4) std.debug.panic("results {d}/{d}", .{ p.result, c.result });
+    if (g_in != 4) return error.ProducedWant4;
+    if (g_out != 4) return error.ConsumedWant4;
+    if (p.state.done != 4 or c.state.done != 4) return error.ResultsWant44;
 }

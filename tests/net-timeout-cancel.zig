@@ -6,12 +6,17 @@
 // early and does not increment.
 const std = @import("std");
 
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
+
 var g_done: u32 = 0;
 
 z_fn io(len: u32) u32 {
     var i: u32 = 0;
     while (i < len) : (i += 1) {
-        @yield();
+        _ = @yield();
     }
     return len;
 }
@@ -27,31 +32,44 @@ z_fn conn(id: u32) u32 {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
-    const F = @TypeOf(try @spawn(alloc, conn, .{0}));
-    var tasks: [4]F = undefined;
+    // NOTE: tasks stay individually named (the pass resolves drives via the same-body
+    // spawn chain; array-stored handles do not lower yet).
+    const t0 = try @spawn(alloc, conn, .{0});
+    const t1 = try @spawn(alloc, conn, .{1});
+    const t2 = try @spawn(alloc, conn, .{2});
+    const t3 = try @spawn(alloc, conn, .{3});
     var sig: [4]u8 = .{ 0, 0, 0, 0 };
-    tasks[0] = try @spawn(alloc, conn, .{0});
-    tasks[1] = try @spawn(alloc, conn, .{1});
-    tasks[2] = try @spawn(alloc, conn, .{2});
-    tasks[3] = try @spawn(alloc, conn, .{3});
     var round: u32 = 0;
     while (true) {
         round += 1;
-        if (round > 10) std.debug.panic("timeout-cancel: too many rounds", .{});
+        if (round > 10) return error.TooManyRounds;
         var all_done = true;
-        for (&sig, 0..) |*s, i| {
-            if (s.* != 1) s.* = @resume(tasks[i]);
-            if (s.* != 1) all_done = false;
+        if (sig[0] != 1) {
+            if (t0.state == .yielded) @resume(t0, .{});
+            if (t0.state == .done or t0.state == .canceled) sig[0] = 1 else all_done = false;
+        }
+        if (sig[1] != 1) {
+            if (t1.state == .yielded) @resume(t1, .{});
+            if (t1.state == .done or t1.state == .canceled) sig[1] = 1 else all_done = false;
+        }
+        if (sig[2] != 1) {
+            if (t2.state == .yielded) @resume(t2, .{});
+            if (t2.state == .done or t2.state == .canceled) sig[2] = 1 else all_done = false;
+        }
+        if (sig[3] != 1) {
+            if (t3.state == .yielded) @resume(t3, .{});
+            if (t3.state == .done or t3.state == .canceled) sig[3] = 1 else all_done = false;
         }
         if (all_done) break;
         if (round == 2) { // timeout decision: cancel everything still suspended
-            for (sig, 0..) |s, i| {
-                if (s != 1) @cancel(tasks[i]);
-            }
+            if (sig[0] != 1) @cancel(t0, .{});
+            if (sig[1] != 1) @cancel(t1, .{});
+            if (sig[2] != 1) @cancel(t2, .{});
+            if (sig[3] != 1) @cancel(t3, .{});
         }
     }
     // Cancel semantics: @yield observes cancellation -- t2 (io4) and t3 (io6) are canceled at round 2 and
     // each returns early at its yield in round 5/6 (sig=1); t3 determines the total round count of 6.
-    if (round != 6) std.debug.panic("rounds want 6, got {d}", .{round});
-    if (g_done != 1) std.debug.panic("done want 1, got {d}", .{g_done});
+    if (round != 6) return error.RoundsWant6;
+    if (g_done != 1) return error.DoneWant1;
 }

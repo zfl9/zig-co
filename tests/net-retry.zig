@@ -5,12 +5,17 @@
 // across call instances (each z_call is a new child).
 const std = @import("std");
 
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
+
 var g_req: u32 = 0;
 var g_retry: u32 = 0;
 
 z_fn req(id: u32) anyerror!u32 {
     g_req += 1;
-    @yield();
+    _ = @yield();
     if (g_req == 1) return error.NetFail; // the first call must fail
     return id;
 }
@@ -28,14 +33,13 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, client, .{42});
-    var sig: u8 = 0;
     var n: u32 = 0;
-    while (sig != 1) {
+    while (rt.state == .yielded) {
         n += 1;
-        if (n > 8) std.debug.panic("net-retry: too many resumes", .{});
-        sig = @resume(rt);
+        if (n > 8) return error.TooManyResumes;
+        @resume(rt, .{});
     }
-    if (rt.result != 42) std.debug.panic("net-retry: want 42, got {d}", .{rt.result});
-    if (g_req != 2) std.debug.panic("net-retry: reqs want 2, got {d}", .{g_req});
-    if (g_retry != 1) std.debug.panic("net-retry: retries want 1, got {d}", .{g_retry});
+    if (rt.state.done != 42) return error.Want42;
+    if (g_req != 2) return error.ReqsWant2;
+    if (g_retry != 1) return error.RetriesWant1;
 }
