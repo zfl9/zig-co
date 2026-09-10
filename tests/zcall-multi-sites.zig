@@ -1,12 +1,16 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // Multiple z_call points: two different subtasks (children c0/c1 slots)
 z_fn leaf_a(v: u32) u32 {
-    @yield();
+    _ = @yield();
     return v + 1;
 }
 z_fn leaf_b(v: u32) u32 {
-    @yield();
-    @yield();
+    _ = @yield();
+    _ = @yield();
     return v * 2;
 }
 z_fn parent() u32 {
@@ -20,11 +24,9 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, parent, .{});
     var n: u32 = 0;
-    var sig: u8 = undefined;
-    while (true) {
-        sig = @resume(rt);
+    while (rt.state == .yielded) {
+        @resume(rt, .{});
         n += 1;
-        if (sig == 1) break;
     }
-    if (rt.result != 51) @panic("value mismatch");
+    if (rt.state.done != 51) return error.ValueMismatch;
 }
