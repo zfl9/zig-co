@@ -1,9 +1,13 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // z_call cancel propagation (ztask: `if (z_current()->is_canceled()) z__do_return()`):
 // after the subtask finishes, the parent checks the *root* frame's canceled; if canceled it finishes early,
 // skipping the code after the z_call
 z_fn leaf() u32 {
-    @yield();
+    _ = @yield();
     return 7;
 }
 z_fn worker() u32 {
@@ -17,18 +21,14 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     // Scenario A: cancel during the suspend -> propagation (worker finishes early, no printing)
     const rt = try @spawn(alloc, worker, .{});
-    @cancel(rt);
-    const s1 = @resume(rt);
-    const s2 = @resume(rt);
-    std.debug.print("t:{d}{d}\n", .{ s1, s2 });
+    @cancel(rt, .{});
+    while (rt.state == .yielded) @resume(rt, .{});
 }
 // Scenario B: no cancel -> the normal path (prints no-cancel)
 pub fn main2() !void {
     var gpa2 = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc2 = gpa2.allocator();
     const rt2 = try @spawn(alloc2, worker, .{});
-    const s1 = @resume(rt2);
-    const s2 = @resume(rt2);
-    std.debug.print("t2:{d}{d}\n", .{ s1, s2 });
-    if (rt2.result != 8) @panic("value mismatch");
+    while (rt2.state == .yielded) @resume(rt2, .{});
+    if (rt2.state.done != 8) return error.ValueMismatch;
 }
