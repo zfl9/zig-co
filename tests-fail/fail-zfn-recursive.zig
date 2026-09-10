@@ -1,11 +1,14 @@
-// error: 递归 z_fn（z_call 调用自身）——frame 类型在声明期合成并内嵌
-//        children union，递归目标 frame 即自身 = 无限大小递归类型，
-//        声明期无法合成；应优雅拒绝，不得崩溃。
+// error: a recursive z_fn (a z_call to itself) -- the frame type is synthesized at declaration time
+// and embeds
+//        the children union, so the recursive target frame is itself: an infinitely sized recursive type
+//        that cannot be synthesized; it must be rejected gracefully, never crash.
 //
-// 递归 z_fn（z_call 调用自身）——frame 类型在声明期合成并内嵌 children
-// union（每个 z_call 目标的 frame）——递归目标的 frame 即自身 = 无限大小
-// 的递归类型，声明期无法合成
-// 应优雅拒绝（编译期友好消息，如 "dependency loop detected"），不得崩溃
+// A recursive z_fn (a z_call to itself): the frame type is synthesized at declaration time and
+// embeds the children
+// union (the frame of every z_call target), so the recursive target frame is itself: an infinitely sized
+// recursive type that cannot be synthesized at declaration time
+// It must be rejected gracefully (a friendly compile-time message such as "dependency loop
+// detected"), never crash
 const std = @import("std");
 
 z_fn fact(n: u32, acc: u32) u32 {

@@ -1,5 +1,5 @@
 const std = @import("std");
-// P4b: z_call 泛型 comptime T 与 @spawn 同权
+// z_call on a generic comptime T has the same right as @spawn
 z_fn genericAdd(comptime T: type, a: T, b: T) T {
     return a + b;
 }

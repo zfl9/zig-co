@@ -1,6 +1,7 @@
 const std = @import("std");
-// A3: inline for 展开内 @yield 含 comptime var（P2）
-// inline for (0..3) 内 comptime var v 递增后 @yield，验证展开后多段重载与 comptime var 帧槽。
+// inline for with a @yield carrying a comptime var inside the unrolled body
+// A comptime var v increments inside inline for (0..3) and then @yield; verifies the multi-segment
+// reload and the comptime var frame slot after unrolling.
 z_fn worker() u32 {
     var sum: u32 = 0;
     inline for (0..3) |i| {

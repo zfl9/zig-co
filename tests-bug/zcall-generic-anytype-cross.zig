@@ -1,8 +1,9 @@
 const std = @import("std");
-// P4: z_call 泛型与 @spawn 同权（B2 真形态）
-// 任何 z_fn 均可被 @spawn，亦应可被 z_call；当前 z_call 泛型（anytype/comptime）
-// 被 Sema 判为 normal function（Sema.zig:1963/3048 z_fn_frame_ty 未含模板）。
-// 本探针以最小复现暴露该不一致：generic leaf 被 z_call。
+// z_call on a generic z_fn has the same right as @spawn
+// Any z_fn can be @spawn'ed and should also be callable through z_call; currently a generic z_call
+// (anytype/comptime)
+// is treated as a normal function by Sema (Sema.zig:1963/3048, z_fn_frame_ty does not include templates).
+// This probe exposes that inconsistency in a minimal form: a generic leaf called through z_call.
 z_fn genericAdd(a: anytype, b: anytype) @TypeOf(a + b) {
     return a + b;
 }

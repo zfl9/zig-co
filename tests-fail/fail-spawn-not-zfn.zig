@@ -1,4 +1,5 @@
-// error: @spawn 目标必须是 z_fn（普通函数无帧类型，无法合成 Task 帧）
+// error: the @spawn target must be a z_fn (a plain function has no frame type to synthesize a Task
+// frame from)
 const std = @import("std");
 fn plain() void {}
 pub fn main() !void {

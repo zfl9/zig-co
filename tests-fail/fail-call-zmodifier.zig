@@ -1,7 +1,7 @@
 // error: expected expression, found '.'
-// @call 的 z_call modifier 不被支持——z_call 是关键字，不是 CallModifier 枚举成员。
-// 语法层即被拒（.z_call 无法解析为表达式），Sema 的“use z_call / @spawn”优雅
-// 拒绝路径不可达（死路径，R2 验证）。固化此语法拒绝，属编译器诊断/健壮性测试。
+// The z_call modifier of @call is unsupported -- z_call is a keyword, not a CallModifier enum member.
+// It is rejected at the syntax level (.z_call cannot parse as an expression), so the Sema graceful
+// "use z_call / @spawn" rejection path is unreachable (a dead path). This pins the syntax rejection.
 const std = @import("std");
 
 z_fn leaf(v: u32) u32 {
