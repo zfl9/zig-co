@@ -1,4 +1,8 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // cont-suffix loop plus composite locals plus a suspend after the loop (B3/bug#3 shape two):
 // it once crashed twice -- (1) a block with an escaping break was registered for replay -> zirBreak
 // null; (2) the reload table
@@ -12,15 +16,14 @@ z_fn worker() u32 {
     while (i < 3) : (i += 1) {
         arr[0] += 1;
     }
-    @yield();
+    _ = @yield();
     return arr[0] * 10 + i;
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{});
-    _ = @resume(rt);
-    const sig = @resume(rt);
-    if (sig != 1) @panic("not done");
-    if (rt.result != 33) @panic("value mismatch");
+    // The spawn runs to the yield; one drive completes the task.
+    while (rt.state == .yielded) @resume(rt, .{});
+    if (rt.state.done != 33) return error.ValueMismatch;
 }
