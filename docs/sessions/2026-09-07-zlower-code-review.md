@@ -696,6 +696,50 @@ call，ReleaseFast/Small 用裸 `.unreach`（z_lower.zig:5337，对标 Sema.anal
   下轮确认。新类型名家族（Ctx/Survey/Refs/Outcome）后缀一致，批准。
 - 本轮方法论：**“我都解不出”测试**——reviewer 配全文上下文仍解不出的名字，无需论证即判死刑。
   seg_cff/ctf、zrcx 为此标准首批案例。
+- **extraData 挤压系（2026-09-09 补，用户点名，必须整改）**：`wbx/lbx/bbx/cbx/pbx/zbx/zrbx/cx`
+  ～40 处——首字母挤压＋`x`＝extra 的“自洽密码系”（自洽恰是它活到今天的原因）。解码：
+  wbx→wrap_extra／lbx→loop_extra／bbx→body_extra／cx→cond_extra（与 zrcx 改名已确立的
+  cond_extra 同物异名——同一概念两名字是铁证）；cbx/pbx/zbx/zrbx 按址作者解码（望 *\_extra
+  统一范式）。处置：机械改名批，零行为，与谓词 3 helper 打包（同为“读侧可读性”，一批矩阵）。
+  教训：**自洽≠可读**——体系化的缩写比随手缩写毒性更高（后者一眼现形，前者伪装成规范）。
+
+### 13.22 命名全量普查#5（2026-09-09 补，1247 标识符；用户令：除 i/j 外缩写基本不许）
+
+- **Batch A（处方精确，机械改）**：usw→unwrapped_switch(23)／mtg→tag／itg→inst_tag／
+  cfi→interned_index(40)／vfp→field_ptr(20)／rec→record(29)／
+  na→extra_idx(18)／nt→tag／pj→ptype(14)／pst→store／cur→current／blk 变量×1／aux 字段→aux_data。
+  （`dup` 除外，用户特赦：见豁免清单。）
+- **Batch B（作者解码）**：oi×45／si＋psi/qsi／mb×33／sv×24／fst×17／fk×15＋walker 方言整批
+  （w/w2/ctx2/e0/e1/r1/r2——RefWalker 内小作用域，整容容易）。猜测禁入终名，按语义定。
+- **豁免清单（文档化，防误伤）**：i/j/k/ai/aj/bi/ii（循环变量，含索引对）；gpa/ip/pt/std（上游）；
+  lhs/rhs/idx/len/ptr/ty/tag/op/id/cmp/def/it/cur/dup（通用 CS/Zig/Unix 词，dup 祖传自 dup(2)）；`blk:` 标签（Zig 惯用法，
+  101 处✅，仅变量 1 处改）；arm/pay（英文词）。**_idx/_len 明确豁免**（上游 Air 代码数千处，
+  反着改是破坏不是规范——已向用户阐明，见本轮汇报）。
+- **家法建议**：新标识符 ≤3 字母禁令（豁免清单除外）进 AGENTS.md §2——把“基本不允许”从口头
+  变成门禁；存量按 A→B 两批清。z_ 系（zbi/zyn/zop…~30）暂不动（域前缀惯例＋术语表已覆盖，
+  动则数百处 churn，ROI 为负；新人靠术语表一次学会）。
+
+### 13.23 命名全量普查#6＋循环句式专项（2026-09-10 补：1852 标识符／1379 本文件声明）
+
+- **方法（可复现，非白名单）**：剥离注释/字符串后 tokenize 全文 → 1852 唯一标识符（36271
+  token）；再单列“本文件声明”集（fn/const/var/参数/结构字段/enum/捕获）＝1379 个。两个高危
+  子集：≤3 字母 248 个；含数字 61 个。白名单法会漏掉“像上游的自造名”，故以全量普查为准。
+- **禁令#1（数字后缀，用户令）**：`t2/m2/r2/w2/ap2/sws2/vls2/bt0/xx3…` 编号后缀一律禁
+  （数字有物理语义者除外：`u32`/`pc_offset32`/`z_off32`）；同一函数多个同类对象用语义区分
+  （outer/inner、first/second、then/else），禁止加序号。
+- **禁令#2（上下文依赖）**：名字必须脱离上下文可读；自造缩写（cctp/fctp/fz*/gop/qld/vls…）
+  不看作用域宽窄一律整改；同一概念全文同词，避免一个概念多种叫法（用户令：风格统一）。
+- **循环句式（用户令）**：优先 `for (0..n) |k| { … }`；`while (k < n) : (k += 1)` 仅当循环
+  变量必须逃逸/溢出循环体时允许。待专项扫描 `while … : (k += 1)` 形态。
+- **滚动整改台账（小步 edit＋每步 ast-check；build/矩阵只在收口跑一次；逐批记行内）**：
+  - C1：Batch B 剩余方言（walker 方言已清；按区扫 ai/at/as/ca/cb…）；
+  - C2：数字后缀族（a_i/ap2/bt0/sws2/vls2/cond_extra2/datas2/tags3/zrp2…）；
+  - C3：自造缩写族（fz*/gop/doi/dop/qld/sls/dls/pbas/sbin/bpay/cpay/wpay/cbody/ebody…）；
+  - C4：while→for 专项。
+  - 台账随批更新；C1 首拍即本轮执行。
+- **z_ 系裁决（2026-09-10 用户令）**：z_ 前缀保留（域标识，术语表覆盖），前缀后的词一律按
+  全词整改：`z_r_ld→z_resume_load`、`z_raddr→z_resume_addr`、`z_st→z_pc_store`、
+  `z_main→z_main_body` 等；`main/result/pc/store/load` 之类已是实词的保留。
 
 ### 13.20 命名审计#4（2026-09-09 补：WIP 改名方向验收＋Release 门禁关闭）
 
@@ -713,6 +757,22 @@ call，ReleaseFast/Small 用裸 `.unreach`（z_lower.zig:5337，对标 Sema.anal
   明确本侧 review 文档“保持不动”——卫生协议良好，本侧 reciprocate（不碰作者侧文件）。
 - ⚠️本侧教训：`git status | head -n 3` 截断漏掉 work/ 脏态，导致 §13.19 把 WIP 当 HEAD 审计。
   共享工作树下 status 永不截断；审计读数以 `git stash list`/diff --stat 先行为准。
+
+### 13.21 Zig 惯用法审计（2026-09-09 补：switch/cast/flag 三专项）
+
+- **switch verdict（与用户直觉部分相左，论证如下）**：全文件真 else-if 标签链仅 2 处（皆 2 分支，
+  :9100/:9786）——无 switch 重构目标。关键辨析：`if (t == .dbg_stmt or t == .dbg_empty_stmt)` 系
+  200 取 2 过滤器＋fallthrough，改 switch 必须配 `else => continue`——**更长，且新 tag 同样静默进
+  else，exhaustiveness 零增益**。switch 更安全只在穷尽派发成立；本库派发靠 guard＋early-return
+  （等价安全结构），if-or 在此是正确惯用法，不是坏味道。真正的改进是**命名谓词 3 个**：
+  isDbgNoise（44 处提及）／isRet（23）／isMemOp（19）——上游加新变体时只改一处，防漏改类 bug。
+  机械改，零行为，打包入下一命名批。
+- **cast verdict（无滥用， exemplary profile）**：@alignCast／@constCast／@bitCast／@truncate **零命中**；
+  @ptrCast 67（88→67 下降中）全为 AIR-extra 解码＋同布局切片两种良性模式，文件头 :33 自述＋:127
+  引上游惯用法；@intFromEnum 337 系无损日常。剩余动作：:33 注释补全两种 sanctioned patterns
+  （新人照抄不走样），文档级。
+- **flag args 零命中**：无一函数含 bool 参数——无布尔陷阱，满分（用门/枚举/分函数代替 flag 的纪律成立）。
+- `catch/orelse unreachable` 10 处：并入 §13.16 复查（12＋10＝22 处统配“为何不可能”注释）。
 - **R 家族解码＋改名（2026-09-09，用户头疼专项）**：R＝resume station（恢复站点），编号规则
   :1491/:1503（0＝首入口 first entry／R1..RN＝挂起点 survey 序取号／EXIT·DONE 特殊汇点）。
   最毒的是 **R0——语义明明是“首入口”，名字却是字母＋数字的密码**；R 宽作用域 60+ 处亦违反
