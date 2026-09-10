@@ -2,6 +2,10 @@
 // struct method Wrap(u32).get() across a suspend -> symtab assert crash. The pure form of the generic-method
 // collection gap -- the first choice for fix verification.
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // V74 rewrite (var explicit-type spill): a user-level generic struct method call across a suspend
 // (Wrap(u32).get()). For the const-inference binding reject boundary see
 // tests-fail/fail-generic-method-const-bind.zig.
@@ -16,15 +20,15 @@ z_fn job() u32 {
     const w: Wrap(u32) = .{ .v = 5 };
     var x: u32 = w.get();
     _ = &x;
-    @yield();
+    _ = @yield();
     x += 1;
     return x;
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), job, .{});
-    while (@resume(rt) != 1) {}
-    const got: u32 = rt.result;
+    while (rt.state == .yielded) @resume(rt, .{});
+    const got: u32 = rt.state.done;
     if (got != 6) {
         std.debug.print("FAIL custom-generic-method: got {d} want 6\n", .{got});
         return error.SnapshotViolation;

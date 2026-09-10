@@ -1,4 +1,8 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // V71 graduated: enum value copy const binding across a suspend (const v: Color = c), with c rewritten
 // to .blue before the suspend -- snapshot semantics: v = green(1) from definition time (1002). This
 // shape has no
@@ -17,18 +21,18 @@ z_fn job() u32 {
     var c = Color.green;
     const v: Color = c;
     c = .blue;
-    @yield();
+    _ = @yield();
     return @as(u32, @intFromEnum(v)) * 1000 + @as(u32, @intFromEnum(c));
 }
 
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), job, .{});
-    while (@resume(rt) != 1) {}
+    while (rt.state == .yielded) @resume(rt, .{});
     const expected: u32 = 1002;
-    if (rt.result != expected) {
-        std.debug.print("FAIL enum-var-copy-snapshot: got {d} want 1002\n", .{rt.result});
+    if (rt.state.done != expected) {
+        std.debug.print("FAIL enum-var-copy-snapshot: got {d} want 1002\n", .{rt.state.done});
         return error.SnapshotViolation;
     }
-    std.debug.print("ok enum-var-copy-snapshot: {d}\n", .{rt.result});
+    std.debug.print("ok enum-var-copy-snapshot: {d}\n", .{rt.state.done});
 }

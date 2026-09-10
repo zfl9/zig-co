@@ -7,20 +7,24 @@
 // (splitScalar, a generic iterator, plus it.next()).
 // V74 rewrite (var explicit-type spill) graduated; after Phase E types always come from the probe table.
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // V74 rewrite (var explicit-type spill): std.crypto.random.int, a generic method,
 // across a suspend (a random value -- range assertion). Expect: 0..999.
 
 z_fn job() u32 {
     var r: u32 = std.crypto.random.int(u32);
     _ = &r;
-    @yield();
+    _ = @yield();
     return r % 1000;
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), job, .{});
-    while (@resume(rt) != 1) {}
-    const got: u32 = rt.result;
+    while (rt.state == .yielded) @resume(rt, .{});
+    const got: u32 = rt.state.done;
     if (got >= 1000) {
         std.debug.print("FAIL crypto-random-cross: got {d} want <1000\n", .{got});
         return error.SnapshotViolation;
