@@ -1,4 +1,8 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // defer interleaved with multiple z_calls (a user scenario):
 //   defer registration is expanded at compile time on the return path (in reverse); a suspend
 //   (jumping to lexit) bypasses
@@ -7,7 +11,7 @@ const std = @import("std");
 //   across a suspend is not
 //   supported yet (variable spill-on-demand is a pending item -- the compiler aborts).
 z_fn leaf(v: u32) u32 {
-    @yield();
+    _ = @yield();
     return v * 10;
 }
 z_fn worker() u32 {
@@ -24,10 +28,8 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{});
-    const s1 = @resume(rt);        // leaf(1) finishes -> worker suspends in leaf(2)
-    const s2 = @resume(rt);        // leaf(2) finishes -> return -> d3 d2 d1
-    const s3 = @resume(rt);
-    std.debug.print("t:{d}{d}{d}\n", .{ s1, s2, s3 });
-    if (rt.result != 30) @panic("want a=10 + b=20 = 30, defers in reverse");
-    if (s3 != 1) @panic("should complete by second resume + ldone");
+    // leaf(1) finishes -> worker suspends in leaf(2); leaf(2) finishes -> return ->
+    // d3 d2 d1. Drive exactly to completion (re-driving done is UB).
+    while (rt.state == .yielded) @resume(rt, .{});
+    if (rt.state.done != 30) return error.Want30;
 }
