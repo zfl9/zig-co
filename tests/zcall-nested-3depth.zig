@@ -1,7 +1,11 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // Nested z_call depth 3 -- a->b->c, a three-level cross-segment result chain
 z_fn c(v: u32) u32 {
-    @yield();
+    _ = @yield();
     return v * 3;
 }
 z_fn b(v: u32) u32 {
@@ -17,6 +21,6 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const r = try @spawn(alloc, a, .{@as(u32, 1)});
-    while (@resume(r) != 1) {}
-    if (r.result != 11) @panic("want 11");
+    while (r.state == .yielded) @resume(r, .{});
+    if (r.state.done != 11) return error.Want11;
 }
