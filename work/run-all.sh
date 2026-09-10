@@ -3,10 +3,11 @@
 # expected-reject group)
 # Usage: run-all.sh [-jN] [keyword...]
 #   [slim V86] home-grown backends removed, always LLVM.
-#   -jN      jobs per round (default $ZIG_CO_JOBS or 16)
+#   -jN      parallel slots (default $ZIG_CO_JOBS or 16)
 #   keyword  run only cases whose filename (basename) contains any keyword
-# Parallel model: round-robin scheduling - N jobs per round (compile+run each its own
-# process); summarize counts uniformly after the whole round waits, then next round.
+# Parallel model: slot pool - N jobs run concurrently (compile+run each its own
+# process); each finished job is immediately replaced, so one slow case never stalls
+# the rest; verdicts are collected in case order after all jobs drain.
 # Avoids blowing up CPU/OOM by opening everything at once while using cores to
 # significantly speed the compile-heavy matrix (~1-3s stage3 compile per case).
 # Env vars: ZIG_CO_Z compiler (default per mode)
@@ -19,7 +20,7 @@
 #             differs across machines)
 #           ZIG_CO_CC_T compile timeout seconds (default 300); ZIG_CO_RUN_T run timeout
 #           seconds (default 60)
-#           ZIG_CO_JOBS jobs per round (default 16)
+#           ZIG_CO_JOBS parallel slots (default 16)
 
 ARGS=()
 JOBS="${ZIG_CO_JOBS:-16}"
@@ -233,51 +234,61 @@ classify() {
 mapfile -t CASES < <(collect_cases)
 total=${#CASES[@]}
 [ "$total" -eq 0 ] && { echo "no cases matched"; exit 0; }
-echo "=== matrix start: $total cases, $JOBS parallel per round ==="
+echo "=== matrix start: $total cases, $JOBS slot pool ==="
 
 declare -A CNT=([pass]=0 [fail]=0 [abort]=0)
 declare -a FAILED=()
 declare -a ABORTED=()
-round=0; idx=0
-while [ "$idx" -lt "$total" ]; do
-    round=$((round+1))
-    pids=(); files=()
-    n=0
-    while [ "$idx" -lt "$total" ] && [ "$n" -lt "$JOBS" ]; do
-        item=(${CASES[$idx]})
-        out="$RUN_DIR/_zjob_r${round}_${n}.out"
-        (run_one "${item[0]}" "${item[1]}" "${item[2]}" > "$out" 2>&1) &
-        pids+=("$!"); files+=("$out")
-        idx=$((idx+1)); n=$((n+1))
+declare -a OUTFILES=()
+idx=0; running=0
+launch_one() {
+    local item out
+    item=(${CASES[$idx]})
+    out="$RUN_DIR/_zjob_c${idx}.out"
+    OUTFILES[$idx]="$out"
+    (run_one "${item[0]}" "${item[1]}" "${item[2]}" > "$out" 2>&1) &
+    idx=$((idx+1)); running=$((running+1))
+}
+# Slot pool: fill all slots, then replace each finished job immediately (wait -n),
+# so one slow case no longer stalls the rest (replaces the old round barrier).
+while [ "$idx" -lt "$total" ] && [ "$running" -lt "$JOBS" ]; do
+    launch_one
+done
+while [ "$running" -gt 0 ]; do
+    wait -n
+    running=$((running-1))
+    while [ "$idx" -lt "$total" ] && [ "$running" -lt "$JOBS" ]; do
+        launch_one
     done
-    wait "${pids[@]}"
-    for i in $(seq 0 $((n-1))); do
-        got=0
-        while IFS= read -r line; do
-            [ -z "$line" ] && continue
-            got=1
-            kind=$(classify "$line")
-            CNT[$kind]=$((CNT[$kind]+1))
-            name=$(echo "$line" | awk '{print $2}')
-            name="${name%:}"   # strip the verdict line's glued colon (detail dump matches
-            # log filenames through it)
-            case "$kind" in
-                fail) FAILED+=("$name") ;;
-                abort) ABORTED+=("$name") ;;
-                pass) ;;
-            esac
-            echo "$line"
-        done < "${files[$i]}"
-        # Guard against silent undercount: jobs with zero verdict lines (OUT file missing/
-        # empty - disk full etc.) count as FAIL, never let cases vanish.
-        if [ "$got" -eq 0 ]; then
-            CNT[fail]=$((CNT[fail]+1))
-            jname=$(basename "${files[$i]}" .out); jname=${jname#_zjob_}
-            FAILED+=("$jname(no-verdict)")
-            echo "FAIL $jname: job produced no verdict (OUT dir full or scheduler anomaly?)"
-        fi
-        rm -f "${files[$i]}"
-    done
+done
+# Collect verdicts in case order (per-case OUT files persist until read, as before).
+for i in $(seq 0 $((total-1))); do
+    item=(${CASES[$i]})
+    got=0
+    while IFS= read -r line; do
+        [ -z "$line" ] && continue
+        got=1
+        kind=$(classify "$line")
+        CNT[$kind]=$((CNT[$kind]+1))
+        name=$(echo "$line" | awk '{print $2}')
+        name="${name%:}"   # strip the verdict line's glued colon (detail dump matches
+        # log filenames through it)
+        case "$kind" in
+            fail) FAILED+=("$name") ;;
+            abort) ABORTED+=("$name") ;;
+            pass) ;;
+        esac
+        echo "$line"
+    done < "${OUTFILES[$i]}"
+    # Guard against silent undercount: jobs with zero verdict lines (OUT file missing/
+    # empty - disk full etc.) count as FAIL, never let cases vanish.
+    if [ "$got" -eq 0 ]; then
+        CNT[fail]=$((CNT[fail]+1))
+        jname="${item[1]}"
+        FAILED+=("$jname(no-verdict)")
+        echo "FAIL $jname: job produced no verdict (OUT dir full or scheduler anomaly?)"
+    fi
+    rm -f "${OUTFILES[$i]}"
 done
 
 echo ""

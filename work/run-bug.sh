@@ -2,7 +2,7 @@
 # run-bug.sh -- tests-bug/ booked-bug matrix (replicates run-probe.sh four-state
 # verdicts)
 # Usage: run-bug.sh [-jN] [keyword...]
-#   -jN      jobs per round (default $ZIG_CO_JOBS or 16, aligned with run-all.sh)
+#   -jN      parallel slots (default $ZIG_CO_JOBS or 16, aligned with run-all.sh)
 #   keyword  run only bug cases whose filename (basename) contains any keyword
 # Four verdict states (same semantics as run-probe.sh):
 #   PASS    compile+run success (asserts inside files) - bug fixed, promotable to
@@ -162,47 +162,57 @@ classify() {
 mapfile -t CASES < <(collect_cases)
 total=${#CASES[@]}
 [ "$total" -eq 0 ] && { echo "no cases matched (tests-bug/ empty?)"; exit 0; }
-echo "=== booked-bug matrix start: $total cases, $JOBS parallel per round ==="
+echo "=== booked-bug matrix start: $total cases, $JOBS slot pool ==="
 
 declare -A CNT=([pass]=0 [reject]=0 [crash]=0 [runfail]=0)
 declare -a REJECTED=() CRASHED=() RUNFAILED=()
-round=0; idx=0
-while [ "$idx" -lt "$total" ]; do
-    round=$((round+1))
-    pids=(); files=()
-    n=0
-    while [ "$idx" -lt "$total" ] && [ "$n" -lt "$JOBS" ]; do
-        item=(${CASES[$idx]})
-        out="$RUN_DIR/_zjob_r${round}_${n}.out"
-        (run_one "${item[0]}" "${item[1]}" > "$out" 2>&1) &
-        pids+=("$!"); files+=("$out")
-        idx=$((idx+1)); n=$((n+1))
+declare -a OUTFILES=()
+idx=0; running=0
+launch_one() {
+    local item out
+    item=(${CASES[$idx]})
+    out="$RUN_DIR/_zjob_c${idx}.out"
+    OUTFILES[$idx]="$out"
+    (run_one "${item[0]}" "${item[1]}" > "$out" 2>&1) &
+    idx=$((idx+1)); running=$((running+1))
+}
+# Slot pool: fill all slots, then replace each finished job immediately (wait -n),
+# so one slow case no longer stalls the rest (replaces the old round barrier).
+while [ "$idx" -lt "$total" ] && [ "$running" -lt "$JOBS" ]; do
+    launch_one
+done
+while [ "$running" -gt 0 ]; do
+    wait -n
+    running=$((running-1))
+    while [ "$idx" -lt "$total" ] && [ "$running" -lt "$JOBS" ]; do
+        launch_one
     done
-    wait "${pids[@]}"
-    for i in $(seq 0 $((n-1))); do
-        got=0
-        while IFS= read -r line; do
-            [ -z "$line" ] && continue
-            got=1
-            kind=$(classify "$line")
-            CNT[$kind]=$((CNT[$kind]+1))
-            name=$(echo "$line" | awk '{print $2}')
-            name="${name%:}"
-            case "$kind" in
-                reject) REJECTED+=("$name") ;;
-                crash) CRASHED+=("$name") ;;
-                runfail) RUNFAILED+=("$name") ;;
-            esac
-            echo "$line"
-        done < "${files[$i]}"
-        if [ "$got" -eq 0 ]; then
-            CNT[runfail]=$((CNT[runfail]+1))
-            jname=$(basename "${files[$i]}" .out); jname=${jname#_zjob_}
-            RUNFAILED+=("$jname(no-verdict)")
-            echo "RUNFAIL $jname: job produced no verdict"
-        fi
-        rm -f "${files[$i]}"
-    done
+done
+# Collect verdicts in case order (per-case OUT files persist until read, as before).
+for i in $(seq 0 $((total-1))); do
+    item=(${CASES[$i]})
+    got=0
+    while IFS= read -r line; do
+        [ -z "$line" ] && continue
+        got=1
+        kind=$(classify "$line")
+        CNT[$kind]=$((CNT[$kind]+1))
+        name=$(echo "$line" | awk '{print $2}')
+        name="${name%:}"
+        case "$kind" in
+            reject) REJECTED+=("$name") ;;
+            crash) CRASHED+=("$name") ;;
+            runfail) RUNFAILED+=("$name") ;;
+        esac
+        echo "$line"
+    done < "${OUTFILES[$i]}"
+    if [ "$got" -eq 0 ]; then
+        CNT[runfail]=$((CNT[runfail]+1))
+        jname="${item[1]}"
+        RUNFAILED+=("$jname(no-verdict)")
+        echo "RUNFAIL $jname: job produced no verdict"
+    fi
+    rm -f "${OUTFILES[$i]}"
 done
 
 echo ""
