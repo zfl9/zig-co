@@ -41,58 +41,18 @@ match_name() {
 }
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJ_ROOT="$(dirname "$SCRIPT_DIR")"
+. "$SCRIPT_DIR/run-lib.sh"
 
-# -- Self-contained logging (same as run-all.sh): live terminal + work/log/ archive --
-LOG_DIR="$PROJ_ROOT/work/log"; mkdir -p "$LOG_DIR"
-LOG_FILE="$LOG_DIR/run-probe-$(date +%m%d-%H%M%S).log"
-PID_FILE="$LOG_DIR/run-probe.pid"
-echo $$ > "$PID_FILE"
-ln -sf "$(basename "$LOG_FILE")" "$LOG_DIR/run-probe-latest.log"
-exec > >(tee "$LOG_FILE") 2>&1
-trap 'rm -f "$PID_FILE"; sleep 0.2' EXIT
+lib_logging "run-probe" "run-probe-latest.log"
 
 Z_BASE="$PROJ_ROOT/work/zig-src/build/stage3/bin/zig"
-# Staleness check (same as run-all: probes eat compiler behavior, stale binaries mean
-# false triage)
-if [ -z "${ZIG_CO_Z:-}" ] && [ "${ZIG_CO_ALLOW_STALE:-}" != "1" ] && [ -x "$Z_BASE" ]; then
-    stale=$(find "$PROJ_ROOT/work/zig-src/src" \
-                 "$PROJ_ROOT/work/zig-src/lib/std/zig" \
-                 -name '*.zig' -newer "$Z_BASE" -print -quit 2>/dev/null)
-    if [ -n "$stale" ]; then
-        echo "ERROR: compiler $Z_BASE older than newest sources (e.g. ${stale#$PROJ_ROOT/}), probe results untrusted." >&2
-        echo "  rebuild first: ./work/build-fast.sh ; or ZIG_CO_ALLOW_STALE=1 to admit explicitly." >&2
-        exit 2
-    fi
-fi
-Z="${ZIG_CO_Z:-$Z_BASE}"
+lib_staleness "probe results untrusted"
 
-# -- Cache isolation (same system as run-all.sh: version-stamp guard auto-clears, never
-# lands in ~/.cache) --
-# 2026-09-06: stamp hardened from mtime:size to sha256 (same content different mtime
-# always hits; same mtime different content (e.g. git ops / clock skew) always clears -
-# mtime:size has false-hit missed clears).
-TEST_CACHE="$PROJ_ROOT/.zig-cache"
-TEST_GCACHE="$PROJ_ROOT/.zig-global-cache"
-z_stamp="${Z}-$(sha256sum "$Z" 2>/dev/null | cut -d' ' -f1 || echo unknown)"
-stamp_file="$TEST_GCACHE/.stamp"
-old_stamp=$(cat "$stamp_file" 2>/dev/null || echo none)
-if [ "$old_stamp" != "$z_stamp" ]; then
-    echo "=== cache isolation: compiler changed, clearing test caches ==="
-    rm -rf "$TEST_CACHE" "$TEST_GCACHE"
-fi
-mkdir -p "$TEST_CACHE" "$TEST_GCACHE"
-printf '%s' "$z_stamp" > "$stamp_file"
-# ZIG_CO_ZFLAGS: passthrough extra zig compile flags (e.g. --verbose-llvm-ir), same
-# cache isolation / timeout / logging system. Note: --verbose-air/--debug-log need
-# enable_debug_extensions, silently no output on stage3 (dev=llvm_only slimmed) -
-# AIR forensics go through ZIG_CO_ZFLAGS="--debug-log z_lower" (log.debug always
-# available).
-# shellcheck disable=SC2206
-ZFLAGS=(${ZIG_CO_ZFLAGS:-})
-CACHE_ARGS=(--cache-dir "$TEST_CACHE" --global-cache-dir "$TEST_GCACHE")
-
-export TMPDIR="$PROJ_ROOT/work/tmp"
-mkdir -p "$TMPDIR"
+# Cache isolation + ZFLAGS passthrough: see run-lib.sh lib_cache_env. Note:
+# --verbose-air/--debug-log need enable_debug_extensions, silently no output on
+# stage3 (dev=llvm_only slimmed) - AIR forensics go through
+# ZIG_CO_ZFLAGS="--debug-log z_lower" (log.debug always available).
+lib_cache_env
 
 OUT_DIR="${ZIG_CO_TMP:-$PROJ_ROOT/work/run/probe}"
 mkdir -p "$OUT_DIR" || OUT_DIR="${TMPDIR:-$PROJ_ROOT/work/tmp}"
@@ -179,54 +139,20 @@ echo "=== probe matrix start: $total cases, $JOBS slot pool ==="
 
 declare -A CNT=([pass]=0 [reject]=0 [crash]=0 [runfail]=0)
 declare -a REJECTED=() CRASHED=() RUNFAILED=()
-declare -a OUTFILES=()
-idx=0; running=0
-launch_one() {
-    local item out
-    item=(${CASES[$idx]})
-    out="$RUN_DIR/_zjob_c${idx}.out"
-    OUTFILES[$idx]="$out"
-    (run_one "${item[0]}" "${item[1]}" > "$out" 2>&1) &
-    idx=$((idx+1)); running=$((running+1))
+record_list() {
+    case "$1" in
+        reject) REJECTED+=("$2") ;;
+        crash) CRASHED+=("$2") ;;
+        runfail) RUNFAILED+=("$2") ;;
+    esac
 }
-# Slot pool: fill all slots, then replace each finished job immediately (wait -n),
-# so one slow case no longer stalls the rest (replaces the old round barrier).
-while [ "$idx" -lt "$total" ] && [ "$running" -lt "$JOBS" ]; do
-    launch_one
-done
-while [ "$running" -gt 0 ]; do
-    wait -n
-    running=$((running-1))
-    while [ "$idx" -lt "$total" ] && [ "$running" -lt "$JOBS" ]; do
-        launch_one
-    done
-done
-# Collect verdicts in case order (per-case OUT files persist until read, as before).
-for i in $(seq 0 $((total-1))); do
-    item=(${CASES[$i]})
-    got=0
-    while IFS= read -r line; do
-        [ -z "$line" ] && continue
-        got=1
-        kind=$(classify "$line")
-        CNT[$kind]=$((CNT[$kind]+1))
-        name=$(echo "$line" | awk '{print $2}')
-        name="${name%:}"
-        case "$kind" in
-            reject) REJECTED+=("$name") ;;
-            crash) CRASHED+=("$name") ;;
-            runfail) RUNFAILED+=("$name") ;;
-        esac
-        echo "$line"
-    done < "${OUTFILES[$i]}"
-    if [ "$got" -eq 0 ]; then
-        CNT[runfail]=$((CNT[runfail]+1))
-        jname="${item[1]}"
-        RUNFAILED+=("$jname(no-verdict)")
-        echo "RUNFAIL $jname: job produced no verdict"
-    fi
-    rm -f "${OUTFILES[$i]}"
-done
+case_name() {
+    local item=(${CASES[$1]})
+    echo "${item[0]}"
+}
+GUARD_KIND=runfail
+GUARD_SUFFIX=""
+pool_run
 
 echo ""
 
