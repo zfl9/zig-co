@@ -83,4 +83,6 @@ resume-after-done 在 master 曾优雅（返回 done），z-pass 为 UB：一律
 - Batch-3（7 文件）：2 pass＋5 abort（同已知指纹）。
 - Batch-4（7 文件）：6 pass＋1 abort（crypto-random-cross，**新指纹** `InternPool childType unreachable`，同 F1 print-crash 族：address-taken＋泛型调用；记 F3）。
 - 已知 crash 指纹（终修）：C1 `z_lower:9891 findUnskippedRec`；C2 `lowerLeaf:1525→InternPool childType`（F1 print/F3）。
+- 干净拒新形状（排队）：多 z_call 站点 compositor；comp 侧 `catch z_call`；`@task()` 于 leaf。
+  迁移对策：单 z_call 化（yield-tail 备用，待编译器支持后可恢复）。
 - 已知 crash 指纹：`z_lower.zig:9891 findUnskippedRec`（state 哨兵驱动循环触发；最后修）。
