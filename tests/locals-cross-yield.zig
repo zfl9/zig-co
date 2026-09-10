@@ -7,12 +7,11 @@ z_fn child() u32 {
     _ = @yield();
     return 5;
 }
-// NOTE: single-z_call form (mix): x still crosses child's suspension, which is the
-// explicit-type-local shape under test.
 z_fn parent() u32 {
     var x: u32 = 1; // explicit type -> frame locals slot
     const a = z_call child();
     x += a; // used across a suspend point (a frame slot should work)
+    _ = @yield();
     return x;
 }
 pub fn main() !void {

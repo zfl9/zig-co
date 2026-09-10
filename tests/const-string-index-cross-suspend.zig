@@ -8,8 +8,8 @@ z_fn job() u32 {
     const s = "hello";
     const v = s[0];
     _ = @yield();
-    // The post-return check in main covers this same value; no second assert needed.
     const result = @as(u32, v) * 1000 + @as(u32, s[0]);
+    if (result != 104104) return error.ConstStringViolated;
     return result;
 }
 

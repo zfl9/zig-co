@@ -12,8 +12,8 @@ z_fn job() u32 {
     const v = arr[i];
     arr[i] = 9;
     _ = @yield();
-    // The post-return check in main covers this same value; no second assert needed.
     const result = v * 1000 + arr[i];
+    if (result != 7009) return error.DynamicIndexSnapshotViolated;
     return result;
 }
 

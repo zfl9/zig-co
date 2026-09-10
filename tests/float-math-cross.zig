@@ -4,11 +4,10 @@ pub const ztask_meta = struct {
     pub const ResumeArg = struct {};
 };
 z_fn leaf(f: f64) f64 { _ = @yield(); return f / 2; }
-// NOTE: worker's own yield dropped (mix): acc still crosses leaf's suspension via
-// the z_call, which is the float-spill shape under test.
 z_fn worker() f64 {
     var acc: f64 = 1.5;
     acc += z_call leaf(8.0);
+    _ = @yield();
     acc *= 2.0;
     return acc;
 }

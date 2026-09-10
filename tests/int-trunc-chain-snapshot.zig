@@ -14,8 +14,8 @@ z_fn job() u32 {
     const v: u32 = @truncate(big);
     big = 0;
     _ = @yield();
-    // The post-return check in main covers this same value; no second assert needed.
     const result = v;
+    if (result != 9) return error.TruncChainViolated;
     return result;
 }
 

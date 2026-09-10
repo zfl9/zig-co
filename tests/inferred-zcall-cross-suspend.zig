@@ -12,11 +12,10 @@ z_fn leaf() u32 {
     _ = @yield();
     return 5;
 }
-// NOTE: single-z_call form (multi-site compositors NYI): a still crosses leaf's
-// suspension, which is the inferred-binding shape under test.
 z_fn worker() u32 {
     var a = z_call leaf();
     a += 1;
+    _ = @yield();
     return a;
 }
 pub fn main() !void {

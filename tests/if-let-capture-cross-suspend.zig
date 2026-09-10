@@ -13,8 +13,8 @@ z_fn job() u32 {
         opt = null;
     }
     _ = @yield();
-    // The post-return check in main covers this same value; no second assert needed.
     const result = acc * 1000 + (opt orelse 0);
+    if (result != 5000) return error.IfLetViolated;
     return result;
 }
 

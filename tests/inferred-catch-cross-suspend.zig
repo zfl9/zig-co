@@ -12,10 +12,9 @@ z_fn maybe(id: u32) anyerror!u32 {
     if (id > 10) return error.TooBig;
     return id * 2;
 }
-// NOTE: single-z_call form (multi-site compositors NYI): b still crosses maybe's
-// suspension, which is the catch-unwrap shape under test.
 z_fn chef(n: u32) u32 {
     const b = z_call maybe(n + 100) catch 7;
+    _ = @yield();
     return b;
 }
 pub fn main() !void {

@@ -13,12 +13,11 @@ z_fn helper() u32 {
     return 42;
 }
 
-// NOTE: job's own yield dropped (mix): helper already suspends, so the defer still
-// takes its copy of the z_call result across a suspension. The dropped in-job check
-// is redundant with main's post-return check on the same value.
 z_fn job() u32 {
     const r = z_call helper();
     defer g_result = r;
+    _ = @yield();
+    if (r != 42) return error.DeferZcallViolated;
     return r;
 }
 

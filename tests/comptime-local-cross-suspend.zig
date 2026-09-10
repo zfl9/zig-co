@@ -8,8 +8,8 @@ pub const ztask_meta = struct {
 z_fn job() u32 {
     const val: u32 = comptime 5;
     _ = @yield();
-    // The post-return check in main covers this same value; no second assert needed.
     const result = val;
+    if (result != 5) return error.ComptimeLocalViolated;
     return result;
 }
 

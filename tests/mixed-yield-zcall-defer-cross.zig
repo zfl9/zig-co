@@ -13,17 +13,15 @@ pub const ztask_meta = struct {
 // always runs and the errdefer does not.)
 var defer_sink: u32 = 0;
 var errdefer_sink: u32 = 0;
-// NOTE: leaf is a plain fn (z_calls would mix): the defer/errdefer interleaving with
-// multi-segment reload -- the stated point -- is fully preserved (3 yields remain).
-fn leaf(x: u32) u32 { return x + 1; }
+z_fn leaf(x: u32) u32 { return x + 1; }
 z_fn worker() u32 {
     var sum: u32 = 0;
     defer defer_sink += 100;
-    const a = leaf(1);
+    const a = z_call leaf(1);
     sum += a;
     _ = @yield();
     errdefer errdefer_sink += 1000;
-    const b = leaf(2);
+    const b = z_call leaf(2);
     sum += b;
     _ = @yield();
     sum += 10;

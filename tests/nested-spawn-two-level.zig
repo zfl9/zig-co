@@ -9,9 +9,7 @@ pub const ztask_meta = struct {
     pub const ResultType = error{OutOfMemory}!u32;
     pub const ResumeArg = struct {};
 };
-// NOTE: errunion return keeps the spawn gate happy (ResultType is unit-scoped);
-// the leaf never actually errors.
-z_fn leaf(x: u32) error{OutOfMemory}!u32 {
+z_fn leaf(x: u32) u32 {
     _ = @yield();
     return x * 10;
 }
