@@ -1,18 +1,22 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // Each branch of a switch expression suspends separately -- verifies that values are correct after
 // control-flow forking across segments
 z_fn pick(n: u32) u32 {
     const v: u32 = switch (n) {
         0 => blk: {
-            @yield();
+            _ = @yield();
             break :blk 10;
         },
         1 => blk: {
-            @yield();
+            _ = @yield();
             break :blk 20;
         },
         else => blk: {
-            @yield();
+            _ = @yield();
             break :blk 30;
         },
     };
@@ -24,8 +28,8 @@ pub fn main() !void {
     const a = gpa.allocator();
     for ([_]u32{ 0, 1, 2 }) |n| {
         const r = try @spawn(a, pick, .{n});
-        while (@resume(r) != 1) {}
+        while (r.state == .yielded) @resume(r, .{});
         const expect: u32 = if (n == 0) 10 else if (n == 1) 21 else 32;
-        if (r.result != expect) @panic("switch mismatch");
+        if (r.state.done != expect) return error.SwitchMismatch;
     }
 }

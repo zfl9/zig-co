@@ -1,5 +1,9 @@
 const std = @import("std");
-z_fn leaf(v: u32) u32 { @yield(); return v; }
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
+z_fn leaf(v: u32) u32 { _ = @yield(); return v; }
 const St = union(enum) {
     num: u32,
     pair: struct { a: u32, b: u32 },
@@ -17,6 +21,6 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{});
-    while (@resume(rt) != 1) {}
-    if (rt.result != 23) @panic("want 23");
+    while (rt.state == .yielded) @resume(rt, .{});
+    if (rt.state.done != 23) return error.Want23;
 }

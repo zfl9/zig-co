@@ -1,6 +1,10 @@
 const std = @import("std");
 // switch payload capture across a suspend: v captures .a=5, u rewrites .a=9, and after the suspend
 // v*1000 + a fresh switch read = 5009 (mixed snapshot and fresh-read semantics).
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 const U = union(enum) { a: u32, b: u32 };
 
 z_fn job() u32 {
@@ -15,7 +19,7 @@ z_fn job() u32 {
         },
     }
     u = .{ .a = 9 };
-    @yield();
+    _ = @yield();
     const fresh: u32 = switch (u) {
         .a => |x| x,
         .b => |x| x,
@@ -28,6 +32,6 @@ z_fn job() u32 {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), job, .{});
-    while (@resume(rt) != 1) {}
-    if (rt.result != 5009) @panic("wrong result");
+    while (rt.state == .yielded) @resume(rt, .{});
+    if (rt.state.done != 5009) return error.WrongResult;
 }
