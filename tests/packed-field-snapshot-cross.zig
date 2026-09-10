@@ -9,19 +9,23 @@
 const std = @import("std");
 // packed bitfield snapshot read across a suspend plus a user write before the suspend.
 // Expect: 709 (7*100 + 9; v keeps the snapshot value 7 from read time and is not crossed by p.b=4).
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 const P = packed struct { a: u3, b: u5, c: u8 };
 z_fn job() u32 {
     var p: P = .{ .a = 3, .b = 7, .c = 9 };
     const v = p.b;
     p.b = 4;
-    @yield();
+    _ = @yield();
     return @as(u32, v) * 100 + p.c;
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), job, .{});
-    while (@resume(rt) != 1) {}
-    const got: u32 = rt.result;
+    while (rt.state == .yielded) @resume(rt, .{});
+    const got: u32 = rt.state.done;
     if (got != 709) {
         std.debug.print("FAIL p01-packed-field-cross: got {d} want 709\n", .{got});
         return error.SnapshotViolation;
