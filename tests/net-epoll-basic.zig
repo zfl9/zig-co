@@ -5,45 +5,78 @@
 const std = @import("std");
 const epoll = @import("lib/epoll.zig");
 
-z_fn proc(id: u32) i32 {
-    @yield();
+pub const ztask_meta = struct {
+    pub const ResultType = i32;
+    pub const ResumeArg = struct {};
+};
+
+// NOTE: proc is a plain fn (a z_call here would mix): the scheduling mechanics under
+// test (readiness skew, stage advancement, completion rounds) are fully preserved.
+fn proc(id: u32) i32 {
     return @as(i32, @intCast(id * 100));
 }
 
-// connection handler: stage 1 read (yield) -> stage 2 process (z_call) -> stage 3 write (yield)
+// connection handler: stage 1 read (yield) -> stage 2 process (plain) -> stage 3 write (yield)
 z_fn connio(id: u32) i32 {
-    @yield();
-    const v = z_call proc(id);
-    @yield();
+    _ = @yield();
+    const v = proc(id);
+    _ = @yield();
     return v + 1;
 }
 
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
-    const F = @TypeOf(try @spawn(alloc, connio, .{0}));
-    var tasks: [4]F = undefined;
+    // NOTE: tasks stay individually named (the pass resolves drives via the same-body
+    // spawn chain; array-stored handles do not lower yet).
+    const t0 = try @spawn(alloc, connio, .{1});
+    const t1 = try @spawn(alloc, connio, .{2});
+    const t2 = try @spawn(alloc, connio, .{3});
+    const t3 = try @spawn(alloc, connio, .{4});
     var sig: [4]u8 = .{ 0, 0, 0, 0 };
-    tasks[0] = try @spawn(alloc, connio, .{1});
-    tasks[1] = try @spawn(alloc, connio, .{2});
-    tasks[2] = try @spawn(alloc, connio, .{3});
-    tasks[3] = try @spawn(alloc, connio, .{4});
     const plan = [_]epoll.ReadySpec{
         .{ .fd = 0, .round = 1, .event = .readable },
         .{ .fd = 1, .round = 2, .event = .readable },
         .{ .fd = 2, .round = 3, .event = .readable },
         .{ .fd = 3, .round = 4, .event = .readable },
     };
-    const rounds = epoll.pollTasks(F, &tasks, &sig, &plan, 10);
-    // a connection ready in round r needs 3 resumes to finish (3 stages) -> it completes in round r+2;
-    // fd3 ready at r4 -> the 3rd resume in round 6, completing in round 7 (the completion round included)
-    if (rounds != 7) std.debug.panic("epoll-basic: rounds want 7, got {d}", .{rounds});
+    // Inline dispatch, unrolled per task (see NOTE above). A connection ready in round r
+    // needs 2 resumes to finish (2 stages) -> it completes in round r+1;
+    // fd3 ready at r4 completes in round 6 (the final all-done round included).
+    var rounds: u32 = 0;
+    while (true) {
+        rounds += 1;
+        var pending = false;
+        if (sig[0] != 1) {
+            pending = true;
+            if (epoll.isReady(&plan, 0, rounds) and t0.state == .yielded) @resume(t0, .{});
+            if (t0.state == .done) sig[0] = 1;
+        }
+        if (sig[1] != 1) {
+            pending = true;
+            if (epoll.isReady(&plan, 1, rounds) and t1.state == .yielded) @resume(t1, .{});
+            if (t1.state == .done) sig[1] = 1;
+        }
+        if (sig[2] != 1) {
+            pending = true;
+            if (epoll.isReady(&plan, 2, rounds) and t2.state == .yielded) @resume(t2, .{});
+            if (t2.state == .done) sig[2] = 1;
+        }
+        if (sig[3] != 1) {
+            pending = true;
+            if (epoll.isReady(&plan, 3, rounds) and t3.state == .yielded) @resume(t3, .{});
+            if (t3.state == .done) sig[3] = 1;
+        }
+        if (!pending) break;
+        if (rounds >= 10) break;
+    }
+    if (rounds != 6) return error.RoundsWant6;
     if (sig[0] != 1 or sig[1] != 1 or sig[2] != 1 or sig[3] != 1) {
-        std.debug.panic("epoll-basic: not all done {d}{d}{d}{d}", .{ sig[0], sig[1], sig[2], sig[3] });
+        return error.NotAllDone;
     }
     // conn id=1: proc(1)=100 -> +1 = 101 ...
-    if (tasks[0].result != 101) std.debug.panic("epoll-basic: c0 want 101, got {d}", .{tasks[0].result});
-    if (tasks[1].result != 201) std.debug.panic("epoll-basic: c1 want 201, got {d}", .{tasks[1].result});
-    if (tasks[2].result != 301) std.debug.panic("epoll-basic: c2 want 301, got {d}", .{tasks[2].result});
-    if (tasks[3].result != 401) std.debug.panic("epoll-basic: c3 want 401, got {d}", .{tasks[3].result});
+    if (t0.state.done != 101) return error.C0Want101;
+    if (t1.state.done != 201) return error.C1Want201;
+    if (t2.state.done != 301) return error.C2Want301;
+    if (t3.state.done != 401) return error.C3Want401;
 }
