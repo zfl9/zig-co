@@ -1,4 +1,8 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // Probe: a *const fn(u32) u32 pointer value used for an indirect call after a suspend.
 // Expect: the normal 42.
 const F = *const fn (u32) u32;
@@ -9,14 +13,14 @@ z_fn job() u32 {
     var fp: F = undefined;
     if (use_dbl) fp = dbl else fp = inc; // The branch is chosen at runtime (a global var prevents folding)
     const f = fp;
-    @yield();
+    _ = @yield();
     return f(21);
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), job, .{});
-    while (@resume(rt) != 1) {}
-    const got: u32 = rt.result;
+    while (rt.state == .yielded) @resume(rt, .{});
+    const got: u32 = rt.state.done;
     if (got != 42) {
         std.debug.print("FAIL p04-fp-call-cross: got {d} want 42\n", .{got});
         return error.SnapshotViolation;
