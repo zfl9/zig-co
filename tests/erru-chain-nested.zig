@@ -3,16 +3,21 @@
 
 const std = @import("std");
 
+pub const ztask_meta = struct {
+    pub const ResultType = E!u32;
+    pub const ResumeArg = struct {};
+};
+
 const E = error{ NotFound, Timeout };
 
 z_fn fetch(id: u32) E!u32 {
-    @yield();
+    _ = @yield();
     if (id == 0) return error.NotFound;
     return id * 10;
 }
 
 z_fn handler(id: u32) E!u32 {
-    @yield();
+    _ = @yield();
     const v = try z_call fetch(id);  // error propagation
     return v + 1;
 }
@@ -22,16 +27,16 @@ pub fn main() !void {
     const gpa = gpa_state.allocator();
     // Scenario A: the success path
     const ra = try @spawn(gpa, handler, .{5});
-    while (@resume(ra) != 1) {}
-    const va: u32 = try ra.result;
-    if (va != 51) std.debug.panic("A want 51, got {d}", .{va});
+    while (ra.state == .yielded) @resume(ra, .{});
+    const va: u32 = try ra.state.done;
+    if (va != 51) return error.AWant51;
     // Scenario B: the error path (id=0 -> NotFound propagates)
     const rb = try @spawn(gpa, handler, .{0});
-    while (@resume(rb) != 1) {}
-    const vb = rb.result catch |err| blk: {
-        if (err != error.NotFound) std.debug.panic("B want NotFound, got {s}", .{@errorName(err)});
+    while (rb.state == .yielded) @resume(rb, .{});
+    const vb = rb.state.done catch |err| blk: {
+        if (err != error.NotFound) return error.BWantNotFound;
         break :blk 0;
     };
-    if (vb != 0) std.debug.panic("B want 0, got {d}", .{vb});
+    if (vb != 0) return error.BWant0;
     std.debug.print("ok: error union chain\n", .{});
 }
