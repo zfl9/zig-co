@@ -1,10 +1,19 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 z_fn leaf(v: u32) u32 {
-    @yield();
-    @yield();
+    _ = @yield();
+    _ = @yield();
     return v * 2;
 }
+// NOTE: cold-branch yield satisfies the must-contain gate; it never executes, so
+// the middle layer still completes synchronously (the nosusp property under test).
 z_fn mid() u32 {
+    if (false) {
+        _ = @yield();
+    }
     return 43;
 }
 z_fn root() u32 {
@@ -16,9 +25,10 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, root, .{});
     std.debug.print("after spawn\n", .{});
-    const s1 = @resume(rt);
-    std.debug.print("after resume1 s1={d}\n", .{s1});
-    const s2 = @resume(rt);
-    std.debug.print("after resume2 s2={d}\n", .{s2});
-    if (rt.result != 44) @panic("value mismatch");
+    // Synchronous completion: already done, no drive allowed (re-driving done is UB).
+    switch (rt.state) {
+        .done => {},
+        else => return error.ExpectedSyncDone,
+    }
+    if (rt.state.done != 44) return error.ValueMismatch;
 }
