@@ -1,9 +1,13 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // Stress: a combined scenario -- 3 tasks alternating, each looping 30 rounds internally over
 // { z_call + @yield + acc frame-slot update }, close to a real event loop.
 // Expect: a=sum(1..30)*1, b=*2, c=*3 (verified in main with an ordinary loop using the same formula).
 z_fn leaf(v: u32) u32 {
-    @yield();
+    _ = @yield();
     return v;
 }
 z_fn worker_a(n: u32) u32 {
@@ -11,7 +15,7 @@ z_fn worker_a(n: u32) u32 {
     var acc: u32 = 0;
     while (i < n) : (i += 1) {
         const r = z_call leaf(i + 1);
-        @yield();
+        _ = @yield();
         acc += r;
     }
     return acc;
@@ -21,8 +25,8 @@ z_fn worker_b(n: u32) u32 {
     var acc: u32 = 0;
     while (i < n) : (i += 1) {
         const r = z_call leaf(i + 1);
-        @yield();
-        @yield();
+        _ = @yield();
+        _ = @yield();
         acc += r * 2;
     }
     return acc;
@@ -31,7 +35,7 @@ z_fn worker_c(n: u32) u32 {
     var i: u32 = 0;
     var acc: u32 = 0;
     while (i < n) : (i += 1) {
-        @yield();
+        _ = @yield();
         const r = z_call leaf(i + 1);
         acc += r * 3;
     }
@@ -44,16 +48,25 @@ pub fn main() !void {
     const ra = try @spawn(alloc, worker_a, .{n});
     const rb = try @spawn(alloc, worker_b, .{n});
     const rc = try @spawn(alloc, worker_c, .{n});
-    var sa: u8 = 0;
-    var sb: u8 = 0;
-    var sc: u8 = 0;
+    var done_a = false;
+    var done_b = false;
+    var done_c = false;
     var round: usize = 0;
-    while (sa != 1 or sb != 1 or sc != 1) {
-        if (sa != 1) sa = @resume(ra);
-        if (sb != 1) sb = @resume(rb);
-        if (sc != 1) sc = @resume(rc);
+    while (!done_a or !done_b or !done_c) {
+        if (!done_a) {
+            if (ra.state == .yielded) @resume(ra, .{});
+            if (ra.state == .done) done_a = true;
+        }
+        if (!done_b) {
+            if (rb.state == .yielded) @resume(rb, .{});
+            if (rb.state == .done) done_b = true;
+        }
+        if (!done_c) {
+            if (rc.state == .yielded) @resume(rc, .{});
+            if (rc.state == .done) done_c = true;
+        }
         round += 1;
-        if (round > 500) @panic("too many rounds");
+        if (round > 500) return error.TooManyRounds;
     }
     var ea: u32 = 0;
     var eb: u32 = 0;
@@ -64,8 +77,8 @@ pub fn main() !void {
         eb += (i + 1) * 2;
         ec += (i + 1) * 3;
     }
-    if (ra.result != ea) @panic("ra mismatch");
-    if (rb.result != eb) @panic("rb mismatch");
-    if (rc.result != ec) @panic("rc mismatch");
+    if (ra.state.done != ea) return error.RaMismatch;
+    if (rb.state.done != eb) return error.RbMismatch;
+    if (rc.state.done != ec) return error.RcMismatch;
     std.debug.print("t:ok\n", .{});
 }
