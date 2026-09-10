@@ -6,7 +6,7 @@ pub const ztask_meta = struct {
 // @cancel: cooperative cancellation (ztask semantics -- the task observes a canceled flag itself)
 z_fn worker() u32 {
     _ = @yield();
-    if (@task().canceled) {
+    if (@task().canceling) {
         std.debug.print("cancelled ", .{});
         return 0;
     }
