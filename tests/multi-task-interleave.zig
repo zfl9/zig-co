@@ -1,4 +1,8 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // Multiple tasks driven interleaved (the core event-loop scenario): two independent root frames
 // resume alternately,
 // each suspending and completing without interfering with the other (children slots and frame state
@@ -8,12 +12,12 @@ const std = @import("std");
 //   resume ra: a resumes -> done (1) -> 'b'.
 // out = 'a'+0 'b'+1 'a'+1 = "acb"
 z_fn task_a() u32 {
-    @yield();
-    @yield();
+    _ = @yield();
+    _ = @yield();
     return 10;
 }
 z_fn task_b() u32 {
-    @yield();
+    _ = @yield();
     return 20;
 }
 pub fn main() !void {
@@ -21,24 +25,15 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const ra = try @spawn(alloc, task_a, .{});
     const rb = try @spawn(alloc, task_b, .{});
-    var out: [8]u8 = undefined;
-    var n: usize = 0;
-    var sa: u8 = 0;
-    var sb: u8 = 0;
-    while (true) {
-        if (sa != 1) {
-            sa = @resume(ra);
-            out[n] = 'a' + sa;
-            n += 1;
-        }
-        if (sb != 1) {
-            sb = @resume(rb);
-            out[n] = 'b' + sb;
-            n += 1;
-        }
-        if (sa == 1 and sb == 1) break;
+    // NOTE: interleaved driving via done-flags (resume signals are gone).
+    var done_a = false;
+    var done_b = false;
+    while (!done_a or !done_b) {
+        if (ra.state == .yielded) @resume(ra, .{});
+        if (ra.state == .done) done_a = true;
+        if (rb.state == .yielded) @resume(rb, .{});
+        if (rb.state == .done) done_b = true;
     }
-    std.debug.print("t:{s}\n", .{out[0..n]});
-    if (ra.result != 10) @panic("value mismatch");
-    if (rb.result != 20) @panic("value mismatch");
+    if (ra.state.done != 10) return error.ValueMismatchA;
+    if (rb.state.done != 20) return error.ValueMismatchB;
 }

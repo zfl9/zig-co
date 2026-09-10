@@ -76,12 +76,32 @@ pub const ztask_meta = struct {
 次数＝yield 次数－1（如 basic-3yields：3 yield → n=2）；不得臆造原文件没有的断言。
 resume-after-done 在 master 曾优雅（返回 done），z-pass 为 UB：一律删重驱，改 state 重读断言。
 
-## 6. 批次台账
+## 6. 批次台账（pass/干净拒/abort；abort 指纹见下）
 
-- Batch-1（10 文件，纯 while 簇 u32 root）：6 pass＋3 干净拒（array-union/asm/atomic-store，`z_yield NYI`，排队）＋1 abort（array-dynamic-index-snapshot，同 findUnskippedRec:9891 已知 crash）。
-- Batch-2（10 文件）：8 pass＋2 abort（callback-cross-yield/comptime-field-yield，同已知指纹）。
-- Batch-3（7 文件）：2 pass＋5 abort（同已知指纹）。
-- Batch-4（7 文件）：6 pass＋1 abort（crypto-random-cross，**新指纹** `InternPool childType unreachable`，同 F1 print-crash 族：address-taken＋泛型调用；记 F3）。
+| 批 | 文件 | 结果 |
+|---|---|---|
+| pilot | basic-yield/loop/resume/3yields, cancel-basic | 5 pass |
+| 1 | add-overflow…atomic-store（10） | 6 pass / 3 NYI / 1 C1 |
+| 2 | big-union…comptime-len-array（10） | 8 pass / 2 C1 |
+| 3 | comptime-local…control-while-opt（7） | 2 pass / 5 C1 |
+| 4 | crypto-random…enumfromint（7） | 6 pass / 1 C2 |
+| 5 | arraylist…defer-order（6） | 2 pass / 4 C1 |
+| 6 | errdefer×3 | 2 pass / 1 NYI |
+| 7 | errname/errset/control-if/control-yield-if（4） | 3 pass / 1 NYI |
+| 8 | control-loop/switch/defer-zcall/loop-switch（4） | 4 pass |
+| 9 | extern/float×2/fmt-alloc（4） | 3 pass / 1 C2 |
+| 10 | fmt-buf/fp/frame-ptr/generic-inside（4） | 2 pass / 1 C1 / 1 C2 |
+| 11 | generic-method/globals/hashmap/if-let（4） | 3 pass / 1 C1 |
+| 12 | inferred×2 | 1 pass / 1 NYI |
+| 13 | inlinefor×2 | 1 pass / 1 NYI |
+| 14 | int×4 | 2 pass / 1 C1 / 1 NYI |
+| 15 | locals×4 | 0 pass / 1 mix-clean / 3 C1 |
+| 16 | locals×4 | 1 pass / 3 C1 |
+| 17 | locals×4 | 2 pass / 1 mix-clean / 1 C1 |
+| 18 | many/mem×4 | 4 pass |
+| 19 | method×4 | 1 pass / 2 C1 / 1 C3 |
+| 20 | multi×4 | 1 pass / 3 C1 |
+
 - 已知 crash 指纹（终修）：C1 `z_lower:9891 findUnskippedRec`；C2 `lowerLeaf:1525→InternPool childType`
   （F1 print/F3）；C3 LLVM `airCall` 断言（methodchain-arena，泛型方法链疑似）。
 - 干净拒新形状（排队）：多 z_call 站点 compositor；comp 侧 `catch z_call`；`@task()` 于 leaf。
