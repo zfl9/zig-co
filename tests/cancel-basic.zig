@@ -1,33 +1,23 @@
 const std = @import("std");
 pub const ztask_meta = struct {
     pub const ResultType = u32;
-    pub const ResumeArg = union(enum) { go: void, cancel: void };
+    pub const ResumeArg = struct {};
 };
-// Cooperative cancellation via the resume-arg channel (the recommended pattern):
-// the driver injects .cancel, the leaf takes the cancel branch. A canceled finale
-// carries no payload, so the worker records the taken branch in g.
-var g: u32 = 0;
+// @cancel: cooperative cancellation (ztask semantics -- the task observes a canceled flag itself)
 z_fn worker() u32 {
-    _ = switch (@yield()) {
-        .go => return 42,
-        .cancel => {
-            g = 1;
-            return 0;
-        },
-    };
+    _ = @yield();
+    if (@task().canceled) {
+        std.debug.print("cancelled ", .{});
+        return 0;
+    }
+    return 42;
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{});
-    switch (rt.state) {
-        .yielded => {},
-        else => return error.NotYielded,
-    }
-    @cancel(rt, .cancel); // cancel during the suspend: drives to the cancel branch
-    switch (rt.state) {
-        .canceled => {},
-        else => return error.NotCanceled,
-    }
-    if (g != 1) return error.CancelBranchNotTaken;
+    @cancel(rt, .{}); // cancel during the suspend (ztask: cancel sets the flag)
+    // Resume: sees canceled -> returns early with 0; re-driving done is UB.
+    while (rt.state == .yielded) @resume(rt, .{});
+    if (rt.state.done != 0) return error.ValueMismatch;
 }

@@ -11,15 +11,14 @@ pub const ztask_meta = struct {
     pub const ResumeArg = struct {};
 };
 
-// NOTE: fetch is a plain fn (a z_call here would mix, and comp-side catch is NYI);
-// the error-fallback behavior under test is fully preserved.
-fn fetch(id: u32) anyerror!u32 {
+z_fn fetch(id: u32) anyerror!u32 {
+    _ = @yield();
     if (id > 5) return error.TooBig;
     return id * 2;
 }
 
 z_fn handler(id: u32) u32 {
-    var r: u32 = fetch(id) catch 0; // error fallback
+    var r: u32 = z_call fetch(id) catch 0; // error fallback
     r *= 1; // var needs one mutation (Zig semantics)
     _ = @yield();
     return r;
@@ -44,8 +43,7 @@ pub fn main() !void {
             .shutdown => {},
         }
     }
-    // Inline dispatch, unrolled per task. One suspension each: ready in round 1,
-    // done in round 1, all-done in round 2.
+    // Inline dispatch, unrolled per task (two suspensions each: z_call + yield).
     var rounds: u32 = 0;
     while (true) {
         rounds += 1;
@@ -63,8 +61,8 @@ pub fn main() !void {
         if (!pending) break;
         if (rounds >= 10) break;
     }
-    // handler: one @yield -> all-done round = readiness round + 1
-    if (rounds != 2) return error.RoundsWant2;
+    // handler: one z_call suspend plus one @yield -> completion round = readiness round + 2
+    if (rounds != 3) return error.RoundsWant3;
     if (t0.state.done != 6) return error.C0Want6;
     if (t1.state.done != 0) return error.C1WantFallback0;
     if (sig[0] != 1 or sig[1] != 1) return error.NotAllDone;

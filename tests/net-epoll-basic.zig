@@ -10,16 +10,15 @@ pub const ztask_meta = struct {
     pub const ResumeArg = struct {};
 };
 
-// NOTE: proc is a plain fn (a z_call here would mix): the scheduling mechanics under
-// test (readiness skew, stage advancement, completion rounds) are fully preserved.
-fn proc(id: u32) i32 {
+z_fn proc(id: u32) i32 {
+    _ = @yield();
     return @as(i32, @intCast(id * 100));
 }
 
-// connection handler: stage 1 read (yield) -> stage 2 process (plain) -> stage 3 write (yield)
+// connection handler: stage 1 read (yield) -> stage 2 process (z_call) -> stage 3 write (yield)
 z_fn connio(id: u32) i32 {
     _ = @yield();
-    const v = proc(id);
+    const v = z_call proc(id);
     _ = @yield();
     return v + 1;
 }
@@ -41,8 +40,9 @@ pub fn main() !void {
         .{ .fd = 3, .round = 4, .event = .readable },
     };
     // Inline dispatch, unrolled per task (see NOTE above). A connection ready in round r
-    // needs 2 resumes to finish (2 stages) -> it completes in round r+1;
-    // fd3 ready at r4 completes in round 6 (the final all-done round included).
+    // needs 3 resumes to finish (3 stages) -> it completes in round r+2;
+    // fd3 ready at r4 -> the 3rd resume in round 6, completing in round 7
+    // (the completion round included).
     var rounds: u32 = 0;
     while (true) {
         rounds += 1;
@@ -70,7 +70,7 @@ pub fn main() !void {
         if (!pending) break;
         if (rounds >= 10) break;
     }
-    if (rounds != 6) return error.RoundsWant6;
+    if (rounds != 7) return error.RoundsWant7;
     if (sig[0] != 1 or sig[1] != 1 or sig[2] != 1 or sig[3] != 1) {
         return error.NotAllDone;
     }

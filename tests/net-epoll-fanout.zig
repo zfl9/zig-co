@@ -20,16 +20,15 @@ const Agg = struct {
     }
 };
 
-// NOTE: seg is a plain fn (a z_call here would mix); the pointer-deref-across-suspend
-// aggregation under test is fully preserved (one suspension remains).
-fn seg(id: u32) u32 {
+z_fn seg(id: u32) u32 {
+    _ = @yield();
     return id * 10;
 }
 
 // pointer parameter: out points at the scheduler's accumulator (dereferenced across a suspend --
 // supported by params frame-slotting)
 z_fn w(id: u32, out: *Agg) u32 {
-    const v = seg(id);
+    const v = z_call seg(id);
     out.add(v); // aggregate before the suspend
     _ = @yield();
     out.add(v + 1); // aggregate again after the suspend (a pointer read across a suspend)
@@ -47,8 +46,7 @@ pub fn main() !void {
         .{ .fd = 0, .round = 1, .event = .readable },
         .{ .fd = 1, .round = 2, .event = .readable },
     };
-    // Inline dispatch, unrolled per task. One suspension each: fd0 ready r1 done r1,
-    // fd1 ready r2 done r2, all-done in round 3.
+    // Inline dispatch, unrolled per task (two suspensions each: z_call + yield).
     var rounds: u32 = 0;
     while (true) {
         rounds += 1;
@@ -66,9 +64,9 @@ pub fn main() !void {
         if (!pending) break;
         if (rounds >= 10) break;
     }
-    // w: one @yield -> all-done round = last readiness round + 1
-    if (rounds != 3) return error.RoundsWant3;
-    // w1: v=10; +10 before the suspend, +11 after -> 21; w2: v=20 -> 20+21=41
+    // w's suspend sequence: z_call (once) + @yield (once) -> completion round = readiness round + 2
+    if (rounds != 4) return error.RoundsWant4;
+    // w1: v=10; +10 before the suspend, +11 after -> 21; w2: v=20 -> 21+22=43? (20+21=41)
     // total = 10+11 + 20+21 = 62
     if (agg.total != 62) return error.TotalWant62;
     if (agg.n != 4) return error.NWant4;
