@@ -228,7 +228,7 @@ callee 内部布局 Sema 无需知道 → 后移边界清晰。
 - 新架构（独立 pass + 全自动 spill）：live across suspend 的值一律 spill 进帧（LLVM CoroSplit 标准行为）。
   - const v = arr[0]; arr[0]=9; @yield(); use(v) → v 段 0 store 帧槽，resume load 得 5 → 快照语义天然成立，零拒绝。
 - 合法 Zig 程序 → 全部编译通过（跨段活值自动 spill，用户零负担）。
-- 唯一拒绝 = z_fn 递归（帧自引用/size 无限）—— 与现有 fail-zfn-recursive(expect-fail) 一致。
+- 唯一拒绝 = z_fn 递归（帧自引用/size 无限）—— 与现有 rej-zfn-recursive(expect-fail) 一致。
 - 快照类 19 tests（snapshot-field-mid-mutation 等）= 正确通过，非拒绝。
 
 ### 连带删除（新架构不再需要）

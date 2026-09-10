@@ -19,7 +19,7 @@ pub const ztask_meta = struct {
 // definition time enters the slot, boundary reloads take over the inst_map,
 // the slot, so it compiles and runs to 5009.
 // The guard degrades to a safety net for complex (non-straight-chain) shapes.
-// This case graduated from tests-fail back into tests/.
+// This case graduated from tests-reject back into tests/.
 
 z_fn worker() u32 {
     var arr: [2]u32 = .{ 5, 6 };

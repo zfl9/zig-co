@@ -91,6 +91,6 @@ zig1.wasm → wasm2c → zig1（纯 C，无 LLVM）
 **过程修复**：anyframe 类型曾触发 Sema typeHasOnePossibleValue 的 unreachable panic
 （primitive_instrs 残留映射）——删映射后走普通标识符解析（use of undeclared identifier）。
 
-**测试**（tests-fail 期望拒绝组，前端拦截无 panic）：
-fail-async-{async-kw,await-kw,suspend-kw,anyframe-type,frame-builtin,Frame-builtin}
+**测试**（tests-reject 期望拒绝组，前端拦截无 panic）：
+rej-async-{async-kw,await-kw,suspend-kw,anyframe-type,frame-builtin,Frame-builtin}
 共 6 用例——矩阵中 expect-fail 验证，abort 计数兜底防 panic 回归。

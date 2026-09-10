@@ -118,7 +118,7 @@ Debug / Release 现场日志（可复现本轮结论）：
 | commit | 范围 | 行数 |
 |---|---|---|
 | `27c207a2` | `tests-probe/*.zig` 探针头 | 412 |
-| `7f0e572f` | `tests-fail/`＋`tests-bug/` | 35 |
+| `7f0e572f` | `tests-reject/`＋`tests-bug/` | 35 |
 | `0867a87c` | 编译器源码 z-pass 注解（16 文件：Sema/AstGen/Zir/InternPool/Type/Air/后端桩…） | 109 |
 | `12f45c47` | `tests/*.zig`（278 文件） | 996 |
 
@@ -129,7 +129,7 @@ Debug / Release 现场日志（可复现本轮结论）：
 - **教训**：**1 中文行必须对应 1 英文行**——合并/拆分会造成整段静默错位。本轮出现两处，
   最终用**序列比对（DP，签名＝ASCII 标识符集合）**定位并修复（`en_only=0/cn_only=N` ⇒ 只缺译文）。
   详见 review §13.27。
-- **待你定（未擅自处理）**：仓库根 `README.md`、`tests-probe/README.md`、`tests-fail/README.md`、
+- **待你定（未擅自处理）**：仓库根 `README.md`、`tests-probe/README.md`、`tests-reject/README.md`、
   `tests-bug/README.md` 是**非 docs/ 下**的中文文档。选项：① 译成英文；② 移到 `docs/` 下。
 
 ## 9. 当前工作区状态

@@ -13,7 +13,7 @@
 | 批次 | 范围 | 中文行 | commit |
 |---|---|---|---|
 | 1 | `tests-probe/*.zig`（124 探针头） | 412 | `27c207a2` |
-| 2 | `tests-fail/` ＋ `tests-bug/`（15 文件） | 35 | `7f0e572f` |
+| 2 | `tests-reject/` ＋ `tests-bug/`（15 文件） | 35 | `7f0e572f` |
 | 3 | 编译器源码 z-pass 注解（16 文件） | 109 | `0867a87c` |
 | 4 | `tests/*.zig`（278 文件 / 321 用例集） | 996 | `12f45c47` |
 | — | 小结：`work/tools/` 工具入库 ＋ 记档 | — | `93124eb7` |
@@ -85,7 +85,7 @@ python3 work/tools/wrap-comments.py --only-added 'tests-probe/*.zig'
 |---|---|---|
 | `README.md`（仓库根） | 52 | 项目总览 |
 | `tests-probe/README.md` | 117 | 探针分拣流程 + z-pass 探针索引 |
-| `tests-fail/README.md` | 63 | 期望拒绝组说明 |
+| `tests-reject/README.md` | 63 | 期望拒绝组说明 |
 | `tests-bug/README.md` | 49 | 在账 bug 说明 |
 
 **两个选项**：
@@ -103,7 +103,7 @@ python3 work/tools/wrap-comments.py --only-added 'tests-probe/*.zig'
 cd /root/zig-co
 git log --oneline -6                     # 确认 HEAD
 python3 work/tools/comment-align.py --help
-for f in README.md tests-probe/README.md tests-fail/README.md tests-bug/README.md; do
+for f in README.md tests-probe/README.md tests-reject/README.md tests-bug/README.md; do
   printf "%-26s %s\n" "$f" "$(grep -c '[一-龥]' $f)"
 done
 ```

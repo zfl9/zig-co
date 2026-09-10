@@ -1,8 +1,8 @@
-# tests-fail -- expected compile-rejection set (scanned by run-all.sh)
+# tests-reject -- expected compile-rejection set (scanned by run-reject.sh)
 
 Each file is a rejection case that fails **by design**: gracefully rejected by a z-extension guard
-at compile time (rc != 0 counts as PASS), **not a bug**. A compiler crash (panic/assert) counts
-as ABORT (zero tolerance).
+at compile time (verdict REJECT counts as green), **not a bug**. A compiler crash (panic/assert)
+counts as CRASH (zero tolerance).
 
 > Contrast: `tests-bug/` = genuine booked bug exhibits (wrong values/crashes; promote to tests/
 > once fixed); `tests/` = positive cases (must carry strict assertions). Triage verdicts live in
@@ -15,32 +15,28 @@ upstream zig's `test/compile_errors/` error annotations); free-form follow-up co
 (root-cause derivation, feasibility assessment, alternatives). Each file carries its own
 expectation; it never depends on directory-name semantics.
 
-## Current disposition table (14 items)
+## Current disposition table (15 items)
 
-### By-design guards (7 files, 6 groups): architecture limits, alternatives in per-file comments
+### By-design guards (8 files): architecture limits, alternatives in per-file comments
 
 | Case | Rejection reason | Nature |
 |---|---|---|
-| `fail-spawn-not-zfn.zig` | @spawn targets must be z_fn (plain functions have no frame type, so no Task frame can be synthesized) | semantic guard |
-| `fail-task-in-plain-fn.zig` | @task is only usable inside z_fn | semantic guard |
-| `fail-yield-in-plain-fn.zig` | @yield is only usable inside z_fn | semantic guard |
-| `fail-zcall-in-plain-fn.zig` | z_call is only usable inside z_fn (relaying z_call through plain code is illegal) | semantic guard (dispositioned 2026-09-01, see discussions/2026-09-01-review-tests-coverage.md §1) |
-| `fail-zfn-recursive.zig` | Recursive z_fn: frame self-reference = infinitely-sized recursive type, unsynthesizable at declaration time | frame-synthesis constraint |
-| `fail-call-auto-zfn.zig` / `fail-call-zmodifier.zig` | Plain call into z_fn / z-modifier misuse (must use z_call/@spawn) | calling-convention guard |
+| `rej-spawn-not-zfn.zig` | @spawn targets must be z_fn (plain functions have no frame type, so no Task frame can be synthesized) | semantic guard |
+| `rej-zcall-plain-callee.zig` | z_call callee must be a z_fn | semantic guard |
+| `rej-task-in-plain-fn.zig` | @task is only usable inside z_fn | semantic guard |
+| `rej-yield-in-plain-fn.zig` | @yield is only usable inside z_fn | semantic guard |
+| `rej-zcall-in-plain-fn.zig` | z_call is only usable inside z_fn (relaying z_call through plain code is illegal) | semantic guard (dispositioned 2026-09-01, see discussions/2026-09-01-review-tests-coverage.md §1) |
+| `rej-zfn-recursive.zig` | Recursive z_fn: frame self-reference = infinitely-sized recursive type, unsynthesizable at declaration time | frame-synthesis constraint |
+| `rej-defer-yield-cross.zig` | @yield inside defer or errdefer (suspending from a defer body has no re-entry path) | narrow reject by design |
+| `rej-call-auto-zfn.zig` / `rej-call-zmodifier.zig` | Plain call into z_fn / z-modifier misuse (must use z_call/@spawn) | calling-convention guard |
 
 ### Removed frontend keywords/builtins (6 items): Zir remnants stay, rejected as errors by the frontend
 
 | Case | Rejection reason | Nature |
 |---|---|---|
-| `fail-async-async-kw.zig` / `fail-async-await-kw.zig` / `fail-async-suspend-kw.zig` | The `async`/`await`/`suspend` keywords are deleted (Parse stage reports `expected ';' after statement`) | syntax-level guard |
-| `fail-async-anyframe-type.zig` | The `anyframe` type is deleted (`undeclared identifier`) | syntax-level guard |
-| `fail-async-frame-builtin.zig` / `fail-async-Frame-builtin.zig` | The `@frame`/`@Frame` builtins are deleted (`invalid builtin function`) | builtin guard |
-
-### Terminal rejections (1 item)
-
-| Case | Rejection reason | Nature |
-|---|---|---|
-| `fail-anon-struct-field-read-cross.zig` | Anonymous-struct field snapshot reads cross-suspend: the type is unresolvable at declaration time (zirTypeInstLazy), so values cannot enter promotion slots | type-resolvability constraint (path A/B feasibility assessed in-file; not implemented for now) |
+| `rej-async-async-kw.zig` / `rej-async-await-kw.zig` / `rej-async-suspend-kw.zig` | The `async`/`await`/`suspend` keywords are deleted (Parse stage reports `expected ';' after statement`) | syntax-level guard |
+| `rej-async-anyframe-type.zig` | The `anyframe` type is deleted (`undeclared identifier`) | syntax-level guard |
+| `rej-async-frame-builtin.zig` / `rej-async-Frame-builtin.zig` | The `@frame`/`@Frame` builtins are deleted (`invalid builtin function`) | builtin guard |
 
 ### Tentative boundaries, to attack (0 items): all promoted
 
@@ -70,6 +66,8 @@ expectation; it never depends on directory-name semantics.
 > tests/generic-method-const-bind-cross (fieldCallRetTy obj inference extracts zFieldCallObjTy with
 > recursive ref support; make_ptr_const block_comptime-typed refs pass the B3 execution gate;
 > zirStructMethodRetTy ret_ty body cuts the instance namespace for closure_get captures).
+> `fail-anon-struct-field-read-cross` -> tests/anon-struct-field-read-cross (anonymous-struct field
+> snapshot reads cross-suspend resolve the declaration-time type, so the value enters a promotion slot).
 > For the early boundaries (arena-methodchain / splititerator-ptr / int-ptr-roundtrip /
 > comptime-len-array / alloc-free), see each file's header for its disposition notes.
 
@@ -84,4 +82,5 @@ expectation; it never depends on directory-name semantics.
 ## Submission discipline
 
 New negative cases: must carry a `// error:` annotation + follow-up comments explaining the root
-cause; run the full matrix to confirm dual-green (x86_64 + LLVM), then land with the closeout commit.
+cause; run `./work/run-reject.sh` to confirm the rejection is graceful (REJECT, never CRASH), then
+land with the closeout commit.

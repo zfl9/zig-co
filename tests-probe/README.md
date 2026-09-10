@@ -7,14 +7,14 @@
 ## Triage flow (finalized in V73.5)
 
 ```bash
-./work/run-probe.sh -j8            # four-state matrix: PASS / REJECT / CRASH / RUNFAIL
+./work/run-probe.sh -j8            # five-word matrix: PASS / REJECT / COMPILED / RUNFAIL / CRASH
 ./work/run-probe.sh -j8 keyword    # subset (filename substring match)
 ```
 
 | Verdict | Meaning | Goes to |
 |---|---|---|
 | PASS | Compile + run succeed (assertions live inside the probe) | Promote to `tests/` (semantic naming) |
-| REJECT | Graceful compile-time rejection | Correct-by-semantics rejection -> `tests-fail/` (// error: annotation); over-strict guard -> fix |
+| REJECT | Graceful compile-time rejection | Correct-by-semantics rejection -> `tests-reject/` (// error: annotation); over-strict guard -> fix |
 | CRASH | Compiler panic/SIGABRT | `tests-bug/` (symptoms + first-judgment comments) |
 | RUNFAIL | Run failure/timeout/assertion failure | Wrong values or run-time crash -> `tests-bug/` |
 
@@ -22,7 +22,7 @@ Probe template: `const std` + z_fn (a tricky construct spanning @yield) + main a
 (`if (got != WANT) return error.SnapshotViolation`) -- a PASS carries its own promotion assertion.
 
 **Promotion verification discipline**: pure case add/remove (probe promotion/filing, no compiler code
-touched) needs only a run-all keyword-filter subset run, never the full matrix; the full dual-mode
+touched) needs only a run-probe keyword-filter subset run, never the full matrix; the full matrix
 matrix is reserved for mechanism changes (see docs/conventions.md §2).
 
 ## z-pass probes (2026-09, semantic rollout on the z-pass branch)
@@ -123,7 +123,7 @@ message is itself the assertion).
   arena-alloc = **SYM-ZERO recurrence** -- a generic-method call-collection gap, 5th case of
   the p14 family; int-ptr-roundtrip = the guard's own error path self-crashing, zSnapshotViolationFail
   at Sema.zig:5556; shuffle-splat = zirShuffle resolveType poison unwrap
-  at Sema.zig:29412); comptime-len-array gracefully rejected into tests-fail (function-called
+  at Sema.zig:29412); comptime-len-array gracefully rejected into tests-reject (function-called
   length arrays count as generic -- improvement direction noted).
 - V73.5 batch 2, 14 probes (aligned / volatile / reinterpreted pointers, enum/float conversions,
   asm, SIMD reductions, memset, comptime unrolling, optional pointers, sentinel slices,
@@ -132,10 +132,10 @@ message is itself the assertion).
   ptrcast/reduce/sentinel-slice/volatilecast); 1 RUNFAIL booked
   (nested-generic container crash). Plus 1 newly found compile-time bug:
   a scrambled-type rejection of `const v = <@ptrCast pointer>.*` inside z_fn (booked as const-deref-
-  binding, unrelated to cross-segment) -- batch 2 ran entirely on the run-probe.sh four-state
+  binding, unrelated to cross-segment) -- batch 2 ran entirely on the run-probe.sh five-word
   matrix + plain/z_fn minimal contrasts (t1-t8), zero hand-assembled command lines.
 - V73.5 batch 1, 14 probes: 9 PASS (vector/zip-for/memcpy/constcast/call-mod/
   packed-union/fp-call/@field/@setRuntimeSafety all healthy, promoted to tests/),
-  1 REJECT (packed bit fields -> tests-fail), 4 bugs (panic x3 + segfault x1
+  1 REJECT (packed bit fields -> tests-reject), 4 bugs (panic x3 + segfault x1
   -> tests-bug/). Verdict: everyday tricky-construct coverage expanded markedly, with guards
   misfiring on no normal construct; 4 new bugs await fixes.

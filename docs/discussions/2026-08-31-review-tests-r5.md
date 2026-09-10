@@ -6,7 +6,7 @@
 ## R5 目标
 - 扫雷：覆盖 R1-R4 未探的**边缘 case + 真实 async-network 常用构造**
 - 归零或新增在账：除已知的 2 泛型在账外，确认是否还有新 bug
-- 转正：PASS 的通过构造固化到 `tests/`，设计拒绝的进 `tests-fail/`
+- 转正：PASS 的通过构造固化到 `tests/`，设计拒绝的进 `tests-reject/`
 
 ## 已知在账（待修，R4）
 | # | 文件 | 现象 |
@@ -28,7 +28,7 @@
 - [x] **slice/opt 边界写入**：`?[]u8` / `[]const u8` 跨段写入回读 → PASS
 
 ## 验证记录
-> 探针：`tests-probe/p-r5-*.zig` → `run-probe.sh` 单工具调用 → 分类：PASS→tests/，REJECT→tests-fail，CRASH/RUNFAIL→tests-bug
+> 探针：`tests-probe/p-r5-*.zig` → `run-probe.sh` 单工具调用 → 分类：PASS→tests/，REJECT→tests-reject，CRASH/RUNFAIL→tests-bug
 
 | # | 探针 | 场景 | 结果 | 归宿 |
 |---|------|------|------|------|

@@ -8,7 +8,7 @@
 2. **历史验证**：Zig 0.5–0.10 stage1 用自研状态机（resume_index 分发）生产验证 4 年；GCC 10–16 前端自建帧布局。**前端自建帧布局是行业收敛形态**。
 3. **方案**：AIR 层自研状态机 lowering（帧=Sema 构建的普通 struct，切段+计算 goto 分发器），一份实现全后端共享，零 LLVM 版本耦合。详见 `docs/archive/2026-08-13-design.md`。
 4. **执行模型**：嵌套执行权传递（ztask 思想 × 计算 goto）——`z_call` 子帧内嵌父帧、`@yield` 沿调用栈同步传播、`@resume` 从根正向重放（全直接调用，可内联）；无 awaiter 链、无原子协议、无级联唤醒。详见 `docs/archive/2026-08-13-execution-model.md`。
-5. **语法层现状（GitHub API 实证）**：stage2 的 async 语法层（tokenizer/Parse/Ast/AstGen/Zir）0.10.1→0.14.1 保留，**0.15.0 删除，0.15.2 已无 async 语法**（Sema 残留报错至 `Sema.zig:2478`）→ 移植源 **0.14.1**（同架构，仅隔一次删除）；`suspend`/`anyframe`/`@frame`/`@Frame` 已前端移除并优雅拦截（`tests-fail/fail-async-*.zig`）。
+5. **语法层现状（GitHub API 实证）**：stage2 的 async 语法层（tokenizer/Parse/Ast/AstGen/Zir）0.10.1→0.14.1 保留，**0.15.0 删除，0.15.2 已无 async 语法**（Sema 残留报错至 `Sema.zig:2478`）→ 移植源 **0.14.1**（同架构，仅隔一次删除）；`suspend`/`anyframe`/`@frame`/`@Frame` 已前端移除并优雅拦截（`tests-reject/rej-async-*.zig`）。
 
 ## 目录结构
 
@@ -31,12 +31,15 @@ ref/
 work/
   build-fast.sh            单模式增量构建（LLVM，唯一）
   build.sh                 cmake 全量构建（首次/重建 zig2 用）
-  run-all.sh               单矩阵测试（316/316，-j16 并行，关键字过滤）
-  run-probe.sh             探针快速验证（开发用）
+  run-tests.sh             tests/ 正例矩阵（-j16 并行，关键字过滤）
+  run-reject.sh            tests-reject/ 期望拒绝矩阵（reverse 模式）
+  run-probe.sh             tests-probe/ 探针矩阵（分诊用）
+  run-bug.sh               tests-bug/ 在账 bug 复测
+  run.sh                   四个 run-* 脚本共用的统一引擎（不直接调用）
   zig-src/                 修改过的 zig 0.15.2 源码树（stage3 产物在其 build/ 下）
-tests/                     语义化命名（302 篇）：basic-*/nested-*/locals-*/control-*/task-*/cancel-*/
-                           zcall-*/promote-*/zfn-*/alloc-*/net-*/hello-z.zig 等（316 单矩阵）
-tests-fail/                期望拒绝组（13 篇，含 fail-async-* 前端拦截）
+tests/                     语义化命名（320 篇）：basic-*/nested-*/locals-*/control-*/task-*/cancel-*/
+                           zcall-*/promote-*/zfn-*/alloc-*/net-*/hello-z.zig 等
+tests-reject/              期望拒绝组（15 篇，含 rej-async-* 前端拦截）
 tests-bug/                 在账铁证（0 在账，见 README）
 tests-probe/               探针暂存（分拣后转正/删除）
 zig -> work/zig-src/build/stage3/bin/zig（符号链接，日常主力）
@@ -49,20 +52,20 @@ zig -> work/zig-src/build/stage3/bin/zig（符号链接，日常主力）
 六项全部通过。注意：01–06 验证的是**备选路线（LLVM coro）**的可行性；
 最终方案（自研 lowering）的图纸在 `ref/zig-0.10.1/` 和 `docs/archive/2026-08-13-design.md`。
 
-## 下一步（2026-08-31 现状：316/316 单矩阵全绿，0 在账）
+## 下一步（2026-08-31 现状：单 LLVM 矩阵全绿，0 在账；现行计数见 docs/progress.md）
 
 - [x] 拉取 zig 0.15.2 源码建 fork 工作区 + 0.14.1 源码（语法层移植源）
 - [x] ~~挖 0.11.0 移除 async 的 diff~~ —— 已用 GitHub API 实证：无意义（0.11.0 是删除整个
       C++ 编译器，async 随 stage1 消失；stage2 语法层 0.10.1–0.14.1 一直保留、0.15.0 才删除）。
       替代：0.14.1↔0.15.2 语法文件 diff 提取 async 部分，见 docs/discussions/2026-08-13-history-verification.md
 - [x] 阶段 1 步骤 1–2：语法层（tokenizer 四关键字 + 9 个 Ast tag + Parse/AstGen/ZIR）—— 2026-08-14 完成
-- [x] 阶段 1 步骤 3：Sema（z_fn 帧机制 + 计算 goto + LLVM 后端 z 原语全绿，V86 后 LLVM 唯一后端，316/316）—— 2026-08-31 完成（见 docs/discussions/2026-08-31-backend-slim-v86.md）
+- [x] 阶段 1 步骤 3：Sema（z_fn 帧机制 + 计算 goto + LLVM 后端 z 原语全绿，V86 后 LLVM 唯一后端）—— 2026-08-31 完成（见 docs/discussions/2026-08-31-backend-slim-v86.md）
 - [x] 泛型/comptime z（R5 7 联动 + R5g anytype 双实例去重）—— 2026-08-31 收口（见 docs/discussions/2026-08-31-design-generic-comptime.md）
 
 ## 实施进度（2026-08-31）
 
 语法层全链路 + Sema 计算 goto + LLVM 后端 z 原语 + 泛型/comptime 全绿；
-`work/run-all.sh -j16` 单 LLVM 矩阵 **316/316**（302 tests + 13 tests-fail 期望拒绝 + 1 zfn-generic-anytype），0 在账。
+验收命令：`./work/run-tests.sh -j16`（tests/ 正例，320 篇）＋ `./work/run-reject.sh -j16`（tests-reject/ 期望拒绝，15 篇），0 在账。
 【V86】自研后端已移除，LLVM 唯一机器码后端，C 后端仅 bootstrap（见 docs/discussions/2026-08-31-backend-slim-v86.md）。
-语言差异：`resume`/`suspend`/`anyframe`/`@frame`/`@Frame` 已移除（前端优雅拦截，见 tests-fail/fail-async-*.zig），`nosuspend`/`@frameAddress` 保留。
+语言差异：`resume`/`suspend`/`anyframe`/`@frame`/`@Frame` 已移除（前端优雅拦截，见 tests-reject/rej-async-*.zig），`nosuspend`/`@frameAddress` 保留。
 完整历程与坑（46 个）见 `docs/progress.md`。

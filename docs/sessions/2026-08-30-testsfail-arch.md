@@ -1,7 +1,7 @@
-# Handoff: tests-fail 三用例攻坚 + 帧布局架构调研（2026-08-30）
+# Handoff: tests-reject 三用例攻坚 + 帧布局架构调研（2026-08-30）
 
 > 本文档承接 V82-3e（alloc-free-cross 转正 + 双矩阵 268/268 全绿）之后的新任务：
-> 根治 tests-fail 下最后三个在账用例。前半是已完成的代码修复与定位，后半是
+> 根治 tests-reject 下最后三个在账用例。前半是已完成的代码修复与定位，后半是
 > 围绕"表达式跨段帧化"的架构调研（官方 Zig 0.10.1 / LLVM / GCC 对照），
 > 以及待确认的行动方向。
 
@@ -50,7 +50,7 @@
 ### 2.3 剩余最后一个错误（当前阻塞点）
 
 ```
-tests-fail/fail-splititerator-ptr-cross.zig:25:17: error:
+tests-reject/fail-splititerator-ptr-cross.zig:25:17: error:
 value computed before the suspend point would be lost on resume
     return first.len * 10 + nxt.len + n * 5;
 ```
@@ -305,7 +305,7 @@ pass，布局在它之后）。我们**单遍 Sema** 没有这个窗口。**Rust
    - arena-methodchain（zGenericMethodRetTy 已打通，验证方法链中间值落槽）
    - snapshot-field-anon（zExprStaticType 扩展 .extended/struct_decl 分支，路径 A ~150 行）
 3. **清理 QDIAG 探针**（resolveInst orelse 写文件、AARG/UARG/AIB/ZGMRT 探针）→ commit + push
-   （先转正 tests/ 语义化命名 + tests-fail/README 定性表更新 + 双矩阵验证）。
+   （先转正 tests/ 语义化命名 + tests-reject/README 定性表更新 + 双矩阵验证）。
 
 ---
 

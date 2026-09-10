@@ -9,7 +9,7 @@ pub const ztask_meta = struct {
 // Under the M1 double-pointer/slot mechanism the semantics hold naturally (the z_call result
 // travels through the result slot and the replay path):
 // chef(5) -> maybe(105) yields, then returns error.TooBig -> catch 7 -> b=7 survives across @yield.
-// (Since V63 tests-fail/fail-zfn-catch-cross graduated into this case.)
+// (Since V63 tests-reject/fail-zfn-catch-cross graduated into this case.)
 z_fn maybe(id: u32) anyerror!u32 {
     _ = @yield();
     if (id > 10) return error.TooBig;

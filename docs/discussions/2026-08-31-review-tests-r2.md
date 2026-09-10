@@ -71,7 +71,7 @@ tests-bug/bug-task-pool-loop-spawn.zig（任务池形态）。
   ——Sema 的拒绝路径实际不可达。已探针确认（p-r2-call-mod REJECT）。
 - @call(.auto, z_fn, ...)：报「expected 2 argument(s)」——z_fn 的 fn 类型
   被转为双参 actor 签名，用户侧调用参数数不匹配被拒。合理拒绝。
-- 缺口 2 结论：@call 的 z_modifier 是语法死路径，无需 tests-fail 固化
+- 缺口 2 结论：@call 的 z_modifier 是语法死路径，无需 tests-reject 固化
   （错误消息是通用语法错误，非 z 优雅拒绝）。**低优先级**。
 
 **影响面确认**（P0）：
@@ -116,7 +116,7 @@ tests-bug/bug-task-pool-loop-spawn.zig（任务池形态）。
 
 - 缺口 2（@call z_modifier）：语法层拒绝（`.z_call` 无法解析）——Sema
   拒绝路径不可达；@call(.auto, z_fn) 报参数数不匹配。均合理拒绝，
-  无需 tests-fail 固化（低优先级）。探针保留 p-r2-call-mod/auto 存档。
+  无需 tests-reject 固化（低优先级）。探针保留 p-r2-call-mod/auto 存档。
 - 缺口 4/5/6（fs/cimport/fmt）：fs + cimport 已转正（上述）；fmt
   复杂格式化已有 fmt-allocprint-cross 基础覆盖，暂不补。
 

@@ -1,4 +1,4 @@
-# tests-bug -- booked bug exhibits (run-all.sh does not scan this directory)
+# tests-bug -- booked bug exhibits (run-tests.sh does not scan this directory)
 
 Each file is a minimal repro of a triaged bug awaiting a fix. Once fixed and verified: promote
 it to `tests/` (with strict assertions) and remove it from this directory.

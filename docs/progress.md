@@ -4,12 +4,12 @@
 > 后端零改动。每步：代码 → 编译验证 → 记录 → git 提交。
 
 ## 📌 工程约定（必须遵守）
-1. **测试用例一律写入 `tests/`（期望通过）或 `tests-fail/`（期望编译拒绝）**。
+1. **测试用例一律写入 `tests/`（期望通过）或 `tests-reject/`（期望编译拒绝）**。
    调试探针可临时放 /tmp，但结论固化（转正）时**必须落地 tests\*/ 目录**，
    否则视为未完成——不得让有效用例长期散落 /tmp。
 2. **多用例共享的辅助代码写成库**：`tests/lib/*.zig`，测试文件用相对路径
    `@import("lib/xxx.zig")` 导入（zig 相对路径 = 相对于导入文件所在目录）。
-3. 新增/转正测试后必须：本地验证 → 全矩阵（./work/run-all.sh，单 LLVM）
+3. 新增/转正测试后必须：本地验证 → 全矩阵（./work/run-tests.sh ＋ ./work/run-reject.sh，单 LLVM）
    → 更新本文件 → git commit & push。
 4. 验证编译器行为用 fresh cache（--cache-dir/--global-cache-dir 临时目录）——
    zig 缓存不随编译器重建失效（version string 恒 0.15.2），旧产物会命中假象。
@@ -205,7 +205,7 @@ pub fn main() !void {
 
 ## 当前遗留总览（2026-08-24 checkpoint，双后端 101/101 全绿基础上）
 
-> 基线：x86 自研后端 pass=101 fail=0；llvm(-fllvm) pass=101 fail=0；tests-fail_abort=0。
+> 基线：x86 自研后端 pass=101 fail=0；llvm(-fllvm) pass=101 fail=0；tests-reject_abort=0。
 > 下文 B=待处理 Bug，T=测试缺口，F=设计/功能待办。
 
 ### 一、待处理 Bug（编译器缺陷）
@@ -242,7 +242,7 @@ pub fn main() !void {
 | F7 | T-event payload 契约 | 属 F1 子项 |
 
 ### 已闭合的历史项（确认不用管）
-- ✅ zcall-as-if-cond 误报（V51）· ✅ mix12d hang 家族（V48）· ✅ tests-fail 4 abort（V52）· ✅ 复合 locals 提升（V53）· ✅ 错误消息 span（V54）· ✅ LLVM computed-goto（V55）· ✅ 错误联合/泛型边界（V56–57）· ✅ catch/orelse 崩溃（V58）· ✅ S1 过时文案（V54）· ✅ S2 块内挂起组合测试（V46–49）
+- ✅ zcall-as-if-cond 误报（V51）· ✅ mix12d hang 家族（V48）· ✅ tests-reject 4 abort（V52）· ✅ 复合 locals 提升（V53）· ✅ 错误消息 span（V54）· ✅ LLVM computed-goto（V55）· ✅ 错误联合/泛型边界（V56–57）· ✅ catch/orelse 崩溃（V58）· ✅ S1 过时文案（V54）· ✅ S2 块内挂起组合测试（V46–49）
 
 ### 建议优先级
 1. B1/B2（V58 尾部已知边界，紧邻当前工作线）→ 先做，B3 顺手复测
@@ -1075,7 +1075,7 @@ condbr 的 else_body 检查 break 时**匹配目标块**（`Zir.Inst.Break.block
   `cancel-in-loop`（循环中 z_call + 挂起期取消传播, t:11）
   `zcall-void-result`（void 返回值 z_call 语句, LW t:011）
   `zcall-switch-promote`（switch prong 内提升 z_call —— 坑43 switch 修复的直接验证, t:11）
-- **tests-fail/ 新增 expect-fail 组（6 个编译失败用例）**，run-all.sh 扩展第二段
+- **tests-reject/ 新增 expect-fail 组（6 个编译失败用例）**，run-all.sh 扩展第二段
   （编译成功 = FAIL）：@yield 在普通函数 / @task 在普通函数 / z_spawn 非 z_fn /
   @resume 不可寻址 / 推断类型 var 跨挂起(坑47) / 普通 call 结果跨挂起(坑48)
 
@@ -1516,7 +1516,7 @@ leaf param 的传递/跳转路径）。
   （并显式 free 验证帧回收姿势，等待释放机制待办 #1）
 - tests/globals-cross-yield.zig：全局变量跨挂起（计数 + 数组元素）
 - tests/params-ptr-cross-yield.zig：指针参数跨挂起（@yield 后解引用写回）
-- tests-fail/fail-locals-array.zig / fail-locals-struct.zig：复合 locals 跨挂起拒绝
+- tests-reject/fail-locals-array.zig / fail-locals-struct.zig：复合 locals 跨挂起拒绝
 
 ## 帧槽机制复活 + bug#1 根治（2026-08-22）
 
@@ -1912,7 +1912,7 @@ leaf param 的传递/跳转路径）。
 
 ### 剩余（全矩阵刷新中）
 - 全矩阵确认（预期 83/84：仅剩 zcall-as-if-cond 语义限）
-- tests-fail 的 4 个 fail-cross-* 用 -fno-emit-bin 也 Aborted（编译器 abort 而非优雅报错）——独立遗留（疑另一条崩溃路径）
+- tests-reject 的 4 个 fail-cross-* 用 -fno-emit-bin 也 Aborted（编译器 abort 而非优雅报错）——独立遗留（疑另一条崩溃路径）
 
 ## 新场景覆盖：循环内 switch @yield 编译爆栈根治 V49（2026-08-23 续）
 
@@ -1948,7 +1948,7 @@ leaf param 的传递/跳转路径）。
 5. **补 3 新测试**：nested-loop-yield（双重循环 @yield）/interleave-loop-zcall（两任务交替循环 z_call）/loop-switch-yield（循环内 switch 分支 @yield）——全过
 
 ### 剩余遗留（记录，非本轮核心）
-1. **tests-fail 4 个 abort（非确定）**：fail-cross-suspend-inferred/plain-fn（z_spawn 无 allocator 的参数计数 fail 路径）、fail-resume-not-addressable、fail-spawn-not-zfn（Zcu.zig span 崩）——错误报告路径的非确定竞态崩（gdb 下同样命令优雅报错）——**z 指令失败路径的报告竞态：低优先级**（tests-fail 计 pass；fail-cross 测试的 main 写法本身有疑（z_spawn 无 allocator——非预期语义））
+1. **tests-reject 4 个 abort（非确定）**：fail-cross-suspend-inferred/plain-fn（z_spawn 无 allocator 的参数计数 fail 路径）、fail-resume-not-addressable、rej-spawn-not-zfn（Zcu.zig span 崩）——错误报告路径的非确定竞态崩（gdb 下同样命令优雅报错）——**z 指令失败路径的报告竞态：低优先级**（tests-reject 计 pass；fail-cross 测试的 main 写法本身有疑（z_spawn 无 allocator——非预期语义））
 2. zcall-as-if-cond：phase1 跨挂起使用限制（优雅拒绝——非崩溃）
 3. mix12d hang（带打印）：zig 循环头跨迭代保留槽被栈复用污染（逐槽同步已证不可行——v48 循环头刷新方案是干净修复路径，未验证 mix12d 本身——可后续验证 mix12d 是否也可通过 v48 类方案解决）
 4. 帧释放/复合 locals 跨挂起/task 参数细节：设计待办（见既有文档）
@@ -1972,19 +1972,19 @@ leaf param 的传递/跳转路径）。
 - 结论：**v48 的循环头=z 段每轮刷新（zirLoop 预扫描+zirBlock 插入 zEnterResumeSegment）正是此前定论的"架构级方案"**——循环头 cond 不再依赖让出前 zig 栈 spill（lockStderrWriter 污染的保留槽），每轮从任务帧刷新 → mix12d hang 家族（含 stress-mix-everything）全部根治
 - 固化测试：**tests/zfn-print-multi.zig**（z_fn 内 debug.print 的多任务循环 z_call+@yield——通过）
 
-## V52：tests-fail 4 个非确定 abort 根治（z_spawn 旧语法残留清理）（2026-08-23）
-- 背景：tests-fail 4 个用例（fail-cross-suspend-inferred/plain-fn、fail-resume-not-addressable、fail-spawn-not-zfn）编译非确定 abort（134）——错误报告路径崩溃
+## V52：tests-reject 4 个非确定 abort 根治（z_spawn 旧语法残留清理）（2026-08-23）
+- 背景：tests-reject 4 个用例（fail-cross-suspend-inferred/plain-fn、fail-resume-not-addressable、rej-spawn-not-zfn）编译非确定 abort（134）——错误报告路径崩溃
 - 根因链：这 4 个是 **z_spawn→@spawn 改造（2026-08-21，用户拍板）的漏网之鱼**——仍写旧语法 `z_spawn worker()`（tokenizer/Parse/AstGen 已移除关键字）——ast-check 报语法错误（expected ';'）但 build-exe 的错误恢复路径把它们送进 Sema（zirZSpawn 参数计数 fail）→ 错误消息 span 渲染崩（Zcu.zig:1468 `tree.fullCall(node).?`——LazySrcLoc 编码错配 node 非 call 节点 → panic）→ 非确定 abort
 - 修复：
   1. **Zcu.zig:1468 span 防御**：fullCall 失败 orelse 退回 node 自身 span（错误渲染不再崩）
-  2. **3 个 tests-fail 转 @spawn 新语法**（+ var→const）——恢复真实意图检查：
+  2. **3 个 tests-reject 转 @spawn 新语法**（+ var→const）——恢复真实意图检查：
      - fail-cross-suspend-inferred → "inferred-typed local used across a suspe..."（坑47 优雅拒绝 ✓）
      - fail-cross-suspend-plain-fn → "value (air %15 call, def_seq=0) used aft..."（坑48 优雅拒绝 ✓）
-     - fail-spawn-not-zfn → "@spawn target is not a z_fn (frame type not found)" ✓
+     - rej-spawn-not-zfn → "@spawn target is not a z_fn (frame type not found)" ✓
   3. **fail-resume-not-addressable 删除**：@spawn 改版后返回 *Task 指针（heap 分配地址稳定）——@resume(指针) 恒可寻址——"临时值不可寻址"检查不可达——测试作废
   4. **tests/ 注释术语统一**：z_spawn → @spawn（7 处）
-- 全局 grep 复查：tests/tests-fail 代码与注释零残留；docs 历史文档（progress/discussion/gap-analysis）保留（历史记录）
-- 全矩阵验证：**pass=88 fail=0 tests-fail_abort=0**（88=81 tests + 7 tests-fail 优雅）
+- 全局 grep 复查：tests/tests-reject 代码与注释零残留；docs 历史文档（progress/discussion/gap-analysis）保留（历史记录）
+- 全矩阵验证：**pass=88 fail=0 tests-reject_abort=0**（88=81 tests + 7 tests-reject 优雅）
 
 ## V53：phase2 复合 locals 帧槽提升完成（惰性类型指令解算器）（2026-08-23）
 - 目标：复合类型 locals（数组/结构体/可选/指针/错误联合）跨 @yield 从栈提升为帧槽（阶段 1 只提升简单类型——复合类型留栈→跨挂起误拒）
@@ -1995,8 +1995,8 @@ leaf param 的传递/跳转路径）。
 - **关键修复①（struct 命名字谜）**：decl_val 分支曾用 `nav_data.typeOf(ip)`＝值的**类型**（对类型声明是 .type——comptime-only——错误留栈）；改用**值本身**：`switch(status){ .fully_resolved=>r.val, .type_resolved=>r.type }`——struct 类型表达式提升成功（Pair 的 block_comptime 解包定位）
 - **关键修复②（const 取址链误报根治）**：`zNotePromotedResolve` 依赖链传递被 `z_call_result_reloads.count()!=0` 门槛挡住——无 z_call 时链断（`&grid[i][j]` 的 elem_ptr→as_node 链不登记）→ 段 1 边界重分析只覆盖链首 → 挂起后 `p.*` 仍引用段 0 的 AIR（误报 "value (air %N bitcast) used after a suspend point"）；去掉门槛让 zIsDependentValue（依赖表）独立激活链传递 → 链整体登记、段 1 顺序重分析（登记顺序=分析顺序）→ 通过（lcp1 二分实证：grid+opt 过、grid+ptr 拒、修复后全过）
 - **降级边界**（失败留栈不报错，行为=phase1）：array_type_sentinel、ptr 附加（sentinel/align/addrspace/bitrange）、泛型实例化（call 不在解算集）——fail-locals-generic 验证优雅拒绝（"value (air %16 alloc) used after..."）
-- 测试迁移/新增：fail-locals-array→**tests/locals-array-cross-suspend**、fail-locals-struct→**tests/locals-struct-cross-suspend**（git mv），新增 **tests/locals-complex**（嵌套数组+可选+指针+错误联合组合）、**tests-fail/fail-locals-generic**（var b 需跨挂起修改以避开 zig "never mutated" 干扰）
-- **全矩阵验证：pass=90 fail=0 tests-fail_abort=0**（90=84 tests/ 含 complex + 6 tests-fail 优雅；tests/ 82→84 迁+2，tests-fail 7→6）
+- 测试迁移/新增：fail-locals-array→**tests/locals-array-cross-suspend**、fail-locals-struct→**tests/locals-struct-cross-suspend**（git mv），新增 **tests/locals-complex**（嵌套数组+可选+指针+错误联合组合）、**tests-reject/fail-locals-generic**（var b 需跨挂起修改以避开 zig "never mutated" 干扰）
+- **全矩阵验证：pass=90 fail=0 tests-reject_abort=0**（90=84 tests/ 含 complex + 6 tests-reject 优雅；tests/ 82→84 迁+2，tests-reject 7→6）
 - Sema.zig phase2 改动约 +211 行（三个惰性函数+两端判据+链传递修复），全部调试打印已移除
 
 ## V54：#4 小项——错误消息措辞与 span 定位修正（2026-08-23）
@@ -2006,8 +2006,8 @@ leaf param 的传递/跳转路径）。
 - **4b @spawn 报错位置指向 @spawn 表达式而非 target**：node_offset_call_func 定位 call 的 callee（=@spawn 内置名，列 20）；消息 "@spawn target is not a z_fn" 却应指向 target 参数（plain）。
   - 根因实证：@spawn 的 AST 节点 tag=**builtin_call**——fullCall 不支持（只认 call 系列）——V52 的 orelse fallback 走 nodeToSpan(@spawn)=列 20
   - 修复：LazySrcLoc 新增 **node_offset_zspawn_target**（Zcu.zig 枚举+spanToLocation 分支：builtin_call 用 builtinCallParams(params[1])、call 系列防御性 fullCall、不足退回 node span）+ zirZSpawn 的 target 类报错改用 target_src
-  - 验证：fail-spawn-not-zfn 报错 7:20→**7:34**（指向 plain，^ 精确覆盖 target 参数）
-- 全矩阵：**pass=90 fail=0 tests-fail_abort=0**（无回归）
+  - 验证：rej-spawn-not-zfn 报错 7:20→**7:34**（指向 plain，^ 精确覆盖 target 参数）
+- 全矩阵：**pass=90 fail=0 tests-reject_abort=0**（无回归）
 
 ## V55：#3 多后端覆盖——LLVM 后端 z computed-goto 完整支持（2026-08-24）
 - 范围定案（用户拍板 2026-08-22）：**只需 x86_64 + LLVM** 后端；riscv64/sparc64/wasm/c/aarch64 的 4 指令组 TODO panic 保持
@@ -2017,7 +2017,7 @@ leaf param 的传递/跳转路径）。
   1. **IR 实证**（--verbose-llvm-ir）：Entry 的 indirectbr targets=[zlabel..zlabel4] 全空——genBody 的 for 循环，`.label`/`.indirect_jump` 沿用上游惯例 `return` 退出——**indirect_jump 后同 body 的 label 及后续全部不翻译**（第一轮修复：label 无条件 continue、indirect_jump continue）
   2. **回归**：ReleaseSafe emit 仍 broken——GENBODY-END 诊断（for 尾 unreachable 临时替换打印）实证 body=[47..52]/[65..69]（label_addr..bitcast..fieldptr..store..label_addr..indirect_jump 形态）=driver %47 block 的 then poi 尾——**嵌套 poi 的段尾保存以 indirect_jump 结尾、无同 body 后续**（下一指令在外层）——continue 使 for 走到末尾触发 unreachable——**修复：indirect_jump 判据 = `i+1 < body.len`（有后续=顶层 resume 段 → continue；无后续=嵌套 poi 尾 → return，块已由 indirectbr 终结）**
   3. **再回归**：emit 报 OverflowOk/zlabel3 空——llvm-as 20 汇编实证 **zlabel3 空块**（driver 取消/零值返回路径入口）——根因：**AIR %83 ret 后紧跟 %84 label**（另一入口），ret 的 `return` 跳过 label 与 %85 ret——label_addr(%84)/indirectbr targets 引用它但块无内容——**修复：ret/ret_safe/ret_load 同判据**（有后续则 continue 继续翻译 label）
-- 全矩阵双验证（run-all.sh 扩展 --llvm 模式，见下）：**x86: pass=90 fail=0；llvm(-fllvm): pass=90 fail=0；tests-fail_abort=0**——demo-hello -fllvm Debug/ReleaseSafe 编译+运行 rt.result==13 ✓
+- 全矩阵双验证（run-all.sh 扩展 --llvm 模式，见下）：**x86: pass=90 fail=0；llvm(-fllvm): pass=90 fail=0；tests-reject_abort=0**——demo-hello -fllvm Debug/ReleaseSafe 编译+运行 rt.result==13 ✓
 - **run-all.sh 扩展（用户提议落地）**：`--llvm` 用 build/stage3（带 LLVM）+ `-fllvm`；`--llvm2` 用 build/stage3 不带 -fllvm（x86 后端对照）；默认仍 stage3-llvmgen 纯 x86（--llvm 前）
 - **build-fast.sh 默认切换 llvm（用户拍板）**：`-Denable-llvm` 的 stage3 增量编译实测 ~4m（llvmgen ~6m）且功能覆盖 llvmgen（默认 x86 自研后端 + 可选 -fllvm）→ 默认 `MODE=llvm`；llvmgen 降级为纯 x86 对照；build-guide.md 同步
 - 诊断清理：GENBODY-END 临时打印移除（恢复上游 `unreachable`）
@@ -2038,9 +2038,9 @@ leaf param 的传递/跳转路径）。
   - 与既有降级边界一致（泛型实例化本就留栈/降级，fail-locals-generic）
 - **修复③：inferred error set 返回值声明期优雅拒绝**
   - `!u32` → 声明期报 "z_fn with inferred error set return (!T) is not supported yet; use an explicit error set (e.g. anyerror!T)..."（不再在 @spawn 处误导报 "not a z_fn"）
-- **递归 z_fn 确认**：z_call 调自身 → frame 声明期合成内嵌自身=递归类型不可布局 → 优雅拒绝（"dependency loop detected"，不崩）——固化 tests-fail
-- 新增：tests/zfn-error-union.zig（功能）；tests-fail/fail-zfn-generic-param.zig、fail-zfn-inferred-ret.zig、fail-zfn-recursive.zig（优雅拒绝验证）
-- **全矩阵双后端（新构建）**：x86 pass=94 fail=0；llvm(-fllvm) pass=94 fail=0；tests-fail_abort=0（85 tests + 9 tests-fail）
+- **递归 z_fn 确认**：z_call 调自身 → frame 声明期合成内嵌自身=递归类型不可布局 → 优雅拒绝（"dependency loop detected"，不崩）——固化 tests-reject
+- 新增：tests/zfn-error-union.zig（功能）；tests-reject/fail-zfn-generic-param.zig、fail-zfn-inferred-ret.zig、rej-zfn-recursive.zig（优雅拒绝验证）
+- **全矩阵双后端（新构建）**：x86 pass=94 fail=0；llvm(-fllvm) pass=94 fail=0；tests-reject_abort=0（85 tests + 9 tests-reject）
 - 目录清理：work/zig-src/.zig-cache（40G zig2 增量缓存）已删——项目 42G→2.0G；下次 build-fast.sh 为全量重编（之后恢复增量），build/stage3 等 2.0G 保留（用户确认不继续清理）
 
 ## V57：深组合测试批次（错误联合×cancel/嵌套/多任务 + comptime 边界）（2026-08-24）
@@ -2053,14 +2053,14 @@ leaf param 的传递/跳转路径）。
   - 测试预期自查修正：链路实际为 top(0)→mid(1)→leaf(2)→return 3（断言原先误写 5）
 - **探针③：错误联合 + 多任务一成一错**（tests/zfn-erru-multitask.zig）
   - 两个 actor 交错 resume：一个成功返回、一个错误返回，各自独立断言
-- **探针④：comptime 值参数 → 实证为架构死结 → 声明期友好拒绝**（tests-fail/fail-zfn-comptime-param.zig）
+- **探针④：comptime 值参数 → 实证为架构死结 → 声明期友好拒绝**（tests-reject/fail-zfn-comptime-param.zig）
   - `z_fn rep(comptime times: u32, seed: u32)`：@spawn 首进 OK（调用点有 comptime 值），**@resume 重入编译器 panic**（analyzeCall 9667 assert(!declared_comptime)）
   - **根因（架构级）**：z 的重入模型以「声明期模板帧 + 泛型重实例化」工作；@resume 只有运行时帧槽，comptime 参数值无法以编译期值提供 → analyzeCall 的 comptime 参数不变量被破（assert 崩）。**泛型 z_fn 不可跨挂起重入是本架构限制**
   - **修复**：声明期拒绝（comptime_bits != 0 → 友好错误，建议改用运行时参数+调用点常量）——覆盖「非依赖」comptime 值参数（V56 只拒「依赖型」generic poison 参数）
   - 替代成功变体：tests/zfn-const-call.zig（运行时参数 + 调用点常量 @spawn(.{5}) → 15）
   - 顺带一致性加固：synthesize/@spawn store/@z_call 首进&恢复段/@resume reload 四处参数槽编号统一按「comptimeOnlySema 过滤」（comptime 参数若将来可支持时编号一致；@resume 对无来源的 comptimeOnly 参数填 .none 兜底报错而非悬空）
-- **新增测试**：tests 4（zfn-erru-cancel/nested/multitask、zfn-const-call）+ tests-fail 1（fail-zfn-comptime-param）= 5
-- **全矩阵双后端**：**x86 pass=99 fail=0；llvm(-fllvm) pass=99 fail=0；tests-fail_abort=0**（89 tests + 10 tests-fail，94→99）
+- **新增测试**：tests 4（zfn-erru-cancel/nested/multitask、zfn-const-call）+ tests-reject 1（fail-zfn-comptime-param）= 5
+- **全矩阵双后端**：**x86 pass=99 fail=0；llvm(-fllvm) pass=99 fail=0；tests-reject_abort=0**（89 tests + 10 tests-reject，94→99）
 
 ## 遗留（非本次范围）
 - #1 帧释放（用户暂缓，明确未做）
@@ -2075,11 +2075,11 @@ leaf param 的传递/跳转路径）。
   3. **拒绝被吞**：catch 块在 ZIR 层含 lhs（z_call）→ zBlockBodyHasSuspend=true → 不可登记重分析（重分析=z_call 子树双执行）→ 走拒绝；但拒绝的 fail（zMayFailCrossSegmentUse 的 sema.fail）在段边界重分析路径被 zReanalyzeDependents 的 catch（无条件吞 AnalysisFail 跳漂移）吃掉 → 编译继续 → codegen 死值崩——修复③：z_cross_seg_reject 标志，重分析 catch 对 z 拒绝不吞（传播为友好编译错误）
 - **最终行为（干净版实证）**：
   - `try z_call` 解包结果跨挂起=**支持**（tests/zfn-try-call.zig：单 try 跨两段 → 10；try-only 探针单段/双段均通过）
-  - `catch`/`orelse` 解包结果（const 绑定）跨段=**友好拒绝**（不再崩）："value (air %22 block, def_seq=0) used after a suspend point... bind it to an explicit-typed variable to lift it into the frame"（tests-fail/fail-zfn-catch-cross.zig）
+  - `catch`/`orelse` 解包结果（const 绑定）跨段=**友好拒绝**（不再崩）："value (air %22 block, def_seq=0) used after a suspend point... bind it to an explicit-typed variable to lift it into the frame"（tests-reject/fail-zfn-catch-cross.zig）
   - catch 解包结果显式类型 var 绑定（帧提升）=**支持**（probe-catch-var 通过；但存在顺序敏感不稳定性：同内容不同文件名偶发走上拒绝路径——行为=支持或友好拒绝，均不崩；已记录，下轮稳定化）
   - 顺带修复：genericPoisonReason 的 .elem_type 分支 resolveInst 错误处理（try→catch return .unknown，避免 z 跨段检查使该回溯路径编译失败）
-- **新增测试**：tests 1（zfn-try-call）+ tests-fail 1（fail-zfn-catch-cross）= 2
-- **全矩阵双后端**：**x86 pass=101 fail=0；llvm(-fllvm) pass=101 fail=0；tests-fail_abort=0**（90 tests + 11 tests-fail，99→101）
+- **新增测试**：tests 1（zfn-try-call）+ tests-reject 1（fail-zfn-catch-cross）= 2
+- **全矩阵双后端**：**x86 pass=101 fail=0；llvm(-fllvm) pass=101 fail=0；tests-reject_abort=0**（90 tests + 11 tests-reject，99→101）
 
 ## 已知边界（V58 记录，下轮）
 - **双 try 解包结果组合跨段 = 编译器 Liveness 残留崩**（probe-try-2try-1yield：a/try+a 与 b/try 同段各一个 z_call，return a+b 跨 @yield → Liveness.zig:178 assert(live_set 空) 崩 rc=134）。单 try（跨单段/多段）均通过；双 try 交互未根治——测试矩阵**不收录**该形态（避免矩阵崩），记录待修
@@ -2141,8 +2141,8 @@ leaf param 的传递/跳转路径）。
   `/tmp/_zjob_r{round}_{n}.out` 轮次文件——互相覆盖 + 读取后 rm 误删对方文件
   → 判定行丢失（全量 104 用例只统计 99，缺 cancel-basic 等 5 个）。**修复**：
   每实例独立工作目录 `$OUT_DIR/zrun_$$`（PID 隔离：轮次文件/二进制/日志全隔离）
-- 矩阵双后端：**x86 pass=104 fail=0；llvm pass=104 fail=0；tests-fail_abort=0**
-  （104 判定行齐全：91 tests + 13 tests-fail）
+- 矩阵双后端：**x86 pass=104 fail=0；llvm pass=104 fail=0；tests-reject_abort=0**
+  （104 判定行齐全：91 tests + 13 tests-reject）
 
 ### 本轮改动文件
 - Sema.zig：zirTry/zirTryPtr 快照回滚（B1）+ resolveBlockBody def_seq 时机（B2）
@@ -2152,8 +2152,8 @@ leaf param 的传递/跳转路径）。
 
 ## V60：真实异步场景批次 + epoll 调度器库 + 指针参数跨挂起全形态根治（2026-08-25 凌晨）
 
-> **基线跃迁**：104 → **118 用例**（tests/ 107 通过 + tests-fail/ 11 拒绝），
-> 双后端全矩阵 pass=118 fail=0 tests-fail_abort=0（x86 --llvm2 与 llvm 各一轮）。
+> **基线跃迁**：104 → **118 用例**（tests/ 107 通过 + tests-reject/ 11 拒绝），
+> 双后端全矩阵 pass=118 fail=0 tests-reject_abort=0（x86 --llvm2 与 llvm 各一轮）。
 
 ### 本轮新增测试（14 个）
 **真实网络模式批次（net-*，模拟调度驱动）**：
@@ -2217,7 +2217,7 @@ warning）。功能本身（e2/e6 形态）确认可编译运行正确。
 ## V61（完成）：高频 zig 模式支持 + F5 推断类型自动 spill —— 双后端 120/120
 
 > **状态：✅ 全部闭合（2026-08-25 公司续接日）。6 回归根治，调试插桩全清，
-> x86 + llvm 双后端矩阵 120/120（tests/ 111 + tests-fail/ 9 正确拒绝）。**
+> x86 + llvm 双后端矩阵 120/120（tests/ 111 + tests-reject/ 9 正确拒绝）。**
 > 完整功能设计见 docs/session-20260825-f5-spill.md。
 
 ### 六回归根因链与修复（三处，全部在登记/门控语义层）
@@ -2249,7 +2249,7 @@ warning）。功能本身（e2/e6 形态）确认可编译运行正确。
 
 ## V61.5 覆盖率评估（完成）：28 探针分诊 + 实参 body 遍历修复 —— 双后端 145/145
 
-> **状态：✅（2026-08-25）。tests/ +18 严格断言用例、tests-fail/ +7 友好拒绝、
+> **状态：✅（2026-08-25）。tests/ +18 严格断言用例、tests-reject/ +7 友好拒绝、
 > 新建 tests-bug/ 固化 7 个已确认 bug；x86 + llvm 双矩阵各 145/145 全绿。**
 
 ### 遍历器实参 body 下钻修复（Sema.zig）
@@ -2268,7 +2268,7 @@ zWalkBodyInsts 原先不下钻 → 嵌在任意调用实参里的 z_call 对声�
   顺序 / optional capture / fmt.allocPrint / 指针解引用 / 泛型内调 / float / u64 位运算 /
   string slice / errdefer cancel / 大帧多局部 / while opt 迭代 / if-else 链 / cast coerce /
   zcall-arg-ptrsibling / zcall-arg-split-stmts
-- **友好拒绝 7 → tests-fail/**（fail-* 前缀）：catch|err|switch 跨挂起（F5 phase3 边界）、
+- **友好拒绝 7 → tests-reject/**（rej-* 前缀）：catch|err|switch 跨挂起（F5 phase3 边界）、
   tagged union 局部不可提升、if-else 双分支 z_call 结果跨段（重放双执行设计内拒绝）、
   ArrayList 局部跨挂起、方法接收者跨挂起、struct 数组元素变异、shadowed const 跨挂起
 - **真 bug 7 → tests-bug/**（run-all 不扫描，README 记录症状+初判根因）：
@@ -2371,7 +2371,7 @@ zWalkBodyInsts 原先不下钻 → 嵌在任意调用实参里的 z_call 对声�
 
 ### 测试变更
 
-- tests-fail/fail-zfn-catch-cross.zig **转正** → tests/zfn-catch-cross-unwrap.zig：
+- tests-reject/fail-zfn-catch-cross.zig **转正** → tests/zfn-catch-cross-unwrap.zig：
   catch 解包 z_call 结果跨挂起在 M2 下语义自然成立（实测 b=7 正确），expect-fail 假设过时。
   转正版带断言（rt.result==7）+ 运行验证。
 - 总数不变：146 用例双后端全绿。
@@ -2394,10 +2394,10 @@ zWalkBodyInsts 原先不下钻 → 嵌在任意调用实参里的 z_call 对声�
 
 ---
 
-## V65（完成）：tests-fail B 组清算——7 例全部转正，双矩阵 146+4 全绿
+## V65（完成）：tests-reject B 组清算——7 例全部转正，双矩阵 146+4 全绿
 
 > 分类基线：docs/discussions/2026-08-26-tests-fail-classification.md（fab5f032）。B 组 7 个近期
-> 可实现用例全部转正，tests-fail 13→6（A 永久守卫 4 + C 远期单态化 2）。
+> 可实现用例全部转正，tests-reject 13→6（A 永久守卫 4 + C 远期单态化 2）。
 
 - **B2（9380050a）复合 z_call 形态 ×2**：值块登记判据改 zBlockReplaySafe
   （子树无裸 suspend_block 且每个 call 都在重载表→重放安全）+ 重放期新钩子
@@ -2424,7 +2424,7 @@ zWalkBodyInsts 原先不下钻 → 嵌在任意调用实参里的 z_call 对声�
 - 后续：C 类（comptime/generic 参数 spawn 期单态化）单独立项；
   报错质量打磨可选；再接 ④按需 spill、F1 事件系统。
 
-## V64（WIP，交接中）：tests-fail 清算轮——普通 const-call 结果提升
+## V64（WIP，交接中）：tests-reject 清算轮——普通 const-call 结果提升
 
 > 交接文档：docs/handoff-20260826-morning.md（含精确断点与续接步骤）
 > 状态：普通 const-call 提升机制已实现 90%（scan 侧全通、分析期接入点未命中），
@@ -2435,7 +2435,7 @@ zWalkBodyInsts 原先不下钻 → 嵌在任意调用实参里的 z_call 对声�
   labeled-block-break-zcall、zcall-arg-valuesibling、slice-fill-cross-suspend）
 - 递归 z_fn 前置拦截：scanZCallTargets 内直接自递归专门诊断（替代通用
   "dependency loop detected"），已验证生效；间接环仍走通用兜底
-- tests-fail 14 用例分类：架构级保留 7 / 转正中 1（plain-call-cross-suspend）/
+- tests-reject 14 用例分类：架构级保留 7 / 转正中 1（plain-call-cross-suspend）/
   待审查 6
 - 普通 const-call 提升（M2.5）：AstGen 对局部 const 不生成 alloc（纯值绑定
   call+validate_const），无法走槽机制 → scanZCallPromotions 扩展识别该形态，
@@ -2459,7 +2459,7 @@ zWalkBodyInsts 原先不下钻 → 嵌在任意调用实参里的 z_call 对声�
   `else return`，钩子从未执行。移出条件块即愈。
 - `tests/fail-cross-suspend-plain-fn.zig` → `tests/plain-call-cross-suspend.zig`
   （补严格断言 want 51：a=12 挂起前提升、b=39 无后续事件不提升、跨段读 a）
-- tests-bug/ 清空：递归两例删除（与 fail-zfn-recursive 重复），README 终版
+- tests-bug/ 清空：递归两例删除（与 rej-zfn-recursive 重复），README 终版
 
 ### 教训一：缓存撞键 → 假编译错（本次最大坑，浪费半天）
 - **症状**：cancel-basic 等冒烟用例编译期 abort（funcCommon
@@ -2497,7 +2497,7 @@ zWalkBodyInsts 原先不下钻 → 嵌在任意调用实参里的 z_call 对声�
 
 ### 状态
 - x86_64 与 --llvm 双矩阵各 **150/150 全绿**（含转正的 plain-call-cross-suspend）
-- 待办：其余 6 个 tests-fail 用例审查（catch-errswitch/shadowed-const/
+- 待办：其余 6 个 tests-reject 用例审查（catch-errswitch/shadowed-const/
   block-multi-zcall 预期可转正；arraylist/taggedunion/structarray 待判）、
   错误消息准确性优化
 
@@ -2554,7 +2554,7 @@ zWalkBodyInsts 原先不下钻 → 嵌在任意调用实参里的 z_call 对声�
 
 ### 用例转正
 tests-bug/snapshot-load-mid-mutation.zig →
-tests-fail/fail-snapshot-load-mid-mutation.zig（expect-fail 守卫）；
+tests-reject/fail-snapshot-load-mid-mutation.zig（expect-fail 守卫）；
 tests-bug README 当前状态归零。2026-08-26-wip-v66.5-snapshot-guard.patch 已被实体化，
 可删（保留在 docs 作考古亦无害）。
 
@@ -2592,9 +2592,9 @@ C 类单态化设计稿 / F1 事件系统 / ④按需 spill / 报错质量二轮
 - 插桩全清（grep V67 = 注释级）
 
 ### 用例移动
-tests-fail/fail-snapshot-load-mid-mutation.zig →
+tests-reject/fail-snapshot-load-mid-mutation.zig →
 tests/snapshot-load-mid-mutation.zig（转正，断言 5009）；
-tests-bug README 归零；tests-fail 回到 6（A 组 4 + C 组 2）。
+tests-bug README 归零；tests-reject 回到 6（A 组 4 + C 组 2）。
 
 ### 备注
 - min25.zig FileNotFound 排查：文件早于 a8e11582 语义化重命名即不存在，
@@ -2643,10 +2643,10 @@ zChainRootKind / zChainStackLocalRoot 栈 local 识别只 switch `.alloc` →
 直链（as/coerce 包装）或 fname 查询失败。插桩 V68SCAN 打印 xtag/fname/idx。
 
 ### 收纳
-- tests-fail/fail-snapshot-field-mid-mutation.zig（具名 Pair 有写，expect-fail；
+- tests-reject/fail-snapshot-field-mid-mutation.zig（具名 Pair 有写，expect-fail；
   目标 5009 后转正）
 - tests-bug/fail-snapshot-field-anon-crash.zig（匿名崩溃复现，在账 1；修复后
-  移 tests-fail/——匿名拒绝是终态）
+  移 tests-reject/——匿名拒绝是终态）
 - 探针 /tmp/zig-co/fld-*.zig 已转正，可清
 
 ### 交接
@@ -2719,7 +2719,7 @@ DirtyFull（transform 下钻含 try/intcast/bitcast/payload 家族），配合
 - tests-bug 四个 9009 全部变编译期 snapshot violation（rc=1）
 
 ### 收纳
-- tests-bug → tests-fail ×4（fail-try-unwrap-snapshot /
+- tests-bug → tests-reject ×4（fail-try-unwrap-snapshot /
   fail-as-intcast-snapshot / fail-opt-unwrap-field-snapshot /
   fail-bitcast-snapshot，头注释改 V70 关账语义）
 - tests-bug 在账 1：struct-method-call-link-crash（p14，独立 ZigObject
@@ -2753,10 +2753,10 @@ mutation 崩 → git stash 定位 → 已回滚并留存 patch。最终基线复
 
 ---
 
-## V71 · 快照提升七形态收官（tests-fail 常用写法全面转正）
+## V71 · 快照提升七形态收官（tests-reject 常用写法全面转正）
 
 ### 用户驱动
-tests-fail 里除架构限制/设计如此守卫外，常用 zig 写法形态全部转正。
+tests-reject 里除架构限制/设计如此守卫外，常用 zig 写法形态全部转正。
 
 ### 三个编译器修复（Sema.zig）
 1. **识别臂统一重写**（scanZCallPromotions validate_const）：顶层值变换
@@ -2778,7 +2778,7 @@ tests-fail 里除架构限制/设计如此守卫外，常用 zig 写法形态全
 - zStaticInitTy 加 .field_val case（var c = Color.green 枚举字面量 lift）。
 
 ### 转正（7 个，全部实测快照语义正确）
-| tests-fail → tests | 期望值 |
+| tests-reject → tests | 期望值 |
 |---|---|
 | as-intcast-snapshot | 5009 |
 | try-unwrap-snapshot | 5009 |
@@ -2790,7 +2790,7 @@ tests-fail 里除架构限制/设计如此守卫外，常用 zig 写法形态全
 
 转正用例全部补核心值断言（rt.result==期望），杜绝静默错值伪装通过。
 
-### tests-fail 剩余定性（7 个，均非 bug）
+### tests-reject 剩余定性（7 个，均非 bug）
 - 设计如此守卫 6：spawn-not-zfn / task-in-plain-fn / yield-in-plain-fn /
   zfn-comptime-param / zfn-generic-param / zfn-recursive（架构限制：帧类型
   合成/重入机制固有约束，注释已写替代方案）
@@ -2850,7 +2850,7 @@ CRASH（编译器崩溃）/ RUNFAIL（运行失败），-jN 并行 + keyword 过
   packed union 字段读（7）、运行时分支选函数指针跨段调用（42）、@field
   动态字段（6）、@setRuntimeSafety(false)（55）——**守卫未误伤任何正常
   构造式**
-- **1 REJECT 转 tests-fail/**：packed struct 位字段读+写跨段——字段访问走
+- **1 REJECT 转 tests-reject/**：packed struct 位字段读+写跨段——字段访问走
   backing int 值变换链，V69「值变换快照保守拒绝」既定策略（fail-packed-
   field-cross）
 - **3 CRASH + 1 RUNFAIL 入账 tests-bug/**（新 bug，未修）：
@@ -2918,7 +2918,7 @@ run-all filter 验证 11 新转正：x86_64 11/11 + llvm 11/11 绿（纯用例
      （Sema.zig:5556）zInstSrc 对 builtin src_node 取法 unreachable
   ③ shuffle-splat：zirShuffle（Sema.zig:29412）resolveTypeOrPoison
      返回 null 后 .? unwrap——扫描 transform 干扰 shuffle operand
-- **1 拒绝转 tests-fail**：comptime-len-array（[blen(4)]u32 判泛型，
+- **1 拒绝转 tests-reject**：comptime-len-array（[blen(4)]u32 判泛型，
   优雅拒——改善方向注解：长度 const 折叠后与字面量同待遇）
 ### 矩阵
 run-all filter 9 新转正：x86_64 + llvm 双绿（纯用例增删，keyword
@@ -2943,7 +2943,7 @@ run-all filter 9 新转正：x86_64 + llvm 双绿（纯用例增删，keyword
     正常（符合 Zig 语义，非静默——不修）；残留无门控插桩两处
     （CodeGen.zig:185565 + ZigObject.zig:846）记录待集中清理
 ### 总账（收集阶段收官）
-tests/ 222 例 + tests-fail 10；tests-bug 23 文件（18 老+新账）。
+tests/ 222 例 + tests-reject 10；tests-bug 23 文件（18 老+新账）。
 根因家族汇总：①重放重算/槽引用污染（错值 2+溢出 1）②SYM-ZERO
 （6 例：泛型方法/参数/slice）③编译器 panic「reached unreachable」
 （4 例 p06/p10/p12/comptime-if + int-ptr-roundtrip 报错路径 +
@@ -2964,7 +2964,7 @@ shuffle poison）④ZFN dead-track 2 ⑤容器重放 4（managed/unmanaged）
   - union-param：参数族 3/3 崩（erru/optional/union；基础参数正常）
   - container-readonly：容器**只读**也崩 → 值保存损坏（非方法调用）
 ### 总账更新
-tests/ 226 + tests-fail 10；tests-bug 31。根因家族：
+tests/ 226 + tests-reject 10；tests-bug 31。根因家族：
 ①重放重算 6（错值）+ 链引崩 1 ②SYM-ZERO 7 ③reached unreachable 5
 （p06/p10/p12/comptime-if 语句/load-chain）④dead-track 3 ⑤容器 5
 ⑥呈现/绑定 2 ⑦nested-spawn。集中处理路线图：主攻①（边界已测绘
@@ -3011,12 +3011,12 @@ tests/ 226 + tests-fail 10；tests-bug 31。根因家族：
   方法 var 显式）；custom-generic-method（泛型方法 var 显式，6 ✓）
 - **连带治愈**：errset-error-path——rt.result 现正确呈现 error{B}!u32
   （err=B）——呈现修复生效，转正（if 解包断言版）
-- **拒绝边界文档化（tests-fail 新 3）**：fail-generic-method-const-bind
+- **拒绝边界文档化（tests-reject 新 3）**：fail-generic-method-const-bind
   （泛型方法 const 推断绑定——is_generic 模板 ret ty 扫描期不可反推，
   改写指引 var 显式）、fail-arena-methodchain-cross（方法链中间值）、
   fail-splititerator-ptr-cross（迭代器指针形态）
 - **插桩**：QDIAG 9 处 + SNAPDIAG 残留全清
-- **结果**：在账 31 → 16（9 根治转正 + 3 归档 tests-fail + 2 呈现
+- **结果**：在账 31 → 16（9 根治转正 + 3 归档 tests-reject + 2 呈现
   类连带清账）；双矩阵 251/251 双后端零回归
 ### 在账（16 文件，家族收敛后）
 错值 1（errset-merge catch 解包）+ 误拒 1（const-deref-binding）+
@@ -3041,7 +3041,7 @@ shuffle-splat/dead-track 参数族 errunion/optional/union）+
   跨段检查整段跳过 → 旧块结果直进恢复段 → codegen 崩。zirSwitchBlock/
   zirSwitchBlockErrUnion 补登记 + 快照目标/非纯 block 不重放——
   union-param 从 codegen 崩变**优雅拒绝**（switch 捕获臂 payload 类型
-  scan 期推不出 → 转正 tests-fail fail-union-switch-const-bind，
+  scan 期推不出 → 转正 tests-reject fail-union-switch-const-bind，
   改写指引 var 显式逐臂赋值）
 - **转正 3**：errunion-param-cross（6 ✓）、optional-param-cross（6 ✓）、
   errset-merge-cross（42 ✓）——全部实测值断言
@@ -3058,7 +3058,7 @@ shuffle-splat/dead-track 参数族 errunion/optional/union）+
 - **cast(bin) 形态入快照表**（dest 显式可信）
 - **转正 5**：upcast-cross(402)、shuffle-splat-const-bind(49)、
   const-deref-binding(52)、vector-shuffle-splat(49)、comptime-if-cross(42)
-- **归档 2**：fail-int-ptr-roundtrip、fail-alloc-free-cross → tests-fail
+- **归档 2**：fail-int-ptr-roundtrip、fail-alloc-free-cross → tests-reject
 - **结果**：在账 16 → 6（容器家族 5 + nested-spawn 1）；双矩阵 262/262
 
 ## V77（2026-08-29）：挂起 store 内存形态化（z_store_index）根治容器家族
@@ -3098,7 +3098,7 @@ shuffle-splat/dead-track 参数族 errunion/optional/union）+
   register_offset tracking，或 z 序列改用独立保留寄存器
 - 双矩阵 267/267 全绿
 
-## V80（2026-08-29）：tests-fail 分层转正——Tier A 四例
+## V80（2026-08-29）：tests-reject 分层转正——Tier A 四例
 - **fail-comptime-len-array → tests/comptime-len-array-cross**（42 ✓）：
   zirLenLazy 加 block_comptime 官方求值分支（resolveInlineBody，B3
   同款）——[blen(4)]u32 与字面量 [8]u32 同待遇；失败降级留栈
@@ -3143,7 +3143,7 @@ shuffle-splat/dead-track 参数族 errunion/optional/union）+
   scan 三件套 + synthesizeZFnFrameType → 注册表全挂实例 func_index
   （@resume 重入无需再提供 comptime 参数）
 - 转正：zfn-generic-param-cross（type 参数）、zfn-comptime-param-cross
-  （comptime 值 + 混合形态）；tests-fail 定性表 9 → 7
+  （comptime 值 + 混合形态）；tests-reject 定性表 9 → 7
 ### V82-3c/3d：泛型方法调用结果跨挂起提升（generic-method-const-bind 转正）
 - zFieldCallObjTy 递归支持 ref 包裹（make_ptr_const 的 block_comptime
   类型 ref 不再被 V80 陈旧守卫拦截——走 zirTypeInstLazy B3 执行门）；
@@ -3173,7 +3173,7 @@ shuffle-splat/dead-track 参数族 errunion/optional/union）+
   spill 恢复，恢复槽与 alloc 返回值落盘槽冲突（frame 基址损坏）——
   改为前两个参数以专用入口槽形态返回（prologue 每次进入重写），
   finishAir 前释放源寄存器；删除 airAlloc 误插残留
-- 转正：tests/alloc-free-cross（42 ✓）；tests-fail 定性表 7 → 6
+- 转正：tests/alloc-free-cross（42 ✓）；tests-reject 定性表 7 → 6
 - 磁盘清理策略：run-all/run-probe 目录保留最近 3 轮、运行后即删
   二进制、tmp 2h + qd 探针保留 3 项
 - 双后端矩阵 268/268 全绿（x86_64 + LLVM）；QDIAG 全清零残留
@@ -3222,7 +3222,7 @@ shuffle-splat/dead-track 参数族 errunion/optional/union）+
 ### R4 泛型发现（2 在账）
 - `generic-return-T-poison-crash`（`z_fn gen(comptime T, v:T) T` 单实例崩 `generic_poison`）
 - `generic-multi-instance-dedup`（`u32+f64` 多实例 `f64=0`）
-- `@call` 诊断 2 转正（`fail-call-zmodifier`/`fail-call-auto-zfn`），299/299
+- `@call` 诊断 2 转正（`rej-call-zmodifier`/`rej-call-auto-zfn`），299/299
 
 ### R5 扫雷 9 转正（d26f14）
 - `errdefer`/`switch`/`100-task`/`big-frame`/`OOM`/`nested3`/`for-break`/`slice-opt`/`err-chain` 全部 PASS → 9 转正，308/308
@@ -3236,7 +3236,7 @@ shuffle-splat/dead-track 参数族 errunion/optional/union）+
 ### R5g 发散 5 转正 + 1 在账（419007）
 - `two-types`/`array-N`/`opt-return`/`error-union-explicit`/`nested-outer` PASS → 5 转正；
   `generic-anytype-crash`（`z_fn f(val:anytype) @TypeOf(val)` → `LLVM Broken module`/`typeof` 崩，`param_anytype` 未补 `synth_map`）在账 1
-- 315/315 绿（302 `tests` +13 `tests-fail`），`zfn-generic` 8/8
+- 315/315 绿（302 `tests` +13 `tests-reject`），`zfn-generic` 8/8
 
 ## P0-P4 探针收敛（2026-09-01，见 docs/sessions/2026-09-01-probe-p0p4.md）
 
@@ -3245,7 +3245,7 @@ shuffle-splat/dead-track 参数族 errunion/optional/union）+
 - P2 8 项分拣 4 转正 + 4 入账（14566c84）
 - P3 4 项分拣 3 转正 + 1 入账（481c0cb9）
 - P4 z_call 泛型同权 2 铁证（826fb68e，用户决策）
-- 矩阵 314 tests + 14 tests-fail = 328；tests-bug 8 在账
+- 矩阵 314 tests + 14 tests-reject = 328；tests-bug 8 在账
 
 ## C2 两趟探测架构（2026-09-02，docs/sessions/2026-09-02-C2-*.md）
 

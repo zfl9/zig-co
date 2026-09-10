@@ -22,7 +22,7 @@ scan 求值路径没有走 zig 原生实例化流程。
 | C | fail-arena-methodchain | 方法链中间值 + 泛型方法 |
 | C | fail-splititerator-ptr-cross | 局部变量类型 = 泛型实例 |
 
-（fail-zfn-recursive 除外——帧自引用是真问题，不属本设计；
+（rej-zfn-recursive 除外——帧自引用是真问题，不属本设计；
 heap 帧方案另议。）
 
 ## 1. zig 0.15.2 泛型/comptime 机制全景（源码实证）
@@ -225,13 +225,13 @@ namespace 创建形态），fallback：spawn 前对 decl init 正式分析
 2. **Phase 2 → arena-methodchain 转正**；
 3. **Phase 3a/3b/3c 串行**（3a 纯重构先行，行为零变化全绿后进 3b）；
 4. **Phase 4 收尾**；
-5. 每阶段结束更新 tests-fail/README 定性表 + 本文档状态。
+5. 每阶段结束更新 tests-reject/README 定性表 + 本文档状态。
 
 预计 Phase 1 是收益/成本比最高的一步（4 个用例解锁 + 机制复用
 原生语义零私有风险）；Phase 3 是最后的架构级工程。
 
 ## 5. 明确不做
 
-- fail-zfn-recursive：帧自引用真问题（heap 帧另立项）；
+- rej-zfn-recursive：帧自引用真问题（heap 帧另立项）；
 - 泛型 z_fn 的**跨实例快照语义**：快照提升槽按实例独立（帧即实例），
   无跨实例共享问题——无需额外设计。

@@ -10,11 +10,11 @@
 - [x] 清旧缓存 + cmake 全流程干净重建（zig1.wasm → zig2 → stage3，纯上游自举链）
 - [x] 验证：stage3 = `0.15.2+ztask.4f9203a43`（0 z 字符串）；普通 Zig 编译正常；
       z 语法被优雅拒绝（`expected ',' after field`，0 abort）
-- [x] run-all.sh 基建可用：旧 z tests 全编译失败（fail=322 预期），tests-fail 待适配
+- [x] run-all.sh 基建可用：旧 z tests 全编译失败（fail=322 预期），tests-reject 待适配
 
 ## 2. 当前状态
 
-- 322 tests/ + 14 tests-fail/ = 旧架构 spec 资产（描述期望的 z 行为），**保留不删**
+- 322 tests/ + 14 tests-reject/ = 旧架构 spec 资产（描述期望的 z 行为），**保留不删**
 - 编译器：纯上游，无任何 z 语义
 - 测试矩阵：pass=0 fail=322+（预期，等新架构逐步实现复活）
 

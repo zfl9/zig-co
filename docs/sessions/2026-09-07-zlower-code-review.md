@@ -1179,7 +1179,7 @@ fast-path 合并、3500 行目标。
 | 批次 | 范围 | 行数 | commit |
 |---|---|---|---|
 | 1 | `tests-probe/*.zig`（124 探针头） | 412 | `27c207a2` |
-| 2 | `tests-fail/*.zig` ＋ `tests-bug/*.zig` | 35 | `7f0e572f` |
+| 2 | `tests-reject/*.zig` ＋ `tests-bug/*.zig` | 35 | `7f0e572f` |
 | 3 | 编译器源码 z-pass 注解（Sema/AstGen/Zir/InternPool/Type/Air/后端桩等 16 文件） | 109 | `0867a87c` |
 | 4 | `tests/*.zig`（278 文件，321 用例集） | 996 | `12f45c47` |
 
@@ -1200,5 +1200,5 @@ fast-path 合并、3500 行目标。
    它不在注释里，tokenize 的「取 `//` 之后」假设不成立。
 
 **仍待决（需用户定方向）**：仓库根 `README.md`（52 行中文）、`tests-probe/README.md`（117）、
-`tests-fail/README.md`（63）、`tests-bug/README.md`（49）均**非 docs/ 下**的中文文档。
+`tests-reject/README.md`（63）、`tests-bug/README.md`（49）均**非 docs/ 下**的中文文档。
 两个选项：① 译成英文；② 移到 `docs/` 下（保留中文，符合政策）。未擅自处置。

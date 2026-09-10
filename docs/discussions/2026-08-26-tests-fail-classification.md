@@ -1,8 +1,8 @@
-# tests-fail 分类与清算计划（V65 起点）
+# tests-reject 分类与清算计划（V65 起点）
 
 > 2026-08-26。原则（用户定）：**架构限制的不做实现；其余全部要实现**，
 > 尤其常用的 Zig 用语/构造式。原 13 个 = A 类 4 + B 类 7 + C 类 2；
-> **V65 清算完成：B 组 7 个全部转正，余 A 守卫 4 + C 远期 2（tests-fail=6）**。
+> **V65 清算完成：B 组 7 个全部转正，余 A 守卫 4 + C 远期 2（tests-reject=6）**。
 
 ## A. 架构限制 / 语言边界 —— 永久 expect-fail（4 个）
 
@@ -10,10 +10,10 @@
 
 | 用例 | 拒绝理由 | 报错质量 |
 |---|---|---|
-| fail-zfn-recursive | z_call 自身 → 帧类型内嵌自身（children union）= 无限递归类型 | ✓ 精准点名函数 |
-| fail-spawn-not-zfn | @spawn 目标必须是 z_fn（无帧类型） | ✓ |
-| fail-task-in-plain-fn | @task 仅限 z_fn | ✓ |
-| fail-yield-in-plain-fn | @yield 仅限 z_fn | ✓ |
+| rej-zfn-recursive | z_call 自身 → 帧类型内嵌自身（children union）= 无限递归类型 | ✓ 精准点名函数 |
+| rej-spawn-not-zfn | @spawn 目标必须是 z_fn（无帧类型） | ✓ |
+| rej-task-in-plain-fn | @task 仅限 z_fn | ✓ |
+| rej-yield-in-plain-fn | @yield 仅限 z_fn | ✓ |
 
 间接递归环也走 recursive 同款兜底诊断。
 

@@ -180,7 +180,7 @@ q 快照无独立槽，seg2 读 p 槽新值（null）。
 
 ## 5. 现状与后续
 
-- tests-fail 定性表 7 → 6（仅剩 fail-splititerator-ptr-cross /
+- tests-reject 定性表 7 → 6（仅剩 fail-splititerator-ptr-cross /
   fail-arena-methodchain-cross 两个 C 类在账）
 - 后续：splititerator-ptr（zFieldCallObjTy 补 field_ptr 链 obj 形态；
   `var it = std.mem.splitScalar` 非方法 namespace 函数 + 方法级泛型 T）、

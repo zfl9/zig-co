@@ -103,7 +103,7 @@ fnptr2, fnptr, inl, mix, plaincall, t7b-plaincall-seg。
 
 - tests/ 的 `run-all.sh`（13/320）**不是门**：0903 全绿用的是 master 架构 `/root/zig`；
   tests/ 系 master 时代旧用例，与 z-pass AstGen 新门（空 z_fn 拒、`@resume` 元数等）
-  系统性冲突。`fail-spawn-not-zfn` 的 `abort_compiler` 是**既有 Sema 缺口**
+  系统性冲突。`rej-spawn-not-zfn` 的 `abort_compiler` 是**既有 Sema 缺口**
   （`Sema.zig:1308` zirZSpawn 对非 z_fn 走 `unreachable`，崩溃栈零 z_lower 帧），
   记入 Sema fail-loud 批量 hardening，不在本轮修。
 - self-review 教训：一次 edit 把 `const zcu` 删错行＋函数头重复（已修；ast-check

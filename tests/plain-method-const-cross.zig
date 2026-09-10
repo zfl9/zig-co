@@ -3,7 +3,7 @@
 // type inference connects to zSnapDestTy; the M2.5 ordinary const-call promotion slot mechanism takes over.
 // A generic instance obj (Wrap(u32).get()) lacks the closure context during scanning (proven by a
 // closure_get panic on empty captures) and is still rejected gracefully; see the same-named file
-// under tests-fail.
+// under tests-reject.
 const std = @import("std");
 // A non-generic struct method call result across a suspend.
 // Expect: 6.

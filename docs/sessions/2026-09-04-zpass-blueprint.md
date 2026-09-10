@@ -21,7 +21,7 @@
 | z AIR tag（label/label_addr/indirect_jump/z_store_index 等） | Air.zig | LLVM 免费映射 |
 | @Task(f)/@Task()/@Frame 类型构建 | buildZFnFrameType 等（Sema 1476-1600 区） | 类型层，用户可见 |
 | 泛型实例化链 | zSpawnInstantiateGenericZFn 等 | 上游 Sema 机制 |
-| 334 tests + 测试基建 | tests/ tests-fail/ run-all.sh | 语义契约 |
+| 334 tests + 测试基建 | tests/ tests-reject/ run-all.sh | 语义契约 |
 
 ### 1.2 删除（lowering 机制，在 Sema 中彻底移除）
 | 族 | 代表函数 | 行数估算 |
@@ -128,7 +128,7 @@ Zcu 21 表。**不继承任何旧 lowering 结构**（不做占位帧/21 表/探
 
 **流程（方案 A 定案）**：
 1. **fail 化**：Sema 所有 z 入口先优雅报错（"未实现"，类 zig 0.10.1 async 现状）。
-   目标中间态：tests/ 全 FAIL（编译失败但 0 ABORT），tests-fail/ 全 PASS（expect-fail 兼容）。
+   目标中间态：tests/ 全 FAIL（编译失败但 0 ABORT），tests-reject/ 全 PASS（expect-fail 兼容）。
 2. **分批删净** Sema z 机制（§3.5，ast-check 每步）。
 3. 从零写 z_lower.zig 独立 pass（AIR 层 size 回写 + AIR 层 lowering z 原语/AIR 重写）。
 4. pass 实现一个语义 → 对应 tests 复活一批。master 冻结为行为参照。

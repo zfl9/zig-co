@@ -8,7 +8,7 @@ pub const ztask_meta = struct {
 };
 // V74 rewrite (var explicit-type spill): a user-level generic struct method call across a suspend
 // (Wrap(u32).get()). For the const-inference binding reject boundary see
-// tests-fail/fail-generic-method-const-bind.zig.
+// tests-reject/fail-generic-method-const-bind.zig.
 // Expect: 6 (5+1).
 fn Wrap(comptime T: type) type {
     return struct {

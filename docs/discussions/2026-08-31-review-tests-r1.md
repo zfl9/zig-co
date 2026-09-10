@@ -97,8 +97,8 @@ yield-void-bind, void 相关
 2. **@call 的 z_call/z_spawn modifier 拒绝边界**
    - 源码 Sema.zig:13596-13599：`@call(.z_call, ...)` 显式拒绝
      （"use the z_call keyword / @spawn builtin"）。
-   - 现状：tests-fail/ 无此用例——拒绝边界未固化。
-   - 建议：新增 tests-fail/fail-call-zmodifier.zig。
+   - 现状：tests-reject/ 无此用例——拒绝边界未固化。
+   - 建议：新增 tests-reject/rej-call-zmodifier.zig。
 
 3. **z_fn 内循环 @spawn 子任务（任务池/扇出）**
    - 现状：nested-spawn-two-level 只有单次 spawn；无「循环内 spawn N 个
@@ -126,7 +126,7 @@ yield-void-bind, void 相关
 
 7. **@resume 已完成任务的重复 resume**（resume-after-done 已有，确认覆盖）
 8. **@cancel 已完成任务**（无测试——取消已完成任务应无操作还是 panic？）
-9. **@task() 在普通 fn 内**（tests-fail 有 fail-task-in-plain-fn ✓）
+9. **@task() 在普通 fn 内**（tests-reject 有 rej-task-in-plain-fn ✓）
 10. **大参数结构体 >16 寄存器**（manyarg-cross 12 参数但无大 struct 参数）
 11. **z_fn 内 defer 修改被挂起捕获的变量**（defer-order-multi 有基础版）
 12. **空 z_fn 立即完成**（basic-spawn ✓ 已覆盖）
