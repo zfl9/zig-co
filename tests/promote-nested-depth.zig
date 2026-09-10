@@ -1,19 +1,23 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // A z_call result across a double suspend (nested promotion): const a first crosses the child
 // z_call (mid) suspend,
 // then crosses @yield -- the promotion mechanism must reload across multiple segments
 z_fn leaf(v: u32) u32 {
-    @yield();
+    _ = @yield();
     return v * 2;
 }
 z_fn mid() u32 {
-    @yield();
+    _ = @yield();
     return 5;
 }
 z_fn worker() u32 {
-    const a = z_call leaf(3);   // suspend 1 (the leaf suspend is consumed by @spawn)
-    const m = z_call mid();      // suspend 2 (the mid suspend is consumed)
-    @yield();                    // suspend 3
+    const a = z_call leaf(3); // suspend 1 (the leaf suspend is consumed by @spawn)
+    const m = z_call mid(); // suspend 2 (the mid suspend is consumed)
+    _ = @yield(); // suspend 3
     return a + m;
 }
 pub fn main() !void {
@@ -21,12 +25,10 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{});
     var n: u32 = 0;
-    var sig: u8 = undefined;
-    while (true) {
-        sig = @resume(rt);
+    while (rt.state == .yielded) {
+        @resume(rt, .{});
         n += 1;
-        if (sig == 1) break;
     }
     std.debug.print("n={d}\n", .{n});
-    if (rt.result != 11) @panic("want a=6 + m=5 = 11 across three suspend points");
+    if (rt.state.done != 11) return error.Want11;
 }
