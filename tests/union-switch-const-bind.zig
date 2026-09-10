@@ -6,20 +6,24 @@
 // read the switch extra as a Block; this round a unified zWalkInstSubtree walks it.
 const std = @import("std");
 // Expect: 6.
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 const U = union(enum) { a: u32, b: f32 };
 z_fn job(u: U) u32 {
     const v = switch (u) {
         .a => |x| x,
         .b => 0,
     };
-    @yield();
+    _ = @yield();
     return v + 1;
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), job, .{@as(U, .{ .a = 5 })});
-    while (@resume(rt) != 1) {}
-    const got: u32 = rt.result;
+    while (rt.state == .yielded) @resume(rt, .{});
+    const got: u32 = rt.state.done;
     if (got != 6) {
         std.debug.print("FAIL union-param: got {d} want 6\n", .{got});
         return error.SnapshotViolation;

@@ -9,22 +9,26 @@ const std = @import("std");
 // V69 once silently produced 9009; V70's dep guard took the Full form (transform shapes including .@"try")
 // plus user-store reverse tagging (excluding framework write-backs), precisely rejecting genuine
 // user writes inside the window.
+pub const ztask_meta = struct {
+    pub const ResultType = E!u32;
+    pub const ResumeArg = struct {};
+};
 const E = error{Oops};
 
 z_fn job() E!u32 {
     var val: E!u32 = 5;
     const v = try val;
     val = 9;
-    @yield();
+    _ = @yield();
     return v * 1000 + try val;
 }
 
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), job, .{});
-    while (@resume(rt) != 1) {}
+    while (rt.state == .yielded) @resume(rt, .{});
     const expected: u32 = 5009;
-    const got: u32 = try rt.result;
+    const got: u32 = try rt.state.done;
     if (got != expected) {
         std.debug.print("FAIL try-unwrap-snapshot: got {d} want 5009\n", .{got});
         return error.SnapshotViolation;
