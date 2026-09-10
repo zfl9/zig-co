@@ -1,4 +1,4 @@
-# 构建产物与临时文件
+# Build artifacts and scratch files
 /work/zig-src/build/
 /work/zig-src/.zig-cache/
 /work/zig-src/.git-official/
@@ -8,16 +8,16 @@
 /work/diag/
 /work/tmp/
 
-# 测试矩阵缓存（run-all.sh 专用，版本戳守卫自动清空；见 docs/progress.md V64）
+# Test-matrix caches (run-all.sh only; auto-cleared by the version-stamp guard; see docs/progress.md V64)
 /.zig-cache/
 /.zig-global-cache/
 
-# zig 符号链接(指向 work/zig-src/build/stage3/bin/zig)
+# zig symlink (points at work/zig-src/build/stage3/bin/zig)
 /zig
 
-# 后台任务日志与 pid（build-fast/run-all 调用侧重定向统一落点，见 workflow 文档）
+# Background-task logs and pids (build-fast/run-all redirect to one landing point; see the workflow doc)
 /work/log/*
 !/work/log/.gitkeep
 
-# zig2 增量构建在 zig-src 根产生的临时源码快照（勿入库）
+# Throwaway source snapshots that the zig2 incremental build drops at the zig-src root (do not commit)
 /work/zig-src/tmp*.tmp

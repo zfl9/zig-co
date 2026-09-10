@@ -1,140 +1,141 @@
-# tests-probe —— 探针暂存区（版本控制）
+# tests-probe -- probe staging area (version-controlled)
 
-> 探针 = 未定性的刁钻构造式最小复现。**不转正不落账，清空是本目录的
-> 常态**。当前含 z-pass 阶段探针（见下「z-pass 探针」分区）。
+> A probe = an untriaged tricky-construct minimal repro. **What is not promoted is not booked;
+> this directory is routinely emptied.** Currently holds the z-pass stage probes (see the
+> "z-pass probes" section below).
 
-## 分拣流程（V73.5 定稿）
+## Triage flow (finalized in V73.5)
 
 ```bash
-./work/run-probe.sh -j8            # 四态矩阵：PASS / REJECT / CRASH / RUNFAIL
-./work/run-probe.sh -j8 keyword    # 子集（文件名子串匹配）
+./work/run-probe.sh -j8            # four-state matrix: PASS / REJECT / CRASH / RUNFAIL
+./work/run-probe.sh -j8 keyword    # subset (filename substring match)
 ```
 
-| 判定 | 含义 | 去向 |
+| Verdict | Meaning | Goes to |
 |---|---|---|
-| PASS | 编译+运行成功（断言在探针内部） | 转正 `tests/`（语义命名） |
-| REJECT | 编译期优雅拒绝 | 语义正确拒绝 → `tests-fail/`（// error: 注解）；守卫过严 → 修 |
-| CRASH | 编译器 panic/SIGABRT | `tests-bug/`（症状+初判注释） |
-| RUNFAIL | 运行失败/超时/断言失败 | 错值或运行期崩 → `tests-bug/` |
+| PASS | Compile + run succeed (assertions live inside the probe) | Promote to `tests/` (semantic naming) |
+| REJECT | Graceful compile-time rejection | Correct-by-semantics rejection -> `tests-fail/` (// error: annotation); over-strict guard -> fix |
+| CRASH | Compiler panic/SIGABRT | `tests-bug/` (symptoms + first-judgment comments) |
+| RUNFAIL | Run failure/timeout/assertion failure | Wrong values or run-time crash -> `tests-bug/` |
 
-探针模板：`const std` + z_fn（跨 @yield 的刁钻构造式）+ main 断言
-（`if (got != WANT) return error.SnapshotViolation`）——PASS 即自带
-转正断言。
+Probe template: `const std` + z_fn (a tricky construct spanning @yield) + main assertion
+(`if (got != WANT) return error.SnapshotViolation`) -- a PASS carries its own promotion assertion.
 
-**转正验证纪律**：纯用例增删（探针转正/入账，未改编译器代码）用
-run-all 的 keyword filter 子集验证即可，勿跑全量矩阵；全量双矩阵
-只留给机制改动（见 docs/conventions.md §2）。
+**Promotion verification discipline**: pure case add/remove (probe promotion/filing, no compiler code
+touched) needs only a run-all keyword-filter subset run, never the full matrix; the full dual-mode
+matrix is reserved for mechanism changes (see docs/conventions.md §2).
 
-## z-pass 探针（2026-09，z-pass 分支语义展开）
+## z-pass probes (2026-09, semantic rollout on the z-pass branch)
 
-> 约定：`work/tmp/` 是草稿纸（GC＋gitignore），可同步的探针一律放这里。
-> 每个文件头注释写期望结果。`TODO (LLVM)` = Sema 通过、待 z_lower 展开。
-> 驱动：`./work/run-probe.sh -j8`（PASS＝编译＋RUN＝0；REJECT 消息即断言）。
+> Convention: `work/tmp/` is scratch paper (GC + gitignore); every syncable probe lives here.
+> Each file-header comment states the expected result. `TODO (LLVM)` = Sema passes, z_lower
+expansion pending. Driver: `./work/run-probe.sh -j8` (PASS = compile + RUN = 0; a REJECT
+message is itself the assertion).
 
-### L2a/L2b 运行时闭环（链接成功＋RUN=0）
-- l2a-spawn0 / l2a-spawn-yielded / l2a-spawn-ifcond / l2a-spawn-param（void R）
-- l2b-r-done（非 void R；spawn yield＋resume done，out==99＋payload==7，P0b 闭环）
-### L2c resume（caller 侧展开，RUN=0）
-- l2c-resume-min（void R＋空 ResumeArg；yield→resume→done）
-- meta-custom-result-fd（非 void R＋真实 ResumeArg 入槽；已复绿）
-### L2c-yield 值物化（callee 侧，RUN=0）
-- l2c-yield-arg（ld0 直连：紧随 chunk 用 resume 点 load）
-- l2c-yield-spill（frame 路径：隔 chunk 用，二次 resume 改写后仍得首值）
-### L2c-cancel（caller 侧，RUN=0）
-- l2c-cancel-min（双 yield：cancel 驱动＋canceling 置位；二次 cancel 跳过仍 yielded；resume 收尾 canceled）
-- cancel-final-state（单 yield：cancel 驱动即终局 .canceled；无 cancel 对照 .done 见 l2c-resume-min）
-### L2b 泛型实例（RUN=0）
-- generic-spawn-two-instances（双实例 spawn；模板登记＋实例三级回退 generic_owner owner_nav）
-### L2d compositor 链（z_call，RUN=0）
-- comp-passthrough-min（comp z_call leaf（带参）→ yield → resume 链 → done）
-- resume-cancel-literal-args（comp 链＋字面量 @resume/@cancel 直传；root 驱动全链）
-- comp-param-single-site（comp 用户参数 → z_call 实参 → leaf 全局副作用，resume 二次后验）
-- comp-two-sites-seq（顺序双 z_call：A/B 各自 yield 段序推进）
-- comp-nested-passthrough（outer→inner→leaf 嵌套链，三次 resume 全链升降）
-- comp-nested-with-tail（嵌套＋段尾代码 g=5/6：尾代码按链复制，终局执行一次）
-- comp-midcode-between-sites（段间代码：双 z_call 间 pre/mid/tail 全局副作用＋段内 def-use，多 resume 不重跑）
-- comp-plaincall-in-seg（段间普通 call：带参返回值＋void call 死值；Call extra 深拷＋remap）
-- comp-arg-from-prev-seg（z_call 实参指紧前段 def：setup 链 remap＋重调链子帧槽回传）
-- comp-arg-from-pre-seg（z_call(0) 实参指 pre0：label 0 链 clone remap，resume_0 槽回传）
-- comp-nonvoid-ret-single（comp 非 void R：单 z_call void 子 actor，result 指针各链尾 store）
-- comp-nonvoid-ret-two-sites（comp 非 void R 双 z_call：pre/mid/tail＋非 void R 共存，done payload 验证）
-- comp-nonvoid-child-next-seg（z_call 子 actor 非 void R：栈 local＋done 后 load，结果紧后段用）
-- comp-nonvoid-mid-use（非 void z_call 结果 mid 用＋第二 z_call＋comp 自身 R：精确 R local）
-- comp-nonvoid-cross-two-segs（zres 统一：非 void marker 结果跨 ≥2 段 → 精确 R spill 槽）
-- argspill-cross-seg-arg（切片 3：z_call 实参指跨段 def → 帧槽 load 全链正确）
-- comp-ret-spill-cross-segs（ret 跨段 def：seg0 def 作返回值 → 链尾帧 load）
-- comp-nested-nonvoid-u32（深度嵌套非 void R：outer→inner comp u32 链＋跨段 spill）
-- cancelrewind-comp-truncate（comp 强制回卷：cancel 后续 z_call 不执行，g 停 11＋.canceled）
-### locals spill 切片1（段内 def 跨段 use → frame.locals 槽，RUN=0）
-- comp-spill-pre0-cross-calls（seg0 def x 跨 2 z_call 存活 → 尾段 use；leafB 无参）
-- comp-spill-mid-cross-call（mid 段 def y 跨 1 z_call → 尾段 use；leafB(100) 带参）
-- comp-spill-pre0-with-arg（seg0 def x 跨 2 z_call ＋ 带参 z_call(1) 组合）
-- comp-nospill-arg-control（对照组：无跨段 def，带参链正常）
-### 通过 Sema（待 pass 展开）
-- task-anno-switch-arms（@Task 注解/switch 全分支；无 spawn 驱动）
-### 拒绝（消息即断言）
+### L2a/L2b runtime closed loop (link success + RUN=0)
+- l2a-spawn0 / l2a-spawn-yielded / l2a-spawn-ifcond / l2a-spawn-param (void R)
+- l2b-r-done (non-void R; spawn yield + resume done, out==99 + payload==7, P0b closed loop)
+### L2c resume (caller-side expansion, RUN=0)
+- l2c-resume-min (void R + empty ResumeArg; yield->resume->done)
+- meta-custom-result-fd (non-void R + a real ResumeArg landing in its slot; re-greened)
+### L2c-yield value materialization (callee side, RUN=0)
+- l2c-yield-arg (ld0 direct link: used in the immediately following chunk, loaded at the resume point)
+- l2c-yield-spill (frame path: used chunks apart, still yields the first value after the second-resume rewrite)
+### L2c-cancel (caller side, RUN=0)
+- l2c-cancel-min (two yields: cancel-driven + canceling flag set; second cancel skips while still yielded; resume finishes canceled)
+- cancel-final-state (single yield: cancel drive lands terminal .canceled; the no-cancel control .done lives in l2c-resume-min)
+### L2b generic instances (RUN=0)
+- generic-spawn-two-instances (two-instance spawn; template registration + three-level instance fallback generic_owner owner_nav)
+### L2d compositor chain (z_call, RUN=0)
+- comp-passthrough-min (comp z_call leaf (with args) -> yield -> resume chain -> done)
+- resume-cancel-literal-args (comp chain + literal @resume/@cancel pass-through; root drives the whole chain)
+- comp-param-single-site (comp user params -> z_call args -> leaf global side effect, verified after the second resume)
+- comp-two-sites-seq (sequential double z_call: A/B each advance through their own yield segments in order)
+- comp-nested-passthrough (outer->inner->leaf nested chain; three resumes ride the whole chain up and down)
+- comp-nested-with-tail (nesting + segment-tail code, g=5/6: tail code replicates per chain, runs once at the end)
+- comp-midcode-between-sites (between-segment code: pre/mid/tail global side effects across two z_calls + in-segment def-use; repeated resumes never re-run)
+- comp-plaincall-in-seg (plain call between segments: returning call with args + void-call dead values; Call extra deep-copy + remap)
+- comp-arg-from-prev-seg (z_call arg points at a def in the immediately previous segment: setup-chain remap + re-dispatch-chain child-frame slot writeback)
+- comp-arg-from-pre-seg (z_call(0) arg points at pre0: label-0 chain clone remap, resume_0 slot writeback)
+- comp-nonvoid-ret-single (comp non-void R: single z_call void child actor, result pointer stored at each chain tail)
+- comp-nonvoid-ret-two-sites (comp non-void R double z_call: pre/mid/tail coexisting with non-void R, done payload verified)
+- comp-nonvoid-child-next-seg (z_call child actor non-void R: stack local + post-done load, result used in the immediately following segment)
+- comp-nonvoid-mid-use (non-void z_call result used mid-chain + second z_call + comp's own R: precise R local)
+- comp-nonvoid-cross-two-segs (zres unification: non-void marker results spanning 2+ segments -> precise R spill slots)
+- argspill-cross-seg-arg (slice 3: z_call arg points at a cross-segment def -> frame-slot loads correct across the whole chain)
+- comp-ret-spill-cross-segs (ret cross-segment def: seg0 def serves as the return value -> chain-tail frame load)
+- comp-nested-nonvoid-u32 (deep nesting non-void R: outer->inner comp u32 chain + cross-segment spill)
+- cancelrewind-comp-truncate (comp forced rewind: post-cancel z_calls never run, g stops at 11 + .canceled)
+### locals spill slice 1 (in-segment def used cross-segment -> frame.locals slots, RUN=0)
+- comp-spill-pre0-cross-calls (seg0 def x survives 2 z_calls -> tail-segment use; leafB takes no args)
+- comp-spill-mid-cross-call (mid-segment def y crosses 1 z_call -> tail-segment use; leafB(100) with args)
+- comp-spill-pre0-with-arg (seg0 def x crosses 2 z_calls + combined with an arg-carrying z_call(1))
+- comp-nospill-arg-control (control group: no cross-segment def; arg-carrying chain behaves)
+### Through Sema (awaiting pass expansion)
+- task-anno-switch-arms (@Task annotations / all switch branches; no spawn driver)
+### Rejections (the message is the assertion)
 - rej-mix-yield-zcall / rej-zfn-empty / rej-direct-call-zfn / rej-zfn-address / rej-zfn-as-fnptr / rej-zcall-in-comptime / rej-zfn-no-body / rej-zfn-inline / rej-zcall-arg-missing / rej-zcall-arg-extra
-### 上游行为锚点
-- anchor-generic-positional-args（comptime 参数须 positional 实传；`gen(u32)` 单参具现上游亦拒）
+### Upstream behavior anchors
+- anchor-generic-positional-args (comptime params must pass positionally; single-arg `gen(u32)` instantiation is rejected upstream too)
 
-### 边界普查（bnd-*，P4 阶段，40 例）
+### Boundary survey (bnd-*, P4 stage, 40 cases)
 
-- **每个文件头注释即 spec**（期望结果 ＋ 手算值）；逐刀设计与结论见
-  `docs/sessions/2026-09-05-zpass-step1.md §7.40–§7.53`。
-- 家族：if/else 值流（`bnd-if-*`）／defer-errdefer（`bnd-*-plain`、`bnd-*-suspend`）／
-  while 捕获（`bnd-while-*`）／循环内挂起（`bnd-loop-*`、`bnd-for-yield`）／
-  容器（`bnd-switch-yield`、`bnd-try-yield`、`bnd-nested-block`、`bnd-while-cond`）／
-  值流（`bnd-addr-local`、`bnd-slice-derive`、`bnd-errunion-ret`、`bnd-errdefer-fired`）／
-  事件循环（`bnd-event-loop`）／跨挂起嵌套用点（`bnd-nested-def-use`，§7.53）／
-  拒绝类（`rej-*`，见上「拒绝」节）。
+- **Each file-header comment is the spec** (expected result + hand-computed values); per-cut design
+  and verdicts live in `docs/sessions/2026-09-05-zpass-step1.md §7.40–§7.53`.
+- Families: if/else value flow (`bnd-if-*`) / defer-errdefer (`bnd-*-plain`, `bnd-*-suspend`) /
+  while capture (`bnd-while-*`) / suspend-in-loop (`bnd-loop-*`, `bnd-for-yield`) /
+  containers (`bnd-switch-yield`, `bnd-try-yield`, `bnd-nested-block`, `bnd-while-cond`) /
+  value flow (`bnd-addr-local`, `bnd-slice-derive`, `bnd-errunion-ret`, `bnd-errdefer-fired`) /
+  event loop (`bnd-event-loop`) / cross-suspend nested use points (`bnd-nested-def-use`, §7.53) /
+  rejections (`rej-*`, see the "Rejections" section above).
 
-## 历史
+## History
 
-- V73.5 第六波 12 探针（重放重算边界测绘 + 崩点变体）：
-  4 PASS 转正（atomic-store/comptime-if-expr/replay-fncall/
-  add-overflow）；8 入账：
-  - **重放重算实锤 ×4**：u32 算术/elem+算术/比较/移位 bin_op const
-    绑定跨段全走槽引用重算（got 10/10/5/20 vs want 2/2/2/4）——
-    纯 load 与 plain call 除外，边界测绘收敛到「bin_op 结果未落值
-    槽」
-  - **replay-load-chain**：链式引用 const（w=v*2，v 先绑定）→ 编译器
-    panic（新崩点，比错值更早炸）
-  - **custom-generic-method**：SYM-ZERO 最小复现（用户级泛型方法）
-  - **union-param**：dead-track 参数家族 3/3 全崩（erru/optional/
-    union），基础参数正常
-  - **container-readonly**：容器只读也崩——值保存损坏根因判定
-- V73.5 第五批 11 探针（unmanaged 容器/参数跨段/@panic/状态机/负数）：
-  3 PASS 转正（panic-zfn-safe/state-machine/enum-param）；7 入账
-  （neg-arith **错值家族第 2 例** 94 vs 42——bin_op const 绑定重放
-  重算而非值快照，与 errset-merge 同根因；alloc-free/slice-param
-  = SYM-ZERO 泛型方法家族 5-6 例；errunion-param/optional-param =
-  ZFN dead-track 崩——CodeGen.zig:185565 残留插桩见证；unmanaged-
-  arraylist/unmanaged-hashmap = 容器家族 3-4 例——unmanaged 也崩）；
-  panic-zfn-probe 行为观测：任务内 @panic → 进程 SIGABRT 消息正常
-  （符合 Zig 语义，非静默——不修）。残留无门控插桩记录：
-  CodeGen.zig:185565（dead-track）+ ZigObject.zig:846（SYM-ZERO）
-  集中处理时清理。
-- V73.5 第四批 15 探针（迭代器状态机/sort/arena/@fieldParentPtr/
-  SIMD 重排/指针↔整数/union 数组/大 union/无界指针/catch 链/errdefer）：
-  9 PASS 转正（array-union/big-union/catch-chain/errdefer/
+- V73.5 wave 6, 12 probes (replay-recompute boundary mapping + crash-point variants):
+  4 PASS promoted (atomic-store/comptime-if-expr/replay-fncall/
+  add-overflow); 8 booked:
+  - **Replay-recompute confirmed x4**: u32 arithmetic / elem+arithmetic / compare / shift bin_op const
+    bindings go cross-segment through slot-reference recomputation throughout (got 10/10/5/20 vs want
+    2/2/2/4) -- pure loads and plain calls excepted; the boundary mapping converges on "bin_op results
+    never land in a value slot"
+  - **replay-load-chain**: chained-reference const (w=v*2 with v bound first) -> compiler
+    panic (a new crash point, detonating earlier than any wrong value)
+  - **custom-generic-method**: SYM-ZERO minimal repro (user-level generic method)
+  - **union-param**: the dead-track param family crashes 3/3 (erru/optional/
+    union); basic params are fine
+  - **container-readonly**: read-only containers crash too -- judged a value-preservation
+    root cause
+- V73.5 batch 5, 11 probes (unmanaged containers / cross-segment params / @panic / state machines / negatives):
+  3 PASS promoted (panic-zfn-safe/state-machine/enum-param); 7 booked
+  (neg-arith, **2nd case of the wrong-value family**, 94 vs 42 -- bin_op const bindings replay-recompute
+  instead of value-snapshotting, same root cause as errset-merge; alloc-free/slice-param
+  = SYM-ZERO generic-method family cases 5-6; errunion-param/optional-param =
+  ZFN dead-track crashes -- witnessed by leftover instrumentation at CodeGen.zig:185565; unmanaged-
+  arraylist/unmanaged-hashmap = container family cases 3-4 -- unmanaged crashes too);
+  panic-zfn-probe behavior observation: in-task @panic -> the process SIGABRT message is normal
+  (matches Zig semantics, not silent -- will not fix). Leftover ungated instrumentation on record:
+  CodeGen.zig:185565 (dead-track) + ZigObject.zig:846 (SYM-ZERO); clean up when handled together.
+- V73.5 batch 4, 15 probes (iterator state machines / sort / arena / @fieldParentPtr /
+  SIMD shuffles / pointer<->integer / union arrays / big unions / unbounded pointers / catch
+  chains / errdefer): 9 PASS promoted (array-union/big-union/catch-chain/errdefer/
   field-parent-ptr/manyitem-ptr/ret-frame-ptr/sort-slice/
-  tokenize-loop）；5 CRASH 入账（crypto-random/split-iterator/
-  arena-alloc = **SYM-ZERO 复发**——泛型方法调用收集缺口，p14 同族
-  第 5 例；int-ptr-roundtrip = 守卫报错路径自崩 zSnapshotViolationFail
-  Sema.zig:5556；shuffle-splat = zirShuffle resolveType poison unwrap
-  Sema.zig:29412）；comptime-len-array 优雅拒转 tests-fail（函数调用
-  长度数组判泛型——改善方向已注）。
-- V73.5 第二批 14 探针（对齐/易变/重解释指针、enum/float 转换、
-  asm、SIMD 聚合、memset、comptime 展开、optional 指针、哨兵切片、
-  嵌套泛型容器）：13 PASS 转正 tests/（aligncast/asm/comptime-var/
+  tokenize-loop); 5 CRASH booked (crypto-random/split-iterator/
+  arena-alloc = **SYM-ZERO recurrence** -- a generic-method call-collection gap, 5th case of
+  the p14 family; int-ptr-roundtrip = the guard's own error path self-crashing, zSnapshotViolationFail
+  at Sema.zig:5556; shuffle-splat = zirShuffle resolveType poison unwrap
+  at Sema.zig:29412); comptime-len-array gracefully rejected into tests-fail (function-called
+  length arrays count as generic -- improvement direction noted).
+- V73.5 batch 2, 14 probes (aligned / volatile / reinterpreted pointers, enum/float conversions,
+  asm, SIMD reductions, memset, comptime unrolling, optional pointers, sentinel slices,
+  nested generic containers): 13 PASS promoted to tests/ (aligncast/asm/comptime-var/
   enumfromint/float-roundtrip/intfromenum/memset/muladd/optional-ptr/
-  ptrcast/reduce/sentinel-slice/volatilecast）；1 RUNFAIL 入账
-  （nested-generic 容器崩）。另发现 1 新编译期 bug：
-  z_fn 内 `const v = <@ptrCast 指针>.*` 类型错乱拒绝（const-deref-
-  binding 入账，与跨段无关）——第二批实验全程用 run-probe.sh 四态
-  矩阵 + plain/z_fn 最小对照（t1-t8），零手拼命令行。
-- V73.5 首批 14 探针：9 PASS（vector/zip-for/memcpy/constcast/call-mod/
-  packed-union/fp-call/@field/@setRuntimeSafety 全正常，转正 tests/）、
-  1 REJECT（packed 位字段 → tests-fail）、4 bug（panic ×3 + 段错误 ×1
-  → tests-bug/）。结论：常用刁钻构造式覆盖面显著扩展，且守卫未误伤
-  任何正常构造式；4 个新 bug 待修。
+  ptrcast/reduce/sentinel-slice/volatilecast); 1 RUNFAIL booked
+  (nested-generic container crash). Plus 1 newly found compile-time bug:
+  a scrambled-type rejection of `const v = <@ptrCast pointer>.*` inside z_fn (booked as const-deref-
+  binding, unrelated to cross-segment) -- batch 2 ran entirely on the run-probe.sh four-state
+  matrix + plain/z_fn minimal contrasts (t1-t8), zero hand-assembled command lines.
+- V73.5 batch 1, 14 probes: 9 PASS (vector/zip-for/memcpy/constcast/call-mod/
+  packed-union/fp-call/@field/@setRuntimeSafety all healthy, promoted to tests/),
+  1 REJECT (packed bit fields -> tests-fail), 4 bugs (panic x3 + segfault x1
+  -> tests-bug/). Verdict: everyday tricky-construct coverage expanded markedly, with guards
+  misfiring on no normal construct; 4 new bugs await fixes.

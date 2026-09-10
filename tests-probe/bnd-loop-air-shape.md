@@ -1,18 +1,18 @@
-# 循环挂起 AIR 形状取证（bnd-loop-suspend-min）
+# Suspend-in-loop AIR shape forensics (bnd-loop-suspend-min)
 
-while (i < n) : (i += 1) { _ = @yield(); } 的 leaf AIR（上游 Sema 0.15.2）：
+Leaf AIR of while (i < n) : (i += 1) { _ = @yield(); } (upstream Sema 0.15.2):
 
-    %6  = alloc(*u32)          <- main body0 顶层（var i，非 block 内）
+    %6  = alloc(*u32)          <- main body0 top level (var i, not inside a block)
     %7  = store_safe(%6, 0)
     %9  = block(void, {
       %10 = loop(noreturn, {
-        %11 = block(void, {          <- loop 体块（cond 计算所在）
+        %11 = block(void, {          <- loop body block (where cond is computed)
           %13 = load(%6)
           %14 = cmp_lt(%13, %0)
           %28 = cond_br(%14, then: {
-            [yield %17] ... [load/add/store i+=1] br %11   <- 臂尾回跳 loop 体块
+            [yield %17] ... [load/add/store i+=1] br %11   <- arm tail jumps back to the loop body block
           }, else: {
-            br %9                    <- 退出循环块
+            br %9                    <- exits the loop block
           })
         })
         %29 = repeat(%10)
@@ -20,28 +20,40 @@ while (i < n) : (i += 1) { _ = @yield(); } 的 leaf AIR（上游 Sema 0.15.2）�
     })
     %31 = load(%6) ... ret
 
-关键点：
-1. cond_br then 臂尾 = br %11（回跳 loop 体块 → 重算 cond），repeat 在 loop body 尾。
-2. resume 直入 R 段（yield 后）→ 执行臂内余下（i+=1）→ br%11 回跳 → cond 重算
-   → 下一轮从 then 臂头重进 → 重新遇 yield（正确新一轮挂起）。
-   循环语义天然正确，resume 不跳轮。
-3. 挂起点其实在 cond_br 的 then 臂（现有 splice 支持），差别仅外层包 loop。
-4. var i 是 alloc（main 顶层），跨挂起经内存天然安全（plant 下 alloc 仍需确认帧化与否）。
-5. 循环体内多层嵌套（loop_body 内再有 block/if）时挂起臂的祖先链含 loop_body。
+Key points:
+1. The cond_br then-arm tail is br %11 (jumps back to the loop body block -> cond recomputes);
+   repeat sits at the loop body tail.
+2. Resume enters the R segment directly (past the yield) -> runs the arm remainder (i+=1) ->
+   br %11 jumps back -> cond recomputes -> the next round re-enters from the then-arm head ->
+   meets the yield again (a correct fresh-round suspend). Loop semantics hold naturally;
+   resume never skips a round.
+3. The suspend point actually sits in the cond_br then arm (covered by the existing splice);
+   the only difference is the outer loop wrapper.
+4. var i is an alloc (main top level), naturally safe cross-suspend via memory (plant still
+   needs to confirm whether allocs are frame-ified).
+5. With deeper nesting inside the loop body (another block/if inside loop_body), the suspend
+   arm ancestor chain includes loop_body.
 
-门现状：形状门 418 suspendInLoop()（loop_depth>0 即拒）＋per-yield 552 同款＋ret 预门 591。
-最小放行切片：挂起臂 = cond_br then/else 或 block（祖先可含 loop），slot != loop_body；
-loop_body 直挂起仍拒。return 在 loop 内暂拒（ret-loop-nyi 保留）。
+Gate status: the shape gate at 418 suspendInLoop() (rejects when loop_depth > 0) + the same-kind
+per-yield gate at 552 + the ret pre-gate at 591. Minimal admission slice: suspend arm = cond_br
+then/else or block (ancestors may include loop), slot != loop_body; direct suspends in loop_body
+stay rejected. return inside loop stays rejected for now (ret-loop-nyi retained).
 
-## var（alloc）跨挂起 = frame 槽（plant var 帧化）
+## var (alloc) cross-suspend = frame slots (plant var frame-ification)
 
-循环挂起探针首个真实拒因：def=%6 tag=alloc user=%22 tag=load（plant-nested-scalar-nyi）。
-alloc 类型 *u32（指针）非标量 → 嵌套边分类拒。但根因是**架构缺口**：
+First genuine reject cause on the loop-suspend probe: def=%6 tag=alloc user=%22 tag=load
+(plant-nested-scalar-nyi). The alloc has type *u32 (a pointer), not a scalar -> the nested-edge
+classification rejects. But the root cause is an **architecture gap**:
 
-- plant 每次 resume = 同一 task frame 内重入（新函数调用、新栈帧）。
-- `alloc`（var 槽）若为真栈 alloc：resume 重入后旧值丢失（新栈未初始化）→ 跨挂起 var 全错。
-- 修法（plant var 帧化）：leaf 顶层 alloc → frame 尾部追加槽（T），prologue（entry 区）
-  合成 `struct_field_ptr`（casted 派生槽指针，支配全函数），walker 把 alloc 的 Ref 全换新指针，
-  装配跳过 alloc 原指令。store/load 经指针自动持久（frame 内存跨 resume 存活）。
-- 与 spill（SSA 值跨挂起）分工：spill 存"计算出的值"（每 R 重载），var 帧化存"可变槽"（指针直达）。
-- 嵌套 block 内 alloc 暂拒（先顶层）；alloc 无操作数故无 liveness 负担。
+- Each plant resume = re-entry inside the same task frame (a fresh function call with a fresh stack frame).
+- If an `alloc` (var slot) is a genuine stack alloc, re-entry after resume loses the old value
+  (the fresh stack is uninitialized) -> every cross-suspend var goes wrong.
+- Fix (plant var frame-ification): top-level leaf allocs gain appended frame-tail slots (T); the
+  prologue (entry region) synthesizes `struct_field_ptr` (a casted derived slot pointer dominating
+  the whole function); the walker swaps every Ref of the alloc to the new pointer; assembly skips
+  the original alloc instruction. Stores/loads persist automatically through the pointer (frame
+  memory survives across resumes).
+- Division of labor with spill (SSA values cross-suspend): spill stores "computed values"
+  (reloaded per R); var frame-ification stores "mutable slots" (reached directly via the pointer).
+- Allocs inside nested blocks stay rejected for now (top level first); allocs take no operands,
+  hence no liveness burden.

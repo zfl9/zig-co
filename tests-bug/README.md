@@ -1,64 +1,64 @@
-# tests-bug —— 在账 bug 铁证（run-all.sh 不扫描本目录）
+# tests-bug -- booked bug exhibits (run-all.sh does not scan this directory)
 
-每个文件是一个已定位/待修 bug 的最小复现。修复并验证后：转正 `tests/`
-（带严格断言）并从本目录移除。
+Each file is a minimal repro of a triaged bug awaiting a fix. Once fixed and verified: promote
+it to `tests/` (with strict assertions) and remove it from this directory.
 
-## 当前状态（2026-09-03 V84 修后复测，run-bug.sh）：**4 文件在账**
+## Current status (re-probed after the 2026-09-03 V84 fix, run-bug.sh): **4 files on the books**
 
-> 复测工具：`bash work/run-bug.sh [kw]`（复刻 run-probe 四态，扫本目录）。
-> 2026-09-03 进展：2 CRASH（errunion 泛型）V84 修转正；cancel-comptime-cond
-> 与 stress 实测为**测试断言错**（行为正确，修正断言转正）；
-> 剩余：真 bug 2（inlinefor / mixed）+ z_call 泛型 2（reject）。
+> Re-probe tool: `bash work/run-bug.sh [kw]` (replicates the run-probe four states over this directory).
+> 2026-09-03 progress: 2 CRASHes (errunion generics) fixed by V84 and promoted; cancel-comptime-cond
+> and stress turned out to be **wrong test assertions** (behavior was correct; fixed the assertions
+> and promoted); remaining: 2 genuine bugs (inlinefor / mixed) + 2 z_call generics (reject).
 
-### 在账（2026-09-03 状态 + 定位更新）
-- **inlinefor-yield-comptime-var-cross**（P2 A3）→ `RUNFAIL` 错值：实际
-  28（want 12），2 迭代 10（want 6）。**真 bug**：AIR 实证段 2 把两次
-  `sum += v` 都基于同一旧帧槽读（%85/%86 同源），且 inline for 展开在
-  重放段重复生成迭代体（%87/%88 并行 add，死代码残留）。根因：inline
-  for 展开 × z_fn 段切分交互错。
-- **mixed-yield-zcall-defer-cross**（P2 C2）→ `RUNFAIL` 错值：实际 35
-  （want 135）。**真 bug**：defer `sum += 100` 完全未执行（35 = 无 defer
-  的 2+3+10+20）。z_fn 跨段场景 defer 丢失。
-- **zcall-generic-anytype-cross**（P4）→ `REJECT`：`z_call target is a
-  normal function`——z_call 泛型（anytype）未支持，与 @spawn 不对等。
-- **zcall-generic-comptime-cross**（P4b）→ `REJECT` 同上（comptime 泛型）。
+### On the books (2026-09-03 status + triage updates)
+- **inlinefor-yield-comptime-var-cross** (P2 A3) -> `RUNFAIL` wrong value: got
+  28 (want 12); 2 iterations yield 10 (want 6). **Genuine bug**: AIR evidence shows segment 2
+  bases both `sum += v` on the same stale frame-slot read (%85/%86 share one source), and the inline
+  for expansion regenerates the iteration body in the replay segment (%87/%88 parallel adds, dead
+  code left behind). Root cause: inline-for expansion interacts badly with z_fn segment splitting.
+- **mixed-yield-zcall-defer-cross** (P2 C2) -> `RUNFAIL` wrong value: got 35
+  (want 135). **Genuine bug**: the deferred `sum += 100` never runs (35 = the no-defer
+  2+3+10+20). defer is lost in cross-segment z_fn scenarios.
+- **zcall-generic-anytype-cross** (P4) -> `REJECT`: `z_call target is a
+  normal function` -- generic (anytype) z_call is unsupported, unlike @spawn.
+- **zcall-generic-comptime-cross** (P4b) -> `REJECT`, same as above (comptime generics).
 
-### 最近出账
-- **cancel-comptime-cond-cross / stress-yield-zcall-mix-cross**（2026-09-03
-  勘误）：非 bug——测试断言 want 写错。cancel：实际 11/22（want 1/2 忽略
-  了 yield 后 +=）；stress：实际 31（want 5 误以为 leaf 固定 +1，实际
-  leaf(s)=s+1 指数增长）。修正断言转正 tests/。
-- **zfn-errunion-anytype-cross / zfn-errunion-comptime-type-cross**（V84）：
-  根因：泛型模板声明期 `ret_ty=generic_poison`（`!T` + anytype/comptime
-  联动）→ `zirFuncFancy` z_user_ret_ty 分支对 poison 调 zigTypeTag →
-  InternPool unreachable。修：poison 时跳过 zigTypeTag（z_user_ret_ty 存
-  poison，实例化点 zSpawnInstantiateGenericZFn 11052 重求值）。转正
-  tests/zfn-errunion-{anytype,comptime-type}-cross.zig（329/0）。
-- **generic-anytype-crash**（`z_fn f(val: anytype) @TypeOf(val)` 双实例 @spawn）
-  → `LLVM ERROR: Broken module` / `r1.result=0` / `expected u32 found type`。
-  根因：`param_anytype`（runtime anytype）实例化未纳入去重/帧合成：
-  comptime_args 仅处理 `param_comptime`，`u32`/`f64` 共实例 23078；
-  synth_map 切 Zir 后上下文错误（`typeof` 崩）；`zReloadUserParams` 取
-  `typeOf(arg)=type` 而非具体类型。修复（Sema 4 处 + PerThread 1 处）：
-  comptime_args `j%len` 存具体类型去重 + synth_map 切回 old_code +
-  帧槽类型取具体类型 + reload 取 `z_fn_user_param_tys[slot]`。转正：
-  tests/zfn-generic-anytype-cross.zig（316/316）。
+### Recently retired
+- **cancel-comptime-cond-cross / stress-yield-zcall-mix-cross** (2026-09-03
+  erratum): not bugs -- the test assertion wants were miswritten. cancel: got 11/22 (want 1/2
+  ignored the post-yield +=); stress: got 31 (want 5 wrongly assumed a fixed leaf +1, while
+  leaf(s)=s+1 actually grows exponentially). Fixed the assertions and promoted to tests/.
+- **zfn-errunion-anytype-cross / zfn-errunion-comptime-type-cross** (V84):
+  root cause: at generic-template declaration time `ret_ty=generic_poison` (`!T` coupled with
+  anytype/comptime) -> the `zirFuncFancy` z_user_ret_ty branch calls zigTypeTag on poison ->
+  InternPool unreachable. Fix: skip zigTypeTag on poison (store poison in z_user_ret_ty,
+  re-evaluate at the instantiation point zSpawnInstantiateGenericZFn 11052). Promoted to
+  tests/zfn-errunion-{anytype,comptime-type}-cross.zig (329/0).
+- **generic-anytype-crash** (`z_fn f(val: anytype) @TypeOf(val)` with two @spawn instances)
+  -> `LLVM ERROR: Broken module` / `r1.result=0` / `expected u32 found type`.
+  Root cause: `param_anytype` (runtime anytype) instantiation was left out of dedup/frame synthesis:
+  comptime_args only handled `param_comptime`, so `u32`/`f64` shared instance 23078;
+  synth_map cut Zir with the wrong context after the cut (`typeof` crash); `zReloadUserParams` took
+  `typeOf(arg)=type` instead of the concrete type. Fix (4 Sema sites + 1 PerThread site):
+  comptime_args stores concrete types keyed by `j%len` for dedup + synth_map cuts back to old_code +
+  frame slot types take concrete types + reload takes `z_fn_user_param_tys[slot]`. Promoted to
+  tests/zfn-generic-anytype-cross.zig (316/316).
 
-### 最近出账（R5）
-- **generic-return-T-poison-crash / generic-multi-instance-dedup**（R4 发现，R5 根治）：
-  泛型 `z_fn gen(comptime T, v:T) T` 单实例崩 `generic_poison` + 多实例 `f64=0` dedup。
-  根因 7 联动：声明期 poison 未重求值 + comptime_args 布局 vs 去重 key +
-  槽序（slot_tys / 存储 / 占位 / reload）对 `comptime` 值参数误判。修复
-  （Sema 3 处 + PerThread 2 处）：实例化期重求值返回类型 + comptime_args 改 j 序 +
-  4 处 `is_comptime` 判定。转正：tests/zfn-generic-return-T-cross + zfn-generic-multi-instance-cross。
+### Recently retired (R5)
+- **generic-return-T-poison-crash / generic-multi-instance-dedup** (found in R4, rooted out in R5):
+  generic `z_fn gen(comptime T, v:T) T` crashed single-instance on `generic_poison` + multi-instance
+  `f64=0` dedup. Seven linked root causes: declaration-time poison never re-evaluated + comptime_args
+  layout vs dedup key + slot order (slot_tys / store / placeholder / reload) misjudging `comptime`
+  value params. Fix (3 Sema sites + 2 PerThread sites): re-evaluate the return type at instantiation +
+  comptime_args switches to j order + 4 `is_comptime` checks. Promoted to
+  tests/zfn-generic-return-T-cross + zfn-generic-multi-instance-cross.
 
-### 最近出账（R2）
-- **bug-zfn-loop-plain-call / bug-task-pool-loop-spawn**（R2 发现）：
-  z_fn 内循环 + 普通函数调用 → Liveness 崩溃。根因：循环头预扫描
-  ZLoopSuspendScan 把所有 `.call` 误判为「有挂起」→ 循环头刷新注入
-  循环内 → Liveness 循环体 live_set 增长溢出。修复（Sema.zig zirLoop
-  回调）：.call 分支检查 packed_modifier，仅 .z_call_kw 计入。
-  转正：tests/zfn-loop-plain-call.zig + zfn-loop-spawn-pool.zig +
-  zfn-loop-std-call.zig。
+### Recently retired (R2)
+- **bug-zfn-loop-plain-call / bug-task-pool-loop-spawn** (found in R2):
+  loops + plain function calls inside z_fn -> Liveness crash. Root cause: the loop-head
+  pre-scan ZLoopSuspendScan mistook every `.call` for "has a suspend" -> loop-head refresh
+  injected into the loop -> the Liveness loop-body live_set grew without bound. Fix (Sema.zig zirLoop
+  callback): the .call branch checks packed_modifier; only .z_call_kw counts.
+  Promoted to tests/zfn-loop-plain-call.zig + zfn-loop-spawn-pool.zig + zfn-loop-std-call.zig.
 
-历史账本（V69-V75 各批）见 git log（docs/progress.md 同步记录）。
+Ledger history (batches V69-V75) lives in git log (mirrored in docs/progress.md).
