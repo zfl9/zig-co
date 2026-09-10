@@ -1,12 +1,22 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = void;
+    pub const ResumeArg = struct {};
+};
 z_fn counter() void {
-    @yield();
+    _ = @yield();
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const root = try @spawn(alloc, counter, .{});
-    var sig0 = @resume(root);
-    while (sig0 != 1) sig0 = @resume(root); // converges to done
-    if (@resume(root) != 1) @panic("ldone broken");
+    // converges to done; re-driving a done task is UB, so assert via state reads
+    while (true) {
+        @resume(root, .{});
+        if (root.state == .done) break;
+    }
+    switch (root.state) {
+        .done => {},
+        else => return error.LdoneBroken,
+    }
 }

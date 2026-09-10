@@ -1,3 +1,5 @@
+// error: @yield inside defer or errdefer
+// Reject specimen (narrow-reject by design, body kept as legacy master source).
 const std = @import("std");
 // V72 graduated: @yield inside a defer block -- under the frame mechanism the defer segment still
 // resumes correctly

@@ -50,12 +50,27 @@ z-pass 是"in 方向"（resume 注入 arg，yield 取回；结果走 `.done` pay
 ## 4. 标准改写模板
 
 ```zig
-// 顶：按文件内 z_fn 返回＋resume 注入值声明（缺省全 void 时可省）
+// 顶：每个迁移文件必显式声明（即使全 void；单式惯例，grep 可验）
 pub const ztask_meta = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };
 // leaf：_ = @yield(); 取注入值：const a = @yield();
 // 驱动：@resume(t, .{}); switch (t.state) { .yielded => {}, .done => |v| {...}, ... }
-// 取消：@cancel(t, .{}); 终局 .canceled（见 tests-probe/l2c-cancel-min.zig）
+// 取消：@cancel(t, arg); 终局 .canceled（见 tests-probe/l2c-cancel-min.zig）；
+//   推荐 resume-arg 携带取消信号（spec §1 §5.5），见 tests/cancel-basic.zig
+// 断言：一律 if (cond) return error.Name; 禁 @panic/std.debug.panic（探针惯例）
 ```
+
+## 5. 迁移中发现的编译器缺口（pilot，2026-09-10）
+
+| 编号 | 现象 | 状态 | 迁移对策 |
+|---|---|---|---|
+| F1 | z_fn 内 `std.debug.print` → 编译器 crash（`lowerLeaf:1525` childType unreachable），非干净拒 | 待修（fail-loud 破缺） | 含 print 的 z_fn 先不动，待编译器侧修后再迁 |
+| F2 | leaf 内 `@task()` → 干净拒（`z_yield NYI`；仅 compositor 被探针覆盖） | 缺口（干净，可排队） | 改 resume-arg 信号范式 |
+
+已验证可用的写法：`t.state == .done` 比较、`t.state.done` 直接取 payload、
+`_ = switch (@yield())` 接注入 union、labelled `break :outer` 驱动循环。
+计数注意：spawn 即时执行已消费第一次挂起，`while yield` 循环观测到的 `.yielded`
+次数＝yield 次数－1（如 basic-3yields：3 yield → n=2）；不得臆造原文件没有的断言。
+resume-after-done 在 master 曾优雅（返回 done），z-pass 为 UB：一律删重驱，改 state 重读断言。
