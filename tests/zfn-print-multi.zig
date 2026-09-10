@@ -1,9 +1,13 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // Pin the mix12d family regression (root-cause fix for the loop-head refresh): two tasks alternating, with
 // z_call + @yield + debug.print inside a z_fn in the loop (printing changes the stack shape -- the pinned
 // "loop-head reserved slot polluted by lockStderrWriter" scenario). Expect ra=rb=465.
 z_fn leaf(v: u32) u32 {
-    @yield();
+    _ = @yield();
     return v;
 }
 z_fn worker(n: u32) u32 {
@@ -11,7 +15,7 @@ z_fn worker(n: u32) u32 {
     var acc: u32 = 0;
     while (i < n) : (i += 1) {
         const r = z_call leaf(i + 1);
-        @yield();
+        _ = @yield();
         acc += r;
         std.debug.print("w i={d} acc={d}\n", .{ i, acc });
     }
@@ -23,15 +27,21 @@ pub fn main() !void {
     const n: u32 = 30;
     const ra = try @spawn(alloc, worker, .{n});
     const rb = try @spawn(alloc, worker, .{n});
-    var sa: u8 = 0;
-    var sb: u8 = 0;
+    var done_a = false;
+    var done_b = false;
     var round: usize = 0;
-    while (sa != 1 or sb != 1) {
-        if (sa != 1) sa = @resume(ra);
-        if (sb != 1) sb = @resume(rb);
+    while (!done_a or !done_b) {
+        if (!done_a) {
+            if (ra.state == .yielded) @resume(ra, .{});
+            if (ra.state == .done) done_a = true;
+        }
+        if (!done_b) {
+            if (rb.state == .yielded) @resume(rb, .{});
+            if (rb.state == .done) done_b = true;
+        }
         round += 1;
-        if (round > 200) @panic("too many rounds");
+        if (round > 200) return error.TooManyRounds;
     }
-    if (ra.result != 465 or rb.result != 465) @panic("value mismatch");
-    std.debug.print("ra={d} rb={d}\n", .{ ra.result, rb.result });
+    if (ra.state.done != 465 or rb.state.done != 465) return error.ValueMismatch;
+    std.debug.print("ra={d} rb={d}\n", .{ ra.state.done, rb.state.done });
 }
