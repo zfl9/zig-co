@@ -1,4 +1,8 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // plain callback across a suspend
 // Inside a z_fn, const cb = S.f is bound, then @yield, then a call; verifies function pointers and
 // container methods across segments through a frame slot.
@@ -8,12 +12,12 @@ const S = struct {
 z_fn worker() u32 {
     const cb = S.add;
     const x: u32 = 3;
-    @yield();
+    _ = @yield();
     return cb(x, 4);
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), worker, .{});
-    while (@resume(rt) == 0) {}
-    if (rt.result != 7) @panic("callback cross fail");
+    while (rt.state == .yielded) @resume(rt, .{});
+    if (rt.state.done != 7) return error.CallbackCrossFail;
 }

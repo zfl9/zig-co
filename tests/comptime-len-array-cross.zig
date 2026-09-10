@@ -4,20 +4,24 @@
 // or a non-integer
 // value it degrades to the original reject path.
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // A compile-time-evaluated array length (blen(4)) across a suspend.
 // Expect: 42.
 fn blen(n: u32) u32 { return n * 2; }
 z_fn job() u32 {
     var buf: [blen(4)]u32 = [_]u32{0} ** 8;
     buf[3] = 42;
-    @yield();
+    _ = @yield();
     return buf[3];
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), job, .{});
-    while (@resume(rt) != 1) {}
-    const got: u32 = rt.result;
+    while (rt.state == .yielded) @resume(rt, .{});
+    const got: u32 = rt.state.done;
     if (got != 42) {
         std.debug.print("FAIL comptime-len-array-cross: got {d} want 42\n", .{got});
         return error.SnapshotViolation;

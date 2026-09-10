@@ -11,6 +11,10 @@
 // Expected end state: the normal 42 (only the runtime path enters the frame after pruning).
 // Next step: capture the panic stack and compare it with p06/p10/p12 to see whether the crash site matches.
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // `if (comptime c)` compile-time branch pruning plus a suspend.
 // Expect: 42 (21*2).
 
@@ -22,14 +26,14 @@ z_fn job() u32 {
     } else {
         n += 1;
     }
-    @yield();
+    _ = @yield();
     return n;
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), job, .{});
-    while (@resume(rt) != 1) {}
-    const got: u32 = rt.result;
+    while (rt.state == .yielded) @resume(rt, .{});
+    const got: u32 = rt.state.done;
     if (got != 42) {
         std.debug.print("FAIL comptime-if-cross: got {d} want 42\n", .{got});
         return error.SnapshotViolation;
