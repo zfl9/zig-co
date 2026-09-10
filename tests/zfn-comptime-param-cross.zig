@@ -4,14 +4,19 @@
 // as a constant).
 const std = @import("std");
 
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
+
 z_fn rep(comptime times: u32, seed: u32) u32 {
-    @yield();
+    _ = @yield();
     if (times > 1) return seed * times;
     return seed;
 }
 
 z_fn mixed(comptime T: type, comptime base: T, v: u32) u32 {
-    @yield();
+    _ = @yield();
     return base + v;
 }
 
@@ -19,12 +24,10 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, rep, .{3, 5});
-    var sig = @resume(rt);
-    while (sig == 0) sig = @resume(rt);
-    if (rt.result != 15) @panic("comptime value param mismatch");
+    while (rt.state == .yielded) @resume(rt, .{});
+    if (rt.state.done != 15) return error.ComptimeValueMismatch;
     // A mixed shape: comptime type + comptime value + runtime value on the same fn
     const rt2 = try @spawn(alloc, mixed, .{u8, 100, 55});
-    sig = @resume(rt2);
-    while (sig == 0) sig = @resume(rt2);
-    if (rt2.result != 155) @panic("mixed comptime params mismatch");
+    while (rt2.state == .yielded) @resume(rt2, .{});
+    if (rt2.state.done != 155) return error.MixedComptimeMismatch;
 }

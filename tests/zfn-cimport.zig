@@ -7,8 +7,12 @@ const c = @cImport({
     @cInclude("stdlib.h");
 });
 
+pub const ztask_meta = struct {
+    pub const ResultType = i32;
+    pub const ResumeArg = struct {};
+};
 z_fn cabs(v: i32) i32 {
-    @yield();
+    _ = @yield();
     return c.abs(v);
 }
 
@@ -16,7 +20,7 @@ pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
     const gpa = gpa_state.allocator();
     const rt = try @spawn(gpa, cabs, .{-42});
-    while (@resume(rt) != 1) {}
-    if (rt.result != 42) std.debug.panic("want 42, got {d}", .{rt.result});
+    while (rt.state == .yielded) @resume(rt, .{});
+    if (rt.state.done != 42) return error.Want42;
     std.debug.print("ok: cimport abs\n", .{});
 }
