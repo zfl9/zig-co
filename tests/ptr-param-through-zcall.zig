@@ -3,14 +3,19 @@
 
 const std = @import("std");
 
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
+
 z_fn writer(buf: *u32) void {
-    @yield();
+    _ = @yield();
     buf.* = 999;
 }
 
 z_fn orchestrator(buf: *u32) u32 {
-    @yield();
-    z_call writer(buf);  // pass the pointer to the subtask
+    _ = @yield();
+    z_call writer(buf); // pass the pointer to the subtask
     return buf.*;
 }
 
@@ -19,9 +24,9 @@ pub fn main() !void {
     const gpa = gpa_state.allocator();
     var buf: u32 = 0;
     const rt = try @spawn(gpa, orchestrator, .{&buf});
-    while (@resume(rt) != 1) {}
-    if (buf != 999 or rt.result != 999) {
-        std.debug.panic("want 999, got buf={d} r={d}", .{ buf, rt.result });
+    while (rt.state == .yielded) @resume(rt, .{});
+    if (buf != 999 or rt.state.done != 999) {
+        return error.Want999;
     }
     std.debug.print("ok: ptr through z_call\n", .{});
 }

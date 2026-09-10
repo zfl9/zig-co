@@ -3,8 +3,13 @@
 
 const std = @import("std");
 
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
+
 z_fn swap(a: *u32, b: *u32) u32 {
-    @yield();
+    _ = @yield();
     const t = a.*;
     a.* = b.*;
     b.* = t;
@@ -12,7 +17,7 @@ z_fn swap(a: *u32, b: *u32) u32 {
 }
 
 z_fn same_target(p1: *u32, p2: *u32) u32 {
-    @yield();
+    _ = @yield();
     p1.* += 1;
     p2.* += 10;  // alias: the same target
     return p1.*;
@@ -26,17 +31,17 @@ pub fn main() !void {
     var x: u32 = 3;
     var y: u32 = 5;
     const r1 = try @spawn(gpa, swap, .{ &x, &y });
-    while (@resume(r1) != 1) {}
-    if (x != 5 or y != 3 or r1.result != 8) {
-        std.debug.panic("swap want x=5 y=3 sum=8, got x={d} y={d} r={d}", .{ x, y, r1.result });
+    while (r1.state == .yielded) @resume(r1, .{});
+    if (x != 5 or y != 3 or r1.state.done != 8) {
+        return error.SwapWant538;
     }
 
     // same-target alias
     var z: u32 = 0;
     const r2 = try @spawn(gpa, same_target, .{ &z, &z });
-    while (@resume(r2) != 1) {}
-    if (z != 11 or r2.result != 11) {
-        std.debug.panic("alias want z=11, got z={d} r={d}", .{ z, r2.result });
+    while (r2.state == .yielded) @resume(r2, .{});
+    if (z != 11 or r2.state.done != 11) {
+        return error.AliasWant11;
     }
 
     std.debug.print("ok: multi-ptr + alias\n", .{});
