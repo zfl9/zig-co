@@ -2590,6 +2590,8 @@ fn compPureData(tag: Air.Inst.Tag) bool {
         .cmp_gte_optimized, .cmp_gt_optimized, .cmp_neq_optimized,
         .bool_and, .bool_or, .bit_and, .bit_or, .xor, .not,
         .neg, .neg_optimized, .trunc, .intcast, .intcast_safe, .bitcast,
+        // Pure optional predicates (no side effects; while-capture cond shapes):
+        .is_null, .is_non_null,
         // Pure decoration (no value semantics; plant re-runs identically, zero liveness
         // impact):
         .dbg_stmt, .dbg_empty_stmt,
