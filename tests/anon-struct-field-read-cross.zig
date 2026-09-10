@@ -1,4 +1,8 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // Anonymous struct across a suspend (graduated after the Air-concrete collection pass):
 // var s = struct{...}{...}; the alloc type inferred at the resolve point is already known (a complete
 // anonymous struct type) -> it enters the frame -> cross-segment field snapshot reads/writes work.
@@ -10,17 +14,17 @@ z_fn job() u32 {
     var s = struct { x: u32, y: u32 }{ .x = 5, .y = 3 };
     const v = s.x;
     s.x = 9;
-    @yield();
+    _ = @yield();
     return v * 1000 + s.x;
 }
 
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), job, .{});
-    while (@resume(rt) != 1) {}
-    std.debug.print("ok: {d}\n", .{rt.result});
-    if (rt.result != 5009) {
-        std.debug.print("FAIL anon-struct-field-read-cross: got {d} want 5009\n", .{rt.result});
+    while (rt.state == .yielded) @resume(rt, .{});
+    std.debug.print("ok: {d}\n", .{rt.state.done});
+    if (rt.state.done != 5009) {
+        std.debug.print("FAIL anon-struct-field-read-cross: got {d} want 5009\n", .{rt.state.done});
         return error.SnapshotViolation;
     }
 }

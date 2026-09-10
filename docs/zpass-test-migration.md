@@ -56,7 +56,8 @@ pub const ztask_meta = struct {
     pub const ResumeArg = struct {};
 };
 // leaf：_ = @yield(); 取注入值：const a = @yield();
-// 驱动：@resume(t, .{}); switch (t.state) { .yielded => {}, .done => |v| {...}, ... }
+// 驱动：while (t.state == .yielded) @resume(t, .{}); 终局另用 switch(t.state) 断言
+//   （计数版：循环内 n += 1，n＝驱动次数；重驱 done 系 UB，循环哨兵天然防呆）
 // 取消：@cancel(t, arg); 终局 .canceled（见 tests-probe/l2c-cancel-min.zig）；
 //   推荐 resume-arg 携带取消信号（spec §1 §5.5），见 tests/cancel-basic.zig
 // 断言：一律 if (cond) return error.Name; 禁 @panic/std.debug.panic（探针惯例）
@@ -74,3 +75,8 @@ pub const ztask_meta = struct {
 计数注意：spawn 即时执行已消费第一次挂起，`while yield` 循环观测到的 `.yielded`
 次数＝yield 次数－1（如 basic-3yields：3 yield → n=2）；不得臆造原文件没有的断言。
 resume-after-done 在 master 曾优雅（返回 done），z-pass 为 UB：一律删重驱，改 state 重读断言。
+
+## 6. 批次台账
+
+- Batch-1（10 文件，纯 while 簇 u32 root）：6 pass＋3 干净拒（array-union/asm/atomic-store，`z_yield NYI`，排队）＋1 abort（array-dynamic-index-snapshot，同 findUnskippedRec:9891 已知 crash）。
+- 已知 crash 指纹：`z_lower.zig:9891 findUnskippedRec`（state 哨兵驱动循环触发；最后修）。

@@ -1,4 +1,8 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // V71 graduated: @as implicit intcast snapshot across a suspend (const v = @as(u32, small)),
 // where small is rewritten before the suspend -- snapshot semantics: v must be the 5 from
 // definition time (not crossed by 9).
@@ -15,18 +19,18 @@ z_fn job() u32 {
     var small: u8 = 5;
     const v = @as(u32, small);
     small = 9;
-    @yield();
+    _ = @yield();
     return @as(u32, v) * 1000 + @as(u32, small);
 }
 
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), job, .{});
-    while (@resume(rt) != 1) {}
+    while (rt.state == .yielded) @resume(rt, .{});
     const expected: u32 = 5009;
-    if (rt.result != expected) {
-        std.debug.print("FAIL as-intcast-snapshot: got {d} want 5009\n", .{rt.result});
+    if (rt.state.done != expected) {
+        std.debug.print("FAIL as-intcast-snapshot: got {d} want 5009\n", .{rt.state.done});
         return error.SnapshotViolation;
     }
-    std.debug.print("ok as-intcast-snapshot: {d}\n", .{rt.result});
+    std.debug.print("ok as-intcast-snapshot: {d}\n", .{rt.state.done});
 }
