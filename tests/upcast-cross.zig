@@ -11,20 +11,24 @@
 // the guard reject and no longer silently take the old value.
 // Expect: 402 (200*2+2).
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // @as upcast (u8->u64) multiply-add then truncate back across a suspend.
 // Expect: 402 (200*2+2).
 
 z_fn job() u32 {
     const a: u8 = 200;
     const b: u64 = @as(u64, a) * 2;
-    @yield();
+    _ = @yield();
     return @as(u32, @intCast(b + 2));
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), job, .{});
-    while (@resume(rt) != 1) {}
-    const got: u32 = rt.result;
+    while (rt.state == .yielded) @resume(rt, .{});
+    const got: u32 = rt.state.done;
     if (got != 402) {
         std.debug.print("FAIL upcast-cross: got {d} want 402\n", .{got});
         return error.SnapshotViolation;

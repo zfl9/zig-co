@@ -1,4 +1,8 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // Probe: parallel iteration with for (a, b), the loop body containing @yield, and the captures x/y
 // crossing segments.
 // Expect: the normal 72. sum=(1+10+1)+(2+20+2)+(3+30+3)=72.
@@ -8,7 +12,7 @@ z_fn job() u32 {
     var sum: u32 = 0;
     for (a, b) |x, y| {
         sum += x + y;
-        @yield();
+        _ = @yield();
         sum += x;
     }
     return sum;
@@ -16,8 +20,8 @@ z_fn job() u32 {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), job, .{});
-    while (@resume(rt) != 1) {}
-    const got: u32 = rt.result;
+    while (rt.state == .yielded) @resume(rt, .{});
+    const got: u32 = rt.state.done;
     if (got != 72) {
         std.debug.print("FAIL p05-zip-for-cross: got {d} want 72\n", .{got});
         return error.SnapshotViolation;
