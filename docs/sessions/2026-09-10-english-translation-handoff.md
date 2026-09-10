@@ -122,3 +122,15 @@ done
 - 矩阵 **111/13/0/0 双绿**（total=124）；phase-1 已关账（`2026-09-10-phase1-closeout.md`）。
 - 主线交接见 `2026-09-10-handoff-evening.md`；本条线交接即本文件。
 - 记档位置：`docs/sessions/2026-09-07-zlower-code-review.md §13.27`（语言清零专项）。
+
+## 8. 收尾补记（2026-09-10 晚，公司会话）
+
+- **batch 3 漏网 25 行**：4 arch CodeGen 桩注释＋aarch64 Select（`z-pass：标记由 pass 展开…`）＋
+  `zig_llvm.cpp:77`＋`CMakeLists.txt` 版本策略 17 行＋`build.zig:280`＋`std.zig:108` doc 注释，
+  已意译收齐（源文件新增行 ≤110 列，cmake/cpp 折行）。
+- **口径澄清**：`lib/std/Uri.zig`（見.香港）、`lib/std/unicode.zig`（東京市）、
+  `doc/langref/test_slices.zig`（世界）是非英文**上游测试数据**，改动等于污染上游向量，
+  永不触碰；`ref/zig-history/*` 为上游快照原文，同理。
+- **政策决议（用户定）**：`ref/` 与 `docs/` 同等豁免——`ref/llvm/proto/*`（我们自己的 LLVM
+  原型中文笔记，205 行）**不翻译**，就地保留。
+- 全仓终态：`docs/`＋根 README＋`ref/` 之外零非 ASCII（`rg '[^\x00-\x7F]'` 为空）。

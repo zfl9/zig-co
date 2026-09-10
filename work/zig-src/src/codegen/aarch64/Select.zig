@@ -251,7 +251,7 @@ pub fn analyze(isel: *Select, air_body: []const Air.Inst.Index) !void {
         .work_item_id,
         .work_group_size,
         .work_group_id,
-        // z-pass：标记在指令选择前由 pass 展开，不得到达后端。
+        // z-pass: markers expand in the pass before instruction selection and must not reach the backend.
         .@"z_call",
         .z_task_ty,
         .z_yield,

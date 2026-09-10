@@ -39,23 +39,25 @@ project(zig
 
 set(ZIG_VERSION_MAJOR 0)
 set(ZIG_VERSION_MINOR 15)
-# z fork 版本策略（2026-08-31 定案，docs/conventions.md §6 版本策略）：
-#   - patch 跟随上游（不改上游版本号，保兼容：程序检查 patch==2 等可通过）
-#   - 仅以 +ztask build metadata 标识 fork（ztask = ~/ztask 项目理念的 zig 移植，
-#     z_ 前缀命名亦源于此）：release = 0.15.2+ztask；dev = 0.15.2+ztask.<commit_hash>
-#   - + 后是 build metadata，不参与 semver 优先级比较（与上游 0.15.2 排序相等）
-#   - 缓存隔离：cache manifest 以版本串为键，+ztask 后缀与上游/旧版区分（V64 教训）
+# z fork version policy (settled 2026-08-31, docs/conventions.md §6 version policy):
+#   - patch tracks upstream (upstream version numbers untouched, keeping compatibility:
+#     programs checking patch==2 still pass)
+#   - the fork is marked by +ztask build metadata only (ztask = a zig port of the ~/ztask project idea,
+#     which the z_ prefix naming also comes from): release = 0.15.2+ztask; dev = 0.15.2+ztask.<commit_hash>
+#   - past the + is build metadata, excluded from semver precedence (sorts equal to upstream 0.15.2)
+#   - cache isolation: the cache manifest keys on the version string, and the +ztask suffix
+#     keeps it apart from upstream/older builds (V64 lesson)
 set(ZIG_VERSION_PATCH 2)
 set(ZIG_VERSION "" CACHE STRING "Override Zig version string. Default is to find out with git.")
 
 if("${ZIG_VERSION}" STREQUAL "")
     set(RESOLVED_ZIG_VERSION "${ZIG_VERSION_MAJOR}.${ZIG_VERSION_MINOR}.${ZIG_VERSION_PATCH}+ztask")
     find_program(GIT_EXE NAMES git NAMES_PER_DIR)
-    # 注意：本项目 work/zig-src 不是独立 git 仓库（无 .git），是主仓库 zig-co 的
-    # 子目录；git -C 会向上找到父仓库的 .git。因此不检查 EXISTS .git，
-    # 直接用 git 命令的退出码判断（无仓库时 git 报错，走 fallback）。
+    # Note: work/zig-src here is not a standalone git repo (no .git) but a subdirectory of the
+    # main zig-co repo, so git -C finds the parent .git upward. Skip the EXISTS .git check and
+    # judge by the git exit code instead (git errors out without a repo -> take the fallback).
     if(GIT_EXE)
-        # dev 构建：describe 失败（无 tag）或成功，都追加 commit hash（build metadata）
+        # dev build: append the commit hash (build metadata) whether describe fails (no tag) or succeeds
         execute_process(
             COMMAND ${GIT_EXE} -C "${PROJECT_SOURCE_DIR}" describe --match *.*.* --tags --abbrev=9
             RESULT_VARIABLE EXIT_STATUS
@@ -65,17 +67,19 @@ if("${ZIG_VERSION}" STREQUAL "")
         if(EXIT_STATUS EQUAL "0")
             set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/.git/HEAD")
             if(GIT_DESCRIBE MATCHES "^v?([0-9]+\\.[0-9]+\\.[0-9]+)$")
-                # Tagged release version: 0.15.2+ztask（base 已含 +ztask，原样保留）
+                # Tagged release version: 0.15.2+ztask (base already carries +ztask; keep as is)
                 set(GIT_TAG ${CMAKE_MATCH_1})
-                # CMake VERSION_EQUAL 无法解析 +ztask 后缀（会误判不等），剥除后再比较
+                # CMake VERSION_EQUAL cannot parse the +ztask suffix (it would misjudge unequal);
+                # strip it before comparing
                 string(REGEX REPLACE "\\+.*$" "" RESOLVED_ZIG_VERSION_NOSUFFIX "${RESOLVED_ZIG_VERSION}")
                 if(NOT GIT_TAG VERSION_EQUAL RESOLVED_ZIG_VERSION_NOSUFFIX)
                     message(SEND_ERROR "Zig version (${RESOLVED_ZIG_VERSION}) does not match Git tag (${GIT_TAG}).")
                 endif()
             elseif(GIT_DESCRIBE MATCHES "^v?([0-9]+\\.[0-9]+\\.[0-9]+)-([0-9]+)-g(.+)$")
-                # Untagged dev build: 0.15.2+ztask.<commit_hash>（原 -dev.N+hash 改为
-                # build metadata 形态——官方 -dev.N 是 pre-release，排序低于上游
-                # 0.15.2，可能被版本检查误拒；+ztask.<hash> 不参与排序，兼容性最优）
+                # Untagged dev build: 0.15.2+ztask.<commit_hash> (the old -dev.N+hash switches to
+                # build-metadata form -- official -dev.N is a pre-release sorting below upstream
+                # 0.15.2, which version checks could wrongly reject; +ztask.<hash> skips ordering
+                # for best compatibility)
                 set(GIT_TAG ${CMAKE_MATCH_1})
                 set(GIT_COMMIT ${CMAKE_MATCH_3})
                 string(REGEX REPLACE "\\+.*$" "" RESOLVED_ZIG_VERSION_NOSUFFIX "${RESOLVED_ZIG_VERSION}")
@@ -85,7 +89,7 @@ if("${ZIG_VERSION}" STREQUAL "")
                 set(RESOLVED_ZIG_VERSION "${RESOLVED_ZIG_VERSION}.${GIT_COMMIT}")
             else()
                 message(WARNING "Failed to parse version from output of `git describe`.")
-                # describe 输出意外格式（如 tag 带 v 前缀）：回退 rev-parse 拿 hash
+                # on unexpected describe output (e.g. v-prefixed tag), fall back to rev-parse for the hash
                 execute_process(
                     COMMAND ${GIT_EXE} -C "${PROJECT_SOURCE_DIR}" rev-parse --short=9 HEAD
                     RESULT_VARIABLE REV_EXIT2
@@ -97,7 +101,7 @@ if("${ZIG_VERSION}" STREQUAL "")
                 endif()
             endif()
         else()
-            # 无 tag（本项目仓库无 tag）：git rev-parse 拿 commit hash
+            # No tag (this project repo carries no tags): take the commit hash via git rev-parse
             execute_process(
                 COMMAND ${GIT_EXE} -C "${PROJECT_SOURCE_DIR}" rev-parse --short=9 HEAD
                 RESULT_VARIABLE REV_EXIT

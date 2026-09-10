@@ -277,7 +277,7 @@ pub fn build(b: *std.Build) !void {
 
         switch (mem.count(u8, git_describe, "-")) {
             0 => {
-                // Tagged release version (e.g. 0.10.0): 0.15.2+ztask（base 已含 +ztask）
+                // Tagged release version (e.g. 0.10.0): 0.15.2+ztask (base already carries +ztask)
                 const version_string_nosuffix = b.fmt("{d}.{d}.{d}", .{ zig_version.major, zig_version.minor, zig_version.patch });
                 if (!mem.eql(u8, git_describe, version_string_nosuffix)) {
                     std.debug.print("Zig version '{s}' does not match Git tag '{s}'\n", .{ version_string, git_describe });

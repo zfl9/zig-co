@@ -74,7 +74,8 @@
 
 using namespace llvm;
 
-// z-pass: LLVM verifier 常开（去 liveness 的替代门；本 flag 全文件仅门控两处 VerifierPass，无其他断言开销）。
+// z-pass: the LLVM verifier stays on (the replacement gate after liveness removal; this flag
+// gates only two VerifierPass sites file-wide, with no other assertion overhead).
 static const bool assertions_on = true;
 
 LLVMTargetMachineRef ZigLLVMCreateTargetMachine(LLVMTargetRef T, const char *Triple,

@@ -479,7 +479,7 @@ fn genBody(self: *Self, body: []const Air.Inst.Index) InnerError!void {
         self.reused_operands = @TypeOf(self.reused_operands).initEmpty();
         switch (air_tags[@intFromEnum(inst)]) {
             // zig fmt: off
-            // z-pass：标记由 pass 展开，不得到达后端。
+            // z-pass: markers expand in the pass and must not reach the backend.
             .@"z_call", .z_task_ty, .z_yield, .z_spawn, .z_resume, .z_cancel, .z_task, .z_label, .z_labeladdr, .z_indirectbr, .z_br, .z_condbr => unreachable,
             .ptr_add => try self.airPtrArithmetic(inst, .ptr_add),
             .ptr_sub => try self.airPtrArithmetic(inst, .ptr_sub),

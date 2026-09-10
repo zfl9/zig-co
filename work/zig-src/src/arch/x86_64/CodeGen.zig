@@ -2306,7 +2306,7 @@ fn genBody(cg: *CodeGen, body: []const Air.Inst.Index) InnerError!void {
         cg.reused_operands = .initEmpty();
         try cg.inst_tracking.ensureUnusedCapacity(cg.gpa, 1);
         switch (air_tags[@intFromEnum(inst)]) {
-            // z-pass：标记由 pass 展开，不得到达后端。
+            // z-pass: markers expand in the pass and must not reach the backend.
             .@"z_call", .z_task_ty, .z_yield, .z_spawn, .z_resume, .z_cancel, .z_task, .z_label, .z_labeladdr, .z_indirectbr, .z_br, .z_condbr => unreachable,
             .select => try cg.airSelect(inst),
             .shuffle_one, .shuffle_two => @panic("x86_64 TODO: shuffle_one/shuffle_two"),
