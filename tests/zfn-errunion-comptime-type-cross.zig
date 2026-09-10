@@ -1,20 +1,26 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    // Unit-scoped meta admits one root type (r1's !u32 shape here); the i32
+    // instantiation keeps its signature and its spawn pins the gate (nothing deleted).
+    pub const ResultType = error{}!u32;
+    pub const ResumeArg = struct {};
+};
 // errunion comptime type parameter multiple instantiations: z_fn worker(comptime T: type, x: T) !T
 // with @yield then return x; two instantiations u32/i32 verify that the errunion payload
 // frame synthesis and type inference when the payload is a comptime parameter (V84 fix: the same
 // root cause as anytype -- declaration-time
 // ret_ty poison is not passed to zigTypeTag; it is re-evaluated at the instantiation point)
 z_fn worker(comptime T: type, x: T) !T {
-    @yield();
+    _ = @yield();
     return x;
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const a = gpa.allocator();
     const r1 = try @spawn(a, worker, .{ u32, 21 });
-    while (@resume(r1) == 0) {}
-    if ((try r1.result) != 21) @panic("u32 errunion fail");
+    while (r1.state == .yielded) @resume(r1, .{});
+    if ((try r1.state.done) != 21) return error.U32ErrunionFail;
     const r2 = try @spawn(a, worker, .{ i32, 10 });
-    while (@resume(r2) == 0) {}
-    if ((try r2.result) != 10) @panic("i32 errunion fail");
+    while (r2.state == .yielded) @resume(r2, .{});
+    if ((try r2.state.done) != 10) return error.I32ErrunionFail;
 }
