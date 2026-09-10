@@ -1,4 +1,8 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // Stress: two tasks alternating very deep (the reproduction shape for the residual pitfall) --
 // each task suspends 200 times inside a loop and they are resumed alternately 400 times.
 // Derived spill slots and frame slots must not be polluted when switching between tasks.
@@ -8,7 +12,7 @@ z_fn deep_a(n: u32) u32 {
     var i: u32 = 0;
     var acc: u32 = 1;
     while (i < n) : (i += 1) {
-        @yield();
+        _ = @yield();
         acc = acc + i * 3 + 1;
     }
     return acc;
@@ -17,7 +21,7 @@ z_fn deep_b(m: u32) u32 {
     var i: u32 = 0;
     var acc: u32 = 2;
     while (i < m) : (i += 1) {
-        @yield();
+        _ = @yield();
         acc = acc + i * 5 + 7;
     }
     return acc;
@@ -29,14 +33,20 @@ pub fn main() !void {
     const nb: u32 = 200;
     const ra = try @spawn(alloc, deep_a, .{na});
     const rb = try @spawn(alloc, deep_b, .{nb});
-    var sa: u8 = 0;
-    var sb: u8 = 0;
+    var done_a = false;
+    var done_b = false;
     var round: usize = 0;
-    while (sa != 1 or sb != 1) {
-        if (sa != 1) sa = @resume(ra);
-        if (sb != 1) sb = @resume(rb);
+    while (!done_a or !done_b) {
+        if (!done_a) {
+            if (ra.state == .yielded) @resume(ra, .{});
+            if (ra.state == .done) done_a = true;
+        }
+        if (!done_b) {
+            if (rb.state == .yielded) @resume(rb, .{});
+            if (rb.state == .done) done_b = true;
+        }
         round += 1;
-        if (round > 2000) @panic("too many rounds");
+        if (round > 2000) return error.TooManyRounds;
     }
     // Expected values: computed by recurrence (verified in main with an ordinary loop, to avoid
     // hand arithmetic)
@@ -46,7 +56,7 @@ pub fn main() !void {
     while (i < na) : (i += 1) ea = ea + i * 3 + 1;
     i = 0;
     while (i < nb) : (i += 1) eb = eb + i * 5 + 7;
-    if (ra.result != ea) @panic("ra mismatch");
-    if (rb.result != eb) @panic("rb mismatch");
+    if (ra.state.done != ea) return error.RaMismatch;
+    if (rb.state.done != eb) return error.RbMismatch;
     std.debug.print("t:ok\n", .{});
 }
