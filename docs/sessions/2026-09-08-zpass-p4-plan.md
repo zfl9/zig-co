@@ -66,26 +66,25 @@ P4-4 四刀全绿后矩阵 **110/13/0/0 双模式**（起点 103/17）。
 
 通用套路（P1–P3 已验证）：探针注释即 spec → survey 门（纯读零变异＋响亮拒）→
 装配（值走 frame、禁 cond 重放、LLVM 真支配）→ 双模式回归（89＋N/余/0/0）→ 记档提交。
-每组先 min 形立柱，再扩展。状态：**P4-1/P4-5/P4-2 已全收官（2026-09-08/09）**；
-P4-3 值流是下一战场（errdefer-fired 立柱——体内无 suspend 最简；先通返回路径）。
-P4-4 难形照旧压轴（event-loop 收官战）。逐刀 spec/期望值见 `2026-09-09-handoff-morning.md`。
+每组先 min 形立柱，再扩展。状态：**P4 全部收官**（P4-1/5/2 于 09-08/09、P4-3 于 09-09、
+P4-4 于 09-10）；逐刀 spec/期望值见 `2026-09-09-handoff-morning.md`。
 
 - ~~**P4-1 loop 内 z_call**~~ ✅：nospill-min 立柱 → call-min → whiletrue-min（§7.37）。
 - ~~**P4-5 普通 call＋残留**~~ ✅：comp-plaincall-in-seg → comp-arg-from-prev-seg（4d
   前移根治）→ bnd-task-canceling（早退溶解）（§7.38–§7.39）。
 - ~~**P4-2 容器**~~ ✅：nested-block（孤儿过滤）→ while-cond（cond 位消费双站）→
   switch-yield（骨架原位＋臂 splice）→ try-yield（catch 原样＋帧化）（§7.40–§7.46）。
-- **P4-3 值流（中频，下一战场）**：errdefer-fired（无 suspend 最简，先通返回路径）→ errunion-ret →
-  addr-local／slice-derive（promotion 跨挂起，leaf `plant-nested-alloc` 同构）。
-- **P4-4 难形（低频）**：loop-yield → while-capture → for-yield（for 的 AIR 形先取证）→
-  event-loop（三重组合，收官之战；leaf 门放行＋三机制衔接）。
+- ~~**P4-3 值流**~~ ✅：errdefer-fired（三重门）→ errunion-ret（wrap 门）→
+  addr-local／slice-derive（直线 promotion＋派生链）（§7.47–§7.48）。
+- ~~**P4-4 难形**~~ ✅：loop-yield（多槽尾收敛）→ while-capture（嵌套臂块接纳）→
+  for-yield（for 脱糖环绕代码定位）→ event-loop（裸 while(true) leaf 门）（§7.49–§7.52）。
 
 ## 4. phase-1 关账标准＋phase-2 入口
 
-- 关账：B＋C 全绿（目标 104/13/0/0 恒红版），或剩余项经论证转 A（语义拒）并落档。
-- **09-09 状态**：P4-1/P4-2/P4-5 已全绿（99/21/0/0 双模式）；剩 8 缺口（P4-3 四刀＋
-  P4-4 四刀）全绿后矩阵 **107/13/0/0**；与 104/13 口径差额 3 项——关账前回查本表
-  历史行（早期 12 缺口估）是否含转 A 论证项（候选：bnd-errunion-ret 若 ResultType
-  语义判定为错误值交付等），届时定案并落档。
-- `mix`（混用）是否解禁：另议（语义议题，非技术卡点；默认保持拒绝）。
-- phase-2 入口：P4 关账 → 全矩阵＋ReleaseFast → IR 指令会计验收＋spill/promote 收紧。
+- 关账：B＋C 全绿（目标 `total − 13`），或剩余项经论证转 A（语义拒）并落档。
+- **✅ 2026-09-10 关账成立**：B+C 共 18 项全部转绿（`89/31`→`111/13`，0 新增 reject，
+  `comm` 实证）；恒红 13 全部归档为语义守卫/设计豁免。**104/13 口径差额查清＝过期
+  分母**（117−13）：探针集 117→120→123→124 逐次增长，真实不变量 `pass = total − 13`
+  每档精确达成。完整回查＋逐条归档见 `docs/sessions/2026-09-10-phase1-closeout.md`。
+- `mix`（混用）保持拒绝（语义议题，默认口径不变，未解禁）。
+- **phase-2 入口已满足**：IR 指令会计验收＋spill/promote 收紧。

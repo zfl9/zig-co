@@ -1133,3 +1133,40 @@ D 验证。全部零行为，矩阵即证（双绿）。**新规入 AGENTS.md**�
 
 **评价**：改名质量连续两轮优于处方（cond_extra、seg_f/t、body_member、alloc_idx）——说明
 概念在作者脑中是清晰的，之前只是“懒得拼全称”。保持当前节奏：WIP 合批后复验矩阵＋残留清零。
+
+### 13.26 未结项收口＋phase-1 关账（2026-09-10 补，HEAD=`5fb6a4da`，111/13/0/0 双绿）
+
+**背景**：P4-4 四刀收官（§7.49–§7.52）后，本 review 未结项按 ROI 过一遍，挑两项在
+phase-2 前落地。
+
+**① 更正 §13.6 未结项 #4（marker 生命周期图）——已交付，非未结项**：`docs/zpass-marker-lifecycle.md`
+早由 `b9a907bf`（09-09 22:10，audit #9 标 ✅）交付（五阶段＋跃迁守卫）。本节首次
+误判为未结项并覆盖重写，**已还原原版**（保持 blame／已评审内容），仅**增量**补：§6 排障速查
+（含 §7.53 教训）、§7 加新形状检查单、§8 双模式围栏。**教训：动手前先 `git log -- <path>`
+确认交付状态，勿凭 review 遗留句断定为未做。**
+
+**② 收口 #5（拒因政策表）**：`docs/zpass-policy.md` 早已存在（Closes audit #6/#18），
+本次**刷新计数**并加交叉引用。实测漂移：`return false` 192→211、`.rejected` 146→148、
+`zTodo` 37→36、`zAssert*` 16→18、`unreachable` 30→26。
+
+**③ 收口 §7.52 遗留缺口（通用 def 嵌套用点）**：发现比登记的更严重。
+`lowerLeaf` 通用 def 候选循环（`suspendBodyPos` 落地时只改了 yield 值那一支）仍用
+`arm_idx_of` **直查**，于是"普通 def 被 yield 后嵌套容器内的用点消费"落到
+`outerTopPos` 分支——`outer_pos == owner_pos` 时既不判 crossing 也不拒，**无 spill 边**，
+LLVM verify 直接崩（`Instruction does not dominate all uses!`），**不是**原以为的
+"zassert 静默拒"。修法：该分支换用 `suspendBodyPos`（与 §7.52 同法，一行替换＋注释）。
+新探针 `tests-probe/bnd-nested-def-use.zig` 锁定（修复前 CRASH，修复后 PASS，total 123→124）。
+
+**教训**：同类缺陷会成族出现——`§7.52` 修了 A 支（yield 值），B 支（普通 def）被
+"已知缺口"标签放过，结果它是 crash 不是 fail-safe。**"已知缺口"必须写成探针立刻复现**，
+否则标签会掩盖严重度。已把此条写进 `zpass-marker-lifecycle.md` §6 排障表。
+
+**phase-1 关账**：B+C 18 项全部转绿（`89/31`→`111/13`，0 新增 reject，`comm` 实证）；
+恒红 13 全部为语义守卫/设计豁免（无 crash、无错编译），归档见
+`docs/sessions/2026-09-10-phase1-closeout.md`。**104/13 口径差额查清＝过期分母**
+（117−13），真实不变量 `pass = total − 13`，每档精确达成。phase-2 入口条件满足。
+
+**仍未结项（转入 phase-2 窗口）**：识别器单测（0 test/20 个 `*Of`）、Shape 决断本体、
+survey `*const` 化、lowerLeaf 1253 行／plantSurveyShape 1731 行阶段拆分、发射侧 helper
+全量（现仅 `LowerWriter` 22 方法，直接构造仍 42 处）。**已驳回不再提**：门惯用法 helper 化、
+fast-path 合并、3500 行目标。

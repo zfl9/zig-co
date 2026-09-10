@@ -1,18 +1,19 @@
 # z-pass policy: reject channels + return conventions
 
 > Closes audit #6 (reject-cause table) and #18 (return conventions).
-> Counts below are measured on `work/zig-src/src/z_lower.zig`; the rules are
-> normative for new code in this pass.
+> Counts below are re-measured on `work/zig-src/src/z_lower.zig` (2026-09-10,
+> HEAD `5fb6a4da`); the rules are normative for new code in this pass.
+> Companion: `zpass-marker-lifecycle.md` (marker state machine + troubleshooting).
 
 ## Reject channels: which mechanism when
 
 | Mechanism | Count | Meaning | Phase |
 |---|---|---|---|
-| `return false` | ~192 | Routine shape mismatch: this input is not admitted. No mutation (rollbackable); the caller falls back or propagates. | Survey gates + assembly gates (pre-append) |
-| `return .rejected` | ~146 | Same as false, but on the survey channel (`PlantSurveyOutcome` union). `plantSurveyShape` speaks union; assembly speaks bool. | Survey only |
-| `zTodo(cond, why)` | ~37 | Admitted-but-unimplemented: in-scope shape with no handler yet. Logs `cfg split: TODO {why}`, then false. The log line is the work item. Leaf side only (verified: zero comp-side uses; comp gates always bare-false). | Leaf assembly |
-| `zAssert*` | 16 | Post-pass self-verification of the pass's own output (snapshot + rollback kit: `zAssertLowered/Kids/EmitOrder`). Failure = compiler bug, never input shape. | After rewrite, before Liveness |
-| `unreachable` | ~30 | Post-rewrite fail-fast for gate-guaranteed impossibilities. Every one carries an adjacent why-comment (audit #17). Never for input rejection. | Post-gate assembly |
+| `return false` | 211 | Routine shape mismatch: this input is not admitted. No mutation (rollbackable); the caller falls back or propagates. | Survey gates + assembly gates (pre-append) |
+| `return .rejected` | 148 | Same as false, but on the survey channel (`PlantSurveyOutcome` union). `plantSurveyShape` speaks union; assembly speaks bool. | Survey only |
+| `zTodo(cond, why)` | 36 | Admitted-but-unimplemented: in-scope shape with no handler yet. Logs `cfg split: TODO {why}`, then false. The log line is the work item. Leaf side only (verified: zero comp-side uses; comp gates always bare-false). | Leaf assembly |
+| `zAssert*` | 18 | Post-pass self-verification of the pass's own output (snapshot + rollback kit: `zAssertLowered`/`Children`/`EmitOrder`). Failure = compiler bug, never input shape. | After rewrite, before Liveness |
+| `unreachable` | 26 | Post-rewrite fail-fast for gate-guaranteed impossibilities. Every one carries an adjacent why-comment (audit #17). Never for input rejection. | Post-gate assembly |
 
 Decision ladder: predicate mismatch -> `false`; survey shape -> `.rejected`;
 in-scope gap -> `zTodo`; own-output invariant -> `zAssert`; gate-excluded
