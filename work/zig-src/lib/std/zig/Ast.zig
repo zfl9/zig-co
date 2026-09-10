@@ -3882,7 +3882,7 @@ pub const Node = struct {
         ///
         /// The `main_token` field is the `nosuspend` token.
         @"nosuspend",
-        /// `z_call expr`（z 协程子任务调用标记，操作数应为一次函数调用）。
+        /// `z_call expr` (the z coroutine subtask call marker; the operand must be a function call).
         ///
         /// The `data` field is a `.node` to expr.
         ///

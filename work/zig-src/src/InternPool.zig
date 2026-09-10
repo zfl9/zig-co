@@ -2211,7 +2211,8 @@ pub const Key = union(enum) {
         is_var_args: bool,
         is_generic: bool,
         is_noinline: bool,
-        /// z-pass：协程函数（actor ABI 由 z_lower pass 处理；禁与普通 fn 类型互换调）。
+        /// z-pass: a coroutine function (the actor ABI is handled by the z_lower pass; it must not
+        /// be interchanged with a plain fn type).
         is_z_fn: bool,
 
         pub fn paramIsComptime(self: @This(), i: u5) bool {
@@ -9595,7 +9596,8 @@ pub fn getFuncInstance(
         .noalias_bits = arg.noalias_bits,
         .cc = generic_owner_ty.cc,
         .is_noinline = arg.is_noinline,
-        // z-pass：实例化透传 z_fn（泛型 z_fn 的每个单态保持 actor 语义）。
+        // z-pass: instantiation carries the z_fn bit through (every monomorphization of a generic
+        // z_fn keeps actor semantics).
         .is_z_fn = generic_owner_ty.is_z_fn,
     });
 
@@ -9739,7 +9741,7 @@ pub fn getFuncInstanceIes(
             .has_noalias_bits = arg.noalias_bits != 0,
             .is_generic = false,
             .is_noinline = arg.is_noinline,
-            // z-pass：实例化透传 z_fn（含 IES 路径）。
+            // z-pass: instantiation carries the z_fn bit through (including the IES path).
             .is_z_fn = generic_owner_ty.is_z_fn,
         },
     });

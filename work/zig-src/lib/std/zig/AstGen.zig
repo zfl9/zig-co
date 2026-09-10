@@ -50,11 +50,15 @@ within_fn: bool = false,
 /// The return type of the current function. This may be a trivial `Ref`, or
 /// otherwise it refers to a `ret_type` instruction.
 fn_ret_ty: Zir.Inst.Ref = .none,
-/// z-pass：函数嵌套栈（fnDeclInner 压栈，容器层空栈）。栈顶表最内层函数体；
-/// 嵌套函数各自压栈，父子标记天然隔离（has_yield/has_call 只统计本函数体）。
+/// z-pass: the function nesting stack (fnDeclInner pushes, container level is the empty stack). The
+/// top is the innermost function body;
+/// nested functions push their own entry, so parent and child markers stay naturally isolated
+/// (has_yield/has_call count only the current body).
 z_fn_stack: std.ArrayListUnmanaged(ZFnScope) = .empty,
-/// z-pass：当前函数体内的 defer/errdefer 嵌套深度（deferStmt 分析期 +1；fnDeclInner 进出存档/恢复，
-/// 内层函数体不继承外层 defer 区）。suspend 系标记禁入（见 zNoteYield/zNoteCall）。
+/// z-pass: the defer/errdefer nesting depth of the current function body (deferStmt adds one while
+/// analyzing; fnDeclInner saves and restores on entry/exit,
+/// an inner function body does not inherit the outer defer region). Suspend markers are banned
+/// inside (see zNoteYield/zNoteCall).
 z_defer_depth: u32 = 0,
 /// Maps string table indexes to the first `@import` ZIR instruction
 /// that uses this string as the operand.
@@ -84,7 +88,9 @@ const ZFnScope = struct {
     has_yield: bool,
     has_call: bool,
 };
-/// z-pass：z_fn 尾部隐藏 actor 参数个数（task/frame/result；Sema.zig 同名常量保持同步；无类型 comptime_int，各处免转换）。
+/// z-pass: the number of hidden actor parameters appended to a z_fn (task/frame/result; the
+/// same-named constant in Sema.zig must stay in sync; untyped comptime_int so no site needs a
+/// cast).
 const z_hidden_param_count = 3;
 
 fn addExtra(astgen: *AstGen, extra: anytype) Allocator.Error!u32 {
@@ -1434,7 +1440,8 @@ fn fnProtoExprInner(
         .is_var_args = is_var_args,
         .is_inferred_error = false,
         .is_noinline = false,
-        // z-pass：函数类型携带 z_fn 标记（与声明类型同一，供赋值兼容判定）。
+        // z-pass: the function type carries the z_fn bit (identical to the declared type, used for
+        // assignment compatibility).
         .is_z_fn = tree.tokenTag(fn_proto.ast.fn_token) == .keyword_z_fn,
         .noalias_bits = noalias_bits,
 
@@ -2675,7 +2682,7 @@ fn addEnsureResult(gz: *GenZir, maybe_unused_result: Zir.Inst.Ref, statement: As
         switch (zir_tags[@intFromEnum(inst)]) {
             // For some instructions, modify the zir data
             // so we can avoid a separate ensure_result_used instruction.
-            // z-pass：z_call 复用 Call 载荷，同等处理。
+            // z-pass: z_call reuses the Call payload and is handled the same way.
             .call, .field_call, .@"z_call" => {
                 const break_extra = gz.astgen.instructions.items(.data)[@intFromEnum(inst)].pl_node.payload_index;
                 comptime assert(std.meta.fieldIndex(Zir.Inst.Call, "flags") ==
@@ -2897,7 +2904,7 @@ fn addEnsureResult(gz: *GenZir, maybe_unused_result: Zir.Inst.Ref, statement: As
             .validate_array_init_ref_ty,
             .array_init_elem_type,
             .array_init_elem_ptr,
-            // z-pass 原语标记：求值结果非 void/非 noreturn，保留 ensure 检查。
+            // z-pass primitive marker: the result is neither void nor noreturn, so the ensure check stays.
             .z_task_ty,
             .z_resume_arg_ty,
             .z_yield,
@@ -3191,7 +3198,8 @@ fn deferStmt(
         .defer_error => tree.nodeData(node).opt_token_and_node[1],
         else => unreachable,
     };
-    // z-pass：defer/errdefer 体分析期深度 +1（退出自动 -1，错误路径亦然），供 suspend 门判定。
+    // z-pass: the defer/errdefer body adds one to the depth while analyzing (removed again on exit,
+    // error paths included), letting the suspend gate decide.
     gz.astgen.z_defer_depth += 1;
     defer gz.astgen.z_defer_depth -= 1;
     _ = try unusedResultExpr(&defer_gen, sub_scope, expr_node);
@@ -4166,7 +4174,7 @@ fn fnDecl(
     const maybe_bang = tree.firstToken(return_type) - 1;
     const is_inferred_error = tree.tokenTag(maybe_bang) == .bang;
     if (body_node == .none) {
-        // z-pass：extern 原型无函数体可 lowering，显式拒绝（非静默降级）。
+        // z-pass: an extern prototype has no body to lower, so reject explicitly (never degrade silently).
         if (tree.tokenTag(fn_proto.ast.fn_token) == .keyword_z_fn) {
             return astgen.failTok(fn_proto.ast.fn_token, "z_fn declaration requires a body", .{});
         }
@@ -4277,9 +4285,10 @@ fn fnDeclInner(
         const maybe_noinline_token = fn_proto.extern_export_inline_token orelse break :blk false;
         break :blk tree.tokenTag(maybe_noinline_token) == .keyword_noinline;
     };
-    // z-pass：fn_proto 的 main_token 保留原始关键字，z_fn 即协程函数。
+    // z-pass: fn_proto keeps the original keyword in main_token; z_fn marks a coroutine function.
     const is_z_fn = tree.tokenTag(fn_proto.ast.fn_token) == .keyword_z_fn;
-    // z-pass：actor ABI 由 pass 接管，inline/export/显式 callconv 互斥（noinline 无害，放行）。
+    // z-pass: the pass takes over the actor ABI, so inline/export/explicit callconv conflict with
+    // it (noinline is harmless and admitted).
     if (is_z_fn) {
         if (fn_proto.extern_export_inline_token) |tok| switch (tree.tokenTag(tok)) {
             .keyword_inline => return astgen.failTok(tok, "z_fn cannot be inline", .{}),
@@ -4290,11 +4299,12 @@ fn fnDeclInner(
             return astgen.failNode(fn_proto.ast.callconv_expr.unwrap().?, "z_fn must use auto calling convention", .{});
         }
     }
-    // z-pass：函数作用域压栈（嵌套隔离；defer 保证失败路径也弹栈）。
+    // z-pass: push the function scope (isolation across nesting; the defer pops it on failure paths too).
     const z_scope_base = astgen.z_fn_stack.items.len;
     try astgen.z_fn_stack.append(astgen.gpa, .{ .is_z_fn = is_z_fn, .has_yield = false, .has_call = false });
     defer astgen.z_fn_stack.shrinkRetainingCapacity(z_scope_base);
-    // z-pass：defer 深度是函数体局部的（内层 fn 体从 0 起算；标记归属看最内层函数）。
+    // z-pass: the defer depth is local to the function body (an inner fn body starts at 0; marker
+    // ownership follows the innermost function).
     const z_defer_saved = astgen.z_defer_depth;
     astgen.z_defer_depth = 0;
     defer astgen.z_defer_depth = z_defer_saved;
@@ -4419,21 +4429,24 @@ fn fnDeclInner(
         break :is_var_args false;
     };
 
-    // z-pass：变参（C ABI ...）与 actor 隐藏参数不兼容，禁。
+    // z-pass: variadic parameters (C ABI ...) are incompatible with the hidden actor parameters, so
+    // they are banned.
     if (is_z_fn and is_var_args) {
         return astgen.failTok(fn_proto.ast.fn_token, "z_fn cannot be variadic", .{});
     }
-    // z-pass：z_fn 尾部追加无名隐藏参数（actor ABI：task/frame/result）。
-    // 类型全布局无关（*anyopaque/?*anyopaque；Sema 按位置解释，pass 回填真实值）。
-    // 无名 .empty（不注册 scope，与 `_` 同款：进 ZIR 流，不进 param_insts）。
+    // z-pass: append unnamed hidden parameters to the z_fn tail (actor ABI: task/frame/result).
+    // The types are layout-independent (*anyopaque/?*anyopaque); Sema interprets by position and
+    // the pass fills in the real values.
+    // Unnamed .empty (no scope registration, same as `_`: enters the ZIR stream but not param_insts).
     if (is_z_fn) {
         for (0..z_hidden_param_count) |i| {
-            // 末位是 result: ?*anyopaque；其余 *anyopaque。
+            // The last one is result: ?*anyopaque; the rest are *anyopaque.
             const is_optional = i == z_hidden_param_count - 1;
             var hidden_gz = decl_gz.makeSubBlock(scope);
             defer hidden_gz.unstack();
             const anyopaque_ref: Zir.Inst.Ref = .anyopaque_type;
-            // 手工合成单指针（仿 ptrType 发射尾；无 sentinel/align/addrspace/bit_range）。
+            // Hand-built single pointer (mirroring the ptrType emit tail; no
+            // sentinel/align/addrspace/bit_range).
             try astgen.extra.ensureUnusedCapacity(astgen.gpa, @typeInfo(Zir.Inst.PtrType).@"struct".fields.len);
             try astgen.instructions.ensureUnusedCapacity(astgen.gpa, 1);
             try hidden_gz.instructions.ensureUnusedCapacity(astgen.gpa, 1);
@@ -4597,8 +4610,10 @@ fn fnDeclInner(
         .noalias_bits = noalias_bits,
         .proto_hash = proto_hash,
     });
-    // z-pass：z_fn 分类检查（compositor/leaf/空；AstGen 层单词法扫描，泛型实例化不重复查）。
-    // 下标直取本层（嵌套压栈可能重分配，存指针不安全；本层 defer 弹栈在后，下标恒有效）。
+    // z-pass: the z_fn classification check (compositor/leaf/empty; a single lexical scan in
+    // AstGen, not repeated for generic instantiations).
+    // Index into this level directly (nested pushes may reallocate, so storing a pointer is unsafe;
+    // this level's defer pops later, so the index stays valid).
     if (is_z_fn) {
         const z_top = &astgen.z_fn_stack.items[z_scope_base];
         if (z_top.has_yield and z_top.has_call) {
@@ -9389,28 +9404,31 @@ fn builtinCall(
             }
             return rvalue(gz, ri, result, node);
         },
-        // ── z-pass 协程原语：只发射独立 ZIR 标记（Sema 桩拒绝先行，
-        // 标记发射 + 语义展开归 z_lower 阶段）。参数个数由 info.param_count 通用校验。
+        // z-pass coroutine primitives: emit standalone ZIR markers only (the Sema stub rejects first;
+        // marker emission and semantic expansion belong to the z_lower stage). The argument count
+        // is checked generically through info.param_count.
         .yield => {
-            // z-pass：@yield 只允许 z_fn 内（leaf 判定 + 登记）。
+            // z-pass: @yield is only allowed inside a z_fn (leaf classification plus registration).
             try zNoteYield(gz.astgen, node);
             const result = try gz.addUnNode(.z_yield, .void_value, node);
             return rvalue(gz, ri, result, node);
         },
         .task => {
-            // z-pass：@task 只允许 z_fn 内（actor task 参映射）。
+            // z-pass: @task is only allowed inside a z_fn (it maps to the actor task parameter).
             try zCheckInZFn(gz.astgen, node);
             const result = try gz.addUnNode(.z_task, .void_value, node);
             return rvalue(gz, ri, result, node);
         },
         .Task => {
-            // z-pass：@Task() 类型标记（任意位置可用，驱动侧 plain fn 常需标注）。
+            // z-pass: the @Task() type marker (usable anywhere; plain fns on the driver side often
+            // need it annotated).
             const result = try gz.addUnNode(.z_task_ty, .void_value, node);
             return rvalue(gz, ri, result, node);
         },
         .@"resume" => {
             const task = try expr(gz, scope, .{ .rl = .none }, params[0]);
-            // z-pass：实参以 ResumeArg 为 rl 分析，struct 字面量直按目标成形（@as 同款）。
+            // z-pass: arguments are analyzed with ResumeArg as the result location, so a struct
+            // literal forms directly as the target (like @as).
             const arg_ty_ref = try gz.addUnNode(.z_resume_arg_ty, .void_value, node);
             const arg = try expr(gz, scope, .{ .rl = .{ .ty = arg_ty_ref } }, params[1]);
             const result = try gz.addPlNode(.z_resume, node, Zir.Inst.Bin{
@@ -9421,7 +9439,7 @@ fn builtinCall(
         },
         .cancel => {
             const task = try expr(gz, scope, .{ .rl = .none }, params[0]);
-            // z-pass：同 @resume（取消携带的 arg 亦 ResumeArg）。
+            // z-pass: same as @resume (the arg carried by cancel is a ResumeArg too).
             const arg_ty_ref = try gz.addUnNode(.z_resume_arg_ty, .void_value, node);
             const arg = try expr(gz, scope, .{ .rl = .{ .ty = arg_ty_ref } }, params[1]);
             const result = try gz.addPlNode(.z_cancel, node, Zir.Inst.Bin{
@@ -10341,13 +10359,13 @@ fn callExpr(
     return rvalue(gz, ri, call_inst, node); // TODO function call with result location
 }
 
-/// z-pass：当前最内层函数作用域（null 表容器层）。
+/// z-pass: the innermost function scope (null at container level).
 fn zFnTop(astgen: *AstGen) ?*ZFnScope {
     if (astgen.z_fn_stack.items.len == 0) return null;
     return &astgen.z_fn_stack.items[astgen.z_fn_stack.items.len - 1];
 }
 
-/// z-pass：`@yield` 登记。须在 z_fn（leaf）内，否则优雅拒绝。
+/// z-pass: registers `@yield`. It must be inside a z_fn (leaf), otherwise it is rejected gracefully.
 fn zNoteYield(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
     const top = astgen.zFnTop() orelse return astgen.failNode(node, "@yield outside z_fn", .{});
     if (!top.is_z_fn) return astgen.failNode(node, "@yield outside z_fn", .{});
@@ -10355,7 +10373,7 @@ fn zNoteYield(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
     top.has_yield = true;
 }
 
-/// z-pass：`z_call` 登记。须在 z_fn（compositor）内，否则优雅拒绝。
+/// z-pass: registers `z_call`. It must be inside a z_fn (compositor), otherwise it is rejected gracefully.
 fn zNoteCall(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
     const top = astgen.zFnTop() orelse return astgen.failNode(node, "z_call outside z_fn", .{});
     if (!top.is_z_fn) return astgen.failNode(node, "z_call outside z_fn", .{});
@@ -10363,15 +10381,17 @@ fn zNoteCall(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
     top.has_call = true;
 }
 
-/// z-pass：`@task()` 须在任意 z_fn 内（取 actor task 参；plain fn 无 actor）。
+/// z-pass: `@task()` must be inside any z_fn (it reads the actor task parameter; a plain fn has no actor).
 fn zCheckInZFn(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
     const top = astgen.zFnTop() orelse return astgen.failNode(node, "@task outside z_fn", .{});
     if (!top.is_z_fn) return astgen.failNode(node, "@task outside z_fn", .{});
 }
 
-/// z-pass: `z_call callee(args)`。Ast 是单节点包裹（.@"z_call"{node=内层调用}），
-/// ZIR 复用 Call 载荷布局、tag 换 `.@"z_call"`（Sema 只做标记，展开归 z_lower）。
-/// 内层须为普通直接调用（方法语法暂不支持，由 Sema 阶段再放宽）。
+/// z-pass: `z_call callee(args)`. The Ast is a single-node wrapper (.@"z_call"{node = inner call}),
+/// and ZIR reuses the Call payload layout with the tag changed to `.@"z_call"` (Sema only marks;
+/// z_lower expands).
+/// The inner call must be an ordinary direct call (method syntax is not supported yet and will be
+/// relaxed at the Sema stage).
 fn zCallExpr(
     gz: *GenZir,
     scope: *Scope,
@@ -10388,7 +10408,8 @@ fn zCallExpr(
     if (tree.nodeTag(full.ast.fn_expr) == .field_access) {
         return astgen.failNode(inner, "z_call with method call syntax is not supported yet", .{});
     }
-    // z-pass：登记 compositor（须 z_fn 内；混用/空检查归 fnDeclInner 尾）。
+    // z-pass: registers the compositor (must be inside a z_fn; the mixing/empty checks live at the
+    // fnDeclInner tail).
     try zNoteCall(gz.astgen, node);
     return callExpr(gz, scope, ri, .none, inner, full, .@"z_call");
 }
@@ -10600,7 +10621,7 @@ fn nodeMayEvalToError(tree: *const Ast, start_node: Ast.Node.Index) BuiltinFn.Ev
             .call_one_comma,
             .call,
             .call_comma,
-            // z-pass：z_call 包裹一次调用，同按可能求值为 error 处理。
+            // z-pass: z_call wraps one call, handled like a possibly-erroring evaluation.
             .@"z_call",
             => return .maybe,
 
@@ -10925,7 +10946,7 @@ fn nodeImpliesMoreThanOnePossibleValue(tree: *const Ast, start_node: Ast.Node.In
             .builtin_call_comma,
             .builtin_call_two,
             .builtin_call_two_comma,
-            // z-pass：z_call 是一次调用求值（单值、运行时）。
+            // z-pass: z_call is a single call evaluation (single value, runtime).
             .@"z_call",
             // these are function bodies, not pointers
             .fn_proto_simple,
@@ -11166,7 +11187,7 @@ fn nodeImpliesComptimeOnly(tree: *const Ast, start_node: Ast.Node.Index) bool {
             .builtin_call_comma,
             .builtin_call_two,
             .builtin_call_two_comma,
-            // z-pass：z_call 是一次调用求值（运行时，非 comptime-only）。
+            // z-pass: z_call is a single call evaluation (runtime, not comptime-only).
             .@"z_call",
             .ptr_type_aligned,
             .ptr_type_sentinel,
@@ -12340,7 +12361,7 @@ const GenZir = struct {
 
         const body_len = astgen.countBodyLenAfterFixupsExtraRefs(body, args.param_insts);
 
-        // z-pass：z_fn 强制走 func_fancy（plain .func 无 bits 位可记 is_z_fn）。
+        // z-pass: z_fn must take func_fancy (a plain .func has no bits field to record is_z_fn).
         const tag: Zir.Inst.Tag, const payload_index: u32 = if (args.cc_ref != .none or
             args.is_var_args or args.noalias_bits != 0 or args.is_noinline or args.is_z_fn)
         inst_info: {

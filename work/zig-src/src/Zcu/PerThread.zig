@@ -2784,7 +2784,8 @@ const ScanDeclIter = struct {
     }
 };
 
-/// z-pass L2a：spawn 展开 miss 时同步嵌套分析 callee 用（队列异步，caller 先跑）。
+/// z-pass: used when spawn expansion misses, to analyze the callee nested-synchronously (the queue
+/// is async and the caller runs first).
 pub fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaError!Air {
     const tracy = trace(@src());
     defer tracy.end();
@@ -2837,15 +2838,17 @@ pub fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.S
     const fn_ty = Type.fromInterned(func.ty);
     const fn_ty_info = zcu.typeToFunc(fn_ty).?;
 
-    // z-pass：z_fn 的 sema.fn_ret_ty 必须为用户返回 R（FuncType 返回已是 ActorRet，
-    // body 期 return/try 按 R 检查）。R 由 funcCommon 登记于 z_fn_user_ret_types
-    // （key=func_index 或 owner_nav；泛型实例回退 owner，因实例无独立 R）。
+    // z-pass: sema.fn_ret_ty for a z_fn must be the user return R (the FuncType return is already ActorRet;
+    // body-time return/try are checked against R). R is registered by funcCommon in z_fn_user_ret_types
+    // (key = func_index or owner_nav; a generic instance falls back to the owner because it has no
+    // R of its own).
     const z_body_ret_ty: Type = if (!fn_ty.isZFn(zcu)) Type.fromInterned(fn_ty_info.return_type) else blk: {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
         const nav_key: InternPool.Index = @enumFromInt(@intFromEnum(func.owner_nav));
-        // 泛型实例：owner_nav 是模板 decl 的 nav（16343 类）；模板自身 func decl 的
-        // owner_nav（992 类）才是登记 key。回退链：func → owner_nav → generic_owner 的 owner_nav。
+        // Generic instance: owner_nav is the nav of the template decl; the template's own func decl's
+        // owner_nav is the registration key. Fallback chain: func -> owner_nav -> the
+        // generic_owner's owner_nav.
         const go_nav: InternPool.Index = if (func.generic_owner == .none) .none else go_nav_blk: {
             const go_func = zcu.funcInfo(func.generic_owner);
             break :go_nav_blk @enumFromInt(@intFromEnum(go_func.owner_nav));
@@ -3037,8 +3040,9 @@ pub fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.S
 
     try sema.flushExports();
 
-    // z-pass lowering hook（骨架：普查标记并登记，不改写 AIR）。
-    // sema 存活、AIR 已定稿、Liveness 未起；失败走标准 AnalysisFail 通道。
+    // z-pass lowering hook (surveys and registers markers without rewriting the AIR).
+    // sema is live, the AIR is finalized and Liveness has not started; failures take the standard
+    // AnalysisFail channel.
     try z_lower.lowerFnBody(pt, func_index, &sema);
 
     defer {

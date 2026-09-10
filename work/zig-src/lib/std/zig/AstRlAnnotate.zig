@@ -350,8 +350,9 @@ fn expr(astrl: *AstRlAnnotate, node: Ast.Node.Index, block: ?*Block, ri: ResultI
             };
         },
 
-        // z-pass：透视包裹，对内层调用做同样的 rl 标注（调用不消费 result location；
-        // 非法内层留给 AstGen 报错，此处保守返回 false）。
+        // z-pass: look through the wrapper and annotate the inner call the same way (a call does
+        // not consume a result location;
+        // an illegal inner call is left for AstGen to report, so this returns false conservatively).
         .@"z_call" => {
             const inner = tree.nodeData(node).node;
             var buf: [1]Ast.Node.Index = undefined;
@@ -837,9 +838,9 @@ fn builtinCall(astrl: *AstRlAnnotate, block: ?*Block, ri: ResultInfo, node: Ast.
         if (expected != args.len) return false;
     }
     switch (info.tag) {
-        // z-pass：@Task() 类型标记（0 参，无 result location 语义）。
+        // z-pass: the @Task() type marker (zero arguments, no result-location semantics).
         .import, .Task => return false,
-        // z-pass 原语标记：参数均为普通表达式（无 result location 语义）。
+        // z-pass primitive markers: every argument is an ordinary expression (no result-location semantics).
         .cancel, .@"resume", .spawn, .task, .yield => {
             for (args) |arg_node| {
                 _ = try astrl.expr(arg_node, block, ResultInfo.none);

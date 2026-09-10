@@ -669,9 +669,9 @@ fn expectTopLevelDeclRecoverable(p: *Parse) error{OutOfMemory}!?Node.Index {
 
 /// FnProto <- KEYWORD_fn IDENTIFIER? LPAREN ParamDeclList RPAREN ByteAlign? AddrSpace? LinkSection? CallConv? EXCLAMATIONMARK? TypeExpr
 fn parseFnProto(p: *Parse) !?Node.Index {
-    // z_fn 与 fn 共用 fn_proto 节点：main_token 保留原始关键字（keyword_fn /
-    // keyword_z_fn），下游以 main_token 的 tag 区分是否为 z_fn（Render 零改动
-    // 直接还原源码关键字；AstGen 据此置 ZIR FuncFancy.is_z_fn）。
+    // z_fn and fn share the fn_proto node: main_token keeps the original keyword (keyword_fn /
+    // keyword_z_fn), and downstream tells them apart by the tag of main_token (Render restores the
+    // source keyword unchanged; AstGen sets ZIR FuncFancy.is_z_fn from it).
     const fn_token = p.eatToken(.keyword_fn) orelse p.eatToken(.keyword_z_fn) orelse return null;
 
     // We want the fn proto node to be before its children in the array.
@@ -2025,9 +2025,9 @@ fn parsePrimaryExpr(p: *Parse) !?Node.Index {
             });
         },
         .keyword_z_call => {
-            // 操作数只取一个后缀表达式（parseCurlySuffixExpr：primary + 调用/下标/
-            // 成员后缀，不含二元运算符），保证 `z_call f() + 1` 解析为
-            // `(z_call f()) + 1`。是否为合法调用由 AstGen 校验。
+            // The operand takes exactly one suffix expression (parseCurlySuffixExpr: primary plus call/index/
+            // member suffixes, no binary operators), so `z_call f() + 1` parses as
+            // `(z_call f()) + 1`. AstGen validates whether the call is legal.
             const z_token = p.nextToken();
             const operand = try p.parseCurlySuffixExpr() orelse return p.fail(.expected_expr);
             return try p.addNode(.{

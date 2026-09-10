@@ -292,11 +292,11 @@ const Writer = struct {
             .call_never_inline,
             => try w.writeCall(s, inst),
 
-            // z-pass：z_call marker（ty_pl/Call，无操作数，只有 R 类型与 args_len）。
+            // z-pass: the z_call marker (ty_pl/Call; no operands, only the R type and args_len).
             .@"z_call" => try w.writeZCallMarker(s, inst),
 
-            // z-pass 原语标记打印（主要供 --verbose-air 验证 Sema 发射）。
-            // z_task_ty 从不落盘，此 arm 恒不可达。
+            // z-pass primitive marker printing (mainly for --verbose-air verification of Sema emission).
+            // z_task_ty never reaches the AIR dump, so this arm is unreachable.
             .z_yield,
             .z_task,
             .z_task_ty,
@@ -575,8 +575,9 @@ const Writer = struct {
         const pl_op = w.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;
         const extra = w.air.extraData(Air.Bin, pl_op.payload).data;
 
-        // 上游 select 恒向量（取 childType 即元类型）；z-pass D-flat 发射标量
-        // select 做路由（Liveness/LLVM 均按标量处理合法），printer 兼容标量。
+        // Upstream select is always a vector (childType is the element type); z-pass emits a scalar
+        // select for routing (legal for both Liveness and LLVM, which treat it as scalar), so the
+        // printer accepts scalars.
         const sel_ty = w.typeOfIndex(inst);
         if (sel_ty.zigTypeTag(zcu) == .vector) {
             const elem_ty = sel_ty.childType(zcu);
@@ -783,7 +784,8 @@ const Writer = struct {
         try w.writeOperand(s, inst, 2, extra.data.alloc);
     }
 
-    // z-pass：z_label 纯标定（master writeLabel 同款只打名）；z_labeladdr 取址打 id。
+    // z-pass: z_label is a pure label (like master writeLabel, it prints the name only);
+    // z_labeladdr prints the id.
     fn writeZLabel(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {
         const ty_pl = w.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;
         const extra = w.air.extraData(Air.ZLabel, ty_pl.payload).data;
@@ -809,7 +811,7 @@ const Writer = struct {
         try s.writeAll("]");
     }
 
-    // z-pass P3：z_br 打目标 id；z_condbr 打 cond＋双目标。
+    // z-pass: z_br prints the target id; z_condbr prints the cond plus both targets.
     fn writeZBr(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {
         const ty_pl = w.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;
         const extra = w.air.extraData(Air.ZBr, ty_pl.payload).data;

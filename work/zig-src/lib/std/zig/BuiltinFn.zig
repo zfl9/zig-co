@@ -120,7 +120,8 @@ pub const Tag = enum {
     work_item_id,
     work_group_size,
     work_group_id,
-    // z 协程原语（z-pass 新架构；语义见 docs/sessions/2026-09-04-z-semantics-spec.md）
+    // z coroutine primitives (z-pass architecture; see docs/sessions/2026-09-04-z-semantics-spec.md
+    // for the semantics)
     cancel,
     @"resume",
     spawn,

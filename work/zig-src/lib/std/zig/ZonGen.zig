@@ -130,7 +130,7 @@ fn expr(zg: *ZonGen, node: Ast.Node.Index, dest_node: Zoir.Node.Index) Allocator
         .asm_output => unreachable,
         .asm_input => unreachable,
         .for_range => unreachable,
-        // z-pass：ZON 数据子集不可能出现 z_call（解析层先拒绝）。
+        // z-pass: z_call cannot appear in the ZON data subset (the parser rejects it first).
         .@"z_call" => unreachable,
         .assign => unreachable,
         .assign_destructure => unreachable,

@@ -170,7 +170,7 @@ fn checkBody(air: Air, body: []const Air.Inst.Index, zcu: *Zcu) bool {
                 if (!checkRef(bin.rhs, zcu)) return false;
             },
 
-            // z-pass：spawn 标记引用检查（allocator + 内层 call）。
+            // z-pass: reference checks for the spawn marker (the allocator and the inner call).
             .z_spawn => {
                 const extra = air.extraData(Air.ZSpawn, data.ty_pl.payload).data;
                 if (!checkType(data.ty_pl.ty.toType(), zcu)) return false;
@@ -179,8 +179,8 @@ fn checkBody(air: Air, body: []const Air.Inst.Index, zcu: *Zcu) bool {
                 if (!checkRef(extra.alloc, zcu)) return false;
             },
 
-            // z-pass：z_label 纯标定（void，无可检查；master 同款无检查）；
-            // labeladdr 占位类型检查（usize）；indirectbr 验 pc 操作数。
+            // z-pass: z_label is a pure label (void, nothing to check; master checks nothing either);
+            // labeladdr checks its placeholder type (usize); indirectbr checks the pc operand.
             .z_label => {},
             .z_labeladdr => {
                 if (!checkType(data.ty_pl.ty.toType(), zcu)) return false;
@@ -188,13 +188,14 @@ fn checkBody(air: Air, body: []const Air.Inst.Index, zcu: *Zcu) bool {
             .z_indirectbr => {
                 if (!checkRef(data.pl_op.operand, zcu)) return false;
             },
-            // z-pass P3：z_br 无可检查（id 立即数）；z_condbr 验 cond 操作数。
+            // z-pass: z_br has nothing to check (an id immediate); z_condbr checks the cond operand.
             .z_br => {},
             .z_condbr => {
                 if (!checkRef(data.pl_op.operand, zcu)) return false;
             },
 
-            // z-pass：z_task_ty 从不落盘（Sema 直接返回类型值），无可检查。
+            // z-pass: z_task_ty never reaches the AIR dump (Sema returns the type value directly),
+            // nothing to check.
             .z_task_ty => {},
 
             .block,
@@ -384,8 +385,9 @@ fn checkBody(air: Air, body: []const Air.Inst.Index, zcu: *Zcu) bool {
                 for (args) |arg| if (!checkRef(arg, zcu)) return false;
             },
 
-            // z-pass：z_call marker 载荷 = Call{args_len}（ty_pl；无 operand/args 引用——
-            // 用户侧信息全在 Sema 期完成，pass 展开时才回填）。
+            // z-pass: the z_call marker payload is Call{args_len} (ty_pl; no operand/args references --
+            // the user-side information is complete at Sema time and only filled back in when the
+            // pass expands).
             .@"z_call" => {
                 const extra = air.extraData(Air.Call, data.ty_pl.payload);
                 _ = extra;

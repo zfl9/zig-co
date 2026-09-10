@@ -90,7 +90,8 @@ pub fn wantsLiveness(pt: Zcu.PerThread, nav_index: InternPool.Nav.Index) bool {
     const target = &zcu.navFileScope(nav_index).mod.?.resolved_target.result;
     return switch (target_util.zigBackend(target, zcu.comp.config.use_llvm)) {
         else => true,
-        // z-pass 去 liveness（review §8）：LLVM 全跳过（aarch64 上游先例；Verify 同步跳过，见 PerThread）。
+        // z-pass skips liveness for LLVM (aarch64 upstream precedent; the verifier is skipped in
+        // step, see PerThread).
         .stage2_aarch64, .stage2_llvm => false,
     };
 }

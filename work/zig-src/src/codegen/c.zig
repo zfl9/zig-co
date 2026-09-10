@@ -3425,7 +3425,7 @@ fn genBodyInner(f: *Function, body: []const Air.Inst.Index) Error!void {
         const result_value = switch (air_tags[@intFromEnum(inst)]) {
             // zig fmt: off
             .inferred_alloc, .inferred_alloc_comptime => unreachable,
-            // z-pass：标记由 pass 展开，不得到达后端。
+            // z-pass: the pass expands these markers; none may reach the backend.
             .@"z_call", .z_task_ty, .z_yield, .z_spawn, .z_resume, .z_cancel, .z_task, .z_label, .z_labeladdr, .z_indirectbr, .z_br, .z_condbr => unreachable,
 
             .arg      => try airArg(f, inst),
