@@ -1,4 +1,8 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // cont-suffix loop plus a suspend after the loop (B3/bug#3 shape one, a simple local):
 // the loop-head block's exit break points at the outer loop -- this once crashed with zirBreak null
 // because a block
@@ -9,15 +13,14 @@ z_fn worker() u32 {
     while (i < 3) : (i += 1) {
         i += 0;
     }
-    @yield();
+    _ = @yield();
     return i * 10;
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{});
-    _ = @resume(rt);
-    const sig = @resume(rt);
-    if (sig != 1) @panic("not done");
-    if (rt.result != 30) @panic("value mismatch");
+    // One suspension; drive exactly to completion (the original second resume re-drove).
+    while (rt.state == .yielded) @resume(rt, .{});
+    if (rt.state.done != 30) return error.ValueMismatch;
 }
