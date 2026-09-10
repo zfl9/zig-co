@@ -45,9 +45,12 @@
   用旧二进制白跑一轮取证）。
 - 后台运行唯一姿势：`nohup ./work/build-fast.sh > /dev/null 2>&1 &`，
   轮询 `work/log/build-fast-llvm.pid`（V86 后单 `llvm` 模式，无 `native/llvmgen` 多模式 pid）。
-- 判定语义（统一五词，绿集随 MODE 变化）：`PASS` 编译+运行成功；`REJECT` 编译期优雅拒绝；
-  `COMPILED` reverse 模式下不该编过却编过；`RUNFAIL` 编译超时/运行失败/无 verdict；
-  `CRASH` 编译器崩溃（0 容忍）。forward（tests/probe/bug）绿=PASS；reverse（tests-reject）绿=REJECT。
+- 判定语义（统一六词，绿集随 MODE 变化）：`PASS` 编译+运行成功；`REJECT` 编译期优雅拒绝；
+  `COMPILED` reverse 模式下不该编过却编过；`RUNFAIL` 运行失败/运行超时/无 verdict；
+  `TIMEOUT` 编译超时；`CRASH` 编译器崩溃（128+signal，含 OOM killer 的 SIGKILL；0 容忍）。
+  forward（tests/probe/bug）绿=PASS；reverse（tests-reject）绿=REJECT
+  （正/反向下的红词互为镜像）。收尾有会计不变量：各桶之和 == total 且 `other==0`，
+  否则报 `HARNESS-ACCOUNTING-ERROR` 并 exit 1。
 - **矩阵规模按改动面匹配**：纯注释/单用例改动用 keyword 过滤子集即可
   （如 `./work/run-reject.sh -j16` 只跑 tests-reject 组）；**全量矩阵只留给机制改动**（Sema/PerThread 等核心改动收口）。
 - 历史：V86 前双矩阵（`--llvm`/`--x86_64`，`work/probe/`）已废除，C 后端仅 bootstrap 用，`work/ztest.sh` 已删（见 `docs/patches/` 与 `docs/discussions/2026-08-31-backend-slim-v86.md`）。
@@ -62,7 +65,7 @@
 | 增量构建编译器 | `./work/build-fast.sh`（日志自治落盘） |
 | tests/ 全量矩阵 | `./work/run-tests.sh [kw...]`（默认 -j16） |
 | tests-reject/ 期望拒绝矩阵 | `./work/run-reject.sh [kw...]`（默认 -j16） |
-| tests-probe/ 探针矩阵（PASS/REJECT/COMPILED/RUNFAIL/CRASH 五态） | `./work/run-probe.sh [kw...]`（默认 -j16） |
+| tests-probe/ 探针矩阵（PASS/REJECT/COMPILED/RUNFAIL/TIMEOUT/CRASH 六态） | `./work/run-probe.sh [kw...]`（默认 -j16） |
 | tests-bug/ 在账 bug 矩阵 | `./work/run-bug.sh [kw...]`（默认 -j16） |
 | 文件收纳 | 按 §1 表：tests*/ 与 work/tmp、work/log、work/run 各司其职 |
 

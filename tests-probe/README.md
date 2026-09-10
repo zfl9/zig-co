@@ -7,7 +7,7 @@
 ## Triage flow (finalized in V73.5)
 
 ```bash
-./work/run-probe.sh -j8            # five-word matrix: PASS / REJECT / COMPILED / RUNFAIL / CRASH
+./work/run-probe.sh -j8            # six-word matrix: PASS / REJECT / COMPILED / RUNFAIL / TIMEOUT / CRASH
 ./work/run-probe.sh -j8 keyword    # subset (filename substring match)
 ```
 
@@ -15,7 +15,8 @@
 |---|---|---|
 | PASS | Compile + run succeed (assertions live inside the probe) | Promote to `tests/` (semantic naming) |
 | REJECT | Graceful compile-time rejection | Correct-by-semantics rejection -> `tests-reject/` (// error: annotation); over-strict guard -> fix |
-| CRASH | Compiler panic/SIGABRT | `tests-bug/` (symptoms + first-judgment comments) |
+| CRASH | Compiler crash (128+signal: SIGABRT/SIGSEGV/SIGKILL, or panic/ICE in the log) | `tests-bug/` (symptoms + first-judgment comments) |
+| TIMEOUT | Compile exceeded the compile budget | Compiler hang / oversized case -> investigate |
 | RUNFAIL | Run failure/timeout/assertion failure | Wrong values or run-time crash -> `tests-bug/` |
 
 Probe template: `const std` + z_fn (a tricky construct spanning @yield) + main assertion
@@ -132,7 +133,7 @@ message is itself the assertion).
   ptrcast/reduce/sentinel-slice/volatilecast); 1 RUNFAIL booked
   (nested-generic container crash). Plus 1 newly found compile-time bug:
   a scrambled-type rejection of `const v = <@ptrCast pointer>.*` inside z_fn (booked as const-deref-
-  binding, unrelated to cross-segment) -- batch 2 ran entirely on the run-probe.sh five-word
+  binding, unrelated to cross-segment) -- batch 2 ran entirely on the run-probe.sh six-word
   matrix + plain/z_fn minimal contrasts (t1-t8), zero hand-assembled command lines.
 - V73.5 batch 1, 14 probes: 9 PASS (vector/zip-for/memcpy/constcast/call-mod/
   packed-union/fp-call/@field/@setRuntimeSafety all healthy, promoted to tests/),

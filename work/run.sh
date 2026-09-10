@@ -11,14 +11,18 @@
 # "==== <short> summary ====", per-run dir prefix z<short>_, output dir
 # work/run/<short>.
 #
-# Verdicts (same five words for every suite; the green set depends on MODE):
+# Verdicts (same words for every suite; the green set depends on MODE):
 #   PASS      compiled and ran successfully                       forward: green
 #   REJECT    compiler rejected the program gracefully            reverse: green
 #   COMPILED  compiled, but MODE=reverse expected a rejection     reverse only; red
-#   RUNFAIL   compile timeout, run failure/timeout, harness anomaly        red
-#   CRASH     compiler crashed (SIGABRT/SIGSEGV/panic)                     red
+#   RUNFAIL   run failure / run timeout / harness anomaly                 red
+#   TIMEOUT   compiler exceeded the compile budget                        red
+#   CRASH     compiler crashed (any 128+signal, e.g. SIGABRT/SIGSEGV/SIGKILL, or a
+#             panic/ICE marker in the log)                                red
 # Summary line (identical shape everywhere):
-#   pass=P reject=R compiled=C runfail=F crash=X (total=N)
+#   pass=P reject=R compiled=C runfail=F timeout=T crash=X (total=N)
+# A final invariant checks pass+reject+compiled+runfail+timeout+crash+other == total,
+# so no verdict can ever be silently dropped from the summary.
 
 # ---- Fool-proofing: direct engine calls (missing suite ENV) exit gracefully ----
 _missing=()
@@ -190,6 +194,13 @@ first_error_line() {
 }
 
 # Single-case verdict. Output: "<WORD> <name>[: detail]" to stdout.
+# Crash detection (both modes): exit 124 = timeout, any 128+signal (134 SIGABRT, 139
+# SIGSEGV, 137 SIGKILL from the OOM killer, ...) = crash. Without the 128+signal sweep, a
+# SIGKILLed compiler (OOM under 16-way parallelism) used to fall through to REJECT and
+# masquerade as a graceful semantic guard.
+is_crash_rc() {
+    [ "$1" -ge 128 ]
+}
 run_one() {
     local name="$1" f="$2" cl rl cc rc
     cl="$RUN_DIR/t_${name}.c.log"
@@ -199,8 +210,8 @@ run_one() {
         else
             cc=$?
             if [ $cc -eq 124 ]; then
-                echo "RUNFAIL $name: compile timeout(>${CC_T}s)"
-            elif [ $cc -eq 134 ] || [ $cc -eq 139 ] || crash_hint "$cl"; then
+                echo "TIMEOUT $name: compile timeout(>${CC_T}s)"
+            elif is_crash_rc $cc || crash_hint "$cl"; then
                 echo "CRASH $name: compiler crash rc=$cc $(crash_hint_line "$cl")"
             else
                 echo "REJECT $name: $(first_error_line "$cl")"
@@ -232,8 +243,8 @@ run_one() {
     else
         cc=$?
         if [ $cc -eq 124 ]; then
-            echo "RUNFAIL $name: compile timeout(>${CC_T}s)"
-        elif [ $cc -eq 134 ] || [ $cc -eq 139 ] || crash_hint "$cl"; then
+            echo "TIMEOUT $name: compile timeout(>${CC_T}s)"
+        elif is_crash_rc $cc || crash_hint "$cl"; then
             echo "CRASH $name: compiler crash rc=$cc $(crash_hint_line "$cl")"
         else
             echo "REJECT $name: $(first_error_line "$cl")"
@@ -248,6 +259,7 @@ classify() {
         REJECT*) echo reject ;;
         COMPILED*) echo compiled ;;
         RUNFAIL*) echo runfail ;;
+        TIMEOUT*) echo timeout ;;
         CRASH*) echo crash ;;
         *) echo other ;;
     esac
@@ -268,6 +280,7 @@ record_red() {
         reject) REJECTED+=("$1") ;;
         compiled) COMPILED_LIST+=("$1") ;;
         runfail) RUNFAILED+=("$1") ;;
+        timeout) TIMEOUTS+=("$1") ;;
         crash) CRASHED+=("$1") ;;
     esac
 }
@@ -327,8 +340,8 @@ total=${#CASES[@]}
 [ "$total" -eq 0 ] && { echo "no cases matched in $DIR/"; exit 0; }
 echo "=== $SHORT matrix start: $total cases, $JOBS slots, mode=$ZIG_CO_SUITE_MODE ==="
 
-declare -A CNT=([pass]=0 [reject]=0 [compiled]=0 [runfail]=0 [crash]=0)
-declare -a REDS=() REJECTED=() COMPILED_LIST=() RUNFAILED=() CRASHED=()
+declare -A CNT=([pass]=0 [reject]=0 [compiled]=0 [runfail]=0 [timeout]=0 [crash]=0 [other]=0)
+declare -a REDS=() REJECTED=() COMPILED_LIST=() RUNFAILED=() TIMEOUTS=() CRASHED=()
 pool_run
 
 echo ""
@@ -363,11 +376,19 @@ fi
 [ ${#REJECTED[@]} -gt 0 ] && echo "reject: ${REJECTED[*]}"
 [ ${#COMPILED_LIST[@]} -gt 0 ] && echo "compiled: ${COMPILED_LIST[*]}"
 [ ${#RUNFAILED[@]} -gt 0 ] && echo "runfail: ${RUNFAILED[*]}"
+[ ${#TIMEOUTS[@]} -gt 0 ] && echo "timeout: ${TIMEOUTS[*]}"
 [ ${#CRASHED[@]} -gt 0 ] && echo "crash: ${CRASHED[*]}"
 [ ${#REDS[@]} -gt 0 ] && echo "failed: ${REDS[*]}"
 echo "matrix log: $LOG_FILE"
 echo "==== $SHORT summary ===="
-echo "pass=${CNT[pass]} reject=${CNT[reject]} compiled=${CNT[compiled]} runfail=${CNT[runfail]} crash=${CNT[crash]} (total=$total)"
+echo "pass=${CNT[pass]} reject=${CNT[reject]} compiled=${CNT[compiled]} runfail=${CNT[runfail]} timeout=${CNT[timeout]} crash=${CNT[crash]} (total=$total)"
+# Accounting invariant: every classified verdict must land in a named bucket. A hit
+# here means a classify() result missed the summary echo (silent undercount).
+counted=$((CNT[pass]+CNT[reject]+CNT[compiled]+CNT[runfail]+CNT[timeout]+CNT[crash]+CNT[other]))
+if [ "$counted" -ne "$total" ] || [ "${CNT[other]}" -ne 0 ]; then
+    echo "HARNESS-ACCOUNTING-ERROR: ${counted} classified vs total=${total}, other=${CNT[other]}"
+    exit 1
+fi
 # Explicit exit codes: 0=all green; 1=any red. (Scripts used to end on a trailing [ ]
 # expression's value - false exactly when all green -> rc=1, once misread as
 # "green but rc!=0".)
