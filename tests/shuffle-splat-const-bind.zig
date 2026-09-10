@@ -7,6 +7,10 @@
 // correctly in a z_fn context, and the const-bound w/s take correct values across segments.
 // Expect: 49 (4*10+9).
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // @shuffle reverse plus @splat fill across a suspend.
 // Expect: 49 (4*10+9).
 
@@ -15,14 +19,14 @@ z_fn job() u32 {
     const mask = @Vector(4, i32){ 3, 2, 1, 0 };
     const w = @shuffle(u32, v, undefined, mask);
     const s: @Vector(4, u32) = @splat(@as(u32, 9));
-    @yield();
+    _ = @yield();
     return w[0] * 10 + s[2];
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), job, .{});
-    while (@resume(rt) != 1) {}
-    const got: u32 = rt.result;
+    while (rt.state == .yielded) @resume(rt, .{});
+    const got: u32 = rt.state.done;
     if (got != 49) {
         std.debug.print("FAIL shuffle-splat-cross: got {d} want 49\n", .{got});
         return error.SnapshotViolation;
