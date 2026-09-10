@@ -18,18 +18,18 @@
 
 ## ⚡ 会话续接点（2026-09-09 晨更新，z-pass P4-2 容器族全收官）
 
-> **基线**：分支 `z-pass`，HEAD=`6818577a` 已推，树干净；探针矩阵 **99/21/0/0
-> total=120（Debug/ReleaseFast 双模式全同）**。总账/机制细节见
+> **基线**：分支 `z-pass`，HEAD=`4560d110` 已推，树干净；探针矩阵 **110/13/0/0
+> total=123（Debug/ReleaseFast 双模式全同，reject 集逐字一致）**。总账/机制细节见
 > `docs/sessions/2026-09-09-handoff-morning.md`（详细交接）、
-> `docs/sessions/2026-09-05-zpass-step1.md §7.40–§7.46`（逐刀设计）、
+> `docs/sessions/2026-09-05-zpass-step1.md §7.40–§7.52`（逐刀设计）、
 > `docs/sessions/2026-09-08-zpass-p4-plan.md`（P4 计划与 31 reject 定性）。
 >
 > **z-pass 收官路线（phase-1）**：P4-1 循环 ✅ → P4-5 普通 call＋早退 ✅ → P4-2 容器族 ✅
-> （nested-block/while-cond/switch-yield/try-yield 四刀全绿）→ **剩余真缺口 8 项**：
-> P4-3 值流四刀（bnd-errdefer-fired/bnd-errunion-ret/bnd-addr-local/bnd-slice-derive）
-> ＋P4-4 难形四刀（bnd-loop-yield/bnd-while-capture/bnd-for-yield/bnd-event-loop）。
-> 8 刀全绿 → 107/13/0/0 → 双模式对齐 → 回查 plan §4 关账口径 → phase-2（IR 会计＋
-> spill/promote 收紧）。恒红 13 项不变（rej-* 10＋defer-suspend×2＋panic-parity）。
+> → P4-3 值流四刀 ✅ → **P4-4 难形四刀 ✅（2026-09-10 收官：loop-yield §7.49、
+> while-capture §7.50、for-yield §7.51、event-loop §7.52）**。8 刀全绿 → 实测
+> **110/13/0/0**（优于计划的 107/13）→ 恒红 13 项不变（rej-* 10 ＋ defer-suspend×2
+> ＋ panic-parity，均为语义拒/设计豁免）→ 待办：关账口径回查 → phase-2（IR 会计＋
+> spill/promote 收紧）。
 >
 > **P4-2 机制速记**：孤儿引用过滤（真实用点＝zReachableSet 可达体成员，四处全 flat
 > 门过滤——孤儿 br 误拒根治）；loop cond 位消费站（双站化：R_cond=1/R_body=2，cond

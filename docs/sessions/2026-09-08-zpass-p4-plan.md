@@ -53,12 +53,14 @@ phase-1 目标：任何合法普通 fn 改 `z_fn`＋加 `@yield()`/`z_call` 即�
 | | ~~bnd-slice-derive~~ ✅ | — | 2026-09-09 派生链＋guard＋leaf 指针（§7.48） |
 | | ~~bnd-errunion-ret~~ ✅ | — | 2026-09-09 搭便车转绿（wrap 门，§7.47） |
 | | ~~bnd-errdefer-fired~~ ✅ | — | 2026-09-09 首刀转绿（三重门，§7.47） |
-| P4-4 高级控制 | bnd-for-yield | z_call marker TODO | for 迭代内 z_call＋累加器 |
-| | bnd-loop-yield | z_call marker TODO | while 内 z_call＋var（注释称 loop＋var-alloc） |
-| | bnd-while-capture | z_call marker TODO | while (opt)\|v\| 捕获＋变异＋z_call |
-| | bnd-event-loop | z_yield marker TODO | while(true)＋switch＋var 三重（leaf 形！） |
+| ~~P4-4 高级控制~~ ✅ | ~~bnd-for-yield~~ ✅ | — | 2026-09-10 for 脱糖环绕代码定位＋pre-code crossing（§7.51） |
+| | ~~bnd-loop-yield~~ ✅ | — | 2026-09-10 多槽尾收敛（§7.49） |
+| | ~~bnd-while-capture~~ ✅ | — | 2026-09-10 嵌套臂块接纳＋head crossing（§7.50） |
+| | ~~bnd-event-loop~~ ✅ | — | 2026-09-10 裸 while(true) leaf 门＋嵌套用点位置（§7.52） |
 
-注：bnd-event-loop 是 leaf 形（z_yield marker）——leaf loop 已通，此例卡在三重组合门。
+注：bnd-event-loop 是 leaf 形（z_yield marker）——卡点不在 leaf loop（早已通），而在
+`while(true)` 脱糖出的**裸顶层 loop**：leaf 门的两处结构判据均按“带外层 block 的循环”写。
+P4-4 四刀全绿后矩阵 **110/13/0/0 双模式**（起点 103/17）。
 
 ## 3. P4 实现路线（优先级＝普通 fn 高频度）
 
