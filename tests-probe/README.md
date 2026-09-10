@@ -77,6 +77,17 @@ run-all 的 keyword filter 子集验证即可，勿跑全量矩阵；全量双�
 ### 上游行为锚点
 - anchor-generic-positional-args（comptime 参数须 positional 实传；`gen(u32)` 单参具现上游亦拒）
 
+### 边界普查（bnd-*，P4 阶段，40 例）
+
+- **每个文件头注释即 spec**（期望结果 ＋ 手算值）；逐刀设计与结论见
+  `docs/sessions/2026-09-05-zpass-step1.md §7.40–§7.53`。
+- 家族：if/else 值流（`bnd-if-*`）／defer-errdefer（`bnd-*-plain`、`bnd-*-suspend`）／
+  while 捕获（`bnd-while-*`）／循环内挂起（`bnd-loop-*`、`bnd-for-yield`）／
+  容器（`bnd-switch-yield`、`bnd-try-yield`、`bnd-nested-block`、`bnd-while-cond`）／
+  值流（`bnd-addr-local`、`bnd-slice-derive`、`bnd-errunion-ret`、`bnd-errdefer-fired`）／
+  事件循环（`bnd-event-loop`）／跨挂起嵌套用点（`bnd-nested-def-use`，§7.53）／
+  拒绝类（`rej-*`，见上「拒绝」节）。
+
 ## 历史
 
 - V73.5 第六波 12 探针（重放重算边界测绘 + 崩点变体）：

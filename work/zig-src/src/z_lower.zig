@@ -1793,10 +1793,12 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 // Segment use points: after-in-arm-suspend = R region; after-top-level-container
                 // = merge; everything else (before-in-arm-suspend / before-top-level-container /
                 // the container itself / elsewhere in the same container) is first-item order,
-                // no cross-suspend.
+                // no cross-suspend. Nested members project through suspendBodyPos (their
+                // outermost ancestor inside the suspend body carries the position); direct
+                // membership is the one-level case of the same walk.
                 var is_crossing = false;
                 var is_merge = false;
-                if (arm_idx_of.get(user)) |arm_pos| {
+                if (suspendBodyPos(&survey, &arm_idx_of, yield_point.body, user)) |arm_pos| {
                     if (arm_pos > yield_pos) is_crossing = true;
                 } else if (pos_of.get(user)) |user_pos| {
                     if (user_pos > owner_pos) {
