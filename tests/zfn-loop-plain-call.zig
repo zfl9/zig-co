@@ -4,6 +4,10 @@
 // loop-head refresh injection. sum = plain(0..2) = 1+2+3 = 6.
 
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 fn plain(v: u32) u32 { return v + 1; }
 z_fn mid(n: u32) u32 {
     var sum: u32 = 0;
@@ -17,6 +21,7 @@ pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
     const gpa = gpa_state.allocator();
     const rt = try @spawn(gpa, mid, .{3});
-    while (@resume(rt) != 1) {}
-    if (rt.result != 6) @panic("bad");
+    // No yield: already done if it compiles (re-driving done is UB).
+    while (rt.state == .yielded) @resume(rt, .{});
+    if (rt.state.done != 6) return error.Bad;
 }

@@ -5,8 +5,14 @@
 // and anyerror means "may fail with any error", a stable layout). Asserts both the success and error paths.
 const std = @import("std");
 
-z_fn half(id: u32) !u32 {
-    @yield();
+pub const ztask_meta = struct {
+    pub const ResultType = error{TooBig}!u32;
+    pub const ResumeArg = struct {};
+};
+
+// NOTE: inferred error set explicitized (z_fn with inferred error set is rejected).
+z_fn half(id: u32) error{TooBig}!u32 {
+    _ = @yield();
     if (id > 10) return error.TooBig;
     return id * 2;
 }

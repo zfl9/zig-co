@@ -2,6 +2,10 @@
 // a real scenario (processing data in a loop). It once crashed in Liveness; PASS after the fix. total=3.
 
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = usize;
+    pub const ResumeArg = struct {};
+};
 z_fn mid(buf: []const u8, n: usize) usize {
     var total: usize = 0;
     var i: usize = 0;
@@ -14,6 +18,7 @@ pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
     const gpa = gpa_state.allocator();
     const rt = try @spawn(gpa, mid, .{ "axbxcx", 3 });
-    while (@resume(rt) != 1) {}
-    std.debug.print("total={d}\n", .{rt.result});
+    // No yield: already done if it compiles (re-driving done is UB).
+    while (rt.state == .yielded) @resume(rt, .{});
+    std.debug.print("total={d}\n", .{rt.state.done});
 }
