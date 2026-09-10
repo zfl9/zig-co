@@ -4782,7 +4782,7 @@ fn loopArmNestedBlockOk(
 }
 
 // Check one-level cond arms inside an admitted nested block (read-only; shares the caller's
-// safe set: arm members verify in order against it, then leave it — defs local to one
+// safe set: arm members verify in order against it, then leave it -- defs local to one
 // arm must not leak into the other arm or past the cond).
 fn nestedCondArmsOk(
     sema: *const Sema,
@@ -4986,7 +4986,7 @@ fn plantSurveyShape(
     // Survey reads go through the const shadow (compiler-enforced zero mutation).
     // sema_mut exists solely for the resolveValue calls below (upstream Sema
     // method, mutable for error emission; survey converts all its failures to
-    // .rejected — restructuring it is upstream scope, not this pass).
+    // .rejected -- restructuring it is upstream scope, not this pass).
     const sema: *const Sema = sema_mut;
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
