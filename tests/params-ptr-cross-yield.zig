@@ -1,8 +1,12 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // pointer parameter across a suspend: dereferenced after @yield
 z_fn worker(ptr: *u32) u32 {
     ptr.* = 10;
-    @yield();
+    _ = @yield();
     ptr.* += 5;
     return ptr.*;
 }
@@ -12,12 +16,10 @@ pub fn main() !void {
     var x: u32 = 0;
     const rt = try @spawn(alloc, worker, .{&x});
     var n: u32 = 0;
-    var sig: u8 = undefined;
-    while (true) {
-        sig = @resume(rt);
+    while (rt.state == .yielded) {
+        @resume(rt, .{});
         n += 1;
-        if (sig == 1) break;
     }
-    std.debug.print("t:{d} x={d} r={d}\n", .{ n, x, rt.result });
-    if (x != 15 or rt.result != 15) @panic("pointer param mismatch");
+    std.debug.print("t:{d} x={d} r={d}\n", .{ n, x, rt.state.done });
+    if (x != 15 or rt.state.done != 15) return error.PointerParamMismatch;
 }
