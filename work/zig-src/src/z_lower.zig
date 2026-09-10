@@ -320,6 +320,15 @@ fn isSegTop(tag: Air.Inst.Tag) bool {
     };
 }
 
+/// Debug-decoration statement: carries no value and no side effect, so every admission
+/// gate walks past it. Single predicate so the tag pair is spelled once.
+fn isDbgDecoration(tag: Air.Inst.Tag) bool {
+    return switch (tag) {
+        .dbg_stmt, .dbg_empty_stmt => true,
+        else => false,
+    };
+}
+
 /// z-pass segment-number function (used by the edge classifier; plant emission walks the
 /// survey body tree instead). A straight-line body segment number = the count of
 /// strictly-earlier z_yields. null = off-body member; TOP tag -> seg_top.
@@ -522,6 +531,12 @@ const ZLoopSite = struct {
     // (survey stays free of type queries).
     cross_defs: std.ArrayListUnmanaged(Air.Inst.Index),
     cross_tys: std.ArrayListUnmanaged(Type),
+    // Loop-body code around the cond block (for-desugar shape: the index load before it,
+    // the increment after). Owned copies, consumed by the gate and the assembly after
+    // appends have reallocated the borrowed loop-body slice; empty for plain while
+    // shapes (empty pre-code/post-code).
+    pre_body: std.ArrayListUnmanaged(Air.Inst.Index),
+    post_body: std.ArrayListUnmanaged(Air.Inst.Index),
     // cond-bit consumer station (bnd-while-cond: cond computation contains a suspend
     // station whose value feeds the cond_br condition bit directly).
     // cond_site=false = purely computed cond (untouched); true = exactly one z_call
@@ -619,11 +634,39 @@ fn zLoopSiteOf(
     const loop_frame = zLoopFrameOf(sema, main_body) orelse return null;
     const wrap_block = loop_frame.wrap;
     const loop_body = loop_frame.loop_body;
-    // Arm shape: loop body = [single block (cond computation block), repeat]; the body
-    // block must end with cond_br (Sema cond evaluates + forks; leading dbg/load/cmp
-    // all admitted, zero enumeration). Other shapes -> try the body-direct branch.
-    if (loop_body.len != 2 or tags[@intFromEnum(loop_body[0])] != .block) return zLoopBodySiteOf(sema, loop_frame);
-    const body_block = loop_body[0];
+    // Body-direct shape owns the flat layout (the suspend station is a direct loop-body
+    // member); its leading early-exit block would otherwise read as an arm cond block, so
+    // dispatch on the direct z_call and keep the two shapes mutually exclusive.
+    for (loop_body) |member| {
+        if (tags[@intFromEnum(member)] == .@"z_call") return zLoopBodySiteOf(sema, loop_frame);
+    }
+    // Arm shape: loop body = [loop-body pre-code*, cond block, loop-body post-code*,
+    // repeat]. A plain while has empty pre/post; the for desugar hoists the index load
+    // before the cond block and the increment after it. Locate the single block member
+    // (the cond block; it must end with cond_br - Sema cond evaluates + forks, leading
+    // dbg/load/cmp all admitted, zero enumeration), the surrounding members are loop-body
+    // code recomputed every round: recomputable data before, plus the increment store
+    // after. Other shapes -> null.
+    const body_pos: usize = blk: {
+        var found: ?usize = null;
+        for (loop_body[0 .. loop_body.len - 1], 0..) |member, k| {
+            if (tags[@intFromEnum(member)] != .block) continue;
+            if (found != null) return null; // Multi-block -> other shapes
+            found = k;
+        }
+        break :blk found orelse return null;
+    };
+    const body_block = loop_body[body_pos];
+    // Loop-body code around the cond block: recomputable data (loopArmDataOk already
+    // admits dbg decorations) plus the increment store after it.
+    for (loop_body[0..body_pos]) |member| {
+        if (!loopArmDataOk(tags[@intFromEnum(member)])) return null;
+    }
+    for (loop_body[body_pos + 1 .. loop_body.len - 1]) |member| {
+        const tag = tags[@intFromEnum(member)];
+        if (loopArmDataOk(tag) or tag == .store or tag == .store_safe) continue;
+        return null;
+    }
     const body_extra = view.extraData(Air.Block, datas[@intFromEnum(body_block)].ty_pl.payload);
     if (body_extra.data.body_len == 0) return null;
     const block_body = bodyOf(sema.air_extra.items, body_extra.end, body_extra.data.body_len);
@@ -646,7 +689,7 @@ fn zLoopSiteOf(
     var station_pos: ?usize = null;
     for (block_body[0 .. block_body.len - 1], 0..) |member, k| {
         const tag = tags[@intFromEnum(member)];
-        if (tag == .dbg_stmt or tag == .dbg_empty_stmt) continue;
+        if (isDbgDecoration(tag)) continue;
         if (tag == .@"z_call") {
             if (station_pos != null) return null;
             station_pos = k;
@@ -677,7 +720,7 @@ fn zLoopSiteOf(
         // (assembly lands after CONT_c).
         for (block_body[station_idx + 1 .. block_body.len - 1]) |member| {
             const tag = tags[@intFromEnum(member)];
-            if (tag != .dbg_stmt and tag != .dbg_empty_stmt) return null;
+            if (!isDbgDecoration(tag)) return null;
         }
         break :blk true;
     } else false;
@@ -724,6 +767,16 @@ fn zLoopSiteOf(
         alloc_defs.append(sema.gpa, alloc_inst) catch return null;
         alloc_tys.append(sema.gpa, alloc_ty) catch return null;
     }
+    // Owned copies of the loop-body pre/post code (assembly inserts crossing stores and
+    // rewrites post uses after appends reallocated the borrowed loop-body slice). Copied
+    // only here, at the end: no rejection path above may leak scratch.
+    var pre_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    pre_body.appendSlice(sema.gpa, loop_body[0..body_pos]) catch return null;
+    var post_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    post_body.appendSlice(sema.gpa, loop_body[body_pos + 1 .. loop_body.len - 1]) catch {
+        pre_body.deinit(sema.gpa);
+        return null;
+    };
     return .{
         .wrap = wrap_block,
         .loop_body = body_block,
@@ -745,6 +798,8 @@ fn zLoopSiteOf(
         .arm_hints = cond_extra.data.branch_hints,
         .cross_defs = .empty,
         .cross_tys = .empty,
+        .pre_body = pre_body,
+        .post_body = post_body,
         .body_line = false,
         .cond_site = cond_site,
         .cond_marker_pos = if (cond_site) station_pos.? else 0,
@@ -785,7 +840,7 @@ fn zLoopBodySiteOf(sema: *const Sema, loop_frame: ZLoopFrame) ?ZLoopSite {
     var leading_block: ?Air.Inst.Index = null;
     for (loop_body[0..arm_call_idx]) |member| {
         const tag = tags[@intFromEnum(member)];
-        if (tag == .dbg_stmt or tag == .dbg_empty_stmt) continue;
+        if (isDbgDecoration(tag)) continue;
         if (tag != .block or leading_block != null) return null;
         leading_block = member;
     }
@@ -810,7 +865,7 @@ fn zLoopBodySiteOf(sema: *const Sema, loop_frame: ZLoopFrame) ?ZLoopSite {
     // call/block/br -> other shapes).
     for (loop_body[arm_call_idx + 1 .. loop_body.len - 1]) |member| {
         const tag = tags[@intFromEnum(member)];
-        if (tag == .dbg_stmt or tag == .dbg_empty_stmt) continue;
+        if (isDbgDecoration(tag)) continue;
         if (tag == .load or tag == .store or tag == .store_safe) continue;
         if (compPureData(tag)) continue;
         return null;
@@ -860,6 +915,8 @@ fn zLoopBodySiteOf(sema: *const Sema, loop_frame: ZLoopFrame) ?ZLoopSite {
         .arm_hints = cond_extra.data.branch_hints,
         .cross_defs = .empty,
         .cross_tys = .empty,
+        .pre_body = .empty,
+        .post_body = .empty,
         .body_line = true,
         .cond_site = false,
         .cond_marker_pos = 0,
@@ -950,7 +1007,7 @@ fn zSwitchSiteOf(sema: *const Sema, main_body: []const Air.Inst.Index) Zcu.SemaE
         var arm_call_pos: ?usize = null;
         for (case_body[0 .. case_body.len - 1], 0..) |member, k| {
             const tag = tags[@intFromEnum(member)];
-            if (tag == .dbg_stmt or tag == .dbg_empty_stmt) continue;
+            if (isDbgDecoration(tag)) continue;
             if (tag != .@"z_call") return null;
             if (arm_call_pos != null) return null;
             arm_call_pos = k;
@@ -985,7 +1042,7 @@ fn zSwitchSiteOf(sema: *const Sema, main_body: []const Air.Inst.Index) Zcu.SemaE
     var else_call_pos: ?usize = null;
     for (else_body[0 .. else_body.len - 1], 0..) |member, k| {
         const tag = tags[@intFromEnum(member)];
-        if (tag == .dbg_stmt or tag == .dbg_empty_stmt) continue;
+        if (isDbgDecoration(tag)) continue;
         if (tag != .@"z_call") return null;
         if (else_call_pos != null) return null;
         else_call_pos = k;
@@ -2608,6 +2665,17 @@ fn compPureData(tag: Air.Inst.Tag) bool {
     };
 }
 
+/// Loop-arm admission for recomputable data: compPureData plus element projections
+/// (slice/aggregate derivation: no side effects, no control; the for-desugar element
+/// bind is the canonical member). Kept out of compPureData so the other gates'
+/// admission surface stays unchanged (same surgical split as the main scan).
+fn loopArmDataOk(tag: Air.Inst.Tag) bool {
+    return compPureData(tag) or switch (tag) {
+        .array_elem_val, .slice_elem_val, .ptr_elem_val => true,
+        else => false,
+    };
+}
+
 // ==== Part 10: early-exit family (ZEarlyExit/zEarlyRetOf/zCatchOf/...) ====
 /// early-exit: recognize the single early block before the first station (read-only,
 /// zero mutation; other shapes -> null, the gate rejects as-is). Shape: void block
@@ -2637,7 +2705,7 @@ fn zEarlyExitOf(
     var effective_count: usize = 0;
     for (block_body) |member| {
         const tag = tags[@intFromEnum(member)];
-        if (tag == .dbg_stmt or tag == .dbg_empty_stmt) continue;
+        if (isDbgDecoration(tag)) continue;
         if (effective_count >= 2) {
             return null;
         }
@@ -2687,7 +2755,7 @@ fn zEarlyExitOf(
     var ret_operand: ?Air.Inst.Ref = null;
     for (then_body) |member| {
         const tag = tags[@intFromEnum(member)];
-        if (tag == .dbg_stmt or tag == .dbg_empty_stmt) continue;
+        if (isDbgDecoration(tag)) continue;
         if (ret_operand != null) {
             return null;
         }
@@ -2707,7 +2775,7 @@ fn zEarlyExitOf(
     var found_br = false;
     for (else_body) |member| {
         const tag = tags[@intFromEnum(member)];
-        if (tag == .dbg_stmt or tag == .dbg_empty_stmt) continue;
+        if (isDbgDecoration(tag)) continue;
         if (found_br) {
             return null;
         }
@@ -2891,7 +2959,7 @@ fn zThenHasBody(sema: *const Sema, cond: Air.Inst.Index) bool {
     const then_body = bodyOf(sema.air_extra.items, cond_extra.end, cond_extra.data.then_body_len);
     for (then_body) |member| {
         const tag = tags[@intFromEnum(member)];
-        if (tag == .dbg_stmt or tag == .dbg_empty_stmt or tag == .ret or tag == .ret_safe) continue;
+        if (isDbgDecoration(tag) or tag == .ret or tag == .ret_safe) continue;
         return true;
     }
     return false;
@@ -2943,7 +3011,7 @@ fn zEarlyRetOf(
     // bare-ret shapes)
     for (then_body) |member| {
         const tag = tags[@intFromEnum(member)];
-        if (tag == .dbg_stmt or tag == .dbg_empty_stmt) continue;
+        if (isDbgDecoration(tag)) continue;
         if (tag == .ret or tag == .ret_safe) {
             if (ret_operand != null) return null;
             ret_operand = datas[@intFromEnum(member)].un_op;
@@ -2968,7 +3036,7 @@ fn zEarlyRetOf(
     var found_br = false;
     for (else_body) |member| {
         const tag = tags[@intFromEnum(member)];
-        if (tag == .dbg_stmt or tag == .dbg_empty_stmt) continue;
+        if (isDbgDecoration(tag)) continue;
         if (found_br) return null;
         if (tag != .br) return null;
         if (datas[@intFromEnum(member)].br.block_inst != block) return null;
@@ -2981,7 +3049,7 @@ fn zEarlyRetOf(
     errdefer tasks.deinit(gpa);
     for (block_body[0 .. block_body.len - 1]) |member| {
         const tag = tags[@intFromEnum(member)];
-        if (tag == .dbg_stmt or tag == .dbg_empty_stmt) continue;
+        if (isDbgDecoration(tag)) continue;
         if (!zEarlyRetPure(tag)) {
             tasks.deinit(gpa);
             return null;
@@ -3005,7 +3073,7 @@ fn zEarlyRetOf(
     // replace together at emission; the allowlist already verified data mutation safe).
     for (then_body) |member| {
         const tag = tags[@intFromEnum(member)];
-        if (tag == .dbg_stmt or tag == .dbg_empty_stmt or tag == .ret or tag == .ret_safe) continue;
+        if (isDbgDecoration(tag) or tag == .ret or tag == .ret_safe) continue;
         var walker = FindWalker{ .sema = sema };
         for (z_tasks) |task| {
             const outcome = try walker.visit(member, .{ .find = task });
@@ -3029,7 +3097,7 @@ fn zEarlyRetOf(
     if (then_code_count > 0) {
         for (then_body) |member| {
             const tag = tags[@intFromEnum(member)];
-            if (tag == .dbg_stmt or tag == .dbg_empty_stmt or tag == .ret or tag == .ret_safe) continue;
+            if (isDbgDecoration(tag) or tag == .ret or tag == .ret_safe) continue;
             var walker = FindWalker{ .sema = sema };
             const inst_count: u32 = @intCast(sema.air_instructions.len);
             for (0..inst_count) |cursor| {
@@ -3106,7 +3174,7 @@ fn zCatchOf(sema: *const Sema, block: Air.Inst.Index) bool {
     if (datas[@intFromEnum(then_tail)].br.operand == .none) return false;
     for (then_body[0 .. then_body.len - 1]) |member| {
         const tag = tags[@intFromEnum(member)];
-        if (tag == .dbg_stmt or tag == .dbg_empty_stmt) continue;
+        if (isDbgDecoration(tag)) continue;
         if (tag == .unwrap_errunion_payload) {
             if (datas[@intFromEnum(member)].ty_op.operand.toIndex() != call_inst) return false;
             continue;
@@ -3122,7 +3190,7 @@ fn zCatchOf(sema: *const Sema, block: Air.Inst.Index) bool {
     var saw_err_unwrap = false;
     for (else_body[0 .. else_body.len - 1]) |member| {
         const tag = tags[@intFromEnum(member)];
-        if (tag == .dbg_stmt or tag == .dbg_empty_stmt) continue;
+        if (isDbgDecoration(tag)) continue;
         if (tag == .unwrap_errunion_err) {
             if (datas[@intFromEnum(member)].ty_op.operand.toIndex() != call_inst) return false;
             saw_err_unwrap = true;
@@ -3275,7 +3343,7 @@ fn emitSegFlow(
             // arm after expansion; ret becomes result_store, nothing else changes).
             for (then_body) |member| {
                 const tag = tagOf(sema, member);
-                if (tag == .dbg_stmt or tag == .dbg_empty_stmt or tag == .ret or tag == .ret_safe) continue;
+                if (isDbgDecoration(tag) or tag == .ret or tag == .ret_safe) continue;
                 const outcome = try walker.visit(member, .{
                     .replace = .{ .old = task_def, .new = task_bitcast.toRef() },
                 });
@@ -3619,6 +3687,14 @@ fn lowerCompLoop(
                 .replace = .{ .old = cross_def, .new = reload },
             });
             if (!tail_outcome.ok) return false;
+        }
+        // Loop-body post-code uses (for-desugar increment class: the resume road skips the
+        // pre-code that produced the operand, so it takes the reload too).
+        for (loop_site.post_body.items) |post_inst| {
+            const post_outcome = try walker.visit(post_inst, .{
+                .replace = .{ .old = cross_def, .new = reload },
+            });
+            if (!post_outcome.ok) return false;
         }
     }
     const call = try compChildCall(
@@ -4343,7 +4419,7 @@ fn lowerCompLoopBodyFast(
     // only block/dbg) -> new_body.
     for (loop_site.arm_owned.items[0..loop_site.marker_pos]) |member| {
         const tag = tagOf(sema, member);
-        if (tag == .block or tag == .dbg_stmt or tag == .dbg_empty_stmt) {
+        if (tag == .block or isDbgDecoration(tag)) {
             try then_arm.append(gpa, member);
             continue;
         }
@@ -4415,7 +4491,7 @@ fn lowerCompLoopBodyFast(
     for (loop_site.arm_owned.items[loop_site.marker_pos + 1 ..]) |member| {
         const tag = tagOf(sema, member);
         if (member == loop_site.marker or member == inner) continue;
-        if (tag == .repeat or tag == .dbg_stmt or tag == .dbg_empty_stmt or tag == .load or
+        if (tag == .repeat or isDbgDecoration(tag) or tag == .load or
             tag == .store or tag == .store_safe or compPureData(tag)) {
             try else_arm.append(gpa, member);
             continue;
@@ -4588,6 +4664,8 @@ const PlantSurvey = struct {
             loop_site.arm_owned.deinit(gpa);
             loop_site.cross_defs.deinit(gpa);
             loop_site.cross_tys.deinit(gpa);
+            loop_site.pre_body.deinit(gpa);
+            loop_site.post_body.deinit(gpa);
         }
         if (self.switch_site) |*switch_site| {
             for (switch_site.arms.items) |*arm| {
@@ -4756,8 +4834,19 @@ fn loopArmCrossingsOk(
         // The capture payload is not pure data (safety-checked unwrap) but is the
         // canonical crossing def; everything else non-pure dies at the discipline
         // loop below, not crossing business.
-        if (!compPureData(head_tag) and head_tag != .optional_payload) continue;
+        if (!loopArmDataOk(head_tag) and head_tag != .optional_payload) continue;
         candidates.append(gpa, head_inst) catch return false;
+    }
+    // Loop-body pre-code defs are skipped on the resume road exactly like the arm head
+    // (for-desugar index load class), so the same spill rule applies to them.
+    for (loop_site.pre_body.items) |pre_inst| {
+        const pre_tag = tags[@intFromEnum(pre_inst)];
+        switch (pre_tag) {
+            .dbg_stmt, .dbg_empty_stmt, .alloc, .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => continue,
+            else => {},
+        }
+        if (!loopArmDataOk(pre_tag)) continue;
+        candidates.append(gpa, pre_inst) catch return false;
     }
     if (candidates.items.len == 0) return true;
     // Post-marker use surface: tail items plus one level of nested members (the exact
@@ -4792,6 +4881,16 @@ fn loopArmCrossingsOk(
         }
         tail_members.append(gpa, tail_inst) catch return false;
     }
+    // Loop-body post-code joins the use surface (the for-desugar increment reads the
+    // pre-code index, which the resume road skips).
+    for (loop_site.post_body.items) |post_inst| tail_members.append(gpa, post_inst) catch return false;
+    // Cond block members: entry-road-only uses (the resume road re-enters past the cond
+    // computation), so they never demand a reload.
+    const cond_block_extra = airViewOf(sema).extraData(
+        Air.Block,
+        datas[@intFromEnum(loop_site.loop_body)].ty_pl.payload,
+    );
+    const cond_members = bodyOf(extra_items, cond_block_extra.end, cond_block_extra.data.body_len);
     var walker = FindWalker{ .sema = sema };
     for (candidates.items) |head_inst| {
         var used_after = false;
@@ -4832,6 +4931,16 @@ fn loopArmCrossingsOk(
             };
             if (in_surface) continue;
             for (tail_members.items) |member| if (member == user) {
+                in_surface = true;
+                break;
+            };
+            if (in_surface) continue;
+            for (loop_site.pre_body.items) |member| if (member == user) {
+                in_surface = true;
+                break;
+            };
+            if (in_surface) continue;
+            for (cond_members) |member| if (member == user) {
                 in_surface = true;
                 break;
             };
@@ -5518,7 +5627,7 @@ fn plantSurveyShape(
                     continue;
                 }
                 if (k > pos) return .rejected;
-                if (tag != .dbg_stmt and tag != .dbg_empty_stmt) return .rejected;
+                if (!isDbgDecoration(tag)) return .rejected;
             }
             // Station args must be prologue-dominated (.arg / constants used directly;
             // segment values / non-void markers -> sink/join). Constants = toIndex null
@@ -5677,7 +5786,7 @@ fn plantSurveyShape(
                 if (k == loop_site.marker_pos) continue;
                 const tag = tags[@intFromEnum(member)];
                 if (k < loop_site.marker_pos) {
-                    if (tag == .dbg_stmt or tag == .dbg_empty_stmt) continue;
+                    if (isDbgDecoration(tag)) continue;
                     if (tag == .block) continue; // Leading early-exit block (the locator
                     // already verified single-cond early exit)
                     return .rejected;
@@ -5723,8 +5832,7 @@ fn plantSurveyShape(
                         if (!try loopArmNestedBlockOk(sema, member, arm, k, loop_site)) return .rejected;
                         continue;
                     }
-                    if (!compPureData(tag) and tag != .store and tag != .store_safe and
-                        tag != .load and tag != .dbg_stmt and tag != .dbg_empty_stmt)
+                    if (!loopArmDataOk(tag) and tag != .store and tag != .store_safe)
                         return .rejected;
                 } else if (k < loop_site.marker_pos) {
                     // Head admits pure derivations (loads feeding the marker), the
@@ -5732,7 +5840,7 @@ fn plantSurveyShape(
                     // never repositioned, only spilled), plus decoration. Crossing
                     // computation above spills any post-marker use, the rest stays
                     // head-local.
-                    if (!compPureData(tag) and tag != .optional_payload and
+                    if (!loopArmDataOk(tag) and tag != .optional_payload and
                         tag != .dbg_var_ptr and tag != .dbg_var_val and tag != .dbg_arg_inline)
                         return .rejected;
                 }
@@ -5885,7 +5993,7 @@ fn plantSurveyShape(
             const tag = tags[@intFromEnum(body_member)];
             if (tag == .block or tag == .ret or tag == .ret_safe) continue;
             if (tag == .arg or tag == .save_err_return_trace_index) continue;
-            if (tag == .dbg_stmt or tag == .dbg_empty_stmt) continue;
+            if (isDbgDecoration(tag)) continue;
             if (tag == .alloc) continue;
             if (tag == .store or tag == .store_safe) {
                 const store_bin = datas[@intFromEnum(body_member)].bin_op;
@@ -5970,7 +6078,7 @@ fn plantSurveyShape(
     if (cond_owner != null and survey.sites.items.len == 0 and survey.arm_sites.items.len == 2) {
         for (survey.pre_segment_code.items) |pre_member| {
             const pre_tag = tagOf(sema, pre_member);
-            if (pre_tag != .dbg_stmt and pre_tag != .dbg_empty_stmt) return .rejected;
+            if (!isDbgDecoration(pre_tag)) return .rejected;
         }
         for (survey.pre_tail_code.items) |pre_member| {
             const pre_tag = tagOf(sema, pre_member);
@@ -5993,7 +6101,7 @@ fn plantSurveyShape(
     if (survey.has_join_station) {
         for (survey.pre_segment_code.items) |pre_member| {
             const pre_tag = tagOf(sema, pre_member);
-            if (pre_tag != .dbg_stmt and pre_tag != .dbg_empty_stmt) return .rejected;
+            if (!isDbgDecoration(pre_tag)) return .rejected;
         }
         for (survey.pre_tail_code.items) |pre_member| {
             if (!compPureData(tags[@intFromEnum(pre_member)])) return .rejected;
@@ -8552,7 +8660,7 @@ fn lowerCompPlant(
                 // dbg attachments always skipped (old operand references must not enter the
                 // reachable body; rewriting already swapped fresh, no replay needed).
                 if (param_tag == .dbg_var_ptr or param_tag == .dbg_var_val or param_tag == .dbg_arg_inline) continue;
-                if (param_tag == .dbg_stmt or param_tag == .dbg_empty_stmt) continue;
+                if (isDbgDecoration(param_tag)) continue;
                 return false; // Front-segment other shapes -> explicitly rejected (no silent
                 // resurrection)
             }
