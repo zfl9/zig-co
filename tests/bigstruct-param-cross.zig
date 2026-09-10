@@ -2,6 +2,10 @@
 // sum(1..18)=171.
 
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u64;
+    pub const ResumeArg = struct {};
+};
 
 const Big = struct {
     a: u64, b: u64, c: u64, d: u64,
@@ -12,7 +16,7 @@ const Big = struct {
 };
 
 z_fn bigsum(v: Big) u64 {
-    @yield();
+    _ = @yield();
     return v.a + v.b + v.c + v.d + v.e + v.f + v.g + v.h +
         v.i + v.j + v.k + v.l + v.m + v.n + v.o + v.p + v.q + v.r;
 }
@@ -26,8 +30,8 @@ pub fn main() !void {
         .q = 17, .r = 18,
     };
     const rt = try @spawn(gpa, bigsum, .{big});
-    while (@resume(rt) != 1) {}
+    while (rt.state == .yielded) @resume(rt, .{});
     // sum(1..18) = 171
-    if (rt.result != 171) std.debug.panic("want 171, got {d}", .{rt.result});
+    if (rt.state.done != 171) return error.Want171;
     std.debug.print("ok: big struct param\n", .{});
 }

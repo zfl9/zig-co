@@ -2,9 +2,13 @@
 // sum=60.
 
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 
 z_fn sum_list(list: std.ArrayList(u32)) u32 {
-    @yield();
+    _ = @yield();
     var total: u32 = 0;
     for (list.items) |v| total += v;
     return total;
@@ -19,7 +23,7 @@ pub fn main() !void {
     try list.append(gpa, 20);
     try list.append(gpa, 30);
     const rt = try @spawn(gpa, sum_list, .{list});
-    while (@resume(rt) != 1) {}
-    if (rt.result != 60) std.debug.panic("want 60, got {d}", .{rt.result});
+    while (rt.state == .yielded) @resume(rt, .{});
+    if (rt.state.done != 60) return error.Want60;
     std.debug.print("ok: ArrayList param\n", .{});
 }

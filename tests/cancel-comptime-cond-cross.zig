@@ -1,4 +1,8 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // comptime condition branch x @yield: the comptime constant do_cancel decides which branch runs; each branch
 // assigns an initial value -> @yield -> then accumulates. Verifies branch frame synthesis and
 // cross-segment values after comptime folding.
@@ -8,11 +12,11 @@ z_fn worker(comptime do_cancel: bool) u32 {
     var v: u32 = 0;
     if (comptime do_cancel) {
         v = 1;
-        @yield();
+        _ = @yield();
         v += 10;
     } else {
         v = 2;
-        @yield();
+        _ = @yield();
         v += 20;
     }
     return v;
@@ -21,10 +25,10 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const a = gpa.allocator();
     const r1 = try @spawn(a, worker, .{true});
-    while (@resume(r1) == 0) {}
-    if (r1.result != 11) @panic("comptime cancel true fail");
+    while (r1.state == .yielded) @resume(r1, .{});
+    if (r1.state.done != 11) return error.ComptimeTrueFail;
     const r2 = try @spawn(a, worker, .{false});
-    while (@resume(r2) == 0) {}
-    if (r2.result != 22) @panic("comptime cancel false fail");
+    while (r2.state == .yielded) @resume(r2, .{});
+    if (r2.state.done != 22) return error.ComptimeFalseFail;
     std.debug.print("ok cancel-comptime-cond: 11/22\n", .{});
 }
