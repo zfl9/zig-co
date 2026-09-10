@@ -30,7 +30,8 @@
 - `locateMarkerBody/locateMarkerRec`（定位，decode 期只读）；
   `condArmOf/ownerBodyOf`（读）＋`writeBodyAt`（回写：整段体重指／cond 重建整载荷，
   hints 快照保留，体序 then→else 不变）＋`spliceAtLoc`（读→插→写统一）。
-  `spliceAtMain/spliceAtOwner` 保留为 thin wrapper。
+  `spliceAtMain/spliceAtOwner` 保留为 thin wrapper。（后续：两者均已删除，见
+  docs/sessions/2026-09-07-zlower-code-review.md §13.8。）
 - `DriveDecode.pos/owner` 合并为 `loc:MarkerLoc`；spawn 四定位要求 owner＋arm 双一致，
   双点 splice 经 `ownerBodyOf/writeBodyAt`。
 - Liveness 结论：cond 臂 splice 首跑即过（drive 展开是直线码＋内嵌 block，无发散臂，

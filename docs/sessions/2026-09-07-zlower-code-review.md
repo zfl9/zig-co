@@ -600,6 +600,8 @@ call，ReleaseFast/Small 用裸 `.unreach`（z_lower.zig:5337，对标 Sema.anal
   全文件零 arena、全手管 gpa 下做到零泄漏——比上游不少 pass 都干净，显式记一功。
   唯一 micro：struct-move 前的 `try append` OOM 路径漏几个元素（reject 路径、可忽略，惯例容忍）。
 - ✅spliceAtMain 已删（`0ba8c1da`，161+/160- 纯改名零行为）——§13.8 🟡关闭。
+- ✅spliceAtOwner 已删（2026-09-10，零调用 thin wrapper；参数已随 census 更名为 `marker_pos`）。
+  splice 系现仅存 `spliceAtLoc`（读→插→写）与 `writeBodyAt` 两个承担语义的函数，无薄壳。
 - ✅`b1d00206` 折行策略修正（仅包 >110 列）：对方对“全折行”的合理 pushback，批准——
   规范是死的，判断是活的，这种回弹是健康信号。
 - ⚠️stale 一处：:4353 doc 注释残留 `segs_1`（改名漏网），顺手级。
@@ -780,6 +782,13 @@ call，ReleaseFast/Small 用裸 `.unreach`（z_lower.zig:5337，对标 Sema.anal
 - **日志串命名规则（2026-09-10 用户令）**：log/debug 格式串内嵌的变量名**随改名同步**，
   与实参名保持一致（`why={s}`→`reason={s}`）——可读性优先于“与 HEAD 逐字相同”。
   字符串字面量比对仍作为漂移探针，但仅检未预期的串变化；已预期的改名在台账登记。
+- **C2 长尾清账 III（`pos` 字段族，用户 scoped 裁定）**：不搞全族一刀切，只改语义不清处：
+  `ZLoopSite.pos→marker_pos`（21 处读取）、`ZLoopSite.cond_pos→cond_marker_pos`、
+  `ZSwitchArmSite.pos→marker_pos`；`MarkerLoc.pos`/`YieldSite.pos` 保留（接收者已自证语义）；
+  `expandSpawnOne` 四个同源局部统一后缀：`param_idx→param_pos`（与 `alloc_pos/zcall_pos/marker_pos` 对齐）。
+  另案：死字段 `ZArmSite.pos`（仅写未读）已删；零调用 thin wrapper `spliceAtOwner` 已删
+  （splice 系仅存 `spliceAtLoc`/`writeBodyAt`）。门禁：build-fast OK（`build-fast-llvm-0910-162358`）、
+  probe 108/15/0/0（`run-probe-0910-162807`）。
 - **C3 硬教训×4（方法论）**：④ 英文常用词（`it`/`a`/`b`/`m`/`d`/`s`）只可**按行 code 段**替换
   （字符串与注释必须先剥离/分区），全文替换会污染注释与格式串；逐名 `counts` 断言＋收尾
   零残留扫描是唯一可接受的执行方式。

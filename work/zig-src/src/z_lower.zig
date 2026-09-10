@@ -501,7 +501,7 @@ const ZLoopSite = struct {
     body_line: bool, // true = loop-body-direct shape (whiletrue; the suspend body is the
     // loop body, cond is the leading early-exit block)
     arm_len: usize, // Original suspend-arm length (splice position accounting check)
-    pos: usize, // Marker position inside the suspend arm (dual-placement split point)
+    marker_pos: usize, // Marker position inside the suspend arm (dual-placement split point)
     marker: Air.Inst.Index, // The z_call marker
     inner: Air.Inst.Index, // The marker trailing's inner native call
     callee_ref: Air.Inst.Ref,
@@ -530,7 +530,7 @@ const ZLoopSite = struct {
     // the done-continuation (CONT_c) takes a bool into cond_br; the loop gate fills in
     // callee/args/child_ty.
     cond_site: bool,
-    cond_pos: usize, // Marker position inside the cond block body (splice split point)
+    cond_marker_pos: usize, // Marker position inside the cond block body (splice split point)
     cond_marker: Air.Inst.Index,
     cond_inner: Air.Inst.Index,
     cond_callee_ref: Air.Inst.Ref,
@@ -730,7 +730,7 @@ fn zLoopSiteOf(
         .cond = cond,
         .then_arm = true,
         .arm_len = then_arm_body.len,
-        .pos = arm_call_idx,
+        .marker_pos = arm_call_idx,
         .marker = marker,
         .inner = inner,
         .callee_ref = undefined,
@@ -747,7 +747,7 @@ fn zLoopSiteOf(
         .cross_tys = .empty,
         .body_line = false,
         .cond_site = cond_site,
-        .cond_pos = if (cond_site) station_pos.? else 0,
+        .cond_marker_pos = if (cond_site) station_pos.? else 0,
         .cond_marker = cond_marker,
         .cond_inner = cond_inner,
         .cond_callee_ref = undefined,
@@ -845,7 +845,7 @@ fn zLoopBodySiteOf(sema: *const Sema, loop_frame: ZLoopFrame) ?ZLoopSite {
         .cond = early_cond, // Leading early-exit cond (for reference; assembly leaves it alone)
         .then_arm = true,
         .arm_len = loop_body.len,
-        .pos = arm_call_idx,
+        .marker_pos = arm_call_idx,
         .marker = marker,
         .inner = inner,
         .callee_ref = undefined,
@@ -862,7 +862,7 @@ fn zLoopBodySiteOf(sema: *const Sema, loop_frame: ZLoopFrame) ?ZLoopSite {
         .cross_tys = .empty,
         .body_line = true,
         .cond_site = false,
-        .cond_pos = 0,
+        .cond_marker_pos = 0,
         .cond_marker = undefined,
         .cond_inner = undefined,
         .cond_callee_ref = undefined,
@@ -880,7 +880,7 @@ fn zLoopBodySiteOf(sema: *const Sema, loop_frame: ZLoopFrame) ?ZLoopSite {
 /// container]; the operand (routing value) dominates the prologue (params/constants -
 /// fixed before the first drive, still steady-state after resume passes over).
 const ZSwitchArmSite = struct {
-    pos: usize, // In-arm marker position (splice split point)
+    marker_pos: usize, // In-arm marker position (splice split point)
     marker: Air.Inst.Index,
     inner: Air.Inst.Index,
     callee_ref: Air.Inst.Ref,
@@ -968,7 +968,7 @@ fn zSwitchSiteOf(sema: *const Sema, main_body: []const Air.Inst.Index) Zcu.SemaE
         var arm_owned: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         arm_owned.appendSlice(gpa, case_body) catch return null;
         try site.arms.append(gpa, .{
-            .pos = arm_call_idx,
+            .marker_pos = arm_call_idx,
             .marker = marker,
             .inner = inner,
             .callee_ref = undefined,
@@ -1001,7 +1001,7 @@ fn zSwitchSiteOf(sema: *const Sema, main_body: []const Air.Inst.Index) Zcu.SemaE
     var else_arm_owned: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     else_arm_owned.appendSlice(gpa, else_body) catch return null;
     try site.arms.append(gpa, .{
-        .pos = else_call_idx,
+        .marker_pos = else_call_idx,
         .marker = else_marker,
         .inner = else_inner,
         .callee_ref = undefined,
@@ -3440,7 +3440,7 @@ fn lowerCompLoop(
             }
         } else tail_const = ret_operand;
     }
-    if (loop_site.pos >= loop_site.arm_owned.items.len) return false; // Position accounting (consistent
+    if (loop_site.marker_pos >= loop_site.arm_owned.items.len) return false; // Position accounting (consistent
     // with the gate snapshot, belt and suspenders)
     // Crossing wiring check (prepare snapshots one type per registered def; a mismatch
     // means the survey/prepare contract drifted).
@@ -3476,7 +3476,7 @@ fn lowerCompLoop(
     // re-locating drift; positional values + owned copies, append-reallocation safe).
     var then_arm: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer then_arm.deinit(gpa);
-    for (loop_site.arm_owned.items[0..loop_site.pos]) |member| {
+    for (loop_site.arm_owned.items[0..loop_site.marker_pos]) |member| {
         if (member == loop_site.marker or member == loop_site.inner) continue;
         if (tagOf(sema, member) == .alloc) continue;
         try then_arm.append(gpa, member);
@@ -3573,7 +3573,7 @@ fn lowerCompLoop(
     var walker = RefWalker{ .sema = sema };
     for (loop_site.cross_defs.items, 0..) |cross_def, cross_idx| {
         const reload = reload_refs.items[cross_idx];
-        for (loop_site.arm_owned.items[loop_site.pos + 1 ..]) |tail_inst| {
+        for (loop_site.arm_owned.items[loop_site.marker_pos + 1 ..]) |tail_inst| {
             if (tail_inst == loop_site.marker or tail_inst == loop_site.inner) continue;
             if (tagOf(sema, tail_inst) == .block) {
                 const block_payload = dataOf(sema, tail_inst).ty_pl.payload;
@@ -3644,7 +3644,7 @@ fn lowerCompLoop(
     // CONT label + arm-tail original code (i+=1 + br back to the body block to recompute
     // cond; same identity filtering).
     try then_arm.append(gpa, try writer.appendZLabel(z_cont_id));
-    for (loop_site.arm_owned.items[loop_site.pos + 1 ..]) |member| {
+    for (loop_site.arm_owned.items[loop_site.marker_pos + 1 ..]) |member| {
         if (member == loop_site.marker or member == loop_site.inner) continue;
         if (tagOf(sema, member) == .alloc) continue;
         try then_arm.append(gpa, member);
@@ -3669,7 +3669,7 @@ fn lowerCompLoop(
         defer new_cond_body.deinit(gpa);
         // Pre-station original code (dbg etc.; the locator gate guarantees only dbg before
         // the marker, carried over as-is).
-        try new_cond_body.appendSlice(gpa, orig_cond_body[0..loop_site.cond_pos]);
+        try new_cond_body.appendSlice(gpa, orig_cond_body[0..loop_site.cond_marker_pos]);
         // setup: child pc=0 + args stored into the child frame (isomorphic with body
         // stations; same-type gate guarantees child_ty = loop_site.child_ty).
         const cond_child_ptr = try writer.appendFieldPtr(
@@ -3743,7 +3743,7 @@ fn lowerCompLoop(
         const cond_result_load = try writer.appendLoad(Air.internedToRef(loop_site.cond_child_r_ty.toIntern()), cond_result_ptr.toRef());
         try new_cond_body.append(gpa, cond_result_load);
         // Post-marker remainder (the gate admits only dbg) + cond_br in place.
-        for (orig_cond_body[loop_site.cond_pos + 1 .. orig_cond_body.len - 1]) |member| try new_cond_body.append(gpa, member);
+        for (orig_cond_body[loop_site.cond_marker_pos + 1 .. orig_cond_body.len - 1]) |member| try new_cond_body.append(gpa, member);
         try new_cond_body.append(gpa, loop_site.cond);
         // Write back the cond block payload (Block payload; members include
         // assembly-fresh insts + the original cond_br).
@@ -3802,9 +3802,9 @@ fn lowerCompLoop(
         const orig_loop_body = bodyOf(sema.air_extra.items, loop_extra.end, loop_extra.data.body_len);
         var new_loop_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer new_loop_body.deinit(gpa);
-        try new_loop_body.appendSlice(gpa, orig_loop_body[0..loop_site.pos]);
+        try new_loop_body.appendSlice(gpa, orig_loop_body[0..loop_site.marker_pos]);
         try new_loop_body.appendSlice(gpa, then_arm.items);
-        try new_loop_body.appendSlice(gpa, orig_loop_body[loop_site.pos + 1 ..]);
+        try new_loop_body.appendSlice(gpa, orig_loop_body[loop_site.marker_pos + 1 ..]);
         const new_block_extra = try sema.addExtra(Air.Block{ .body_len = @intCast(new_loop_body.items.len) });
         try sema.air_extra.ensureUnusedCapacity(gpa, new_loop_body.items.len);
         sema.air_extra.appendSliceAssumeCapacity(@ptrCast(new_loop_body.items));
@@ -3927,7 +3927,7 @@ fn lowerCompSwitch(
         const resume_id: u32 = @intCast(arm_idx + 1);
         const z_cont_id: u32 = z_station_count + 3 + @as(u32, @intCast(arm_idx));
         // Pre-arm code (dbg etc.).
-        for (arm_site.arm_owned.items[0..arm_site.pos]) |member| {
+        for (arm_site.arm_owned.items[0..arm_site.marker_pos]) |member| {
             if (member == arm_site.marker or member == arm_site.inner) continue;
             try arm_buf.append(gpa, member);
         }
@@ -3991,7 +3991,7 @@ fn lowerCompSwitch(
         // operand rewritten: was = marker void value (marker filtered, never emitted ->
         // dangling, zassert proves it) -> .void_value equivalent.
         try arm_buf.append(gpa, try writer.appendZLabel(z_cont_id));
-        for (arm_site.arm_owned.items[arm_site.pos + 1 ..]) |member| {
+        for (arm_site.arm_owned.items[arm_site.marker_pos + 1 ..]) |member| {
             if (member == arm_site.marker or member == arm_site.inner) continue;
             const tag = tagOf(sema, member);
             if (tag == .br) {
@@ -4342,7 +4342,7 @@ fn lowerCompLoopBodyFast(
     defer then_arm.deinit(gpa);
     // (1) leading block + arm-head dbg (arm_owned[0..pos]; the gate already guarantees
     // only block/dbg) -> new_body.
-    for (loop_site.arm_owned.items[0..loop_site.pos]) |member| {
+    for (loop_site.arm_owned.items[0..loop_site.marker_pos]) |member| {
         const tag = tagOf(sema, member);
         if (tag == .block or tag == .dbg_stmt or tag == .dbg_empty_stmt) {
             try then_arm.append(gpa, member);
@@ -4413,7 +4413,7 @@ fn lowerCompLoopBodyFast(
     const then_exit = try writer.appendZBr(z_exit_id);
     var else_arm: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer else_arm.deinit(gpa);
-    for (loop_site.arm_owned.items[loop_site.pos + 1 ..]) |member| {
+    for (loop_site.arm_owned.items[loop_site.marker_pos + 1 ..]) |member| {
         const tag = tagOf(sema, member);
         if (member == loop_site.marker or member == inner) continue;
         if (tag == .repeat or tag == .dbg_stmt or tag == .dbg_empty_stmt or tag == .load or
@@ -4438,7 +4438,7 @@ fn lowerCompLoopBodyFast(
         );
         const orig_loop_body = bodyOf(sema.air_extra.items, loop_extra.end, loop_extra.data.body_len);
         if (orig_loop_body.len != loop_site.arm_len) return false;
-        if (orig_loop_body[loop_site.pos] != loop_site.marker) return false;
+        if (orig_loop_body[loop_site.marker_pos] != loop_site.marker) return false;
         const new_block_extra = try sema.addExtra(Air.Block{ .body_len = @intCast(then_arm.items.len) });
         try sema.air_extra.ensureUnusedCapacity(gpa, then_arm.items.len);
         sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_arm.items));
@@ -4505,7 +4505,6 @@ const ZSite = struct {
 const ZArmSite = struct {
     owner: Air.Inst.Index, // cond_br container (top-level direct)
     then_arm: bool, // true = then arm, false = else arm
-    pos: usize, // In-arm position (suspend point, splice split point)
     marker: Air.Inst.Index,
     inner: Air.Inst.Index,
     callee_ref: Air.Inst.Ref,
@@ -4657,7 +4656,7 @@ fn loopArmNestedBlockOk(
     // Arm-tail defs before the block (same linear region, order preserved into the
     // rebuilt arm; refs to later tail would be forward refs). The marker and inner
     // call are filtered from emission and must never be referenced.
-    for (arm[loop_site.pos + 1 .. block_pos]) |tail_inst| {
+    for (arm[loop_site.marker_pos + 1 .. block_pos]) |tail_inst| {
         if (tail_inst == loop_site.marker or tail_inst == loop_site.inner) continue;
         safe.put(gpa, tail_inst, {}) catch return false;
     }
@@ -4749,7 +4748,7 @@ fn loopArmCrossingsOk(
     // loop below, not crossing business).
     var candidates: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer candidates.deinit(gpa);
-    for (arm[0..loop_site.pos]) |head_inst| {
+    for (arm[0..loop_site.marker_pos]) |head_inst| {
         const head_tag = tags[@intFromEnum(head_inst)];
         switch (head_tag) {
             .dbg_stmt, .dbg_empty_stmt, .alloc, .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => continue,
@@ -4767,7 +4766,7 @@ fn loopArmCrossingsOk(
     var tail_members: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer tail_members.deinit(gpa);
     const extra_items = sema.air_extra.items;
-    for (arm[loop_site.pos + 1 ..]) |tail_inst| {
+    for (arm[loop_site.marker_pos + 1 ..]) |tail_inst| {
         if (tail_inst == loop_site.marker or tail_inst == loop_site.inner) continue;
         if (tags[@intFromEnum(tail_inst)] == .block) {
             const block_payload = datas[@intFromEnum(tail_inst)].ty_pl.payload;
@@ -4828,7 +4827,7 @@ fn loopArmCrossingsOk(
             }
             if (user == loop_site.inner) continue;
             var in_surface = false;
-            for (arm[0..loop_site.pos]) |member| if (member == user) {
+            for (arm[0..loop_site.marker_pos]) |member| if (member == user) {
                 in_surface = true;
                 break;
             };
@@ -5477,7 +5476,7 @@ fn plantSurveyShape(
             if (callee_info.param_types.len < z_hidden_param_count) return .rejected;
             if (site_users.len != callee_info.param_types.len - z_hidden_param_count) return .rejected;
             var arm_site = ZArmSite{
-                .owner = owner, .then_arm = arm_idx == 0, .pos = pos, .marker = marker,
+                .owner = owner, .then_arm = arm_idx == 0, .marker = marker,
                 .inner = inner_idx, .callee_ref = callee_ref, .callee_func_idx = interned_index, .args = .empty,
                 .ptypes = .empty, .child_ty = undefined, .child_r_ty = child_r_ty,
             };
@@ -5673,12 +5672,12 @@ fn plantSurveyShape(
             const block_extra = block_view.extraData(Air.Block, datas[@intFromEnum(loop_site.loop_body)].ty_pl.payload);
             const loop_body = bodyOf(sema.air_extra.items, block_extra.end, block_extra.data.body_len);
             if (loop_body.len != loop_site.arm_len) return .rejected;
-            if (loop_body[loop_site.pos] != loop_site.marker) return .rejected;
+            if (loop_body[loop_site.marker_pos] != loop_site.marker) return .rejected;
             if (tags[@intFromEnum(loop_body[loop_body.len - 1])] != .repeat) return .rejected;
             for (loop_body, 0..) |member, k| {
-                if (k == loop_site.pos) continue;
+                if (k == loop_site.marker_pos) continue;
                 const tag = tags[@intFromEnum(member)];
-                if (k < loop_site.pos) {
+                if (k < loop_site.marker_pos) {
                     if (tag == .dbg_stmt or tag == .dbg_empty_stmt) continue;
                     if (tag == .block) continue; // Leading early-exit block (the locator
                     // already verified single-cond early exit)
@@ -5705,19 +5704,19 @@ fn plantSurveyShape(
                     cond_extra.data.else_body_len,
                 );
             if (arm.len != loop_site.arm_len) return .rejected;
-            if (arm[loop_site.pos] != loop_site.marker) return .rejected;
+            if (arm[loop_site.marker_pos] != loop_site.marker) return .rejected;
             // Resume-road crossings first (head defs used past the marker take frame
             // slots; the discipline loop and the arg gate below admit crossing refs
             // because the rewrite swaps them to reloads).
             if (!try loopArmCrossingsOk(sema, arm, loop_site)) return .rejected;
             for (arm, 0..) |member, k| {
-                if (k == loop_site.pos) continue;
+                if (k == loop_site.marker_pos) continue;
                 const tag = tags[@intFromEnum(member)];
                 if (tag == .br) {
-                    if (k != loop_site.pos + 1 and k != arm.len - 1) return .rejected;
+                    if (k != loop_site.marker_pos + 1 and k != arm.len - 1) return .rejected;
                     continue;
                 }
-                if (k > loop_site.pos and k != arm.len - 1 and k != arm.len - 2) {
+                if (k > loop_site.marker_pos and k != arm.len - 1 and k != arm.len - 2) {
                     // Nested if-blocks travel whole into the arm tail (single-level
                     // control + resume-road-safe operands per the helper; anything
                     // beyond that stays rejected for crossing-spill work).
@@ -5728,7 +5727,7 @@ fn plantSurveyShape(
                     if (!compPureData(tag) and tag != .store and tag != .store_safe and
                         tag != .load and tag != .dbg_stmt and tag != .dbg_empty_stmt)
                         return .rejected;
-                } else if (k < loop_site.pos) {
+                } else if (k < loop_site.marker_pos) {
                     // Head admits pure derivations (loads feeding the marker), the
                     // optional capture payload (safety-checked at its head position;
                     // never repositioned, only spilled), plus decoration. Crossing
@@ -9938,15 +9937,6 @@ fn spliceAtLoc(sema: *Sema, location: MarkerLoc, items: []const Air.Inst.Index) 
     try writeBodyAt(sema, location, rebuilt_body.items);
 }
 
-fn spliceAtOwner(
-    sema: *Sema,
-    owner: ?Air.Inst.Index,
-    pos: usize,
-    items: []const Air.Inst.Index,
-) Zcu.SemaError!void {
-    try spliceAtLoc(sema, .{ .owner = owner, .arm = .body, .pos = pos }, items);
-}
-
 /// Clean up marker residue (unused void -> dbg no-op).
 fn clobberMarker(sema: *Sema, marker: Air.Inst.Index) void {
     const live_tags = sema.air_instructions.items(.tag);
@@ -10152,10 +10142,10 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     if (alloc_loc.arm != inner_loc.arm or inner_loc.arm != zcall_loc.arm or zcall_loc.arm != marker_loc.arm) return false;
     const marker_body_loc = marker_loc;
     const alloc_pos = alloc_loc.pos;
-    const param_idx = inner_loc.pos;
+    const param_pos = inner_loc.pos;
     const zcall_pos = zcall_loc.pos;
     const marker_pos = marker_loc.pos;
-    if (!(alloc_pos < param_idx and param_idx < zcall_pos and zcall_pos < marker_pos)) return false;
+    if (!(alloc_pos < param_pos and param_pos < zcall_pos and zcall_pos < marker_pos)) return false;
 
     // -- synthesis time (appends; re-fetch reads, index writes) --
     const usize_ty = Type.fromInterned(.usize_type);
@@ -10309,7 +10299,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     // splice + marker eliminated in place (unused zcall -> dbg no-op; zspawn -> wrap payload
     // which is the task value). cur_body must be re-fetched: synthesis-time addExtra may
     // reallocate extra, dangling decode-time borrowed slices (the v6 case: reading freed
-    // memory writes garbage bodies). pa/param_idx are position values, immune to reallocation.
+    // memory writes garbage bodies). alloc_pos/param_pos are position values, immune to reallocation.
     // Block nesting: dual-point insertion inside the home body (main/block bodies/cond
     // arms uniformly through writeBodyAt).
     var new_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -10318,7 +10308,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     for (owner_body_insts, 0..) |inst, k| {
         try new_body.append(gpa, inst);
         if (k == alloc_pos) try new_body.appendSlice(gpa, task_init_insts.items);
-        if (k == param_idx) try new_body.appendSlice(gpa, state_branch_insts.items);
+        if (k == param_pos) try new_body.appendSlice(gpa, state_branch_insts.items);
     }
     try writeBodyAt(sema, marker_body_loc, new_body.items);
     {
