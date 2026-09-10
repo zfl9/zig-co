@@ -10,17 +10,21 @@ z_fn job() u32 {
     var s = Pair{ .x = 5, .y = 3 };
     const v = s.x;
     s.x = 9;
-    @yield();
+    _ = @yield();
     const result = v * 1000 + s.x;
     if (result != 5009) @panic("snapshot violation");
     return result;
 }
 
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 const Pair = struct { x: u32, y: u32 };
 
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), job, .{});
-    while (@resume(rt) != 1) {}
-    std.debug.print("ok: {d}\n", .{rt.result});
+    while (rt.state == .yielded) @resume(rt, .{});
+    std.debug.print("ok: {d}\n", .{rt.state.done});
 }

@@ -1,7 +1,11 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // @spawn OOM -- FailingAllocator returns null after a set count -> error.OutOfMemory rejects gracefully
 z_fn worker(v: u32) u32 {
-    @yield();
+    _ = @yield();
     return v;
 }
 
@@ -38,9 +42,9 @@ pub fn main() !void {
     var fa = FailAlloc{ .inner = inner, .fail_after = 0 };
     const fa_alloc = fa.allocator();
     const r = @spawn(fa_alloc, worker, .{@as(u32, 1)}) catch |e| {
-        if (e != error.OutOfMemory) @panic("want OOM");
+        if (e != error.OutOfMemory) return error.WantOOM;
         return;
     };
     _ = r;
-    @panic("should OOM");
+    return error.ShouldOOM;
 }

@@ -9,7 +9,7 @@ z_fn job() u32 {
     const val: u32 = comptime 5;
     _ = @yield();
     const result = val;
-    if (result != 5) return error.ComptimeLocalViolated;
+    if (result != 5) @panic("comptime local cross-suspend violated");
     return result;
 }
 

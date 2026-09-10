@@ -1,4 +1,8 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // History BUG (found by the V66.5 snapshot guard, graduated by the V67 promotion implementation): a
 // cross-suspend const
 // snapshot was polluted by boundary replay and produced a silent wrong value.
@@ -22,18 +26,18 @@ z_fn worker() u32 {
     _ = &arr;
     const v = arr[0]; // snapshot at definition time: 5
     arr[0] = 9; // user write (between the definition and the suspend point)
-    @yield();
+    _ = @yield();
     return v * 1000 + arr[0]; // expect 5009
 }
 
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), worker, .{});
-    while (@resume(rt) != 1) {}
-    const got = rt.result;
+    while (rt.state == .yielded) @resume(rt, .{});
+    const got = rt.state.done;
     if (got != 5009) {
         std.debug.print("FAIL: want 5009, got {d}\n", .{got});
-        @panic("snapshot violation");
+        return error.SnapshotViolation;
     }
     std.debug.print("ok: {d}\n", .{got});
 }

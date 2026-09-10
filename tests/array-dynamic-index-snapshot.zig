@@ -13,7 +13,7 @@ z_fn job() u32 {
     arr[i] = 9;
     _ = @yield();
     const result = v * 1000 + arr[i];
-    if (result != 7009) return error.DynamicIndexSnapshotViolated;
+    if (result != 7009) @panic("dynamic index snapshot violated");
     return result;
 }
 

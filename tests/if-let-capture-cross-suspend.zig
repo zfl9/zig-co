@@ -14,7 +14,7 @@ z_fn job() u32 {
     }
     _ = @yield();
     const result = acc * 1000 + (opt orelse 0);
-    if (result != 5000) return error.IfLetViolated;
+    if (result != 5000) @panic("if-let capture cross-suspend violated");
     return result;
 }
 

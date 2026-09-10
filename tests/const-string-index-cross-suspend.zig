@@ -9,7 +9,7 @@ z_fn job() u32 {
     const v = s[0];
     _ = @yield();
     const result = @as(u32, v) * 1000 + @as(u32, s[0]);
-    if (result != 104104) return error.ConstStringViolated;
+    if (result != 104104) @panic("const string index cross-suspend violated");
     return result;
 }
 

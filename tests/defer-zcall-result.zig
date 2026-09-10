@@ -17,7 +17,7 @@ z_fn job() u32 {
     const r = z_call helper();
     defer g_result = r;
     _ = @yield();
-    if (r != 42) return error.DeferZcallViolated;
+    if (r != 42) @panic("defer zcall result violated");
     return r;
 }
 

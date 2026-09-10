@@ -3,6 +3,10 @@
 // field_call(next), whose return type comes from fieldCallRetTy) plus a frame-slot load derivation
 // exemption (is_frame_derived) now yields 16.
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // A std.mem.splitScalar iterator across a suspend (the iterator state machine = slice plus index
 // across segments).
 // Expect: 16 (1*10 + 1("d") + 1*5).
@@ -12,7 +16,7 @@ z_fn job() u32 {
     const first = it.next().?;
     _ = it.next();
     _ = it.next();
-    @yield();
+    _ = @yield();
     const nxt = it.next().?;
     var n: u32 = 0;
     while (it.next()) |_| {
@@ -23,8 +27,8 @@ z_fn job() u32 {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), job, .{});
-    while (@resume(rt) != 1) {}
-    const got: u32 = rt.result;
+    while (rt.state == .yielded) @resume(rt, .{});
+    const got: u32 = rt.state.done;
     if (got != 16) {
         std.debug.print("FAIL split-iterator-cross: got {d} want 16\n", .{got});
         return error.SnapshotViolation;

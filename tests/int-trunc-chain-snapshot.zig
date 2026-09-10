@@ -15,7 +15,7 @@ z_fn job() u32 {
     big = 0;
     _ = @yield();
     const result = v;
-    if (result != 9) return error.TruncChainViolated;
+    if (result != 9) @panic("trunc chain snapshot violated");
     return result;
 }
 
