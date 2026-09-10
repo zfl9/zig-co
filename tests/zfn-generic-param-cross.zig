@@ -4,8 +4,13 @@
 // goes through the instance func (the comptime parameter is already frozen, so it is not supplied again).
 const std = @import("std");
 
+pub const ztask_meta = struct {
+    pub const ResultType = usize;
+    pub const ResumeArg = struct {};
+};
+
 z_fn gen(comptime T: type, s: []const T) usize {
-    @yield();
+    _ = @yield();
     return s.len;
 }
 
@@ -14,8 +19,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const arr = [_]u8{ 1, 2, 3 };
     const rt = try @spawn(alloc, gen, .{u8, &arr});
-    var sig = @resume(rt);
-    while (sig == 0) sig = @resume(rt);
+    while (rt.state == .yielded) @resume(rt, .{});
     // Generic instance semantics: len of []const u8 = 3
-    if (rt.result != 3) @panic("generic z_fn result mismatch");
+    if (rt.state.done != 3) return error.GenericResultMismatch;
 }
