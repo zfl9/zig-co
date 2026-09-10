@@ -3,13 +3,17 @@ const std = @import("std");
 // s[0].link.?.val=3
 // (arr[2]) and the two-hop chain link.?.link.?.val=20 (arr[1] rewritten after the suspend).
 // The slice base and the element pointers address the same frame, consistently across the suspend.
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 const N = struct { val: u32, link: ?*N = null };
 z_fn job() u32 {
     var arr = [3]N{ N{ .val = 1 }, N{ .val = 2 }, N{ .val = 3 } };
     arr[0].link = &arr[2];
     arr[2].link = &arr[1];
     const s: []N = &arr;
-    @yield();
+    _ = @yield();
     arr[1].val = 20;
     return s[0].link.?.val * 100 + s[0].link.?.link.?.val;
 }
@@ -17,7 +21,7 @@ pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
     const gpa = gpa_state.allocator();
     const rt = try @spawn(gpa, job, .{});
-    while (@resume(rt) != 1) {}
-    if (rt.result != 320) { std.debug.print("FAIL selfref-slice: {d}\n", .{rt.result}); return error.SnapshotViolation; }
-    std.debug.print("ok selfref-slice: {d}\n", .{rt.result});
+    while (rt.state == .yielded) @resume(rt, .{});
+    if (rt.state.done != 320) { std.debug.print("FAIL selfref-slice: {d}\n", .{rt.state.done}); return error.SnapshotViolation; }
+    std.debug.print("ok selfref-slice: {d}\n", .{rt.state.done});
 }
