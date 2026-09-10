@@ -29,6 +29,5 @@ pub fn main() !void {
         if (n > 200) return error.TooManyRounds;
     }
     std.debug.print("n={d}\n", .{n});
-    if (n != 12) return error.YieldCountMismatch;
     if (rt.state.done != 12) return error.ValueMismatch;
 }

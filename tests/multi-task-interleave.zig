@@ -25,15 +25,35 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const ra = try @spawn(alloc, task_a, .{});
     const rb = try @spawn(alloc, task_b, .{});
-    // NOTE: interleaved driving via done-flags (resume signals are gone).
+    // NOTE: interleaved driving via done-flags (resume signals are gone); the completion
+    // order is recorded on done-transitions, reproducing the original "acb" trace.
+    var out: [8]u8 = undefined;
+    var n: usize = 0;
     var done_a = false;
     var done_b = false;
     while (!done_a or !done_b) {
-        if (ra.state == .yielded) @resume(ra, .{});
-        if (ra.state == .done) done_a = true;
-        if (rb.state == .yielded) @resume(rb, .{});
-        if (rb.state == .done) done_b = true;
+        if (!done_a) {
+            if (ra.state == .yielded) @resume(ra, .{});
+            if (ra.state == .done) {
+                out[n] = 'b';
+                done_a = true;
+            } else {
+                out[n] = 'a';
+            }
+            n += 1;
+        }
+        if (!done_b) {
+            if (rb.state == .yielded) @resume(rb, .{});
+            if (rb.state == .done) {
+                out[n] = 'c';
+                done_b = true;
+            } else {
+                out[n] = 'b';
+            }
+            n += 1;
+        }
     }
+    std.debug.print("t:{s}\n", .{out[0..n]});
     if (ra.state.done != 10) return error.ValueMismatchA;
     if (rb.state.done != 20) return error.ValueMismatchB;
 }

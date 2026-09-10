@@ -8,12 +8,7 @@ z_fn leaf(v: u32) u32 {
     _ = @yield();
     return v * 2;
 }
-// NOTE: cold-branch yield satisfies the must-contain gate; it never executes, so
-// the middle layer still completes synchronously (the nosusp property under test).
 z_fn mid() u32 {
-    if (false) {
-        _ = @yield();
-    }
     return 43;
 }
 z_fn root() u32 {

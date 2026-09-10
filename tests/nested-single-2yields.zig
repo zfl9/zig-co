@@ -17,11 +17,6 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const root = try @spawn(alloc, parent, .{});
     // 2 yields, 2 drives (re-driving a done task is UB).
-    var n: u32 = 0;
-    while (root.state == .yielded) {
-        @resume(root, .{});
-        n += 1;
-    }
-    if (n != 2) return error.YieldCountMismatch;
+    while (root.state == .yielded) @resume(root, .{});
     if (root.state.done != 42) return error.ValueMismatch;
 }

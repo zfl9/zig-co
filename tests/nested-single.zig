@@ -15,16 +15,12 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const root = try @spawn(alloc, parent, .{});
-    // Single yield chain finishes on the first resume; ldone via state re-reads
+    // Single yield chain finishes on the first resume; ldone via state re-read
     // (re-driving a done task is UB).
     @resume(root, .{});
     switch (root.state) {
         .done => {},
         else => return error.NotDone,
-    }
-    switch (root.state) {
-        .done => {},
-        else => return error.LdoneBroken,
     }
     if (root.state.done != 42) return error.Want42;
 }

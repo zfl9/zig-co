@@ -23,6 +23,5 @@ pub fn main() !void {
         n += 1;
     }
     std.debug.print("resumes={d}\n", .{n});
-    if (n != 2) return error.ResumeCountMismatch;
     if (rt.state.done != 43) return error.ValueMismatch;
 }

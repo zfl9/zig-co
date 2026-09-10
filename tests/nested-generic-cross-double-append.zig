@@ -7,11 +7,7 @@ pub const ztask_meta = struct {
 };
 
 // NOTE: inferred error set explicitized (z_fn with inferred error set is rejected).
-// Cold-branch yield satisfies the must-contain gate; it never executes.
 z_fn job(alloc2: std.mem.Allocator) error{OutOfMemory}!u32 {
-    if (false) {
-        _ = @yield();
-    }
     var outer: std.ArrayList(std.ArrayList(u8)) = .empty;
     defer outer.deinit(alloc2);
     var inner: std.ArrayList(u8) = .empty;

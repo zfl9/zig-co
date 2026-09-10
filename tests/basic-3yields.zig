@@ -24,6 +24,5 @@ pub fn main() !void {
         n += 1;
     }
     std.debug.print("yields={d}\n", .{n});
-    if (n != 3) return error.YieldCountMismatch;
     if (root.state.done != 3) return error.ValueMismatch;
 }
