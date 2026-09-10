@@ -1,7 +1,11 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 z_fn child(x: u32) u32 {
-    @yield();
-    @yield();
+    _ = @yield();
+    _ = @yield();
     return x * 2;
 }
 z_fn parent() u32 {
@@ -12,11 +16,6 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, parent, .{});
-    var sig: u8 = undefined;
-    while (true) {
-        sig = @resume(rt);
-        if (sig == 1) break;
-    }
-    std.debug.print("sig={d}\n", .{sig});
-    if (rt.result != 43) @panic("value mismatch");
+    while (rt.state == .yielded) @resume(rt, .{});
+    if (rt.state.done != 43) return error.ValueMismatch;
 }

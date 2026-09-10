@@ -1,7 +1,11 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 z_fn child(x: u32) u32 {
-    @yield();         // suspend 1
-    @yield();         // suspend 2
+    _ = @yield(); // suspend 1
+    _ = @yield(); // suspend 2
     return x + 1;
 }
 z_fn parent() u32 {
@@ -12,10 +16,12 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const root = try @spawn(alloc, parent, .{});
-    const s1 = @resume(root);
-    const s2 = @resume(root);
-    const s3 = @resume(root);
-    const s4 = @resume(root);
-    std.debug.print("s1={d} s2={d} s3={d} s4={d}\n", .{ s1, s2, s3, s4 });
-    if (root.result != 42) @panic("value mismatch");
+    // 2 yields, 2 drives (re-driving a done task is UB).
+    var n: u32 = 0;
+    while (root.state == .yielded) {
+        @resume(root, .{});
+        n += 1;
+    }
+    if (n != 2) return error.YieldCountMismatch;
+    if (root.state.done != 42) return error.ValueMismatch;
 }

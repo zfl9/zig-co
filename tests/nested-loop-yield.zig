@@ -1,4 +1,8 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // New scenario (v48: the pre-scan recurses into nested loops): @yield inside a doubly nested loop.
 // Outer 4 rounds x inner 3 rounds = 12 suspends. Expect result = 12.
 z_fn nested() u32 {
@@ -7,7 +11,7 @@ z_fn nested() u32 {
     while (i < 4) : (i += 1) {
         var j: u32 = 0;
         while (j < 3) : (j += 1) {
-            @yield();
+            _ = @yield();
             total += 1;
         }
     }
@@ -17,14 +21,14 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, nested, .{});
+    // 12 yields in nested loops, 12 drives (the spawn runs to the first yield).
     var n: u32 = 0;
-    var sig: u8 = undefined;
-    while (true) {
-        sig = @resume(rt);
+    while (rt.state == .yielded) {
+        @resume(rt, .{});
         n += 1;
-        if (sig == 1) break;
-        if (n > 200) @panic("too many rounds");
+        if (n > 200) return error.TooManyRounds;
     }
     std.debug.print("n={d}\n", .{n});
-    if (rt.result != 12) @panic("value mismatch");
+    if (n != 12) return error.YieldCountMismatch;
+    if (rt.state.done != 12) return error.ValueMismatch;
 }
