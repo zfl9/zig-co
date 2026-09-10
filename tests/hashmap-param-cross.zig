@@ -2,9 +2,14 @@
 // hit 200 / miss NotFound.
 
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = error{NotFound}!u32;
+    pub const ResumeArg = struct {};
+};
 
-z_fn lookup(map: std.StringHashMap(u32), key: []const u8) !u32 {
-    @yield();
+// NOTE: inferred error set explicitized (z_fn with inferred error set is rejected).
+z_fn lookup(map: std.StringHashMap(u32), key: []const u8) error{NotFound}!u32 {
+    _ = @yield();
     const v = map.get(key) orelse return error.NotFound;
     return v;
 }
@@ -18,16 +23,16 @@ pub fn main() !void {
     try map.put("beta", 200);
     // hit
     const ra = try @spawn(gpa, lookup, .{ map, "beta" });
-    while (@resume(ra) != 1) {}
-    const va: u32 = try ra.result;
-    if (va != 200) std.debug.panic("want 200, got {d}", .{va});
+    while (ra.state == .yielded) @resume(ra, .{});
+    const va: u32 = try ra.state.done;
+    if (va != 200) return error.Want200;
     // miss
     const rb = try @spawn(gpa, lookup, .{ map, "gamma" });
-    while (@resume(rb) != 1) {}
-    const vb = rb.result catch |err| blk: {
-        if (err != error.NotFound) std.debug.panic("want NotFound, got {s}", .{@errorName(err)});
+    while (rb.state == .yielded) @resume(rb, .{});
+    const vb = rb.state.done catch |err| blk: {
+        if (err != error.NotFound) return error.WantNotFound;
         break :blk 0;
     };
-    if (vb != 0) std.debug.panic("want 0, got {d}", .{vb});
+    if (vb != 0) return error.WantZero;
     std.debug.print("ok: StringHashMap param\n", .{});
 }

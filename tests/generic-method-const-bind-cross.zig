@@ -6,6 +6,10 @@
 // proven by p10a); zirStructMethodRetTy ret_ty body evaluation resolves the instance namespace
 // (closure_get reads T from the instance captures).
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // A generic instance method call result across a suspend.
 // Expect: 6.
 fn Wrap(comptime T: type) type {
@@ -17,14 +21,14 @@ fn Wrap(comptime T: type) type {
 z_fn job() u32 {
     const w: Wrap(u32) = .{ .v = 5 };
     const x = w.get();
-    @yield();
+    _ = @yield();
     return x + 1;
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), job, .{});
-    while (@resume(rt) != 1) {}
-    const got: u32 = rt.result;
+    while (rt.state == .yielded) @resume(rt, .{});
+    const got: u32 = rt.state.done;
     if (got != 6) {
         std.debug.print("FAIL generic-method-const-bind-cross: got {d} want 6\n", .{got});
         return error.SnapshotViolation;
