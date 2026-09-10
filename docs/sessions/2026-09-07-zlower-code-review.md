@@ -738,8 +738,55 @@ call，ReleaseFast/Small 用裸 `.unreach`（z_lower.zig:5337，对标 Sema.anal
   - C4：while→for 专项。
   - 台账随批更新；C1 首拍即本轮执行。
 - **z_ 系裁决（2026-09-10 用户令）**：z_ 前缀保留（域标识，术语表覆盖），前缀后的词一律按
-  全词整改：`z_r_ld→z_resume_load`、`z_raddr→z_resume_addr`、`z_st→z_pc_store`、
-  `z_main→z_main_body` 等；`main/result/pc/store/load` 之类已是实词的保留。
+  全词整改：`z_r_ld→z_resume_load`、`z_raddr→z_resume_addr`、`z_st→z_pc_store` 等；
+  `z_main/z_merge_userset/z_hidden_param_count` 之类后缀已是实词的保留。
+- **C2 执行台账（2026-09-10，6821cbf6 之后，未关门）**：z_ 后缀第一波 202 处；发射器 p/q/f
+  三簇约 280 处（含 `ffcasted/ffbase/fse12` 解码：`head_frame/head_base/end_frame`）；
+  解码簇×3（`mp/icp/ica→marker_payload/call_op/call_arg_refs`）；`ZChildren` 家族；
+  `zret/t_arg→z_ret/task_arg_idx`；cancel 区；`it→case_iter`。
+- **C2 长尾清账（2026-09-10 续，同一未提交批）**：
+  ① survey/PlantCtx 字段：`npre→pre_station_count`、`pre_pre/pre_post→pre_segment_code/pre_tail_code`、
+  `oc_body→owned_main_body`、`n_*` 全族→`*_count`（85 处）；
+  ② 数字后缀族清零：`ap2/zld/zmr/s2/m2/bpay/btmp/sws2/sws4/sls/pls/vls2/bin2/ob2_idx/ob2_pay/
+  cond2_idx/d2_st_idx/ic_pay2/n2/datas2/datas3/tags3/main_body2/frame_carrier_ptr2→` 语义名；
+  ③ 自造缩写族：`lw×547→writer`、`s→self`（接收者，63 处）、`W→Self`、`m→member`、`ii→inst_idx`、
+  `ast→arm_site`、`sk→site_idx`、`lsp→body_loop_site`、`ca/ma→child_align/max_child_align`、
+  `vi→alloc_idx`、`zd→z_task_def`、`y→yield_pos`、`cbin/pbin/sbin→store_bin`、`doi/dop→operand_idx/dbg_operand`、
+  `ppi/ptg→pre_member/pre_tag`、`expand` 簇 `g_*/d_*→guard_*/done_*`、`d→decode`、`lt→lessThan`、
+  `idxs→child_body`、`nest→nest_depth`、`cb→cond_body_info`、`want→marker_kind`、`ei/Eu/Task/R/sizeT/
+  sizeF/StateU→spawn_error_union/task_ty/result_ty/task_size/frame_size/state_union_ty`、
+  `t_ref→task_ref`、`m_pay→marker_payload`、`ic_pl_op/ic_pay/ic_args→inner_call_*`、`loc→marker_loc`；
+  ④ 结构体字段 bug 实锤修复：`ZChildren.b`（成员访问早已改 `.bodies`，字段定义漏改，ast-check
+  不查成员 → build 才会炸）；
+  ⑤ while→for 本轮 12 处（`flat_len` 家族 11＋`z_station_count` 1）。
+- **C2 长尾清账 II（2026-09-10 续，同一未提交批，全量普查收尾）**：
+  ① 短名/单字母：`why→reason`（含 `Why→Reason` 枚举）、`has→has_spill`、`z（捕获）→spill_mark`、`nb→body_inst`、
+  `sa→arg_ref`、`son→switch_owner_nav`、`con→cond_owner_nav`、`yi→yield_inst`、`bd→body`、`co→owner_inst/
+  cond_owner_inst`、`cc/cci→cond_operand/cond_operand_idx`、`fls/var_ls/slot_ls/frame_ls→loop_site/var_loop_site/
+  slot_loop_site/frame_loop_site`、`pf→prefix_buf`、`pjj→pre_station_idx`（while→for）、`ai/arm_i→arm_idx`、
+  `l→body_len`、`top→cancel_prefix`、`lt→last_tag`、`as（捕获）→arm_site`、`ok→shape_ok`、`Ctx/Res→
+  VisitContext/VisitResult`、`t_id/f_id→then_id/else_id`（Air 字段 `.t_id/.f_id` 保留）；
+  ② 调用解码两簇统一：循环侧 `cicp/cicp_pay/c_na/c_ica/cs_users/ccref/ccval→cond_call_op/cond_call_payload/
+  cond_arg_count/cond_call_args/cond_user_args/cond_callee_ref/cond_callee_value`；switch 侧 `sicp/sicp_pay/
+  s_na/s_ica/ss_users/scref/scval/scfty/scfinfo→arm_call_op/arm_call_payload/arm_arg_count/arm_call_args/
+  arm_user_args/arm_callee_ref/arm_callee_value/arm_callee_ty/arm_callee_info`；
+  ③ 缩写族：`ncase→case_count`、`ZSnap→ZSnapshot`、`snap/snap_c→leaf_snapshot/comp_snapshot`、`sw_op→switch_op`、
+  `tail_glob_*→tail_global_*`、`seg_bufs→segment_buffers`、`*_c（状态 tag）→*_tag`、`running_st_idx→running_state_idx`、
+  `car_*→carrier_*`、`callee_fi→callee_func_idx`、`arg_pi→param_ordinal`、`go_nav→generic_owner_nav`、
+  `apRef/apExtra→writableRef/writableExtra`、`vfield→var_field_idx`、`child_r/task_r/null_r→child_result_ref/
+  task_ref_arg/null_ref_arg`、`pc_st_idx→pc_store_idx`、`ftypes/fvals→frame_types/frame_values`；
+  ④ 扫描结论：`len<=3` 仅余业界惯例（`ctx/_/sub/tid`），数字名仅余物理语义与上游 Air 标签
+  （`u32/u8/pc_offset32/struct_field_ptr_index_N`）与 `z_main`/`z_ret` 域名词。
+- **日志串命名规则（2026-09-10 用户令）**：log/debug 格式串内嵌的变量名**随改名同步**，
+  与实参名保持一致（`why={s}`→`reason={s}`）——可读性优先于“与 HEAD 逐字相同”。
+  字符串字面量比对仍作为漂移探针，但仅检未预期的串变化；已预期的改名在台账登记。
+- **C3 硬教训×4（方法论）**：④ 英文常用词（`it`/`a`/`b`/`m`/`d`/`s`）只可**按行 code 段**替换
+  （字符串与注释必须先剥离/分区），全文替换会污染注释与格式串；逐名 `counts` 断言＋收尾
+  零残留扫描是唯一可接受的执行方式。
+- **硬教训×3（方法论）**：① `ast-check` 只是语法解析——成员访问（`.z_ns`）被 lookbehind
+  排除后残留不断语义，必须全扫 `.old`＋走 build；② 切片区间 `[0..name]` 的 `.` 前导绕过
+  lookbehind（`zypos/s_users/cfinfo` 三连中招），扫描必须用放宽模式复查；③ 英文常用词
+  （`it`）禁止全文替换——35 处注释被污染后回滚，替换脚本必须按 code/comment 分区。
 
 ### 13.20 命名审计#4（2026-09-09 补：WIP 改名方向验收＋Release 门禁关闭）
 
@@ -961,3 +1008,109 @@ JIT `MaterializationUnit`、寄存器分配 rematerialization、后端注释 “
   `z_blockaddr`→`z_labeladdr`（14 文件 53/53 对称，LLVM 侧术语零触动）；
   审计②死 blockaddr 实锤删除（`1031a68f`）；审计①R-head 重派生入 phase-2；
   ids 缩动态集延后（S/pre id 仍存 pc，审计成本＞收益）；拆分延后（P4 关账后）。
+
+### 13.23 标识符全量审计（2026-09-09 补，用户令：非惯例即整改；禁止白名单抽样）
+
+**方法（本文档永久规程）**：`grep` 全量抽取声明点（var/const/fn/params/结构体字段/捕获）→
+`sort | uniq -c` → 逐条过筛。**禁止白名单搜索**（白名单=自我安慰，必然漏）。判定标尺：
+①显而易见的行业惯例（i/j/k/idx/len/ptr/ty/tag/gpa/...）→ 放行；②其余一律整改——缩写、
+自造词、编号副本、依赖上下文才懂的名字，全部非法。**好名字不依赖上下文**。
+
+**实测规模**：1546 个唯一标识符，逐条审计后剩三类病：
+
+**A. 编号后缀系（用户点名“什么鬼”，14 个）**——编号＝代码版本史化石，无语义：
+- `bin2`（嵌套 fn，无 `bin` 对照——2 是纯噪音；改 `apply_pair` 或语义名）
+- `datas3`/`tags3`（datas/tags 的第 3 代副本——每代残留一份）
+- `ic_pay2`/`n2`/`ob2_idx`/`ob2_pay`/`main_body2`/`frame_carrier_ptr2`/`cond2_idx`/
+  `d2_st_idx`/`ap2`/`s2`/`t2`（“第二个版本”普查：t2×15 最毒）
+- `z_resume_1_id`/`z_section_1_id`/`z_section_2_id`（编号 id：应语义命名或加注释解释 1/2 含义）
+**处方**：全部去编号＝按角色重命名；同域多实例用容器名＋循环变量，不用后缀代际。
+教训：**编号后缀出现＝改名时偷懒**（原件叫 x 就顺手叫 x2），每个都该问“它和 x 什么区别”。
+
+**B. 残留缩写（有全称可3行内确认，机械改）**：
+`lw`×540（LowerWriter——上游零命中，纯自造；改 `writer`，churn 最大但机械）／
+`ppi`×9（pre_pre inst→`pre_pre_inst`）／`nb`×8（node body→`body_inst`）／`zd`×6
+（z_task def→`task_def`）／`er`×5（early ret→`early_ret`）／`sa`×12＋`sai`×2
+（straight alloc→`straight_alloc`）／`sk`×9（site index→`site_idx`）／`vi`×3（var index→
+`var_idx`）／`soi`×2（switch operand index→`switch_operand_idx`）／`son`×2（switch owner
+nav→`owner_nav`）／`eno`×2（enum operand→`operand_inst`）／`ii`×2（inst index→`inst_idx`）／
+`bd`×2（body→`body`）／`lad`×2（loop alloc def→`alloc_def`）／`mp`×4（payload→`payload`）／
+`ptg`×4（payload tag→`payload_tag`）／`doi`×4／`dop`×4（data operand/def index 解码后命名）／
+`ca`×4／`ma`×4（child align/max align→`child_align`/`max_align`）／`zmr`×2（z spill mark→
+`spill_mark`）／`zld`×3（z load→`load_idx`）／`has`×3（bool→意图名如 `has_join`）／
+`exp`×3（expansion→`expansion`）／`lt`×4（comparator：边界惯例，建议 `less_than`）／
+`uri`等零散单例按址解码。`pt`/`zcu`/`gpa`/`ip`/`idx`/`len`/`ptr`/`ty` 系上游惯例→放行。
+
+**C. while 手写计数循环（30 处可 for 化，专项）**——用户判例：
+```zig
+// NO（循环变量污染外层命名空间；var 先声明后循环 = 两步手写）
+var k: usize = 0;
+while (k < kids.n) : (k += 1) { ... kids.b[k] ... }
+// YES（作用域自包含；编译器管步进；continue/break 照常支持）
+for (0..kids.n) |k| { ... kids.b[k] ... }
+```
+实测 30 处（脚本匹配 `var X = 0; while (X < N) : (X += 1)`，逐处核体内无变量改写、纯计数）：
+`flat_len` 家族 13（cursor×11：L3036/4317/4654/4822/5404/6244/6298/6399/6504/6892/6922；
+`j`×2：L6840/8311）＋`marker_spill_idx < survey.spill_values.items.len`×7＋`spill_idx`×3＋
+`user_idx < inst_count`×2＋`inst_idx < inst_count`×1＋`body_idx < bodies.items.len`×1＋
+`ci < nchain`×1＋`k < operand_count`×1（L8734，用户原例同款）＋`bi < bodies.items.len`×1。
+**判定规则（写入规范）**：步进恒 +1 且循环变量不外用时，**必须 for**；仅当变量必须在循环后
+存活、步进非单位、或循环变量被故意改写时才许 while（此时注释说明）。旁证：for 循环同样支持
+`continue`/`break`（含标签），作用域自包含反而消除“循环变量被后续误用”类 bug。
+
+**D. 注释联动**：改名必须同 commit 更新引用该名的注释/文档（本轮已发现“注释引用已删名”
+前科多处）；验收＝`grep 旧名` 全仓库零命中。
+
+**执行**：A 批（编号系 14 个）→ B 批（缩写 24 组，含 lw 大件）→ C 批（while→for 30 处）→
+D 验证。全部零行为，矩阵即证（双绿）。**新规入 AGENTS.md**：禁止编号后缀命名、禁止 ≤3 字母
+新缩写（白名单除外）、计数循环必须 for。
+
+### 13.24 缩写甄别复核（2026-09-09 补，用户令：逐个查，不许想当然）
+
+**方法**：`grep -rw <tok> --include=*.zig src/ | grep -v src/z_lower.zig` 统计上游（排除本文件）
+命中数，并逐条看**语义角色**是否与本处一致。命中数高 ≠ 惯例——可能是同形异义。
+
+| 记号 | 上游命中 | 上游语义角色 | 本处语义 | 判定 |
+|---|---|---|---|---|
+| `gpa` | 6509 | `gpa: Allocator`（全仓惯例） | 同 | ✅放行 |
+| `zcu` | 11978 | `zcu: *Zcu`（全仓惯例） | 同 | ✅放行 |
+| `pt` | 7312 | `pt: Zcu.PerThread`（Sema.zig:41 等） | 同 | ✅放行 |
+| `lw` | 4 | **riscv64 指令助记符 `.lw`（load word）** | LowerWriter | ⚠️非同源；用户降级暂留，改名 `writer` 待裁 |
+| `nb` | 10 | **x86_64 条件码 `.nb`（not below）** | container body 循环变量 | ❌同形异义→`body_inst` |
+| `vi` | 231 | **aarch64 `ValueInstruction` 缩写**（`initial_vi`/`def_vi`） | alloc_defs 循环下标 | ❌同形异义（且上游用法是类型名非下标）→`var_idx` |
+| `mp` | 1 | 仅注释文本 | `ty_pl.payload` | ❌无惯例→`payload` |
+| `ppi` | 0 | — | pre_pre 元素 | ❌→`pre_pre_inst` |
+| `zd` | 0 | — | z_task_defs 元素 | ❌→`task_def` |
+| `er` | 0 | — | early ret 指针 | ❌→`early_ret` |
+| `sk` | 0 | — | site 下标 | ❌→`site_idx` |
+| `ptg` | 0 | — | payload tag | ❌→`payload_tag` |
+| `zmr` | 0 | — | z spill mark | ❌→`spill_mark` |
+| `zld` | 0 | — | z load（resume head 现载） | ❌→`load_idx`（z 域词，术语表另册） |
+| `ca` / `ma` | 0 / 0 | — | child align / max align | ❌→`child_align`/`max_align` |
+| `doi` / `dop` | 0 / 0 | — | operand index / operand ref | ❌→`operand_idx`/`operand_ref` |
+
+**结论**：仅 `gpa`/`zcu`/`pt` 三项经得起“上游惯例”核验（用户判断准确）；`lw` 是真缩写但被
+用户降级；`nb`/`vi` 两项最阴险——**与上游同名但语义毫不相干**（ISA 条件码／ValueInstruction），
+属“伪惯例”，比纯自造更危险（查上游会得到“命中很多”的假安全信号）。其余 11 组 0 命中，全部整改。
+**教训固化**：核验惯例必须查**语义角色**，不能只查命中数；`grep -w` 后要读上下文。
+
+### 13.25 对方进度抽查（2026-09-10 补，用户令：高速前进中）
+
+**基线**：矩阵 108/15/0/0（total=123，双绿，T2 closeout 66bf4248）；P4-4 T2 双步并进
+（8aad88e9 loop-arm head crossing spill＋ecb51013 nested if-blocks）；squeeze 三批连发
+（cd30914d extraData系＋403b2d43 then_b/else_b系＋bf05bfa8 bodies/slices系，均±对称纯改名）；
+6821cbf6 全普查改名 ~700 处（r_ty→result_ty 等，引用 review 13.23）。
+
+**WIP（未提交 843+/859-）审计结论：纯改名＋循环改形，零逻辑混入**：
+- 逻辑关键字全对称：return false −34/+34、return null −13/+13、append −231/+231、
+  orelse return −23/+23、zTodo −0/+0、unreachable −2/+2——逐行搬运，无行为漂移；
+- §13.24 改名方向验证：`nb`→`body_member`（优于处方 `body_inst`——迭代的是 member 而非
+  泛 inst）、`vi`→`alloc_idx`（优于处方 `var_idx`——精确到 alloc 域）、附带 `vfield`→`var_field`、
+  `v_ty`→`var_ty`（v* 家族顺手扩展）；
+- §13.23 C 批兑现：`while (cursor < flat_len)` 11→0，`for (0..` +19——for 化进行中；
+- 新增短标识符：仅 `tag`（豁免级）——**无新债**；
+- §13.24 残留：ppi×9/zd×5/sk×9/ptg×10/zmr×5/zld×6/ca×8/ma×8/doi×4/dop×6/lw×540 在 WIP
+  队列中（nb/vi/mp/doi/dop 部分消化）。
+
+**评价**：改名质量连续两轮优于处方（cond_extra、seg_f/t、body_member、alloc_idx）——说明
+概念在作者脑中是清晰的，之前只是“懒得拼全称”。保持当前节奏：WIP 合批后复验矩阵＋残留清零。
