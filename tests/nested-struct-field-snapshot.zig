@@ -1,4 +1,8 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // V71 graduated: a multi-level field_val chain (s.inner.x) snapshot read across a suspend plus a
 // user write s.inner.x=9 between definition and suspend -- snapshot semantics: v = 5 from
 // definition time. V69 rejected it conservatively
@@ -19,18 +23,18 @@ z_fn job() u32 {
     var s = Outer{ .inner = .{ .x = 5, .y = 3 }, .tag = 1 };
     const v = s.inner.x;
     s.inner.x = 9;
-    @yield();
+    _ = @yield();
     return v * 1000 + s.inner.x;
 }
 
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), job, .{});
-    while (@resume(rt) != 1) {}
+    while (rt.state == .yielded) @resume(rt, .{});
     const expected: u32 = 5009;
-    if (rt.result != expected) {
-        std.debug.print("FAIL nested-struct-field-snapshot: got {d} want 5009\n", .{rt.result});
+    if (rt.state.done != expected) {
+        std.debug.print("FAIL nested-struct-field-snapshot: got {d} want 5009\n", .{rt.state.done});
         return error.SnapshotViolation;
     }
-    std.debug.print("ok nested-struct-field-snapshot: {d}\n", .{rt.result});
+    std.debug.print("ok nested-struct-field-snapshot: {d}\n", .{rt.state.done});
 }

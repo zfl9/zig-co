@@ -5,23 +5,30 @@
 // memory-form suspend stores) -- the while (@resume(leaf) != 1) inside mid exits normally, leaf's return
 // signal travels back to mid correctly, and the 71 assertion passes.
 const std = @import("std");
-z_fn leaf(x: u32) u32 {
-    @yield();
+pub const ztask_meta = struct {
+    pub const ResultType = error{OutOfMemory}!u32;
+    pub const ResumeArg = struct {};
+};
+// NOTE: errunion return keeps the spawn gate happy (ResultType is unit-scoped);
+// the leaf never actually errors.
+z_fn leaf(x: u32) error{OutOfMemory}!u32 {
+    _ = @yield();
     return x * 10;
 }
-z_fn mid(gpa: std.mem.Allocator) !u32 {
-    const rt = try @spawn(gpa, leaf, .{7});
+// NOTE: inferred error set explicitized (z_fn with inferred error set is rejected).
+z_fn mid(gpa: std.mem.Allocator) error{OutOfMemory}!u32 {
+    const sub = try @spawn(gpa, leaf, .{7});
     // wait for the subtask to finish
-    while (@resume(rt) != 1) {}
-    @yield();
-    return rt.result + 1;
+    while (sub.state == .yielded) @resume(sub, .{});
+    _ = @yield();
+    return (try sub.state.done) + 1;
 }
 pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
     const gpa = gpa_state.allocator();
     const rt = try @spawn(gpa, mid, .{gpa});
-    while (@resume(rt) != 1) {}
-    const got: u32 = try rt.result;
+    while (rt.state == .yielded) @resume(rt, .{});
+    const got: u32 = try rt.state.done;
     if (got != 71) { std.debug.print("FAIL p01: got {d} want 71\n", .{got}); return error.SnapshotViolation; }
     std.debug.print("ok p01: {d}\n", .{got});
 }
