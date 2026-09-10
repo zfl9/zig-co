@@ -1,9 +1,16 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = void;
+    pub const ResumeArg = struct {};
+};
 z_fn counter() void {}
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const root = try @spawn(alloc, counter, .{});
-    const s = @resume(root);
-    if (s != 1) @panic("empty z_fn should be immediately done"); // 1=done
+    // No yield: already done, no drive allowed (re-driving done is UB).
+    switch (root.state) {
+        .done => {},
+        else => return error.NotImmediatelyDone,
+    }
 }

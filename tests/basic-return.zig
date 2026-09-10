@@ -1,4 +1,8 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 z_fn mid() u32 {
     return 43;
 }
@@ -10,7 +14,10 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, root, .{});
     std.debug.print("after spawn\n", .{});
-    const s1 = @resume(rt);
-    std.debug.print("s1={d}\n", .{s1});
-    if (rt.result != 7) @panic("value mismatch");
+    // No yield: already done, no drive allowed (re-driving done is UB).
+    switch (rt.state) {
+        .done => {},
+        else => return error.NotImmediatelyDone,
+    }
+    if (rt.state.done != 7) return error.ValueMismatch;
 }
