@@ -4499,6 +4499,105 @@ const PlantSurveyOutcome = union(enum) {
     proceed,
 };
 
+// Nested if-block admission inside a loop suspend-arm tail (read-only, zero mutation;
+// false keeps the gate rejecting). The admitted block travels whole into the arm tail
+// (assembly carries arm items verbatim; the flat rewrite scan already visits body
+// members, so var-framing covers them with no walker change). Admit iff single-level
+// control (direct members pure-data/load/store/dbg/br plus one level of cond_br),
+// every inner br targets the block itself (self-contained if/else, no escape edges
+// into the rebuilt arm), and every member operand is resume-road safe: constants,
+// .arg, registered var-allocs (the rewrite swaps their users to dominating frame
+// slots), in-subtree defs, or arm-tail defs before the block (same-iteration values).
+// Head-defined or outside-arm values would be use-before-def on the resume road (the
+// head is skipped past R1) and stay rejected; generalizing that is crossing-spill
+// work, not this gate.
+fn loopArmNestedBlockOk(
+    sema: *const Sema,
+    blk: Air.Inst.Index,
+    arm: []const Air.Inst.Index,
+    blk_pos: usize,
+    ls: *const ZLoopSite,
+) Zcu.SemaError!bool {
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    const gpa = sema.gpa;
+    const bpay = datas[@intFromEnum(blk)].ty_pl.payload;
+    const btmp = airViewOf(sema);
+    const bex = btmp.extraData(Air.Block, bpay);
+    const bbody = bodyOf(sema.air_extra.items, bex.end, bex.data.body_len);
+    var walker = FindWalker{ .sema = sema };
+    var safe: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
+    defer safe.deinit(gpa);
+    // Prologue-dominated roots (.arg is always live) plus registered var-allocs
+    // (their users become frame-slot refs under the rewrite).
+    const flat_len: u32 = @intCast(sema.air_instructions.len);
+    var fi: u32 = 0;
+    while (fi < flat_len) : (fi += 1) {
+        if (tags[fi] == .arg) safe.put(gpa, @enumFromInt(fi), {}) catch return false;
+    }
+    for (ls.alloc_defs.items) |ad| safe.put(gpa, ad, {}) catch return false;
+    // Arm-tail defs before the block (same linear region, order preserved into the
+    // rebuilt arm; refs to later tail would be forward refs). The marker and inner
+    // call are filtered from emission and must never be referenced.
+    for (arm[ls.pos + 1 .. blk_pos]) |ai| {
+        if (ai == ls.marker or ai == ls.inner) continue;
+        safe.put(gpa, ai, {}) catch return false;
+    }
+    for (bbody) |bi| {
+        const bt = tags[@intFromEnum(bi)];
+        const admitted = compPureData(bt) or bt == .store or bt == .store_safe or
+            bt == .br or bt == .cond_br;
+        if (!admitted) return false;
+        if (bt == .br and datas[@intFromEnum(bi)].br.block_inst != blk) return false;
+        if (bt == .cond_br) {
+            if (!try nestedCondArmsOk(sema, bi, blk, &walker, &safe)) return false;
+        }
+        const oc = try walker.visit(bi, .{ .verify = &safe });
+        if (!oc.ok) return false;
+        safe.put(gpa, bi, {}) catch return false;
+    }
+    return true;
+}
+
+// One-level cond arms inside an admitted nested block (read-only; shares the caller's
+// safe set: arm members verify in order against it, then leave it — defs local to one
+// arm must not leak into the other arm or past the cond).
+fn nestedCondArmsOk(
+    sema: *const Sema,
+    cond: Air.Inst.Index,
+    blk: Air.Inst.Index,
+    walker: *FindWalker,
+    safe: *std.AutoHashMapUnmanaged(Air.Inst.Index, void),
+) Zcu.SemaError!bool {
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    const gpa = sema.gpa;
+    const cx = airViewOf(sema).extraData(
+        Air.CondBr,
+        datas[@intFromEnum(cond)].pl_op.payload,
+    );
+    const xitems = sema.air_extra.items;
+    const then_b = bodyOf(xitems, cx.end, cx.data.then_body_len);
+    const else_b = bodyOf(xitems, cx.end + cx.data.then_body_len, cx.data.else_body_len);
+    for ([2][]const Air.Inst.Index{ then_b, else_b }) |ab| {
+        var added: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        defer added.deinit(gpa);
+        for (ab) |aj| {
+            const ajt = tags[@intFromEnum(aj)];
+            const admitted = compPureData(ajt) or ajt == .store or ajt == .store_safe or
+                ajt == .br;
+            if (!admitted) return false;
+            if (ajt == .br and datas[@intFromEnum(aj)].br.block_inst != blk) return false;
+            const ao = try walker.visit(aj, .{ .verify = safe });
+            if (!ao.ok) return false;
+            added.append(gpa, aj) catch return false;
+            safe.put(gpa, aj, {}) catch return false;
+        }
+        for (added.items) |aj| _ = safe.remove(aj);
+    }
+    return true;
+}
+
 
 fn plantSurveyShape(
     pt: Zcu.PerThread,
@@ -5362,6 +5461,13 @@ fn plantSurveyShape(
                     continue;
                 }
                 if (k > ls.pos and k != arm.len - 1 and k != arm.len - 2) {
+                    // Nested if-blocks travel whole into the arm tail (single-level
+                    // control + resume-road-safe operands per the helper; anything
+                    // beyond that stays rejected for crossing-spill work).
+                    if (at == .block) {
+                        if (!try loopArmNestedBlockOk(sema, ai, arm, k, ls)) return .rejected;
+                        continue;
+                    }
                     if (!compPureData(at) and at != .store and at != .store_safe and
                         at != .load and at != .dbg_stmt and at != .dbg_empty_stmt)
                         return .rejected;
