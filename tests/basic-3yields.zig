@@ -18,16 +18,12 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const root = try @spawn(alloc, worker, .{3});
     var n: u32 = 0;
-    outer: while (true) {
+    // Each drive passes one yield; the final drive completes the task.
+    while (root.state == .yielded) {
         @resume(root, .{});
-        switch (root.state) {
-            .yielded => n += 1,
-            .done => break :outer,
-            else => return error.UnexpectedState,
-        }
+        n += 1;
     }
     std.debug.print("yields={d}\n", .{n});
-    // 3 yields, but the spawn already observes the first suspension: 2 yielded rounds
-    if (n != 2) return error.YieldCountMismatch;
+    if (n != 3) return error.YieldCountMismatch;
     if (root.state.done != 3) return error.ValueMismatch;
 }

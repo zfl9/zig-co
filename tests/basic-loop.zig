@@ -11,11 +11,8 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const root = try @spawn(alloc, counter, .{3});
-    // converges to done; re-driving a done task is UB, so assert via state reads
-    while (true) {
-        @resume(root, .{});
-        if (root.state == .done) break;
-    }
+    // Drive while suspended; re-driving a done task is UB, so assert via state reads.
+    while (root.state == .yielded) @resume(root, .{});
     switch (root.state) {
         .done => {},
         else => return error.LdoneBroken,
