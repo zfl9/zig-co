@@ -8,6 +8,10 @@
 //       inference do not consistently follow the declared return type.
 // Expected end state: rt.result is always error{B}!u32 (consistent with the anyerror control).
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = E2!u32;
+    pub const ResumeArg = struct {};
+};
 // [Presentation probe] The error path of an explicit error set return: how rt.result presents.
 // Control against zfn-error-union (anyerror), where if unwrapping works; for an explicit error set
 // (E2), is it
@@ -15,14 +19,14 @@ const std = @import("std");
 // assert (for triage evidence).
 const E2 = error{B};
 z_fn job() E2!u32 {
-    @yield();
+    _ = @yield();
     return error.B;
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), job, .{});
-    while (@resume(rt) != 1) {}
-    const raw = rt.result;
+    while (rt.state == .yielded) @resume(rt, .{});
+    const raw = rt.state.done;
     if (raw) |v| {
         std.debug.print(
             "errset-error-path: BUG payload={d} type={s} (should take the error path)\n",
