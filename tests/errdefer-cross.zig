@@ -1,18 +1,22 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = E4!u32;
+    pub const ResumeArg = struct {};
+};
 // errdefer modifies a global plus an error-path return across a suspend (the errdefer should fire when the
 // task's error propagates). Expect: error.Trigger (rt.result presentation of the error) and g_ev==100.
 var g_ev: u32 = 0;
 const E4 = error{Trigger};
 z_fn job() E4!u32 {
     errdefer g_ev += 100;
-    @yield();
+    _ = @yield();
     return error.Trigger;
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), job, .{});
-    while (@resume(rt) != 1) {}
-    if (rt.result) |_| {
+    while (rt.state == .yielded) @resume(rt, .{});
+    if (rt.state.done) |_| {
         std.debug.print("FAIL errdefer-cross: expected error\n", .{});
         return error.SnapshotViolation;
     } else |e| {

@@ -1,6 +1,10 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = anyerror!u32;
+    pub const ResumeArg = struct {};
+};
 var cleaned: bool = false;
-z_fn faily() anyerror!u32 { @yield(); return error.Boom; }
+z_fn faily() anyerror!u32 { _ = @yield(); return error.Boom; }
 z_fn worker() anyerror!u32 {
     errdefer cleaned = true;
     const v = try z_call faily();
@@ -10,7 +14,7 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{});
-    while (@resume(rt) != 1) {}
-    const r = rt.result catch 0;
-    if (r != 0 or !cleaned) std.debug.panic("r={any} cleaned={}", .{ r, cleaned });
+    while (rt.state == .yielded) @resume(rt, .{});
+    const r = rt.state.done catch 0;
+    if (r != 0 or !cleaned) return error.SnapshotViolation;
 }
