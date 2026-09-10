@@ -8,24 +8,28 @@ const std = @import("std");
 // a user write opt.?.x=9 before the suspend -- graceful compile-time reject (snapshot violation).
 // V69 silently produced 9009; V70 the dep guard took the Full form (drilling the optional_payload chain root
 // down to the frame-slot opt) plus user-write reverse tagging, precisely rejecting the write-crossing window.
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 const Pair = struct { x: u32, y: u32 };
 
 z_fn job() u32 {
     var opt: ?Pair = Pair{ .x = 5, .y = 3 };
     const v = opt.?.x;
     opt.?.x = 9;
-    @yield();
+    _ = @yield();
     return v * 1000 + opt.?.x;
 }
 
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), job, .{});
-    while (@resume(rt) != 1) {}
+    while (rt.state == .yielded) @resume(rt, .{});
     const expected: u32 = 5009;
-    if (rt.result != expected) {
-        std.debug.print("FAIL opt-unwrap-field-snapshot: got {d} want 5009\n", .{rt.result});
+    if (rt.state.done != expected) {
+        std.debug.print("FAIL opt-unwrap-field-snapshot: got {d} want 5009\n", .{rt.state.done});
         return error.SnapshotViolation;
     }
-    std.debug.print("ok opt-unwrap-field-snapshot: {d}\n", .{rt.result});
+    std.debug.print("ok opt-unwrap-field-snapshot: {d}\n", .{rt.state.done});
 }
