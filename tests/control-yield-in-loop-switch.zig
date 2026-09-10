@@ -1,4 +1,8 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // New scenario (v48 pre-scan recurses into condbr branches, v46 branch snapshots): a switch
 // branch inside a loop with @yield. Each round takes a different branch by the parity of i, with
 // 2/1 suspends each.
@@ -9,12 +13,12 @@ z_fn worker() u32 {
     while (i <= 8) : (i += 1) {
         switch (i % 2) {
             0 => {
-                @yield();
+                _ = @yield();
                 acc += i;
             },
             else => {
-                @yield();
-                @yield();
+                _ = @yield();
+                _ = @yield();
                 acc += i;
             },
         }
@@ -25,13 +29,12 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{});
-    var sig: u8 = 0;
     var round: usize = 0;
-    while (sig != 1) {
-        sig = @resume(rt);
+    while (rt.state == .yielded) {
+        @resume(rt, .{});
         round += 1;
-        if (round > 500) @panic("too many rounds");
+        if (round > 500) return error.TooManyRounds;
     }
-    if (rt.result != 36) @panic("value mismatch");
-    std.debug.print("r:{d}\n", .{rt.result});
+    if (rt.state.done != 36) return error.ValueMismatch;
+    std.debug.print("r:{d}\n", .{rt.state.done});
 }
