@@ -158,8 +158,12 @@ fi
 # _zjob files deleting each other).
 RUN_DIR="$OUT_DIR/z${SHORT}_$$"
 mkdir -p "$RUN_DIR" 2>/dev/null || RUN_DIR="$OUT_DIR"
-CC_T="${ZIG_CO_CC_T:-300}"
-RUN_T="${ZIG_CO_RUN_T:-60}"
+# Compile/run budgets. WARNING: CC_T is currently a verdict-correctness knob, not just a
+# speed knob. 53 cases compile for 300-900s before dying by SIGABRT (B1, infinite recursion
+# in findUnskippedRec), so a small CC_T reports them as TIMEOUT instead of CRASH. Use
+# ZIG_CO_CC_T=900 to get the true outcome; see docs/zpass-open-issues.md sections 1 and 2.
+CC_T="${ZIG_CO_CC_T:-60}"
+RUN_T="${ZIG_CO_RUN_T:-10}"
 
 collect_cases() {
     local f name
@@ -289,7 +293,10 @@ pool_launch() {
     local out
     out="$RUN_DIR/_zjob_c${idx}.out"
     OUTFILES[$idx]="$out"
-    (run_one "$(basename "${CASES[$idx]}" .zig)" "${CASES[$idx]}" > "$out" 2>&1) &
+    # Drop the job's stderr: when a compile dies from a signal, bash appends its own
+    # "<script>: line N: PID Aborted <cmd>" status report, which would otherwise land
+    # in the OUT file and masquerade as an extra verdict line.
+    (run_one "$(basename "${CASES[$idx]}" .zig)" "${CASES[$idx]}" > "$out") 2>/dev/null &
     idx=$((idx+1)); running=$((running+1))
 }
 
@@ -298,7 +305,8 @@ pool_launch() {
 # Per-case OUT files persist until read; the no-verdict guard counts the case as
 # RUNFAIL (never lets cases vanish silently).
 pool_run() {
-    local total i got kind name line cname
+    local total i kind name line cname
+    local -a vlines
     total=${#CASES[@]}
     [ "$total" -eq 0 ] && return 0
     idx=0; running=0
@@ -314,22 +322,28 @@ pool_run() {
         done
     done
     for i in $(seq 0 $((total-1))); do
-        got=0
+        # Only verdict-shaped lines count. Anything else is stray output (bash
+        # job-status reports, compiler noise) and must never be classified.
+        vlines=()
         while IFS= read -r line; do
-            [ -z "$line" ] && continue
-            got=1
+            case "$line" in
+                PASS\ *|REJECT\ *|COMPILED\ *|RUNFAIL\ *|TIMEOUT\ *|CRASH\ *) vlines+=("$line") ;;
+            esac
+        done < "${OUTFILES[$i]}"
+        if [ "${#vlines[@]}" -eq 1 ]; then
+            line="${vlines[0]}"
             kind=$(classify "$line")
             CNT[$kind]=$((CNT[$kind]+1))
             name=$(echo "$line" | awk '{print $2}')
             name="${name%:}"
             is_green "$kind" || record_red "$name" "$kind"
             echo "$line"
-        done < "${OUTFILES[$i]}"
-        if [ "$got" -eq 0 ]; then
-            CNT[runfail]=$((CNT[runfail]+1))
+        else
             cname="$(basename "${CASES[$i]}" .zig)"
+            CNT[runfail]=$((CNT[runfail]+1))
             record_red "$cname" runfail
-            echo "RUNFAIL $cname: job produced no verdict (OUT dir full or scheduler anomaly?)"
+            echo "RUNFAIL $cname: expected exactly 1 verdict, saw ${#vlines[@]} (scheduler anomaly?)"
+            for line in "${vlines[@]}"; do echo "  stray: $line"; done
         fi
         rm -f "${OUTFILES[$i]}"
     done
