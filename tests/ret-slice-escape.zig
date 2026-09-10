@@ -4,16 +4,20 @@ const std = @import("std");
 // (it may crash, read garbage or
 // happen to work -- either way a semantic decision is needed: reject it, or document the lifetime).
 
+pub const ztask_meta = struct {
+    pub const ResultType = []u32;
+    pub const ResumeArg = struct {};
+};
 z_fn job() []u32 {
     var buf: [4]u32 = .{ 1, 2, 3, 4 };
-    @yield();
+    _ = @yield();
     return &buf;
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), job, .{});
-    while (@resume(rt) != 1) {}
-    const got: []u32 = rt.result;
+    while (rt.state == .yielded) @resume(rt, .{});
+    const got: []u32 = rt.state.done;
     std.debug.print("ret-slice-escape: got={d},{d},{d},{d}\n", .{ got[0], got[1], got[2], got[3] });
     if (got[0] != 1) return error.SnapshotViolation;
 }
