@@ -1,15 +1,19 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // A 12-parameter z_fn (register-spill boundary) summing across a suspend.
 // Expect: 78 (1..12).
 z_fn job(a: u32, b: u32, c: u32, d: u32, e: u32, f: u32, g: u32, h: u32, i: u32, j: u32, k: u32, l: u32) u32 {
-    @yield();
+    _ = @yield();
     return a + b + c + d + e + f + g + h + i + j + k + l;
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), job, .{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 });
-    while (@resume(rt) != 1) {}
-    const got: u32 = rt.result;
+    while (rt.state == .yielded) @resume(rt, .{});
+    const got: u32 = rt.state.done;
     if (got != 78) {
         std.debug.print("FAIL manyarg-cross: got {d} want 78\n", .{got});
         return error.SnapshotViolation;
