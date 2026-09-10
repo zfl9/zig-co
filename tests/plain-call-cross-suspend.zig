@@ -1,4 +1,8 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // M2.5 ordinary const-call result promotion: an ordinary (non-z_call) function call whose result is
 // bound to a
 // const and used across a suspend. AstGen does not generate an alloc for a local const (a bare call
@@ -13,7 +17,7 @@ fn helper(x: u32) u32 {
 }
 z_fn worker() u32 {
     const a = helper(4); // 12: evaluated before the suspend -> promoted to frame slot pj=0
-    @yield();
+    _ = @yield();
     const b = helper(a + 1); // 39: evaluated after the suspend with no later event -> not promoted
     return a + b; // 51: the cross-segment read of a must go through a slot reload
 }
@@ -21,6 +25,6 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{});
-    while (@resume(rt) != 1) {}
-    if (rt.result != 51) @panic("want 51");
+    while (rt.state == .yielded) @resume(rt, .{});
+    if (rt.state.done != 51) return error.Want51;
 }

@@ -1,4 +1,8 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // plain boundaries inside a z_fn plus an anytype generic (originally B2, where a plain call to a
 // z_fn was illegal)
 // Inside a z_fn, call a plain helper in the same segment, then @yield and use the anytype generic
@@ -10,12 +14,12 @@ z_fn leafAdd(a: u32, b: u32) u32 {
 z_fn worker() u32 {
     const p = plainHelper(3); // 6, same-segment plain call
     const v = z_call leafAdd(p, 1); // 7, cross-segment non-generic z_call
-    @yield();
+    _ = @yield();
     return v; // use the anytype result across segments
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), worker, .{});
-    while (@resume(rt) == 0) {}
-    if (rt.result != 7) @panic("plain generic anytype fail");
+    while (rt.state == .yielded) @resume(rt, .{});
+    if (rt.state.done != 7) return error.PlainGenericAnytypeFail;
 }

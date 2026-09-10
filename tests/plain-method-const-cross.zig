@@ -7,18 +7,22 @@
 const std = @import("std");
 // A non-generic struct method call result across a suspend.
 // Expect: 6.
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 const S = struct { v: u32, fn get(self: S) u32 { return self.v; } };
 z_fn job() u32 {
     const s: S = .{ .v = 5 };
     const x = s.get();
-    @yield();
+    _ = @yield();
     return x + 1;
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), job, .{});
-    while (@resume(rt) != 1) {}
-    const got: u32 = rt.result;
+    while (rt.state == .yielded) @resume(rt, .{});
+    const got: u32 = rt.state.done;
     if (got != 6) {
         std.debug.print("FAIL plain-method-const-cross: got {d} want 6\n", .{got});
         return error.SnapshotViolation;
