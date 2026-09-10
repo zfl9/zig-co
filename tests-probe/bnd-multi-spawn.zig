@@ -1,5 +1,7 @@
-// 边界普查 bnd-multi-spawn：同 fn spawn 两次，交叉驱动（共享全局 g 交织）。
-// 结论（2026-09-05 跑验）：PASS（t1==111，t2==211，手算值确认；同 fn 多 task 交织无干扰）。
+// Boundary survey bnd-multi-spawn: two spawns of the same fn driven interleaved (a shared global g
+// interleaves).
+// Conclusion (2026-09-05 run): PASS (t1==111, t2==211, hand-computed values confirmed; two tasks
+// from the same fn interleave without interference).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;

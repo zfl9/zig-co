@@ -1,6 +1,7 @@
-// 1b-5a 纯形：双臂各一 z_call＋尾常量 ret（无尾站／无尾纯段；g 断言臂执行）。
-// 期望：PASS（c=true: leaf(1)→g=1→42；c=false: leaf(10)→g=10→42）。
-// 混合形（臂站＋尾站／尾纯段）属 1b-5c，见 comp-if-dual-sites-min。
+// 1b-5a pure form: one z_call in each arm plus a constant tail ret (no tail station, no tail pure
+// segment; g asserts arm execution).
+// Expect: PASS (c=true: leaf(1) -> g=1 -> 42; c=false: leaf(10) -> g=10 -> 42).
+// The mixed form (arm station plus tail station / tail pure segment) is 1b-5c, see comp-if-dual-sites-min.
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;

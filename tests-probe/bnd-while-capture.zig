@@ -1,6 +1,7 @@
-// 边界普查 bnd-while-capture：while (opt) |v| 捕获＋体内变异 opt＋z_call。
-// 期望（flatten 现状）：REJECT（loop＋capture＋var 三重 deny，整函数 TODO）。
-// 目标（keep-body）：PASS，RUN=0（acc: 5→16→34→60→95→140 → done payload == 140，手算待跑验）。
+// Boundary survey bnd-while-capture: a while (opt) |v| capture plus in-body mutation of opt plus z_call.
+// Expect (flatten status quo): REJECT (loop + capture + var, a threefold deny, whole-function TODO).
+// Target (keep-body): PASS, RUN=0 (acc: 5->16->34->60->95->140 -> done payload == 140,
+// hand-computed, pending run verification).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;

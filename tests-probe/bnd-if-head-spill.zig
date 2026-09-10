@@ -1,8 +1,10 @@
-// 边界 2b+：head 件用 pre 值（同 chunk 直连，无槽）＋tail/suffix 跨挂起（spill）。
-// 覆盖：同一 pre-def 三处用（head 直连／tail 经 R-load／suffix else直连＋R-load）＋
-// tail 局部中转（u=t+1 纯 R 内前向，零 demand）。
-// 状态（Slice B+ 已落地）：PASS，RUN=0（v=5：t=11，g=11→yield→(u=12) g=23，ret=34；
-// v=0：t=1，直通 ret=1）。
+// Boundary 2b+: the head member uses a pre value (same chunk, direct, no slot) plus a cross-suspend
+// tail/suffix (spill).
+// Coverage: one pre-def used in three places (head direct / tail via R-load / suffix else-direct
+// plus R-load) plus
+// a tail-local relay (u=t+1, a pure forward reference inside R, zero demand).
+// Status (Slice B+ landed): PASS, RUN=0 (v=5: t=11, g=11 -> yield -> (u=12) g=23, ret=34;
+// v=0: t=1, passthrough ret=1).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;

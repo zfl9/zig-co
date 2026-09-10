@@ -1,7 +1,8 @@
-// locals spill 切片1：seg0(pre0) def x 跨 2 个 z_call 存活 → 尾段 use。
-// x=g+5 在 z_call 前定义；leafA/leafB 各 yield 一次；return x+g 读跨段旧值。
-// 数值：x=5（g=0 时算）；leafA 尾 g=11；leafB 尾 g=1111；结果 1116。
-// 期望：链接成功，RUN=0（done payload == 1116）。
+// locals spill slice 1: a seg0 (pre0) def x survives across 2 z_calls -> used in the tail segment.
+// x=g+5 is defined before the z_call; leafA/leafB each yield once; return x+g reads the old
+// cross-segment value.
+// Numeric: x=5 (computed when g=0); leafA tail g=11; leafB tail g=1111; result 1116.
+// Expect: link succeeds, RUN=0 (done payload == 1116).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
@@ -20,7 +21,7 @@ z_fn comp() u32 {
     const x = g + 5; // seg0 def x=5
     z_call leafA(); // g: 1 → 11
     z_call leafB(); // g: 111 → 1111
-    return x + g; // 尾段 use x（跨 2 z_call 存活）：5+1111=1116
+    return x + g; // the tail uses x (surviving across 2 z_calls): 5+1111=1116
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};

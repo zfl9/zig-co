@@ -1,6 +1,8 @@
-// 边界普查 bnd-slice-derive：局部数组派生 slice，跨 suspend 经指针读写。
-// 期望（flatten 现状）：REJECT（alloc/指针/聚合跨块整函数 TODO）。
-// 目标（keep-body）：PASS，RUN=0（done payload == 14：buf={2,12}，手算待跑验；buf 走 promotion）。
+// Boundary survey bnd-slice-derive: a slice derived from a local array, read and written through a
+// pointer across the suspend.
+// Expect (flatten status quo): REJECT (alloc/pointer/aggregate across blocks, whole-function TODO).
+// Target (keep-body): PASS, RUN=0 (done payload == 14: buf={2,12}, hand-computed, pending run
+// verification; buf goes by promotion).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 

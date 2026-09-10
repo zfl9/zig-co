@@ -1,5 +1,5 @@
-// 边界 2b 对照：then-单臂空 head 挂起（零 demand；else 直通）。
-// 状态（Slice C 已落地）：PASS，RUN=0（v=5：yield→ret=5；v=0：直通 ret=10）。A 必须保持绿。
+// Boundary 2b control: a then-only arm with an empty head suspend (zero demand; else passthrough).
+// Status (Slice C landed): PASS, RUN=0 (v=5: yield -> ret=5; v=0: passthrough ret=10). A must stay green.
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;

@@ -1,7 +1,7 @@
-// 边界普查 bnd-defer-plain：defer 内无 suspend（纯清理）＋ z_call 共存。
-// 结论（2026-09-05 跑验）：PASS——defer 内联退出路径与 flatten chunk 共存，
-// done payload == 1 且 g == 10001（defer 执行，手算值跑验确认）。
-// 目标（keep-body）：PASS，RUN=0（done payload == 1 且 g == 10001，defer 必须执行）。
+// Boundary survey bnd-defer-plain: defer with no suspend inside (pure cleanup) coexisting with z_call.
+// Conclusion (2026-09-05 run): PASS -- the defer inlined-exit path coexists with flatten chunks,
+// done payload == 1 and g == 10001 (the defer ran; hand-computed value confirmed by the run).
+// Target (keep-body): PASS, RUN=0 (done payload == 1 and g == 10001; the defer must run).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
@@ -15,7 +15,7 @@ z_fn comp() u32 {
         g += 10000;
     }
     z_call leaf(1);
-    return g; // 1；defer 后 g==10001
+    return g; // 1; g==10001 after the defer
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};

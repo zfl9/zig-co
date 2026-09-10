@@ -1,6 +1,8 @@
-// plant yield值物化·if表达式形：臂内yield值经br-operand出臂，容器结果块外用。
-// 期望：PASS，RUN=0（resume(41) → v==41 → return 42）。
-// 结构：br用点在臂内（R区✓）；块外用的是容器结果（普通标量spill✓），无垃圾可读。
+// plant yield value materialization, if-expression shape: a yield value in an arm travels out
+// through a br operand, used outside the container result block.
+// Expect: PASS, RUN=0 (resume(41) -> v==41 -> return 42).
+// Structure: the br use point is inside the arm (R region, correct); the outside use is the
+// container result (an ordinary scalar spill, correct), so no garbage can be read.
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
 

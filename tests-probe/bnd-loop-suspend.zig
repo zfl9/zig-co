@@ -1,6 +1,6 @@
-// 边界 2c：while 循环体内 @yield（leaf 侧循环挂起）。
-// 期望（现状）：REJECT（plant-loop-nyi：loop_depth>0）。
-// 目标（A3-loop）：PASS，RUN=0（n=3：yield 3 次后 done，rv==6）。
+// Boundary 2c: @yield inside a while loop body (a leaf-side loop suspend).
+// Expect (status quo): REJECT (plant-loop-nyi: loop_depth>0).
+// Target (A3-loop): PASS, RUN=0 (n=3: done after 3 yields, rv==6).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 

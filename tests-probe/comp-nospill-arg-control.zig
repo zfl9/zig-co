@@ -1,7 +1,9 @@
-// locals spill 切片1 对照组：无跨段 def（x 定义在尾段），带参 z_call(1)。
-// 验证「无 spill 时带参链正常」——与 comp-spill-pre0-with-arg 对照隔离「x 跨段」变量。
-// 数值：leafA 尾 g=11；leafB(100) 尾 g=1111；x=1116；结果 1116。
-// 期望：链接成功，RUN=0（done payload == 1116）。
+// locals spill slice 1 control group: no cross-segment def (x is defined in the tail segment), with
+// an argument-carrying z_call(1).
+// Verifies that an argument-carrying chain works with no spill -- a control against
+// comp-spill-pre0-with-arg that isolates the "x crosses segments" variable.
+// Numeric: leafA tail g=11; leafB(100) tail g=1111; x=1116; result 1116.
+// Expect: link succeeds, RUN=0 (done payload == 1116).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
@@ -19,7 +21,7 @@ z_fn leafB(v: u32) void {
 z_fn comp() u32 {
     z_call leafA(); // g: 1 → 11
     z_call leafB(100); // g: 111 → 1111
-    const x = g + 5; // 尾段 def（不跨段）
+    const x = g + 5; // a tail-segment def (does not cross segments)
     return x; // 1116
 }
 pub fn main() !void {

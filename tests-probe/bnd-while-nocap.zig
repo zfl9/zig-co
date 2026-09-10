@@ -1,6 +1,7 @@
-// T2 二分探针 bnd-while-nocap：无捕获 while＋嵌套 if＋双 var，隔离“臂内嵌套控制流”
-// 因子（零 optional）。手算：10 次 yield，done == 55。
-// 期望：PASS（若 REJECT 则嵌套块即拒因）。
+// T2 bisection probe bnd-while-nocap: a capture-free while plus a nested if plus two vars,
+// isolating the "nested control flow in the arm"
+// factor (zero optional). Hand computation: 10 yields, done == 55.
+// Expect: PASS (a REJECT would make the nested block the cause).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
@@ -21,7 +22,7 @@ z_fn comp() u32 {
             i += 1;
         }
     }
-    return acc; // 三角数 T_10 == 55
+    return acc; // Triangular number T_10 == 55
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};

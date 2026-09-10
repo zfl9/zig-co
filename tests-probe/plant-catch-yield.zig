@@ -1,5 +1,6 @@
-// plant catch-handler挂起形：错误处理块内挂起再break出值（降为条件臂即现有通路）。
-// 期望：PASS，RUN=0（v=0→handler挂起→resume→a=99→100）。
+// plant catch-handler suspend shape: a suspend inside the error handler block, then break a value
+// out (degrades to a conditional arm, an existing path).
+// Expect: PASS, RUN=0 (v=0 -> handler suspends -> resume -> a=99 -> 100).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
 

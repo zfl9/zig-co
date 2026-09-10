@@ -1,5 +1,6 @@
-// plant loop内ret形：while体内臂中早退（loopdepth>0 ret收敛DONE）。
-// 期望：PASS，RUN=0（k=0→直通done(999)无挂起；k=1→2次resume→done(200)）。
+// plant in-loop ret shape: an early exit inside an arm of the while body (ret with loopdepth>0
+// converges to DONE).
+// Expect: PASS, RUN=0 (k=0 -> straight to done(999), no suspend; k=1 -> 2 resumes -> done(200)).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
 

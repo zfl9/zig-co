@@ -1,5 +1,6 @@
-// L2c-yield 值物化（ld0 路径）：@yield() 返回 resume arg，紧随 chunk 使用。
-// 期望：链接成功，RUN=0；resume(41) 后 out == 41 且 state == .done。
+// L2c yield value materialization (ld0 path): @yield() returns the resume arg, used in the
+// immediately following chunk.
+// Expect: link succeeds, RUN=0; after resume(41) out == 41 and state == .done.
 const std = @import("std");
 
 pub const ztask_meta = struct {

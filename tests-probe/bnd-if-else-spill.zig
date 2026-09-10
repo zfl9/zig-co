@@ -1,5 +1,6 @@
-// 边界 2b+：suspend 只在 else 臂（then-直通臂＋else 挂起臂＋后缀跨挂起 spill）。
-// 状态（Slice C 已落地）：PASS，RUN=0（v=5：then 直通，ret=1006；v=0：else 挂起，ret=12）。
+// Boundary 2b+: the suspend is only in the else arm (a passthrough then arm plus a suspending else
+// arm plus a cross-suspend spill in the suffix).
+// Status (Slice C landed): PASS, RUN=0 (v=5: then passthrough, ret=1006; v=0: else suspends, ret=12).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;

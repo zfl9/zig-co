@@ -1,5 +1,6 @@
-// 边界普查 bnd-errdefer-plain：errdefer 在场但不触发＋ z_call 共存。
-// 结论（2026-09-05 跑验）：PASS（无错误路径时 errdefer 零残留，g==1 证明未误跑）。
+// Boundary survey bnd-errdefer-plain: an errdefer present but never fired, coexisting with z_call.
+// Conclusion (2026-09-05 run): PASS (with no error path the errdefer leaves zero residue; g==1
+// proves it did not run spuriously).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;

@@ -1,5 +1,5 @@
-// 1b-6 探测2：外层双站点嵌套（两 z_call inner 串行＋结果累加）。
-// 期望：PASS（d0 yield g=1→d1 yield g=11→d2 done=17）。
+// Nested comp probe 2: a doubly-stationed outer level (two serial z_call inner plus accumulating results).
+// Expect: PASS (d0 yield g=1 -> d1 yield g=11 -> d2 done=17).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;

@@ -1,4 +1,4 @@
-// 期望：error: expected 1 argument(s), found 0（隐藏参数不计入用户 arity）
+// Expect: error: expected 1 argument(s), found 0 (hidden params are not counted in the user arity)
 const std = @import("std");
 z_fn leaf(a: u32) void {
     _ = a;

@@ -1,4 +1,4 @@
-// 期望：error: expected 1 argument(s), found 2
+// Expect: error: expected 1 argument(s), found 2
 const std = @import("std");
 z_fn leaf(a: u32) void {
     _ = a;

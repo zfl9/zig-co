@@ -1,4 +1,5 @@
-// 期望：链接成功，RUN=0（compositor 纯转发最小环：drive→leaf yield→resume 链→done）。
+// Expect: link succeeds, RUN=0 (the minimal compositor pure-forwarding ring: drive -> leaf yield ->
+// resume chain -> done).
 const std = @import("std");
 
 z_fn leaf(a: u32) void {

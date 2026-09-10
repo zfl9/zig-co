@@ -1,5 +1,6 @@
-// plant loop_switch取证形v2：switch作while裸体＋臂内标号continue＋同臂挂起。
-// 目标：逼出loop_switch_br tag（switch为loop直属体＋merges非空）。
+// plant loop_switch evidence shape v2: a switch as the bare while body plus a labeled continue in
+// an arm plus a suspend in the same arm.
+// Goal: force the loop_switch_br tag out (the switch is the direct loop body with non-empty merges).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
 

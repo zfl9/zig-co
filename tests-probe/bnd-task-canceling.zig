@@ -1,6 +1,9 @@
-// 边界普查 bnd-task-canceling：@task() 取指针＋读 canceling（无 cancel 驱动，两路皆 false）。
-// 结论（2026-09-05）：拒点在 pass（z_task marker 跨块整函数 TODO）；
-// keep-body 后 PASS（@task 作 R 头物化 def，天然覆盖；cancel 驱动路径由 canceled-final 等覆盖）。
+// Boundary survey bnd-task-canceling: @task() takes a pointer and reads canceling (no cancel drive;
+// both paths are false).
+// Conclusion (2026-09-05): the reject point is in the pass (z_task marker across blocks,
+// whole-function TODO);
+// PASS after keep-body (@task becomes an R-head materialized def, covered naturally; the cancel
+// drive path is covered by canceled-final and friends).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;

@@ -1,8 +1,11 @@
-// 边界普查 bnd-errdefer-fired：errdefer 被错误路径真实触发＋z_call 共存（体内无 suspend）。
-// 结论（2026-09-05）：干净 REJECT（if-cond 进 deny，整函数 TODO）；
-// 转绿（2026-09-09）：fail=false→1（g==1），fail=true→error.Boom＋g==5002。
-// 期望更正 5001→5002：t2 为新任务，其 leaf(1) 重跑 g:1→2，errdefer 再 +5000；
-// 5001 要求 t2 的 leaf 不执行，与任务模型矛盾（“届时跑验”从未验证，实证 t2done g=5002）。
+// Boundary survey bnd-errdefer-fired: an errdefer actually fired by the error path, coexisting with
+// z_call (no suspend in the body).
+// Conclusion (2026-09-05): clean REJECT (if-cond lands in the deny-list, whole-function TODO);
+// turned green (2026-09-09): fail=false -> 1 (g==1), fail=true -> error.Boom plus g==5002.
+// Expectation corrected 5001 -> 5002: t2 is a new task, so its leaf(1) re-runs g:1->2 and the
+// errdefer adds another +5000;
+// 5001 would require t2's leaf not to run, contradicting the task model (the "pending run
+// verification" was never checked; the run shows t2done g=5002).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = anyerror!u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;

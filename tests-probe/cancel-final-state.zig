@@ -1,7 +1,7 @@
-// .canceled 终局翻译：单 yield leaf，@cancel 驱动一次即跑完 → actor done ＋
-// canceling=true → state=.canceled（spec §5.5；用户语义 2026-09-05）。
-// 对照：同 leaf 无 cancel 直接 resume → .done（自然完成路径，见 l2c-resume-min）。
-// 期望：链接成功，RUN=0。
+// .canceled terminal translation: a single-yield leaf; one @cancel drive finishes it -> actor done plus
+// canceling=true -> state=.canceled (spec 5.5; user semantics 2026-09-05).
+// Control: the same leaf resumed without cancel -> .done (the natural completion path, see l2c-resume-min).
+// Expect: link succeeds, RUN=0.
 const std = @import("std");
 
 pub const ztask_meta = struct {
@@ -30,5 +30,5 @@ pub fn main() !void {
         .canceled => {},
         else => return error.NotCanceled,
     }
-    if (g != 2) return error.WrongSeg2; // leaf 尾段跑了（驱动），但终局 canceled
+    if (g != 2) return error.WrongSeg2; // the leaf tail segment ran (driven), but the end state is canceled
 }

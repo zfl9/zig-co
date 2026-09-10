@@ -1,5 +1,6 @@
-// plant switch槽最小形：单case内挂起（void yield），else直通。
-// 期望：PASS，RUN=0（k=1→挂起→resume→done(11),g=10；k=2→直通done(21),g=20）。
+// plant minimal switch slot shape: a suspend inside a single case (a void yield), with the else
+// passing through.
+// Expect: PASS, RUN=0 (k=1 -> suspend -> resume -> done(11), g=10; k=2 -> straight to done(21), g=20).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
 var g: u32 = 0;

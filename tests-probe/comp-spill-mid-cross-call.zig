@@ -1,7 +1,7 @@
-// locals spill 切片1：mid 段（seg1）def y 跨 1 个 z_call 存活 → 尾段 use。
-// y=g*2 在 leafA done 后定义（g=11 → y=22）；leafB(100) 带参再 yield 一次；
-// return y+g 读跨段旧值：22+1111=1133。
-// 期望：链接成功，RUN=0（done payload == 1133）。
+// locals spill slice 1: a mid-segment (seg1) def y survives across one z_call -> used in the tail segment.
+// y=g*2 is defined after leafA is done (g=11 -> y=22); leafB(100) yields once more with an argument;
+// return y+g reads the old cross-segment value: 22+1111=1133.
+// Expect: link succeeds, RUN=0 (done payload == 1133).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
@@ -18,7 +18,7 @@ z_fn leafB(v: u32) void {
 }
 z_fn comp() u32 {
     z_call leafA(); // g: 1 → 11
-    const y = g * 2; // seg1 def y=22（use 在尾段）
+    const y = g * 2; // seg1 def y=22 (used in the tail segment)
     z_call leafB(100); // g: 111 → 1111
     return y + g; // 22+1111=1133
 }

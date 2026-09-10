@@ -1,5 +1,6 @@
-// plant 循环内switch形：while体内switch，case臂挂起（状态机常见形）。
-// 期望：PASS，RUN=0（k=1→3次resume→done(3)；k=0→直通done(3)无挂起）。
+// plant in-loop switch shape: a switch inside the while body, with a suspend in a case arm (a
+// common state-machine shape).
+// Expect: PASS, RUN=0 (k=1 -> 3 resumes -> done(3); k=0 -> straight to done(3), no suspend).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
 

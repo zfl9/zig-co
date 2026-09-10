@@ -1,5 +1,5 @@
-// 期望：Sema 通过（自定义 ztask_meta 三件套）→ TODO (LLVM)（非 void R leaf 已可 lower，
-// 卡 @resume=z_resume marker，L2c；复绿后即验证 result-store done 路径）。
+// Expect: Sema passes (the custom ztask_meta trio) -> TODO (LLVM) (a non-void R leaf is lowerable now,
+// blocked on @resume = z_resume marker, L2c; once green it verifies the result-store done path).
 const std = @import("std");
 
 pub const ztask_meta = struct {

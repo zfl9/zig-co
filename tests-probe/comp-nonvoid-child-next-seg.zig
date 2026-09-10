@@ -1,6 +1,8 @@
-// z_call 子 actor 非 void R（结果 use 紧后段）：comp 调 leafR() u32，zres 槽
-// 存结果，done 后 load 供尾段 v+100。验证 zres 槽＋marker→load remap。
-// 期望：链接成功，RUN=0；done payload == 111。
+// A non-void R z_call child actor (result used in the immediately following segment): comp calls
+// leafR() u32; the zres slot
+// stores the result and loads it after done for the tail segment's v+100. Verifies the zres slot
+// plus the marker->load remap.
+// Expect: link succeeds, RUN=0; done payload == 111.
 const std = @import("std");
 
 pub const ztask_meta = struct {
@@ -14,11 +16,12 @@ z_fn leafR() u32 {
     g = g + 1;
     _ = @yield();
     g = g + 10;
-    return g; // leaf 非 void R 已支持（l2b-r-done）
+    return g; // a non-void R leaf is already supported (l2b-r-done)
 }
 
 z_fn comp() u32 {
-    const v = z_call leafR(); // 非 void 子 actor：结果 use 在紧后段（尾段）
+    // non-void child actor: the result is used in the immediately following segment (the tail)
+    const v = z_call leafR();
     return v + 100;
 }
 

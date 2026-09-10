@@ -1,6 +1,6 @@
-// L2c-yield 值物化（frame 路径）：首个 yield 的值隔一个 yield 后使用，
-// 中间 resume 改写 resuming payload，值须经 frame 槽存活。
-// 期望：链接成功，RUN=0；两次 resume 后 out == 41（非第二次的 7）且 done。
+// L2c yield value materialization (frame path): the first yield value is used after one more yield,
+// and the intermediate resume rewrites the resuming payload, so the value must survive through a frame slot.
+// Expect: link succeeds, RUN=0; after two resumes out == 41 (not the second resume's 7) and done.
 const std = @import("std");
 
 pub const ztask_meta = struct {

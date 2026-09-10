@@ -1,6 +1,6 @@
-// 边界 2b+：双臂空 head 挂起＋纯后缀（零 demand）。
-// 状态（split 冻结，A 来收）：REJECT（multi-suspend 门）。
-// 目标（A）：PASS，RUN=0（v=5：yield→ret=5；v=0：g=10→yield→ret=10）。
+// Boundary 2b+: both arms suspend with an empty head plus a pure suffix (zero demand).
+// Status (split frozen, A will finish): REJECT (multi-suspend gate).
+// Target (A): PASS, RUN=0 (v=5: yield -> ret=5; v=0: g=10 -> yield -> ret=10).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;

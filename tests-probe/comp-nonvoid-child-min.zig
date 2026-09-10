@@ -1,7 +1,9 @@
-// P1 zres 回迁覆盖：非 void 子（leaf 跨 yield 返回 u32）。
-// compA：marker 段内用（else 头 load＋全局 remap）；compB：marker 跨段用
-// （done 臂存帧槽＋4c 逐段取＋尾 ret）。spawn 全顶层（块嵌套待 L2-driver）。
-// 期望：PASS，RUN=0。
+// P1 zres relocation coverage: a non-void child (a leaf returning u32 across a yield).
+// compA: the marker is used within the segment (an else-head load plus a global remap); compB: the
+// marker is used across segments
+// (the done arm stores a frame slot, then 4c fetches it segment by segment plus a tail ret). All
+// top-level spawns (block nesting waits for L2-driver).
+// Expect: PASS, RUN=0.
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
@@ -55,7 +57,7 @@ pub fn main() !void {
     switch (t2.state) {
         .done => |v| {
             // leafV: g=1, yield; resume→return 101; leafW: g=1001 yield;
-            // resume→尾: a+g = 101+1001 = 1102.
+            // resume -> tail: a+g = 101+1001 = 1102.
             if (v != 1102) return error.BadResB;
         },
         else => return error.NotDoneB,

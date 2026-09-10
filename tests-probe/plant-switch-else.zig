@@ -1,5 +1,6 @@
-// plant switch-else挂起形：else臂内挂起（void yield），case直通。
-// 期望：PASS，RUN=0（k=9→挂起→resume→done(101),g=100；k=1→直通done(11),g=10）。
+// plant switch-else suspend shape: a suspend inside the else arm (a void yield), with the case
+// passing through.
+// Expect: PASS, RUN=0 (k=9 -> suspend -> resume -> done(101), g=100; k=1 -> straight to done(11), g=10).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
 var g: u32 = 0;

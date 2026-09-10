@@ -1,4 +1,4 @@
-// 期望：链接成功＋RUN=0（用户实参进 frame 槽；L2a 有参首程）。
+// Expect: link succeeds + RUN=0 (user arguments enter frame slots; the first L2a run with arguments).
 const std = @import("std");
 
 z_fn leaf(out: *u32) void {

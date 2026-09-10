@@ -1,6 +1,8 @@
-// 边界普查 bnd-event-loop：终极目标形状 while(true)+switch(@yield()) 事件循环。
-// 期望（flatten 现状）：REJECT（loop＋switch＋var 跨段三重 deny，整函数 TODO）。
-// 目标（keep-body）：PASS，RUN=0（tick 5＋tick 7＋stop → done payload == 12，手算待跑验）。
+// Boundary survey bnd-event-loop: the ultimate target shape, a while(true)+switch(@yield()) event loop.
+// Expect (flatten status quo): REJECT (loop + switch + cross-segment var, a threefold deny,
+// whole-function TODO).
+// Target (keep-body): PASS, RUN=0 (tick 5 + tick 7 + stop -> done payload == 12, hand-computed,
+// pending run verification).
 const std = @import("std");
 const Ev = union(enum) { tick: u32, stop: void };
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = Ev; };

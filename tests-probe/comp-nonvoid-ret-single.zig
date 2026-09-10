@@ -1,6 +1,7 @@
-// comp 非 void R：comp 返回 u32（含 z_call void 子 actor）。spawn 首驱 yield →
-// resume 后 done 带 payload == g+41。验证 result 指针预合成＋各链尾 store。
-// 期望：链接成功，RUN=0。
+// comp non-void R: comp returns u32 (with a void z_call child actor). The spawn first drive yields ->
+// after resume done carries payload == g+41. Verifies result-pointer pre-synthesis plus a store at
+// each chain tail.
+// Expect: link succeeds, RUN=0.
 const std = @import("std");
 
 pub const ztask_meta = struct {

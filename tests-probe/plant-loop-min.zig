@@ -1,5 +1,6 @@
-// plant loop体直挂最小形：while体内直接挂起，var计数器跨迭代（内存天然存活）。
-// 期望：PASS，RUN=0（n=3→3次resume→done(300),g=3）。
+// plant minimal loop-body direct suspend: a suspend directly inside the while body, with a var
+// counter across iterations (memory naturally survives).
+// Expect: PASS, RUN=0 (n=3 -> 3 resumes -> done(300), g=3).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
 var g: u32 = 0;
@@ -18,7 +19,8 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     g = 0;
     const t = try @spawn(alloc, leaf, .{3});
-    // 主函数内块中 @resume 不展开（expandDrive 顶层扫描局限），此处显式三次。
+    // A block-level @resume inside main does not expand (the expandDrive top-level scan
+    // limitation); three explicit calls here.
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded1,

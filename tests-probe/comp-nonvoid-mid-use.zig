@@ -1,7 +1,7 @@
-// z_call 非 void R 结果在 mid 用＋第二 z_call＋comp 自身非 void R：zres 槽
-// 逻辑 union（leafA u32 结果 → mid g=a*2）→ leafB 首驱覆盖前已读。
-// 数值：g=1 → leafA 尾 11 → a=11, g=22 → leafB 首 122 yield → 尾 1122 done。
-// 期望：链接成功，RUN=0；done payload == 1122。
+// A non-void R z_call result used in mid plus a second z_call plus comp's own non-void R: the zres slot
+// is logically a union (leafA u32 result -> mid g=a*2) -> read before leafB's first drive overwrites it.
+// Numeric: g=1 -> leafA tail 11 -> a=11, g=22 -> leafB head 122 yield -> tail 1122 done.
+// Expect: link succeeds, RUN=0; done payload == 1122.
 const std = @import("std");
 
 pub const ztask_meta = struct {
@@ -25,10 +25,10 @@ z_fn leafB() void {
 }
 
 z_fn comp() u32 {
-    const a = z_call leafA(); // 非 void
-    g = a * 2; // mid(0) 紧后段 use
-    z_call leafB(); // 第二 z_call（void）
-    return g; // 尾段（R 非 void：tail store）
+    const a = z_call leafA(); // non-void
+    g = a * 2; // use in the segment right after mid(0)
+    z_call leafB(); // second z_call (void)
+    return g; // tail segment (R non-void: a tail store)
 }
 
 pub fn main() !void {
@@ -45,12 +45,12 @@ pub fn main() !void {
         .yielded => {},
         else => return error.NotYielded2,
     }
-    // leafA 尾 11 → a=11 → g=22 → leafB 首 122
+    // leafA tail 11 -> a=11 -> g=22 -> leafB head 122
     if (g != 122) return error.WrongSeg2;
     @resume(t, .{});
     switch (t.state) {
         .done => |v| {
-            // leafB 尾 1122 → return g=1122
+            // leafB tail 1122 -> return g=1122
             if (v != 1122) return error.BadRes;
         },
         else => return error.NotDone,

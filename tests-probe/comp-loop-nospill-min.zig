@@ -1,5 +1,6 @@
-// 1b-5a 先行·loop 无 spill 最小形：while 内单 z_call，无 var 跨挂起（全局 g 计数）。
-// 期望：PASS（n=2：两次 yield 后 done，g==2）。
+// 1b-5a lead case, minimal spill-free loop: a single z_call inside a while, no var across the
+// suspend (global g counts).
+// Expect: PASS (n=2: done after two yields, g==2).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = void; pub const ResumeArg = struct {}; };
 var g: u32 = 0;

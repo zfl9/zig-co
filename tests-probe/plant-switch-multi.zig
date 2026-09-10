@@ -1,5 +1,6 @@
-// plant switch双臂挂起形：两case臂各一挂起点（同owner二次splice，重建须不互串）。
-// 期望：PASS，RUN=0（k=1→11；k=2→21；k=3→直通31）。
+// plant switch two-arm suspend shape: one suspend point in each of two case arms (a second splice
+// on the same owner; the rebuild must not cross-wire).
+// Expect: PASS, RUN=0 (k=1 -> 11; k=2 -> 21; k=3 -> straight 31).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
 var g: u32 = 0;

@@ -1,7 +1,8 @@
-// 深度嵌套非 void R：outer comp u32 → z_call inner comp u32（inner 自含 z_call）。
-// inner：z_call leafA() 后 return 7；outer：r=z_call inner() 跨 1 个 z_call 到尾段。
-// g 轨迹：leafA 首 1 → 尾 11；leafB(100) 首 111 → 尾 1111；done = 7+1111=1118。
-// 期望：链接成功，RUN=0（done payload == 1118）。
+// Deeply nested non-void R: outer comp u32 -> z_call inner comp u32 (inner itself contains a z_call).
+// inner: returns 7 after z_call leafA(); outer: r=z_call inner() used across one z_call into the
+// tail segment.
+// g trace: leafA head 1 -> tail 11; leafB(100) head 111 -> tail 1111; done = 7+1111=1118.
+// Expect: link succeeds, RUN=0 (done payload == 1118).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
@@ -21,7 +22,7 @@ z_fn inner() u32 {
     return 7;
 }
 z_fn comp() u32 {
-    const r = z_call inner(); // r=7；跨 z_call(1) 到尾段（spill）
+    const r = z_call inner(); // r=7; crosses one z_call into the tail segment (spill)
     z_call leafB(100); // g: 111 → 1111
     return r + g; // 7+1111=1118
 }

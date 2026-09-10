@@ -1,5 +1,5 @@
-// 1b-6 探测：嵌套 comp（外层 z_call 内层，内层含 z_call leaf 挂起）。
-// 期望：PASS（d0 yield→d1 done=7；g=1 精确）。
+// Nested comp: an outer z_call wrapping an inner one, where the inner contains a suspending z_call leaf.
+// Expect: PASS (d0 yield -> d1 done=7; g=1 exactly).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;

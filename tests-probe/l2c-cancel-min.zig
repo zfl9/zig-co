@@ -1,8 +1,10 @@
-// L2c 最小 cancel：void R＋空 ResumeArg；双 yield leaf。
-// cancel 驱动到下一挂起点＋canceling 置位；二次 cancel 跳过驱动仍 yielded
-// （若重驱则会跑完变终局——可观测区分，spec §5.5 幂等）；最后 resume 收尾：
-// actor done ＋ canceling=true → 终局 .canceled（用户语义：@resume 查 canceling）。
-// 期望：链接成功，RUN=0。
+// L2c minimal cancel: void R plus an empty ResumeArg; a two-yield leaf.
+// the cancel drives to the next suspend point and sets canceling; a second cancel skips the drive
+// and stays yielded
+// (a re-drive would finish it and go terminal -- observable distinction, spec 5.5 idempotence); a
+// final resume wraps up:
+// actor done plus canceling=true -> terminal .canceled (user semantics: @resume checks canceling).
+// Expect: link succeeds, RUN=0.
 const std = @import("std");
 
 pub const ztask_meta = struct {

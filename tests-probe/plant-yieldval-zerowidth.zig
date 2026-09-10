@@ -1,5 +1,5 @@
-// plant 零位宽yield值形：ResumeArg=struct{} 带实际用点（return）。
-// 期望：PASS，RUN=0（resume(.{})→done）。
+// plant zero-width yield value shape: ResumeArg=struct{} with a real use point (return).
+// Expect: PASS, RUN=0 (resume(.{}) -> done).
 const std = @import("std");
 const U = struct {};
 pub const ztask_meta = struct { pub const ResultType = U; pub const ResumeArg = U; };

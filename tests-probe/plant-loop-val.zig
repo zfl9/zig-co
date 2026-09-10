@@ -1,5 +1,6 @@
-// plant loop体带值形：while(true)内yield值累加（payload逐resume不同，经frame跨迭代）。
-// 期望：PASS，RUN=0（10+20+30=60）。
+// plant loop-body value shape: an accumulator over yield values inside while(true) (a different
+// payload per resume, carried across iterations by the frame).
+// Expect: PASS, RUN=0 (10+20+30=60).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
 

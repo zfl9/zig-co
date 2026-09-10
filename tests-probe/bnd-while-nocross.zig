@@ -1,6 +1,8 @@
-// T2 二分探针 bnd-while-nocross：while (opt) |v| 捕获＋嵌套 if，但 v 只进 z_call 实参
-// （arm-head 无跨挂起值），隔离“嵌套块”因子。手算：6 次 yield，done == 135。
-// 期望：PASS（若 REJECT 则嵌套块即拒因，与 crossing 无关）。
+// T2 bisection probe bnd-while-nocross: a while (opt) |v| capture plus a nested if, but v only
+// enters the z_call argument
+// (no cross-suspend value at the arm head), isolating the "nested block" factor. Hand computation:
+// 6 yields, done == 135.
+// Expect: PASS (a REJECT would make the nested block the cause, unrelated to crossing).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;

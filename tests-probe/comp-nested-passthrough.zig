@@ -1,6 +1,6 @@
-// T3c2 嵌套 compositor 纯转发：outer z_call inner z_call leaf（无普通语句）。
-// 可观测：leaf 双 yield；main 三次 resume 逐步下沉/上浮。
-// 期望：链接成功，RUN=0。
+// T3c2 nested compositor pure forwarding: outer z_call inner z_call leaf (no ordinary statements).
+// Observable: the leaf yields twice; three main resumes sink and float level by level.
+// Expect: link succeeds, RUN=0.
 const std = @import("std");
 
 pub const ztask_meta = struct {

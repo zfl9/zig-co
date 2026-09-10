@@ -1,5 +1,7 @@
-// 1b-5a 最小形：双臂各一 z_call＋臂后纯段＋尾 ret（g 断言；无跨区值）。
-// 期望：PASS，RUN=0（c=true: leaf(1)→y=2→leaf(100)→g=101→103；c=false: leaf(10)→y=20→leaf(100)→g=110→130）。
+// 1b-5a minimal: one z_call in each arm plus a pure segment after the arms plus a tail ret
+// (asserting g; no cross-region values).
+// Expect: PASS, RUN=0 (c=true: leaf(1) -> y=2 -> leaf(100) -> g=101 -> 103; c=false: leaf(10) ->
+// y=20 -> leaf(100) -> g=110 -> 130).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;

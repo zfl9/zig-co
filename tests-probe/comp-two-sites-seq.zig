@@ -1,6 +1,7 @@
-// T3b compositor 多段：comp 顺序 z_call leafA / leafB，各自 yield。
-// 可观测：main 首次 resume 后 A done 进入 B（全局 g 从 1 → 2），再 resume 全 done。
-// 期望：链接成功，RUN=0。
+// T3b compositor multi-segment: comp calls z_call leafA / leafB in order, each yielding.
+// Observable: after main's first resume A is done and B starts (global g goes 1 -> 2); a second
+// resume finishes everything.
+// Expect: link succeeds, RUN=0.
 const std = @import("std");
 
 pub const ztask_meta = struct {
@@ -34,7 +35,7 @@ pub fn main() !void {
     if (g != 1) return error.WrongSeg;
     @resume(t, .{});
     switch (t.state) {
-        .yielded => {}, // A done，进入 B
+        .yielded => {}, // A done, entering B
         else => return error.NotYielded2,
     }
     if (g != 2) return error.WrongSeg2;

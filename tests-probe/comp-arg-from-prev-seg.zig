@@ -1,10 +1,13 @@
-// T7b-2 z_call 实参引用紧前段 def（同窗口放行）：mid(0) 段内算出的值作 z_call(1)
-// 实参。验证：①setup 链实参 remap 到本链紧前段 clone（值 = 当轮 mid 结果）；
-// ②重调链（resume_1）不重跑 mid(0)，实参走子帧 param 槽 load 回传（= 首驱存值）。
-// 数值推演：g=40 → pre0: pre=41, g=41 → leafA 首 g=42 yield →
-// leafA 尾 g=52 → mid: m=152 → leafB(152) 首: g=204 yield →
-// leafB 尾: g=1204 → tail: g=1205 done。
-// 期望：链接成功，RUN=0。
+// T7b-2: a z_call argument references a def from the immediately preceding segment (admitted in the
+// same window): a value computed inside the mid(0) segment becomes
+// the z_call(1) argument. Verification: (1) the setup-chain argument remaps to this chain's
+// preceding-segment clone (value = this round's mid result);
+// (2) the re-call chain (resume_1) does not re-run mid(0); the argument travels back as a sub-frame
+// param slot load (= the value stored at first drive).
+// Numeric trace: g=40 -> pre0: pre=41, g=41 -> leafA head g=42 yield ->
+// leafA tail g=52 -> mid: m=152 -> leafB(152) head: g=204 yield ->
+// leafB tail: g=1204 -> tail: g=1205 done.
+// Expect: link succeeds, RUN=0.
 const std = @import("std");
 
 pub const ztask_meta = struct {
@@ -29,7 +32,7 @@ z_fn comp() void {
     const pre = g + 1;
     g = pre;
     z_call leafA();
-    const m = g + 100; // mid(0)：紧前段 def，作 z_call(1) 实参
+    const m = g + 100; // mid(0): a def from the immediately preceding segment, used as the z_call(1) argument
     z_call leafB(m);
     g = g + 1; // tail
 }

@@ -1,5 +1,6 @@
-// 1b-5a 先行：早退臂（挂起点之前 return）＋主路单 z_call＋尾段 ret。
-// 期望：PASS，RUN=0（c=false→done(999)；c=true→yield→done(1)）。
+// 1b-5a lead case: an early-return arm (a return before the suspend point) plus a single z_call on
+// the main path plus a tail-segment ret.
+// Expect: PASS, RUN=0 (c=false -> done(999); c=true -> yield -> done(1)).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;

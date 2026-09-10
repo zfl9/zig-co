@@ -1,7 +1,7 @@
-// zres 统一（marker 走 locals spill）：z_call(0) 非 void 结果跨 2 段 use。
-// inner 返回 u32=7；mid 段 z_call leafB 后尾段用 r+1000+g。
-// 数值：inner R=7；leafB 尾 g=1111；7+1000+1111=2118。
-// 期望：链接成功，RUN=0（done payload == 2118）。
+// zres unified (the marker goes through locals spill): a non-void z_call(0) result used across 2 segments.
+// inner returns u32=7; after the mid-segment z_call leafB the tail uses r+1000+g.
+// Numeric: inner R=7; leafB tail g=1111; 7+1000+1111=2118.
+// Expect: link succeeds, RUN=0 (done payload == 2118).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
@@ -18,7 +18,7 @@ z_fn leafB(v: u32) void {
     g = g + 1000;
 }
 z_fn comp() u32 {
-    const r = z_call inner(); // seg0 marker，r=7；跨 1 个 z_call 到尾段
+    const r = z_call inner(); // seg0 marker, r=7; crosses one z_call into the tail segment
     z_call leafB(100); // g: 111 → 1111
     return r + 1000 + g; // 7+1000+1111=2118
 }

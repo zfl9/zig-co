@@ -1,4 +1,4 @@
-// 期望：error: z_fn cannot mix z_call and @yield
+// Expect: error: z_fn cannot mix z_call and @yield
 z_fn inner() void {
     @yield();
 }

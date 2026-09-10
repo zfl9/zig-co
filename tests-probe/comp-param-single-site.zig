@@ -1,6 +1,7 @@
-// T3a compositor 带用户参数：comp(x) → z_call leaf(x)；leaf 参数写全局副作用验证链完整。
-// 可观测：done 后全局 g == 42（参数链 comp frame → leaf frame 完整）。
-// 期望：链接成功，RUN=0。
+// T3a compositor with a user parameter: comp(x) -> z_call leaf(x); the leaf parameter writes a
+// global to verify the chain is complete.
+// Observable: after done the global g == 42 (the parameter chain comp frame -> leaf frame is complete).
+// Expect: link succeeds, RUN=0.
 const std = @import("std");
 
 pub const ztask_meta = struct {

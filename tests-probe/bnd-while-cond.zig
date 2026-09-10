@@ -1,6 +1,8 @@
-// 边界普查 bnd-while-cond：z_call 结果直接作 while 条件（循环条件位 consumer）。
-// 期望（flatten 现状）：REJECT（loop＋cond_br 双 deny，整函数 TODO）。
-// 目标（keep-body）：PASS，RUN=0（g: 0→10→20→30 停 → done payload == 30，手算待跑验）。
+// Boundary survey bnd-while-cond: a z_call result used directly as the while condition (a loop
+// condition-bit consumer).
+// Expect (flatten status quo): REJECT (loop + cond_br, a double deny, whole-function TODO).
+// Target (keep-body): PASS, RUN=0 (g: 0->10->20->30 then stop -> done payload == 30, hand-computed,
+// pending run verification).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;

@@ -1,5 +1,7 @@
-// 边界普查 bnd-comptime-block：comptime 块求值＋ z_call 共存（标记须在 comptime 外）。
-// 结论（2026-09-05 跑验）：PASS（comptime 块零运行时残留，手算值确认）。
+// Boundary survey bnd-comptime-block: comptime block evaluation coexisting with z_call (the marker
+// must stay outside comptime).
+// Conclusion (2026-09-05 run): PASS (no runtime residue from the comptime block; hand-computed
+// value confirmed).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;

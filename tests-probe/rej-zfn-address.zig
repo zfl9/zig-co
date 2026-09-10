@@ -1,4 +1,4 @@
-// 期望：error: cannot take address of z_fn
+// Expect: error: cannot take address of z_fn
 z_fn leaf() void {
     @yield();
 }

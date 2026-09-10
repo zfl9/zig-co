@@ -1,5 +1,6 @@
-// plant-ok 最小闭环：直线单挂起＋零spill（全局变量，无跨挂起SSA）。
-// 期望：PASS，RUN=0（g: 1 → 11；yield一次后done）。
+// plant-ok minimal ring: a single straight-line suspend plus zero spill (a global variable, no
+// cross-suspend SSA).
+// Expect: PASS, RUN=0 (g: 1 -> 11; done after one yield).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = void; pub const ResumeArg = struct {}; };
 var g: u32 = 0;

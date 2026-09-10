@@ -1,5 +1,6 @@
-// plant loop体真直挂形：while(true)体内直接挂起（无条件包装，落loop_body槽）。
-// 期望：PASS，RUN=0（n=3→3次resume→done(300)）。
+// plant loop-body true direct suspend shape: a suspend directly inside while(true) (no conditional
+// wrapper; lands in the loop_body slot).
+// Expect: PASS, RUN=0 (n=3 -> 3 resumes -> done(300)).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
 

@@ -1,5 +1,5 @@
-// 上游行为锚点：comptime 参数须 positional 实传（与隐藏参数无关）。
-// `gen(1)` 上游亦拒；z 的 pre-check 与此一致。
+// Upstream behavior anchor: comptime params must be passed positionally (unrelated to hidden params).
+// `gen(1)` is rejected upstream as well; the z pre-check agrees.
 fn gen(comptime T: type, v: T) void {
     _ = v;
 }

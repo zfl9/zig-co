@@ -1,5 +1,6 @@
-// plant yield值物化扩展：直线双挂起＋跨段用值（v1在seg2用；payload逐resume不同）。
-// 期望：PASS，RUN=0（resume(10)→v1=10；resume(20)→v2=20；return 30）。
+// plant yield value materialization extended: two straight-line suspends plus a value used across
+// segments (v1 used in seg2; a different payload per resume).
+// Expect: PASS, RUN=0 (resume(10) -> v1=10; resume(20) -> v2=20; return 30).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
 

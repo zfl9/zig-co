@@ -1,6 +1,6 @@
-// 边界普查 bnd-for-yield：for 迭代内 z_call＋累加器跨段。
-// 期望（flatten 现状）：REJECT（for/loop 进 deny-list，整函数 TODO）。
-// 目标（keep-body）：PASS，RUN=0（done payload == 10，手算待跑验）。
+// Boundary survey bnd-for-yield: z_call inside a for iteration plus an accumulator across segments.
+// Expect (flatten status quo): REJECT (for/loop lands in the deny-list, whole-function TODO).
+// Target (keep-body): PASS, RUN=0 (done payload == 10, hand-computed, pending run verification).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;

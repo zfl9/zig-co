@@ -1,6 +1,6 @@
-// 边界普查 bnd-early-ret：suspend 点之前的早退 return。
-// 期望（flatten 现状）：REJECT（cond_br 进 deny-list，整函数 TODO）。
-// 目标（keep-body）：PASS，RUN=0（c=false→999；c=true→leaf 后 g==1，顺测两路）。
+// Boundary survey bnd-early-ret: an early return before the suspend point.
+// Expect (flatten status quo): REJECT (cond_br lands in the deny-list, whole-function TODO).
+// Target (keep-body): PASS, RUN=0 (c=false -> 999; c=true -> g==1 after leaf); both paths are exercised.
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;

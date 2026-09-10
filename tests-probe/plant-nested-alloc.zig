@@ -1,5 +1,6 @@
-// plant 嵌套alloc最小形：then臂内var＋同臂挂起＋跨挂起用（frame槽跨挂起存活）。
-// 期望：PASS，RUN=0（k=1→resume→done(111)；k=0→直通done(101)）。
+// plant minimal nested alloc shape: a var inside the then arm plus a suspend in the same arm plus a
+// cross-suspend use (the frame slot survives the suspend).
+// Expect: PASS, RUN=0 (k=1 -> resume -> done(111); k=0 -> straight to done(101)).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
 

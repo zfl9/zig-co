@@ -1,9 +1,13 @@
-// T7b-2b z_call(0) 实参引用 pre0（segs[0]）def：首个 z_call 的紧前段是 pre0，
-// 只在 db0（label 0 首驱链）clone。resume_0 链（label 1）重调 z_call(0) 时 pre0
-// 不执行 → 实参走子帧 param 槽 load 回传（= 首驱存值）。
-// 数值推演：g=100 → pre0: p=101 → leafC(p) 首: g=201 yield →
-// leafC 尾: g=301 done（resume_0 重调传槽值 101：201-100=101 ✓ 但重调值不用）。
-// 期望：链接成功，RUN=0。
+// T7b-2b: z_call(0)'s argument references a pre0 (segs[0]) def -- the segment immediately before
+// the first z_call is pre0,
+// cloned only in db0 (label 0, the first-drive chain). When the resume_0 chain (label 1) re-calls
+// z_call(0), pre0
+// does not run, so the argument travels back as a sub-frame param slot load (= the value stored at
+// first drive).
+// Numeric trace: g=100 -> pre0: p=101 -> leafC(p) head: g=201 yield ->
+// leafC tail: g=301 done (resume_0 re-call passes slot value 101: 201-100=101, correct, but the
+// re-call value is unused).
+// Expect: link succeeds, RUN=0.
 const std = @import("std");
 
 pub const ztask_meta = struct {
@@ -20,7 +24,7 @@ z_fn leafC(v: u32) void {
 
 z_fn comp() void {
     const p = g + 1; // pre0 def
-    z_call leafC(p); // 实参指 pre0
+    z_call leafC(p); // the argument points at pre0
     g = g + 1; // tail
 }
 

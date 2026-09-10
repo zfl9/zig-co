@@ -1,6 +1,8 @@
-// 边界普查 bnd-nested-block：label 块内 z_call＋break 带值，跨段 use。
-// 期望（flatten 现状）：REJECT（block 进 deny-list，整函数 TODO）。
-// 目标（keep-body）：PASS，RUN=0（r==2，g==11 → done payload == 13，手算待跑验）。
+// Boundary survey bnd-nested-block: z_call inside a label block plus a break with a value, used
+// across segments.
+// Expect (flatten status quo): REJECT (block lands in the deny-list, whole-function TODO).
+// Target (keep-body): PASS, RUN=0 (r==2, g==11 -> done payload == 13, hand-computed, pending run
+// verification).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;

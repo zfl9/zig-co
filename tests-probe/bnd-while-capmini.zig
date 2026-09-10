@@ -1,6 +1,8 @@
-// T2 二分探针 bnd-while-capmini：捕获＋跨挂起值（v 进 arm-tail）＋极小嵌套 if。
-// 手算：3 次 yield，done == 3。
-// 期望：PASS（若 REJECT 则 crossing 或“捕获×嵌套”即拒因；对照 nocross/nocap 定因子）。
+// T2 bisection probe bnd-while-capmini: a capture plus a cross-suspend value (v enters the arm
+// tail) plus a tiny nested if.
+// Hand computation: 3 yields, done == 3.
+// Expect: PASS (a REJECT would mean crossing or "capture x nesting" is the cause; the nocross/nocap
+// controls pin the factor).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;

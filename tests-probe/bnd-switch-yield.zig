@@ -1,6 +1,6 @@
-// 边界普查 bnd-switch-yield：switch 各臂 z_call，跨段 use。
-// 期望（flatten 现状）：REJECT（switch_br 进 deny-list，整函数 TODO）。
-// 目标（keep-body）：PASS，RUN=0（k=1 时 done payload == 1010，手算待跑验）。
+// Boundary survey bnd-switch-yield: one z_call per switch arm, used across segments.
+// Expect (flatten status quo): REJECT (switch_br lands in the deny-list, whole-function TODO).
+// Target (keep-body): PASS, RUN=0 (with k=1 done payload == 1010, hand-computed, pending run verification).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;

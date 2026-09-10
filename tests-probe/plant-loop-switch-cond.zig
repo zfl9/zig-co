@@ -1,5 +1,7 @@
-// plant loop_switch条件形：switch作while条件＋标号continue＋臂内挂起。
-// 目标：取证Sema是否落loop_switch_br（has_any_continues需switch为loop直属操作数）。
+// plant loop_switch condition shape: a switch as the while condition plus a labeled continue plus a
+// suspend in the arm.
+// Goal: gather evidence on whether Sema emits loop_switch_br (has_any_continues requires the switch
+// to be a direct loop operand).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
 

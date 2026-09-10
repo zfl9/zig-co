@@ -1,7 +1,8 @@
-// 1b-7 探测：嵌套 cancel 透传（外层被 cancel→内层回卷→外层回卷）。
+// Nested cancel propagation: an outer cancel rewinds the inner, which rewinds the outer.
 // outer：z_call inner(1) → z_call leafB(100)；inner：z_call leafA() → ret 7。
-// 首驱 yield（g=1）后 @cancel；cancel 驱动：leafA 恢复自然 return→done join 查
-// canceling→inner 回卷（ret 7 永不执行，后续 leafB 永不执行）；终局 canceled，g==11。
+// first drive yields (g=1), then @cancel; the cancel drive wakes leafA at its resume point and it
+// returns naturally -> the done join sees
+// canceling -> inner rewinds (ret 7 never runs, the following leafB never runs); end state canceled, g==11.
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
@@ -18,13 +19,13 @@ z_fn leafB(v: u32) void {
 }
 z_fn inner(v: u32) u32 {
     _ = v;
-    z_call leafA(); // g: 1 → 11（cancel 驱动后 done → 回卷）
-    return 7; // 永不执行
+    z_call leafA(); // g: 1 -> 11 (done then rewind after the cancel drive)
+    return 7; // never runs
 }
 z_fn outer(v: u32) u32 {
-    const r = z_call inner(v); // 回卷点
-    z_call leafB(100); // 永不执行
-    return r + 999; // 永不执行
+    const r = z_call inner(v); // rewind point
+    z_call leafB(100); // never runs
+    return r + 999; // never runs
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
@@ -36,8 +37,10 @@ pub fn main() !void {
         else => return error.NotYielded,
     }
     if (g != 1) return error.BadG;
-    // 09-05 语义：@cancel＝置位＋驱动，一驱终局（canceled），禁再 @resume
-    // （终局后重驱撞 drive 门卫 panic；2026-09-07 晚 P3-1 F 接管实证，§7.34）。
+    // 09-05 semantics: @cancel = set the flag plus drive; one drive is terminal (canceled) and no
+    // further @resume is allowed
+    // (a re-drive after the end state hits the drive guard panic; proven when P3-1 F took over on
+    // the evening of 2026-09-07, section 7.34).
     @cancel(t, .{});
     switch (t.state) {
         .canceled => {},

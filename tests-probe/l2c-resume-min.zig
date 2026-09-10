@@ -1,5 +1,5 @@
-// L2c 最小 resume：void R＋空 ResumeArg，单 yield，resume 后应 done。
-// 期望：链接成功，RUN=0；首调 state == .yielded，resume 后 state == .done。
+// L2c minimal resume: void R plus an empty ResumeArg, one yield, should be done after resume.
+// Expect: link succeeds, RUN=0; the first call leaves state == .yielded, and after resume state == .done.
 const std = @import("std");
 
 pub const ztask_meta = struct {

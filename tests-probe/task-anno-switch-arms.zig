@@ -1,4 +1,4 @@
-// 期望：Sema 通过（*@Task() 标注＋switch 全分支）→ TODO (LLVM)。
+// Expect: Sema passes (*@Task() annotation plus all switch branches) -> TODO (LLVM).
 const std = @import("std");
 
 z_fn leaf() void {

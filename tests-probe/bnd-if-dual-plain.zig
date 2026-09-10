@@ -1,6 +1,6 @@
-// 边界 2b+：then/else 双臂各挂起一次，无跨挂起值（纯控制双挂起）。
-// 状态（split 冻结，A 来收）：REJECT（multi-suspend 门）。
-// 目标（A）：PASS，RUN=0（v=5：g=1→yield→g=101，ret=101；v=0：g=2→yield→g=202，ret=202）。
+// Boundary 2b+: then/else arms each suspend once, with no cross-suspend value (pure control, two suspends).
+// Status (split frozen, A will finish): REJECT (multi-suspend gate).
+// Target (A): PASS, RUN=0 (v=5: g=1 -> yield -> g=101, ret=101; v=0: g=2 -> yield -> g=202, ret=202).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;

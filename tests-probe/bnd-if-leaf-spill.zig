@@ -1,5 +1,7 @@
-// 边界 2b：leaf 内 if 分支 suspend＋纯 SSA 值跨挂起（store@D 形：D 在 if 前支配 S）。
-// 状态（Slice B 已落地）：PASS，RUN=0（v=5：x=6,g=6→yield→12；v=0：无挂起直通 2，empty-else 臂）。
+// Boundary 2b: a suspend in an if branch inside a leaf plus a pure SSA value across the suspend
+// (the store@D shape: D dominates S before the if).
+// Status (Slice B landed): PASS, RUN=0 (v=5: x=6, g=6 -> yield -> 12; v=0: no suspend, passthrough
+// 2, empty-else arm).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;

@@ -1,8 +1,10 @@
-// 边界普查 bnd-panic-parity：z_fn 内 @panic 与普通 fn 内 @panic 行为一致性。
-// 期望（flatten 现状）：REJECT（panic/unreach 形状进 deny-list，整函数 TODO）——
-// 只钉"拒绝得响亮"，CRASH/RUNFAIL 以外皆可接受，RUNFAIL（编过跑挂）同样是有效地图信息。
-// 目标（keep-body）：与 plain-fn-panic 同为 fatal noreturn（进程终止）；本探针届时改
-// 子进程退出码比对 harness（panic 不可 RUN=PASS），现阶段只收 REJECT。
+// Boundary survey bnd-panic-parity: behavior parity between @panic in a z_fn and @panic in a plain fn.
+// Expect (flatten status quo): REJECT (panic/unreach shapes land in the deny-list, whole-function TODO) --
+// only "rejects loudly" is pinned down; anything but CRASH/RUNFAIL is acceptable, and RUNFAIL
+// (compiles then dies at run time) is equally valid map data.
+// Target (keep-body): fatal noreturn just like plain-fn-panic (process termination); this probe
+// will then move to
+// a child-process exit-code comparison harness (panic cannot be RUN=PASS); for now it only accepts REJECT.
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 

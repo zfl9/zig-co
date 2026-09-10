@@ -1,8 +1,9 @@
-// comp 强制回卷（spec §5.2/R2）：cancel 后续 z_call 不执行，逐级 ret .done。
-// comp：z_call leafA() → z_call leafB(100)；首驱 yield（g=1）后 @cancel。
-// cancel 驱动：leafA 恢复点醒来自然 return → done join 查 canceling=true →
-// 直接 ret .done（leafB 永不执行，g 停在 11）；终局 state=.canceled。
-// 期望：链接成功，RUN=0（g==11 且 state==.canceled）。
+// Compulsory rewind for comp (spec 5.2/R2): a z_call after cancel does not run; each level returns
+// .done in turn.
+// comp: z_call leafA() -> z_call leafB(100); first drive yields (g=1), then @cancel.
+// cancel drive: leafA wakes at its resume point and returns naturally -> the done join sees canceling=true ->
+// straight ret .done (leafB never runs, g stops at 11); end state .canceled.
+// Expect: link succeeds, RUN=0 (g==11 and state==.canceled).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
@@ -18,9 +19,9 @@ z_fn leafB(v: u32) void {
     g = g + 1000;
 }
 z_fn comp() u32 {
-    z_call leafA(); // g: 1 → 11（cancel 驱动后 done → 回卷）
-    z_call leafB(100); // 永不执行（回卷截断）
-    return 999; // 永不执行
+    z_call leafA(); // g: 1 -> 11 (done then rewind after the cancel drive)
+    z_call leafB(100); // never runs (rewind truncation)
+    return 999; // never runs
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
@@ -32,7 +33,7 @@ pub fn main() !void {
     }
     if (g != 1) return error.WrongSeg1;
     @cancel(t, .{});
-    if (g != 11) return error.NotRewound; // leafA 尾跑完但 leafB 未执行
+    if (g != 11) return error.NotRewound; // the leafA tail ran, but leafB did not
     switch (t.state) {
         .canceled => {},
         else => return error.NotCanceled,

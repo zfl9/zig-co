@@ -1,4 +1,4 @@
-// 期望：error: z_call cannot be used in comptime blocks
+// Expect: error: z_call cannot be used in comptime blocks
 const std = @import("std");
 z_fn leaf() void {
     @yield();

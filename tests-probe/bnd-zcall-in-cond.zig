@@ -1,7 +1,10 @@
-// 边界普查 bnd-zcall-in-cond：z_call 结果直接作 if 条件（consumer 在条件位）。
-// 期望（flatten 现状）：REJECT（cond_br＋consumer 跨块整函数 TODO；若 Sema 层先拒，
-// 同样记为边界 datum——看拒绝出自哪一层）。
-// 目标（keep-body）：PASS，RUN=0（leafB(1) 返 false 走 else → g==101，手算待跑验）。
+// Boundary survey bnd-zcall-in-cond: a z_call result used directly as the if condition (a consumer
+// in condition position).
+// Expect (flatten status quo): REJECT (cond_br plus a consumer across blocks, whole-function TODO;
+// if Sema rejects first,
+// it is recorded as a boundary datum just the same -- note which layer the reject comes from).
+// Target (keep-body): PASS, RUN=0 (leafB(1) returns false, takes else -> g==101, hand-computed,
+// pending run verification).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;

@@ -1,6 +1,8 @@
-// plant yield值物化·嵌套var形：臂内 `v = @yield()` 存内存var，块外读内存。
-// 期望：PASS，RUN=0（resume(41) → v==41 → return 46）。
-// 语义：未悬挂路径读 undefined 初值＝用户自有语义，无新语义；store 在臂内 R 区。
+// plant yield value materialization, nested var shape: `v = @yield()` inside an arm stores into a
+// memory var, read outside the block.
+// Expect: PASS, RUN=0 (resume(41) -> v==41 -> return 46).
+// Semantics: a non-suspended path reading the undefined initial value is the user's own semantics,
+// nothing new; the store is in the arm's R region.
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
 

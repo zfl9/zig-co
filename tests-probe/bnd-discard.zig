@@ -1,6 +1,9 @@
-// 边界普查 bnd-discard：非 void z_call 结果丢弃（_ =），挂起语义必须保留。
-// 结论（2026-09-05 跑验）：PASS——无 use 的 marker 照常合成 drive（副作用 g==21 发生），
-// done payload == 21（手算值跑验确认）。keep-body split 时无 use 点仍须切分（只为挂起）。
+// Boundary survey bnd-discard: a non-void z_call result is discarded (_ =); the suspend semantics
+// must survive.
+// Conclusion (2026-09-05 run): PASS -- a marker with no use still emits drive (the side effect
+// g==21 happens),
+// done payload == 21 (hand-computed value confirmed by the run). At keep-body split time a use-free
+// point must still be split (for the suspend alone).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;

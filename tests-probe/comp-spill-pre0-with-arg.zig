@@ -1,8 +1,9 @@
-// locals spill 切片1：seg0(pre0) def x 跨 2 个 z_call ＋ 带参 z_call(1) 组合。
-// 与 loc1b 差：leafB 带 v:u32 参（实参 100 常量）——曾致 spawn 展开失败
-// （z_spawn marker 残留 TODO，expandSpawnOne decode 区 return false）。
-// 数值：x=5；leafA 尾 g=11；leafB(100) 首 111 → 尾 1111；5+22+1111=1138。
-// 期望：链接成功，RUN=0（done payload == 1138）。
+// locals spill slice 1: a seg0 (pre0) def x across 2 z_calls plus an argument-carrying z_call(1).
+// Difference from loc1b: leafB carries a v:u32 parameter (argument 100 constant) -- this once made
+// the spawn expansion fail
+// (a z_spawn marker residue TODO; expandSpawnOne returns false in the decode region).
+// Numeric: x=5; leafA tail g=11; leafB(100) head 111 -> tail 1111; 5+22+1111=1138.
+// Expect: link succeeds, RUN=0 (done payload == 1138).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
@@ -21,8 +22,8 @@ z_fn comp() u32 {
     const x = g + 5; // seg0 def x=5
     z_call leafA(); // g: 1 → 11
     z_call leafB(100); // g: 111 → 1111
-    const y = g * 2; // 尾段 def y=2222（不跨段）
-    return x + y + g; // x 跨段 use：5+2222+1111=3338
+    const y = g * 2; // tail-segment def y=2222 (does not cross segments)
+    return x + y + g; // x used across segments: 5+2222+1111=3338
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};

@@ -1,6 +1,6 @@
-// 边界普查 bnd-try-yield：try/catch（plain fallible 调用）＋ z_call 共存。
-// 期望（flatten 现状）：REJECT（try/try_cold 进 deny-list，整函数 TODO）。
-// 目标（keep-body）：PASS，RUN=0（v=5 时 done payload == 100，手算待跑验）。
+// Boundary survey bnd-try-yield: try/catch (a plain fallible call) coexisting with z_call.
+// Expect (flatten status quo): REJECT (try/try_cold land in the deny-list, whole-function TODO).
+// Target (keep-body): PASS, RUN=0 (with v=5 done payload == 100, hand-computed, pending run verification).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;

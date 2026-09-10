@@ -1,4 +1,4 @@
-// 期望：error: z_fn cannot be inline
+// Expect: error: z_fn cannot be inline
 inline z_fn leaf() void {
     @yield();
 }

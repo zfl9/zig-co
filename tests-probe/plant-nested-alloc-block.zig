@@ -1,5 +1,6 @@
-// plant 块内alloc形：标号块内var＋块内挂起＋break出值（br-operand臂内✓）。
-// 期望：PASS，RUN=0（n=5→resume→done(107)）。
+// plant in-block alloc shape: a var inside a label block plus an in-block suspend plus a break with
+// a value (br operand inside the arm, correct).
+// Expect: PASS, RUN=0 (n=5 -> resume -> done(107)).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
 

@@ -1,5 +1,5 @@
-// plant loop_switch真形：switch内continue回循环（Sema落loop_switch_br）。
-// 期望：PASS，RUN=0（k=1→3次resume→done(30)；k=0→直通done(30)）。
+// plant loop_switch true shape: continue inside the switch returns to the loop (Sema emits loop_switch_br).
+// Expect: PASS, RUN=0 (k=1 -> 3 resumes -> done(30); k=0 -> straight to done(30)).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
 var g: u32 = 0;

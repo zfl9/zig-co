@@ -1,6 +1,8 @@
-// 边界普查 bnd-errunion-ret：z_fn 返回 error union（try＋错误返回路径）。
-// 结论（2026-09-05）：Sema 侧一次通过（error-union z_fn＋ResultType 校验无拒），
-// 拒点只在 pass（z_call 整函数 TODO）。keep-body 后 PASS（错误返回走 ret 改写 done 路）。
+// Boundary survey bnd-errunion-ret: a z_fn returning an error union (try plus an error return path).
+// Conclusion (2026-09-05): Sema passes it in one go (error-union z_fn plus ResultType checking
+// reject nothing);
+// the reject point is only in the pass (z_call whole-function TODO). PASS after keep-body (the
+// error return goes through the ret rewrite done path).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = anyerror!u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;

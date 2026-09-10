@@ -1,5 +1,7 @@
-// 边界 2b：leaf 内 if 分支 suspend（纯控制：无跨挂起值边、无 var、无 promotion）。
-// 状态（Slice A 已落地）：PASS，RUN=0（true 路：g=1→101，经一次 yield；false 路：g=1000，直通 done）。
+// Boundary 2b: a suspend in an if branch inside a leaf (pure control: no cross-suspend value edge,
+// no var, no promotion).
+// Status (Slice A landed): PASS, RUN=0 (true path: g=1 -> 101 through one yield; false path: g=1000
+// straight to done).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;

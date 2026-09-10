@@ -1,11 +1,13 @@
-// 边界普查 bnd-nested-def-use：循环体内 yield 前定义的普通 SSA 值，被 yield 之后
-// 嵌套容器（switch 臂）内的深层用点消费。
-// 与 bnd-event-loop（yield 返回值被深层用点消费）成对：这里是通用 def 的同类定位。
-// 期望（现状）：REJECT 或静默吞掉（通用 def 候选循环仍用直接成员直查）。
-// 目标：PASS，RUN=0（tick 5＋tick 7＋stop → done payload == 47，手算见下）。
-//   迭代1 base=1，tick 5 → n=5*1=5
-//   迭代2 base=6，tick 7 → n=5+7*6=47
-//   迭代3 base=48，stop → return 47
+// Boundary survey bnd-nested-def-use: an ordinary SSA value defined before the yield in a loop body,
+// consumed after the yield by a deeply nested use point inside a container (a switch arm).
+// Pairs with bnd-event-loop (where the yield value is consumed by a deep use point): this one is
+// the same positioning for a general def.
+// Expect (status quo): REJECT or silently swallowed (the general def candidate loop still looks
+// users up as direct members).
+// Target: PASS, RUN=0 (tick 5 + tick 7 + stop -> done payload == 47, hand-computed below).
+//   iteration 1 base=1, tick 5 -> n=5*1=5
+//   iteration 2 base=6, tick 7 -> n=5+7*6=47
+//   iteration 3 base=48, stop -> return 47
 const std = @import("std");
 const Ev = union(enum) { tick: u32, stop: void };
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = Ev; };

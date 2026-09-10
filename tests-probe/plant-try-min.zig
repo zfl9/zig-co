@@ -1,5 +1,6 @@
-// plant try槽最小形：try续延内挂起（void yield，无值跨段）。
-// 期望：PASS，RUN=0（resume后g==10且done）。
+// plant minimal try slot shape: a suspend inside the try continuation (a void yield, no value
+// across segments).
+// Expect: PASS, RUN=0 (after resume g==10 and done).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = error{Zero}!void; pub const ResumeArg = u32; };
 var g: u32 = 0;
@@ -28,7 +29,8 @@ pub fn main() !void {
         else => return error.NotDone,
     }
     if (g != 10) return error.BadVal;
-    // 错误路径：首入即走 try_body 错误返回→收敛 DONE（error.Zero），从不挂起。
+    // Error path: on first entry it takes the try_body error return -> converges to DONE
+    // (error.Zero), never suspends.
     const t2 = try @spawn(alloc, leaf, .{0});
     switch (t2.state) {
         .done => |rv| {

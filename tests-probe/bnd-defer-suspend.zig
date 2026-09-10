@@ -1,8 +1,11 @@
-// 边界普查 bnd-defer-suspend：defer 体内 @yield（窄拒绝候选）。
-// 结论（2026-09-05）：AstGen 门拒收（@yield inside defer or errdefer，12:13 精确定位）。
-// 根因注记：Sema 深度计数对此形无能为力（defer 体首遍分析恒在深度 0，重分析只在退出点；
-// errdefer 无静态错误出口时根本无重分析）——门只能在 AstGen（语法作用域级）才完备。
-// 本探针转为永久拒绝锚点（定位＋文案回归用）。
+// Boundary survey bnd-defer-suspend: @yield inside a defer body (a narrow-reject candidate).
+// Conclusion (2026-09-05): rejected by the AstGen gate (@yield inside defer or errdefer, precise
+// location 12:13).
+// Root-cause note: the Sema depth counter cannot handle this shape (a defer body is always analyzed
+// first at depth 0, and re-analysis happens only at the exit point;
+// with no static error exit an errdefer is never re-analyzed) -- a complete gate is only possible
+// in AstGen (syntax-scope level).
+// This probe becomes a permanent rejection anchor (for location and message regression).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;

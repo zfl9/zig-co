@@ -1,6 +1,8 @@
-// T3c 嵌套 compositor 含段尾代码：outer z_call inner(comp) z_call leaf；inner/outer 各有尾代码 g=5/6。
-// 可观测：leaf 双 yield；main 三次 resume 逐步下沉/上浮，全局 g 追踪段序。
-// 期望：链接成功，RUN=0。
+// T3c nested compositor with tail code: outer z_call inner(comp) z_call leaf; inner/outer each have
+// tail code g=5/6.
+// Observable: the leaf yields twice; three main resumes sink and float level by level, with global
+// g tracing segment order.
+// Expect: link succeeds, RUN=0.
 const std = @import("std");
 
 pub const ztask_meta = struct {
@@ -35,13 +37,13 @@ pub fn main() !void {
     }
     if (g != 1) return error.WrongSeg1;
     @resume(t, .{});
-    if (g != 3) return error.WrongSeg2; // leaf 二段
+    if (g != 3) return error.WrongSeg2; // leaf second segment
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded2,
     }
     @resume(t, .{});
-    if (g != 6) return error.WrongSeg3; // 全链完成：leaf done → inner 尾 → outer 尾
+    if (g != 6) return error.WrongSeg3; // full chain done: leaf done -> inner tail -> outer tail
     switch (t.state) {
         .done => {},
         else => return error.NotDone,

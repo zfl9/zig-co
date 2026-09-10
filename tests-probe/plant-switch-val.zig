@@ -1,5 +1,6 @@
-// plant switch值形：switch表达式case臂yield经br出臂，容器结果块外用。
-// 期望：PASS，RUN=0（k=1→resume(41)→v=41→42；k=2→v=0→1）。
+// plant switch value shape: a switch-expression case arm yields a value out through br, used
+// outside the container result block.
+// Expect: PASS, RUN=0 (k=1 -> resume(41) -> v=41 -> 42; k=2 -> v=0 -> 1).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
 

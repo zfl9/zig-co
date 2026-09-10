@@ -1,5 +1,6 @@
-// plant loop体直ret形：ret无条件直落loop_body（ret-splice loop读写路径覆盖）。
-// 期望：PASS，RUN=0（resume→done(7)）。
+// plant loop-body direct ret shape: ret falls unconditionally into loop_body (covering the
+// ret-splice loop read/write path).
+// Expect: PASS, RUN=0 (resume -> done(7)).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
 

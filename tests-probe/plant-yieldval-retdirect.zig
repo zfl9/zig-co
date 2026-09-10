@@ -1,5 +1,6 @@
-// plant return直引跨挂起值形：ret操作数即R区spill边（res_store须同步R-head新键）。
-// 期望：PASS，RUN=0（resume(41)→done(41)）。
+// plant return pointing directly at a cross-suspend value: the ret operand is an R-region spill
+// edge (res_store must sync the new R-head keys).
+// Expect: PASS, RUN=0 (resume(41) -> done(41)).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
 

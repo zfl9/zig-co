@@ -1,4 +1,5 @@
-// 期望：链接成功＋RUN=0（首调必 yield，actor 跑通 yield 路径；free 路径 L2d 前无 deinit 检查）。
+// Expect: link succeeds + RUN=0 (the first call must yield; the actor exercises the yield path; no
+// deinit check before the L2d free path).
 const std = @import("std");
 
 z_fn leaf() void {

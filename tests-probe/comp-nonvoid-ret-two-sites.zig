@@ -1,8 +1,9 @@
-// comp 非 void R（双 z_call）：comp 返回 u32，两次 yield 恢复后 done payload。
-// 验证非 void R 与多段链共存：每条驱动/resume 链尾都 store result。
-// 数值：g=5 → pre0: g=6 → leafA 首: g=7 yield → leafA 尾: g=17 → mid: m=34,
-// g=34 → leafB 首: g=134 yield → leafB 尾: g=1134 → 尾段 return g+7=1141。
-// 期望：链接成功，RUN=0。
+// comp non-void R (two z_calls): comp returns u32; done payload after two yields recover.
+// Verifies that non-void R coexists with a multi-segment chain: every drive/resume chain tail
+// stores the result.
+// Numeric: g=5 -> pre0: g=6 -> leafA head: g=7 yield -> leafA tail: g=17 -> mid: m=34,
+// g=34 -> leafB head: g=134 yield -> leafB tail: g=1134 -> tail segment return g+7=1141.
+// Expect: link succeeds, RUN=0.
 const std = @import("std");
 
 pub const ztask_meta = struct {
@@ -31,7 +32,7 @@ z_fn comp() u32 {
     const m = g * 2; // mid(0)
     g = m;
     z_call leafB();
-    return g + 7; // 尾段：值 = 尾段 def (add)
+    return g + 7; // tail segment: value = tail-segment def (add)
 }
 
 pub fn main() !void {
@@ -42,18 +43,18 @@ pub fn main() !void {
         .yielded => {},
         else => return error.NotYielded1,
     }
-    if (g != 7) return error.WrongSeg1; // pre0 6 + leafA 首 1
+    if (g != 7) return error.WrongSeg1; // pre0 6 + leafA head 1
     @resume(t, .{});
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded2,
     }
-    // leafA 尾: 17; mid: m=34, g=34; leafB 首: 134
+    // leafA tail: 17; mid: m=34, g=34; leafB head: 134
     if (g != 134) return error.WrongSeg2;
     @resume(t, .{});
     switch (t.state) {
         .done => |v| {
-            // leafB 尾: 1134; 尾段: g+7=1141
+            // leafB tail: 1134; tail segment: g+7=1141
             if (v != 1141) return error.BadRes;
         },
         else => return error.NotDone,

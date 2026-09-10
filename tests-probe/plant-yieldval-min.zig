@@ -1,5 +1,6 @@
-// plant yield值物化最小闭环：直线单挂起＋u32 ResumeArg（resume值跨挂起用）。
-// 期望：PASS，RUN=0（resume(41) → v==41 → return 42）。
+// plant yield value materialization minimal ring: a single straight-line suspend plus a u32
+// ResumeArg (the resume value used across the suspend).
+// Expect: PASS, RUN=0 (resume(41) -> v==41 -> return 42).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
 

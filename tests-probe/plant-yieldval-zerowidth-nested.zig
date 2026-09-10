@@ -1,5 +1,6 @@
-// plant 零位宽yield值嵌套形：if表达式臂内struct{} yield经br出臂（br-operand真用户）。
-// 期望：PASS，RUN=0（k=1→resume(.{})→done(7)）。
+// plant zero-width yield value nested shape: a struct{} yield inside an if-expression arm travels
+// out via br (a real user br operand).
+// Expect: PASS, RUN=0 (k=1 -> resume(.{}) -> done(7)).
 const std = @import("std");
 const U = struct {};
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = U; };

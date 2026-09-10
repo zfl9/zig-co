@@ -1,6 +1,8 @@
-// 边界普查 bnd-addr-local：&var 作指针实参，跨 suspend 读写（promotion 活例）。
-// 期望（flatten 现状）：REJECT（alloc/指针跨块整函数 TODO）。
-// 目标（keep-body）：PASS，RUN=0（done payload == 16：5+1+10，手算待跑验；x 走 promotion）。
+// Boundary survey bnd-addr-local: &var as a pointer argument, read and written across the suspend
+// (a live promotion case).
+// Expect (flatten status quo): REJECT (alloc/pointer across blocks, whole-function TODO).
+// Target (keep-body): PASS, RUN=0 (done payload == 16: 5+1+10, hand-computed, pending run
+// verification; x goes by promotion).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 

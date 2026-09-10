@@ -1,6 +1,7 @@
-// 边界普查 bnd-loop-yield：while 内 z_call＋计数器/累加器跨段。
-// 期望（flatten 现状）：REJECT（loop＋var-alloc 跨块，整函数 TODO）。
-// 目标（keep-body）：PASS，RUN=0（n=3 时 done payload == 6，手算待跑验；var i/acc 走 promotion）。
+// Boundary survey bnd-loop-yield: z_call inside a while plus a counter/accumulator across segments.
+// Expect (flatten status quo): REJECT (loop + var-alloc across blocks, whole-function TODO).
+// Target (keep-body): PASS, RUN=0 (with n=3 done payload == 6, hand-computed, pending run
+// verification; var i/acc go by promotion).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;

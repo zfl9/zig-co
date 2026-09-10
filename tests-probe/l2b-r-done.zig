@@ -1,6 +1,8 @@
-// P0b 探针：非 void R leaf（有参 + @yield），spawn 首调 yield，resume 后 done。
-// 期望：链接成功，RUN=0；out == 99（frame 槽写入），state.done == 7（result-store
-// 经 resume 触发的 done 路径写入 caller 槽）；附 liveness z_depth 回归钉。
+// P0b probe: a non-void R leaf (with an argument plus @yield); the spawn first call yields and
+// resumes to done.
+// Expect: link succeeds, RUN=0; out == 99 (frame slot write), state.done == 7 (the result store
+// writes back to the caller slot
+// through the resume-triggered done path); plus a liveness z_depth regression pin.
 const std = @import("std");
 
 pub const ztask_meta = struct {
