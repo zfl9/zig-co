@@ -43,9 +43,9 @@ pub fn main() !void {
     // One suspension; drive exactly to completion (signals are gone).
     while (rt.state == .yielded) @resume(rt, .{});
     std.debug.print("calls={d} len={d} r={d}\n", .{ calls, last_len, rt.state.done });
-    if (calls != 1) @panic("alloc should be called exactly once");
-    if (last_len == 0) @panic("frame size should be nonzero");
-    if (rt.state.done != 42) @panic("value mismatch");
+    if (calls != 1) return error.AllocOnce;
+    if (last_len == 0) return error.FrameNonzero;
+    if (rt.state.done != 42) return error.ValueMismatch;
     // A task frame is never reclaimed (design item 1): here it is freed explicitly to avoid a leak
     const bytes: []u8 = @as([*]u8, @ptrCast(rt))[0..last_len];
     count_alloc.free(bytes);
