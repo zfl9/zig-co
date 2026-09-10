@@ -1,10 +1,14 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 z_fn leaf_a(v: u32) u32 {
-    @yield();
+    _ = @yield();
     return v + 1;
 }
 z_fn leaf_b(v: u32) u32 {
-    @yield();
+    _ = @yield();
     return v * 2;
 }
 z_fn parent() u32 {
@@ -17,12 +21,7 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, parent, .{});
-    var n: u32 = 0;
-    var sig: u8 = undefined;
-    while (true) {
-        sig = @resume(rt);
-        n += 1;
-        if (sig == 1) break;
-    }
-    if (rt.result != 151) @panic("value mismatch");
+    // NOTE: two z_call sites (multi-site compositors NYI); migrates as-is.
+    while (rt.state == .yielded) @resume(rt, .{});
+    if (rt.state.done != 151) return error.ValueMismatch;
 }
