@@ -1,13 +1,17 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // Large-frame stress: 10 types promoted together and all live between two suspends
-z_fn leaf(v: u32) u32 { @yield(); return v; }
+z_fn leaf(v: u32) u32 { _ = @yield(); return v; }
 z_fn worker() u32 {
     var a1: u32 = 1;   var a2: u64 = 2;  var a3: i32 = -3; var a4: bool = true;
     var a5: f64 = 5.5; var a6: [4]u32 = .{ 6, 6, 6, 6 }; var a7: ?u32 = 7;
     var a8: u32 = 8;   var a9: u16 = 9;  var a10: u8 = 10;
     _ = z_call leaf(a1);
     a1 += a9; a2 += a10; if (a4) a3 -= 1; a5 += 0.5; a6[2] += 1; if (a7) |*p| p.* += 1; a8 += 1;
-    @yield();
+    _ = @yield();
     a1 += 1; a2 += 1; a3 += 1; a4 = false; a5 += 0.25; a7 = null; a9 += 2; a10 += 3; a8 += 1;
     if (!a4 and a7 == null and a5 > 6.0 and a6[2] == 7 and a8 == 10) {
         return @intCast(a1 +% a9 +% a10 +% @as(u32, @intCast(a2 & 0xFF)));
@@ -18,7 +22,7 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{});
-    while (@resume(rt) != 1) {}
+    while (rt.state == .yielded) @resume(rt, .{});
     // a1=1+9+1=11, a9=11, a10=13, a2=(2+10+1)&0xFF=13 -> 48
-    if (rt.result != 48) std.debug.panic("want 48 got {d}", .{rt.result});
+    if (rt.state.done != 48) return error.Want48;
 }
