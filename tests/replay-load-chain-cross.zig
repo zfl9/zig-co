@@ -5,6 +5,10 @@
 // Not a wrong value -- it blows up earlier than a wrong value.
 // Expected end state: the normal 2.
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // [Replay-recompute survey A5] load binding followed by chained arithmetic: const v = x; const w = v*2;
 // x written to 5 afterwards. Semantics expect 2 (v lands in a snapshot slot = 1 -> w = 2); if w is
 // recomputed and v's slot is
@@ -14,14 +18,14 @@ z_fn job() u32 {
     const v = x;
     const w = v * 2;
     x = 5;
-    @yield();
+    _ = @yield();
     return w;
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), job, .{});
-    while (@resume(rt) != 1) {}
-    const got: u32 = rt.result;
+    while (rt.state == .yielded) @resume(rt, .{});
+    const got: u32 = rt.state.done;
     if (got != 2) {
         std.debug.print("FAIL replay-load-chain: got {d} want 2\n", .{got});
         return error.SnapshotViolation;

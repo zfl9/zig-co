@@ -5,20 +5,24 @@
 // The boundary survey
 // is complete: elimination converges on "a bin_op result binding does not land in a value slot".
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // [Replay-recompute survey A4] shift bin_op: const v = x << 2; x written to 5 afterwards.
 // Semantics expect 4; the recompute path gives 20.
 z_fn job() u32 {
     var x: u32 = 1;
     const v = x << 2;
     x = 5;
-    @yield();
+    _ = @yield();
     return v;
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), job, .{});
-    while (@resume(rt) != 1) {}
-    const got: u32 = rt.result;
+    while (rt.state == .yielded) @resume(rt, .{});
+    const got: u32 = rt.state.done;
     if (got != 4) {
         std.debug.print("FAIL replay-shift: got {d} want 4\n", .{got});
         return error.SnapshotViolation;
