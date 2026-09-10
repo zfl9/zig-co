@@ -1,7 +1,10 @@
 const std = @import("std");
-// 新场景（v48：z_call 让出也算挂起→循环头刷新）：两任务交替，
-// 每任务循环内 z_call（child 带 @yield，每轮让出 2 次：child 挂起 + 恢复）。
-// 期望：a=sum(1..20)、b=sum(11..30)（不同参数段——验证循环头参数的帧读）。
+// New scenario (v48: a z_call yield-out also counts as a suspend, so the loop head refreshes): two
+// tasks alternate,
+// each with a z_call inside its loop (the child has @yield, yielding twice per round: child suspend
+// plus resume).
+// Expect: a=sum(1..20), b=sum(11..30) (different argument ranges -- verifying frame reads of the
+// loop-head parameter).
 z_fn leaf(v: u32) u32 {
     @yield();
     return v;

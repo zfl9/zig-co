@@ -1,13 +1,14 @@
-// 【tests-bug】@atomicLoad 跨挂起 → 编译器 panic（reached unreachable code）。
-// 症状: z_fn 内 `const v = @atomicLoad(u32, &g, .monotonic); @yield(); return v+1;`
-//       编译期 SIGABRT "Panicked while dumping inner panic stack: reached
-//       unreachable code"（探针矩阵 CRASH）。原子读的 Air tag（atomic_load）
-//       或跨段守卫/重放链上有未处理分支。下一步：插桩抓 panic 栈，查
-//       zReloadZCallResults / 快照守卫的 tag switch 是否覆盖 atomic_load。
-// V74 改写（var 显式类型 spill）：期望 42/6。
+// [tests-bug] @atomicLoad across a suspend -> compiler panic (reached unreachable code).
+// Symptom: inside a z_fn, `const v = @atomicLoad(u32, &g, .monotonic); @yield(); return v+1;`
+//       aborts at compile time with SIGABRT "Panicked while dumping inner panic stack: reached
+//       unreachable code" (the probe matrix reports CRASH). The atomic read's Air tag (atomic_load)
+//       or a cross-segment guard/replay chain has an unhandled branch. Next step: instrument to
+//       capture the panic stack and check
+//       whether the tag switch in zReloadZCallResults / the snapshot guard covers atomic_load.
+// V74 rewrite (var explicit-type spill): expect 42/6.
 const std = @import("std");
-// 探针：@atomicLoad 全局 u32 跨挂起。
-// 期望：正常 6。
+// Probe: @atomicLoad of a global u32 across a suspend.
+// Expect: the normal 6.
 var g: u32 = 5;
 z_fn job() u32 {
     var v: u32 = @atomicLoad(u32, &g, .monotonic);

@@ -1,8 +1,8 @@
-// 【V75】optional 值参数 + orelse 解包绑定跨挂起。
-// 机制：同 errunion-param——orelse 块结果入快照槽（值快照）。
+// [V75] Optional value parameter plus an orelse unwrap binding across a suspend.
+// Mechanism: same as errunion-param -- the orelse block result enters a snapshot slot (a value snapshot).
 const std = @import("std");
-// ?u32 值参数（optional 值，非指针）跨挂起 orelse 解包。
-// 期望：6（5+1）。
+// A ?u32 value parameter (an optional value, not a pointer) unwrapped with orelse across a suspend.
+// Expect: 6 (5+1).
 z_fn job(e: ?u32) u32 {
     const v = e orelse 0;
     @yield();

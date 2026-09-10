@@ -1,6 +1,6 @@
 const std = @import("std");
-// asm volatile 寄存器约束操作帧内 local，跨挂起。
-// 期望：42（21 左移 1 位）。
+// asm volatile register constraints operating on a local in the frame, across a suspend.
+// Expect: 42 (21 shifted left by 1).
 
 z_fn job() u32 {
     var x: u32 = 21;

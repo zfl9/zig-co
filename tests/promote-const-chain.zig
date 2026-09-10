@@ -1,16 +1,16 @@
 const std = @import("std");
-// const 链: 基于提升值的算术结果跨多重挂起
-// c = a + b 在段2 生成（ZIR 顺序），段3 使用 c —— c 的 AIR 值依赖 a 的
-// 提升 load，若未重分析则 c 引用的 load 是段1 死值。
+// const chain: an arithmetic result based on a promoted value across multiple suspends
+// c = a + b is generated in segment 2 (ZIR order) and c is used in segment 3 -- c's AIR value depends on a's
+// promoted load, and without re-analysis the load c references is a dead value from segment 1.
 z_fn leaf(v: u32) u32 {
     @yield();
     return v * 10;
 }
 z_fn worker() u32 {
-    const a: u32 = z_call leaf(1); // 提升 (后有挂起)
-    const b: u32 = z_call leaf(2); // 提升 (后有挂起)
-    const c = a + b; // 段2 内生成 add, 输入 = 段2 重载后的 a/b
-    const d: u32 = z_call leaf(3); // 第三个挂起: 重载 a/b/c
+    const a: u32 = z_call leaf(1); // promotion (a suspend follows)
+    const b: u32 = z_call leaf(2); // promotion (a suspend follows)
+    const c = a + b; // segment 2 generates the add with inputs from segment 2's reloaded a/b
+    const d: u32 = z_call leaf(3); // third suspend: reload a/b/c
     return c + d;
 }
 pub fn main() !void {

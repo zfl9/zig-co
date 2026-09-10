@@ -1,5 +1,5 @@
 const std = @import("std");
-// 指针参数跨挂起: @yield 后解引用
+// pointer parameter across a suspend: dereferenced after @yield
 z_fn worker(ptr: *u32) u32 {
     ptr.* = 10;
     @yield();

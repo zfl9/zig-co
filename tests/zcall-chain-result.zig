@@ -1,5 +1,5 @@
 const std = @import("std");
-// z_call 结果链：a→b→job 三层，结果跨两层挂起保持，期望 10。
+// A z_call result chain: a->b->job over three levels; the result survives two suspends; expect 10.
 z_fn a() u32 {
     @yield();
     return 5;

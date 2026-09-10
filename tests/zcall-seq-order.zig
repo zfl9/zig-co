@@ -1,5 +1,6 @@
 const std = @import("std");
-// B4: z_call 之后定义的显式类型 var，跨挂起使用——值必须正确（帧槽提升）
+// An explicit-type var defined after a z_call and used across a suspend -- the value must be
+// correct (frame-slot promotion)
 z_fn leaf(x: u32) u32 {
     return x * 2;
 }
@@ -18,4 +19,4 @@ pub fn main() !void {
     _ = @resume(rt);
     if (rt.result != 21) @panic("b4a mismatch");
 }
-// B4 回归固化: z_call 之后定义的 var/const 与跨挂起链的登记顺序正确性
+// B4 regression pin: the registration order of a var/const defined after a z_call and a cross-suspend chain

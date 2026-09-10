@@ -1,6 +1,6 @@
 const std = @import("std");
-// f32→int→f32 往返跨挂起。
-// 期望：42。
+// f32 -> int -> f32 round trip across a suspend.
+// Expect: 42.
 
 z_fn job() u32 {
     const f: f32 = 42.0;

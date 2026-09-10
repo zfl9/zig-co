@@ -1,11 +1,14 @@
-// 深组合: comptime 参数的替代方案——运行时参数 + 调用点编译期常量。
-// z_fn 的 `comptime times` 参数声明期被拒(泛型重入限制), 这里用普通运行时
-// 参数、调用点传常量(如 3)，actor 内跨挂起使用该值——覆盖「常量调用」路径。
+// Combined: the replacement for a comptime parameter -- a runtime parameter plus a call-site
+// compile-time constant.
+// A `comptime times` parameter on a z_fn is rejected at declaration time (generic re-entry
+// restriction), so this uses an ordinary runtime
+// parameter with a constant (such as 3) passed at the call site; the actor uses the value across a
+// suspend -- covering the "constant call" path.
 const std = @import("std");
 
 z_fn rep(seed: u32) u32 {
     @yield();
-    return seed * 3; // 3: 编译期常量, seed: 调用点传入(5)
+    return seed * 3; // 3: a compile-time constant; seed: passed in at the call site (5)
 }
 
 pub fn main() !void {

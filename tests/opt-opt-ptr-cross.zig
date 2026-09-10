@@ -1,6 +1,6 @@
 const std = @import("std");
-// 嵌套 optional payload deref 跨挂起（??*u32）。
-// 期望：8（7+1）。
+// Nested optional payload deref across a suspend (??*u32).
+// Expect: 8 (7+1).
 
 z_fn job() u32 {
     var x: u32 = 7;

@@ -1,5 +1,6 @@
 const std = @import("std");
-// 大帧 3 次挂起往返——验证多字段 struct 帧持久化跨段不丢
+// A large frame making three suspend round trips -- verifies that a multi-field struct frame
+// persists across segments without loss
 const Big = struct { a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64 };
 
 z_fn worker(v: Big) Big {

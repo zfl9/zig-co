@@ -1,7 +1,7 @@
 const std = @import("std");
 const Point = struct { x: i32, y: i32 };
-// 多参数/多类型: u32 + struct + bool 跨挂起使用(帧 params 槽布局,
-// 非标量类型参数进帧的拷贝/对齐)
+// Multiple parameters and types: u32 + struct + bool used across a suspend (the frame params slot layout;
+// a non-scalar type parameter entering the frame is copied and aligned)
 z_fn worker(n: u32, p: Point, b: bool) u32 {
     @yield();
     const r: u32 = @intCast(p.x + p.y);

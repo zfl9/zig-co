@@ -1,11 +1,11 @@
 const std = @import("std");
-// V68 具名 struct 字段快照读跨挂起：
+// V68 named struct field snapshot read across a suspend:
 //   const v = s.x; s.x = 9; @yield(); return v*1000+s.x
-// v 必须是定义时刻快照值（5），即使 s.x 在 yield 前被用户写为 9。
-// 期望 5009（快照语义）。
+// v must be the snapshot value from definition time (5), even if s.x is user-written to 9 before the yield.
+// Expect 5009 (snapshot semantics).
 //
-// 历史：V67 仅覆盖 elem_val_node/load → field_val 漏网（静默错值 9009）。
-// V68 zReloadZCallResults 修复 inst_map start 偏移错位后提升生效。
+// History: V67 covered only elem_val_node/load -> field_val slipped through (a silent wrong value 9009).
+// V68 fixed the inst_map start offset misalignment in zReloadZCallResults and promotion took effect.
 z_fn job() u32 {
     var s = Pair{ .x = 5, .y = 3 };
     const v = s.x;

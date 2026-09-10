@@ -1,6 +1,6 @@
 const std = @import("std");
-// @memset 填充 local 数组后跨挂起读。
-// 期望：42（7*6）。
+// @memset fills a local array, then a read crosses a suspend.
+// Expect: 42 (7*6).
 
 z_fn job() u32 {
     var buf: [8]u8 = undefined;

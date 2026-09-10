@@ -1,11 +1,11 @@
-// 【tests-bug】SYM-ZERO 最小复现（不依赖 std 内部）：用户级泛型
-// struct 方法 Wrap(u32).get() 跨挂起 → symtab assert 崩。泛型方法
-// 收集缺口纯净版——修复验证首选。
+// [tests-bug] SYM-ZERO minimal reproduction (independent of std internals): the user-level generic
+// struct method Wrap(u32).get() across a suspend -> symtab assert crash. The pure form of the generic-method
+// collection gap -- the first choice for fix verification.
 const std = @import("std");
-// V74 改写（var 显式类型 spill）：用户级泛型 struct 方法调用跨挂起
-// （Wrap(u32).get()）。const 推断绑定的拒绝边界见
+// V74 rewrite (var explicit-type spill): a user-level generic struct method call across a suspend
+// (Wrap(u32).get()). For the const-inference binding reject boundary see
 // tests-fail/fail-generic-method-const-bind.zig。
-// 期望：6（5+1）。
+// Expect: 6 (5+1).
 fn Wrap(comptime T: type) type {
     return struct {
         v: T,

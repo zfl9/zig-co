@@ -1,6 +1,8 @@
 const std = @import("std");
-// z_fn anytype 参数——按具体类型去重（u32 vs f64 独立实例，@TypeOf 返回）
-// 覆盖：param_anytype 实例化未填 synth_map、comptime_args 去重、PerThread 占位、zReload 类型
+// A z_fn anytype parameter -- deduplicated by concrete type (u32 versus f64 get independent
+// instantiations; @TypeOf returns)
+// Coverage: an unfilled synth_map for a param_anytype instantiation, comptime_args dedup, the
+// PerThread placeholder, zReload types
 z_fn f(val: anytype) @TypeOf(val) {
     @yield();
     return val;

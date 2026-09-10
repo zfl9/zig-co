@@ -1,6 +1,7 @@
 const std = @import("std");
-// extern struct 字段快照跨挂起 + 写（对齐/布局与普通 struct 不同）。
-// 期望：3005（3*1000+5）。
+// extern struct field snapshot across a suspend plus a write (alignment and layout differ from a
+// plain struct).
+// Expect: 3005 (3*1000+5).
 const E = extern struct { a: u32, b: u16 };
 z_fn job() u32 {
     var e: E = .{ .a = 5, .b = 3 };

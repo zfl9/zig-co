@@ -1,6 +1,6 @@
 const std = @import("std");
-// 探针：@setRuntimeSafety(false) 在 z_fn 内 + 常规快照读跨段。
-// 期望：正常 55。
+// Probe: @setRuntimeSafety(false) inside a z_fn plus an ordinary snapshot read across segments.
+// Expect: the normal 55.
 z_fn job() u32 {
     @setRuntimeSafety(false);
     const x: u32 = 5;

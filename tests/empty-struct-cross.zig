@@ -1,6 +1,6 @@
 const std = @import("std");
-// 空 struct 值跨挂起返回（零大小类型）。
-// 期望：相等断言通过。
+// An empty struct value returned across a suspend (a zero-sized type).
+// Expect: the equality assertion passes.
 const Emp = struct {};
 z_fn job() Emp {
     const e: Emp = .{};

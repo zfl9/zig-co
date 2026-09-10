@@ -1,5 +1,5 @@
 const std = @import("std");
-// @spawn OOM 路径: allocator.alloc 返回 null → try @spawn 变 error.OutOfMemory
+// The @spawn OOM path: allocator.alloc returns null -> try @spawn becomes error.OutOfMemory
 var null_ctx: u8 = 0;
 fn failAlloc(_: *anyopaque, _: usize, _: std.mem.Alignment, _: usize) ?[*]u8 {
     return null;

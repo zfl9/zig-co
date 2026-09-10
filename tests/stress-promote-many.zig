@@ -1,7 +1,7 @@
 const std = @import("std");
-// 压力: 8 个 z_call 提升槽 + 依赖链——每个 const 结果跨后续挂起使用,
-// 且互相构成算术依赖(后续 const 的 add 依赖前面的值)。
-// 期望 result = 1+2+...+8 = 36。
+// Stress: 8 z_call promotion slots plus a dependency chain -- each const result is used across later suspends
+// and they form arithmetic dependencies on each other (a later const's add depends on an earlier value).
+// Expect result = 1+2+...+8 = 36.
 z_fn leaf(v: u32) u32 {
     @yield();
     return v;

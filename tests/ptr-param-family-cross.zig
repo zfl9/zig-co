@@ -1,22 +1,22 @@
-// 【R3 转正】指针参数家族——二级指针(**) / const 指针(*const) /
-// 可选指针(?*) / 容器指针(*ArrayList) 跨挂起。全部 PASS。
+// [R3 graduated] The pointer parameter family -- double pointer (**), const pointer (*const),
+// optional pointer (?*), container pointer (*ArrayList) across a suspend. All PASS.
 
 const std = @import("std");
 
-// 二级指针参数
+// double pointer parameter
 z_fn twostar(pp: **u32) u32 {
     @yield();
     pp.*.* += 1;
     return pp.*.*;
 }
 
-// const 指针参数（跨挂起只读）
+// const pointer parameter (read-only across a suspend)
 z_fn const_ptr(p: *const u32) u32 {
     @yield();
     return p.*;
 }
 
-// 可选指针参数
+// optional pointer parameter
 z_fn opt_ptr(p: ?*u32) u32 {
     @yield();
     if (p) |q| {
@@ -26,7 +26,7 @@ z_fn opt_ptr(p: ?*u32) u32 {
     return 0;
 }
 
-// 容器指针参数（main 的 ArrayList，z_fn 跨挂起 append + 读）
+// container pointer parameter (main's ArrayList; the z_fn appends and reads across a suspend)
 z_fn list_ptr(gpa: std.mem.Allocator, list: *std.ArrayList(u32)) !u32 {
     @yield();
     try list.append(gpa, 42);
@@ -39,20 +39,20 @@ pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
     const gpa = gpa_state.allocator();
 
-    // 二级指针
+    // double pointer
     var a: u32 = 10;
     var pa: *u32 = &a;
     const r1 = try @spawn(gpa, twostar, .{&pa});
     while (@resume(r1) != 1) {}
     if (r1.result != 11 or a != 11) std.debug.panic("twostar want 11, got {d} a={d}", .{ r1.result, a });
 
-    // const 指针
+    // const pointer
     const b: u32 = 77;
     const r2 = try @spawn(gpa, const_ptr, .{&b});
     while (@resume(r2) != 1) {}
     if (r2.result != 77) std.debug.panic("const_ptr want 77, got {d}", .{r2.result});
 
-    // 可选指针
+    // optional pointer
     var c: u32 = 5;
     const r3 = try @spawn(gpa, opt_ptr, .{&c});
     while (@resume(r3) != 1) {}
@@ -61,7 +61,7 @@ pub fn main() !void {
     while (@resume(r3n) != 1) {}
     if (r3n.result != 0) std.debug.panic("opt_ptr null want 0, got {d}", .{r3n.result});
 
-    // 容器指针
+    // container pointer
     var list: std.ArrayList(u32) = .empty;
     defer list.deinit(gpa);
     try list.append(gpa, 10);

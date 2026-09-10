@@ -1,6 +1,8 @@
-// 真实场景: 请求重试——第一次 z_call 请求失败（child 返回 error），catch 回退
-// 0 后重试第二次（新 child 实例成功）。模拟网络请求重试；g_req 全局计数跨
-// 调用实例递增（每次 z_call 是新的 child）。
+// Real scenario: request retry -- the first z_call request fails (the child returns an error),
+// catch falls back
+// to 0 and it retries a second time (a new child instance succeeds). Simulates a network request
+// retry; the global g_req counter increments
+// across call instances (each z_call is a new child).
 const std = @import("std");
 
 var g_req: u32 = 0;
@@ -9,7 +11,7 @@ var g_retry: u32 = 0;
 z_fn req(id: u32) anyerror!u32 {
     g_req += 1;
     @yield();
-    if (g_req == 1) return error.NetFail; // 第一次调用必然失败
+    if (g_req == 1) return error.NetFail; // the first call must fail
     return id;
 }
 

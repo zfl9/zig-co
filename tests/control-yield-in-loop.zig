@@ -1,5 +1,5 @@
 const std = @import("std");
-// G6: loop 内 @yield(多轮挂起)
+// G6: @yield inside a loop (multi-round suspends)
 z_fn counter() u32 {
     var i: u32 = 0;
     while (i < 3) : (i += 1) {

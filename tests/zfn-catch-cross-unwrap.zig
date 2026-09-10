@@ -1,9 +1,11 @@
 const std = @import("std");
-// 深组合: catch 解包错误联合 z_call 结果的【const】绑定 + 跨挂起使用。
-// V62 曾友好拒绝（catch 块含 z_call → 依赖重分析机制无法覆盖块结果跨段）。
-// M1 双指针/槽机制下语义自然成立（z_call 结果经 result 槽 + 重放路径搬运）：
-// chef(5) → maybe(105) yield 后返回 error.TooBig → catch 7 → b=7 跨 @yield 存活。
-// （V63 起 tests-fail/fail-zfn-catch-cross 转正为本用例。）
+// Combined: a const binding of a catch-unwrapped error-union z_call result plus a cross-suspend use.
+// V62 used to reject it gracefully (a catch block containing a z_call -> the dependency re-analysis
+// mechanism could not cover a block result crossing segments).
+// Under the M1 double-pointer/slot mechanism the semantics hold naturally (the z_call result
+// travels through the result slot and the replay path):
+// chef(5) -> maybe(105) yields, then returns error.TooBig -> catch 7 -> b=7 survives across @yield.
+// (Since V63 tests-fail/fail-zfn-catch-cross graduated into this case.)
 z_fn maybe(id: u32) anyerror!u32 {
     @yield();
     if (id > 10) return error.TooBig;

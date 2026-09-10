@@ -1,9 +1,11 @@
 const std = @import("std");
-// 匿名 struct 跨挂起（C2 探测趟 Air-concrete 收集后转正）：
-// var s = struct{...}{...} 推断 alloc 的类型在 resolve 点已知（匿名 struct
-// 完整类型）→ 入帧 → 跨段字段快照读/写正常。期望 5009（v=5 快照 + s.x=9）。
-// 旧设计（声明期 ZIR 猜型）解不了匿名 struct（zirTypeInstLazy 对 extended
-// struct_decl 返回 null）→ 优雅拒绝；探测趟两趟架构消除了该限制。
+// Anonymous struct across a suspend (graduated after the Air-concrete collection pass):
+// var s = struct{...}{...}; the alloc type inferred at the resolve point is already known (a complete
+// anonymous struct type) -> it enters the frame -> cross-segment field snapshot reads/writes work.
+// Expect 5009 (v=5 snapshot + s.x=9).
+// The old design (guessing the type from ZIR at declaration time) could not solve anonymous structs
+// (zirTypeInstLazy returns null for an extended struct_decl) -> graceful reject; the two-pass
+// architecture removed that limit.
 z_fn job() u32 {
     var s = struct { x: u32, y: u32 }{ .x = 5, .y = 3 };
     const v = s.x;

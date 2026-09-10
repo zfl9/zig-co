@@ -1,5 +1,6 @@
 const std = @import("std");
-// while-let 循环体内挂起：opt 3→2→1 逐轮递减、acc 累加，期望 3+2+1=6。
+// A suspend inside a while-let loop body: opt decrements 3->2->1 each round while acc accumulates;
+// expect 3+2+1=6.
 z_fn job() u32 {
     var opt: ?u32 = 3;
     var acc: u32 = 0;

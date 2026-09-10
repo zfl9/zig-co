@@ -1,5 +1,5 @@
 const std = @import("std");
-// 边界: 单表达式两个 z_call(const x = z_call f(1) + z_call g(2))
+// Boundary: two z_calls in a single expression (const x = z_call f(1) + z_call g(2))
 z_fn f(v: u32) u32 {
     @yield();
     return v * 10;

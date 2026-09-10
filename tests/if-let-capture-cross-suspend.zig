@@ -1,6 +1,6 @@
 const std = @import("std");
-// if-let optional capture 跨挂起：acc 捕获 opt 当前值 5、opt 置 null、
-// 挂起后 acc*1000 + (opt orelse 0) = 5000。
+// if-let optional capture across a suspend: acc captures opt's current value 5, opt is set to null, and
+// after the suspend acc*1000 + (opt orelse 0) = 5000.
 z_fn job() u32 {
     var opt: ?u32 = 5;
     var acc: u32 = 0;

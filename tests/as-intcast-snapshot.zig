@@ -1,14 +1,16 @@
 const std = @import("std");
-// V71 转正：@as 隐式 intcast 快照跨挂起（const v = @as(u32, small)），
-// small 在挂起前被改写——快照语义：v 必须是定义时刻的 5（不被 9 穿越）。
-// 历史：V69 曾静默错值 9009；V70 dep 守卫拒（安全网）；V71 识别臂
-// 扩展（as_node dest_type 双路径解算 + alloc_tys interned 登记修复）
-// 提升生效：值入尾部提升槽，边界 reload 接管。
+// V71 graduated: @as implicit intcast snapshot across a suspend (const v = @as(u32, small)),
+// where small is rewritten before the suspend -- snapshot semantics: v must be the 5 from
+// definition time (not crossed by 9).
+// History: V69 silently produced 9009; V70 the dep guard rejected it (a safety net); V71 the recognizer arm
+// was extended (as_node dest_type dual-path resolution plus an alloc_tys interned registration fix)
+// and promotion took effect: the value enters a tail promotion slot and boundary reloads take over.
 
-// V70 关账转正：@as 隐式 intcast 快照跨挂起（const v = @as(u32, small)），
-// small 在挂起前被改写 —— 编译期优雅拒绝（snapshot violation）。
-// V69 曾静默错值 9009；V70 dep 守卫接 Full 版（intcast 值变换下钻链根）
-// + 用户写反打标，small=9 穿越窗口精确拒。
+// V70 closeout graduated: @as implicit intcast snapshot across a suspend (const v = @as(u32, small)),
+// where small is rewritten before the suspend -- graceful compile-time reject (snapshot violation).
+// V69 silently produced 9009; V70 the dep guard took the Full form (drilling to the root of the
+// intcast value-transform chain)
+// plus user-write reverse tagging, precisely rejecting the small=9 crossing window.
 z_fn job() u32 {
     var small: u8 = 5;
     const v = @as(u32, small);

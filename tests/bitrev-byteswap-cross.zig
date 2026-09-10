@@ -1,6 +1,6 @@
 const std = @import("std");
-// @bitReverse(u8) + @byteSwap(u16) 跨挂起。
-// 期望：8020（8*1000 + 0x12）。
+// @bitReverse(u8) + @byteSwap(u16) across a suspend.
+// Expect: 8020 (8*1000 + 0x12).
 
 z_fn job() u32 {
     const a: u8 = @bitReverse(@as(u8, 0b0001_0000));

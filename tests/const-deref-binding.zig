@@ -1,19 +1,27 @@
-// 【V75】指针 deref 值绑 const（`const v = p.*`，p 为 @ptrCast 产出）。
-// 机制：链下潜区分"一阶 load（读槽）"与"二阶 load（对值的 deref）"——
-// deref 记 step（类型 childType 降一层），否则根槽类型 *u8 被当 v 类型
-// （"expected '*u8', found 'u8'" 误拒，plain fn 同代码正常）。
-// 【tests-bug】z_fn 内 `const v = <@ptrCast/@volatileCast 产出的指针>.*`
-// → 编译期类型错乱拒绝（expected type '*u8', found 'u8'），非跨段专属。
-// 症状: 同一代码在 plain fn 编译+运行正常（52）；z_fn 内**无 @yield** 也报
-//       错（2026-08-28 实验 t5/t7 vs t8 决定性对比）——与快照/跨段无关，
-//       是 z_fn const 绑定路径（validate_const 收集/类型推导）对
-//       跨类型指针 deref 的误判：期望 '*u8' 却见 'u8'，疑似把 const
-//       绑定目标预注册为指针槽类型（child 类型与槽 decl 类型不同时露馅）。
-// 绕过: `@yield(); return p.*;`（直接 deref 不 const 绑定）正常
-//       （tests/ptrcast-cross.zig 即此形态）。
-// 期望终态: `const v = p.*` 在 z_fn 内正常编译（与 plain fn 同语义）。
-// 下一步: 抓 konst 绑定的类型推导链（z_fn 特有 transform），比对帧槽
-//        child 类型与 decl 类型差异分支。
+// [V75] Pointer deref value bound to a const (`const v = p.*`, where p comes from @ptrCast).
+// Mechanism: the chain descent distinguishes "first-order load (slot read)" from "second-order load
+// (deref of a value)" --
+// a deref records a step (the type descends one childType level); otherwise the root slot type *u8
+// is taken as the v type
+// (a false reject "expected '*u8', found 'u8'"; the same code in a plain fn is fine).
+// [tests-bug] Inside a z_fn, `const v = <pointer produced by @ptrCast/@volatileCast>.*`
+// -> a compile-time type-mismatch reject (expected type '*u8', found 'u8'), not specific to
+// crossing segments.
+// Symptom: the same code compiles and runs fine in a plain fn (52); inside a z_fn it errors even
+// with no @yield
+//       (experiments t5/t7 vs t8 on 2026-08-28 are the decisive comparison) -- unrelated to
+//       snapshots or segments,
+//       it is a misjudgement of cross-type pointer deref by the z_fn const-binding path
+//       (validate_const collection and type inference):
+//       it expects '*u8' but sees 'u8', apparently pre-registering the const binding target as the
+//       pointer slot type (which shows
+//       when the child type differs from the slot decl type).
+// Workaround: `@yield(); return p.*;` (a direct deref, no const binding) works
+//       (tests/ptrcast-cross.zig is that shape).
+// Expected end state: `const v = p.*` compiles normally inside a z_fn (the same semantics as a plain fn).
+// Next step: trace the konst binding's type inference chain (a z_fn-specific transform) and compare
+// the frame slot
+//        child type against the decl type difference branch.
 const std = @import("std");
 z_fn job() u32 {
     var x: u32 = 0x1234;

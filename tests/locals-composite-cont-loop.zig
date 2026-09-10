@@ -1,9 +1,11 @@
 const std = @import("std");
-// cont 后缀循环 + 复合 locals + 循环后挂起（B3/bug#3 形态二）：
-// 曾双崩——①逃逸 break 块被登记重放 → zirBreak null；②循环头块内帧槽 load
-// 的 reload 表项 slot_idx 被分支作用域恢复重置为 0（zRestoreLocalScope 漏带
-// slot_idx）→ 边界重载从 l0（arr）读 → "[4]u32 vs comptime_int" 类型漂移。
-// 修复：zBlockHasEscapingBreak 豁免 + 快照/还原全程携带 slot_idx
+// cont-suffix loop plus composite locals plus a suspend after the loop (B3/bug#3 shape two):
+// it once crashed twice -- (1) a block with an escaping break was registered for replay -> zirBreak
+// null; (2) the reload table
+// entry slot_idx of a frame-slot load inside the loop head was reset to 0 by branch scope
+// restoration (zRestoreLocalScope dropped
+// slot_idx) -> the boundary reload read from l0 (arr) -> a "[4]u32 vs comptime_int" type drift.
+// Fix: the zBlockHasEscapingBreak exemption plus carrying slot_idx throughout snapshot and restore
 z_fn worker() u32 {
     var arr: [4]u32 = .{ 0, 0, 0, 0 };
     var i: u32 = 0;

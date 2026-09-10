@@ -1,5 +1,5 @@
-// 【转正 V85】嵌套泛型容器隔离变体：双 append（inner 后 outer），无
-// yield——曾用于锁定崩的是哪个 append。期望 42（6*7）。
+// [graduated V85] Nested generic container isolation variant: two appends (inner then outer), no
+// yield -- it once pinned down which append crashed. Expect 42 (6*7).
 const std = @import("std");
 
 z_fn job(alloc2: std.mem.Allocator) !u32 {

@@ -1,17 +1,21 @@
 const std = @import("std");
-// M2.5 普通 const-call 结果提升：非 z_call 的普通函数调用，const 绑定后
-// 跨挂起使用。AstGen 对局部 const 不生成 alloc（裸 call + validate_const），
-// 无法走 locals/inferred-spill 槽机制 → 曾是坑 48 编译拒绝（更早为 x86
-// genSetReg panic）。V64 起 scanZCallPromotions 识别该形态（其后有挂起
-// 事件的候选），结果存帧槽 + 边界 reload，重放路径从槽读。
+// M2.5 ordinary const-call result promotion: an ordinary (non-z_call) function call whose result is
+// bound to a
+// const and used across a suspend. AstGen does not generate an alloc for a local const (a bare call
+// + validate_const),
+// so it cannot use the locals/inferred-spill slot mechanism -> this was a compile reject (an x86
+// genSetReg panic earlier). Since V64 scanZCallPromotions recognizes the shape (a candidate with a
+// later suspend
+// event), stores the result in a frame slot and reloads it at boundaries, and the replay path reads
+// from the slot.
 fn helper(x: u32) u32 {
     return x * 3;
 }
 z_fn worker() u32 {
-    const a = helper(4); // 12：挂起前求值 → 提升到帧槽 pj=0
+    const a = helper(4); // 12: evaluated before the suspend -> promoted to frame slot pj=0
     @yield();
-    const b = helper(a + 1); // 39：挂起后求值、无后续事件 → 不提升
-    return a + b; // 51：跨段读取 a 必须走槽重载
+    const b = helper(a + 1); // 39: evaluated after the suspend with no later event -> not promoted
+    return a + b; // 51: the cross-segment read of a must go through a slot reload
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};

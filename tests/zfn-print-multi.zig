@@ -1,7 +1,7 @@
 const std = @import("std");
-// mix12d 家族回归固化（v48 循环头刷新根治）：两任务交替、循环内
-// z_call + @yield + z_fn 内 debug.print（打印改变栈形态——锁定的
-// "循环头保留槽被 lockStderrWriter 污染"场景）。期望 ra=rb=465。
+// Pin the mix12d family regression (root-cause fix for the loop-head refresh): two tasks alternating, with
+// z_call + @yield + debug.print inside a z_fn in the loop (printing changes the stack shape -- the pinned
+// "loop-head reserved slot polluted by lockStderrWriter" scenario). Expect ra=rb=465.
 z_fn leaf(v: u32) u32 {
     @yield();
     return v;

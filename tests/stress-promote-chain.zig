@@ -1,7 +1,8 @@
 const std = @import("std");
-// 压力: 长依赖链——const 提升值 + 算术依赖指令跨 4 个挂起点逐段搬运。
-// 每个边界都要重放 b=a+1, c=b+1, d=c+1 的依赖重分析。
-// 期望 result = 4。
+// Stress: a long dependency chain -- const-promoted values plus arithmetic-dependent instructions
+// carried segment by
+// segment across 4 suspend points. Every boundary has to re-analyze the dependencies of b=a+1, c=b+1, d=c+1.
+// Expect result = 4.
 z_fn leaf(v: u32) u32 {
     @yield();
     return v;

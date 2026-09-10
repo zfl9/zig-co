@@ -1,7 +1,9 @@
 const std = @import("std");
-// A1: comptime 分支内 @yield 合并后使用（P1，branch-promote 未覆盖 comptime 条件）
-// if (comptime cond) { @yield(); } else { @yield(); } 后合并使用跨段值，
-// 验证 comptime 条件分支的分发与重载（两分支均为挂起点，合并后结果需帧槽）。
+// A1: @yield inside a comptime branch, merged afterwards and used (P1; branch-promote does not
+// cover comptime conditions)
+// if (comptime cond) { @yield(); } else { @yield(); } then a merged cross-segment value is used;
+// verifies dispatch and reload for comptime-condition branches (both branches are suspend points,
+// so the merged result needs a frame slot).
 z_fn worker(comptime cond: bool, x: u32) u32 {
     var v: u32 = x;
     if (comptime cond) {

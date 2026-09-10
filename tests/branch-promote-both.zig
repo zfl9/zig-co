@@ -1,5 +1,5 @@
 const std = @import("std");
-// 边界: if 分支内 z_call(两个分支各一个挂起子任务)
+// Boundary: z_call inside an if branch (one suspending subtask per branch)
 z_fn leaf(v: u32) u32 {
     @yield();
     return v * 10;

@@ -1,7 +1,7 @@
 const std = @import("std");
-// 【高危形态】z_fn 返回指向自身帧内 struct 的指针（逃逸）。任务帧
-// 生命周期 = rt 持有期契约下应仍有效——测现行为并文档化。
-// 期望：42。
+// [High-risk shape] A z_fn returns a pointer into its own frame's struct (escape). Under the task-frame
+// lifetime contract (held by rt) it should still be valid -- measure the current behavior and document it.
+// Expect: 42.
 const P = struct { x: u32 };
 z_fn job() *P {
     var v: P = .{ .x = 42 };

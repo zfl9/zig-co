@@ -1,11 +1,12 @@
-// epoll 事件循环测试②：超时驱逐——fd1 的事件永不到达（就绪轮 999），
-// pollTasks 到达 max_round 后 cancelPending（协作制 @cancel）+ shutdownAll：
-// 被驱逐连接在 z_call 完成路径观察 canceled → 提前完成且不执行后续处理
-// （g_op 不递增）；正常连接的 g_op 正常递增。
+// epoll event-loop test 2: timeout eviction -- fd1's event never arrives (readiness round 999);
+// after pollTasks reaches max_round it calls cancelPending (cooperative @cancel) plus shutdownAll:
+// an evicted connection observes canceled on the z_call completion path -> it finishes early and
+// skips later processing
+// (g_op does not increment); a normal connection's g_op increments normally.
 const std = @import("std");
 const epoll = @import("lib/epoll.zig");
 
-var g_op: u32 = 0; // 正常完成路径计数（被取消者不递增）
+var g_op: u32 = 0; // count normal completion paths (a canceled one does not increment)
 
 z_fn io() u32 {
     @yield();
@@ -13,7 +14,7 @@ z_fn io() u32 {
 }
 
 z_fn connio(id: u32) u32 {
-    _ = z_call io(); // 挂起于 io; 取消后在此路径提前返回
+    _ = z_call io(); // suspends on io; returns early on this path after cancel
     g_op += 1;
     return id;
 }
@@ -28,14 +29,14 @@ pub fn main() !void {
     tasks[1] = try @spawn(alloc, connio, .{8});
     const plan = [_]epoll.ReadySpec{
         .{ .fd = 0, .round = 1, .event = .readable },
-        .{ .fd = 1, .round = 999, .event = .readable }, // 事件永不到达
+        .{ .fd = 1, .round = 999, .event = .readable }, // the event never arrives
     };
     const rounds = epoll.pollTasks(F, &tasks, &sig, &plan, 3);
     if (rounds != 3) std.debug.panic("epoll-timeout: rounds want 3, got {d}", .{rounds});
     if (sig[0] != 1) std.debug.panic("epoll-timeout: fd0 should be done", .{});
     if (sig[1] == 1) std.debug.panic("epoll-timeout: fd1 should be pending", .{});
     if (g_op != 1) std.debug.panic("epoll-timeout: g_op want 1, got {d}", .{g_op});
-    // 超时驱逐 + 优雅关闭
+    // timeout eviction plus graceful shutdown
     const canceled = epoll.cancelPending(F, &tasks, &sig);
     if (canceled != 1) std.debug.panic("epoll-timeout: cancel want 1, got {d}", .{canceled});
     const done = epoll.shutdownAll(F, &tasks, &sig);

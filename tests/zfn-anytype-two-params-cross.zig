@@ -1,7 +1,8 @@
 const std = @import("std");
-// D3: anytype 双参去重（P0，9041625e comptime_args[j%len] 最敏感）
-// z_fn f(a: anytype, b: anytype) 内 @yield 后 return a+b，
-// 双参同形异实参 u32/u32 vs f64/f64 需独立实例，验证 dedup 与 PerThread 占位。
+// anytype two-parameter dedup (the comptime_args[j%len] path is the most sensitive)
+// inside z_fn f(a: anytype, b: anytype), @yield then return a+b;
+// the two same-shaped parameters with different arguments, u32/u32 versus f64/f64, need independent
+// instantiations, verifying dedup and the PerThread placeholder.
 z_fn add2(a: anytype, b: anytype) @TypeOf(a + b) {
     @yield();
     return a + b;

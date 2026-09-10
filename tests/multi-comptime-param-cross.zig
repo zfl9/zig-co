@@ -1,5 +1,5 @@
 const std = @import("std");
-// P3: 多 comptime 参（类型+值+值）跨段 z_call（R5 布局压力）
+// Multiple comptime parameters (type + value + value) with a cross-segment z_call (R5 layout pressure)
 z_fn leaf(x: u32) u32 { return x + 1; }
 z_fn worker(comptime T: type, comptime n: u32, x: T) T {
     const v: u32 = @as(u32, x) + n;

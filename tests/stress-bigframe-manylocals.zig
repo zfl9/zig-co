@@ -1,5 +1,5 @@
 const std = @import("std");
-// 大帧压力：10 种类型混提 + 两次挂起间全部活跃
+// Large-frame stress: 10 types promoted together and all live between two suspends
 z_fn leaf(v: u32) u32 { @yield(); return v; }
 z_fn worker() u32 {
     var a1: u32 = 1;   var a2: u64 = 2;  var a3: i32 = -3; var a4: bool = true;

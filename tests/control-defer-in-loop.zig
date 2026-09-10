@@ -1,6 +1,7 @@
 const std = @import("std");
-// 循环内 @yield + defer 交错: 挂起(跳 lyield)绕过 defer, 每次迭代正常
-// 结束(恢复后)执行本迭代 defer, 完成时循环退出
+// @yield in a loop interleaved with defer: the suspend (jumping to lyield) bypasses the defer; each
+// iteration runs its
+// defer normally on completion (after resume), and the loop exits when done
 z_fn worker() u32 {
     var i: u32 = 0;
     while (i < 3) : (i += 1) {

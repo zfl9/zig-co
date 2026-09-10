@@ -1,7 +1,7 @@
-// 【R2 转正】@cImport C 互操作跨挂起（真实网络程序封装 C 库）——
-// 用系统 libc 头（stdio.h）的 abs()：跨挂起调用 C 函数。
-// 注：@cInclude 相对路径在 z fork 会误报 "libc headers not available"
-// （路径解析失败路径），绝对路径/系统头可用——R2 实证。
+// [R2 graduated] @cImport C interop across a suspend (a real network program wrapping a C library) --
+// using abs() from the system libc header (stdio.h): calling a C function across a suspend.
+// Note: a relative @cInclude path reports "libc headers not available" by mistake in the z fork
+// (the path-resolution failure path); absolute paths and system headers work -- proven in R2.
 const std = @import("std");
 const c = @cImport({
     @cInclude("stdlib.h");

@@ -1,13 +1,14 @@
-// 【V81 转正】packed struct 位字段快照读跨挂起 + 读后写：
-// 修复链：① scan 期字段名表 lazy（nameIndex null）→ resolveFields 后
-// 重查，快照类型 u5 可推 → 值入尾部提升槽（读点求值 7，非重放）；
-// ② zAirMemReadDirty 补值变换单目下钻（bitcast/trunc 等）——
-// packed 读链 load→bitcast→shr→trunc 不再断链（曾放行重放 → 静默
-// 错值 409，快照红线违规）。普通 struct 对照（snapshot-field-
-// mid-mutation）不受影响。
+// [V81 graduated] packed struct bitfield snapshot read across a suspend plus a write after the read:
+// Fix chain: (1) the field-name table is lazy during scanning (nameIndex null), so it is re-read after
+// resolveFields and the u5 snapshot type can be inferred -> the value enters a tail promotion slot
+// (evaluated at the read point 7, not replayed);
+// (2) zAirMemReadDirty gained value-transform unary descent (bitcast/trunc and friends) --
+// the packed read chain load -> bitcast -> shr -> trunc no longer breaks (it once admitted replay -> a silent
+// wrong value 409, violating the snapshot red line). The plain struct control (snapshot-field-
+// mid-mutation) is unaffected.
 const std = @import("std");
-// packed 位字段快照读跨挂起 + 挂起前用户写。
-// 期望：709（7*100 + 9，v 保持读时刻快照值 7，不被 p.b=4 穿越）。
+// packed bitfield snapshot read across a suspend plus a user write before the suspend.
+// Expect: 709 (7*100 + 9; v keeps the snapshot value 7 from read time and is not crossed by p.b=4).
 const P = packed struct { a: u3, b: u5, c: u8 };
 z_fn job() u32 {
     var p: P = .{ .a = 3, .b = 7, .c = 9 };

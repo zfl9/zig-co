@@ -1,6 +1,9 @@
-// 真实场景: 优雅关闭（连接池批量终止）——4 个连接 handler 都挂起在长 io 中，
-// 收到「关闭信号」后批量 cancel 全部 → 逐个 resume 全部提前完成（z_call 完成
-// 路径检查 root.canceled → 不做后续处理直接返回）。g_handled 只被正常路径递增。
+// Real scenario: graceful shutdown (bulk termination of a connection pool) -- 4 connection handlers
+// are all suspended in a long io;
+// after a "shutdown signal" all are canceled in bulk -> resuming each one finishes it early (the
+// z_call completion
+// path checks root.canceled and returns without further processing). g_handled is only incremented
+// on the normal path.
 const std = @import("std");
 
 var g_handled: u32 = 0;
@@ -13,7 +16,7 @@ z_fn io() u32 {
 
 z_fn handler(id: u32) u32 {
     const r = z_call io();
-    g_handled += 1; // 正常完成路径
+    g_handled += 1; // normal completion path
     return r + id;
 }
 
@@ -27,12 +30,12 @@ pub fn main() !void {
     tasks[1] = try @spawn(alloc, handler, .{1});
     tasks[2] = try @spawn(alloc, handler, .{2});
     tasks[3] = try @spawn(alloc, handler, .{3});
-    // 跑 1 轮: 全部挂起在 io 中
+    // run one round: all suspend in io
     for (&sig, 0..) |*s, i| {
         s.* = @resume(tasks[i]);
         if (s.* != 0) std.debug.panic("handler{d} should suspend, got {d}", .{ i, s.* });
     }
-    // 关闭信号: 批量 cancel + 逐个 resume 到完成
+    // shutdown signal: cancel in bulk plus resume each to completion
     for (0..4) |i| @cancel(tasks[i]);
     for (&sig, 0..) |*s, i| {
         while (s.* != 1) {

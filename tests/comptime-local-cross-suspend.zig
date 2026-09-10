@@ -1,5 +1,6 @@
 const std = @import("std");
-// comptime 常量 local 跨挂起：comptime 值不占帧槽、无快照问题，期望 5。
+// comptime constant local across a suspend: a comptime value occupies no frame slot and has no
+// snapshot problem; expect 5.
 z_fn job() u32 {
     const val: u32 = comptime 5;
     @yield();

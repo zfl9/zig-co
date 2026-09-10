@@ -1,6 +1,7 @@
 const std = @import("std");
-// 探针：packed union 字段读跨挂起（u32/f32 共享 32bit 布局，字段访问 = bitcast 链）。
-// 期望：正常 7。
+// Probe: packed union field read across a suspend (u32/f32 sharing a 32-bit layout; field access is
+// a bitcast chain).
+// Expect: the normal 7.
 const PU = packed union { a: u32, b: f32 };
 z_fn job() u32 {
     const u: PU = .{ .a = 7 };

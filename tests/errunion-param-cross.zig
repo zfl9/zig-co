@@ -1,9 +1,11 @@
-// 【V75】错误联合值参数 + catch 解包绑定跨挂起。
-// 机制：catch 的 block 结果经 zBlockSnapTy（块内 break 反推类型）
-// 入快照槽——catch 执行时刻值定格，重放段从槽读（快照语义）。
+// [V75] Error-union value parameter plus a catch unwrap binding across a suspend.
+// Mechanism: the catch block result enters a snapshot slot through zBlockSnapTy (inferring the type
+// back from the block's break)
+// -- the value is frozen at catch execution time and the replay segment reads it from the slot
+// (snapshot semantics).
 const std = @import("std");
-// E1!u32 错误联合值作参数，跨挂起解包。
-// 期望：6（5+1）。
+// An E1!u32 error-union value as a parameter, unwrapped across a suspend.
+// Expect: 6 (5+1).
 const E1 = error{A};
 z_fn job(e: E1!u32) u32 {
     const v = e catch 0;

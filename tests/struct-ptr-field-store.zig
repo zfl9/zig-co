@@ -1,7 +1,7 @@
 const std = @import("std");
-// struct 字段指针别名写跨挂起：p=&s.x; p.*=9; @yield(); return s.x。
-// 指针新鲜读语义：挂起后 s.x 读的是帧槽当前值 9（非快照，写入方是用户
-// 自己的指针），期望 9。
+// struct field pointer aliasing write across a suspend: p=&s.x; p.*=9; @yield(); return s.x.
+// Pointer fresh-read semantics: after the suspend s.x reads the frame slot's current value 9 (not a snapshot,
+// since the writer is the user's own pointer); expect 9.
 const Pair = struct { x: u32, y: u32 };
 
 z_fn job() u32 {

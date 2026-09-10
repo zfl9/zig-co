@@ -1,9 +1,10 @@
-// 【tests-bug】SYM-ZERO 家族第 6 例：slice 参数跨挂起（快照读 +
-// 挂起后写 main buffer）→ symtab assert（idx=1947）。
-// 期望终态: 正常 59 且 buf[1]==9。
+// [tests-bug] SYM-ZERO family case 6: a slice parameter across a suspend (snapshot read plus
+// writing main's buffer after the suspend) -> symtab assert (idx=1947).
+// Expected end state: the normal 59 with buf[1]==9.
 const std = @import("std");
-// slice 参数跨挂起：读取快照 + 挂起后经参数写 main buffer。
-// 期望：59（5*10+9）；buf[1] 应被写为 9（main 侧可观测）。
+// slice parameter across a suspend: read the snapshot plus write main's buffer through the
+// parameter after the suspend.
+// Expect: 59 (5*10+9); buf[1] should be written to 9 (observable on the main side).
 z_fn job(sl: []u32) u32 {
     const v = sl[0];
     @yield();

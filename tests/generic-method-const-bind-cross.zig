@@ -1,12 +1,13 @@
-// 【V82-3d 转正】泛型实例方法调用（Wrap(u32).get()）结果绑 const
-// 跨挂起：fieldCallRetTy obj 推导抽取 zFieldCallObjTy（递归支持
-// ref 包裹）——make_ptr_const 的 block_comptime 类型 ref 不再被
-// V80 陈旧守卫拦截，走 zirTypeInstLazy B3 执行门（V82-3b 后 scan
-// 期闭包上下文完整，p10a 实证）；zirStructMethodRetTy ret_ty body
-// 求值切实例 namespace（closure_get 从实例 captures 取 T）。
+// [V82-3d graduated] A generic instance method call (Wrap(u32).get()) with the result bound to a const
+// across a suspend: fieldCallRetTy obj inference extracts zFieldCallObjTy (recursively supporting
+// ref wrapping) -- make_ptr_const's block_comptime type ref is no longer blocked by the stale
+// V80 guard and takes the zirTypeInstLazy B3 execution gate (after V82-3b the scan-time closure
+// context is complete,
+// proven by p10a); zirStructMethodRetTy ret_ty body evaluation resolves the instance namespace
+// (closure_get reads T from the instance captures).
 const std = @import("std");
-// 泛型实例方法调用结果跨挂起。
-// 期望：6。
+// A generic instance method call result across a suspend.
+// Expect: 6.
 fn Wrap(comptime T: type) type {
     return struct {
         v: T,

@@ -1,6 +1,6 @@
 const std = @import("std");
-// V72 转正：inline for 展开体内 @yield——comptime 展开的多次挂起，
-// 展开体每轮 yield 独立段边界，acc 跨段累加正确。
+// V72 graduated: @yield inside an inline for body -- multiple suspends after comptime unrolling;
+// each unrolled round yields its own segment boundary and acc accumulates correctly across segments.
 z_fn job() u32 {
     var acc: u32 = 0;
     inline for (0..3) |i| {

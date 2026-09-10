@@ -1,6 +1,7 @@
-// epoll 事件循环测试④：fan-out 聚合（多样 zig 写法）——struct 聚合器 +
-// 指针参数（handler 直接把结果累加进 main 栈变量，跨挂起解引用）、enum
-// 事件 label、switch 分发、z_call 链。断言累计值与总轮数。
+// epoll event-loop test 4: fan-out aggregation (various Zig idioms) -- a struct aggregator plus
+// pointer parameters (the handler accumulates straight into a main stack variable, dereferencing
+// across a suspend), an enum
+// event label, switch dispatch, a z_call chain. Assert the accumulated value and the total round count.
 const std = @import("std");
 const epoll = @import("lib/epoll.zig");
 
@@ -19,12 +20,13 @@ z_fn seg(id: u32) u32 {
     return id * 10;
 }
 
-// 指针参数：out 指向调度器的累计器（跨挂起解引用——params 帧槽化支持）
+// pointer parameter: out points at the scheduler's accumulator (dereferenced across a suspend --
+// supported by params frame-slotting)
 z_fn w(id: u32, out: *Agg) u32 {
     const v = z_call seg(id);
-    out.add(v); // 挂起前聚合
+    out.add(v); // aggregate before the suspend
     @yield();
-    out.add(v + 1); // 挂起后再次聚合（跨挂起指针读）
+    out.add(v + 1); // aggregate again after the suspend (a pointer read across a suspend)
     return v;
 }
 
@@ -42,9 +44,9 @@ pub fn main() !void {
         .{ .fd = 1, .round = 2, .event = .readable },
     };
     const rounds = epoll.pollTasks(F, &tasks, &sig, &plan, 10);
-    // w 挂起序列: z_call(1 次) + @yield(1 次) → 完成轮 = 就绪轮 + 2
+    // w's suspend sequence: z_call (once) + @yield (once) -> completion round = readiness round + 2
     if (rounds != 4) std.debug.panic("epoll-fanout: rounds want 4, got {d}", .{rounds});
-    // w1: v=10; 挂起前 +10, 挂起后 +11 → 21; w2: v=20 → 21+22=43? (20+21=41)
+    // w1: v=10; +10 before the suspend, +11 after -> 21; w2: v=20 -> 21+22=43? (20+21=41)
     // total = 10+11 + 20+21 = 62
     if (agg.total != 62) std.debug.panic("epoll-fanout: total want 62, got {d}", .{agg.total});
     if (agg.n != 4) std.debug.panic("epoll-fanout: n want 4, got {d}", .{agg.n});

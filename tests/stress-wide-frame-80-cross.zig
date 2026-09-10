@@ -1,6 +1,7 @@
 const std = @import("std");
-// C1: 超宽帧 80+ 活值×3 挂起（P1，stress-big-frame 仅 ~15 活值）
-// 80 个 u32 局部跨 3 次 @yield（Air 溢出+帧槽重载最坏路径），每段各加 1 后验证。
+// An extra-wide frame with 80+ live values across 3 suspends (stress-big-frame has only ~15 live values)
+// 80 u32 locals across 3 @yields (the worst path for Air spilling plus frame-slot reload); each
+// segment adds 1 and then verifies.
 z_fn worker() u32 {
     var v0: u32 = 0; var v1: u32 = 1; const v2: u32 = 2; const v3: u32 = 3; const v4: u32 = 4;
     const v5: u32 = 5; const v6: u32 = 6; const v7: u32 = 7; const v8: u32 = 8; const v9: u32 = 9;
@@ -38,6 +39,6 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), worker, .{});
     while (@resume(rt) == 0) {}
-    // 0..79 sum=3160，跨段各 8 值 +1，共 +16 → 3176
+    // sum(0..79)=3160; each crossing adds 1 to 8 values, so +16 -> 3176
     if (rt.result != 3176) @panic("wide frame mismatch");
 }

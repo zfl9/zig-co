@@ -1,6 +1,8 @@
-// z_fn 推断错误集返回值 (!T)——V61 起支持：AstGen 层 Parse 吃掉 `!` 后
-// Sema 在声明期把裸 T 物化为 anyerror!T（帧 result 槽需要声明期可布局类型，
-// anyerror 语义即「可能以任意错误失败」，布局稳定）。成功/错误双路径断言。
+// A z_fn's inferred error-set return value (!T) -- supported since V61: after Parse eats the `!` at
+// the AstGen layer,
+// Sema reifies the bare T as anyerror!T at declaration time (the frame result slot needs a
+// declaration-time layoutable type,
+// and anyerror means "may fail with any error", a stable layout). Asserts both the success and error paths.
 const std = @import("std");
 
 z_fn half(id: u32) !u32 {

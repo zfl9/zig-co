@@ -1,9 +1,11 @@
-// 【V75】错误联合 local 的 catch 解包绑定跨挂起（catch 后源又被写）。
-// 机制：block 形态 const 快照提升——catch 执行时刻值入槽，e=7 的
-// 用户写不污染快照（errset-merge 错值 58 vs 42 根治）。
+// [V75] catch unwrap binding of an error-union local across a suspend (the source is written again
+// after the catch).
+// Mechanism: block-form const snapshot promotion -- the value enters the slot at catch execution
+// time, so the user write of e=7
+// does not pollute the snapshot (the root cause of the errset-merge wrong value 58 vs 42).
 const std = @import("std");
-// 不同错误集合并（E1 值跨段后 coerce 到 E2 返回）+ catch。
-// 期望：42。
+// Different error sets merged (an E1 value coerced to E2 for the return after crossing segments) plus catch.
+// Expect: 42.
 const E1 = error{A};
 const E2 = error{B};
 z_fn job() u32 {

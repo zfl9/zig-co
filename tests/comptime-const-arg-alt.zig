@@ -1,7 +1,8 @@
 const std = @import("std");
-// V72 转正：fail-zfn-comptime-param 的官方替代方案——运行时参数 +
-// 调用点 comptime 常量实参（泛型风格异步任务惯用式）。z_fn 参数
-// 不可为 comptime（帧声明期无编译期值），调用点常量走运行时传参。
+// V72 graduated: the official replacement for fail-zfn-comptime-param -- a runtime parameter plus a
+// call-site comptime constant argument (the idiomatic form for generic-style async tasks). A z_fn parameter
+// cannot be comptime (no compile-time value at frame declaration time); a call-site constant
+// travels as a runtime argument.
 z_fn fill(buf: []u32, size: usize) u32 {
     @yield();
     var i: usize = 0;

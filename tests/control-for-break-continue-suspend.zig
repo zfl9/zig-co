@@ -1,5 +1,5 @@
 const std = @import("std");
-// for + break/continue 含挂起——循环控制流跨段
+// for + break/continue with a suspend -- loop control flow across segments
 z_fn worker(n: u32) u32 {
     var sum: u32 = 0;
     var i: u32 = 0;

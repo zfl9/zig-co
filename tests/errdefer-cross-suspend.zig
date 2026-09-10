@@ -1,6 +1,6 @@
 const std = @import("std");
-// errdefer 跨挂起——正常路径不触发，错误路径触发（不泄漏）
-// 覆盖：errdefer + @yield 组合，验证 defer 语义跨段保持
+// errdefer across a suspend -- not triggered on the normal path, triggered on the error path (no leak)
+// Coverage: the errdefer + @yield combination; verifies defer semantics hold across segments
 z_fn worker(v: u32) !u32 {
     var cleaned: bool = false;
     errdefer cleaned = true;

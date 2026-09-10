@@ -1,13 +1,14 @@
-// 真实场景: 多路复用轮询——5 个连接各自在不同轮次就绪（事件到达时间差），
-// epoll 库按就绪表 dispatch；handler 内部用 enum 事件 + switch 分发处理，
-// 结果写回各槽位。覆盖: 数组任务池、不同就绪轮次交错、switch 分发。
+// Real scenario: multiplexed polling -- 5 connections become ready in different rounds (event arrival skew);
+// the epoll library dispatches by the readiness table; a handler uses an enum event plus switch dispatch and
+// writes results back to each slot. Coverage: an array task pool, interleaved readiness rounds,
+// switch dispatch.
 const std = @import("std");
 const epoll = @import("lib/epoll.zig");
 
 const Ev = enum { read, compute, write };
 
 z_fn handler(id: u32) u32 {
-    // 三阶段：read → compute → write（每次挂起一次，共 3 次挂起）
+    // Three stages: read -> compute -> write (one suspend each, 3 suspends total)
     var stage: Ev = .read;
     var acc: u32 = id;
     var i: u32 = 0;
@@ -46,7 +47,7 @@ pub fn main() !void {
         .{ .fd = 4, .round = 3, .event = .readable },
     };
     const rounds = epoll.pollTasks(F, &tasks, &sig, &plan, 20);
-    // handler(id): acc=id; read: +10; compute: *2; write: 无
+    // handler(id): acc=id; read: +10; compute: *2; write: nothing
     //   id=1: (1+10)*2=22; id=2: 24; id=3: 26; id=4: 28; id=5: 30
     if (tasks[0].result != 22) std.debug.panic("m0 want 22, got {d}", .{tasks[0].result});
     if (tasks[1].result != 24) std.debug.panic("m1 want 24, got {d}", .{tasks[1].result});
@@ -54,6 +55,6 @@ pub fn main() !void {
     if (tasks[3].result != 28) std.debug.panic("m3 want 28, got {d}", .{tasks[3].result});
     if (tasks[4].result != 30) std.debug.panic("m4 want 30, got {d}", .{tasks[4].result});
     for (sig) |s| if (s != 1) std.debug.panic("not all done", .{});
-    // fd3 就绪 r4 → 3 次挂起完成于第 7 轮（含完成轮）
+    // fd3 ready at r4 -> 3 suspends, completing in round 7 (the completion round included)
     if (rounds != 7) std.debug.panic("rounds want 7, got {d}", .{rounds});
 }

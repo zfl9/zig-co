@@ -1,6 +1,7 @@
 const std = @import("std");
-// 取消传播 + defer 交错: 挂起期间取消 → z_call 恢复后检查 canceled →
-// 提前完成(取消路径 = done 尾, defer 在完成路径执行)
+// Cancel propagation interleaved with defer: cancel during the suspend -> after the z_call resumes
+// it checks canceled ->
+// finishes early (the cancel path is the done tail; the defer runs on the completion path)
 z_fn leaf() u32 {
     @yield();
     return 7;
@@ -20,6 +21,6 @@ pub fn main() !void {
     const s2 = @resume(rt);
     std.debug.print("t:{d}{d}\n", .{ s1, s2 });
     var sig = @resume(rt);
-    while (sig != 1) sig = @resume(rt); // 取消路径收敛到 done
+    while (sig != 1) sig = @resume(rt); // the cancel path converges to done
     if (@resume(rt) != 1) @panic("ldone broken");
 }

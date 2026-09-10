@@ -1,10 +1,11 @@
-// 【V80 转正】comptime 可折叠数组长度（[blen(4)]u32）跨挂起：
-// zirLenLazy 加 block_comptime 官方求值分支（resolveInlineBody，与 B3
-// 泛型实例化同款机制），长度与字面量 [8]u32 同待遇；求值失败/非整值
-// 降级留栈原拒绝路径。
+// [V80 graduated] A comptime-foldable array length ([blen(4)]u32) across a suspend:
+// zirLenLazy gains the official block_comptime evaluation branch (resolveInlineBody, the same mechanism as B3
+// generic instantiation), so the length is treated like the literal [8]u32; on evaluation failure
+// or a non-integer
+// value it degrades to the original reject path.
 const std = @import("std");
-// 编译期求值的数组长度（blen(4)）跨挂起。
-// 期望：42。
+// A compile-time-evaluated array length (blen(4)) across a suspend.
+// Expect: 42.
 fn blen(n: u32) u32 { return n * 2; }
 z_fn job() u32 {
     var buf: [blen(4)]u32 = [_]u32{0} ** 8;

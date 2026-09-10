@@ -1,5 +1,5 @@
 const std = @import("std");
-// 对照: then 分支提升 z_call + else 分支仅 @yield(用 fresh 派生, 不用 z_frame_ptr)
+// Control: the then branch promotes a z_call; the else branch only @yield (a fresh derive, not z_frame_ptr)
 z_fn leaf(v: u32) u32 {
     @yield();
     return v * 10;

@@ -1,6 +1,6 @@
 const std = @import("std");
-// @volatileCast 指针跨挂起 deref。
-// 期望：10（5+5；volatile 读在挂起后应重读帧槽）。
+// @volatileCast pointer deref across a suspend.
+// Expect: 10 (5+5; the volatile read should re-read the frame slot after the suspend).
 
 z_fn job() u32 {
     var x: u32 = 5;

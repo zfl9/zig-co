@@ -1,5 +1,5 @@
 const std = @import("std");
-// 返回 ?T / []const T——generic 返回体 has_ret_ty_body 分支
+// Returning ?T / []const T -- the generic return body's has_ret_ty_body branch
 z_fn optRet(comptime T: type, v: T) ?T {
     @yield();
     return v;

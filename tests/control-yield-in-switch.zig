@@ -1,5 +1,5 @@
 const std = @import("std");
-// G6: switch 分支内 @yield
+// G6: @yield inside a switch branch
 z_fn worker(tag: u8) u32 {
     switch (tag) {
         0 => {

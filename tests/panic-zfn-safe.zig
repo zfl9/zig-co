@@ -1,6 +1,6 @@
 const std = @import("std");
-// z_fn 内跨挂起后 @panic 的正常路径（crash=false）。
-// 期望：42。true 路径见 panic-zfn-probe（行为观测）。
+// The normal path of @panic after a suspend inside a z_fn (crash=false).
+// Expect: 42. For the true path see panic-zfn-probe (a behavior observation).
 z_fn job(crash: bool) u32 {
     @yield();
     if (crash) @panic("zfn-panic-probe");

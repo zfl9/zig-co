@@ -1,8 +1,9 @@
 const std = @import("std");
-// errunion anytype 多实例：z_fn f(x: anytype) !T 内 try mayFail(x) 后
-// @yield 再 return，双实例 u32 vs []const u8，验证 errunion 提升与 dedup
-// （V84 修：泛型模板声明期 ret_ty=poison 时 z_user_ret_ty 直接存 poison，
-// 实例化点重求值——不再对 poison 调 zigTypeTag 崩）
+// errunion anytype multiple instantiations: inside z_fn f(x: anytype) !T, try mayFail(x) then
+// @yield and return; two instantiations u32 versus []const u8 verify errunion promotion and dedup
+// (V84 fix: when a generic template has ret_ty=poison at declaration time, z_user_ret_ty stores
+// poison directly
+// and re-evaluates at the instantiation point -- it no longer calls zigTypeTag on poison and crashes)
 fn mayFail(x: anytype) !@TypeOf(x) {
     if (comptime @TypeOf(x) == u32) {
         if (x == 0) return error.Failed;

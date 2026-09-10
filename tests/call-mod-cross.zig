@@ -1,6 +1,6 @@
 const std = @import("std");
-// 探针：@call(.always_inline, pl, .{6}) 结果跨挂起。
-// 期望：正常 42。
+// Probe: the result of @call(.always_inline, pl, .{6}) across a suspend.
+// Expect: the normal 42.
 fn pl(x: u32) u32 { return x * 7; }
 z_fn job() u32 {
     const r = @call(.always_inline, pl, .{6});

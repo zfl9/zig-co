@@ -1,14 +1,17 @@
 const std = @import("std");
-// V71 转正：@bitCast 快照跨挂起（const bits = @as(u32, @bitCast(f)))，
-// f 挂起前改写 9.0——快照语义：bits = @bitCast(5.0)=0x40A00000。
-// 历史：V69 静默错值；V70 拒；V71 双修（no-op coerce 链 reload 全覆盖
-// 防 ZFN dead-track 崩 + 识别臂 bitcast/as_node）提升生效。
+// V71 graduated: @bitCast snapshot across a suspend (const bits = @as(u32, @bitCast(f))),
+// where f is rewritten to 9.0 before the suspend -- snapshot semantics: bits = @bitCast(5.0) = 0x40A00000.
+// History: V69 silently produced a wrong value; V70 rejected it; V71 fixed both (full no-op coerce
+// chain reload coverage
+// prevents a ZFN dead-track crash, plus the bitcast/as_node recognizer arm) and promotion took effect.
 
-// V70 关账转正：@bitCast 快照跨挂起（const bits = @as(u32, @bitCast(f)))，
-// f 在挂起前被改写 —— 编译期优雅拒绝（snapshot violation）。
-// 历史：V69 曾在重放路径触发守卫 fail 时消息遭吞错分支 destroy → 悬挂
-// 条目 → InternPool assert（rc=134）；V69 双修（zDiscardSemaErr + 链
-// 识别值变换）达优雅拒绝。V70 dep 守卫统一接 Full 版收口本形态。
+// V70 closeout graduated: @bitCast snapshot across a suspend (const bits = @as(u32, @bitCast(f))),
+// where f is rewritten before the suspend -- graceful compile-time reject (snapshot violation).
+// History: V69 once hit a guard failure on the replay path whose message was destroyed by a wrong
+// error branch -> a dangling
+// entry -> InternPool assert (rc=134); V69 fixed both (zDiscardSemaErr plus the chain
+// recognizer value transform) to reach a graceful reject. V70 unified the dep guard on the Full
+// form and closed this shape.
 z_fn job() u32 {
     var f: f32 = 5.0;
     const bits = @as(u32, @bitCast(f));

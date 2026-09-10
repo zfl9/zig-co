@@ -1,8 +1,8 @@
-// 【V77】ArrayListUnmanaged 跨挂起 append（根治）：yield 前后各
-// append。根因同 container-readonly——V77 z_store_index 根治。
+// [V77] ArrayListUnmanaged append across a suspend (root-cause fix): one append before and one
+// after the yield. The root cause is the same as container-readonly -- the V77 z_store_index fix.
 const std = @import("std");
-// ArrayListUnmanaged（0.15 推荐形态）跨挂起 append。
-// 期望：42（6*7）。
+// ArrayListUnmanaged (the 0.15 recommended form) append across a suspend.
+// Expect: 42 (6*7).
 z_fn job(alloc2: std.mem.Allocator) !u32 {
     var list: std.ArrayListUnmanaged(u32) = .empty;
     defer list.deinit(alloc2);

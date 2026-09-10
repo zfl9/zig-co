@@ -1,14 +1,18 @@
-// 【tests-bug】z_fn 帧结果槽类型跟随返回表达式而非声明返回类型。
-// 症状: job 声明 `E2!u32`：错误路径 `return error.B` → rt.result 是
-//       error{B}!u32（main 可 if 解包）；成功路径 `return 裸值` →
-//       rt.result 呈现 **u32**（错误联合被剥）——测试里跨段成功返回
-//       的错值实锤（errset-merge-cross 58 vs 42）。帧合成/结果槽类型
-//       推导未统一走声明返回类型。
-// 期望终态: rt.result 恒为 error{B}!u32（与 anyerror 对照一致）。
+// [tests-bug] A z_fn's frame result slot type follows the return expression rather than the
+// declared return type.
+// Symptom: job declares `E2!u32`: the error path `return error.B` makes rt.result
+//       error{B}!u32 (main can unwrap it with if); the success path `return <bare value>` makes
+//       rt.result present as **u32** (the error union is stripped) -- the wrong value is pinned
+//       down by a successful
+//       cross-segment return in the test (errset-merge-cross 58 vs 42). Frame synthesis and result-slot type
+//       inference do not consistently follow the declared return type.
+// Expected end state: rt.result is always error{B}!u32 (consistent with the anyerror control).
 const std = @import("std");
-// 【呈现探测】显式错误集返回 error 路径：rt.result 的呈现。
-// 对照 zfn-error-union（anyerror）if 解包正常；显式错误集（E2）是否
-// 剥成 payload？错误值如何编码？——探针只打印不断言（分拣取证用）。
+// [Presentation probe] The error path of an explicit error set return: how rt.result presents.
+// Control against zfn-error-union (anyerror), where if unwrapping works; for an explicit error set
+// (E2), is it
+// stripped to the payload? How is the error value encoded? -- the probe only prints, it does not
+// assert (for triage evidence).
 const E2 = error{B};
 z_fn job() E2!u32 {
     @yield();
@@ -20,7 +24,10 @@ pub fn main() !void {
     while (@resume(rt) != 1) {}
     const raw = rt.result;
     if (raw) |v| {
-        std.debug.print("errset-error-path: BUG payload={d} type={s}（应走错误路径）\n", .{ v, @typeName(E2!u32) });
+        std.debug.print(
+            "errset-error-path: BUG payload={d} type={s} (should take the error path)\n",
+            .{ v, @typeName(E2!u32) },
+        );
         return error.SnapshotViolation;
     } else |e| {
         std.debug.print("ok errset-error-path: err={s} type={s}\n", .{ @errorName(e), @typeName(E2!u32) });

@@ -1,15 +1,19 @@
-// 【tests-bug】@frameAddress() 跨挂起 → 编译器 panic（reached unreachable code）。
-// 症状: `const a = @frameAddress(); @yield(); _ = a;` 编译期 SIGABRT。帧地址
-//       与 z_fn 帧提升机制直接交互（任务帧在堆上，重入后地址应稳定）→
-//       Sema 期帧类型合成或 Air 路径未预期 frame_addr。下一步：抓栈定位。
-// 期望终态: 正常 1（或语义化设计：文档说明帧地址语义）。
+// [tests-bug] @frameAddress() across a suspend -> compiler panic (reached unreachable code).
+// Symptom: `const a = @frameAddress(); @yield(); _ = a;` aborts with SIGABRT at compile time. The
+// frame address
+//       interacts directly with the z_fn frame promotion mechanism (the task frame is on the heap
+//       and its address should be
+//       stable after re-entry) -> Sema-time frame type synthesis or the Air path does not expect
+//       frame_addr. Next step: capture the stack to locate it.
+// Expected end state: the normal 1 (or a semantic design: document the frame address semantics).
 const std = @import("std");
-// 探针：@frameAddress() 跨挂起——z_fn 帧在堆上提升，重放后地址应稳定。
-// 期望：正常 1。
+// Probe: @frameAddress() across a suspend -- the z_fn frame is promoted to the heap, so the address
+// should be stable after replay.
+// Expect: the normal 1.
 z_fn job() u32 {
     var a: usize = @frameAddress();
     @yield();
-    _ = &a; // 取址抑制 never-mutated lint（地址跨段读取）
+    _ = &a; // address-taking suppresses the never-mutated lint (the address is read across a segment)
     if (a == 0) return 2;
     return 1;
 }

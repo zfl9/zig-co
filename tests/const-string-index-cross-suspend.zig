@@ -1,5 +1,5 @@
 const std = @import("std");
-// const 字符串元素读跨挂起：'h'=104 常量段数据，两处读取一致 104104。
+// const string element read across a suspend: 'h'=104 from constant-section data; two reads agree at 104104.
 z_fn job() u32 {
     const s = "hello";
     const v = s[0];

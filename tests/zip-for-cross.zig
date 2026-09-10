@@ -1,6 +1,7 @@
 const std = @import("std");
-// 探针：for (a, b) 并行迭代，循环体含 @yield，capture x/y 跨段。
-// 期望：正常 72。sum=(1+10+1)+(2+20+2)+(3+30+3)=72。
+// Probe: parallel iteration with for (a, b), the loop body containing @yield, and the captures x/y
+// crossing segments.
+// Expect: the normal 72. sum=(1+10+1)+(2+20+2)+(3+30+3)=72.
 z_fn job() u32 {
     const a = [_]u32{ 1, 2, 3 };
     const b = [_]u32{ 10, 20, 30 };

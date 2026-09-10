@@ -1,5 +1,5 @@
 const std = @import("std");
-// 三层嵌套:root → mid → leaf,leaf 两个挂起点
+// Three-level nesting: root -> mid -> leaf, with two suspend points in leaf
 z_fn leaf(v: u32) u32 {
     @yield();
     @yield();

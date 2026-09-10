@@ -1,13 +1,16 @@
 const std = @import("std");
-// V72 转正：帧内指针跨挂起稳定性——挂起前取 &v 存 const，挂起后经指针
-// 写新值、原变量读回（同一帧槽地址）。惯用式：异步回调上下文句柄。
-// 注意：指针不逃逸任务（任务 done 后帧内存随调度器回收，外部持有悬空）。
+// V72 graduated: pointer stability inside the frame across a suspend -- take &v before the suspend
+// and store it in a const, then
+// write a new value through the pointer after the suspend and read it back through the original
+// variable (the same frame-slot address). Idiomatic use: an async callback context handle.
+// Note: the pointer must not escape the task (after the task is done the scheduler reclaims the
+// frame memory, so an external holder dangles).
 z_fn job() u32 {
     var v: u32 = 5;
     const p: *u32 = &v;
     @yield();
     p.* = 9;
-    return v;  // 经帧内指针写入，v 读回 9
+    return v;  // Writing through the in-frame pointer, v reads back 9
 }
 pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};

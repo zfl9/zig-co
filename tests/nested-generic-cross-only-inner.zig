@@ -1,5 +1,5 @@
-// 【转正 V85】嵌套泛型容器隔离变体：只 append inner，无 yield——验证
-// 内层 append 路径健康。期望 42（6*7）。
+// [graduated V85] Nested generic container isolation variant: append only inner, no yield -- verifies
+// the inner append path is healthy. Expect 42 (6*7).
 const std = @import("std");
 
 z_fn job(alloc2: std.mem.Allocator) !u32 {

@@ -1,6 +1,7 @@
-// V82 Phase 3b/3c: comptime 值参数 z_fn——@spawn 实例化时固化进实例
-// comptime_args（帧无槽、不占槽序）；@resume 重入无需再提供 comptime
-// 参数值（重入经实例 func，参数已在实例化时固化为常量）。
+// comptime value parameters on a z_fn -- @spawn fixes them into the instance at creation time
+// (comptime_args; no frame slot, no slot ordering); @resume re-entry does not need the comptime
+// parameter again (re-entry goes through the instance func, where the parameter is already frozen
+// as a constant).
 const std = @import("std");
 
 z_fn rep(comptime times: u32, seed: u32) u32 {
@@ -21,7 +22,7 @@ pub fn main() !void {
     var sig = @resume(rt);
     while (sig == 0) sig = @resume(rt);
     if (rt.result != 15) @panic("comptime value param mismatch");
-    // 混合形态：comptime type + comptime 值 + runtime 值同 fn
+    // A mixed shape: comptime type + comptime value + runtime value on the same fn
     const rt2 = try @spawn(alloc, mixed, .{u8, 100, 55});
     sig = @resume(rt2);
     while (sig == 0) sig = @resume(rt2);

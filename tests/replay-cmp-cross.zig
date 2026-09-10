@@ -1,8 +1,8 @@
-// 【tests-bug】重放重算测绘 A3（实锤）：`const b=x<10; x=50;` → got 5
-// want 2（比较 bin_op 也重算）。bool 值绑定同样受害。
+// [tests-bug] Replay-recompute survey A3 (confirmed): `const b=x<10; x=50;` -> got 5
+// want 2 (a comparison bin_op is recomputed too). A bool value binding suffers the same.
 const std = @import("std");
-// 【重放重算测绘 A3】比较 bin_op：const b = x < 10; x 后写 50。
-// 语义期望 2（b=true 快照）；重算路径则 5。
+// [Replay-recompute survey A3] comparison bin_op: const b = x < 10; x written to 50 afterwards.
+// Semantics expect 2 (b=true snapshot); the recompute path gives 5.
 z_fn job() u32 {
     var x: u32 = 1;
     const b = x < 10;

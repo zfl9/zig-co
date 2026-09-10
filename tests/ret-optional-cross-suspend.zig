@@ -1,6 +1,6 @@
 const std = @import("std");
-// V72 转正：z_fn 返回 ?u32——true/false 两个任务分别返回 42/null，
-// main 侧 orelse 解包断言。optional 返回值经任务指针 rt.result 读取。
+// V72 graduated: a z_fn returns ?u32 -- the true/false tasks return 42/null and the main side
+// unwraps with orelse and asserts. An optional return value is read through the task pointer's rt.result.
 z_fn job(found: bool) ?u32 {
     @yield();
     if (found) return 42;

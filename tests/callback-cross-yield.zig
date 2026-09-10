@@ -1,6 +1,7 @@
 const std = @import("std");
-// B3: plain 回调跨挂起（P2）
-// z_fn 内 const cb = S.f 绑定后 @yield 再调用，验证函数指针/容器方法跨段帧槽。
+// plain callback across a suspend
+// Inside a z_fn, const cb = S.f is bound, then @yield, then a call; verifies function pointers and
+// container methods across segments through a frame slot.
 const S = struct {
     fn add(a: u32, b: u32) u32 { return a + b; }
 };

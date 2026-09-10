@@ -1,5 +1,7 @@
-// epoll 事件循环测试①：基础调度——4 连接就绪轮次不同（模拟事件到达时间差），
-// pollTasks 按就绪表驱动，断言各连接完成轮次与结果（读→处理(z_call)→写 三阶段）。
+// epoll event-loop test 1: basic scheduling -- 4 connections become ready in different rounds
+// (simulating event arrival skew);
+// pollTasks drives by the readiness table and asserts each connection's completion round and result
+// (read -> process (z_call) -> write).
 const std = @import("std");
 const epoll = @import("lib/epoll.zig");
 
@@ -8,7 +10,7 @@ z_fn proc(id: u32) i32 {
     return @as(i32, @intCast(id * 100));
 }
 
-// 连接 handler: 阶段1 读(yield) → 阶段2 处理(z_call) → 阶段3 写(yield)
+// connection handler: stage 1 read (yield) -> stage 2 process (z_call) -> stage 3 write (yield)
 z_fn connio(id: u32) i32 {
     @yield();
     const v = z_call proc(id);
@@ -33,8 +35,8 @@ pub fn main() !void {
         .{ .fd = 3, .round = 4, .event = .readable },
     };
     const rounds = epoll.pollTasks(F, &tasks, &sig, &plan, 10);
-    // 就绪轮 r 的连接需 3 次 resume 完成（3 阶段）→ 完成于第 r+2 轮；
-    // fd3 就绪 r4 → 第 6 轮第 3 次 resume、第 7 轮完成（含完成轮）
+    // a connection ready in round r needs 3 resumes to finish (3 stages) -> it completes in round r+2;
+    // fd3 ready at r4 -> the 3rd resume in round 6, completing in round 7 (the completion round included)
     if (rounds != 7) std.debug.panic("epoll-basic: rounds want 7, got {d}", .{rounds});
     if (sig[0] != 1 or sig[1] != 1 or sig[2] != 1 or sig[3] != 1) {
         std.debug.panic("epoll-basic: not all done {d}{d}{d}{d}", .{ sig[0], sig[1], sig[2], sig[3] });

@@ -1,6 +1,7 @@
-// 【转正 V85】嵌套泛型容器 ArrayList(ArrayList(u8)) 跨挂起（原 tests-bug）。
-// 主用例：yield 前 append OK；yield 后同 op 崩（曾 SIGSEGV 0x30）——
-// V84 根治后稳定。期望 42（6*7）。
+// [graduated V85] The nested generic container ArrayList(ArrayList(u8)) across a suspend (formerly
+// tests-bug).
+// Main case: append before the yield is fine; the same op after the yield crashed (once SIGSEGV 0x30) --
+// stable after the V84 root-cause fix. Expect 42 (6*7).
 const std = @import("std");
 
 z_fn job(alloc2: std.mem.Allocator) !u32 {

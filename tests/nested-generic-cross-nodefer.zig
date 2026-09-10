@@ -1,6 +1,6 @@
-// 【转正 V85】嵌套泛型容器隔离变体：去掉 defer、保留 panic 检查块
-// （outer.items[0] 访问）——验证无 defer 路径下 append 拷贝值健康。
-// inner 先 append 元素再被 outer 捕获，期望 42（6*7）。
+// [graduated V85] Nested generic container isolation variant: drop the defer, keep the panic check block
+// (the outer.items[0] access) -- verifies that the append-copied value is healthy without a defer path.
+// inner appends an element and is then captured by outer; expect 42 (6*7).
 const std = @import("std");
 
 z_fn job(alloc2: std.mem.Allocator) !u32 {

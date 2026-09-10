@@ -1,6 +1,6 @@
 const std = @import("std");
-// [*]u32 无界指针跨挂起索引（指向帧内数组）。
-// 期望：60（20+40）。
+// [*]u32 unbounded pointer indexed across a suspend (pointing at an array inside the frame).
+// Expect: 60 (20+40).
 
 z_fn job() u32 {
     var arr: [4]u32 = .{ 10, 20, 30, 40 };

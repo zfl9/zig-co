@@ -1,6 +1,6 @@
 const std = @import("std");
-// 大 payload union（128B，跨缓存行）跨挂起。
-// 期望：42（7*6）。
+// Large payload union (128B, crossing cache lines) across a suspend.
+// Expect: 42 (7*6).
 const BU = union(enum) { small: u32, big: [128]u8 };
 z_fn job() u32 {
     const u: BU = .{ .big = [_]u8{7} ** 128 };

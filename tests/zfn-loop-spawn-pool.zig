@@ -1,6 +1,7 @@
-// 【R2 转正】z_fn 内循环 @spawn 子任务（任务池模式）——
-// 循环 spawn N 个 leaf、逐个 resume、聚合结果。曾随循环+调用 bug 崩溃，
-// 修复后 PASS。sum = (1+2+3+4)*10 = 100。
+// [R2 graduated] @spawn a subtask inside a loop in a z_fn (the task-pool pattern) --
+// spawn N leaves in a loop, resume them one by one and aggregate the results. It once crashed with
+// the loop+call bug;
+// PASS after the fix. sum = (1+2+3+4)*10 = 100.
 
 const std = @import("std");
 

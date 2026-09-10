@@ -1,5 +1,6 @@
-// 【R3 转正】z_fn 返回 slice 并写回 main buffer（ret-slice-escape 写对照）——
-// 填 99 后返回，main 验证。
+// [R3 graduated] A z_fn returns a slice and writes back to main's buffer (the write control for
+// ret-slice-escape) --
+// fill 99 and return; main verifies.
 
 const std = @import("std");
 
@@ -15,7 +16,7 @@ pub fn main() !void {
     var buf: [4]u32 = .{ 1, 2, 3, 4 };
     const rt = try @spawn(gpa, fill_slice, .{&buf});
     while (@resume(rt) != 1) {}
-    // 返回的 slice 应指向 main 的 buf（写回生效）
+    // the returned slice should point at main's buf (the write-back takes effect)
     const s = rt.result;
     if (s.len != 4) std.debug.panic("len want 4, got {d}", .{s.len});
     var ok = true;

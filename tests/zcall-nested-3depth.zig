@@ -1,5 +1,5 @@
 const std = @import("std");
-// 嵌套 z_call 深度 3——a -> b -> c 三层跨段结果链
+// Nested z_call depth 3 -- a->b->c, a three-level cross-segment result chain
 z_fn c(v: u32) u32 {
     @yield();
     return v * 3;

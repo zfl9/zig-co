@@ -1,7 +1,9 @@
 const std = @import("std");
-// V72 转正：自引用 struct 跨挂起（n.next = &n）——帧提升机制下 local
-// alloc 本就分配在帧槽，&n 取的是帧内地址，挂起/重放后指针稳定有效。
-// 实测：挂起后写 n.val=9，n.next.?.val 读回 9（非旧拷贝 5）。
+// V72 graduated: a self-referential struct across a suspend (n.next = &n) -- under the frame
+// promotion mechanism the local
+// alloc is itself allocated in a frame slot, so &n takes an in-frame address that stays stable
+// across suspend/replay.
+// Measured: writing n.val=9 after the suspend, n.next.?.val reads back 9 (not the old copy 5).
 const Node = struct {
     val: u32,
     next: ?*Node = null,

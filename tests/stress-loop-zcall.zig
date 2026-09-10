@@ -1,7 +1,8 @@
 const std = @import("std");
-// 压力: 循环内 z_call + @yield——每轮 z_call 结果 const 提升(r 跨挂起),
-// acc 帧槽跨挂起读写, 循环 label 每轮重进。
-// 期望 result = sum(0..99) = 4950。
+// Stress: z_call plus @yield inside a loop -- each round's z_call result is const-promoted (r
+// crosses the suspend)
+// and the acc frame slot is read and written across the suspend; the loop label is re-entered each round.
+// Expect result = sum(0..99) = 4950.
 z_fn leaf(v: u32) u32 {
     @yield();
     return v;

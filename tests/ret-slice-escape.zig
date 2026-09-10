@@ -1,7 +1,8 @@
 const std = @import("std");
-// 【高危形态】z_fn 返回指向自身帧内 buffer 的 slice——任务结束后
-// main 读 rt.result 指向已释放/复用帧内存。测现行为（可能崩/垃圾/
-// 巧合正常——无论哪个都需语义裁决：拒绝 or 文档化生命周期）。
+// [High-risk shape] A z_fn returns a slice into its own frame buffer -- after the task finishes
+// main reads rt.result, which points at freed or reused frame memory. Measure the current behavior
+// (it may crash, read garbage or
+// happen to work -- either way a semantic decision is needed: reject it, or document the lifetime).
 
 z_fn job() []u32 {
     var buf: [4]u32 = .{ 1, 2, 3, 4 };

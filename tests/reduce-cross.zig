@@ -1,6 +1,6 @@
 const std = @import("std");
-// @reduce(.Add) SIMD 聚合跨挂起。
-// 期望：100。
+// @reduce(.Add) SIMD aggregation across a suspend.
+// Expect: 100.
 
 z_fn job() u32 {
     const v: @Vector(4, u32) = .{ 10, 20, 30, 40 };

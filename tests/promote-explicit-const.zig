@@ -1,5 +1,5 @@
 const std = @import("std");
-// 显式类型 const:z_call 结果跨挂起
+// explicit-type const: a z_call result across a suspend
 z_fn leaf(v: u32) u32 {
     @yield();
     return v * 10;

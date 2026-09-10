@@ -1,5 +1,6 @@
 const std = @import("std");
-// 隐式类型 const:z_call 结果跨挂起（无 .as 包装，使用处直接引用 z_call 指令）
+// implicit-type const: a z_call result across a suspend (no .as wrapper; the use site references
+// the z_call instruction directly)
 z_fn leaf(v: u32) u32 {
     @yield();
     return v * 10;

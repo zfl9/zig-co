@@ -1,7 +1,7 @@
 const std = @import("std");
 z_fn child(x: u32) u32 {
-    @yield();         // 挂起 1
-    @yield();         // 挂起 2
+    @yield();         // suspend 1
+    @yield();         // suspend 2
     return x + 1;
 }
 z_fn parent() u32 {

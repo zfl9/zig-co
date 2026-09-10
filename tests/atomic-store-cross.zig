@@ -1,6 +1,6 @@
 const std = @import("std");
-// 【崩点变体】@atomicStore 跨挂起（p06 load 崩——store 对照）。
-// 期望：5（store 后全局读）。
+// [Crash variant] @atomicStore across a suspend (p06 crashes on load -- the store control).
+// Expect: 5 (global read after the store).
 var g: u32 = 0;
 z_fn job() u32 {
     @atomicStore(u32, &g, 5, .monotonic);

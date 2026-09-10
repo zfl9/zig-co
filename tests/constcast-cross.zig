@@ -1,6 +1,6 @@
 const std = @import("std");
-// 探针：@constCast 去 const 后指针 deref 跨挂起。
-// 期望：正常 6。
+// Probe: @constCast removes const, then the pointer deref crosses a suspend.
+// Expect: the normal 6.
 z_fn job() u32 {
     var x: u32 = 5;
     const p: *const u32 = &x;

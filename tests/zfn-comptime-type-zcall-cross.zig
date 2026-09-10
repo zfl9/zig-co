@@ -1,7 +1,8 @@
 const std = @import("std");
-// A2: comptime 类型参跨段 z_call（P0，R5 j%len 布局敏感）
-// z_fn f(comptime T: type, x: T) 内 z_call g(x) 后 @yield 再 return x，
-// T 为 comptime 类型参数，x 跨段；双实例 u32/u16 验证实例化去重与帧重载。
+// A comptime type parameter with a cross-segment z_call (the j%len layout is the most sensitive)
+// Inside z_fn f(comptime T: type, x: T), z_call g(x) then @yield and return x;
+// T is a comptime type parameter and x crosses segments; two instantiations u32/u16 verify
+// instantiation dedup and frame reload.
 z_fn leaf(x: u32) u32 {
     return x + 1;
 }

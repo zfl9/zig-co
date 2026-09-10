@@ -1,6 +1,9 @@
-// 真实场景: 生产者-消费者（背压流控模拟）——生产 task 每产一数让出一拍，
-// 消费 task 每消一数让出一拍；调度循环交替驱动。全局槽/计数跨挂起共享。
-// 断言: 总产出==总消费、槽位值序列正确（无丢失无重复）。
+// Real scenario: producer-consumer (simulating backpressure flow control) -- the producer task
+// yields one beat per produced value,
+// the consumer task yields one beat per consumed value; the scheduling loop drives them
+// alternately. A global slot/counter is shared across suspends.
+// Assertions: total produced == total consumed, and the slot value sequence is correct (nothing
+// lost or duplicated).
 const std = @import("std");
 
 var g_slot: u32 = 0;
@@ -37,13 +40,14 @@ pub fn main() !void {
     var sp: u8 = 0;
     var sc: u8 = 0;
     var round: u32 = 0;
-    // 交替驱动: 生产一拍 → 消费一拍（协作式事件循环）
+    // Alternate driving: produce one beat -> consume one beat (a cooperative event loop)
     while (!(sp == 1 and sc == 1)) {
         round += 1;
         if (round > 12) std.debug.panic("producer-consumer: too many rounds", .{});
         if (sp != 1) sp = @resume(p);
         if (sc != 1) sc = @resume(c);
-        if (sp == 1 and sc != 1) sc = @resume(c); // 生产者提前完成时补一拍消费者
+        // when the producer finishes early, give the consumer an extra beat
+        if (sp == 1 and sc != 1) sc = @resume(c);
     }
     if (g_in != 4) std.debug.panic("produced want 4, got {d}", .{g_in});
     if (g_out != 4) std.debug.panic("consumed want 4, got {d}", .{g_out});

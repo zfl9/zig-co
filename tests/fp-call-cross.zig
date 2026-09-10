@@ -1,13 +1,13 @@
 const std = @import("std");
-// 探针：*const fn(u32) u32 指针值跨挂起后间接调用。
-// 期望：正常 42。
+// Probe: a *const fn(u32) u32 pointer value used for an indirect call after a suspend.
+// Expect: the normal 42.
 const F = *const fn (u32) u32;
 var use_dbl: bool = true;
 fn dbl(x: u32) u32 { return x * 2; }
 fn inc(x: u32) u32 { return x + 1; }
 z_fn job() u32 {
     var fp: F = undefined;
-    if (use_dbl) fp = dbl else fp = inc; // 运行时分支选择（全局 var 防折叠）
+    if (use_dbl) fp = dbl else fp = inc; // The branch is chosen at runtime (a global var prevents folding)
     const f = fp;
     @yield();
     return f(21);

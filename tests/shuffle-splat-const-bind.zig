@@ -1,12 +1,14 @@
-// 【V76】@shuffle 反转 + @splat 填充跨挂起（根治）。
-// 历史：zirShuffle 的 elem_type 解析曾走 resolveTypeOrPoison——重放期
-// 无条件 poison → null 后直接 .? unwrap → 编译器 panic（V75 期改优雅
-// 拒绝归 tests-fail）。V76 重放期类型解析正常化后根治：@shuffle 在
-// z_fn 上下文编译运行全对，const 绑定的 w/s 跨段取值正确。
-// 期望：49（4*10+9）。
+// [V76] @shuffle reverse plus @splat fill across a suspend (root-cause fix).
+// History: zirShuffle's elem_type resolution once went through resolveTypeOrPoison -- during replay it
+// poisoned unconditionally, then a null .? unwrap panicked the compiler (during V75 this was turned
+// into a graceful
+// reject and moved to tests-fail). V76 normalized type resolution during replay and fixed it for
+// good: @shuffle compiles and runs
+// correctly in a z_fn context, and the const-bound w/s take correct values across segments.
+// Expect: 49 (4*10+9).
 const std = @import("std");
-// @shuffle 反转 + @splat 填充跨挂起。
-// 期望：49（4*10+9）。
+// @shuffle reverse plus @splat fill across a suspend.
+// Expect: 49 (4*10+9).
 
 z_fn job() u32 {
     const v: @Vector(4, u32) = .{ 1, 2, 3, 4 };

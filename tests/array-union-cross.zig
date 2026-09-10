@@ -1,6 +1,6 @@
 const std = @import("std");
-// [3]union(enum) 元素值复制跨挂起 + 源元素 tag 切换。
-// 期望：50（a=5 快照 *10）。
+// [3]union(enum) element value copy across a suspend plus a source element tag switch.
+// Expect: 50 (a=5 snapshot *10).
 const U = union(enum) { a: u32, b: f32 };
 z_fn job() u32 {
     var arr: [3]U = .{ .{ .a = 5 }, .{ .b = 2.5 }, .{ .a = 9 } };

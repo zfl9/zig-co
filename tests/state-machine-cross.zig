@@ -1,6 +1,6 @@
 const std = @import("std");
-// bool 参数 + 双挂起状态机：段间写 + 分支使用参数。
-// 期望：42（(1+1)*21）。
+// A bool parameter plus a two-suspend state machine: writes between segments and branch use of the parameter.
+// Expect: 42 ((1+1)*21).
 z_fn job(mode: bool) u32 {
     var n: u32 = 1;
     @yield();

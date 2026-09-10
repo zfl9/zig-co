@@ -1,6 +1,6 @@
 const std = @import("std");
-// @task(): root 帧指针(ztask 的 z_current——整条执行链共享 root 帧;
-// 嵌套 leaf 里也返回 root,不是自己的子帧)
+// @task(): the root frame pointer (ztask's z_current -- the whole execution chain shares the root frame;
+// even inside a nested leaf it returns the root, not its own child frame)
 var seen_leaf: usize = 0;
 var seen_parent: usize = 0;
 z_fn leaf(v: u32) u32 {

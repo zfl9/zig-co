@@ -1,5 +1,5 @@
 const std = @import("std");
-// 显式错误集 E!T 返回——非 anyerror 推断
+// An explicit error set E!T return -- not anyerror inference
 const E = error{ Foo, Bar };
 z_fn f(comptime T: type, v: T) E!T {
     @yield();

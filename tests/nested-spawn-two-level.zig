@@ -1,8 +1,9 @@
-// 【V77】嵌套 spawn 树：z_fn 体内 @spawn 子任务（根治）。
-// 历史：symtab 崩随 V73 修复 A-G 收口；运行期死循环（子任务完成信号
-// 不回传）被 V76/V77 连带根治（重放期类型解析正常化 + 挂起 store
-// 内存形态化）——mid 内 while (@resume(leaf) != 1) 正常退出，
-// leaf 的 return 信号正确回传 mid，71 断言通过。
+// [V77] Nested spawn tree: @spawn a subtask inside a z_fn body (root-cause fix).
+// History: the symtab crash was closed by the V73 A-G fixes; the runtime infinite loop (the subtask
+// completion
+// signal was not returned) was fixed alongside by V76/V77 (normalized type resolution during replay plus
+// memory-form suspend stores) -- the while (@resume(leaf) != 1) inside mid exits normally, leaf's return
+// signal travels back to mid correctly, and the 71 assertion passes.
 const std = @import("std");
 z_fn leaf(x: u32) u32 {
     @yield();
@@ -10,7 +11,7 @@ z_fn leaf(x: u32) u32 {
 }
 z_fn mid(gpa: std.mem.Allocator) !u32 {
     const rt = try @spawn(gpa, leaf, .{7});
-    // 等子任务完成
+    // wait for the subtask to finish
     while (@resume(rt) != 1) {}
     @yield();
     return rt.result + 1;

@@ -1,6 +1,7 @@
 const std = @import("std");
-// 压力: 12 层 z_call 深链, 每层一个 @yield, 返回值逐层传递+累加。
-// 期望 result = 0+1+...+11 = 66。
+// Stress: a 12-level deep z_call chain with one @yield per level; the return value is passed and
+// accumulated level by level.
+// Expect result = 0+1+...+11 = 66.
 z_fn f0() u32 { return 0; }
 z_fn f1() u32 { @yield(); return z_call f0() + 1; }
 z_fn f2() u32 { @yield(); return z_call f1() + 2; }

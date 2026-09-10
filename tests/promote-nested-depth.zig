@@ -1,6 +1,7 @@
 const std = @import("std");
-// z_call 结果跨双层挂起(嵌套提升): const a 先跨子 z_call(mid)挂起,
-// 再跨 @yield —— 提升机制须跨多段重载
+// A z_call result across a double suspend (nested promotion): const a first crosses the child
+// z_call (mid) suspend,
+// then crosses @yield -- the promotion mechanism must reload across multiple segments
 z_fn leaf(v: u32) u32 {
     @yield();
     return v * 2;
@@ -10,9 +11,9 @@ z_fn mid() u32 {
     return 5;
 }
 z_fn worker() u32 {
-    const a = z_call leaf(3);   // 挂起 1(leaf 挂起被 @spawn 消费)
-    const m = z_call mid();      // 挂起 2(mid 挂起被消费)
-    @yield();                    // 挂起 3
+    const a = z_call leaf(3);   // suspend 1 (the leaf suspend is consumed by @spawn)
+    const m = z_call mid();      // suspend 2 (the mid suspend is consumed)
+    @yield();                    // suspend 3
     return a + m;
 }
 pub fn main() !void {

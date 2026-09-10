@@ -1,6 +1,8 @@
 const std = @import("std");
-// 复合 locals 组合形态跨挂起（phase2 全覆盖: 嵌套数组/可选/指针/错误联合）
-// 嵌套数组 [2][3]u32: array_type(2, array_type(3, u32))——elem 指令递归惰性解
+// Composite locals combinations across a suspend (second-stage full coverage: nested arrays,
+// optionals, pointers, error unions)
+// Nested array [2][3]u32: array_type(2, array_type(3, u32)) -- the elem instruction resolves
+// recursively and lazily
 // ?u32: optional_type——*const u32: ptr_type——E!u32: error_union_type
 const Err = error{ Bad };
 z_fn worker() u32 {

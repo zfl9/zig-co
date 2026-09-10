@@ -1,5 +1,6 @@
-// 【R3 转正】@task() 指针在嵌套 z_call 链稳定（多级取消检查）——
-// 正常完成 8；挂起期间取消 → 恢复后观察 canceled 提前返回 0。
+// [R3 graduated] The @task() pointer is stable across a nested z_call chain (multi-level cancel checks) --
+// normal completion yields 8; cancel during the suspend -> after resuming it observes canceled and
+// returns 0 early.
 
 const std = @import("std");
 
@@ -9,9 +10,9 @@ z_fn leaf(v: u32) u32 {
 }
 
 z_fn mid(v: u32) u32 {
-    // 嵌套 z_call：leaf 挂起期间 mid 也挂起
+    // nested z_call: while leaf suspends, mid suspends too
     const r = z_call leaf(v);
-    // 恢复后：@task() 应仍指向 root 帧（mid 的 root）
+    // after resuming: @task() should still point at the root frame (mid's root)
     const t = @task();
     if (t.canceled) return 0;
     return r + 1;
@@ -20,11 +21,12 @@ z_fn mid(v: u32) u32 {
 pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
     const gpa = gpa_state.allocator();
-    // 场景 A：正常完成
+    // Scenario A: normal completion
     const rt = try @spawn(gpa, mid, .{7});
     while (@resume(rt) != 1) {}
     if (rt.result != 8) std.debug.panic("A want 8, got {d}", .{rt.result});
-    // 场景 B：挂起期间取消 → mid 恢复后检查 @task().canceled → 提前返回 0
+    // Scenario B: cancel during the suspend -> after mid resumes it checks @task().canceled ->
+    // returns 0 early
     const rt2 = try @spawn(gpa, mid, .{7});
     @cancel(rt2);
     while (@resume(rt2) != 1) {}

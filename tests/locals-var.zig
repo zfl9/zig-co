@@ -6,8 +6,8 @@ z_fn child() u32 {
 z_fn parent() u32 {
     var x: u32 = 1;
     const a = z_call child();
-    x += a;       // x 定义在段0,用在区间1(跨)
-    @yield();  // 挂起点
+    x += a;       // x is defined in segment 0 and used in interval 1 (crossing)
+    @yield();  // suspend point
     return x;
 }
 pub fn main() !void {

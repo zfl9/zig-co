@@ -1,6 +1,6 @@
 const std = @import("std");
-// @fieldParentPtr 从成员指针反推外层 struct 指针，跨挂起 deref。
-// 期望：43（1*40+3）。
+// @fieldParentPtr recovers the outer struct pointer from a member pointer, then derefs across a suspend.
+// Expect: 43 (1*40+3).
 const Outer = struct { tag: u32, inner: Inner };
 const Inner = struct { x: u32, y: u32 };
 z_fn job() u32 {

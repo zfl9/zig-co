@@ -1,5 +1,5 @@
 const std = @import("std");
-// 边界: while 循环内 z_call(循环两次, 每次 z_call 挂起)
+// Boundary: z_call inside a while loop (two iterations, each suspending in the z_call)
 z_fn leaf(v: u32) u32 {
     @yield();
     return v;

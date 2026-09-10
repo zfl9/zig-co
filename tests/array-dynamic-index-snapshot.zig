@@ -1,6 +1,7 @@
 const std = @import("std");
-// 动态索引快照读跨挂起：arr[i] 快照 7、写 arr[i]=9、挂起后新鲜读 9，
-// 期望 7009（v=7 快照 *1000 + 新鲜 9）。
+// Dynamic index snapshot read across a suspend: arr[i] snapshots 7, writes arr[i]=9, and a fresh
+// read after the suspend yields 9;
+// expect 7009 (v=7 snapshot *1000 + fresh 9).
 z_fn job() u32 {
     var arr = [_]u32{ 5, 6, 7, 8 };
     const i: u32 = 2;

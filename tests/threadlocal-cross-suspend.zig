@@ -1,6 +1,6 @@
 const std = @import("std");
-// V72 转正：threadlocal var 跨挂起——TLS 变量写、挂起、改写、读回。
-// TLS 不参与帧提升（globals 语义），跨挂起天然安全。
+// V72 graduated: a threadlocal var across a suspend -- write the TLS variable, suspend, rewrite, read back.
+// TLS does not participate in frame promotion (globals semantics), so it is naturally safe across suspends.
 threadlocal var tls_counter: u32 = 0;
 z_fn job() u32 {
     tls_counter = 7;

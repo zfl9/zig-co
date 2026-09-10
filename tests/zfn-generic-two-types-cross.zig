@@ -1,5 +1,5 @@
 const std = @import("std");
-// 双 comptime type 参数 dedup——A≠B 各自独立实例
+// Two comptime type parameters dedup -- A != B get independent instances
 z_fn f(comptime A: type, comptime B: type, a: A, b: B) B {
     _ = a;
     @yield();

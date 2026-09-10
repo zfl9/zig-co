@@ -1,6 +1,7 @@
 const std = @import("std");
-// C3: 多指针/切片/arraylist 迭代器同帧存活（P2）
-// 3 个切片/指针同活跨 2 次 @yield，验证多容器帧槽同时重载。
+// Multiple pointers, slices and arraylist iterators alive in the same frame
+// 3 slices/pointers alive together across 2 @yields; verifies that multiple container frame slots
+// reload at once.
 z_fn worker() u32 {
     var a = [_]u32{ 1, 2, 3 };
     var b = [_]u32{ 10, 20, 30 };

@@ -1,6 +1,6 @@
 const std = @import("std");
-// @errorName 切片首字节 + @intFromError 跨挂起。
-// 期望：65（'A'）。
+// @errorName first slice byte plus @intFromError across a suspend.
+// Expect: 65 ('A').
 const E = error{Alpha};
 z_fn job() u32 {
     const e: E = error.Alpha;

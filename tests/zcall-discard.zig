@@ -1,11 +1,12 @@
 const std = @import("std");
-// `_ = z_call leaf()` 丢弃结果(常规调用一致——ztask 的 z_ignore_result 不需要)
+// `_ = z_call leaf()` discards the result (consistent with an ordinary call -- ztask's
+// z_ignore_result is not needed)
 z_fn leaf() u32 {
     @yield();
     return 42;
 }
 z_fn worker() u32 {
-    _ = z_call leaf(); // 丢弃
+    _ = z_call leaf(); // discard
     std.debug.print("ignored ", .{});
     return 9;
 }

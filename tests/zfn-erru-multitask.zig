@@ -1,4 +1,4 @@
-// 深组合: 多任务 + 错误联合(一错一成的并行任务)
+// Combined: multiple tasks plus error unions (parallel tasks, one failing and one succeeding)
 const std = @import("std");
 
 z_fn good(n: u32) anyerror!u32 {

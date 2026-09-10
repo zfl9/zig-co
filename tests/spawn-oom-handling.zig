@@ -1,5 +1,5 @@
 const std = @import("std");
-// @spawn OOM——FailingAllocator 指定次数后返回 null → error.OutOfMemory 优雅拒绝
+// @spawn OOM -- FailingAllocator returns null after a set count -> error.OutOfMemory rejects gracefully
 z_fn worker(v: u32) u32 {
     @yield();
     return v;

@@ -1,5 +1,5 @@
-// 【R3 转正】指针参数传给 z_call 子任务（跨任务共享缓冲）——
-// orchestrator 把 main 的 &buf 传给 writer 子任务写 999。
+// [R3 graduated] A pointer parameter passed to a z_call subtask (a buffer shared across tasks) --
+// the orchestrator passes main's &buf to the writer subtask, which writes 999.
 
 const std = @import("std");
 
@@ -10,7 +10,7 @@ z_fn writer(buf: *u32) void {
 
 z_fn orchestrator(buf: *u32) u32 {
     @yield();
-    z_call writer(buf);  // 指针传给子任务
+    z_call writer(buf);  // pass the pointer to the subtask
     return buf.*;
 }
 

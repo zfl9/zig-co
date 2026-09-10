@@ -1,5 +1,6 @@
-// T1 转正（V59 B1 根治后形态稳定）: 双 try 解包结果组合跨段——
-// 两个 try z_call 同段, return a+b 跨挂起（B1 曾 Liveness 残留崩 rc=134）
+// Graduated (stable after the V59 B1 fix): two try-unwrapped results combined across segments --
+// two try z_calls in the same segment, with return a+b crossing a suspend (B1 once had a residual
+// Liveness crash, rc=134)
 const std = @import("std");
 
 z_fn maybe(id: u32) anyerror!u32 {

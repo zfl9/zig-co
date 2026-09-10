@@ -1,5 +1,5 @@
 const std = @import("std");
-// 嵌套：泛型 outer → 非泛型 inner（z_call）
+// Nesting: a generic outer -> a non-generic inner (z_call)
 z_fn inner(v: u32) u32 {
     @yield();
     return v;

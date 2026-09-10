@@ -1,6 +1,6 @@
 const std = @import("std");
-// 新场景（v48 预扫描递归进嵌套 loop）：双重循环内 @yield。
-// 外层 4 轮 × 内层 3 轮 = 12 次挂起。期望 result = 12。
+// New scenario (v48: the pre-scan recurses into nested loops): @yield inside a doubly nested loop.
+// Outer 4 rounds x inner 3 rounds = 12 suspends. Expect result = 12.
 z_fn nested() u32 {
     var total: u32 = 0;
     var i: u32 = 0;

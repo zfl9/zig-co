@@ -1,6 +1,7 @@
-// V61: F5 推断类型自动 spill——无显式类型标注的 const 绑定 catch 解包结果
-// （init = 单 z_call 的 catch 块），声明期由 zInferredLiftTy 惰性推导 payload
-// 类型并提升进帧。成功/错误双路径断言。
+// V61: F5 inferred-type automatic spill -- a const binding of a catch-unwrapped result with no explicit type
+// annotation (init = the catch block of a single z_call); at declaration time zInferredLiftTy
+// lazily infers the payload
+// type and promotes it into the frame. Asserts both the success and error paths.
 const std = @import("std");
 z_fn maybe(id: u32) anyerror!u32 {
     @yield();

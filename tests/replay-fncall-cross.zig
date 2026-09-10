@@ -1,6 +1,7 @@
 const std = @import("std");
-// 【重放重算测绘 A6】plain call：const v = g(x); x 后写 5（g 纯函数）。
-// 语义期望 2（V73 call 收集路径应落值槽）；重算/未收集则 10 或 REJECT。
+// [Replay-recompute survey A6] plain call: const v = g(x); x written to 5 afterwards (g is pure).
+// Semantics expect 2 (the V73 call-collection path should land in a value slot); recompute or a
+// collection miss gives 10 or a REJECT.
 fn g(y: u32) u32 { return y * 2; }
 z_fn job() u32 {
     var x: u32 = 1;

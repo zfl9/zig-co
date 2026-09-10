@@ -1,10 +1,11 @@
-// 【V80 转正】union(enum) 值参数 + switch 捕获臂结果绑 const 跨挂起：
-// zCheckCrossSegmentUse (c) 分支扩展 switch_block/_ref 重放——operand
-// 窄守卫（zSwitchOperandPersistent：参数/字面量，重放=快照等价）+
-// prong 无 call/store/suspend + 无逃逸 break。V75 曾因 zBlockLikeBody
-// 把 switch extra 当 Block 读乱崩；本轮 zWalkInstSubtree 统一 walk。
+// [V80 graduated] A union(enum) value parameter plus a switch capture-arm result bound to a const
+// across a suspend:
+// the zCheckCrossSegmentUse (c) branch was extended to switch_block/_ref replay -- a narrow operand
+// guard (zSwitchOperandPersistent: parameters and literals, where replay equals the snapshot) plus
+// no call/store/suspend in the prong and no escaping break. V75 once crashed because zBlockLikeBody
+// read the switch extra as a Block; this round a unified zWalkInstSubtree walks it.
 const std = @import("std");
-// 期望：6。
+// Expect: 6.
 const U = union(enum) { a: u32, b: f32 };
 z_fn job(u: U) u32 {
     const v = switch (u) {

@@ -1,5 +1,5 @@
-// 【R3 转正】多指针参数 + 别名（同一目标）跨挂起——
-// 交换 3/5→5/3；别名 +1/+10→11。
+// [R3 graduated] Multiple pointer parameters plus aliasing (the same target) across a suspend --
+// swap 3/5 -> 5/3; alias +1/+10 -> 11.
 
 const std = @import("std");
 
@@ -14,7 +14,7 @@ z_fn swap(a: *u32, b: *u32) u32 {
 z_fn same_target(p1: *u32, p2: *u32) u32 {
     @yield();
     p1.* += 1;
-    p2.* += 10;  // 别名：同一目标
+    p2.* += 10;  // alias: the same target
     return p1.*;
 }
 
@@ -22,7 +22,7 @@ pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
     const gpa = gpa_state.allocator();
 
-    // 双指针交换
+    // two-pointer swap
     var x: u32 = 3;
     var y: u32 = 5;
     const r1 = try @spawn(gpa, swap, .{ &x, &y });
@@ -31,7 +31,7 @@ pub fn main() !void {
         std.debug.panic("swap want x=5 y=3 sum=8, got x={d} y={d} r={d}", .{ x, y, r1.result });
     }
 
-    // 同目标别名
+    // same-target alias
     var z: u32 = 0;
     const r2 = try @spawn(gpa, same_target, .{ &z, &z });
     while (@resume(r2) != 1) {}

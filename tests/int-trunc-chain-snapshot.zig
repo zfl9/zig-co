@@ -1,8 +1,10 @@
 const std = @import("std");
-// @truncate 值变换链快照（V69）：显式类型 const v 绑定 @truncate(big)=9，
-// big 随后写 0、挂起——v 必须保持绑定时刻快照值 9（值入提升槽）。
-// 历史：V69 前 trunc 链既不提升也不拦截 → 段 1 重放期读已写 big=0
-// （静默错值）甚至错误收集崩溃；修复后快照正确。
+// @truncate value-transform chain snapshot (V69): an explicit-type const v binds @truncate(big)=9,
+// big is then written 0 and a suspend follows -- v must keep the snapshot value 9 from binding time
+// (the value enters a promotion slot).
+// History: before V69 the trunc chain neither promoted nor blocked it -> segment 1 replay read the
+// already-written big=0
+// (a silent wrong value) and could even crash during collection; the snapshot is correct after the fix.
 z_fn job() u32 {
     var big: u64 = 0x1_0000_0009;
     const v: u32 = @truncate(big);

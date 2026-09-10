@@ -1,5 +1,5 @@
 const std = @import("std");
-// 边界: return 表达式内直接 z_call(非 const 绑定, 之后无挂起)
+// Boundary: z_call directly inside a return expression (no const binding, no suspend afterwards)
 z_fn leaf(v: u32) u32 {
     @yield();
     return v * 10;

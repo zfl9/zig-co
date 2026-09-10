@@ -1,6 +1,6 @@
 const std = @import("std");
-// @ptrCast 同宽 reinterp（u32→u8 LE 低字节）跨挂起 deref。
-// 期望：52（0x34=52，x86_64 小端）。
+// @ptrCast same-width reinterpret (u32 -> u8 LE low byte) with a deref across a suspend.
+// Expect: 52 (0x34=52, x86_64 little endian).
 
 z_fn job() u32 {
     var x: u32 = 0x1234;

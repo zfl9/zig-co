@@ -1,6 +1,6 @@
 const std = @import("std");
-// 探针：@field(s, "x") 动态字段快照读跨挂起。
-// 期望：正常 6。
+// Probe: @field(s, "x") dynamic field snapshot read across a suspend.
+// Expect: the normal 6.
 const S = struct { x: u32, y: u32 };
 z_fn job() u32 {
     const s: S = .{ .x = 5, .y = 3 };

@@ -1,5 +1,5 @@
 const std = @import("std");
-// slice / optional 跨挂起写入回读
+// slice / optional written across a suspend and read back
 z_fn fill(s: []u8, v: u8) u8 {
     @yield();
     for (s) |*b| b.* = v;

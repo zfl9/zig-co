@@ -1,6 +1,7 @@
 const std = @import("std");
-// 泛型 z_fn 多实例 dedup——不同 T 去重后 f64=0（comptime_args 布局 + 绑定）
-// 覆盖：同一 z_fn gen(comptime T, v:T) T 先 u32 后 f64 两实例（R5 根治前 dedup）
+// Multiple instantiations of a generic z_fn dedup -- after deduplicating different T, f64=0
+// (comptime_args layout plus binding)
+// Coverage: the same z_fn gen(comptime T, v:T) T instantiated first with u32 then with f64 (dedup)
 z_fn gen(comptime T: type, v: T) T {
     @yield();
     return v;

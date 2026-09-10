@@ -1,6 +1,6 @@
 const std = @import("std");
-// 压力: 5 个任务交错驱动, 不同挂起次数, 值断言互不干扰。
-// 期望: a=10 b=20 c=30 d=40 e=50, 信号序列交错。
+// Stress: 5 tasks driven interleaved with different suspend counts; the value assertions do not interfere.
+// Expect: a=10 b=20 c=30 d=40 e=50, with interleaved signal sequences.
 z_fn ta() u32 {
     @yield();
     @yield();

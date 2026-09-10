@@ -1,9 +1,11 @@
-// 已转正（V83）：validate_const 快照链支持 field_call 根（it.next().? 的
-// 链根是 field_call(next)，用 fieldCallRetTy 推返回类型）+ 帧槽 load 派生
-// 链豁免（is_frame_derived）后 16 ✓。
+// Graduated (V83): the validate_const snapshot chain supports a field_call root (the chain root of
+// it.next().? is
+// field_call(next), whose return type comes from fieldCallRetTy) plus a frame-slot load derivation
+// exemption (is_frame_derived) now yields 16.
 const std = @import("std");
-// std.mem.splitScalar 迭代器跨挂起（迭代器状态机 = slice+索引 跨段）。
-// 期望：16（1*10 + 1("d") + 1*5）。
+// A std.mem.splitScalar iterator across a suspend (the iterator state machine = slice plus index
+// across segments).
+// Expect: 16 (1*10 + 1("d") + 1*5).
 z_fn job() u32 {
     const text = "a,b,c,d,e";
     var it = std.mem.splitScalar(u8, text, ',');

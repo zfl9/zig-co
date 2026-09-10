@@ -1,6 +1,6 @@
 const std = @import("std");
-// 哨兵切片字段（[:0]const u8）跨挂起：len + 元素读。
-// 期望：144（5*8+104）。
+// A sentinel slice field ([:0]const u8) across a suspend: len plus element reads.
+// Expect: 144 (5*8+104).
 const S = struct { name: [:0]const u8 };
 z_fn job() u32 {
     const s: S = .{ .name = "hello" };

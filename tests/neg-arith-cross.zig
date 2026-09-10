@@ -1,15 +1,17 @@
-// 【tests-bug】**错值家族第 2 例（与 errset-merge 同根因）**：
+// [tests-bug] The second case of the wrong-value family (the same root cause as errset-merge):
 // `var x: i32 = -21; const v = x * 2; x = 5; @yield(); return v+84;`
-// 期望 42 实测 **94**（=5*2+84）——`const v = x*2`（算术 bin_op 绑定）
-// 跨段重放时按**槽引用重算**而非保存值快照，源 x 被后续写污染。
-// 对照: 纯 load 绑定（const a = s）正确保存值快照（snapshot-load-
-// mid-mutation 通过）；bin_op/catch 解包形态漏落值槽。家族规律：
-// 「表达式/解包 const 绑定 → 重放重算」vs「load → 值快照」。
-// 含 upcast（@yield 处窄类型重算溢出）同指向：重放重算路径。
-// 期望终态: 42。
+// expected 42 but measured 94 (=5*2+84) -- `const v = x*2` (an arithmetic bin_op binding)
+// is recomputed from the slot reference during cross-segment replay instead of saving a value
+// snapshot, so the source x is polluted by a later write.
+// Control: a pure load binding (const a = s) does save a correct value snapshot (snapshot-load-
+// mid-mutation passes); the bin_op and catch-unwrap shapes miss the value slot. Family rule:
+// "expression/unwrap const binding -> replay recomputes" versus "load -> value snapshot".
+// A case with an upcast (narrow-type recomputation overflowing at the @yield) points the same way:
+// the replay-recompute path.
+// Expected end state: 42.
 const std = @import("std");
-// i32 负数（-21*2=-42）跨挂起 + 源写。
-// 期望：42（-42+84）。
+// i32 negative (-21*2=-42) across a suspend plus a source write.
+// Expect: 42 (-42+84).
 z_fn job() u32 {
     var x: i32 = -21;
     const v = x * 2;

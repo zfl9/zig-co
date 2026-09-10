@@ -1,5 +1,5 @@
-// 【R3 转正】错误联合完整链——z_fn 返回错误集、嵌套 try 传播、
-// 调用方 catch 跨挂起（成功 51 / 错误 NotFound）。
+// [R3 graduated] The complete error-union chain -- a z_fn returning an error set, nested try propagation,
+// and the caller's catch across a suspend (success 51 / error NotFound).
 
 const std = @import("std");
 
@@ -13,19 +13,19 @@ z_fn fetch(id: u32) E!u32 {
 
 z_fn handler(id: u32) E!u32 {
     @yield();
-    const v = try z_call fetch(id);  // 错误传播
+    const v = try z_call fetch(id);  // error propagation
     return v + 1;
 }
 
 pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
     const gpa = gpa_state.allocator();
-    // 场景 A：成功路径
+    // Scenario A: the success path
     const ra = try @spawn(gpa, handler, .{5});
     while (@resume(ra) != 1) {}
     const va: u32 = try ra.result;
     if (va != 51) std.debug.panic("A want 51, got {d}", .{va});
-    // 场景 B：错误路径（id=0 → NotFound 传播）
+    // Scenario B: the error path (id=0 -> NotFound propagates)
     const rb = try @spawn(gpa, handler, .{0});
     while (@resume(rb) != 1) {}
     const vb = rb.result catch |err| blk: {

@@ -1,5 +1,6 @@
 const std = @import("std");
-// ArrayList 跨挂起 append（列表本体在栈上——指针稳定性由 allocator 保证）
+// ArrayList append across a suspend (the list itself lives on the stack -- pointer stability is
+// guaranteed by the allocator)
 z_fn leaf(v: u32) u32 { @yield(); return v * 10; }
 z_fn worker(alloc2: std.mem.Allocator) !u32 {
     var list: std.ArrayList(u32) = .empty;

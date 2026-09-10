@@ -1,6 +1,6 @@
 const std = @import("std");
-// 标量 switch 结果跨挂起 + 源变量写后快照保持。
-// 期望：23（r=20 快照、n=3）。
+// A scalar switch result across a suspend plus a snapshot kept after the source variable is written.
+// Expect: 23 (r=20 snapshot, n=3).
 
 z_fn job() u32 {
     var n: u8 = 2;

@@ -9,7 +9,7 @@ z_fn leaf_b(v: u32) u32 {
 }
 z_fn parent() u32 {
     var acc: u32 = 100;
-    const r1 = z_call leaf_a(10); // z_call 结果先绑定,acc 读取移到调用后
+    const r1 = z_call leaf_a(10); // the z_call result is bound first; the acc read moves after the call
     acc += r1;
     @yield();
     const r2 = z_call leaf_b(20);

@@ -1,12 +1,17 @@
-// 【V81 转正】@intFromPtr/@ptrFromInt 指针往返跨挂起：地址取值特判——
-// int_from_ptr 的 AIR bitcast（usize←指针）取的是槽【地址】非【内容】：
-// 帧内派生槽（derived/slot 根）地址跨挂起恒定，用户写穿越只改内容不改
-// 地址 → 写穿越判据不适用，放行。误杀机理：zMemRootId 对派生链判
-// unknown → zUserStoreBetween 全扫误把 p 的初始化写当成对 x 槽的穿越
-// 写。裸栈 local 根的地址跨段悬垂，仍拒绝。
+// [V81 graduated] @intFromPtr/@ptrFromInt pointer round trip across a suspend: the address-take
+// special case --
+// int_from_ptr's AIR bitcast (usize <- pointer) takes the slot *address*, not its *contents*:
+// a derived in-frame slot (a derived/slot root) has a constant address across a suspend, and a user
+// write crossing it
+// changes only the contents, not the address -> the write-crossing predicate does not apply and the
+// case is admitted.
+// The false-kill mechanism: zMemRootId judges a derived chain unknown -> the zUserStoreBetween full
+// scan mistakes p's
+// initialization write for a crossing write to x's slot. A bare stack-local root still dangles
+// across segments and is rejected.
 const std = @import("std");
-// 指针→整数→指针往返（@intFromPtr/@ptrFromInt）跨挂起 deref。
-// 期望：42。
+// Pointer -> integer -> pointer round trip (@intFromPtr/@ptrFromInt) with a deref across a suspend.
+// Expect: 42.
 
 z_fn job() u32 {
     var x: u32 = 42;

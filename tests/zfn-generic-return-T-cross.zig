@@ -1,6 +1,8 @@
 const std = @import("std");
-// 泛型 z_fn 泛型返回 T——声明期 poison，实例化期在 synth_block 重求值
-// 覆盖：z_fn gen(comptime T, v:T) T 单实例 @spawn（R5 根治前崩 generic_poison）
+// A generic z_fn returning the generic T -- poison at declaration time, re-evaluated in synth_block
+// at instantiation time
+// Coverage: a single @spawn instantiation of z_fn gen(comptime T, v:T) T (it crashed with
+// generic_poison before the fix)
 z_fn gen(comptime T: type, v: T) T {
     @yield();
     return v;

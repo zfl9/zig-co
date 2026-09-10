@@ -1,6 +1,6 @@
 const std = @import("std");
-// @mulAdd f32 跨挂起。
-// 期望：42。
+// @mulAdd f32 across a suspend.
+// Expect: 42.
 
 z_fn job() u32 {
     const r = @mulAdd(f32, 2.0, 21.0, 0.0);

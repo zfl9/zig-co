@@ -1,7 +1,9 @@
 const std = @import("std");
-// 推断类型 var 绑定 z_call 结果后跨挂起使用：V69 重放层已正确处理
-// （早前 expect-fail 担心的重放读垃圾不再发生——边界 reload/提升接管）；
-// 本用例验证跨两段后累加结果正确。
+// An inferred-type var binding a z_call result, used across a suspend: the V69 replay layer already
+// handles it
+// (the replay garbage read that expect-fail once feared no longer occurs -- boundary reload and
+// promotion take over);
+// this case verifies that the accumulation is correct after crossing two segments.
 z_fn leaf() u32 {
     @yield();
     return 5;

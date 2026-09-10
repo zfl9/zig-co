@@ -1,4 +1,4 @@
-// 【R3 转正】大结构体参数（18×u64，内存拷贝路径）跨挂起——
+// [R3 graduated] Large struct parameter (18 x u64, memory-copy path) across a suspend --
 // sum(1..18)=171。
 
 const std = @import("std");

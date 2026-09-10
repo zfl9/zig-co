@@ -1,8 +1,9 @@
 const std = @import("std");
-// errunion comptime 类型参多实例：z_fn worker(comptime T: type, x: T) !T
-// 内 @yield 后 return x，双实例 u32/i32，验证 errunion payload 为
-// comptime 参时的帧合成与类型推导（V84 修：同 anytype 根因——声明期
-// ret_ty poison 不 zigTypeTag，实例化点重求值）
+// errunion comptime type parameter multiple instantiations: z_fn worker(comptime T: type, x: T) !T
+// with @yield then return x; two instantiations u32/i32 verify that the errunion payload
+// frame synthesis and type inference when the payload is a comptime parameter (V84 fix: the same
+// root cause as anytype -- declaration-time
+// ret_ty poison is not passed to zigTypeTag; it is re-evaluated at the instantiation point)
 z_fn worker(comptime T: type, x: T) !T {
     @yield();
     return x;

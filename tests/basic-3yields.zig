@@ -1,5 +1,5 @@
 const std = @import("std");
-// 3 个挂起点 + 参数 + 返回值 + 循环驱动
+// 3 suspend points plus a parameter plus a return value plus loop driving
 z_fn worker(times: u32) u32 {
     var acc: u32 = 0;
     var i: u32 = 0;

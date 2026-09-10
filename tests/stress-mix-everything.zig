@@ -1,7 +1,7 @@
 const std = @import("std");
-// 压力: 综合场景——3 任务交替, 每任务内部循环 30 轮
-// { z_call + @yield + 帧槽 acc 更新 }, 接近真实事件循环形态。
-// 期望: a=sum(1..30)*1, b=*2, c=*3（main 里普通循环同公式验证）。
+// Stress: a combined scenario -- 3 tasks alternating, each looping 30 rounds internally over
+// { z_call + @yield + acc frame-slot update }, close to a real event loop.
+// Expect: a=sum(1..30)*1, b=*2, c=*3 (verified in main with an ordinary loop using the same formula).
 z_fn leaf(v: u32) u32 {
     @yield();
     return v;

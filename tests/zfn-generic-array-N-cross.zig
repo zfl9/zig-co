@@ -1,5 +1,5 @@
 const std = @import("std");
-// comptime N 值 + T 类型——[N]T 数组求和
+// A comptime N value plus a T type -- summing an [N]T array
 z_fn f(comptime T: type, comptime N: usize, v: [N]T) T {
     @yield();
     var sum: T = 0;

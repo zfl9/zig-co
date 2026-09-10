@@ -1,8 +1,8 @@
-// 【V77】StringHashMapUnmanaged 跨挂起（根治）：yield 前后各 put。
-// 根因同 container-readonly——V77 z_store_index 根治。
+// [V77] StringHashMapUnmanaged across a suspend (root-cause fix): one put before and one after the yield.
+// The root cause is the same as container-readonly -- the V77 z_store_index fix.
 const std = @import("std");
-// StringHashMapUnmanaged 跨挂起 put/get（对照 p14 managed 崩）。
-// 期望：42。
+// StringHashMapUnmanaged put/get across a suspend (control against p14's managed crash).
+// Expect: 42.
 z_fn job(alloc2: std.mem.Allocator) !u32 {
     var m: std.StringHashMapUnmanaged(u32) = .empty;
     defer m.deinit(alloc2);

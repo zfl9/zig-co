@@ -1,5 +1,5 @@
 const std = @import("std");
-// G6: if 分支内 @yield(计算 goto 自然支持)
+// G6: @yield inside an if branch (computed goto supports it naturally)
 z_fn worker(flag: bool) u32 {
     if (flag) {
         @yield();

@@ -1,13 +1,16 @@
 const std = @import("std");
-// V71 转正：enum 值复制 const 绑定跨挂起（const v: Color = c），c 挂起前
-// 改写 .blue——快照语义：v = 定义时刻 green(1)（1002）。该形态 AstGen
-// 无 validate_const（显式类型 const local = alloc+make_ptr_const）——
-// V71 zUserStoreBetween 写目标根过滤（写 c 不再误杀读 v）+ alloc_tys
-// interned 登记修复，帧槽提升直接承载。
+// V71 graduated: enum value copy const binding across a suspend (const v: Color = c), with c rewritten
+// to .blue before the suspend -- snapshot semantics: v = green(1) from definition time (1002). This
+// shape has no
+// validate_const in AstGen (an explicit-type const local = alloc+make_ptr_const) --
+// the V71 zUserStoreBetween write-target root filter (writing c no longer kills the read of v) plus
+// the alloc_tys
+// interned registration fix let frame-slot promotion carry it directly.
 
-// V69 探针转正：enum 值复制 const 绑定跨挂起（var c 的值复制给 const v）
-// —— 期望编译期拒绝（enum 未 spill 到显式类型帧槽时链根为通用栈 local，
-// 走通用"local used across a suspend point"拒绝，非快照措辞）。
+// V69 probe graduated: enum value copy const binding across a suspend (var c's value copied into const v)
+// -- expects a compile-time reject (when the enum is not spilled into an explicit-type frame slot
+// the chain root is a generic stack local,
+// so it takes the generic "local used across a suspend point" reject, not snapshot wording).
 const Color = enum { red, green, blue };
 
 z_fn job() u32 {

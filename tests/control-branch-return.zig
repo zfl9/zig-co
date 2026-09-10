@@ -1,5 +1,6 @@
 const std = @import("std");
-// G6: 分支内 @yield + 分支后 return(官方 if block 与计算 goto 交互)
+// G6: @yield inside a branch plus return after the branch (the official if block interacting with
+// computed goto)
 z_fn worker(flag: bool) u32 {
     var r: u32 = 0;
     if (flag) {

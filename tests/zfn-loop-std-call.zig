@@ -1,5 +1,5 @@
-// 【R2 转正】z_fn 循环内调用运行时 std 函数（std.mem.indexOfScalar）——
-// 真实场景（循环处理数据）。曾 Liveness 崩溃，修复后 PASS。total=3。
+// [R2 graduated] Calling a runtime std function (std.mem.indexOfScalar) inside a loop in a z_fn --
+// a real scenario (processing data in a loop). It once crashed in Liveness; PASS after the fix. total=3.
 
 const std = @import("std");
 z_fn mid(buf: []const u8, n: usize) usize {

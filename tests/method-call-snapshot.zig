@@ -1,19 +1,21 @@
 const std = @import("std");
-// V73 收官（原 tests-bug/struct-method-call-link-crash.zig）：struct 方法
-// 调用快照读跨挂起。
+// V73 closeout (formerly tests-bug/struct-method-call-link-crash.zig): a struct method
+// call snapshot read across a suspend.
 //
-// 取证链（QDIAG 插桩实证）：方法调用 c.get() 的 AstGen tag 是 field_call
-// （非 .call）——scanZCallPromotions 收集、plainCallRetTy 推导、重放短路
-// （zReplayPromotedCall）全按 .call 编写 → 方法调用从不进 pcalls → 提升
-// 缺席 → 守卫拒 → z_fn body 分析失败 → 半成品 NAV 进链接 → 空名符号
-// symtab assert 崩。修复 F/G 三件套：
-//   - scanZCallPromotions 收集 .field_call（auto/never_tail/always_inline）
-//   - fieldCallRetTy：obj 值指令→struct→field func / decl 反查 ret ty
-//   - zirStructMethodRetTy：扫描期方法 nav 未创建，从 struct 声明期 ZIR
-//     （struct_decl extra 的 decls body）反查 declaration→func ret_ty
+// Evidence chain (proven with QDIAG instrumentation): the method call c.get() has the AstGen tag field_call
+// (not .call) -- scanZCallPromotions collection, plainCallRetTy inference and replay short-circuiting
+// (zReplayPromotedCall) were all written for .call -> method calls never entered pcalls -> promotion
+// was absent -> the guard rejected -> z_fn body analysis failed -> a half-built NAV entered linking
+// -> an empty-name symbol
+// symtab assert crash. The fix is the three-part set:
+//   - scanZCallPromotions collects .field_call (auto/never_tail/always_inline)
+//   - fieldCallRetTy: obj value instruction -> struct -> field func / decl reverse lookup of the ret ty
+//   - zirStructMethodRetTy: the method nav does not exist during scanning, so look up declaration
+//   -> func ret_ty from the struct
+//     declaration-time ZIR (the decls body of the struct_decl extra)
 //
-// 语义：v = c.get() 快照 5（提升槽，边界 reload 保鲜）；c.inc() 后 c.n=6；
-// 挂起后 return v*1000 + c.n → 5006。
+// Semantics: v = c.get() snapshots 5 (a promotion slot, kept fresh by boundary reloads); after c.inc() c.n=6;
+// after the suspend return v*1000 + c.n -> 5006.
 const Counter = struct {
     n: u32,
     fn inc(self: *Counter) void {

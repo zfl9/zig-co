@@ -1,6 +1,8 @@
 const std = @import("std");
-// V72 转正：defer 块内 @yield——帧机制下 defer 段挂起后仍正确续跑
-// （defer 挂起实测安全：函数 return 路径上 yield，resume 后完成清理）。
+// V72 graduated: @yield inside a defer block -- under the frame mechanism the defer segment still
+// resumes correctly
+// (a defer suspend is safe in practice: yield on the function return path, and cleanup completes
+// after resume).
 z_fn job() u32 {
     defer {
         @yield();

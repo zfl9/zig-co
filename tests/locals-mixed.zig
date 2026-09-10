@@ -1,5 +1,5 @@
 const std = @import("std");
-// 综合:跨挂起变量(帧 locals) + 两个 z_call + z_yield 混合
+// Combined: a cross-suspend variable (frame locals) plus two z_call plus z_yield mixed
 z_fn leaf_a(v: u32) u32 {
     @yield();
     return v + 1;
@@ -10,10 +10,10 @@ z_fn leaf_b(v: u32) u32 {
     return v * 2;
 }
 z_fn parent() u32 {
-    var acc: u32 = 100;         // 帧 locals 槽(跨挂起)
-    const r1 = z_call leaf_a(10); // z_call 结果先绑定(不跨)
-    acc += r1;                  // 111(acc 读取在 z_call 后,不跨挂起)
-    @yield();                // 挂起(acc 跨挂起:帧槽)
+    var acc: u32 = 100;         // frame locals slot (across a suspend)
+    const r1 = z_call leaf_a(10); // the z_call result is bound first (it does not cross)
+    acc += r1;                  // 111 (the acc read is after the z_call, it does not cross a suspend)
+    @yield();                // suspend (acc crosses the suspend: a frame slot)
     const r2 = z_call leaf_b(20);
     acc += r2;                  // 151
     return acc;

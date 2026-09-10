@@ -1,6 +1,6 @@
 const std = @import("std");
-// **u32 二级指针跨挂起双重 deref。
-// 期望：42。
+// **u32 double pointer double deref across a suspend.
+// Expect: 42.
 
 z_fn job() u32 {
     var x: u32 = 42;

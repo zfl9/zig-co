@@ -1,6 +1,6 @@
 const std = @import("std");
-// switch payload capture 跨挂起：v 捕获 .a=5、u 改写 .a=9、挂起后
-// v*1000 + 新鲜 switch 读 = 5009（快照 + 新鲜读混合语义）。
+// switch payload capture across a suspend: v captures .a=5, u rewrites .a=9, and after the suspend
+// v*1000 + a fresh switch read = 5009 (mixed snapshot and fresh-read semantics).
 const U = union(enum) { a: u32, b: u32 };
 
 z_fn job() u32 {

@@ -1,7 +1,7 @@
 const std = @import("std");
-// 【崩点变体】`if (comptime true) 42 else 0` 表达式形态（comptime-if
-// 语句形态已崩——表达式路径对照）。
-// 期望：42。
+// [Crash variant] the `if (comptime true) 42 else 0` expression form (the statement form
+// already crashes -- the expression path control).
+// Expect: 42.
 z_fn job() u32 {
     const v = if (comptime true) 42 else 0;
     @yield();

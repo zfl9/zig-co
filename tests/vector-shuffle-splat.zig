@@ -1,6 +1,6 @@
-// 【V75】@shuffle/@splat/@Vector 跨挂起（var 显式类型 spill 形态）。
-// const 绑定的 @shuffle 结果 scan 期推不出类型（优雅拒绝），var 显式
-// spill 进帧槽后 PASS。期望：49（4*10+9）。
+// [V75] @shuffle/@splat/@Vector across a suspend (the var explicit-type spill shape).
+// A const-bound @shuffle result cannot infer its type during scanning (graceful reject); after a var
+// explicitly spills into a frame slot it PASSes. Expect: 49 (4*10+9).
 const std = @import("std");
 z_fn job() u32 {
     var v: @Vector(4, u32) = .{ 1, 2, 3, 4 };

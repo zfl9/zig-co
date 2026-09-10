@@ -1,9 +1,11 @@
 const std = @import("std");
-// 多任务交错驱动(事件循环核心场景): 两个独立 root 帧交替 resume,
-// 各自挂起/完成互不干扰(children 槽/帧状态隔离)。
-// @spawn 消耗每个任务的首次挂起; 信号序列:
-//   resume ra: a 第2挂起(0) → 'a'; resume rb: b 恢复→完成(1) → 'c';
-//   resume ra: a 恢复→完成(1) → 'b'。
+// Multiple tasks driven interleaved (the core event-loop scenario): two independent root frames
+// resume alternately,
+// each suspending and completing without interfering with the other (children slots and frame state
+// are isolated).
+// @spawn consumes each task's first suspend; the signal sequence:
+//   resume ra: a's second suspend (0) -> 'a'; resume rb: b resumes -> done (1) -> 'c';
+//   resume ra: a resumes -> done (1) -> 'b'.
 // out = 'a'+0 'b'+1 'a'+1 = "acb"
 z_fn task_a() u32 {
     @yield();

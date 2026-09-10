@@ -1,5 +1,5 @@
 const std = @import("std");
-// A4: comptime 字段访问 @field/@hasField 后 @yield（P2）
+// A4: comptime field access @field/@hasField followed by @yield (P2)
 const S = struct { x: u32, y: u32 };
 z_fn worker() u32 {
     const s = S{ .x = 5, .y = 7 };

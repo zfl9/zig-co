@@ -1,5 +1,6 @@
 const std = @import("std");
-// @spawn 用计数 allocator: 验证帧被堆分配(alloc 恰好一次, 大小>0), 参数经 promotion
+// @spawn with a counting allocator: verifies the frame is heap-allocated (exactly one alloc, size >
+// 0) and the parameters go by promotion
 var calls: usize = 0;
 var last_len: usize = 0;
 fn countAlloc(_: *anyopaque, len: usize, _: std.mem.Alignment, _: usize) ?[*]u8 {
@@ -41,7 +42,7 @@ pub fn main() void {
     if (calls != 1) @panic("alloc should be called exactly once");
     if (last_len == 0) @panic("frame size should be nonzero");
     if (rt.result != 42) @panic("value mismatch");
-    // 任务帧永不回收(设计待办 #1): 此处显式释放避免泄漏
+    // A task frame is never reclaimed (design item 1): here it is freed explicitly to avoid a leak
     const bytes: []u8 = @as([*]u8, @ptrCast(rt))[0..last_len];
     count_alloc.free(bytes);
 }

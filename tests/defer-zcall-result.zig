@@ -1,6 +1,7 @@
 const std = @import("std");
-// defer + z_call 结果交互：defer 写全局、挂起后主路径与 defer 各取一份
-// z_call 结果，期望 r=42 且 g_result=42。
+// defer interacting with a z_call result: the defer writes a global; after the suspend the main
+// path and the defer each
+// take a copy of the z_call result; expect r=42 and g_result=42.
 var g_result: u32 = 0;
 
 z_fn helper() u32 {

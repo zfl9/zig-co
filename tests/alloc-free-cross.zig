@@ -1,10 +1,11 @@
-// 已转正：方法级泛型实例化（Allocator.alloc/free ret_ty 依赖方法自身
-// 泛型参数 T，调用点 comptime 实参求值 → generic_inst_map → 声明文件
-// 切片 resolveGenericBody）+ 跨段提升（try 包裹 / 快照守卫指针派生写
-// 放行 / airArg 专用入口槽）后 42 ✓。
+// Graduated: method-level generic instantiation (Allocator.alloc/free ret_ty depends on the method's own
+// generic parameter T; the call site evaluates a comptime argument -> generic_inst_map -> declaration-file
+// slice resolveGenericBody) plus cross-segment promotion (try wrapping / snapshot-guard
+// pointer-derived writes
+// admitted / a dedicated airArg entry slot) now yields 42.
 const std = @import("std");
-// allocator.alloc/free（泛型方法调用）跨挂起两次分配。
-// 期望：42（6+36）。与 arena-alloc（SYM-ZERO 崩）同谱系对照。
+// allocator.alloc/free (generic method calls) across a suspend with two allocations.
+// Expect: 42 (6+36). Control from the same family as arena-alloc (a SYM-ZERO crash).
 z_fn job(alloc2: std.mem.Allocator) !u32 {
     const p = try alloc2.alloc(u32, 4);
     defer alloc2.free(p);

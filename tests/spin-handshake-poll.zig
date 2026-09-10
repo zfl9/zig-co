@@ -1,7 +1,9 @@
 const std = @import("std");
-// V72 转正：自旋轮询同步（协程信号量雏形）——producer 置 flag/data，
-// consumer yield 轮询 flag 直到成立再读 data。真实 async 互斥/条件
-// 等待惯用式的确定性交错版本。
+// V72 graduated: spin-poll synchronization (a coroutine semaphore in embryo) -- the producer sets
+// flag/data and the
+// consumer polls the flag with yield until it holds, then reads data. A deterministic interleaving
+// of the idiomatic async
+// mutex/condition-wait pattern.
 var flag: bool = false;
 var data: u32 = 0;
 z_fn producer() void {

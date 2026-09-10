@@ -1,5 +1,5 @@
 const std = @import("std");
-// P3: 大错误并集（5 种错误 + payload 跨 2 次 @yield）
+// Large error union (5 errors plus a payload across 2 @yields)
 const E = error{ A, B, C, D, E };
 z_fn mayFail(x: u32) E!u32 {
     if (x == 0) return error.A;

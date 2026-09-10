@@ -1,6 +1,6 @@
 const std = @import("std");
-// ?*u32 payload deref 跨挂起（q 快照指针，p 置 null）。
-// 期望：6（5+1）。
+// ?*u32 payload deref across a suspend (q snapshots the pointer, p is set to null).
+// Expect: 6 (5+1).
 
 z_fn job() u32 {
     var x: u32 = 5;

@@ -1,6 +1,6 @@
 const std = @import("std");
-// @enumFromInt 值变换 + 源变量写后跨挂起（e 应保持快照）。
-// 期望：23（e=2 快照、n 改 3 后新 e'=3）。
+// @enumFromInt value transform plus a source variable write, across a suspend (e should stay a snapshot).
+// Expect: 23 (e=2 snapshot; after n becomes 3, the new e'=3).
 const E = enum(u8) { a = 1, b = 2, c = 3 };
 z_fn job() u32 {
     var n: u8 = 2;

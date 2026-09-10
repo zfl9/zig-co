@@ -1,11 +1,12 @@
-// 【V80 转正】非泛型方法调用（field_call）结果绑 const 跨挂起：
-// fieldCallRetTy 补 obj 形态 make_ptr_const（const local）+ param——
-// 类型推导接 zSnapDestTy；M2.5 普通 const-call 提升槽机制接管。
-// 泛型实例 obj（Wrap(u32).get()）scan 期闭包上下文缺失（closure_get
-// 空 captures panic 实证），仍优雅拒绝，见 tests-fail 同名文件。
+// [V80 graduated] A non-generic method call (field_call) result bound to a const across a suspend:
+// fieldCallRetTy gained the obj shape make_ptr_const (const local) plus param --
+// type inference connects to zSnapDestTy; the M2.5 ordinary const-call promotion slot mechanism takes over.
+// A generic instance obj (Wrap(u32).get()) lacks the closure context during scanning (proven by a
+// closure_get panic on empty captures) and is still rejected gracefully; see the same-named file
+// under tests-fail.
 const std = @import("std");
-// 非泛型 struct 方法调用结果跨挂起。
-// 期望：6。
+// A non-generic struct method call result across a suspend.
+// Expect: 6.
 const S = struct { v: u32, fn get(self: S) u32 { return self.v; } };
 z_fn job() u32 {
     const s: S = .{ .v = 5 };

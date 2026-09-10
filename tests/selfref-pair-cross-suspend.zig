@@ -1,6 +1,7 @@
 const std = @import("std");
-// V72 转正：双局部 struct 互指（a.peer=&b; b.peer=&a）跨挂起——双向
-// 链读回 a.peer.?.tag * 100 + a.peer.?.peer.?.tag = 22/11。
+// V72 graduated: two local structs pointing at each other (a.peer=&b; b.peer=&a) across a suspend
+// -- reading the
+// bidirectional chain back gives a.peer.?.tag * 100 + a.peer.?.peer.?.tag = 22/11.
 const N = struct {
     tag: u32,
     peer: ?*N = null,

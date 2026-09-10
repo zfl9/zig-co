@@ -1,4 +1,4 @@
-// 深组合: 错误联合 + 多层嵌套(z_call 链, 错误传播到父)
+// Combined: error unions plus deep nesting (a z_call chain with the error propagating to the parent)
 const std = @import("std");
 
 z_fn leaf(n: u32) anyerror!u32 {
@@ -22,7 +22,7 @@ z_fn top(n: u32) anyerror!u32 {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
-    // 成功链: top(0) -> mid(0+1=1) -> leaf(1*2=2) -> 2+1=3; 回传后各段 yield
+    // The success chain: top(0) -> mid(0+1=1) -> leaf(1*2=2) -> 2+1=3; after the return, each segment yields
     const rt = try @spawn(alloc, top, .{0});
     var sig: u8 = undefined;
     var n: u32 = 0;
@@ -37,7 +37,7 @@ pub fn main() !void {
     } else |_| {
         @panic("nested ok: unexpected error");
     }
-    // 错误链: top(30) -> mid(31*2=62) -> leaf(62>20) -> error.TooDeep 传播
+    // The error chain: top(30) -> mid(31*2=62) -> leaf(62>20) -> error.TooDeep propagates
     const rt2 = try @spawn(alloc, top, .{30});
     var sig2: u8 = undefined;
     var m: u32 = 0;

@@ -4,9 +4,9 @@ z_fn child() u32 {
     return 5;
 }
 z_fn parent() u32 {
-    var x: u32 = 1;   // 显式类型 → 帧 locals 槽
+    var x: u32 = 1;   // explicit type -> frame locals slot
     const a = z_call child();
-    x += a;           // 跨挂起点使用(帧槽,应该可以!)
+    x += a;           // used across a suspend point (a frame slot should work)
     @yield();
     return x;
 }

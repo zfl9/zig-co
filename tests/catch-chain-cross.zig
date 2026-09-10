@@ -1,6 +1,6 @@
 const std = @import("std");
-// f1() catch f2() catch 0 链式（含错误路径求值）跨挂起。
-// 期望：42（f1 错→f2()=20→+22）。
+// f1() catch f2() catch 0 chained (including error-path evaluation) across a suspend.
+// Expect: 42 (f1 errors -> f2()=20 -> +22).
 const E3 = error{C};
 fn f1() E3!u32 { return error.C; }
 fn f2() E3!u32 { return 20; }

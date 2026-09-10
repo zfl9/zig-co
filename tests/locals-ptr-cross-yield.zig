@@ -1,11 +1,13 @@
 const std = @import("std");
-// bug#1 根治验证: &i(帧槽指针)跨挂起后在段内使用——帧槽机制复活后
-// 取址/传递引用重派生后的新指针(不读入口段残留)。值断言: 20。
+// bug#1 root-cause verification: &i (a frame-slot pointer) is used inside a segment after a suspend
+// -- once the frame-slot mechanism
+// is restored, address-taking and re-derived references produce a new pointer (no leftover from the
+// entry segment). Value assertion: 20.
 fn use_ptr(p: *u32) u32 { return p.*; }
 z_fn worker() u32 {
     var i: u32 = 10;
     @yield();
-    return use_ptr(&i) + i; // 段 1: &i 传参 + 帧槽 i 读回
+    return use_ptr(&i) + i; // Segment 1: &i passed as an argument plus a frame-slot read of i
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};

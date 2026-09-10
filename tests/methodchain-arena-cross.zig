@@ -1,9 +1,10 @@
-// 已转正（V83）：方法链中间值提升（arena.allocator() 作为 alloc 的 obj，
-// 跨挂起时 ref reload 重引用旧段死值 → scan 期提升方法链中间值 field_call）
-// + 泛型方法 ret_ty 实例化（zGenericMethodRetTy）后 42 ✓。
+// Graduated (V83): promotion of method-chain intermediate values (arena.allocator() as the obj of alloc;
+// across a suspend the ref reload re-referenced a dead value from an old segment, so the scan now
+// promotes method-chain intermediates, field_call)
+// plus generic method ret_ty instantiation (zGenericMethodRetTy) now yields 42.
 const std = @import("std");
-// std.heap.ArenaAllocator 跨挂起两次分配（arena 状态跨段）。
-// 期望：42（5+37）。
+// std.heap.ArenaAllocator across a suspend with two allocations (the arena state crosses segments).
+// Expect: 42 (5+37).
 z_fn job(alloc2: std.mem.Allocator) !u32 {
     var arena = std.heap.ArenaAllocator.init(alloc2);
     defer arena.deinit();

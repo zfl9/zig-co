@@ -1,6 +1,6 @@
 const std = @import("std");
-// 【崩点变体】@addWithOverflow 返回 struct{value,overflow} 跨挂起。
-// 期望：2（4e9+4e9 溢出 true）。
+// [Crash variant] @addWithOverflow returns struct{value, overflow} across a suspend.
+// Expect: 2 (4e9+4e9 overflows, true).
 z_fn job() u32 {
     const r = @addWithOverflow(@as(u32, 4000000000), @as(u32, 4000000000));
     const ov = r[1];

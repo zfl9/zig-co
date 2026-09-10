@@ -8,6 +8,6 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const root = try @spawn(alloc, counter, .{3});
     var sig0 = @resume(root);
-    while (sig0 != 1) sig0 = @resume(root); // 收敛到 done
+    while (sig0 != 1) sig0 = @resume(root); // converges to done
     if (@resume(root) != 1) @panic("ldone broken");
 }

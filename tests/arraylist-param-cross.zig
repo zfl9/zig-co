@@ -1,4 +1,4 @@
-// 【R3 转正】ArrayList 作为 z_fn 参数（按值传，main 建好）跨挂起——
+// [R3 graduated] ArrayList as a z_fn parameter (passed by value, built in main) across a suspend --
 // sum=60。
 
 const std = @import("std");

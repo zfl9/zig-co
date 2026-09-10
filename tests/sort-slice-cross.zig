@@ -1,6 +1,6 @@
 const std = @import("std");
-// std.sort.block 对帧内 slice 排序 + 重写 + 跨挂起读。
-// 期望：16（1*10+6）。
+// std.sort.block sorts an in-frame slice, rewrites it and reads across a suspend.
+// Expect: 16 (1*10+6).
 fn lt(_: void, a: u32, b: u32) bool { return a < b; }
 z_fn job() u32 {
     var arr = [_]u32{ 4, 1, 3, 2 };

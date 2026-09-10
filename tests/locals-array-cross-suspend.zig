@@ -1,6 +1,8 @@
 const std = @import("std");
-// 复合类型 locals(数组)跨挂起（phase2: 惰性类型指令解算提升帧槽）
-// [4]u32 = array_type(4, 常量u32)——len/elem 全常量, 惰性解成功→帧槽
+// Composite-type locals (array) across a suspend (second stage: lazy type-instruction resolution
+// promotes the frame slot)
+// [4]u32 = array_type(4, constant u32) -- len and elem are all constants, so the lazy resolution
+// succeeds -> frame slot
 z_fn worker() u32 {
     var arr: [4]u32 = .{ 0, 0, 0, 0 };
     arr[0] = 1;

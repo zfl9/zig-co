@@ -1,12 +1,14 @@
-// 【tests-bug】重放重算测绘 A5（新崩点）：`const v=x; const w=v*2; x=5;`
-// → **编译器 panic**（reached unreachable code）——链式引用 const
-// 绑定（w 的 operand = v，v 非帧槽而先前绑定）在跨段重算/收集路径
-// 崩溃。非错值——比错值更早炸。
-// 期望终态: 正常 2。
+// [tests-bug] Replay-recompute survey A5 (a new crash point): `const v=x; const w=v*2; x=5;`
+// -> **compiler panic** (reached unreachable code) -- a chained const reference
+// (w's operand is v, which is not a frame slot but was bound earlier) crashes on the cross-segment
+// recompute/collection path.
+// Not a wrong value -- it blows up earlier than a wrong value.
+// Expected end state: the normal 2.
 const std = @import("std");
-// 【重放重算测绘 A5】load 绑定后链式算术：const v = x; const w = v*2;
-// x 后写 5。语义期望 2（v 落槽快照=1 → w=2）；若 w 重算且 v 槽被
-// 污染则 10。
+// [Replay-recompute survey A5] load binding followed by chained arithmetic: const v = x; const w = v*2;
+// x written to 5 afterwards. Semantics expect 2 (v lands in a snapshot slot = 1 -> w = 2); if w is
+// recomputed and v's slot is
+// polluted it gives 10.
 z_fn job() u32 {
     var x: u32 = 1;
     const v = x;

@@ -1,8 +1,8 @@
 const std = @import("std");
-// comptime var + inline for 编译期展开，结果跨挂起。
-// 期望：42（32+10）。
-// （原外部 pow2(comptime) 形态 0.15 拒绝 redundant comptime——
-//  comptime var + inline for 内联进 z_fn 本体，见 t3 验证）
+// comptime var + inline for compile-time unrolling, result across a suspend.
+// Expect: 42 (32+10).
+// (The original external pow2(comptime) form is rejected in 0.15 as a redundant comptime --
+//  a comptime var with inline for inlines into the z_fn body, see the t3 verification)
 z_fn job() u32 {
     comptime var p: u32 = 1;
     inline for (0..5) |_| {

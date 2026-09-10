@@ -1,10 +1,10 @@
-// 【tests-bug】重放重算测绘 A1（实锤）：`var x:u32=1; const v=x*2; x=5;
-// @yield(); return v;` → got **10** want 2。bin_op const 绑定跨段按
-// 槽引用重算（5*2），源写污染。家族（errset-merge 58/neg-arith 94/
-// upcast 溢出/replay 四形态）——主攻根因。
+// [tests-bug] Replay-recompute survey A1 (confirmed): `var x:u32=1; const v=x*2; x=5;
+// @yield(); return v;` -> got **10** want 2. A bin_op const binding is recomputed across segments from the
+// slot reference (5*2), polluted by the source write. The family (errset-merge 58, neg-arith 94,
+// upcast overflow, the replay shapes) -- the primary root-cause target.
 const std = @import("std");
-// 【重放重算测绘 A1】u32 算术 bin_op：const v = x*2; x 后写为 5。
-// 语义期望 2（快照）；若走重算路径（槽引用）则 10。
+// [Replay-recompute survey A1] u32 arithmetic bin_op: const v = x*2; x written to 5 afterwards.
+// Semantics expect 2 (a snapshot); the recompute path (slot reference) gives 10.
 z_fn job() u32 {
     var x: u32 = 1;
     const v = x * 2;

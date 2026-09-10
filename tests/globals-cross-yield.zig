@@ -1,5 +1,5 @@
 const std = @import("std");
-// 全局变量在 z_fn 内跨挂起(事件循环常用: 全局状态/日志计数)
+// A global variable inside a z_fn across a suspend (common in event loops: global state and log counters)
 var g_count: u32 = 0;
 var g_buf: [4]u32 = .{ 1, 2, 3, 4 };
 z_fn worker() u32 {

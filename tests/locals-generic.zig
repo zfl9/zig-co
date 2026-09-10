@@ -1,13 +1,15 @@
 const std = @import("std");
-// 泛型实例化类型(函数调用表达式 Box(u32))的 local 跨挂起：早前 phase2
-// 惰性解不可达(call 不在解算集)→ 留栈 → 编译拒绝；V69 已可正确处理。
+// A local of a generic instantiation type (the function-call expression Box(u32)) across a suspend:
+// earlier second-stage
+// lazy resolution could not reach it (a call was not in the resolution set) -> left on the stack ->
+// compile reject; V69 handles it correctly.
 fn Box(comptime T: type) type {
     return struct { v: T = undefined };
 }
 z_fn worker() u32 {
     var b: Box(u32) = .{ .v = 5 };
     @yield();
-    b.v += 1; // var 需要被修改（否则 zig 的 "never mutated" 先报，干扰意图）
+    b.v += 1; // var must be mutated (otherwise Zig reports "never mutated" first and obscures the intent)
     return b.v;
 }
 pub fn main() !void {

@@ -1,6 +1,7 @@
 const std = @import("std");
-// switch prong 内提升 z_call: prong 内 z_call 结果跨 prong 内 @yield
-// (坑 43 的 switch 预防性修复验证——analyzeProngRuntime 保存/恢复派生状态)
+// Promoting a z_call inside a switch prong: the prong's z_call result crosses an @yield inside the prong
+// (verifies the preventive switch fix for that pitfall -- analyzeProngRuntime saves and restores
+// the derived state)
 z_fn leaf(v: u32) u32 {
     @yield();
     return v * 2;

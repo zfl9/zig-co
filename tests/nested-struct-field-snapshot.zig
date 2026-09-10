@@ -1,13 +1,17 @@
 const std = @import("std");
-// V71 转正：多级 field_val 链（s.inner.x）快照读跨挂起 + 定义与挂起间
-// 用户写 s.inner.x=9——快照语义：v = 定义时刻 5。V69 曾保守拒（"未提升
-// 嵌套 struct 暂不支持"）；V71 识别臂 field_val 递归逐层查字段类型
-// （Outer.inner → Inner.x）提升生效。
+// V71 graduated: a multi-level field_val chain (s.inner.x) snapshot read across a suspend plus a
+// user write s.inner.x=9 between definition and suspend -- snapshot semantics: v = 5 from
+// definition time. V69 rejected it conservatively
+// ("promoting a nested struct is not supported yet"); the V71 recognizer arm recursively resolves
+// the field type level by level
+// (Outer.inner -> Inner.x) and promotion took effect.
 
-// V69 探针转正：多级 field_val 链（s.inner.x）的快照读跨挂起，且定义与
-// 挂起之间有用户写 —— 期望编译期优雅拒绝（snapshot violation）。
-// 未提升的具名嵌套 struct 暂不支持提升路径（字段链声明期解析不全），
-// 保守拒绝是正确终态（绝不静默错值 9009/5009 不符形态）。
+// V69 probe graduated: a multi-level field_val chain (s.inner.x) snapshot read across a suspend
+// with a user write between
+// definition and suspend -- expects a graceful compile-time reject (snapshot violation).
+// The promotion path does not support an unpromoted named nested struct yet (the field chain is not
+// fully resolved at declaration time),
+// so a conservative reject is the correct end state (never a silent wrong value such as 9009/5009).
 const Inner = struct { x: u32, y: u32 };
 const Outer = struct { inner: Inner, tag: u32 };
 

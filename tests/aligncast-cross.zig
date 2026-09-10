@@ -1,6 +1,6 @@
 const std = @import("std");
-// @alignCast 提升对齐后再 deref 跨挂起（值变换守卫高危形态）。
-// 期望：10（p.* 读 5+5；p 指向帧内 arr——selfref 指针稳定形态）。
+// @alignCast raises the alignment and then derefs across a suspend (a high-risk value-transform guard shape).
+// Expect: 10 (p.* reads 5+5; p points at arr inside the frame -- a stable self-referential pointer).
 
 z_fn job() u32 {
     var arr: [8]u8 = [_]u8{0} ** 8;

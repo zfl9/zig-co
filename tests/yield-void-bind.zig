@@ -1,6 +1,6 @@
 const std = @import("std");
-// V72 转正：@yield() 返回值可绑定（返回 void_value——suspend_block 的
-// 空 body break）。语义：@yield() 是 void 表达式，可绑定不可消费。
+// V72 graduated: the @yield() return value can be bound (it returns void_value -- the empty body break of
+// suspend_block). Semantics: @yield() is a void expression; it can be bound but not consumed.
 z_fn job() u32 {
     const x = @yield();
     _ = x;

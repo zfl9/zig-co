@@ -1,6 +1,7 @@
-// V82 Phase 3b: 泛型 z_fn @spawn 实例化——comptime 参数在 spawn 点固
-// 化，实例帧合成于 spawn 同步完成（模板 body 永不分析）。@resume 重入
-// 走实例 func（comptime 参数已固化，无需再提供）。
+// Generic z_fn @spawn instantiation -- the comptime parameter is frozen at the spawn point and
+// the instance frame is synthesized synchronously during spawn (the template body is never
+// analyzed). @resume re-entry
+// goes through the instance func (the comptime parameter is already frozen, so it is not supplied again).
 const std = @import("std");
 
 z_fn gen(comptime T: type, s: []const T) usize {
@@ -15,6 +16,6 @@ pub fn main() !void {
     const rt = try @spawn(alloc, gen, .{u8, &arr});
     var sig = @resume(rt);
     while (sig == 0) sig = @resume(rt);
-    // 泛型实例语义：[]const u8 的 len = 3
+    // Generic instance semantics: len of []const u8 = 3
     if (rt.result != 3) @panic("generic z_fn result mismatch");
 }

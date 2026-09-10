@@ -1,20 +1,23 @@
-// 【tests-bug】@errorReturnTrace() 跨挂起 → 编译器 panic（reached unreachable code）。
-// 症状: `const t = @errorReturnTrace(); @yield(); return if (t==null) 5 else 6;`
-//       编译期 SIGABRT（与 p06/p10 同为 reached unreachable code——疑同类
-//       未处理 Air/tag 分支）。下一步：抓栈，若三者在同一崩溃点则一并修。
-// 期望终态: 正常 5（无错误上下文返回 null）。
+// [tests-bug] @errorReturnTrace() across a suspend -> compiler panic (reached unreachable code).
+// Symptom: `const t = @errorReturnTrace(); @yield(); return if (t==null) 5 else 6;`
+//       aborts with SIGABRT at compile time (reached unreachable code, the same as p06/p10 --
+//       likely the same kind of
+//       unhandled Air/tag branch). Next step: capture the stack; if all three share a crash site,
+//       fix them together.
+// Expected end state: the normal 5 (no error context returns null).
 const std = @import("std");
-// 探针：@errorReturnTrace() 跨挂起（无错误上下文 → null）。
-// 期望：5（trace 状态跨段一致快照）。
+// Probe: @errorReturnTrace() across a suspend (no error context -> null).
+// Expect: 5 (the trace state is a consistent snapshot across segments).
 z_fn job() u32 {
     var t: ?*std.builtin.StackTrace = @errorReturnTrace();
-    _ = &t; // 取址抑制 never-mutated lint
+    _ = &t; // address-taking suppresses the never-mutated lint
     const first = t == null;
     @yield();
     var t2: ?*std.builtin.StackTrace = @errorReturnTrace();
     _ = &t2;
     const second = t2 == null;
-    // 跨段一致性：trace 状态挂起前后相同（各自快照）→ 5；漂移 → 6。
+    // Cross-segment consistency: the trace state is the same before and after the suspend (each its
+    // own snapshot) -> 5; drift -> 6.
     return if (first == second) 5 else 6;
 }
 pub fn main() !void {

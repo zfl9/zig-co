@@ -1,13 +1,14 @@
-// 【tests-bug】SYM-ZERO 复发（V73 后第 1-3 例）：泛型方法调用跨段。
-// `std.crypto.random.int(u32)`（泛型方法，comptime 类型参数）——
-// z_fn 内 const 绑定跨挂起 → 收集/类型推导缺泛型 field_call 形态
-// → 守卫拒 → body 分析失败 → 半成品 NAV → symtab assert 崩。
-// 同族: arena-alloc（allocator().alloc 泛型）/ split-iterator
-// （splitScalar 泛型迭代器 + it.next() 方法）。
-// V74 改写（var 显式类型 spill）转正；Phase E 后类型一律查探测表。
+// [tests-bug] SYM-ZERO recurrence (cases 1-3 after V73): generic method calls across segments.
+// `std.crypto.random.int(u32)` (a generic method with a comptime type parameter) --
+// a const binding inside a z_fn across a suspend -> the collection and type inference lack the
+// generic field_call shape
+// -> the guard rejects -> body analysis fails -> a half-built NAV -> symtab assert crash.
+// Same family: arena-alloc (allocator().alloc, generic), split-iterator
+// (splitScalar, a generic iterator, plus it.next()).
+// V74 rewrite (var explicit-type spill) graduated; after Phase E types always come from the probe table.
 const std = @import("std");
-// V74 改写（var 显式类型 spill）：std.crypto.random.int 泛型方法
-// 跨挂起（随机值——范围断言）。期望：0..999。
+// V74 rewrite (var explicit-type spill): std.crypto.random.int, a generic method,
+// across a suspend (a random value -- range assertion). Expect: 0..999.
 
 z_fn job() u32 {
     var r: u32 = std.crypto.random.int(u32);

@@ -1,12 +1,13 @@
-// 【V77】容器只读跨挂起（根治）：yield 前 append、yield 后只读 items。
-// 根因：挂起序列的 frame.index store 依赖寄存器形态 index_ptr，被
-// try/is_non_err 比较链 clobber 后观察残留值 → SIGSEGV@0。V77 新增
-// z_store_index（Codegen 从 z_arg1_slot 两步寻址直写）根治。
+// [V77] Container read-only across a suspend (root-cause fix): append before the yield, read only
+// items after it.
+// Root cause: the frame.index store in the suspend sequence depended on the register-form index_ptr, which a
+// try/is_non_err comparison chain clobbered, so a stale value was observed -> SIGSEGV at 0. V77 added
+// z_store_index (Codegen two-step addressing straight from z_arg1_slot) to fix it.
 const std = @import("std");
-// 【崩点变体】容器只读跨挂起：yield 前 append，yield 后**只读 items
-// （不调方法）**。p14/nested/unmanaged 崩在 yield 行或方法调用——
-// 本探针区分值保存 vs 方法调用。
-// 期望：42（6*7）。
+// [Crash variant] Container read-only across a suspend: append before the yield, then read only items
+// (no method call). p14/nested/unmanaged crash at the yield line or the method call --
+// this probe separates value saving from the method call.
+// Expect: 42 (6*7).
 z_fn job(alloc2: std.mem.Allocator) !u32 {
     var list: std.ArrayListUnmanaged(u32) = .empty;
     defer list.deinit(alloc2);

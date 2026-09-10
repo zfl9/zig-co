@@ -1,6 +1,6 @@
 const std = @import("std");
-// 压力: 高频挂起——循环内 300 次 @yield, 每次 resume 走一遍 label 链。
-// 期望 result = sum(0..299) = 44850。
+// Stress: high-frequency suspends -- 300 @yields inside a loop, with each resume walking the label chain.
+// Expect result = sum(0..299) = 44850.
 z_fn counter(n: u32) u32 {
     var i: u32 = 0;
     var acc: u32 = 0;

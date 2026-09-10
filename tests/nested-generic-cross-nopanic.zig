@@ -1,5 +1,6 @@
-// 【转正 V85】嵌套泛型容器隔离变体：保留 defer、去掉 panic 检查块
-// （return 固定值 7）——验证 defer 路径（deinit 消费帧槽指针）健康。
+// [graduated V85] Nested generic container isolation variant: keep the defer, drop the panic check block
+// (return a fixed value 7) -- verifies that the defer path (deinit consuming the frame-slot
+// pointer) is healthy.
 const std = @import("std");
 
 z_fn job(alloc2: std.mem.Allocator) !u32 {

@@ -1,5 +1,6 @@
-// 【R3 转正】多任务共享全局 + @atomicRmw 原子计数（真实并发场景）——
-// 3 workers 各 3 次 atomic add，交错驱动，期望 9。
+// [R3 graduated] Multiple tasks sharing a global plus @atomicRmw atomic counting (a real
+// concurrency scenario) --
+// 3 workers each doing 3 atomic adds, driven interleaved; expect 9.
 
 const std = @import("std");
 
@@ -36,7 +37,7 @@ pub fn main() !void {
         }
         if (all_done) break;
     }
-    // 3 workers × 3 次 atomic add = 9
+    // 3 workers x 3 atomic adds = 9
     if (g_counter != 9) std.debug.panic("counter want 9, got {d}", .{g_counter});
     if (tasks[0].result != 103 or tasks[1].result != 203 or tasks[2].result != 303) {
         std.debug.panic("results wrong: {d} {d} {d}", .{ tasks[0].result, tasks[1].result, tasks[2].result });

@@ -1,5 +1,5 @@
 const std = @import("std");
-// 错误联合 try 链跨三层 z_call + 挂起
+// Error union try chain across three z_call levels plus suspends
 const E = error{ Bad, Oom };
 
 z_fn leaf(v: u32) E!u32 {

@@ -1,6 +1,6 @@
 const std = @import("std");
-// slice 局部变量跨挂起：元素写、重新切片（写 slice 值）、len 读。
-// 期望：20（2*10 + buf[2]=0）。
+// slice local variable across a suspend: element writes, re-slicing (writing the slice value), a len read.
+// Expect: 20 (2*10 + buf[2]=0).
 
 z_fn job() u32 {
     var buf: [8]u32 = [_]u32{0} ** 8;

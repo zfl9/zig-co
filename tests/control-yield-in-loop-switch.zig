@@ -1,7 +1,8 @@
 const std = @import("std");
-// 新场景（v48 预扫描递归进 condbr 分支 + v46 分支快照）：循环内 switch
-// 分支 @yield。每轮按 i 奇偶进不同分支，各走 2/1 次挂起。
-// 期望 result = sum(1..8) = 36。
+// New scenario (v48 pre-scan recurses into condbr branches, v46 branch snapshots): a switch
+// branch inside a loop with @yield. Each round takes a different branch by the parity of i, with
+// 2/1 suspends each.
+// Expect result = sum(1..8) = 36.
 z_fn worker() u32 {
     var i: u32 = 1;
     var acc: u32 = 0;

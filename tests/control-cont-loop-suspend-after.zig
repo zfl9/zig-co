@@ -1,7 +1,9 @@
 const std = @import("std");
-// cont 后缀循环 + 循环后挂起（B3/bug#3 形态一，简单 local）：
-// 循环头块的出口 break 指向外层 loop——曾因"无挂起子树块被登记为跨段依赖、
-// 边界重放脱离 label 链"导致 zirBreak null 崩（zBlockHasEscapingBreak 根治）
+// cont-suffix loop plus a suspend after the loop (B3/bug#3 shape one, a simple local):
+// the loop-head block's exit break points at the outer loop -- this once crashed with zirBreak null
+// because a block
+// with no suspend subtree was registered as a cross-segment dependency and the boundary replay left
+// the label chain (fixed by zBlockHasEscapingBreak)
 z_fn worker() u32 {
     var i: u32 = 0;
     while (i < 3) : (i += 1) {

@@ -1,6 +1,6 @@
 const std = @import("std");
-// *const [4]u32 数组指针下标读跨挂起（指针指向帧内 arr）。
-// 期望：24（2*10+4）。
+// *const [4]u32 array pointer indexed read across a suspend (the pointer targets arr inside the frame).
+// Expect: 24 (2*10+4).
 
 z_fn job() u32 {
     var arr: [4]u32 = .{ 1, 2, 3, 4 };

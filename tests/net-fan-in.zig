@@ -1,5 +1,5 @@
-// 真实场景: fan-in 聚合——3 个并行 worker（各含 z_call 子任务）交错驱动，
-// 全部完成后 main 聚合 sum（模拟并行请求汇总查询结果）。
+// Real scenario: fan-in aggregation -- 3 parallel workers (each with a z_call subtask) driven interleaved;
+// after all finish, main aggregates the sum (simulating aggregating parallel request results).
 const std = @import("std");
 
 z_fn fetch(id: u32) u32 {

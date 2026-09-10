@@ -1,7 +1,8 @@
 const std = @import("std");
-// z_call 结果作为 if 条件: 条件表达式含挂起(z_call 自身), 结果值
-// 在分支判断处使用; 分支内另有 @yield —— 总挂起 2 次,
-// @spawn 消耗首次(z_call 的 leaf)挂起 → n=1, sig=1 → t:11
+// A z_call result as an if condition: the condition expression contains the suspend (the z_call
+// itself) and the result value
+// is used at the branch decision; the branch contains another @yield -- 2 suspends in total, with
+// @spawn consuming the first (the z_call's leaf) -> n=1, sig=1 -> t:11
 z_fn leaf(v: u32) u32 {
     @yield();
     return v;

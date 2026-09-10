@@ -1,12 +1,14 @@
 const std = @import("std");
-// V71 转正：err union try unwrap（const v = try val）快照跨挂起 + 载荷
-// 挂起前被用户写（val = 9）——快照语义：v = 定义时刻 5。历史：V69
-// 曾静默错值 9009；V70 拒；V71 识别臂 .@"try"（payload 反推）提升生效。
+// V71 graduated: err union try unwrap (const v = try val) snapshot across a suspend plus the payload
+// user-written before the suspend (val = 9) -- snapshot semantics: v = 5 from definition time. History: V69
+// once silently produced 9009; V70 rejected it; V71's recognizer arm for .@"try" (inferring from
+// the payload) made promotion work.
 
-// V70 关账转正：err union try unwrap（`try val`）快照跨挂起 + 载荷在
-// 挂起前被用户写（val = 9）——编译期优雅拒绝（snapshot violation）。
-// V69 曾静默错值 9009；V70 dep 守卫接 Full 版（transform 形态含 .@"try"）
-// + 用户 store 反打标（框架回写排除），窗口内真用户写精确拒。
+// V70 closeout graduated: err union try unwrap (`try val`) snapshot across a suspend plus the payload
+// user-written before the suspend (val = 9) -- graceful compile-time reject (snapshot violation).
+// V69 once silently produced 9009; V70's dep guard took the Full form (transform shapes including .@"try")
+// plus user-store reverse tagging (excluding framework write-backs), precisely rejecting genuine
+// user writes inside the window.
 const E = error{Oops};
 
 z_fn job() E!u32 {

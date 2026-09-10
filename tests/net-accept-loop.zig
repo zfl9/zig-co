@@ -1,6 +1,8 @@
-// 真实场景: accept 循环（事件循环核心模式）——调度器循环逐轮 resume 全部
-// 未完成连接 handler；handler 模拟 读请求→处理(z_call 子任务)→写响应 三阶段，
-// 各阶段间让出；新「连接」在循环中动态 spawn。验证交错完成与结果正确。
+// Real scenario: the accept loop (the core event-loop pattern) -- the scheduler loops resuming every
+// unfinished connection handler each round; a handler simulates read request -> process (z_call
+// subtask) -> write response,
+// yielding between stages; a new "connection" is spawned dynamically inside the loop. Verifies
+// interleaved completion and correct results.
 const std = @import("std");
 
 z_fn compute(n: u32) u32 {
@@ -9,9 +11,9 @@ z_fn compute(n: u32) u32 {
 }
 
 z_fn conn(id: u32) u32 {
-    @yield(); // 读请求（让出等待 io）
-    const r = z_call compute(id); // 处理
-    @yield(); // 写响应（让出）
+    @yield(); // read request (yields waiting for io)
+    const r = z_call compute(id); // process
+    @yield(); // write response (yields)
     return r + 1;
 }
 
@@ -23,7 +25,7 @@ pub fn main() !void {
     const c2 = try @spawn(alloc, conn, .{2});
     var sig: [3]u8 = .{ 0, 0, 0 };
     var rounds: u32 = 0;
-    // accept 循环: 每轮 resume 所有未完成者（非公平轮询）
+    // accept loop: each round resumes every unfinished one (unfair round-robin)
     while (true) {
         rounds += 1;
         if (rounds > 20) std.debug.panic("accept-loop: too many rounds", .{});

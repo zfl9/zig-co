@@ -1,13 +1,17 @@
 const std = @import("std");
-// V71 转正：经指针中转的元素快照读（const p=&arr; const v=p[2]），
-// arr[2] 挂起前改写 9——快照语义：v = 定义时刻 7（7009）。历史：V69
-// 静默错值 9009 后守卫拒；V71 识别臂 make_ptr_const 透传提升生效。
+// V71 graduated: an element snapshot read through a pointer relay (const p=&arr; const v=p[2]),
+// with arr[2] rewritten to 9 before the suspend -- snapshot semantics: v = 7 from definition time
+// (7009). History: after V69
+// silently produced the wrong value 9009 the guard rejected it; the V71 recognizer arm passed
+// make_ptr_const through and promotion took effect.
 
-// V69 探针转正：经指针中转的元素快照读（const p=&arr; const v=p[2]），
-// arr[2] 在挂起前被改写 —— 期望编译期优雅拒绝（snapshot violation）。
-// 守卫链（V69）沿 ptr_elem_val → load → bitcast → field_ptr…→arg 帧派生
-// 根完整下钻，判为栈根（任务帧可写）+ 有用户写 → 拒绝。
-// 曾静默错值 9009：v 被边界新鲜化（读到写后值 9 而非快照 7）。
+// V69 probe graduated: an element snapshot read through a pointer relay (const p=&arr; const v=p[2]),
+// with arr[2] rewritten before the suspend -- expects a graceful compile-time reject (snapshot violation).
+// The guard chain (V69) drills completely along ptr_elem_val -> load -> bitcast -> field_ptr -> ...
+// -> arg frame-derived
+// roots, judges it a stack root (the task frame is writable) and, with a user write present, rejects it.
+// It once silently produced 9009: v was refreshed at the boundary (reading the post-write 9 instead
+// of the snapshot 7).
 z_fn job() u32 {
     var arr = [_]u32{ 5, 6, 7, 8 };
     const p: [*]u32 = &arr;

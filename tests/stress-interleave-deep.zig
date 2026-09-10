@@ -1,8 +1,9 @@
 const std = @import("std");
-// 压力: 极深双任务交替（坑 50 残余 P2 的复现形态）——
-// 两个任务各在循环内挂起 200 次, 交替 resume 400 次。
-// 派生 spill 槽/帧槽在任务间切换时必须无污染。
-// 期望: a 结果 = 线性递推 acc += i*3+1 共 200 轮, b 结果 = acc += i*5+7 共 200 轮。
+// Stress: two tasks alternating very deep (the reproduction shape for the residual pitfall) --
+// each task suspends 200 times inside a loop and they are resumed alternately 400 times.
+// Derived spill slots and frame slots must not be polluted when switching between tasks.
+// Expect: a's result = the linear recurrence acc += i*3+1 over 200 rounds, b's result = acc +=
+// i*5+7 over 200 rounds.
 z_fn deep_a(n: u32) u32 {
     var i: u32 = 0;
     var acc: u32 = 1;
@@ -37,7 +38,8 @@ pub fn main() !void {
         round += 1;
         if (round > 2000) @panic("too many rounds");
     }
-    // 期望值: 递推计算（在 main 里用普通循环验证, 避免手算）
+    // Expected values: computed by recurrence (verified in main with an ordinary loop, to avoid
+    // hand arithmetic)
     var ea: u32 = 1;
     var eb: u32 = 2;
     var i: u32 = 0;

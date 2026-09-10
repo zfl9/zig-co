@@ -1,5 +1,5 @@
 const std = @import("std");
-// 跨挂起的格式化字符串构造（真实异步 IO 场景：分两段拼消息）
+// Format string construction across a suspend (a real async IO scenario: building a message in two segments)
 z_fn leaf(v: u32) u32 { @yield(); return v; }
 z_fn worker(alloc2: std.mem.Allocator, a: u32) ![]u8 {
     const mid = z_call leaf(a);

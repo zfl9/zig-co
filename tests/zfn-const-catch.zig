@@ -1,6 +1,6 @@
-// V61: 显式类型 const 绑定 catch 解包结果 + 跨挂起使用。
-// AstGen 层 z_fn 内 const 一律走 alloc+store 慢路径（is_z_fn 标志），
-// 使其流入既有显式类型 local 提升链路获得帧槽。
+// An explicit-type const binding of a catch-unwrapped result plus a cross-suspend use.
+// In AstGen a const inside a z_fn always takes the alloc+store slow path (the is_z_fn flag),
+// which lets it flow into the existing explicit-type local promotion chain and get a frame slot.
 const std = @import("std");
 z_fn maybe(id: u32) anyerror!u32 {
     @yield();
@@ -8,7 +8,7 @@ z_fn maybe(id: u32) anyerror!u32 {
     return id * 2;
 }
 z_fn chef(n: u32) u32 {
-    // 显式类型 const 绑定 catch 解包结果，跨挂起使用
+    // an explicit-type const binding of a catch-unwrapped result, used across a suspend
     const b: u32 = z_call maybe(n) catch 7;
     const w: u32 = b * 2;
     @yield();
@@ -17,7 +17,7 @@ z_fn chef(n: u32) u32 {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
-    // maybe(5)=10 成功 → b=10, w=20 → 30
+    // maybe(5)=10 succeeds -> b=10, w=20 -> 30
     const rt = try @spawn(alloc, chef, .{5});
     var sig: u8 = undefined;
     while (true) { sig = @resume(rt); if (sig == 1) break; }

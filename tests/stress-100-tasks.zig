@@ -1,5 +1,6 @@
 const std = @import("std");
-// 100 task 压力——验证大量任务并发 spawn/resume 隔离与结果归集
+// 100-task stress -- verifies isolation and result collection for many tasks spawning and resuming
+// concurrently
 z_fn worker(v: u32) u32 {
     @yield();
     return v + 1;

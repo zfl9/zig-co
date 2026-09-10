@@ -1,7 +1,8 @@
-// z_fn 错误联合返回值 + 跨挂起（async 常见 IO 场景）
-//   - 返回 anyerror!u32（显式错误集——frame 合成于声明期需要可布局类型）
-//   - 成功路径返回 id*2；错误路径返回 error.TooBig
-//   - main 在 @resume 完成后用 if/else 解包 rt.result（错误联合）
+// A z_fn error-union return value across a suspend (a common async IO scenario)
+//   - returns anyerror!u32 (an explicit error set; frame synthesis at declaration time needs a
+//   layoutable type)
+//   - the success path returns id*2; the error path returns error.TooBig
+//   - after @resume completes, main unwraps rt.result (the error union) with if/else
 const std = @import("std");
 
 z_fn half(id: u32) anyerror!u32 {

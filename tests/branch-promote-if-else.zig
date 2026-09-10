@@ -1,5 +1,5 @@
 const std = @import("std");
-// 最小: if 分支内 z_call, 分支内无 @yield, 分支后 return
+// Minimal: z_call inside an if branch, no @yield in the branch, return after the branch
 z_fn leaf(v: u32) u32 {
     @yield();
     return v * 10;

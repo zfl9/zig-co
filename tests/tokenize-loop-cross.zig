@@ -1,6 +1,6 @@
 const std = @import("std");
-// std.mem.tokenizeAny 循环 + 每 token 一次 @yield（迭代器跨段×N）。
-// 期望：42（4*10+2）。
+// A std.mem.tokenizeAny loop with one @yield per token (an iterator across segments xN).
+// Expect: 42 (4*10+2).
 
 z_fn job() u32 {
     const text = "  a b  c d ";

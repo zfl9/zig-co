@@ -1,6 +1,7 @@
 const std = @import("std");
-// 压力: 大帧——30 个显式类型 locals 交错 @yield, 全部跨挂起存帧槽。
-// 期望 result = sum(2..31) = 495（每个 var 强制修改 +1）。
+// Stress: a large frame -- 30 explicit-type locals interleaved with @yield, all surviving across
+// suspends in frame slots.
+// Expect result = sum(2..31) = 495 (every var is force-mutated by +1).
 z_fn big_frame() u32 {
     var l0: u32 = 1;
     var l1: u32 = 2;
@@ -13,8 +14,8 @@ z_fn big_frame() u32 {
     var l8: u32 = 9;
     var l9: u32 = 10;
     @yield();
-    // 强制所有 var 为可变(否则 zig 报 "consider using const");
-    // 值变为 2..31
+    // Force all vars to be mutable (otherwise Zig reports "consider using const");
+    // the values become 2..31
     l0 += 1; l1 += 1; l2 += 1; l3 += 1; l4 += 1; l5 += 1; l6 += 1; l7 += 1; l8 += 1; l9 += 1;
     var l10: u32 = 11;
     var l11: u32 = 12;
