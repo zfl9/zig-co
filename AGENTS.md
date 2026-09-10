@@ -26,22 +26,37 @@ This repository enforces strict engineering standards aligned with top-tier open
   * Temporary tasks or deferred work must follow standard tags (`TODO:`, `FIXME:`, `HACK:`, `NOTE:`) accompanied by clear technical descriptions.
 * **Tone and Phrasing:**
   * Use active verbs and imperative mood for function/method descriptions (e.g., `Fetch user session from cache` rather than `This function fetches...`).
-  * Keep language precise, clear, and un-ambiguous. Avoid archaic terms, obscure vocabulary, or over-engineered jargon.
+  * Keep language precise, clear, and unambiguous. Avoid archaic terms, obscure vocabulary, or over-engineered jargon.
 
 ---
 
-## 3. Code Style & Naming Conventions
+## 3. Naming Conventions & Abbreviation Rules
 
-* **Idiomatic Naming:**
-  * Strictly follow language-specific naming conventions (e.g., `snake_case` for C/Rust/Python, `camelCase`/`PascalCase` for Go/TypeScript where appropriate).
-  * Use meaningful, search-friendly names. Avoid cryptic abbreviations.
+* **Meaningful and Self-Descriptive Identifiers:**
+  * Use clear, semantic names that express intent without requiring comments.
+  * Strictly forbid arbitrary, cryptic, or overly aggressive abbreviations (e.g., do NOT use `usr_mgr`, `chk_auth`, `ret_val`, `proc_data`, `idx_map`).
+* **Exceptions for Single-Letter/Short Names:**
+  * Ultra-short or single-letter names are ONLY allowed in trivial, localized scopes:
+    * Loop counters and array indices (`i`, `j`, `k`).
+    * Well-known idiomatic mathematical or domain contexts (e.g., `x`, `y` for coordinates, `r`, `w` for reader/writer in restricted blocks).
+    * Exception instances in error-handling blocks (`err` or `e` if extremely brief).
+* **Avoid Over-Engineering (Balanced Length):**
+  * Do NOT swing to the opposite extreme by creating excessively verbose or redundant identifiers (e.g., avoid `ConvertUserAuthenticationDataTransferObjectToDatabaseModelEntity`).
+  * Strike a natural balance: prefer `user_manager` over `um` or `system_user_account_manager_instance`.
+* **Idiomatic Style:**
+  * Strictly conform to language-native casing conventions (e.g., `snake_case` for C/Rust/Python, `camelCase`/`PascalCase` for Go/TypeScript/Java).
+
+---
+
+## 4. Code Maintenance & Integrity
+
 * **Surgical Modifications:**
-  * Keep edits minimal and focused on the requested task. Do not touch unrelated code or reformat untouched files to avoid noisy diffs.
-  * Always verify boundary conditions and error-handling paths when refactoring.
+  * Keep edits minimal and focused strictly on the requested task. Do not touch unrelated code or reformat untouched files to avoid noisy diffs.
+  * Always verify boundary conditions, lifecycle allocations, and failure paths when refactoring.
 
 ---
 
-## 4. Git & Commit Guidelines
+## 5. Git & Commit Guidelines
 
 * **Imperative Commit Messages:**
   * Structure commit messages as: `<type>(<scope>): <short imperative description>` (e.g., `feat(auth): implement token refresh strategy`, `fix(net): resolve socket leak on sudden disconnect`).
@@ -49,7 +64,7 @@ This repository enforces strict engineering standards aligned with top-tier open
 
 ---
 
-## 5. Agent Workflow Rules
+## 6. Agent Workflow Rules
 
 1. **Verify Before Execution:** Inspect existing code patterns and architectural conventions in the target directory before writing new code.
-2. **Review Diffs:** Prior to finalizing changes, ensure no non-compliant language (e.g., accidental Chinese comments or phase markers) has leaked into code files.
+2. **Review Diffs:** Prior to finalizing changes, review all generated diffs to ensure no forbidden abbreviations, non-compliant language (e.g., accidental Chinese comments), or phase markers have leaked into code files.
