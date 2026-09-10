@@ -789,6 +789,16 @@ call，ReleaseFast/Small 用裸 `.unreach`（z_lower.zig:5337，对标 Sema.anal
   另案：死字段 `ZArmSite.pos`（仅写未读）已删；零调用 thin wrapper `spliceAtOwner` 已删
   （splice 系仅存 `spliceAtLoc`/`writeBodyAt`）。门禁：build-fast OK（`build-fast-llvm-0910-162358`）、
   probe 108/15/0/0（`run-probe-0910-162807`）。
+- **C4 while→for 专项收口（2026-09-10）**：全量扫描 `var X = 0; while (X < N) : (X += 1)` 共 22 处：
+  ① **for 化 9 处**（步进恒 +1、变量不外用、上界循环不变）：`inst_idx`/`user_idx`×2（`for (0..inst_count)`）、
+  `chain_depth`（`for (0..2) |_|`，体内零引用）、`chain_idx`、`segment_idx`（`0..segment_count + 1`）、
+  `later_idx`（起点提为 `const later_start`）、`j`、`k`；
+  ② **保留 while 13 处**，均补 why 注释（规范要求）：BFS worklist ×2（`bodies` 体内增长，for 会快照
+  初始长度）；线性查找 ×10（索引逃逸到循环后的 guard）；降序计数 ×1（步进在体内 `k -= 1`）。
+- **线性查找提升（2026-09-10，同批）**：10 处 spill 线性查找一律提为 `spillIndexOf(survey, value) ?usize`
+  （place 在 `PlantSurvey` 旁），调用点改为 `orelse unreachable`（gate 保证已注册）/`orelse continue`
+  （可选）/`if (...) |idx|`（条件块）三形态；同时把 `ctx.spill_base + idx` 全改为 `spillSlot(ctx.spill_base, idx)`
+  （usize 安全）。净减 ~40 行。
 - **C3 硬教训×4（方法论）**：④ 英文常用词（`it`/`a`/`b`/`m`/`d`/`s`）只可**按行 code 段**替换
   （字符串与注释必须先剥离/分区），全文替换会污染注释与格式串；逐名 `counts` 断言＋收尾
   零残留扫描是唯一可接受的执行方式。

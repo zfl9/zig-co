@@ -1619,8 +1619,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     {
         const inst_tags = sema.air_instructions.items(.tag);
         const inst_count: u32 = @intCast(sema.air_instructions.len);
-        var inst_idx: u32 = 0;
-        while (inst_idx < inst_count) : (inst_idx += 1) {
+        for (0..inst_count) |inst_idx| {
             const inst: Air.Inst.Index = @enumFromInt(inst_idx);
             const tag = inst_tags[@intFromEnum(inst)];
             if (tag != .ret and tag != .ret_safe) continue;
@@ -1706,8 +1705,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         const air_view = airViewOf(sema);
         const inst_count: u32 = @intCast(sema.air_instructions.len);
         for (candidate_defs.items) |def| {
-            var user_idx: u32 = 0;
-            while (user_idx < inst_count) : (user_idx += 1) {
+            for (0..inst_count) |user_idx| {
                 const user: Air.Inst.Index = @enumFromInt(user_idx);
                 if (user == def) continue;
                 const visit_result = try walker.visit(user, .{ .find = def });
@@ -1783,8 +1781,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         // elsewhere) is first-item order, skip.
         {
             const yield_ty = air_view.typeOfIndex(yield_point.inst, ip);
-            var user_idx: u32 = 0;
-            while (user_idx < inst_count) : (user_idx += 1) {
+            for (0..inst_count) |user_idx| {
                 const user: Air.Inst.Index = @enumFromInt(user_idx);
                 if (user == yield_point.inst) continue;
                 const visit_result = try walker.visit(user, .{ .find = yield_point.inst });
@@ -2751,6 +2748,8 @@ fn zReachableSet(
     defer bodies.deinit(gpa);
     try bodies.append(gpa, main_body);
     var body_idx: usize = 0;
+    // BFS worklist: bodies grows inside the loop, so the bound is re-read every round
+    // (a for-range would snapshot the initial length).
     while (body_idx < bodies.items.len) : (body_idx += 1) {
         const tags = sema.air_instructions.items(.tag);
         for (bodies.items[body_idx]) |inst| {
@@ -6135,9 +6134,8 @@ fn plantSurveyShape(
             var cast_chain: [3]Air.Inst.Index = undefined;
             var cast_chain_len: usize = 0;
             var chain_inst = setup_arg_idx;
-            var chain_depth: u32 = 0;
             var root_ok = false;
-            while (chain_depth < 2) : (chain_depth += 1) {
+            for (0..2) |_| {
                 const current_tag = tags[@intFromEnum(chain_inst)];
                 if (current_tag != .bitcast and current_tag != .array_to_slice) break;
                 if (cast_chain_len >= cast_chain.len) break;
@@ -6184,8 +6182,7 @@ fn plantSurveyShape(
                 chain_inst = root_operand;
             }
             if (!root_ok) continue; // Other shapes -> rejected by the legacy path below
-            var chain_idx: usize = 0;
-            while (chain_idx < cast_chain_len) : (chain_idx += 1) {
+            for (0..cast_chain_len) |chain_idx| {
                 var dup = false;
                 for (survey.pre_code.items) |member| if (member == cast_chain[chain_idx]) {
                     dup = true;
@@ -6266,8 +6263,7 @@ fn plantSurveyShape(
     {
         const segment_count: usize = survey.segments.items.len; // segments[0..N-1]; pre takes the sentinel slot
         // segment_count
-        var segment_idx: usize = 0;
-        while (segment_idx <= segment_count) : (segment_idx += 1) {
+        for (0..segment_count + 1) |segment_idx| {
             const segment: []const Air.Inst.Index = if (segment_idx == segment_count)
                 survey.pre_code.items
                 else
@@ -6350,8 +6346,8 @@ fn plantSurveyShape(
                             // other-stations handled in the upper branch, non-segment-member markers
                             // never reach here).
                             var in_later = false;
-                            var later_idx: usize = if (segment_idx == segment_count) 0 else segment_idx + 1;
-                            while (later_idx < survey.segments.items.len) : (later_idx += 1) {
+                            const later_start: usize = if (segment_idx == segment_count) 0 else segment_idx + 1;
+                            for (later_start..survey.segments.items.len) |later_idx| {
                                 for (survey.segments.items[later_idx].items) |later_member| if (later_member == user) {
                                     in_later = true;
                                     break;
@@ -6470,8 +6466,7 @@ fn plantSurveyShape(
                     // after registration).
                     if (user == survey.z_ret) continue;
                     var in_later = false;
-                    var j: usize = site_idx;
-                    while (j < survey.segments.items.len) : (j += 1) {
+                    for (site_idx..survey.segments.items.len) |j| {
                         for (survey.segments.items[j].items) |member| if (member == user) {
                             in_later = true;
                             break;
@@ -7055,6 +7050,14 @@ fn plantPrepare(
     return true;
 }
 
+/// Frame slot index of a spill registration (position in spill_values); null when the
+/// value was never registered.
+fn spillIndexOf(survey: *const PlantSurvey, value: Air.Inst.Index) ?usize {
+    for (survey.spill_values.items, 0..) |spill_value, spill_idx|
+        if (spill_value == value) return spill_idx;
+    return null;
+}
+
 /// Arm/straight prologue + main trunk + flat-shape classification for compositor
 /// lowering. Slim signature: everything arrives via ctx (storage borrowed, products
 /// filled); survey stays a pointer like in plantPrepare. The header unwraps working
@@ -7358,12 +7361,9 @@ fn plantFrontAssemble(
         // over via R_pre); done falls straight into the next setup / RSEL; zero cond, all
         // flat).
         if (survey.has_sink_station) {
-            // Locate the slot (the gate already registered; absence means a gate bug ->
-            // fail-fast, no silent miscompiles).
-            var marker_spill_idx: usize = 0;
-            while (marker_spill_idx < survey.spill_values.items.len) : (marker_spill_idx += 1)
-                if (survey.spill_values.items[marker_spill_idx] == survey.sites.items[0].marker) break;
-            if (marker_spill_idx >= survey.spill_values.items.len) unreachable; // The gate already registered
+            // The gate already registered sites[0].marker (same source as the sink chain
+            // below), so absence means a gate bug -> fail-fast, no silent miscompiles.
+            const marker_spill_idx = spillIndexOf(survey, survey.sites.items[0].marker) orelse unreachable;
             // (sites[0].marker is surveyed, same source as the sink chain below)
             const tail_count: usize = survey.sites.items.len - survey.pre_station_count;
             for (survey.sites.items[0..survey.pre_station_count], 0..) |site, site_idx| {
@@ -7452,10 +7452,8 @@ fn plantFrontAssemble(
         // loads (the cond's original operand = pre marker orphaned; the gate already
         // guarantees co_cond points at the marker).
         const cond_use_ref: Air.Inst.Ref = if (survey.has_sink_station) blk: {
-            var marker_spill_idx: usize = 0;
-            while (marker_spill_idx < survey.spill_values.items.len) : (marker_spill_idx += 1)
-                if (survey.spill_values.items[marker_spill_idx] == survey.sites.items[0].marker) break;
-            if (marker_spill_idx >= survey.spill_values.items.len) unreachable; // The gate already registered
+            // Same source as the pre-chain above (the gate already registered it).
+            const marker_spill_idx = spillIndexOf(survey, survey.sites.items[0].marker) orelse unreachable;
             // (same source as the pre-chain above)
             const route_field_ptr = try writer.appendFieldPtr(
                 Air.internedToRef(
@@ -7642,10 +7640,7 @@ fn plantFlatSegments(
                 const site_args = &survey.sites.items[site_idx].args;
                 for (site_args.items) |*arg_slot| {
                     const arg_idx = arg_slot.*.toIndexAllowNone() orelse continue;
-                    var spill_idx: usize = 0;
-                    while (spill_idx < survey.spill_values.items.len) : (spill_idx += 1)
-                        if (survey.spill_values.items[spill_idx] == arg_idx) break;
-                    if (spill_idx >= survey.spill_values.items.len) continue;
+                    const spill_idx = spillIndexOf(survey, arg_idx) orelse continue;
                     const type_view = airViewOf(sema);
                     const spill_ty = type_view.typeOf(arg_slot.*, ip);
                     const setup_slot_ptr = try writer.appendFieldPtr(
@@ -7748,15 +7743,12 @@ fn plantFlatSegments(
                     }
                     if (fetch_users.items.len == 0) continue;
                     const marker_child_ty = survey.sites.items[spill_mark.site_idx].child_r_ty;
-                    var marker_spill_idx: u32 = 0;
-                    while (marker_spill_idx < survey.spill_values.items.len) : (marker_spill_idx += 1)
-                        if (survey.spill_values.items[marker_spill_idx] == spill_mark.marker) break;
-                    if (marker_spill_idx >= survey.spill_values.items.len) unreachable; // The gate already registered
-                    // (zspill_marks are surveyed, all registered in spill_values)
+                    // The gate already registered every zspill_mark in spill_values.
+                    const marker_spill_idx = spillIndexOf(survey, spill_mark.marker) orelse unreachable;
                     const marker_slot_ptr = try writer.appendFieldPtr(
                         Air.internedToRef((try pt.singleMutPtrType(marker_child_ty)).toIntern()),
                         seg_frame.toRef(),
-                        ctx.spill_base + marker_spill_idx,
+                        spillSlot(ctx.spill_base, marker_spill_idx),
                     );
                     const marker_slot_load = try writer.appendLoad(Air.internedToRef(marker_child_ty.toIntern()), marker_slot_ptr.toRef());
                     try z_main.appendSlice(gpa, &.{ marker_slot_ptr, marker_slot_load });
@@ -7854,10 +7846,7 @@ fn plantFlatSegments(
                 const site_args = &survey.sites.items[site_idx].args;
                 for (site_args.items) |*arg_slot| {
                     const arg_idx = arg_slot.*.toIndexAllowNone() orelse continue;
-                    var spill_idx: usize = 0;
-                    while (spill_idx < survey.spill_values.items.len) : (spill_idx += 1)
-                        if (survey.spill_values.items[spill_idx] == arg_idx) break;
-                    if (spill_idx >= survey.spill_values.items.len) continue;
+                    const spill_idx = spillIndexOf(survey, arg_idx) orelse continue;
                     const type_view = airViewOf(sema);
                     const spill_ty = type_view.typeOf(arg_slot.*, ip);
                     const setup_slot_ptr = try writer.appendFieldPtr(
@@ -7934,20 +7923,15 @@ fn plantFlatSegments(
             else z_section_base + @as(u32, @intCast(site_idx)) + 1;
             const route_jump = try writer.appendZCondBr(flat_cmp.toRef(), ctx.z_exit_id, next_station_id);
             if (site.child_r_ty.toIntern() != .void_type) {
-                var marker_spill_idx: u32 = 0;
-                while (marker_spill_idx < survey.spill_values.items.len) : (marker_spill_idx += 1)
-                    if (survey.spill_values.items[marker_spill_idx] == site.marker) break;
-                if (marker_spill_idx < survey.spill_values.items.len) {
+                if (spillIndexOf(survey, site.marker)) |marker_spill_idx| {
                     const result_alloc = site.alloc orelse unreachable; // hit above, so the alloc is registered
                 const result_load = try writer.appendLoad(Air.internedToRef(site.child_r_ty.toIntern()), result_alloc.toRef());
                 try z_main.append(gpa, result_load);
                 {
-                    // Reuse the outer marker_spill_idx subscript (this block is inside the gate, must hit;
-                    // no second lookup).
                     const result_slot_ptr = try writer.appendFieldPtr(
                         Air.internedToRef((try pt.singleMutPtrType(site.child_r_ty)).toIntern()),
                         head_frame.toRef(),
-                        ctx.spill_base + marker_spill_idx,
+                        spillSlot(ctx.spill_base, marker_spill_idx),
                     );
                     const result_slot_store = try writer.appendStore(result_slot_ptr.toRef(), result_load.toRef());
                     try z_main.appendSlice(gpa, &.{ result_slot_ptr, result_slot_store });
@@ -8023,15 +8007,12 @@ fn plantFlatSegments(
                 }
                 if (fetch_users.items.len == 0) continue;
                 const marker_child_ty = survey.sites.items[spill_mark.site_idx].child_r_ty;
-                var marker_spill_idx: u32 = 0;
-                while (marker_spill_idx < survey.spill_values.items.len) : (marker_spill_idx += 1)
-                    if (survey.spill_values.items[marker_spill_idx] == spill_mark.marker) break;
-                if (marker_spill_idx >= survey.spill_values.items.len) unreachable; // The gate already registered
-                // (zspill_marks are surveyed, all registered in spill_values)
+                // The gate already registered every zspill_mark in spill_values.
+                const marker_spill_idx = spillIndexOf(survey, spill_mark.marker) orelse unreachable;
                 const marker_slot_ptr = try writer.appendFieldPtr(
                     Air.internedToRef((try pt.singleMutPtrType(marker_child_ty)).toIntern()),
                     end_frame.toRef(),
-                    ctx.spill_base + marker_spill_idx,
+                    spillSlot(ctx.spill_base, marker_spill_idx),
                 );
                 const marker_slot_load = try writer.appendLoad(Air.internedToRef(marker_child_ty.toIntern()), marker_slot_ptr.toRef());
                 try z_main.appendSlice(gpa, &.{ marker_slot_ptr, marker_slot_load });
@@ -8107,6 +8088,7 @@ fn plantElseTail(
     for (survey.sites.items) |_| try ctx.prefix.append(gpa, .empty);
     var inner: ?Air.Inst.Index = null; // cond[k+1] (nested at else_k tails)
     var k: usize = survey.sites.items.len;
+    // Counts down: the step lives in the body (k -= 1), so no fixed range applies.
     while (k > survey.pre_station_count) {
         k -= 1;
         const site = survey.sites.items[k];
@@ -8124,10 +8106,7 @@ fn plantElseTail(
             const site_args = &survey.sites.items[k].args;
             for (site_args.items) |*arg_slot| {
                 const arg_idx = arg_slot.*.toIndexAllowNone() orelse continue;
-                var spill_idx: usize = 0;
-                while (spill_idx < survey.spill_values.items.len) : (spill_idx += 1)
-                    if (survey.spill_values.items[spill_idx] == arg_idx) break;
-                if (spill_idx >= survey.spill_values.items.len) continue;
+                const spill_idx = spillIndexOf(survey, arg_idx) orelse continue;
                 const type_view = airViewOf(sema);
                 const spill_ty = type_view.typeOf(arg_slot.*, ip);
                 const setup_slot_ptr = try writer.appendFieldPtr(
@@ -8276,15 +8255,12 @@ fn plantElseTail(
             try else_arm.append(gpa, child_result_load);
             if (has_cross_seg) {
                 // Cross-segment: done arms store into frame slots (multi-store; val/marker
-                // spill fetch per segment).
-                var marker_spill_idx: u32 = 0;
-                while (marker_spill_idx < survey.spill_values.items.len) : (marker_spill_idx += 1)
-                    if (survey.spill_values.items[marker_spill_idx] == site.marker) break;
-                if (marker_spill_idx >= survey.spill_values.items.len) unreachable; // survey already registered
+                // spill fetch per segment). survey already registered site.marker.
+                const marker_spill_idx = spillIndexOf(survey, site.marker) orelse unreachable;
                 const merge_slot_ptr = try writer.appendFieldPtr(
                     Air.internedToRef((try pt.singleMutPtrType(site.child_r_ty)).toIntern()),
                     ctx.casted_idx.toRef(),
-                    ctx.spill_base + marker_spill_idx,
+                    spillSlot(ctx.spill_base, marker_spill_idx),
                 );
                 const merge_slot_store = try writer.appendStore(merge_slot_ptr.toRef(), child_result_load.toRef());
                 try else_arm.appendSlice(gpa, &.{ merge_slot_ptr, merge_slot_store });
@@ -8362,15 +8338,12 @@ fn plantElseTail(
             if (use_list.items.len == 0) continue;
             const marker_child_ty = survey.sites.items[marker_spill.site_idx].child_r_ty;
             // Source = marker spill frame slots (done arms already stored; only the source
-            // swapped).
-            var marker_spill_idx: u32 = 0;
-            while (marker_spill_idx < survey.spill_values.items.len) : (marker_spill_idx += 1)
-                if (survey.spill_values.items[marker_spill_idx] == marker_spill.marker) break;
-            if (marker_spill_idx >= survey.spill_values.items.len) unreachable; // survey already registered
+            // swapped). survey already registered marker_spill.marker.
+            const marker_spill_idx = spillIndexOf(survey, marker_spill.marker) orelse unreachable;
             const marker_slot_ptr = try writer.appendFieldPtr(
                 Air.internedToRef((try pt.singleMutPtrType(marker_child_ty)).toIntern()),
                 ctx.casted_idx.toRef(),
-                ctx.spill_base + marker_spill_idx,
+                spillSlot(ctx.spill_base, marker_spill_idx),
             );
             const marker_slot_load = try writer.appendLoad(Air.internedToRef(marker_child_ty.toIntern()), marker_slot_ptr.toRef());
             try else_arm.appendSlice(gpa, &.{ marker_slot_ptr, marker_slot_load });
@@ -8713,8 +8686,7 @@ fn Walker(comptime SemaPtr: type) type {
                 const operand_count: usize = @intCast(items[payload]);
                 var all_ok = true;
                 var found = false;
-                var k: usize = 0;
-                while (k < operand_count) : (k += 1) {
+                for (0..operand_count) |k| {
                     const extra_ptr = &items[payload + 1 + k];
                     const result = walker.slot(@as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)), walker.writableExtra(extra_ptr), ctx);
                     all_ok = all_ok and result.ok;
@@ -8965,6 +8937,8 @@ fn zAssertLowered(sema: *Sema) Zcu.SemaError!bool {
     defer bodies.deinit(gpa);
     try bodies.append(gpa, main_body);
     var body_idx: usize = 0;
+    // BFS worklist: bodies grows inside the loop, so the bound is re-read every round
+    // (a for-range would snapshot the initial length).
     while (body_idx < bodies.items.len) : (body_idx += 1) {
         if (bodies.items.len > 1024) {
             return false;
