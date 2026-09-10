@@ -10,20 +10,24 @@
 // the replay-recompute path.
 // Expected end state: 42.
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // i32 negative (-21*2=-42) across a suspend plus a source write.
 // Expect: 42 (-42+84).
 z_fn job() u32 {
     var x: i32 = -21;
     const v = x * 2;
     x = 5;
-    @yield();
+    _ = @yield();
     return @intCast(v + 84);
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), job, .{});
-    while (@resume(rt) != 1) {}
-    const got: u32 = rt.result;
+    while (rt.state == .yielded) @resume(rt, .{});
+    const got: u32 = rt.state.done;
     if (got != 42) {
         std.debug.print("FAIL neg-arith-cross: got {d} want 42\n", .{got});
         return error.SnapshotViolation;
