@@ -515,6 +515,14 @@ const ZLoopSite = struct {
     alloc_tys: std.ArrayListUnmanaged(Type),
     arm_owned: std.ArrayListUnmanaged(Air.Inst.Index),
     arm_hints: Air.CondBr.BranchHints,
+    // Resume-road crossing values: head-defined defs used at/after the marker (call
+    // args, arm tail, nested blocks). The head is skipped on the resume road, so each
+    // crossing gets a frame slot (appended at the frame-construction tail): stored at
+    // head end, reloaded in the R1 zone, uses rewritten to the reload. Empty for all
+    // pre-crossing shapes (their heads are dbg-only). Types are snapshotted by prepare
+    // (survey stays free of type queries).
+    cross_defs: std.ArrayListUnmanaged(Air.Inst.Index),
+    cross_tys: std.ArrayListUnmanaged(Type),
     // cond-bit consumer station (bnd-while-cond: cond computation contains a suspend
     // station whose value feeds the cond_br condition bit directly).
     // cond_site=false = purely computed cond (untouched); true = exactly one z_call
@@ -737,6 +745,8 @@ fn zLoopSiteOf(
         .alloc_tys = alloc_tys,
         .arm_owned = arm_owned,
         .arm_hints = cx.data.branch_hints,
+        .cross_defs = .empty,
+        .cross_tys = .empty,
         .body_line = false,
         .cond_site = cond_site,
         .cond_pos = if (cond_site) cpos.? else 0,
@@ -851,6 +861,8 @@ fn zLoopBodySiteOf(sema: *const Sema, fr: ZLoopFrame) ?ZLoopSite {
         .alloc_tys = alloc_tys,
         .arm_owned = arm_owned,
         .arm_hints = pcx.data.branch_hints,
+        .cross_defs = .empty,
+        .cross_tys = .empty,
         .body_line = true,
         .cond_site = false,
         .cond_pos = 0,
@@ -2590,6 +2602,8 @@ fn compPureData(tag: Air.Inst.Tag) bool {
         .cmp_gte_optimized, .cmp_gt_optimized, .cmp_neq_optimized,
         .bool_and, .bool_or, .bit_and, .bit_or, .xor, .not,
         .neg, .neg_optimized, .trunc, .intcast, .intcast_safe, .bitcast,
+        // Total optional constructor (no safety check; loop-arm opt writes):
+        .wrap_optional,
         // Pure optional predicates (no side effects; while-capture cond shapes):
         .is_null, .is_non_null,
         // Pure decoration (no value semantics; plant re-runs identically, zero liveness
@@ -3169,6 +3183,10 @@ const PlantCtx = struct {
     child_slot: u32,
     max_child_ty: Type,
     spill_base: u32,
+    // Resume-road crossing slot base (loop only; appended after spill slots and the
+    // cond-station res slot so no existing numbering shifts; dangling (unused) when the
+    // loop has no crossings).
+    cross_base: u32,
     dispatch_ids: *std.ArrayListUnmanaged(u32),
     frame_ty: Type,
     // Assembly session carrier: everything plantPrepare, plantFrontAssemble and the
@@ -3362,6 +3380,7 @@ fn lowerCompLoop(
     const child_slot = ctx.child_slot;
     const max_child_ty = ctx.max_child_ty;
     const spill_base = ctx.spill_base;
+    const cross_base = ctx.cross_base;
     const dispatch_ids = ctx.dispatch_ids;
     const frame_ty = ctx.frame_ty;
 
@@ -3425,6 +3444,9 @@ fn lowerCompLoop(
     }
     if (ls.pos >= ls.arm_owned.items.len) return false; // Position accounting (consistent
     // with the gate snapshot, belt and suspenders)
+    // Crossing wiring check (prepare snapshots one type per registered def; a mismatch
+    // means the survey/prepare contract drifted).
+    if (ls.cross_defs.items.len != ls.cross_tys.items.len) return false;
     _ = task_ty;
     _ = oc_body;
     _ = pre_code;
@@ -3460,6 +3482,19 @@ fn lowerCompLoop(
         if (ai == ls.marker or ai == ls.inner) continue;
         if (tagOf(sema, ai) == .alloc) continue;
         try new_then.append(gpa, ai);
+    }
+    // Resume-road crossing stores (head defs used past the marker; slots live at the
+    // frame-construction tail). Stored at head end on the first-entry road; the resume
+    // road skips the head and reloads from the frame in the R1 zone below.
+    for (ls.cross_defs.items, 0..) |cross_def, cross_idx| {
+        const cross_ty = ls.cross_tys.items[cross_idx];
+        const slot_ptr = try lw.appendFieldPtr(
+            Air.internedToRef((try pt.singleMutPtrType(cross_ty)).toIntern()),
+            casted_idx.toRef(),
+            @intCast(cross_base + @as(u32, @intCast(cross_idx))),
+        );
+        const slot_store = try lw.appendStore(slot_ptr.toRef(), cross_def.toRef());
+        try new_then.appendSlice(gpa, &.{ slot_ptr, slot_store });
     }
     // setup (child pc=0 + args stored into the child frame; first entry executes in
     // order, re-entry dispatches past; re-running every round = a fresh child call).
@@ -3500,13 +3535,97 @@ fn lowerCompLoop(
         ctp_r.toRef(),
     );
     try new_then.appendSlice(gpa, &.{ ctp_r, ctp_rk });
+    // Resume-road crossing reloads (one SSA def per spilled head value, dominating the
+    // call and the arm tail on both roads; setup above keeps the head originals).
+    var reload_refs: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
+    defer reload_refs.deinit(gpa);
+    for (ls.cross_tys.items, 0..) |cross_ty, cross_idx| {
+        const slot_ptr = try lw.appendFieldPtr(
+            Air.internedToRef((try pt.singleMutPtrType(cross_ty)).toIntern()),
+            casted_idx.toRef(),
+            @intCast(cross_base + @as(u32, @intCast(cross_idx))),
+        );
+        const reload = try lw.appendLoad(Air.internedToRef(cross_ty.toIntern()), slot_ptr.toRef());
+        try new_then.appendSlice(gpa, &.{ slot_ptr, reload });
+        try reload_refs.append(gpa, reload.toRef());
+    }
     const rcany = try lw.appendBitcast(
         Air.internedToRef((try pt.ptrType(.{ .child = .anyopaque_type })).toIntern()),
         ctp_rk.toRef(),
     );
     try new_then.append(gpa, rcany);
+    // Call-site args take the reloads for crossing defs (the resume road never runs
+    // setup; setup above keeps the head originals which dominate it).
+    var call_args: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
+    defer call_args.deinit(gpa);
+    try call_args.appendSlice(gpa, ls.args.items);
+    for (call_args.items) |*call_arg| {
+        if (call_arg.toIndexAllowNone()) |arg_idx| {
+            for (ls.cross_defs.items, 0..) |cross_def, cross_idx| {
+                if (arg_idx == cross_def) {
+                    call_arg.* = reload_refs.items[cross_idx];
+                    break;
+                }
+            }
+        }
+    }
+    // Rewrite post-marker uses of crossing defs to the reloads (arm tail verbatim plus
+    // one level of nested members, mirroring the survey use surface; setup keeps the
+    // originals, so this stays targeted and never flat-scans).
+    var walker = RefWalker{ .sema = sema };
+    for (ls.cross_defs.items, 0..) |cross_def, cross_idx| {
+        const reload = reload_refs.items[cross_idx];
+        for (ls.arm_owned.items[ls.pos + 1 ..]) |tail_inst| {
+            if (tail_inst == ls.marker or tail_inst == ls.inner) continue;
+            if (tagOf(sema, tail_inst) == .block) {
+                const block_payload = dataOf(sema, tail_inst).ty_pl.payload;
+                const view = airViewOf(sema);
+                const block_extra = view.extraData(Air.Block, block_payload);
+                const block_body = bodyOf(
+                    sema.air_extra.items,
+                    block_extra.end,
+                    block_extra.data.body_len,
+                );
+                for (block_body) |member| {
+                    if (tagOf(sema, member) == .cond_br) {
+                        const cond_extra = view.extraData(
+                            Air.CondBr,
+                            dataOf(sema, member).pl_op.payload,
+                        );
+                        const then_body = bodyOf(
+                            sema.air_extra.items,
+                            cond_extra.end,
+                            cond_extra.data.then_body_len,
+                        );
+                        const else_body = bodyOf(
+                            sema.air_extra.items,
+                            cond_extra.end + cond_extra.data.then_body_len,
+                            cond_extra.data.else_body_len,
+                        );
+                        for ([2][]const Air.Inst.Index{ then_body, else_body }) |arm_body| {
+                            for (arm_body) |arm_inst| {
+                                const arm_outcome = try walker.visit(arm_inst, .{
+                                    .replace = .{ .old = cross_def, .new = reload },
+                                });
+                                if (!arm_outcome.ok) return false;
+                            }
+                        }
+                    }
+                    const member_outcome = try walker.visit(member, .{
+                        .replace = .{ .old = cross_def, .new = reload },
+                    });
+                    if (!member_outcome.ok) return false;
+                }
+                continue;
+            }
+            const tail_outcome = try walker.visit(tail_inst, .{
+                .replace = .{ .old = cross_def, .new = reload },
+            });
+            if (!tail_outcome.ok) return false;
+        }
+    }
     const call = try compChildCall(
-        pt, sema, lw, ls.callee_ref, ls.args.items,
+        pt, sema, lw, ls.callee_ref, call_args.items,
         t_arg.toRef(), rcany.toRef(), null_opt,
     );
     try new_then.append(gpa, call);
@@ -4472,6 +4591,8 @@ const PlantSurvey = struct {
             ls.alloc_defs.deinit(gpa);
             ls.alloc_tys.deinit(gpa);
             ls.arm_owned.deinit(gpa);
+            ls.cross_defs.deinit(gpa);
+            ls.cross_tys.deinit(gpa);
         }
         if (self.switch_site) |*sws| {
             for (sws.arms.items) |*arm| {
@@ -4499,7 +4620,7 @@ const PlantSurveyOutcome = union(enum) {
     proceed,
 };
 
-// Nested if-block admission inside a loop suspend-arm tail (read-only, zero mutation;
+// Admit nested if-blocks inside a loop suspend-arm tail (read-only, zero mutation;
 // false keeps the gate rejecting). The admitted block travels whole into the arm tail
 // (assembly carries arm items verbatim; the flat rewrite scan already visits body
 // members, so var-framing covers them with no walker change). Admit iff single-level
@@ -4536,6 +4657,8 @@ fn loopArmNestedBlockOk(
         if (tags[fi] == .arg) safe.put(gpa, @enumFromInt(fi), {}) catch return false;
     }
     for (ls.alloc_defs.items) |ad| safe.put(gpa, ad, {}) catch return false;
+    // Crossing defs verify as safe (their nested uses are rewritten to the R1 reloads).
+    for (ls.cross_defs.items) |cross_def| safe.put(gpa, cross_def, {}) catch return false;
     // Arm-tail defs before the block (same linear region, order preserved into the
     // rebuilt arm; refs to later tail would be forward refs). The marker and inner
     // call are filtered from emission and must never be referenced.
@@ -4559,7 +4682,7 @@ fn loopArmNestedBlockOk(
     return true;
 }
 
-// One-level cond arms inside an admitted nested block (read-only; shares the caller's
+// Check one-level cond arms inside an admitted nested block (read-only; shares the caller's
 // safe set: arm members verify in order against it, then leave it — defs local to one
 // arm must not leak into the other arm or past the cond).
 fn nestedCondArmsOk(
@@ -4594,6 +4717,124 @@ fn nestedCondArmsOk(
             safe.put(gpa, aj, {}) catch return false;
         }
         for (added.items) |aj| _ = safe.remove(aj);
+    }
+    return true;
+}
+
+// Compute resume-road crossings for a loop suspend arm (read-only except filling
+// ls.cross_defs; false keeps the gate rejecting). A head def (pre-marker value) used
+// at/after the marker needs a frame slot: the head is skipped on the resume road while
+// the call args and tail still run. Head-local-only defs need no slot; uses outside
+// the head/tail/args surface (cond code, else arm, function tail) stay rejected -
+// nothing dominates them on the resume road. Assembly stores each crossing at head end
+// and reloads it in the R1 zone (setup keeps the head originals, the call site and
+// tail take the reloads).
+fn loopArmCrossingsOk(
+    sema: *const Sema,
+    arm: []const Air.Inst.Index,
+    ls: *ZLoopSite,
+) Zcu.SemaError!bool {
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    const gpa = sema.gpa;
+    // Head value-def candidates (pre-marker, non-decoration; allocs stay top-level
+    // under var-framing and never spill; non-pure head members die at the discipline
+    // loop below, not crossing business).
+    var candidates: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer candidates.deinit(gpa);
+    for (arm[0..ls.pos]) |head_inst| {
+        const head_tag = tags[@intFromEnum(head_inst)];
+        switch (head_tag) {
+            .dbg_stmt, .dbg_empty_stmt, .alloc, .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => continue,
+            else => {},
+        }
+        // The capture payload is not pure data (safety-checked unwrap) but is the
+        // canonical crossing def; everything else non-pure dies at the discipline
+        // loop below, not crossing business.
+        if (!compPureData(head_tag) and head_tag != .optional_payload) continue;
+        candidates.append(gpa, head_inst) catch return false;
+    }
+    if (candidates.items.len == 0) return true;
+    // Post-marker use surface: tail items plus one level of nested members (the exact
+    // shape the admission gate allows: direct members plus single-level cond arms).
+    var tail_members: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer tail_members.deinit(gpa);
+    const extra_items = sema.air_extra.items;
+    for (arm[ls.pos + 1 ..]) |tail_inst| {
+        if (tail_inst == ls.marker or tail_inst == ls.inner) continue;
+        if (tags[@intFromEnum(tail_inst)] == .block) {
+            const block_payload = datas[@intFromEnum(tail_inst)].ty_pl.payload;
+            const block_extra = airViewOf(sema).extraData(Air.Block, block_payload);
+            const block_body = bodyOf(extra_items, block_extra.end, block_extra.data.body_len);
+            for (block_body) |member| {
+                tail_members.append(gpa, member) catch return false;
+                if (tags[@intFromEnum(member)] != .cond_br) continue;
+                const cond_extra = airViewOf(sema).extraData(
+                    Air.CondBr,
+                    datas[@intFromEnum(member)].pl_op.payload,
+                );
+                const then_body = bodyOf(extra_items, cond_extra.end, cond_extra.data.then_body_len);
+                const else_body = bodyOf(
+                    extra_items,
+                    cond_extra.end + cond_extra.data.then_body_len,
+                    cond_extra.data.else_body_len,
+                );
+                for ([2][]const Air.Inst.Index{ then_body, else_body }) |arm_body| {
+                    for (arm_body) |arm_inst| tail_members.append(gpa, arm_inst) catch return false;
+                }
+            }
+            continue;
+        }
+        tail_members.append(gpa, tail_inst) catch return false;
+    }
+    var walker = FindWalker{ .sema = sema };
+    for (candidates.items) |head_inst| {
+        var used_after = false;
+        for (ls.args.items) |call_arg| {
+            if (call_arg.toIndexAllowNone()) |arg_idx| if (arg_idx == head_inst) {
+                used_after = true;
+                break;
+            };
+        }
+        if (!used_after) for (tail_members.items) |tail_inst| {
+            const tail_outcome = try walker.visit(tail_inst, .{ .find = head_inst });
+            if (!tail_outcome.ok) return false;
+            if (tail_outcome.found) {
+                used_after = true;
+                break;
+            }
+        };
+        if (!used_after) continue;
+        // Outside-use check: any non-decoration user outside the head/tail/args
+        // surface stays rejected (the inner call's arg refs are counted above).
+        const flat_len: u32 = @intCast(sema.air_instructions.len);
+        var cursor: u32 = 0;
+        while (cursor < flat_len) : (cursor += 1) {
+            const user: Air.Inst.Index = @enumFromInt(cursor);
+            if (user == head_inst) continue;
+            const outer_outcome = try walker.visit(user, .{ .find = head_inst });
+            if (!outer_outcome.ok) return false;
+            if (!outer_outcome.found) continue;
+            const user_tag = tags[@intFromEnum(user)];
+            switch (user_tag) {
+                .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => continue,
+                else => {},
+            }
+            if (user == ls.inner) continue;
+            var in_surface = false;
+            for (arm[0..ls.pos]) |member| if (member == user) {
+                in_surface = true;
+                break;
+            };
+            if (in_surface) continue;
+            for (tail_members.items) |member| if (member == user) {
+                in_surface = true;
+                break;
+            };
+            if (in_surface) continue;
+            return false;
+        }
+        ls.cross_defs.append(gpa, head_inst) catch return false;
     }
     return true;
 }
@@ -5453,6 +5694,10 @@ fn plantSurveyShape(
                 bodyOf(sema.air_extra.items, cx.end + cx.data.then_body_len, cx.data.else_body_len);
             if (arm.len != ls.arm_len) return .rejected;
             if (arm[ls.pos] != ls.marker) return .rejected;
+            // Resume-road crossings first (head defs used past the marker take frame
+            // slots; the discipline loop and the arg gate below admit crossing refs
+            // because the rewrite swaps them to reloads).
+            if (!try loopArmCrossingsOk(sema, arm, ls)) return .rejected;
             for (arm, 0..) |ai, k| {
                 if (k == ls.pos) continue;
                 const at = tags[@intFromEnum(ai)];
@@ -5472,15 +5717,28 @@ fn plantSurveyShape(
                         at != .load and at != .dbg_stmt and at != .dbg_empty_stmt)
                         return .rejected;
                 } else if (k < ls.pos) {
-                    if (at != .dbg_stmt and at != .dbg_empty_stmt) return .rejected;
+                    // Head admits pure derivations (loads feeding the marker), the
+                    // optional capture payload (safety-checked at its head position;
+                    // never repositioned, only spilled), plus decoration. Crossing
+                    // computation above spills any post-marker use, the rest stays
+                    // head-local.
+                    if (!compPureData(at) and at != .optional_payload and
+                        at != .dbg_var_ptr and at != .dbg_var_val and at != .dbg_arg_inline)
+                        return .rejected;
                 }
             }
         }
-        // Shared by both shapes: args must be prologue-dominated (.arg / constants used
-        // directly; segment values / markers -> another round).
+        // Shared by both shapes: args must be prologue-dominated (.arg / constants /
+        // crossing reloads at the call site; segment values / markers -> another round).
         for (ls.args.items) |setup_arg| {
             const oi = setup_arg.toIndexAllowNone() orelse continue;
             if (tags[@intFromEnum(oi)] == .arg) continue;
+            var is_crossing = false;
+            for (ls.cross_defs.items) |cross_def| if (cross_def == oi) {
+                is_crossing = true;
+                break;
+            };
+            if (is_crossing) continue;
             return .rejected;
         }
     }
@@ -6414,6 +6672,18 @@ fn plantPrepare(
             try ftypes.append(gpa, view.typeOf(sv.toRef(), ip).toIntern());
             try fvals.append(gpa, .none);
         }
+        // Crossing slots (loop resume-road values: head defs used past the marker; one
+        // slot per def in registration order, exact types snapshotted for assembly;
+        // appended after spills so no existing numbering shifts).
+        if (survey.loop_site) |*loop_ref| {
+            const view = airViewOf(sema);
+            for (loop_ref.cross_defs.items) |cross_def| {
+                const cross_ty = view.typeOf(cross_def.toRef(), ip);
+                try ftypes.append(gpa, cross_ty.toIntern());
+                try fvals.append(gpa, .none);
+                try loop_ref.cross_tys.append(gpa, cross_ty);
+            }
+        }
         break :blk .fromInterned(try ip.getTupleType(
             gpa, pt.tid, .{ .types = ftypes.items, .values = fvals.items },
         ));
@@ -6434,6 +6704,13 @@ fn plantPrepare(
     // Spill slot base = after carriers (marker frame slots take the generic spill
     // registration order).
     const spill_base: u32 = carrier_result + 1;
+    // Crossing slot base = after spill slots (+1 past the loop cond-station res slot,
+    // which squats spill_base when present; loop val-spills never coexist, counted
+    // defensively all the same).
+    var cond_reserve: u32 = 0;
+    if (survey.loop_site) |*loop_ref| cond_reserve = @intFromBool(loop_ref.cond_site);
+    const cross_base: u32 = spill_base + @as(u32, @intCast(survey.spill_values.items.len)) +
+        cond_reserve;
     const t_arg = survey.task_arg orelse return false; // The gate count guarantees the task slot
     // exists, belt and suspenders (before appends, rollbackable)
     // Take frame/result arg positions (hidden param order task/frame/result; the gate
@@ -6752,6 +7029,7 @@ fn plantPrepare(
         .child_slot = child_slot,
         .max_child_ty = survey.max_child_ty,
         .spill_base = spill_base,
+        .cross_base = cross_base,
         .dispatch_ids = dispatch_ids,
         .frame_ty = frame_ty,
         .survey = survey,
