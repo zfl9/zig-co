@@ -593,16 +593,16 @@ fn zLoopFrameOf(
     // Container = single block wrapping a single loop (the wrap body stays stably
     // borrowed after container normalization; body_len read live).
     const wrap_pay = datas[@intFromEnum(wrap_block)].ty_pl.payload;
-    const wbx = view.extraData(Air.Block, wrap_pay);
-    if (wbx.data.body_len != 1) return null;
-    const wbody = bodyOf(sema.air_extra.items, wbx.end, wbx.data.body_len);
+    const wrap_extra = view.extraData(Air.Block, wrap_pay);
+    if (wrap_extra.data.body_len != 1) return null;
+    const wbody = bodyOf(sema.air_extra.items, wrap_extra.end, wrap_extra.data.body_len);
     const loop_inst = wbody[0];
     if (tags[@intFromEnum(loop_inst)] != .loop) return null;
     // The loop body must end with repeat (shared by both shapes; the arm shape
     // additionally requires [single block, repeat], see the arm branch).
-    const lbx = view.extraData(Air.Block, datas[@intFromEnum(loop_inst)].ty_pl.payload);
-    if (lbx.data.body_len == 0) return null;
-    const lbody = bodyOf(sema.air_extra.items, lbx.end, lbx.data.body_len);
+    const loop_extra = view.extraData(Air.Block, datas[@intFromEnum(loop_inst)].ty_pl.payload);
+    if (loop_extra.data.body_len == 0) return null;
+    const lbody = bodyOf(sema.air_extra.items, loop_extra.end, loop_extra.data.body_len);
     if (tags[@intFromEnum(lbody[lbody.len - 1])] != .repeat) return null;
     return .{
         .wrap = wrap_block,
@@ -625,17 +625,17 @@ fn zLoopSiteOf(
     // all admitted, zero enumeration). Other shapes -> try the body-direct branch.
     if (lbody.len != 2 or tags[@intFromEnum(lbody[0])] != .block) return zLoopBodySiteOf(sema, fr);
     const body_block = lbody[0];
-    const bbx = view.extraData(Air.Block, datas[@intFromEnum(body_block)].ty_pl.payload);
-    if (bbx.data.body_len == 0) return null;
-    const bbody = bodyOf(sema.air_extra.items, bbx.end, bbx.data.body_len);
+    const body_extra = view.extraData(Air.Block, datas[@intFromEnum(body_block)].ty_pl.payload);
+    if (body_extra.data.body_len == 0) return null;
+    const bbody = bodyOf(sema.air_extra.items, body_extra.end, body_extra.data.body_len);
     // The body block must end with cond_br (Sema cond evaluates + forks; leading
     // dbg/load/cmp all admitted, zero enumeration).
     const cond = bbody[bbody.len - 1];
     if (tags[@intFromEnum(cond)] != .cond_br) return null;
-    const cx = view.extraData(Air.CondBr, datas[@intFromEnum(cond)].pl_op.payload);
-    const then_arm_body = bodyOf(sema.air_extra.items, cx.end, cx.data.then_body_len);
+    const cond_extra = view.extraData(Air.CondBr, datas[@intFromEnum(cond)].pl_op.payload);
+    const then_arm_body = bodyOf(sema.air_extra.items, cond_extra.end, cond_extra.data.then_body_len);
     const else_arm_body = bodyOf(
-        sema.air_extra.items, cx.end + cx.data.then_body_len, cx.data.else_body_len,
+        sema.air_extra.items, cond_extra.end + cond_extra.data.then_body_len, cond_extra.data.else_body_len,
     );
     // While shape: then arm suspends + else arm exits the loop (exclusive: the suspend
     // arm is always then, else is br-out-of-block). The pillar admits only this shape
@@ -744,7 +744,7 @@ fn zLoopSiteOf(
         .alloc_defs = alloc_defs,
         .alloc_tys = alloc_tys,
         .arm_owned = arm_owned,
-        .arm_hints = cx.data.branch_hints,
+        .arm_hints = cond_extra.data.branch_hints,
         .cross_defs = .empty,
         .cross_tys = .empty,
         .body_line = false,
@@ -794,9 +794,9 @@ fn zLoopBodySiteOf(sema: *const Sema, fr: ZLoopFrame) ?ZLoopSite {
     const pre_block = pre orelse return null;
     // Leading block = single-cond early exit: body ends with cond_br, single br per
     // arm, one arm exits the wrap, one returns to its own block.
-    const pbx = view.extraData(Air.Block, datas[@intFromEnum(pre_block)].ty_pl.payload);
-    if (pbx.data.body_len == 0) return null;
-    const pbody = bodyOf(sema.air_extra.items, pbx.end, pbx.data.body_len);
+    const pre_extra = view.extraData(Air.Block, datas[@intFromEnum(pre_block)].ty_pl.payload);
+    if (pre_extra.data.body_len == 0) return null;
+    const pbody = bodyOf(sema.air_extra.items, pre_extra.end, pre_extra.data.body_len);
     const pcond = pbody[pbody.len - 1];
     if (tags[@intFromEnum(pcond)] != .cond_br) return null;
     const pcx = view.extraData(Air.CondBr, datas[@intFromEnum(pcond)].pl_op.payload);
@@ -1683,8 +1683,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         } else {
             const zp = zsyn_datas[@intFromEnum(zowner)].ty_pl.payload;
             const view = airViewOf(sema);
-            const zbx = view.extraData(Air.Block, zp);
-            const zsrc = bodyOf(sema.air_extra.items, zbx.end, zbx.data.body_len);
+            const zowner_extra = view.extraData(Air.Block, zp);
+            const zsrc = bodyOf(sema.air_extra.items, zowner_extra.end, zowner_extra.data.body_len);
             try zarm.appendSlice(gpa, zsrc);
         }
         var zarm_idx: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
@@ -2079,8 +2079,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         } else {
             const zp = dataOf(sema, zowner).ty_pl.payload;
             const view = airViewOf(sema);
-            const zbx = view.extraData(Air.Block, zp);
-            const zmar = bodyOf(sema.air_extra.items, zbx.end, zbx.data.body_len);
+            const zowner_extra = view.extraData(Air.Block, zp);
+            const zmar = bodyOf(sema.air_extra.items, zowner_extra.end, zowner_extra.data.body_len);
             try zold_body.appendSlice(gpa, zmar);
         }
         // Synthesize the suspend sequence now (one set per point: R numbers differ;
@@ -2192,8 +2192,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             // linearly dominated within the arm, stored as-is; payload must keep the operand).
             const zrp = dataOf(sema, zrowner).pl_op;
             const view = airViewOf(sema);
-            const zrbx = view.extraData(Air.Try, zrp.payload);
-            const zrsrc = bodyOf(sema.air_extra.items, zrbx.end, zrbx.data.body_len);
+            const zrowner_extra = view.extraData(Air.Try, zrp.payload);
+            const zrsrc = bodyOf(sema.air_extra.items, zrowner_extra.end, zrowner_extra.data.body_len);
             try zrarm.appendSlice(gpa, zrsrc);
         } else if (zrb.slot == .case_body or zrb.slot == .switch_else) {
             // Switch arm (helper snapshot; loop_switch_br goes to the next step,
@@ -2204,8 +2204,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         } else {
             const zrp = dataOf(sema, zrowner).ty_pl.payload;
             const view = airViewOf(sema);
-            const zrbx = view.extraData(Air.Block, zrp);
-            const zrsrc = bodyOf(sema.air_extra.items, zrbx.end, zrbx.data.body_len);
+            const zrowner_extra = view.extraData(Air.Block, zrp);
+            const zrsrc = bodyOf(sema.air_extra.items, zrowner_extra.end, zrowner_extra.data.body_len);
             try zrarm.appendSlice(gpa, zrsrc);
         }
         var zrhas = false;
@@ -2685,10 +2685,10 @@ fn zEarlyExitOf(
     if (param_idx > n_users) {
         return null;
     } // Non-user param (hidden param) -> reject
-    const cx = view.extraData(Air.CondBr, datas[@intFromEnum(co)].pl_op.payload);
-    const then_b = bodyOf(sema.air_extra.items, cx.end, cx.data.then_body_len);
+    const cond_extra = view.extraData(Air.CondBr, datas[@intFromEnum(co)].pl_op.payload);
+    const then_b = bodyOf(sema.air_extra.items, cond_extra.end, cond_extra.data.then_body_len);
     const else_b = bodyOf(
-        sema.air_extra.items, cx.end + cx.data.then_body_len, cx.data.else_body_len,
+        sema.air_extra.items, cond_extra.end + cond_extra.data.then_body_len, cond_extra.data.else_body_len,
     );
     var ret_op: ?Air.Inst.Ref = null;
     for (then_b) |ti| {
@@ -2821,10 +2821,10 @@ fn zGuardOf(sema: *const Sema, blk: Air.Inst.Index) bool {
     const bbody = bodyOf(sema.air_extra.items, bex.end, bex.data.body_len);
     const cond = bbody[0];
     if (tags[@intFromEnum(cond)] != .cond_br) return false;
-    const cx = view.extraData(Air.CondBr, datas[@intFromEnum(cond)].pl_op.payload);
-    const then_b = bodyOf(sema.air_extra.items, cx.end, cx.data.then_body_len);
+    const cond_extra = view.extraData(Air.CondBr, datas[@intFromEnum(cond)].pl_op.payload);
+    const then_b = bodyOf(sema.air_extra.items, cond_extra.end, cond_extra.data.then_body_len);
     const else_b = bodyOf(
-        sema.air_extra.items, cx.end + cx.data.then_body_len, cx.data.else_body_len,
+        sema.air_extra.items, cond_extra.end + cond_extra.data.then_body_len, cond_extra.data.else_body_len,
     );
     const isBrArm = struct {
         fn f(inst_tag: []const Air.Inst.Tag, arm: []const Air.Inst.Index) bool {
@@ -2868,11 +2868,13 @@ fn zInGuard(sema: *const Sema, guards: []const Air.Inst.Index, user: Air.Inst.In
         for (bbody) |m| {
             if (m == user) return true;
             if (tags[@intFromEnum(m)] != .cond_br) continue;
-            const cx = view.extraData(Air.CondBr, datas[@intFromEnum(m)].pl_op.payload);
-            const then_b = bodyOf(sema.air_extra.items, cx.end, cx.data.then_body_len);
+            const cond_extra = view.extraData(Air.CondBr, datas[@intFromEnum(m)].pl_op.payload);
+            const then_b = bodyOf(sema.air_extra.items, cond_extra.end, cond_extra.data.then_body_len);
             for (then_b) |a| if (a == user) return true;
             const else_b = bodyOf(
-                sema.air_extra.items, cx.end + cx.data.then_body_len, cx.data.else_body_len,
+                sema.air_extra.items,
+                cond_extra.end + cond_extra.data.then_body_len,
+                cond_extra.data.else_body_len,
             );
             for (else_b) |a| if (a == user) return true;
         }
@@ -2889,8 +2891,8 @@ fn zThenHasBody(sema: *const Sema, cond: Air.Inst.Index) bool {
     const datas = sema.air_instructions.items(.data);
     if (tags[@intFromEnum(cond)] != .cond_br) return false;
     const view = airViewOf(sema);
-    const cx = view.extraData(Air.CondBr, datas[@intFromEnum(cond)].pl_op.payload);
-    const then_b = bodyOf(sema.air_extra.items, cx.end, cx.data.then_body_len);
+    const cond_extra = view.extraData(Air.CondBr, datas[@intFromEnum(cond)].pl_op.payload);
+    const then_b = bodyOf(sema.air_extra.items, cond_extra.end, cond_extra.data.then_body_len);
     for (then_b) |ti| {
         const t = tags[@intFromEnum(ti)];
         if (t == .dbg_stmt or t == .dbg_empty_stmt or t == .ret or t == .ret_safe) continue;
@@ -2935,10 +2937,10 @@ fn zEarlyRetOf(
     if (tags[@intFromEnum(cond)] != .cond_br) return null;
     // Validate both arms first (before tasks collection; zero allocation, zero leak;
     // then = ret constant / else = br to own block).
-    const cx = view.extraData(Air.CondBr, datas[@intFromEnum(cond)].pl_op.payload);
-    const then_b = bodyOf(sema.air_extra.items, cx.end, cx.data.then_body_len);
+    const cond_extra = view.extraData(Air.CondBr, datas[@intFromEnum(cond)].pl_op.payload);
+    const then_b = bodyOf(sema.air_extra.items, cond_extra.end, cond_extra.data.then_body_len);
     const else_b = bodyOf(
-        sema.air_extra.items, cx.end + cx.data.then_body_len, cx.data.else_body_len,
+        sema.air_extra.items, cond_extra.end + cond_extra.data.then_body_len, cond_extra.data.else_body_len,
     );
     var ret_op: ?Air.Inst.Ref = null;
     var then_nret: usize = 0; // then real-code count (errdefer inline bodies; always 0 for
@@ -3096,10 +3098,10 @@ fn zCatchOf(sema: *const Sema, blk: Air.Inst.Index) bool {
     if (tags[@intFromEnum(eno)] != .is_non_err) return false;
     if (datas[@intFromEnum(eno)].un_op.toIndex() != fcall) return false;
     // Read both arms (then/else body index tables).
-    const cx = view.extraData(Air.CondBr, datas[@intFromEnum(cond)].pl_op.payload);
-    const then_b = bodyOf(sema.air_extra.items, cx.end, cx.data.then_body_len);
+    const cond_extra = view.extraData(Air.CondBr, datas[@intFromEnum(cond)].pl_op.payload);
+    const then_b = bodyOf(sema.air_extra.items, cond_extra.end, cond_extra.data.then_body_len);
     const else_b = bodyOf(
-        sema.air_extra.items, cx.end + cx.data.then_body_len, cx.data.else_body_len,
+        sema.air_extra.items, cond_extra.end + cond_extra.data.then_body_len, cond_extra.data.else_body_len,
     );
     if (then_b.len == 0 or else_b.len == 0) return false;
     // then arm: at most unwrap_errunion_payload + tail br (valued, target = blk).
@@ -3662,11 +3664,11 @@ fn lowerCompLoop(
     // station assembly new_then, else as-is).
     if (ls.cond_site) {
         const fresh_cb = airViewOf(sema);
-        const cbx = fresh_cb.extraData(
+        const cond_block_extra = fresh_cb.extraData(
             Air.Block,
             dataOf(sema, ls.loop_body).ty_pl.payload,
         );
-        const bbody_old = bodyOf(sema.air_extra.items, cbx.end, cbx.data.body_len);
+        const bbody_old = bodyOf(sema.air_extra.items, cond_block_extra.end, cond_block_extra.data.body_len);
         var new_bbody: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer new_bbody.deinit(gpa);
         // Pre-station original code (dbg etc.; the locator gate guarantees only dbg before
@@ -3762,13 +3764,15 @@ fn lowerCompLoop(
     // reallocation dangles); extraData uses a live-fetched Air.
     if (!ls.body_line) {
         const fresh_air = airViewOf(sema);
-        const cx = fresh_air.extraData(
+        const cond_extra = fresh_air.extraData(
             Air.CondBr,
             dataOf(sema, ls.cond).pl_op.payload,
         );
-        const old_then = bodyOf(sema.air_extra.items, cx.end, cx.data.then_body_len);
+        const old_then = bodyOf(sema.air_extra.items, cond_extra.end, cond_extra.data.then_body_len);
         const old_else = bodyOf(
-            sema.air_extra.items, cx.end + cx.data.then_body_len, cx.data.else_body_len,
+            sema.air_extra.items,
+            cond_extra.end + cond_extra.data.then_body_len,
+            cond_extra.data.else_body_len,
         );
         const keep_other: []const Air.Inst.Index = if (ls.then_arm) old_else else old_then;
         var keep_owned: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -3795,11 +3799,11 @@ fn lowerCompLoop(
         // Slice hygiene: land the fresh body in an ArrayList first (extra
         // reallocation-safe during appends), then write back the whole payload.
         const fresh_loop = airViewOf(sema);
-        const lbx = fresh_loop.extraData(
+        const loop_extra = fresh_loop.extraData(
             Air.Block,
             dataOf(sema, ls.loop_body).ty_pl.payload,
         );
-        const old_lbody = bodyOf(sema.air_extra.items, lbx.end, lbx.data.body_len);
+        const old_lbody = bodyOf(sema.air_extra.items, loop_extra.end, loop_extra.data.body_len);
         var new_lbody: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer new_lbody.deinit(gpa);
         try new_lbody.appendSlice(gpa, old_lbody[0..ls.pos]);
@@ -4435,11 +4439,11 @@ fn lowerCompLoopBodyFast(
     // rebuilt; the loop instruction payload points back).
     {
         const fresh_loop = airViewOf(sema);
-        const lbx = fresh_loop.extraData(
+        const loop_extra = fresh_loop.extraData(
             Air.Block,
             dataOf(sema, ls.loop_body).ty_pl.payload,
         );
-        const old_lbody = bodyOf(sema.air_extra.items, lbx.end, lbx.data.body_len);
+        const old_lbody = bodyOf(sema.air_extra.items, loop_extra.end, loop_extra.data.body_len);
         if (old_lbody.len != ls.arm_len) return false;
         if (old_lbody[ls.pos] != ls.marker) return false;
         const new_loop_pay = try sema.addExtra(Air.Block{ .body_len = @intCast(new_body.items.len) });
@@ -4634,50 +4638,53 @@ const PlantSurveyOutcome = union(enum) {
 // work, not this gate.
 fn loopArmNestedBlockOk(
     sema: *const Sema,
-    blk: Air.Inst.Index,
+    outer_block: Air.Inst.Index,
     arm: []const Air.Inst.Index,
-    blk_pos: usize,
+    block_pos: usize,
     ls: *const ZLoopSite,
 ) Zcu.SemaError!bool {
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     const gpa = sema.gpa;
-    const bpay = datas[@intFromEnum(blk)].ty_pl.payload;
-    const btmp = airViewOf(sema);
-    const bex = btmp.extraData(Air.Block, bpay);
-    const bbody = bodyOf(sema.air_extra.items, bex.end, bex.data.body_len);
+    const block_payload = datas[@intFromEnum(outer_block)].ty_pl.payload;
+    const block_extra = airViewOf(sema).extraData(Air.Block, block_payload);
+    const block_body = bodyOf(sema.air_extra.items, block_extra.end, block_extra.data.body_len);
     var walker = FindWalker{ .sema = sema };
     var safe: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer safe.deinit(gpa);
     // Prologue-dominated roots (.arg is always live) plus registered var-allocs
     // (their users become frame-slot refs under the rewrite).
     const flat_len: u32 = @intCast(sema.air_instructions.len);
-    var fi: u32 = 0;
-    while (fi < flat_len) : (fi += 1) {
-        if (tags[fi] == .arg) safe.put(gpa, @enumFromInt(fi), {}) catch return false;
+    var cursor: u32 = 0;
+    while (cursor < flat_len) : (cursor += 1) {
+        if (tags[cursor] == .arg) safe.put(gpa, @enumFromInt(cursor), {}) catch return false;
     }
-    for (ls.alloc_defs.items) |ad| safe.put(gpa, ad, {}) catch return false;
+    for (ls.alloc_defs.items) |alloc_def| safe.put(gpa, alloc_def, {}) catch return false;
     // Crossing defs verify as safe (their nested uses are rewritten to the R1 reloads).
     for (ls.cross_defs.items) |cross_def| safe.put(gpa, cross_def, {}) catch return false;
     // Arm-tail defs before the block (same linear region, order preserved into the
     // rebuilt arm; refs to later tail would be forward refs). The marker and inner
     // call are filtered from emission and must never be referenced.
-    for (arm[ls.pos + 1 .. blk_pos]) |ai| {
-        if (ai == ls.marker or ai == ls.inner) continue;
-        safe.put(gpa, ai, {}) catch return false;
+    for (arm[ls.pos + 1 .. block_pos]) |tail_inst| {
+        if (tail_inst == ls.marker or tail_inst == ls.inner) continue;
+        safe.put(gpa, tail_inst, {}) catch return false;
     }
-    for (bbody) |bi| {
-        const bt = tags[@intFromEnum(bi)];
-        const admitted = compPureData(bt) or bt == .store or bt == .store_safe or
-            bt == .br or bt == .cond_br;
+    for (block_body) |member| {
+        const member_tag = tags[@intFromEnum(member)];
+        const admitted = switch (member_tag) {
+            .store, .store_safe, .br, .cond_br => true,
+            else => compPureData(member_tag),
+        };
         if (!admitted) return false;
-        if (bt == .br and datas[@intFromEnum(bi)].br.block_inst != blk) return false;
-        if (bt == .cond_br) {
-            if (!try nestedCondArmsOk(sema, bi, blk, &walker, &safe)) return false;
+        if (member_tag == .br) {
+            if (datas[@intFromEnum(member)].br.block_inst != outer_block) return false;
         }
-        const oc = try walker.visit(bi, .{ .verify = &safe });
-        if (!oc.ok) return false;
-        safe.put(gpa, bi, {}) catch return false;
+        if (member_tag == .cond_br) {
+            if (!try nestedCondArmsOk(sema, member, outer_block, &walker, &safe)) return false;
+        }
+        const outcome = try walker.visit(member, .{ .verify = &safe });
+        if (!outcome.ok) return false;
+        safe.put(gpa, member, {}) catch return false;
     }
     return true;
 }
@@ -4688,35 +4695,43 @@ fn loopArmNestedBlockOk(
 fn nestedCondArmsOk(
     sema: *const Sema,
     cond: Air.Inst.Index,
-    blk: Air.Inst.Index,
+    outer_block: Air.Inst.Index,
     walker: *FindWalker,
     safe: *std.AutoHashMapUnmanaged(Air.Inst.Index, void),
 ) Zcu.SemaError!bool {
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     const gpa = sema.gpa;
-    const cx = airViewOf(sema).extraData(
+    const cond_extra = airViewOf(sema).extraData(
         Air.CondBr,
         datas[@intFromEnum(cond)].pl_op.payload,
     );
-    const xitems = sema.air_extra.items;
-    const then_b = bodyOf(xitems, cx.end, cx.data.then_body_len);
-    const else_b = bodyOf(xitems, cx.end + cx.data.then_body_len, cx.data.else_body_len);
-    for ([2][]const Air.Inst.Index{ then_b, else_b }) |ab| {
-        var added: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-        defer added.deinit(gpa);
-        for (ab) |aj| {
-            const ajt = tags[@intFromEnum(aj)];
-            const admitted = compPureData(ajt) or ajt == .store or ajt == .store_safe or
-                ajt == .br;
+    const extra_items = sema.air_extra.items;
+    const then_body = bodyOf(extra_items, cond_extra.end, cond_extra.data.then_body_len);
+    const else_body = bodyOf(
+        extra_items,
+        cond_extra.end + cond_extra.data.then_body_len,
+        cond_extra.data.else_body_len,
+    );
+    for ([2][]const Air.Inst.Index{ then_body, else_body }) |arm_body| {
+        var arm_added: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        defer arm_added.deinit(gpa);
+        for (arm_body) |arm_inst| {
+            const arm_tag = tags[@intFromEnum(arm_inst)];
+            const admitted = switch (arm_tag) {
+                .store, .store_safe, .br => true,
+                else => compPureData(arm_tag),
+            };
             if (!admitted) return false;
-            if (ajt == .br and datas[@intFromEnum(aj)].br.block_inst != blk) return false;
-            const ao = try walker.visit(aj, .{ .verify = safe });
-            if (!ao.ok) return false;
-            added.append(gpa, aj) catch return false;
-            safe.put(gpa, aj, {}) catch return false;
+            if (arm_tag == .br) {
+                if (datas[@intFromEnum(arm_inst)].br.block_inst != outer_block) return false;
+            }
+            const outcome = try walker.visit(arm_inst, .{ .verify = safe });
+            if (!outcome.ok) return false;
+            arm_added.append(gpa, arm_inst) catch return false;
+            safe.put(gpa, arm_inst, {}) catch return false;
         }
-        for (added.items) |aj| _ = safe.remove(aj);
+        for (arm_added.items) |arm_inst| _ = safe.remove(arm_inst);
     }
     return true;
 }
@@ -5687,11 +5702,15 @@ fn plantSurveyShape(
             }
         } else {
             const view = airViewOf(sema);
-            const cx = view.extraData(Air.CondBr, datas[@intFromEnum(ls.cond)].pl_op.payload);
+            const cond_extra = view.extraData(Air.CondBr, datas[@intFromEnum(ls.cond)].pl_op.payload);
             const arm: []const Air.Inst.Index = if (ls.then_arm)
-                bodyOf(sema.air_extra.items, cx.end, cx.data.then_body_len)
+                bodyOf(sema.air_extra.items, cond_extra.end, cond_extra.data.then_body_len)
             else
-                bodyOf(sema.air_extra.items, cx.end + cx.data.then_body_len, cx.data.else_body_len);
+                bodyOf(
+                    sema.air_extra.items,
+                    cond_extra.end + cond_extra.data.then_body_len,
+                    cond_extra.data.else_body_len,
+                );
             if (arm.len != ls.arm_len) return .rejected;
             if (arm[ls.pos] != ls.marker) return .rejected;
             // Resume-road crossings first (head defs used past the marker take frame
