@@ -371,6 +371,25 @@ fn outerTopPos(
     return pos_of.get(current);
 }
 
+/// Position of an instruction inside a suspend body: the direct member's index, or for a
+/// deeper nested member the index of its outermost ancestor that is a direct member of
+/// that body. null when the instruction is not under the body. Deeper nesting cannot use
+/// `arm_idx_of` directly, but it still lives at one position of the suspend body, which
+/// decides the suspend-side classification (before vs after the yield).
+fn suspendBodyPos(
+    survey: *const CfgSurvey,
+    arm_idx_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, u32),
+    suspend_body: u32,
+    inst: Air.Inst.Index,
+) ?u32 {
+    var current = inst;
+    while (true) {
+        const body_idx = survey.body_of.get(current) orelse return null;
+        if (body_idx == suspend_body) return arm_idx_of.get(current);
+        current = survey.bodies.items[body_idx].owner orelse return null;
+    }
+}
+
 // ==== Part 4: zTodo + leaf narrow gate ====
 /// plant-label: classified TODO lines (explicitly reject before mutating; return false
 /// for the caller to return directly). Slice ownership (single mapping point, so call
@@ -1449,13 +1468,16 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     if (orig_body.items.len == 0) return false;
     const gate_tags = sema.air_instructions.items(.tag);
     const last_tag = gate_tags[@intFromEnum(orig_body.items[orig_body.items.len - 1])];
+    // A trailing noreturn loop terminates the body itself (while(true) with no break; its
+    // yields are nested loop-body points the survey tree carries); every other shape must
+    // end in a ret / control tail that reaches the DONE tail.
     if (last_tag != .ret_safe and last_tag != .ret and last_tag != .cond_br and
-        last_tag != .switch_br) return false;
+        last_tag != .switch_br and last_tag != .loop) return false;
     if (!survey.complete) return false;
-    for (orig_body.items) |inst| {
+    for (orig_body.items[0 .. orig_body.items.len - 1]) |inst| {
         switch (gate_tags[@intFromEnum(inst)]) {
-            // Back edges (top-level .loop always rejected: the splitter only recognizes
-            // nested bodies; a top-level back edge has no segment meaning).
+            // Back edges: only the trailing noreturn loop is admitted; a loop in the body
+            // middle has no meaning for the label model.
             .loop,
             // Divergent: always skipped (kept defensively; unreachable in
             // straight-line-body AIR anyway).
@@ -1846,7 +1868,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 if (!visit_result.found) continue;
                 var is_crossing = false;
                 var is_merge = false;
-                if (arm_idx_of.get(user)) |arm_pos| {
+                if (suspendBodyPos(&survey, &arm_idx_of, yield_point.body, user)) |arm_pos| {
                     if (arm_pos > yield_pos) is_crossing = true;
                 } else if (pos_of.get(user)) |user_pos| {
                     if (user_pos > owner_pos) {
