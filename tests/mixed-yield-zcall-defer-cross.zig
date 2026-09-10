@@ -29,7 +29,7 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), worker, .{});
     while (@resume(rt) == 0) {}
-    // leaf 1→2, leaf 2→3: sum=0+2=2 yield, +3=5 yield, +10=15 yield,
+    // leaf 1->2, leaf 2->3: sum=0+2=2 yield, +3=5 yield, +10=15 yield,
     // +20=35; after return evaluates 35 the defer runs (sink=100) and the errdefer does not.
     if (rt.result != 35) @panic("mixed defer fail");
     if (defer_sink != 100) @panic("mixed defer not executed");

@@ -22,7 +22,7 @@ pub fn main() !void {
     var sig: u8 = undefined;
     while (true) { sig = @resume(rt); if (sig == 1) break; }
     if (rt.result != 30) std.debug.panic("want 21, got {d}", .{rt.result});
-    // maybe(20) → error.TooBig → catch 7 → b=7, w=14 → 21
+    // maybe(20) -> error.TooBig -> catch 7 -> b=7, w=14 -> 21
     const rt2 = try @spawn(alloc, chef, .{20});
     while (true) { sig = @resume(rt2); if (sig == 1) break; }
     if (rt2.result != 21) std.debug.panic("want 36, got {d}", .{rt2.result});

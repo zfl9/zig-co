@@ -19,6 +19,6 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{});
     while (@resume(rt) != 1) {}
-    // a1=1+9+1=11, a9=11, a10=13, a2=(2+10+1)&0xFF=13 → 48
+    // a1=1+9+1=11, a9=11, a10=13, a2=(2+10+1)&0xFF=13 -> 48
     if (rt.result != 48) std.debug.panic("want 48 got {d}", .{rt.result});
 }

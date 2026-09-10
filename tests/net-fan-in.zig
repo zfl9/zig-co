@@ -34,8 +34,8 @@ pub fn main() !void {
         }
         if (all_done) break;
     }
-    // worker0: (1+1)*10*2=40? a=10,b=110 → 120; worker1: a=20,b=120 → 140;
-    // worker2: a=30,b=130 → 160; sum=420
+    // worker0: (1+1)*10*2=40? a=10,b=110 -> 120; worker1: a=20,b=120 -> 140;
+    // worker2: a=30,b=130 -> 160; sum=420
     const sum = tasks[0].result + tasks[1].result + tasks[2].result;
     if (sum != 420) std.debug.panic("fan-in sum want 420, got {d}", .{sum});
 }

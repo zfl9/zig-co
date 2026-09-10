@@ -14,7 +14,7 @@ z_fn worker() u32 {
     seq += 1; // segment 0, does not cross a suspend
     const a = z_call leaf(seq); // argument = 1, evaluated once
     @yield();
-    std.debug.print("r{d} ", .{a * 10 + seq}); // a=1, seq=1 → 11
+    std.debug.print("r{d} ", .{a * 10 + seq}); // a=1, seq=1 -> 11
     return a;
 }
 pub fn main() !void {

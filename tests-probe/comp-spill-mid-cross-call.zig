@@ -17,9 +17,9 @@ z_fn leafB(v: u32) void {
     g = g + 1000;
 }
 z_fn comp() u32 {
-    z_call leafA(); // g: 1 → 11
+    z_call leafA(); // g: 1 -> 11
     const y = g * 2; // seg1 def y=22 (used in the tail segment)
-    z_call leafB(100); // g: 111 → 1111
+    z_call leafB(100); // g: 111 -> 1111
     return y + g; // 22+1111=1133
 }
 pub fn main() !void {

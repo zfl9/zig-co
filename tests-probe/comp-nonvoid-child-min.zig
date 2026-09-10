@@ -56,7 +56,7 @@ pub fn main() !void {
     @resume(t2, .{});
     switch (t2.state) {
         .done => |v| {
-            // leafV: g=1, yield; resume→return 101; leafW: g=1001 yield;
+            // leafV: g=1, yield; resume->return 101; leafW: g=1001 yield;
             // resume -> tail: a+g = 101+1001 = 1102.
             if (v != 1102) return error.BadResB;
         },

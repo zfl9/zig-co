@@ -20,8 +20,8 @@ z_fn leafB(v: u32) void {
 }
 z_fn comp() u32 {
     const x = g + 5; // seg0 def x=5
-    z_call leafA(); // g: 1 → 11
-    z_call leafB(100); // g: 111 → 1111
+    z_call leafA(); // g: 1 -> 11
+    z_call leafB(100); // g: 111 -> 1111
     const y = g * 2; // tail-segment def y=2222 (does not cross segments)
     return x + y + g; // x used across segments: 5+2222+1111=3338
 }

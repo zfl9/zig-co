@@ -19,7 +19,7 @@ pub fn main() !void {
     var sig = @resume(rt);
     while (sig != 1) sig = @resume(rt);
     if (@resume(rt) != 1) @panic("ldone broken");
-    // leaf(21)*2=42 → mid +1=43 → root +1=44
+    // leaf(21)*2=42 -> mid +1=43 -> root +1=44
     if (rt.result != 44) @panic("want nested z_call chain = 44");
     std.debug.print("ok {d}\n", .{rt.result});
 }

@@ -16,7 +16,7 @@ z_fn comp() u32 {
         z_call leaf(v);
         acc += g;
     }
-    return acc; // g=1,3,6 → acc=1,4,10
+    return acc; // g=1,3,6 -> acc=1,4,10
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};

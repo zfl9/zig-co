@@ -23,7 +23,7 @@ z_fn comp() u32 {
             opt = 7;
         }
     }
-    return acc; // acc=5,17,36,62,95,135 → 135
+    return acc; // acc=5,17,36,62,95,135 -> 135
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};

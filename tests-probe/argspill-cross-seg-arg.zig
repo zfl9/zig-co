@@ -18,7 +18,7 @@ z_fn leafB(v: u32) void {
 }
 z_fn comp() u32 {
     const a = g + 5; // seg0 def a=5 (survives across z_call(0))
-    z_call leafA(); // g: 1 → 11
+    z_call leafA(); // g: 1 -> 11
     z_call leafB(a); // g: 16 -> 1016 (argument spilled across segments)
     return g + 5; // 1021
 }

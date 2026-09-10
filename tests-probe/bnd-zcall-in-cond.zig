@@ -24,7 +24,7 @@ z_fn comp() u32 {
     } else {
         z_call leafA(100);
     }
-    return g; // g=1→false→else→g=101
+    return g; // g=1->false->else->g=101
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};

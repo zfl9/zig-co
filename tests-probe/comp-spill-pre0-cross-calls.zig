@@ -19,8 +19,8 @@ z_fn leafB() void {
 }
 z_fn comp() u32 {
     const x = g + 5; // seg0 def x=5
-    z_call leafA(); // g: 1 → 11
-    z_call leafB(); // g: 111 → 1111
+    z_call leafA(); // g: 1 -> 11
+    z_call leafB(); // g: 111 -> 1111
     return x + g; // the tail uses x (surviving across 2 z_calls): 5+1111=1116
 }
 pub fn main() !void {

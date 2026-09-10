@@ -42,5 +42,5 @@ pub fn main() !void {
         .done => {},
         else => return error.NotDone,
     }
-    if (g != 302) return error.WrongSeg2; // 201+100=301 → tail +1 = 302
+    if (g != 302) return error.WrongSeg2; // 201+100=301 -> tail +1 = 302
 }

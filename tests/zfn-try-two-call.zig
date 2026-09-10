@@ -28,6 +28,6 @@ pub fn main() !void {
         if (n > 8) std.debug.panic("zfn-try-two-call: too many resumes", .{});
         if (sig == 1) break;
     }
-    // a=2, b=4 → 6
+    // a=2, b=4 -> 6
     if ((try rt.result) != 6) std.debug.panic("zfn-try-two-call: want 6, got {d}", .{try rt.result});
 }

@@ -18,12 +18,12 @@ z_fn leafB(v: u32) void {
     g = g + 1000;
 }
 z_fn inner() u32 {
-    z_call leafA(); // g: 1 → 11
+    z_call leafA(); // g: 1 -> 11
     return 7;
 }
 z_fn comp() u32 {
     const r = z_call inner(); // r=7; crosses one z_call into the tail segment (spill)
-    z_call leafB(100); // g: 111 → 1111
+    z_call leafB(100); // g: 111 -> 1111
     return r + g; // 7+1111=1118
 }
 pub fn main() !void {

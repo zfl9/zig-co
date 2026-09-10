@@ -41,7 +41,7 @@ pub fn main() !void {
     if (sig[0] != 1 or sig[1] != 1 or sig[2] != 1 or sig[3] != 1) {
         std.debug.panic("epoll-basic: not all done {d}{d}{d}{d}", .{ sig[0], sig[1], sig[2], sig[3] });
     }
-    // conn id=1: proc(1)=100 → +1 = 101 ...
+    // conn id=1: proc(1)=100 -> +1 = 101 ...
     if (tasks[0].result != 101) std.debug.panic("epoll-basic: c0 want 101, got {d}", .{tasks[0].result});
     if (tasks[1].result != 201) std.debug.panic("epoll-basic: c1 want 201, got {d}", .{tasks[1].result});
     if (tasks[2].result != 301) std.debug.panic("epoll-basic: c2 want 301, got {d}", .{tasks[2].result});

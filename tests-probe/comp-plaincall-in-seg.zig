@@ -36,7 +36,7 @@ z_fn comp() void {
     g = a; // 12
     z_call leafA();
     // mid(0): an ordinary call result used intra-segment (m is used only inside the segment)
-    const m = plainAdd(g, 1); // g=22 → 23
+    const m = plainAdd(g, 1); // g=22 -> 23
     g = m; // 23
     plainNoop(); // a void call dead value
     const z = plainAdd(m, 100); // 123, z is used only inside this segment

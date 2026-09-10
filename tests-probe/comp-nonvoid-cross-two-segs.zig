@@ -19,7 +19,7 @@ z_fn leafB(v: u32) void {
 }
 z_fn comp() u32 {
     const r = z_call inner(); // seg0 marker, r=7; crosses one z_call into the tail segment
-    z_call leafB(100); // g: 111 → 1111
+    z_call leafB(100); // g: 111 -> 1111
     return r + 1000 + g; // 7+1000+1111=2118
 }
 pub fn main() !void {

@@ -31,7 +31,7 @@ z_fn comp() void {
     z_call leafA();
     // mid(0): runs after leafA is done (g = 1+10+1 = 12? followed in order)
     const m = g + 1; // an intra-segment def (used in this segment only)
-    g = m; // 12 → g = 13
+    g = m; // 12 -> g = 13
     z_call leafB();
     g = g + 1; // tail: after leafB is done
 }

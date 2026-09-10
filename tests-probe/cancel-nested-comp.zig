@@ -1,5 +1,5 @@
 // Nested cancel propagation: an outer cancel rewinds the inner, which rewinds the outer.
-// outer：z_call inner(1) → z_call leafB(100)；inner：z_call leafA() → ret 7。
+// outer: z_call inner(1) -> z_call leafB(100); inner: z_call leafA() -> ret 7.
 // first drive yields (g=1), then @cancel; the cancel drive wakes leafA at its resume point and it
 // returns naturally -> the done join sees
 // canceling -> inner rewinds (ret 7 never runs, the following leafB never runs); end state canceled, g==11.

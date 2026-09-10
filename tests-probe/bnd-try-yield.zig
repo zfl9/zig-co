@@ -16,7 +16,7 @@ z_fn leaf(v: u32) void {
 z_fn comp(v: u32) u32 {
     const a = fallible(v) catch 0;
     z_call leaf(a);
-    return a + g; // v=5: a=50, g=50 → 100
+    return a + g; // v=5: a=50, g=50 -> 100
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
