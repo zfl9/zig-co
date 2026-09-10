@@ -23,6 +23,10 @@
 // the frame slot
 //        child type against the decl type difference branch.
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 z_fn job() u32 {
     var x: u32 = 0x1234;
     const p: *u8 = @as(*u8, @ptrCast(&x));
@@ -32,6 +36,7 @@ z_fn job() u32 {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), job, .{});
-    while (@resume(rt) != 1) {}
-    std.debug.print("ok: {d}\n", .{rt.result});
+    // No yield: already done if it compiles (re-driving done is UB).
+    while (rt.state == .yielded) @resume(rt, .{});
+    std.debug.print("ok: {d}\n", .{rt.state.done});
 }
