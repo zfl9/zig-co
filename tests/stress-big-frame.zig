@@ -1,4 +1,8 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // Stress: a large frame -- 30 explicit-type locals interleaved with @yield, all surviving across
 // suspends in frame slots.
 // Expect result = sum(2..31) = 495 (every var is force-mutated by +1).
@@ -13,7 +17,7 @@ z_fn big_frame() u32 {
     var l7: u32 = 8;
     var l8: u32 = 9;
     var l9: u32 = 10;
-    @yield();
+    _ = @yield();
     // Force all vars to be mutable (otherwise Zig reports "consider using const");
     // the values become 2..31
     l0 += 1; l1 += 1; l2 += 1; l3 += 1; l4 += 1; l5 += 1; l6 += 1; l7 += 1; l8 += 1; l9 += 1;
@@ -27,7 +31,7 @@ z_fn big_frame() u32 {
     var l17: u32 = 18;
     var l18: u32 = 19;
     var l19: u32 = 20;
-    @yield();
+    _ = @yield();
     l10 += 1; l11 += 1; l12 += 1; l13 += 1; l14 += 1; l15 += 1; l16 += 1; l17 += 1; l18 += 1; l19 += 1;
     var l20: u32 = 21;
     var l21: u32 = 22;
@@ -39,7 +43,7 @@ z_fn big_frame() u32 {
     var l27: u32 = 28;
     var l28: u32 = 29;
     var l29: u32 = 30;
-    @yield();
+    _ = @yield();
     l20 += 1; l21 += 1; l22 += 1; l23 += 1; l24 += 1; l25 += 1; l26 += 1; l27 += 1; l28 += 1; l29 += 1;
     return l0 + l1 + l2 + l3 + l4 + l5 + l6 + l7 + l8 + l9 +
         l10 + l11 + l12 + l13 + l14 + l15 + l16 + l17 + l18 + l19 +
@@ -49,8 +53,7 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const r = try @spawn(alloc, big_frame, .{});
-    var s: u8 = 0;
-    while (s != 1) s = @resume(r);
-    if (r.result != 495) @panic("value mismatch");
+    while (r.state == .yielded) @resume(r, .{});
+    if (r.state.done != 495) return error.ValueMismatch;
     std.debug.print("t:ok\n", .{});
 }
