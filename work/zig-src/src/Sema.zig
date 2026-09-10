@@ -7204,6 +7204,11 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     // numbers; downstream re-checks the full N+3).
     if (callee_ty.zigTypeTag(zcu) == .@"fn") {
         const pre_n = zcu.typeToFunc(callee_ty).?.param_types.len;
+        // A fn type narrower than the hidden prefix cannot be a z_fn; reject with the
+        // callee message instead of underflowing the subtraction below.
+        if (pre_n < z_hidden_param_count) {
+            return sema.fail(block, callee_src, "z_call callee must be a z_fn", .{});
+        }
         if (args_len != pre_n - z_hidden_param_count) {
             return sema.fail(block, callee_src, "expected {d} argument(s), found {d}", .{ pre_n - z_hidden_param_count, args_len });
         }
@@ -7295,6 +7300,11 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     const callee_ty = sema.typeOf(func_ref);
     if (callee_ty.zigTypeTag(zcu) == .@"fn") {
         const pre_n = zcu.typeToFunc(callee_ty).?.param_types.len;
+        // A fn type narrower than the hidden prefix cannot be a z_fn; reject with the
+        // target message instead of underflowing the subtraction below.
+        if (pre_n < z_hidden_param_count) {
+            return sema.fail(block, func_src, "@spawn target must be a z_fn", .{});
+        }
         if (args_len != pre_n - z_hidden_param_count) {
             return sema.fail(block, args_src, "expected {d} argument(s), found {d}", .{ pre_n - z_hidden_param_count, args_len });
         }
