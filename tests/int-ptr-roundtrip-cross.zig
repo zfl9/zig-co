@@ -10,6 +10,10 @@
 // initialization write for a crossing write to x's slot. A bare stack-local root still dangles
 // across segments and is rejected.
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // Pointer -> integer -> pointer round trip (@intFromPtr/@ptrFromInt) with a deref across a suspend.
 // Expect: 42.
 
@@ -17,14 +21,14 @@ z_fn job() u32 {
     var x: u32 = 42;
     const addr = @intFromPtr(&x);
     const p: *u32 = @ptrFromInt(addr);
-    @yield();
+    _ = @yield();
     return p.*;
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), job, .{});
-    while (@resume(rt) != 1) {}
-    const got: u32 = rt.result;
+    while (rt.state == .yielded) @resume(rt, .{});
+    const got: u32 = rt.state.done;
     if (got != 42) {
         std.debug.print("FAIL int-ptr-roundtrip-cross: got {d} want 42\n", .{got});
         return error.SnapshotViolation;
