@@ -1,4 +1,8 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // Multiple pointers, slices and arraylist iterators alive in the same frame
 // 3 slices/pointers alive together across 2 @yields; verifies that multiple container frame slots
 // reload at once.
@@ -8,16 +12,16 @@ z_fn worker() u32 {
     const pa: []u32 = &a;
     const pb: []u32 = &b;
     var sum: u32 = pa[0] + pb[0];
-    @yield();
+    _ = @yield();
     sum += pa[1] + pb[1];
-    @yield();
+    _ = @yield();
     sum += pa[2] + pb[2];
     return sum;
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), worker, .{});
-    while (@resume(rt) == 0) {}
+    while (rt.state == .yielded) @resume(rt, .{});
     // 1+10=11, +2+20=33, +3+30=66
-    if (rt.result != 66) @panic("multi ptr fail");
+    if (rt.state.done != 66) return error.MultiPtrFail;
 }

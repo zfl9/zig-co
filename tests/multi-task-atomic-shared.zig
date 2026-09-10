@@ -3,13 +3,17 @@
 // 3 workers each doing 3 atomic adds, driven interleaved; expect 9.
 
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 
 var g_counter: u32 = 0;
 
 z_fn worker(id: u32) u32 {
     var i: u32 = 0;
     while (i < 3) : (i += 1) {
-        @yield();
+        _ = @yield();
         _ = @atomicRmw(u32, &g_counter, .Add, 1, .monotonic);
     }
     return id * 100 + i;
@@ -18,29 +22,22 @@ z_fn worker(id: u32) u32 {
 pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
     const gpa = gpa_state.allocator();
-    const F = @TypeOf(try @spawn(gpa, worker, .{0}));
-    var tasks: [3]F = undefined;
-    var sig: [3]u8 = .{ 0, 0, 0 };
-    tasks[0] = try @spawn(gpa, worker, .{1});
-    tasks[1] = try @spawn(gpa, worker, .{2});
-    tasks[2] = try @spawn(gpa, worker, .{3});
+    // NOTE: tasks driven round-robin via plain locals (no @TypeOf(spawn) array).
+    const t0 = try @spawn(gpa, worker, .{1});
+    const t1 = try @spawn(gpa, worker, .{2});
+    const t2 = try @spawn(gpa, worker, .{3});
     var round: u32 = 0;
-    while (true) {
+    while (t0.state == .yielded or t1.state == .yielded or t2.state == .yielded) {
         round += 1;
-        if (round > 30) @panic("too many rounds");
-        var all_done = true;
-        for (&sig, 0..) |*s, i| {
-            if (s.* != 1) {
-                s.* = @resume(tasks[i]);
-                if (s.* != 1) all_done = false;
-            }
-        }
-        if (all_done) break;
+        if (round > 30) return error.TooManyRounds;
+        if (t0.state == .yielded) @resume(t0, .{});
+        if (t1.state == .yielded) @resume(t1, .{});
+        if (t2.state == .yielded) @resume(t2, .{});
     }
     // 3 workers x 3 atomic adds = 9
-    if (g_counter != 9) std.debug.panic("counter want 9, got {d}", .{g_counter});
-    if (tasks[0].result != 103 or tasks[1].result != 203 or tasks[2].result != 303) {
-        std.debug.panic("results wrong: {d} {d} {d}", .{ tasks[0].result, tasks[1].result, tasks[2].result });
+    if (g_counter != 9) return error.CounterWant9;
+    if (t0.state.done != 103 or t1.state.done != 203 or t2.state.done != 303) {
+        return error.ResultsWrong;
     }
     std.debug.print("ok: shared atomic counter\n", .{});
 }
