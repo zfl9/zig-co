@@ -1,17 +1,21 @@
 const std = @import("std");
-z_fn pick(a: bool, v: u32) u32 { @yield(); return if (a) v else v * 100; }
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
+z_fn pick(a: bool, v: u32) u32 { _ = @yield(); return if (a) v else v * 100; }
 z_fn worker(n: u32) u32 {
     const x = if (n % 2 == 0) z_call pick(true, n) else z_call pick(false, n);
-    @yield();
+    _ = @yield();
     return x + 1;
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const r1 = try @spawn(alloc, worker, .{@as(u32, 4)});
-    while (@resume(r1) != 1) {}
-    if (r1.result != 5) @panic("want 5");
+    while (r1.state == .yielded) @resume(r1, .{});
+    if (r1.state.done != 5) return error.Want5;
     const r2 = try @spawn(alloc, worker, .{@as(u32, 5)});
-    while (@resume(r2) != 1) {}
-    if (r2.result != 501) @panic("want 501");
+    while (r2.state == .yielded) @resume(r2, .{});
+    if (r2.state.done != 501) return error.Want501;
 }

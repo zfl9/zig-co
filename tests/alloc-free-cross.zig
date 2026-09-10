@@ -4,13 +4,18 @@
 // pointer-derived writes
 // admitted / a dedicated airArg entry slot) now yields 42.
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = error{OutOfMemory}!u32;
+    pub const ResumeArg = struct {};
+};
 // allocator.alloc/free (generic method calls) across a suspend with two allocations.
 // Expect: 42 (6+36). Control from the same family as arena-alloc (a SYM-ZERO crash).
-z_fn job(alloc2: std.mem.Allocator) !u32 {
+// NOTE: inferred error set explicitized (z_fn with inferred error set is rejected).
+z_fn job(alloc2: std.mem.Allocator) error{OutOfMemory}!u32 {
     const p = try alloc2.alloc(u32, 4);
     defer alloc2.free(p);
     p[0] = 6;
-    @yield();
+    _ = @yield();
     const q = try alloc2.alloc(u32, 4);
     defer alloc2.free(q);
     q[0] = 36;
@@ -19,8 +24,8 @@ z_fn job(alloc2: std.mem.Allocator) !u32 {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), job, .{gpa.allocator()});
-    while (@resume(rt) != 1) {}
-    const got: u32 = try rt.result;
+    while (rt.state == .yielded) @resume(rt, .{});
+    const got: u32 = try rt.state.done;
     if (got != 42) {
         std.debug.print("FAIL alloc-free-cross: got {d} want 42\n", .{got});
         return error.SnapshotViolation;
