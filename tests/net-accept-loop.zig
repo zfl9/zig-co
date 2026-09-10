@@ -4,16 +4,20 @@
 // yielding between stages; a new "connection" is spawned dynamically inside the loop. Verifies
 // interleaved completion and correct results.
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 
 z_fn compute(n: u32) u32 {
-    @yield();
+    _ = @yield();
     return n * 100;
 }
 
 z_fn conn(id: u32) u32 {
-    @yield(); // read request (yields waiting for io)
+    _ = @yield(); // read request (yields waiting for io)
     const r = z_call compute(id); // process
-    @yield(); // write response (yields)
+    _ = @yield(); // write response (yields)
     return r + 1;
 }
 
@@ -28,14 +32,23 @@ pub fn main() !void {
     // accept loop: each round resumes every unfinished one (unfair round-robin)
     while (true) {
         rounds += 1;
-        if (rounds > 20) std.debug.panic("accept-loop: too many rounds", .{});
-        if (sig[0] != 1) sig[0] = @resume(c0);
-        if (sig[1] != 1) sig[1] = @resume(c1);
-        if (sig[2] != 1) sig[2] = @resume(c2);
+        if (rounds > 20) return error.TooManyRounds;
+        if (sig[0] != 1) {
+            if (c0.state == .yielded) @resume(c0, .{});
+            if (c0.state == .done or c0.state == .canceled) sig[0] = 1;
+        }
+        if (sig[1] != 1) {
+            if (c1.state == .yielded) @resume(c1, .{});
+            if (c1.state == .done or c1.state == .canceled) sig[1] = 1;
+        }
+        if (sig[2] != 1) {
+            if (c2.state == .yielded) @resume(c2, .{});
+            if (c2.state == .done or c2.state == .canceled) sig[2] = 1;
+        }
         if (sig[0] == 1 and sig[1] == 1 and sig[2] == 1) break;
     }
-    if (c0.result != 1) std.debug.panic("conn0: want 1, got {d}", .{c0.result});
-    if (c1.result != 101) std.debug.panic("conn1: want 101, got {d}", .{c1.result});
-    if (c2.result != 201) std.debug.panic("conn2: want 201, got {d}", .{c2.result});
-    if (rounds < 3 or rounds > 6) std.debug.panic("rounds={d} out of range", .{rounds});
+    if (c0.state.done != 1) return error.Conn0Want1;
+    if (c1.state.done != 101) return error.Conn1Want101;
+    if (c2.state.done != 201) return error.Conn2Want201;
+    if (rounds < 3 or rounds > 6) return error.RoundsOutOfRange;
 }

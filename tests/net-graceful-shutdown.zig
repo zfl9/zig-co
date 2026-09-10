@@ -6,11 +6,16 @@
 // on the normal path.
 const std = @import("std");
 
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
+
 var g_handled: u32 = 0;
 
 z_fn io() u32 {
-    @yield();
-    @yield();
+    _ = @yield();
+    _ = @yield();
     return 1;
 }
 
@@ -23,24 +28,42 @@ z_fn handler(id: u32) u32 {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
-    const F = @TypeOf(try @spawn(alloc, handler, .{0}));
-    var tasks: [4]F = undefined;
+    // NOTE: tasks stay individually named (the pass resolves drives via the same-body
+    // spawn chain; array-stored handles do not lower yet).
+    const t0 = try @spawn(alloc, handler, .{0});
+    const t1 = try @spawn(alloc, handler, .{1});
+    const t2 = try @spawn(alloc, handler, .{2});
+    const t3 = try @spawn(alloc, handler, .{3});
     var sig: [4]u8 = .{ 0, 0, 0, 0 };
-    tasks[0] = try @spawn(alloc, handler, .{0});
-    tasks[1] = try @spawn(alloc, handler, .{1});
-    tasks[2] = try @spawn(alloc, handler, .{2});
-    tasks[3] = try @spawn(alloc, handler, .{3});
     // run one round: all suspend in io
-    for (&sig, 0..) |*s, i| {
-        s.* = @resume(tasks[i]);
-        if (s.* != 0) std.debug.panic("handler{d} should suspend, got {d}", .{ i, s.* });
-    }
+    @resume(t0, .{});
+    if (t0.state != .yielded) return error.Handler0ShouldSuspend;
+    @resume(t1, .{});
+    if (t1.state != .yielded) return error.Handler1ShouldSuspend;
+    @resume(t2, .{});
+    if (t2.state != .yielded) return error.Handler2ShouldSuspend;
+    @resume(t3, .{});
+    if (t3.state != .yielded) return error.Handler3ShouldSuspend;
     // shutdown signal: cancel in bulk plus resume each to completion
-    for (0..4) |i| @cancel(tasks[i]);
-    for (&sig, 0..) |*s, i| {
-        while (s.* != 1) {
-            s.* = @resume(tasks[i]);
-        }
+    @cancel(t0, .{});
+    @cancel(t1, .{});
+    @cancel(t2, .{});
+    @cancel(t3, .{});
+    while (sig[0] != 1) {
+        if (t0.state == .yielded) @resume(t0, .{});
+        if (t0.state == .done or t0.state == .canceled) sig[0] = 1;
     }
-    if (g_handled != 0) std.debug.panic("graceful: handled want 0, got {d}", .{g_handled});
+    while (sig[1] != 1) {
+        if (t1.state == .yielded) @resume(t1, .{});
+        if (t1.state == .done or t1.state == .canceled) sig[1] = 1;
+    }
+    while (sig[2] != 1) {
+        if (t2.state == .yielded) @resume(t2, .{});
+        if (t2.state == .done or t2.state == .canceled) sig[2] = 1;
+    }
+    while (sig[3] != 1) {
+        if (t3.state == .yielded) @resume(t3, .{});
+        if (t3.state == .done or t3.state == .canceled) sig[3] = 1;
+    }
+    if (g_handled != 0) return error.HandledWant0;
 }

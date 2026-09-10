@@ -6,13 +6,18 @@
 // cooperative termination via a flag.
 const std = @import("std");
 
+pub const ztask_meta = struct {
+    pub const ResultType = void;
+    pub const ResumeArg = struct {};
+};
+
 var g_beats: u32 = 0;
 var g_stop: bool = false;
 
 z_fn heartbeat() void {
     while (!g_stop) {
         g_beats += 1; // send one heartbeat
-        @yield();
+        _ = @yield();
     }
     // observes stop -> exits gracefully
 }
@@ -21,18 +26,17 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, heartbeat, .{});
-    var sig: u8 = 0;
     var round: u32 = 0;
-    while (sig != 1) {
+    while (rt.state == .yielded) {
         round += 1;
-        if (round > 100) std.debug.panic("heartbeat: stuck", .{});
-        sig = @resume(rt);
+        if (round > 100) return error.Stuck;
+        @resume(rt, .{});
         if (round == 5) g_stop = true; // notify stop at round 5
     }
     // Timing: g_stop is set only after round 5's resume returns -> the loop condition inside that
     // resume is still false
     // (it skips another heartbeat, 6 in total); round 6's resume observes
     // g_stop and exits.
-    if (g_beats != 6) std.debug.panic("beats want 6, got {d}", .{g_beats});
-    if (round != 6) std.debug.panic("rounds want 6, got {d}", .{round});
+    if (g_beats != 6) return error.BeatsWant6;
+    if (round != 6) return error.RoundsWant6;
 }
