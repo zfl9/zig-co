@@ -1,4 +1,8 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // An extra-wide frame with 80+ live values across 3 suspends (stress-big-frame has only ~15 live values)
 // 80 u32 locals across 3 @yields (the worst path for Air spilling plus frame-slot reload); each
 // segment adds 1 and then verifies.
@@ -19,11 +23,11 @@ z_fn worker() u32 {
     const v65: u32 = 65; const v66: u32 = 66; const v67: u32 = 67; const v68: u32 = 68; const v69: u32 = 69;
     var v70: u32 = 70; var v71: u32 = 71; const v72: u32 = 72; const v73: u32 = 73; const v74: u32 = 74;
     const v75: u32 = 75; const v76: u32 = 76; const v77: u32 = 77; const v78: u32 = 78; const v79: u32 = 79;
-    @yield();
+    _ = @yield();
     v0 += 1; v10 += 1; v20 += 1; v30 += 1; v40 += 1; v50 += 1; v60 += 1; v70 += 1;
-    @yield();
+    _ = @yield();
     v1 += 1; v11 += 1; v21 += 1; v31 += 1; v41 += 1; v51 += 1; v61 += 1; v71 += 1;
-    @yield();
+    _ = @yield();
     var sum: u32 = 0;
     sum += v0 + v1 + v2 + v3 + v4 + v5 + v6 + v7 + v8 + v9;
     sum += v10 + v11 + v12 + v13 + v14 + v15 + v16 + v17 + v18 + v19;
@@ -38,7 +42,7 @@ z_fn worker() u32 {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), worker, .{});
-    while (@resume(rt) == 0) {}
+    while (rt.state == .yielded) @resume(rt, .{});
     // sum(0..79)=3160; each crossing adds 1 to 8 values, so +16 -> 3176
-    if (rt.result != 3176) @panic("wide frame mismatch");
+    if (rt.state.done != 3176) return error.WideFrameMismatch;
 }

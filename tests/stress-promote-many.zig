@@ -1,36 +1,39 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // Stress: 8 z_call promotion slots plus a dependency chain -- each const result is used across later suspends
 // and they form arithmetic dependencies on each other (a later const's add depends on an earlier value).
 // Expect result = 1+2+...+8 = 36.
 z_fn leaf(v: u32) u32 {
-    @yield();
+    _ = @yield();
     return v;
 }
 z_fn many() u32 {
     const a = z_call leaf(1);
-    @yield();
+    _ = @yield();
     const b = z_call leaf(2);
-    @yield();
+    _ = @yield();
     const c = z_call leaf(3);
-    @yield();
+    _ = @yield();
     const d = z_call leaf(4);
-    @yield();
+    _ = @yield();
     const e = z_call leaf(5);
-    @yield();
+    _ = @yield();
     const f = z_call leaf(6);
-    @yield();
+    _ = @yield();
     const g = z_call leaf(7);
-    @yield();
+    _ = @yield();
     const h = z_call leaf(8);
-    @yield();
+    _ = @yield();
     return a + b + c + d + e + f + g + h;
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const r = try @spawn(alloc, many, .{});
-    var s: u8 = 0;
-    while (s != 1) s = @resume(r);
-    if (r.result != 36) @panic("value mismatch");
+    while (r.state == .yielded) @resume(r, .{});
+    if (r.state.done != 36) return error.ValueMismatch;
     std.debug.print("t:ok\n", .{});
 }
