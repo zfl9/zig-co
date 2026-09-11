@@ -58,7 +58,7 @@ cd work/zig-src
 cmake -B build -DCMAKE_PREFIX_PATH=/usr/lib/llvm-20 \
       -DCMAKE_BUILD_TYPE=Release -DZIG_STAGE3_OPTIMIZE=Debug \
       -DZIG_TARGET_TRIPLE=x86_64-linux-gnu.2.39 -DZIG_TARGET_MCPU=x86_64 \
-      -DZIG_SHARED_LLVM=on -DZIG_EXTRA_BUILD_ARGS="-j8"
+      -DZIG_SHARED_LLVM=on
 cmake --build build -j 8
 # 产物：build/stage3/bin/zig
 ```
@@ -80,8 +80,15 @@ panic 会被优化成 unreachable（SIGSEGV 无输出），`-Dstrip` 再删调�
 | `-DCMAKE_BUILD_TYPE=Release` | zig2 Release（快） | zig2 只是 stage3 构建的驱动进程，必须快 |
 | `-DZIG_SHARED_LLVM=on` | 动态链接系统 `libLLVM-20.so` | 本地开发推荐：链接快、二进制小、峰值内存低 |
 | `-DZIG_TARGET_TRIPLE=x86_64-linux-gnu.2.39` | 显式 target（坑 14/15） | 必须显式而非 native；.2.39 与 Ubuntu 24.04 系统 glibc 2.39 完全匹配 |
-| `-DZIG_EXTRA_BUILD_ARGS="-j8"` | zig build 层并行度 | **必须粘连写 `-j8`**（分号拆坏会报 `unable to parse jobs count ''`） |
-| `cmake --build -j 8` | cmake 层并行度（编译 zig2 的 C/C++） | 与 zig 层分开控制 |
+| `-DZIG_EXTRA_BUILD_ARGS` | 额外 zig build 参数（透传） | **不要**用它传 `-j`（见下）；分号会被 cmake 拆坏 |
+| `cmake --build -j N` | cmake/make 层并行度（gcc 编 C/C++） | 与 zig 层分开控制 |
+
+**并行度策略（两个 `-j` 作用不同，勿混）**：
+
+| 路径 | 编译者 | 策略 |
+|---|---|---|
+| cmake/make bootstrap | **gcc/cc1** 编 11 个 C/C++ 单元（含 229MB `zig1.c` + 249MB `zig2.c`） | **`-j6`**（`cmake --build build -j6`）：不传则完全串行（实测 6 个 2s 任务 = 12.2s vs 2.1s）；不设上限则小内存机器有风险 |
+| `zig2 build`（stage3） | **zig 自身** | **不传 `-j`**：zig 自管线程池与内存预算，默认即全部 CPU 核（`build_runner` 帮助原文 “default is to use all CPU cores”）|
 
 ### 坑 14/15 在 Ubuntu 24.04 的说明
 
@@ -170,7 +177,8 @@ sudo pacman -S llvm20 clang20 lld20
 cmake -B build -DCMAKE_PREFIX_PATH=/usr/lib/llvm20 \
       -DCMAKE_BUILD_TYPE=Release -DZIG_STAGE3_OPTIMIZE=Debug \
       -DZIG_TARGET_TRIPLE=x86_64-linux-gnu -DZIG_TARGET_MCPU=x86_64 \
-      -DZIG_SHARED_LLVM=on -DZIG_EXTRA_BUILD_ARGS="-j6"
+      -DZIG_SHARED_LLVM=on
+cmake --build build -j6
 ```
 
 **坑 14（Arch + gcc 16 专属）**：`-DZIG_TARGET_TRIPLE=native`（默认）时 stage3 链接报
@@ -212,7 +220,7 @@ CMakeLists.txt 的 `-Dstrip` 只在 Debug/RelWithDebInfo 两种配置下不追�
 
 1. **缺 cmake**：pip 用户级安装被 PEP 668 拒绝（externally-managed）；最终系统 apt 安装。
 2. **缺 `libclang-20-dev` / `liblld-20-dev`**：运行时包在但头文件包缺，cmake `find_package(clang 20)` / `find_package(lld 20)` 报 NOTFOUND（`CLANG_INCLUDE_DIRS` / `LLD_LIBRARIES`）。
-3. **`ZIG_EXTRA_BUILD_ARGS` 传 `-j`**：`"-j;8"` 被 cmake 分号拆成两个参数、`8` 丢失，zig build 报 `unable to parse jobs count ''`；改粘连 `-j8` 解决（build_runner 帮助原文 `-j<N>`）。
+3. **`ZIG_EXTRA_BUILD_ARGS` 传 `-j`**：`"-j;8"` 被 cmake 分号拆成两个参数、`8` 丢失，zig build 报 `unable to parse jobs count ''`；改粘连 `-j8` 解决（build_runner 帮助原文 `-j<N>`）。**2026-09-11 起不再用它传 `-j`**：stage3 的并行度完全交给 zig（见 §2.1 的策略表），该变量只作透传通道。
 4. **LLVM 版本**：0.15.2 绑 major 20；本机 20.1.8 与官方 release 的 20.1.2 同系列、ABI 兼容，无需自编 LLVM。
 5. **Ubuntu 24.04 没有 llvm-20 官方包**（只有 llvm-18）——`apt install llvm-20-dev` 直接失败；必须 apt.llvm.org 的 `llvm.sh 20`（见 §1.1）。Ubuntu 隔离目录 `/usr/lib/llvm-20`（带横线）vs Arch `/usr/lib/llvm20`（无横线）——两个脚本已自动检测。
 6. **坑 13 重演（2026-08-14 晚，家里）**：纯 Release 构建的 stage3 无调试信息——编译器 panic 时零输出、gdb 全 ???，完全无法排查。**混合模式（`-DZIG_STAGE3_OPTIMIZE=Debug`）是唯一正确的开发构建**，见 §2。

@@ -3422,3 +3422,47 @@ compiler_rt 选择甚至可达 `unreachable`）。
 | 守卫正例/反例 | ✅ 报错 rc=1 / 默认与 `dev=full` 放行 |
 | 产物带 LLVM | ✅ `ldd` 见 `libLLVM.so.20.1`；`zig cc` 编译运行 C 成功 |
 | 矩阵抽验 | `run-tests.sh basic` → pass=3 reject=5 crash=4，crash 签名 = 在账 B1/B2 |
+
+### 并行度策略分离（2026-09-11 续，用户提问驱动）
+
+**问题（用户）**：`zig build` 本身默认就用 `-j$(nproc)`，脚本里的 `-j6` 还有意义吗？
+
+**取证**：
+- **zig 侧**默认即全部 CPU 核：`build_runner.zig:1360` 帮助文本
+  “-j<N> Limit concurrent jobs (default is to use all CPU cores)”；
+  `lib/std/Thread/Pool.zig:46` `n_jobs orelse getCpuCount()`。故对 zig 而言 `-jN` 是**限流器**。
+- **cmake 侧**不传 `-j` 则**完全串行**（实测：6 个独立 2s 任务，无 `-j` = **12.17s**，
+  `-j6` = **2.06s**）。而 bootstrap 阶段恰有 **11 个互相独立的 C/C++ 编译单元**：
+
+  | 目标 | 单元 |
+  |---|---|
+  | `zig-wasm2c` | `stage1/wasm2c.c` |
+  | `zig1` | **`zig1.c`(228.8MB)**、`stage1/wasi.c` |
+  | `zig2` | **`zig2.c`(248.8MB)**、`compiler_rt.c` |
+  | `zigcpp` | 6 个 `.cpp` |
+
+**策略（用户拍板）**：
+
+| 路径 | 编译者 | 策略 |
+|---|---|---|
+| cmake/make bootstrap | gcc/cc1（11 单元） | **`-j6` 保留**（`ZIG_CO_BUILD_JOBS`）——不传串行太慢，不设上限有爆内存风险 |
+| `zig2 build`（stage3） | zig 本身 | **不传 `-j`**，zig 自管并行与内存预算 |
+
+**改动**：
+- 增量分支删除 `-j"$JOBS"` 与整个 `-j` 剥离逻辑（`stage3.args` 已不含 `-j`）。
+- full 分支 `-DZIG_EXTRA_BUILD_ARGS="-j${JOBS}"` → `"${ZIG_CO_EXTRA_BUILD_ARGS:-}"`。
+  **必须显式传空**：它是 CMake **cache** 变量，仅“不再传”会让旧值 `-j6` 永久残留
+  （已实证 `CMakeCache.txt` 里存着 `-j6`），正是刚修过的那类陈旧配置陷阱。
+  逃生口改由 env 提供，符合项目 `ZIG_CO_*` 惯例。
+- `JOBS` 注释重写：明确它**只**管 make/gcc 那半。
+
+**验证**：
+- `--full` 7m36s 成功，`0.15.2+ztask.6f83367b9` = HEAD。
+- reconfigure 后 `CMakeCache` 的 `ZIG_EXTRA_BUILD_ARGS` 为空；
+  `build/stage3.args` 与 `build.make` 的实际命令行**均无 `-j`**。
+- warm 增量 0.321s；`zig cc` 编译运行 C 成功（`have_llvm=true`）。
+
+**顺带纠正一处错误归因**：此前观察到 `--summary all` 那次耗时 3m，**不是 `--summary` 或 `-j1`
+的开销**——证据是产出为**新** commit 的版本串 `6f83367b9`，而 `zig2.c` mtime 未变（未走
+zig1/cc1）。根因是**版本串是 zig 缓存键的一部分，每次提交后首次构建必然全量**。
+`--summary all` 在 warm 树上实测显示 `cached 29ms`，本身零成本。

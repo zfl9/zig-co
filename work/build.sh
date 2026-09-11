@@ -78,8 +78,11 @@ esac
 PROJ_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ZIG_SRC="$PROJ_ROOT/work/zig-src"
 PREFIX="build/stage3"
-# -j6 throughout: measured identical to -j16, because the bottleneck is
-# single-file re-analysis plus the final link; also friendlier on 8-16G machines.
+# Parallelism for the make/gcc half only, i.e. the bootstrap that compiles 11 C/C++
+# translation units, two of them ~230-250MB of generated C. Unbounded would risk
+# exhausting memory on smaller machines, serial is far too slow, and -j6 keeps neither
+# problem. The zig half (stage3) is deliberately given no -j: zig runs its own worker pool
+# over its own memory budget, and its default is already every CPU core.
 JOBS="${ZIG_CO_BUILD_JOBS:-6}"
 
 # Link temp files converge into the project dir: zig and LLD default TMPDIR to
@@ -217,10 +220,14 @@ if [ "$BUILD_MODE" = "full" ]; then
 
     # Mixed mode (pitfall 13): CMAKE_BUILD_TYPE=Release keeps zig2 fast, while
     # ZIG_STAGE3_OPTIMIZE=Debug keeps the compiler we actually run debuggable.
-    echo "=== [$(date '+%F %T')] cmake configure (Release zig2 + Debug stage3, shared LLVM, -j${JOBS}) ==="
+    # ZIG_EXTRA_BUILD_ARGS deliberately carries no -j: it reaches the stage3 zig build, and
+    # that is left to zig. Passed explicitly (from an env var, default empty) because it is
+    # a CMake cache entry - simply omitting it would leave a stale value from an earlier
+    # configure in stage3.args.
+    echo "=== [$(date '+%F %T')] cmake configure (Release zig2 + Debug stage3, shared LLVM) ==="
     cmake -B build -DCMAKE_PREFIX_PATH="$LLVM_PREFIX" -DCMAKE_BUILD_TYPE=Release \
         -DZIG_STAGE3_OPTIMIZE=Debug ${CMAKE_TARGET_ARGS} \
-        -DZIG_SHARED_LLVM=on -DZIG_EXTRA_BUILD_ARGS="-j${JOBS}"
+        -DZIG_SHARED_LLVM=on -DZIG_EXTRA_BUILD_ARGS="${ZIG_CO_EXTRA_BUILD_ARGS:-}"
 
     # The stage3 target runs unconditionally now (upstream pitfall 1), so forcing a
     # rebuild by deleting the binary is no longer needed.
@@ -247,19 +254,10 @@ else
 
     # Arguments come from the file the configure step wrote, so this path cannot drift
     # from the cmake path (see the note beside the export in work/zig-src/CMakeLists.txt).
-    # The parallel job count is the exception: it is a per-invocation policy knob (like
-    # ZIG_CO_BUILD_JOBS elsewhere), not part of the build configuration, so drop whatever
-    # the configure step recorded and apply the current value.
-    mapfile -t RAW_ARGS < build/stage3.args
-    STAGE3_ARGS=()
-    for arg in "${RAW_ARGS[@]}"; do
-        case "$arg" in
-            -j*) ;;
-            *) STAGE3_ARGS+=("$arg") ;;
-        esac
-    done
-    echo "=== [$(date '+%F %T')] zig2 build ${PREFIX} (args: build/stage3.args, -j${JOBS}) ==="
-    time build/zig2 build --prefix "$PREFIX" "${STAGE3_ARGS[@]}" -j"$JOBS"
+    # No -j is passed: zig owns the concurrency of its own compilation.
+    mapfile -t STAGE3_ARGS < build/stage3.args
+    echo "=== [$(date '+%F %T')] zig2 build ${PREFIX} (args: build/stage3.args) ==="
+    time build/zig2 build --prefix "$PREFIX" "${STAGE3_ARGS[@]}"
 fi
 
 echo "=== [$(date '+%F %T')] BUILD_DONE ==="
