@@ -82,7 +82,7 @@ message is itself the assertion).
 ### Boundary survey (bnd-*, P4 stage, 40 cases)
 
 - **Each file-header comment is the spec** (expected result + hand-computed values); per-cut design
-  and verdicts live in `docs/sessions/2026-09-05-zpass-step1.md §7.40–§7.53`.
+  and verdicts live in `docs/sessions/2026-09-05-zpass-step1.md §7.40-§7.53`.
 - Families: if/else value flow (`bnd-if-*`) / defer-errdefer (`bnd-*-plain`, `bnd-*-suspend`) /
   while capture (`bnd-while-*`) / suspend-in-loop (`bnd-loop-*`, `bnd-for-yield`) /
   containers (`bnd-switch-yield`, `bnd-try-yield`, `bnd-nested-block`, `bnd-while-cond`) /

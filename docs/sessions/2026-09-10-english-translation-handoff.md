@@ -77,51 +77,51 @@ python3 work/tools/wrap-comments.py --only-added 'tests-probe/*.zig'
 5. **不可断词的单行无法折行**：工具会**拒绝写入并响亮报错**（文件不被破坏），
    这是正确行为，别改成静默跳过。
 
-## 5. 剩余工作（**需你决策**）
+## 5. 剩余工作（已于 2026-09-11 结清）
 
-以下 4 个中文文档**不在 `docs/` 下**，政策上不合规，但**我未擅自处置**：
+原先列为待决的 4 个文档已由后续提交译为英文（`9cf999b2` 等）。2026-09-11 复核确认：
 
-| 文件 | 中文行 | 内容 |
+| 文件 | 中文行 | 状态 |
 |---|---|---|
-| `README.md`（仓库根） | 52 | 项目总览 |
-| `tests-probe/README.md` | 117 | 探针分拣流程 + z-pass 探针索引 |
-| `tests-reject/README.md` | 63 | 期望拒绝组说明 |
-| `tests-bug/README.md` | 49 | 在账 bug 说明 |
+| `tests-probe/README.md` | 0 | ✅ 已英文（142 行） |
+| `tests-reject/README.md` | 0 | ✅ 已英文（86 行；同期由 `tests-fail/` 改名而来） |
+| `tests-bug/README.md` | 0 | ✅ 已英文（64 行，全 ASCII） |
+| `README.md`（仓库根） | 54 | ✅ 保留中文——**用户 2026-09-11 明确中文允许范围：`docs/`、`ref/`、根 `README.md`** |
 
-**两个选项**：
+复核手段：`git ls-files` 逐文件扫 Han 字符，排除 `docs/`、`ref/`、根 `README.md`
+后**仅 `work/zig-src/**` 有意命中**（vendored 上游 Zig 0.15.2 树：unicode 表、测试数据、
+wasm/tzif 二进制等，非本项目文件，不得改动）。
 
-- **选项 A：译为英文**（保持原位）。适合 README 面对外部读者/上游的场景。
-  工作量：约 280 行，用 §2 工具 1 小时内可完成（表 + 落地 + 折行）。
-- **选项 B：迁到 `docs/` 下**（保留中文，符合「中文文档在 docs/」政策）。
-  注意 `tests-probe/README.md` 的探针说明与 `docs/sessions/` 台账高度重叠，
-  迁移时可顺手归并、去掉重复。
-- 亦可**混合**：`README.md` 走 A（对外英文），`tests*/README.md` 走 B（内部中文文档）。
+**非 ASCII 残留（非中文，无需处理）**：`§` 符号（`tests-probe/README.md` 4 处、
+`tests-reject/README.md` 2 处）——`docs/` 63 个文件、上游 `src/dev.zig` 同样在用，属项目惯例。
+唯一例外是 `tests-probe/README.md` 的一个 en dash（`§7.40–§7.53`），已按先例
+`b94e8569`（源码内非 ASCII 破折号 → ASCII）改为 `-`。
 
-## 6. 怎么续（回家后照做）
+## 6. 怎么续（已结清，仅存档查考）
 
 ```bash
 cd /root/zig-co
 git log --oneline -6                     # 确认 HEAD
 python3 work/tools/comment-align.py --help
-for f in README.md tests-probe/README.md tests-reject/README.md tests-bug/README.md; do
-  printf "%-26s %s\n" "$f" "$(grep -c '[一-龥]' $f)"
-done
+# 复核：允许清单（docs/、ref/、根 README.md）之外不得有中文
+git ls-files -z | grep -zv '^docs/' | grep -zv '^ref/' | grep -zv '^README.md$' \
+  | xargs -0 grep -lP '[\x{4e00}-\x{9fff}]' 2>/dev/null   # 期望只命中 work/zig-src/**（上游）
 ```
 
-选定选项后：
-1. **A**：提取中文行 → 建平行表 → `comment-align.py` 自检 → `apply-comment-map.py` 落地 →
-   `wrap-comments.py` 折行 → 通读 diff → 提交（`docs(<scope>): translate ...`）。
-2. **B**：`git mv` 到 `docs/`，在 `docs/README.md` 索引里登记，更新引用该 README 的文档。
+若末尾选项定为译为英文：提取中文行 → 建平行表 → `comment-align.py` 自检 →
+`apply-comment-map.py` 落地 → `wrap-comments.py` 折行 → 通读 diff →
+提交（`docs(<scope>): translate ...`）。
 
-两项都不影响 `z-pass` 矩阵；**phase-2（IR 指令会计＋spill/promote 收紧）不受本线阻塞**，
-可与语言清理并行。
+本条线与 `z-pass` 矩阵无关；**phase-2（IR 指令会计＋spill/promote 收紧）不受阻塞**。
 
 ## 7. 当前状态
 
-- HEAD `93124eb7`（含本文档提交后可能前进一位），分支 `z-pass`，**工作树干净**。
+- **2026-09-11 更新**：`z-pass` 已 fast-forward 合入 `master`，本条线工作已完成；
+  后续在 `master` 上继续（历史记录保留于 `z-pass` 分支）。
 - 矩阵 **111/13/0/0 双绿**（total=124）；phase-1 已关账（`2026-09-10-phase1-closeout.md`）。
 - 主线交接见 `2026-09-10-handoff-evening.md`；本条线交接即本文件。
-- 记档位置：`docs/sessions/2026-09-07-zlower-code-review.md §13.27`（语言清零专项）。
+- 记档位置：`docs/sessions/2026-09-07-zlower-code-review.md §13.27`（语言清零专项）；
+  复核结清见本文件 §5（2026-09-11）。
 
 ## 8. 收尾补记（2026-09-10 晚，公司会话）
 

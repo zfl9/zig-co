@@ -1199,6 +1199,10 @@ fast-path 合并、3500 行目标。
 3. 遇到字符串字面量中的中文（`tests/errset-error-path.zig` 的 debug 消息）要单独处理，
    它不在注释里，tokenize 的「取 `//` 之后」假设不成立。
 
-**仍待决（需用户定方向）**：仓库根 `README.md`（52 行中文）、`tests-probe/README.md`（117）、
-`tests-reject/README.md`（63）、`tests-bug/README.md`（49）均**非 docs/ 下**的中文文档。
-两个选项：① 译成英文；② 移到 `docs/` 下（保留中文，符合政策）。未擅自处置。
+**已结清（2026-09-11 复核）**：上述 4 个文档已译为英文（`9cf999b2` 等），复核确认
+`tests-probe/`（0 中文）/ `tests-reject/`（0，同期由 `tests-fail/` 改名）/ `tests-bug/`（0）均为英文。
+中文允许范围经用户 2026-09-11 明确为 **`docs/`、`ref/`、根 `README.md`**（根 README 保留中文）。
+复核手段：`git ls-files` 逐文件扫 Han，排除允许清单后仅 `work/zig-src/**` 命中——
+系 vendored 上游 Zig 0.15.2 树（unicode 表/测试数据/二进制），非本项目文件，不得改动。
+唯一非中文残留是 `tests-probe/README.md` 的一个 en dash，已按先例 `b94e8569` 改为 ASCII；
+`§` 符号（两个 README 共 6 处）属项目惯例（`docs/` 63 文件与上游 `src/dev.zig` 同用），保留。
