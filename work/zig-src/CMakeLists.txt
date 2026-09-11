@@ -47,8 +47,15 @@ set(ZIG_VERSION_MINOR 15)
 #   - past the + is build metadata, excluded from semver precedence (sorts equal to upstream 0.15.2)
 #   - cache isolation: the cache manifest keys on the version string, and the +ztask suffix
 #     keeps it apart from upstream/older builds (V64 lesson)
+# The string itself is derived in build.zig, which is the single source of truth for the
+# compiler this project builds. RESOLVED_ZIG_VERSION below is a different artifact: the
+# bootstrap compiler (zig1/zig2) version, which stage1/config.zig.in bakes in and which
+# therefore has to be resolved at configure time. It is deliberately NOT forwarded to
+# stage3, where a configure-time value would go stale (observed: a configure from 465
+# commits earlier kept relinking the compiler with its old hash).
+#
 set(ZIG_VERSION_PATCH 2)
-set(ZIG_VERSION "" CACHE STRING "Override Zig version string. Default is to find out with git.")
+set(ZIG_VERSION "" CACHE STRING "Override Zig version string. Default is to derive it in build.zig at build time.")
 
 if("${ZIG_VERSION}" STREQUAL "")
     set(RESOLVED_ZIG_VERSION "${ZIG_VERSION_MAJOR}.${ZIG_VERSION_MINOR}.${ZIG_VERSION_PATCH}+ztask")
@@ -117,7 +124,7 @@ if("${ZIG_VERSION}" STREQUAL "")
 else()
     set(RESOLVED_ZIG_VERSION "${ZIG_VERSION}")
 endif()
-message(STATUS "Configuring zig version ${RESOLVED_ZIG_VERSION}")
+message(STATUS "Configuring bootstrap (zig1/zig2) version ${RESOLVED_ZIG_VERSION}")
 
 set(ZIG_NO_LIB off CACHE BOOL
     "Disable copying lib/ files to install prefix during the build phase")
@@ -945,7 +952,6 @@ endif()
 set(ZIG_BUILD_ARGS
   --zig-lib-dir "${PROJECT_SOURCE_DIR}/lib"
 
-  "-Dversion-string=${RESOLVED_ZIG_VERSION}"
   "-Dtarget=${ZIG_TARGET_TRIPLE}"
   "-Dcpu=${ZIG_TARGET_MCPU}"
 
@@ -953,6 +959,12 @@ set(ZIG_BUILD_ARGS
 
   -Dno-langref
 )
+
+# Forward an explicit version pin only; otherwise build.zig derives the version at build
+# time from the tree it is compiling (see the version policy note above).
+if(NOT "${ZIG_VERSION}" STREQUAL "")
+  list(APPEND ZIG_BUILD_ARGS "-Dversion-string=${ZIG_VERSION}")
+endif()
 
 set(ZIG_EXTRA_BUILD_ARGS "" CACHE STRING "Extra zig build args")
 if(ZIG_EXTRA_BUILD_ARGS)
@@ -1010,15 +1022,25 @@ endif()
 set(ZIG_STAGE3_DEV_ENV "llvm_only" CACHE STRING "dev Env variant used to build stage3")
 list(APPEND ZIG_BUILD_ARGS -Ddev=${ZIG_STAGE3_DEV_ENV})
 
+# Export the assembled argument list so the iteration path can invoke zig2 directly
+# without restating them (see work/build.sh). Those two paths are not interchangeable:
+# `cmake --build` also rebuilds zig2, because CMake derives a target-level dependency from
+# the `zig2` reference in the COMMAND below, and zig2 depends on every compiler source
+# (ZIG_STAGE2_SOURCES) - so any source edit detours through zig1.wasm and the C
+# toolchain. Invoking zig2 directly skips that and recompiles only what changed.
+list(JOIN ZIG_BUILD_ARGS "\n" ZIG_BUILD_ARGS_LINES)
+file(WRITE "${PROJECT_BINARY_DIR}/stage3.args" "${ZIG_BUILD_ARGS_LINES}\n")
 
-add_custom_target(stage3 ALL
-  DEPENDS "${PROJECT_BINARY_DIR}/stage3/bin/zig"
-)
 
 set(ZIG2_WORKING_DIR "${PROJECT_SOURCE_DIR}")
 
-add_custom_command(
-  OUTPUT "${PROJECT_BINARY_DIR}/stage3/bin/zig"
+# Upstream pitfall 1: stage3 has no usable file-level dependency graph - its inputs are
+# every Zig source under lib/ and src/, which only the zig2 build itself can hash. Marking
+# the binary as a custom command OUTPUT therefore made `cmake --build` a no-op after any
+# source edit, which is why the wrapper deleted the binary to force a rebuild. Run the
+# command unconditionally instead and let zig2's content cache decide what to recompile:
+# a warm tree costs ~0.3s, and a version-string change (one per commit) a full rebuild.
+add_custom_target(stage3 ALL
   COMMAND zig2 build --prefix "${PROJECT_BINARY_DIR}/stage3" ${ZIG_BUILD_ARGS}
   COMMENT "Building stage3"
   WORKING_DIRECTORY "${ZIG2_WORKING_DIR}"

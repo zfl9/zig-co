@@ -3367,3 +3367,58 @@ compiler_rt 选择甚至可达 `unreachable`）。
 
 **备注**：`docs/progress.md:769` 早有 TODO「build 脚本去掉 -Denable-llvm 对比构建时间」，
 本项结清。用户同时确认 **保留 `z-pass` 分支**（FF 已合入 master，留作历史锚点）。
+
+## 构建系统单一事实来源收口（2026-09-11，master）
+
+**起点（用户提问）**：`-Denable-llvm` 为何要脚本传？不该构建系统自理吗？
+
+**核心取证**：`build/CMakeFiles/stage3.dir/build.make` 生成的规则里
+`stage3/bin/zig:` **无任何前置依赖** —— stage3 的输入是全部 Zig 源码，只有 zig2 自己能
+哈希，故 upstream pitfall 1 让 `cmake --build` 在源码改动后**什么都不做**。这才是
+`build-fast.sh` 当年直调 `zig2` 的真因；一旦绕开 cmake，参数就必须复制，于是出现
+`-Denable-llvm` 这类双份声明（且两处拼写不同）。
+
+**两次修正**：
+
+1. **`enable_llvm` 默认值下沉**（commit `fc8e939b`）：`build.zig` 默认改 `orelse !only_c`，
+   并加 `dev == .llvm_only and !enable_llvm` 一致性守卫（configure 期 `exit(1)`）；
+   `build.sh` / `CMakeLists` 删除 `-Denable-llvm`。
+2. **stage3 rule 依赖修正 + 版本串单一来源**（本轮）：
+   - `add_custom_command(OUTPUT ...)` → `add_custom_target(stage3 ALL COMMAND ...)`，
+     生成 `.PHONY : stage3` ⇒ **每次必跑**，增量性交给 zig2 内容哈希（warm 0.3s）。
+   - **删除** `CMakeLists` 转发给 stage3 的 `-Dversion-string`：configure 期值会被烘焙进
+     生成的命令，实测曾用 **465 个提交前**的 hash 反复重链。版本串归 `build.zig` 一处。
+     但 `RESOLVED_ZIG_VERSION` **保留**——它喂 `stage1/config.zig.in`（zig2/bootstrap 侧），
+     是**另一个产物**，删掉会让 `SemanticVersion.parse("")` 抛 `InvalidVersion`（本轮踩过）。
+   - `CMakeLists` configure 期导出参数表到 `build/stage3.args`；`build.sh` 增量分支读它
+     直调 `zig2` —— 参数仍是**一处定义**，但绕过 `cmake --build` 的 `stage3 → zig2` 目标依赖。
+   - 删除 `rm -rf build/stage3/bin`（坑 1 的绕过）与重复的 `ZIG_BUILD_TARGET_ARGS` 拼写。
+
+**为什么增量路径不能走 `cmake --build`（实测）**：CMake 从 `COMMAND` 的 `zig2` 引用推导出
+目标级依赖 `CMakeFiles/stage3.dir/all: CMakeFiles/zig2.dir/all`，而 `zig2` 依赖
+`ZIG_STAGE2_SOURCES`（**全部源文件**）。改一个 `.zig` → 重生成 `zig2.c`（zig1.wasm +
+系统 `cc1`，$HOME 下观察到 cc1 吃 4.1G RSS）→ **7m24s**；直调 `zig2` 仅 **4m27s**
+（且 `zig2.c`/`zig2` mtime 不变）。
+
+**双环境（用户确认，必须保留自动探测）**：
+
+| | Arch（本机） | Ubuntu 24.04 LTS / WSL2 |
+|---|---|---|
+| LLVM 前缀 | `/usr/lib/llvm20` | `/usr/lib/llvm-20`（有横线） |
+| gcc | 16 → 显式 target（坑 14/15） | 13 → native |
+| glibc | 2.44 | 2.39 |
+
+本轮我曾**手抄 Ubuntu 路径**去 reconfigure Arch 机，构建期报
+`unable to open prefix directory '/usr/lib/llvm-20': FileNotFound`——教训：**一律用
+`work/build.sh`，勿手拼 cmake**。已把对照表写进 `build.sh` 头部与 `build-guide.md`。
+
+**验证（全部实测）**：
+
+| 项 | 结果 |
+|---|---|
+| `--full`（本机 Arch） | ✅ 7m36s，版本 `0.15.2+ztask.fc8e939b8` = HEAD |
+| warm 重跑 | ✅ **0.316s** |
+| 改 `.zig` → 增量 | ✅ 4m27s，**无 zig1/cc1/wasm2c**，`zig2.c`/`zig2` mtime 不变 |
+| 守卫正例/反例 | ✅ 报错 rc=1 / 默认与 `dev=full` 放行 |
+| 产物带 LLVM | ✅ `ldd` 见 `libLLVM.so.20.1`；`zig cc` 编译运行 C 成功 |
+| 矩阵抽验 | `run-tests.sh basic` → pass=3 reject=5 crash=4，crash 签名 = 在账 B1/B2 |

@@ -100,6 +100,13 @@ work/build.sh              # 自动判定为增量 = build/zig2 build ... -Dopti
 work/build.sh --full       # 强制 cmake 全量（仅 bootstrap 链变更时需要）
 ```
 
+**为什么增量路径不直接走 `cmake --build`**（2026-09-11 实测教训）：CMake 从 `COMMAND` 里的
+`zig2` 引用推导出**目标级依赖** `stage3 → zig2`，而 `zig2` 依赖全部编译器源文件
+（`ZIG_STAGE2_SOURCES`）。于是改任意 `.zig` 都会连带重生成 `zig2.c`（需 zig1.wasm + 系统
+`cc1`）→ **7 分钟**。直调 `zig2 build` 跳过整条链，只重编变化文件。
+**参数不重复声明**：`CMakeLists.txt` configure 期把组装好的参数表写到 `build/stage3.args`，
+`build.sh` 读它调用——仍是一处定义。
+
 **单模式（V86 起：自研后端已移除，恒 LLVM，C 后端仅 bootstrap）**：
 
 | 模式 | 自举后端 | 输出 prefix | 用途 |
@@ -110,6 +117,17 @@ work/build.sh --full       # 强制 cmake 全量（仅 bootstrap 链变更时需
 - LLVM 开关的**唯一事实来源是 `build.zig`**：`enable_llvm` 默认 `!only_c`（即开），
   `dev` 默认 `.llvm_only`；两者矛盾（声称 LLVM 后端却不链 LLVM）时 configure 期直接报错退出。
   故 `work/build.sh` 与 `CMakeLists.txt` 均**不再传** `-Denable-llvm`。
+
+**两台开发机的路径差异（脚本自动探测，切勿手写）**：
+
+| | Arch（本机） | Ubuntu 24.04 LTS / WSL2 |
+|---|---|---|
+| LLVM 前缀 | `/usr/lib/llvm20`（无横线） | `/usr/lib/llvm-20`（**有横线**） |
+| gcc | 16 → 显式 target（坑 14/15） | 13 → native 构建 |
+| glibc | 2.44 → 需 zig 自带 csu | 2.39 → 系统 csu 匹配 |
+
+`work/build.sh` 探测 LLVM 前缀并按 gcc 主版本决定 target；**切勿**手抄另一台机器的路径
+（配置期会把路径写进 `build/config.h`，错路径在构建时以 `unable to open prefix directory` 爆出）。
 
 **实测闭环时长**：
 
