@@ -3555,3 +3555,70 @@ run"并发风险（共写同一全局缓存）**自然消失**，无需 PID 检�
 | run（stage3） | `./.zig-cache` | `./.zig-global-cache` |
 
 `work/log/.test-cache-stamp` 外置保留（run 会整删自己的全局缓存，戳不能放在里面）。
+
+### work/run 取消：矩阵产物与 transcript 合并为「一次运行一个目录」（2026-09-11 续 3）
+
+**用户提问**：`run`/`log`/`tmp` 能否合并？`run` 目录"存在感不足"。
+
+**取证结论**：`run` 的"存在感不足"不是错觉——**它本来就是 `log` 的一半被拆了出去**，且这次拆分
+制造了两个真实缺陷。
+
+**缺陷 1：transcript 与证据保留策略相反 → 445 份悬空引用**
+
+`run.sh` 一次运行同时产出两处，且**互相引用**：
+
+| 产物 | 位置 | 保留策略 |
+|---|---|---|
+| transcript（摘要+失败详情） | `work/log/run-<suite>-<stamp>.log` | **永久** |
+| 每 case 证据（`t_*.c.log`） | `work/run/<suite>/z<suite>_<pid>/` | **每 suite 留 3** |
+
+`show_detail()` 读证据目录把内容**打印进 transcript**，transcript 末尾**打印**该目录路径
+（`work dir (logs): $RUN_DIR`）。于是 `work/log/` 有 **448** 份 probe transcript，而
+`work/run/probe/` 只剩 **3** 个证据目录——**445 份 transcript 指向已删除的目录**。
+
+**缺陷 2：改名遗留是永久孤儿**
+
+裁剪只匹配新命名 `z${SHORT}_*`，而 `work/run/` 下躺着 **5 个改名前的遗留**
+（`zrun_1037514`(2M)、`zrun_336231`、`zrun_835122`、`zrun_849447`、`bug/zb_817537`），
+**没有任何代码路径会删除它们**——布局迁移未收尾。
+
+**为何 `tmp` 不合并**：两者是不同**类别**——`log`/`run` 的产物**有主**（属于某次构建/运行），
+按计数/永久保留；`tmp` **无主**（链接临时、一次性探针缓存），只能按龄 TTL。硬合会把一种策略
+强加给另一种：`tmp`+`run` 会让 2h TTL 删掉红 case 证据，而代码明确要求"最新 3 次内的失败日志
+仍可复查"。**故 `tmp` 维持独立。**
+
+**改动（方案 A）**：矩阵产物并入 `work/log/`，**一次运行一个目录**：
+
+```
+work/log/run-<suite>-<stamp>-<pid>/
+  ├─ matrix.log        ← 原 transcript
+  └─ t_<case>.{c,r}.log ← 原证据
+work/log/run-<suite>-latest -> run-<suite>-<stamp>-<pid>   （目录符号链接，-n 覆盖）
+```
+
+- 代码：`run.sh` 的 `LOG_DIR`/`RUN_DIR`/`LOG_FILE` 重写；`OUT_DIR` 与 `z${SHORT}_$$` 概念删除；
+  裁剪改为 `run-${SHORT}-*` 目录（`-type d` 天然排除 `-latest` 符号链接），并
+  `! -path "$RUN_DIR"` 显式排除本次目录（顺带修正原注释"靠 mtime 最新"的隐含假设——
+  时钟回拨会让本次目录成为裁剪候选）。逃生口 `ZIG_CO_TMP` → `ZIG_CO_RUN_ROOT`（原名误导）。
+- `.gitignore`：删除 `/work/run/`（`/work/log/*` 已覆盖新目录）。
+- 文档：`conventions.md` §1 表与说明、`build-guide.md`、`zpass-open-issues.md`（**活跃命令**
+  `ls -dt work/run/tests/ztests_*` → `ls -dt work/log/run-tests-[0-9]*/`）。
+  `docs/sessions/**`、`docs/archive/**` 的旧路径引用属史实，**未改**。
+- 清理：删除已被取代的 `work/run/`（1755 项）。
+
+**验证（实测）**：
+- `bash -n` 通过；烟雾测试 `run-bug.sh -j2` 正常，产出 `run-bug-<stamp>-<pid>/matrix.log`
+  + 同目录证据，`run-bug-latest` 正确解析。
+- 裁剪实测：连续 6 次运行后保留最近 4 个目录（3 历史 + 当前），最早的被删除——
+  **与旧行为一致**。
+- `work/run` 未被重建。
+
+**清理项 2 撤回（证据推翻前提）**：原计划删除 536 份 `build-fast-llvm-*.log`（判为"纯档案噪声"）。
+核查发现**19 份日志正被文档引用**（`docs/progress.md` 引 `run-all-*`、`docs/sessions/**` 引
+`build-fast-llvm-0910-162358.log` 等），删除会造成悬空引用。且 `work/log` 全体仅 **6M**，
+收益可忽略。**决定：不删除任何历史日志。**
+
+**顺带发现（未修）**：`run.sh` 的陈旧检查按 **mtime** 判定，`git pull`/切分支后源码 mtime 被
+刷新 → 误报"编译器陈旧"而拒绝运行（本次实测：11:06 的 pull+checkout 触发了它，而
+`git diff 6f83367b HEAD -- work/zig-src/src` 为空、二进制实际有效）。绕过方式
+`ZIG_CO_ALLOW_STALE=1`。

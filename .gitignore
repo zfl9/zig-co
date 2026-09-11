@@ -5,7 +5,6 @@
 /work/zig-src/.git-official/
 /work/*.log
 /work/*.o
-/work/run/
 /work/diag/
 /work/tmp/
 

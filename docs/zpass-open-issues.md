@@ -224,6 +224,6 @@ grep '^crash: ' work/tmp/full-tests-900.out                 # 68 例名单
 崩溃签名速查：
 
 ```bash
-d=$(ls -dt work/run/tests/ztests_* | head -1)
+d=$(ls -dt work/log/run-tests-[0-9]*/ | head -1)
 grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+' "$d/t_<case>.c.log"
 ```

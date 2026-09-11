@@ -17,15 +17,19 @@
 | `tests-bug/` | 在账 bug 铁证（run-tests 不扫描；修复后转正并移除） | ✅ git |
 | `tests-probe/` | 探针暂存区（分拣完成即转正/删除，不留存量） | ✅ git |
 | `work/tmp/` | 编译/运行临时产物（cache-dir、femit-bin 落点） | ❌ gitignore |
-| `work/log/` | 构建/矩阵日志（脚本自治落盘，latest 符号链接） | ❌ gitignore（.gitkeep 保留） |
-| `work/run/` | 矩阵产物目录（按 suite 分 `work/run/<suite>/`） | ❌ gitignore |
+| `work/log/` | 构建日志与矩阵运行目录（脚本自治落盘，latest 符号链接） | ❌ gitignore（.gitkeep 保留） |
+| `work/log/run-<suite>-<stamp>-<pid>/` | 单次矩阵产物：`matrix.log`（原控制台全文）+ 每 case 证据 | ❌ gitignore |
 
 - 背书：/tmp 是 tmpfs，与系统共享且重启即失；此前 /tmp/zig-co 下 36 个
   探针文件在会话交接后无法追溯到上下文（2026-08-28 全量人工清点后
   确认 0 遗漏才删除）。work/tmp 写满 tmpfs 曾致矩阵大面积静默假失败。
 - 编译用例的 cache-dir 必须用项目内路径：
   `--global-cache-dir work/tmp/gc-xxx --cache-dir work/tmp/cache-xxx`，femit-bin 同理 `work/tmp/...`。
-- `work/build.sh` / `run-*.sh` 的 TMPDIR 已统一收敛到 work/tmp（矩阵产物 `work/run/<suite>/z<suite>_<pid>/`）。
+- `work/build.sh` / `run-*.sh` 的 TMPDIR 已统一收敛到 work/tmp。
+- **矩阵产物与 transcript 同目录**（2026-09-11 合并）：原先 transcript 落 `work/log/run-<suite>-<stamp>.log`
+  （永久）、每 case 证据落 `work/run/<suite>/z<suite>_<pid>/`（每 suite 留 3），两者保留策略相反，
+  导致 445 份 transcript 指向已被删掉的证据目录。现改为**一次运行一个目录**
+  `work/log/run-<suite>-<stamp>-<pid>/`（含 `matrix.log` 与证据），同生共死、一起裁剪。
 
 ## 2. 构建与测试：一律走自治脚本（禁止手动重定向）
 
@@ -68,7 +72,7 @@
 | tests-reject/ 期望拒绝矩阵 | `./work/run-reject.sh [kw...]`（默认 -j16） |
 | tests-probe/ 探针矩阵（PASS/REJECT/COMPILED/RUNFAIL/TIMEOUT/CRASH 六态） | `./work/run-probe.sh [kw...]`（默认 -j16） |
 | tests-bug/ 在账 bug 矩阵 | `./work/run-bug.sh [kw...]`（默认 -j16） |
-| 文件收纳 | 按 §1 表：tests*/ 与 work/tmp、work/log、work/run 各司其职 |
+| 文件收纳 | 按 §1 表：tests*/ 与 work/tmp、work/log 各司其职 |
 
 - 探针/用例一律进 `tests-probe/`（git 跟踪），禁止放 `work/tmp/` 后手拼
   命令行循环（2026-09-05 平铺教训：`work/triage-zpass.sh` 写死目录+串行

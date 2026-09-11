@@ -8,8 +8,8 @@
 #                      reverse (cases should be rejected at compile time)
 # Everything else derives from the directory name (short name = DIR minus the
 # "tests-" prefix): log tag run-<short>, banner "<short> matrix start", summary
-# "==== <short> summary ====", per-run dir prefix z<short>_, output dir
-# work/run/<short>.
+# "==== <short> summary ====", per-run directory work/log/run-<short>-<stamp>-<pid>/
+# holding the transcript (matrix.log) plus the per-case evidence.
 #
 # Verdicts (same words for every suite; the green set depends on MODE):
 #   PASS      compiled and ran successfully                       forward: green
@@ -69,12 +69,20 @@ if [ ! -d "$PROJ_ROOT/$DIR" ]; then
 fi
 
 # -- Self-contained logging (work/log/ rules): callers never redirect manually --
+# One directory per run holds the transcript and the per-case evidence together, so the
+# transcript can never outlive the evidence it names. Its name carries the pid too, so
+# concurrent matrices of the same suite never overwrite or erase each other (once lost 5
+# cases' verdict lines to shared _zjob files deleting each other).
 # pid file for background polling: while kill -0 $(cat work/log/run-<short>.pid); do sleep 15; done
 LOG_DIR="$PROJ_ROOT/work/log"; mkdir -p "$LOG_DIR"
-LOG_FILE="$LOG_DIR/run-${SHORT}-$(date +%m%d-%H%M%S).log"
+RUN_STAMP="$(date +%m%d-%H%M%S)"
+RUN_ROOT="${ZIG_CO_RUN_ROOT:-$LOG_DIR}"; mkdir -p "$RUN_ROOT"
+RUN_DIR="$RUN_ROOT/run-${SHORT}-${RUN_STAMP}-$$"; mkdir -p "$RUN_DIR"
+LOG_FILE="$RUN_DIR/matrix.log"
 PID_FILE="$LOG_DIR/run-${SHORT}.pid"
 echo $$ > "$PID_FILE"
-ln -sf "$(basename "$LOG_FILE")" "$LOG_DIR/run-${SHORT}-latest.log"
+# -n replaces an existing latest symlink instead of descending into it.
+ln -sfn "$(basename "$RUN_DIR")" "$LOG_DIR/run-${SHORT}-latest"
 exec > >(tee "$LOG_FILE") 2>&1
 trap 'rm -f "$PID_FILE"; sleep 0.2' EXIT
 
@@ -151,28 +159,24 @@ export TMPDIR="$PROJ_ROOT/work/tmp"
 mkdir -p "$TMPDIR"
 find "$TMPDIR" -depth -mindepth 1 -mmin +120 -delete 2>/dev/null || true
 
-OUT_DIR="${ZIG_CO_TMP:-$PROJ_ROOT/work/run/$SHORT}"
-mkdir -p "$OUT_DIR" 2>/dev/null || OUT_DIR="${TMPDIR:-/tmp}"
-# V82-3d: per-run dir cleanup keeps "newest 3, delete rest" (was mtime+3 days: dir
-# mtime refreshes on every write, continuous matrix runs stay forever fresh -> 67
-# dirs 61G bloat proven).
+# Per-run cleanup keeps "newest 3, delete rest" (was mtime+3 days: dir mtime refreshes
+# on every write, continuous matrix runs stay forever fresh -> 67 dirs 61G bloat proven).
+# Transcript and evidence now share one directory, so they are pruned as a unit and the
+# transcript can no longer name a directory that is already gone.
 # Failure logs inside the newest 3 still reviewable; older verdicts double-archived by
-# summary lines + log files.
-find "$OUT_DIR" -maxdepth 1 -name "z${SHORT}_*" -type d -printf '%T@ %p\n' 2>/dev/null | \
+# summary lines + log files. The current run is excluded explicitly rather than relied on
+# to look newest, so a clock adjustment cannot make it a pruning candidate.
+find "$RUN_ROOT" -maxdepth 1 -name "run-${SHORT}-*" -type d ! -path "$RUN_DIR" \
+     -printf '%T@ %p\n' 2>/dev/null | \
     sort -rn | tail -n +4 | awk '{print $2}' | xargs -r rm -rf
-# Disk pre-check: refuse to run with OUT_DIR free < 4G. Full disks once caused wide
+# Disk pre-check: refuse to run with RUN_ROOT free < 4G. Full disks once caused wide
 # silent false failures (compile products/link temps nowhere to land, verdict lines
 # lost) (V64 lesson).
-avail_m=$(df -m "$OUT_DIR" 2>/dev/null | awk 'NR==2{print $4}')
+avail_m=$(df -m "$RUN_ROOT" 2>/dev/null | awk 'NR==2{print $4}')
 if [ "${avail_m:-0}" -lt 4096 ]; then
-    echo "ERROR: $OUT_DIR only ${avail_m}M free (need >= 4G). Clean up and retry, or point ZIG_CO_TMP= at a big disk." >&2
+    echo "ERROR: $RUN_ROOT only ${avail_m}M free (need >= 4G). Clean up and retry, or point ZIG_CO_RUN_ROOT= at a big disk." >&2
     exit 3
 fi
-# Per-instance work dirs (PID isolation): concurrent matrices never overwrite/erase
-# each other's outputs/binaries/logs (once lost 5 cases' verdict lines to shared
-# _zjob files deleting each other).
-RUN_DIR="$OUT_DIR/z${SHORT}_$$"
-mkdir -p "$RUN_DIR" 2>/dev/null || RUN_DIR="$OUT_DIR"
 # Compile/run budgets. WARNING: CC_T is currently a verdict-correctness knob, not just a
 # speed knob. 53 cases compile for 300-900s before dying by SIGABRT (B1, infinite recursion
 # in findUnskippedRec), so a small CC_T reports them as TIMEOUT instead of CRASH. Use
