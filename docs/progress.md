@@ -4342,9 +4342,64 @@ B5 看 `%26` 定义在 `Loop` 头而 `Block1` 能从 `ZLabel1` 到达。静态�
 **验证**：tests **189/126/5/0/0**、probe Debug/ReleaseFast **117/13** 一致、
 reject 15/15、bug 3 reject、审计 **0 findings（52 impure scopes）**——零漂移。
 
-## P1 runfail 定性收官（2026-09-12，master，水位 190/126/4/0/0）
+## @spawn 错误路重做（2026-09-12，master，水位 192/126/2/0/0）
 
-5 例逐一定性，1 例用例 bug 就地修转 pass，4 例产品缺口转 phase-2：
+**背景**：`spawn-oom-handling` / `task-oom` 两例 runfail——`@spawn(alloc, f, args) catch`
+ 接不住 `error.OutOfMemory`。用例 pin 的是合法语义（正常合法 Zig 程序），所以修产品。
+
+**根因**：`zirZSpawn` 把内部 `spawn_alloc(alloc, 0)` 包进一手造原生 `try`，其 else 体是
+`unwrap_errunion_err` + `analyzeRet`——错误成为**值系统之外的隐形 return**，`catch`/`try`/
+`orelse` 一律看不见。用户 `catch` 挂在 marker 表达式上，而 alloc 早已被解包，marker 运行时
+永不可能失败。
+
+**修法（Sema 层，唯一正确归宿）**：去掉手造 try，改用上游最成熟的 join 形态——
+`Air.Block` + 双路 `br`（与 `try`/`if`/switch 表达式的降糖同构）：
+
+```
+%13 = call spawn_alloc(alloc, 0)          // 保留 EU，不解包
+%14 = is_non_err(%13)
+%15 = block(!*Task, {                      // join 骨架（forward-declared）
+  %24 = cond_br(%14, likely {
+    %19 = unwrap_errunion_payload([]u8, %13)
+    ...内层首调 + z_spawn marker...
+    %23 = br(%15, %22)
+  }, {
+    %16 = unwrap_errunion_err(error{OutOfMemory}, %13)
+    %17 = wrap_errunion_err(!*Task, %16)
+    %18 = br(%15, %17)
+  })
+})
+```
+
+- err 臂把 OOM 包成 **@spawn 值本身** ⇒ `catch`/`try`/`orelse` 自然可见；
+- ok 臂保留 `unwrap_errunion_payload` 的 `[]u8` 给内层首调与 pass 序幕；
+- trace/IES/coerce 全走标准 EU 机制（比手造 `analyzeRet` 更正统）；两臂都带
+  likely/unlikely 提示（ok likely，OOM unlikely，与上游 `try` 的 err-trace 弹出口径一致）。
+- 两处顺序敏感点（AIR 嵌套体支配律）：**`is_non_err` 必须在 join 块之前发射**
+  （cond_br 住在 join body 里，操作数须已支配该点）；**err 臂指令由 join 的 cond_br
+  携入 extra**，不落在外层 body。
+
+**z_lower 联动**（不是把错误路下放，只是换根管子读同一个成功值）：
+
+- `expandSpawnOne` 解码认 `unwrap_errunion_payload(helper .call)` 取代 `try(helper .call)`；
+- 新增 `spawnMarkerThroughJoin`：drive 链的 `try @spawn(...)` 现在拿到的是 join 块，
+  需要穿过 `is_non_err` 的 then 臂找 `z_spawn`（直连 marker 与旧形状兼容透传；
+  多 marker 歧义即 decline，不猜）。
+- marker 就地改写（`wrap_errunion_payload`）与 EXP-A/EXP-B 插桩位置逻辑不变——
+  `task_init_pos` / `param_pos` 现均在 join 的 then 臂内，同体相对序不变。
+
+**验证**：`spawn-oom-handling` + `task-oom` 转 pass（用例逐字节未改）；全量 **192/126/2/0/0**
+（190 + 2，reject 集合不变）；probe Debug/ReleaseFast **117/13** 一致；reject 15/15；
+bug 3 reject。
+
+**副产品（预存在，已入台账 item 10）**：`-OReleaseFast` 全量暴露 `methodchain-arena-cross`
+编译器崩溃（z_fn 错误联合返回的 `ret_ptr` 未设）。已用**基线编译器**（stash 掉本次补丁后
+重建）复现同一崩溃，确认与本次改动无关；Debug 下该例一直是既有 reject（B3 定性）。
+
+## P1 runfail 定性收官（2026-09-12，master）
+
+5 例逐一定性，1 例用例 bug 就地修转 pass，4 例产品缺口转 phase-2（其中 2 例 OOM 于同日
+随上节修完转 pass）：
 
 - `task-ptr-nested-zcall`（rc=134）：用例读 `.done`，而终态按 spec 5.5 应为 `.canceled`
   （actor done + canceling，4 探针背书）。改断言为 `!= .canceled` 即 PASS。附带澄清：
@@ -4353,10 +4408,10 @@ reject 15/15、bug 3 reject、审计 **0 findings（52 impure scopes）**——�
   @spawn 错误路（zirZSpawn 原生 try + analyzeRet），OOM 绕过 @spawn 表达式的
   `catch` 直接 unwind——但用例 pin 的 catchable 语义合法（正常合法 Zig 程序），
   该修产品：else 路改拼 EU 值（Sema 侧）+ `expandSpawnOne` 解码认 EU（z_lower
-  联动），已记台账 §5.9。用例保持 runfail 原样 pin 住语义。
+  联动），已记台账 item 9。**当日即随上节修完转 pass**，用例全程逐字节未改。
 - `net-epoll-timeout`/`net-graceful-shutdown`（rc=1）：同根产品缺口——plant
   per-station done-join cancel-cut 未覆盖 effectful tail。cancel drive 内 op 照跑
   （`g_op` 1→2）后按 5.5 以 `.canceled` 终结；AIR 证实 join 直落全局写；二分排除
-  callee 取值因素。用例保留 pin blessed 语义，转 phase-2（台账 §5.8）。
+  callee 取值因素。用例保留 pin blessed 语义，转 phase-2（台账 item 8）。
 - Spin-off：`cancel-basic:22` 的 `.done` 断言是死代码（该形状 reject）且与现行 spec
   矛盾，已记台账，改注释时一并处理。

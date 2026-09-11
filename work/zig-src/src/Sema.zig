@@ -7322,61 +7322,73 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
             elem.* = Air.internedToRef((try pt.undefValue(.fromInterned(raw))).toIntern());
         }
     }
-    // z-pass L2a: spawn_alloc(alloc, 0) call + native try (EU; size placeholder 0, the
-    // pass backfills the total). The error road always belongs to Sema (hand-built else
-    // body: unwrap -> analyzeRet with full trace/IES/coerce; the pass must never hand-make
-    // cross-type error returns, see the spawn0 isNextRet/ret_ptr case). The try value is
-    // the success []u8; the marker owns that ref. Must emit before the inner first call
-    // (the pass expansion body inserts after alloc, before the first call).
-    const sa_alloc = blk: {
-        const sa_file_scope = block.getFileScope(zcu);
-        const sa_ip = &zcu.intern_pool;
-        const sa_str_ztask = try sa_ip.getOrPutString(sema.gpa, pt.tid, "ztask", .no_embedded_nulls);
-        const sa_str_helper = try sa_ip.getOrPutString(sema.gpa, pt.tid, "spawn_alloc", .no_embedded_nulls);
-        const sa_std_file = (pt.doImport(sa_file_scope, "std") catch {
-            return sema.fail(block, src, "z feature requires the standard library", .{});
-        }).file;
-        try pt.ensureFileAnalyzed(sa_std_file);
-        const sa_std_ns = Type.fromInterned(zcu.fileRootType(sa_std_file)).getNamespaceIndex(zcu);
-        const sa_ztask_ref = (try sema.namespaceLookupVal(block, src, sa_std_ns, sa_str_ztask)) orelse
-            return sema.fail(block, src, "std.ztask not found", .{});
-        const sa_ztask_ns = try sema.analyzeAsType(block, src, sa_ztask_ref);
-        const sa_helper = (try sema.namespaceLookupVal(block, src, sa_ztask_ns.getNamespaceIndex(zcu), sa_str_helper)) orelse
-            return sema.fail(block, src, "std.ztask.spawn_alloc not found", .{});
-        var sa_args_buf: [2]Air.Inst.Ref = .{ alloc_ref, .zero_usize };
-        const sa_call = try sema.analyzeCall(block, sa_helper, sema.typeOf(sa_helper), src, src, .auto, false, .{ .resolved = .{ .src = src, .args = &sa_args_buf } }, null, .call);
-        var sa_sub = block.makeSubBlock();
-        defer sa_sub.instructions.deinit(sema.gpa);
-        // unwrap result types explicitly stored in ty_op (error-set type, native-isomorphic
-        // addTyOp; note: the else body takes the error code error set, not the payload).
-        const sa_err = try sa_sub.addTyOp(.unwrap_errunion_err, sema.typeOf(sa_call).errorUnionSet(zcu), sa_call);
-        try sema.analyzeRet(&sa_sub, sa_err, src, src);
-        try sema.air_extra.ensureUnusedCapacity(sema.gpa, @typeInfo(Air.Try).@"struct".fields.len +
-            sa_sub.instructions.items.len);
-        const sa_try = try block.addInst(.{
-            .tag = .@"try",
-            .data = .{ .pl_op = .{
-                .operand = sa_call,
-                .payload = sema.addExtraAssumeCapacity(Air.Try{
-                    .body_len = @intCast(sa_sub.instructions.items.len),
-                }),
-            } },
-        });
-        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(sa_sub.instructions.items));
-        break :blk sa_try;
-    };
+    // z-pass L2b: spawn_alloc(alloc, 0) call kept as an error-union value (size
+    // placeholder 0, the pass backfills the total). The OOM error road joins the
+    // @spawn expression value through an ordinary join block (is_non_err dual-arm
+    // br, Sema native-if isomorphic) instead of a hand-built try + analyzeRet, so a
+    // failing allocator surfaces as error.OutOfMemory on @spawn's own error union
+    // and user catch/try/orelse all observe it. The error road always belongs to
+    // Sema (both arms built here with full trace/IES/coerce; the pass must never
+    // hand-make cross-type error returns, see the spawn0 isNextRet/ret_ptr case).
+    // The ok arm carries the success []u8 into the inner first call; the pass
+    // expansion splices after the unwrap, before the first call.
+    const sa_file_scope = block.getFileScope(zcu);
+    const sa_ip = &zcu.intern_pool;
+    const sa_str_ztask = try sa_ip.getOrPutString(sema.gpa, pt.tid, "ztask", .no_embedded_nulls);
+    const sa_str_helper = try sa_ip.getOrPutString(sema.gpa, pt.tid, "spawn_alloc", .no_embedded_nulls);
+    const sa_std_file = (pt.doImport(sa_file_scope, "std") catch {
+        return sema.fail(block, src, "z feature requires the standard library", .{});
+    }).file;
+    try pt.ensureFileAnalyzed(sa_std_file);
+    const sa_std_ns = Type.fromInterned(zcu.fileRootType(sa_std_file)).getNamespaceIndex(zcu);
+    const sa_ztask_ref = (try sema.namespaceLookupVal(block, src, sa_std_ns, sa_str_ztask)) orelse
+        return sema.fail(block, src, "std.ztask not found", .{});
+    const sa_ztask_ns = try sema.analyzeAsType(block, src, sa_ztask_ref);
+    const sa_helper = (try sema.namespaceLookupVal(block, src, sa_ztask_ns.getNamespaceIndex(zcu), sa_str_helper)) orelse
+        return sema.fail(block, src, "std.ztask.spawn_alloc not found", .{});
+    var sa_args_buf: [2]Air.Inst.Ref = .{ alloc_ref, .zero_usize };
+    const sa_call = try sema.analyzeCall(block, sa_helper, sema.typeOf(sa_helper), src, src, .auto, false, .{ .resolved = .{ .src = src, .args = &sa_args_buf } }, null, .call);
+    // Spawn expression type first (join skeleton + err-arm wrap need it before the
+    // inner call; pure scope lookup, independent of later emission).
+    const info = try sema.getZTaskInfo(block, src);
+    const spawn_eu_ref = Air.internedToRef(info.spawn_ret_ty.toIntern());
+    const sa_eu_ty = sema.typeOf(sa_call);
+    // Fork condition, emitted before the join block: the cond_br sits inside the join
+    // body, so its operand must already dominate that point (AIR nested-body order).
+    // Polarity mirrors the err-trace pop: ok likely, OOM unlikely.
+    const is_ok = try block.addUnOp(.is_non_err, sa_call);
+    // Join skeleton (forward-declared; arms br back to it, body filled once the cond
+    // exists; same skeleton dance as the pass EXP-B outer block).
+    const join_ref = try block.addInst(.{
+        .tag = .block,
+        .data = .{ .ty_pl = .{
+            .ty = spawn_eu_ref,
+            .payload = undefined, // filled below
+        } },
+    });
+    // Fresh insts always materialize as indices; the join target needs Index form.
+    const join_idx = join_ref.toIndexAllowNone() orelse unreachable;
+    // Err arm: OOM becomes the @spawn error-union value (user catch observes it).
+    var err_sub = block.makeSubBlock();
+    defer err_sub.instructions.deinit(sema.gpa);
+    const sa_err = try err_sub.addTyOp(.unwrap_errunion_err, sa_eu_ty.errorUnionSet(zcu), sa_call);
+    const err_wrapped = try err_sub.addTyOp(.wrap_errunion_err, info.spawn_ret_ty, sa_err);
+    _ = try err_sub.addBr(join_idx, err_wrapped);
+    // Ok arm: success []u8 feeds the inner first call and the pass prologue.
+    var ok_sub = block.makeSubBlock();
+    defer ok_sub.instructions.deinit(sema.gpa);
+    const sa_mem = try ok_sub.addTyOp(.unwrap_errunion_payload, sa_eu_ty.errorUnionPayload(zcu), sa_call);
     // Error-trace save point: before inner arg evaluation (same as ordinary call
-    // post-handling semantics).
-    const block_index: Air.Inst.Index = @enumFromInt(block.instructions.items.len);
+    // post-handling semantics; ok-relative: the save must sit past the OOM fork).
+    const block_index: Air.Inst.Index = @enumFromInt(ok_sub.instructions.items.len);
     // Inner first call: ordinary call semantics (actor ABI). operation=.z_call exempts
     // the z_fn rejection (the emit layer always emits .call). User return R looked up via
     // zCalleeUserRetTy (FuncType already ActorRet).
-    const inner = try sema.analyzeCall(block, func_ref, func_ty, func_src, src, .auto, false, .{ .resolved = .{
+    const inner = try sema.analyzeCall(&ok_sub, func_ref, func_ty, func_src, src, .auto, false, .{ .resolved = .{
         .src = src,
         .args = spread,
     } }, null, .@"z_call");
-    const user_ret_ty = try sema.zCalleeUserRetTy(block, func_src, func_ref);
-    const info = try sema.getZTaskInfo(block, src);
+    const user_ret_ty = try sema.zCalleeUserRetTy(&ok_sub, func_src, func_ref);
     // marker: R type (user return); the pass uses it for ResultType checks and result
     // slots; trailing inner `.call` ref (L2a; callee + args all live on inner). Inner
     // actor calls are .call; markers are the z_call primitive (LLVM todo backstop).
@@ -7385,9 +7397,9 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
         .args_len = @intCast(spread.len),
     });
     const inner_idx = inner.toIndexAllowNone() orelse
-        return sema.fail(block, src, "z_spawn inner call must be an instruction", .{});
+        return sema.fail(&ok_sub, src, "z_spawn inner call must be an instruction", .{});
     sema.air_extra.appendAssumeCapacity(@as(u32, @intFromEnum(inner_idx)));
-    const marker = try block.addInst(.{
+    const marker = try ok_sub.addInst(.{
         .tag = .@"z_call",
         .data = .{ .ty_pl = .{
             .ty = Air.internedToRef(user_ret_ty.toIntern()),
@@ -7395,7 +7407,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
         } },
     });
     if (sema.typeOf(marker).toIntern() != info.result_ty.toIntern()) {
-        return sema.fail(block, func_src, "@spawn target must return ResultType '{f}', found '{f}'", .{
+        return sema.fail(&ok_sub, func_src, "@spawn target must return ResultType '{f}', found '{f}'", .{
             info.result_ty.fmt(pt), sema.typeOf(marker).fmt(pt),
         });
     }
@@ -7410,32 +7422,60 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     const payload = sema.addExtraAssumeCapacity(Air.ZSpawn{
         .allocator = alloc_ref,
         .call = marker,
-        .alloc = sa_alloc,
+        .alloc = sa_mem,
     });
-    const spawn_inst = try block.addInst(.{
+    const spawn_inst = try ok_sub.addInst(.{
         .tag = .z_spawn,
         .data = .{ .ty_pl = .{
-            .ty = Air.internedToRef(info.spawn_ret_ty.toIntern()),
+            .ty = spawn_eu_ref,
             .payload = payload,
         } },
     });
+    // Ok tail converges on the join (marker later rewrites in place to the payload
+    // wrap, so the br carries the task value with no extra emission).
+    _ = try ok_sub.addBr(join_idx, spawn_inst);
+    // Fork + join body fill.
+    try sema.air_extra.ensureUnusedCapacity(sema.gpa, @typeInfo(Air.CondBr).@"struct".fields.len +
+        ok_sub.instructions.items.len + err_sub.instructions.items.len +
+        @typeInfo(Air.Block).@"struct".fields.len + 1); // +1 for the sole .cond_br in .block
+    const cond_idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
+    try sema.air_instructions.append(sema.gpa, .{
+        .tag = .cond_br,
+        .data = .{ .pl_op = .{
+            .operand = is_ok,
+            .payload = sema.addExtraAssumeCapacity(Air.CondBr{
+                .then_body_len = @intCast(ok_sub.instructions.items.len),
+                .else_body_len = @intCast(err_sub.instructions.items.len),
+                .branch_hints = .{
+                    .true = .likely,
+                    .false = .unlikely,
+                    .then_cov = .none,
+                    .else_cov = .none,
+                },
+            }),
+        } },
+    });
+    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(ok_sub.instructions.items));
+    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(err_sub.instructions.items));
+    sema.air_instructions.items(.data)[@intFromEnum(join_idx)].ty_pl.payload = sema.addExtraAssumeCapacity(Air.Block{ .body_len = 1 });
+    sema.air_extra.appendAssumeCapacity(@intFromEnum(cond_idx));
     // Error traces: popped when the input holds error values (same logic as ordinary
     // call post-handling).
-    if (block.ownerModule().error_tracing and !block.isComptime() and !block.is_typeof and input_is_error) {
+    if (ok_sub.ownerModule().error_tracing and !ok_sub.isComptime() and !ok_sub.is_typeof and input_is_error) {
         const stack_trace_ty = try sema.getBuiltinType(src, .StackTrace);
         try stack_trace_ty.resolveFields(pt);
         const field_name = try zcu.intern_pool.getOrPutString(sema.gpa, pt.tid, "index", .no_embedded_nulls);
-        const field_index = try sema.structFieldIndex(block, stack_trace_ty, field_name, src);
-        const save_inst = try block.insertInst(block_index, .{
+        const field_index = try sema.structFieldIndex(&ok_sub, stack_trace_ty, field_name, src);
+        const save_inst = try ok_sub.insertInst(block_index, .{
             .tag = .save_err_return_trace_index,
             .data = .{ .ty_pl = .{
                 .ty = Air.internedToRef(stack_trace_ty.toIntern()),
                 .payload = @intCast(field_index),
             } },
         });
-        try sema.popErrorReturnTrace(block, src, marker, save_inst);
+        try sema.popErrorReturnTrace(&ok_sub, src, marker, save_inst);
     }
-    return spawn_inst;
+    return join_idx.toRef();
 }
 
 fn checkCallArgumentCount(

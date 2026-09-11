@@ -11,17 +11,22 @@
 
 ### 0.1 `tests/`（320 例，forward）
 
-当前水位（P1 runfail 定性后，`run-tests.sh -j16`）：**190 pass / 126 reject / 4 runfail / 0 crash**。
+当前水位（@spawn 错误路重做后，`run-tests.sh -j16`）：**192 pass / 126 reject / 2 runfail / 0 crash**。
 
-> **崩溃已清零。** B4/B5 清掉最后 4 例 crash（见 §1 末两节）；P1 逐例定性（见 §5.6）：
-> 1 例转 pass（task-ptr 用例期望过期），剩 4 例 runfail——2 例 net（plant done-join
-> cancel-cut 未覆盖 effectful tail）与 2 例 OOM（@spawn 错误路绕过表达式 catch），
-> 均为产品缺口，转 phase-2（见 §5.8）。
+> **崩溃已清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；P1 逐例定性
+> （见 §5.6）后 1 例转 pass（task-ptr 用例期望过期），2 例 OOM 用例经 @spawn 错误路
+> 重做转 pass（见 §5.10）；剩 2 例 net runfail（plant done-join cancel-cut 未覆盖
+> effectful tail）与 126 例 reject。
+>
+> **note（ReleaseFast 全量）**：`-OReleaseFast` 全量为 **192 pass / 125 reject /
+> 2 runfail / 1 crash**——比 Debug 多出一例 `methodchain-arena-cross` 编译器崩溃。
+> 经基线编译器（未打本次补丁）复现，**预存在**，根因见 §5.11（z_fn 错误联合返回的
+> ret_ptr 未设）。probe 双模式 117/13 一致。
 
 | 编译预算 | pass | reject | runfail | timeout | crash | total |
 |---|---|---|---|---|---|---|
-| 60s（默认） | 190 | 126 | 4 | 0 | 0 | 320 |
-| 900s | 190 | 126 | 4 | 0 | 0 | 320 |
+| 60s（默认） | 192 | 126 | 2 | 0 | 0 | 320 |
+| 900s | 192 | 126 | 2 | 0 | 0 | 320 |
 
 **结论：预算已不是判定旋钮。** B1 修前，崩溃例先白跑 300–900s 再 SIGABRT，小预算会把 `crash`
 显示成 `timeout`（900s 见 68、300s 见 10、60s 见 2）；B1 修后剩余各例均在预算内快速失败，
@@ -249,7 +254,7 @@ arity/字段错误而非本意错误。
    | 例 | 结论 | 依据 |
    |---|---|---|
    | `task-ptr-nested-zcall`（rc=134） | 用例 bug，已修转 pass | 终态 `.canceled` 合 spec 5.5（4 探针背书）；测试读 `.done` 系前 5.5 残留 |
-   | `spawn-oom-handling`、`task-oom`（rc=1） | 产品缺口，转 phase-2（§5.8） | Sema 原生 try + analyzeRet 让 OOM 绕过 @spawn 表达式的 `catch`；用例 pin 的 catchable 语义合法，修产品 |
+   | `spawn-oom-handling`、`task-oom`（rc=1） | 产品缺口，已修转 pass（item 9） | @spawn 内部 alloc 走 Sema join 块的 err 臂，OOM 成为 @spawn 值本身，用户 catch 可见 |
    | `net-epoll-timeout`、`net-graceful-shutdown`（rc=1） | 产品缺口，转 phase-2（§5.8），测试保留（pin 住 blessed 语义） | 见下 |
 
    net 两例同根：plant per-station done-join cancel-cut 未覆盖 effectful tail。
@@ -261,13 +266,28 @@ arity/字段错误而非本意错误。
 8. **plant done-join cancel-cut 覆盖 effectful tail（phase-2，源自 P1）**：
    `z_call` 后有全局写/非常量返回的 tail，cancel drive 照跑不截断（`net-epoll-timeout`、
    `net-graceful-shutdown` 在账 runfail 为凭）。纯尾 cut 正常（探针族通过）。
-9. **@spawn OOM 可 catch 化（phase-2，源自 P1）**：`zirZSpawn` 内部 alloc 用原生
-   try + analyzeRet，OOM 直接 return 出函数，绕过 @spawn 表达式的 `catch`
-   （`spawn-oom-handling`、`task-oom` 在账 runfail 为凭）。修法：else 路改拼 EU 值
-   （Sema 侧）+ `expandSpawnOne` 解码认 EU（z_lower 侧联动，现有 `try` 形状检查
-   需同步）。error-trace 行为需复核。
-   附带：`cancel-basic:22` 的 `.done` 断言是死代码（该形状 reject，行永不到达）且与
-   现行 spec 矛盾，改注释或归档时一并处理。
+9. **@spawn OOM 可 catch 化（已修，2026-09-12）**：`zirZSpawn` 原先用原生 try +
+   `analyzeRet` 造错误路，OOM 从 `catch` 脚底下 unwind 出函数（`spawn-oom-handling`、
+   `task-oom` 在账 runfail 为凭）。修法：改为 Sema 的 join 块（`is_non_err` 双路 br，
+   与上游 `try`/`if` 降糖同构），err 臂 `wrap_errunion_err` 成 @spawn 值本身，ok 臂
+   `unwrap_errunion_payload` 喂内层首调；z_lower 侧 `expandSpawnOne` 改认 unwrap 形状，
+   新增 `spawnMarkerThroughJoin` 让 drive 链穿过 join 块找 marker。两例转 pass，
+   全量 190/126/4 → 192/126/2，probe/reject/bug 零漂移。
+   **架构要点**：错误路必须落在值系统里（`catch` 只能看见表达式值），而构造它的
+   职责归 Sema（coerce/trace/ret_ptr 全是它的家务）；pass 只消费成功值。
+10. **z_fn 错误联合返回的 `ret_ptr` 未设（ReleaseFast-only 编译器崩溃，预存在）**：
+    `-OReleaseFast` 下 `z_fn` 的 ResultType 为错误联合（如 `error{OutOfMemory}!u32`）
+    时编译期崩：`airWrapErrUnionErr` 经 `isNextRet` 走 `self.ret_ptr`，而后者是
+    `.none` 哨兵（`index 536870911, len 10`）。
+    **触发条件**：`wrap_errunion_err` 紧接 `ret`——ReleaseFast 无 error tracing，
+    Debug 会插入 `call_never_tail(returnError)` 使 `isNextRet` 为假而走本地 alloca，
+    故仅 ReleaseFast 复现。
+    **根因方向**：z_fn 的 AIR 层返回类型是用户的错误联合（by-ref ⇒ codegen 期待
+    ret_ptr），而真实 ABI 是 actor 形（无 ret_ptr），两者不一致。
+    **复现**：`tests/methodchain-arena-cross.zig`（Debug 为干净 REJECT，ReleaseFast
+    崩编译器）；基线编译器（未打本次 @spawn 补丁）同样崩，故非本次引入。
+11. **`cancel-basic:22` 的 `.done` 断言是死代码**（该形状 reject，行永不到达）且与
+    现行 spec 矛盾，改注释或归档时一并处理。
 
 ---
 

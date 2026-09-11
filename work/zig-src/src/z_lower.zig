@@ -10280,6 +10280,34 @@ const DriveDecode = struct {
     // position
 };
 
+/// Plan-B join look-through: @spawn evaluates to Sema's join block (its body holds
+/// the is_non_err fork); the z_spawn marker lives in the ok (then) arm. Returns the
+/// marker on a shape match, null otherwise. Direct markers pass through untouched.
+/// Decode-time read-only: cursor re-reads per element, no binds span statements.
+fn spawnMarkerThroughJoin(sema: *Sema, ref: Air.Inst.Index) ?Air.Inst.Index {
+    if (tagOf(sema, ref) == .z_spawn) return ref;
+    if (tagOf(sema, ref) != .block) return null;
+    const view = airViewOf(sema);
+    const join_extra = view.extraData(Air.Block, dataOf(sema, ref).ty_pl.payload);
+    const join_body = borrowBody(sema, join_extra.end, join_extra.data.body_len);
+    if (join_body.len != 1) return null;
+    const cond_idx = join_body.at(0);
+    if (tagOf(sema, cond_idx) != .cond_br) return null;
+    const cond_operand = dataOf(sema, cond_idx).pl_op.operand.toIndexAllowNone() orelse
+        return null;
+    if (tagOf(sema, cond_operand) != .is_non_err) return null;
+    const cond_extra = view.extraData(Air.CondBr, dataOf(sema, cond_idx).pl_op.payload);
+    const ok_arm = borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
+    var found: ?Air.Inst.Index = null;
+    var arm_scan = ok_arm.cursor();
+    while (arm_scan.next()) |member| {
+        if (tagOf(sema, member) != .z_spawn) continue;
+        if (found != null) return null; // ambiguous join, decline
+        found = member;
+    }
+    return found;
+}
+
 /// Decode the drive chain (shared by resume/cancel; marker void + Bin{t,arg}, t must be a
 /// same-body spawn try value). true on success (out valid); false on shape mismatch
 /// (caller skips, leftover markers preserve the baseline). Convention: decode time
@@ -10303,16 +10331,17 @@ fn decodeDriveChain(
     const task_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[marker_payload]);
     const arg_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[marker_payload + 1]);
     // t must be a try-success value of a same-body spawn (the `const t = try @spawn(...)`
-    // shape; everything else left for later implementation).
+    // shape; everything else left for later implementation). Plan B: @spawn evaluates
+    // to Sema's join block, so look through it to the marker.
     // Invariant: when drive runs first the spawn chain stays complete
     // (marker/zcall/inner untouched), so try matching always reaches; z_resume/z_cancel
     // are void (Sema forces t:*@Task()), can never serve as t, no chained backtracking
     // needed.
     const task_ref_idx = task_ref.toIndexAllowNone() orelse return false;
     if (tagOf(sema, task_ref_idx) != .@"try") return false;
-    const spawn_marker = dataOf(sema, task_ref_idx).pl_op.operand.toIndexAllowNone() orelse
+    const try_operand_idx = dataOf(sema, task_ref_idx).pl_op.operand.toIndexAllowNone() orelse
         return false;
-    if (tagOf(sema, spawn_marker) != .z_spawn) return false;
+    const spawn_marker = spawnMarkerThroughJoin(sema, try_operand_idx) orelse return false;
     // Decode the spawn-chain subset (alloc/try shapes independent of resume, untouched).
     const spawn_marker_ty = dataOf(sema, spawn_marker).ty_pl.ty.toType();
     if (spawn_marker_ty.zigTypeTag(zcu) != .error_union) return false;
@@ -10995,12 +11024,12 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     var arg_tys: std.ArrayListUnmanaged(Type) = .empty;
     defer arg_tys.deinit(gpa);
     for (user_args_owned.items) |user_arg| try arg_tys.append(gpa, view.typeOf(user_arg, ip));
-    // alloc shape: Sema native try (operand is a helper .call with exactly 2 args; success
-    // value is []u8). Plan A: Sema owns the error road (unwrap -> analyzeRet); the pass
-    // consumes only success values.
+    // alloc shape: Sema Plan-B join (unwrap_errunion_payload of a helper .call with
+    // exactly 2 args; success value is []u8). The OOM error road lives in Sema's err
+    // arm; the pass consumes only the success value.
     const alloc_idx = alloc_ref.toIndexAllowNone() orelse return false;
-    if (tagOf(sema, alloc_idx) != .@"try") return false;
-    const alloc_call_ref = dataOf(sema, alloc_idx).pl_op.operand;
+    if (tagOf(sema, alloc_idx) != .unwrap_errunion_payload) return false;
+    const alloc_call_ref = dataOf(sema, alloc_idx).ty_op.operand;
     const alloc_call_idx = alloc_call_ref.toIndexAllowNone() orelse return false;
     if (tagOf(sema, alloc_call_idx) != .call) return false;
     const alloc_call_payload = dataOf(sema, alloc_call_idx).pl_op.payload;
@@ -11091,9 +11120,9 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     defer task_init_insts.deinit(gpa);
     var state_branch_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer state_branch_insts.deinit(gpa);
-    // EXP-A: slice-head init + frame placement + params + result slot (alloc is already
-    // the Sema try success value []u8, no unpacking; the OOM error road owned by Sema's
-    // native try, plan A).
+    // EXP-A: slice-head init + frame placement + params + result slot (alloc is the
+    // Sema Plan-B join ok-arm unwrap []u8, no unpacking; the OOM error road stays in
+    // Sema's err arm).
     const base_idx = try writer.appendInstIndex(.{ .tag = .slice_elem_ptr, .data = .{ .ty_pl = .{
         .ty = u8_ptr_ref,
         .payload = try sema.addExtra(Air.Bin{ .lhs = alloc_ref, .rhs = .zero_usize }),
