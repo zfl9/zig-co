@@ -8501,6 +8501,55 @@ fn plantDoneSegmentGuard(
     try z_main.append(gpa, try writer.appendZLabel(cont_id));
 }
 
+/// Cooperative-cancel guard as a nested cond (the else-nest plant's counterpart of
+/// plantDoneSegmentGuard; this shape has no S-segment label to jump from, so the check
+/// rides a cond_br whose then arm returns `.done` and whose else arm is the whole
+/// continuation). Same spec section 5.5.4 contract: the z_call done case checks
+/// `t.canceling` before anything else runs, so the segment tail must sit behind the check.
+/// `continuation` is copied before the guard chain lands in `out` - callers may pass their
+/// own accumulator, and the copy keeps that from overwriting the source mid-build.
+fn plantCancelGuard(
+    pt: Zcu.PerThread,
+    sema: *Sema,
+    writer: *LowerWriter,
+    ctx: *PlantCtx,
+    continuation: []const Air.Inst.Index,
+    out: *std.ArrayListUnmanaged(Air.Inst.Index),
+) Zcu.SemaError!void {
+    const gpa = sema.gpa;
+    const bool_ty = Type.fromInterned(.bool_type);
+    const bool_ref = Air.internedToRef(bool_ty.toIntern());
+    const task_cast = try writer.appendBitcast(
+        Air.internedToRef((try pt.singleMutPtrType(ctx.survey.task_ty)).toIntern()),
+        ctx.task_arg_idx.toRef(),
+    );
+    const cancel_ptr = try writer.appendFieldPtr(
+        Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern()),
+        task_cast.toRef(),
+        z_task_field_canceling,
+    );
+    const cancel_load = try writer.appendLoad(bool_ref, cancel_ptr.toRef());
+    const cancel_ret = try writer.appendRet(ctx.refs.done_ref);
+    // cancel_ret lives only in the then arm (linear flow bans ret, otherwise later code
+    // cut off; def closure: then self-sufficient).
+    var guard_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer guard_body.deinit(gpa);
+    try guard_body.appendSlice(gpa, continuation);
+    try out.appendSlice(gpa, &.{ task_cast, cancel_ptr, cancel_load });
+    const guard_extra = try sema.addExtra(Air.CondBr{
+        .then_body_len = 1,
+        .else_body_len = @intCast(guard_body.items.len),
+        .branch_hints = .{},
+    });
+    try sema.air_extra.ensureUnusedCapacity(gpa, 1 + guard_body.items.len);
+    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(&[_]Air.Inst.Index{cancel_ret}));
+    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(guard_body.items));
+    const guard_cond = try writer.appendInstIndex(.{ .tag = .cond_br, .data = .{ .pl_op = .{
+        .operand = cancel_load.toRef(), .payload = guard_extra,
+    } } });
+    try out.append(gpa, guard_cond);
+}
+
 /// Flat straight-line segment assembly (stations S_k + resume sections + DONE/EXIT
 /// twin tails) for compositor lowering. Same slim signature as plantFrontAssemble;
 /// header unwraps working names. Single tail return true (no reject gates inside).
@@ -9271,7 +9320,17 @@ fn plantElseTail(
                 // re-runs must be ok
             }
         }
-        try else_arm.appendSlice(gpa, survey.segments.items[k].items);
+        // Station continuation from here on: the segment tail (user code), the spill
+        // material and the next station's head (or the tail return). It all goes into
+        // `cont` rather than straight onto else_arm, because the cooperative-cancel guard
+        // has to sit in front of the user code (spec section 5.5.4: the z_call done case
+        // checks canceling before anything else runs, so a pending cancel cuts the tail
+        // instead of executing it - the net regressions ran exactly this tail). The value
+        // shuffling above (child result load, merge/marker slots) stays outside the guard:
+        // it is compiler-generated, side-effect free, and cancel unwinds past its results.
+        var cont: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        defer cont.deinit(gpa);
+        try cont.appendSlice(gpa, survey.segments.items[k].items);
         // Val-spill: in-segment definitions spilled at stores (segment tails;
         // post-segment/tail use points live on through the frame, first entry ahead +
         // main-trunk order iron rule).
@@ -9290,7 +9349,7 @@ fn plantElseTail(
                 spillSlot(ctx.spill_base, spill_idx),
             );
             const store_slot_store = try writer.appendStore(store_slot_ptr.toRef(), spill_val.toRef());
-            try else_arm.appendSlice(gpa, &.{ store_slot_ptr, store_slot_store });
+            try cont.appendSlice(gpa, &.{ store_slot_ptr, store_slot_store });
         }
         if (k + 1 == survey.sites.items.len) {
             // Val-spill: tail-ret cross-segment use-point fetch (last-station else head,
@@ -9320,7 +9379,7 @@ fn plantElseTail(
                     spillSlot(ctx.spill_base, spill_idx),
                 );
                 const slot_load = try writer.appendLoad(Air.internedToRef(spill_ty.toIntern()), slot_ptr.toRef());
-                try else_arm.appendSlice(gpa, &.{ slot_ptr, slot_load });
+                try cont.appendSlice(gpa, &.{ slot_ptr, slot_load });
                 var walker = RefWalker{ .sema = sema };
                 const outcome = try walker.visit(survey.z_ret, .{
                     .replace = .{ .old = spill_val, .new = slot_load.toRef() },
@@ -9333,49 +9392,16 @@ fn plantElseTail(
             const z_ret_operand: Air.Inst.Ref = dataOf(sema, survey.z_ret).un_op;
             if (ctx.result_ptr) |result_ptr| {
                 const result_store = try writer.appendStore(result_ptr, z_ret_operand);
-                try else_arm.append(gpa, result_store);
+                try cont.append(gpa, result_store);
             }
             // else arm statically jumps straight to DONE.
             const z_done_jump = try writer.appendZBr(ctx.z_done_id);
-            try else_arm.appendSlice(gpa, &.{z_done_jump});
+            try cont.appendSlice(gpa, &.{z_done_jump});
         } else {
-            // Force rollback (spec section 5.2/R2; the old cancelPtr native-if
-            // shape): after done check canceling -> then returns ret.done directly (cutting
-            // later stations; defer triggers naturally, result unwritten matches
-            // semantics), else continues the main trunk.
-            const bool_ty = Type.fromInterned(.bool_type);
-            const bool_ref = Air.internedToRef(bool_ty.toIntern());
-            const task_cast = try writer.appendBitcast(
-                Air.internedToRef((try pt.singleMutPtrType(survey.task_ty)).toIntern()),
-                ctx.task_arg_idx.toRef(),
-            );
-            const cancel_ptr = try writer.appendFieldPtr(
-                Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern()),
-                task_cast.toRef(),
-                z_task_field_canceling,
-            );
-            const cancel_load = try writer.appendLoad(bool_ref, cancel_ptr.toRef());
-            const cancel_ret = try writer.appendRet(ctx.refs.done_ref);
-            // cancel_ret lives only in the then arm (linear flow bans ret, otherwise later code
-            // cut off; def closure: then self-sufficient).
-            try else_arm.appendSlice(gpa, &.{ task_cast, cancel_ptr, cancel_load });
-            var cancel_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-            defer cancel_body.deinit(gpa);
-            try cancel_body.appendSlice(gpa, ctx.prefix.items[k + 1].items);
-            try cancel_body.append(gpa, inner.?);
-            const new_cond_extra = try sema.addExtra(Air.CondBr{
-                .then_body_len = 1,
-                .else_body_len = @intCast(cancel_body.items.len),
-                .branch_hints = .{},
-            });
-            try sema.air_extra.ensureUnusedCapacity(gpa, 1 + cancel_body.items.len);
-            sema.air_extra.appendSliceAssumeCapacity(@ptrCast(&[_]Air.Inst.Index{cancel_ret}));
-            sema.air_extra.appendSliceAssumeCapacity(@ptrCast(cancel_body.items));
-            const cancel_cond = try writer.appendInstIndex(.{ .tag = .cond_br, .data = .{ .pl_op = .{
-                .operand = cancel_load.toRef(), .payload = new_cond_extra,
-            } } });
-            try else_arm.append(gpa, cancel_cond);
+            try cont.appendSlice(gpa, ctx.prefix.items[k + 1].items);
+            try cont.append(gpa, inner.?);
         }
+        try plantCancelGuard(pt, sema, writer, ctx, cont.items, &else_arm);
         const cond_pay = try sema.addExtra(Air.CondBr{
             .then_body_len = @intCast(then_arm.len),
             .else_body_len = @intCast(else_arm.items.len),
