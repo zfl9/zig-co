@@ -11,15 +11,16 @@
 
 ### 0.1 `tests/`（320 例，forward）
 
-当前水位（B4/B5 修复后，`run-tests.sh -j16`）：**189 pass / 126 reject / 5 runfail / 0 crash**。
+当前水位（P1 runfail 定性后，`run-tests.sh -j16`）：**192 pass / 126 reject / 2 runfail / 0 crash**。
 
-> **崩溃已清零。** 本轮清掉最后 4 例（B4 三例、B5 一例，见 §1 末两节），剩 5 例 runfail
-> （§3 末节待逐例定性）与 126 例 reject（§1 末节 B6）。
+> **崩溃已清零。** B4/B5 清掉最后 4 例 crash（见 §1 末两节）；P1 逐例定性（见 §5.6）后
+> 3 例转 pass（用例期望过期），剩 2 例 runfail（net-epoll-timeout、net-graceful-shutdown，
+> 均为 plant done-join cancel-cut 未覆盖 effectful tail 的产品缺口，转 phase-2，见 §5.8）。
 
 | 编译预算 | pass | reject | runfail | timeout | crash | total |
 |---|---|---|---|---|---|---|
-| 60s（默认） | 189 | 126 | 5 | 0 | 0 | 320 |
-| 900s | 189 | 126 | 5 | 0 | 0 | 320 |
+| 60s（默认） | 192 | 126 | 2 | 0 | 0 | 320 |
+| 900s | 192 | 126 | 2 | 0 | 0 | 320 |
 
 **结论：预算已不是判定旋钮。** B1 修前，崩溃例先白跑 300–900s 再 SIGABRT，小预算会把 `crash`
 显示成 `timeout`（900s 见 68、300s 见 10、60s 见 2）；B1 修后剩余各例均在预算内快速失败，
@@ -33,7 +34,7 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 | suite | 结果 |
 |---|---|
 | `tests-reject/`（15 例，reverse） | 15 REJECT / 0 其它，全绿 |
-| `tests-probe/` | 111 pass / 13 reject（恒红语义守卫），双模式一致 |
+| `tests-probe/` | 117 pass / 13 reject（恒红语义守卫），双模式一致 |
 | `tests-bug/` | 3 reject（在账症状，符合预期） |
 
 ---
@@ -242,11 +243,25 @@ arity/字段错误而非本意错误。
 3. **§4.3 断言风格**：统一为 `return error.X`，还是保留“原稿还原”的 `@panic`？
 4. **§4.4**：补断言会引入原稿没有的校验，与“只动 API 面”纪律冲突，是否放行。
 5. ~~**B1 优先级**~~：已修（见 §1）。
-6. **5 例 runfail 定性**：`net-epoll-timeout`、`net-graceful-shutdown`、`spawn-oom-handling`、
-   `task-oom`、`task-ptr-nested-zcall`——逐例判定是“编译器缺陷”还是“用例期望值问题”
-   （后者需改用例断言或口径；前者入 tests-bug/）。
+6. **5 例 runfail 定性（已闭环，2026-09-12）**：
+
+   | 例 | 结论 | 依据 |
+   |---|---|---|
+   | `task-ptr-nested-zcall`（rc=134） | 用例 bug，已修转 pass | 终态 `.canceled` 合 spec 5.5（4 探针背书）；测试读 `.done` 系前 5.5 残留 |
+   | `spawn-oom-handling`、`task-oom`（rc=1） | 用例 bug，已修转 pass | Sema 拥有 @spawn 错误路（zirZSpawn 原生 try + analyzeRet），OOM 按构造 unwind，`catch` 接不住是语义；改测 spawner  helper 的干净返回 |
+   | `net-epoll-timeout`、`net-graceful-shutdown`（rc=1） | 产品缺口，转 phase-2（§5.8），测试保留（pin 住 blessed 语义） | 见下 |
+
+   net 两例同根：plant per-station done-join cancel-cut 未覆盖 effectful tail。
+   实证：@cancel drive 内 `g_op` 1→2（op 照跑）后按 5.5 以 `.canceled` 终结；AIR 证实
+   join（label 5）直落全局写、无 cancel 检查；探针对照（纯尾 rewind 通过）+ 二分
+   （void callee 照跑，排除 callee 取值/discard 因素）。
 7. **126 例 reject 的下一层形状**：多为 `z_call marker reached codegen` / `mix z_call and @yield`
    （未实现形状，fail-fast 设计）。按 ROI 排序见 phase-2 计划。
+8. **plant done-join cancel-cut 覆盖 effectful tail（phase-2，源自 P1）**：
+   `z_call` 后有全局写/非常量返回的 tail，cancel drive 照跑不截断（`net-epoll-timeout`、
+   `net-graceful-shutdown` 在账 runfail 为凭）。纯尾 cut 正常（探针族通过）。
+   附带：`cancel-basic:22` 的 `.done` 断言是死代码（该形状 reject，行永不到达）且与
+   现行 spec 矛盾，改注释或归档时一并处理。
 
 ---
 
