@@ -3877,3 +3877,58 @@ tmpfs），随后对**整棵树**执行 `find ... -mmin +120 -delete`。
   是存量）。
 - 我们改过的 9 个文件全角标点复扫 0 命中。
 - 构建 `--incremental`：4m38s（首轮）/ 3m50s（改注释与标识符后）。版本 `0.15.2+ztask.fa7b43a0f`。
+
+### B1 根治：`writeBodyAt` 悬垂借用（crash 68 → 16，2026-09-11 续 10）
+
+`docs/zpass-open-issues.md` 列为 P0 的 B1（`findUnskippedRec`，53 例）。**审计的诊断（"无限递归
+→ 栈耗尽"）是错的**——`findUnskippedRec` 有 depth 上限 8，递归不会失控。
+
+**真实栈顶**（`--debug-log z_lower` 抓取）：`index out of bounds: index 2863311530`，
+`2863311530 = 0xAAAAAAAA` —— **Zig debug allocator 的释放内存填充值**。
+
+**根因**：`z_lower.zig` `writeBodyAt()`（cond_br 回写路径）：
+
+```zig
+const other_arm = ... bodyOf(sema.air_extra.items, ...);   // 从 air_extra 借用的切片
+const then_arm = if (...) replacement else other_arm;
+const else_arm = if (...) other_arm else replacement;
+const new_cond_extra = try sema.addExtra(Air.CondBr{...});  // ← 可能 realloc 掉 air_extra
+...
+sema.air_extra.appendSliceAssumeCapacity(@ptrCast(else_arm));  // ← 读已释放内存
+```
+
+`addExtra` 内部 `ensureUnusedCapacity` 会 realloc `air_extra`，使 `other_arm` **悬垂**；随后
+`appendSliceAssumeCapacity` 从释放内存拷贝。debug 下释放内存被填 `0xAA`，于是 AIR body 里出现
+`inst = 0xAAAAAAAA`，下一步 `tags[0xAAAAAAAA]` 越界 panic。
+
+数值自洽验证：`payload=152` + 3（CondBr header）+ 18（then 臂）+ 1（垃圾 else 臂）= `extra_len=174`。
+
+**根治**：在 `addExtra` **之前**把未改动的那条臂拷进自有 `ArrayList`（与 `zSwitchRewrite` 的
+"flat owned flattening" 同一模式）。`hints` 本就是值拷贝，一并前移。
+
+**同类面审查**（bug 必须根治）：逐一核对 z_lower 全部 ~30 个变异点，其余各处要么用自有缓冲，
+要么已有显式"拷贝后再合成"（`:10177` 注释即记录同一危险，代号 "the v6 case"）。**`writeBodyAt`
+是唯一遗漏点**。
+
+**效果**（`run-tests.sh -j16`，320 例）：
+
+| | pass | reject | runfail | crash |
+|---|---|---|---|---|
+| 修复前 | 134 | 114 | 4 | **68** |
+| 修复后 | **182** | 117 | 5 | **16** |
+
+- 52 例 crash 消除：48 → PASS，3 → 干净 REJECT（`TODO (LLVM): z_call marker reached codegen`，
+  即文档化的 fail-fast 残留路径），1 → RUNFAIL（`task-ptr-nested-zcall`：编译期崩溃推进为运行期
+  崩溃，属暴露下一层而非回退）。
+- 剩余 16 例 = 审计的 B2–B5 **原样**：B2 `z_lower.zig:1525`/`:784` `alloc` 元素类型 `childType`
+  unreachable（9）；B3 LLVM `Builder` assert（3）；B4 `codegen/llvm.zig:9949` `resolveInst`
+  `air.value` 为 null（3，`comptime-const-arg-alt` 由上轮的 B1 转入此列）；B5 LLVM dominator（1）。
+
+**双绿复查**：probe **111/13/0/0**、reject **0/15/0/0**，与基线一致。
+
+**顺带观察（未处理）**：`Air/print.zig` 派生的 `LowerWriter.appendBlock()` 无任何调用方（死代码），
+与 `appendCondBr` 对称，故保留待 phase-2 一并决定。
+
+**方法学教训**：本轮的 `--debug-log z_lower`（zig 官方调试选项）在 30 秒内直接给出越界索引与
+`0xAAAAAAAA`，比静态推断快得多；而首版自造的文件追加式诊断因在错误的 union 字段上取 `.ty_pl`
+反而自身 panic。**优先用官方 debug 选项 + 既有 `run-*.sh` 基础设施。**

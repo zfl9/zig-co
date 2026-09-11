@@ -10006,7 +10006,13 @@ fn writeBodyAt(sema: *Sema, location: MarkerLoc, replacement: []const Air.Inst.I
     const extra_idx = dataOf(sema, owner).pl_op.payload;
     const view = airViewOf(sema);
     const cond_extra = view.extraData(Air.CondBr, extra_idx);
-    const other_arm: []const Air.Inst.Index = if (location.arm == .then_body)
+    // Snapshot the untouched arm and the hints before rebuilding: addExtra may reallocate
+    // air_extra, so a slice borrowed from it would be read as freed memory (debug fills it
+    // with 0xAA, which then lands in the rebuilt body as a bogus instruction index).
+    const hints = cond_extra.data.branch_hints;
+    var other_arm: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer other_arm.deinit(gpa);
+    const other_source: []const Air.Inst.Index = if (location.arm == .then_body)
         bodyOf(
             sema.air_extra.items,
             cond_extra.end + cond_extra.data.then_body_len,
@@ -10014,10 +10020,9 @@ fn writeBodyAt(sema: *Sema, location: MarkerLoc, replacement: []const Air.Inst.I
         )
     else
         bodyOf(sema.air_extra.items, cond_extra.end, cond_extra.data.then_body_len);
-    const then_arm = if (location.arm == .then_body) replacement else other_arm;
-    const else_arm = if (location.arm == .then_body) other_arm else replacement;
-    // Snapshot hints before rebuilding (addExtra reallocation never affects value copies).
-    const hints = cond_extra.data.branch_hints;
+    try other_arm.appendSlice(gpa, other_source);
+    const then_arm: []const Air.Inst.Index = if (location.arm == .then_body) replacement else other_arm.items;
+    const else_arm: []const Air.Inst.Index = if (location.arm == .then_body) other_arm.items else replacement;
     const new_cond_extra = try sema.addExtra(Air.CondBr{
         .then_body_len = @intCast(then_arm.len),
         .else_body_len = @intCast(else_arm.len),
