@@ -104,9 +104,12 @@ work/build.sh --full       # 强制 cmake 全量（仅 bootstrap 链变更时需
 
 | 模式 | 自举后端 | 输出 prefix | 用途 |
 |---|---|---|---|
-| `llvm`（唯一） | LLVM（`-Denable-llvm`） | `build/stage3` | **日常唯一主力**：LLVM 用户后端 |
+| `llvm`（唯一） | LLVM（`build.zig` 默认 `enable_llvm=true`，无需显式 flag） | `build/stage3` | **日常唯一主力**：LLVM 用户后端 |
 
 - 根目录 `zig` 符号链接 → `build/stage3/bin/zig`；详见 `docs/discussions/2026-08-31-backend-slim-v86.md`
+- LLVM 开关的**唯一事实来源是 `build.zig`**：`enable_llvm` 默认 `!only_c`（即开），
+  `dev` 默认 `.llvm_only`；两者矛盾（声称 LLVM 后端却不链 LLVM）时 configure 期直接报错退出。
+  故 `work/build.sh` 与 `CMakeLists.txt` 均**不再传** `-Denable-llvm`。
 
 **实测闭环时长**：
 

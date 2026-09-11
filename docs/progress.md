@@ -3333,3 +3333,37 @@ gcc≥16 探测一份、两个消费者各取所需拼写；`-j6` 收为 `ZIG_CO
 `--full` 提示（临时改名实测，已恢复）；产物功能经矩阵抽验 `run-tests.sh basic-resume` →
 `pass=1`（顺带确认去掉 `-Ddev=llvm_only` 后行为不变）。**未跑**：`--full` 的 configure
 路径（本轮无 bootstrap 链变更，留待首次环境重建时验证）与 `auto` 回退全量分支。
+
+### LLVM 开关下沉进构建系统（2026-09-11 续，用户提问驱动）
+
+**问题（用户）**：`-Denable-llvm` 为什么必须由脚本传？这不该是构建系统自己的事吗？
+
+**根因**：上游 zig 把 LLVM 当**可选**后端（`static_llvm` 默认 false → `enable_llvm`
+默认 false），而本 fork 已把 **`dev` 默认值**改成 `.llvm_only`（`build.zig:235`）——
+同一个"永久 LLVM-only"决策**只硬化了一半**。又因增量路径（直接 `build/zig2 build`）
+**绕过 CMakeLists**，而 `-Denable-llvm` 恰好硬编码在那里（`CMakeLists.txt:952`），
+脚本只能自己重复一遍。且**两边不自洽时不报错**，漏传会静默产出坏编译器
+（`zig cc`/translate-c 运行期才报 "clang not available"，`Compilation.zig:2000` 的
+compiler_rt 选择甚至可达 `unreachable`）。
+
+**修法（A 治本 + B 兜底，用户拍板）**：
+- **A**：`build.zig:105` `enable_llvm` 默认改为 `orelse !only_c`（`only_c=false` ⇒ 开；
+  bootstrap 路径保持关，与上游语义一致）。
+- **B**：`build.zig` 新增一致性守卫——`dev == .llvm_only and !enable_llvm` 时
+  `std.log.err` + `exit(1)`，configure 期响亮失败。
+- **移除调用方 flag**：`work/build.sh` 与 `CMakeLists.txt:952` 均删 `-Denable-llvm`，
+  使 `build.zig` 成为**单一事实来源**。
+
+**验证**（增量 3m55s，`0.15.2+ztask.c8a2f14c4`，日志 `build-0911-091620.log`）：
+- 守卫正例：`-Ddev=llvm_only -Denable-llvm=false` → 报错 + **rc=1**（三种参数顺序均一致，
+  `zig build --help` 不短路 `build.zig` 求值）。
+- 守卫反例不误伤：默认组合 rc=0；`-Ddev=full -Denable-llvm=false`（合法上游对照）放行。
+- **产物确带 LLVM**：`ldd` 见 `libLLVM.so.20.1`；`zig cc` 编译并运行 C 程序成功
+  （`have_llvm=true` 的直接探针）。
+- 矩阵抽验 `run-tests.sh basic`：`pass=3 reject=5 crash=4`——4 个 crash 签名
+  （`z_lower.zig:9906/:9896` 递归 + `:9876 findUnskipped` = B1；`:1525` = B2）
+  与 `docs/zpass-open-issues.md` §1 在账水位**逐条对上**，非本次引入。
+- **未覆盖**：`--full`（CMake）路径本轮未跑——改了 `CMakeLists:952` 后需下次环境重建验证。
+
+**备注**：`docs/progress.md:769` 早有 TODO「build 脚本去掉 -Denable-llvm 对比构建时间」，
+本项结清。用户同时确认 **保留 `z-pass` 分支**（FF 已合入 master，留作历史锚点）。

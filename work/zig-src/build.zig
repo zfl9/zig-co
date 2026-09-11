@@ -102,7 +102,12 @@ pub fn build(b: *std.Build) !void {
     const only_install_lib_files = b.option(bool, "lib-files-only", "Only install library files") orelse false;
 
     const static_llvm = b.option(bool, "static-llvm", "Disable integration with system-installed LLVM, Clang, LLD, and libc++") orelse false;
-    const enable_llvm = b.option(bool, "enable-llvm", "Build self-hosted compiler with LLVM backend enabled") orelse static_llvm;
+    // z-pass permanent stance: LLVM is the only surviving codegen backend, so it is
+    // enabled by default; upstream leaves it optional and derives it from
+    // static-llvm. Only the bootstrap path (`-Donly-c`, which keeps the restricted
+    // symbol set it has today) turns it off. Pass `-Denable-llvm=false` explicitly
+    // for an upstream-comparison build without LLVM.
+    const enable_llvm = b.option(bool, "enable-llvm", "Build self-hosted compiler with LLVM backend enabled") orelse !only_c;
     const llvm_has_m68k = b.option(
         bool,
         "llvm-has-m68k",
@@ -232,7 +237,16 @@ pub fn build(b: *std.Build) !void {
     // z-pass permanent stance: LLVM-only in dev AND release. `llvm_only` keeps full
     // commands, only the codegen backend is restricted (see src/dev.zig). Pass
     // `-Ddev=full` explicitly for an upstream-comparison build with all backends.
-    exe_options.addOption(DevEnv, "dev", b.option(DevEnv, "dev", "Build a compiler with a reduced feature set for development of specific features") orelse if (only_c) .bootstrap else .llvm_only);
+    const dev_env: DevEnv = b.option(DevEnv, "dev", "Build a compiler with a reduced feature set for development of specific features") orelse if (only_c) .bootstrap else .llvm_only;
+    // `llvm_only` claims the LLVM backend while `enable_llvm` decides whether LLVM is
+    // linked at all. The mismatched pair builds a compiler whose translate-c and
+    // `zig cc` fail only at runtime ("clang not available") and whose compiler_rt
+    // selection can reach `unreachable`, so reject it here rather than ship it.
+    if (dev_env == .llvm_only and !enable_llvm) {
+        std.log.err("`-Ddev=llvm_only` needs LLVM, but it was disabled with `-Denable-llvm=false`", .{});
+        std.process.exit(1);
+    }
+    exe_options.addOption(DevEnv, "dev", dev_env);
     exe_options.addOption(ValueInterpretMode, "value_interpret_mode", value_interpret_mode);
 
     if (link_libc) {

@@ -949,7 +949,6 @@ set(ZIG_BUILD_ARGS
   "-Dtarget=${ZIG_TARGET_TRIPLE}"
   "-Dcpu=${ZIG_TARGET_MCPU}"
 
-  -Denable-llvm
   "-Dconfig_h=${ZIG_CONFIG_H_OUT}"
 
   -Dno-langref

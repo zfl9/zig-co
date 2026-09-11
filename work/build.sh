@@ -33,11 +33,10 @@
 # (SIGSEGV, no output) and strips symbols, making crashes unreportable (build
 # guide pitfall 13). zig2 stays Release because it only drives the build.
 #
-# The only backend flag passed explicitly is -Denable-llvm: build.zig derives
-# enable_llvm from static_llvm and defaults it to false, so omitting it yields a
-# compiler with no LLVM linked. dev=llvm_only is already the build.zig default and
-# needs no flag. -fincremental is deliberately absent: measured slower (7m38s vs
-# 5m05s), since per-function analysis dominates on the large files.
+# No backend flag is passed: build.zig defaults enable_llvm to true and its dev
+# environment to llvm_only, and rejects the pair that would claim the LLVM backend
+# without linking it. -fincremental is deliberately absent: measured slower (7m38s
+# vs 5m05s), since per-function analysis dominates on the large files.
 
 set -e
 
@@ -241,7 +240,7 @@ else
     time build/zig2 build --prefix "$PREFIX" --zig-lib-dir lib \
         ${ZIG_BUILD_TARGET_ARGS} \
         -Dconfig_h=build/config.h -Dno-langref \
-        -j"$JOBS" -Doptimize=Debug -Denable-llvm
+        -j"$JOBS" -Doptimize=Debug
 fi
 
 echo "=== [$(date '+%F %T')] BUILD_DONE ==="
