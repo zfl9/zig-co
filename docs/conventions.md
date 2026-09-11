@@ -25,12 +25,13 @@
   确认 0 遗漏才删除）。work/tmp 写满 tmpfs 曾致矩阵大面积静默假失败。
 - 编译用例的 cache-dir 必须用项目内路径：
   `--global-cache-dir work/tmp/gc-xxx --cache-dir work/tmp/cache-xxx`，femit-bin 同理 `work/tmp/...`。
-- build-fast.sh / run-*.sh 的 TMPDIR 已统一收敛到 work/tmp（矩阵产物 `work/run/<suite>/z<suite>_<pid>/`）。
+- `work/build.sh` / `run-*.sh` 的 TMPDIR 已统一收敛到 work/tmp（矩阵产物 `work/run/<suite>/z<suite>_<pid>/`）。
 
 ## 2. 构建与测试：一律走自治脚本（禁止手动重定向）
 
 ```bash
-./work/build-fast.sh              # 增量构建 stage3（LLVM 单模式，~4-5m；日志自治）
+./work/build.sh                   # 构建 stage3；自动判定全量/增量（~2-5m 增量，日志自治）
+./work/build.sh --full            # 强制 cmake 全量（bootstrap 链变更时）
 ./work/run-tests.sh -j16 [kw...]  # tests/ 全量矩阵（恒走 LLVM，-j16 默认）
 ./work/run-reject.sh -j16 [kw...] # tests-reject/ 期望拒绝组（reverse 模式）
 ./work/run-tests.sh -j16 anytype  # 关键字过滤（basename 子串匹配）
@@ -39,12 +40,12 @@
 - 四个 suite 脚本（`run-tests` / `run-reject` / `run-probe` / `run-bug`）均为
   `work/run.sh` 引擎的薄壳（各自只声明 `ZIG_CO_SUITE_DIR`＋`ZIG_CO_SUITE_MODE`）；
   统一 CLI（`[-jN] [keyword...]`）、统一 verdict 词表与 summary 格式。
-- 脚本均 `exec > >(tee LOG) 2>&1` 自治落盘 `work/log/`（`build-fast-llvm-*.log` /
+- 脚本均 `exec > >(tee LOG) 2>&1` 自治落盘 `work/log/`（`build-*.log` /
   `run-<suite>-*.log` + `latest` 链接），退出时自动展示摘要——**不要**再 `| grep`、`> file` 手动
   重定向（会丢错误摘要行；2026-08-27 曾因 tail -1 吞掉构建失败信息，
   用旧二进制白跑一轮取证）。
-- 后台运行唯一姿势：`nohup ./work/build-fast.sh > /dev/null 2>&1 &`，
-  轮询 `work/log/build-fast-llvm.pid`（V86 后单 `llvm` 模式，无 `native/llvmgen` 多模式 pid）。
+- 后台运行唯一姿势：`nohup ./work/build.sh > /dev/null 2>&1 &`，
+  轮询 `work/log/build.pid`（单入口单 pid，模式写在日志首行）。
 - 判定语义（统一六词，绿集随 MODE 变化）：`PASS` 编译+运行成功；`REJECT` 编译期优雅拒绝；
   `COMPILED` reverse 模式下不该编过却编过；`RUNFAIL` 运行失败/运行超时/无 verdict；
   `TIMEOUT` 编译超时；`CRASH` 编译器崩溃（128+signal，含 OOM killer 的 SIGKILL；0 容忍）。
@@ -62,7 +63,7 @@
 
 | 需求 | 唯一正确工具 |
 |---|---|
-| 增量构建编译器 | `./work/build-fast.sh`（日志自治落盘） |
+| 构建编译器 | `./work/build.sh`（自动全量/增量；日志自治落盘） |
 | tests/ 全量矩阵 | `./work/run-tests.sh [kw...]`（默认 -j16） |
 | tests-reject/ 期望拒绝矩阵 | `./work/run-reject.sh [kw...]`（默认 -j16） |
 | tests-probe/ 探针矩阵（PASS/REJECT/COMPILED/RUNFAIL/TIMEOUT/CRASH 六态） | `./work/run-probe.sh [kw...]`（默认 -j16） |
@@ -134,7 +135,7 @@ release：0.15.2+ztask
 | 增量（zig build） | `work/zig-src/build.zig` version 逻辑 | `version_string` 初始 `+ztask`；describe 失败 rev-parse 追加；dev 分支产出 `+ztask.<hash>` |
 | 覆盖（特殊） | `-DZIG_VERSION`（cmake）/ `-Dversion-string`（zig build） | 构建时完全覆盖版本串 |
 
-**禁止**：把版本串硬编码进 work/build.sh / work/build-fast.sh（0.15.3
+**禁止**：把版本串硬编码进 work/build.sh（0.15.3
 历史遗留已清除，2026-08-31）。
 
 ## 7. 代码纪律（2026-09-04 定案：高内聚·低耦合·最小侵入）

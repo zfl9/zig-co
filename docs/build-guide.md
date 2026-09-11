@@ -2,7 +2,8 @@
 
 > 日期：2026-08-13 首版，2026-08-31 修订（V86 瘦身 + 单 LLVM 模式 + sessions 收纳）。
 > 产物：`work/zig-src/build/stage3/bin/zig`（改过的编译器），用于开发与测试。
-> **两个脚本自动适配双环境**：`work/build.sh`（全量）+ `work/build-fast.sh`（增量，LLVM 单模式），
+> **单一入口 `work/build.sh` 自动适配双环境**：默认按 bootstrap 树（`build/zig2`、`config.h`、
+> `CMakeCache.txt`）是否齐备自动选全量/增量，`--full` / `--incremental` 可强制；
 > LLVM 前缀自动检测（Ubuntu `/usr/lib/llvm-20` / Arch `/usr/lib/llvm20`）。
 
 ## 1. 环境要求（已验证全套就位）
@@ -62,6 +63,9 @@ cmake --build build -j 8
 # 产物：build/stage3/bin/zig
 ```
 
+> 上述手动步骤仅供查参数；**常规一律 `work/build.sh --full`**（它带上 gcc 版本自适应的
+> target 选择、缓存清理、ast 预检与自治日志）。
+
 **⚠️ 坑 13（最痛的教训）**：**不要用纯 Release / ReleaseFast 构建 stage3**——编译器自身
 panic 会被优化成 unreachable（SIGSEGV 无输出），`-Dstrip` 再删调试符号（gdb 全 ???），
 崩溃时**零信息**，排查全靠猜。昨晚（家里）构建的 release 版本就是这个坑。
@@ -89,10 +93,11 @@ panic 会被优化成 unreachable（SIGSEGV 无输出），`-Dstrip` 再删调�
 ## 2.1 快速迭代循环（2026-08-31 V86 单 LLVM 模式，比 cmake 全流程快 2–3 倍）
 
 改 `src/*.zig` / `lib/std/zig/*.zig` 后**不要跑 cmake 全流程**（zig2.c 重生成 + C 编译
-= 7–17 分钟），直接用 zig2 增量构建 stage3（work/build-fast.sh）：
+= 7–17 分钟），直接用 zig2 增量构建 stage3（`work/build.sh` 默认即走此路）：
 
 ```bash
-work/build-fast.sh              # = build/zig2 build ... -Doptimize=Debug (唯一模式)
+work/build.sh              # 自动判定为增量 = build/zig2 build ... -Doptimize=Debug
+work/build.sh --full       # 强制 cmake 全量（仅 bootstrap 链变更时需要）
 ```
 
 **单模式（V86 起：自研后端已移除，恒 LLVM，C 后端仅 bootstrap）**：
@@ -194,12 +199,11 @@ CMakeLists.txt 的 `-Dstrip` 只在 Debug/RelWithDebInfo 两种配置下不追�
 ## 6. 后台构建（本项目脚本，自治落盘）
 
 ```bash
-work/build.sh              # 完整构建（configure + build + 验证，~7-20m）
-work/build-fast.sh         # 增量构建 stage3（~4-5m，单 LLVM 模式）
-work/log/build-*.log       # 全量日志（latest 链接，BUILD_DONE 标记）
-work/log/build-fast-llvm-*.log  # 增量日志（latest 链接）
-work/log/*.pid             # 后台 PID 句柄
-# 观察：tail -20 work/log/build-fast-llvm-latest.log；判断完成：grep BUILD_DONE work/log/build-latest.log
+work/build.sh                # 全量构建（configure + build + 验证，~7-17m）
+work/build.sh --incremental  # 强制增量构建 stage3（~2-5m）
+work/log/build-*.log         # 构建日志（build-latest 链接；含 mode 行与 BUILD_DONE 标记）
+work/log/build.pid           # 后台 PID 句柄
+# 观察：tail -20 work/log/build-latest.log；判断完成：grep BUILD_DONE work/log/build-latest.log
 ```
 
 ## 构建/测试循环优化
@@ -207,7 +211,7 @@ work/log/*.pid             # 后台 PID 句柄
 **现行见 `docs/conventions.md` §2 + `docs/discussions/2026-08-31-backend-slim-v86.md`**（历史 `docs/archive/2026-08-16-workflow-optimization.md` / `docs/archive/2026-08-16-compiler-perf.md` 已归档）。
 
 要点速览（V86 单 LLVM 模式）：
-- build-fast.sh 单模式 `llvm`（`-Denable-llvm`，恒 LLVM；自研后端已移除，C 仅 bootstrap）
+- `work/build.sh` 单入口（bootstrap 树齐备则增量，否则全量；`--full` / `--incremental` 可强制）
 - 测试循环：`zig ast-check`（0.03s）→ `-fno-emit-bin` 编译验证（~3s）→ `build-exe` 运行
 - 缓存：一律项目根 `.zig-cache`/`.zig-global-cache`（run-all.sh 预算制自动管理），禁 `~/.cache/zig`（V64 同名版本串撞键教训）
 

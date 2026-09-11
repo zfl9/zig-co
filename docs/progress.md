@@ -3296,3 +3296,40 @@ hasLaterEvent、appendSnap。每步 328/0 验证。
 Spill 优化（只提升真跨段，liveness-spill.md 调研有结论未实施）；C3 代码落盘
 （Header 单头/canceling/state 五态，deepdive §13/14/16/17 定案）；AstGen
 隐式参数后移立项；progress.md 本段即补记。
+
+## 构建脚本合并（2026-09-11，master）
+
+**背景**：`build.sh`（cmake 全量）与 `build-fast.sh`（zig2 增量）两份脚本共享同一产物
+`build/stage3/bin/zig`，差异只在构建深度。两份脚本各自维护一份日志/PID/退出摘要块、
+一份 gcc 版本探测（连 flag 拼写都不同：cmake 走 `ZIG_TARGET_TRIPLE`，zig build 走
+`target`），且 `build-fast.sh` 里的 `MODE="llvm"`、`build-fast-llvm-*.log`、`llvmgen
+mode removed` 叙述在单 LLVM 后端后皆为残骸。
+
+**决定（用户拍板）**：合并为单一入口 `work/build.sh`，构建深度自动判定 + 显式覆盖：
+
+```bash
+work/build.sh                 # auto：bootstrap 树（build/zig2、config.h、CMakeCache.txt）齐备→增量，否则全量
+work/build.sh --full          # 强制 cmake 全量（bootstrap 链变更时）
+work/build.sh --incremental   # 强制增量（缺 build/zig2 或 config.h 则快速报错）
+```
+
+**剔除项**（逐条已核实非功能损失）：① `MODE` 变量及其日志/pid/banner 传播；
+② `-Ddev=llvm_only`（build.zig:235 已是默认，`only_c` 才落 `.bootstrap`）；
+③ 历史模式叙述（llvmgen/native 已删）。**保留 `-Denable-llvm`**——`build.zig:105`
+`enable_llvm` 默认跟随 `static_llvm`（false），删掉会编出未链接 LLVM 的废编译器。
+
+**统一**：日志 `build-<stamp>.log` + `build-latest` 链接 + 单 `build.pid`（模式写日志首行）；
+gcc≥16 探测一份、两个消费者各取所需拼写；`-j6` 收为 `ZIG_CO_BUILD_JOBS`；
+增量失败命中解析类错误时额外提示「可能需 `--full` 重建 bootstrap」（坑 4 无法可靠自动预判）。
+
+**影响面**：`work/run.sh`（stale 提示）、`docs/build-guide.md`（头部/§2/§2.1/§6）、
+`docs/conventions.md`（§2、§2.5、§4、§6）、`docs/README.md`、根 `README.md`、
+`docs/zpass-final.md`。**历史文档不改**（`docs/sessions/**`、`docs/archive/**`、
+`docs/discussions/**` 是当时执行记录，属史实）。
+
+**验证**：`bash -n` 语法过（两份脚本）；`--help` rc=0、未知参数 rc=2；`auto` 在齐备树
+判定为增量并完成真实增量构建 4m44s（`0.15.2+ztask.bc568e132`，日志 `build-0911-084538.log`）；
+`--incremental` 强制路径复跑 0.3s（全 up-to-date）；缺 `build/zig2` 时守卫 rc=2 且给出
+`--full` 提示（临时改名实测，已恢复）；产物功能经矩阵抽验 `run-tests.sh basic-resume` →
+`pass=1`（顺带确认去掉 `-Ddev=llvm_only` 后行为不变）。**未跑**：`--full` 的 configure
+路径（本轮无 bootstrap 链变更，留待首次环境重建时验证）与 `auto` 回退全量分支。

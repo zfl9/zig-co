@@ -17,7 +17,7 @@ docs/
   README.md                ★ 文档索引（活/归档状态标注）
   progress.md              实施日志（全部坑 + 阶段成果，最权威）
   conventions.md           工作规范（强制纪律）
-  build-guide.md           环境搭建与构建指南（cmake 全量 + build-fast 增量）
+  build-guide.md           环境搭建与构建指南（work/build.sh 单入口，全量/增量自动判定）
   discussions/             讨论/设计/实施记录（20 篇现行，按 YYYY-MM-DD-主题）
   sessions/                会话交接（12 篇，按 YYYY-MM-DD-时段-主题）
   archive/                 历史/完成态文档（5 篇纯历史）
@@ -29,8 +29,7 @@ ref/
   llvm/                    01–06 号 LLVM IR 原型 + 官方协程文档（备选路线验证）
   rust/                    Rust 协程布局参考（coroutine_drop/layout，V66.5 快照守卫用）
 work/
-  build-fast.sh            单模式增量构建（LLVM，唯一）
-  build.sh                 cmake 全量构建（首次/重建 zig2 用）
+  build.sh                 构建 stage3（自动全量/增量；--full / --incremental 可强制）
   run-tests.sh             tests/ 正例矩阵（-j16 并行，关键字过滤）
   run-reject.sh            tests-reject/ 期望拒绝矩阵（reverse 模式）
   run-probe.sh             tests-probe/ 探针矩阵（分诊用）

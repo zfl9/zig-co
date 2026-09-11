@@ -1,80 +1,249 @@
 #!/bin/bash
-set -e
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-PROJ_ROOT="$(dirname "$SCRIPT_DIR")"
+# build.sh -- build the modified compiler (work/zig-src/build/stage3/bin/zig).
+#
+# One entry point, two build depths for the same product:
+#
+#   full         cmake configure + build. Regenerates zig2.c from zig1.wasm and
+#                compiles the C++ bridge. Required when no build tree exists yet,
+#                and whenever the bootstrap chain changes (CMakeLists.txt,
+#                stage1/zig1.wasm, src/*.cpp) or when new source syntax outgrows
+#                the checked-in zig1.wasm. Measured 7-17m.
+#   incremental  `build/zig2 build stage3` directly. Skips the wasm2c + C++ chain
+#                and recompiles only changed Zig files, because zig2's .zig-cache
+#                keys on file content. Measured ~5m editing a 30k-line file, ~2-3m
+#                for a small one, 0.7s when fully up to date.
+#
+# Usage:
+#   build.sh                 auto: incremental when the bootstrap tree is usable,
+#                            full otherwise; the decision and reason go to the log.
+#   build.sh --full          force the cmake path.
+#   build.sh --incremental   force the direct path; fails fast when build/zig2 or
+#                            build/config.h is missing.
+#   build.sh -h | --help     show this usage.
+#
+# Self-contained logging (work/log rules): callers never redirect by hand. Output
+# is archived to work/log/build-<timestamp>.log, build-latest symlinks the newest,
+# the terminal stays live through tee, and an error summary prints on exit.
+# Background use:
+#   nohup ./work/build.sh > /dev/null 2>&1 &
+#   while kill -0 $(cat work/log/build.pid); do sleep 15; done
+#   (or poll the tail of work/log/build-latest.log)
+#
+# stage3 is always Debug: a Release compiler turns its own panics into unreachable
+# (SIGSEGV, no output) and strips symbols, making crashes unreportable (build
+# guide pitfall 13). zig2 stays Release because it only drives the build.
+#
+# The only backend flag passed explicitly is -Denable-llvm: build.zig derives
+# enable_llvm from static_llvm and defaults it to false, so omitting it yields a
+# compiler with no LLVM linked. dev=llvm_only is already the build.zig default and
+# needs no flag. -fincremental is deliberately absent: measured slower (7m38s vs
+# 5m05s), since per-function analysis dominates on the large files.
 
-# Self-contained logging (same convention as build-fast.sh, see workflow doc rules)
+set -e
+
+usage() {
+    cat <<'EOF'
+Usage: build.sh [--full | --incremental]
+
+  (no argument)    auto: incremental when build/zig2, build/config.h and
+                   build/CMakeCache.txt all exist; full otherwise.
+  --full           cmake configure + build (zig2.c regen + C++ chain). ~7-17m.
+  --incremental    build/zig2 build stage3 only. ~2-5m; needs an existing tree.
+  -h, --help       show this help.
+
+Logs land in work/log/build-<timestamp>.log (build-latest symlink); poll
+work/log/build.pid to wait for a background run.
+EOF
+}
+
+BUILD_MODE=auto
+case "${1:-}" in
+    --full) BUILD_MODE=full ;;
+    --incremental) BUILD_MODE=incremental ;;
+    -h | --help) usage; exit 0 ;;
+    '') ;;
+    *)
+        echo "ERROR: unknown argument '$1'." >&2
+        usage >&2
+        exit 2
+        ;;
+esac
+
+PROJ_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ZIG_SRC="$PROJ_ROOT/work/zig-src"
+PREFIX="build/stage3"
+# -j6 throughout: measured identical to -j16, because the bottleneck is
+# single-file re-analysis plus the final link; also friendlier on 8-16G machines.
+JOBS="${ZIG_CO_BUILD_JOBS:-6}"
+
+# Link temp files converge into the project dir: zig and LLD default TMPDIR to
+# /tmp (tmpfs), and stage3's large links once filled it. Aging them out here keeps
+# the directory bounded without a separate cleanup step.
+export TMPDIR="$PROJ_ROOT/work/tmp"
+mkdir -p "$TMPDIR"
+find "$TMPDIR" -depth -mindepth 1 -mmin +120 -delete 2>/dev/null || true
+# Probe cache dirs (qd/pNN+gpNN pairs) are one-shot debug products; keep the
+# newest three entries and drop the rest.
+if [ -d "$TMPDIR/qd" ]; then
+    find "$TMPDIR/qd" -maxdepth 1 -mindepth 1 -printf '%T@ %p\n' 2>/dev/null |
+        sort -rn | tail -n +4 | awk '{print $2}' | xargs -r rm -rf
+fi
+
+# -- Mode resolution (before logging, so the reason is captured) --
+if [ "$BUILD_MODE" = "auto" ]; then
+    missing=()
+    [ -x "$ZIG_SRC/build/zig2" ] || missing+=("build/zig2")
+    [ -f "$ZIG_SRC/build/config.h" ] || missing+=("build/config.h")
+    [ -f "$ZIG_SRC/build/CMakeCache.txt" ] || missing+=("build/CMakeCache.txt")
+    if [ "${#missing[@]}" -eq 0 ]; then
+        BUILD_MODE=incremental
+        MODE_REASON="bootstrap tree present (build/zig2, config.h, CMakeCache.txt)"
+    else
+        BUILD_MODE=full
+        MODE_REASON="bootstrap tree incomplete (missing: ${missing[*]})"
+    fi
+else
+    MODE_REASON="forced by argument"
+fi
+if [ "$BUILD_MODE" = "incremental" ]; then
+    # Forced incremental on a bare tree would fail deep inside zig2 with an opaque
+    # missing-input error; report it here instead.
+    for need in build/zig2 build/config.h; do
+        if [ ! -e "$ZIG_SRC/$need" ]; then
+            echo "ERROR: --incremental needs $need, which does not exist." >&2
+            echo "  Run './work/build.sh --full' once to create the bootstrap tree." >&2
+            exit 2
+        fi
+    done
+fi
+
+# -- Self-contained logging --
 LOG_DIR="$PROJ_ROOT/work/log"; mkdir -p "$LOG_DIR"
-LOG_FILE="$LOG_DIR/build-cmake-$(date +%m%d-%H%M%S).log"
-echo $$ > "$LOG_DIR/build-cmake.pid"
+LOG_FILE="$LOG_DIR/build-$(date +%m%d-%H%M%S).log"
+PID_FILE="$LOG_DIR/build.pid"
+LATEST="$LOG_DIR/build-latest.log"
+echo $$ > "$PID_FILE"
+ln -sf "$(basename "$LOG_FILE")" "$LATEST"
 exec > >(tee "$LOG_FILE") 2>&1
 on_exit() {
     local rc=$?
-    rm -f "$LOG_DIR/build-cmake.pid"
-    sleep 0.2
-    # Success decided by exit code ("error:" in logs unreliable: z-tmp instrument lines
-    # trip the failure branch, fixed the same way in build-fast.sh).
-    if [ "$rc" -eq 0 ]; then
-        echo "==== log: $LOG_FILE ===="
+    rm -f "$PID_FILE"
+    sleep 0.2   # let tee flush to disk
+    # Success needs the exit code and BUILD_DONE: "error:" in the log is
+    # unreliable, because instrumentation lines ("error: z-tmp ...") trip a
+    # grep-based verdict.
+    if [ "$rc" -eq 0 ] && grep -q "BUILD_DONE" "$LOG_FILE"; then
+        echo "==== BUILD OK - log: $LOG_FILE ===="
     else
+        echo ""
         echo "==== BUILD FAILED rc=$rc - error summary ===="
         grep "error:" "$LOG_FILE" 2>/dev/null | grep -v "z-tmp" | head -8 | sed 's/^/  /'
         echo "  full log: $LOG_FILE"
+        if [ "$BUILD_MODE" = "incremental" ]; then
+            echo "  hint: on a parse error, the checked-in zig1.wasm may not understand the"
+            echo "        changed source; rebuild the bootstrap chain with './work/build.sh --full'."
+        fi
     fi
 }
 trap on_exit EXIT
 
-cd "$(dirname "$0")/zig-src"
+echo "=== [$(date '+%F %T')] mode=${BUILD_MODE} (${MODE_REASON}) ==="
 
-# LLVM 20 prefix auto-detect (Arch: /usr/lib/llvm20; Ubuntu/WSL2: /usr/lib/llvm-20)
-if [ -d /usr/lib/llvm-20 ]; then
-    LLVM_PREFIX=/usr/lib/llvm-20
-elif [ -d /usr/lib/llvm20 ]; then
-    LLVM_PREFIX=/usr/lib/llvm20
-else
-    echo "ERROR: LLVM 20 not found (searched /usr/lib/llvm-20 and /usr/lib/llvm20)"
-    echo "       WSL2 Ubuntu 24.04: stock repos lack llvm-20, use apt.llvm.org (see docs/build-guide.md section 1.1)"
-    exit 1
+# LLVM 20 prefix auto-detect (Arch: /usr/lib/llvm20; Ubuntu/WSL2: /usr/lib/llvm-20).
+# Only the full path needs it, since only cmake locates LLVM itself.
+if [ "$BUILD_MODE" = "full" ]; then
+    if [ -d /usr/lib/llvm-20 ]; then
+        LLVM_PREFIX=/usr/lib/llvm-20
+    elif [ -d /usr/lib/llvm20 ]; then
+        LLVM_PREFIX=/usr/lib/llvm20
+    else
+        echo "ERROR: LLVM 20 not found (searched /usr/lib/llvm-20 and /usr/lib/llvm20)" >&2
+        echo "       WSL2 Ubuntu 24.04: stock repos lack llvm-20, use apt.llvm.org (see docs/build-guide.md section 1.1)" >&2
+        exit 1
+    fi
 fi
 
-# Drop caches (mandatory): stale cache artifacts misparse after ZIR layout/syntax changes
-# pitfall 8: ~/.cache/zig (global std cache) + .zig-cache (project build cache)
-echo "=== [$(date '+%F %T')] clearing caches (ZIR layout safety) ==="
-rm -rf ~/.cache/zig .zig-cache
-
-# pitfalls 14/15: gcc16+/glibc2.44 environments ship crt1.o with .sframe (ld.lld cannot
-#   handle) and headers redirect strtol to C23 symbols - must pass explicit
-#   target(x86_64-linux-gnu.2.39) to use zig's bundled glibc csu
-# other environments (gcc13/14, e.g. Ubuntu 24.04): native is better -
-#   ZIG_USE_LLVM_CONFIG=ON, zig links LLVM dynamically via llvm-config (the pitfalls
-#   14/15 explicit target goes find_library static LLVM, 244 .a files missing -lz and
-#   other system libs, link reports undefined crc32/compress2)
+# Pitfalls 14/15 (gcc16+/glibc2.44) ship a crt1.o with .sframe that ld.lld cannot
+# read and headers that redirect strtol to C23 symbols, so those environments must
+# name a target and use zig's bundled glibc csu. Older toolchains (gcc13/14, e.g.
+# Ubuntu 24.04) build natively; there an explicit target sends zig looking for
+# system libraries (z/zstd/xml2) inside the LLVM directories only, where they are
+# absent. The two paths spell the flag differently: cmake forwards
+# ZIG_TARGET_TRIPLE/ZIG_TARGET_MCPU, while `zig build` takes target/cpu.
 GCC_MAJOR="$(gcc -dumpversion 2>/dev/null | cut -d. -f1)"
 if [ -n "$GCC_MAJOR" ] && [ "$GCC_MAJOR" -ge 16 ] 2>/dev/null; then
-    TARGET_ARGS="-DZIG_TARGET_TRIPLE=x86_64-linux-gnu.2.39 -DZIG_TARGET_MCPU=x86_64"
-    echo "=== [$(date '+%F %T')] gcc ${GCC_MAJOR}: explicit target (pitfalls 14/15) ==="
+    CMAKE_TARGET_ARGS="-DZIG_TARGET_TRIPLE=x86_64-linux-gnu.2.39 -DZIG_TARGET_MCPU=x86_64"
+    ZIG_BUILD_TARGET_ARGS="-Dtarget=x86_64-linux-gnu.2.39 -Dcpu=x86_64"
+    TARGET_DESC="explicit x86_64-linux-gnu.2.39 (pitfalls 14/15, gcc ${GCC_MAJOR})"
 else
-    TARGET_ARGS=""
-    echo "=== [$(date '+%F %T')] gcc ${GCC_MAJOR:-?}: native target (llvm-config shared) ==="
+    CMAKE_TARGET_ARGS=""
+    ZIG_BUILD_TARGET_ARGS=""
+    TARGET_DESC="native (gcc ${GCC_MAJOR:-?})"
 fi
 
-# dev build config (pitfalls 13+14, best plan 2026-08-14): mixed mode = zig2 Release +
-# stage3 Debug
-#   - CMAKE_BUILD_TYPE=Release -> zig2 Release (drives the stage3 build, must be fast)
-#   - ZIG_STAGE3_OPTIMIZE=Debug -> stage3 Debug (fork's CMakeLists new switch):
-#     assertions on + panic messages + debug symbols, best pitfall-12 debugging
-#     experience
-#   - official CI uses full Debug (x86_64-linux-debug.sh), but zig2 -O0 slows iteration
-#   - release builds: drop ZIG_STAGE3_OPTIMIZE (defaults follow CMAKE_BUILD_TYPE)
-echo "=== [$(date '+%F %T')] cmake configure (Release zig2 + Debug stage3, shared LLVM, -j6) ==="
-cmake -B build -DCMAKE_PREFIX_PATH=$LLVM_PREFIX -DCMAKE_BUILD_TYPE=Release -DZIG_STAGE3_OPTIMIZE=Debug ${TARGET_ARGS} -DZIG_SHARED_LLVM=on -DZIG_EXTRA_BUILD_ARGS="-j6"
+# -- ast pre-check: reject syntax errors before paying for a build --
+# ast-check is pure source checking (no type checking or semantic analysis), so it
+# only catches syntax and structure mistakes; type errors still surface from the
+# build itself. Skipped when stage3 is absent (first build) or when ZIG_CO_NO_AST=1.
+AST_ZIG="$ZIG_SRC/build/stage3/bin/zig"
+if [ -x "$AST_ZIG" ] && [ "${ZIG_CO_NO_AST:-}" != "1" ]; then
+    mapfile -t DIRTY_ZIG < <(git -C "$PROJ_ROOT" status --porcelain=v1 --untracked-files=all 2>/dev/null | awk '{print $2}' | grep -E '^work/zig-src/(src|lib/std/zig)/.*\.zig$' || true)
+    if [ "${#DIRTY_ZIG[@]}" -gt 0 ]; then
+        echo "=== ast pre-check: ${#DIRTY_ZIG[@]} dirty files ==="
+        for f in "${DIRTY_ZIG[@]}"; do
+            "$AST_ZIG" ast-check "$PROJ_ROOT/$f" || { echo "ast-check failed: $f, stop build" >&2; exit 4; }
+        done
+        echo "=== ast-check ALL PASS ==="
+    fi
+fi
 
-echo "=== [$(date '+%F %T')] cmake build: zig2 (C++) + stage3 (zig2 build) ==="
-# stage3 custom commands lack DEPENDS (pitfall 1): delete products manually to force a
-# rebuild
-rm -rf build/stage3/bin
-cmake --build build -j6
+cd "$ZIG_SRC"
+
+if [ "$BUILD_MODE" = "full" ]; then
+    echo "=== [$(date '+%F %T')] full: ${TARGET_DESC} ==="
+    # Mandatory cache drop: cache artifacts misparse after a ZIR layout or syntax
+    # change (~/.cache/zig holds the global std cache, .zig-cache the project one).
+    echo "=== [$(date '+%F %T')] clearing caches (ZIR layout safety) ==="
+    rm -rf ~/.cache/zig .zig-cache
+
+    # Mixed mode (pitfall 13): CMAKE_BUILD_TYPE=Release keeps zig2 fast, while
+    # ZIG_STAGE3_OPTIMIZE=Debug keeps the compiler we actually run debuggable.
+    echo "=== [$(date '+%F %T')] cmake configure (Release zig2 + Debug stage3, shared LLVM, -j${JOBS}) ==="
+    cmake -B build -DCMAKE_PREFIX_PATH="$LLVM_PREFIX" -DCMAKE_BUILD_TYPE=Release \
+        -DZIG_STAGE3_OPTIMIZE=Debug ${CMAKE_TARGET_ARGS} \
+        -DZIG_SHARED_LLVM=on -DZIG_EXTRA_BUILD_ARGS="-j${JOBS}"
+
+    # The stage3 custom command lacks DEPENDS (pitfall 1), so its products must be
+    # removed to force a rebuild.
+    echo "=== [$(date '+%F %T')] cmake build: zig2 (C++) + stage3 (zig2 build) ==="
+    rm -rf "$PREFIX/bin"
+    cmake --build build -j"$JOBS"
+else
+    echo "=== [$(date '+%F %T')] incremental: ${TARGET_DESC} ==="
+    # Cache budget: past the threshold, rebuild wholesale rather than grow without
+    # bound. Never delete by snapshot count - o/ directory names derive from
+    # manifest content hashes with no static mapping to z/ entries, so removing any
+    # old snapshot can leave dangling references (measured twice: FileNotFound at
+    # install). A wholesale clear is the only consistent unit. The default budget
+    # absorbs ~10 full builds and daily iteration rarely triggers it;
+    # ZIG_CO_CACHE_KEEP=1 skips the check in an emergency.
+    CACHE_DIR=".zig-cache"
+    CACHE_BUDGET_M="${ZIG_CO_CACHE_BUDGET_M:-4096}"
+    if [ -d "$CACHE_DIR" ] && [ "${ZIG_CO_CACHE_KEEP:-}" != "1" ]; then
+        used=$(du -sm "$CACHE_DIR" 2>/dev/null | cut -f1)
+        if [ "${used:-0}" -gt "$CACHE_BUDGET_M" ]; then
+            echo "=== cache clear: .zig-cache ${used}M > ${CACHE_BUDGET_M}M, rebuild wholesale (full compile this time) ==="
+            rm -rf "$CACHE_DIR"
+        fi
+    fi
+
+    echo "=== [$(date '+%F %T')] zig2 build ${PREFIX} ==="
+    time build/zig2 build --prefix "$PREFIX" --zig-lib-dir lib \
+        ${ZIG_BUILD_TARGET_ARGS} \
+        -Dconfig_h=build/config.h -Dno-langref \
+        -j"$JOBS" -Doptimize=Debug -Denable-llvm
+fi
 
 echo "=== [$(date '+%F %T')] BUILD_DONE ==="
-ls -la build/stage3/bin/zig
-build/stage3/bin/zig version
+ls -la "$PREFIX/bin/zig"
+"$PREFIX/bin/zig" version

@@ -9,7 +9,7 @@
 |---|---|
 | `progress.md` ★ | **实施日志（最权威）**：全部阶段、坑（1-46）、机制细节、测试矩阵、提交链 |
 | `conventions.md` ★ | **工作规范（强制）**：文件收纳（禁 /tmp）、脚本自治、断言纪律、日志取证、提交纪律 |
-| `build-guide.md` | 环境搭建与构建指南（cmake 全量 + build-fast 单模式增量） |
+| `build-guide.md` | 环境搭建与构建指南（`work/build.sh` 单入口：全量/增量自动判定） |
 | `zpass-glossary.md` | z-pass 术语表（域划分／结构概念／帧值流／R 系词汇） |
 | `zpass-policy.md` | z-pass 拒因政策（false/rejected/zTodo/zAssert/unreachable 何时用）＋返回约定 |
 | `zpass-marker-lifecycle.md` | z-pass marker 五态状态机＋排障速查＋加新形状检查单 |

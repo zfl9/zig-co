@@ -90,7 +90,7 @@ if [ -z "${ZIG_CO_Z:-}" ] && [ "${ZIG_CO_ALLOW_STALE:-}" != "1" ] && [ -x "$Z_BA
                  -name '*.zig' -newer "$Z_BASE" -print -quit 2>/dev/null)
     if [ -n "$stale" ]; then
         echo "ERROR: compiler $Z_BASE older than newest sources (e.g. ${stale#$PROJ_ROOT/}), $SHORT results untrusted." >&2
-        echo "  rebuild first: ./work/build-fast.sh ; or ZIG_CO_ALLOW_STALE=1 to admit explicitly." >&2
+        echo "  rebuild first: ./work/build.sh ; or ZIG_CO_ALLOW_STALE=1 to admit explicitly." >&2
         exit 2
     fi
 fi
