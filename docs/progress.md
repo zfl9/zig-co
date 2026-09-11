@@ -3984,3 +3984,72 @@ B1 正是从这种写法里长出来的。
 
 **phase-2 候补（C 方案，本轮不做）**：双缓冲 lowering（新 AIR 写入独立 output 数组、结束时装上，
 读侧只读旧数组），从结构上根除而非依赖断言。成本高（4 个 pass 全局改造），记入待办。
+
+---
+
+### stage3 版本串改用源码指纹：提交不再触发全量重编（2026-09-11 续 12）
+
+**问题**：一次纯 git 提交（源码逐字节不变）会触发 **3m59s 全量重编**。根因在
+`work/zig-src/build.zig`：每次 `zig2 build` 都跑 `git rev-parse --short=9 HEAD` 造版本串，
+`build_options` 一变，import 它的 45 个文件全部重编。**提交改的是 git 元数据，不是编译器内容。**
+
+**事实核查（推翻「缓存串扰」的直觉解释）**：V64 教训的毒源是**自家旧版二进制**留在
+`~/.cache/zig` 的条目（跨二进制撞键），不是逐提交变化；当时真正的修复是命名空间
+（`+ztask`）＋「二进制 sha256 戳」（今 `run.sh:138`）。`+ztask` 后缀必须保留，
+但 commit hash 从来不是防串扰所必需。此外核实版本串是 build.zig **唯一**的 per-commit 输入
+（`commit_height` 被显式丢弃）。
+
+**设计：两份产物，两种 metadata**
+
+| 产物 | 何时改变 | metadata |
+|---|---|---|
+| zig2（bootstrap） | 仅 `--full` | commit hash（现状，**不动**） |
+| stage3（测试对象） | 每次编辑 `work/zig-src` | `src/` + `lib/std/` + `build.zig` 的内容指纹 |
+
+`+` 后是 build metadata，但**参与缓存键**（`Compilation.zig:2134`、`Zcu/PerThread.zig:109`），
+所以它该跟随**该二进制自身的内容**：zig2 若改跟随内容反而灾难（要重建 zig2 才能改它自己的版本）。
+
+**改动（3 文件 +61/−17；`build.zig` +9/−1，其中逻辑仅 4 行）**
+
+| 文件 | 改动 |
+|---|---|
+| `work/zig-src/build.zig` | 新增 `-Dversion-metadata`：给了它就跳过 git 查询；base 与 `+ztask` 标记不变 |
+| `work/zig-src/CMakeLists.txt` | 新增 `ZIG_STAGE3_VERSION_METADATA` + **独立**的 `ZIG_STAGE3_VERSION_ARGS`，只挂 `add_custom_target(stage3)`；**不进** `ZIG_BUILD_ARGS`（它会被写进 `build/stage3.args` 被增量路径原样读回） |
+| `work/build.sh` | `SOURCE_FP` 只算一次，同喂版本串与陈旧戳；`--full` 传 cmake 变量，增量追加 `-Dversion-metadata`；空指纹响亮失败 |
+
+**关键取舍**：`conventions.md §6` 明文禁止把版本串硬编码进 `build.sh`，故**未**在 shell 里拼
+`0.15.2+ztask.<fp>`，也**未**用 sed 解析 `build.zig`（那会造出第二个构造点）。改为让
+`build.zig` 开一个 metadata 入口、harness 只交指纹。
+
+**防御**：指纹为空会产出 `0.15.2+ztask.`，而 `src/Builtin.zig:58` 对**每个用户程序**跑
+`SemanticVersion.parse(...) catch unreachable` ⇒ 造出编译不了任何东西的编译器。
+现空指纹直接 `exit 2`。空 CMake 列表展开为零参数已用 `cmake -P` 实测。
+
+**为什么不用 `git rev-parse HEAD:work/zig-src/src`**（子目录 tree 哈希）：它是**已提交内容**的
+摘要——工作区脏时漏检（正在编的树与哈希说的不是一棵树）、视野受 index/gitignore 限制。
+内容哈希脚本语义正确，且**已存在**（`work/source-stamp.sh`，711 文件 ~40ms）。
+
+**验证（四步全绿）**
+
+| 步 | 命令 | 结果 |
+|---|---|---|
+| A1 | `./work/build.sh` | 4m33s（版本串变 ⇒ 全量重编，符合预期）；`zig version` = `0.15.2+ztask.c9391020…` |
+| A2 | `./work/build.sh` | **0.312s** ⇒ 缓存键已与 git 元数据解耦 |
+| A3 | `run-tests.sh` + `run-probe.sh` | **182/117/5/0/16**（320）、**111/13/0/0**（124），与基线逐项一致 |
+| B2 | `./work/build.sh --full` | 7m51s；configure 报 `bootstrap (zig1/zig2) version 0.15.2+ztask.e23faaccc`（zig2 仍是 commit 串），stage3 报 `0.15.2+ztask.c9391020…`（指纹）⇒ 两侧分离确认 |
+
+另核实：`build/zig2` 内嵌 `0.15.2+ztask.e23faaccc`；`build/stage3/bin/zig` 内嵌指纹
+（外加 `e23faaccc` 作为 producer 串，属正常元数据）；`stage3.args` 不含 `version-metadata`；
+`.source-stamp` 与实际指纹一致。
+
+**不截断**：`<fp>` 取 64 位全 hex。已逐条验证无长度假设——`SemanticVersion.parse` 的
+build metadata 分支只校验字符集与「标识符非空」；`order()` 在两侧 `pre` 均 null 时直接返回
+`.eq`（完全忽略 build）；唯一的二进制序列化点 `link/Wasm/Flush.zig:1222` 用 uleb128 长度前缀。
+代价仅外观（`producer_string` 进每个 `.o` 的元数据、`zig version` 输出变长）。
+
+**副作用（已披露）**：stage3 的 `zig version` 不再显示提交哈希；用户程序可见的
+`@import("builtin").zig_version` 亦然。溯源由 git 本身负责。版本比较语义不变
+（`+` 后是 build metadata，仍等于 `0.15.2`）。
+
+**文档**：`conventions.md §6` 版本格式与实施位置表重写、加「metadata 随产物性质不同」条目、
+禁止条款补「不得反向解析」；`build-guide.md §2.1` 参数声明例外说明 + 闭环时长表加「仅提交」行。

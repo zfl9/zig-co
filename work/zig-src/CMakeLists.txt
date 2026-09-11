@@ -43,16 +43,18 @@ set(ZIG_VERSION_MINOR 15)
 #   - patch tracks upstream (upstream version numbers untouched, keeping compatibility:
 #     programs checking patch==2 still pass)
 #   - the fork is marked by +ztask build metadata only (ztask = a zig port of the ~/ztask project idea,
-#     which the z_ prefix naming also comes from): release = 0.15.2+ztask; dev = 0.15.2+ztask.<commit_hash>
+#     which the z_ prefix naming also comes from): release = 0.15.2+ztask
 #   - past the + is build metadata, excluded from semver precedence (sorts equal to upstream 0.15.2)
 #   - cache isolation: the cache manifest keys on the version string, and the +ztask suffix
 #     keeps it apart from upstream/older builds (V64 lesson)
-# The string itself is derived in build.zig, which is the single source of truth for the
-# compiler this project builds. RESOLVED_ZIG_VERSION below is a different artifact: the
-# bootstrap compiler (zig1/zig2) version, which stage1/config.zig.in bakes in and which
-# therefore has to be resolved at configure time. It is deliberately NOT forwarded to
-# stage3, where a configure-time value would go stale (observed: a configure from 465
-# commits earlier kept relinking the compiler with its old hash).
+# The metadata names whichever artifact the compiler was built from: a commit hash for
+# zig1/zig2, which change only on a full bootstrap, and a fingerprint of src/, lib/std/ and
+# build.zig for stage3, whose cache key then follows the compiler's content rather than the
+# repository's history (see work/build.sh). RESOLVED_ZIG_VERSION below is the bootstrap one:
+# stage1/config.zig.in bakes it in, so it has to be resolved at configure time. It is
+# deliberately NOT forwarded to stage3, where a configure-time value would go stale
+# (observed: a configure from 465 commits earlier kept relinking the compiler with its old
+# hash).
 #
 set(ZIG_VERSION_PATCH 2)
 set(ZIG_VERSION "" CACHE STRING "Override Zig version string. Default is to derive it in build.zig at build time.")
@@ -966,6 +968,19 @@ if(NOT "${ZIG_VERSION}" STREQUAL "")
   list(APPEND ZIG_BUILD_ARGS "-Dversion-string=${ZIG_VERSION}")
 endif()
 
+# stage3's identity, kept apart from the bootstrap one: work/build.sh passes a fingerprint of
+# the sources stage3 is compiled from, so its cache key moves when the compiler's content does
+# and stays put when only the repository's history does. Deliberately not part of
+# ZIG_BUILD_ARGS, which is written to build/stage3.args and read back verbatim by the
+# incremental path: a value frozen at configure time goes stale there as soon as a source file
+# changes, which is why the two are separate lists.
+set(ZIG_STAGE3_VERSION_METADATA "" CACHE STRING
+    "Build metadata identifying stage3 (work/build.sh passes a source fingerprint).")
+set(ZIG_STAGE3_VERSION_ARGS "")
+if(NOT "${ZIG_STAGE3_VERSION_METADATA}" STREQUAL "")
+  list(APPEND ZIG_STAGE3_VERSION_ARGS "-Dversion-metadata=${ZIG_STAGE3_VERSION_METADATA}")
+endif()
+
 set(ZIG_EXTRA_BUILD_ARGS "" CACHE STRING "Extra zig build args")
 if(ZIG_EXTRA_BUILD_ARGS)
   list(APPEND ZIG_BUILD_ARGS ${ZIG_EXTRA_BUILD_ARGS})
@@ -1039,9 +1054,10 @@ set(ZIG2_WORKING_DIR "${PROJECT_SOURCE_DIR}")
 # the binary as a custom command OUTPUT therefore made `cmake --build` a no-op after any
 # source edit, which is why the wrapper deleted the binary to force a rebuild. Run the
 # command unconditionally instead and let zig2's content cache decide what to recompile:
-# a warm tree costs ~0.3s, and a version-string change (one per commit) a full rebuild.
+# a warm tree costs ~0.3s; changing the version string or any source file costs a full
+# rebuild, and both of those mean the compiler really did change.
 add_custom_target(stage3 ALL
-  COMMAND zig2 build --prefix "${PROJECT_BINARY_DIR}/stage3" ${ZIG_BUILD_ARGS}
+  COMMAND zig2 build --prefix "${PROJECT_BINARY_DIR}/stage3" ${ZIG_BUILD_ARGS} ${ZIG_STAGE3_VERSION_ARGS}
   COMMENT "Building stage3"
   WORKING_DIRECTORY "${ZIG2_WORKING_DIR}"
 )

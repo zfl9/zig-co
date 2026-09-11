@@ -139,15 +139,23 @@
 
 ```
 release：0.15.2+ztask
-  dev：  0.15.2+ztask.<commit_hash>
+  zig2（bootstrap）：0.15.2+ztask.<commit_hash>
+  stage3（测试对象）：0.15.2+ztask.<source_fingerprint>
 ```
 
 - **patch 跟随上游**（不改上游版本号）：程序检查 `patch == 2`、
   `zig_version.order(上游) == .eq` 等均可通过——兼容性最优。
 - **+ztask 标识 fork**：ztask = ~/ztask 项目理念的 zig 移植（z_ 前缀
   命名亦源于此）。官方 dev 用 `-dev.N+hash`（pre-release，排序低于
-  上游，可能被版本检查误拒）；我们用 `+ztask.<hash>`（build metadata，
+  上游，可能被版本检查误拒）；我们用 `+ztask.<metadata>`（build metadata，
   与上游排序相等）——避免 pre-release 语义差异，兼容性更好。
+- **metadata 随产物性质不同**（2026-09-11）：`+` 后是 build metadata，
+  但**参与缓存键**（`Compilation.zig`、`Zcu/PerThread.zig`），所以它必须跟随
+  **该二进制自身的内容**而非仓库历史：zig2 只在 `--full` 时改变 → 用 commit
+  hash；stage3 每次编辑 `work/zig-src` 即改变 → 用源码指纹。两者原先共用
+  commit hash，于是**只提交一个文档也会全量重编 4 分钟**（commit 是仓库元数据，
+  不是编译器内容）。指纹即 `work/source-stamp.sh` 的 `zig_co_source_fingerprint`，
+  与陈旧检查同源——二进制身份与 `run.sh` 比对的值因此不可能分歧。
 - **缓存隔离**（V64 教训，progress.md §V64）：cache manifest 以版本串
   为键，+ztask 后缀与上游/自家旧版区分，防撞键复用旧缓存条目。
 - **缓存位置**（2026-09-11 收口）：全部落在项目内，无任何系统路径，且**按消费者分离**——
@@ -166,16 +174,18 @@ release：0.15.2+ztask
 - **版本戳外置**（2026-09-11）：`run.sh` 的编译器指纹存 `work/log/.test-cache-stamp`，
   不放在缓存目录内——整删缓存会连戳一起删，下次运行便凭空触发一次无谓的双缓存全清。
 
-**实施位置**（两处同步，勿再硬编码进脚本）：
+**实施位置**（拼装只在 `build.zig` 一处，harness 只提供 metadata）：
 
-| 路径 | 位置 | 说明 |
+| 产物 | 位置 | 说明 |
 |---|---|---|
-| 全链（cmake） | `work/zig-src/CMakeLists.txt` ZIG_VERSION_* 块 | `RESOLVED_ZIG_VERSION` 初始 `+ztask`；describe 失败用 `git rev-parse --short=9` 追加 hash；CMake `VERSION_EQUAL/GREATER` 不识别 `+` 后缀，比较前剥除 |
-| 增量（zig build） | `work/zig-src/build.zig` version 逻辑 | `version_string` 初始 `+ztask`；describe 失败 rev-parse 追加；dev 分支产出 `+ztask.<hash>` |
-| 覆盖（特殊） | `-DZIG_VERSION`（cmake）/ `-Dversion-string`（zig build） | 构建时完全覆盖版本串 |
+| zig2（bootstrap） | `work/zig-src/CMakeLists.txt` ZIG_VERSION_* 块 | `RESOLVED_ZIG_VERSION` 初始 `+ztask`；describe 失败用 `git rev-parse --short=9` 追加 hash；CMake `VERSION_EQUAL/GREATER` 不识别 `+` 后缀，比较前剥除 |
+| stage3（默认） | `work/build.sh` → `-DZIG_STAGE3_VERSION_METADATA`（cmake）/ `-Dversion-metadata`（zig2 直调） | 值 = `zig_co_source_fingerprint`；cmake 侧只挂 stage3 target，**不进** `stage3.args`（configure 期冻结值在增量路径必然陈旧） |
+| stage3（无 harness，如手跑 `zig build`） | `work/zig-src/build.zig` version 逻辑 | 未提供 metadata 时维持上游行为：describe 失败 rev-parse 追加 hash |
+| 覆盖（特殊） | `-DZIG_VERSION`（cmake）/ `-Dversion-string`（zig build） | 构建时完全覆盖整个版本串 |
 
-**禁止**：把版本串硬编码进 work/build.sh（0.15.3
-历史遗留已清除，2026-08-31）。
+**禁止**：把版本串硬编码进 work/build.sh（0.15.3 历史遗留已清除，2026-08-31）；
+也禁止从 `build.zig` 反向解析版本串（sed/grep 皆然）——那会造出第二个构造点，
+正是本节想消除的分歧源。
 
 ## 7. 代码纪律（2026-09-04 定案：高内聚·低耦合·最小侵入）
 

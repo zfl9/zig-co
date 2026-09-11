@@ -259,12 +259,19 @@ pub fn build(b: *std.Build) !void {
     const enable_link_snapshots = b.option(bool, "link-snapshot", "Whether to enable linker state snapshots") orelse false;
 
     const opt_version_string = b.option([]const u8, "version-string", "Override Zig version string. Default is to find out with git.");
+    // z fork: work/build.sh identifies the compiler with a fingerprint of the sources it is
+    // compiled from, so that stage3's cache key follows its content instead of the
+    // repository's history. Supplying the metadata skips the git lookup entirely; the base,
+    // including the +ztask marker, is unchanged.
+    const opt_version_metadata = b.option([]const u8, "version-metadata", "Replace the build metadata git would supply (the part after '+ztask.').");
     const version_slice = if (opt_version_string) |version| version else v: {
+        const version_string = b.fmt("{d}.{d}.{d}+ztask", .{ zig_version.major, zig_version.minor, zig_version.patch });
+        if (opt_version_metadata) |metadata| break :v b.fmt("{s}.{s}", .{ version_string, metadata });
+
         if (!std.process.can_spawn) {
             std.debug.print("error: version info cannot be retrieved from git. Zig version must be provided using -Dversion-string\n", .{});
             std.process.exit(1);
         }
-        const version_string = b.fmt("{d}.{d}.{d}+ztask", .{ zig_version.major, zig_version.minor, zig_version.patch });
 
         var code: u8 = undefined;
         const git_describe_untrimmed = b.runAllowFail(&[_][]const u8{

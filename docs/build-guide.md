@@ -112,7 +112,9 @@ work/build.sh --full       # 强制 cmake 全量（仅 bootstrap 链变更时需
 （`ZIG_STAGE2_SOURCES`）。于是改任意 `.zig` 都会连带重生成 `zig2.c`（需 zig1.wasm + 系统
 `cc1`）→ **7 分钟**。直调 `zig2 build` 跳过整条链，只重编变化文件。
 **参数不重复声明**：`CMakeLists.txt` configure 期把组装好的参数表写到 `build/stage3.args`，
-`build.sh` 读它调用——仍是一处定义。
+`build.sh` 读它调用——仍是一处定义。**例外是 stage3 的版本 metadata**：它由 `build.sh` 每次
+现算并追加（`--full` 走 `-DZIG_STAGE3_VERSION_METADATA`，增量走 `-Dversion-metadata`），
+因为写进 `stage3.args` 的值在 configure 期就冻住了，增量路径用它必然陈旧。
 
 **单模式（V86 起：自研后端已移除，恒 LLVM，C 后端仅 bootstrap）**：
 
@@ -143,6 +145,7 @@ work/build.sh --full       # 强制 cmake 全量（仅 bootstrap 链变更时需
 | 改 Sema.zig（3 万行巨型文件） | **~5 分钟**（重编 + Debug 链接） |
 | 改小文件（tokenizer/Ast 等） | ~2–3 分钟 |
 | 全 up-to-date | 0.7 秒 |
+| 仅提交（`work/zig-src` 源码未变） | 同 up-to-date——版本串是源码指纹，不再随 commit 变 |
 | cmake 全流程（对比） | 7–17 分钟 |
 | 改用户代码（examples） | 秒级 |
 
