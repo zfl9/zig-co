@@ -11,23 +11,22 @@
 
 ### 0.1 `tests/`（320 例，forward）
 
-当前水位（plant cancel-cut 修复后，`run-tests.sh -j16`）：**201 pass / 119 reject / 0 runfail / 0 crash**。
+当前水位（empty z_fn 落地后，`run-tests.sh -j16`）：**208 pass / 112 reject / 0 runfail / 0 crash**。
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
 > P1 逐例定性（见 §5.6）后 1 例转 pass（task-ptr 用例期望过期），2 例 OOM 用例经
-> @spawn 错误路重做转 pass（见 item 9），5 例经僵尸槽/aggregate_init 根治转 pass
-> （见 item 12），最后 2 例 net runfail 经 done 路 cancel guard 修复转 pass（见 item 8）；
-> 剩 119 例 reject。
+> @spawn 错误路重做转 pass（见 item 9），6 例经僵尸槽/aggregate_init 根治转 pass
+> （见 item 12），最后 2 例 net runfail 经 done 路 cancel guard 修复转 pass（见 item 8），
+> 16 例 empty z_fn 经 `lowerEmptyLeaf` 转 pass（见 item 14）；剩 112 例 reject。
 >
-> **note（ReleaseFast 全量）**：`-OReleaseFast` 全量为 **201 pass / 119 reject /
+> **note（ReleaseFast 全量）**：`-OReleaseFast` 全量为 **208 pass / 112 reject /
 > 0 runfail / 0 crash**——与 Debug 逐例一致。`methodchain-arena-cross` 的预存在崩溃
-> （见 item 10）随之消失：它不再 decline，也就不会再留下「错误联合 ret」形状。
-> probe 双模式 118/13 一致（含新增探针）。
+> （见 item 10）随之消失（并已加纵深防御）。probe 双模式 119/12 一致。
 
 | 编译预算 | pass | reject | runfail | timeout | crash | total |
 |---|---|---|---|---|---|---|
-| 60s（默认） | 201 | 119 | 0 | 0 | 0 | 320 |
-| 900s | 201 | 119 | 0 | 0 | 0 | 320 |
+| 60s（默认） | 208 | 112 | 0 | 0 | 0 | 320 |
+| 900s | 208 | 112 | 0 | 0 | 0 | 320 |
 
 **结论：预算已不是判定旋钮。** B1 修前，崩溃例先白跑 300–900s 再 SIGABRT，小预算会把 `crash`
 显示成 `timeout`（900s 见 68、300s 见 10、60s 见 2）；B1 修后剩余各例均在预算内快速失败，
@@ -41,7 +40,7 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 | suite | 结果 |
 |---|---|
 | `tests-reject/`（15 例，reverse） | 15 REJECT / 0 其它，全绿 |
-| `tests-probe/` | 118 pass / 13 reject（恒红语义守卫），双模式一致 |
+| `tests-probe/` | 119 pass / 12 reject（恒红语义守卫），双模式一致 |
 | `tests-bug/` | 3 reject（在账症状，符合预期） |
 
 ---
@@ -297,6 +296,44 @@ arity/字段错误而非本意错误。
     路径（不是简单 operand 遍历）依赖，根因未定位到可接受程度。**结论**：不采纳；
     现行方案是逐点 `CfgSurvey.isLive` 过滤（item 12）。后续若要重试，先查清哪些
     路径按索引读 `tags`/`datas`。
+14. **empty z_fn（已落地，2026-09-12）**：AstGen 的分类早已含 `empty`，但检查只放行
+    compositor/leaf；无 marker 的 body 吃 `must contain z_call or @yield`（24 例）。修法：
+    AstGen 保留 mixing ban、放行 empty；z_lower 新增 `lowerEmptyLeaf`（帧 = 共用前缀布局
+    `{pc, params...}`，参数改回帧 load，终止 ret → result store + `ActorRet.done`）✓
+    16 例转绿。
+15. **112 例 reject 的按理由分布（phase-2 输入）**：
+
+    | 理由 | 数量 | 性质 |
+    |---|---|---|
+    | `z_fn cannot mix z_call and @yield` | **62** | 需组合 lowering（两种驱动语义叠加）——最大单一缺口 |
+    | `z_call marker reached codegen` | 24 | pass 未覆盖的 comp 形状 |
+    | `z_yield marker reached codegen` | 8 | pass 未覆盖的 leaf 形状 |
+    | 泛型 z_fn 的 `expected ActorRet, found T` | 5 | item 16 |
+    | `z_fn with inferred error set` | 3 | 已知限制 |
+    | `z_resume marker reached codegen` | 2 | pass 未覆盖 |
+    | `@spawn target must return ResultType` | 2 | 用例 meta 与函数返回不一致 |
+
+    `z_call marker` 名单（24）：branch-promote-if-else, cancel-in-loop,
+    control-loop-continue-label, control-while-opt-iter, errdefer-cancel-cross,
+    inlinefor-zcall, labeled-block-break-zcall, multi-task-loop-zcall,
+    nested-generic-cross-{double-append,nodefer,nopanic,only-inner,only-outer}, net-retry,
+    net-timeout-cancel, opt-if-capture-orelse, shadowed-const-cross, taggedunion-local-cross,
+    task-pointer, zcall-in-if-return, zcall-nested-3depth, zcall-switch-enum-payload,
+    zfn-loop-plain-call, zfn-loop-std-call。
+    `z_yield marker`（8）：array-union-cross, asm-cross, atomic-store-cross, cancel-basic,
+    opt-opt-ptr-cross, optional-ptr-cross, vector-shuffle-splat, zfn-erru-cancel。
+    `z_resume marker`（2）：stress-100-tasks, task-alloc-count。
+16. **泛型 z_fn 的 R 注册缺口（phase-2，5 例）**：`z_fn gen(comptime T: type, v: T) T`
+    在声明时 R = `generic_poison` → `zRecordUserRetTy` 跳过（正确）；**实例化不重跑该
+    注册钩子**，于是 `PerThread` 的 `z_body_ret_ty` 查询（func → owner_nav →
+    generic_owner 的 owner_nav）全 miss，落回 fallback = `fn_ty_info.return_type`
+    （= ActorRet）→ body 里的 `return v` 被要求 coerce 成 ActorRet →
+    `expected type 'ztask.ActorRet', found 'u32'`。
+    **诊断证据**：`--debug-log sema` 对该用例只输出一次 `zRecordUserRetTy skip (poison)`
+    （声明那次），实例化后无注册记录。
+    **修法方向**（待定）：实例化时补注册（需找可插入的钩子，实例化不跑 `zirFunc`）；
+    或让查询在 miss 时从实例的「未改写返回类型」恢复（`InternPool.Key.Func.uncoerced_ty`
+    目前被 z-pass 用作 `ty` 的拷贝，未单独填用户 R）。
 11. **`cancel-basic:22` 的 `.done` 断言是死代码**（该形状 reject，行永不到达）且与
     现行 spec 矛盾，改注释或归档时一并处理。
 12. **（已修，2026-09-12）静默 decline 的两个根因**：僵尸指令槽被 flat scan
