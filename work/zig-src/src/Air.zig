@@ -1325,11 +1325,6 @@ pub const Call = struct {
 };
 
 /// z-pass `@spawn` marker payload (stored in extra, passed via `ty_pl.payload`).
-/// The `call` chain's Sema co-emitted inner `.call` ref (generic instantiation / arg
-/// checks done; its callee is the monomorphic actor, its result is ResultType). At
-/// expansion the pass wraps that inner call with leading alloc + head init + first-call
-/// state branching.
-/// z-pass `@spawn` marker payload (stored in extra, passed via `ty_pl.payload`).
 /// The `call` chain's inner z_call marker (its trailing is the inner `.call`:
 /// callee + args); the `alloc` chain's Sema co-emitted native try ref (operand is the
 /// `spawn_alloc(alloc, 0)` call, size placeholder backfilled by the pass; success value

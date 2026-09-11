@@ -165,8 +165,8 @@ pub const Inst = struct {
 
     /// These names are used directly as the instruction names in the text format.
     /// See `data_field_map` for a list of which `Data` fields are used by each `Tag`.
-    // z-pass: the upstream u8 tag space is exhausted (251/256) and the six primitive markers need
-    // slot 257, so it widens to u16.
+    // z-pass: the upstream u8 tag space is exhausted (251/256) and the z-pass tags need slots
+    // beyond 255, so it widens to u16.
     // Port note: if upstream later widens or reclaims tags itself, this can be reverted (see
     // z-semantics-spec).
     pub const Tag = enum(u16) {
@@ -1090,12 +1090,12 @@ pub const Inst = struct {
         /// The target type marker for `@resume/@cancel` arguments (returns the ResumeArg type value).
         /// AstGen uses it as the result location for the argument, so a struct literal forms
         /// directly as ResumeArg (like @as).
-        /// Uses the `un_node` field。
+        /// Uses the `un_node` field.
         z_resume_arg_ty,
         /// `@yield()`: the suspend marker (returns ResumeArg). Uses the `un_node` field.
         z_yield,
         /// `@spawn(alloc, f, args)`: the task creation marker.
-        /// Uses the `pl_node` union field with payload `ZSpawn`。
+        /// Uses the `pl_node` union field with payload `ZSpawn`.
         z_spawn,
         /// `@resume(task, arg)`: the resume marker. Uses the `pl_node` with payload `Bin`.
         z_resume,

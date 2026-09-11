@@ -62,11 +62,11 @@ pub const FnRecord = struct {
     lowered_comp: bool = false,
 };
 
-/// z-pass hidden parameter count (task/frame/result; keep in sync with the
-/// same-named constant in AstGen.zig/Sema.zig, no magic values).
+/// z-pass hidden parameter count (task/frame/result), read from the producer's definition in
+/// AstGen so the compiler's copies cannot drift.
 /// Untyped (comptime_int): fits both u32 and usize contexts, avoiding @as/@intCast
 /// (pinning :usize would only move conversions to u32 sites, needing heavier @intCast).
-const z_hidden_param_count = 3;
+const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 
 /// z-pass layout constants: Task = lib/std/ztask.zig Task{ meta:0, canceling:1, state:2 },
 /// frame tuple = { pc:0, params.., spills.. } (param/spill slots always derive as 1+idx,

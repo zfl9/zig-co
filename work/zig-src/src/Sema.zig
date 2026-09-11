@@ -6900,7 +6900,6 @@ fn zirCall(
     }
 }
 
-
 const ZTaskInfo = struct {
     task_ty: Type,
     task_ptr_ty: Type,
@@ -6962,13 +6961,13 @@ pub fn zRecordUserRetTy(
     defer sema.pt.zcu.comp.mutex.unlock();
     // func (decl/instance) and owner_nav dual keys: body time may look up from either
     // path.
-    sema.pt.zcu.z_fn_user_ret_types.put(sema.gpa, func_index, bare_return_type.toIntern()) catch {};
-    sema.pt.zcu.z_fn_user_ret_types.put(sema.gpa, @enumFromInt(@intFromEnum(owner_nav)), bare_return_type.toIntern()) catch {};
+    try sema.pt.zcu.z_fn_user_ret_types.put(sema.gpa, func_index, bare_return_type.toIntern());
+    try sema.pt.zcu.z_fn_user_ret_types.put(sema.gpa, @enumFromInt(@intFromEnum(owner_nav)), bare_return_type.toIntern());
     // Task side table registered isomorphically (hidden task params erased, the pass's
     // only origin; mutex already held).
     const task_info = try sema.getZTaskInfo(block, src);
-    sema.pt.zcu.z_fn_task_types.put(sema.gpa, func_index, task_info.task_ty.toIntern()) catch {};
-    sema.pt.zcu.z_fn_task_types.put(sema.gpa, @enumFromInt(@intFromEnum(owner_nav)), task_info.task_ty.toIntern()) catch {};
+    try sema.pt.zcu.z_fn_task_types.put(sema.gpa, func_index, task_info.task_ty.toIntern());
+    try sema.pt.zcu.z_fn_task_types.put(sema.gpa, @enumFromInt(@intFromEnum(owner_nav)), task_info.task_ty.toIntern());
 }
 
 /// z-pass: look up a z_fn user return R. Key order: func (instance/decl) -> owner_nav
@@ -7203,14 +7202,14 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     // z-pass: hidden params excluded from user arity (arity errors report user-side
     // numbers; downstream re-checks the full N+3).
     if (callee_ty.zigTypeTag(zcu) == .@"fn") {
-        const pre_n = zcu.typeToFunc(callee_ty).?.param_types.len;
+        const declared_param_count = zcu.typeToFunc(callee_ty).?.param_types.len;
         // A fn type narrower than the hidden prefix cannot be a z_fn; reject with the
         // callee message instead of underflowing the subtraction below.
-        if (pre_n < z_hidden_param_count) {
+        if (declared_param_count < z_hidden_param_count) {
             return sema.fail(block, callee_src, "z_call callee must be a z_fn", .{});
         }
-        if (args_len != pre_n - z_hidden_param_count) {
-            return sema.fail(block, callee_src, "expected {d} argument(s), found {d}", .{ pre_n - z_hidden_param_count, args_len });
+        if (args_len != declared_param_count - z_hidden_param_count) {
+            return sema.fail(block, callee_src, "expected {d} argument(s), found {d}", .{ declared_param_count - z_hidden_param_count, args_len });
         }
     }
     const func_ty = try sema.checkCallArgumentCount(block, func, callee_src, callee_ty, args_len + z_hidden_param_count, false);
@@ -7243,7 +7242,11 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     const inner_call = try sema.analyzeCall(block, func, func_ty, callee_src, call_src, .auto, false, args_info, call_dbg_node, .@"z_call");
 
     // Cut the inner actor call interval out of the block flow (analyzeCall's addInst all
-    // land inside this interval); users see only the outer marker.
+    // land inside this interval); users see only the outer marker. Port note: this rests on
+    // three invariants. analyzeCall only appends, so the interval is contiguous and the tail
+    // past call_start holds nothing else; shrinking the length leaves the backing store
+    // intact, so the outer marker and the AIR refs it captures stay valid; and each ZIR call
+    // body is analyzed once, so nothing revisits the dropped instructions.
     block.instructions.items.len = call_start;
 
     // outer `.z_call` marker: R type (user return); payload = Call{args_len} + trailing
@@ -7299,14 +7302,14 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     }
     const callee_ty = sema.typeOf(func_ref);
     if (callee_ty.zigTypeTag(zcu) == .@"fn") {
-        const pre_n = zcu.typeToFunc(callee_ty).?.param_types.len;
+        const declared_param_count = zcu.typeToFunc(callee_ty).?.param_types.len;
         // A fn type narrower than the hidden prefix cannot be a z_fn; reject with the
         // target message instead of underflowing the subtraction below.
-        if (pre_n < z_hidden_param_count) {
+        if (declared_param_count < z_hidden_param_count) {
             return sema.fail(block, func_src, "@spawn target must be a z_fn", .{});
         }
-        if (args_len != pre_n - z_hidden_param_count) {
-            return sema.fail(block, args_src, "expected {d} argument(s), found {d}", .{ pre_n - z_hidden_param_count, args_len });
+        if (args_len != declared_param_count - z_hidden_param_count) {
+            return sema.fail(block, args_src, "expected {d} argument(s), found {d}", .{ declared_param_count - z_hidden_param_count, args_len });
         }
     }
     const func_ty = try sema.checkCallArgumentCount(block, func_ref, func_src, callee_ty, args_len + z_hidden_param_count, false);
@@ -7569,10 +7572,9 @@ const CallOperation = enum {
     /// becomes the marker (pass expansion).
     @"z_call",
 };
-/// z-pass: z_fn trailing hidden actor param count (task/frame/result; keep the
-/// same-named constant in AstGen.zig in sync; untyped comptime_int, no conversions
-/// anywhere).
-const z_hidden_param_count = 3;
+/// z-pass: z_fn trailing hidden actor param count (task/frame/result). Defined once by the
+/// producer (AstGen); reading it here keeps the compiler's copies from drifting apart.
+const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 
 const CallArgsInfo = union(enum) {
     /// The full list of resolved (but uncoerced) arguments is known ahead of time.
@@ -9915,11 +9917,11 @@ fn funcCommon(
         const ret_idx = bare_return_type.toIntern();
         if (!ret_poison) {
             const nav_ty: InternPool.Index = @enumFromInt(@intFromEnum(sema.owner.unwrap().nav_val));
-            const tip_task = try sema.getZTaskInfo(block, ret_ty_src);
+            const task_info = try sema.getZTaskInfo(block, ret_ty_src);
             zcu.comp.mutex.lock();
             defer zcu.comp.mutex.unlock();
             try zcu.z_fn_user_ret_types.put(sema.gpa, nav_ty, ret_idx);
-            try zcu.z_fn_task_types.put(sema.gpa, nav_ty, tip_task.task_ty.toIntern());
+            try zcu.z_fn_task_types.put(sema.gpa, nav_ty, task_info.task_ty.toIntern());
         }
         break :blk actor_ret;
     };

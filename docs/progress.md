@@ -3825,3 +3825,55 @@ tmpfs），随后对**整棵树**执行 `find ... -mmin +120 -delete`。
 
 **文档同步**：`conventions.md` §1 表拆为两行（`work/tmp/` 人工区 / `work/tmp/transient/` 脚本区）
 + TMPDIR 说明；`build-guide.md` 临时文件规约。
+
+### port-diff 审计问题整改（2026-09-11 续 9）
+
+按 `docs/sessions/2026-09-11-port-diff-audit.md`（另一 session 产出的全量 port 差异审计）
+的整改清单 §7.9 与坏味道专项 §7.11 逐条处理。改动全部落在**我们自己的新增代码**内，
+未触碰上游原有逻辑（port 友好性不变：仍 D=0、MOD 全为容纳式）。
+
+**门禁级 / 实质问题**
+
+| 编号 | 位置 | 处理 |
+|---|---|---|
+| FIND-02 | `lib/std/zig/Zir.zig` z_resume_arg_ty / z_spawn 文档 | 全角句号 `。` → 半角 `.`（AGENTS §1 英文源码） |
+| FIND-05 | `src/Sema.zig` `zRecordUserRetTy` | 4 处 `put(...) catch {}` → `try`。HashMap.put 唯一失败是 OOM；吞掉后边表静默缺项，下游只会报 "user return type not resolved yet"，**真因被掩盖**。函数签名 `CompileError!void` 已含 `OutOfMemory` |
+| FIND-03 | `src/Air.zig` `ZSpawn` doc | 删除旧设计段（该段把 `call` 链描述为 Sema 直出 `.call`），保留当前设计段（`call` = 内层 z_call marker；`alloc` = 原生 try ref） |
+| FIND-01 | `lib/std/zig/Zir.zig` Tag 扩位注释 | "the six primitive markers need slot 257" → "the z-pass tags need slots beyond 255"。原表述计数与槽位均不实（新增 8 个 tag，非 1 个） |
+| FIND-04 | `work/zig-src/build.zig` 文件尾 | 删除孤注释 `// cache-rebuild marker`（无解释、疑似刷 mtime 手法残留） |
+| FIND-06 | `src/Air/print.zig` | `writeZLabel` / `writeZLabelAddr` / `writeZBr` 三胞胎合一为 `writeZLabelId`。三者 payload 本就是 `Air.ZLabel` 及其别名（`ZLabelAddr`/`ZBr`），函数体逐字相同 |
+| FIND-07 | `src/Sema.zig` `ZTaskInfo` 前 | 双空行 → 单空行（fork fmt 唯一真报错） |
+
+**建议项（§7.11 观察）**
+
+- **`z_hidden_param_count` 四处副本 → 单源**（审计建议"加 probe 断言"，改为更强的做法）：
+  该常量在 AstGen / Sema / llvm / z_lower 各定义一份，靠注释人肉同步。
+  **AstGen 是隐藏参的生产者**，故由它持有唯一定义（`pub const`）；
+  Sema / z_lower / llvm 改为 `std.zig.AstGen.z_hidden_param_count`。
+  `lib/std` → `src` 单向引用是合法方向（不能反向），且三者本就经 `Zcu.zig` 间接引入 AstGen，
+  不新增依赖。漂移在编译期即不可能。
+- **Sema 截区间处补 port 防御注释**：`block.instructions.items.len = call_start` 依赖三条隐式
+  不变量（analyzeCall 只追加 → 区间连续；缩短长度不动 backing store → 外层 marker 捕获的 AIR ref
+  仍有效；每个 ZIR call body 只分析一次 → 无人复查被丢弃指令）。原注释只写了第一条。
+- **PerThread R 回落注释**：`z_fn_user_ret_types` 三级 miss 后回落 ActorRet 是"默认通过型"路径。
+  经核查该路径对已分析函数体不可达（funcCommon 已按 func/owner 双键注册非 poison 返回；
+  poison 模板不会进入函数体分析），故**保持行为、补写不可达理由**，避免误改引入新崩溃。
+- `go_nav`（Sema）**保留**：该缩写在**上游** `InternPool.zig:670` 同义使用，是既有术语，改名反而
+  与上游风格分叉、增加 port 负债。
+- `pre_n` → `declared_param_count`（8 处）、`tip_task` → `task_info`（2 处）：AGENTS §3 禁止晦涩缩写。
+- `sa_` 前缀家族、超长 unreachable 臂、getZTaskInfo memo 化：审计已判"接受/无事/先量后定"，不动。
+
+**验证（三轮，均与基线逐项一致）**
+
+| 套件 | 结果 |
+|---|---|
+| `run-probe.sh -j16` | **111 / 13 / 0 / 0（total 124）** |
+| `run-reject.sh -j16` | **0 / 15 / 0 / 0（total 15）** |
+| `run-tests.sh -j16` | **134 / 114 / 0 / 4 runfail / 68 crash（total 320）** |
+
+其他核对：
+- `ast-check` 8 个 dirty 文件全过（build.sh 内建）；fork `zig fmt --check` 仅 z_lower.zig / build.zig
+  上报，经与 HEAD 版对照，**改动前后 fmt 差异逐字相同**，即本次编辑 fmt 中性（该二文件的 fmt 偏差
+  是存量）。
+- 我们改过的 9 个文件全角标点复扫 0 命中。
+- 构建 `--incremental`：4m38s（首轮）/ 3m50s（改注释与标识符后）。版本 `0.15.2+ztask.fa7b43a0f`。

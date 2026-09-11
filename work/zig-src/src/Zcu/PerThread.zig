@@ -2856,6 +2856,11 @@ pub fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.S
         const ip_ret = zcu.z_fn_user_ret_types.get(func_index) orelse
             zcu.z_fn_user_ret_types.get(nav_key) orelse
             (if (go_nav != .none) zcu.z_fn_user_ret_types.get(go_nav) else null) orelse
+            // Should not be reached for an analyzed body: funcCommon registers every non-poison
+            // z_fn return under both its func key and its owner key, and a poison (not yet
+            // instantiated) declaration never reaches body analysis. The fallback keeps the lookup
+            // total; hitting it means return checks run against ActorRet instead of R, which is an
+            // internal bug rather than a user error.
             fn_ty_info.return_type;
         break :blk .fromInterned(ip_ret);
     };

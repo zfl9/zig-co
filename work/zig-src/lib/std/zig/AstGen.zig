@@ -88,10 +88,11 @@ const ZFnScope = struct {
     has_yield: bool,
     has_call: bool,
 };
-/// z-pass: the number of hidden actor parameters appended to a z_fn (task/frame/result; the
-/// same-named constant in Sema.zig must stay in sync; untyped comptime_int so no site needs a
-/// cast).
-const z_hidden_param_count = 3;
+/// z-pass: the number of hidden actor parameters appended to a z_fn (task/frame/result).
+/// This is the single definition for the whole compiler: AstGen produces these parameters,
+/// so it owns the count, and Sema.zig / z_lower.zig / codegen/llvm.zig read it from here.
+/// Untyped comptime_int so no site needs a cast.
+pub const z_hidden_param_count = 3;
 
 fn addExtra(astgen: *AstGen, extra: anytype) Allocator.Error!u32 {
     const fields = std.meta.fields(@TypeOf(extra));

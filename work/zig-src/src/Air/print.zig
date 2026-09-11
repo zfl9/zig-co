@@ -308,13 +308,13 @@ const Writer = struct {
 
             .z_spawn => try w.writeZSpawn(s, inst),
 
-            .z_label => try w.writeZLabel(s, inst),
+            .z_label => try w.writeZLabelId(s, inst),
 
-            .z_labeladdr => try w.writeZLabelAddr(s, inst),
+            .z_labeladdr => try w.writeZLabelId(s, inst),
 
             .z_indirectbr => try w.writeZIndirectBr(s, inst),
 
-            .z_br => try w.writeZBr(s, inst),
+            .z_br => try w.writeZLabelId(s, inst),
 
             .z_condbr => try w.writeZCondBr(s, inst),
 
@@ -784,17 +784,11 @@ const Writer = struct {
         try w.writeOperand(s, inst, 2, extra.data.alloc);
     }
 
-    // z-pass: z_label is a pure label (like master writeLabel, it prints the name only);
-    // z_labeladdr prints the id.
-    fn writeZLabel(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {
+    // z-pass: z_label, z_labeladdr and z_br share one payload (Air.ZLabel and its aliases),
+    // so one printer covers all three.
+    fn writeZLabelId(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {
         const ty_pl = w.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;
         const extra = w.air.extraData(Air.ZLabel, ty_pl.payload).data;
-        try s.print("id={d}", .{extra.id});
-    }
-
-    fn writeZLabelAddr(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {
-        const ty_pl = w.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;
-        const extra = w.air.extraData(Air.ZLabelAddr, ty_pl.payload).data;
         try s.print("id={d}", .{extra.id});
     }
 
@@ -809,13 +803,6 @@ const Writer = struct {
             try s.print("{d}", .{id});
         }
         try s.writeAll("]");
-    }
-
-    // z-pass: z_br prints the target id; z_condbr prints the cond plus both targets.
-    fn writeZBr(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {
-        const ty_pl = w.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;
-        const extra = w.air.extraData(Air.ZBr, ty_pl.payload).data;
-        try s.print("id={d}", .{extra.id});
     }
 
     fn writeZCondBr(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {

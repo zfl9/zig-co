@@ -15,10 +15,10 @@ const link = @import("../link.zig");
 const Compilation = @import("../Compilation.zig");
 const build_options = @import("build_options");
 
-/// z-pass hidden param count (task/frame/result; keep the same-named constants in
-/// AstGen.zig / Sema.zig / z_lower.zig in sync, no magic values). Untyped
-/// (comptime_int): fits both u32 and usize contexts (same pattern as z_lower).
-const z_hidden_param_count = 3;
+/// z-pass hidden param count (task/frame/result), read from the producer's definition in
+/// AstGen so the compiler's copies cannot drift. Untyped (comptime_int): fits both u32 and
+/// usize contexts.
+const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 const Zcu = @import("../Zcu.zig");
 const InternPool = @import("../InternPool.zig");
 const Package = @import("../Package.zig");
