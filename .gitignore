@@ -8,14 +8,15 @@
 /work/diag/
 /work/tmp/
 
-# Test-matrix caches (run-*.sh only; auto-cleared by the version-stamp guard; see docs/progress.md V64)
+# Test-matrix caches (written by the run-*.sh wrappers; auto-cleared by the version-stamp
+# guard); see docs/conventions.md section 1
 /.zig-cache/
 /.zig-global-cache/
 
 # zig symlink (points at work/zig-src/build/stage3/bin/zig)
 /zig
 
-# Background-task logs and pids (build-fast/run-*.sh redirect to one landing point; see the workflow doc)
+# Background-task logs and pids (build.sh and the run-*.sh wrappers land them here)
 /work/log/*
 !/work/log/.gitkeep
 

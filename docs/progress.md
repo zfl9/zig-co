@@ -3740,3 +3740,51 @@ scratch 复现：run A 目录被 run B 启动时的裁剪删除，而 run A 仍�
 
 **附**：`build.sh` 有同类但更轻的并发问题（后启动者删掉前者的日志文件），但**并发 build 本就不受支持**
 （共用 `.zig-cache` 与 `--prefix`，冲突远大于日志），故未改动。
+
+### 脚本历史痕迹清理 + 日志链接改名（2026-09-11 续 7）
+
+**用户定策**：历史痕迹只允许出现在 `docs/` 下；源码、注释、脚本、`.gitignore` 等一律只叙述
+**当前现状**（"history 交给 git 负责"）。起因是 `build.sh` 运行输出里还带着 `pitfalls 14/15`
+这类自研阶段编号。
+
+**清理范围（脚本类）**：
+
+| 文件 | 清除内容 |
+|---|---|
+| `work/build.sh` | `pitfalls 14/15`（**进了运行日志的 `TARGET_DESC`**）、`upstream pitfall 1`、`pitfall 13`（2 处）、`no longer needed` |
+| `work/run.sh` | `[slim V86] home-grown backends removed`、`lesson: V64 matrix 128 false failures`、`V64 lesson`、`V82-3d`、`(2026-09-06)`（2 处）、`was mtime+3 days; 67 dirs 61G`、`used to fall through to REJECT`、`Scripts used to end on a trailing [ ]`、`the previous mtime comparison refused to run` |
+| `work/run-tests.sh` | `[slim V86] home-grown backends removed, always LLVM` |
+| `build.zig` | `(V64 lesson: cache collisions caused phantom compile errors)` |
+| `.gitignore` | `build-fast/run-*.sh`、`see docs/progress.md V64` |
+
+原则：**保留技术理由，去掉时间/版本坐标**。例如
+"完整磁盘会让编译产物无处落地、判词行丢失，故失败呈现为大面积静默"是当前有效的技术依据，
+保留；而 `(V64 lesson)` 这种来源标注删除。`TARGET_DESC` 改为
+`explicit x86_64-linux-gnu.2.39 (gcc 16)`——它描述的是**当前这台机器的事实**。
+
+**顺带**：`run.sh` 里 `-latest` 链接的注释统一为"the symlink"（避免与已删除的命名混淆）。
+
+### 日志链接去掉 `-latest` 字眼
+
+**用户提议**：`-latest` 冗余（`ls` 一眼可辨），去掉更清爽。
+
+| 之前 | 之后 |
+|---|---|
+| `work/log/build-latest.log` | `work/log/build.log` |
+| `work/log/run-<suite>-latest` | `work/log/run-<suite>` |
+
+**安全性论证**（改名前逐条核对）：
+- `build.sh` 裁剪匹配 `build-[0-9]*.log`，`build.log` 的 `l` 非数字 → 不匹配；
+- `run.sh` 裁剪匹配 `run-<suite>-*` **且 `-type d`**，`run-<suite>` 无尾随 `-` 且非目录 → 双重不匹配；
+- 顺序安全：两个脚本都**先**更新符号链接（`build.sh` 用 `ln -sf`，`run.sh` 用 `ln -sfn` 因目标是
+  目录），**再**执行裁剪，所以任何时刻链接都不悬空。
+
+**验证**：连续运行后 `build.log` → 最新 `build-<stamp>.log`、`run-bug` → 最新
+`run-bug-<stamp>/`，两者解析均 OK，旧条目被正确裁掉。
+
+**文档同步**：`docs/build-guide.md`（观察/判断完成的命令）、`docs/conventions.md`（§1 表 +
+脚本落盘说明）。`docs/progress.md` 的旧条目属史实，按规矩不回改。
+
+**附：一次自我纠错**：验证时我用了 `... && ./work/build.sh ... ; ...`，前面的 `for` 循环
+以非零返回（最后一个条目不是符号链接）导致 `&&` 链断裂、`build.sh` 被跳过，我一度误判为
+"并发防护误判"。实为 shell 命令拼接问题（本会话第二次同类失误），与脚本无关。

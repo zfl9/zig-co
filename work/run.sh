@@ -78,7 +78,7 @@ PID_FILE="$LOG_DIR/run-${SHORT}.pid"
 
 # One matrix per suite at a time. Two would race in several ways: the newest-N prune below
 # would delete a directory the other run is still writing (its per-case files, then its
-# verdict collection, disappear), and both would rewrite the same latest symlink. Refuse
+# verdict collection, disappear), and both would rewrite the same symlink. Refuse
 # rather than proceed, so the failure is loud and costs nothing. A pid file left behind by a
 # hard kill still names a dead process, so it is simply replaced.
 if [ -s "$PID_FILE" ]; then
@@ -94,12 +94,11 @@ RUN_STAMP="$(date +%m%d-%H%M%S)"
 RUN_DIR="$RUN_ROOT/run-${SHORT}-${RUN_STAMP}"; mkdir -p "$RUN_DIR"
 LOG_FILE="$RUN_DIR/matrix.log"
 echo $$ > "$PID_FILE"
-# -n replaces an existing latest symlink instead of descending into it.
-ln -sfn "$(basename "$RUN_DIR")" "$LOG_DIR/run-${SHORT}-latest"
+# -n replaces an existing symlink instead of descending into it.
+ln -sfn "$(basename "$RUN_DIR")" "$LOG_DIR/run-${SHORT}"
 exec > >(tee "$LOG_FILE") 2>&1
 trap 'rm -f "$PID_FILE"; sleep 0.2' EXIT
 
-# [slim V86] home-grown backends removed, always LLVM (-fllvm equals default).
 Z_BASE="$PROJ_ROOT/work/zig-src/build/stage3/bin/zig"
 # shellcheck source=source-stamp.sh
 source "$SCRIPT_DIR/source-stamp.sh"
@@ -107,9 +106,8 @@ SOURCE_STAMP="$(zig_co_source_stamp_path "$PROJ_ROOT/work/zig-src")"
 
 # Staleness check: the compiler must have been built from the sources as they are now, or
 # $SHORT results are untrusted. Compares the fingerprint recorded by build.sh against a
-# fresh one. Timestamps cannot answer this question: a git pull or a branch checkout
-# rewrites file times without changing content, so the previous mtime comparison refused to
-# run after every pull even when the binary still matched the tree exactly.
+# fresh one. Timestamps cannot answer this question, because git pull and branch checkouts
+# rewrite file times without changing content.
 # ZIG_CO_ALLOW_STALE=1 admits an unbuilt tree explicitly.
 if [ -z "${ZIG_CO_Z:-}" ] && [ "${ZIG_CO_ALLOW_STALE:-}" != "1" ] && [ -x "$Z_BASE" ]; then
     recorded=$(cat "$SOURCE_STAMP" 2>/dev/null || echo none)
@@ -122,14 +120,14 @@ if [ -z "${ZIG_CO_Z:-}" ] && [ "${ZIG_CO_ALLOW_STALE:-}" != "1" ] && [ -x "$Z_BA
 fi
 Z="${ZIG_CO_Z:-$Z_BASE}"
 
-# ===== Test cache isolation (lesson: V64 matrix 128 false failures) =====
+# ===== Test cache isolation =====
 # Local+global caches always use project-private dirs, never default ~/.cache/zig:
 # this fork and stock zig both report "0.15.2", cache manifests key on the version
-# string -> entries collide; old entries reused by new binaries surface as false
-# compile errors, easily misjudged as code bugs wasting triage.
-# Version-stamp guard: caches auto-clear after compiler rebuilds. 2026-09-06 stamp
-# hardened from mtime:size to sha256 (same content different mtime always hits; same
-# mtime different content, e.g. git ops / clock skew, always clears).
+# string -> entries collide; entries reused across binaries surface as false compile
+# errors, easily misjudged as code bugs.
+# Version-stamp guard: caches auto-clear after compiler rebuilds. The stamp is the binary's
+# sha256, so a rebuild with identical content still hits, and any content change clears even
+# when the mtime did not (git operations, clock skew).
 TEST_CACHE="$PROJ_ROOT/.zig-cache"
 TEST_GCACHE="$PROJ_ROOT/.zig-global-cache"
 # The stamp lives outside both caches. Trimming the global cache drops the whole directory,
@@ -177,20 +175,21 @@ export TMPDIR="$PROJ_ROOT/work/tmp"
 mkdir -p "$TMPDIR"
 find "$TMPDIR" -depth -mindepth 1 -mmin +120 -delete 2>/dev/null || true
 
-# Per-run cleanup keeps the newest ZIG_CO_LOG_KEEP run directories (default: just this
-# one), so a long series of matrices does not accumulate without bound. Pruning by count, not
-# by age: an age rule lets continuous runs stay forever fresh (was mtime+3 days; 67 dirs 61G
-# bloat proven). Transcript and evidence share one directory, so they are pruned as a unit and
-# the transcript can never name a directory that has already been removed. The current run is
-# excluded by path rather than relied on to look newest, so a clock adjustment cannot make it
-# a pruning candidate. Only directories are matched, so the latest symlink is never a target.
+# Per-run cleanup keeps the newest ZIG_CO_LOG_KEEP run directories (default: just this one),
+# so a long series of matrices does not accumulate without bound. Pruning by count, not by
+# age: a directory's mtime refreshes on every write, so an age rule would let a continuous
+# series of runs stay forever fresh.
+# Transcript and evidence share one directory, so they are pruned as a unit and the transcript
+# can never name a directory that has already been removed. The current run is excluded by
+# path rather than relied on to look newest, so a clock adjustment cannot make it a pruning
+# candidate. Only directories are matched, so the symlink is never a target.
 # Serialization above rules out a second same-suite run, so nothing else here can be live.
 find "$RUN_ROOT" -maxdepth 1 -name "run-${SHORT}-*" -type d ! -path "$RUN_DIR" \
      -printf '%T@ %p\n' 2>/dev/null | \
     sort -rn | tail -n +"${ZIG_CO_LOG_KEEP:-1}" | awk '{print $2}' | xargs -r rm -rf
-# Disk pre-check: refuse to run with RUN_ROOT free < 4G. Full disks once caused wide
-# silent false failures (compile products/link temps nowhere to land, verdict lines
-# lost) (V64 lesson).
+# Disk pre-check: refuse to run with RUN_ROOT free < 4G. On a full disk the compile
+# products and link temps have nowhere to land and verdict lines get lost, so failures
+# come out wide and silent.
 avail_m=$(df -m "$RUN_ROOT" 2>/dev/null | awk 'NR==2{print $4}')
 if [ "${avail_m:-0}" -lt 4096 ]; then
     echo "ERROR: $RUN_ROOT only ${avail_m}M free (need >= 4G). Clean up and retry, or point ZIG_CO_RUN_ROOT= at a big disk." >&2
@@ -213,7 +212,7 @@ collect_cases() {
     done
 }
 
-# CRASH false-positive guard (2026-09-06): with --verbose-air, the compile log holds
+# CRASH false-positive guard: with --verbose-air, the compile log holds
 # full AIR dumps whose error-set names OperationAborted / panic strings / unreach
 # instructions trip bare-keyword grep. Filter AIR dump lines first (section marks +
 # %number-led instruction lines), then match in diagnostic context. True error lines
@@ -237,9 +236,9 @@ first_error_line() {
 
 # Single-case verdict. Output: "<WORD> <name>[: detail]" to stdout.
 # Crash detection (both modes): exit 124 = timeout, any 128+signal (134 SIGABRT, 139
-# SIGSEGV, 137 SIGKILL from the OOM killer, ...) = crash. Without the 128+signal sweep, a
-# SIGKILLed compiler (OOM under 16-way parallelism) used to fall through to REJECT and
-# masquerade as a graceful semantic guard.
+# SIGSEGV, 137 SIGKILL from the OOM killer, ...) = crash. The 128+signal sweep is needed
+# because a SIGKILLed compiler (OOM under 16-way parallelism) would otherwise fall through
+# to REJECT and pass for a graceful semantic guard.
 is_crash_rc() {
     [ "$1" -ge 128 ]
 }
@@ -278,9 +277,9 @@ run_one() {
                 echo "RUNFAIL $name: run failed rc=$rc $(tail -1 "$rl" | tr -d '\r')"
             fi
         fi
-        # V82-3d: delete binaries right after verdict (~8M/case) - run logs already
-        # archive the verdict basis, reruns have compile cache (seconds); otherwise
-        # 1.6G disk bloat per matrix round (67 dirs 61G proven).
+        # Delete binaries right after verdict (~8M/case): the run logs already archive the
+        # verdict basis and a rerun hits the compile cache in seconds, whereas keeping them
+        # costs ~1.6G per matrix round.
         rm -f "$RUN_DIR/t_$name"
     else
         cc=$?
@@ -441,9 +440,8 @@ if [ "$counted" -ne "$total" ] || [ "${CNT[other]}" -ne 0 ]; then
     echo "HARNESS-ACCOUNTING-ERROR: ${counted} classified vs total=${total}, other=${CNT[other]}"
     exit 1
 fi
-# Explicit exit codes: 0=all green; 1=any red. (Scripts used to end on a trailing [ ]
-# expression's value - false exactly when all green -> rc=1, once misread as
-# "green but rc!=0".)
+# Explicit exit codes: 0=all green; 1=any red. Ending on a trailing [ ] expression would
+# instead return that test's value, which reads as red exactly when everything passed.
 if [ ${#REDS[@]} -gt 0 ]; then
     exit 1
 fi

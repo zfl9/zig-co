@@ -29,16 +29,16 @@
 #   build.sh -h | --help     show this usage.
 #
 # Self-contained logging (work/log rules): callers never redirect by hand. Output
-# is archived to work/log/build-<timestamp>.log, build-latest symlinks the newest,
+# is archived to work/log/build-<timestamp>.log, build.log symlinks the newest,
 # the terminal stays live through tee, and an error summary prints on exit.
 # Background use:
 #   nohup ./work/build.sh > /dev/null 2>&1 &
 #   while kill -0 $(cat work/log/build.pid); do sleep 15; done
-#   (or poll the tail of work/log/build-latest.log)
+#   (or poll the tail of work/log/build.log)
 #
 # stage3 is always Debug: a Release compiler turns its own panics into unreachable
-# (SIGSEGV, no output) and strips symbols, making crashes unreportable (build
-# guide pitfall 13). zig2 stays Release because it only drives the build.
+# (SIGSEGV, no output) and strips symbols, making crashes unreportable. zig2 stays
+# Release because it only drives the build.
 #
 # No build arguments are passed: they are defined once in work/zig-src/CMakeLists.txt,
 # which this script drives both ways (see the incremental branch).
@@ -57,7 +57,7 @@ Usage: build.sh [--full | --incremental]
   --incremental    build/zig2 build stage3 only. ~2-5m; needs an existing tree.
   -h, --help       show this help.
 
-Logs land in work/log/build-<timestamp>.log (build-latest symlink); poll
+Logs land in work/log/build-<timestamp>.log (build.log symlink); poll
 work/log/build.pid to wait for a background run.
 EOF
 }
@@ -164,7 +164,21 @@ fi
 LOG_DIR="$PROJ_ROOT/work/log"; mkdir -p "$LOG_DIR"
 LOG_FILE="$LOG_DIR/build-$(date +%m%d-%H%M%S).log"
 PID_FILE="$LOG_DIR/build.pid"
-LATEST="$LOG_DIR/build-latest.log"
+LATEST="$LOG_DIR/build.log"
+
+# One build at a time. Concurrent builds collide on far more than the log: they share the
+# zig2 cache and the --prefix, so the consequences range from a clobbered log to a half-written
+# output tree. Refuse rather than proceed, so the failure is immediate and costs nothing. A
+# pid file left behind by a hard kill still names a dead process, so it is simply replaced.
+if [ -s "$PID_FILE" ]; then
+    holder=$(cat "$PID_FILE" 2>/dev/null)
+    if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
+        echo "ERROR: a build is already running (pid $holder)." >&2
+        echo "  watch it via work/log/build.log, or remove $PID_FILE if that is a leftover." >&2
+        exit 2
+    fi
+fi
+
 echo $$ > "$PID_FILE"
 ln -sf "$(basename "$LOG_FILE")" "$LATEST"
 exec > >(tee "$LOG_FILE") 2>&1
@@ -196,7 +210,7 @@ trap on_exit EXIT
 
 # Self-maintenance: drop older build logs, so work/log does not gain one file per build
 # forever. The log being written now is the newest by construction and is excluded by name;
-# build-latest.log is a symlink to it and is not matched. ZIG_CO_LOG_KEEP counts entries kept
+# build.log is a symlink to it and is not matched. ZIG_CO_LOG_KEEP counts entries kept
 # including this one, so the default leaves work/log with a single build log.
 find "$LOG_DIR" -maxdepth 1 -name 'build-[0-9]*.log' ! -name "$(basename "$LOG_FILE")" \
      -printf '%T@ %p\n' 2>/dev/null | \
@@ -222,17 +236,17 @@ if [ "$BUILD_MODE" = "full" ]; then
     fi
 fi
 
-# Pitfalls 14/15 (gcc16+/glibc2.44, i.e. the Arch host) ship a crt1.o with .sframe that
-# ld.lld cannot read and headers that redirect strtol to C23 symbols, so that environment
-# must name a target and use zig's bundled glibc csu. The Ubuntu 24.04 host (gcc13/glibc
-# 2.39) builds natively; there an explicit target sends zig looking for system libraries
-# (z/zstd/xml2) inside the LLVM directories only, where they are absent. This only decides
-# what a fresh configure records; the incremental path reads the values back from the
-# generated argument file instead of re-deriving them.
+# The Arch host (gcc 16+, glibc 2.44) ships a crt1.o with .sframe that ld.lld cannot read
+# and headers that redirect strtol to C23 symbols, so that environment must name a target and
+# use zig's bundled glibc csu. Ubuntu 24.04 (gcc 13, glibc 2.39) builds natively; there an
+# explicit target sends zig looking for system libraries (z/zstd/xml2) inside the LLVM
+# directories only, where they are absent. This only decides what a fresh configure records;
+# the incremental path reads the values back from the generated argument file instead of
+# re-deriving them.
 GCC_MAJOR="$(gcc -dumpversion 2>/dev/null | cut -d. -f1)"
 if [ -n "$GCC_MAJOR" ] && [ "$GCC_MAJOR" -ge 16 ] 2>/dev/null; then
     CMAKE_TARGET_ARGS="-DZIG_TARGET_TRIPLE=x86_64-linux-gnu.2.39 -DZIG_TARGET_MCPU=x86_64"
-    TARGET_DESC="explicit x86_64-linux-gnu.2.39 (pitfalls 14/15, gcc ${GCC_MAJOR})"
+    TARGET_DESC="explicit x86_64-linux-gnu.2.39 (gcc ${GCC_MAJOR})"
 else
     CMAKE_TARGET_ARGS=""
     TARGET_DESC="native (gcc ${GCC_MAJOR:-?})"
@@ -264,7 +278,7 @@ if [ "$BUILD_MODE" = "full" ]; then
     echo "=== [$(date '+%F %T')] clearing caches (ZIR layout safety) ==="
     rm -rf "$ZIG_GLOBAL_CACHE_DIR" "$ZIG_SRC/.zig-cache"
 
-    # Mixed mode (pitfall 13): CMAKE_BUILD_TYPE=Release keeps zig2 fast, while
+    # Mixed mode: CMAKE_BUILD_TYPE=Release keeps zig2 fast, while
     # ZIG_STAGE3_OPTIMIZE=Debug keeps the compiler we actually run debuggable.
     # ZIG_EXTRA_BUILD_ARGS deliberately carries no -j: it reaches the stage3 zig build, and
     # that is left to zig. Passed explicitly (from an env var, default empty) because it is
@@ -275,8 +289,8 @@ if [ "$BUILD_MODE" = "full" ]; then
         -DZIG_STAGE3_OPTIMIZE=Debug ${CMAKE_TARGET_ARGS} \
         -DZIG_SHARED_LLVM=on -DZIG_EXTRA_BUILD_ARGS="${ZIG_CO_EXTRA_BUILD_ARGS:-}"
 
-    # The stage3 target runs unconditionally now (upstream pitfall 1), so forcing a
-    # rebuild by deleting the binary is no longer needed.
+    # The stage3 target runs unconditionally, so nothing forces a rebuild by deleting the
+    # binary.
     echo "=== [$(date '+%F %T')] cmake build: zig2 (C++) + stage3 (zig2 build) ==="
     cmake --build build -j"$JOBS"
 else
