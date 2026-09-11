@@ -7457,7 +7457,8 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     });
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(ok_sub.instructions.items));
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(err_sub.instructions.items));
-    sema.air_instructions.items(.data)[@intFromEnum(join_idx)].ty_pl.payload = sema.addExtraAssumeCapacity(Air.Block{ .body_len = 1 });
+    sema.air_instructions.items(.data)[@intFromEnum(join_idx)].ty_pl.payload =
+        sema.addExtraAssumeCapacity(Air.Block{ .body_len = 1 });
     sema.air_extra.appendAssumeCapacity(@intFromEnum(cond_idx));
     // Error traces: popped when the input holds error values (same logic as ordinary
     // call post-handling).
