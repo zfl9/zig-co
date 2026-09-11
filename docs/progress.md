@@ -4547,3 +4547,36 @@ cont label 走既有 `z_cont_id` 分配器（`z_cont_base` 起，静态跳转目
 **reject 分布随之更新**（112 例）：`z_fn cannot mix z_call and @yield` **62**（最大缺口，
 需要组合 lowering）、`z_call marker reached codegen` 24、`z_yield marker` 8、泛型 z_fn 的
 ActorRet 类型错 5、IES 限制 3、`z_resume marker` 2、`@spawn` ResultType 不一致 2。
+
+## 通宵总结（2026-09-12 凌晨 → 清晨）
+
+**起点**：tests 192/126/2/0/0（Debug）、ReleaseFast 多一例编译器崩溃。
+**终点**：tests **208/112/0/0/0**（Debug 与 ReleaseFast 逐例一致）、probe 119/12、reject
+15/15、bug 3 reject。**净增 16 pass、4 个 commit、0 回归。**
+
+| 提交 | 内容 | 性质 |
+|---|---|---|
+| `625b1096` | 僵尸指令槽过滤（`CfgSurvey.isLive`）+ Walker 覆盖 `aggregate_init` | 两个静默 decline 根因，7 例转绿 |
+| `3e93706b` | done 路 cancel guard 前置到 S 段头（含 S_END） | 最后 2 例 runfail 转绿 |
+| `a963741d` | `plantElseTail` 同一 guard 对齐（共用 `plantCancelGuard`） | 语义补齐，零漂移 |
+| `0a63a989` | `airWrapErrUnion*` 不再假设 by-ref AIR 返回 ⇒ sret | ReleaseFast 崩溃的纵深防御 |
+| `90310afb` | empty z_fn 落地（AstGen 放行 + `lowerEmptyLeaf`） | 24 例类别里 16 例转绿 |
+
+**根因归类**（值得回看的三条）：
+1. **僵尸指令槽**：Sema 的 AIR 表 append-only，被取代的槽留着旧 tag/Data；flat scan
+   遍历索引区间时会读到旧 payload 并「伪造」出一个对活跃指令的引用，随后找不到 body
+   位置就整函数回滚——**静默 decline** 的典型。修法是「只访问真实指令」，
+   判据必须同时认「body 成员」与「lowering 自己 append 的合成指令」（后者曾被误杀，
+   表现为 alloc 漏改 + zassert dangling）。
+2. **cancel 检查的位置**：spec 5.5.4 要求在 z_call 的 done case 检查，而代码把检查放在
+   segment 之后（tail 已跑）且 S_END 完全没有——`g_op`/`g_handled` 在 cancel 后仍增长。
+   修法是把检查前移到 done 路入口（guard 包住整段）。
+3. **「测试即规约」再次生效**：0 号形状（无 marker 的 z_fn）被 AstGen 拒绝，但 24 个用例
+   pin 的正是它——产品缺口而非用例错误，修产品后转绿。
+
+**未采纳的方案（已存档）**：全局中和僵尸槽（改 tag 为 `dbg_empty_stmt`）——31 例转
+reject，回退；台账 item 13 记了证据。
+
+**下一步（phase-2 ROI）**：台账 item 15 的分布表——**62 例 `z_call` × `@yield` 混用**
+（需组合 lowering）是最大单一缺口；其后 24 例 `z_call marker`、8 例 `z_yield marker`；
+item 16 的泛型 z_fn R 注册缺口 5 例。
