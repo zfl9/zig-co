@@ -4306,3 +4306,38 @@ B5 看 `%26` 定义在 `Loop` 头而 `Block1` 能从 `ZLabel1` 到达。静态�
 
 **结论**：行为零漂移；悬垂类 bug 从“靠 review 人肉”变为“构造上写不出”（新增长函数里的
 裸借用要么编不过，要么审计脚本标红）。付出的代价是约 200 处调用点的机械迁移，一次付清。
+
+## R5：instruction 表借用认领 + 机查（2026-09-12，master）
+
+**起因**：BodyRef 只覆盖了 extra 表借用；instruction 表（`.items(.tag/.data)`）同族
+问题只修了已知点（`emitSegFlow`），缺系统性机查。用户拍板补 R5。
+
+**做法**：
+
+- 审计脚本升级为**传递纯度不动点**：直接增长模式（writer/addExtra/`writeBodyAt`/
+  splice/`*Rewrite`/回滚收缩/表 append/`snapshot.restore`，restore 截短 len 故保守计入）
+  + 文件内调用图 fixpoint（注释/字符串剥离后统计）。Walker.visit/extra 自动判纯
+  （原地写、被调者纯）——零 allowlist；同名绑定按词法遮蔽归属最近前绑；裸调用才
+  参与归因（`buf.append` 曾误判 `LowerWriter.append` 毒化全图，教训已写进脚本注释）。
+- R5 规则（分支不敏感：bind < growth < use 文本序即标红）：不纯函数内，具名表切片
+  绑定不许有增长点之后的用点，一律 `tagOf`/`dataOf` 现读。另覆盖第三借用形
+  `airViewOf`（`view.instructions` 是快照切片；`.extraData`/`.getMainBody` 走 live
+  extra 指针、只认 `.typeOf*`/`.instructions` 用点）。
+- **结构性修复一处**：`plantSurveyShape`（750 行）在返回分支里直调
+  `lowerCompLoopBodyFast`——合法但“借用 600 行后才增长”离活悬垂只差一次改动。
+  改为 `PlantSurveyOutcome.fast_loop`（无载荷，`survey.loop_site` 本就存于调用方
+  的 survey），调用方 `lowerCompPlant` 接管调用。survey 回归 provably pure
+  （`sema_mut` 只剩 `resolveValue` 查询 + 纯 helper），67 处 tags/datas 读原样保留
+  即安全——“survey 只观察不决断”的既有 doctrine 终于名实相符。
+- 其余：lowerLeaf（params/mut/gate/edge/ret/nested-edge/frame 共 8 绑定，mut 写改走
+  新增 `setTagOf` + `dataPtrOf`）/expandSpawnOne decode（v6 旧址，象征性加固）/
+  decodeDriveChain（纯函数，顺手统一）/expandDrive/destIsResultChain/plantPrepare/
+  lowerCompLoopBodyFast，全部转现读。`expandSpawnOne` 尾部 live 重取块与 Walker
+  保持原样（本就是正确形状，脚本自动通过）。
+- 审计还抓到**脚本自身盲区**：`^fn` 漏 `pub fn`（入口 `lowerFnBody` 的计数循环
+  一度被算进别家）——修后 `lowerFnBody` tags 循环经核无增长后用点，安全。
+- 双阴性对照（切片形 + view 形各注入一处 bind→growth→use）均精确标红，脚本非
+  vacuous green。
+
+**验证**：tests **189/126/5/0/0**、probe Debug/ReleaseFast **117/13** 一致、
+reject 15/15、bug 3 reject、审计 **0 findings（52 impure scopes）**——零漂移。
