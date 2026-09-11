@@ -164,16 +164,16 @@ export TMPDIR="$PROJ_ROOT/work/tmp"
 mkdir -p "$TMPDIR"
 find "$TMPDIR" -depth -mindepth 1 -mmin +120 -delete 2>/dev/null || true
 
-# Per-run cleanup keeps "newest 3, delete rest" (was mtime+3 days: dir mtime refreshes
-# on every write, continuous matrix runs stay forever fresh -> 67 dirs 61G bloat proven).
-# Transcript and evidence now share one directory, so they are pruned as a unit and the
-# transcript can no longer name a directory that is already gone.
-# Failure logs inside the newest 3 still reviewable; older verdicts double-archived by
-# summary lines + log files. The current run is excluded explicitly rather than relied on
-# to look newest, so a clock adjustment cannot make it a pruning candidate.
+# Per-run cleanup keeps the newest ZIG_CO_LOG_KEEP run directories (default: just this
+# one), so a long series of matrices does not accumulate without bound. Pruning by count, not
+# by age: an age rule lets continuous runs stay forever fresh (was mtime+3 days; 67 dirs 61G
+# bloat proven). Transcript and evidence share one directory, so they are pruned as a unit and
+# the transcript can never name a directory that has already been removed. The current run is
+# excluded by path rather than relied on to look newest, so a clock adjustment cannot make it
+# a pruning candidate. Only directories are matched, so the latest symlink is never a target.
 find "$RUN_ROOT" -maxdepth 1 -name "run-${SHORT}-*" -type d ! -path "$RUN_DIR" \
      -printf '%T@ %p\n' 2>/dev/null | \
-    sort -rn | tail -n +4 | awk '{print $2}' | xargs -r rm -rf
+    sort -rn | tail -n +"${ZIG_CO_LOG_KEEP:-1}" | awk '{print $2}' | xargs -r rm -rf
 # Disk pre-check: refuse to run with RUN_ROOT free < 4G. Full disks once caused wide
 # silent false failures (compile products/link temps nowhere to land, verdict lines
 # lost) (V64 lesson).

@@ -194,6 +194,14 @@ on_exit() {
 }
 trap on_exit EXIT
 
+# Self-maintenance: drop older build logs, so work/log does not gain one file per build
+# forever. The log being written now is the newest by construction and is excluded by name;
+# build-latest.log is a symlink to it and is not matched. ZIG_CO_LOG_KEEP counts entries kept
+# including this one, so the default leaves work/log with a single build log.
+find "$LOG_DIR" -maxdepth 1 -name 'build-[0-9]*.log' ! -name "$(basename "$LOG_FILE")" \
+     -printf '%T@ %p\n' 2>/dev/null | \
+    sort -rn | tail -n +"${ZIG_CO_LOG_KEEP:-1}" | awk '{print $2}' | xargs -r rm -f
+
 echo "=== [$(date '+%F %T')] mode=${BUILD_MODE} (${MODE_REASON}) ==="
 
 # LLVM 20 prefix auto-detect. The two supported hosts lay LLVM out differently, which is

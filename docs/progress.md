@@ -3661,3 +3661,43 @@ work/log/run-<suite>-latest -> run-<suite>-<stamp>-<pid>   （目录符号链接
 
 **注**：本次未重建即写入戳，依据是 `git diff 6f83367b HEAD -- work/zig-src/src work/zig-src/lib/std work/zig-src/build.zig` 为空
 且工作树干净 ⇒ 二进制与当前源码**逐字节对应**，写戳是如实记录而非绕过检查。
+
+### work/log 自治裁剪：脚本各自只留最新日志（2026-09-11 续 5）
+
+**背景**：用户清理 `work/log`（1134 项 / 6M → 16 项 / 1M，每族只留最新一份），随后要求
+**脚本自治**，避免手工反复清理。
+
+**改动**（两个旋钮统一为 `ZIG_CO_LOG_KEEP`，默认 1；与预算变量同一命名原则——一个名字管一类）：
+
+| 脚本 | 管辖 | 实现 |
+|---|---|---|
+| `build.sh` | `build-<stamp>.log` | `find -name 'build-[0-9]*.log' ! -name "$(basename "$LOG_FILE")"` → `sort -rn` → `tail -n +KEEP` → `rm -f` |
+| `run.sh` | `run-<suite>-<stamp>-<pid>/` | 同上，但 `-type d` + `! -path "$RUN_DIR"` + `rm -rf` |
+
+**设计要点**：
+
+- **按计数，不按龄**：按龄规则（mtime+3 天）会让连续运行永远"新鲜"，实测 67 目录 61G。
+- **当前那份显式排除**，不依赖"它看起来最新"——时钟回拨会让它成为裁剪候选。
+- **`-type d` 保证 `-latest` 符号链接永不被删**（若用 `-maxdepth 1 -name` 不带 `-type`，
+  符号链接会被匹配，产生断链）。
+- **`-name 'build-[0-9]*.log'` 天然排除 `build-latest.log`**（`l` 非数字）。
+- **只管自己写的族**：`build-fast-llvm-*`、`build-cmake-*`、`run-all-*` 等旧工具（脚本已删）
+  的产物不被任何在用脚本触碰。
+
+**验证（全部实测）**：
+
+| 场景 | 结果 |
+|---|---|
+| `build.sh` 默认（keep=1） | ✅ 只剩 1 份 `build-<stamp>.log`，`build-latest.log` 解析正常 |
+| `build.sh` `ZIG_CO_LOG_KEEP=2` 连跑 3 次 | ✅ 精确保持 2 份（第 3 次删掉最旧） |
+| `run.sh` 默认（keep=1）连跑 3 次 | ✅ 只剩 1 个目录 |
+| `run.sh` `ZIG_CO_LOG_KEEP=3` 连跑 3 次 | ✅ 精确保持 3 个目录 |
+| 遗留扁平 `run-*.log` 文件 | ✅ 未被触碰（`-type d` 过滤） |
+| 全部 5 个 `-latest` 符号链接 | ✅ 解析正常 |
+
+**副作用（正向）**：验证过程中一次 `build.sh --incremental` 耗时 **4m10s** —— HEAD 已推进数个
+提交、版本串变化触发 stage3 重建（文档记载的既定行为）。这反而使二进制**真正**对应 HEAD 的
+源码（此前是"git diff 为空 ⇒ 补写戳"），陈旧检查现基于真实重建结果。
+
+**work/log 终态**：14 项 / 1M。其中活跃产物仅 `build-<stamp>.log` + 5 个 `-latest` 链接 +
+`.gitkeep` + `.test-cache-stamp`；其余 6 份是各旧族"最后一份"（保留是为了 `-latest` 链接不断链）。

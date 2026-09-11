@@ -230,7 +230,7 @@ CMakeLists.txt 的 `-Dstrip` 只在 Debug/RelWithDebInfo 两种配置下不追�
 ```bash
 work/build.sh                # 全量构建（configure + build + 验证，~7-17m）
 work/build.sh --incremental  # 强制增量构建 stage3（~2-5m）
-work/log/build-*.log         # 构建日志（build-latest 链接；含 mode 行与 BUILD_DONE 标记）
+work/log/build-*.log         # 构建日志（只留最新 ZIG_CO_LOG_KEEP 份，默认 1；build-latest 链接；含 mode 行与 BUILD_DONE 标记）
 work/log/build.pid           # 后台 PID 句柄
 # 观察：tail -20 work/log/build-latest.log；判断完成：grep BUILD_DONE work/log/build-latest.log
 ```

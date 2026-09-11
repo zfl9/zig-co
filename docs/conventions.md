@@ -17,7 +17,7 @@
 | `tests-bug/` | 在账 bug 铁证（run-tests 不扫描；修复后转正并移除） | ✅ git |
 | `tests-probe/` | 探针暂存区（分拣完成即转正/删除，不留存量） | ✅ git |
 | `work/tmp/` | 编译/运行临时产物（cache-dir、femit-bin 落点） | ❌ gitignore |
-| `work/log/` | 构建日志与矩阵运行目录（脚本自治落盘，latest 符号链接） | ❌ gitignore（.gitkeep 保留） |
+| `work/log/` | 构建日志与矩阵运行目录（脚本自治落盘 + **自治裁剪**，latest 符号链接） | ❌ gitignore（.gitkeep 保留） |
 | `work/log/run-<suite>-<stamp>-<pid>/` | 单次矩阵产物：`matrix.log`（原控制台全文）+ 每 case 证据 | ❌ gitignore |
 
 - 背书：/tmp 是 tmpfs，与系统共享且重启即失；此前 /tmp/zig-co 下 36 个
@@ -30,6 +30,12 @@
   （永久）、每 case 证据落 `work/run/<suite>/z<suite>_<pid>/`（每 suite 留 3），两者保留策略相反，
   导致 445 份 transcript 指向已被删掉的证据目录。现改为**一次运行一个目录**
   `work/log/run-<suite>-<stamp>-<pid>/`（含 `matrix.log` 与证据），同生共死、一起裁剪。
+- **work/log 自治裁剪**（2026-09-11）：每个脚本负责清理**自己写的**日志，各自只留最新
+  `ZIG_CO_LOG_KEEP` 份（默认 1）——`build.sh` 管 `build-<stamp>.log`，`run.sh` 管
+  `run-<suite>-<stamp>-<pid>/` 目录。**按计数裁剪而非按龄**（按龄会让连续运行永远“新鲜”，
+  曾实测 67 目录 61G）；当前正在写的那份显式排除，不依赖“它看起来最新”（防时钟回拨）；
+  `run.sh` 只匹配目录，所以 `-latest` 符号链接永不会被当作裁剪目标。
+  遗留扁平日志（`build-fast-llvm-*`、`run-all-*` 等旧工具产物）不属于任何在用脚本，不会被碰。
 
 ## 2. 构建与测试：一律走自治脚本（禁止手动重定向）
 
