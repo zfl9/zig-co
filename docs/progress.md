@@ -3466,3 +3466,37 @@ compiler_rt 选择甚至可达 `unreachable`）。
 的开销**——证据是产出为**新** commit 的版本串 `6f83367b9`，而 `zig2.c` mtime 未变（未走
 zig1/cc1）。根因是**版本串是 zig 缓存键的一部分，每次提交后首次构建必然全量**。
 `--summary all` 在 warm 树上实测显示 `cached 29ms`，本身零成本。
+
+### 缓存边界收口：无系统路径 + 戳外置 + 预算统一（2026-09-11 续）
+
+**背景**：`build.sh` 的 full 分支仍在 `rm -rf ~/.cache/zig`——与 `docs/build-guide.md:245`
+自定的"禁 `~/.cache/zig`"规则**自相矛盾**，且会把项目状态写到项目外。用户定策：
+**global cache 一律重定向到项目根 `.zig-global-cache`，绝不使用系统路径**。
+
+**共用同一全局缓存的安全性依据**（`src/Compilation.zig:2134`）：
+cache key = `build_options.version` + 本次编译的配置项，**不含编译器自身的构建模式**。
+zig2 与 stage3 同源、同版本串 ⇒ 缓存条目互可复用。隔离守卫针对的是**上游 stock zig**
+报同一版本串，那是完全不同的编译器。
+
+**三项改动**：
+
+1. **重定向**：`build.sh` 顶部 `export ZIG_GLOBAL_CACHE_DIR="$PROJ_ROOT/.zig-global-cache"`
+   （在 `ast-check` 等子进程之前导出，全脚本继承）。`--full` 的清缓存改为
+   `rm -rf "$ZIG_GLOBAL_CACHE_DIR" "$ZIG_SRC/.zig-cache"`。全脚本再无系统路径。
+2. **戳外置**：`run.sh` 的 `.stamp` 从 `$TEST_GCACHE/.stamp` 移到
+   **`work/log/.test-cache-stamp`**。原先放在缓存目录内，一旦全局缓存超预算整删就会连戳
+   一起删掉，下次运行凭空判定"编译器变了"→ 连带清空本地测试缓存（全量重编所有 case）。
+   `work/log/` 已 gitignore 且无任何清理逻辑，不会发生同样问题。
+3. **预算统一**：全局缓存是**两个脚本共写的同一目录**，故合并为同一个变量
+   `ZIG_CO_GLOBAL_CACHE_BUDGET_M`（默认 8192，取整删代价更大的原测试值）。本地缓存
+   分属不同目录，仍各自独立：`ZIG_CO_CACHE_BUDGET_M`（构建 4096）、
+   `ZIG_CO_TEST_CACHE_BUDGET_M`（测试 4096，原名 `ZIG_CO_TEST_BUDGET_M`，
+   因与 `_GC_` 仅差两字母易混而改名）。
+
+**同时完成的清理**：删除陈旧的 `~/.cache/zig`（119M，脚本已不再写入）。
+
+**一次性预期代价**（下次运行时各发生一次）：
+- 戳换了位置 ⇒ 首次 `run.sh` 视为编译器变更，清空双测试缓存。
+- 全局缓存换了目录 ⇒ 首次 `build.sh --incremental` 需冷填新的 `.zig-global-cache`。
+
+**验证**：`bash -n` 两脚本通过；待用户下令后跑构建矩阵复核（含"项目外无新文件"取证）。

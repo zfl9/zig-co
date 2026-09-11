@@ -106,22 +106,39 @@ Z="${ZIG_CO_Z:-$Z_BASE}"
 # mtime different content, e.g. git ops / clock skew, always clears).
 TEST_CACHE="$PROJ_ROOT/.zig-cache"
 TEST_GCACHE="$PROJ_ROOT/.zig-global-cache"
+# The stamp lives outside both caches. Trimming the global cache drops the whole directory,
+# so a stamp stored inside it would vanish and look like a compiler change on the next run,
+# throwing away the local cache for nothing. work/log is already ignored and never pruned.
+STAMP_FILE="$PROJ_ROOT/work/log/.test-cache-stamp"
+mkdir -p "$(dirname "$STAMP_FILE")"
 Z_STAMP="${Z}-$(sha256sum "$Z" 2>/dev/null | cut -d' ' -f1 || echo unknown)"
-STAMP_FILE="$TEST_GCACHE/.stamp"
 old_stamp=$(cat "$STAMP_FILE" 2>/dev/null || echo none)
 if [ "$old_stamp" != "$Z_STAMP" ]; then
     echo "=== cache isolation: compiler changed, clearing test caches ==="
     rm -rf "$TEST_CACHE" "$TEST_GCACHE"
 fi
 mkdir -p "$TEST_CACHE" "$TEST_GCACHE"
+
+# Drop a cache directory wholesale once it exceeds its budget. Never prune individual
+# entries: o/ names derive from manifest content hashes with no static mapping to z/ entries,
+# so removing one can leave dangling references. ZIG_CO_CACHE_KEEP=1 skips the check.
+trim_cache() {
+    local dir="$1" budget_m="$2" used
+    [ "${ZIG_CO_CACHE_KEEP:-}" = "1" ] && return 0
+    used=$(du -sm "$dir" 2>/dev/null | cut -f1)
+    if [ "${used:-0}" -gt "$budget_m" ]; then
+        echo "=== cache clear: $dir ${used}M > ${budget_m}M, rebuild wholesale ==="
+        rm -rf "$dir"; mkdir -p "$dir"
+    fi
+}
+# Both caches need a budget: the local one holds the per-case artifacts, the global one the
+# shared ones. The global budget is the same variable build.sh uses, because that file is also
+# written by build.sh pointed at the same directory; clearing it recompiles the shared std
+# artifacts for both build and test work, so it is the more generous of the two.
+# The stamp is written last because a clear may have removed the directory holding it.
+trim_cache "$TEST_CACHE" "${ZIG_CO_TEST_CACHE_BUDGET_M:-4096}"
+trim_cache "$TEST_GCACHE" "${ZIG_CO_GLOBAL_CACHE_BUDGET_M:-8192}"
 printf '%s' "$Z_STAMP" > "$STAMP_FILE"
-ZIG_CO_TEST_GC_BUDGET_M="${ZIG_CO_TEST_GC_BUDGET_M:-8192}"
-gc_size=$(du -sm "$TEST_GCACHE" 2>/dev/null | cut -f1)
-if [ "${gc_size:-0}" -gt "$ZIG_CO_TEST_GC_BUDGET_M" ]; then
-    echo "=== cache clear: $TEST_GCACHE ${gc_size}M > ${ZIG_CO_TEST_GC_BUDGET_M}M, rebuild wholesale ==="
-    rm -rf "$TEST_GCACHE"; mkdir -p "$TEST_GCACHE"
-    printf '%s' "$Z_STAMP" > "$STAMP_FILE"
-fi
 # ZIG_CO_ZFLAGS: passthrough extra zig compile flags (e.g. --verbose-llvm-ir).
 # Note: --verbose-air/--debug-log need enable_debug_extensions, silently no output
 # on stage3 (dev=llvm_only slimmed) - AIR forensics go through

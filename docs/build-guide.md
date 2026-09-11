@@ -242,10 +242,15 @@ work/log/build.pid           # 后台 PID 句柄
 要点速览（V86 单 LLVM 模式）：
 - `work/build.sh` 单入口（bootstrap 树齐备则增量，否则全量；`--full` / `--incremental` 可强制）
 - 测试循环：`zig ast-check`（0.03s）→ `-fno-emit-bin` 编译验证（~3s）→ `build-exe` 运行
-- 缓存：一律项目根 `.zig-cache`/`.zig-global-cache`（run-all.sh 预算制自动管理），禁 `~/.cache/zig`（V64 同名版本串撞键教训）
+- 缓存：全部落项目内，无系统路径——构建用 `work/zig-src/.zig-cache` + 项目根 `.zig-global-cache`
+  （`build.sh` 经 `ZIG_GLOBAL_CACHE_DIR` 重定向，`--full` 全清，增量超预算整删）；
+  测试用项目根 `.zig-cache` + `.zig-global-cache`（`run.sh` 版本戳守卫 + 超预算整删）。
+  两个脚本共用同一个 `.zig-global-cache`（zig2 与 stage3 同版本串同源，缓存条目互可复用），
+  故其预算也用同一个变量 `ZIG_CO_GLOBAL_CACHE_BUDGET_M`（默认 8192）。
+  禁 `~/.cache/zig`（V64 同名版本串撞键教训）
 
 ## 临时文件规约（见 `docs/conventions.md` §1）
 
 - **非必要不使用 /tmp**：临时产物一律落项目内——日志/pid 统一 `work/log/`，实验临时 `work/tmp/`，矩阵产物 `work/run/`；work 根下禁止散件。
 - `/tmp/zig-co/` 仅作最后兑底（工具强制 /tmp 绝对路径时），一键清空 `rm -rf /tmp/zig-co/*`；禁止在 /tmp 根下新建散件
-- 测试缓存：`.zig-cache/` 与 `.zig-global-cache/`（项目根，run-all.sh 版本戳守卫 + 预算制自动管理）；绝不使用默认 `~/.cache/zig`（与系统标准 zig 撞键）
+- 测试缓存：`.zig-cache/` 与 `.zig-global-cache/`（项目根，`run.sh` 版本戳守卫 + 双预算整删）；构建缓存同样全在项目内（`work/zig-src/.zig-cache` + 项目根 `.zig-global-cache`）；绝不使用默认 `~/.cache/zig`（与系统标准 zig 撞键）

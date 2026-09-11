@@ -126,6 +126,17 @@ release：0.15.2+ztask
   与上游排序相等）——避免 pre-release 语义差异，兼容性更好。
 - **缓存隔离**（V64 教训，progress.md §V64）：cache manifest 以版本串
   为键，+ztask 后缀与上游/自家旧版区分，防撞键复用旧缓存条目。
+- **缓存位置**（2026-09-11 收口）：全部落在项目内，无任何系统路径——`build.sh` 经
+  `ZIG_GLOBAL_CACHE_DIR` 把 zig2 的全局缓存定向到项目根 `.zig-global-cache`（本地缓存
+  `work/zig-src/.zig-cache`），`run.sh` 用项目根 `.zig-cache` + 同一个 `.zig-global-cache`。
+  两者共用全局缓存是安全的：zig2 与 stage3 同源、同版本串，cache key 只含版本串与本次
+  编译的配置，不含编译器自身的构建模式。清理一律**整删**（不按条目/快照数），因为 `o/` 名
+  是内容哈希、与 `z/` 无静态映射，删单个会留悬空引用；`bash` 侧超预算即整删，三个旋钮：
+  本地构建 `ZIG_CO_CACHE_BUDGET_M`（4096）、本地测试 `ZIG_CO_TEST_CACHE_BUDGET_M`（4096）、
+  共享全局 `ZIG_CO_GLOBAL_CACHE_BUDGET_M`（两脚本同名同默认 8192，因作用于同一目录，
+  且整删会连带重编共享 std 产物，故定额更宽）；`ZIG_CO_CACHE_KEEP=1` 为逃生口。
+- **版本戳外置**（2026-09-11）：`run.sh` 的编译器指纹存 `work/log/.test-cache-stamp`，
+  不放在缓存目录内——整删缓存会连戳一起删，下次运行便凭空触发一次无谓的双缓存全清。
 
 **实施位置**（两处同步，勿再硬编码进脚本）：
 

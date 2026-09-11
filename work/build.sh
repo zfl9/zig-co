@@ -85,6 +85,31 @@ PREFIX="build/stage3"
 # over its own memory budget, and its default is already every CPU core.
 JOBS="${ZIG_CO_BUILD_JOBS:-6}"
 
+# Keep the global cache in the tree, beside the local one, so nothing outside the project is
+# touched. It is deliberately the same directory run.sh uses: both compilers (zig2 and
+# stage3) are this fork at the same version string, and the cache key is that version string
+# plus the compilation's own configuration, never the compiler's build mode, so the entries
+# are interchangeable. The hazard the isolation guards against is a stock zig reporting the
+# same version, which is a different compiler entirely.
+ZIG_GLOBAL_CACHE_DIR="$PROJ_ROOT/.zig-global-cache"
+export ZIG_GLOBAL_CACHE_DIR
+
+# Drop a cache directory wholesale once it exceeds its budget. Never prune individual
+# entries: o/ directory names derive from manifest content hashes with no static mapping to
+# z/ entries, so removing one can leave dangling references (measured twice: FileNotFound at
+# install). A wholesale clear is the only consistent unit. ZIG_CO_CACHE_KEEP=1 skips the
+# check in an emergency.
+trim_cache() {
+    local dir="$1" budget_m="$2" used
+    [ -d "$dir" ] || return 0
+    [ "${ZIG_CO_CACHE_KEEP:-}" = "1" ] && return 0
+    used=$(du -sm "$dir" 2>/dev/null | cut -f1)
+    if [ "${used:-0}" -gt "$budget_m" ]; then
+        echo "=== cache clear: $dir ${used}M > ${budget_m}M, rebuild wholesale ==="
+        rm -rf "$dir"
+    fi
+}
+
 # Link temp files converge into the project dir: zig and LLD default TMPDIR to
 # /tmp (tmpfs), and stage3's large links once filled it. Aging them out here keeps
 # the directory bounded without a separate cleanup step.
@@ -213,10 +238,11 @@ cd "$ZIG_SRC"
 
 if [ "$BUILD_MODE" = "full" ]; then
     echo "=== [$(date '+%F %T')] full: ${TARGET_DESC} ==="
-    # Mandatory cache drop: cache artifacts misparse after a ZIR layout or syntax
-    # change (~/.cache/zig holds the global std cache, .zig-cache the project one).
+    # Mandatory cache drop: cache artifacts misparse after a ZIR layout or syntax change.
+    # Both caches are inside the tree: .zig-cache beside the sources, the global one at the
+    # project root (shared with run.sh).
     echo "=== [$(date '+%F %T')] clearing caches (ZIR layout safety) ==="
-    rm -rf ~/.cache/zig .zig-cache
+    rm -rf "$ZIG_GLOBAL_CACHE_DIR" "$ZIG_SRC/.zig-cache"
 
     # Mixed mode (pitfall 13): CMAKE_BUILD_TYPE=Release keeps zig2 fast, while
     # ZIG_STAGE3_OPTIMIZE=Debug keeps the compiler we actually run debuggable.
@@ -235,22 +261,12 @@ if [ "$BUILD_MODE" = "full" ]; then
     cmake --build build -j"$JOBS"
 else
     echo "=== [$(date '+%F %T')] incremental: ${TARGET_DESC} ==="
-    # Cache budget: past the threshold, rebuild wholesale rather than grow without
-    # bound. Never delete by snapshot count - o/ directory names derive from
-    # manifest content hashes with no static mapping to z/ entries, so removing any
-    # old snapshot can leave dangling references (measured twice: FileNotFound at
-    # install). A wholesale clear is the only consistent unit. The default budget
-    # absorbs ~10 full builds and daily iteration rarely triggers it;
-    # ZIG_CO_CACHE_KEEP=1 skips the check in an emergency.
-    CACHE_DIR=".zig-cache"
-    CACHE_BUDGET_M="${ZIG_CO_CACHE_BUDGET_M:-4096}"
-    if [ -d "$CACHE_DIR" ] && [ "${ZIG_CO_CACHE_KEEP:-}" != "1" ]; then
-        used=$(du -sm "$CACHE_DIR" 2>/dev/null | cut -f1)
-        if [ "${used:-0}" -gt "$CACHE_BUDGET_M" ]; then
-            echo "=== cache clear: .zig-cache ${used}M > ${CACHE_BUDGET_M}M, rebuild wholesale (full compile this time) ==="
-            rm -rf "$CACHE_DIR"
-        fi
-    fi
+    # Budgets: past the threshold, rebuild wholesale rather than grow without bound. Both
+    # caches grow here, so both are checked. The global one is shared with run.sh, hence the
+    # shared variable and the larger default: clearing it recompiles the shared std artifacts
+    # for both build and test work.
+    trim_cache "$ZIG_SRC/.zig-cache" "${ZIG_CO_CACHE_BUDGET_M:-4096}"
+    trim_cache "$ZIG_GLOBAL_CACHE_DIR" "${ZIG_CO_GLOBAL_CACHE_BUDGET_M:-8192}"
 
     # Arguments come from the file the configure step wrote, so this path cannot drift
     # from the cmake path (see the note beside the export in work/zig-src/CMakeLists.txt).
