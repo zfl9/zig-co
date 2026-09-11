@@ -132,11 +132,9 @@ trim_cache() {
     fi
 }
 # Both caches need a budget: the local one holds the per-case artifacts, the global one the
-# shared ones. The global budget is the same variable build.sh uses, because that file is also
-# written by build.sh pointed at the same directory; clearing it recompiles the shared std
-# artifacts for both build and test work, so it is the more generous of the two.
-# The stamp is written last because a clear may have removed the directory holding it.
-trim_cache "$TEST_CACHE" "${ZIG_CO_TEST_CACHE_BUDGET_M:-4096}"
+# shared ones. The global budget is the more generous of the two: rebuilding it costs the
+# shared std artifacts every case reads, not just the per-case output.
+trim_cache "$TEST_CACHE" "${ZIG_CO_CACHE_BUDGET_M:-4096}"
 trim_cache "$TEST_GCACHE" "${ZIG_CO_GLOBAL_CACHE_BUDGET_M:-8192}"
 printf '%s' "$Z_STAMP" > "$STAMP_FILE"
 # ZIG_CO_ZFLAGS: passthrough extra zig compile flags (e.g. --verbose-llvm-ir).

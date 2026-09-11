@@ -85,13 +85,14 @@ PREFIX="build/stage3"
 # over its own memory budget, and its default is already every CPU core.
 JOBS="${ZIG_CO_BUILD_JOBS:-6}"
 
-# Keep the global cache in the tree, beside the local one, so nothing outside the project is
-# touched. It is deliberately the same directory run.sh uses: both compilers (zig2 and
-# stage3) are this fork at the same version string, and the cache key is that version string
-# plus the compilation's own configuration, never the compiler's build mode, so the entries
-# are interchangeable. The hazard the isolation guards against is a stock zig reporting the
-# same version, which is a different compiler entirely.
-ZIG_GLOBAL_CACHE_DIR="$PROJ_ROOT/.zig-global-cache"
+# Cache directories live under the vendored source tree, so nothing outside the project is
+# touched. Deliberately separate from the test caches at the project root: the build caches go
+# stale when the bootstrap compiler changes, the test caches when the compiler it produces
+# does, and those are different events. Sharing a directory would let either side clear the
+# other's entries, and run.sh clears wholesale on a compiler change. The hazard the isolation
+# guards against is a stock zig reporting the same version string, which is a different
+# compiler entirely.
+ZIG_GLOBAL_CACHE_DIR="$ZIG_SRC/.zig-global-cache"
 export ZIG_GLOBAL_CACHE_DIR
 
 # Drop a cache directory wholesale once it exceeds its budget. Never prune individual
@@ -238,9 +239,9 @@ cd "$ZIG_SRC"
 
 if [ "$BUILD_MODE" = "full" ]; then
     echo "=== [$(date '+%F %T')] full: ${TARGET_DESC} ==="
-    # Mandatory cache drop: cache artifacts misparse after a ZIR layout or syntax change.
-    # Both caches are inside the tree: .zig-cache beside the sources, the global one at the
-    # project root (shared with run.sh).
+    # Mandatory cache drop: cache artifacts misparse after a ZIR layout or syntax change. Both
+    # caches are inside the source tree: .zig-cache beside the sources, .zig-global-cache
+    # beside it.
     echo "=== [$(date '+%F %T')] clearing caches (ZIR layout safety) ==="
     rm -rf "$ZIG_GLOBAL_CACHE_DIR" "$ZIG_SRC/.zig-cache"
 
@@ -262,9 +263,8 @@ if [ "$BUILD_MODE" = "full" ]; then
 else
     echo "=== [$(date '+%F %T')] incremental: ${TARGET_DESC} ==="
     # Budgets: past the threshold, rebuild wholesale rather than grow without bound. Both
-    # caches grow here, so both are checked. The global one is shared with run.sh, hence the
-    # shared variable and the larger default: clearing it recompiles the shared std artifacts
-    # for both build and test work.
+    # caches grow here, so both are checked. Rebuilding the global one is the costlier event
+    # (it holds the shared std artifacts every compilation reads), hence the larger default.
     trim_cache "$ZIG_SRC/.zig-cache" "${ZIG_CO_CACHE_BUDGET_M:-4096}"
     trim_cache "$ZIG_GLOBAL_CACHE_DIR" "${ZIG_CO_GLOBAL_CACHE_BUDGET_M:-8192}"
 

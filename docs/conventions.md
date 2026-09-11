@@ -126,15 +126,19 @@ release：0.15.2+ztask
   与上游排序相等）——避免 pre-release 语义差异，兼容性更好。
 - **缓存隔离**（V64 教训，progress.md §V64）：cache manifest 以版本串
   为键，+ztask 后缀与上游/自家旧版区分，防撞键复用旧缓存条目。
-- **缓存位置**（2026-09-11 收口）：全部落在项目内，无任何系统路径——`build.sh` 经
-  `ZIG_GLOBAL_CACHE_DIR` 把 zig2 的全局缓存定向到项目根 `.zig-global-cache`（本地缓存
-  `work/zig-src/.zig-cache`），`run.sh` 用项目根 `.zig-cache` + 同一个 `.zig-global-cache`。
-  两者共用全局缓存是安全的：zig2 与 stage3 同源、同版本串，cache key 只含版本串与本次
-  编译的配置，不含编译器自身的构建模式。清理一律**整删**（不按条目/快照数），因为 `o/` 名
-  是内容哈希、与 `z/` 无静态映射，删单个会留悬空引用；`bash` 侧超预算即整删，三个旋钮：
-  本地构建 `ZIG_CO_CACHE_BUDGET_M`（4096）、本地测试 `ZIG_CO_TEST_CACHE_BUDGET_M`（4096）、
-  共享全局 `ZIG_CO_GLOBAL_CACHE_BUDGET_M`（两脚本同名同默认 8192，因作用于同一目录，
-  且整删会连带重编共享 std 产物，故定额更宽）；`ZIG_CO_CACHE_KEEP=1` 为逃生口。
+- **缓存位置**（2026-09-11 收口）：全部落在项目内，无任何系统路径，且**按消费者分离**——
+  构建（zig2）用 `work/zig-src/.zig-cache` + `work/zig-src/.zig-global-cache`，测试（stage3）
+  用项目根 `.zig-cache` + `.zig-global-cache`。分离的依据是**失效触发条件不同**：构建缓存在
+  **zig2** 变化时失效，测试缓存在 **stage3** 变化时失效，而两个脚本都会**整目录删除**，
+  共用目录会让一方清掉另一方。原先把全局缓存放在同一目录是错的：`run.sh` 一检测到 stage3
+  变化就会连带清掉 build 的全局条目。build 的本地缓存就是默认 fallback
+  （`build_root/.zig-cache` = `work/zig-src/.zig-cache`，本就在源码树内，无需覆盖），
+  只有全局缓存需显式 `ZIG_GLOBAL_CACHE_DIR` 定向（否则默认在 `~/.cache/zig`）。
+  清理一律**整删**（不按条目/快照数），
+  因为 `o/` 名是内容哈希、与 `z/` 无静态映射，删单个会留悬空引用；`bash` 侧超预算即整删，
+  **两个旋钮按目录类别而非消费者命名**（全局已是一个名字管多个同类目录，本地同理，
+  无区分必要）：本地 `ZIG_CO_CACHE_BUDGET_M`（4096）、全局 `ZIG_CO_GLOBAL_CACHE_BUDGET_M`
+  （8192，因整删会丢共享 std 产物而定额更宽）；`ZIG_CO_CACHE_KEEP=1` 为逃生口。
 - **版本戳外置**（2026-09-11）：`run.sh` 的编译器指纹存 `work/log/.test-cache-stamp`，
   不放在缓存目录内——整删缓存会连戳一起删，下次运行便凭空触发一次无谓的双缓存全清。
 

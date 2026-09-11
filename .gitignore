@@ -1,6 +1,7 @@
 # Build artifacts and scratch files
 /work/zig-src/build/
 /work/zig-src/.zig-cache/
+/work/zig-src/.zig-global-cache/
 /work/zig-src/.git-official/
 /work/*.log
 /work/*.o

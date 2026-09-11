@@ -3500,3 +3500,58 @@ zig2 与 stage3 同源、同版本串 ⇒ 缓存条目互可复用。隔离守�
 - 全局缓存换了目录 ⇒ 首次 `build.sh --incremental` 需冷填新的 `.zig-global-cache`。
 
 **验证**：`bash -n` 两脚本通过；待用户下令后跑构建矩阵复核（含"项目外无新文件"取证）。
+
+### 缓存按消费者分离 + 预算变量归并（2026-09-11 续 2，用户两轮提问驱动）
+
+**第一问**：缓存目录能否全部收敛到项目根 `.zig-cache` / `.zig-global-cache`？
+**取证**：`ZIG_LOCAL_CACHE_DIR`（`lib/std/zig.zig:695`、`src/main.zig:4889`）与
+`ZIG_GLOBAL_CACHE_DIR` 完全对称，`build` 子命令在 `main.zig:5155-5162` 把它折算进
+`dirs.local_cache` 并作为 `--cache-dir` 传给 build runner ⇒ 技术上**一行即可**。
+
+**但发现一个真实后果**：测试缓存的有效性取决于 **stage3**，构建缓存的取决于 **zig2**，
+而 `run.sh` 的版本戳守卫在 stage3 变化时**整删**缓存。若共用目录：
+
+| 事件 | 后果 |
+|---|---|
+| `run.sh` 见 stage3 变 | 连带清掉 build 的缓存条目（误伤） |
+| `build.sh --full` | 连带清掉 run 的缓存条目（误伤） |
+
+**量化代价**（`work/log/` 实测）：warm 构建 **0.32s**，任一源码改动必为 **4m27s**。
+决定性对照：`build-0911-100347`（0.316s）与 `build-0911-100352`（4m27s）**版本串完全相同**
+（`0.15.2+ztask.fc8e939b8`、二进制同尺寸），后者日志有 `ast pre-check: 1 dirty files`
+⇒ 那 4m27s **由一次未提交的源码编辑引起**，与版本变化无关。**stage3 构建缓存是全有全无的。**
+
+**用户定策（优于原先的"统一"方案）**：不是合并，而是**按消费者分离**——
+build 的 global + local 都收进 `work/zig-src/`，run 的两个都在项目根。
+
+**改动**：
+
+1. `build.sh`：`ZIG_GLOBAL_CACHE_DIR` 从 `$PROJ_ROOT/.zig-global-cache` 改到
+   `$ZIG_SRC/.zig-global-cache`。`--full` 清缓存与增量预算处**不动**（已引用变量）。
+   **本地缓存无需改动**：它走默认 fallback `build_root/.zig-cache` = `work/zig-src/.zig-cache`，
+   本来就在源码树内（这也是此前判断"是否要设 `ZIG_LOCAL_CACHE_DIR`"的结论：不必）。
+2. `.gitignore`：新增 `/work/zig-src/.zig-global-cache/`。
+3. `run.sh`：仅注释更新（不再声称与 build.sh 共用全局缓存）。
+4. 文档：`build-guide.md`（2 处）、`conventions.md`（缓存位置条目重写）。
+
+**第二问**：`ZIG_CO_TEST_CACHE_BUDGET_M` 能否去掉 `TEST` 字眼？
+**结论：可以，且应当。** 上一轮把全局预算统一成一个名字（管两个目录），却给本地保留两个
+名字，是自相不一致。既然"一个名字管多个同类目录"对全局成立，对本地同样成立，且没有
+"分消费者调参"的实际需求。**收敛为两个变量**：
+
+| 变量 | 默认 | 管辖 |
+|---|---|---|
+| `ZIG_CO_CACHE_BUDGET_M` | 4096 | 所有**本地**缓存目录（build 与 run 各一个） |
+| `ZIG_CO_GLOBAL_CACHE_BUDGET_M` | 8192 | 所有**全局**缓存目录（build 与 run 各一个） |
+
+**附带收益**：分离后两个消费者不再共享任何目录，此前提出的"build 后台运行 + 另开终端跑
+run"并发风险（共写同一全局缓存）**自然消失**，无需 PID 检查。
+
+**最终布局**：
+
+| 消费者 | 本地 | 全局 |
+|---|---|---|
+| build（zig2） | `work/zig-src/.zig-cache` | `work/zig-src/.zig-global-cache` |
+| run（stage3） | `./.zig-cache` | `./.zig-global-cache` |
+
+`work/log/.test-cache-stamp` 外置保留（run 会整删自己的全局缓存，戳不能放在里面）。
