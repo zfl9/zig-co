@@ -18,7 +18,7 @@
 | `tests-probe/` | 探针暂存区（分拣完成即转正/删除，不留存量） | ✅ git |
 | `work/tmp/` | 编译/运行临时产物（cache-dir、femit-bin 落点） | ❌ gitignore |
 | `work/log/` | 构建日志与矩阵运行目录（脚本自治落盘 + **自治裁剪**，latest 符号链接） | ❌ gitignore（.gitkeep 保留） |
-| `work/log/run-<suite>-<stamp>-<pid>/` | 单次矩阵产物：`matrix.log`（原控制台全文）+ 每 case 证据 | ❌ gitignore |
+| `work/log/run-<suite>-<stamp>/` | 单次矩阵产物：`matrix.log`（原控制台全文）+ 每 case 证据 | ❌ gitignore |
 
 - 背书：/tmp 是 tmpfs，与系统共享且重启即失；此前 /tmp/zig-co 下 36 个
   探针文件在会话交接后无法追溯到上下文（2026-08-28 全量人工清点后
@@ -29,10 +29,16 @@
 - **矩阵产物与 transcript 同目录**（2026-09-11 合并）：原先 transcript 落 `work/log/run-<suite>-<stamp>.log`
   （永久）、每 case 证据落 `work/run/<suite>/z<suite>_<pid>/`（每 suite 留 3），两者保留策略相反，
   导致 445 份 transcript 指向已被删掉的证据目录。现改为**一次运行一个目录**
-  `work/log/run-<suite>-<stamp>-<pid>/`（含 `matrix.log` 与证据），同生共死、一起裁剪。
+  `work/log/run-<suite>-<stamp>/`（含 `matrix.log` 与证据），同生共死、一起裁剪。
+- **每 suite 串行**（2026-09-11）：同一 suite 同时只允许一个矩阵在跑。`run.sh` 启动时若
+  `work/log/run-<suite>.pid` 指向**存活**进程则直接报错退出（rc=2），否则接管并覆盖。
+  目录名里不再带 pid（那是并发隔离的产物）：串行化后时间戳已足够，且与 `build-<stamp>.log`
+  同形。**串行的理由**：并发时裁剪会删掉另一个 run 正在写的目录（其 per-case 文件与判词
+  收集随之消失，历史事故：「once lost 5 cases' verdict lines」），且二者会互写同一个 latest
+  链接。不同的 suite 仍可并行。
 - **work/log 自治裁剪**（2026-09-11）：每个脚本负责清理**自己写的**日志，各自只留最新
   `ZIG_CO_LOG_KEEP` 份（默认 1）——`build.sh` 管 `build-<stamp>.log`，`run.sh` 管
-  `run-<suite>-<stamp>-<pid>/` 目录。**按计数裁剪而非按龄**（按龄会让连续运行永远“新鲜”，
+  `run-<suite>-<stamp>/` 目录。**按计数裁剪而非按龄**（按龄会让连续运行永远“新鲜”，
   曾实测 67 目录 61G）；当前正在写的那份显式排除，不依赖“它看起来最新”（防时钟回拨）；
   `run.sh` 只匹配目录，所以 `-latest` 符号链接永不会被当作裁剪目标。
   遗留扁平日志（`build-fast-llvm-*`、`run-all-*` 等旧工具产物）不属于任何在用脚本，不会被碰。

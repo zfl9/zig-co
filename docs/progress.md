@@ -3701,3 +3701,42 @@ work/log/run-<suite>-latest -> run-<suite>-<stamp>-<pid>   （目录符号链接
 
 **work/log 终态**：14 项 / 1M。其中活跃产物仅 `build-<stamp>.log` + 5 个 `-latest` 链接 +
 `.gitkeep` + `.test-cache-stamp`；其余 6 份是各旧族"最后一份"（保留是为了 `-latest` 链接不断链）。
+
+### run.sh 每 suite 串行化 + 目录名去掉 pid（2026-09-11 续 6，用户审美驱动）
+
+**用户提问**：`run-<suite>-<stamp>-<pid>/` 里的 `-pid` 有必要吗？`build` 的日志名都没带。
+
+**取证**：pid 有两个作用——
+1. 时间戳只到秒（`date +%m%d-%H%M%S`，实测连续两次调用同值），同秒启动会撞名；
+2. 区分"活着"与"已死"的目录。
+
+**而作用 2 从未被实现，导致我上一轮引入了一个真实回归**：把 `ZIG_CO_LOG_KEEP` 默认设为 1 时，
+裁剪会删掉**除自己以外全部**同 suite 目录（`tail -n +1`）。之前默认 3，并发的旧 run 还在
+"最新 3"内能幸存；改 1 之后，并发启动的第二个 run 会删掉第一个 run **正在写**的目录。
+scratch 复现：run A 目录被 run B 启动时的裁剪删除，而 run A 仍在写 → 收尾读取
+`_zjob_c*.out` 时路径已不存在 → `RUNFAIL ... scheduler anomaly`
+（历史事故原文："once lost 5 cases' verdict lines to shared _zjob files deleting each other"）。
+
+**用户定策：每 suite 串行**（"每个 suite 本来就应该串行"）。
+
+**改动**：
+- `run.sh` 启动时检查 `work/log/run-<suite>.pid`：指向存活进程则报错退出（rc=2）；否则接管覆盖
+  （硬杀留下的 pid 文件不存活，自然被替换）。检查点放在**创建运行目录之前**，所以拒绝时不留下痕迹。
+- 目录名 `run-<suite>-<stamp>-<pid>` → **`run-<suite>-<stamp>`**，与 `build-<stamp>.log` 同形。
+- 裁剪注释补上"串行化保证此处无第二个活跃 run"。
+
+**验证（全部实测）**：
+
+| 场景 | 结果 |
+|---|---|
+| 伪造存活 pid | ✅ rc=2 拒绝，提示 pid 与处置方式 |
+| 真实并发（后台跑一个 + 立即启动第二个） | ✅ rc=2 拒绝 |
+| 残留 pid（指向不存在的进程） | ✅ 自动接管，正常跑完 |
+| 目录命名 | ✅ `run-bug-0911-121727`（无 pid 后缀） |
+| latest 符号链接 | ✅ 正确指向 |
+| 退出时 pid 文件清理 | ✅ 已删除 |
+
+**并存关系**：不同 suite 之间仍可并行（各自独立的 pid 文件与目录前缀）。
+
+**附**：`build.sh` 有同类但更轻的并发问题（后启动者删掉前者的日志文件），但**并发 build 本就不受支持**
+（共用 `.zig-cache` 与 `--prefix`，冲突远大于日志），故未改动。

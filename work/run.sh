@@ -8,7 +8,7 @@
 #                      reverse (cases should be rejected at compile time)
 # Everything else derives from the directory name (short name = DIR minus the
 # "tests-" prefix): log tag run-<short>, banner "<short> matrix start", summary
-# "==== <short> summary ====", per-run directory work/log/run-<short>-<stamp>-<pid>/
+# "==== <short> summary ====", per-run directory work/log/run-<short>-<stamp>/
 # holding the transcript (matrix.log) plus the per-case evidence.
 #
 # Verdicts (same words for every suite; the green set depends on MODE):
@@ -70,16 +70,29 @@ fi
 
 # -- Self-contained logging (work/log/ rules): callers never redirect manually --
 # One directory per run holds the transcript and the per-case evidence together, so the
-# transcript can never outlive the evidence it names. Its name carries the pid too, so
-# concurrent matrices of the same suite never overwrite or erase each other (once lost 5
-# cases' verdict lines to shared _zjob files deleting each other).
+# transcript can never outlive the evidence it names.
 # pid file for background polling: while kill -0 $(cat work/log/run-<short>.pid); do sleep 15; done
 LOG_DIR="$PROJ_ROOT/work/log"; mkdir -p "$LOG_DIR"
-RUN_STAMP="$(date +%m%d-%H%M%S)"
 RUN_ROOT="${ZIG_CO_RUN_ROOT:-$LOG_DIR}"; mkdir -p "$RUN_ROOT"
-RUN_DIR="$RUN_ROOT/run-${SHORT}-${RUN_STAMP}-$$"; mkdir -p "$RUN_DIR"
-LOG_FILE="$RUN_DIR/matrix.log"
 PID_FILE="$LOG_DIR/run-${SHORT}.pid"
+
+# One matrix per suite at a time. Two would race in several ways: the newest-N prune below
+# would delete a directory the other run is still writing (its per-case files, then its
+# verdict collection, disappear), and both would rewrite the same latest symlink. Refuse
+# rather than proceed, so the failure is loud and costs nothing. A pid file left behind by a
+# hard kill still names a dead process, so it is simply replaced.
+if [ -s "$PID_FILE" ]; then
+    holder=$(cat "$PID_FILE" 2>/dev/null)
+    if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
+        echo "ERROR: a $SHORT matrix is already running (pid $holder)." >&2
+        echo "  wait for it to finish, or remove $PID_FILE if that is a leftover." >&2
+        exit 2
+    fi
+fi
+
+RUN_STAMP="$(date +%m%d-%H%M%S)"
+RUN_DIR="$RUN_ROOT/run-${SHORT}-${RUN_STAMP}"; mkdir -p "$RUN_DIR"
+LOG_FILE="$RUN_DIR/matrix.log"
 echo $$ > "$PID_FILE"
 # -n replaces an existing latest symlink instead of descending into it.
 ln -sfn "$(basename "$RUN_DIR")" "$LOG_DIR/run-${SHORT}-latest"
@@ -171,6 +184,7 @@ find "$TMPDIR" -depth -mindepth 1 -mmin +120 -delete 2>/dev/null || true
 # the transcript can never name a directory that has already been removed. The current run is
 # excluded by path rather than relied on to look newest, so a clock adjustment cannot make it
 # a pruning candidate. Only directories are matched, so the latest symlink is never a target.
+# Serialization above rules out a second same-suite run, so nothing else here can be live.
 find "$RUN_ROOT" -maxdepth 1 -name "run-${SHORT}-*" -type d ! -path "$RUN_DIR" \
      -printf '%T@ %p\n' 2>/dev/null | \
     sort -rn | tail -n +"${ZIG_CO_LOG_KEEP:-1}" | awk '{print $2}' | xargs -r rm -rf
