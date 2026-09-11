@@ -58,6 +58,8 @@ pub const FnRecord = struct {
     z_task_count: u32 = 0,
     /// Lowered (leaf dispatch landed; codegen must not see markers again).
     lowered_leaf: bool = false,
+    /// Lowered (empty leaf: no marker at all, straight body + ActorRet rewrite).
+    lowered_empty: bool = false,
     /// Lowered (pure-forwarding compositor dual-block landed).
     lowered_comp: bool = false,
 };
@@ -507,6 +509,25 @@ pub fn lowerFnBody(
         record.z_yield_count,  record.z_resume_count,
         record.z_cancel_count, record.z_task_count,
     });
+
+    // Empty leaf (no marker at all): nothing suspends, so the actor rewrite is only
+    // result-store + ActorRet.done. Runs before the leaf branch, which requires at least
+    // one yield to have something to resume into.
+    if (is_z_fn and record.z_call_count == 0 and record.z_spawn_count == 0 and
+        record.z_yield_count == 0 and record.z_resume_count == 0 and record.z_cancel_count == 0 and
+        record.z_task_count == 0)
+    {
+        var empty_snapshot = try ZSnapshot.capture(sema);
+        defer empty_snapshot.release(sema);
+        const ok_empty = try lowerEmptyLeaf(pt, func_index, sema);
+        if (ok_empty and try zAssertLowered(sema)) {
+            record.lowered_empty = true;
+        } else {
+            if (ok_empty) log.debug("zassert empty rollback func={}", .{@intFromEnum(func_index)});
+            empty_snapshot.restore(sema);
+            zDropFrameKeys(pt, func_index);
+        }
+    }
 
     // Pure leaf (has yield, no driver markers; z_task is expanded in place by the pass)
     // -> frame+dispatch rewrite. Skip on any shape mismatch (leftover markers ->
@@ -1952,6 +1973,23 @@ fn plantEmitRegionPatches(
     return true;
 }
 // ==== Part 8: lowerLeaf (leaf lowering) ====
+/// True user return R of a z_fn, resolved through the registration chain (func instance ->
+/// owner_nav -> the generic owner's owner_nav). Null on a miss: the shape is poison-typed
+/// or unregistered, and callers skip to preserve the baseline.
+fn zUserRetTyOf(pt: Zcu.PerThread, func_index: InternPool.Index) ?InternPool.Index {
+    const zcu = pt.zcu;
+    const func = zcu.funcInfo(func_index);
+    zcu.comp.mutex.lock();
+    defer zcu.comp.mutex.unlock();
+    if (zcu.z_fn_user_ret_types.get(func_index)) |ret_idx| return ret_idx;
+    if (zcu.z_fn_user_ret_types.get(@enumFromInt(@intFromEnum(func.owner_nav)))) |ret_idx| return ret_idx;
+    if (func.generic_owner != .none) {
+        const generic_owner_nav = zcu.funcInfo(func.generic_owner).owner_nav;
+        if (zcu.z_fn_user_ret_types.get(@enumFromInt(@intFromEnum(generic_owner_nav)))) |ret_idx| return ret_idx;
+    }
+    return null;
+}
+
 fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.SemaError!bool {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
@@ -1959,22 +1997,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     const func = zcu.funcInfo(func_index);
 
     // The user's return R: non-void (needs result-store).
-    const user_ret = blk: {
-        zcu.comp.mutex.lock();
-        defer zcu.comp.mutex.unlock();
-        if (zcu.z_fn_user_ret_types.get(func_index)) |ret_idx| break :blk ret_idx;
-        if (zcu.z_fn_user_ret_types.get(@enumFromInt(@intFromEnum(func.owner_nav)))) |ret_idx|
-            break :blk ret_idx;
-        // Third level: a generic instance falls back to the generic_owner (template)'s
-        // owner_nav (same chain as the PerThread body hook; the template registers only
-        // when R is non-poison, so a hit means the instance R agrees, and a miss safely
-        // skips to preserve the baseline).
-        if (func.generic_owner != .none) {
-            const generic_owner_nav = zcu.funcInfo(func.generic_owner).owner_nav;
-            if (zcu.z_fn_user_ret_types.get(@enumFromInt(@intFromEnum(generic_owner_nav)))) |ret_idx| break :blk ret_idx;
-        }
-        break :blk null;
-    };
+    const user_ret = zUserRetTyOf(pt, func_index);
     const result_ty = user_ret orelse return false;
     // The true Task type (the hidden task param erases to *anyopaque, layout unusable;
     // yield-value materialization must fetch the resuming payload via Task.state, so
@@ -3293,6 +3316,166 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     }
 
     log.debug("leaf {} lowered: plant-ok", .{func_index});
+    return true;
+}
+
+/// Empty-leaf lowering: a z_fn whose body carries no marker at all (no @yield, no z_call,
+/// no spawn/resume/cancel, no @task). Nothing suspends, so the actor rewrite is trivial:
+/// the body runs straight through, and the single `ret` becomes "store the result into the
+/// caller-provided slot, then return ActorRet.done". The frame still exists with the
+/// layout every caller writes ({pc: u32, params...} - callers fill the parameter slots
+/// through the frame pointer, and the pc slot keeps one layout for all shapes), and is
+/// registered so the spawn/call sides find a frame type. v1 handles the plain straight
+/// shape only: nested control flow or a second `ret` declines to the baseline (no silent
+/// half-lowering).
+fn lowerEmptyLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.SemaError!bool {
+    const zcu = pt.zcu;
+    const ip = &zcu.intern_pool;
+    const gpa = zcu.gpa;
+
+    const user_ret = zUserRetTyOf(pt, func_index) orelse return false;
+    const result_ty = Type.fromInterned(user_ret);
+    const actor_ty = actorRetTyOf(zcu) orelse return false;
+    const base_refs = try BaseRefs.derive(pt, actor_ty);
+
+    // Owned copy: lowering appends and reallocates the instruction table.
+    var orig_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer orig_body.deinit(gpa);
+    try orig_body.appendSlice(gpa, bodyRefOf(sema, airViewOf(sema).getMainBody()).get());
+    if (orig_body.items.len == 0) return false;
+
+    // Parameter split: leading user args, then the hidden triple (task/frame/result).
+    var user_args: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer user_args.deinit(gpa);
+    var frame_arg: Air.Inst.Index = undefined;
+    var result_arg: Air.Inst.Index = undefined;
+    {
+        var arg_count: u32 = 0;
+        for (orig_body.items) |inst| if (tagOf(sema, inst) == .arg) {
+            arg_count += 1;
+        };
+        if (arg_count < z_hidden_param_count) return false;
+        const user_count: u32 = arg_count - z_hidden_param_count;
+        var seen: u32 = 0;
+        for (orig_body.items) |inst| {
+            if (tagOf(sema, inst) != .arg) continue;
+            seen += 1;
+            if (seen <= user_count) {
+                try user_args.append(gpa, inst);
+            } else if (seen == user_count + 2) {
+                frame_arg = inst;
+            } else if (seen == user_count + 3) {
+                result_arg = inst;
+            }
+        }
+    }
+
+    // Plain straight shape only: the body ends in the single ret, with no nested container
+    // (a nested ret would need its store materialized inside that arm, which this small
+    // lowering does not assemble; declining keeps the baseline).
+    const last_tag = tagOf(sema, orig_body.items[orig_body.items.len - 1]);
+    if (last_tag != .ret and last_tag != .ret_safe) return false;
+    for (orig_body.items[0 .. orig_body.items.len - 1]) |inst| {
+        switch (tagOf(sema, inst)) {
+            .ret, .ret_safe,
+            .block, .loop, .cond_br, .@"try", .try_cold, .try_ptr, .try_ptr_cold,
+            .switch_br, .loop_switch_br,
+            .unreach, .trap,
+            => return false,
+            else => {},
+        }
+    }
+
+    // Frame {pc, params...}: field 0 is the pc every caller writes, fields 1.. carry the
+    // user parameters in declaration order - the leading layout every shape shares, so
+    // compChildCall/spawn fill the slots without knowing which shape they call.
+    const frame_ty: Type = blk: {
+        var types: std.ArrayListUnmanaged(InternPool.Index) = .empty;
+        defer types.deinit(gpa);
+        var values: std.ArrayListUnmanaged(InternPool.Index) = .empty;
+        defer values.deinit(gpa);
+        try types.append(gpa, .u32_type);
+        try values.append(gpa, .none);
+        for (user_args.items) |arg_inst| {
+            try types.append(gpa, dataOf(sema, arg_inst).arg.ty.toType().toIntern());
+            try values.append(gpa, .none);
+        }
+        break :blk .fromInterned(try ip.getTupleType(
+            gpa, pt.tid, .{ .types = types.items, .values = values.items },
+        ));
+    };
+    const frame_ty_idx = frame_ty.toIntern();
+    const frame_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(frame_ty)).toIntern());
+
+    var writer = LowerWriter{ .sema = sema };
+    var new_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer new_body.deinit(gpa);
+
+    // Hidden args first: the frame and result parameters must dominate the material built
+    // from them (and the body keeps its arg instructions - they are ordinary values, and
+    // dropping frame/result would leave the recovery below dangling).
+    for (orig_body.items) |inst| {
+        if (tagOf(sema, inst) == .arg) try new_body.append(gpa, inst);
+    }
+    // The frame pointer arrives erased as *anyopaque; recover the real frame pointer once
+    // and read the parameter slots through it (the same opening move as every other shape).
+    const frame_value = try writer.appendBitcast(frame_ptr_ref, frame_arg.toRef());
+    try new_body.append(gpa, frame_value);
+
+    // Parameter reads become frame loads (the caller stores the arguments into these slots
+    // before handing over the frame pointer). Uses are rewritten in place; the arg
+    // instructions themselves are dropped when the body is rebuilt, so nothing is left
+    // pointing at the hidden parameter convention. Only the top-level body is scanned: v1
+    // admitted no nested container.
+    for (user_args.items, 0..) |arg_inst, arg_pos| {
+        const arg_ty = dataOf(sema, arg_inst).arg.ty.toType();
+        const slot_ptr = try writer.appendFieldPtr(
+            Air.internedToRef((try pt.singleMutPtrType(arg_ty)).toIntern()),
+            frame_value.toRef(),
+            @intCast(1 + arg_pos),
+        );
+        const slot_load = try writer.appendLoad(Air.internedToRef(arg_ty.toIntern()), slot_ptr.toRef());
+        try new_body.appendSlice(gpa, &.{ slot_ptr, slot_load });
+        var walker = RefWalker{ .sema = sema };
+        for (orig_body.items) |user| {
+            if (user == arg_inst) continue;
+            const outcome = try walker.visit(user, .{
+                .replace = .{ .old = arg_inst, .new = slot_load.toRef() },
+            });
+            if (!outcome.ok) return false;
+        }
+    }
+
+    // Rebuild: drop the arg instructions (their values now come from the frame) and turn
+    // the terminating ret into result-store + ActorRet.done.
+    for (orig_body.items) |inst| {
+        const tag = tagOf(sema, inst);
+        if (tag == .arg) continue;
+        if (tag == .ret or tag == .ret_safe) {
+            if (result_ty.toIntern() != .void_type) {
+                const result_any = try writer.appendOptionalPayload(base_refs.anyopaque_ptr_ref, result_arg.toRef());
+                const result_ptr = try writer.appendBitcast(
+                    Air.internedToRef((try pt.singleMutPtrType(result_ty)).toIntern()),
+                    result_any.toRef(),
+                );
+                const result_store = try writer.appendStore(result_ptr.toRef(), dataOf(sema, inst).un_op);
+                try new_body.appendSlice(gpa, &.{ result_any, result_ptr, result_store });
+            }
+            const done_ret = try writer.appendRet(base_refs.done_ref);
+            try new_body.append(gpa, done_ret);
+            continue;
+        }
+        try new_body.append(gpa, inst);
+    }
+    try writer.setMainBody(new_body.items);
+    {
+        zcu.comp.mutex.lock();
+        defer zcu.comp.mutex.unlock();
+        zcu.frame_ty_of.put(gpa, func_index, frame_ty_idx) catch {};
+        const owner_nav = ip.indexToKey(func_index).func.owner_nav;
+        zcu.frame_ty_of.put(gpa, @enumFromInt(@intFromEnum(owner_nav)), frame_ty_idx) catch {};
+    }
+    log.debug("empty-leaf {} lowered: plant-empty", .{func_index});
     return true;
 }
 

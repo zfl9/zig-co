@@ -4617,11 +4617,12 @@ fn fnDeclInner(
     // this level's defer pops later, so the index stays valid).
     if (is_z_fn) {
         const z_top = &astgen.z_fn_stack.items[z_scope_base];
+        // Mixing is still rejected: a body that both drives children and suspends would need
+        // the two lowerings composed, which the pass does not do. The empty shape (no marker
+        // at all) is admitted: it is a plain actor body that runs to completion on its first
+        // drive, and it used to be an error only because the pass had no lowering for it.
         if (z_top.has_yield and z_top.has_call) {
             return astgen.failNode(decl_node, "z_fn cannot mix z_call and @yield", .{});
-        }
-        if (!z_top.has_yield and !z_top.has_call) {
-            return astgen.failNode(decl_node, "z_fn must contain z_call or @yield", .{});
         }
     }
     _ = try decl_gz.addBreakWithSrcNode(.break_inline, decl_inst, func_inst, decl_node);

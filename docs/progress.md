@@ -4521,3 +4521,29 @@ cont label 走既有 `z_cont_id` 分配器（`z_cont_base` 起，静态跳转目
   demo 等 comp 形状）。实证：被中和的槽 `in_main=0`、去掉 `datas = undefined` 也不恢复，
   说明这些槽的旧 tag/data 被某些**非 operand 遍历**的路径依赖。已回退，现行方案保持
   逐点 `CfgSurvey.isLive` 过滤。台账 item 13 存档。
+
+## empty z_fn 落地（2026-09-12 清晨，master，水位 208/112/0/0/0）
+
+**背景**：AstGen 的分类检查里 z_fn 有三种（compositor / leaf / **empty**），但只有后两者放行：
+没有 marker 的 body 直接吃 `z_fn must contain z_call or @yield`。24 个用例 pin 的正是这条
+语义（`basic-done`：无 suspend 的 z_fn 应立即 `.done`；`basic-return`/`basic-params`/
+`basic-spawn` 同理）——按「测试即规约」，这是产品缺口而不是用例错误。
+
+**实现**：
+- **AstGen**：只保留 mixing ban（`z_call` 与 `@yield` 混用仍需组合 lowering，属 phase-2），
+  empty 形状放行。
+- **`lowerEmptyLeaf`**（z_lower）：trivial actor 改写——帧沿用所有形状共用的前缀布局
+  （`{pc: u32, params...}`，调用者按 `field(1+arg_pos)` 填参数槽），隐藏参数先就位，帧指针
+  从 `*anyopaque` bitcast 回来，参数读取换成回帧 load，body 原样走完，终止 `ret` 换成
+  「result store + `ActorRet.done`」。注册 `frame_ty_of` 后 spawn/z_call 两侧零改动。
+  v1 只认平直形状（无嵌套容器、无第二个 ret、无 `@task`）；其余 decline 回基线，不留半成品。
+- **`zUserRetTyOf`**：user-ret 查询（func → owner_nav → generic owner）从 `lowerLeaf` 内联块
+  提为共享 helper，两处共用。
+
+**验证**：tests **208/112/0/0/0**（201 → 208，+16 pass —— 24 例 empty 类别里 16 例转绿，
+其余 8 例暴露为别的形状缺口）；probe **119/12**（1 例转绿）；reject 15/15；bug 3 reject；
+**ReleaseFast 与 Debug 逐例一致**。
+
+**reject 分布随之更新**（112 例）：`z_fn cannot mix z_call and @yield` **62**（最大缺口，
+需要组合 lowering）、`z_call marker reached codegen` 24、`z_yield marker` 8、泛型 z_fn 的
+ActorRet 类型错 5、IES 限制 3、`z_resume marker` 2、`@spawn` ResultType 不一致 2。
