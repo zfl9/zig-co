@@ -3622,3 +3622,42 @@ work/log/run-<suite>-latest -> run-<suite>-<stamp>-<pid>   （目录符号链接
 刷新 → 误报"编译器陈旧"而拒绝运行（本次实测：11:06 的 pull+checkout 触发了它，而
 `git diff 6f83367b HEAD -- work/zig-src/src` 为空、二进制实际有效）。绕过方式
 `ZIG_CO_ALLOW_STALE=1`。
+
+### 陈旧检测从 mtime 改为内容指纹（2026-09-11 续 4）
+
+**触发**：烟雾测试时 `run.sh` 误报"编译器早于源码"而拒绝运行。取证发现
+`11:06:04` 的一次 `pull: Fast-forward` + `checkout: z-pass → master` 刷新了
+`src/arch/*/CodeGen.zig`、`src/z_lower.zig`、`src/Sema.zig` 等文件的 mtime，而
+`git diff 6f83367b HEAD -- work/zig-src/src work/zig-src/lib/std` **为空**——内容完全一致，
+二进制有效。⇒ **每次 pull / 切分支后都会误报。**
+
+**第二个缺陷（顺带发现）**：旧检查范围是 `src/` + `lib/std/zig`，**漏掉 `lib/std/` 顶层**文件。
+`lib/std/ztask.zig` 正是 fork 新增的用户态 API（`Sema.zig:6936` 会查找 `std.ztask`），
+改了它不会触发陈旧检测。
+
+**改动**：
+
+1. 新增 `work/source-stamp.sh`（被两脚本 `source`）：
+   - `zig_co_source_fingerprint <root>`：`find src lib/std build.zig -name '*.zig'` →
+     `sort -z` → `xargs -0 sha256sum` → 外层 `sha256sum`。路径以**相对**形式进入摘要
+     （改名算变化、挪动检出目录不算）。
+   - `zig_co_source_stamp_path <root>`：戳位置 `build/stage3/.source-stamp`，与二进制同处
+     （随之删除而失效）。
+   - **单一来源**的理由：范围若在两处各写一遍，日后走偏会**静默**禁用检查。
+2. `build.sh`：构建**成功**时写戳（失败不写——旧戳继续描述磁盘上的旧二进制，语义正确）。
+3. `run.sh`：删掉 `find -newer` 比较，改为"记录值 vs 现算值"比对。
+
+**成本实测**：全量范围 711 个 `.zig`，哈希 **40ms**（旧 mtime 检查 1ms）——可忽略。
+
+**验证（全部实测）**：
+
+| 场景 | 结果 |
+|---|---|
+| 戳缺失 | ✅ rc=2 拒绝，提示 `./work/build.sh` |
+| 写入真实戳后 | ✅ 放行，矩阵正常 |
+| **只 `touch` mtime（内容不变）** | ✅ **放行**（旧逻辑会拒绝 —— 核心改进） |
+| 改 `lib/std/ztask.zig` 内容（旧范围漏检的文件） | ✅ rc=2 拒绝 |
+| 还原内容后 | ✅ 放行，`git status` 干净 |
+
+**注**：本次未重建即写入戳，依据是 `git diff 6f83367b HEAD -- work/zig-src/src work/zig-src/lib/std work/zig-src/build.zig` 为空
+且工作树干净 ⇒ 二进制与当前源码**逐字节对应**，写戳是如实记录而非绕过检查。

@@ -98,8 +98,13 @@
 
 - fn id 每次编译漂移（cache 状态不同 InternPool 编号不同）——跨构建
   对照日志必然得出假结论；日志对照必须同一次构建的输出。
-- 编译器二进制陈旧检测：run 脚本默认拒绝早于源码 mtime 的编译器
-  （`ZIG_CO_ALLOW_STALE=1` 放行）；**构建输出必须看到「构建成功」行**，`find work/zig-src/src -newer build/stage3/bin/zig` 自检 stale。
+- 编译器二进制陈旧检测：**按内容指纹，不按 mtime**（2026-09-11 改）。`work/build.sh` 构建成功时
+  把源码树（`src/` + `lib/std/` + `build.zig`）的 sha256 写入 `work/zig-src/build/stage3/.source-stamp`，
+  `work/run.sh` 在跑矩阵前重算并比对，不一致则拒绝（`ZIG_CO_ALLOW_STALE=1` 放行）。
+  判定逻辑集中在 `work/source-stamp.sh`（两脚本 source 同一份，防止范围走偏而静默失效）。
+  改 mtime 的原因：`git pull` 与切分支会刷新文件时间而**内容未变**，导致每次 pull 后误报；
+  且旧范围只含 `lib/std/zig`，漏掉 `lib/std/ztask.zig` 等顶层文件。
+  **构建输出必须看到「构建成功」行**；失败构建不会写新戳，旧戳继续描述磁盘上那个旧二进制（语义正确）。
 - 取证插桩统一 env 开关（如 `ZFN_DEBUG_ANYTYPE`），仅 env 开启时打印，收口前 grep 确认 0 残留；
   插桩清理本身要过全量矩阵。
 

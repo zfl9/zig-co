@@ -78,6 +78,13 @@ esac
 PROJ_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ZIG_SRC="$PROJ_ROOT/work/zig-src"
 PREFIX="build/stage3"
+
+# Source fingerprint helpers, shared with run.sh so the two agree on what the compiler is
+# built from (see that file for why mtime cannot be used here).
+# shellcheck source=source-stamp.sh
+source "$PROJ_ROOT/work/source-stamp.sh"
+SOURCE_STAMP="$(zig_co_source_stamp_path "$ZIG_SRC")"
+
 # Parallelism for the make/gcc half only, i.e. the bootstrap that compiles 11 C/C++
 # translation units, two of them ~230-250MB of generated C. Unbounded would risk
 # exhausting memory on smaller machines, serial is far too slow, and -j6 keeps neither
@@ -169,6 +176,10 @@ on_exit() {
     # unreliable, because instrumentation lines ("error: z-tmp ...") trip a
     # grep-based verdict.
     if [ "$rc" -eq 0 ] && grep -q "BUILD_DONE" "$LOG_FILE"; then
+        # Record what the new binary was built from, so run.sh can detect a source tree that
+        # has moved on. Only on success: a failed build leaves the previous stamp in place,
+        # which correctly keeps describing the binary still on disk.
+        zig_co_source_fingerprint "$ZIG_SRC" > "$SOURCE_STAMP"
         echo "==== BUILD OK - log: $LOG_FILE ===="
     else
         echo ""

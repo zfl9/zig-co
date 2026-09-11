@@ -241,6 +241,9 @@ work/log/build.pid           # 后台 PID 句柄
 
 要点速览（V86 单 LLVM 模式）：
 - `work/build.sh` 单入口（bootstrap 树齐备则增量，否则全量；`--full` / `--incremental` 可强制）
+- 编译器陈旧检测：按**内容指纹**（非 mtime）——`build.sh` 构建成功时把 `src/` + `lib/std/` +
+  `build.zig` 的摘要写入 `work/zig-src/build/stage3/.source-stamp`，`run.sh` 跑矩阵前比对，
+  不一致即拒绝（`ZIG_CO_ALLOW_STALE=1` 放行）。共用实现见 `work/source-stamp.sh`。
 - 测试循环：`zig ast-check`（0.03s）→ `-fno-emit-bin` 编译验证（~3s）→ `build-exe` 运行
 - 缓存：全部落项目内，无系统路径，且**按消费者分离**，避免一方整删误伤另一方——
   构建（zig2）用 `work/zig-src/.zig-cache` + `work/zig-src/.zig-global-cache`

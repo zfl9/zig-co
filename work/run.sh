@@ -88,16 +88,21 @@ trap 'rm -f "$PID_FILE"; sleep 0.2' EXIT
 
 # [slim V86] home-grown backends removed, always LLVM (-fllvm equals default).
 Z_BASE="$PROJ_ROOT/work/zig-src/build/stage3/bin/zig"
+# shellcheck source=source-stamp.sh
+source "$SCRIPT_DIR/source-stamp.sh"
+SOURCE_STAMP="$(zig_co_source_stamp_path "$PROJ_ROOT/work/zig-src")"
 
-# Staleness check: compiler binary older than newest sources -> results untrusted,
-# refuse to run with an error. Covers src/ and lib/std/ (AstGen/Sema live in the
-# latter). ZIG_CO_ALLOW_STALE=1 admits.
+# Staleness check: the compiler must have been built from the sources as they are now, or
+# $SHORT results are untrusted. Compares the fingerprint recorded by build.sh against a
+# fresh one. Timestamps cannot answer this question: a git pull or a branch checkout
+# rewrites file times without changing content, so the previous mtime comparison refused to
+# run after every pull even when the binary still matched the tree exactly.
+# ZIG_CO_ALLOW_STALE=1 admits an unbuilt tree explicitly.
 if [ -z "${ZIG_CO_Z:-}" ] && [ "${ZIG_CO_ALLOW_STALE:-}" != "1" ] && [ -x "$Z_BASE" ]; then
-    stale=$(find "$PROJ_ROOT/work/zig-src/src" \
-                 "$PROJ_ROOT/work/zig-src/lib/std/zig" \
-                 -name '*.zig' -newer "$Z_BASE" -print -quit 2>/dev/null)
-    if [ -n "$stale" ]; then
-        echo "ERROR: compiler $Z_BASE older than newest sources (e.g. ${stale#$PROJ_ROOT/}), $SHORT results untrusted." >&2
+    recorded=$(cat "$SOURCE_STAMP" 2>/dev/null || echo none)
+    current=$(zig_co_source_fingerprint "$PROJ_ROOT/work/zig-src")
+    if [ "$recorded" != "$current" ]; then
+        echo "ERROR: compiler $Z_BASE does not match the current sources, $SHORT results untrusted." >&2
         echo "  rebuild first: ./work/build.sh ; or ZIG_CO_ALLOW_STALE=1 to admit explicitly." >&2
         exit 2
     fi
