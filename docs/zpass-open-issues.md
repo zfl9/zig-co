@@ -11,26 +11,19 @@
 
 ### 0.1 `tests/`（320 例，forward）
 
-同一份代码、同一矩阵，只改编译预算 `ZIG_CO_CC_T`，结论完全不同：
+当前水位（B1 修复后，`run-tests.sh -j16`）：**182 pass / 117 reject / 5 runfail / 16 crash**。
 
-| 编译预算 | pass | reject | runfail | compiled | timeout | crash | total |
-|---|---|---|---|---|---|---|---|
-| 60s（当前默认） | 134 | 114 | 4 | 0 | **66** | **2** | 320 |
-| 300s（历史默认） | 134 | 114 | 4 | 0 | **58** | **10** | 320 |
-| **900s** | **134** | **114** | **4** | 0 | **0** | **68** | 320 |
+| 编译预算 | pass | reject | runfail | timeout | crash | total |
+|---|---|---|---|---|---|---|
+| 60s（默认） | 182 | 117 | 5 | 0 | 16 | 320 |
+| **900s** | **182** | **117** | **5** | **0** | **16** | 320 |
 
-**结论一：`pass` / `reject` / `runfail` 三项与预算完全无关**（恒为 134/114/4）。预算只
-决定"崩溃例"被归到 `crash` 还是 `timeout`，即它**不影响通过率，只影响对崩溃的可见度**。
+**结论：预算已不是判定旋钮。** B1 修前，崩溃例先白跑 300–900s 再 SIGABRT，小预算会把 `crash`
+显示成 `timeout`（900s 见 68、300s 见 10、60s 见 2）；B1 修后剩余 16 例均在预算内快速失败，
+60s 与 900s **逐项一致**，`timeout=0`。默认值 60s 即可，无需再调大。
 
-**结论二：58 个 TIMEOUT 没有一个是真挂起。** 在 900s 预算下 `timeout=0`，它们全部完成
-编译并 **崩溃**（真实耗时 300–900s，随后 SIGABRT）。
-
-因此：
-
-- `tests/` 的真实水位是 **134 pass / 114 reject / 4 runfail / 68 crash**。
-- 预算越小，`crash` 越被 `timeout` 掩盖：900s 见 68 例，300s 只见 10 例，60s 只见 2 例。
-- 114 个 reject 是编译器"优雅拒绝"了本应合法编译的程序，属功能面缺口（多为 §1 的崩溃
-  路径之前的更早关卡，或 NYI 形状）。
+> 历史记录（B1 修前，已不适用）：134 pass / 114 reject / 4 runfail / 68 crash；预算只影响
+> 崩溃可见度，`pass`/`reject`/`runfail` 三项与预算无关。
 
 ### 0.2 其余 suite
 
@@ -44,34 +37,33 @@
 
 ## 1. 编译器功能面 bug（P0，阻塞 `tests/` 转绿）
 
-68 个 crash 的签名归并（每例取栈顶首个可识别帧）：
+16 个 crash 的签名归并（每例取栈顶首个可识别帧）：
 
 | 编号 | 签名 | 例数 | 性质 |
 |---|---|---|---|
-| **B1** | `z_lower.zig:9891` `findUnskippedRec` | **53** | 无限/超深递归 → 栈耗尽 → SIGABRT |
-| **B2** | `InternPool.zig:10560` `childType` unreachable | 9 | F1 族（`lowerLeaf` 类型推导） |
-| **B3** | LLVM `Builder.zig` assert（`callInner` / `loadAtomic`） | 3 | C3 族（泛型方法链 / union 载荷） |
-| **B4** | `codegen/llvm.zig:4836` `resolveInst`（`air.value` 为 null） | 2 | slice 参数/写回 |
+| **B2** | `z_lower.zig:1525` / `:784` `alloc` 元素类型 `childType` unreachable | 9 | F1 族（类型推导） |
+| **B3** | LLVM `Builder.zig` assert（`callInner:6022` / `loadAtomic:5642`） | 3 | C3 族（泛型方法链 / union 载荷） |
+| **B4** | `codegen/llvm.zig:9949` `resolveInst`（`air.value` 为 null） | 3 | slice 参数/写回 |
 | **B5** | LLVM `Instruction does not dominate all uses!` | 1 | `zip-for-cross` |
 
-### B1 `findUnskippedRec` 无限递归（53 例，最高优先级）
+### B1 已修：`writeBodyAt` 悬垂借用（原 53 例）
 
-- 栈顶：`z_lower.zig:9891`（`tags[@intFromEnum(inst)]`），递归点在 `:9906` / `:9896`，
-  上层 `:9876 findUnskipped` → `:9496 expandDrive` → `:302 lowerFnBody`。
-- 触发面极广：`basic-loop`、`basic-yield`、`basic-params-yield` 这类**最基础**的
-  循环/挂起形状即命中，说明不是边角。
-- **同一根因同时解释 §2 的"慢"**：递归失控时先耗数百秒，再栈耗尽崩溃。修掉它，
-  编译预算问题（§2）大概率同步消失。
-- 受影响例（53）：`alloc-free-cross` 之外的
-  `arraylist-param-cross`、`cancel-comptime-cond-cross`、`comptime-const-arg-alt`、
-  `control-loop-continue-label`、`int-trunc-chain-snapshot`、`locals-acc-expr`、
-  `locals-complex`、`nested-single-2yields*`、`basic-yield`、`basic-loop`、
-  `basic-params-yield`、`callback-cross-yield`、`tuple-anon-index-cross-suspend`、
-  `stress-multi-task`、`zcall-discard` …（完整名单见 §6 复现命令）。
+**原诊断（`findUnskippedRec` 无限递归）不成立**：该函数有 depth 上限 8。真实栈顶是
+`index out of bounds: index 2863311530`（`0xAAAAAAAA` = Zig debug allocator 的释放内存填充值）。
 
-### B2 `InternPool.zig:10560 childType` unreachable（9 例）
+根因在 `z_lower.zig` `writeBodyAt()`：`other_arm` 是从 `sema.air_extra.items` 借用的切片，
+随后的 `sema.addExtra(...)` 可能 realloc 掉 `air_extra` 使其悬垂，再 `appendSliceAssumeCapacity`
+就把释放内存（`0xAA`）拷进了 AIR body → `tags[0xAAAAAAAA]` 越界。修法：在 `addExtra` 前把该臂
+拷进自有 `ArrayList`。
 
-- 与既有记录 F1 同族（`lowerLeaf:1525` 经 `dataOf(...).ty.childType` 触达 unreachable）。
+效果：crash **68 → 16**，pass **134 → 182**（详见 `docs/progress.md`）。其余 ~30 个变异点经逐一
+核对，均用自有缓冲或已先拷贝，此为唯一遗漏点。
+
+### B2 `childType` unreachable（9 例）
+
+- 触发点 `z_lower.zig:1525`（`lowerLeaf` 的 alloc 扫描）与 `:784`（另一处同形扫描），均经
+  `dataOf(...).ty.childType` 触达 `InternPool` 的 unreachable：alloc 的元素类型不是指针/数组。
+- 与既有记录 F1 同族（"print-in-z_fn"假设）。
 - 例：`alloc-free-cross`、`cancel-basic`、`cancel-in-loop`、`control-defer-in-loop`、
   `crypto-random-cross`、`fmt-bufprint-cross`、`sort-slice-cross`、`task-pointer`、
   `zfn-calls-plain-fn`。
@@ -79,42 +71,40 @@
   但 `sort-slice-cross` / `task-pointer` 等是否也有 print 需逐例复核（原记录的"13 文件"
   口径需重新对账）。
 
-### B3/B4/B5（共 6 例）
+### B3/B4/B5（共 7 例）
 
 | 例 | 签名 |
 |---|---|
-| `methodchain-arena-cross` | `Builder.callInner` assert（实参类型与形参不符） |
-| `opt-if-capture-orelse` | `Builder.loadAtomic` assert（指针类型不符） |
+| `methodchain-arena-cross` | `Builder.zig:6022` `callInner` assert（实参类型与形参不符） |
+| `opt-if-capture-orelse` | `Builder.zig:5642` `loadAtomic` assert（指针类型不符） |
 | `zcall-switch-enum-payload` | 同上 |
-| `slice-param-mut-cross` | `codegen/llvm.zig:4836 resolveInst`（`air.value` 为 null） |
+| `comptime-const-arg-alt` | `codegen/llvm.zig:9949 resolveInst`（`air.value` 为 null） |
+| `slice-param-mut-cross` | 同上 |
 | `slice-return-writeback` | 同上 |
 | `zip-for-cross` | `Instruction does not dominate all uses!` |
+
+（`comptime-const-arg-alt` 原在 B1 名单，B1 修后编译推进到此处，与 B4 同一签名。）
 
 ### B6 其余功能缺口（非 crash，但堵用例）
 
 - F2：leaf 内 `@task()` → 干净拒（`z_yield marker NYI`），可用 resume-arg 信号范式绕过。
-- 114 个 reject 中的 `TODO (LLVM): z_yield/z_call marker reached codegen (z_lower NYI)`
+- 117 个 reject 中的 `TODO (LLVM): z_yield/z_call marker reached codegen (z_lower NYI)`
   族，属明确的未实现形状（fail-fast 设计，非缺陷）。
 
 ---
 
 ## 2. 编译预算与判定（harness 语义）
 
-### H1 小预算会把 CRASH 误报为 TIMEOUT
+### H1 已消解：预算不再是判定旋钮
 
-实测（`-j1` 单跑 vs 并行）：
+B1 修前，部分崩溃例先白跑 300–900s 再 SIGABRT，小预算把它们显示成 TIMEOUT，因此必须
+`ZIG_CO_CC_T=900` 才能看到真实分类。
 
-| 用例 | 单跑 | 并行（4 路） | 判定漂移 |
-|---|---|---|---|
-| `array-dynamic-index-snapshot` | 41s → CRASH | >60s → TIMEOUT | CRASH 被吞 |
-| `cancel-in-loop` | — | 300s 内未完成 | 900s 内 → CRASH |
-| `comptime-const-arg-alt` | — | 300s 内未完成 | 900s 内 → CRASH |
+B1 修后实测（`run-tests.sh -j16`）：**60s 与 900s 结果逐项一致**（182/117/5/0/16，`timeout=0`）。
+剩余 16 例均在预算内快速失败，默认 60s 即可。详见 §0.1。
 
-**结论**：`CC_T` 在当前代码状态下不是"性能旋钮"，而是**判定正确性旋钮**。
-要拿到真实分类必须 `ZIG_CO_CC_T=900`；`60`/`300` 都会把崩例显示成 TIMEOUT。
-
-> 待裁定：默认值取 60（快，但 68 个崩例中只见 2 个）、300（历史值，只见 10 个）还是
-> 900（真实，全量约 50 分钟）。修掉 B1 后此问题预计自然消解，届时 60 秒足够。
+> 历史记录（B1 修前）：`array-dynamic-index-snapshot` 单跑 41s → CRASH、并行 >60s → TIMEOUT；
+> `cancel-in-loop` / `comptime-const-arg-alt` 300s 内未完成、900s 内 → CRASH。
 
 ### H2 已修：bash 信号消息污染 verdict 流
 
@@ -203,12 +193,12 @@ arity/字段错误而非本意错误。
 
 ## 5. 待裁定（需人工确认）
 
-1. **`CC_T` 默认值**：60 / 300 / 900（见 H1）。
+1. ~~**`CC_T` 默认值**~~：已消解，默认 60s 与 900s 一致（见 H1）。
 2. **§3 假绿修法**：改注解对齐实际首错？还是修编译器使实际首错符合本意？后者更正确但
    涉及检查顺序（如 `must-contain` 与 `z_call in plain fn` 的先后）。
 3. **§4.3 断言风格**：统一为 `return error.X`，还是保留"原稿还原"的 `@panic`？
 4. **§4.4**：补断言会引入原稿没有的校验，与"只动 API 面"纪律冲突，是否放行。
-5. **B1 优先级**：53 例共因，建议列为 phase-2 之前的 P0。
+5. ~~**B1 优先级**~~：已修（见 §1）。
 
 ---
 
@@ -216,9 +206,9 @@ arity/字段错误而非本意错误。
 
 ```bash
 ./work/run-reject.sh                                        # 15 例，应全 REJECT
-ZIG_CO_CC_T=900 ./work/run-tests.sh                         # 真实水位（约 50 分钟）
-ZIG_CO_CC_T=900 ./work/run-tests.sh -j1 basic-loop          # B1 最小复现（CRASH）
-grep '^crash: ' work/tmp/full-tests-900.out                 # 68 例名单
+./work/run-tests.sh                                         # 真实水位（默认 60s 已足够）
+./work/run-tests.sh -j1 basic-loop                          # 原 B1 形状，现应 PASS
+grep '^crash: ' work/log/run-tests/matrix.log              # 16 例名单
 ```
 
 崩溃签名速查：
