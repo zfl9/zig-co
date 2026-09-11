@@ -9762,8 +9762,19 @@ pub const FuncGen = struct {
         self.z_arg_ordinal += 1;
         if (is_user_arg) {
             const inst_ty = self.typeOfIndex(inst);
-            const llvm_ty = try o.lowerType(pt, inst_ty);
-            return (try o.builder.undefConst(llvm_ty)).toValue();
+            // A by-ref argument is seen by the body as a pointer to the type, the shape the
+            // ABI hands over for it (see the parameter lowering: a by-ref type keeps the
+            // pointer, everything else is loaded out of one). Fabricating the value instead
+            // leaves every by-ref consumer with a type it does not expect - a call argument
+            // that must match the callee's pointer parameter, or a gepStruct + load for an
+            // optional/union payload - and that trips a Builder assert before the body's
+            // marker can be reported. Undef is enough because z_lower either rewrote the
+            // uses into frame loads or left the body to be rejected at its marker.
+            const llvm_arg_ty = if (isByRef(inst_ty, zcu))
+                try o.lowerType(pt, try pt.singleMutPtrType(inst_ty))
+            else
+                try o.lowerType(pt, inst_ty);
+            return (try o.builder.undefConst(llvm_arg_ty)).toValue();
         }
         const arg_val = self.args[self.arg_index];
         self.arg_index += 1;

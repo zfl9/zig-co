@@ -4109,3 +4109,52 @@ try sema.air_instructions.append(gpa, .{ .tag = .alloc, .data = .{ .ty = arg_ty 
 暴露，与 B1 修后同一模式——修好一层，下一层浮出，而非掩盖）。
 
 **文档**：`zpass-open-issues.md` §0.1/§1/§2 水位与台账同步（B2 从 crash 表移至“已修”）。
+
+---
+
+### B3 根治：z_fn 用户形参的 by-ref 表示（2026-09-11 续 14）
+
+**症状**：3 例在编译期撞 LLVM Builder 断言——`methodchain-arena-cross` 撞 `callInner:6022`
+（实参类型与形参不符），`opt-if-capture-orelse` / `zcall-switch-enum-payload` 撞
+`loadAtomic:5642`（待 load 的不是指针）。
+
+**定位方法**：用 zig 官方调试选项 `--verbose-air`（经 `ZIG_CO_ZFLAGS` 传给 `run-tests.sh`，
+不手拼命令行）dump 出失败函数的完整 AIR，直接看到矛盾：`worker`/`job` 里
+`%0 = arg(?u32, 0)` / `arg(mem.Allocator, 0)` 是**值**，而 codegen 却按 **by-ref**（指针）处理它。
+
+**根因在 ABI 降型与 `airArg` 造值的不一致**。actor ABI 只把尾部 `(task,frame,result)` 降型，
+**前置用户形参在 LLVM 原型里没有对应形参**（`iterateParamTypes` 的 `z_skip`），`airArg` 为此造
+undef 顶替。但它造的是**按值 undef**，而目标层的约定是：**Zig 侧 by-ref 的类型，其 AIR arg 值
+是指向该类型的指针**——`codegen/llvm.zig` 的参数降型里 `.byref`/`.byval` 两条路径均如此
+（by-ref 类型保留指针，其余从指针里 load）。于是每逢 by-ref 消费点就与预期不符：
+
+| 例 | 消费点 |
+|---|---|
+| `methodchain-arena-cross` | `%8 = call(<fn (mem.Allocator) …, [%0])`，`mem.Allocator` 是 struct ⇒ by-ref ⇒ 形参是 `*mem.Allocator` |
+| `opt-if-capture-orelse` | `%11 = is_non_null(%0)`，`?u32` 的 `isByRef` = true ⇒ `optCmpNull` 做 `gepStruct` 需指针 |
+| `zcall-switch-enum-payload` | `get_union_tag` 对 `%0: Ev`（union ⇒ by-ref） |
+
+三者是同一个 bug，修改点仅 `airArg` 的 z-pass 分支（+13/−2）。
+
+**为何不能只改一处消费点**：by-ref 消费点在这份 codegen 里有**近百处**（`isByRef` 调用点近 90），
+逐个防不可行且会把错误藏得更深。**为何 undef 够用**：z_lower 要么把用户 arg 的用处改写成帧载入
+（真正降低时无任何 use），要么放弃降低、把 body 留给标记拒绝；崩在前者是因为拒绝发生在更后的
+标记处，而已有的 by-ref 消费点先撞上错误类型。本修把 3 例从 crash 变为**干净 REJECT**
+（`z_call marker reached codegen`），而非让它们通过——与其他簇修后同一模式。
+
+**验证**
+
+| 项 | 结果 |
+|---|---|
+| 单跑 B3 三例 | crash **3 → 0**：3 例均转干净 REJECT |
+| `run-tests.sh`（60s） | **185 / 126 / 5 / 0 / 4**（320） |
+| `run-tests.sh`（900s） | **185 / 126 / 5 / 0 / 4** ⇒ H1 结论仍成立 |
+| `run-probe.sh` | **111 / 13 / 0 / 0**（124） |
+| `run-reject.sh` | **0 / 15 / 0 / 0**（15） |
+| ast-check | 通过 |
+
+**无误差账**：crash 7 → 4（-3），reject 123 → 126（+3），**pass 不变（185）** ⇒ 无一是误伤。
+剩余 4 例正是 B4(3) + B5(1)。
+
+**方法学**：本轮 `--verbose-air` 一步定位（对比 B2 需读三处扫描代码），比静态推断快得多。
+AIR 里“`arg(?u32,0)` 是值而 codegen 按指针处理”这个矛盾肉眼可见。

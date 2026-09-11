@@ -11,16 +11,16 @@
 
 ### 0.1 `tests/`（320 例，forward）
 
-当前水位（B2 修复后，`run-tests.sh -j16`）：**185 pass / 123 reject / 5 runfail / 7 crash**。
+当前水位（B3 修复后，`run-tests.sh -j16`）：**185 pass / 126 reject / 5 runfail / 4 crash**。
 
 | 编译预算 | pass | reject | runfail | timeout | crash | total |
 |---|---|---|---|---|---|---|
-| 60s（默认） | 185 | 123 | 5 | 0 | 7 | 320 |
-| **900s** | **185** | **123** | **5** | **0** | **7** | 320 |
+| 60s（默认） | 185 | 126 | 5 | 0 | 4 | 320 |
+| **900s** | **185** | **126** | **5** | **0** | **4** | 320 |
 
 **结论：预算已不是判定旋钮。** B1 修前，崩溃例先白跑 300–900s 再 SIGABRT，小预算会把 `crash`
 显示成 `timeout`（900s 见 68、300s 见 10、60s 见 2）；B1 修后剩余各例均在预算内快速失败，
-B2 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。默认值 60s 即可，无需再调大。
+B2/B3 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。默认值 60s 即可，无需再调大。
 
 > 历史记录（B1 修前，已不适用）：134 pass / 114 reject / 4 runfail / 68 crash；预算只影响
 > 崩溃可见度，`pass`/`reject`/`runfail` 三项与预算无关。
@@ -37,11 +37,10 @@ B2 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。默认值 
 
 ## 1. 编译器功能面 bug（P0，阻塞 `tests/` 转绿）
 
-7 个 crash 的签名归并（每例取栈顶首个可识别帧）：
+4 个 crash 的签名归并（每例取栈顶首个可识别帧）：
 
 | 编号 | 签名 | 例数 | 性质 |
 |---|---|---|---|
-| **B3** | LLVM `Builder.zig` assert（`callInner:6022` / `loadAtomic:5642`） | 3 | C3 族（泛型方法链 / union 载荷） |
 | **B4** | `codegen/llvm.zig:9949` `resolveInst`（`air.value` 为 null） | 3 | slice 参数/写回 |
 | **B5** | LLVM `Instruction does not dominate all uses!` | 1 | `zip-for-cross` |
 
@@ -83,13 +82,34 @@ referenced at runtime”），其 `.ty` 字段装的是**参数类型**而非指
 暴露，与 B1 修后同一模式）。原记录的“F1 族 / print-in-z_fn 假设”**不成立**：崩溃与 print 无关，
 trigger 是通用调用的运行期参数。
 
-### B3/B4/B5（共 7 例）
+### B3 已修：z_fn 用户形参的 by-ref 表示（原 3 例）
+
+**根因在 ABI 降型与 `airArg` 造值的不一致。** actor ABI 只把尾部 `(task,frame,result)` 降型，
+**前置用户形参在 LLVM 原型里没有对应形参**，`airArg` 为此造一个 undef 顶替。但它造的是
+**按值 undef**，而目标层的约定是：**Zig 侧 by-ref 的类型，其 AIR arg 值是指向该类型的指针**
+（`codegen/llvm.zig` 参数降型里，`.byref`/`.byval` 两条路径均如此：by-ref 类型保留指针，
+其余从指针里 load）。于是每逢 by-ref 消费点就与预期不符：
+
+| 例 | 消费点 | 结果 |
+|---|---|---|
+| `methodchain-arena-cross` | `%8 = call(<fn (mem.Allocator) …, [%0])`，而 `mem.Allocator` 是 struct ⇒ by-ref | 形参是 `*mem.Allocator`、实参是按值 undef ⇒ `callInner` 断言 |
+| `opt-if-capture-orelse` | `%11 = is_non_null(%0)`，`?u32` 的 `isByRef` = true | `optCmpNull` 做 `gepStruct` 需指针 ⇒ `loadAtomic` 断言 |
+| `zcall-switch-enum-payload` | `get_union_tag` 对 `%0: Ev`（union ⇒ by-ref） | 同上 |
+
+三者是**同一个 bug**。修改点：`airArg` 的 z-pass 分支按同一谓词 `isByRef` 造指针形 undef
+（`pt.singleMutPtrType` + `lowerType`，与 2637 行 debug 形参的既有写法同源）。
+
+**为何 undef 够用**：z_lower 要么把用户 arg 的用处改写成帧载入（真正降低时无任何 use），
+要么放弃降低、把 body 留给标记拒绝。**崩在前者**是因为拒绝发生在更后的标记处，而已有的
+by-ref 消费点先撞上错误类型——所以本修把 3 例从 crash 变为**干净 REJECT**
+（`z_call marker reached codegen`），而非让它们通过。
+
+效果：crash **7 → 4**，reject **123 → 126**，pass 不变（185）⇒ 无一是误伤。
+
+### B4/B5（共 4 例）
 
 | 例 | 签名 |
 |---|---|
-| `methodchain-arena-cross` | `Builder.zig:6022` `callInner` assert（实参类型与形参不符） |
-| `opt-if-capture-orelse` | `Builder.zig:5642` `loadAtomic` assert（指针类型不符） |
-| `zcall-switch-enum-payload` | 同上 |
 | `comptime-const-arg-alt` | `codegen/llvm.zig:9949 resolveInst`（`air.value` 为 null） |
 | `slice-param-mut-cross` | 同上 |
 | `slice-return-writeback` | 同上 |
@@ -113,8 +133,8 @@ B1 修前，部分崩溃例先白跑 300–900s 再 SIGABRT，小预算把它们
 `ZIG_CO_CC_T=900` 才能看到真实分类。
 
 B1 修后实测（`run-tests.sh -j16`）：**60s 与 900s 结果逐项一致**，`timeout=0`
-（B1 修后 182/117/5/0/16，B2 修后 185/123/5/0/7）。剩余各例均在预算内快速失败，
-默认 60s 即可。详见 §0.1。
+（B1 修后 182/117/5/0/16，B2 修后 185/123/5/0/7，B3 修后 185/126/5/0/4）。剩余各例均在
+预算内快速失败，默认 60s 即可。详见 §0.1。
 
 > 历史记录（B1 修前）：`array-dynamic-index-snapshot` 单跑 41s → CRASH、并行 >60s → TIMEOUT；
 > `cancel-in-loop` / `comptime-const-arg-alt` 300s 内未完成、900s 内 → CRASH。
@@ -221,7 +241,7 @@ arity/字段错误而非本意错误。
 ./work/run-reject.sh                                        # 15 例，应全 REJECT
 ./work/run-tests.sh                                         # 真实水位（默认 60s 已足够）
 ./work/run-tests.sh -j1 basic-loop                          # 原 B1 形状，现应 PASS
-grep '^crash: ' work/log/run-tests/matrix.log              # 7 例名单
+grep '^crash: ' work/log/run-tests/matrix.log              # 4 例名单
 ```
 
 崩溃签名速查：
