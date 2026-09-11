@@ -11,16 +11,19 @@
 
 ### 0.1 `tests/`（320 例，forward）
 
-当前水位（B3 修复后，`run-tests.sh -j16`）：**185 pass / 126 reject / 5 runfail / 4 crash**。
+当前水位（B4/B5 修复后，`run-tests.sh -j16`）：**189 pass / 126 reject / 5 runfail / 0 crash**。
+
+> **崩溃已清零。** 本轮清掉最后 4 例（B4 三例、B5 一例，见 §1 末两节），剩 5 例 runfail
+> （§3 末节待逐例定性）与 126 例 reject（§1 末节 B6）。
 
 | 编译预算 | pass | reject | runfail | timeout | crash | total |
 |---|---|---|---|---|---|---|
-| 60s（默认） | 185 | 126 | 5 | 0 | 4 | 320 |
-| **900s** | **185** | **126** | **5** | **0** | **4** | 320 |
+| 60s（默认） | 189 | 126 | 5 | 0 | 0 | 320 |
+| 900s | 189 | 126 | 5 | 0 | 0 | 320 |
 
 **结论：预算已不是判定旋钮。** B1 修前，崩溃例先白跑 300–900s 再 SIGABRT，小预算会把 `crash`
 显示成 `timeout`（900s 见 68、300s 见 10、60s 见 2）；B1 修后剩余各例均在预算内快速失败，
-B2/B3 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。默认值 60s 即可，无需再调大。
+B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。默认值 60s 即可，无需再调大。
 
 > 历史记录（B1 修前，已不适用）：134 pass / 114 reject / 4 runfail / 68 crash；预算只影响
 > 崩溃可见度，`pass`/`reject`/`runfail` 三项与预算无关。
@@ -106,22 +109,29 @@ by-ref 消费点先撞上错误类型——所以本修把 3 例从 crash 变为
 
 效果：crash **7 → 4**，reject **123 → 126**，pass 不变（185）⇒ 无一是误伤。
 
-### B4/B5（共 4 例）
+### B4/B5 已修：最后 4 例 crash 清零
 
-| 例 | 签名 |
-|---|---|
-| `comptime-const-arg-alt` | `codegen/llvm.zig:9949 resolveInst`（`air.value` 为 null） |
-| `slice-param-mut-cross` | 同上 |
-| `slice-return-writeback` | 同上 |
-| `zip-for-cross` | `Instruction does not dominate all uses!` |
+| 例 | 签名（修前） | 根因 |
+|---|---|---|
+| `comptime-const-arg-alt` | `codegen/llvm.zig:9949 resolveInst`（`air.value` 为 null） | **z_spawn 序幕插入点过早**：锚在 alloc 位置，但序幕要读全部用户实参，而 slice 实参（`array_to_slice`）物化在 alloc 之后，于是序幕按 SSA 读了一个尚未定义的指令 |
+| `slice-param-mut-cross` | 同上 | 同上 |
+| `slice-return-writeback` | 同上 | 同上 |
+| `zip-for-cross` | `Instruction does not dominate all uses!` | **循环前缀跃过点未分类**：回边重入落在容器之后，循环体里容器之前的前缀 def（for 脱糖的索引 load）在 resume 路上未执行，却被容器之后的成员读取；leaf 的跨界分类未覆盖此形状（compositor 侧的 `loopArmCrossingsOk` 早已处理同形） |
 
-（`comptime-const-arg-alt` 原在 B1 名单，B1 修后编译推进到此处，与 B4 同一签名。）
+修法各一：B4 把插入点改为“alloc 与同体实参定义位置的最大者”；B5 新增 `LoopRegion`
+（迭代区快照）+ `collectLoopRegions`（从挂起向上爬定位容器），前缀 def 入候选、容器之后的用点
+归 R 区跨界，store 由 splice **在臂头发射**（前缀不在被重建的臂内）。详见 `docs/progress.md`
+末两节。
+
+> 修前的一份错误诊断（“F1 族 / print-in-z_fn 假设”，B2 一节已否定）与另一份误导向猜测
+> （B5 “与 §7.53 同族：通用 def 用点漏投影”）均记录在各节：前者与 print 无关，
+> 后者分类已正确、真因在支配关系。两者的共同学训：**先 `--verbose-air`，再读分类代码**。
 
 ### B6 其余功能缺口（非 crash，但堵用例）
 
 - F2：leaf 内 `@task()` → 干净拒（`z_yield marker NYI`），可用 resume-arg 信号范式绕过。
-- 123 个 reject 中的 `TODO (LLVM): z_yield/z_call marker reached codegen (z_lower NYI)`
-  族，属明确的未实现形状（fail-fast 设计，非缺陷）。
+- 126 个 reject 中的 `TODO (LLVM): z_yield/z_call marker reached codegen (z_lower NYI)`
+  族与 `z_fn cannot mix z_call and @yield` 族，属明确的未实现形状（fail-fast 设计，非缺陷）。
 
 ---
 
@@ -133,8 +143,8 @@ B1 修前，部分崩溃例先白跑 300–900s 再 SIGABRT，小预算把它们
 `ZIG_CO_CC_T=900` 才能看到真实分类。
 
 B1 修后实测（`run-tests.sh -j16`）：**60s 与 900s 结果逐项一致**，`timeout=0`
-（B1 修后 182/117/5/0/16，B2 修后 185/123/5/0/7，B3 修后 185/126/5/0/4）。剩余各例均在
-预算内快速失败，默认 60s 即可。详见 §0.1。
+（B1 修后 182/117/5/0/16，B2 修后 185/123/5/0/7，B3 修后 185/126/5/0/4，
+B4/B5 修后 **189/126/5/0/0**）。剩余各例均在预算内快速失败，默认 60s 即可。详见 §0.1。
 
 > 历史记录（B1 修前）：`array-dynamic-index-snapshot` 单跑 41s → CRASH、并行 >60s → TIMEOUT；
 > `cancel-in-loop` / `comptime-const-arg-alt` 300s 内未完成、900s 内 → CRASH。
@@ -229,9 +239,14 @@ arity/字段错误而非本意错误。
 1. ~~**`CC_T` 默认值**~~：已消解，默认 60s 与 900s 一致（见 H1）。
 2. **§3 假绿修法**：改注解对齐实际首错？还是修编译器使实际首错符合本意？后者更正确但
    涉及检查顺序（如 `must-contain` 与 `z_call in plain fn` 的先后）。
-3. **§4.3 断言风格**：统一为 `return error.X`，还是保留"原稿还原"的 `@panic`？
-4. **§4.4**：补断言会引入原稿没有的校验，与"只动 API 面"纪律冲突，是否放行。
+3. **§4.3 断言风格**：统一为 `return error.X`，还是保留“原稿还原”的 `@panic`？
+4. **§4.4**：补断言会引入原稿没有的校验，与“只动 API 面”纪律冲突，是否放行。
 5. ~~**B1 优先级**~~：已修（见 §1）。
+6. **5 例 runfail 定性**：`net-epoll-timeout`、`net-graceful-shutdown`、`spawn-oom-handling`、
+   `task-oom`、`task-ptr-nested-zcall`——逐例判定是“编译器缺陷”还是“用例期望值问题”
+   （后者需改用例断言或口径；前者入 tests-bug/）。
+7. **126 例 reject 的下一层形状**：多为 `z_call marker reached codegen` / `mix z_call and @yield`
+   （未实现形状，fail-fast 设计）。按 ROI 排序见 phase-2 计划。
 
 ---
 
@@ -240,13 +255,14 @@ arity/字段错误而非本意错误。
 ```bash
 ./work/run-reject.sh                                        # 15 例，应全 REJECT
 ./work/run-tests.sh                                         # 真实水位（默认 60s 已足够）
-./work/run-tests.sh -j1 basic-loop                          # 原 B1 形状，现应 PASS
-grep '^crash: ' work/log/run-tests/matrix.log              # 4 例名单
+./work/run-tests.sh -j1 zip-for-cross                        # 原 B5 形状，现应 PASS
+./work/run-tests.sh -j1 slice-param-mut-cross                # 原 B4 形状，现应 PASS
+grep -E '^(crash|runfail): ' work/log/run-tests/matrix.log   # 应为空 / 5 例 runfail
 ```
 
-崩溃签名速查：
+崩溃签名速查（当前应无输出 = 无崩溃）：
 
 ```bash
-d=$(ls -dt work/log/run-tests-[0-9]*/ | head -1)
+d=work/log/run-tests
 grep -m1 -oE 'z_lower\.zig:[0-9]+|InternPool\.zig:[0-9]+' "$d/t_<case>.c.log"
 ```

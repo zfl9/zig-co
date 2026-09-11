@@ -4158,3 +4158,151 @@ undef 顶替。但它造的是**按值 undef**，而目标层的约定是：**Zi
 
 **方法学**：本轮 `--verbose-air` 一步定位（对比 B2 需读三处扫描代码），比静态推断快得多。
 AIR 里“`arg(?u32,0)` 是值而 codegen 按指针处理”这个矛盾肉眼可见。
+
+---
+
+### B4 根治：z_spawn 序幕插入点晚于它读取的一切（crash 3 例）
+
+**现象**：`codegen/llvm.zig:9949 resolveInst` 对 `air.value()` 的返回值取 `.?` 失败
+（`attempt to use null value`）；三个用例分别是 comptime 常量实参、挂起后写回 slice 参数、
+返回 slice 写回。
+
+**根因在插入点，不在取值**。`expandSpawnOne` 把 Task 序幕（`task_init_insts`）锚在**alloc 的位置**：
+alloc 之后立刻插入。而序幕要读两样东西——alloc 的结果与**全部用户实参**。Sema 把实参发在
+其表达式所在处，而 slice 实参要到最后才物化（`array_to_slice`），**落在 alloc 之后**，于是：
+
+```
+%27 = slice_elem_ptr(...)      // alloc 靠 alloc 锚定，序幕插在这里
+%154 = bitcast(...)
+%158 = store(%157, %35)        // 读 %35 —— 定义在下面！
+...
+%35 = array_to_slice([]u32, %27)   // 真正的定义点
+%36 = call(... job ..., [%35, %146, ...])
+```
+
+序幕按 SSA 读了一个尚未定义的指令 → 支配关系破坏 → `air.value` 对该未物化值返 null →
+codegen 取 `.?` 崩溃。（`--verbose-air` 一眼可见：store 的 rhs 编号大于它自己。）
+
+**修法**：插入点 = **alloc 与同体实参定义位置的最大者**；若该位置越过调用点则拒绝
+（`task_init_pos >= param_pos`）。跨体外层定义的实参本就支配序幕，不参与取最大——内层调用
+的操作数在构造上要么同体、要么在外层。
+
+```zig
+var task_init_pos = alloc_pos;
+for (user_args_owned.items) |user_arg| {
+    const user_arg_idx = user_arg.toIndexAllowNone() orelse continue; // comptime ref: no position
+    const user_arg_loc = locateMarkerBody(sema, user_arg_idx) orelse return false;
+    const same_body = user_arg_loc.owner == marker_body_loc.owner and
+        user_arg_loc.arm == marker_body_loc.arm;
+    if (!same_body) continue;
+    if (user_arg_loc.pos > task_init_pos) task_init_pos = user_arg_loc.pos;
+}
+if (task_init_pos >= param_pos) return false; // the prologue must stay ahead of the call
+```
+
+**为何不用“把实参先存进临时变量”**：那要自己发明物化点与生命周期，而“晚于所有读取者”
+是 SSA 的既有规则，零新机制、零新指令。
+
+### B5 根治：循环迭代区的跳过前缀跨界（crash 1 例）
+
+**现象**：`LLVM ERROR: Instruction does not dominate all uses!`（`zip-for-cross`，`for (a, b)` 双迭代）。
+
+**根因在支配关系，不在投影**。原记录怀疑与 §7.53 同族（嵌套用点漏投影），实测不是：该处
+分类已正确。真正的原因是**循环自己的回边会跳过循环头**：挂起在容器（cond 块）内，而 resume 靠
+dispatch 直接跳进容器内的 R 标签，于是**回边重入点落在容器之后**——循环体里容器**之前**的前缀
+成员（for 脱糖把索引 load 提到了 cond 块之前）在这一轮的 resume 路上**根本没执行**。
+
+```
+loop { [%17 = load(usize, %15) , cond_block(cont_br → 挂起臂) , %44 = add(%17, 1) , repeat] }
+                  ↑ 前缀：resume 跳过                        ↑ 容器之后：resume 执行，却读 %17
+```
+
+leaf 的跨界分类只看“是否在挂起体之后 / 是否跨容器”，**循环前缀不在任一判据内** → 无 spill 边 →
+无物化 → 臂尾直引非支配 def。对照 compositor 侧：`loopArmCrossingsOk` 早已处理同形
+（`pre_body`/`post_body`，注释写着“the resume road skips the pre-code that produced the operand”）——
+**leaf 侧一直缺这件对应物，本次补齐**。
+
+**修法（与 compositor 同构，三处）**：
+
+1. `LoopRegion`（新，Part 5 前）：一个把挂起包在里面的循环——`body`（survey 体号）、
+   `container_pos`（挂住挂起的那个直接成员的位置）、`idx_of`（成员位置表）。`resumePos` 判定
+   “在本迭代 resume 侧”（严格在容器之后），深层成员经 body_of 投影到最外层直接成员，与
+   `suspendBodyPos` 同法。
+2. `collectLoopRegions`（新）：从挂起所在体经 `body_of` 向上爬；某层父体是 loop body 时，
+   **爬过的那个指令就是挂住挂起的容器**，前缀/后缀由此切开；前缀的非常量 def 加入 slot 候选。
+   爬升顶到 main body 即返回（正常终止）。挂起自身所在体**不构成 region**：它若是 loop body，
+   臂快照 `arm_insts` 就是该体，前缀已被既有候选循环覆盖（不重复登记）。
+3. 分类与发射：`inLoopResumeRegion(user)` 判为跨界（新增两支，普通 def 用点与 z_yield 值用点
+   各一支）；前缀 def 的 **store 由 splice 在臂头发射**（新增 `z_prefix_stores` 表 + 发射段）——
+   它的 def 在循环体里、不在被重建的臂内，所以“store 紧跟 def”的常规放置对它不适用；
+   臂头在入口路上恰在前缀之后、挂起之前，resume 路跳过它并走 resume head 的 current-load。
+
+**语义自证**：`zip-for-cross` 期望 72 = (1+10+1)+(2+20+2)+(3+30+3)，即每轮 resume 后的
+`x` 与**本轮的索引**都要正确（索引错则该轮多加/少加甚至不终止）。实测 PASS ⇒ 每轮 store/load
+配对正确。
+
+**验证**
+
+| 项 | 结果 |
+|---|---|
+| B4 三例 | 全部 **PASS**（此前 crash） |
+| B5 `zip-for-cross` | **PASS** |
+| `run-tests.sh` | **189 / 126 / 5 / 0 / 0**（320）⇒ **crash 清零** |
+| `run-probe.sh`（Debug） | **111 / 13 / 0 / 0**（124） |
+| `run-probe.sh`（ReleaseFast） | **111 / 13 / 0 / 0**，与 Debug **reject 集逐字一致** |
+| `run-reject.sh` | **0 / 15 / 0 / 0**（15） |
+| `run-bug.sh` | **0 / 3 / 0 / 0**（3，在账症状不变） |
+| ast-check | 通过 |
+
+**无误差账**：pass 185 → 189（+4），reject 126 不变，runfail 5 不变，crash 4 → 0 ⇒
+四例全是修复、零误伤、零新拒。
+
+**方法学**：两例都靠 `--verbose-air` / `--verbose-llvm-ir` 一步定位——B4 看 store 的 rhs 编号，
+B5 看 `%26` 定义在 `Loop` 头而 `Block1` 能从 `ZLabel1` 到达。静态读分类代码则可能误导向
+“投影漏了”（原记录的猜测）。
+
+## BodyRef/BodyCursor 重构：借用悬垂类的架构根治（2026-09-11，master）
+
+**起因（用户）**：`addExtra` 触发 realloc 导致悬垂借用已出三次（B1 `writeBodyAt`→`0xAA`；
+`expandSpawnOne` v6 decode 借用；region phase `members` 切片致 ReleaseFast 静默 decline），
+要求架构层面根治；随后追问“既然全基于索引，能否用 offset 句柄替代原生切片”并拍板
+“循环内逐次 `.get`、代理游标做到极致”，以及“回滚处加防护、静默出错最恐怖”。
+
+**设计**（`z_lower.zig` Part 2）：
+
+- `BodyRef{sema, off, len, extra_len}`：只存 offset，base 每次 `get()` 从 sema 现取。
+  两张表在单次 lowering 内 append-only（唯一收缩是 `ZSnapshot.restore` 回滚本身），
+  故 offset 天然稳定；orphan payload 永不释放，逻辑过期也只读到旧而映射的内存。
+  `get()` 含无条件双检（越界 / `items.len` 收缩即回滚穿越）→ `zIce`（`std.debug.panic`，
+  全构建模式响亮崩溃，`debug.assert` 在 release 会被剥离故不用）。
+- `BodyCursor{body, pos, end}`：纯 offset 游标，`next()` 内逐次重取 base——循环体内
+  append 写到哪张表都冲不掉迭代；`at()` 随机访问；`cursor()/range()` 构造期校验边界。
+- sema 存进句柄内（`Walker` 存 `sema` 字段的既有先例）：`h.get()`、`c.next()` 零线程参数。
+- 消费四规则（R1 永不具名 get 结果；R2 迭代一律 cursor；R3 改写被迭代体先拷快照；
+  R4 单语句整体消费直调 get）写进类型注释；`bodyOf` 退为 handle 构造原语与纯递归专用。
+- 回滚防护 = tripwire 而非 theater：`restore()` 本身 memcpy+截断、按构造正确，真正的
+  危险是“句柄跨越回滚存活”——`extra_len` 检查专抓此类；边界（句柄不出单次 lowering、
+  副作用 map 同理、全局键由 `zDropFrameKeys` 清）记在 `ZSnapshot` 注释。
+- `work/tools/audit-borrows.py`：R1/R2/R3/R4 + “回滚外收缩”机查（0 findings 入账）。
+
+**审计附带抓到的两处活隐患**（同类第四、五例，均容量相关、此前从未现形，构造性修复）：
+
+1. `emitSegFlow`：`.items(.data)` 绑定跨 `appendBitcast` 存活，重建段再读——指令表
+   realloc 即读 freed 内存（旧注释“分表不搬家”只对了一半：extra 不动，instructions 动）。
+2. `lowerCompLoop`：`orig_cond_body` 在发射 70 行后被第二遍 `for` 使用，中间全是
+   extra 增长调用——作者明知纪律（注释写了 slice hygiene）仍漏了第二处用点，正是
+   “非局部不变式靠人肉”的铁证。
+
+**验证**（stage3 `d7ebf018…` 起三轮迭代收敛，终版重建全过）：
+
+| 项 | 结果 |
+|---|---|
+| `run-tests.sh` | **189 / 126 / 5 / 0 / 0**（320，与重构前逐项一致） |
+| `run-probe.sh`（Debug） | **117 / 13**（130；116+新增 `bnd-region-switch-arm`） |
+| `run-probe.sh`（ReleaseFast） | **117 / 13**，与 Debug 逐项一致 |
+| `run-reject.sh` / `run-bug.sh` | **15 / 15**、**3 reject**，不变 |
+| audit 脚本 | **0 findings**（24 growth functions） |
+| 6 region 探针双模式 | 全 PASS |
+
+**结论**：行为零漂移；悬垂类 bug 从“靠 review 人肉”变为“构造上写不出”（新增长函数里的
+裸借用要么编不过，要么审计脚本标红）。付出的代价是约 200 处调用点的机械迁移，一次付清。

@@ -1,0 +1,31 @@
+const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
+// Probe: a value defined in an OUTER container, used after a suspend in an INNER container.
+// Structurally the outer def dominates the inner arm, so LLVM accepts it; but the resume road
+// jumps straight into the inner arm and never re-runs the outer container, so the value must
+// come from the frame. Expect 10.
+z_fn probe(src: *const [3]u32, flag: u32, flag2: u32) u32 {
+    var sum: u32 = 0;
+    if (flag == 1) {
+        const x = src[0]; // runtime load: a real SSA def inside the outer arm
+        if (flag2 == 2) {
+            _ = @yield();
+            sum += x;
+        }
+    }
+    return sum;
+}
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var src = [_]u32{ 10, 20, 30 };
+    const rt = try @spawn(gpa.allocator(), probe, .{ &src, @as(u32, 1), @as(u32, 2) });
+    while (rt.state == .yielded) @resume(rt, .{});
+    if (rt.state.done != 10) {
+        std.debug.print("FAIL outer-def-inner-suspend: got {d}\n", .{rt.state.done});
+        return error.Want10;
+    }
+    std.debug.print("ok outer-def-inner-suspend: {d}\n", .{rt.state.done});
+}
