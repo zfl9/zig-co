@@ -129,6 +129,32 @@ fn bodyOf(extra: []const u32, end: usize, len: u32) []const Air.Inst.Index {
     return @ptrCast(extra[end..][0..len]);
 }
 
+/// A body slice together with the air_extra capacity it was taken at.
+///
+/// air_extra is one array that lowering both reads and grows. Zig has no borrow checking, so
+/// a slice taken before a growth quietly becomes a pointer into freed memory: in a release
+/// build the body then holds whatever the allocator left there, and nothing complains until
+/// some later walk trips over it. The capacity only ever grows, so comparing it detects the
+/// move; read through `get` and the mistake fails where it is made. Guarded by runtime safety,
+/// so the check is not emitted when it is off.
+const BodyBorrow = struct {
+    slice: []const Air.Inst.Index,
+    generation: usize,
+
+    fn get(self: BodyBorrow, sema: *const Sema) []const Air.Inst.Index {
+        std.debug.assert(sema.air_extra.capacity == self.generation);
+        return self.slice;
+    }
+};
+
+/// Borrow a body, recording the air_extra generation to check on read.
+fn borrowBody(sema: *const Sema, end: usize, len: u32) BodyBorrow {
+    return .{
+        .slice = bodyOf(sema.air_extra.items, end, len),
+        .generation = sema.air_extra.capacity,
+    };
+}
+
 /// struct_field_ptr payload slot (centralizes the Air.StructField layout).
 fn fieldPayloadOf(sema: *Sema, operand: Air.Inst.Ref, field: u32) !u32 {
     return sema.addExtra(Air.StructField{ .struct_operand = operand, .field_index = field });
@@ -210,6 +236,59 @@ fn routeTopInst(
         try pre_code.append(gpa, inst);
     } else {
         try segments.items[segments.items.len - 1].append(gpa, inst);
+    }
+}
+
+/// Debug-only check that the freshly lowered AIR still describes itself consistently.
+///
+/// Lowering reads and rewrites one air_extra array, and Zig has no borrow checking: a slice
+/// taken before the array grows points into freed memory. In a release build the body then
+/// holds whatever the allocator left behind, an instruction index that names nothing or a
+/// payload extent that runs off the array, and nothing complains until something much later
+/// walks that body. Verifying what the array claims about itself reports the corruption next
+/// to the rewrite that caused it. The guard is comptime false without runtime safety, so the
+/// walk is not emitted there.
+fn verifyLoweredAir(sema: *const Sema) void {
+    if (!std.debug.runtime_safety) return;
+    verifyBody(sema, airViewOf(sema).getMainBody(), 0);
+}
+
+fn verifyBody(sema: *const Sema, body: []const Air.Inst.Index, depth: usize) void {
+    // Deeper than any written body; the walkers report runaway nesting on their own.
+    if (depth > 64) return;
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    const inst_count = tags.len;
+    const extra_len: usize = sema.air_extra.items.len;
+    const view = airViewOf(sema);
+    for (body) |inst| {
+        const idx = @intFromEnum(inst);
+        std.debug.assert(idx < inst_count); // a body member names an instruction that exists
+        switch (tags[idx]) {
+            .block, .loop => {
+                const extra = view.extraData(Air.Block, datas[idx].ty_pl.payload);
+                std.debug.assert(extra.end + extra.data.body_len <= extra_len);
+                verifyBody(sema, bodyOf(sema.air_extra.items, extra.end, extra.data.body_len), depth + 1);
+            },
+            .cond_br => {
+                const extra = view.extraData(Air.CondBr, datas[idx].pl_op.payload);
+                const then_len: usize = extra.data.then_body_len;
+                const else_len: usize = extra.data.else_body_len;
+                std.debug.assert(extra.end + then_len + else_len <= extra_len);
+                verifyBody(sema, bodyOf(sema.air_extra.items, extra.end, @intCast(then_len)), depth + 1);
+                verifyBody(
+                    sema,
+                    bodyOf(sema.air_extra.items, extra.end + then_len, @intCast(else_len)),
+                    depth + 1,
+                );
+            },
+            .@"try" => {
+                const extra = view.extraData(Air.Try, datas[idx].pl_op.payload);
+                std.debug.assert(extra.end + extra.data.body_len <= extra_len);
+                verifyBody(sema, bodyOf(sema.air_extra.items, extra.end, extra.data.body_len), depth + 1);
+            },
+            else => {},
+        }
     }
 }
 
@@ -302,6 +381,8 @@ pub fn lowerFnBody(
         try expandDrive(pt, sema);
         try expandSpawn(pt, func_index, sema);
     }
+
+    verifyLoweredAir(sema);
 
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
@@ -9489,6 +9570,10 @@ fn expandDrive(pt: Zcu.PerThread, sema: *Sema) Zcu.SemaError!void {
     var skipped: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer skipped.deinit(gpa);
     while (true) {
+        // Each round rewrites the AIR, and the next round's search reads it. Checking here,
+        // rather than once at the end, means a rewrite that left a body pointing outside
+        // itself is reported instead of being walked.
+        verifyLoweredAir(sema);
         const tags = sema.air_instructions.items(.tag);
         // Block-nested locating (main + block/loop bodies + cond both-arm recursive DFS;
         // first unskipped wins; decodeDriveChain locates membership + position, this only
@@ -9960,30 +10045,28 @@ fn locateMarkerRec(
 
 /// cond arm read/write (symmetric: read arm slices / write back the whole cond payload;
 /// hints kept).
-fn condArmOf(sema: *Sema, owner: Air.Inst.Index, arm: Arm) []const Air.Inst.Index {
+fn condArmOf(sema: *const Sema, owner: Air.Inst.Index, arm: Arm) BodyBorrow {
     const payload = dataOf(sema, owner).pl_op.payload;
     const view = airViewOf(sema);
     const cond_extra = view.extraData(Air.CondBr, payload);
-    if (arm == .then_body) return bodyOf(sema.air_extra.items, cond_extra.end, cond_extra.data.then_body_len);
-    return bodyOf(
-        sema.air_extra.items,
-        cond_extra.end + cond_extra.data.then_body_len,
-        cond_extra.data.else_body_len,
-    );
+    const then_len: usize = cond_extra.data.then_body_len;
+    const else_len: usize = cond_extra.data.else_body_len;
+    if (arm == .then_body) return borrowBody(sema, cond_extra.end, @intCast(then_len));
+    return borrowBody(sema, cond_extra.end + then_len, @intCast(else_len));
 }
 
-/// Re-fetch the owner body (called after synthesis; borrows valid immediately, never
-/// across appends).
-fn ownerBodyOf(sema: *Sema, marker_loc: MarkerLoc) []const Air.Inst.Index {
+/// Re-fetch the owner body (called after synthesis; the borrow is checked where it is read).
+fn ownerBodyOf(sema: *const Sema, marker_loc: MarkerLoc) BodyBorrow {
     if (marker_loc.arm != .body) return condArmOf(sema, marker_loc.owner.?, marker_loc.arm);
     const owner = marker_loc.owner;
     if (owner == null) {
-        return airViewOf(sema).getMainBody();
+        const main_body = airViewOf(sema).getMainBody();
+        return .{ .slice = main_body, .generation = sema.air_extra.capacity };
     }
     const payload = dataOf(sema, owner.?).ty_pl.payload;
     const view = airViewOf(sema);
     const block_extra = view.extraData(Air.Block, payload);
-    return bodyOf(sema.air_extra.items, block_extra.end, block_extra.data.body_len);
+    return borrowBody(sema, block_extra.end, block_extra.data.body_len);
 }
 
 /// Write back the owner body (new payload re-pointed, old body orphaned; cond arms
@@ -10006,29 +10089,32 @@ fn writeBodyAt(sema: *Sema, location: MarkerLoc, replacement: []const Air.Inst.I
     const extra_idx = dataOf(sema, owner).pl_op.payload;
     const view = airViewOf(sema);
     const cond_extra = view.extraData(Air.CondBr, extra_idx);
-    // Snapshot the untouched arm and the hints before rebuilding: addExtra may reallocate
-    // air_extra, so a slice borrowed from it would be read as freed memory (debug fills it
-    // with 0xAA, which then lands in the rebuilt body as a bogus instruction index).
+    // Reserve the header plus both arms before borrowing anything from air_extra. A slice
+    // taken before this reservation would dangle once the array grows, and reading it back
+    // would splice freed memory into the body (debug fills freed memory with 0xAA, an
+    // instruction index that names nothing). The lengths are values, so sizing the
+    // reservation needs no borrow, and every append after it is AssumeCapacity.
     const hints = cond_extra.data.branch_hints;
-    var other_arm: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    defer other_arm.deinit(gpa);
-    const other_source: []const Air.Inst.Index = if (location.arm == .then_body)
-        bodyOf(
-            sema.air_extra.items,
-            cond_extra.end + cond_extra.data.then_body_len,
-            cond_extra.data.else_body_len,
-        )
+    const old_then_len: usize = cond_extra.data.then_body_len;
+    const old_else_len: usize = cond_extra.data.else_body_len;
+    const in_then = location.arm == .then_body;
+    const new_then_len: usize = if (in_then) replacement.len else old_then_len;
+    const new_else_len: usize = if (in_then) old_else_len else replacement.len;
+    try sema.air_extra.ensureUnusedCapacity(
+        gpa,
+        @typeInfo(Air.CondBr).@"struct".fields.len + new_then_len + new_else_len,
+    );
+    const other_arm: []const Air.Inst.Index = if (in_then)
+        bodyOf(sema.air_extra.items, cond_extra.end + old_then_len, @intCast(old_else_len))
     else
-        bodyOf(sema.air_extra.items, cond_extra.end, cond_extra.data.then_body_len);
-    try other_arm.appendSlice(gpa, other_source);
-    const then_arm: []const Air.Inst.Index = if (location.arm == .then_body) replacement else other_arm.items;
-    const else_arm: []const Air.Inst.Index = if (location.arm == .then_body) other_arm.items else replacement;
-    const new_cond_extra = try sema.addExtra(Air.CondBr{
+        bodyOf(sema.air_extra.items, cond_extra.end, @intCast(old_then_len));
+    const then_arm: []const Air.Inst.Index = if (in_then) replacement else other_arm;
+    const else_arm: []const Air.Inst.Index = if (in_then) other_arm else replacement;
+    const new_cond_extra = sema.addExtraAssumeCapacity(Air.CondBr{
         .then_body_len = @intCast(then_arm.len),
         .else_body_len = @intCast(else_arm.len),
         .branch_hints = hints,
     });
-    try sema.air_extra.ensureUnusedCapacity(gpa, then_arm.len + else_arm.len);
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_arm));
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(else_arm));
     setPayload(sema, owner, new_cond_extra);
@@ -10040,7 +10126,7 @@ fn spliceAtLoc(sema: *Sema, location: MarkerLoc, items: []const Air.Inst.Index) 
     const gpa = sema.gpa;
     var rebuilt_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer rebuilt_body.deinit(gpa);
-    const owner_body = ownerBodyOf(sema, location);
+    const owner_body = ownerBodyOf(sema, location).get(sema);
     for (owner_body, 0..) |member, k| {
         try rebuilt_body.append(gpa, member);
         if (k == location.pos) try rebuilt_body.appendSlice(gpa, items);
@@ -10415,7 +10501,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     // arms uniformly through writeBodyAt).
     var new_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer new_body.deinit(gpa);
-    const owner_body_insts = ownerBodyOf(sema, marker_body_loc);
+    const owner_body_insts = ownerBodyOf(sema, marker_body_loc).get(sema);
     for (owner_body_insts, 0..) |inst, k| {
         try new_body.append(gpa, inst);
         if (k == alloc_pos) try new_body.appendSlice(gpa, task_init_insts.items);

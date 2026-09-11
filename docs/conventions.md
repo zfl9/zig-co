@@ -186,7 +186,7 @@ release：0.15.2+ztask
 
 **命名**：
 - 新增标识一律 `z_`/`Z` 前缀：`z_fn`/`z_call`/`z_yield`/`z_spawn`/`z_task`/`z_blockaddr`/`z_indirectbr`/`is_z_fn`/`isZFn`/`ZSpawn`/`ZBlockAddr`/`ZTask`/`ActorRet`/`ztask`/`z_lower`；
-- 常量跨文件同名：`z_hidden_param_count = 3`（`AstGen.zig` ↔ `Sema.zig` 显式注释同步）；
+- 常量跨文件单源：`z_hidden_param_count = 3` 定义在生产者 `AstGen.zig`（`pub`），`Sema.zig`/`z_lower.zig`/`codegen/llvm.zig` 从 `std.zig.AstGen` 读取，同名字面量不得复写（曾靠注释人肉同步，已改为编译期不可能漂移）；
 - `Type.isZFn`/`FuncType.is_z_fn` 唯一判别位，不另建旁表。
 
 **注释**：
@@ -209,3 +209,53 @@ release：0.15.2+ztask
 main 忽略 `-fno-lld` 4 行，总计 ~15 行、0 删除；MachO 按 review §12.6 保留）。
 瘦身终态（2026-09-09 定案）：codegen 仅 LLVM，link 仅 LLD＋MachO；交叉编译与平台支持
 零损失（xcoff/goff 系空桩、spirv/-ofmt=c 系 backend 阶段 pre-existing 出局，见 review §12.9）。
+
+### 7.1 `air_extra` 借用纪律（2026-09-11 定案：reserve-then-borrow）
+
+**背景**：`Sema.air_extra` 是 lowering 既**读**又**增**的单条数组，而 Zig 无借用检查。
+**在增长之前取下的切片，增长之后即指向已释放内存**——即 use-after-free。
+Debug 下释放块被填 `0xAA`，往往变成越界 panic（幸运）；Release 下无填充无检查，
+body 里会静默留下任意残值，**miscompile 且难查**。
+
+**这不是「每处小心」能解决的**：`z_lower.zig` 有 117 处直接取 `air_extra.items` 切片、
+80 处 `bodyOf`、77 处 `airViewOf`，而可增长的调用点有 337 处，组合面无法人工穷举。
+唯一可靠做法是让**正确写法成为最省事的写法**。
+
+**规范性写法**：`z_lower.zig`（以及任何新增的 `air_extra` 写入方）一律
+**先算容量 → 一次性预留 → 再借用 → 全程 `Assume*`**：
+
+```zig
+// 1. 先用「值」把容量算出来（长度读出来即成值，无需借用）
+const old_then_len: usize = cond_extra.data.then_body_len;
+const new_then_len: usize = if (in_then) replacement.len else old_then_len;
+const new_else_len: usize = if (in_then) old_else_len else replacement.len;
+// 2. 一次性预留：header + 全部尾随项。此后不可能再增长，悬垂窗口为 0。
+try sema.air_extra.ensureUnusedCapacity(gpa,
+    @typeInfo(Air.CondBr).@"struct".fields.len + new_then_len + new_else_len);
+// 3. 数组已定型，此刻才借用
+const other_arm = bodyOf(sema.air_extra.items, ...);
+// 4. 全程 AssumeCapacity，不得再出现可增长的 addExtra/append
+const new_cond_extra = sema.addExtraAssumeCapacity(Air.CondBr{ ... });
+sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_arm));
+```
+
+**两条推论**：
+
+1. **不要跨增长持有 `airViewOf(sema)`**：其 `Air.extra` 是 `ArrayListUnmanaged` 的**值拷贝**
+   （ptr+len+cap）。跨增长后 `view.extraData(...)` 同样读已释放内存。
+   → view/borrow 只在**紧邻使用处**创建，用毕即弃，绝不跨合成调用。
+2. **可增长 `addExtra` 与 `addExtraAssumeCapacity` 的比例是嗅觉信号**：
+   上游 `Sema.zig` 为 20 : 34（Assume 占多），而 `z_lower.zig` 曾为 **36 : 0**——
+   这个比例本身就是「此处未按上游范式写」的证据，B1 正是从这种写法里长出来的。
+
+**自动网（debug-only，release 零开销）**：`z_lower.zig` 内置两级运行时安全网：
+
+- `BodyBorrow`：借用时记录 `air_extra.capacity`，取用处 `get()` 断言容量未变
+  （容量单调只增，故容量变化 ⇔ 数组搬家）——把错误**定位到犯错那一处**；
+- `verifyLoweredAir`：在 `expandDrive` 每轮**消费前**、以及 `lowerFnBody` 出口，
+  校验每个 body 成员的索引在范围内、每个 payload 的尾随项不越界，
+  并递归各嵌套 body（实测：人为复原 B1 后，它在 `findUnskippedRec` 撞上损坏数据**之前**先触发）。
+
+两者都由 `std.debug.runtime_safety` 门控，release 下不生成检查。改动 lowering 后
+正式矩阵即为验证手段；**新写法必须保持这两张网有效**（不得为绕过断言而放宽检查）。
+

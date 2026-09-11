@@ -3932,3 +3932,55 @@ sema.air_extra.appendSliceAssumeCapacity(@ptrCast(else_arm));  // ← 读已释�
 **方法学教训**：本轮的 `--debug-log z_lower`（zig 官方调试选项）在 30 秒内直接给出越界索引与
 `0xAAAAAAAA`，比静态推断快得多；而首版自造的文件追加式诊断因在错误的 union 字段上取 `.ty_pl`
 反而自身 panic。**优先用官方 debug 选项 + 既有 `run-*.sh` 基础设施。**
+
+### air_extra 借用纪律：reserve-then-borrow + 两级运行时安全网（2026-09-11 续 11）
+
+B1 之后追问"这是 UAF 吗、能否系统性防御"。结论：**是 UAF，且 release 下更危险**。
+
+`ensureUnusedCapacity` → `ArrayList.growCapacity` → `allocator.realloc`，旧块被 free。
+Debug 下 `0xAA` 填充常变成越界 panic（**是运气**）；ReleaseFast 无填充无检查，body 里会静默
+留下任意残值 → **miscompile，比崩溃难查得多**。
+
+**为什么"每处手动防"不可行**：`z_lower.zig` 有 117 处直接取 `air_extra.items` 切片、80 处
+`bodyOf`、77 处 `airViewOf`，而可增长的调用点 337 处 —— 组合面无法人工穷举。这也解释了为何
+文件里**已有一处**同类警告注释（"the v6 case"）却仍漏了 `writeBodyAt`。
+
+**关键发现（嗅觉信号）**：上游 `Sema.zig` 的 `addExtra(` : `addExtraAssumeCapacity(` = **20 : 34**，
+而 `z_lower.zig` 曾为 **36 : 0** —— 一次都没用过上游的 reserve-then-assume 范式。
+B1 正是从这种写法里长出来的。
+
+**改动一：`writeBodyAt` 去掉拷贝，改为零拷贝规范形态**
+
+原先的修复是"先拷进自有 ArrayList"（正确但多一次分配、多一条失败路径）。改为
+**先算容量 → 一次性 `ensureUnusedCapacity` → 再借用 → 全程 `Assume*`**：
+少一次分配、少一条失败路径、且与上游同构（port 友好）。悬垂窗口压为 0。
+
+**改动二：两级 debug 运行时安全网（release 零开销）**
+
+| 网 | 机制 | 作用 |
+|---|---|---|
+| `BodyBorrow` | 借用时记录 `air_extra.capacity`，`get()` 断言容量未变 | **精确定位到犯错那一处**（容量单调只增，故容量变化 ⇔ 数组搬家） |
+| `verifyLoweredAir` | 校验 body 成员索引在范围内、payload 尾随项不越界、递归各嵌套 body | 广谱：捕获"写坏"与"写坏者"非同一处的情形 |
+
+放置点是**实测调出来的**：初版只在 `lowerFnBody` 出口校验，但人为复原 B1 后发现
+**探针在 `expandDrive` 下一轮的 `findUnskippedRec` 先撞上损坏数据**，校验器来不及触发。
+改为在 `expandDrive` **每轮消费前** + `lowerFnBody` 出口 → 人为复原 B1 后，`verifyBody`
+索引断言**先于** `findUnskippedRec` 触发（已实证，随后撤回脚手架）。
+
+两者由 `std.debug.runtime_safety` 门控（comptime false → release 不生成）。
+
+**验证（含三绿与负向测试）**
+
+| 项 | 结果 |
+|---|---|
+| `run-tests.sh`（默认并发） | **182 / 117 / 5 / 0 / 16**（total 320），与修复前基线逐项一致 ⇒ **校验器无误报** |
+| `run-probe.sh` | **111 / 13 / 0 / 0**（124） |
+| `run-reject.sh` | **0 / 15 / 0 / 0**（15） |
+| 负向：人为复原 B1 | `verifyBody`（`z_lower.zig:266`）索引断言先触发 ✅ 网有效 |
+| `ast-check` | 通过 |
+
+**文档**：`docs/conventions.md` 新增 §7.1「`air_extra` 借用纪律」（含规范写法片段、两条推论、
+两级网说明）；同时修正该节里已过时的一条（`z_hidden_param_count` 现已单源，非"注释同步"）。
+
+**phase-2 候补（C 方案，本轮不做）**：双缓冲 lowering（新 AIR 写入独立 output 数组、结束时装上，
+读侧只读旧数组），从结构上根除而非依赖断言。成本高（4 个 pass 全局改造），记入待办。
