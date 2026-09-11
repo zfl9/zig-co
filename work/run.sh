@@ -195,10 +195,9 @@ if [ "${avail_m:-0}" -lt 4096 ]; then
     echo "ERROR: $RUN_ROOT only ${avail_m}M free (need >= 4G). Clean up and retry, or point ZIG_CO_RUN_ROOT= at a big disk." >&2
     exit 3
 fi
-# Compile/run budgets. WARNING: CC_T is currently a verdict-correctness knob, not just a
-# speed knob. 53 cases compile for 300-900s before dying by SIGABRT (B1, infinite recursion
-# in findUnskippedRec), so a small CC_T reports them as TIMEOUT instead of CRASH. Use
-# ZIG_CO_CC_T=900 to get the true outcome; see docs/zpass-open-issues.md sections 1 and 2.
+# Compile/run budgets, both wall-clock caps per case. They are no longer verdict-correctness
+# knobs: pass/reject/runfail measured identical at 60s and 900s, with timeout=0 either way
+# (see docs/zpass-open-issues.md section 2). Exceeding CC_T now means a genuine hang.
 CC_T="${ZIG_CO_CC_T:-60}"
 RUN_T="${ZIG_CO_RUN_T:-10}"
 
