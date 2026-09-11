@@ -1,0 +1,36 @@
+// Boundary survey: method-chain intermediate across a suspend (the arena-cross theme without
+// std.heap.ArenaAllocator, so a failure isolates the promotion rule itself). `w.get()` returns
+// mem.Allocator by value; Sema promotes that temporary into an alloca + store + load pair, which
+// puts a by-value struct def in the same body as the suspend. The narrow gate and the spill plan
+// must visit only real body members: Sema's append-only instruction table keeps superseded slots
+// alive with stale Data, and a flat scan that trusted such a slot fabricated a reference from it
+// (the original shape declined here with "user pos missing").
+// Expect: link succeeds, RUN=0 (done payload == 42).
+const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = error{OutOfMemory}!u32;
+    pub const ResumeArg = struct {};
+};
+const Wrap = struct {
+    alloc: std.mem.Allocator,
+    fn get(self: *Wrap) std.mem.Allocator {
+        return self.alloc;
+    }
+};
+z_fn job(alloc: std.mem.Allocator) error{OutOfMemory}!u32 {
+    var w = Wrap{ .alloc = alloc };
+    const a = try w.get().alloc(u32, 4);
+    a[0] = 5;
+    _ = @yield();
+    const b = try w.get().alloc(u32, 4);
+    b[0] = 37;
+    return a[0] + b[0];
+}
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const rt = try @spawn(gpa.allocator(), job, .{gpa.allocator()});
+    while (rt.state == .yielded) @resume(rt, .{});
+    const got: u32 = try rt.state.done;
+    if (got != 42) return error.Bad;
+    std.debug.print("ok methodchain-wrap-cross: {d}\n", .{got});
+}

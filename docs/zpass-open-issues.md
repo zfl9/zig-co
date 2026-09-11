@@ -11,22 +11,22 @@
 
 ### 0.1 `tests/`（320 例，forward）
 
-当前水位（@spawn 错误路重做后，`run-tests.sh -j16`）：**192 pass / 126 reject / 2 runfail / 0 crash**。
+当前水位（僵尸槽 + aggregate_init 根治后，`run-tests.sh -j16`）：**199 pass / 119 reject / 2 runfail / 0 crash**。
 
 > **崩溃已清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；P1 逐例定性
 > （见 §5.6）后 1 例转 pass（task-ptr 用例期望过期），2 例 OOM 用例经 @spawn 错误路
-> 重做转 pass（见 §5.10）；剩 2 例 net runfail（plant done-join cancel-cut 未覆盖
-> effectful tail）与 126 例 reject。
+> 重做转 pass（见 item 9），5 例经僵尸槽/aggregate_init 根治转 pass（见 item 12）；
+> 剩 2 例 net runfail（plant done-join cancel-cut 未覆盖 effectful tail）与 119 例 reject。
 >
-> **note（ReleaseFast 全量）**：`-OReleaseFast` 全量为 **192 pass / 125 reject /
-> 2 runfail / 1 crash**——比 Debug 多出一例 `methodchain-arena-cross` 编译器崩溃。
-> 经基线编译器（未打本次补丁）复现，**预存在**，根因见 §5.11（z_fn 错误联合返回的
-> ret_ptr 未设）。probe 双模式 117/13 一致。
+> **note（ReleaseFast 全量）**：`-OReleaseFast` 全量为 **199 pass / 119 reject /
+> 2 runfail / 0 crash**——与 Debug 逐例一致。`methodchain-arena-cross` 的预存在崩溃
+> （见 item 10）随之消失：它不再 decline，也就不会再留下「错误联合 ret」形状。
+> probe 双模式 118/13 一致（含新增探针）。
 
 | 编译预算 | pass | reject | runfail | timeout | crash | total |
 |---|---|---|---|---|---|---|
-| 60s（默认） | 192 | 126 | 2 | 0 | 0 | 320 |
-| 900s | 192 | 126 | 2 | 0 | 0 | 320 |
+| 60s（默认） | 199 | 119 | 2 | 0 | 0 | 320 |
+| 900s | 199 | 119 | 2 | 0 | 0 | 320 |
 
 **结论：预算已不是判定旋钮。** B1 修前，崩溃例先白跑 300–900s 再 SIGABRT，小预算会把 `crash`
 显示成 `timeout`（900s 见 68、300s 见 10、60s 见 2）；B1 修后剩余各例均在预算内快速失败，
@@ -40,7 +40,7 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 | suite | 结果 |
 |---|---|
 | `tests-reject/`（15 例，reverse） | 15 REJECT / 0 其它，全绿 |
-| `tests-probe/` | 117 pass / 13 reject（恒红语义守卫），双模式一致 |
+| `tests-probe/` | 118 pass / 13 reject（恒红语义守卫），双模式一致 |
 | `tests-bug/` | 3 reject（在账症状，符合预期） |
 
 ---
@@ -275,19 +275,23 @@ arity/字段错误而非本意错误。
    全量 190/126/4 → 192/126/2，probe/reject/bug 零漂移。
    **架构要点**：错误路必须落在值系统里（`catch` 只能看见表达式值），而构造它的
    职责归 Sema（coerce/trace/ret_ptr 全是它的家务）；pass 只消费成功值。
-10. **z_fn 错误联合返回的 `ret_ptr` 未设（ReleaseFast-only 编译器崩溃，预存在）**：
+10. **z_fn 错误联合返回的 `ret_ptr` 未设（ReleaseFast-only 编译器崩溃）**：
     `-OReleaseFast` 下 `z_fn` 的 ResultType 为错误联合（如 `error{OutOfMemory}!u32`）
-    时编译期崩：`airWrapErrUnionErr` 经 `isNextRet` 走 `self.ret_ptr`，而后者是
-    `.none` 哨兵（`index 536870911, len 10`）。
+    且 pass decline（留下错误联合 ret）时编译期崩：`airWrapErrUnionErr` 经 `isNextRet`
+    走 `self.ret_ptr`，而后者是 `.none` 哨兵（`index 536870911, len 10`）。
     **触发条件**：`wrap_errunion_err` 紧接 `ret`——ReleaseFast 无 error tracing，
-    Debug 会插入 `call_never_tail(returnError)` 使 `isNextRet` 为假而走本地 alloca，
-    故仅 ReleaseFast 复现。
-    **根因方向**：z_fn 的 AIR 层返回类型是用户的错误联合（by-ref ⇒ codegen 期待
-    ret_ptr），而真实 ABI 是 actor 形（无 ret_ptr），两者不一致。
-    **复现**：`tests/methodchain-arena-cross.zig`（Debug 为干净 REJECT，ReleaseFast
-    崩编译器）；基线编译器（未打本次 @spawn 补丁）同样崩，故非本次引入。
+    Debug 会插入 `call_never_tail(returnError)` 使 `isNextRet` 为假而走本地 alloca。
+    **现状**：item 12 的根源（pass decline）清掉后，全量 ReleaseFast 已无此崩溃；
+    但「decline + 错误联合 ret」的组合仍是 llvm.zig 的隐含假设（`isNextRet` ⇒ sret
+    返回），后续若再现，修法为该分支加 `self.ret_ptr != .none` 守卫（纵深防御）。
 11. **`cancel-basic:22` 的 `.done` 断言是死代码**（该形状 reject，行永不到达）且与
     现行 spec 矛盾，改注释或归档时一并处理。
+12. **（已修，2026-09-12）静默 decline 的两个根因**：僵尸指令槽被 flat scan
+    误访（伪造跨 suspend 引用 → 假 decline）、walker 未覆盖 `aggregate_init`
+    （spill 计划段把 abstain 当失配 → 含 struct 字面量的跨 suspend 函数全被拒）。
+    修法：`CfgSurvey.isLive`（body 成员 **或** lowering 合成指令）+ Walker 补
+    `aggregate_init` 分支。7 例转绿（含 `methodchain-arena-cross`、
+    `splititerator-ptr-cross`），零新增 reject。
 
 ---
 

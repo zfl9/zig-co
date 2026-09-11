@@ -916,6 +916,10 @@ fn leafNarrowGate(
         for (0..inst_count) |user_idx| {
             const user: Air.Inst.Index = @enumFromInt(user_idx);
             if (user == def) continue;
+            // Abandoned instruction slots (Sema's append-only table keeps superseded
+            // indices alive with stale Data) are not body members; visiting one reads
+            // undefined payload and can fabricate a reference to `def`.
+            if (!survey.isLive(user)) continue;
             const result = try walker.visit(user, .{ .find = def });
             if (!result.ok) continue; // Unknown shapes abstain; downstream falls back to skip.
             if (!result.found) continue;
@@ -2181,6 +2185,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             for (0..inst_count) |user_idx| {
                 const user: Air.Inst.Index = @enumFromInt(user_idx);
                 if (user == def) continue;
+                // Abandoned slots are not body members (see CfgSurvey.isLive).
+                if (!survey.isLive(user)) continue;
                 const result = try walker.visit(user, .{ .find = def });
                 if (!result.ok) return false; // Unknown shape; skip conservatively.
                 if (!result.found) continue;
@@ -2322,6 +2328,9 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         const inst_count: u32 = @intCast(sema.air_instructions.len);
         for (0..inst_count) |inst_idx| {
             const inst: Air.Inst.Index = @enumFromInt(inst_idx);
+            // Abandoned slots are not body members (see CfgSurvey.isLive): a stale ret
+            // slot would otherwise trip the orphan check below.
+            if (!survey.isLive(inst)) continue;
             const tag = tagOf(sema, inst);
             if (tag != .ret and tag != .ret_safe) continue;
             if (pos_of.get(inst) != null) continue;
@@ -2423,6 +2432,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             for (0..inst_count) |user_idx| {
                 const user: Air.Inst.Index = @enumFromInt(user_idx);
                 if (user == def) continue;
+                // Abandoned slots are not body members (see CfgSurvey.isLive).
+                if (!survey.isLive(user)) continue;
                 const visit_result = try walker.visit(user, .{ .find = def });
                 if (!visit_result.ok) return zTodo(null, "plant-nested-walk-nyi");
                 if (!visit_result.found) continue;
@@ -2537,6 +2548,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             for (0..inst_count) |user_idx| {
                 const user: Air.Inst.Index = @enumFromInt(user_idx);
                 if (user == yield_point.inst) continue;
+                // Abandoned slots are not body members (see CfgSurvey.isLive).
+                if (!survey.isLive(user)) continue;
                 const visit_result = try walker.visit(user, .{ .find = yield_point.inst });
                 if (!visit_result.ok) return zTodo(null, "plant-nested-walk-nyi");
                 if (!visit_result.found) continue;
@@ -2664,6 +2677,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             for (0..inst_count) |user_idx| {
                 const user: Air.Inst.Index = @enumFromInt(user_idx);
                 if (user == arg_inst) continue;
+                // Abandoned slots are not body members (see CfgSurvey.isLive).
+                if (!survey.isLive(user)) continue;
                 const result = try walker.visit(user,
                     .{ .replace = .{ .old = arg_inst, .new = param_load.toRef() } });
                 if (!result.ok) return false;
@@ -3252,6 +3267,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             for (0..inst_count) |inst_idx| {
                 const user_inst: Air.Inst.Index = @enumFromInt(inst_idx);
                 if (user_inst == alloc_def) continue;
+                // Abandoned slots are not body members (see CfgSurvey.isLive).
+                if (!survey.isLive(user_inst)) continue;
                 const result = try edge_walker.visit(user_inst, .{ .find = alloc_def });
                 if (!result.ok) {
                     return false;
@@ -9627,6 +9644,30 @@ fn Walker(comptime SemaPtr: type) type {
                 const rhs_result = walker.slot(rhs_ptr.*, walker.writableRef(rhs_ptr), ctx);
                 return .{ .ok = lhs_result.ok and rhs_result.ok, .found = lhs_result.found or rhs_result.found };
             },
+            // ty_pl + Ref array (aggregate_init): the elements are the extra table, one Ref
+            // each, counted by the aggregate type (struct fields / array / vector len; see
+            // InternPool.aggregateTypeLen). Struct literals land here, so leaving it to the
+            // unknown-tag abstain would reject every function that builds an aggregate.
+            .aggregate_init => {
+                const ty_pl = datas[@intFromEnum(idx)].ty_pl;
+                const agg_ty = ty_pl.ty.toType();
+                const elem_count: usize = @intCast(agg_ty.arrayLen(sema.pt.zcu));
+                const items = sema.air_extra.items;
+                var all_ok = true;
+                var found = false;
+                var elem_idx: usize = 0;
+                while (elem_idx < elem_count) : (elem_idx += 1) {
+                    const elem_ptr = &items[ty_pl.payload + elem_idx];
+                    const elem_result = walker.slot(
+                        @as(Air.Inst.Ref, @enumFromInt(elem_ptr.*)),
+                        walker.writableExtra(elem_ptr),
+                        ctx,
+                    );
+                    all_ok = all_ok and elem_result.ok;
+                    found = found or elem_result.found;
+                }
+                return .{ .ok = all_ok, .found = found };
+            },
             // ty_op (print writeTyOp group + z_yield family): swap only the operand (type
             // crosstalk on ty handled by the toIndex guard).
             .not, .bitcast, .load, .fptrunc, .fpext, .intcast, .intcast_safe, .trunc,
@@ -10044,6 +10085,9 @@ const CfgSurvey = struct {
     bodies: std.ArrayListUnmanaged(BodyInfo) = .empty,
     body_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
     yields: std.ArrayListUnmanaged(YieldSite) = .empty,
+    /// Instruction count at survey time. Everything Sema emitted is below this line;
+    /// lowering's own appends are above it (see isLive).
+    orig_inst_count: u32 = 0,
     complete: bool = true,
     /// First downgrade reason (sticky; resident for forensics).
     reason: Reason = .none,
@@ -10078,6 +10122,18 @@ const CfgSurvey = struct {
         return false;
     }
 
+    /// True when `inst` is a live instruction: a member of a walked body, or an index
+    /// appended by lowering itself (frame material, resume heads, ret copies). Sema's
+    /// instruction table is append-only: a superseded Sema-era index survives as an
+    /// abandoned slot whose Data is stale and which is not a member of any body. A flat
+    /// scan over the index range must skip those (visiting one can fabricate a reference
+    /// to a live instruction from undefined payload), while still visiting lowering's own
+    /// synthesized instructions - they are real and must receive slot rewrites too.
+    fn isLive(self: *const CfgSurvey, inst: Air.Inst.Index) bool {
+        if (self.body_of.contains(inst)) return true;
+        return @intFromEnum(inst) >= self.orig_inst_count;
+    }
+
     fn run(
         self: *CfgSurvey,
         sema: *const Sema,
@@ -10085,6 +10141,7 @@ const CfgSurvey = struct {
         main_body: []const Air.Inst.Index,
     ) Zcu.SemaError!void {
         const gpa = sema.gpa;
+        self.orig_inst_count = @intCast(sema.air_instructions.len);
         try self.bodies.append(gpa, .{
             .owner = null, .slot = .main, .aux_data = 0, .loop_depth = 0,
             .len = @intCast(main_body.len),

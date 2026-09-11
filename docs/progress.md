@@ -4415,3 +4415,62 @@ bug 3 reject。
   callee 取值因素。用例保留 pin blessed 语义，转 phase-2（台账 item 8）。
 - Spin-off：`cancel-basic:22` 的 `.done` 断言是死代码（该形状 reject）且与现行 spec
   矛盾，已记台账，改注释时一并处理。
+
+## 静默 decline 的两个根因：僵尸指令槽 + aggregate_init（2026-09-12 凌晨，master，水位 199/119/2/0/0）
+
+**背景**：`methodchain-arena-cross` 自 B3 起是「干净 REJECT」（z_fn 错误联合 + 方法链中间值
+跨 suspend），`-OReleaseFast` 下还会崩编译器。本轮把它连同 `splititerator-ptr-cross` 等
+一起定性为**同一类静默 decline**的结果。
+
+### 根因一：僵尸指令槽（abandoned slot）被 flat scan 误访
+
+Sema 的 AIR 指令表是 append-only：被取代的 Sema 指令（store 改写、dbg 替换等）留下索引槽，
+其 `Data` 是陈旧值，且**不属于任何 body**。z_lower 的 flat scan（`for (0..inst_count)`，
+用于在嵌套 body 里找某个 def 的 user）会访问这些槽：`RefWalker.visit` 读其陈旧 Data 可能
+**伪造**出一个对活跃指令的引用，随后 `outerTopPos`/`segOf` 找不到该槽的 body 位置 →
+`return false`（静默 decline，整个 leaf 回滚到基线，只剩 codegen 的 marker TODO）。
+
+**d7 最小复现的关键现场**：一条废弃的 `store` 槽（tag 有效、`body_of` 无记录）恰好引用了
+`aggregate_init` 的值，于是 narrow gate 报 `user pos missing user=9 def=7`。
+
+**修法**：`CfgSurvey.isLive(inst)` —— 属于某个已巡游 body，**或**是 lowering 自己 append 的
+合成指令（`idx >= orig_inst_count`）。两半缺一不可：
+
+- 只看 `body_of`：lowering 合成的指令（frame material、resume head、ret copy）不在 survey
+  里，会被误跳过 → `alloc` 的 slot 改写漏改 → `zassert` 报 dangling（`ret-frame-ptr` 回归
+  就是这么来的：合成的 `%33 = store(%17, %5)` 仍指向已删除的原 alloc）。
+- 不做判据：僵尸槽伪造引用 → 假 decline（本轮起点）。
+
+共 7 处 flat scan 使用该判据（narrow gate、spill 计划、ret 收集、nested walk ×2、
+param 改写、alloc slot 改写）。
+
+### 根因二：walker 未覆盖 `aggregate_init`
+
+`RefWalker`/`FindWalker` 是同一泛型 `Walker`；`aggregate_init`（struct/array/vector
+字面量，extra 是元素 Refs 数组，长度由聚合类型给出）不在其 tag 分派内 → 返回 `ok=false`
+（abstain）。narrow gate 对 abstain 宽容（`continue`），但 **spill 计划段把 abstain 当失配
+（`if (!result.ok) return false`）**。于是**任何跨 suspend 函数里构造 struct 字面量都会被
+静默 decline**——这正是整个 methodchain 系用例的核心形状。
+
+**修法**：Walker 增 `aggregate_init` 分支，按 `InternPool.aggregateTypeLen`（print.zig 同
+口径）遍历元素 Refs，可 find/replace/verify。
+
+### 验证
+
+| 套件 | 水位 | 对齐 |
+|---|---|---|
+| tests (Debug) | **199/119/2/0/0**（基线 192/126/2） | — |
+| tests (-OReleaseFast) | **199/119/2/0/0** | 与 Debug 逐例一致，crash 归零 |
+| probe (Debug/ReleaseFast) | **118/13**（含新增探针；基线 117/13） | 双模式一致 |
+| reject / bug | 15/15 / 3 reject | 不变 |
+
+**7 例转绿**（reject → pass，零新增 reject）：`control-defer-in-loop`、`fmt-bufprint-cross`、
+`methodchain-arena-cross`、`ret-struct-cross-suspend`、`splititerator-ptr-cross`、
+`tokenize-loop-cross`、`zfn-calls-plain-fn`。
+
+**新增回归网**：`tests-probe/methodchain-wrap-cross.zig`（用自定义 `Wrap` 取代
+`std.heap.ArenaAllocator`，把「方法链中间值 + struct 字面量跨 suspend」这条规则与 std 内部
+结构解耦）。
+
+**运维价值**：`methodchain-arena-cross` 的 ReleaseFast 编译器崩溃随之消失——它不再 decline，
+也就不会再留下「错误联合 ret」形状（台账 item 10 的触发条件）。
