@@ -4505,3 +4505,19 @@ cont label 走既有 `z_cont_id` 分配器（`z_cont_base` 起，静态跳转目
 **台账余项**：`plantElseTail`（带 if/switch 的 compositor 形状）的 cancel 检查仍在
 `segments[k]` 之后，同类语义缺口待收（item 8 余项）。现有嵌套 cancel 用例在两种顺序下都通过，
 因此没有可见症状——但语义上应与 flat 路径一致。
+
+### 收尾（凌晨续）：plantElseTail 对齐 + llvm.zig 防御 + 一次失败的捷径尝试
+
+- **`plantElseTail` cancel 对齐**（`a963741d`）：if/switch 形状的 compositor 也把检查放在
+  `segments[k]` 之后（tail 已跑），与 flat 路径同病。抽出 `plantCancelGuard`（原内联块），
+  把整条 continuation 收进 `cont` 后统一包住——两个 plant 共用同一份 guard 实现。
+  逐例水位不变（201/119/0/0/0），语义缺口补齐。
+- **llvm.zig 纵深防御**：`airWrapErrUnionPayload` / `airWrapErrUnionErr` 的 `directReturn`
+  改为 `isNextRet(body_tail) and self.ret_ptr != .none`。原先隐含假设「AIR 返回类型 by-ref
+  ⇒ ABI 给 sret」，而 z_fn 的 actor ABI 打破该假设（decline 后残留用户错误联合 ret）。
+  现在会落到本地 alloca，不会再拿 `.none` 哨兵去 `gepStruct`。
+- **失败的捷径（记录以免重试）**：曾试图在 lowering 入口一次性把「僵尸槽」tag 改成
+  `.dbg_empty_stmt`，一处解决所有 flat scan —— 结果 **31 例转 reject**（nested/cancel/
+  demo 等 comp 形状）。实证：被中和的槽 `in_main=0`、去掉 `datas = undefined` 也不恢复，
+  说明这些槽的旧 tag/data 被某些**非 operand 遍历**的路径依赖。已回退，现行方案保持
+  逐点 `CfgSurvey.isLive` 过滤。台账 item 13 存档。

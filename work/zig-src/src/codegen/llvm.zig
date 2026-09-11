@@ -8280,7 +8280,12 @@ pub const FuncGen = struct {
         const payload_offset = try errUnionPayloadOffset(payload_ty, pt);
         const error_offset = try errUnionErrorOffset(payload_ty, pt);
         if (isByRef(err_un_ty, zcu)) {
-            const directReturn = self.isNextRet(body_tail);
+            // Writing straight into the caller's sret slot works only when the ABI hands us
+            // one. When the AIR return type is by-ref while the LLVM ABI is not (a z_fn body
+            // whose lowering declined keeps its user error union while the function itself
+            // returns ActorRet), there is no slot to write: fall back to a local alloca so
+            // the value reaches `ret` as an ordinary operand.
+            const directReturn = self.isNextRet(body_tail) and self.ret_ptr != .none;
             const result_ptr = if (directReturn)
                 self.ret_ptr
             else brk: {
@@ -8319,7 +8324,10 @@ pub const FuncGen = struct {
         const payload_offset = try errUnionPayloadOffset(payload_ty, pt);
         const error_offset = try errUnionErrorOffset(payload_ty, pt);
         if (isByRef(err_un_ty, zcu)) {
-            const directReturn = self.isNextRet(body_tail);
+            // See airWrapErrUnionPayload: the direct-return road needs an sret slot, and a
+            // by-ref AIR return type does not guarantee one (z_fn bodies that lowering
+            // declined carry their user error union under an ActorRet ABI).
+            const directReturn = self.isNextRet(body_tail) and self.ret_ptr != .none;
             const result_ptr = if (directReturn)
                 self.ret_ptr
             else brk: {

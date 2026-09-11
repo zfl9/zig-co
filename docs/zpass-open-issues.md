@@ -286,8 +286,17 @@ arity/字段错误而非本意错误。
     **触发条件**：`wrap_errunion_err` 紧接 `ret`——ReleaseFast 无 error tracing，
     Debug 会插入 `call_never_tail(returnError)` 使 `isNextRet` 为假而走本地 alloca。
     **现状**：item 12 的根源（pass decline）清掉后，全量 ReleaseFast 已无此崩溃；
-    但「decline + 错误联合 ret」的组合仍是 llvm.zig 的隐含假设（`isNextRet` ⇒ sret
-    返回），后续若再现，修法为该分支加 `self.ret_ptr != .none` 守卫（纵深防御）。
+    已加**纵深防御**（`airWrapErrUnionPayload` / `airWrapErrUnionErr`：
+    `directReturn = isNextRet(...) and self.ret_ptr != .none`）——by-ref 的 AIR 返回类型
+    不再被当成「ABI 一定给 sret」。将来若再现「decline + 错误联合 ret」，会落到本地
+    alloca 而不是用 `.none` 哨兵去 gep。
+13. **（尝试后回退，2026-09-12）全局中和僵尸槽**：曾试过在 lowering 入口把
+    「不在任何 body 的 Sema 槽」的 tag 改成 `.dbg_empty_stmt`（想一处解决所有 flat scan），
+    结果代价明确：**31 例转 reject**（nested/cancel/demo 等 comp 形状），且被中和的槽
+    `in_main=0`、去掉 `datas = undefined` 也不恢复——说明这些槽的旧 tag/data 被某些
+    路径（不是简单 operand 遍历）依赖，根因未定位到可接受程度。**结论**：不采纳；
+    现行方案是逐点 `CfgSurvey.isLive` 过滤（item 12）。后续若要重试，先查清哪些
+    路径按索引读 `tags`/`datas`。
 11. **`cancel-basic:22` 的 `.done` 断言是死代码**（该形状 reject，行永不到达）且与
     现行 spec 矛盾，改注释或归档时一并处理。
 12. **（已修，2026-09-12）静默 decline 的两个根因**：僵尸指令槽被 flat scan
