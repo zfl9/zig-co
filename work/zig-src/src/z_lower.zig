@@ -155,6 +155,81 @@ fn borrowBody(sema: *const Sema, end: usize, len: u32) BodyBorrow {
     };
 }
 
+/// Collect every `alloc` reachable from the function body into `out`, ascending by instruction
+/// index.
+///
+/// The body tree rather than the whole instruction array: Sema appends instructions that belong
+/// to no body, and one of them is tagged `alloc`. It carries the type of a generic call's
+/// runtime argument (Sema.analyzeCall: "We need a dummy instruction with this type ... it will
+/// never be referenced at runtime"), so its `ty` field holds an arbitrary argument type instead
+/// of a pointer. Read as a var slot it asks for the pointee of, say, `usize` and hits
+/// `unreachable` in InternPool; an argument that happens to be a pointer would instead claim a
+/// frame slot nothing uses. A var is declared in a body, so the body tree is also where slots
+/// may come from.
+fn collectBodyAllocs(
+    sema: *const Sema,
+    out: *std.ArrayListUnmanaged(Air.Inst.Index),
+    gpa: std.mem.Allocator,
+) Zcu.SemaError!void {
+    out.clearRetainingCapacity();
+    try collectBodyAllocsIn(sema, airViewOf(sema).getMainBody(), out, gpa);
+    // Ascending, the order the whole-array scan produced, so slot numbering is unchanged
+    // wherever the two agree on the set.
+    std.mem.sort(Air.Inst.Index, out.items, {}, struct {
+        fn lessThan(_: void, lhs: Air.Inst.Index, rhs: Air.Inst.Index) bool {
+            return @intFromEnum(lhs) < @intFromEnum(rhs);
+        }
+    }.lessThan);
+}
+
+/// Recursive half of collectBodyAllocs: descend into every tag that carries a body, so an alloc
+/// nested in any of them is still a var slot.
+fn collectBodyAllocsIn(
+    sema: *const Sema,
+    body: []const Air.Inst.Index,
+    out: *std.ArrayListUnmanaged(Air.Inst.Index),
+    gpa: std.mem.Allocator,
+) Zcu.SemaError!void {
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    const extra = sema.air_extra.items;
+    const view = airViewOf(sema);
+    for (body) |inst| {
+        const idx = @intFromEnum(inst);
+        switch (tags[idx]) {
+            .alloc => try out.append(gpa, inst),
+            .block, .loop => {
+                const block_extra = view.extraData(Air.Block, datas[idx].ty_pl.payload);
+                try collectBodyAllocsIn(sema, bodyOf(extra, block_extra.end, block_extra.data.body_len), out, gpa);
+            },
+            .dbg_inline_block => {
+                const block_extra = view.extraData(Air.DbgInlineBlock, datas[idx].ty_pl.payload);
+                try collectBodyAllocsIn(sema, bodyOf(extra, block_extra.end, block_extra.data.body_len), out, gpa);
+            },
+            .cond_br => {
+                const cond_extra = view.extraData(Air.CondBr, datas[idx].pl_op.payload);
+                const then_len: usize = cond_extra.data.then_body_len;
+                try collectBodyAllocsIn(sema, bodyOf(extra, cond_extra.end, @intCast(then_len)), out, gpa);
+                try collectBodyAllocsIn(sema, bodyOf(extra, cond_extra.end + then_len, cond_extra.data.else_body_len), out, gpa);
+            },
+            .@"try", .try_cold => {
+                const try_extra = view.extraData(Air.Try, datas[idx].pl_op.payload);
+                try collectBodyAllocsIn(sema, bodyOf(extra, try_extra.end, try_extra.data.body_len), out, gpa);
+            },
+            .try_ptr, .try_ptr_cold => {
+                const try_extra = view.extraData(Air.TryPtr, datas[idx].ty_pl.payload);
+                try collectBodyAllocsIn(sema, bodyOf(extra, try_extra.end, try_extra.data.body_len), out, gpa);
+            },
+            .switch_br, .loop_switch_br => {
+                var cases = view.unwrapSwitch(inst).iterateCases();
+                while (cases.next()) |case| try collectBodyAllocsIn(sema, case.body, out, gpa);
+                try collectBodyAllocsIn(sema, cases.elseBody(), out, gpa);
+            },
+            else => {},
+        }
+    }
+}
+
 /// struct_field_ptr payload slot (centralizes the Air.StructField layout).
 fn fieldPayloadOf(sema: *Sema, operand: Air.Inst.Ref, field: u32) !u32 {
     return sema.addExtra(Air.StructField{ .struct_operand = operand, .field_index = field });
@@ -858,13 +933,10 @@ fn zLoopSiteOf(
     errdefer alloc_defs.deinit(sema.gpa);
     var alloc_tys: std.ArrayListUnmanaged(Type) = .empty;
     errdefer alloc_tys.deinit(sema.gpa);
-    const inst_count: u32 = @intCast(sema.air_instructions.len);
-    for (0..inst_count) |inst_idx| {
-        const alloc_inst: Air.Inst.Index = @enumFromInt(inst_idx);
-        if (tags[@intFromEnum(alloc_inst)] != .alloc) continue;
-        const alloc_ty: Type = datas[@intFromEnum(alloc_inst)].ty.childType(sema.pt.zcu);
+    collectBodyAllocs(sema, &alloc_defs, sema.gpa) catch return null;
+    for (alloc_defs.items) |alloc_inst| {
+        const alloc_ty: Type = dataOf(sema, alloc_inst).ty.childType(sema.pt.zcu);
         if (alloc_ty.toIntern() == .void_type) return null;
-        alloc_defs.append(sema.gpa, alloc_inst) catch return null;
         alloc_tys.append(sema.gpa, alloc_ty) catch return null;
     }
     // Owned copies of the loop-body pre/post code (assembly inserts crossing stores and
@@ -984,13 +1056,10 @@ fn zLoopBodySiteOf(sema: *const Sema, loop_frame: ZLoopFrame) ?ZLoopSite {
     errdefer alloc_defs.deinit(sema.gpa);
     var alloc_tys: std.ArrayListUnmanaged(Type) = .empty;
     errdefer alloc_tys.deinit(sema.gpa);
-    const inst_count: u32 = @intCast(sema.air_instructions.len);
-    for (0..inst_count) |inst_idx| {
-        const alloc_inst: Air.Inst.Index = @enumFromInt(inst_idx);
-        if (tags[@intFromEnum(alloc_inst)] != .alloc) continue;
-        const alloc_ty: Type = datas[@intFromEnum(alloc_inst)].ty.childType(sema.pt.zcu);
+    collectBodyAllocs(sema, &alloc_defs, sema.gpa) catch return null;
+    for (alloc_defs.items) |alloc_inst| {
+        const alloc_ty: Type = dataOf(sema, alloc_inst).ty.childType(sema.pt.zcu);
         if (alloc_ty.toIntern() == .void_type) return null;
-        alloc_defs.append(sema.gpa, alloc_inst) catch return null;
         alloc_tys.append(sema.gpa, alloc_ty) catch return null;
     }
     return .{
@@ -1598,15 +1667,10 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // original arm order).
     var alloc_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer alloc_defs.deinit(gpa);
-    {
-        const inst_count: u32 = @intCast(sema.air_instructions.len);
-        for (0..inst_count) |inst_idx| {
-            const alloc_inst: Air.Inst.Index = @enumFromInt(inst_idx);
-            if (tagOf(sema, alloc_inst) != .alloc) continue;
-            const alloc_ty = dataOf(sema, alloc_inst).ty.childType(zcu);
-            if (alloc_ty.toIntern() == .void_type) return zTodo(null, "plant-alloc-void-nyi");
-            try alloc_defs.append(gpa, alloc_inst);
-        }
+    try collectBodyAllocs(sema, &alloc_defs, gpa);
+    for (alloc_defs.items) |alloc_inst| {
+        const alloc_ty = dataOf(sema, alloc_inst).ty.childType(zcu);
+        if (alloc_ty.toIntern() == .void_type) return zTodo(null, "plant-alloc-void-nyi");
     }
 
     // Type preparation.

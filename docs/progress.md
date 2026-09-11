@@ -4053,3 +4053,59 @@ build metadata 分支只校验字符集与「标识符非空」；`order()` 在�
 
 **文档**：`conventions.md §6` 版本格式与实施位置表重写、加「metadata 随产物性质不同」条目、
 禁止条款补「不得反向解析」；`build-guide.md §2.1` 参数声明例外说明 + 闭环时长表加「仅提交」行。
+
+---
+
+### B2 根治：var-framing 的 alloc 枚举越出 body 树（2026-09-11 续 13）
+
+**症状**：9 例编译期崩在 `InternPool.zig:10560 childType` 的 `else => unreachable`，
+经 `Type.zig:1935` 上溯到 `z_lower.zig` 的三处 var-framing 扫描（`lowerLeaf` 8 例、
+`zLoopSiteOf` 1 例）。
+
+**根因不在扫描本身，而在扫描域**。三处都遍历**整个 `air_instructions` 数组**找 `tag == .alloc`，
+而 Sema 会往该数组追加**不属于任何 body** 的指令，其中一条恰好 tag 为 `.alloc`：
+`Sema.analyzeCall` 为通用函数的每个运行期参数生成一条类型载体（上游原码，非 fork 新增；
+`Air.zig` 明确 `.alloc` “Uses the `ty` field”）：
+
+```zig
+// We need a dummy instruction with this type. It doesn't actually need to be in any block,
+// since it will never be referenced at runtime!
+try sema.air_instructions.append(gpa, .{ .tag = .alloc, .data = .{ .ty = arg_ty } });
+```
+
+其 `.ty` 装的是**参数类型**而非指针（典型：`allocator.alloc(u8, n)` 的 `n: usize`）⇒ `childType()`
+求 `usize` 的元素类型 ⇒ unreachable。原记录的“F1 族 / print-in-z_fn 假设”**不成立**。
+
+**为何不能用“顺手判个指针类型”了事**：重写侧（`lowerLeaf` 尾）同样扫全表把 alloc 的用户换成帧槽指针，
+而装配侧对 `.alloc` 一律跳过（原指令已删）。**漏注册一个真 alloc = 留下悬空 use = 静默错编**
+（比崩溃更糟）；而指针形状的哑指令若被当作 alloc，会白占一个帧槽，pointee 为 comptime-only
+类型时更坏。
+
+**修法：枚举域从“全指令数组”收紧为“body 树”**。`Air.getMainBody()` 是 `air_extra` 里的
+**索引列表**，哑指令不在其中 ⇒ body 树是精确判据（var 本就只能声明在 body 里）。新增共享收集器
+`collectBodyAllocs`，DFS 覆盖全部携带 body 的 tag（`block`/`loop`/`dbg_inline_block`/`cond_br`/
+`try`/`try_cold`/`try_ptr`/`try_ptr_cold`/`switch_br`/`loop_switch_br`），最后**按指令序排序**，
+使帧槽编号在集合不变处逐位保持原样。容器字段映射逐个核对过，并与 `Air/print.zig`、
+`types_resolved.zig`、四个 codegen 的读法交叉验证（`try`/`try_cold` 共用 `Air.Try`、
+`try_ptr`/`try_ptr_cold` 共用 `Air.TryPtr`）。三处重复的枚举随之收敛为一个实现（原注释里那条
+“TODO: converge the three copies”的枚举部分已消）。
+
+**验证**
+
+| 项 | 结果 |
+|---|---|
+| 单跑 B2 九例 | crash **9 → 0**：3 pass + 6 干净 REJECT |
+| `run-tests.sh`（60s） | **185 / 123 / 5 / 0 / 7**（320） |
+| `run-tests.sh`（900s） | **185 / 123 / 5 / 0 / 7** ⇒ H1 结论仍成立 |
+| `run-probe.sh` | **111 / 13 / 0 / 0**（124） |
+| `run-reject.sh` | **0 / 15 / 0 / 0**（15） |
+| ast-check | 通过 |
+
+**无误差账**：crash 16 → 7（-9），pass +3、reject +6，`3+6 = 9` 恰好等于消解的例数 ⇒ 无
+预前通过的用例被误伤，无用例从 reject 变 crash。剩余 7 例正是 B3(3)/B4(3)/B5(1)。
+
+**修后行为**：3 例转 pass（`alloc-free-cross`、`crypto-random-cross`、`sort-slice-cross`）；
+6 例转为干净 REJECT（`TODO (LLVM): z_yield/z_call marker reached codegen`，即下一层未实现形状
+暴露，与 B1 修后同一模式——修好一层，下一层浮出，而非掩盖）。
+
+**文档**：`zpass-open-issues.md` §0.1/§1/§2 水位与台账同步（B2 从 crash 表移至“已修”）。

@@ -11,16 +11,16 @@
 
 ### 0.1 `tests/`（320 例，forward）
 
-当前水位（B1 修复后，`run-tests.sh -j16`）：**182 pass / 117 reject / 5 runfail / 16 crash**。
+当前水位（B2 修复后，`run-tests.sh -j16`）：**185 pass / 123 reject / 5 runfail / 7 crash**。
 
 | 编译预算 | pass | reject | runfail | timeout | crash | total |
 |---|---|---|---|---|---|---|
-| 60s（默认） | 182 | 117 | 5 | 0 | 16 | 320 |
-| **900s** | **182** | **117** | **5** | **0** | **16** | 320 |
+| 60s（默认） | 185 | 123 | 5 | 0 | 7 | 320 |
+| **900s** | **185** | **123** | **5** | **0** | **7** | 320 |
 
 **结论：预算已不是判定旋钮。** B1 修前，崩溃例先白跑 300–900s 再 SIGABRT，小预算会把 `crash`
-显示成 `timeout`（900s 见 68、300s 见 10、60s 见 2）；B1 修后剩余 16 例均在预算内快速失败，
-60s 与 900s **逐项一致**，`timeout=0`。默认值 60s 即可，无需再调大。
+显示成 `timeout`（900s 见 68、300s 见 10、60s 见 2）；B1 修后剩余各例均在预算内快速失败，
+B2 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。默认值 60s 即可，无需再调大。
 
 > 历史记录（B1 修前，已不适用）：134 pass / 114 reject / 4 runfail / 68 crash；预算只影响
 > 崩溃可见度，`pass`/`reject`/`runfail` 三项与预算无关。
@@ -37,11 +37,10 @@
 
 ## 1. 编译器功能面 bug（P0，阻塞 `tests/` 转绿）
 
-16 个 crash 的签名归并（每例取栈顶首个可识别帧）：
+7 个 crash 的签名归并（每例取栈顶首个可识别帧）：
 
 | 编号 | 签名 | 例数 | 性质 |
 |---|---|---|---|
-| **B2** | `z_lower.zig:1525` / `:784` `alloc` 元素类型 `childType` unreachable | 9 | F1 族（类型推导） |
 | **B3** | LLVM `Builder.zig` assert（`callInner:6022` / `loadAtomic:5642`） | 3 | C3 族（泛型方法链 / union 载荷） |
 | **B4** | `codegen/llvm.zig:9949` `resolveInst`（`air.value` 为 null） | 3 | slice 参数/写回 |
 | **B5** | LLVM `Instruction does not dominate all uses!` | 1 | `zip-for-cross` |
@@ -59,17 +58,30 @@
 效果：crash **68 → 16**，pass **134 → 182**（详见 `docs/progress.md`）。其余 ~30 个变异点经逐一
 核对，均用自有缓冲或已先拷贝，此为唯一遗漏点。
 
-### B2 `childType` unreachable（9 例）
+### B2 已修：var-framing 的 alloc 枚举越出 body 树（原 9 例）
 
-- 触发点 `z_lower.zig:1525`（`lowerLeaf` 的 alloc 扫描）与 `:784`（另一处同形扫描），均经
-  `dataOf(...).ty.childType` 触达 `InternPool` 的 unreachable：alloc 的元素类型不是指针/数组。
-- 与既有记录 F1 同族（"print-in-z_fn"假设）。
-- 例：`alloc-free-cross`、`cancel-basic`、`cancel-in-loop`、`control-defer-in-loop`、
-  `crypto-random-cross`、`fmt-bufprint-cross`、`sort-slice-cross`、`task-pointer`、
-  `zfn-calls-plain-fn`。
-- 注：其中若干例的 `z_fn` 体内含 `std.debug.print`，与 F1 的"print-in-z_fn"假设吻合；
-  但 `sort-slice-cross` / `task-pointer` 等是否也有 print 需逐例复核（原记录的"13 文件"
-  口径需重新对账）。
+**根因不在一处扫描，而在扫描域。** 三处 var-framing 扫描（`zLoopSiteOf`、`zLoopBodySiteOf`、
+`lowerLeaf`）都遍历**整个 `air_instructions` 数组**找 `tag == .alloc`，而 Sema 会往该数组追加
+**不属于任何 body** 的指令，其中一条恰好 tag 为 `.alloc`：通用函数调用为每个运行期参数生成一条
+类型载体（`Sema.analyzeCall`：“We need a dummy instruction with this type … it will never be
+referenced at runtime”），其 `.ty` 字段装的是**参数类型**而非指针。于是 `childType()` 去求
+`usize` 的元素类型，撞 `InternPool` 的 `unreachable`。
+
+**为何不能用“顺手判个指针类型”了事**：重写侧（`lowerLeaf` 尾）同样扫全表把 alloc 的用户换成
+帧槽指针，而装配侧对 `.alloc` 一律跳过（原指令已删）。**漏注册一个真 alloc = 留下悬空 use =
+静默错编**；而指针形状的哑指令若被当作 alloc，会白占一个帧槽（pointee 为 comptime-only 类型时更坏）。
+
+**修法：把枚举域从“全指令数组”收紧为“body 树”。** `Air.getMainBody()` 是 `air_extra` 里的
+**索引列表**，哑指令不在其中 ⇒ body 树是精确判据（var 本就只能声明在 body 里）。新增共享收集器
+`collectBodyAllocs`，DFS 覆盖全部携带 body 的 tag（`block`/`loop`/`dbg_inline_block`/`cond_br`/
+`try`/`try_cold`/`try_ptr`/`try_ptr_cold`/`switch_br`/`loop_switch_br`），最后**按指令序排序**，
+使帧槽编号在集合不变处逐位保持原样。
+
+效果：crash **16 → 7**，pass **182 → 185**、reject **117 → 123**（+3/+6 = 消解的 9 例，
+无一是误伤）。9 例中 3 例转 pass（`alloc-free-cross`、`crypto-random-cross`、`sort-slice-cross`），
+6 例转为干净 REJECT（`TODO (LLVM): z_yield/z_call marker reached codegen`，即下一层未实现形状
+暴露，与 B1 修后同一模式）。原记录的“F1 族 / print-in-z_fn 假设”**不成立**：崩溃与 print 无关，
+trigger 是通用调用的运行期参数。
 
 ### B3/B4/B5（共 7 例）
 
@@ -88,7 +100,7 @@
 ### B6 其余功能缺口（非 crash，但堵用例）
 
 - F2：leaf 内 `@task()` → 干净拒（`z_yield marker NYI`），可用 resume-arg 信号范式绕过。
-- 117 个 reject 中的 `TODO (LLVM): z_yield/z_call marker reached codegen (z_lower NYI)`
+- 123 个 reject 中的 `TODO (LLVM): z_yield/z_call marker reached codegen (z_lower NYI)`
   族，属明确的未实现形状（fail-fast 设计，非缺陷）。
 
 ---
@@ -100,8 +112,9 @@
 B1 修前，部分崩溃例先白跑 300–900s 再 SIGABRT，小预算把它们显示成 TIMEOUT，因此必须
 `ZIG_CO_CC_T=900` 才能看到真实分类。
 
-B1 修后实测（`run-tests.sh -j16`）：**60s 与 900s 结果逐项一致**（182/117/5/0/16，`timeout=0`）。
-剩余 16 例均在预算内快速失败，默认 60s 即可。详见 §0.1。
+B1 修后实测（`run-tests.sh -j16`）：**60s 与 900s 结果逐项一致**，`timeout=0`
+（B1 修后 182/117/5/0/16，B2 修后 185/123/5/0/7）。剩余各例均在预算内快速失败，
+默认 60s 即可。详见 §0.1。
 
 > 历史记录（B1 修前）：`array-dynamic-index-snapshot` 单跑 41s → CRASH、并行 >60s → TIMEOUT；
 > `cancel-in-loop` / `comptime-const-arg-alt` 300s 内未完成、900s 内 → CRASH。
@@ -208,7 +221,7 @@ arity/字段错误而非本意错误。
 ./work/run-reject.sh                                        # 15 例，应全 REJECT
 ./work/run-tests.sh                                         # 真实水位（默认 60s 已足够）
 ./work/run-tests.sh -j1 basic-loop                          # 原 B1 形状，现应 PASS
-grep '^crash: ' work/log/run-tests/matrix.log              # 16 例名单
+grep '^crash: ' work/log/run-tests/matrix.log              # 7 例名单
 ```
 
 崩溃签名速查：
