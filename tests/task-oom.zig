@@ -28,18 +28,11 @@ z_fn counter() u32 {
     return 7;
 }
 pub fn main() !void {
-    // Sema owns @spawn's error road (zirZSpawn: the internal alloc is a native try +
-    // analyzeRet), so OOM unwinds out of the spawner instead of joining @spawn's own
-    // error union. Graceful = clean error return here, no crash, nothing allocated.
-    spawnIt(failing_alloc) catch |e| {
+    const r = @spawn(failing_alloc, counter, .{}) catch |e| {
         std.debug.print("oom: {s}\n", .{@errorName(e)});
-        if (e != error.OutOfMemory) return error.WantOOM;
-        return;
+        if (e == error.OutOfMemory) return;
+        @panic("unexpected error");
     };
-    return error.ShouldOOM;
-}
-
-fn spawnIt(alloc: std.mem.Allocator) !void {
-    const r = try @spawn(alloc, counter, .{});
     _ = r;
+    @panic("spawn should have failed with OutOfMemory");
 }

@@ -4342,18 +4342,18 @@ B5 看 `%26` 定义在 `Loop` 头而 `Block1` 能从 `ZLabel1` 到达。静态�
 **验证**：tests **189/126/5/0/0**、probe Debug/ReleaseFast **117/13** 一致、
 reject 15/15、bug 3 reject、审计 **0 findings（52 impure scopes）**——零漂移。
 
-## P1 runfail 定性收官（2026-09-12，master，水位 192/126/2/0/0）
+## P1 runfail 定性收官（2026-09-12，master，水位 190/126/4/0/0）
 
-5 例逐一定性，3 例用例 bug 就地修转 pass，2 例产品缺口转 phase-2：
+5 例逐一定性，1 例用例 bug 就地修转 pass，4 例产品缺口转 phase-2：
 
 - `task-ptr-nested-zcall`（rc=134）：用例读 `.done`，而终态按 spec 5.5 应为 `.canceled`
   （actor done + canceling，4 探针背书）。改断言为 `!= .canceled` 即 PASS。附带澄清：
   drive 返回门是 yielded-then-done 两级（yielded 直落不变，只有 done 才查 canceling）。
-- `spawn-oom-handling`/`task-oom`（rc=1）：Sema 拥有 @spawn 错误路（zirZSpawn 原生
-  try + analyzeRet），OOM 按构造 unwind，挂在 @spawn 表达式上的 `catch` 永接不住。
-  改测 spawner helper 的干净 `OutOfMemory` 返回即 PASS（顺手清掉 task-oom 的两处
-  `@panic`，合 §4.3 规范）。若将来要 catchable-OOM，那是 Sema 侧 error-road 重设计
-  （架构级，另议），不是 z_lower 的事。
+- `spawn-oom-handling`/`task-oom`（rc=1）：**产品缺口，不动用例**。Sema 拥有
+  @spawn 错误路（zirZSpawn 原生 try + analyzeRet），OOM 绕过 @spawn 表达式的
+  `catch` 直接 unwind——但用例 pin 的 catchable 语义合法（正常合法 Zig 程序），
+  该修产品：else 路改拼 EU 值（Sema 侧）+ `expandSpawnOne` 解码认 EU（z_lower
+  联动），已记台账 §5.9。用例保持 runfail 原样 pin 住语义。
 - `net-epoll-timeout`/`net-graceful-shutdown`（rc=1）：同根产品缺口——plant
   per-station done-join cancel-cut 未覆盖 effectful tail。cancel drive 内 op 照跑
   （`g_op` 1→2）后按 5.5 以 `.canceled` 终结；AIR 证实 join 直落全局写；二分排除

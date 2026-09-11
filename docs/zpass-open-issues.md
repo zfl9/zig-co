@@ -11,16 +11,17 @@
 
 ### 0.1 `tests/`（320 例，forward）
 
-当前水位（P1 runfail 定性后，`run-tests.sh -j16`）：**192 pass / 126 reject / 2 runfail / 0 crash**。
+当前水位（P1 runfail 定性后，`run-tests.sh -j16`）：**190 pass / 126 reject / 4 runfail / 0 crash**。
 
-> **崩溃已清零。** B4/B5 清掉最后 4 例 crash（见 §1 末两节）；P1 逐例定性（见 §5.6）后
-> 3 例转 pass（用例期望过期），剩 2 例 runfail（net-epoll-timeout、net-graceful-shutdown，
-> 均为 plant done-join cancel-cut 未覆盖 effectful tail 的产品缺口，转 phase-2，见 §5.8）。
+> **崩溃已清零。** B4/B5 清掉最后 4 例 crash（见 §1 末两节）；P1 逐例定性（见 §5.6）：
+> 1 例转 pass（task-ptr 用例期望过期），剩 4 例 runfail——2 例 net（plant done-join
+> cancel-cut 未覆盖 effectful tail）与 2 例 OOM（@spawn 错误路绕过表达式 catch），
+> 均为产品缺口，转 phase-2（见 §5.8）。
 
 | 编译预算 | pass | reject | runfail | timeout | crash | total |
 |---|---|---|---|---|---|---|
-| 60s（默认） | 192 | 126 | 2 | 0 | 0 | 320 |
-| 900s | 192 | 126 | 2 | 0 | 0 | 320 |
+| 60s（默认） | 190 | 126 | 4 | 0 | 0 | 320 |
+| 900s | 190 | 126 | 4 | 0 | 0 | 320 |
 
 **结论：预算已不是判定旋钮。** B1 修前，崩溃例先白跑 300–900s 再 SIGABRT，小预算会把 `crash`
 显示成 `timeout`（900s 见 68、300s 见 10、60s 见 2）；B1 修后剩余各例均在预算内快速失败，
@@ -248,7 +249,7 @@ arity/字段错误而非本意错误。
    | 例 | 结论 | 依据 |
    |---|---|---|
    | `task-ptr-nested-zcall`（rc=134） | 用例 bug，已修转 pass | 终态 `.canceled` 合 spec 5.5（4 探针背书）；测试读 `.done` 系前 5.5 残留 |
-   | `spawn-oom-handling`、`task-oom`（rc=1） | 用例 bug，已修转 pass | Sema 拥有 @spawn 错误路（zirZSpawn 原生 try + analyzeRet），OOM 按构造 unwind，`catch` 接不住是语义；改测 spawner  helper 的干净返回 |
+   | `spawn-oom-handling`、`task-oom`（rc=1） | 产品缺口，转 phase-2（§5.8） | Sema 原生 try + analyzeRet 让 OOM 绕过 @spawn 表达式的 `catch`；用例 pin 的 catchable 语义合法，修产品 |
    | `net-epoll-timeout`、`net-graceful-shutdown`（rc=1） | 产品缺口，转 phase-2（§5.8），测试保留（pin 住 blessed 语义） | 见下 |
 
    net 两例同根：plant per-station done-join cancel-cut 未覆盖 effectful tail。
@@ -260,6 +261,11 @@ arity/字段错误而非本意错误。
 8. **plant done-join cancel-cut 覆盖 effectful tail（phase-2，源自 P1）**：
    `z_call` 后有全局写/非常量返回的 tail，cancel drive 照跑不截断（`net-epoll-timeout`、
    `net-graceful-shutdown` 在账 runfail 为凭）。纯尾 cut 正常（探针族通过）。
+9. **@spawn OOM 可 catch 化（phase-2，源自 P1）**：`zirZSpawn` 内部 alloc 用原生
+   try + analyzeRet，OOM 直接 return 出函数，绕过 @spawn 表达式的 `catch`
+   （`spawn-oom-handling`、`task-oom` 在账 runfail 为凭）。修法：else 路改拼 EU 值
+   （Sema 侧）+ `expandSpawnOne` 解码认 EU（z_lower 侧联动，现有 `try` 形状检查
+   需同步）。error-trace 行为需复核。
    附带：`cancel-basic:22` 的 `.done` 断言是死代码（该形状 reject，行永不到达）且与
    现行 spec 矛盾，改注释或归档时一并处理。
 

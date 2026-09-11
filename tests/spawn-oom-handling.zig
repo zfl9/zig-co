@@ -41,17 +41,10 @@ pub fn main() !void {
     const inner = gpa.allocator();
     var fa = FailAlloc{ .inner = inner, .fail_after = 0 };
     const fa_alloc = fa.allocator();
-    // Sema owns @spawn's error road (zirZSpawn: the internal alloc is a native try +
-    // analyzeRet), so OOM unwinds out of the spawner instead of joining @spawn's own
-    // error union. Graceful = clean error return here, no crash, nothing allocated.
-    spawnIt(fa_alloc) catch |e| {
+    const r = @spawn(fa_alloc, worker, .{@as(u32, 1)}) catch |e| {
         if (e != error.OutOfMemory) return error.WantOOM;
         return;
     };
-    return error.ShouldOOM;
-}
-
-fn spawnIt(alloc: std.mem.Allocator) !void {
-    const r = try @spawn(alloc, worker, .{@as(u32, 1)});
     _ = r;
+    return error.ShouldOOM;
 }
