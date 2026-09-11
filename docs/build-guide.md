@@ -257,6 +257,6 @@ work/log/build.pid           # 后台 PID 句柄
 
 ## 临时文件规约（见 `docs/conventions.md` §1）
 
-- **非必要不使用 /tmp**：临时产物一律落项目内——构建日志与矩阵运行目录统一 `work/log/`（运行目录 `run-<suite>-<stamp>/` 内含 transcript 与证据），实验临时 `work/tmp/`；work 根下禁止散件。
+- **非必要不使用 /tmp**：临时产物一律落项目内——构建日志与矩阵运行目录统一 `work/log/`（运行目录 `run-<suite>-<stamp>/` 内含 transcript 与证据），实验临时 `work/tmp/`（脚本自用子目录为 `work/tmp/transient/`，超 2h 自动清理；根目录留给人工）；work 根下禁止散件。
 - `/tmp/zig-co/` 仅作最后兑底（工具强制 /tmp 绝对路径时），一键清空 `rm -rf /tmp/zig-co/*`；禁止在 /tmp 根下新建散件
 - 测试缓存：`.zig-cache/` 与 `.zig-global-cache/`（项目根，`run.sh` 版本戳守卫 + 超预算整删）；构建缓存同在项目内但与之分离（`work/zig-src/.zig-cache` + `.zig-global-cache`）；绝不使用默认 `~/.cache/zig`（与系统标准 zig 撞键）

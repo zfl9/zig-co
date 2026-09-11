@@ -16,7 +16,8 @@
 | `tests-reject/` | 期望编译期拒绝组（优雅拒绝，不得崩溃） | ✅ git |
 | `tests-bug/` | 在账 bug 铁证（run-tests 不扫描；修复后转正并移除） | ✅ git |
 | `tests-probe/` | 探针暂存区（分拣完成即转正/删除，不留存量） | ✅ git |
-| `work/tmp/` | 编译/运行临时产物（cache-dir、femit-bin 落点） | ❌ gitignore |
+| `work/tmp/` | 人工/agent 实验临时区（脚本**不碰**） | ❌ gitignore |
+| `work/tmp/transient/` | 脚本自有临时区（`TMPDIR` 落点；超 2h 自动删） | ❌ gitignore |
 | `work/log/` | 构建日志与矩阵运行目录（脚本自治落盘 + **自治裁剪**；`build.log` 与 `run-<suite>` 符号链接指向最新） | ❌ gitignore（.gitkeep 保留） |
 | `work/log/run-<suite>-<stamp>/` | 单次矩阵产物：`matrix.log`（原控制台全文）+ 每 case 证据 | ❌ gitignore |
 
@@ -25,7 +26,9 @@
   确认 0 遗漏才删除）。work/tmp 写满 tmpfs 曾致矩阵大面积静默假失败。
 - 编译用例的 cache-dir 必须用项目内路径：
   `--global-cache-dir work/tmp/gc-xxx --cache-dir work/tmp/cache-xxx`，femit-bin 同理 `work/tmp/...`。
-- `work/build.sh` / `run-*.sh` 的 TMPDIR 已统一收敛到 work/tmp。
+- `work/build.sh` / `run-*.sh` 的 TMPDIR 已统一收敛到 **`work/tmp/transient/`**，且 2h TTL 只作用于
+  该子目录——**`work/tmp/` 根留给人工/agent**，脚本不读取也不清理（早先 TTL 扫全树，会静默删掉
+  人工文件；两角色挤在一处的缺陷已修）。
 - **矩阵产物与 transcript 同目录**（2026-09-11 合并）：原先 transcript 落 `work/log/run-<suite>-<stamp>.log`
   （永久）、每 case 证据落 `work/run/<suite>/z<suite>_<pid>/`（每 suite 留 3），两者保留策略相反，
   导致 445 份 transcript 指向已被删掉的证据目录。现改为**一次运行一个目录**

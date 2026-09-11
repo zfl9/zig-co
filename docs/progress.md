@@ -3788,3 +3788,40 @@ scratch 复现：run A 目录被 run B 启动时的裁剪删除，而 run A 仍�
 **附：一次自我纠错**：验证时我用了 `... && ./work/build.sh ... ; ...`，前面的 `for` 循环
 以非零返回（最后一个条目不是符号链接）导致 `&&` 链断裂、`build.sh` 被跳过，我一度误判为
 "并发防护误判"。实为 shell 命令拼接问题（本会话第二次同类失误），与脚本无关。
+
+### work/tmp 角色分离：脚本自用 transient/ 子目录（2026-09-11 续 8）
+
+**发现**（用户核对脚本逻辑时的一个假设"脚本不往 work/tmp 写文件"）：**该假设不成立**——
+两脚本都 `export TMPDIR="$PROJ_ROOT/work/tmp"`（zig/LLD 链接临时的落点，避免写满 `/tmp` 这个
+tmpfs），随后对**整棵树**执行 `find ... -mmin +120 -delete`。
+
+**缺陷**：`work/tmp` 同时被文档定义为**人工/agent 实验区**
+（`build-guide.md`「实验临时 `work/tmp/`」），⇒ 人工放在那里的文件**超过 2 小时会被静默删除**。
+两种互斥角色（脚本自有瞬时物 vs 人工持久草稿）挤在同一目录。
+
+**修复**：脚本改用 `work/tmp/transient/` 作为 TMPDIR，TTL 只作用于该子目录；
+`work/tmp/` 根完全交还人工/agent，脚本不读取也不清理。
+
+| 之前 | 之后 |
+|---|---|
+| `export TMPDIR="$PROJ_ROOT/work/tmp"` | `export TMPDIR="$PROJ_ROOT/work/tmp/transient"` |
+
+命名选型：考虑过 `zig/`（**否决**：会让人误以为与官方 zig 相关）、`auto/`（含糊）、
+`scratch/`（语义反了，听上去像人工区）、`harness/`（未表达会过期）、
+**`transient/`（选定：表达生命周期属性"会被自动清理"，而非归属或技术栈）**。
+
+**顺带删除**：`build.sh` 里针对 `$TMPDIR/qd` 的"保留最新 3 份"清理块。`qd` 是**人工取证目录**
+（`docs/sessions/2026-08-28-morning.md` 里是手写命令 `--cache-dir work/tmp/qd/fX`），
+无任何脚本创建它；TMPDIR 变更后该路径也不再匹配，且按新原则脚本本就不该管理人工区。
+
+**验证（实测）**：
+
+| 场景 | 结果 |
+|---|---|
+| 人工区文件（mtime 3h 前，超 TTL）+ 跑 build.sh | ✅ **存活**（旧行为会被删除） |
+| `transient/` 内超龄文件（3h 前）+ 跑 run.sh | ✅ 被删除 |
+| `transient/` 内新鲜文件 | ✅ 保留 |
+| 人工区文件 + 跑 run.sh | ✅ 存活 |
+
+**文档同步**：`conventions.md` §1 表拆为两行（`work/tmp/` 人工区 / `work/tmp/transient/` 脚本区）
++ TMPDIR 说明；`build-guide.md` 临时文件规约。

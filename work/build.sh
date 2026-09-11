@@ -118,18 +118,13 @@ trim_cache() {
     fi
 }
 
-# Link temp files converge into the project dir: zig and LLD default TMPDIR to
-# /tmp (tmpfs), and stage3's large links once filled it. Aging them out here keeps
-# the directory bounded without a separate cleanup step.
-export TMPDIR="$PROJ_ROOT/work/tmp"
+# Link temp files converge into the project dir: zig and LLD default TMPDIR to /tmp
+# (tmpfs), and stage3's large links once filled it. The scripts own one subdirectory and age
+# its contents out, leaving the rest of work/tmp to whoever is working there - a TTL over the
+# whole tree would silently delete their files.
+export TMPDIR="$PROJ_ROOT/work/tmp/transient"
 mkdir -p "$TMPDIR"
 find "$TMPDIR" -depth -mindepth 1 -mmin +120 -delete 2>/dev/null || true
-# Probe cache dirs (qd/pNN+gpNN pairs) are one-shot debug products; keep the
-# newest three entries and drop the rest.
-if [ -d "$TMPDIR/qd" ]; then
-    find "$TMPDIR/qd" -maxdepth 1 -mindepth 1 -printf '%T@ %p\n' 2>/dev/null |
-        sort -rn | tail -n +4 | awk '{print $2}' | xargs -r rm -rf
-fi
 
 # -- Mode resolution (before logging, so the reason is captured) --
 if [ "$BUILD_MODE" = "auto" ]; then

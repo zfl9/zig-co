@@ -169,9 +169,9 @@ printf '%s' "$Z_STAMP" > "$STAMP_FILE"
 ZFLAGS=(${ZIG_CO_ZFLAGS:-})
 CACHE_ARGS=(--cache-dir "$TEST_CACHE" --global-cache-dir "$TEST_GCACHE")
 
-# Link temp files likewise converge into the project (same rationale), with a 2h TTL
-# for one-shot link temps.
-export TMPDIR="$PROJ_ROOT/work/tmp"
+# Link temp files likewise converge into the project (same rationale), with a 2h TTL that
+# applies only to the scripts' own subdirectory, so anything else under work/tmp is left alone.
+export TMPDIR="$PROJ_ROOT/work/tmp/transient"
 mkdir -p "$TMPDIR"
 find "$TMPDIR" -depth -mindepth 1 -mmin +120 -delete 2>/dev/null || true
 
