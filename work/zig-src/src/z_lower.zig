@@ -8467,6 +8467,40 @@ fn plantFrontAssemble(
     return null;
 }
 
+/// Cooperative-cancel guard for a done-road (S) segment. Spec section 5.5.4 makes the
+/// z_call done case check `t.canceling` before anything else runs, and the S segment is
+/// exactly what the done case falls into: its head is therefore the check point, and a
+/// pending cancel cuts the whole segment - the segment tail (user code between calls)
+/// included. Without this a cancel-driven resume ran the tail first and only met the
+/// check on the next station's entry, so effectful tails (counter bumps, global stores)
+/// executed after the cancel request (the net timeout/graceful-shutdown regressions).
+/// `!cancel` falls through to `cont_id`, which the caller places right behind the guard.
+fn plantDoneSegmentGuard(
+    pt: Zcu.PerThread,
+    sema: *Sema,
+    writer: *LowerWriter,
+    z_main: *std.ArrayListUnmanaged(Air.Inst.Index),
+    ctx: *PlantCtx,
+    cont_id: u32,
+) Zcu.SemaError!void {
+    const gpa = sema.gpa;
+    const bool_ty = Type.fromInterned(.bool_type);
+    const bool_ref = Air.internedToRef(bool_ty.toIntern());
+    const task_cast = try writer.appendBitcast(
+        Air.internedToRef((try pt.singleMutPtrType(ctx.survey.task_ty)).toIntern()),
+        ctx.task_arg_idx.toRef(),
+    );
+    const cancel_ptr = try writer.appendFieldPtr(
+        Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern()),
+        task_cast.toRef(),
+        z_task_field_canceling,
+    );
+    const cancel_load = try writer.appendLoad(bool_ref, cancel_ptr.toRef());
+    const cancel_jump = try writer.appendZCondBr(cancel_load.toRef(), ctx.z_done_id, cont_id);
+    try z_main.appendSlice(gpa, &.{ task_cast, cancel_ptr, cancel_load, cancel_jump });
+    try z_main.append(gpa, try writer.appendZLabel(cont_id));
+}
+
 /// Flat straight-line segment assembly (stations S_k + resume sections + DONE/EXIT
 /// twin tails) for compositor lowering. Same slim signature as plantFrontAssemble;
 /// header unwraps working names. Single tail return true (no reject gates inside).
@@ -8520,6 +8554,11 @@ fn plantFlatSegments(
             // order, re-entry never arrives). S-segment frame freshly derived (prologue
             // values killed by mirror across pre-station conds; in-segment def isolation).
             try z_main.append(gpa, try writer.appendZLabel(section_id));
+            {
+                const guard_cont_id = ctx.z_cont_id.*;
+                ctx.z_cont_id.* += 1;
+                try plantDoneSegmentGuard(pt, sema, writer, z_main, ctx, guard_cont_id);
+            }
             const seg_frame = try writer.appendBitcast(ctx.frame_ptr_ref, ctx.frame_aref);
             try z_main.append(gpa, seg_frame);
             // Setup-spill fetch moved forward under the S/R split: spill-registered values
@@ -8695,30 +8734,10 @@ fn plantFlatSegments(
                     try z_main.appendSlice(gpa, &.{ late_param_ptr, late_param_store });
                 }
             }
-            // cancel checks (F-plan select version, zero cond, uniform per station including
-            // the first: empty else arms kill all post-S live - pure-data select has no
-            // mirror. select jumps DONE / R (the !cancel road jumps straight to the R head;
-            // the R label sits before head derivations, complete for first entry and re-entry
-            // alike); the first station's setup already executed at the segment head, so
-            // cancel jumping DONE past R is harmless (cancel-on-first-entry ends the game
-            // directly).
-            {
-                const flat_bool_ty = Type.fromInterned(.bool_type);
-                const flat_bool_ref = Air.internedToRef(flat_bool_ty.toIntern());
-                const task_cast = try writer.appendBitcast(
-                    Air.internedToRef((try pt.singleMutPtrType(survey.task_ty)).toIntern()),
-                    ctx.task_arg_idx.toRef(),
-                );
-                const cancel_ptr = try writer.appendFieldPtr(
-                    Air.internedToRef((try pt.singleMutPtrType(flat_bool_ty)).toIntern()),
-                    task_cast.toRef(),
-                    z_task_field_canceling,
-                );
-                const cancel_load = try writer.appendLoad(flat_bool_ref, cancel_ptr.toRef());
-                // cancel staticized (canceling -> DONE, else -> R).
-                const cancel_jump = try writer.appendZCondBr(cancel_load.toRef(), ctx.z_done_id, site_resume_id);
-                try z_main.appendSlice(gpa, &.{ task_cast, cancel_ptr, cancel_load, cancel_jump });
-            }
+            // cancel checks are the S-segment head guard (see plantDoneSegmentGuard and its
+            // call above): the done-road entry is the check point, so no check is needed
+            // here - the !cancel road simply falls through to the R head, complete for
+            // first entry and re-entry alike.
             // R segment buffer (setup-spill fetch + R label + re-derive + arg-back +
             // site_res + call + cmp; same derivation as the body segment).
             var header: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -8839,8 +8858,14 @@ fn plantFlatSegments(
             const end_section_id: u32 = z_section_base + @as(u32, @intCast(survey.sites.items.len));
             const last_seg: usize = survey.sites.items.len - 1;
             // S_END frame freshly derived (in-segment def isolation).
+            try z_main.append(gpa, try writer.appendZLabel(end_section_id));
+            {
+                const guard_cont_id = ctx.z_cont_id.*;
+                ctx.z_cont_id.* += 1;
+                try plantDoneSegmentGuard(pt, sema, writer, z_main, ctx, guard_cont_id);
+            }
             const end_frame = try writer.appendBitcast(ctx.frame_ptr_ref, ctx.frame_aref);
-            try z_main.appendSlice(gpa, &.{ try writer.appendZLabel(end_section_id), end_frame });
+            try z_main.append(gpa, end_frame);
             for (survey.spill_values.items, 0..) |spill_val, spill_idx| {
                 {
                     var is_mark = false;

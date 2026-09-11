@@ -11,22 +11,23 @@
 
 ### 0.1 `tests/`（320 例，forward）
 
-当前水位（僵尸槽 + aggregate_init 根治后，`run-tests.sh -j16`）：**199 pass / 119 reject / 2 runfail / 0 crash**。
+当前水位（plant cancel-cut 修复后，`run-tests.sh -j16`）：**201 pass / 119 reject / 0 runfail / 0 crash**。
 
-> **崩溃已清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；P1 逐例定性
-> （见 §5.6）后 1 例转 pass（task-ptr 用例期望过期），2 例 OOM 用例经 @spawn 错误路
-> 重做转 pass（见 item 9），5 例经僵尸槽/aggregate_init 根治转 pass（见 item 12）；
-> 剩 2 例 net runfail（plant done-join cancel-cut 未覆盖 effectful tail）与 119 例 reject。
+> **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
+> P1 逐例定性（见 §5.6）后 1 例转 pass（task-ptr 用例期望过期），2 例 OOM 用例经
+> @spawn 错误路重做转 pass（见 item 9），5 例经僵尸槽/aggregate_init 根治转 pass
+> （见 item 12），最后 2 例 net runfail 经 done 路 cancel guard 修复转 pass（见 item 8）；
+> 剩 119 例 reject。
 >
-> **note（ReleaseFast 全量）**：`-OReleaseFast` 全量为 **199 pass / 119 reject /
-> 2 runfail / 0 crash**——与 Debug 逐例一致。`methodchain-arena-cross` 的预存在崩溃
+> **note（ReleaseFast 全量）**：`-OReleaseFast` 全量为 **201 pass / 119 reject /
+> 0 runfail / 0 crash**——与 Debug 逐例一致。`methodchain-arena-cross` 的预存在崩溃
 > （见 item 10）随之消失：它不再 decline，也就不会再留下「错误联合 ret」形状。
 > probe 双模式 118/13 一致（含新增探针）。
 
 | 编译预算 | pass | reject | runfail | timeout | crash | total |
 |---|---|---|---|---|---|---|
-| 60s（默认） | 199 | 119 | 2 | 0 | 0 | 320 |
-| 900s | 199 | 119 | 2 | 0 | 0 | 320 |
+| 60s（默认） | 201 | 119 | 0 | 0 | 0 | 320 |
+| 900s | 201 | 119 | 0 | 0 | 0 | 320 |
 
 **结论：预算已不是判定旋钮。** B1 修前，崩溃例先白跑 300–900s 再 SIGABRT，小预算会把 `crash`
 显示成 `timeout`（900s 见 68、300s 见 10、60s 见 2）；B1 修后剩余各例均在预算内快速失败，
@@ -263,9 +264,12 @@ arity/字段错误而非本意错误。
    （void callee 照跑，排除 callee 取值/discard 因素）。
 7. **126 例 reject 的下一层形状**：多为 `z_call marker reached codegen` / `mix z_call and @yield`
    （未实现形状，fail-fast 设计）。按 ROI 排序见 phase-2 计划。
-8. **plant done-join cancel-cut 覆盖 effectful tail（phase-2，源自 P1）**：
-   `z_call` 后有全局写/非常量返回的 tail，cancel drive 照跑不截断（`net-epoll-timeout`、
-   `net-graceful-shutdown` 在账 runfail 为凭）。纯尾 cut 正常（探针族通过）。
+8. **plant done-join cancel-cut 覆盖 effectful tail（主形状已修，2026-09-12）**：
+   `plantFlatSegments` 的 cancel 检查原在 S 段末尾（`segments[k]` 之后）：effectful tail
+   已执行完才检查，且 S_END 无检查。修法：`plantDoneSegmentGuard` 在每段（含 S_END）头部
+   发射 `z_condbr(canceling, DONE, cont)`，整段置于检查之后（`net-epoll-timeout`、
+   `net-graceful-shutdown` 转 pass，runfail 清零）。**余项**：`plantElseTail`（if/switch
+   形状）的检查仍在 `segments[k]` 之后，语义应与 flat 路径一致（无可见症状，待收）。
 9. **@spawn OOM 可 catch 化（已修，2026-09-12）**：`zirZSpawn` 原先用原生 try +
    `analyzeRet` 造错误路，OOM 从 `catch` 脚底下 unwind 出函数（`spawn-oom-handling`、
    `task-oom` 在账 runfail 为凭）。修法：改为 Sema 的 join 块（`is_non_err` 双路 br，

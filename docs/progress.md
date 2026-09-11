@@ -4474,3 +4474,34 @@ param 改写、alloc slot 改写）。
 
 **运维价值**：`methodchain-arena-cross` 的 ReleaseFast 编译器崩溃随之消失——它不再 decline，
 也就不会再留下「错误联合 ret」形状（台账 item 10 的触发条件）。
+
+## plant cancel-cut：done 路 guard 前置（2026-09-12 凌晨，master，水位 201/119/0/0/0）
+
+**背景**：`net-epoll-timeout` / `net-graceful-shutdown` 是最后 2 例 runfail。用例 pin 的是
+spec 5.5.4：z_call 的 done case 必须检查 `t.canceling`，canceling 时**不执行 z_call 之后的
+任何代码**（含 tail 里的 effectful 写），逐级 return `.done`；drive 侧据 done+canceling 落
+`.canceled`。
+
+**根因**：`plantFlatSegments` 把 cancel 检查放在 S 段**末尾**——即 `segments[k]`（effectful
+tail：`g_op += 1`、`g_handled += 1`）已经执行完才检查；而且 **S_END（最后一站的 done 路）
+根本没有检查**。cancel 驱动的 resume 因此先跑 tail（`g_op` 1→2）再落终态。二分对照早已给出
+同结论：`cancel-pure-tail`（纯尾 rewind）通过、`cancel-void-callee`（void callee + effectful
+tail）`error.OpRan`。
+
+**修法**：新增 `plantDoneSegmentGuard`——在每个 S 段（含 S_END）**头部**（段 label 之后）发射
+`z_condbr(canceling, DONE, cont_id)` + `z_label(cont_id)`，让整段（tail 在内）都位于检查之后；
+段末尾的旧检查点随之删除（`!cancel` 路自然落到紧随其后的 R 段头，首入与重入一致）。guard 的
+cont label 走既有 `z_cont_id` 分配器（`z_cont_base` 起，静态跳转目标不进 `dispatch_ids` 表）。
+
+**验证**：
+
+| 套件 | 水位 |
+|---|---|
+| tests（Debug） | **201/119/0/0/0**（runfail 清零） |
+| tests（-OReleaseFast） | **201/119/0/0/0**（与 Debug 逐例一致） |
+| probe | 118/13（双模式） |
+| reject / bug | 15/15 / 3 reject |
+
+**台账余项**：`plantElseTail`（带 if/switch 的 compositor 形状）的 cancel 检查仍在
+`segments[k]` 之后，同类语义缺口待收（item 8 余项）。现有嵌套 cancel 用例在两种顺序下都通过，
+因此没有可见症状——但语义上应与 flat 路径一致。
