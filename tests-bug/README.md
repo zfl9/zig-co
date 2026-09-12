@@ -5,7 +5,7 @@ tests-reject/ = by-design guards; tests/ = green; this directory = everything aw
 disposition. Follow-up topic: work each group below and either fix the compiler,
 pin the guard to tests-reject/, or repair the test.
 
-## Current status (2026-09-13): **106 files on the books**
+## Current status (2026-09-13): **103 files on the books**
 
 2026-09-12 graduation: `zcall-nested-3depth` moved to `tests/` once computed z_call
 arguments became expressible, followed by `zcall-post-early-ret-cross` once early-return
@@ -57,10 +57,6 @@ z_lower backstop hits, by marker:
   optional-ptr-cross vector-shuffle-splat zfn-erru-cancel
 - z_resume (2): stress-100-tasks task-alloc-count
 
-### G4 IES (3): `z_fn with inferred error set is not supported yet`
-Explicit limitation, needs an implementation plan or a guard pin.
-zfn-errunion-anytype-cross zfn-errunion-comptime-type-cross zfn-fs-write
-
 ### G5 spawn-flavor blockers (1): gate-clean but unclaimed by any lowering path
 nested-spawn-two-level -- leaf is exercised in both roles (spawned by mid as a root
 actor with R = !u32, and z_call'ed by mid as a non-root callee). The ResultType gate is
@@ -92,6 +88,13 @@ drain path that item 18 currently blocks. Verdict: runfail on `DeferD1Skipped` (
 exactly once, d2 was never registered so it must not run, terminal state `.canceled`).
 
 ### Recently retired
+- **G4 IES (3)** (2026-09-13): `zfn-errunion-anytype-cross`, `zfn-errunion-comptime-type-cross`
+  and `zfn-fs-write` were never product bugs -- an inferred error set on a z_fn is a booked
+  limitation with a spelling workaround, so they moved to tests-reject/ as tentative NYI pins
+  (`rej-zfn-errunion-anytype-cross.zig`, `rej-zfn-errunion-comptime-type-cross.zig`,
+  `rej-zfn-fs-write.zig`; see that suite's README and docs/zpass-open-issues.md item 21). The
+  capabilities behind them are covered green: `tests/zfn-fs-write.zig` runs real file I/O inside
+  a z_fn with an explicit `anyerror!void` return type.
 - **panic-parity -> tests/panic-zfn-noreturn.zig** (2026-09-13, was G7): a `z_fn` whose tail
   is `@panic` / `unreachable` / `@trap` ends in `.unreach` instead of `ret`. Fixed in two
   places: the leaf shape gate now admits a divergent tail (`.unreach` / `.trap` as the body's

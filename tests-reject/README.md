@@ -17,7 +17,7 @@ case may document several meaningful diagnostics). Free-form follow-up comments 
 expectation; it never depends on directory-name semantics. Cascades that only appear after error
 recovery (e.g. the z_lower marker backstop) are deliberately **not** annotated.
 
-## Current disposition table (24 items)
+## Current disposition table (27 items)
 
 ### By-design guards (24 files): architecture limits, alternatives in per-file comments
 
@@ -57,14 +57,25 @@ has no diff) and `@frame`/`@Frame`/`@frameAddress` are still registered in `Buil
 upstream parity is not this suite's subject, and guarding a deletion the fork never made
 would re-encode the retired out-of-bounds stance.
 
-### Tentative boundaries, to attack (0 items, closed 2026-09-12)
+### Tentative boundaries, to attack (3 items, reopened 2026-09-13): NYI backstops, promote on implementation
 
-Both former rows graduated: `rej-zfn-recursive.zig` now carries a dedicated diagnostic (moved
-to the by-design guards above, together with its indirect sibling), and `rej-panic-parity.zig`
-moved to `tests-bug/panic-parity.zig` (group G7) because a rejected `@panic` tail is a product
-bug under the least-surprise rule, not a by-design boundary -- a plain fn with the same tail
-compiles and panics at run time. No NYI backstop is left without either a reason or a plan;
-keep this section empty until a new one appears.
+The 2026-09-12 rows both graduated (`rej-zfn-recursive.zig` carries a dedicated diagnostic now,
+and `rej-panic-parity.zig` became the product bug `tests-bug/panic-parity.zig`, later green as
+`tests/panic-zfn-noreturn.zig`). The section reopened for one limitation that is genuinely NYI
+rather than semantic:
+
+| Case | Rejection reason | Nature |
+|---|---|---|
+| `rej-zfn-errunion-anytype-cross.zig` | z_fn with an inferred error set (`!T`), here over `anytype` | NYI pin |
+| `rej-zfn-errunion-comptime-type-cross.zig` | same, over a comptime type parameter | NYI pin |
+| `rej-zfn-fs-write.zig` | same, via the natural `!void` spelling of fs errors | NYI pin |
+
+Why an inferred error set is harder than it looks: the actor ABI swap needs the user's bare
+return type *and* the `@Task(R)` type at declaration time, while an inferred error set only
+resolves once the z_fn body has been analyzed -- the caller's `@spawn` would have to await that
+resolution (and a self-spawn would have to not deadlock). Spell the error set out and the same
+programs are accepted: `tests/zfn-fs-write.zig` runs real file I/O inside a z_fn with
+`anyerror!void`. Implementation sketch and rationale: docs/zpass-open-issues.md item 21.
 
 > V83 promotion log: `fail-splititerator-ptr-cross` ->
 > tests/splititerator-ptr-cross (validate_const snapshot chains support field_call roots:

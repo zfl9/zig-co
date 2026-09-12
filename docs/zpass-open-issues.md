@@ -9,9 +9,10 @@
 
 ## 0. 当前水位
 
-### 0.1 `tests/`（344 例，forward，全绿）
+### 0.1 `tests/`（345 例，forward，全绿）
 
-当前水位（`panic-zfn-noreturn` 入册后，`run-tests.sh` 全量）：**344 pass / 0 reject / 0 runfail / 0 crash**。
+当前水位（G4 定性收官后）：**345 用例全绿**——其中 `tests/zfn-fs-write.zig` 为 kw 验证（`run-tests.sh
+zfn-fs-write` 1/1），其余为同日全量实测（**344 pass / 0 reject / 0 runfail / 0 crash**）。
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
 > P1 逐例定性（见 §5.6）后 1 例转 pass（task-ptr 用例期望过期），2 例 OOM 用例经
@@ -48,6 +49,12 @@
 > 发散尾之后同体还有统一出口尾（`z_label`+`ret`），return 会让这些 label 块没有 terminator
 > （`Basic Block ... does not have terminator!`，即本条 booking 最初看到的症状）；与 `ret` /
 > `z_indirectbr` / `z_br` 的既有特赦同判据（`if (i + 1 < body.len) continue;`）。
+>
+> 增量（2026-09-13，G4 定性收官）：+1 pass（`tests/zfn-fs-write.zig`：z_fn 内真实 fs
+> create/write/close + defer，显式 `anyerror!void`），用例数 344→345；tests-bug 106→103
+> （G4 三例经定性为“推断错误集限制”后移入 tests-reject 作 tentative NYI 钉，见 item 21）；
+> reject 24→27（24 守卫 + 3 NYI 钉，已全量复验 27/27 且注解对账 0 mismatch）。本批 tests 侧只做
+> kw 验证（单用例新增，无源码改动），全量留待下次源码改动时复核。
 >
 > **note（ReleaseFast 全量）**：2026-09-12 复验：**342 pass / 0 reject / 0 runfail /
 > 0 crash**（Debug 全量同水位逐项一致；`ZIG_CO_ZFLAGS="-OReleaseFast"` 作用于被测用例
@@ -476,7 +483,32 @@ arity/字段错误而非本意错误。
     互相 z_call 的 z_fn 均未被 main 引用）PASS；函数体不被分析就不记录边，因此诊断面 = 会被分析
     的面，不会误伤死代码。
     保留：pass 侧静默 decline 仍是最后兜底（callee 非直接函数值、或边记录分配失败时不出诊断）。
-    tests-reject 侧：该两例已从 “Tentative boundaries”（现 0 项）移入 by-design guards（24 文件）。
+    tests-reject 侧：该两例已从 “Tentative boundaries”（现 0 项）移入 by-design guards（24 文件；随后因 G4 重新开张为 24 守卫 + 3 NYI 钉，见 item 21）。
+
+21. **z_fn 推断错误集（`!T`）仍未支持（已定性，待实现；2026-09-13）**：守卫在 `Sema.zig:10132`
+     （`zirFuncFancy`/声明处理路径的 z_user_ret 分支）：`is_z_fn and inferred_error_set` 直接
+     `sema.fail("z_fn with inferred error set is not supported yet")`。这不是产品 bug 而是**有意的显式
+     限制**（源码注释：“IES resolution / union semantics are Sema core, unsupported for now, explicit
+     error, no half-baked states”），且用户侧有廉价等价写法——把错误集写出来即可。
+     因此 tests-bug 的 G4 三例（`zfn-errunion-anytype-cross`、`zfn-errunion-comptime-type-cross`、
+     `zfn-fs-write`）于本日**移入 tests-reject 作 tentative NYI 钉**（加 `rej-` 前缀，见该 suite README
+     的 Tentative 段）；其中 `tests/zfn-fs-write.zig`（显式 `anyerror!void`）已实测绿：**z_fn 内做真实的
+     fs create/write/close + defer** 可跑通，能力本身没有问题。
+     为何比对显式错误集难：声明期需要**两样**东西——① 用户裸返回类型（存 `z_fn_user_ret_types`，
+     `bare_return_type` 在声明期就有）；② `@Task(R)` 类型（`getZTaskInfo`，R = 完整返回类型
+     `error{...}!T`，而 IES 要等**函数体分析完**才 resolve）。也就是说 `@spawn` 点需要 task 类型时，
+     必须**先逼出 callee 的体分析**再读 resolved IES（与 pass 的 `ensureFuncBodyUpToDate` 幂等重分析
+     同一机制）。实现要点与风险：
+     a. 把守卫后移：先算 actor_ret（`zGetActorRetTy`，与 IES 无关）并登记裸返回类型（`ret_poison`
+        分支照旧），**暂不**登记 task 类型；
+     b. 在 IES resolve 完成处（体分析收尾／`resolvedErrorSet` 可用点）补登 `z_fn_task_types`；
+     c. 消费侧（`@spawn` 的 Sema 降级、pass 的 `expandSpawnOne`）在查表未命中时先
+        `ensureFuncBodyUpToDate(callee)` 再重查；
+     d. 风险：① 自 spawn（z_fn 内 spawn 自己）会形成“求 task 类型 → 逼自己的体 → 死锁”，需先拒；
+        ② 泛型实例按实例键登记，模板 poison 路径要与现有一致（V84 三档回退链）；
+        ③ IES 可能在多轮分析中变化（`ies_outdated`），登记需幂等。
+     结论：本轮**不做实现**（属 Sema 核心 + 时序改动，且限制已是显式报错、有写法规避），只做定性、
+     归类与钉子；实现后三例直接转正（tests-reject 的 Tentative 段再次清空）。
 
 ### G3 z_call 剩余 13 例的形状分类（2026-09-12，`--verbose-air` 实测）
 
