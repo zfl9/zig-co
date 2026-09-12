@@ -9,9 +9,9 @@
 
 ## 0. 当前水位
 
-### 0.1 `tests/`（338 例，forward，全绿）
+### 0.1 `tests/`（339 例，forward，全绿）
 
-当前水位（计算型实参修复后，`run-tests.sh` 全量）：**338 pass / 0 reject / 0 runfail / 0 crash**。
+当前水位（early-return 谓词链修复后，`run-tests.sh` 全量）：**339 pass / 0 reject / 0 runfail / 0 crash**。
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
 > P1 逐例定性（见 §5.6）后 1 例转 pass（task-ptr 用例期望过期），2 例 OOM 用例经
@@ -26,6 +26,10 @@
 > 本体，实参求值前缀留在 block 流内；配套准入 `array_to_slice`），`tests-bug/zcall-nested-3depth`
 > 转正；总数 337→338。reject 27/27 复验未破。
 >
+> 增量（2026-09-12，见 item19 末段）：+1 pass（early-return 谓词链纳入段流成员：站后
+> conditional early return 的 marker 使用点现可落站段；`tests-bug/zcall-post-early-ret-cross`
+> 转正），总数 338→339。
+>
 > **note（ReleaseFast 全量）**：2026-09-12 复验：**338 pass / 0 reject / 0 runfail /
 > 0 crash**（Debug 全量同水位逐项一致；`ZIG_CO_ZFLAGS="-OReleaseFast"` 作用于被测用例
 > 编译侧）。此前一次复验为 203 pass / 113 reject（item16 后，316 例时与 Debug 一致）。
@@ -34,7 +38,7 @@
 
 | 编译预算 | pass | reject | runfail | timeout | crash | total |
 |---|---|---|---|---|---|---|
-| 60s（默认） | 338 | 0 | 0 | 0 | 0 | 338 |
+| 60s（默认） | 339 | 0 | 0 | 0 | 0 | 339 |
 
 > 900s 对等性（曾与 60s 逐项一致）待下轮复验。
 
@@ -51,7 +55,7 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 |---|---|
 | `tests-reject/`（27 例，reverse） | 27 REJECT / 0 其它，全绿 |
 | `tests-probe/` | 已退役（2026-09-12 分拣完毕）；仅剩 item17 pinned 红例，无 suite 计数 |
-| `tests-bug/` | 109 例 triage inbox（G1-G5 分组，见其 README；G5 剩 nested-spawn-two-level，spawn-in-zfn 未认领） |
+| `tests-bug/` | 108 例 triage inbox（G1-G5 分组，见其 README；G5 剩 nested-spawn-two-level，spawn-in-zfn 未认领） |
 
 ---
 
@@ -325,7 +329,7 @@ arity/字段错误而非本意错误。
 
     `must contain` 名单（24，blessed）：basic-done, basic-params, basic-return, basic-spawn, const-deref-binding, mixed-yield-zcall-defer-cross, multi-comptime-param-cross, nested-3level-nosusp, nested-3level-nosusp-b, nested-5level-yield-cross, nested-generic-cross-double-append, nested-generic-cross-nodefer, nested-generic-cross-nopanic, nested-generic-cross-only-inner, nested-generic-cross-only-outer, plain-call-generic-anytype-cross, spin-handshake-poll, stress-deep-chain, stress-yield-zcall-mix-cross, zcall-seq-order, zfn-comptime-type-zcall-cross, zfn-loop-plain-call, zfn-loop-spawn-pool, zfn-loop-std-call。
     `z_call marker` 名单（17）：branch-promote-if-else, cancel-in-loop, control-loop-continue-label, control-while-opt-iter, errdefer-cancel-cross, inlinefor-zcall, labeled-block-break-zcall, multi-task-loop-zcall, net-retry, net-timeout-cancel, opt-if-capture-orelse, shadowed-const-cross, taggedunion-local-cross, task-pointer, zcall-in-if-return, zcall-switch-enum-payload。
-    （2026-09-12 更新：zcall-nested-3depth 已修复转正迁出，新增 zcall-post-early-ret-cross；authoritative 名单见 tests-bug/README。）
+    （2026-09-12 更新：zcall-nested-3depth、zcall-post-early-ret-cross 已修复转正迁出；authoritative 名单见 tests-bug/README。）
     `z_yield marker`（8）：array-union-cross, asm-cross, atomic-store-cross, cancel-basic,
     opt-opt-ptr-cross, optional-ptr-cross, vector-shuffle-splat, zfn-erru-cancel。
     `z_resume marker`（2）：stress-100-tasks, task-alloc-count。
@@ -383,6 +387,18 @@ arity/字段错误而非本意错误。
     同一值列在多条 road 上，`bnd-switch-yield` 的 drive 合成体即反例），故 `verifyLoweredAir`
     仍只查边界/payload extent。残留盲区：被回收字节恰好落在一个合法且未重复的 index 上时不可检
     测（body 表只是一串数字）——但 0xAA 类未初始化值恒越界，属于可捕面。
+
+    2026-09-12 追加（early-return 谓词链纳入段流，`zcall-post-early-ret-cross` 转正）：站后
+    conditional early return（`const v = z_call f(); if (v != 7) return null; return v;`）原先被
+    **marker 使用点门**拒收：条件 `cmp_neq` 住在 early-ret 容器体里，而门只认段列表的**顶层成员**
+    （容器在 `segments[0]`，链不在），落 `!in_later -> rejected`。语义上容器在 emission 时会被
+    `emitSegFlow` **拼开**（谓词链逐条发射在该 segment 的位置，marker 的全局/逐段 remap 同样覆盖链内
+    使用点），因此判定面应是"**属于该段流**"：顶层成员 ∪ 已识别 early-ret 容器的谓词链成员。新增
+    单一谓词 `zSegFlowHolds`，并统一 gate 与 emission 的全部成员判定（`plantFlatSegments` 前一站 S 头
+    /S_END 的 marker-spill fetch、`plantElseTail` 的 `has_cross_seg` 与 marker-spill fetch），避免
+    "门放行但 emission 不 remap"的悬挂引用（实测中途版本正是被 `zassert: dangling operand ref` 抓住）。
+    用例同时驱动**两条路**（直通 `root` 与真正取 early-exit 的 `early`，done 载荷分别为 7 与 null）。
+    验证：tests 339/0 全绿、reject 27/27 未破、bug inbox 108。
 
 ---
 
