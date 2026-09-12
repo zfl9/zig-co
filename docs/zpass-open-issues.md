@@ -26,9 +26,10 @@
 > 本体，实参求值前缀留在 block 流内；配套准入 `array_to_slice`），`tests-bug/zcall-nested-3depth`
 > 转正；总数 337→338。reject 27/27 复验未破。
 >
-> **note（ReleaseFast 全量）**：上次复验为 **203 pass / 113 reject /
-> 0 runfail / 0 crash**（item16 后，316 例时与 Debug 一致）；probe 分拣后的 437 例
-> ReleaseFast 全量**待复验**。`methodchain-arena-cross` 的预存在崩溃
+> **note（ReleaseFast 全量）**：2026-09-12 复验：**338 pass / 0 reject / 0 runfail /
+> 0 crash**（Debug 全量同水位逐项一致；`ZIG_CO_ZFLAGS="-OReleaseFast"` 作用于被测用例
+> 编译侧）。此前一次复验为 203 pass / 113 reject（item16 后，316 例时与 Debug 一致）。
+> `methodchain-arena-cross` 的预存在崩溃
 > （见 item 10）随僵尸槽根治消失（纵深防御见 0a63a989）。probe 双模式 118/13 一致。
 
 | 编译预算 | pass | reject | runfail | timeout | crash | total |
