@@ -15,9 +15,9 @@ upstream zig's `test/compile_errors/` error annotations); free-form follow-up co
 (root-cause derivation, feasibility assessment, alternatives). Each file carries its own
 expectation; it never depends on directory-name semantics.
 
-## Current disposition table (21 items)
+## Current disposition table (23 items)
 
-### By-design guards (20 files): architecture limits, alternatives in per-file comments
+### By-design guards (22 files): architecture limits, alternatives in per-file comments
 
 | Case | Rejection reason | Nature |
 |---|---|---|
@@ -29,6 +29,7 @@ expectation; it never depends on directory-name semantics.
 | `rej-zfn-recursive.zig` | Recursive z_fn: frame self-reference = infinitely-sized recursive type, unsynthesizable at declaration time | frame-synthesis constraint |
 | `rej-call-auto-zfn.zig` / `rej-call-zmodifier.zig` | Plain call into z_fn / z-modifier misuse (must use z_call/@spawn) | calling-convention guard |
 | `rej-direct-call-zfn.zig` | Plain call into z_fn (`call it with 'z_call'`) | calling-convention guard |
+| `rej-call-hidden-args-auto.zig` / `rej-call-hidden-args-plain.zig` | Hand-supplied hidden actor params (all four arguments spelled out, so the arity check passes) must still be rejected; the z_fn ban is arity-independent (anti-bypass pin, 2026-09-12) | calling-convention guard |
 | `rej-mix-yield-zcall.zig` | z_fn mixes z_call and @yield in one declaration | compositor-shape guard |
 | `rej-zcall-arg-extra.zig` / `rej-zcall-arg-missing.zig` | z_call user-arity mismatch (hidden params not counted) | arity guard |
 | `rej-zcall-in-comptime.zig` | z_call inside comptime blocks | comptime guard |
