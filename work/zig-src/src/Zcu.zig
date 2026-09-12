@@ -178,7 +178,7 @@ intern_pool: InternPool = .empty,
 analysis_in_progress: std.AutoArrayHashMapUnmanaged(AnalUnit, void) = .empty,
 /// z-pass lowering records (key=func instance). Guarded by `comp.mutex` during
 /// multithreaded analysis.
-z_lower_fns: std.AutoArrayHashMapUnmanaged(InternPool.Index, z_lower.FnRecord) = .empty,
+z_lower_fns: std.AutoArrayHashMapUnmanaged(InternPool.Index, z_lower.ZFnRecord) = .empty,
 /// z-pass: z_fn frame types (key=func instance; used by L2a spawn/compositor inlined
 /// child frames). Registered on successful lowering; callers skip when missing.
 /// Guarded by comp.mutex.

@@ -3048,7 +3048,7 @@ pub fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.S
     // z-pass lowering hook (surveys and registers markers without rewriting the AIR).
     // sema is live, the AIR is finalized and Liveness has not started; failures take the standard
     // AnalysisFail channel.
-    try z_lower.lowerFnBody(pt, func_index, &sema);
+    try z_lower.zLowerFnBody(pt, func_index, &sema);
 
     defer {
         sema.air_instructions = .empty;

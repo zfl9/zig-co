@@ -47,7 +47,7 @@ const log = std.log.scoped(.z_lower);
 
 /// One lowering record per analyzed function (skeleton: marker census;
 /// layout fields accrue as leaf slices land).
-pub const FnRecord = struct {
+pub const ZFnRecord = struct {
     is_z_fn: bool,
     z_call_count: u32 = 0,
     z_spawn_count: u32 = 0,
@@ -526,7 +526,7 @@ fn verifyBody(
 }
 
 /// Census markers and register at the end of analyzeFnBodyInner; straight-line leaf rewrite.
-pub fn lowerFnBody(
+pub fn zLowerFnBody(
     pt: Zcu.PerThread,
     func_index: InternPool.Index,
     sema: *Sema,
@@ -536,7 +536,7 @@ pub fn lowerFnBody(
     const func = zcu.funcInfo(func_index);
     const is_z_fn = Type.fromInterned(func.ty).isZFn(zcu);
 
-    var record: FnRecord = .{ .is_z_fn = is_z_fn };
+    var record: ZFnRecord = .{ .is_z_fn = is_z_fn };
     const tags = sema.air_instructions.items(.tag);
     for (tags) |tag| {
         switch (tag) {
