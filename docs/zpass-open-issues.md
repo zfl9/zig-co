@@ -193,7 +193,6 @@ B4/B5 修后 **189/126/5/0/0**）。剩余各例均在预算内快速失败，�
 
 | 用例 | `// error:` 注解 | 实际首错 | 性质 |
 |---|---|---|---|
-| `rej-zfn-recursive` | 递归 z_fn 帧类型无限递归 | `z_fn cannot mix z_call and @yield` | **未测到递归**（被 mix 检查先拦） |
 | `rej-zcall-in-plain-fn` | `z_call can only be used inside a z_fn` | `z_fn must contain z_call or @yield` | 拒的是别处的 `z_fn` 定义 |
 | `rej-call-zmodifier` | `expected expression, found '.'` | 同左（一致） | **驱动是 master 旧 API**（见下） |
 
@@ -204,6 +203,14 @@ B4/B5 修后 **189/126/5/0/0**）。剩余各例均在预算内快速失败，�
 `function is a z_fn; call it with 'z_call'`（隐藏参数不再外露）；
 `rej-spawn-not-zfn`/`rej-task-in-plain-fn`/`rej-yield-in-plain-fn` 的注解文字已于同日对齐实测首错
 （`@spawn target must be a z_fn` / `@task outside z_fn` / `@yield outside z_fn`）。
+
+同日处置 `rej-zfn-recursive`：原例首错是 `z_fn cannot mix z_call and @yield`（递归根本没被测到），因为体内既有
+`z_call` 又有 `@yield`。去掉 `@yield`（保留自递归 `z_call`）并补 `ztask_meta`（原先首错是 `@spawn target must
+return ResultType 'void', found 'u32'` 的无关失配）后，首错与实测一致：
+`TODO (LLVM): z_call marker reached codegen (z_lower NYI)` —— 即**当前没有专用的“递归 z_fn”诊断**：
+`z_lower` 的重入 cycle guard （`z_expand_active`，“recursive z_call re-entry means skip”）把形状拒掉，
+marker 漏到 codegen 被 pass backstop 兜住。拒得优雅（不 crash），但消息不点名递归；因此该例在 README 中
+从 “by-design guards” 改归 “NYI backstop” 组，并把它当作诊断质量改进项（待实现专用消息）。
 
 新增覆盖面（2026-09-12）：`.z_call` 作为 `@call` modifier 原本只在**语法层**被拦（`z_call` 是关键字，
 parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从未被跑到。补例

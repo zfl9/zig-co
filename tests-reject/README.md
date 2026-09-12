@@ -17,7 +17,7 @@ expectation; it never depends on directory-name semantics.
 
 ## Current disposition table (24 items)
 
-### By-design guards (23 files): architecture limits, alternatives in per-file comments
+### By-design guards (22 files): architecture limits, alternatives in per-file comments
 
 | Case | Rejection reason | Nature |
 |---|---|---|
@@ -26,7 +26,6 @@ expectation; it never depends on directory-name semantics.
 | `rej-task-in-plain-fn.zig` | @task is only usable inside z_fn | semantic guard |
 | `rej-yield-in-plain-fn.zig` | @yield is only usable inside z_fn | semantic guard |
 | `rej-zcall-in-plain-fn.zig` | z_call is only usable inside z_fn (relaying z_call through plain code is illegal) | semantic guard (dispositioned 2026-09-01, see discussions/2026-09-01-review-tests-coverage.md §1) |
-| `rej-zfn-recursive.zig` | Recursive z_fn: frame self-reference = infinitely-sized recursive type, unsynthesizable at declaration time | frame-synthesis constraint |
 | `rej-call-auto-zfn.zig` / `rej-call-zmodifier.zig` | Plain call into z_fn / z-modifier misuse (must use z_call/@spawn) | calling-convention guard |
 | `rej-call-zmodifier-quoted.zig` | `.@"z_call"` as an @call modifier (quoted spelling reaches Sema; unquoted `.z_call` dies in the parser): `enum 'builtin.CallModifier' has no member named 'z_call'` | syntax + Sema guard pair |
 | `rej-direct-call-zfn.zig` | Plain call into z_fn (`call it with 'z_call'`) | calling-convention guard |
@@ -55,11 +54,12 @@ has no diff) and `@frame`/`@Frame`/`@frameAddress` are still registered in `Buil
 upstream parity is not this suite's subject, and guarding a deletion the fork never made
 would re-encode the retired out-of-bounds stance.
 
-### Tentative boundaries, to attack (1 item): NYI backstops, promote on implementation
+### Tentative boundaries, to attack (2 items): NYI backstops, promote on implementation
 
 | Case | Rejection reason | Nature |
 |---|---|---|
 | `rej-panic-parity.zig` | @panic in z_fn hits the whole-function TODO (target: fatal noreturn like plain-fn panic) | NYI backstop (rejects loudly, never crashes) |
+| `rej-zfn-recursive.zig` | Recursive z_fn (a z_call to itself): the compositor's re-entry cycle guard (`z_expand_active`) declines the shape, so the marker reaches codegen and the pass backstop reports its generic NYI message. Target: a dedicated "recursive z_fn" diagnostic naming the cycle (the frame is an infinitely sized recursive type, so it is illegal anyway). Body uses z_call without @yield, otherwise the spec 1.1 mix guard would fire first | NYI backstop (graceful, never crashes) |
 
 > V83 promotion log: `fail-splititerator-ptr-cross` ->
 > tests/splititerator-ptr-cross (validate_const snapshot chains support field_call roots:

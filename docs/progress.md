@@ -4633,3 +4633,10 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径实�
 `tests-reject/rej-call-zmodifier-quoted.zig`（引号拼写 `.@"z_call"` 可解析、直达 Sema）→ 首错
 `enum 'builtin.CallModifier' has no member named 'z_call'`（该例体以正确写法 `_ = z_call leaf(3);` 作对照，
 同时满足 must-contain 且不让“禁止普通调用”规则先手）；reject 计 23→24。
+
+**又一处“未测到目标守卫”被修正（同日，用户指出）**：`rej-zfn-recursive` 原来体内兼有 `z_call` 与 `@yield`，
+首错是 mix 规则，递归根本没跑到；去掉 `@yield` + 补 `ztask_meta` 后首错＝
+`TODO (LLVM): z_call marker reached codegen (z_lower NYI)`。**结论：当前无专用递归诊断**——
+`z_lower` 的 `z_expand_active` 重入 cycle guard 把形状 decline 掉，marker 漏到 codegen 由 backstop 兜住
+（优雅拒绝、不 crash，但消息不点名递归）；该例因此在 README 里从 by-design guards 改归 NYI backstop，
+专用诊断（如 “recursive z_fn: frame would be infinitely sized”）列为改进项。
