@@ -9,9 +9,9 @@
 
 ## 0. 当前水位
 
-### 0.1 `tests/`（337 例，forward，全绿）
+### 0.1 `tests/`（338 例，forward，全绿）
 
-当前水位（G5 四例转正后，`run-tests.sh` 全量）：**337 pass / 0 reject / 0 runfail / 0 crash**。
+当前水位（计算型实参修复后，`run-tests.sh` 全量）：**338 pass / 0 reject / 0 runfail / 0 crash**。
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
 > P1 逐例定性（见 §5.6）后 1 例转 pass（task-ptr 用例期望过期），2 例 OOM 用例经
@@ -22,6 +22,10 @@
 > 求值后触发 ResultType 门）；总数 320→316。probe 分拣（2026-09-12）：118 绿迁入且全绿
 > （总数 319→437），13 拒收迁 tests-reject/（12 守卫＋1 NYI 暂定）。
 >
+> 增量（2026-09-12，见 item19 末段）：+1 pass（计算型实参修复：`zirZCall` 只剪 inner call
+> 本体，实参求值前缀留在 block 流内；配套准入 `array_to_slice`），`tests-bug/zcall-nested-3depth`
+> 转正；总数 337→338。reject 27/27 复验未破。
+>
 > **note（ReleaseFast 全量）**：上次复验为 **203 pass / 113 reject /
 > 0 runfail / 0 crash**（item16 后，316 例时与 Debug 一致）；probe 分拣后的 437 例
 > ReleaseFast 全量**待复验**。`methodchain-arena-cross` 的预存在崩溃
@@ -29,7 +33,7 @@
 
 | 编译预算 | pass | reject | runfail | timeout | crash | total |
 |---|---|---|---|---|---|---|
-| 60s（默认） | 337 | 0 | 0 | 0 | 0 | 337 |
+| 60s（默认） | 338 | 0 | 0 | 0 | 0 | 338 |
 
 > 900s 对等性（曾与 60s 逐项一致）待下轮复验。
 
@@ -46,7 +50,7 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 |---|---|
 | `tests-reject/`（27 例，reverse） | 27 REJECT / 0 其它，全绿 |
 | `tests-probe/` | 已退役（2026-09-12 分拣完毕）；仅剩 item17 pinned 红例，无 suite 计数 |
-| `tests-bug/` | 110 例 triage inbox（G1-G5 分组，见其 README；G5 剩 nested-spawn-two-level，spawn-in-zfn 未认领） |
+| `tests-bug/` | 109 例 triage inbox（G1-G5 分组，见其 README；G5 剩 nested-spawn-two-level，spawn-in-zfn 未认领） |
 
 ---
 
@@ -319,7 +323,8 @@ arity/字段错误而非本意错误。
     | `@spawn target must return ResultType` | 3 | 用例 meta 与函数返回不一致 |
 
     `must contain` 名单（24，blessed）：basic-done, basic-params, basic-return, basic-spawn, const-deref-binding, mixed-yield-zcall-defer-cross, multi-comptime-param-cross, nested-3level-nosusp, nested-3level-nosusp-b, nested-5level-yield-cross, nested-generic-cross-double-append, nested-generic-cross-nodefer, nested-generic-cross-nopanic, nested-generic-cross-only-inner, nested-generic-cross-only-outer, plain-call-generic-anytype-cross, spin-handshake-poll, stress-deep-chain, stress-yield-zcall-mix-cross, zcall-seq-order, zfn-comptime-type-zcall-cross, zfn-loop-plain-call, zfn-loop-spawn-pool, zfn-loop-std-call。
-    `z_call marker` 名单（17）：branch-promote-if-else, cancel-in-loop, control-loop-continue-label, control-while-opt-iter, errdefer-cancel-cross, inlinefor-zcall, labeled-block-break-zcall, multi-task-loop-zcall, net-retry, net-timeout-cancel, opt-if-capture-orelse, shadowed-const-cross, taggedunion-local-cross, task-pointer, zcall-in-if-return, zcall-nested-3depth, zcall-switch-enum-payload。
+    `z_call marker` 名单（17）：branch-promote-if-else, cancel-in-loop, control-loop-continue-label, control-while-opt-iter, errdefer-cancel-cross, inlinefor-zcall, labeled-block-break-zcall, multi-task-loop-zcall, net-retry, net-timeout-cancel, opt-if-capture-orelse, shadowed-const-cross, taggedunion-local-cross, task-pointer, zcall-in-if-return, zcall-switch-enum-payload。
+    （2026-09-12 更新：zcall-nested-3depth 已修复转正迁出，新增 zcall-post-early-ret-cross；authoritative 名单见 tests-bug/README。）
     `z_yield marker`（8）：array-union-cross, asm-cross, atomic-store-cross, cancel-basic,
     opt-opt-ptr-cross, optional-ptr-cross, vector-shuffle-splat, zfn-erru-cancel。
     `z_resume marker`（2）：stress-100-tasks, task-alloc-count。
@@ -351,13 +356,22 @@ arity/字段错误而非本意错误。
     （原 9 行连写 `inst_tag != ...` 豁免表）重构为单一谓词 `zCompRematOk`＝`compPureData`＋`zCompScalarDataOk`
     ＋段重放族（store/call/构造子/投影）；`zCompScalarDataOk` 新增 `int_from_float` 全变体（f64 例）、
     `slice_len`（slice 例）、`float_from_int`（G5 two-types 例逼出）。修的三例均已毕业：
-    `zcall-f64-result-combine-cross`、`zcall-slice-len-cross`、G5 四例；tests 337/0 全量实测。
+    `zcall-f64-result-combine-cross`、`zcall-slice-len-cross`、G5 四例；tests 338/0 全量实测。
     新立 `tests-bug/zcall-post-early-ret-cross`：station 段之后的 early return 未被 plant 段路由认领
     （单 u32 call＋普通条件 early-null 即倒；station 前的 `bnd-early-ret` 是绿的）——属段路由活，
     与门表不同层，需另排专题。G5 唯一残留 `nested-spawn-two-level`：门对齐后（裁定：被 @spawn 的 f
     即 root actor，R 必等于 ResultType，同一 f 也可被 z_call——2026-09-12）无 pass 认领含 `@spawn`
     的 z_fn 体（leaf 门禁 spawn、compositor 门要求 z_call、drive 门要求普通 fn），阻塞于 drive 层
     spawn-in-zfn，属架构级。
+
+    2026-09-12 追加（计算型实参缺口，已修）：`zirZCall` 原先剪掉 inner call 所在的**整段 block
+    流**（`call_start` 取在 `analyzeCall` 之前，实参由 analyzeCall 内部按 ZIR 求值），计算型实参
+    （`callee(k + 1)`）的求值指令随之被丢弃，pass 无从取得实参 source（只有 `.arg`／常量天然免
+    source）→ 站前实参门 `in_pre=false` 拒收。修法：只剪 inner call 本体、保留实参求值前缀，并按
+    **block 列表位置**定位剪切点（不可用 AIR index：被弃槽会让 index 与 position 错位，按下标截断会
+    把列表撑到未初始化条目上，实测导致 body 混入 0xAA 全量乱象）；配套准入 `array_to_slice`
+    （切片的纯派生构造，与 ptr_add/array_elem_val 同族，段内可重放）。验证：`zcall-nested-3depth`
+    转正、tests 338/0 全绿、reject 27/27 未破、bug inbox 其余 17 例 z_call-marker 归因不变。
 
 ---
 
