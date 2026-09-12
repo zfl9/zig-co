@@ -105,3 +105,10 @@ would re-encode the retired out-of-bounds stance.
 New negative cases: must carry a `// error:` annotation + follow-up comments explaining the root
 cause; run `./work/run-reject.sh` to confirm the rejection is graceful (REJECT, never CRASH), then
 land with the closeout commit.
+
+After a suite run, `./work/check-reject-annotations.sh` re-verifies every annotation against the
+actual error lines of the newest `work/log/run-reject-*/` transcript (`OK(first)`, `OK(later)` when
+the case carries several errors and the annotation documents one of them, `MISMATCH` = exit 1).
+The matrix itself only prints the first error line plus a `[+N more error line(s)]` suffix, so this
+checker is what keeps annotations from drifting (wording changes, argument counts, subjects that
+another check now preempts).
