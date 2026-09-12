@@ -1,13 +1,12 @@
-// error: TODO (LLVM): z_call marker reached codegen (z_lower NYI)
+// error: recursive z_fn is not supported
 // A recursive z_fn (a z_call to itself): the synthesized frame embeds a union of every
 // z_call target's frame, so a self-call makes the frame an infinitely sized recursive type.
-// The compositor currently declines the shape through its re-entry cycle guard (z_lower
-// `z_expand_active`: "recursive z_call re-entry means skip (infinite frames illegal anyway,
-// the outer layer rejects harder)"), so the marker survives to codegen and the pass backstop
-// reports its generic NYI message. The rejection is graceful (never a crash) -- that is what
-// this case pins; a dedicated "recursive z_fn" diagnostic naming the cycle is the known
-// improvement target (booked as item 20 in docs/zpass-open-issues.md; candidate site: Sema's
-// z_call analysis detecting a direct self-call).
+// Sema records the z_call edges between z_fns and reports the cycle at the call that closes
+// it; the pass would otherwise decline silently (its expansion re-entry guard, `z_expand_active`)
+// and leave the generic marker backstop at codegen. See docs/zpass-open-issues.md item 20 for
+// the indirect form (`rej-zfn-recursive-indirect.zig` cycles a -> b -> c -> a) and for why an
+// unused cycle is not rejected (bodies that no code path needs are never analyzed, so they
+// record no edges -- verified by probe).
 // The body deliberately uses z_call without @yield: with both, the spec 1.1 mix guard
 // ("z_fn cannot mix z_call and @yield") would fire first and hide the recursion path.
 const std = @import("std");
