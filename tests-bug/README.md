@@ -5,7 +5,7 @@ tests-reject/ = by-design guards; tests/ = green; this directory = everything aw
 disposition. Follow-up topic: work each group below and either fix the compiler,
 pin the guard to tests-reject/, or repair the test.
 
-## Current status (2026-09-13): **88 files on the books**
+## Current status (2026-09-13): **87 files on the books**
 
 2026-09-12 graduation: `zcall-nested-3depth` moved to `tests/` once computed z_call
 arguments became expressible, followed by `zcall-post-early-ret-cross` once early-return
@@ -42,13 +42,13 @@ zcall-switch-promote zcall-two-in-expr zcall-void-result zfn-catch-cross-unwrap 
 zfn-comptime-type-zcall-cross zfn-const-catch zfn-erru-nested zfn-generic-nested-outer-cross
 zfn-print-multi zfn-try-call zfn-try-two-call
 
-### G3 marker NYI (23): `TODO (LLVM): z_* marker reached codegen`
+### G3 marker NYI (22): `TODO (LLVM): z_* marker reached codegen`
 z_lower backstop hits, by marker:
 - z_call (13): branch-promote-if-else cancel-in-loop control-loop-continue-label
   control-while-opt-iter errdefer-cancel-cross labeled-block-break-zcall
   multi-task-loop-zcall net-retry opt-if-capture-orelse shadowed-const-cross
   taggedunion-local-cross zcall-in-if-return zcall-switch-enum-payload
-- z_yield (8): array-union-cross asm-cross atomic-store-cross cancel-basic opt-opt-ptr-cross
+- z_yield (7): array-union-cross asm-cross cancel-basic opt-opt-ptr-cross
   optional-ptr-cross vector-shuffle-splat zfn-erru-cancel
 - z_resume (2): stress-100-tasks task-alloc-count
 
@@ -85,6 +85,11 @@ drain path that item 18 currently blocks. Verdict: runfail on `DeferD1Skipped` (
 exactly once, d2 was never registered so it must not run, terminal state `.canceled`).
 
 ### Recently retired
+- **atomic-store-cross -> tests/atomic-store-cross.zig** (2026-09-13, was G3): the first z_yield case
+  to graduate. `RefWalker.visit` knew `.store`/`.store_safe` as bin stores but not the four
+  `.atomic_store_*` tags, which Sema emits through the same `addBinOp` path; the walker abstained
+  (`ok = false`) and the leaf's crossing scan reads that as a decline, so the whole body kept its
+  marker and only the codegen backstop fired.
 - **G2 must-contain (24 files, group closed 2026-09-13)**: the whole group was spec-1.1 bookkeeping
   rather than compiler bugs -- a z_fn with no `z_call`/`@yield` is rejected by AstGen's lexical scan
   by design ("no suspend point, no meaning"), so these were pre-spec probes. Disposition: seven

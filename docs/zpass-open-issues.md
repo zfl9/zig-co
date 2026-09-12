@@ -9,10 +9,10 @@
 
 ## 0. 当前水位
 
-### 0.1 `tests/`（352 例，forward，双模式全绿）
+### 0.1 `tests/`（353 例，forward，双模式全绿）
 
-当前水位（G2 分拣收口后）：**352 pass / 0 reject / 0 runfail / 0 crash**（ReleaseFast 全量实测；
-Debug 侧为 344 全量 + G2/G4 新例逐条 kw 验证，两者逐项一致）。
+当前水位（原子存 walker 修复后）：**353 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
+**均为全量实测**，逐项一致）。
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
 > P1 逐例定性（见 §5.6）后 1 例转 pass（task-ptr 用例期望过期），2 例 OOM 用例经
@@ -63,6 +63,10 @@ Debug 侧为 344 全量 + G2/G4 新例逐条 kw 验证，两者逐项一致）�
 > 已消失）， 8 例删除（与保留例近乎重复，或属已修的 nested-generic ArrayList 崩溃的隔离探针），
 > 8 例改归 G1（补齐 helper 的 marker 后暴露它们本就是 mix 形状），1 例改归 G5。用例数 345→352；
 > tests-bug 103→88（87 拒绝 + 1 runfail，已全量复验）。
+>
+> 增量（2026-09-13，G3 z_yield 族首例）：+1 pass（`atomic-store-cross`：`RefWalker.visit` 的 `.bin_op`
+> 白名单漏了四个 `.atomic_store_*` tag，walker 弃权被叶子的跨界扫描当成拒绝 → 整函数静默 decline；
+> 补白名单后转绿），用例数 352→353；tests-bug 88→87。双模式全量均已复验。
 >
 > **note（ReleaseFast 全量）**：2026-09-13 夜复验：**352 pass / 0 reject / 0 runfail / 0 crash**
 > （本夜机制改动后的双模式对齐：`z_lower.zig` 叶子门容忍发散尾 + `llvm.zig` `genBody` 不丢发散尾的
@@ -586,15 +590,20 @@ vs 组合 lowering 放宽）→ 环内站（最深）→ 杂项四例逐个。
 | `_ = @yield(); @atomicStore(u32, &g, 5, .monotonic); return g;` | **REJECT**（marker 泄漏） |
 
 → 结论：**与位置无关，就是 `.atomic_store_*` 这个 tag 未被准入**（普通 `.store`/`.store_safe` 全绿，原子读也绿）。
-全文件 `grep atomic_store` 在 `z_lower.zig` **零命中**，说明四个原子存 tag 在任何白名单里都没出现。
-下一步（建议一次构建完成）：在 `lowerLeaf`/`leafNarrowGate` 的返回值处临时插 `log.debug("leaf gate: …")`，
-定位到底是哪一门拒了它（候选：`leafNarrowGate` 的 `outerTopPos(...) orelse return true` 早退——
-即 walker 对 `.atomic_store_*` 的 extra 布局可能读错，导致“找不到用户位置”而误判拒；或
-`spill` 边分类里把原子存的 void 结果当成异常 def）；定位后按 `.store` 同款地方把四个 tag 列入即可。
-除 `atomic-store-cross` 外的 7 例是各自独立的尾形状（switch/asm/optional/vector/错误联合），
-它们是否也卡在同一“walker 读标签”机制上，可在同一次插桩里一并判定。
-这 8 例大概率是“逐 tag 放宽”级别的活（每例一个白名单条目 + 一条 kw 验证），比 ②③④ 便宜得多，
-建议插桩后优先清掉。
+**根因与修复（2026-09-13 夜，已修）**：`RefWalker.visit` 的 `.bin_op` 白名单里有 `.store`/`.store_safe`，却
+漏了四个 `.atomic_store_*`；而 Sema 的 `storePtr2` 对**所有** store tag 都走 `addBinOp`（形状 = 
+`.bin_op{lhs = 指针, rhs = 值}`）。于是 walker 对该 tag 落到 `else => .{ .ok = false }`（保守弃权），
+而 `lowerLeaf` 的跨界扫描把“弃权”当拒绝（`if (!result.ok) return false;`）→ 整个函数静默 decline → marker
+泄漏到 codegen。修法：白名单补上四个 tag（`z_lower.zig` RefWalker.visit）；实测 `atomic-store-cross` 转绿（已
+迁 `tests/`，双模式全量 353/0 未破），其余 7 例未受影响（各自独立尾形状，见下表）。
+定位手法（值得复用）：先用探针把“门”缩到“tag”——`return 5` / 全局读 / 普通 store / 原子读全 PASS，
+只有 `@atomicStore`（marker 前后皆然）REJECT；再在 `lowerLeaf` 五个检查点＋四个拒绝点插一行
+`log.debug("leaf-probe: …")`，一次构建就读出“最后一句话是 `visit !ok user=atomic_store_monotonic`”
+（需回滚插桩，不可入库）。全文件 `grep atomic_store` 在修复前零命中，说明四个 tag 在所有白名单里都缺。
+剩余 7 例（`array-union-cross` 非 void switch 尾、`asm-cross` 内联汇编、`cancel-basic` canceling 早退、
+`opt-opt-ptr-cross`/`optional-ptr-cross` optional 指针链、`vector-shuffle-splat` 向量构造、
+`zfn-erru-cancel` 错误联合多尾）仍是各自独立的尾形状；同一次插桩法对它们同样适用（每例预计仍是
+“一个白名单条目 + 一条 kw 验证”的量级，建议优先于 ②③④）。
 
 ---
 
