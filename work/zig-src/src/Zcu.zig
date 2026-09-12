@@ -197,6 +197,12 @@ z_fn_user_ret_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.
 z_fn_task_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
 /// z-pass: the `std.ztask.ActorRet` type (lazily evaluated once, shared by all z_fns).
 z_actor_ret_ty: InternPool.Index = .none,
+/// z-pass: z_call edges between z_fns (caller instance -> callee instances), recorded by
+/// Sema. A synthesized frame embeds the frames of every z_call target, so a cycle
+/// (`a -> b -> ... -> a`) would be an infinitely sized recursive type; the edge that closes
+/// a cycle is where the dedicated diagnostic is reported, backstopped by the pass, which
+/// can only decline silently. Guard: comp.mutex (multithreaded analysis).
+z_call_edges: std.AutoArrayHashMapUnmanaged(InternPool.Index, std.ArrayListUnmanaged(InternPool.Index)) = .empty,
 /// The ErrorMsg memory is owned by the `AnalUnit`, using Module's general purpose allocator.
 failed_analysis: std.AutoArrayHashMapUnmanaged(AnalUnit, *ErrorMsg) = .empty,
 /// This `AnalUnit` failed semantic analysis because it required analysis of another `AnalUnit` which itself failed.
@@ -2802,6 +2808,9 @@ pub fn deinit(zcu: *Zcu) void {
         zcu.z_expand_active.deinit(gpa);
         zcu.z_fn_user_ret_types.deinit(gpa);
         zcu.z_fn_task_types.deinit(gpa);
+        var edge_it = zcu.z_call_edges.iterator();
+        while (edge_it.next()) |entry| entry.value_ptr.deinit(gpa);
+        zcu.z_call_edges.deinit(gpa);
         zcu.failed_analysis.deinit(gpa);
         zcu.transitive_failed_analysis.deinit(gpa);
         zcu.failed_codegen.deinit(gpa);

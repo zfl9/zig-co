@@ -7262,6 +7262,57 @@ fn zirZResumeCancel(
 /// resolution, generic deduction, error-set deduction, error traces); only the AIR tag
 /// becomes `.z_call` for pass expansion. callee must be a z_fn (type-bit decision,
 /// function pointers covered the same); banned inside comptime.
+/// z-pass: record the z_call edge caller -> callee and reject a call that closes a cycle.
+/// The synthesized frame embeds the frame of every z_call target, so a cycle
+/// (`a -> b -> ... -> a`) would be an infinitely sized recursive type. The pass meets that
+/// shape through its expansion re-entry guard, but it can only decline silently and leave
+/// the user with the generic marker backstop at codegen; recording the edges here catches
+/// the closing edge while Sema still knows the call site (a direct self-call is the trivial
+/// cycle). Best effort: an unrecorded edge (indirect callee, allocation failure) still ends
+/// in the backstop, which is never the safety net for a wrong compile.
+fn zCallRecordEdge(sema: *Sema, block: *Block, callee_src: LazySrcLoc, callee: InternPool.Index) CompileError!void {
+    const zcu = sema.pt.zcu;
+    const gpa = sema.gpa;
+    const caller = sema.func_index;
+    if (caller == .none) return;
+    if (!Type.fromInterned(zcu.funcInfo(caller).ty).isZFn(zcu)) return;
+    var cyclic = false;
+    {
+        zcu.comp.mutex.lock();
+        defer zcu.comp.mutex.unlock();
+        const entry = zcu.z_call_edges.getOrPut(gpa, caller) catch return;
+        if (!entry.found_existing) entry.value_ptr.* = .empty;
+        for (entry.value_ptr.items) |known| {
+            if (known == callee) return; // Already discovered; a cycle would have been caught then.
+        }
+        entry.value_ptr.append(gpa, callee) catch return;
+        cyclic = zCallReaches(zcu, gpa, callee, caller);
+    }
+    if (cyclic) return sema.fail(block, callee_src, "recursive z_fn is not supported", .{});
+}
+
+/// z-pass: reachability in the recorded z_call graph (depth-first; the graphs are tiny).
+/// A failed allocation reports "no cycle": this diagnostic improves the message, the pass
+/// backstop remains the guarantee.
+fn zCallReaches(zcu: *const Zcu, gpa: Allocator, from: InternPool.Index, target: InternPool.Index) bool {
+    var visited: std.AutoHashMapUnmanaged(InternPool.Index, void) = .empty;
+    defer visited.deinit(gpa);
+    var stack: std.ArrayListUnmanaged(InternPool.Index) = .empty;
+    defer stack.deinit(gpa);
+    visited.put(gpa, from, {}) catch return false;
+    stack.append(gpa, from) catch return false;
+    while (stack.pop()) |current| {
+        if (current == target) return true;
+        const callees = zcu.z_call_edges.get(current) orelse continue;
+        for (callees.items) |next| {
+            if (visited.contains(next)) continue;
+            visited.put(gpa, next, {}) catch return false;
+            stack.append(gpa, next) catch return false;
+        }
+    }
+    return false;
+}
+
 fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const tracy = trace(@src());
     defer tracy.end();
@@ -7298,6 +7349,14 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     const func_ty = try sema.checkCallArgumentCount(block, func, callee_src, callee_ty, args_len + z_hidden_param_count, false);
     if (!func_ty.isZFn(zcu)) {
         return sema.fail(block, callee_src, "z_call callee must be a z_fn", .{});
+    }
+    // z-pass: a z_fn that z_calls itself (directly or through other z_fns) would make the
+    // synthesized frame embed its own frame. Diagnose the cycle at this call site.
+    if (try sema.resolveValue(func)) |callee_val| {
+        switch (zcu.intern_pool.indexToKey(callee_val.toIntern())) {
+            .func => try zCallRecordEdge(sema, block, callee_src, callee_val.toIntern()),
+            else => {},
+        }
     }
     // Inner actor call: ordinary call semantics (operation=.z_call exempts the z_fn
     // rejection), returning ActorRet. ensure_result_used=false: the inner result is cut
