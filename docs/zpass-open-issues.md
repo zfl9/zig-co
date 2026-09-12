@@ -9,9 +9,9 @@
 
 ## 0. 当前水位
 
-### 0.1 `tests/`（343 例，forward，全绿）
+### 0.1 `tests/`（344 例，forward，全绿）
 
-当前水位（`zfn-recursive-unused` 正例入册后，`run-tests.sh` 全量）：**343 pass / 0 reject / 0 runfail / 0 crash**。
+当前水位（`panic-zfn-noreturn` 入册后，`run-tests.sh` 全量）：**344 pass / 0 reject / 0 runfail / 0 crash**。
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
 > P1 逐例定性（见 §5.6）后 1 例转 pass（task-ptr 用例期望过期），2 例 OOM 用例经
@@ -37,6 +37,17 @@
 > 增量（2026-09-13，见 item20）：+1 pass（`zfn-recursive-unused`：两个互相 z_call 但不被任何代码
 > 路径引用的 z_fn —— 函数体不被分析就不记录 z_call 边，故递归诊断不误伤死代码；作为该诊断的
 > 边界钉子入册），总数 342→343。
+>
+> 增量（2026-09-13，G7 收官）：+1 pass（`panic-zfn-noreturn`：z_fn 的 noreturn 尾现在与普通 fn
+> 等价 —— 编译通过、运行时进入 panic handler；该例用 `std.debug.FullPanic` 自定义 handler 把
+> “panic 以正确消息从被 resume 的任务抵达且不返回”翻成退出码 0，使之可作 PASS 判据），
+> 总数 343→344；tests-bug 107→106。配套两处编译器修复：
+> ① 叶子形状门把 `.unreach`/`.trap` 当作**终止 tag** 放进白名单（体中部仍拒：体中部发散会静默
+> 跳过其后的成员，标签模型无此表达）；
+> ② `codegen/llvm.zig` 的 `genBody` 里 `.unreach`/`.trap` 不再沿用上游“终止即 return”的惯例 ——
+> 发散尾之后同体还有统一出口尾（`z_label`+`ret`），return 会让这些 label 块没有 terminator
+> （`Basic Block ... does not have terminator!`，即本条 booking 最初看到的症状）；与 `ret` /
+> `z_indirectbr` / `z_br` 的既有特赦同判据（`if (i + 1 < body.len) continue;`）。
 >
 > **note（ReleaseFast 全量）**：2026-09-12 复验：**342 pass / 0 reject / 0 runfail /
 > 0 crash**（Debug 全量同水位逐项一致；`ZIG_CO_ZFLAGS="-OReleaseFast"` 作用于被测用例

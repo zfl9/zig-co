@@ -5,7 +5,7 @@ tests-reject/ = by-design guards; tests/ = green; this directory = everything aw
 disposition. Follow-up topic: work each group below and either fix the compiler,
 pin the guard to tests-reject/, or repair the test.
 
-## Current status (run-tests 437 matrix + 2026-09-12 triage): **107 files on the books**
+## Current status (2026-09-13): **106 files on the books**
 
 2026-09-12 graduation: `zcall-nested-3depth` moved to `tests/` once computed z_call
 arguments became expressible, followed by `zcall-post-early-ret-cross` once early-return
@@ -16,8 +16,9 @@ the cancel = canceling + resume semantics, spec 5.5) and `task-pointer` once z_t
 travel the flow as ordinary members; see `docs/zpass-open-issues.md` item 19.
 Same day intake: `cancel-defer-unwind` moved in from the retired probe directory once it
 was judged a product bug (G6 below) rather than a probe pin, and `panic-parity` moved in from
-tests-reject/ once the least-surprise rule made it a product bug as well (G7 below; a rejected
-`@panic` tail is not a by-design guard).
+tests-reject/ once the least-surprise rule made it a product bug as well (a rejected `@panic`
+tail is not a by-design guard). That second booking closed the same night: the shape is
+admitted now and the case graduated to `tests/panic-zfn-noreturn.zig` (see Recently retired).
 
 ## Groups (by first-error symptom)
 
@@ -90,33 +91,21 @@ chain, a real leak (fd/memory defers never fire). Attributed in item 17; the fix
 drain path that item 18 currently blocks. Verdict: runfail on `DeferD1Skipped` (d1 runs
 exactly once, d2 was never registered so it must not run, terminal state `.canceled`).
 
-### G7 noreturn tail (`.unreach`) admission (1): product bug, least-surprise
-
-`panic-parity.zig` -- a `z_fn` whose tail is `@panic` / `unreachable` / `@trap` ends in
-`.unreach` rather than `ret`, so the leaf shape gate (whitelist: ret / ret_safe / cond_br /
-switch_br / loop) declines it with zero mutation. The surviving `z_yield` marker then reaches
-the codegen backstop, and the declined leaf has already dropped its frame keys, which strands
-the caller's `z_call` as well (`expandSpawnOne` needs `zcu.frame_ty_of`, and re-analyzing the
-callee is idempotent, so nothing re-registers it). Symptom-wise this is also a z_yield
-backstop hit, but it is booked here because the fix is specific to the terminating tag.
-
-Least surprise says this must compile: a plain fn with the same tail compiles and panics at
-run time, and the conditional form is already green (`tests/panic-zfn-safe.zig`). The comment
-next to the gate claiming divergence is "unreachable in straight-line-body AIR anyway" is
-false for exactly this shape: a noreturn tail is a straight-line body that ends in `.unreach`.
-
-Smallest fix set:
-1. shape gate: admit `.unreach` as a terminating tag (body-middle stays rejected) and correct
-   that comment;
-2. plant: allow a segment to end in "noreturn call + `.unreach`" without converging to DONE
-   (nothing runs after it; the pc commit point precedes the panic, so the resume semantics of
-   an earlier yield do not change);
-3. the caller recovers by itself (frame re-registers -> `expandSpawnOne` succeeds -> the
-   `z_call` diagnostic disappears);
-4. graduation: the process dies at run time, so a PASS verdict cannot apply -- follow the case
-   comment's target and compare the child process exit code instead.
-
 ### Recently retired
+- **panic-parity -> tests/panic-zfn-noreturn.zig** (2026-09-13, was G7): a `z_fn` whose tail
+  is `@panic` / `unreachable` / `@trap` ends in `.unreach` instead of `ret`. Fixed in two
+  places: the leaf shape gate now admits a divergent tail (`.unreach` / `.trap` as the body's
+  last tag; the body middle stays rejected, since a divergent instruction there would silently
+  skip the members behind it), and the LLVM backend must not drop same-body followers of a
+  divergent terminator (`.unreach` / `.trap` used to `return` from `genBody`, leaving the
+  unified exit tail's `z_label` blocks without terminators -- the module-level "Basic Block ...
+  does not have terminator" error that the booking started from). The caller then recovers by
+  itself: the leaf no longer declines, so its frame keys stay registered and `expandSpawnOne`
+  succeeds for the `@spawn` that was previously stranded. Graduation criterion: an in-process
+  panic handler (`std.debug.FullPanic`) instead of a child exit-code comparison -- the harness
+  judges a case by exit status and an aborting process is indistinguishable from any other run
+  failure, so the handler exits 0 only when the panic arrives from the resumed task with the
+  expected message and distinct nonzero statuses for every other outcome.
 - **cancel-comptime-cond-cross / stress-yield-zcall-mix-cross** (2026-09-03
   erratum): not bugs -- the test assertion wants were miswritten. cancel: got 11/22 (want 1/2
   ignored the post-yield +=); stress: got 31 (want 5 wrongly assumed a fixed leaf +1, while
