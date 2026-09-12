@@ -4640,3 +4640,22 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径实�
 `z_lower` 的 `z_expand_active` 重入 cycle guard 把形状 decline 掉，marker 漏到 codegen 由 backstop 兜住
 （优雅拒绝、不 crash，但消息不点名递归）；该例因此在 README 里从 by-design guards 改归 NYI backstop，
 专用诊断（如 “recursive z_fn: frame would be infinitely sized”）列为改进项。
+
+## reject 矩阵可观测性与注解对账（2026-09-12）
+
+**背景**：矩阵行只印 `first_error_line`（`grep -m1`），而 13/24 例实际带 2 条 error；多错误只在
+failure details（仅红例展开）里可见，导致“注解对应的其实是第二条错”这类情况需翻 log 才能发现。
+
+**改动一（`work/run.sh`）**：新增 `later_error_count()/error_suffix()`，两处 REJECT 行改为
+`$(first_error_line "$cl")$(error_suffix "$cl")` → 矩阵行形如
+`REJECT rej-x: …:3:1: error: z_fn must contain z_call or @yield  [+1 more error line(s)]`；
+`show_detail` 的错误行上限 3 → 6（实测 `stress-deep-chain`：`[+11 more]` + 6 行明细）。
+分类与名字解析不受影响（后缀在行尾）。
+
+**改动二（新增 `work/check-reject-annotations.sh`）**：对每个 `tests-reject/*.zig` 取首行
+`// error:` 文本，与最新 `run-reject` 日志的错误行集合比对，输出 `OK(first)` / `OK(later)` /
+`MISMATCH`（并打印注解 vs 实际），MISMATCH 非零退出。当前：**ok(first)=23, ok(later)=1,
+mismatch=0**（`rej-zcall-in-plain-fn` 属 ok(later)：其注解已对齐为实际第二条错 `z_call outside z_fn`，
+首错属于文件内辅助 z_fn 的 must-contain，已在文件注释里写明）。
+该脚本正是本日一连串“注解≠真实拦截面”问题的机械化防线（async 遗留 6 例、arity 2→4、recursive 被
+mix 先拦、zmodifier 只在语法层、plain-fn 措辞不符，全部属于它能自动报出的类型）。

@@ -85,6 +85,7 @@
 | 构建编译器 | `./work/build.sh`（自动全量/增量；日志自治落盘） |
 | tests/ 全量矩阵 | `./work/run-tests.sh [kw...]`（默认 -j16） |
 | tests-reject/ 期望拒绝矩阵 | `./work/run-reject.sh [kw...]`（默认 -j16） |
+| 拒绝注解与实际首错对账（`// error:` 漂移检测） | `./work/check-reject-annotations.sh [logdir]`（默认取最新 run-reject 日志；MISMATCH 时退出码 1） |
 | tests-probe/ 探针矩阵（PASS/REJECT/COMPILED/RUNFAIL/TIMEOUT/CRASH 六态） | `./work/run-probe.sh [kw...]`（默认 -j16） |
 | tests-bug/ 在账 bug 矩阵 | `./work/run-bug.sh [kw...]`（默认 -j16） |
 | 文件收纳 | 按 §1 表：tests*/ 与 work/tmp、work/log 各司其职 |
