@@ -9,9 +9,9 @@
 
 ## 0. 当前水位
 
-### 0.1 `tests/`（324 例，forward，全绿）
+### 0.1 `tests/`（330 例，forward，全绿）
 
-当前水位（bug 分拣后，`run-tests.sh` 全量）：**324 pass / 0 reject / 0 runfail / 0 crash**。非 pass 例已全部迁往 tests-bug/（113 例，见其 README G1-G5 分组）。
+当前水位（泛型 4 例转正后，`run-tests.sh` 全量）：**330 pass / 0 reject / 0 runfail / 0 crash**。
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
 > P1 逐例定性（见 §5.6）后 1 例转 pass（task-ptr 用例期望过期），2 例 OOM 用例经
@@ -44,7 +44,7 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 
 | suite | 结果 |
 |---|---|
-| `tests-reject/`（31 例，reverse） | 31 REJECT / 0 其它，全绿 |
+| `tests-reject/`（27 例，reverse） | 27 REJECT / 0 其它，全绿 |
 | `tests-probe/` | 已退役（2026-09-12 分拣完毕）；仅剩 item17 pinned 红例，无 suite 计数 |
 | `tests-bug/` | 113 例 triage inbox（G1-G5 分组，见其 README），后续专题逐组解决 |
 
@@ -174,7 +174,7 @@ B4/B5 修后 **189/126/5/0/0**）。剩余各例均在预算内快速失败，�
 
 ## 3. `tests-reject/` 与 z-pass 语义对不上（假绿）
 
-31 例中新迁入 13 例的 `// error:` 注解与实际首错逐字核对一致（12 守卫＋1 NYI 暂定）。**DIFF 不是失败**（它们确实被
+27 例中新迁入 9 例的 `// error:` 注解与实际首错逐字核对一致（8 守卫＋1 NYI 暂定）。**DIFF 不是失败**（它们确实被
 拒绝），但拒绝理由与用例本意不符，属"因为错误的原因通过"——一旦上游顺序变化就会
 静默变绿。
 
@@ -352,7 +352,7 @@ arity/字段错误而非本意错误。
 ## 6. 复现命令
 
 ```bash
-./work/run-reject.sh                                        # 31 例，应全 REJECT
+./work/run-reject.sh                                        # 27 例，应全 REJECT
 ./work/run-tests.sh                                         # 真实水位（默认 60s 已足够）
 ./work/run-tests.sh -j1 zip-for-cross                        # 原 B5 形状，现应 PASS
 ./work/run-tests.sh -j1 slice-param-mut-cross                # 原 B4 形状，现应 PASS

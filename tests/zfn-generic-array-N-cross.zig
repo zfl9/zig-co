@@ -1,10 +1,8 @@
-// error: @spawn target must return ResultType 'u32', found 'u8'
-// R = T with comptime N evaluates per instance (u8 here); the spawn pins the gate
-// because the instance R differs from the unit ResultType (u32).
+// A comptime N value plus a T type spawned with a matching ResultType (u32).
+// Coverage: R = T with comptime N evaluated per instance.
+// (The u8 sibling lives in zfn-generic-array-N-u8-cross.)
 const std = @import("std");
 pub const ztask_meta = struct {
-    // Unit-scoped meta admits one root type (u32 here); the u8 instantiation
-    // keeps its signature and its spawn pins the gate (nothing deleted).
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };
@@ -21,7 +19,4 @@ pub fn main() !void {
     const r1 = try @spawn(a, f, .{ u32, 3, [3]u32{ 1, 2, 3 } });
     while (r1.state == .yielded) @resume(r1, .{});
     if (r1.state.done != 6) return error.Want6;
-    const r2 = try @spawn(a, f, .{ u8, 2, [2]u8{ 10, 20 } });
-    while (r2.state == .yielded) @resume(r2, .{});
-    if (r2.state.done != 30) return error.Want30;
 }

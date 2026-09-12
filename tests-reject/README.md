@@ -15,9 +15,9 @@ upstream zig's `test/compile_errors/` error annotations); free-form follow-up co
 (root-cause derivation, feasibility assessment, alternatives). Each file carries its own
 expectation; it never depends on directory-name semantics.
 
-## Current disposition table (31 items)
+## Current disposition table (27 items)
 
-### By-design guards (23 files): architecture limits, alternatives in per-file comments
+### By-design guards (19 files): architecture limits, alternatives in per-file comments
 
 | Case | Rejection reason | Nature |
 |---|---|---|
@@ -36,8 +36,6 @@ expectation; it never depends on directory-name semantics.
 | `rej-zfn-empty.zig` | Marker-less z_fn (spec 1.1) | shape guard |
 | `rej-zfn-inline.zig` / `rej-zfn-no-body.zig` | inline z_fn / body-less z_fn declaration | declaration guard |
 | `rej-defer-suspend.zig` / `rej-errdefer-suspend.zig` | @yield inside defer / errdefer (precise location anchors; supersede the retired rej-defer-yield-cross) | narrow reject by design |
-| `rej-zfn-generic-anytype-cross.zig` / `rej-zfn-generic-multi-instance-cross.zig` | Distinct-R instantiations resolve precisely per instance; unit ResultType admits one root type so the second-R spawn pins the gate | semantic guard (per-instance R, 2026-09-12) |
-| `rej-zfn-generic-opt-return-cross.zig` / `rej-zfn-generic-array-N-cross.zig` | Generic ?T / [N]T returns resolve per instance; spawn pins the gate on R-vs-ResultType mismatch | semantic guard (per-instance R, 2026-09-12) |
 
 ### Removed frontend keywords/builtins (6 items): Zir remnants stay, rejected as errors by the frontend
 
