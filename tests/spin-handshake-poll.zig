@@ -1,3 +1,5 @@
+// Promoted from the G2 inbox: the producer publishes and then suspends (spec 1.1 wants a z
+// element) and returns the unit's u32 shape, so the handshake keeps its subject.
 const std = @import("std");
 pub const ztask_meta = struct {
     pub const ResultType = u32;
@@ -10,9 +12,14 @@ pub const ztask_meta = struct {
 // mutex/condition-wait pattern.
 var flag: bool = false;
 var data: u32 = 0;
-z_fn producer() void {
+z_fn producer() u32 {
     data = 100;
     flag = true;
+    // Spec 1.1 wants a z element: the producer publishes, then suspends until the consumer is
+    // done polling (the main loop drives this task to completion afterwards). The unit admits a
+    // single root type, so the producer returns the same u32 shape as its sibling task.
+    _ = @yield();
+    return 0;
 }
 z_fn consumer() u32 {
     var spins: u32 = 0;

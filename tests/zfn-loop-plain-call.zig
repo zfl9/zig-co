@@ -1,3 +1,5 @@
+// Promoted from the G2 inbox: the loop body now takes a suspend per iteration (spec 1.1 wants a
+// z element), so the loop itself stays the subject.
 // [R2 graduated] A while loop plus an ordinary function call inside a z_fn (it once crashed in Liveness) --
 // the fix: the loop-head pre-scan only recognizes the z_call modifier (Sema.zig), so an ordinary
 // call no longer triggers
@@ -14,6 +16,9 @@ z_fn mid(n: u32) u32 {
     var i: u32 = 0;
     while (i < n) : (i += 1) {
         sum += plain(i);
+        // Spec 1.1 wants a z element; one suspend per iteration keeps the loop itself the
+        // subject (loop + ordinary call inside a z_fn).
+        _ = @yield();
     }
     return sum;
 }

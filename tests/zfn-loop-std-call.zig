@@ -1,3 +1,5 @@
+// Promoted from the G2 inbox: the loop body now takes a suspend per iteration (spec 1.1 wants a
+// z element), so the loop itself stays the subject.
 // [R2 graduated] Calling a runtime std function (std.mem.indexOfScalar) inside a loop in a z_fn --
 // a real scenario (processing data in a loop). It once crashed in Liveness; PASS after the fix. total=3.
 
@@ -11,6 +13,9 @@ z_fn mid(buf: []const u8, n: usize) usize {
     var i: usize = 0;
     while (i < n) : (i += 1) {
         total += std.mem.indexOfScalar(u8, buf, 'x') orelse 0;
+        // Spec 1.1 wants a z element; one suspend per iteration keeps the loop itself the
+        // subject (loop + runtime call inside a z_fn).
+        _ = @yield();
     }
     return total;
 }
