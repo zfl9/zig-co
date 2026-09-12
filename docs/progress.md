@@ -4660,7 +4660,12 @@ failure details（仅红例展开）里可见，导致“注解对应的其实�
 `MISMATCH`（打印候选错误行）；无用例注解则 `NOANN`；MISMATCH/NOANN 非零退出。当前：
 **cases=24 annotations=25 matched=25 uncovered=9 mismatch=0**（`rej-zcall-in-plain-fn` 已改为双注解：
 `z_call outside z_fn` + `z_fn must contain z_call or @yield`）。
-**负路径实测**：临时插入一条重复注解 + 一条不存在文本 → 均报 `MISMATCH` 且 exit=1（重复行因首条已占用
-唯一可匹配行而无法借用），随后回退，复验 exit=0。
+**负路径实测**：临时将某例注解改为不存在文本 → `run-reject.sh` 单例运行仍报 `MISMATCH` 且 **wrapper exit=1**（随后用 edit tool 恢复、复验 exit=0；注：本轮临时改动曾误用 `sed -i.tmp`，已改回 edit tool 并清理 .tmp，纪律记录在案）。
+
+**接线（同日，用户要求）**：在 **`work/run-reject.sh`（薄壳，不动引擎 `run.sh`）** 里追加后置检查——
+引擎跑完后用软链 `work/log/run-reject`（引擎已维护指向最新 run）调用 `check-reject-annotations.sh`，
+失败则 wrapper 退出码 1；“无 transcript”时跳过并保留引擎退出码。检查器改为**以日志为迭代基准**
+（遍历 `$LOGDIR/t_*.c.log`），因此关键词过滤的子集运行只核对子集（实测 `run-reject.sh zmodifier`：
+矩阵 2 例 + 对账 2 例、exit=0；全量 24 例：矩阵 + 对账 24 例、exit=0）。零额外开销（仅解析已落盘日志）。
 该脚本正是本日一连串“注解≠真实拦截面”问题的机械化防线（async 遗留 6 例、arity 2→4、recursive 被
 mix 先拦、zmodifier 只在语法层、plain-fn 措辞不符，全部属于它能自动报出的类型）。

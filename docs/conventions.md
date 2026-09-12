@@ -85,7 +85,7 @@
 | 构建编译器 | `./work/build.sh`（自动全量/增量；日志自治落盘） |
 | tests/ 全量矩阵 | `./work/run-tests.sh [kw...]`（默认 -j16） |
 | tests-reject/ 期望拒绝矩阵 | `./work/run-reject.sh [kw...]`（默认 -j16） |
-| 拒绝注解与实际首错对账（`// error:` 漂移检测） | `./work/check-reject-annotations.sh [logdir]`（默认取最新 run-reject 日志；MISMATCH 时退出码 1） |
+| 拒绝注解与实际首错对账（`// error:` 漂移检测） | `./work/check-reject-annotations.sh [-v] [logdir]`（run-reject.sh **自动附带调用**，无需手动；MISMATCH 时退出码 1） |
 | tests-probe/ 探针矩阵（PASS/REJECT/COMPILED/RUNFAIL/TIMEOUT/CRASH 六态） | `./work/run-probe.sh [kw...]`（默认 -j16） |
 | tests-bug/ 在账 bug 矩阵 | `./work/run-bug.sh [kw...]`（默认 -j16） |
 | 文件收纳 | 按 §1 表：tests*/ 与 work/tmp、work/log 各司其职 |
@@ -94,6 +94,7 @@
   命令行循环（2026-09-05 平铺教训：`work/triage-zpass.sh` 写死目录+串行
   for 循环被废，统一 run-probe.sh 并行矩阵，基线 29 用例零口径变化）。
 - 四个 run 脚本默认并行**恒为 16**（`ZIG_CO_JOBS` 可覆写），统一由 `work/run.sh` 引擎承载，改动需过目引擎与全部薄壳。
+  （引擎与薄壳的依赖是单向的：薄壳可在引擎跑完后追加自己的后置检查，如 `run-reject.sh` 附带注解对账；引擎不反向依赖任何薄壳。）
 - **例外（唯一允许手调 `./zig` 的场景）**：源码级诊断与单步取证——
   `./zig ast-check <file>`、`./zig build-exe -fllvm --verbose-air <file>`、
   `--debug-log <scope>`（如 `z_lower`）、`--verbose-llvm-ir` 等，产物落

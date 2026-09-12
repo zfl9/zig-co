@@ -1,8 +1,24 @@
 #!/bin/bash
 # run-reject.sh -- tests-reject/ expected-rejection matrix (cases must be rejected at
-# compile time). Thin suite wrapper over work/run.sh ([-jN] [keyword...]); see that
-# file for the verdict vocabulary and scheduling.
+# compile time). Thin suite wrapper over work/run.sh ([-jN] [keyword...]); see that file for
+# the verdict vocabulary and scheduling.
+#
+# The annotation check (work/check-reject-annotations.sh) runs automatically afterwards,
+# against the transcript this wrapper just produced (work/log/run-reject, the symlink the
+# engine keeps pointing at its newest run). It costs nothing (it only parses logs that are
+# already on disk), and wiring it here is what keeps `// error:` annotations from rotting
+# unnoticed when nobody remembers to call the checker by hand. A keyword-filtered run checks
+# exactly the subset it ran (the checker iterates the per-case logs present in that dir).
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 export ZIG_CO_SUITE_DIR="tests-reject"
 export ZIG_CO_SUITE_MODE="reverse"
-exec "$SCRIPT_DIR/run.sh" "$@"
+"$SCRIPT_DIR/run.sh" "$@"
+status=$?
+run_link="$SCRIPT_DIR/log/run-reject"
+echo ""
+if [ -d "$run_link" ]; then
+    "$SCRIPT_DIR/check-reject-annotations.sh" "$run_link" || status=1
+else
+    echo "annotation check skipped: $run_link not found (no run transcript)" >&2
+fi
+exit $status

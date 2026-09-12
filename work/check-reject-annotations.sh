@@ -2,16 +2,18 @@
 # check-reject-annotations.sh -- verify that every `// error:` annotation of a tests-reject/
 # case is actually produced by the compiler for that case.
 #
-# Usage: ./work/check-reject-annotations.sh [-v|--verbose] [log-dir]
-#   log-dir defaults to the newest work/log/run-reject-*/ directory, so run the suite first
-#   (./work/run-reject.sh) and then this checker against those logs. -v also prints the error
-#   lines that no annotation covers.
+# Usage: ./work/run-reject.sh invokes this automatically; manual use is
+#   ./work/check-reject-annotations.sh [-v|--verbose] [log-dir]
+#   log-dir defaults to work/log/run-reject (the symlink the matrix keeps pointing at its
+#   newest run), falling back to the newest work/log/run-reject-* directory. Iteration is
+#   driven by the per-case logs actually present in log-dir, so a keyword-filtered matrix run
+#   checks exactly the subset it ran. -v also lists the error lines no annotation covers.
 #
 # Annotation grammar: any number of column-0 lines `// error: <text>` in the case file (order
 # does not matter -- the matrix prints the first error, files usually document the first one,
 # and a case with several meaningful errors documents all of them). Each annotation must be
 # matched by a *distinct* error line of that case's compile log: one log line can never
-# satisfy two annotations (the duplicate-match guard against a single broad message covering
+# satisfy two annotations (duplicate-match guard against a single broad message covering
 # accidental duplicates).
 #
 # Error lines that no annotation covers are reported as a count (and listed with -v) but are
@@ -23,8 +25,8 @@
 #   OK        every annotation matched a distinct error line
 #   MISMATCH  some annotation had no unused error line to match (stale wording, or a subject
 #             the compiler no longer rejects); exit status 1
-#   MISSING   no log for the case in the log dir (suite not run for it; not a mismatch)
 #   NOANN     the case carries no `// error:` annotation at all; exit status 1
+#   NOFILE    a log exists but its case file is gone (stale transcript); informational
 #
 # Why: the reject cases are the guards' specification, and their rot class (wording drift,
 # argument counts changing, subjects another check now preempts) is invisible to the matrix,
@@ -40,7 +42,11 @@ case "${1:-}" in
 esac
 LOG_DIR="${1:-}"
 if [ -z "$LOG_DIR" ]; then
-    LOG_DIR="$(ls -dt "$ROOT_DIR"/work/log/run-reject-* 2>/dev/null | head -1)"
+    if [ -d "$ROOT_DIR/work/log/run-reject" ]; then
+        LOG_DIR="$ROOT_DIR/work/log/run-reject"
+    else
+        LOG_DIR="$(ls -dt "$ROOT_DIR"/work/log/run-reject-* 2>/dev/null | head -1)"
+    fi
 fi
 if [ -z "$LOG_DIR" ] || [ ! -d "$LOG_DIR" ]; then
     echo "no run-reject log directory found; run ./work/run-reject.sh first" >&2
@@ -61,17 +67,19 @@ cases=0
 ann_total=0
 ann_matched=0
 mismatched_cases=0
-missing_cases=0
 noann_cases=0
+nofile_cases=0
 uncovered_total=0
 
 echo "=== reject annotation check (logs: $LOG_DIR) ==="
-for file in "$CASE_DIR"/*.zig; do
-    name="$(basename "$file" .zig)"
-    log="$LOG_DIR/t_${name}.c.log"
-    if [ ! -f "$log" ]; then
-        echo "MISSING   $name (no $log)"
-        missing_cases=$((missing_cases + 1))
+shopt -s nullglob
+for log in "$LOG_DIR"/t_*.c.log; do
+    name="$(basename "$log" .c.log)"
+    name="${name#t_}"
+    file="$CASE_DIR/${name}.zig"
+    if [ ! -f "$file" ]; then
+        echo "NOFILE    $name (no $file)"
+        nofile_cases=$((nofile_cases + 1))
         continue
     fi
     mapfile -t annotations < <(annotations_of "$file")
@@ -109,11 +117,14 @@ for file in "$CASE_DIR"/*.zig; do
         else
             case_bad=yes
             echo "MISMATCH  $name:$lineno  annotation: $text"
-            for idx in "${!errors[@]}"; do
-                [ "${used[idx]}" = yes ] && continue
-                echo "          candidate: ${errors[idx]}"
-            done
-            [ "${#errors[@]}" -eq 0 ] && echo "          candidate: (log has no error line)"
+            if [ "${#errors[@]}" -eq 0 ]; then
+                echo "          candidate: (log has no error line)"
+            else
+                for idx in "${!errors[@]}"; do
+                    [ "${used[idx]}" = yes ] && continue
+                    echo "          candidate: ${errors[idx]}"
+                done
+            fi
         fi
         annotation_index=$((annotation_index + 1))
     done
@@ -143,7 +154,7 @@ done
 
 echo "=== summary: cases=$cases annotations=$ann_total matched=$ann_matched" \
     "uncovered=$uncovered_total mismatch_cases=$mismatched_cases" \
-    "missing_cases=$missing_cases noann_cases=$noann_cases ==="
+    "noann_cases=$noann_cases nofile_cases=$nofile_cases ==="
 if [ "$mismatched_cases" -ne 0 ] || [ "$noann_cases" -ne 0 ]; then
     exit 1
 fi

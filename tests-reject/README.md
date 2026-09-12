@@ -104,15 +104,15 @@ would re-encode the retired out-of-bounds stance.
 
 ## Submission discipline
 
-New negative cases: must carry a `// error:` annotation + follow-up comments explaining the root
+New negative cases: must carry `// error:` annotation line(s) + follow-up comments explaining the root
 cause; run `./work/run-reject.sh` to confirm the rejection is graceful (REJECT, never CRASH), then
 land with the closeout commit.
 
-After a suite run, `./work/check-reject-annotations.sh [-v]` re-verifies every annotation against
-the actual error lines of the newest `work/log/run-reject-*/` transcript. Each `// error:` line
-must be produced by a *distinct* log error line (the duplicate-match guard: one log line can never
-satisfy two annotations), order is irrelevant, and uncovered log errors are reported as a count
-(and listed with -v) without failing the check, since cascades are expected. It exits 1 on a stale
-annotation or on a case without any annotation. The matrix itself only prints the first error line
-plus a `[+N more error line(s)]` suffix, so this checker is what keeps annotations from drifting
-(wording changes, argument counts, subjects that another check now preempts).
+`./work/run-reject.sh` also runs `./work/check-reject-annotations.sh` automatically against the
+transcript it just produced, so the suite is red when an annotation no longer matches the compiler
+output (it costs nothing: only logs already on disk are parsed). Each `// error:` line must be
+produced by a *distinct* log error line (one log line can never satisfy two annotations), order is
+irrelevant, and uncovered log errors are reported as a count (listed with `-v`) without failing the
+check, since cascades are expected. The matrix itself only prints the first error line plus a
+`[+N more error line(s)]` suffix, so this check is what keeps annotations from drifting (wording
+changes, argument counts, subjects that another check now preempts).
