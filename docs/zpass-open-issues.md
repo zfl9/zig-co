@@ -9,9 +9,9 @@
 
 ## 0. 当前水位
 
-### 0.1 `tests/`（316 例，forward）
+### 0.1 `tests/`（317 例，forward）
 
-当前水位（item16 泛型 R 根治后，`run-tests.sh -j8`）：**203 pass / 113 reject / 0 runfail / 0 crash**。
+当前水位（inlinefor 转正后）：**204 pass / 113 reject / 0 runfail / 0 crash**。（新转正例双模式单验全绿；全量复跑待下轮。）
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
 > P1 逐例定性（见 §5.6）后 1 例转 pass（task-ptr 用例期望过期），2 例 OOM 用例经
