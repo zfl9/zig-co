@@ -4035,6 +4035,107 @@ fn zCatchOf(sema: *const Sema, block: Air.Inst.Index) bool {
     return true;
 }
 
+/// Pure flow container recognition (top-level blocks the main scan routes verbatim into the
+/// flow): a block whose body is pure data / dbg / store / call code plus the trailing
+/// conditional, every br targeting the block itself, no nested container / marker / return /
+/// branch-out. Such a block rides the flow as one member with its internal control flow
+/// intact - how if-expressions and if-statements outside the station machinery reach
+/// codegen. Two escape rules keep the verbatim copy sound: inner values may not be used
+/// outside the container (the copy defines them on one road only), and a container routed
+/// past the pre zone may not read a value defined in the first-entry zone or an earlier
+/// segment (the same road problem in the read direction). .arg / constants / inner values
+/// stay always readable.
+fn zPureFlowContainerOk(
+    sema: *const Sema,
+    survey: *const PlantSurvey,
+    block: Air.Inst.Index,
+) Zcu.SemaError!bool {
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    const view = airViewOf(sema);
+    const block_extra = view.extraData(Air.Block, datas[@intFromEnum(block)].ty_pl.payload);
+    const container_body = borrowBody(sema, block_extra.end, block_extra.data.body_len);
+    if (container_body.len == 0) return false;
+    const cond = container_body.at(container_body.len - 1);
+    if (tags[@intFromEnum(cond)] != .cond_br) return false;
+    const cond_extra = view.extraData(Air.CondBr, datas[@intFromEnum(cond)].pl_op.payload);
+    const then_body = borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
+    const else_body = borrowBody(
+        sema,
+        cond_extra.end + cond_extra.data.then_body_len,
+        cond_extra.data.else_body_len,
+    );
+    const gpa = sema.gpa;
+    var subtree: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer subtree.deinit(gpa);
+    const bodies = [_]BodyRef{ container_body, then_body, else_body };
+    for (bodies, 0..) |body, body_idx| {
+        var scan = body.cursor();
+        while (scan.next()) |member| {
+            const tag = tags[@intFromEnum(member)];
+            switch (tag) {
+                .cond_br => if (body_idx != 0 or member != cond) return false,
+                .br => if (datas[@intFromEnum(member)].br.block_inst != block) return false,
+                .unreach => {},
+                .block,
+                .loop,
+                .switch_br,
+                .loop_switch_br,
+                .ret,
+                .ret_safe,
+                .@"z_call",
+                .z_yield,
+                .z_spawn,
+                .z_resume,
+                .z_cancel,
+                .z_task,
+                => return false,
+                else => if (!compPureData(tag) and !isDbgDecoration(tag) and
+                    tag != .dbg_var_ptr and tag != .dbg_var_val and tag != .dbg_arg_inline and
+                    tag != .store and tag != .store_safe and tag != .call and
+                    tag != .call_never_tail and tag != .call_always_tail and
+                    tag != .call_never_inline) return false,
+            }
+            try subtree.append(gpa, member);
+        }
+    }
+    var walker = FindWalker{ .sema = sema };
+    const inst_count: u32 = @intCast(sema.air_instructions.len);
+    for (subtree.items) |inner| {
+        for (0..inst_count) |cursor| {
+            const user: Air.Inst.Index = @enumFromInt(cursor);
+            if (user == block) continue;
+            var in_subtree = false;
+            for (subtree.items) |member| if (member == user) {
+                in_subtree = true;
+                break;
+            };
+            if (in_subtree) continue;
+            const outcome = try walker.visit(user, .{ .find = inner });
+            if (!outcome.ok) return false;
+            if (outcome.found) return false;
+        }
+    }
+    if (survey.sites.items.len == 0) return true; // Pre zone: same-zone reads stay valid.
+    for (survey.pre_code.items) |cross_member| {
+        for (subtree.items) |inner| {
+            const outcome = try walker.visit(inner, .{ .find = cross_member });
+            if (!outcome.ok) return false;
+            if (outcome.found) return false;
+        }
+    }
+    for (survey.segments.items[0 .. survey.segments.items.len - 1]) |segment| {
+        for (segment.items) |cross_member| {
+            for (subtree.items) |inner| {
+                const outcome = try walker.visit(inner, .{ .find = cross_member });
+                if (!outcome.ok) return false;
+                if (outcome.found) return false;
+            }
+        }
+    }
+    return true;
+}
+
 // ==== Part 11: PlantCtx session carrier + emitSegFlow ====
 /// Emit the segment flow: append each member as-is; on an early-exit container
 /// placeholder (early_rets hit) -> expand: chain-head z_task derivation (bitcast(task_arg);
@@ -5508,6 +5609,10 @@ const PlantSurvey = struct {
     spill_uses: std.ArrayListUnmanaged(ZSpillUse) = .empty,
     zspill_marks: std.ArrayListUnmanaged(ZSpillMark) = .empty,
     arm_sites: std.ArrayListUnmanaged(ZArmSite) = .empty,
+    /// Top-level blocks admitted as pure flow containers (routed verbatim as flow
+    /// members, see zPureFlowContainerOk): the cond-collect pass must leave them alone
+    /// (their internal conditional is already opaque flow, not an arm shape).
+    pure_containers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     loop_site: ?ZLoopSite = null,
     switch_site: ?ZSwitchSite = null,
     straight_allocs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
@@ -5533,6 +5638,7 @@ const PlantSurvey = struct {
             arm_site.ptypes.deinit(gpa);
         }
         self.arm_sites.deinit(gpa);
+        self.pure_containers.deinit(gpa);
         self.straight_allocs.deinit(gpa);
         self.straight_tys.deinit(gpa);
         self.pre_segment_code.deinit(gpa);
@@ -6242,6 +6348,17 @@ fn plantSurveyShape(
                             );
                         continue;
                     }
+                    // Pure flow containers (if-expressions / if-statements: pure data, stores
+                    // and calls, no markers or returns) ride the flow verbatim and keep their
+                    // internal control flow; see zPureFlowContainerOk for the escape rules.
+                    if (try zPureFlowContainerOk(sema, survey, inst)) {
+                        try survey.pure_containers.append(gpa, inst);
+                        try routeTopInst(
+                            survey.sites.items.len, &survey.segments,
+                            &survey.pre_code, gpa, inst,
+                            );
+                        continue;
+                    }
                 }
                 // Segmented pure instructions + segmented local stores (except atomic stores)
                 // + ordinary in-segment calls. 4e once rejected `.call` (the old re-run model:
@@ -6371,6 +6488,14 @@ fn plantSurveyShape(
         const air_view = airViewOf(sema);
         const block_extra = air_view.extraData(Air.Block, block_payload);
         if (block_extra.data.body_len != 1) {
+            // Pure flow containers ride the flow verbatim (already routed by the main
+            // scan): their conditional is internal flow, not an arm shape.
+            var is_pure_container = false;
+            for (survey.pure_containers.items) |pure_container| if (pure_container == inst) {
+                is_pure_container = true;
+                break;
+            };
+            if (is_pure_container) continue;
             // Early-exit containers (expansion-table hits) stay out of cond_owner (cond emits
             // with the segment-flow expansion).
             var is_early_ret = false;
