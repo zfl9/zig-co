@@ -1,3 +1,7 @@
+// error: @spawn target must return ResultType 'u32', found 'f64'
+// Distinct-R instantiations resolve precisely per instance (u32 and f64 keep
+// independent signatures); the unit-scoped ResultType admits one root type, so the
+// f64 spawn is pinned by the gate. Documents per-instance R + gate, not a bug.
 const std = @import("std");
 pub const ztask_meta = struct {
     // Unit-scoped meta admits one root type (u32 here); the f64 instantiation

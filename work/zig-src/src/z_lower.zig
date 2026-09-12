@@ -1966,9 +1966,10 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         if (zcu.z_fn_user_ret_types.get(@enumFromInt(@intFromEnum(func.owner_nav)))) |ret_idx|
             break :blk ret_idx;
         // Third level: a generic instance falls back to the generic_owner (template)'s
-        // owner_nav (same chain as the PerThread body hook; the template registers only
-        // when R is non-poison, so a hit means the instance R agrees, and a miss safely
-        // skips to preserve the baseline).
+        // owner_nav (same chain as the PerThread body hook). Poison-R templates leave
+        // this level empty (they skip declaration registration), so per-instance keys
+        // registered at instantiation can never cross-talk; concrete-R templates fill
+        // it, and a hit there means the instance R agrees.
         if (func.generic_owner != .none) {
             const generic_owner_nav = zcu.funcInfo(func.generic_owner).owner_nav;
             if (zcu.z_fn_user_ret_types.get(@enumFromInt(@intFromEnum(generic_owner_nav)))) |ret_idx| break :blk ret_idx;

@@ -2839,9 +2839,9 @@ pub fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.S
     const fn_ty_info = zcu.typeToFunc(fn_ty).?;
 
     // z-pass: sema.fn_ret_ty for a z_fn must be the user return R (the FuncType return is already ActorRet;
-    // body-time return/try are checked against R). R is registered by funcCommon in z_fn_user_ret_types
-    // (key = func_index or owner_nav; a generic instance falls back to the owner because it has no
-    // R of its own).
+    // body-time return/try are checked against R). R is registered in z_fn_user_ret_types
+    // (key = func_index or owner_nav; a generic instance registers its own concrete R at
+    // instantiation, concrete-R templates additionally cover instances via owner_nav).
     const z_body_ret_ty: Type = if (!fn_ty.isZFn(zcu)) Type.fromInterned(fn_ty_info.return_type) else blk: {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();

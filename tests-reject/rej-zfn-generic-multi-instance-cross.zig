@@ -1,3 +1,7 @@
+// error: @spawn target must return ResultType 'u32', found 'f64'
+// Same z_fn instantiated first with u32 then f64 (dedup): per-instance R resolves
+// (u32 spawn passes the gate, f64 spawn pins it). Unit ResultType admits one root
+// type; the second spawn's rejection is the gate working, not a bug.
 const std = @import("std");
 pub const ztask_meta = struct {
     // Unit-scoped meta admits one root type (u32 here); the f64 instantiation

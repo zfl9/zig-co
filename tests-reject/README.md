@@ -15,9 +15,9 @@ upstream zig's `test/compile_errors/` error annotations); free-form follow-up co
 (root-cause derivation, feasibility assessment, alternatives). Each file carries its own
 expectation; it never depends on directory-name semantics.
 
-## Current disposition table (15 items)
+## Current disposition table (19 items)
 
-### By-design guards (8 files): architecture limits, alternatives in per-file comments
+### By-design guards (12 files): architecture limits, alternatives in per-file comments
 
 | Case | Rejection reason | Nature |
 |---|---|---|
@@ -29,6 +29,8 @@ expectation; it never depends on directory-name semantics.
 | `rej-zfn-recursive.zig` | Recursive z_fn: frame self-reference = infinitely-sized recursive type, unsynthesizable at declaration time | frame-synthesis constraint |
 | `rej-defer-yield-cross.zig` | @yield inside defer or errdefer (suspending from a defer body has no re-entry path) | narrow reject by design |
 | `rej-call-auto-zfn.zig` / `rej-call-zmodifier.zig` | Plain call into z_fn / z-modifier misuse (must use z_call/@spawn) | calling-convention guard |
+| `rej-zfn-generic-anytype-cross.zig` / `rej-zfn-generic-multi-instance-cross.zig` | Distinct-R instantiations resolve precisely per instance; unit ResultType admits one root type so the second-R spawn pins the gate | semantic guard (per-instance R, 2026-09-12) |
+| `rej-zfn-generic-opt-return-cross.zig` / `rej-zfn-generic-array-N-cross.zig` | Generic ?T / [N]T returns resolve per instance; spawn pins the gate on R-vs-ResultType mismatch | semantic guard (per-instance R, 2026-09-12) |
 
 ### Removed frontend keywords/builtins (6 items): Zir remnants stay, rejected as errors by the frontend
 

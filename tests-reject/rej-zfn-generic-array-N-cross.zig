@@ -1,3 +1,6 @@
+// error: @spawn target must return ResultType 'u32', found 'u8'
+// R = T with comptime N evaluates per instance (u8 here); the spawn pins the gate
+// because the instance R differs from the unit ResultType (u32).
 const std = @import("std");
 pub const ztask_meta = struct {
     // Unit-scoped meta admits one root type (u32 here); the u8 instantiation

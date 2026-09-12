@@ -6943,6 +6943,67 @@ pub fn zGetActorRetTy(
     return actor_ty;
 }
 
+/// z-pass: evaluate the return type of a generic z_fn instantiation with the call's
+/// comptime args already in `inst_map`. Mirrors the `resolved_ret_ty` poison arm in
+/// `analyzeCall` (kept upstream-pristine on purpose for porting; keep the two in sync
+/// by hand, tests backstop divergence). Precondition: generic callee, `inst_map` populated.
+fn zEvalGenericRetTy(
+    sema: *Sema,
+    block: *Block,
+    generic_block: *Block,
+    fn_zir: Zir,
+    fn_zir_info: Zir.FnInfo,
+    fn_zir_inst: Zir.Inst.Index,
+    inst_map: *InstMap,
+    inferred_error_set: bool,
+    declared_ret_ty: InternPool.Index,
+    func_ret_ty_src: LazySrcLoc,
+) CompileError!Type {
+    const pt = sema.pt;
+    const zcu = pt.zcu;
+    const ip = &zcu.intern_pool;
+
+    // As with generic parameters, we switch out `sema.code` and `sema.inst_map`.
+    const old_code = sema.code;
+    const old_inst_map = sema.inst_map;
+    defer {
+        inst_map.* = sema.inst_map;
+        sema.code = old_code;
+        sema.inst_map = old_inst_map;
+    }
+    sema.code = fn_zir;
+    sema.inst_map = inst_map.*;
+
+    generic_block.comptime_reason = .{ .reason = .{
+        .r = .{ .simple = .function_ret_ty },
+        .src = func_ret_ty_src,
+    } };
+
+    const bare_ty = if (fn_zir_info.ret_ty_ref != .none) bare: {
+        assert(fn_zir_info.ret_ty_body.len == 0);
+        break :bare try sema.resolveType(generic_block, func_ret_ty_src, fn_zir_info.ret_ty_ref);
+    } else bare: {
+        assert(fn_zir_info.ret_ty_body.len != 0);
+        const ty_ref = try sema.resolveInlineBody(generic_block, fn_zir_info.ret_ty_body, fn_zir_inst);
+        break :bare try sema.analyzeAsType(generic_block, func_ret_ty_src, ty_ref);
+    };
+    assert(bare_ty.toIntern() != .generic_poison_type);
+
+    const full_ty = if (inferred_error_set) full: {
+        try sema.validateErrorUnionPayloadType(block, bare_ty, func_ret_ty_src);
+        const set = ip.errorUnionSet(declared_ret_ty);
+        break :full try pt.errorUnionType(.fromInterned(set), bare_ty);
+    } else bare_ty;
+
+    if (!full_ty.isValidReturnType(zcu)) {
+        const opaque_str = if (full_ty.zigTypeTag(zcu) == .@"opaque") "opaque " else "";
+        return sema.fail(block, func_ret_ty_src, "{s}return type '{f}' not allowed", .{
+            opaque_str, full_ty.fmt(pt),
+        });
+    }
+    return full_ty;
+}
+
 /// z-pass: register z_fn func_index -> user return R (for body-time / call-site /
 /// instance lookup). Generic owners: register at declaration tip (no func key yet - tips
 /// have only nav); non-generics: register after funcCommon produces func_index (nav +
@@ -6968,6 +7029,28 @@ pub fn zRecordUserRetTy(
     const task_info = try sema.getZTaskInfo(block, src);
     try sema.pt.zcu.z_fn_task_types.put(sema.gpa, func_index, task_info.task_ty.toIntern());
     try sema.pt.zcu.z_fn_task_types.put(sema.gpa, @enumFromInt(@intFromEnum(owner_nav)), task_info.task_ty.toIntern());
+}
+
+/// z-pass: look up a z_fn user return R from an analyzed inner call. The call's
+/// callee operand is the instance for generic instantiations (plain calls: the decl),
+/// so per-instance R registered at instantiation is visible here; the template ref
+/// alone would miss for poison-R shapes (and cross-talk for multi-instance ones).
+/// Falls back to resolving `func_ref` when `inner` is not a `.call` instruction.
+pub fn zCallUserRetTy(
+    sema: *Sema,
+    block: *Block,
+    src: LazySrcLoc,
+    inner: Air.Inst.Ref,
+    func_ref: Air.Inst.Ref,
+) CompileError!Type {
+    if (inner.toIndexAllowNone()) |idx| {
+        const air_tags = sema.air_instructions.items(.tag);
+        if (air_tags[@intFromEnum(idx)] == .call) {
+            const callee = sema.air_instructions.items(.data)[@intFromEnum(idx)].pl_op.operand;
+            return sema.zCalleeUserRetTy(block, src, callee);
+        }
+    }
+    return sema.zCalleeUserRetTy(block, src, func_ref);
 }
 
 /// z-pass: look up a z_fn user return R. Key order: func (instance/decl) -> owner_nav
@@ -7216,10 +7299,10 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     if (!func_ty.isZFn(zcu)) {
         return sema.fail(block, callee_src, "z_call callee must be a z_fn", .{});
     }
-    // User return R (FuncType already rewritten to ActorRet; R comes from decl-time
-    // registration / side-table lookup, feeding the marker).
-    const user_ret_ty = try sema.zCalleeUserRetTy(block, callee_src, func);
-
+    // Inner actor call: ordinary call semantics (operation=.z_call exempts the z_fn
+    // rejection), returning ActorRet. ensure_result_used=false: the inner result is cut
+    // off; user-level discard checks are borne by the outer marker (the marker's R
+    // type); ActorRet is an ABI value, never report "ignored" to users.
     var input_is_error = false;
     const args_info: CallArgsInfo = .{ .zir_call = .{
         .bound_arg = .none,
@@ -7234,12 +7317,12 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
 
     // AstGen ensures that a call instruction is always preceded by a dbg_stmt instruction.
     const call_dbg_node: Zir.Inst.Index = @enumFromInt(@intFromEnum(inst) - 1);
-    // Inner actor call: ordinary call semantics (operation=.z_call exempts the z_fn
-    // rejection), returning ActorRet. ensure_result_used=false: the inner result is cut
-    // off; user-level discard checks are borne by the outer marker (the marker's R
-    // type); ActorRet is an ABI value, never report "ignored" to users.
     const call_start: usize = block.instructions.items.len;
     const inner_call = try sema.analyzeCall(block, func, func_ty, callee_src, call_src, .auto, false, args_info, call_dbg_node, .@"z_call");
+    // User return R (FuncType already rewritten to ActorRet). Resolved from the
+    // analyzed inner call so generic instances hit their own registration (the
+    // template ref would miss for poison-R shapes); R feeds the marker below.
+    const user_ret_ty = try sema.zCallUserRetTy(block, callee_src, inner_call, func);
 
     // Cut the inner actor call interval out of the block flow (analyzeCall's addInst all
     // land inside this interval); users see only the outer marker. Port note: this rests on
@@ -7388,7 +7471,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
         .src = src,
         .args = spread,
     } }, null, .@"z_call");
-    const user_ret_ty = try sema.zCalleeUserRetTy(&ok_sub, func_src, func_ref);
+    const user_ret_ty = try sema.zCallUserRetTy(&ok_sub, func_src, inner, func_ref);
     // marker: R type (user return); the pass uses it for ResultType checks and result
     // slots; trailing inner `.call` ref (L2a; callee + args all live on inner). Inner
     // actor calls are .call; markers are the z_call primitive (LLVM todo backstop).
@@ -8187,6 +8270,31 @@ fn analyzeCall(
                 .generic_owner = func_val.?.toIntern(),
                 .comptime_args = comptime_args,
             });
+            // z-pass: register a generic z_fn instance's concrete R at birth. The
+            // template declaration skips registration while R is poison (correct: R
+            // unknowable there), and instantiation is the only moment R becomes
+            // concrete; without this write the body/call-site/pass lookups all miss
+            // and fall back to ActorRet. Detection is free (generic z_fn declared
+            // types carry the z_fn bit). Instance key only: distinct instances have
+            // distinct R, so the template nav must stay empty.
+            if (func_ty.isZFn(zcu)) {
+                const inst_ret_ty = try sema.zEvalGenericRetTy(
+                    block,
+                    &generic_block,
+                    fn_zir,
+                    fn_zir_info,
+                    fn_zir_inst,
+                    &generic_inst_map,
+                    fn_zir_info.inferred_error_set,
+                    func_ty_info.return_type,
+                    func_ret_ty_src,
+                );
+                const task_info = try sema.getZTaskInfo(block, call_src);
+                zcu.comp.mutex.lock();
+                defer zcu.comp.mutex.unlock();
+                try zcu.z_fn_user_ret_types.put(sema.gpa, func_instance, inst_ret_ty.toIntern());
+                try zcu.z_fn_task_types.put(sema.gpa, func_instance, task_info.task_ty.toIntern());
+            }
             if (zcu.comp.debugIncremental()) {
                 const nav = ip.indexToKey(func_instance).func.owner_nav;
                 const gop = try zcu.incremental_debug_state.navs.getOrPut(gpa, nav);

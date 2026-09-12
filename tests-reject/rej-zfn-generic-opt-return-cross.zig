@@ -1,3 +1,6 @@
+// error: @spawn target must return ResultType '?u32', found '[]const u32'
+// Generic ?T / []const T returns resolve per instance; the spawn pins the gate
+// because the instance R ([]const u32) differs from the unit ResultType (?u32).
 const std = @import("std");
 pub const ztask_meta = struct {
     // Unit-scoped meta admits one root type (?u32 here); the []const u8 scenario
