@@ -5,7 +5,7 @@ tests-reject/ = by-design guards; tests/ = green; this directory = everything aw
 disposition. Follow-up topic: work each group below and either fix the compiler,
 pin the guard to tests-reject/, or repair the test.
 
-## Current status (run-tests 437 matrix + 2026-09-12 triage): **106 files on the books**
+## Current status (run-tests 437 matrix + 2026-09-12 triage): **107 files on the books**
 
 2026-09-12 graduation: `zcall-nested-3depth` moved to `tests/` once computed z_call
 arguments became expressible, followed by `zcall-post-early-ret-cross` once early-return
@@ -15,11 +15,14 @@ containers pass through verbatim (the latter also aligned its round-count expect
 the cancel = canceling + resume semantics, spec 5.5) and `task-pointer` once z_task defs
 travel the flow as ordinary members; see `docs/zpass-open-issues.md` item 19.
 Same day intake: `cancel-defer-unwind` moved in from the retired probe directory once it
-was judged a product bug (G6 below) rather than a probe pin.
+was judged a product bug (G6 below) rather than a probe pin, and `panic-parity` moved in from
+tests-reject/ once the least-surprise rule made it a product bug as well (G7 below; a rejected
+`@panic` tail is not a by-design guard).
 
 ## Groups (by first-error symptom)
 
-### G1 mix (54): `z_fn cannot mix z_call and @yield`Phase-2 headliner. One primitive per declaration; grandfathered shapes need
+### G1 mix (54): `z_fn cannot mix z_call and @yield`
+Phase-2 headliner. One primitive per declaration; grandfathered shapes need
 splitting or a principled relaxation.
 arraylist-local-cross bitops-u64-cross block-mixed-suspends block-multi-zcall-result
 branch-promote-both branch-promote-else-yield cancel-nested cast-coerce-cross
@@ -48,7 +51,8 @@ z_lower backstop hits, by marker:
 - z_call (13): branch-promote-if-else cancel-in-loop control-loop-continue-label
   control-while-opt-iter errdefer-cancel-cross labeled-block-break-zcall
   multi-task-loop-zcall net-retry opt-if-capture-orelse shadowed-const-cross
-  taggedunion-local-cross zcall-in-if-return zcall-switch-enum-payload- z_yield (8): array-union-cross asm-cross atomic-store-cross cancel-basic opt-opt-ptr-cross
+  taggedunion-local-cross zcall-in-if-return zcall-switch-enum-payload
+- z_yield (8): array-union-cross asm-cross atomic-store-cross cancel-basic opt-opt-ptr-cross
   optional-ptr-cross vector-shuffle-splat zfn-erru-cancel
 - z_resume (2): stress-100-tasks task-alloc-count
 
@@ -85,6 +89,32 @@ station (spec 5.5.4); today the guard-lit DONE road cuts the tail and skips the 
 chain, a real leak (fd/memory defers never fire). Attributed in item 17; the fix needs a
 drain path that item 18 currently blocks. Verdict: runfail on `DeferD1Skipped` (d1 runs
 exactly once, d2 was never registered so it must not run, terminal state `.canceled`).
+
+### G7 noreturn tail (`.unreach`) admission (1): product bug, least-surprise
+
+`panic-parity.zig` -- a `z_fn` whose tail is `@panic` / `unreachable` / `@trap` ends in
+`.unreach` rather than `ret`, so the leaf shape gate (whitelist: ret / ret_safe / cond_br /
+switch_br / loop) declines it with zero mutation. The surviving `z_yield` marker then reaches
+the codegen backstop, and the declined leaf has already dropped its frame keys, which strands
+the caller's `z_call` as well (`expandSpawnOne` needs `zcu.frame_ty_of`, and re-analyzing the
+callee is idempotent, so nothing re-registers it). Symptom-wise this is also a z_yield
+backstop hit, but it is booked here because the fix is specific to the terminating tag.
+
+Least surprise says this must compile: a plain fn with the same tail compiles and panics at
+run time, and the conditional form is already green (`tests/panic-zfn-safe.zig`). The comment
+next to the gate claiming divergence is "unreachable in straight-line-body AIR anyway" is
+false for exactly this shape: a noreturn tail is a straight-line body that ends in `.unreach`.
+
+Smallest fix set:
+1. shape gate: admit `.unreach` as a terminating tag (body-middle stays rejected) and correct
+   that comment;
+2. plant: allow a segment to end in "noreturn call + `.unreach`" without converging to DONE
+   (nothing runs after it; the pc commit point precedes the panic, so the resume semantics of
+   an earlier yield do not change);
+3. the caller recovers by itself (frame re-registers -> `expandSpawnOne` succeeds -> the
+   `z_call` diagnostic disappears);
+4. graduation: the process dies at run time, so a PASS verdict cannot apply -- follow the case
+   comment's target and compare the child process exit code instead.
 
 ### Recently retired
 - **cancel-comptime-cond-cross / stress-yield-zcall-mix-cross** (2026-09-03

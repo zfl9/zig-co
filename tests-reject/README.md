@@ -17,7 +17,7 @@ case may document several meaningful diagnostics). Free-form follow-up comments 
 expectation; it never depends on directory-name semantics. Cascades that only appear after error
 recovery (e.g. the z_lower marker backstop) are deliberately **not** annotated.
 
-## Current disposition table (24 items)
+## Current disposition table (23 items)
 
 ### By-design guards (22 files): architecture limits, alternatives in per-file comments
 
@@ -56,12 +56,15 @@ has no diff) and `@frame`/`@Frame`/`@frameAddress` are still registered in `Buil
 upstream parity is not this suite's subject, and guarding a deletion the fork never made
 would re-encode the retired out-of-bounds stance.
 
-### Tentative boundaries, to attack (2 items): NYI backstops, promote on implementation
+### Tentative boundaries, to attack (1 item): NYI backstops, promote on implementation
 
 | Case | Rejection reason | Nature |
 |---|---|---|
-| `rej-panic-parity.zig` | @panic in z_fn hits the whole-function TODO (target: fatal noreturn like plain-fn panic) | NYI backstop (rejects loudly, never crashes) |
 | `rej-zfn-recursive.zig` | Recursive z_fn (a z_call to itself): the compositor's re-entry cycle guard (`z_expand_active`) declines the shape, so the marker reaches codegen and the pass backstop reports its generic NYI message. Target: a dedicated "recursive z_fn" diagnostic naming the cycle (the frame is an infinitely sized recursive type, so it is illegal anyway). Body uses z_call without @yield, otherwise the spec 1.1 mix guard would fire first | NYI backstop (graceful, never crashes) |
+
+> 2026-09-12: `rej-panic-parity.zig` left this table for `tests-bug/panic-parity.zig`
+> (group G7): a rejected `@panic` tail is a product bug under the least-surprise rule, not a
+> by-design boundary -- a plain fn with the same tail compiles and panics at run time.
 
 > V83 promotion log: `fail-splititerator-ptr-cross` ->
 > tests/splititerator-ptr-cross (validate_const snapshot chains support field_call roots:
