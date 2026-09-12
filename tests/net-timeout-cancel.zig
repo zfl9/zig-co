@@ -68,8 +68,11 @@ pub fn main() !void {
             if (sig[3] != 1) @cancel(t3, .{});
         }
     }
-    // Cancel semantics: @yield observes cancellation -- t2 (io4) and t3 (io6) are canceled at round 2 and
-    // each returns early at its yield in round 5/6 (sig=1); t3 determines the total round count of 6.
-    if (round != 6) return error.RoundsWant6;
+    // Cancel semantics: @yield observes cancellation; a cancel request also drives the task
+    // once (@cancel = canceling + resume), so the timeout decision at the end of round 2
+    // advances the cancelled tasks one extra step. io(6) needs 7 drives (spawn = first,
+    // r1..r5 = five more, cancel = seventh); its last drive falls in round 5, where the
+    // actor returns with canceling set -> state .canceled. t0 is the only natural finisher.
+    if (round != 5) return error.RoundsWant5;
     if (g_done != 1) return error.DoneWant1;
 }
