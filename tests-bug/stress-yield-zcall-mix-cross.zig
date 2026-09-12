@@ -8,7 +8,11 @@ pub const ztask_meta = struct {
 // (2026-09-03 correction: an earlier assertion had want 5 by mistake -- assuming leaf always adds 1;
 // in fact s is passed to leaf as an argument and leaf(s)=s+1, so s doubles and adds one each time.
 // The behavior was always correct.)
-z_fn leaf(x: u32) u32 { return x + 1; }
+z_fn leaf(x: u32) u32 {
+    // Marker required by spec 1.1 (this helper is the chain's leaf).
+    _ = @yield();
+    return x + 1;
+}
 z_fn worker() u32 {
     var s: u32 = 0;
     s += z_call leaf(s);

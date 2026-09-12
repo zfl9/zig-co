@@ -13,7 +13,11 @@ pub const ztask_meta = struct {
 // always runs and the errdefer does not.)
 var defer_sink: u32 = 0;
 var errdefer_sink: u32 = 0;
-z_fn leaf(x: u32) u32 { return x + 1; }
+z_fn leaf(x: u32) u32 {
+    // Marker required by spec 1.1 (this helper is the chain's leaf).
+    _ = @yield();
+    return x + 1;
+}
 z_fn worker() u32 {
     var sum: u32 = 0;
     defer defer_sink += 100;

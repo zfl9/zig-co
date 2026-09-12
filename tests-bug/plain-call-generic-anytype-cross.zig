@@ -9,6 +9,8 @@ pub const ztask_meta = struct {
 // result; verifies that the plain boundary and dedup do not interfere.
 fn plainHelper(x: u32) u32 { return x * 2; }
 z_fn leafAdd(a: u32, b: u32) u32 {
+    // Marker required by spec 1.1 (this helper is the chain's leaf).
+    _ = @yield();
     return a + b;
 }
 z_fn worker() u32 {

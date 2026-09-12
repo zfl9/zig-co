@@ -6,6 +6,8 @@ pub const ztask_meta = struct {
 // An explicit-type var defined after a z_call and used across a suspend -- the value must be
 // correct (frame-slot promotion)
 z_fn leaf(x: u32) u32 {
+    // Marker required by spec 1.1 (this helper is the chain's leaf).
+    _ = @yield();
     return x * 2;
 }
 z_fn worker() u32 {

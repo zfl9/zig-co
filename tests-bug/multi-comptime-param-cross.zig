@@ -4,7 +4,11 @@ pub const ztask_meta = struct {
     pub const ResumeArg = struct {};
 };
 // Multiple comptime parameters (type + value + value) with a cross-segment z_call (R5 layout pressure)
-z_fn leaf(x: u32) u32 { return x + 1; }
+z_fn leaf(x: u32) u32 {
+    // Marker required by spec 1.1 (this helper is the chain's leaf).
+    _ = @yield();
+    return x + 1;
+}
 z_fn worker(comptime T: type, comptime n: u32, x: T) T {
     const v: u32 = @as(u32, x) + n;
     const r = z_call leaf(v);

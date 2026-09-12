@@ -6,7 +6,11 @@ pub const ztask_meta = struct {
 // Stress: a 12-level deep z_call chain with one @yield per level; the return value is passed and
 // accumulated level by level.
 // Expect result = 0+1+...+11 = 66.
-z_fn f0() u32 { return 0; }
+z_fn f0() u32 {
+    // Chain base: spec 1.1 wants a z element, so the leaf takes a marker of its own.
+    _ = @yield();
+    return 0;
+}
 z_fn f1() u32 { _ = @yield(); return z_call f0() + 1; }
 z_fn f2() u32 { _ = @yield(); return z_call f1() + 2; }
 z_fn f3() u32 { _ = @yield(); return z_call f2() + 3; }

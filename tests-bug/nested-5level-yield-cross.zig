@@ -5,7 +5,11 @@ pub const ztask_meta = struct {
 };
 // Deeply nested 5-level z_call with @yield at each level (verifies deep call-stack propagation and
 // the PerThread frame chain)
-z_fn leaf(x: u32) u32 { return x + 1; }
+z_fn leaf(x: u32) u32 {
+    // Marker required by spec 1.1 (this helper is the chain's leaf).
+    _ = @yield();
+    return x + 1;
+}
 z_fn l4(x: u32) u32 { const r = z_call leaf(x); _ = @yield(); return r; }
 z_fn l3(x: u32) u32 { const r = z_call l4(x); _ = @yield(); return r; }
 z_fn l2(x: u32) u32 { const r = z_call l3(x); _ = @yield(); return r; }
