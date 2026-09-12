@@ -2133,26 +2133,33 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // Shape gate (structure gate. Admits nesting without loops - if/switch/block/try/
     // dbg_inline containing suspends go to the splitter (including suspends in loop
     // bodies; the plant-loop family is green); survey incomplete -> TODO to stay loud.
-    // Divergent always skipped (kept defensively). Termination is ret or a control tail
-    // (plant: top-level ret converges to DONE at assembly, in-arm ret converges to DONE
-    // via ret-splice; falling off the end is done, see the tail argument).
+    // Termination is ret, a control tail, or a noreturn tail (plant: top-level ret
+    // converges to DONE at assembly, in-arm ret converges to DONE via ret-splice; falling
+    // off the end is done, see the tail argument; a noreturn tail never reaches DONE).
     // Fetch tags live (zero appends before splitting, borrowing still stable; fetch live
     // uniformly to guard against later append-dangling).
     if (orig_body.items.len == 0) return false;
     const last_tag = tagOf(sema, orig_body.items[orig_body.items.len - 1]);
     // A trailing noreturn loop terminates the body itself (while(true) with no break; its
     // yields are nested loop-body points the survey tree carries); every other shape must
-    // end in a ret / control tail that reaches the DONE tail.
+    // end in a ret / control tail that reaches the DONE tail. `.unreach`/`.trap` is the
+    // noreturn tail (`@panic` / `unreachable` / `@trap`): it terminates the body as well,
+    // only without reaching DONE -- the tail is emitted verbatim and the unified exit tail
+    // then sits behind an unreachable instruction, so a resume landing on it panics exactly
+    // like a plain fn with the same tail (parity is the point: the earlier note claiming a
+    // divergent tail is "unreachable in straight-line-body AIR anyway" was false).
     if (last_tag != .ret_safe and last_tag != .ret and last_tag != .cond_br and
-        last_tag != .switch_br and last_tag != .loop) return false;
+        last_tag != .switch_br and last_tag != .loop and last_tag != .unreach and
+        last_tag != .trap) return false;
     if (!survey.complete) return false;
     for (orig_body.items[0 .. orig_body.items.len - 1]) |inst| {
         switch (tagOf(sema, inst)) {
             // Back edges: only the trailing noreturn loop is admitted; a loop in the body
             // middle has no meaning for the label model.
             .loop,
-            // Divergent: always skipped (kept defensively; unreachable in
-            // straight-line-body AIR anyway).
+            // Divergent: the tail position is admitted above; a divergent instruction in
+            // the middle would silently skip every member behind it (no label model for
+            // "the rest of this segment never runs").
             .unreach, .trap,
             => return false,
             else => {},
