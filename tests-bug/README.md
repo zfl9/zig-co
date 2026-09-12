@@ -1,11 +1,11 @@
-# tests-bug -- triage inbox (113 cases, sorted in 2026-09-12)
+# tests-bug -- triage inbox (sorted in 2026-09-12)
 
 Source: every non-PASS case moved out of tests/ (tests/ now holds only greens).
 tests-reject/ = by-design guards; tests/ = green; this directory = everything awaiting
 disposition. Follow-up topic: work each group below and either fix the compiler,
 pin the guard to tests-reject/, or repair the test.
 
-## Current status (run-tests 437 matrix + 2026-09-12 triage): **105 files on the books**
+## Current status (run-tests 437 matrix + 2026-09-12 triage): **106 files on the books**
 
 2026-09-12 graduation: `zcall-nested-3depth` moved to `tests/` once computed z_call
 arguments became expressible, followed by `zcall-post-early-ret-cross` once early-return
@@ -14,6 +14,8 @@ scope blocks are spliced into the surrounding flow, `net-timeout-cancel` once pu
 containers pass through verbatim (the latter also aligned its round-count expectation with
 the cancel = canceling + resume semantics, spec 5.5) and `task-pointer` once z_task defs
 travel the flow as ordinary members; see `docs/zpass-open-issues.md` item 19.
+Same day intake: `cancel-defer-unwind` moved in from the retired probe directory once it
+was judged a product bug (G6 below) rather than a probe pin.
 
 ## Groups (by first-error symptom)
 
@@ -76,6 +78,13 @@ spawn-in-zfn is the missing piece.
 > 2026-09-03 progress: 2 CRASHes (errunion generics) fixed by V84 and promoted; cancel-comptime-cond
 > and stress turned out to be **wrong test assertions** (behavior was correct; fixed the assertions
 > and promoted); superseded by the 113-case triage inbox above.
+
+### G6 known-red product bug (1): cancel x defer interaction (runfail)
+cancel-defer-unwind -- the cancel unwind must still run the defers registered before the
+station (spec 5.5.4); today the guard-lit DONE road cuts the tail and skips the user defer
+chain, a real leak (fd/memory defers never fire). Attributed in item 17; the fix needs a
+drain path that item 18 currently blocks. Verdict: runfail on `DeferD1Skipped` (d1 runs
+exactly once, d2 was never registered so it must not run, terminal state `.canceled`).
 
 ### Recently retired
 - **cancel-comptime-cond-cross / stress-yield-zcall-mix-cross** (2026-09-03
