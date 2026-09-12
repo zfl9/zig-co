@@ -4631,5 +4631,5 @@ arity 检查、再把 `operation = .@"@call"` 交给 `analyzeCall`，故 `@call(
 **追加覆盖面（同日）**：`.z_call` 作为 `@call` modifier 的拒绝原先只钉在**语法层**（`z_call` 是关键字，
 parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径实际上从未被跑到（死路径）。新增
 `tests-reject/rej-call-zmodifier-quoted.zig`（引号拼写 `.@"z_call"` 可解析、直达 Sema）→ 首错
-`enum 'builtin.CallModifier' has no member named 'z_call'`（该例体自带 `@yield` 以避开 must-contain 与
-“禁止普通调用”规则的先手拦截）；reject 计 23→24。
+`enum 'builtin.CallModifier' has no member named 'z_call'`（该例体以正确写法 `_ = z_call leaf(3);` 作对照，
+同时满足 must-contain 且不让“禁止普通调用”规则先手）；reject 计 23→24。

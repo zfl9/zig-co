@@ -208,8 +208,9 @@ B4/B5 修后 **189/126/5/0/0**）。剩余各例均在预算内快速失败，�
 新增覆盖面（2026-09-12）：`.z_call` 作为 `@call` modifier 原本只在**语法层**被拦（`z_call` 是关键字，
 parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从未被跑到。补例
 `rej-call-zmodifier-quoted.zig`（引号拼写 `.@"z_call"` 可解析、直达 Sema）→ 首错
-`enum 'builtin.CallModifier' has no member named 'z_call'`，两层各钉一例；该例的 z_fn 体自带
-`@yield`，以保证 spec 1.1 must-contain 规则与“z_fn 禁普通调用”规则不会先于 modifier 诊断触发。
+`enum 'builtin.CallModifier' has no member named 'z_call'`，两层各钉一例；该例的 z_fn 体以**正确写法**
+`_ = z_call leaf(3);` 开头作对照（同时满足 spec 1.1 must-contain），从而保证 must-contain 与“z_fn 禁普通调用”
+规则不会先于 modifier 诊断触发。
 （已退役的 `rej-defer-yield-cross` 被 `rej-defer-suspend`/`rej-errdefer-suspend` 取代，此处不再列。）
 
 ### 3.1 旧 API 残留在 reject 驱动里

@@ -4,10 +4,10 @@
 // path untested. The quoted spelling `.@"z_call"` parses as an enum literal and reaches
 // @call's modifier interpretation, where the operand type is std.builtin.CallModifier --
 // z_call is not a member there (the z syntax is a keyword, not a modifier), so this case
-// pins the rejection at the Sema level. The z_fn body carries @yield so the spec 1.1
-// must-contain rule and the "z_fn bans ordinary calls" rule do not preempt the modifier
-// diagnostic (single cause: the modifier itself; error recovery afterwards additionally
-// trips the z_lower marker backstop, which is noise, not the verdict).
+// pins the rejection at the Sema level. The body leads with the sanctioned spelling
+// (`z_call leaf(3)`, which also satisfies the spec 1.1 must-contain rule), so the contrast is
+// explicit and the modifier diagnostic is the single cause; error recovery afterwards
+// additionally trips the z_lower marker backstop, which is noise, not the verdict.
 const std = @import("std");
 
 pub const ztask_meta = struct {
@@ -16,12 +16,12 @@ pub const ztask_meta = struct {
 };
 
 z_fn leaf(v: u32) u32 {
-    @yield();
+    _ = @yield();
     return v * 10;
 }
 
 z_fn mid() u32 {
-    _ = @yield();
+    _ = z_call leaf(3);
     return @call(.@"z_call", leaf, .{3});
 }
 
