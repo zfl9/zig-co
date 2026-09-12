@@ -7324,13 +7324,25 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     // template ref would miss for poison-R shapes); R feeds the marker below.
     const user_ret_ty = try sema.zCallUserRetTy(block, callee_src, inner_call, func);
 
-    // Cut the inner actor call interval out of the block flow (analyzeCall's addInst all
-    // land inside this interval); users see only the outer marker. Port note: this rests on
-    // three invariants. analyzeCall only appends, so the interval is contiguous and the tail
-    // past call_start holds nothing else; shrinking the length leaves the backing store
-    // intact, so the outer marker and the AIR refs it captures stay valid; and each ZIR call
-    // body is analyzed once, so nothing revisits the dropped instructions.
-    block.instructions.items.len = call_start;
+    const inner_idx = inner_call.toIndexAllowNone() orelse
+        return sema.fail(block, call_src, "z_call inner call must be an instruction", .{});
+    // Cut the inner actor call out of the block flow; users see only the outer marker.
+    // The argument-evaluation prefix [call_start, inner_pos) STAYS in the flow: the z-pass
+    // re-emits the station and needs the sources of computed arguments (constants and .arg
+    // params carry none). The cut is by list POSITION, not by AIR index: dropped instructions
+    // leave abandoned AIR slots behind, so positions and indices drift apart and slicing at
+    // an index would expose uninitialized list entries. Port note: analyzeCall only appends,
+    // so the interval is contiguous and the prefix holds the arg derivation; shrinking the
+    // length leaves the backing store intact, so the outer marker and the AIR refs it
+    // captures stay valid; and each ZIR call body is analyzed once, so nothing revisits the
+    // dropped call.
+    var inner_pos: usize = call_start;
+    while (inner_pos < block.instructions.items.len) : (inner_pos += 1) {
+        if (block.instructions.items[inner_pos] == inner_idx) break;
+    }
+    // Reused call instruction outside the interval: no prefix to preserve, drop it all.
+    if (inner_pos == block.instructions.items.len) inner_pos = call_start;
+    block.instructions.items.len = inner_pos;
 
     // outer `.z_call` marker: R type (user return); payload = Call{args_len} + trailing
     // inner `.call` ref (L2a; callee + args all live on inner, the marker owns no
@@ -7339,8 +7351,6 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     const marker_payload = sema.addExtraAssumeCapacity(Air.Call{
         .args_len = @intCast(args_len + z_hidden_param_count),
     });
-    const inner_idx = inner_call.toIndexAllowNone() orelse
-        return sema.fail(block, call_src, "z_call inner call must be an instruction", .{});
     sema.air_extra.appendAssumeCapacity(@as(u32, @intFromEnum(inner_idx)));
     const marker = try block.addInst(.{
         .tag = .@"z_call",
