@@ -12,19 +12,19 @@
 //   Part 1: file header (the doc comment above) + this map.
 //   Part 2: AIR reader helpers (airViewOf/tagOf/dataOf/...).
 //   Part 3: frame/task routing (BaseRefs/routeTopInst/seg*).
-//   Part 4: zTodo + leaf narrow gate.
+//   Part 4: todo + leaf narrow gate.
 //   Part 5: plant materials + loop recognizers (ZLoopSite/...).
 //   Part 6: switch recognizers + rewrite (ZSwitchSite/...).
 //   Part 7: plant resume-head/merge-load emitters.
 //   Part 8: lowerLeaf (leaf lowering).
-//   Part 9: comp small helpers (compChildCall/zMaxUnionTy/...).
-//   Part 10: early-exit family (ZEarlyExit/zEarlyRetOf/zCatchOf/...).
+//   Part 9: comp small helpers (compChildCall/maxUnionTy/...).
+//   Part 10: early-exit family (ZEarlyExit/earlyRetOf/catchOf/...).
 //   Part 11: PlantCtx session carrier + emitSegFlow.
 //   Part 12: comp lowering (lowerCompLoop/Switch/LoopBodyFast).
 //   Part 13: survey types + plantSurveyShape.
 //   Part 14: plant assembly (Prepare/Front/Flat/Else) + lowerCompPlant/Compositor.
 //   Part 15: RefWalker (operand find/replace/verify).
-//   Part 16: zAssert self-verification family.
+//   Part 16: assert self-verification family.
 //   Part 17: drive/expand/spawn/marker machinery.
 //   Part 18: LowerWriter + emission helpers.
 const std = @import("std");
@@ -123,7 +123,7 @@ fn setPayload(sema: *Sema, inst: Air.Inst.Index, payload: u32) void {
     switch (tagOf(sema, inst)) {
         .block, .loop => data_ptr.ty_pl.payload = payload,
         .cond_br, .@"try" => data_ptr.pl_op.payload = payload,
-        else => zGateFail("payload-carrying container tag only"),
+        else => gateFail("payload-carrying container tag only"),
     }
 }
 
@@ -180,7 +180,7 @@ const BodyRef = struct {
         const items = self.sema.air_extra.items;
         const end: usize = @as(usize, self.off) + self.len;
         if (end > items.len or items.len < self.extra_len)
-            zIce("stale body handle (off={d} len={d} taken={d} live={d})", .{
+            ice("stale body handle (off={d} len={d} taken={d} live={d})", .{
                 self.off, self.len, self.extra_len, items.len,
             });
         return @ptrCast(items[self.off..][0..self.len]);
@@ -201,7 +201,7 @@ const BodyRef = struct {
     fn range(self: BodyRef, lo: usize, hi: usize) BodyCursor {
         const live_len = self.get().len;
         if (hi > live_len or lo > hi)
-            zIce("body cursor range [{d},{d}) over len {d}", .{ lo, hi, live_len });
+            ice("body cursor range [{d},{d}) over len {d}", .{ lo, hi, live_len });
         return .{ .body = self, .pos = @intCast(lo), .end = @intCast(hi) };
     }
 };
@@ -228,7 +228,7 @@ const BodyCursor = struct {
 /// stripped without runtime safety). Reserved for states proving the lowering tables were
 /// misread or rolled back under a live handle - continuing would risk a silent miscompile,
 /// which is strictly worse than refusing to compile.
-fn zIce(comptime fmt: []const u8, args: anytype) noreturn {
+fn ice(comptime fmt: []const u8, args: anytype) noreturn {
     std.debug.panic("z_lower ICE: " ++ fmt, args);
 }
 
@@ -238,16 +238,16 @@ fn zIce(comptime fmt: []const u8, args: anytype) noreturn {
 /// Release-built compiler (the guard can be optimized away and execution continues with
 /// garbage), while the pass's safety net must never depend on how the compiler itself was
 /// built. See docs/zpass-policy.md ("optimize-level sensitivity of the fail-fast primitives").
-fn zGateFail(comptime why: []const u8) noreturn {
-    zIce("gate-guaranteed invariant violated: " ++ why, .{});
+fn gateFail(comptime why: []const u8) noreturn {
+    ice("gate-guaranteed invariant violated: " ++ why, .{});
 }
 
 /// Always-on check for an invariant the pass itself must uphold. std.debug.assert is compiled
 /// out without runtime safety and then falls through on whatever memory holds; this one panics
-/// loudly in every build mode. Prefer zGateFail where the bad path is unreachable by
+/// loudly in every build mode. Prefer gateFail where the bad path is unreachable by
 /// construction (value positions, `orelse`, `else =>`) and the value must still be produced.
 fn assertAlways(ok: bool, comptime why: []const u8) void {
-    if (!ok) zGateFail(why);
+    if (!ok) gateFail(why);
 }
 
 /// Borrow a body as an offset handle (see BodyRef). end/len are values, immune to realloc.
@@ -264,10 +264,10 @@ fn bodyRefOf(sema: *const Sema, body: []const Air.Inst.Index) BodyRef {
     if (body.len == 0) return .{ .sema = sema, .off = 0, .len = 0, .extra_len = items.len };
     const base = @intFromPtr(items.ptr);
     const start = @intFromPtr(body.ptr);
-    const byte_off = start -| base; // saturating: underflow must reach the zIce below, not trap here
+    const byte_off = start -| base; // saturating: underflow must reach the ice below, not trap here
     if (start < base or byte_off % @sizeOf(u32) != 0 or
         byte_off / @sizeOf(u32) + body.len > items.len)
-        zIce("body slice outside live extra (len={d} live={d})", .{ body.len, items.len });
+        ice("body slice outside live extra (len={d} live={d})", .{ body.len, items.len });
     return .{
         .sema = sema,
         .off = @intCast(byte_off / @sizeOf(u32)),
@@ -488,25 +488,25 @@ fn verifyBody(
     const view = airViewOf(sema);
     for (body) |inst| {
         const idx = @intFromEnum(inst);
-        // A body member names an instruction that exists (zIce, not assert: the panic message
+        // A body member names an instruction that exists (ice, not assert: the panic message
         // is the diagnosis, and the pass would otherwise read it out of bounds deeper in).
-        if (idx >= inst_count) zIce("body member %{d} out of range (air len {d})", .{ idx, inst_count });
+        if (idx >= inst_count) ice("body member %{d} out of range (air len {d})", .{ idx, inst_count });
         if (seen.len != 0) {
             const bit = @as(u64, 1) << @intCast(idx & 63);
-            if (seen[idx >> 6] & bit != 0) zIce("body member %{d} repeated", .{idx});
+            if (seen[idx >> 6] & bit != 0) ice("body member %{d} repeated", .{idx});
             seen[idx >> 6] |= bit;
         }
         switch (tags[idx]) {
             .block, .loop => {
                 const extra = view.extraData(Air.Block, datas[idx].ty_pl.payload);
-                if (extra.end + extra.data.body_len > extra_len) zGateFail("block body window out of range");
+                if (extra.end + extra.data.body_len > extra_len) gateFail("block body window out of range");
                 verifyBody(sema, bodyOf(sema.air_extra.items, extra.end, extra.data.body_len), depth + 1, seen);
             },
             .cond_br => {
                 const extra = view.extraData(Air.CondBr, datas[idx].pl_op.payload);
                 const then_len: usize = extra.data.then_body_len;
                 const else_len: usize = extra.data.else_body_len;
-                if (extra.end + then_len + else_len > extra_len) zGateFail("cond_br body window out of range");
+                if (extra.end + then_len + else_len > extra_len) gateFail("cond_br body window out of range");
                 verifyBody(sema, bodyOf(sema.air_extra.items, extra.end, @intCast(then_len)), depth + 1, seen);
                 verifyBody(
                     sema,
@@ -517,7 +517,7 @@ fn verifyBody(
             },
             .@"try" => {
                 const extra = view.extraData(Air.Try, datas[idx].pl_op.payload);
-                if (extra.end + extra.data.body_len > extra_len) zGateFail("try body window out of range");
+                if (extra.end + extra.data.body_len > extra_len) gateFail("try body window out of range");
                 verifyBody(sema, bodyOf(sema.air_extra.items, extra.end, extra.data.body_len), depth + 1, seen);
             },
             else => {},
@@ -574,12 +574,12 @@ pub fn lowerFnBody(
         var leaf_snapshot = try ZSnapshot.capture(sema);
         defer leaf_snapshot.release(sema);
         const ok_leaf = try lowerLeaf(pt, func_index, sema);
-        if (ok_leaf and try zAssertLowered(sema)) {
+        if (ok_leaf and try assertLowered(sema)) {
             record.lowered_leaf = true;
         } else {
             if (ok_leaf) log.debug("zassert leaf rollback func={}", .{@intFromEnum(func_index)});
             leaf_snapshot.restore(sema);
-            zDropFrameKeys(pt, func_index);
+            dropFrameKeys(pt, func_index);
         }
     }
 
@@ -592,12 +592,12 @@ pub fn lowerFnBody(
         var comp_snapshot = try ZSnapshot.capture(sema);
         defer comp_snapshot.release(sema);
         const ok_comp = try lowerCompositor(pt, func_index, sema);
-        if (ok_comp and try zAssertLowered(sema)) {
+        if (ok_comp and try assertLowered(sema)) {
             record.lowered_comp = true;
         } else {
             if (ok_comp) log.debug("zassert comp rollback func={}", .{@intFromEnum(func_index)});
             comp_snapshot.restore(sema);
-            zDropFrameKeys(pt, func_index);
+            dropFrameKeys(pt, func_index);
         }
     }
 
@@ -911,7 +911,7 @@ fn collectResumeRegions(
     return false;
 }
 
-// ==== Part 4: zTodo + leaf narrow gate ====
+// ==== Part 4: todo + leaf narrow gate ====
 /// plant-label: classified TODO lines (explicitly reject before mutating; return false
 /// for the caller to return directly). Slice ownership (single mapping point, so call
 /// sites need no per-line notes):
@@ -923,9 +923,9 @@ fn collectResumeRegions(
 ///   resident; green probes never trigger, the matrix is the proof);
 /// - `plant-nested-spill/yieldval-merge/scalar/void/noret-nyi` = leaf value-flow boundary
 ///   (new shapes rejected first, admitted later; owned by leaf slices);
-/// - the comp side (lowerCompPlant/lowerCompLoop) never uses zTodo; gates always
+/// - the comp side (lowerCompPlant/lowerCompLoop) never uses todo; gates always
 ///   reject with `return false`.
-fn zTodo(cond: ?Air.Inst.Index, reason: []const u8) bool {
+fn todo(cond: ?Air.Inst.Index, reason: []const u8) bool {
     if (cond) |cond_inst| {
         log.debug("cfg split: TODO {s} cond=%{}", .{ reason, @intFromEnum(cond_inst) });
     } else {
@@ -1120,7 +1120,7 @@ const ZLoopFrame = struct {
     loop_body: BodyRef,
 };
 /// Recognize the container (front section shared by both shapes; null on failure).
-fn zLoopFrameOf(
+fn loopFrameOf(
     sema: *const Sema,
     main_body: []const Air.Inst.Index,
 ) ?ZLoopFrame {
@@ -1170,21 +1170,21 @@ fn zLoopFrameOf(
         .loop_body = loop_body,
     };
 }
-fn zLoopSiteOf(
+fn loopSiteOf(
     sema: *const Sema,
     main_body: []const Air.Inst.Index,
 ) ?ZLoopSite {
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     const view = airViewOf(sema);
-    const loop_frame = zLoopFrameOf(sema, main_body) orelse return null;
+    const loop_frame = loopFrameOf(sema, main_body) orelse return null;
     const wrap_block = loop_frame.wrap;
     // Body-direct shape owns the flat layout (the suspend station is a direct loop-body
     // member); its leading early-exit block would otherwise read as an arm cond block, so
     // dispatch on the direct z_call and keep the two shapes mutually exclusive.
     var direct_scan = loop_frame.loop_body.cursor();
     while (direct_scan.next()) |member| {
-        if (tags[@intFromEnum(member)] == .@"z_call") return zLoopBodySiteOf(sema, loop_frame);
+        if (tags[@intFromEnum(member)] == .@"z_call") return loopBodySiteOf(sema, loop_frame);
     }
     // Arm shape: loop body = [loop-body pre-code*, cond block, loop-body post-code*,
     // repeat]. A plain while has empty pre/post; the for desugar hoists the index load
@@ -1374,7 +1374,7 @@ fn zLoopSiteOf(
 /// dominates naturally; no value gate needed; break-out-of-wrap lands after the wrap =
 /// the DONE road, zero rewriting. Bare while(true) with no leading block (EXIT-idle
 /// "yield forever" semantics) is another shape, deferred until admitted.
-fn zLoopBodySiteOf(sema: *const Sema, loop_frame: ZLoopFrame) ?ZLoopSite {
+fn loopBodySiteOf(sema: *const Sema, loop_frame: ZLoopFrame) ?ZLoopSite {
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     const view = airViewOf(sema);
@@ -1509,7 +1509,7 @@ const ZSwitchSite = struct {
 };
 /// Locate the switch container (read-only, zero mutation; null on failure). The top-level
 /// block body holds exactly one switch_br (other shapes -> null).
-fn zSwitchSiteOf(sema: *const Sema, main_body: []const Air.Inst.Index) Zcu.SemaError!?ZSwitchSite {
+fn switchSiteOf(sema: *const Sema, main_body: []const Air.Inst.Index) Zcu.SemaError!?ZSwitchSite {
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     const view = airViewOf(sema);
@@ -1629,7 +1629,7 @@ fn zSwitchSiteOf(sema: *const Sema, main_body: []const Air.Inst.Index) Zcu.SemaE
 /// either is missing, and resume head takes no action; task-type miss -> null -> resume head
 /// materializes nothing -> plant-load-missing explicitly rejects, never silently
 /// miscompiles).
-fn zYieldMatOf(
+fn yieldMatOf(
     yield_defs: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     task_ty_opt: ?Type,
     def: Air.Inst.Index,
@@ -1642,7 +1642,7 @@ fn zYieldMatOf(
 /// Snapshot a switch arm (target fixed by slot+aux_data: case_body -> the aux_data-th case body,
 /// switch_else -> the else body; fully copied and detached. aux_data mismatch -> empty table;
 /// downstream zypos checking explicitly rejects).
-fn zSwitchArm(
+fn switchArm(
     sema: *Sema,
     owner: Air.Inst.Index,
     slot: CfgSurvey.Slot,
@@ -1671,7 +1671,7 @@ fn zSwitchArm(
 /// Snapshot first to detach -> then append -> hang the payload last, guarding against
 /// reallocation dangling; reserve full capacity up front (ensure before appendAssume,
 /// discipline). aux_data mismatch -> equivalent rebuild, downstream checking explicitly rejects).
-fn zSwitchRewrite(
+fn switchRewrite(
     sema: *Sema,
     owner: Air.Inst.Index,
     slot: CfgSurvey.Slot,
@@ -1688,7 +1688,7 @@ fn zSwitchRewrite(
     var flat: std.ArrayListUnmanaged(u32) = .empty;
     defer flat.deinit(gpa);
     // Same formula as unwrapSwitch (the divisor 10 is nonzero, so divCeil cannot fail).
-    const branch_hint_bags = std.math.divCeil(usize, @as(usize, case_count) + 1, 10) catch zGateFail("divCeil by 10 cannot fail");
+    const branch_hint_bags = std.math.divCeil(usize, @as(usize, case_count) + 1, 10) catch gateFail("divCeil by 10 cannot fail");
     try flat.appendSlice(gpa, view.extra.items[unwrapped_switch.branch_hints_start..][0..branch_hint_bags]);
     var case_iter = unwrapped_switch.iterateCases();
     while (case_iter.next()) |switch_case| {
@@ -1716,10 +1716,10 @@ fn zSwitchRewrite(
 }
 
 /// Rebuild a cond_br payload for one arm (the other arm carried over untouched, branch
-/// hints preserved). Mirrors zSwitchRewrite: the carried arm is copied out first (appends
+/// hints preserved). Mirrors switchRewrite: the carried arm is copied out first (appends
 /// may reallocate air_extra), then both bodies are appended with the full capacity reserved
 /// up front. new_arm must be caller-owned, never a slice into air_extra.
-fn zCondRewrite(
+fn condRewrite(
     sema: *Sema,
     owner: Air.Inst.Index,
     slot: CfgSurvey.Slot,
@@ -1758,7 +1758,7 @@ fn zCondRewrite(
 /// all replaced; operand/hints/items/ranges carried over as-is. new_arms[c.idx] = the
 /// case's new body, new_arms[case_count] = the else's new body. Snapshot first (flat owned
 /// flattening), then ensure+append to write back, guarding against reallocation dangling.
-fn zSwitchRewriteAll(
+fn switchRewriteAll(
     sema: *Sema,
     owner: Air.Inst.Index,
     new_arms: []const std.ArrayListUnmanaged(Air.Inst.Index),
@@ -1771,7 +1771,7 @@ fn zSwitchRewriteAll(
     var flat: std.ArrayListUnmanaged(u32) = .empty;
     defer flat.deinit(gpa);
     // Same formula as unwrapSwitch (the divisor 10 is nonzero, so divCeil cannot fail).
-    const branch_hint_bags = std.math.divCeil(usize, @as(usize, case_count) + 1, 10) catch zGateFail("divCeil by 10 cannot fail");
+    const branch_hint_bags = std.math.divCeil(usize, @as(usize, case_count) + 1, 10) catch gateFail("divCeil by 10 cannot fail");
     try flat.appendSlice(gpa, view.extra.items[unwrapped_switch.branch_hints_start..][0..branch_hint_bags]);
     var case_iter = unwrapped_switch.iterateCases();
     while (case_iter.next()) |switch_case| {
@@ -1867,7 +1867,7 @@ fn plantEmitResumeHead(
         // Yield edges have no store pre-materialization (no value exists at def time);
         // z_load_material_of is backfilled by this R's current load, so admit.
         if (!z_load_material_of.contains(spill_edge.def) and !yield_defs.contains(spill_edge.def))
-            return zTodo(null, "plant-load-missing");
+            return todo(null, "plant-load-missing");
         const spill_ty = spill_ty_of.get(spill_edge.def).?;
         const field = spill_slot_of.get(spill_edge.def).?;
         const spill_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(spill_ty)).toIntern());
@@ -1943,13 +1943,13 @@ fn plantEmitRegionPatches(
     }
     var store_it = store_defs.keyIterator();
     while (store_it.next()) |def_ptr| {
-        const def_body = survey.body_of.get(def_ptr.*) orelse return zTodo(null, "plant-region-defbody-nyi");
+        const def_body = survey.body_of.get(def_ptr.*) orelse return todo(null, "plant-region-defbody-nyi");
         try bodies.put(gpa, def_body, {});
     }
     var body_it = bodies.keyIterator();
     while (body_it.next()) |body_ptr| {
         const body = body_ptr.*;
-        const members = surveyBodyMembers(sema, survey, body) orelse return zTodo(null, "plant-region-body-nyi");
+        const members = surveyBodyMembers(sema, survey, body) orelse return todo(null, "plant-region-body-nyi");
         // Copy the list before emitting: the emission below rewrites this very body, so a
         // live re-read would observe partial writes (the handle itself stays valid across
         // the appends; the copy detaches the iteration from our own mutations).
@@ -1961,8 +1961,8 @@ fn plantEmitRegionPatches(
         for (member_list.items) |member| {
             try new_body.append(gpa, member);
             if (store_defs.contains(member)) {
-                const def_ty = spill_ty_of.get(member) orelse return zTodo(null, "plant-region-slotty-nyi");
-                const field = spill_slot_of.get(member) orelse return zTodo(null, "plant-region-slotslot-nyi");
+                const def_ty = spill_ty_of.get(member) orelse return todo(null, "plant-region-slotty-nyi");
+                const field = spill_slot_of.get(member) orelse return todo(null, "plant-region-slotslot-nyi");
                 const slot_ptr = try writer.appendFieldPtr(
                     Air.internedToRef((try pt.singleMutPtrType(def_ty)).toIntern()),
                     casted_idx.toRef(),
@@ -1990,7 +1990,7 @@ fn plantEmitRegionPatches(
             }
         }
         const info = survey.bodies.items[body];
-        const owner = info.owner orelse return zTodo(null, "plant-region-owner-nyi");
+        const owner = info.owner orelse return todo(null, "plant-region-owner-nyi");
         switch (info.slot) {
             .block_body, .loop_body => {
                 const new_extra = try sema.addExtra(Air.Block{ .body_len = @intCast(new_body.items.len) });
@@ -1998,9 +1998,9 @@ fn plantEmitRegionPatches(
                 sema.air_extra.appendSliceAssumeCapacity(@ptrCast(new_body.items));
                 setPayload(sema, owner, new_extra);
             },
-            .then_body, .else_body => try zCondRewrite(sema, owner, info.slot, new_body.items),
-            .case_body, .switch_else => try zSwitchRewrite(sema, owner, info.slot, info.aux_data, new_body.items),
-            else => return zTodo(null, "plant-region-slot-nyi"),
+            .then_body, .else_body => try condRewrite(sema, owner, info.slot, new_body.items),
+            .case_body, .switch_else => try switchRewrite(sema, owner, info.slot, info.aux_data, new_body.items),
+            else => return todo(null, "plant-region-slot-nyi"),
         }
     }
     return true;
@@ -2191,7 +2191,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     try collectBodyAllocs(sema, &alloc_defs, gpa);
     for (alloc_defs.items) |alloc_inst| {
         const alloc_ty = dataOf(sema, alloc_inst).ty.childType(zcu);
-        if (alloc_ty.toIntern() == .void_type) return zTodo(null, "plant-alloc-void-nyi");
+        if (alloc_ty.toIntern() == .void_type) return todo(null, "plant-alloc-void-nyi");
     }
 
     // Type preparation.
@@ -2314,14 +2314,14 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // go to the next step; fully-straight / fully-nested supported here. Per-point id =
     // survey order + 1 (resume ids 1..N), same source as spill segment numbers (straight-line
     // number = count of strictly-earlier suspend points).
-    if (survey.yields.items.len == 0) return zTodo(null, "plant-empty-nyi");
+    if (survey.yields.items.len == 0) return todo(null, "plant-empty-nyi");
     {
         var has_top = false;
         var has_nested = false;
         for (survey.yields.items) |yield_point| {
             if (yield_point.body == 0) has_top = true else has_nested = true;
         }
-        if (has_top and has_nested) return zTodo(null, "plant-mixed-nyi");
+        if (has_top and has_nested) return todo(null, "plant-mixed-nyi");
     }
     // Nested structure gate (reject before zero mutation; splicing happens once materials
     // are ready): each point admits only then/else/block/case/else/loop arms (ancestors
@@ -2337,9 +2337,9 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         const body_info = survey.bodies.items[yield_point.body];
         switch (body_info.slot) {
             .then_body, .else_body, .block_body, .case_body, .switch_else, .loop_body => {},
-            else => return zTodo(null, "plant-slot-nyi"),
+            else => return todo(null, "plant-slot-nyi"),
         }
-        if (spill_edges.items.len != 0) return zTodo(null, "plant-nested-spill-nyi");
+        if (spill_edges.items.len != 0) return todo(null, "plant-nested-spill-nyi");
     }
     // plant id table (0 = first entry; resume ids 1..N in per-point survey order; EXIT/DONE
     // uniformly trailing as the twin tails). Defined here for shared use by nested-edge
@@ -2390,11 +2390,11 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             if (tag != .ret and tag != .ret_safe) continue;
             if (pos_of.get(inst) != null) continue;
             const body_idx = survey.body_of.get(inst) orelse
-                return zTodo(null, "plant-ret-orphan-nyi");
+                return todo(null, "plant-ret-orphan-nyi");
             const body_info = survey.bodies.items[body_idx];
             switch (body_info.slot) {
                 .then_body, .else_body, .block_body, .try_body, .case_body, .switch_else, .loop_body => {},
-                else => return zTodo(null, "plant-ret-slot-nyi"),
+                else => return todo(null, "plant-ret-slot-nyi"),
             }
             try z_merge_userset.put(gpa, inst, {});
         }
@@ -2409,11 +2409,11 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // merge set (currently-load before the use point).
     for (survey.yields.items) |yield_point| {
         if (yield_point.body == 0) continue;
-        const resume_id = resume_id_of.get(yield_point.inst) orelse return zTodo(null, "plant-resume-id-missing");
+        const resume_id = resume_id_of.get(yield_point.inst) orelse return todo(null, "plant-resume-id-missing");
         const body_info = survey.bodies.items[yield_point.body];
-        const owner = body_info.owner orelse return zTodo(null, "plant-orphan-nyi");
+        const owner = body_info.owner orelse return todo(null, "plant-orphan-nyi");
         const owner_pos = pos_of.get(owner) orelse outerTopPos(&survey, &pos_of, owner) orelse
-            return zTodo(null, "plant-orphan-nyi");
+            return todo(null, "plant-orphan-nyi");
         const yield_pos: u32 = yield_point.pos;
         // Reads stay live per use (the loop builds side tables only; still, no bound
         // slice survives even a side-table-only loop - R5).
@@ -2440,8 +2440,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             // Switch arm (helper snapshot; loop_switch_br goes to the next step,
             // explicitly rejected first).
             if (tagOf(sema, owner) != .switch_br)
-                return zTodo(null, "plant-switch-loop-nyi");
-            try zSwitchArm(sema, owner, body_info.slot, body_info.aux_data, &arm_insts);
+                return todo(null, "plant-switch-loop-nyi");
+            try switchArm(sema, owner, body_info.slot, body_info.aux_data, &arm_insts);
         } else {
             const extra_idx = dataOf(sema, owner).ty_pl.payload;
             const view = airViewOf(sema);
@@ -2461,7 +2461,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             resume_regions.deinit(gpa);
         }
         if (!try collectResumeRegions(sema, &survey, yield_point.body, &resume_regions, gpa))
-            return zTodo(null, "plant-resume-region-nyi");
+            return todo(null, "plant-resume-region-nyi");
         // Candidate defs: non-TOP before the top-level container + non-TOP before the
         // in-arm suspend (the suspend point itself excluded).
         var candidate_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -2490,7 +2490,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 // Abandoned slots are not body members (see CfgSurvey.isLive).
                 if (!survey.isLive(user)) continue;
                 const visit_result = try walker.visit(user, .{ .find = def });
-                if (!visit_result.ok) return zTodo(null, "plant-nested-walk-nyi");
+                if (!visit_result.ok) return todo(null, "plant-nested-walk-nyi");
                 if (!visit_result.found) continue;
                 // Segment use points: after-in-arm-suspend = R region; after-top-level-container
                 // = merge; everything else (before-in-arm-suspend / before-top-level-container /
@@ -2518,18 +2518,18 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                     is_merge = true;
                     region_idx = region_of_user;
                 } else if (outerTopPos(&survey, &pos_of, user)) |outer_pos| {
-                    if (outer_pos != owner_pos) return zTodo(null, "plant-nested-use-nyi");
-                } else return zTodo(null, "plant-nested-use-nyi");
+                    if (outer_pos != owner_pos) return todo(null, "plant-nested-use-nyi");
+                } else return todo(null, "plant-nested-use-nyi");
                 if (!is_crossing) continue;
                 // Same predicate (void / noreturn / non-scalars strictly rejected; pointers
                 // and aggregates go to the next step).
                 const def_ty = air_view.typeOfIndex(def, ip);
-                if (def_ty.toIntern() == .void_type) return zTodo(null, "plant-nested-void-nyi");
-                if (def_ty.toIntern() == .noreturn_type) return zTodo(null, "plant-nested-noret-nyi");
+                if (def_ty.toIntern() == .void_type) return todo(null, "plant-nested-void-nyi");
+                if (def_ty.toIntern() == .noreturn_type) return todo(null, "plant-nested-noret-nyi");
                 switch (def_ty.zigTypeTag(zcu)) {
                     .int, .float, .comptime_int, .comptime_float, .bool, .@"enum", .error_set => {},
                     else => {
-                        return zTodo(null, "plant-nested-scalar-nyi");
+                        return todo(null, "plant-nested-scalar-nyi");
                     },
                 }
                 // Dedupe: first-point recognition per (def,user) pair (merge use points take
@@ -2551,7 +2551,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                     // unconditionally first, first entry always passes through their resume head
                     // materialization, merge-load always valid.
                     if (is_merge and tagOf(sema, def) == .z_yield and pos_of.get(def) == null)
-                        return zTodo(null, "plant-nested-yieldval-merge-nyi");
+                        return todo(null, "plant-nested-yieldval-merge-nyi");
                     try spill_edges.append(gpa, .{ .def = def, .user = user, .user_segment = resume_id });
                     if (is_merge) try z_merge_userset.put(gpa, user, {});
                 }
@@ -2606,7 +2606,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 // Abandoned slots are not body members (see CfgSurvey.isLive).
                 if (!survey.isLive(user)) continue;
                 const visit_result = try walker.visit(user, .{ .find = yield_point.inst });
-                if (!visit_result.ok) return zTodo(null, "plant-nested-walk-nyi");
+                if (!visit_result.ok) return todo(null, "plant-nested-walk-nyi");
                 if (!visit_result.found) continue;
                 var is_crossing = false;
                 var is_merge = false;
@@ -2624,17 +2624,17 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                     is_crossing = true;
                     is_merge = true;
                 } else if (outerTopPos(&survey, &pos_of, user)) |outer_pos| {
-                    if (outer_pos != owner_pos) return zTodo(null, "plant-nested-use-nyi");
-                } else return zTodo(null, "plant-nested-use-nyi");
+                    if (outer_pos != owner_pos) return todo(null, "plant-nested-use-nyi");
+                } else return todo(null, "plant-nested-use-nyi");
                 if (!is_crossing) continue;
                 if (yield_ty.toIntern() == .void_type) {
                     try void_users.append(gpa, .{ .def = yield_point.inst, .user = user, .user_segment = resume_id });
                     continue;
                 }
-                if (yield_ty.toIntern() == .noreturn_type) return zTodo(null, "plant-nested-noret-nyi");
+                if (yield_ty.toIntern() == .noreturn_type) return todo(null, "plant-nested-noret-nyi");
                 // Zero-width same as above (same road as spill; currently-loaded R-region
                 // values inside nested arms pass through too).
-                if (is_merge) return zTodo(null, "plant-nested-yieldval-merge-nyi");
+                if (is_merge) return todo(null, "plant-nested-yieldval-merge-nyi");
                 var is_duplicate = false;
                 for (spill_edges.items) |spill_edge| {
                     if (spill_edge.def == yield_point.inst and spill_edge.user == user) {
@@ -2861,18 +2861,18 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         }
     }.lessThan);
     for (nested_points.items) |nested_point| {
-        const resume_id = resume_id_of.get(nested_point.inst) orelse return zTodo(null, "plant-resume-id-missing");
+        const resume_id = resume_id_of.get(nested_point.inst) orelse return todo(null, "plant-resume-id-missing");
         const body_info = survey.bodies.items[nested_point.body];
-        const owner = body_info.owner orelse return zTodo(null, "plant-orphan-nyi");
+        const owner = body_info.owner orelse return todo(null, "plant-orphan-nyi");
         const owner_tag = tagOf(sema, owner);
         const cond_arm = body_info.slot == .then_body or body_info.slot == .else_body;
         const switch_arm = body_info.slot == .case_body or body_info.slot == .switch_else;
-        if (cond_arm and owner_tag != .cond_br) return zTodo(null, "plant-arm-mismatch");
-        if (body_info.slot == .block_body and owner_tag != .block) return zTodo(null, "plant-arm-mismatch");
-        if (body_info.slot == .loop_body and owner_tag != .loop) return zTodo(null, "plant-arm-mismatch");
-        if (switch_arm and owner_tag != .switch_br) return zTodo(null, "plant-switch-loop-nyi");
+        if (cond_arm and owner_tag != .cond_br) return todo(null, "plant-arm-mismatch");
+        if (body_info.slot == .block_body and owner_tag != .block) return todo(null, "plant-arm-mismatch");
+        if (body_info.slot == .loop_body and owner_tag != .loop) return todo(null, "plant-arm-mismatch");
+        if (switch_arm and owner_tag != .switch_br) return todo(null, "plant-switch-loop-nyi");
         if (!cond_arm and body_info.slot != .block_body and body_info.slot != .loop_body and !switch_arm)
-            return zTodo(null, "plant-arm-mismatch");
+            return todo(null, "plant-arm-mismatch");
         var old_then: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer old_then.deinit(gpa);
         var old_else: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -2896,7 +2896,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             try old_then.appendSlice(gpa, then_arm.get());
             try old_else.appendSlice(gpa, else_arm.get());
         } else if (switch_arm) {
-            try zSwitchArm(sema, owner, body_info.slot, body_info.aux_data, &old_switch);
+            try switchArm(sema, owner, body_info.slot, body_info.aux_data, &old_switch);
         } else {
             const extra_idx = dataOf(sema, owner).ty_pl.payload;
             const view = airViewOf(sema);
@@ -2926,7 +2926,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             &old_body
         else &old_switch;
         if (yield_pos >= source_arm.items.len or source_arm.items[yield_pos] != nested_point.inst)
-            return zTodo(null, "plant-arm-mismatch");
+            return todo(null, "plant-arm-mismatch");
         // Stores of pre-suspend defs inside the arm follow in place (top-level defs are
         // handled by the assembly's else arm); skip .alloc (framing leftover dead
         // instructions, isomorphic with top-level assembly; position accounting follows
@@ -2940,7 +2940,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         try new_arm_insts.appendSlice(gpa, &.{ z_resume_addr, z_pc_offset, z_pc_offset32, z_pc_store, z_exit_jump, z_resume_label });
         // resume head loads emitted once for shared use (R-region use points; merge-set users
         // skipped, taking currently-load before the use point).
-        const yield_matcher: ?ZYieldMat = zYieldMatOf(&yield_defs, task_ty_opt, nested_point.inst, task_arg.toRef());
+        const yield_matcher: ?ZYieldMat = yieldMatOf(&yield_defs, task_ty_opt, nested_point.inst, task_arg.toRef());
         if (!try plantEmitResumeHead(
             pt, &writer, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc,
             &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_material_of, &z_merge_userset,
@@ -2975,7 +2975,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             sema.air_extra.appendSliceAssumeCapacity(@ptrCast(new_arm_insts.items));
             setPayload(sema, owner, new_extra);
         } else {
-            try zSwitchRewrite(sema, owner, body_info.slot, body_info.aux_data, new_arm_insts.items);
+            try switchRewrite(sema, owner, body_info.slot, body_info.aux_data, new_arm_insts.items);
         }
     }
     // Converge nested rets (direct rets in all non-main then/else/block/try/case/else/loop
@@ -2993,7 +2993,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             body_info.slot != .try_body and
             body_info.slot != .case_body and
             body_info.slot != .switch_else) continue;
-        const owner = body_info.owner orelse return zTodo(null, "plant-ret-orphan-nyi");
+        const owner = body_info.owner orelse return todo(null, "plant-ret-orphan-nyi");
         var arm_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer arm_insts.deinit(gpa);
         if (cond_arm) {
@@ -3023,8 +3023,8 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             // Switch arm (helper snapshot; loop_switch_br goes to the next step,
             // explicitly rejected first).
             const owner_tag = tagOf(sema, owner);
-            if (owner_tag != .switch_br) return zTodo(null, "plant-switch-loop-nyi");
-            try zSwitchArm(sema, owner, body_info.slot, body_info.aux_data, &arm_insts);
+            if (owner_tag != .switch_br) return todo(null, "plant-switch-loop-nyi");
+            try switchArm(sema, owner, body_info.slot, body_info.aux_data, &arm_insts);
         } else {
             const extra_idx = dataOf(sema, owner).ty_pl.payload;
             const view = airViewOf(sema);
@@ -3117,7 +3117,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         } else if (body_info.slot == .case_body or body_info.slot == .switch_else) {
             // Write back switch (helper rebuilds wholesale; yield splicing may have
             // rewritten the same owner's other arms, the rebuild reads the current payload).
-            try zSwitchRewrite(sema, owner, body_info.slot, body_info.aux_data, converged_arm.items);
+            try switchRewrite(sema, owner, body_info.slot, body_info.aux_data, converged_arm.items);
         } else {
             const new_extra = try sema.addExtra(Air.Block{ .body_len = @intCast(converged_arm.items.len) });
             try sema.air_extra.ensureUnusedCapacity(gpa, converged_arm.items.len);
@@ -3178,7 +3178,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
             .alloc => continue, // plant var framing: original instructions deleted, users
             // redirected to entry-derived slot pointers
             .z_yield => {
-                const resume_id = resume_id_of.get(inst) orelse return zTodo(null, "plant-yield-mismatch");
+                const resume_id = resume_id_of.get(inst) orelse return todo(null, "plant-yield-mismatch");
                 // Synthesize the suspend chain live (one set per point: R numbers differ;
                 // definition points land in the main body before use points).
                 const z_resume_addr = try writer.appendZLabelAddr(resume_id, usize_ref);
@@ -3196,7 +3196,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 // resume head loads emitted once for shared use (see plantEmitResumeHead; the merge set
                 // is always empty for straight-line shapes).
                 const yield_matcher: ?ZYieldMat =
-                    zYieldMatOf(&yield_defs, task_ty_opt, inst, task_arg.toRef());
+                    yieldMatOf(&yield_defs, task_ty_opt, inst, task_arg.toRef());
                 if (!try plantEmitResumeHead(
                     pt, &writer, frame_ptr_ref, frame_ref, u32_ptr_ref, z_frame_field_pc,
                     &spill_ty_of, &spill_slot_of, spill_edges.items, &z_load_material_of, &z_merge_userset,
@@ -3351,7 +3351,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     return true;
 }
 
-// ==== Part 9: comp small helpers (compChildCall/zMaxUnionTy/...) ====
+// ==== Part 9: comp small helpers (compChildCall/maxUnionTy/...) ====
 /// Synthesize a compositor child call (callee + owned user args + the hidden triple;
 /// params share the source with inner).
 fn compChildCall(
@@ -3409,7 +3409,7 @@ fn compChildCall(
             return false;
         return source == result;
     }
-fn zMaxUnionTy(current: ?Type, candidate: Type, zcu: *const Zcu) Type {
+fn maxUnionTy(current: ?Type, candidate: Type, zcu: *const Zcu) Type {
     const ty = current orelse return candidate;
     const candidate_size = candidate.abiSize(zcu);
     const ty_size = ty.abiSize(zcu);
@@ -3472,7 +3472,7 @@ fn loopArmDataOk(tag: Air.Inst.Tag) bool {
 /// conversion (single variant, no safety check exists) and slice-length
 /// projection (pure derivation, same class as bitcast). Kept out of compPureData so the
 /// other gates' admission surface stays unchanged.
-fn zCompScalarDataOk(tag: Air.Inst.Tag) bool {
+fn compScalarDataOk(tag: Air.Inst.Tag) bool {
     return switch (tag) {
         .int_from_float, .int_from_float_optimized, .int_from_float_safe,
         .int_from_float_optimized_safe, .float_from_int, .slice_len,
@@ -3482,14 +3482,14 @@ fn zCompScalarDataOk(tag: Air.Inst.Tag) bool {
 }
 
 /// Rematerialization admission for straight-line segments: recomputable pure data
-/// (compPureData + zCompScalarDataOk) plus segment-replayed effects (var-slot stores,
+/// (compPureData + compScalarDataOk) plus segment-replayed effects (var-slot stores,
 /// plain calls) and pure constructors/projections. Values crossing a suspend survive
 /// either spilled in frame slots (roots: marker results, params) or recomputed here
 /// from reloaded operands; anything else -> reject (fail-loud). Single predicate so
 /// the admission surface is spelled once; compPureData itself stays untouched for the
 /// other gates. (.wrap_optional already covered by compPureData, not repeated here.)
-fn zCompRematOk(tag: Air.Inst.Tag) bool {
-    if (compPureData(tag) or zCompScalarDataOk(tag)) return true;
+fn compRematOk(tag: Air.Inst.Tag) bool {
+    if (compPureData(tag) or compScalarDataOk(tag)) return true;
     return switch (tag) {
         .store, .store_safe, .call,
         .wrap_errunion_payload, .wrap_errunion_err,
@@ -3510,7 +3510,7 @@ fn zCompRematOk(tag: Air.Inst.Tag) bool {
     };
 }
 
-// ==== Part 10: early-exit family (ZEarlyExit/zEarlyRetOf/zCatchOf/...) ====
+// ==== Part 10: early-exit family (ZEarlyExit/earlyRetOf/catchOf/...) ====
 /// early-exit: recognize the single early block before the first station (read-only,
 /// zero mutation; other shapes -> null, the gate rejects as-is). Shape: void block
 /// [not? + cond], cond = not(arg)/arg (a user param), then = ret constant (+dbg, other
@@ -3522,7 +3522,7 @@ const ZEarlyExit = struct {
     is_not: bool,
     ret_payload: Air.Inst.Ref, // ret constant; .void_value on void early exit
 };
-fn zEarlyExitOf(
+fn earlyExitOf(
     sema_mut: *Sema,
     block: Air.Inst.Index,
     main_body: []const Air.Inst.Index,
@@ -3643,9 +3643,9 @@ fn zEarlyExitOf(
 /// after `break :blk value` inlines the value, the br instruction stays in flat but in no
 /// body list) are not true use points - full flat scans would wrongly reject
 /// cross-segment defs referenced by orphans (bnd-nested-block proves it: an orphan br
-/// operand = a segment mul). zAssertChildren covers blocks/cond/loop/try/dbg_inline; switch
+/// operand = a segment mul). assertChildren covers blocks/cond/loop/try/dbg_inline; switch
 /// arms under-covered (comp admits switch-less containers; later shapes cover).
-fn zReachableSet(
+fn reachableSet(
     sema: *const Sema,
     main_body: []const Air.Inst.Index,
     set: *std.AutoHashMapUnmanaged(Air.Inst.Index, void),
@@ -3661,7 +3661,7 @@ fn zReachableSet(
         const tags = sema.air_instructions.items(.tag);
         for (bodies.items[body_idx]) |inst| {
             try set.put(gpa, inst, {});
-            // Expand switch arms (comp switch container; zAssertChildren fixed slots cannot
+            // Expand switch arms (comp switch container; assertChildren fixed slots cannot
             // hold multiple arms).
             const inst_tag = tags[@intFromEnum(inst)];
             if (inst_tag == .switch_br or inst_tag == .loop_switch_br) {
@@ -3672,7 +3672,7 @@ fn zReachableSet(
                 try bodies.append(gpa, case_iter.elseBody());
                 continue;
             }
-            const children = zAssertChildren(sema, inst) orelse continue;
+            const children = assertChildren(sema, inst) orelse continue;
             if (children.count >= 1) try bodies.append(gpa, children.bodies[0]);
             if (children.count >= 2) try bodies.append(gpa, children.bodies[1]);
         }
@@ -3714,7 +3714,7 @@ const ZEarlyRet = struct {
 /// valid, with emission-order cross-checking as backstop). Mutually exclusive with
 /// expansion (expansion then = ret delivery, guard arms = unreach divergence, naturally
 /// disjoint).
-fn zGuardOf(sema: *const Sema, block: Air.Inst.Index) bool {
+fn guardOf(sema: *const Sema, block: Air.Inst.Index) bool {
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     if (tags[@intFromEnum(block)] != .block) return false;
@@ -3763,7 +3763,7 @@ fn zGuardOf(sema: *const Sema, block: Air.Inst.Index) bool {
 /// Decide guard-block membership (read-only): user lands in some guard body tree (block
 /// body / cond / both-arm members; two flat guard levels are complete, nesting is never
 /// guard). Used to skip in-segment-gate edges.
-fn zInGuard(sema: *const Sema, guards: []const Air.Inst.Index, user: Air.Inst.Index) bool {
+fn inGuard(sema: *const Sema, guards: []const Air.Inst.Index, user: Air.Inst.Index) bool {
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     const view = airViewOf(sema);
@@ -3794,7 +3794,7 @@ fn zInGuard(sema: *const Sema, guards: []const Air.Inst.Index, user: Air.Inst.In
 /// real code (non-dbg / non-ret). The old single-layer skip carries only bare-ret arms;
 /// arms carrying real code (errdefer inline bodies) must go through expansion; the fork's
 /// mutual exclusion keeps bare shapes behavior-identical.
-fn zThenHasBody(sema: *const Sema, cond: Air.Inst.Index) bool {
+fn thenHasBody(sema: *const Sema, cond: Air.Inst.Index) bool {
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     if (tags[@intFromEnum(cond)] != .cond_br) return false;
@@ -3812,7 +3812,7 @@ fn zThenHasBody(sema: *const Sema, cond: Air.Inst.Index) bool {
 
 /// Early-exit container predicate-chain allowlist (read-only; RefWalker already covers
 /// operand visits, remap safe).
-fn zEarlyRetPure(tag: Air.Inst.Tag) bool {
+fn earlyRetPure(tag: Air.Inst.Tag) bool {
     return compPureData(tag) or switch (tag) {
         .struct_field_ptr_index_0,
         .struct_field_ptr_index_1,
@@ -3827,7 +3827,7 @@ fn zEarlyRetPure(tag: Air.Inst.Tag) bool {
 /// caller rejects as-is). The block body borrows stay inside this function, stable with zero
 /// appends. tasks collection: defs in the chain referencing z_tasks (deduped; copied
 /// owned, caller deinits).
-fn zEarlyRetOf(
+fn earlyRetOf(
     sema_mut: *Sema,
     block: Air.Inst.Index,
     z_tasks: []const Air.Inst.Index,
@@ -3870,7 +3870,7 @@ fn zEarlyRetOf(
         // load-bearing.
         if (tag == .@"z_call" or tag == .z_yield or tag == .z_spawn or tag == .z_resume or
             tag == .z_cancel) return null;
-        if (!zEarlyRetPure(tag) and tag != .store and tag != .store_safe and
+        if (!earlyRetPure(tag) and tag != .store and tag != .store_safe and
             tag != .call and tag != .call_never_tail and tag != .call_always_tail and
                 tag != .call_never_inline) return null;
         then_code_count += 1;
@@ -3898,7 +3898,7 @@ fn zEarlyRetOf(
     while (chain_scan.next()) |member| {
         const tag = tags[@intFromEnum(member)];
         if (isDbgDecoration(tag)) continue;
-        if (!zEarlyRetPure(tag)) {
+        if (!earlyRetPure(tag)) {
             tasks.deinit(gpa);
             return null;
         }
@@ -3980,7 +3980,7 @@ fn zEarlyRetOf(
 /// emits as-is (entry zone); the container result (block value) rides frame slots across
 /// suspends (value/setup spill registration reused, zero new machinery). Other shapes ->
 /// false, zero mutation.
-fn zCatchOf(sema: *const Sema, block: Air.Inst.Index) bool {
+fn catchOf(sema: *const Sema, block: Air.Inst.Index) bool {
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     const payload = datas[@intFromEnum(block)].ty_pl.payload;
@@ -4072,7 +4072,7 @@ fn zCatchOf(sema: *const Sema, block: Air.Inst.Index) bool {
 /// past the pre zone may not read a value defined in the first-entry zone or an earlier
 /// segment (the same road problem in the read direction). .arg / constants / inner values
 /// stay always readable.
-fn zPureFlowContainerOk(
+fn pureFlowContainerOk(
     sema: *const Sema,
     survey: *const PlantSurvey,
     block: Air.Inst.Index,
@@ -4248,7 +4248,7 @@ const PlantCtx = struct {
 /// their use points are registered by the gate from top-level members only, so a chain-internal
 /// value use stays unregistered and fails loud on the final assert instead of being remapped
 /// to a slot this segment never stores.
-fn zSegFlowHolds(
+fn segFlowHolds(
     sema: *const Sema,
     survey: *const PlantSurvey,
     segment: []const Air.Inst.Index,
@@ -4278,7 +4278,7 @@ fn zSegFlowHolds(
 /// members are reachable only at their expansion point, and the expansion re-derives chain
 /// z_task references (remapping them to its own head copy), so segment-level use rules do
 /// not apply to them.
-fn zInEarlyRetChain(sema: *const Sema, survey: *const PlantSurvey, inst: Air.Inst.Index) bool {
+fn inEarlyRetChain(sema: *const Sema, survey: *const PlantSurvey, inst: Air.Inst.Index) bool {
     const datas = sema.air_instructions.items(.data);
     for (survey.early_rets.items) |early_ret| {
         const block_extra = airViewOf(sema).extraData(Air.Block, datas[@intFromEnum(early_ret.block)].ty_pl.payload);
@@ -4349,7 +4349,7 @@ fn emitSegFlow(
                 const outcome = try walker.visit(member, .{
                     .replace = .{ .old = task_def, .new = task_bitcast.toRef() },
                 });
-                if (!outcome.ok) zGateFail("task predicate-chain remap re-run failed");
+                if (!outcome.ok) gateFail("task predicate-chain remap re-run failed");
                 // (allowlist); deterministic re-runs must be ok
             }
             // Take replace together for then real code too (landing in the same R-road then
@@ -4361,7 +4361,7 @@ fn emitSegFlow(
                 const outcome = try walker.visit(member, .{
                     .replace = .{ .old = task_def, .new = task_bitcast.toRef() },
                 });
-                if (!outcome.ok) zGateFail("task then-arm remap re-run failed");
+                if (!outcome.ok) gateFail("task then-arm remap re-run failed");
                 // (allowlist); deterministic re-runs must be ok
             }
         }
@@ -4384,7 +4384,7 @@ fn emitSegFlow(
             try then_list.append(gpa, member);
         }
         if (result_ty.toIntern() != .void_type and early_ret.ret_payload != .void_value) {
-            const result_ptr_val = result_ptr_ref orelse zGateFail("non-void early-ret requires the result pointer"); // The non-void gate
+            const result_ptr_val = result_ptr_ref orelse gateFail("non-void early-ret requires the result pointer"); // The non-void gate
             // guarantees the prologue already synthesized
             const store = try writer.appendStore(result_ptr_val, early_ret.ret_payload);
             try then_list.append(gpa, store);
@@ -5098,7 +5098,7 @@ fn lowerCompSwitch(
     }
     // Rebuild the switch payload for all arms (arm bodies -> station sections; skeleton
     // in place).
-    if (!(try zSwitchRewriteAll(sema, switch_site.switch_inst, new_arms.items))) return false;
+    if (!(try switchRewriteAll(sema, switch_site.switch_inst, new_arms.items))) return false;
     // Main road: append the wrap container (skeleton untouched).
     try z_main.append(gpa, switch_site.wrap);
     // Post-block tail code as-is (linear past the container; done is the only path out of
@@ -5652,7 +5652,7 @@ const PlantSurvey = struct {
     zspill_marks: std.ArrayListUnmanaged(ZSpillMark) = .empty,
     arm_sites: std.ArrayListUnmanaged(ZArmSite) = .empty,
     /// Top-level blocks admitted as pure flow containers (routed verbatim as flow
-    /// members, see zPureFlowContainerOk): the cond-collect pass must leave them alone
+    /// members, see pureFlowContainerOk): the cond-collect pass must leave them alone
     /// (their internal conditional is already opaque flow, not an arm shape).
     pure_containers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     loop_site: ?ZLoopSite = null,
@@ -6170,14 +6170,14 @@ fn plantSurveyShape(
     // (non-loop shapes fail locating), untouched.) Diagnostics (graded locate success/failure:
     // chain's only absence means this cause; always runs after the arm gate, zero production
     // impact).
-    if (zLoopSiteOf(sema, main_body)) |pre_loop_site| {
+    if (loopSiteOf(sema, main_body)) |pre_loop_site| {
         survey.loop_site = pre_loop_site;
     } else {
     }
     // Switch container pre-locating (same mode as loop: read-only; on hit the main scan
     // skips the container. Naturally mutually exclusive with loop: wrap body = switch_br
     // not loop (loop locating nulls) / = loop not switch_br (switch locating nulls).
-    if (try zSwitchSiteOf(sema, main_body)) |pre_switch_site| {
+    if (try switchSiteOf(sema, main_body)) |pre_switch_site| {
         survey.switch_site = pre_switch_site;
     }
     // Straight-line var promotion collection: register every top-level alloc (isomorphic
@@ -6309,7 +6309,7 @@ fn plantSurveyShape(
                     // collection - armless gates always reject, the legacy path rejects here).
                     // Pure recognition, zero mutation; non-guards fall to the legacy path below,
                     // untouched.
-                    if (zGuardOf(sema, inst)) {
+                    if (guardOf(sema, inst)) {
                         try guard_blocks.append(gpa, inst);
                         try routeTopInst(
                             survey.sites.items.len, &survey.segments,
@@ -6319,7 +6319,7 @@ fn plantSurveyShape(
                     }
                     if (survey.loop_site) |*loop_site| {
                         if (inst == loop_site.wrap) continue;
-                    } else if (zLoopSiteOf(sema, main_body)) |loop_site| {
+                    } else if (loopSiteOf(sema, main_body)) |loop_site| {
                         if (inst == loop_site.wrap) {
                             survey.loop_site = loop_site;
                             continue;
@@ -6349,8 +6349,8 @@ fn plantSurveyShape(
                             // old single-layer skip, untouched). Failed recognition still falls to
                             // the old single-layer skip (other shapes -> the existing downstream
                             // path).
-                            if (zThenHasBody(sema, wrap_body.at(0))) {
-                                if (try zEarlyRetOf(sema_mut, inst, survey.z_task_defs.items)) |found_ret| {
+                            if (thenHasBody(sema, wrap_body.at(0))) {
+                                if (try earlyRetOf(sema_mut, inst, survey.z_task_defs.items)) |found_ret| {
                                     try survey.early_rets.append(gpa, found_ret);
                                     try routeTopInst(
                                         survey.sites.items.len, &survey.segments, &survey.pre_code, gpa, inst,
@@ -6366,7 +6366,7 @@ fn plantSurveyShape(
                     // (post-station / multi-block / non-early) rejected downstream, zero
                     // mutation).
                     if (survey.sites.items.len == 0) {
-                        if (zEarlyExitOf(sema_mut, inst, main_body, survey.user_count) != null) {
+                        if (earlyExitOf(sema_mut, inst, main_body, survey.user_count) != null) {
                             continue;
                         }
                     }
@@ -6375,7 +6375,7 @@ fn plantSurveyShape(
                     // recognized by the upstream prescan - this collects only what old
                     // recognition misses: chain length > 1 / non-arg predicate sources.
                     // Placeholders into the segment flow, expanded at emission (emitSegFlow).
-                    if (try zEarlyRetOf(sema_mut, inst, survey.z_task_defs.items)) |found_ret| {
+                    if (try earlyRetOf(sema_mut, inst, survey.z_task_defs.items)) |found_ret| {
                         try survey.early_rets.append(gpa, found_ret);
                         try routeTopInst(
                             survey.sites.items.len, &survey.segments,
@@ -6390,7 +6390,7 @@ fn plantSurveyShape(
                     // suspends reuse val/setup spill registration (block values like pre values):
                     // frame-slot access). Other shapes (handler bodies / nesting) rejected
                     // downstream, zero mutation.
-                    if (zCatchOf(sema, inst)) {
+                    if (catchOf(sema, inst)) {
                         try routeTopInst(
                             survey.sites.items.len, &survey.segments,
                             &survey.pre_code, gpa, inst,
@@ -6399,8 +6399,8 @@ fn plantSurveyShape(
                     }
                     // Pure flow containers (if-expressions / if-statements: pure data, stores
                     // and calls, no markers or returns) ride the flow verbatim and keep their
-                    // internal control flow; see zPureFlowContainerOk for the escape rules.
-                    if (try zPureFlowContainerOk(sema, survey, inst)) {
+                    // internal control flow; see pureFlowContainerOk for the escape rules.
+                    if (try pureFlowContainerOk(sema, survey, inst)) {
                         try survey.pure_containers.append(gpa, inst);
                         try routeTopInst(
                             survey.sites.items.len, &survey.segments,
@@ -6481,7 +6481,7 @@ fn plantSurveyShape(
                 // control, same class as bitcast). surgical: open only the main-scan gate
                 // (in-segment direct links), compPureData untouched (D pure-shape clone gate
                 // untouched).
-                if (!zCompRematOk(inst_tag)) return .rejected;
+                if (!compRematOk(inst_tag)) return .rejected;
                 // switch: post-container tail code (dbg/load) not collected - lowerCompSwitch
                 // emits tail code uniformly (post-block semantics); collecting would mis-emit
                 // Val-spill pre stores (use-before-def, zassert proves it).
@@ -6523,7 +6523,7 @@ fn plantSurveyShape(
         // guard blocks stay out of cond_owner (cond emits as-is with the segment flow;
         // single/multi-statement branches equally exempted, guards always hold a single
         // cond, skip recognition directly).
-        if (zGuardOf(sema, inst)) continue;
+        if (guardOf(sema, inst)) continue;
         // Loop containers skipped (skeleton kept in place, survey doesn't recognize; the
         // legacy path's loop_site stays null, untouched).
         if (survey.loop_site) |*loop_site| if (inst == loop_site.wrap) continue;
@@ -6557,10 +6557,10 @@ fn plantSurveyShape(
             // scan) stay out of cond collection (cond emits as-is with the skeleton inside
             // the container; post-station positions admitted too - no early after catch
             // stations).
-            if (zCatchOf(sema, inst)) continue;
+            if (catchOf(sema, inst)) continue;
             if (seen_top_site or survey.early_exit != null) return .rejected;
             survey.early_exit =
-                zEarlyExitOf(sema_mut, inst, main_body, survey.user_count) orelse return .rejected;
+                earlyExitOf(sema_mut, inst, main_body, survey.user_count) orelse return .rejected;
             continue;
         }
         const scan_body = borrowBody(sema, block_extra.end, block_extra.data.body_len);
@@ -6582,7 +6582,7 @@ fn plantSurveyShape(
     // full-flat gates after building).
     var reach_set: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer reach_set.deinit(gpa);
-    try zReachableSet(sema, main_body, &reach_set);
+    try reachableSet(sema, main_body, &reach_set);
     // Expansion exclusion gate (zero mutation): early-exit containers take only flat
     // straight-line shapes (expanded inside the emission segment flow); arm shapes
     // (cond_owner) / loop shapes (loop_site) coexisting -> other shapes explicitly
@@ -6596,7 +6596,7 @@ fn plantSurveyShape(
         survey.arm_sites.items.len != 0 or survey.loop_site != null or
             survey.switch_site != null)) return .rejected;
     // z_task user gate (zero mutation): users are dbg, early-exit chain members (the chain
-    // expansion re-derives + remaps, see zInEarlyRetChain) or flow members (the def travels
+    // expansion re-derives + remaps, see inEarlyRetChain) or flow members (the def travels
     // the flow: same-segment reads link directly, later-segment reads take the val-spill
     // slots). Anything else (other containers' internals) -> other shapes.
     for (survey.z_task_defs.items) |z_task_def| {
@@ -6612,7 +6612,7 @@ fn plantSurveyShape(
             switch (tags[@intFromEnum(user)]) {
                 .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => continue,
                 else => {
-                    if (zInEarlyRetChain(sema, survey, user)) continue;
+                    if (inEarlyRetChain(sema, survey, user)) continue;
                     var in_flow = false;
                     for (survey.pre_code.items) |flow_member| if (flow_member == user) {
                         in_flow = true;
@@ -7506,7 +7506,7 @@ fn plantSurveyShape(
                     // cross-checking as backstop; block bodies opaque to the
                     // segment gate would friendly-fire - RefWalker never enters bodies, so this
                     // is the only explicit skip).
-                    if (zInGuard(sema, guard_blocks.items, user)) continue;
+                    if (inGuard(sema, guard_blocks.items, user)) continue;
                     // z_task defs: chain use points are re-derived + remapped by the chain
                     // expansion, so the segment rules do not apply to them (the def itself
                     // travels the flow like any other member).
@@ -7515,7 +7515,7 @@ fn plantSurveyShape(
                         is_z_task_def = true;
                         break;
                     };
-                    if (is_z_task_def and zInEarlyRetChain(sema, survey, user)) continue;
+                    if (is_z_task_def and inEarlyRetChain(sema, survey, user)) continue;
                     switch (tags[@intFromEnum(user)]) {
                         .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => continue,
                         .ret, .ret_safe => {
@@ -7684,11 +7684,11 @@ fn plantSurveyShape(
                     try survey.spill_uses.append(gpa, .{ .user = user, .value = site_marker });
                     // Early segments / elsewhere -> rejected (post-segments + tail ret admitted
                     // after registration). Membership counts the early-return container's
-                    // predicate chain as part of the segment it sits in (see zSegFlowHolds).
+                    // predicate chain as part of the segment it sits in (see segFlowHolds).
                     if (user == survey.z_ret) continue;
                     var in_later = false;
                     for (site_idx..survey.segments.items.len) |j| {
-                        if (zSegFlowHolds(sema, survey, survey.segments.items[j].items, user)) {
+                        if (segFlowHolds(sema, survey, survey.segments.items[j].items, user)) {
                             in_later = true;
                             break;
                         }
@@ -7726,7 +7726,7 @@ fn plantSurveyShape(
             }
         }
     }
-    // Child-frame max sizing (logical union single slot: zMaxUnionTy; any child alignment
+    // Child-frame max sizing (logical union single slot: maxUnionTy; any child alignment
     // exceeding the slot -> false. Probe frames all u32 tuples, always passing; hetero
     // big-alignment -> true union. Other shapes -> false, zero mutation.) Straight-line
     // sites / in-arm arm_sites pick one (mutually exclusive, the gate section already
@@ -7740,10 +7740,10 @@ fn plantSurveyShape(
         body_loop_site.child_ty
     else if (survey.switch_site) |*switch_site|
         switch_site.arms.items[0].child_ty
-    else zGateFail("no relational child-type source"); // All four sources empty returns .rejected at the gate above.
+    else gateFail("no relational child-type source"); // All four sources empty returns .rejected at the gate above.
     if (survey.sites.items.len > 0) {
         for (survey.sites.items[1..]) |site|
-            survey.max_child_ty = zMaxUnionTy(survey.max_child_ty, site.child_ty, zcu);
+            survey.max_child_ty = maxUnionTy(survey.max_child_ty, site.child_ty, zcu);
         for (survey.sites.items) |site| {
             const child_align = site.child_ty.abiAlignment(zcu).toByteUnits() orelse 0;
             const max_child_align = survey.max_child_ty.abiAlignment(zcu).toByteUnits() orelse 0;
@@ -7751,7 +7751,7 @@ fn plantSurveyShape(
         }
     } else if (survey.arm_sites.items.len > 0) {
         for (survey.arm_sites.items[1..]) |arm_site|
-            survey.max_child_ty = zMaxUnionTy(survey.max_child_ty, arm_site.child_ty, zcu);
+            survey.max_child_ty = maxUnionTy(survey.max_child_ty, arm_site.child_ty, zcu);
         for (survey.arm_sites.items) |arm_site| {
             const child_align = arm_site.child_ty.abiAlignment(zcu).toByteUnits() orelse 0;
             const max_child_align = survey.max_child_ty.abiAlignment(zcu).toByteUnits() orelse 0;
@@ -7762,7 +7762,7 @@ fn plantSurveyShape(
         // child slots take max union (same mechanism as straight multi-station), alignment
         // checked likewise.
         if (body_loop_site.cond_site) {
-            survey.max_child_ty = zMaxUnionTy(survey.max_child_ty, body_loop_site.cond_child_ty, zcu);
+            survey.max_child_ty = maxUnionTy(survey.max_child_ty, body_loop_site.cond_child_ty, zcu);
             const child_align = body_loop_site.cond_child_ty.abiAlignment(zcu).toByteUnits() orelse 0;
             const max_child_align = survey.max_child_ty.abiAlignment(zcu).toByteUnits() orelse 0;
             if (child_align > max_child_align) return .rejected;
@@ -7771,7 +7771,7 @@ fn plantSurveyShape(
         // switch containers: arm frames may hetero-type (child slot max union, alignment
         // checked likewise).
         for (switch_site.arms.items[1..]) |arm|
-            survey.max_child_ty = zMaxUnionTy(survey.max_child_ty, arm.child_ty, zcu);
+            survey.max_child_ty = maxUnionTy(survey.max_child_ty, arm.child_ty, zcu);
         for (switch_site.arms.items) |arm| {
             const child_align = arm.child_ty.abiAlignment(zcu).toByteUnits() orelse 0;
             const max_child_align = survey.max_child_ty.abiAlignment(zcu).toByteUnits() orelse 0;
@@ -8058,7 +8058,7 @@ fn plantPrepare(
                 const outcome = try walker.visit(user, .{
                     .replace = .{ .old = arg_inst, .new = param_load.toRef() },
                 });
-                if (!outcome.ok) zGateFail("param remap walker re-run failed"); // Same input fully verified ok at the gate section;
+                if (!outcome.ok) gateFail("param remap walker re-run failed"); // Same input fully verified ok at the gate section;
                 // deterministic re-runs must be ok
             }
             // Sync station args (each station's census copied the old .arg, now swapped to
@@ -8548,7 +8548,7 @@ fn plantFrontAssemble(
             // guarantees constant z_ret).
             if (survey.z_ret_value) |ret_value| {
                 // The gate guarantees non-void (non-null z_ret_value means non-void).
-                const store = try writer.appendStore(dup_result orelse zGateFail("non-void dup requires the result slot"), ret_value);
+                const store = try writer.appendStore(dup_result orelse gateFail("non-void dup requires the result slot"), ret_value);
                 try segment.append(gpa, store);
             }
             // Inner staticized (cmp -> EXIT/END; END = JOIN/SINK/DONE statically known;
@@ -8586,7 +8586,7 @@ fn plantFrontAssemble(
                 ctx.carrier_result,
             );
             // The prepare gate rejects non-void shapes missing result_arg (hidden triple).
-            const carrier_result_store = try writer.appendStore(carrier_result_field.toRef(), (survey.result_arg orelse zGateFail("non-void shape requires the result arg")).toRef());
+            const carrier_result_store = try writer.appendStore(carrier_result_field.toRef(), (survey.result_arg orelse gateFail("non-void shape requires the result arg")).toRef());
             try z_main.appendSlice(gpa, &.{ carrier_result_field, carrier_result_store });
         }
         // pre-chain (entry-zone flat straight chain: cond-drivers evaluate first, results
@@ -8596,7 +8596,7 @@ fn plantFrontAssemble(
         if (survey.has_sink_station) {
             // The gate already registered sites[0].marker (same source as the sink chain
             // below), so absence means a gate bug -> fail-fast, no silent miscompiles.
-            const marker_spill_idx = spillIndexOf(survey, survey.sites.items[0].marker) orelse zGateFail("sites[0] marker must be registered");
+            const marker_spill_idx = spillIndexOf(survey, survey.sites.items[0].marker) orelse gateFail("sites[0] marker must be registered");
             // (sites[0].marker is surveyed, same source as the sink chain below)
             const tail_count: usize = survey.sites.items.len - survey.pre_station_count;
             for (survey.sites.items[0..survey.pre_station_count], 0..) |site, site_idx| {
@@ -8686,7 +8686,7 @@ fn plantFrontAssemble(
         // guarantees co_cond points at the marker).
         const cond_use_ref: Air.Inst.Ref = if (survey.has_sink_station) blk: {
             // Same source as the pre-chain above (the gate already registered it).
-            const marker_spill_idx = spillIndexOf(survey, survey.sites.items[0].marker) orelse zGateFail("pre-chain marker spill must be registered");
+            const marker_spill_idx = spillIndexOf(survey, survey.sites.items[0].marker) orelse gateFail("pre-chain marker spill must be registered");
             // (same source as the pre-chain above)
             const route_field_ptr = try writer.appendFieldPtr(
                 Air.internedToRef(
@@ -8772,7 +8772,7 @@ fn plantFrontAssemble(
         try z_main.appendSlice(gpa, survey.pre_tail_code.items);
         if (survey.result_ty.toIntern() != .void_type) {
             const ret_operand = dataOf(sema, survey.z_ret).un_op;
-            const result_ptr = ctx.result_ptr orelse zGateFail("non-void result pointer missing"); // The gate guarantees sites
+            const result_ptr = ctx.result_ptr orelse gateFail("non-void result pointer missing"); // The gate guarantees sites
             // non-empty, already synthesized
             const result_store = try writer.appendStore(result_ptr, ret_operand);
             try z_main.append(gpa, result_store);
@@ -9048,7 +9048,7 @@ fn plantFlatSegments(
                             fetch_user,
                             .{ .replace = .{ .old = spill_val, .new = segment_slot_load.toRef() } },
                         );
-                        if (!fetch_outcome.ok) zGateFail("segment fetch walker re-run failed");
+                        if (!fetch_outcome.ok) gateFail("segment fetch walker re-run failed");
                     }
                 }
                 for (survey.zspill_marks.items) |spill_mark| {
@@ -9057,13 +9057,13 @@ fn plantFlatSegments(
                     for (survey.spill_uses.items) |fetch_use| {
                         if (fetch_use.value != spill_mark.marker) continue;
                         if (fetch_use.user == survey.z_ret) continue;
-                        if (zSegFlowHolds(sema, survey, survey.segments.items[prev_seg_idx].items, fetch_use.user))
+                        if (segFlowHolds(sema, survey, survey.segments.items[prev_seg_idx].items, fetch_use.user))
                             try fetch_users.append(gpa, fetch_use.user);
                     }
                     if (fetch_users.items.len == 0) continue;
                     const marker_child_ty = survey.sites.items[spill_mark.site_idx].child_r_ty;
                     // The gate already registered every zspill_mark in spill_values.
-                    const marker_spill_idx = spillIndexOf(survey, spill_mark.marker) orelse zGateFail("zspill marker must be registered");
+                    const marker_spill_idx = spillIndexOf(survey, spill_mark.marker) orelse gateFail("zspill marker must be registered");
                     const marker_slot_ptr = try writer.appendFieldPtr(
                         Air.internedToRef((try pt.singleMutPtrType(marker_child_ty)).toIntern()),
                         seg_frame.toRef(),
@@ -9077,7 +9077,7 @@ fn plantFlatSegments(
                             fetch_user,
                             .{ .replace = .{ .old = spill_mark.marker, .new = marker_slot_load.toRef() } },
                         );
-                        if (!fetch_outcome.ok) zGateFail("marker fetch walker re-run failed");
+                        if (!fetch_outcome.ok) gateFail("marker fetch walker re-run failed");
                     }
                 }
                 // Expand segments segment flows per expansion point (emitSegFlow, CONT cursor
@@ -9188,7 +9188,7 @@ fn plantFlatSegments(
             }
             const flat_site_result: Air.Inst.Ref = blk: {
                 if (site.child_r_ty.toIntern() == .void_type) break :blk ctx.refs.null_opt;
-                const result_alloc = site.alloc orelse zGateFail("non-void station requires the prologue alloc"); // Required by the prologue (non-void
+                const result_alloc = site.alloc orelse gateFail("non-void station requires the prologue alloc"); // Required by the prologue (non-void
                 // stations)
                 const result_any = try writer.appendBitcast(ctx.refs.anyopaque_ptr_ref, result_alloc.toRef());
                 const result_opt = try writer.appendWrapOptional(ctx.refs.opt_anyopaque_ref, result_any.toRef());
@@ -9223,7 +9223,7 @@ fn plantFlatSegments(
             const route_jump = try writer.appendZCondBr(flat_cmp.toRef(), ctx.z_exit_id, next_station_id);
             if (site.child_r_ty.toIntern() != .void_type) {
                 if (spillIndexOf(survey, site.marker)) |marker_spill_idx| {
-                    const result_alloc = site.alloc orelse zGateFail("non-void station alloc must be registered"); // hit above, so the alloc is registered
+                    const result_alloc = site.alloc orelse gateFail("non-void station alloc must be registered"); // hit above, so the alloc is registered
                 const result_load = try writer.appendLoad(Air.internedToRef(site.child_r_ty.toIntern()), result_alloc.toRef());
                 try z_main.append(gpa, result_load);
                 {
@@ -9293,7 +9293,7 @@ fn plantFlatSegments(
                         fetch_user,
                         .{ .replace = .{ .old = spill_val, .new = segment_slot_load.toRef() } },
                     );
-                    if (!fetch_outcome.ok) zGateFail("last-segment fetch walker re-run failed");
+                    if (!fetch_outcome.ok) gateFail("last-segment fetch walker re-run failed");
                 }
             }
             for (survey.zspill_marks.items) |spill_mark| {
@@ -9305,13 +9305,13 @@ fn plantFlatSegments(
                         try fetch_users.append(gpa, fetch_use.user);
                         continue;
                     }
-                    if (zSegFlowHolds(sema, survey, survey.segments.items[last_seg].items, fetch_use.user))
+                    if (segFlowHolds(sema, survey, survey.segments.items[last_seg].items, fetch_use.user))
                         try fetch_users.append(gpa, fetch_use.user);
                 }
                 if (fetch_users.items.len == 0) continue;
                 const marker_child_ty = survey.sites.items[spill_mark.site_idx].child_r_ty;
                 // The gate already registered every zspill_mark in spill_values.
-                const marker_spill_idx = spillIndexOf(survey, spill_mark.marker) orelse zGateFail("zspill marker must be registered");
+                const marker_spill_idx = spillIndexOf(survey, spill_mark.marker) orelse gateFail("zspill marker must be registered");
                 const marker_slot_ptr = try writer.appendFieldPtr(
                     Air.internedToRef((try pt.singleMutPtrType(marker_child_ty)).toIntern()),
                     end_frame.toRef(),
@@ -9325,7 +9325,7 @@ fn plantFlatSegments(
                         fetch_user,
                         .{ .replace = .{ .old = spill_mark.marker, .new = marker_slot_load.toRef() } },
                     );
-                    if (!fetch_outcome.ok) zGateFail("marker fetch walker re-run failed");
+                    if (!fetch_outcome.ok) gateFail("marker fetch walker re-run failed");
                 }
             }
             // Expand the last segment flow per expansion point (emitSegFlow).
@@ -9487,7 +9487,7 @@ fn plantElseTail(
         // *R -> *anyopaque -> wrap).
         const site_res: Air.Inst.Ref = blk: {
             if (site.child_r_ty.toIntern() == .void_type) break :blk ctx.refs.null_opt;
-            const alloc = site.alloc orelse zGateFail("non-void station requires the prologue alloc"); // Required by the prologue (non-void
+            const alloc = site.alloc orelse gateFail("non-void station requires the prologue alloc"); // Required by the prologue (non-void
             // stations)
             const alloc_any = try writer.appendBitcast(ctx.refs.anyopaque_ptr_ref, alloc.toRef());
             const alloc_opt = try writer.appendWrapOptional(ctx.refs.opt_anyopaque_ref, alloc_any.toRef());
@@ -9538,7 +9538,7 @@ fn plantElseTail(
                 if (spill_use.user == survey.z_ret and k + 1 == survey.sites.items.len)
                     continue; // Last-station
                 // tail ret = in-segment
-                if (!zSegFlowHolds(sema, survey, survey.segments.items[k].items, spill_use.user)) {
+                if (!segFlowHolds(sema, survey, survey.segments.items[k].items, spill_use.user)) {
                     has_cross_seg = true;
                     break;
                 }
@@ -9547,14 +9547,14 @@ fn plantElseTail(
         // Else heads first load the stack alloc (same-drive done value; cross-segment
         // values stored into frame slots, the rest global-remapped in-segment).
         if (site.child_r_ty.toIntern() != .void_type) {
-            const child_slot_ptr = site.alloc orelse zGateFail("non-void station alloc must be registered"); // Required by the prologue (non-void
+            const child_slot_ptr = site.alloc orelse gateFail("non-void station alloc must be registered"); // Required by the prologue (non-void
             // stations)
             const child_result_load = try writer.appendLoad(Air.internedToRef(site.child_r_ty.toIntern()), child_slot_ptr.toRef());
             try else_arm.append(gpa, child_result_load);
             if (has_cross_seg) {
                 // Cross-segment: done arms store into frame slots (multi-store; val/marker
                 // spill fetch per segment). survey already registered site.marker.
-                const marker_spill_idx = spillIndexOf(survey, site.marker) orelse zGateFail("cross-segment marker spill must be registered");
+                const marker_spill_idx = spillIndexOf(survey, site.marker) orelse gateFail("cross-segment marker spill must be registered");
                 const merge_slot_ptr = try writer.appendFieldPtr(
                     Air.internedToRef((try pt.singleMutPtrType(site.child_r_ty)).toIntern()),
                     ctx.casted_idx.toRef(),
@@ -9570,7 +9570,7 @@ fn plantElseTail(
                 if (user == site.marker) continue;
                 const outcome = try walker.visit(user,
                     .{ .replace = .{ .old = site.marker, .new = child_result_load.toRef() } });
-                if (!outcome.ok) zGateFail("marker remap walker re-run failed"); // Same input verified at the gate section;
+                if (!outcome.ok) gateFail("marker remap walker re-run failed"); // Same input verified at the gate section;
                 // deterministic re-runs must be ok
             }
             }
@@ -9613,7 +9613,7 @@ fn plantElseTail(
                 const outcome = try walker.visit(use_ref, .{
                     .replace = .{ .old = spill_val, .new = slot_load.toRef() },
                 });
-                if (!outcome.ok) zGateFail("val-spill remap walker re-run failed"); // Registered at the gate section; deterministic
+                if (!outcome.ok) gateFail("val-spill remap walker re-run failed"); // Registered at the gate section; deterministic
                 // re-runs must be ok
             }
         }
@@ -9628,14 +9628,14 @@ fn plantElseTail(
                     if (k + 1 == survey.sites.items.len) try use_list.append(gpa, spill_use.user);
                     continue;
                 }
-                if (zSegFlowHolds(sema, survey, survey.segments.items[k].items, spill_use.user))
+                if (segFlowHolds(sema, survey, survey.segments.items[k].items, spill_use.user))
                     try use_list.append(gpa, spill_use.user);
             }
             if (use_list.items.len == 0) continue;
             const marker_child_ty = survey.sites.items[marker_spill.site_idx].child_r_ty;
             // Source = marker spill frame slots (done arms already stored; only the source
             // swapped). survey already registered marker_spill.marker.
-            const marker_spill_idx = spillIndexOf(survey, marker_spill.marker) orelse zGateFail("marker spill must be registered");
+            const marker_spill_idx = spillIndexOf(survey, marker_spill.marker) orelse gateFail("marker spill must be registered");
             const marker_slot_ptr = try writer.appendFieldPtr(
                 Air.internedToRef((try pt.singleMutPtrType(marker_child_ty)).toIntern()),
                 ctx.casted_idx.toRef(),
@@ -9647,7 +9647,7 @@ fn plantElseTail(
             for (use_list.items) |use_ref| {
                 const outcome = try walker.visit(use_ref,
                     .{ .replace = .{ .old = marker_spill.marker, .new = marker_slot_load.toRef() } });
-                if (!outcome.ok) zGateFail("marker spill remap walker re-run failed"); // Registered at the gate section; deterministic
+                if (!outcome.ok) gateFail("marker spill remap walker re-run failed"); // Registered at the gate section; deterministic
                 // re-runs must be ok
             }
         }
@@ -9715,7 +9715,7 @@ fn plantElseTail(
                 const outcome = try walker.visit(survey.z_ret, .{
                     .replace = .{ .old = spill_val, .new = slot_load.toRef() },
                 });
-                if (!outcome.ok) zGateFail("tail-ret remap walker re-run failed"); // Registered at the gate section; deterministic
+                if (!outcome.ok) gateFail("tail-ret remap walker re-run failed"); // Registered at the gate section; deterministic
                 // re-runs must be ok
             }
             // Read tail ret operands live (fresh values after marker remap; spill sync
@@ -10191,7 +10191,7 @@ const RefWalker = Walker(*Sema);
 /// Survey-phase read-only walker (find/verify only; replace structurally impossible).
 const FindWalker = Walker(*const Sema);
 
-// ==== Part 16: zAssert self-verification family ====
+// ==== Part 16: assert self-verification family ====
 /// Assertion kit: AIR snapshot + rollback (lowerLeaf/lowerCompositor
 /// restore the pre-lowering state on anything but success, leftover markers -> codegen
 /// TODO with old semantics; orphaned mutations never leak - the institutional backstop
@@ -10200,7 +10200,7 @@ const FindWalker = Walker(*const Sema);
 /// a function-local BodyRef, so none outlives the lowering attempt that created it; restore
 /// is the only length shrink in the pass, and any handle that ever did cross it trips
 /// BodyRef.get's length check loud, in every build mode. Side maps are attempt-locals too;
-/// globals are dropped explicitly by the caller (zDropFrameKeys).
+/// globals are dropped explicitly by the caller (dropFrameKeys).
 /// extra fully copied (including hidden-slot backfills and other in-place overwrite
 /// slots; the main_block slot listed, restored together).
 const ZSnapshot = struct {
@@ -10238,7 +10238,7 @@ const ZSnapshot = struct {
 /// Dominance/SSA fine checks belong to the LLVM verifier. false = rollback + explicit
 /// rejection (executed by the caller). switch arms v1 skipped (under-coverage
 /// documented).
-fn zAssertLowered(sema: *Sema) Zcu.SemaError!bool {
+fn assertLowered(sema: *Sema) Zcu.SemaError!bool {
     const gpa = sema.gpa;
     const tags = sema.air_instructions.items(.tag);
     const extra_items = sema.air_extra.items;
@@ -10261,7 +10261,7 @@ fn zAssertLowered(sema: *Sema) Zcu.SemaError!bool {
             if (@intFromEnum(inst) >= tags.len) {
                 return false;
             }
-            // Expand switch arms (comp switch container; zAssertChildren fixed slots cannot
+            // Expand switch arms (comp switch container; assertChildren fixed slots cannot
             // hold multiple arms).
             const inst_tag = tags[@intFromEnum(inst)];
             if (inst_tag == .switch_br or inst_tag == .loop_switch_br) {
@@ -10276,7 +10276,7 @@ fn zAssertLowered(sema: *Sema) Zcu.SemaError!bool {
                 try bodies.append(gpa, case_iter.elseBody());
                 continue;
             }
-            const children = zAssertChildren(sema, inst) orelse return false;
+            const children = assertChildren(sema, inst) orelse return false;
             if (children.count >= 1) try bodies.append(gpa, children.bodies[0]);
             if (children.count >= 2) try bodies.append(gpa, children.bodies[1]);
         }
@@ -10291,14 +10291,14 @@ fn zAssertLowered(sema: *Sema) Zcu.SemaError!bool {
     var seen: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer seen.deinit(gpa);
     var walker = RefWalker{ .sema = sema };
-    if (!(try zAssertEmitOrder(sema, main_body, &defined, &seen, &walker, 0))) return false;
+    if (!(try assertEmitOrder(sema, main_body, &defined, &seen, &walker, 0))) return false;
     return true;
 }
 
 /// Nested-body decoding (read-only, zero mutation; null = out-of-bounds / bad shape;
 /// switch arms v1 skipped, under-coverage documented).
 const ZChildren = struct { count: usize, bodies: [2][]const Air.Inst.Index };
-fn zAssertChildren(sema: *const Sema, inst: Air.Inst.Index) ?ZChildren {
+fn assertChildren(sema: *const Sema, inst: Air.Inst.Index) ?ZChildren {
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     const extra_items = sema.air_extra.items;
@@ -10361,7 +10361,7 @@ fn zAssertChildren(sema: *const Sema, inst: Air.Inst.Index) ?ZChildren {
 /// computed values to not crash; true dominance violations go to the verifier).
 /// Structural references (br/repeat) check only full-set members (non-values, no null
 /// risk).
-fn zAssertEmitOrder(
+fn assertEmitOrder(
     sema: *Sema,
     body: []const Air.Inst.Index,
     full: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
@@ -10400,21 +10400,21 @@ fn zAssertEmitOrder(
             return false;
         }
         try seen.put(sema.gpa, inst, {});
-        // Expand switch arms (comp switch container; zAssertChildren fixed slots cannot hold
+        // Expand switch arms (comp switch container; assertChildren fixed slots cannot hold
         // multiple arms).
         if (tag == .switch_br or tag == .loop_switch_br) {
             const switch_view = airViewOf(sema);
             const unwrapped_switch = switch_view.unwrapSwitch(inst);
             var case_iter = unwrapped_switch.iterateCases();
             while (case_iter.next()) |switch_case| {
-                if (!(try zAssertEmitOrder(sema, switch_case.body, full, seen, walker, depth + 1))) return false;
+                if (!(try assertEmitOrder(sema, switch_case.body, full, seen, walker, depth + 1))) return false;
             }
-            if (!(try zAssertEmitOrder(sema, case_iter.elseBody(), full, seen, walker, depth + 1))) return false;
+            if (!(try assertEmitOrder(sema, case_iter.elseBody(), full, seen, walker, depth + 1))) return false;
             continue;
         }
-        const children = zAssertChildren(sema, inst) orelse return false;
+        const children = assertChildren(sema, inst) orelse return false;
         for (0..children.count) |k| {
-            if (!(try zAssertEmitOrder(sema, children.bodies[k], full, seen, walker, depth + 1))) return false;
+            if (!(try assertEmitOrder(sema, children.bodies[k], full, seen, walker, depth + 1))) return false;
         }
     }
     return true;
@@ -10423,7 +10423,7 @@ fn zAssertEmitOrder(
 // ==== Part 17: drive/expand/spawn/marker machinery ====
 /// Rollback hygiene: drop this function's frame registration (template keys go too;
 /// layouts belong to rejected bodies, never reused downstream).
-fn zDropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
+fn dropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
     _ = zcu.frame_ty_of.swapRemove(func_index);
