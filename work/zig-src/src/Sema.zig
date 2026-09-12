@@ -25157,6 +25157,13 @@ fn zirBuiltinCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError
     }
 
     const callee_ty = sema.typeOf(func);
+    // z-pass: z_fn bans ordinary calls - the check must precede arity, otherwise the hidden
+    // actor params surface as an arity diagnostic ("expected 4 argument(s)") that leaks the
+    // implementation and hides the real rule. Mirrors the check in zirCall; analyzeCall
+    // re-checks per operation as the catch-all.
+    if (callee_ty.zigTypeTag(zcu) == .@"fn" and callee_ty.isZFn(zcu)) {
+        return sema.fail(block, func_src, "function is a z_fn; call it with 'z_call'", .{});
+    }
     const func_ty = try sema.checkCallArgumentCount(block, func, func_src, callee_ty, resolved_args.len, false);
     const ensure_result_used = extra.flags.ensure_result_used;
     return sema.analyzeCall(
