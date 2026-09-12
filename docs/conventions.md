@@ -86,7 +86,7 @@
 | 构建编译器 | `./work/build.sh`（自动全量/增量；日志自治落盘） |
 | tests/ 全量矩阵 | `./work/run-tests.sh [kw...]`（默认 -j16） |
 | tests-reject/ 期望拒绝矩阵 | `./work/run-reject.sh [kw...]`（默认 -j16） |
-| 拒绝注解与实际首错对账（`// error:` 漂移检测） | `./work/check-reject-annotations.sh [-v] [logdir]`（run-reject.sh **自动附带调用**，无需手动；MISMATCH 时退出码 1） |
+| 拒绝注解与实际首错对账（`// error:` 漂移检测） | `./work/tools/check-reject-annotations.sh [-v] [logdir]`（run-reject.sh **自动附带调用**，无需手动；MISMATCH 时退出码 1） |
 | tests-probe/ 探针矩阵（PASS/REJECT/COMPILED/RUNFAIL/TIMEOUT/CRASH 六态） | `./work/run-probe.sh [kw...]`（默认 -j16） |
 | tests-bug/ 在账 bug 矩阵 | `./work/run-bug.sh [kw...]`（默认 -j16） |
 | 标识符批量重命名（大规模改名） | `./work/tools/rename-identifiers.py --file F --map old=new[,old=new...]`（词边界＋双向字节等价证明＋原子写；**禁止** `sed -i`／随手脚本替换） |
@@ -120,7 +120,7 @@
 - 编译器二进制陈旧检测：**按内容指纹，不按 mtime**（2026-09-11 改）。`work/build.sh` 构建成功时
   把源码树（`src/` + `lib/std/` + `build.zig`）的 sha256 写入 `work/zig-src/build/stage3/.source-stamp`，
   `work/run.sh` 在跑矩阵前重算并比对，不一致则拒绝（`ZIG_CO_ALLOW_STALE=1` 放行）。
-  判定逻辑集中在 `work/source-stamp.sh`（两脚本 source 同一份，防止范围走偏而静默失效）。
+  判定逻辑集中在 `work/tools/source-stamp.sh`（两脚本 source 同一份，防止范围走偏而静默失效）。
   改 mtime 的原因：`git pull` 与切分支会刷新文件时间而**内容未变**，导致每次 pull 后误报；
   且旧范围只含 `lib/std/zig`，漏掉 `lib/std/ztask.zig` 等顶层文件。
   **构建输出必须看到「构建成功」行**；失败构建不会写新戳，旧戳继续描述磁盘上那个旧二进制（语义正确）。
@@ -158,7 +158,7 @@ release：0.15.2+ztask
   **该二进制自身的内容**而非仓库历史：zig2 只在 `--full` 时改变 → 用 commit
   hash；stage3 每次编辑 `work/zig-src` 即改变 → 用源码指纹。两者原先共用
   commit hash，于是**只提交一个文档也会全量重编 4 分钟**（commit 是仓库元数据，
-  不是编译器内容）。指纹即 `work/source-stamp.sh` 的 `zig_co_source_fingerprint`，
+  不是编译器内容）。指纹即 `work/tools/source-stamp.sh` 的 `zig_co_source_fingerprint`，
   与陈旧检查同源——二进制身份与 `run.sh` 比对的值因此不可能分歧。
 - **缓存隔离**（V64 教训，progress.md §V64）：cache manifest 以版本串
   为键，+ztask 后缀与上游/自家旧版区分，防撞键复用旧缓存条目。

@@ -108,7 +108,7 @@ New negative cases: must carry `// error:` annotation line(s) + follow-up commen
 cause; run `./work/run-reject.sh` to confirm the rejection is graceful (REJECT, never CRASH), then
 land with the closeout commit.
 
-`./work/run-reject.sh` also runs `./work/check-reject-annotations.sh` automatically against the
+`./work/run-reject.sh` also runs `./work/tools/check-reject-annotations.sh` automatically against the
 transcript it just produced, so the suite is red when an annotation no longer matches the compiler
 output (it costs nothing: only logs already on disk are parsed). Each `// error:` line must be
 produced by a *distinct* log error line (one log line can never satisfy two annotations), order is

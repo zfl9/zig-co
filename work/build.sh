@@ -81,8 +81,8 @@ PREFIX="build/stage3"
 
 # Source fingerprint helpers, shared with run.sh so the two agree on what the compiler is
 # built from (see that file for why mtime cannot be used here).
-# shellcheck source=source-stamp.sh
-source "$PROJ_ROOT/work/source-stamp.sh"
+# shellcheck source=tools/source-stamp.sh
+source "$PROJ_ROOT/work/tools/source-stamp.sh"
 SOURCE_STAMP="$(zig_co_source_stamp_path "$ZIG_SRC")"
 
 # stage3 identifies itself with the sources it was compiled from rather than with the commit:

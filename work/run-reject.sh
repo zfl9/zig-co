@@ -3,7 +3,7 @@
 # compile time). Thin suite wrapper over work/run.sh ([-jN] [keyword...]); see that file for
 # the verdict vocabulary and scheduling.
 #
-# The annotation check (work/check-reject-annotations.sh) runs automatically afterwards,
+# The annotation check (work/tools/check-reject-annotations.sh) runs automatically afterwards,
 # against the transcript this wrapper just produced (work/log/run-reject, the symlink the
 # engine keeps pointing at its newest run). It costs nothing (it only parses logs that are
 # already on disk), and wiring it here is what keeps `// error:` annotations from rotting
@@ -17,7 +17,7 @@ status=$?
 run_link="$SCRIPT_DIR/log/run-reject"
 echo ""
 if [ -d "$run_link" ]; then
-    "$SCRIPT_DIR/check-reject-annotations.sh" "$run_link" || status=1
+    "$SCRIPT_DIR/tools/check-reject-annotations.sh" "$run_link" || status=1
 else
     echo "annotation check skipped: $run_link not found (no run transcript)" >&2
 fi
