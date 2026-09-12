@@ -354,7 +354,8 @@ arity/字段错误而非本意错误。
     `zcall-f64-result-combine-cross`、`zcall-slice-len-cross`、G5 四例；tests 337/0 全量实测。
     新立 `tests-bug/zcall-post-early-ret-cross`：station 段之后的 early return 未被 plant 段路由认领
     （单 u32 call＋普通条件 early-null 即倒；station 前的 `bnd-early-ret` 是绿的）——属段路由活，
-    与门表不同层，需另排专题。G5 唯一残留 `nested-spawn-two-level`：门对齐后无 pass 认领含 `@spawn`
+    与门表不同层，需另排专题。G5 唯一残留 `nested-spawn-two-level`：门对齐后（裁定：被 @spawn 的 f
+    即 root actor，R 必等于 ResultType，同一 f 也可被 z_call——2026-09-12）无 pass 认领含 `@spawn`
     的 z_fn 体（leaf 门禁 spawn、compositor 门要求 z_call、drive 门要求普通 fn），阻塞于 drive 层
     spawn-in-zfn，属架构级。
 
