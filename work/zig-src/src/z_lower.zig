@@ -427,12 +427,37 @@ fn routeTopInst(
 /// walks that body. Verifying what the array claims about itself reports the corruption next
 /// to the rewrite that caused it. The guard is comptime false without runtime safety, so the
 /// walk is not emitted there.
+///
+/// Member uniqueness is deliberately not checked here (see verifyIncomingAir): the rewrite
+/// re-lists one value under several roads (segment replay), so a repeated member is a normal
+/// shape once the pass has run.
 fn verifyLoweredAir(sema: *const Sema) void {
     if (!std.debug.runtime_safety) return;
-    verifyBody(sema, airViewOf(sema).getMainBody(), 0);
+    verifyBody(sema, airViewOf(sema).getMainBody(), 0, &.{});
 }
 
-fn verifyBody(sema: *const Sema, body: []const Air.Inst.Index, depth: usize) void {
+/// Debug-only sanity for the AIR Sema hands to the pass, before any pass mutation: the same
+/// walk plus member uniqueness. A body list extended over stale capacity (a producer-side
+/// length/index mixup) reads as recycled bytes -- an index naming nothing (bounds check) or
+/// one that repeats (here); either way the pass would otherwise lower silent garbage or panic
+/// mid-rewrite, far from the cause. One membership bitmap per call, so repeats across bodies
+/// are caught too. Recycled bytes that happen to name a live, not-yet-listed instruction stay
+/// undetectable (a body list is just numbers): diagnosis aid, not a verifier.
+fn verifyIncomingAir(sema: *const Sema) void {
+    if (!std.debug.runtime_safety) return;
+    const inst_count: usize = sema.air_instructions.len;
+    const seen = sema.gpa.alloc(u64, (inst_count + 63) / 64) catch return; // OOM: skip, diagnosis only
+    defer sema.gpa.free(seen);
+    @memset(seen, 0);
+    verifyBody(sema, airViewOf(sema).getMainBody(), 0, seen);
+}
+
+fn verifyBody(
+    sema: *const Sema,
+    body: []const Air.Inst.Index,
+    depth: usize,
+    seen: []u64,
+) void {
     // Deeper than any written body; the walkers report runaway nesting on their own.
     if (depth > 64) return;
     const tags = sema.air_instructions.items(.tag);
@@ -442,29 +467,37 @@ fn verifyBody(sema: *const Sema, body: []const Air.Inst.Index, depth: usize) voi
     const view = airViewOf(sema);
     for (body) |inst| {
         const idx = @intFromEnum(inst);
-        std.debug.assert(idx < inst_count); // a body member names an instruction that exists
+        // A body member names an instruction that exists (zIce, not assert: the panic message
+        // is the diagnosis, and the pass would otherwise read it out of bounds deeper in).
+        if (idx >= inst_count) zIce("body member %{d} out of range (air len {d})", .{ idx, inst_count });
+        if (seen.len != 0) {
+            const bit = @as(u64, 1) << @intCast(idx & 63);
+            if (seen[idx >> 6] & bit != 0) zIce("body member %{d} repeated", .{idx});
+            seen[idx >> 6] |= bit;
+        }
         switch (tags[idx]) {
             .block, .loop => {
                 const extra = view.extraData(Air.Block, datas[idx].ty_pl.payload);
                 std.debug.assert(extra.end + extra.data.body_len <= extra_len);
-                verifyBody(sema, bodyOf(sema.air_extra.items, extra.end, extra.data.body_len), depth + 1);
+                verifyBody(sema, bodyOf(sema.air_extra.items, extra.end, extra.data.body_len), depth + 1, seen);
             },
             .cond_br => {
                 const extra = view.extraData(Air.CondBr, datas[idx].pl_op.payload);
                 const then_len: usize = extra.data.then_body_len;
                 const else_len: usize = extra.data.else_body_len;
                 std.debug.assert(extra.end + then_len + else_len <= extra_len);
-                verifyBody(sema, bodyOf(sema.air_extra.items, extra.end, @intCast(then_len)), depth + 1);
+                verifyBody(sema, bodyOf(sema.air_extra.items, extra.end, @intCast(then_len)), depth + 1, seen);
                 verifyBody(
                     sema,
                     bodyOf(sema.air_extra.items, extra.end + then_len, @intCast(else_len)),
                     depth + 1,
+                    seen,
                 );
             },
             .@"try" => {
                 const extra = view.extraData(Air.Try, datas[idx].pl_op.payload);
                 std.debug.assert(extra.end + extra.data.body_len <= extra_len);
-                verifyBody(sema, bodyOf(sema.air_extra.items, extra.end, extra.data.body_len), depth + 1);
+                verifyBody(sema, bodyOf(sema.air_extra.items, extra.end, extra.data.body_len), depth + 1, seen);
             },
             else => {},
         }
@@ -5803,6 +5836,9 @@ fn plantSurveyShape(
     };
     // This function admits both void and non-void result_ty (non-void takes the result tail
     // store, see assembly). Decode the main body + shape gate (read-only).
+    // Incoming AIR sanity first: Sema's product is the input to every read below, so a body
+    // list it corrupted over stale capacity must fail loud here, not deep inside the pass.
+    verifyIncomingAir(sema);
     var main_body = airViewOf(sema).getMainBody(); // var-ified (re-pointed after container normalization)
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
