@@ -1,28 +1,43 @@
 #!/bin/bash
-# check-reject-annotations.sh -- verify that every tests-reject/ case's `// error:`
-# annotation actually appears in the compiler's error output.
+# check-reject-annotations.sh -- verify that every `// error:` annotation of a tests-reject/
+# case is actually produced by the compiler for that case.
 #
-# Usage: ./work/check-reject-annotations.sh [log-dir]
+# Usage: ./work/check-reject-annotations.sh [-v|--verbose] [log-dir]
 #   log-dir defaults to the newest work/log/run-reject-*/ directory, so run the suite first
-#   (./work/run-reject.sh) and then this checker against those logs.
+#   (./work/run-reject.sh) and then this checker against those logs. -v also prints the error
+#   lines that no annotation covers.
 #
-# Per-case verdicts:
-#   OK(first)  the annotation matches the first error line (the ideal shape)
-#   OK(later)  the annotation matches a later error line (the case carries several errors and
-#              the annotation documents one of them; acceptable, but the matrix line shows the
-#              first one, which is why the count suffix exists)
-#   MISMATCH   the annotation matches no error line (stale wording, or a subject the compiler
-#              no longer rejects the way the annotation claims); exit status 1
-#   MISSING    no log for the case in the log dir (suite not run for it; not a mismatch)
+# Annotation grammar: any number of column-0 lines `// error: <text>` in the case file (order
+# does not matter -- the matrix prints the first error, files usually document the first one,
+# and a case with several meaningful errors documents all of them). Each annotation must be
+# matched by a *distinct* error line of that case's compile log: one log line can never
+# satisfy two annotations (the duplicate-match guard against a single broad message covering
+# accidental duplicates).
 #
-# Rationale: the reject cases are the guards' specification, and their rot class (wording
-# drift, argument counts changing, subjects that never get reached because another check
-# fires first) is invisible to the matrix, which only reports the first error line.
+# Error lines that no annotation covers are reported as a count (and listed with -v) but are
+# not failures: several cases legitimately produce cascades after the first failure, e.g. the
+# z_lower marker backstop firing once error recovery lets a marker reach codegen. Those must
+# not be pinned as if they were guard messages.
+#
+# Verdicts per case:
+#   OK        every annotation matched a distinct error line
+#   MISMATCH  some annotation had no unused error line to match (stale wording, or a subject
+#             the compiler no longer rejects); exit status 1
+#   MISSING   no log for the case in the log dir (suite not run for it; not a mismatch)
+#   NOANN     the case carries no `// error:` annotation at all; exit status 1
+#
+# Why: the reject cases are the guards' specification, and their rot class (wording drift,
+# argument counts changing, subjects another check now preempts) is invisible to the matrix,
+# which only reports the first error line.
 set -o pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 CASE_DIR="$ROOT_DIR/tests-reject"
 
+VERBOSE=no
+case "${1:-}" in
+    -v|--verbose) VERBOSE=yes; shift ;;
+esac
 LOG_DIR="${1:-}"
 if [ -z "$LOG_DIR" ]; then
     LOG_DIR="$(ls -dt "$ROOT_DIR"/work/log/run-reject-* 2>/dev/null | head -1)"
@@ -32,58 +47,103 @@ if [ -z "$LOG_DIR" ] || [ ! -d "$LOG_DIR" ]; then
     exit 2
 fi
 
+# Compile errors, message part only (the file:line:col prefix is dropped so the annotation is
+# compared against the message text the compiler printed).
 error_lines_of() {
     grep -E '^[^[:space:]%#].*error:' "$1" 2>/dev/null | sed 's/^[^ ]*:[0-9]*:[0-9]*: //' | tr -d '\r'
 }
+# Column-0 `// error:` annotation lines in file order, as "<lineno><TAB><text>".
+annotations_of() {
+    grep -n '^// error:' "$1" | sed 's|^\([0-9]*\):// error: *|\1\t|'
+}
 
-ok_first=0
-ok_later=0
-mismatch=0
-missing=0
+cases=0
+ann_total=0
+ann_matched=0
+mismatched_cases=0
+missing_cases=0
+noann_cases=0
+uncovered_total=0
+
 echo "=== reject annotation check (logs: $LOG_DIR) ==="
 for file in "$CASE_DIR"/*.zig; do
     name="$(basename "$file" .zig)"
-    annotation="$(head -1 "$file" | sed 's|^// error: *||')"
     log="$LOG_DIR/t_${name}.c.log"
     if [ ! -f "$log" ]; then
         echo "MISSING   $name (no $log)"
-        missing=$((missing + 1))
+        missing_cases=$((missing_cases + 1))
         continue
     fi
+    mapfile -t annotations < <(annotations_of "$file")
     mapfile -t errors < <(error_lines_of "$log")
-    if [ "${#errors[@]}" -eq 0 ]; then
-        echo "MISMATCH  $name (log has no error line)"
-        mismatch=$((mismatch + 1))
+    cases=$((cases + 1))
+    if [ "${#annotations[@]}" -eq 0 ]; then
+        echo "NOANN     $name (no '// error:' annotation)"
+        noann_cases=$((noann_cases + 1))
         continue
     fi
-    match_first=no
-    match_any=no
-    if [[ "${errors[0]}" == *"$annotation"* ]]; then
-        match_first=yes
-    fi
-    for line in "${errors[@]}"; do
-        if [[ "$line" == *"$annotation"* ]]; then
-            match_any=yes
-            break
+
+    # Distinct assignment: each annotation claims the first still-unused error line containing
+    # it, so a repeated annotation cannot be satisfied by borrowing the same log line twice.
+    used=()
+    for idx in "${!errors[@]}"; do used[idx]=no; done
+    case_bad=no
+    first_annotation_error_index=-1
+    annotation_index=0
+    for annotation in "${annotations[@]}"; do
+        lineno="${annotation%%$'\t'*}"
+        text="${annotation#*$'\t'}"
+        ann_total=$((ann_total + 1))
+        found=-1
+        for idx in "${!errors[@]}"; do
+            [ "${used[idx]}" = yes ] && continue
+            if [[ "${errors[idx]}" == *"$text"* ]]; then
+                found=$idx
+                break
+            fi
+        done
+        if [ "$found" -ge 0 ]; then
+            used[found]=yes
+            ann_matched=$((ann_matched + 1))
+            if [ "$annotation_index" -eq 0 ]; then first_annotation_error_index=$found; fi
+        else
+            case_bad=yes
+            echo "MISMATCH  $name:$lineno  annotation: $text"
+            for idx in "${!errors[@]}"; do
+                [ "${used[idx]}" = yes ] && continue
+                echo "          candidate: ${errors[idx]}"
+            done
+            [ "${#errors[@]}" -eq 0 ] && echo "          candidate: (log has no error line)"
+        fi
+        annotation_index=$((annotation_index + 1))
+    done
+
+    uncovered=0
+    for idx in "${!errors[@]}"; do
+        if [ "${used[idx]}" = no ]; then
+            uncovered=$((uncovered + 1))
+            if [ "$VERBOSE" = yes ]; then
+                echo "          uncovered: ${errors[idx]}"
+            fi
         fi
     done
-    if [ "$match_first" = yes ]; then
-        echo "OK(first) $name"
-        ok_first=$((ok_first + 1))
-    elif [ "$match_any" = yes ]; then
-        echo "OK(later) $name  (first error: ${errors[0]})"
-        ok_later=$((ok_later + 1))
+    uncovered_total=$((uncovered_total + uncovered))
+
+    if [ "$case_bad" = yes ]; then
+        mismatched_cases=$((mismatched_cases + 1))
     else
-        echo "MISMATCH  $name"
-        echo "          annotation: $annotation"
-        for line in "${errors[@]}"; do
-            echo "          actual:     $line"
-        done
-        mismatch=$((mismatch + 1))
+        note=""
+        if [ "$first_annotation_error_index" -gt 0 ]; then
+            note="  (first annotation matched log error #$((first_annotation_error_index + 1)))"
+        fi
+        printf 'OK        %s  (annotations=%d, log_errors=%d, uncovered=%d)%s\n' \
+            "$name" "${#annotations[@]}" "${#errors[@]}" "$uncovered" "$note"
     fi
 done
 
-echo "=== summary: ok(first)=$ok_first ok(later)=$ok_later mismatch=$mismatch missing=$missing ==="
-if [ "$mismatch" -ne 0 ]; then
+echo "=== summary: cases=$cases annotations=$ann_total matched=$ann_matched" \
+    "uncovered=$uncovered_total mismatch_cases=$mismatched_cases" \
+    "missing_cases=$missing_cases noann_cases=$noann_cases ==="
+if [ "$mismatched_cases" -ne 0 ] || [ "$noann_cases" -ne 0 ]; then
     exit 1
 fi

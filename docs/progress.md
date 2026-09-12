@@ -4652,10 +4652,15 @@ failure details（仅红例展开）里可见，导致“注解对应的其实�
 `show_detail` 的错误行上限 3 → 6（实测 `stress-deep-chain`：`[+11 more]` + 6 行明细）。
 分类与名字解析不受影响（后缀在行尾）。
 
-**改动二（新增 `work/check-reject-annotations.sh`）**：对每个 `tests-reject/*.zig` 取首行
-`// error:` 文本，与最新 `run-reject` 日志的错误行集合比对，输出 `OK(first)` / `OK(later)` /
-`MISMATCH`（并打印注解 vs 实际），MISMATCH 非零退出。当前：**ok(first)=23, ok(later)=1,
-mismatch=0**（`rej-zcall-in-plain-fn` 属 ok(later)：其注解已对齐为实际第二条错 `z_call outside z_fn`，
-首错属于文件内辅助 z_fn 的 must-contain，已在文件注释里写明）。
+**改动二（新增 `work/check-reject-annotations.sh`，后升级为多注解版）**：支持一个用例声明**多行**
+`// error:`（列 0，顺序无关，典型写在文件头），对每个 `tests-reject/*.zig` 将每行注解与最新 `run-reject`
+日志的错误行做**一一对应匹配**（每条注解必须占一条不同的日志错误行，同一行不得被两条注解共用——
+重复匹配护栏）；未被任何注解覆盖的错误行只作信息统计（`uncovered=`，`-v` 时列出），因为错误恢复后的
+级联（如 z_lower marker backstop）不应被当作守卫消息钉住。判定：全匹配 `OK`；有注解无可用行则
+`MISMATCH`（打印候选错误行）；无用例注解则 `NOANN`；MISMATCH/NOANN 非零退出。当前：
+**cases=24 annotations=25 matched=25 uncovered=9 mismatch=0**（`rej-zcall-in-plain-fn` 已改为双注解：
+`z_call outside z_fn` + `z_fn must contain z_call or @yield`）。
+**负路径实测**：临时插入一条重复注解 + 一条不存在文本 → 均报 `MISMATCH` 且 exit=1（重复行因首条已占用
+唯一可匹配行而无法借用），随后回退，复验 exit=0。
 该脚本正是本日一连串“注解≠真实拦截面”问题的机械化防线（async 遗留 6 例、arity 2→4、recursive 被
 mix 先拦、zmodifier 只在语法层、plain-fn 措辞不符，全部属于它能自动报出的类型）。

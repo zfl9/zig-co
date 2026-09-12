@@ -10,10 +10,12 @@ counts as CRASH (zero tolerance).
 
 ## Annotation convention (upstream zig compile_errors style)
 
-The **first line** of each file must carry `// error: <one-line rejection reason>` (mirroring
-upstream zig's `test/compile_errors/` error annotations); free-form follow-up comments may follow
+Each file declares its expected rejections as one or more column-0 `// error: <reason>` lines
+(the first such line is the file's first comment line by convention; order does not matter and a
+case may document several meaningful diagnostics). Free-form follow-up comments may follow
 (root-cause derivation, feasibility assessment, alternatives). Each file carries its own
-expectation; it never depends on directory-name semantics.
+expectation; it never depends on directory-name semantics. Cascades that only appear after error
+recovery (e.g. the z_lower marker backstop) are deliberately **not** annotated.
 
 ## Current disposition table (24 items)
 
@@ -106,9 +108,11 @@ New negative cases: must carry a `// error:` annotation + follow-up comments exp
 cause; run `./work/run-reject.sh` to confirm the rejection is graceful (REJECT, never CRASH), then
 land with the closeout commit.
 
-After a suite run, `./work/check-reject-annotations.sh` re-verifies every annotation against the
-actual error lines of the newest `work/log/run-reject-*/` transcript (`OK(first)`, `OK(later)` when
-the case carries several errors and the annotation documents one of them, `MISMATCH` = exit 1).
-The matrix itself only prints the first error line plus a `[+N more error line(s)]` suffix, so this
-checker is what keeps annotations from drifting (wording changes, argument counts, subjects that
-another check now preempts).
+After a suite run, `./work/check-reject-annotations.sh [-v]` re-verifies every annotation against
+the actual error lines of the newest `work/log/run-reject-*/` transcript. Each `// error:` line
+must be produced by a *distinct* log error line (the duplicate-match guard: one log line can never
+satisfy two annotations), order is irrelevant, and uncovered log errors are reported as a count
+(and listed with -v) without failing the check, since cascades are expected. It exits 1 on a stale
+annotation or on a case without any annotation. The matrix itself only prints the first error line
+plus a `[+N more error line(s)]` suffix, so this checker is what keeps annotations from drifting
+(wording changes, argument counts, subjects that another check now preempts).

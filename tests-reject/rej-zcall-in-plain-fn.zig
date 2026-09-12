@@ -1,9 +1,10 @@
 // error: z_call outside z_fn
-// The subject of this case is the second diagnostic: z_call inside a plain fn. The first
-// error line belongs to the helper z_fn below (`z_fn must contain z_call or @yield`, spec
-// 1.1), which is why the annotation documents a later line; the run matrix prints the first
-// one plus a `[+N more error line(s)]` suffix, and work/check-reject-annotations.sh reports
-// this shape as OK(later).
+// error: z_fn must contain z_call or @yield
+// This case carries two meaningful diagnostics and documents both (the checker matches each
+// annotation against a distinct log error line; order does not matter). The first is the
+// subject: z_call inside a plain fn. The second belongs to the helper z_fn below, which has no
+// marker of its own (spec 1.1 must-contain). Cascades that follow error recovery (for example
+// the z_lower marker backstop) are deliberately not annotated.
 const std = @import("std");
 z_fn leaf() u32 { return 1; }
 fn plain_b() u32 { return z_call leaf(); }
