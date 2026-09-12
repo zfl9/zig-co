@@ -89,6 +89,7 @@
 | 拒绝注解与实际首错对账（`// error:` 漂移检测） | `./work/check-reject-annotations.sh [-v] [logdir]`（run-reject.sh **自动附带调用**，无需手动；MISMATCH 时退出码 1） |
 | tests-probe/ 探针矩阵（PASS/REJECT/COMPILED/RUNFAIL/TIMEOUT/CRASH 六态） | `./work/run-probe.sh [kw...]`（默认 -j16） |
 | tests-bug/ 在账 bug 矩阵 | `./work/run-bug.sh [kw...]`（默认 -j16） |
+| 标识符批量重命名（大规模改名） | `./work/tools/rename-identifiers.py --file F --map old=new[,old=new...]`（词边界＋双向字节等价证明＋原子写；**禁止** `sed -i`／随手脚本替换） |
 | 文件收纳 | 按 §1 表：tests*/ 与 work/tmp、work/log 各司其职 |
 
 - 探针/用例一律进 `tests-probe/`（git 跟踪），禁止放 `work/tmp/` 后手拼
@@ -208,7 +209,7 @@ release：0.15.2+ztask
 - `AIR` 新 `tag` 即 `z_lower` 输入契约，`Liveness/Verify/print/types` 仅防御透传，`LLVM` 仅 `4` 处 `if(is_z_fn)` 守卫 + `z_blockaddr/indirectbr` lowering。
 
 **分层**：
-- `tokenizer/Parse/Ast` 仅注关键字/节点；`Zir` `Tag u8→u16`（`251→257`，上游自拓后可回退）+ `6` 独立 `tag`；`InternPool/Type` 仅 `is_z_fn` 位；`Zcu/PerThread` 仅 `z_lower_fns/z_fn_user_ret_types` 3 表 + `analyzeFnBodyInner` 尾 `lowerFnBody` 单钩子；
+- `tokenizer/Parse/Ast` 仅注关键字/节点；`Zir` `Tag u8→u16`（`251→257`，上游自拓后可回退）+ `6` 独立 `tag`；`InternPool/Type` 仅 `is_z_fn` 位；`Zcu/PerThread` 仅 `z_lower_fns/z_fn_user_ret_types` 3 表 + `analyzeFnBodyInner` 尾 `zLowerFnBody` 单钩子；
 - `z_lower` 为唯一 `pass` 闭环（`frame pc/params/locals/children` + `spill` + `dispatch` + `spawn/resume/cancel driver`），`Sema` 不展开控制流；
 - `dev/llvm_only` 瘦身与 `Config` 强制 `LLVM` 属正交基建，不计 `z` 语义侵入。
 
@@ -265,7 +266,7 @@ sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_arm));
 
 - `BodyBorrow`：借用时记录 `air_extra.capacity`，取用处 `get()` 断言容量未变
   （容量单调只增，故容量变化 ⇔ 数组搬家）——把错误**定位到犯错那一处**；
-- `verifyLoweredAir`：在 `expandDrive` 每轮**消费前**、以及 `lowerFnBody` 出口，
+- `verifyLoweredAir`：在 `expandDrive` 每轮**消费前**、以及 `zLowerFnBody` 出口，
   校验每个 body 成员的索引在范围内、每个 payload 的尾随项不越界，
   并递归各嵌套 body（实测：人为复原 B1 后，它在 `findUnskippedRec` 撞上损坏数据**之前**先触发）。
 
