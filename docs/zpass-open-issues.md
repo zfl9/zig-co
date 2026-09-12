@@ -9,9 +9,9 @@
 
 ## 0. 当前水位
 
-### 0.1 `tests/`（340 例，forward，全绿）
+### 0.1 `tests/`（341 例，forward，全绿）
 
-当前水位（直筒作用域块内联后，`run-tests.sh` 全量）：**340 pass / 0 reject / 0 runfail / 0 crash**。
+当前水位（纯容器穿透后，`run-tests.sh` 全量）：**341 pass / 0 reject / 0 runfail / 0 crash**。
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
 > P1 逐例定性（见 §5.6）后 1 例转 pass（task-ptr 用例期望过期），2 例 OOM 用例经
@@ -30,9 +30,10 @@
 > conditional early return 的 marker 使用点现可落站段；`tests-bug/zcall-post-early-ret-cross`
 > 转正），总数 338→339。
 >
-> 增量（2026-09-12，见 item19 末段）：+1 pass（直筒作用域块内联：无控制流、以 `br` 回自身
-> 收尾的 void 块按流序拼入外层体，comptime-unrolled 的 `inline for` 体即此类；
-> `tests-bug/inlinefor-zcall` 转正），总数 339→340。
+> 增量（2026-09-12，见 item19 末段）：+2 pass（直筒作用域块内联：无控制流、以 `br` 回自身
+> 收尾的 void 块按流序拼入外层体；纯容器穿透：无 marker/无 ret 的 `if` 表达式/语句块作为流
+> 成员原样发射；`tests-bug/inlinefor-zcall`、`tests-bug/net-timeout-cancel` 转正），
+> 总数 339→341。
 >
 > **note（ReleaseFast 全量）**：2026-09-12 复验：**339 pass / 0 reject / 0 runfail /
 > 0 crash**（Debug 全量同水位逐项一致；`ZIG_CO_ZFLAGS="-OReleaseFast"` 作用于被测用例
@@ -42,7 +43,7 @@
 
 | 编译预算 | pass | reject | runfail | timeout | crash | total |
 |---|---|---|---|---|---|---|
-| 60s（默认） | 340 | 0 | 0 | 0 | 0 | 340 |
+| 60s（默认） | 341 | 0 | 0 | 0 | 0 | 341 |
 
 > 900s 对等性（曾与 60s 逐项一致）待下轮复验。
 
@@ -59,7 +60,7 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 |---|---|
 | `tests-reject/`（27 例，reverse） | 27 REJECT / 0 其它，全绿 |
 | `tests-probe/` | 已退役（2026-09-12 分拣完毕）；仅剩 item17 pinned 红例，无 suite 计数 |
-| `tests-bug/` | 107 例 triage inbox（G1-G5 分组，见其 README；G5 剩 nested-spawn-two-level，spawn-in-zfn 未认领） |
+| `tests-bug/` | 106 例 triage inbox（G1-G5 分组，见其 README；G5 剩 nested-spawn-two-level，spawn-in-zfn 未认领） |
 
 ---
 
@@ -411,19 +412,30 @@ arity/字段错误而非本意错误。
     主扫描准入面（数据/存储/调用/marker/dbg 之外的控制流）。验证：tests 340/0 全绿、
     reject 27/27 未破、bug inbox 107。
 
-### G3 z_call 剩余 15 例的形状分类（2026-09-12，`--verbose-air` 实测）
+    2026-09-12 追加（纯容器穿透，`net-timeout-cancel` 转正）：主扫描新增常量 `if` 容器准入——
+    **无 marker / 无 ret / 无嵌套容器、所有分支只在容器内收敛（br 目标为容器自身）**的顶层块
+    （`if` 表达式/语句）以流成员原样发射，其内部 `cond_br` 两条 LLVM 分支自然成形
+    （`zPureFlowContainerOk`）。两条“旁路”铁律保证逐字拷贝正确：①容器内定义值不得被容器外使用
+    （拷贝只在一条 road 上定义）；②容器路由到 post 区时不得读首入区/更早段定义的值（读方向的
+    同 road 问题）。`.arg`/常量/容器内值恒可读。容器记录进 `survey.pure_containers`，供 cond
+    收集遍历跳过（否则它会被当成“其它形状”拒收——实测就是这处把 `conn` 卡住的）。
+    同批：该用例的**轮数断言按 spec 5.5 对齐**（`@cancel` = canceling + 一次 resume，故超时
+    决策那一刻也推进一步；`io(6)` 自然终局落在第 5 轮，旧值 6 是 cancel 不 resume 时代的遗留），
+    实测 `round=5 g_done=1 sig={1,1,1,1}`，非默认值对不上。验证：tests 341/0 全绿、
+    reject 27/27 未破、bug inbox 106。
+
+### G3 z_call 剩余 14 例的形状分类（2026-09-12，`--verbose-air` 实测）
 
 分类依据是各例 **root z_fn 的入场 AIR**（容器嵌套/marker 位置），不是错误串（错误串全部相同）：
 
 | 机制 | 案例 | 缺口 |
 |---|---|---|
-| 纯容器穿透（无 marker/无 ret 的 if 表达式/语句块作为流成员） | net-timeout-cancel | 归一化/主扫描拒收顶层的值产出容器（带 `cond_br` 的块）；需像 catch 容器那样路由入 pre/segment 并登记跨段值 |
 | 条件站（marker 在 cond/switch 臂内，臂后置代码为 store，容器出口接尾部） | branch-promote-if-else、opt-if-capture-orelse、zcall-switch-enum-payload | `arm_sites` 门要求**恰好两臂都有 site**、子值为 void、臂内 marker 后只能跟 br；需扩展到单臂 site / 非 void / 臂内 store 后置码（join 变体） |
 | 环内站（marker 在 loop 体内／环内捕获块内） | cancel-in-loop、control-while-opt-iter、control-loop-continue-label、multi-task-loop-zcall | 站嵌在 loop 体：恢复路需跳回环体内部（现有 loop_site 机制不含站） |
 | marker 在内层容器内（catch/普通块内含站） | net-retry、shadowed-const-cross | `zEarlyRetOf` 硬禁臂内 marker（“R-road 重跑区不得承载 dispatch”）；需专门机制支持“容器内含站”的继续路 |
 | 其它 | errdefer-cancel-cross（`try z_call` 错误臂 ret）、labeled-block-break-zcall（带值 break 的标签块）、taggedunion-local-cross（站后 switch+ret）、task-pointer（z_task 直筒用户） | 各自独立：错误臂早退／带值跳出块／站后 switch 尾部／z_task 非早退链用户 |
 
-下一步优先级建议（每项独立验证，不破现有水位）：纯容器穿透 → z_task 直筒用户 → 条件站（架构级，
+下一步优先级建议（每项独立验证，不破现有水位）：z_task 直筒用户 → 条件站（架构级，
 与 G1 mix 同源：单原语识别面 vs 组合 lowering 放宽）→ 环内站（最深）。
 
 ---
