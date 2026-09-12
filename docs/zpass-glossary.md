@@ -28,7 +28,7 @@
 | site | 识别期容器记录（*Of 识别器产物：marker＋args＋child_ty…；sites＝主干容器表，arm_sites＝臂内容器表，loop/switch_site＝容器描述） | `ZSite` 族 |
 | early-exit | 首站单提前退出块（entry 求值 select(cond,DONE,S_1)） | `zEarlyExitOf` |
 | carrier | 首次进入一次性写入帧的跨重驱值（re-drive 经 dispatch 直跳 resume 段读旧值） | comp 装配 prologue 注释 |
-| twin tails | EXIT/DONE 双尾（ret.yielded / ret.done 出口对） | `zAssertLowered` 附近 |
+| twin tails | EXIT/DONE 双尾（ret.yielded / ret.done 出口对） | `assertLowered` 附近 |
 
 ## 帧 / 值流
 
@@ -46,7 +46,7 @@
 | setup 段 / S_k | 每站首次进入段（S = setup；S_pre_j/S_1 等为表内标签） | comp 装配注释 |
 | mat（物化） | 跨挂起值出处物化（materialize）；YieldMat 表描述值 → 帧槽 → 重入点 loads | `zYieldMatOf` |
 | chunk | leaf 切分后的直线块（旧词，与 segment 混用过，现以 segment 为准） | leaf 装配注释 |
-| Ra-dup | 双臂共享值每臂复制（else 臂经 Ra-dup result chain 消费 post-live 值） | `zAssertEmitOrder` 注释 |
+| Ra-dup | 双臂共享值每臂复制（else 臂经 Ra-dup result chain 消费 post-live 值） | `assertEmitOrder` 注释 |
 
 ## 形状词汇
 
@@ -77,8 +77,8 @@
 | 词 | 定义 | 锚点 |
 |---|---|---|
 | gate（门） | 形状校验（`if (!cond) return false`）；154+ 道，防火墙非债 | 全文件 |
-| zTodo | leaf 侧软拒（留 marker 保基线，带原因串） | `zTodo` |
-| zAssert* | 自建结构断言（引用完整性 / 零 marker 残留 / 发射序 DFS） | `zAssertLowered` 等 |
+| todo | leaf 侧软拒（留 marker 保基线，带原因串） | `todo` |
+| assert* | 自建结构断言（引用完整性 / 零 marker 残留 / 发射序 DFS） | `assertLowered` 等 |
 | ZSnap | 快照回滚（非成功即 restore + drop frame 键；孤儿不外泄） | `zDropFrameKeys` 附近 |
 | live-fetch（原 F12 纪律） | 读时现取纪律：appends 会重分配 extra，借用切片不跨 append；owned copy / 现取 | `tagOf` / `dataOf` / helpers 区 |
 | MarkerLoc / splice | 定位 marker 所在 body 并原位改写（写回整 body） | `locateMarkerBody` / `spliceAtLoc` |

@@ -395,9 +395,9 @@ arity/字段错误而非本意错误。
 
     2026-09-12 追加（tripwire，`1e4d5b56`）：同类问题不再能静默。入场检查 `verifyIncomingAir`
     在 `plantSurveyShape` 入口、pass 任何读前置一次全 AIR 体完整性扫（逻辑上的 `body member
-    out of range` / `repeated` 即 `zIce`）；唯一性位图每次调用一份，跨体重复也能捕。实证：把
+    out of range` / `repeated` 即 `ice`）；唯一性位图每次调用一份，跨体重复也能捕。实证：把
     Sema 临时改回错版，故障从"pass 深处越界 panic（奇数的 0xAA 值）或静默错码"变为"入口
-    `zIce: body member 2863311530 out of range (air len 19)`"，且栈顶直指入口——响声早、定位准。
+    `z_lower ICE: body member 2863311530 out of range (air len 19)`"，且栈顶直指入口——响声早、定位准。
     范围边界（实测得出）：唯一性**只对入场 AIR 成立**；pass 重写后会合法重列同一成员（段重放：
     同一值列在多条 road 上，`bnd-switch-yield` 的 drive 合成体即反例），故 `verifyLoweredAir`
     仍只查边界/payload extent。残留盲区：被回收字节恰好落在一个合法且未重复的 index 上时不可检

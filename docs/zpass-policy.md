@@ -1,24 +1,52 @@
 # z-pass policy: reject channels + return conventions
 
 > Closes audit #6 (reject-cause table) and #18 (return conventions).
-> Counts below are re-measured on `work/zig-src/src/z_lower.zig` (2026-09-10,
-> HEAD `5fb6a4da`); the rules are normative for new code in this pass.
+> Counts below are re-measured on `work/zig-src/src/z_lower.zig` (2026-09-12,
+> after the internal helper rename and the `unreachable` cleanup); the rules are
+> normative for new code in this pass.
 > Companion: `zpass-marker-lifecycle.md` (marker state machine + troubleshooting).
 
 ## Reject channels: which mechanism when
 
 | Mechanism | Count | Meaning | Phase |
 |---|---|---|---|
-| `return false` | 211 | Routine shape mismatch: this input is not admitted. No mutation (rollbackable); the caller falls back or propagates. | Survey gates + assembly gates (pre-append) |
+| `return false` | 227 | Routine shape mismatch: this input is not admitted. No mutation (rollbackable); the caller falls back or propagates. | Survey gates + assembly gates (pre-append) |
 | `return .rejected` | 148 | Same as false, but on the survey channel (`PlantSurveyOutcome` union). `plantSurveyShape` speaks union; assembly speaks bool. | Survey only |
-| `zTodo(cond, why)` | 36 | Admitted-but-unimplemented: in-scope shape with no handler yet. Logs `cfg split: TODO {why}`, then false. The log line is the work item. Leaf side only (verified: zero comp-side uses; comp gates always bare-false). | Leaf assembly |
-| `zAssert*` | 18 | Post-pass self-verification of the pass's own output (snapshot + rollback kit: `zAssertLowered`/`Children`/`EmitOrder`). Failure = compiler bug, never input shape. | After rewrite, before Liveness |
-| `unreachable` | 26 | Post-rewrite fail-fast for gate-guaranteed impossibilities. Every one carries an adjacent why-comment (audit #17). Never for input rejection. | Post-gate assembly |
+| `todo(cond, why)` | 42 | Admitted-but-unimplemented: in-scope shape with no handler yet. Logs `cfg split: TODO {why}`, then false. The log line is the work item. Leaf side only (verified: zero comp-side uses; comp gates always bare-false). | Leaf assembly |
+| `assertAlways(ok, why)` | 2 | Always-on invariant assertion of an internal law (marker placement in the census). Failure = compiler bug, never input shape. | Inline, next to the law |
+| `assert*` | 9 | Post-pass self-verification of the pass's own output (snapshot + rollback kit: `assertLowered`/`Children`/`EmitOrder`). Failure = compiler bug, never input shape. | After rewrite, before Liveness |
+| `gateFail(why)` | 32 | Post-rewrite fail-fast for gate-guaranteed impossibilities. Also usable where a value must still be produced (`orelse`, `catch`, `else =>`). Every site names the violated law. Never for input rejection. | Post-gate assembly |
+| `unreachable` | 0 | Banned in this pass: undefined behavior in a Release-built compiler (see the section below). | - |
 
 Decision ladder: predicate mismatch -> `false`; survey shape -> `.rejected`;
-in-scope gap -> `zTodo`; own-output invariant -> `zAssert`; gate-excluded
-case -> `unreachable`. The gate `return false`s are spec clauses with probe
-coverage and are never deleted for line-count reasons.
+in-scope gap -> `todo`; own-output invariant -> `assert*`; gate-excluded case
+-> `gateFail`. The gate `return false`s are spec clauses with probe coverage and
+are never deleted for line-count reasons.
+
+## Fail-fast primitives and the compiler build mode
+
+The pass's safety net must not depend on how the compiler itself was built, so
+the primitives are mode independent by construction:
+
+- `ice(fmt, args)` - unconditional internal-compiler-error panic
+  (`std.debug.panic`), for states that prove the lowering tables were misread.
+- `gateFail(why)` - `noreturn` wrapper for a gate-guaranteed impossibility; usable
+  in value positions. A hit means a gate bug or input unlike what was surveyed.
+- `assertAlways(ok, why)` - statement-position invariant assertion; `std.debug.assert`
+  is compiled out without runtime safety and then falls through on whatever memory
+  holds, which is a silent miscompile instead of a report.
+
+`unreachable` is therefore banned here (2026-09-12, all 29 sites converted): it is
+undefined behavior once the compiler is built with optimizations, so the guard can
+be optimized away and execution continues on garbage. The two AIR tripwires
+(`verifyIncomingAir`, `verifyLoweredAir`) also run in every build mode now; only
+their diagnosis-only allocation-failure path returns early.
+
+Build modes: `work/build.sh` pins stage3 to Debug (`-DZIG_STAGE3_OPTIMIZE=Debug`)
+because a Release compiler turns its own panics into an unreportable SIGSEGV and
+strips symbols, leaving crashes unattributable. The optimize level of the *compiled
+program* (`ZIG_CO_ZFLAGS=-OReleaseFast`) changes none of the above: the pass runs
+inside the compiler binary, not in the target.
 
 ## Return conventions
 

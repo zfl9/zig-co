@@ -17,4 +17,14 @@
 4. **resolveValue 语义**：diff `Sema.zig resolveValue` 系——survey 七处 `sema_mut`
    调用依赖其"失败可转拒绝"语义；上游若改其错误发射/缓存行为，重估三处
    const-shadow 例外。
-5. **收尾**：照既有纪律全矩阵双绿后合入（Debug＋ReleaseFast reject 集 diff 全同）。
+5. **命名与 z 元素**：只在三处带 z（都是为了跨版本 diff 可检索）——上游文件内的 z 新增
+   （关键字/原语/`is_z_fn` 位/`z_hidden_param_count` 等）、跨模块的 z 符号（各自的 pub
+   API），以及 **z_lower 自己的 pub API**（`zLowerFnBody`/`ZFnRecord`）。专用新文件内部的
+   工具函数与类型**不带** z 前缀（`ice`/`gateFail`/`assertAlways`/`assertLowered` 等）。
+   机械重命名走 `work/tools/rename-identifiers.py`（词边界＋双向字节等价证明＋原子写），
+   禁止 `sed -i`／随手脚本替换。
+6. **上游零删除复核**：`git diff <old> <new> -- src/ lib/std/` 逐 hunk 看——本仓只允许新增；
+   出现删除行时必须能证明那是上游吸收了我们先前的 z 改动，否则视为移植风险。
+   配套在册核对：`tokenizer.zig` 关键字表、`BuiltinFn.zig` 的 `@frame`/`@Frame`/
+   `@frameAddress`、`primitives.zig` 的 `anyframe`。
+7. **收尾**：照既有纪律全矩阵双绿后合入（Debug＋ReleaseFast reject 集 diff 全同）。

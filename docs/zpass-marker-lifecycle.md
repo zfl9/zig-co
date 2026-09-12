@@ -19,7 +19,7 @@ Sema 在分析期把 `z_yield`／`z_call`／`z_resume`／`z_cancel`／`z_spawn` 
 ## 3. 改写 rewrite（RefWalker 定点替换）
 
 `RefWalker`（find 定位→replace 改写）把标记改写成 resume 脚手架；失败形状在门控
-处已 `.rejected`，此处只处理已承认形状。铁律：门控通过前零变异；`zTodo`
+处已 `.rejected`，此处只处理已承认形状。铁律：门控通过前零变异；`todo`
 软标记旁路改写（write-only，见 #20）。
 
 ## 4. 装配 assemble（plant 发射终态 AIR）
@@ -28,9 +28,9 @@ Sema 在分析期把 `z_yield`／`z_call`／`z_resume`／`z_cancel`／`z_spawn` 
 append-only 发射：setup／resume 段、dispatch 表、DONE／EXIT 双尾、R 编号。
 铁律：只增不改（append 族收口，字段错位推进构造期）。
 
-## 5. 残留 residue（zAssertLowered 验收）
+## 5. 残留 residue（assertLowered 验收）
 
-`zAssertLowered` 断言无标记残留（dangling／residual 诊断，fail-fast）。
+`assertLowered` 断言无标记残留（dangling／residual 诊断，fail-fast）。
 任何残留＝改写漏洞，响亮失败，绝不带病落盘。
 
 ## 阶段跃迁守卫
@@ -44,7 +44,7 @@ assemble→residue：残留检查是 pass 的最后一行防线，不可跳过�
 
 | 症状 | 含义 | 先查什么 |
 |---|---|---|
-| `TODO (LLVM): z_* marker reached codegen (z_lower NYI)` | 管线未接管或识别失败 → 残留态 | `lowerFnBody` 的 marker 计数日志（分流依据）；再有就是识别器为何 null |
+| `TODO (LLVM): z_* marker reached codegen (z_lower NYI)` | 管线未接管或识别失败 → 残留态 | `zLowerFnBody` 的 marker 计数日志（分流依据）；再有就是识别器为何 null |
 | `zassert: residual marker {tag} %N` | 阶段 5 抓到残留 | 哪条路径漏了 rewrite／splice；该 marker 的 body 归属 |
 | `zassert: dangling/out-of-order use at {tag} %N` | 引用完整性／发射序失败 | 跨挂起 def 是否漏登 crossing（本项目最常见的根因） |
 | `LLVM ERROR: Instruction does not dominate all uses!` | 同上，但**自检漏网**（更严重，编译器崩溃） | 用点分类是否用了 body 树**局部位置**；顶层投影（`outerTopPos`）会把两层嵌套错误归为同层 |
@@ -60,9 +60,9 @@ assemble→residue：残留检查是 pass 的最后一行防线，不可跳过�
 1. 新形状的 marker 走哪条管线？（纯读／comp／driver 的分流规则要更新吗）
 2. 识别器加在哪个 `*Of`？（阶段 2：只读、零变异，门控在 rewrite 前跑完）
 3. 装配在哪里 splice？（阶段 3：`spliceAtLoc`／`writeBodyAt`；改写点之后**禁** `return false`，
-   改用 `unreachable`——门已保证）
-4. 新形状会不会漏 marker？（阶段 5 的 `zAssertEmitOrder` 会抓，跑全矩阵验证）
-5. 升落级分界：容量不足 → `zTodo`／返 false；自有输出不变量 → `zAssert`；门排除的不可能 → `unreachable`
+   改用 `gateFail`——门已保证）
+4. 新形状会不会漏 marker？（阶段 5 的 `assertEmitOrder` 会抓，跑全矩阵验证）
+5. 升落级分界：容量不足 → `todo`／返 false；自有输出不变量 → `assert*`；门排除的不可能 → `gateFail`
    （四者分界详见 `zpass-policy.md`）。
 6. 新探针放 `tests-probe/`（**非 gitignore 目录**），并同步写期望值与手算值。
 

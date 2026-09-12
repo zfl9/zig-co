@@ -11,7 +11,7 @@
 | `conventions.md` ★ | **工作规范（强制）**：文件收纳（禁 /tmp）、脚本自治、断言纪律、日志取证、提交纪律 |
 | `build-guide.md` | 环境搭建与构建指南（`work/build.sh` 单入口：全量/增量自动判定） |
 | `zpass-glossary.md` | z-pass 术语表（域划分／结构概念／帧值流／R 系词汇） |
-| `zpass-policy.md` | z-pass 拒因政策（false/rejected/zTodo/zAssert/unreachable 何时用）＋返回约定 |
+| `zpass-policy.md` | z-pass 拒因政策（`false`/`.rejected`/`todo`/`assert*`/`gateFail` 何时用）＋返回约定＋fail-fast 原语与构建模式 |
 | `zpass-marker-lifecycle.md` | z-pass marker 五态状态机＋排障速查＋加新形状检查单 |
 | `discussions/` | 讨论/设计/实施记录（现行参考，21 篇，按 `YYYY-MM-DD-主题`）：`2026-08-13-history-verification, syntax-porting-map` / `2026-08-14-step3-plan` / `2026-08-15-impl-grammar-rework` / `2026-08-16-impl-grammar-g3-g5` / `2026-08-17-gap-analysis-ztask, ztask-realignment` / `2026-08-18-architecture-rethink, mechanism-reload` / `2026-08-25-m1-frame-task-rework` / `2026-08-26-tests-fail-classification` / `2026-08-30-alloc-free-cross-ra, nested-generic-ra2, nested-generic-fix-v84` / `2026-08-31-backend-slim-v86, design-generic-comptime, review-tests-r1/r2/r3/r5` / `2026-09-01-review-tests-coverage` |
 | `sessions/` | 会话交接（按日归档，`YYYY-MM-DD-时段-主题`）：`2026-08-23-night` / `2026-08-25-bugfix, f5-spill` / `2026-08-26-morning/evening` ~ `2026-08-31-evening` / `2026-09-04`～`2026-09-08` 系（z-pass 各阶段）／`2026-09-09-handoff-morning`（P4-2 收官）／`2026-09-10-handoff-evening`（**phase-1 关账**，主线交接）＋`2026-09-10-phase1-closeout`（关账口径回查＋恒红归档）＋`2026-09-10-english-translation-handoff`（英文翻译专项交接）／`2026-09-11-port-diff-audit`（port 友好性审计）＋**`2026-09-11-handoff-evening`（B2/B3 根治＋版本串改造，主线交接）** |
