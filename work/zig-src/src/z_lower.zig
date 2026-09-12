@@ -43,7 +43,6 @@ const Sema = @import("Sema.zig");
 const Type = @import("Type.zig");
 const Zcu = @import("Zcu.zig");
 
-const assert = std.debug.assert;
 const log = std.log.scoped(.z_lower);
 
 /// One lowering record per analyzed function (skeleton: marker census;
@@ -124,7 +123,7 @@ fn setPayload(sema: *Sema, inst: Air.Inst.Index, payload: u32) void {
     switch (tagOf(sema, inst)) {
         .block, .loop => data_ptr.ty_pl.payload = payload,
         .cond_br, .@"try" => data_ptr.pl_op.payload = payload,
-        else => unreachable, // payload-carrying container tags only
+        else => zGateFail("payload-carrying container tag only"),
     }
 }
 
@@ -231,6 +230,16 @@ const BodyCursor = struct {
 /// which is strictly worse than refusing to compile.
 fn zIce(comptime fmt: []const u8, args: anytype) noreturn {
     std.debug.panic("z_lower ICE: " ++ fmt, args);
+}
+
+/// Post-rewrite fail-fast for a gate-guaranteed invariant: the surveys proved this cannot
+/// happen, so a hit means a gate bug or input that differs from what was surveyed. Loud and
+/// optimize-level independent by construction -- `unreachable` is undefined behavior in a
+/// Release-built compiler (the guard can be optimized away and execution continues with
+/// garbage), while the pass's safety net must never depend on how the compiler itself was
+/// built. See docs/zpass-policy.md ("optimize-level sensitivity of the fail-fast primitives").
+fn zGateFail(comptime why: []const u8) noreturn {
+    zIce("gate-guaranteed invariant violated: " ++ why, .{});
 }
 
 /// Borrow a body as an offset handle (see BodyRef). end/len are values, immune to realloc.
@@ -418,35 +427,39 @@ fn routeTopInst(
     }
 }
 
-/// Debug-only check that the freshly lowered AIR still describes itself consistently.
+/// Air sanity check that the freshly lowered AIR still describes itself consistently.
 ///
 /// Lowering reads and rewrites one air_extra array, and Zig has no borrow checking: a slice
 /// taken before the array grows points into freed memory. In a release build the body then
 /// holds whatever the allocator left behind, an instruction index that names nothing or a
 /// payload extent that runs off the array, and nothing complains until something much later
 /// walks that body. Verifying what the array claims about itself reports the corruption next
-/// to the rewrite that caused it. The guard is comptime false without runtime safety, so the
-/// walk is not emitted there.
+/// to the rewrite that caused it. Runs in every build mode: the tripwire must not depend on
+/// the compiler's own optimize mode (see docs/zpass-policy.md).
 ///
 /// Member uniqueness is deliberately not checked here (see verifyIncomingAir): the rewrite
 /// re-lists one value under several roads (segment replay), so a repeated member is a normal
 /// shape once the pass has run.
 fn verifyLoweredAir(sema: *const Sema) void {
-    if (!std.debug.runtime_safety) return;
     verifyBody(sema, airViewOf(sema).getMainBody(), 0, &.{});
 }
 
-/// Debug-only sanity for the AIR Sema hands to the pass, before any pass mutation: the same
-/// walk plus member uniqueness. A body list extended over stale capacity (a producer-side
-/// length/index mixup) reads as recycled bytes -- an index naming nothing (bounds check) or
-/// one that repeats (here); either way the pass would otherwise lower silent garbage or panic
-/// mid-rewrite, far from the cause. One membership bitmap per call, so repeats across bodies
-/// are caught too. Recycled bytes that happen to name a live, not-yet-listed instruction stay
-/// undetectable (a body list is just numbers): diagnosis aid, not a verifier.
+/// Air sanity for the AIR Sema hands to the pass, before any pass mutation: the same walk plus
+/// member uniqueness. A body list extended over stale capacity (a producer-side length/index
+/// mixup) reads as recycled bytes -- an index naming nothing (bounds check) or one that repeats
+/// (here); either way the pass would otherwise lower silent garbage or panic mid-rewrite, far
+/// from the cause. One membership bitmap per call, so repeats across bodies are caught too.
+/// Recycled bytes that happen to name a live, not-yet-listed instruction stay undetectable (a
+/// body list is just numbers): diagnosis aid, not a verifier.
+/// Runs in every build mode (the tripwire must not depend on the compiler's own optimize mode,
+/// see docs/zpass-policy.md); only the allocation-failure path below is skipped.
 fn verifyIncomingAir(sema: *const Sema) void {
-    if (!std.debug.runtime_safety) return;
     const inst_count: usize = sema.air_instructions.len;
-    const seen = sema.gpa.alloc(u64, (inst_count + 63) / 64) catch return; // OOM: skip, diagnosis only
+    const seen = sema.gpa.alloc(u64, (inst_count + 63) / 64) catch {
+        // A few bytes per instruction; allocation failure is practically impossible here and
+        // this walk is a diagnosis, so skipping beats aborting an otherwise fine compile.
+        return;
+    };
     defer sema.gpa.free(seen);
     @memset(seen, 0);
     verifyBody(sema, airViewOf(sema).getMainBody(), 0, seen);
@@ -478,14 +491,14 @@ fn verifyBody(
         switch (tags[idx]) {
             .block, .loop => {
                 const extra = view.extraData(Air.Block, datas[idx].ty_pl.payload);
-                std.debug.assert(extra.end + extra.data.body_len <= extra_len);
+                if (extra.end + extra.data.body_len > extra_len) zGateFail("block body window out of range");
                 verifyBody(sema, bodyOf(sema.air_extra.items, extra.end, extra.data.body_len), depth + 1, seen);
             },
             .cond_br => {
                 const extra = view.extraData(Air.CondBr, datas[idx].pl_op.payload);
                 const then_len: usize = extra.data.then_body_len;
                 const else_len: usize = extra.data.else_body_len;
-                std.debug.assert(extra.end + then_len + else_len <= extra_len);
+                if (extra.end + then_len + else_len > extra_len) zGateFail("cond_br body window out of range");
                 verifyBody(sema, bodyOf(sema.air_extra.items, extra.end, @intCast(then_len)), depth + 1, seen);
                 verifyBody(
                     sema,
@@ -496,7 +509,7 @@ fn verifyBody(
             },
             .@"try" => {
                 const extra = view.extraData(Air.Try, datas[idx].pl_op.payload);
-                std.debug.assert(extra.end + extra.data.body_len <= extra_len);
+                if (extra.end + extra.data.body_len > extra_len) zGateFail("try body window out of range");
                 verifyBody(sema, bodyOf(sema.air_extra.items, extra.end, extra.data.body_len), depth + 1, seen);
             },
             else => {},
@@ -530,8 +543,8 @@ pub fn lowerFnBody(
         // z_yield/z_task may only appear inside z_fn bodies (gated by AstGen;
         // z_fn cannot be inline so inlining cannot carry them along; markers are
         // banned in comptime blocks). Violation = Sema-side bug.
-        assert(tag != .z_yield or is_z_fn);
-        assert(tag != .z_task or is_z_fn);
+        if (tag == .z_yield and !is_z_fn) zGateFail("z_yield outside a z_fn body");
+        if (tag == .z_task and !is_z_fn) zGateFail("z_task outside a z_fn body");
     }
 
     log.debug("func {} is_z_fn={} markers call={} spawn={} yield={} resume={} cancel={} task={}", .{
@@ -1667,7 +1680,7 @@ fn zSwitchRewrite(
     var flat: std.ArrayListUnmanaged(u32) = .empty;
     defer flat.deinit(gpa);
     // Same formula as unwrapSwitch (the divisor 10 is nonzero, so divCeil cannot fail).
-    const branch_hint_bags = std.math.divCeil(usize, @as(usize, case_count) + 1, 10) catch unreachable;
+    const branch_hint_bags = std.math.divCeil(usize, @as(usize, case_count) + 1, 10) catch zGateFail("divCeil by 10 cannot fail");
     try flat.appendSlice(gpa, view.extra.items[unwrapped_switch.branch_hints_start..][0..branch_hint_bags]);
     var case_iter = unwrapped_switch.iterateCases();
     while (case_iter.next()) |switch_case| {
@@ -1750,7 +1763,7 @@ fn zSwitchRewriteAll(
     var flat: std.ArrayListUnmanaged(u32) = .empty;
     defer flat.deinit(gpa);
     // Same formula as unwrapSwitch (the divisor 10 is nonzero, so divCeil cannot fail).
-    const branch_hint_bags = std.math.divCeil(usize, @as(usize, case_count) + 1, 10) catch unreachable;
+    const branch_hint_bags = std.math.divCeil(usize, @as(usize, case_count) + 1, 10) catch zGateFail("divCeil by 10 cannot fail");
     try flat.appendSlice(gpa, view.extra.items[unwrapped_switch.branch_hints_start..][0..branch_hint_bags]);
     var case_iter = unwrapped_switch.iterateCases();
     while (case_iter.next()) |switch_case| {
@@ -4328,7 +4341,7 @@ fn emitSegFlow(
                 const outcome = try walker.visit(member, .{
                     .replace = .{ .old = task_def, .new = task_bitcast.toRef() },
                 });
-                if (!outcome.ok) unreachable; // Same input already verified at the gate section
+                if (!outcome.ok) zGateFail("task predicate-chain remap re-run failed");
                 // (allowlist); deterministic re-runs must be ok
             }
             // Take replace together for then real code too (landing in the same R-road then
@@ -4340,7 +4353,7 @@ fn emitSegFlow(
                 const outcome = try walker.visit(member, .{
                     .replace = .{ .old = task_def, .new = task_bitcast.toRef() },
                 });
-                if (!outcome.ok) unreachable; // Same input already verified at the gate section
+                if (!outcome.ok) zGateFail("task then-arm remap re-run failed");
                 // (allowlist); deterministic re-runs must be ok
             }
         }
@@ -4363,7 +4376,7 @@ fn emitSegFlow(
             try then_list.append(gpa, member);
         }
         if (result_ty.toIntern() != .void_type and early_ret.ret_payload != .void_value) {
-            const result_ptr_val = result_ptr_ref orelse unreachable; // The non-void gate
+            const result_ptr_val = result_ptr_ref orelse zGateFail("non-void early-ret requires the result pointer"); // The non-void gate
             // guarantees the prologue already synthesized
             const store = try writer.appendStore(result_ptr_val, early_ret.ret_payload);
             try then_list.append(gpa, store);
@@ -7719,7 +7732,7 @@ fn plantSurveyShape(
         body_loop_site.child_ty
     else if (survey.switch_site) |*switch_site|
         switch_site.arms.items[0].child_ty
-    else unreachable; // All four sources empty returns .rejected at the gate above.
+    else zGateFail("no relational child-type source"); // All four sources empty returns .rejected at the gate above.
     if (survey.sites.items.len > 0) {
         for (survey.sites.items[1..]) |site|
             survey.max_child_ty = zMaxUnionTy(survey.max_child_ty, site.child_ty, zcu);
@@ -8037,7 +8050,7 @@ fn plantPrepare(
                 const outcome = try walker.visit(user, .{
                     .replace = .{ .old = arg_inst, .new = param_load.toRef() },
                 });
-                if (!outcome.ok) unreachable; // Same input fully verified ok at the gate section;
+                if (!outcome.ok) zGateFail("param remap walker re-run failed"); // Same input fully verified ok at the gate section;
                 // deterministic re-runs must be ok
             }
             // Sync station args (each station's census copied the old .arg, now swapped to
@@ -8527,7 +8540,7 @@ fn plantFrontAssemble(
             // guarantees constant z_ret).
             if (survey.z_ret_value) |ret_value| {
                 // The gate guarantees non-void (non-null z_ret_value means non-void).
-                const store = try writer.appendStore(dup_result orelse unreachable, ret_value);
+                const store = try writer.appendStore(dup_result orelse zGateFail("non-void dup requires the result slot"), ret_value);
                 try segment.append(gpa, store);
             }
             // Inner staticized (cmp -> EXIT/END; END = JOIN/SINK/DONE statically known;
@@ -8565,7 +8578,7 @@ fn plantFrontAssemble(
                 ctx.carrier_result,
             );
             // The prepare gate rejects non-void shapes missing result_arg (hidden triple).
-            const carrier_result_store = try writer.appendStore(carrier_result_field.toRef(), (survey.result_arg orelse unreachable).toRef());
+            const carrier_result_store = try writer.appendStore(carrier_result_field.toRef(), (survey.result_arg orelse zGateFail("non-void shape requires the result arg")).toRef());
             try z_main.appendSlice(gpa, &.{ carrier_result_field, carrier_result_store });
         }
         // pre-chain (entry-zone flat straight chain: cond-drivers evaluate first, results
@@ -8575,7 +8588,7 @@ fn plantFrontAssemble(
         if (survey.has_sink_station) {
             // The gate already registered sites[0].marker (same source as the sink chain
             // below), so absence means a gate bug -> fail-fast, no silent miscompiles.
-            const marker_spill_idx = spillIndexOf(survey, survey.sites.items[0].marker) orelse unreachable;
+            const marker_spill_idx = spillIndexOf(survey, survey.sites.items[0].marker) orelse zGateFail("sites[0] marker must be registered");
             // (sites[0].marker is surveyed, same source as the sink chain below)
             const tail_count: usize = survey.sites.items.len - survey.pre_station_count;
             for (survey.sites.items[0..survey.pre_station_count], 0..) |site, site_idx| {
@@ -8665,7 +8678,7 @@ fn plantFrontAssemble(
         // guarantees co_cond points at the marker).
         const cond_use_ref: Air.Inst.Ref = if (survey.has_sink_station) blk: {
             // Same source as the pre-chain above (the gate already registered it).
-            const marker_spill_idx = spillIndexOf(survey, survey.sites.items[0].marker) orelse unreachable;
+            const marker_spill_idx = spillIndexOf(survey, survey.sites.items[0].marker) orelse zGateFail("pre-chain marker spill must be registered");
             // (same source as the pre-chain above)
             const route_field_ptr = try writer.appendFieldPtr(
                 Air.internedToRef(
@@ -8751,7 +8764,7 @@ fn plantFrontAssemble(
         try z_main.appendSlice(gpa, survey.pre_tail_code.items);
         if (survey.result_ty.toIntern() != .void_type) {
             const ret_operand = dataOf(sema, survey.z_ret).un_op;
-            const result_ptr = ctx.result_ptr orelse unreachable; // The gate guarantees sites
+            const result_ptr = ctx.result_ptr orelse zGateFail("non-void result pointer missing"); // The gate guarantees sites
             // non-empty, already synthesized
             const result_store = try writer.appendStore(result_ptr, ret_operand);
             try z_main.append(gpa, result_store);
@@ -9027,7 +9040,7 @@ fn plantFlatSegments(
                             fetch_user,
                             .{ .replace = .{ .old = spill_val, .new = segment_slot_load.toRef() } },
                         );
-                        if (!fetch_outcome.ok) unreachable; // the walker covers all surveyed shapes
+                        if (!fetch_outcome.ok) zGateFail("segment fetch walker re-run failed");
                     }
                 }
                 for (survey.zspill_marks.items) |spill_mark| {
@@ -9042,7 +9055,7 @@ fn plantFlatSegments(
                     if (fetch_users.items.len == 0) continue;
                     const marker_child_ty = survey.sites.items[spill_mark.site_idx].child_r_ty;
                     // The gate already registered every zspill_mark in spill_values.
-                    const marker_spill_idx = spillIndexOf(survey, spill_mark.marker) orelse unreachable;
+                    const marker_spill_idx = spillIndexOf(survey, spill_mark.marker) orelse zGateFail("zspill marker must be registered");
                     const marker_slot_ptr = try writer.appendFieldPtr(
                         Air.internedToRef((try pt.singleMutPtrType(marker_child_ty)).toIntern()),
                         seg_frame.toRef(),
@@ -9056,7 +9069,7 @@ fn plantFlatSegments(
                             fetch_user,
                             .{ .replace = .{ .old = spill_mark.marker, .new = marker_slot_load.toRef() } },
                         );
-                        if (!fetch_outcome.ok) unreachable; // the walker covers all surveyed shapes
+                        if (!fetch_outcome.ok) zGateFail("marker fetch walker re-run failed");
                     }
                 }
                 // Expand segments segment flows per expansion point (emitSegFlow, CONT cursor
@@ -9167,7 +9180,7 @@ fn plantFlatSegments(
             }
             const flat_site_result: Air.Inst.Ref = blk: {
                 if (site.child_r_ty.toIntern() == .void_type) break :blk ctx.refs.null_opt;
-                const result_alloc = site.alloc orelse unreachable; // Required by the prologue (non-void
+                const result_alloc = site.alloc orelse zGateFail("non-void station requires the prologue alloc"); // Required by the prologue (non-void
                 // stations)
                 const result_any = try writer.appendBitcast(ctx.refs.anyopaque_ptr_ref, result_alloc.toRef());
                 const result_opt = try writer.appendWrapOptional(ctx.refs.opt_anyopaque_ref, result_any.toRef());
@@ -9202,7 +9215,7 @@ fn plantFlatSegments(
             const route_jump = try writer.appendZCondBr(flat_cmp.toRef(), ctx.z_exit_id, next_station_id);
             if (site.child_r_ty.toIntern() != .void_type) {
                 if (spillIndexOf(survey, site.marker)) |marker_spill_idx| {
-                    const result_alloc = site.alloc orelse unreachable; // hit above, so the alloc is registered
+                    const result_alloc = site.alloc orelse zGateFail("non-void station alloc must be registered"); // hit above, so the alloc is registered
                 const result_load = try writer.appendLoad(Air.internedToRef(site.child_r_ty.toIntern()), result_alloc.toRef());
                 try z_main.append(gpa, result_load);
                 {
@@ -9272,7 +9285,7 @@ fn plantFlatSegments(
                         fetch_user,
                         .{ .replace = .{ .old = spill_val, .new = segment_slot_load.toRef() } },
                     );
-                    if (!fetch_outcome.ok) unreachable; // the walker covers all surveyed shapes
+                    if (!fetch_outcome.ok) zGateFail("last-segment fetch walker re-run failed");
                 }
             }
             for (survey.zspill_marks.items) |spill_mark| {
@@ -9290,7 +9303,7 @@ fn plantFlatSegments(
                 if (fetch_users.items.len == 0) continue;
                 const marker_child_ty = survey.sites.items[spill_mark.site_idx].child_r_ty;
                 // The gate already registered every zspill_mark in spill_values.
-                const marker_spill_idx = spillIndexOf(survey, spill_mark.marker) orelse unreachable;
+                const marker_spill_idx = spillIndexOf(survey, spill_mark.marker) orelse zGateFail("zspill marker must be registered");
                 const marker_slot_ptr = try writer.appendFieldPtr(
                     Air.internedToRef((try pt.singleMutPtrType(marker_child_ty)).toIntern()),
                     end_frame.toRef(),
@@ -9304,7 +9317,7 @@ fn plantFlatSegments(
                         fetch_user,
                         .{ .replace = .{ .old = spill_mark.marker, .new = marker_slot_load.toRef() } },
                     );
-                    if (!fetch_outcome.ok) unreachable; // the walker covers all surveyed shapes
+                    if (!fetch_outcome.ok) zGateFail("marker fetch walker re-run failed");
                 }
             }
             // Expand the last segment flow per expansion point (emitSegFlow).
@@ -9466,7 +9479,7 @@ fn plantElseTail(
         // *R -> *anyopaque -> wrap).
         const site_res: Air.Inst.Ref = blk: {
             if (site.child_r_ty.toIntern() == .void_type) break :blk ctx.refs.null_opt;
-            const alloc = site.alloc orelse unreachable; // Required by the prologue (non-void
+            const alloc = site.alloc orelse zGateFail("non-void station requires the prologue alloc"); // Required by the prologue (non-void
             // stations)
             const alloc_any = try writer.appendBitcast(ctx.refs.anyopaque_ptr_ref, alloc.toRef());
             const alloc_opt = try writer.appendWrapOptional(ctx.refs.opt_anyopaque_ref, alloc_any.toRef());
@@ -9526,14 +9539,14 @@ fn plantElseTail(
         // Else heads first load the stack alloc (same-drive done value; cross-segment
         // values stored into frame slots, the rest global-remapped in-segment).
         if (site.child_r_ty.toIntern() != .void_type) {
-            const child_slot_ptr = site.alloc orelse unreachable; // Required by the prologue (non-void
+            const child_slot_ptr = site.alloc orelse zGateFail("non-void station alloc must be registered"); // Required by the prologue (non-void
             // stations)
             const child_result_load = try writer.appendLoad(Air.internedToRef(site.child_r_ty.toIntern()), child_slot_ptr.toRef());
             try else_arm.append(gpa, child_result_load);
             if (has_cross_seg) {
                 // Cross-segment: done arms store into frame slots (multi-store; val/marker
                 // spill fetch per segment). survey already registered site.marker.
-                const marker_spill_idx = spillIndexOf(survey, site.marker) orelse unreachable;
+                const marker_spill_idx = spillIndexOf(survey, site.marker) orelse zGateFail("cross-segment marker spill must be registered");
                 const merge_slot_ptr = try writer.appendFieldPtr(
                     Air.internedToRef((try pt.singleMutPtrType(site.child_r_ty)).toIntern()),
                     ctx.casted_idx.toRef(),
@@ -9549,7 +9562,7 @@ fn plantElseTail(
                 if (user == site.marker) continue;
                 const outcome = try walker.visit(user,
                     .{ .replace = .{ .old = site.marker, .new = child_result_load.toRef() } });
-                if (!outcome.ok) unreachable; // Same input verified at the gate section;
+                if (!outcome.ok) zGateFail("marker remap walker re-run failed"); // Same input verified at the gate section;
                 // deterministic re-runs must be ok
             }
             }
@@ -9592,7 +9605,7 @@ fn plantElseTail(
                 const outcome = try walker.visit(use_ref, .{
                     .replace = .{ .old = spill_val, .new = slot_load.toRef() },
                 });
-                if (!outcome.ok) unreachable; // Registered at the gate section; deterministic
+                if (!outcome.ok) zGateFail("val-spill remap walker re-run failed"); // Registered at the gate section; deterministic
                 // re-runs must be ok
             }
         }
@@ -9614,7 +9627,7 @@ fn plantElseTail(
             const marker_child_ty = survey.sites.items[marker_spill.site_idx].child_r_ty;
             // Source = marker spill frame slots (done arms already stored; only the source
             // swapped). survey already registered marker_spill.marker.
-            const marker_spill_idx = spillIndexOf(survey, marker_spill.marker) orelse unreachable;
+            const marker_spill_idx = spillIndexOf(survey, marker_spill.marker) orelse zGateFail("marker spill must be registered");
             const marker_slot_ptr = try writer.appendFieldPtr(
                 Air.internedToRef((try pt.singleMutPtrType(marker_child_ty)).toIntern()),
                 ctx.casted_idx.toRef(),
@@ -9626,7 +9639,7 @@ fn plantElseTail(
             for (use_list.items) |use_ref| {
                 const outcome = try walker.visit(use_ref,
                     .{ .replace = .{ .old = marker_spill.marker, .new = marker_slot_load.toRef() } });
-                if (!outcome.ok) unreachable; // Registered at the gate section; deterministic
+                if (!outcome.ok) zGateFail("marker spill remap walker re-run failed"); // Registered at the gate section; deterministic
                 // re-runs must be ok
             }
         }
@@ -9694,7 +9707,7 @@ fn plantElseTail(
                 const outcome = try walker.visit(survey.z_ret, .{
                     .replace = .{ .old = spill_val, .new = slot_load.toRef() },
                 });
-                if (!outcome.ok) unreachable; // Registered at the gate section; deterministic
+                if (!outcome.ok) zGateFail("tail-ret remap walker re-run failed"); // Registered at the gate section; deterministic
                 // re-runs must be ok
             }
             // Read tail ret operands live (fresh values after marker remap; spill sync
