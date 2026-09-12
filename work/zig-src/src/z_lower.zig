@@ -242,6 +242,14 @@ fn zGateFail(comptime why: []const u8) noreturn {
     zIce("gate-guaranteed invariant violated: " ++ why, .{});
 }
 
+/// Always-on check for an invariant the pass itself must uphold. std.debug.assert is compiled
+/// out without runtime safety and then falls through on whatever memory holds; this one panics
+/// loudly in every build mode. Prefer zGateFail where the bad path is unreachable by
+/// construction (value positions, `orelse`, `else =>`) and the value must still be produced.
+fn assertAlways(ok: bool, comptime why: []const u8) void {
+    if (!ok) zGateFail(why);
+}
+
 /// Borrow a body as an offset handle (see BodyRef). end/len are values, immune to realloc.
 fn borrowBody(sema: *const Sema, end: usize, len: u32) BodyRef {
     return .{ .sema = sema, .off = @intCast(end), .len = len, .extra_len = sema.air_extra.items.len };
@@ -543,8 +551,8 @@ pub fn lowerFnBody(
         // z_yield/z_task may only appear inside z_fn bodies (gated by AstGen;
         // z_fn cannot be inline so inlining cannot carry them along; markers are
         // banned in comptime blocks). Violation = Sema-side bug.
-        if (tag == .z_yield and !is_z_fn) zGateFail("z_yield outside a z_fn body");
-        if (tag == .z_task and !is_z_fn) zGateFail("z_task outside a z_fn body");
+        assertAlways(tag != .z_yield or is_z_fn, "z_yield outside a z_fn body");
+        assertAlways(tag != .z_task or is_z_fn, "z_task outside a z_fn body");
     }
 
     log.debug("func {} is_z_fn={} markers call={} spawn={} yield={} resume={} cancel={} task={}", .{
