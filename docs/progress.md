@@ -4669,3 +4669,35 @@ failure details（仅红例展开）里可见，导致“注解对应的其实�
 矩阵 2 例 + 对账 2 例、exit=0；全量 24 例：矩阵 + 对账 24 例、exit=0）。零额外开销（仅解析已落盘日志）。
 该脚本正是本日一连串“注解≠真实拦截面”问题的机械化防线（async 遗留 6 例、arity 2→4、recursive 被
 mix 先拦、zmodifier 只在语法层、plain-fn 措辞不符，全部属于它能自动报出的类型）。
+
+## fail-fast 原语与 z 前缀规则重整（2026-09-12 夜）
+
+**背景一（用户指出）**：`z_lower.zig` 的 29 处 `unreachable` 在 **Release 构建的编译器**下是 UB——
+守卫可能被优化掉、执行继续带垃圾跑（静默错码），而"安全网不得依赖编译器自身优化级别"。
+
+**整改一**：新增 `zGateFail(why)`（`noreturn`，包装 `zIce`）与语句位不变式断言 `assertAlways(ok, why)`
+（显式恒开、失败即 ICE panic，不使用 `unreachable`）；29 处 `unreachable` 全数改写；`verifyLoweredAir` /
+`verifyIncomingAir` 两个 tripwire 去掉 `if (!std.debug.runtime_safety) return;`（只保留"诊断用 OOM 分配失败即
+跳过"）；`verifyBody` 3 处边界 `std.debug.assert` 显式化；`const assert = std.debug.assert;` 别名随之删除。
+全文件现 **零 `unreachable`、零 `runtime_safety` 门**（`zpass-policy.md` 因此新增 **`unreachable` 禁用令**）。
+
+**背景二（stage3 恒 Debug）**：`work/build.sh` 传 `-DZIG_STAGE3_OPTIMIZE=Debug`（作者注释：Release 编译器会把
+自身 panic 变成不可报告的 SIGSEGV 并 strip 符号，崩溃不可归因）；被测程序的 `-OReleaseFast` 与编译器安全网
+无关（pass 跑在编译器里，不在目标里）。政策落盘：`docs/zpass-policy.md` 新增
+"Fail-fast primitives and the compiler build mode"（`ice`/`gateFail`/`assertAlways` 三原语 + 构建模式说明）。
+
+**命名重整（用户裁定）**：z 元素只保留三处——上游文件内的 z 新增、跨模块 z 符号、**`z_lower` 的 pub API**；
+专用新文件内部工具/类型不带 z。据此：30 个内部 helper 去前缀（`zIce→ice`、`zGateFail→gateFail`、
+`zTodo→todo`、`zAssert*→assert*`、`zEarlyRetOf→earlyRetOf`、`zSegFlowHolds→segFlowHolds` 等，共 188 处），
+pub API 反而加标记（`lowerFnBody→zLowerFnBody`、`FnRecord→ZFnRecord`，含 `Zcu`/`PerThread` 调用点）。
+跨模块符号照旧带 z：`z_hidden_param_count`（定义在 `AstGen.zig`）、`zRecordUserRetTy`（定义在 `Sema.zig`）。
+
+**机械重命名纪律（防复发）**：新增 **`work/tools/rename-identifiers.py`**——显式 old→new 表、词边界匹配，
+四道前置检查（老名须在本文件有声明、新名不得已存在、老/新集合不得相交、每个老名至少出现一次），
+**双向字节等价证明**（结果按新名映射回老名必须逐字节等于原文；原文按老名前推必须等于结果——任何
+"顺手改了别的字节"都会被拒），同目录临时文件 + `os.replace` 原子写。禁止 `sed -i`/随手脚本替换；
+`docs/conventions.md` §2.5 工具表已登记；`docs/zpass-port-checklist.md` 新增第 5 条（命名与 z 元素）
+与第 6 条（**上游零删除复核**：`git diff -- src/ lib/std/` 只允许新增 hunk，在册关键字/原语逐项核对）。
+
+**收口验证**：`ast-check`＋`build.sh` OK；tests **342/0/0/0/0**；reject **24/24**（注解对账 0 MISMATCH）；
+bug **105 reject + 1 runfail = 106**（G6 不变）。均与整改前水位完全一致（重命名语义中性 + 断言等价）。
