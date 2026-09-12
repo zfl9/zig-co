@@ -1,3 +1,4 @@
+// error: TODO (LLVM): z_yield marker reached codegen (z_lower NYI)
 // Boundary survey bnd-panic-parity: behavior parity between @panic in a z_fn and @panic in a plain fn.
 // Expect (flatten status quo): REJECT (panic/unreach shapes land in the deny-list, whole-function TODO) --
 // only "rejects loudly" is pinned down; anything but CRASH/RUNFAIL is acceptable, and RUNFAIL

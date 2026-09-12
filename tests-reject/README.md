@@ -15,9 +15,9 @@ upstream zig's `test/compile_errors/` error annotations); free-form follow-up co
 (root-cause derivation, feasibility assessment, alternatives). Each file carries its own
 expectation; it never depends on directory-name semantics.
 
-## Current disposition table (19 items)
+## Current disposition table (31 items)
 
-### By-design guards (12 files): architecture limits, alternatives in per-file comments
+### By-design guards (23 files): architecture limits, alternatives in per-file comments
 
 | Case | Rejection reason | Nature |
 |---|---|---|
@@ -27,8 +27,15 @@ expectation; it never depends on directory-name semantics.
 | `rej-yield-in-plain-fn.zig` | @yield is only usable inside z_fn | semantic guard |
 | `rej-zcall-in-plain-fn.zig` | z_call is only usable inside z_fn (relaying z_call through plain code is illegal) | semantic guard (dispositioned 2026-09-01, see discussions/2026-09-01-review-tests-coverage.md §1) |
 | `rej-zfn-recursive.zig` | Recursive z_fn: frame self-reference = infinitely-sized recursive type, unsynthesizable at declaration time | frame-synthesis constraint |
-| `rej-defer-yield-cross.zig` | @yield inside defer or errdefer (suspending from a defer body has no re-entry path) | narrow reject by design |
 | `rej-call-auto-zfn.zig` / `rej-call-zmodifier.zig` | Plain call into z_fn / z-modifier misuse (must use z_call/@spawn) | calling-convention guard |
+| `rej-direct-call-zfn.zig` | Plain call into z_fn (`call it with 'z_call'`) | calling-convention guard |
+| `rej-mix-yield-zcall.zig` | z_fn mixes z_call and @yield in one declaration | compositor-shape guard |
+| `rej-zcall-arg-extra.zig` / `rej-zcall-arg-missing.zig` | z_call user-arity mismatch (hidden params not counted) | arity guard |
+| `rej-zcall-in-comptime.zig` | z_call inside comptime blocks | comptime guard |
+| `rej-zfn-address.zig` / `rej-zfn-as-fnptr.zig` | Address-of / fn-pointer coercion of z_fn | type-system guard |
+| `rej-zfn-empty.zig` | Marker-less z_fn (spec 1.1) | shape guard |
+| `rej-zfn-inline.zig` / `rej-zfn-no-body.zig` | inline z_fn / body-less z_fn declaration | declaration guard |
+| `rej-defer-suspend.zig` / `rej-errdefer-suspend.zig` | @yield inside defer / errdefer (precise location anchors; supersede the retired rej-defer-yield-cross) | narrow reject by design |
 | `rej-zfn-generic-anytype-cross.zig` / `rej-zfn-generic-multi-instance-cross.zig` | Distinct-R instantiations resolve precisely per instance; unit ResultType admits one root type so the second-R spawn pins the gate | semantic guard (per-instance R, 2026-09-12) |
 | `rej-zfn-generic-opt-return-cross.zig` / `rej-zfn-generic-array-N-cross.zig` | Generic ?T / [N]T returns resolve per instance; spawn pins the gate on R-vs-ResultType mismatch | semantic guard (per-instance R, 2026-09-12) |
 
@@ -40,7 +47,11 @@ expectation; it never depends on directory-name semantics.
 | `rej-async-anyframe-type.zig` | The `anyframe` type is deleted (`undeclared identifier`) | syntax-level guard |
 | `rej-async-frame-builtin.zig` / `rej-async-Frame-builtin.zig` | The `@frame`/`@Frame` builtins are deleted (`invalid builtin function`) | builtin guard |
 
-### Tentative boundaries, to attack (0 items): all promoted
+### Tentative boundaries, to attack (1 item): NYI backstops, promote on implementation
+
+| Case | Rejection reason | Nature |
+|---|---|---|
+| `rej-panic-parity.zig` | @panic in z_fn hits the whole-function TODO (target: fatal noreturn like plain-fn panic) | NYI backstop (rejects loudly, never crashes) |
 
 > V83 promotion log: `fail-splititerator-ptr-cross` ->
 > tests/splititerator-ptr-cross (validate_const snapshot chains support field_call roots:

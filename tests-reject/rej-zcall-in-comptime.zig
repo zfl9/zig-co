@@ -1,11 +1,12 @@
-// Expect: error: expected 1 argument(s), found 0 (hidden params are not counted in the user arity)
+// error: z_call cannot be used in comptime blocks
 const std = @import("std");
-z_fn leaf(a: u32) void {
-    _ = a;
+z_fn leaf() void {
     @yield();
 }
 z_fn comp() void {
-    z_call leaf();
+    comptime {
+        z_call leaf();
+    }
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};

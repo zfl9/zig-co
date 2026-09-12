@@ -1,24 +1,23 @@
-// Boundary survey bnd-defer-suspend: @yield inside a defer body (a narrow-reject candidate).
+// error: @yield inside defer or errdefer
+// Boundary survey bnd-errdefer-suspend: @yield inside an errdefer body (a narrow-reject candidate).
 // Conclusion (2026-09-05): rejected by the AstGen gate (@yield inside defer or errdefer, precise
-// location 12:13).
-// Root-cause note: the Sema depth counter cannot handle this shape (a defer body is always analyzed
-// first at depth 0, and re-analysis happens only at the exit point;
-// with no static error exit an errdefer is never re-analyzed) -- a complete gate is only possible
-// in AstGen (syntax-scope level).
-// This probe becomes a permanent rejection anchor (for location and message regression).
+// location 11:13) --
+// the shape is never visible to Sema (no static error exit -> no re-analysis -> missed at
+// first-pass depth 0), so a real fix can only live in AstGen.
+// This probe becomes a permanent rejection anchor.
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
 
-z_fn leaf(v: u32) void {
-    defer {
+z_fn leaf(v: u32) error{Boom}!void {
+    errdefer {
         _ = @yield();
     }
     g += v;
     _ = @yield();
 }
 z_fn comp() u32 {
-    z_call leaf(1);
+    z_call leaf(1) catch {};
     return g;
 }
 pub fn main() !void {

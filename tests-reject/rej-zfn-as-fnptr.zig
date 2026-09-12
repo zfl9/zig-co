@@ -1,4 +1,4 @@
-// Expect: error: cannot convert z_fn to 'fn () void'
+// error: cannot convert z_fn to 'fn () void'
 const F = fn () void;
 z_fn leaf() void {
     @yield();

@@ -9,9 +9,9 @@
 
 ## 0. 当前水位
 
-### 0.1 `tests/`（319 例，forward）
+### 0.1 `tests/`（437 例，forward）
 
-当前水位（zcall 泛型转正后）：**206 pass / 113 reject / 0 runfail / 0 crash**。（新转正例双模式单验全绿；全量复跑待下轮。）
+当前水位（probe 分拣后，`run-tests.sh` 全量）：**324 pass / 113 reject / 0 runfail / 0 crash**。
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
 > P1 逐例定性（见 §5.6）后 1 例转 pass（task-ptr 用例期望过期），2 例 OOM 用例经
@@ -19,16 +19,19 @@
 > （见 item 12），最后 2 例 net runfail 经 done 路 cancel guard 修复转 pass（见 item 8）；
 > 剩 113 例 reject。（`90310afb` 的 empty 放行违反 spec 1.1，已回退，见 item 14。）
 > 增量（见 item16）：+2 pass（泛型 R 两例翻绿）；4 例迁往 tests-reject/（实例 R 精确
-> 求值后触发 ResultType 门）；总数 320→316。
+> 求值后触发 ResultType 门）；总数 320→316。probe 分拣（2026-09-12）：118 绿迁入且全绿
+> （总数 319→437），13 拒收迁 tests-reject/（12 守卫＋1 NYI 暂定）。
 >
-> **note（ReleaseFast 全量）**：`-OReleaseFast` 全量为 **203 pass / 113 reject /
-> 0 runfail / 0 crash**——与 Debug 总数一致（item16 后复验）。`methodchain-arena-cross` 的预存在崩溃
+> **note（ReleaseFast 全量）**：上次复验为 **203 pass / 113 reject /
+> 0 runfail / 0 crash**（item16 后，316 例时与 Debug 一致）；probe 分拣后的 437 例
+> ReleaseFast 全量**待复验**。`methodchain-arena-cross` 的预存在崩溃
 > （见 item 10）随僵尸槽根治消失（纵深防御见 0a63a989）。probe 双模式 118/13 一致。
 
 | 编译预算 | pass | reject | runfail | timeout | crash | total |
 |---|---|---|---|---|---|---|
-| 60s（默认） | 201 | 119 | 0 | 0 | 0 | 320 |
-| 900s | 201 | 119 | 0 | 0 | 0 | 320 |
+| 60s（默认） | 324 | 113 | 0 | 0 | 0 | 437 |
+
+> 900s 对等性（曾与 60s 逐项一致）待下轮复验。
 
 **结论：预算已不是判定旋钮。** B1 修前，崩溃例先白跑 300–900s 再 SIGABRT，小预算会把 `crash`
 显示成 `timeout`（900s 见 68、300s 见 10、60s 见 2）；B1 修后剩余各例均在预算内快速失败，
@@ -41,8 +44,8 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 
 | suite | 结果 |
 |---|---|
-| `tests-reject/`（19 例，reverse） | 19 REJECT / 0 其它，全绿 |
-| `tests-probe/` | 118 pass / 13 reject（+1 pinned runfail 见 item17），双模式一致 |
+| `tests-reject/`（31 例，reverse） | 31 REJECT / 0 其它，全绿 |
+| `tests-probe/` | 已退役（2026-09-12 分拣完毕）；仅剩 item17 pinned 红例，无 suite 计数 |
 | `tests-bug/` | 3 reject（在账症状，符合预期） |
 
 ---
@@ -171,7 +174,7 @@ B4/B5 修后 **189/126/5/0/0**）。剩余各例均在预算内快速失败，�
 
 ## 3. `tests-reject/` 与 z-pass 语义对不上（假绿）
 
-19 例中 9 例的 `// error:` 注解与实际首错完全一致（4 例新增迁入在迁入时按矩阵原文逐字核对）。**DIFF 不是失败**（它们确实被
+31 例中新迁入 13 例的 `// error:` 注解与实际首错逐字核对一致（12 守卫＋1 NYI 暂定）。**DIFF 不是失败**（它们确实被
 拒绝），但拒绝理由与用例本意不符，属"因为错误的原因通过"——一旦上游顺序变化就会
 静默变绿。
 
@@ -349,7 +352,7 @@ arity/字段错误而非本意错误。
 ## 6. 复现命令
 
 ```bash
-./work/run-reject.sh                                        # 19 例，应全 REJECT
+./work/run-reject.sh                                        # 31 例，应全 REJECT
 ./work/run-tests.sh                                         # 真实水位（默认 60s 已足够）
 ./work/run-tests.sh -j1 zip-for-cross                        # 原 B5 形状，现应 PASS
 ./work/run-tests.sh -j1 slice-param-mut-cross                # 原 B4 形状，现应 PASS

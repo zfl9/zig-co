@@ -1,8 +1,9 @@
 # tests-probe -- probe staging area (version-controlled)
 
 > A probe = an untriaged tricky-construct minimal repro. **What is not promoted is not booked;
-> this directory is routinely emptied.** Currently holds the z-pass stage probes (see the
-> "z-pass probes" section below).
+> this directory is routinely emptied.** Retired 2026-09-12: 118 PASS -> tests/ (all stayed
+green), 13 REJECT -> tests-reject/ (12 guards + 1 NYI tentative); remains only the
+> item17 pinned red case (cancel-defer-unwind) plus docs.
 
 ## Triage flow (finalized in V73.5)
 
