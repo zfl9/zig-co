@@ -22,11 +22,15 @@
 # not be pinned as if they were guard messages.
 #
 # Verdicts per case:
-#   OK        every annotation matched a distinct error line
+#   OK        every annotation matched a distinct error line (listed only with -v)
 #   MISMATCH  some annotation had no unused error line to match (stale wording, or a subject
-#             the compiler no longer rejects); exit status 1
-#   NOANN     the case carries no `// error:` annotation at all; exit status 1
+#             the compiler no longer rejects); printed, exit status 1
+#   NOANN     the case carries no `// error:` annotation at all; printed, exit status 1
 #   NOFILE    a log exists but its case file is gone (stale transcript); informational
+#
+# Output: one line per failure plus a single closing line, so a caller can tail the log and
+# still see the matrix summary above it (the matrix prints its own summary before this check
+# runs). -v adds the header, the per-case OK lines and the uncovered error lines.
 #
 # Why: the reject cases are the guards' specification, and their rot class (wording drift,
 # argument counts changing, subjects another check now preempts) is invisible to the matrix,
@@ -72,7 +76,9 @@ noann_cases=0
 nofile_cases=0
 uncovered_total=0
 
-echo "=== reject annotation check (logs: $LOG_DIR) ==="
+if [ "$VERBOSE" = yes ]; then
+    echo "=== reject annotation check (logs: $LOG_DIR) ==="
+fi
 shopt -s nullglob
 for log in "$LOG_DIR"/t_*.c.log; do
     name="$(basename "$log" .c.log)"
@@ -143,7 +149,7 @@ for log in "$LOG_DIR"/t_*.c.log; do
 
     if [ "$case_bad" = yes ]; then
         mismatched_cases=$((mismatched_cases + 1))
-    else
+    elif [ "$VERBOSE" = yes ]; then
         note=""
         if [ "$first_annotation_error_index" -gt 0 ]; then
             note="  (first annotation matched log error #$((first_annotation_error_index + 1)))"
@@ -153,9 +159,14 @@ for log in "$LOG_DIR"/t_*.c.log; do
     fi
 done
 
-echo "=== summary: cases=$cases annotations=$ann_total matched=$ann_matched" \
-    "uncovered=$uncovered_total mismatch_cases=$mismatched_cases" \
-    "noann_cases=$noann_cases nofile_cases=$nofile_cases ==="
+verdict=OK
 if [ "$mismatched_cases" -ne 0 ] || [ "$noann_cases" -ne 0 ]; then
+    verdict=FAIL
+fi
+printf 'annotation check: %s  cases=%d annotations=%d matched=%d uncovered=%d' \
+    "$verdict" "$cases" "$ann_total" "$ann_matched" "$uncovered_total"
+printf ' mismatch=%d noann=%d nofile=%d (logs: %s)\n' \
+    "$mismatched_cases" "$noann_cases" "$nofile_cases" "$LOG_DIR"
+if [ "$verdict" = FAIL ]; then
     exit 1
 fi

@@ -110,9 +110,11 @@ land with the closeout commit.
 
 `./work/run-reject.sh` also runs `./work/tools/check-reject-annotations.sh` automatically against the
 transcript it just produced, so the suite is red when an annotation no longer matches the compiler
-output (it costs nothing: only logs already on disk are parsed). Each `// error:` line must be
-produced by a *distinct* log error line (one log line can never satisfy two annotations), order is
-irrelevant, and uncovered log errors are reported as a count (listed with `-v`) without failing the
-check, since cascades are expected. The matrix itself only prints the first error line plus a
+output (it costs nothing: only logs already on disk are parsed). The check stays quiet on success:
+its only default line is `annotation check: OK  cases=... mismatch=0 ...`, so the matrix summary
+printed just above it stays visible in a `tail`. Each `// error:` line must be produced by a *distinct* log error
+line (one log line can never satisfy two annotations), order is irrelevant, and uncovered log errors
+are reported as a count (per-case lines and the uncovered list need `-v`) without failing the check,
+since cascades are expected. The matrix itself only prints the first error line plus a
 `[+N more error line(s)]` suffix, so this check is what keeps annotations from drifting (wording
 changes, argument counts, subjects that another check now preempts).

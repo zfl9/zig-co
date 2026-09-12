@@ -15,7 +15,8 @@ export ZIG_CO_SUITE_MODE="reverse"
 "$SCRIPT_DIR/run.sh" "$@"
 status=$?
 run_link="$SCRIPT_DIR/log/run-reject"
-echo ""
+# No blank line before the check: the check prints a single line on success, so the matrix
+# summary stays adjacent to it at the end of the log (a `tail` sees both).
 if [ -d "$run_link" ]; then
     "$SCRIPT_DIR/tools/check-reject-annotations.sh" "$run_link" || status=1
 else
