@@ -211,12 +211,12 @@ B4/B5 修后 **189/126/5/0/0**）。剩余各例均在预算内快速失败，�
 
 注解与实际首错逐字核对：**DIFF 不是失败**（它们确实被拒绝），但拒绝理由与用例本意不符，属"因为错误的原因通过"——一旦上游顺序变化就会
 静默变绿。2026-09-12 处置：6 个 `rej-async-*` 用例已**整组删除**（它们跑的是上游代码路径，不属 z 扩展守卫，
-且 4 例注解与首错不符；证据链与理由见 `tests-reject/README.md` 的同名注记），下表只剩真正属于本仓守卫的失配项。
+且 4 例注解与首错不符；证据链与理由见 `tests-reject/README.md` 的同名注记），原表只剩真正属于本仓守卫的失配项——两行均已于 2026-09-13 销账（见下）。
 
-| 用例 | `// error:` 注解 | 实际首错 | 性质 |
-|---|---|---|---|
-| `rej-zcall-in-plain-fn` | `z_call can only be used inside a z_fn` | `z_fn must contain z_call or @yield` | 拒的是别处的 `z_fn` 定义 |
-| `rej-call-zmodifier` | `expected expression, found '.'` | 同左（一致） | **驱动是 master 旧 API**（见下） |
+**2026-09-13 销账**：原表两行均已处置——`rej-zcall-in-plain-fn` 的注解改为同时携带两条实错
+（`z_call outside z_fn` + `z_fn must contain z_call or @yield`）；`rej-call-zmodifier` 的驱动改为当前
+z-pass API（两参 `@resume`、`t.state.done`）并补上 `ztask_meta`，使语法错修后不会变成 arity/字段
+失配。自此全部 reject 用例的注解与实测首错一致（`run-reject.sh` 自动对账：`mismatch=0`）。
 
 一致（OK）：`rej-call-zmodifier`、`rej-zcall-plain-callee`；`rej-call-auto-zfn` 的注解与内注已于
 2026-09-12 修正（隐藏参数为 **3 个尾部无名指针** task/frame/result，`z_hidden_param_count = 3`），
@@ -226,13 +226,12 @@ B4/B5 修后 **189/126/5/0/0**）。剩余各例均在预算内快速失败，�
 `rej-spawn-not-zfn`/`rej-task-in-plain-fn`/`rej-yield-in-plain-fn` 的注解文字已于同日对齐实测首错
 （`@spawn target must be a z_fn` / `@task outside z_fn` / `@yield outside z_fn`）。
 
-同日处置 `rej-zfn-recursive`：原例首错是 `z_fn cannot mix z_call and @yield`（递归根本没被测到），因为体内既有
-`z_call` 又有 `@yield`。去掉 `@yield`（保留自递归 `z_call`）并补 `ztask_meta`（原先首错是 `@spawn target must
-return ResultType 'void', found 'u32'` 的无关失配）后，首错与实测一致：
-`TODO (LLVM): z_call marker reached codegen (z_lower NYI)` —— 即**当前没有专用的“递归 z_fn”诊断**：
-`z_lower` 的重入 cycle guard （`z_expand_active`，“recursive z_call re-entry means skip”）把形状拒掉，
-marker 漏到 codegen 被 pass backstop 兜住。拒得优雅（不 crash），但消息不点名递归；因此该例在 README 中
-从 “by-design guards” 改归 “NYI backstop” 组，并把它当作诊断质量改进项（待实现专用消息）。
+`rej-zfn-recursive`（2026-09-12 定性 → 2026-09-13 收官）：首错原为无关的 `z_fn cannot mix z_call and
+@yield`（体内既有 `z_call` 又有 `@yield`，递归根本没被测到），补 `ztask_meta` / 去 `@yield` 后暴露
+的真实问题是 marker 漏到 codegen 且**无专用诊断**（`z_lower` 重入环守卫静默 decline）。现已实现
+Sema 侧 z_call 边图 + 闭环调用点诊断（`recursive z_fn is not supported`，直接与间接环均覆盖，
+见 item 20），该例与新增的间接环例（`rej-zfn-recursive-indirect.zig`）一起从 Tentative 移入
+by-design guards，注解同步为新消息。
 
 新增覆盖面（2026-09-12）：`.z_call` 作为 `@call` modifier 原本只在**语法层**被拦（`z_call` 是关键字，
 parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从未被跑到。补例
@@ -242,17 +241,12 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
 规则不会先于 modifier 诊断触发。
 （已退役的 `rej-defer-yield-cross` 被 `rej-defer-suspend`/`rej-errdefer-suspend` 取代，此处不再列。）
 
-### 3.1 旧 API 残留在 reject 驱动里
+### 3.1 旧 API 残留在 reject 驱动里（2026-09-13 已修）
 
-`rej-call-zmodifier` 的 `main` 仍是 master 形态：
-
-```zig
-while (@resume(rt) != 1) {}   // 单参（z-pass 要求 @resume(t, arg)）
-if (rt.result != 5) …          // rt.result 字段在 z-pass 不存在（改为 t.state.done）
-```
-
-因首错发生在更早的语义检查，这些旧写法未被暴露；一旦首错被"修掉"，用例会转为
-arity/字段错误而非本意错误。
+`rej-call-zmodifier` 的 `main` 原为 master 形态（单参 `@resume(rt)`、`rt.result` 字段）。因首错发生在
+更早的语法检查，这些旧写法从未被暴露；一旦首错被修掉，用例会转为 arity/字段错误而非本意错误。
+已对齐为当前 API：`while (rt.state == .yielded) @resume(rt, .{});`，并补上 `ztask_meta`（R = u32）。
+复验：`run-reject.sh zmodifier` 2/2 拒绝、注解对账 0 mismatch，首错仍为 `expected expression, found '.'`。
 
 ---
 
