@@ -4110,6 +4110,42 @@ const PlantCtx = struct {
     is_flat_line: bool,
 };
 
+/// Segment-flow membership: whether `inst` is emitted as part of `segment`'s flow. True for a
+/// top-level member, and for a member of a recognized early-return container's predicate
+/// chain: emitSegFlow splices that chain into the segment at the container's position, so
+/// chained instructions are emitted (and remapped together with marker spill values) right
+/// there. Membership decides marker availability: in-segment uses take the else-head child
+/// value directly, anything else needs the frame slot. The marker-use gate and the emission
+/// must agree, so both call this. Value spills (non-marker) keep the plain top-level test:
+/// their use points are registered by the gate from top-level members only, so a chain-internal
+/// value use stays unregistered and fails loud on the final assert instead of being remapped
+/// to a slot this segment never stores.
+fn zSegFlowHolds(
+    sema: *const Sema,
+    survey: *const PlantSurvey,
+    segment: []const Air.Inst.Index,
+    inst: Air.Inst.Index,
+) bool {
+    for (segment) |member| {
+        if (member == inst) return true;
+        var is_early_ret = false;
+        for (survey.early_rets.items) |early_ret| {
+            if (early_ret.block == member) {
+                is_early_ret = true;
+                break;
+            }
+        }
+        if (!is_early_ret) continue;
+        const block_extra = airViewOf(sema).extraData(Air.Block, dataOf(sema, member).ty_pl.payload);
+        var chain = bodyRefOf(
+            sema,
+            bodyOf(sema.air_extra.items, block_extra.end, block_extra.data.body_len),
+        ).range(0, block_extra.data.body_len - 1);
+        while (chain.next()) |chain_member| if (chain_member == inst) return true;
+    }
+    return false;
+}
+
 /// Segment-flow expansion: splices a pure instruction list into the emission
 /// stream, expanding early-return predicate chains at their expansion points.
 /// Everything but the list arrives via ctx (unwrapped at the header); the list
@@ -7423,15 +7459,15 @@ fn plantSurveyShape(
                     }
                     try survey.spill_uses.append(gpa, .{ .user = user, .value = site_marker });
                     // Early segments / elsewhere -> rejected (post-segments + tail ret admitted
-                    // after registration).
+                    // after registration). Membership counts the early-return container's
+                    // predicate chain as part of the segment it sits in (see zSegFlowHolds).
                     if (user == survey.z_ret) continue;
                     var in_later = false;
                     for (site_idx..survey.segments.items.len) |j| {
-                        for (survey.segments.items[j].items) |member| if (member == user) {
+                        if (zSegFlowHolds(sema, survey, survey.segments.items[j].items, user)) {
                             in_later = true;
                             break;
-                        };
-                        if (in_later) break;
+                        }
                     }
                     if (!in_later) return .rejected;
                 },
@@ -8785,10 +8821,8 @@ fn plantFlatSegments(
                     for (survey.spill_uses.items) |fetch_use| {
                         if (fetch_use.value != spill_mark.marker) continue;
                         if (fetch_use.user == survey.z_ret) continue;
-                        for (survey.segments.items[prev_seg_idx].items) |member| if (member == fetch_use.user) {
+                        if (zSegFlowHolds(sema, survey, survey.segments.items[prev_seg_idx].items, fetch_use.user))
                             try fetch_users.append(gpa, fetch_use.user);
-                            break;
-                        };
                     }
                     if (fetch_users.items.len == 0) continue;
                     const marker_child_ty = survey.sites.items[spill_mark.site_idx].child_r_ty;
@@ -9035,10 +9069,8 @@ fn plantFlatSegments(
                         try fetch_users.append(gpa, fetch_use.user);
                         continue;
                     }
-                    for (survey.segments.items[last_seg].items) |member| if (member == fetch_use.user) {
+                    if (zSegFlowHolds(sema, survey, survey.segments.items[last_seg].items, fetch_use.user))
                         try fetch_users.append(gpa, fetch_use.user);
-                        break;
-                    };
                 }
                 if (fetch_users.items.len == 0) continue;
                 const marker_child_ty = survey.sites.items[spill_mark.site_idx].child_r_ty;
@@ -9270,12 +9302,7 @@ fn plantElseTail(
                 if (spill_use.user == survey.z_ret and k + 1 == survey.sites.items.len)
                     continue; // Last-station
                 // tail ret = in-segment
-                var in_own_segment = false;
-                for (survey.segments.items[k].items) |member| if (member == spill_use.user) {
-                    in_own_segment = true;
-                    break;
-                };
-                if (!in_own_segment) {
+                if (!zSegFlowHolds(sema, survey, survey.segments.items[k].items, spill_use.user)) {
                     has_cross_seg = true;
                     break;
                 }
@@ -9365,10 +9392,8 @@ fn plantElseTail(
                     if (k + 1 == survey.sites.items.len) try use_list.append(gpa, spill_use.user);
                     continue;
                 }
-                for (survey.segments.items[k].items) |member| if (member == spill_use.user) {
+                if (zSegFlowHolds(sema, survey, survey.segments.items[k].items, spill_use.user))
                     try use_list.append(gpa, spill_use.user);
-                    break;
-                };
             }
             if (use_list.items.len == 0) continue;
             const marker_child_ty = survey.sites.items[marker_spill.site_idx].child_r_ty;
