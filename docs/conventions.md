@@ -131,6 +131,9 @@
 
 - 每轮收口：progress.md 补章节 + tests-bug/README 同步 + **全量矩阵全绿**
   → commit → push（`git push origin master`）。
+- **`git commit --only` 与重命名**：`--only` 只提交被点名路径的差异。`git mv A B` 在索引里是
+  "新增 B ＋ 删除 A"，只点名 B 会形成"新增 B、A 仍在"的半吊子提交（删除留在暂存区）——
+  重命名提交必须**同时点名新旧两个路径**。
 - 交接文档收纳 `docs/sessions/YYYY-MM-DD-*.md`（按日归档，见 `docs/README.md`），收口状态必须写明
   HEAD、矩阵数（`pass=N fail=0`）、在账清单、下一步精确坐标。
 
