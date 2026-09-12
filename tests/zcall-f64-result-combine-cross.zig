@@ -1,8 +1,6 @@
-// BOOKED GAP (2026-09-12, G3 z_call-marker NYI, float-result subfamily): a single
-// anytype-f64 z_call whose result feeds @intFromFloat leaves the marker unlowered
-// (`TODO (LLVM): z_call marker reached codegen`). Bisection: u32+u8 combine passes
-// (P5), u32+f64 combine fails (P8); single f64 call + convert fails (this file, P13).
-// Same-instance-twice and explicit-comptime-T callees are unaffected.
+// A single anytype-f64 z_call whose result feeds @intFromFloat.
+// Coverage: float-to-int conversion of a cross-segment z_call result
+// (zCompScalarDataOk admits the int_from_float family at the segment data gate).
 const std = @import("std");
 pub const ztask_meta = struct {
     pub const ResultType = u32;

@@ -6,7 +6,7 @@ pub const ztask_meta = struct {
 // Generic ?T / []const T returns: ?T half via @spawn, both halves via z_call from a
 // call-flavor root (R = ?u32, matching the gate; the slice half is gate-free as a callee).
 // Coverage: the generic return body's has_ret_ty_body branch on both paths.
-// (Reading .len off the slice result is a booked z_lower gap, see zcall-slice-len-cross.)
+// (Post-station early return is a booked z_lower gap, see zcall-post-early-ret-cross.)
 z_fn optRet(comptime T: type, v: T) ?T {
     _ = @yield();
     return v;

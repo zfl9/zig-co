@@ -3412,6 +3412,20 @@ fn loopArmDataOk(tag: Air.Inst.Tag) bool {
     };
 }
 
+/// Straight-line segment admission for recomputable scalar data beyond compPureData:
+/// float-to-int conversion (all safety/optimize variants; mode-dependent emission, the
+/// check re-runs identically per segment from spilled operands) and slice-length
+/// projection (pure derivation, same class as bitcast). Kept out of compPureData so the
+/// other gates' admission surface stays unchanged.
+fn zCompScalarDataOk(tag: Air.Inst.Tag) bool {
+    return switch (tag) {
+        .int_from_float, .int_from_float_optimized, .int_from_float_safe,
+        .int_from_float_optimized_safe, .slice_len,
+        => true,
+        else => false,
+    };
+}
+
 // ==== Part 10: early-exit family (ZEarlyExit/zEarlyRetOf/zCatchOf/...) ====
 /// early-exit: recognize the single early block before the first station (read-only,
 /// zero mutation; other shapes -> null, the gate rejects as-is). Shape: void block
@@ -6165,7 +6179,7 @@ fn plantSurveyShape(
                 // control, same class as bitcast). surgical: open only the main-scan gate
                 // (in-segment direct links), compPureData untouched (D pure-shape clone gate
                 // untouched).
-                if (!compPureData(inst_tag) and inst_tag != .store and
+                if (!compPureData(inst_tag) and !zCompScalarDataOk(inst_tag) and inst_tag != .store and
                     inst_tag != .store_safe and inst_tag != .call and
                     inst_tag != .wrap_errunion_payload and
                     inst_tag != .wrap_errunion_err and

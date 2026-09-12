@@ -5,7 +5,7 @@ tests-reject/ = by-design guards; tests/ = green; this directory = everything aw
 disposition. Follow-up topic: work each group below and either fix the compiler,
 pin the guard to tests-reject/, or repair the test.
 
-## Current status (run-tests 437 matrix + 2026-09-12 z_call bisection): **115 files on the books**
+## Current status (run-tests 437 matrix + 2026-09-12 z_call bisection): **114 files on the books**
 
 ## Groups (by first-error symptom)
 
@@ -33,14 +33,13 @@ nested-generic-cross-only-inner nested-generic-cross-only-outer plain-call-gener
 spin-handshake-poll stress-deep-chain stress-yield-zcall-mix-cross zcall-seq-order
 zfn-comptime-type-zcall-cross zfn-loop-plain-call zfn-loop-spawn-pool zfn-loop-std-call
 
-### G3 marker NYI (29): `TODO (LLVM): z_* marker reached codegen`
+### G3 marker NYI (28): `TODO (LLVM): z_* marker reached codegen`
 z_lower backstop hits, by marker:
-- z_call (19): branch-promote-if-else cancel-in-loop control-loop-continue-label
+- z_call (17): branch-promote-if-else cancel-in-loop control-loop-continue-label
   control-while-opt-iter errdefer-cancel-cross inlinefor-zcall labeled-block-break-zcall
   multi-task-loop-zcall net-retry net-timeout-cancel opt-if-capture-orelse shadowed-const-cross
   taggedunion-local-cross task-pointer zcall-in-if-return zcall-nested-3depth zcall-switch-enum-payload
-  zcall-f64-result-combine-cross (float result feeds @intFromFloat)
-  zcall-slice-len-cross (.len read on a cross-segment slice result)
+  zcall-post-early-ret-cross (early return after a z_call; pre-station is green)
 - z_yield (8): array-union-cross asm-cross atomic-store-cross cancel-basic opt-opt-ptr-cross
   optional-ptr-cross vector-shuffle-splat zfn-erru-cancel
 - z_resume (2): stress-100-tasks task-alloc-count

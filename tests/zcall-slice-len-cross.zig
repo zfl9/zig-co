@@ -1,8 +1,6 @@
-// BOOKED GAP (2026-09-12, G3 z_call-marker NYI, slice-field-use subfamily): a .len
-// read on a z_call-result slice crossing segments leaves the marker(s) unlowered
-// (`TODO (LLVM): z_call marker reached codegen`; in the two-call shape BOTH markers
-// die). Bisection: single ?T call passes (P4), single slice call passes (P6),
-// discard-both passes (P7), return-o passes (P10); any .len read fails (P9/P11/this file).
+// A .len read on a z_call-result slice crossing segments.
+// Coverage: slice-length projection of a cross-segment z_call result
+// (zCompScalarDataOk admits slice_len at the segment data gate).
 const std = @import("std");
 pub const ztask_meta = struct {
     pub const ResultType = u32;

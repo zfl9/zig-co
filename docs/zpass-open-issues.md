@@ -9,9 +9,9 @@
 
 ## 0. 当前水位
 
-### 0.1 `tests/`（330 例，forward，全绿）
+### 0.1 `tests/`（332 例，forward，全绿）
 
-当前水位（泛型 4 例转正后，`run-tests.sh` 全量）：**330 pass / 0 reject / 0 runfail / 0 crash**。
+当前水位（G3 双缺口修复后，`run-tests.sh` 全量）：**332 pass / 0 reject / 0 runfail / 0 crash**。
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
 > P1 逐例定性（见 §5.6）后 1 例转 pass（task-ptr 用例期望过期），2 例 OOM 用例经
@@ -29,7 +29,7 @@
 
 | 编译预算 | pass | reject | runfail | timeout | crash | total |
 |---|---|---|---|---|---|---|
-| 60s（默认） | 324 | 0 | 0 | 0 | 0 | 324 |
+| 60s（默认） | 332 | 0 | 0 | 0 | 0 | 332 |
 
 > 900s 对等性（曾与 60s 逐项一致）待下轮复验。
 
@@ -46,7 +46,7 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 |---|---|
 | `tests-reject/`（27 例，reverse） | 27 REJECT / 0 其它，全绿 |
 | `tests-probe/` | 已退役（2026-09-12 分拣完毕）；仅剩 item17 pinned 红例，无 suite 计数 |
-| `tests-bug/` | 113 例 triage inbox（G1-G5 分组，见其 README），后续专题逐组解决 |
+| `tests-bug/` | 114 例 triage inbox（G1-G5 分组，见其 README；G3 z_call 18 含新立 post-early-ret） |
 
 ---
 
