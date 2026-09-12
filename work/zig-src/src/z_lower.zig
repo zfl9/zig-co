@@ -3414,13 +3414,14 @@ fn loopArmDataOk(tag: Air.Inst.Tag) bool {
 
 /// Straight-line segment admission for recomputable scalar data beyond compPureData:
 /// float-to-int conversion (all safety/optimize variants; mode-dependent emission, the
-/// check re-runs identically per segment from spilled operands) and slice-length
+/// check re-runs identically per segment from spilled operands), int-to-float
+/// conversion (single variant, no safety check exists) and slice-length
 /// projection (pure derivation, same class as bitcast). Kept out of compPureData so the
 /// other gates' admission surface stays unchanged.
 fn zCompScalarDataOk(tag: Air.Inst.Tag) bool {
     return switch (tag) {
         .int_from_float, .int_from_float_optimized, .int_from_float_safe,
-        .int_from_float_optimized_safe, .slice_len,
+        .int_from_float_optimized_safe, .float_from_int, .slice_len,
         => true,
         else => false,
     };

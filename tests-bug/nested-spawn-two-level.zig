@@ -1,4 +1,9 @@
 // [V77] Nested spawn tree: @spawn a subtask inside a z_fn body (root-cause fix).
+// 2026-09-12 verdicts: (1) the ResultType gate also constrains INNER spawns (leaf R
+// u32 -> !u32, one line; unit-scoped meta admits one root type); (2) BLOCKED on a
+// missing lowering path: no pass claims a z_fn body containing z_spawn (leaf gate
+// bans spawn, compositor gate demands z_call, drive gate demands plain fn).
+// Minimal !u32-unit spawn itself is green (tmp-q4). Awaits drive-layer spawn-in-zfn.
 // History: the symtab crash was closed by the V73 A-G fixes; the runtime infinite loop (the subtask
 // completion
 // signal was not returned) was fixed alongside by V76/V77 (normalized type resolution during replay plus
@@ -9,7 +14,7 @@ pub const ztask_meta = struct {
     pub const ResultType = error{OutOfMemory}!u32;
     pub const ResumeArg = struct {};
 };
-z_fn leaf(x: u32) u32 {
+z_fn leaf(x: u32) error{OutOfMemory}!u32 {
     _ = @yield();
     return x * 10;
 }

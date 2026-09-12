@@ -9,9 +9,9 @@
 
 ## 0. 当前水位
 
-### 0.1 `tests/`（332 例，forward，全绿）
+### 0.1 `tests/`（337 例，forward，全绿）
 
-当前水位（G3 双缺口修复后，`run-tests.sh` 全量）：**332 pass / 0 reject / 0 runfail / 0 crash**。
+当前水位（G5 四例转正后，`run-tests.sh` 全量）：**337 pass / 0 reject / 0 runfail / 0 crash**。
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
 > P1 逐例定性（见 §5.6）后 1 例转 pass（task-ptr 用例期望过期），2 例 OOM 用例经
@@ -29,7 +29,7 @@
 
 | 编译预算 | pass | reject | runfail | timeout | crash | total |
 |---|---|---|---|---|---|---|
-| 60s（默认） | 332 | 0 | 0 | 0 | 0 | 332 |
+| 60s（默认） | 337 | 0 | 0 | 0 | 0 | 337 |
 
 > 900s 对等性（曾与 60s 逐项一致）待下轮复验。
 
@@ -46,7 +46,7 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 |---|---|
 | `tests-reject/`（27 例，reverse） | 27 REJECT / 0 其它，全绿 |
 | `tests-probe/` | 已退役（2026-09-12 分拣完毕）；仅剩 item17 pinned 红例，无 suite 计数 |
-| `tests-bug/` | 114 例 triage inbox（G1-G5 分组，见其 README；G3 z_call 18 含新立 post-early-ret） |
+| `tests-bug/` | 110 例 triage inbox（G1-G5 分组，见其 README；G5 剩 nested-spawn-two-level，spawn-in-zfn 未认领） |
 
 ---
 
@@ -346,6 +346,17 @@ arity/字段错误而非本意错误。
     `splititerator-ptr-cross`），零新增 reject。
 17. **cancel 回卷跳过用户 defer（待修，2026-09-12，实证）**：guard 点燃的 DONE 路不执行被切作用域的已注册 defer（`cancel-defer-mixed` 运行日志 0 字节，阳性对照正常；`plantDoneSegmentGuard`/`plantCancelGuard` 跳裸 DONE/`return .done`，新出口无 defer 体）。违反 spec §5.5.4（defer 链执行），真泄漏（fd/内存类 defer 全灭）。`tests-probe/cancel-defer-unwind.zig` 已 pin 正确语义（d1 恰跑一次、d2 从未注册故不跑、终局 `.canceled`），当前红在 `DeferD1Skipped`。修法待架构讨论（defer 体在 AIR 期后不可辨，需 Sema 侧标记或 pass 侧 drain 机制）；errdefer 在 cancel-done 路上不该跑，修时别带上（当前“全跳过”对 errdefer 歪打正着）。
 18. **cancel-drain 发射方案引发全量编译崩溃（待查，2026-09-12，已回退）**：为修 item17 而写的 6 文件改动（Zir 双 tag `z_defer_drain`/`z_defer_drain_end`＋AstGen 双发射器＋Sema side-table＋pass 接线）在 `--full` 干净重建后仍让**所有**用例（含纯普通 fn、无 defer 文件）在 `compiler_rt`/`std.zig` 命名空间扫描期崩溃（`getDeclaration` 处 tag＝`.declaration` 合法但 payload 读出垃圾）。已证伪：测试缓存、构建缓存、增量过期、发射逻辑（gdb 断点零命中＋事后 `if(false)` 钝化仍红）、`z_lower` 整块（回退仍红）；`ast-check -t` 证明 AstGen 产物正常，腐烂在 Sema 读阶段。二分进展（分支 `wip-drain-bisect`）：R1 掏空 AstGen（仅留 2689 arms）仍红，R2 掏空 Sema handler＋去 hook 仍红，R3 回退 print_zir 触发 exhaustiveness 构建失败（tags 仍在，不能单撤）。回退到 `d4ba5650`＋`--full` 即绿，实为改动所致，但全部 diff 已逐行审过、无邻行误伤。实现保存在本地分支 `wip-drain-crash`（含完整 z_lower 接线，未 push）；二分现场在 `wip-drain-bisect`。后续继续二分（Zcu／Zir 骨架），勿用宿主 zig 编译器。
+
+19. **compositor 段 remat 准入系列（2026-09-12，已修 3 项 + 新立 1 项）**：`z_lower` 直线段数据门
+    （原 9 行连写 `inst_tag != ...` 豁免表）重构为单一谓词 `zCompRematOk`＝`compPureData`＋`zCompScalarDataOk`
+    ＋段重放族（store/call/构造子/投影）；`zCompScalarDataOk` 新增 `int_from_float` 全变体（f64 例）、
+    `slice_len`（slice 例）、`float_from_int`（G5 two-types 例逼出）。修的三例均已毕业：
+    `zcall-f64-result-combine-cross`、`zcall-slice-len-cross`、G5 四例；tests 337/0 全量实测。
+    新立 `tests-bug/zcall-post-early-ret-cross`：station 段之后的 early return 未被 plant 段路由认领
+    （单 u32 call＋普通条件 early-null 即倒；station 前的 `bnd-early-ret` 是绿的）——属段路由活，
+    与门表不同层，需另排专题。G5 唯一残留 `nested-spawn-two-level`：门对齐后无 pass 认领含 `@spawn`
+    的 z_fn 体（leaf 门禁 spawn、compositor 门要求 z_call、drive 门要求普通 fn），阻塞于 drive 层
+    spawn-in-zfn，属架构级。
 
 ---
 

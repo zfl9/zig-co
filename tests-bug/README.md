@@ -5,7 +5,7 @@ tests-reject/ = by-design guards; tests/ = green; this directory = everything aw
 disposition. Follow-up topic: work each group below and either fix the compiler,
 pin the guard to tests-reject/, or repair the test.
 
-## Current status (run-tests 437 matrix + 2026-09-12 z_call bisection): **114 files on the books**
+## Current status (run-tests 437 matrix + 2026-09-12 triage): **110 files on the books**
 
 ## Groups (by first-error symptom)
 
@@ -48,11 +48,21 @@ z_lower backstop hits, by marker:
 Explicit limitation, needs an implementation plan or a guard pin.
 zfn-errunion-anytype-cross zfn-errunion-comptime-type-cross zfn-fs-write
 
-### G5 ResultType gate (5): `@spawn target must return ResultType ...`
-Spawn R vs unit ResultType mismatch; each needs a stale-vs-genuine verdict
-(some predate per-instance R resolution).
-nested-spawn-two-level ptr-param-family-cross slice-opt-cross-suspend zfn-anytype-two-params-cross
-zfn-generic-two-types-cross
+### G5 spawn-flavor blockers (1): gate-clean but unclaimed by any lowering path
+nested-spawn-two-level -- the ResultType gate was only the first wall: after aligning
+leaf's R with the unit ResultType (`!u32`), no pass claims a z_fn body containing
+@spawn (leaf gate bans spawn, compositor demands z_call, drive gate demands a plain
+fn), so its markers reach codegen. Drive-layer spawn-in-zfn is the missing piece.
+
+> `@spawn` inside a plain fn is green (`tests/spawn-oom-handling.zig`); the gap is
+> specifically the z_fn compositor driving a child task.
+
+> 2026-09-12: the other four G5 cases graduated. Each was a mismatched-R sibling whose
+> unit admits one root type; splits and call-flavor roots restored full coverage:
+> `ptr-param-family-cross` + `list-ptr-container-cross` (error-union half),
+> `slice-opt-cross-suspend` (u8 half via root), `zfn-anytype-two-params-cross`
+> (f64/i32 instances via root; f64 path forced the `float_from_int` segment admission),
+> `zfn-generic-two-types-cross` (u16 half via root).
 
 > Re-probe tool: `bash work/run-bug.sh [kw]` (replicates the run-probe four states over this directory).
 > 2026-09-03 progress: 2 CRASHes (errunion generics) fixed by V84 and promoted; cancel-comptime-cond

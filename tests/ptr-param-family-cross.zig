@@ -1,11 +1,9 @@
 // [R3 graduated] The pointer parameter family -- double pointer (**), const pointer (*const),
 // optional pointer (?*), container pointer (*ArrayList) across a suspend. All PASS.
-
+// (The error-union container half lives in list-ptr-container-cross with its own ResultType.)
 const std = @import("std");
 
 pub const ztask_meta = struct {
-    // Unit-scoped meta admits one root type (u32 here); the list_ptr scenario below
-    // keeps its error union and its spawn pins the gate (nothing deleted).
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };
@@ -33,16 +31,6 @@ z_fn opt_ptr(p: ?*u32) u32 {
     return 0;
 }
 
-// container pointer parameter (main's ArrayList; the z_fn appends and reads across a suspend)
-// NOTE: inferred error set explicitized (z_fn with inferred error set is rejected).
-z_fn list_ptr(gpa: std.mem.Allocator, list: *std.ArrayList(u32)) error{OutOfMemory}!u32 {
-    _ = @yield();
-    try list.append(gpa, 42);
-    var total: u32 = 0;
-    for (list.items) |v| total += v;
-    return total;
-}
-
 pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
     const gpa = gpa_state.allocator();
@@ -68,18 +56,6 @@ pub fn main() !void {
     const r3n = try @spawn(gpa, opt_ptr, .{null});
     while (r3n.state == .yielded) @resume(r3n, .{});
     if (r3n.state.done != 0) return error.OptPtrNullWant0;
-
-    // container pointer
-    var list: std.ArrayList(u32) = .empty;
-    defer list.deinit(gpa);
-    try list.append(gpa, 10);
-    try list.append(gpa, 20);
-    const r4 = try @spawn(gpa, list_ptr, .{ gpa, &list });
-    while (r4.state == .yielded) @resume(r4, .{});
-    const v4: u32 = try r4.state.done;
-    // 10+20+42 = 72
-    if (v4 != 72) return error.ListPtrWant72;
-    if (list.items.len != 3) return error.ListLenWant3;
 
     std.debug.print("ok: ptr param family\n", .{});
 }
