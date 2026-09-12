@@ -3440,6 +3440,11 @@ fn zCompRematOk(tag: Air.Inst.Tag) bool {
         .store, .store_safe, .call,
         .wrap_errunion_payload, .wrap_errunion_err,
         .ptr_add, .array_elem_val,
+        // Slice construction (ptr+len from an array pointer): pure ty_op derivation, no
+        // side effects, no control; re-running it per segment from an identical operand
+        // yields an identical value (same class as ptr_add/array_elem_val). Segments see
+        // it as a computed z_call argument source once Sema keeps the arg prefix in flow.
+        .array_to_slice,
         => true,
         else => false,
     };
