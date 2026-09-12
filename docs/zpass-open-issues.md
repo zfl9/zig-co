@@ -337,6 +337,7 @@ arity/字段错误而非本意错误。
     修法：`CfgSurvey.isLive`（body 成员 **或** lowering 合成指令）+ Walker 补
     `aggregate_init` 分支。7 例转绿（含 `methodchain-arena-cross`、
     `splititerator-ptr-cross`），零新增 reject。
+17. **cancel 回卷跳过用户 defer（待修，2026-09-12，实证）**：guard 点燃的 DONE 路不执行被切作用域的已注册 defer（`cancel-defer-mixed` 运行日志 0 字节，阳性对照正常；`plantDoneSegmentGuard`/`plantCancelGuard` 跳裸 DONE/`return .done`，新出口无 defer 体）。违反 spec §5.5.4（defer 链执行），真泄漏（fd/内存类 defer 全灭）。`tests-probe/cancel-defer-unwind.zig` 已 pin 正确语义（d1 恰跑一次、d2 从未注册故不跑、终局 `.canceled`），当前红在 `DeferD1Skipped`。修法待架构讨论（defer 体在 AIR 期后不可辨，需 Sema 侧标记或 pass 侧 drain 机制）；errdefer 在 cancel-done 路上不该跑，修时别带上（当前“全跳过”对 errdefer 歪打正着）。
 
 ---
 
