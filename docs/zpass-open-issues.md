@@ -9,9 +9,9 @@
 
 ## 0. 当前水位
 
-### 0.1 `tests/`（342 例，forward，全绿）
+### 0.1 `tests/`（343 例，forward，全绿）
 
-当前水位（z_task 直筒用户后，`run-tests.sh` 全量）：**342 pass / 0 reject / 0 runfail / 0 crash**。
+当前水位（`zfn-recursive-unused` 正例入册后，`run-tests.sh` 全量）：**343 pass / 0 reject / 0 runfail / 0 crash**。
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
 > P1 逐例定性（见 §5.6）后 1 例转 pass（task-ptr 用例期望过期），2 例 OOM 用例经
@@ -33,6 +33,10 @@
 > 增量（2026-09-12，见 item19 末段）：+3 pass（直筒作用域块内联、纯容器穿透、z_task 直筒用户；
 > `tests-bug/inlinefor-zcall`、`tests-bug/net-timeout-cancel`、`tests-bug/task-pointer` 转正），
 > 总数 339→342。
+>
+> 增量（2026-09-13，见 item20）：+1 pass（`zfn-recursive-unused`：两个互相 z_call 但不被任何代码
+> 路径引用的 z_fn —— 函数体不被分析就不记录 z_call 边，故递归诊断不误伤死代码；作为该诊断的
+> 边界钉子入册），总数 342→343。
 >
 > **note（ReleaseFast 全量）**：2026-09-12 复验：**342 pass / 0 reject / 0 runfail /
 > 0 crash**（Debug 全量同水位逐项一致；`ZIG_CO_ZFLAGS="-OReleaseFast"` 作用于被测用例
@@ -457,8 +461,9 @@ arity/字段错误而非本意错误。
     实测：`rej-zfn-recursive.zig` 在 23:22 报该消息（span 落在 `z_call fact(...)` 的 callee 上）；
     新增 `rej-zfn-recursive-indirect.zig` 在 29:19（`cycle_c` 调 `cycle_a`）报该消息，并附
     `referenced by: cycle_b → cycle_a` 链。两者均 graceful REJECT。
-    边界实测：**未被任何代码路径分析的环不会被拒**——探针（两个互相 z_call 的 z_fn 均未被 main
-    引用）PASS；函数体不被分析就不记录边，因此诊断面 = 会被分析的面，不误伤死代码。
+    边界实测：**未被任何代码路径分析的环不会被拒**——`tests/zfn-recursive-unused.zig`（正例钉：两个
+    互相 z_call 的 z_fn 均未被 main 引用）PASS；函数体不被分析就不记录边，因此诊断面 = 会被分析
+    的面，不会误伤死代码。
     保留：pass 侧静默 decline 仍是最后兜底（callee 非直接函数值、或边记录分配失败时不出诊断）。
     tests-reject 侧：该两例已从 “Tentative boundaries”（现 0 项）移入 by-design guards（24 文件）。
 
