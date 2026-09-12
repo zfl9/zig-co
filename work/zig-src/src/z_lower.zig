@@ -3426,6 +3426,22 @@ fn zCompScalarDataOk(tag: Air.Inst.Tag) bool {
     };
 }
 
+/// Straight-line segment membership: recomputable pure data (compPureData +
+/// zCompScalarDataOk) plus segment-replayed effects (var-slot stores, plain calls)
+/// and pure constructors/projections. Single predicate so the admission surface is
+/// spelled once; compPureData itself stays untouched for the other gates.
+/// (.wrap_optional already covered by compPureData, not repeated here.)
+fn zCompSegmentDataOk(tag: Air.Inst.Tag) bool {
+    if (compPureData(tag) or zCompScalarDataOk(tag)) return true;
+    return switch (tag) {
+        .store, .store_safe, .call,
+        .wrap_errunion_payload, .wrap_errunion_err,
+        .ptr_add, .array_elem_val,
+        => true,
+        else => false,
+    };
+}
+
 // ==== Part 10: early-exit family (ZEarlyExit/zEarlyRetOf/zCatchOf/...) ====
 /// early-exit: recognize the single early block before the first station (read-only,
 /// zero mutation; other shapes -> null, the gate rejects as-is). Shape: void block
@@ -6179,12 +6195,7 @@ fn plantSurveyShape(
                 // control, same class as bitcast). surgical: open only the main-scan gate
                 // (in-segment direct links), compPureData untouched (D pure-shape clone gate
                 // untouched).
-                if (!compPureData(inst_tag) and !zCompScalarDataOk(inst_tag) and inst_tag != .store and
-                    inst_tag != .store_safe and inst_tag != .call and
-                    inst_tag != .wrap_errunion_payload and
-                    inst_tag != .wrap_errunion_err and
-                    inst_tag != .wrap_optional and inst_tag != .ptr_add and
-                    inst_tag != .array_elem_val) return .rejected;
+                if (!zCompSegmentDataOk(inst_tag)) return .rejected;
                 // switch: post-container tail code (dbg/load) not collected - lowerCompSwitch
                 // emits tail code uniformly (post-block semantics); collecting would mis-emit
                 // Val-spill pre stores (use-before-def, zassert proves it).
