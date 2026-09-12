@@ -3,11 +3,10 @@ pub const ztask_meta = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };
-// 2026-09-12 bisection (probes, deleted): `.arg` / constant call args pass (green
-// zcall-nested uses constants; a 3-level all-.arg chain passes), while ANY computed
-// arg fails -- `z_call callee(k + 1)` with k a param, `callee(k * 1)`, and an arg folded
-// from a previous station's result. So the gap is the station-arg admission for
-// non-.arg/non-constant operands, not nesting depth.
+// Computed z_call args: the pass re-emits the station from the station table, so argument
+// sources must stay in the flow -- Sema keeps the argument-evaluation prefix and cuts only
+// the inner actor call itself (bisection 2026-09-12: .arg/constant args were the only
+// expressible kind while the whole interval was dropped).
 // Nested z_call depth 3 -- a->b->c, a three-level cross-segment result chain
 z_fn c(v: u32) u32 {
     _ = @yield();

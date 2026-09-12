@@ -14,7 +14,6 @@ z_fn callee() u32 {
 // Same family: `try z_call f(...)` -- its error path is an early return after the
 // station (probed separately: a pure compositor with one `try z_call` fails the same way).
 // Discovered while restoring the opt/slice dual-path root; unrelated to slice_len/f64.
-const std = @import("std");
 z_fn root() ?u32 {
     const v = z_call callee();
     if (v != 7) return null;
