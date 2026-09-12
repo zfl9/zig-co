@@ -10125,6 +10125,30 @@ fn Walker(comptime SemaPtr: type) type {
                 const extra_result = walker.extra(tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
                 return .{ .ok = operand_result.ok and extra_result.ok, .found = operand_result.found or extra_result.found };
             },
+            // asm: the Ref operands live in the extra record (output pointers first, then input
+            // values), so the generic "no Ref extra" arm would abstain and the callers read that
+            // as a decline (the same class of gap as the atomic store above). Walk the Ref table
+            // by hand: the clobber value is an interned constant and the source strings follow
+            // the Refs, so only the leading outputs_len + inputs_len entries are references.
+            .assembly => {
+                const ty_pl = datas[@intFromEnum(idx)].ty_pl;
+                const asm_extra = airViewOf(sema).extraData(Air.Asm, ty_pl.payload);
+                const ref_count: usize = @as(usize, asm_extra.data.flags.outputs_len) +
+                    asm_extra.data.inputs_len;
+                var all_ok = true;
+                var found = false;
+                for (0..ref_count) |k| {
+                    const ref_ptr = &sema.air_extra.items[asm_extra.end + k];
+                    const ref_result = walker.slot(
+                        @as(Air.Inst.Ref, @enumFromInt(ref_ptr.*)),
+                        walker.writableExtra(ref_ptr),
+                        ctx,
+                    );
+                    all_ok = all_ok and ref_result.ok;
+                    found = found or ref_result.found;
+                }
+                return .{ .ok = all_ok, .found = found };
+            },
             // pl_op+AtomicRmw extra:operand+extra.operand.
             .atomic_rmw => {
                 const data_ptr = &datas[@intFromEnum(idx)].pl_op.operand;
