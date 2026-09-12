@@ -5923,6 +5923,12 @@ fn plantSurveyShape(
     // single-layer skip, forbidden) + remaining items in dbg / pure data / store / z_call;
     // other shapes (nested control flow) keep the container -> false (legacy gone).
     // Arm-tail br targets are the container itself, so dropping whole arm bodies is safe.
+    // Straight-line scope blocks (void, no control flow, ending in a br back to themselves;
+    // comptime-unrolled loop bodies and similar Sema wrappers) take the second rule below:
+    // they are lexical scopes only, so their members splice into the surrounding flow as if
+    // written inline, and the stations among them surface to the main scan. Any outside br
+    // to such a block disqualifies it - the spliced members would gain a second,
+    // unconditional entry.
     {
         for (main_body) |body_member| {
             if (tags[@intFromEnum(body_member)] != .block) {
@@ -5965,6 +5971,40 @@ fn plantSurveyShape(
                 }
             }
             if (!shape_ok) {
+                // Straight-line scope block (see the rule description above): body
+                // members stay subject to the same per-item admission as the main scan, so
+                // no control flow slips past the shape gates, and the tail br must target
+                // this very block.
+                const scope_ok = blk: {
+                    if (container_body.len == 0) break :blk false;
+                    if (datas[@intFromEnum(body_member)].ty_pl.ty.toType().toIntern() != .void_type)
+                        break :blk false;
+                    const tail = container_body.at(container_body.len - 1);
+                    if (tags[@intFromEnum(tail)] != .br) break :blk false;
+                    if (datas[@intFromEnum(tail)].br.block_inst != body_member) break :blk false;
+                    var member_scan = container_body.range(0, container_body.len - 1);
+                    while (member_scan.next()) |member| {
+                        const tag = tags[@intFromEnum(member)];
+                        if (compPureData(tag) or isDbgDecoration(tag) or tag == .store or
+                            tag == .store_safe or tag == .@"z_call" or tag == .call or
+                            tag == .call_never_tail or tag == .call_always_tail or
+                            tag == .call_never_inline or tag == .dbg_var_ptr or
+                            tag == .dbg_var_val or tag == .dbg_arg_inline) continue;
+                        break :blk false;
+                    }
+                    const inst_count: u32 = @intCast(sema.air_instructions.len);
+                    for (0..inst_count) |cursor| {
+                        const other: Air.Inst.Index = @enumFromInt(cursor);
+                        if (other == tail) continue;
+                        if (tags[@intFromEnum(other)] != .br) continue;
+                        if (datas[@intFromEnum(other)].br.block_inst == body_member) break :blk false;
+                    }
+                    break :blk true;
+                };
+                if (scope_ok) {
+                    try norm_body.appendSlice(gpa, container_body.get()[0 .. container_body.len - 1]);
+                    continue;
+                }
                 try norm_body.append(gpa, body_member);
                 continue;
             }
