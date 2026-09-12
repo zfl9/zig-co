@@ -4607,3 +4607,23 @@ frame/suspend 的删除——与 port 审计 D=0 结论一致。
 
 **处置**：删除 6 例（reject 27→21：20 守卫 + 1 NYI backstop），修正根 `README.md`、`tests-reject/README.md`、
 本篇上方 v86 段与 `docs/zpass-open-issues.md` §3 的相关宣称；防复发机制（把"上游零删除"做成可复核检查项）待排期。
+
+## z_fn 直接调用守卫：绕过验证与诊断顺序修复（2026-09-12）
+
+**疑点**（用户提出）：隐藏尾参（task/frame/result）既然被 append 到 z_fn 签名，用户"故意把 3 个指针也传进去"是否
+就绕过"必须 z_call"的守卫？
+
+**实证**（探针 `tests-probe/bypass-*.zig`，已毕业为 `tests-reject/rej-call-hidden-args-{auto,plain}.zig`）：
+两条向量（`@call(.auto, z_fn, .{3, task, frame, result})`、普通调用 `z_fn(3, task, frame, null)`）均被拒：
+`error: function is a z_fn; call it with 'z_call'`。即守卫**与 arity 无关**，无绕过路径：
+`Sema.zirCall` 6832（arity 之前）与 `Sema.analyzeCall` 7918（非 `z_call` 操作）两处独立拦截，
+另有取址/fnptr 侧 `isZFn` 守卫（3619/6559/8290/29201）。
+
+**遗留的"low"点**：`@call` 的真实入口是 `.builtin_call` → `Sema.zirBuiltinCall`（25093），它在 25164 先做 stock
+arity 检查、再把 `operation = .@"@call"` 交给 `analyzeCall`，故 `@call(.auto, z_fn, .{3})` 报的是
+`expected 4 argument(s), found 1`——直接把隐藏参数个数外露。
+
+**修复**：在 `zirBuiltinCall` 的 arity 检查**之前**插入同一 z_fn 守卫（镜像 `zirCall`，含注释说明为何必须前置），
+诊断统一为 `function is a z_fn; call it with 'z_call'`。影响面：非 z_fn 被调用方零影响；z_fn + arity 不匹配由
+"arity 消息"变"守卫消息"；z_fn + arity 匹配原本在 `analyzeCall` 拦、现提前到同一消息；其余两处守卫不动。
+`rej-call-auto-zfn` 注解与内注、`docs/zpass-open-issues.md` §3 同步更新。验证：编译通过 + 三个守卫用例 reject + tests 子集复验（本改动不动 `z_call`/`@spawn` 路径）。

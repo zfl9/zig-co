@@ -198,8 +198,10 @@ B4/B5 修后 **189/126/5/0/0**）。剩余各例均在预算内快速失败，�
 | `rej-call-zmodifier` | `expected expression, found '.'` | 同左（一致） | **驱动是 master 旧 API**（见下） |
 
 一致（OK）：`rej-call-zmodifier`、`rej-zcall-plain-callee`；`rej-call-auto-zfn` 的注解与内注已于
-2026-09-12 修正（隐藏参数为 **3 个尾部无名指针** task/frame/result，`z_hidden_param_count = 3`，
-`@call` 走非 z 感知的 stock arity 计全量 → `expected 4 argument(s), found 1`）；
+2026-09-12 修正（隐藏参数为 **3 个尾部无名指针** task/frame/result，`z_hidden_param_count = 3`），
+并同日修复了诊断顺序：`zirBuiltinCall`（`@call` 的真实入口）在 stock arity 之前也插入同一守卫，
+故 `@call(.auto, z_fn, .{3})` 不再报 `expected 4 argument(s), found 1`，而是
+`function is a z_fn; call it with 'z_call'`（隐藏参数不再外露）；
 `rej-spawn-not-zfn`/`rej-task-in-plain-fn`/`rej-yield-in-plain-fn` 的注解文字已于同日对齐实测首错
 （`@spawn target must be a z_fn` / `@task outside z_fn` / `@yield outside z_fn`）。
 （已退役的 `rej-defer-yield-cross` 被 `rej-defer-suspend`/`rej-errdefer-suspend` 取代，此处不再列。）
