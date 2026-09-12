@@ -443,21 +443,24 @@ arity/字段错误而非本意错误。
     段准入面新增 `.aggregate_init`（纯构造、无副作用、同操作数可重算，print 的匿名 struct 形参
     即典型成员）。验证：tests 342/0 全绿、reject 27/27 未破、bug inbox 105。
 
-20. **递归 z_fn 缺专用诊断（待修，2026-09-12，实证）**：`tests-reject/rej-zfn-recursive.zig`
-    （自调用 `z_call fact(...)`）当前的用户可见错误是**通用 marker 兜底**——
-    `TODO (LLVM): z_call marker reached codegen (z_lower NYI)`，同时指向 `z_fn fact` 与 `main`
-    （取证过程——为何去掉 `@yield`、补 `ztask_meta`——见 §3 同名条目）。
-    真因：合成帧要嵌入每个 z_call 目标的帧，自调用即无限递归类型；compositor 展开解析 callee
-    帧时撞上**重入环守卫**（`z_expand_active.contains` → `return .rejected`/`false`，
-    `z_lower.zig` 5237/6276/6704/6799 四条路径）**静默退回**（无 `cfg split: TODO` 理由、无
-    rollback 日志），marker 存活 → codegen backstop。连带：`fact` 的帧未注册
-    （`dropFrameKeys`）→ `main` 的 `@spawn(fact)` 也编不出来（第二条错同源）。
-    期望：**专用诊断**，在调用点直说“recursive z_fn：合成帧会成为无限大小类型”（拒绝本身
-    正确，该程序语义上非法；问题只在消息不可诊断）。候选位点：Sema 的 z_call 分析处
-    （`zirZCall`，Sema.zig ~7295）对**直接自调用**判 `callee == 当前 z_fn` → `sema.fail(...)`；
-    互递归（A→B→A）需一条“进行中的 z_call 解析栈”（Sema 侧现无此结构；pass 侧的
-    `z_expand_active` 覆盖的是段解析而非调用链）。落地后：注解改成该消息、该行从 tests-reject 的
-    “Tentative boundaries” 移入 by-design guards；pass 侧静默 decline 保留为最后兜底。
+20. **递归 z_fn 专用诊断（已修，2026-09-12）**：原症状：`rej-zfn-recursive`（直接自调用）只报通用
+    marker 兜底 `TODO (LLVM): z_call marker reached codegen (z_lower NYI)`，同时指向 `z_fn fact` 与
+    `main`，不点名递归（取证过程——为何去掉 `@yield`、补 `ztask_meta`——见 §3 同名条目）。
+    **选定的修法（覆盖直接与间接环）**：Sema 侧建立 z_call 边图——`zirZCall` 解析出 callee 函数后
+    记录 `caller→callee`（`zcu.z_call_edges`，`comp.mutex` 保护，Zcu.deinit 释放），随后一次 DFS
+    判“从 callee 是否能沿已记录边回到 caller”；命中即在那条**闭合环的调用**的调用点报
+    `recursive z_fn is not supported`（与其它 z 语义诊断同风格：只声明不支持，不解释细节）。
+    为何不放在 pass：`z_expand_active` 重入环守卫确实能看到所有环，但 pass 既无调用点 src 也无法
+    优雅发用户诊断（`Sema.failWithOwnedErrorMsg` 需要一个 src，而 AIR 不带 src，`dbg_stmt` 已无
+    block 可映射）；Sema 侧则天然握有调用点。为何不是只判直接自调用：间接环（a→b→c→a）同样使
+    合成帧无限大，必须一并拒。
+    实测：`rej-zfn-recursive.zig` 在 23:22 报该消息（span 落在 `z_call fact(...)` 的 callee 上）；
+    新增 `rej-zfn-recursive-indirect.zig` 在 29:19（`cycle_c` 调 `cycle_a`）报该消息，并附
+    `referenced by: cycle_b → cycle_a` 链。两者均 graceful REJECT。
+    边界实测：**未被任何代码路径分析的环不会被拒**——探针（两个互相 z_call 的 z_fn 均未被 main
+    引用）PASS；函数体不被分析就不记录边，因此诊断面 = 会被分析的面，不误伤死代码。
+    保留：pass 侧静默 decline 仍是最后兜底（callee 非直接函数值、或边记录分配失败时不出诊断）。
+    tests-reject 侧：该两例已从 “Tentative boundaries”（现 0 项）移入 by-design guards（24 文件）。
 
 ### G3 z_call 剩余 13 例的形状分类（2026-09-12，`--verbose-air` 实测）
 
