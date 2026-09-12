@@ -4540,8 +4540,8 @@ cont label 走既有 `z_cont_id` 分配器（`z_cont_base` 起，静态跳转目
 - **`zUserRetTyOf`**：user-ret 查询（func → owner_nav → generic owner）从 `lowerLeaf` 内联块
   提为共享 helper，两处共用。
 
-**验证**：tests **208/112/0/0/0**（201 → 208，+16 pass —— 24 例 empty 类别里 16 例转绿，
-其余 8 例暴露为别的形状缺口）；probe **119/12**（1 例转绿）；reject 15/15；bug 3 reject；
+**验证**：tests **208/112/0/0/0**（201 → 208，+7 pass(订正:此前'+16/16 例'笔误,实际 pass 差 208-201=7,reject 差 119-112=7) —— 24 例 empty 类别里 7 例曾转绿，
+其余为别的形状缺口）；probe **119/12**（1 例转绿）；reject 15/15；bug 3 reject；
 **ReleaseFast 与 Debug 逐例一致**。
 
 **reject 分布随之更新**（112 例）：`z_fn cannot mix z_call and @yield` **62**（最大缺口，
@@ -4551,8 +4551,8 @@ ActorRet 类型错 5、IES 限制 3、`z_resume marker` 2、`@spawn` ResultType 
 ## 通宵总结（2026-09-12 凌晨 → 清晨）
 
 **起点**：tests 192/126/2/0/0（Debug）、ReleaseFast 多一例编译器崩溃。
-**终点**：tests **208/112/0/0/0**（Debug 与 ReleaseFast 逐例一致）、probe 119/12、reject
-15/15、bug 3 reject。**净增 16 pass、4 个 commit、0 回归。**
+**终点**(回退后订正)：tests **201/119/0/0/0**（Debug=ReleaseFast 总数一致）、probe 118/13、reject
+15/15、bug 3 reject。**净增 9 pass(192-201)、有效 4 个 commit(`90310afb` 已回退)、0 回归。**
 
 | 提交 | 内容 | 性质 |
 |---|---|---|
@@ -4560,7 +4560,7 @@ ActorRet 类型错 5、IES 限制 3、`z_resume marker` 2、`@spawn` ResultType 
 | `3e93706b` | done 路 cancel guard 前置到 S 段头（含 S_END） | 最后 2 例 runfail 转绿 |
 | `a963741d` | `plantElseTail` 同一 guard 对齐（共用 `plantCancelGuard`） | 语义补齐，零漂移 |
 | `0a63a989` | `airWrapErrUnion*` 不再假设 by-ref AIR 返回 ⇒ sret | ReleaseFast 崩溃的纵深防御 |
-| `90310afb` | empty z_fn 落地（AstGen 放行 + `lowerEmptyLeaf`） | 24 例类别里 16 例转绿 |
+| `90310afb` | empty z_fn 落地（AstGen 放行 + `lowerEmptyLeaf`） | **误修,已回退**(违反 spec 1.1,实为 +7 pass,见回退节） |
 
 **根因归类**（值得回看的三条）：
 1. **僵尸指令槽**：Sema 的 AIR 表 append-only，被取代的槽留着旧 tag/Data；flat scan
@@ -4577,6 +4577,14 @@ ActorRet 类型错 5、IES 限制 3、`z_resume marker` 2、`@spawn` ResultType 
 **未采纳的方案（已存档）**：全局中和僵尸槽（改 tag 为 `dbg_empty_stmt`）——31 例转
 reject，回退；台账 item 13 记了证据。
 
-**下一步（phase-2 ROI）**：台账 item 15 的分布表——**62 例 `z_call` × `@yield` 混用**
-（需组合 lowering）是最大单一缺口；其后 24 例 `z_call marker`、8 例 `z_yield marker`；
-item 16 的泛型 z_fn R 注册缺口 5 例。
+**下一步（phase-2 ROI）**：台账 item 15 的分布表——**54 例 `z_call` × `@yield` 混用**
+（需组合 lowering）是最大单一缺口；其后 24 例 `must contain`(blessed)、17 例 `z_call marker`、8 例 `z_yield marker`；
+item 16 的泛型 z_fn R 注册缺口 8 例。
+
+## empty z_fn 回退（2026-09-12，spec 1.1 为准）
+
+**结论先行**：`90310afb` 是误修，已整块回退。spec 总纲（`docs/zpass-final.md` 1.1节）原文："完全无 z 元素 -> 编译错"（无挂起点无意义）。纯普通 body 就该用普通 fn + 直接 call。AstGen 原来的 must contain 检查正是这条的实现；"测试即规约"只管 spec 没写死的灰区，本案以 spec 为准，`basic-done` 等 24 例的 reject 是 blessed 期望态。
+
+**回退方法**：`git checkout 90310afb^ -- work/zig-src/lib/std/zig/AstGen.zig work/zig-src/src/z_lower.zig`（按位恢复；已验证其后 commit 未再碰这两个源码文件）。共 199 行新增整体删除。
+
+**数字订正**：此前"+16/16 例"笔误 -> 实际 201 至 208 为 +7（reject 119 至 112 差 7）。回退后水位回到 201/119/0/0/0（Debug=ReleaseFast 总数一致，实测）；probe 118/13；reject 15/15；bug 3 reject。

@@ -11,22 +11,22 @@
 
 ### 0.1 `tests/`（320 例，forward）
 
-当前水位（empty z_fn 落地后，`run-tests.sh -j16`）：**208 pass / 112 reject / 0 runfail / 0 crash**。
+当前水位（empty 回退后，`run-tests.sh -j16`）：**201 pass / 119 reject / 0 runfail / 0 crash**。
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
 > P1 逐例定性（见 §5.6）后 1 例转 pass（task-ptr 用例期望过期），2 例 OOM 用例经
 > @spawn 错误路重做转 pass（见 item 9），6 例经僵尸槽/aggregate_init 根治转 pass
-> （见 item 12），最后 2 例 net runfail 经 done 路 cancel guard 修复转 pass（见 item 8），
-> 16 例 empty z_fn 经 `lowerEmptyLeaf` 转 pass（见 item 14）；剩 112 例 reject。
+> （见 item 12），最后 2 例 net runfail 经 done 路 cancel guard 修复转 pass（见 item 8）；
+> 剩 119 例 reject。（`90310afb` 的 empty 放行违反 spec 1.1，已回退，见 item 14。）
 >
-> **note（ReleaseFast 全量）**：`-OReleaseFast` 全量为 **208 pass / 112 reject /
-> 0 runfail / 0 crash**——与 Debug 逐例一致。`methodchain-arena-cross` 的预存在崩溃
-> （见 item 10）随之消失（并已加纵深防御）。probe 双模式 119/12 一致。
+> **note（ReleaseFast 全量）**：`-OReleaseFast` 全量为 **201 pass / 119 reject /
+> 0 runfail / 0 crash**——与 Debug 总数一致。`methodchain-arena-cross` 的预存在崩溃
+> （见 item 10）随僵尸槽根治消失（纵深防御见 0a63a989）。probe 双模式 118/13 一致。
 
 | 编译预算 | pass | reject | runfail | timeout | crash | total |
 |---|---|---|---|---|---|---|
-| 60s（默认） | 208 | 112 | 0 | 0 | 0 | 320 |
-| 900s | 208 | 112 | 0 | 0 | 0 | 320 |
+| 60s（默认） | 201 | 119 | 0 | 0 | 0 | 320 |
+| 900s | 201 | 119 | 0 | 0 | 0 | 320 |
 
 **结论：预算已不是判定旋钮。** B1 修前，崩溃例先白跑 300–900s 再 SIGABRT，小预算会把 `crash`
 显示成 `timeout`（900s 见 68、300s 见 10、60s 见 2）；B1 修后剩余各例均在预算内快速失败，
@@ -40,7 +40,7 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 | suite | 结果 |
 |---|---|
 | `tests-reject/`（15 例，reverse） | 15 REJECT / 0 其它，全绿 |
-| `tests-probe/` | 119 pass / 12 reject（恒红语义守卫），双模式一致 |
+| `tests-probe/` | 118 pass / 13 reject（恒红语义守卫），双模式一致 |
 | `tests-bug/` | 3 reject（在账症状，符合预期） |
 
 ---
@@ -296,30 +296,25 @@ arity/字段错误而非本意错误。
     路径（不是简单 operand 遍历）依赖，根因未定位到可接受程度。**结论**：不采纳；
     现行方案是逐点 `CfgSurvey.isLive` 过滤（item 12）。后续若要重试，先查清哪些
     路径按索引读 `tags`/`datas`。
-14. **empty z_fn（已落地，2026-09-12）**：AstGen 的分类早已含 `empty`，但检查只放行
-    compositor/leaf；无 marker 的 body 吃 `must contain z_call or @yield`（24 例）。修法：
-    AstGen 保留 mixing ban、放行 empty；z_lower 新增 `lowerEmptyLeaf`（帧 = 共用前缀布局
-    `{pc, params...}`，参数改回帧 load，终止 ret → result store + `ActorRet.done`）✓
-    16 例转绿。
-15. **112 例 reject 的按理由分布（phase-2 输入）**：
+14. **empty z_fn（误修，已回退，2026-09-12）**：spec 总纲 1.1节明确"完全无 z 元素 -> 编译错"，`90310afb` 的放行违反 spec，已用 `git checkout 90310afb^` 按位回退两个源码文件（199 行新增整体删除）。`basic-done` 等 24 例的 reject 为 blessed 期望态（无挂起点就该用普通 fn）。原实现记录：
+    当时的改法：AstGen 保留 mixing ban、放行 empty；z_lower 新增 `lowerEmptyLeaf`（帧 = 共用前缀布局
+    `{pc, params...}`，参数改回帧 load，终止 ret 改为 result store + `ActorRet.done`）（记录当时的做法）。
+    数字订正：当次实测为 +7 pass（201 至 208），非此前所记 +16；回退后已变回 reject。
+15. **119 例 reject 的按理由分布（phase-2 输入，empty 回退后重测）**：
 
     | 理由 | 数量 | 性质 |
     |---|---|---|
     | `z_fn cannot mix z_call and @yield` | **62** | 需组合 lowering（两种驱动语义叠加）——最大单一缺口 |
-    | `z_call marker reached codegen` | 24 | pass 未覆盖的 comp 形状 |
+    | `z_fn must contain z_call or @yield` | 24 | blessed（spec 1.1，无 z 元素即编译错） |
+    | `z_call marker reached codegen` | 17 | pass 未覆盖的 comp 形状 |
     | `z_yield marker reached codegen` | 8 | pass 未覆盖的 leaf 形状 |
-    | 泛型 z_fn 的 `expected ActorRet, found T` | 5 | item 16 |
+    | 泛型 z_fn 的 `expected ActorRet, found T` | 8 | item 16 |
     | `z_fn with inferred error set` | 3 | 已知限制 |
     | `z_resume marker reached codegen` | 2 | pass 未覆盖 |
-    | `@spawn target must return ResultType` | 2 | 用例 meta 与函数返回不一致 |
+    | `@spawn target must return ResultType` | 3 | 用例 meta 与函数返回不一致 |
 
-    `z_call marker` 名单（24）：branch-promote-if-else, cancel-in-loop,
-    control-loop-continue-label, control-while-opt-iter, errdefer-cancel-cross,
-    inlinefor-zcall, labeled-block-break-zcall, multi-task-loop-zcall,
-    nested-generic-cross-{double-append,nodefer,nopanic,only-inner,only-outer}, net-retry,
-    net-timeout-cancel, opt-if-capture-orelse, shadowed-const-cross, taggedunion-local-cross,
-    task-pointer, zcall-in-if-return, zcall-nested-3depth, zcall-switch-enum-payload,
-    zfn-loop-plain-call, zfn-loop-std-call。
+    `must contain` 名单（24，blessed）：basic-done, basic-params, basic-return, basic-spawn, const-deref-binding, mixed-yield-zcall-defer-cross, multi-comptime-param-cross, nested-3level-nosusp, nested-3level-nosusp-b, nested-5level-yield-cross, nested-generic-cross-double-append, nested-generic-cross-nodefer, nested-generic-cross-nopanic, nested-generic-cross-only-inner, nested-generic-cross-only-outer, plain-call-generic-anytype-cross, spin-handshake-poll, stress-deep-chain, stress-yield-zcall-mix-cross, zcall-seq-order, zfn-comptime-type-zcall-cross, zfn-loop-plain-call, zfn-loop-spawn-pool, zfn-loop-std-call。
+    `z_call marker` 名单（17）：branch-promote-if-else, cancel-in-loop, control-loop-continue-label, control-while-opt-iter, errdefer-cancel-cross, inlinefor-zcall, labeled-block-break-zcall, multi-task-loop-zcall, net-retry, net-timeout-cancel, opt-if-capture-orelse, shadowed-const-cross, taggedunion-local-cross, task-pointer, zcall-in-if-return, zcall-nested-3depth, zcall-switch-enum-payload。
     `z_yield marker`（8）：array-union-cross, asm-cross, atomic-store-cross, cancel-basic,
     opt-opt-ptr-cross, optional-ptr-cross, vector-shuffle-splat, zfn-erru-cancel。
     `z_resume marker`（2）：stress-100-tasks, task-alloc-count。
