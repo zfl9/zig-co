@@ -3,22 +3,14 @@
 Each file is a minimal repro of a triaged bug awaiting a fix. Once fixed and verified: promote
 it to `tests/` (with strict assertions) and remove it from this directory.
 
-## Current status (re-probed after the 2026-09-03 V84 fix, run-bug.sh): **4 files on the books**
+## Current status (re-probed 2026-09-12, run-bug.sh): **2 files on the books**
 
 > Re-probe tool: `bash work/run-bug.sh [kw]` (replicates the run-probe four states over this directory).
 > 2026-09-03 progress: 2 CRASHes (errunion generics) fixed by V84 and promoted; cancel-comptime-cond
 > and stress turned out to be **wrong test assertions** (behavior was correct; fixed the assertions
-> and promoted); remaining: 2 genuine bugs (inlinefor / mixed) + 2 z_call generics (reject).
+> and promoted); remaining: 2 z_call generics (reject -- leaf shape, spec 1.1 pending, see below).
 
-### On the books (2026-09-03 status + triage updates)
-- **inlinefor-yield-comptime-var-cross** (P2 A3) -> `RUNFAIL` wrong value: got
-  28 (want 12); 2 iterations yield 10 (want 6). **Genuine bug**: AIR evidence shows segment 2
-  bases both `sum += v` on the same stale frame-slot read (%85/%86 share one source), and the inline
-  for expansion regenerates the iteration body in the replay segment (%87/%88 parallel adds, dead
-  code left behind). Root cause: inline-for expansion interacts badly with z_fn segment splitting.
-- **mixed-yield-zcall-defer-cross** (P2 C2) -> `RUNFAIL` wrong value: got 35
-  (want 135). **Genuine bug**: the deferred `sum += 100` never runs (35 = the no-defer
-  2+3+10+20). defer is lost in cross-segment z_fn scenarios.
+### On the books (2026-09-12 status + triage updates)
 - **zcall-generic-anytype-cross** (P4) -> `REJECT`: `z_call target is a
   normal function` -- generic (anytype) z_call is unsupported, unlike @spawn.
 - **zcall-generic-comptime-cross** (P4b) -> `REJECT`, same as above (comptime generics).
@@ -43,6 +35,14 @@ it to `tests/` (with strict assertions) and remove it from this directory.
   comptime_args stores concrete types keyed by `j%len` for dedup + synth_map cuts back to old_code +
   frame slot types take concrete types + reload takes `z_fn_user_param_tys[slot]`. Promoted to
   tests/zfn-generic-anytype-cross.zig (316/316).
+
+### Recently retired (2026-09-12)
+- **mixed-yield-zcall-defer-cross**: already promoted to tests/ in the batch-22
+  migration (stale ledger entry removed).
+- **inlinefor-yield-comptime-var-cross**: stale old-arch single-arg `@resume` API
+  (`expected 2 arguments, found 1` under zpass); the old RUNFAIL symptom no longer reproduces.
+  Adapted to the two-arg `@resume(x, .{})` + state driver and promoted to
+  tests/inlinefor-yield-comptime-var-cross.zig (Debug + ReleaseFast green).
 
 ### Recently retired (R5)
 - **generic-return-T-poison-crash / generic-multi-instance-dedup** (found in R4, rooted out in R5):

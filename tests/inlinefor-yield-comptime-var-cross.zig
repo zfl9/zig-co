@@ -1,4 +1,8 @@
 const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
 // inline for with a @yield carrying a comptime var inside the unrolled body
 // A comptime var v increments inside inline for (0..3) and then @yield; verifies the multi-segment
 // reload and the comptime var frame slot after unrolling.
@@ -8,7 +12,7 @@ z_fn worker() u32 {
         comptime var v: u32 = i;
         v += 1;
         sum += v;
-        @yield();
+        _ = @yield();
         sum += v;
     }
     return sum;
@@ -16,7 +20,8 @@ z_fn worker() u32 {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), worker, .{});
-    while (@resume(rt) == 0) {}
+    while (rt.state == .yielded) @resume(rt, .{});
     // i=0: v=1 sum=1 yield 1->2; i=1: v=2 sum=4 yield 6; i=2: v=3 sum=9 yield 12
-    if (rt.result != 12) @panic("inlinefor comptime var fail");
+    if (rt.state.done != 12) { std.debug.print("FAIL inlinefor-comptime-var: {d}\n", .{rt.state.done}); return error.InlineForComptimeVarFail; }
+    std.debug.print("ok inlinefor-comptime-var: {d}\n", .{rt.state.done});
 }
