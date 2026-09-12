@@ -15,9 +15,9 @@ upstream zig's `test/compile_errors/` error annotations); free-form follow-up co
 (root-cause derivation, feasibility assessment, alternatives). Each file carries its own
 expectation; it never depends on directory-name semantics.
 
-## Current disposition table (27 items)
+## Current disposition table (21 items)
 
-### By-design guards (19 files): architecture limits, alternatives in per-file comments
+### By-design guards (20 files): architecture limits, alternatives in per-file comments
 
 | Case | Rejection reason | Nature |
 |---|---|---|
@@ -37,13 +37,21 @@ expectation; it never depends on directory-name semantics.
 | `rej-zfn-inline.zig` / `rej-zfn-no-body.zig` | inline z_fn / body-less z_fn declaration | declaration guard |
 | `rej-defer-suspend.zig` / `rej-errdefer-suspend.zig` | @yield inside defer / errdefer (precise location anchors; supersede the retired rej-defer-yield-cross) | narrow reject by design |
 
-### Removed frontend keywords/builtins (6 items): Zir remnants stay, rejected as errors by the frontend
+### Upstream-owned async remains (0 files): no guard, no case
 
-| Case | Rejection reason | Nature |
-|---|---|---|
-| `rej-async-async-kw.zig` / `rej-async-await-kw.zig` / `rej-async-suspend-kw.zig` | The `async`/`await`/`suspend` keywords are deleted (Parse stage reports `expected ';' after statement`) | syntax-level guard |
-| `rej-async-anyframe-type.zig` | The `anyframe` type is deleted (`undeclared identifier`) | syntax-level guard |
-| `rej-async-frame-builtin.zig` / `rej-async-Frame-builtin.zig` | The `@frame`/`@Frame` builtins are deleted (`invalid builtin function`) | builtin guard |
+The retired `rej-async-*` group (removed 2026-09-12) pinned **upstream** behavior, not a
+z-extension guard, and four of its six `// error:` annotations did not match the actual first
+error (two of them were not rejected for async reasons at all). Evidence that the fork
+inherits, rather than deletes, upstream state (audit `docs/sessions/2026-09-11-port-diff-audit.md`:
+D=0, and no deleted line in `work/zig-src` mentions async/await/anyframe/frame/suspend):
+`async`/`await` have had no keywords upstream since 0.15.0; `suspend {}` parses through
+Parse's own `.keyword_suspend` arm (byte-identical to the vendor baseline) into Sema's
+`failWithUseOfAsync` stub; `anyframe` is still an upstream primitive type (`primitives.zig`
+has no diff) and `@frame`/`@Frame`/`@frameAddress` are still registered in `BuiltinFn.zig`
+(zero-deletion diff). z-pass only adds: 2 keywords (`z_fn`/`z_call`) + 6 builtins
+(`@spawn`/`@yield`/`@resume`/`@cancel`/`@Task`/`@task`). Do not reintroduce cases here:
+upstream parity is not this suite's subject, and guarding a deletion the fork never made
+would re-encode the retired out-of-bounds stance.
 
 ### Tentative boundaries, to attack (1 item): NYI backstops, promote on implementation
 

@@ -187,31 +187,26 @@ B4/B5 修后 **189/126/5/0/0**）。剩余各例均在预算内快速失败，�
 
 ## 3. `tests-reject/` 与 z-pass 语义对不上（假绿）
 
-27 例中新迁入 9 例的 `// error:` 注解与实际首错逐字核对一致（8 守卫＋1 NYI 暂定）。**DIFF 不是失败**（它们确实被
-拒绝），但拒绝理由与用例本意不符，属"因为错误的原因通过"——一旦上游顺序变化就会
-静默变绿。
+注解与实际首错逐字核对：**DIFF 不是失败**（它们确实被拒绝），但拒绝理由与用例本意不符，属"因为错误的原因通过"——一旦上游顺序变化就会
+静默变绿。2026-09-12 处置：6 个 `rej-async-*` 用例已**整组删除**（它们跑的是上游代码路径，不属 z 扩展守卫，
+且 4 例注解与首错不符；证据链与理由见 `tests-reject/README.md` 的同名注记），下表只剩真正属于本仓守卫的失配项。
 
 | 用例 | `// error:` 注解 | 实际首错 | 性质 |
 |---|---|---|---|
-| `rej-async-Frame-builtin` | `invalid builtin function: '@Frame'` | `local variable is never mutated` | **完全无关**（`var f: @Frame(...)` 未 mutate） |
-| `rej-async-anyframe-type` | `use of undeclared identifier` | `local variable is never mutated` | **完全无关** |
 | `rej-zfn-recursive` | 递归 z_fn 帧类型无限递归 | `z_fn cannot mix z_call and @yield` | **未测到递归**（被 mix 检查先拦） |
 | `rej-zcall-in-plain-fn` | `z_call can only be used inside a z_fn` | `z_fn must contain z_call or @yield` | 拒的是别处的 `z_fn` 定义 |
 | `rej-call-auto-zfn` | `expected 2 argument(s), found 1` | `expected 4 argument(s), found 1` | 消息过时（arity 2 → 4） |
-| `rej-async-frame-builtin` | `invalid builtin function: '@frame'` | `async has not been implemented …` | 注解与实际不同源 |
-| `rej-async-suspend-kw` | `expected ';' after statement` | `async has not been implemented …` | 注解是语法错，实为 async 拒绝 |
 | `rej-spawn-not-zfn` | `the @spawn target must be a z_fn (…)` | `@spawn target must be a z_fn` | 措辞过时 |
 | `rej-task-in-plain-fn` | `@task is only allowed inside a z_fn` | `@task outside z_fn` | 措辞过时 |
 | `rej-yield-in-plain-fn` | `@yield is only allowed inside a z_fn` | `@yield outside z_fn` | 措辞过时 |
-| `rej-defer-yield-cross` | `@yield inside defer or errdefer` | 同左（一致） | **驱动是 master 旧 API**（见下） |
-| `rej-call-zmodifier` | `expected expression, found '.'` | 同左（一致） | 同上 |
+| `rej-call-zmodifier` | `expected expression, found '.'` | 同左（一致） | **驱动是 master 旧 API**（见下） |
 
-一致（OK，5 例）：`rej-async-async-kw`、`rej-async-await-kw`、`rej-call-zmodifier`、
-`rej-defer-yield-cross`、`rej-zcall-plain-callee`。
+一致（OK）：`rej-call-zmodifier`、`rej-zcall-plain-callee`。
+（已退役的 `rej-defer-yield-cross` 被 `rej-defer-suspend`/`rej-errdefer-suspend` 取代，此处不再列。）
 
 ### 3.1 旧 API 残留在 reject 驱动里
 
-`rej-defer-yield-cross`、`rej-call-zmodifier` 的 `main` 仍是 master 形态：
+`rej-call-zmodifier` 的 `main` 仍是 master 形态：
 
 ```zig
 while (@resume(rt) != 1) {}   // 单参（z-pass 要求 @resume(t, arg)）

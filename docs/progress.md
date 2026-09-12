@@ -4588,3 +4588,22 @@ item 16 的泛型 z_fn R 注册缺口 8 例。
 **回退方法**：`git checkout 90310afb^ -- work/zig-src/lib/std/zig/AstGen.zig work/zig-src/src/z_lower.zig`（按位恢复；已验证其后 commit 未再碰这两个源码文件）。共 199 行新增整体删除。
 
 **数字订正**：此前"+16/16 例"笔误 -> 实际 201 至 208 为 +7（reject 119 至 112 差 7）。回退后水位回到 201/119/0/0/0（Debug=ReleaseFast 总数一致，实测）；probe 118/13；reject 15/15；bug 3 reject。
+
+## async 遗留 reject 例清理与上游零删除复核（2026-09-12）
+
+**背景**：`tests-reject/rej-async-*.zig` 六例声称"async/await/suspend 关键字、`anyframe` 类型、`@frame`/`@Frame`
+builtin 被本仓前端删除并优雅拦截"。该叙事源自旧架构阶段（删上游 kw/builtin 的决定），但与本仓现状不符。
+
+**实测**（`./work/run-reject.sh async`，6/6 REJECT 无 crash）暴露首错与注解不符：
+`rej-async-Frame-builtin`/`-anyframe-type` 实际首错是 `local variable is never mutated`（即 `@Frame(main)`/`anyframe`
+**根本没被拒**，是合法前端输入）；`rej-async-frame-builtin`/`-suspend-kw` 走的是上游存根 `async has not been
+implemented in the self-hosted compiler yet`（`Sema.zig` 的 `failWithUseOfAsync`，基线同款）；只有
+`async-kw`/`await-kw` 与注解字面一致（上游自 0.15.0 已无此关键字）。
+
+**零删除复核**（对 vendor 纯上游基线 `15a2fd51` 逐项）：`tokenizer.zig` 纯增 2 个关键字（`z_call`/`z_fn`）；
+`BuiltinFn.zig` 零删除（`@frame`/`@Frame`/`@frameAddress` 在册）；`primitives.zig` 无 diff（`anyframe` 在上游）；
+`Parse.zig` 的 `.keyword_suspend` 臂逐字节一致；全量 `work/zig-src` diff 中无一行涉及 async/await/anyframe/
+frame/suspend 的删除——与 port 审计 D=0 结论一致。
+
+**处置**：删除 6 例（reject 27→21：20 守卫 + 1 NYI backstop），修正根 `README.md`、`tests-reject/README.md`、
+本篇上方 v86 段与 `docs/zpass-open-issues.md` §3 的相关宣称；防复发机制（把"上游零删除"做成可复核检查项）待排期。

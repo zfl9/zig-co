@@ -94,3 +94,10 @@ zig1.wasm → wasm2c → zig1（纯 C，无 LLVM）
 **测试**（tests-reject 期望拒绝组，前端拦截无 panic）：
 rej-async-{async-kw,await-kw,suspend-kw,anyframe-type,frame-builtin,Frame-builtin}
 共 6 用例——矩阵中 expect-fail 验证，abort 计数兜底防 panic 回归。
+
+> **2026-09-12 更正（vendor 重基后的实况）**：本段记载的“删映射／前端拦截”属旧架构阶段，重基到
+> vendor 0.15.2 纯上游后已不存在：`primitives.zig` 对本基线无 diff（`anyframe` 仍是上游 primitive），
+> `BuiltinFn.zig` 对本基线**零删除**（`@frame`/`@Frame`/`@frameAddress` 仍在册），`Parse.zig` 的
+> `.keyword_suspend` 臂与基线逐字节一致，且全量 diff 无一行涉及 async/await/anyframe/frame/suspend 的删除。
+> 即 async 系状态（含“async has not been implemented” 存根）完全由**上游**把持，本仓零删除；
+> 上述 6 个用例已于 2026-09-12 删除（理由见 `tests-reject/README.md`）。`@frameAddress` 保留的判断不变。
