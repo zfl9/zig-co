@@ -5193,8 +5193,21 @@ pub const FuncGen = struct {
                     if (i + 1 < body.len) continue;
                     return;
                 },
-                .trap            => return self.airTrap(inst),
-                .unreach         => return self.airUnreach(inst),
+                // z-pass plant: a divergent tail (`@panic` / `unreachable` / `@trap`) can
+                // close the user's body while the unified exit tail (z_label + ret) still
+                // follows it in the same body, so followers must continue. Upstream returned
+                // here, which left every follower z_label block unterminated (broken module).
+                // Same criterion as ret / z_indirectbr above.
+                .trap => {
+                    try self.airTrap(inst);
+                    if (i + 1 < body.len) continue;
+                    return;
+                },
+                .unreach => {
+                    try self.airUnreach(inst);
+                    if (i + 1 < body.len) continue;
+                    return;
+                },
 
                 // Instructions which may be `noreturn`.
                 .block => res: {
