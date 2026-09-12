@@ -5,15 +5,15 @@ tests-reject/ = by-design guards; tests/ = green; this directory = everything aw
 disposition. Follow-up topic: work each group below and either fix the compiler,
 pin the guard to tests-reject/, or repair the test.
 
-## Current status (run-tests 437 matrix + 2026-09-12 triage): **106 files on the books**
+## Current status (run-tests 437 matrix + 2026-09-12 triage): **105 files on the books**
 
 2026-09-12 graduation: `zcall-nested-3depth` moved to `tests/` once computed z_call
 arguments became expressible, followed by `zcall-post-early-ret-cross` once early-return
 predicate chains counted as segment-flow members, `inlinefor-zcall` once straight-line
-scope blocks are spliced into the surrounding flow and `net-timeout-cancel` once pure flow
+scope blocks are spliced into the surrounding flow, `net-timeout-cancel` once pure flow
 containers pass through verbatim (the latter also aligned its round-count expectation with
-the cancel = canceling + resume semantics, spec 5.5; see `docs/zpass-open-issues.md`
-item 19).
+the cancel = canceling + resume semantics, spec 5.5) and `task-pointer` once z_task defs
+travel the flow as ordinary members; see `docs/zpass-open-issues.md` item 19.
 
 ## Groups (by first-error symptom)
 
@@ -41,12 +41,12 @@ nested-generic-cross-only-inner nested-generic-cross-only-outer plain-call-gener
 spin-handshake-poll stress-deep-chain stress-yield-zcall-mix-cross zcall-seq-order
 zfn-comptime-type-zcall-cross zfn-loop-plain-call zfn-loop-spawn-pool zfn-loop-std-call
 
-### G3 marker NYI (24): `TODO (LLVM): z_* marker reached codegen`
+### G3 marker NYI (23): `TODO (LLVM): z_* marker reached codegen`
 z_lower backstop hits, by marker:
-- z_call (14): branch-promote-if-else cancel-in-loop control-loop-continue-label
+- z_call (13): branch-promote-if-else cancel-in-loop control-loop-continue-label
   control-while-opt-iter errdefer-cancel-cross labeled-block-break-zcall
   multi-task-loop-zcall net-retry opt-if-capture-orelse shadowed-const-cross
-  taggedunion-local-cross task-pointer zcall-in-if-return zcall-switch-enum-payload- z_yield (8): array-union-cross asm-cross atomic-store-cross cancel-basic opt-opt-ptr-cross
+  taggedunion-local-cross zcall-in-if-return zcall-switch-enum-payload- z_yield (8): array-union-cross asm-cross atomic-store-cross cancel-basic opt-opt-ptr-cross
   optional-ptr-cross vector-shuffle-splat zfn-erru-cancel
 - z_resume (2): stress-100-tasks task-alloc-count
 
