@@ -11,6 +11,8 @@ z_fn callee() u32 {
 // an early return AFTER a z_call (post-station segment) leaves the marker unlowered
 // (`TODO (LLVM): z_call marker reached codegen`). Bisection: pre-station early return
 // is green (bnd-early-ret); single u32 call + plain-cond early return fails (this file).
+// Same family: `try z_call f(...)` -- its error path is an early return after the
+// station (probed separately: a pure compositor with one `try z_call` fails the same way).
 // Discovered while restoring the opt/slice dual-path root; unrelated to slice_len/f64.
 const std = @import("std");
 z_fn root() ?u32 {

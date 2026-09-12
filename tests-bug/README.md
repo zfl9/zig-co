@@ -49,12 +49,12 @@ Explicit limitation, needs an implementation plan or a guard pin.
 zfn-errunion-anytype-cross zfn-errunion-comptime-type-cross zfn-fs-write
 
 ### G5 spawn-flavor blockers (1): gate-clean but unclaimed by any lowering path
-nested-spawn-two-level -- after aligning leaf's R with the unit ResultType (`!u32`; any
-@spawn'ed f is a root actor whose R must equal ResultType, ruled 2026-09-12, and the
-same f may also be z_call'ed), the remaining wall is structural: no pass claims a z_fn
-body containing @spawn (leaf gate bans spawn, compositor demands z_call, drive gate
-demands a plain fn), so its markers reach codegen. Drive-layer spawn-in-zfn is the
-missing piece.
+nested-spawn-two-level -- leaf is exercised in both roles (spawned by mid as a root
+actor with R = !u32, and z_call'ed by mid as a non-root callee). The ResultType gate is
+satisfied; what remains is structural: no pass claims a z_fn body containing @spawn
+(leaf gate bans spawn, compositor demands z_call, drive gate demands a plain fn), and a
+`try` on the z_call result adds the post-station-control-flow family on top. Drive-layer
+spawn-in-zfn is the missing piece.
 
 > `@spawn` inside a plain fn is green (`tests/spawn-oom-handling.zig`); the gap is
 > specifically the z_fn compositor driving a child task.
