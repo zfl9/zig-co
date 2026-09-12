@@ -232,6 +232,22 @@ first_error_line() {
     local f="$1"
     grep -m1 -E '^[^[:space:]%#].*error:' "$f" 2>/dev/null | tr -d '\r'
 }
+# Additional compile-error lines beyond the first. A case may legitimately carry several
+# errors (e.g. `z_call outside z_fn` plus the must-contain error of an unrelated z_fn in the
+# same file); the matrix line surfaces the count instead of leaving the rest visible only in
+# the log, where the per-case annotation is checked against the error text.
+later_error_count() {
+    local f="$1" total
+    total=$(grep -c -E '^[^[:space:]%#].*error:' "$f" 2>/dev/null) || total=0
+    [ -z "$total" ] && total=0
+    if [ "$total" -gt 1 ]; then echo $((total - 1)); else echo 0; fi
+}
+error_suffix() {
+    local n
+    n=$(later_error_count "$1")
+    [ "$n" -gt 0 ] && printf '  [+%d more error line(s)]' "$n"
+    return 0
+}
 
 # Single-case verdict. Output: "<WORD> <name>[: detail]" to stdout.
 # Crash detection (both modes): exit 124 = timeout, any 128+signal (134 SIGABRT, 139
@@ -254,7 +270,7 @@ run_one() {
             elif is_crash_rc $cc || crash_hint "$cl"; then
                 echo "CRASH $name: compiler crash rc=$cc $(crash_hint_line "$cl")"
             else
-                echo "REJECT $name: $(first_error_line "$cl")"
+                echo "REJECT $name: $(first_error_line "$cl")$(error_suffix "$cl")"
             fi
         fi
         return
@@ -287,7 +303,7 @@ run_one() {
         elif is_crash_rc $cc || crash_hint "$cl"; then
             echo "CRASH $name: compiler crash rc=$cc $(crash_hint_line "$cl")"
         else
-            echo "REJECT $name: $(first_error_line "$cl")"
+            echo "REJECT $name: $(first_error_line "$cl")$(error_suffix "$cl")"
         fi
     fi
 }
@@ -403,7 +419,7 @@ show_detail() {
     local n="$1" f="$RUN_DIR/t_${n}.c.log"
     if first_error_line "$f" | grep -q .; then
         echo "  > $n - compile error lines:"
-        grep -E '^[^[:space:]%#].*error:' "$f" 2>/dev/null | head -3 | sed 's/^/      /'
+        grep -E '^[^[:space:]%#].*error:' "$f" 2>/dev/null | head -6 | sed 's/^/      /'
         return
     fi
     if crash_hint "$f"; then
