@@ -289,6 +289,10 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
 - `tests/const-deref-binding.zig`：只 `std.debug.print("ok: {d}")`，未校验 `v == 0x1234`。
 - `tests/zfn-loop-std-call.zig`：只打印 `total=…`，未校验期望值。
 
+> 2026-09-13 补记：这两例已从 G2 分拣转入 tests/（见 §0.1），因此待裁定项现在影响的是**正例套件的强度**，
+> 不再只影响 inbox。查过历史：`const-deref-binding` 的 pilot 原稿（`a5c8798d`）同样是只打印（旧 API 的
+> `rt.result`），即缺断言是迁移“只动 API 面”规则的结果，不是分拣引入的缺陷；故仍然按待裁定处理（不动）。
+
 其余 6 个"无 `return error`"文件经查均有 `@panic`/`std.debug.panic` 或属纯 Zig
 （`smoke-plain-zig`），断言有效。
 
@@ -511,6 +515,30 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
         ③ IES 可能在多轮分析中变化（`ies_outdated`），登记需幂等。
      结论：本轮**不做实现**（属 Sema 核心 + 时序改动，且限制已是显式报错、有写法规避），只做定性、
      归类与钉子；实现后三例直接转正（tests-reject 的 Tentative 段再次清空）。
+
+22. **条件站族（`arm_sites` 的单臂/非 void/臂内后置码变体）——方案 A 已选定，待实现；2026-09-13**：
+     覆盖面：G3 的 3 例（`branch-promote-if-else`、`opt-if-capture-orelse`、`zcall-switch-enum-payload`），
+     形状 = marker 在 cond 臂内，臂内 marker 之后还有 store 类后置码，容器出口接尾部。
+     现状门（`z_lower.zig` 的 in-arm site 收集段 ~6640-6772）有四道硬条件：
+     a. **两臂都必须显式终止**（br/ret/ret_safe）✓（已满足）；
+     b. **每臂必须各含且仅含一个 `z_call`**（`found orelse return .rejected`）→ 单臂 site 直接被拒；
+     c. **臂内布局仅允许**：marker 前只有 dbg 修饰，marker 后**紧接一个 `.br`**（`if (k != pos + 1) return .rejected`）
+        → 臂内 store 类后置码直接被拒；
+     d. **子任务结果必须 void**（`child_r_ty != .void_type` → 拒）→ 非 void 被拒；
+     e. 站实参必须前序主导（`.arg`/常量）；f. `arm_sites.len != 2` → 拒。
+     **选定方案 A（扩识别器加 join 变体）**，不选 B（放宽组合 lowering 使“条件臂即段”）：
+     - A 是**加法**：顶层站已有的 join/sink 机制（`has_join_station`/`has_sink_station`、`PlantCtx.z_join_id`/
+       `z_sink_id`、`plantFrontAssemble` 的 JOIN/SINK 发射）已能表达“臂内跑完 → 汇到尾部站/汇点”，
+       缺的只是识别器把“单臂 site + 臂内后置码 + 非 void”放进来，并把臂尾从“直接落 DONE”改成“落 JOIN/SINK”；
+     - B 会改**段模型本身**（与 G1 mix 的“多原语共存/条件臂即段”同一裁决），是横切改动，风险与面都大得多；
+       若 A 的识别器变体以后膨胀到难维护，再把“条件臂即段”当统一方案重新评估（二者不互斥）。
+     实现要点（下次直接按此施工）：① 识别器新增“单臂 site”：允许一臂无 marker（纯控制流/fall-through），
+     但需确定无 marker 臂的臂尾语义（落 JOIN 还是落容器出口）；② 臂内后置码：marker 之后除 `.br` 外允许
+     纯数据/store/load 到臂尾（仍需过纯度与支配门，跨段引用走臂段 spill）；③ 非 void 子结果：臂值经
+     臂段 store 入 sink 槽（与顶层非 void 站同构）；④ 发射侧：臂段尾部由 `z_br(DONE)` 改为 `z_br(JOIN|SINK)`，
+     并确认 cancel guard 在臂段头部（与 item 8 的 done-join cancel-cut 同判据）。
+     风险与验证：属**发射层改动**（静默错码风险最高的一类），施工前先用 `--verbose-air` 把三例的入场 AIR
+     逐一落盘对照，改后按单例 kw 验证 + 全量三套件回归；夜间单人不适合动，故本轮只定方向、不动代码。
 
 ### G3 z_call 剩余 13 例的形状分类（2026-09-12，`--verbose-air` 实测）
 
