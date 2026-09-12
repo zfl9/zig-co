@@ -3,6 +3,8 @@ pub const ztask_meta = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };
+// Promoted from the G3 inbox: the walker now understands the atomic store's bin shape, so the
+// crossing scan no longer declines the body (see docs/zpass-open-issues.md, G3 z_yield family).
 // [Crash variant] @atomicStore across a suspend (p06 crashes on load -- the store control).
 // Expect: 5 (global read after the store).
 var g: u32 = 0;
