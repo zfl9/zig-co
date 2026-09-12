@@ -555,6 +555,47 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
 下一步优先级建议（每项独立验证，不破现有水位）：条件站（架构级，与 G1 mix 同源：单原语识别面
 vs 组合 lowering 放宽）→ 环内站（最深）→ 杂项四例逐个。
 
+### G3 z_yield 族（8 例）的形状分类（2026-09-13 夜，`--verbose-air` + `--debug-log z_lower` 实测）
+
+共同形状：**marker 在头部（或紧跟首条语句），尾巴是某类“尚未准入”的值形状**（与 z_call 族的“容器/环”
+结构问题不同族）。逐例尾巴：
+
+| 案例 | 尾巴形状 | 备注 |
+|---|---|---|
+| `array-union-cross` | `return switch (tag0) { … }`（非 void switch 直接作尾） | 臂里取 union 载荷 |
+| `asm-cross` | 内联汇编（`asm` 块）跨挂起点 | 数据的 `.assembly` 族 |
+| `atomic-store-cross` | 原子存 + 全局读（tail `ret_safe`） | 见下：入场 AIR 看着完全合法却仍被静默 decline |
+| `cancel-basic` | `if (@task().canceling) …` 早退（R = u32） | 与 item 8 的 cancel 语义相关 |
+| `opt-opt-ptr-cross` / `optional-ptr-cross` | optional 指针链的 unwrap/取字段 | 非 void 尾值 |
+| `vector-shuffle-splat` | vector shuffle/splat 构造 | 向量聚合值跨段 |
+| `zfn-erru-cancel` | `@task().canceling` + `return error.Canceled`（错误联合） | 错误值作尾 |
+
+**关键发现（已用探针二分定位到 tag，非门）**：`atomic-store-cross.job` 的入场 AIR 是完全正常、本该被承认的
+叶子形状——`arg×3 / save_err_trace / dbg / atomic_store_monotonic / dbg / z_yield / dbg / load / dbg / ret_safe`
+（marker 在顶层、尾是 `ret_safe`、无 loop、无 `.unreach`）——但 census 显示 `is_z_fn=true yield=1` 之后
+再无任何 z_lower 日志，即 `lowerLeaf` 在某一门**静默 return false**，且该门从 AIR 表面看不出来。
+`tests-probe/` 里做了一组最小探针（已删，配方如下）把范围缩到 **tag**：
+
+| 探针体（均在 z_fn 内） | 结果 |
+|---|---|
+| `_ = @yield(); return 5;` | PASS |
+| `_ = @yield(); return g;`（全局读） | PASS |
+| `g = 5; _ = @yield(); return g;`（普通 store 在前） | PASS |
+| `const v = @atomicLoad(u32, &g, .monotonic); _ = @yield(); return v;` | PASS |
+| `@atomicStore(u32, &g, 5, .monotonic); _ = @yield(); return 5;` | **REJECT**（marker 泄漏） |
+| `_ = @yield(); @atomicStore(u32, &g, 5, .monotonic); return g;` | **REJECT**（marker 泄漏） |
+
+→ 结论：**与位置无关，就是 `.atomic_store_*` 这个 tag 未被准入**（普通 `.store`/`.store_safe` 全绿，原子读也绿）。
+全文件 `grep atomic_store` 在 `z_lower.zig` **零命中**，说明四个原子存 tag 在任何白名单里都没出现。
+下一步（建议一次构建完成）：在 `lowerLeaf`/`leafNarrowGate` 的返回值处临时插 `log.debug("leaf gate: …")`，
+定位到底是哪一门拒了它（候选：`leafNarrowGate` 的 `outerTopPos(...) orelse return true` 早退——
+即 walker 对 `.atomic_store_*` 的 extra 布局可能读错，导致“找不到用户位置”而误判拒；或
+`spill` 边分类里把原子存的 void 结果当成异常 def）；定位后按 `.store` 同款地方把四个 tag 列入即可。
+除 `atomic-store-cross` 外的 7 例是各自独立的尾形状（switch/asm/optional/vector/错误联合），
+它们是否也卡在同一“walker 读标签”机制上，可在同一次插桩里一并判定。
+这 8 例大概率是“逐 tag 放宽”级别的活（每例一个白名单条目 + 一条 kw 验证），比 ②③④ 便宜得多，
+建议插桩后优先清掉。
+
 ---
 
 ## 6. 复现命令
