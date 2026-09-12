@@ -3,23 +3,16 @@ pub const ztask_meta = struct {
     pub const ResultType = ?u32;
     pub const ResumeArg = struct {};
 };
-// Generic ?T / []const T returns: ?T half via @spawn, both halves via z_call from a
-// call-flavor root (R = ?u32, matching the gate; the slice half is gate-free as a callee).
-// Coverage: the generic return body's has_ret_ty_body branch on both paths.
-// (Post-station early return is a booked z_lower gap, see zcall-post-early-ret-cross.)
+// Generic ?T return: the spawn path (R = ?u32, matching this unit) plus a z_call path
+// from a call-flavor root (non-root callees are gate-free).
+// The []const T sibling lives in zfn-generic-slice-return-cross (its own unit, since a
+// unit admits one root type).
 z_fn optRet(comptime T: type, v: T) ?T {
     _ = @yield();
     return v;
 }
-z_fn sliceRet(comptime T: type, s: []const T) []const T {
-    _ = @yield();
-    return s;
-}
-const arr_storage = [_]u32{ 1, 2, 3 };
 z_fn root() ?u32 {
     const o = z_call optRet(u32, @as(u32, 5));
-    const s = z_call sliceRet(u32, @as([]const u32, &arr_storage));
-    _ = s;
     return o;
 }
 pub fn main() !void {
