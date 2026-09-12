@@ -2,9 +2,11 @@
 
 > A probe = an untriaged tricky-construct minimal repro. **What is not promoted is not booked;
 > this directory is routinely emptied.** Retired 2026-09-12: 118 PASS -> tests/ (all stayed
-green), 13 REJECT -> tests-reject/ (12 guards + 1 NYI tentative); **no cases remain** (docs
-> only). The item17 cancel-unwind pin lived here until it was judged a product bug, and now sits
-> in `tests-bug/cancel-defer-unwind.zig` (runfail, G6 group there).
+green), 13 REJECT -> tests-reject/ (12 guards + 1 NYI tentative); **no cases remain**. The
+> item17 cancel-unwind pin lived here until it was judged a product bug, and now sits in
+> `tests-bug/cancel-defer-unwind.zig` (runfail, G6 group there); the boundary AIR forensics
+> note moved to `docs/discussions/2026-09-05-bnd-loop-air-shape.md`. The directory now holds
+> only this README, kept as the probe-workflow record.
 
 ## Triage flow (finalized in V73.5)
 

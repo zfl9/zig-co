@@ -1,5 +1,8 @@
 # Suspend-in-loop AIR shape forensics (bnd-loop-suspend-min)
 
+> Case: `tests/bnd-loop-suspend-min.zig`; companion design record:
+> `docs/sessions/2026-09-05-zpass-step1.md` 7.10.
+
 Leaf AIR of while (i < n) : (i += 1) { _ = @yield(); } (upstream Sema 0.15.2):
 
     %6  = alloc(*u32)          <- main body0 top level (var i, not inside a block)
