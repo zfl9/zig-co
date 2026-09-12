@@ -1,0 +1,47 @@
+const std = @import("std");
+
+// Panic parity: a z_fn whose tail is `@panic` must behave exactly like a plain fn with the
+// same tail -- compile, then invoke the panic handler at run time (a plain fn compiles and
+// panics; the conditional form is tests/panic-zfn-safe.zig). The synthesized actor ends in a
+// divergent tail (noreturn call + .unreach) instead of reaching the DONE tail, so this pins
+// both the shape gate that admits it and the codegen rule that a same-body terminator must
+// not drop its followers (the unified exit tail behind it).
+//
+// Why a custom handler: the harness judges a case by exit status, and an aborting process is
+// indistinguishable from any other run failure. The handler translates "the panic arrived
+// from the resumed task, with the expected message, and the task never fell through" into
+// exit status 0, and every other shape into a distinct nonzero status.
+pub const panic = std.debug.FullPanic(panicHandler);
+
+var resume_issued = false;
+
+fn panicHandler(msg: []const u8, ret_addr: ?usize) noreturn {
+    _ = ret_addr;
+    if (!resume_issued) std.process.exit(1); // panicked before the resume: wrong entry point
+    if (!std.mem.eql(u8, msg, "boom")) std.process.exit(2);
+    std.process.exit(0);
+}
+
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
+
+z_fn comp() u32 {
+    _ = @yield();
+    @panic("boom");
+}
+
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const t = try @spawn(alloc, comp, .{});
+    switch (t.state) {
+        .yielded => {},
+        else => return error.NotYielded,
+    }
+    resume_issued = true;
+    @resume(t, .{});
+    // The divergent tail never returns; reaching this line means it fell through.
+    std.process.exit(3);
+}
