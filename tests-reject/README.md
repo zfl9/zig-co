@@ -60,7 +60,7 @@ would re-encode the retired out-of-bounds stance.
 
 | Case | Rejection reason | Nature |
 |---|---|---|
-| `rej-zfn-recursive.zig` | Recursive z_fn (a z_call to itself): the compositor's re-entry cycle guard (`z_expand_active`) declines the shape, so the marker reaches codegen and the pass backstop reports its generic NYI message. Target: a dedicated "recursive z_fn" diagnostic naming the cycle (the frame is an infinitely sized recursive type, so it is illegal anyway). Body uses z_call without @yield, otherwise the spec 1.1 mix guard would fire first | NYI backstop (graceful, never crashes) |
+| `rej-zfn-recursive.zig` | Recursive z_fn (a z_call to itself): the compositor's re-entry cycle guard (`z_expand_active`) declines the shape, so the marker reaches codegen and the pass backstop reports its generic NYI message. Target: a dedicated "recursive z_fn" diagnostic naming the cycle (the frame is an infinitely sized recursive type, so it is illegal anyway). Body uses z_call without @yield, otherwise the spec 1.1 mix guard would fire first. Fix tracked in docs/zpass-open-issues.md item 20 (candidate site: Sema's z_call analysis detects direct self-calls; mutual recursion needs an in-progress call stack) | NYI backstop (graceful, never crashes) |
 
 > 2026-09-12: `rej-panic-parity.zig` left this table for `tests-bug/panic-parity.zig`
 > (group G7): a rejected `@panic` tail is a product bug under the least-surprise rule, not a

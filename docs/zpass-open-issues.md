@@ -443,6 +443,22 @@ arity/字段错误而非本意错误。
     段准入面新增 `.aggregate_init`（纯构造、无副作用、同操作数可重算，print 的匿名 struct 形参
     即典型成员）。验证：tests 342/0 全绿、reject 27/27 未破、bug inbox 105。
 
+20. **递归 z_fn 缺专用诊断（待修，2026-09-12，实证）**：`tests-reject/rej-zfn-recursive.zig`
+    （自调用 `z_call fact(...)`）当前的用户可见错误是**通用 marker 兜底**——
+    `TODO (LLVM): z_call marker reached codegen (z_lower NYI)`，同时指向 `z_fn fact` 与 `main`
+    （取证过程——为何去掉 `@yield`、补 `ztask_meta`——见 §3 同名条目）。
+    真因：合成帧要嵌入每个 z_call 目标的帧，自调用即无限递归类型；compositor 展开解析 callee
+    帧时撞上**重入环守卫**（`z_expand_active.contains` → `return .rejected`/`false`，
+    `z_lower.zig` 5237/6276/6704/6799 四条路径）**静默退回**（无 `cfg split: TODO` 理由、无
+    rollback 日志），marker 存活 → codegen backstop。连带：`fact` 的帧未注册
+    （`dropFrameKeys`）→ `main` 的 `@spawn(fact)` 也编不出来（第二条错同源）。
+    期望：**专用诊断**，在调用点直说“recursive z_fn：合成帧会成为无限大小类型”（拒绝本身
+    正确，该程序语义上非法；问题只在消息不可诊断）。候选位点：Sema 的 z_call 分析处
+    （`zirZCall`，Sema.zig ~7295）对**直接自调用**判 `callee == 当前 z_fn` → `sema.fail(...)`；
+    互递归（A→B→A）需一条“进行中的 z_call 解析栈”（Sema 侧现无此结构；pass 侧的
+    `z_expand_active` 覆盖的是段解析而非调用链）。落地后：注解改成该消息、该行从 tests-reject 的
+    “Tentative boundaries” 移入 by-design guards；pass 侧静默 decline 保留为最后兜底。
+
 ### G3 z_call 剩余 13 例的形状分类（2026-09-12，`--verbose-air` 实测）
 
 分类依据是各例 **root z_fn 的入场 AIR**（容器嵌套/marker 位置），不是错误串（错误串全部相同）：

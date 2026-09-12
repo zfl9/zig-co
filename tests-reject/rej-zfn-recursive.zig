@@ -6,7 +6,8 @@
 // the outer layer rejects harder)"), so the marker survives to codegen and the pass backstop
 // reports its generic NYI message. The rejection is graceful (never a crash) -- that is what
 // this case pins; a dedicated "recursive z_fn" diagnostic naming the cycle is the known
-// improvement target.
+// improvement target (booked as item 20 in docs/zpass-open-issues.md; candidate site: Sema's
+// z_call analysis detecting a direct self-call).
 // The body deliberately uses z_call without @yield: with both, the spec 1.1 mix guard
 // ("z_fn cannot mix z_call and @yield") would fire first and hide the recursion path.
 const std = @import("std");
