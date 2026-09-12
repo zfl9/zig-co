@@ -4627,3 +4627,9 @@ arity 检查、再把 `operation = .@"@call"` 交给 `analyzeCall`，故 `@call(
 诊断统一为 `function is a z_fn; call it with 'z_call'`。影响面：非 z_fn 被调用方零影响；z_fn + arity 不匹配由
 "arity 消息"变"守卫消息"；z_fn + arity 匹配原本在 `analyzeCall` 拦、现提前到同一消息；其余两处守卫不动。
 `rej-call-auto-zfn` 注解与内注、`docs/zpass-open-issues.md` §3 同步更新。验证：编译通过 + 三个守卫用例 reject + tests 子集复验（本改动不动 `z_call`/`@spawn` 路径）。
+
+**追加覆盖面（同日）**：`.z_call` 作为 `@call` modifier 的拒绝原先只钉在**语法层**（`z_call` 是关键字，
+parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径实际上从未被跑到（死路径）。新增
+`tests-reject/rej-call-zmodifier-quoted.zig`（引号拼写 `.@"z_call"` 可解析、直达 Sema）→ 首错
+`enum 'builtin.CallModifier' has no member named 'z_call'`（该例体自带 `@yield` 以避开 must-contain 与
+“禁止普通调用”规则的先手拦截）；reject 计 23→24。

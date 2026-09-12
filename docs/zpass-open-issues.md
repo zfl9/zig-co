@@ -204,7 +204,14 @@ B4/B5 修后 **189/126/5/0/0**）。剩余各例均在预算内快速失败，�
 `function is a z_fn; call it with 'z_call'`（隐藏参数不再外露）；
 `rej-spawn-not-zfn`/`rej-task-in-plain-fn`/`rej-yield-in-plain-fn` 的注解文字已于同日对齐实测首错
 （`@spawn target must be a z_fn` / `@task outside z_fn` / `@yield outside z_fn`）。
+
+新增覆盖面（2026-09-12）：`.z_call` 作为 `@call` modifier 原本只在**语法层**被拦（`z_call` 是关键字，
+parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从未被跑到。补例
+`rej-call-zmodifier-quoted.zig`（引号拼写 `.@"z_call"` 可解析、直达 Sema）→ 首错
+`enum 'builtin.CallModifier' has no member named 'z_call'`，两层各钉一例；该例的 z_fn 体自带
+`@yield`，以保证 spec 1.1 must-contain 规则与“z_fn 禁普通调用”规则不会先于 modifier 诊断触发。
 （已退役的 `rej-defer-yield-cross` 被 `rej-defer-suspend`/`rej-errdefer-suspend` 取代，此处不再列。）
+
 ### 3.1 旧 API 残留在 reject 驱动里
 
 `rej-call-zmodifier` 的 `main` 仍是 master 形态：
