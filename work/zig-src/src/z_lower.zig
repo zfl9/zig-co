@@ -3426,12 +3426,14 @@ fn zCompScalarDataOk(tag: Air.Inst.Tag) bool {
     };
 }
 
-/// Straight-line segment membership: recomputable pure data (compPureData +
-/// zCompScalarDataOk) plus segment-replayed effects (var-slot stores, plain calls)
-/// and pure constructors/projections. Single predicate so the admission surface is
-/// spelled once; compPureData itself stays untouched for the other gates.
-/// (.wrap_optional already covered by compPureData, not repeated here.)
-fn zCompSegmentDataOk(tag: Air.Inst.Tag) bool {
+/// Rematerialization admission for straight-line segments: recomputable pure data
+/// (compPureData + zCompScalarDataOk) plus segment-replayed effects (var-slot stores,
+/// plain calls) and pure constructors/projections. Values crossing a suspend survive
+/// either spilled in frame slots (roots: marker results, params) or recomputed here
+/// from reloaded operands; anything else -> reject (fail-loud). Single predicate so
+/// the admission surface is spelled once; compPureData itself stays untouched for the
+/// other gates. (.wrap_optional already covered by compPureData, not repeated here.)
+fn zCompRematOk(tag: Air.Inst.Tag) bool {
     if (compPureData(tag) or zCompScalarDataOk(tag)) return true;
     return switch (tag) {
         .store, .store_safe, .call,
@@ -6195,7 +6197,7 @@ fn plantSurveyShape(
                 // control, same class as bitcast). surgical: open only the main-scan gate
                 // (in-segment direct links), compPureData untouched (D pure-shape clone gate
                 // untouched).
-                if (!zCompSegmentDataOk(inst_tag)) return .rejected;
+                if (!zCompRematOk(inst_tag)) return .rejected;
                 // switch: post-container tail code (dbg/load) not collected - lowerCompSwitch
                 // emits tail code uniformly (post-block semantics); collecting would mis-emit
                 // Val-spill pre stores (use-before-def, zassert proves it).
