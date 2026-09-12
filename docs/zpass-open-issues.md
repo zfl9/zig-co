@@ -35,7 +35,7 @@
 > 成员原样发射；`tests-bug/inlinefor-zcall`、`tests-bug/net-timeout-cancel` 转正），
 > 总数 339→341。
 >
-> **note（ReleaseFast 全量）**：2026-09-12 复验：**339 pass / 0 reject / 0 runfail /
+> **note（ReleaseFast 全量）**：2026-09-12 复验：**341 pass / 0 reject / 0 runfail /
 > 0 crash**（Debug 全量同水位逐项一致；`ZIG_CO_ZFLAGS="-OReleaseFast"` 作用于被测用例
 > 编译侧）。此前一次复验为 203 pass / 113 reject（item16 后，316 例时与 Debug 一致）。
 > `methodchain-arena-cross` 的预存在崩溃
