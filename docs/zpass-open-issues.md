@@ -30,7 +30,7 @@
 > conditional early return 的 marker 使用点现可落站段；`tests-bug/zcall-post-early-ret-cross`
 > 转正），总数 338→339。
 >
-> **note（ReleaseFast 全量）**：2026-09-12 复验：**338 pass / 0 reject / 0 runfail /
+> **note（ReleaseFast 全量）**：2026-09-12 复验：**339 pass / 0 reject / 0 runfail /
 > 0 crash**（Debug 全量同水位逐项一致；`ZIG_CO_ZFLAGS="-OReleaseFast"` 作用于被测用例
 > 编译侧）。此前一次复验为 203 pass / 113 reject（item16 后，316 例时与 Debug 一致）。
 > `methodchain-arena-cross` 的预存在崩溃
