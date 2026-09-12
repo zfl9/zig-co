@@ -5,7 +5,7 @@ tests-reject/ = by-design guards; tests/ = green; this directory = everything aw
 disposition. Follow-up topic: work each group below and either fix the compiler,
 pin the guard to tests-reject/, or repair the test.
 
-## Current status (2026-09-13): **103 files on the books**
+## Current status (2026-09-13): **88 files on the books**
 
 2026-09-12 graduation: `zcall-nested-3depth` moved to `tests/` once computed z_call
 arguments became expressible, followed by `zcall-post-early-ret-cross` once early-return
@@ -22,30 +22,25 @@ admitted now and the case graduated to `tests/panic-zfn-noreturn.zig` (see Recen
 
 ## Groups (by first-error symptom)
 
-### G1 mix (54): `z_fn cannot mix z_call and @yield`
+### G1 mix (62): `z_fn cannot mix z_call and @yield`
 Phase-2 headliner. One primitive per declaration; grandfathered shapes need
-splitting or a principled relaxation.
+splitting or a principled relaxation. The last eight rows arrived from G2 on 2026-09-13: their
+first error used to be must-contain only because a marker-less helper masked the mix.
 arraylist-local-cross bitops-u64-cross block-mixed-suspends block-multi-zcall-result
 branch-promote-both branch-promote-else-yield cancel-nested cast-coerce-cross
 catch-errswitch-cross control-for-array-suspend control-if-else-chain defer-zcall-result
 err-chain-try-3depth erru-chain-nested float-math-cross fmt-allocprint-cross
 inferred-catch-cross-suspend inferred-zcall-cross-suspend large-error-union-cross
 locals-bind-yield locals-cross-yield locals-mixed locals-var method-receiver-cross-suspend
+mixed-yield-zcall-defer-cross multi-comptime-param-cross nested-5level-yield-cross
 net-accept-loop net-epoll-basic net-epoll-errors net-epoll-fanout net-fan-in params-side-effect
-promote-nested-depth ptr-param-through-zcall slice-fill-cross-suspend stress-bigframe-manylocals
-stress-loop-zcall stress-mix-everything stress-promote-chain stress-promote-many string-slice-cross
-structarray-elem-cross zcall-as-if-cond zcall-chain-result zcall-in-loop zcall-switch-promote
-zcall-two-in-expr zcall-void-result zfn-catch-cross-unwrap zfn-catch-var zfn-const-catch
-zfn-erru-nested zfn-generic-nested-outer-cross zfn-print-multi zfn-try-call zfn-try-two-call
-
-### G2 must-contain (24): `z_fn must contain z_call or @yield`
-Mostly spec-1.1 blessed (marker-less shapes); each needs a guard-vs-stale verdict.
-basic-done basic-params basic-return basic-spawn const-deref-binding mixed-yield-zcall-defer-cross
-multi-comptime-param-cross nested-3level-nosusp-b nested-3level-nosusp nested-5level-yield-cross
-nested-generic-cross-double-append nested-generic-cross-nodefer nested-generic-cross-nopanic
-nested-generic-cross-only-inner nested-generic-cross-only-outer plain-call-generic-anytype-cross
-spin-handshake-poll stress-deep-chain stress-yield-zcall-mix-cross zcall-seq-order
-zfn-comptime-type-zcall-cross zfn-loop-plain-call zfn-loop-spawn-pool zfn-loop-std-call
+plain-call-generic-anytype-cross promote-nested-depth ptr-param-through-zcall slice-fill-cross-suspend
+stress-bigframe-manylocals stress-deep-chain stress-loop-zcall stress-mix-everything stress-promote-chain
+stress-promote-many stress-yield-zcall-mix-cross string-slice-cross
+structarray-elem-cross zcall-as-if-cond zcall-chain-result zcall-in-loop zcall-seq-order
+zcall-switch-promote zcall-two-in-expr zcall-void-result zfn-catch-cross-unwrap zfn-catch-var
+zfn-comptime-type-zcall-cross zfn-const-catch zfn-erru-nested zfn-generic-nested-outer-cross
+zfn-print-multi zfn-try-call zfn-try-two-call
 
 ### G3 marker NYI (23): `TODO (LLVM): z_* marker reached codegen`
 z_lower backstop hits, by marker:
@@ -57,7 +52,9 @@ z_lower backstop hits, by marker:
   optional-ptr-cross vector-shuffle-splat zfn-erru-cancel
 - z_resume (2): stress-100-tasks task-alloc-count
 
-### G5 spawn-flavor blockers (1): gate-clean but unclaimed by any lowering path
+### G5 spawn-flavor blockers (2): gate-clean but unclaimed by any lowering path
+`zfn-loop-spawn-pool` joined on 2026-09-13 (was G2, where a marker-less helper hid the real
+blocker): it spawns in a loop and aggregates, so it needs the same drive-layer support.
 nested-spawn-two-level -- leaf is exercised in both roles (spawned by mid as a root
 actor with R = !u32, and z_call'ed by mid as a non-root callee). The ResultType gate is
 satisfied; what remains is structural: no pass claims a z_fn body containing @spawn
@@ -88,6 +85,16 @@ drain path that item 18 currently blocks. Verdict: runfail on `DeferD1Skipped` (
 exactly once, d2 was never registered so it must not run, terminal state `.canceled`).
 
 ### Recently retired
+- **G2 must-contain (24 files, group closed 2026-09-13)**: the whole group was spec-1.1 bookkeeping
+  rather than compiler bugs -- a z_fn with no `z_call`/`@yield` is rejected by AstGen's lexical scan
+  by design ("no suspend point, no meaning"), so these were pre-spec probes. Disposition: seven
+  repaired into green cases (`basic-done`, `basic-return`, `const-deref-binding` -- the V75
+  const-binding bug is gone and a deref bound to a const now works across a suspend --
+  `nested-3level-nosusp`, `spin-handshake-poll`, `zfn-loop-plain-call`, `zfn-loop-std-call`), eight
+  deleted (near-duplicates of a kept sibling, or isolation probes for the fixed nested-generic
+  ArrayList bug whose full path is green in `tests/nested-generic-cross.zig`), eight reclassified to
+  G1 (repairing the marker-less helper exposed that they mix both primitives), one to G5
+  (`zfn-loop-spawn-pool`).
 - **G4 IES (3)** (2026-09-13): `zfn-errunion-anytype-cross`, `zfn-errunion-comptime-type-cross`
   and `zfn-fs-write` were never product bugs -- an inferred error set on a z_fn is a booked
   limitation with a spelling workaround, so they moved to tests-reject/ as tentative NYI pins

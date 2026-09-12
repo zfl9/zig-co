@@ -56,6 +56,14 @@ zfn-fs-write` 1/1），其余为同日全量实测（**344 pass / 0 reject / 0 r
 > reject 24→27（24 守卫 + 3 NYI 钉，已全量复验 27/27 且注解对账 0 mismatch）。本批 tests 侧只做
 > kw 验证（单用例新增，无源码改动），全量留待下次源码改动时复核。
 >
+> 增量（2026-09-13，G2 分拣收口）：+7 pass。G2 全组 24 例经定性为 **spec 1.1 台面账**（AstGen 词法扫描
+> 要求 z_fn 必含 `z_call`/`@yield`，无挂起点的 z_fn 本就不合法），处置：7 例修好转绿
+> （`basic-done`/`basic-return`/`const-deref-binding`/`nested-3level-nosusp`/`spin-handshake-poll`/
+> `zfn-loop-plain-call`/`zfn-loop-std-call`；其中 const-deref 证明 V75 那个 `const v = p.*` 类型推断 bug
+> 已消失）， 8 例删除（与保留例近乎重复，或属已修的 nested-generic ArrayList 崩溃的隔离探针），
+> 8 例改归 G1（补齐 helper 的 marker 后暴露它们本就是 mix 形状），1 例改归 G5。用例数 345→352；
+> tests-bug 103→88（87 拒绝 + 1 runfail，已全量复验）。
+>
 > **note（ReleaseFast 全量）**：2026-09-12 复验：**342 pass / 0 reject / 0 runfail /
 > 0 crash**（Debug 全量同水位逐项一致；`ZIG_CO_ZFLAGS="-OReleaseFast"` 作用于被测用例
 > 编译侧）。此前一次复验为 203 pass / 113 reject（item16 后，316 例时与 Debug 一致）。
