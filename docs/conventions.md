@@ -51,14 +51,15 @@
 ```bash
 ./work/build.sh                   # 构建 stage3；自动判定全量/增量（~2-5m 增量，日志自治）
 ./work/build.sh --full            # 强制 cmake 全量（bootstrap 链变更时）
-./work/run-tests.sh -j16 [kw...]  # tests/ 全量矩阵（恒走 LLVM，-j16 默认）
-./work/run-reject.sh -j16 [kw...] # tests-reject/ 期望拒绝组（reverse 模式）
-./work/run-tests.sh -j16 anytype  # 关键字过滤（basename 子串匹配）
+./work/run-tests.sh [kw...]       # tests/ 全量矩阵（恒走 LLVM；并发默认 -j16）
+./work/run-reject.sh [kw...]      # tests-reject/ 期望拒绝组（reverse 模式）
+./work/run-tests.sh anytype       # 关键字过滤（basename 子串匹配）
 ```
 
 - 四个 suite 脚本（`run-tests` / `run-reject` / `run-probe` / `run-bug`）均为
   `work/run.sh` 引擎的薄壳（各自只声明 `ZIG_CO_SUITE_DIR`＋`ZIG_CO_SUITE_MODE`）；
   统一 CLI（`[-jN] [keyword...]`）、统一 verdict 词表与 summary 格式。
+  **不要手传 `-j16`**：`-j16` 就是默认值，显式传参只是噪声；`-jN` 只在确需改变并发度时使用。
 - 脚本均 `exec > >(tee LOG) 2>&1` 自治落盘 `work/log/`（`build-<stamp>.log` /
   `run-<suite>-<stamp>/`，各自的符号链接分别是 `build.log` / `run-<suite>`），退出时自动展示摘要——**不要**再 `| grep`、`> file` 手动
   重定向（会丢错误摘要行；2026-08-27 曾因 tail -1 吞掉构建失败信息，
@@ -72,7 +73,7 @@
   （正/反向下的红词互为镜像）。收尾有会计不变量：各桶之和 == total 且 `other==0`，
   否则报 `HARNESS-ACCOUNTING-ERROR` 并 exit 1。
 - **矩阵规模按改动面匹配**：纯注释/单用例改动用 keyword 过滤子集即可
-  （如 `./work/run-reject.sh -j16` 只跑 tests-reject 组）；**全量矩阵只留给机制改动**（Sema/PerThread 等核心改动收口）。
+  （如 `./work/run-reject.sh` 只跑 tests-reject 组）；**全量矩阵只留给机制改动**（Sema/PerThread 等核心改动收口）。
 - 历史：V86 前双矩阵（`--llvm`/`--x86_64`，`work/probe/`）已废除，C 后端仅 bootstrap 用，`work/ztest.sh` 已删（见 `docs/patches/` 与 `docs/discussions/2026-08-31-backend-slim-v86.md`）。
 
 ## 2.5 脚本复用纪律（2026-09-05 定稿：禁止重复造轮子）
