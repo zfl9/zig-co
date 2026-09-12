@@ -1,5 +1,5 @@
-// error: the @spawn target must be a z_fn (a plain function has no frame type to synthesize a Task
-// frame from)
+// error: @spawn target must be a z_fn
+// A plain function has no frame type to synthesize a Task frame from.
 const std = @import("std");
 fn plain() void {}
 pub fn main() !void {

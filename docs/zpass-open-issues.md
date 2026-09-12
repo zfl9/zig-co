@@ -195,14 +195,13 @@ B4/B5 修后 **189/126/5/0/0**）。剩余各例均在预算内快速失败，�
 |---|---|---|---|
 | `rej-zfn-recursive` | 递归 z_fn 帧类型无限递归 | `z_fn cannot mix z_call and @yield` | **未测到递归**（被 mix 检查先拦） |
 | `rej-zcall-in-plain-fn` | `z_call can only be used inside a z_fn` | `z_fn must contain z_call or @yield` | 拒的是别处的 `z_fn` 定义 |
-| `rej-spawn-not-zfn` | `the @spawn target must be a z_fn (…)` | `@spawn target must be a z_fn` | 措辞过时 |
-| `rej-task-in-plain-fn` | `@task is only allowed inside a z_fn` | `@task outside z_fn` | 措辞过时 |
-| `rej-yield-in-plain-fn` | `@yield is only allowed inside a z_fn` | `@yield outside z_fn` | 措辞过时 |
 | `rej-call-zmodifier` | `expected expression, found '.'` | 同左（一致） | **驱动是 master 旧 API**（见下） |
 
 一致（OK）：`rej-call-zmodifier`、`rej-zcall-plain-callee`；`rej-call-auto-zfn` 的注解与内注已于
 2026-09-12 修正（隐藏参数为 **3 个尾部无名指针** task/frame/result，`z_hidden_param_count = 3`，
-`@call` 走非 z 感知的 stock arity 计全量 → `expected 4 argument(s), found 1`）。
+`@call` 走非 z 感知的 stock arity 计全量 → `expected 4 argument(s), found 1`）；
+`rej-spawn-not-zfn`/`rej-task-in-plain-fn`/`rej-yield-in-plain-fn` 的注解文字已于同日对齐实测首错
+（`@spawn target must be a z_fn` / `@task outside z_fn` / `@yield outside z_fn`）。
 （已退役的 `rej-defer-yield-cross` 被 `rej-defer-suspend`/`rej-errdefer-suspend` 取代，此处不再列。）
 ### 3.1 旧 API 残留在 reject 驱动里
 

@@ -1,4 +1,4 @@
-// error: @yield is only allowed inside a z_fn
+// error: @yield outside z_fn
 const std = @import("std");
 fn plain() void {
     @yield();
