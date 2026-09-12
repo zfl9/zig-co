@@ -5,7 +5,7 @@ tests-reject/ = by-design guards; tests/ = green; this directory = everything aw
 disposition. Follow-up topic: work each group below and either fix the compiler,
 pin the guard to tests-reject/, or repair the test.
 
-## Current status (2026-09-13): **87 files on the books**
+## Current status (2026-09-13): **86 files on the books**
 
 2026-09-12 graduation: `zcall-nested-3depth` moved to `tests/` once computed z_call
 arguments became expressible, followed by `zcall-post-early-ret-cross` once early-return
@@ -42,14 +42,14 @@ zcall-switch-promote zcall-two-in-expr zcall-void-result zfn-catch-cross-unwrap 
 zfn-comptime-type-zcall-cross zfn-const-catch zfn-erru-nested zfn-generic-nested-outer-cross
 zfn-print-multi zfn-try-call zfn-try-two-call
 
-### G3 marker NYI (22): `TODO (LLVM): z_* marker reached codegen`
+### G3 marker NYI (21): `TODO (LLVM): z_* marker reached codegen`
 z_lower backstop hits, by marker:
 - z_call (13): branch-promote-if-else cancel-in-loop control-loop-continue-label
   control-while-opt-iter errdefer-cancel-cross labeled-block-break-zcall
   multi-task-loop-zcall net-retry opt-if-capture-orelse shadowed-const-cross
   taggedunion-local-cross zcall-in-if-return zcall-switch-enum-payload
-- z_yield (7): array-union-cross asm-cross cancel-basic opt-opt-ptr-cross
-  optional-ptr-cross vector-shuffle-splat zfn-erru-cancel
+- z_yield (6): array-union-cross cancel-basic opt-opt-ptr-cross optional-ptr-cross
+  vector-shuffle-splat zfn-erru-cancel
 - z_resume (2): stress-100-tasks task-alloc-count
 
 ### G5 spawn-flavor blockers (2): gate-clean but unclaimed by any lowering path
@@ -85,6 +85,10 @@ drain path that item 18 currently blocks. Verdict: runfail on `DeferD1Skipped` (
 exactly once, d2 was never registered so it must not run, terminal state `.canceled`).
 
 ### Recently retired
+- **asm-cross -> tests/asm-cross.zig** (2026-09-13, was G3): same walker gap as the atomic store --
+  `.assembly` keeps its Ref operands in the extra record (output pointers, then input values), which
+  the walker did not read, so it abstained and the leaf scan declined the body. The walker now walks
+  that Ref table, which also lets the var-framing rewrite reach the asm's operands.
 - **atomic-store-cross -> tests/atomic-store-cross.zig** (2026-09-13, was G3): the first z_yield case
   to graduate. `RefWalker.visit` knew `.store`/`.store_safe` as bin stores but not the four
   `.atomic_store_*` tags, which Sema emits through the same `addBinOp` path; the walker abstained
