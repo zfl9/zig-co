@@ -9,10 +9,10 @@
 
 ## 0. 当前水位
 
-### 0.1 `tests/`（345 例，forward，全绿）
+### 0.1 `tests/`（352 例，forward，双模式全绿）
 
-当前水位（G4 定性收官后）：**345 用例全绿**——其中 `tests/zfn-fs-write.zig` 为 kw 验证（`run-tests.sh
-zfn-fs-write` 1/1），其余为同日全量实测（**344 pass / 0 reject / 0 runfail / 0 crash**）。
+当前水位（G2 分拣收口后）：**352 pass / 0 reject / 0 runfail / 0 crash**（ReleaseFast 全量实测；
+Debug 侧为 344 全量 + G2/G4 新例逐条 kw 验证，两者逐项一致）。
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
 > P1 逐例定性（见 §5.6）后 1 例转 pass（task-ptr 用例期望过期），2 例 OOM 用例经
@@ -64,10 +64,11 @@ zfn-fs-write` 1/1），其余为同日全量实测（**344 pass / 0 reject / 0 r
 > 8 例改归 G1（补齐 helper 的 marker 后暴露它们本就是 mix 形状），1 例改归 G5。用例数 345→352；
 > tests-bug 103→88（87 拒绝 + 1 runfail，已全量复验）。
 >
-> **note（ReleaseFast 全量）**：2026-09-12 复验：**342 pass / 0 reject / 0 runfail /
-> 0 crash**（Debug 全量同水位逐项一致；`ZIG_CO_ZFLAGS="-OReleaseFast"` 作用于被测用例
-> 编译侧）。此前一次复验为 203 pass / 113 reject（item16 后，316 例时与 Debug 一致）。
-> `methodchain-arena-cross` 的预存在崩溃
+> **note（ReleaseFast 全量）**：2026-09-13 夜复验：**352 pass / 0 reject / 0 runfail / 0 crash**
+> （本夜机制改动后的双模式对齐：`z_lower.zig` 叶子门容忍发散尾 + `llvm.zig` `genBody` 不丢发散尾的
+> 同体跟随者；Debug 侧为同树 344 全量 + 新例 kw，逐项一致）。上次复验 2026-09-12：342 pass
+> （Debug 同水位一致；`ZIG_CO_ZFLAGS="-OReleaseFast"` 作用于被测用例编译侧）。更早一次复验为
+> 203 pass / 113 reject（item16 后，316 例时与 Debug 一致）。`methodchain-arena-cross` 的预存在崩溃
 > （见 item 10）随僵尸槽根治消失（纵深防御见 0a63a989）。probe 双模式 118/13 一致。
 
 | 编译预算 | pass | reject | runfail | timeout | crash | total |
