@@ -1,3 +1,12 @@
+// error: z_fn with inferred error set is not supported yet
+// A generic z_fn with `anytype` and an inferred error set: the rejected part is the inferred
+// error set (`!@TypeOf(x)`), not the anytype instantiation -- the same program with an explicit
+// error set is expressible (the explicit spelling of this family is green in tests/).
+// Why it is rejected: the actor ABI swap needs the user's bare return type plus the `@Task(R)`
+// type at declaration time, while an inferred error set only resolves once the z_fn body has
+// been analyzed, so the caller's `@spawn` would have to await that resolution. That work is
+// booked in docs/zpass-open-issues.md item 21; the workaround is to spell the error set out.
+// Tentative NYI pin (promote on implementation), not a by-design guard.
 const std = @import("std");
 pub const ztask_meta = struct {
     // Unit-scoped meta admits one root type (r1's shape here); the []u8 instantiation
@@ -7,9 +16,9 @@ pub const ztask_meta = struct {
 };
 // errunion anytype multiple instantiations: inside z_fn f(x: anytype) !T, try mayFail(x) then
 // @yield and return; two instantiations u32 versus []const u8 verify errunion promotion and dedup
-// (V84 fix: when a generic template has ret_ty=poison at declaration time, z_user_ret_ty stores
-// poison directly
-// and re-evaluates at the instantiation point -- it no longer calls zigTypeTag on poison and crashes)
+// (V84 fix: a generic template with ret_ty=poison at declaration time stores poison in
+// z_user_ret_ty and re-evaluates at the instantiation point -- it no longer calls zigTypeTag on
+// poison and crashes).
 fn mayFail(x: anytype) !@TypeOf(x) {
     if (comptime @TypeOf(x) == u32) {
         if (x == 0) return error.Failed;

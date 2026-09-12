@@ -1,12 +1,15 @@
-// [R2 graduated] std.fs file write and read-back inside a z_fn (a real async program: logging and
-// persistence).
-// createFile/writeAll after the yield; main reads the content back to verify.
+// error: z_fn with inferred error set is not supported yet
+// Real I/O inside a z_fn, written with an inferred error set (`!void`, the natural spelling for
+// fs errors). Only that spelling is rejected: tests/zfn-fs-write.zig runs the same program with
+// `anyerror!void` and is green, so the capability itself works and this pin isolates the
+// declaration-time limitation documented in docs/zpass-open-issues.md item 21.
+// Tentative NYI pin (promote on implementation), not a by-design guard.
 
 const std = @import("std");
 
 pub const ztask_meta = struct {
-    // Scaffolding only: logger keeps its inferred !void (broad fs errors are not
-    // explicitizable); the spawn pins the gate until multi-shape units exist.
+    // The spawn agrees with the inferred return type's payload; the explicit form of this same
+    // unit (anyerror!void) is green in tests/zfn-fs-write.zig.
     pub const ResultType = anyerror!void;
     pub const ResumeArg = struct {};
 };
