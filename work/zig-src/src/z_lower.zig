@@ -3478,6 +3478,12 @@ fn zCompRematOk(tag: Air.Inst.Tag) bool {
         // yields an identical value (same class as ptr_add/array_elem_val). Segments see
         // it as a computed z_call argument source once Sema keeps the arg prefix in flow.
         .array_to_slice,
+        // Aggregate construction (struct/array/vector literal from operands, the anon
+        // struct built for a call argument being the canonical member): pure, no control,
+        // deterministic per-segment replay from the same operands (same class as the
+        // projections above; elements live in the extra table, the operand walker covers
+        // them).
+        .aggregate_init,
         => true,
         else => false,
     };
@@ -4243,6 +4249,21 @@ fn zSegFlowHolds(
             bodyOf(sema.air_extra.items, block_extra.end, block_extra.data.body_len),
         ).range(0, block_extra.data.body_len - 1);
         while (chain.next()) |chain_member| if (chain_member == inst) return true;
+    }
+    return false;
+}
+
+/// Is `inst` a member of a recognized early-return container's predicate chain? Chain
+/// members are reachable only at their expansion point, and the expansion re-derives chain
+/// z_task references (remapping them to its own head copy), so segment-level use rules do
+/// not apply to them.
+fn zInEarlyRetChain(sema: *const Sema, survey: *const PlantSurvey, inst: Air.Inst.Index) bool {
+    const datas = sema.air_instructions.items(.data);
+    for (survey.early_rets.items) |early_ret| {
+        const block_extra = airViewOf(sema).extraData(Air.Block, datas[@intFromEnum(early_ret.block)].ty_pl.payload);
+        const block_body = borrowBody(sema, block_extra.end, block_extra.data.body_len);
+        var chain_scan = block_body.range(0, block_body.len - 1);
+        while (chain_scan.next()) |member| if (member == inst) return true;
     }
     return false;
 }
@@ -6181,11 +6202,18 @@ fn plantSurveyShape(
             // first).
             .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => {},
             .@"z_task" => {
-                // z_task = runtime-constant pointer derivation source (bitcast(task_arg)),
-                // never enters the segment flow; users must be absorbed by the early-exit
-                // container chain (derived at the emission chain head), uniformly verified
-                // after the gate. Record defs.
+                // z_task = runtime-constant pointer derivation source (bitcast(task_arg)).
+                // The def travels the flow as a member, rewritten in place at the rewrite
+                // point: same-segment users read it directly, later-segment users take the
+                // val-spill slots (ordinary member rules), and its own operand is the task
+                // parameter (prologue-dominated, no slot needed). Early-exit chains
+                // additionally re-derive it at their expansion head and remap their
+                // references to that copy (see emitSegFlow), so the emitted member stays
+                // dead for them. Record defs.
                 try survey.z_task_defs.append(gpa, inst);
+                try routeTopInst(
+                    survey.sites.items.len, &survey.segments, &survey.pre_code, gpa, inst,
+                );
             },
             .@"z_call" => {
                 // Decode single sites immediately (copy owned first, then ensure;
@@ -6546,10 +6574,10 @@ fn plantSurveyShape(
     if (survey.straight_allocs.items.len > 0 and (cond_owner != null or
         survey.arm_sites.items.len != 0 or survey.loop_site != null or
             survey.switch_site != null)) return .rejected;
-    // z_task user gate (zero mutation): users subset of the early-exit container chain
-    // + dbg (chain-head derivation covers; in-segment direct use / off-container -> other
-    // shapes - z_task is the task-param derivation source with no in-segment
-    // re-derivation ability).
+    // z_task user gate (zero mutation): users are dbg, early-exit chain members (the chain
+    // expansion re-derives + remaps, see zInEarlyRetChain) or flow members (the def travels
+    // the flow: same-segment reads link directly, later-segment reads take the val-spill
+    // slots). Anything else (other containers' internals) -> other shapes.
     for (survey.z_task_defs.items) |z_task_def| {
         var walker = FindWalker{ .sema = sema };
         const inst_count: u32 = @intCast(sema.air_instructions.len);
@@ -6563,19 +6591,20 @@ fn plantSurveyShape(
             switch (tags[@intFromEnum(user)]) {
                 .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => continue,
                 else => {
-                    var in_chain = false;
-                    for (survey.early_rets.items) |*early_ret| {
-                        const decode_view = airViewOf(sema);
-                        const block_extra = decode_view.extraData(Air.Block, datas[@intFromEnum(early_ret.block)].ty_pl.payload);
-                        const block_body = borrowBody(sema, block_extra.end, block_extra.data.body_len);
-                        var chain_scan = block_body.range(0, block_body.len - 1);
-                        while (chain_scan.next()) |member| if (member == user) {
-                            in_chain = true;
+                    if (zInEarlyRetChain(sema, survey, user)) continue;
+                    var in_flow = false;
+                    for (survey.pre_code.items) |flow_member| if (flow_member == user) {
+                        in_flow = true;
+                        break;
+                    };
+                    if (!in_flow) for (survey.segments.items) |segment| {
+                        for (segment.items) |flow_member| if (flow_member == user) {
+                            in_flow = true;
                             break;
                         };
-                        if (in_chain) break;
-                    }
-                    if (!in_chain) return .rejected;
+                        if (in_flow) break;
+                    };
+                    if (!in_flow) return .rejected;
                 },
             }
         }
@@ -7457,6 +7486,15 @@ fn plantSurveyShape(
                     // segment gate would friendly-fire - RefWalker never enters bodies, so this
                     // is the only explicit skip).
                     if (zInGuard(sema, guard_blocks.items, user)) continue;
+                    // z_task defs: chain use points are re-derived + remapped by the chain
+                    // expansion, so the segment rules do not apply to them (the def itself
+                    // travels the flow like any other member).
+                    var is_z_task_def = false;
+                    for (survey.z_task_defs.items) |z_task_def| if (z_task_def == member) {
+                        is_z_task_def = true;
+                        break;
+                    };
+                    if (is_z_task_def and zInEarlyRetChain(sema, survey, user)) continue;
                     switch (tags[@intFromEnum(user)]) {
                         .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => continue,
                         .ret, .ret_safe => {
@@ -7875,6 +7913,18 @@ fn plantPrepare(
         cond_reserve;
     const task_arg_idx = survey.task_arg orelse return false; // The gate count guarantees the task slot
     // exists, belt and suspenders (before appends, rollbackable)
+    // Map z_task defs to bitcast(task_arg) in place (identical to the leaf-side mapping: the
+    // Sema-side z_task type is already the true *@Task(), so only the tag swaps and the
+    // operand becomes the task parameter; use points stay untouched - the member rule for
+    // their availability is the ordinary segment/spill one).
+    for (survey.z_task_defs.items) |z_task_def| {
+        if (tagOf(sema, z_task_def) != .@"z_task") continue;
+        const z_task_ty = dataOf(sema, z_task_def).ty_op.ty;
+        setTagOf(sema, z_task_def, .bitcast);
+        dataPtrOf(sema, z_task_def).* = .{
+            .ty_op = .{ .ty = z_task_ty, .operand = task_arg_idx.toRef() },
+        };
+    }
     // Take frame/result arg positions (hidden param order task/frame/result; the gate
     // count guarantees arg_count>=3).
     var frame_arg: Air.Inst.Index = undefined;
