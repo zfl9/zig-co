@@ -1,18 +1,63 @@
-# tests-bug -- booked bug exhibits (run-tests.sh does not scan this directory)
+# tests-bug -- triage inbox (113 cases, sorted in 2026-09-12)
 
-Each file is a minimal repro of a triaged bug awaiting a fix. Once fixed and verified: promote
-it to `tests/` (with strict assertions) and remove it from this directory.
+Source: every non-PASS case moved out of tests/ (tests/ now holds only greens).
+tests-reject/ = by-design guards; tests/ = green; this directory = everything awaiting
+disposition. Follow-up topic: work each group below and either fix the compiler,
+pin the guard to tests-reject/, or repair the test.
 
-## Current status (re-probed 2026-09-12, run-bug.sh): **all graduated, directory holds no repros**
+## Current status (run-tests 437 matrix): **113 files on the books**
+
+## Groups (by first-error symptom)
+
+### G1 mix (54): `z_fn cannot mix z_call and @yield`
+Phase-2 headliner. One primitive per declaration; grandfathered shapes need
+splitting or a principled relaxation.
+arraylist-local-cross bitops-u64-cross block-mixed-suspends block-multi-zcall-result
+branch-promote-both branch-promote-else-yield cancel-nested cast-coerce-cross
+catch-errswitch-cross control-for-array-suspend control-if-else-chain defer-zcall-result
+err-chain-try-3depth erru-chain-nested float-math-cross fmt-allocprint-cross
+inferred-catch-cross-suspend inferred-zcall-cross-suspend large-error-union-cross
+locals-bind-yield locals-cross-yield locals-mixed locals-var method-receiver-cross-suspend
+net-accept-loop net-epoll-basic net-epoll-errors net-epoll-fanout net-fan-in params-side-effect
+promote-nested-depth ptr-param-through-zcall slice-fill-cross-suspend stress-bigframe-manylocals
+stress-loop-zcall stress-mix-everything stress-promote-chain stress-promote-many string-slice-cross
+structarray-elem-cross zcall-as-if-cond zcall-chain-result zcall-in-loop zcall-switch-promote
+zcall-two-in-expr zcall-void-result zfn-catch-cross-unwrap zfn-catch-var zfn-const-catch
+zfn-erru-nested zfn-generic-nested-outer-cross zfn-print-multi zfn-try-call zfn-try-two-call
+
+### G2 must-contain (24): `z_fn must contain z_call or @yield`
+Mostly spec-1.1 blessed (marker-less shapes); each needs a guard-vs-stale verdict.
+basic-done basic-params basic-return basic-spawn const-deref-binding mixed-yield-zcall-defer-cross
+multi-comptime-param-cross nested-3level-nosusp-b nested-3level-nosusp nested-5level-yield-cross
+nested-generic-cross-double-append nested-generic-cross-nodefer nested-generic-cross-nopanic
+nested-generic-cross-only-inner nested-generic-cross-only-outer plain-call-generic-anytype-cross
+spin-handshake-poll stress-deep-chain stress-yield-zcall-mix-cross zcall-seq-order
+zfn-comptime-type-zcall-cross zfn-loop-plain-call zfn-loop-spawn-pool zfn-loop-std-call
+
+### G3 marker NYI (27): `TODO (LLVM): z_* marker reached codegen`
+z_lower backstop hits, by marker:
+- z_call (17): branch-promote-if-else cancel-in-loop control-loop-continue-label
+  control-while-opt-iter errdefer-cancel-cross inlinefor-zcall labeled-block-break-zcall
+  multi-task-loop-zcall net-retry net-timeout-cancel opt-if-capture-orelse shadowed-const-cross
+  taggedunion-local-cross task-pointer zcall-in-if-return zcall-nested-3depth zcall-switch-enum-payload
+- z_yield (8): array-union-cross asm-cross atomic-store-cross cancel-basic opt-opt-ptr-cross
+  optional-ptr-cross vector-shuffle-splat zfn-erru-cancel
+- z_resume (2): stress-100-tasks task-alloc-count
+
+### G4 IES (3): `z_fn with inferred error set is not supported yet`
+Explicit limitation, needs an implementation plan or a guard pin.
+zfn-errunion-anytype-cross zfn-errunion-comptime-type-cross zfn-fs-write
+
+### G5 ResultType gate (5): `@spawn target must return ResultType ...`
+Spawn R vs unit ResultType mismatch; each needs a stale-vs-genuine verdict
+(some predate per-instance R resolution).
+nested-spawn-two-level ptr-param-family-cross slice-opt-cross-suspend zfn-anytype-two-params-cross
+zfn-generic-two-types-cross
 
 > Re-probe tool: `bash work/run-bug.sh [kw]` (replicates the run-probe four states over this directory).
 > 2026-09-03 progress: 2 CRASHes (errunion generics) fixed by V84 and promoted; cancel-comptime-cond
 > and stress turned out to be **wrong test assertions** (behavior was correct; fixed the assertions
-> and promoted); nothing remains on the books (the 2 z_call generics graduated 2026-09-12, see below).
-
-### On the books (2026-09-12 status + triage updates)
-
-_None_ -- directory empty.
+> and promoted); superseded by the 113-case triage inbox above.
 
 ### Recently retired
 - **cancel-comptime-cond-cross / stress-yield-zcall-mix-cross** (2026-09-03

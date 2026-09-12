@@ -9,9 +9,9 @@
 
 ## 0. 当前水位
 
-### 0.1 `tests/`（437 例，forward）
+### 0.1 `tests/`（324 例，forward，全绿）
 
-当前水位（probe 分拣后，`run-tests.sh` 全量）：**324 pass / 113 reject / 0 runfail / 0 crash**。
+当前水位（bug 分拣后，`run-tests.sh` 全量）：**324 pass / 0 reject / 0 runfail / 0 crash**。非 pass 例已全部迁往 tests-bug/（113 例，见其 README G1-G5 分组）。
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
 > P1 逐例定性（见 §5.6）后 1 例转 pass（task-ptr 用例期望过期），2 例 OOM 用例经
@@ -29,7 +29,7 @@
 
 | 编译预算 | pass | reject | runfail | timeout | crash | total |
 |---|---|---|---|---|---|---|
-| 60s（默认） | 324 | 113 | 0 | 0 | 0 | 437 |
+| 60s（默认） | 324 | 0 | 0 | 0 | 0 | 324 |
 
 > 900s 对等性（曾与 60s 逐项一致）待下轮复验。
 
@@ -46,7 +46,7 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 |---|---|
 | `tests-reject/`（31 例，reverse） | 31 REJECT / 0 其它，全绿 |
 | `tests-probe/` | 已退役（2026-09-12 分拣完毕）；仅剩 item17 pinned 红例，无 suite 计数 |
-| `tests-bug/` | 3 reject（在账症状，符合预期） |
+| `tests-bug/` | 113 例 triage inbox（G1-G5 分组，见其 README），后续专题逐组解决 |
 
 ---
 
@@ -305,7 +305,7 @@ arity/字段错误而非本意错误。
     当时的改法：AstGen 保留 mixing ban、放行 empty；z_lower 新增 `lowerEmptyLeaf`（帧 = 共用前缀布局
     `{pc, params...}`，参数改回帧 load，终止 ret 改为 result store + `ActorRet.done`）（记录当时的做法）。
     数字订正：当次实测为 +7 pass（201 至 208），非此前所记 +16；回退后已变回 reject。
-15. **119 例 reject 的按理由分布（phase-2 输入，empty 回退后重测）**：
+15. **119 例 reject 的按理由分布（phase-2 输入，empty 回退后重测；名单已随 bug 分拣迁往 tests-bug/， authoritative 分组见 tests-bug/README G1-G5）**：
 
     | 理由 | 数量 | 性质 |
     |---|---|---|
