@@ -1,10 +1,10 @@
-// error: expected 4 argument(s), found 1
-// @call(.auto, z_fn, ...) calls a z_fn directly -- z_fn lowers to an actor signature with
+// error: function is a z_fn; call it with 'z_call'
+// @call(.auto, z_fn, ...) calls a z_fn directly. A z_fn lowers to an actor signature with
 // three trailing hidden parameters (task, frame, result; appended unnamed at the tail by
 // AstGen, z_hidden_param_count = 3, typed *anyopaque/*anyopaque/?*anyopaque in ZIR and filled
-// by position in Sema/the pass). @call's stock arity check is not z-aware (only z_call
-// subtracts the hidden count), so every parameter is counted: the call site must pass
-// 4 arguments (1 user + 3 hidden), hence one argument cannot match.
+// by position in Sema/the pass). The call ban is arity-independent and runs ahead of the arity
+// check (zirBuiltinCall/zirCall), so the hidden parameters never surface as "expected 4
+// argument(s)"; the diagnostic always names the real rule.
 // Semantically a z_fn must be started through @spawn (or called with z_call); this rejection
 // is a compiler diagnostic/robustness test.
 const std = @import("std");
