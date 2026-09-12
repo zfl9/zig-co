@@ -9,18 +9,20 @@
 
 ## 0. 当前水位
 
-### 0.1 `tests/`（320 例，forward）
+### 0.1 `tests/`（316 例，forward）
 
-当前水位（empty 回退后，`run-tests.sh -j16`）：**201 pass / 119 reject / 0 runfail / 0 crash**。
+当前水位（item16 泛型 R 根治后，`run-tests.sh -j8`）：**203 pass / 113 reject / 0 runfail / 0 crash**。
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
 > P1 逐例定性（见 §5.6）后 1 例转 pass（task-ptr 用例期望过期），2 例 OOM 用例经
 > @spawn 错误路重做转 pass（见 item 9），6 例经僵尸槽/aggregate_init 根治转 pass
 > （见 item 12），最后 2 例 net runfail 经 done 路 cancel guard 修复转 pass（见 item 8）；
-> 剩 119 例 reject。（`90310afb` 的 empty 放行违反 spec 1.1，已回退，见 item 14。）
+> 剩 113 例 reject。（`90310afb` 的 empty 放行违反 spec 1.1，已回退，见 item 14。）
+> 增量（见 item16）：+2 pass（泛型 R 两例翻绿）；4 例迁往 tests-reject/（实例 R 精确
+> 求值后触发 ResultType 门）；总数 320→316。
 >
-> **note（ReleaseFast 全量）**：`-OReleaseFast` 全量为 **201 pass / 119 reject /
-> 0 runfail / 0 crash**——与 Debug 总数一致。`methodchain-arena-cross` 的预存在崩溃
+> **note（ReleaseFast 全量）**：`-OReleaseFast` 全量为 **203 pass / 113 reject /
+> 0 runfail / 0 crash**——与 Debug 总数一致（item16 后复验）。`methodchain-arena-cross` 的预存在崩溃
 > （见 item 10）随僵尸槽根治消失（纵深防御见 0a63a989）。probe 双模式 118/13 一致。
 
 | 编译预算 | pass | reject | runfail | timeout | crash | total |
@@ -39,8 +41,8 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 
 | suite | 结果 |
 |---|---|
-| `tests-reject/`（15 例，reverse） | 15 REJECT / 0 其它，全绿 |
-| `tests-probe/` | 118 pass / 13 reject（恒红语义守卫），双模式一致 |
+| `tests-reject/`（19 例，reverse） | 19 REJECT / 0 其它，全绿 |
+| `tests-probe/` | 118 pass / 13 reject（+1 pinned runfail 见 item17），双模式一致 |
 | `tests-bug/` | 3 reject（在账症状，符合预期） |
 
 ---
@@ -169,7 +171,7 @@ B4/B5 修后 **189/126/5/0/0**）。剩余各例均在预算内快速失败，�
 
 ## 3. `tests-reject/` 与 z-pass 语义对不上（假绿）
 
-15 例中仅 5 例的 `// error:` 注解与实际首错完全一致。**DIFF 不是失败**（它们确实被
+19 例中 9 例的 `// error:` 注解与实际首错完全一致（4 例新增迁入在迁入时按矩阵原文逐字核对）。**DIFF 不是失败**（它们确实被
 拒绝），但拒绝理由与用例本意不符，属"因为错误的原因通过"——一旦上游顺序变化就会
 静默变绿。
 
@@ -318,17 +320,19 @@ arity/字段错误而非本意错误。
     `z_yield marker`（8）：array-union-cross, asm-cross, atomic-store-cross, cancel-basic,
     opt-opt-ptr-cross, optional-ptr-cross, vector-shuffle-splat, zfn-erru-cancel。
     `z_resume marker`（2）：stress-100-tasks, task-alloc-count。
-16. **泛型 z_fn 的 R 注册缺口（phase-2，5 例）**：`z_fn gen(comptime T: type, v: T) T`
+16. **（已修，2026-09-12）泛型 z_fn 的 R 注册缺口**：`z_fn gen(comptime T: type, v: T) T`
     在声明时 R = `generic_poison` → `zRecordUserRetTy` 跳过（正确）；**实例化不重跑该
-    注册钩子**，于是 `PerThread` 的 `z_body_ret_ty` 查询（func → owner_nav →
-    generic_owner 的 owner_nav）全 miss，落回 fallback = `fn_ty_info.return_type`
-    （= ActorRet）→ body 里的 `return v` 被要求 coerce 成 ActorRet →
-    `expected type 'ztask.ActorRet', found 'u32'`。
-    **诊断证据**：`--debug-log sema` 对该用例只输出一次 `zRecordUserRetTy skip (poison)`
-    （声明那次），实例化后无注册记录。
-    **修法方向**（待定）：实例化时补注册（需找可插入的钩子，实例化不跑 `zirFunc`）；
-    或让查询在 miss 时从实例的「未改写返回类型」恢复（`InternPool.Key.Func.uncoerced_ty`
-    目前被 z-pass 用作 `ty` 的拷贝，未单独填用户 R）。
+    注册钩子**，于是三级查询（func → owner_nav → generic_owner 的 owner_nav）全 miss，
+    落回 fallback = `fn_ty_info.return_type`（= ActorRet）→ body 里的 `return v` 被要求
+    coerce 成 ActorRet → `expected type 'ztask.ActorRet', found 'u32'`。修法（方案 A，
+    实例化补注册，一次写三处读全好）：`analyzeCall` 内泛型返回求值抽成共享 helper
+    `evalGenericRetTy`；`getFuncInstance` 后对 z_fn 模板求具体 R 按**实例 key**注册
+    （R＋task 两表，模板 nav 永空防多实例串值）；call-site 查询改从 inner call 的
+    callee 取实例（新 `zCallUserRetTy`，`zirZCall` 的查询移到 analyzeCall 之后，spawn
+    本来就在之后）。8 例下落：2 翻绿（return-T、error-union-explicit）＋4 迁 reject
+    （anytype／multi-instance／opt-return／array-N：实例 R 精确求出后触发 ResultType
+    门，测试本身 R≠ResultType，注释即罪状）＋2 正交桶不变（nested-outer 系 mix，
+    errunion-comptime-type 系 IES 不支持，见原分类）。
 11. **`cancel-basic:22` 的 `.done` 断言是死代码**（该形状 reject，行永不到达）且与
     现行 spec 矛盾，改注释或归档时一并处理。
 12. **（已修，2026-09-12）静默 decline 的两个根因**：僵尸指令槽被 flat scan
@@ -338,13 +342,14 @@ arity/字段错误而非本意错误。
     `aggregate_init` 分支。7 例转绿（含 `methodchain-arena-cross`、
     `splititerator-ptr-cross`），零新增 reject。
 17. **cancel 回卷跳过用户 defer（待修，2026-09-12，实证）**：guard 点燃的 DONE 路不执行被切作用域的已注册 defer（`cancel-defer-mixed` 运行日志 0 字节，阳性对照正常；`plantDoneSegmentGuard`/`plantCancelGuard` 跳裸 DONE/`return .done`，新出口无 defer 体）。违反 spec §5.5.4（defer 链执行），真泄漏（fd/内存类 defer 全灭）。`tests-probe/cancel-defer-unwind.zig` 已 pin 正确语义（d1 恰跑一次、d2 从未注册故不跑、终局 `.canceled`），当前红在 `DeferD1Skipped`。修法待架构讨论（defer 体在 AIR 期后不可辨，需 Sema 侧标记或 pass 侧 drain 机制）；errdefer 在 cancel-done 路上不该跑，修时别带上（当前“全跳过”对 errdefer 歪打正着）。
+18. **cancel-drain 发射方案引发全量编译崩溃（待查，2026-09-12，已回退）**：为修 item17 而写的 6 文件改动（Zir 双 tag `z_defer_drain`/`z_defer_drain_end`＋AstGen 双发射器＋Sema side-table＋pass 接线）在 `--full` 干净重建后仍让**所有**用例（含纯普通 fn、无 defer 文件）在 `compiler_rt`/`std.zig` 命名空间扫描期崩溃（`getDeclaration` 处 tag＝`.declaration` 合法但 payload 读出垃圾）。已证伪：测试缓存、构建缓存、增量过期、发射逻辑（gdb 断点零命中＋事后 `if(false)` 钝化仍红）、`z_lower` 整块（回退仍红）；`ast-check -t` 证明 AstGen 产物正常，腐烂在 Sema 读阶段。二分进展（分支 `wip-drain-bisect`）：R1 掏空 AstGen（仅留 2689 arms）仍红，R2 掏空 Sema handler＋去 hook 仍红，R3 回退 print_zir 触发 exhaustiveness 构建失败（tags 仍在，不能单撤）。回退到 `d4ba5650`＋`--full` 即绿，实为改动所致，但全部 diff 已逐行审过、无邻行误伤。实现保存在本地分支 `wip-drain-crash`（含完整 z_lower 接线，未 push）；二分现场在 `wip-drain-bisect`。后续继续二分（Zcu／Zir 骨架），勿用宿主 zig 编译器。
 
 ---
 
 ## 6. 复现命令
 
 ```bash
-./work/run-reject.sh                                        # 15 例，应全 REJECT
+./work/run-reject.sh                                        # 19 例，应全 REJECT
 ./work/run-tests.sh                                         # 真实水位（默认 60s 已足够）
 ./work/run-tests.sh -j1 zip-for-cross                        # 原 B5 形状，现应 PASS
 ./work/run-tests.sh -j1 slice-param-mut-cross                # 原 B4 形状，现应 PASS
