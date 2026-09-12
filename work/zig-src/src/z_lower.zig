@@ -10021,6 +10021,13 @@ fn Walker(comptime SemaPtr: type) type {
             .mul_sat, .div_float, .div_trunc, .div_floor, .div_exact, .rem, .mod,
             .bit_and, .bit_or, .xor, .cmp_lt, .cmp_lte, .cmp_eq, .cmp_gte, .cmp_gt,
             .cmp_neq, .bool_and, .bool_or, .store, .store_safe, .array_elem_val,
+            // Atomic stores share the bin shape (Sema's storePtr2 calls addBinOp for every
+            // store tag: lhs = pointer, rhs = value). Missing them made the walker abstain
+            // (ok = false), and the leaf's crossing scan treats that as a decline, so a z_fn
+            // holding one atomic store kept its marker and only the codegen backstop fired
+            // (G3 z_yield family, `atomic-store-cross`).
+            .atomic_store_unordered, .atomic_store_monotonic, .atomic_store_release,
+            .atomic_store_seq_cst,
             .slice_elem_val, .ptr_elem_val, .shl, .shl_exact, .shl_sat, .shr, .shr_exact,
             .set_union_tag, .min, .max, .div_float_optimized, .div_trunc_optimized,
             .div_floor_optimized, .div_exact_optimized, .rem_optimized, .mod_optimized,
