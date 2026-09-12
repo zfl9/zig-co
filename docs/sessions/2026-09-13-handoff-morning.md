@@ -28,17 +28,27 @@
 | `9b2aefcc` | **G2 分拣③**：9 例补齐 helper 的 marker，暴露真实首错（8 例→G1 mix，1 例→G5 spawn-in-loop） |
 | `95294759` | 台账：G2 组关闭、tests 345→352、bug 103→88 |
 | `17dfe73f` | **item 22**：条件站族选 **A（扩 `arm_sites` 识别器加 join 变体）** 并记录四道门与施工要点；§4.4 补记 |
+| `e575a216` | 台账：G3 **z_yield 族**形状分类（8 例），并用**探针二分**把 `atomic-store-cross` 的缺口缩到 tag（`.atomic_store_*`） |
+| `b44335c6` | **修复**：`RefWalker.visit` 的 `.bin_op` 白名单补四个 `.atomic_store_*`（Sema 的 `storePtr2` 对所有 store tag 都走 `addBinOp`；walker 弃权 `ok=false` 被叶子的跨界扫描当成拒绝） |
+| `5aaa720e` | `tests-bug/atomic-store-cross.zig` → **`tests/atomic-store-cross.zig`**（G3 z_yield 首例转绿） |
+| `9a892586` | 台账：tests 352→353、bug 88→87（双模式全量复验） |
 
 ## 3. 当前水位
 
 | 套件 | 数量 | 状态 |
 |---|---|---|
-| `tests/` | **352** | **双模式全绿**：ReleaseFast 全量 352/0/0/0/0；Debug 侧 344 全量 + 新例逐条 kw，逐项一致 |
+| `tests/` | **353** | **双模式全量全绿**：Debug 353/0/0/0/0、ReleaseFast 353/0/0/0/0（逐项一致） |
 | `tests-reject/` | **27** | 24 by-design 守卫 + 3 tentative NYI 钉（IES）；全量 27/27，注解对账 `mismatch=0` |
-| `tests-bug/` | **88** | G1 62 / G3 23 / G5 2 / G6 1（87 拒绝 + 1 runfail），已全量复验 |
+| `tests-bug/` | **87** | G1 62 / G3 22 / G5 2 / G6 1（86 拒绝 + 1 runfail），已全量复验 |
 
-关键机制结论（G7）：普通 fn 的 `@panic` 尾可编过、运行时 panic；z_fn 现在同语义（编译通过 + 进 panic
-handler），且**不是**靠"放宽守卫"，而是补齐两处真实缺口（门的终止 tag + 后端发散尾的跟随者规则）。
+关键机制结论：
+- **G7（panic parity）**：普通 fn 的 `@panic` 尾可编过、运行时 panic；z_fn 现在同语义，且**不是**靠放宽守卫，
+  而是补齐两处真实缺口（叶子门的终止 tag + 后端发散尾的跟随者规则）。
+- **G3 z_yield 族（8→7）**：这一类“marker 泄漏”的门不是形状识别器，而是 **walker 对未知 tag 的保守弃权
+  （`ok = false`）被叶子的跨界扫描当成拒绝**。`atomic-store-cross` 即因此修复；剩下 7 例（内联汇编/非 void
+  switch 尾/optional 指针链/向量构造/canceling 早退/错误联合多尾）大概率是同一手法可清的“白名单条目”级活。
+- **定位手法（可复用）**：① 探针二分把“门”缩到“tag”（`@atomicStore` 前后都拒、原子读却绿）；② 在 `lowerLeaf`
+  插 5 个检查点 + 4 个拒绝点的 `log.debug`，一次构建即读出 `visit !ok user=atomic_store_monotonic`（插桩已回滚）。
 
 ## 4. 需要你复核的夜间决策（5 条）
 
@@ -66,7 +76,7 @@ handler），且**不是**靠"放宽守卫"，而是补齐两处真实缺口（�
 | G1 mix 62 例 | 未动 | 需架构裁决（"条件臂即段"/多原语共存） |
 | G5 spawn-in-zfn 2 例 | 未动 | drive 层缺件（z_fn 内 `@spawn`） |
 | G6 / item 17｜item 18 | 未动 | cancel×defer 泄漏；被 item 18（drain 发射崩溃）阻塞，需继续二分 |
-| G3 z_yield 8 / z_resume 2 | 未动 | 与 ②③④ 同族，建议随条件站/环内站一起收敛 |
+| G3 z_yield 8（现 7） / z_resume 2 | 首例已修 | `atomic-store-cross` 已转绿；剩 7 例用同一“探针 + 插桩 + 白名单”手法，**优先级应高于 ②③④**（每例一个条目 + 一条 kw） |
 
 建议顺序（你回来后）：② 条件站（item 22 方案 A）→ ③ 环内站 → ④ 杂项 → 再看 G3 剩余 marker 形状；
 G1/G5 需要架构裁定，建议单独开一段讨论。
