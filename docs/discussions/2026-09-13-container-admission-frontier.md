@@ -171,7 +171,7 @@ D 的完整机制（非 void 结果的多出口投递）尚未开工，但 A 家
 以及 `7176` 只断言 `main_body` 尾 = `z_ret`）。修法方向：把该操作数纳入 val-spill 登记
 （`user == survey.z_ret` 现在是豁免项，需按“是否跨段”改判），发射侧改用该槽的 load 作为存入值。
 
-### 5.5 P1 已解决；`shadowed-const-cross` 的残余上移到 emission order
+### 5.5 P1 与 dbg 发射次序（均已解决；`shadowed-const-cross` 已转正）
 
 **P1 是什么**（探针二分锁定的唯一失败形状）：非 void 任务的尾 `z_ret` 操作数是**跨段计算值**
 （`_ = z_call leaf(n); const w = n + 10; _ = z_call leaf(w); return w;`）。
@@ -224,6 +224,12 @@ z_fn worker(n: u32) u32 {
 实测：`plant-flat` 已跑，`zassert: dangling operand ref %26` at `dbg_var_val %6` ⇒ 回滚。无 `const` 绑定
 参数的同类形状（`tests/cross-segment-tail-value.zig`）则正常通过 ⇒ 触发条件 = **pre 区的 `.arg` 命名绑定
 （dbg_var_val）+ 该参数在挂起后被使用**。该形状在 P1 放行前一直被拒，故属**被门遮住的潜在次序 bug**。
+
+**修法（已实施）**：`plantPrepare` 里 dbg family 的发射点从 "Keep passthrough" 前缀（序言之前）
+**延后到序言 + 全部重写块之后、dispatch 之前**；`attached` 判定（挂到 segment / `pre_code` / z_task 源）
+原样保留，故只有“非挂载”的 dbg（常量源、`.arg` 源）位置改变，`.arg` 源 dbg 的新操作数（`param_load`）
+此时已在序言发射，次序成立。零新增指令、零下游改动。`tests-bug/shadowed-const-cross.zig` 随之转正为
+`tests/shadowed-const-cross.zig`（tests 371→372、tests-bug 79→78、G3 14→13）。
 
 ## 6. 与其它待办的关系
 

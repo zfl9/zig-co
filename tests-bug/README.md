@@ -5,7 +5,21 @@ tests-reject/ = by-design guards; tests/ = green; this directory = everything aw
 disposition. Follow-up topic: work each group below and either fix the compiler,
 pin the guard to tests-reject/, or repair the test.
 
-## Current status (2026-09-13): **79 files on the books**
+## Current status (2026-09-13): **78 files on the books**
+
+A shadowed const crossed a suspend: `shadowed-const-cross` declared `const v = n` before a
+straight-line scope block, read it inside the block (`const v_in = v + 1`) and again after it
+(`const w = v + 10`), then returned the second value. Two gates had to open. First, the tail return
+had to admit a value computed after the first suspend (the station setup-argument limit required
+every other user of an immediate-predecessor value to sit in the same segment; the segment
+dominance gate already spilled exactly that use, so the limit only had to admit the return).
+Second, opening that gate exposed a latent emission-order bug: pass2 pins a dbg decoration whose
+operand is a `.arg` at the top of the body, but the params-take-frame rewrite swaps that operand to
+a load appended to the prologue, so the decoration ended up before its own definition and
+`assertLowered` rolled the whole function back. The dbg family is now emitted after the prologue and
+the rewrite blocks, before the segment bodies. The case graduated to
+`tests/shadowed-const-cross.zig`; G3 is therefore 13, and `tests/cross-segment-tail-value.zig` pins
+the first gate on its own.
 
 A canceled error-union actor left this inbox: `zfn-erru-cancel` asserted on `state.done` while the
 spec (zpass-final.md, terminal states) makes `.canceled` and `.done` exclusive, so it read an
@@ -99,6 +113,13 @@ drain path that item 18 currently blocks. Verdict: runfail on `DeferD1Skipped` (
 exactly once, d2 was never registered so it must not run, terminal state `.canceled`).
 
 ### Recently retired
+- **shadowed-const-cross -> tests/shadowed-const-cross.zig** (2026-09-13, was G3): two gates, one
+  latent bug. The tail-return gate now admits a cross-segment value (the spill registration that
+  serves it already existed), and the dbg family is emitted after the prologue/rewrite blocks instead
+  of at the top of the body, because pass2 pins `.arg`-sourced decorations there while the
+  params-take-frame rewrite turns that operand into a prologue load (`zassert: dangling operand ref`
+  was the symptom). The minimal reproduction of the second gate is a named parameter binding before
+  the suspend (`const v = n`) whose value is also read after it.
 - **stress-100-tasks -> tests/stress-100-tasks.zig & task-alloc-count -> tests/task-alloc-count.zig**
   (2026-09-13, was G3 z_resume): the driver resolved the actor by walking the spawn chain from the resume
   operand, so a task pointer that travelled through a runtime container (an array element, a loop
