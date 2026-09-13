@@ -101,6 +101,41 @@ D 的完整机制（非 void 结果的多出口投递）尚未开工，但 A 家
   bug **79**（78 reject + 1 runfail）**无回归**。在账用例尚未因此转绿 ✗（该形状的在账例 `zcall-switch-enum-payload`
   属于“臂内站”一类，仍等 D）。
 
+### 5.3 D 的臂形状判据与可用素材（本轮实测，供下一手直接开工）
+
+**「非 void 臂站」为何是 L**（`z_lower.zig:6805-6845` 三道判据）：
+
+1. `6806`：`if (child_r_ty.toIntern() != .void_type) return .rejected;`（void 支柱）
+2. `6811-6822`：臂内**不得有 marker 后段** —— 循环里 `if (k > pos) return .rejected;`，即 marker 之后只允许紧跟一条 `br`
+   （注释自述 “R_sel routing arms run once on first entry… markers sit right before the terminating br”）。
+3. `6828-6845`：站实参必须是 `.arg` / 常量（段值 / marker / 臂内定义均拒）。
+
+⇒ 非 void 臂站 = 臂内**后段**（arm continuation：marker 之后还有 `store`/算术并汇合）⇒ 需要把臂内后段纳入段/恢复流，
+这是**新特性**（L），不是放宽一个门。四例映射：`zcall-in-if-return`（臂内站 + 直返 marker）、
+`branch-promote-if-else`（两臂非 void + 汇入 `r`）、`cancel-in-loop`（环内站 + 非 void）均属此类；
+`taggedunion-local-cross` 是另一类（站**在容器之前**、尾容器各臂 `ret_safe` 各自的值 ⇒ 需多出口投递）。
+
+**可直接使用的实现素材**：
+
+- 新建指令：`LowerWriter`（`11793+`）只是 `sema.air_instructions.ensureUnusedCapacity(gpa, 1)` +
+  `appendAssumeCapacity(inst)`；字段构件 `appendBr` / `appendCondBr` / `appendFieldPtr` / `appendSetUnionTag` 已有先例。
+- AIR 改写范式：`sema.addExtra(X{...})` + `air_extra.ensureUnusedCapacity` + `appendSliceAssumeCapacity` +
+  `setPayload(sema, owner, extra)` / `dataPtrOf(sema, owner)`（见 `switchRewriteAll` @1778、`condRewrite` @1739、
+  合成 guard block @11043）。
+- pass 直接改 `sema.air_instructions`（`zLowerFnBody` 运行在 Sema 内），带 `ZSnapshot.capture/rollback` 快照兜底。
+- 臂/环/switch 站的“**块内拆分点**”概念已存在（`ZSwitchArmSite.marker_pos` 注释即 “splice split point”）——
+  臂内后段可沿这条思路做，而不是从零设计。
+
+**另一个更便宜的候选（本轮定性，尚未施工）**：`shadowed-const-cross` 的形状是
+
+```
+%8 = block(void, { …; %14 = z_call(...); …; %25 = br(%8, void) })   ← 纯作用域块包着站
+```
+
+即**纯作用域块（void、单出口、无值传递）**包着站，块本身只是前端为 `const` 作用域生成的骨架。
+⇒ **扁平化**（把块体拼进顶层体、去掉块与其 `br`）即可解锁，安全性高（void + 唯一出口 + 无内部定义外泄，
+用现有 walker 即可核）。`net-retry`（也死在顶层 `block`）**疑似同形，待验证** ✓。
+
 ## 6. 与其它待办的关系
 
 - **G1 mix（62 例，XL）** 不在本范围（"z_fn 一体一原语"的另一堵墙，D1）。
