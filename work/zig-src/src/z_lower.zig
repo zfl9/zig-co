@@ -292,10 +292,22 @@ fn collectBodyAllocs(
     out: *std.ArrayListUnmanaged(Air.Inst.Index),
     gpa: std.mem.Allocator,
 ) Zcu.SemaError!void {
+    return collectBodyTagged(sema, .alloc, out, gpa);
+}
+
+/// Collect every reachable body member carrying `want` (top-level and nested alike), ascending
+/// by index: the order the old whole-array scan produced, so slot numbering is unchanged wherever
+/// the two agree on the set. Nested members matter to the in-place marker rewrites too --
+/// `@task().canceling` keeps its z_task inside the if-arm's block, and a top-level-only scan left
+/// that marker behind (the leaf lowered fine, then assertLowered rolled it all back).
+fn collectBodyTagged(
+    sema: *const Sema,
+    want: Air.Inst.Tag,
+    out: *std.ArrayListUnmanaged(Air.Inst.Index),
+    gpa: std.mem.Allocator,
+) Zcu.SemaError!void {
     out.clearRetainingCapacity();
-    try collectBodyAllocsIn(sema, airViewOf(sema).getMainBody(), out, gpa);
-    // Ascending, the order the whole-array scan produced, so slot numbering is unchanged
-    // wherever the two agree on the set.
+    try collectBodyTaggedIn(sema, airViewOf(sema).getMainBody(), want, out, gpa);
     std.mem.sort(Air.Inst.Index, out.items, {}, struct {
         fn lessThan(_: void, lhs: Air.Inst.Index, rhs: Air.Inst.Index) bool {
             return @intFromEnum(lhs) < @intFromEnum(rhs);
@@ -303,11 +315,12 @@ fn collectBodyAllocs(
     }.lessThan);
 }
 
-/// Recursive half of collectBodyAllocs: descend into every tag that carries a body, so an alloc
-/// nested in any of them is still a var slot.
-fn collectBodyAllocsIn(
+/// Recursive half of collectBodyTagged: descend into every tag that carries a body, so a member
+/// nested in any of them is still found.
+fn collectBodyTaggedIn(
     sema: *const Sema,
     body: []const Air.Inst.Index,
+    want: Air.Inst.Tag,
     out: *std.ArrayListUnmanaged(Air.Inst.Index),
     gpa: std.mem.Allocator,
 ) Zcu.SemaError!void {
@@ -317,34 +330,34 @@ fn collectBodyAllocsIn(
     const view = airViewOf(sema);
     for (body) |inst| {
         const idx = @intFromEnum(inst);
+        if (tags[idx] == want) try out.append(gpa, inst);
         switch (tags[idx]) {
-            .alloc => try out.append(gpa, inst),
             .block, .loop => {
                 const block_extra = view.extraData(Air.Block, datas[idx].ty_pl.payload);
-                try collectBodyAllocsIn(sema, bodyOf(extra, block_extra.end, block_extra.data.body_len), out, gpa);
+                try collectBodyTaggedIn(sema, bodyOf(extra, block_extra.end, block_extra.data.body_len), want, out, gpa);
             },
             .dbg_inline_block => {
                 const block_extra = view.extraData(Air.DbgInlineBlock, datas[idx].ty_pl.payload);
-                try collectBodyAllocsIn(sema, bodyOf(extra, block_extra.end, block_extra.data.body_len), out, gpa);
+                try collectBodyTaggedIn(sema, bodyOf(extra, block_extra.end, block_extra.data.body_len), want, out, gpa);
             },
             .cond_br => {
                 const cond_extra = view.extraData(Air.CondBr, datas[idx].pl_op.payload);
                 const then_len: usize = cond_extra.data.then_body_len;
-                try collectBodyAllocsIn(sema, bodyOf(extra, cond_extra.end, @intCast(then_len)), out, gpa);
-                try collectBodyAllocsIn(sema, bodyOf(extra, cond_extra.end + then_len, cond_extra.data.else_body_len), out, gpa);
+                try collectBodyTaggedIn(sema, bodyOf(extra, cond_extra.end, @intCast(then_len)), want, out, gpa);
+                try collectBodyTaggedIn(sema, bodyOf(extra, cond_extra.end + then_len, cond_extra.data.else_body_len), want, out, gpa);
             },
             .@"try", .try_cold => {
                 const try_extra = view.extraData(Air.Try, datas[idx].pl_op.payload);
-                try collectBodyAllocsIn(sema, bodyOf(extra, try_extra.end, try_extra.data.body_len), out, gpa);
+                try collectBodyTaggedIn(sema, bodyOf(extra, try_extra.end, try_extra.data.body_len), want, out, gpa);
             },
             .try_ptr, .try_ptr_cold => {
                 const try_extra = view.extraData(Air.TryPtr, datas[idx].ty_pl.payload);
-                try collectBodyAllocsIn(sema, bodyOf(extra, try_extra.end, try_extra.data.body_len), out, gpa);
+                try collectBodyTaggedIn(sema, bodyOf(extra, try_extra.end, try_extra.data.body_len), want, out, gpa);
             },
             .switch_br, .loop_switch_br => {
                 var cases = view.unwrapSwitch(inst).iterateCases();
-                while (cases.next()) |case| try collectBodyAllocsIn(sema, bodyRefOf(sema, case.body).get(), out, gpa);
-                try collectBodyAllocsIn(sema, bodyRefOf(sema, cases.elseBody()).get(), out, gpa);
+                while (cases.next()) |case| try collectBodyTaggedIn(sema, bodyRefOf(sema, case.body).get(), want, out, gpa);
+                try collectBodyTaggedIn(sema, bodyRefOf(sema, cases.elseBody()).get(), want, out, gpa);
             },
             else => {},
         }
@@ -2120,10 +2133,13 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // mapping itself: same ty_op shape with only the tag swapped, use points untouched;
     // leftover markers zeroed, LLVM takes the native bitcast (an ordinary value, no
     // special handling).
+    // The def list comes from the body tree, not the top-level body (see collectBodyTagged).
     {
         const task_ref = task_arg.toRef();
-        for (orig_body.items) |inst| {
-            if (tagOf(sema, inst) != .z_task) continue;
+        var task_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        defer task_defs.deinit(gpa);
+        try collectBodyTagged(sema, .z_task, &task_defs, gpa);
+        for (task_defs.items) |inst| {
             const ty = dataOf(sema, inst).ty_op.ty;
             setTagOf(sema, inst, .bitcast);
             dataPtrOf(sema, inst).* = .{ .ty_op = .{ .ty = ty, .operand = task_ref } };
@@ -10215,9 +10231,16 @@ fn Walker(comptime SemaPtr: type) type {
                 const extra_result = walker.extra(tag, datas[@intFromEnum(idx)].vector_store_elem.payload, ctx);
                 return .{ .ok = operand_result.ok and extra_result.ok, .found = operand_result.found or extra_result.found };
             },
-            // Uncovered (with Ref extra or unknown: switch/asm/shuffle/aggregate/z_driver
-            // etc.): conservatively skip the function (baseline-safe; coverage grows with
-            // probes).
+            // shuffle: NOT walked on purpose. Sema reserves the mask buffer (one u32 per result
+            // element) at the payload and appends the operand Refs right after it, so the layout
+            // is walkable - but admitting the operands lets a `@shuffle`/`@splat` var-crossing
+            // body lower, and that lowering produces WRONG CODE (GP fault on the post-suspend
+            // vector read; verified: the same shape without @shuffle passes, and the graceful
+            // reject disappears the moment this arm is added). A silent miscompile is worse than
+            // a loud decline, so stay in the generic else until the vector semantics of that
+            // shape are actually implemented (tracked in docs/zpass-open-issues.md item 23).
+            // Uncovered (with Ref extra or unknown: switch/aggregate/z_driver etc.):
+            // conservatively skip the function (baseline-safe; coverage grows with probes).
             else => return .{ .ok = false, .found = false },
         }
     }
