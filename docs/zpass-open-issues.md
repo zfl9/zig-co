@@ -953,6 +953,22 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
        与 `z_call s.m(v)`（方法）一样被拒，`const f = ns.helper; z_call f(v)` 可绕过（已探针实测）；
        注释声明放宽应发生在 Sema（`Callee.field` 已有接收者提升机制，难点是隐藏三参算术要把隐式接收者算进去）；
        **放宽已获批为“T2.5 小专题”（2026-09-13，排 T2 之后）**，见 §0.2；
+       **末段（侦察完成，2026-09-13；用户决定：先延后，暂不施工）**——一行去门不够，缺的是“**字段调用形态的
+       z_call**”。实测锚点：`AstGen.zCallExpr`（10410）是唯一门；`callExpr` 的 `.field` 分支**硬编码**发
+       `.field_call`（10352），载荷 = `Zir.Inst.FieldCall{obj_ptr, field_name_start, flags}`；而 `.call` /
+       `.field_call` 在 Sema 里**共用** `zirCall(block, inst, .direct/.field)`（`Sema.zig:1183`）——即字段调用
+       解析 + 接收者提升路径**已存在**（命名空间限定 vs 真方法的区分由它解决）。但 `.@"z_call"` 走**独立**的
+       `zirZCall`（`Sema.zig:1305` → `7325`），只认 `Call{callee: Ref}` 直呼；`Zir.Inst.Call.callee` 是 **Ref
+       而非联合** ⇒ 不能把字段 callee 塞进现有 Call 载荷。`z_lower` 侧**无需改动**（AIR marker 用的是 Sema 已解析的
+       `func`）。⇒ 两条路线（待拍）：**①（推荐）新增 ZIR tag `.@"z_field_call"`**（与 `.field_call` 同构，仍用
+       `FieldCall` 载荷；改动面 = `Zir.zig`（tag 表 + `pl_node` 映射 + 两处 tag 列表 + `4800` 的 inline 分支）+
+       `AstGen.zig`（去门 + `.field` 分支按 `direct_tag` 选 tag + `2687`/`620` 列表）+ `Sema.zig`（新 tag 分发 +
+       把 `zirCall` 的“callee 解析 + `CallArgsInfo` 构造”抽成公共 helper 共用）+ `print_zir.zig`。隐藏参数算术不受
+       影响：field 调用的 `args_len` 仍是**用户实参个数**，接收者由 `CallArgsInfo.bound_arg` 单独携带）；
+       **②（最保守）复用 `.field_call` + flags 腾一位 `is_z_call`**（`args_len: u27`→`u26`），Sema 解析完成后按位
+       转 z_call 路，`zirZCall` 内定向复制一小段（不动 `zirCall`）。收益（转正）=
+       `tests-reject/rej-zcall-method-syntax.zig` → `tests/`（+1 正例、-1 reject，连带注解对账与守卫覆盖计数）；
+       代价 ≈ M（4 个源码文件 + 3 个工具链文件）。
      - ~~`@spawn args must be a tuple`（Sema:7446）~~、~~`@spawn target must return ResultType '{f}', found '{f}'`（Sema:7562）~~
        —— **已补钉（2026-09-13）**：`rej-spawn-args-not-tuple.zig` / `rej-spawn-restype-mismatch.zig`；
      - ~~`cannot convert '{f}' to z_fn`（Sema:29272）~~ —— **已补钉（2026-09-13）**：

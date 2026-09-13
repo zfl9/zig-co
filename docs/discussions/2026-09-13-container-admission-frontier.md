@@ -305,6 +305,34 @@ AIR：`%6 = z_call(anyerror!u32)` … `%14 = try(%6)`（体 = 错误臂：unwrap
 “每返回站点一个 payload”列表；③ 发射侧（`emitSegFlow` 的 placeholder 展开：chain-head 派生 → 存 result →
 跳 DONE）按臂分支开。收益 = 2 例（C + `taggedunion-local-cross`），且为 `net-retry`（容器含站）打底。
 
+### 5.8 早返回容器族：设计结论与切片（2026-09-13，尚未施工）
+
+§5.7 把 `errdefer-cancel-cross`（`try` 体返回）与 `taggedunion-local-cross`（`switch_br` 各臂返回）归为一族。
+读完 `earlyRetOf` 的发射展开（`emitSegFlow`，4429 起）后的**设计结论：不要泛化 `earlyRetOf`**。
+
+- 它的展开把容器**重写成** `cond_br(then=[…真码, result_store(ret_payload), z_br(DONE)], else=[z_br(cont_id)])`
+  + `z_label(cont_id)`。成立前提有二：**容器无值**（else 臂只发 `z_br`，**丢弃原 br 的操作数**）且
+  `result_ptr` 只在**发射期**存在（故必须是 placeholder 展开）。
+- 本族两例容器**有值**：`errdefer-cancel-cross` 的 `try` 值 `%14` 被后续 `dbg_var_val` /
+  `wrap_errunion_payload` 消费；`taggedunion-local-cross` 的 switch 臂全返回（`noreturn` 尾）。重写容器就必须
+  给这个值另找 SSA 身份（= spill ⇒ D 领域）。
+
+⇒ **选定机制 = “嵌套早返回就地重写 + 容器照原样发射”**：
+
+1. **识别器**：容器（`try` / `switch_br`）体内**无 marker**、有一个或多个 `ret`/`ret_safe`，且其操作数类型 ==
+   `result_ty`；body 允许集合同 `earlyRetPure` + `store`/`store_safe` + call 族。命中即登记（比如 `late_exits`）
+   并 `routeTopInst` 进流（悬挂点：`z_lower.zig` 容器识别链，`6472` 起；`inst_tag == .block` 分支之后需另开
+   `try`/`switch_br` 的入口）。
+2. **发射**（`emitSegFlow` 成员循环）：把该容器的**每条嵌套 `ret`/`ret_safe` 换成
+   `[store(result_ptr, 操作数), z_br(done_id)]`**，用 `sema.addExtra` + `ensureUnusedCapacity` +
+   `appendSliceAssumeCapacity` + `setPayload` 重建体表（布局已知：`try` = `[body_len, items…]`，见
+   `assertChildren` 10592；`switch_br` 走 `Air.SwitchBr`/`unwrapSwitch`），随后把容器指令本身 append 进 `z_main`。
+3. **不新增 label、不需 join、不需 spill**：发散路直接 `z_br(DONE)`（`done_id` 在 dispatch 表内，`z_br` 是计算
+   跳转，**跨嵌套层合法** —— 同文件里现有 `earlyRetOf` 展开已在臂内这么发 ✓）；非发散路自然继续。
+
+**切片顺序**：① 先 `try`（`errdefer-cancel-cross`：1 个识别器 + 一处发射改写）② 再做**裸顶层** `switch_br`
+（`taggedunion-local-cross`：`switchSiteOf`（`1529`）只认“顶层 block 包单个 switch_br”，裸尾 switch 需另开准入）。
+
 ## 6. 与其它待办的关系
 
 - **G1 mix（62 例，XL）** 不在本范围（"z_fn 一体一原语"的另一堵墙，D1）。
