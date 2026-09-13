@@ -1,0 +1,6 @@
+# Guard messages that are intentionally unpinned, one per line, as "<message> # reason".
+# Only add an entry after checking that no source shape can reach the guard (an internal
+# structural backstop) or that another pin already covers the same user-visible situation.
+# A gap that is merely "not written yet" does not belong here: it stays reported.
+z_call inner call must be an instruction # Sema AIR-shape backstop: AstGen rejects a z_call operand that is not a call first
+z_spawn inner call must be an instruction # same backstop, on the @spawn side

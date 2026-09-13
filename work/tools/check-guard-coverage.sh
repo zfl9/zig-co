@@ -1,0 +1,144 @@
+#!/bin/bash
+# check-guard-coverage.sh -- list z-pass guard messages that no tests-reject/ case pins.
+#
+# Usage: ./work/tools/check-guard-coverage.sh [-v|--verbose]
+#
+# Why: check-reject-annotations.sh proves that every annotation matches a real error (fidelity),
+# but nothing proves the converse. A guard can exist with no case exercising it, which is how the
+# defer-depth gate shipped covering only @yield while z_call -- the other suspending primitive --
+# went untested. This tool diffs the guard inventory against the annotations and prints the
+# uncovered guards, so coverage holes are found by tooling instead of by memory.
+#
+# Guard inventory: string literals passed to the failing helpers of the two guard files (the
+# AstGen syntax gates and the Sema semantic gates), kept when the text names a z surface
+# (z_fn/z_call/@yield/...) and contains a space, so bare tag spellings like "z_call" are not
+# mistaken for messages. assertAlways invariant messages are deliberately out of scope: they are
+# internal backstops, not user-facing guards, and no case can reach them by design.
+#
+# Coverage: a guard is covered when some `// error:` annotation contains its text -- the same
+# substring relation check-reject-annotations.sh uses, so an annotation may carry extra context.
+# Messages that are intentionally unpinned go into guard-coverage-allowlist.txt, one message per
+# line (trailing ` # reason` comments allowed); that file is the only place a gap may be silenced,
+# so the allowlist doubles as the record of which guards are knowingly untested.
+#
+# Output: one GAP line per uncovered guard plus a single closing summary line, so a caller can
+# tail the log and still see the summary above it; -v also lists the covered guards. Exit status 1
+# when any gap is not allowlisted.
+set -o pipefail
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# This helper lives under work/tools/, so the repository root is two levels up.
+ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
+GUARD_SOURCES=(
+    "$ROOT_DIR/work/zig-src/lib/std/zig/AstGen.zig"
+    "$ROOT_DIR/work/zig-src/src/Sema.zig"
+)
+CASE_DIR="$ROOT_DIR/tests-reject"
+ALLOWLIST="$SCRIPT_DIR/guard-coverage-allowlist.txt"
+
+VERBOSE=no
+case "${1:-}" in
+    -v|--verbose) VERBOSE=yes; shift ;;
+esac
+
+for src in "${GUARD_SOURCES[@]}"; do
+    if [ ! -f "$src" ]; then
+        echo "guard source not found: $src" >&2
+        exit 2
+    fi
+done
+
+# Every quoted literal on a failing-helper call line, as "<file>:<line><TAB><message>". The
+# helpers are the AstGen gates (failNode/failTok/failOff and their Notes variants) plus Sema's
+# fail(); their message is the single quoted argument in practice.
+guard_literals() {
+    awk '
+        /failNode\(|failTok\(|failOff\(|failNodeNotes\(|failTokNotes\(|\.fail\(/ {
+            rest = $0
+            while (match(rest, /"[^"]+"/)) {
+                msg = substr(rest, RSTART + 1, RLENGTH - 2)
+                rest = substr(rest, RSTART + RLENGTH)
+                if (index(msg, " ") > 0) print FILENAME ":" FNR "\t" msg
+            }
+        }
+    ' "${GUARD_SOURCES[@]}"
+}
+
+# z-surface messages only, one line per distinct message (first site wins).
+guard_inventory() {
+    guard_literals | grep -E $'\t.*(z_fn|z_call|z_spawn|z_cancel|z_resume|z_yield|@yield|@spawn|@resume|@cancel|@task)' \
+        | LC_ALL=C sort -u -t$'\t' -k2,2
+}
+
+allowlisted() {
+    [ -f "$ALLOWLIST" ] || return 1
+    local msg="$1" line entry
+    while IFS= read -r line; do
+        entry="${line%% #*}"
+        entry="${entry%"${entry##*[![:space:]]}"}"
+        [ -z "$entry" ] && continue
+        if [ "$entry" = "$msg" ]; then return 0; fi
+    done < "$ALLOWLIST"
+    return 1
+}
+
+shopt -s nullglob
+annotations=()
+for case_file in "$CASE_DIR"/*.zig; do
+    while IFS= read -r text; do
+        annotations+=("$text")
+    done < <(grep '^// error:' "$case_file" | sed 's|^// error: *||')
+done
+if [ "${#annotations[@]}" -eq 0 ]; then
+    echo "no '// error:' annotations found under $CASE_DIR" >&2
+    exit 2
+fi
+
+guards=0
+covered=0
+gaps=0
+silenced=0
+if [ "$VERBOSE" = yes ]; then
+    echo "=== guard coverage (cases: $CASE_DIR, allowlist: ${ALLOWLIST#"$ROOT_DIR"/}) ==="
+fi
+while IFS=$'\t' read -r site msg; do
+    guards=$((guards + 1))
+    # Format templates carry placeholders ({f}/{s}); compare the literal prefix so an annotation
+    # holding the rendered text still counts as coverage. A prefix shorter than 12 columns would
+    # match almost anything, so those fall back to the full message.
+    probe="$msg"
+    case "$probe" in
+        *'{'*) probe="${probe%%\{*}" ;;
+    esac
+    if [ "${#probe}" -lt 12 ]; then probe="$msg"; fi
+    hit=no
+    for annotation in "${annotations[@]}"; do
+        if [[ "$annotation" == *"$probe"* ]]; then
+            hit=yes
+            break
+        fi
+    done
+    if [ "$hit" = yes ]; then
+        covered=$((covered + 1))
+        if [ "$VERBOSE" = yes ]; then
+            printf 'COVERED   %s  (%s)\n' "$msg" "${site#"$ROOT_DIR"/}"
+        fi
+        continue
+    fi
+    if allowlisted "$msg"; then
+        silenced=$((silenced + 1))
+        if [ "$VERBOSE" = yes ]; then
+            printf 'ALLOWED   %s  (%s)\n' "$msg" "${site#"$ROOT_DIR"/}"
+        fi
+        continue
+    fi
+    gaps=$((gaps + 1))
+    printf 'GAP       %s  (%s)\n' "$msg" "${site#"$ROOT_DIR"/}"
+done < <(guard_inventory)
+
+verdict=OK
+if [ "$gaps" -ne 0 ]; then verdict=FAIL; fi
+printf 'guard coverage: %s  guards=%d covered=%d gaps=%d allowlisted=%d\n' \
+    "$verdict" "$guards" "$covered" "$gaps" "$silenced"
+if [ "$gaps" -ne 0 ]; then
+    exit 1
+fi
