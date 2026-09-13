@@ -93,7 +93,7 @@
 | 构建编译器 | `./work/build.sh`（自动全量/增量；日志自治落盘） |
 | tests/ 全量矩阵 | `./work/run-tests.sh [kw...]`（默认 -j16） |
 | tests-reject/ 期望拒绝矩阵 | `./work/run-reject.sh [kw...]`（默认 -j16） |
-| 守卫覆盖清点（“有守卫无钉子”） | `./work/tools/check-guard-coverage.sh [-v]`（守卫文案 vs `tests-reject/` 注解；白名单 `work/tools/guard-coverage-allowlist.txt`；缺口未清零前**不接入** `run-reject.sh`） |
+| 守卫覆盖清点（“有守卫无钉子”） | `./work/tools/check-guard-coverage.sh [-v]`（守卫文案 vs `tests-reject/` 注解；白名单 `work/tools/guard-coverage-allowlist.txt`；已接入 `run-reject.sh`，随矩阵自动跑） |
 | 拒绝注解与实际首错对账（`// error:` 漂移检测） | `./work/tools/check-reject-annotations.sh [-v] [logdir]`（run-reject.sh **自动附带调用**，无需手动；默认只输出一行 `annotation check: OK/FAIL ...`，成功时仅失败例与末尾一行可见，`-v` 才逐例展开；MISMATCH/NOANN 时退出码 1） |
 | tests-probe/ 探针矩阵（PASS/REJECT/COMPILED/RUNFAIL/TIMEOUT/CRASH 六态） | `./work/run-probe.sh [kw...]`（默认 -j16） |
 | tests-bug/ 在账 bug 矩阵 | `./work/run-bug.sh [kw...]`（默认 -j16） |

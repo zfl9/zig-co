@@ -39,7 +39,7 @@ recovery (e.g. the z_lower marker backstop) are deliberately **not** annotated.
 | `rej-spawn-args-not-tuple.zig` / `rej-spawn-restype-mismatch.zig` | the two `@spawn` misuse classes: a non-tuple argument operand, and an actor whose declared return type differs from `ztask_meta.ResultType` | spawn-site guards |
 | `rej-zfn-export.zig` / `rej-zfn-variadic.zig` / `rej-zfn-callconv.zig` | declaration modifiers that conflict with the hidden actor ABI: `export`, variadic parameters, an explicit calling convention (`inline` is pinned separately) | `fnDeclInner` entry guards, triggered by the declaration alone |
 | `rej-zcall-in-comptime.zig` | z_call inside comptime blocks | comptime guard |
-| `rej-zfn-address.zig` / `rej-zfn-as-fnptr.zig` | Address-of / fn-pointer coercion of z_fn | type-system guard |
+| `rej-zfn-address.zig` / `rej-zfn-as-fnptr.zig` / `rej-coerce-plain-fn-to-zfn.zig` | Address-of / fn-pointer coercion of z_fn, and the reverse direction: a plain fn assigned to a value whose type is an actor's fn type (both coercion branches sit at Sema.zig:29267-29273) | type-system guard |
 | `rej-zfn-empty.zig` | Marker-less z_fn (spec 1.1) | shape guard |
 | `rej-zfn-inline.zig` / `rej-zfn-no-body.zig` | inline z_fn / body-less z_fn declaration | declaration guard |
 | `rej-defer-suspend.zig` / `rej-errdefer-suspend.zig` / `rej-defer-zcall.zig` / `rej-errdefer-zcall.zig` | The two suspending primitives inside a defer/errdefer body: `@yield inside defer or errdefer` and `z_call inside defer or errdefer` (precise location anchors; supersede the retired rej-defer-yield-cross). The gate lives in AstGen (a defer body is analyzed at depth 0 and re-analyzed only at the exit point, so Sema cannot see the shape) | narrow reject by design |

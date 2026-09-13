@@ -9,6 +9,11 @@
 # already on disk), and wiring it here is what keeps `// error:` annotations from rotting
 # unnoticed when nobody remembers to call the checker by hand. A keyword-filtered run checks
 # exactly the subset it ran (the checker iterates the per-case logs present in that dir).
+#
+# The guard coverage check (work/tools/check-guard-coverage.sh) follows it. That one is static
+# (source guards vs the pins on disk, no transcript), so it runs for a filtered subset too, and
+# it closes the hole the annotation check cannot see: the annotation check proves every pin maps
+# to a real error, this one proves every error has a pin.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 export ZIG_CO_SUITE_DIR="tests-reject"
 export ZIG_CO_SUITE_MODE="reverse"
@@ -22,4 +27,7 @@ if [ -d "$run_link" ]; then
 else
     echo "annotation check skipped: $run_link not found (no run transcript)" >&2
 fi
+# Static check: it reads the guard inventory and the case files, not the transcript, so a
+# keyword-filtered run still gets the global answer.
+"$SCRIPT_DIR/tools/check-guard-coverage.sh" || status=1
 exit $status

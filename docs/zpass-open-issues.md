@@ -866,9 +866,11 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
 26. **reject 守卫覆盖缺口（工具化清点，2026-09-13）**：新增 `work/tools/check-guard-coverage.sh`（守卫文案清单
      vs `tests-reject/` 注解集合差；`-v` 列已覆盖项）。起因是 `@yield`/`z_call` 两个挂起原语里只钉了 `@yield`——
      “有守卫、无钉子”这类洞靠记忆发现不了。首跑：**guards=30 covered=17 gaps=11 allowlisted=2**。
-     白名单 `work/tools/guard-coverage-allowlist.txt` 当前只收两条 AIR 形状 backstop（`z_call`/`z_spawn inner call
-     must be an instruction`，AstGen 的 operand 门先行，源码形状到不了）。
-     **待补钉（11 条，按价值排序；已补 7，余 4）**：
+     收口（同日）：**covered=25 gaps=0 allowlisted=5**。
+     白名单 `work/tools/guard-coverage-allowlist.txt` 共 5 条，全部是源码形状到不了的兜底：两条 AIR 形状 backstop
+     （`z_call`/`z_spawn inner call must be an instruction`，AstGen 的 operand 门先行）+ 三条 `z_fn callee ...`
+     （见下）。
+     **补钉收口：11 条全部分类完毕（8 补钉 + 3 白名单）**：
      - ~~`z_call operand must be a function call`（AstGen:10407）~~、~~`z_call with method call syntax is not supported yet`
        （AstGen:10410）~~ —— **已补钉（2026-09-13）**：`rej-zcall-operand-not-call.zig` / `rej-zcall-method-syntax.zig`。
        后者的真实语义：门是**纯语法**的（callee 是 `.field_access` 即拒），所以 `z_call ns.helper(v)`（命名空间限定）
@@ -877,7 +879,9 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
        **放宽已获批为“T2.5 小专题”（2026-09-13，排 T2 之后）**，见 §0.2；
      - ~~`@spawn args must be a tuple`（Sema:7446）~~、~~`@spawn target must return ResultType '{f}', found '{f}'`（Sema:7562）~~
        —— **已补钉（2026-09-13）**：`rej-spawn-args-not-tuple.zig` / `rej-spawn-restype-mismatch.zig`；
-     - `cannot convert '{f}' to z_fn`（Sema:29272）—— 待探针（`@TypeOf(z_fn值)` 作类型再赋普通 fn，可能被上游门先拦）；
+     - ~~`cannot convert '{f}' to z_fn`（Sema:29272）~~ —— **已补钉（2026-09-13）**：
+       `rej-coerce-plain-fn-to-zfn.zig`（形状 = `const f: @TypeOf(z_fn值) = 普通fn;`；注解须用渲染后的
+       `fn (u32) u32`，形参名不参与渲染——首版注解因此 mismatch 一次，已改对）；
      - ~~`z_fn cannot be exported`（AstGen:4296）~~、~~`z_fn cannot be variadic`（AstGen:4436）~~、
        ~~`z_fn must use auto calling convention`（AstGen:4300）~~ —— **已补钉（2026-09-13）**：
        `rej-zfn-{export,variadic,callconv}.zig`（`fnDeclInner` 入口守卫，声明即触发）；
@@ -887,8 +891,8 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
        “All miss -> compile error (**should never happen**: z_fn declarations always pass funcCommon
        registration)”；且上游 `z_call callee must be a z_fn`（7343/7351）与 `@spawn target must be a z_fn`
        已先拦，源码形状到不了 ⇒ 已写入 `work/tools/guard-coverage-allowlist.txt`。
-     工具**尚未接入** `run-reject.sh`（缺口清零后再接，否则每次矩阵都会 FAIL）；接线点 = 该脚本尾部注解
-     对账调用旁边。
+     工具**已接入** `run-reject.sh`（与注解对账并联，静态检查：读源码与用例、不读运行转录，故关键词过滤的子集
+     也拿全局结论）；接线点 = 该脚本尾部。从此“守卫 ↔ 钉子”每次矩阵自动机检。
 
 ### G3 z_call 剩余 13 例的形状分类（2026-09-12，`--verbose-air` 实测）
 
