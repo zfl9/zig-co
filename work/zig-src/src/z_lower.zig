@@ -10766,8 +10766,7 @@ fn expandDrive(pt: Zcu.PerThread, sema: *Sema) Zcu.SemaError!void {
     }
 }
 
-/// resume/cancel share drive decode results (all owned/value copies; caller frees
-/// user_args_owned).
+/// resume/cancel share drive decode results (all owned/value copies).
 const DriveDecode = struct {
     task_ref: Air.Inst.Ref,
     arg_ref: Air.Inst.Ref,
@@ -10775,45 +10774,14 @@ const DriveDecode = struct {
     tag_ty: Type,
     result_ty: Type,
     task_size: u64,
-    callee_ref: Air.Inst.Ref,
-    user_args_owned: std.ArrayListUnmanaged(Air.Inst.Ref),
+    entry_ty: Type, // Erased actor pointer (task field 3, spawn-written)
     marker_loc: MarkerLoc, // Driver block nesting: marker membership (body/cond arm) +
     // position
 };
 
-/// Plan-B join look-through: @spawn evaluates to Sema's join block (its body holds
-/// the is_non_err fork); the z_spawn marker lives in the ok (then) arm. Returns the
-/// marker on a shape match, null otherwise. Direct markers pass through untouched.
-/// Decode-time read-only: cursor re-reads per element, no binds span statements.
-fn spawnMarkerThroughJoin(sema: *Sema, ref: Air.Inst.Index) ?Air.Inst.Index {
-    if (tagOf(sema, ref) == .z_spawn) return ref;
-    if (tagOf(sema, ref) != .block) return null;
-    const view = airViewOf(sema);
-    const join_extra = view.extraData(Air.Block, dataOf(sema, ref).ty_pl.payload);
-    const join_body = borrowBody(sema, join_extra.end, join_extra.data.body_len);
-    if (join_body.len != 1) return null;
-    const cond_idx = join_body.at(0);
-    if (tagOf(sema, cond_idx) != .cond_br) return null;
-    const cond_operand = dataOf(sema, cond_idx).pl_op.operand.toIndexAllowNone() orelse
-        return null;
-    if (tagOf(sema, cond_operand) != .is_non_err) return null;
-    const cond_extra = view.extraData(Air.CondBr, dataOf(sema, cond_idx).pl_op.payload);
-    const ok_arm = borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
-    var found: ?Air.Inst.Index = null;
-    var arm_scan = ok_arm.cursor();
-    while (arm_scan.next()) |member| {
-        if (tagOf(sema, member) != .z_spawn) continue;
-        if (found != null) return null; // ambiguous join, decline
-        found = member;
-    }
-    return found;
-}
-
-/// Decode the drive chain (shared by resume/cancel; marker void + Bin{t,arg}, t must be a
-/// same-body spawn try value). true on success (out valid); false on shape mismatch
-/// (caller skips, leftover markers preserve the baseline). Convention: decode time
-/// read-only (appends may reallocate); Ref values copied owned, user args copied into an
-/// owned array.
+/// Decode the drive chain (shared by resume/cancel; marker void + Bin{t,arg}). true on
+/// success (out valid); false on shape mismatch (caller skips, leftover markers preserve
+/// the baseline). Convention: decode time read-only (appends may reallocate).
 fn decodeDriveChain(
     pt: Zcu.PerThread,
     sema: *Sema,
@@ -10821,8 +10789,8 @@ fn decodeDriveChain(
     out: *DriveDecode,
 ) Zcu.SemaError!bool {
     const zcu = pt.zcu;
-    const gpa = zcu.gpa;
     const ip = &zcu.intern_pool;
+    const view = airViewOf(sema);
     // Decode reads stay live per use (tagOf/dataOf re-derive the slice; no bound
     // slice spans statements here - R5).
 
@@ -10831,63 +10799,26 @@ fn decodeDriveChain(
     const marker_payload = dataOf(sema, marker).ty_pl.payload;
     const task_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[marker_payload]);
     const arg_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[marker_payload + 1]);
-    // t must be a try-success value of a same-body spawn (the `const t = try @spawn(...)`
-    // shape; everything else left for later implementation). Plan B: @spawn evaluates
-    // to Sema's join block, so look through it to the marker.
-    // Invariant: when drive runs first the spawn chain stays complete
-    // (marker/zcall/inner untouched), so try matching always reaches; z_resume/z_cancel
-    // are void (Sema forces t:*@Task()), can never serve as t, no chained backtracking
-    // needed.
-    const task_ref_idx = task_ref.toIndexAllowNone() orelse return false;
-    if (tagOf(sema, task_ref_idx) != .@"try") return false;
-    const try_operand_idx = dataOf(sema, task_ref_idx).pl_op.operand.toIndexAllowNone() orelse
-        return false;
-    const spawn_marker = spawnMarkerThroughJoin(sema, try_operand_idx) orelse return false;
-    // Decode the spawn-chain subset (alloc/try shapes independent of resume, untouched).
-    const spawn_marker_ty = dataOf(sema, spawn_marker).ty_pl.ty.toType();
-    if (spawn_marker_ty.zigTypeTag(zcu) != .error_union) return false;
-    const spawn_error_union = spawn_marker_ty;
-    const task_ty = spawn_error_union.errorUnionPayload(zcu).childType(zcu);
-    const spawn_marker_payload = dataOf(sema, spawn_marker).ty_pl.payload;
-    const zcall_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[spawn_marker_payload + 1]);
-    const zcall_idx = zcall_ref.toIndexAllowNone() orelse return false;
-    if (tagOf(sema, zcall_idx) != .@"z_call") return false;
-    const zcall_ty_pl = dataOf(sema, zcall_idx).ty_pl;
-    const result_ty = zcall_ty_pl.ty.toType();
-    const inner_idx: Air.Inst.Index = @enumFromInt(sema.air_extra.items[zcall_ty_pl.payload + 1]);
-    if (tagOf(sema, inner_idx) != .call) return false;
-    const inner_call_op = dataOf(sema, inner_idx).pl_op;
-    const inner_call_payload = inner_call_op.payload;
-    const arg_count: usize = @intCast(sema.air_extra.items[inner_call_payload]);
-    if (arg_count < z_hidden_param_count) return false;
-    const inner_call_args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[inner_call_payload + 1 ..][0..arg_count]);
-    const user_args = inner_call_args[0 .. arg_count - z_hidden_param_count];
-    var user_args_owned: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
-    try user_args_owned.appendSlice(gpa, user_args);
-    const callee_ref = inner_call_op.operand;
-    const callee_value = (sema.resolveValue(callee_ref) catch return false) orelse return false;
-    // Bring callee into codegen (idempotent; running after spawn re-guarantees. cycle
-    // means skip, F7 reused).
-    {
-        zcu.comp.mutex.lock();
-        defer zcu.comp.mutex.unlock();
-        const interned_index = callee_value.toIntern();
-        if (zcu.z_expand_active.contains(interned_index)) return false;
-        zcu.z_expand_active.put(gpa, interned_index, {}) catch return false;
-        zcu.comp.mutex.unlock();
-        defer zcu.comp.mutex.lock();
-        pt.ensureFuncBodyUpToDate(interned_index) catch return false;
-        _ = zcu.z_expand_active.swapRemove(interned_index);
-    }
+    // The operand's own type carries the whole driver input set (Sema types it
+    // `*@Task()`): the task type names the frame offset, the state union (tag + result
+    // payload) and the reserved entry field that the spawn expansion filled with the
+    // erased actor address. Nothing else needs to be in scope, so a task may arrive from a
+    // local, a container element or a parameter (the same `@Task()` type is shared by
+    // every actor of a given signature, hence the entry rather than a type lookup).
+    const task_ptr_ty = view.typeOf(task_ref, ip);
+    if (task_ptr_ty.zigTypeTag(zcu) != .pointer) return false;
+    const task_ty = task_ptr_ty.childType(zcu);
     // Measure Task (state union field 2; tag order running0/yielded1/resuming2/done3,
     // same as ztask.zig).
     try task_ty.resolveFields(pt);
     const task_size = task_ty.abiSizeSema(pt) catch return false;
     const task_struct = zcu.typeToStruct(task_ty) orelse return false;
-    if (task_struct.field_types.len <= 2) return false;
-    const state_union_ty = Type.fromInterned(task_struct.field_types.get(ip)[2]);
+    if (task_struct.field_types.len <= z_task_field_entry) return false;
+    const state_union_ty = Type.fromInterned(task_struct.field_types.get(ip)[z_task_field_state]);
     if (state_union_ty.zigTypeTag(zcu) != .@"union") return false;
     const tag_ty = state_union_ty.unionTagType(zcu) orelse return false;
+    const result_ty = state_union_ty.unionFieldTypeByIndex(z_state_done, zcu);
+    const entry_ty = task_ty.fieldType(@as(usize, z_task_field_entry), zcu);
     // Locate marker membership (main top level + block/loop nesting; decode-time
     // read-only, positions authoritative).
     const marker_loc = locateMarkerBody(sema, marker) orelse return false;
@@ -10898,8 +10829,7 @@ fn decodeDriveChain(
         .tag_ty = tag_ty,
         .result_ty = result_ty,
         .task_size = task_size,
-        .callee_ref = callee_ref,
-        .user_args_owned = user_args_owned,
+        .entry_ty = entry_ty,
         .marker_loc = marker_loc,
     };
     return true;
@@ -10924,8 +10854,7 @@ fn driveActorInner(
     const tag_ty = decode.tag_ty;
     const result_ty = decode.result_ty;
     const task_size = decode.task_size;
-    const callee_ref = decode.callee_ref;
-    const user_args = decode.user_args_owned.items;
+    const entry_ty = decode.entry_ty;
     const view = airViewOf(sema);
 
     // -- synthesis time (appends; re-fetch reads, index writes) --
@@ -11072,17 +11001,26 @@ fn driveActorInner(
         try synthesized.append(gpa, wrapped_optional);
         break :blk wrapped_optional.toRef();
     };
-    // Re-call the actor (fresh .call: callee + original user args + the hidden triple;
-    // params share the source with inner, types naturally aligned).
-    const new_args_count: usize = user_args.len + 3;
-    const call_pay = try sema.addExtra(Air.Call{ .args_len = @intCast(new_args_count) });
-    try sema.air_extra.ensureUnusedCapacity(gpa, new_args_count);
-    for (user_args) |user_arg| sema.air_extra.appendAssumeCapacity(@intFromEnum(user_arg));
+    // Re-call the actor through the entry the spawn expansion stored. The callee is a
+    // runtime value here, so the call carries only the ABI triple: an actor's leading
+    // user params live in the frame (the spawn/z_call first entry stores them there) and
+    // the ABI narrowing dropped them from the prototype, hence the erased entry type
+    // (`is_z_fn` false: no skipping, three args exactly).
+    const entry_ptr_idx = try writer.appendFieldPtr(
+        Air.internedToRef((try pt.singleMutPtrType(entry_ty)).toIntern()),
+        task_ref,
+        z_task_field_entry,
+    );
+    try synthesized.append(gpa, entry_ptr_idx);
+    const entry_val_idx = try writer.appendLoad(Air.internedToRef(entry_ty.toIntern()), entry_ptr_idx.toRef());
+    try synthesized.append(gpa, entry_val_idx);
+    const call_pay = try sema.addExtra(Air.Call{ .args_len = 3 });
+    try sema.air_extra.ensureUnusedCapacity(gpa, 3);
     sema.air_extra.appendAssumeCapacity(@intFromEnum(task_ref));
     sema.air_extra.appendAssumeCapacity(@intFromEnum(frame_ptr_idx.toRef()));
     sema.air_extra.appendAssumeCapacity(@intFromEnum(result_ref));
     const recall_idx = try writer.appendInstIndex(.{ .tag = .call, .data = .{ .pl_op = .{
-        .operand = callee_ref, .payload = call_pay,
+        .operand = entry_val_idx.toRef(), .payload = call_pay,
     } } });
     try synthesized.append(gpa, recall_idx);
     // State branch (Sema native-if isomorphic: outer + dual-arm br, EXP-B spawn0 case
@@ -11362,7 +11300,6 @@ fn expandResumeOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.S
         log.debug("resume decode-fail marker=%{}", .{@intFromEnum(marker)});
         return false;
     }
-    defer decode.user_args_owned.deinit(gpa);
     var synthesized = (try driveActorInner(pt, sema, &decode)) orelse {
         log.debug("resume inner-fail marker=%{} t=%{}", .{ @intFromEnum(marker), @intFromEnum(decode.task_ref) });
         return false;
@@ -11383,7 +11320,6 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.S
     const gpa = pt.zcu.gpa;
     var decode: DriveDecode = undefined;
     if (!try decodeDriveChain(pt, sema, marker, &decode)) return false;
-    defer decode.user_args_owned.deinit(gpa);
     // canceling bit (Task field 1: bool; meta0/state2, same order as ztask.zig).
     const bool_ty = Type.fromInterned(.bool_type);
     var writer = LowerWriter{ .sema = sema };
