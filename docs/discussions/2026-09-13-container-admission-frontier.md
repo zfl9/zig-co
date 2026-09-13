@@ -269,6 +269,26 @@ AIR：顶层 = `[…, block(6) = cond_br(flag, then={marker; ret_safe(a)}, else=
 `rewriteNestedExit`（`4520` ✓，含 `sema.addExtra`/`setPayload` 与 body 重建惯用法 ✓）；`emitSegFlow` 的臂 placeholder 展开 ✓；
 `assertLowered` 安全网（`~10485` ✓）。
 
+**修正（2026-09-13 复核，读发射侧后 ✓）：D-1a 与 D-1b 不可分离** ✗ —— 上面把 D-1a 写成“单臂站 + 臂内 ret”是不完整的 ✗。
+读 `plantFrontAssemble` 的臂段发射（`8745-8894` ✓）后确认：**现有臂路的“结果投递”用的是单常量** `survey.z_ret_value` ✓
+（`8897` 附近 `if (survey.z_ret_value) |ret_value| store(dup_result, ret_value)` ✓，且注释明写 “the gate guarantees constant
+`z_ret`” ✓，对应门 `7412` ✓），且**臂的 marker 之后代码全部丢弃** ✓（`// arm-tail br dropped too` ✓）。
+⇒ 现有臂路只支持“容器选**哪条站**跑、结果是个**常量**”的形状 ✗。
+
+而 `zcall-in-if-return` 的臂尾是 `ret_safe(a)` ✓，其中 **`a` = 站的子结果**（`leaf` 返回 `u32` ✗）⇒ 它天然要求
+**非 void 子结果 + 每路径各自的结果值投递** ✗ —— 正是账本 `1007` 写的“**每路径各一个结果值**”投递 ✓
+（账本原本就写明了“同上两道门（单臂 site + **非 void 子值**）”，是我上面的切分漏了这点 ✗）。
+
+⇒ **正确的切片是一个（不是两个）：“臂路的每路径结果投递”** ✓：
+1. **准入**：单臂站 ✓、非 void 子结果 ✓、臂尾 `[dbg*, store?, ret]` ✓；
+2. **prepare**：臂站的子结果槽（非 void ✓，与直路 `site_res` 同法 ✓）与结果槽 ✓；
+3. **发射**：臂段给子调用传**真结果指针**（现在固定传 `ctx.refs.null_opt` ✗，因为门保证 void ✓），臂段尾部改成
+   `store(result_ptr, 臂 ret 操作数) + z_br(DONE)` ✓（替换现在的常量投递 ✓）；
+4. **无站臂**：其臂段落到容器的**后续尾码**（即顶层 `ret_safe(0)` 那条路 ✓）—— 注意臂路当前没有“join 尾”概念
+   （`has_join_station` 只属双臂站形状 ✓），**这是本切片最大的未知** ✗。
+
+⇒ 代价从 S–M 上调为 **L** ✗（单文件但多区域 ✓：survey/prepare/front-assemble 三处 ✓）。
+
 ### 5.6 两个 T3 残余的形状（2026-09-13 侦察，尚未施工）
 
 **`labeled-block-break-zcall`**（tracer：`comp survey scan … inst=6 tag=block` 后 `plant bail site=survey`）——
