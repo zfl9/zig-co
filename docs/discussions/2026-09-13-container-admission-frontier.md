@@ -231,6 +231,37 @@ z_fn worker(n: u32) u32 {
 此时已在序言发射，次序成立。零新增指令、零下游改动。`tests-bug/shadowed-const-cross.zig` 随之转正为
 `tests/shadowed-const-cross.zig`（tests 371→372、tests-bug 79→78、G3 14→13）。
 
+### 5.6 两个 T3 残余的形状（2026-09-13 侦察，尚未施工）
+
+**`labeled-block-break-zcall`**（tracer：`comp survey scan … inst=6 tag=block` 后 `plant bail site=survey`）——
+带值标签块的 join：
+
+```zig
+const r: u32 = blk: {
+    if (n == 0) break :blk 99;
+    break :blk z_call leaf(n);
+};
+return r + 1;
+```
+
+AIR：`%6 = block(u32, { %8 = block(void, {cmp_eq, cond_br(then{br(%6,99)}, else{br(%8,void)})}); %15 = z_call; %16 = br(%6, %15) })`，
+随后 `%17 dbg_var_val(%6)` / `%19 = add_safe(%6, 1)` / `%21 = ret_safe(%19)`。
+要点：站是块的最后成员，结果经 `br(%6, %15)` **投递出块**，块值 `%6` 由块外尾代码消费，另一臂用常量 99 走同一出口 ⇒
+需要"跨挂起的块值物化"（每臂存入同一 slot，续段 load），属 arm-continuation / join 家族（D 邻域）。
+`scope_ok` 的直筒扁平化在此不适用（块有值两个出口）。
+
+**`errdefer-cancel-cross`**（tracer：`inst=14 tag=try` 后 bail）——`try` 错误臂：
+
+```zig
+errdefer cleaned = true;
+const v = try z_call faily();
+return v;
+```
+
+AIR：`%6 = z_call(anyerror!u32)` … `%14 = try(%6)`（体 = 错误臂：unwrap_err + err trace + errdefer 调用 + ret_safe(err)）。
+要点：需要与 `catchOf` 同构的 `tryOf` 识别器（`try` 的体只含错误臂，成功路继续）；错误臂内含 errdefer 调用 +
+提前返回，还会撞 `zEarlyRetOf` 的“臂内 marker 硬禁”同类约束。
+
 ## 6. 与其它待办的关系
 
 - **G1 mix（62 例，XL）** 不在本范围（"z_fn 一体一原语"的另一堵墙，D1）。
