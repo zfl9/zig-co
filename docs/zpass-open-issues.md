@@ -257,7 +257,7 @@ B4/B5 修后 **189/126/5/0/0**）。剩余各例均在预算内快速失败，�
 z-pass API（两参 `@resume`、`t.state.done`）并补上 `ztask_meta`，使语法错修后不会变成 arity/字段
 失配。自此全部 reject 用例的注解与实测首错一致（`run-reject.sh` 自动对账：`mismatch=0`）。
 
-一致（OK）：`rej-call-zmodifier`、`rej-zcall-plain-callee`；`rej-call-auto-zfn` 的注解与内注已于
+一致（OK）：`rej-call-zmodifier`、`rej-zcall-plain-callee`；`rej-call-zfn-auto` 的注解与内注已于
 2026-09-12 修正（隐藏参数为 **3 个尾部无名指针** task/frame/result，`z_hidden_param_count = 3`），
 并同日修复了诊断顺序：`zirBuiltinCall`（`@call` 的真实入口）在 stock arity 之前也插入同一守卫，
 故 `@call(.auto, z_fn, .{3})` 不再报 `expected 4 argument(s), found 1`，而是

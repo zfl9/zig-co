@@ -125,6 +125,10 @@
   而 `errunion` / `fs-write` 只是变体却占了主题位 ⇒ 现名 `rej-zfn-inferred-errset-anytype-cross.zig` /
   `rej-zfn-inferred-errset-comptime-type-cross.zig` / `rej-zfn-inferred-errset-fs-write.zig`。改名时
   同步更新两处 README 与账本引用，并跑一遍 `run-reject.sh`（注解对账要仍 mismatch=0）。
+  **术语**：`area` 用被禁面的原语名——`call` = 普通调用语法/修饰符面（`rej-call-zfn-*`），
+  `zcall`/`zfn`/`spawn` = 对应 z 原语面（`rej-zcall-arg-*`）；`variant` 写清触发形状（如
+  `hidden-args-auto` = `@call(.auto, …)` 里手写隐藏参数）。历史上的 progress.md 与按日期命名的
+  session 文档是记录，不追改；活账本（README / zpass-open-issues）必须同步。
 
 ## 4. 日志与取证纪律
 

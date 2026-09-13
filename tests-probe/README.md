@@ -79,7 +79,7 @@ message is itself the assertion).
 ### Through Sema (awaiting pass expansion)
 - task-anno-switch-arms (@Task annotations / all switch branches; no spawn driver)
 ### Rejections (the message is the assertion)
-- rej-mix-yield-zcall / rej-zfn-empty / rej-direct-call-zfn / rej-zfn-address / rej-zfn-as-fnptr / rej-zcall-in-comptime / rej-zfn-no-body / rej-zfn-inline / rej-zcall-arg-missing / rej-zcall-arg-extra
+- rej-mix-yield-zcall / rej-zfn-empty / rej-call-zfn-plain / rej-zfn-address / rej-zfn-as-fnptr / rej-zcall-in-comptime / rej-zfn-no-body / rej-zfn-inline / rej-zcall-arg-missing / rej-zcall-arg-extra
 ### Upstream behavior anchors
 - anchor-generic-positional-args (comptime params must pass positionally; single-arg `gen(u32)` instantiation is rejected upstream too)
 
