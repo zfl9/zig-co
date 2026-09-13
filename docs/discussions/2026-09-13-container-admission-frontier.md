@@ -81,6 +81,13 @@ D = **非 void 站结果的投递**，需要三件事：
 | **A** | 8 例逐个比对最近识别器（`labeled-block-break-zcall` 带值 break、`control-*-label` 环内标签/continue、`zcall-switch-enum-payload` switch 臂、`net-retry`/`shadowed-const-cross` 嵌套保险容器…） | 8 例 | 各自 S–M |
 | ~~B~~ | ~~顶层裸 `switch_br` 预定位~~ **作废**（该例真因是 D） | — | — |
 
+### 5.1 D 的施工锚点（下一手直接接手）
+
+survey 侧（`plantSurveyShape`）：字段 `survey.z_ret` / `survey.z_ret_value`；单点门 `7113`（`z_ret == null` 拒）、
+`7116`（非体尾拒）、`7117-7124`（arm 形状非 void 要求 ret 操作数为常量）；三处 void 支柱 `6763`（arm）、
+`6859`（loop）、`7034`（switch）。待侦察（下一步先做）：`grep -n "z_ret_value\|z_ret\b" z_lower.zig` 找装配侧消费点，
+以及 resume 时 marker 实参进入臂内后续使用的通路（同段 spill/remat 已有，跨容器走帧槽）。
+
 ## 6. 与其它待办的关系
 
 - **G1 mix（62 例，XL）** 不在本范围（"z_fn 一体一原语"的另一堵墙，D1）。
