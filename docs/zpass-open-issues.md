@@ -118,7 +118,7 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 
 | suite | 结果 |
 |---|---|
-| `tests-reject/`（27 例，reverse） | 27 REJECT / 0 其它，全绿 |
+| `tests-reject/`（29 例，reverse） | 29 REJECT / 0 其它，全绿 |
 | `tests-probe/` | 已退役（2026-09-12 分拣完毕；仅剩目录 README，无 suite 计数） |
 | `tests-bug/` | 83 例 triage inbox（G1 62 / G3 18 / G5 2 / G6 1，见其 README） |
 

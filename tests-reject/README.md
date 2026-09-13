@@ -39,7 +39,7 @@ recovery (e.g. the z_lower marker backstop) are deliberately **not** annotated.
 | `rej-zfn-address.zig` / `rej-zfn-as-fnptr.zig` | Address-of / fn-pointer coercion of z_fn | type-system guard |
 | `rej-zfn-empty.zig` | Marker-less z_fn (spec 1.1) | shape guard |
 | `rej-zfn-inline.zig` / `rej-zfn-no-body.zig` | inline z_fn / body-less z_fn declaration | declaration guard |
-| `rej-defer-suspend.zig` / `rej-errdefer-suspend.zig` | @yield inside defer / errdefer (precise location anchors; supersede the retired rej-defer-yield-cross) | narrow reject by design |
+| `rej-defer-suspend.zig` / `rej-errdefer-suspend.zig` / `rej-defer-zcall.zig` / `rej-errdefer-zcall.zig` | The two suspending primitives inside a defer/errdefer body: `@yield inside defer or errdefer` and `z_call inside defer or errdefer` (precise location anchors; supersede the retired rej-defer-yield-cross). The gate lives in AstGen (a defer body is analyzed at depth 0 and re-analyzed only at the exit point, so Sema cannot see the shape) | narrow reject by design |
 | `rej-zfn-recursive.zig` / `rej-zfn-recursive-indirect.zig` | z_call cycle among z_fns (direct self-call, and a -> b -> c -> a): a synthesized frame embeds the frames of its z_call targets, so any cycle is an infinitely sized recursive type. Sema records the z_call edges and reports `recursive z_fn is not supported` at the call that closes the cycle (2026-09-12; before that the pass declined silently and the user saw only the generic marker backstop). Body of the direct case uses z_call without @yield, otherwise the spec 1.1 mix guard would fire first | semantic guard |
 
 ### Upstream-owned async remains (0 files): no guard, no case
