@@ -52,6 +52,11 @@ z_lower backstop hits, by marker:
   vector-shuffle-splat zfn-erru-cancel
 - z_resume (2): stress-100-tasks task-alloc-count
 
+The optional/union rows above (and any future "only scalars may cross a suspend" row) are **NYI**, not a
+design boundary: the project goal is that a plain `fn` becomes a `z_fn` by adding `@yield`/`z_call` and then
+compiles and runs correctly (least-surprise). They are queued work -- see docs/zpass-open-issues.md item 24 --
+not open decisions.
+
 ### G5 spawn-flavor blockers (2): gate-clean but unclaimed by any lowering path
 `zfn-loop-spawn-pool` joined on 2026-09-13 (was G2, where a marker-less helper hid the real
 blocker): it spawns in a loop and aggregates, so it needs the same drive-layer support.

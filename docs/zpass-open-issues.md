@@ -4,14 +4,21 @@
 > 建立：2026-09-11 夜。基线 commit `61629779` + 本轮 harness 洁净性修复。
 > 数据来源：全量 `run-tests.sh` / `run-reject.sh` / `run-probe.sh` / `run-bug.sh`。
 > 复核约定：§3/§4 属"测试语义与 z-pass 对不上"，需人工逐条核对后决定修法。
+>
+> **核心目标（用户 2026-09-13 复述，一切判断的总纲）**：**普通 `fn` 直接改成 `z_fn`、加 `@yield` 或 `z_call`
+> 就应该能编译、能跑对**——最小惊讶原则。凡本台账里出现"只准入 X"（只准入标量跨挂起、只支持某形状、
+> 只支持某类型类）的记述，一律读作 **NYI（暂未实现）**，而不是"设计边界"：那是当前实现偷懒留下的窄门，
+> 功能铺开时逐个拆掉。只有 §5 那份"窄拒绝"清单（defer/errdefer 内挂起、comptime 内标记、递归）是经用户
+> 决策的**语义性**拒绝；其余任何拒绝都是待办。据此复核：本台账里一切"需裁定"字样若与该目标冲突，
+> 以目标为准，改记为 NYI 排期。
 
 ---
 
 ## 0. 当前水位
 
-### 0.1 `tests/`（354 例，forward，双模式全绿）
+### 0.1 `tests/`（355 例，forward，双模式全绿）
 
-当前水位（G3 z_yield 族两例修复后）：**354 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
+当前水位（G3 z_yield 族三例修复后）：**355 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
 **均为全量实测**，逐项一致）。
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
@@ -73,7 +80,8 @@
 > 而 `@task().canceling` 的 `z_task` 嵌在 `if` 臂的 block 里 → 叶子虽 `plant-ok`，`assertLowered` 发现残留
 > marker 后回滚；改用递归体成员收集（`collectBodyTagged`）转绿，用例断言按运行时 `.canceled` 终态对齐）。
 > 用例数 354→355；tests-bug 86→85。另：`vector-shuffle-splat` 的 walker 放行尝试被实测判为**静默错码**，
-> 已回退（登 item 23）；三个非标量跨挂起例经配对探针定性为架构边界（见 G3 z_yield 小节新分类表）。
+> 已回退（登 item 23）；三个非标量跨挂起例经配对探针定性为**值规则 NYI**（`leafNarrowGate` 只准入标量
+> 跨挂起，见 G3 z_yield 小节分类表与 item 24）。
 >
 > **note（ReleaseFast 全量）**：2026-09-13 夜复验：**352 pass / 0 reject / 0 runfail / 0 crash**
 > （本夜机制改动后的双模式对齐：`z_lower.zig` 叶子门容忍发散尾 + `llvm.zig` `genBody` 不丢发散尾的
@@ -101,7 +109,7 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 |---|---|
 | `tests-reject/`（27 例，reverse） | 27 REJECT / 0 其它，全绿 |
 | `tests-probe/` | 已退役（2026-09-12 分拣完毕；仅剩目录 README，无 suite 计数） |
-| `tests-bug/` | 105 例 triage inbox（G1-G5 分组，见其 README；G5 剩 nested-spawn-two-level，spawn-in-zfn 未认领） |
+| `tests-bug/` | 85 例 triage inbox（G1 62 / G3 20 / G5 2 / G6 1，见其 README） |
 
 ---
 
@@ -585,6 +593,22 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
      验收：`vector-shuffle-splat` 转 PASS（kw）+ 全量三套件；并要求至少三个变体探针同绿（splat 单独、shuffle
      双操作数、结果直接作尾值 vs 存槽后再读），防止“恰好正确”。
 
+24. **非标量值跨挂起：叶子窄门只准入标量（NYI，核心目标的一部分；2026-09-13 定性）**：
+     `leafNarrowGate`（`z_lower.zig:947` 一带）的跨挂起点值规则 = 跳过 noreturn/零宽后**只准入标量**
+     （`int/float/comptime/bool/enum/error_set/pointer`），其余 `zigTypeTag` 一律 `return true`（拒），
+     于是 optional/union/向量/结构体值只要跨过挂起点，整个叶子就退化成 marker 泄漏。
+     **这是实现未铺开，不是设计边界**：目标形态是“普通 `fn` + `@yield`/`z_call` = `z_fn`”，非标量值
+     跨挂起必须支持。
+     配对探针（已删，配方）钉死触发点：把 `@yield()` 移到 optional 定义**之前** → PASS；union 跨挂起
+     REJECT，但把 switch 在挂起**之前**算完、只让标量跨 → PASS；`var v: @Vector(4,u32)` 直接跨挂起 → PASS
+     （顺带证明“向量 var 直接跨”没问题，问题在**值**跨）。
+     实现轮廓（待细化）：① 值形状准入从“标量白名单”改为“可布局即可”（排除 comptime-only/opaque/未定长）；
+     ② 叶子 spill 槽按类型算大小与对齐（现在是标量槽语义），编号/偏移随类型走；③ resume 头的 currently-load
+     与重物化路径按类型走（结构体多槽、union 带 tag）；④ 与 item 23 分开做：`@shuffle` 形状即使值准入通过了
+     也仍会错码，那是各自独立的一步。
+     验收：三例转 PASS（kw）＋全量三套件双模式；并要求补齐边界探针（optional 跨、union 跨、结构体跨、
+     向量值跨、以及“在挂起前算完只让标量跨”的对照）同绿，防止只修好一条路径。
+
 ### G3 z_call 剩余 13 例的形状分类（2026-09-12，`--verbose-air` 实测）
 
 分类依据是各例 **root z_fn 的入场 AIR**（容器嵌套/marker 位置），不是错误串（错误串全部相同）：
@@ -654,7 +678,7 @@ vs 组合 lowering 放宽）→ 环内站（最深）→ 杂项四例逐个。
 
 | 组 | 案例 | 真因（已用配对探针判定） | 性质 |
 |---|---|---|---|
-| **非标量值跨挂起** | `optional-ptr-cross`、`opt-opt-ptr-cross`、`array-union-cross` | `leafNarrowGate` 的值规则只准入**标量**跨挂起（`int/float/comptime/bool/enum/error_set/pointer`），其余 `zigTypeTag` 直接 return true（拒） | **架构边界**：要么把叶子 spill 扩到非标量，要么把这些体改走别的路；需裁定 |
+| **非标量值跨挂起** | `optional-ptr-cross`、`opt-opt-ptr-cross`、`array-union-cross` | `leafNarrowGate` 的值规则只准入**标量**跨挂起（`int/float/comptime/bool/enum/error_set/pointer`），其余 `zigTypeTag` 直接 return true（拒） | **NYI 待实现**（不是设计边界，见 item 24）：把叶子 spill 扩到任意可布局类型即可 |
 | 向量构造 | `vector-shuffle-splat` | walker 缺 `.shuffle_one/.shuffle_two` 分支；但**补上后 pass 会生错码**（GP fault）→ 说明弃权在兜住一个未实现的下行形状 | **item 23**（已回退，守住优雅拒绝） |
 | canceling + 错误联合 | `zfn-erru-cancel` | 与 `cancel-basic` 同一个 `z_task` 缺口（已修，编译已过）；剩下的只是用例断言陈旧 | 待裁定（改指 `.canceled`） |
 

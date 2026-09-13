@@ -98,9 +98,11 @@ G1/G5 需要架构裁定，建议单独开一段讨论。
 - **`vector-shuffle-splat` 判为“弃权是安全网”**（item 23）：补上 walker 的 `.shuffle_one/.shuffle_two` 后编译通过但**运行错码**
   （GP fault 在恢复后的 `w[0]`），配对探针证明同族但与 shuffle 无关的形状（向量 var / 数组 var 直接跨挂起）都是好的 → **已回退**，守住优雅拒绝。
 - **三个非标量跨挂起例组成新族**（`optional-ptr-cross`、`opt-opt-ptr-cross`、`array-union-cross`）：配对探针（把 `@yield` 移到定义前，
-  或把 switch 移到挂起前只让标量跨）→ PASS，证明真因是 `leafNarrowGate` 的“**只准入标量跨挂起**”值规则 → **架构边界，需你裁定**。
+  或把 switch 移到挂起前只让标量跨）→ PASS，证明真因是 `leafNarrowGate` 的“**只准入标量跨挂起**”值规则。
+  你已裁定：这是 **NYI（实现偷懒留的窄门）**，不是设计边界，后面要补（已登 item 24）；总目标 = 普通 `fn` 加
+  `@yield`/`z_call` 即变 `z_fn`，编译运行行为正确，最小惊讶原则。
 - **`zfn-erru-cancel`**：与 `cancel-basic` 同一 `z_task` 缺口，**编译已过**；剩下的只是用例断言陈旧（`.done` vs `.canceled`）——
   因该用例原意是“错误值随 `.done` 返回”，与运行时终态语义相相，需你裁定是否改指（不建议：`tests/zfn-error-union.zig` 已覆盖值路径）。
 - 水位：**tests 355 / tests-reject 27 / tests-bug 85**（Debug 355/0/0/0/0、ReleaseFast 355/0/0/0/0、reject 27/27、bug 83 reject + 2 runfail 全量实测）。
 
-待你裁定的两件事：① 非标量跨挂起是否开叶子 spill（架构）；② `zfn-erru-cancel` 断言如何处置。
+已裁定：① 非标量跨挂起 = **NYI**（补进文档、登 item 24，按序推进）；待裁定：② `zfn-erru-cancel` 断言如何处置。
