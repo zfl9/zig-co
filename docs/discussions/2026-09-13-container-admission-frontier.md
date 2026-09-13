@@ -289,6 +289,18 @@ AIR：顶层 = `[…, block(6) = cond_br(flag, then={marker; ret_safe(a)}, else=
 
 ⇒ 代价从 S–M 上调为 **L** ✗（单文件但多区域 ✓：survey/prepare/front-assemble 三处 ✓）。
 
+**已实施（2026-09-13 夜 ✓）**：上面的“臂路每路径结果投递”已落地 ✓（`z_lower.zig` 12 处改动 ✓）：
+`isAnyDbgDecoration`（dbg 家族宽口径谓词 ✓）、无站臂准入（仅 dbg + 一条 `br` 出容器 ✓）、
+`ZArmSite.delivers` ✓、臂尾 `ret(操作数 = marker)` 准入 + `child_r_ty == result_ty` ✓、`arm_sites` 计数门改 `== 0` ✓、
+常量门改 `> 0` ✓、交付臂传结果指针且跳过常量投递 ✓、无站臂合成段 ✓。`zcall-in-if-return` **转正** ✓
+（tests **373→374**、tests-bug **77→76** ✓）；双模式 **374/374** ✓ + reject 37/37 ✓ + 注解对账 ✓ + 守卫覆盖 `gaps=0` ✓ + crash=0 ✓。
+
+**两个实现踩坑（避免重复）**：
+1. Zig **不允许** `if (opt) |v| if (cond) { … }` ✗（外层 `if` 的 body 不能是无 `else` 的 if 语句 ✓）
+   ⇒ 用带标签块 `if (… ) |v| blk: { if (…) break :blk; … }` ✓；
+2. `LowerWriter.appendWrapOptional` 返回 **`Air.Inst.Index`** ✗（不是 `Air.Inst.Ref` ✓）
+   ⇒ 入 `segment.append` 用原值 ✓、传给 `compChildCall` 用 `.toRef()` ✓。
+
 ### 5.6 两个 T3 残余的形状（2026-09-13 侦察，尚未施工）
 
 **`labeled-block-break-zcall`**（tracer：`comp survey scan … inst=6 tag=block` 后 `plant bail site=survey`）——

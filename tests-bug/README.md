@@ -5,7 +5,7 @@ tests-reject/ = by-design guards; tests/ = green; this directory = everything aw
 disposition. Follow-up topic: work each group below and either fix the compiler,
 pin the guard to tests-reject/, or repair the test.
 
-## Current status (2026-09-13): **77 files on the books**
+## Current status (2026-09-13): **76 files on the books**
 
 A shadowed const crossed a suspend: `shadowed-const-cross` declared `const v = n` before a
 straight-line scope block, read it inside the block (`const v_in = v + 1`) and again after it
@@ -113,6 +113,16 @@ drain path that item 18 currently blocks. Verdict: runfail on `DeferD1Skipped` (
 exactly once, d2 was never registered so it must not run, terminal state `.canceled`).
 
 ### Recently retired
+- **zcall-in-if-return -> tests/zcall-in-if-return.zig** (2026-09-13, was the arm path): the cond-arm path
+  delivered the function result from a single constant and dropped the arm tail, so it only covered shapes
+  where the container picks which station runs and the result is a constant. Admission now takes a
+  station-less arm (decoration plus one branch out of the container), a non-void child (with the child
+  result type equal to the result type), and an arm tail of decorations ending in a ret whose operand is
+  the marker itself. Delivery arms hand the child the function result location and skip the constant
+  store; the station-less arm gets a synthesised section that writes the tail constant and leaves through
+  DONE, the same exit every other arm road takes. Two traps worth remembering: Zig rejects
+  `if (opt) |v| if (cond) { ... }` (the outer body cannot be an if statement without an else), and
+  `appendWrapOptional` returns an instruction index, not a ref. The G3 tally drops from 13 to 12.
 - **errdefer-cancel-cross -> tests/errdefer-cancel-cross.zig** (2026-09-13, was T3): nested early-return
   containers, slice one of two. A `.@"try"` whose body is the error road and ends in a ret is admitted
   verbatim as a flow member, so the try value keeps a single definition; the delivery is fixed up at

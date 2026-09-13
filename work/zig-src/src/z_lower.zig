@@ -647,6 +647,18 @@ fn isSegTop(tag: Air.Inst.Tag) bool {
     };
 }
 
+/// Debug decorations of the wider family: the statement markers above plus the variable
+/// bindings. The bindings do carry an operand, but they have no effect and the pass already
+/// reorders them freely (see the dbg late emission in plantPrepare), so an admission gate can
+/// walk past them the same way. Separate from isDbgDecoration: the narrow predicate is what
+/// the reordering code keys on, widening it there would change that unit's behaviour.
+fn isAnyDbgDecoration(tag: Air.Inst.Tag) bool {
+    return isDbgDecoration(tag) or switch (tag) {
+        .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => true,
+        else => false,
+    };
+}
+
 /// Debug-decoration statement: carries no value and no side effect, so every admission
 /// gate walks past it. Single predicate so the tag pair is spelled once.
 fn isDbgDecoration(tag: Air.Inst.Tag) bool {
@@ -5888,6 +5900,9 @@ const ZArmSite = struct {
     ptypes: std.ArrayListUnmanaged(InternPool.Index),
     child_ty: Type,
     child_r_ty: Type,
+    // The arm returns the station result: the child writes into the function result
+    // location and the arm road leaves through DONE without the constant store.
+    delivers: bool,
 };
 
 const ZSpillUse = struct { user: Air.Inst.Index, value: Air.Inst.Index };
@@ -6997,8 +7012,22 @@ fn plantSurveyShape(
                     found = site_scan.pos - 1;
                 }
             }
-            const pos = found orelse return .rejected; // Arms without sites -> other shapes
-            // (single-arm / pure-control)
+            // Site-less arm: the only admitted shape is decoration plus a single branch
+            // back out of the container. That is the road that skips the station and
+            // carries on with the container tail. Its body is never emitted - the assembly
+            // gives it a section that delivers the tail ret value - so admission has to see
+            // that it holds no effectful work.
+            const pos = found orelse {
+                const wrap_idx = cond_wrap orelse return .rejected;
+                var skip_scan = arm.cursor();
+                while (skip_scan.next()) |member| {
+                    const tag = tags[@intFromEnum(member)];
+                    if (isAnyDbgDecoration(tag)) continue;
+                    if (tag != .br) return .rejected;
+                    if (datas[@intFromEnum(member)].br.block_inst != wrap_idx) return .rejected;
+                }
+                continue;
+            };
             const marker = arm.at(pos);
             // Decode markers immediately (owned copied first, isomorphic with top-level
             // stations; failure -> false, zero mutation).
@@ -7025,6 +7054,7 @@ fn plantSurveyShape(
                 .owner = owner, .then_arm = arm_idx == 0, .marker = marker,
                 .inner = inner_idx, .callee_ref = callee_ref, .callee_func_idx = interned_index, .args = .empty,
                 .ptypes = .empty, .child_ty = undefined, .child_r_ty = child_r_ty,
+                .delivers = false,
             };
             errdefer {
                 arm_site.args.deinit(gpa);
@@ -7051,23 +7081,40 @@ fn plantSurveyShape(
                     break :blk Type.fromInterned(owner_frame_ty);
                 return .rejected;
             };
-            // Pure shape: void children (non-void -> sink/join; plain-arm pure shapes void-only).
-            if (child_r_ty.toIntern() != .void_type) return .rejected;
-            // Pure-shape arms: pre-segments hold only line-number decoration (R_sel routing
-            // arms run once on first entry, re-drives pass over, invisible downstream);
-            // markers sit right before the terminating br (no post-segment inside arms;
-            // post-segments -> join); remaining shapes -> other shapes, zero mutation.
+            // Two arm tails are admitted. The void shape ends the arm right after the
+            // marker with the container branch: the station value is dropped and the tail
+            // value (a constant) is delivered at the arm road end. The delivery shape ends
+            // the arm with a ret whose operand is the marker itself - the arm returns the
+            // station result, so the child writes straight into the function result
+            // location and the constant store is skipped for that arm. Admission has to
+            // hold the delivery invariant (the child result feeds the result location
+            // unchanged), hence the type equality below. Everything else is other shapes.
+            var delivers = false;
             var pure_scan = arm.cursor();
             while (pure_scan.next()) |member| {
                 const k = pure_scan.pos - 1;
                 if (k == pos) continue;
                 const tag = tags[@intFromEnum(member)];
+                if (tag == .ret or tag == .ret_safe) {
+                    if (k != arm.len - 1) return .rejected; // Delivery closes the arm
+                    if (delivers) return .rejected;
+                    if (dataOf(sema, member).un_op.toIndexAllowNone() != marker) return .rejected;
+                    delivers = true;
+                    continue;
+                }
                 if (tag == .br) {
                     if (k != pos + 1) return .rejected;
                     continue;
                 }
-                if (k > pos) return .rejected;
+                if (k > pos) {
+                    if (!isAnyDbgDecoration(tag)) return .rejected;
+                    continue;
+                }
                 if (!isDbgDecoration(tag)) return .rejected;
+            }
+            if (child_r_ty.toIntern() != .void_type) {
+                if (!delivers) return .rejected; // Non-void without a delivery -> sink/join shapes
+                if (child_r_ty.toIntern() != survey.result_ty.toIntern()) return .rejected;
             }
             // Station args must be prologue-dominated (.arg / constants used directly;
             // segment values / non-void markers -> sink/join). Constants = toIndex null
@@ -7092,10 +7139,11 @@ fn plantSurveyShape(
                 // sink/join (in-arm re-drives don't dominate).
                 return .rejected;
             }
+            arm_site.delivers = delivers;
             try survey.arm_sites.append(gpa, arm_site);
             arm_idx += 1;
         }
-        if (survey.arm_sites.items.len != 2) return .rejected;
+        if (survey.arm_sites.items.len == 0) return .rejected;
     }
     // Loop gate (top-level sites/arms both empty + loop_site hits take the loop branch;
     // other shapes already rejected upstream). Mutual exclusion: either of sites/arms
@@ -7409,7 +7457,7 @@ fn plantSurveyShape(
     // Arm-shape non-void: ret operands must be constant (plain arms reference the
     // operand directly; the join-shape tail-station result_store takes over, this gate
     // skips).
-    if (survey.arm_sites.items.len == 2 and survey.sites.items.len == 0 and
+    if (survey.arm_sites.items.len > 0 and survey.sites.items.len == 0 and
         survey.result_ty.toIntern() != .void_type) {
         const ret_operand: Air.Inst.Ref = dataOf(sema, survey.z_ret).un_op;
         if (ret_operand.toIndexAllowNone() != null) return .rejected;
@@ -8711,7 +8759,9 @@ fn plantFrontAssemble(
     // R_sel unlabeled (first
     // entry arrives by fallthrough, re-drives pass over). JOIN = N+5 (arm-done -> tail
     // join point, direct-jump target, enters the dispatch_ids table, pc never takes it); EXIT/DONE
-    // sit at N+1/N+2. Gate section already guarantees void children. Diagnostics (always
+    // sit at N+1/N+2. Gate section admits void children plus delivery arms (child result
+    // type equal to the result type, the child writes into the result location).
+    // Diagnostics (always
     // runs before the rewrite point; a missing premit means task/actor/result/param
     // sections silently false).
     if (survey.arm_sites.items.len > 0) {
@@ -8846,14 +8896,43 @@ fn plantFrontAssemble(
                 task_any.toRef(),
             );
             try segment.appendSlice(gpa, &.{ task_carrier_ptr, task_any, child_task });
-            // The gate section guarantees void children, so res stays null (child results
-            // travel stack allocs; see the site_res block above).
+            // Delivery arms (the arm returns the station result, admission guarantees the
+            // child result type equals the result type) hand the child the function result
+            // location, so completion writes the value the done road returns, and the
+            // constant store below is skipped for them. Void-child arms keep the null result
+            // (the gate guarantees void children there) and still deliver the constant.
+            var delivery_res: Air.Inst.Ref = ctx.refs.null_opt;
+            var dup_result: ?Air.Inst.Ref = null;
+            if (arm_site.delivers) {
+                const delivery_field = try writer.appendFieldPtr(
+                    Air.internedToRef((try pt.singleMutPtrType(ctx.refs.opt_anyopaque_ty)).toIntern()),
+                    resume_frame.toRef(),
+                    ctx.carrier_result,
+                );
+                const delivery_load = try writer.appendLoad(ctx.refs.opt_anyopaque_ref, delivery_field.toRef());
+                const delivery_payload = try writer.appendOptionalPayload(
+                    ctx.refs.anyopaque_ptr_ref,
+                    delivery_load.toRef(),
+                );
+                const delivery_cast = try writer.appendBitcast(
+                    Air.internedToRef((try pt.singleMutPtrType(survey.result_ty)).toIntern()),
+                    delivery_payload.toRef(),
+                );
+                try segment.appendSlice(gpa, &.{ delivery_field, delivery_load, delivery_payload, delivery_cast });
+                dup_result = delivery_cast.toRef();
+                const delivery_opt = try writer.appendWrapOptional(
+                    ctx.refs.opt_anyopaque_ref,
+                    delivery_payload.toRef(),
+                );
+                try segment.append(gpa, delivery_opt);
+                delivery_res = delivery_opt.toRef();
+            }
             var resume_args: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
             defer resume_args.deinit(gpa);
             try resume_args.appendSlice(gpa, arm_site.args.items);
             const call = try compChildCall(
             pt, sema, writer, arm_site.callee_ref, resume_args.items,
-            child_task.toRef(), child_any.toRef(), ctx.refs.null_opt,
+            child_task.toRef(), child_any.toRef(), delivery_res,
         );
             try segment.append(gpa, call);
             const cmp = try writer.appendCmpEq(call.toRef(), ctx.refs.yielded_ref);
@@ -8877,9 +8956,9 @@ fn plantFrontAssemble(
             // never synthesized.
             try segment.appendSlice(gpa, &.{ z_pc_field_ptr, z_resume_addr, z_base_addr, z_pc_offset, z_pc_offset32, z_pc_store });
             // D flat dup: result-chain derivation (hangs seg_f2 directly; zero cond, flat
-            // sharing legal; void has no rchain).
-            var dup_result: ?Air.Inst.Ref = null;
-            if (survey.result_ty.toIntern() != .void_type) {
+            // sharing legal; void has no rchain). Delivery arms derived the same chain
+            // ahead of the call and handed it to the child, so this keeps their value.
+            if (survey.result_ty.toIntern() != .void_type and !arm_site.delivers) {
                 // D flat: hangs resume_frame directly (in-segment flat sharing legal).
                 const result_ptr = try writer.appendFieldPtr(
                     Air.internedToRef((try pt.singleMutPtrType(ctx.refs.opt_anyopaque_ty)).toIntern()),
@@ -8899,7 +8978,8 @@ fn plantFrontAssemble(
             // flat via result_store; the partition gate keeps checking). D result delivery
             // (flat unconditional; nobody reads on the yield road; void has none; the gate
             // guarantees constant z_ret).
-            if (survey.z_ret_value) |ret_value| {
+            if (survey.z_ret_value) |ret_value| blk: {
+                if (arm_site.delivers) break :blk;
                 // The gate guarantees non-void (non-null z_ret_value means non-void).
                 const store = try writer.appendStore(dup_result orelse gateFail("non-void dup requires the result slot"), ret_value);
                 try segment.append(gpa, store);
@@ -8910,6 +8990,44 @@ fn plantFrontAssemble(
                 else if (survey.has_sink_station) ctx.z_sink_id else ctx.z_done_id;
             const z_cond_jump = try writer.appendZCondBr(cmp.toRef(), ctx.z_exit_id, z_end_id);
             try segment.appendSlice(gpa, &.{z_cond_jump});
+        }
+        // Site-less arm section: the arm without a station is the road that skips the
+        // station and carries on with the container tail, so its section writes the tail
+        // ret value (admission guarantees the tail ret is a constant for this shape) into
+        // the result location and then leaves through DONE like every other arm road.
+        if (survey.arm_sites.items.len == 1) {
+            const site_then = survey.arm_sites.items[0].then_arm;
+            const tail_section_id: u32 = if (site_then) z_else_section_id else z_then_section_id;
+            const tail_ret_value = survey.z_ret_value orelse gateFail("site-less arm requires the tail ret constant");
+            var tail_segment = &segment_buffers[0];
+            try tail_segment.append(gpa, try writer.appendZLabel(tail_section_id));
+            const tail_frame_carrier_ptr = try writer.appendFieldPtr(
+                Air.internedToRef((try pt.singleMutPtrType(ctx.refs.anyopaque_ptr_ty)).toIntern()),
+                ctx.casted_idx.toRef(),
+                ctx.carrier_frame,
+            );
+            const tail_frame_any = try writer.appendLoad(ctx.refs.anyopaque_ptr_ref, tail_frame_carrier_ptr.toRef());
+            const tail_frame = try writer.appendBitcast(ctx.frame_ptr_ref, tail_frame_any.toRef());
+            const tail_result_field = try writer.appendFieldPtr(
+                Air.internedToRef((try pt.singleMutPtrType(ctx.refs.opt_anyopaque_ty)).toIntern()),
+                tail_frame.toRef(),
+                ctx.carrier_result,
+            );
+            const tail_result_load = try writer.appendLoad(ctx.refs.opt_anyopaque_ref, tail_result_field.toRef());
+            const tail_result_payload = try writer.appendOptionalPayload(
+                ctx.refs.anyopaque_ptr_ref,
+                tail_result_load.toRef(),
+            );
+            const tail_result_cast = try writer.appendBitcast(
+                Air.internedToRef((try pt.singleMutPtrType(survey.result_ty)).toIntern()),
+                tail_result_payload.toRef(),
+            );
+            const tail_store = try writer.appendStore(tail_result_cast.toRef(), tail_ret_value);
+            const tail_jump = try writer.appendZBr(ctx.z_done_id);
+            try tail_segment.appendSlice(gpa, &.{
+                tail_frame_carrier_ptr, tail_frame_any, tail_frame, tail_result_field,
+                tail_result_load,  tail_result_payload, tail_result_cast, tail_store, tail_jump,
+            });
         }
         // Assembly: prologue + dispatch + carriers (stored once flat) + R_sel condbr
         // direct -> the two main-road resume sections -> twin tails. Sema cond/wrap referenced no

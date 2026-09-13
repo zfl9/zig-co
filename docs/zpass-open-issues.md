@@ -16,9 +16,9 @@
 
 ## 0. 当前水位
 
-### 0.1 `tests/`（373 例，forward，双模式全绿）
+### 0.1 `tests/`（374 例，forward，双模式全绿）
 
-当前水位（T2 值形状 + T1 断言对齐 + switch 流容器 + 守卫前导归一化 + 跨段尾值 + dbg 延后发射 + 嵌套早返回容器后）：**373 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
+当前水位（T2 值形状 + T1 断言对齐 + switch 流容器 + 守卫前导归一化 + 跨段尾值 + dbg 延后发射 + 嵌套早返回容器 + 臂内交付后）：**374 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
 **均为全量实测**，逐项一致；最后 +1 例 `shadowed-const-cross` 为 Debug/ReleaseFast 单例实测）。
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
@@ -163,7 +163,17 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 > 实测：tests **373**（Debug/ReleaseFast 各全量）+ 转正例单例双模式 PASS；bug **76 reject + 1 runfail**、
 > **crash=0**；reject 37/37 + 两工具绿。切片 ②（裸顶层 `switch_br`）未做。
 
-### 0.2 在账 77 例的优先级排序（2026-09-13，工作量/依赖口径）
+> **增量（2026-09-13 夜，臂内交付 = arm continuation 第一片）**：`zcall-in-if-return` 转正 ✓ ⇒ tests **373→374**、
+> tests-bug **77→76**（75 reject + 1 runfail ✓）。
+> 机制 = **臂路的每路径结果投递**（施工图 §5.5b ✓；实施 = `z_lower.zig` 12 处改动 ✓）：准入放行“**无站臂**（仅 dbg +
+> 一条 `br` 出容器 ✓）”“**非 void 子结果**（且 `child_r_ty == result_ty` ✓）”“**臂尾 `[dbg*, ret(操作数 = marker)]`** ✓”；
+> 发射侧给交付臂的 `compChildCall` 传**函数结果指针**（由 carrier 派生 ✓，与直路 `site_res` 同源思路 ✓）、该臂跳过常量投递 ✓；
+> 无站臂拿到一段合成段（`label → 派生结果指针 → store 尾常量 → z_br(DONE)` ✓）。
+> 验收：双模式全量 **374/374** ✓ + reject 37/37 ✓ + 注解对账 `OK` ✓ + 守卫覆盖 `gaps=0` ✓ + bug **76**（crash=0 ✓）。
+> **新能力**：pass 首次支持“臂内 `ret` 的每路径交付” ✓。剩余同族仍待各自片段：`branch-promote-if-else`（需要臂内
+> **值流/store 尾码** ✗）、`net-retry` / `zcall-switch-enum-payload`（switch 臂版 ✓，§5.5b 已列清单 ✓）。
+
+### 0.2 在账 76 例的优先级排序（2026-09-13，工作量/依赖口径）
 
 > 用于“bug 专题”排期：T1–T3 不需新裁定；T4 需机制扩展（部分已 booked）；T5 需用户拍板（见 §5.0 D1–D3）。
 > 档内按“价值 ÷ 工作量”排序。
@@ -190,7 +200,7 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 |---|---|
 | `tests-reject/`（37 例，reverse） | 37 REJECT / 0 其它，全绿 |
 | `tests-probe/` | 已退役（2026-09-12 分拣完毕；仅剩目录 README，无 suite 计数） |
-| `tests-bug/` | 77 例 triage inbox（G1 62 / G3 13 / G5 2 / G6 1，见其 README） |
+| `tests-bug/` | 76 例 triage inbox（`zcall-in-if-return` 已转正 ✓；分档计数见其 README） |
 
 ---
 
@@ -417,7 +427,7 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
 | D3 | **cancel 回卷跳过用户 defer**（item 17） | G6 **1**（runfail）+ item 18 崩溃现场 | (a) Sema 侧标记 defer 体；(b) pass 侧 drain 机制；(c) 文档化为限制。两者都需先解 item 18（命名空间扫描崩溃），现有实现保存在 `wip-drain-crash` / `wip-drain-bisect`（未 push） | item 17 / item 18 原文 | 先二分 item 18 的崩因再选修法；否则会重撞同一堵墙 |
 | D4 | **非标量值跨挂起**（item 24） | G3 z_yield **3** | 实现 = `leafNarrowGate` 放宽 + edge 分类器 + spill 三处协同 | item 24 + G3 z_yield 分类表 | 已裁 NYI；仅缺排期（bug 清完后专题） |
 | D5 | **`zfn-erru-cancel` 断言处置** | G3 z_yield **1**（runfail） | (a) 断言改指 `.canceled`（与运行时终态 / spec 5.5 一致，同 `cancel-basic` 前例）；(b) 改运行时使 `.done` 可读（与 5.5 互斥终态冲突） | item 25 + `tests-bug/README.md` G3 | **已裁（2026-09-13）：(a)**；实测该断言在 Debug 读未定义值（0xAA）判 FAIL、ReleaseFast 假通过 ⇒ 本就是 UB 依赖的假断言 ✗；规格依据 `zpass-final.md` L92/L198/L219（.canceled 与 .done 互斥）；用例已转正 |
-| D6 | **item 22（条件站非 void 子结果）+ `zcall-in-if-return`** | G3 z_call **13** | 已裁“方案 C：先记账”；重启需“臂形状认 straight 槽”四子项 | item 22 全文 | 保持 booked |
+| D6 | **item 22（条件站非 void 子结果）**（原同项的 `zcall-in-if-return` **已转正** ✓ 2026-09-13 夜，机制见施工图 §5.5b ✓） | G3 z_call **12** | 已裁“方案 C：先记账”；重启需“臂形状认 straight 槽”四子项 | item 22 全文 | 保持 booked |
 | D7 | **item 23（`@shuffle`/`@splat` 跨挂起）** | **1** | walker 分支与下行修复必须同时落地（单独放行已实测为静默错码） | item 23 | 保持 booked |
 | D8 | **④ 用户 store `.entry` 拦截** | 0（硬化项） | Sema 字段写路径加守卫（读放行、写禁） | item 25 结案补充 | 已记账，暂不实施（用户裁定） |
 
@@ -1004,7 +1014,7 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
 | 机制 | 案例 | 缺口 |
 |---|---|---|
 | 条件站（marker 在 cond/switch 臂内，臂后置代码为 store，容器出口接尾部） | branch-promote-if-else、opt-if-capture-orelse、zcall-switch-enum-payload | `arm_sites` 门要求**恰好两臂都有 site**、子值为 void、臂内 marker 后只能跟 br；需扩展到单臂 site / 非 void / 臂内 store 后置码（join 变体） |
-| 条件站·直返变体（单臂 site；臂尾直接 `ret_safe(marker)`，块尾接另一个常量 `ret_safe`） | zcall-in-if-return | 同上两道门（单臂 site + 非 void 子值）；另加臂后置码纯形门（`dbg_var_val` 不在 `isDbgDecoration` 覆盖内）与“**每路径各一个结果值**”的投递（非单一 `z_ret_value` 常量）。**不撞 straight 槽墙**（`const a = z_call …` 无 `alloc`），所以与 item 22 的 `var` 案例可分头推进（**2026-09-13 用户裁定：先记录，不实施**）。**2026-09-13 复核（施工图 §5.5b）** ✓：该例属 **D-1a**（单臂站 + 臂内 `ret` 投递 ✓，有顶层 ret ⇒ **不依赖**已搁置的“尾 ret 决策” ✓）；`branch-promote-if-else` 属 **D-1b**（非 void 子结果 + 臂内 `store` ✗）—— 两例撞的道门**不同** ✗，D-1a 可单独先行 ✓。**2026-09-13 再复核（施工图 §5.5b 修正）** ✗：该结论被**推翻** —— 现有臂路的结果投递用**单常量** `survey.z_ret_value`（门 `7412` ✓，臂尾代码整段丢弃 ✓），而 `zcall-in-if-return` 的臂尾 `ret_safe(a)` 里 `a` 就是**站的子结果**（非 void ✗）⇒ D-1a 与 D-1b **不可分离** ✗，真正的切片是**一个“臂路每路径结果投递”**（代价 L ✗）|
+| 条件站·直返变体（单臂 site；臂尾直接 `ret_safe(marker)`，块尾接另一个常量 `ret_safe`） | zcall-in-if-return | 同上两道门（单臂 site + 非 void 子值）；另加臂后置码纯形门（`dbg_var_val` 不在 `isDbgDecoration` 覆盖内）与“**每路径各一个结果值**”的投递（非单一 `z_ret_value` 常量）。**不撞 straight 槽墙**（`const a = z_call …` 无 `alloc`），所以与 item 22 的 `var` 案例可分头推进（**2026-09-13 用户裁定：先记录，不实施**）。**2026-09-13 复核（施工图 §5.5b）** ✓：该例属 **D-1a**（单臂站 + 臂内 `ret` 投递 ✓，有顶层 ret ⇒ **不依赖**已搁置的“尾 ret 决策” ✓）；`branch-promote-if-else` 属 **D-1b**（非 void 子结果 + 臂内 `store` ✗）—— 两例撞的道门**不同** ✗，D-1a 可单独先行 ✓。**2026-09-13 再复核（施工图 §5.5b 修正）** ✗：该结论被**推翻** —— 现有臂路的结果投递用**单常量** `survey.z_ret_value`（门 `7412` ✓，臂尾代码整段丢弃 ✓），而 `zcall-in-if-return` 的臂尾 `ret_safe(a)` 里 `a` 就是**站的子结果**（非 void ✗）⇒ D-1a 与 D-1b **不可分离** ✗，真正的切片是**一个“臂路每路径结果投递”**（代价 L ✗）。**2026-09-13 夜：已实施并转正** ✓（臂路每路径结果投递 ✓；tests 373→374、tests-bug 77→76 ✓，双模式 374/374 ✓；细节见施工图 §5.5b ✓）|
 | 环内站（marker 在 loop 体内／环内捕获块内） | cancel-in-loop、control-while-opt-iter、control-loop-continue-label、multi-task-loop-zcall | 站嵌在 loop 体：恢复路需跳回环体内部（现有 loop_site 机制不含站） |
 | marker 在内层容器内（catch/普通块内含站） | net-retry、shadowed-const-cross | `zEarlyRetOf` 硬禁臂内 marker（“R-road 重跑区不得承载 dispatch”）；需专门机制支持“容器内含站”的继续路 |
 | 杂项 | errdefer-cancel-cross（`try z_call` 错误臂 ret）、labeled-block-break-zcall（带值 break 的标签块）、taggedunion-local-cross（站后 switch+ret）、shadowed-const-cross（保险容器） | 各自独立：错误臂早退／带值跳出块／站后 switch 尾部／嵌套保险容器 |
