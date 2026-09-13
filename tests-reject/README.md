@@ -35,6 +35,7 @@ recovery (e.g. the z_lower marker backstop) are deliberately **not** annotated.
 | `rej-call-zmodifier-quoted.zig` | `.@"z_call"` as an @call modifier (quoted spelling reaches Sema): `enum 'builtin.CallModifier' has no member named 'z_call'` | Sema guard |
 | `rej-mix-yield-zcall.zig` | z_fn mixes z_call and @yield in one declaration | compositor-shape guard |
 | `rej-zcall-arg-extra.zig` / `rej-zcall-arg-missing.zig` | z_call user-arity mismatch (hidden params not counted) | arity guard |
+| `rej-zcall-operand-not-call.zig` / `rej-zcall-method-syntax.zig` | z_call's operand shape: a non-call operand, and a `.field_access` callee (namespace-qualified or method syntax alike -- the gate is syntactic, AstGen cannot tell them apart; binding the callee to a local is the workaround) | syntax gate pair at one site |
 | `rej-zcall-in-comptime.zig` | z_call inside comptime blocks | comptime guard |
 | `rej-zfn-address.zig` / `rej-zfn-as-fnptr.zig` | Address-of / fn-pointer coercion of z_fn | type-system guard |
 | `rej-zfn-empty.zig` | Marker-less z_fn (spec 1.1) | shape guard |
