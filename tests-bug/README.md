@@ -124,8 +124,10 @@ exactly once, d2 was never registered so it must not run, terminal state `.cance
 - **G4 IES (3)** (2026-09-13): `zfn-errunion-anytype-cross`, `zfn-errunion-comptime-type-cross`
   and `zfn-fs-write` were never product bugs -- an inferred error set on a z_fn is a booked
   limitation with a spelling workaround, so they moved to tests-reject/ as tentative NYI pins
-  (`rej-zfn-errunion-anytype-cross.zig`, `rej-zfn-errunion-comptime-type-cross.zig`,
-  `rej-zfn-fs-write.zig`; see that suite's README and docs/zpass-open-issues.md item 21). The
+  (`rej-zfn-inferred-errset-anytype-cross.zig`, `rej-zfn-inferred-errset-comptime-type-cross.zig`,
+  `rej-zfn-inferred-errset-fs-write.zig` -- the blocker leads the name and the variant follows,
+  so the filename alone says what is rejected; see that suite's README and
+  docs/zpass-open-issues.md item 21). The
   capabilities behind them are covered green: `tests/zfn-fs-write.zig` runs real file I/O inside
   a z_fn with an explicit `anyerror!void` return type.
 - **panic-parity -> tests/panic-zfn-noreturn.zig** (2026-09-13, was G7): a `z_fn` whose tail

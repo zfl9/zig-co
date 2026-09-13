@@ -119,6 +119,12 @@
   去重/帧槽/reload 覆盖点，main 内断言期望值）。
 - 探针五态分拣：ok+值对→转 tests/；优雅拒→tests-reject/；错值/崩→
   tests-bug/（记根因与路线）；废案→直接删，不留无断言文件。
+- **用例文件名必须自解释（2026-09-13 用户定）**：`rej-*` 的名字以**实际首错的主题**打头，变体形状在后
+  （`rej-<area>-<subject>-<variant>.zig`）——不打开文件也要能判断“rej 的是什么”。反例（已改）：
+  `rej-zfn-errunion-anytype-cross` / `rej-zfn-fs-write` 的实际首错是 “z_fn with inferred error set”，
+  而 `errunion` / `fs-write` 只是变体却占了主题位 ⇒ 现名 `rej-zfn-inferred-errset-anytype-cross.zig` /
+  `rej-zfn-inferred-errset-comptime-type-cross.zig` / `rej-zfn-inferred-errset-fs-write.zig`。改名时
+  同步更新两处 README 与账本引用，并跑一遍 `run-reject.sh`（注解对账要仍 mismatch=0）。
 
 ## 4. 日志与取证纪律
 

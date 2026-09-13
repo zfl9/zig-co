@@ -66,9 +66,9 @@ rather than semantic:
 
 | Case | Rejection reason | Nature |
 |---|---|---|
-| `rej-zfn-errunion-anytype-cross.zig` | z_fn with an inferred error set (`!T`), here over `anytype` | NYI pin |
-| `rej-zfn-errunion-comptime-type-cross.zig` | same, over a comptime type parameter | NYI pin |
-| `rej-zfn-fs-write.zig` | same, via the natural `!void` spelling of fs errors | NYI pin |
+| `rej-zfn-inferred-errset-anytype-cross.zig` | z_fn with an inferred error set (`!T`), here over `anytype` | NYI pin |
+| `rej-zfn-inferred-errset-comptime-type-cross.zig` | same, over a comptime type parameter | NYI pin |
+| `rej-zfn-inferred-errset-fs-write.zig` | same, via the natural `!void` spelling of fs errors | NYI pin |
 
 Why an inferred error set is harder than it looks: the actor ABI swap needs the user's bare
 return type *and* the `@Task(R)` type at declaration time, while an inferred error set only
