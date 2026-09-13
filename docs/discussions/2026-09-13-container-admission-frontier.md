@@ -136,6 +136,41 @@ D 的完整机制（非 void 结果的多出口投递）尚未开工，但 A 家
 ⇒ **扁平化**（把块体拼进顶层体、去掉块与其 `br`）即可解锁，安全性高（void + 唯一出口 + 无内部定义外泄，
 用现有 walker 即可核）。`net-retry`（也死在顶层 `block`）**疑似同形，待验证** ✓。
 
+### 5.4 守卫前导归一化 + 作用域块嵌套准入（已落地，`z_lower.zig`）
+
+**改了什么**（均在 survey 的容器规范化缓冲内，主扫描看到的已是归一化后的体）：
+
+1. 作用域块成员准入允许**嵌套容器**（`if (tag == .block) continue;`）：拼接后嵌套容器落在顶层，
+   交给现有容器识别器（守卫等）处理；识别不了的仍会在下游被拒，准入依旧保守。
+2. `guardOf` 重构为 `guardShapeOf(sema, block, allow_lead_in)`：
+   - `allow_lead_in = false`（扫描侧，`guardOf` 包装）：只认“体 = 单分支”的窄守卫。
+   - `allow_lead_in = true`（规范化侧）：认“纯前导 + 末尾分支”的宽守卫。
+   规范化把宽守卫的**前导拼进普通流**（`spliceGuardLeadIn`）、守卫**缩回窄形**（`shrinkGuardToCond`，
+   复用现成 AIR 改写惯用法 `addExtra(Air.Block{body_len=1}) + air_extra.appendSliceAssumeCapacity + setPayload`）。
+
+**为何必须这样归一化而不能只放宽识别**：守卫内部引用被 `inGuard`（`3812`）豁免 spill 登记
+（该豁免的正确性建立在“守卫是单分支、其操作数就在本段”上）。只放宽识别会让“前导里引用跨段值”的
+守卫被接受，而它读的值仍在上一段 ⇒ `LLVM ERROR: Instruction does not dominate all uses`
+（实测捕获点：探针 `guard_between`，即“守卫夹在两站之间且比较 `v_in` 来自首站之前”）。
+归一化后，前导变成普通流成员，spill 登记自然看得到它的跨段读 ✓。
+
+**二分探针结论（诊断已删，结论在此）**：
+
+| 形状 | 结果 | 说明 |
+|---|---|---|
+| 计算型站实参（`const t = n + 1; leaf(t)`，含 `add_safe`） | ✓ | 与安全算术无关 |
+| 两站 / 计算实参后接第二站 | ✓ | 站数、实参计算均无辜 |
+| 守卫夹在两站之间 | ✓（归一化后） | 归一化前 = 上述崩溃 |
+| 作用域块包着站（±守卫） | ✓ | 拼接路径 + 守卫归一化 |
+| 站间计算值被后站消费 | ✓ | 跨段值的 spill 登记 |
+| **尾 `z_ret` 操作数 = 跨段计算值**（`_ = leaf(n); const w = n+10; return w;`） | **✗（唯一失败）** | 见下 |
+
+**残余（`shadowed-const-cross` 的最后一根刺，坐标已定）**：非 void 尾返回的**操作数是跨段值**时被拒
+（`_ = leaf(n); const w = n + 10; return w;` 最小复现）。直筒发射侧目前把尾返回当作
+“操作数在本段可见/常量/.arg”（见 `z_ret` 消费点 `8879`、`9455`、`9828` 的 `appendStore(result_ptr, ret_operand)`，
+以及 `7176` 只断言 `main_body` 尾 = `z_ret`）。修法方向：把该操作数纳入 val-spill 登记
+（`user == survey.z_ret` 现在是豁免项，需按“是否跨段”改判），发射侧改用该槽的 load 作为存入值。
+
 ## 6. 与其它待办的关系
 
 - **G1 mix（62 例，XL）** 不在本范围（"z_fn 一体一原语"的另一堵墙，D1）。

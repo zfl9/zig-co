@@ -16,9 +16,9 @@
 
 ## 0. 当前水位
 
-### 0.1 `tests/`（369 例，forward，双模式全绿）
+### 0.1 `tests/`（370 例，forward，双模式全绿）
 
-当前水位（T2 值形状 + T1 断言对齐 + switch 流容器后）：**369 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
+当前水位（T2 值形状 + T1 断言对齐 + switch 流容器 + 守卫前导归一化后）：**370 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
 **均为全量实测**，逐项一致）。
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
@@ -118,6 +118,18 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 
 ---
 
+> 增量（2026-09-13，容器准入第二步）：+1 pass（`tests/guard-leadin-cross.zig` 三形状钉子：
+> ① 两站之间的安全检查（守卫前导被拼进普通流）② 直筒作用域块包着站 ③ 站间计算值被后站消费），
+> 总数 369→370。源码改动两处（均在 `z_lower.zig` 容器规范化）：
+> ① 作用域块成员准入允许**嵌套容器**（拼接后它落在顶层，交现有容器识别器处理）；
+> ② 新增 `guardShapeOf(..., allow_lead_in)`：扫描侧只认"体=单分支"的窄守卫，规范化侧认宽形
+> （前导 = 操作数重算 + 比较），把前导**拼进普通流**、守卫**缩回窄形**。这是必需的：守卫内部引用被
+> `inGuard` 豁免 spill 登记，该豁免只在"引用均来自本段"时成立；先前直接放宽守卫识别导致
+> `LLVM ERROR: Instruction does not dominate all uses`（探针 O 抓到），故改为先归一化。
+> 实测：tests 369→370（Debug/ReleaseFast 各全量）；bug 79 例保持 `78 reject + 1 runfail`、**crash=0**，
+> 双模式一致。**残余**：`shadowed-const-cross` 的最后一根刺已收敛为 P1 形状 =
+> "尾 `z_ret` 的操作数是**跨段计算值**"（二分探针中 P1 唯一失败，P2/P3 通过），记入施工图 §5.4。
+
 ### 0.2 在账 79 例的优先级排序（2026-09-13，工作量/依赖口径）
 
 > 用于“bug 专题”排期：T1–T3 不需新裁定；T4 需机制扩展（部分已 booked）；T5 需用户拍板（见 §5.0 D1–D3）。
@@ -128,7 +140,7 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 | T1 | ~~`zfn-erru-cancel` 断言改指 `.canceled`~~ **已完成（2026-09-13，D5 已批 (a)）** | 1 | XS | 用例转正为 `tests/zfn-erru-cancel.zig` |
 | T2 | **值形状专题**：item 24（`optional-ptr-cross`、`opt-opt-ptr-cross`、`array-union-cross`）+ item 23（`vector-shuffle-splat`） | 4 | M | **已实施（item 24 三例）；item 23 仍待做** |
 | T2.5 | **`z_call` 方法语法放宽**：callee 为 `.field_access` 时透传给 Sema 的 `Callee.field`（难点 = 隐藏三参算术要把隐式接收者算进去） | 0（能力项） | S–M | **已批**：排 T2 之后（2026-09-13）；入口与语义见 item 26 |
-| T3 | 独立杂项：`errdefer-cancel-cross`、`labeled-block-break-zcall`、`taggedunion-local-cross`、`shadowed-const-cross` | 4 | S–M / 例 | 无 |
+| T3 | 独立杂项：`errdefer-cancel-cross`、`labeled-block-break-zcall`、`taggedunion-local-cross`、`shadowed-const-cross` | 4 | S–M / 例 | 无（`shadowed-const-cross` 已推进到 P1 门，见施工图 §5.4） |
 | T4 | 条件站 + 直返变体（item 22 方案 C 已 booked） | 4 | L | 重启需用户点头 |
 | T4 | 环内站：`cancel-in-loop`、`control-while-opt-iter`、`control-loop-continue-label`、`multi-task-loop-zcall` | 4 | L（恢复路要跳回环体内部） | 无裁定，同源“组合 lowering” |
 | T4 | 内层容器含站：`net-retry`（`shadowed-const-cross` 已计 T3） | 1 | M–L（`zEarlyRetOf` 硬禁臂内 marker） | 无 |
@@ -143,7 +155,7 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 
 | suite | 结果 |
 |---|---|
-| `tests-reject/`（36 例，reverse） | 36 REJECT / 0 其它，全绿 |
+| `tests-reject/`（37 例，reverse） | 37 REJECT / 0 其它，全绿 |
 | `tests-probe/` | 已退役（2026-09-12 分拣完毕；仅剩目录 README，无 suite 计数） |
 | `tests-bug/` | 79 例 triage inbox（G1 62 / G3 14 / G5 2 / G6 1，见其 README） |
 
