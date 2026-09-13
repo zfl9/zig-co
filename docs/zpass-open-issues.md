@@ -69,6 +69,12 @@
 > 保守弃权 `ok=false` 被叶子的跨界扫描当成拒绝 → 整函数静默 decline → marker 泄漏；补齐后转绿），
 > 用例数 352→354；tests-bug 88→86（85 拒绝 + 1 runfail）。双模式全量均已复验。
 >
+> 增量（2026-09-13 晨，G3 z_yield 族续）：+1 pass（`cancel-basic`：叶子侧 `z_task` 就地改写只扫**顶层 body**，
+> 而 `@task().canceling` 的 `z_task` 嵌在 `if` 臂的 block 里 → 叶子虽 `plant-ok`，`assertLowered` 发现残留
+> marker 后回滚；改用递归体成员收集（`collectBodyTagged`）转绿，用例断言按运行时 `.canceled` 终态对齐）。
+> 用例数 354→355；tests-bug 86→85。另：`vector-shuffle-splat` 的 walker 放行尝试被实测判为**静默错码**，
+> 已回退（登 item 23）；三个非标量跨挂起例经配对探针定性为架构边界（见 G3 z_yield 小节新分类表）。
+>
 > **note（ReleaseFast 全量）**：2026-09-13 夜复验：**352 pass / 0 reject / 0 runfail / 0 crash**
 > （本夜机制改动后的双模式对齐：`z_lower.zig` 叶子门容忍发散尾 + `llvm.zig` `genBody` 不丢发散尾的
 > 同体跟随者；Debug 侧为同树 344 全量 + 新例 kw，逐项一致）。上次复验 2026-09-12：342 pass
@@ -564,6 +570,21 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
      风险与验证：属**发射层改动**（静默错码风险最高的一类），施工前先用 `--verbose-air` 把三例的入场 AIR
      逐一落盘对照，改后按单例 kw 验证 + 全量三套件回归；夜间单人不适合动，故本轮只定方向、不动代码。
 
+23. **`@shuffle`/`@splat` 跨挂起形状：walker 弃权是安全网（已回退；2026-09-13 晨）**：`vector-shuffle-splat`
+     的形状是「`var w: @Vector(4,u32) = @shuffle(...)` + `_ = &w` 强制成帧 + 恢复后读 `w[0]`」。walker 原本
+     没有 `.shuffle_one`/`.shuffle_two` 分支（布局其实可遍历：mask buffer 在 payload，操作数 Ref 紧随其后，
+     偏移 = 结果向量长度），旧行为是优雅 REJECT。补上该分支后：**编译通过但运行错码**——`General protection
+     exception` 落在恢复后的 `return w[0] * 10 + s[2]`，即向量值“成帧存储 → 恢复后读回”链路不对。
+     配对探针证明与 shuffle 无关的同族形状是好的（`var v: @Vector(4,u32)` 直接跨挂起 PASS；数组 var 跨挂起
+     PASS），所以不能归罪于“非标量跨挂起”本身。
+     **结论/纪律**：该 walker 弃权在当前是**兜住未实现下行形状的安全网**，在向量语义真正实现前不得单独放开
+     （已回退；`Walker.visit` 的 `else` 内注释指向本条）。不能只改 walker（=静默错码），也不能只改下行（=仍
+     REJECT 且看不到收益）：两者必须同时落地。
+     实现要点：先查清该形状下向量值在「成帧存储 → 恢复头 currently-load → 读回」链路里的处理（槽大小/对齐、
+     `@shuffle` 结果自身的 spill 表示、mask 与操作数在重物化时是否被正确视为“可重算”）。
+     验收：`vector-shuffle-splat` 转 PASS（kw）+ 全量三套件；并要求至少三个变体探针同绿（splat 单独、shuffle
+     双操作数、结果直接作尾值 vs 存槽后再读），防止“恰好正确”。
+
 ### G3 z_call 剩余 13 例的形状分类（2026-09-12，`--verbose-air` 实测）
 
 分类依据是各例 **root z_fn 的入场 AIR**（容器嵌套/marker 位置），不是错误串（错误串全部相同）：
@@ -609,25 +630,38 @@ vs 组合 lowering 放宽）→ 环内站（最深）→ 杂项四例逐个。
 | `_ = @yield(); @atomicStore(u32, &g, 5, .monotonic); return g;` | **REJECT**（marker 泄漏） |
 
 → 结论：**与位置无关，就是 `.atomic_store_*` 这个 tag 未被准入**（普通 `.store`/`.store_safe` 全绿，原子读也绿）。
-**根因与修复（2026-09-13 夜，已修两例）**：`RefWalker` 对不认识的 tag 一律**保守弃权**（`ok = false`），而
+**根因与修复（2026-09-13 夜／晨，已修三例）**：`RefWalker` 对不认识的 tag 一律**保守弃权**（`ok = false`），而
 `lowerLeaf` 的跨界扫描把“弃权”当拒绝（`if (!result.ok) return false;`）→ 整个函数静默 decline → marker
-泄漏到 codegen。两个已修实例：
+泄漏到 codegen。已修实例：
 - `atomic-store-cross`：`visit` 的 `.bin_op` 白名单有 `.store`/`.store_safe`，却漏了四个 `.atomic_store_*`；
   而 Sema 的 `storePtr2` 对**所有** store tag 都走 `addBinOp`（形状 = `.bin_op{lhs = 指针, rhs = 值}`）。
 - `asm-cross`：内联汇编的 Ref 操作数在 extra 记录里（先 outputs 指针、后 inputs 值），`visit` 没有 `.assembly`
   分支 → 弃权；且不只是“看得到”，**变量成帧重写也要靠 walker 触到这些 Ref**（asm 的 `"+r"` 输出就是
   局部变量的指针）。
-修法：给 walker 补上对应 tag 的 Ref 布局（`z_lower.zig` `Walker.visit`）；两例先后转绿（已迁 `tests/`，
-双模式全量 354/0 未破）。
-定位手法（值得复用）：先用探针把“门”缩到“tag”——`return 5` / 全局读 / 普通 store / 原子读全 PASS，
+- `cancel-basic`（**非 walker 类**，2026-09-13 晨）：叶子路把 `z_task` 就地改写为 `bitcast(task_arg)` 时只扫
+  **顶层 body** ✗，而 `@task().canceling` 把 `z_task` 放在 `if` 臂的 block 里 → 叶子其实 `plant-ok`，但
+  `assertLowered` 发现残留 `z_task` → 事务回滚 → marker 泄漏。修法：改写改用**递归体成员收集**
+  （`collectBodyTagged`，由 `collectBodyAllocsIn` 泛化而来，同时消掉重复）。
+修法：给 walker 补上对应 tag 的 Ref 布局、或补上未覆盖的**体成员**（`z_lower.zig`）；三例先后转绿
+（已迁 `tests/`，双模式全量未破）。
+定位手法（值得复用）：先用探针把“门”缩到“tag”或“形状”——`return 5` / 全局读 / 普通 store / 原子读全 PASS，
 只有 `@atomicStore`（marker 前后皆然）REJECT；再在 `lowerLeaf` 五个检查点＋四个拒绝点插一行
-`log.debug("leaf-probe: …")`，一次构建就读出“最后一句话是 `visit !ok user=atomic_store_monotonic`”
-（需回滚插桩，不可入库）。修复前全文件 `grep atomic_store` 在 `z_lower.zig` 零命中。
-剩余 6 例（`array-union-cross` 非 void switch 尾、`cancel-basic` canceling 早退、
-`opt-opt-ptr-cross`/`optional-ptr-cross` optional 指针链、`vector-shuffle-splat` 向量构造（walker 缺
-`.shuffle_one`/`.shuffle_two` 的 Ref 表，mask 长度 = 向量长度，需按类型算 payload 偏移）、
-`zfn-erru-cancel` 错误联合多尾）仍是各自独立的 tag 缺口；同法逐个清即可（每例预计一个白名单/分支
-+ 一条 kw 验证），建议优先于 ②③④。
+`log.debug("leaf-probe: …")`，一次构建就读出“最后一句话”（如 `visit !ok user=atomic_store_monotonic`）
+（需回滚插桩，不可入库）。`cancel-basic` 甚至连插桩都不用：`--debug-log z_lower` 现成的
+`zassert: residual marker z_task` + `leaf rollback` 两行就指到了。
+
+**剩余五例的重新分类（2026-09-13 晨，探针实测；原“逐 tag 白名单”预判被推翻）**：
+
+| 组 | 案例 | 真因（已用配对探针判定） | 性质 |
+|---|---|---|---|
+| **非标量值跨挂起** | `optional-ptr-cross`、`opt-opt-ptr-cross`、`array-union-cross` | `leafNarrowGate` 的值规则只准入**标量**跨挂起（`int/float/comptime/bool/enum/error_set/pointer`），其余 `zigTypeTag` 直接 return true（拒） | **架构边界**：要么把叶子 spill 扩到非标量，要么把这些体改走别的路；需裁定 |
+| 向量构造 | `vector-shuffle-splat` | walker 缺 `.shuffle_one/.shuffle_two` 分支；但**补上后 pass 会生错码**（GP fault）→ 说明弃权在兜住一个未实现的下行形状 | **item 23**（已回退，守住优雅拒绝） |
+| canceling + 错误联合 | `zfn-erru-cancel` | 与 `cancel-basic` 同一个 `z_task` 缺口（已修，编译已过）；剩下的只是用例断言陈旧 | 待裁定（改指 `.canceled`） |
+
+配对探针（已删，配方）：① `optional-ptr-cross` 把 `@yield()` 移到定义**之前** → PASS；② union 跨挂起 REJECT，
+但把 switch **在挂起前**算完、只让标量跨 → PASS；③ `var v: @Vector(4,u32)` 直接跨挂起 → PASS（普通向量
+var 没问题）；④ `@task()` 单独用（不读 `.canceling`）→ PASS；⑤ `if (@task().canceling)` 但 driver **不** `@cancel`
+→ 仍 REJECT。结论：①②=跨挂起本身触发；④⑤=canceling 字段读触发，与 `@cancel` 无关。
 
 ---
 

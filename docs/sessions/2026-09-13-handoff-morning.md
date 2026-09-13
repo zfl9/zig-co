@@ -83,3 +83,24 @@
 
 建议顺序（你回来后）：② 条件站（item 22 方案 A）→ ③ 环内站 → ④ 杂项 → 再看 G3 剩余 marker 形状；
 G1/G5 需要架构裁定，建议单独开一段讨论。
+
+## 6. 晨间续作（2026-09-13 上午，自主模式）
+
+| 提交 | 内容 |
+|---|---|
+| `27bfe513` | **纪律补丁**：一次 bash 只做一种任务；管道会吃掉 rc 使 `&&` 守卫静默失效（见 `agent-discipline.md` §7、`conventions.md` §2） |
+| *(本次)* | **fix**：叶子侧 `z_task` 就地改写改用**递归体成员收集**（`collectBodyTagged`）；**test**：`cancel-basic` 转正；**docs**：item 23 + G3 重分类 + 水位 |
+
+结果：
+- **G3 z_yield 第三例转绿**：`cancel-basic`。根因不是 walker，而是叶子把 `z_task` 改写成 `bitcast(task_arg)` 时**只扫顶层 body**，
+  而 `@task().canceling` 的 `z_task` 嵌在 `if` 臂的 block 里 → 叶子虽然 `plant-ok`，`assertLowered` 发现残留 marker 后回滚。
+  改用递归收集后编译+运行均绿（用例终态断言按运行时 `.canceled` 对齐，spec 5.5）。
+- **`vector-shuffle-splat` 判为“弃权是安全网”**（item 23）：补上 walker 的 `.shuffle_one/.shuffle_two` 后编译通过但**运行错码**
+  （GP fault 在恢复后的 `w[0]`），配对探针证明同族但与 shuffle 无关的形状（向量 var / 数组 var 直接跨挂起）都是好的 → **已回退**，守住优雅拒绝。
+- **三个非标量跨挂起例组成新族**（`optional-ptr-cross`、`opt-opt-ptr-cross`、`array-union-cross`）：配对探针（把 `@yield` 移到定义前，
+  或把 switch 移到挂起前只让标量跨）→ PASS，证明真因是 `leafNarrowGate` 的“**只准入标量跨挂起**”值规则 → **架构边界，需你裁定**。
+- **`zfn-erru-cancel`**：与 `cancel-basic` 同一 `z_task` 缺口，**编译已过**；剩下的只是用例断言陈旧（`.done` vs `.canceled`）——
+  因该用例原意是“错误值随 `.done` 返回”，与运行时终态语义相相，需你裁定是否改指（不建议：`tests/zfn-error-union.zig` 已覆盖值路径）。
+- 水位：**tests 355 / tests-reject 27 / tests-bug 85**（Debug 355/0/0/0/0、ReleaseFast 355/0/0/0/0、reject 27/27、bug 83 reject + 2 runfail 全量实测）。
+
+待你裁定的两件事：① 非标量跨挂起是否开叶子 spill（架构）；② `zfn-erru-cancel` 断言如何处置。
