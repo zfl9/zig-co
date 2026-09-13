@@ -53,20 +53,20 @@
 - **定位手法（可复用）**：① 探针二分把“门”缩到“tag”（`@atomicStore` 前后都拒、原子读却绿）；② 在 `lowerLeaf`
   插 5 个检查点 + 4 个拒绝点的 `log.debug`，一次构建即读出 `visit !ok user=atomic_store_monotonic`（插桩已回滚）。
 
-## 4. 需要你复核的夜间决策（5 条）
+## 4. 夜间决策与你的裁定（2026-09-13 晨）
 
 1. **G4 = 显式限制而非 bug**：`z_fn f() !T`（推断错误集）被有意拒绝（源码注释：no half-baked states），
-   用户侧写法规避即可（`anyerror!T` 或显式集合）；已把 3 例钉进 tests-reject 的 **Tentative** 段
-   （不是 by-design 段），并在 item 21 写了实现要点与三条风险（含"自 spawn 会死锁"）。
-   → 若你认为该限制应尽快实现，item 21 可直接照着做。
+   用户侧写法规避即可（`anyerror!T` 或显式集合）；已把 3 例钉进 tests-reject 的 **Tentative** 段。
+   **裁定（用户）：本轮不做**（工作量大且有风险）；item 21 已补**机制分析**（Zig 的 IES 是沿调用图的
+   需求驱动定点闭包，且必须在**体分析之后**才存在，与 z_fn 声明期定 ActorRet/task 类型的时序相冲突）。
 2. **item 22 = 条件站族选 A**：扩 `arm_sites`（单臂 site / 臂内后置码 / 非 void 子结果 + JOIN/SINK），
-   不选 B（放宽组合 lowering 让"条件臂即段"）。理由：A 是加法、复用已存在的 join/sink 发射；
-   B 与 G1 mix 是同一横切裁决，应留到最后统一评估。→ 若你倾向 B，请在 item 22 上改判（代码未动）。
+   不选 B（放宽组合 lowering 让"条件臂即段"）。**裁定（用户）：选 A**，已锁定，可按 item 22 的施工要点开工。
 3. **G2 的 8 例改归 G1**：它们原本首错是 must-contain（因为链尾 helper 缺 marker），补上 marker 后
-   暴露真实首错是 **mix**。这属于"分组纠正"，不是新问题。
-4. **§4.4 两个无断言用例**（`const-deref-binding`、`zfn-loop-std-call`）已随 G2 转进 `tests/`，
-   所以这条待裁定现在影响**正例套件强度**。查历史：`const-deref-binding` 的 pilot 原稿同样只打印
-   （旧 API `rt.result`），缺断言源于迁移"只动 API 面"规则，故我没补断言（按待裁定处理）。
+   暴露真实首错是 **mix**。这属于"分组纠正"，不是新问题（用户已知悉）。
+4. **§4.4 两个无断言用例**（`const-deref-binding`、`zfn-loop-std-call`）：**裁定（用户）：补断言**，已完成
+   （两例 kw 复验 PASS）。补 `const-deref-binding` 时立刻逮到一个**期望值认知错误**：`p` 是 `*u8` 解引用
+   u32，得到的是低字节 `0x34`=52（不是整个 0x1234）——该用例的主题是解引用的**类型**（一级 slot 读），
+   已按 0x34 钉住并在源码注释里写明。
 5. **G7 的判据选择**：用进程内 panic handler 而非"子进程退出码对比"（ledger 原计划的提法）。
    理由：harness 只看退出码，abort 与 runfail 不可区分；进程内 handler 让判据严格且免改 harness。
 
@@ -74,7 +74,7 @@
 
 | 项 | 状态 | 说明 |
 |---|---|---|
-| ② 条件站族 3 例 | 方向已定（item 22），**未动代码** | 发射层改造，建议你在场时做：先 `--verbose-air` 落盘三例入场 AIR 对照，再改识别器 |
+| ② 条件站族 3 例 | **方案 A 已裁定**，未动代码 | 发射层改造，建议你在场时做：先 `--verbose-air` 落盘三例入场 AIR 对照，再改识别器 |
 | ③ 环内站 4 例 / ④ 杂项 4 例 | 未动 | 同属发射层；④ 里 `zcall-in-if-return` 与 `zEarlyRetOf` 硬禁臂内 marker 相关 |
 | G1 mix 62 例 | 未动 | 需架构裁决（"条件臂即段"/多原语共存） |
 | G5 spawn-in-zfn 2 例 | 未动 | drive 层缺件（z_fn 内 `@spawn`） |

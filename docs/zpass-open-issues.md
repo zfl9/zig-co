@@ -290,14 +290,18 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
 "还原原稿"（pilot 父提交本就是 `@panic`）。当前 22 处需要在"统一风格"与"忠于原稿"
 之间裁定。
 
-### 4.4 无断言（只打印，值错也会 PASS）
+### 4.4 无断言（只打印，值错也会 PASS）—— 2026-09-13 已收口
 
-- `tests/const-deref-binding.zig`：只 `std.debug.print("ok: {d}")`，未校验 `v == 0x1234`。
-- `tests/zfn-loop-std-call.zig`：只打印 `total=…`，未校验期望值。
+- `tests/const-deref-binding.zig`、`tests/zfn-loop-std-call.zig`：按用户裁定**已补断言**
+  （`if (…) return error.SnapshotViolation;` + FAIL 打印），两例 kw 复验 PASS。
+- 补 `const-deref-binding` 时立刻逮到一个**期望值认知错误**：`p` 是 `*u8` 解引用 u32，得到的是低字节
+  `0x34`=52，不是整值 `0x1234`（错期望会被旧版“只打印”静静放过）；该用例的主题是解引用的**类型**
+  （一级 slot 读），故按 `0x34` 钉住并在源码注释里写明。属“把隐式期望显式化”，不改用例语义。
 
-> 2026-09-13 补记：这两例已从 G2 分拣转入 tests/（见 §0.1），因此待裁定项现在影响的是**正例套件的强度**，
-> 不再只影响 inbox。查过历史：`const-deref-binding` 的 pilot 原稿（`a5c8798d`）同样是只打印（旧 API 的
-> `rt.result`），即缺断言是迁移“只动 API 面”规则的结果，不是分拣引入的缺陷；故仍然按待裁定处理（不动）。
+> 2026-09-13 历史记录：这两例由 G2 分拣转入 tests/（见 §0.1）。查过历史：`const-deref-binding` 的 pilot 原稿
+> （`a5c8798d`）同样是只打印（旧 API 的 `rt.result`），即缺断言是迁移“只动 API 面”规则的结果，
+> 不是分拣引入的缺陷。
+> 教训：**无断言的正例会把“错的期望”也放过去**，补断言的价值在本次已现场证实。
 
 其余 6 个"无 `return error`"文件经查均有 `@panic`/`std.debug.panic` 或属纯 Zig
 （`smoke-plain-zig`），断言有效。
@@ -519,10 +523,24 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
      d. 风险：① 自 spawn（z_fn 内 spawn 自己）会形成“求 task 类型 → 逼自己的体 → 死锁”，需先拒；
         ② 泛型实例按实例键登记，模板 poison 路径要与现有一致（V84 三档回退链）；
         ③ IES 可能在多轮分析中变化（`ies_outdated`），登记需幂等。
-     结论：本轮**不做实现**（属 Sema 核心 + 时序改动，且限制已是显式报错、有写法规避），只做定性、
-     归类与钉子；实现后三例直接转正（tests-reject 的 Tentative 段再次清空）。
+     机制补充（2026-09-13 晨读码后，回答“是不是要递归分析 callee”）：**是传递闭包，但不是单独的递归预处理**。
+     Zig 的 IES 不是一个类型，而是挂在函数 Interned 条目上的**可变累加器**（`Sema.zig` 的 `InferredErrorSet`：
+     `errors` 直接名集 + `inferred_error_sets` 被引集合 + `resolved`）。填表在**体分析过程中**发生：
+     `return error.Foo` 直接把名字并进 `errors`；`try e`/`catch`/`return err` 碰到另一个 IES 时只**记引用**
+     （`addErrorSet` 把对方的 IES index 塞进 `inferred_error_sets`），并不立即求解。收口在每个函数体分析
+     结束时：`resolveInferredErrorSetPtr` 遍历被引集合，对每个被引函数调 `resolveInferredErrorSet`（内部
+     `ensureFuncBodyUpToDate` 逼出对方体分析 + `resolved` 记忆化 + `analysis_in_progress` 环检测），把它们的
+     名字集并进来——所以闭包是**需求驱动的定点**，且**要求被引 callee 的体能源分析完**；真环（包括 Zig 侧
+     递归函数的 IES）报 `unable to resolve inferred error set`。
+     这正好解释了 z_fn 的难点：本 pass 要在**声明期**（`zirFunc` 的 z_user_ret 分支）就定下 ActorRet 与
+     `z_fn_task_types`（frame 布局的 ResultType 是其中字段），而 resolved IES 只在**体分析完之后**才存在 →
+     在声明期求解 IES = 逼自己的体分析 = 重入自己 → 死锁（即便不自 spawn，只要自己的 IES 引用到自己也会
+     撞环检测）。所以这不是“多写几十行”的问题，而是要改**声明期时序不变量**（task 类型登记后移到体分析收尾
+     + 消费侧 `ensureFuncBodyUpToDate` 后重查），代价与风险见 a–d。
+     裁定（用户，2026-09-13）：**本轮不做**（工作量大、风险高，且限制已是显式报错、有写法规避）；只做定性、
+     归类、机制记录与钉子。实现后三例直接转正（tests-reject 的 Tentative 段再次清空）。
 
-22. **条件站族（`arm_sites` 的单臂/非 void/臂内后置码变体）——方案 A 已选定，待实现；2026-09-13**：
+22. **条件站族（`arm_sites` 的单臂/非 void/臂内后置码变体）——方案 A 已裁定（用户 2026-09-13），待实现**：
      覆盖面：G3 的 3 例（`branch-promote-if-else`、`opt-if-capture-orelse`、`zcall-switch-enum-payload`），
      形状 = marker 在 cond 臂内，臂内 marker 之后还有 store 类后置码，容器出口接尾部。
      现状门（`z_lower.zig` 的 in-arm site 收集段 ~6640-6772）有四道硬条件：
