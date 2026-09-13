@@ -3746,15 +3746,34 @@ const ZEarlyRet = struct {
 /// valid, with emission-order cross-checking as backstop). Mutually exclusive with
 /// expansion (expansion then = ret delivery, guard arms = unreach divergence, naturally
 /// disjoint).
-fn guardOf(sema: *const Sema, block: Air.Inst.Index) bool {
+/// Safety guard recognition, in both shapes the pass must distinguish. `allow_lead_in`
+/// selects the wide shape: operand setup (pure data, the comparison) in front of the branch,
+/// which the survey's normalization splices into the surrounding flow and shrinks back to
+/// the narrow one before the scan runs. The scan itself accepts only the narrow shape - a
+/// guard's internal references are exempted from spill registration (see inGuard), which
+/// holds only while those references come from the guard's own segment. Control flow,
+/// markers and memory effects stay banned in a lead-in: splicing it into the flow preserves
+/// semantics only for straight-line code.
+fn guardShapeOf(sema: *const Sema, block: Air.Inst.Index, allow_lead_in: bool) bool {
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     if (tags[@intFromEnum(block)] != .block) return false;
     const view = airViewOf(sema);
     const block_extra = view.extraData(Air.Block, datas[@intFromEnum(block)].ty_pl.payload);
-    if (block_extra.data.body_len != 1) return false;
+    if (block_extra.data.body_len == 0) return false;
+    if (!allow_lead_in and block_extra.data.body_len != 1) return false;
     const block_body = borrowBody(sema, block_extra.end, block_extra.data.body_len);
-    const cond = block_body.at(0);
+    for (block_body.get()[0 .. block_body.len - 1]) |lead| {
+        switch (tags[@intFromEnum(lead)]) {
+            .@"z_call", .@"z_yield", .@"z_spawn", .@"z_resume", .@"z_cancel",
+            .ret, .ret_safe, .block, .cond_br, .loop, .switch_br, .loop_switch_br,
+            .br, .call, .call_never_tail, .call_always_tail, .call_never_inline,
+            .store, .store_safe,
+            => return false,
+            else => {},
+        }
+    }
+    const cond = block_body.at(block_body.len - 1);
     if (tags[@intFromEnum(cond)] != .cond_br) return false;
     const cond_extra = view.extraData(Air.CondBr, datas[@intFromEnum(cond)].pl_op.payload);
     const then_body = borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
@@ -3790,6 +3809,47 @@ fn guardOf(sema: *const Sema, block: Air.Inst.Index) bool {
     // other shapes)
     if (then_is_br) return isColdArm(tags, else_body.get());
     return isColdArm(tags, then_body.get());
+}
+
+/// Narrow guard test for the scan paths (see guardShapeOf).
+fn guardOf(sema: *const Sema, block: Air.Inst.Index) bool {
+    return guardShapeOf(sema, block, false);
+}
+
+/// Shrink a guard to its branch: the operand setup in front of the branch is spliced into
+/// the surrounding flow by the caller, which keeps a guard's references inside its own
+/// segment (see guardShapeOf).
+fn shrinkGuardToCond(sema: *Sema, block: Air.Inst.Index) Zcu.SemaError!void {
+    const gpa = sema.gpa;
+    const view = airViewOf(sema);
+    const block_extra = view.extraData(Air.Block, dataOf(sema, block).ty_pl.payload);
+    if (block_extra.data.body_len <= 1) return;
+    const cond = borrowBody(sema, block_extra.end, block_extra.data.body_len)
+        .at(block_extra.data.body_len - 1);
+    const shrunk_extra = try sema.addExtra(Air.Block{ .body_len = 1 });
+    try sema.air_extra.ensureUnusedCapacity(gpa, 1);
+    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(&[_]Air.Inst.Index{cond}));
+    setPayload(sema, block, shrunk_extra);
+}
+
+/// Splice a wide guard's operand setup into `out` and append the shrunk guard behind it.
+fn spliceGuardLeadIn(
+    sema: *Sema,
+    gpa: std.mem.Allocator,
+    out: *std.ArrayListUnmanaged(Air.Inst.Index),
+    block: Air.Inst.Index,
+) Zcu.SemaError!void {
+    const view = airViewOf(sema);
+    const block_extra = view.extraData(Air.Block, dataOf(sema, block).ty_pl.payload);
+    const body_len = block_extra.data.body_len;
+    var lead_idx: usize = 0;
+    while (lead_idx < body_len - 1) : (lead_idx += 1) {
+        // Re-borrow per member: appending to `out` may reallocate its own buffer, and the
+        // body handle stays valid across it.
+        try out.append(gpa, borrowBody(sema, block_extra.end, body_len).at(lead_idx));
+    }
+    try shrinkGuardToCond(sema, block);
+    try out.append(gpa, block);
 }
 
 /// Decide guard-block membership (read-only): user lands in some guard body tree (block
@@ -6161,6 +6221,13 @@ fn plantSurveyShape(
             const air_view = airViewOf(sema);
             const container_extra = air_view.extraData(Air.Block, extra_idx);
             const container_body = borrowBody(sema, container_extra.end, container_extra.data.body_len);
+            // Safety guards carrying operand setup (see guardShapeOf): splice the setup into
+            // the surrounding flow and shrink the guard to its branch, so the scan admits it
+            // and the spill registration sees the setup's cross-segment reads.
+            if (guardShapeOf(sema, body_member, true) and container_body.len > 1) {
+                try spliceGuardLeadIn(sema_mut, gpa, &norm_body, body_member);
+                continue;
+            }
             // Pre-station necessity: inlining means something only with a directly-contained
             // z_call; otherwise follow the old single-layer skip (early-ret case).
             var has_zcall = false;
@@ -6207,6 +6274,12 @@ fn plantSurveyShape(
                     var member_scan = container_body.range(0, container_body.len - 1);
                     while (member_scan.next()) |member| {
                         const tag = tags[@intFromEnum(member)];
+                        // Nested containers stay intact as members: splicing this scope
+                        // surfaces them at top level, where the container recognizers
+                        // (safety-assertion guards and the rest) already run. A container
+                        // that the scan cannot place still rejects downstream, so the
+                        // admission stays conservative.
+                        if (tag == .block) continue;
                         if (compPureData(tag) or isDbgDecoration(tag) or tag == .store or
                             tag == .store_safe or tag == .@"z_call" or tag == .call or
                             tag == .call_never_tail or tag == .call_always_tail or
@@ -6224,7 +6297,20 @@ fn plantSurveyShape(
                     break :blk true;
                 };
                 if (scope_ok) {
-                    try norm_body.appendSlice(gpa, container_body.get()[0 .. container_body.len - 1]);
+                    // Guards among the spliced members shrink to their branch, with their
+                    // operand setup landing in the surrounding flow (see guardShapeOf).
+                    const scope_len = container_body.len - 1;
+                    var scope_idx: usize = 0;
+                    while (scope_idx < scope_len) : (scope_idx += 1) {
+                        const member = container_body.at(scope_idx);
+                        if (tags[@intFromEnum(member)] == .block and
+                            guardShapeOf(sema, member, true))
+                        {
+                            try spliceGuardLeadIn(sema_mut, gpa, &norm_body, member);
+                            continue;
+                        }
+                        try norm_body.append(gpa, member);
+                    }
                     continue;
                 }
                 try norm_body.append(gpa, body_member);
