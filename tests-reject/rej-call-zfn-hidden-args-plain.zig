@@ -1,5 +1,5 @@
 // error: function is a z_fn; call it with 'z_call'
-// Control for rej-call-hidden-args-auto: the same hand-supplied hidden parameters through
+// Control for rej-call-zfn-hidden-args-auto: the same hand-supplied hidden parameters through
 // a plain call. A plain call cannot even spell the unnamed parameters, and the z_fn ban in
 // zirCall runs before the arity check, so the argument count never matters here.
 const std = @import("std");
