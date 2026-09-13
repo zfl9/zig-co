@@ -301,6 +301,36 @@ AIR：顶层 = `[…, block(6) = cond_br(flag, then={marker; ret_safe(a)}, else=
 2. `LowerWriter.appendWrapOptional` 返回 **`Air.Inst.Index`** ✗（不是 `Air.Inst.Ref` ✓）
    ⇒ 入 `segment.append` 用原值 ✓、传给 `compChildCall` 用 `.toRef()` ✓。
 
+### 5.5c D-1b（load-tail 交付）WIP 状态（2026-09-13 夜；**未入库** ✗，保存在本地分支 ✓）
+
+**形状（实测 AIR ✓ `tests-bug/branch-promote-if-else.zig`）**：两臂各一站 ✓，臂尾 `[dbg_stmt, z_call, store_safe(L, marker), br]` ✓，
+容器尾 `[dbg_stmt, load(L), dbg_stmt, ret_safe(load)]` ✓（`L` = 提升局部 `r` 的 alloc ✓）——
+尾 ret 是**指令操作数**（非常量 ✗）⇒ 旧门“臂形状尾 ret 必须常量”直接拒 ✓。
+
+**方案 A（已批准 ✓）实现进展**：
+1. ✓ 臂纪律放行 `store(L, marker)` 交付（`ZArmSite.delivers` + 新 `delivery_slot` ✓，两臂必须同一个 `L` ✓）；
+2. ✓ 尾门遇非常量转 `admitLoadTailDelivery` ✓：要求两臂、同一 alloc 槽 ✓、尾区间仅 dbg + 该 load ✓，
+   并做**白名单不变量**（`loadTailRefOk` ✓：可达体内对 `L` 的引用只允许尾 load / dbg / 写（`bin_op.lhs`）✓；
+   且**尾 load 的唯一读者必须是尾 ret** ✓）；
+3. ✓ **straight-alloc 排除门 deferred 化** ✗（原 `straight_allocs × cond_owner` 互斥门在臂收集**之前** ⇒ 直接杀 ✓）：
+   改为臂收集后再判 ✓，只豁免 load-tail 交付槽 ✓；
+4. ✓ post-segment **纯形状分区门**放行被准入的那一条 `load`（新 `survey.load_tail` ✓）。
+
+**已验证（tracer 证据 ✓）**：`cond-owner found owner=21` ✓ → 两臂 `arm-site delivers=1 slot=6` ✓ →
+`arm-voidcheck delivers=1 child_r=8 result=8` ✓（子结果类型 == 结果类型 ✓）；`admitLoadTailDelivery` 无 decline 日志 ⇒ 已通过 ✓。
+
+**未解阻塞 ✗**：仍 `comp plant bail site=survey` ✓，且**发生在 `gate=post-partition` 之前** ✗。
+区间 `7655–7748` 内的 `return .rejected` 只有 loop fast-path 三处（`loop_site == null` ✓ 不适用 ✓）
+⇒ **按排除法头号嫌疑 = `main_body[main_body.len - 1] != survey.z_ret`**（~7641 ✓）：即 live `main_body` 的**最后一条不是用户尾 ret** ✗
+（dump 显示 `%25 = ret_safe(%23)` 最后 ✓，但 dump 与 Sema live body 可能不同 ✗；疑似与 §3 Task.entry / 尾部追加机制有关 ✓）。
+
+**下一步（一次构建即可定案 ✓）**：在 7637–7655 加一对包起来的 tracer ✓（打印 `main_body.len` / `main_body[last]` /
+`survey.z_ret` / `ret_inst` 的 `@intFromEnum` ✓）；定案后修正 ✓，然后 `branch-promote-if-else` 转正
+（tests **374→375** ✓、tests-bug **76→75** ✓）+ 双模式全量 + reject/守卫工具 + bug 套件 ✓。
+
+**清账提醒 ✓**：WIP 里为诊断加了多组 tracer（`gate=` 进度类 6 处 ✗ / `arm-*` 类 8 处 ✓ / `load-tail decline` 类 7 处 ✓）——
+入库前只保留有诊断价值的 decline / arm-site 两类 ✓，删掉 `gate=` 进度类 ✓；磁盘二进制 = WIP 版本 ✗（下次先决定继续/回退再构建 ✓）。
+
 ### 5.6 两个 T3 残余的形状（2026-09-13 侦察，尚未施工）
 
 **`labeled-block-break-zcall`**（tracer：`comp survey scan … inst=6 tag=block` 后 `plant bail site=survey`）——
