@@ -951,7 +951,10 @@ fn todo(cond: ?Air.Inst.Index, reason: []const u8) bool {
 /// item-for-item isomorphic with the downstream edge classifier: void across suspend ->
 /// admit (void_users rewrite); z_yield value across suspend -> skip noreturn/zero-width,
 /// admit the rest (ResumeArg may be any type with bit width); other values across
-/// suspend -> skip noreturn, admit scalars, skip non-scalars; Walker unknown shape (!ok)
+/// suspend -> skip noreturn, admit any value with a runtime representation -- scalars and
+/// aggregates alike, because the frame slot takes the spilled value's own type and the
+/// store/load materialization is a generic memory operation (no per-shape slot code exists
+/// to get wrong); Walker unknown shape (!ok)
 /// -> abstain (downstream falls back to skip); off-body use points / TOP uses -> skip
 /// (same as downstream). Equivalence: this gate SKIP ==> downstream must SKIP the same
 /// edge (a strictly-intervening yield implies different chunks); this gate admit =
@@ -1017,6 +1020,7 @@ fn leafNarrowGate(
             // into generic spill slots).
             switch (def_ty.zigTypeTag(zcu)) {
                 .int, .float, .comptime_int, .comptime_float, .bool, .@"enum", .error_set, .pointer => {},
+                .optional, .@"union", .@"struct", .array, .vector => {},
                 else => return true,
             }
         }
@@ -2319,6 +2323,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
                 // generic, type-independent).
                 switch (def_ty.zigTypeTag(zcu)) {
                     .int, .float, .comptime_int, .comptime_float, .bool, .@"enum", .error_set, .pointer => {},
+                    .optional, .@"union", .@"struct", .array, .vector => {},
                     else => return false,
                 }
                 try spill_edges.append(gpa, .{ .def = def, .user = user, .user_segment = user_segment });
