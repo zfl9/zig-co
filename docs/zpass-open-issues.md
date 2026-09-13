@@ -16,9 +16,9 @@
 
 ## 0. 当前水位
 
-### 0.1 `tests/`（358 例，forward，双模式全绿）
+### 0.1 `tests/`（359 例，forward，双模式全绿）
 
-当前水位（G3 z_resume 两例由 Task.entry 修好后）：**358 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
+当前水位（G3 z_resume 两例由 Task.entry 修好后）：**359 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
 **均为全量实测**，逐项一致）。
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
@@ -90,7 +90,8 @@
 > 字段 `entry`（擦除的 actor 地址，spawn 写入、drive 读取），驱动改为**间接调用**（callee 类型 = 擦除签名，
 > `is_z_fn=false` ⇒ 只传 `(task, frame, result)` 三个指针，不再重传用户形参——同 ABI 收窄口径）；驱动输入集
 > 全部从**任务值类型**推导（帧偏移/状态 union/结果载荷/entry），因此任务指针来源任意。
-> 用例数 355→358（新增 `resume-task-in-array` 最小钉子）；tests-bug 85→83（G3 z_resume 2→0）。双模式全量均已复验。
+> 用例数 355→359（两例转正 + 两个钉子：`resume-task-in-array`、`resume-cross-function`）；tests-bug 85→83（G3 z_resume 2→0）。
+> 双模式全量均已复验。
 >
 > **note（ReleaseFast 全量）**：2026-09-13 夜复验：**352 pass / 0 reject / 0 runfail / 0 crash**
 > （本夜机制改动后的双模式对齐：`z_lower.zig` 叶子门容忍发散尾 + `llvm.zig` `genBody` 不丢发散尾的
@@ -786,6 +787,23 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
      **结案（2026-09-13 午）**：照 §3 实施完毕（`entry` 字段 + spawn 写入 + drive 间接调用，另按用户裁定把
      用户形参从 actor ABI 彻底抹除——该项 codegen 侧已实现，见 `llvm.zig` `iterateParamTypes`/`airArg`）；
      两例已转正至 `tests/`，另立最小钉子 `tests/resume-task-in-array.zig`。下面的定性/探针记录保留作历史。
+
+     **结案补充（同日实测，附两条新发现）**：
+     - **跨函数 resume 已解锁并立钉子**：`tests/resume-cross-function.zig`（spawn 在 `main`，驱动在**另一个** plain fn，
+       任务指针走形参）。旧实现在此必然静默放弃（decode 要求 `tagOf(task_ref) == .@"try"`）；新路径只依赖
+       `t.entry` + 任务值类型，故与 spawn 点所在函数无关。
+     - **新发现（NYI，属 G1“一体一原语”家族，待架构裁定）**：z_fn **同时含 `@yield` 与 `@resume`** 时三条下降路
+       都不匹配（纯叶子 = yield-only、纯合成 = z_call-only、驱动展开 = 仅 plain fn）→ 该体不下降 → marker 泄漏为
+       `TODO (LLVM): z_yield/z_call marker reached codegen`。最小形状（探针已跑）：
+       `z_fn drain(t: *@Task()) u32 { _ = @yield(); while (t.state == .yielded) @resume(t, .{}); return t.state.done; }`。
+       附带观测（诊断质量）：此时**同体内其它无关 spawn 也不展开**（`expandSpawn` 单点失败即整体放弃），报错
+       定位落在**第一个** spawn 语句上，易误导；若要改善，可让诊断精确到 marker 或按体汇总。
+     - **已有的 Sema 守卫（无需动作，但决定合法形状）**：只含 `@resume` 的 z_fn 被 “z_fn must contain z_call or
+       @yield” 拒（`rej-zfn-empty` 一族）；`z_call` 在 plain fn 内被拒（`rej-zcall-in-plain-fn`）。所以跨函数 resume 的
+       可用形状 = “plain fn 驱动 + 形参任务指针”或“`@spawn` 一个 supervisor z_fn”（后者撞上面那条 NYI）。
+     - **④ 用户 store `.entry` 拦截：已记账，暂不实施（用户 2026-09-13 裁定）**：属防伪造硬化，非有效程序正确性
+       所需（读放行、写禁）；实施面在 Sema 字段写路径（`storePtr`/字段指针分析），先侦察口径避免误伤对 Task
+       其它字段的合法写入。
 
 ### G3 z_call 剩余 13 例的形状分类（2026-09-12，`--verbose-air` 实测）
 
