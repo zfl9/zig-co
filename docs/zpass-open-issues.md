@@ -453,6 +453,19 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
     `splititerator-ptr-cross`），零新增 reject。
 17. **cancel 回卷跳过用户 defer（待修，2026-09-12，实证）**：guard 点燃的 DONE 路不执行被切作用域的已注册 defer（`cancel-defer-mixed` 运行日志 0 字节，阳性对照正常；`plantDoneSegmentGuard`/`plantCancelGuard` 跳裸 DONE/`return .done`，新出口无 defer 体）。违反 spec §5.5.4（defer 链执行），真泄漏（fd/内存类 defer 全灭）。已定性为**产品 bug**（cancel 语义 × defer 机制的交互，非 triage 待办），pin 从退役的 `tests-probe/` 移入 **`tests-bug/cancel-defer-unwind.zig`**（G6 组，当前 runfail 在 `DeferD1Skipped`；d1 恰跑一次、d2 从未注册故不跑、终局 `.canceled`）。修法待架构讨论（defer 体在 AIR 期后不可辨，需 Sema 侧标记或 pass 侧 drain 机制）；errdefer 在 cancel-done 路上不该跑，修时别带上（当前“全跳过”对 errdefer 歪打正着）。
 18. **cancel-drain 发射方案引发全量编译崩溃（待查，2026-09-12，已回退）**：为修 item17 而写的 6 文件改动（Zir 双 tag `z_defer_drain`/`z_defer_drain_end`＋AstGen 双发射器＋Sema side-table＋pass 接线）在 `--full` 干净重建后仍让**所有**用例（含纯普通 fn、无 defer 文件）在 `compiler_rt`/`std.zig` 命名空间扫描期崩溃（`getDeclaration` 处 tag＝`.declaration` 合法但 payload 读出垃圾）。已证伪：测试缓存、构建缓存、增量过期、发射逻辑（gdb 断点零命中＋事后 `if(false)` 钝化仍红）、`z_lower` 整块（回退仍红）；`ast-check -t` 证明 AstGen 产物正常，腐烂在 Sema 读阶段。二分进展（分支 `wip-drain-bisect`）：R1 掏空 AstGen（仅留 2689 arms）仍红，R2 掏空 Sema handler＋去 hook 仍红，R3 回退 print_zir 触发 exhaustiveness 构建失败（tags 仍在，不能单撤）。回退到 `d4ba5650`＋`--full` 即绿，实为改动所致，但全部 diff 已逐行审过、无邻行误伤。实现保存在本地分支 `wip-drain-crash`（含完整 z_lower 接线，未 push）；二分现场在 `wip-drain-bisect`。后续继续二分（Zcu／Zir 骨架），勿用宿主 zig 编译器。
+     **只读复查（2026-09-13，未 checkout）**：分支仅 `c7286f3a` 一个 WIP 提交（6 文件 321+/55-），基于 `d4ba5650`；
+     `wip-drain-snapshot` 同点。逐行核对**布局/发射面**暂未发现账目错位：① `Zir.zig` 的 `Data` 映射
+     `.z_defer_drain = .z_defer_drain`（RHS 是 Data 字段名，与上游 `.extended = .extended` 同型）且
+     `z_defer_drain_end` 复用同一字段⇒ 内联 `{index,len}`；与 `findTrackableInner` 的 `datas[...].z_defer_drain`
+     读法一致；② `zFinishDrain` 走标准 `countBodyLenAfterFixupsExtraRefs` + `appendBodyWithFixupsExtraRefsArrayList` 克隆子体到 `extra`，
+     与 `.block` 体同机制；③ 两个新 tag 已同步 `noreturn`/`void` 两表与 `print_zir`。
+     **新线索（待实证）**：崩溃连“纯普通 fn、无 defer”的文件也红，说明腐化发生在 stdlib 分析期、与 z_fn 无关；
+     值得优先查的是**全局状态**而非单条发射：`AstGen.z_fn_defer_scopes`（新增的 AstGen 字段，存在跨函数生命周期）
+     与 `zCallExpr` 里在 `callExpr` 返回**之后**追加 `extra`（可能破坏调用方“连续追加同一 payload”的隐含假设）。
+     另记一条**语义**待修（与崩因无关）：`zEmitEndDrain` 的 `defer_scope.parent != base` 过滤只会留下
+     函数体顶层作用域的 defer，**嵌套块/环内的 defer 会被漏掉**（D3 修法落地时需改成“同函数层”判定）。
+     下一步建议：把该线纳入 D3 拍板后一起做（需 checkout 分支 + `--full` 重建，实测代价高），或先在
+     master 上做“只加 2 个 tag、不接任何逻辑”的最小重现实验（全量用例应仍绿，可快速验证 tag 面是否无辜）。
 
 19. **compositor 段 remat 准入系列（2026-09-12，已修 3 项 + 新立 1 项）**：`z_lower` 直线段数据门
     （原 9 行连写 `inst_tag != ...` 豁免表）重构为单一谓词 `zCompRematOk`＝`compPureData`＋`zCompScalarDataOk`
