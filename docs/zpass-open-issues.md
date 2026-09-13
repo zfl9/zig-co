@@ -748,6 +748,28 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
      验收：三例转 PASS（kw）＋全量三套件双模式；并要求补齐边界探针（optional 跨、union 跨、结构体跨、
      向量值跨、以及“在挂起前算完只让标量跨”的对照）同绿，防止只修好一条路径。
 
+     **施工图（2026-09-13 只读侦察，可直接开工）**：
+     - **准入点唯一且窄**：`z_lower.zig:1018-1021` 的 `switch (def_ty.zigTypeTag(zcu))` 白名单。注意 `def_tag ==
+       .z_yield` 的值在 `1009-1013` **已全类型放行** ⇒ 本条只管“挂起前定义、挂起后使用”的值。三例（`optional-ptr-cross`
+       的 `?*u32`、`opt-opt-ptr-cross` 的 `??*u32`、`array-union-cross` 的 tagged union `U`）正是这个形状，
+       且三例的源变量都在挂起后**被改写**（`p = null` / `arr[0] = …`）——所以必须真存值，不能靠重读帧槽。
+     - **门与下游同构是硬约束**：`leafNarrowGate` 的 doc（950-959）声明它与 “downstream edge classifier”
+       **item-for-item isomorphic**，契约是 gate SKIP ⇒ 下游必须 SKIP 同一条边（gate 是“拒绝前不变异”的
+       fail-fast 前哨）。所以改白名单必须**同时**改下游 edge 分类器的同一判定，不能只改一处。
+     - **判定助手已就位**：`Type.hasWellDefinedLayout(ty, zcu)`（`Type.zig:675`）就是“可布局”的正确口径
+       （排除 comptime-only / noreturn / opaque），配合 `abiSizeSema(pt)`（`z_lower.zig:10812/10885/11451` 已在用）。
+       改法：把 1018-1021 的 `switch` 换成 `if (!def_ty.hasWellDefinedLayout(zcu)) return true;`（保留 1008 的
+       noreturn 前置判断）。
+     - **槽语义（工作量主体）**：现值跨挂起 = **标量槽**语义，载体是 `SpillEdge` / `ZPlantMat` / `ZUseKey`
+       （1028-1046）＋ 叶子下行 `lowerLeaf`（2009）与 resume 头。非标量需：① 槽按 `abiSizeSema` × 对齐分配
+       （编号/偏移随类型走，不是“一值一槽”）；② resume 头的 currently-load 与重物化按类型走（结构体多槽、
+       union 带 tag、optional 带 payload）；③ 与 `ZYieldMat`（1040-1046，ResumeArg 通路）区分——那条已支持任意宽度，
+       不要混同。
+     - **与 item 23 的边界**：`vector-shuffle-splat` 即使值准入通过也仍会错码（向量语义是独立缺口，见 item 23），
+       两者必须分开验收，不得合并成一个“改完就好”的提交。
+     - **建议落地顺序**：先用一个探针把白名单换成 `hasWellDefinedLayout` + 同构改动下游分类器，**只看探针**是否
+       能编译过（预期：过门但下游错/错码），这一步就把“门 vs 下游”的真实缺口量出来，再决定槽语义改造的范围。
+
 25. **`z_resume` 两例（`stress-100-tasks`、`task-alloc-count`）：已修（2026-09-13，Task.entry；两例已转正）**：
      `--debug-log z_lower` 实测确认**叶子侧无问题**：worker 的 `cfg survey: … yields=1 in_loopbody=false
      complete=true reason=none`（叶子路的 plant-ok）。而 `main` 这一 plain fn 的标记计数为
