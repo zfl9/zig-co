@@ -5,7 +5,7 @@ tests-reject/ = by-design guards; tests/ = green; this directory = everything aw
 disposition. Follow-up topic: work each group below and either fix the compiler,
 pin the guard to tests-reject/, or repair the test.
 
-## Current status (2026-09-13): **78 files on the books**
+## Current status (2026-09-13): **77 files on the books**
 
 A shadowed const crossed a suspend: `shadowed-const-cross` declared `const v = n` before a
 straight-line scope block, read it inside the block (`const v_in = v + 1`) and again after it
@@ -113,6 +113,14 @@ drain path that item 18 currently blocks. Verdict: runfail on `DeferD1Skipped` (
 exactly once, d2 was never registered so it must not run, terminal state `.canceled`).
 
 ### Recently retired
+- **errdefer-cancel-cross -> tests/errdefer-cancel-cross.zig** (2026-09-13, was T3): nested early-return
+  containers, slice one of two. A `.@"try"` whose body is the error road and ends in a ret is admitted
+  verbatim as a flow member, so the try value keeps a single definition; the delivery is fixed up at
+  emission by rewriting the nested ret into a result store plus a jump to DONE. The container cannot ride
+  `earlyRetOf`'s expansion, which replaces the container and drops the else-arm operand. Two traps worth
+  remembering: `borrowBody` takes the body *start* offset, and `segFlowHolds` has to count container body
+  members as members of the segment the container sits in (otherwise the marker use-point gate rejects).
+  The bare tail `switch_br` half (`taggedunion-local-cross`) is still open.
 - **shadowed-const-cross -> tests/shadowed-const-cross.zig** (2026-09-13, was G3): two gates, one
   latent bug. The tail-return gate now admits a cross-segment value (the spill registration that
   serves it already existed), and the dbg family is emitted after the prologue/rewrite blocks instead

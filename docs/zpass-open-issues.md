@@ -16,9 +16,9 @@
 
 ## 0. 当前水位
 
-### 0.1 `tests/`（372 例，forward，双模式全绿）
+### 0.1 `tests/`（373 例，forward，双模式全绿）
 
-当前水位（T2 值形状 + T1 断言对齐 + switch 流容器 + 守卫前导归一化 + 跨段尾值 + dbg 延后发射后）：**372 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
+当前水位（T2 值形状 + T1 断言对齐 + switch 流容器 + 守卫前导归一化 + 跨段尾值 + dbg 延后发射 + 嵌套早返回容器后）：**373 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
 **均为全量实测**，逐项一致；最后 +1 例 `shadowed-const-cross` 为 Debug/ReleaseFast 单例实测）。
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
@@ -152,7 +152,18 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 > 实测：tests **371**（Debug/ReleaseFast 各全量）+ 转正例单例双模式 PASS；bug **77 reject +
 > 1 runfail + 1 pass**、**crash=0**，双模式一致。
 
-### 0.2 在账 78 例的优先级排序（2026-09-13，工作量/依赖口径）
+> 增量（2026-09-13，容器准入第五步 = **嵌套早返回容器·切片 ①**，`errdefer-cancel-cross` 转正）：+1 pass，
+> 总数 372→373；tests-bug 78→77。机制见施工图 §5.8：**不泛化 `earlyRetOf`**✗，改为“**嵌套早返回就地重写 +
+> 容器照原样发射**”——识别 `.@"try"`（体内无 marker、以 `ret`/`ret_safe` 收尾、体允许集 = `nestedExitDataOk`
+> + store/call 族），发射期把 `ret` 换成 `[store(result_ptr, 载荷), z_br(DONE)]`，容器本身仍作单一 SSA 定义
+> （无需 spill/join/label）。三处踩坑已落账：① `borrowBody(sema, end, len)` 的 `end` 是**体起始**偏移
+> （误当结束 ⇒ 读到保留区 `0xAA` 未定义填充并崩在 `tags[...]`）② `segFlowHolds` 需把**容器体成员**当作
+> 该段成员（否则 marker 使用点门拒：`%7 = unwrap_errunion_err(%6)`）③ 准入放宽走专用谓词
+> （`nestedExitDataOk`，沿用 `loopArmDataOk`/`compScalarDataOk` 拆分风格），不动 `compPureData`。
+> 实测：tests **373**（Debug/ReleaseFast 各全量）+ 转正例单例双模式 PASS；bug **76 reject + 1 runfail**、
+> **crash=0**；reject 37/37 + 两工具绿。切片 ②（裸顶层 `switch_br`）未做。
+
+### 0.2 在账 77 例的优先级排序（2026-09-13，工作量/依赖口径）
 
 > 用于“bug 专题”排期：T1–T3 不需新裁定；T4 需机制扩展（部分已 booked）；T5 需用户拍板（见 §5.0 D1–D3）。
 > 档内按“价值 ÷ 工作量”排序。
@@ -162,7 +173,7 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 | T1 | ~~`zfn-erru-cancel` 断言改指 `.canceled`~~ **已完成（2026-09-13，D5 已批 (a)）** | 1 | XS | 用例转正为 `tests/zfn-erru-cancel.zig` |
 | T2 | **值形状专题**：item 24（`optional-ptr-cross`、`opt-opt-ptr-cross`、`array-union-cross`）+ item 23（`vector-shuffle-splat`） | 4 | M | **已实施（item 24 三例）；item 23 仍待做** |
 | T2.5 | **`z_call` 方法语法放宽**：callee 为 `.field_access` 时透传给 Sema 的 `Callee.field`（难点 = 隐藏三参算术要把隐式接收者算进去） | 0（能力项） | S–M | **已批**：排 T2 之后（2026-09-13）；入口与语义见 item 26 |
-| T3 | 独立杂项：`errdefer-cancel-cross` + `taggedunion-local-cross`（**同形 = 臂内早返回容器**，`try` 体返回 1 处 / `switch_br` 各臂返回 N 处，见施工图 §5.7）、`labeled-block-break-zcall`（带值块 join，§5.6） | 3 | M | 无；建议合并为一个切片：把 `earlyRetOf` 泛化为“早返回容器族”（收益 2 例） |
+| T3 | 独立杂项：~~`errdefer-cancel-cross`（`try` 体返回）~~ **已完成（2026-09-13，切片 ①，机制见施工图 §5.8）**、`taggedunion-local-cross`（`switch_br` 各臂返回，切片 ②）、`labeled-block-break-zcall`（带值块 join，§5.6） | 2 | M | 无；切片 ① = 嵌套早返回就地重写，容器照原样发射 |
 | T4 | 条件站 + 直返变体（item 22 方案 C 已 booked） | 4 | L | 重启需用户点头 |
 | T4 | 环内站：`cancel-in-loop`、`control-while-opt-iter`、`control-loop-continue-label`、`multi-task-loop-zcall` | 4 | L（恢复路要跳回环体内部） | 无裁定，同源“组合 lowering” |
 | T4 | 内层容器含站：`net-retry` | 1 | M–L（`zEarlyRetOf` 硬禁臂内 marker） | 无 |
@@ -170,7 +181,7 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 | T5 | G5 `z_fn` 内 `@spawn` | 2 | L | **D2**（与 D1 同一张路由表） |
 | T5 | G6 cancel 回卷跳过 defer | 1 | M–L | **D3**（前置 = item 18 崩因） |
 
-合计：1 + 4 + 3 + 9 + 65 = **82** ✓。
+合计：1 + 4 + 2 + 9 + 65 = **81** ✓。
 建议起手顺序：**T2 → T2.5 → T3 → T4 逐族 → T5（待拍板）**。
 
 ### 0.3 其余 suite
@@ -179,7 +190,7 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 |---|---|
 | `tests-reject/`（37 例，reverse） | 37 REJECT / 0 其它，全绿 |
 | `tests-probe/` | 已退役（2026-09-12 分拣完毕；仅剩目录 README，无 suite 计数） |
-| `tests-bug/` | 78 例 triage inbox（G1 62 / G3 13 / G5 2 / G6 1，见其 README） |
+| `tests-bug/` | 77 例 triage inbox（G1 62 / G3 13 / G5 2 / G6 1，见其 README） |
 
 ---
 

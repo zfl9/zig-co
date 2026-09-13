@@ -333,6 +333,26 @@ AIR：`%6 = z_call(anyerror!u32)` … `%14 = try(%6)`（体 = 错误臂：unwrap
 **切片顺序**：① 先 `try`（`errdefer-cancel-cross`：1 个识别器 + 一处发射改写）② 再做**裸顶层** `switch_br`
 （`taggedunion-local-cross`：`switchSiteOf`（`1529`）只认“顶层 block 包单个 switch_br”，裸尾 switch 需另开准入）。
 
+**切片 ①（`try`）已实施（2026-09-13）** —— `errdefer-cancel-cross` 转正为 `tests/errdefer-cancel-cross.zig`
+（双模式全量 373/373，bug 78→77）。落地构成：`NestedExit` + `nestedExitOf`（识别器）+ `nestedExitDataOk`（准入
+扩展）+ 扫描入口（在 `.block` 链**之外**，带“prologue 不预合成结果槽”的跳过谓词，与 prologue 同判据）+
+`rewriteNestedExit`（发射期重写，复用 `sema.addExtra(Air.Try{...})` + `appendSliceAssumeCapacity` + `setPayload` 惯用法）
++ `segFlowHolds` 的体成员规则；两个 `--debug-log z_lower` tracer（`nested-exit candidate` / `nested-exit decline`）。
+
+**三条踩坑记录（避免重复研究）**：
+
+1. **`borrowBody(sema, end, len)` 的 `end` 是「体起始」偏移** ✗——`Block.end` 的语义是“头部结束”（即体开始）
+   而非体结束。误当结束传 `data + 1 + body_len` ⇒ 读到保留区的 `0xAA`（Debug 下 `undefined`）并崩在
+   `tags[@intFromEnum(member)]` ✗（后续已加 extent 守卫 + 成员范围守卫，降为干净拒绝 ✓）。正确写法 = `data + 1`。
+2. **`segFlowHolds` 原本只认“段成员本身 + early-ret 谓词链”** ✗：容器体成员（如 `%7 = unwrap_errunion_err(%6)`，
+   即站位 marker 的使用者）会被 **marker 使用点门**拒 ✗ ⇒ 必须显式承认“**体成员随容器所在段**”。dominance 仍
+   成立 ✓：体内操作数的跨段引用会拿到与容器相同的 frame-load remap ✓。
+3. **体内 `unwrap_errunion_err` 等不在 `compPureData`** ✗（既不属纯数据枚举也不属 `earlyRetPure`）⇒ 走**专用谓词
+   扩展** `nestedExitDataOk`（连同 unwrap/wrap err-union、`is_err`/`is_non_err`、`save_err_return_trace_index`），
+   沿用 `loopArmDataOk`/`compScalarDataOk` 的“不动 `compPureData`”拆分风格 ✓。
+
+切片 ②（裸顶层 `switch_br`）未做。
+
 ## 6. 与其它待办的关系
 
 - **G1 mix（62 例，XL）** 不在本范围（"z_fn 一体一原语"的另一堵墙，D1）。
