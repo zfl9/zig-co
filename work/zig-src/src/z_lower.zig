@@ -617,13 +617,12 @@ pub fn zLowerFnBody(
 
     // Expand top-level spawn/resume/cancel in plain fns (spawn inside z_fn belongs to
     // the driver layer; cancel inside z_fn (the compositor drives subtasks) is left
-    // for later implementation). Drive runs first: decoding needs the spawn chain
-    // intact (marker/zcall/inner); spawn expansion rewrites z_spawn -> wrap payload and
-    // z_call -> dbg no-op, destroying drive's decode input by hand; drive synthesis only
-    // appends, never clobbers (value/index references stay stable), so running after
-    // spawn fits. Termination: each inner loop always consumes one marker per round
-    // (success -> tag gone, failure -> skipped), monotonically decreasing so it converges
-    // with no round cap.
+    // for later implementation). The order is no longer load-bearing: the drive takes the
+    // actor out of the task head instead of the spawn chain, and spawn expansion only
+    // rewrites its own markers (z_spawn -> wrap payload, the spawn's z_call -> dbg no-op).
+    // Both are append-only synthesizers (value/index references stay stable).
+    // Termination: each inner loop always consumes one marker per round (success -> tag
+    // gone, failure -> skipped), monotonically decreasing so it converges with no cap.
     if (!is_z_fn and (record.z_spawn_count > 0 or record.z_resume_count > 0 or record.z_cancel_count > 0)) {
         try expandDrive(pt, sema);
         try expandSpawn(pt, func_index, sema);
@@ -10737,10 +10736,9 @@ const CfgSurvey = struct {
 /// cancel sets canceling + skips already-set branches, spec section 5.5). Yield-value
 /// materialization on the callee side left for later implementation, so leaves with
 /// cross-block uses of z_yield are still skipped by lowerLeaf - deny reuse).
-/// Links: lhs must be a try-success value of a same-body spawn (passing tasks across
-/// functions left for later implementation); actor is the spawn's inner callee (Task
-/// heads store no function pointer, same-body reverse lookup with zero structural
-/// changes; cross-function plans wait for true demand).
+/// The task operand only has to be a `*@Task()` value: the actor address is read back
+/// from the task head (the spawn expansion stored it there), so the spawn may live in any
+/// function and the operand may arrive from a local, a container or a parameter.
 /// Per-marker independent; any ill-fitting step skips that marker (residue -> codegen
 /// TODO, baseline behavior).
 fn expandDrive(pt: Zcu.PerThread, sema: *Sema) Zcu.SemaError!void {
@@ -10837,8 +10835,8 @@ fn decodeDriveChain(
 
 /// Synthesize drive (shared by resume/cancel): state set to .resuming + arg into slot +
 /// frame/result derivation + actor re-call + yielded/done native if. Return exp (the
-/// caller handles splice + marker). All inputs value-copied through DriveDecode;
-/// user_args slices read-only (the caller's ArrayList never appends during synthesis).
+/// caller handles splice + marker). All inputs value-copied through DriveDecode (the
+/// entry type rides along; the entry itself is loaded at emission time).
 /// Shape failures (theoretically unreachable, decode already verified) return null.
 fn driveActorInner(
     pt: Zcu.PerThread,
