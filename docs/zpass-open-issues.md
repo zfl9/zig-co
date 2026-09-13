@@ -765,7 +765,7 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
 | 机制 | 案例 | 缺口 |
 |---|---|---|
 | 条件站（marker 在 cond/switch 臂内，臂后置代码为 store，容器出口接尾部） | branch-promote-if-else、opt-if-capture-orelse、zcall-switch-enum-payload | `arm_sites` 门要求**恰好两臂都有 site**、子值为 void、臂内 marker 后只能跟 br；需扩展到单臂 site / 非 void / 臂内 store 后置码（join 变体） |
-| 条件站·直返变体（单臂 site；臂尾直接 `ret_safe(marker)`，块尾接另一个常量 `ret_safe`） | zcall-in-if-return | 同上两道门（单臂 site + 非 void 子值）；另加臂后置码纯形门（`dbg_var_val` 不在 `isDbgDecoration` 覆盖内）与“**每路径各一个结果值**”的投递（非单一 `z_ret_value` 常量）。**不撞 straight 槽墙**（`const a = z_call …` 无 `alloc`），所以与 item 22 的 `var` 案例可分头推进 |
+| 条件站·直返变体（单臂 site；臂尾直接 `ret_safe(marker)`，块尾接另一个常量 `ret_safe`） | zcall-in-if-return | 同上两道门（单臂 site + 非 void 子值）；另加臂后置码纯形门（`dbg_var_val` 不在 `isDbgDecoration` 覆盖内）与“**每路径各一个结果值**”的投递（非单一 `z_ret_value` 常量）。**不撞 straight 槽墙**（`const a = z_call …` 无 `alloc`），所以与 item 22 的 `var` 案例可分头推进（**2026-09-13 用户裁定：先记录，不实施**） |
 | 环内站（marker 在 loop 体内／环内捕获块内） | cancel-in-loop、control-while-opt-iter、control-loop-continue-label、multi-task-loop-zcall | 站嵌在 loop 体：恢复路需跳回环体内部（现有 loop_site 机制不含站） |
 | marker 在内层容器内（catch/普通块内含站） | net-retry、shadowed-const-cross | `zEarlyRetOf` 硬禁臂内 marker（“R-road 重跑区不得承载 dispatch”）；需专门机制支持“容器内含站”的继续路 |
 | 杂项 | errdefer-cancel-cross（`try z_call` 错误臂 ret）、labeled-block-break-zcall（带值 break 的标签块）、taggedunion-local-cross（站后 switch+ret）、shadowed-const-cross（保险容器） | 各自独立：错误臂早退／带值跳出块／站后 switch 尾部／嵌套保险容器 |
