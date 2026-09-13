@@ -643,6 +643,12 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
        `zassert … rollback` / `plant-arm` 是 plant 侧路标——要定位静默拒，直接在 survey 区插里程碑日志，
        一次构建即可把范围裹到一个区间。
 
+     **用户裁定（2026-09-13）= 方案 C：先记账，继续清其他案例**。两个备选保留在此供日后拍板：
+     **A（通用）**实现“arm 形状认 straight 槽”（上述四子项，同时解锁 loop/switch + 可变局部，
+     G1 62 例里很可能有一大批同形状，杠杆最大）；**B（窄）**让条件结果走 result chain
+     （复用已有 join/sink，不砟 straight 槽，只解 `r = z_call; return r;` 这类窄形状，风险低）。
+     重启此档时先定 A/B。
+
 23. **`@shuffle`/`@splat` 跨挂起形状：walker 弃权是安全网（已回退；2026-09-13 晨）**：`vector-shuffle-splat`
      的形状是「`var w: @Vector(4,u32) = @shuffle(...)` + `_ = &w` 强制成帧 + 恢复后读 `w[0]`」。walker 原本
      没有 `.shuffle_one`/`.shuffle_two` 分支（布局其实可遍历：mask buffer 在 payload，操作数 Ref 紧随其后，
