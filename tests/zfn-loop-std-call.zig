@@ -2,6 +2,7 @@
 // z element), so the loop itself stays the subject.
 // [R2 graduated] Calling a runtime std function (std.mem.indexOfScalar) inside a loop in a z_fn --
 // a real scenario (processing data in a loop). It once crashed in Liveness; PASS after the fix. total=3.
+// The result is asserted: the pilot original only printed it (see docs/zpass-open-issues.md 4.4).
 
 const std = @import("std");
 pub const ztask_meta = struct {
@@ -25,5 +26,10 @@ pub fn main() !void {
     const rt = try @spawn(gpa, mid, .{ "axbxcx", 3 });
     // No yield: already done if it compiles (re-driving done is UB).
     while (rt.state == .yielded) @resume(rt, .{});
-    std.debug.print("total={d}\n", .{rt.state.done});
+    const got: usize = rt.state.done;
+    if (got != 3) {
+        std.debug.print("FAIL zfn-loop-std-call: total={d} want 3\n", .{got});
+        return error.SnapshotViolation;
+    }
+    std.debug.print("total={d}\n", .{got});
 }

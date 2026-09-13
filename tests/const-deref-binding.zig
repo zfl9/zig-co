@@ -5,6 +5,7 @@
 // found 'u8'", plain-fn semantics were already correct). The direct-deref spelling is covered by
 // tests/ptrcast-cross.zig. Promoted from the G2 inbox: the marker was missing, so spec 1.1's
 // must-contain rule masked the capability this case is about.
+// The result is asserted: the pilot original only printed it (see docs/zpass-open-issues.md 4.4).
 const std = @import("std");
 pub const ztask_meta = struct {
     pub const ResultType = u32;
@@ -24,5 +25,12 @@ pub fn main() !void {
     const rt = try @spawn(gpa.allocator(), job, .{});
     // No yield: already done if it compiles (re-driving done is UB).
     while (rt.state == .yielded) @resume(rt, .{});
-    std.debug.print("ok: {d}\n", .{rt.state.done});
+    const got: u32 = rt.state.done;
+    // p is a *u8 over a u32: the deref yields the low byte of 0x1234 (0x34 = 52) on this target,
+    // and what this case pins is the deref's type (a first-order slot read, not a value deref).
+    if (got != 0x34) {
+        std.debug.print("FAIL const-deref-binding: got {d} want {d}\n", .{ got, 0x34 });
+        return error.SnapshotViolation;
+    }
+    std.debug.print("ok: {d}\n", .{got});
 }
