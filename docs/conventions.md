@@ -129,6 +129,10 @@
   `zcall`/`zfn`/`spawn` = 对应 z 原语面（`rej-zcall-arg-*`）；`variant` 写清触发形状（如
   `hidden-args-auto` = `@call(.auto, …)` 里手写隐藏参数）。历史上的 progress.md 与按日期命名的
   session 文档是记录，不追改；活账本（README / zpass-open-issues）必须同步。
+- **`tests-bug/` 不改名（2026-09-13 用户定）**：该目录的语义是“当前实现有 bug，待修”，文件名在三
+  分组审计（G1/G3/…）阶段沿用症状命名即可；**先 bugfix，修好实现后才能定性**，再分拣到 `tests/`
+  （转正，按覆盖点命名）或 `tests-reject/`（按上面的主题优先规则命名）。提前改成“最终名”会在诊断
+  结论变化时反复返工，且会掩盖“尚未定性”这个事实。
 
 ## 4. 日志与取证纪律
 
