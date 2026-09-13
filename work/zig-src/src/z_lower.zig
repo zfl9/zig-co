@@ -7631,7 +7631,11 @@ fn plantSurveyShape(
                             inside = true;
                             break;
                         };
-                        if (!inside) return .rejected;
+                        // The tail return is served by the value's spill slot instead of the
+                        // direct link: the segment dominance gate below registers it (the
+                        // ret-use branch) and places the load where it dominates the result
+                        // store.
+                        if (!inside and user != survey.z_ret) return .rejected;
                     },
                 }
             }
@@ -7643,6 +7647,7 @@ fn plantSurveyShape(
     // additionally admits tail ret operands; cross-segment value flows -> frame. Other
     // shapes -> false, zero mutation.)
     {
+        log.debug("comp survey stage={s} func={}", .{ "spill-registration", @intFromEnum(func_index) });
         const segment_count: usize = survey.segments.items.len; // segments[0..N-1]; pre takes the sentinel slot
         // segment_count
         for (0..segment_count + 1) |segment_idx| {
@@ -7759,6 +7764,7 @@ fn plantSurveyShape(
             }
         }
     }
+    log.debug("comp survey stage={s} func={}", .{ "marker-gate", @intFromEnum(func_index) });
     // Marker use-point gate (per station; runs on owned bodies, borrows detached):
     // non-dbg use points -> other shapes (`_ =` drops have zero use points, no rewrite in
     // this increment). Walker all-ok pre-verified (the rewrite section deterministically
@@ -7903,6 +7909,7 @@ fn plantSurveyShape(
     // sites / in-arm arm_sites pick one (mutually exclusive, the gate section already
     // guarantees). Loop single station (loop_site sole source; sites/arm both empty, the
     // gate section already guarantees).
+    log.debug("comp survey stage={s} func={}", .{ "child-ty", @intFromEnum(func_index) });
     survey.max_child_ty = if (survey.sites.items.len > 0)
         survey.sites.items[0].child_ty
     else if (survey.arm_sites.items.len > 0)
@@ -7953,6 +7960,7 @@ fn plantSurveyShape(
     // Gate-check the true Task type (rolling back the canceling bit needs typed bitcast,
     // cancelPtr-isomorphic three-level lookup; miss -> false. Other shapes -> false, zero
     // mutation.)
+    log.debug("comp survey stage={s} func={}", .{ "task-ty", @intFromEnum(func_index) });
     survey.task_ty = blk: {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
