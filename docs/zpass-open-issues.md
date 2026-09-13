@@ -335,6 +335,25 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
 
 ## 5. 待裁定（需人工确认）
 
+### 5.0 待裁定总表（2026-09-13 刷新）
+
+> 本表只列**当前仍需拍板**的项，每条给出“拍板所需信息的位置 + 一行建议”。已闭环的旧条目保留
+> 在下面（带删除线或标注历史），勿再据此行动。
+
+| # | 议题 | 在账例 | 选项与代价 | 信息位置 | 建议 |
+|---|---|---|---|---|---|
+| D1 | **一体一原语**（z_fn cannot mix z_call and @yield） | G1 **62** | (a) 维持禁令：62 例靠用户拆函数消解；(b) 取消禁令 + 让 leaf 与 comp 两套 plant 协同（具体形态待设计，工作量大）；(c) 局部放宽（如仅允许特定先后顺序），语义脆 | §1 G1 小节 + `tests-bug/README.md` G1 列表（62 例形状） | 若认最小惊讶原则，(b) 是终局；建议单独立项，不要与 bug 混做 |
+| D2 | **z_fn 内 @spawn**（drive 层 spawn-in-zfn） | G5 **2** | 需要 drive 层支持“z_fn 体内创建子任务”：目前无 pass 认领含 @spawn 的 z_fn 体（leaf 禁 spawn、comp 要 z_call、drive 要 plain fn）——与本会话新发现（yield∩resume 的 z_fn 同样无人认领）同源 | §1 G5 + item 25 结案补充 | 与 D1 合并考虑（同一张路由表问题） |
+| D3 | **cancel 回卷跳过用户 defer**（item 17） | G6 **1**（runfail）+ item 18 崩溃现场 | (a) Sema 侧标记 defer 体；(b) pass 侧 drain 机制；(c) 文档化为限制。两者都需先解 item 18（命名空间扫描崩溃），现有实现保存在 `wip-drain-crash` / `wip-drain-bisect`（未 push） | item 17 / item 18 原文 | 先二分 item 18 的崩因再选修法；否则会重撞同一堵墙 |
+| D4 | **非标量值跨挂起**（item 24） | G3 z_yield **3** | 实现 = `leafNarrowGate` 放宽 + edge 分类器 + spill 三处协同 | item 24 + G3 z_yield 分类表 | 已裁 NYI；仅缺排期（bug 清完后专题） |
+| D5 | **`zfn-erru-cancel` 断言处置** | G3 z_yield **1**（runfail） | (a) 断言改指 `.canceled`（与运行时终态 / spec 5.5 一致，同 `cancel-basic` 前例）；(b) 改运行时使 `.done` 可读（与 5.5 互斥终态冲突） | item 25 + `tests-bug/README.md` G3 | 建议 (a) |
+| D6 | **item 22（条件站非 void 子结果）+ `zcall-in-if-return`** | G3 z_call **13** | 已裁“方案 C：先记账”；重启需“臂形状认 straight 槽”四子项 | item 22 全文 | 保持 booked |
+| D7 | **item 23（`@shuffle`/`@splat` 跨挂起）** | **1** | walker 分支与下行修复必须同时落地（单独放行已实测为静默错码） | item 23 | 保持 booked |
+| D8 | **④ 用户 store `.entry` 拦截** | 0（硬化项） | Sema 字段写路径加守卫（读放行、写禁） | item 25 结案补充 | 已记账，暂不实施（用户裁定） |
+
+已闭环但仍在下面的旧编号：1、5、6、9（见各自删除线/结论）；2、3、4、7 系早期评审报告上下文
+（“126 例 reject”水位与当前 27 例不符），视为历史；10 已实施；13、14 为已回退的尝试记录。
+
 1. ~~**`CC_T` 默认值**~~：已消解，默认 60s 与 900s 一致（见 H1）。
 2. **§3 假绿修法**：改注解对齐实际首错？还是修编译器使实际首错符合本意？后者更正确但
    涉及检查顺序（如 `must-contain` 与 `z_call in plain fn` 的先后）。
