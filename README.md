@@ -36,7 +36,7 @@ work/
   run-bug.sh               tests-bug/ 在账 bug 复测
   run.sh                   四个 run-* 脚本共用的统一引擎（不直接调用）
   zig-src/                 修改过的 zig 0.15.2 源码树（stage3 产物在其 build/ 下）
-tests/                     语义化命名（362 篇）：basic-*/nested-*/locals-*/control-*/task-*/cancel-*/
+tests/                     语义化命名（361 篇）：basic-*/nested-*/locals-*/control-*/task-*/cancel-*/
                            zcall-*/promote-*/zfn-*/alloc-*/net-*/hello-z.zig 等
 tests-reject/              期望拒绝组（27 篇：24 个 z 扩展守卫 + 3 个 NYI 钉）
 tests-bug/                 triage inbox（83 在账：81 编译拒绝 + 2 runfail，见其 README）
@@ -64,7 +64,7 @@ zig -> work/zig-src/build/stage3/bin/zig（符号链接，日常主力）
 ## 实施进度（2026-08-31）
 
 语法层全链路 + Sema 计算 goto + LLVM 后端 z 原语 + 泛型/comptime 全绿；
-验收命令：`./work/run-tests.sh`（tests/ 正例，362 篇）＋ `./work/run-reject.sh`（tests-reject/ 期望拒绝，27 篇），0 拒绝逃逸；
+验收命令：`./work/run-tests.sh`（tests/ 正例，361 篇）＋ `./work/run-reject.sh`（tests-reject/ 期望拒绝，27 篇），0 拒绝逃逸；
 `tests-bug/` 83 例待处理（分档见其 README）。
 【V86】自研后端已移除，LLVM 唯一机器码后端，C 后端仅 bootstrap（见 docs/discussions/2026-08-31-backend-slim-v86.md）。
 语言差异：本仓**不改上游前端**——`async`/`await` 自上游 0.15.0 起无关键字，`suspend`/`anyframe`/`@frame`/`@Frame`/`@frameAddress` 为上游在册状态（由上游 Parse/Sema 存根处理），零删除审计见结论 5。
