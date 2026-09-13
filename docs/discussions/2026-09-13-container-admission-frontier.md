@@ -171,6 +171,44 @@ D 的完整机制（非 void 结果的多出口投递）尚未开工，但 A 家
 以及 `7176` 只断言 `main_body` 尾 = `z_ret`）。修法方向：把该操作数纳入 val-spill 登记
 （`user == survey.z_ret` 现在是豁免项，需按“是否跨段”改判），发射侧改用该槽的 load 作为存入值。
 
+### 5.5 P1 已解决；`shadowed-const-cross` 的残余上移到 emission order
+
+**P1 是什么**（探针二分锁定的唯一失败形状）：非 void 任务的尾 `z_ret` 操作数是**跨段计算值**
+（`_ = z_call leaf(n); const w = n + 10; _ = z_call leaf(w); return w;`）。
+
+**门位**（`z_lower.zig` 7577 附近，即站点实参的“即时前驱用户集限制”）：`const w` 位于
+`segments[0]`，它既是第二站实参（同段/即时前驱，天然允许），又被尾 `z_ret` 使用 ⇒ 旧的用户集
+
+```zig
+else => {
+    var inside = false;
+    for (survey.segments.items[site_idx - 1].items) |segment_member| ...
+    if (!inside) return .rejected;      // 尾返回在这里被误杀
+},
+```
+
+而下游（7695 附近）**本就有**完整设计：`user == survey.z_ret` 且非 post 段时登记 val-spill，注释自述
+“loads sit at last-station else heads, dominating result_store”。所以修复 = 在用户集里放行尾返回
+（`if (!inside and user != survey.z_ret) return .rejected;`），spill 登记与发射侧 load 由现有机制接管。
+实测：最小形状通过且**运行期断言正确**（`done == 15`），已升格为 `tests/cross-segment-tail-value.zig`；
+双模式全量无回归。
+
+**SCC 的残余（新坐标）**：`shadowed-const-cross` 现在 survey 四个阶段全过（stage tracer 实测：
+`spill-registration` → `marker-gate` → `child-ty` → `task-ty`），并且已经进入 `plant-flat`：
+
+```
+comp @enumFromInt(23033) lowered: plant-flat
+zassert: dangling operand ref %42
+zassert: dangling/out-of-order use at dbg_var_val %6
+zassert comp rollback func=23033
+```
+
+即发射出的体不满足 emission order：`%6 = dbg_var_val(%0, "v")`（pre 区，`const v = n`）的操作数被
+重映射到新指令 `%42`，而 `%42` 在它之后（或根本未）发射。`%42` 必然是本轮新生成的“参数派生/槽 load”
+类指令（原 AIR 只到 `%33`）。下一步：看 rewrite/发射里“参数逐段派生 + dbg 操作数 remap”的次序
+（线索：`zassert` 的两条日志、`RefWalker.visit(..., .verify)`），以及 `%6` 为何会被 remap（它读的是
+`.arg`，本该原地不动）。
+
 ## 6. 与其它待办的关系
 
 - **G1 mix（62 例，XL）** 不在本范围（"z_fn 一体一原语"的另一堵墙，D1）。

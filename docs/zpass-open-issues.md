@@ -16,10 +16,10 @@
 
 ## 0. 当前水位
 
-### 0.1 `tests/`（370 例，forward，双模式全绿）
+### 0.1 `tests/`（371 例，forward，双模式全绿）
 
-当前水位（T2 值形状 + T1 断言对齐 + switch 流容器 + 守卫前导归一化后）：**370 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
-**均为全量实测**，逐项一致）。
+当前水位（T2 值形状 + T1 断言对齐 + switch 流容器 + 守卫前导归一化 + 跨段尾值后）：**371 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
+**均为全量实测**，逐项一致；最后 +1 例 `cross-segment-tail-value` 为 Debug/ReleaseFast 单例实测）。
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
 > P1 逐例定性（见 §5.6）后 1 例转 pass（task-ptr 用例期望过期），2 例 OOM 用例经
@@ -130,6 +130,17 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 > 双模式一致。**残余**：`shadowed-const-cross` 的最后一根刺已收敛为 P1 形状 =
 > "尾 `z_ret` 的操作数是**跨段计算值**"（二分探针中 P1 唯一失败，P2/P3 通过），记入施工图 §5.4。
 
+> 增量（2026-09-13，容器准入第三步 = P1）：+1 pass（`tests/cross-segment-tail-value.zig`：非 void 任务的
+> 尾返回消费"首次挂起之后算出的值"），总数 370→371。源码改动一处：站位实参的"即时前驱用户集限制"
+> （`z_lower.zig` 7577 附近）原本要求该值的**其他用户都落在同一段**，尾返回 `user == survey.z_ret` 被误杀；
+> 下游（7695 附近）本就有"尾返回 → val-spill 登记（load 落在支配 result_store 处）"的完整设计，故只需放行。
+> 双模式全量：tests **370**（Debug/ReleaseFast）+ 新铉子单例双模式 PASS；bug 79 例保持
+> `78 reject + 1 runfail`、**crash=0**，双模式一致。**`shadowed-const-cross` 仍留账**：现在 survey 四阶段
+> 全过、`plant-flat` 已跑，被 `assertLowered` 兜底回滚（`zassert: dangling operand ref %42` at
+> `dbg_var_val %6` = emission order）——详见施工图 §5.4。
+> 附：本步为定位门位，在 survey 增设 4 个 stage tracer（`spill-registration` / `marker-gate` / `child-ty` /
+> `task-ty`，`--debug-log z_lower` 可见），落地账本已 booked 的"后扫描门拒绝接 tracer"。
+
 ### 0.2 在账 79 例的优先级排序（2026-09-13，工作量/依赖口径）
 
 > 用于“bug 专题”排期：T1–T3 不需新裁定；T4 需机制扩展（部分已 booked）；T5 需用户拍板（见 §5.0 D1–D3）。
@@ -140,7 +151,7 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 | T1 | ~~`zfn-erru-cancel` 断言改指 `.canceled`~~ **已完成（2026-09-13，D5 已批 (a)）** | 1 | XS | 用例转正为 `tests/zfn-erru-cancel.zig` |
 | T2 | **值形状专题**：item 24（`optional-ptr-cross`、`opt-opt-ptr-cross`、`array-union-cross`）+ item 23（`vector-shuffle-splat`） | 4 | M | **已实施（item 24 三例）；item 23 仍待做** |
 | T2.5 | **`z_call` 方法语法放宽**：callee 为 `.field_access` 时透传给 Sema 的 `Callee.field`（难点 = 隐藏三参算术要把隐式接收者算进去） | 0（能力项） | S–M | **已批**：排 T2 之后（2026-09-13）；入口与语义见 item 26 |
-| T3 | 独立杂项：`errdefer-cancel-cross`、`labeled-block-break-zcall`、`taggedunion-local-cross`、`shadowed-const-cross` | 4 | S–M / 例 | 无（`shadowed-const-cross` 已推进到 P1 门，见施工图 §5.4） |
+| T3 | 独立杂项：`errdefer-cancel-cross`、`labeled-block-break-zcall`、`taggedunion-local-cross`、`shadowed-const-cross` | 4 | S–M / 例 | 无（`shadowed-const-cross`：survey 已全过，余 `assertLowered` emission-order，见施工图 §5.4） |
 | T4 | 条件站 + 直返变体（item 22 方案 C 已 booked） | 4 | L | 重启需用户点头 |
 | T4 | 环内站：`cancel-in-loop`、`control-while-opt-iter`、`control-loop-continue-label`、`multi-task-loop-zcall` | 4 | L（恢复路要跳回环体内部） | 无裁定，同源“组合 lowering” |
 | T4 | 内层容器含站：`net-retry`（`shadowed-const-cross` 已计 T3） | 1 | M–L（`zEarlyRetOf` 硬禁臂内 marker） | 无 |
