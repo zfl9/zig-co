@@ -769,6 +769,16 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
        两者必须分开验收，不得合并成一个“改完就好”的提交。
      - **建议落地顺序**：先用一个探针把白名单换成 `hasWellDefinedLayout` + 同构改动下游分类器，**只看探针**是否
        能编译过（预期：过门但下游错/错码），这一步就把“门 vs 下游”的真实缺口量出来，再决定槽语义改造的范围。
+     - **三处咬合已逐一定位（2026-09-13 追加）**：
+       ① 闸门 `z_lower.zig:1018-1021`（`leafNarrowGate`，白名单命中 → 放行；否则 `return true` = 拒整个叶子）；
+       ② 直筒边分类器 `z_lower.zig:2320-2323`（`return false` = 放弃；命中后 `spill_edges.append` ＋
+       `spill_ty_of` 记下该 def 的类型 2325-2329）；
+       ③ **嵌套/区域**分类器 `z_lower.zig:2552-2557`（谓词**不含 `.pointer`**，且失败是可命名边界
+       `todo(null, "plant-nested-scalar-nyi")`）。
+       **重要细化**：三例的 def→user 边都是**直筒边**（`array-union-cross` 的 switch 在挂起之后，贡献的是 user 不是 def），
+       故 T2 首批只需动 ①+②（＋槽语义），**不要顺手放宽 ③**——③ 是嵌套区域的独立边界，会连带打开嵌套槽语义
+       （与 `plant-nested-*` 边框家族同层），应在首批验收后再单独评估。
+       另：`spill_ty_of`（2325）已经把“每个被 spill 的 def 的类型”记下来了，所以槽大小/对齐改造有天然钩子。
 
 25. **`z_resume` 两例（`stress-100-tasks`、`task-alloc-count`）：已修（2026-09-13，Task.entry；两例已转正）**：
      `--debug-log z_lower` 实测确认**叶子侧无问题**：worker 的 `cfg survey: … yields=1 in_loopbody=false
