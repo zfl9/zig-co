@@ -962,6 +962,15 @@ lowering 静默放弃**，而非四套独立叶子缺口。因此：
 导致“停在哪个子步骤”只能靠读源码形状反推。在合成各 `return false` 前插 `log.debug`（或在入口打阶段名）后，
 上述四例、环内四例、条件站四例的诊断成本从“读形状”降为“读日志”。这是打开 T4/T5 的**先行条件**，不改变任何语义。
 
+**插桩已落地（同日）**：`lowerCompPlant` 入口与六个放弃点全部打日志（`comp plant func=… stage=survey` /
+`comp plant bail func=… site=<survey|fast-loop-slot|prepare|front-assemble|front-segment|switch|loop|flat|else-tail>`），
+函数头 doc 写明缘由；全量 tests 367/367、bug 80（78 reject + 2 runfail）双确认**无语义影响**。
+**实测定位**：四例（`errdefer-cancel-cross` / `labeled-block-break-zcall` / `taggedunion-local-cross` /
+`shadowed-const-cross`）**全部停在 `site=survey`** ⇒ 六条装配器路径全部排除，缺口在 `plantSurveyShape` 内部
+（该函数有 **150** 个 `.rejected` 出口，逐点插桩不现实）。
+**下一步粒度（已备好锚点）**：在 survey 内部按块加里程碑日志——参数块 ~6040-6061、站点/被调块 ~6238-6324、
+store/remat/cond 块 ~6463-6546；一次构建即可把“哪一块拒绝”读出来。
+
 ### G3 z_yield 族（8 例）的形状分类（2026-09-13 夜，`--verbose-air` + `--debug-log z_lower` 实测）
 
 共同形状：**marker 在头部（或紧跟首条语句），尾巴是某类“尚未准入”的值形状**（与 z_call 族的“容器/环”
