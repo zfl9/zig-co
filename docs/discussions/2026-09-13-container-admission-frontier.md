@@ -209,6 +209,22 @@ zassert comp rollback func=23033
 （线索：`zassert` 的两条日志、`RefWalker.visit(..., .verify)`），以及 `%6` 为何会被 remap（它读的是
 `.arg`，本该原地不动）。
 
+**最小复现（已验证，比 SCC 小得多）**：
+
+```zig
+z_fn worker(n: u32) u32 {
+    const v = n;              // pre 区得到 dbg_var_val(%0, "v")
+    _ = z_call leaf(v);
+    const w = v + 10;         // segments[0]
+    _ = z_call leaf(w);
+    return w;                 // 跨段尾值（P1）
+}
+```
+
+实测：`plant-flat` 已跑，`zassert: dangling operand ref %26` at `dbg_var_val %6` ⇒ 回滚。无 `const` 绑定
+参数的同类形状（`tests/cross-segment-tail-value.zig`）则正常通过 ⇒ 触发条件 = **pre 区的 `.arg` 命名绑定
+（dbg_var_val）+ 该参数在挂起后被使用**。该形状在 P1 放行前一直被拒，故属**被门遮住的潜在次序 bug**。
+
 ## 6. 与其它待办的关系
 
 - **G1 mix（62 例，XL）** 不在本范围（"z_fn 一体一原语"的另一堵墙，D1）。
