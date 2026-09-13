@@ -3533,6 +3533,10 @@ fn compRematOk(tag: Air.Inst.Tag) bool {
         // projections above; elements live in the extra table, the operand walker covers
         // them).
         .aggregate_init,
+        // Union tag read (the projection feeding a switch on a union value): pure, no control,
+        // deterministic from the same operand -- same class as the projections above. The union
+        // value is either spilled (aggregate admission covers it) or recomputed from operands.
+        .get_union_tag,
         => true,
         else => false,
     };
@@ -6046,6 +6050,7 @@ fn plantSurveyShape(
         }
         return .rejected;
     };
+    log.debug("comp survey func={} stage=ret-ty", .{@intFromEnum(func_index)});
     // This function admits both void and non-void result_ty (non-void takes the result tail
     // store, see assembly). Decode the main body + shape gate (read-only).
     // Incoming AIR sanity first: Sema's product is the input to every read below, so a body
@@ -6240,6 +6245,12 @@ fn plantSurveyShape(
         try survey.straight_tys.append(gpa, alloc_ty);
     }
     for (main_body) |inst| {
+        // Per-instruction trace: the scan rejects at one of ~150 gates, and the bail line the
+        // caller logs names only the survey. The last scanned instruction before it is the
+        // offending one, which turns each rejection into a two-line read.
+        log.debug("comp survey scan func={} inst={} tag={s}", .{
+            @intFromEnum(func_index), @intFromEnum(inst), @tagName(tags[@intFromEnum(inst)]),
+        });
         switch (tags[@intFromEnum(inst)]) {
             .arg => {
                 seen += 1;
@@ -6541,6 +6552,9 @@ fn plantSurveyShape(
     // position criterion)
     for (main_body) |inst| {
         const inst_tag = tags[@intFromEnum(inst)];
+        log.debug("comp survey tail func={} inst={} tag={s}", .{
+            @intFromEnum(func_index), @intFromEnum(inst), @tagName(inst_tag),
+        });
         if (inst_tag == .@"z_call") seen_top_site = true;
         if (inst_tag == .cond_br) {
             if (cond_owner != null) return .rejected;
