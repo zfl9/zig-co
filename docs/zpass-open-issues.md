@@ -748,15 +748,31 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
         `Task(Meta, ResultType, ResumeArg) = struct { meta, canceling, state }` ——**任务对象里没有函数指针/
         驱动入口**。所以“任务值可回溯到 spawn 链”是 ABI 强制的，不是实现选择。
 
-     **于是“任务指针过运行时容器”变成一个架构三选一（待裁定，不动手）**：
-     - **(A) 把驱动入口/actor 身份存进 Task**（spawn 时写入）：最干净、最通用（真正的 ztask C++ 版就是这么做的，
-       任务自带状态机入口）；代价是 **Task 布局/ABI 变更**（spec/端口对齐范围），需要先定“存什么”
-       （函数指针？索引？`fn (frame) void` 形式？）以及帧大小/对齐的连带影响。
+     **更正（2026-09-13，用户指出）：这不是新“三选一”——(A) 早就是已定案设计（未实施）**。
+     **状态核实**：`docs/zpass-final.md` §3 “Task.entry：actor 入口指针（**2026-09-05 定案**）”已拍板，至今**未实施**；
+     当前 drive 合成用的“同体 spawn 链反查”是过渡（§3 原文：“旧状态 = 跨函数永久拒；本决策切到 Task 存 entry，
+     永久拒作废”，“已决策，未实施”）。§3 实施清单（原文照抄）：
+     ① Sema `getZTaskInfo`：Task 合成加第 4 字段 `entry`（index 3；`meta:0/canceling:1/state:2` 不动）；
+     ② pass spawn 展开：init 序列加 entry store（callee 符号 → 擦除 → store）；
+     ③ pass drive 合成：callee 来源由“同体 spawn 链反查”改为“`task.entry` load”；同体链可退化为断言；
+     ④ Sema：用户 store `.entry` 拦截（clean error，有定位）；
+     ⑤ 零改动：`z_task_field_*` 常量、frame 版式、`spawn_alloc`（`@sizeOf` 自动 +1 ptr）、门卫、不变量；
+       附带收益：手撑 Task 字面量缺 `.entry` 即 “missing field” 编译错，天然防伪造。
+     类型 = 擦除签名 `*const fn (*anyopaque, *anyopaque, ?*anyopaque) ActorRet`；写入仅 `@spawn`（callee 静态
+     已知），读取仅 drive 合成（load → AIR `.call` **运行时 callee**，AIR/LLVM 天然支持）；读放行、写禁。
+     **一处隐性前提（§3 清单未列，实施时须对齐）**：§5.1 明写 “立即 call root actor（**无 arg**）”——擦除签名
+     的头前提是 **actor 的声明签名就是那三个指针**；而当前 z_fn 的 AIR 签名仍是“用户形参 + 3 隐藏指针”
+     （`worker` 的 `%0 = arg(bool,0)` 即证），合成调用也仍重传 `user_args`（值被忽略，形参已走帧）。
+     直接“擦除 + indirect call”会让实参与形参寄存器错位 ⇒ 实施 entry 时须同时把 actor 的声明签名
+     （或 trampoline）对齐。
+     **于是现在的实际选择是**：
+     - **(A) 照 §3 清单实施 Task.entry**（已定案设计；彻底解决 + 连带解锁跨函数 resume；代价 = 上述隐性前提
+       的签名对齐 + Task 版式 +1 ptr）；
      - **(B) 按类型反查 actor**（查全局 spawn 点 / z_fn 实例）：无需 ABI 变更，但要求“该 `Task(Meta,R,A)` 实例
        在整个程序中唯一实例化”（否则不可判定），不唯一的形状仍需拒。实现较脆（全局唯一性分析）。
-     - **(C) 定性为设计限制**：文档明确“`@resume` 的任务操作数必须 SSA 可达地追溯到 `try @spawn(...)`”，
-       `stress-100-tasks`/`task-alloc-count` 两例改为 by-design 拒绝（迁 `tests-reject/`），并向用户交代
-       这是 ABI 限制（最小惊讶原则下的一个“惊讶点”）。
+     - **(C) 放弃 §3 决策、改成文档化的设计限制**：明确“`@resume` 的任务操作数必须 SSA 可达地追溯
+       到 `try @spawn(...)`”，`stress-100-tasks`/`task-alloc-count` 两例改为 by-design 拒绝（迁 `tests-reject/`），
+       并向用户交代这是当前 ABI 限制（最小惊讶原则下的一个“惊讶点”）。
 
 ### G3 z_call 剩余 13 例的形状分类（2026-09-12，`--verbose-air` 实测）
 
