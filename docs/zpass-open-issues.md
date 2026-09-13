@@ -757,7 +757,7 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
      ③ pass drive 合成：callee 来源由“同体 spawn 链反查”改为“`task.entry` load”；同体链可退化为断言；
      ④ Sema：用户 store `.entry` 拦截（clean error，有定位）；
      ⑤ 零改动：`z_task_field_*` 常量、frame 版式、`spawn_alloc`（`@sizeOf` 自动 +1 ptr）、门卫、不变量；
-       附带收益：手撑 Task 字面量缺 `.entry` 即 “missing field” 编译错，天然防伪造。
+       附带收益：手搓 Task 字面量缺 `.entry` 即 “missing field” 编译错，天然防伪造。
      类型 = 擦除签名 `*const fn (*anyopaque, *anyopaque, ?*anyopaque) ActorRet`；写入仅 `@spawn`（callee 静态
      已知），读取仅 drive 合成（load → AIR `.call` **运行时 callee**，AIR/LLVM 天然支持）；读放行、写禁。
      **一处隐性前提（§3 清单未列，实施时须对齐）**：§5.1 明写 “立即 call root actor（**无 arg**）”——擦除签名
