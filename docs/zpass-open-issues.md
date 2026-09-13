@@ -992,6 +992,15 @@ store/remat/cond 块 ~6463-6546；一次构建即可把“哪一块拒绝”读�
 双模式全量复验：tests **367/367 ×2**；bug 80（Debug 78+2 / ReleaseFast 78+1+1，已知 `zfn-erru-cancel` 模式差）
 ——**无回归**。
 
+**同日再修订（`--verbose-air` 单例 AIR + 门位定位）**：原稿的“四道独立的门”作废 —— 这一族**真因只有一个**：
+comp 模型建立在“**站的子结果必须是 void** + 函数体只能有一个顶层 `ret_safe`（体尾、操作数为常量 `z_ret_value`）”
+这根柱子上（`6763` arm / `6859` loop / `7034` switch 三处同款 void 支柱 + `7113`/`7116`/`7117-7124` 单点常量尾返回）。
+四例实测落点：`zcall-in-if-return` = **`6708`**（else 臂无站）；`branch-promote-if-else` = **`6763`**（两臂各一站但子结果 `u32`）；
+`cancel-in-loop` = **`6859`**（同款）；`taggedunion-local-cross` = 顶层裸 `switch_br` 无准入且顶层无 `ret_safe`（`7113`）——
+它的 switch 是**尾容器**（臂内无站、两臂各自 `ret_safe`），故原“B 步 = switch 预定位”**不成立、作废**。
+⇒ 真正的瓶颈是 **D = 非 void 站结果的投递**（survey 准入 + 每出口返回 + resume 实参），且它是 A 家族大半的前置；
+新顺序：**D → C → A**。细节见 `docs/discussions/2026-09-13-container-admission-frontier.md`（已同步修订）。
+
 ### G3 z_yield 族（8 例）的形状分类（2026-09-13 夜，`--verbose-air` + `--debug-log z_lower` 实测）
 
 共同形状：**marker 在头部（或紧跟首条语句），尾巴是某类“尚未准入”的值形状**（与 z_call 族的“容器/环”

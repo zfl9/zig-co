@@ -1,69 +1,88 @@
-# 容器准入面：13 例 z_call 家族的四道门与推进顺序
+# 容器准入面：z_call 家族的真正瓶颈 = "void 结果 + 单一常量尾返回"
 
-日期：2026-09-13
-状态：**待用户裁定**（属 comp survey 准入面的架构放宽）
-证据来源：`--debug-log z_lower` 逐指令轨迹（`comp survey scan` / `comp plant bail`，2026-09-13 全量 bug 套件实测）
+日期：2026-09-13（**修订**：原稿把四例记为"四道独立的门"，经 AIR 实测后作废）
+状态：**已批准施工（用户 2026-09-13：按 B → D → C → A 全开；接受以 `assertLowered` 为安全网的增量放宽）**
+证据：`--verbose-air` 单例 AIR 实测 + `--debug-log z_lower` 逐指令轨迹 + 门位代码定位
 
 ---
 
-## 1. 背景：不是"一堵墙"，而是四道门
+## 0. 修订要点（先读这里）
 
-早先的账本把这一族记为"条件站／环内站／内层容器"，并估计是同一张路由表的问题。逐指令轨迹（`4c480df9` 引入）
-给出的是**四道彼此独立的门**，每道门都有自己的判据、成本与收益：
+原稿假设：`taggedunion-local-cross` 的死因是"顶层裸 `switch_br` 没走 `switch_site` 预定位"（即"B 步"）。
+**实测推翻**：它的 `switch_br` 是**尾容器**，臂里没有站（站在容器之前），两臂各自 `ret_safe` 不同的值。
+⇒ 它不是"预定位遗漏"，而是与其余三例同源：**comp 模型只支持 void 结果 + 单一常量尾返回**。
 
-| 门 | 判据（代码位置） | 在账例数 | 例 |
+四例（全部 `z_lower.zig` 门位实测）：
+
+| 例 | Zig 形状 | AIR 关键形状 | 死点门 |
 |---|---|---|---|
-| **A. 容器形状未识别** | 主扫描 `else` 分支：顶层 `block` 不匹配现有 8 种容器识别器 → 后续 `compRematOk(block)=false` → 拒 | **8** | `net-retry`、`shadowed-const-cross`、`labeled-block-break-zcall`、`opt-if-capture-orelse`、`multi-task-loop-zcall`、`control-while-opt-iter`、`zcall-switch-enum-payload`、`control-loop-continue-label` |
-| **B. 顶层裸 `switch_br`** | `switch_site` 只由**预定位**（wrap 形状）认领；裸顶层 `switch_br` 无人认领 → `compRematOk` 拒 | **1** | `taggedunion-local-cross` |
-| **C. `try`（错误臂含站）** | `.try` 不在准入表，也不是容器识别器（`catch` 有容器识别、`try` 没有） | **1** | `errdefer-cancel-cross` |
-| **D. 多个顶层 `ret_safe`** | `z_lower.zig:6335` `if (ret_inst != null) return .rejected;`（"单一 `z_ret_value` 常量"假设） | **3** | `branch-promote-if-else`、`zcall-in-if-return`、`cancel-in-loop` |
+| `zcall-in-if-return` | `if (flag) { const a = z_call leaf(1); return a; } return 0;` | `block{cond_br{ then:[z_call(u32), ret_safe(marker)], else:[br out] }}` + 尾 `ret_safe(<u32,0>)` | **6708** `Arms without sites -> other shapes`（else 臂无站） |
+| `branch-promote-if-else` | `if (f) r = z_call leaf(1) else r = z_call leaf(2); return r;` | 两臂各一站、**非 void**、结果汇入局部 `r` | **6763** `Pure shape: void children`（两臂都有站，但子结果 `u32` ✗） |
+| `cancel-in-loop` | 环体内 `acc += z_call leaf()` + 环内 cancel 早退 + 环后 `return acc` | 环容器 + **非 void** 子结果 | **6859** loop 分支同款 void 支柱 ✗ |
+| `taggedunion-local-cross` | 站之后尾部 `switch (s)` 各臂 `return` 各自的值 | 站**在容器之前**（顶层）；尾 `switch_br` 两臂各 `ret_safe`（`%28` 与常量 0） | 主扫描：顶层裸 `switch_br` 无准入（6451+ 区段），且顶层**无** `ret_safe`（7113 `z_ret == null`）|
 
-**关键更正**：D 门与容器无关 —— 这三例死在**第二个顶层 `ret_safe`** 上，是"每路径各一个结果值"的**投递**问题
-（装配器目前要求单一常量返回槽）。早先把它们归入"条件站"只对了一半：站确实在臂内，但真正被拒的是**多返回投递**。
+## 1. 真因（一个，不是四个）
 
-## 2. 现有容器识别器（A 门的"邻居"清单）
+`plantSurveyShape` 的全部形状模型建立在一个支柱上：**站的子结果必须是 void**，且**函数体内只能有一个顶层
+`ret_safe`、且必须位于体尾**（`z_ret` 单点、其操作数必须是常量 —— `7113`/`7116`/`7117-7124`）。
 
-`z_lower.zig:6345-6450` 的 `if (inst_tag == .block)` 分支依次尝试，命中即 `continue`（跳过容器、不进入站点集合）：
+对应代码：
 
-1. `guardOf`：安全断言块（单 cond + br-out 臂 + unreach 冷臂）
-2. `loopSiteOf`：顶层环容器（单 block 包单 loop）
-3. 预定位的 `switch_site.wrap`
-4. **单 cond 包裹块**（`body_len == 1` 且唯一成员是 `cond_br`）—— 即 Sema 常见的 `block{cond_br{...}}` 单层跳过
-5. `earlyExitOf`：首个站之前的单早退块
-6. `earlyRetOf`：早退容器展开识别（链长 > 1 / 非 arg 谓词源）
-7. `catchOf`：catch 容器（bnd-try-yield 双路汇聚）
-8. `pureFlowContainerOk`：纯流程容器（if 表达式/语句：纯数据、store、call，无 marker 无 ret）
+- `6763` arm 纯形状：`if (child_r_ty.toIntern() != .void_type) return .rejected;`（注释自述 "non-void -> sink/join"）
+- `6859` loop 同款：`if (loop_site.child_r_ty.toIntern() != .void_type) return .rejected;`
+- `7034` switch 同款：`if (arm.child_r_ty.toIntern() != .void_type) return .rejected;`
+- `7113`/`7116`：`survey.z_ret = ret_inst orelse return .rejected;` + "tail ret must sit at the tail"
+- `7117-7124`：arm 形状非 void 时，"ret operands must be constant" ⇒ `z_ret_value` 是**常量**槽
 
-⇒ **"站可位于容器内"这层其实已经开了一半**（8 种形状在跑）。A 门的 8 例是"形状落在识别器之外"，
-而不是"容器一律禁止"。
+⇒ 四例全部撞在这同一根柱子上：**非 void 站的"每路径各投递各自结果"（以及两臂结果的 join）没有实现**。
+所以原稿的"B 步（switch 预定位）"不成立 —— 该形状即便预定位成功，也仍然缺"臂内返回各自值"的投递。
+（`switchSiteOf` 支持的 switch 容器是"**臂内各一个站、子结果 void、臂尾 `br` 出容器**"的形状，与此例无关。）
 
-## 3. 风险与安全网（为什么可以小步放宽）
+## 2. 因此 D 才是瓶颈（且它同时是 A 家族大半的前置）
 
-- **`assertLowered` 是硬兜底**：任何放宽若让下行产出违反不变量的 body，`zassert` 会**回滚**并保留 marker
-  → 编译失败（= 现状），**不会错码**。放宽的代价上限是"白改一次"，不是"静默错码"。
-- **例外**：item 23（`@shuffle`/`@splat`）是**已知的错码路径**，其 walker 弃权是安全网，**不得**用本条论证去放开 ✗。
-- 每类放宽后用已建好的 tracer（`ZIG_CO_ZFLAGS="--debug-log z_lower"`）实测"死点是否前移"，再看是否转绿。
+D = **非 void 站结果的投递**，需要三件事：
 
-## 4. 推进顺序建议（窄 → 宽，每步独立验收）
+1. **survey 侧**：允许 arm/loop/switch 站的子结果非 void，并记录"该结果去哪里"（臂尾 `ret_safe(marker)` 直返 /
+   臂尾 `br(value)` 汇入 join / 容器后顶层继续用）。
+2. **装配侧**：段的边界不变（station 仍切段），但**返回值不再是单点常量** —— 每个出口各自 `ret_safe` 自己的
+   操作数（`z_ret_value` 从"单常量槽"变成"各出口的实参"）。
+3. **dispatch 侧**：resume 回到臂体时，marker 的实参（ResumeArg → 结果值）进入该臂的后续使用（同段 spill/remat
+   机制已能覆盖同段使用；跨容器边界的使用走帧槽，T2 的聚合准入已就位）。
 
-| 步 | 内容 | 覆盖 | 量级 | 触碰面 |
-|---|---|---|---|---|
-| **B** | 让顶层裸 `switch_br` 走 `switch_site` 预定位（与 wrap 形状同路） | 1 例 | S–M | 预定位 + 扫描跳过 |
-| **D** | 放开"单一常量返回"假设：每路径投递各自结果值 | 3 例 | M | 装配器尾部 + 投递 |
-| **C** | `try` 错误臂按 `catch` 容器同法处理（双路汇聚、错误臂含站） | 1 例 | M | 新增 `tryOf` 识别器 |
-| **A** | 8 例逐个比对"最近的识别器"并扩展（`labeled-block-break-zcall` 的带值 break、`control-*-label` 的环内标签/continue、`zcall-switch-enum-payload` 的 switch 臂、`net-retry`/`shadowed-const-cross` 的嵌套保险容器…） | 8 例 | 各自 S–M | 逐个识别器 |
+**收益**：直接解锁 4 例（`zcall-in-if-return`、`branch-promote-if-else`、`cancel-in-loop`、
+`taggedunion-local-cross`），并且是 A 家族里所有"站结果非 void"用例的前置（`zcall-switch-enum-payload`、
+`opt-if-capture-orelse` 等）—— **一次施工覆盖远多于 4 例**。
 
-**不建议**一次放宽整层：A 门 8 例的"最近的识别器"各不相同，合并施工会把 8 套语义混在一个提交里，
-验收时无法区分"哪套对了"。
+## 3. 现有容器识别器（A 家族的"邻居"清单，仍然有效）
 
-## 5. 与其它待办的关系
+`z_lower.zig:6345-6450` 顶层 `block` 依次尝试，命中即跳过容器、不进入站点集合：
 
-- **G1 mix（62 例，XL）不在本决策范围内** ✗：那是"z_fn 一体一原语"的另一堵墙（D1），放开容器不会顺带解决它。
-- **G5（2 例）／G6（1 例）** 亦不在本决策范围内（D2/D3）。
-- 本决策做完（若四步全落地）预计 **tests-bug 80 → 67**；剩余 62(G1) + 2(G5) + 1(G6) = 65 例全部等 D1/D2/D3。
+1. `guardOf`（安全断言块） 2. `loopSiteOf`（单 block 包单 loop） 3. 预定位 `switch_site.wrap`
+4. 单 cond 包裹块（`body_len==1` 且唯一成员 `cond_br`） 5. `earlyExitOf` 6. `earlyRetOf`
+7. `catchOf` 8. `pureFlowContainerOk`（**明确排除 ret/marker**："pure data, stores and calls, no markers or returns"）
 
-## 6. 待裁定的点
+⇒ A 家族的 8 例是"形状落在识别器之外"；其中带非 void 结果的会**先撞 D 的柱子**，所以施工顺序应为
+**D 先行 → 再 A 逐个补识别器**。
 
-1. 是否按 **B → D → C → A** 顺序开（每步独立提交 + 独立验收）？
-2. 还是只授权 **B**（最窄，1 例）先探路，看 tracer 与验收手感后再决定下一步？
-3. 是否接受"以 `assertLowered` 为安全网的增量放宽"这套方法论（即：可以放宽准入，错的下行会被自动回滚）？
+## 4. 安全网与验证手法（不变）
+
+- `assertLowered`（`zassert`）硬兜底：放宽准入若让下行产出违反不变量，会**回滚并保留 marker** ⇒ 编译失败（= 现状），
+  **不会错码**。唯一例外：item 23（`@shuffle`/`@splat`）是已知错码路径，**不得**据此放开 ✗。
+- 每步用 `ZIG_CO_ZFLAGS="--debug-log z_lower"` 看死点是否前移；`--verbose-air` 单例看精确形状（注意：全量 dump
+  很大，务必按 `# Begin Function AIR: <func>:` 行号定点抽取）。
+- 逐指令轨迹日志格式：`comp survey scan|tail func=… inst=… tag=…`；阶段日志：`comp plant func=…` / `comp plant bail … site=…`。
+
+## 5. 修订后的推进顺序
+
+| 步 | 内容 | 覆盖 | 量级 |
+|---|---|---|---|
+| **D** | 非 void 站结果投递（survey 准入 + 每出口返回 + resume 实参） | 4 例 + A 家族前置 | **L** |
+| **C** | `try` 错误臂按 `catch` 同法处理（`errdefer-cancel-cross`，臂内含站） | 1 例 | M |
+| **A** | 8 例逐个比对最近识别器（`labeled-block-break-zcall` 带值 break、`control-*-label` 环内标签/continue、`zcall-switch-enum-payload` switch 臂、`net-retry`/`shadowed-const-cross` 嵌套保险容器…） | 8 例 | 各自 S–M |
+| ~~B~~ | ~~顶层裸 `switch_br` 预定位~~ **作废**（该例真因是 D） | — | — |
+
+## 6. 与其它待办的关系
+
+- **G1 mix（62 例，XL）** 不在本范围（"z_fn 一体一原语"的另一堵墙，D1）。
+- **G5（2 例）/ G6（1 例）** 不在本范围（D2/D3）。
+- 做完 D + C + A 预计 `tests-bug` **79 → 66**（62 + 2 + 1 剩余全部等 D1/D2/D3）。
