@@ -840,6 +840,25 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
        所需（读放行、写禁）；实施面在 Sema 字段写路径（`storePtr`/字段指针分析），先侦察口径避免误伤对 Task
        其它字段的合法写入。
 
+26. **reject 守卫覆盖缺口（工具化清点，2026-09-13）**：新增 `work/tools/check-guard-coverage.sh`（守卫文案清单
+     vs `tests-reject/` 注解集合差；`-v` 列已覆盖项）。起因是 `@yield`/`z_call` 两个挂起原语里只钉了 `@yield`——
+     “有守卫、无钉子”这类洞靠记忆发现不了。首跑：**guards=30 covered=17 gaps=11 allowlisted=2**。
+     白名单 `work/tools/guard-coverage-allowlist.txt` 当前只收两条 AIR 形状 backstop（`z_call`/`z_spawn inner call
+     must be an instruction`，AstGen 的 operand 门先行，源码形状到不了）。
+     **待补钉（11 条，按价值排序）**：
+     - `@spawn args must be a tuple`（Sema:7446）、`@spawn target must return ResultType '{f}', found '{f}'`（Sema:7562）
+       —— `@spawn` 的两类常见误用；
+     - `z_call operand must be a function call`（AstGen:10407）、`z_call with method call syntax is not supported yet`
+       （AstGen:10410）—— `z_call` 的核心语法面；
+     - `cannot convert '{f}' to z_fn`（Sema:29272）；
+     - `z_fn cannot be exported`（AstGen:4296）、`z_fn cannot be variadic`（AstGen:4436）、
+       `z_fn must use auto calling convention`（AstGen:4300）—— 声明修饰符面；
+     - `z_fn callee must be a function`（Sema:7072）、`z_fn callee must be resolvable`（Sema:7068）、
+       `z_fn callee user return type not resolved yet`（Sema:7085）—— 疑为 Sema 内部/被 AstGen 门先占，
+       需探针确认后决定“补钉”或“入白名单”。
+     工具**尚未接入** `run-reject.sh`（缺口清零后再接，否则每次矩阵都会 FAIL）；接线点 = 该脚本尾部注解
+     对账调用旁边。
+
 ### G3 z_call 剩余 13 例的形状分类（2026-09-12，`--verbose-air` 实测）
 
 分类依据是各例 **root z_fn 的入场 AIR**（容器嵌套/marker 位置），不是错误串（错误串全部相同）：
