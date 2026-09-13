@@ -116,6 +116,29 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 > 历史记录（B1 修前，已不适用）：134 pass / 114 reject / 4 runfail / 68 crash；预算只影响
 > 崩溃可见度，`pass`/`reject`/`runfail` 三项与预算无关。
 
+---
+
+### 0.3 在账 83 例的优先级排序（2026-09-13，工作量/依赖口径）
+
+> 用于“bug 专题”排期：T1–T3 不需新裁定；T4 需机制扩展（部分已 booked）；T5 需用户拍板（见 §5.0 D1–D3）。
+> 档内按“价值 ÷ 工作量”排序。
+
+| 档 | 内容 | 例数 | 工作量 | 依赖 / 裁定 |
+|---|---|---|---|---|
+| T1 | `zfn-erru-cancel` 断言改指 `.canceled` | 1 | XS | 待 D5 一句批准 |
+| T2 | **值形状专题**：item 24（`optional-ptr-cross`、`opt-opt-ptr-cross`、`array-union-cross`）+ item 23（`vector-shuffle-splat`） | 4 | M（`leafNarrowGate`@947 + edge 分类器 + spill 三处咬合） | 无；item 24 已裁“NYI 待实现” |
+| T2.5 | **`z_call` 方法语法放宽**：callee 为 `.field_access` 时透传给 Sema 的 `Callee.field`（难点 = 隐藏三参算术要把隐式接收者算进去） | 0（能力项） | S–M | **已批**：排 T2 之后（2026-09-13）；入口与语义见 item 26 |
+| T3 | 独立杂项：`errdefer-cancel-cross`、`labeled-block-break-zcall`、`taggedunion-local-cross`、`shadowed-const-cross` | 4 | S–M / 例 | 无 |
+| T4 | 条件站 + 直返变体（item 22 方案 C 已 booked） | 4 | L | 重启需用户点头 |
+| T4 | 环内站：`cancel-in-loop`、`control-while-opt-iter`、`control-loop-continue-label`、`multi-task-loop-zcall` | 4 | L（恢复路要跳回环体内部） | 无裁定，同源“组合 lowering” |
+| T4 | 内层容器含站：`net-retry`（`shadowed-const-cross` 已计 T3） | 1 | M–L（`zEarlyRetOf` 硬禁臂内 marker） | 无 |
+| T5 | G1 一体一原语（z_call ∩ @yield） | 62 | XL（统一 leaf+comp 或 principled relaxation） | **D1** |
+| T5 | G5 `z_fn` 内 `@spawn` | 2 | L | **D2**（与 D1 同一张路由表） |
+| T5 | G6 cancel 回卷跳过 defer | 1 | M–L | **D3**（前置 = item 18 崩因） |
+
+合计：1 + 4 + 4 + 9 + 65 = **83** ✓（`shadowed-const-cross` 只计一次）。
+建议起手顺序：**T2 → T2.5 → T3 → T4 逐族 → T5（待拍板）**。
+
 ### 0.2 其余 suite
 
 | suite | 结果 |
@@ -851,6 +874,7 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
        后者的真实语义：门是**纯语法**的（callee 是 `.field_access` 即拒），所以 `z_call ns.helper(v)`（命名空间限定）
        与 `z_call s.m(v)`（方法）一样被拒，`const f = ns.helper; z_call f(v)` 可绕过（已探针实测）；
        注释声明放宽应发生在 Sema（`Callee.field` 已有接收者提升机制，难点是隐藏三参算术要把隐式接收者算进去）；
+       **放宽已获批为“T2.5 小专题”（2026-09-13，排 T2 之后）**，见 §0.3；
      - `@spawn args must be a tuple`（Sema:7446）、`@spawn target must return ResultType '{f}', found '{f}'`（Sema:7562）
        —— `@spawn` 的两类常见误用；
      - `cannot convert '{f}' to z_fn`（Sema:29272）；
