@@ -16,9 +16,9 @@
 
 ## 0. 当前水位
 
-### 0.1 `tests/`（367 例，forward，双模式全绿）
+### 0.1 `tests/`（368 例，forward，双模式全绿）
 
-当前水位（T2 值形状落地后）：**367 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
+当前水位（T2 值形状落地 + T1 断言对齐后）：**368 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
 **均为全量实测**，逐项一致）。
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
@@ -118,14 +118,14 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 
 ---
 
-### 0.2 在账 80 例的优先级排序（2026-09-13，工作量/依赖口径）
+### 0.2 在账 79 例的优先级排序（2026-09-13，工作量/依赖口径）
 
 > 用于“bug 专题”排期：T1–T3 不需新裁定；T4 需机制扩展（部分已 booked）；T5 需用户拍板（见 §5.0 D1–D3）。
 > 档内按“价值 ÷ 工作量”排序。
 
 | 档 | 内容 | 例数 | 工作量 | 依赖 / 裁定 |
 |---|---|---|---|---|
-| T1 | `zfn-erru-cancel` 断言改指 `.canceled` | 1 | XS | 待 D5 一句批准 |
+| T1 | ~~`zfn-erru-cancel` 断言改指 `.canceled`~~ **已完成（2026-09-13，D5 已批 (a)）** | 1 | XS | 用例转正为 `tests/zfn-erru-cancel.zig` |
 | T2 | **值形状专题**：item 24（`optional-ptr-cross`、`opt-opt-ptr-cross`、`array-union-cross`）+ item 23（`vector-shuffle-splat`） | 4 | M | **已实施（item 24 三例）；item 23 仍待做** |
 | T2.5 | **`z_call` 方法语法放宽**：callee 为 `.field_access` 时透传给 Sema 的 `Callee.field`（难点 = 隐藏三参算术要把隐式接收者算进去） | 0（能力项） | S–M | **已批**：排 T2 之后（2026-09-13）；入口与语义见 item 26 |
 | T3 | 独立杂项：`errdefer-cancel-cross`、`labeled-block-break-zcall`、`taggedunion-local-cross`、`shadowed-const-cross` | 4 | S–M / 例 | 无 |
@@ -145,7 +145,7 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 |---|---|
 | `tests-reject/`（36 例，reverse） | 36 REJECT / 0 其它，全绿 |
 | `tests-probe/` | 已退役（2026-09-12 分拣完毕；仅剩目录 README，无 suite 计数） |
-| `tests-bug/` | 80 例 triage inbox（G1 62 / G3 15 / G5 2 / G6 1，见其 README） |
+| `tests-bug/` | 79 例 triage inbox（G1 62 / G3 14 / G5 2 / G6 1，见其 README） |
 
 ---
 
@@ -371,7 +371,7 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
 | D2 | **z_fn 内 @spawn**（drive 层 spawn-in-zfn） | G5 **2** | 需要 drive 层支持“z_fn 体内创建子任务”：目前无 pass 认领含 @spawn 的 z_fn 体（leaf 禁 spawn、comp 要 z_call、drive 要 plain fn）——与本会话新发现（yield∩resume 的 z_fn 同样无人认领）同源 | §1 G5 + item 25 结案补充 | 与 D1 合并考虑（同一张路由表问题） |
 | D3 | **cancel 回卷跳过用户 defer**（item 17） | G6 **1**（runfail）+ item 18 崩溃现场 | (a) Sema 侧标记 defer 体；(b) pass 侧 drain 机制；(c) 文档化为限制。两者都需先解 item 18（命名空间扫描崩溃），现有实现保存在 `wip-drain-crash` / `wip-drain-bisect`（未 push） | item 17 / item 18 原文 | 先二分 item 18 的崩因再选修法；否则会重撞同一堵墙 |
 | D4 | **非标量值跨挂起**（item 24） | G3 z_yield **3** | 实现 = `leafNarrowGate` 放宽 + edge 分类器 + spill 三处协同 | item 24 + G3 z_yield 分类表 | 已裁 NYI；仅缺排期（bug 清完后专题） |
-| D5 | **`zfn-erru-cancel` 断言处置** | G3 z_yield **1**（runfail） | (a) 断言改指 `.canceled`（与运行时终态 / spec 5.5 一致，同 `cancel-basic` 前例）；(b) 改运行时使 `.done` 可读（与 5.5 互斥终态冲突） | item 25 + `tests-bug/README.md` G3 | 建议 (a) |
+| D5 | **`zfn-erru-cancel` 断言处置** | G3 z_yield **1**（runfail） | (a) 断言改指 `.canceled`（与运行时终态 / spec 5.5 一致，同 `cancel-basic` 前例）；(b) 改运行时使 `.done` 可读（与 5.5 互斥终态冲突） | item 25 + `tests-bug/README.md` G3 | **已裁（2026-09-13）：(a)**；实测该断言在 Debug 读未定义值（0xAA）判 FAIL、ReleaseFast 假通过 ⇒ 本就是 UB 依赖的假断言 ✗；规格依据 `zpass-final.md` L92/L198/L219（.canceled 与 .done 互斥）；用例已转正 |
 | D6 | **item 22（条件站非 void 子结果）+ `zcall-in-if-return`** | G3 z_call **13** | 已裁“方案 C：先记账”；重启需“臂形状认 straight 槽”四子项 | item 22 全文 | 保持 booked |
 | D7 | **item 23（`@shuffle`/`@splat` 跨挂起）** | **1** | walker 分支与下行修复必须同时落地（单独放行已实测为静默错码） | item 23 | 保持 booked |
 | D8 | **④ 用户 store `.entry` 拦截** | 0（硬化项） | Sema 字段写路径加守卫（读放行、写禁） | item 25 结案补充 | 已记账，暂不实施（用户裁定） |
