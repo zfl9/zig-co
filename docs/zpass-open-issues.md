@@ -16,9 +16,9 @@
 
 ## 0. 当前水位
 
-### 0.1 `tests/`（355 例，forward，双模式全绿）
+### 0.1 `tests/`（358 例，forward，双模式全绿）
 
-当前水位（G3 z_yield 族三例修复后）：**355 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
+当前水位（G3 z_resume 两例由 Task.entry 修好后）：**358 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
 **均为全量实测**，逐项一致）。
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
@@ -83,6 +83,15 @@
 > 已回退（登 item 23）；三个非标量跨挂起例经配对探针定性为**值规则 NYI**（`leafNarrowGate` 只准入标量
 > 跨挂起，见 G3 z_yield 小节分类表与 item 24）。
 >
+> 增量（2026-09-13 午，G3 z_resume 族清空）：+2 pass（`stress-100-tasks`、`task-alloc-count`）。
+> 根因不是叶子也不是调度，而是 **actor 身份没有载体**：驱动的 callee 必须静态已知，旧实现靠“同一体内
+> `try @spawn(...)` 的链式反查”解决，任务指针一旦过运行时容器（数组/字段/循环变量）就链断 → 驱动阶段
+> 静默放弃 → 全部 marker 泄漏。修法照 `docs/zpass-final.md` §3（2026-09-05 定案、漏实施）：`Task` 加第 4
+> 字段 `entry`（擦除的 actor 地址，spawn 写入、drive 读取），驱动改为**间接调用**（callee 类型 = 擦除签名，
+> `is_z_fn=false` ⇒ 只传 `(task, frame, result)` 三个指针，不再重传用户形参——同 ABI 收窄口径）；驱动输入集
+> 全部从**任务值类型**推导（帧偏移/状态 union/结果载荷/entry），因此任务指针来源任意。
+> 用例数 355→358（新增 `resume-task-in-array` 最小钉子）；tests-bug 85→83（G3 z_resume 2→0）。双模式全量均已复验。
+>
 > **note（ReleaseFast 全量）**：2026-09-13 夜复验：**352 pass / 0 reject / 0 runfail / 0 crash**
 > （本夜机制改动后的双模式对齐：`z_lower.zig` 叶子门容忍发散尾 + `llvm.zig` `genBody` 不丢发散尾的
 > 同体跟随者；Debug 侧为同树 344 全量 + 新例 kw，逐项一致）。上次复验 2026-09-12：342 pass
@@ -109,7 +118,7 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 |---|---|
 | `tests-reject/`（27 例，reverse） | 27 REJECT / 0 其它，全绿 |
 | `tests-probe/` | 已退役（2026-09-12 分拣完毕；仅剩目录 README，无 suite 计数） |
-| `tests-bug/` | 85 例 triage inbox（G1 62 / G3 20 / G5 2 / G6 1，见其 README） |
+| `tests-bug/` | 83 例 triage inbox（G1 62 / G3 18 / G5 2 / G6 1，见其 README） |
 
 ---
 
@@ -680,7 +689,7 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
      验收：三例转 PASS（kw）＋全量三套件双模式；并要求补齐边界探针（optional 跨、union 跨、结构体跨、
      向量值跨、以及“在挂起前算完只让标量跨”的对照）同绿，防止只修好一条路径。
 
-25. **`z_resume` 两例（`stress-100-tasks`、`task-alloc-count`）：卡在 plain fn 的驱动/派生合成（定性；2026-09-13）**：
+25. **`z_resume` 两例（`stress-100-tasks`、`task-alloc-count`）：已修（2026-09-13，Task.entry；两例已转正）**：
      `--debug-log z_lower` 实测确认**叶子侧无问题**：worker 的 `cfg survey: … yields=1 in_loopbody=false
      complete=true reason=none`（叶子路的 plant-ok）。而 `main` 这一 plain fn 的标记计数为
      `is_z_fn=false … spawn=2 resume=1`（stress-100-tasks）与 `spawn=1 resume=1`（task-alloc-count），
@@ -773,6 +782,10 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
      - **(C) 放弃 §3 决策、改成文档化的设计限制**：明确“`@resume` 的任务操作数必须 SSA 可达地追溯
        到 `try @spawn(...)`”，`stress-100-tasks`/`task-alloc-count` 两例改为 by-design 拒绝（迁 `tests-reject/`），
        并向用户交代这是当前 ABI 限制（最小惊讶原则下的一个“惊讶点”）。
+
+     **结案（2026-09-13 午）**：照 §3 实施完毕（`entry` 字段 + spawn 写入 + drive 间接调用，另按用户裁定把
+     用户形参从 actor ABI 彻底抹除——该项 codegen 侧已实现，见 `llvm.zig` `iterateParamTypes`/`airArg`）；
+     两例已转正至 `tests/`，另立最小钉子 `tests/resume-task-in-array.zig`。下面的定性/探针记录保留作历史。
 
 ### G3 z_call 剩余 13 例的形状分类（2026-09-12，`--verbose-air` 实测）
 

@@ -174,7 +174,7 @@ Frame(f) = {
 
 #### 5.4 @resume(t, arg)
 1. store arg → task.state = .resuming(arg)
-2. 经 `t.entry` 间接 call root actor（§2 决策；实施前为同体 spawn 链反查）→ 入口 dispatch（root frame.pc）→ 从恢复点继续
+2. 经 `t.entry` 间接 call root actor（§3 决策，2026-09-13 已实施）→ 入口 dispatch（root frame.pc）→ 从恢复点继续
    - 沿 z_call 链**递归下潜**（root→L1→L2→…→leaf，每级 actor 自己 dispatch 自己的 frame.pc）
    - 最终到上次 @yield 的 leaf 恢复点 → @yield 醒来消费 arg → .running → 继续
    - leaf 再 @yield → .yielded 上浮；或 return .done → 逐级上浮
@@ -393,8 +393,11 @@ defer/errdefer 体内 suspend（退出路径内联，挂起劫持返回路径；
 
 ### 5. 状态
 
-已决策，未实施。实施前提：keep-body（drive 合成重写时一并把 callee 来源换掉，不单独动现有 chunk 机器）。
-定案顺序见 §5.1。
+**已实施（2026-09-13）**。落地面：`Task` 第 4 字段 + `z_lower` spawn 写入 + drive 改为 `entry` load 后间接调用
+（驱动输入集全部从任务值类型推导：帧偏移/状态 union/结果载荷/entry）；用户形参从 actor ABI 彻底抹除本就在
+codegen 侧实现（`llvm.zig` `iterateParamTypes` 的 `zig_index` 跳越 + `airArg` 的 undef 回退），已核对对齐。
+同体 spawn 链反查已删除（`spawnMarkerThroughJoin` 随之退役）。两个在账用例（`stress-100-tasks`、
+`task-alloc-count`）转正，另立最小钉子 `tests/resume-task-in-array.zig`。
 
 ---
 

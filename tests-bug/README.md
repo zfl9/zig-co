@@ -5,7 +5,7 @@ tests-reject/ = by-design guards; tests/ = green; this directory = everything aw
 disposition. Follow-up topic: work each group below and either fix the compiler,
 pin the guard to tests-reject/, or repair the test.
 
-## Current status (2026-09-13): **85 files on the books**
+## Current status (2026-09-13): **83 files on the books**
 
 2026-09-12 graduation: `zcall-nested-3depth` moved to `tests/` once computed z_call
 arguments became expressible, followed by `zcall-post-early-ret-cross` once early-return
@@ -42,7 +42,7 @@ zcall-switch-promote zcall-two-in-expr zcall-void-result zfn-catch-cross-unwrap 
 zfn-comptime-type-zcall-cross zfn-const-catch zfn-erru-nested zfn-generic-nested-outer-cross
 zfn-print-multi zfn-try-call zfn-try-two-call
 
-### G3 marker NYI (20): `TODO (LLVM): z_* marker reached codegen`
+### G3 marker NYI (18): `TODO (LLVM): z_* marker reached codegen`
 z_lower backstop hits, by marker:
 - z_call (13): branch-promote-if-else cancel-in-loop control-loop-continue-label
   control-while-opt-iter errdefer-cancel-cross labeled-block-break-zcall
@@ -50,7 +50,6 @@ z_lower backstop hits, by marker:
   taggedunion-local-cross zcall-in-if-return zcall-switch-enum-payload
 - z_yield (5): array-union-cross opt-opt-ptr-cross optional-ptr-cross
   vector-shuffle-splat zfn-erru-cancel
-- z_resume (2): stress-100-tasks task-alloc-count
 
 The optional/union rows above (and any future "only scalars may cross a suspend" row) are **NYI**, not a
 design boundary: the project goal is that a plain `fn` becomes a `z_fn` by adding `@yield`/`z_call` and then
@@ -90,6 +89,13 @@ drain path that item 18 currently blocks. Verdict: runfail on `DeferD1Skipped` (
 exactly once, d2 was never registered so it must not run, terminal state `.canceled`).
 
 ### Recently retired
+- **stress-100-tasks -> tests/stress-100-tasks.zig & task-alloc-count -> tests/task-alloc-count.zig**
+  (2026-09-13, was G3 z_resume): the driver resolved the actor by walking the spawn chain from the resume
+  operand, so a task pointer that travelled through a runtime container (an array element, a loop
+  variable) lost the chain and the whole function silently kept its markers. The actor identity now
+  rides in the task head (`Task.entry`, the decision recorded in `docs/zpass-final.md` section 3) and the
+  drive calls through it, deriving frame offset, state union and result payload from the task type alone;
+  a minimal nail (`tests/resume-task-in-array.zig`) pins the container shape.
 - **cancel-basic -> tests/cancel-basic.zig** (2026-09-13, was G3): not a walker gap at all. The leaf
   rewrote `z_task` into `bitcast(task_arg)` while scanning only the top-level body, but
   `@task().canceling` keeps its z_task inside the if-arm's block -- the leaf reported `plant-ok`,
