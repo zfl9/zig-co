@@ -118,7 +118,7 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 
 ---
 
-### 0.3 在账 83 例的优先级排序（2026-09-13，工作量/依赖口径）
+### 0.2 在账 83 例的优先级排序（2026-09-13，工作量/依赖口径）
 
 > 用于“bug 专题”排期：T1–T3 不需新裁定；T4 需机制扩展（部分已 booked）；T5 需用户拍板（见 §5.0 D1–D3）。
 > 档内按“价值 ÷ 工作量”排序。
@@ -139,7 +139,7 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 合计：1 + 4 + 4 + 9 + 65 = **83** ✓（`shadowed-const-cross` 只计一次）。
 建议起手顺序：**T2 → T2.5 → T3 → T4 逐族 → T5（待拍板）**。
 
-### 0.2 其余 suite
+### 0.3 其余 suite
 
 | suite | 结果 |
 |---|---|
@@ -874,7 +874,7 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
        后者的真实语义：门是**纯语法**的（callee 是 `.field_access` 即拒），所以 `z_call ns.helper(v)`（命名空间限定）
        与 `z_call s.m(v)`（方法）一样被拒，`const f = ns.helper; z_call f(v)` 可绕过（已探针实测）；
        注释声明放宽应发生在 Sema（`Callee.field` 已有接收者提升机制，难点是隐藏三参算术要把隐式接收者算进去）；
-       **放宽已获批为“T2.5 小专题”（2026-09-13，排 T2 之后）**，见 §0.3；
+       **放宽已获批为“T2.5 小专题”（2026-09-13，排 T2 之后）**，见 §0.2；
      - `@spawn args must be a tuple`（Sema:7446）、`@spawn target must return ResultType '{f}', found '{f}'`（Sema:7562）
        —— `@spawn` 的两类常见误用；
      - `cannot convert '{f}' to z_fn`（Sema:29272）；
