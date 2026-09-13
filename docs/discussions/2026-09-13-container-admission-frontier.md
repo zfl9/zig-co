@@ -262,6 +262,49 @@ AIR：`%6 = z_call(anyerror!u32)` … `%14 = try(%6)`（体 = 错误臂：unwrap
 要点：需要与 `catchOf` 同构的 `tryOf` 识别器（`try` 的体只含错误臂，成功路继续）；错误臂内含 errdefer 调用 +
 提前返回，还会撞 `zEarlyRetOf` 的“臂内 marker 硬禁”同类约束。
 
+### 5.7 A 清单刷新：剩余全部是 D 家族；C 与 taggedunion 共享“臂内早返回容器”
+
+2026-09-13 用 tracer 逐个重测 7 例（容器准入四轮后的最新坐标），**全部仍旧 `plant bail site=survey`**：
+
+| 例 | 末条扫描 | 形状要点 |
+|---|---|---|
+| `taggedunion-local-cross` | `inst=40 tag=switch_br` | 顶层**裸** `switch_br`（无包块）+ 各臂 `ret_safe` |
+| `net-retry` | `inst=7 tag=block` | `catch` 容器内含站（T4）|
+| `opt-if-capture-orelse` | `inst=10 tag=block` | 见下 |
+| `multi-task-loop-zcall` | `inst=14 tag=block` | 环内含站（多任务）|
+| `control-while-opt-iter` | `inst=12 tag=block` | 见下 |
+| `zcall-switch-enum-payload` | `inst=11 tag=block` | switch 臂内无站变体 |
+| `control-loop-continue-label` | `inst=12 tag=block` | 环内 continue/label |
+
+两个实测 AIR（证明它们不是“准入没做对”，而是缺 D 的能力）：
+
+```zig
+// opt-if-capture-orelse: 站本身在 if 的某一条臂里，if 又被 void 块包住、两臂 br 回该块
+%10 = block(void, { %11 = is_non_null(%0); %22 = cond_br(%11, poi {
+        ... %16 = z_call(u32); %17 = store_safe(%6, %16); %18 = br(%10) },
+      poi { ... %20 = store_safe(%6, 9); %21 = br(%10) }) })
+// control-while-opt-iter: while 环内含站，环体又嵌一层 block，外层再包 block
+%12 = block(void, { %13 = loop(noreturn, { %14 = block(void, { load; is_non_null;
+        cond_br(... %33 = z_call(u32) ... %41 = br(%14) , ... %42 = br(%12) ) }) ; %44 = repeat(%13) }) })
+```
+
+⇒ 两例都需要 **arm/loop continuation**（D 本体），不是容器准入；**四轮容器准入已把可触达的小口子清完**
+（switch 流容器 / 直筒作用域块 / 守卫前导归一化 / P1 尾值 / dbg 延后发射，共转绿 4 例 + 2 钉子）。
+
+**新的归并结论（C 不是独立小活）**：`errdefer-cancel-cross` 与 `taggedunion-local-cross` 是**同一形状** ——
+“**臂内早返回的容器**”：
+
+| 例 | 容器 | 返回点 |
+|---|---|---|
+| `errdefer-cancel-cross` | `%14 = try(%6, { unwrap_errunion_err; store_safe(cleaned); wrap_errunion_err; call(returnError); `**`ret_safe(%11)`**` })` | 1 个 |
+| `taggedunion-local-cross` | `%40 = switch_br(%17, [.pair]=>{…`**`ret_safe(%28)`**`}, else=>{…`**`ret_safe(<u32,0>)`**`})` | N 个 |
+
+现有 `earlyRetOf`（`3922`）只认**一种**形状：`block` + 末条 `cond_br` + then 臂内单 `ret` + else 臂 `br` 回自己，且
+`ZEarlyRet` 只带**单个** `ret_payload`。因此可行切片 = **把 `earlyRetOf` 泛化为“早返回容器族”**：
+① 容器类型扩到 `switch_br`（N 臂各自返回）与 `try`（体返回）；② `ZEarlyRet` 的单个 payload 扩为
+“每返回站点一个 payload”列表；③ 发射侧（`emitSegFlow` 的 placeholder 展开：chain-head 派生 → 存 result →
+跳 DONE）按臂分支开。收益 = 2 例（C + `taggedunion-local-cross`），且为 `net-retry`（容器含站）打底。
+
 ## 6. 与其它待办的关系
 
 - **G1 mix（62 例，XL）** 不在本范围（"z_fn 一体一原语"的另一堵墙，D1）。
