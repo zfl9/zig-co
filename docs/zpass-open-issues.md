@@ -143,7 +143,7 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 
 | suite | 结果 |
 |---|---|
-| `tests-reject/`（31 例，reverse） | 31 REJECT / 0 其它，全绿 |
+| `tests-reject/`（36 例，reverse） | 36 REJECT / 0 其它，全绿 |
 | `tests-probe/` | 已退役（2026-09-12 分拣完毕；仅剩目录 README，无 suite 计数） |
 | `tests-bug/` | 83 例 triage inbox（G1 62 / G3 18 / G5 2 / G6 1，见其 README） |
 
@@ -868,18 +868,19 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
      “有守卫、无钉子”这类洞靠记忆发现不了。首跑：**guards=30 covered=17 gaps=11 allowlisted=2**。
      白名单 `work/tools/guard-coverage-allowlist.txt` 当前只收两条 AIR 形状 backstop（`z_call`/`z_spawn inner call
      must be an instruction`，AstGen 的 operand 门先行，源码形状到不了）。
-     **待补钉（11 条，按价值排序）**：
+     **待补钉（11 条，按价值排序；已补 7，余 4）**：
      - ~~`z_call operand must be a function call`（AstGen:10407）~~、~~`z_call with method call syntax is not supported yet`
        （AstGen:10410）~~ —— **已补钉（2026-09-13）**：`rej-zcall-operand-not-call.zig` / `rej-zcall-method-syntax.zig`。
        后者的真实语义：门是**纯语法**的（callee 是 `.field_access` 即拒），所以 `z_call ns.helper(v)`（命名空间限定）
        与 `z_call s.m(v)`（方法）一样被拒，`const f = ns.helper; z_call f(v)` 可绕过（已探针实测）；
        注释声明放宽应发生在 Sema（`Callee.field` 已有接收者提升机制，难点是隐藏三参算术要把隐式接收者算进去）；
        **放宽已获批为“T2.5 小专题”（2026-09-13，排 T2 之后）**，见 §0.2；
-     - `@spawn args must be a tuple`（Sema:7446）、`@spawn target must return ResultType '{f}', found '{f}'`（Sema:7562）
-       —— `@spawn` 的两类常见误用；
-     - `cannot convert '{f}' to z_fn`（Sema:29272）；
-     - `z_fn cannot be exported`（AstGen:4296）、`z_fn cannot be variadic`（AstGen:4436）、
-       `z_fn must use auto calling convention`（AstGen:4300）—— 声明修饰符面；
+     - ~~`@spawn args must be a tuple`（Sema:7446）~~、~~`@spawn target must return ResultType '{f}', found '{f}'`（Sema:7562）~~
+       —— **已补钉（2026-09-13）**：`rej-spawn-args-not-tuple.zig` / `rej-spawn-restype-mismatch.zig`；
+     - `cannot convert '{f}' to z_fn`（Sema:29272）—— 待探针（`@TypeOf(z_fn值)` 作类型再赋普通 fn，可能被上游门先拦）；
+     - ~~`z_fn cannot be exported`（AstGen:4296）~~、~~`z_fn cannot be variadic`（AstGen:4436）~~、
+       ~~`z_fn must use auto calling convention`（AstGen:4300）~~ —— **已补钉（2026-09-13）**：
+       `rej-zfn-{export,variadic,callconv}.zig`（`fnDeclInner` 入口守卫，声明即触发）；
      - `z_fn callee must be a function`（Sema:7072）、`z_fn callee must be resolvable`（Sema:7068）、
        `z_fn callee user return type not resolved yet`（Sema:7085）—— 疑为 Sema 内部/被 AstGen 门先占，
        需探针确认后决定“补钉”或“入白名单”。
