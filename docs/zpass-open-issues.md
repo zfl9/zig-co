@@ -611,7 +611,37 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
      3. 结果投递扩展：“D result delivery”（`z_lower.zig:~8563`）除常量 `z_ret_value` 外，允许**每臂从帧槽 load 再
         store 进 result 槽**（帧 load 跨重驱动稳定，属现有“后段纯数据”范畴，可 Ra-dup）；
         同时放宽 ~7098 那道「plain-arm 非 void 时 ret 操作数必须常量」的门。
-     値走内存、每臂自给自足，**不新增调度/标签**（这是本档最便宜的路径，拿 case 1 当第一颗钉子）。
+     值走内存、每臂自给自足，**不新增调度/标签**（这是本档最便宜的路径，拿 case 1 当第一颗钉子）。
+
+     **实测修正（2026-09-13 上午，已构建验证；实验改动已回退，无残留）**：
+     按上面的施工图动了四处（臂解码放行非 void + 吸收槽记录；尾部闸门；`pre_tail_code` 的 `.load` 例外；
+     臂段把结果槽指针传给子任务），构建通过，但 case 1 **仍拒**；插桩（survey 区里程碑 `log.debug`）
+     定位到真正的最后一道墙：
+
+     - **阻点是 `~6620` 的 “straight-line var promotion exclusion gate”**：
+       `if (survey.straight_allocs.items.len > 0 and (cond_owner != null or arm_sites.len != 0 or ...))
+       return .rejected;`
+       `var r: u32 = 0;` 正是 straight-line var（有 `alloc`）⇒ 与 cond 臂形状**互斥**。注释写的理由是：
+       “arm/loop/switch 那些装配不认识 straight 槽；缺少重写即悬垂（missing rewrites mean dangling）”——
+       因为 straight 变量的重写（`plantPrepare` 的 `straight_allocs` 那段）把 `alloc` 的用户换成挂在
+       **`z_main`（入口体）** 上的 `field_ptr`，而臂段是独立体，无法引用入口体的 SSA（SSA 不跨段）。
+       （绿例之所以没事：`branch-promote-*` 用的是 `const`，无 `alloc`，因此这条排除门从未被越过。）
+
+     - 所以 case 1 的真正修复 = **新特性：arm 形状认 straight 槽**，四个子项：
+       ① 帧布局：确认臂形状也把 `straight_allocs` 算进帧字段（待查，可能已无条件计）；
+       ② 入口存储：臂形状下 `store(槽, 常量)` 必须发到入口（现在纯形分区门只允许入口存 dbg 装饰）；
+       ③ 每臂重发射：被吸收的 `store` 必须在**臂段内**重发射，槽指针由段内帧重新推导
+          （`frame.field[var_base + ...]`，即臂装配要参与 straight 槽重写）；
+       ④ 非 void 子结果投递：要么“槽吸收”（子任务直接写 straight 槽），要么照顶层站点那套
+          （prologue 合成 `alloc(*R)` + 子调用后 `load`/`store`）；臂侧的结果载体（`carrier_result`）
+          已可现场推导，两种都能接。
+
+     - 顺带证伪/确认的门：`compRematOk` 经 `compPureData` **已包含 `.load`**，尾部 load 不在那里被拒；
+       纯形分区门的 `.load` 例外确实是必需的（改后不再在那里被拒）。
+     - 定位手法（复用）：`--debug-log z_lower` 只给你 `cfg survey:`（**CFG 调查**，不是形状判定）+
+       `func … is_z_fn=` + `leaf … plant-ok`；`plantSurveyShape` 的拒绝**静默无日志**，
+       `zassert … rollback` / `plant-arm` 是 plant 侧路标——要定位静默拒，直接在 survey 区插里程碑日志，
+       一次构建即可把范围裹到一个区间。
 
 23. **`@shuffle`/`@splat` 跨挂起形状：walker 弃权是安全网（已回退；2026-09-13 晨）**：`vector-shuffle-splat`
      的形状是「`var w: @Vector(4,u32) = @shuffle(...)` + `_ = &w` 强制成帧 + 恢复后读 `w[0]`」。walker 原本
