@@ -711,6 +711,53 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
      `MarkerLoc` 归属判定、或 marker remap 要求 spawn 侧任务值可直接引用）；再考虑容器元素
      的重新物化或提升。
 
+     **代码级根因（2026-09-13，已定位到门；未修）**：那道隐性前提就在 `decodeDriveChain`
+     （`z_lower.zig:~10865`）的最前面：
+
+     ```zig
+     const task_ref_idx = task_ref.toIndexAllowNone() orelse return false;
+     if (tagOf(sema, task_ref_idx) != .@"try") return false;   // 任务操作数必须是 try 值
+     const try_operand_idx = ...;
+     const spawn_marker = spawnMarkerThroughJoin(sema, try_operand_idx) orelse return false;
+     ```
+
+     即：驱动解码要求 `@resume` 的任务操作数是**同一体内 `try @spawn(...)` 的直接结果**，
+     并沿 spawn 链取出三样东西：
+     ① `result_ty`（从内层 `z_call` 的类型取）；
+     ② `callee_ref` + **spawn 侧原始用户实参**（合成体尾部的 “Re-call the actor (fresh `.call`:
+        callee + original user args + the hidden triple)”，`~11070`）——实参一项**后被证伪**（形参走帧，
+        见下“续查结论”①），真正必需的是 `callee_ref`；
+     ③ spawn marker（首次入场用）。
+
+     对照实证完全契合：绿例 `tests/stress-multi-task.zig` 是 `const ra = try @spawn(...)` → `try` 值 ✓；
+     红例 `zp-resume-arr-straight` 是 `@resume(tasks[0], .{})`（数组元素 load）✗ → `tag != .try` → 静默放弃。
+
+     **修法两族（方案选择，未定）**：
+     - **族 1（窄）**：只把 ①（`result_ty`）改为从任务值类型 `*@Task(R)` 上取——但 `callee` 仍需 spawn 链，
+       从任务值上拿不到，所以窄解包不住“任务指针过容器”的两例（已由“续查结论”确认并升级为下面的三选一）。
+     - **族 2（宽，真特性）**：让**帧携带用户形参**（spawn 时写入帧），驱动合成改为从帧/任务值自给自足——
+       该族已被续查部分吸收（形参本来就已走帧）；剩下的唯一缺口是 callee，见下面的架构三选一。
+
+     **续查结论（2026-09-13，已把问题缩到一个 ABI 事实）**：
+     ① 形参不需要 spawn 侧实参—`z_lower.zig:2765` 的 ABI 注释是权威：“resume re-calls leave parameter
+        slots undef, cross-suspend values must travel the frame”（形参一律走帧，重入传什么值都被忽略）；
+        另有 `params-take-frame`（`arg -> load` 重写，`~8059`/`~3312`）。所以合成体尾部把 `user_args` 原样重传
+        只是“顺手+类型正确”，不是必需；改为传 `undefined`（按形参类型）即可——**实参轴不是障碍**。
+     ② `result_ty` 也可从任务值类型 `*@Task(Meta, R, A)` 上取（不必进 spawn 链）——**结果类型轴不是障碍**。
+     ③ 真正的障碍是 **actor 身份（callee）**：`work/zig-src/lib/std/ztask.zig` 的
+        `Task(Meta, ResultType, ResumeArg) = struct { meta, canceling, state }` ——**任务对象里没有函数指针/
+        驱动入口**。所以“任务值可回溯到 spawn 链”是 ABI 强制的，不是实现选择。
+
+     **于是“任务指针过运行时容器”变成一个架构三选一（待裁定，不动手）**：
+     - **(A) 把驱动入口/actor 身份存进 Task**（spawn 时写入）：最干净、最通用（真正的 ztask C++ 版就是这么做的，
+       任务自带状态机入口）；代价是 **Task 布局/ABI 变更**（spec/端口对齐范围），需要先定“存什么”
+       （函数指针？索引？`fn (frame) void` 形式？）以及帧大小/对齐的连带影响。
+     - **(B) 按类型反查 actor**（查全局 spawn 点 / z_fn 实例）：无需 ABI 变更，但要求“该 `Task(Meta,R,A)` 实例
+       在整个程序中唯一实例化”（否则不可判定），不唯一的形状仍需拒。实现较脆（全局唯一性分析）。
+     - **(C) 定性为设计限制**：文档明确“`@resume` 的任务操作数必须 SSA 可达地追溯到 `try @spawn(...)`”，
+       `stress-100-tasks`/`task-alloc-count` 两例改为 by-design 拒绝（迁 `tests-reject/`），并向用户交代
+       这是 ABI 限制（最小惊讶原则下的一个“惊讶点”）。
+
 ### G3 z_call 剩余 13 例的形状分类（2026-09-12，`--verbose-air` 实测）
 
 分类依据是各例 **root z_fn 的入场 AIR**（容器嵌套/marker 位置），不是错误串（错误串全部相同）：
