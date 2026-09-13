@@ -951,6 +951,17 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
 下一步优先级建议（每项独立验证，不破现有水位）：条件站（架构级，与 G1 mix 同源：单原语识别面
 vs 组合 lowering 放宽）→ 环内站（最深）→ 杂项四例逐个。
 
+**2026-09-13 实测复核（`--debug-log z_lower`）**：杂项四例（`errdefer-cancel-cross`、`labeled-block-break-zcall`、
+`taggedunion-local-cross`、`shadowed-const-cross`）的失败模式**完全一致**——根 z_fn 的 `cfg survey` 都显示
+`complete=true reason=none`（叶子侧健康），但报错都是两处 `z_call marker reached codegen` ⇒ 真因是**合成（comp）
+lowering 静默放弃**，而非四套独立叶子缺口。因此：
+- 我先前把它们排在独立“T3 杂项”是**错的口径**：它们是 G3 z_call 家族的**杂项子集**，优先级应服从本表（条件站 →
+  环内站 → 杂项×4），且**先做诊断基建**（下表）；
+- **诊断基建（建议优先，低风险）**：comp 侧与 `.drive`/`.spawn` 合成的各放弃点一律 `return false` **不打日志**
+（见 `z_lower.zig:939-940` 的注释：“the comp side never uses todo; gates always reject with `return false`”），
+导致“停在哪个子步骤”只能靠读源码形状反推。在合成各 `return false` 前插 `log.debug`（或在入口打阶段名）后，
+上述四例、环内四例、条件站四例的诊断成本从“读形状”降为“读日志”。这是打开 T4/T5 的**先行条件**，不改变任何语义。
+
 ### G3 z_yield 族（8 例）的形状分类（2026-09-13 夜，`--verbose-air` + `--debug-log z_lower` 实测）
 
 共同形状：**marker 在头部（或紧跟首条语句），尾巴是某类“尚未准入”的值形状**（与 z_call 族的“容器/环”
