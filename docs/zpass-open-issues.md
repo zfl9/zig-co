@@ -644,6 +644,22 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
      验收：三例转 PASS（kw）＋全量三套件双模式；并要求补齐边界探针（optional 跨、union 跨、结构体跨、
      向量值跨、以及“在挂起前算完只让标量跨”的对照）同绿，防止只修好一条路径。
 
+25. **`z_resume` 两例（`stress-100-tasks`、`task-alloc-count`）：卡在 plain fn 的驱动/派生合成（定性；2026-09-13）**：
+     `--debug-log z_lower` 实测确认**叶子侧无问题**：worker 的 `cfg survey: … yields=1 in_loopbody=false
+     complete=true reason=none`（叶子路的 plant-ok）。而 `main` 这一 plain fn 的标记计数为
+     `is_z_fn=false … spawn=2 resume=1`（stress-100-tasks）与 `spawn=1 resume=1`（task-alloc-count），
+     驱动路（`z_lower.zig:11128` `.drive => tag == .z_resume or .z_cancel`，合成体发射器在 11090 一带）
+     **没有把它换掉** → `z_resume` marker 泄露到 codegen。
+     两例共同点（下一步的二分轴）：① `@resume` 都在**循环体**内、任务指针来自运行时容器/循环变量；
+     ② `@spawn` 侧形状异常——stress-100-tasks 有一个 `@spawn` 在 **for 环内**（数组 100 个任务），
+     task-alloc-count 的 `@spawn` 用**全局 allocator**（带 vtable 的 `var count_alloc`）且挂 `catch return`。
+     可复用的事实：`findUnskipped`（11168 一带）递归 DFS 覆盖 main/block/loop/cond 两臂，**switch 臂载荷
+     不覆盖**（有意保留基线的 residue），**深度上限 8**；`.drive`/`.spawn` 是按函数跑的独立阶段，
+     任一阶段静默放弃都会让该函数的所有 marker 全部留下（与本次观测一致）。
+     下一步（未做）：在 `.drive`/`.spawn` 合成的各 `return` 前插一行 `log.debug`，一次构建就能读出
+     “停在哪个子步骤”；或用探针把两轴拆开（把 `@resume` 换成直筒形状、把 spawn 移出环、把全局
+     allocator 换成字面 allocator）。
+
 ### G3 z_call 剩余 13 例的形状分类（2026-09-12，`--verbose-air` 实测）
 
 分类依据是各例 **root z_fn 的入场 AIR**（容器嵌套/marker 位置），不是错误串（错误串全部相同）：
