@@ -54,5 +54,11 @@ pub fn Task(
             /// Terminal state (mutually exclusive with `.done`; cooperative cancel finale).
             canceled,
         },
+        /// Drive entry (z-pass reserved, index 3): erased address of the root actor. `@spawn`
+        /// writes it and the drive synthesis (`@resume`/`@cancel`) loads it, so the task
+        /// carries its own actor identity and a driver needs no spawn chain in scope (the
+        /// data pointer does not name the actor). Reserved: user stores are rejected, reads
+        /// are harmless, and a hand-written task literal that misses it is a compile error.
+        entry: *const fn (*anyopaque, *anyopaque, ?*anyopaque) ActorRet,
     };
 }
