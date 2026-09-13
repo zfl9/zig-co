@@ -351,7 +351,33 @@ AIR：`%6 = z_call(anyerror!u32)` … `%14 = try(%6)`（体 = 错误臂：unwrap
    扩展** `nestedExitDataOk`（连同 unwrap/wrap err-union、`is_err`/`is_non_err`、`save_err_return_trace_index`），
    沿用 `loopArmDataOk`/`compScalarDataOk` 的“不动 `compPureData`”拆分风格 ✓。
 
-切片 ②（裸顶层 `switch_br`）未做。
+**切片 ②（裸顶层 `switch_br`）尝试后已回退（2026-09-13）** —— 机制按切片 ① 同构实现完毕（识别器扩到
+"各臂都交付的 `switch_br`"、准入入口、基于 `switchRewriteAll` 的臂重建），编译与单例探针侦察均通过 ✓，
+但**两个已知形状都到不了发射期** ✗ ⇒ 代码无任何可达用例 ⇒ 按纪律回退（`z_lower.zig` 回到 `674e4c09`
+的已验证状态 ✓，已确认磁盘编译器与已验证二进制一致 ✓）。两项阻碍：
+
+1. **`taggedunion-local-cross` 的 `.pair` 臂内含嵌套 `block`** ✗：识别器走到臂体成员序列
+   `… struct_field_val → dbg_var_val → block …` 时在 `block` 处弃权 ✗。臂内块 = §5.6 的“跨挂起块值物化 /
+   标签块 join”家族 ✗（与 `labeled-block-break-zcall` 同源 ✗），不是“准入放宽”能解的 ✗。
+2. **纯臂尾 switch 探针**（站位后 `switch (v) { 1 => return 10, 2 => return 20, else => return 30 }`）：
+   识别**通过** ✓（`nested-exit candidate inst=16 cases=2`，无 decline ✓），但随后被**更早的后扫描门**拒 ✗
+   —— 日志里连 `spill-registration`（`7770`）都未出现 ⇒ 拒绝点落在 `[扫描结束, 7770)` 窗口 ✗（候选：
+   `arm_sites` 相关臂门 `7180`/`7223`、`survey.switch_site == null` 门 `7500` 等；该窗口**仍非逐点 tracer** ✗）。
+   结论：要让切片 ② 有收益，须先给该窗口补 tracer 定位、再放宽对应门 ✗。
+
+**顺带确认的准入面事实（避免重复研究）**：
+
+- 臂体实际成员会包含 `struct_field_val`、`is_named_enum_value`、`tag_name`/`error_name`、`dbg_var_val` ✗；
+  其中 **`dbg_var_val` 不在 `isDbgDecoration`** ✗（后者只有 `dbg_stmt`/`dbg_empty_stmt` ✓）⇒ 需要另一个更宽口径的
+  谓词；**不建议改动 `isDbgDecoration` 本身** ✗（它被 dbg 重排逻辑（`plantPrepare`）复用）。`isAnyDbgDecoration`
+  式的“语句标记 + 变量绑定”分组是安全边界 ✓。
+- 纯谓词/转换（`is_named_enum_value` / `tag_name` / `error_name` / `is_err_ptr` / `sqrt` 族…）**未被 pass 任何
+  谓词收录** ✗（`compPureData`/`compRematOk`/`loopArmDataOk`/`compScalarDataOk` 都没有 ✗）；且
+  `enum_from_int`/`int_from_enum`/`error_from_int`/`int_from_error` 是 **ZIR** 标签而非 AIR ✗（AIR 层由
+  `intcast`/`trunc`/`bitcast` 承担 ✓，已在 `compPureData` 中 ✓）—— 照抄 ZIR 名会编译失败 ✗。
+- 臂准入的合适基座是 **`compRematOk` ∪ `earlyRetPure`** ✓（臂 = 逐段发射同类成员 ✓），再在它上面补
+  err-union 管道、call 族变体、聚合投影与纯谓词 ✓；`compRematOk` 已含 `store`/`store_safe`/`call`/`get_union_tag`
+  ⇒ 臂校验器不必重复列举这两族 ✓。
 
 ## 6. 与其它待办的关系
 
