@@ -16,9 +16,9 @@
 
 ## 0. 当前水位
 
-### 0.1 `tests/`（361 例，forward，双模式全绿）
+### 0.1 `tests/`（362 例，forward，双模式全绿）
 
-当前水位（G3 z_resume 两例由 Task.entry 修好后）：**361 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
+当前水位（Task.entry 实施 + 一批新钉子后）：**362 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
 **均为全量实测**，逐项一致）。
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
@@ -90,8 +90,10 @@
 > 字段 `entry`（擦除的 actor 地址，spawn 写入、drive 读取），驱动改为**间接调用**（callee 类型 = 擦除签名，
 > `is_z_fn=false` ⇒ 只传 `(task, frame, result)` 三个指针，不再重传用户形参——同 ABI 收窄口径）；驱动输入集
 > 全部从**任务值类型**推导（帧偏移/状态 union/结果载荷/entry），因此任务指针来源任意。
-> 用例数 355→361（两例转正 + 四个钉子：`resume-task-in-array`、`resume-cross-function`、`cancel-cross-function`、
-> `resume-task-in-struct`，覆盖任务指针的容器/形参/跨函数/取消变体）；tests-bug 85→83（G3 z_resume 2→0）。
+> 用例数 355→362（两例转正 + 五个钉子：`resume-task-in-array`、`resume-cross-function`、`cancel-cross-function`、
+> `resume-task-in-struct`、`resume-in-defer`，覆盖任务指针的容器/形参/跨函数/取消变体，以及“驱动层原语在
+> defer 内可用”（与 `@yield`/`z_call` 在 defer 内被禁形成对照；后两例的 defer 覆盖由 `tests-reject/` 新钉
+> `rej-defer-zcall`/`rej-errdefer-zcall` 补齐，reject 27→29）；tests-bug 85→83（G3 z_resume 2→0）。
 > 双模式全量均已复验（钉子入账后按 kw 复跑）。
 >
 > **note（ReleaseFast 全量）**：2026-09-13 夜复验：**352 pass / 0 reject / 0 runfail / 0 crash**
