@@ -577,6 +577,41 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
      并确认 cancel guard 在臂段头部（与 item 8 的 done-join cancel-cut 同判据）。
      风险与验证：属**发射层改动**（静默错码风险最高的一类），施工前先用 `--verbose-air` 把三例的入场 AIR
      逐一落盘对照，改后按单例 kw 验证 + 全量三套件回归；夜间单人不适合动，故本轮只定方向、不动代码。
+     **施工图（2026-09-13 上午：入场 AIR 对照 + 识别器代码定位；更正了先前“按尾巴形状推测”的门序）**：
+     三例入场 AIR 已落盘并逐一定位到“第一道门”——**三例都先撞同一道**，而不是各自独立的第一门：
+
+     | 案例 | 臂站 child 类型 | 第一道门 | 其后还有 |
+     |---|---|---|---|
+     | `branch-promote-if-else` | u32（非 void） | **非 void 子结果门**（`z_lower.zig:~6745`：`child_r_ty != .void_type -> rejected`） | **臂内后置码**：pure-scan 要求 br 紧跟 marker，而 Sema 在 marker 后发 `store_safe(槽, marker)` 再 br |
+     | `opt-if-capture-orelse` | u32 | 同上 | **臂站实参门**（`leaf(v)` 的 v 是臂内 `optional_payload`）+ **单臂 site**（else 臂无 marker） |
+     | `zcall-switch-enum-payload` | u32 | 同上 | 同上（`x` 是 `struct_field_val`；`.nop` 无 marker） |
+
+     关键事实（读码确定）：`z_call` marker 的 `ty_pl.ty` = **用户返回 R**，实参挂在 inner `.call` 上，3 个隐藏参数
+     Sema 填 `undefined`、**由 pass 合成**（`Sema.zig:7316 zirZCall`）。非 void 的**顶层站点**已有成套做法：pass 在
+     prologue 合成 `alloc(*R)` 当子结果指针（`z_lower.zig:~8043`），调用后 `load` 取回并 remap 使用者
+     （~9212-9250）。而**臂站没有这套**：`ZArmSite` 无 `alloc` 字段，调用处传 `null_opt`，且硬性要求 void 子结果。
+
+     施工分解（按依赖，逐档可验证）：
+     - **A1（必需，三例共用）非 void 臂站结果投递**：`ZArmSite` 加 `alloc`；prologue 为每个非 void 臂站合成
+       `alloc(*R)`；臂段调用改传该指针；调用后 `load` 并 remap marker 使用者（照拄顶层站点那套）。
+     - **A2（case 1）臂内后置码**：pure-scan 放行「marker 之后 ≤ 1 个 `store(槽, marker结果)` + dbg 装饰，然后 br」，
+       并把这段后置码**发射进臂段**（现状臂段不发射后置码）。值走提升槽（内存）——臂段尾仍可 `z_br(DONE)`，
+       因为 Sema 的 store 已把值落槽，“尾部 load + 结果投递”由 A1 路径解决，**无需 join 标签**。
+     - **A3（case 2/3）单臂 site**：`arm_sites.len == 1` 放行（另一臂需满足现有“后段纯数据”规则）。
+     - **A4（case 2/3）臂内派生实参**：站实参来自臂内 SSA def → 臂前段物化进帧槽/站在其处 load。
+
+     **A1+A2 的收敛设计（2026-09-13 上午，读发射侧后定）——“槽吸收”**：case 1 连 sink 槽/join 都不需要。
+     因为 Sema 在 marker 后紧跟的 `store(槽, marker)` 意味着**子结果可以直接写进那个槽**：pass 里已有同类先例
+     ——“pre-driven stations skip allocs: children write frame slots directly, zero alloc”（`z_lower.zig:~8043`）。
+     于是：
+     1. 臂解码：放行 `child_r_ty != void`，**当且仅当**该臂 marker 后置码 = `[dbg…] store(ptr, marker) [dbg…]` 且
+        块值为 void、块后尾巴是「`load(槽) → ret_safe`」；记下槽指针（“吸收”）。
+     2. 臂段：子结果指针 = `wrapOptional(bitcast(*anyopaque, 槽指针))`（不用新 alloc）；被吸收的 store 不发射
+        （否则 marker remap 后会变成 dangling）。
+     3. 结果投递扩展：“D result delivery”（`z_lower.zig:~8563`）除常量 `z_ret_value` 外，允许**每臂从帧槽 load 再
+        store 进 result 槽**（帧 load 跨重驱动稳定，属现有“后段纯数据”范畴，可 Ra-dup）；
+        同时放宽 ~7098 那道「plain-arm 非 void 时 ret 操作数必须常量」的门。
+     値走内存、每臂自给自足，**不新增调度/标签**（这是本档最便宜的路径，拿 case 1 当第一颗钉子）。
 
 23. **`@shuffle`/`@splat` 跨挂起形状：walker 弃权是安全网（已回退；2026-09-13 晨）**：`vector-shuffle-splat`
      的形状是「`var w: @Vector(4,u32) = @shuffle(...)` + `_ = &w` 强制成帧 + 恢复后读 `w[0]`」。walker 原本
