@@ -16,9 +16,9 @@
 
 ## 0. 当前水位
 
-### 0.1 `tests/`（362 例，forward，双模式全绿）
+### 0.1 `tests/`（367 例，forward，双模式全绿）
 
-当前水位（Task.entry 实施 + 一批新钉子后）：**362 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
+当前水位（T2 值形状落地后）：**367 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
 **均为全量实测**，逐项一致）。
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
@@ -118,7 +118,7 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 
 ---
 
-### 0.2 在账 83 例的优先级排序（2026-09-13，工作量/依赖口径）
+### 0.2 在账 80 例的优先级排序（2026-09-13，工作量/依赖口径）
 
 > 用于“bug 专题”排期：T1–T3 不需新裁定；T4 需机制扩展（部分已 booked）；T5 需用户拍板（见 §5.0 D1–D3）。
 > 档内按“价值 ÷ 工作量”排序。
@@ -126,7 +126,7 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 | 档 | 内容 | 例数 | 工作量 | 依赖 / 裁定 |
 |---|---|---|---|---|
 | T1 | `zfn-erru-cancel` 断言改指 `.canceled` | 1 | XS | 待 D5 一句批准 |
-| T2 | **值形状专题**：item 24（`optional-ptr-cross`、`opt-opt-ptr-cross`、`array-union-cross`）+ item 23（`vector-shuffle-splat`） | 4 | M（`leafNarrowGate`@947 + edge 分类器 + spill 三处咬合） | 无；item 24 已裁“NYI 待实现” |
+| T2 | **值形状专题**：item 24（`optional-ptr-cross`、`opt-opt-ptr-cross`、`array-union-cross`）+ item 23（`vector-shuffle-splat`） | 4 | M | **已实施（item 24 三例）；item 23 仍待做** |
 | T2.5 | **`z_call` 方法语法放宽**：callee 为 `.field_access` 时透传给 Sema 的 `Callee.field`（难点 = 隐藏三参算术要把隐式接收者算进去） | 0（能力项） | S–M | **已批**：排 T2 之后（2026-09-13）；入口与语义见 item 26 |
 | T3 | 独立杂项：`errdefer-cancel-cross`、`labeled-block-break-zcall`、`taggedunion-local-cross`、`shadowed-const-cross` | 4 | S–M / 例 | 无 |
 | T4 | 条件站 + 直返变体（item 22 方案 C 已 booked） | 4 | L | 重启需用户点头 |
@@ -145,7 +145,7 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 |---|---|
 | `tests-reject/`（36 例，reverse） | 36 REJECT / 0 其它，全绿 |
 | `tests-probe/` | 已退役（2026-09-12 分拣完毕；仅剩目录 README，无 suite 计数） |
-| `tests-bug/` | 83 例 triage inbox（G1 62 / G3 18 / G5 2 / G6 1，见其 README） |
+| `tests-bug/` | 80 例 triage inbox（G1 62 / G3 15 / G5 2 / G6 1，见其 README） |
 
 ---
 
@@ -779,6 +779,16 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
        故 T2 首批只需动 ①+②（＋槽语义），**不要顺手放宽 ③**——③ 是嵌套区域的独立边界，会连带打开嵌套槽语义
        （与 `plant-nested-*` 边框家族同层），应在首批验收后再单独评估。
        另：`spill_ty_of`（2325）已经把“每个被 spill 的 def 的类型”记下来了，所以槽大小/对齐改造有天然钩子。
+
+     **已实施（2026-09-13，`362b86de` + `8afda9b5`）**：①② 的 tag 白名单加上 `.optional/.@"union"/.@"struct"/.array/.vector`
+     五族（其余不动）。**未改用 `hasWellDefinedLayout`**：它是编译期序列化口径（`.opt_type => isPtrLikeOptional`、
+     `.error_union => false`），会把 `??*u32` 挡在外面。**下游零改动**：帧槽类型本就取 spill 值自身类型（2714-2715），
+     store/load 类型无关 ⇒ 三例一次通过。③ 嵌套分类器（2552-2557）**未动**。
+     验收：三例转正为 `tests/{optional-ptr,opt-opt-ptr,array-union}-cross-snapshot.zig`；另补 `tests/struct-value-cross.zig`
+     与 `tests/vector-value-cross.zig`。**向量值实测正确** ⇒ item 23 的坏路径只属于 `@shuffle`/`@splat` 形状，不是向量值本身
+     （`vector-shuffle-splat` 仍 REJECT，walker 弃权安全网未失效）✓。tests **362→367**（双模式 367/367）；
+     bug **83→80**（78 reject + 2 runfail = `cancel-defer-unwind` G6 + `zfn-erru-cancel` T1），无新 crash/runfail。
+     未准入保留：`error_union` 值跨挂起（保守）；③ 嵌套区域聚合值（与 `plant-nested-*` 同层，单独评估）。
 
 25. **`z_resume` 两例（`stress-100-tasks`、`task-alloc-count`）：已修（2026-09-13，Task.entry；两例已转正）**：
      `--debug-log z_lower` 实测确认**叶子侧无问题**：worker 的 `cfg survey: … yields=1 in_loopbody=false

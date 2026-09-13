@@ -5,7 +5,13 @@ tests-reject/ = by-design guards; tests/ = green; this directory = everything aw
 disposition. Follow-up topic: work each group below and either fix the compiler,
 pin the guard to tests-reject/, or repair the test.
 
-## Current status (2026-09-13): **83 files on the books**
+## Current status (2026-09-13): **80 files on the books**
+
+Three value-shape cases left this inbox: the leaf narrow gate used to admit only scalars, so a
+`?*u32`, a nested `??*u32` and an array of unions defined before a suspend and used after it
+degraded the whole leaf into marker leakage. The gate (and its isomorphic edge classifier)
+admits aggregates now, and the three cases plus two new struct/vector nails are in `tests/`.
+G3 is therefore 15, not 18.
 
 2026-09-12 graduation: `zcall-nested-3depth` moved to `tests/` once computed z_call
 arguments became expressible, followed by `zcall-post-early-ret-cross` once early-return
