@@ -660,6 +660,21 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
      “停在哪个子步骤”；或用探针把两轴拆开（把 `@resume` 换成直筒形状、把 spawn 移出环、把全局
      allocator 换成字面 allocator）。
 
+     **探针判定（2026-09-13，已做；三探针留在 `tests-probe/zp-resume-*.zig`，可提升为 tests-bug 最小复现）**：
+
+     | 探针 | 形状 | 结果 | 结论 |
+     |---|---|---|---|
+     | `zp-resume-plain-alloc` | = task-alloc-count，但用字面 allocator 且无 `catch return` | **PASS** | **allocator / 错误路轴洗清** |
+     | `zp-resume-arr-straight` | 任务指针存进数组，但 resume **全写成直筒**（无 for 环） | **REJECT** | **“任务指针过运行时容器”单独就足以触发** |
+     | `zp-resume-spawn-loop` | spawn 在 for 环内（3 任务），resume 直筒 | **REJECT** | 同族 |
+
+     于是两例（及 task-alloc-count）的真因归一为：**`@resume`/`@spawn` 的任务指针一旦经过运行时容器
+     （数组元素存/取），驱动合成就静默放弃 → `z_resume` marker 泄露**。对照绿例口径完全一致：
+     `tests/stress-multi-task.zig` 用 `ra..re` **五个独立局部**（从不经数组）→ 绿。
+     下一步：在驱动/派生阶段找“任务操作数必须是直筒局部”的那道隐性前提（候选：marker 定位/
+     `MarkerLoc` 归属判定、或 marker remap 要求 spawn 侧任务值可直接引用）；再考虑容器元素
+     的重新物化或提升。
+
 ### G3 z_call 剩余 13 例的形状分类（2026-09-12，`--verbose-air` 实测）
 
 分类依据是各例 **root z_fn 的入场 AIR**（容器嵌套/marker 位置），不是错误串（错误串全部相同）：
