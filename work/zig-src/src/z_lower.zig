@@ -4094,6 +4094,49 @@ fn catchOf(sema: *const Sema, block: Air.Inst.Index) bool {
     return true;
 }
 
+/// Purity rules shared by a flow container's own body (terminator excluded) and its arm
+/// bodies: pure data / dbg / store / call only, every branch targeting the container itself,
+/// no nested container / marker / return. Members are appended to `subtree` for the escape
+/// checks that follow.
+fn pureFlowBodyOk(
+    sema: *const Sema,
+    block: Air.Inst.Index,
+    body: []const Air.Inst.Index,
+    subtree: *std.ArrayListUnmanaged(Air.Inst.Index),
+    gpa: std.mem.Allocator,
+) Zcu.SemaError!bool {
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    for (body) |member| {
+        const tag = tags[@intFromEnum(member)];
+        switch (tag) {
+            .br => if (datas[@intFromEnum(member)].br.block_inst != block) return false,
+            .unreach => {},
+            .cond_br,
+            .block,
+            .loop,
+            .switch_br,
+            .loop_switch_br,
+            .ret,
+            .ret_safe,
+            .@"z_call",
+            .z_yield,
+            .z_spawn,
+            .z_resume,
+            .z_cancel,
+            .z_task,
+            => return false,
+            else => if (!compPureData(tag) and !isDbgDecoration(tag) and
+                tag != .dbg_var_ptr and tag != .dbg_var_val and tag != .dbg_arg_inline and
+                tag != .store and tag != .store_safe and tag != .call and
+                tag != .call_never_tail and tag != .call_always_tail and
+                tag != .call_never_inline) return false,
+        }
+        try subtree.append(gpa, member);
+    }
+    return true;
+}
+
 /// Pure flow container recognition (top-level blocks the main scan routes verbatim into the
 /// flow): a block whose body is pure data / dbg / store / call code plus the trailing
 /// conditional, every br targeting the block itself, no nested container / marker / return /
@@ -4115,49 +4158,47 @@ fn pureFlowContainerOk(
     const block_extra = view.extraData(Air.Block, datas[@intFromEnum(block)].ty_pl.payload);
     const container_body = borrowBody(sema, block_extra.end, block_extra.data.body_len);
     if (container_body.len == 0) return false;
-    const cond = container_body.at(container_body.len - 1);
-    if (tags[@intFromEnum(cond)] != .cond_br) return false;
-    const cond_extra = view.extraData(Air.CondBr, datas[@intFromEnum(cond)].pl_op.payload);
-    const then_body = borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
-    const else_body = borrowBody(
-        sema,
-        cond_extra.end + cond_extra.data.then_body_len,
-        cond_extra.data.else_body_len,
-    );
+    const terminator = container_body.at(container_body.len - 1);
+    const term_tag = tags[@intFromEnum(terminator)];
+    // A conditional joins two arms, a switch one per case plus the else; both branch back to
+    // the container carrying their values, so both ride the flow the same way. Other
+    // terminators (return / marker / nested container) are not flow containers.
+    if (term_tag != .cond_br and term_tag != .switch_br) return false;
     const gpa = sema.gpa;
+    var arm_bodies: std.ArrayListUnmanaged([]const Air.Inst.Index) = .empty;
+    defer arm_bodies.deinit(gpa);
+    if (term_tag == .cond_br) {
+        const cond_extra = view.extraData(Air.CondBr, datas[@intFromEnum(terminator)].pl_op.payload);
+        try arm_bodies.append(gpa, borrowBody(
+            sema,
+            cond_extra.end,
+            cond_extra.data.then_body_len,
+        ).get());
+        try arm_bodies.append(gpa, borrowBody(
+            sema,
+            cond_extra.end + cond_extra.data.then_body_len,
+            cond_extra.data.else_body_len,
+        ).get());
+    } else {
+        var case_iter = view.unwrapSwitch(terminator).iterateCases();
+        while (case_iter.next()) |switch_case| try arm_bodies.append(gpa, switch_case.body);
+        try arm_bodies.append(gpa, case_iter.elseBody());
+    }
     var subtree: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer subtree.deinit(gpa);
-    const bodies = [_]BodyRef{ container_body, then_body, else_body };
-    for (bodies, 0..) |body, body_idx| {
-        var scan = body.cursor();
-        while (scan.next()) |member| {
-            const tag = tags[@intFromEnum(member)];
-            switch (tag) {
-                .cond_br => if (body_idx != 0 or member != cond) return false,
-                .br => if (datas[@intFromEnum(member)].br.block_inst != block) return false,
-                .unreach => {},
-                .block,
-                .loop,
-                .switch_br,
-                .loop_switch_br,
-                .ret,
-                .ret_safe,
-                .@"z_call",
-                .z_yield,
-                .z_spawn,
-                .z_resume,
-                .z_cancel,
-                .z_task,
-                => return false,
-                else => if (!compPureData(tag) and !isDbgDecoration(tag) and
-                    tag != .dbg_var_ptr and tag != .dbg_var_val and tag != .dbg_arg_inline and
-                    tag != .store and tag != .store_safe and tag != .call and
-                    tag != .call_never_tail and tag != .call_always_tail and
-                    tag != .call_never_inline) return false,
-            }
-            try subtree.append(gpa, member);
-        }
+    if (!try pureFlowBodyOk(
+        sema,
+        block,
+        container_body.get()[0 .. @as(usize, container_body.len) - 1],
+        &subtree,
+        gpa,
+    )) return false;
+    for (arm_bodies.items) |arm_body| {
+        if (!try pureFlowBodyOk(sema, block, arm_body, &subtree, gpa)) return false;
     }
+    // The terminator reads inner values (the condition, the switch operand) like any other
+    // member, so it joins the subtree instead of counting as an outside user.
+    try subtree.append(gpa, terminator);
     var walker = FindWalker{ .sema = sema };
     const inst_count: u32 = @intCast(sema.air_instructions.len);
     for (subtree.items) |inner| {
@@ -6575,18 +6616,20 @@ fn plantSurveyShape(
         // Single-layer skip: the block body must hold exactly one cond_br; multi-statement
         // blocks try early-exit first (single pre-first-station block; post-station /
         // multi-block / non-early -> false as before, zero mutation).
+        // Pure flow containers ride the flow verbatim (already routed by the main scan):
+        // their conditional is internal flow, not an arm shape. Checked before the body
+        // length split: a single-member container (pure constants in both arms) is still
+        // that container, not an arm shape.
+        var is_pure_container = false;
+        for (survey.pure_containers.items) |pure_container| if (pure_container == inst) {
+            is_pure_container = true;
+            break;
+        };
+        if (is_pure_container) continue;
         const block_payload = datas[@intFromEnum(inst)].ty_pl.payload;
         const air_view = airViewOf(sema);
         const block_extra = air_view.extraData(Air.Block, block_payload);
         if (block_extra.data.body_len != 1) {
-            // Pure flow containers ride the flow verbatim (already routed by the main
-            // scan): their conditional is internal flow, not an arm shape.
-            var is_pure_container = false;
-            for (survey.pure_containers.items) |pure_container| if (pure_container == inst) {
-                is_pure_container = true;
-                break;
-            };
-            if (is_pure_container) continue;
             // Early-exit containers (expansion-table hits) stay out of cond_owner (cond emits
             // with the segment-flow expansion).
             var is_early_ret = false;
