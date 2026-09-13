@@ -231,6 +231,44 @@ z_fn worker(n: u32) u32 {
 此时已在序言发射，次序成立。零新增指令、零下游改动。`tests-bug/shadowed-const-cross.zig` 随之转正为
 `tests/shadowed-const-cross.zig`（tests 371→372、tests-bug 79→78、G3 14→13）。
 
+### 5.5b D-1 侦察（臂内直返）：两个目标例其实**不是同一道门**（2026-09-13）
+
+按 §5.7 结论开工 D-1（“臂内后段 arm continuation”）。精读臂机器（`cond_owner` 区段 `6988-7100`）后发现：
+`zcall-in-if-return` 与 `branch-promote-if-else` 撞的是**不同**的门 ✗，只有前者属“臂内直返” ✓。
+
+**臂站（arm site）现状的四条硬约束（`6988-7098`）**：
+
+1. `7000`：**每条臂都必须有且仅有一个 marker**（`const pos = found orelse return .rejected; // Arms without sites` ✗）；
+2. `7055`：**子结果必须 void**（`// Pure shape: void children (non-void -> sink/join…)` ✗）；
+3. `7062-7071`：臂体纪律 —— marker 前只准 dbg ✓，marker 后**只准紧邻一条 `br`**
+   （`if (tag == .br) { if (k != pos + 1) return .rejected; }` 与 `if (k > pos) return .rejected;` ✗）；
+4. `7098`：**必须恰好 2 条臂站**（`arm_sites.items.len != 2` ✗）。
+
+**`zcall-in-if-return`**（本轮实测 ✓）：`if (flag) { const a = z_call leaf(1); return a; } return 0;`
+AIR：顶层 = `[…, block(6) = cond_br(flag, then={marker; ret_safe(a)}, else={}), dbg_stmt(15), ret_safe(16)]` ✓
+（尾走查确实以 `ret_safe(16)` 收尾 ✓ ⇒ **不是** `7405` 那道门 ✗）。
+它撞两道门 ✗：else 臂无 marker（`7000` ✗）+ then 臂 marker 之后跟 `ret_safe`（`7069` ✗）。
+⇒ 需要 **(a) 允许“无站臂”** ✓（单臂条件站 ✓）+ **(b) 允许臂内 `ret`/`ret_safe` 作为投递** ✓。
+
+**`branch-promote-if-else`**（tests-bug 版 ✓）：`var r: u32 = 0; if (flag) { r = z_call leaf(1); } else { r = z_call leaf(2); } return r;`
+两条臂**都有** marker ✓，但 `leaf` 返回 `u32` ⇒ **子结果非 void** ✗（`7055` ✗）且臂体为 `[marker, store(r,·), br]` ✗（`7069` ✗）。
+⇒ 它需要的是 **“臂内非 void 站 + 臂内 store”** ✗ —— 与 `zcall-in-if-return` **不是同一能力** ✗
+（现有 sink/join 路径只服务“顶层 sink 站”✓：`7398` 要求 `arm_sites==2 && pre_station_count==1 && sites==1` ✓）。
+
+**切片重排（D-1a / D-1b）**：
+
+- **D-1a（= 原 D-1）** ✓：放 `7000`（允许一臂无站 ✓）+ `7069`（允许 marker 后跟“仅 dbg 的尾 + 单条 `ret`”✓）；
+  发射侧把臂内 `ret` 重写成 `[store(result_ptr, 操作数), z_br(done_id)]` ✓（与切片 ① 的 `rewriteNestedExit` @`4520` 同构 ✓；
+  其中被切片 ② 回退掉的那半（臂重建 `rewrittenNestedArm` ✗）可重新引入 ✓）。收益 = `zcall-in-if-return` **1 例** ✓；
+  它**有顶层 ret** ✓ ⇒ 不依赖已搁置的“尾 ret 决策” ✗✓。
+- **D-1b（新切出）** ✓：臂内**非 void 站**（子结果非 void ✓ + 臂内 `store` 消费 ✓）。需要“臂内子结果 → 臂内值流”的
+  存活性/投递处理 ✗（`7055` 注释已说明它被归到 sink/join ✗，而那条路只覆盖顶层 sink ✓）。收益 = `branch-promote-if-else` ✓
+  （tests-bug 版 ✓）+ 为 `net-retry` / `zcall-switch-enum-payload` 打底 ✓。
+
+**D-1a 发射侧可用素材** ✓：`ZArmSite.marker_pos`（`1074` ✓；赋值点 `1356`/`1472`/`1597` ✓）= 臂内 marker 位置 = 重写拆分点 ✓；
+`rewriteNestedExit`（`4520` ✓，含 `sema.addExtra`/`setPayload` 与 body 重建惯用法 ✓）；`emitSegFlow` 的臂 placeholder 展开 ✓；
+`assertLowered` 安全网（`~10485` ✓）。
+
 ### 5.6 两个 T3 残余的形状（2026-09-13 侦察，尚未施工）
 
 **`labeled-block-break-zcall`**（tracer：`comp survey scan … inst=6 tag=block` 后 `plant bail site=survey`）——
