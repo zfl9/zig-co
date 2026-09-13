@@ -882,8 +882,11 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
        ~~`z_fn must use auto calling convention`（AstGen:4300）~~ —— **已补钉（2026-09-13）**：
        `rej-zfn-{export,variadic,callconv}.zig`（`fnDeclInner` 入口守卫，声明即触发）；
      - `z_fn callee must be a function`（Sema:7072）、`z_fn callee must be resolvable`（Sema:7068）、
-       `z_fn callee user return type not resolved yet`（Sema:7085）—— 疑为 Sema 内部/被 AstGen 门先占，
-       需探针确认后决定“补钉”或“入白名单”。
+       `z_fn callee user return type not resolved yet`（Sema:7085）—— **定性：入白名单**。三者同属
+       `zCalleeUserRetTy`（`Sema:7059-7086`）的回退链（func → owner_nav → generic_owner），作者 doc 自述
+       “All miss -> compile error (**should never happen**: z_fn declarations always pass funcCommon
+       registration)”；且上游 `z_call callee must be a z_fn`（7343/7351）与 `@spawn target must be a z_fn`
+       已先拦，源码形状到不了 ⇒ 已写入 `work/tools/guard-coverage-allowlist.txt`。
      工具**尚未接入** `run-reject.sh`（缺口清零后再接，否则每次矩阵都会 FAIL）；接线点 = 该脚本尾部注解
      对账调用旁边。
 

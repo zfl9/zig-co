@@ -4,3 +4,6 @@
 # A gap that is merely "not written yet" does not belong here: it stays reported.
 z_call inner call must be an instruction # Sema AIR-shape backstop: AstGen rejects a z_call operand that is not a call first
 z_spawn inner call must be an instruction # same backstop, on the @spawn side
+z_fn callee must be resolvable # zCalleeUserRetTy fallback chain; its own doc says a miss "should never happen" since z_fn declarations always register, and "z_call callee must be a z_fn" / "@spawn target must be a z_fn" fire first
+z_fn callee must be a function # same lookup, second step of the same unreachable chain
+z_fn callee user return type not resolved yet # same lookup, final step of the same unreachable chain
