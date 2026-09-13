@@ -173,7 +173,7 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 | T1 | ~~`zfn-erru-cancel` 断言改指 `.canceled`~~ **已完成（2026-09-13，D5 已批 (a)）** | 1 | XS | 用例转正为 `tests/zfn-erru-cancel.zig` |
 | T2 | **值形状专题**：item 24（`optional-ptr-cross`、`opt-opt-ptr-cross`、`array-union-cross`）+ item 23（`vector-shuffle-splat`） | 4 | M | **已实施（item 24 三例）；item 23 仍待做** |
 | T2.5 | **`z_call` 方法语法放宽**：callee 为 `.field_access` 时透传给 Sema 的 `Callee.field`（难点 = 隐藏三参算术要把隐式接收者算进去） | 0（能力项） | S–M | **已批**：排 T2 之后（2026-09-13）；入口与语义见 item 26 |
-| T3 | 独立杂项：~~`errdefer-cancel-cross`（`try` 体返回）~~ **已完成（2026-09-13，切片 ①，机制见施工图 §5.8）**、`taggedunion-local-cross`（`switch_br` 各臂返回，切片 ② **尝试后回退**：阻碍 = 臂内嵌套 `block` ✗ + 后扫描门窗口未定位 ✗，见 §5.8）、`labeled-block-break-zcall`（带值块 join，§5.6） | 2 | M | 无；切片 ① = 嵌套早返回就地重写，容器照原样发射；切片 ② 与 `labeled-block-break-zcall` **同源（臂内块）** |
+| T3 | 独立杂项：~~`errdefer-cancel-cross`（`try` 体返回）~~ **已完成（2026-09-13，切片 ①，机制见施工图 §5.8）**、`taggedunion-local-cross`（`switch_br` 各臂返回，切片 ② **已搁置**：根因**已确定** = `7405`「survey 必须有顶层 ret」（与准入/识别器无关 ✗），需 A/B/C 方案之一，见 §5.8）、`labeled-block-break-zcall`（带值块 join，§5.6） | 2 | M | 无；切片 ① = 嵌套早返回就地重写，容器照原样发射；切片 ② 待“无顶层 ret”方案拍板 |
 | T4 | 条件站 + 直返变体（item 22 方案 C 已 booked） | 4 | L | 重启需用户点头 |
 | T4 | 环内站：`cancel-in-loop`、`control-while-opt-iter`、`control-loop-continue-label`、`multi-task-loop-zcall` | 4 | L（恢复路要跳回环体内部） | 无裁定，同源“组合 lowering” |
 | T4 | 内层容器含站：`net-retry` | 1 | M–L（`zEarlyRetOf` 硬禁臂内 marker） | 无 |
