@@ -3734,6 +3734,13 @@ const ZEarlyRet = struct {
     tasks: std.ArrayListUnmanaged(Air.Inst.Index),
 };
 
+/// Nested early-return container (see nestedExitOf): the container is emitted verbatim, so a
+/// value-carrying container keeps a single definition; only its nested ret is rewritten at
+/// emission (rewriteNestedExit).
+const NestedExit = struct {
+    container: Air.Inst.Index,
+};
+
 /// Recognize safety-assertion blocks (guard blocks) (read-only, zero mutation; other
 /// shapes -> false). Shape: a block wrapping a single cond, one arm a single br, the
 /// other arm ending with unreach (cold-path divergence); both arms flat (no nested
@@ -3900,6 +3907,76 @@ fn thenHasBody(sema: *const Sema, cond: Air.Inst.Index) bool {
         return true;
     }
     return false;
+}
+
+/// Recognize a nested early-return container (read-only, zero mutation; non-shapes -> null,
+/// the caller rejects as-is): a `.@"try"` whose body is the error road and ends with a ret of
+/// the function's return value, with the success road carrying on outside. The allowlist is
+/// the early-ret arm allowlist (pure data, stores, the ordinary call family) with suspends
+/// banned: the container keeps its own control flow, but its error road must not reach a
+/// station (there is no child frame to set up there). Emitting the container verbatim is what
+/// keeps the value single-defined, so the delivery cannot ride earlyRetOf: its expansion
+/// replaces the container and drops the else-arm operand, which loses the value, while the
+/// result slot only exists during emission. The ret operand needs no type check here - a ret is
+/// typed by Sema to the declared return type, which is the result slot type by construction.
+fn nestedExitOf(sema: *const Sema, container: Air.Inst.Index) ?NestedExit {
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    if (tags[@intFromEnum(container)] != .@"try") return null;
+    const data = datas[@intFromEnum(container)].pl_op.payload;
+    const extra_items = sema.air_extra.items;
+    // Extent check (same as assertChildren): a payload that runs off the table means the
+    // instruction was retagged by an earlier rewrite, and reading through it would walk
+    // recycled bytes. Rejecting is a decline, never a false admit.
+    if (data >= extra_items.len) return null;
+    const body_len: u32 = extra_items[data];
+    if (@as(u64, data) + 1 + body_len > extra_items.len) return null;
+    const body = borrowBody(sema, data + 1, body_len);
+    log.debug("nested-exit candidate inst={} body_len={}", .{ @intFromEnum(container), body_len });
+    var found_ret = false;
+    var scan = body.cursor();
+    while (scan.next()) |member| {
+        if (@intFromEnum(member) >= tags.len) return null;
+        const tag = tags[@intFromEnum(member)];
+        if (isDbgDecoration(tag)) continue;
+        if (tag == .ret or tag == .ret_safe) {
+            if (found_ret) return null; // one delivery road per container
+            found_ret = true;
+            continue;
+        }
+        if (found_ret) return null; // delivery must end the body
+        if (tag == .@"z_call" or tag == .z_yield or tag == .z_spawn or tag == .z_resume or
+            tag == .z_cancel) return null;
+        if (!nestedExitDataOk(tag) and tag != .store and tag != .store_safe and
+            tag != .call and tag != .call_never_tail and tag != .call_always_tail and
+                tag != .call_never_inline)
+        {
+            log.debug("nested-exit decline tag={s} member={}", .{ @tagName(tag), @intFromEnum(member) });
+            return null;
+        }
+    }
+    if (!found_ret) return null;
+    return .{ .container = container };
+}
+
+/// Nested early-return body admission (see nestedExitOf): the early-ret allowlist plus the
+/// error-union plumbing a fallible-call road is made of - the try body unwraps the error it
+/// delivers. Kept out of compPureData so the other gates' admission surface stays unchanged
+/// (same surgical split as loopArmDataOk / compScalarDataOk).
+fn nestedExitDataOk(tag: Air.Inst.Tag) bool {
+    return earlyRetPure(tag) or switch (tag) {
+        .unwrap_errunion_err,
+        .unwrap_errunion_payload,
+        .wrap_errunion_err,
+        .wrap_errunion_payload,
+        .is_err,
+        .is_non_err,
+        // Valueless error-trace bookkeeping: every other survey gate already walks past it
+        // (isSegTop), so emitting it inside the container body changes nothing.
+        .save_err_return_trace_index,
+        => true,
+        else => false,
+    };
 }
 
 /// Early-exit container predicate-chain allowlist (read-only; RefWalker already covers
@@ -4389,6 +4466,17 @@ fn segFlowHolds(
 ) bool {
     for (segment) |member| {
         if (member == inst) return true;
+        // Nested early-return container: the body is emitted at the container's own emission
+        // point, so its members are reachable exactly where the container is. "Later segment"
+        // membership is therefore the container's, and dominance still holds: a body operand
+        // referring to an earlier value gets the same frame-load remap the container does.
+        for (survey.nested_exits.items) |nested_exit| {
+            if (nested_exit.container != member) continue;
+            const data = dataOf(sema, member).pl_op.payload;
+            const body_len: u32 = sema.air_extra.items[data];
+            var body_scan = borrowBody(sema, data + 1, body_len).cursor();
+            while (body_scan.next()) |body_member| if (body_member == inst) return true;
+        }
         var is_early_ret = false;
         for (survey.early_rets.items) |early_ret| {
             if (early_ret.block == member) {
@@ -4422,6 +4510,46 @@ fn inEarlyRetChain(sema: *const Sema, survey: *const PlantSurvey, inst: Air.Inst
     return false;
 }
 
+/// Deliver a recognized nested early return (see nestedExitOf): rebuild the container body
+/// with every ret replaced by a store of its operand into the result slot plus a static jump
+/// to DONE, then hand the container back for verbatim emission. No new label and no join: the
+/// diverging road leaves through the dispatch table (a z_br is a computed jump, valid from
+/// inside a nested body - the same mechanism earlyRetOf's expansion uses inside its arms),
+/// while the other road falls through as before. Rebuilding needs offset handles: the appends
+/// below grow the instruction table, so a bound body slice would dangle (see BodyRef).
+fn rewriteNestedExit(
+    sema: *Sema,
+    writer: *LowerWriter,
+    container: Air.Inst.Index,
+    result_ptr: ?Air.Inst.Ref,
+    done_id: u32,
+    gpa: std.mem.Allocator,
+) Zcu.SemaError!void {
+    const data = dataOf(sema, container).pl_op.payload;
+    const body_len: u32 = sema.air_extra.items[data];
+    const body = borrowBody(sema, data + 1, body_len);
+    var items: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer items.deinit(gpa);
+    var scan = body.cursor();
+    while (scan.next()) |member| {
+        const tag = tagOf(sema, member);
+        if (tag != .ret and tag != .ret_safe) {
+            try items.append(gpa, member);
+            continue;
+        }
+        const operand = dataOf(sema, member).un_op;
+        if (operand != .void_value) {
+            const slot = result_ptr orelse gateFail("non-void nested early-ret requires the result pointer"); // The prologue / admission predicate guarantees it
+            try items.append(gpa, try writer.appendStore(slot, operand));
+        }
+        try items.append(gpa, try writer.appendZBr(done_id));
+    }
+    const new_extra = try sema.addExtra(Air.Try{ .body_len = @intCast(items.items.len) });
+    try sema.air_extra.ensureUnusedCapacity(gpa, items.items.len);
+    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(items.items));
+    setPayload(sema, container, new_extra);
+}
+
 /// Segment-flow expansion: splices a pure instruction list into the emission
 /// stream, expanding early-return predicate chains at their expansion points.
 /// Everything but the list arrives via ctx (unwrapped at the header); the list
@@ -4436,12 +4564,26 @@ fn emitSegFlow(
     const writer = ctx.writer;
     const z_main = ctx.z_main;
     const early_rets = ctx.survey.early_rets.items;
+    const nested_exits = ctx.survey.nested_exits.items;
     const result_ty = ctx.result_ty;
     const result_ptr_ref = ctx.result_ptr;
     const done_id = ctx.z_done_id;
     const task_ref = ctx.task_arg_idx.toRef();
     const cont_id_ptr = ctx.z_cont_id;
     for (inst_list) |inst| {
+        // Nested early-return container: rewrite the delivery road, then emit verbatim.
+        var found_exit: ?*const NestedExit = null;
+        for (nested_exits) |*nested_exit| {
+            if (nested_exit.container == inst) {
+                found_exit = nested_exit;
+                break;
+            }
+        }
+        if (found_exit != null) {
+            try rewriteNestedExit(sema, writer, inst, result_ptr_ref, done_id, gpa);
+            try z_main.append(gpa, inst);
+            continue;
+        }
         var found_ret: ?*const ZEarlyRet = null;
         for (early_rets) |*early_ret| {
             if (early_ret.block == inst) {
@@ -5778,6 +5920,7 @@ const PlantSurvey = struct {
     sites: std.ArrayListUnmanaged(ZSite) = .empty,
     pre_code: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     early_rets: std.ArrayListUnmanaged(ZEarlyRet) = .empty,
+    nested_exits: std.ArrayListUnmanaged(NestedExit) = .empty,
     z_task_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     segments: std.ArrayListUnmanaged(std.ArrayListUnmanaged(Air.Inst.Index)) = .empty,
     spill_values: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
@@ -5802,6 +5945,7 @@ const PlantSurvey = struct {
         self.pre_code.deinit(gpa);
         for (self.early_rets.items) |*early_ret| early_ret.tasks.deinit(gpa);
         self.early_rets.deinit(gpa);
+        self.nested_exits.deinit(gpa);
         self.z_task_defs.deinit(gpa);
         for (self.segments.items) |*segment| segment.deinit(gpa);
         self.segments.deinit(gpa);
@@ -6568,6 +6712,25 @@ fn plantSurveyShape(
                     // internal control flow; see pureFlowContainerOk for the escape rules.
                     if (try pureFlowContainerOk(sema, survey, inst)) {
                         try survey.pure_containers.append(gpa, inst);
+                        try routeTopInst(
+                            survey.sites.items.len, &survey.segments,
+                            &survey.pre_code, gpa, inst,
+                            );
+                        continue;
+                    }
+                }
+                // Nested early-return containers (fallible-call road: a `.@"try"` whose body is
+                // the error arm and ends in a ret). Admitted verbatim as a flow member, the
+                // nested ret is delivered at emission (rewriteNestedExit); placed outside the
+                // `.block` chain because the container is not a block. Skipped in the one shape
+                // whose result slot the prologue does not pre-synthesize (arms present, no
+                // post-station site - same predicate as the prologue; other shapes reject
+                // downstream, zero mutation).
+                if (inst_tag == .@"try" and
+                    (survey.arm_sites.items.len == 0 or survey.sites.items.len > 0))
+                {
+                    if (nestedExitOf(sema, inst)) |found_exit| {
+                        try survey.nested_exits.append(gpa, found_exit);
                         try routeTopInst(
                             survey.sites.items.len, &survey.segments,
                             &survey.pre_code, gpa, inst,
