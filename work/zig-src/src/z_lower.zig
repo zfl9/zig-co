@@ -72,6 +72,7 @@ const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 /// no separate constants). Keep in sync when changing Task field order or frame layout.
 const z_task_field_canceling: u32 = 1;
 const z_task_field_state: u32 = 2;
+const z_task_field_entry: u32 = 3;
 const z_frame_field_pc: u32 = 0;
 
 /// ActorRet = enum{ yielded:0, done:1 } (synthesized by Sema z_actor_ret_ty);
@@ -11636,6 +11637,23 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     const state_ptr_idx = try writer.appendFieldPtr(state_ptr_ref, task_idx.toRef(), z_task_field_state);
     const running_state_idx = try writer.appendSetUnionTag(state_ptr_idx.toRef(), running_tag);
     try task_init_insts.appendSlice(gpa, &.{ state_ptr_idx, running_state_idx });
+    // Drive entry: erase the actor address into the task head. The drive synthesis
+    // (`@resume`/`@cancel`) loads it and calls through it, so a driver needs no spawn
+    // chain in scope (a task's data pointer does not name its actor, and the same
+    // `@Task()` type is shared by every actor of the same signature). Type + field offset
+    // come from the task type itself, so the layout stays defined in one place.
+    const entry_ty = task_ty.fieldType(@as(usize, z_task_field_entry), zcu);
+    const entry_ptr_idx = try writer.appendFieldPtr(
+        Air.internedToRef((try pt.singleMutPtrType(entry_ty)).toIntern()),
+        task_idx.toRef(),
+        z_task_field_entry,
+    );
+    const entry_val_idx = try writer.appendBitcast(
+        Air.internedToRef(entry_ty.toIntern()),
+        dataOf(sema, inner_idx).pl_op.operand,
+    );
+    const entry_store_idx = try writer.appendStore(entry_ptr_idx.toRef(), entry_val_idx.toRef());
+    try task_init_insts.appendSlice(gpa, &.{ entry_ptr_idx, entry_val_idx, entry_store_idx });
     // meta defaults: allocator memory uninitialized means default, skip the store.
     const task_bytes_idx = try writer.appendBitcast(bytes_ptr_ref, task_idx.toRef());
     try task_init_insts.append(gpa, task_bytes_idx);
