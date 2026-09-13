@@ -971,6 +971,27 @@ lowering 静默放弃**，而非四套独立叶子缺口。因此：
 **下一步粒度（已备好锚点）**：在 survey 内部按块加里程碑日志——参数块 ~6040-6061、站点/被调块 ~6238-6324、
 store/remat/cond 块 ~6463-6546；一次构建即可把“哪一块拒绝”读出来。
 
+**已升级为逐指令轨迹（同日，`4c480df9`）**：主扫描/后扫描循环每迭代打一行 `comp survey scan|tail func=… inst=… tag=…`
+⇒ 自 `comp plant bail` 往上读一条即得**肇事指令**。四例实测结果：
+
+| 例 | 拒绝前的最后一条扫描 | 含义 |
+|---|---|---|
+| `errdefer-cancel-cross` | `inst=14 tag=try` | 错误臂展开（`try`） |
+| `labeled-block-break-zcall` | `inst=6 tag=block` | 带值跳出块的标签块容器 |
+| `shadowed-const-cross` | `inst=8 tag=block` | 嵌套保险块容器 |
+| `taggedunion-local-cross` | `inst=17 tag=get_union_tag` | 站后 union tag 读 |
+
+⇒ **T3“杂项四例”整体并入容器/站家族**（我此前的“独立杂项”分档作废）：真墙 = comp survey 只准入“站位于
+函数体直筒顶层 + 少数容器形状”，站一旦被 `try`／`block`／裸 `switch_br` 包住即拒。`shadowed-const-cross` 归
+“内层容器含站”族（与 `net-retry` 同族）。
+
+**其中一步已补（同上提交）**：`compRematOk` 增准入 `.get_union_tag`（纯投影、无控制、同 operand 可确定性重算，
+与已准入的 `array_elem_val`/`slice_len` 同类；union **值**本身靠 T2 的聚合准入负责 spill，两处缺一不可）。
+效果：`taggedunion-local-cross` 的扫描从 `get_union_tag` **推进到 `inst=40 tag=switch_br`** ⇒ 真正剩余缺口 =
+“顶层裸 switch 容器（站在臂内）” = 条件站族（T4）⇒ 该例已从杂项改归此族。
+双模式全量复验：tests **367/367 ×2**；bug 80（Debug 78+2 / ReleaseFast 78+1+1，已知 `zfn-erru-cancel` 模式差）
+——**无回归**。
+
 ### G3 z_yield 族（8 例）的形状分类（2026-09-13 夜，`--verbose-air` + `--debug-log z_lower` 实测）
 
 共同形状：**marker 在头部（或紧跟首条语句），尾巴是某类“尚未准入”的值形状**（与 z_call 族的“容器/环”
