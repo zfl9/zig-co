@@ -8142,35 +8142,12 @@ fn plantPrepare(
         switch (tagOf(sema, inst)) {
             .arg, .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index =>
                 try z_main.append(gpa, inst),
-            // Already-attached segment values travel with their segments (gate-section
-            // pass2 attached); constant/.arg sources pinned at top (dominating the whole
-            // function); z_task sources dropped (same as pass2, no fixed attach point).
-            .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => {
-                var attached = false;
-                {
-                    const dbg_operand = dataOf(sema, inst).pl_op.operand;
-                    if (dbg_operand.toIndexAllowNone()) |operand_idx| {
-                        for (survey.z_task_defs.items) |z_task_def| if (z_task_def == operand_idx) {
-                            attached = true;
-                            break;
-                        };
-                    }
-                }
-                if (!attached) for (survey.pre_code.items) |member| if (member == inst) {
-                    attached = true;
-                    break;
-                };
-                if (!attached) {
-                    for (survey.segments.items) |segment| {
-                        for (segment.items) |member| if (member == inst) {
-                            attached = true;
-                            break;
-                        };
-                        if (attached) break;
-                    }
-                }
-                if (!attached) try z_main.append(gpa, inst);
-            },
+            // dbg family deferred (see the loop below the prologue): pass2 pins `.arg`
+            // sources here, but the params-take-frame rewrite swaps that operand to a
+            // prologue load appended after this loop, so emitting the decoration here would
+            // order a use before its def (zassert proves it). Attached ones (segment /
+            // pre_code / straight-alloc operands) travel with their container.
+            .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => {},
             else => {},
         }
     }
@@ -8341,6 +8318,40 @@ fn plantPrepare(
                 }
             }
         }
+    }
+    // Deferred dbg family (see the passthrough loop): the operand remaps (arg -> prologue
+    // load, alloc -> slot pointer) are done and their targets are already appended, so the
+    // decorations land after the prologue and before the segment bodies. Attached ones
+    // travel with their container; z_task sources dropped (no fixed attach point).
+    for (survey.owned_main_body.items) |inst| {
+        switch (tagOf(sema, inst)) {
+            .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => {},
+            else => continue,
+        }
+        var attached = false;
+        {
+            const dbg_operand = dataOf(sema, inst).pl_op.operand;
+            if (dbg_operand.toIndexAllowNone()) |operand_idx| {
+                for (survey.z_task_defs.items) |z_task_def| if (z_task_def == operand_idx) {
+                    attached = true;
+                    break;
+                };
+            }
+        }
+        if (!attached) for (survey.pre_code.items) |member| if (member == inst) {
+            attached = true;
+            break;
+        };
+        if (!attached) {
+            for (survey.segments.items) |segment| {
+                for (segment.items) |member| if (member == inst) {
+                    attached = true;
+                    break;
+                };
+                if (attached) break;
+            }
+        }
+        if (!attached) try z_main.append(gpa, inst);
     }
     // dispatch (dispatch_ids=[0,resume1=1,EXIT=2,DONE=3], numbering isomorphic with leaf) + first
     // label. D arm shape: dispatch uses a fresh derivation (pc_ptr orphaned, invisible;
