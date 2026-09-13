@@ -16,9 +16,9 @@
 
 ## 0. 当前水位
 
-### 0.1 `tests/`（368 例，forward，双模式全绿）
+### 0.1 `tests/`（369 例，forward，双模式全绿）
 
-当前水位（T2 值形状落地 + T1 断言对齐后）：**368 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
+当前水位（T2 值形状 + T1 断言对齐 + switch 流容器后）：**369 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
 **均为全量实测**，逐项一致）。
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；

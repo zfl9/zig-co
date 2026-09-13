@@ -88,6 +88,19 @@ survey 侧（`plantSurveyShape`）：字段 `survey.z_ret` / `survey.z_ret_value
 `6859`（loop）、`7034`（switch）。待侦察（下一步先做）：`grep -n "z_ret_value\|z_ret\b" z_lower.zig` 找装配侧消费点，
 以及 resume 时 marker 实参进入臂内后续使用的通路（同段 spill/remat 已有，跨容器走帧槽）。
 
+### 5.2 已完成的一步（switch 流容器，2026-09-13）
+
+D 的完整机制（非 void 结果的多出口投递）尚未开工，但 A 家族里**不需要非 void 投递**的一类已先落地：
+
+- `pureFlowContainerOk` 从“只认 `cond_br` 容器”扩到“**也认 `switch_br` 容器**”（臂以 `br(%容器, 值)` 汇合、无 ret/marker/嵌套、
+  值不逃逸），并抽出共享纯度扫描 `pureFlowBodyOk`；switch 的臂体 = 逐 case + elseBody。
+- tail 循环里的“pure container 豁免”**从 `body_len != 1` 分支提到前面**：单成员纯容器（两臂均纯常量）过去会被误认为臂形状而拒。
+- 局限（已写入探针注释）：容器**不得读取更早区段定义的值**（4178-4194 的读方向逃逸规则）—— 所以 `switch (跨挂起值)` 仍拒，
+  `switch (arg/容器内定义/常量)` 通。
+- 验收：新钉子 `tests/switch-flow-container-cross.zig`（Debug + ReleaseFast 均 pass）；全量 tests **369/369 ×2**、
+  bug **79**（78 reject + 1 runfail）**无回归**。在账用例尚未因此转绿 ✗（该形状的在账例 `zcall-switch-enum-payload`
+  属于“臂内站”一类，仍等 D）。
+
 ## 6. 与其它待办的关系
 
 - **G1 mix（62 例，XL）** 不在本范围（"z_fn 一体一原语"的另一堵墙，D1）。
