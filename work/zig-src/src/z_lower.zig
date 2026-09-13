@@ -9795,6 +9795,11 @@ fn plantElseTail(
     return true;
 }
 
+/// Composite (z_call-only) lowering: survey, prepare, then one of the arm/switch/loop/flat/
+/// else-tail assemblers. Every give-up point logs a `comp plant bail ... site=` line: the gates
+/// reject by returning false, and the marker they leave behind only says that some step stopped,
+/// so without the log every diagnosis had to reverse-engineer the source shape (see the ledger's
+/// G3 z_call family). The log makes the synthesis readable as the script it is.
 fn lowerCompPlant(
     pt: Zcu.PerThread,
     func_index: InternPool.Index,
@@ -9804,12 +9809,19 @@ fn lowerCompPlant(
     const gpa = zcu.gpa;
     var survey: PlantSurvey = .{};
     defer survey.deinit(gpa);
+    log.debug("comp plant func={} stage=survey", .{@intFromEnum(func_index)});
     switch (try plantSurveyShape(pt, func_index, sema, &survey)) {
-        .rejected => return false,
+        .rejected => {
+            log.debug("comp plant bail func={} site=survey", .{@intFromEnum(func_index)});
+            return false;
+        },
         // Loop fast path admitted by the survey; lowered here, after the survey's
         // borrows are dead (the survey itself grows nothing).
         .fast_loop => {
-            const loop_site = &(survey.loop_site orelse return false);
+            const loop_site = &(survey.loop_site orelse {
+                log.debug("comp plant bail func={} site=fast-loop-slot", .{@intFromEnum(func_index)});
+                return false;
+            });
             return try lowerCompLoopBodyFast(
                 pt,
                 sema,
@@ -9844,15 +9856,23 @@ fn lowerCompPlant(
     var ctx: PlantCtx = undefined;
     if (!try plantPrepare(
         pt, func_index, sema, &survey, &writer, &z_main, &dispatch_ids, &z_cont_id, &ctx,
-    )) return false;
+    )) {
+        log.debug("comp plant bail func={} site=prepare", .{@intFromEnum(func_index)});
+        return false;
+    }
     // Prefix address fixed after the fill (plantPrepare leaves .prefix undefined).
     ctx.prefix = &prefix;
     // Arm/straight prologue + main trunk. Null = proceed to switch/loop lowering;
     // non-null = plant verdict (true = join/sink-free shape completed to twin tails
     // here; false = early-exit gate reject).
-    if (try plantFrontAssemble(pt, func_index, sema, &survey, &ctx)) |verdict| return verdict;
+    if (try plantFrontAssemble(pt, func_index, sema, &survey, &ctx)) |verdict| {
+        if (!verdict) log.debug("comp plant bail func={} site=front-assemble", .{@intFromEnum(func_index)});
+        return verdict;
+    }
     if (ctx.survey.switch_site) |*swsp| {
-        return try lowerCompSwitch(&ctx, swsp);
+        const ok_switch = try lowerCompSwitch(&ctx, swsp);
+        if (!ok_switch) log.debug("comp plant bail func={} site=switch", .{@intFromEnum(func_index)});
+        return ok_switch;
     }
     if (ctx.survey.loop_site) |*loop_site| {
         if (loop_site.body_line) {
@@ -9866,16 +9886,23 @@ fn lowerCompPlant(
                 // reachable body; rewriting already swapped fresh, no replay needed).
                 if (param_tag == .dbg_var_ptr or param_tag == .dbg_var_val or param_tag == .dbg_arg_inline) continue;
                 if (isDbgDecoration(param_tag)) continue;
+                log.debug("comp plant bail func={} site=front-segment", .{@intFromEnum(func_index)});
                 return false; // Front-segment other shapes -> explicitly rejected (no silent
                 // resurrection)
             }
         }
-        return try lowerCompLoop(&ctx, loop_site);
+        const ok_loop = try lowerCompLoop(&ctx, loop_site);
+        if (!ok_loop) log.debug("comp plant bail func={} site=loop", .{@intFromEnum(func_index)});
+        return ok_loop;
     }
     if (ctx.is_flat_line) {
-        return try plantFlatSegments(pt, func_index, sema, &survey, &ctx);
+        const ok_flat = try plantFlatSegments(pt, func_index, sema, &survey, &ctx);
+        if (!ok_flat) log.debug("comp plant bail func={} site=flat", .{@intFromEnum(func_index)});
+        return ok_flat;
     }
-    return try plantElseTail(pt, func_index, sema, &survey, &ctx);
+    const ok_else_tail = try plantElseTail(pt, func_index, sema, &survey, &ctx);
+    if (!ok_else_tail) log.debug("comp plant bail func={} site=else-tail", .{@intFromEnum(func_index)});
+    return ok_else_tail;
 }
 
 fn lowerCompositor(
