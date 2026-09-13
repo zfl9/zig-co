@@ -17,6 +17,11 @@
    最小必要改动）。
 6. **善用 zig debug 选项**（`zig build-exe --help` 可查）：`--verbose-air`、
    `--verbose-llvm-ir`、`--debug-log [scope]`（常用 scope：`liveness`、`z_lower`）。
+7. **一次 bash 只用一种任务**：`build` / `run-*` / `ast-check` / `git`／文件操作**不得串联**
+   （不写 `A && B`、`A; B`、`A | tail`）。管道的 rc 是末段命令的 rc，`&&` 守卫会静默失效
+   （2026-09-13 实例：`build.sh | tail -n2 && run-bug.sh` —— 构建失败仍继续跑，据此误判）。
+   每步单独调用、以脚本自身摘要（`BUILD OK` / `==== <suite> summary ====`）判成败；
+   查历史去 `work/log/`，不把输出管进 `tail/grep`。
 
 ## 有用知识沉淀纪律
 
