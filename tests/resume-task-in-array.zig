@@ -3,9 +3,9 @@ pub const ztask_meta = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };
-// Axis probe: task pointers live in an array, but each resume is written out
-// straight-line (no for loop). Isolates "resume inside a loop" from "task pointer
-// read out of a runtime container".
+// Task pointers live in an array and the resumes read them out of it: a driver must not
+// depend on the spawn chain being in scope (the actor identity travels in the task head,
+// because the same `@Task()` type is shared by every actor of a given signature).
 z_fn worker(v: u32) u32 {
     _ = @yield();
     return v + 1;
