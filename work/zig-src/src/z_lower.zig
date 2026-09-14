@@ -7129,7 +7129,6 @@ fn plantSurveyShape(
         }
     }
     if (cond_owner) |owner| {
-        log.debug("comp survey cond-owner found owner={d}", .{@intFromEnum(owner)});
         // Join shape: top-level stations = tail stations, coexisting
         // with cond admitted (cross-check gate after; zero mutation). Arm snapshots
         // (zero appends at survey time, borrowing stable; read-only then/else arms).
@@ -7150,12 +7149,10 @@ fn plantSurveyShape(
             const last_tag = tags[@intFromEnum(arm.at(arm.len - 1))];
             if (last_tag != .br and last_tag != .ret and last_tag != .ret_safe) return .rejected;
         }
-        log.debug("comp survey arms-terminated", .{});
         // Collect single z_call per arm (in-arm other shapes: multi marker / control flow /
         // call / alloc -> other shapes).
         var arm_idx: u32 = 0;
         for ([2]BodyRef{ then_body, else_body }) |arm| {
-            log.debug("comp survey arm-collect arm={d} len={d}", .{ arm_idx, arm.len });
             var found: ?usize = null;
             var site_scan = arm.cursor();
             while (site_scan.next()) |member| {
@@ -7181,7 +7178,6 @@ fn plantSurveyShape(
                 continue;
             };
             const marker = arm.at(pos);
-            log.debug("comp survey arm-marker arm={d} pos={d} tag={s}", .{ arm_idx, pos, @tagName(tags[@intFromEnum(marker)]) });
             // Decode markers immediately (owned copied first, isomorphic with top-level
             // stations; failure -> false, zero mutation).
             const child_r_ty: Type = datas[@intFromEnum(marker)].ty_pl.ty.toType();
@@ -7234,7 +7230,6 @@ fn plantSurveyShape(
                     break :blk Type.fromInterned(owner_frame_ty);
                 return .rejected;
             };
-            log.debug("comp survey arm-frame-ok arm={d}", .{arm_idx});
             // Two arm tails are admitted. The void shape ends the arm right after the
             // marker with the container branch: the station value is dropped and the tail
             // value (a constant) is delivered at the arm road end. The delivery shape ends
@@ -7251,7 +7246,6 @@ fn plantSurveyShape(
                 const k = pure_scan.pos - 1;
                 if (k == pos) continue;
                 const tag = tags[@intFromEnum(member)];
-                log.debug("comp survey arm-member arm={d} k={d} pos={d} tag={s}", .{ arm_idx, k, pos, @tagName(tag) });
                 if (tag == .ret or tag == .ret_safe) {
                     if (k != arm.len - 1) return .rejected; // Delivery closes the arm
                     if (delivers) return .rejected;
@@ -7284,11 +7278,6 @@ fn plantSurveyShape(
                 }
                 if (!isDbgDecoration(tag)) return .rejected;
             }
-            log.debug("comp survey arm-voidcheck delivers={d} child_r={d} result={d}", .{
-                @intFromBool(delivers),
-                @intFromEnum(child_r_ty.toIntern()),
-                @intFromEnum(survey.result_ty.toIntern()),
-            });
             if (child_r_ty.toIntern() != .void_type) {
                 if (!delivers) return .rejected; // Non-void without a delivery -> sink/join shapes
                 if (child_r_ty.toIntern() != survey.result_ty.toIntern()) return .rejected;
@@ -7648,10 +7637,21 @@ fn plantSurveyShape(
             }
         }
     }
-    survey.z_ret = ret_inst orelse return .rejected;
+    survey.z_ret = ret_inst orelse {
+        log.debug("comp survey decline step=no-ret", .{});
+        return .rejected;
+    };
     // Tail ret must sit at the tail (first-entry fallthrough is done; isomorphic with the
     // leaf unified tail).
-    if (main_body[main_body.len - 1] != survey.z_ret) return .rejected;
+    if (main_body[main_body.len - 1] != survey.z_ret) {
+        log.debug("comp survey decline step=tail-not-ret len={d} last={d} z-ret={d} ret-inst={d}", .{
+            main_body.len,
+            @intFromEnum(main_body[main_body.len - 1]),
+            @intFromEnum(survey.z_ret),
+            @intFromEnum(ret_inst.?),
+        });
+        return .rejected;
+    }
     // Arm-shape non-void: ret operands must be constant (plain arms reference the
     // operand directly; the join-shape tail-station result_store takes over, this gate
     // skips).
@@ -7766,7 +7766,30 @@ fn plantSurveyShape(
     if (cond_owner != null and survey.sites.items.len == 0 and survey.arm_sites.items.len == 2) {
         for (survey.pre_segment_code.items) |pre_member| {
             const pre_tag = tagOf(sema, pre_member);
-            if (!isDbgDecoration(pre_tag)) return .rejected;
+            if (!isDbgDecoration(pre_tag)) {
+                // Load-tail delivery initializer: a constant store into the admitted
+                // delivery slot. The slot is write-only by the whitelist proof (each arm
+                // overwrites it before the tail load reads it), so its entry initializer is
+                // dead on every road; the var-framing rewrite swaps its dest to the frame
+                // slot like every other user, and the pre-segment emits verbatim once on
+                // first entry.
+                const slot_init = blk: {
+                    if (pre_tag != .store and pre_tag != .store_safe) break :blk false;
+                    const tail_load = survey.load_tail orelse break :blk false;
+                    if (tagOf(sema, tail_load) != .load) break :blk false;
+                    const store_bin = dataOf(sema, pre_member).bin_op;
+                    const slot_operand = dataOf(sema, tail_load).ty_op.operand;
+                    const dest_idx = store_bin.lhs.toIndexAllowNone() orelse break :blk false;
+                    const slot_idx = slot_operand.toIndexAllowNone() orelse break :blk false;
+                    break :blk dest_idx == slot_idx and store_bin.rhs.toIndexAllowNone() == null;
+                };
+                if (!slot_init) {
+                    log.debug("comp survey decline step=pre-seg member={d} tag={s}", .{
+                        @intFromEnum(pre_member), @tagName(pre_tag),
+                    });
+                    return .rejected;
+                }
+            }
         }
         for (survey.pre_tail_code.items) |pre_member| {
             const pre_tag = tagOf(sema, pre_member);
@@ -7776,19 +7799,38 @@ fn plantSurveyShape(
                     // Load-tail delivery: the tail ret reads the local the arm delivery
                     // bypassed. The load is dead on every road (the child writes the result
                     // location) and admission proved nothing else reads it.
-                    if (survey.load_tail == null or survey.load_tail.? != pre_member) return .rejected;
+                    if (survey.load_tail == null or survey.load_tail.? != pre_member) {
+                        log.debug("comp survey decline step=pre-tail-load member={d}", .{
+                            @intFromEnum(pre_member),
+                        });
+                        return .rejected;
+                    }
                 },
                 .store, .store_safe => {
                     const store_bin = dataOf(sema, pre_member).bin_op;
-                    if (store_bin.rhs.toIndexAllowNone() != null) return .rejected; // Values must be
+                    if (store_bin.rhs.toIndexAllowNone() != null) {
+                        log.debug("comp survey decline step=pre-tail-store-value member={d}", .{
+                            @intFromEnum(pre_member),
+                        });
+                        return .rejected; // Values must be
+                    }
                     // constant (SSA never crosses segments)
-                    if (!destIsResultChain(sema, store_bin.lhs, survey.result_arg)) return .rejected;
+                    if (!destIsResultChain(sema, store_bin.lhs, survey.result_arg)) {
+                        log.debug("comp survey decline step=pre-tail-store-dest member={d}", .{
+                            @intFromEnum(pre_member),
+                        });
+                        return .rejected;
+                    }
                 },
-                else => return .rejected,
+                else => {
+                    log.debug("comp survey decline step=pre-tail-shape member={d} tag={s}", .{
+                        @intFromEnum(pre_member), @tagName(pre_tag),
+                    });
+                    return .rejected;
+                },
             }
         }
     }
-    log.debug("comp survey gate=post-partition", .{});
     // Join gate: the true pre-segment holds only line numbers; pure pre-tail segments
     // hold only pure data (JOIN executes once; cross-suspend values go through spill
     // registration; calls / control flow / alloc -> other shapes). The plain-arm pure
@@ -7802,7 +7844,6 @@ fn plantSurveyShape(
             if (!compPureData(tags[@intFromEnum(pre_member)])) return .rejected;
         }
     }
-    log.debug("comp survey gate=post-join", .{});
     // z_ret gate: for non-void R, ret operands must be constant or defined inside post code
     // (SINK evaluates once; .arg / cross-segment SSA doesn't dominate SINK, banned).
     // Post code lands in segments[0] (B decodes first making sites non-empty, later code enters
@@ -7825,7 +7866,6 @@ fn plantSurveyShape(
     // Post code (segments[0], same as above) merged into pre_tail_code (SINK executes once;
     // zero-mutation owned copy).
     if (survey.has_sink_station) try survey.pre_tail_code.appendSlice(gpa, survey.segments.items[0].items);
-    log.debug("comp survey gate=post-sink", .{});
     // dbg follows values in pass2 (curing use-point dangling: var/ptr/inline pl_op
     // operands landing on segment values -> attach at the source segment tail;
     // constant/.arg sources dominate the whole function -> pin at top; marker/ret sources
@@ -7892,13 +7932,11 @@ fn plantSurveyShape(
             else => {},
         }
     }
-    log.debug("comp survey gate=post-dbg", .{});
     // Owned main-body copy (extra reallocation invalidates borrowed slices; station
     // args/ptypes already owned per station, see the gate section). Arm-shape
     // diagnostics (always runs after survey; locating silent-false inside gates, zero
     // production impact).
     try survey.owned_main_body.appendSlice(gpa, main_body);
-    log.debug("comp survey gate=post-ownbody", .{});
     // Station arg-source gate (prologue .arg / constants used directly; pre sources reach
     // all stations through the frame (entry -> S via indirectbr, LLVM true dominance cut off,
     // station 1's direct link cut the same (probe comp-arg-from-prev-seg); setup-spill
@@ -8067,7 +8105,6 @@ fn plantSurveyShape(
             continue;
         }
     }
-    log.debug("comp survey gate=pre-spillreg", .{});
     // Segment dominance gate (LLVM true dominance: resume may skip pre and any segment
     // head; segment values serve only their own segment + dbg; the last segment (post)
     // additionally admits tail ret operands; cross-segment value flows -> frame. Other
