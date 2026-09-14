@@ -7,6 +7,12 @@ pin the guard to tests-reject/, or repair the test.
 
 ## Current status (2026-09-14): **75 files on the books**
 
+Measured by first error on 2026-09-14: G1 mix **62** (59 direct plus the three `net-epoll-*`
+specimens, which error out as a missing `lib/epoll.zig` until that import is restored and then show
+the mix gate), G3 marker NYI **11**, G5 **1** (`zfn-loop-spawn-pool`, must-contain first error), G6
+runfail **1** (`cancel-defer-unwind`). The inbox is therefore ~83% gated by the one-primitive rule
+and only ~15% by missing lowering shapes.
+
 A shadowed const crossed a suspend: `shadowed-const-cross` declared `const v = n` before a
 straight-line scope block, read it inside the block (`const v_in = v + 1`) and again after it
 (`const w = v + 10`), then returned the second value. Two gates had to open. First, the tail return
@@ -66,14 +72,19 @@ zcall-switch-promote zcall-two-in-expr zcall-void-result zfn-catch-cross-unwrap 
 zfn-comptime-type-zcall-cross zfn-const-catch zfn-erru-nested zfn-generic-nested-outer-cross
 zfn-print-multi zfn-try-call zfn-try-two-call
 
-### G3 marker NYI (17): `TODO (LLVM): z_* marker reached codegen`
-z_lower backstop hits, by marker:
-- z_call (12): cancel-in-loop control-loop-continue-label
-  control-while-opt-iter errdefer-cancel-cross labeled-block-break-zcall
-  multi-task-loop-zcall net-retry opt-if-capture-orelse shadowed-const-cross
-  taggedunion-local-cross zcall-in-if-return zcall-switch-enum-payload
-- z_yield (5): array-union-cross opt-opt-ptr-cross optional-ptr-cross
-  vector-shuffle-splat zfn-erru-cancel
+### G3 marker NYI (11): `TODO (LLVM): z_* marker reached codegen`
+A lowering pass declines the body, so the codegen backstop fires on the leftover marker. Counted by
+first error (the rule this heading states); the earlier tally of 17 drifted because seven of its
+entries have since graduated (three z_call, four z_yield) and one current case,
+`nested-spawn-two-level`, was not on it:
+- z_call (10): cancel-in-loop control-loop-continue-label control-while-opt-iter
+  labeled-block-break-zcall multi-task-loop-zcall nested-spawn-two-level net-retry
+  opt-if-capture-orelse taggedunion-local-cross zcall-switch-enum-payload
+- z_yield (1): vector-shuffle-splat
+
+`nested-spawn-two-level` root-causes in G5 (the drive layer cannot drive a z_fn child) and only
+shows this symptom first; likewise `cancel-nested` and `err-chain-try-3depth` each carry a marker
+error behind their mix gate, so by this rule they stay in G1.
 
 The optional/union rows above (and any future "only scalars may cross a suspend" row) are **NYI**, not a
 design boundary: the project goal is that a plain `fn` becomes a `z_fn` by adding `@yield`/`z_call` and then
@@ -82,13 +93,14 @@ not open decisions.
 
 ### G5 spawn-flavor blockers (2): gate-clean but unclaimed by any lowering path
 `zfn-loop-spawn-pool` joined on 2026-09-13 (was G2, where a marker-less helper hid the real
-blocker): it spawns in a loop and aggregates, so it needs the same drive-layer support.
-nested-spawn-two-level -- leaf is exercised in both roles (spawned by mid as a root
-actor with R = !u32, and z_call'ed by mid as a non-root callee). The ResultType gate is
-satisfied; what remains is structural: no pass claims a z_fn body containing @spawn
-(leaf gate bans spawn, compositor demands z_call, drive gate demands a plain fn), and a
-`try` on the z_call result adds the post-station-control-flow family on top. Drive-layer
-spawn-in-zfn is the missing piece.
+blocker): it spawns in a loop and aggregates, so it needs the same drive-layer support. Its first
+error is the must-contain gate, which is why the G1/G3 tally does not see it. `nested-spawn-two-level`
+-- leaf is exercised in both roles (spawned by mid as a root actor with R = !u32, and z_call'ed by
+mid as a non-root callee). The ResultType gate is satisfied; what remains is structural: no pass
+claims a z_fn body containing @spawn (leaf gate bans spawn, compositor demands z_call, drive gate
+demands a plain fn), and a `try` on the z_call result adds the post-station-control-flow family on
+top. Drive-layer spawn-in-zfn is the missing piece; the case currently stops at the z_call marker
+first, so it also appears in G3.
 
 > `@spawn` inside a plain fn is green (`tests/spawn-oom-handling.zig`); the gap is
 > specifically the z_fn compositor driving a child task.

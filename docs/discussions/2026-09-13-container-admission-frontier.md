@@ -517,6 +517,38 @@ AIR：`%6 = z_call(anyerror!u32)` … `%14 = try(%6)`（体 = 错误臂：unwrap
 **素材已在位** ✓：`survey.result_arg` 在**扫描期**即已赋值（`6529` ✓）⇒ 方案 A 所需的全部元素在 `7405` 之前就已存在 ✓。
 若要重启切片 ②，先做**最小验证** ✓：只加“合成 dead 尾 ret”而不加识别器 ✓，用探针确认发射不再拒且结果正确 ✓，再接回重写 ✓。
 
+### 5.9 D-1c 侦察与重切（2026-09-14，零构建定案；**未施工** ✗）
+
+D-1b 入库后按交接顺序做 D-1c（switch 臂版）。侦察结论：**它是 L，且只值 1 例** ✗，与交接
+"switch 臂版两例同批"的表述不符。逐条证据：
+
+1. **两例不同族** ✓：`net-retry` **根本不是 switch** ✗ —— catch 值块 join（`%7 = block(u32){z_call catch}`
+   + 臂内再一个同样的块），属账本 T4「内层容器含站」（item 1027）轨道 ✓；`zcall-switch-enum-payload`
+   才是 switch 臂交付 join ✓。⇒ 按用户批准口径：D-1c = **仅 switch 例**，net-retry 归其 T4 轨道 ✓。
+2. **switch 例的形状比 D-1b 多两层** ✗（新鲜 `--verbose-air` dump ✓）：`.inc` 臂 = 站 + `store_safe(L, marker)`；
+   `.nop` 臂 = 仅常量 `store_safe(L, 7)`（**无站** ✗）；`else .cold` 臂 = `call(corruptSwitch); unreach`（**noreturn** ✗）；
+   容器之后**还有一个站**（`%30 = z_call leaf(load(L))`）✗。
+3. **值路与 D-1b 不同** ✗：D-1b 的臂把子结果**直投函数结果槽**（故尾 load 可判死 ✓）；本例臂投的是**局部槽 `L`**，
+   而尾站要读它 ✗ ⇒ 交付槽白名单不适用 ✗。可行的走法是：臂尾把 `call` 结果 `store` 进槽（var-framing 已把
+   `L` 的用途全换成 prologue 的 `field_ptr` ✓，故只需把臂尾 `store` 的 marker 操作数改指发射出的 `call` ✓），
+   resume 路的垃圾写无人读（与 D-1b 的 result_store 同构 ✓）。
+4. **发射侧是硬点** ✗：arm 形状的发射是**二臂 cond 专用** ✗ —— `segment_buffers: [2]`、
+   `z_then_section_id`/`z_else_section_id`、`rs_jump = appendZCondBr(cond_use, then, else)`、
+   `then_owned`/`else_owned`（`8999-9440` ✓）；且 **writer 没有 `appendZSwitchBr`** ✗（只有 `appendZCondBr`/`appendZLabel` ✓）。
+   可借的现成件是 `lowerCompSwitch`（**保留原生 `switch_br`、把站段就地拼进各臂** ✓）—— 若沿用该模型，
+   多站/noreturn 臂则需另加”臂内旧 marker 使用点重映射“与”容器之后的尾站走段流“两块 ✗。两条路都是 **L** ✓。
+5. **收益只有 1 例** ✗（实测 ✓）：switch 家族其余在账例首错全是 **G1**（`zcall-switch-promote`、
+   `control-if-else-chain`、`block-mixed-suspends`、`catch-errswitch-cross`、`cancel-nested`、三个 `net-epoll-*` ✓），
+   即受 D1 拍板门控，与本机制**无关** ✗。
+
+**另一个可用的判断依据（本轮实测普查 ✓）**：`tests-bug` 75 例首错分布 = **G1 mix 62 ／ G3 marker 11 ／
+G5 1 ／ runfail 1** ✓。即**在账体的 ~83% 由”一体一原语“门控** ❗，剩余 lowering 形状全部做完也只 ~11 例 ✓。
+⇒ 就 ROI 而言，D-1c(switch) 应排在 **D1（62 例）决策**与低价项（item 23 `vector-shuffle-splat` ✓、
+T2.5 `z_call` 方法语法 ✓）之后；已向用户提出重排建议（待定）。
+
+**顺带**：三个 `net-epoll-{basic,errors,fanout}` 在 reorg 迁入 inbox 时**未随迁 `lib/` 目录** ✗，现以
+`unable to load 'epoll.zig'` 告终；探针补上该 import 后实测均为 G1 ✓（已记入 `tests-bug/README.md` 与账本 §0.3）。
+
 ## 6. 与其它待办的关系
 
 - **G1 mix（62 例，XL）** 不在本范围（"z_fn 一体一原语"的另一堵墙，D1）。

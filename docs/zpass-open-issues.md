@@ -208,7 +208,9 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 |---|---|
 | `tests-reject/`（37 例，reverse） | 37 REJECT / 0 其它，全绿 |
 | `tests-probe/` | 已退役（2026-09-12 分拣完毕；仅剩目录 README，无 suite 计数） |
-| `tests-bug/` | 75 例 triage inbox（`zcall-in-if-return`、`branch-promote-if-else` 已转正 ✓；分档计数见其 README） |
+| `tests-bug/` | 75 例 triage inbox（`zcall-in-if-return`、`branch-promote-if-else` 已转正 ✓；分档计数见其 README）|
+| ↳ 首错实测（2026-09-14） | G1 mix **62** ／ G3 marker NYI **11** ／ G5 **1** ／ runfail **1** = 75 ✓ |
+| ↳ 卫生问题（待处理） | `net-epoll-{basic,errors,fanout}` 三例在 reorg 迁入时未随迁 `lib/`，现以 `unable to load 'epoll.zig'` 告终；补上该 import 后实测均为 G1（探针验证 ✓），故 G1 = 62 含此三例 |
 
 ---
 
