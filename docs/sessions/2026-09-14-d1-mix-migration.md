@@ -198,3 +198,39 @@ R 任意，只有作为 @spawn 目标时才比较"。§5.1 第 1 步的复述保
 就是 `tests-bug/`。故用**符号链接** `tests-bug/lib -> ../tests/lib`（`isNested` 是词法判断，不解析链接）：
 单一来源、零重复。结果：`basic`/`fanout` **直接通过并转正**（tests 410→412），`errors` 现显真首错
 （catch 族）。该链接在最后一个使用者转正后可删。
+
+## 10. catch-join 首期：常量 fallback 形状收敛（2026-09-14）
+
+§9 的 catch 族 9 例中，5 例收敛到同一形状并转正：`zfn-const-catch`、`zfn-catch-var`、
+`zfn-catch-cross-unwrap`、`inferred-catch-cross-suspend`、`net-epoll-errors`
+（tests 412→417，tests-bug 38→33）。剩余 4 例各有超出首期范围的构造：
+`net-retry`（if 臂内第二个 catch）、`catch-errswitch-cross`（switch fallback）、
+`zfn-erru-nested`（错误联合向上传播，非 catch）、`fmt-allocprint-cross`
+（defer + catch-return）。
+
+### 机制
+
+`z_call f() catch C` 的 AIR 是 `block { 站; is_non_err; cond_br }` 双臂值 join 容器
+（§9.1 前文已读出形状）。首期承认的容器：非 void 块，体 = 求值前缀 + 单站 +
+`is_non_err` + 终结 `cond_br`，成功臂解包 payload，失败臂走 trace  plumbing + 常量
+fallback，双臂无站/无控制流/无返回/无调用。实现（`z_lower.zig`，单文件约 300 行）：
+
+- `decodeStationSite`：把顶层 `.z_call` 分支的解码逻辑原样抽成共享函数，
+  顶层扫描与 catch 接纳用同一套 callee/arity/frame 规则。
+- `catchJoinStationOf`：只读识别，附带逃逸检查（除站外，容器内部 def 不得有
+  外部非 dbg 使用者；站的使用点走既有 marker-spill 登记）。
+- `catchJoinHoists` + 接纳期提升：Sema 把实参计算（如 `n+100`）包进块体内，
+  接纳时把站前前缀按源码顺序送入前一段（首站进 `pre_code`，否则进上一段），
+  发射时从容器体摘掉（`rewriteCatchJoin`，仿 `rewriteNestedExit`），前缀恰好求值一次。
+- `segFlowHolds` 扩展：容器体与双臂共享容器的段成员身份，marker 门与发射一致。
+- cond-collect 跳过已登记的 join 容器（视同 `catchOf`）。
+
+### 施工中抓到的两处真 bug（均已修，均有测试覆盖）
+
+1. 体扫描 allowlist 漏了终结符 `cond_br` 自身（`catchOf` 是显式放行的）——
+   首轮构建后 0/5，补一行即 2/5。
+2. 实参前缀未提升会导致首进入 use-before-def（S_k setup 要实参，但前缀随容器
+   在段流后执行）——读 AIR 发现 `add_safe` 在块体内后补提升，5/5。
+
+水位：`tests/` **417** 双模式全绿，`tests-reject/` 37 + `gaps=0`，
+`tests-bug/` **33**（32 拒收 + 1 运行失败），零崩溃。

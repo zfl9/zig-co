@@ -4243,6 +4243,256 @@ fn catchOf(sema: *const Sema, block: Air.Inst.Index) bool {
     return true;
 }
 
+/// Decode one station marker into a survey site (the callee/arity/frame rules the
+/// top-level scan enforces; null = out of scope). Shared by the top-level scan and the
+/// catch-join admission so both admit exactly the same stations. The callee-body query
+/// is the upstream read the scan already performs; miss paths append no AIR.
+fn decodeStationSite(
+    pt: Zcu.PerThread,
+    sema_mut: *Sema,
+    marker: Air.Inst.Index,
+) Zcu.SemaError!?ZSite {
+    const sema: *const Sema = sema_mut;
+    const zcu = pt.zcu;
+    const gpa = zcu.gpa;
+    const ip = &zcu.intern_pool;
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    if (tags[@intFromEnum(marker)] != .@"z_call") return null;
+    const child_r_ty: Type = datas[@intFromEnum(marker)].ty_pl.ty.toType();
+    const marker_payload = datas[@intFromEnum(marker)].ty_pl.payload;
+    const inner_idx: Air.Inst.Index = @enumFromInt(sema.air_extra.items[marker_payload + 1]);
+    if (tags[@intFromEnum(inner_idx)] != .call) return null;
+    const call_op = datas[@intFromEnum(inner_idx)].pl_op;
+    const call_payload = call_op.payload;
+    const extra_idx: usize = @intCast(sema.air_extra.items[call_payload]);
+    if (extra_idx < z_hidden_param_count) return null;
+    const call_arg_refs: []const Air.Inst.Ref =
+        @ptrCast(sema.air_extra.items[call_payload + 1 ..][0..extra_idx]);
+    const site_users: []const Air.Inst.Ref = call_arg_refs[0 .. extra_idx - z_hidden_param_count];
+    const callee_ref = call_op.operand;
+    const callee_value = (sema_mut.resolveValue(callee_ref) catch return null) orelse return null;
+    const interned_index = callee_value.toIntern();
+    if (ip.indexToKey(interned_index) != .func) return null;
+    const callee_ty = Type.fromInterned(ip.indexToKey(interned_index).func.ty);
+    const callee_info = zcu.typeToFunc(callee_ty) orelse return null;
+    if (callee_info.comptime_bits != 0) return null;
+    if (callee_info.param_types.len < z_hidden_param_count) return null;
+    if (site_users.len != callee_info.param_types.len - z_hidden_param_count) return null;
+    var site = ZSite{
+        .marker = marker, .inner = inner_idx, .callee_ref = callee_ref, .callee_func_idx = interned_index,
+        .args = .empty, .ptypes = .empty, .child_ty = undefined,
+        .child_r_ty = child_r_ty,
+    };
+    errdefer {
+        site.args.deinit(gpa);
+        site.ptypes.deinit(gpa);
+    }
+    try site.args.appendSlice(gpa, site_users);
+    try site.ptypes.appendSlice(gpa, callee_info.param_types.get(ip)[0..callee_info.param_types.len]);
+    {
+        zcu.comp.mutex.lock();
+        defer zcu.comp.mutex.unlock();
+        if (zcu.z_expand_active.contains(interned_index)) return null;
+        zcu.z_expand_active.put(gpa, interned_index, {}) catch return null;
+        zcu.comp.mutex.unlock();
+        defer zcu.comp.mutex.lock();
+        pt.ensureFuncBodyUpToDate(interned_index) catch return null;
+        _ = zcu.z_expand_active.swapRemove(interned_index);
+    }
+    site.child_ty = blk: {
+        zcu.comp.mutex.lock();
+        defer zcu.comp.mutex.unlock();
+        const owner_nav = ip.indexToKey(interned_index).func.owner_nav;
+        if (zcu.frame_ty_of.get(interned_index)) |owner_frame_ty|
+            break :blk Type.fromInterned(owner_frame_ty);
+        if (zcu.frame_ty_of.get(@enumFromInt(@intFromEnum(owner_nav)))) |owner_frame_ty|
+            break :blk Type.fromInterned(owner_frame_ty);
+        return null;
+    };
+    return site;
+}
+
+/// Pre-station body members a catch-join hoists into the earlier segment (see
+/// CatchJoin): side-effect-free data and var-slot stores evaluate exactly once there;
+/// the emission rewrite drops their container copies. Debug/trace bookkeeping stays
+/// put. Ordinary calls stay out: their error-trace saves would split across the hoist.
+fn catchJoinHoists(tag: Air.Inst.Tag) bool {
+    if (isDbgDecoration(tag)) return false;
+    return compPureData(tag) or tag == .store or tag == .store_safe;
+}
+
+/// Recognize a catch-join container over a station (read-only; null = other shapes).
+/// Shape: a non-void `block` whose body is dbg/err-trace bookkeeping plus exactly one
+/// `z_call` station and one `is_non_err` over it, ending in `cond_br`; the success arm
+/// unwraps the payload into a valued br, the fallback arm carries err-trace plumbing
+/// and a constant fallback into a valued br. Arms stay station/control-flow/return/call
+/// free, so the join is a pure value merge the segment flow can emit verbatim once the
+/// station is a registered site. Interior defs other than the station must not escape
+/// the container: the verbatim container emits them once, so an outside reader past a
+/// suspend would miss its spill (the station itself is exempt, its use points ride the
+/// marker-spill registration).
+fn catchJoinStationOf(sema: *const Sema, block: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Index {
+    const gpa = sema.gpa;
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    if (tags[@intFromEnum(block)] != .block) return null;
+    if (datas[@intFromEnum(block)].ty_pl.ty.toType().toIntern() == .void_type) return null;
+    const view = airViewOf(sema);
+    const block_extra = view.extraData(Air.Block, datas[@intFromEnum(block)].ty_pl.payload);
+    if (block_extra.data.body_len < 3) return null;
+    const container_body = borrowBody(sema, block_extra.end, block_extra.data.body_len);
+    const cond = container_body.at(container_body.len - 1);
+    if (tags[@intFromEnum(cond)] != .cond_br) return null;
+    var station: ?Air.Inst.Index = null;
+    var err_check: ?Air.Inst.Index = null;
+    var seen_station = false;
+    // The terminator cond_br is validated above; scan the middle only.
+    var scan = container_body.range(0, container_body.len - 1);
+    while (scan.next()) |member| {
+        const tag = tags[@intFromEnum(member)];
+        if (tag == .@"z_call") {
+            if (station != null) return null;
+            station = member;
+            seen_station = true;
+            continue;
+        }
+        if (tag == .is_non_err) {
+            if (err_check != null) return null;
+            err_check = member;
+            continue;
+        }
+        if (isDbgDecoration(tag) or tag == .save_err_return_trace_index) continue;
+        // Argument-computation prefix (Sema evaluates call args inside the block):
+        // hoisted into the earlier segment at admission, so only pre-station.
+        if (!seen_station and catchJoinHoists(tag)) continue;
+        return null;
+    }
+    const station_inst = station orelse return null;
+    const err_inst = err_check orelse return null;
+    const cond_operand = datas[@intFromEnum(cond)].pl_op.operand.toIndexAllowNone() orelse return null;
+    if (cond_operand != err_inst) return null;
+    if (datas[@intFromEnum(err_inst)].un_op.toIndexAllowNone() != station_inst) return null;
+    const cond_extra = view.extraData(Air.CondBr, datas[@intFromEnum(cond)].pl_op.payload);
+    const then_body = borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
+    const else_body = borrowBody(
+        sema, cond_extra.end + cond_extra.data.then_body_len, cond_extra.data.else_body_len,
+    );
+    if (then_body.len == 0 or else_body.len == 0) return null;
+    // Success arm: the payload unwrap feeds a valued br back to the container.
+    const then_tail = then_body.at(then_body.len - 1);
+    if (tags[@intFromEnum(then_tail)] != .br) return null;
+    if (datas[@intFromEnum(then_tail)].br.block_inst != block) return null;
+    var payload_unwrap: ?Air.Inst.Index = null;
+    var then_scan = then_body.range(0, then_body.len - 1);
+    while (then_scan.next()) |member| {
+        const tag = tags[@intFromEnum(member)];
+        if (isDbgDecoration(tag)) continue;
+        if (tag == .unwrap_errunion_payload) {
+            if (payload_unwrap != null) return null;
+            if (datas[@intFromEnum(member)].ty_op.operand.toIndexAllowNone() != station_inst) return null;
+            payload_unwrap = member;
+            continue;
+        }
+        return null;
+    }
+    const payload_inst = payload_unwrap orelse return null;
+    if (datas[@intFromEnum(then_tail)].br.operand.toIndexAllowNone() != payload_inst) return null;
+    // Fallback arm: err-trace plumbing plus a constant fallback into a valued br.
+    const else_tail = else_body.at(else_body.len - 1);
+    if (tags[@intFromEnum(else_tail)] != .br) return null;
+    if (datas[@intFromEnum(else_tail)].br.block_inst != block) return null;
+    const fallback_ref = datas[@intFromEnum(else_tail)].br.operand;
+    if (fallback_ref == .none) return null;
+    if (fallback_ref.toIndexAllowNone() != null) return null;
+    var else_scan = else_body.range(0, else_body.len - 1);
+    while (else_scan.next()) |member| {
+        const tag = tags[@intFromEnum(member)];
+        if (isDbgDecoration(tag)) continue;
+        if (tag == .unwrap_errunion_err) {
+            if (datas[@intFromEnum(member)].ty_op.operand.toIndexAllowNone() != station_inst) return null;
+            continue;
+        }
+        if (tag == .save_err_return_trace_index or tag == .err_return_trace or
+            tag == .struct_field_ptr_index_0 or tag == .struct_field_ptr_index_1 or
+            tag == .store or tag == .store_safe or tag == .bitcast)
+        {
+            continue;
+        }
+        return null;
+    }
+    // Interior defs other than the station must not escape the container.
+    var interior: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
+    defer interior.deinit(gpa);
+    var body_scan = container_body.cursor();
+    var pre_station = true;
+    while (body_scan.next()) |member| {
+        if (member == station_inst) {
+            pre_station = false;
+            continue;
+        }
+        // Hoisted prefix members are ordinary segment members now (the existing
+        // gates cover their uses); only the kept middle stays escape-checked.
+        if (pre_station and catchJoinHoists(tags[@intFromEnum(member)])) continue;
+        try interior.put(gpa, member, {});
+    }
+    var then_all = then_body.cursor();
+    while (then_all.next()) |member| try interior.put(gpa, member, {});
+    var else_all = else_body.cursor();
+    while (else_all.next()) |member| try interior.put(gpa, member, {});
+    var escape_walker = FindWalker{ .sema = sema };
+    const inst_count: u32 = @intCast(sema.air_instructions.len);
+    var interior_it = interior.iterator();
+    while (interior_it.next()) |entry| {
+        const def = entry.key_ptr.*;
+        var user_idx: u32 = 0;
+        while (user_idx < inst_count) : (user_idx += 1) {
+            const user: Air.Inst.Index = @enumFromInt(user_idx);
+            if (user == def) continue;
+            if (interior.contains(user)) continue;
+            if (isAnyDbgDecoration(tags[@intFromEnum(user)])) continue;
+            const outcome = try escape_walker.visit(user, .{ .find = def });
+            if (!outcome.ok) return null;
+            if (outcome.found) return null;
+        }
+    }
+    return station_inst;
+}
+
+/// Drop the station from an admitted catch-join container body (see CatchJoin): every
+/// use point was rewritten to a spill-slot load before emission, so the raw marker must
+/// not reach codegen. Rebuilds the body payload (R3: the owned snapshot detaches before
+/// the addExtra growth); a second call over an already rewritten body keeps it as-is.
+fn rewriteCatchJoin(sema: *Sema, join: CatchJoin, gpa: std.mem.Allocator) Zcu.SemaError!void {
+    const view = airViewOf(sema);
+    const block_extra = view.extraData(Air.Block, dataOf(sema, join.container).ty_pl.payload);
+    const block_body = borrowBody(sema, block_extra.end, block_extra.data.body_len);
+    var kept: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer kept.deinit(gpa);
+    var scan = block_body.cursor();
+    var dropped = false;
+    var pre_station = true;
+    while (scan.next()) |member| {
+        if (member == join.station) {
+            pre_station = false;
+            dropped = true;
+            continue;
+        }
+        // Drop the hoisted prefix copies with the station (see CatchJoin): they
+        // already evaluate once in the earlier segment.
+        if (pre_station and catchJoinHoists(tagOf(sema, member))) {
+            dropped = true;
+            continue;
+        }
+        try kept.append(gpa, member);
+    }
+    if (!dropped) return;
+    const new_extra = try sema.addExtra(Air.Block{ .body_len = @intCast(kept.items.len) });
+    try sema.air_extra.ensureUnusedCapacity(gpa, kept.items.len);
+    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(kept.items));
+    setPayload(sema, join.container, new_extra);
+}
+
 /// Purity rules shared by a flow container's own body (terminator excluded) and its arm
 /// bodies: pure data / dbg / store / call only, every branch targeting the container itself,
 /// no nested container / marker / return. Members are appended to `subtree` for the escape
@@ -4489,6 +4739,30 @@ fn segFlowHolds(
             var body_scan = borrowBody(sema, data + 1, body_len).cursor();
             while (body_scan.next()) |body_member| if (body_member == inst) return true;
         }
+        // Catch-join container: the body and both arms emit at the container's own
+        // position, so interior station uses share the container's segment membership
+        // (the marker gate and the emission agree on availability).
+        for (survey.catch_joins.items) |join| {
+            if (join.container != member) continue;
+            const join_extra = airViewOf(sema).extraData(Air.Block, dataOf(sema, member).ty_pl.payload);
+            const join_body = borrowBody(sema, join_extra.end, join_extra.data.body_len);
+            var join_scan = join_body.cursor();
+            while (join_scan.next()) |join_member| if (join_member == inst) return true;
+            if (join_extra.data.body_len == 0) continue;
+            const join_cond = join_body.at(join_extra.data.body_len - 1);
+            if (tagOf(sema, join_cond) != .cond_br) continue;
+            const join_cond_extra =
+                airViewOf(sema).extraData(Air.CondBr, dataOf(sema, join_cond).pl_op.payload);
+            var join_then =
+                borrowBody(sema, join_cond_extra.end, join_cond_extra.data.then_body_len).cursor();
+            while (join_then.next()) |arm_member| if (arm_member == inst) return true;
+            var join_else = borrowBody(
+                sema,
+                join_cond_extra.end + join_cond_extra.data.then_body_len,
+                join_cond_extra.data.else_body_len,
+            ).cursor();
+            while (join_else.next()) |arm_member| if (arm_member == inst) return true;
+        }
         var is_early_ret = false;
         for (survey.early_rets.items) |early_ret| {
             if (early_ret.block == member) {
@@ -4583,6 +4857,13 @@ fn emitSegFlow(
     const task_ref = ctx.task_arg_idx.toRef();
     const cont_id_ptr = ctx.z_cont_id;
     for (inst_list) |inst| {
+        // Catch-join container: drop the admitted station from the rebuilt body, then
+        // emit verbatim (see CatchJoin).
+        for (ctx.survey.catch_joins.items) |join| {
+            if (join.container != inst) continue;
+            try rewriteCatchJoin(sema, join, gpa);
+            break;
+        }
         // Nested early-return container: rewrite the delivery road, then emit verbatim.
         var found_exit: ?*const NestedExit = null;
         for (nested_exits) |*nested_exit| {
@@ -5911,6 +6192,17 @@ const ZArmSite = struct {
 const ZSpillUse = struct { user: Air.Inst.Index, value: Air.Inst.Index };
 const ZSpillMark = struct { marker: Air.Inst.Index, site_idx: usize };
 
+/// A catch-join container whose fallible producer is a station: a non-void `block`
+/// joining the payload road and the catch-fallback road over one in-container `z_call`.
+/// The survey registers the station as an ordinary top-level site and routes the
+/// container into the segment flow; emission drops the station and the hoisted
+/// argument prefix from the rebuilt container body (their uses read the earlier
+/// segment's values and the station spill slot by then).
+const CatchJoin = struct {
+    container: Air.Inst.Index,
+    station: Air.Inst.Index,
+};
+
 /// Plant survey session: shape-decoding products (built through the gate/survey
 /// section, consumed by the rewrite + assembly sections and the terminal shape
 /// functions). Owning container: one deinit at the plant head replaces the per-table
@@ -5952,6 +6244,10 @@ const PlantSurvey = struct {
     /// members, see pureFlowContainerOk): the cond-collect pass must leave them alone
     /// (their internal conditional is already opaque flow, not an arm shape).
     pure_containers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    /// Catch-join containers over a station (see CatchJoin): routed into the segment
+    /// flow by the main scan; the cond-collect pass and the segment-membership test
+    /// treat their interiors as the container's own position.
+    catch_joins: std.ArrayListUnmanaged(CatchJoin) = .empty,
     loop_site: ?ZLoopSite = null,
     switch_site: ?ZSwitchSite = null,
     straight_allocs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
@@ -5967,6 +6263,7 @@ const PlantSurvey = struct {
         for (self.early_rets.items) |*early_ret| early_ret.tasks.deinit(gpa);
         self.early_rets.deinit(gpa);
         self.nested_exits.deinit(gpa);
+        self.catch_joins.deinit(gpa);
         self.z_task_defs.deinit(gpa);
         for (self.segments.items) |*segment| segment.deinit(gpa);
         self.segments.deinit(gpa);
@@ -6709,58 +7006,9 @@ fn plantSurveyShape(
                 );
             },
             .@"z_call" => {
-                // Decode single sites immediately (copy owned first, then ensure;
-                // failure -> false, zero mutation).
-                const child_r_ty: Type = datas[@intFromEnum(inst)].ty_pl.ty.toType();
-                const marker_payload = datas[@intFromEnum(inst)].ty_pl.payload;
-                const inner_idx: Air.Inst.Index = @enumFromInt(sema.air_extra.items[marker_payload + 1]);
-                if (tags[@intFromEnum(inner_idx)] != .call) return .rejected;
-                const call_op = datas[@intFromEnum(inner_idx)].pl_op;
-                const call_payload = call_op.payload;
-                const extra_idx: usize = @intCast(sema.air_extra.items[call_payload]);
-                if (extra_idx < z_hidden_param_count) return .rejected;
-                const call_arg_refs: []const Air.Inst.Ref =
-                    @ptrCast(sema.air_extra.items[call_payload + 1 ..][0..extra_idx]);
-                const site_users: []const Air.Inst.Ref = call_arg_refs[0 .. extra_idx - z_hidden_param_count];
-                const callee_ref = call_op.operand;
-                const callee_value = (sema_mut.resolveValue(callee_ref) catch return .rejected) orelse return .rejected;
-                const interned_index = callee_value.toIntern();
-                if (ip.indexToKey(interned_index) != .func) return .rejected;
-                const callee_ty = Type.fromInterned(ip.indexToKey(interned_index).func.ty);
-                const callee_info = zcu.typeToFunc(callee_ty) orelse return .rejected;
-                if (callee_info.comptime_bits != 0) return .rejected;
-                if (callee_info.param_types.len < z_hidden_param_count) return .rejected;
-                if (site_users.len != callee_info.param_types.len - z_hidden_param_count) return .rejected;
-                var site = ZSite{
-                    .marker = inst, .inner = inner_idx, .callee_ref = callee_ref, .callee_func_idx = interned_index,
-                    .args = .empty, .ptypes = .empty, .child_ty = undefined,
-                    .child_r_ty = child_r_ty,
-                };
-                errdefer {
-                    site.args.deinit(gpa);
-                    site.ptypes.deinit(gpa);
-                }
-                try site.args.appendSlice(gpa, site_users);
-                try site.ptypes.appendSlice(gpa, callee_info.param_types.get(ip)[0..callee_info.param_types.len]);
-                {
-                    zcu.comp.mutex.lock();
-                    defer zcu.comp.mutex.unlock();
-                    if (zcu.z_expand_active.contains(interned_index)) return .rejected;
-                    zcu.z_expand_active.put(gpa, interned_index, {}) catch return .rejected;
-                    zcu.comp.mutex.unlock();
-                    defer zcu.comp.mutex.lock();
-                    pt.ensureFuncBodyUpToDate(interned_index) catch return .rejected;
-                    _ = zcu.z_expand_active.swapRemove(interned_index);
-                }
-                site.child_ty = blk: {
-                    zcu.comp.mutex.lock();
-                    defer zcu.comp.mutex.unlock();
-                    const owner_nav = ip.indexToKey(interned_index).func.owner_nav;
-                    if (zcu.frame_ty_of.get(interned_index)) |owner_frame_ty| break :blk Type.fromInterned(owner_frame_ty);
-                    if (zcu.frame_ty_of.get(@enumFromInt(@intFromEnum(owner_nav)))) |owner_frame_ty|
-                        break :blk Type.fromInterned(owner_frame_ty);
-                    return .rejected;
-                };
+                // Decode single sites immediately (shared helper with the catch-join
+                // admission; miss -> reject, zero mutation).
+                const site = try decodeStationSite(pt, sema_mut, inst) orelse return .rejected;
                 try survey.sites.append(gpa, site);
                 try survey.segments.append(gpa, .empty);
             },
@@ -6863,6 +7111,38 @@ fn plantSurveyShape(
                     // frame-slot access). Other shapes (handler bodies / nesting) rejected
                     // downstream, zero mutation.
                     if (catchOf(sema, inst)) {
+                        try routeTopInst(
+                            survey.sites.items.len, &survey.segments,
+                            &survey.pre_code, gpa, inst,
+                            );
+                        continue;
+                    }
+                    // Catch-join containers over a station (see CatchJoin): decode the
+                    // inner station as an ordinary site, then route the join container
+                    // into the segment flow. Miss -> fall through, zero mutation.
+                    if (try catchJoinStationOf(sema, inst)) |station| {
+                        // Hoist the argument-computation prefix into the earlier segment
+                        // (source order: everything the scan routed before this container).
+                        // routeTopInst before the site append lands it in pre_code (first
+                        // station) or the previous segment; the emission rewrite drops the
+                        // container copies so the prefix evaluates exactly once.
+                        const join_extra = airViewOf(sema).extraData(Air.Block, datas[@intFromEnum(inst)].ty_pl.payload);
+                        const join_body = borrowBody(sema, join_extra.end, join_extra.data.body_len);
+                        var join_scan = join_body.cursor();
+                        while (join_scan.next()) |member| {
+                            if (member == station) break;
+                            const tag = tags[@intFromEnum(member)];
+                            if (isDbgDecoration(tag) or tag == .save_err_return_trace_index) continue;
+                            if (!catchJoinHoists(tag)) return .rejected;
+                            try routeTopInst(
+                                survey.sites.items.len, &survey.segments,
+                                &survey.pre_code, gpa, member,
+                                );
+                        }
+                        const site = try decodeStationSite(pt, sema_mut, station) orelse return .rejected;
+                        try survey.sites.append(gpa, site);
+                        try survey.segments.append(gpa, .empty);
+                        try survey.catch_joins.append(gpa, .{ .container = inst, .station = station });
                         try routeTopInst(
                             survey.sites.items.len, &survey.segments,
                             &survey.pre_code, gpa, inst,
@@ -7037,6 +7317,14 @@ fn plantSurveyShape(
             break;
         };
         if (is_pure_container) continue;
+        // Catch-join containers ride the segment flow verbatim (routed by the main
+        // scan): their conditional is internal flow, not an arm shape.
+        var is_catch_join = false;
+        for (survey.catch_joins.items) |join| if (join.container == inst) {
+            is_catch_join = true;
+            break;
+        };
+        if (is_catch_join) continue;
         const block_payload = datas[@intFromEnum(inst)].ty_pl.payload;
         const air_view = airViewOf(sema);
         const block_extra = air_view.extraData(Air.Block, block_payload);
