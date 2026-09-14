@@ -1,0 +1,259 @@
+# Flat-CFG 发射器 spike（选项 1，throwaway）
+
+日期：2026-09-14（深夜）。分支：**`wip-flat-cfg-spike`**（基于 `bba02400`，**可随时丢弃** ✗ 不动绿路径 ✓）。
+目的：用**最小代价**回答一个问题 —— **把"站"从"结构化容器形状"里解放出来、改成"块 + 标签 + 续接点"后，
+if 族能否被一个统一发射器天然覆盖？** 用数据决定"阶段 1 全面重构"的去留。
+关联：`2026-09-14-uniform-lowering-study.md` §6 阶段 0/§7 判据、`2026-09-14-zlower-architecture-review.md` 选项 1、
+`2026-09-14-shape-matrix-baseline.md`（验收面与度量口径）。
+
+---
+
+## 0. 验收面与判据（先定死，避免事后挪门柱）
+
+| 项 | 内容 |
+|---|---|
+| **验收面** | 形状矩阵 if 族 = **4 个 scenario × 14 profile = 56 格**（`tail-return`、`if-one-arm-return`、`if-both-arms-store`、`if-one-arm-store`/`-other-const`、`if-both-arms-return`、`if-expr`）|
+| **通过** | 56 格全绿（编译 + 运行到断言值），且既有 423 例在 spike 开启下**不回归**（或回归可解释且不劣于旧路） |
+| **成功判据（D9 §5）** | 新增**共享**代码量小（≤ ~500 行）且**没有**为个别用例加专门判断 ⇒ 支持阶段 1 |
+| **放弃判据（D9 §5）** | 展开机械 > ~500 行共享代码，或 4 例仍需专门判断 ⇒ 停，回动物园（改做维度级机制，见 §6） |
+| **度量** | ① 矩阵绿格数（跑 `work/tools/gen-shape-matrix.py`）；② 帧字节 + actor 指令/块数（`metrics.tsv`）与基线对比；③ 可删的旧形状代码行数（按族清点） |
+
+---
+
+## 1. 侦察结论（本 spike 的事实基础，含锚点）
+
+### 1.1 `CfgSurvey` 是**体树遍历器**，不是 CFG（`z_lower.zig:11893`）
+
+```zig
+const CfgSurvey = struct {
+    const Slot = enum { main, block_body, loop_body, then_body, else_body, try_body,
+                        case_body, switch_else, inline_body };
+    const BodyInfo = struct { owner: ?Air.Inst.Index, slot: Slot, aux_data: u32, loop_depth: u32, len: u32 };
+    const YieldSite = struct { inst: Air.Inst.Index, body: u32, pos: u32 };
+    bodies: …; body_of: AutoHashMap<Index, u32>; yields: …;
+    orig_inst_count: u32;   // Sema 期指令界；之上的都是 lowering 自己追加的（isLive）
+    complete: bool; reason: Reason;
+};
+```
+
+**已有**（可直接复用 ✓）：嵌套体的**从属关系**（`body_of`）、每体的**指令范围**（`owner`+`len`）、
+`loop_depth`、全部挂起点及其所属体与位置、`isLive`/`orig_inst_count` 的"活着"判据、降级原因。
+**没有**（必须新写的部分 ✗）：块身份、块标签、**后继/边**、支配/活跃（这块现在由准入谓词各自现算 ✗）。
+
+### 1.2 comp 流水线（`z_lower.zig:11142` `lowerCompPlant`）
+
+```
+plantSurveyShape(...)  →  .rejected | .fast_loop | .proceed       // 识别 + 准入（形状动物园在这里）
+plantPrepare(...)      →  frame 布局 / prologue / spill 计划 / dispatch_ids / ctx   // ★ 可复用资产
+plantFrontAssemble(...)→  null ⇒ 继续；非 null ⇒ verdict           // 臂/直筒前导 + 主干；形状逻辑重灾区
+  ├ switch_site ⇒ lowerCompSwitch
+  ├ loop_site   ⇒ lowerCompLoop
+  ├ is_flat_line⇒ plantFlatSegments
+  └ else        ⇒ plantElseTail
+```
+
+**挂钩点** ✓：`plantPrepare` 之后、`plantFrontAssemble` 之前 —— 此处 `ctx`（帧布局/前导/分派表/槽位）已就绪 ✓，
+且尚未有任何形状特化发射 ✗。切换用 env 开关（默认关 ⇒ 绿路径零风险 ✓）：
+
+```
+ZIG_CO_FLAT_CFG_SPIKE=1
+```
+
+### 1.3 可复用 vs 应重写（研究 §5 的"资产可保留"在此落到具体符号）
+
+| 资产 | 处理 |
+|---|---|
+| 帧布局 + prologue + 参数搬运 + spill 计划 + dispatch ids（`plantPrepare`） | **复用** ✓ |
+| 每站 S/R 段骨架、投递优化（`delivery_slot`/load-tail/join 收敛）、结束/cancel 守卫 | **复用** ✓（当作统一发射器的"叶子动作"） |
+| 结构性跳转（`z_br`/`z_condbr`/`z_indirectbr` 已原生化 ✓） | **复用** ✓ |
+| **形状准入识别器**（`plantSurveyShape` 的 42 个谓词 / 33 字段 / 268 处发射端形状查询） | **本 spike 全部不用** ✗（这正是被试对象） |
+| 三套并行发射器（`lowerCompLoop`/`lowerCompLoopBodyFast`/`plantElseTail`，另加 `plantFlatSegments`） | **本 spike 用一个** ✓（对比的基准 = 它们可被删多少行） |
+
+### 1.5 ⚠️ 首个硬发现：**帧布局/前导层也是形状耦合的**（实证，影响路线顺序）
+
+spike 原计划“挂到 `plantPrepare` 之后、复用它的帧布局” ✗ —— 实测**行不通**，两个原因：
+
+**原因 A：钩子位置在前门之后不可达。** if 族的红形状在 **`plantSurveyShape` 就 `.rejected`** ✗（早于 `plantPrepare` ✗）
+⇒ 挂钩只能放在 `lowerCompPlant` 的**最前面**（`plantSurveyShape` 之前 ✓），spike 必须**自带 survey + 帧布局 + 前导 + 分派** ✓。
+
+**原因 B：`plantPrepare` 本身形状耦合（实测次数）** ✓ —— 它在 500 行里读：
+
+| 形状字段 | 次数 | | 形状字段 | 次数 |
+|---|---|---|---|---|
+| `survey.loop_site` | 10 | | `survey.straight_tys` | 3 |
+| `survey.sites` | 9 | | `survey.spill_values` | 3 |
+| `survey.arm_sites` | 8 | | `survey.straight_allocs` | 2 |
+| `survey.pre_station_count` | 6 | | `survey.pre_code` | 2 |
+| `survey.owned_main_body` | 6 | | `survey.switch_site` / `segments` / `has_sink_station` … | 各 1–2 |
+
+⇒ 研究 §5 的“资产可保留（帧布局/前导/spill/投递）”**在符号层面真实 ✓、在当前实现下不成立 ✗**：
+它们**无法整体复用**，必须先**抽出形状无关的帧布局/前导层** ✓（即研究 §6 表里的“阶段 3 帧布局单一构造器”✓）。
+
+**对路线的影响（建议改动）**：把“帧布局单一构造器”从**阶段 3 提前到阶段 1 的前置** ✓。
+否则统一发射器无处落脚 —— 它得自己重新发明帧/前导/分派（约 300–500 行 ✗）⇒ 直接撞上 D9 §5 的放弃判据 ⚠️。
+**这不代表 spike 失败** ✓：它交付的**第一条数据**就是这个依赖关系（比预估行数更有用 ✓）。
+
+**修正后的 spike 计划（更省钱的两步）**：
+
+| 步 | 内容 | 产出 |
+|---|---|---|
+| **S0** | **先只做“抽层”实验**：把 `plantPrepare` 里的帧类型构造/前导/分派部分按“输入=参数/槽集/结果类型”抽成纯函数（不动任何形状判定 ✗），并让旧路先走它 ⇒ **旧路全绿为验收** ✓ | 层是否真的可抽、抽出多少行（真实数量级 ✓） |
+| S1′ | 若 S0 成功 ⇒ 统一发射器只需实现“体标签 + 续接 + 跳转降级 + 站切法”（真正的稀疏部分 ✓） | 再对照 56 格与 D9 §5 判据 |
+
+S0 = 一个**低风险、可验收（旧路全绿 ✓）、且无论如何都有价值**（它就是阶段 3 的核心 ✓）的实验 ✓。
+
+
+### 1.4 关键洞察：spike ≈ **把 `plantFlatSegments` 泛化到任意嵌套**
+
+`plantFlatSegments` 已经在做“直筒 + 尾站”的扁平发射(直线体、站切成段、值走槽)✓;
+`if`/`switch`/`loop` 之所以难，是因为**嵌套体的续接点**没有被当成"普通标签" ✗。
+只要给每个体（以及每个站的后继点）分配一个**标签** ✓，嵌套就不再是类别 ✓ —— 这正对应
+LLVM/GCC/Rust/zig-0.10.1 的共识（"臂就是块、续接点就是标签"）。
+
+---
+
+## 1.6 S0 施工图：`plantPrepare` 的层内解剖（已勘，行号含锚点）
+
+函数范围 `z_lower.zig:9093–9585`（约 490 行 ✓），内部可按“可抽 / 纠缠”二分：
+
+| 区段 | 行号 | 内容 | 可抽性 |
+|---|---|---|---|
+| A1 | 9093–9240 | `actor_ty`/`BaseRefs`/固定 id 派生 + **布局决策**（`sites`/`arm_sites`/`loop_site`/`pre_station_count`/`straight_tys`… ✓） | **纠缠** ✗（S0 的难点） |
+| A2 | 9238–9253 | 前导核心：`casted_idx`（帧位转）、`pc_ptr_idx`、`base_idx`、`appendSlice` ✓ | **可抽** ✓（纯位置算术 ✓） |
+| A3 | 9257 | `if (survey.arm_sites.items.len == 0) append(pc_ptr_idx)` ✓ | **区内的形状读** ✗ ⇒ 必须参数化（如 `has_arms: bool` ✓） |
+| A4 | 9268–9284 | 结果指针 cast / `alloc` 实例 ✓ | 可抽 ✓（输入 = `result_ptr?` + 槽号 ✓） |
+| A5 | 9301–9303 | 参数搬运（args → 帧字段 ✓） | **可抽** ✓（输入 = 参数集 + 字段号表 ✓） |
+| A6 | 9353–9383 | 帧内局部变量字段指针（槽集 ✓） | **可抽** ✓（输入 = 槽集 ✓） |
+| A7 | 9448–9458 | dbg 跳过 / done-pc 字段 / `pc` 装载 ✓ | 可抽 ✓ |
+| A8 | 9477–9518 | 分派：`dispatch_ids` 快照 + `appendZIndirectBr` + `z_label(0)` 入口 + `z_cont_id.* = z_cont_base` ✓ | **可抽** ✓（输入 = dispatch_ids + cont_base ✓） |
+
+**S0 的目标签名（拟定）**：
+
+```zig
+const FrameParams = struct {
+    param_fields: []const u32,
+    slot_fields: []const u32,
+    has_arms: bool,
+    result_ptr: ?Air.Inst.Ref,
+    dispatch_ids: []const u32,
+    cont_base: u32,
+};
+fn emitFramePrologue(pt: Zcu.PerThread, sema: *Sema, writer: *LowerWriter,
+    z_main: *std.ArrayListUnmanaged(Air.Inst.Index), z_cont_id: *u32,
+    frame_params: FrameParams, ctx: *PlantCtx) Zcu.SemaError!void
+```
+
+**判定“层可抽”的最小充分条件** ✓：把 A2–A8（含区内的 A3 形状读 ✓）全部改走 `FrameParams` 后，
+**旧路全量 423/423 双模式仍绿** ✓（此时 A1 的形状判定留在旧路 ✓，完全不动 ✗）。
+
+**若 A1 无法把“布局决策”与“形状判定”切开** ✗（比如某个槽的存在与否本质上要理解容器臂语义 ✓）
+⇒ 这就是 D9 §5 判据里的“展开机械”证据 ✓，把具体交织点（行号 + 谓词名 ✓）记入本表 ⇒ 拍板走 §6 ✓。
+
+---
+
+## 2. 设计（S1′ 阶段的发射器；其前置 S0 见 §1.6）
+
+### 2.1 扁平化（新代码，`Part 19 (spike)`）
+
+1. **给每个被遍历的体分配一个标签** `body_label[body_id]`（`main` 体 = 入口 ✓）；为每个站 `z_yield`/`z_call`
+   分配一个**续接标签** `cont_label[inst]` ✓。
+2. **体的发射顺序**：按 `CfgSurvey.bodies` 的深度优先顺序（Sema 的 AIR 顺序即发射顺序 ✓）逐个发射，
+   体与体之间用标签分隔 ✓（因为 AIR 里 `block`/`loop` 的成员在 Sema 期就是**连续**的 ✓）。
+3. **结构化 → 扁平**（每个体的终止/跳转）：
+   - `br`/`break`/`continue`/loop `repeat` ⇒ `z_br(<目标标签>)`（目标 = 目标体的标签或其后继 ✓）；
+   - `cond_br` ⇒ `z_condbr(cond, <then 体标签>, <else 体标签/跳过>)` ✓；
+   - `switch_br` ⇒ 逐 case `z_condbr(比较, <case 体标签>, <下一个判断>)` ✓（或复用已有 helper ✓）；
+   - `ret`/`ret_safe`/`unreach`/`trap` ⇒ 尾段（见 §2.3）✓。
+4. **体结束的落点**：体自然结束后落到"该体的后继标签"✓（对 `then_body`/`else_body` ⇒ **join 标签** ✓；
+   对 `loop_body` ⇒ 回边或循环出口 ✓；对 `block_body` ⇒ break 目标 ✓）——即"续接点"是**数据**而非类别 ✓。
+
+### 2.2 站（`z_call`）的统一切法
+
+对每个站，在**所属体的发射流**里就地切开（与 `plantFlatSegments` 同构 ✓，但**不再看容器形状** ✓）：
+
+```
+<站前指令：实参构造>
+[参数打包][child call（写结果指针/参数）][pc := resume_id][z_br(EXIT)]     // S 段：切出去
+cont_label:                                                              // R 段：跳回
+<站后指令……继续本体剩余成员>
+```
+
+* **值跨站**：一律"按活跃/按需"进帧槽 —— 复用既有 spill 机制与 `ctx.spill_base` 位置算术 ✓；
+  本轮先做**保守版**（凡跨站使用者都建槽 ✓），阶段 2 再谈省略层 ✓（研究 §6 阶段 2 ✓）。
+* **resume id**：沿用 `dispatch_ids` 与既有的 `z_indirectbr` 入口派发 ✓（轴 B 不动 ✓；
+  "有界索引 + switch"是**正交**改进，不在本 spike 内 ✗）。
+
+### 2.3 尾与出口（复用既有 guard/收敛）
+
+* `ret`/`ret_safe` 带值 ⇒ 把值写入结果指针（`ctx.carrier_result` 链 ✓）后 `z_br(DONE)` ✓；
+  无值（void）⇒ 直接 `z_br(DONE)` ✓（**F1 的教训：void 不做"投递常量"** ✓）。
+* `JOIN`/`SINK` 的语义（join = 各臂收敛后继续 ✓，sink = 结束 ✓）⇒ 本 spike 里退化为**标签** ✓：
+  join 标签 = 容器体结束后的第一个指令所在标签 ✓。
+
+### 2.4 与绿路径的隔离
+
+* 全部新增代码放 **Part 19**，函数名统一带 `flatCfgSpike` 前缀 ✓；**不修改**任何既有准入谓词/发射器 ✓；
+* 在 `lowerCompPlant` 的 `plantPrepare` 之后插入 **6 行**开关分派 ✓（spike 关闭时行为逐字节不变 ✓）；
+* 若 spike 对某形状返回 `false`（不支持），**回落到既有流水线** ✓ ⇒ 关闭时零影响、开启时按格翻绿 ✓。
+
+---
+
+## 3. 子任务与工作量（MOE＝工程量粗略估计）
+
+| # | 子任务 | 估计 | 备注 |
+|---|---|---|---|
+| S1 | 体标签 + 续接标签分配（`CfgSurvey` 之上） | ~80–120 行 | 纯数据，无发射 |
+| S2 | 扁平发射主循环（体顺序、标签、跳转降级） | ~150–250 行 | 与 `plantFlatSegments` 大量重叠 ⇒ 需抽公共 helper |
+| S3 | 站切法 + 值跨站槽化（复用 spill） | ~100–200 行 | 保守版：全槽化 |
+| S4 | 尾/出口/守卫接线 + 开关 | ~50–100 行 | 复用既有 guard |
+| — | **合计** | **~400–700 行** | 与审查估的 400–700 一致 ✓（>500 即触发放弃判据 ⚠️） |
+
+---
+
+## 4. 风险与对策
+
+| 风险 | 对策 |
+|---|---|
+| **发射端 join 不变量**（臂尾 `store + z_br` 必须汇入 join 块，否则 LLVM `Invalid instruction with no BB`） | spike 里"每个体都有后继标签"天然满足 ✓；先在 if 族验证 ✓ |
+| `plantPrepare` 的形状假设（它可能按形状预铺了前导/槽） | 若 `plantPrepare` 已经形状特化 ⇒ 把它的**布局部分**单独抽出复用，特化部分留给旧路 ✓（这可能就是 spike 的主要发现之一 ✓） |
+| resume id 表偏宽（含非纯动态 id） | 不影响正确性 ✓（只影响优化与可校验性 ✓），本 spike 不动 ✓ |
+| 绿用例质量回退（帧变大） | 用 `metrics.tsv` 对比（研究 §6 阶段 2 就是"省略层"✓）✓ |
+| 48 小时规则失效（spike 代码混入主线） | 分支隔离 + 关闭开关时零 diff ✓ |
+
+---
+
+## 5. 执行顺序（已按 §1.5 的发现重排：**先抽层，后写发射器**）
+
+1. **S0（第一步，低风险、无论成败都有价值）**：在 `plantPrepare` 里把**帧类型构造 / 前导发射 / 入口分派**
+   按“输入 = 参数集 + 槽集 + 结果类型”抽成**形状无关**的纯函数 ✗ 不改任何形状判定 ✗；
+   旧路先改走新函数 ⇒ **验收 = 旧路全量 423/423 双模式仍绿** ✓（这是无风险的增量化重构 ✓）。
+   产出：**可抽性的真实数量级**（抽不到 ⇒ 统一发射器成本上修，直接触发 D9 §5 放弃判据 ⚠️）。
+2. **S1′**（仅当 S0 成功）：统一发射器的真正部分 —— 体标签/续接标签 + 跳转降级 + 站切法 ✓，
+   复用 S0 抽出的层 ⇒ 先跑 `tail-return`（14 格自检 ✓）→ `if-one-arm-return`（14 格 ✓）→
+   `if-both-arms-store` / `if-one-arm-store*` / `if-both-arms-return` / `if-expr` ✓。
+3. 每步跑：矩阵对应格 + 全量 423 例（开关开/关各一次 ✓）。
+4. 汇总：**绿格数 / 帧字节与指令对比 / 可删旧形状行数 / 抽层行数** ⇒ 拍板（研究 §6 阶段 1 去留 ✓）。
+
+---
+
+## 6. 若不通过（放弃判据触发）
+
+转做**维度级机制**（不依赖全面重构 ✓，仍可翻绿大批格）：
+1. **类型维度统一**（矩阵 F2/F5）：交付一律按尺寸走帧槽、void 直接跳过 ⇒ 预期一次性翻绿 error-union / void 两列 ✓；
+2. **发射端 verifier**：把"门/发射不一致 ⇒ ICE"（F1 教训）变成编译期明确诊断 ✓；
+3. **矩阵驱动的逐族收敛**：仍按形状补，但每族**先量出该族在类型轴上的格数**再动手 ✓（避免"补一例坏三例"）。
+
+---
+
+## 7. 接力卡（若本会话中断）
+
+* 分支：`wip-flat-cfg-spike`（已建 ✓）；工作文档 = 本文件 ✓。
+* 现场：**源码零改动** ✓（本会话只做了侦察 + 设计 ✓，钩子未插 ✓）。
+* **下一步第一件事 = S0**（见 §5）：目标函数 `plantPrepare`（`z_lower.zig:9093`）；先读它全文（500 行 ✓，
+  重点：帧类型构造、`carrier_*` 槽位、`child_slot`/`spill_base`/`cross_base` 位置算术、前导发射、`dispatch_ids` 登记 ✓），
+  再判定哪一段能按“参数集 + 槽集 + 结果类型”参数化抽出来 ✓；抽一层 ⇒ 改旧路走它 ⇒ 跑全量 423 双模式 ✓。
+* 若 S0 中途发现“层不可抽”（例如前导与形状判定交织到无法分离 ✓）：**这就是 spike 的结论** ✓，
+  把证据（行数/交织点）补进 §1.5 ⇒ 拍板走 §6（维度级机制 ✓）⇒ 本分支即可丢弃 ✓。
+* 环境：`./work/build.sh`（≈3.5 min ✓）、`./zig ast-check …z_lower.zig` ✓；
+  跑矩阵：`python3 work/tools/gen-shape-matrix.py gen|run|report|metrics [--filter …]` ✓；
+  开关：`ZIG_CO_FLAT_CFG_SPIKE=1` ✓。
