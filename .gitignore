@@ -22,3 +22,6 @@
 
 # Throwaway source snapshots that the zig2 incremental build drops at the zig-src root (do not commit)
 /work/zig-src/tmp*.tmp
+
+# Python bytecode from the work/tools scripts (defensive: the tools should be run, not vendored)
+__pycache__/

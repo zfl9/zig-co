@@ -15,24 +15,10 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from zfn_bodies import strip_comments, zfn_bodies  # noqa: E402  (sibling module, shared scan)
+
 MARKERS = ("@yield", "z_call", "@spawn", "@resume", "@cancel", "@task")
-
-
-def zfn_bodies(src: str):
-    """Yield (name, body) for every `z_fn` declaration, braces matched."""
-    for match in re.finditer(r"\bz_fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", src):
-        open_brace = src.find("{", match.end())
-        if open_brace < 0:
-            continue
-        depth = 0
-        for i in range(open_brace, len(src)):
-            if src[i] == "{":
-                depth += 1
-            elif src[i] == "}":
-                depth -= 1
-                if depth == 0:
-                    yield match.group(1), src[open_brace : i + 1]
-                    break
 
 
 def main() -> int:
@@ -42,15 +28,16 @@ def main() -> int:
     value_yield = []
     for path in sorted(root.glob("*.zig")):
         src = path.read_text()
-        for fn_name, body in zfn_bodies(src):
-            has_yield = "@yield" in body
-            has_call = re.search(r"\bz_call\b", body) is not None
+        for _, _, fn_name, body in zfn_bodies(src):
+            code = strip_comments(body)
+            has_yield = "@yield" in code
+            has_call = re.search(r"\bz_call\b", code) is not None
             if not (has_yield and has_call):
                 continue
             where = f"{path.stem}:{fn_name}"
-            if re.search(r"[^_\s]\s*=\s*@yield\(\)", body):
+            if re.search(r"[^_\s]\s*=\s*@yield\(\)", code):
                 value_yield.append(where)
-            present = [marker for marker in MARKERS if marker in body]
+            present = [marker for marker in MARKERS if marker in code]
             if present == ["@yield", "z_call"]:
                 plain.append(where)
             else:
