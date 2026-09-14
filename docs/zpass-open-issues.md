@@ -16,9 +16,9 @@
 
 ## 0. 当前水位
 
-### 0.1 `tests/`（375 例，forward，双模式全绿）
+### 0.1 `tests/`（407 例，forward，双模式全绿）
 
-当前水位（T2 值形状 + T1 断言对齐 + switch 流容器 + 守卫前导归一化 + 跨段尾值 + dbg 延后发射 + 嵌套早返回容器 + 臂内交付 + load-tail 交付后）：**375 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
+当前水位（T2 值形状 + T1 断言对齐 + switch 流容器 + 守卫前导归一化 + 跨段尾值 + dbg 延后发射 + 嵌套早返回容器 + 臂内交付 + load-tail 交付 + **D1 混用迁移**）：**407 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
 **均为全量实测**，逐项一致；最后 +1 例 `shadowed-const-cross` 为 Debug/ReleaseFast 单例实测）。
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
@@ -181,7 +181,16 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 > 白名单已证该槽只写不读，var-framing 改写换其 dest，pre-segment 原文发射。
 > 验收：双模式全量 **375/375** ✓ + reject 37/37 ✓ + 注解对账 `OK` ✓ + 守卫覆盖 `gaps=0` ✓ + bug **75**（crash=0 ✓）。
 
-### 0.2 在账 75 例的优先级排序（2026-09-13，工作量/依赖口径）
+> **增量（2026-09-14，D1 混用迁移 = 继承资产对齐新 spec）**：用户裁定 **A 维持禁令**，62 个混用 specimen
+> 按 spec §13.4 等价改写（裸 `@yield` 包成 `yield_leaf` 再 `z_call`）⇒ **32 例直接转绿**（tests **375→407**）、
+> tests-bug **75→43**。**挂起次数不变**（`z_call` 只是连接器，停车由叶的 `@yield` 负责）⇒ 断言一律未改。
+> 工具：`work/tools/{zfn_bodies,census-mixed-zfn,rewrite-mixed-zfn}.py`（共享扫描 + 普查 + 幂等改写）。
+> 修正：初版扫描器把 `error{...}` 返回类型的花括号当函数体 ⇒ 漏了 3 个混用体，普查数由 77 校正为 **80**，
+> 且**全部**只含 `z_call` + void `@yield`（0 捕获值、0 其它原语）。
+> 验收：双模式全量 **407/407** ✓ + reject 37/37 ✓ + 注解对账 `OK` ✓ + 守卫覆盖 `gaps=0` ✓ + bug **43**（crash=0 ✓）。
+> 详见 `docs/sessions/2026-09-14-d1-mix-migration.md`。
+
+### 0.2 在账 43 例的优先级排序（2026-09-13 初稿／2026-09-14 更新，工作量/依赖口径）
 
 > 用于“bug 专题”排期：T1–T3 不需新裁定；T4 需机制扩展（部分已 booked）；T5 需用户拍板（见 §5.0 D1–D3）。
 > 档内按“价值 ÷ 工作量”排序。
@@ -195,12 +204,15 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 | T4 | 条件站 + 直返变体（item 22 方案 C 已 booked） | 4 | L | 重启需用户点头 |
 | T4 | 环内站：`cancel-in-loop`、`control-while-opt-iter`、`control-loop-continue-label`、`multi-task-loop-zcall` | 4 | L（恢复路要跳回环体内部） | 无裁定，同源“组合 lowering” |
 | T4 | 内层容器含站：`net-retry` | 1 | M–L（`zEarlyRetOf` 硬禁臂内 marker） | 无 |
-| T5 | G1 一体一原语（z_call ∩ @yield） | 62 | **已裁定 A（用户 2026-09-14）：维持禁令**，62 例按 spec §13.4 的等价改写（裸 `@yield` 包成 leaf 再 `z_call`）修复；备查材料（含 B′ 收窄走的摸底与原始理由复核）见 `2026-09-14-d1-mixing-route.md` | **D1 已结** |
-| T5 | G5 `z_fn` 内 `@spawn` | 2 | L | **D2**（与 D1 同一张路由表） |
+| T5 | ~~G1 一体一原语（z_call ∩ @yield）~~ | **0（已结）** | **裁定 A（用户 2026-09-14）：维持禁令**，62 例继承资产按 spec §13.4 等价改写修复：**32 例转正**、30 例转为形状队列；残留混用体 0。见 `2026-09-14-d1-mixing-route.md` + `docs/sessions/2026-09-14-d1-mix-migration.md` | **D1 已结** |
+| T6 | **D1 迁移后的形状队列**（新转入 30 例） | 30 | **待逐例定性**（首错已从“设计边界”变为真实形状：多数为 marker NYI，需按形状归入 T4 各行） | 无 |
+| T5 | G5 `z_fn` 内 `@spawn` | 1（`zfn-loop-spawn-pool`；`nested-spawn-two-level` 首错现为 marker，仍归此根因） | L | **D2**（与 D1 同一张路由表） |
 | T5 | G6 cancel 回卷跳过 defer | 1 | M–L | **D3**（前置 = item 18 崩因） |
+| T7 | 杂项：spawn-meta 类型不一致 3 ／ inferred-errset 1 ／ net-epoll 缺 import 3 | 7 | XS–S | 无（用例侧修复为主） |
 
-合计：1 + 4 + 2 + 9 + 65 = **81** ✓。
-建议起手顺序：**T2 → T2.5 → T3 → T4 逐族 → T5（待拍板）**。
+**权威口径 = tests-bug 首错实测的 43 例** ✓（T1–T5 各行沿用旧台账口径，含已转正例与能力项，仅供排期参考；
+T6 的 30 例与 T4 的 9 例存在重叠，待逐例定性后归并）。
+建议起手顺序：**T6 逐例定性（把 30 例并入 T4 形状族）→ T2（item 23）→ T2.5 → T4 逐族 → T5（待拍板）**。
 
 ### 0.3 其余 suite
 
@@ -208,9 +220,9 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 |---|---|
 | `tests-reject/`（37 例，reverse） | 37 REJECT / 0 其它，全绿 |
 | `tests-probe/` | 已退役（2026-09-12 分拣完毕；仅剩目录 README，无 suite 计数） |
-| `tests-bug/` | 75 例 triage inbox（`zcall-in-if-return`、`branch-promote-if-else` 已转正 ✓；分档计数见其 README）|
-| ↳ 首错实测（2026-09-14） | G1 mix **62** ／ G3 marker NYI **11** ／ G5 **1** ／ runfail **1** = 75 ✓ |
-| ↳ 卫生问题（待处理） | `net-epoll-{basic,errors,fanout}` 三例在 reorg 迁入时未随迁 `lib/`，现以 `unable to load 'epoll.zig'` 告终；补上该 import 后实测均为 G1（探针验证 ✓），故 G1 = 62 含此三例 |
+| `tests-bug/` | **43 例** triage inbox（D1 混用桶已关闭：32 例转正、30 例转为形状队列；分档计数见其 README）|
+| ↳ 首错实测（2026-09-14 迁移后） | G3 marker NYI **34**（33 z_call + 1 z_yield）／ spawn-meta **3** ／ must-contain **1** ／ inferred-errset **1** ／ runfail **1** ／ net-epoll 缺 import **3** = 43 ✓ |
+| ↳ 卫生问题（待处理） | `net-epoll-{basic,errors,fanout}` 三例在 reorg 迁入时未随迁 `lib/`，现以 `unable to load 'epoll.zig'` 告终；补上该 import 后实测均为 G1（探针验证 ✓）；形状改写已完成，只剩 import 本身 |
 
 ---
 
@@ -432,7 +444,7 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
 
 | # | 议题 | 在账例 | 选项与代价 | 信息位置 | 建议 |
 |---|---|---|---|---|---|
-| D1 | **一体一原语**（z_fn cannot mix z_call and @yield） | G1 **62** | **(a) 维持禁令 —— 用户 2026-09-14 已裁定择此**：62 例（继承自旧 spec 的资产）改测试、按等价改写避混用；(b) 取消禁令 + comp plant 承载 `@yield`；(c) 局部放宽。摸底实测：77 个混用体中 76 个只含 `z_call` + void `@yield`（故 B′ 曾经可行），但**原始三条理由中“帧合成二路径”已被统一帧推翻、“取消 leaf 归属”仍承重、清晰度是选择依据** | **`docs/discussions/2026-09-14-d1-mixing-route.md`**（§7 原始理由复核 + §8 处置口径：C1 修复 / C2 不迁 reject 的实证）+ `tests-bug/README.md` G1 列表 | **已结（A）**；后续 = 按 C1 逐一修复 |
+| D1 | **一体一原语**（z_fn cannot mix z_call and @yield） | **0（已结）** | **(a) 维持禁令 —— 用户 2026-09-14 已裁定择此**：62 例（继承自旧 spec 的资产）改测试、按等价改写避混用；已实施：32 例转正、30 例转形状队列、残留混用体 0。(b) 取消禁令 + comp plant 承载 `@yield`；(c) 局部放宽。摸底实测：80 个混用体**全部**只含 `z_call` + void `@yield`（0 捕获值、0 其它原语）⇒ B′ 曾可行，但用户取清晰性与兼容旧资产的路线 | **`docs/discussions/2026-09-14-d1-mixing-route.md`**（§7 原始理由复核 + §8 处置口径）+ **`docs/sessions/2026-09-14-d1-mix-migration.md`**（落地记录）| **已结** |
 | D2 | **z_fn 内 @spawn**（drive 层 spawn-in-zfn） | G5 **2** | 需要 drive 层支持“z_fn 体内创建子任务”：目前无 pass 认领含 @spawn 的 z_fn 体（leaf 禁 spawn、comp 要 z_call、drive 要 plain fn）——与本会话新发现（yield∩resume 的 z_fn 同样无人认领）同源 | §1 G5 + item 25 结案补充 | 与 D1 合并考虑（同一张路由表问题） |
 | D3 | **cancel 回卷跳过用户 defer**（item 17） | G6 **1**（runfail）+ item 18 崩溃现场 | (a) Sema 侧标记 defer 体；(b) pass 侧 drain 机制；(c) 文档化为限制。两者都需先解 item 18（命名空间扫描崩溃），现有实现保存在 `wip-drain-crash` / `wip-drain-bisect`（未 push） | item 17 / item 18 原文 | 先二分 item 18 的崩因再选修法；否则会重撞同一堵墙 |
 | D4 | **非标量值跨挂起**（item 24） | G3 z_yield **3** | 实现 = `leafNarrowGate` 放宽 + edge 分类器 + spill 三处协同 | item 24 + G3 z_yield 分类表 | 已裁 NYI；仅缺排期（bug 清完后专题） |

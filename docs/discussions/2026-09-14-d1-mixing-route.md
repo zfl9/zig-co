@@ -28,18 +28,27 @@
 用脚本按 **z_fn 体**（不是文件）统计（`work/tools/census-mixed-zfn.py`，可重跑取证：`python3 work/tools/census-mixed-zfn.py tests-bug`；
 花括号配对提取每个 `z_fn name(...) {...}`，只在体内数 marker）：
 
-| 统计项 | 结果 |
-|---|---|
-| G1 文件 | 62 |
-| 混用 z_fn 体 | **77** |
-| 其中 **只含 `z_call` + void `@yield`** | **76** |
-| 其中另含其它原语 | **1**（`promote-nested-depth:worker` 另含 `@spawn`） |
-| 捕获 `@yield` 值的（`const v = @yield()`） | **0** |
-| 全部 `@yield` 出现次数（G1 全部文件） | 140，**全是 `_ = @yield()`** |
+| 统计项 | 起初发布 | **校正后（2026-09-14 修正工具后重算）** |
+|---|---|---|
+| G1 文件 | 62 | 62 |
+| 混用 z_fn 体 | 77 | **80** |
+| 其中 **只含 `z_call` + void `@yield`** | 76 | **80** |
+| 其中另含其它原语 | 1（`promote-nested-depth:worker` 另含 `@spawn`） | **0**（那个 `@spawn` 其实在 driver `main` 里，是错切片的产物） |
+| 捕获 `@yield` 值的（`const v = @yield()`） | 0 | **0** |
 
-⚠️ 关键校准：文件级 grep 会误判——`@spawn`/`@resume`/`@cancel` 在**每个测试的 driver（`pub fn main`）**里，
-那是普通 fn，不是混用体。逐个 z_fn 体统计后，混用体里的原语集合几乎只有一种：
-**"驱动子任务（z_call）+ 自身挂起（void @yield）"**。
+⚠️ 两次校准（都是工具缺陷，已修 + 已加自检）：
+
+1. **文件级 grep 会误判**：`@spawn`/`@resume`/`@cancel` 在**每个测试的 driver（`pub fn main`）**里，
+   那是普通 fn，不是混用体 ⇒ 必须按 **z_fn 体**统计。
+2. **返回类型里的花括号会被误当函数体**：初版扫描器取“参数表后的第一个 `{`”，于是
+   `error{OutOfMemory}!u32` 的 **error set 花括号**被当成体开始 ⇒ 3 个混用体
+   （`arraylist-local-cross:worker`、`fmt-allocprint-cross:worker`、`string-slice-cross:worker`）**静默漏统计**（也因此漏改写）。
+   修正 = 跳过类型关键字引入的平衡花括号组（`error{...}` 及匿名 `struct/union/enum/opaque`），
+   扫描器抽为共享模块 `work/tools/zfn_bodies.py`（普查与改写必须切片一致）。
+   另一同源修正：注释里的 `@yield` 不算代码（`strip_comments`）。
+
+逐个 z_fn 体统计后，混用体里的原语集合**只有一种**：
+**"驱动子任务（z_call）+ 自身挂起（void @yield）"** —— 80/80。
 
 **结论**：D1 的放宽边界由语料决定 —— 需要的是"**comp plant 增加 void 的 yield 站**"，
 而**不需要**非 void `@yield` 的 resume 值物化、也不需要混用体里的 `@spawn`/`@resume`/`@cancel`。
@@ -174,3 +183,22 @@ newChild 返回后的强制回卷与叶原有清理（`async_cancel→CQE`）时
 
 **定论**：C2 不迁 reject、不直接删；按 C1 统一修复（例外：若某例的主题已被别的绿例完全覆盖，则删并在
 “Recently retired”记明理由）。
+
+---
+
+## 9. 落地结果（2026-09-14 当日完成）
+
+§8 的处置口径已执行完毕，结果记录在 `docs/sessions/2026-09-14-d1-mix-migration.md`：
+
+| 项 | 结果 |
+|---|---|
+| 改写工具 | `work/tools/rewrite-mixed-zfn.py`（幂等、`--dry-run`、断言 + 原子写） |
+| 改写文件 | 62（全部混用体） |
+| 直接转绿并迁入 `tests/` | **32**（断言全部未改——挂起次数不变，已实测） |
+| 转为形状队列 | **30**（首错从"设计边界"变为真实形状：34 marker NYI 等） |
+| `tests-bug/` 残留混用体 | **0** |
+| 验收 | tests **407/407** 双模式 · reject 37/37（注解 `OK`／`gaps=0`）· bug **43**（crash=0） |
+
+**自审纪律**：把工具作用在 HEAD 内容上与工作区逐字节比对 ⇒ 62 例中 58 例完全可复现、
+4 例为有意手工编辑（3 处过时 NOTE + 1 处紧邻改写的行内注释），逐条核对通过。
+编译器源码未改 ⇒ 按纪律不重建，直接用现有二进制验证。
