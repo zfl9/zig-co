@@ -47,6 +47,33 @@ Sema 产出**三种不同容器布局**（见 `2026-09-14-container-interior-sta
   `switch (cond with awaits) stmt` into `switch (cond) stmt`）——与我们的 `catch-join` 前缀提升同构，
   但 GCC 把它做成**统一的 AST 变换**，我们做成了**逐形状的准入**。
 
+### 2.1 我们的分派编码（已核实；轴 B 的事实澄清）
+
+先前口头描述曾把它误述为“跳表 + `indirectbr`”。实际实现（已核对 `z_lower.zig` 与 `codegen/llvm.zig`）是
+**无表的“基址 + 偏移”计算 goto**：
+
+| 环节 | 实现 | 锚点 |
+|---|---|---|
+| 基址 | `z_labeladdr(0)` → `blockaddress` → `ptrtoint` → usize | `z_lower.zig:2751`；后端 `llvm.zig:6154 airZLabelAddr` |
+| 挂起点存 pc | `[z_labeladdr(R) 取址, sub(R - base), trunc u32, store pc, z_br(exit)]` ⇒ **pc = 相对 base 的 u32 偏移** | `z_lower.zig:2809`；帧首字段确为 `u32`（`:2713`） |
+| 入口派发 | `[pc load, intcast u32→usize, add base, z_indirectbr(target, [0, resume ids…])]` | `z_lower.zig:2804`、`:2871`；后端 `llvm.zig:6169 airZIndirectBr` = `inttoptr(pc)` + `indirectbr`（目标集合静态穷举） |
+| 其余跳转 | **全静态** `z_br`/`z_condbr`（原生化已落地） | `docs/sessions/2026-09-08-zpass-native-goto-plan.md:4,20-22,66-67`：“flat label + 直接跳转，动态派发才走 indirectbr”、“唯一动态跳转是 entry pc 派发，其余全静态” |
+
+（误述来源：`llvm.zig:4783-4798` 的 `SwitchDispatchInfo.JmpTable` 属于**源码 `switch` 语句**的手工跳表降级路径，与 pc 派发无关。）
+
+与四大家的轴 B 差别因此收窄为一句话：**他们是“有界索引 + `switch`”，我们是“相对偏移 + 无表 `indirectbr`”**。
+两者都是“一个整数 + 一次多目标分派”；差别及后果：
+
+* `blockaddress → ptrtoint → add → inttoptr` 链对优化器不透明，`indirectbr` 目标集合必须穷举且无法据 pc 值做值域推理；
+  当前 ids 表还**偏宽**（含 S/pre 等非纯动态 id——`zpass-native-goto-plan.md:79` 记载“缩纯动态集需全站 pc 值审计，留待拆分时顺手做”）。
+* 有界索引允许廉价校验：zig 0.10.1 `gen_assert_resume_id`（`stage1_codegen.cpp:2740-2757`）能对垃圾 index 点火；
+  而垃圾 pc 在 `indirectbr` 下是 UB（无法边界检查）。
+* 帧内 pc 是 **4 字节相对偏移**（非绝对地址），布局无关性优于存地址，但仍与代码布局耦合。
+
+**对结论的影响**：轴 B 上我们其实已经“扁平”且形状无关（动态派发面仅入口一处），因此它**不是**形状 bug 的来源；
+真正要改的仍然只有轴 A（变换单元与层次）。若日后做扁平化，把入口分派换成“有界索引 + `switch`”是**低风险、正交**的
+局部改进（顺带获得垃圾 pc 可校验性与优化器可见性），非先决条件。
+
 ---
 
 ## 3. 偏差定位：降层错误
