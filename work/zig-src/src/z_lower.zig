@@ -9126,12 +9126,9 @@ fn plantPrepare(
     // Legacy path has no var framing; the loop branch registers first here (slot pointers
     // derived at entry, see the prologue section).
     const frame_ty: Type = blk: {
-        var frame_types: std.ArrayListUnmanaged(InternPool.Index) = .empty;
-        defer frame_types.deinit(gpa);
-        var frame_values: std.ArrayListUnmanaged(InternPool.Index) = .empty;
-        defer frame_values.deinit(gpa);
-        try frame_types.append(gpa, .u32_type);
-        try frame_values.append(gpa, .none);
+        var frame = FrameLayout{};
+        defer frame.deinit(gpa);
+        _ = try frame.appendSlot(gpa, .u32_type); // pc
         var param_idx: u32 = 0;
         for (survey.owned_main_body.items) |inst| {
             // Slice hygiene: fetch tags live per item at rewrite time (appends may
@@ -9139,48 +9136,39 @@ fn plantPrepare(
             if (tagOf(sema, inst) != .arg) continue;
             param_idx += 1;
             if (param_idx > survey.user_count) break;
-            try frame_types.append(gpa, dataOf(sema, inst).arg.ty.toType().toIntern());
-            try frame_values.append(gpa, .none);
+            _ = try frame.appendSlot(gpa, dataOf(sema, inst).arg.ty.toType().toIntern());
         }
         if (survey.loop_site) |*frame_loop_site| {
             for (frame_loop_site.alloc_tys.items) |alloc_ty| {
-                try frame_types.append(gpa, alloc_ty.toIntern());
-                try frame_values.append(gpa, .none);
+                _ = try frame.appendSlot(gpa, alloc_ty.toIntern());
             }
         }
         // Straight-line var slots (starting at var_base + loop slot count, pointee value
         // types; child / carriers / spill derived after, shifted back).
         for (survey.straight_tys.items) |alloc_ty| {
-            try frame_types.append(gpa, alloc_ty.toIntern());
-            try frame_values.append(gpa, .none);
+            _ = try frame.appendSlot(gpa, alloc_ty.toIntern());
         }
-        try frame_types.append(gpa, survey.max_child_ty.toIntern());
-        try frame_values.append(gpa, .none);
+        _ = try frame.appendSlot(gpa, survey.max_child_ty.toIntern());
         // Carriers (cross-segment values stored in the frame, SSA never crosses cond:
         // one slot each for frame/task/result, three fixed slots; straight shapes share the
         // layout ignoring it (24B constant overhead, the spawn side auto-aligns via
         // frame_ty_of).
-        try frame_types.append(gpa, anyopaque_ptr_ty.toIntern());
-        try frame_values.append(gpa, .none);
-        try frame_types.append(gpa, anyopaque_ptr_ty.toIntern());
-        try frame_values.append(gpa, .none);
-        try frame_types.append(gpa, opt_anyopaque_ty.toIntern());
-        try frame_values.append(gpa, .none);
+        _ = try frame.appendSlot(gpa, anyopaque_ptr_ty.toIntern());
+        _ = try frame.appendSlot(gpa, anyopaque_ptr_ty.toIntern());
+        _ = try frame.appendSlot(gpa, opt_anyopaque_ty.toIntern());
         // Child results travel stack allocs + spill frame slots (no dedicated result
         // slot; layout fixed).
         // loop cond-station res slot (non-void cond child results read back; position =
         // spill_base fixed - loop shapes always have empty spill_values (no val-spill
         // registration, sites=0), no slot-order conflict, assembly references the same).
         if (survey.loop_site) |*loop_site| if (loop_site.cond_site) {
-            try frame_types.append(gpa, loop_site.cond_child_r_ty.toIntern());
-            try frame_values.append(gpa, .none);
+            _ = try frame.appendSlot(gpa, loop_site.cond_child_r_ty.toIntern());
         };
         // spill slots (val-spill: one slot per cross-segment value, registration order,
         // exact types; empty registration means zero slots).
         for (survey.spill_values.items) |spill_val| {
             const view = airViewOf(sema);
-            try frame_types.append(gpa, view.typeOf(spill_val.toRef(), ip).toIntern());
-            try frame_values.append(gpa, .none);
+            _ = try frame.appendSlot(gpa, view.typeOf(spill_val.toRef(), ip).toIntern());
         }
         // Crossing slots (loop resume-road values: head defs used past the marker; one
         // slot per def in registration order, exact types snapshotted for assembly;
@@ -9189,14 +9177,11 @@ fn plantPrepare(
             const view = airViewOf(sema);
             for (loop_ref.cross_defs.items) |cross_def| {
                 const cross_ty = view.typeOf(cross_def.toRef(), ip);
-                try frame_types.append(gpa, cross_ty.toIntern());
-                try frame_values.append(gpa, .none);
+                _ = try frame.appendSlot(gpa, cross_ty.toIntern());
                 try loop_ref.cross_tys.append(gpa, cross_ty);
             }
         }
-        break :blk .fromInterned(try ip.getTupleType(
-            gpa, pt.tid, .{ .types = frame_types.items, .values = frame_values.items },
-        ));
+        break :blk try frame.tupleType(gpa, pt);
     };
     const frame_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(frame_ty)).toIntern());
     // var frame slot base (fixed zone after params; child/carriers/spill shift back in
