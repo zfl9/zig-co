@@ -539,6 +539,48 @@ fn verifyBody(
     }
 }
 
+/// Frame layout builder. A frame is a tuple whose field order is the contract every body kind
+/// shares: the program counter first, the user parameters next, then the variable slots, the
+/// spill slots and finally whatever a compositor body adds on top (the child union and the
+/// carrier slots). Callers hand in the slot sets, so a layout stays a pure function of those
+/// sets instead of tracking the shape of the body that asked for it.
+const FrameLayout = struct {
+    types: std.ArrayListUnmanaged(InternPool.Index) = .empty,
+    values: std.ArrayListUnmanaged(InternPool.Index) = .empty,
+
+    fn deinit(self: *FrameLayout, gpa: std.mem.Allocator) void {
+        self.types.deinit(gpa);
+        self.values.deinit(gpa);
+    }
+
+    /// Append a slot holding a comptime value and return the field index it took.
+    fn appendValue(
+        self: *FrameLayout,
+        gpa: std.mem.Allocator,
+        ty: InternPool.Index,
+        value: InternPool.Index,
+    ) !u32 {
+        try self.types.append(gpa, ty);
+        try self.values.append(gpa, value);
+        return @intCast(self.types.items.len - 1);
+    }
+
+    /// Append a slot whose value is only known at runtime.
+    fn appendSlot(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !u32 {
+        return self.appendValue(gpa, ty, .none);
+    }
+
+    /// Close the layout into the frame tuple type. Field indices stay valid afterwards.
+    fn tupleType(self: *const FrameLayout, gpa: std.mem.Allocator, pt: Zcu.PerThread) !Type {
+        const zcu = pt.zcu;
+        const ip = &zcu.intern_pool;
+        return .fromInterned(try ip.getTupleType(gpa, pt.tid, .{
+            .types = self.types.items,
+            .values = self.values.items,
+        }));
+    }
+};
+
 /// Census markers and register at the end of analyzeFnBodyInner; straight-line leaf rewrite.
 pub fn zLowerFnBody(
     pt: Zcu.PerThread,
@@ -2706,17 +2748,11 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // Frame type: tuple {pc: u32, p0.., s0..} (param types come from .arg
     // self-description; spill slots appended at the tail (field = 1 + user_count + k); the
     // store side closes the loop with the same predicate in the same order.
-    var frame_types: std.ArrayListUnmanaged(InternPool.Index) = .empty;
-    defer frame_types.deinit(gpa);
-    var frame_values: std.ArrayListUnmanaged(InternPool.Index) = .empty;
-    defer frame_values.deinit(gpa);
-    try frame_types.append(gpa, .u32_type);
-    try frame_values.append(gpa, .none);
-    {
-        for (user_args.items) |arg_inst| {
-            try frame_types.append(gpa, dataOf(sema, arg_inst).arg.ty.toType().toIntern());
-            try frame_values.append(gpa, .none);
-        }
+    var frame = FrameLayout{};
+    defer frame.deinit(gpa);
+    _ = try frame.appendSlot(gpa, .u32_type); // pc
+    for (user_args.items) |arg_inst| {
+        _ = try frame.appendSlot(gpa, dataOf(sema, arg_inst).arg.ty.toType().toIntern());
     }
     // plant var framing: alloc slots (fixed frame zone, before spill slots; slot pointers
     // derived at entry).
@@ -2724,19 +2760,12 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     defer alloc_slot_of.deinit(gpa);
     for (alloc_defs.items) |alloc_def| {
         const alloc_ty = dataOf(sema, alloc_def).ty.childType(zcu);
-        try frame_types.append(gpa, alloc_ty.toIntern());
-        try frame_values.append(gpa, .none);
-        try alloc_slot_of.put(gpa, alloc_def, @intCast(frame_types.items.len - 1));
+        try alloc_slot_of.put(gpa, alloc_def, try frame.appendSlot(gpa, alloc_ty.toIntern()));
     }
     for (spill_defs.items) |def| {
-        try frame_types.append(gpa, spill_ty_of.get(def).?.toIntern());
-        try frame_values.append(gpa, .none);
-        try spill_slot_of.put(gpa, def, @intCast(frame_types.items.len - 1));
+        try spill_slot_of.put(gpa, def, try frame.appendSlot(gpa, spill_ty_of.get(def).?.toIntern()));
     }
-    const frame_ty: Type = .fromInterned(try ip.getTupleType(gpa, pt.tid, .{
-        .types = frame_types.items,
-        .values = frame_values.items,
-    }));
+    const frame_ty = try frame.tupleType(gpa, pt);
     const frame_ptr_ty = try pt.singleMutPtrType(frame_ty);
     const frame_ptr_ref = Air.internedToRef(frame_ptr_ty.toIntern());
 
@@ -6120,36 +6149,23 @@ fn lowerCompLoopBodyFast(
     // Frame type {pc:u32, params.., var slot, child, carriersx3} (fixed for the body
     // shape; spill always empty).
     const frame_ty: Type = blk: {
-        var frame_types: std.ArrayListUnmanaged(InternPool.Index) = .empty;
-        defer frame_types.deinit(gpa);
-        var frame_values: std.ArrayListUnmanaged(InternPool.Index) = .empty;
-        defer frame_values.deinit(gpa);
-        try frame_types.append(gpa, .u32_type);
-        try frame_values.append(gpa, .none);
+        var frame = FrameLayout{};
+        defer frame.deinit(gpa);
+        _ = try frame.appendSlot(gpa, .u32_type); // pc
         var param_idx: u32 = 0;
         var param_scan = main_body.cursor();
         while (param_scan.next()) |inst| {
             if (tagOf(sema, inst) != .arg) continue;
             param_idx += 1;
             if (param_idx > user_count) break;
-            try frame_types.append(gpa, dataOf(sema, inst).arg.ty.toType().toIntern());
-            try frame_values.append(gpa, .none);
+            _ = try frame.appendSlot(gpa, dataOf(sema, inst).arg.ty.toType().toIntern());
         }
-        for (loop_site.alloc_tys.items) |alloc_ty| {
-            try frame_types.append(gpa, alloc_ty.toIntern());
-            try frame_values.append(gpa, .none);
-        }
-        try frame_types.append(gpa, max_child_ty.toIntern());
-        try frame_values.append(gpa, .none);
-        try frame_types.append(gpa, anyopaque_ptr_ty.toIntern());
-        try frame_values.append(gpa, .none);
-        try frame_types.append(gpa, anyopaque_ptr_ty.toIntern());
-        try frame_values.append(gpa, .none);
-        try frame_types.append(gpa, opt_anyopaque_ty.toIntern());
-        try frame_values.append(gpa, .none);
-        break :blk .fromInterned(try ip.getTupleType(
-            gpa, pt.tid, .{ .types = frame_types.items, .values = frame_values.items },
-        ));
+        for (loop_site.alloc_tys.items) |alloc_ty| _ = try frame.appendSlot(gpa, alloc_ty.toIntern());
+        _ = try frame.appendSlot(gpa, max_child_ty.toIntern());
+        _ = try frame.appendSlot(gpa, anyopaque_ptr_ty.toIntern());
+        _ = try frame.appendSlot(gpa, anyopaque_ptr_ty.toIntern());
+        _ = try frame.appendSlot(gpa, opt_anyopaque_ty.toIntern());
+        break :blk try frame.tupleType(gpa, pt);
     };
     const frame_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(frame_ty)).toIntern());
     const var_base: u32 = 1 + user_count;
