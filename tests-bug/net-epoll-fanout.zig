@@ -27,10 +27,16 @@ z_fn seg(id: u32) u32 {
 
 // pointer parameter: out points at the scheduler's accumulator (dereferenced across a suspend --
 // supported by params frame-slotting)
+// Spec 1.1 forbids mixing z_call and @yield in one body: the bare suspension becomes a call
+// into this leaf, which suspends the same number of times (z_call only connects; the leaf
+// owns the parking).
+z_fn yield_leaf() void {
+    _ = @yield();
+}
 z_fn w(id: u32, out: *Agg) u32 {
     const v = z_call seg(id);
     out.add(v); // aggregate before the suspend
-    _ = @yield();
+    _ = z_call yield_leaf();
     out.add(v + 1); // aggregate again after the suspend (a pointer read across a suspend)
     return v;
 }

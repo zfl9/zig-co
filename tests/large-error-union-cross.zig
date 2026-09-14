@@ -12,9 +12,15 @@ z_fn mayFail(x: u32) E!u32 {
     if (x == 2) return error.C;
     return x * 2;
 }
+// Spec 1.1 forbids mixing z_call and @yield in one body: the bare suspension becomes a call
+// into this leaf, which suspends the same number of times (z_call only connects; the leaf
+// owns the parking).
+z_fn yield_leaf() void {
+    _ = @yield();
+}
 z_fn worker(x: u32) E!u32 {
     const v = try z_call mayFail(x);
-    _ = @yield();
+    _ = z_call yield_leaf();
     return v;
 }
 pub fn main() !void {

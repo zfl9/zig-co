@@ -5,12 +5,18 @@ pub const ztask_meta = struct {
 };
 const E = error{ TooBig, TooSmall };
 z_fn maybe(v: u32) E!u32 { _ = @yield(); if (v > 10) return error.TooBig; return v; }
+// Spec 1.1 forbids mixing z_call and @yield in one body: the bare suspension becomes a call
+// into this leaf, which suspends the same number of times (z_call only connects; the leaf
+// owns the parking).
+z_fn yield_leaf() void {
+    _ = @yield();
+}
 z_fn worker(n: u32) u32 {
     const v = z_call maybe(n) catch |err| switch (err) {
         error.TooBig => 111,
         error.TooSmall => 0,
     };
-    _ = @yield();
+    _ = z_call yield_leaf();
     return v + 1;
 }
 pub fn main() !void {

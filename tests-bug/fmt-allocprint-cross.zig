@@ -5,9 +5,15 @@ pub const ztask_meta = struct {
 };
 // Format string construction across a suspend (a real async IO scenario: building a message in two segments)
 z_fn leaf(v: u32) u32 { _ = @yield(); return v; }
+// Spec 1.1 forbids mixing z_call and @yield in one body: the bare suspension becomes a call
+// into this leaf, which suspends the same number of times (z_call only connects; the leaf
+// owns the parking).
+z_fn yield_leaf() void {
+    _ = @yield();
+}
 z_fn worker(alloc2: std.mem.Allocator, a: u32) error{OutOfMemory}![]u8 {
     const mid = z_call leaf(a);
-    _ = @yield();
+    _ = z_call yield_leaf();
     const head = std.fmt.allocPrint(alloc2, "{d}-", .{mid}) catch return error.OutOfMemory;
     defer alloc2.free(head);
     return std.fmt.allocPrint(alloc2, "{s}{d}!", .{ head, mid * 2 });

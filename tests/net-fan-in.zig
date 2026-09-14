@@ -12,9 +12,15 @@ z_fn fetch(id: u32) u32 {
     return (id + 1) * 10;
 }
 
+// Spec 1.1 forbids mixing z_call and @yield in one body: the bare suspension becomes a call
+// into this leaf, which suspends the same number of times (z_call only connects; the leaf
+// owns the parking).
+z_fn yield_leaf() void {
+    _ = @yield();
+}
 z_fn worker(id: u32) u32 {
     const a = z_call fetch(id);
-    _ = @yield();
+    _ = z_call yield_leaf();
     const b = z_call fetch(id + 10);
     return a + b;
 }

@@ -14,10 +14,16 @@ z_fn compute(n: u32) u32 {
     return n * 100;
 }
 
+// Spec 1.1 forbids mixing z_call and @yield in one body: the bare suspension becomes a call
+// into this leaf, which suspends the same number of times (z_call only connects; the leaf
+// owns the parking).
+z_fn yield_leaf() void {
+    _ = @yield();
+}
 z_fn conn(id: u32) u32 {
-    _ = @yield(); // read request (yields waiting for io)
+    _ = z_call yield_leaf(); // read request (yields waiting for io)
     const r = z_call compute(id); // process
-    _ = @yield(); // write response (yields)
+    _ = z_call yield_leaf(); // write response (yields)
     return r + 1;
 }
 

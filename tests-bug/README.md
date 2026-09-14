@@ -5,13 +5,25 @@ tests-reject/ = by-design guards; tests/ = green; this directory = everything aw
 disposition. Follow-up topic: work each group below and either fix the compiler,
 pin the guard to tests-reject/, or repair the test.
 
-## Current status (2026-09-14): **75 files on the books**
+## Current status (2026-09-14): **43 files on the books**
 
-Measured by first error on 2026-09-14: G1 mix **62** (59 direct plus the three `net-epoll-*`
-specimens, which error out as a missing `lib/epoll.zig` until that import is restored and then show
-the mix gate), G3 marker NYI **11**, G5 **1** (`zfn-loop-spawn-pool`, must-contain first error), G6
-runfail **1** (`cancel-defer-unwind`). The inbox is therefore ~83% gated by the one-primitive rule
-and only ~15% by missing lowering shapes.
+### The G1 group is closed (2026-09-14)
+
+The one-primitive rule (`zpass-final.md:53`) stands: the user kept the ban and repaired the inherited
+specimens instead, because these cases predate the zpass spec (first entry 2026-08-15 through
+2026-09-03) and the conflict was between the old assets and the new rule. Every mixed body took the
+spec's own rewrite -- the bare suspension moves into a `yield_leaf` and is called with `z_call` --
+and the suspension count is unchanged (z_call only connects; the leaf owns the parking), so no
+assertion had to move. 32 of the 62 graduated to `tests/`; the remaining 30 are now ordinary shape
+or metadata entries below instead of a design boundary. Mixed bodies left in this directory: **0**.
+See `docs/sessions/2026-09-14-d1-mix-migration.md` and `docs/discussions/2026-09-14-d1-mixing-route.md`.
+
+Measured by first error on 2026-09-14, after the migration (43 = 42 reject + 1 runfail):
+G3 marker NYI **34** (33 z_call, 1 z_yield), `@spawn target must return ResultType` **3**,
+G5/must-contain **1** (`zfn-loop-spawn-pool`), inferred-error-set **1** (`control-if-else-chain`,
+which the repair left with its inferred `!u8`), G6 runfail **1** (`cancel-defer-unwind`), plus the
+three `net-epoll-*` specimens that still error out as a missing `lib/epoll.zig` import (G1 once
+that import is restored, verified by probe).
 
 A shadowed const crossed a suspend: `shadowed-const-cross` declared `const v = n` before a
 straight-line scope block, read it inside the block (`const v_in = v + 1`) and again after it
@@ -52,10 +64,10 @@ admitted now and the case graduated to `tests/panic-zfn-noreturn.zig` (see Recen
 
 ## Groups (by first-error symptom)
 
-### G1 mix (62): `z_fn cannot mix z_call and @yield`
-Phase-2 headliner. One primitive per declaration; grandfathered shapes need
-splitting or a principled relaxation. The last eight rows arrived from G2 on 2026-09-13: their
-first error used to be must-contain only because a marker-less helper masked the mix.
+### G1 mix -- **closed 2026-09-14** (was 62: 32 graduated, 30 became shape/metadata entries)
+
+The former headliner; see the status block above for the disposition. The rule itself is unchanged,
+and the group is empty now, so it is kept only as the record of where these cases came from.
 arraylist-local-cross bitops-u64-cross block-mixed-suspends block-multi-zcall-result
 branch-promote-both branch-promote-else-yield cancel-nested cast-coerce-cross
 catch-errswitch-cross control-for-array-suspend control-if-else-chain defer-zcall-result
@@ -72,19 +84,23 @@ zcall-switch-promote zcall-two-in-expr zcall-void-result zfn-catch-cross-unwrap 
 zfn-comptime-type-zcall-cross zfn-const-catch zfn-erru-nested zfn-generic-nested-outer-cross
 zfn-print-multi zfn-try-call zfn-try-two-call
 
-### G3 marker NYI (11): `TODO (LLVM): z_* marker reached codegen`
+### G3 marker NYI (34): `TODO (LLVM): z_* marker reached codegen`
 A lowering pass declines the body, so the codegen backstop fires on the leftover marker. Counted by
-first error (the rule this heading states); the earlier tally of 17 drifted because seven of its
-entries have since graduated (three z_call, four z_yield) and one current case,
-`nested-spawn-two-level`, was not on it:
-- z_call (10): cancel-in-loop control-loop-continue-label control-while-opt-iter
-  labeled-block-break-zcall multi-task-loop-zcall nested-spawn-two-level net-retry
-  opt-if-capture-orelse taggedunion-local-cross zcall-switch-enum-payload
+first error (the rule this heading states); the tally grew from 11 to 34 on 2026-09-14 because the
+G1 repair converted mixed bodies into conventional shapes -- exactly the intended outcome (a design
+boundary turned into a shape queue, see the status block):
+- z_call (33): arraylist-local-cross bitops-u64-cross block-mixed-suspends block-multi-zcall-result
+  branch-promote-both branch-promote-else-yield cancel-in-loop catch-errswitch-cross
+  control-for-array-suspend control-loop-continue-label control-while-opt-iter
+  inferred-catch-cross-suspend labeled-block-break-zcall multi-task-loop-zcall nested-spawn-two-level
+  net-retry opt-if-capture-orelse slice-fill-cross-suspend stress-bigframe-manylocals stress-loop-zcall
+  stress-mix-everything string-slice-cross structarray-elem-cross taggedunion-local-cross
+  zcall-as-if-cond zcall-in-loop zcall-switch-enum-payload zcall-switch-promote zfn-catch-cross-unwrap
+  zfn-catch-var zfn-const-catch zfn-erru-nested zfn-print-multi
 - z_yield (1): vector-shuffle-splat
 
 `nested-spawn-two-level` root-causes in G5 (the drive layer cannot drive a z_fn child) and only
-shows this symptom first; likewise `cancel-nested` and `err-chain-try-3depth` each carry a marker
-error behind their mix gate, so by this rule they stay in G1.
+shows this symptom first.
 
 The optional/union rows above (and any future "only scalars may cross a suspend" row) are **NYI**, not a
 design boundary: the project goal is that a plain `fn` becomes a `z_fn` by adding `@yield`/`z_call` and then

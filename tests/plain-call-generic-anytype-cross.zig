@@ -13,10 +13,16 @@ z_fn leafAdd(a: u32, b: u32) u32 {
     _ = @yield();
     return a + b;
 }
+// Spec 1.1 forbids mixing z_call and @yield in one body: the bare suspension becomes a call
+// into this leaf, which suspends the same number of times (z_call only connects; the leaf
+// owns the parking).
+z_fn yield_leaf() void {
+    _ = @yield();
+}
 z_fn worker() u32 {
     const p = plainHelper(3); // 6, same-segment plain call
     const v = z_call leafAdd(p, 1); // 7, cross-segment non-generic z_call
-    _ = @yield();
+    _ = z_call yield_leaf();
     return v; // use the anytype result across segments
 }
 pub fn main() !void {

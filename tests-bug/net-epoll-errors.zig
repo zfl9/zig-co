@@ -17,10 +17,16 @@ z_fn fetch(id: u32) anyerror!u32 {
     return id * 2;
 }
 
+// Spec 1.1 forbids mixing z_call and @yield in one body: the bare suspension becomes a call
+// into this leaf, which suspends the same number of times (z_call only connects; the leaf
+// owns the parking).
+z_fn yield_leaf() void {
+    _ = @yield();
+}
 z_fn handler(id: u32) u32 {
     var r: u32 = z_call fetch(id) catch 0; // error fallback
     r *= 1; // var needs one mutation (Zig semantics)
-    _ = @yield();
+    _ = z_call yield_leaf();
     return r;
 }
 

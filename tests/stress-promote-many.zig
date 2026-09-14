@@ -10,23 +10,29 @@ z_fn leaf(v: u32) u32 {
     _ = @yield();
     return v;
 }
+// Spec 1.1 forbids mixing z_call and @yield in one body: the bare suspension becomes a call
+// into this leaf, which suspends the same number of times (z_call only connects; the leaf
+// owns the parking).
+z_fn yield_leaf() void {
+    _ = @yield();
+}
 z_fn many() u32 {
     const a = z_call leaf(1);
-    _ = @yield();
+    _ = z_call yield_leaf();
     const b = z_call leaf(2);
-    _ = @yield();
+    _ = z_call yield_leaf();
     const c = z_call leaf(3);
-    _ = @yield();
+    _ = z_call yield_leaf();
     const d = z_call leaf(4);
-    _ = @yield();
+    _ = z_call yield_leaf();
     const e = z_call leaf(5);
-    _ = @yield();
+    _ = z_call yield_leaf();
     const f = z_call leaf(6);
-    _ = @yield();
+    _ = z_call yield_leaf();
     const g = z_call leaf(7);
-    _ = @yield();
+    _ = z_call yield_leaf();
     const h = z_call leaf(8);
-    _ = @yield();
+    _ = z_call yield_leaf();
     return a + b + c + d + e + f + g + h;
 }
 pub fn main() !void {

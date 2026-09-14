@@ -11,11 +11,17 @@ z_fn leaf_b(v: u32) u32 {
     _ = @yield();
     return v * 2;
 }
+// Spec 1.1 forbids mixing z_call and @yield in one body: the bare suspension becomes a call
+// into this leaf, which suspends the same number of times (z_call only connects; the leaf
+// owns the parking).
+z_fn yield_leaf() void {
+    _ = @yield();
+}
 z_fn parent() u32 {
     var acc: u32 = 100;
     const r1 = z_call leaf_a(10); // the z_call result is bound first; the acc read moves after the call
     acc += r1;
-    _ = @yield();
+    _ = z_call yield_leaf();
     const r2 = z_call leaf_b(20);
     acc += r2;
     return acc;
@@ -24,8 +30,8 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, parent, .{});
-    // NOTE: multi-site compositor plus own yield is a mix-reject by design;
-    // migrates as-is, the Sema gate is the verdict.
+    // The bare suspension this case was written with now rides the `yield_leaf` call
+    // (spec 1.1 forbids mixing), so `parent` stays a pure compositor.
     var i: u32 = 0;
     while (rt.state == .yielded) {
         @resume(rt, .{});

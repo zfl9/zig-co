@@ -4,10 +4,16 @@ pub const ztask_meta = struct {
     pub const ResumeArg = struct {};
 };
 z_fn leaf(f: f64) f64 { _ = @yield(); return f / 2; }
+// Spec 1.1 forbids mixing z_call and @yield in one body: the bare suspension becomes a call
+// into this leaf, which suspends the same number of times (z_call only connects; the leaf
+// owns the parking).
+z_fn yield_leaf() void {
+    _ = @yield();
+}
 z_fn worker() f64 {
     var acc: f64 = 1.5;
     acc += z_call leaf(8.0);
-    _ = @yield();
+    _ = z_call yield_leaf();
     acc *= 2.0;
     return acc;
 }

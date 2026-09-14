@@ -10,11 +10,17 @@ z_fn leaf(x: u32) u32 {
     _ = @yield();
     return x + 1;
 }
-z_fn l4(x: u32) u32 { const r = z_call leaf(x); _ = @yield(); return r; }
-z_fn l3(x: u32) u32 { const r = z_call l4(x); _ = @yield(); return r; }
-z_fn l2(x: u32) u32 { const r = z_call l3(x); _ = @yield(); return r; }
-z_fn l1(x: u32) u32 { const r = z_call l2(x); _ = @yield(); return r; }
-z_fn worker(x: u32) u32 { const r = z_call l1(x); _ = @yield(); return r; }
+// Spec 1.1 forbids mixing z_call and @yield in one body: the bare suspension becomes a call
+// into this leaf, which suspends the same number of times (z_call only connects; the leaf
+// owns the parking).
+z_fn yield_leaf() void {
+    _ = @yield();
+}
+z_fn l4(x: u32) u32 { const r = z_call leaf(x); _ = z_call yield_leaf(); return r; }
+z_fn l3(x: u32) u32 { const r = z_call l4(x); _ = z_call yield_leaf(); return r; }
+z_fn l2(x: u32) u32 { const r = z_call l3(x); _ = z_call yield_leaf(); return r; }
+z_fn l1(x: u32) u32 { const r = z_call l2(x); _ = z_call yield_leaf(); return r; }
+z_fn worker(x: u32) u32 { const r = z_call l1(x); _ = z_call yield_leaf(); return r; }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), worker, .{5});

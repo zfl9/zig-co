@@ -7,11 +7,17 @@ z_fn child() u32 {
     _ = @yield();
     return 5;
 }
+// Spec 1.1 forbids mixing z_call and @yield in one body: the bare suspension becomes a call
+// into this leaf, which suspends the same number of times (z_call only connects; the leaf
+// owns the parking).
+z_fn yield_leaf() void {
+    _ = @yield();
+}
 z_fn parent() u32 {
     var x: u32 = 1;
     const a = z_call child();
     x += a; // x is defined in segment 0 and used in interval 1 (crossing)
-    _ = @yield(); // suspend point
+    _ = z_call yield_leaf(); // suspend point
     return x;
 }
 pub fn main() !void {

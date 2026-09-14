@@ -4,9 +4,15 @@ pub const ztask_meta = struct {
     pub const ResumeArg = struct {};
 };
 z_fn grade(s: u32) []const u8 { _ = @yield(); return switch (s) { 0...59 => "F", 60...89 => "B", else => "A" }; }
+// Spec 1.1 forbids mixing z_call and @yield in one body: the bare suspension becomes a call
+// into this leaf, which suspends the same number of times (z_call only connects; the leaf
+// owns the parking).
+z_fn yield_leaf() void {
+    _ = @yield();
+}
 z_fn worker(s: u32) !u8 {
     const g = z_call grade(s);
-    _ = @yield();
+    _ = z_call yield_leaf();
     return @intCast(g.len);
 }
 pub fn main() !void {
