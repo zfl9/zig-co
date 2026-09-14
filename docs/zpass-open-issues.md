@@ -16,6 +16,11 @@
 
 ## 0. 当前水位
 
+> **范围纪律（2026-09-14，用户明确 ✓）**：本轮工作**只优化 `z_lower.zig` 内部实现**（帧统一 / 发射器统一 /
+> 扁平化 / 判定与发射分离 ✓），**不是重构或推翻 `zpass-final.md` 的语义** ✗；actor ABI、`ztask_meta`、
+> `ResultType`/`ResumeArg`、两原语与禁 mix 规则、以及既有测试期望**一律不动** ✓。
+> 判据是“**行为等价的实现更简单**” ✓。见 `docs/discussions/2026-09-14-unified-frame-and-lowering.md` §0.1 ✓。
+
 ### 0.1 `tests/`（423 例，forward，双模式全绿）
 
 当前水位（T2 值形状 + T1 断言对齐 + switch 流容器 + 守卫前导归一化 + 跨段尾值 + dbg 延后发射 + 嵌套早返回容器 + 臂内交付 + load-tail 交付 + **D1 混用迁移** + **spawn-meta 用例缺陷修复** + **IES 用例显式化** + **net-epoll 卫生修复** + **catch-join 首期** + **return-dispatch 尾** + **纯派生准入（表达式位首期）** + **形状矩阵 Option 4** + **void 无站臂修复** + **catch 边界钉**）：**423 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
