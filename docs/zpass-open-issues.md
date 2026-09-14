@@ -234,6 +234,7 @@ T6 的 30 例与 T4 的 9 例存在重叠，待逐例定性后归并）。
 | ↳ 卫生问题（待处理） | `net-epoll-{basic,errors,fanout}` 三例在 reorg 迁入时未随迁 `lib/`，现以 `unable to load 'epoll.zig'` 告终；补上该 import 后实测均为 G1（探针验证 ✓）；形状改写已完成，只剩 import 本身 |
 | ↳ 逐例拒绝点复检（2026-09-14 下午，`--debug-log z_lower` 实测） | **表达式位消费 4 例全部落在纯运算/投影白名单之外**（`popcount`／`struct_field_val`／`ptr_elem_ptr` ×2，即 `ZRematOk` 缺条目，非新机制）——这是当前**最低价**的可收口子；**环内站 8 + if·条件位 5 + switch 臂 3 + `net-retry` = 17 例同源**（站位于容器臂/环体内，恢复路需重入容器内部 = D 本体），逐例补丁性价比低，应先出设计（见会话记录 §12） |
 | ↳ 纯派生准入首期（2026-09-14 下午，已施工） | `compRematOk` 补入位内省／元素·字段派生／指针谓词族 → **`bitops-u64-cross`、`structarray-elem-cross` 转正**（tests 419→421）；两例同一族的仍停在下一道门：`arraylist-local-cross` = `block{loop}`（环内站）、`stress-bigframe-manylocals` = 纯容器体内嵌块（嵌套容器）；诊断与证据见会话记录 §12.4 |
+| ↳ 降层错误与形状组合爆炸研究（2026-09-14 晚，待拍板） | 实测：`z_lower.zig` 13288 行／`plantSurveyShape` 2070 行、33 个形状字段＝10 族、发射代码 268 处形状查询、每 1–2 例 ≈ 150–340 行。对照 LLVM/GCC/Rust/zig-0.10.1（均在已展开 CFG/MIR 上做变换 + resume index switch + 跨挂起值进帧）→ 定位为**降层错误**（在结构化 AIR 上做 CFG 级协程劈分）。inbox 30 例中 17 例同源（其余 13 例为普通缺陷，不计入重构理由）。建议先做阶段 0 spike 以数据定去留。见 `docs/discussions/2026-09-14-uniform-lowering-study.md` |
 
 ---
 

@@ -1,0 +1,121 @@
+# 降层错误与形状组合爆炸：均匀化变换研究
+
+日期：2026-09-14（晚）。状态：**研究结论 + 待拍板**。
+起因：`tests-bug/` 在账 30 例中 17 例同源（"站位于容器臂/环体内"），而 `z_lower.zig` 已增长到 13288 行、
+单一函数 `plantSurveyShape` 2070 行；判断"这是否是 bug 的根本原因、是否该彻底重构"。
+关联：`2026-09-14-container-interior-station.md`（D 本体草案）、`2026-09-02-zig-0101-async-deepdive.md`（§10.3 语义分叉）。
+
+---
+
+## 1. 问题陈述（可量化）
+
+| 指标 | 实测 |
+|---|---|
+| `z_lower.zig` | 13288 行 / 125 函数；单函数 `plantSurveyShape` **2070 行**（15.6%） |
+| `PlantSurvey` 形状字段 | **33 个字段 = 10 个形状族**（`sites/segments`、`arm_sites`、`loop_site`、`switch_site`、`catch_joins`、`nested_exits`、`ret_dispatch`、`early_rets`、`pure_containers`、`straight_allocs`） |
+| 形状知识泄漏进发射器 | `survey.<shape>` 查询 **268 处**（sites 73、segments 49、arm_sites 44、pre_code 32、loop_site 27、spill_values 24…），散布在 6500–9300 行 |
+| 拒绝/降级判定点 | 41 个 decline 日志点；42 个 `*Holds/*Ok/*Of` 谓词 |
+| 近期单切片体量 | +339/-10、+340/-52、+221/-6、+163/-0、+137/-19 ⇒ **每收 1–2 例 ≈ 150–340 行** |
+| 交叉耦合 | 同一豁免谓词被多处门调用（`segFlowHolds(` 6、`pureFlowBodyOk(` 3、`traceRestoreHolds(` 2）；`20b3c39d` 正文自证"7 个 `z_ret` 豁免点也要豁免兄弟 ret" |
+| 同源例 | inbox 30 例中 **17 例**根因相同（容器内站位）；另有 13 例为普通语义/NYI/运行时缺陷 |
+
+**关键判据不是行数，而是耦合**：加一个新形状 = 去 N 个既有门里加例外。成本随形状数**组合增长**，
+而非线性增长。成因实证：同一源码形式 `z_call f() catch X`，X 取常量 / if 表达式 / switch 时，
+Sema 产出**三种不同容器布局**（见 `2026-09-14-container-interior-station.md` §1 与探针 `tests-probe/cs-if-fallback.zig`）——
+按形状枚举的识别器**原理上无法穷尽**。
+
+---
+
+## 2. 成熟实现的做法（全部为仓内源码，已核对）
+
+| 实现 | 变换层 | 挂起点表示 | 恢复分派 | 跨挂起值 |
+|---|---|---|---|---|
+| **LLVM** `ref/llvm/Coroutines-20.x.rst:56-59,100-107,299,504-517` | **LLVM IR CFG**（`CoroSplit`） | `coro.suspend` 后接 `switch i8 %0`（`:299`） | resume 函数入口对 **suspend index** 做 `switch`（`:513-517`） | "Any state which must persist across suspensions is stored in the coroutine frame"（`:58-59`） |
+| **GCC** `ref/gcc/coroutines.cc.gcc16:160-175,2108,2632,4085-4093` | **AST → ramp + actor + destroy stub**；actor"contains the state machine corresponding to the user's suspend/resume structure"（`:168`） | 每个挂起点 = actor 中一个 resume label；actor 从 "resume point 0"（ramp）或 "resume point N"（`resume()`）进入（`:172-174`） | 帧字段 `resume_idx`（`:2108`）+ actor 内 `switch (resume index)`（`:2632`） | 帧字段 |
+| **Rust** `ref/rust/coroutine_layout.rs:1-4` | **MIR CFG**（`StateTransform`） | "Each yield point corresponds to a state variant"（`:1-2`） | `match state` 派发 | **活性数据流**求每挂起点需保存的 locals（`live_locals_at_suspension_points`，`:53-58`；`MaybeRequiresStorage` 等） |
+| **zig 0.10.1** `ref/zig-0.10.1/stage1_codegen.cpp:2740-2788` | **已展开的 LLVM CFG**（发射点） | `gen_suspend_begin`：追加基本块 + `LLVMAddCase(cur_async_switch_instr, …)` + 存 index（`:2780-2788`） | 同一 switch（帧内 `cur_async_resume_index_ptr`，`:2747`） | 帧字段 |
+
+**四点共识**：变换只做在"控制流已退化为块 + 标签"的那一层。在那里，**"站位于 if 臂 / 环体 / switch 臂内"根本不是一个类别**——
+臂就是块，续接点就是标签，分派就是 index switch。于是不需要形状枚举，也不需要形状字段；跨挂起值一律进帧，
+优化由上层的通用 pass/数据流回收。
+
+两条旁证：
+
+* LLVM 明确记载**试过并放弃**"每个挂起点一个独立 resume 函数"的路线，改用统一 index+switch，理由是
+  对优化器更友好（`:540-547`）。逐形状定制交付与之同类。
+* GCC 对"挂起点落在容器头"的答案是**把 await 提到临时变量、容器保持原生**（`:4085-4093`：we turn
+  `switch (cond with awaits) stmt` into `switch (cond) stmt`）——与我们的 `catch-join` 前缀提升同构，
+  但 GCC 把它做成**统一的 AST 变换**，我们做成了**逐形状的准入**。
+
+---
+
+## 3. 偏差定位：降层错误
+
+`z_lower` 在**结构化 AIR 层**（`block`/`loop`/`cond_br`/`switch_br`）做本应在 **CFG 层**做的协程劈分，
+于是必须**反推容器形状**才能决定"值如何跨站交付"，从而长出 §1 的形状动物园。
+这不是实现懒惰，是变换层次选错；形状判定本质上是在**替数据流做判断**。
+
+值得强调：我们的语言语义**比 zig 0.10.1 更简单**（compositor/leaf 二分、仅 `@yield` 挂起、
+帧为值类型无分配器、`z_call` 不额外挂起而靠 yield 传递）。按 `2026-09-02-zig-0101-async-deepdive.md` §10.3，
+真正需要状态机的只有 compositor 的 `z_call` 站。**更简单的语义本该让状态机变换更容易，而不是更难。**
+
+---
+
+## 4. 其他设计问题（按严重度）
+
+| # | 问题 | 实证 | 级别 |
+|---|---|---|---|
+| 1 | 降层错误（见 §3） | 全文 | P0 |
+| 2 | 准入靠形状模式匹配而非数据流：上游 `Air/Liveness.zig`（`analyze`，`:140`）在树内，却只服务 spill 计算，不作"值能否跨站直达"的判据 | `compRematOk`/`pureFlowBodyOk`/`arm_sites` 各有一套门 | P0 |
+| 3 | 无自身 IR：survey struct 不是 IR；识别 + 判定 + 发射混在 `plantSurveyShape`（2070 行） | `z_lower.zig:7029+` | P1 |
+| 4 | 帧布局 open-code 至少三处、各写字段序约定 + 位置算术 | `z_lower.zig:2709`、`:6123`、`:9113`；`var_base = 1 + user_count`、`child_slot = var_base + allocs`、`spill_base = carrier_result + 1` | P1 |
+| 5 | 无验证器：发射端结构不变量只存在于注释（`appendCondBr`"re-entry arms always end with br to converge"）→ 上一轮两片返工的直接原因 | `codegen/llvm.zig` 相关注释 | P1 |
+| 6 | 测试方法论是手写个例而非组合生成；形状组合空间未被覆盖，故 bug 以族出现（17 例同源） | 421 例手写；inbox 17/30 同源 | P1（性价比最高） |
+| 7 | 缺质量度量：为"代码质量"付了复杂度，却从未量化收益（帧大小/指令数/优化后效果） | 无基准 | P2 |
+| 8 | 形状发射器彼此重叠不共享（`lowerCompLoop` 533 + `lowerCompLoopBodyFast` 408 + `plantElseTail` 389…） | — | P2 |
+
+**根因归属（防混淆）**：inbox 30 例中 **17 例**属形状族（本根因）；其余 13 例（spawn 语义 2、leaf `z_yield` 1、
+catch 遗留 2、运行时缺陷 1、其它）是普通缺陷，**不计入重构理由**。
+
+---
+
+## 5. 结论：是否走了弯路
+
+**不是思路错，是顺序错**：专用优化先做，通用路径一直没建。现有资产可在新架构下保留——
+帧布局、活性/spill、每站 S/R 段、投递优化（`delivery_slot`/load-tail/join 收敛）全部可退化为
+**数据流驱动的省略层**；真正应删的是**准入识别器与形状豁免**。
+
+---
+
+## 6. 建议路径
+
+| 阶段 | 内容 | 判据 |
+|---|---|---|
+| **0** | **Spike（先做）**：把 AIR flatten 成 CFG（`CfgSurvey` 已具备一半），写最小统一发射器，只覆盖 if 族 4 例；度量新增/删除行数、是否天然通过 | 用数据决定"重构 or 继续堆" |
+| 1 | 正式 CFG flattening + 每站续接标签 + PC switch（照 `gen_suspend_begin` 思路）；按族接管，421 例 + inbox 30 例作验收网 | 每族切换后删旧形状代码 |
+| 2 | 数据流驱动的省略层（单支配定义且不跨站存活 → 省槽） | 与旧路径比帧大小/指令数 |
+| 3 | 帧布局单一构造器 + 发射端 verifier + 组合式测试生成器 | — |
+
+**风险如实说**：统一路径可能令现绿用例的代码质量回退；缓解靠阶段 2 省略层 + 实测。
+LLVM/Rust/GCC 均接受这笔代价（"状态进帧、优化回收"）。
+
+---
+
+## 7. 待决问题
+
+1. 是否执行阶段 0 spike？（不动绿路径，纯新增实验代码，可随时丢弃）
+2. spike 通过后，是否以阶段 1 替换现有形状发射路径？替换采用"按族接管 + 全量验收"，还是"并行双路 + 开关"？
+3. 阶段 2 的省略层是否作为**验收门**（即要求新路径不劣于旧路径）？若不允许劣化，重构范围与工期需相应扩大。
+4. 阶段 3 的组合式测试生成器是否提前到阶段 1 之前（它同时是重构的安全网）？
+
+---
+
+## 8. 源码锚点
+
+* LLVM：`ref/llvm/Coroutines-20.x.rst`（`switched-resume lowering` 定义、resume switch、放弃方案的记载）。
+* GCC：`ref/gcc/coroutines.cc.gcc16`（ramp/actor/destroy、`resume_idx`、actor 进入点、容器头 await 提升）。
+* Rust：`ref/rust/coroutine_layout.rs`（StateTransform、per-suspension live locals）、`coroutine_drop.rs`。
+* zig 0.10.1：`ref/zig-0.10.1/stage1_codegen.cpp`（`gen_suspend_begin`/`gen_resume`/`gen_assert_resume_id`）、
+  `stage1_analyze.cpp`（帧解析）、`stage1_ir.cpp`（挂起点标记）。
+* 本仓：`work/zig-src/src/z_lower.zig`（形状动物园与发射器）、`work/zig-src/src/Air/Liveness.zig`（可用而未用的数据流）、
+  `work/zig-src/src/codegen/llvm.zig`（发射端结构不变量注释）。
