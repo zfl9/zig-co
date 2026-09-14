@@ -93,3 +93,28 @@ z_fn worker() u32 { _ = z_call yield_leaf(); return 3; }
   `_ = z_call yield_leaf();`）⇒ 回归工具规范形，保证 62 例形态统一、可复审。
 - 纯叶（`leaf`/`leaf_a`/`leaf_b`/`f0` 等）的 `@yield` 一律未动；每个改动文件的 `yield_leaf` 定义恰 1 次。
 - `net-epoll-*` 三例也一并改写（形状已合法），但它们的 `lib/epoll.zig` 导入缺失仍未决（见 §4.1）。
+
+## 6. 附：`@spawn` ResultType 不一致的用例缺陷（3 + 1 例）
+
+D1 迁移后 triage 暴露出一类**纯用例代码错误**：`@spawn` 目标的 user return type 不等于
+unit 的 `ResultType`。spec §1.3/第 68 行要求**严格相等**（Sema 比 interned 类型，不容忍强制转换；
+无 `ztask_meta` 时缺省为 `void`），所以这类用例**无论如何都编译不过**。
+
+| 用例 | 缺陷来源 | 修法 | 结果 |
+|---|---|---|---|
+| `fmt-allocprint-cross` | `6d3fac1e`（"revert semantic changes"）把 worker 签名改成 `error{OutOfMemory}![]u8`，而 meta 仍是 `0a15ae8f` 为原签名写的 `anyerror![]u8` | 把 worker 恢复为 `anyerror![]u8`（meta 是 unit 契约，漂移的是 worker） | 真实首错现形（`z_call` marker NYI），归入形状队列 |
+| `multi-comptime-param-cross` | `7e5f5f83` 给"需多实例"的用例硬塞单根类型 meta，并把多余 spawn 自我合理化为 "pin the gate" | 按语料自身成文惯例（`tests/zfn-generic-multi-instance-cross.zig:6-8`）：能对上 root 的实例走 `@spawn`，其余实例由 call-flavor root 用 `z_call` 触达（非 root callee 免门） | **转正** |
+| `zfn-comptime-type-zcall-cross` | 同上（u32/u16/u8 三实例） | 同上（u16/u8 经 root 的 `z_call`） | **转正** |
+| `zfn-loop-spawn-pool`（同源，lint 发现） | `2dd1cff9` 把 meta/mid 显式化为错误联合，却漏了 `leaf` **也是** spawn 目标 | `leaf` 返回类型同步为 `error{OutOfMemory}!u32`（零行为变化：`sum += try rt.state.done` 本就 `try`） | 真实首错现形（G5 的 must-contain） |
+
+**新工具**：`work/tools/check-spawn-meta.py` —— 该类缺陷的 lint。要点：
+- 泛型实例化**不判定**（返回类型含 `comptime T: type` / `anytype` 参数或 `@TypeOf` 时，只有 spawn 点才定型）；
+- 只扫 forward 语料（`tests-reject/` 故意钉这条守卫，见 `rej-spawn-restype-mismatch.zig`）；
+- 已用构造夹具自检：真命中 1 条、泛型跳过 1 条、匹配项不报。
+
+**未修（属方案选择，留待裁定）**：`control-if-else-chain` 的 meta 是 `error{}!u8`，而 worker 写 `!u8`（推断错误集）
+⇒ 撞的是 **inferred-error-set NYI**（已被 `tests-reject/rej-zfn-inferred-errset-*` 三个钉覆盖）。
+该用例名为 if-else 链，其真实覆盖被这个推断集挡住；显式化即可解封，但会改变一条 NYI 用例的性质，故不擅自改。
+
+验收（只跑受影响关键词，未改源码 ⇒ 不做全量回归）：两例 PASS 后转正（tests 407→409），
+`fmt-allocprint-cross` 与 `zfn-loop-spawn-pool` 首错分别落到 `z_call` marker NYI 与 must-contain（tests-bug 43→41）。

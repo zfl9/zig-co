@@ -16,9 +16,9 @@
 
 ## 0. 当前水位
 
-### 0.1 `tests/`（407 例，forward，双模式全绿）
+### 0.1 `tests/`（409 例，forward，双模式全绿）
 
-当前水位（T2 值形状 + T1 断言对齐 + switch 流容器 + 守卫前导归一化 + 跨段尾值 + dbg 延后发射 + 嵌套早返回容器 + 臂内交付 + load-tail 交付 + **D1 混用迁移**）：**407 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
+当前水位（T2 值形状 + T1 断言对齐 + switch 流容器 + 守卫前导归一化 + 跨段尾值 + dbg 延后发射 + 嵌套早返回容器 + 臂内交付 + load-tail 交付 + **D1 混用迁移** + **spawn-meta 用例缺陷修复**）：**409 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
 **均为全量实测**，逐项一致；最后 +1 例 `shadowed-const-cross` 为 Debug/ReleaseFast 单例实测）。
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
@@ -190,7 +190,15 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 > 验收：双模式全量 **407/407** ✓ + reject 37/37 ✓ + 注解对账 `OK` ✓ + 守卫覆盖 `gaps=0` ✓ + bug **43**（crash=0 ✓）。
 > 详见 `docs/sessions/2026-09-14-d1-mix-migration.md`。
 
-### 0.2 在账 43 例的优先级排序（2026-09-13 初稿／2026-09-14 更新，工作量/依赖口径）
+> **增量（2026-09-14，`@spawn` ResultType 用例缺陷清理）**：triage 暴露出一类**纯用例代码错误** —— `@spawn` 目标
+> 返回类型不等于 unit 的 `ResultType`（spec 第 68 行：严格相等，Sema 比 interned 类型；缺省 `void`），这种用例
+> 永远编译不过。修完 **3 例**（`fmt-allocprint-cross` 的 worker 签名漂移、`multi-comptime-param-cross` 与
+> `zfn-comptime-type-zcall-cross` 的多实例硬塞单根类型 meta）⇒ **两例转正**（tests **407→409**）、一例归入 marker 队列。
+> 新 lint `work/tools/check-spawn-meta.py` 又发现同源一例（`zfn-loop-spawn-pool`，已修）；留一例待裁定
+> （`control-if-else-chain` 撞的是 inferred-error-set NYI，已被三个 reject 钉覆盖）。tests-bug **43→41**。
+> 未改源码 ⇒ 只跑受影响关键词，未做全量回归（见用户纪律）。详见同一会话记录 §6。
+
+### 0.2 在账 41 例的优先级排序（2026-09-13 初稿／2026-09-14 更新，工作量/依赖口径）
 
 > 用于“bug 专题”排期：T1–T3 不需新裁定；T4 需机制扩展（部分已 booked）；T5 需用户拍板（见 §5.0 D1–D3）。
 > 档内按“价值 ÷ 工作量”排序。
@@ -208,9 +216,9 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 | T6 | **D1 迁移后的形状队列**（新转入 30 例） | 30 | **待逐例定性**（首错已从“设计边界”变为真实形状：多数为 marker NYI，需按形状归入 T4 各行） | 无 |
 | T5 | G5 `z_fn` 内 `@spawn` | 1（`zfn-loop-spawn-pool`；`nested-spawn-two-level` 首错现为 marker，仍归此根因） | L | **D2**（与 D1 同一张路由表） |
 | T5 | G6 cancel 回卷跳过 defer | 1 | M–L | **D3**（前置 = item 18 崩因） |
-| T7 | 杂项：spawn-meta 类型不一致 3 ／ inferred-errset 1 ／ net-epoll 缺 import 3 | 7 | XS–S | 无（用例侧修复为主） |
+| T7 | 杂项：~~spawn-meta 类型不一致 3~~（已清）／ inferred-errset 1（+待裁定的 `control-if-else-chain`）／ net-epoll 缺 import 3 | 4 | XS–S | 无（用例侧修复为主） |
 
-**权威口径 = tests-bug 首错实测的 43 例** ✓（T1–T5 各行沿用旧台账口径，含已转正例与能力项，仅供排期参考；
+**权威口径 = tests-bug 首错实测的 41 例** ✓（T1–T5 各行沿用旧台账口径，含已转正例与能力项，仅供排期参考；
 T6 的 30 例与 T4 的 9 例存在重叠，待逐例定性后归并）。
 建议起手顺序：**T6 逐例定性（把 30 例并入 T4 形状族）→ T2（item 23）→ T2.5 → T4 逐族 → T5（待拍板）**。
 
@@ -220,8 +228,8 @@ T6 的 30 例与 T4 的 9 例存在重叠，待逐例定性后归并）。
 |---|---|
 | `tests-reject/`（37 例，reverse） | 37 REJECT / 0 其它，全绿 |
 | `tests-probe/` | 已退役（2026-09-12 分拣完毕；仅剩目录 README，无 suite 计数） |
-| `tests-bug/` | **43 例** triage inbox（D1 混用桶已关闭：32 例转正、30 例转为形状队列；分档计数见其 README）|
-| ↳ 首错实测（2026-09-14 迁移后） | G3 marker NYI **34**（33 z_call + 1 z_yield）／ spawn-meta **3** ／ must-contain **1** ／ inferred-errset **1** ／ runfail **1** ／ net-epoll 缺 import **3** = 43 ✓ |
+| `tests-bug/` | **41 例** triage inbox（D1 混用桶已关闭：32 例转正、30 例转为形状队列；spawn-meta 桶 3→0；分档计数见其 README）|
+| ↳ 首错实测（2026-09-14 迁移后 + spawn-meta 清理） | G3 marker NYI **35**（34 z_call + 1 z_yield）／ must-contain **1** ／ inferred-errset **1** ／ runfail **1** ／ net-epoll 缺 import **3** = 41 ✓ |
 | ↳ 卫生问题（待处理） | `net-epoll-{basic,errors,fanout}` 三例在 reorg 迁入时未随迁 `lib/`，现以 `unable to load 'epoll.zig'` 告终；补上该 import 后实测均为 G1（探针验证 ✓）；形状改写已完成，只剩 import 本身 |
 
 ---
