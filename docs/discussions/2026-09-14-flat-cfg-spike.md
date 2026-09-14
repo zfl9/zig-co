@@ -159,6 +159,44 @@ fn emitFramePrologue(pt: Zcu.PerThread, sema: *Sema, writer: *LowerWriter,
 
 ---
 
+## 1.7 帧布局侦察（实测 ✓，2026-09-14 通宵）
+
+三个构造点（全是**元组类型** + 并行 `frame_values`；本轮读到的值均为 `.none` ✓）：
+
+| # | 位置 | 布局 | 备注 |
+|---|---|---|---|
+| 1 | `z_lower.zig:2707–2740`（`zLowerFnBody` 共享前缀 ⇒ leaf / 直路） | `[pc:u32] ++ params ++ alloc 槽 ++ spill 槽` | 无 child / 无 carriers ✓；`alloc_slot_of`・`spill_slot_of` 按 append 顺序填 ✓ |
+| 2 | `6120–6156`（`lowerCompLoopBodyFast`） | `[pc] ++ params ++ loop alloc_tys ++ child(max_child_ty) ++ anyopaque ++ anyopaque ++ opt_anyopaque` | **spill 恒空** ✓；`var_base = 1 + user_count` ✓；`child_slot = var_base + alloc_tys.len` ✓ |
+| 3 | `9105–9170+`（`plantPrepare`，comp 主路） | `[pc] ++ params ++ loop alloc_tys ++ straight_tys ++ child ++ carriers×3 ++（loop cond res 槽，仅 loop+cond）++ spill 槽` | 尾部 spill 段见 `:9145+` ✓ |
+
+**共同契约** ✓：field 0 = `pc` ✓；params 从 1 起 ✓；child 在 var/alloc 槽之后 ✓；carriers 固定 3 槽 ✓；spill 在尾 ✓。
+
+**`child` union 早已存在** ✓：`survey.max_child_ty = maxUnionTy(...)`（`:9018` ✓），`child_slot` 由各路径自行推算 ✓
+—— 本指令的 `child: union{ a, b, c }` **就是现状的推广** ✓（非新机制 ✓）。
+
+### S0 可抽性度量（第一手结论 ✓）
+
+* **布局构造本身很小且位置化** ✓（每处 ≈ 35 行 ✓）⇒ 抽一个构造器**可行** ✓；
+* 但**槽集合是形状派生的** ✗（loop allocs / straight allocs / 每站 prologue alloc / cond res 槽 / 是否需 carriers ✓）
+  ⇒ 它们必须成为**显式输入** ✓ —— 与指令“布局 = `(参数集, 槽集, child?)` 的纯函数”**一致** ✓；
+* 代码里已有两处**天然站队统一**的注释 ✓：
+  * carriers = “形状无关的固定 3 槽（直路形状共享布局、忽略它，24B 常量开销）”（`:9136–9140` ✓）；
+  * “Child results travel stack allocs + spill frame slots（**no dedicated result slot; layout fixed**）”（`:9159–9161` ✓）
+    ⇒ 与用户澄清的规则**逐字一致** ✓。
+
+**⇐ 结论** ✓：统一帧不是“重写” ✓，而是**把已经半统一的三处收敛成一个构造器** ✓；
+风险集中在两处：(a) 槽集合的推导（形状侧 ✗）、(b) 字段序号硬编码（`1 + j` 之类 ✓）能否全部收口 ✓。
+
+## 1.8 给明天的待议项（通宵期间不擅自决定 ✗）
+
+1. **carriers 属于 schema 吗？** 指令 schema = `{pc, params, spills, child?}` ✓；现状 comp 帧另有**固定 3 个 carrier 槽**
+   （task / frame / result ✓ `:9136–9140`）✗ ⇒ 归入 `spills`（实现细节 ✓）还是 schema 增一个固定组 ⚠️？影响构造器签名 ✓。
+2. **字段序是否可自由归一？** 三处路径槽序不同（主路有 `straight_tys`、快路无 ✓；cond res 槽仅 loop+cond ✓）⇒
+   统一序是否安全，取决于“字段序号是否有跨函数契约” ✓；
+   初查：`zcu.frame_ty_of` 只被**尺寸/对齐**消费（spawn 侧 ✓）+ 同函数内读写 ✓ ⇒ 应为**内部序** ✓，**待你确认** ⚠️。
+3. **`.values`（comptime 值）字段**：本轮抽样全为 `.none` ✓；若某路径真用了 comptime 值 ✗ ⇒
+   构造器必须支持“类型 + 可选 comptime 值” ✓（初判可支持 ✓）。
+
 ## 2. 设计（S1′ 阶段的发射器；其前置 S0 见 §1.6）
 
 ### 2.1 扁平化（新代码，`Part 19 (spike)`）
