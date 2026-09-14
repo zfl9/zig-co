@@ -331,6 +331,20 @@ AIR：顶层 = `[…, block(6) = cond_br(flag, then={marker; ret_safe(a)}, else=
 **清账提醒 ✓**：WIP 里为诊断加了多组 tracer（`gate=` 进度类 6 处 ✗ / `arm-*` 类 8 处 ✓ / `load-tail decline` 类 7 处 ✓）——
 入库前只保留有诊断价值的 decline / arm-site 两类 ✓，删掉 `gate=` 进度类 ✓；磁盘二进制 = WIP 版本 ✗（下次先决定继续/回退再构建 ✓）。
 
+**已实施（2026-09-14 ✓，分支 `wip-load-tail-arm`，本节即验收记录 ✓）**：
+一次构建定案 —— 嫌疑门（`main_body[last] != z_ret`）的 tracer **无打印** ⇒ 证否 ✓（live body 尾就是用户尾 ret，
+Task.entry 追加机制的怀疑不成立 ✓）；同一构建里分区门的 member+tag tracer 直接报出真凶：
+`decline step=pre-seg member=7 tag=store_safe` ✓（交付槽 `L` 的常量初值写入：路由时以 vstore 进 `pre_code`、
+分区后落 `pre_segment_code`，撞“只准行号”门 ✓）。
+修法 = 在该门放行“常量 rhs 且 dest == 已准入交付槽（由 `survey.load_tail` 的 load 操作数推导，tag 先验防 union 误读）”
+的 `store`/`store_safe` ✓：白名单已证该槽只写不读（初值在每条路上都被臂覆盖，死但无害 ✓），var-framing 改写换其 dest
+（交付槽仍在 `straight_allocs` 里，deferred 门只检查不移除 ✓），pre-segment 原文发射、首入运行一次 ✓；
+路由层不动（该处尚无臂知识，门是第一个信息完备点 ✓）。
+验收：`branch-promote-if-else` 单例 PASS ✓ → 转正（tests **374→375** ✓）；双模式全量 **375/375** ✓；
+reject 37/37 ✓ + 注解对账 `OK` ✓ + 守卫覆盖 `gaps=0` ✓；bug **75**（74 reject + 1 runfail ✓，crash=0 ✓）。
+新增的 `decline step=` 日志是拒绝点标识（与既有 `decline step=straight-alloc` 同种），永久保留 ✓；
+`tail-not-ret`/`no-ret` 同理（此前该段是静默拒绝，诊断全靠它们免猜测 ✓）。
+
 ### 5.6 两个 T3 残余的形状（2026-09-13 侦察，尚未施工）
 
 **`labeled-block-break-zcall`**（tracer：`comp survey scan … inst=6 tag=block` 后 `plant bail site=survey`）——

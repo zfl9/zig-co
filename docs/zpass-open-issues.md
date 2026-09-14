@@ -16,9 +16,9 @@
 
 ## 0. 当前水位
 
-### 0.1 `tests/`（374 例，forward，双模式全绿）
+### 0.1 `tests/`（375 例，forward，双模式全绿）
 
-当前水位（T2 值形状 + T1 断言对齐 + switch 流容器 + 守卫前导归一化 + 跨段尾值 + dbg 延后发射 + 嵌套早返回容器 + 臂内交付后）：**374 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
+当前水位（T2 值形状 + T1 断言对齐 + switch 流容器 + 守卫前导归一化 + 跨段尾值 + dbg 延后发射 + 嵌套早返回容器 + 臂内交付 + load-tail 交付后）：**375 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
 **均为全量实测**，逐项一致；最后 +1 例 `shadowed-const-cross` 为 Debug/ReleaseFast 单例实测）。
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
@@ -170,10 +170,18 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 > 发射侧给交付臂的 `compChildCall` 传**函数结果指针**（由 carrier 派生 ✓，与直路 `site_res` 同源思路 ✓）、该臂跳过常量投递 ✓；
 > 无站臂拿到一段合成段（`label → 派生结果指针 → store 尾常量 → z_br(DONE)` ✓）。
 > 验收：双模式全量 **374/374** ✓ + reject 37/37 ✓ + 注解对账 `OK` ✓ + 守卫覆盖 `gaps=0` ✓ + bug **76**（crash=0 ✓）。
-> **新能力**：pass 首次支持“臂内 `ret` 的每路径交付” ✓。剩余同族仍待各自片段：`branch-promote-if-else`（需要臂内
-> **值流/store 尾码** ✗）、`net-retry` / `zcall-switch-enum-payload`（switch 臂版 ✓，§5.5b 已列清单 ✓）。
+> **新能力**：pass 首次支持“臂内 `ret` 的每路径交付” ✓。剩余同族：`branch-promote-if-else` **已完成（2026-09-14，D-1b 落库见下 ✓）**、
+> `net-retry` / `zcall-switch-enum-payload`（switch 臂版 ✓，§5.5b 已列清单 ✓）。
 
-### 0.2 在账 76 例的优先级排序（2026-09-13，工作量/依赖口径）
+> **增量（2026-09-14，D-1b 落库 = arm continuation 第二片）**：`branch-promote-if-else` 转正 ✓ ⇒ tests **374→375**、
+> tests-bug **76→75**（74 reject + 1 runfail ✓）。
+> 机制 = **load-tail 交付的初值成员**：准入侧此前已全通，唯一的墙是纯形状分区门要求 pre-segment 只含行号，
+> 把交付槽的常量初值 `store` 拒了。一次构建定案：嫌疑门（尾不对齐）无打印即证否，真凶是 `decline step=pre-seg member=7`。
+> 修法是在该门放行“常量 rhs 且 dest == 已准入交付槽（由 `survey.load_tail` 的 load 操作数推导）”的 store——
+> 白名单已证该槽只写不读，var-framing 改写换其 dest，pre-segment 原文发射。
+> 验收：双模式全量 **375/375** ✓ + reject 37/37 ✓ + 注解对账 `OK` ✓ + 守卫覆盖 `gaps=0` ✓ + bug **75**（crash=0 ✓）。
+
+### 0.2 在账 75 例的优先级排序（2026-09-13，工作量/依赖口径）
 
 > 用于“bug 专题”排期：T1–T3 不需新裁定；T4 需机制扩展（部分已 booked）；T5 需用户拍板（见 §5.0 D1–D3）。
 > 档内按“价值 ÷ 工作量”排序。
@@ -200,7 +208,7 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 |---|---|
 | `tests-reject/`（37 例，reverse） | 37 REJECT / 0 其它，全绿 |
 | `tests-probe/` | 已退役（2026-09-12 分拣完毕；仅剩目录 README，无 suite 计数） |
-| `tests-bug/` | 76 例 triage inbox（`zcall-in-if-return` 已转正 ✓；分档计数见其 README） |
+| `tests-bug/` | 75 例 triage inbox（`zcall-in-if-return`、`branch-promote-if-else` 已转正 ✓；分档计数见其 README） |
 
 ---
 

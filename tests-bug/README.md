@@ -5,7 +5,7 @@ tests-reject/ = by-design guards; tests/ = green; this directory = everything aw
 disposition. Follow-up topic: work each group below and either fix the compiler,
 pin the guard to tests-reject/, or repair the test.
 
-## Current status (2026-09-13): **76 files on the books**
+## Current status (2026-09-14): **75 files on the books**
 
 A shadowed const crossed a suspend: `shadowed-const-cross` declared `const v = n` before a
 straight-line scope block, read it inside the block (`const v_in = v + 1`) and again after it
@@ -66,9 +66,9 @@ zcall-switch-promote zcall-two-in-expr zcall-void-result zfn-catch-cross-unwrap 
 zfn-comptime-type-zcall-cross zfn-const-catch zfn-erru-nested zfn-generic-nested-outer-cross
 zfn-print-multi zfn-try-call zfn-try-two-call
 
-### G3 marker NYI (18): `TODO (LLVM): z_* marker reached codegen`
+### G3 marker NYI (17): `TODO (LLVM): z_* marker reached codegen`
 z_lower backstop hits, by marker:
-- z_call (13): branch-promote-if-else cancel-in-loop control-loop-continue-label
+- z_call (12): cancel-in-loop control-loop-continue-label
   control-while-opt-iter errdefer-cancel-cross labeled-block-break-zcall
   multi-task-loop-zcall net-retry opt-if-capture-orelse shadowed-const-cross
   taggedunion-local-cross zcall-in-if-return zcall-switch-enum-payload
@@ -113,6 +113,14 @@ drain path that item 18 currently blocks. Verdict: runfail on `DeferD1Skipped` (
 exactly once, d2 was never registered so it must not run, terminal state `.canceled`).
 
 ### Recently retired
+- **branch-promote-if-else -> tests/branch-promote-if-else.zig** (2026-09-14, was the load-tail arm): both arms store
+  the station result into one promoted local and the tail returns a load of it. Admission (D-1b) was already complete;
+  the single remaining wall was the pure-shape partition gate demanding line numbers only in the pre-segment, which
+  rejected the slot's constant initializer store. One build settled it: the prime suspect (tail misalignment) printed
+  nothing and was cleared, while a member+tag tracer named the real gate (`decline step=pre-seg member=7`). The fix admits
+  a constant store into the admitted delivery slot there: the whitelist already proves the slot write-only, the var-framing
+  rewrite swaps its dest to the frame slot, and the pre-segment emits verbatim once on first entry. The z_call tally
+  drops from 13 to 12 (G3 18 to 17).
 - **zcall-in-if-return -> tests/zcall-in-if-return.zig** (2026-09-13, was the arm path): the cond-arm path
   delivered the function result from a single constant and dropped the arm tail, so it only covered shapes
   where the container picks which station runs and the result is a constant. Admission now takes a
