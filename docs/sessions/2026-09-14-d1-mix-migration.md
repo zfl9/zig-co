@@ -166,3 +166,35 @@ R 任意，只有作为 @spawn 目标时才比较"。§5.1 第 1 步的复述保
 臂 + 跨段尾值 + 交付）形状本就支持，原先被 IES 限制挡住。这是「去掉遮蔽后真实首错即通过」的又一例。
 
 副作用：forward 语料里**再无**任何用例依赖 IES ⇒ 台账 item 21 的实现计划不受影响，但“急迫性”下降。
+
+## 9. T6 逐例定性：inbox 现存的形状族（2026-09-14）
+
+方法：用编译器自带的拒绝点追踪跑全量（`ZIG_CO_ZFLAGS="--debug-log z_lower"`），survey 的扫描循环
+在**判断每条指令之前**打点，故"最后一条 `comp survey scan` 行"就是被拒之处；再配合 `--verbose-air`
+读该处的 AIR 形状。全部 38 例的 `site` / `last_scan` 见当日会话日志（聚合表另存 `work/tmp/triage-census.txt`）。
+
+| 族 | 例数 | 被拒之处（`last_scan`） | 形状与缺的东西 |
+|---|---|---|---|
+| **catch / 错误联合解包** | 9 | `block`（内含 `is_non_err`） | `block { 站; is_non_err; cond_br(成功臂 → 值, 失败臂 → catch 值) }` = **站后双臂值 join 容器**。`try z_call` 已支持（错误路径直接返回），`catch` 需要**值 join** |
+| **环内站** | 8 | `block`（`while`/`for`） | 站位于循环体内，恢复路要**跳回环体内部**（旧台账 T4「环内站」） |
+| **if / 条件位** | 5 | `block` / `cond_br` | `if (z_call …)` 条件位；双臂各投递一个结果（`branch-promote-both`）；`orelse` 捕获 |
+| **switch 臂** | 3 | `switch_br` / `block` | N 臂容器 + 臂内站 + 尾站消费（旧 recon 已判 L，且无 `appendZSwitchBr`） |
+| **z_call 结果入更大表达式** | 4 | `popcount` / `ptr_elem_ptr` / `struct_field_val` | 结果被算子/元素指针/调用实参消费（`m ^= …`、`grid[0].x += …`、`list.append(…, z_call …)`） |
+| **尾返回变体** | 2 | `ret_safe` | 站后尾返回的分支变体（`branch-promote-else-yield`、`cancel-in-loop`） |
+| **spawn 相关（G5/D2）** | 2 | — | `z_fn` 内 `@spawn` 不算 marker（`must contain`）/ 两级 spawn |
+| **leaf 形状** | 1 | — | `vector-shuffle-splat`：`@yield` 结果进向量算术（`z_yield` marker） |
+| **运行时缺陷** | 1 | — | `cancel-defer-unwind`：survey 通过（扫 21 条），运行期失败（G6/D3） |
+
+**结论**：38 例不是"一个 bug 的 38 个症状"，而是 **6 个独立的合成特性**（catch 值 join、环内站、
+条件位、switch 臂容器、表达式位消费、尾返回变体）+ 2 个非形状项（spawn 语义、运行时缺陷）。
+每族都是 pass 的机制扩展（旧台账已把 T4 各族估为 L）。**"今天全部消灭"不现实**；
+建议按"族 × 例数 ÷ 工作量"起手：**catch 族（9 例）→ 环内站（8 例）→ 表达式位（4 例）**。
+
+### 9.1 附带修好的测试卫生问题
+
+`tests-bug/net-epoll-{basic,errors,fanout}.zig` 曾因 reorg 未随迁 `tests/lib/` 而报 `FileNotFound`，
+把真实首错遮住了。实测：**`..` 逃逸模块根被 Zig 拒绝**（`import of file outside module path`，
+`Zcu/PerThread.zig:2268` 的 `isNested(imported_mod.root)`），而直接编译 `tests-bug/x.zig` 时模块根
+就是 `tests-bug/`。故用**符号链接** `tests-bug/lib -> ../tests/lib`（`isNested` 是词法判断，不解析链接）：
+单一来源、零重复。结果：`basic`/`fanout` **直接通过并转正**（tests 410→412），`errors` 现显真首错
+（catch 族）。该链接在最后一个使用者转正后可删。

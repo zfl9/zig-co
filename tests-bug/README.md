@@ -5,7 +5,7 @@ tests-reject/ = by-design guards; tests/ = green; this directory = everything aw
 disposition. Follow-up topic: work each group below and either fix the compiler,
 pin the guard to tests-reject/, or repair the test.
 
-## Current status (2026-09-14): **40 files on the books**
+## Current status (2026-09-14): **38 files on the books**
 
 ### The G1 group is closed (2026-09-14)
 
@@ -18,10 +18,16 @@ assertion had to move. 32 of the 62 graduated to `tests/`; the remaining 30 are 
 or metadata entries below instead of a design boundary. Mixed bodies left in this directory: **0**.
 See `docs/sessions/2026-09-14-d1-mix-migration.md` and `docs/discussions/2026-09-14-d1-mixing-route.md`.
 
-Measured by first error on 2026-09-14, after the migration (40 = 39 reject + 1 runfail):
-G3 marker NYI **35** (34 z_call, 1 z_yield), G5/must-contain **1** (`zfn-loop-spawn-pool`),
-G6 runfail **1** (`cancel-defer-unwind`), plus the three `net-epoll-*` specimens that still error
-out as a missing `lib/epoll.zig` import (G1 once that import is restored, verified by probe).
+Measured by first error on 2026-09-14, after the migration (38 = 37 reject + 1 runfail):
+G3 marker NYI **36** (35 z_call, 1 z_yield), G5/must-contain **1** (`zfn-loop-spawn-pool`),
+G6 runfail **1** (`cancel-defer-unwind`).
+
+The `net-epoll-*` hygiene issue is closed: `basic` and `fanout` pass and graduated to tests/, and
+`errors` now reports its real blocker (the catch family). They had failed as `unable to load
+'epoll.zig'` because the reorg never carried `tests/lib/` along, and a sibling-directory import
+cannot fix that -- Zig rejects an import that escapes the module root, and compiling
+`tests-bug/x.zig` makes `tests-bug/` that root. A `lib -> ../tests/lib` symlink keeps one source
+and satisfies the (lexical) nesting check; it can go once the last user graduates.
 No forward case depends on the inferred-error-set limitation any more: `control-if-else-chain`
 carried it incidentally (its subject is an if-else chain), so the inferred set is spelt out as the
 empty `error{}!u8` and the case graduated to tests/.
