@@ -355,7 +355,9 @@ inbox 32→30）。
 * **产物**：`docs/discussions/2026-09-14-uniform-lowering-study.md`。
 * **结论**：偏差是**降层错误**——在结构化 AIR 层做本应在 CFG 层做的协程劈分，因此必须逐形状识别容器并逐形状豁免交付；
   四实现均在已展开 CFG/MIR 上变换（resume index switch + 跨挂起值进帧），无需形状枚举。
-* **范围界定**：inbox 30 例中 17 例属形状族（本根因）；其余 13 例为普通语义/NYI/运行时缺陷，**不计入重构理由**。
+* **范围界定**：inbox 30 例中 **26 例受形状枚举影响**（容器内站点 24：if·条件位 11／环内站 8／switch 臂 3／嵌套容器 2；
+  其中 17 为 D 本体严格子集；另 catch fallback 布局分叉 2）；余下 **4 例为非形状缺陷**（spawn 语义 2、leaf `z_yield` 1、
+  运行时缺陷 1），**不计入重构理由**。
 * **轴 B 澄清（一次口径纠正）**：pc 派发**不是**“跳表 + indirectbr”，而是**无表的“基址 + 偏移”计算 goto**——
   挂起点写 `trunc(labeladdr(R) − labeladdr(0))` 到帧首 `u32`，entry 读回后 `base + pc` 再 `indirectbr`；
   函数内除 entry 外全静态。已同步进入 `docs/zpass-glossary.md`（`dispatch`/`pc` 条）与 `zpass-open-issues.md` **D9**。
