@@ -118,3 +118,34 @@ unit 的 `ResultType`。spec §1.3/第 68 行要求**严格相等**（Sema 比 i
 
 验收（只跑受影响关键词，未改源码 ⇒ 不做全量回归）：两例 PASS 后转正（tests 407→409），
 `fmt-allocprint-cross` 与 `zfn-loop-spawn-pool` 首错分别落到 `z_call` marker NYI 与 must-contain（tests-bug 43→41）。
+
+## 7. 附：spec §1.2 把 spawn 门与 callee 免门写明白
+
+§6 的排查暴露了 spec 的一处**表述缺口**（不是错误）：两条事实本来各自都在，但没被连起来，也没写透泛型的比较粒度。
+
+| spec 原文 | 缺口 |
+|---|---|
+| `:68` @spawn 目标约束：f 必须 z_fn 且 **user return type == ResultType**（零函数体分析） | 没说泛型 f 是**按实例化后的 R 逐个比较** |
+| `:69` z_call callee 返回无限制 | 没说这是**同一个 z_fn 的另一条路**、且**不设 ResultType 门** |
+
+两者隔了 4 行，读者要自己拼出"同一模板 spawn 受门、z_call 免门"——而那两例用例栽的正是这个坑。
+
+**补充内容**（`docs/zpass-final.md` §1.2，4 行替换 2 行）：给 `:68` 加上"泛型 f 按实例化后的 R 逐个比较 ——
+同一模板 `f(u8)` 可 spawn、`f(u16)` 被拒"，给 `:69` 加上"**不设 ResultType 门** —— 同一 z_fn 经 z_call 使用时
+R 任意，只有作为 @spawn 目标时才比较"。§5.1 第 1 步的复述保持原样（配方本就简短，细则归 §1.2）。
+
+**实测依据**（临时探针，已删）：`ResultType = u8` + `z_fn f(comptime T: type, v: T) T`：
+
+```
+@spawn(alloc, f, .{ u8, 7 })                 → PASS
+再加 @spawn(alloc, f, .{ u16, 300 })          → error: @spawn target must return ResultType 'u8', found 'u16'
+                                                （错误仅指向 u16 那行 16:35，说明同 unit 内 u8 的 spawn 已通过）
+```
+
+机制（源码）：实例化时 `zEvalGenericRetTy`（`Sema.zig:6950`）只解析**返回类型表达式**（配上实例化实参），
+在 `:8346-8364` 把各自的 R 登记到 `z_fn_user_ret_types`；spawn 处 `zCalleeUserRetTy`（`:7058`）**实例优先**查表，
+再按 interned 类型**严格相等**比较（`:7562`）。
+
+**未补进 spec（有意）**：推断错误集（IES）限制属**已知 NYI**，由台账 `docs/zpass-open-issues.md` item 21 承载
+（守卫 `Sema.zig:10132`）；spec 的规则表述是 `:68` 那句「**零函数体分析**」——它已隐含"R 不依赖体分析"。同理，
+`control-if-else-chain` 的 `!u8` 是撞 IES NYI，不是用例写错，仍待裁定。

@@ -65,8 +65,10 @@ z_fn name(params) T { body }
 | @task | `@task() -> *@Task()` | **任意 z_fn 内** | 拿当前 task 指针（取 actor task 参，pass 映射） |
 
 - @resume/@cancel 返回 void；完成探测 = 用户 `switch (task.state)`
-- @spawn 目标约束：f 必须 z_fn 且 **user return type == ResultType**（Sema 纯类型检查，零函数体分析）
-- z_call callee 返回无限制（任何普通 fn 加 z_fn 标记即可协程化）
+- @spawn 目标约束：f 必须 z_fn 且 **user return type == ResultType**（Sema 纯类型检查，零函数体分析；
+  泛型 f 按**实例化后**的 R 逐个比较 —— 同一模板 `f(u8)` 可 spawn、`f(u16)` 被拒）
+- z_call callee 返回无限制（任何普通 fn 加 z_fn 标记即可协程化）；**不设 ResultType 门** ——
+  同一 z_fn 经 z_call 使用时 R 任意，只有作为 @spawn 目标时才比较
 
 #### 1.3 root 声明（可选）
 ```zig
