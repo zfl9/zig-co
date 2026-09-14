@@ -37,10 +37,28 @@
 | `pc: u32` | ✓ | ✓ | 挂起点编号 + resume 派发（leaf 也有 `@yield` ⇒ 同样需要 ✓；差别只是 leaf 的 dispatch 表更小 ✓） |
 | `params: struct{...}` | ✓ | ✓ | 用户参数（隐藏三指针属**外层 ABI** ✓，不进逻辑 frame ⚠️ 见 §6.2） |
 | `spills: struct{...}` | ✓ | ✓ | **唯一**的跨挂起值存储：局部、表达式中间值、**`z_call` 结果**（§3）一律按此判据 ✓ |
-| `child: union{...}` | ✓ | **无** ✗ | comp 持有的"在途子调用状态"（哪个站 / 实参 / 子帧）⚠️ 具体形态待定，见 §6.1 |
+| `child: union{...}` | ✓ | **无** ✗ | **各 `z_call` 目标的 Frame**（同一时间只有一个子调用活跃 ✓）⇒ 见 §2.1 |
 
 **不变量（拟定）**：帧布局是 `(参数个数/类型, 槽集大小/类型, 是否有 child)` 的**纯函数** ✓ ——
 与容器形状、臂数、站的位置**全部无关** ✗（这正是当前实现违反的一条 ✓）。
+
+### 2.1 `child` union 的形态（已澄清 ✓）
+
+`child` 的每个 field 就是**该 `z_call` 目标的 Frame 类型**：(用户 2026-09-14 补充 ✓)
+
+```zig
+// 某 z_fn 的 z_call 目标为 a / b / c ⇒
+child: union { a: FrameA, b: FrameB, c: FrameC },
+```
+
+理由：**同一时间只能有一个子调用活跃** ✓（父在子运行期间处于挂起 ✓）⇒ union 语义天然成立 ✓。
+`FrameX` 自身递归含 `child: union{...}` ✓ ⇒ **整个 task 只分配一次**（= root fn 的 Frame ✓），
+这正是 `~/ztask/src/z_task.hpp` 的核心设计 ✓。
+
+**两个前提**（均为现有约束 ✓）：
+1. `z_call` 目标**编译期静态已知** ✓ ⇒ 目标的 Frame 类型可得 ✓；
+2. **递归被禁** ✓ ⇒ 联合嵌套有限 ✓（递归禁令因此同时是“单次分配可终止”的保证 ✓）。
+
 
 ---
 
@@ -58,10 +76,28 @@
 
 ### 3.2 新规则（统一）
 
-`z_call` 的指令结果就是一个 **Sema 产出的普通 ref** ✓：
+`z_call` 的指令结果就是一个 **Sema 产出的普通 ref** ✓。
+
+**机制澄清（用户 2026-09-14 补充 ✓）**：callee 的结果是**经 `*result` 指针参数返回**的 ✓，
+且必然是 **callee 最后一段 resume 上的最后一条语句** ✓（user `return` 被降为 `store result -> *result; ret .done` ✓）。
+因此的“跨站”判据非常直白 ✓：
+
+```zig
+const res = z_call foo();
+print(res);          // store 与 load 之间没有跨越 suspend ⇒ 不需要 spill ✓
+```
+```zig
+const res = z_call foo();
+_ = z_call bar();    // 中间插入了一次 z_call ⇒ res 跨越了 suspend ⇒ 该结果槽位需要 spill ✓
+```
+
+⇒ 准确含义：**结果槽位与普通局部共享同一套跨挂起判据** ✓（不是按形状决定交付方式 ✗）。
+
 * 站前/站后若都活着且**跨了 suspend** ⇒ 分配一个普通 spill 槽（与 locals **同一判据、同一机制** ✓）；
 * 不跨 suspend ⇒ 与普通表达式结果一样**留在寄存器/原地** ✓（阶段 2 的省略层天然覆盖 ✓）；
-* **没有"投递"概念** ⇒ 没有 void 特例、没有按类型的交付分支 ✓。
+* **没有“投递”概念** ⇒ 没有 void 特例、没有按类型的交付分支 ✓；
+* 连**每站的 prologue 槽**（`site.alloc`）与 `delivery_slot` 也不再需要 ✓ —— 结果直接落在 **callee 的 Frame 区域**（union field ✓），
+  越过下一站前拷回父的 `spills` 即可 ✓。
 
 **直接推论（重要）** ⇒ **矩阵 F1 / F2 / F5 一整批格子在统一规则下自然消失** ✓
 （它们不是三个独立缺陷，而是同一套"结果投递"机制在三个面上的投影 ✓）。
@@ -94,14 +130,23 @@ lowerZFnBody(func)                       // 单一入口，不再分 comp / leaf
 
 ---
 
-## 6. 待澄清（不擅自决定 ⚠️）
+## 6. 已澄清（用户 2026-09-14 补充；实施依此 ✓）
 
-1. **`child` union 的具体形态**：变体应包含哪些（在途站的标识 / 实参暂存 / 子帧指针？）—— 需一次设计讨论 ✓。
-2. **外层 ABI 关系**：actor ABI 现有 3 个隐藏尾指针（task / frame / result）。逻辑 frame 统一后，
-   这层是保留为 ABI 包装 ✓ 还是并入（例如结果以普通槽位传递、不再要 `result` 指针 ⚠️）—— 需拍板 ✓。
-   （若按 §3 的"结果=普通 local"，驱动侧读取结果的方式也要相应调整 ⚠️。）
-3. **leaf 的 pc/dispatch**：leaf 有 `@yield` ⇒ 需要 pc ✓；但无 `z_call` ⇒ dispatch 表更小 ✓（是否值得特化 ⚠️）。
-4. **leaf 快路径**：是否保留？（建议：**同一构造器的特化实例** ✓，而非独立代码路径 ✗ —— 否则又回到 D2。）
+1. **`child` union = 各 `z_call` 目标的 Frame** ✓（不再是待定 ✗）—— 见 §2.1；整个 task **只分配一次** ✓
+   （= root fn 的 Frame ✓），与 `~/ztask/src/z_task.hpp` 一致 ✓。
+2. **外层 ABI 不变** ✓：actor 仍带 3 个隐藏尾指针（task / frame / result）✓ —— “结果 = 普通 local”只改变
+   **槽位如何活过挂起**，不改变如何回传 ✓。
+3. **leaf 不特化** ✓：统一 `pc: u32` + `base + pc` 的 `indirectbr`（计算 goto 的体现 ✓）。
+4. **leaf 快路径保留** ✓，但实现为**同一构造器的特化实例** ✓（非独立代码路径 ✗）。
+
+## 6.1 我仍想确认的 3 点（不影响开工 ✓）
+
+1. **结果槽的归属**：我的理解是 —— 结果槽位落在 **callee 的 Frame 区域内**（同在单次分配里 ✓），
+   其寿命到**下一次 z_call**（union 被复用覆盖 ✗）；所以“跨站”时必须**拷回父的 `spills`** ✓。对吗？
+2. **`ResumeArg` 的投递**：`@resume(rt, arg)` 的实参是否也走“隐藏指针 + 指定槽”（例如 `params` 里的固定字段 ✓）？
+   `@yield` 的“返回值”与 `z_call` 的结果是否**同一机制** ✓？（这决定 `params` 里是否要预留 resume 槽 ✓）
+3. **单次分配的前提**：递归禁令同时充当“联合嵌套有限”的保证 ✓（设计不变量 ✓），
+   且 `z_fn` 调用图是**树**而非一般 DAG ✓——确认这是刻意设计 ✓。
 
 ---
 
@@ -112,7 +157,7 @@ lowerZFnBody(func)                       // 单一入口，不再分 comp / leaf
 | 帧构造 | `plantPrepare`（490 行，形状耦合 ✓ 见 spike §1.5/§1.6 的 A1–A8 解剖） | 单一构造器（输入 = 参数/槽集/`child?`）✓ |
 | 发射 | `plantFrontAssemble` + `lowerCompSwitch` + `lowerCompLoop` + `plantFlatSegments` + `plantElseTail` + leaf 侧发射 ✗ | 单路（块 + 标签 + 续接）✓ |
 | 准入 | `plantSurveyShape`（33 字段 / 42 谓词 / 268 处形状查询） | 数据流判据（跨 suspend ⇒ 槽）✓ 其余删 ✗ |
-| 结果交付 | `delivery_slot` / 直路交付 / 无站臂常量 / `result_ptr` 链 ✗ | **不存在**（结果是普通 local ✓） |
+| 结果交付 | `delivery_slot` / 直路交付 / 无站臂常量 / 每站 prologue 槽 / `result_ptr` 链 ✗ | **只剩一条路**：经 `*result` 回传到 callee Frame 区域 ✓；“跨站⇒拷回 `spills`” ✓，无形状/无类型特化 ✓ |
 | 验收 | 手写 423 例 | 手写 423 例 + **矩阵 156 格**（if 族 56 格优先 ✓） |
 
 **验收判据（沿用 spike D9 §5 口径 ✓）**：统一路径下 423 例 + 矩阵 if 族 56 格全绿 ✓，
