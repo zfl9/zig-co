@@ -1,13 +1,13 @@
 const std = @import("std");
 pub const ztask_meta = struct {
-    // Unit-scoped meta admits one root type (u32 here); the u16/u8 instantiations
-    // keep their signatures and their spawns pin the gate (nothing deleted).
+    // The unit's root type: @spawn requires the target's return type to equal this exactly,
+    // so the u16/u8 instances are reached as callees instead (see root below).
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };
 // A comptime type parameter with a cross-segment z_call (the j%len layout is the most sensitive)
-// Inside z_fn f(comptime T: type, x: T), z_call g(x) then @yield and return x;
-// T is a comptime type parameter and x crosses segments; two instantiations u32/u16 verify
+// Inside z_fn f(comptime T: type, x: T), z_call g(x) then a suspension, then return x;
+// T is a comptime type parameter and x crosses segments; three instantiations u32/u16/u8 verify
 // instantiation dedup and frame reload.
 z_fn leaf(x: u32) u32 {
     // Marker required by spec 1.1 (this helper is the chain's leaf).
@@ -25,16 +25,20 @@ z_fn worker(comptime T: type, x: T) T {
     _ = z_call yield_leaf();
     return @as(T, @intCast(tmp - 1));
 }
+// A unit admits one root type, so the u32 instance is the one that can be spawned; the u16
+// and u8 instances stay reachable as callees through this call-flavor root.
+z_fn root() u32 {
+    const u16_value = z_call worker(u16, @as(u16, 7));
+    const u8_value = z_call worker(u8, @as(u8, 9));
+    return @as(u32, u16_value) + @as(u32, u8_value);
+}
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const a = gpa.allocator();
     const rt1 = try @spawn(a, worker, .{ u32, 42 });
     while (rt1.state == .yielded) @resume(rt1, .{});
     if (rt1.state.done != 42) return error.U32Mismatch;
-    const rt2 = try @spawn(a, worker, .{ u16, 7 });
+    const rt2 = try @spawn(a, root, .{});
     while (rt2.state == .yielded) @resume(rt2, .{});
-    if (rt2.state.done != 7) return error.U16Mismatch;
-    const rt3 = try @spawn(a, worker, .{ u8, 9 });
-    while (rt3.state == .yielded) @resume(rt3, .{});
-    if (rt3.state.done != 9) return error.U8Mismatch;
+    if (rt2.state.done != 16) return error.U16U8Mismatch; // 7+9
 }

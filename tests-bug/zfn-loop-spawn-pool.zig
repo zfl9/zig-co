@@ -10,7 +10,8 @@ pub const ztask_meta = struct {
     pub const ResumeArg = struct {};
 };
 
-z_fn leaf(v: u32) u32 {
+// Both spawn targets must equal the unit's root type, so the leaf carries the same error union.
+z_fn leaf(v: u32) error{OutOfMemory}!u32 {
     _ = @yield();
     return v * 10;
 }

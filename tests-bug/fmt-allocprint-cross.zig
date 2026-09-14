@@ -1,5 +1,6 @@
 const std = @import("std");
 pub const ztask_meta = struct {
+    // The unit's root type: @spawn requires the target's return type to equal this exactly.
     pub const ResultType = anyerror![]u8;
     pub const ResumeArg = struct {};
 };
@@ -11,7 +12,7 @@ z_fn leaf(v: u32) u32 { _ = @yield(); return v; }
 z_fn yield_leaf() void {
     _ = @yield();
 }
-z_fn worker(alloc2: std.mem.Allocator, a: u32) error{OutOfMemory}![]u8 {
+z_fn worker(alloc2: std.mem.Allocator, a: u32) anyerror![]u8 {
     const mid = z_call leaf(a);
     _ = z_call yield_leaf();
     const head = std.fmt.allocPrint(alloc2, "{d}-", .{mid}) catch return error.OutOfMemory;

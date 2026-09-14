@@ -5,7 +5,7 @@ tests-reject/ = by-design guards; tests/ = green; this directory = everything aw
 disposition. Follow-up topic: work each group below and either fix the compiler,
 pin the guard to tests-reject/, or repair the test.
 
-## Current status (2026-09-14): **43 files on the books**
+## Current status (2026-09-14): **41 files on the books**
 
 ### The G1 group is closed (2026-09-14)
 
@@ -18,12 +18,17 @@ assertion had to move. 32 of the 62 graduated to `tests/`; the remaining 30 are 
 or metadata entries below instead of a design boundary. Mixed bodies left in this directory: **0**.
 See `docs/sessions/2026-09-14-d1-mix-migration.md` and `docs/discussions/2026-09-14-d1-mixing-route.md`.
 
-Measured by first error on 2026-09-14, after the migration (43 = 42 reject + 1 runfail):
-G3 marker NYI **34** (33 z_call, 1 z_yield), `@spawn target must return ResultType` **3**,
-G5/must-contain **1** (`zfn-loop-spawn-pool`), inferred-error-set **1** (`control-if-else-chain`,
-which the repair left with its inferred `!u8`), G6 runfail **1** (`cancel-defer-unwind`), plus the
-three `net-epoll-*` specimens that still error out as a missing `lib/epoll.zig` import (G1 once
-that import is restored, verified by probe).
+Measured by first error on 2026-09-14, after the migration (41 = 40 reject + 1 runfail):
+G3 marker NYI **35** (34 z_call, 1 z_yield), G5/must-contain **1** (`zfn-loop-spawn-pool`),
+inferred-error-set **1** (`control-if-else-chain`, which the repair left with its inferred `!u8`),
+G6 runfail **1** (`cancel-defer-unwind`), plus the three `net-epoll-*` specimens that still error
+out as a missing `lib/epoll.zig` import (G1 once that import is restored, verified by probe).
+
+The three `@spawn target must return ResultType` specimens are gone: two graduated and one joined
+the marker queue. That group was a case-code defect class, not a lowering gap -- a target whose
+return type did not equal the unit's root type can never compile, and `work/tools/check-spawn-meta.py`
+now lints for it (see `docs/sessions/2026-09-14-d1-mix-migration.md` §6, which also records the
+sibling it found in `zfn-loop-spawn-pool` and the one case left for a ruling).
 
 A shadowed const crossed a suspend: `shadowed-const-cross` declared `const v = n` before a
 straight-line scope block, read it inside the block (`const v_in = v + 1`) and again after it
@@ -84,14 +89,14 @@ zcall-switch-promote zcall-two-in-expr zcall-void-result zfn-catch-cross-unwrap 
 zfn-comptime-type-zcall-cross zfn-const-catch zfn-erru-nested zfn-generic-nested-outer-cross
 zfn-print-multi zfn-try-call zfn-try-two-call
 
-### G3 marker NYI (34): `TODO (LLVM): z_* marker reached codegen`
+### G3 marker NYI (35): `TODO (LLVM): z_* marker reached codegen`
 A lowering pass declines the body, so the codegen backstop fires on the leftover marker. Counted by
 first error (the rule this heading states); the tally grew from 11 to 34 on 2026-09-14 because the
 G1 repair converted mixed bodies into conventional shapes -- exactly the intended outcome (a design
 boundary turned into a shape queue, see the status block):
-- z_call (33): arraylist-local-cross bitops-u64-cross block-mixed-suspends block-multi-zcall-result
+- z_call (34): arraylist-local-cross bitops-u64-cross block-mixed-suspends block-multi-zcall-result
   branch-promote-both branch-promote-else-yield cancel-in-loop catch-errswitch-cross
-  control-for-array-suspend control-loop-continue-label control-while-opt-iter
+  control-for-array-suspend control-loop-continue-label control-while-opt-iter fmt-allocprint-cross
   inferred-catch-cross-suspend labeled-block-break-zcall multi-task-loop-zcall nested-spawn-two-level
   net-retry opt-if-capture-orelse slice-fill-cross-suspend stress-bigframe-manylocals stress-loop-zcall
   stress-mix-everything string-slice-cross structarray-elem-cross taggedunion-local-cross
