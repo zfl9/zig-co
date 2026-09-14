@@ -16,9 +16,9 @@
 
 ## 0. 当前水位
 
-### 0.1 `tests/`（419 例，forward，双模式全绿）
+### 0.1 `tests/`（421 例，forward，双模式全绿）
 
-当前水位（T2 值形状 + T1 断言对齐 + switch 流容器 + 守卫前导归一化 + 跨段尾值 + dbg 延后发射 + 嵌套早返回容器 + 臂内交付 + load-tail 交付 + **D1 混用迁移** + **spawn-meta 用例缺陷修复** + **IES 用例显式化** + **net-epoll 卫生修复** + **catch-join 首期** + **return-dispatch 尾**）：**419 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
+当前水位（T2 值形状 + T1 断言对齐 + switch 流容器 + 守卫前导归一化 + 跨段尾值 + dbg 延后发射 + 嵌套早返回容器 + 臂内交付 + load-tail 交付 + **D1 混用迁移** + **spawn-meta 用例缺陷修复** + **IES 用例显式化** + **net-epoll 卫生修复** + **catch-join 首期** + **return-dispatch 尾** + **纯派生准入（表达式位首期）**）：**421 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
 **均为全量实测**，逐项一致；最后 +1 例 `shadowed-const-cross` 为 Debug/ReleaseFast 单例实测）。
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
@@ -227,11 +227,13 @@ T6 的 30 例与 T4 的 9 例存在重叠，待逐例定性后归并）。
 | suite | 结果 |
 |---|---|
 | `tests-reject/`（37 例，reverse） | 37 REJECT / 0 其它，全绿 |
-| `tests-probe/` | 已退役（2026-09-12 分拣完毕；仅剩目录 README，无 suite 计数） |
-| `tests-bug/` | **32 例** triage inbox（D1 混用桶已关闭；spawn-meta 桶 3→0；IES 桶→0；catch-join 首期 5 例转正；return-dispatch 尾 2 例转正；分档计数见其 README）|
-| ↳ 首错实测（2026-09-14 迁移后 + spawn-meta / IES / net-epoll / catch-join 首期 / return-dispatch 清理） | G3 marker NYI **30**（29 z_call + 1 z_yield）／ must-contain **1** ／ runfail **1** = 32 ✓ |
-| ↳ 形状族定性（T6，逐例追踪） | 6 个独立合成特性：catch 值 join **9→4**（常量 fallback 首期已收 5，见会话记录 §10）／ 环内站 **8** ／ if·条件位 **5** ／ switch 臂 **3** ／ 表达式位消费 **4** ／ 尾返回变体 **1**（`zfn-erru-nested` 转正，见会话记录 §11）；非形状项：spawn 语义 **2** ／ leaf 形状 **1** ／ 运行时缺陷 **1**。证据：会话记录 §9 |
+| `tests-probe/` | 探针暂存区（1 个在册：`cs-if-fallback.zig` = catch fallback 形状边界，见其 README；不计入 suite 水位） |
+| `tests-bug/` | **30 例** triage inbox（D1 混用桶已关闭；spawn-meta 桶 3→0；IES 桶→0；catch-join 首期 5 例转正；return-dispatch 尾 2 例转正；纯派生准入 2 例转正；分档计数见其 README）|
+| ↳ 首错实测（2026-09-14 迁移后 + spawn-meta / IES / net-epoll / catch-join 首期 / return-dispatch / 纯派生清理） | G3 marker NYI **28**（27 z_call + 1 z_yield）／ must-contain **1** ／ runfail **1** = 30 ✓ |
+| ↳ 形状族定性（T6，逐例追踪） | 6 个独立合成特性：catch 值 join **9→3**（常量 fallback 首期已收 5，见会话记录 §10；剩 `net-retry`／`catch-errswitch-cross`／`fmt-allocprint-cross`，三例各属不同形状）／ 环内站 **8** ／ if·条件位 **5** ／ switch 臂 **3** ／ 表达式位消费 **4→2**（首期 2 例已转正，见 §12.4）／ 尾返回变体（`zfn-erru-nested` 已转正，见会话记录 §11）；非形状项：spawn 语义 **2** ／ leaf 形状 **1** ／ 运行时缺陷 **1**。证据：会话记录 §9 + 2026-09-14 复检（下） |
 | ↳ 卫生问题（待处理） | `net-epoll-{basic,errors,fanout}` 三例在 reorg 迁入时未随迁 `lib/`，现以 `unable to load 'epoll.zig'` 告终；补上该 import 后实测均为 G1（探针验证 ✓）；形状改写已完成，只剩 import 本身 |
+| ↳ 逐例拒绝点复检（2026-09-14 下午，`--debug-log z_lower` 实测） | **表达式位消费 4 例全部落在纯运算/投影白名单之外**（`popcount`／`struct_field_val`／`ptr_elem_ptr` ×2，即 `ZRematOk` 缺条目，非新机制）——这是当前**最低价**的可收口子；**环内站 8 + if·条件位 5 + switch 臂 3 + `net-retry` = 17 例同源**（站位于容器臂/环体内，恢复路需重入容器内部 = D 本体），逐例补丁性价比低，应先出设计（见会话记录 §12） |
+| ↳ 纯派生准入首期（2026-09-14 下午，已施工） | `compRematOk` 补入位内省／元素·字段派生／指针谓词族 → **`bitops-u64-cross`、`structarray-elem-cross` 转正**（tests 419→421）；两例同一族的仍停在下一道门：`arraylist-local-cross` = `block{loop}`（环内站）、`stress-bigframe-manylocals` = 纯容器体内嵌块（嵌套容器）；诊断与证据见会话记录 §12.4 |
 
 ---
 

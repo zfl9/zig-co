@@ -5,7 +5,7 @@ tests-reject/ = by-design guards; tests/ = green; this directory = everything aw
 disposition. Follow-up topic: work each group below and either fix the compiler,
 pin the guard to tests-reject/, or repair the test.
 
-## Current status (2026-09-14): **32 files on the books**
+## Current status (2026-09-14): **30 files on the books**
 
 ### The G1 group is closed (2026-09-14)
 
@@ -18,8 +18,8 @@ assertion had to move. 32 of the 62 graduated to `tests/`; the remaining 30 are 
 or metadata entries below instead of a design boundary. Mixed bodies left in this directory: **0**.
 See `docs/sessions/2026-09-14-d1-mix-migration.md` and `docs/discussions/2026-09-14-d1-mixing-route.md`.
 
-Measured by first error on 2026-09-14, after the migration (32 = 31 reject + 1 runfail):
-G3 marker NYI **30** (29 z_call, 1 z_yield), G5/must-contain **1** (`zfn-loop-spawn-pool`),
+Measured by first error on 2026-09-14, after the migration (30 = 29 reject + 1 runfail):
+G3 marker NYI **28** (27 z_call, 1 z_yield), G5/must-contain **1** (`zfn-loop-spawn-pool`),
 G6 runfail **1** (`cancel-defer-unwind`).
 
 The constant-fallback catch-join shape graduated 2026-09-14 (5 cases: `zfn-const-catch`,
@@ -165,6 +165,16 @@ drain path that item 18 currently blocks. Verdict: runfail on `DeferD1Skipped` (
 exactly once, d2 was never registered so it must not run, terminal state `.canceled`).
 
 ### Recently retired
+- **bitops-u64-cross, structarray-elem-cross -> tests/** (2026-09-14, the expression-position family, first slice):
+  both were the same wall - a pure derivation reached after the stations that the segment admission did not list, so
+  the scan stopped on it (`popcount`, `struct_field_val`, `ptr_elem_ptr`). The fix is a pure-derivation group in
+  `compRematOk` (bit introspection, aggregate/slice/pointer element and field derivations, pointer predicates); the
+  variants already admitted elsewhere (`loopArmDataOk` holds the element-value projections, `earlyRetPure` holds the
+  field-pointer family) are why the addition reads as one family rather than case-driven names. Every entry must be a
+  deterministic function of its operands, so a replayed segment yields the identical value. Two sibling cases in the
+  same group get no further by this: `arraylist-local-cross` now stops on `block{loop}` (the loop-with-station
+  family) and `stress-bigframe-manylocals` on the nested pure block of an `&&` chain (nested-container family).
+  The G3 tally drops from 29 to 27 (`z_call`).
 - **branch-promote-if-else -> tests/branch-promote-if-else.zig** (2026-09-14, was the load-tail arm): both arms store
   the station result into one promoted local and the tail returns a load of it. Admission (D-1b) was already complete;
   the single remaining wall was the pure-shape partition gate demanding line numbers only in the pre-segment, which

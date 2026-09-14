@@ -8,6 +8,16 @@ green), 13 REJECT -> tests-reject/ (12 guards + 1 NYI tentative); **no cases rem
 > note moved to `docs/discussions/2026-09-05-bnd-loop-air-shape.md`. The directory now holds
 > only this README, kept as the probe-workflow record.
 
+## Reopened 2026-09-14: catch fallback shape boundary
+
+`cs-if-fallback.zig` (REJECT) reopens the staging area as a boundary marker, not an inbox case: a
+`z_call ... catch` whose fallback is a general expression (`catch |err| if (...) v1 else v2`) is
+rejected, while a constant fallback (`catch 7`, covered by `tests/zfn-const-catch.zig` and friends)
+passes. The constant/expression boundary was measured by contrasting this probe against a
+constant-fallback twin (since deleted as redundant) and against `tests-bug/catch-errswitch-cross.zig`
+(switch fallback); the second phase of the catch work must admit arbitrary pure value code in the
+container's error arm, at which point this probe promotes.
+
 ## Triage flow (finalized in V73.5)
 
 ```bash

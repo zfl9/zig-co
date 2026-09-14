@@ -266,3 +266,78 @@ terminal 交付原样存完整 error-union 值。教训：先验证发射端结�
 
 水位：`tests/` **419** 双模式全绿，`tests-reject/` 37 + `gaps=0`，
 `tests-bug/` **32**（31 拒收 + 1 运行失败），零崩溃。
+
+## 12. catch 族剩余三例的边界实测与重排（2026-09-14 下午）
+
+§10 剩余 4 例中 `zfn-erru-nested` 属尾返回（§11 已收）；真正 catch 族剩 3 例，**三例形状互不相同**：
+
+| 例 | 形状 | 缺口 |
+|---|---|---|
+| `catch-errswitch-cross` | 容器 fallback 臂 = `switch_br`（各臂 `br(容器, 常量)` + `.cold` else 调 `corruptSwitch` + `unreach`） | fallback 臂只允许“trace 管道 + 常量”，需放宽为“**任意纯值臂**” |
+| `net-retry` | 站位于 `if (r == 0)` **void 块臂内**（第二个 catch 容器） | 条件站（同 16 例大族），非 catch 专属 |
+| `fmt-allocprint-cross` | `allocPrint(...) catch return error.OutOfMemory` + `defer free` + 尾 `return allocPrint(...)`（ret-dispatch） | catch 容器 + 臂内早返回 + defer 三者叠加 |
+
+### 12.1 fallback 形状边界的三个实测（零构建）
+
+用同构探针控制变量（`tests-probe/cs-if-fallback.zig` 保留为边界钉；常量对照件测得后删除）：
+
+- `catch 7`（常量 fallback）：**PASS** —— 站与 `is_non_err` **在容器块体内**（`block { dbg; 站; is_non_err; cond_br }`），
+  即 §10 已承认的形状。
+- `catch |err| (if (err == error.TooBig) 111 else 0)`（if 表达式 fallback）：**REJECT** —— 站仍**在容器内**，
+  差别只在 fallback 臂：它含**嵌套纯值块**（`cmp_eq` + 双臂 `br(块, 常量)`）、**两个** `unwrap_errunion_err`，
+  且臂尾 `br(容器, 嵌套块值)` 的操作数是**内部值而非常量** ⇒ 被“常量 fallback”门拒。
+- `catch |err| switch (err) {...}`（`catch-errswitch-cross`）：**REJECT** —— 与前两者都不同：
+  **站与 `is_non_err` 在容器块外**（顶层 `z_call` + `is_non_err` + `block{cond_br}`），容器体仅 `[cond_br]`。
+
+⇒ fallback 形状每变一次，Sema 给出的容器布局就变一次（常量 fallback 站内、switch fallback 站外），
+所以“再补一个形状”是**逐例定制**，不是一次泛化。
+
+### 12.2 逐例拒绝点复检（`--debug-log z_lower` 全量实测）
+
+在账形状族的**最后一条 `comp survey scan`** 重测（方法同 §9）：
+
+| 例 | 拒绝点 | 定性 |
+|---|---|---|
+| `bitops-u64-cross` | `popcount` | 纯运算白名单缺条目 |
+| `arraylist-local-cross` | `struct_field_val` | 纯投影白名单缺条目 |
+| `structarray-elem-cross` | `ptr_elem_ptr` | 纯地址推导白名单缺条目 |
+| `stress-bigframe-manylocals` | `ptr_elem_ptr` | 同上 |
+| `block-multi-zcall-result`、`slice-fill-cross-suspend`、`stress-loop-zcall`、`stress-mix-everything`、`string-slice-cross`、`zfn-print-multi` | `block` | 环内站 / 条件站族 |
+
+⇒ **“表达式位消费”4 例全部只撞 `compRematOk` 白名单**（`:7564` 单点），与环内站/条件站无关 ✗。
+
+### 12.3 重排建议（待拍）
+
+| 选项 | 内容 | 例数 | 代价 |
+|---|---|---|---|
+| A | 纯可重物化白名单扩展（`popcount`/`ctz`/`clz`/`struct_field_val`/`ptr_elem_ptr` 等） | ≤4 | S–M（单一谓词 `compRematOk`） |
+| B | catch fallback 泛化为“任意纯值臂”（含嵌套纯块与 `switch_br` 常量臂） | 1–2 | M（识别器 + escape/段门复核 + 探针转正） |
+| C | **D 本体**：站位于容器臂/环体内部 + 恢复路重入容器（`arm_sites` 机制泛化：单臂站、非 void 子值、每路径投递、N 臂、环体） | **17** | XL（需先出设计文档，参照 §5.5b 路数） |
+
+推荐序列：**A（立即，验证式）→ C 设计文档 → B**（B 的收益只有 1 例，且其“任意纯值臂”泛化正好被 C 的臂机制覆盖）。
+
+### 12.4 A 已施工：纯派生准入首期（2026-09-14 傍晚）
+
+落地 = `compRematOk` 补入一组**纯派生**标签（沿用“每个门自己的白名单、不动 `compPureData`”的既有拆分风格）：
+位内省（`clz`/`ctz`/`popcount`/`byte_swap`/`bit_reverse`）、元素·字段派生
+（`struct_field_val`/`struct_field_ptr`/`struct_field_ptr_index_0..3`/`ptr_elem_ptr`/`ptr_elem_val`/
+`slice_elem_ptr`/`slice_elem_val`/`optional_payload_ptr`）、指针谓词（`is_null_ptr`/`is_non_null_ptr`）。
+准入依据：每个都是操作数的确定性函数，无副作用无控制，因此按段重放必得同一值（与 `ptr_add`/`array_elem_val`
+同类）；同族变体早已分别落在 `loopArmDataOk`（元素值投影）与 `earlyRetPure`（字段指针 0..3）。
+
+结果（一次构建 + 一次实测）：`bitops-u64-cross`（`popcount`/`ctz`）、`structarray-elem-cross`
+（`ptr_elem_ptr`/`struct_field_val`）**转正**（tests 419→421，双模式全绿；reject 37/37 + `gaps=0`；
+inbox 32→30）。
+
+同族剩余两例的**新拒绝点**（实证，供后续切片直接起手）：
+
+| 例 | 新拒绝点 | 缺的能力 |
+|---|---|---|
+| `arraylist-local-cross` | `inst=59 tag=block`（`block{loop{load/store…}}`） | 环内站（循环容器内无站但需环机制；与 8 例同一族） |
+| `stress-bigframe-manylocals` | `inst=153 tag=block`（`&&` 短路链的**嵌套纯块**） | 容器体内嵌套纯容器（`pureFlowBodyOk` 显式禁 `.block`；与 `labeled-block-break-zcall` 的块值家族同源） |
+
+中途尝试过“把 `pureFlowBodyOk` 基谓词从 `compPureData` 换成 `compRematOk`”（一步把 bigframe 从 `%93` 推到
+`%153`）——因为该例仍未转绿，按“无测试收益不下放”纪律**已回退**，留作嵌套容器切片的一部分。
+
+水位：`tests/` **421** 双模式全绿，`tests-reject/` 37 + `gaps=0`，`tests-bug/` **30**（29 拒收 + 1 运行失败）。
+

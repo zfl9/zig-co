@@ -3538,6 +3538,22 @@ fn compRematOk(tag: Air.Inst.Tag) bool {
         // operand, same class as the optional predicates in compPureData).
         .is_err, .is_non_err,
         .ptr_add, .array_elem_val,
+        // Pure element/field derivations and bit introspection: deterministic functions of
+        // their operands, no side effects, no control, so a per-segment replay from reloaded
+        // operands yields the identical value (the same class as ptr_add/array_elem_val). The
+        // projections share one shape family - an aggregate/slice/pointer base plus an index
+        // or field selector - and the element-value variants already sit in loopArmDataOk;
+        // admitting them here opens the straight-line flow (slice/array/struct reads taken
+        // apart in the tail, e.g. `grid[0].x`, `list.items.len`, `opt.*`).
+        .clz, .ctz, .popcount, .byte_swap, .bit_reverse,
+        .struct_field_val, .optional_payload_ptr,
+        .ptr_elem_ptr, .ptr_elem_val, .slice_elem_ptr, .slice_elem_val,
+        // Field-pointer family (earlyRetPure already admits index_0..3 for chain bodies).
+        .struct_field_ptr,
+        .struct_field_ptr_index_0, .struct_field_ptr_index_1,
+        .struct_field_ptr_index_2, .struct_field_ptr_index_3,
+        // Pointer predicates (optional variants live in compPureData).
+        .is_null_ptr, .is_non_null_ptr,
         // Slice construction (ptr+len from an array pointer): pure ty_op derivation, no
         // side effects, no control; re-running it per segment from an identical operand
         // yields an identical value (same class as ptr_add/array_elem_val). Segments see
