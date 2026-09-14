@@ -5903,6 +5903,9 @@ const ZArmSite = struct {
     // The arm returns the station result: the child writes into the function result
     // location and the arm road leaves through DONE without the constant store.
     delivers: bool,
+    // Set when the arm stores the station result into a local instead of returning it:
+    // the container tail then returns that local (the load-tail shape).
+    delivery_slot: ?Air.Inst.Index = null,
 };
 
 const ZSpillUse = struct { user: Air.Inst.Index, value: Air.Inst.Index };
@@ -5922,6 +5925,9 @@ const PlantSurvey = struct {
     // Shape decisions + partition products.
     z_ret: Air.Inst.Index = undefined,
     z_ret_value: ?Air.Inst.Ref = null,
+    /// Admitted load-tail delivery load (the tail ret operand). The post-segment partition
+    /// gate admits this one load, and the admission walk proved nothing else reads it.
+    load_tail: ?Air.Inst.Index = null,
     pre_station_count: usize = 0,
     has_join_station: bool = false,
     has_sink_station: bool = false,
@@ -6274,6 +6280,147 @@ fn loopArmCrossingsOk(
             return false;
         }
         loop_site.cross_defs.append(gpa, head_inst) catch return false;
+    }
+    return true;
+}
+
+/// Load-tail delivery admission: every arm stores the station result into one local and
+/// the container tail returns that local. The arms hand the child the function result
+/// location, so neither the arm stores nor the tail load run, which leaves the local
+/// write-only from the program's point of view. Admission therefore has to prove the
+/// local has no other reader: the walk below visits the reachable body and admits a
+/// reference to the local only from the tail load, a debug decoration, or a store that
+/// writes through the local pointer (a write is unobservable once every road delivers
+/// the child result). An escaping pointer value or any other use could observe the stale
+/// slot, so it rejects (conservative: false rejects only).
+fn admitLoadTailDelivery(
+    sema: *const Sema,
+    survey: *PlantSurvey,
+    ret_operand_idx: Air.Inst.Index,
+) bool {
+    // Two arm roads deliver; a station-less road has no store and cannot write the local.
+    if (survey.arm_sites.items.len != 2) {
+        log.debug("load-tail decline step=arm-count count={d}", .{survey.arm_sites.items.len});
+        return false;
+    }
+    const tags = sema.air_instructions.items(.tag);
+    if (tags[@intFromEnum(ret_operand_idx)] != .load) {
+        log.debug("load-tail decline step=ret-operand-at tag={s}", .{@tagName(tags[@intFromEnum(ret_operand_idx)])});
+        return false;
+    }
+    // Every arm has to deliver through the same local.
+    var slot: ?Air.Inst.Index = null;
+    for (survey.arm_sites.items) |arm_site| {
+        const arm_slot = arm_site.delivery_slot orelse {
+            log.debug("load-tail decline step=arm-slot-missing", .{});
+            return false;
+        };
+        if (slot) |known| {
+            if (known != arm_slot) {
+                log.debug("load-tail decline step=arm-slot-mismatch", .{});
+                return false;
+            }
+        } else slot = arm_slot;
+    }
+    const slot_idx = slot orelse {
+        log.debug("load-tail decline step=no-slot", .{});
+        return false;
+    };
+    if (tags[@intFromEnum(slot_idx)] != .alloc) {
+        log.debug("load-tail decline step=slot-not-alloc tag={s}", .{@tagName(tags[@intFromEnum(slot_idx)])});
+        return false;
+    }
+    // Tail region: the load feeds the tail ret with decorations in between only.
+    const main_body = airViewOf(sema).getMainBody();
+    var tail_load_pos: ?usize = null;
+    for (main_body, 0..) |member, pos| {
+        if (member == ret_operand_idx) tail_load_pos = pos;
+    }
+    const load_pos = tail_load_pos orelse {
+        log.debug("load-tail decline step=load-outside-main", .{});
+        return false;
+    };
+    for (main_body[load_pos + 1 ..]) |member| {
+        if (member == survey.z_ret) continue; // the tail ret closes the body (checked above)
+        if (!isAnyDbgDecoration(tags[@intFromEnum(member)])) {
+            log.debug("load-tail decline step=tail-member tag={s}", .{@tagName(tags[@intFromEnum(member)])});
+            return false;
+        }
+    }
+    if (!loadTailRefOk(sema, slot_idx, ret_operand_idx, survey.z_ret, main_body, 0)) {
+        log.debug("load-tail decline step=ref-walk slot={d}", .{@intFromEnum(slot_idx)});
+        return false;
+    }
+    survey.load_tail = ret_operand_idx;
+    return true;
+}
+
+/// Whitelist walk behind admitLoadTailDelivery: a reachable member may reference the
+/// local only as the tail load, a debug decoration, or a write through the local
+/// pointer. Nested block / loop / cond bodies are visited too (depth capped like the
+/// marker DFS; past the cap the shape conservatively rejects).
+fn loadTailRefOk(
+    sema: *const Sema,
+    slot: Air.Inst.Index,
+    tail_load: Air.Inst.Index,
+    tail_ret: Air.Inst.Index,
+    body: []const Air.Inst.Index,
+    depth: usize,
+) bool {
+    if (depth > 8) return false;
+    const slot_ref = slot.toRef();
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    const view = airViewOf(sema);
+    for (body) |member| {
+        const member_tag = tags[@intFromEnum(member)];
+        if (!isAnyDbgDecoration(member_tag)) {
+            var references = false;
+            var write_through = false;
+            if (member_tag == .store or member_tag == .store_safe) {
+                const bin = datas[@intFromEnum(member)].bin_op;
+                if (bin.rhs == slot_ref) {
+                    references = true; // the pointer value itself escapes
+                } else if (bin.lhs == slot_ref) {
+                    write_through = true;
+                }
+            } else {
+                var walker = FindWalker{ .sema = sema };
+                const outcome = walker.visit(member, .{ .find = slot }) catch return false;
+                if (!outcome.ok) return false;
+                references = outcome.found;
+            }
+            if (member == tail_load) {
+                if (!references) return false; // the tail load has to read the local
+            } else if (references and !write_through) return false;
+            // The tail load feeds the tail ret and nothing else: any other reader would
+            // observe the local the arm delivery bypassed.
+            if (member != tail_load and member != tail_ret) {
+                var load_walker = FindWalker{ .sema = sema };
+                const load_outcome = load_walker.visit(member, .{ .find = tail_load }) catch return false;
+                if (!load_outcome.ok) return false;
+                if (load_outcome.found) return false;
+            }
+        }
+        switch (member_tag) {
+            .block, .loop => {
+                const block_extra = view.extraData(Air.Block, datas[@intFromEnum(member)].ty_pl.payload);
+                const child_body = borrowBody(sema, block_extra.end, block_extra.data.body_len);
+                if (!loadTailRefOk(sema, slot, tail_load, tail_ret, child_body.get(), depth + 1)) return false;
+            },
+            .cond_br => {
+                const cond_extra = view.extraData(Air.CondBr, datas[@intFromEnum(member)].pl_op.payload);
+                const then_body = borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
+                if (!loadTailRefOk(sema, slot, tail_load, tail_ret, then_body.get(), depth + 1)) return false;
+                const else_body = borrowBody(
+                    sema,
+                    cond_extra.end + cond_extra.data.then_body_len,
+                    cond_extra.data.else_body_len,
+                );
+                if (!loadTailRefOk(sema, slot, tail_load, tail_ret, else_body.get(), depth + 1)) return false;
+            },
+            else => {},
+        }
     }
     return true;
 }
@@ -6940,10 +7087,12 @@ fn plantSurveyShape(
     // Straight-line var promotion exclusion gate (zero mutation): only flat straight-line
     // assembly knows straight slots; arm shapes (cond_owner/arm) / loop shapes (loop_site)
     // / switch shapes coexisting -> other shapes explicitly rejected (those assemblies
-    // don't know straight slots; missing rewrites mean dangling).
-    if (survey.straight_allocs.items.len > 0 and (cond_owner != null or
+    // don't know straight slots; missing rewrites mean dangling). The verdict is deferred
+    // past the arm collection: the load-tail delivery leaves its local write-only (the
+    // ref walk there proves it has no reader), so that alloc needs no slot at all.
+    const straight_alloc_shape = survey.straight_allocs.items.len > 0 and (cond_owner != null or
         survey.arm_sites.items.len != 0 or survey.loop_site != null or
-            survey.switch_site != null)) return .rejected;
+            survey.switch_site != null);
     // z_task user gate (zero mutation): users are dbg, early-exit chain members (the chain
     // expansion re-derives + remaps, see inEarlyRetChain) or flow members (the def travels
     // the flow: same-segment reads link directly, later-segment reads take the val-spill
@@ -7090,6 +7239,8 @@ fn plantSurveyShape(
             // hold the delivery invariant (the child result feeds the result location
             // unchanged), hence the type equality below. Everything else is other shapes.
             var delivers = false;
+            var delivery_slot: ?Air.Inst.Index = null;
+            var delivery_store_pos: ?usize = null;
             var pure_scan = arm.cursor();
             while (pure_scan.next()) |member| {
                 const k = pure_scan.pos - 1;
@@ -7102,8 +7253,23 @@ fn plantSurveyShape(
                     delivers = true;
                     continue;
                 }
+                if (tag == .store or tag == .store_safe) {
+                    // Store delivery: the arm stores the station result into a local and
+                    // the container tail returns that local. The tail gate holds the
+                    // invariant (that local has no other reader, every arm writes the
+                    // same one), so the store itself never runs.
+                    if (k != pos + 1 or delivers) return .rejected;
+                    if (dataOf(sema, member).bin_op.rhs.toIndexAllowNone() != marker) return .rejected;
+                    if (dataOf(sema, member).bin_op.lhs.toIndexAllowNone()) |slot_idx| {
+                        delivery_slot = slot_idx;
+                    } else return .rejected;
+                    delivers = true;
+                    delivery_store_pos = k;
+                    continue;
+                }
                 if (tag == .br) {
-                    if (k != pos + 1) return .rejected;
+                    if (k != pos + 1 and (delivery_store_pos == null or k != delivery_store_pos.? + 1))
+                        return .rejected;
                     continue;
                 }
                 if (k > pos) {
@@ -7116,6 +7282,10 @@ fn plantSurveyShape(
                 if (!delivers) return .rejected; // Non-void without a delivery -> sink/join shapes
                 if (child_r_ty.toIntern() != survey.result_ty.toIntern()) return .rejected;
             }
+            log.debug("comp survey arm-site delivers={d} slot={d}", .{
+                @intFromBool(delivers),
+                if (delivery_slot) |slot_idx| @as(i64, @intFromEnum(slot_idx)) else @as(i64, -1),
+            });
             // Station args must be prologue-dominated (.arg / constants used directly;
             // segment values / non-void markers -> sink/join). Constants = toIndex null
             // (literals inlined into extra, no inst); .arg = prologue-dominated. void
@@ -7140,6 +7310,7 @@ fn plantSurveyShape(
                 return .rejected;
             }
             arm_site.delivers = delivers;
+            arm_site.delivery_slot = delivery_slot;
             try survey.arm_sites.append(gpa, arm_site);
             arm_idx += 1;
         }
@@ -7450,18 +7621,50 @@ fn plantSurveyShape(
         const cond_operand_idx = cond_operand.toIndexAllowNone() orelse break :blk false;
         break :blk cond_operand_idx == survey.sites.items[0].marker;
     };
-    survey.z_ret = ret_inst orelse return .rejected;
+    // Deferred straight-alloc verdict (see the exclusion gate above): the one admitted
+    // exception is the load-tail delivery slot, which every arm writes and nothing reads.
+    if (straight_alloc_shape) {
+        for (survey.straight_allocs.items) |straight_alloc| {
+            var delivered = false;
+            for (survey.arm_sites.items) |arm_site| {
+                if (arm_site.delivery_slot) |slot| {
+                    if (slot == straight_alloc) delivered = true;
+                }
+            }
+            if (!delivered) {
+                log.debug("comp survey decline step=straight-alloc", .{});
+                return .rejected;
+            }
+        }
+    }
+    survey.z_ret = ret_inst orelse {
+        log.debug("comp survey decline step=no-ret", .{});
+        return .rejected;
+    };
     // Tail ret must sit at the tail (first-entry fallthrough is done; isomorphic with the
     // leaf unified tail).
-    if (main_body[main_body.len - 1] != survey.z_ret) return .rejected;
+    if (main_body[main_body.len - 1] != survey.z_ret) {
+        log.debug("comp survey decline step=tail-not-ret len={d} last={d} z-ret={d} ret-inst={d}", .{
+            main_body.len,
+            @intFromEnum(main_body[main_body.len - 1]),
+            @intFromEnum(survey.z_ret),
+            @intFromEnum(ret_inst.?),
+        });
+        return .rejected;
+    }
     // Arm-shape non-void: ret operands must be constant (plain arms reference the
     // operand directly; the join-shape tail-station result_store takes over, this gate
     // skips).
     if (survey.arm_sites.items.len > 0 and survey.sites.items.len == 0 and
         survey.result_ty.toIntern() != .void_type) {
         const ret_operand: Air.Inst.Ref = dataOf(sema, survey.z_ret).un_op;
-        if (ret_operand.toIndexAllowNone() != null) return .rejected;
-        survey.z_ret_value = ret_operand;
+        if (ret_operand.toIndexAllowNone()) |ret_operand_idx| {
+            // Non-constant tail: only the load-tail delivery carries it, where every arm
+            // stores the station result into one local and the tail returns that local.
+            if (!admitLoadTailDelivery(sema, survey, ret_operand_idx)) return .rejected;
+        } else {
+            survey.z_ret_value = ret_operand;
+        }
     }
     // Loop fast path (loop_site hits take assembly directly; downstream straight/arm
     // gates all assume those shapes - loop shapes falling in would mutate (var-alloc
@@ -7563,19 +7766,68 @@ fn plantSurveyShape(
     if (cond_owner != null and survey.sites.items.len == 0 and survey.arm_sites.items.len == 2) {
         for (survey.pre_segment_code.items) |pre_member| {
             const pre_tag = tagOf(sema, pre_member);
-            if (!isDbgDecoration(pre_tag)) return .rejected;
+            if (!isDbgDecoration(pre_tag)) {
+                // Load-tail delivery initializer: a constant store into the admitted
+                // delivery slot. The slot is write-only by the whitelist proof (each arm
+                // overwrites it before the tail load reads it), so its entry initializer is
+                // dead on every road; the var-framing rewrite swaps its dest to the frame
+                // slot like every other user, and the pre-segment emits verbatim once on
+                // first entry.
+                const slot_init = blk: {
+                    if (pre_tag != .store and pre_tag != .store_safe) break :blk false;
+                    const tail_load = survey.load_tail orelse break :blk false;
+                    if (tagOf(sema, tail_load) != .load) break :blk false;
+                    const store_bin = dataOf(sema, pre_member).bin_op;
+                    const slot_operand = dataOf(sema, tail_load).ty_op.operand;
+                    const dest_idx = store_bin.lhs.toIndexAllowNone() orelse break :blk false;
+                    const slot_idx = slot_operand.toIndexAllowNone() orelse break :blk false;
+                    break :blk dest_idx == slot_idx and store_bin.rhs.toIndexAllowNone() == null;
+                };
+                if (!slot_init) {
+                    log.debug("comp survey decline step=pre-seg member={d} tag={s}", .{
+                        @intFromEnum(pre_member), @tagName(pre_tag),
+                    });
+                    return .rejected;
+                }
+            }
         }
         for (survey.pre_tail_code.items) |pre_member| {
             const pre_tag = tagOf(sema, pre_member);
             switch (pre_tag) {
                 .dbg_stmt, .dbg_empty_stmt => {},
+                .load => {
+                    // Load-tail delivery: the tail ret reads the local the arm delivery
+                    // bypassed. The load is dead on every road (the child writes the result
+                    // location) and admission proved nothing else reads it.
+                    if (survey.load_tail == null or survey.load_tail.? != pre_member) {
+                        log.debug("comp survey decline step=pre-tail-load member={d}", .{
+                            @intFromEnum(pre_member),
+                        });
+                        return .rejected;
+                    }
+                },
                 .store, .store_safe => {
                     const store_bin = dataOf(sema, pre_member).bin_op;
-                    if (store_bin.rhs.toIndexAllowNone() != null) return .rejected; // Values must be
+                    if (store_bin.rhs.toIndexAllowNone() != null) {
+                        log.debug("comp survey decline step=pre-tail-store-value member={d}", .{
+                            @intFromEnum(pre_member),
+                        });
+                        return .rejected; // Values must be
+                    }
                     // constant (SSA never crosses segments)
-                    if (!destIsResultChain(sema, store_bin.lhs, survey.result_arg)) return .rejected;
+                    if (!destIsResultChain(sema, store_bin.lhs, survey.result_arg)) {
+                        log.debug("comp survey decline step=pre-tail-store-dest member={d}", .{
+                            @intFromEnum(pre_member),
+                        });
+                        return .rejected;
+                    }
                 },
-                else => return .rejected,
+                else => {
+                    log.debug("comp survey decline step=pre-tail-shape member={d} tag={s}", .{
+                        @intFromEnum(pre_member), @tagName(pre_tag),
+                    });
+                    return .rejected;
+                },
             }
         }
     }
