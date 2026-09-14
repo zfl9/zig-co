@@ -347,4 +347,19 @@ inbox 32→30）。
 段流无“容器内部”概念、环机制排除站）+ A/B/C 选项对比 + C1–C5 切片表与施工纪律。
 **待用户拍板**：是否接受 A+B 分工（if/switch 静态化、loop 用容器内续接标签），或先只做 C1（4 例）验证代价。
 
+### 12.6 降层错误研究成立，P0 架构债已登台账（2026-09-14 晚）
+
+用户提问“形状组合爆炸是否是很多 bug 的根因、是否该彻底重构”，遂做四实现对照研究（LLVM/GCC/rustc/zig 0.10.1），
+结论与产物：
+
+* **产物**：`docs/discussions/2026-09-14-uniform-lowering-study.md`。
+* **结论**：偏差是**降层错误**——在结构化 AIR 层做本应在 CFG 层做的协程劈分，因此必须逐形状识别容器并逐形状豁免交付；
+  四实现均在已展开 CFG/MIR 上变换（resume index switch + 跨挂起值进帧），无需形状枚举。
+* **范围界定**：inbox 30 例中 17 例属形状族（本根因）；其余 13 例为普通语义/NYI/运行时缺陷，**不计入重构理由**。
+* **轴 B 澄清（一次口径纠正）**：pc 派发**不是**“跳表 + indirectbr”，而是**无表的“基址 + 偏移”计算 goto**——
+  挂起点写 `trunc(labeladdr(R) − labeladdr(0))` 到帧首 `u32`，entry 读回后 `base + pc` 再 `indirectbr`；
+  函数内除 entry 外全静态。已同步进入 `docs/zpass-glossary.md`（`dispatch`/`pc` 条）与 `zpass-open-issues.md` **D9**。
+* **建议路径**：阶段 0 spike（AIR flatten + 仅覆盖 if 族 4 例）→ 阶段 1 统一发射 → 阶段 2 数据流省略层 → 阶段 3
+  帧布局单一构造器 + verifier + 组合式测试生成器。等待用户就“是否执行阶段 0 spike”拍板（D9）。
+
 

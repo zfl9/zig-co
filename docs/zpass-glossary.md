@@ -41,7 +41,8 @@
 | entry（原 R0） | 首入口：pc=0 经 dispatch 直达的第一个站 | `routeTopInst` 注释 |
 | resume 1..N（原 R1..RN） | 挂起点恢复站；每站 = resume head（label + 重派生）+ call | `plantEmitResumeHead` |
 | resume head（原 R-head） | 恢复站头部：label + child 指针/值重派生（setup 值不支配重入） | `plantEmitResumeHead` |
-| dispatch（派发） | entry 的 [pc load, intcast, add, z_indirectbr] 动态分派 | `appendZIndirectBr` 调用点 |
+| dispatch（派发） | entry 的 [pc load, intcast, add, z_indirectbr] 动态分派；**无跳表**——pc 是相对偏移（见下条），目标集合由 `dispatch_ids` 静态穷举；函数内除 entry 外**全静态** `z_br`/`z_condbr` | `appendZIndirectBr` 调用点 |
+| pc | 帧首槽（`u32`）：**相对偏移**——挂起点写 `trunc(labeladdr(R) − labeladdr(0))` 到该槽，entry 读回后 `base + pc` 再 `indirectbr`（基址 + 偏移的计算 goto；误作“跳表”时以本行为准） | `frame_types` 首字段 / `appendZLabelAddr` / `appendZIndirectBr` |
 | dispatch_ids（原 ids） | 派发表 = [0, resume 1..N, EXIT, DONE]（indirectbr 显式目标集） | `lowerLeaf` 表装配 |
 | setup 段 / S_k | 每站首次进入段（S = setup；S_pre_j/S_1 等为表内标签） | comp 装配注释 |
 | mat（物化） | 跨挂起值出处物化（materialize）；YieldMat 表描述值 → 帧槽 → 重入点 loads | `zYieldMatOf` |
@@ -84,6 +85,7 @@
 | MarkerLoc / splice | 定位 marker 所在 body 并原位改写（写回整 body） | `locateMarkerBody` / `spliceAtLoc` |
 | RefWalker | def→use 引用遍历器（spill 边收集 / 纯读检查） | `RefWalker` |
 | hidden args | z_call 前的隐藏实参区（`z_hidden_param_count`） | `compChildCall` |
+| shape zoo（形状动物园） | 形状识别器 + 逐形状豁免的累积形态（10 族 33 个 survey 字段 / 发射代码 268 处形状查询）；根因＝在结构化 AIR 层做 CFG 级协程劈分（降层错误） | `PlantSurvey` / `plantSurveyShape`；论证与四实现对照见 `docs/discussions/2026-09-14-uniform-lowering-study.md` |
 
 ## 旧名桥接（毕业表）
 
