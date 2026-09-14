@@ -116,6 +116,11 @@ LLVM/GCC/Rust/zig-0.10.1 的共识（"臂就是块、续接点就是标签"）�
 
 函数范围 `z_lower.zig:9093–9585`（约 490 行 ✓），内部可按“可抽 / 纠缠”二分：
 
+> **本指令修订（2026-09-14）**：帧与 lowering 必须与 leaf **统一** ⇒ S0 的产物是**全 pass 共用的单一帧构造器**
+> （不只是 comp 专用 ✓，leaf 侧也是同一个 ✓），且签名**不得含形状痕迹** ✗。
+> 见 `2026-09-14-unified-frame-and-lowering.md` §2（Frame schema）与 §5（计划修订）✓。
+> 附加判据：统一后 **leaf 侧的重复帧/前导代码也计入“可删行数”** ✓。
+
 | 区段 | 行号 | 内容 | 可抽性 |
 |---|---|---|---|
 | A1 | 9093–9240 | `actor_ty`/`BaseRefs`/固定 id 派生 + **布局决策**（`sites`/`arm_sites`/`loop_site`/`pre_station_count`/`straight_tys`… ✓） | **纠缠** ✗（S0 的难点） |
@@ -130,18 +135,21 @@ LLVM/GCC/Rust/zig-0.10.1 的共识（"臂就是块、续接点就是标签"）�
 **S0 的目标签名（拟定）**：
 
 ```zig
+// 统一 Frame schema（comp 与 leaf 共用；形状痕迹全部去掉）：pc / params / spills / child?
 const FrameParams = struct {
-    param_fields: []const u32,
-    slot_fields: []const u32,
-    has_arms: bool,
-    result_ptr: ?Air.Inst.Ref,
-    dispatch_ids: []const u32,
-    cont_base: u32,
+    params: []const ParamSlot,   // 用户参数（名字/字段号/类型）
+    spills: []const SpillSlot,   // 跨挂起槽集（由活性判据得出，含 z_call 结果 ✓）
+    child: ?ChildSlots,          // comp 有、leaf 无（在途子调用状态）——无 z_call ⇒ null ✓
 };
+const FrameIds = struct { pc_field: u32, params_base: u32, spills_base: u32, child_base: ?u32 };
+
+fn buildFrameLayout(pt: Zcu.PerThread, frame_params: FrameParams) !struct { frame_ty: Type, ids: FrameIds };
 fn emitFramePrologue(pt: Zcu.PerThread, sema: *Sema, writer: *LowerWriter,
     z_main: *std.ArrayListUnmanaged(Air.Inst.Index), z_cont_id: *u32,
-    frame_params: FrameParams, ctx: *PlantCtx) Zcu.SemaError!void
+    layout: anytype, dispatch_ids: *std.ArrayListUnmanaged(u32), ctx: *PlantCtx) Zcu.SemaError!void
 ```
+
+> 注：`dispatch_ids` / `z_cont_id` / 固定 id（exit/done/join/sink）仍由 ctx 侧持有 ✓（它们是**控制流**输入，不是形状判定 ✓）。
 
 **判定“层可抽”的最小充分条件** ✓：把 A2–A8（含区内的 A3 形状读 ✓）全部改走 `FrameParams` 后，
 **旧路全量 423/423 双模式仍绿** ✓（此时 A1 的形状判定留在旧路 ✓，完全不动 ✗）。
