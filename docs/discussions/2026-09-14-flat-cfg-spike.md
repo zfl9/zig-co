@@ -227,6 +227,58 @@ fn emitFramePrologue(pt: Zcu.PerThread, sema: *Sema, writer: *LowerWriter,
    ② 槽位算术（`var_base` / `child_slot` / `carrier_*` / `spill_base` ✓）仍散在 `plantPrepare` ✗
    ⇒ 下一步 = 抽 `emitFramePrologue` + 把槽位算术收进构造器的命名访问器 ✓。
 
+## 1.10 S0 增量 3 设计（已勘，待实施 ✓，2026-09-15 通宵）
+
+**目标** ✓：把“槽位算术”与“前导发射”从三处各自为政 ✗ 变成“构造器产出 + 共用发射函数” ✓。
+
+### (a) 让构造器**承受语义**（role-based API ✓）
+
+现状 ✓：顺序只是**约定**（写在 doc 里 ✓），序号靠**手算** ✗：`var_base = 1 + user_count` ✓、
+`child_slot = var_base + allocs.len` ✓、`carrier_frame = child_slot + 1` ✓、`spill_base = carrier_result + 1` ✓。
+建议 ✓：构造器增加**按角色**的方法，既**强制**规范序 ✓、又**自动**给出序号 ✓：
+
+```zig
+frame.appendPc(gpa);                              // 0
+frame.appendParam(gpa, ty);                       // 1..param_count
+frame.appendVar(gpa, ty);                         // alloc 槽
+const child_slot = try frame.appendChild(gpa, ty);
+frame.appendCarriers(gpa, .{ frame_ptr, task_ptr, result_opt });
+frame.appendSpillLike(gpa, ty);                   // cond res / spill / cross（按调用序 ✓）
+frame.varBase() / frame.childSlot() / frame.carrierBase() / frame.spillBase()
+```
+
+⇒ 三处的 `+1/+2/+3` 全部消失 ✓；`emitFramePrologue` 只需查这些命名值 ✓。
+
+**不变量（可断言 ✓）**：同一帧内组序恒为 `pc, params, vars, child, carriers, spill-like` ✓；
+若将某路径需要新组 ✗ ⇒ 必须显式加方法 ✓（不让顺序悄悄漂 ✗）。
+
+### (b) 抽 `emitFramePrologue`（leaf 与 comp 共用 ✓）
+
+两处前导的**共同部分** ✓（行号已勘 ✓）：
+
+| 步骤 | leaf 侧 ✓ | comp 侧 ✓ |
+|---|---|---|
+| `casted`（frame → anyopaque 的 bitcast ✓） | `2747` ✓ | A2（`9238–9253` 区 ✓）|
+| `pc_ptr`（field 0 指针 ✓） | `2748` ✓ | A2 ✓ |
+| `base`（`zLabelAddr(0)` ✓） | `2749` ✓ | A2 ✓ |
+| 参数装载 ✓ | `2756+` ✓ | A5（`9301–9303` 区 ✓）|
+| 结果指针派生 ✓ | `2791–2796` ✓ | A4（`9268–9284` 区 ✓）|
+| dbg / done-pc / pc 装载 ✓ | — ✗ | A7（`9448–9458` ✓）|
+
+**差异点（必须参数化 ✗ 不可硬合 ✓）**：comp 侧多“分派表（`dispatch_ids` + `appendZIndirectBr` + `z_label(0)` 入口 ✓）”
+与“carrier 槽填充 ✓”；leaf 侧恒无 ✓ ⇒ 共用函数建议签名 ✓：
+
+```zig
+emitFramePrologue(ctx, .{ .dispatch = bool, .carriers = bool, .result = bool })
+```
+
+即“**同一条前导，三个开关**” ✓（而不是两份代码 ✗）。
+
+**风险与纪律** ✓：这两段现在被大量形状分支夹着 ✗（`plantPrepare` A1/A3/A6/A8 ✓）⇒ 抽的时候**只搬代码、不改判定** ✓；
+每搬一段跑一次全量 ✓（`ast-check` + build + Debug 423 + ReleaseFast 423 + 矩阵 ✓）。
+
+**若抽不动** ✓：记录“第几处开始出现形状判定与地址算术交织” ✓ ⇒ 触发 §6 放弃判据 ✓。
+
 ## 2. 设计（S1′ 阶段的发射器；其前置 S0 见 §1.6）
 
 ### 2.1 扁平化（新代码，`Part 19 (spike)`）
