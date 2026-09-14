@@ -195,7 +195,7 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 | T4 | 条件站 + 直返变体（item 22 方案 C 已 booked） | 4 | L | 重启需用户点头 |
 | T4 | 环内站：`cancel-in-loop`、`control-while-opt-iter`、`control-loop-continue-label`、`multi-task-loop-zcall` | 4 | L（恢复路要跳回环体内部） | 无裁定，同源“组合 lowering” |
 | T4 | 内层容器含站：`net-retry` | 1 | M–L（`zEarlyRetOf` 硬禁臂内 marker） | 无 |
-| T5 | G1 一体一原语（z_call ∩ @yield） | 62 | **M–L**（2026-09-14 摸底后由 XL 降级：推荐 B′ = 仅 void `@yield` 可混用 + comp plant 增 yield 站；见 `2026-09-14-d1-mixing-route.md`） | **D1** |
+| T5 | G1 一体一原语（z_call ∩ @yield） | 62 | **已裁定 A（用户 2026-09-14）：维持禁令**，62 例按 spec §13.4 的等价改写（裸 `@yield` 包成 leaf 再 `z_call`）修复；备查材料（含 B′ 收窄走的摸底与原始理由复核）见 `2026-09-14-d1-mixing-route.md` | **D1 已结** |
 | T5 | G5 `z_fn` 内 `@spawn` | 2 | L | **D2**（与 D1 同一张路由表） |
 | T5 | G6 cancel 回卷跳过 defer | 1 | M–L | **D3**（前置 = item 18 崩因） |
 
@@ -432,7 +432,7 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
 
 | # | 议题 | 在账例 | 选项与代价 | 信息位置 | 建议 |
 |---|---|---|---|---|---|
-| D1 | **一体一原语**（z_fn cannot mix z_call and @yield） | G1 **62** | (a) 维持禁令：62 例靠用户拆函数消解；(b) 取消禁令 + 让 leaf 与 comp 两套 plant 协同；(c) 局部放宽（如仅允许特定先后顺序），语义脆。**【2026-09-14 摸底后收窄】**：禁令只在一处 AstGen（`4621`）一行；路由在 `z_lower.zig:582/603`；实测 77 个混用体中 **76 个只含 `z_call` + void `@yield`**（0 个捕获 yield 值，1 个含 `@spawn`）⇒ 推荐 **B′**（仅允许 void `@yield` 混用，非 void 仍编译错）＝“spec 表述收窄 + M–L 机制”，非 XL | **`docs/discussions/2026-09-14-d1-mixing-route.md`**（决策材料：三道位置 + 普查 + 选项 + 切片 S1–S3）+ `tests-bug/README.md` G1 列表 | 推荐 **B′**（等价全放宽但保留忠实的“未实现”边界）；**需用户拍板后才能改 spec / AstGen** |
+| D1 | **一体一原语**（z_fn cannot mix z_call and @yield） | G1 **62** | **(a) 维持禁令 —— 用户 2026-09-14 已裁定择此**：62 例（继承自旧 spec 的资产）改测试、按等价改写避混用；(b) 取消禁令 + comp plant 承载 `@yield`；(c) 局部放宽。摸底实测：77 个混用体中 76 个只含 `z_call` + void `@yield`（故 B′ 曾经可行），但**原始三条理由中“帧合成二路径”已被统一帧推翻、“取消 leaf 归属”仍承重、清晰度是选择依据** | **`docs/discussions/2026-09-14-d1-mixing-route.md`**（§7 原始理由复核 + §8 处置口径：C1 修复 / C2 不迁 reject 的实证）+ `tests-bug/README.md` G1 列表 | **已结（A）**；后续 = 按 C1 逐一修复 |
 | D2 | **z_fn 内 @spawn**（drive 层 spawn-in-zfn） | G5 **2** | 需要 drive 层支持“z_fn 体内创建子任务”：目前无 pass 认领含 @spawn 的 z_fn 体（leaf 禁 spawn、comp 要 z_call、drive 要 plain fn）——与本会话新发现（yield∩resume 的 z_fn 同样无人认领）同源 | §1 G5 + item 25 结案补充 | 与 D1 合并考虑（同一张路由表问题） |
 | D3 | **cancel 回卷跳过用户 defer**（item 17） | G6 **1**（runfail）+ item 18 崩溃现场 | (a) Sema 侧标记 defer 体；(b) pass 侧 drain 机制；(c) 文档化为限制。两者都需先解 item 18（命名空间扫描崩溃），现有实现保存在 `wip-drain-crash` / `wip-drain-bisect`（未 push） | item 17 / item 18 原文 | 先二分 item 18 的崩因再选修法；否则会重撞同一堵墙 |
 | D4 | **非标量值跨挂起**（item 24） | G3 z_yield **3** | 实现 = `leafNarrowGate` 放宽 + edge 分类器 + spill 三处协同 | item 24 + G3 z_yield 分类表 | 已裁 NYI；仅缺排期（bug 清完后专题） |

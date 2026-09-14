@@ -1,9 +1,13 @@
 # D1 决策材料：z_fn 混用 z_call 与 @yield 的放宽边界
 
 日期：2026-09-14
-状态：**待用户拍板**（本文只做摸底与选项，不改任何现有行为）
-决策对象：`docs/zpass-final.md` 第 53 行「混用 z_call 与 @yield → 编译错」这条 spec 边界
+状态：**已裁定 A：维持禁令（用户 2026-09-14）**；本文保留完整的原始理由复核与处置口径
+裁定依据：用户判断"这是旧 master 旧 spec 资产与新 zpass spec 的冲突，测试资产是继承来的，应改测试"
 影响面：`tests-bug/` **62 例**（inbox 的 ~83%，见该目录 README 的 G1 组）
+决策对象：`docs/zpass-final.md:53`「混用 z_call 与 @yield → 编译错」这条 spec 边界
+
+> 本文原先提出的推荐是 B′（仅允许 void `@yield` 混用）。裁定为 A ⇒ **B′ 不实施** ✗。
+> 下文 §1–§4 作为"如果哪天真要放宽"的备查材料保留；§6 起是裁定后的复核与执行口径。
 
 ---
 
@@ -73,3 +77,100 @@
   "`@yield` 是否带值"这一条词法可得的事实。
 - 放宽是**语言面**变更 ⇒ 需同步 `docs/zpass-final.md` 的 spec 表述与 `tests-reject/` 的对应 pin
   （若有）；并在 tests/ 增补一条混用的正例钉子。
+
+---
+
+## 6. 裁定（用户 2026-09-14）：A 维持禁令
+
+**裁定**：维持 `zpass-final.md:53`，**不改 spec、不改 AstGen**。62 例（继承资产）由**修复测试**消解。
+
+**用户给出的依据**（原话要点）：master 旧架构（旧 spec）与新的 zpass spec 存在冲突；`tests/` 与
+`tests-bug/` 实为**旧 spec 时代的资产**，是继承过来的，所以我们应改 `tests-bug/` 下的 case，避免
+mix 混用。
+
+**该依据实测成立** ✓：抽查 4 例的首次入库日期均在 zpass spec（2026-09-04）之前或左右：
+`locals-mixed` 2026-08-15、`block-mixed-suspends` 2026-08-17、`stress-yield-zcall-mix-cross` 2026-08-31、
+`mixed-yield-zcall-defer-cross` 2026-09-03。它们的形状是在更早的执行模型下写的，不是 zpass 形状。
+
+## 7. 禁令的原始理由与今日复核（“回忆”，2026-09-14 考古）
+
+### 7.1 原始决策链
+
+| 时间 | 事件 | 位置 |
+|---|---|---|
+| 2026-09-01 | **定案**：`z_fn` 体裁二分 compositor vs leaf，**硬约束**，混用即 error | `5c2ae2db` → `docs/discussions/2026-09-02-zig-0101-async-deepdive.md` §13.4 |
+| 2026-09-03 | AstGen 落地（z_fn 栈 + `has_yield`/`has_call`） | `254f4b7b` |
+| 2026-09-04 | 蓝图 **R3 复述**，标注为“用户澄清”（z_fn = 普通 fn 超集；唯一约束 = 不混用） | `docs/sessions/2026-09-04-zpass-blueprint.md` §5.17 R3 |
+
+§13.4 原文列的**三条理由**（逐字）：
+
+> 收益：`leaf` 归属唯一，`§17` 的 `canceling` 禁新 `z_call` 无需判层级；帧合成极简
+> `compositor→state+children / leaf→state+locals` 二路径，无 `locals+children` 交织的 `largest` 复用；
+> 心智模型清晰，`defer` 分层与取消上卷天然对齐。
+
+它还给了**等价改写配方**（后来修 case 就靠它）：把裸 `@yield()` 包成 leaf 再 `z_call` 该叶：
+
+```zig
+// 禁止的混合
+z_fn mixed() void { const a = @yield(); z_call foo(a); }
+// 合法拆分
+z_fn yieldLeaf() ResumeArg { return @yield(); }
+z_fn mixed() void { const a = z_call yieldLeaf(); z_call foo(a); }
+```
+
+配套 `§17.2`（canceling 期禁新 z_call）的理由：`canceling` 期再 `z_call newChild` 会**偷换 leaf 归属**，
+newChild 返回后的强制回卷与叶原有清理（`async_cancel→CQE`）时序错位 → 二次截断 / `defer` 漏调。
+
+### 7.2 三条理由的今日复核（以代码为准）
+
+| 原始理由 | 今日状态 | 证据 |
+|---|---|---|
+| ② 帧合成二路径、**无 locals+children 交织** | **已失效** ✗ | 现行 spec §3 的 `Frame` 本身就是**统一布局** `{pc, params, locals, promotes, children}`；代码里 comp 帧 = `{pc, params, var 槽, child, carrier×3, spill 槽}`（`z_lower.zig:8557-8569`，var 槽在 child 之前、spill 在 carrier 之后），**早已交织**；leaf 帧 = `{pc, params, spill}`（`:2705`）|
+| ① canceling 禁新 z_call **无需判层级** | **部分成立，非禁令的依赖** | 实现是每个 z_call 点**无条件** `if (task.canceling) unreachable`（§17.2），与 leaf/comp 无关。真正需要二分的是 §17.1 的**“leaf 归属”论证**（取消协议由叶持有）——混用会让“谁是叶”在同一函数内交替，这段时序论证需重做。**这是禁令目前唯一实质技术支柱** |
+| ③ 心智模型清晰 / defer 分层与取消上卷对齐 | 成立 | 属**设计偏好**，非技术必然；也是本次裁定的依据之一 |
+
+反面检查：`@resume` 的下潜（§5.4.2“沿 z_call 链递归下潜…最终到上次 @yield 的 leaf 恢复点”）看似要求叶唯一，
+但入口 dispatch 是**每层同构**的（每级 actor 自己 `indirect_jump(base+pc)`）⇒ 混用节点机械上可表达。
+
+### 7.3 结论
+
+- **划分本身：合理且承重** ✓。两套机制真的不同（leaf = 自身挂起状态机 + resume 值物化；comp = 站/派发表/
+  子帧 union/join-sink/carriers），分开让各自保持小而可验证。
+- **“禁令”：是该划分下的保守边界，不是语义必然** ✗。三条理由里 ② 已被自身实现推翻、① 只关乎取消时序
+  论证的简洁、③ 是偏好；且 spec 自带等价改写 ⇒ **不损失表达力**。
+- 用户选 A 完全站得住（清晰 + 复用已验证机制 + 零风险）；B′ 属“最小惊讶”取向，不是技术必需。
+
+## 8. A 之下的处置口径（62 例）
+
+**C1｜顺带混用（多数）**：specimen 的主题是别的（值形状/控制流/defer/泛型/局部变量…），只是把
+`@yield` 与 `z_call` 放进了同一个体。→ 按 §7.1 的**等价改写**修（裸 `@yield()` 包成 leaf 再 `z_call`）。
+⚠️ 改写会**改变挂起时机**（多一个子任务/站）⇒ 数 resume 次数的断言需重新推导并逐例注明依据；
+不得以“改期望使其实绿”代替推导。
+
+**C2｜看似“混用就是主题”（初筛 5 例）**：`mixed-yield-zcall-defer-cross`、`locals-mixed`、
+`stress-yield-zcall-mix-cross`、`arraylist-local-cross`、`locals-bind-yield`。
+
+**结论：迁入 `tests-reject/` 作限制钉子没有边际测试价值** ✗，三条实证：
+
+1. **覆盖工具按消息文本计，不按文件计**：`work/tools/check-guard-coverage.sh` 从守卫源抽字面量，
+   再在 `// error:` 注解里找子串 ⇒ 同一消息的第二个文件**覆盖计数不增**；该守卫已由
+   `rej-mix-yield-zcall.zig` 覆盖（全套件里该消息只有这一条注解）。
+2. **守卫与形状无关**：`AstGen.zig:4619-4626` 在体扫描**之后**只查两个布尔量（`has_yield`/`has_call`）
+   ⇒ “mix+defer”/“mix+locals”/“mix+stress”走的是**同一条路径、同一条消息**。
+   对比本仓自己的变体 pin 先例（3 条 IES 注解**同一条消息**）：它们的价值在于**用户写法不同**
+   （`anytype`+`!@TypeOf(x)` / `comptime T`+`!T` / 真 fs 的 `!void`）⇒ “你这种写法被禁、换成显式 err set”
+   需要逐一告知用户；而混用的**结论与改法对每种形状完全相同** ⇒ 无“写法目录”可建。
+3. **成本**：reject 套件每次全量验证都要编译并做注解对账；+5 文件买到 0 覆盖，且稀释“一文件 ≈ 一条
+   守卫/一种写法”的可读性。
+
+**它们的真实价值在两处**（都不在 reject 套件）：
+- **设计证据**（被禁令挡住的使用意图）→ 记入本文（名字 + 各自意图 + 合法化改写）+ `census-mixed-zfn.py` 可
+  随时重算。
+- **specimen 本身**（验的代码）→ 实测这 5 例的**主题在等价改写后仍然成立** ✓（`arraylist-local-cross` =
+  “栈上 ArrayList 跨挂起、指针稳定”；`locals-mixed`/`locals-bind-yield` = “局部变量跨挂起 + 绑定顺序”；
+  `mixed-yield-zcall-defer-cross` = “defer/errdefer 与多段重载交错”；`stress-yield-zcall-mix-cross` =
+  “`@yield`×5 与 `z_call`×5 交替 + 多子槽复用”，且其值增长来自 `leaf(s)=s+1`（与挂起类别无关））
+  ⇒ **均可 C1 修复**（它们注释里的 “mix-reject by design” 是当时的**迁移注记**，不是“永久应拒”的设计意图）。
+
+**定论**：C2 不迁 reject、不直接删；按 C1 统一修复（例外：若某例的主题已被别的绿例完全覆盖，则删并在
+“Recently retired”记明理由）。
