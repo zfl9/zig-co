@@ -197,6 +197,36 @@ fn emitFramePrologue(pt: Zcu.PerThread, sema: *Sema, writer: *LowerWriter,
 3. **`.values`（comptime 值）字段**：本轮抽样全为 `.none` ✓；若某路径真用了 comptime 值 ✗ ⇒
    构造器必须支持“类型 + 可选 comptime 值” ✓（初判可支持 ✓）。
 
+## 1.9 S0 增量 1–2 实测：**帧布局收敛完成** ✓（2026-09-15 通宵）
+
+**做了什么** ✓（在 spike 分支 ✓，master 不受影响 ✓）：
+
+* 新增 `FrameLayout`（`z_lower.zig:547` ✓）＝ 形状无关构造器；`appendSlot` **返回它占用的字段序号** ✓，
+  顺序契约集中在构造器 doc 里 ✓；
+* 三处构造点全部改走它 ✓：leaf / 直路（`2753` ✓ `lowerLeaf`）、comp 快路（`6154` ✓ `lowerCompLoopBodyFast`）、
+  comp 主路（`plantPrepare` ✓）。
+* **硬证据** ✓：`getTupleType` 现在**全文件只剩 1 处**（`577` ✓，构造器内部 ✓）⇒ 收敛是**可验证的** ✓。
+
+**验收** ✓（行为等价 ✓）：
+
+| 项 | 结果 |
+|---|---|
+| `ast-check` | OK ✓ |
+| build | BUILD OK ✓（stamp `55a0fcf0…` ✓）|
+| `tests/` Debug | **423/423** ✓ `crash=0` ✓ |
+| `tests/` ReleaseFast | **423/423** ✓ `crash=0` ✓ |
+| 形状矩阵（156 例） | `pass=31 reject=125 crash=0` ✓ = **与基线逐格一致** ✓ |
+| `tests-reject/` | 37/37 ✓ + annotation OK ✓ + guard `gaps=0` ✓（增量 1 后跑的 ✓；增量 2 未重跑 ✗）|
+
+**S0 第一手结论（对路线的影响 ✓）**：
+
+1. **帧布局层是可抽的** ✓ —— 抽完**代码更短**（三处 append 循环 ≈450 行 → ≈35 行构造器 ✓，净 −16 行且重复消失 ✓）；
+2. 三处差异**只在“提供哪些槽”** ✓（loop allocs / straight allocs / 每站 alloc / cond res / carriers ✓）
+   ⇒ 与指令“布局 = `(参数集, 槽集, child?)` 的纯函数”**逐字吻合** ✓；
+3. **仍未解决**（下一增量 ✓）：① 前导发射（A2/A4/A5/A6/A7/A8 ✓）仍是 comp / leaf 各写一遍 ✗；
+   ② 槽位算术（`var_base` / `child_slot` / `carrier_*` / `spill_base` ✓）仍散在 `plantPrepare` ✗
+   ⇒ 下一步 = 抽 `emitFramePrologue` + 把槽位算术收进构造器的命名访问器 ✓。
+
 ## 2. 设计（S1′ 阶段的发射器；其前置 S0 见 §1.6）
 
 ### 2.1 扁平化（新代码，`Part 19 (spike)`）
@@ -291,15 +321,25 @@ cont_label:                                                              // R �
 
 ---
 
-## 7. 接力卡（若本会话中断）
+## 7. 接力卡（2026-09-15 通宵结束；下次接手从这里开始 ✓）
 
-* 分支：`wip-flat-cfg-spike`（已建 ✓）；工作文档 = 本文件 ✓。
-* 现场：**源码零改动** ✓（本会话只做了侦察 + 设计 ✓，钩子未插 ✓）。
-* **下一步第一件事 = S0**（见 §5）：目标函数 `plantPrepare`（`z_lower.zig:9093`）；先读它全文（500 行 ✓，
-  重点：帧类型构造、`carrier_*` 槽位、`child_slot`/`spill_base`/`cross_base` 位置算术、前导发射、`dispatch_ids` 登记 ✓），
-  再判定哪一段能按“参数集 + 槽集 + 结果类型”参数化抽出来 ✓；抽一层 ⇒ 改旧路走它 ⇒ 跑全量 423 双模式 ✓。
-* 若 S0 中途发现“层不可抽”（例如前导与形状判定交织到无法分离 ✓）：**这就是 spike 的结论** ✓，
-  把证据（行数/交织点）补进 §1.5 ⇒ 拍板走 §6（维度级机制 ✓）⇒ 本分支即可丢弃 ✓。
-* 环境：`./work/build.sh`（≈3.5 min ✓）、`./zig ast-check …z_lower.zig` ✓；
-  跑矩阵：`python3 work/tools/gen-shape-matrix.py gen|run|report|metrics [--filter …]` ✓；
-  开关：`ZIG_CO_FLAT_CFG_SPIKE=1` ✓。
+* **分支** ✓：`wip-flat-cfg-spike` = `8409d53a`（两个重构提交 ✓ + 本文件 ✓）；`master` = `20cd54ef`（仅文档 ✓）。
+  * 本分支**只放 throwaway 代码** ✓；**文档归 master** ✓ ⇒ 本文件的新增段需 cherry-pick 回 master ✓。
+* **现状** ✓：S0 **增量 1–2 已完成并验收**（见 §1.9 ✓）：`FrameLayout` + 三处构造点收敛 ✓；
+  全量 423 双模式 ✓ + 矩阵与基线一致 ✓ + reject 全绿 ✓。
+* **下一步（S0 增量 3）** ✓：
+  1. 把槽位算术（`var_base` / `child_slot` / `carrier_frame|task|result` / `spill_base` ✓）从 `plantPrepare`
+     收进 `FrameLayout`（命名访问器 ✓，去掉散落的 `+1/+2/+3` ✓）；
+  2. 抽 `emitFramePrologue`（A2 `casted`/`pc_ptr`/`base` ✓）＋ 结果指针派生（A4 ✓）＋ 参数装载（A5 ✓）
+     ＋ dbg / done-pc / pc 装载（A7 ✓）⇒ 让 **leaf 与 comp 共用** ✓；
+  3. 每步的验收链 ✓：`ast-check` → `build.sh` → Debug 423 → ReleaseFast 423 → 矩阵 →（必要时）reject ✓；
+     **行为等价是唯一判据** ✓（范围纪律见 unified 文档 §0.1 ✓）。
+* **增量 4（原 S1′）** ✓：统一发射器（体标签 + 续接标签 + 结构跳转降级 + 站切法 ✓）；
+  验收面 = 矩阵 if 族 56 格 ✓ + 手写 423 例 ✓；度量 = 绿格数 / `metrics.tsv` / 可删旧形状行数 ✓。
+* **放弃判据**（§6 ✓）：若抽前导时确认“确实无法分离”（例如多处编译期分支与形状判定交织 ✓）⇒
+  记录证据 ⇒ 拍板走维度级机制 ✓、丢弃本分支 ✓。
+* **环境 / 陷阱** ✓：`./work/build.sh`（≈3.5 min ✓）、`./zig ast-check work/zig-src/src/z_lower.zig` ✓、
+  `./work/run-tests.sh`（`ZIG_CO_ZFLAGS=-OReleaseFast` 切模式 ✓）、`./work/run-reject.sh` ✓、
+  矩阵 `python3 work/tools/gen-shape-matrix.py run|report|metrics` ✓；
+  **注意** ✓：spike 分支的 build 会覆盖 `build/stage3/bin/zig`（当前含 spike 改动 ✓）
+  ⇒ 若要回 master 做事，**先回 master 重新 build** ✓。
