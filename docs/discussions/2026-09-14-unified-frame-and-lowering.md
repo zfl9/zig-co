@@ -96,8 +96,8 @@ _ = z_call bar();    // 中间插入了一次 z_call ⇒ res 跨越了 suspend �
 * 站前/站后若都活着且**跨了 suspend** ⇒ 分配一个普通 spill 槽（与 locals **同一判据、同一机制** ✓）；
 * 不跨 suspend ⇒ 与普通表达式结果一样**留在寄存器/原地** ✓（阶段 2 的省略层天然覆盖 ✓）；
 * **没有“投递”概念** ⇒ 没有 void 特例、没有按类型的交付分支 ✓；
-* 连**每站的 prologue 槽**（`site.alloc`）与 `delivery_slot` 也不再需要 ✓ —— 结果直接落在 **callee 的 Frame 区域**（union field ✓），
-  越过下一站前拷回父的 `spills` 即可 ✓。
+* 连**每站的 prologue `alloc`**（`site.alloc`）与 `delivery_slot` 的**形状特化**也不再需要 ✓ ——
+  结果槽始终在 **caller 侧**（栈 `alloc` 或 `spills` 槽 ✓），由 ABI 的 `*result` 回传 ✓（见 §6.1 ✓）。
 
 **直接推论（重要）** ⇒ **矩阵 F1 / F2 / F5 一整批格子在统一规则下自然消失** ✓
 （它们不是三个独立缺陷，而是同一套"结果投递"机制在三个面上的投影 ✓）。
@@ -139,14 +139,30 @@ lowerZFnBody(func)                       // 单一入口，不再分 comp / leaf
 3. **leaf 不特化** ✓：统一 `pc: u32` + `base + pc` 的 `indirectbr`（计算 goto 的体现 ✓）。
 4. **leaf 快路径保留** ✓，但实现为**同一构造器的特化实例** ✓（非独立代码路径 ✗）。
 
-## 6.1 我仍想确认的 3 点（不影响开工 ✓）
+## 6.1 结果槽的真实机制（**以代码为准**，2026-09-14 核实 ✓）
 
-1. **结果槽的归属**：我的理解是 —— 结果槽位落在 **callee 的 Frame 区域内**（同在单次分配里 ✓），
-   其寿命到**下一次 z_call**（union 被复用覆盖 ✗）；所以“跨站”时必须**拷回父的 `spills`** ✓。对吗？
-2. **`ResumeArg` 的投递**：`@resume(rt, arg)` 的实参是否也走“隐藏指针 + 指定槽”（例如 `params` 里的固定字段 ✓）？
-   `@yield` 的“返回值”与 `z_call` 的结果是否**同一机制** ✓？（这决定 `params` 里是否要预留 resume 槽 ✓）
-3. **单次分配的前提**：递归禁令同时充当“联合嵌套有限”的保证 ✓（设计不变量 ✓），
-   且 `z_fn` 调用图是**树**而非一般 DAG ✓——确认这是刻意设计 ✓。
+我先前推测“结果落在 callee 的 Frame 区域” ✗ —— **错误**，已作废 ✓。实际（读码确认）：
+
+| 事实 | 代码锚点 |
+|---|---|
+| **结果槽在 caller 侧**：caller 把 `*result` 经隐藏 ABI 指针交给 callee ✓，callee 在 user-ret 处 `store` 写入 ✓ | `plantPrepare`：`result_ptr` 入口派生一次（`z_lower.zig:2785–2796`）、前导写回（`:3192`）；ret 处 `store result_ptr, value`（`:3107`、`:3272`）|
+| **不跨挂起 ⇒ 物理栈上的 `alloc`**（Sema 自带的 AIR `alloc` ✓，按需 hoist 进前导 ✓） | `site_res`：注释“the station's stack alloc (prologue exact R; *R -> *anyopaque -> wrap)”，取 `site.alloc`（`:10846–10856`）|
+| **跨挂起 ⇒ 普通 spill 槽**（帧内 ✓，与普通 locals 同机制 ✓） | 既有 locals/spill 机制 ✓ |
+| **帧里永远没有“result”这个特殊字段** ✓ | 结果只可能作为 `spills` 里的一个普通溢出槽出现 ✓ |
+
+⇒ “结果 = 普通 local” 的**完整含义**：槽位**由 caller 决定**（栈 `alloc` 或 `spills` 槽 ✓），
+由 **use 是否跨挂起**决定 ✓；交付始终走 ABI 的 `*result` ✓（这正是该 ABI 存在的意义 ✓）。
+
+## 6.2 已核实的现状（不是新设计 ✗）
+
+| 项 | 现状 + 锚点 |
+|---|---|
+| **递归禁令** | **Sema 层已限制** ✓：`Sema.zig:7291` `"recursive z_fn is not supported"`（`cyclic` 检测 ✓）—— 现状 ✓ |
+| **`ResumeArg`** | **Task 状态里的字段** ✓：`lib/std/ztask.zig:50` `resuming: ResumeArg`（`@yield` 返回 / `@resume` 实参同源 ✓，`ztask.zig:13`）—— **机制不改** ✓ |
+| **child 帧存储** | 就在 **caller 帧内** ✓：`child_slot` + `max_child_ty`（`z_lower.zig:10820–10833`、`:10854`）—— 与本指令的 `child: union{...}` **同构** ✓ |
+| **union 去重** | 按 callee 的 `z_fn` 去重 ✓；**不去重也完全可以** ✓（只是多一个 field ✓）|
+
+> 方法纠正（自我提醒 ✓）：以上四个问题的答案**全在现有代码里** ✓ —— 后续先读码再提问 ✗/✓。
 
 ---
 
@@ -157,7 +173,7 @@ lowerZFnBody(func)                       // 单一入口，不再分 comp / leaf
 | 帧构造 | `plantPrepare`（490 行，形状耦合 ✓ 见 spike §1.5/§1.6 的 A1–A8 解剖） | 单一构造器（输入 = 参数/槽集/`child?`）✓ |
 | 发射 | `plantFrontAssemble` + `lowerCompSwitch` + `lowerCompLoop` + `plantFlatSegments` + `plantElseTail` + leaf 侧发射 ✗ | 单路（块 + 标签 + 续接）✓ |
 | 准入 | `plantSurveyShape`（33 字段 / 42 谓词 / 268 处形状查询） | 数据流判据（跨 suspend ⇒ 槽）✓ 其余删 ✗ |
-| 结果交付 | `delivery_slot` / 直路交付 / 无站臂常量 / 每站 prologue 槽 / `result_ptr` 链 ✗ | **只剩一条路**：经 `*result` 回传到 callee Frame 区域 ✓；“跨站⇒拷回 `spills`” ✓，无形状/无类型特化 ✓ |
+| 结果交付 | `delivery_slot` / 直路交付 / 无站臂常量 / 每站 prologue `alloc` 的形状特化 / `result_ptr` 链 ✗ | **只剩一条路**：结果槽在 **caller 侧**（栈 `alloc` 或 `spills` 槽 ✓），经 ABI `*result` 回传 ✓；无形状 / 无类型特化 ✓ |
 | 验收 | 手写 423 例 | 手写 423 例 + **矩阵 156 格**（if 族 56 格优先 ✓） |
 
 **验收判据（沿用 spike D9 §5 口径 ✓）**：统一路径下 423 例 + 矩阵 if 族 56 格全绿 ✓，
