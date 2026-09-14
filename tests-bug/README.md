@@ -5,7 +5,7 @@ tests-reject/ = by-design guards; tests/ = green; this directory = everything aw
 disposition. Follow-up topic: work each group below and either fix the compiler,
 pin the guard to tests-reject/, or repair the test.
 
-## Current status (2026-09-14): **30 files on the books**
+## Current status (2026-09-14): **31 files on the books**
 
 ### The G1 group is closed (2026-09-14)
 
@@ -18,9 +18,16 @@ assertion had to move. 32 of the 62 graduated to `tests/`; the remaining 30 are 
 or metadata entries below instead of a design boundary. Mixed bodies left in this directory: **0**.
 See `docs/sessions/2026-09-14-d1-mix-migration.md` and `docs/discussions/2026-09-14-d1-mixing-route.md`.
 
-Measured by first error on 2026-09-14, after the migration (30 = 29 reject + 1 runfail):
-G3 marker NYI **28** (27 z_call, 1 z_yield), G5/must-contain **1** (`zfn-loop-spawn-pool`),
+Measured by first error on 2026-09-14, after the migration (31 = 30 reject + 1 runfail):
+G3 marker NYI **29** (27 z_call, 2 z_yield), G5/must-contain **1** (`zfn-loop-spawn-pool`),
 G6 runfail **1** (`cancel-defer-unwind`).
+
+The shape matrix (`docs/discussions/2026-09-14-shape-matrix-baseline.md`) added one entry:
+`leaf-aggregate-result-yield`. It is the same station template as a passing case (`tail-return`) with
+one difference -- the leaf's result type -- so the blocker is the leaf-side lowering, not the
+container. The matrix lists the affected profiles (array, struct and tagged union reject; slice,
+pointer and vector pass) and the two unbooked container shapes it found (`if-both-arms-return`,
+`if-expr`); the other void cells stay as clean rejects recorded there.
 
 The constant-fallback catch-join shape graduated 2026-09-14 (5 cases: `zfn-const-catch`,
 `zfn-catch-var`, `zfn-catch-cross-unwrap`, `inferred-catch-cross-suspend`, `net-epoll-errors`);

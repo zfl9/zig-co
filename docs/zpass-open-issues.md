@@ -16,9 +16,9 @@
 
 ## 0. 当前水位
 
-### 0.1 `tests/`（421 例，forward，双模式全绿）
+### 0.1 `tests/`（422 例，forward，双模式全绿）
 
-当前水位（T2 值形状 + T1 断言对齐 + switch 流容器 + 守卫前导归一化 + 跨段尾值 + dbg 延后发射 + 嵌套早返回容器 + 臂内交付 + load-tail 交付 + **D1 混用迁移** + **spawn-meta 用例缺陷修复** + **IES 用例显式化** + **net-epoll 卫生修复** + **catch-join 首期** + **return-dispatch 尾** + **纯派生准入（表达式位首期）**）：**421 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
+当前水位（T2 值形状 + T1 断言对齐 + switch 流容器 + 守卫前导归一化 + 跨段尾值 + dbg 延后发射 + 嵌套早返回容器 + 臂内交付 + load-tail 交付 + **D1 混用迁移** + **spawn-meta 用例缺陷修复** + **IES 用例显式化** + **net-epoll 卫生修复** + **catch-join 首期** + **return-dispatch 尾** + **纯派生准入（表达式位首期）** + **形状矩阵 Option 4** + **void 无站臂修复**）：**422 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
 **均为全量实测**，逐项一致；最后 +1 例 `shadowed-const-cross` 为 Debug/ReleaseFast 单例实测）。
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
@@ -198,6 +198,17 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 > （`control-if-else-chain` 撞的是 inferred-error-set NYI，已被三个 reject 钉覆盖）。tests-bug **43→41**。
 > 未改源码 ⇒ 只跑受影响关键词，未做全量回归（见用户纪律）。详见同一会话记录 §6。
 
+> **增量（2026-09-14 深夜，形状矩阵 + void 无站臂修复）**：Option 4 的工具 `work/tools/gen-shape-matrix.py`
+> 入库 —— 13 个站位置模板 × 14 个结果类型 = **156 例**组合覆盖（生成物 `tests-gen/` 为 gitignore 的派生数据，
+> 运行仍走唯一矩阵引擎）。首轮 `pass=29 / reject=125 / crash=2`，两例 ICE 在 `plantFrontAssemble` 的
+> “无站臂合成段”：void 结果没有载荷可投递，而该段硬要求尾常量（准入门放行 / 发射侧断言，违反“准入与发射
+> 同批落地”✗）⇒ 改为 void 分支只走 `z_br(DONE)`（非 void 仍保留 ICE 兜底）⇒ **两例转 PASS**，新增钉子
+> `tests/void-result-arm-return.zig`（站臂 / 无站臂两条路都驱动）⇒ **tests 421→422**；矩阵同时定出两族
+> **未记账**形状（`if-both-arms-return`、`if-expr`）与 leaf 侧聚合结果缺口的完整类型清单，代表格入账
+> `tests-bug/leaf-aggregate-result-yield.zig` ⇒ **inbox 30→31**。验收：双模式全量 **422/422** ✓ +
+> reject 37/37 ✓ + `gaps=0` ✓ + 新在账例首错复验 ✓。基线度量（frame/actor 指令数）与发现全表见
+> `docs/discussions/2026-09-14-shape-matrix-baseline.md`。
+
 ### 0.2 在账 41 例的优先级排序（2026-09-13 初稿／2026-09-14 更新，工作量/依赖口径）
 
 > 用于“bug 专题”排期：T1–T3 不需新裁定；T4 需机制扩展（部分已 booked）；T5 需用户拍板（见 §5.0 D1–D3）。
@@ -228,8 +239,8 @@ T6 的 30 例与 T4 的 9 例存在重叠，待逐例定性后归并）。
 |---|---|
 | `tests-reject/`（37 例，reverse） | 37 REJECT / 0 其它，全绿 |
 | `tests-probe/` | 探针暂存区（1 个在册：`cs-if-fallback.zig` = catch fallback 形状边界，见其 README；不计入 suite 水位） |
-| `tests-bug/` | **30 例** triage inbox（D1 混用桶已关闭；spawn-meta 桶 3→0；IES 桶→0；catch-join 首期 5 例转正；return-dispatch 尾 2 例转正；纯派生准入 2 例转正；分档计数见其 README）|
-| ↳ 首错实测（2026-09-14 迁移后 + spawn-meta / IES / net-epoll / catch-join 首期 / return-dispatch / 纯派生清理） | G3 marker NYI **28**（27 z_call + 1 z_yield）／ must-contain **1** ／ runfail **1** = 30 ✓ |
+| `tests-bug/` | **31 例** triage inbox（D1 混用桶已关闭；spawn-meta 桶 3→0；IES 桶→0；catch-join 首期 5 例转正；return-dispatch 尾 2 例转正；纯派生准入 2 例转正；形状矩阵入账 1 例；分档计数见其 README）|
+| ↳ 首错实测（2026-09-14 迁移后 + spawn-meta / IES / net-epoll / catch-join 首期 / return-dispatch / 纯派生清理 / 形状矩阵入账） | G3 marker NYI **29**（27 z_call + 2 z_yield）／ must-contain **1** ／ runfail **1** = 31 ✓ |
 | ↳ 形状族定性（T6，逐例追踪） | 6 个独立合成特性：catch 值 join **9→3**（常量 fallback 首期已收 5，见会话记录 §10；剩 `net-retry`／`catch-errswitch-cross`／`fmt-allocprint-cross`，三例各属不同形状）／ 环内站 **8** ／ if·条件位 **5** ／ switch 臂 **3** ／ 表达式位消费 **4→2**（首期 2 例已转正，见 §12.4）／ 尾返回变体（`zfn-erru-nested` 已转正，见会话记录 §11）；非形状项：spawn 语义 **2** ／ leaf 形状 **1** ／ 运行时缺陷 **1**。证据：会话记录 §9 + 2026-09-14 复检（下） |
 | ↳ 卫生问题（待处理） | `net-epoll-{basic,errors,fanout}` 三例在 reorg 迁入时未随迁 `lib/`，现以 `unable to load 'epoll.zig'` 告终；补上该 import 后实测均为 G1（探针验证 ✓）；形状改写已完成，只剩 import 本身 |
 | ↳ 逐例拒绝点复检（2026-09-14 下午，`--debug-log z_lower` 实测） | **表达式位消费 4 例全部落在纯运算/投影白名单之外**（`popcount`／`struct_field_val`／`ptr_elem_ptr` ×2，即 `ZRematOk` 缺条目，非新机制）——这是当前**最低价**的可收口子；**环内站 8 + if·条件位 5 + switch 臂 3 + `net-retry` = 17 例同源**（站位于容器臂/环体内，恢复路需重入容器内部 = D 本体），逐例补丁性价比低，应先出设计（见会话记录 §12） |

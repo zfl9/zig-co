@@ -31,14 +31,13 @@ manifest 里同时标注该格是否已被台账/切片记账（`booked`），�
 
 ## 2. 矩阵结果（2026-09-14 夜，156 例）
 
-```
-pass=29  reject=125  crash=2  runfail=0  timeout=0  (total=156)
-```
+首轮（修复前）：`pass=29  reject=125  crash=2`（两例 ICE，见 F1）。
+修复后定稿：`pass=31  reject=125  **crash=0**  runfail=0  timeout=0  (total=156)`。
 
 ```
 scenario                        u32  u64  i32 bool  f64 void opt32 err32 ptr32 slice struct arr4 union vect
 tail-return                      P    P    P    P    P    R    P    P    P    P    R     R    R     P
-if-one-arm-return                P    P    P    P    P    C    P    R    P    P    R     R    R     P
+if-one-arm-return                P    P    P    P    P    P    P    R    P    P    R     R    R     P
 if-one-arm-store                 R    R    R    R    R    R    R    R    R    R    R     R    R     R
 if-one-arm-store-other-const     R    R    R    R    R    R    R    R    R    R    R     R    R     R
 if-both-arms-store               P    P    P    P    P    R    P    R    P    P    R     R    R     P
@@ -47,7 +46,7 @@ switch-arms                      R    R    R    R    R    R    R    R    R    R 
 loop-body                        R    R    R    R    R    R    R    R    R    R    R     R    R     R
 nested-if                        R    R    R    R    R    R    R    R    R    R    R     R    R     R
 block-break                      R    R    R    R    R    R    R    R    R    R    R     R    R     R
-if-expr                          R    R    R    R    R    C    R    R    R    R    R     R    R     R
+if-expr                          R    R    R    R    R    P    R    R    R    R    R     R    R     R
 try-unwrap                       .    .    .    .    .    .    .    P    .    .    .     .    .     .
 catch-const                      .    .    .    .    .    .    .    R    .    .    .     .    .     .
 ```
@@ -60,7 +59,7 @@ scenario 行之间红绿不同 ⇒ 位置维度亦然。**绿格只出现在已�
 
 ## 3. 发现（按价值排序，均已取证）
 
-### F1（最高）：两例 **ICE**，不是拒绝 —— fail-loud 违约 ✗
+### F1（最高）：两例 **ICE**，不是拒绝 —— fail-loud 违约 ✗【**已修（2026-09-14 深夜）** ✓】
 
 | 用例 | 现象 |
 |---|---|
@@ -86,7 +85,11 @@ ZIG_CO_SUITE_DIR=tests-gen ZIG_CO_SUITE_MODE=forward ./work/run.sh if-one-arm-re
 
 **两条修法**：(a) 准入门对 void 形状**干净拒绝**（S，最小，但 void 仍是盲区）；
 (b) 发射侧对 `void` 结果**跳过常量 store**（S，规约对齐：void 是合法结果类型，应零拒绝）。
-建议 **(b)**（附一条 `tests/` 钉子）。
+
+**已采用 (b)** ✓：`plantFrontAssemble` 的无站臂段改成「void ⇒ 只发 `label + z_br(DONE)`；非 void ⇒ 仍要求
+尾常量（缺则 ICE 兜底）」；新增钉子 `tests/void-result-arm-return.zig`（站臂 / 无站臂**两条路都驱动**）。
+验收：全矩阵复跑 `pass=31 reject=125 **crash=0**` ✓（恰好 +2，即原两例 ICE）；`tests/` 双模式 **422/422** ✓；
+reject 37/37 + `gaps=0` ✓；在账例首错复验 ✓。**F5（其余 void 格）仍是独立缺口**，未被此修影响 ✓。
 
 ### F2：已转正形状在 **error union / void** 结果下仍拒 ✗
 
@@ -184,7 +187,10 @@ python3 work/tools/gen-shape-matrix.py list           # 只打印计划（不落
 
 ## 7. 下一步（待拍板）
 
-1. **F1 的 ICE**（S）：是否立刻按 (b) 修（void 跳过常量 store）+ 补 `tests/` 钉子？
-2. 是否把 **F1 / F3** 的代表格升格为 `tests-bug/` 铁证（在账例，计入水位）？
-3. **F4** 的 catch 口径澄清（先取证，再决定是否记账）。
-4. 然后回到 **Option 1 spike**（`wip-flat-cfg-spike`），用本矩阵的 56 格 if 族作验收面。
+1. ~~F1 的 ICE~~ ✓ **已按 (b) 修**（见 §3 F1）+ `tests/void-result-arm-return.zig` 钉子；
+2. ~~升格铁证~~ ✓ **F3 代表格已入账** `tests-bug/leaf-aggregate-result-yield.zig`（inbox 30→31）；
+   F1 因已修复改为 `tests/` 正例（不入 inbox）；
+3. **F4** 的 catch 口径澄清（先取证，再决定是否记账）—— 待做；
+4. **F5**（void 其余格：`tail-return--void`、`if-one-arm-store*--void`、`if-both-arms-store--void` 等）
+   与 **F2**（已转正形状的 error-union 列）作为下一批专题候选；
+5. 然后回到 **Option 1 spike**（`wip-flat-cfg-spike`），用本矩阵的 56 格 if 族作验收面。
