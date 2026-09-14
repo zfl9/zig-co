@@ -9881,36 +9881,47 @@ fn plantFrontAssemble(
         if (survey.arm_sites.items.len == 1) {
             const site_then = survey.arm_sites.items[0].then_arm;
             const tail_section_id: u32 = if (site_then) z_else_section_id else z_then_section_id;
-            const tail_ret_value = survey.z_ret_value orelse gateFail("site-less arm requires the tail ret constant");
+            // A void result carries no payload, so the road that skips the station only has to
+            // leave through DONE. For every other result the gate promised a constant (this
+            // section is admitted for the constant tail shape only), so a null value there is
+            // still a gate violation.
+            const tail_ret_value: ?Air.Inst.Ref = if (survey.result_ty.toIntern() == .void_type)
+                null
+            else
+                survey.z_ret_value orelse gateFail("site-less arm requires the tail ret constant");
             var tail_segment = &segment_buffers[0];
             try tail_segment.append(gpa, try writer.appendZLabel(tail_section_id));
-            const tail_frame_carrier_ptr = try writer.appendFieldPtr(
-                Air.internedToRef((try pt.singleMutPtrType(ctx.refs.anyopaque_ptr_ty)).toIntern()),
-                ctx.casted_idx.toRef(),
-                ctx.carrier_frame,
-            );
-            const tail_frame_any = try writer.appendLoad(ctx.refs.anyopaque_ptr_ref, tail_frame_carrier_ptr.toRef());
-            const tail_frame = try writer.appendBitcast(ctx.frame_ptr_ref, tail_frame_any.toRef());
-            const tail_result_field = try writer.appendFieldPtr(
-                Air.internedToRef((try pt.singleMutPtrType(ctx.refs.opt_anyopaque_ty)).toIntern()),
-                tail_frame.toRef(),
-                ctx.carrier_result,
-            );
-            const tail_result_load = try writer.appendLoad(ctx.refs.opt_anyopaque_ref, tail_result_field.toRef());
-            const tail_result_payload = try writer.appendOptionalPayload(
-                ctx.refs.anyopaque_ptr_ref,
-                tail_result_load.toRef(),
-            );
-            const tail_result_cast = try writer.appendBitcast(
-                Air.internedToRef((try pt.singleMutPtrType(survey.result_ty)).toIntern()),
-                tail_result_payload.toRef(),
-            );
-            const tail_store = try writer.appendStore(tail_result_cast.toRef(), tail_ret_value);
-            const tail_jump = try writer.appendZBr(ctx.z_done_id);
-            try tail_segment.appendSlice(gpa, &.{
-                tail_frame_carrier_ptr, tail_frame_any, tail_frame, tail_result_field,
-                tail_result_load,  tail_result_payload, tail_result_cast, tail_store, tail_jump,
-            });
+            if (tail_ret_value) |ret_value| {
+                const tail_frame_carrier_ptr = try writer.appendFieldPtr(
+                    Air.internedToRef((try pt.singleMutPtrType(ctx.refs.anyopaque_ptr_ty)).toIntern()),
+                    ctx.casted_idx.toRef(),
+                    ctx.carrier_frame,
+                );
+                const tail_frame_any = try writer.appendLoad(ctx.refs.anyopaque_ptr_ref, tail_frame_carrier_ptr.toRef());
+                const tail_frame = try writer.appendBitcast(ctx.frame_ptr_ref, tail_frame_any.toRef());
+                const tail_result_field = try writer.appendFieldPtr(
+                    Air.internedToRef((try pt.singleMutPtrType(ctx.refs.opt_anyopaque_ty)).toIntern()),
+                    tail_frame.toRef(),
+                    ctx.carrier_result,
+                );
+                const tail_result_load = try writer.appendLoad(ctx.refs.opt_anyopaque_ref, tail_result_field.toRef());
+                const tail_result_payload = try writer.appendOptionalPayload(
+                    ctx.refs.anyopaque_ptr_ref,
+                    tail_result_load.toRef(),
+                );
+                const tail_result_cast = try writer.appendBitcast(
+                    Air.internedToRef((try pt.singleMutPtrType(survey.result_ty)).toIntern()),
+                    tail_result_payload.toRef(),
+                );
+                const tail_store = try writer.appendStore(tail_result_cast.toRef(), ret_value);
+                const tail_jump = try writer.appendZBr(ctx.z_done_id);
+                try tail_segment.appendSlice(gpa, &.{
+                    tail_frame_carrier_ptr, tail_frame_any, tail_frame, tail_result_field,
+                    tail_result_load,  tail_result_payload, tail_result_cast, tail_store, tail_jump,
+                });
+            } else {
+                try tail_segment.append(gpa, try writer.appendZBr(ctx.z_done_id));
+            }
         }
         // Assembly: prologue + dispatch + carriers (stored once flat) + R_sel condbr
         // direct -> the two main-road resume sections -> twin tails. Sema cond/wrap referenced no
