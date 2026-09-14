@@ -5,7 +5,7 @@ tests-reject/ = by-design guards; tests/ = green; this directory = everything aw
 disposition. Follow-up topic: work each group below and either fix the compiler,
 pin the guard to tests-reject/, or repair the test.
 
-## Current status (2026-09-14): **33 files on the books**
+## Current status (2026-09-14): **32 files on the books**
 
 ### The G1 group is closed (2026-09-14)
 
@@ -18,14 +18,20 @@ assertion had to move. 32 of the 62 graduated to `tests/`; the remaining 30 are 
 or metadata entries below instead of a design boundary. Mixed bodies left in this directory: **0**.
 See `docs/sessions/2026-09-14-d1-mix-migration.md` and `docs/discussions/2026-09-14-d1-mixing-route.md`.
 
-Measured by first error on 2026-09-14, after the migration (33 = 32 reject + 1 runfail):
-G3 marker NYI **31** (30 z_call, 1 z_yield), G5/must-contain **1** (`zfn-loop-spawn-pool`),
+Measured by first error on 2026-09-14, after the migration (32 = 31 reject + 1 runfail):
+G3 marker NYI **30** (29 z_call, 1 z_yield), G5/must-contain **1** (`zfn-loop-spawn-pool`),
 G6 runfail **1** (`cancel-defer-unwind`).
 
 The constant-fallback catch-join shape graduated 2026-09-14 (5 cases: `zfn-const-catch`,
 `zfn-catch-var`, `zfn-catch-cross-unwrap`, `inferred-catch-cross-suspend`, `net-epoll-errors`);
 the remaining catch-family cases need a switch fallback, an in-arm second catch, or are
 non-catch error-union shapes.
+
+The return-dispatch tail graduated 2026-09-14 (2 cases: `zfn-erru-nested`, plus the
+minimal single-station `zfn-erru-dispatch-min` kept as a regression): Sema lowers
+`return <dynamic error union>` to a bare cond over is_non_err with a ret on both arms;
+the arms converge into a join block and the terminal delivery stores the value.
+See `docs/sessions/2026-09-14-d1-mix-migration.md` §11.
 
 The `net-epoll-*` hygiene issue is closed: `basic` and `fanout` pass and graduated to tests/, and
 `errors` now reports its real blocker (the catch family). They had failed as `unable to load

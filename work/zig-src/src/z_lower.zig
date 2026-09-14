@@ -3533,6 +3533,10 @@ fn compRematOk(tag: Air.Inst.Tag) bool {
     return switch (tag) {
         .store, .store_safe, .call,
         .wrap_errunion_payload, .wrap_errunion_err,
+        // Pure error-union predicates (Sema's `return <dynamic error union>` dispatch
+        // reads is_non_err bare at top level; recompute-per-segment from the spilled
+        // operand, same class as the optional predicates in compPureData).
+        .is_err, .is_non_err,
         .ptr_add, .array_elem_val,
         // Slice construction (ptr+len from an array pointer): pure ty_op derivation, no
         // side effects, no control; re-running it per segment from an identical operand
@@ -4243,6 +4247,201 @@ fn catchOf(sema: *const Sema, block: Air.Inst.Index) bool {
     return true;
 }
 
+/// A return-dispatch tail: Sema's lowering of `return <dynamic error union value>`
+/// (the return-of-maybe-error path emits a bare cond over is_non_err whose both arms
+/// return the value itself; the error road runs ordinary calls first, the returnError
+/// trace fixup being the canonical member). Both roads deliver the same value, so
+/// emission converges both arm rets into a join block and lets the terminal delivery
+/// store the value (see rewriteRetDispatch). Read-only; null = other shapes.
+const RetDispatch = struct {
+    cond: Air.Inst.Index,
+    likely_ret: Air.Inst.Index,
+    unlikely_ret: Air.Inst.Index,
+};
+
+/// Both dispatch arm rets serve the terminal delivery (see RetDispatch): gates that
+/// exempt the z_ret use point must exempt the sibling ret the same way (the admission
+/// always seats the likely ret as z_ret).
+fn retDispatchRetOf(survey: *const PlantSurvey, user: Air.Inst.Index) bool {
+    const dispatch = survey.ret_dispatch orelse return false;
+    return user == dispatch.likely_ret or user == dispatch.unlikely_ret;
+}
+
+fn retDispatchOf(
+    sema: *const Sema,
+    ip: *const InternPool,
+    cond: Air.Inst.Index,
+    result_ty: Type,
+) ?RetDispatch {
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    if (tags[@intFromEnum(cond)] != .cond_br) return null;
+    const check_idx = datas[@intFromEnum(cond)].pl_op.operand.toIndexAllowNone() orelse return null;
+    if (tags[@intFromEnum(check_idx)] != .is_non_err) return null;
+    const value_ref = datas[@intFromEnum(check_idx)].un_op;
+    const value_idx = value_ref.toIndexAllowNone() orelse return null;
+    // The delivered value must be the error-union result itself (emission stores it
+    // into the result slot on both roads).
+    if (airViewOf(sema).typeOf(value_ref, ip).toIntern() != result_ty.toIntern()) return null;
+    const view = airViewOf(sema);
+    const cond_extra = view.extraData(Air.CondBr, datas[@intFromEnum(cond)].pl_op.payload);
+    const then_body = borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
+    const else_body = borrowBody(
+        sema, cond_extra.end + cond_extra.data.then_body_len, cond_extra.data.else_body_len,
+    );
+    // Exactly one terminal ret(value) per arm; ordinary calls live on one road only
+    // (the error road's trace fixup); nothing else.
+    const arms = [_]BodyRef{ then_body, else_body };
+    var rets = [_]?Air.Inst.Index{ null, null };
+    var calls = [_]bool{ false, false };
+    for (arms, 0..) |arm, arm_idx| {
+        var seen_ret = false;
+        var scan = arm.cursor();
+        while (scan.next()) |member| {
+            if (seen_ret) return null; // Delivery closes its road
+            const tag = tags[@intFromEnum(member)];
+            if (isDbgDecoration(tag)) continue;
+            if (tag == .ret or tag == .ret_safe) {
+                if (datas[@intFromEnum(member)].un_op.toIndexAllowNone() != value_idx) return null;
+                rets[arm_idx] = member;
+                seen_ret = true;
+                continue;
+            }
+            switch (tag) {
+                .call, .call_always_tail, .call_never_tail, .call_never_inline => calls[arm_idx] = true,
+                else => return null,
+            }
+        }
+    }
+    if (calls[0] and calls[1]) return null;
+    return .{
+        .cond = cond,
+        .likely_ret = rets[0] orelse return null,
+        .unlikely_ret = rets[1] orelse return null,
+    };
+}
+
+/// Trace-restore sibling of a return-dispatch tail (see RetDispatch): Sema brackets the
+/// dispatched value with save_err_return_trace_index plus a void single-cond block that
+/// writes the saved index back into the trace slot on one road. It carries no station
+/// and delivers no value, so it rides the segment flow verbatim (its interior reads the
+/// station only through the top-level is_non_err the cond judges - RefWalker never
+/// enters container bodies, so no gate sees an interior marker use). Read-only; false =
+/// other shapes (which keep the existing skip/cond_owner path).
+fn traceRestoreOf(sema: *const Sema, block: Air.Inst.Index) bool {
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    if (tags[@intFromEnum(block)] != .block) return false;
+    if (datas[@intFromEnum(block)].ty_pl.ty.toType().toIntern() != .void_type) return false;
+    const view = airViewOf(sema);
+    const block_extra = view.extraData(Air.Block, datas[@intFromEnum(block)].ty_pl.payload);
+    if (block_extra.data.body_len != 1) return false;
+    const container_body = borrowBody(sema, block_extra.end, block_extra.data.body_len);
+    const cond = container_body.at(0);
+    if (tags[@intFromEnum(cond)] != .cond_br) return false;
+    const check_idx = datas[@intFromEnum(cond)].pl_op.operand.toIndexAllowNone() orelse return false;
+    if (tags[@intFromEnum(check_idx)] != .is_non_err and
+        tags[@intFromEnum(check_idx)] != .is_err) return false;
+    const cond_extra = view.extraData(Air.CondBr, datas[@intFromEnum(cond)].pl_op.payload);
+    const then_body = borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
+    const else_body = borrowBody(
+        sema, cond_extra.end + cond_extra.data.then_body_len, cond_extra.data.else_body_len,
+    );
+    // One road carries the full trace write chain (trace read + slot pointer + store),
+    // the other is a bare branch-out; both arms close with br(block).
+    const arms = [_]BodyRef{ then_body, else_body };
+    var write_road: ?usize = null;
+    for (arms, 0..) |arm, arm_idx| {
+        var saw_trace = false;
+        var saw_field = false;
+        var saw_store = false;
+        var closed = false;
+        var scan = arm.cursor();
+        while (scan.next()) |member| {
+            if (closed) return false; // Branch-out closes its road
+            const tag = tags[@intFromEnum(member)];
+            if (isDbgDecoration(tag)) continue;
+            if (tag == .br) {
+                if (datas[@intFromEnum(member)].br.block_inst != block) return false;
+                closed = true;
+                continue;
+            }
+            if (tag == .err_return_trace) {
+                if (saw_trace) return false;
+                saw_trace = true;
+                continue;
+            }
+            if (tag == .struct_field_ptr_index_0) {
+                if (saw_field) return false;
+                const ptr_src = datas[@intFromEnum(member)].ty_op.operand.toIndexAllowNone() orelse
+                    return false;
+                if (tags[@intFromEnum(ptr_src)] != .err_return_trace) return false;
+                saw_field = true;
+                continue;
+            }
+            if (tag == .store or tag == .store_safe) {
+                if (saw_store) return false;
+                saw_store = true;
+                continue;
+            }
+            return false;
+        }
+        if (!closed) return false;
+        if (saw_trace or saw_field or saw_store) {
+            if (!(saw_trace and saw_field and saw_store)) return false; // No partial chains
+            if (write_road != null) return false;
+            write_road = arm_idx;
+        }
+    }
+    // The write must target the trace slot (the field pointer above) from a saved index:
+    // anything else is a real effect, not a restore.
+    const write_body = arms[write_road orelse return false];
+    var field_inst: ?Air.Inst.Index = null;
+    var store_inst: ?Air.Inst.Index = null;
+    var wscan = write_body.cursor();
+    while (wscan.next()) |member| {
+        switch (tags[@intFromEnum(member)]) {
+            .struct_field_ptr_index_0 => field_inst = member,
+            .store, .store_safe => store_inst = member,
+            else => {},
+        }
+    }
+    const field = field_inst orelse return false;
+    const store = store_inst orelse return false;
+    const dest = datas[@intFromEnum(store)].bin_op.lhs.toIndexAllowNone() orelse return false;
+    if (dest != field) return false;
+    const src = datas[@intFromEnum(store)].bin_op.rhs.toIndexAllowNone() orelse return false;
+    if (tags[@intFromEnum(src)] != .save_err_return_trace_index) return false;
+    return true;
+}
+
+/// Interior test for a routed trace-restore block (see traceRestoreOf): true when the
+/// user sits in the container body or either arm (the container itself is covered by
+/// the plain membership test at each call site). Lets the segment-dominance gate treat
+/// an interior read as sitting in the container's segment (the container rides that
+/// segment verbatim, in order).
+fn traceRestoreHolds(sema: *const Sema, block: Air.Inst.Index, user: Air.Inst.Index) bool {
+    if (!traceRestoreOf(sema, block)) return false;
+    const datas = sema.air_instructions.items(.data);
+    const view = airViewOf(sema);
+    const block_extra = view.extraData(Air.Block, datas[@intFromEnum(block)].ty_pl.payload);
+    const container_body = borrowBody(sema, block_extra.end, block_extra.data.body_len);
+    var scan = container_body.cursor();
+    while (scan.next()) |member| if (member == user) return true;
+    const cond = container_body.at(0);
+    const cond_extra = view.extraData(Air.CondBr, datas[@intFromEnum(cond)].pl_op.payload);
+    const then_body = borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
+    const else_body = borrowBody(
+        sema, cond_extra.end + cond_extra.data.then_body_len, cond_extra.data.else_body_len,
+    );
+    const arms = [_]BodyRef{ then_body, else_body };
+    for (arms) |arm| {
+        var arm_scan = arm.cursor();
+        while (arm_scan.next()) |member| if (member == user) return true;
+    }
+    return false;
+}
+
 /// Decode one station marker into a survey site (the callee/arity/frame rules the
 /// top-level scan enforces; null = out of scope). Shared by the top-level scan and the
 /// catch-join admission so both admit exactly the same stations. The callee-body query
@@ -4491,6 +4690,54 @@ fn rewriteCatchJoin(sema: *Sema, join: CatchJoin, gpa: std.mem.Allocator) Zcu.Se
     try sema.air_extra.ensureUnusedCapacity(gpa, kept.items.len);
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(kept.items));
     setPayload(sema, join.container, new_extra);
+}
+
+/// Converge a return-dispatch tail into a join block (see RetDispatch): both arm rets
+/// become plain `br` joins under a synthetic void block, and the existing terminal
+/// delivery stores the value (both roads carry the same complete error-union value, so
+/// no per-arm store is needed). The block+cond+br shape is the proven catch-container
+/// form: backend airCondBr builds no continuation block, so a diverging cond must close
+/// its enclosing body (rewriting arm rets into DONE jumps instead strands the terminal
+/// delivery behind a terminated cursor - Invalid instruction with no BB). Branch hints
+/// are dropped (perf only). Returns the join block to emit in place of the cond.
+fn rewriteRetDispatch(
+    sema: *Sema,
+    writer: *LowerWriter,
+    dispatch: RetDispatch,
+    gpa: std.mem.Allocator,
+) Zcu.SemaError!Air.Inst.Index {
+    const view = airViewOf(sema);
+    const cond_extra = view.extraData(Air.CondBr, dataOf(sema, dispatch.cond).pl_op.payload);
+    const then_body = borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
+    const else_body = borrowBody(
+        sema, cond_extra.end + cond_extra.data.then_body_len, cond_extra.data.else_body_len,
+    );
+    const check = dataOf(sema, dispatch.cond).pl_op.operand;
+    // Reserve the join index first: arm breaks target it, the cond carries the arms,
+    // the block carries the cond.
+    const join = try writer.appendBlock(&[_]Air.Inst.Index{}, .void_type);
+    const arms = [_]BodyRef{ then_body, else_body };
+    var new_items: [2]std.ArrayListUnmanaged(Air.Inst.Index) = .{ .empty, .empty };
+    defer new_items[0].deinit(gpa);
+    defer new_items[1].deinit(gpa);
+    for (arms, 0..) |arm, arm_idx| {
+        var scan = arm.cursor();
+        while (scan.next()) |member| {
+            // Arm rets are dropped: the terminal store delivers the value on both roads.
+            if (tagOf(sema, member) == .ret or tagOf(sema, member) == .ret_safe) continue;
+            try new_items[arm_idx].append(gpa, member);
+        }
+        try new_items[arm_idx].append(gpa, try writer.appendBr(join, .void_value));
+    }
+    const cond = try writer.appendCondBr(check, new_items[0].items, new_items[1].items);
+    var join_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer join_body.deinit(gpa);
+    try join_body.append(gpa, cond);
+    const join_extra = try sema.addExtra(Air.Block{ .body_len = 1 });
+    try sema.air_extra.ensureUnusedCapacity(gpa, 1);
+    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(join_body.items));
+    setPayload(sema, join, join_extra);
+    return join;
 }
 
 /// Purity rules shared by a flow container's own body (terminator excluded) and its arm
@@ -4857,6 +5104,14 @@ fn emitSegFlow(
     const task_ref = ctx.task_arg_idx.toRef();
     const cont_id_ptr = ctx.z_cont_id;
     for (inst_list) |inst| {
+        // Return-dispatch tail: converge both arm rets into a join block (see
+        // RetDispatch); the terminal delivery stores the value on both roads.
+        if (ctx.survey.ret_dispatch) |dispatch| {
+            if (dispatch.cond == inst) {
+                try z_main.append(gpa, try rewriteRetDispatch(sema, writer, dispatch, gpa));
+                continue;
+            }
+        }
         // Catch-join container: drop the admitted station from the rebuilt body, then
         // emit verbatim (see CatchJoin).
         for (ctx.survey.catch_joins.items) |join| {
@@ -6248,6 +6503,11 @@ const PlantSurvey = struct {
     /// flow by the main scan; the cond-collect pass and the segment-membership test
     /// treat their interiors as the container's own position.
     catch_joins: std.ArrayListUnmanaged(CatchJoin) = .empty,
+    /// Return-dispatch tail (see RetDispatch): Sema's `return <dynamic error union>`
+    /// lowering. The dispatch cond rides the last segment; emission converges both arm
+    /// rets into a join block, and the terminal delivery stores the value. At most one
+    /// per function (it is terminal).
+    ret_dispatch: ?RetDispatch = null,
     loop_site: ?ZLoopSite = null,
     switch_site: ?ZSwitchSite = null,
     straight_allocs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
@@ -6770,6 +7030,7 @@ fn plantSurveyShape(
     if (arg_count < z_hidden_param_count) return .rejected;
     survey.user_count = arg_count - z_hidden_param_count;
     var ret_inst: ?Air.Inst.Index = null;
+    var dispatch_ret: ?Air.Inst.Index = null;
     var seen: u32 = 0;
     // Multi-station + segmentation (pre = before the first station; segments[k] = pure/stores
     // after station k; segments[N-1] is post). In-arm sites (arm_sites: z_call directly
@@ -7014,6 +7275,7 @@ fn plantSurveyShape(
             },
             .ret, .ret_safe => {
                 if (ret_inst != null) return .rejected;
+                if (survey.ret_dispatch != null) return .rejected;
                 ret_inst = inst;
             },
             else => {
@@ -7051,6 +7313,20 @@ fn plantSurveyShape(
                         if (inst == switch_site.wrap) continue;
                     }
                 }
+                // Return-dispatch tail (see RetDispatch): a terminal bare cond matching the
+                // dispatch shape is routed as the terminal delivery; every other bare cond
+                // follows the old single-layer skip, untouched.
+                if (inst_tag == .cond_br and inst == main_body[main_body.len - 1]) {
+                    if (retDispatchOf(sema, &pt.zcu.intern_pool, inst, survey.result_ty)) |dispatch| {
+                        if (survey.ret_dispatch != null or ret_inst != null) return .rejected;
+                        survey.ret_dispatch = dispatch;
+                        dispatch_ret = dispatch.likely_ret;
+                        try routeTopInst(
+                            survey.sites.items.len, &survey.segments, &survey.pre_code, gpa, inst,
+                        );
+                        continue;
+                    }
+                }
                 if (inst_tag == .cond_br) continue;
                 // Skip single-cond wrapper blocks (same predicate as the cond_owner
                 // single-layer skip below: body holds exactly one cond_br; other-shape blocks
@@ -7077,6 +7353,39 @@ fn plantSurveyShape(
                                     );
                                     continue;
                                 }
+                            }
+                            // Trace-restore sibling of a return-dispatch tail (see
+                            // traceRestoreOf): rides the flow verbatim instead of taking
+                            // the single-layer skip, so the trace write stays exact. The
+                            // judged check must already sit in this segment (a cross-segment
+                            // check read would need a slot of its own - fail loud).
+                            if (traceRestoreOf(sema, inst)) {
+                                const restore_body = borrowBody(
+                                    sema, wrap_extra.end, wrap_extra.data.body_len,
+                                );
+                                const restore_cond = restore_body.at(0);
+                                const restore_check = datas[@intFromEnum(restore_cond)].pl_op.operand
+                                    .toIndexAllowNone() orelse return .rejected;
+                                var check_here = false;
+                                if (survey.sites.items.len == 0) {
+                                    for (survey.pre_code.items) |member| if (member == restore_check) {
+                                        check_here = true;
+                                        break;
+                                    };
+                                } else {
+                                    const cur_seg = survey.segments.items[
+                                        survey.segments.items.len - 1
+                                    ].items;
+                                    for (cur_seg) |member| if (member == restore_check) {
+                                        check_here = true;
+                                        break;
+                                    };
+                                }
+                                if (!check_here) return .rejected;
+                                try routeTopInst(
+                                    survey.sites.items.len, &survey.segments, &survey.pre_code, gpa, inst,
+                                );
+                                continue;
                             }
                             continue;
                         }
@@ -7289,6 +7598,10 @@ fn plantSurveyShape(
         });
         if (inst_tag == .@"z_call") seen_top_site = true;
         if (inst_tag == .cond_br) {
+            // Return-dispatch tail (see RetDispatch): terminal delivery, not an arm shape.
+            if (survey.ret_dispatch) |dispatch| {
+                if (dispatch.cond == inst) continue;
+            }
             if (cond_owner != null) return .rejected;
             cond_owner = inst;
             continue;
@@ -7325,6 +7638,9 @@ fn plantSurveyShape(
             break;
         };
         if (is_catch_join) continue;
+        // Trace-restore sibling of a return-dispatch tail (see traceRestoreOf): routed
+        // verbatim by the main scan, its conditional is internal flow, not an arm shape.
+        if (traceRestoreOf(sema, inst)) continue;
         const block_payload = datas[@intFromEnum(inst)].ty_pl.payload;
         const air_view = airViewOf(sema);
         const block_extra = air_view.extraData(Air.Block, block_payload);
@@ -7925,13 +8241,18 @@ fn plantSurveyShape(
             }
         }
     }
-    survey.z_ret = ret_inst orelse {
+    survey.z_ret = ret_inst orelse dispatch_ret orelse {
         log.debug("comp survey decline step=no-ret", .{});
         return .rejected;
     };
     // Tail ret must sit at the tail (first-entry fallthrough is done; isomorphic with the
-    // leaf unified tail).
-    if (main_body[main_body.len - 1] != survey.z_ret) {
+    // leaf unified tail). Return-dispatch tail: the terminal ret lives in the dispatch
+    // likely arm; the tail member is the dispatch cond itself (see RetDispatch).
+    const tail_is_dispatch = if (survey.ret_dispatch) |dispatch|
+        main_body[main_body.len - 1] == dispatch.cond
+    else
+        false;
+    if (main_body[main_body.len - 1] != survey.z_ret and !tail_is_dispatch) {
         log.debug("comp survey decline step=tail-not-ret len={d} last={d} z-ret={d} ret-inst={d}", .{
             main_body.len,
             @intFromEnum(main_body[main_body.len - 1]),
@@ -8386,7 +8707,8 @@ fn plantSurveyShape(
                         // direct link: the segment dominance gate below registers it (the
                         // ret-use branch) and places the load where it dominates the result
                         // store.
-                        if (!inside and user != survey.z_ret) return .rejected;
+                        if (!inside and user != survey.z_ret and
+                            !retDispatchRetOf(survey, user)) return .rejected;
                     },
                 }
             }
@@ -8446,11 +8768,13 @@ fn plantSurveyShape(
                     switch (tags[@intFromEnum(user)]) {
                         .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => continue,
                         .ret, .ret_safe => {
-                            if (user == survey.z_ret and is_post) continue; // Same-segment (post)
+                            if ((user == survey.z_ret or retDispatchRetOf(survey, user)) and
+                                is_post) continue; // Same-segment (post)
                             // source used directly
                             // Cross-segment source + tail ret use point -> spill registration
                             // (loads sit at last-station else heads, dominating result_store).
-                            if (user == survey.z_ret) {
+                            // The dispatch sibling ret shares the terminal delivery (see RetDispatch).
+                            if (user == survey.z_ret or retDispatchRetOf(survey, user)) {
                                 var known = false;
                                 for (survey.spill_values.items) |spill_val| if (spill_val == member) {
                                     known = true;
@@ -8483,7 +8807,9 @@ fn plantSurveyShape(
                                 // inside / post-segment val-spill registration).
                             }
                             var inside = false;
-                            for (segment) |post_member| if (post_member == user) {
+                            for (segment) |post_member| if (post_member == user or
+                                traceRestoreHolds(sema, post_member, user))
+                            {
                                 inside = true;
                                 break;
                             };
@@ -8613,7 +8939,8 @@ fn plantSurveyShape(
                     // Early segments / elsewhere -> rejected (post-segments + tail ret admitted
                     // after registration). Membership counts the early-return container's
                     // predicate chain as part of the segment it sits in (see segFlowHolds).
-                    if (user == survey.z_ret) continue;
+                    // The dispatch sibling ret shares the terminal delivery (see RetDispatch).
+                    if (user == survey.z_ret or retDispatchRetOf(survey, user)) continue;
                     var in_later = false;
                     for (site_idx..survey.segments.items.len) |j| {
                         if (segFlowHolds(sema, survey, survey.segments.items[j].items, user)) {
@@ -10279,7 +10606,8 @@ fn plantFlatSegments(
                 defer fetch_users.deinit(gpa);
                 for (survey.spill_uses.items) |fetch_use| {
                     if (fetch_use.value != spill_val) continue;
-                    if (fetch_use.user == survey.z_ret) {
+                    // The dispatch sibling ret shares the terminal delivery (see RetDispatch).
+                    if (fetch_use.user == survey.z_ret or retDispatchRetOf(survey, fetch_use.user)) {
                         try fetch_users.append(gpa, fetch_use.user);
                         continue;
                     }
@@ -10312,7 +10640,8 @@ fn plantFlatSegments(
                 defer fetch_users.deinit(gpa);
                 for (survey.spill_uses.items) |fetch_use| {
                     if (fetch_use.value != spill_mark.marker) continue;
-                    if (fetch_use.user == survey.z_ret) {
+                    // The dispatch sibling ret shares the terminal delivery (see RetDispatch).
+                    if (fetch_use.user == survey.z_ret or retDispatchRetOf(survey, fetch_use.user)) {
                         try fetch_users.append(gpa, fetch_use.user);
                         continue;
                     }

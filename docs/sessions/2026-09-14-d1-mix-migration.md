@@ -234,3 +234,35 @@ fallback，双臂无站/无控制流/无返回/无调用。实现（`z_lower.zig
 
 水位：`tests/` **417** 双模式全绿，`tests-reject/` 37 + `gaps=0`，
 `tests-bug/` **33**（32 拒收 + 1 运行失败），零崩溃。
+
+## 11. return-dispatch 尾：错误联合直接返回收敛（2026-09-14）
+
+§10 剩余 4 例中的 `zfn-erru-nested`（错误联合向上传播，非 catch）关闭：
+`return <dynamic error union>` 的 AIR 是裸 `cond_br(is_non_err(v))`，
+双臂各一个 `ret(v)`（失败臂先调普通 `returnError` 做 trace plumbing）。
+实现（`z_lower.zig`，约 340 行；谓词/门禁沿用首期手法，survey 侧一次通过）：
+
+- `RetDispatch{cond,likely_ret,unlikely_ret}` + `retDispatchOf` 只读识别
+  （终结裸 cond，值类型 == R，双臂终结 ret 同值，普通调用只许一条路）；
+- 主扫描把 dispatch 终结符当终端交付路由（`dispatch_ret` 进 `z_ret`），
+  trace-restore 兄弟块（void 单 cond 块）原样随流；
+- 7 处 `z_ret` 豁免点同步豁免 sibling ret（`retDispatchRetOf`）；
+- `traceRestoreHolds`：dominance 门把 restore 容器体内使用点视为容器同段
+  （接纳期保证被判 check 已在当前段，跨段读直接拒）。
+
+### 施工中返工一次：发射形状违反结构规则
+
+首版改写把双臂 ret 换成 store + `z_br(DONE)`，LLVM 报
+`Invalid instruction with no BB`。根因：后端 `airCondBr` 不建续接块，
+发散 cond 必须收束其外层 body（`appendCondBr` 注释：
+"re-entry arms always end with br to converge, a structural requirement"；
+`genBody` 的 cond_br 分支亦有说明）。终版收敛为 join 块
+（`block { cond(check, then=[br], else=[call?, br]) }`，即 catch 容器形状），
+terminal 交付原样存完整 error-union 值。教训：先验证发射端结构约束再写接纳
+（本次 survey 侧 300 行一次通过，发射假设错了白搭，还搭进去两轮死代码
+准入位置试错）。
+
+附带最小复现 `tests/zfn-erru-dispatch-min.zig`（单站 + `return r`）一并转正。
+
+水位：`tests/` **419** 双模式全绿，`tests-reject/` 37 + `gaps=0`，
+`tests-bug/` **32**（31 拒收 + 1 运行失败），零崩溃。
