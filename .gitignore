@@ -16,6 +16,7 @@
 # Generated shape matrix (work/tools/gen-shape-matrix.py). Derived data: the generator is
 # committed and regenerates this byte for byte, so the corpus itself never enters git and
 # never accumulates as un-triaged stock in tests-probe/.
+/tests-gen/
 
 # zig symlink (points at work/zig-src/build/stage3/bin/zig)
 /zig
