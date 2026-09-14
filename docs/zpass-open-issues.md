@@ -16,9 +16,9 @@
 
 ## 0. 当前水位
 
-### 0.1 `tests/`（422 例，forward，双模式全绿）
+### 0.1 `tests/`（423 例，forward，双模式全绿）
 
-当前水位（T2 值形状 + T1 断言对齐 + switch 流容器 + 守卫前导归一化 + 跨段尾值 + dbg 延后发射 + 嵌套早返回容器 + 臂内交付 + load-tail 交付 + **D1 混用迁移** + **spawn-meta 用例缺陷修复** + **IES 用例显式化** + **net-epoll 卫生修复** + **catch-join 首期** + **return-dispatch 尾** + **纯派生准入（表达式位首期）** + **形状矩阵 Option 4** + **void 无站臂修复**）：**422 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
+当前水位（T2 值形状 + T1 断言对齐 + switch 流容器 + 守卫前导归一化 + 跨段尾值 + dbg 延后发射 + 嵌套早返回容器 + 臂内交付 + load-tail 交付 + **D1 混用迁移** + **spawn-meta 用例缺陷修复** + **IES 用例显式化** + **net-epoll 卫生修复** + **catch-join 首期** + **return-dispatch 尾** + **纯派生准入（表达式位首期）** + **形状矩阵 Option 4** + **void 无站臂修复** + **catch 边界钉**）：**423 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
 **均为全量实测**，逐项一致；最后 +1 例 `shadowed-const-cross` 为 Debug/ReleaseFast 单例实测）。
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
@@ -205,8 +205,10 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 > 同批落地”✗）⇒ 改为 void 分支只走 `z_br(DONE)`（非 void 仍保留 ICE 兜底）⇒ **两例转 PASS**，新增钉子
 > `tests/void-result-arm-return.zig`（站臂 / 无站臂两条路都驱动）⇒ **tests 421→422**；矩阵同时定出两族
 > **未记账**形状（`if-both-arms-return`、`if-expr`）与 leaf 侧聚合结果缺口的完整类型清单，代表格入账
-> `tests-bug/leaf-aggregate-result-yield.zig` ⇒ **inbox 30→31**。验收：双模式全量 **422/422** ✓ +
-> reject 37/37 ✓ + `gaps=0` ✓ + 新在账例首错复验 ✓。基线度量（frame/actor 指令数）与发现全表见
+> `tests-bug/leaf-aggregate-result-yield.zig` ⇒ **inbox 30→31**。验收：双模式全量 **423/423** ✓ +
+> reject 37/37 ✓ + `gaps=0` ✓ + 新在账例首错复验 ✓。**F4 已定性**：catch-join 落地的是**绑定形状**，
+> **尾位置 catch 是独立的新形状**（差分实验：先绑定再返回 PASS ⇒ 边界钉 `tests/catch-bound-then-return.zig`，
+> tests 422→423）；error-union 结果类型与 catch 机制本身均非原因。基线度量（frame/actor 指令数）与发现全表见
 > `docs/discussions/2026-09-14-shape-matrix-baseline.md`。
 
 ### 0.2 在账 41 例的优先级排序（2026-09-13 初稿／2026-09-14 更新，工作量/依赖口径）

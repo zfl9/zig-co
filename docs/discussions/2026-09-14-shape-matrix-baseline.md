@@ -106,11 +106,18 @@ reject 37/37 + `gaps=0` ✓；在账例首错复验 ✓。**F5（其余 void 格
 （即**孩子**（leaf）没降下来，不是 comp 侧）。`vector` / `slice-u8` / `*const u32` 反而 PASS。
 ⇒ 与 G3 `z_yield` 族同源（`array-union-cross` 就是数组×联合），但**该族没有按类型铺开**，矩阵给出了完整清单。
 
-### F4：`catch-const` 与台账口径不符 ⚠️
+### F4：`catch-const` 与台账口径不符 ⚠️【**已定性（2026-09-14 深夜）** ✓】
 
 `catch-const--err-u32`（`return z_call child(1) catch 0;` 作 comp 尾）REJECT，而台账把 catch-join 记为**已落地**
-（`tests/zfn-const-catch.zig` 已转正）。两者形状不同（后者的站与回落不在同一容器层级），
-**需要一次口径澄清**（是"catch-join 只覆盖某一种容器布局"还是别的原因）。
+（`tests/zfn-const-catch.zig` 已转正）。**差分实验**（其余字节完全相同，只把 catch 结果先绑定再返回）：
+
+| 形状 | 结果 |
+|---|---|
+| `return z_call child(1) catch 0;`（**尾表达式 catch**） | **REJECT**（`comp plant bail site=survey`：扫描到首个体块即退出） |
+| `const bound = z_call child(1) catch 0; return bound;`（先绑定再返回） | **PASS** ⇒ 已转正为 `tests/catch-bound-then-return.zig` |
+
+⇒ 口径澄清：catch-join 落地的是**绑定形状** ✓；**尾位置 catch 是独立的新形状**（尚未记账，矩阵可复现 ✓）。
+error-union 结果类型与 catch 机制本身都**不是**原因（`tail-return--err-u32` 与上表第二行均 PASS ✓）。
 
 ### F5：`void` 结果整体是盲区
 
@@ -190,7 +197,8 @@ python3 work/tools/gen-shape-matrix.py list           # 只打印计划（不落
 1. ~~F1 的 ICE~~ ✓ **已按 (b) 修**（见 §3 F1）+ `tests/void-result-arm-return.zig` 钉子；
 2. ~~升格铁证~~ ✓ **F3 代表格已入账** `tests-bug/leaf-aggregate-result-yield.zig`（inbox 30→31）；
    F1 因已修复改为 `tests/` 正例（不入 inbox）；
-3. **F4** 的 catch 口径澄清（先取证，再决定是否记账）—— 待做；
+3. ~~F4~~ ✓ **已定性**：catch-join 落地的是**绑定形状**，**尾位置 catch 是独立的新形状**（见 §3 F4）；
+   边界钉为 `tests/catch-bound-then-return.zig`；
 4. **F5**（void 其余格：`tail-return--void`、`if-one-arm-store*--void`、`if-both-arms-store--void` 等）
    与 **F2**（已转正形状的 error-union 列）作为下一批专题候选；
 5. 然后回到 **Option 1 spike**（`wip-flat-cfg-spike`），用本矩阵的 56 格 if 族作验收面。
