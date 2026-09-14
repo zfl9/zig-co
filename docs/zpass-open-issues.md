@@ -16,9 +16,9 @@
 
 ## 0. 当前水位
 
-### 0.1 `tests/`（409 例，forward，双模式全绿）
+### 0.1 `tests/`（410 例，forward，双模式全绿）
 
-当前水位（T2 值形状 + T1 断言对齐 + switch 流容器 + 守卫前导归一化 + 跨段尾值 + dbg 延后发射 + 嵌套早返回容器 + 臂内交付 + load-tail 交付 + **D1 混用迁移** + **spawn-meta 用例缺陷修复**）：**409 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
+当前水位（T2 值形状 + T1 断言对齐 + switch 流容器 + 守卫前导归一化 + 跨段尾值 + dbg 延后发射 + 嵌套早返回容器 + 臂内交付 + load-tail 交付 + **D1 混用迁移** + **spawn-meta 用例缺陷修复** + **IES 用例显式化**）：**410 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
 **均为全量实测**，逐项一致；最后 +1 例 `shadowed-const-cross` 为 Debug/ReleaseFast 单例实测）。
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
@@ -216,9 +216,9 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 | T6 | **D1 迁移后的形状队列**（新转入 30 例） | 30 | **待逐例定性**（首错已从“设计边界”变为真实形状：多数为 marker NYI，需按形状归入 T4 各行） | 无 |
 | T5 | G5 `z_fn` 内 `@spawn` | 1（`zfn-loop-spawn-pool`；`nested-spawn-two-level` 首错现为 marker，仍归此根因） | L | **D2**（与 D1 同一张路由表） |
 | T5 | G6 cancel 回卷跳过 defer | 1 | M–L | **D3**（前置 = item 18 崩因） |
-| T7 | 杂项：~~spawn-meta 类型不一致 3~~（已清）／ inferred-errset 1（+待裁定的 `control-if-else-chain`）／ net-epoll 缺 import 3 | 4 | XS–S | 无（用例侧修复为主） |
+| T7 | 杂项：~~spawn-meta 类型不一致 3~~（已清）／ ~~inferred-errset 1~~（已显式化转正）／ net-epoll 缺 import 3 | 3 | XS–S | 无（用例侧修复为主） |
 
-**权威口径 = tests-bug 首错实测的 41 例** ✓（T1–T5 各行沿用旧台账口径，含已转正例与能力项，仅供排期参考；
+**权威口径 = tests-bug 首错实测的 40 例** ✓（T1–T5 各行沿用旧台账口径，含已转正例与能力项，仅供排期参考；
 T6 的 30 例与 T4 的 9 例存在重叠，待逐例定性后归并）。
 建议起手顺序：**T6 逐例定性（把 30 例并入 T4 形状族）→ T2（item 23）→ T2.5 → T4 逐族 → T5（待拍板）**。
 
@@ -228,8 +228,8 @@ T6 的 30 例与 T4 的 9 例存在重叠，待逐例定性后归并）。
 |---|---|
 | `tests-reject/`（37 例，reverse） | 37 REJECT / 0 其它，全绿 |
 | `tests-probe/` | 已退役（2026-09-12 分拣完毕；仅剩目录 README，无 suite 计数） |
-| `tests-bug/` | **41 例** triage inbox（D1 混用桶已关闭：32 例转正、30 例转为形状队列；spawn-meta 桶 3→0；分档计数见其 README）|
-| ↳ 首错实测（2026-09-14 迁移后 + spawn-meta 清理） | G3 marker NYI **35**（34 z_call + 1 z_yield）／ must-contain **1** ／ inferred-errset **1** ／ runfail **1** ／ net-epoll 缺 import **3** = 41 ✓ |
+| `tests-bug/` | **40 例** triage inbox（D1 混用桶已关闭：32 例转正、30 例转为形状队列；spawn-meta 桶 3→0；IES 桶→0；分档计数见其 README）|
+| ↳ 首错实测（2026-09-14 迁移后 + spawn-meta / IES 清理） | G3 marker NYI **35**（34 z_call + 1 z_yield）／ must-contain **1** ／ runfail **1** ／ net-epoll 缺 import **3** = 40 ✓ |
 | ↳ 卫生问题（待处理） | `net-epoll-{basic,errors,fanout}` 三例在 reorg 迁入时未随迁 `lib/`，现以 `unable to load 'epoll.zig'` 告终；补上该 import 后实测均为 G1（探针验证 ✓）；形状改写已完成，只剩 import 本身 |
 
 ---
@@ -537,6 +537,9 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
     `must contain` 名单（24，blessed）：basic-done, basic-params, basic-return, basic-spawn, const-deref-binding, mixed-yield-zcall-defer-cross, multi-comptime-param-cross, nested-3level-nosusp, nested-3level-nosusp-b, nested-5level-yield-cross, nested-generic-cross-double-append, nested-generic-cross-nodefer, nested-generic-cross-nopanic, nested-generic-cross-only-inner, nested-generic-cross-only-outer, plain-call-generic-anytype-cross, spin-handshake-poll, stress-deep-chain, stress-yield-zcall-mix-cross, zcall-seq-order, zfn-comptime-type-zcall-cross, zfn-loop-plain-call, zfn-loop-spawn-pool, zfn-loop-std-call。
     `z_call marker` 名单（17）：branch-promote-if-else, cancel-in-loop, control-loop-continue-label, control-while-opt-iter, errdefer-cancel-cross, inlinefor-zcall, labeled-block-break-zcall, multi-task-loop-zcall, net-retry, net-timeout-cancel, opt-if-capture-orelse, shadowed-const-cross, taggedunion-local-cross, task-pointer, zcall-in-if-return, zcall-switch-enum-payload。
     （2026-09-12 更新：zcall-nested-3depth、zcall-post-early-ret-cross 已修复转正迁出；authoritative 名单见 tests-bug/README。）
+    （2026-09-14 更新：本表是 phase-2 当时的快照，**已不反映现状** —— `z_fn cannot mix` 62→**0**（D1 裁定 A：
+    62 例等价改写，32 转正 / 30 转形状队列）、`@spawn target must return ResultType` 3→**0**（用例 meta 漂移，已修）、
+    `z_call marker` →**34**（G1 改写后显形）；现行权威口径见 §0.3 与 tests-bug/README。）
     `z_yield marker`（8）：array-union-cross, asm-cross, atomic-store-cross, cancel-basic,
     opt-opt-ptr-cross, optional-ptr-cross, vector-shuffle-splat, zfn-erru-cancel。
     `z_resume marker`（2）：stress-100-tasks, task-alloc-count。
@@ -673,6 +676,10 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
      `sema.fail("z_fn with inferred error set is not supported yet")`。这不是产品 bug 而是**有意的显式
      限制**（源码注释：“IES resolution / union semantics are Sema core, unsupported for now, explicit
      error, no half-baked states”），且用户侧有廉价等价写法——把错误集写出来即可。
+     **（2026-09-14 更新）该限制已写入 spec §1.1**（“返回类型 R 必须原型期可解析 ⇒ `!T` 不支持（编译错）”，
+     含原因：推断集要等体分析 ⇒ 循环依赖 + 自 spawn 死锁）；本文自此只留实现计划与状态，规则归 spec。
+     同日最后一例依赖它的 forward 用例 `control-if-else-chain` 显式化为 `error{}!u8` 后**直接通过并转正** ⇒
+     forward 语料再无需求驱动项（实施急迫性下降；`tests-reject/` 的三钉保留作 tentative NYI 钉）。
      因此 tests-bug 的 G4 三例（`zfn-errunion-anytype-cross`、`zfn-errunion-comptime-type-cross`、
      `zfn-fs-write`）于本日**移入 tests-reject 作 tentative NYI 钉**（加 `rej-` 前缀，见该 suite README
      的 Tentative 段）；其中 `tests/zfn-fs-write.zig`（显式 `anyerror!void`）已实测绿：**z_fn 内做真实的
