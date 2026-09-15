@@ -407,6 +407,28 @@ reason=fault-injection probe` ✓；随后回退注入并重建，版本指纹�
 **开关状态** ✓：本提交内 `enable_flat_cfg_spike = true`（spike 分支开发中，探针只打日志、不改变
 准入与发射）；评估/收尾前必须置 false 并重跑验收链（置 false 后该 Part 属 comptime-dead，行为逐字节不变）。
 
+### 1.14 S2 前置侦察（2026-09-15）
+
+**首靶为何卡住**：`if-both-arms-return--u32` 在 survey 的 `no-ret` 门被拒（`z_lower.zig:8511`）——
+survey 假定“函数尾部有一个顶层 `ret`”作为结果投递点；该形状的两个 `ret` 都在臂内，顶层没有。
+`if-one-arm-store--u64` 则先在 `load-tail` 门被拒（`arm-count count=1`）。这两处正是“按形状/按位置”
+的假定，计划发射器把它们换成“每个体的终止符就地处理”。
+
+**S2 需要三件事**（工作量集中处）：
+
+1. **每体终止符**：`ret`/`ret_safe` ⇒ 写结果指针 + `z_br(DONE)`（void 直接跳）；`cond_br` ⇒
+   `z_condbr(cond, then体标签, else体标签)`；`br`/`break`/`continue` ⇒ `z_br(目标体标签)`。
+2. **站切法**（复用 `compChildCall`，`z_lower.zig:3650`）：`[参数打包][child call(users + 3 hidden:
+   task/result/null)][pc := z_labeladdr(resume_id)-z_labeladdr(0) 截 u32][z_br(EXIT)]`，随后
+   `z_label(resume_id)` 续接；序列与 `plantFlatSegments`（`:10851`）/`plantFrontAssemble`（`:10104`）
+   的现有站点发射同构，需抽公共 helper（设计 §3 已预见）。
+3. **投递与跨站值**：投递臂（`child_r_ty == result_ty` 且臂直接 `return z_call`）把**函数结果指针**交给
+   子任务（既有 `arm_site.delivers`/`carrier_result` 同款）；非投递的跨站使用者一律进帧槽（复用
+   `ctx.spill_base` 与既有 spill 机制，保守版全槽化 ✓）。
+
+**接线** ✓：门开时先试 `flatCfgEmitPlan`，返回 `false` 回落既有流水线 ⇒ 不支持形状零影响。
+**首绿判据** ✓：矩阵 `if-both-arms-return--u32` 由 reject 转 PASS，且 423 与其余 155 格不变。
+
 ---
 
 ## 2. 设计（S1′ 阶段的发射器；其前置 S0 见 §1.6）
@@ -517,7 +539,8 @@ cont_label:                                                              // R �
   1. **①发射端 verifier 先行** ✓ —— **已完成 2026-09-15**，落地 + 验收 + 可失败证明见 §1.12.1 ✓；
      设计 + 前件清单见 §1.12 ✓；
   2. **②if 族垂直切片**（进行中）✓：**S1 计划层骨架已完成 2026-09-15**（§1.13：97 行，`tests/` 200 探针
-     + 矩阵 156/156，audit 失败 0 ⇒ 瓶颈在发射层）；下一步 **S2 扁平发射主循环**，首靶
+     + 矩阵 156/156，audit 失败 0 ⇒ 瓶颈在发射层）；**S2 侦察已完成**（§1.14：`no-ret` 门 `:8511`、
+     站切法序列 `:10851`/`:10104`、`compChildCall` `:3650`）；下一步 = S2 发射主循环，首靶
      `if-both-arms-return--u32` ✓；验收面 = 矩阵 if 族 56 格 + 手写 423 例不回退 ✓；
      度量 = 绿格数 / `metrics.tsv`（帧字节、actor 指令数）✓ / 可删旧形状行数 ✓；
   3. **③按度量决定**是否铺到 loop / switch / nested ✓（预算 ~400–700 行 ✓）。
