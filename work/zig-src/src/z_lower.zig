@@ -699,6 +699,106 @@ const FrameLayout = struct {
     }
 };
 
+/// Frame access material shared by every body kind: the cast frame pointer, the program
+/// counter slot pointer and the dispatch base address. Synthesis only; placement in the
+/// emitted body stays with the caller (the leaf assembles the parts after the entry label,
+/// the compositor paths append them at the body head), because the shape-driven rewrites
+/// around them interleave with their own body's decisions.
+const FrameAccess = struct {
+    casted_idx: Air.Inst.Index,
+    pc_ptr_idx: Air.Inst.Index,
+    base_idx: Air.Inst.Index,
+};
+
+fn emitFrameAccess(
+    writer: *LowerWriter,
+    frame_ptr_ref: Air.Inst.Ref,
+    frame_arg_ref: Air.Inst.Ref,
+    u32_ptr_ref: Air.Inst.Ref,
+    usize_ref: Air.Inst.Ref,
+) Zcu.SemaError!FrameAccess {
+    const casted_idx = try writer.appendBitcast(frame_ptr_ref, frame_arg_ref);
+    const pc_ptr_idx = try writer.appendFieldPtr(u32_ptr_ref, casted_idx.toRef(), z_frame_field_pc);
+    const base_idx = try writer.appendZLabelAddr(0, usize_ref);
+    return .{ .casted_idx = casted_idx, .pc_ptr_idx = pc_ptr_idx, .base_idx = base_idx };
+}
+
+/// One frame parameter load: the slot pointer plus the load, the unit both the leaf and the
+/// compositor hand to their operand rewriter (the rewriter stays per body kind because each
+/// one decides which uses are live and what a failed rewrite means).
+const ParamLoad = struct {
+    field_ptr: Air.Inst.Index,
+    load: Air.Inst.Index,
+};
+
+fn emitParamLoad(
+    pt: Zcu.PerThread,
+    writer: *LowerWriter,
+    casted_idx: Air.Inst.Index,
+    arg_inst: Air.Inst.Index,
+    field: u32,
+) Zcu.SemaError!ParamLoad {
+    const arg_ty = dataOf(writer.sema, arg_inst).arg.ty.toType();
+    const arg_ref = Air.internedToRef(arg_ty.toIntern());
+    const arg_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(arg_ty)).toIntern());
+    const field_ptr = try writer.appendFieldPtr(arg_ptr_ref, casted_idx.toRef(), field);
+    const param_load = try writer.appendLoad(arg_ref, field_ptr.toRef());
+    return .{ .field_ptr = field_ptr, .load = param_load };
+}
+
+/// Non-void result location: unwrap the hidden result argument (`?*anyopaque`) and cast it
+/// to `*R`. Derived once at the entry, so it stays valid across resumes.
+const ResultPointer = struct {
+    ref: Air.Inst.Ref,
+    insts: [2]Air.Inst.Index,
+};
+
+fn emitResultPointer(
+    pt: Zcu.PerThread,
+    writer: *LowerWriter,
+    anyopaque_ptr_ref: Air.Inst.Ref,
+    result_arg_ref: Air.Inst.Ref,
+    result_ty: Type,
+) Zcu.SemaError!ResultPointer {
+    const optional_value = try writer.appendOptionalPayload(anyopaque_ptr_ref, result_arg_ref);
+    const result_ptr_cast = try writer.appendBitcast(
+        Air.internedToRef((try pt.singleMutPtrType(result_ty)).toIntern()),
+        optional_value.toRef(),
+    );
+    return .{ .ref = result_ptr_cast.toRef(), .insts = .{ optional_value, result_ptr_cast } };
+}
+
+/// Entry dispatch material: load the program counter, widen it, compute the resume address
+/// and dispatch through the indirect branch table. The label that follows the dispatch is
+/// the caller's (first entry lands on label 0); arm shapes derive a fresh counter pointer
+/// and pass it here instead of the prologue one.
+const EntryDispatch = struct {
+    pc_idx: Air.Inst.Index,
+    pc_wide_idx: Air.Inst.Index,
+    jump_target_idx: Air.Inst.Index,
+    dispatch_idx: Air.Inst.Index,
+};
+
+fn emitEntryDispatch(
+    writer: *LowerWriter,
+    pc_ptr_ref: Air.Inst.Ref,
+    base_ref: Air.Inst.Ref,
+    u32_ref: Air.Inst.Ref,
+    usize_ref: Air.Inst.Ref,
+    dispatch_ids: []const u32,
+) Zcu.SemaError!EntryDispatch {
+    const pc_idx = try writer.appendLoad(u32_ref, pc_ptr_ref);
+    const pc_wide_idx = try writer.appendIntcast(usize_ref, pc_idx.toRef());
+    const jump_target_idx = try writer.appendAdd(base_ref, pc_wide_idx.toRef());
+    const dispatch_idx = try writer.appendZIndirectBr(jump_target_idx.toRef(), dispatch_ids);
+    return .{
+        .pc_idx = pc_idx,
+        .pc_wide_idx = pc_wide_idx,
+        .jump_target_idx = jump_target_idx,
+        .dispatch_idx = dispatch_idx,
+    };
+}
+
 /// Census markers and register at the end of analyzeFnBodyInner; straight-line leaf rewrite.
 pub fn zLowerFnBody(
     pt: Zcu.PerThread,
@@ -2893,9 +2993,10 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // hoisted to the top level (LLVM dominance load-bearing: entry defs dominate the
     // whole function, cross-block references legal); the per-pass dispatch
     // (load/intcast/add/indirectbr) stays inside the entry block.
-    const casted_idx = try writer.appendBitcast(frame_ptr_ref, frame_ref);
-    const pc_ptr_idx = try writer.appendFieldPtr(u32_ptr_ref, casted_idx.toRef(), z_frame_field_pc);
-    const base_idx = try writer.appendZLabelAddr(0, usize_ref);
+    const frame_access = try emitFrameAccess(&writer, frame_ptr_ref, frame_ref, u32_ptr_ref, usize_ref);
+    const casted_idx = frame_access.casted_idx;
+    const pc_ptr_idx = frame_access.pc_ptr_idx;
+    const base_idx = frame_access.base_idx;
     // param loads (once at top level; params are immutable, reloading on resume harmless;
     // synthesized unconditionally after deliveness - dead loads are LLVM-DCE's backstop,
     // saving a whole-AIR find scan per round; the comp side was unconditional all along,
@@ -2906,12 +3007,9 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         var walker = RefWalker{ .sema = sema };
         for (user_args.items, 0..) |arg_inst, param_idx| {
             const field: u32 = @intCast(param_idx + 1);
-            const arg_ty = dataOf(sema, arg_inst).arg.ty.toType();
-            const arg_ref = Air.internedToRef(arg_ty.toIntern());
-            const arg_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(arg_ty)).toIntern());
-            const field_ptr = try writer.appendFieldPtr(arg_ptr_ref, casted_idx.toRef(), field);
-            const param_load = try writer.appendLoad(arg_ref, field_ptr.toRef());
-            try param_loads.append(gpa, field_ptr);
+            const param = try emitParamLoad(pt, &writer, casted_idx, arg_inst, field);
+            const param_load = param.load;
+            try param_loads.append(gpa, param.field_ptr);
             try param_loads.append(gpa, param_load);
             // Rewrite uses arg->load (full flat scan; no appends inside the walker, slices
             // stable).
@@ -2934,13 +3032,15 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     var result_ptr_ref: ?Air.Inst.Ref = null;
     var result_ptr_insts: [2]Air.Inst.Index = undefined;
     if (result_ty != .void_type) {
-        const optional_value = try writer.appendOptionalPayload(anyopaque_ptr_ref, result_arg.toRef());
-        const result_ptr_cast = try writer.appendBitcast(
-            Air.internedToRef((try pt.singleMutPtrType(Type.fromInterned(result_ty))).toIntern()),
-            optional_value.toRef(),
+        const result = try emitResultPointer(
+            pt,
+            &writer,
+            anyopaque_ptr_ref,
+            result_arg.toRef(),
+            Type.fromInterned(result_ty),
         );
-        result_ptr_ref = result_ptr_cast.toRef();
-        result_ptr_insts = .{ optional_value, result_ptr_cast };
+        result_ptr_ref = result.ref;
+        result_ptr_insts = result.insts;
     }
     // Materialization (resume_mat): resume head currently-loads inside plantEmitResumeHead (see
     // ZYieldMat). Dispatch material (pc load/intcast/add): rebuilt inside the entry
@@ -3012,10 +3112,14 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // Entry material: pc load/intcast/add (inside the entry zone, the linear section at
     // the main body head; first entry executes by fall-through, indirectbr jumps away
     // after dispatch - later sections enter only through dispatch).
-    const z_pc_idx = try writer.appendLoad(u32_ref, pc_ptr_idx.toRef());
-    const z_pc_wide_idx = try writer.appendIntcast(usize_ref, z_pc_idx.toRef());
-    const z_jump_target = try writer.appendAdd(base_idx.toRef(), z_pc_wide_idx.toRef());
-    const z_dispatch_idx = try writer.appendZIndirectBr(z_jump_target.toRef(), dispatch_ids.items);
+    const dispatch = try emitEntryDispatch(
+        &writer,
+        pc_ptr_idx.toRef(),
+        base_idx.toRef(),
+        u32_ref,
+        usize_ref,
+        dispatch_ids.items,
+    );
     // base address-taking (entry dispatch addend; labeled by the first z_label(0), see
     // assembly).
     const z_base_addr = try writer.appendZLabelAddr(0, usize_ref);
@@ -3353,7 +3457,9 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // Entry zone: [pc load, intcast, add, indirectbr] (dispatch; immediately followed
     // by the first label, label 0).
     _ = z_base_addr;
-    try z_main.appendSlice(gpa, &.{ z_pc_idx, z_pc_wide_idx, z_jump_target, z_dispatch_idx });
+    try z_main.appendSlice(gpa, &.{
+        dispatch.pc_idx, dispatch.pc_wide_idx, dispatch.jump_target_idx, dispatch.dispatch_idx,
+    });
     try z_main.append(gpa, z_entry_label);
     // Expand orig in place (straight-line suspend points one by one: numbers from
     // resume_id_of, chains synthesized live).
@@ -6366,14 +6472,19 @@ fn lowerCompLoopBodyFast(
         }
     }
     // prologue (isomorphic with the main road): casted/pc_ptr/base + dispatch + label0.
-    const casted_idx = try writer.appendBitcast(frame_ptr_ref, frame_aref);
-    const pc_ptr_idx = try writer.appendFieldPtr(u32_ptr_ref, casted_idx.toRef(), z_frame_field_pc);
-    const base_idx = try writer.appendZLabelAddr(0, usize_ref);
+    const frame_access = try emitFrameAccess(&writer, frame_ptr_ref, frame_aref, u32_ptr_ref, usize_ref);
+    const casted_idx = frame_access.casted_idx;
+    const pc_ptr_idx = frame_access.pc_ptr_idx;
+    const base_idx = frame_access.base_idx;
     try z_main.appendSlice(gpa, &.{ casted_idx, pc_ptr_idx, base_idx });
-    const z_pc_idx = try writer.appendLoad(u32_ref, pc_ptr_idx.toRef());
-    const z_pc_wide_idx = try writer.appendIntcast(usize_ref, z_pc_idx.toRef());
-    const z_jump_target = try writer.appendAdd(base_idx.toRef(), z_pc_wide_idx.toRef());
-    const z_dispatch_idx = try writer.appendZIndirectBr(z_jump_target.toRef(), dispatch_ids.items);
+    const dispatch = try emitEntryDispatch(
+        &writer,
+        pc_ptr_idx.toRef(),
+        base_idx.toRef(),
+        u32_ref,
+        usize_ref,
+        dispatch_ids.items,
+    );
     // var framing rewrite (isomorphic with main-road params-take-frame: old alloc ->
     // entry slot pointer, full flat replacement). field_ptr must land before dispatch (entry
     // zone): definitions after dispatch don't dominate resume 1 which resume jumps to directly
@@ -6398,7 +6509,9 @@ fn lowerCompLoopBodyFast(
             }
         }
     }
-    try z_main.appendSlice(gpa, &.{ z_pc_idx, z_pc_wide_idx, z_jump_target, z_dispatch_idx });
+    try z_main.appendSlice(gpa, &.{
+        dispatch.pc_idx, dispatch.pc_wide_idx, dispatch.jump_target_idx, dispatch.dispatch_idx,
+    });
     try z_main.append(gpa, try writer.appendZLabel(0));
     // Replay var init (once on first entry after label0; resume pc>=1 jumps straight to
     // Resume 1 past this, semantics conserved).
@@ -9369,9 +9482,10 @@ fn plantPrepare(
     }
     // prologue (isomorphic with leaf): casted/pc_ptr/base + param stores/loads + dispatch
     // + label0.
-    const casted_idx = try writer.appendBitcast(frame_ptr_ref, frame_aref);
-    const pc_ptr_idx = try writer.appendFieldPtr(u32_ptr_ref, casted_idx.toRef(), z_frame_field_pc);
-    const base_idx = try writer.appendZLabelAddr(0, usize_ref);
+    const frame_access = try emitFrameAccess(writer, frame_ptr_ref, frame_aref, u32_ptr_ref, usize_ref);
+    const casted_idx = frame_access.casted_idx;
+    const pc_ptr_idx = frame_access.pc_ptr_idx;
+    const base_idx = frame_access.base_idx;
     try z_main.appendSlice(gpa, &.{ casted_idx, base_idx }); // Missing piece filled back,
     // isomorphic with leaf
     // Arm shape: pc freshly derived inside the suspend arm instead; pc_ptr never enters
@@ -9386,13 +9500,15 @@ fn plantPrepare(
     if (survey.result_ty.toIntern() != .void_type and
         (survey.arm_sites.items.len == 0 or survey.sites.items.len > 0)) {
         const result_arg_ref = survey.result_arg orelse return false; // Before appends, rollbackable
-        const optional_value = try writer.appendOptionalPayload(anyopaque_ptr_ref, result_arg_ref.toRef());
-        const result_ptr_cast = try writer.appendBitcast(
-            Air.internedToRef((try pt.singleMutPtrType(survey.result_ty)).toIntern()),
-            optional_value.toRef(),
+        const result = try emitResultPointer(
+            pt,
+            writer,
+            anyopaque_ptr_ref,
+            result_arg_ref.toRef(),
+            survey.result_ty,
         );
-        result_ptr_ref = result_ptr_cast.toRef();
-        try z_main.appendSlice(gpa, &.{ optional_value, result_ptr_cast });
+        result_ptr_ref = result.ref;
+        try z_main.appendSlice(gpa, &result.insts);
     }
     // Non-void station results take stack allocs (prologue top level dominates the whole
     // function; exact R). Pre-driven stations skip allocs: children write frame slots
@@ -9417,12 +9533,9 @@ fn plantPrepare(
             param_idx += 1;
             if (param_idx > survey.user_count) break;
             const field: u32 = param_idx; // param slot = ordinal (pc takes 0)
-            const arg_ty = dataOf(sema, arg_inst).arg.ty.toType();
-            const arg_ref = Air.internedToRef(arg_ty.toIntern());
-            const arg_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(arg_ty)).toIntern());
-            const field_ptr = try writer.appendFieldPtr(arg_ptr_ref, casted_idx.toRef(), field);
-            const param_load = try writer.appendLoad(arg_ref, field_ptr.toRef());
-            try z_main.appendSlice(gpa, &.{ field_ptr, param_load });
+            const param = try emitParamLoad(pt, writer, casted_idx, arg_inst, field);
+            const param_load = param.load;
+            try z_main.appendSlice(gpa, &.{ param.field_ptr, param_load });
             const inst_count: u32 = @intCast(sema.air_instructions.len);
             for (0..inst_count) |j| {
                 const user: Air.Inst.Index = @enumFromInt(j);
@@ -9577,9 +9690,6 @@ fn plantPrepare(
         try z_main.append(gpa, done_pc_field);
         break :blk done_pc_field.toRef();
     };
-    const z_pc_idx = try writer.appendLoad(u32_ref, disp_pc_ptr);
-    const z_pc_wide_idx = try writer.appendIntcast(usize_ref, z_pc_idx.toRef());
-    const z_jump_target = try writer.appendAdd(base_idx.toRef(), z_pc_wide_idx.toRef());
     // dispatch table = [0, resume 1..N, EXIT, DONE] (resume id = k; numbering
     // isomorphic with leaf, degenerating to a straight single station when N = 1).
     // In-arm shape N = arm site count (2), resume id = arm order + 1 (then = 1,
@@ -9629,10 +9739,19 @@ fn plantPrepare(
     // below; pc never takes them).
     const z_resume_select_id: u32 = z_station_count + 5 + @as(u32, @intCast(survey.pre_station_count)); // R_sel entry
     const z_sink_id: u32 = z_station_count + 6 + @as(u32, @intCast(survey.pre_station_count)); // arm-done join point
-    const z_dispatch_idx = try writer.appendZIndirectBr(z_jump_target.toRef(), dispatch_ids.items);
+    const dispatch = try emitEntryDispatch(
+        writer,
+        disp_pc_ptr,
+        base_idx.toRef(),
+        u32_ref,
+        usize_ref,
+        dispatch_ids.items,
+    );
     const z_base_addr = try writer.appendZLabelAddr(0, usize_ref);
     _ = z_base_addr;
-    try z_main.appendSlice(gpa, &.{ z_pc_idx, z_pc_wide_idx, z_jump_target, z_dispatch_idx });
+    try z_main.appendSlice(gpa, &.{
+        dispatch.pc_idx, dispatch.pc_wide_idx, dispatch.jump_target_idx, dispatch.dispatch_idx,
+    });
     try z_main.append(gpa, try writer.appendZLabel(0));
     // Expansion CONT label base (starts after S_END; static jumps never enter the dispatch
     // dispatch_ids table; arm shapes zero-use zero-overhead).
