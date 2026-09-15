@@ -263,3 +263,26 @@ LLVM ERROR: Instruction does not dominate all uses!
   发射**成功**但 `zassert: dangling operand ref %10` at `add_safe %43` ✓（乱序 ✗）⇒ comp 回退 ⇒ 报 TODO ✗。
   该形状**两条路都不支持** ✓（不是回归 ✓，旧 comp 面同样拒 ✓），且矩阵未覆盖（`loop-body` 场景的 loop 是 void ✓）。
 * **下一片** ✓：② `child-ty`（comp 异型站结果 ✓）⇒ ③ `yield-value`（resume head ✓）⇒ ④ 单臂容器 ✓。
+
+**2026-09-15 夜（续五）：站结果的通用消费（尝试 ✓ 已回退 ✗，入口已定 ✓）**
+
+* **归因修正 ✓**：矩阵剩余 7 格**不是** `child-ty` ✗，而是**站结果被“非投递形状”消费** ✓。实証
+  （`tests-gen/if-expr--err-u32.zig` 的 `worker` ✓，`--verbose-air` ✓）：
+  ```
+  %6 = block(error{ErrA}!u32, { %13 = cond_br(%0, { %10 = z_call(...); %11 = br(%6, %10) }, { %12 = br(%6, <1>) }) })
+  %17 = is_non_err(%6)   %25 = is_non_err(%6)   %26 = ret_safe(%6)   %28 = ret_safe(%6)
+  ```
+  ⇒ `%6` 是**值块**（if 表达式结果 ✓），发射器**不落块本体** ✗ ⇒ `is_non_err(%6)` 引用悬空 ✗
+  （`zassert: dangling operand ref %6` at `is_non_err %17` ✓）⇒ comp 回退 ⇒ 报 TODO ✗。
+* **尝试的设计 ✓**（与 spill 同构 ✓）：**值块槽 + 使用处 load** ✓ —— 对每个 `value_blocks` 项，
+  把它**每一个使用者**重写为该使用处的 `load`（记入 `use_loads` ✓），并删掉随后变成死路的 `ret` 块分支 ✓。
+* **实测 ✓**：手写 **424/424** ✓（Debug ✓，机制在既有形状上无误 ✓），但矩阵 **149 → 136** ✗：
+  `switch-arms` **整族 14 格**回退 ✗ + 2 例 **crash** ✗（`block-break--err-u32` / `if-expr--err-u32` ✓）。
+  * switch 族根因已定位 ✓：`switch` 臂**自己**处理“块操作数”（`blockPtr` + 槽 load ✓），
+    而重写已在使用处放了 load ⇒ 臂内分支成死路并落进 `body-walk-switch-operand` ✗；删该死分支后**仍拒** ✗（decline 点转移 ✗，未再定位 ✓）。
+  * 2 例 crash 说明该机制在这些形状下发出的 AIR 会让 LLVM 后端炸 ✗（未定位 ✓）。
+* **已回退** ✓：源码 = `82e7ed85` ✓，复验 **424/424** ✓ + 矩阵 **`149/7/0`** ✓。
+* **下一片的正确入口（结论 ✓）**：把“容器本体不被落、其值只能经槽”统一到一处 ✓ ——
+  值块 / `loop` / 站三类“非落指令”的**每个使用者**走同一套“使用处 load” ✓，**同时**把 `switch` / `cond_br` / `br` / `ret`
+  四处臂内的专用块处理分支**删干净** ✓（否则旧路残留会把新路重新拒掉 ✗，本轮已实证 ✗）。这是跳站点的小重构 ✓，单独切片（M ✓）。
+  另：`switch (z_call ...)` 的“块操作数”即属此类 ✓（`switch-arms` 14 格至今靠臂内专用分支 ✓）。

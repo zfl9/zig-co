@@ -44,6 +44,12 @@
   关键陷阱已钉 ✓：`while (true)` 类循环类型是 `noreturn` ✓ ⇒ 值槽准入必须用 `isValueCarrier`（`.void`/`.noreturn` 都不是值 ✓）。
   新增已登记 NYI ✗：**产值的 loop + 站 `break`**（发射乱序 ⇒ `zassert` 回退 ✓，两条路均不支持 ✓）。
   **下一片 = ② `child-ty`** ✓（矩阵剩余 7 格全是 `--err-u32` 族 ✓）。
+  ⓢ **站结果的通用消费**（= 矩阵剩余 7 格的真因 ✓，**归因已修正** ✗：不是 `child-ty` ✗）：
+  站结果被 `is_non_err` / `unwrap_*` 等**非投递形状**消费时 ✗，发射器不落块本体 ⇒ 引用悬空 ✗（`zassert` ✓）。
+  试验过“值块槽 + 使用处 load” ✓（与 spill 同构 ✓）：手写 424/424 ✓ 但矩阵 **149 → 136** ✗
+  （`switch-arms` 14 格回退 ✗ + 2 crash ✗）⇒ **已回退** ✓（见 §9 续五 ✓）。
+  **正确入口 ✓**：值块 / `loop` / 站三类“非落指令”的使用者**统一**走使用处 load ✓，**并同时删掉**
+  `switch`/`cond_br`/`br`/`ret` 四处臂内的专用块分支 ✓（旧路残留会重新拒掉新路 ✗）。M 级 ✓。
   ① loop 整族 + `order-walk`（14 格 ✓）；② `child-ty`（comp 异型站结果 ✓）；③ `yield-value`（resume head ✓）；
   ④ 单臂容器（旧路 `arm-count count=1` ✓）；⑤ 全覆盖后：删 `lowerLeaf` + 旧 comp 面 ⇒ 单一 `FrameLayout` 构造器
   ⇒ 关 `enable_flat_cfg_spike` 复跑全链路 ✓。
