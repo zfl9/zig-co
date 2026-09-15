@@ -13737,6 +13737,14 @@ const MarkerTarget = union(enum) {
     block: Air.Inst.Index,
 };
 
+/// Live body handle for a survey body id; body 0 is the main body, every other body reads
+/// back through its owner. Returns a handle, never a slice: callers iterate with `cursor()` so
+/// appends cannot dangle the iteration.
+fn flatCfgBodyRef(sema: *const Sema, survey: *const CfgSurvey, body_id: u32) ?BodyRef {
+    if (body_id == 0) return bodyRefOf(sema, airViewOf(sema).getMainBody());
+    return surveyBodyMembers(sema, survey, body_id);
+}
+
 /// Recursive emission over a plan. One walk covers every body the plan can hold: `block`
 /// bodies inline, `cond_br` arms as branches, stations cut at each marker, and `br`/`ret`
 /// handing the value to the shared result location. A shape that would need a second value
@@ -13785,10 +13793,8 @@ const FlatCfgEmitter = struct {
         return null;
     }
 
-    fn membersOf(self: *FlatCfgEmitter, body_id: u32) ?[]const Air.Inst.Index {
-        if (body_id == 0) return airViewOf(self.sema).getMainBody();
-        const members = surveyBodyMembers(self.sema, self.cfg_survey, body_id) orelse return null;
-        return members.get();
+    fn bodyRef(self: *FlatCfgEmitter, body_id: u32) ?BodyRef {
+        return flatCfgBodyRef(self.sema, self.cfg_survey, body_id);
     }
 
     fn emitLabel(self: *FlatCfgEmitter, id: u32) Zcu.SemaError!void {
@@ -13882,14 +13888,11 @@ const FlatCfgEmitter = struct {
 
     fn emitBody(self: *FlatCfgEmitter, body_id: u32, join: ?u32) Zcu.SemaError!bool {
         if (body_id != 0) try self.emitLabel(self.plan.body_label.items[body_id]);
-        const members_src = self.membersOf(body_id) orelse return false;
-        // Emitting grows `air_extra`, which can move the slice the survey hands back; copy the
-        // members first so the loop reads stable indices.
-        var members_owned: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-        defer members_owned.deinit(self.gpa);
-        try members_owned.appendSlice(self.gpa, members_src);
-        const members = members_owned.items;
-        for (members) |inst| {
+        const members = self.bodyRef(body_id) orelse return false;
+        // Emitting grows `air_extra`; the cursor re-derives the body base on every read, so the
+        // loop never holds a borrowed slice across an append.
+        var members_cursor = members.cursor();
+        while (members_cursor.next()) |inst| {
             switch (tagOf(self.sema, inst)) {
                 .arg => {},
                 // A debug record that names a value has no code and would dangle once the
@@ -14132,14 +14135,12 @@ fn flatCfgEmitPlan(
         site_of.deinit(gpa);
     }
     for (cfg_survey.bodies.items, 0..) |_, body_id| {
-        const members = if (body_id == 0)
-            main
-        else
-            (surveyBodyMembers(sema, &cfg_survey, @intCast(body_id)) orelse {
-                log.debug("flat cfg decline step=body-members body={d}", .{body_id});
-                return false;
-            }).get();
-        for (members) |inst| {
+        const members = flatCfgBodyRef(sema, &cfg_survey, @intCast(body_id)) orelse {
+            log.debug("flat cfg decline step=body-members body={d}", .{body_id});
+            return false;
+        };
+        var member_cursor = members.cursor();
+        while (member_cursor.next()) |inst| {
             if (tagOf(sema, inst) != .@"z_call") continue;
             const site = try decodeStationSite(pt, sema, inst) orelse {
                 log.debug("flat cfg decline step=decode", .{});
@@ -14180,11 +14181,9 @@ fn flatCfgEmitPlan(
             var target: ?MarkerTarget = null;
             var uses: u32 = 0;
             for (cfg_survey.bodies.items, 0..) |_, body_id| {
-                const members = if (body_id == 0)
-                    main
-                else
-                    (surveyBodyMembers(sema, &cfg_survey, @intCast(body_id)) orelse continue).get();
-                for (members) |inst| {
+                const members = flatCfgBodyRef(sema, &cfg_survey, @intCast(body_id)) orelse continue;
+                var member_cursor = members.cursor();
+                while (member_cursor.next()) |inst| {
                     const tag = tagOf(sema, inst);
                     const operand_ref: Air.Inst.Ref = switch (tag) {
                         .br => dataOf(sema, inst).br.operand,
@@ -14208,11 +14207,9 @@ fn flatCfgEmitPlan(
             try marker_target.put(gpa, marker.*, target.?);
         }
         for (cfg_survey.bodies.items, 0..) |_, body_id| {
-            const members = if (body_id == 0)
-                main
-            else
-                (surveyBodyMembers(sema, &cfg_survey, @intCast(body_id)) orelse continue).get();
-            for (members) |inst| {
+            const members = flatCfgBodyRef(sema, &cfg_survey, @intCast(body_id)) orelse continue;
+            var member_cursor = members.cursor();
+            while (member_cursor.next()) |inst| {
                 if (tagOf(sema, inst) != .block) continue;
                 if (dataOf(sema, inst).ty_pl.ty.toType().toIntern() == .void_type) continue;
                 try value_blocks.append(gpa, inst);
