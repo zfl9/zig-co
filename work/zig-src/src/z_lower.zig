@@ -13730,6 +13730,13 @@ fn flatCfgPlanAudit(sema: *const Sema, plan: *const FlatPlan, cfg_survey: *const
     return null;
 }
 
+/// Where a station's result value lands. A `ret` reads the function result location, while a
+/// `br` into a value `block` reads that block's own frame slot.
+const MarkerTarget = union(enum) {
+    result,
+    block: Air.Inst.Index,
+};
+
 /// Recursive emission over a plan. One walk covers every body the plan can hold: `block`
 /// bodies inline, `cond_br` arms as branches, stations cut at each marker, and `br`/`ret`
 /// handing the value to the shared result location. A shape that would need a second value
@@ -13756,6 +13763,8 @@ const FlatCfgEmitter = struct {
     /// are local to the flat body and never enter the dispatch table.
     next_label: u32,
     site_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, ZSite),
+    block_slot: *const std.AutoHashMapUnmanaged(Air.Inst.Index, u32),
+    marker_target: *const std.AutoHashMapUnmanaged(Air.Inst.Index, MarkerTarget),
     body: std.ArrayListUnmanaged(Air.Inst.Index),
 
     fn childBodyId(self: *FlatCfgEmitter, owner: Air.Inst.Index, slot: CfgSurvey.Slot) ?u32 {
@@ -13790,13 +13799,27 @@ const FlatCfgEmitter = struct {
         return dataOf(self.sema, inst).ty_pl.ty.toType().toIntern() == .void_type;
     }
 
-    /// True when `inst` already names the shared result location: a station writes it through
-    /// the child call, and a value `block` is that same location once flattened. Any other
-    /// producer would need a materialized slot.
-    fn carriesResult(self: *FlatCfgEmitter, inst: Air.Inst.Index) bool {
-        if (self.site_of.contains(inst)) return true;
-        if (tagOf(self.sema, inst) != .block) return false;
-        return !self.isVoidInst(inst);
+    /// Pointer to a value `block`'s own frame slot. The slot list is built with the frame, and
+    /// every non-void block reachable from the walk is in it, so a miss is an invariant break.
+    fn blockPtr(self: *FlatCfgEmitter, block_inst: Air.Inst.Index) Zcu.SemaError!Air.Inst.Index {
+        const slot = self.block_slot.get(block_inst) orelse unreachable;
+        const block_ty = dataOf(self.sema, block_inst).ty_pl.ty.toType();
+        const ptr_ty_ref = Air.internedToRef((try self.pt.singleMutPtrType(block_ty)).toIntern());
+        return try self.writer.appendFieldPtr(ptr_ty_ref, self.frame_access.casted_idx.toRef(), slot);
+    }
+
+    /// Pointer a station hands the child for its result: the function result for a `ret`
+    /// consumer, the value block's slot for a `br` consumer.
+    fn deliveryPtr(self: *FlatCfgEmitter, marker: Air.Inst.Index) Zcu.SemaError!Air.Inst.Ref {
+        const target = self.marker_target.get(marker) orelse return self.result_ptr.ref;
+        return switch (target) {
+            .result => self.result_ptr.ref,
+            .block => |block_inst| blk: {
+                const slot_ptr = try self.blockPtr(block_inst);
+                try self.body.append(self.gpa, slot_ptr);
+                break :blk slot_ptr.toRef();
+            },
+        };
     }
 
     /// Cut one station: first entry resets the child counter and writes the parameters, the
@@ -13829,7 +13852,8 @@ const FlatCfgEmitter = struct {
         const resume_ptr = try self.writer.appendFieldPtr(child_mut_ty_ref, self.frame_access.casted_idx.toRef(), self.child_slot);
         const resume_typed = try self.writer.appendBitcast(child_mut_site_ref, resume_ptr.toRef());
         const child_any = try self.writer.appendBitcast(self.base_refs.anyopaque_ptr_ref, resume_typed.toRef());
-        const result_any = try self.writer.appendBitcast(self.base_refs.anyopaque_ptr_ref, self.result_ptr.ref);
+        const delivery_ptr = try self.deliveryPtr(marker);
+        const result_any = try self.writer.appendBitcast(self.base_refs.anyopaque_ptr_ref, delivery_ptr);
         const result_opt = try self.writer.appendWrapOptional(self.base_refs.opt_anyopaque_ref, result_any.toRef());
         const call = try compChildCall(
             self.pt,
@@ -13877,9 +13901,6 @@ const FlatCfgEmitter = struct {
                 .block => {
                     const child_id = self.childBodyId(inst, .block_body) orelse return false;
                     const block_join = self.plan.after_label.get(inst) orelse return false;
-                    if (!self.isVoidInst(inst) and dataOf(self.sema, inst).ty_pl.ty.toType().toIntern() != self.result_ty.toIntern()) {
-                        return false; // a second value slot is another slice
-                    }
                     if (!try self.emitBody(child_id, block_join)) return false;
                     try self.emitLabel(block_join);
                 },
@@ -13906,17 +13927,18 @@ const FlatCfgEmitter = struct {
                 },
                 .br => {
                     const br_data = dataOf(self.sema, inst).br;
-                    if (!self.isVoidInst(br_data.block_inst)) {
+                    const target_block = br_data.block_inst;
+                    if (!self.isVoidInst(target_block)) {
                         if (br_data.operand.toIndexAllowNone()) |operand_idx| {
-                            // A station already wrote the shared result; another value would
-                            // need a materialized slot.
-                            if (!self.carriesResult(operand_idx)) return false;
+                            // A station wrote this block's slot; another value would need a copy.
+                            if (!self.site_of.contains(operand_idx)) return false;
                         } else {
-                            const store = try self.writer.appendStore(self.result_ptr.ref, br_data.operand);
-                            try self.body.append(self.gpa, store);
+                            const slot_ptr = try self.blockPtr(target_block);
+                            const store = try self.writer.appendStore(slot_ptr.toRef(), br_data.operand);
+                            try self.body.appendSlice(self.gpa, &.{ slot_ptr, store });
                         }
                     }
-                    const target = self.plan.after_label.get(br_data.block_inst) orelse return false;
+                    const target = self.plan.after_label.get(target_block) orelse return false;
                     try self.body.append(self.gpa, try self.writer.appendZBr(target));
                     return true;
                 },
@@ -13925,7 +13947,15 @@ const FlatCfgEmitter = struct {
                     if (operand == .void_value) {
                         // Void result: the driver reads no value.
                     } else if (operand.toIndexAllowNone()) |operand_idx| {
-                        if (!self.carriesResult(operand_idx)) return false;
+                        if (self.site_of.contains(operand_idx)) {
+                            // The station wrote the result location directly.
+                        } else if (tagOf(self.sema, operand_idx) == .block and !self.isVoidInst(operand_idx)) {
+                            const block_ty = dataOf(self.sema, operand_idx).ty_pl.ty.toType();
+                            const slot_ptr = try self.blockPtr(operand_idx);
+                            const load = try self.writer.appendLoad(Air.internedToRef(block_ty.toIntern()), slot_ptr.toRef());
+                            const store = try self.writer.appendStore(self.result_ptr.ref, load.toRef());
+                            try self.body.appendSlice(self.gpa, &.{ slot_ptr, load, store });
+                        } else return false;
                     } else {
                         const store = try self.writer.appendStore(self.result_ptr.ref, operand);
                         try self.body.append(self.gpa, store);
@@ -13957,11 +13987,13 @@ const FlatCfgEmitter = struct {
                     }
                     var switch_operand = dataOf(self.sema, inst).pl_op.operand;
                     if (switch_operand.toIndexAllowNone()) |operand_idx| {
-                        if (self.carriesResult(operand_idx)) {
-                            // The value `block` above holds the operand in the shared result
-                            // location, so the comparison reads it back.
-                            const load = try self.writer.appendLoad(Air.internedToRef(self.result_ty.toIntern()), self.result_ptr.ref);
-                            try self.body.append(self.gpa, load);
+                        if (tagOf(self.sema, operand_idx) == .block and !self.isVoidInst(operand_idx)) {
+                            // The value `block` above holds the operand in its own slot, so the
+                            // comparison reads it back.
+                            const block_ty = dataOf(self.sema, operand_idx).ty_pl.ty.toType();
+                            const slot_ptr = try self.blockPtr(operand_idx);
+                            const load = try self.writer.appendLoad(Air.internedToRef(block_ty.toIntern()), slot_ptr.toRef());
+                            try self.body.appendSlice(self.gpa, &.{ slot_ptr, load });
                             switch_operand = load.toRef();
                         } else if (tagOf(self.sema, operand_idx) != .arg) {
                             return false;
@@ -14131,6 +14163,62 @@ fn flatCfgEmitPlan(
         log.debug("flat cfg decline step=no-stations", .{});
         return false;
     }
+    // Every non-void `block` owns a frame slot, so a block result never aliases the function
+    // result and may have any type. The slots are collected before the frame because the var
+    // group has to be appended before the child slot.
+    var value_blocks: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer value_blocks.deinit(gpa);
+    var block_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
+    defer block_slot.deinit(gpa);
+    // Each station result lands either in the function result location (a `ret` reads it) or
+    // in a value block's own slot (a `br` does); any other consumer would need to rematerialize.
+    var marker_target: std.AutoHashMapUnmanaged(Air.Inst.Index, MarkerTarget) = .empty;
+    defer marker_target.deinit(gpa);
+    {
+        var marker_it = site_of.keyIterator();
+        while (marker_it.next()) |marker| {
+            var target: ?MarkerTarget = null;
+            var uses: u32 = 0;
+            for (cfg_survey.bodies.items, 0..) |_, body_id| {
+                const members = if (body_id == 0)
+                    main
+                else
+                    (surveyBodyMembers(sema, &cfg_survey, @intCast(body_id)) orelse continue).get();
+                for (members) |inst| {
+                    const tag = tagOf(sema, inst);
+                    const operand_ref: Air.Inst.Ref = switch (tag) {
+                        .br => dataOf(sema, inst).br.operand,
+                        .ret, .ret_safe => dataOf(sema, inst).un_op,
+                        else => continue,
+                    };
+                    const operand_idx = operand_ref.toIndexAllowNone() orelse continue;
+                    if (operand_idx != marker.*) continue;
+                    uses += 1;
+                    target = switch (tag) {
+                        .br => .{ .block = dataOf(sema, inst).br.block_inst },
+                        .ret, .ret_safe => .result,
+                        else => unreachable,
+                    };
+                }
+            }
+            if (uses != 1) {
+                log.debug("flat cfg decline step=marker-use count={d}", .{uses});
+                return false;
+            }
+            try marker_target.put(gpa, marker.*, target.?);
+        }
+        for (cfg_survey.bodies.items, 0..) |_, body_id| {
+            const members = if (body_id == 0)
+                main
+            else
+                (surveyBodyMembers(sema, &cfg_survey, @intCast(body_id)) orelse continue).get();
+            for (members) |inst| {
+                if (tagOf(sema, inst) != .block) continue;
+                if (dataOf(sema, inst).ty_pl.ty.toType().toIntern() == .void_type) continue;
+                try value_blocks.append(gpa, inst);
+            }
+        }
+    }
     // One shared child slot: a child is done before its parent proceeds, so stations never
     // overlap. The slot takes the child frame type directly; a mix of child types is another
     // slice.
@@ -14154,6 +14242,10 @@ fn flatCfgEmitPlan(
         try frame.appendPc(gpa);
         for (user_args.items) |arg_inst| {
             try frame.appendParam(gpa, dataOf(sema, arg_inst).arg.ty.toType().toIntern());
+        }
+        for (value_blocks.items) |inst| {
+            const slot = try frame.appendVar(gpa, dataOf(sema, inst).ty_pl.ty.toType().toIntern());
+            try block_slot.put(gpa, inst, slot);
         }
         _ = try frame.appendChild(gpa, child_ty_max.toIntern());
         break :blk try frame.tupleType(gpa, pt);
@@ -14238,6 +14330,8 @@ fn flatCfgEmitPlan(
         .exit_id = plan.label_count + 1,
         .next_label = plan.label_count + 2,
         .site_of = &site_of,
+        .block_slot = &block_slot,
+        .marker_target = &marker_target,
         .body = z_main,
     };
     const emitted = try emitter.emitBody(0, null);
