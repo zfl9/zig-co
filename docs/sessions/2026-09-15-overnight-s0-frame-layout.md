@@ -18,7 +18,7 @@
 
 **范围纪律** ✓（用户明确 ✓）：本轮**只优化 `z_lower.zig` 的内部实现** ✓，**不是重构 / 推翻 zpass spec** ✗；
 actor ABI、`ztask_meta`、`ResultType`/`ResumeArg`、两原语与禁 mix、既有测试期望**一律不动** ✓。
-详见 `docs/discussions/2026-09-14-unified-frame-and-lowering.md` **§0.1** ✓。
+详见 `docs/unified-frame-and-lowering.md` **§0.1** ✓。
 
 ---
 
@@ -92,7 +92,7 @@ actor ABI、`ztask_meta`、`ResultType`/`ResumeArg`、两原语与禁 mix、既�
 4. **放弃判据** ✓：若前导抽不动（多处编译期分支与地址算术交织 ✓）⇒ 记录证据 ⇒ 走维度级机制并丢弃本分支 ✓。
 
 设计与行号（A2/A4/A5/A6/A7/A8 ✓）见 `docs/discussions/2026-09-14-flat-cfg-spike.md` **§1.10** ✓；
-帧 schema 与指令见 `docs/discussions/2026-09-14-unified-frame-and-lowering.md` **§2 / §3 / §6** ✓。
+帧 schema 与指令见 `docs/unified-frame-and-lowering.md` **§2 / §3 / §6** ✓。
 
 ---
 
