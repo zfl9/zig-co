@@ -1,0 +1,150 @@
+# 交接：统一发射器的 leaf 半边（2026-09-15 晚）
+
+状态：**L2a–L2c 已落地并推送，leaf 路由已开启，水线全绿**。本轮结束点是 `bab4fd6a`（= `origin/master`），
+工作树干净。缩略语：flat = `z_lower.zig` Part 19 的扁平 CFG 发射器；leaf = 只有 `z_yield` 无 `z_call` 的
+`z_fn`；comp = 含 `z_call` 的 `z_fn`。
+
+指令背景见 `docs/unified-frame-and-lowering.md`（用户拍板：frame 与 lowering 统一，`z_lower.zig` 内部不再
+区分 comp/leaf）。本轮的方案选择（用户确认）记在 `docs/zpass-open-issues.md` D9 ②进展：**方案 A —— 把跨
+挂起值分析做成 flat 发射器的共享组件**。
+
+---
+
+## 1. 本轮提交
+
+| 提交 | 内容 |
+|---|---|
+| `3b247d91` | 文档：ReleaseFast 频率策略（日常只 Debug；里程碑才 `-OReleaseFast`），写入 `docs/conventions.md` §2 |
+| `93b941b6` | **L1**：flat 发射器补齐 leaf 侧形状（`z_yield` 站、`alloc`/`ret_ptr` 帧框架、值指令原地发射、`ret_load`、leaf 无 `child` 时省 union） |
+| `f1f56c0e` | 文档：方案 A 与 L2 切片序落盘 |
+| `bab4fd6a` | **L2a–L2c**：跨挂起分析 + `spills` 帧组 + 逐站 stores/loads + **leaf 路由开启** |
+
+`93b941b6` 当时刻意**不开路由**（无观测变化）；实测开路由会崩 `replay-cmp-cross`：
+
+```
+LLVM ERROR: Instruction does not dominate all uses!
+  %17 = icmp ult i32 %16, 10 ; br i1 %17, %ZLabel4, %ZLabel5
+```
+
+根因：`const b = x < 10` 是**跨挂起表达式值**（不是 `alloc`），resume 边从续接标签进入，挂起前的 SSA 定义
+不支配该处。⇒ **“把 `alloc` 全放进帧”绕不过**，必须有跨挂起值层。这就是 L2a/L2b 的由来。
+
+---
+
+## 2. L2a–L2c 做了什么（`bab4fd6a`）
+
+`work/zig-src/src/z_lower.zig`（现 **14836** 行）：
+
+1. **发射次序行走** `FlatOrderWalk`（`:13705`）：扁平化之后，“发射次序”才是定义支配使用点的唯一次序
+   —— 容器的子体排在它后面的兄弟成员之前。行走器只读，且**必须与 `emitBody` 下降同一批 tag**。
+   `seg_of[inst]` = 该指令之前有多少个站（suspend segment）。
+2. **跨挂起判据** `flatCfgSpillAnalyze`（`:13808`）：对每个“寄存器值”（`flatCfgRegisterValue`，`:13664`），
+   若存在使用点落在**更晚的 segment**，则该 def 需要帧槽。判据是**数据流不是形状**（标量与聚合同路）。
+   类型白名单与 leaf 老路一致（int/float/bool/enum/error_set/pointer/optional/union/struct/array/vector）。
+3. **帧 `spills` 组**：`frame.appendSpillLike`（组序 `pc, params, vars, child, carriers, spill-like`）。
+4. **逐站材料** `ZStationSpill`（`:13685`）：park 路径存（`z_br(EXIT)` 之前；`z_call` 则新增一条
+   `z_condbr(cmp, park_label, after_label)` 分流），续接标签**之后** load。
+   *关键*：store **不能**放在 resume 也会经过的路径上 —— 恢复后寄存器早没了，会把垃圾存进槽。
+5. **使用点改写**：`(def, station) → load` 表（`ZSpillKey`，`:13679`），每个落在 segment `s` 的使用点改成
+   `spills[s-1]` 的 load；改写在**任何 `z_*` 指令落地之前**完成（`RefWalker` 拒未知 tag）。
+6. **leaf 路由**：`zLowerFnBody`（`:803`）leaf 分支先试 `flatCfgEmitPlan`，失败则 `restore` + `dropFrameKeys`
+   回退 `lowerLeaf`。快照回滚是既有机制，已证有效。
+
+---
+
+## 3. 验收水线（本轮结束）
+
+| 套件 | 结果 |
+|---|---|
+| `tests/` Debug | **424/424** |
+| `tests/` ReleaseFast（里程碑一次性） | **424/424** |
+| 形状矩阵 | 156 例：**pass=94 reject=62 crash=0**（本轮 **76 → 94**） |
+| `tests-reject/` | 37/37；annotation OK（matched=38, uncovered=11, mismatch=0）；guard gaps=0；`audit done: 0 findings (71 impure scopes)` |
+| `tests-bug/` | **30** = 29 reject + 1 runfail（`cancel-defer-unwind`，在册预期） |
+| `tests-probe/` | 1：`cs-if-fallback` **故意 REJECT**（在册边界钉，见其 README；**不是**回归） |
+
+转正：`tests-bug/leaf-aggregate-result-yield.zig` → **`tests/leaf-aggregate-result-yield.zig`**（leaf 聚合
+返回缺口被本轮修掉；inbox 31→30，tests 423→424）。README 与台账已按“dated 追加”方式记录。
+
+矩阵报告现况（`python3 work/tools/gen-shape-matrix.py report`）：`tail-return` 只剩 `void` 拒；`if-one-arm-store`
+与 `if-one-arm-store-other-const` 整族 14 全拒；`loop-body` 整族 14 全拒；`if-expr` 拒 `arr4/struct2/err-u32`。
+
+---
+
+## 4. 当前 decline 分布（下一片优先级依据）
+
+用 `ZIG_CO_ZFLAGS="--debug-log z_lower" ./work/run-tests.sh` 统计全量（本轮共 **66** 次 `flat cfg emit`）：
+
+| decline step | 次数 | 含义 / 下一片 |
+|---|---|---|
+| `body-walk` | 249 | `emitBody` 落到未实现的 tag（loop/repeat/try/未知容器/`.z_*`） |
+| `void-result` | **152** | `flatCfgEmitPlan:14376`：void 结果没有结果位置 ⇒ **最划算的下一片**（矩阵 `void` 列整列） |
+| `child-ty` | **114** | `:14444`：`site.child_r_ty` 必须等于函数结果类型 ⇒ comp 侧“异型/非标量站结果” |
+| `order-walk` | 45 | `:14553`：`FlatOrderWalk` 拒 `.loop`/`.repeat`/`.@"try"`/`.dbg_inline_block` ⇒ 与 `loop` 切片联动 |
+| `marker-use` | 45 | `:14498`：marker 使用点不等于 1（多处消费需重物化） |
+| `yield-value` | 26 | `:14535`：valued yield（`ResumeArg` 有 runtime bits）⇒ 需要 resume head（L2b 未做的部分） |
+| `station-arg` | 17 | `:14450`：站参数必须是 `.arg`（计算值参数需 load/重物化） |
+
+---
+
+## 5. 关键锚点（`work/zig-src/src/z_lower.zig`，行号为本轮结束态）
+
+* `FrameLayout` `:552`（`appendVar :?`、`appendChild`、`appendSpillLike`、`spillBase`；组序 = stage 断言）
+* `zLowerFnBody` `:803`（叶路由 `:847` 附近）
+* `lowerLeaf` `:2309`（**仍是回退路径，勿删**；1350+ 行，其 spill 边分析 `:2495-2620` 可作对照参考）
+* Part 19：`enable_flat_cfg_spike :13622`（现为 `true`）
+* `flatCfgContainerTag :13653`／`flatCfgRegisterValue :13664`／`ZSpillKey :13679`／`ZStationSpill :13685`
+* `FlatOrderWalk :13705`／`FlatSpillPlan :13789`／`flatCfgSpillAnalyze :13808`
+* `flatCfgPlanBuild :13873`／`flatCfgPlanAudit :13912`／`flatCfgBodyRef :13968`
+* `FlatCfgEmitter :13979`（`takeStationSpill :14012`／`emitStation :14076`／`emitBody :14143`）
+* `flatCfgEmitPlan :14331`（decline 点全在此函数内，见上表行号）；`flatCfgSpikePlanProbe :14823`
+* 调用点：`lowerCompPlant` 里的 `flatCfgEmitPlan`；leaf 侧在 `zLowerFnBody`
+
+---
+
+## 6. 环境与纪律要点（本轮踩过的坑）
+
+1. **不要手造 `zig` 命令**（`docs/agent-discipline.md` §2）。项目根有 `./zig` 软链（指向
+   `work/zig-src/build/stage3/bin/zig`）；`ast-check` 允许直接用，其余一律 `work/*.sh`。
+2. `./work/build.sh` **不加** `--incremental`（默认就是优先增量）。
+3. 诊断：`ZIG_CO_ZFLAGS="--debug-log z_lower" ./work/run-tests.sh <kw>`；日志在
+   `work/log/run-tests-*/t_<name>.c.log`。`--verbose-air` 打印的是 zpass **之后**的 AIR（marker 已被改写，
+   看不到 `z_yield`/`z_call`）；`--verbose-air` 与 `--debug-log` 同用会互相吞掉输出。
+4. 日常只跑 Debug；`-OReleaseFast` 只在里程碑（`docs/conventions.md` §2）。
+5. 改编译器源码 ⇒ `git diff` → `./zig ast-check` → `./work/build.sh`；只改测试文件不必重建。
+6. 不要在一次 bash 调用里混 build/run/git/文件操作，也不要加 `| tail` 过滤（会吃掉 exit status；重定向到
+   文件后再单独读可以）。
+7. 临时文件放 `work/tmp/`（不用 `/tmp`）。
+
+---
+
+## 7. 风险与未决
+
+1. **行走器/发射器重复**：`FlatOrderWalk.walk` 与 `FlatCfgEmitter.emitBody` 各自下降一遍容器。
+   `emitBody` 新增可下降 tag 时，行走器必须同步，否则段号错位 ⇒ 漏 spill ⇒ 难以诊断的支配错误。
+   *建议下一步把这个下降抽象成单一来源。*
+2. **`takeStationSpill` 的隐式契约**：发射器访问站的次序必须与行走器完全一致（靠代码对称性维持，无断言）。
+3. **`flatCfgSpillAnalyze` 是 O(n²)**：对每个候选 def × 每条指令调一次 `RefWalker.find`。当前函数不大尚可，
+   大函数会拖慢编译。
+4. **两个 `FrameLayout` 构造面仍在**：本轮的 flat 路径 + `lowerLeaf`/`lowerComp*` 旧面。S0′ 收敛（单一构造器）
+   要等旧面删除。
+5. **帧组序与文档 §2 不一致**：文档拟 `pc, params, spills, child`；现实现是
+   `pc, params, vars, child, carriers, spill-like`（S0 落地时的形态）。收敛时需用户确认命名/次序。
+6. **`body-walk` 249 次**是本轮最大头的 decline，但它是杂类（含 loop/try/未知容器）；要拆开统计才有指导意义。
+
+---
+
+## 8. 回家后的建议第一步（按性价比排序）
+
+1. **`void-result`**（`flatCfgEmitPlan:14376`）：void 结果没有结果位置。改动面小：跳过 `emitResultPointer`，
+   站的 `result_opt` 传 null，`ret` 直接 `z_br(done)`。预计一次解锁矩阵 `void` 列约 10 格。
+   验收：424 例全绿 + 矩阵 pass 上升 + `tests-probe/` 仍为在册 REJECT。
+2. **`loop-body` + `order-walk`**（`:14553` 与 `emitBody` 的 `.loop`/`.repeat`）：这是最后一个整族（14 格），
+   需要回边（`repeat` → loop body 的 label）与循环携带量的跨挂起处理。
+3. **`if-one-arm-store`/`if-one-arm-store-other-const`**（单臂站）：Sema 把站放在单臂容器内的形状。
+4. **`child-ty`**（comp 侧异型站结果）与 **`yield-value`**（resume head）。
+5. 全部覆盖后再做：删 `lowerLeaf` 与旧叶侧前导/交付 ⇒ 单一 `FrameLayout` 构造器 ⇒ `enable_flat_cfg_spike = false`
+   复跑全链路（含一次 ReleaseFast）。
+
+每片落地后按 §6.5 走三连，并按 `docs/conventions.md` 决定是否属于“里程碑”（大切片落地要跑一次
+`-OReleaseFast`）。
