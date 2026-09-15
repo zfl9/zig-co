@@ -1,9 +1,9 @@
 # 统一 Frame 与统一 lowering（架构指令）
 
 日期：2026-09-14（深夜）。状态：**已拍板指令，待实施**。来源：用户当日口头指令（原文要点见 §0）。
-关联：`2026-09-14-uniform-lowering-study.md`（降层错误与组合爆炸）、`2026-09-14-zlower-architecture-review.md`
-（D1–D6 诊断与选项）、`2026-09-14-flat-cfg-spike.md`（阶段 0 spike；本指令修订其 S0 目标签名）、
-`2026-09-14-shape-matrix-baseline.md`（验收网与度量）。
+关联：`discussions/2026-09-14-uniform-lowering-study.md`（降层错误与组合爆炸）、`discussions/2026-09-14-zlower-architecture-review.md`
+（D1–D6 诊断与选项）、`discussions/2026-09-14-flat-cfg-spike.md`（阶段 0 spike；本指令修订其 S0 目标签名）、
+`discussions/2026-09-14-shape-matrix-baseline.md`（验收网与度量）。
 
 ---
 
@@ -25,7 +25,7 @@
 
 | 属于本次范围 ✓ | **不属于**本次范围 ✗ |
 |---|---|
-| `z_lower.zig` 内部：帧结构统一、发射器统一、扁平化、判定与发射分离 ✓ | **`docs/zpass-final.md` 的任何语义** ✗ |
+| `z_lower.zig` 内部：帧结构统一、发射器统一、扁平化、判定与发射分离 ✓ | **`zpass-final.md` 的任何语义** ✗ |
 | 消除形状动物园 / 结果交付特化等**实现冗余** ✓ | **actor ABI**（3 个隐藏尾指针 / `*result` 回传 ✓）✗ |
 | 保持 423 例 + 矩阵的**行为不变** ✓ | `ztask_meta` / `ResultType` / `ResumeArg` / 两原语与**禁 mix** 规则 ✗ |
 | 用既有测试与矩阵作**验收网** ✓ | 为迁就实现而改测试期望 ✗（**测试即规约** ✓） |

@@ -141,7 +141,7 @@ LLVM/Rust/GCC 均接受这笔代价（"状态进帧、优化回收"）。
 4. ~~阶段 3 的组合式测试生成器是否提前到阶段 1 之前？~~ **已完成** ✓（Option 4，2026-09-14 ✓）。
 5. **新（2026-09-14 指令）**：comp 与 leaf 的 **Frame 与 lowering 强制统一** ✓，且
    **`z_call` 结果 = 普通 local（跨 suspend 才 spill）** ✓ ⇒ 交付机制整套删除，
-   F1/F2/F5 三揠问题在统一规则下同时消失 ✓。见 `2026-09-14-unified-frame-and-lowering.md`。
+   F1/F2/F5 三揠问题在统一规则下同时消失 ✓。见 `../unified-frame-and-lowering.md`。
 
 ---
 

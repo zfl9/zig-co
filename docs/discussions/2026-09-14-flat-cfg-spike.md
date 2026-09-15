@@ -118,7 +118,7 @@ LLVM/GCC/Rust/zig-0.10.1 的共识（"臂就是块、续接点就是标签"）�
 
 > **本指令修订（2026-09-14）**：帧与 lowering 必须与 leaf **统一** ⇒ S0 的产物是**全 pass 共用的单一帧构造器**
 > （不只是 comp 专用 ✓，leaf 侧也是同一个 ✓），且签名**不得含形状痕迹** ✗。
-> 见 `2026-09-14-unified-frame-and-lowering.md` §2（Frame schema）与 §5（计划修订）✓。
+> 见 `../unified-frame-and-lowering.md` §2（Frame schema）与 §5（计划修订）✓。
 > 附加判据：统一后 **leaf 侧的重复帧/前导代码也计入“可删行数”** ✓。
 
 | 区段 | 行号 | 内容 | 可抽性 |
