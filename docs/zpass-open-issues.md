@@ -533,6 +533,11 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
   **L2a** 跨挂起分析 + 帧 `spills` 组（leaf 无 `child`）；**L2b** resume head 接入（含 valued yield）；
   **L2c** 开 leaf 路由（先 block/cond_br/switch，再 `loop`，最后 `try`/error-union）；**L2d** 删
   `lowerLeaf` 与旧叶侧前导/交付。每片验收：423 例 + 矩阵（纯测试文件改动不重建；编译器源码变才 build+test）。
+  **L2a–L2c 已落地（2026-09-15 晚）**：跨挂起分析（发射次序行走 + def/use 分段判据）+ `spills` 帧组
+  （`appendSpillLike`）+ 逐站 stores/loads（park 路径存、续接标签后 load）+ leaf 路由开启。验收：
+  **424 例**全绿、矩阵 **76→94**、reject 37/37 + 审计 0、bug **31→30**、probe 1（在册 REJECT）。
+  `leaf-aggregate-result-yield` 转正入 `tests/`。decline 分布（后续切片优先级）：`body-walk` 249、
+  `void-result` 152、`child-ty` 114、`order-walk` 45、`marker-use` 45、`yield-value` 26、`station-arg` 17。
 * **前置事实（S0 已完成并验收，2026-09-15）**：帧布局三处构造收敛 + 角色访问器（`FrameLayout`）；
   前导**材料**四函数共用（`emitFrameAccess` / `emitParamLoad` / `emitResultPointer` / `emitEntryDispatch`）；
   “一条前导 + 三开关”**被证伪** —— 参数重写 walker 拒绝未知 tag（`z_indirectbr` 会触发 `gateFail`），

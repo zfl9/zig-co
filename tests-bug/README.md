@@ -29,6 +29,10 @@ container. The matrix lists the affected profiles (array, struct and tagged unio
 pointer and vector pass) and the two unbooked container shapes it found (`if-both-arms-return`,
 `if-expr`); the other void cells stay as clean rejects recorded there.
 
+`leaf-aggregate-result-yield` graduated 2026-09-15 (the file left this inbox for `tests/`): the flat
+emitter now frames every local and reloads cross-suspend values at the station continuation, so
+the leaf's `ret_ptr`/`ret_load` composite result lowers. Inbox 31→30, tests 423→424.
+
 The constant-fallback catch-join shape graduated 2026-09-14 (5 cases: `zfn-const-catch`,
 `zfn-catch-var`, `zfn-catch-cross-unwrap`, `inferred-catch-cross-suspend`, `net-epoll-errors`);
 the remaining catch-family cases need a switch fallback, an in-arm second catch, or are

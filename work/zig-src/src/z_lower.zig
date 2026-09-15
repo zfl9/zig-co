@@ -847,7 +847,18 @@ pub fn zLowerFnBody(
         // the institutional backstop of the mutate-then-read-only principle).
         var leaf_snapshot = try ZSnapshot.capture(sema);
         defer leaf_snapshot.release(sema);
-        const ok_leaf = try lowerLeaf(pt, func_index, sema);
+        // The flat emitter owns a leaf body whenever its scope gate admits it; a decline
+        // restores the state at the gate and the shape-driven pass keeps the case.
+        const ok_leaf = blk: {
+            if (enable_flat_cfg_spike) {
+                var flat_snapshot = try ZSnapshot.capture(sema);
+                defer flat_snapshot.release(sema);
+                if (try flatCfgEmitPlan(pt, func_index, sema)) break :blk true;
+                flat_snapshot.restore(sema);
+                dropFrameKeys(pt, func_index);
+            }
+            break :blk try lowerLeaf(pt, func_index, sema);
+        };
         if (ok_leaf and try assertLowered(sema)) {
             record.lowered_leaf = true;
         } else {
@@ -13647,6 +13658,215 @@ fn flatCfgContainerTag(tag: Air.Inst.Tag) bool {
     };
 }
 
+/// True for the instructions the flat emitter lays down in place, i.e. keeps in a register.
+/// Framed storage (alloc/ret_ptr), no-code decorations, containers and markers shape the body
+/// instead, and a terminator has no consumer. The cross-suspend analysis weighs only these.
+fn flatCfgRegisterValue(tag: Air.Inst.Tag) bool {
+    if (flatCfgContainerTag(tag)) return false;
+    return switch (tag) {
+        .arg, .alloc, .ret_ptr, .inferred_alloc, .inferred_alloc_comptime,
+        .dbg_stmt, .dbg_empty_stmt, .dbg_var_val, .dbg_var_ptr, .dbg_arg_inline,
+        .save_err_return_trace_index,
+        .br, .ret, .ret_safe, .ret_load, .repeat, .unreach, .trap,
+        .z_yield, .@"z_call", .z_spawn, .z_resume, .z_cancel, .z_task, .z_task_ty,
+        => false,
+        else => true,
+    };
+}
+
+/// (definition, station) key: the load that brings a parked value back at the continuation of
+/// that station, which is the entry of the segment the use sits in.
+const ZSpillKey = struct { def: Air.Inst.Index, station: u32 };
+
+/// One station's cross-suspend material, in emission order: the stores that park a value into
+/// its frame slot before the suspend, and the loads that bring it back at the continuation.
+/// `store_defs`/`load_defs` are the instruction form queued while the plan is derived (the
+/// instructions themselves only exist once the frame and its slot pointers do).
+const ZStationSpill = struct {
+    stores: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    loads: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    store_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    load_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+
+    fn deinit(self: *ZStationSpill, gpa: std.mem.Allocator) void {
+        self.stores.deinit(gpa);
+        self.loads.deinit(gpa);
+        self.store_defs.deinit(gpa);
+        self.load_defs.deinit(gpa);
+    }
+};
+
+/// Emission-order walk over the plan's bodies. Once the structured control flow is flattened,
+/// the order in which the emitter lays its members down is the only order in which a
+/// definition dominates its uses: a container's child bodies come before the member that
+/// follows it. The cross-suspend analysis needs that order before the frame exists, so the
+/// walk runs separately from the emitter and must descend into exactly the tags the emitter
+/// descends into.
+const FlatOrderWalk = struct {
+    sema: *const Sema,
+    survey: *const CfgSurvey,
+    gpa: std.mem.Allocator,
+    order: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    /// Station instructions in emission order; segment numbers index this list.
+    stations: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    /// Suspend segment of an instruction: the number of stations strictly before it.
+    seg_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+
+    fn deinit(self: *FlatOrderWalk) void {
+        self.order.deinit(self.gpa);
+        self.stations.deinit(self.gpa);
+        self.seg_of.deinit(self.gpa);
+    }
+
+    fn childBodyId(self: *const FlatOrderWalk, owner: Air.Inst.Index, slot: CfgSurvey.Slot) ?u32 {
+        for (self.survey.bodies.items, 0..) |info, body_id| {
+            const candidate = info.owner orelse continue;
+            if (candidate == owner and info.slot == slot) return @intCast(body_id);
+        }
+        return null;
+    }
+
+    fn childBodyIdAux(self: *const FlatOrderWalk, owner: Air.Inst.Index, slot: CfgSurvey.Slot, aux: u32) ?u32 {
+        for (self.survey.bodies.items, 0..) |info, body_id| {
+            const candidate = info.owner orelse continue;
+            if (candidate == owner and info.slot == slot and info.aux_data == aux) return @intCast(body_id);
+        }
+        return null;
+    }
+
+    fn record(self: *FlatOrderWalk, inst: Air.Inst.Index) Zcu.SemaError!void {
+        try self.seg_of.put(self.gpa, inst, @intCast(self.stations.items.len));
+        try self.order.append(self.gpa, inst);
+    }
+
+    fn walk(self: *FlatOrderWalk, body_id: u32) Zcu.SemaError!bool {
+        const members = flatCfgBodyRef(self.sema, self.survey, body_id) orelse return false;
+        var cursor = members.cursor();
+        while (cursor.next()) |inst| {
+            switch (tagOf(self.sema, inst)) {
+                .z_yield, .@"z_call" => {
+                    try self.record(inst);
+                    try self.stations.append(self.gpa, inst);
+                },
+                .block => {
+                    try self.record(inst);
+                    const child = self.childBodyId(inst, .block_body) orelse return false;
+                    if (!try self.walk(child)) return false;
+                },
+                .cond_br => {
+                    try self.record(inst);
+                    const then_id = self.childBodyId(inst, .then_body) orelse return false;
+                    const else_id = self.childBodyId(inst, .else_body) orelse return false;
+                    if (!try self.walk(then_id)) return false;
+                    if (!try self.walk(else_id)) return false;
+                },
+                .switch_br, .loop_switch_br => {
+                    try self.record(inst);
+                    const unwrapped = airViewOf(self.sema).unwrapSwitch(inst);
+                    var case_iter = unwrapped.iterateCases();
+                    while (case_iter.next()) |switch_case| {
+                        const case_body = self.childBodyIdAux(inst, .case_body, switch_case.idx) orelse return false;
+                        if (!try self.walk(case_body)) return false;
+                    }
+                    const else_body = self.childBodyIdAux(inst, .switch_else, 0) orelse return false;
+                    if (!try self.walk(else_body)) return false;
+                },
+                else => {
+                    if (flatCfgContainerTag(tagOf(self.sema, inst))) return false;
+                    try self.record(inst);
+                },
+            }
+        }
+        return true;
+    }
+};
+
+/// Cross-suspend spill plan: which register values ride a frame slot, and the material every
+/// station carries. The criterion is data flow, not shape: a definition whose use sits in a
+/// later suspend segment would be read through a resume edge that no pre-suspend definition
+/// dominates, so it parks before the station and reloads at the continuation. A scalar and an
+/// aggregate take the same road.
+const FlatSpillPlan = struct {
+    /// One entry per station in emission order.
+    stations: std.ArrayListUnmanaged(ZStationSpill) = .empty,
+    defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    ty_of: std.AutoHashMapUnmanaged(Air.Inst.Index, Type) = .empty,
+    slot_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+
+    fn deinit(self: *FlatSpillPlan, gpa: std.mem.Allocator) void {
+        for (self.stations.items) |*station| station.deinit(gpa);
+        self.stations.deinit(gpa);
+        self.defs.deinit(gpa);
+        self.ty_of.deinit(gpa);
+        self.slot_of.deinit(gpa);
+    }
+};
+
+/// Derive the spill set from the emission order. Returns false for a shape the shared slot
+/// machinery cannot carry, so the caller declines instead of laying down a body that reads a
+/// value its resume edge does not define.
+fn flatCfgSpillAnalyze(
+    pt: Zcu.PerThread,
+    sema: *Sema,
+    order_walk: *const FlatOrderWalk,
+    spill: *FlatSpillPlan,
+) Zcu.SemaError!bool {
+    const zcu = pt.zcu;
+    const gpa = sema.gpa;
+    const view = airViewOf(sema);
+    const ip = &zcu.intern_pool;
+    const station_count: u32 = @intCast(order_walk.stations.items.len);
+    if (station_count == 0) return true;
+    // `resize` would leave the fresh elements undefined and `deinit` would free garbage.
+    while (spill.stations.items.len < station_count) try spill.stations.append(gpa, .{});
+    var use_segs: std.ArrayListUnmanaged(u32) = .empty;
+    defer use_segs.deinit(gpa);
+    var walker = RefWalker{ .sema = sema };
+    const inst_count: u32 = @intCast(sema.air_instructions.len);
+    for (order_walk.order.items) |def| {
+        if (!flatCfgRegisterValue(tagOf(sema, def))) continue;
+        const def_seg = order_walk.seg_of.get(def) orelse continue;
+        // Nothing past the last station can be read through a resume edge.
+        if (def_seg >= station_count) continue;
+        use_segs.clearRetainingCapacity();
+        for (0..inst_count) |user_idx| {
+            const user: Air.Inst.Index = @enumFromInt(user_idx);
+            if (user == def) continue;
+            // An instruction outside the walked bodies is never emitted, so its edges cannot
+            // dangle (an abandoned slot is not a body member).
+            const use_seg = order_walk.seg_of.get(user) orelse continue;
+            if (use_seg <= def_seg) continue;
+            const result = try walker.visit(user, .{ .find = def });
+            if (!result.ok) return false;
+            if (!result.found) continue;
+            try use_segs.append(gpa, use_seg);
+        }
+        if (use_segs.items.len == 0) continue;
+        const def_ty = view.typeOfIndex(def, ip);
+        if (def_ty.toIntern() == .noreturn_type) return false;
+        // A void definition carries no value (a store has no consumers), so a "use" here is
+        // an invariant break rather than a slot request.
+        if (def_ty.toIntern() == .void_type) continue;
+        switch (def_ty.zigTypeTag(zcu)) {
+            .int, .float, .comptime_int, .comptime_float, .bool, .@"enum", .error_set,
+            .pointer, .optional, .@"union", .@"struct", .array, .vector,
+            => {},
+            else => return false,
+        }
+        std.mem.sort(u32, use_segs.items, {}, std.sort.asc(u32));
+        try spill.ty_of.put(gpa, def, def_ty);
+        try spill.defs.append(gpa, def);
+        try spill.stations.items[def_seg].store_defs.append(gpa, def);
+        var previous: ?u32 = null;
+        for (use_segs.items) |segment| {
+            if (previous != null and previous.? == segment) continue;
+            previous = segment;
+            try spill.stations.items[segment - 1].load_defs.append(gpa, def);
+        }
+    }
+    return true;
+}
+
 /// Assign labels by walking the survey in body id order. The emit-order assumption is the
 /// survey's own: bodies are tabled in depth-first AIR order and each body's members are
 /// contiguous, so scanning bodies in id order scans instructions in source order.
@@ -13782,6 +14002,19 @@ const FlatCfgEmitter = struct {
     body: std.ArrayListUnmanaged(Air.Inst.Index),
     /// Yield sites whose resume value has no runtime bits, so the resume head can be skipped.
     value_free_yields: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
+    /// Per-station cross-suspend material, indexed by the station's emission order.
+    spill: []const ZStationSpill,
+    /// Emission-order cursor over `spill`; one step per station the walk lays down.
+    station_seq: u32,
+
+    /// Claim the material of the station about to be laid down. The walk and the analysis
+    /// visit stations in the same order, so the cursor is the segment index.
+    fn takeStationSpill(self: *FlatCfgEmitter) ZStationSpill {
+        const seq = self.station_seq;
+        self.station_seq += 1;
+        if (seq >= self.spill.len) return .{};
+        return self.spill[seq];
+    }
 
     fn childBodyId(self: *FlatCfgEmitter, owner: Air.Inst.Index, slot: CfgSurvey.Slot) ?u32 {
         for (self.cfg_survey.bodies.items, 0..) |info, body_id| {
@@ -13840,7 +14073,7 @@ const FlatCfgEmitter = struct {
     /// continuation label is the dynamic resume target, and the call either parks the actor
     /// (yielded) or falls into the done tail. The child writes the shared result location, so
     /// the marker needs no load on this side.
-    fn emitStation(self: *FlatCfgEmitter, marker: Air.Inst.Index, after_label: u32) Zcu.SemaError!bool {
+    fn emitStation(self: *FlatCfgEmitter, marker: Air.Inst.Index, after_label: u32, material: ZStationSpill) Zcu.SemaError!bool {
         const site = self.site_of.get(marker) orelse return false;
         const cont_id = self.plan.cont_label.get(marker) orelse return false;
         const child_ty = self.child_ty orelse return false;
@@ -13891,7 +14124,19 @@ const FlatCfgEmitter = struct {
             call,       cmp,          resume_addr, pc_offset,   pc_offset32,
             pc_field,   pc_store,
         });
-        try self.body.append(self.gpa, try self.writer.appendZCondBr(cmp.toRef(), self.exit_id, after_label));
+        // A value a later segment reads parks on the way out only. The resume edge re-enters
+        // at the continuation with the register long gone, so a store there would capture
+        // whatever the resumed body happens to hold.
+        if (material.stores.items.len == 0) {
+            try self.body.append(self.gpa, try self.writer.appendZCondBr(cmp.toRef(), self.exit_id, after_label));
+            return true;
+        }
+        const park_label = self.next_label;
+        self.next_label += 1;
+        try self.body.append(self.gpa, try self.writer.appendZCondBr(cmp.toRef(), park_label, after_label));
+        try self.emitLabel(park_label);
+        try self.body.appendSlice(self.gpa, material.stores.items);
+        try self.body.append(self.gpa, try self.writer.appendZBr(self.exit_id));
         return true;
     }
 
@@ -13937,21 +14182,28 @@ const FlatCfgEmitter = struct {
                 .@"z_call" => {
                     const after_label = self.next_label;
                     self.next_label += 1;
-                    if (!try self.emitStation(inst, after_label)) return false;
+                    const material = self.takeStationSpill();
+                    if (!try self.emitStation(inst, after_label, material)) return false;
                     try self.emitLabel(after_label);
+                    try self.body.appendSlice(self.gpa, material.loads.items);
                 },
                 // A yield parks the actor at the static exit tail after recording the
                 // continuation; the driver re-enters it through the pc dispatch.
                 .z_yield => {
                     const cont_id = self.plan.cont_label.get(inst) orelse return false;
                     if (!self.value_free_yields.contains(inst)) return false;
+                    const material = self.takeStationSpill();
                     const resume_addr = try self.writer.appendZLabelAddr(cont_id, self.base_refs.usize_ref);
                     const pc_offset = try self.writer.appendSub(resume_addr.toRef(), self.frame_access.base_idx.toRef());
                     const pc_offset32 = try self.writer.appendTrunc(self.base_refs.u32_ref, pc_offset.toRef());
                     const pc_store = try self.writer.appendStore(self.frame_access.pc_ptr_idx.toRef(), pc_offset32.toRef());
                     try self.body.appendSlice(self.gpa, &.{ resume_addr, pc_offset, pc_offset32, pc_store });
+                    // The park path carries the values the later segments read; the resume edge
+                    // enters at the continuation, past them (see emitStation for the same rule).
+                    try self.body.appendSlice(self.gpa, material.stores.items);
                     try self.body.append(self.gpa, try self.writer.appendZBr(self.exit_id));
                     try self.emitLabel(cont_id);
+                    try self.body.appendSlice(self.gpa, material.loads.items);
                 },
                 .br => {
                     const br_data = dataOf(self.sema, inst).br;
@@ -14289,6 +14541,24 @@ fn flatCfgEmitPlan(
             }
         }
     }
+    // ---- Cross-suspend analysis (read-only) ----
+    // A value the walk keeps in a register must not be read across a station: the resume edge
+    // enters at a continuation label that no pre-suspend definition dominates. Deriving the
+    // plan from the emission order makes the criterion data flow rather than shape, so a
+    // scalar and an aggregate take the same road. Runs before the frame, because the slots it
+    // asks for are part of the layout.
+    var order_walk = FlatOrderWalk{ .sema = sema, .survey = &cfg_survey, .gpa = gpa };
+    defer order_walk.deinit();
+    if (!try order_walk.walk(0)) {
+        log.debug("flat cfg decline step=order-walk", .{});
+        return false;
+    }
+    var spill = FlatSpillPlan{};
+    defer spill.deinit(gpa);
+    if (!try flatCfgSpillAnalyze(pt, sema, &order_walk, &spill)) {
+        log.debug("flat cfg decline step=spill-type", .{});
+        return false;
+    }
     // One shared child slot: a child is done before its parent proceeds, so stations never
     // overlap. The slot takes the child frame type directly; a mix of child types is another
     // slice. A leaf has no station at all, so the union is absent rather than empty.
@@ -14322,6 +14592,10 @@ fn flatCfgEmitPlan(
             try alloc_slot.put(gpa, inst, slot);
         }
         if (child_ty_max) |child_ty| _ = try frame.appendChild(gpa, child_ty.toIntern());
+        for (spill.defs.items) |def| {
+            const slot = try frame.appendSpillLike(gpa, spill.ty_of.get(def).?.toIntern());
+            try spill.slot_of.put(gpa, def, slot);
+        }
         break :blk try frame.tupleType(gpa, pt);
     };
     const frame_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(frame_ty)).toIntern());
@@ -14413,6 +14687,73 @@ fn flatCfgEmitPlan(
             }
         }
     }
+    // Cross-suspend values: every parked definition takes a frame slot pointer issued in the
+    // prologue, a store on the park path of each station it crosses, and a load at every
+    // continuation a later segment reads it from. The rewrite below points each use that sits
+    // in a later segment at the load covering that segment.
+    var spill_mat: std.ArrayListUnmanaged(ZStationSpill) = .empty;
+    defer {
+        for (spill_mat.items) |*mat| mat.deinit(gpa);
+        spill_mat.deinit(gpa);
+    }
+    var spill_load_of: std.AutoHashMapUnmanaged(ZSpillKey, Air.Inst.Index) = .empty;
+    defer spill_load_of.deinit(gpa);
+    if (spill.defs.items.len != 0) {
+        while (spill_mat.items.len < spill.stations.items.len) try spill_mat.append(gpa, .{});
+        // The rewrite below walks only the instructions that existed before the material was
+        // created; the material itself carries no cross-suspend operand.
+        const live_count: u32 = @intCast(sema.air_instructions.len);
+        for (spill.defs.items) |def| {
+            const slot = spill.slot_of.get(def).?;
+            const def_ty = spill.ty_of.get(def).?;
+            const slot_ptr = try writer.appendFieldPtr(
+                Air.internedToRef((try pt.singleMutPtrType(def_ty)).toIntern()),
+                casted_idx.toRef(),
+                slot,
+            );
+            try z_main.append(gpa, slot_ptr);
+            for (spill.stations.items, 0..) |station, station_idx| {
+                for (station.load_defs.items) |queued| {
+                    if (queued != def) continue;
+                    const load = try writer.appendLoad(Air.internedToRef(def_ty.toIntern()), slot_ptr.toRef());
+                    try spill_load_of.put(gpa, .{ .def = def, .station = @intCast(station_idx) }, load);
+                    try spill_mat.items[station_idx].loads.append(gpa, load);
+                }
+                for (station.store_defs.items) |queued| {
+                    if (queued != def) continue;
+                    const store = try writer.appendStore(slot_ptr.toRef(), def.toRef());
+                    try spill_mat.items[station_idx].stores.append(gpa, store);
+                }
+            }
+        }
+        var spill_walker = RefWalker{ .sema = sema };
+        for (spill.defs.items) |def| {
+            const def_seg = order_walk.seg_of.get(def).?;
+            for (0..live_count) |user_idx| {
+                const user: Air.Inst.Index = @enumFromInt(user_idx);
+                if (user == def) continue;
+                const use_seg = order_walk.seg_of.get(user) orelse continue;
+                if (use_seg <= def_seg) continue;
+                const found = try spill_walker.visit(user, .{ .find = def });
+                if (!found.ok) {
+                    log.debug("flat cfg decline step=spill-find", .{});
+                    return false;
+                }
+                if (!found.found) continue;
+                const load = spill_load_of.get(.{ .def = def, .station = use_seg - 1 }) orelse {
+                    log.debug("flat cfg decline step=spill-load", .{});
+                    return false;
+                };
+                const outcome = try spill_walker.visit(user, .{
+                    .replace = .{ .old = def, .new = load.toRef() },
+                });
+                if (!outcome.ok) {
+                    log.debug("flat cfg decline step=spill-rewrite", .{});
+                    return false;
+                }
+            }
+        }
+    }
     // Entry dispatch: the pc addresses a continuation directly, so the table is the entry
     // label plus every continuation.
     var dispatch_ids: std.ArrayListUnmanaged(u32) = .empty;
@@ -14447,6 +14788,8 @@ fn flatCfgEmitPlan(
         .marker_target = &marker_target,
         .body = z_main,
         .value_free_yields = &value_free_yields,
+        .spill = spill_mat.items,
+        .station_seq = 0,
     };
     const emitted = try emitter.emitBody(0, null);
     z_main = emitter.body;
