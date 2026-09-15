@@ -40,6 +40,10 @@
   `br` 进值块**保持原判据** ✓（非站操作数仍拒 ✓；实测泛化会牵连 7 例 ✗，故不做 ✗）。
   **效果 ✓**：手写 424/424 ✓；矩阵 `pass 102 → 135` ✓（+33 格 ✓），剩余 21 格全部是已登记瓶颈 ✓（无新缺口 ✓）；
   4 个 `bnd-if-*-spill` 的侥幸正确 ✗ 一并修掉 ✓（旧机制潜伏缺陷 ✓）。详见 `sessions/2026-09-15-evening-leaf-emitter.md` §9 续三 ✓。
+  ⓡ **loop 整族（`order-walk`）** ✓ **已落地 ✓**（矩阵 **+14 格** ✓：`pass 135 → 149` ✓，见 §9 续四 ✓）；
+  关键陷阱已钉 ✓：`while (true)` 类循环类型是 `noreturn` ✓ ⇒ 值槽准入必须用 `isValueCarrier`（`.void`/`.noreturn` 都不是值 ✓）。
+  新增已登记 NYI ✗：**产值的 loop + 站 `break`**（发射乱序 ⇒ `zassert` 回退 ✓，两条路均不支持 ✓）。
+  **下一片 = ② `child-ty`** ✓（矩阵剩余 7 格全是 `--err-u32` 族 ✓）。
   ① loop 整族 + `order-walk`（14 格 ✓）；② `child-ty`（comp 异型站结果 ✓）；③ `yield-value`（resume head ✓）；
   ④ 单臂容器（旧路 `arm-count count=1` ✓）；⑤ 全覆盖后：删 `lowerLeaf` + 旧 comp 面 ⇒ 单一 `FrameLayout` 构造器
   ⇒ 关 `enable_flat_cfg_spike` 复跑全链路 ✓。

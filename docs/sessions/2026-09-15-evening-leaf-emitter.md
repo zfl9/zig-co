@@ -243,3 +243,23 @@ LLVM ERROR: Instruction does not dominate all uses!
   `flat cfg decline step=spill-load` ✓；`FlatSpillPlan` 只剩 `defs`/`ty_of`/`slot_of` ✓。
   4 个 `bnd-if-*-spill` 的“侥幸正确” ✗ 也一并修掉 ✓（旧机制的潜伏缺陷 ✓）。
 * **下一片（优先级不变 ✓）**：① loop 整族（`order-walk` ✓）② `child-ty` ③ `yield-value` ④ 单臂容器 ✓。
+
+**2026-09-15 夜（续四）：loop 整族（`order-walk`）✓ 已落地 ✓**
+
+* 普查 ✓：`order-walk` **14** ✓（= `loop-body` 整族 ✓）+ `marker-use` **7** ✓ ⇒ 认领 loop ✓。
+* 四项协同 ✓（发射与准入同批 ✓）：
+  1. `FlatOrderWalk.walk` 增 `.loop` 臂（`record` + 下降 `loop_body` ✓）；
+  2. 发射器 `.loop` 臂：跌入体 ✓、体尾 `repeat` 回体首 ✓、出环 `br` → `after_label` ✓、后置成员从 join 续下 ✓；
+  3. 发射器 `.repeat` 臂（`z_br(body_label)` ✓），并从内层 decline 名单移除 ✓；
+  4. `value_blocks` 纳入**非 void、非 noreturn** 的 `.loop` ✓（产值的 loop 由 `break` 投递 ✓）。
+* **关键 ICE ✓**：`while (true)` 类循环的**类型是 `noreturn`** ✓ ⇒ 纳入值槽后 LLVM 在
+  `abiAlignment(noreturn)` 处 panic ✗（**19 crash + 8 compile timeout** ✗）⇒ 修法 ✓：
+  `isVoidInst` → **`isValueCarrier`**（`.void` 与 `.noreturn` 都无运行时值位 ✓），三处调用点与 `value_blocks` 同判据 ✓。
+* **验收 ✓**：手写 **424/424** ✓（Debug ✓）；矩阵 **`pass=149 reject=7 crash=0`** ✓（基线 `135/21` ⇒ **+14 格** ✓
+  = `loop-body` 整族 ✓，剩余 7 全为 `--err-u32` 族 ✓ = 下一片 ② `child-ty` ✓）；`tests-reject` **37/37** ✓ +
+  annotation OK ✓ + guard `gaps=0` ✓ + `audit 0 findings` ✓；probe = 在册 REJECT ✓。
+* **新发现（NYI，未修 ✗，诊断探针已删 ✓）**：**产值的 loop + 站 `break`** ✓，例如
+  `const r: u32 = while (i < 3) : (i += 1) { if (i == k) break z_call child(1); } else 5;` ✓ ——
+  发射**成功**但 `zassert: dangling operand ref %10` at `add_safe %43` ✓（乱序 ✗）⇒ comp 回退 ⇒ 报 TODO ✗。
+  该形状**两条路都不支持** ✓（不是回归 ✓，旧 comp 面同样拒 ✓），且矩阵未覆盖（`loop-body` 场景的 loop 是 void ✓）。
+* **下一片** ✓：② `child-ty`（comp 异型站结果 ✓）⇒ ③ `yield-value`（resume head ✓）⇒ ④ 单臂容器 ✓。

@@ -13748,6 +13748,11 @@ const FlatOrderWalk = struct {
                     const child = self.childBodyId(inst, .block_body) orelse return false;
                     if (!try self.walk(child)) return false;
                 },
+                .loop => {
+                    try self.record(inst);
+                    const child = self.childBodyId(inst, .loop_body) orelse return false;
+                    if (!try self.walk(child)) return false;
+                },
                 .cond_br => {
                     try self.record(inst);
                     const then_id = self.childBodyId(inst, .then_body) orelse return false;
@@ -14023,8 +14028,11 @@ const FlatCfgEmitter = struct {
         try self.body.append(self.gpa, try self.writer.appendZLabel(id));
     }
 
-    fn isVoidInst(self: *FlatCfgEmitter, inst: Air.Inst.Index) bool {
-        return dataOf(self.sema, inst).ty_pl.ty.toType().toIntern() == .void_type;
+    /// True when an instruction names storage, i.e. its type has runtime value bits. A
+    /// `noreturn` container is the shape of a loop that never leaves; it delivers nothing.
+    fn isValueCarrier(self: *FlatCfgEmitter, inst: Air.Inst.Index) bool {
+        const ty = dataOf(self.sema, inst).ty_pl.ty.toType().toIntern();
+        return ty != .void_type and ty != .noreturn_type;
     }
 
     /// Pointer to a value `block`'s own frame slot. The slot list is built with the frame, and
@@ -14221,10 +14229,37 @@ const FlatCfgEmitter = struct {
                     try self.body.append(self.gpa, try self.writer.appendZBr(self.exit_id));
                     try self.emitLabel(cont_id);
                 },
+                // A loop body is entered by falling into it and re-entered from the `repeat` at
+                // its own tail; a resume edge jumps to the continuation inside it. The join a
+                // `br` breaks out to is the container's own after label, where the members that
+                // follow the loop resume.
+                .loop => {
+                    const child_id = self.childBodyId(inst, .loop_body) orelse {
+                        log.debug("flat cfg decline step=body-walk-loop-body", .{});
+                        return false;
+                    };
+                    const loop_join = self.plan.after_label.get(inst) orelse {
+                        log.debug("flat cfg decline step=body-walk-loop-join", .{});
+                        return false;
+                    };
+                    // The tail of a loop body is a `repeat`, so a fall-through would repeat;
+                    // the survey already rejects a body that ends any other way.
+                    if (!try self.emitBody(child_id, self.plan.body_label.items[child_id])) return false;
+                    try self.emitLabel(loop_join);
+                },
+                .repeat => {
+                    const loop_inst = dataOf(self.sema, inst).repeat.loop_inst;
+                    const loop_body_id = self.plan.loop_body_of.get(loop_inst) orelse {
+                        log.debug("flat cfg decline step=body-walk-repeat", .{});
+                        return false;
+                    };
+                    try self.body.append(self.gpa, try self.writer.appendZBr(self.plan.body_label.items[loop_body_id]));
+                    return true;
+                },
                 .br => {
                     const br_data = dataOf(self.sema, inst).br;
                     const target_block = br_data.block_inst;
-                    if (!self.isVoidInst(target_block)) {
+                    if (self.isValueCarrier(target_block)) {
                         if (br_data.operand.toIndexAllowNone()) |operand_idx| {
                             // A station wrote this block's slot; another value would need a copy.
                             if (!self.site_of.contains(operand_idx)) {
@@ -14257,7 +14292,7 @@ const FlatCfgEmitter = struct {
                             // too, but one that writes nothing: a yield whose resume value has
                             // runtime bits already declined in the body walk, so a yield reads
                             // here only when there are no bits to store.
-                        } else if (tagOf(self.sema, operand_idx) == .block and !self.isVoidInst(operand_idx)) {
+                        } else if (tagOf(self.sema, operand_idx) == .block and self.isValueCarrier(operand_idx)) {
                             const result_ptr = self.result_ptr orelse {
                                 log.debug("flat cfg decline step=body-walk-ret-result", .{});
                                 return false;
@@ -14322,7 +14357,7 @@ const FlatCfgEmitter = struct {
                     }
                     var switch_operand = dataOf(self.sema, inst).pl_op.operand;
                     if (switch_operand.toIndexAllowNone()) |operand_idx| {
-                        if (tagOf(self.sema, operand_idx) == .block and !self.isVoidInst(operand_idx)) {
+                        if (tagOf(self.sema, operand_idx) == .block and self.isValueCarrier(operand_idx)) {
                             // The value `block` above holds the operand in its own slot, so the
                             // comparison reads it back.
                             const block_ty = dataOf(self.sema, operand_idx).ty_pl.ty.toType();
@@ -14372,7 +14407,7 @@ const FlatCfgEmitter = struct {
                         return false;
                     }
                     switch (tagOf(self.sema, inst)) {
-                        .repeat, .trap, .unreach, .inferred_alloc, .inferred_alloc_comptime,
+                        .trap, .unreach, .inferred_alloc, .inferred_alloc_comptime,
                         .z_spawn, .z_resume, .z_cancel, .z_task, .z_task_ty,
                         => {
                             log.debug("flat cfg decline step=body-walk-tag tag={s}", .{@tagName(tagOf(self.sema, inst))});
@@ -14594,8 +14629,13 @@ fn flatCfgEmitPlan(
             const members = flatCfgBodyRef(sema, &cfg_survey, @intCast(body_id)) orelse continue;
             var member_cursor = members.cursor();
             while (member_cursor.next()) |inst| {
-                if (tagOf(sema, inst) != .block) continue;
-                if (dataOf(sema, inst).ty_pl.ty.toType().toIntern() == .void_type) continue;
+                const tag = tagOf(sema, inst);
+                // A loop that produces a value delivers it through the `br` that breaks out,
+                // exactly as a `block` delivers its own. A `noreturn` container never breaks
+                // out, so it holds no storage at all.
+                if (tag != .block and tag != .loop) continue;
+                const block_ty = dataOf(sema, inst).ty_pl.ty.toType().toIntern();
+                if (block_ty == .void_type or block_ty == .noreturn_type) continue;
                 try value_blocks.append(gpa, inst);
             }
         }
