@@ -519,6 +519,14 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
   `z_yield marker reached codegen`；且计划层已把 `z_yield` 当 suspend site（`flatCfgPlanBuild`），但发射器
   `flatCfgEmitPlan` 只给 `z_call` 填 `site_of` ⇒ 缺口实为“统一发射器缺 leaf 半边”，按
   `unified-frame-and-lowering.md` §0/§3/§7 应在共享投递层一次实现（不往旧 `lowerLeaf` 打补丁）。
+* **Leaf 半边首片（2026-09-15 晚）**：flat 发射器已补齐 leaf 侧形状——`z_yield` 站（`z_labeladdr(cont)`
+  → pc 偏移 → store → `z_br(EXIT)`；`z_label(cont)`）、`alloc`/`ret_ptr` 帧框架（每条 `alloc` 一个帧槽；
+  `ret_ptr` 接到 caller 的 `*result`）、值指令原地发射、`ret_load` 投递、leaf 无 `z_call` 时 frame 省去
+  `child` union。`ast-check`/构建通过，423/423 Debug 绿，矩阵 76/80/0，reject 37/37 + 审计 0 findings，
+  bug 31。**但 leaf 路由未开启**：实测 `replay-cmp-cross` 崩溃（`LLVM ERROR: Instruction does not
+  dominate all uses`）——`const b = x < 10` 是**跨挂起表达式值**（非 `alloc`），resume 边从续接标签进入，
+  挂起前的 SSA 定义不支配。⇒ **leaf 半边的最小前提是跨挂起值（spill）层**（即 `lowerLeaf` 的 spill 边
+  分析），“所有 `alloc` 进帧”不足以绕过；下一片须先把该分析（或等价数据流判据）接入 flat 发射器，再开路由。
 * **前置事实（S0 已完成并验收，2026-09-15）**：帧布局三处构造收敛 + 角色访问器（`FrameLayout`）；
   前导**材料**四函数共用（`emitFrameAccess` / `emitParamLoad` / `emitResultPointer` / `emitEntryDispatch`）；
   “一条前导 + 三开关”**被证伪** —— 参数重写 walker 拒绝未知 tag（`z_indirectbr` 会触发 `gateFail`），

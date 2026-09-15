@@ -13767,7 +13767,8 @@ const FlatCfgEmitter = struct {
     frame_access: FrameAccess,
     result_ptr: ResultPointer,
     result_ty: Type,
-    child_ty: Type,
+    /// Null for a leaf body: no `z_call` site exists, so the frame carries no child union.
+    child_ty: ?Type,
     task_arg_ref: Air.Inst.Ref,
     child_slot: u32,
     done_id: u32,
@@ -13779,6 +13780,8 @@ const FlatCfgEmitter = struct {
     block_slot: *const std.AutoHashMapUnmanaged(Air.Inst.Index, u32),
     marker_target: *const std.AutoHashMapUnmanaged(Air.Inst.Index, MarkerTarget),
     body: std.ArrayListUnmanaged(Air.Inst.Index),
+    /// Yield sites whose resume value has no runtime bits, so the resume head can be skipped.
+    value_free_yields: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
 
     fn childBodyId(self: *FlatCfgEmitter, owner: Air.Inst.Index, slot: CfgSurvey.Slot) ?u32 {
         for (self.cfg_survey.bodies.items, 0..) |info, body_id| {
@@ -13840,7 +13843,8 @@ const FlatCfgEmitter = struct {
     fn emitStation(self: *FlatCfgEmitter, marker: Air.Inst.Index, after_label: u32) Zcu.SemaError!bool {
         const site = self.site_of.get(marker) orelse return false;
         const cont_id = self.plan.cont_label.get(marker) orelse return false;
-        const child_mut_ty_ref = Air.internedToRef((try self.pt.singleMutPtrType(self.child_ty)).toIntern());
+        const child_ty = self.child_ty orelse return false;
+        const child_mut_ty_ref = Air.internedToRef((try self.pt.singleMutPtrType(child_ty)).toIntern());
         const child_mut_site_ref = Air.internedToRef((try self.pt.singleMutPtrType(site.child_ty)).toIntern());
         const setup_ptr = try self.writer.appendFieldPtr(child_mut_ty_ref, self.frame_access.casted_idx.toRef(), self.child_slot);
         const setup_typed = try self.writer.appendBitcast(child_mut_site_ref, setup_ptr.toRef());
@@ -13906,6 +13910,9 @@ const FlatCfgEmitter = struct {
                 .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index => {
                     try self.body.append(self.gpa, inst);
                 },
+                // Frame framing: the prologue redirected every use at a slot pointer (or the
+                // caller's result location), so the originals carry no code of their own.
+                .alloc, .ret_ptr => {},
                 .block => {
                     const child_id = self.childBodyId(inst, .block_body) orelse return false;
                     const block_join = self.plan.after_label.get(inst) orelse return false;
@@ -13933,6 +13940,19 @@ const FlatCfgEmitter = struct {
                     if (!try self.emitStation(inst, after_label)) return false;
                     try self.emitLabel(after_label);
                 },
+                // A yield parks the actor at the static exit tail after recording the
+                // continuation; the driver re-enters it through the pc dispatch.
+                .z_yield => {
+                    const cont_id = self.plan.cont_label.get(inst) orelse return false;
+                    if (!self.value_free_yields.contains(inst)) return false;
+                    const resume_addr = try self.writer.appendZLabelAddr(cont_id, self.base_refs.usize_ref);
+                    const pc_offset = try self.writer.appendSub(resume_addr.toRef(), self.frame_access.base_idx.toRef());
+                    const pc_offset32 = try self.writer.appendTrunc(self.base_refs.u32_ref, pc_offset.toRef());
+                    const pc_store = try self.writer.appendStore(self.frame_access.pc_ptr_idx.toRef(), pc_offset32.toRef());
+                    try self.body.appendSlice(self.gpa, &.{ resume_addr, pc_offset, pc_offset32, pc_store });
+                    try self.body.append(self.gpa, try self.writer.appendZBr(self.exit_id));
+                    try self.emitLabel(cont_id);
+                },
                 .br => {
                     const br_data = dataOf(self.sema, inst).br;
                     const target_block = br_data.block_inst;
@@ -13950,9 +13970,12 @@ const FlatCfgEmitter = struct {
                     try self.body.append(self.gpa, try self.writer.appendZBr(target));
                     return true;
                 },
-                .ret, .ret_safe => {
+                .ret, .ret_safe, .ret_load => {
                     const operand = dataOf(self.sema, inst).un_op;
-                    if (operand == .void_value) {
+                    if (tagOf(self.sema, inst) == .ret_load) {
+                        // The composite went through `ret_ptr`, which the prologue redirected
+                        // at the caller's result location, so the value is already in place.
+                    } else if (operand == .void_value) {
                         // Void result: the driver reads no value.
                     } else if (operand.toIndexAllowNone()) |operand_idx| {
                         if (self.site_of.contains(operand_idx)) {
@@ -14029,7 +14052,19 @@ const FlatCfgEmitter = struct {
                     if (!try self.emitBody(else_body_id, join)) return false;
                     return true;
                 },
-                else => return false,
+                else => {
+                    // A container this slice does not lay down (loop/try and friends) would
+                    // leave its child body unattached; the alloc-likes and markers need their
+                    // own framing. Every other value instruction keeps the source position
+                    // (the operand rewriter already points it at its storage).
+                    if (flatCfgContainerTag(tagOf(self.sema, inst))) return false;
+                    switch (tagOf(self.sema, inst)) {
+                        .repeat, .trap, .unreach, .inferred_alloc, .inferred_alloc_comptime,
+                        .z_spawn, .z_resume, .z_cancel, .z_task, .z_task_ty,
+                        => return false,
+                        else => try self.body.append(self.gpa, inst),
+                    }
+                },
             }
         }
         const target = join orelse return false;
@@ -14131,6 +14166,7 @@ fn flatCfgEmitPlan(
     // every station writes the shared result location, so the child result type must be the
     // function's own result type.
     var site_of: std.AutoHashMapUnmanaged(Air.Inst.Index, ZSite) = .empty;
+    var yield_count: u32 = 0;
     defer {
         var site_it = site_of.valueIterator();
         while (site_it.next()) |site| {
@@ -14146,6 +14182,7 @@ fn flatCfgEmitPlan(
         };
         var member_cursor = members.cursor();
         while (member_cursor.next()) |inst| {
+            if (tagOf(sema, inst) == .z_yield) yield_count += 1;
             if (tagOf(sema, inst) != .@"z_call") continue;
             const site = try decodeStationSite(pt, sema, inst) orelse {
                 log.debug("flat cfg decline step=decode", .{});
@@ -14165,7 +14202,7 @@ fn flatCfgEmitPlan(
             try site_of.put(gpa, inst, site);
         }
     }
-    if (site_of.count() == 0) {
+    if (site_of.count() == 0 and yield_count == 0) {
         log.debug("flat cfg decline step=no-stations", .{});
         return false;
     }
@@ -14221,12 +14258,43 @@ fn flatCfgEmitPlan(
             }
         }
     }
+    // Locals and the return pointer are function-level storage: every `alloc` takes a frame
+    // slot and `ret_ptr` becomes the caller's result location, so both survive a suspend and
+    // neither needs per-value spill reasoning. The prologue redirects their uses; the body walk
+    // skips the originals. A yield whose resume value has runtime bits would need the resume
+    // head, which this slice does not lay down yet.
+    var alloc_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer alloc_insts.deinit(gpa);
+    var alloc_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
+    defer alloc_slot.deinit(gpa);
+    var ret_ptr_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer ret_ptr_insts.deinit(gpa);
+    var value_free_yields: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
+    defer value_free_yields.deinit(gpa);
+    for (cfg_survey.bodies.items, 0..) |_, body_id| {
+        const members = flatCfgBodyRef(sema, &cfg_survey, @intCast(body_id)) orelse continue;
+        var member_cursor = members.cursor();
+        while (member_cursor.next()) |inst| {
+            switch (tagOf(sema, inst)) {
+                .alloc => try alloc_insts.append(gpa, inst),
+                .ret_ptr => try ret_ptr_insts.append(gpa, inst),
+                .z_yield => {
+                    if (dataOf(sema, inst).ty_op.ty.toType().hasRuntimeBits(zcu)) {
+                        log.debug("flat cfg decline step=yield-value", .{});
+                        return false;
+                    }
+                    try value_free_yields.put(gpa, inst, {});
+                },
+                else => {},
+            }
+        }
+    }
     // One shared child slot: a child is done before its parent proceeds, so stations never
     // overlap. The slot takes the child frame type directly; a mix of child types is another
-    // slice.
-    const child_ty_max: Type = blk: {
+    // slice. A leaf has no station at all, so the union is absent rather than empty.
+    const child_ty_max: ?Type = blk: {
         var site_it = site_of.valueIterator();
-        const first = site_it.next().?.child_ty;
+        const first = (site_it.next() orelse break :blk null).child_ty;
         while (site_it.next()) |site| {
             if (site.child_ty.toIntern() != first.toIntern()) {
                 log.debug("flat cfg decline step=child-type-mix", .{});
@@ -14249,11 +14317,15 @@ fn flatCfgEmitPlan(
             const slot = try frame.appendVar(gpa, dataOf(sema, inst).ty_pl.ty.toType().toIntern());
             try block_slot.put(gpa, inst, slot);
         }
-        _ = try frame.appendChild(gpa, child_ty_max.toIntern());
+        for (alloc_insts.items) |inst| {
+            const slot = try frame.appendVar(gpa, dataOf(sema, inst).ty.childType(zcu).toIntern());
+            try alloc_slot.put(gpa, inst, slot);
+        }
+        if (child_ty_max) |child_ty| _ = try frame.appendChild(gpa, child_ty.toIntern());
         break :blk try frame.tupleType(gpa, pt);
     };
     const frame_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(frame_ty)).toIntern());
-    const child_slot = frame.childSlot();
+    const child_slot = if (frame.has_child) frame.childSlot() else 0;
     var writer = LowerWriter{ .sema = sema };
     var z_main: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer z_main.deinit(gpa);
@@ -14302,6 +14374,45 @@ fn flatCfgEmitPlan(
             }
         }
     }
+    // Locals and the return pointer: uses are redirected at the prologue material (a frame
+    // slot pointer, or the caller's result location) before any label or dispatch lands, since
+    // `RefWalker` declines the `z_*` operand shapes.
+    {
+        var walker = RefWalker{ .sema = sema };
+        const inst_count: u32 = @intCast(sema.air_instructions.len);
+        for (alloc_insts.items) |alloc_inst| {
+            const slot_ptr = try writer.appendFieldPtr(
+                Air.internedToRef(dataOf(sema, alloc_inst).ty.toIntern()),
+                casted_idx.toRef(),
+                alloc_slot.get(alloc_inst).?,
+            );
+            try z_main.append(gpa, slot_ptr);
+            for (0..inst_count) |j| {
+                const user: Air.Inst.Index = @enumFromInt(j);
+                if (user == alloc_inst) continue;
+                const outcome = try walker.visit(user, .{
+                    .replace = .{ .old = alloc_inst, .new = slot_ptr.toRef() },
+                });
+                if (!outcome.ok) {
+                    log.debug("flat cfg decline step=alloc-rewrite", .{});
+                    return false;
+                }
+            }
+        }
+        for (ret_ptr_insts.items) |ret_ptr_inst| {
+            for (0..inst_count) |j| {
+                const user: Air.Inst.Index = @enumFromInt(j);
+                if (user == ret_ptr_inst) continue;
+                const outcome = try walker.visit(user, .{
+                    .replace = .{ .old = ret_ptr_inst, .new = result_ptr.ref },
+                });
+                if (!outcome.ok) {
+                    log.debug("flat cfg decline step=ret-ptr-rewrite", .{});
+                    return false;
+                }
+            }
+        }
+    }
     // Entry dispatch: the pc addresses a continuation directly, so the table is the entry
     // label plus every continuation.
     var dispatch_ids: std.ArrayListUnmanaged(u32) = .empty;
@@ -14335,6 +14446,7 @@ fn flatCfgEmitPlan(
         .block_slot = &block_slot,
         .marker_target = &marker_target,
         .body = z_main,
+        .value_free_yields = &value_free_yields,
     };
     const emitted = try emitter.emitBody(0, null);
     z_main = emitter.body;
