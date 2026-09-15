@@ -23,6 +23,31 @@ in-scope gap -> `todo`; own-output invariant -> `assert*`; gate-excluded case
 -> `gateFail`. The gate `return false`s are spec clauses with probe coverage and
 are never deleted for line-count reasons.
 
+## Borrow discipline (AIR tables move on append)
+
+The pass mutates the AIR tables while it reads them, and the tables reallocate on
+growth, so a body slice borrowed before an append dangles after it (three
+incidents: `writeBodyAt` 0xAA, `expandSpawnOne` v6, region members ReleaseFast
+silent decline; hardening in `08045ff8`). The rules are normative for new code:
+
+- Hold bodies through `BodyRef` (offset handle; `get()` re-derives the base from
+  the live table on every read) or `BodyCursor` (the loop form; `next()`
+  re-derives per step). Never bind a body slice across code that may append. The
+  `ice("stale body handle")` tripwire fires in every build mode when a handle
+  outlives a rollback.
+- A helper that hands a body back out of the walk returns a `BodyRef`, never
+  `[]const Air.Inst.Index`: the caller binding that slice across its own appends
+  is exactly the bug the handle prevents (the `flatCfgBodyRef` shape).
+- Instruction-table reads use `tagOf`/`dataOf` live per use instead of a bound
+  `.items(.tag)` / `.items(.data)` slice when the enclosing function can append.
+  The tables are independent: `addExtra` moves `air_extra` only, `writer.`
+  appends move `air_instructions` (and usually `air_extra` too).
+- The two slice primitives (`bodyOf`, `BodyRef.get`) are immediate-use only;
+  never bind their result across a statement that may append.
+- `work/tools/audit-borrows.py` (rules R1-R6) is the gate, not a style
+  suggestion; run it on `work/zig-src/src/z_lower.zig` after touching body
+  iteration.
+
 ## Fail-fast primitives and the compiler build mode
 
 The pass's safety net must not depend on how the compiler itself was built, so

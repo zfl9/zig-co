@@ -3,17 +3,27 @@
 
 Rules R1-R4 cover AIR *body* borrows (BodyRef discipline). Rule R5 covers the
 sibling class: *instruction-table* borrows (`.items(.tag/.data)`, `air_extra.items`).
+Rule R6 covers the materialization that keeps slipping through: a helper that
+borrows a body and returns it as a slice instead of a handle.
 
   R1. No `.get()` result is ever bound to a name (every consumption calls get itself).
   R2. Every named `= bodyOf(` borrow must live in a pure function; impure
       functions must use handles/cursors.
-  R3. Every `for (body)` loop over a body must go through a BodyCursor when the
-      enclosing function is impure.
+  R3. Every `for (body)` loop over an AIR-sourced body must go through a
+      BodyCursor when the enclosing function is impure. A body-named variable
+      re-bound from an owned buffer (`x = local.items`) no longer borrows AIR,
+      so later loops over it are not flagged.
   R4. `bodyOf(` may only appear inside handle constructors (borrowBody/bodyRefOf),
       the BodyRef.get primitive itself, or provably append-free recursion.
   R5. In any function that (transitively) grows the AIR tables, no named
-      table-slice bind may have a use textually after a growth point. Read live
-      per use (tagOf/dataOf) instead.
+      table-slice bind may have a use textually after a growth that touches its
+      own table. `air_instructions` binds (tag/data slices, Air views) care only
+      about instruction growth; `air_extra.items` binds only about extra growth.
+      Read live per use (tagOf/dataOf) instead.
+  R6. A function that borrows a body must not return it as `[]const Air.Inst.Index`
+      (or an optional of it): return a `BodyRef` handle so callers cannot bind a
+      slice across a growth point. The two reviewed primitives (bodyOf,
+      BodyRef.get) are allowlisted.
 
 Purity model: scopes are brace-matched (top-level `fn`/`pub fn` plus nested
 `fn` methods - a `pub fn` miss once hid lowerFnBody's entry counting loop from
@@ -40,7 +50,7 @@ Exit nonzero with CHECK! lines when a rule is violated.
 import re
 import sys
 
-SRC = "work/zig-src/src/z_lower.zig"
+SRC = sys.argv[1] if len(sys.argv) > 1 else "work/zig-src/src/z_lower.zig"
 KEYWORDS = {
     "if", "for", "while", "switch", "return", "try", "catch", "defer",
     "errdefer", "unreachable", "break", "continue", "and", "or", "orelse",
@@ -49,15 +59,37 @@ KEYWORDS = {
     "threadlocal", "test",
 }
 
-GROWTH = re.compile(
-    r"writer\.|addExtra|ensureUnusedCapacity|writeBodyAt|spliceAtLoc|"
-    r"zSwitchRewrite\(|zCondRewrite\(|setMainBody|shrinkRetainingCapacity|"
-    r"appendAssumeCapacity|air_instructions\.append|air_extra\.append|\.restore\("
+# Growth is tracked per table: 'i' = air_instructions (tag/data arrays move on
+# realloc), 'e' = air_extra (body slices move). `writer.` covers LowerWriter,
+# whose methods can touch both tables.
+INSTR_GROWTH = re.compile(r"writer\.|air_instructions\.(?:append|ensureUnusedCapacity)")
+EXTRA_GROWTH = re.compile(
+    r"writer\.|addExtra|air_extra\.(?:append|ensureUnusedCapacity)|writeBodyAt|spliceAtLoc|"
+    r"zSwitchRewrite\(|zCondRewrite\(|setMainBody|shrinkRetainingCapacity|\.restore\("
 )
-# Bare calls only (no `.` receiver): method calls (`buf.append(`, `walker.slot(`)
-# never resolve to same-named scopes elsewhere (`LowerWriter.append` once
-# poisoned the whole fixpoint through side-buffer appends). AIR-growing receivers
-# are already covered by direct patterns above (`writer\.`, `.restore(`).
+# Body names whose `for (...)` iteration is a borrow risk when AIR-sourced.
+BODY_NAMES = {
+    "body", "arm", "loop_body", "block_body", "then_body", "else_body",
+    "container_body", "cond_members", "wrap_body", "pre_body",
+    "orig_cond_body", "orig_then", "orig_else", "orig_loop_body",
+    "child_body", "then_now", "block_now", "member_slice", "owner_body",
+    "main_body", "arm_body", "old_body", "other_arm", "keep_other",
+    "cond", "then_arm", "else_arm",
+}
+# A body-named bind is AIR-sourced when its RHS comes from a borrow constructor;
+# an owned buffer (`x = local.items`) re-binds the name away from AIR.
+AIR_SRC = re.compile(
+    r"bodyOf\(|borrowBody\(|bodyRefOf\(|surveyBodyMembers\(|flatCfgBodyRef\(|getMainBody\("
+)
+# Read-only recursion that legitimately uses the bare bodyOf slice.
+PURE_BODY_NAMES = {
+    "collectBodyTaggedIn", "collectBodyAllocsIn", "verifyBody", "findUnskippedRec",
+    "locateMarkerRec", "bodyOf",
+}
+# Reviewed slice-returning primitives (see R6): the constructor and the handle
+# read. Any other body-slice return is a materialization hazard.
+RET_SLICE_OK = {"bodyOf", "get"}
+RET_SLICE = re.compile(r"\)\s*[^;{]*\??\[\]const Air\.Inst\.Index")
 
 
 def strip(line):
@@ -128,24 +160,37 @@ def main() -> int:
     def iscode(line):
         return not re.match(r"^(\s*)(?:pub )?fn ", line) and not line.strip().startswith("//")
 
-    # Direct-growth scopes.
-    direct = set()
+    def line_growth(line):
+        classes = set()
+        if INSTR_GROWTH.search(line):
+            classes.add("i")
+        if EXTRA_GROWTH.search(line):
+            classes.add("e")
+        return classes
+
+    def line_callees(line):
+        return re.findall(r"(?<![\w.])([A-Za-z_]\w*)\s*\(", line)
+
+    # Direct growth per scope.
+    direct = {}
     for k, (name, s, e) in enumerate(scopes):
+        classes = set()
         for j in own_lines(k):
             if not iscode(raw[j]):
                 continue
             if name in ("zCondRewrite", "zSwitchRewrite"):
                 continue
-            if GROWTH.search(code[j]):
-                direct.add(k)
-                break
+            classes |= line_growth(code[j])
+        if classes:
+            direct[k] = classes
 
-    # Call graph + fixpoint impurity (bare calls only, see note above).
+    # Call graph + fixpoint over grown tables (bare calls only: method calls
+    # never resolve to same-named scopes elsewhere).
     calls = {}
     for k, (name, s, e) in enumerate(scopes):
         seen = set()
         for j in own_lines(k):
-            for callee in re.findall(r"(?<![\w.])([A-Za-z_]\w*)\s*\(", code[j]):
+            for callee in line_callees(code[j]):
                 if callee in by_name and callee not in KEYWORDS and callee != name:
                     seen.add(callee)
         calls[k] = seen
@@ -159,14 +204,18 @@ def main() -> int:
                 return c
         return cands[0]
 
-    impure = set(direct)
+    grown = {k: set(v) for k, v in direct.items()}
     changed = True
     while changed:
         changed = False
         for k in range(len(scopes)):
-            if k not in impure and any(resolve(c, k) in impure for c in calls[k]):
-                impure.add(k)
+            classes = set(grown.get(k, ()))
+            for c in calls[k]:
+                classes |= grown.get(resolve(c, k), set())
+            if classes != grown.get(k, set()):
+                grown[k] = classes
                 changed = True
+    impure = {k for k, classes in grown.items() if classes}
 
     failures = []
 
@@ -194,15 +243,32 @@ def main() -> int:
                 f"R2 CHECK! line@{i + 1} {sname(k)}: named bodyOf borrow in impure scope"
             )
 
-    # R3: cursor-less `for (body)` iteration inside impure scopes.
-    body_names = {
-        "body", "arm", "loop_body", "block_body", "then_body", "else_body",
-        "container_body", "cond_members", "wrap_body", "pre_body",
-        "orig_cond_body", "orig_then", "orig_else", "orig_loop_body",
-        "child_body", "then_now", "block_now", "member_slice", "owner_body",
-        "main_body", "arm_body", "old_body", "other_arm", "keep_other",
-        "cond", "then_arm", "else_arm",
-    }
+    # R3: cursor-less `for (body)` iteration over an AIR-sourced body in an
+    # impure scope. Owned re-binds (`main_body = norm_body.items`) are exempt.
+    def nearest_bind(name, loop_line0, k):
+        s = scopes[k][1]
+        for j in range(loop_line0 - 1, s - 1, -1):
+            if scope_of(j + 1) != k:
+                continue
+            line = code[j]
+            if re.search(r"(?:const|var)\s+%s\b" % re.escape(name), line) or re.match(
+                r"\s*%s\s*=" % re.escape(name), line
+            ):
+                return line
+        return None
+
+    def body_bind_is_air(name, loop_line0, k):
+        line = nearest_bind(name, loop_line0, k)
+        if line is None:
+            return True  # unknown source: stay conservative
+        eq = line.find("=")
+        rhs = line[eq + 1:] if eq >= 0 else ""
+        if AIR_SRC.search(rhs):
+            return True
+        if ".items" in rhs:
+            return False
+        return True
+
     forpat = re.compile(r"for \((\w+)(?:\[.+?\])?(?:, 0\.\.)?\) \|\w+")
     for i, line in enumerate(raw):
         if not iscode(line):
@@ -210,21 +276,20 @@ def main() -> int:
         m = forpat.search(line)
         if not m:
             continue
-        if m.group(1) not in body_names:
+        name = m.group(1)
+        if name not in BODY_NAMES:
+            continue
+        if ".items" in line or "orig_body.items" in line:
             continue
         k = scope_of(i + 1)
-        if k in impure and ".items" not in line and "orig_body.items" not in line:
+        if k in impure and body_bind_is_air(name, i, k):
             failures.append(
                 f"R3 CHECK! line@{i + 1} {sname(k)}: cursor-less iteration over "
-                f"'{m.group(1)}' in impure scope (manual review)"
+                f"'{name}' in impure scope (manual review)"
             )
 
     # R4: bodyOf call sites restricted to handle constructors (same statement,
     # +-4 lines for wrapped calls), the get() primitive, and append-free recursion.
-    pure_names = {
-        "collectBodyAllocsIn", "verifyBody", "findUnskippedRec",
-        "locateMarkerRec", "bodyOf",
-    }
     for i, line in enumerate(raw):
         if not iscode(line):
             continue
@@ -232,18 +297,18 @@ def main() -> int:
             continue
         k = scope_of(i + 1)
         window = "".join(raw[max(0, i - 4):i + 1])
-        ok = sname(k) in pure_names or "borrowBody" in window or "bodyRefOf" in window
+        ok = sname(k) in PURE_BODY_NAMES or "borrowBody" in window or "bodyRefOf" in window
         if not ok:
             failures.append(f"R4 CHECK! line@{i + 1} {sname(k)}: raw bodyOf use: {line.strip()[:90]}")
 
-    # R5: no use of a bound table slice after a growth point in impure scopes.
-    # Two bind shapes: raw table slices, and Air views (airViewOf snapshots the
-    # instructions slice; only .typeOf*/.instructions uses count - .extraData /
-    # .getMainBody read through the live extra pointer and return values).
+    # R5: no use of a bound table slice after a growth that touches its own
+    # table. Two bind shapes: raw table slices, and Air views (airViewOf
+    # snapshots the instructions slice; only .typeOf*/.instructions uses count -
+    # .extraData / .getMainBody read through the live extra pointer).
     slicepat = re.compile(
         r"(?:const|var) (\w+)\s*(?::[^=]+)?=\s*"
         r"(?:self\.|walker\.sema\.|nested_walker\.sema\.|sema\.)"
-        r"air_(?:instructions\.items\(\.(?:tag|data)\)|extra\.items)\s*;"
+        r"air_(instructions\.items\(\.(?:tag|data)\)|extra\.items)\s*;"
     )
     viewpat = re.compile(r"(?:const|var) (\w+)\s*=\s*airViewOf\(sema\)\s*;")
     viewusetmpl = r"(?<![\w.])(%s)\.(?:typeOf\w*|instructions)(?![\w])"
@@ -254,13 +319,13 @@ def main() -> int:
             continue
         m = slicepat.search(line)
         if m:
-            binds.append((i, m.group(1), usetmpl))
+            table = m.group(2)
+            binds.append((i, m.group(1), usetmpl, "e" if table == "extra.items" else "i"))
             continue
         m = viewpat.search(line)
         if m:
-            binds.append((i, m.group(1), viewusetmpl))
-    for i, name, tmpl in binds:
-        line = raw[i]
+            binds.append((i, m.group(1), viewusetmpl, "i"))
+    for i, name, tmpl, table_class in binds:
         k = scope_of(i + 1)
         if k not in impure:
             continue
@@ -270,15 +335,11 @@ def main() -> int:
         for j in sorted(own):
             if j <= i or not iscode(raw[j]):
                 continue
-            if GROWTH.search(code[j]):
-                growth_lines.append(j + 1)
-                continue
-            hit = False
-            for callee in re.findall(r"(?<![\w.])([A-Za-z_]\w*)\s*\(", code[j]):
-                if callee in by_name and callee not in KEYWORDS and resolve(callee, k) in impure:
-                    hit = True
-                    break
-            if hit:
+            classes = line_growth(code[j])
+            for callee in line_callees(code[j]):
+                if callee in by_name and callee not in KEYWORDS:
+                    classes |= grown.get(resolve(callee, k), set())
+            if table_class in classes:
                 growth_lines.append(j + 1)
         # Nearest FOLLOWING bind of the same name (lexical shadowing): uses past
         # it belong to the new bind, not this one (either bind shape re-binds).
@@ -302,6 +363,19 @@ def main() -> int:
             failures.append(
                 f"R5 CHECK! line@{i + 1} {sname(k)}: '{name}' used at {bad[0]} "
                 f"after growth at {first_g} (read live per use)"
+            )
+
+    # R6: body borrows must not be handed back as slices.
+    for k, (name, s, e) in enumerate(scopes):
+        sig = []
+        for j in range(s, min(e, s + 12)):
+            sig.append(code[j])
+            if "{" in code[j]:
+                break
+        if RET_SLICE.search("".join(sig)) and name not in RET_SLICE_OK:
+            failures.append(
+                f"R6 CHECK! line@{s + 1} {name}: body borrow returned as a slice "
+                f"(return a BodyRef handle)"
             )
 
     # Rollback uniqueness: only ZSnapshot.restore may shrink tables.
