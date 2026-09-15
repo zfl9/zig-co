@@ -11434,6 +11434,7 @@ fn lowerCompPlant(
 ) Zcu.SemaError!bool {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
+    if (enable_flat_cfg_spike) try flatCfgSpikePlanProbe(func_index, sema);
     var survey: PlantSurvey = .{};
     defer survey.deinit(gpa);
     log.debug("comp plant func={} stage=survey", .{@intFromEnum(func_index)});
@@ -13585,3 +13586,99 @@ const LowerWriter = struct {
         sema.air_extra.items[@intFromEnum(Air.ExtraIndex.main_block)] = payload;
     }
 };
+
+// ==== Part 19 (spike): flat CFG plan over CfgSurvey ====
+// Throwaway branch work for the two-phase emitter (see
+// docs/discussions/2026-09-14-flat-cfg-spike.md). Building a plan appends nothing to the AIR,
+// so it can never change behavior; the compile-time gate keeps this whole part out of the
+// analyzed program on the mainline.
+const enable_flat_cfg_spike = true;
+
+/// Label assignment over the flat body survey. A plan is pure data: one entry label per body
+/// (body 0 sits at the pc base, label 0) and one continuation label per suspend site. The
+/// continuation labels are the dispatch targets the pc already addresses, so they never move
+/// once issued; body labels are internal static branch targets.
+const FlatPlan = struct {
+    body_label: std.ArrayListUnmanaged(u32) = .empty,
+    cont_label: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+    /// Suspend sites (z_yield and z_call) in emission order: body id order, then body position.
+    sites: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    /// One past the highest label issued; labels are dense over [0, label_count).
+    label_count: u32 = 1,
+
+    fn deinit(self: *FlatPlan, gpa: std.mem.Allocator) void {
+        self.body_label.deinit(gpa);
+        self.cont_label.deinit(gpa);
+        self.sites.deinit(gpa);
+    }
+};
+
+/// Assign labels by walking the survey in body id order. The emit-order assumption is the
+/// survey's own: bodies are tabled in depth-first AIR order and each body's members are
+/// contiguous, so scanning bodies in id order scans instructions in source order.
+fn flatCfgPlanBuild(sema: *const Sema, cfg_survey: *const CfgSurvey) Zcu.SemaError!FlatPlan {
+    const gpa = sema.gpa;
+    var plan = FlatPlan{};
+    errdefer plan.deinit(gpa);
+    try plan.body_label.append(gpa, 0); // the entry body sits at the pc base
+    for (cfg_survey.bodies.items[1..]) |_| {
+        try plan.body_label.append(gpa, plan.label_count);
+        plan.label_count += 1;
+    }
+    const tags = sema.air_instructions.items(.tag);
+    for (cfg_survey.bodies.items, 0..) |_, body_id| {
+        // The main body carries no owner, so its members come from the view directly; every
+        // other body reads back through its owner's payload. No appends happen in this walk,
+        // so the borrowed slices stay stable.
+        const members = if (body_id == 0)
+            airViewOf(sema).getMainBody()
+        else
+            (surveyBodyMembers(sema, cfg_survey, @intCast(body_id)) orelse continue).get();
+        for (members) |inst| {
+            const tag = tags[@intFromEnum(inst)];
+            if (tag != .z_yield and tag != .@"z_call") continue;
+            try plan.sites.append(gpa, inst);
+            try plan.cont_label.put(gpa, inst, plan.label_count);
+            plan.label_count += 1;
+        }
+    }
+    return plan;
+}
+
+/// Structural self-check over a built plan: the label cursor matches the issued labels, every
+/// tabled suspend site resolves to a body and every survey yield carries a continuation. A
+/// downgraded survey walk leaves bodies unvisited, so the plan would silently miss sites;
+/// that is reported rather than papered over. Null = the plan was derived soundly.
+fn flatCfgPlanAudit(plan: *const FlatPlan, cfg_survey: *const CfgSurvey) ?[]const u8 {
+    if (!cfg_survey.complete) return "survey walk downgraded";
+    if (plan.body_label.items.len != cfg_survey.bodies.items.len) return "body label count mismatch";
+    if (plan.cont_label.count() != plan.sites.items.len) return "continuation label count mismatch";
+    if (plan.label_count != plan.body_label.items.len + plan.sites.items.len) {
+        return "label cursor does not match the issued labels";
+    }
+    for (plan.sites.items) |site| {
+        if (!cfg_survey.body_of.contains(site)) return "suspend site outside every tabled body";
+    }
+    for (cfg_survey.yields.items) |yield_pos| {
+        if (!plan.cont_label.contains(yield_pos.inst)) return "survey yield without a continuation label";
+    }
+    return null;
+}
+
+/// Measurement probe: derive the plan for a comp function and report its size or its audit
+/// failure. Rejected shapes are probed too, because the point is how far plan derivation
+/// reaches. The probe only ever logs, so it cannot alter which shapes the pipeline admits.
+fn flatCfgSpikePlanProbe(func_index: InternPool.Index, sema: *Sema) Zcu.SemaError!void {
+    var cfg_survey = CfgSurvey{};
+    defer cfg_survey.deinit(sema.gpa);
+    try cfg_survey.run(sema, func_index, airViewOf(sema).getMainBody());
+    var plan = try flatCfgPlanBuild(sema, &cfg_survey);
+    defer plan.deinit(sema.gpa);
+    if (flatCfgPlanAudit(&plan, &cfg_survey)) |reason| {
+        log.debug("flat cfg spike func={} audit={s}", .{ @intFromEnum(func_index), reason });
+        return;
+    }
+    log.debug("flat cfg spike func={} bodies={} sites={} labels={}", .{
+        @intFromEnum(func_index), plan.body_label.items.len, plan.sites.items.len, plan.label_count,
+    });
+}
