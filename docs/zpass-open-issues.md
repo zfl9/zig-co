@@ -32,10 +32,14 @@
   形状矩阵 **`pass=102 reject=54 crash=0`**（94 → **102**，+8 全在 `void` 列 ✓）；
   `tests-reject/` 37/37 ✓ + annotation OK ✓ + guard `gaps=0` ✓ + `audit 0 findings` ✓；
   `tests-probe/` = 在册 REJECT（`cs-if-fallback` ✓，非回归 ✓）。
-* **下一步（按性价比 ✓，源自 `sessions/2026-09-15-evening-leaf-emitter.md` §8 ✓）**：
-  ① `loop-body` 整族 + `order-walk`（14 格 ✓）；② 单臂站（`if-one-arm-store*` 28 格 ✓）；
-  ③ `child-ty`（comp 异型站结果 ✓）；④ `yield-value`（resume head ✓）；
-  ⑤ 全覆盖后：删 `lowerLeaf` + 旧 comp 面 ⇒ 单一 `FrameLayout` 构造器 ⇒ 关 `enable_flat_cfg_spike` 复跑全链路 ✓。
+* **下一步（按性价比 ✓，源自 `sessions/2026-09-15-evening-leaf-emitter.md` §8/§9 ✓）**：
+  ⓠ **spill load 的支配性**（**前置** ✓，`body-walk-ret-operand` **133** ✓ = 唯一大瓶颈 ✓）：
+  spill 指针是 prologue 材料 ✓ ⇒ 把 load 放到**使用所在块**现场 ✓，而不是“每段一个、发在站 continuation” ✗
+  （continuation 可能在某条臂内 ⇒ 兄弟臂/join 的用途不被支配 ✗）；做完才能再放宽 `ret` ✓，
+  也才能让 store 交付（`f16eb513` ✓）真正解锁 `if-*-store*` 族（约 39 格 ✓）。
+  ① loop 整族 + `order-walk`（14 格 ✓）；② `child-ty`（comp 异型站结果 ✓）；③ `yield-value`（resume head ✓）；
+  ④ 单臂容器（旧路 `arm-count count=1` ✓）；⑤ 全覆盖后：删 `lowerLeaf` + 旧 comp 面 ⇒ 单一 `FrameLayout` 构造器
+  ⇒ 关 `enable_flat_cfg_spike` 复跑全链路 ✓。
 * **待用户定夺** ✗：carriers 是否进 frame schema ✓；字段序是否可归一 ✓（见 `flat-cfg-spike.md` §1.8 ✓）。
 
 ### 0.1 `tests/`（424 例，forward，双模式全绿）

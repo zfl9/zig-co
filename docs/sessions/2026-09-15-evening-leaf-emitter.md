@@ -177,3 +177,29 @@ LLVM ERROR: Instruction does not dominate all uses!
 * 优先级建议 ✓（按次数 × 改动面）：① **`marker-use`（store 交货）** ✓；② `body-walk` 中的 **loop 整族**（含回边 ✓，与 `order-walk` 同批 ✓）。
 * 复现命令 ✓：`ZIG_CO_ZFLAGS="--debug-log z_lower" python3 work/tools/gen-shape-matrix.py run` ✓
   （日志在 `work/log/run-gen-<stamp>/t_<case>.c.log` ✓）；注意 `run` **不支持** `--filter` ✗（只有 `metrics` 支持 ✓）。
+
+**2026-09-15 夜（续）：store 交付 + decline 细分普查 + 支配性发现** ✓
+
+* **store 交付** ✓（`f16eb513` ✓）：站结果落在“消费它的 store”的目标上（prologue 已把它重定向到帧槽或
+  caller 结果位 ✓），该 store 由 walk 丢弃 ✓；**volatile 目标**与**类型不符**仍拒 ✓（写事件的位置是语义 ✓）。
+  验收 ✓：手写 **424/424** ✓；矩阵判定**逐格不变** ✓（该族卡在下一道 ✓）；`marker-use` 从 **63** 降到 **7** ✓。
+* **decline 细分** ✓：`body-walk` 单桶改成逐站点 step，两个 catch-all 打印 AIR tag ✓ ⇒ 全量普查（156 例 ✓）：
+
+| step | 次数 | 含义 |
+|---|---|---|
+| `body-walk-ret-operand` | **133** | **唯一大瓶颈** ✓：`ret` 的操作数早于某站定义、晚于它使用 ✓ |
+| `order-walk` | **14** | loop 整族 ✓ |
+| `marker-use` | **7** | 既非 br/ret 也非 store 的消费 ✓ |
+| `body-walk-container` | **0** | 除 loop 外无用例撞上未实现容器 ✓ |
+
+* **支配性发现（本片最重要的结论 ✓）**：把 `ret` 放宽为“任意操作数 ⇒ store 进结果位” ✗ 会让 8 个 `bnd-*` 用例掉红
+  （6 × `LLVM ERROR: Broken module found` / `Instruction does not dominate all uses!` ✓、1 timeout、1 reject ✓）
+  ⇒ 那个“受限分支”是**承重的** ✗，不是偷懒 ✓。已回退 ✓。
+  * **根因** ✓：spill 的 **load 是“每段一个”、发在该段入口（站的 continuation）** ✓；而 continuation 可能落在
+    **某条臂内部** ✗。后续段若经**另一条路径**到达（兄弟臂 / join ✓），这个 load 就不支配它的使用 ✗
+    ⇒ 段的“线性发射顺序”假设在 `cond_br` 分叉处不成立 ✓。
+  * **正确修法（下一片前置 ✓）**：spill **指针**是 prologue 材料（处处支配 ✓）⇒ 应**把指针留给使用点、
+    在使用所在块现场 load** ✓（与值块槽同构 ✓），而不是复用“段入口那一个 load” ✓。
+    在此之前 **不要**再放宽 `ret` ✗（会直接引爆 LLVM verifier 的支配检查 ✓）。
+    ⇒ 这也是 `if-one-arm-store*` / `if-both-arms-store`（约 39 格 ✓）的前置：store 交付已就位 ✓，
+    只剩 `return r`（`load` 在早段、`ret` 在晚段 ✓）过不了 ✗。
