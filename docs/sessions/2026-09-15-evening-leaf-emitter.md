@@ -163,3 +163,17 @@ LLVM ERROR: Instruction does not dominate all uses!
   `loop-body--void` 仍拒 ✓ —— 属 loop 整族，与 void 无关 ✓）；`tests-reject/` 37/37 ✓ + annotation OK ✓
   + guard `gaps=0` ✓ + `audit 0 findings` ✓；`tests-probe/` = 在册 REJECT ✓。
 * **下一片** ✓：仍按 §8 顺序 —— `loop-body` + `order-walk`（14 格 ✓）→ 单臂站（28 格 ✓）→ `child-ty` ✓ → `yield-value` ✓。
+
+**2026-09-15 深夜：void 切片后的 decline 普查刷新** ✓（全量矩阵 + `--debug-log z_lower`，156 例 ✓）
+
+| decline step | 次数 | 含义 / 下一片 |
+|---|---|---|
+| `body-walk` | **90** | `emitBody` 落到未实现 tag（loop / try / 未知容器 ✓）⇒ 与 `order-walk` 一片联动 |
+| `marker-use` | **63** | 站结果被“单个消费者”以外的东西消费（典型 = `store` ✓）⇒ **交货位置要泛化** ✓；`if-one-arm-store*` 族占 26 ✓ |
+| `order-walk` | **1** | 仅剩 `loop-body--void` ✓ ⇒ **void 列已彻底干净** ✓（剩余均为 loop 整族之因 ✓）|
+
+* 单臂站族细分 ✓（`t_if-one-arm-store*.c.log` ✓）：`marker-use` **26** ✓ + `body-walk` **16** ✓
+  ⇒ 该族修完 = **两个 decline 都要过**（先“交货位置泛化” ✓、再补容器下降 ✓）。
+* 优先级建议 ✓（按次数 × 改动面）：① **`marker-use`（store 交货）** ✓；② `body-walk` 中的 **loop 整族**（含回边 ✓，与 `order-walk` 同批 ✓）。
+* 复现命令 ✓：`ZIG_CO_ZFLAGS="--debug-log z_lower" python3 work/tools/gen-shape-matrix.py run` ✓
+  （日志在 `work/log/run-gen-<stamp>/t_<case>.c.log` ✓）；注意 `run` **不支持** `--filter` ✗（只有 `metrics` 支持 ✓）。
