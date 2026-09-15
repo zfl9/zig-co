@@ -372,3 +372,16 @@ LLVM ERROR: Instruction does not dominate all uses!
   reject **37/37** ✓ + annotation OK ✓ + guard `gaps=0` ✓ + audit `0 findings` ✓；probe = 在册 REJECT ✓。
 * **step 账本** ✓：新增 `station-find` / `station-rewrite` / `block-find` / `block-rewrite` / `task-ty` ✓；
   **消失** `marker-use store-shape` ✗、`body-walk-br-source` ✗；`marker-use count={d}` 仅剩“零位宽 + 多消费” ✗。
+
+**下一步（通宵后续，按价值排序 ✓）**：
+
+1. **③ `yield-value`（resume head）** ✓：`z_yield` 的 resume 值带运行时位时下降 ✓（现有 decline 已就位 ✓）。
+   规律同 ⓢ：resume 值也是“值” ⇒ 帧槽 + 恢复后读回 ✓；注意 resume head 的 pc 重建 ✓。
+2. **④ 单臂容器** ✓（`arm-count count=1` 类 ✓）：让单臂 `cond_br`/`switch` 退化为直筒 ✓（少一套臂标签 ✓）。
+3. **产值的 loop + 站 `break`** ✓（NYI ✗，发射乱序 ⇒ `dangling operand ref` ✓）：需与准入同批 ✓。
+4. **快路合流（清理 ✓）** ✓：把 `marker_target` 单一投递形状与站槽合为一个机制 ✓。
+   方法：先跑“统一 + 守卫”对照（预期 `424 + 156` ✓），若同绿则删 `MarkerTarget`/`dropped_store`/`flatCfgStoreDeliveryOk` ✓；
+   有回落就保留混合 ✓（快路本身有价值 ✓）。
+5. **F②（decline 后 marker 残留 ⇒ 旧路救不回 ✗）** ✓：现在 decline 面已很小（矩阵 0 ✗）= 优先度下降 ✓；
+   但 `tests-bug/` 里仍有 30 reject ✓，值得做一次“回退健康”测量 ✓。
+6. 全覆盖后的收尾（不变 ✓）：删 `lowerLeaf` + 旧 comp 面 ⇒ 单一 `FrameLayout` ⇒ 关 `enable_flat_cfg_spike` 复跑全链路 ✓。
