@@ -524,6 +524,37 @@ EXIT/DONE。因为结果直接交给子任务（投递），R 尾不需要回填
 **下一步**：按度量铺下一个族（`block-break` / `if-expr` / `loop-body` / `nested-if` / `switch-arms`），
 或先补同族的类型缺口（5 格）。
 
+#### 1.17 S2 通用递归发射器落地（2026-09-15）
+
+切片式发射器被**递归计划驱动发射器**取代（`FlatCfgEmitter`，~200 行 + 函数改写）。一条走查覆盖计划能
+描述的全部体结构：
+
+| AIR | 发射 |
+|---|---|
+| `block` | 内联展开体，交界处落 `z_label(after_label)` |
+| `cond_br` | `z_condbr` 分叉到两臂体；两臂落空续接本体的 join |
+| `br` | 非 void 操作数写共享结果位，`z_br(after_label[目标])` |
+| `ret` / `ret_safe` | 非 void（且非投递）写共享结果位，`z_br(DONE)` |
+| `z_call` | 站切；完成后落**体内新标签**（非 DONE），再继续余下成员 |
+
+值路径仍走**单一共享结果位置**：投递站经子调用直接写函数结果，常量臂 `store` 到该位，所以"被函数返回
+消费的值 `block`"不需要第二个槽。站从"体首"进化为"体内任意位置"：续接标签仍是 pc 动态目标，但调用完成边
+落在一个新的体内标签，而不是 DONE。
+
+**测量** ✓：矩阵 **pass 31→67**（`if-both-arms-return` 9、`if-expr` 10、`block-break` 9、`nested-if` 9），
+reject 89，crash=0；`tests/` 423/423 Debug+ReleaseFast；reject 37/37；bug 31；probe 1。首片族被
+通用发射器完全吞并。
+
+**调试中确认的约束**（写在这里供后续切片避开）：
+
+1. `surveyBodyMembers().get()` 是 `air_extra` 上的切片；发射会 append 并可能重分配，必须先拷进自有缓冲。
+2. `.arg` 指令是参数的**定义**，必须在帧访问之前落地（否则 `zassert: dangling operand ref`）。
+3. 结果 `block` 的结果与投递站同属共享结果位，`br`/`ret` 的操作数检查必须把二者都算作"已投递"。
+4. `z_condbr` 之后不能再落指令（无活跃 BB）；站切完成边必须先落到新标签。
+
+**仍拒**：`loop-body`（回边 + 可变局部 store/load）、`switch-arms`（N 臂 + 跳转表）、
+类型缺口（子侧 leaf 不覆盖的 5 格）、void 结果、错误联合容器（7 体）。
+
 ---
 
 ## 2. 设计（S1′ 阶段的发射器；其前置 S0 见 §1.6）
@@ -661,3 +692,9 @@ cont_label:                                                              // R �
   按 plan 体序铺发射，首靶 `if-both-arms-return--u32` 由 reject 转 PASS；`tests/` 423/423 Debug +
   ReleaseFast、形状矩阵 **pass 31→40**、reject 116、crash=0；reject 37/37、bug 31、probe 1 不变。
   详细见 **§1.16**。提交 `a567ee12`（spike 代码）。下一步 = 下一个族或同族类型缺口。
+
+* **接力卡更新（2026-09-15 下午·三）** ✓：**S2 通用递归发射器** —— 切片式发射器被 `FlatCfgEmitter`
+  取代（`block` 内联 / `cond_br` 分支 / `br`·`ret` 共享结果位 / 站切完成边落体内新标签）；形状矩阵
+  **pass 31→67**（`if-both-arms-return`、`if-expr`、`block-break`、`nested-if` 均 9–10 绿）、reject 89、
+  crash=0；423/423、reject 37/37、bug 31、probe 1 不变。详细见 **§1.17**。提交 `3619d8fe`。
+  下一步 = `loop-body`（回边）与 `switch-arms`（N 臂），或子侧类型缺口。

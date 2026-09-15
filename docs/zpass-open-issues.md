@@ -505,9 +505,10 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
   计划先行、发射在后，先产体标签/续接标签/站切法计划再统一发射）→ ③按度量（绿格数 / `metrics.tsv`
   帧字节与 actor 指令数 / 可删旧形状行数）决定是否铺到 loop / switch / nested。
 * **D9 ②进展（2026-09-15 更新）**：计划层（体标签 / 容器 join 标签 / 续接标签 + 全部边）已落地并全语料
-  审计通过（0 失败）；发射器本体第一片 `flatCfgEmitPlan` 落地，首靶 `if-both-arms-return--u32` 由 reject
-  转 PASS，矩阵 **31→40**，`tests/` 423/423 Debug+ReleaseFast、crash=0、reject 37/37、bug 31、probe 1 不变。
-  细节见 `docs/discussions/2026-09-14-flat-cfg-spike.md` §1.13–§1.16。
+  审计通过（0 失败）；发射器从切片式升级为**递归计划驱动发射器**（`block` 内联 / `cond_br` 分支 /
+  `br`·`ret` 共享结果位 / 站切完成边落体内新标签）。首片族被吞并，并吞入 `if-expr`、`block-break`、
+  `nested-if`：矩阵 **pass 31→67**，`tests/` 423/423 Debug+ReleaseFast、crash=0、reject 37/37、bug 31、
+  probe 1 不变。细节见 `docs/discussions/2026-09-14-flat-cfg-spike.md` §1.13–§1.17。
 * **前置事实（S0 已完成并验收，2026-09-15）**：帧布局三处构造收敛 + 角色访问器（`FrameLayout`）；
   前导**材料**四函数共用（`emitFrameAccess` / `emitParamLoad` / `emitResultPointer` / `emitEntryDispatch`）；
   “一条前导 + 三开关”**被证伪** —— 参数重写 walker 拒绝未知 tag（`z_indirectbr` 会触发 `gateFail`），
