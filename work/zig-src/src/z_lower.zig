@@ -7287,10 +7287,14 @@ fn plantSurveyShape(
     // list it corrupted over stale capacity must fail loud here, not deep inside the pass.
     verifyIncomingAir(sema);
     var main_body = airViewOf(sema).getMainBody(); // var-ified (re-pointed after container normalization)
+    // The pre-normalization scans run while guard normalization can still move `air_extra`, so
+    // they read through a handle; `main_body` itself re-points at the owned list below.
+    const main_pre = bodyRefOf(sema, main_body);
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     var arg_count: u32 = 0;
-    for (main_body) |inst| {
+    var arg_scan = main_pre.cursor();
+    while (arg_scan.next()) |inst| {
         if (tags[@intFromEnum(inst)] == .arg) arg_count += 1;
     }
     if (arg_count < z_hidden_param_count) return .rejected;
@@ -7342,7 +7346,8 @@ fn plantSurveyShape(
     // to such a block disqualifies it - the spliced members would gain a second,
     // unconditional entry.
     {
-        for (main_body) |body_member| {
+        var main_scan = main_pre.cursor();
+        while (main_scan.next()) |body_member| {
             if (tags[@intFromEnum(body_member)] != .block) {
                 try norm_body.append(gpa, body_member);
                 continue;
