@@ -148,3 +148,18 @@ LLVM ERROR: Instruction does not dominate all uses!
 
 每片落地后按 §6.5 走三连，并按 `docs/conventions.md` 决定是否属于“里程碑”（大切片落地要跑一次
 `-OReleaseFast`）。
+
+---
+
+## 9. 后续进展（dated 追加 ✓）
+
+**2026-09-15 深夜：`void-result` 切片落地** ✓（`eac2cc1d` ✓）——即 §8 第 1 项 ✓。
+
+* **做法** ✓：结果指针改为**可选**（`FlatCfgEmitter.result_ptr: ?ResultPointer` ✓）；void 体**不发**交付材料 ✓；
+  站传 `null_opt` ⇒ 子调用**不写**任何东西 ✓；`ret` 只 `z_br(done)` ✓；
+  **未消费的 void 站放行** ✓（`marker-use` 只在非 void 时要求恰好 1 个消费者 ✓）。
+  返回指针重写处仍拒绝“有 `ret_ptr` 却无结果位置”的组合 ✓（不变式兜底 ✓）。
+* **验收** ✓：Debug **424/424** ✓；矩阵 **`pass=102 reject=54 crash=0`**（94 → **102** ✓，+8 全在 `void` 列 ✓；
+  `loop-body--void` 仍拒 ✓ —— 属 loop 整族，与 void 无关 ✓）；`tests-reject/` 37/37 ✓ + annotation OK ✓
+  + guard `gaps=0` ✓ + `audit 0 findings` ✓；`tests-probe/` = 在册 REJECT ✓。
+* **下一片** ✓：仍按 §8 顺序 —— `loop-body` + `order-walk`（14 格 ✓）→ 单臂站（28 格 ✓）→ `child-ty` ✓ → `yield-value` ✓。

@@ -21,20 +21,26 @@
 > `ResultType`/`ResumeArg`、两原语与禁 mix 规则、以及既有测试期望**一律不动** ✓。
 > 判据是“**行为等价的实现更简单**” ✓。见 `docs/unified-frame-and-lowering.md` §0.1 ✓。
 
-### 0.2 进行中：S0（帧布局收敛 ✓，spike 分支）
+### 0.2 进行中：统一发射器（flat CFG）
 
-* **分支**：`wip-flat-cfg-spike`（= `0281dde7` ✓）＝ **throwaway 代码** ✓（文档在 master ✓）。
-* **已完成** ✓：`FrameLayout` 构造器（`z_lower.zig:547` ✓）+ 三处构造点全部收敛 ✓
-  （硬证据：`getTupleType` 全文件仅剩 **1 处** = 构造器内部 ✓）。
-* **验收** ✓：`ast-check` ✓；build ✓；**Debug 423/423** ✓；**ReleaseFast 423/423** ✓；
-  形状矩阵 `pass=31 reject=125 crash=0` ✓（= 定稿基线，**逐格一致** ✓）；`tests-reject/` 37/37 ✓ + annotation OK ✓ + guard `gaps=0` ✓。
-* **下一步** ✓：增量 3 = role-based 构造器（去掉 `+1/+2/+3` 手算 ✓）+ `emitFramePrologue` 共用
-  （leaf/comp 一条前导 + 三个开关 ✓）—— 设计已勘，见 `-flat-cfg-spike.md` §1.10 ✓。
-* **待用户定夺** ✗：carriers 是否进 frame schema ✓；字段序是否可归一 ✓（见 `-flat-cfg-spike.md` §1.8 ✓）。
+* **分支** ✓：只剩 `master` ✓（远端已把各 WIP 分支合并；本地已合并分支已删 ✓）。
+* **现状** ✓：`z_lower.zig` Part 19 的 **flat CFG 发射器**已接管 **leaf 路由**（`zLowerFnBody` ✓，快照回滚兜底 ✓）；
+  comp 侧仍走旧面 ✓。
+* **本轮新增** ✓：**void 结果切片**（`eac2cc1d` ✓）——结果指针变可选 ✓、void 体不发交付材料 ✓、
+  站传 `null_opt` ✓、`ret` 只 `z_br(done)` ✓、未消费的 void 站放行 ✓。
+* **水线** ✓：`tests/` **424/424**（Debug ✓；ReleaseFast 属里程碑，按 `conventions.md` §2 ✓）；
+  形状矩阵 **`pass=102 reject=54 crash=0`**（94 → **102**，+8 全在 `void` 列 ✓）；
+  `tests-reject/` 37/37 ✓ + annotation OK ✓ + guard `gaps=0` ✓ + `audit 0 findings` ✓；
+  `tests-probe/` = 在册 REJECT（`cs-if-fallback` ✓，非回归 ✓）。
+* **下一步（按性价比 ✓，源自 `sessions/2026-09-15-evening-leaf-emitter.md` §8 ✓）**：
+  ① `loop-body` 整族 + `order-walk`（14 格 ✓）；② 单臂站（`if-one-arm-store*` 28 格 ✓）；
+  ③ `child-ty`（comp 异型站结果 ✓）；④ `yield-value`（resume head ✓）；
+  ⑤ 全覆盖后：删 `lowerLeaf` + 旧 comp 面 ⇒ 单一 `FrameLayout` 构造器 ⇒ 关 `enable_flat_cfg_spike` 复跑全链路 ✓。
+* **待用户定夺** ✗：carriers 是否进 frame schema ✓；字段序是否可归一 ✓（见 `flat-cfg-spike.md` §1.8 ✓）。
 
-### 0.1 `tests/`（423 例，forward，双模式全绿）
+### 0.1 `tests/`（424 例，forward，双模式全绿）
 
-当前水位（T2 值形状 + T1 断言对齐 + switch 流容器 + 守卫前导归一化 + 跨段尾值 + dbg 延后发射 + 嵌套早返回容器 + 臂内交付 + load-tail 交付 + **D1 混用迁移** + **spawn-meta 用例缺陷修复** + **IES 用例显式化** + **net-epoll 卫生修复** + **catch-join 首期** + **return-dispatch 尾** + **纯派生准入（表达式位首期）** + **形状矩阵 Option 4** + **void 无站臂修复** + **catch 边界钉**）：**423 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
+当前水位（T2 值形状 + T1 断言对齐 + switch 流容器 + 守卫前导归一化 + 跨段尾值 + dbg 延后发射 + 嵌套早返回容器 + 臂内交付 + load-tail 交付 + **D1 混用迁移** + **spawn-meta 用例缺陷修复** + **IES 用例显式化** + **net-epoll 卫生修复** + **catch-join 首期** + **return-dispatch 尾** + **纯派生准入（表达式位首期）** + **形状矩阵 Option 4** + **void 无站臂修复** + **catch 边界钉** + **flat CFG 发射器（leaf 路由）** + **void 结果切片**）：**424 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
 **均为全量实测**，逐项一致；最后 +1 例 `shadowed-const-cross` 为 Debug/ReleaseFast 单例实测）。
 
 > **崩溃与 runfail 双清零**（Debug 全量）。B4/B5 清掉最后 4 例 crash（见 §1 末两节）；
