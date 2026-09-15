@@ -541,16 +541,42 @@ fn verifyBody(
 
 /// Frame layout builder. A frame is a tuple whose field order is the contract every body kind
 /// shares: the program counter first, the user parameters next, then the variable slots, the
-/// spill slots and finally whatever a compositor body adds on top (the child union and the
-/// carrier slots). Callers hand in the slot sets, so a layout stays a pure function of those
-/// sets instead of tracking the shape of the body that asked for it.
+/// child union, the carrier slots and finally the spill-like slots (cond-station result,
+/// val-spills, loop crossings). Callers hand in the slot sets, so a layout stays a pure
+/// function of those sets instead of tracking the shape of the body that asked for it.
+///
+/// Role discipline: appends must follow the canonical group order above; a group may be
+/// absent but the order never moves backwards (debug-checked). The accessors below answer
+/// the group positions, so the `+1/+2/+3` slot arithmetic lives here once instead of at
+/// every construction site.
 const FrameLayout = struct {
     types: std.ArrayListUnmanaged(InternPool.Index) = .empty,
     values: std.ArrayListUnmanaged(InternPool.Index) = .empty,
+    // Group starts; only meaningful for groups the caller appended (see the has_ flags).
+    // pc_end/param_count stay total: the var zone always starts right after them, so an
+    // empty var group still has a well-defined base (empty groups occupy zero width).
+    pc_end: u32 = 0,
+    param_count: u32 = 0,
+    var_start: u32 = 0,
+    child_start: u32 = 0,
+    carrier_start: u32 = 0,
+    spill_start: u32 = 0,
+    has_vars: bool = false,
+    has_child: bool = false,
+    has_carriers: bool = false,
+    has_spill_like: bool = false,
+    // Highest group rank appended so far (pc = 0, params = 1, vars = 2, child = 3,
+    // carriers = 4, spill-like = 5); later appends must not move backwards.
+    stage: u8 = 0,
 
     fn deinit(self: *FrameLayout, gpa: std.mem.Allocator) void {
         self.types.deinit(gpa);
         self.values.deinit(gpa);
+    }
+
+    fn advance(self: *FrameLayout, rank: u8) void {
+        std.debug.assert(self.stage <= rank);
+        self.stage = rank;
     }
 
     /// Append a slot holding a comptime value and return the field index it took.
@@ -568,6 +594,98 @@ const FrameLayout = struct {
     /// Append a slot whose value is only known at runtime.
     fn appendSlot(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !u32 {
         return self.appendValue(gpa, ty, .none);
+    }
+
+    fn appendPc(self: *FrameLayout, gpa: std.mem.Allocator) !void {
+        std.debug.assert(self.types.items.len == 0);
+        self.advance(0);
+        _ = try self.appendSlot(gpa, .u32_type);
+        self.pc_end = @intCast(self.types.items.len);
+    }
+
+    fn appendParam(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !void {
+        self.advance(1);
+        _ = try self.appendSlot(gpa, ty);
+        self.param_count += 1;
+    }
+
+    fn appendVar(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !u32 {
+        self.advance(2);
+        if (!self.has_vars) {
+            self.var_start = @intCast(self.types.items.len);
+            self.has_vars = true;
+        }
+        return self.appendSlot(gpa, ty);
+    }
+
+    fn appendChild(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !u32 {
+        self.advance(3);
+        std.debug.assert(!self.has_child);
+        self.child_start = @intCast(self.types.items.len);
+        self.has_child = true;
+        return self.appendSlot(gpa, ty);
+    }
+
+    fn appendCarriers(
+        self: *FrameLayout,
+        gpa: std.mem.Allocator,
+        frame_ty: InternPool.Index,
+        task_ty: InternPool.Index,
+        result_ty: InternPool.Index,
+    ) !void {
+        self.advance(4);
+        std.debug.assert(!self.has_carriers);
+        self.carrier_start = @intCast(self.types.items.len);
+        self.has_carriers = true;
+        _ = try self.appendSlot(gpa, frame_ty);
+        _ = try self.appendSlot(gpa, task_ty);
+        _ = try self.appendSlot(gpa, result_ty);
+    }
+
+    fn appendSpillLike(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !u32 {
+        self.advance(5);
+        if (!self.has_spill_like) {
+            self.spill_start = @intCast(self.types.items.len);
+            self.has_spill_like = true;
+        }
+        return self.appendSlot(gpa, ty);
+    }
+
+    /// First variable slot. Total: with no vars appended the base is the position right
+    /// after the params (an empty var group occupies zero width there).
+    fn varBase(self: *const FrameLayout) u32 {
+        if (self.has_vars) return self.var_start;
+        return self.pc_end + self.param_count;
+    }
+
+    fn childSlot(self: *const FrameLayout) u32 {
+        std.debug.assert(self.has_child);
+        return self.child_start;
+    }
+
+    fn carrierBase(self: *const FrameLayout) u32 {
+        std.debug.assert(self.has_carriers);
+        return self.carrier_start;
+    }
+
+    fn carrierFrame(self: *const FrameLayout) u32 {
+        return self.carrierBase();
+    }
+
+    fn carrierTask(self: *const FrameLayout) u32 {
+        return self.carrierBase() + 1;
+    }
+
+    fn carrierResult(self: *const FrameLayout) u32 {
+        return self.carrierBase() + 2;
+    }
+
+    /// First spill-like slot. When the caller appended none, the base is the position
+    /// right after the carriers (a base nothing reads: no slot, no reader).
+    fn spillBase(self: *const FrameLayout) u32 {
+        if (self.has_spill_like) return self.spill_start;
+        std.debug.assert(self.has_carriers);
+        return self.carrier_start + 3;
     }
 
     /// Close the layout into the frame tuple type. Field indices stay valid afterwards.
@@ -2750,9 +2868,9 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // store side closes the loop with the same predicate in the same order.
     var frame = FrameLayout{};
     defer frame.deinit(gpa);
-    _ = try frame.appendSlot(gpa, .u32_type); // pc
+    try frame.appendPc(gpa);
     for (user_args.items) |arg_inst| {
-        _ = try frame.appendSlot(gpa, dataOf(sema, arg_inst).arg.ty.toType().toIntern());
+        try frame.appendParam(gpa, dataOf(sema, arg_inst).arg.ty.toType().toIntern());
     }
     // plant var framing: alloc slots (fixed frame zone, before spill slots; slot pointers
     // derived at entry).
@@ -2760,10 +2878,10 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     defer alloc_slot_of.deinit(gpa);
     for (alloc_defs.items) |alloc_def| {
         const alloc_ty = dataOf(sema, alloc_def).ty.childType(zcu);
-        try alloc_slot_of.put(gpa, alloc_def, try frame.appendSlot(gpa, alloc_ty.toIntern()));
+        try alloc_slot_of.put(gpa, alloc_def, try frame.appendVar(gpa, alloc_ty.toIntern()));
     }
     for (spill_defs.items) |def| {
-        try spill_slot_of.put(gpa, def, try frame.appendSlot(gpa, spill_ty_of.get(def).?.toIntern()));
+        try spill_slot_of.put(gpa, def, try frame.appendSpillLike(gpa, spill_ty_of.get(def).?.toIntern()));
     }
     const frame_ty = try frame.tupleType(gpa, pt);
     const frame_ptr_ty = try pt.singleMutPtrType(frame_ty);
@@ -6148,28 +6266,31 @@ fn lowerCompLoopBodyFast(
 
     // Frame type {pc:u32, params.., var slot, child, carriersx3} (fixed for the body
     // shape; spill always empty).
+    var frame = FrameLayout{};
+    defer frame.deinit(gpa);
     const frame_ty: Type = blk: {
-        var frame = FrameLayout{};
-        defer frame.deinit(gpa);
-        _ = try frame.appendSlot(gpa, .u32_type); // pc
+        try frame.appendPc(gpa);
         var param_idx: u32 = 0;
         var param_scan = main_body.cursor();
         while (param_scan.next()) |inst| {
             if (tagOf(sema, inst) != .arg) continue;
             param_idx += 1;
             if (param_idx > user_count) break;
-            _ = try frame.appendSlot(gpa, dataOf(sema, inst).arg.ty.toType().toIntern());
+            try frame.appendParam(gpa, dataOf(sema, inst).arg.ty.toType().toIntern());
         }
-        for (loop_site.alloc_tys.items) |alloc_ty| _ = try frame.appendSlot(gpa, alloc_ty.toIntern());
-        _ = try frame.appendSlot(gpa, max_child_ty.toIntern());
-        _ = try frame.appendSlot(gpa, anyopaque_ptr_ty.toIntern());
-        _ = try frame.appendSlot(gpa, anyopaque_ptr_ty.toIntern());
-        _ = try frame.appendSlot(gpa, opt_anyopaque_ty.toIntern());
+        for (loop_site.alloc_tys.items) |alloc_ty| _ = try frame.appendVar(gpa, alloc_ty.toIntern());
+        _ = try frame.appendChild(gpa, max_child_ty.toIntern());
+        try frame.appendCarriers(
+            gpa,
+            anyopaque_ptr_ty.toIntern(),
+            anyopaque_ptr_ty.toIntern(),
+            opt_anyopaque_ty.toIntern(),
+        );
         break :blk try frame.tupleType(gpa, pt);
     };
     const frame_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(frame_ty)).toIntern());
-    const var_base: u32 = 1 + user_count;
-    const child_slot: u32 = var_base + @as(u32, @intCast(loop_site.alloc_tys.items.len));
+    const var_base: u32 = frame.varBase();
+    const child_slot: u32 = frame.childSlot();
     // Numbering (loop takes 1; resume 1 = 1, EXIT/DONE = 2/3).
     const z_station_count: u32 = 1;
     const z_resume_label_id: u32 = 1;
@@ -9125,10 +9246,10 @@ fn plantPrepare(
     // child slots; moved forward the same way as leaf `plant var framing` - the comp
     // Legacy path has no var framing; the loop branch registers first here (slot pointers
     // derived at entry, see the prologue section).
+    var frame = FrameLayout{};
+    defer frame.deinit(gpa);
     const frame_ty: Type = blk: {
-        var frame = FrameLayout{};
-        defer frame.deinit(gpa);
-        _ = try frame.appendSlot(gpa, .u32_type); // pc
+        try frame.appendPc(gpa);
         var param_idx: u32 = 0;
         for (survey.owned_main_body.items) |inst| {
             // Slice hygiene: fetch tags live per item at rewrite time (appends may
@@ -9136,39 +9257,42 @@ fn plantPrepare(
             if (tagOf(sema, inst) != .arg) continue;
             param_idx += 1;
             if (param_idx > survey.user_count) break;
-            _ = try frame.appendSlot(gpa, dataOf(sema, inst).arg.ty.toType().toIntern());
+            try frame.appendParam(gpa, dataOf(sema, inst).arg.ty.toType().toIntern());
         }
         if (survey.loop_site) |*frame_loop_site| {
             for (frame_loop_site.alloc_tys.items) |alloc_ty| {
-                _ = try frame.appendSlot(gpa, alloc_ty.toIntern());
+                _ = try frame.appendVar(gpa, alloc_ty.toIntern());
             }
         }
         // Straight-line var slots (starting at var_base + loop slot count, pointee value
         // types; child / carriers / spill derived after, shifted back).
         for (survey.straight_tys.items) |alloc_ty| {
-            _ = try frame.appendSlot(gpa, alloc_ty.toIntern());
+            _ = try frame.appendVar(gpa, alloc_ty.toIntern());
         }
-        _ = try frame.appendSlot(gpa, survey.max_child_ty.toIntern());
+        _ = try frame.appendChild(gpa, survey.max_child_ty.toIntern());
         // Carriers (cross-segment values stored in the frame, SSA never crosses cond:
         // one slot each for frame/task/result, three fixed slots; straight shapes share the
         // layout ignoring it (24B constant overhead, the spawn side auto-aligns via
         // frame_ty_of).
-        _ = try frame.appendSlot(gpa, anyopaque_ptr_ty.toIntern());
-        _ = try frame.appendSlot(gpa, anyopaque_ptr_ty.toIntern());
-        _ = try frame.appendSlot(gpa, opt_anyopaque_ty.toIntern());
+        try frame.appendCarriers(
+            gpa,
+            anyopaque_ptr_ty.toIntern(),
+            anyopaque_ptr_ty.toIntern(),
+            opt_anyopaque_ty.toIntern(),
+        );
         // Child results travel stack allocs + spill frame slots (no dedicated result
         // slot; layout fixed).
         // loop cond-station res slot (non-void cond child results read back; position =
         // spill_base fixed - loop shapes always have empty spill_values (no val-spill
         // registration, sites=0), no slot-order conflict, assembly references the same).
         if (survey.loop_site) |*loop_site| if (loop_site.cond_site) {
-            _ = try frame.appendSlot(gpa, loop_site.cond_child_r_ty.toIntern());
+            _ = try frame.appendSpillLike(gpa, loop_site.cond_child_r_ty.toIntern());
         };
         // spill slots (val-spill: one slot per cross-segment value, registration order,
         // exact types; empty registration means zero slots).
         for (survey.spill_values.items) |spill_val| {
             const view = airViewOf(sema);
-            _ = try frame.appendSlot(gpa, view.typeOf(spill_val.toRef(), ip).toIntern());
+            _ = try frame.appendSpillLike(gpa, view.typeOf(spill_val.toRef(), ip).toIntern());
         }
         // Crossing slots (loop resume-road values: head defs used past the marker; one
         // slot per def in registration order, exact types snapshotted for assembly;
@@ -9177,28 +9301,25 @@ fn plantPrepare(
             const view = airViewOf(sema);
             for (loop_ref.cross_defs.items) |cross_def| {
                 const cross_ty = view.typeOf(cross_def.toRef(), ip);
-                _ = try frame.appendSlot(gpa, cross_ty.toIntern());
+                _ = try frame.appendSpillLike(gpa, cross_ty.toIntern());
                 try loop_ref.cross_tys.append(gpa, cross_ty);
             }
         }
         break :blk try frame.tupleType(gpa, pt);
     };
     const frame_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(frame_ty)).toIntern());
-    // var frame slot base (fixed zone after params; child/carriers/spill shift back in
-    // turn, all derived, no magic values).
-    const var_base: u32 = 1 + survey.user_count;
-    const var_slots: u32 = (if (survey.loop_site) |*slot_loop_site|
-        @as(u32, @intCast(slot_loop_site.alloc_tys.items.len)) else 0) +
-        @as(u32, @intCast(survey.straight_tys.items.len));
-    const child_slot: u32 = var_base + var_slots;
+    // Slot bases come from the layout builder (group positions replace the hand-derived
+    // `+1/+2/+3` chain; the layout rationale lives on the FrameLayout contract).
+    const var_base: u32 = frame.varBase();
+    const child_slot: u32 = frame.childSlot();
     // Carrier slots (frame/task/result; derivation rules above, no magic values in
     // indices).
-    const carrier_frame: u32 = child_slot + 1;
-    const carrier_task: u32 = child_slot + 2;
-    const carrier_result: u32 = child_slot + 3;
+    const carrier_frame: u32 = frame.carrierFrame();
+    const carrier_task: u32 = frame.carrierTask();
+    const carrier_result: u32 = frame.carrierResult();
     // Spill slot base = after carriers (marker frame slots take the generic spill
     // registration order).
-    const spill_base: u32 = carrier_result + 1;
+    const spill_base: u32 = frame.spillBase();
     // Crossing slot base = after spill slots (+1 past the loop cond-station res slot,
     // which squats spill_base when present; loop val-spills never coexist, counted
     // defensively all the same).
