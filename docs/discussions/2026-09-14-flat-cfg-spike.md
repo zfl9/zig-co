@@ -355,6 +355,31 @@ walker”保证 ✓；计划层落地后改为“计划里记录已验证”或 
 
 **预算** ✓：~80–120 行（含清单注释 ✓）；验收链同 §1.11 ✓。
 
+### 1.12.1 落地（2026-09-15）
+
+**实现**：`plantPreconditionViolation`（`z_lower.zig:9335`）+ 在 `plantPrepare` 的
+站点 alloc 合成循环之后调用（`:9565`）；三条检查：① 非 void 结果 ⇒ `result_arg`；
+② `zspill_mark` 的 `site_idx` 合法且 marker 已登记 spill；③ 单 site-less 臂非 void ⇒ `z_ret_value`。
+
+**落地中发现的两个设计修正**（设计稿 §1.12 未预见）：
+
+1. **非 void 站并非都要求 alloc**：预驱动站（`station_idx < pre_station_count`）的孩子直接写
+   帧槽，零 alloc——首版把前件写成“非 void 站 ⇒ alloc 非空”导致 **108 例误拒**（`reason=non-void
+   station without the prologue alloc`）。修正后按 `pre_station_count` 豁免，与原 alloc 合成循环
+   （`z_lower.zig:9554-9564`）的前件一致。
+2. **检查点必须在 alloc 合成之后**：`site.alloc` 是 `plantPrepare` 中途赋值的（非 survey 只读产物），
+   故 verifier 从函数开头移到 alloc 循环之后；`result_arg` / `zspill_marks` / `z_ret_value` 均已在
+   `plantSurveyShape` 阶段定型，放到此处同样成立。
+
+**验收** ✓：Debug **423/423** ✓、ReleaseFast **423/423** ✓、矩阵 **31/125/0** ✓、
+reject **37/37**（gaps=0 ✓）、bug **30 reject + 1 预期 runfail** ✓、probe **1** ✓；全程 `crash=0` ✓。
+
+**可失败证明** ✓：临时把 verifier 的末行 `return null` 改为 `return "fault-injection probe"`
+⇒ `tests/catch-bound-then-return.zig` 从 PASS 转为 **干净 REJECT**（`TODO (LLVM): z_call marker reached
+codegen`，非 panic）✓，`crash=0` ✓，debug log 出现 `comp plant bail ... site=precondition
+reason=fault-injection probe` ✓；随后回退注入并重建，版本指纹回到 `47068785...`（与验收时同一指纹，
+证明回退后源码/二进制一致）✓。
+
 ---
 
 ## 2. 设计（S1′ 阶段的发射器；其前置 S0 见 §1.6）
@@ -462,9 +487,9 @@ cont_label:                                                              // R �
 * **S0 可抽性结论** ✓（§1.11 ✓）：前导**材料**形状无关、可共用 ✓；“**一条前导 + 三个开关**”不成立 ✗ ——
   参数重写 walker 必须在合成顺序中间运行（未知 tag 返回 `ok=false`，`z_indirectbr` 会触发 `gateFail`）✓。
 * **下一步（D9 已裁 2026-09-15：取两段式统一发射器）**：
-  1. **①发射端 verifier 先行** ✓：把“门/发射不一致 ⇒ ICE”变成明确诊断（对两条路线都有价值 ✓，兼底用 ✓）；
+  1. **①发射端 verifier 先行** ✓ —— **已完成 2026-09-15**，落地 + 验收 + 可失败证明见 §1.12.1 ✓；
      设计 + 前件清单见 §1.12 ✓；
-  2. **②if 族垂直切片** ✓：计划先行（体标签 + 续接标签 + 站切法）再统一发射 ✓；验收面 = 矩阵 if 族
+  2. **②if 族垂直切片**（下一步）✓：计划先行（体标签 + 续接标签 + 站切法）再统一发射 ✓；验收面 = 矩阵 if 族
      56 格 + 手写 423 例不回退 ✓；度量 = 绿格数 / `metrics.tsv`（帧字节、actor 指令数）✓ / 可删旧形状行数 ✓；
   3. **③按度量决定**是否铺到 loop / switch / nested ✓（预算 ~400–700 行 ✓）。
 * **放弃判据**（转 §6 维度级机制 ✓）：计划层在发出**第一条绿格**之前超 ~250 行 ✗，或识别器行数不降反升 ✗。

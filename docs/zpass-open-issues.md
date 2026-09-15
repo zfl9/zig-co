@@ -499,9 +499,11 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
 （“126 例 reject”水位与当前 27 例不符），视为历史；10 已实施；13、14 为已回退的尝试记录。
 
 * **D9 执行序（2026-09-15，用户确认）**：①**发射端 verifier 先行**（把“门/发射不一致 ⇒ ICE”变成
-  明确诊断，对两条路线都有价值，且为后续重构兼底）→ ②**if 族垂直切片**（矩阵 56 格；计划先行、发射在后，
-  先产体标签/续接标签/站切法计划再统一发射）→ ③按度量（绿格数 / `metrics.tsv` 帧字节与 actor 指令数 /
-  可删旧形状行数）决定是否铺到 loop / switch / nested。
+  明确诊断，对两条路线都有价值，且为后续重构兼底）——**已完成同日**（`plantPreconditionViolation`；
+  验收 Debug/ReleaseFast 423/423、矩阵 31/125/0、reject 37/37、crash=0；可失败证明与落地细节见
+  `docs/discussions/2026-09-14-flat-cfg-spike.md` §1.12/§1.12.1）→ ②**if 族垂直切片**（矩阵 56 格；
+  计划先行、发射在后，先产体标签/续接标签/站切法计划再统一发射）→ ③按度量（绿格数 / `metrics.tsv`
+  帧字节与 actor 指令数 / 可删旧形状行数）决定是否铺到 loop / switch / nested。
 * **前置事实（S0 已完成并验收，2026-09-15）**：帧布局三处构造收敛 + 角色访问器（`FrameLayout`）；
   前导**材料**四函数共用（`emitFrameAccess` / `emitParamLoad` / `emitResultPointer` / `emitEntryDispatch`）；
   “一条前导 + 三开关”**被证伪** —— 参数重写 walker 拒绝未知 tag（`z_indirectbr` 会触发 `gateFail`），
