@@ -482,10 +482,24 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
 | D6 | **item 22（条件站非 void 子结果）**（原同项的 `zcall-in-if-return` **已转正** ✓ 2026-09-13 夜，机制见施工图 §5.5b ✓） | G3 z_call **12** | 已裁“方案 C：先记账”；重启需“臂形状认 straight 槽”四子项 | item 22 全文 | 保持 booked |
 | D7 | **item 23（`@shuffle`/`@splat` 跨挂起）** | **1** | walker 分支与下行修复必须同时落地（单独放行已实测为静默错码） | item 23 | 保持 booked |
 | D8 | **④ 用户 store `.entry` 拦截** | 0（硬化项） | Sema 字段写路径加守卫（读放行、写禁） | item 25 结案补充 | 已记账，暂不实施（用户裁定） |
-| D9 | **降层错误／形状组合爆炸（P0 架构债）**：在结构化 AIR 层做 CFG 级协程劈分，导致“站位于容器臂/环体内”必须逐形状识别与豁免 | 受形状枚举影响 **26**（容器内站点 24：if·条件位 11 ／ 环内站 8 ／ switch 臂 3 ／ 嵌套容器 2；其中 17 为 D 本体严格子集）+ catch fallback 布局 2；非形状 **4** 不计入 | (a) **先做阶段 0 spike**：AIR flatten 成 CFG + 最小统一发射器仅覆盖 if 族 4 例，用数据决定去留（不动绿路径，可丢弃）；(b) 直接全面重构（阶段 1，数日核心重写；风险＝现绿用例代码质量回退，需阶段 2 省略层兼底）；(c) 继续逐形状补丁（现状；实测 150–340 行/例且**组合增长**）。实测：`z_lower.zig` 13288 行／`plantSurveyShape` 2070 行／33 形状字段＝10 族／发射代码 268 处形状查询。对照 LLVM `CoroSplit`·GCC actor·rustc `StateTransform`·zig 0.10.1 `gen_suspend_begin`：四者均在**已展开的 CFG/MIR** 上变换 + resume index switch + 跨挂起值进帧，无需形状枚举 | **`docs/discussions/2026-09-14-uniform-lowering-study.md`**（§2 四实现仓内源码锚点 + §2.1 我方分派编码核实）+ **`docs/discussions/2026-09-14-container-interior-station.md`**（17 例坐标 + C1–C5 切片）| **建议 (a)**：spike 通过再议 (b)。轴 B（调度）**无需推翻**：pc 已是“基址+偏移计算 goto”、动态派发面仅 entry 一处，非形状 bug 来源；仅轴 A（变换单元）需改 |
+| D9 | **降层错误／形状组合爆炸（P0 架构债）**：在结构化 AIR 层做 CFG 级协程劈分，导致“站位于容器臂/环体内”必须逐形状识别与豁免 | 受形状枚举影响 **26**（容器内站点 24：if·条件位 11 ／ 环内站 8 ／ switch 臂 3 ／ 嵌套容器 2；其中 17 为 D 本体严格子集）+ catch fallback 布局 2；非形状 **4** 不计入 | (a) **先做阶段 0 spike**：AIR flatten 成 CFG + 最小统一发射器仅覆盖 if 族 4 例，用数据决定去留（不动绿路径，可丢弃）；(b) 直接全面重构（阶段 1，数日核心重写；风险＝现绿用例代码质量回退，需阶段 2 省略层兼底）；(c) 继续逐形状补丁（现状；实测 150–340 行/例且**组合增长**）。实测：`z_lower.zig` 13288 行／`plantSurveyShape` 2070 行／33 形状字段＝10 族／发射代码 268 处形状查询。对照 LLVM `CoroSplit`·GCC actor·rustc `StateTransform`·zig 0.10.1 `gen_suspend_begin`：四者均在**已展开的 CFG/MIR** 上变换 + resume index switch + 跨挂起值进帧，无需形状枚举 | **`docs/discussions/2026-09-14-uniform-lowering-study.md`**（§2 四实现仓内源码锚点 + §2.1 我方分派编码核实）+ **`docs/discussions/2026-09-14-container-interior-station.md`**（17 例坐标 + C1–C5 切片）| **已裁（2026-09-15，用户确认）**：取 **(a) 的连续版 = 两段式统一发射器**（计划先行、发射在后），在 `wip-flat-cfg-spike` 上继续。轴 B（调度）**无需推翻**：pc 已是“基址+偏移计算 goto”、动态派发面仅 entry 一处，非形状 bug 来源；仅轴 A（变换单元）需改 |
 
 已闭环但仍在下面的旧编号：1、5、6、9（见各自删除线/结论）；2、3、4、7 系早期评审报告上下文
 （“126 例 reject”水位与当前 27 例不符），视为历史；10 已实施；13、14 为已回退的尝试记录。
+
+* **D9 执行序（2026-09-15，用户确认）**：①**发射端 verifier 先行**（把“门/发射不一致 ⇒ ICE”变成
+  明确诊断，对两条路线都有价值，且为后续重构兼底）→ ②**if 族垂直切片**（矩阵 56 格；计划先行、发射在后，
+  先产体标签/续接标签/站切法计划再统一发射）→ ③按度量（绿格数 / `metrics.tsv` 帧字节与 actor 指令数 /
+  可删旧形状行数）决定是否铺到 loop / switch / nested。
+* **前置事实（S0 已完成并验收，2026-09-15）**：帧布局三处构造收敛 + 角色访问器（`FrameLayout`）；
+  前导**材料**四函数共用（`emitFrameAccess` / `emitParamLoad` / `emitResultPointer` / `emitEntryDispatch`）；
+  “一条前导 + 三开关”**被证伪** —— 参数重写 walker 拒绝未知 tag（`z_indirectbr` 会触发 `gateFail`），
+  故必须计划先行。验收：Debug/ReleaseFast 423/423 crash=0、矩阵 31/125/0 = 基线、reject 37/37 gaps=0、
+  bug 30 reject + 1 预期 runfail。
+* **放弃判据（转 (c) / 维度级机制）**：计划层在发出**第一条绿格**之前超过 ~250 行，或识别器行数不降反升。
+* **红格构成（2026-09-15 复核）**：125 reject 中 **84** 为整族未准入（`block-break` / `if-both-arms-return` /
+  `if-expr` / `loop-body` / `nested-if` / `switch-arms` 各 14）——类型维度翻不动它们；类型维度只能覆盖
+  已准入形状内的 ~40 格中的一部分。
 
 1. ~~**`CC_T` 默认值**~~：已消解，默认 60s 与 900s 一致（见 H1）。
 2. **§3 假绿修法**：改注解对齐实际首错？还是修编译器使实际首错符合本意？后者更正确但
