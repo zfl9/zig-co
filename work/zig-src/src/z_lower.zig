@@ -13985,7 +13985,8 @@ const FlatCfgEmitter = struct {
     plan: *const FlatPlan,
     base_refs: BaseRefs,
     frame_access: FrameAccess,
-    result_ptr: ResultPointer,
+    /// Null for a void body: there is no result location to hand a child.
+    result_ptr: ?ResultPointer,
     result_ty: Type,
     /// Null for a leaf body: no `z_call` site exists, so the frame carries no child union.
     child_ty: ?Type,
@@ -14056,11 +14057,13 @@ const FlatCfgEmitter = struct {
     }
 
     /// Pointer a station hands the child for its result: the function result for a `ret`
-    /// consumer, the value block's slot for a `br` consumer.
-    fn deliveryPtr(self: *FlatCfgEmitter, marker: Air.Inst.Index) Zcu.SemaError!Air.Inst.Ref {
-        const target = self.marker_target.get(marker) orelse return self.result_ptr.ref;
+    /// consumer, the value block's slot for a `br` consumer, and none for a void body, which
+    /// has no result location at all.
+    fn deliveryPtr(self: *FlatCfgEmitter, marker: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Ref {
+        if (self.result_ptr == null) return null;
+        const target = self.marker_target.get(marker) orelse return self.result_ptr.?.ref;
         return switch (target) {
-            .result => self.result_ptr.ref,
+            .result => self.result_ptr.?.ref,
             .block => |block_inst| blk: {
                 const slot_ptr = try self.blockPtr(block_inst);
                 try self.body.append(self.gpa, slot_ptr);
@@ -14101,8 +14104,17 @@ const FlatCfgEmitter = struct {
         const resume_typed = try self.writer.appendBitcast(child_mut_site_ref, resume_ptr.toRef());
         const child_any = try self.writer.appendBitcast(self.base_refs.anyopaque_ptr_ref, resume_typed.toRef());
         const delivery_ptr = try self.deliveryPtr(marker);
-        const result_any = try self.writer.appendBitcast(self.base_refs.anyopaque_ptr_ref, delivery_ptr);
-        const result_opt = try self.writer.appendWrapOptional(self.base_refs.opt_anyopaque_ref, result_any.toRef());
+        // A void result reaches the child as a null pointer, so it stores nothing; the rest of
+        // the delivery material only exists when there is a location to fill.
+        const result_any: ?Air.Inst.Index = if (delivery_ptr) |ptr|
+            try self.writer.appendBitcast(self.base_refs.anyopaque_ptr_ref, ptr)
+        else
+            null;
+        const result_opt: ?Air.Inst.Index = if (result_any) |any|
+            try self.writer.appendWrapOptional(self.base_refs.opt_anyopaque_ref, any.toRef())
+        else
+            null;
+        const result_arg: Air.Inst.Ref = if (result_opt) |opt| opt.toRef() else self.base_refs.null_opt;
         const call = try compChildCall(
             self.pt,
             self.sema,
@@ -14111,7 +14123,7 @@ const FlatCfgEmitter = struct {
             site.args.items,
             self.task_arg_ref,
             child_any.toRef(),
-            result_opt.toRef(),
+            result_arg,
         );
         const cmp = try self.writer.appendCmpEq(call.toRef(), self.base_refs.yielded_ref);
         const resume_addr = try self.writer.appendZLabelAddr(cont_id, self.base_refs.usize_ref);
@@ -14119,10 +14131,11 @@ const FlatCfgEmitter = struct {
         const pc_offset32 = try self.writer.appendTrunc(self.base_refs.u32_ref, pc_offset.toRef());
         const pc_field = try self.writer.appendFieldPtr(self.base_refs.u32_ptr_ref, self.frame_access.casted_idx.toRef(), z_frame_field_pc);
         const pc_store = try self.writer.appendStore(pc_field.toRef(), pc_offset32.toRef());
+        try self.body.appendSlice(self.gpa, &.{ resume_ptr, resume_typed, child_any });
+        if (result_any) |any| try self.body.append(self.gpa, any);
+        if (result_opt) |opt| try self.body.append(self.gpa, opt);
         try self.body.appendSlice(self.gpa, &.{
-            resume_ptr, resume_typed, child_any,   result_any,  result_opt,
-            call,       cmp,          resume_addr, pc_offset,   pc_offset32,
-            pc_field,   pc_store,
+            call, cmp, resume_addr, pc_offset, pc_offset32, pc_field, pc_store,
         });
         // A value a later segment reads parks on the way out only. The resume edge re-enters
         // at the continuation with the register long gone, so a store there would capture
@@ -14233,14 +14246,16 @@ const FlatCfgEmitter = struct {
                         if (self.site_of.contains(operand_idx)) {
                             // The station wrote the result location directly.
                         } else if (tagOf(self.sema, operand_idx) == .block and !self.isVoidInst(operand_idx)) {
+                            const result_ptr = self.result_ptr orelse return false;
                             const block_ty = dataOf(self.sema, operand_idx).ty_pl.ty.toType();
                             const slot_ptr = try self.blockPtr(operand_idx);
                             const load = try self.writer.appendLoad(Air.internedToRef(block_ty.toIntern()), slot_ptr.toRef());
-                            const store = try self.writer.appendStore(self.result_ptr.ref, load.toRef());
+                            const store = try self.writer.appendStore(result_ptr.ref, load.toRef());
                             try self.body.appendSlice(self.gpa, &.{ slot_ptr, load, store });
                         } else return false;
                     } else {
-                        const store = try self.writer.appendStore(self.result_ptr.ref, operand);
+                        const result_ptr = self.result_ptr orelse return false;
+                        const store = try self.writer.appendStore(result_ptr.ref, operand);
                         try self.body.append(self.gpa, store);
                     }
                     try self.body.append(self.gpa, try self.writer.appendZBr(self.done_id));
@@ -14370,12 +14385,9 @@ fn flatCfgEmitPlan(
         log.debug("flat cfg decline step=no-ret-ty", .{});
         return false;
     });
-    // This slice delivers a value through the shared result location; a void result has no
-    // location to hand the child, so it waits for the general cut.
-    if (result_ty.toIntern() == .void_type) {
-        log.debug("flat cfg decline step=void-result", .{});
-        return false;
-    }
+    // A void result has no location to hand a child: such a body passes no result pointer at
+    // all, so the delivery material below is built on demand rather than declining.
+    const void_result = result_ty.toIntern() == .void_type;
     // The prologue re-emits the parameter loads and the return pointer, and the walker
     // rewrites every argument use; the body walk skips `.arg` and the value-carrying debug
     // records, so what remains is a plan over blocks and branches.
@@ -14494,6 +14506,10 @@ fn flatCfgEmitPlan(
                     };
                 }
             }
+            // A void station has nothing to deliver, so an unconsumed one is fine; any other
+            // station needs exactly one consumer, which is what locates the delivery.
+            const marker_void = (site_of.get(marker.*).?).child_r_ty.toIntern() == .void_type;
+            if (uses == 0 and marker_void) continue;
             if (uses != 1) {
                 log.debug("flat cfg decline step=marker-use count={d}", .{uses});
                 return false;
@@ -14612,8 +14628,16 @@ fn flatCfgEmitPlan(
     const casted_idx = frame_access.casted_idx;
     const base_idx = frame_access.base_idx;
     try z_main.appendSlice(gpa, &.{ casted_idx, base_idx, frame_access.pc_ptr_idx });
-    const result_ptr = try emitResultPointer(pt, &writer, base_refs.anyopaque_ptr_ref, result_arg.toRef(), result_ty);
-    try z_main.appendSlice(gpa, &result_ptr.insts);
+    // The result pointer is the shared delivery location; a void body has none, so it emits no
+    // material and its stations hand the child nothing.
+    const result_ptr: ?ResultPointer = if (void_result) null else try emitResultPointer(
+        pt,
+        &writer,
+        base_refs.anyopaque_ptr_ref,
+        result_arg.toRef(),
+        result_ty,
+    );
+    if (result_ptr) |ptr| try z_main.appendSlice(gpa, &ptr.insts);
     // Parameters take the frame: load each slot and swap every use. Runs before any label or
     // dispatch, because the operand walker declines unknown tags (`z_label`/`z_indirectbr`
     // among them) and would otherwise refuse the rewrite.
@@ -14673,12 +14697,18 @@ fn flatCfgEmitPlan(
                 }
             }
         }
+        // A return pointer only exists for a composite result, so a void body never carries
+        // one; the absent result location is therefore never needed here.
+        if (ret_ptr_insts.items.len != 0 and result_ptr == null) {
+            log.debug("flat cfg decline step=ret-ptr-void", .{});
+            return false;
+        }
         for (ret_ptr_insts.items) |ret_ptr_inst| {
             for (0..inst_count) |j| {
                 const user: Air.Inst.Index = @enumFromInt(j);
                 if (user == ret_ptr_inst) continue;
                 const outcome = try walker.visit(user, .{
-                    .replace = .{ .old = ret_ptr_inst, .new = result_ptr.ref },
+                    .replace = .{ .old = ret_ptr_inst, .new = result_ptr.?.ref },
                 });
                 if (!outcome.ok) {
                     log.debug("flat cfg decline step=ret-ptr-rewrite", .{});
