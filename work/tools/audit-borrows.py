@@ -24,6 +24,9 @@ borrows a body and returns it as a slice instead of a handle.
       (or an optional of it): return a `BodyRef` handle so callers cannot bind a
       slice across a growth point. The two reviewed primitives (bodyOf,
       BodyRef.get) are allowlisted.
+  R7. Nor may it return the slice hidden in a carrier type (a `const T = []const
+      Air.Inst.Index` alias, or a struct/union with such a field): the caller
+      binding `t.field` across its own appends is the same hazard.
 
 Purity model: scopes are brace-matched (top-level `fn`/`pub fn` plus nested
 `fn` methods - a `pub fn` miss once hid lowerFnBody's entry counting loop from
@@ -90,6 +93,12 @@ PURE_BODY_NAMES = {
 # read. Any other body-slice return is a materialization hazard.
 RET_SLICE_OK = {"bodyOf", "get"}
 RET_SLICE = re.compile(r"\)\s*[^;{]*\??\[\]const Air\.Inst\.Index")
+# R7 support: a carrier type holds the body slice behind a name, so a helper can
+# return it without the return type ever spelling the slice out.
+BODY_SLICE_TXT = re.compile(r"\[\](?:const )?Air\.Inst\.Index")
+BORROW_SRC = re.compile(
+    r"bodyOf\(|borrowBody\(|bodyRefOf\(|surveyBodyMembers\(|flatCfgBodyRef\(|getMainBody\("
+)
 
 
 def strip(line):
@@ -366,17 +375,67 @@ def main() -> int:
             )
 
     # R6: body borrows must not be handed back as slices.
-    for k, (name, s, e) in enumerate(scopes):
-        sig = []
-        for j in range(s, min(e, s + 12)):
-            sig.append(code[j])
-            if "{" in code[j]:
+    # R7: neither hidden behind a carrier type (alias or struct holding the slice),
+    # which would slip past the spelled-out return type.
+    def signature(k):
+        s, e = scopes[k][1], scopes[k][2]
+        out = []
+        for j in range(s, min(e, s + 40)):
+            out.append(code[j])
+            if "{" in code[j] or ";" in code[j]:
                 break
-        if RET_SLICE.search("".join(sig)) and name not in RET_SLICE_OK:
+        text = "".join(out)
+        return text[: text.index("{")] if "{" in text else text
+
+    def collect_carriers():
+        # A carrier must hold the slice in a FIELD (or be a plain alias): a struct
+        # whose only slice spelling sits in a method signature is a handle, not a
+        # carrier (BodyRef.get is exactly that).
+        field_decl = re.compile(r"^\s*[A-Za-z_]\w*\s*:\s*.*" + BODY_SLICE_TXT.pattern)
+        names = set()
+        for i, line in enumerate(code):
+            m = re.match(r"^\s*(?:pub )?const (\w+)\s*=\s*(.*)$", line)
+            if not m:
+                continue
+            depth = 0
+            opened = False
+            text = []
+            for j in range(i, len(code)):
+                text.append(code[j])
+                depth += code[j].count("{") - code[j].count("}")
+                if "{" in code[j]:
+                    opened = True
+                if (opened and depth <= 0) or (not opened and ";" in code[j]):
+                    break
+                if j > i + 300:
+                    break
+            if re.match(r"\[\](?:const )?Air\.Inst\.Index\s*;", m.group(2)):
+                names.add(m.group(1))
+            elif any(field_decl.match(t) for t in text):
+                names.add(m.group(1))
+        return names
+
+    carriers = collect_carriers()
+    for k, (name, s, e) in enumerate(scopes):
+        if name in RET_SLICE_OK:
+            continue
+        sig = signature(k)
+        if RET_SLICE.search(sig):
             failures.append(
                 f"R6 CHECK! line@{s + 1} {name}: body borrow returned as a slice "
                 f"(return a BodyRef handle)"
             )
+            continue
+        body_text = "".join(code[s:e])
+        if not BORROW_SRC.search(body_text):
+            continue
+        for carrier in sorted(carriers):
+            if re.search(r"\)\s*[^;{]*\b%s\b" % re.escape(carrier), sig):
+                failures.append(
+                    f"R7 CHECK! line@{s + 1} {name}: body borrow returned inside "
+                    f"'{carrier}' (return a BodyRef handle)"
+                )
+                break
 
     # Rollback uniqueness: only ZSnapshot.restore may shrink tables.
     for i, line in enumerate(raw):
