@@ -317,6 +317,46 @@ ok=false"）⇒ 参数重写 walker **必须**在其 load 合成之后、**分�
 
 ---
 
+## 1.12 增量 4 前置：发射端 verifier 设计（2026-09-15）
+
+**已有家底**（不重复造 ✓）：`verifyBody`（body 成员索引/窗口/重复 ✓）、`ZSnapshot` + `assertLowered`
+（快照回滚 + 引用完整性 + 零 marker 残留，失败 ⇒ 调用方 rollback + 明确拒绝 ✓）、`RefWalker.verify`
+模式（defined-set 悬空检测 ✓）、`assertAlways` / `gateFail` / `ice` ✓。
+
+**缺口（F1 教训的机制化 ✓）**：门（`plantSurveyShape`）准入后，发射器若发现“门保证的前件”不成立，
+走 `gateFail` ⇒ **ICE（panic）** ✗，而不是“拒绝 + 诊断” ✗。F1（void site-less arm）就是这样以 ICE 暴露的 ✗。
+**verifier = 把这类前件在“首次变异之前”一次性检查** ✓；不成立 ⇒ 返回 `false`（走既有 decline/fallback 链，
+最终是明确 NYI 诊断 ✓），发射器内的 `gateFail` 退化为 backstop（应不可达 ✓）。
+
+**放置** ✓：`lowerCompPlant` 的 `.proceed` 分支、`plantPrepare` 首次变异之前
+（`verifyPlantPreconditions(&survey) ?[]const u8` ✓）。
+
+**前件清单**（survey 可得 ✓；按 `gateFail` 原因串归类，行号随落地漂移，以串为准）：
+
+| 前件 | 现有 `gateFail` 原因串 | 判定依据 |
+|---|---|---|
+| 非 void 结果 ⇒ `result_arg` 存在 | "non-void nested early-ret requires the result pointer" / "non-void early-ret requires..." / "non-void shape requires the result arg" / "non-void result pointer missing" | `survey.result_arg != null` |
+| 非 void 站 ⇒ prologue alloc 已登记 | "non-void station requires the prologue alloc" / "non-void station alloc must be registered" | `site.alloc != null` |
+| marker 已登记 spill | "...marker...spill must be registered" | `spillIndexOf(...) != null` |
+| site-less 臂 + 非 void ⇒ `z_ret_value` 存在 | "site-less arm requires the tail ret constant" | 与 `95e16238` 的 void 分支同款判定 |
+| dup 非 void ⇒ result slot 存在 | "non-void dup requires the result slot" | 同上 |
+| 关系子类型来源非空 | "no relational child-type source" | 已属门阶段（保持 ✓） |
+
+不在 v1（属任务 ② / 计划层 ✓）：walker `!ok` 重跑类（“...walker re-run failed”）——它们靠“门已跑过同一
+walker”保证 ✓；计划层落地后改为“计划里记录已验证”或 dry-run 验证 ✓。`verifyBody` / `assertLowered` 的
+构造类检查已就位，保持 ✓。
+
+**测试策略**（“自检要能真失败” ✓）：
+
+1. 全量水位不变（verifier 在现有 423 + 37 + 31 + 156 上永不触发 ✓）；
+2. 反例 ✓：`tests/void-result-arm-return.zig` 的 void 路必须**不**被拒（前件对 void 判“满足” ✓）；
+3. 可失败证明 ✓：临时故障注入（scratch build 里对某条前件强制 false）⇒ 期望干净 NYI 诊断而非 panic ✓；
+   跑完移除并记录命令 ✓。
+
+**预算** ✓：~80–120 行（含清单注释 ✓）；验收链同 §1.11 ✓。
+
+---
+
 ## 2. 设计（S1′ 阶段的发射器；其前置 S0 见 §1.6）
 
 ### 2.1 扁平化（新代码，`Part 19 (spike)`）
@@ -423,6 +463,7 @@ cont_label:                                                              // R �
   参数重写 walker 必须在合成顺序中间运行（未知 tag 返回 `ok=false`，`z_indirectbr` 会触发 `gateFail`）✓。
 * **下一步（D9 已裁 2026-09-15：取两段式统一发射器）**：
   1. **①发射端 verifier 先行** ✓：把“门/发射不一致 ⇒ ICE”变成明确诊断（对两条路线都有价值 ✓，兼底用 ✓）；
+     设计 + 前件清单见 §1.12 ✓；
   2. **②if 族垂直切片** ✓：计划先行（体标签 + 续接标签 + 站切法）再统一发射 ✓；验收面 = 矩阵 if 族
      56 格 + 手写 423 例不回退 ✓；度量 = 绿格数 / `metrics.tsv`（帧字节、actor 指令数）✓ / 可删旧形状行数 ✓；
   3. **③按度量决定**是否铺到 loop / switch / nested ✓（预算 ~400–700 行 ✓）。
