@@ -1,7 +1,7 @@
 # 统一 Frame 与统一 lowering（架构指令）
 
 日期：2026-09-14（深夜）。状态：**已拍板指令，待实施**。来源：用户当日口头指令（原文要点见 §0）。
-关联：`discussions/2026-09-14-uniform-lowering-study.md`（降层错误与组合爆炸）、`discussions/2026-09-14-zlower-architecture-review.md`
+关联：`uniform-lowering-study.md`（降层错误与组合爆炸）、`zlower-architecture-review.md`
 （D1–D6 诊断与选项）、`discussions/2026-09-14-flat-cfg-spike.md`（阶段 0 spike；本指令修订其 S0 目标签名）、
 `discussions/2026-09-14-shape-matrix-baseline.md`（验收网与度量）。
 

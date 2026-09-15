@@ -75,7 +75,7 @@
 `z_lower` 在**结构化 AIR 层**（`block`/`loop`/`cond_br`/`switch_br`）做本应在 **CFG 层**做的协程劈分，因此必须
 **反推容器形状**才能决定"值如何跨站交付" ⇒ 形状动物园。四实现（LLVM `CoroSplit`、GCC actor、rustc `StateTransform`、
 zig 0.10.1 `gen_suspend_begin`）都在**已展开的 CFG/MIR** 上变换：挂起点 = 块/标签，恢复 = resume index switch，
-跨挂起值一律进帧。论证与仓内源码锚点见 `docs/discussions/2026-09-14-uniform-lowering-study.md`。
+跨挂起值一律进帧。论证与仓内源码锚点见 `docs/uniform-lowering-study.md`。
 
 ### 3.2 我方分派编码（一次口径纠正，术语表已固化）
 
@@ -219,7 +219,7 @@ noreturn"）。因此臂路若要以 `store + z_br(DONE)` 收尾，必须先**�
 
 | 主题 | 位置 |
 |---|---|
-| 研究结论 / D9 证据 / 四实现对照 | `docs/discussions/2026-09-14-uniform-lowering-study.md`（§2 对照、**§2.1 我方分派编码**、§4 其他设计问题、§6 路径） |
+| 研究结论 / D9 证据 / 四实现对照 | `docs/uniform-lowering-study.md`（§2 对照、**§2.1 我方分派编码**、§4 其他设计问题、§6 路径） |
 | C 本体坐标与切片 | `docs/discussions/2026-09-14-container-interior-station.md`（§1 坐标、§4 C1–C5、§5 待拍板） |
 | 决策台账 | `docs/zpass-open-issues.md` §5.0（D1–D9，**D9 = 降层错误**） |
 | 术语（权威） | `docs/zpass-glossary.md`（`dispatch`/`pc`/`shape zoo`/`station`/`segment`…） |

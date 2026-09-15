@@ -85,7 +85,7 @@
 | MarkerLoc / splice | 定位 marker 所在 body 并原位改写（写回整 body） | `locateMarkerBody` / `spliceAtLoc` |
 | RefWalker | def→use 引用遍历器（spill 边收集 / 纯读检查） | `RefWalker` |
 | hidden args | z_call 前的隐藏实参区（`z_hidden_param_count`） | `compChildCall` |
-| shape zoo（形状动物园） | 形状识别器 + 逐形状豁免的累积形态（10 族 33 个 survey 字段 / 发射代码 268 处形状查询）；根因＝在结构化 AIR 层做 CFG 级协程劈分（降层错误） | `PlantSurvey` / `plantSurveyShape`；论证与四实现对照见 `docs/discussions/2026-09-14-uniform-lowering-study.md` |
+| shape zoo（形状动物园） | 形状识别器 + 逐形状豁免的累积形态（10 族 33 个 survey 字段 / 发射代码 268 处形状查询）；根因＝在结构化 AIR 层做 CFG 级协程劈分（降层错误） | `PlantSurvey` / `plantSurveyShape`；论证与四实现对照见 `docs/uniform-lowering-study.md` |
 
 ## 旧名桥接（毕业表）
 

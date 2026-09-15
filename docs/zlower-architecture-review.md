@@ -1,7 +1,7 @@
 # `z_lower.zig` 架构审查与优化方案
 
 日期：2026-09-14（夜）。状态：**研究完成 + 待拍板**（本文不含任何施工）。
-定位：`2026-09-14-uniform-lowering-study.md` 论证的是**根因与四实现对照**（D9）；本文是它的**代码结构实测 + 优化路线取舍**。
+定位：`uniform-lowering-study.md` 论证的是**根因与四实现对照**（D9）；本文是它的**代码结构实测 + 优化路线取舍**。
 所有数字均为本次在 `bdcdb0ab` 上重新核对（非转抄）。
 
 ---
@@ -114,6 +114,6 @@ D9 §4 写"**stage 0 spike：`CfgSurvey` 已具备一半**"——**这句要打�
 | 帧算术 open-code | `z_lower.zig:4938-4940`（`PlantCtx.child_slot/spill_base`）、`:5299-5648`（loop 发射器）、`:9113` 附近（Part 14） |
 | body 树 / 段号 / live 判定 | `z_lower.zig:11882`（`CfgSurvey`）、`:737`（`surveyBodyMembers`）、`:806`（`resumePos`） |
 | 发射端不变量 | `work/zig-src/src/codegen/llvm.zig`（`airCondBr` "No need to reset the insert cursor…" + `appendCondBr` 的 join 契约） |
-| D9 根因与四实现对照 | `docs/discussions/2026-09-14-uniform-lowering-study.md` |
+| D9 根因与四实现对照 | `uniform-lowering-study.md` |
 | C 本体设计（A/B/C 与 C1–C5） | `docs/discussions/2026-09-14-container-interior-station.md` |
 | 决策台账（D1–D9） | `docs/zpass-open-issues.md` §5.0 |

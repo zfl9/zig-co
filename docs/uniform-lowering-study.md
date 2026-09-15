@@ -3,7 +3,7 @@
 日期：2026-09-14（晚）。状态：**研究结论 + 待拍板**。
 起因：`tests-bug/` 在账 30 例中 17 例同源（"站位于容器臂/环体内"），而 `z_lower.zig` 已增长到 13288 行、
 单一函数 `plantSurveyShape` 2070 行；判断"这是否是 bug 的根本原因、是否该彻底重构"。
-关联：`2026-09-14-container-interior-station.md`（D 本体草案）、`2026-09-02-zig-0101-async-deepdive.md`（§10.3 语义分叉）。
+关联：`discussions/2026-09-14-container-interior-station.md`（D 本体草案）、`discussions/2026-09-02-zig-0101-async-deepdive.md`（§10.3 语义分叉）。
 
 ---
 
@@ -21,7 +21,7 @@
 
 **关键判据不是行数，而是耦合**：加一个新形状 = 去 N 个既有门里加例外。成本随形状数**组合增长**，
 而非线性增长。成因实证：同一源码形式 `z_call f() catch X`，X 取常量 / if 表达式 / switch 时，
-Sema 产出**三种不同容器布局**（见 `2026-09-14-container-interior-station.md` §1 与探针 `tests-probe/cs-if-fallback.zig`）——
+Sema 产出**三种不同容器布局**（见 `discussions/2026-09-14-container-interior-station.md` §1 与探针 `tests-probe/cs-if-fallback.zig`）——
 按形状枚举的识别器**原理上无法穷尽**。
 
 ---
@@ -85,7 +85,7 @@ Sema 产出**三种不同容器布局**（见 `2026-09-14-container-interior-sta
 这不是实现懒惰，是变换层次选错；形状判定本质上是在**替数据流做判断**。
 
 值得强调：我们的语言语义**比 zig 0.10.1 更简单**（compositor/leaf 二分、仅 `@yield` 挂起、
-帧为值类型无分配器、`z_call` 不额外挂起而靠 yield 传递）。按 `2026-09-02-zig-0101-async-deepdive.md` §10.3，
+帧为值类型无分配器、`z_call` 不额外挂起而靠 yield 传递）。按 `discussions/2026-09-02-zig-0101-async-deepdive.md` §10.3，
 真正需要状态机的只有 compositor 的 `z_call` 站。**更简单的语义本该让状态机变换更容易，而不是更难。**
 
 ---
@@ -134,14 +134,14 @@ LLVM/Rust/GCC 均接受这笔代价（"状态进帧、优化回收"）。
 ## 7. 待决问题（状态）
 
 1. ~~是否执行阶段 0 spike？~~ **已批（2026-09-14）并已开工** ✓：分支 `wip-flat-cfg-spike` ✓，
-   工作文档 `2026-09-14-flat-cfg-spike.md` ✓；侦察已完成并产出**首个硬发现**（帧层形状耦合 ⇒ 先抽层 ✓）。
+   工作文档 `discussions/2026-09-14-flat-cfg-spike.md` ✓；侦察已完成并产出**首个硬发现**（帧层形状耦合 ⇒ 先抽层 ✓）。
 2. ~~spike 通过后，是否以阶段 1 替换现有形状发射路径？替换采用“按族接管 + 全量验收”，还是“并行双路 + 开关”？~~
    **已裁（2026-09-14）：按族接管 + 每族删除旧形状代码** ✓。
 3. ~~阶段 2 的省略层是否作为验收门？~~ **已裁：暂不设硬门** ✓，用 `metrics.tsv`（帧字节 / 指令数）作对照数据 ✓。
 4. ~~阶段 3 的组合式测试生成器是否提前到阶段 1 之前？~~ **已完成** ✓（Option 4，2026-09-14 ✓）。
 5. **新（2026-09-14 指令）**：comp 与 leaf 的 **Frame 与 lowering 强制统一** ✓，且
    **`z_call` 结果 = 普通 local（跨 suspend 才 spill）** ✓ ⇒ 交付机制整套删除，
-   F1/F2/F5 三揠问题在统一规则下同时消失 ✓。见 `../unified-frame-and-lowering.md`。
+   F1/F2/F5 三揠问题在统一规则下同时消失 ✓。见 `unified-frame-and-lowering.md`。
 
 ---
 

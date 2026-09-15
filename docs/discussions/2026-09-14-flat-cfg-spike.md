@@ -3,7 +3,7 @@
 日期：2026-09-14（深夜）。分支：**`wip-flat-cfg-spike`**（基于 `bba02400`，**可随时丢弃** ✗ 不动绿路径 ✓）。
 目的：用**最小代价**回答一个问题 —— **把"站"从"结构化容器形状"里解放出来、改成"块 + 标签 + 续接点"后，
 if 族能否被一个统一发射器天然覆盖？** 用数据决定"阶段 1 全面重构"的去留。
-关联：`2026-09-14-uniform-lowering-study.md` §6 阶段 0/§7 判据、`2026-09-14-zlower-architecture-review.md` 选项 1、
+关联：`../uniform-lowering-study.md` §6 阶段 0/§7 判据、`../zlower-architecture-review.md` 选项 1、
 `2026-09-14-shape-matrix-baseline.md`（验收面与度量口径）。
 
 ---

@@ -352,7 +352,7 @@ inbox 32→30）。
 用户提问“形状组合爆炸是否是很多 bug 的根因、是否该彻底重构”，遂做四实现对照研究（LLVM/GCC/rustc/zig 0.10.1），
 结论与产物：
 
-* **产物**：`docs/discussions/2026-09-14-uniform-lowering-study.md`。
+* **产物**：`docs/uniform-lowering-study.md`。
 * **结论**：偏差是**降层错误**——在结构化 AIR 层做本应在 CFG 层做的协程劈分，因此必须逐形状识别容器并逐形状豁免交付；
   四实现均在已展开 CFG/MIR 上变换（resume index switch + 跨挂起值进帧），无需形状枚举。
 * **范围界定**：inbox 30 例中 **26 例受形状枚举影响**（容器内站点 24：if·条件位 11／环内站 8／switch 臂 3／嵌套容器 2；
