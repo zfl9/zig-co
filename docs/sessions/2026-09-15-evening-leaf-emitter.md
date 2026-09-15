@@ -345,3 +345,30 @@ LLVM ERROR: Instruction does not dominate all uses!
 * **诊断手法沉淀** ✓（可复用）：verifier decline 时，对失败指令**逐个候选 ref 反查**
   （`RefWalker{.find = candidate}` ✓）并打印 `tag` / `emitted` / `def_block` / `use_block` / 标签 id / 可达性 ✓ ⇒
   两次就把“模型错”与“发射器丢指令”分开了 ✓（最终证明是前者 ✗）。
+
+**2026-09-16 凌晨（续九）：ⓢ 落地 ✓（站/容器结果 = 值）**
+
+* **设计（◯）** ✓：非 void `block`/`loop` 的结果与 **`z_call` 站的结果**，统一走
+  “**槽 + 每个使用处读回**” ✓：容器结果由退出它的 `br` 写入自己的帧槽 ✓，站结果由**子 actor**
+  通过投递指针写入 **caller 侧帧槽** ✓（帧里无 result 特殊字段 ✓，符合用户裁定 ✓）；
+  两者都用 `flatCfgPlaceReads` 把每个消费者重写为“就地 `load` + 换 operand” ✓
+  （复用 spill 的 `use_loads` ✓，并同步 `site.args` ✓ —— 站从计划里的副本拷参数 ✗，旧码漏了这一半 ✗）。
+* **与 spill 同构** ✓：定义支配全部**使用** ⇒ 读放在使用处 ✓，槽指针在 prologue ✓ ⇒ resume 边也安全 ✓。
+* **两个中间发现 ✓**：
+  1. `save_err_return_trace_index` 被当成“无码装饰” ✗：它**有值**（错误轨迹索引 ✓），
+     跨 suspend 使用时会悬空 ✓ ⇒ 归回“寄存器值” ✓（⇒ 进 spill 分析 ✓、`def_store` 照发 ✓）。
+  2. **flat 站必须做协作取消检查** ✗（本轮最大意外 ✓）：spec 5.5.4 要求 `z_call` 的 done 路
+     先查 `t.canceling` ✓；`plantDoneSegmentGuard`（`:10481` ✓，注释里**直接点名**
+     `net timeout/graceful-shutdown 回归** ✓）早就解决过同一问题 ✓，flat 路漏了 ✓。
+     ⇒ 新增 `emitCancelGuard` ✓（done 路先 jump 到 guard 标签 ✓ 再 `z_condbr(canceling, done_tail, after)` ✓），
+     并把 Task 真型查找抽成 `zFnTaskType` ✓（与 yield-value 站共用 ✓；注册表 miss ⇒ 新 decline `task-ty` ✓）。
+* **裁定（已入档）** ✓：落地**混合（H）**：单一消费者 + 投递形状（`ret`/`br`/store ✓）
+  保持**直接投递**（= 基线语义 ✓ 快路 ✓ 含 `dropped_store` ✓）；其余（零消费 ✓、多消费者 ✓、
+  非投递形状消费者 ✓）走**槽 + 读回** ✓。
+  - 纯统一版（全部走槽 ✓）实测 **矩阵 156/156** ✓ 但两个网络用例 **runfail** ✗（无守卫时 ✗）；
+  - 加上守卫后混合版两者全绿 ✓；**“统一 + 守卫”未复测** ✗ ⇒ 已列为后续清理项 ✓。
+* **验收** ✓：手写 **424/424** ✓；矩阵 **`156/156`（`pass=156 reject=0 crash=0`）** ✓
+  （基线 `149/7/0` ⇒ **+7 格 / reject 7→0** ✓，本轮总进度 `102 → 156` ✓）；
+  reject **37/37** ✓ + annotation OK ✓ + guard `gaps=0` ✓ + audit `0 findings` ✓；probe = 在册 REJECT ✓。
+* **step 账本** ✓：新增 `station-find` / `station-rewrite` / `block-find` / `block-rewrite` / `task-ty` ✓；
+  **消失** `marker-use store-shape` ✗、`body-walk-br-source` ✗；`marker-use count={d}` 仅剩“零位宽 + 多消费” ✗。

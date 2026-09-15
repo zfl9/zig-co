@@ -59,7 +59,13 @@
   旧路 fallback 自己报 `TODO … marker reached codegen` ✗ ⇒ **degrade 不再是零成本** ✗。
   **verifier 终版（续八 ✓ 已落地 ✓）**：修完三处 verifier 自身 bug（`z_indirectbr` 尾随表 `+1` ✗、
   **支配标记写反** ✗（应标不可达集合 ✓）、`z_labeladdr` 常量豁免 ✓）⇒ 手写 **424/424** ✓、矩阵 **`149/7/0`** ✓、
-  reject **37/37** ✓、guard `gaps=0` ✓、audit `0 findings` ✓ ⇒ **✅ 前置条件已达成 ✓，下一步 = 重试 ⓢ** ✓。
+  reject **37/37** ✓、guard `gaps=0` ✓、audit `0 findings` ✓ ⇒ **✅ 前置条件已达成 ✓**。
+  **ⓢ 已关闭 ✅（续九 ✓ `2026-09-16`）**：站/容器结果统一为“**帧槽 + 使用处读回**”
+  （`flatCfgPlaceReads` ✓ + `use_loads` ✓ + `site.args` 同步 ✓；单消费者投递形状仍走快路 ✓）⇒
+  手写 **424/424** ✓、矩阵 **`156/156`** ✓（**reject 7→0** ✓、`149 → 156` ✓）。
+  顺带关掉两个洞 ✓：`save_err_return_trace_index` 归回寄存器值 ✓（跨 suspend 需 spill ✓）、
+  **flat 站补上协作取消守卫** ✓（spec 5.5.4 ✓ = `emitCancelGuard` ✓，与 `plantDoneSegmentGuard` 同义 ✓）。
+  遗留（后续清理 ✓）：纯统一投递（全部走槽 ✓）与混合版未做对照复测 ✓；站槽快路与直接投递可再合流 ✓。
   ① loop 整族 + `order-walk`（14 格 ✓）；② `child-ty`（comp 异型站结果 ✓）；③ `yield-value`（resume head ✓）；
   ④ 单臂容器（旧路 `arm-count count=1` ✓）；⑤ 全覆盖后：删 `lowerLeaf` + 旧 comp 面 ⇒ 单一 `FrameLayout` 构造器
   ⇒ 关 `enable_flat_cfg_spike` 复跑全链路 ✓。

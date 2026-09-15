@@ -2336,19 +2336,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
     // consult the registry on the same chain as user_ret. miss -> null (ymat assembly
     // falls back to null -> plant-load-missing explicitly rejects, theoretically
     // unreachable: user_ret ahead already guarantees registration).
-    const task_ty_opt: ?Type = blk: {
-        zcu.comp.mutex.lock();
-        defer zcu.comp.mutex.unlock();
-        if (zcu.z_fn_task_types.get(func_index)) |task_idx| break :blk Type.fromInterned(task_idx);
-        if (zcu.z_fn_task_types.get(@enumFromInt(@intFromEnum(func.owner_nav)))) |task_idx|
-            break :blk Type.fromInterned(task_idx);
-        if (func.generic_owner != .none) {
-            const generic_owner_nav = zcu.funcInfo(func.generic_owner).owner_nav;
-            if (zcu.z_fn_task_types.get(@enumFromInt(@intFromEnum(generic_owner_nav)))) |task_idx|
-                break :blk Type.fromInterned(task_idx);
-        }
-        break :blk null;
-    };
+    const task_ty_opt: ?Type = zFnTaskType(zcu, func_index);
     // Non-void R: open the void-only gate. When the leaf terminates, store the user's
     // return value into the caller-provided result pointer (result_arg, ?*anyopaque),
     // then ret.done; if R is non-void but has no result argument (shape anomaly), the
@@ -13666,7 +13654,6 @@ fn flatCfgRegisterValue(tag: Air.Inst.Tag) bool {
     return switch (tag) {
         .arg, .alloc, .ret_ptr, .inferred_alloc, .inferred_alloc_comptime,
         .dbg_stmt, .dbg_empty_stmt, .dbg_var_val, .dbg_var_ptr, .dbg_arg_inline,
-        .save_err_return_trace_index,
         .br, .ret, .ret_safe, .ret_load, .repeat, .unreach, .trap,
         .z_yield, .@"z_call", .z_spawn, .z_resume, .z_cancel, .z_task, .z_task_ty,
         => false,
@@ -13924,9 +13911,10 @@ fn flatCfgPlanAudit(sema: *const Sema, plan: *const FlatPlan, cfg_survey: *const
     return null;
 }
 
-/// Where a station's result value lands. A `ret` reads the function result location, a `br`
-/// into a value `block` reads that block's own frame slot, and a store names its destination
-/// directly.
+/// Where a station's result value lands when it has exactly one consumer and that consumer is a
+/// delivery shape: a `ret` reads the function result location, a `br` into a value `block` reads
+/// that block's own frame slot, and a store names its destination directly. Every other consumer
+/// shape (and every multi-consumer station) takes the caller-side slot instead.
 const MarkerTarget = union(enum) {
     result,
     block: Air.Inst.Index,
@@ -13950,6 +13938,61 @@ fn flatCfgStoreDeliveryOk(pt: Zcu.PerThread, sema: *const Sema, store_inst: Air.
     const ptr_info = dest_ty.ptrInfo(zcu);
     if (ptr_info.flags.is_volatile) return false;
     return Type.fromInterned(ptr_info.child).toIntern() == child_r_ty.toIntern();
+}
+
+/// How a read placement run ended when it could not finish: either the walk that finds the
+/// reads abstained on an instruction, or the walk that replaces one did.
+const FlatReadFail = enum { find, rewrite };
+
+/// Replace every read of `def` with a `load` from `slot_ptr`, placed right where the read
+/// stands, so the load shares the arm with its consumer and no join can route around it. Only an
+/// instruction the walk lays down can dangle, and a `br` into a container is that container's
+/// delivery rather than a read of its result. `slot_ptr` must already stand in the prologue.
+fn flatCfgPlaceReads(
+    sema: *Sema,
+    writer: *LowerWriter,
+    use_loads: *std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(Air.Inst.Index)),
+    site_of: *std.AutoHashMapUnmanaged(Air.Inst.Index, ZSite),
+    order_walk: *const FlatOrderWalk,
+    def: Air.Inst.Index,
+    def_ty: Type,
+    slot_ptr: Air.Inst.Index,
+    gpa: std.mem.Allocator,
+) Zcu.SemaError!?FlatReadFail {
+    const live_count: u32 = @intCast(sema.air_instructions.len);
+    var walker = RefWalker{ .sema = sema };
+    for (0..live_count) |user_idx| {
+        const user: Air.Inst.Index = @enumFromInt(user_idx);
+        if (user == def) continue;
+        if (!order_walk.seg_of.contains(user)) continue;
+        switch (tagOf(sema, user)) {
+            .dbg_var_val, .dbg_var_ptr => continue,
+            .br => if (dataOf(sema, user).br.block_inst == def) continue,
+            else => {},
+        }
+        const found = try walker.visit(user, .{ .find = def });
+        if (!found.ok) return .find;
+        if (!found.found) continue;
+        const load = try writer.appendLoad(Air.internedToRef(def_ty.toIntern()), slot_ptr.toRef());
+        const entry = try use_loads.getOrPut(gpa, user);
+        if (!entry.found_existing) entry.value_ptr.* = .empty;
+        try entry.value_ptr.append(gpa, load);
+        const outcome = try walker.visit(user, .{
+            .replace = .{ .old = def, .new = load.toRef() },
+        });
+        if (!outcome.ok) return .rewrite;
+        // A station copies its operands into the child frame from the plan, so the plan's copy
+        // has to name the read as well.
+        var site_it = site_of.valueIterator();
+        while (site_it.next()) |site| {
+            for (site.args.items) |*arg_slot| {
+                if (arg_slot.toIndexAllowNone()) |arg_idx| {
+                    if (arg_idx == def) arg_slot.* = load.toRef();
+                }
+            }
+        }
+    }
+    return null;
 }
 
 /// Live body handle for a survey body id; body 0 is the main body, every other body reads
@@ -13987,8 +14030,14 @@ const FlatCfgEmitter = struct {
     /// Label cursor for the continuation that follows a station inside its own body; these
     /// are local to the flat body and never enter the dispatch table.
     next_label: u32,
+    /// Real Task layout of this z_fn, for the cancel guard. A body with no station never reads
+    /// it, so a miss only forbids a station body.
+    task_ty: ?Type,
     site_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, ZSite),
     block_slot: *const std.AutoHashMapUnmanaged(Air.Inst.Index, u32),
+    /// Frame slot a station result lands in when no single delivery shape can carry it; the
+    /// child writes it and every consumer reads it.
+    station_slot: *const std.AutoHashMapUnmanaged(Air.Inst.Index, u32),
     marker_target: *const std.AutoHashMapUnmanaged(Air.Inst.Index, MarkerTarget),
     /// Stores a station result already filled, so the walk drops them.
     dropped_store: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
@@ -14044,10 +14093,17 @@ const FlatCfgEmitter = struct {
         return try self.writer.appendFieldPtr(ptr_ty_ref, self.frame_access.casted_idx.toRef(), slot);
     }
 
-    /// Pointer a station hands the child for its result: the function result for a `ret`
-    /// consumer, the value block's slot for a `br` consumer, the store's destination for a
-    /// store consumer, and none for a void body, which has no result location at all.
+    /// Pointer a station hands the child for its result: the caller-side frame slot when no
+    /// single delivery shape can carry it, the shape's own location otherwise, and the function
+    /// result location by default.
     fn deliveryPtr(self: *FlatCfgEmitter, marker: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Ref {
+        if (self.station_slot.get(marker)) |slot| {
+            const site = self.site_of.get(marker) orelse unreachable;
+            const ptr_ty_ref = Air.internedToRef((try self.pt.singleMutPtrType(site.child_r_ty)).toIntern());
+            const slot_ptr = try self.writer.appendFieldPtr(ptr_ty_ref, self.frame_access.casted_idx.toRef(), slot);
+            try self.body.append(self.gpa, slot_ptr);
+            return slot_ptr.toRef();
+        }
         if (self.result_ptr == null) return null;
         const target = self.marker_target.get(marker) orelse return self.result_ptr.?.ref;
         return switch (target) {
@@ -14061,6 +14117,22 @@ const FlatCfgEmitter = struct {
             // frame slot or the caller's result location, and the child writes straight there.
             .store => |store_inst| dataOf(self.sema, store_inst).bin_op.lhs,
         };
+    }
+
+    /// The done road of a station checks the task's cancel flag before any of the caller's own
+    /// code runs (spec 5.5.4). A pending cancel cuts the rest of this body, exactly as the
+    /// planted segment guard does on the comp road; without it a cancel-driven resume ran the
+    /// effectful tail (counter bumps, global stores) after the cancel request.
+    fn emitCancelGuard(self: *FlatCfgEmitter, cont_label: u32) Zcu.SemaError!void {
+        const task_ty = self.task_ty orelse unreachable;
+        const bool_ref = Air.internedToRef(.bool_type);
+        const bool_ptr_ref = Air.internedToRef((try self.pt.singleMutPtrType(Type.fromInterned(.bool_type))).toIntern());
+        const task_ptr_ref = Air.internedToRef((try self.pt.singleMutPtrType(task_ty)).toIntern());
+        const task_cast = try self.writer.appendBitcast(task_ptr_ref, self.task_arg_ref);
+        const cancel_ptr = try self.writer.appendFieldPtr(bool_ptr_ref, task_cast.toRef(), z_task_field_canceling);
+        const cancel_load = try self.writer.appendLoad(bool_ref, cancel_ptr.toRef());
+        try self.body.appendSlice(self.gpa, &.{ task_cast, cancel_ptr, cancel_load });
+        try self.body.append(self.gpa, try self.writer.appendZCondBr(cancel_load.toRef(), self.done_id, cont_label));
     }
 
     /// Cut one station: first entry resets the child counter and writes the parameters, the
@@ -14139,8 +14211,12 @@ const FlatCfgEmitter = struct {
         });
         // The call either parked the actor or fell through with the child done; both roads end
         // at the continuation, where the values a later segment reads are read where they are
-        // used.
-        try self.body.append(self.gpa, try self.writer.appendZCondBr(cmp.toRef(), self.exit_id, after_label));
+        // used. The done road passes the cancel guard first.
+        const guard_label = self.next_label;
+        self.next_label += 1;
+        try self.body.append(self.gpa, try self.writer.appendZCondBr(cmp.toRef(), self.exit_id, guard_label));
+        try self.emitLabel(guard_label);
+        try self.emitCancelGuard(after_label);
         return true;
     }
 
@@ -14159,7 +14235,7 @@ const FlatCfgEmitter = struct {
                 // A debug record that names a value has no code and would dangle once the
                 // container that produced the value is flattened away.
                 .dbg_var_val, .dbg_var_ptr => {},
-                .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index => {
+                .dbg_stmt, .dbg_empty_stmt => {
                     try self.body.append(self.gpa, inst);
                 },
                 // Frame framing: the prologue redirected every use at a slot pointer (or the
@@ -14260,13 +14336,14 @@ const FlatCfgEmitter = struct {
                     const br_data = dataOf(self.sema, inst).br;
                     const target_block = br_data.block_inst;
                     if (self.isValueCarrier(target_block)) {
-                        if (br_data.operand.toIndexAllowNone()) |operand_idx| {
-                            // A station wrote this block's slot; another value would need a copy.
-                            if (!self.site_of.contains(operand_idx)) {
-                                log.debug("flat cfg decline step=body-walk-br-source", .{});
-                                return false;
-                            }
-                        } else {
+                        // A station writes the block's slot itself; every other source is a
+                        // value in hand, so it is copied into the slot here. A `yield` is a
+                        // station that writes nothing, so it is left alone as well.
+                        const from_station = if (br_data.operand.toIndexAllowNone()) |operand_idx|
+                            self.site_of.contains(operand_idx) or tagOf(self.sema, operand_idx) == .z_yield
+                        else
+                            false;
+                        if (!from_station) {
                             const slot_ptr = try self.blockPtr(target_block);
                             const store = try self.writer.appendStore(slot_ptr.toRef(), br_data.operand);
                             try self.body.appendSlice(self.gpa, &.{ slot_ptr, store });
@@ -14292,19 +14369,10 @@ const FlatCfgEmitter = struct {
                             // too, but one that writes nothing: a yield whose resume value has
                             // runtime bits already declined in the body walk, so a yield reads
                             // here only when there are no bits to store.
-                        } else if (tagOf(self.sema, operand_idx) == .block and self.isValueCarrier(operand_idx)) {
-                            const result_ptr = self.result_ptr orelse {
-                                log.debug("flat cfg decline step=body-walk-ret-result", .{});
-                                return false;
-                            };
-                            const block_ty = dataOf(self.sema, operand_idx).ty_pl.ty.toType();
-                            const slot_ptr = try self.blockPtr(operand_idx);
-                            const load = try self.writer.appendLoad(Air.internedToRef(block_ty.toIntern()), slot_ptr.toRef());
-                            const store = try self.writer.appendStore(result_ptr.ref, load.toRef());
-                            try self.body.appendSlice(self.gpa, &.{ slot_ptr, load, store });
                         } else {
-                            // A definition from an earlier segment reaches this instruction as
-                            // the load the rewrite placed at it, so it dominates here.
+                            // A definition from an earlier segment, and a container's own
+                            // result, both reach this instruction as the read the rewrite
+                            // placed at it, so the value is in hand and dominates here.
                             const result_ptr = self.result_ptr orelse {
                                 log.debug("flat cfg decline step=body-walk-ret-result", .{});
                                 return false;
@@ -14357,15 +14425,10 @@ const FlatCfgEmitter = struct {
                     }
                     var switch_operand = dataOf(self.sema, inst).pl_op.operand;
                     if (switch_operand.toIndexAllowNone()) |operand_idx| {
-                        if (tagOf(self.sema, operand_idx) == .block and self.isValueCarrier(operand_idx)) {
-                            // The value `block` above holds the operand in its own slot, so the
-                            // comparison reads it back.
-                            const block_ty = dataOf(self.sema, operand_idx).ty_pl.ty.toType();
-                            const slot_ptr = try self.blockPtr(operand_idx);
-                            const load = try self.writer.appendLoad(Air.internedToRef(block_ty.toIntern()), slot_ptr.toRef());
-                            try self.body.appendSlice(self.gpa, &.{ slot_ptr, load });
-                            switch_operand = load.toRef();
-                        } else if (tagOf(self.sema, operand_idx) != .arg) {
+                        // A station result has no register to compare against: it would need a
+                        // delivery location of its own first. Everything else arrives as a real
+                        // value, a read the operand rewrite placed included.
+                        if (self.site_of.contains(operand_idx)) {
                             log.debug("flat cfg decline step=body-walk-switch-operand", .{});
                             return false;
                         }
@@ -14577,6 +14640,26 @@ fn flatCfgVerifyBody(sema: *Sema, body: []const Air.Inst.Index, gpa: std.mem.All
             if (pos_block[pos] != block) continue;
             const result = try walker.visit(inst, .{ .verify = &visible });
             if (!result.ok) {
+                for (0..sema.air_instructions.len) |candidate_usize| {
+                    const candidate: Air.Inst.Index = @enumFromInt(candidate_usize);
+                    if (visible.contains(candidate)) continue;
+                    const hit = try walker.visit(inst, .{ .find = candidate });
+                    if (!hit.found) continue;
+                    log.debug("flat cfg decline step=emit-verify-operand ref={d} tag={s}", .{
+                        candidate_usize, @tagName(tagOf(sema, candidate)),
+                    });
+                    var def_pos: usize = body.len;
+                    var def_block: u32 = std.math.maxInt(u32);
+                    for (body, 0..) |item, item_pos| {
+                        if (item != candidate) continue;
+                        def_pos = item_pos;
+                        def_block = pos_block[item_pos];
+                    }
+                    log.debug("flat cfg decline step=emit-verify-place def_pos={d} use_pos={d} def_block={d} use_block={d}", .{
+                        def_pos, pos, def_block, block,
+                    });
+                    break;
+                }
                 log.debug("flat cfg decline step=emit-verify-dominance tag={s} block={d}", .{
                     @tagName(tagOf(sema, inst)), block,
                 });
@@ -14587,6 +14670,25 @@ fn flatCfgVerifyBody(sema: *Sema, body: []const Air.Inst.Index, gpa: std.mem.All
         }
     }
     return true;
+}
+
+/// The true Task type of a z_fn: the hidden task parameter erases to `*anyopaque`, so its layout
+/// is unusable and the registry has to supply the real one. Registered per function, per owner,
+/// or per generic owner; a miss means the registration never happened, and a caller that needs
+/// the layout has to decline rather than guess.
+fn zFnTaskType(zcu: *Zcu, func_index: InternPool.Index) ?Type {
+    zcu.comp.mutex.lock();
+    defer zcu.comp.mutex.unlock();
+    if (zcu.z_fn_task_types.get(func_index)) |task_idx| return Type.fromInterned(task_idx);
+    const func = zcu.funcInfo(func_index);
+    if (zcu.z_fn_task_types.get(@enumFromInt(@intFromEnum(func.owner_nav)))) |task_idx|
+        return Type.fromInterned(task_idx);
+    if (func.generic_owner != .none) {
+        const generic_owner_nav = zcu.funcInfo(func.generic_owner).owner_nav;
+        if (zcu.z_fn_task_types.get(@enumFromInt(@intFromEnum(generic_owner_nav)))) |task_idx|
+            return Type.fromInterned(task_idx);
+    }
+    return null;
 }
 
 /// Emit one function from its plan: the prologue (frame access, result pointer, parameter
@@ -14726,15 +14828,30 @@ fn flatCfgEmitPlan(
     defer value_blocks.deinit(gpa);
     var block_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
     defer block_slot.deinit(gpa);
-    // Each station result lands in the function result location (a `ret` reads it), in a value
-    // block's own slot (a `br` does), or in a store's destination (which the store then steps
-    // aside for); any other consumer would need to rematerialize.
+    // A station's done road checks the task's cancel flag, so the flat body needs the real Task
+    // layout: without the registry entry there is no field to read, and an unguarded station
+    // would run the caller's effectful tail after a cancel request.
+    const task_ty_opt = zFnTaskType(zcu, func_index);
+    if (site_of.count() != 0 and task_ty_opt == null) {
+        log.debug("flat cfg decline step=task-ty", .{});
+        return false;
+    }
+    // A station result is a value like any other. When it has exactly one consumer and that
+    // consumer is a delivery shape, the child writes that location itself and no material is
+    // needed. Otherwise the result lands in a caller-side frame slot and every consumer reads
+    // the slot back where it stands, which covers any number of consumers and any consumer
+    // shape. A result with no runtime bits has nothing to park, so it needs the single consumer
+    // the delivery material knows.
     var marker_target: std.AutoHashMapUnmanaged(Air.Inst.Index, MarkerTarget) = .empty;
     defer marker_target.deinit(gpa);
     // Stores a station result already filled, so the walk drops them instead of overwriting the
     // delivered value with the register one.
     var dropped_store: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer dropped_store.deinit(gpa);
+    var station_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
+    defer station_slot.deinit(gpa);
+    var station_slot_req: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer station_slot_req.deinit(gpa);
     {
         var marker_it = site_of.keyIterator();
         while (marker_it.next()) |marker| {
@@ -14764,23 +14881,26 @@ fn flatCfgEmitPlan(
                     };
                 }
             }
-            // A void station has nothing to deliver, so an unconsumed one is fine; any other
-            // station needs exactly one consumer, which is what locates the delivery.
             const marker_site = site_of.get(marker.*).?;
-            if (uses == 0 and marker_site.child_r_ty.toIntern() == .void_type) continue;
-            if (uses != 1) {
+            if (uses == 1) {
+                const resolved = target.?;
+                if (resolved == .store and !flatCfgStoreDeliveryOk(pt, sema, resolved.store, marker_site.child_r_ty)) {
+                    // A shape the direct write cannot serve drops to the slot below.
+                } else {
+                    if (resolved == .store) try dropped_store.put(gpa, resolved.store, {});
+                    try marker_target.put(gpa, marker.*, resolved);
+                    continue;
+                }
+            }
+            if (!marker_site.child_r_ty.hasRuntimeBits(zcu)) {
+                // A value with no bits has nothing to park: a station nobody reads needs no
+                // delivery location at all, and its consumer shapes are the ones the walk
+                // handles without material.
+                if (uses == 0) continue;
                 log.debug("flat cfg decline step=marker-use count={d}", .{uses});
                 return false;
             }
-            const resolved = target.?;
-            if (resolved == .store) {
-                if (!flatCfgStoreDeliveryOk(pt, sema, resolved.store, marker_site.child_r_ty)) {
-                    log.debug("flat cfg decline step=marker-use store-shape", .{});
-                    return false;
-                }
-                try dropped_store.put(gpa, resolved.store, {});
-            }
-            try marker_target.put(gpa, marker.*, resolved);
+            try station_slot_req.append(gpa, marker.*);
         }
         for (cfg_survey.bodies.items, 0..) |_, body_id| {
             const members = flatCfgBodyRef(sema, &cfg_survey, @intCast(body_id)) orelse continue;
@@ -14877,6 +14997,11 @@ fn flatCfgEmitPlan(
         for (alloc_insts.items) |inst| {
             const slot = try frame.appendVar(gpa, dataOf(sema, inst).ty.childType(zcu).toIntern());
             try alloc_slot.put(gpa, inst, slot);
+        }
+        for (station_slot_req.items) |marker| {
+            const marker_site = site_of.get(marker).?;
+            const slot = try frame.appendVar(gpa, marker_site.child_r_ty.toIntern());
+            try station_slot.put(gpa, marker, slot);
         }
         if (child_ty_max) |child_ty| _ = try frame.appendChild(gpa, child_ty.toIntern());
         for (spill.defs.items) |def| {
@@ -15042,6 +15167,40 @@ fn flatCfgEmitPlan(
             }
         }
     }
+    // A value-carrying container delivers its result into its own frame slot, and a station's
+    // result lands in the caller-side slot the frame reserved for it. Both are then values like
+    // any other: every consumer reads the slot back where it stands, so the read shares the arm
+    // with its consumer and no join can route around it. The slot pointers are issued in the
+    // prologue, so a read stays valid across a suspend as well.
+    for (value_blocks.items) |block_inst| {
+        const slot = block_slot.get(block_inst).?;
+        const block_ty = dataOf(sema, block_inst).ty_pl.ty.toType();
+        const slot_ptr = try writer.appendFieldPtr(
+            Air.internedToRef((try pt.singleMutPtrType(block_ty)).toIntern()),
+            casted_idx.toRef(),
+            slot,
+        );
+        try z_main.append(gpa, slot_ptr);
+        if (try flatCfgPlaceReads(sema, &writer, &use_loads, &site_of, &order_walk, block_inst, block_ty, slot_ptr, gpa)) |fail| {
+            log.debug("flat cfg decline step=block-{s}", .{@tagName(fail)});
+            return false;
+        }
+    }
+    for (station_slot_req.items) |marker| {
+        const marker_site = site_of.get(marker).?;
+        const slot = station_slot.get(marker).?;
+        const station_ty = marker_site.child_r_ty;
+        const slot_ptr = try writer.appendFieldPtr(
+            Air.internedToRef((try pt.singleMutPtrType(station_ty)).toIntern()),
+            casted_idx.toRef(),
+            slot,
+        );
+        try z_main.append(gpa, slot_ptr);
+        if (try flatCfgPlaceReads(sema, &writer, &use_loads, &site_of, &order_walk, marker, station_ty, slot_ptr, gpa)) |fail| {
+            log.debug("flat cfg decline step=station-{s}", .{@tagName(fail)});
+            return false;
+        }
+    }
     // Entry dispatch: the pc addresses a continuation directly, so the table is the entry
     // label plus every continuation.
     var dispatch_ids: std.ArrayListUnmanaged(u32) = .empty;
@@ -15071,8 +15230,10 @@ fn flatCfgEmitPlan(
         .done_id = plan.label_count,
         .exit_id = plan.label_count + 1,
         .next_label = plan.label_count + 2,
+        .task_ty = task_ty_opt,
         .site_of = &site_of,
         .block_slot = &block_slot,
+        .station_slot = &station_slot,
         .marker_target = &marker_target,
         .dropped_store = &dropped_store,
         .body = z_main,
