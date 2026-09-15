@@ -13730,13 +13730,211 @@ fn flatCfgPlanAudit(sema: *const Sema, plan: *const FlatPlan, cfg_survey: *const
     return null;
 }
 
-/// First flat-emission slice: the plan drives the whole body, so one emitter is meant to
-/// cover every shape the plan can describe. This slice admits the narrowest carrier of the
-/// mechanism - a main body that ends in a `cond_br` whose arms each deliver a station result
-/// through a trailing `ret` - and declines everything else without mutating. Declining is the
-/// contract: the caller's snapshot restores, and the existing pipeline keeps handling the rest
-/// of the shape space unchanged. The plan supplies every label (body entries, continuations);
-/// the emitter only lays instructions down in body order and cuts a station at each marker.
+/// Recursive emission over a plan. One walk covers every body the plan can hold: `block`
+/// bodies inline, `cond_br` arms as branches, stations cut at each marker, and `br`/`ret`
+/// handing the value to the shared result location. A shape that would need a second value
+/// slot, rematerialization, a loop back-edge or an error-union container declines; the
+/// caller's snapshot restores and the existing pipeline keeps it. `emitBody` reports whether
+/// the body terminated on every path.
+const FlatCfgEmitter = struct {
+    pt: Zcu.PerThread,
+    sema: *Sema,
+    gpa: std.mem.Allocator,
+    writer: LowerWriter,
+    cfg_survey: *const CfgSurvey,
+    plan: *const FlatPlan,
+    base_refs: BaseRefs,
+    frame_access: FrameAccess,
+    result_ptr: ResultPointer,
+    result_ty: Type,
+    child_ty: Type,
+    task_arg_ref: Air.Inst.Ref,
+    child_slot: u32,
+    done_id: u32,
+    exit_id: u32,
+    /// Label cursor for the continuation that follows a station inside its own body; these
+    /// are local to the flat body and never enter the dispatch table.
+    next_label: u32,
+    site_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, ZSite),
+    body: std.ArrayListUnmanaged(Air.Inst.Index),
+
+    fn childBodyId(self: *FlatCfgEmitter, owner: Air.Inst.Index, slot: CfgSurvey.Slot) ?u32 {
+        for (self.cfg_survey.bodies.items, 0..) |info, body_id| {
+            const candidate = info.owner orelse continue;
+            if (candidate == owner and info.slot == slot) return @intCast(body_id);
+        }
+        return null;
+    }
+
+    fn membersOf(self: *FlatCfgEmitter, body_id: u32) ?[]const Air.Inst.Index {
+        if (body_id == 0) return airViewOf(self.sema).getMainBody();
+        const members = surveyBodyMembers(self.sema, self.cfg_survey, body_id) orelse return null;
+        return members.get();
+    }
+
+    fn emitLabel(self: *FlatCfgEmitter, id: u32) Zcu.SemaError!void {
+        try self.body.append(self.gpa, try self.writer.appendZLabel(id));
+    }
+
+    fn isVoidInst(self: *FlatCfgEmitter, inst: Air.Inst.Index) bool {
+        return dataOf(self.sema, inst).ty_pl.ty.toType().toIntern() == .void_type;
+    }
+
+    /// True when `inst` already names the shared result location: a station writes it through
+    /// the child call, and a value `block` is that same location once flattened. Any other
+    /// producer would need a materialized slot.
+    fn carriesResult(self: *FlatCfgEmitter, inst: Air.Inst.Index) bool {
+        if (self.site_of.contains(inst)) return true;
+        if (tagOf(self.sema, inst) != .block) return false;
+        return !self.isVoidInst(inst);
+    }
+
+    /// Cut one station: first entry resets the child counter and writes the parameters, the
+    /// continuation label is the dynamic resume target, and the call either parks the actor
+    /// (yielded) or falls into the done tail. The child writes the shared result location, so
+    /// the marker needs no load on this side.
+    fn emitStation(self: *FlatCfgEmitter, marker: Air.Inst.Index, after_label: u32) Zcu.SemaError!bool {
+        const site = self.site_of.get(marker) orelse return false;
+        const cont_id = self.plan.cont_label.get(marker) orelse return false;
+        const child_mut_ty_ref = Air.internedToRef((try self.pt.singleMutPtrType(self.child_ty)).toIntern());
+        const child_mut_site_ref = Air.internedToRef((try self.pt.singleMutPtrType(site.child_ty)).toIntern());
+        const setup_ptr = try self.writer.appendFieldPtr(child_mut_ty_ref, self.frame_access.casted_idx.toRef(), self.child_slot);
+        const setup_typed = try self.writer.appendBitcast(child_mut_site_ref, setup_ptr.toRef());
+        const setup_pc_ptr = try self.writer.appendFieldPtr(self.base_refs.u32_ptr_ref, setup_typed.toRef(), z_frame_field_pc);
+        const setup_pc_store = try self.writer.appendStore(setup_pc_ptr.toRef(), self.base_refs.zero_u32);
+        try self.body.appendSlice(self.gpa, &.{ setup_ptr, setup_typed, setup_pc_ptr, setup_pc_store });
+        for (site.args.items, 0..) |arg_ref, arg_pos| {
+            const param_ty = Type.fromInterned(site.ptypes.items[arg_pos]);
+            const param_ptr = try self.writer.appendFieldPtr(
+                Air.internedToRef((try self.pt.singleMutPtrType(param_ty)).toIntern()),
+                setup_typed.toRef(),
+                @intCast(1 + arg_pos),
+            );
+            const param_store = try self.writer.appendStore(param_ptr.toRef(), arg_ref);
+            try self.body.appendSlice(self.gpa, &.{ param_ptr, param_store });
+        }
+        // The dynamic edge enters at the continuation, so the child frame pointer is derived
+        // again on this side of the label instead of borrowing the setup's value.
+        try self.emitLabel(cont_id);
+        const resume_ptr = try self.writer.appendFieldPtr(child_mut_ty_ref, self.frame_access.casted_idx.toRef(), self.child_slot);
+        const resume_typed = try self.writer.appendBitcast(child_mut_site_ref, resume_ptr.toRef());
+        const child_any = try self.writer.appendBitcast(self.base_refs.anyopaque_ptr_ref, resume_typed.toRef());
+        const result_any = try self.writer.appendBitcast(self.base_refs.anyopaque_ptr_ref, self.result_ptr.ref);
+        const result_opt = try self.writer.appendWrapOptional(self.base_refs.opt_anyopaque_ref, result_any.toRef());
+        const call = try compChildCall(
+            self.pt,
+            self.sema,
+            &self.writer,
+            site.callee_ref,
+            site.args.items,
+            self.task_arg_ref,
+            child_any.toRef(),
+            result_opt.toRef(),
+        );
+        const cmp = try self.writer.appendCmpEq(call.toRef(), self.base_refs.yielded_ref);
+        const resume_addr = try self.writer.appendZLabelAddr(cont_id, self.base_refs.usize_ref);
+        const pc_offset = try self.writer.appendSub(resume_addr.toRef(), self.frame_access.base_idx.toRef());
+        const pc_offset32 = try self.writer.appendTrunc(self.base_refs.u32_ref, pc_offset.toRef());
+        const pc_field = try self.writer.appendFieldPtr(self.base_refs.u32_ptr_ref, self.frame_access.casted_idx.toRef(), z_frame_field_pc);
+        const pc_store = try self.writer.appendStore(pc_field.toRef(), pc_offset32.toRef());
+        try self.body.appendSlice(self.gpa, &.{
+            resume_ptr, resume_typed, child_any,   result_any,  result_opt,
+            call,       cmp,          resume_addr, pc_offset,   pc_offset32,
+            pc_field,   pc_store,
+        });
+        try self.body.append(self.gpa, try self.writer.appendZCondBr(cmp.toRef(), self.exit_id, after_label));
+        return true;
+    }
+
+    fn emitBody(self: *FlatCfgEmitter, body_id: u32, join: ?u32) Zcu.SemaError!bool {
+        if (body_id != 0) try self.emitLabel(self.plan.body_label.items[body_id]);
+        const members_src = self.membersOf(body_id) orelse return false;
+        // Emitting grows `air_extra`, which can move the slice the survey hands back; copy the
+        // members first so the loop reads stable indices.
+        var members_owned: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        defer members_owned.deinit(self.gpa);
+        try members_owned.appendSlice(self.gpa, members_src);
+        const members = members_owned.items;
+        for (members) |inst| {
+            switch (tagOf(self.sema, inst)) {
+                .arg => {},
+                // A debug record that names a value has no code and would dangle once the
+                // container that produced the value is flattened away.
+                .dbg_var_val, .dbg_var_ptr => {},
+                .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index => {
+                    try self.body.append(self.gpa, inst);
+                },
+                .block => {
+                    const child_id = self.childBodyId(inst, .block_body) orelse return false;
+                    const block_join = self.plan.after_label.get(inst) orelse return false;
+                    if (!self.isVoidInst(inst) and dataOf(self.sema, inst).ty_pl.ty.toType().toIntern() != self.result_ty.toIntern()) {
+                        return false; // a second value slot is another slice
+                    }
+                    if (!try self.emitBody(child_id, block_join)) return false;
+                    try self.emitLabel(block_join);
+                },
+                .cond_br => {
+                    const then_id = self.childBodyId(inst, .then_body) orelse return false;
+                    const else_id = self.childBodyId(inst, .else_body) orelse return false;
+                    const cond = dataOf(self.sema, inst).pl_op.operand;
+                    if (cond.toIndexAllowNone()) |cond_idx| {
+                        if (self.site_of.contains(cond_idx)) return false; // cross-suspend value
+                    }
+                    const branch = try self.writer.appendZCondBr(cond, self.plan.body_label.items[then_id], self.plan.body_label.items[else_id]);
+                    try self.body.append(self.gpa, branch);
+                    // A cond_br is a terminator, and its arms continue after it, which is this
+                    // body's own continuation.
+                    if (!try self.emitBody(then_id, join)) return false;
+                    if (!try self.emitBody(else_id, join)) return false;
+                    return true;
+                },
+                .@"z_call" => {
+                    const after_label = self.next_label;
+                    self.next_label += 1;
+                    if (!try self.emitStation(inst, after_label)) return false;
+                    try self.emitLabel(after_label);
+                },
+                .br => {
+                    const br_data = dataOf(self.sema, inst).br;
+                    if (!self.isVoidInst(br_data.block_inst)) {
+                        if (br_data.operand.toIndexAllowNone()) |operand_idx| {
+                            // A station already wrote the shared result; another value would
+                            // need a materialized slot.
+                            if (!self.carriesResult(operand_idx)) return false;
+                        } else {
+                            const store = try self.writer.appendStore(self.result_ptr.ref, br_data.operand);
+                            try self.body.append(self.gpa, store);
+                        }
+                    }
+                    const target = self.plan.after_label.get(br_data.block_inst) orelse return false;
+                    try self.body.append(self.gpa, try self.writer.appendZBr(target));
+                    return true;
+                },
+                .ret, .ret_safe => {
+                    const operand = dataOf(self.sema, inst).un_op;
+                    if (operand == .void_value) {
+                        // Void result: the driver reads no value.
+                    } else if (operand.toIndexAllowNone()) |operand_idx| {
+                        if (!self.carriesResult(operand_idx)) return false;
+                    } else {
+                        const store = try self.writer.appendStore(self.result_ptr.ref, operand);
+                        try self.body.append(self.gpa, store);
+                    }
+                    try self.body.append(self.gpa, try self.writer.appendZBr(self.done_id));
+                    return true;
+                },
+                else => return false,
+            }
+        }
+        const target = join orelse return false;
+        try self.body.append(self.gpa, try self.writer.appendZBr(target));
+        return true;
+    }
+};
+
+/// Emit one function from its plan: the prologue (frame access, result pointer, parameter
+/// loads, entry dispatch) lands first, then the recursive walk lays the bodies down. Both run
+/// under the caller's snapshot, so any decline leaves the AIR as it was.
 fn flatCfgEmitPlan(
     pt: Zcu.PerThread,
     func_index: InternPool.Index,
@@ -13785,19 +13983,9 @@ fn flatCfgEmitPlan(
         log.debug("flat cfg decline step=void-result", .{});
         return false;
     }
-    // Exactly the main body plus one body per cond arm; any deeper structure is another
-    // slice.
-    if (cfg_survey.bodies.items.len != 3) {
-        log.debug("flat cfg decline step=body-count count={d}", .{cfg_survey.bodies.items.len});
-        return false;
-    }
-    if (cfg_survey.bodies.items[0].slot != .main or cfg_survey.bodies.items[1].slot != .then_body or
-        cfg_survey.bodies.items[2].slot != .else_body)
-    {
-        log.debug("flat cfg decline step=slots", .{});
-        return false;
-    }
-    // Copy the entry members: every later append may reallocate the borrowed slice.
+    // The prologue re-emits the parameter loads and the return pointer, and the walker
+    // rewrites every argument use; the body walk skips `.arg` and the value-carrying debug
+    // records, so what remains is a plan over blocks and branches.
     var main_owned: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer main_owned.deinit(gpa);
     try main_owned.appendSlice(gpa, view.getMainBody());
@@ -13805,20 +13993,6 @@ fn flatCfgEmitPlan(
     if (main.len == 0) {
         log.debug("flat cfg decline step=empty-main", .{});
         return false;
-    }
-    const cond_inst = main[main.len - 1];
-    if (tagOf(sema, cond_inst) != .cond_br) {
-        log.debug("flat cfg decline step=no-cond last={s}", .{@tagName(tagOf(sema, cond_inst))});
-        return false;
-    }
-    for (main[0 .. main.len - 1]) |inst| {
-        switch (tagOf(sema, inst)) {
-            .arg, .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index => {},
-            else => {
-                log.debug("flat cfg decline step=main-member tag={s}", .{@tagName(tagOf(sema, inst))});
-                return false;
-            },
-        }
     }
     // Hidden parameters follow the user parameters (task, frame, result).
     var user_args: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -13846,78 +14020,65 @@ fn flatCfgEmitPlan(
             else if (seen == user_count + 3) result_arg = inst;
         }
     }
-    // Each arm is a station followed by a `ret` of that station's value, so the child writes
-    // the function result directly (delivery). Any other arm shape is another slice.
-    var sites: std.ArrayListUnmanaged(ZSite) = .empty;
+    // Decode every station up front: the emitter needs the callee and the argument types, and
+    // the decode itself can decline. A marker is the only value that crosses a suspend, and
+    // every station writes the shared result location, so the child result type must be the
+    // function's own result type.
+    var site_of: std.AutoHashMapUnmanaged(Air.Inst.Index, ZSite) = .empty;
     defer {
-        for (sites.items) |*site| {
+        var site_it = site_of.valueIterator();
+        while (site_it.next()) |site| {
             site.args.deinit(gpa);
             site.ptypes.deinit(gpa);
         }
-        sites.deinit(gpa);
+        site_of.deinit(gpa);
     }
-    for ([2]u32{ 1, 2 }) |body_id| {
-        const members = surveyBodyMembers(sema, &cfg_survey, body_id) orelse {
-            log.debug("flat cfg decline step=arm-members body={d}", .{body_id});
-            return false;
-        };
-        const arm = members.get();
-        var marker: ?Air.Inst.Index = null;
-        var arm_ret: ?Air.Inst.Index = null;
-        for (arm) |member| {
-            const tag = tagOf(sema, member);
-            if (isDbgDecoration(tag)) continue;
-            if (tag == .@"z_call") {
-                if (marker != null) {
-                    log.debug("flat cfg decline step=arm-two-markers", .{});
-                    return false;
+    for (cfg_survey.bodies.items, 0..) |_, body_id| {
+        const members = if (body_id == 0)
+            main
+        else
+            (surveyBodyMembers(sema, &cfg_survey, @intCast(body_id)) orelse {
+                log.debug("flat cfg decline step=body-members body={d}", .{body_id});
+                return false;
+            }).get();
+        for (members) |inst| {
+            if (tagOf(sema, inst) != .@"z_call") continue;
+            const site = try decodeStationSite(pt, sema, inst) orelse {
+                log.debug("flat cfg decline step=decode", .{});
+                return false;
+            };
+            if (site.child_r_ty.toIntern() != result_ty.toIntern()) {
+                log.debug("flat cfg decline step=child-ty", .{});
+                return false;
+            }
+            for (site.args.items) |arg_ref| {
+                const arg_idx = arg_ref.toIndexAllowNone() orelse continue; // constant
+                if (tagOf(sema, arg_idx) != .arg) {
+                    log.debug("flat cfg decline step=station-arg", .{});
+                    return false; // cross-suspend values are another slice
                 }
-                marker = member;
-                continue;
             }
-            if (tag == .ret or tag == .ret_safe) {
-                if (arm_ret != null) {
-                    log.debug("flat cfg decline step=arm-two-rets", .{});
-                    return false;
-                }
-                arm_ret = member;
-                continue;
-            }
-            log.debug("flat cfg decline step=arm-member tag={s}", .{@tagName(tag)});
-            return false;
+            try site_of.put(gpa, inst, site);
         }
-        const marker_inst = marker orelse {
-            log.debug("flat cfg decline step=arm-no-marker", .{});
-            return false;
-        };
-        const ret = arm_ret orelse {
-            log.debug("flat cfg decline step=arm-no-ret", .{});
-            return false;
-        };
-        if (dataOf(sema, ret).un_op.toIndexAllowNone() != marker_inst) {
-            log.debug("flat cfg decline step=arm-ret-operand", .{});
-            return false;
-        }
-        const site = try decodeStationSite(pt, sema, marker_inst) orelse {
-            log.debug("flat cfg decline step=decode", .{});
-            return false;
-        };
-        if (site.child_r_ty.toIntern() != result_ty.toIntern()) {
-            log.debug("flat cfg decline step=child-ty", .{});
-            return false;
-        }
-        for (site.args.items) |arg_ref| {
-            const arg_idx = arg_ref.toIndexAllowNone() orelse continue; // constant
-            if (tagOf(sema, arg_idx) != .arg) {
-                log.debug("flat cfg decline step=arm-arg", .{});
-                return false; // cross-suspend values are another slice
-            }
-        }
-        try sites.append(gpa, site);
     }
-    var max_child_ty: ?Type = null;
-    for (sites.items) |site| max_child_ty = maxUnionTy(max_child_ty, site.child_ty, zcu);
-    const child_ty_max = max_child_ty.?;
+    if (site_of.count() == 0) {
+        log.debug("flat cfg decline step=no-stations", .{});
+        return false;
+    }
+    // One shared child slot: a child is done before its parent proceeds, so stations never
+    // overlap. The slot takes the child frame type directly; a mix of child types is another
+    // slice.
+    const child_ty_max: Type = blk: {
+        var site_it = site_of.valueIterator();
+        const first = site_it.next().?.child_ty;
+        while (site_it.next()) |site| {
+            if (site.child_ty.toIntern() != first.toIntern()) {
+                log.debug("flat cfg decline step=child-type-mix", .{});
+                return false;
+            }
+        }
+        break :blk first;
+    };
 
     // ---- Mutation point ----
     const base_refs = try BaseRefs.derive(pt, actor_ty);
@@ -13936,12 +14097,10 @@ fn flatCfgEmitPlan(
     var writer = LowerWriter{ .sema = sema };
     var z_main: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer z_main.deinit(gpa);
-    // Passthrough (arguments and decorations stay in the entry body).
-    for (main[0 .. main.len - 1]) |inst| {
-        switch (tagOf(sema, inst)) {
-            .arg, .dbg_stmt, .dbg_empty_stmt, .save_err_return_trace_index => try z_main.append(gpa, inst),
-            else => {},
-        }
+    // The argument instructions are the parameters' definitions; the frame access below reads
+    // them, so they are emitted first and the body walk skips them.
+    for (main) |inst| {
+        if (tagOf(sema, inst) == .arg) try z_main.append(gpa, inst);
     }
     const frame_access = try emitFrameAccess(&writer, frame_ptr_ref, frame_arg.toRef(), base_refs.u32_ptr_ref, base_refs.usize_ref);
     const casted_idx = frame_access.casted_idx;
@@ -13973,7 +14132,8 @@ fn flatCfgEmitPlan(
                     return false;
                 }
             }
-            for (sites.items) |*site| {
+            var site_it = site_of.valueIterator();
+            while (site_it.next()) |site| {
                 for (site.args.items) |*arg_slot| {
                     if (arg_slot.toIndexAllowNone()) |arg_idx| {
                         if (arg_idx == arg_inst) arg_slot.* = param.load.toRef();
@@ -13991,80 +14151,40 @@ fn flatCfgEmitPlan(
     const entry = try emitEntryDispatch(&writer, frame_access.pc_ptr_idx.toRef(), base_idx.toRef(), base_refs.u32_ref, base_refs.usize_ref, dispatch_ids.items);
     try z_main.appendSlice(gpa, &.{ entry.pc_idx, entry.pc_wide_idx, entry.jump_target_idx, entry.dispatch_idx });
     try z_main.append(gpa, try writer.appendZLabel(0));
-    // Body 0 ends in the arm dispatch; the arms are the two continuation bodies.
-    try z_main.append(gpa, try writer.appendZCondBr(
-        dataOf(sema, cond_inst).pl_op.operand,
-        plan.body_label.items[1],
-        plan.body_label.items[2],
-    ));
-    const z_done_id: u32 = plan.label_count;
-    const z_exit_id: u32 = plan.label_count + 1;
-    for (sites.items, 0..) |*site, site_idx| {
-        const body_id: u32 = @intCast(site_idx + 1);
-        const cont_id = plan.cont_label.get(plan.sites.items[site_idx]).?;
-        try z_main.append(gpa, try writer.appendZLabel(plan.body_label.items[body_id]));
-        // Setup (first entry only): reset the child program counter and write the parameters
-        // into its frame. The resume road jumps straight to the continuation, past this, so
-        // the child keeps its counter and slots across a suspend.
-        const child_ptr = try writer.appendFieldPtr(
-            Air.internedToRef((try pt.singleMutPtrType(child_ty_max)).toIntern()),
-            casted_idx.toRef(),
-            child_slot,
-        );
-        const child_typed = try writer.appendBitcast(
-            Air.internedToRef((try pt.singleMutPtrType(site.child_ty)).toIntern()),
-            child_ptr.toRef(),
-        );
-        const child_pc_ptr = try writer.appendFieldPtr(base_refs.u32_ptr_ref, child_typed.toRef(), z_frame_field_pc);
-        const child_pc_store = try writer.appendStore(child_pc_ptr.toRef(), base_refs.zero_u32);
-        try z_main.appendSlice(gpa, &.{ child_ptr, child_typed, child_pc_ptr, child_pc_store });
-        for (site.args.items, 0..) |arg_ref, arg_pos| {
-            const param_ty = Type.fromInterned(site.ptypes.items[arg_pos]);
-            const param_ptr = try writer.appendFieldPtr(
-                Air.internedToRef((try pt.singleMutPtrType(param_ty)).toIntern()),
-                child_typed.toRef(),
-                @intCast(1 + arg_pos),
-            );
-            const param_store = try writer.appendStore(param_ptr.toRef(), arg_ref);
-            try z_main.appendSlice(gpa, &.{ param_ptr, param_store });
-        }
-        // Continuation head: the dynamic edge enters here, so the child pointer is derived
-        // again on this side of the label instead of borrowing the setup's value.
-        try z_main.append(gpa, try writer.appendZLabel(cont_id));
-        const resume_child_ptr = try writer.appendFieldPtr(
-            Air.internedToRef((try pt.singleMutPtrType(child_ty_max)).toIntern()),
-            casted_idx.toRef(),
-            child_slot,
-        );
-        const resume_child_typed = try writer.appendBitcast(
-            Air.internedToRef((try pt.singleMutPtrType(site.child_ty)).toIntern()),
-            resume_child_ptr.toRef(),
-        );
-        const child_any = try writer.appendBitcast(base_refs.anyopaque_ptr_ref, resume_child_typed.toRef());
-        const result_any = try writer.appendBitcast(base_refs.anyopaque_ptr_ref, result_ptr.ref);
-        const result_opt = try writer.appendWrapOptional(base_refs.opt_anyopaque_ref, result_any.toRef());
-        const call = try compChildCall(
-            pt, sema, &writer, site.callee_ref, site.args.items,
-            task_arg.toRef(), child_any.toRef(), result_opt.toRef(),
-        );
-        const cmp = try writer.appendCmpEq(call.toRef(), base_refs.yielded_ref);
-        const resume_addr = try writer.appendZLabelAddr(cont_id, base_refs.usize_ref);
-        const pc_offset = try writer.appendSub(resume_addr.toRef(), base_idx.toRef());
-        const pc_offset32 = try writer.appendTrunc(base_refs.u32_ref, pc_offset.toRef());
-        const pc_field = try writer.appendFieldPtr(base_refs.u32_ptr_ref, casted_idx.toRef(), z_frame_field_pc);
-        const pc_store = try writer.appendStore(pc_field.toRef(), pc_offset32.toRef());
-        try z_main.appendSlice(gpa, &.{
-            resume_child_ptr, resume_child_typed, child_any, result_any, result_opt,
-            call,            cmp,                 resume_addr, pc_offset, pc_offset32,
-            pc_field,        pc_store,
-        });
-        try z_main.append(gpa, try writer.appendZCondBr(cmp.toRef(), z_exit_id, z_done_id));
+    // Recursive emission: the prologue has laid down the shared material, and the walk lays
+    // down the bodies from the plan. Every step runs under the caller's snapshot, so a decline
+    // anywhere leaves the AIR as it was.
+    var emitter = FlatCfgEmitter{
+        .pt = pt,
+        .sema = sema,
+        .gpa = gpa,
+        .writer = writer,
+        .cfg_survey = &cfg_survey,
+        .plan = &plan,
+        .base_refs = base_refs,
+        .frame_access = frame_access,
+        .result_ptr = result_ptr,
+        .result_ty = result_ty,
+        .child_ty = child_ty_max,
+        .task_arg_ref = task_arg.toRef(),
+        .child_slot = child_slot,
+        .done_id = plan.label_count,
+        .exit_id = plan.label_count + 1,
+        .next_label = plan.label_count + 2,
+        .site_of = &site_of,
+        .body = z_main,
+    };
+    const emitted = try emitter.emitBody(0, null);
+    z_main = emitter.body;
+    if (!emitted) {
+        log.debug("flat cfg decline step=body-walk", .{});
+        return false;
     }
     // Twin tails: done carries the delivered result, exit hands control to the driver.
     try z_main.appendSlice(gpa, &.{
-        try writer.appendZLabel(z_done_id),
+        try writer.appendZLabel(plan.label_count),
         try writer.appendRet(base_refs.done_ref),
-        try writer.appendZLabel(z_exit_id),
+        try writer.appendZLabel(plan.label_count + 1),
         try writer.appendRet(base_refs.yielded_ref),
     });
     try writer.setMainBody(z_main.items);
