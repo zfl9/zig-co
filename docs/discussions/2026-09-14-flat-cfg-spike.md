@@ -497,6 +497,33 @@ sema)) return true; snap.restore(sema); dropFrameKeys(pt, func_index); }`，再�
 （`plantDoneSegmentGuard`）是否必需；`max_child_ty` 的 union 槽共享规则（"slots take max sizing"）在单站时
 是否退化为站点自身类型。
 
+#### 1.16 S2 首绿落地（2026-09-15）
+
+发射器本体第一片落地（`z_lower.zig` Part 19，~360 行）：`flatCfgEmitPlan` 按 plan 体序铺发射
+（体标签 / 续接标签 / join 标签全由计划给出）。范围 = 主体尾 `cond_br` + 双臂各"投递站 + `ret <marker>`"；
+其余形状在**零变更**下回落既有流水线（事务化 snapshot/restore + `dropFrameKeys`）。站切法 = 首次进入（体首）
+重置子 pc + 写子帧参数，续接点（`cont_label`）重建子帧指针后投递调用；pc 存续接偏移，`cmp` 分叉
+EXIT/DONE。因为结果直接交给子任务（投递），R 尾不需要回填结果。
+
+**测量** ✓：
+
+- 首靶 `if-both-arms-return--u32` 由 reject 转 PASS（`flat cfg emit`）；
+- `tests/` **423/423** Debug + ReleaseFast，crash=0；
+- 矩阵 **pass 31→40**（`if-both-arms-return` 族 14 格中 9 绿、5 仍红 = 类型缺口），reject 116，crash=0，
+  其余族不变；
+- `tests-reject/` 37/37（annotation 38/38 matched，guard coverage gaps=0）；`tests-bug/` 31（30 reject +
+  1 runfail）；`tests-probe/` 1。
+
+**侦察时验证的未知**：EXIT/DONE 双尾在无 cancel 时足够（`plantDoneSegmentGuard` 不需）；`max_child_ty` 单站
+时退化为站点自身类型，无需 union 槽共享。
+
+**新发现（供后续切片）**：臂体含 dbg 装饰（非恰好 `[z_call, ret]`），范围门必须按 `isDbgDecoration` 过滤；
+`RefWalker.visit` 对 `z_label`/`z_indirectbr` 返回 `ok=false`，所以参数重写必须排在派发合成**之前**
+（§1.11b 的 S0 发现再次命中）。
+
+**下一步**：按度量铺下一个族（`block-break` / `if-expr` / `loop-body` / `nested-if` / `switch-arms`），
+或先补同族的类型缺口（5 格）。
+
 ---
 
 ## 2. 设计（S1′ 阶段的发射器；其前置 S0 见 §1.6）
@@ -629,3 +656,8 @@ cont_label:                                                              // R �
   （spike）/ `29aca20b`（master 文档）。剩余工作 = **S2 发射器本体**，精确配方见 **§1.15**（帧 / 前导 /
   标签 id 空间 / 站切法 R 头 R 尾 / 事务化接线 / 首版范围）。下一步照 §1.15 写 `flatCfgEmitPlan`，
   首靶 `if-both-arms-return--u32`，验收链同上。
+
+* **接力卡更新（2026-09-15 下午·二）** ✓：**S2 首绿落地** —— `flatCfgEmitPlan`（Part 19，~360 行）
+  按 plan 体序铺发射，首靶 `if-both-arms-return--u32` 由 reject 转 PASS；`tests/` 423/423 Debug +
+  ReleaseFast、形状矩阵 **pass 31→40**、reject 116、crash=0；reject 37/37、bug 31、probe 1 不变。
+  详细见 **§1.16**。提交 `a567ee12`（spike 代码）。下一步 = 下一个族或同族类型缺口。
