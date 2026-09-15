@@ -506,9 +506,11 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
   帧字节与 actor 指令数 / 可删旧形状行数）决定是否铺到 loop / switch / nested。
 * **D9 ②进展（2026-09-15 更新）**：计划层（体标签 / 容器 join 标签 / 续接标签 + 全部边）已落地并全语料
   审计通过（0 失败）；发射器从切片式升级为**递归计划驱动发射器**（`block` 内联 / `cond_br` 分支 /
-  `br`·`ret` 共享结果位 / 站切完成边落体内新标签）。首片族被吞并，并吞入 `if-expr`、`block-break`、
-  `nested-if`：矩阵 **pass 31→67**，`tests/` 423/423 Debug+ReleaseFast、crash=0、reject 37/37、bug 31、
-  probe 1 不变。细节见 `docs/discussions/2026-09-14-flat-cfg-spike.md` §1.13–§1.17。
+  `switch` 比较链 / `br`·`ret` 值流 / 站切完成边落体内新标签），值模型为**每值块独立帧槽**（站的单一消费者
+  决定投递目标）。首片族被吞并，并吞入 `if-expr`、`block-break`、`nested-if`、`switch-arms`：矩阵
+  **pass 31→76**，`tests/` 423/423 Debug+ReleaseFast、crash=0、reject 37/37、bug 31、probe 1 不变。
+  仅剩 `loop-body` 整族（回边 + 可变局部 store/load）与类型缺口。细节见
+  `docs/discussions/2026-09-14-flat-cfg-spike.md` §1.13–§1.18。
 * **前置事实（S0 已完成并验收，2026-09-15）**：帧布局三处构造收敛 + 角色访问器（`FrameLayout`）；
   前导**材料**四函数共用（`emitFrameAccess` / `emitParamLoad` / `emitResultPointer` / `emitEntryDispatch`）；
   “一条前导 + 三开关”**被证伪** —— 参数重写 walker 拒绝未知 tag（`z_indirectbr` 会触发 `gateFail`），

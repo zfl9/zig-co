@@ -555,6 +555,26 @@ reject 89，crash=0；`tests/` 423/423 Debug+ReleaseFast；reject 37/37；bug 31
 **仍拒**：`loop-body`（回边 + 可变局部 store/load）、`switch-arms`（N 臂 + 跳转表）、
 类型缺口（子侧 leaf 不覆盖的 5 格）、void 结果、错误联合容器（7 体）。
 
+#### 1.18 值模型：`switch_br` + 每值块独立槽（2026-09-15）
+
+**`switch_br` 降层**：cases 变成比较链——逐个 case 值 `cmp_eq`，未命中落下一个 case，最后落 else 臂；
+臂体在链后铺。case 计划在发射前一次性收集（发射会移动 `air_extra` 的借用切片）。
+
+**每值块独立槽**：此前"值 `block` 的结果即函数结果位"只在块类型恰好等于函数结果类型时成立；
+`switch-arms--u64`（switch 操作数 u32、结果 u64）暴露了这个巧合。现在：
+
+- 每个非 void `block` 在帧的 var 组占一个自有槽（`appendVar`，排在 child 槽之前）；
+- 每个站的**单一消费者**决定投递目标：`ret` 消费 → 函数结果位；`br(B, marker)` 消费 → B 的槽；
+  其它消费者 → 拒；
+- `ret(block B)` → `load slot(B)` + `store result`（拷贝出）；
+- `switch_br` 操作数为块结果 → `load slot(B)`；`br(B, 常量)` → `store slot(B)`。
+
+**测量** ✓：矩阵 **pass 68→76**（`switch-arms` 由 1→9，与其余族同为 9–10 绿），reject 80，crash=0；
+`tests/` 423/423 Debug+ReleaseFast；reject 37/37；bug 31；probe 1。
+
+**剩余拒**：`loop-body`（14，回边 + 可变局部 `store`/`load`：站值被 `store` 消费，需要 load-remat）；
+各族 4–5 格类型缺口（子侧 leaf 不覆盖非标量挂起结果、错误联合 7 体、void 结果）。
+
 ---
 
 ## 2. 设计（S1′ 阶段的发射器；其前置 S0 见 §1.6）
@@ -698,3 +718,8 @@ cont_label:                                                              // R �
   **pass 31→67**（`if-both-arms-return`、`if-expr`、`block-break`、`nested-if` 均 9–10 绿）、reject 89、
   crash=0；423/423、reject 37/37、bug 31、probe 1 不变。详细见 **§1.17**。提交 `3619d8fe`。
   下一步 = `loop-body`（回边）与 `switch-arms`（N 臂），或子侧类型缺口。
+
+* **接力卡更新（2026-09-15 下午·四）** ✓：**`switch_br` + 每值块独立槽** —— switch 降为比较链；每个非
+  void `block` 自有帧槽，站的单一消费者决定投递目标（`ret`→结果位，`br(B,·)`→B 槽）。形状矩阵
+  **pass 68→76**（`switch-arms` 1→9，与其余族对齐）、reject 80、crash=0；423/423、reject 37/37、
+  bug 31、probe 1 不变。详细见 **§1.18**。提交 `bd22ac63`。下一步 = `loop-body`（唯一整族，14 格）。
