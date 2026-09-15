@@ -9323,12 +9323,50 @@ fn plantSurveyShape(
 
 
 // ==== Part 14: plant assembly (Prepare/Front/Flat/Else) + lowerCompPlant/Compositor ====
+/// Pre-emission precondition check over the survey (see docs/discussions/2026-09-14-flat-cfg-spike.md
+/// §1.12): re-derive every fact the assemblers later take with `orelse gateFail(...)` once the
+/// survey is final and before any assembler runs. A gate/emitter disagreement then declines the
+/// shape with a logged reason -- the caller restores the snapshot and the leftover markers keep
+/// the baseline TODO -- instead of panicking inside an assembler where no decline exists. The
+/// void station-less arm showed why: admission let it through and the emitter's fail-fast fired
+/// where no decline existed, so the fix had to patch that one site instead of the precondition set.
+/// The assemblers keep their fail-fast as an unreachable backstop. A check stricter than the gate
+/// shows up at once as a corpus regression; a looser one can only leave that old panic behind.
+fn plantPreconditionViolation(survey: *const PlantSurvey) ?[]const u8 {
+    const non_void_result = survey.result_ty.toIntern() != .void_type;
+    // Every non-void delivery road stores through the result pointer, which derives from
+    // this arg (plantPrepare's own prologue already declines without it; restated here so
+    // the precondition set reads complete in one place).
+    if (non_void_result and survey.result_arg == null) return "non-void result without the result arg";
+    for (survey.sites.items, 0..) |site, station_idx| {
+        // A non-void station that emission actually allocates for writes its result into a
+        // prologue-synthesized slot. Pre-driven stations are exempt: their children write
+        // frame slots directly, so emission never reads `alloc` for them.
+        if (station_idx < survey.pre_station_count) continue;
+        if (site.child_r_ty.toIntern() != .void_type and site.alloc == null)
+            return "non-void station without the prologue alloc";
+    }
+    for (survey.zspill_marks.items) |mark| {
+        // Marker fetch indexes `sites[mark.site_idx]` and reads the spill slot the gate
+        // registered together with the mark.
+        if (mark.site_idx >= survey.sites.items.len) return "zspill mark site index out of range";
+        if (spillIndexOf(survey, mark.marker) == null) return "zspill marker without a spill slot";
+    }
+    // Single site-less arm: the road that skips the station carries the tail ret constant
+    // into the result location (a void road carries nothing). Admission promises that
+    // constant for this shape, so a null here is drift rather than a user error.
+    if (survey.arm_sites.items.len == 1 and non_void_result and survey.z_ret_value == null)
+        return "non-void single-arm tail without the ret constant";
+    return null;
+}
+
 /// Type/frame derivation, AIR rewrite and dispatch-table emission for compositor
 /// lowering. Working storage (writer/z_main/dispatch_ids/z_cont_id) lives in the caller
 /// frame and arrives by pointer (ctx borrows it, see PlantCtx); derived products
 /// escape through the ctx fill at the tail; survey mutations (site allocs/args sync)
-/// travel via the survey pointer. Exits: false = overall reject (3 pre-append
-/// rollbackable gates + 2 rewrite late-gates); true = proceed to front assembly.
+/// travel via the survey pointer. Exits: false = overall reject (three pre-append
+/// rollbackable gates, the precondition verifier and two rewrite late-gates); true = proceed
+/// to front assembly.
 fn plantPrepare(
     pt: Zcu.PerThread,
     func_index: InternPool.Index,
@@ -9520,6 +9558,15 @@ fn plantPrepare(
             .tag = .alloc, .data = .{ .ty = try pt.singleMutPtrType(site.child_r_ty) } });
         site.alloc = alloc_inst;
         try z_main.append(gpa, alloc_inst);
+    }
+    // Precondition check once the survey is final: a shape whose promised result slot, marker
+    // spill or tail constant is missing declines here, where the caller's snapshot still
+    // restores cleanly, instead of failing fast inside an assembler where no decline exists.
+    if (plantPreconditionViolation(survey)) |reason| {
+        log.debug("comp plant bail func={} site=precondition reason={s}", .{
+            @intFromEnum(func_index), reason,
+        });
+        return false;
     }
     // params take frame (arg->load rewrite; stores belong to the drive/spawn side, actors
     // only load - same as the leaf lowering).
