@@ -429,6 +429,18 @@ survey 假定“函数尾部有一个顶层 `ret`”作为结果投递点；该�
 **接线** ✓：门开时先试 `flatCfgEmitPlan`，返回 `false` 回落既有流水线 ⇒ 不支持形状零影响。
 **首绿判据** ✓：矩阵 `if-both-arms-return--u32` 由 reject 转 PASS，且 423 与其余 155 格不变。
 
+#### 1.14.1 标签 + 边数据落地（2026-09-15）
+
+计划层漏掉的另一半是**跳转目标**：join 位置在父体**内部**（非体首），所以 `FlatPlan` 增补
+`after_label`（每个容器指令一个 join 位置标签：`block`/`loop`/`cond_br`/`try*`/`switch_br`/
+`loop_switch_br`/`dbg_inline_block`）与 `loop_body_of`（`repeat` 的回路目标 = loop 体）。`flatCfgPlanAudit`
+相应增查：`br` 目标有 join 标签、`repeat` 目标有 loop 体、非 noreturn 子体（then/else/case/switch_else/try）
+有 owner 的 join 标签。
+
+**测量** ✓：`tests/` 200 探针 + 矩阵 **156/156** 探针，**audit 失败 0**（Debug 423/423、
+矩阵 31/125/0 = 基线）⇒ 标签 + 边数据对整个形状空间完备。边检查非空跑：`block-break--*`（14 格，
+含 `br`）与 `loop-body--*`（14 格，含 `repeat`）均在探针覆盖内且通过。Part 19 现 ~160 行。
+
 ---
 
 ## 2. 设计（S1′ 阶段的发射器；其前置 S0 见 §1.6）
