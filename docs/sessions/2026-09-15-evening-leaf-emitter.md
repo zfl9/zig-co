@@ -203,3 +203,25 @@ LLVM ERROR: Instruction does not dominate all uses!
     在此之前 **不要**再放宽 `ret` ✗（会直接引爆 LLVM verifier 的支配检查 ✓）。
     ⇒ 这也是 `if-one-arm-store*` / `if-both-arms-store`（约 39 格 ✓）的前置：store 交付已就位 ✓，
     只剩 `return r`（`load` 在早段、`ret` 在晚段 ✓）过不了 ✗。
+
+**2026-09-15 夜（续二）：把 spill 改为“定义处 store + 使用处 load”的尝试（已回退 ✓，设计已定 ✓）**
+
+* **动机** ✓：落实上一条根因（`body-walk-ret-operand` **133** ✓ 的唯一大瓶颈 ✓），并让 store 交付解锁 `if-*-store*` 族 ✓。
+* **做法（四项 ✓）**：
+  1. **store 移到定义处** ✓（定义支配其全部使用 ⇒ 每条到达 use 的路径都已写过槽 ✓，包括“不经过站”的路径 ✓）；
+     随之删掉 per-station 的 `ZStationSpill` / `spill_mat` / `takeStationSpill` / `station_seq` ✓（净简化 ✓）。
+  2. **load 移到每个使用点** ✓（新 `use_loads` 映射 ✓，在成员循环顶部、指令之前发 ✓）。
+  3. 重新放宽 `ret`（任意操作数 ⇒ `store(result_ptr, operand)` ✓）。
+  4. `br` 进值块：非站操作数一律**拷贝进块槽** ✓（`body-walk-br-source` 拒绝点取消 ✓）。
+* **实测证据 ✓**（每一步都经全量 424 例）：
+  * 4 个 `bnd-if-*-spill` 在旧机制下是“**侥幸正确**” ✓：load 发在站的 continuation 上、`v=0` 路径不执行
+    ⇒ 使用点的 SSA 值悬空 ✗；改为定义处 store 后回归正确 ✓（说明旧机制本身有此潜伏缺陷 ✓）。
+  * 但 8 例变 **REJECT** ✗：`catch-chain-cross` / `errset-merge-cross` / `errunion-param-cross` /
+    `fmt-bufprint-cross` / `hashmap-param-cross` / `optional-param-cross` / `plant-yieldval-zerowidth{,-nested}` ✓
+    —— 即 **error-union / optional / 聚合值** 的叶形状 ⇒ 新机制下仍有未定位的拒绝点 ✗（预算见底，未及诊断 ✗）。
+  * 其中 `plant-yieldval-zerowidth` 的首次归因已得 ✓：`body-walk-br-source` ✗（`br` 进值块的操作数不再是“站” ✓），
+    按第 4 项泛化后转为上述 8 例 ✗。
+* **已回退** ✓：工作树 = `f16eb513` ✓（**424/424** ✓）。设计结论已足够明确，下次直接接着做 ✓。
+* **下一步（按此继续 ✓）**：① 用 `ZIG_CO_ZFLAGS="--debug-log z_lower"` 对上述 8 例逐例取**细分 decline** ✓
+  （重点看 `spill-type` / `spill-find` / `spill-rewrite` / `body-walk-*` ✓：error-union 与 optional 的操作数形状是否
+  不被 `RefWalker` 接受 ✓）；② 8 例全绿后再跑矩阵 ✓（预期 `if-*-store*` 39 格一起转绿 ✓）。
