@@ -50,6 +50,10 @@
   （`switch-arms` 14 格回退 ✗ + 2 crash ✗）⇒ **已回退** ✓（见 §9 续五 ✓）。
   **正确入口 ✓**：值块 / `loop` / 站三类“非落指令”的使用者**统一**走使用处 load ✓，**并同时删掉**
   `switch`/`cond_br`/`br`/`ret` 四处臂内的专用块分支 ✓（旧路残留会重新拒掉新路 ✗）。M 级 ✓。
+  **复测（变体 A ✓，只补无专用臂的消费者 ✗）**：手写 424/424 ✓、矩阵 **`149/5/2`** ✗ —— 那 2 格
+  （`block-break--err-u32` / `if-expr--err-u32`，与全量重写同一对 ✓）由 reject 变 **crash** ✗：
+  `LLVM ERROR: Instruction does not dominate all uses!`（值块槽的 load 与用它的 store 不同基本块 ✗）。
+  ⇒ **已回退** ✓。**先决条件 ✗**：发射端 verifier（同一 Air 指令不得落两个 body ✓ + 操作数需被支配 ✓）。
   ① loop 整族 + `order-walk`（14 格 ✓）；② `child-ty`（comp 异型站结果 ✓）；③ `yield-value`（resume head ✓）；
   ④ 单臂容器（旧路 `arm-count count=1` ✓）；⑤ 全覆盖后：删 `lowerLeaf` + 旧 comp 面 ⇒ 单一 `FrameLayout` 构造器
   ⇒ 关 `enable_flat_cfg_spike` 复跑全链路 ✓。

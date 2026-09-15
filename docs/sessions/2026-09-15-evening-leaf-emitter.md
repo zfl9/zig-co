@@ -286,3 +286,24 @@ LLVM ERROR: Instruction does not dominate all uses!
   值块 / `loop` / 站三类“非落指令”的**每个使用者**走同一套“使用处 load” ✓，**同时**把 `switch` / `cond_br` / `br` / `ret`
   四处臂内的专用块处理分支**删干净** ✓（否则旧路残留会把新路重新拒掉 ✗，本轮已实证 ✗）。这是跳站点的小重构 ✓，单独切片（M ✓）。
   另：`switch (z_call ...)` 的“块操作数”即属此类 ✓（`switch-arms` 14 格至今靠臂内专用分支 ✓）。
+
+**2026-09-15 夜（续六）：ⓢ 变体 A（仅补无专用臂的消费者）+ 脚本 ✓**
+
+* **新工具** ✓：`work/run-gen.sh`（薄封装 ✓，默认 `ZIG_CO_ZFLAGS="--debug-log z_lower"` ✓，可覆盖 ✓）
+  ⇒ `./work/run-gen.sh <kw>` 取代手搓长命令行 ✓；日志落 `work/log/run-gen-<stamp>/` ✓。
+* **变体 A** ✓：只给“**没有专用臂**”的消费者补使用处 load ✓（`switch_br`/`loop_switch_br`/`ret`/`ret_safe` 跳过 ✗，保留其既有槽读 ✓），不删任何旧分支 ✓。
+  实测：手写 **424/424** ✓、矩阵 **`149/5/2`** ✗ —— 5 格仍拒 ✓，但 `block-break--err-u32` + `if-expr--err-u32`
+  由 reject 变 **crash** ✗（与续五“全量重写”**同一对** ✓ ⇒ crash 与本机制同时到来 ✓，与 switch 耦合无关 ✓）。
+* **崩溃铁证** ✓（`t_if-expr--err-u32.c.log` 尾 ✓）：
+  ```
+  Instruction does not dominate all uses!
+    %22 = load i64, ptr %21, align 8
+    store i64 %22, ptr %40, align 8
+  LLVM ERROR: Broken module found, compilation aborted!
+  ```
+  ⇒ 值块槽的 load 与用它的 store **落在不同基本块** ✗（发射侧结构不变量只存在于注释里 ✓ 见
+  `uniform-lowering-study.md` §4 P1#5 ✓）。两轮尝试已排除：非 switch 专属 ✗、非 `.ret` 专用分支专属 ✗。
+* **已回退** ✓：源码 = HEAD ✓（二进制为该源码的缓存构建 ✓，前次 `424/424` + `149/7/0` 验收仍有效 ✓）。
+* **正确的下一步（结论 ✓）**：先落**发射端 verifier**（不用等 L 级重构 ✓）——至少两条不变量：
+  ①同一 Air 指令不得出现在两个 body；②每条指令的全部操作数在其所在块里已被定义（支配 ✓）。
+  有了它，本轮这种“发射成功但 IR 非法”会变成**当场 decline + 可归因 tracer** ✓，而不是 LLVM 崩溃 ✗；然后再重试 ⓢ ✓。
