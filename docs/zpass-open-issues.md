@@ -527,6 +527,12 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
   dominate all uses`）——`const b = x < 10` 是**跨挂起表达式值**（非 `alloc`），resume 边从续接标签进入，
   挂起前的 SSA 定义不支配。⇒ **leaf 半边的最小前提是跨挂起值（spill）层**（即 `lowerLeaf` 的 spill 边
   分析），“所有 `alloc` 进帧”不足以绕过；下一片须先把该分析（或等价数据流判据）接入 flat 发射器，再开路由。
+* **Leaf 半边方案（2026-09-15，用户确认：方案 A）**：把**跨挂起值分析做成 flat 发射器的共享组件**（不抽
+  旧 `lowerLeaf`，不复制）。判据＝数据流而非形状：def→use 跨 `yield` ⇒ 分配帧 `spills` 槽；resume 后由
+  共享 `plantEmitResumeHead` 重载；`z_yield` 的 resume 值（`ResumeArg`）同路。切片序：
+  **L2a** 跨挂起分析 + 帧 `spills` 组（leaf 无 `child`）；**L2b** resume head 接入（含 valued yield）；
+  **L2c** 开 leaf 路由（先 block/cond_br/switch，再 `loop`，最后 `try`/error-union）；**L2d** 删
+  `lowerLeaf` 与旧叶侧前导/交付。每片验收：423 例 + 矩阵（纯测试文件改动不重建；编译器源码变才 build+test）。
 * **前置事实（S0 已完成并验收，2026-09-15）**：帧布局三处构造收敛 + 角色访问器（`FrameLayout`）；
   前导**材料**四函数共用（`emitFrameAccess` / `emitParamLoad` / `emitResultPointer` / `emitEntryDispatch`）；
   “一条前导 + 三开关”**被证伪** —— 参数重写 walker 拒绝未知 tag（`z_indirectbr` 会触发 `gateFail`），
