@@ -13595,14 +13595,20 @@ const LowerWriter = struct {
 const enable_flat_cfg_spike = true;
 
 /// Label assignment over the flat body survey. A plan is pure data: one entry label per body
-/// (body 0 sits at the pc base, label 0) and one continuation label per suspend site. The
+/// (body 0 sits at the pc base, label 0), one join label per container (the position right
+/// after the container in its parent body), and one continuation label per suspend site. The
 /// continuation labels are the dispatch targets the pc already addresses, so they never move
-/// once issued; body labels are internal static branch targets.
+/// once issued; body and join labels are internal static branch targets.
 const FlatPlan = struct {
     body_label: std.ArrayListUnmanaged(u32) = .empty,
     cont_label: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
     /// Suspend sites (z_yield and z_call) in emission order: body id order, then body position.
     sites: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    /// Join label of every container instruction. A `br` targeting the container lands here
+    /// (break), and a then/else or case body falls through here.
+    after_label: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+    /// Body id of a `loop`'s body, the target a `repeat` jumps back to (continue).
+    loop_body_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
     /// One past the highest label issued; labels are dense over [0, label_count).
     label_count: u32 = 1,
 
@@ -13610,8 +13616,20 @@ const FlatPlan = struct {
         self.body_label.deinit(gpa);
         self.cont_label.deinit(gpa);
         self.sites.deinit(gpa);
+        self.after_label.deinit(gpa);
+        self.loop_body_of.deinit(gpa);
     }
 };
+
+/// True for the tags that own a child body and a join position. Mirrors CfgSurvey's walk
+/// registration, so a container the survey tabled always gets a join label.
+fn flatCfgContainerTag(tag: Air.Inst.Tag) bool {
+    return switch (tag) {
+        .block, .loop, .cond_br, .@"try", .try_cold, .try_ptr, .try_ptr_cold,
+        .switch_br, .loop_switch_br, .dbg_inline_block => true,
+        else => false,
+    };
+}
 
 /// Assign labels by walking the survey in body id order. The emit-order assumption is the
 /// survey's own: bodies are tabled in depth-first AIR order and each body's members are
@@ -13620,13 +13638,14 @@ fn flatCfgPlanBuild(sema: *const Sema, cfg_survey: *const CfgSurvey) Zcu.SemaErr
     const gpa = sema.gpa;
     var plan = FlatPlan{};
     errdefer plan.deinit(gpa);
-    try plan.body_label.append(gpa, 0); // the entry body sits at the pc base
-    for (cfg_survey.bodies.items[1..]) |_| {
-        try plan.body_label.append(gpa, plan.label_count);
-        plan.label_count += 1;
-    }
     const tags = sema.air_instructions.items(.tag);
-    for (cfg_survey.bodies.items, 0..) |_, body_id| {
+    for (cfg_survey.bodies.items, 0..) |body_info, body_id| {
+        // The entry body keeps the pc base (label 0); every other body takes a fresh label.
+        try plan.body_label.append(gpa, if (body_id == 0) 0 else plan.label_count);
+        if (body_id != 0) plan.label_count += 1;
+        if (body_info.slot == .loop_body) {
+            if (body_info.owner) |owner| try plan.loop_body_of.put(gpa, owner, @intCast(body_id));
+        }
         // The main body carries no owner, so its members come from the view directly; every
         // other body reads back through its owner's payload. No appends happen in this walk,
         // so the borrowed slices stay stable.
@@ -13636,6 +13655,10 @@ fn flatCfgPlanBuild(sema: *const Sema, cfg_survey: *const CfgSurvey) Zcu.SemaErr
             (surveyBodyMembers(sema, cfg_survey, @intCast(body_id)) orelse continue).get();
         for (members) |inst| {
             const tag = tags[@intFromEnum(inst)];
+            if (flatCfgContainerTag(tag)) {
+                try plan.after_label.put(gpa, inst, plan.label_count);
+                plan.label_count += 1;
+            }
             if (tag != .z_yield and tag != .@"z_call") continue;
             try plan.sites.append(gpa, inst);
             try plan.cont_label.put(gpa, inst, plan.label_count);
@@ -13646,14 +13669,15 @@ fn flatCfgPlanBuild(sema: *const Sema, cfg_survey: *const CfgSurvey) Zcu.SemaErr
 }
 
 /// Structural self-check over a built plan: the label cursor matches the issued labels, every
-/// tabled suspend site resolves to a body and every survey yield carries a continuation. A
-/// downgraded survey walk leaves bodies unvisited, so the plan would silently miss sites;
-/// that is reported rather than papered over. Null = the plan was derived soundly.
-fn flatCfgPlanAudit(plan: *const FlatPlan, cfg_survey: *const CfgSurvey) ?[]const u8 {
+/// tabled suspend site resolves to a body, every survey yield carries a continuation, and
+/// every branch/fall-through names a label it can reach. A downgraded survey walk leaves
+/// bodies unvisited, so the plan would silently miss sites; that is reported rather than
+/// papered over. Null = the plan was derived soundly.
+fn flatCfgPlanAudit(sema: *const Sema, plan: *const FlatPlan, cfg_survey: *const CfgSurvey) ?[]const u8 {
     if (!cfg_survey.complete) return "survey walk downgraded";
     if (plan.body_label.items.len != cfg_survey.bodies.items.len) return "body label count mismatch";
     if (plan.cont_label.count() != plan.sites.items.len) return "continuation label count mismatch";
-    if (plan.label_count != plan.body_label.items.len + plan.sites.items.len) {
+    if (plan.label_count != plan.body_label.items.len + plan.after_label.count() + plan.sites.items.len) {
         return "label cursor does not match the issued labels";
     }
     for (plan.sites.items) |site| {
@@ -13661,6 +13685,36 @@ fn flatCfgPlanAudit(plan: *const FlatPlan, cfg_survey: *const CfgSurvey) ?[]cons
     }
     for (cfg_survey.yields.items) |yield_pos| {
         if (!plan.cont_label.contains(yield_pos.inst)) return "survey yield without a continuation label";
+    }
+    // Edge resolution: a break names its container's join, a continue names the loop body it
+    // jumps back to, and a non-noreturn child body falls through to its owner's join. Anything
+    // unresolved would leave the emitter without a branch target.
+    const tags = sema.air_instructions.items(.tag);
+    for (cfg_survey.bodies.items, 0..) |body_info, body_id| {
+        const members = if (body_id == 0)
+            airViewOf(sema).getMainBody()
+        else
+            (surveyBodyMembers(sema, cfg_survey, @intCast(body_id)) orelse continue).get();
+        for (members) |inst| {
+            switch (tags[@intFromEnum(inst)]) {
+                .br => {
+                    const target = dataOf(sema, inst).br.block_inst;
+                    if (!plan.after_label.contains(target)) return "break without a join label";
+                },
+                .repeat => {
+                    const loop_inst = dataOf(sema, inst).repeat.loop_inst;
+                    if (!plan.loop_body_of.contains(loop_inst)) return "continue without a loop body";
+                },
+                else => {},
+            }
+        }
+        switch (body_info.slot) {
+            .main, .block_body, .loop_body => {},
+            else => {
+                const owner = body_info.owner orelse return "child body without an owner container";
+                if (!plan.after_label.contains(owner)) return "body fall-through without a join label";
+            },
+        }
     }
     return null;
 }
@@ -13674,7 +13728,7 @@ fn flatCfgSpikePlanProbe(func_index: InternPool.Index, sema: *Sema) Zcu.SemaErro
     try cfg_survey.run(sema, func_index, airViewOf(sema).getMainBody());
     var plan = try flatCfgPlanBuild(sema, &cfg_survey);
     defer plan.deinit(sema.gpa);
-    if (flatCfgPlanAudit(&plan, &cfg_survey)) |reason| {
+    if (flatCfgPlanAudit(sema, &plan, &cfg_survey)) |reason| {
         log.debug("flat cfg spike func={} audit={s}", .{ @intFromEnum(func_index), reason });
         return;
     }
