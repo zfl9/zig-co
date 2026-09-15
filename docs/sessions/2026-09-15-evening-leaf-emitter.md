@@ -204,7 +204,7 @@ LLVM ERROR: Instruction does not dominate all uses!
     ⇒ 这也是 `if-one-arm-store*` / `if-both-arms-store`（约 39 格 ✓）的前置：store 交付已就位 ✓，
     只剩 `return r`（`load` 在早段、`ret` 在晚段 ✓）过不了 ✗。
 
-**2026-09-15 夜（续二）：把 spill 改为“定义处 store + 使用处 load”的尝试（已回退 ✓，设计已定 ✓）**
+**2026-09-15 夜（续二）：把 spill 改为“定义处 store + 使用处 load”的尝试（当夜先回退 ✓，随后在「续三」重新落地并保留 ✓）**
 
 * **动机** ✓：落实上一条根因（`body-walk-ret-operand` **133** ✓ 的唯一大瓶颈 ✓），并让 store 交付解锁 `if-*-store*` 族 ✓。
 * **做法（四项 ✓）**：
@@ -221,7 +221,25 @@ LLVM ERROR: Instruction does not dominate all uses!
     —— 即 **error-union / optional / 聚合值** 的叶形状 ⇒ 新机制下仍有未定位的拒绝点 ✗（预算见底，未及诊断 ✗）。
   * 其中 `plant-yieldval-zerowidth` 的首次归因已得 ✓：`body-walk-br-source` ✗（`br` 进值块的操作数不再是“站” ✓），
     按第 4 项泛化后转为上述 8 例 ✗。
-* **已回退** ✓：工作树 = `f16eb513` ✓（**424/424** ✓）。设计结论已足够明确，下次直接接着做 ✓。
+* **当夜已回退** ✓（工作树曾为 `f16eb513` ✓）；次日按同一设计重新落地并保留 ✓，见下「续三」✓。
 * **下一步（按此继续 ✓）**：① 用 `ZIG_CO_ZFLAGS="--debug-log z_lower"` 对上述 8 例逐例取**细分 decline** ✓
   （重点看 `spill-type` / `spill-find` / `spill-rewrite` / `body-walk-*` ✓：error-union 与 optional 的操作数形状是否
   不被 `RefWalker` 接受 ✓）；② 8 例全绿后再跑矩阵 ✓（预期 `if-*-store*` 39 格一起转绿 ✓）。
+
+**2026-09-15 夜（续三）：重新落地并保留 ✓（本轮收尾 ✓）**
+
+* 按「续二」的设计重新落地 ✓，并新增一处修正 ✓：**`ret` 的站操作数**。
+  零位宽 resume 值下 `return v` 里的 `v` 就是 `z_yield` 指令本体 ✓（`%5 = z_yield(U, @.void_value)` ✓），
+  而 `site_of` 只登记 `z_call` ✓ ⇒ 放宽后的 `ret` 把它当普通值 ✗ ⇒ 发出 `store(result_ptr, %5)` 悬空引用 ✗
+  （`z_yield` 本体不会被发射 ✓）。**是 `assertLowered` 安全网当场逮住 ✓**
+  （`zassert: dangling operand ref` + 自动 rollback ✓ ⇒ 直接落回 TODO ✗，没漏进 LLVM ✗）；
+  修法 ✓：`ret` 把 `z_yield` 操作数也视作“站”（无位可存 ✓；有位宽的 yield 早在 `body-walk-yield-value` 已拒 ✓）。
+  另：`body-walk-br-source` 的归因实属 `plant-yieldval-zerowidth-nested` ✓（至今仍在该点拒 ⇒ 走旧路 ✓ 通过 ✓）。
+* **验收 ✓**：手写 **424/424** ✓（Debug ✓）；矩阵 **`pass=135 reject=21 crash=0`** ✓（基线 `102/54/0` ⇒ **+33 格** ✓；
+  且 21 例全部是**已登记瓶颈**：`loop-body` 整族 ✓、`*--err-u32`（child-ty ✓）、`nested-if` C5 ✓、`switch-arms` C3 ✓
+  ⇒ **无新缺口** ✓）；`tests-reject` **37/37** ✓ + annotation OK ✓ + guard `gaps=0` ✓ + `audit 0 findings` ✓；
+  probe = 在册 REJECT ✓。
+* **净简化 ✓**：删 `ZSpillKey` / `ZStationSpill` / `spill_mat` / `takeStationSpill` / `station_seq` 与
+  `flat cfg decline step=spill-load` ✓；`FlatSpillPlan` 只剩 `defs`/`ty_of`/`slot_of` ✓。
+  4 个 `bnd-if-*-spill` 的“侥幸正确” ✗ 也一并修掉 ✓（旧机制的潜伏缺陷 ✓）。
+* **下一片（优先级不变 ✓）**：① loop 整族（`order-walk` ✓）② `child-ty` ③ `yield-value` ④ 单臂容器 ✓。

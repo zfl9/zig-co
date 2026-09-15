@@ -13674,25 +13674,20 @@ fn flatCfgRegisterValue(tag: Air.Inst.Tag) bool {
     };
 }
 
-/// (definition, station) key: the load that brings a parked value back at the continuation of
-/// that station, which is the entry of the segment the use sits in.
-const ZSpillKey = struct { def: Air.Inst.Index, station: u32 };
+/// Cross-suspend spill plan: which register values ride a frame slot. The criterion is data
+/// flow, not shape: a definition whose use sits in a later suspend segment would be read
+/// through a resume edge that no pre-suspend definition dominates, so it parks itself in its
+/// slot where it is defined and reloads at every use. A scalar and an aggregate take the same
+/// road.
+const FlatSpillPlan = struct {
+    defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    ty_of: std.AutoHashMapUnmanaged(Air.Inst.Index, Type) = .empty,
+    slot_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 
-/// One station's cross-suspend material, in emission order: the stores that park a value into
-/// its frame slot before the suspend, and the loads that bring it back at the continuation.
-/// `store_defs`/`load_defs` are the instruction form queued while the plan is derived (the
-/// instructions themselves only exist once the frame and its slot pointers do).
-const ZStationSpill = struct {
-    stores: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-    loads: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-    store_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-    load_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-
-    fn deinit(self: *ZStationSpill, gpa: std.mem.Allocator) void {
-        self.stores.deinit(gpa);
-        self.loads.deinit(gpa);
-        self.store_defs.deinit(gpa);
-        self.load_defs.deinit(gpa);
+    fn deinit(self: *FlatSpillPlan, gpa: std.mem.Allocator) void {
+        self.defs.deinit(gpa);
+        self.ty_of.deinit(gpa);
+        self.slot_of.deinit(gpa);
     }
 };
 
@@ -13781,27 +13776,6 @@ const FlatOrderWalk = struct {
     }
 };
 
-/// Cross-suspend spill plan: which register values ride a frame slot, and the material every
-/// station carries. The criterion is data flow, not shape: a definition whose use sits in a
-/// later suspend segment would be read through a resume edge that no pre-suspend definition
-/// dominates, so it parks before the station and reloads at the continuation. A scalar and an
-/// aggregate take the same road.
-const FlatSpillPlan = struct {
-    /// One entry per station in emission order.
-    stations: std.ArrayListUnmanaged(ZStationSpill) = .empty,
-    defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-    ty_of: std.AutoHashMapUnmanaged(Air.Inst.Index, Type) = .empty,
-    slot_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
-
-    fn deinit(self: *FlatSpillPlan, gpa: std.mem.Allocator) void {
-        for (self.stations.items) |*station| station.deinit(gpa);
-        self.stations.deinit(gpa);
-        self.defs.deinit(gpa);
-        self.ty_of.deinit(gpa);
-        self.slot_of.deinit(gpa);
-    }
-};
-
 /// Derive the spill set from the emission order. Returns false for a shape the shared slot
 /// machinery cannot carry, so the caller declines instead of laying down a body that reads a
 /// value its resume edge does not define.
@@ -13817,8 +13791,6 @@ fn flatCfgSpillAnalyze(
     const ip = &zcu.intern_pool;
     const station_count: u32 = @intCast(order_walk.stations.items.len);
     if (station_count == 0) return true;
-    // `resize` would leave the fresh elements undefined and `deinit` would free garbage.
-    while (spill.stations.items.len < station_count) try spill.stations.append(gpa, .{});
     var use_segs: std.ArrayListUnmanaged(u32) = .empty;
     defer use_segs.deinit(gpa);
     var walker = RefWalker{ .sema = sema };
@@ -13853,16 +13825,8 @@ fn flatCfgSpillAnalyze(
             => {},
             else => return false,
         }
-        std.mem.sort(u32, use_segs.items, {}, std.sort.asc(u32));
         try spill.ty_of.put(gpa, def, def_ty);
         try spill.defs.append(gpa, def);
-        try spill.stations.items[def_seg].store_defs.append(gpa, def);
-        var previous: ?u32 = null;
-        for (use_segs.items) |segment| {
-            if (previous != null and previous.? == segment) continue;
-            previous = segment;
-            try spill.stations.items[segment - 1].load_defs.append(gpa, def);
-        }
     }
     return true;
 }
@@ -14026,19 +13990,12 @@ const FlatCfgEmitter = struct {
     body: std.ArrayListUnmanaged(Air.Inst.Index),
     /// Yield sites whose resume value has no runtime bits, so the resume head can be skipped.
     value_free_yields: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
-    /// Per-station cross-suspend material, indexed by the station's emission order.
-    spill: []const ZStationSpill,
-    /// Emission-order cursor over `spill`; one step per station the walk lays down.
-    station_seq: u32,
-
-    /// Claim the material of the station about to be laid down. The walk and the analysis
-    /// visit stations in the same order, so the cursor is the segment index.
-    fn takeStationSpill(self: *FlatCfgEmitter) ZStationSpill {
-        const seq = self.station_seq;
-        self.station_seq += 1;
-        if (seq >= self.spill.len) return .{};
-        return self.spill[seq];
-    }
+    /// Store that parks a cross-suspend definition into its slot, laid down right after the
+    /// definition itself.
+    def_store: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index),
+    /// Loads that bring a parked value back, keyed by the instruction that uses it. A use sits
+    /// on roads that no station continuation dominates, so it reads the slot where it stands.
+    use_loads: *const std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(Air.Inst.Index)),
 
     fn childBodyId(self: *FlatCfgEmitter, owner: Air.Inst.Index, slot: CfgSurvey.Slot) ?u32 {
         for (self.cfg_survey.bodies.items, 0..) |info, body_id| {
@@ -14102,7 +14059,7 @@ const FlatCfgEmitter = struct {
     /// continuation label is the dynamic resume target, and the call either parks the actor
     /// (yielded) or falls into the done tail. The child writes the shared result location, so
     /// the marker needs no load on this side.
-    fn emitStation(self: *FlatCfgEmitter, marker: Air.Inst.Index, after_label: u32, material: ZStationSpill) Zcu.SemaError!bool {
+    fn emitStation(self: *FlatCfgEmitter, marker: Air.Inst.Index, after_label: u32) Zcu.SemaError!bool {
         const site = self.site_of.get(marker) orelse {
             log.debug("flat cfg decline step=station-site", .{});
             return false;
@@ -14172,19 +14129,10 @@ const FlatCfgEmitter = struct {
         try self.body.appendSlice(self.gpa, &.{
             call, cmp, resume_addr, pc_offset, pc_offset32, pc_field, pc_store,
         });
-        // A value a later segment reads parks on the way out only. The resume edge re-enters
-        // at the continuation with the register long gone, so a store there would capture
-        // whatever the resumed body happens to hold.
-        if (material.stores.items.len == 0) {
-            try self.body.append(self.gpa, try self.writer.appendZCondBr(cmp.toRef(), self.exit_id, after_label));
-            return true;
-        }
-        const park_label = self.next_label;
-        self.next_label += 1;
-        try self.body.append(self.gpa, try self.writer.appendZCondBr(cmp.toRef(), park_label, after_label));
-        try self.emitLabel(park_label);
-        try self.body.appendSlice(self.gpa, material.stores.items);
-        try self.body.append(self.gpa, try self.writer.appendZBr(self.exit_id));
+        // The call either parked the actor or fell through with the child done; both roads end
+        // at the continuation, where the values a later segment reads are read where they are
+        // used.
+        try self.body.append(self.gpa, try self.writer.appendZCondBr(cmp.toRef(), self.exit_id, after_label));
         return true;
     }
 
@@ -14195,6 +14143,9 @@ const FlatCfgEmitter = struct {
         // loop never holds a borrowed slice across an append.
         var members_cursor = members.cursor();
         while (members_cursor.next()) |inst| {
+            // A cross-suspend value is read back right where it is used: the load stands in the
+            // same body as the use, which no arm or join can route around.
+            if (self.use_loads.get(inst)) |loads| try self.body.appendSlice(self.gpa, loads.items);
             switch (tagOf(self.sema, inst)) {
                 .arg => {},
                 // A debug record that names a value has no code and would dangle once the
@@ -14246,10 +14197,8 @@ const FlatCfgEmitter = struct {
                 .@"z_call" => {
                     const after_label = self.next_label;
                     self.next_label += 1;
-                    const material = self.takeStationSpill();
-                    if (!try self.emitStation(inst, after_label, material)) return false;
+                    if (!try self.emitStation(inst, after_label)) return false;
                     try self.emitLabel(after_label);
-                    try self.body.appendSlice(self.gpa, material.loads.items);
                 },
                 // A yield parks the actor at the static exit tail after recording the
                 // continuation; the driver re-enters it through the pc dispatch.
@@ -14262,18 +14211,15 @@ const FlatCfgEmitter = struct {
                         log.debug("flat cfg decline step=body-walk-yield-value", .{});
                         return false;
                     }
-                    const material = self.takeStationSpill();
                     const resume_addr = try self.writer.appendZLabelAddr(cont_id, self.base_refs.usize_ref);
                     const pc_offset = try self.writer.appendSub(resume_addr.toRef(), self.frame_access.base_idx.toRef());
                     const pc_offset32 = try self.writer.appendTrunc(self.base_refs.u32_ref, pc_offset.toRef());
                     const pc_store = try self.writer.appendStore(self.frame_access.pc_ptr_idx.toRef(), pc_offset32.toRef());
                     try self.body.appendSlice(self.gpa, &.{ resume_addr, pc_offset, pc_offset32, pc_store });
-                    // The park path carries the values the later segments read; the resume edge
-                    // enters at the continuation, past them (see emitStation for the same rule).
-                    try self.body.appendSlice(self.gpa, material.stores.items);
+                    // The park path leaves the body; the values a later segment reads are read
+                    // where they are used, on either road.
                     try self.body.append(self.gpa, try self.writer.appendZBr(self.exit_id));
                     try self.emitLabel(cont_id);
-                    try self.body.appendSlice(self.gpa, material.loads.items);
                 },
                 .br => {
                     const br_data = dataOf(self.sema, inst).br;
@@ -14306,8 +14252,11 @@ const FlatCfgEmitter = struct {
                     } else if (operand == .void_value) {
                         // Void result: the driver reads no value.
                     } else if (operand.toIndexAllowNone()) |operand_idx| {
-                        if (self.site_of.contains(operand_idx)) {
-                            // The station wrote the result location directly.
+                        if (self.site_of.contains(operand_idx) or tagOf(self.sema, operand_idx) == .z_yield) {
+                            // A call wrote the result location directly. A yield is a station
+                            // too, but one that writes nothing: a yield whose resume value has
+                            // runtime bits already declined in the body walk, so a yield reads
+                            // here only when there are no bits to store.
                         } else if (tagOf(self.sema, operand_idx) == .block and !self.isVoidInst(operand_idx)) {
                             const result_ptr = self.result_ptr orelse {
                                 log.debug("flat cfg decline step=body-walk-ret-result", .{});
@@ -14319,11 +14268,14 @@ const FlatCfgEmitter = struct {
                             const store = try self.writer.appendStore(result_ptr.ref, load.toRef());
                             try self.body.appendSlice(self.gpa, &.{ slot_ptr, load, store });
                         } else {
-                            // A definition from an earlier segment would not dominate this one
-                            // (the resume edge enters at the continuation), so the operand must
-                            // be a station delivery, a value block, or a same-segment value.
-                            log.debug("flat cfg decline step=body-walk-ret-operand", .{});
-                            return false;
+                            // A definition from an earlier segment reaches this instruction as
+                            // the load the rewrite placed at it, so it dominates here.
+                            const result_ptr = self.result_ptr orelse {
+                                log.debug("flat cfg decline step=body-walk-ret-result", .{});
+                                return false;
+                            };
+                            const store = try self.writer.appendStore(result_ptr.ref, operand);
+                            try self.body.append(self.gpa, store);
                         }
                     } else {
                         const result_ptr = self.result_ptr orelse {
@@ -14426,7 +14378,12 @@ const FlatCfgEmitter = struct {
                             log.debug("flat cfg decline step=body-walk-tag tag={s}", .{@tagName(tagOf(self.sema, inst))});
                             return false;
                         },
-                        else => try self.body.append(self.gpa, inst),
+                        else => {
+                            try self.body.append(self.gpa, inst);
+                            // A cross-suspend definition parks itself right here, while its value
+                            // is in hand and no road has left the definition behind yet.
+                            if (self.def_store.get(inst)) |store| try self.body.append(self.gpa, store);
+                        },
                     }
                 },
             }
@@ -14834,19 +14791,19 @@ fn flatCfgEmitPlan(
             }
         }
     }
-    // Cross-suspend values: every parked definition takes a frame slot pointer issued in the
-    // prologue, a store on the park path of each station it crosses, and a load at every
-    // continuation a later segment reads it from. The rewrite below points each use that sits
-    // in a later segment at the load covering that segment.
-    var spill_mat: std.ArrayListUnmanaged(ZStationSpill) = .empty;
+    // Cross-suspend values: a parked definition takes a frame slot pointer issued in the
+    // prologue, a store laid down right after the definition, and a load placed at every use
+    // that sits in a later segment. The definition dominates its uses, so the store runs on
+    // every road that reaches one; the slot pointer keeps every such load valid.
+    var use_loads: std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(Air.Inst.Index)) = .empty;
     defer {
-        for (spill_mat.items) |*mat| mat.deinit(gpa);
-        spill_mat.deinit(gpa);
+        var load_it = use_loads.valueIterator();
+        while (load_it.next()) |loads| loads.deinit(gpa);
+        use_loads.deinit(gpa);
     }
-    var spill_load_of: std.AutoHashMapUnmanaged(ZSpillKey, Air.Inst.Index) = .empty;
-    defer spill_load_of.deinit(gpa);
+    var def_store: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty;
+    defer def_store.deinit(gpa);
     if (spill.defs.items.len != 0) {
-        while (spill_mat.items.len < spill.stations.items.len) try spill_mat.append(gpa, .{});
         // The rewrite below walks only the instructions that existed before the material was
         // created; the material itself carries no cross-suspend operand.
         const live_count: u32 = @intCast(sema.air_instructions.len);
@@ -14859,23 +14816,10 @@ fn flatCfgEmitPlan(
                 slot,
             );
             try z_main.append(gpa, slot_ptr);
-            for (spill.stations.items, 0..) |station, station_idx| {
-                for (station.load_defs.items) |queued| {
-                    if (queued != def) continue;
-                    const load = try writer.appendLoad(Air.internedToRef(def_ty.toIntern()), slot_ptr.toRef());
-                    try spill_load_of.put(gpa, .{ .def = def, .station = @intCast(station_idx) }, load);
-                    try spill_mat.items[station_idx].loads.append(gpa, load);
-                }
-                for (station.store_defs.items) |queued| {
-                    if (queued != def) continue;
-                    const store = try writer.appendStore(slot_ptr.toRef(), def.toRef());
-                    try spill_mat.items[station_idx].stores.append(gpa, store);
-                }
-            }
-        }
-        var spill_walker = RefWalker{ .sema = sema };
-        for (spill.defs.items) |def| {
+            const store = try writer.appendStore(slot_ptr.toRef(), def.toRef());
+            try def_store.put(gpa, def, store);
             const def_seg = order_walk.seg_of.get(def).?;
+            var spill_walker = RefWalker{ .sema = sema };
             for (0..live_count) |user_idx| {
                 const user: Air.Inst.Index = @enumFromInt(user_idx);
                 if (user == def) continue;
@@ -14887,10 +14831,10 @@ fn flatCfgEmitPlan(
                     return false;
                 }
                 if (!found.found) continue;
-                const load = spill_load_of.get(.{ .def = def, .station = use_seg - 1 }) orelse {
-                    log.debug("flat cfg decline step=spill-load", .{});
-                    return false;
-                };
+                const load = try writer.appendLoad(Air.internedToRef(def_ty.toIntern()), slot_ptr.toRef());
+                const entry = try use_loads.getOrPut(gpa, user);
+                if (!entry.found_existing) entry.value_ptr.* = .empty;
+                try entry.value_ptr.append(gpa, load);
                 const outcome = try spill_walker.visit(user, .{
                     .replace = .{ .old = def, .new = load.toRef() },
                 });
@@ -14936,8 +14880,8 @@ fn flatCfgEmitPlan(
         .dropped_store = &dropped_store,
         .body = z_main,
         .value_free_yields = &value_free_yields,
-        .spill = spill_mat.items,
-        .station_seq = 0,
+        .def_store = &def_store,
+        .use_loads = &use_loads,
     };
     const emitted = try emitter.emitBody(0, null);
     z_main = emitter.body;

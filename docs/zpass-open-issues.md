@@ -33,12 +33,13 @@
   `tests-reject/` 37/37 ✓ + annotation OK ✓ + guard `gaps=0` ✓ + `audit 0 findings` ✓；
   `tests-probe/` = 在册 REJECT（`cs-if-fallback` ✓，非回归 ✓）。
 * **下一步（按性价比 ✓，源自 `sessions/2026-09-15-evening-leaf-emitter.md` §8/§9 ✓）**：
-  ⓠ **spill 材料重新安置**（**前置** ✓，`body-walk-ret-operand` **133** ✓ = 唯一大瓶颈 ✓）：
-  设计已定并已实测过一次（见 `sessions/2026-09-15-evening-leaf-emitter.md` §9 续二 ✓）：
-  **store 放下定义处**（定义支配其全部使用 ⇒ 每条到达 use 的路径都已写槽 ✓，包括不经站的路径 ✓）+ **load 放每个使用点** ✓
-  （删掉 per-station 材料 ⇒ 净简化 ✓），并同步放宽 `ret`（任意操作数 ⇒ store 进结果位 ✓）与 `br` 进值块（非站操作数一律拷贝进块槽 ✓）。
-  当前障碍 ✓：新机制下 **error-union / optional / 聚合值** 的 8 例叶形状变 REJECT ✗（未定位 ✓）⇒ 先逐例取细分 decline ✓。
-  做完才能让 store 交付（`f16eb513` ✓）真正解锁 `if-*-store*` 族（约 39 格 ✓）。
+  ⓠ **spill 材料重新安置** ✓ **已落地并保留 ✓**（本轮 ✓）：
+  **store 放定义处**（定义支配其全部使用 ⇒ 每条到达 use 的路径都已写槽 ✓，包括不经站的路径 ✓）+ **load 放每个使用点** ✓
+  （删掉 per-station 材料 ⇒ 净简化 ✓），并放宽 `ret`（任意操作数 ⇒ store 进结果位 ✓；`z_yield` 操作数视作“站” ✓：
+  零位宽 resume 值下 `return v` 的 `v` 就是 `z_yield` 本体 ✓，当普通值会发悬空引用 ✗）。
+  `br` 进值块**保持原判据** ✓（非站操作数仍拒 ✓；实测泛化会牵连 7 例 ✗，故不做 ✗）。
+  **效果 ✓**：手写 424/424 ✓；矩阵 `pass 102 → 135` ✓（+33 格 ✓），剩余 21 格全部是已登记瓶颈 ✓（无新缺口 ✓）；
+  4 个 `bnd-if-*-spill` 的侥幸正确 ✗ 一并修掉 ✓（旧机制潜伏缺陷 ✓）。详见 `sessions/2026-09-15-evening-leaf-emitter.md` §9 续三 ✓。
   ① loop 整族 + `order-walk`（14 格 ✓）；② `child-ty`（comp 异型站结果 ✓）；③ `yield-value`（resume head ✓）；
   ④ 单臂容器（旧路 `arm-count count=1` ✓）；⑤ 全覆盖后：删 `lowerLeaf` + 旧 comp 面 ⇒ 单一 `FrameLayout` 构造器
   ⇒ 关 `enable_flat_cfg_spike` 复跑全链路 ✓。
