@@ -14432,6 +14432,163 @@ const FlatCfgEmitter = struct {
     }
 };
 
+/// Collect the blocks a flat block hands control to: the label a `z_br` names, both labels of a
+/// `z_condbr`, the dispatch table of a `z_indirectbr`, or simply the next block when the block
+/// runs off its end. A label the pass never laid down contributes no edge.
+fn flatCfgBlockTargets(
+    sema: *const Sema,
+    body: []const Air.Inst.Index,
+    starts: []const u32,
+    label_block: *const std.AutoHashMapUnmanaged(u32, u32),
+    block: u32,
+    gpa: std.mem.Allocator,
+    out: *std.ArrayListUnmanaged(u32),
+) !void {
+    const lo: usize = starts[block];
+    const hi: usize = if (block + 1 < starts.len) starts[block + 1] else body.len;
+    const view = airViewOf(sema);
+    var pos = lo;
+    while (pos < hi) : (pos += 1) {
+        const inst = body[pos];
+        const data = dataOf(sema, inst);
+        switch (tagOf(sema, inst)) {
+            .z_br => {
+                const id = view.extraData(Air.ZBr, data.ty_pl.payload).data.id;
+                if (label_block.get(id)) |target| try out.append(gpa, target);
+                return;
+            },
+            .z_condbr => {
+                const extra = view.extraData(Air.ZCondBr, data.pl_op.payload).data;
+                if (label_block.get(extra.t_id)) |target| try out.append(gpa, target);
+                if (label_block.get(extra.f_id)) |target| try out.append(gpa, target);
+                return;
+            },
+            .z_indirectbr => {
+                const extra = view.extraData(Air.ZIndirectBr, data.pl_op.payload).data;
+                // The dispatch table trails the payload struct inside extra.
+                const ids_start: usize = data.pl_op.payload +
+                    @sizeOf(Air.ZIndirectBr) / @sizeOf(u32);
+                const ids = sema.air_extra.items[ids_start .. ids_start + @as(usize, extra.ids_len)];
+                for (ids) |id| {
+                    if (label_block.get(id)) |target| try out.append(gpa, target);
+                }
+                return;
+            },
+            .ret, .ret_safe, .ret_load, .unreach, .trap => return,
+            else => {},
+        }
+    }
+    // No terminator: control runs into the block that follows.
+    if (block + 1 < starts.len) try out.append(gpa, block + 1);
+}
+
+/// Check one emitted flat body before the pass commits it: every instruction lands exactly once,
+/// and every instruction an operand names is already defined on every road that reaches the use.
+/// The backend reports a broken module without naming the body; declining here keeps the failure
+/// inside the pass, where the caller falls back to the old path.
+fn flatCfgVerifyBody(sema: *Sema, body: []const Air.Inst.Index, gpa: std.mem.Allocator) !bool {
+    if (body.len == 0) return true;
+    var starts: std.ArrayListUnmanaged(u32) = .empty;
+    defer starts.deinit(gpa);
+    var pos_block = try gpa.alloc(u32, body.len);
+    defer gpa.free(pos_block);
+    var label_block: std.AutoHashMapUnmanaged(u32, u32) = .empty;
+    defer label_block.deinit(gpa);
+    const view = airViewOf(sema);
+    // A label opens a block; everything up to the next label belongs to it.
+    try starts.append(gpa, 0);
+    for (body, 0..) |inst, pos| {
+        const tag = tagOf(sema, inst);
+        if (tag == .z_label and pos != 0) try starts.append(gpa, @intCast(pos));
+        const block: u32 = @intCast(starts.items.len - 1);
+        pos_block[pos] = block;
+        if (tag == .z_label) {
+            const id = view.extraData(Air.ZLabel, dataOf(sema, inst).ty_pl.payload).data.id;
+            try label_block.put(gpa, id, block);
+        }
+    }
+    const block_count = starts.items.len;
+    // Every instruction is laid down once: a second copy would hand the backend two definitions
+    // of one value, and its uses would follow whichever copy came first.
+    var seen: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
+    defer seen.deinit(gpa);
+    for (body) |inst| {
+        const entry = try seen.getOrPut(gpa, inst);
+        if (entry.found_existing) {
+            log.debug("flat cfg decline step=emit-verify-duplicate tag={s}", .{@tagName(tagOf(sema, inst))});
+            return false;
+        }
+    }
+    // Dominance, one block at a time: the entry reaches every block except those whose roads all
+    // pass through the block in hand, so a road left open marks a block it does not dominate.
+    var dominates = try gpa.alloc(std.DynamicBitSetUnmanaged, block_count);
+    defer {
+        for (dominates) |*set| set.deinit(gpa);
+        gpa.free(dominates);
+    }
+    var reachable = try std.DynamicBitSetUnmanaged.initEmpty(gpa, block_count);
+    defer reachable.deinit(gpa);
+    var work: std.ArrayListUnmanaged(u32) = .empty;
+    defer work.deinit(gpa);
+    var succ: std.ArrayListUnmanaged(u32) = .empty;
+    defer succ.deinit(gpa);
+    for (dominates, 0..) |*set, dominated| {
+        set.* = try std.DynamicBitSetUnmanaged.initEmpty(gpa, block_count);
+        reachable.unsetAll();
+        work.clearRetainingCapacity();
+        reachable.set(0);
+        try work.append(gpa, 0);
+        var cursor: usize = 0;
+        while (cursor < work.items.len) : (cursor += 1) {
+            const block = work.items[cursor];
+            if (block == dominated) continue; // cut this block's outgoing edges
+            succ.clearRetainingCapacity();
+            try flatCfgBlockTargets(sema, body, starts.items, &label_block, block, gpa, &succ);
+            for (succ.items) |target| {
+                if (reachable.isSet(target)) continue;
+                reachable.set(target);
+                try work.append(gpa, target);
+            }
+        }
+        // What stays out of reach once this block cannot be left is what it dominates.
+        for (0..block_count) |block| {
+            if (!reachable.isSet(block)) set.set(block);
+        }
+    }
+    // Walk every block with the definitions visible at each instruction: the ones in blocks that
+    // dominate it, plus the ones already laid down in the block itself.
+    var visible: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
+    defer visible.deinit(gpa);
+    var walker = RefWalker{ .sema = sema };
+    for (0..block_count) |block| {
+        visible.clearRetainingCapacity();
+        for (body, 0..) |inst, pos| {
+            // A label address is a constant expression, so it stands wherever it is named.
+            if (tagOf(sema, inst) == .z_labeladdr) {
+                try visible.put(gpa, inst, {});
+                continue;
+            }
+            const def_block = pos_block[pos];
+            if (def_block == block) continue;
+            if (!dominates[def_block].isSet(block)) continue;
+            try visible.put(gpa, inst, {});
+        }
+        for (body, 0..) |inst, pos| {
+            if (pos_block[pos] != block) continue;
+            const result = try walker.visit(inst, .{ .verify = &visible });
+            if (!result.ok) {
+                log.debug("flat cfg decline step=emit-verify-dominance tag={s} block={d}", .{
+                    @tagName(tagOf(sema, inst)), block,
+                });
+                return false;
+            }
+            if (tagOf(sema, inst) == .z_label) continue;
+            try visible.put(gpa, inst, {});
+        }
+    }
+    return true;
+}
+
 /// Emit one function from its plan: the prologue (frame access, result pointer, parameter
 /// loads, entry dispatch) lands first, then the recursive walk lays the bodies down. Both run
 /// under the caller's snapshot, so any decline leaves the AIR as it was.
@@ -14936,6 +15093,9 @@ fn flatCfgEmitPlan(
         try writer.appendZLabel(plan.label_count + 1),
         try writer.appendRet(base_refs.yielded_ref),
     });
+    // The body is complete here: check it before the pass commits, so a structural mistake
+    // declines and falls back instead of reaching the backend as a broken module.
+    if (!try flatCfgVerifyBody(sema, z_main.items, gpa)) return false;
     try writer.setMainBody(z_main.items);
     {
         zcu.comp.mutex.lock();

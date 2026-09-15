@@ -325,3 +325,23 @@ LLVM ERROR: Instruction does not dominate all uses!
 * **已回退** ✓（源码 = HEAD ✓，二进制为该源码的缓存构建 ✓，`424/424` + `149/7/0` 仍有效 ✓）。
 * **下次入口（已修正 ✓）**：①先对齐分块口径（laybel 规则 ✓）；②verify 失败时先**干净回滚**（marker 一并清 ✓）再落旧路 ✓，
   否则 verifier 会把“能跑的形状”变成 REJECT ✗。
+
+**2026-09-16 凌晨（续八）：发射端 verifier **已落地且全绿** ✓**
+
+* **落地** ✓：`flatCfgVerifyBody` + `flatCfgBlockTargets` ✓，挂在 `flatCfgEmitPlan` 的 `setMainBody` **之前** ✓。
+  两条不变量：① 同一 Air 指令**只落一次** ✓；② 每条指令的操作数在其所在块里**已被定义**（支配 ✓）。
+* **定位过程（三处 bug 全在 verifier 自身 ✓，发射器无尷 ✓）**：
+  1. **`z_indirectbr` 尾随 id 表起点算错一位** ✗：`payload` 指向 `ZIndirectBr` 本体 ⇒ 表在
+     `payload + @sizeOf(Air.ZIndirectBr)/@sizeOf(u32)` ✓（修 `@intFromEnum` 编译错时顺手把 `+1` 删了 ✗）
+     ⇒ 分派边全错 ⇒ entry 标签块变得“不可达” ✗。
+  2. **支配标记写反** ✗（真根因 ✓）：切掉被考察块的出边后，应当是**不可达**集合 = “被支配” ✓，
+     我标成了**可达**集合 ✗ ⇒ prologue 里的定义被误判为不支配任何块 ✗。
+  3. **`z_labeladdr` 是常量表达式** ✓（`blockaddress` ✓）⇒ 不受支配约束 ✓，加豁免 ✓。
+* **验收** ✓：手写 **424/424** ✓；矩阵 **`149/7/0`** ✓（与基线逐格一致 ✓ ⇒ verifier 未误伤任何 flat 覆盖形状 ✓）；
+  reject **37/37** ✓ + annotation OK ✓ + guard `gaps=0` ✓ + audit `0 findings` ✓；probe = 在册 REJECT ✓。
+* **意义** ✓：今后 flat 发射若产出非法 IR ⇒ **当场 decline + 可归因 tracer** ✓，不再以 LLVM 崩溃收场 ✗
+  ⇒ 续五/续六的 **ⓢ 崩溃面可以安全重试** ✓（预期：CRASH → REJECT（优雅报错 ✓），再逐步改到 pass ✓）。
+  注意 F② 仍成立 ✓：decline 在“flat 独占形状”上 = REJECT ✓ 而非回滚 ✓；对 ⓢ 而言这是**净胜** ✓。
+* **诊断手法沉淀** ✓（可复用）：verifier decline 时，对失败指令**逐个候选 ref 反查**
+  （`RefWalker{.find = candidate}` ✓）并打印 `tag` / `emitted` / `def_block` / `use_block` / 标签 id / 可达性 ✓ ⇒
+  两次就把“模型错”与“发射器丢指令”分开了 ✓（最终证明是前者 ✗）。
