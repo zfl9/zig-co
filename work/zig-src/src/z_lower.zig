@@ -13955,12 +13955,33 @@ fn flatCfgPlanAudit(sema: *const Sema, plan: *const FlatPlan, cfg_survey: *const
     return null;
 }
 
-/// Where a station's result value lands. A `ret` reads the function result location, while a
-/// `br` into a value `block` reads that block's own frame slot.
+/// Where a station's result value lands. A `ret` reads the function result location, a `br`
+/// into a value `block` reads that block's own frame slot, and a store names its destination
+/// directly.
 const MarkerTarget = union(enum) {
     result,
     block: Air.Inst.Index,
+    /// The single consumer is a store of the result, so the store steps aside for the child's
+    /// own write. The instruction is kept because its destination only becomes final after the
+    /// prologue redirects it at a frame slot or the caller's result location.
+    store: Air.Inst.Index,
 };
+
+/// Whether a station result may land in a store's destination instead of through that store.
+/// The child writes at its `ret`, which is where the store would have written, so the two agree
+/// on what the destination holds and on everything read afterwards. A volatile destination
+/// keeps its store, because its write is an observable event with a programmed position. The
+/// destination must carry exactly the child's result type, since the child writes it through
+/// the ABI's `*anyopaque` result pointer.
+fn flatCfgStoreDeliveryOk(pt: Zcu.PerThread, sema: *const Sema, store_inst: Air.Inst.Index, child_r_ty: Type) bool {
+    const zcu = pt.zcu;
+    const air = airViewOf(sema);
+    const dest_ty = air.typeOf(dataOf(sema, store_inst).bin_op.lhs, &zcu.intern_pool);
+    if (dest_ty.zigTypeTag(zcu) != .pointer) return false;
+    const ptr_info = dest_ty.ptrInfo(zcu);
+    if (ptr_info.flags.is_volatile) return false;
+    return Type.fromInterned(ptr_info.child).toIntern() == child_r_ty.toIntern();
+}
 
 /// Live body handle for a survey body id; body 0 is the main body, every other body reads
 /// back through its owner. Returns a handle, never a slice: callers iterate with `cursor()` so
@@ -14000,6 +14021,8 @@ const FlatCfgEmitter = struct {
     site_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, ZSite),
     block_slot: *const std.AutoHashMapUnmanaged(Air.Inst.Index, u32),
     marker_target: *const std.AutoHashMapUnmanaged(Air.Inst.Index, MarkerTarget),
+    /// Stores a station result already filled, so the walk drops them.
+    dropped_store: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     body: std.ArrayListUnmanaged(Air.Inst.Index),
     /// Yield sites whose resume value has no runtime bits, so the resume head can be skipped.
     value_free_yields: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
@@ -14057,8 +14080,8 @@ const FlatCfgEmitter = struct {
     }
 
     /// Pointer a station hands the child for its result: the function result for a `ret`
-    /// consumer, the value block's slot for a `br` consumer, and none for a void body, which
-    /// has no result location at all.
+    /// consumer, the value block's slot for a `br` consumer, the store's destination for a
+    /// store consumer, and none for a void body, which has no result location at all.
     fn deliveryPtr(self: *FlatCfgEmitter, marker: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Ref {
         if (self.result_ptr == null) return null;
         const target = self.marker_target.get(marker) orelse return self.result_ptr.?.ref;
@@ -14069,6 +14092,9 @@ const FlatCfgEmitter = struct {
                 try self.body.append(self.gpa, slot_ptr);
                 break :blk slot_ptr.toRef();
             },
+            // Read now, not at plan time: the prologue has redirected this destination at a
+            // frame slot or the caller's result location, and the child writes straight there.
+            .store => |store_inst| dataOf(self.sema, store_inst).bin_op.lhs,
         };
     }
 
@@ -14077,9 +14103,18 @@ const FlatCfgEmitter = struct {
     /// (yielded) or falls into the done tail. The child writes the shared result location, so
     /// the marker needs no load on this side.
     fn emitStation(self: *FlatCfgEmitter, marker: Air.Inst.Index, after_label: u32, material: ZStationSpill) Zcu.SemaError!bool {
-        const site = self.site_of.get(marker) orelse return false;
-        const cont_id = self.plan.cont_label.get(marker) orelse return false;
-        const child_ty = self.child_ty orelse return false;
+        const site = self.site_of.get(marker) orelse {
+            log.debug("flat cfg decline step=station-site", .{});
+            return false;
+        };
+        const cont_id = self.plan.cont_label.get(marker) orelse {
+            log.debug("flat cfg decline step=station-cont", .{});
+            return false;
+        };
+        const child_ty = self.child_ty orelse {
+            log.debug("flat cfg decline step=station-child", .{});
+            return false;
+        };
         const child_mut_ty_ref = Air.internedToRef((try self.pt.singleMutPtrType(child_ty)).toIntern());
         const child_mut_site_ref = Air.internedToRef((try self.pt.singleMutPtrType(site.child_ty)).toIntern());
         const setup_ptr = try self.writer.appendFieldPtr(child_mut_ty_ref, self.frame_access.casted_idx.toRef(), self.child_slot);
@@ -14172,17 +14207,33 @@ const FlatCfgEmitter = struct {
                 // caller's result location), so the originals carry no code of their own.
                 .alloc, .ret_ptr => {},
                 .block => {
-                    const child_id = self.childBodyId(inst, .block_body) orelse return false;
-                    const block_join = self.plan.after_label.get(inst) orelse return false;
+                    const child_id = self.childBodyId(inst, .block_body) orelse {
+                        log.debug("flat cfg decline step=body-walk-block-body", .{});
+                        return false;
+                    };
+                    const block_join = self.plan.after_label.get(inst) orelse {
+                        log.debug("flat cfg decline step=body-walk-block-join", .{});
+                        return false;
+                    };
                     if (!try self.emitBody(child_id, block_join)) return false;
                     try self.emitLabel(block_join);
                 },
                 .cond_br => {
-                    const then_id = self.childBodyId(inst, .then_body) orelse return false;
-                    const else_id = self.childBodyId(inst, .else_body) orelse return false;
+                    const then_id = self.childBodyId(inst, .then_body) orelse {
+                        log.debug("flat cfg decline step=body-walk-then-body", .{});
+                        return false;
+                    };
+                    const else_id = self.childBodyId(inst, .else_body) orelse {
+                        log.debug("flat cfg decline step=body-walk-else-body", .{});
+                        return false;
+                    };
                     const cond = dataOf(self.sema, inst).pl_op.operand;
                     if (cond.toIndexAllowNone()) |cond_idx| {
-                        if (self.site_of.contains(cond_idx)) return false; // cross-suspend value
+                        // A cross-suspend value would need a load this walk cannot place.
+                        if (self.site_of.contains(cond_idx)) {
+                            log.debug("flat cfg decline step=body-walk-cond-site", .{});
+                            return false;
+                        }
                     }
                     const branch = try self.writer.appendZCondBr(cond, self.plan.body_label.items[then_id], self.plan.body_label.items[else_id]);
                     try self.body.append(self.gpa, branch);
@@ -14203,8 +14254,14 @@ const FlatCfgEmitter = struct {
                 // A yield parks the actor at the static exit tail after recording the
                 // continuation; the driver re-enters it through the pc dispatch.
                 .z_yield => {
-                    const cont_id = self.plan.cont_label.get(inst) orelse return false;
-                    if (!self.value_free_yields.contains(inst)) return false;
+                    const cont_id = self.plan.cont_label.get(inst) orelse {
+                        log.debug("flat cfg decline step=body-walk-yield-cont", .{});
+                        return false;
+                    };
+                    if (!self.value_free_yields.contains(inst)) {
+                        log.debug("flat cfg decline step=body-walk-yield-value", .{});
+                        return false;
+                    }
                     const material = self.takeStationSpill();
                     const resume_addr = try self.writer.appendZLabelAddr(cont_id, self.base_refs.usize_ref);
                     const pc_offset = try self.writer.appendSub(resume_addr.toRef(), self.frame_access.base_idx.toRef());
@@ -14224,14 +14281,20 @@ const FlatCfgEmitter = struct {
                     if (!self.isVoidInst(target_block)) {
                         if (br_data.operand.toIndexAllowNone()) |operand_idx| {
                             // A station wrote this block's slot; another value would need a copy.
-                            if (!self.site_of.contains(operand_idx)) return false;
+                            if (!self.site_of.contains(operand_idx)) {
+                                log.debug("flat cfg decline step=body-walk-br-source", .{});
+                                return false;
+                            }
                         } else {
                             const slot_ptr = try self.blockPtr(target_block);
                             const store = try self.writer.appendStore(slot_ptr.toRef(), br_data.operand);
                             try self.body.appendSlice(self.gpa, &.{ slot_ptr, store });
                         }
                     }
-                    const target = self.plan.after_label.get(target_block) orelse return false;
+                    const target = self.plan.after_label.get(target_block) orelse {
+                        log.debug("flat cfg decline step=body-walk-br-join", .{});
+                        return false;
+                    };
                     try self.body.append(self.gpa, try self.writer.appendZBr(target));
                     return true;
                 },
@@ -14246,15 +14309,27 @@ const FlatCfgEmitter = struct {
                         if (self.site_of.contains(operand_idx)) {
                             // The station wrote the result location directly.
                         } else if (tagOf(self.sema, operand_idx) == .block and !self.isVoidInst(operand_idx)) {
-                            const result_ptr = self.result_ptr orelse return false;
+                            const result_ptr = self.result_ptr orelse {
+                                log.debug("flat cfg decline step=body-walk-ret-result", .{});
+                                return false;
+                            };
                             const block_ty = dataOf(self.sema, operand_idx).ty_pl.ty.toType();
                             const slot_ptr = try self.blockPtr(operand_idx);
                             const load = try self.writer.appendLoad(Air.internedToRef(block_ty.toIntern()), slot_ptr.toRef());
                             const store = try self.writer.appendStore(result_ptr.ref, load.toRef());
                             try self.body.appendSlice(self.gpa, &.{ slot_ptr, load, store });
-                        } else return false;
+                        } else {
+                            // A definition from an earlier segment would not dominate this one
+                            // (the resume edge enters at the continuation), so the operand must
+                            // be a station delivery, a value block, or a same-segment value.
+                            log.debug("flat cfg decline step=body-walk-ret-operand", .{});
+                            return false;
+                        }
                     } else {
-                        const result_ptr = self.result_ptr orelse return false;
+                        const result_ptr = self.result_ptr orelse {
+                            log.debug("flat cfg decline step=body-walk-ret-result", .{});
+                            return false;
+                        };
                         const store = try self.writer.appendStore(result_ptr.ref, operand);
                         try self.body.append(self.gpa, store);
                     }
@@ -14275,13 +14350,23 @@ const FlatCfgEmitter = struct {
                         const unwrapped = airViewOf(self.sema).unwrapSwitch(inst);
                         var case_iter = unwrapped.iterateCases();
                         while (case_iter.next()) |switch_case| {
-                            if (switch_case.ranges.len != 0) return false; // range cases are another slice
-                            const case_body = self.childBodyIdAux(inst, .case_body, switch_case.idx) orelse return false;
+                            // Range cases are another slice.
+                            if (switch_case.ranges.len != 0) {
+                                log.debug("flat cfg decline step=body-walk-switch-range", .{});
+                                return false;
+                            }
+                            const case_body = self.childBodyIdAux(inst, .case_body, switch_case.idx) orelse {
+                                log.debug("flat cfg decline step=body-walk-switch-case", .{});
+                                return false;
+                            };
                             try case_body_ids.append(self.gpa, case_body);
                             try case_item_counts.append(self.gpa, @intCast(switch_case.items.len));
                             try case_items.appendSlice(self.gpa, switch_case.items);
                         }
-                        else_body_id = self.childBodyIdAux(inst, .switch_else, 0) orelse return false;
+                        else_body_id = self.childBodyIdAux(inst, .switch_else, 0) orelse {
+                            log.debug("flat cfg decline step=body-walk-switch-else", .{});
+                            return false;
+                        };
                     }
                     var switch_operand = dataOf(self.sema, inst).pl_op.operand;
                     if (switch_operand.toIndexAllowNone()) |operand_idx| {
@@ -14294,6 +14379,7 @@ const FlatCfgEmitter = struct {
                             try self.body.appendSlice(self.gpa, &.{ slot_ptr, load });
                             switch_operand = load.toRef();
                         } else if (tagOf(self.sema, operand_idx) != .arg) {
+                            log.debug("flat cfg decline step=body-walk-switch-operand", .{});
                             return false;
                         }
                     }
@@ -14319,22 +14405,36 @@ const FlatCfgEmitter = struct {
                     if (!try self.emitBody(else_body_id, join)) return false;
                     return true;
                 },
+                // A store whose value a station already delivered into that destination: the
+                // child wrote it, so the store itself carries no code.
+                .store, .store_safe => {
+                    if (!self.dropped_store.contains(inst)) try self.body.append(self.gpa, inst);
+                },
                 else => {
                     // A container this slice does not lay down (loop/try and friends) would
                     // leave its child body unattached; the alloc-likes and markers need their
                     // own framing. Every other value instruction keeps the source position
                     // (the operand rewriter already points it at its storage).
-                    if (flatCfgContainerTag(tagOf(self.sema, inst))) return false;
+                    if (flatCfgContainerTag(tagOf(self.sema, inst))) {
+                        log.debug("flat cfg decline step=body-walk-container tag={s}", .{@tagName(tagOf(self.sema, inst))});
+                        return false;
+                    }
                     switch (tagOf(self.sema, inst)) {
                         .repeat, .trap, .unreach, .inferred_alloc, .inferred_alloc_comptime,
                         .z_spawn, .z_resume, .z_cancel, .z_task, .z_task_ty,
-                        => return false,
+                        => {
+                            log.debug("flat cfg decline step=body-walk-tag tag={s}", .{@tagName(tagOf(self.sema, inst))});
+                            return false;
+                        },
                         else => try self.body.append(self.gpa, inst),
                     }
                 },
             }
         }
-        const target = join orelse return false;
+        const target = join orelse {
+            log.debug("flat cfg decline step=body-walk-no-join", .{});
+            return false;
+        };
         try self.body.append(self.gpa, try self.writer.appendZBr(target));
         return true;
     }
@@ -14477,10 +14577,15 @@ fn flatCfgEmitPlan(
     defer value_blocks.deinit(gpa);
     var block_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
     defer block_slot.deinit(gpa);
-    // Each station result lands either in the function result location (a `ret` reads it) or
-    // in a value block's own slot (a `br` does); any other consumer would need to rematerialize.
+    // Each station result lands in the function result location (a `ret` reads it), in a value
+    // block's own slot (a `br` does), or in a store's destination (which the store then steps
+    // aside for); any other consumer would need to rematerialize.
     var marker_target: std.AutoHashMapUnmanaged(Air.Inst.Index, MarkerTarget) = .empty;
     defer marker_target.deinit(gpa);
+    // Stores a station result already filled, so the walk drops them instead of overwriting the
+    // delivered value with the register one.
+    var dropped_store: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
+    defer dropped_store.deinit(gpa);
     {
         var marker_it = site_of.keyIterator();
         while (marker_it.next()) |marker| {
@@ -14494,6 +14599,9 @@ fn flatCfgEmitPlan(
                     const operand_ref: Air.Inst.Ref = switch (tag) {
                         .br => dataOf(sema, inst).br.operand,
                         .ret, .ret_safe => dataOf(sema, inst).un_op,
+                        // Only the stored value counts: a result used as the address of a store
+                        // names no destination to deliver into.
+                        .store, .store_safe => dataOf(sema, inst).bin_op.rhs,
                         else => continue,
                     };
                     const operand_idx = operand_ref.toIndexAllowNone() orelse continue;
@@ -14502,19 +14610,28 @@ fn flatCfgEmitPlan(
                     target = switch (tag) {
                         .br => .{ .block = dataOf(sema, inst).br.block_inst },
                         .ret, .ret_safe => .result,
+                        .store, .store_safe => .{ .store = inst },
                         else => unreachable,
                     };
                 }
             }
             // A void station has nothing to deliver, so an unconsumed one is fine; any other
             // station needs exactly one consumer, which is what locates the delivery.
-            const marker_void = (site_of.get(marker.*).?).child_r_ty.toIntern() == .void_type;
-            if (uses == 0 and marker_void) continue;
+            const marker_site = site_of.get(marker.*).?;
+            if (uses == 0 and marker_site.child_r_ty.toIntern() == .void_type) continue;
             if (uses != 1) {
                 log.debug("flat cfg decline step=marker-use count={d}", .{uses});
                 return false;
             }
-            try marker_target.put(gpa, marker.*, target.?);
+            const resolved = target.?;
+            if (resolved == .store) {
+                if (!flatCfgStoreDeliveryOk(pt, sema, resolved.store, marker_site.child_r_ty)) {
+                    log.debug("flat cfg decline step=marker-use store-shape", .{});
+                    return false;
+                }
+                try dropped_store.put(gpa, resolved.store, {});
+            }
+            try marker_target.put(gpa, marker.*, resolved);
         }
         for (cfg_survey.bodies.items, 0..) |_, body_id| {
             const members = flatCfgBodyRef(sema, &cfg_survey, @intCast(body_id)) orelse continue;
@@ -14816,6 +14933,7 @@ fn flatCfgEmitPlan(
         .site_of = &site_of,
         .block_slot = &block_slot,
         .marker_target = &marker_target,
+        .dropped_store = &dropped_store,
         .body = z_main,
         .value_free_yields = &value_free_yields,
         .spill = spill_mat.items,
