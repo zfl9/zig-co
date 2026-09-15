@@ -13766,6 +13766,16 @@ const FlatCfgEmitter = struct {
         return null;
     }
 
+    /// Switch containers table one body per case (`aux_data` = case index) plus the else
+    /// body, so the case bodies need the index in the lookup.
+    fn childBodyIdAux(self: *FlatCfgEmitter, owner: Air.Inst.Index, slot: CfgSurvey.Slot, aux: u32) ?u32 {
+        for (self.cfg_survey.bodies.items, 0..) |info, body_id| {
+            const candidate = info.owner orelse continue;
+            if (candidate == owner and info.slot == slot and info.aux_data == aux) return @intCast(body_id);
+        }
+        return null;
+    }
+
     fn membersOf(self: *FlatCfgEmitter, body_id: u32) ?[]const Air.Inst.Index {
         if (body_id == 0) return airViewOf(self.sema).getMainBody();
         const members = surveyBodyMembers(self.sema, self.cfg_survey, body_id) orelse return null;
@@ -13921,6 +13931,62 @@ const FlatCfgEmitter = struct {
                         try self.body.append(self.gpa, store);
                     }
                     try self.body.append(self.gpa, try self.writer.appendZBr(self.done_id));
+                    return true;
+                },
+                .switch_br, .loop_switch_br => {
+                    // Collect the case plan first: emitting appends to `air_extra`, which would
+                    // move the switch's borrowed item slices.
+                    var case_body_ids: std.ArrayListUnmanaged(u32) = .empty;
+                    defer case_body_ids.deinit(self.gpa);
+                    var case_item_counts: std.ArrayListUnmanaged(u32) = .empty;
+                    defer case_item_counts.deinit(self.gpa);
+                    var case_items: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
+                    defer case_items.deinit(self.gpa);
+                    var else_body_id: u32 = undefined;
+                    {
+                        const unwrapped = airViewOf(self.sema).unwrapSwitch(inst);
+                        var case_iter = unwrapped.iterateCases();
+                        while (case_iter.next()) |switch_case| {
+                            if (switch_case.ranges.len != 0) return false; // range cases are another slice
+                            const case_body = self.childBodyIdAux(inst, .case_body, switch_case.idx) orelse return false;
+                            try case_body_ids.append(self.gpa, case_body);
+                            try case_item_counts.append(self.gpa, @intCast(switch_case.items.len));
+                            try case_items.appendSlice(self.gpa, switch_case.items);
+                        }
+                        else_body_id = self.childBodyIdAux(inst, .switch_else, 0) orelse return false;
+                    }
+                    var switch_operand = dataOf(self.sema, inst).pl_op.operand;
+                    if (switch_operand.toIndexAllowNone()) |operand_idx| {
+                        if (self.carriesResult(operand_idx)) {
+                            // The value `block` above holds the operand in the shared result
+                            // location, so the comparison reads it back.
+                            const load = try self.writer.appendLoad(Air.internedToRef(self.result_ty.toIntern()), self.result_ptr.ref);
+                            try self.body.append(self.gpa, load);
+                            switch_operand = load.toRef();
+                        } else if (tagOf(self.sema, operand_idx) != .arg) {
+                            return false;
+                        }
+                    }
+                    var item_cursor: usize = 0;
+                    for (case_body_ids.items, case_item_counts.items) |case_body, count| {
+                        const case_label = self.plan.body_label.items[case_body];
+                        for (case_items.items[item_cursor..][0..count]) |item| {
+                            const cmp = try self.writer.appendCmpEq(switch_operand, item);
+                            const miss_label = self.next_label;
+                            self.next_label += 1;
+                            try self.body.appendSlice(self.gpa, &.{
+                                cmp,
+                                try self.writer.appendZCondBr(cmp.toRef(), case_label, miss_label),
+                            });
+                            try self.emitLabel(miss_label);
+                        }
+                        item_cursor += count;
+                    }
+                    try self.body.append(self.gpa, try self.writer.appendZBr(self.plan.body_label.items[else_body_id]));
+                    for (case_body_ids.items) |case_body| {
+                        if (!try self.emitBody(case_body, join)) return false;
+                    }
+                    if (!try self.emitBody(else_body_id, join)) return false;
                     return true;
                 },
                 else => return false,
