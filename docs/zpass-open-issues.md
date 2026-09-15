@@ -511,6 +511,14 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
   **pass 31→76**，`tests/` 423/423 Debug+ReleaseFast、crash=0、reject 37/37、bug 31、probe 1 不变。
   仅剩 `loop-body` 整族（回边 + 可变局部 store/load）与类型缺口。细节见
   `docs/discussions/2026-09-14-flat-cfg-spike.md` §1.13–§1.18。
+* **分支收敛 + 类型缺口根因（2026-09-15 晚，用户指令）**：改为**主干开发** —— `wip-flat-cfg-spike` 并入
+  `master`（合并提交 `931aaa33`，含 S0 帧布局 / 前导材料 / 发射 verifier / 计划层 / 递归发射器全部代码），
+  `wip-load-tail-arm`、`z-pass`、`wip-drain-*` 本地与远端一并删除，**仅保留 `master`**；`enable_flat_cfg_spike`
+  仍是安全门。类型缺口根因已定位：**result-location 协议**（聚合字面量返回时 AstGen 产 `ret_ptr` + 载入用
+  `ret_load`，而非 `ret`/`ret_safe`）不在 leaf 末指令白名单（`z_lower.zig:2443-2445`）⇒ 整个 z_fn 静默不落地 ⇒
+  `z_yield marker reached codegen`；且计划层已把 `z_yield` 当 suspend site（`flatCfgPlanBuild`），但发射器
+  `flatCfgEmitPlan` 只给 `z_call` 填 `site_of` ⇒ 缺口实为“统一发射器缺 leaf 半边”，按
+  `unified-frame-and-lowering.md` §0/§3/§7 应在共享投递层一次实现（不往旧 `lowerLeaf` 打补丁）。
 * **前置事实（S0 已完成并验收，2026-09-15）**：帧布局三处构造收敛 + 角色访问器（`FrameLayout`）；
   前导**材料**四函数共用（`emitFrameAccess` / `emitParamLoad` / `emitResultPointer` / `emitEntryDispatch`）；
   “一条前导 + 三开关”**被证伪** —— 参数重写 walker 拒绝未知 tag（`z_indirectbr` 会触发 `gateFail`），
