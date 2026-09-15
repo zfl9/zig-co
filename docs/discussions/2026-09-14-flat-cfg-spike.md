@@ -441,6 +441,62 @@ survey 假定“函数尾部有一个顶层 `ret`”作为结果投递点；该�
 矩阵 31/125/0 = 基线）⇒ 标签 + 边数据对整个形状空间完备。边检查非空跑：`block-break--*`（14 格，
 含 `br`）与 `loop-body--*`（14 格，含 `repeat`）均在探针覆盖内且通过。Part 19 现 ~160 行。
 
+#### 1.15 S2 发射器配方（2026-09-15 侦察定稿）
+
+计划层已完备（体 + 容器 join + 挂起点 + 全部边，§1.14.1）。剩下的发射器本体照下面的配方逐条落地；所有行号是
+侦察时的锚点，供比对而非硬编码。
+
+**标签 id 空间**：`0` = 主体入口（同时是 pc 基址 `z_labeladdr(0)`）；`1..N` = 挂起点（每站一个续接标签，
+即 `plan.cont_label`）；`N+1` = EXIT，`N+2` = DONE（沿用叶子/comp 的 id 约定 `[2 652,2653]`）；体标签 / join
+标签用 plan 已分配的空闲 id。`dispatch_ids = [0] ++ cont_labels`（pc 只可能是 0 或续接 id，EXIT/DONE 不是
+pc 目标）。**所有进入 `dispatch_ids`/`z_br`/`z_condbr` 的 id 必须各有一个 `z_label` 发射**（`zGetLabelBlock`
+只认已发射标签）。
+
+**帧**（`FrameLayout` S0 角色 API）：`pc` → 用户参数（`appendParam`）→ `child(max_child_ty)`
+（`appendChild`）→ carriers `{frame,task,result}`（`appendCarriers`，三个 `*anyopaque`/`?*anyopaque` 槽）
+→ spill 槽（`appendSpillLike`）。非 void 站的子结果走 prologue `alloc`（`appendInstIndex(.alloc,
+*child_r_ty)`），不占专用槽。建好后 `zcu.frame_ty_of.put` 对 `func_index` 与 `owner_nav` 各注册一份
+（与 `plantPrepare:10380` 同规）。
+
+**前导**（照 `plantPrepare:9506` 顺序）：(1) passthrough（`arg`/`dbg*`/`save_err_return_trace_index`）先入
+`z_main`；(2) `emitFrameAccess` → `{casted, pc_ptr, base}`，`z_main += {casted, base}`（pc_ptr 只在非 arm
+形状入体）；(3) 非 void R：`emitResultPointer` → `z_main += insts`；(4) 非 void 站的 prologue alloc：每站
+`appendInstIndex(.alloc, *child_r_ty)` 写入 `site.alloc`，`z_main += alloc`；(5) `plantPreconditionViolation`
+自检（站切法前提，须在 alloc 合成之后）；(6) 参数改写：每用户 `.arg` → `emitParamLoad` + `RefWalker.replace`；
+(7) 派发：`emitEntryDispatch(writer, pc_ptr, base, u32_ref, usize_ref, dispatch_ids)` → `z_main += insts`，
+随后 `z_label(0)`。
+
+**体/区发射**：按 plan 体序；每体在 `plan.body_label[b]` 放 `z_label`；成员顺序发射，遇容器处按
+`plan.after_label[c]` 切区。终结子：`.br`→`z_br(after_label[br.block_inst])`；`.repeat`→
+`z_br(body_label[loop_body_of[repeat.loop_inst]])`；`.cond_br`→`z_condbr(cond, body_label[then],
+body_label[else])`；`.ret`/`.ret_safe`→（非 void）`load result_ptr` + `store` + `z_br(DONE)`。容器体自身不在父体
+发射（其内容在它自己的体里；`block`/`loop`/`switch_br`/`try` 指令本身不产生代码）。
+
+**站切法**（照 `plantFlatSegments:10797-10880` 的 R 头 / R 尾，逐条同序）：
+
+- **R 头**：`z_label(cont)`；`frame = bitcast(frame_ptr)`；`base = z_labeladdr(0)`；跨 suspend 的 spill 参数从
+  `spillSlot(spill_base, idx)` 载回并 `RefWalker.replace`；`child_ptr = fieldptr(frame, child_slot)`；
+  `child_typed = bitcast(*max_child_ty)`；`child_any = bitcast(anyopaque_ptr)`；每个参数从
+  `fieldptr(child_typed, 1+pos)` 载回、替换入 `call_args`；非 void：`result_any = bitcast(anyopaque_ptr,
+  site.alloc)` / `result_opt = wrap_optional`，否则 `null_opt`；`call = compChildCall(callee, call_args,
+  task_arg, child_any, result_opt)`；`cmp = cmp_eq(call, yielded)`。
+- **R 尾**：`resume_addr = z_labeladdr(cont)`；`pc_offset = sub(resume_addr, base)`；`trunc u32`；
+  `pc_field = fieldptr(frame, pc)`；`store`；非 void 且该站结果有 spill：`load site.alloc` + `store spillSlot`；
+  `z_condbr(cmp, EXIT, next)`，`next` = 本体的 ret 处理区标签（本站直接返回则 = 该体的 ret 区）。
+- **投递**（`arm_site.delivers`）：函数结果指针直接交给子任务，R 尾不载结果、臂体不 store（子任务写结果位置）。
+
+**接线（事务化）**：`lowerCompPlant` 顶部 `if (enable_flat_cfg_spike) { try flatCfgSpikePlanProbe(...);
+var snap = try ZSnapshot.capture(sema); defer snap.release(sema); if (try flatCfgEmitPlan(pt, func_index,
+sema)) return true; snap.restore(sema); dropFrameKeys(pt, func_index); }`，再入既有流水线；失败必须完全回退
+（未支持形状零影响）。
+
+**首版范围**（保证可绿）：仅 `cond_br`(then/else) + 每臂一投递站 + 每臂 `ret <marker>`；无 loop/switch/try、
+无跨 suspend 值（无 spill）、无 cancel；R 非 void 或 void。其余形状 `return false`。
+
+**待侦察的未知**（写代码时验证）：`zGetLabelBlock` 对标签发射先后是否有约束；无 cancel 时 EXIT/DONE 尾
+（`plantDoneSegmentGuard`）是否必需；`max_child_ty` 的 union 槽共享规则（"slots take max sizing"）在单站时
+是否退化为站点自身类型。
+
 ---
 
 ## 2. 设计（S1′ 阶段的发射器；其前置 S0 见 §1.6）
@@ -567,3 +623,9 @@ cont_label:                                                              // R �
   矩阵 `python3 work/tools/gen-shape-matrix.py gen|run|report|metrics` ✓（语料 `tests-gen/` 已 gitignore ✓）；
   **注意** ✓：spike 分支的 build 会覆盖 `build/stage3/bin/zig`（当前含 spike 改动 ✓）
   ⇒ 若要回 master 做事，**先回 master 重新 build** ✓。
+
+* **接力卡更新（2026-09-15 下午）** ✓：S2 计划层**收尾** —— §1.14.1 边解析落地（`after_label` /
+  `loop_body_of` + 边审计，`tests/` 200 探针 + 矩阵 156/156，audit 失败 0），提交 `b19dfba4`
+  （spike）/ `29aca20b`（master 文档）。剩余工作 = **S2 发射器本体**，精确配方见 **§1.15**（帧 / 前导 /
+  标签 id 空间 / 站切法 R 头 R 尾 / 事务化接线 / 首版范围）。下一步照 §1.15 写 `flatCfgEmitPlan`，
+  首靶 `if-both-arms-return--u32`，验收链同上。
