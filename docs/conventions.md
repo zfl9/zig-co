@@ -81,6 +81,9 @@
   否则报 `HARNESS-ACCOUNTING-ERROR` 并 exit 1。
 - **矩阵规模按改动面匹配**：纯注释/单用例改动用 keyword 过滤子集即可
   （如 `./work/run-reject.sh` 只跑 tests-reject 组）；**全量矩阵只留给机制改动**（Sema/PerThread 等核心改动收口）。
+- **模式频率（2026-09-15 定稿）**：日常验证**只跑 Debug**（上面四个 `run-*.sh` 的默认模式）；
+  `-OReleaseFast`（`ZIG_CO_ZFLAGS=-OReleaseFast ./work/run-tests.sh`）**只在里程碑跑**——
+  并入主干、大切片落地、最终评估前。每次改动都双模式太慢，收益集中在机制收口处。
 - 历史：V86 前双矩阵（`--llvm`/`--x86_64`，`work/probe/`）已废除，C 后端仅 bootstrap 用，`work/ztest.sh` 已删（见 `docs/patches/` 与 `docs/discussions/2026-08-31-backend-slim-v86.md`）。
 
 ## 2.5 脚本复用纪律（2026-09-05 定稿：禁止重复造轮子）
