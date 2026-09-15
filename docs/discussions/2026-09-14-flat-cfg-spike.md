@@ -279,6 +279,44 @@ emitFramePrologue(ctx, .{ .dispatch = bool, .carriers = bool, .result = bool })
 
 **若抽不动** ✓：记录“第几处开始出现形状判定与地址算术交织” ✓ ⇒ 触发 §6 放弃判据 ✓。
 
+## 1.11 S0 增量 3 实测：槽位算术收敛 + 前导材料共用 ✓（2026-09-15）
+
+**做了什么**（仍只搬代码、不改判定 ✓）：
+
+* (a) `FrameLayout` 承担语义 ✓：新增角色 API `appendPc / appendParam / appendVar / appendChild /
+  appendCarriers / appendSpillLike` + 访问器 `varBase / childSlot / carrierFrame|Task|Result /
+  spillBase`，并加组序断言（阶段只能前进）✓；`lowerLeaf` / `lowerCompLoopBodyFast` / `plantPrepare`
+  的角色方法化 ✓ 后，`var_base = 1 + user_count`、`child_slot = ...`、`carrier_* = child_slot + 1..3`、
+  `spill_base = ...` 全部消失 ✓（空 var 组仍有确定基址：`pc_end + param_count` ✓）。
+* (b) 前导**材料**共用 ✓：新增 `emitFrameAccess`（casted/pc_ptr/base ✓）、`emitParamLoad`
+  （槽指针 + load ✓）、`emitResultPointer`（`?*anyopaque` 拆包 + cast `*R` ✓）、
+  `emitEntryDispatch`（pc load/intcast/add/indirectbr ✓），三处（leaf / 直路 / 主路）全部改走这四个函数 ✓。
+
+**未做什么（可抽性证据 ✓）**：doc 原提议的**单条** `emitFramePrologue`（三个开关）**没做** ✗，原因是
+顺序约束：`RefWalker.visit` 对不认识的 tag 返回 `ok=false`（`z_lower.zig` 注释 "anything unknown returns
+ok=false"）⇒ 参数重写 walker **必须**在其 load 合成之后、**分派材料合成之前**运行 ✗（否则主路 walker 撞上
+`z_indirectbr`，`gateFail` 直接 ICE）✓；主路在参数装载/结果指针之间还夹着“站 alloc 合成 + 站参数同步”
+的形状驱动工作 ✓。⇒ 前导材料是形状无关的 ✓，但**合成顺序与重写顺序纠缠** ✗；真正共用的发射器需要
+“计划先行、发射在后”的两段式（即 S1′ 的计划 IR 问题 ✓）。
+
+**验收**（行为等价 ✓）：
+
+| 项 | 结果 |
+|---|---|
+| `ast-check` | OK ✓ |
+| build | BUILD OK ✓ |
+| `tests/` Debug | **423/423** ✓ `crash=0` ✓ |
+| `tests/` ReleaseFast | **423/423** ✓ `crash=0` ✓ |
+| 形状矩阵（156 例） | `pass=31 reject=125 crash=0` ✓ = 基线逐格一致 ✓ |
+| `tests-reject/` | 37/37 ✓ `gaps=0` ✓ |
+| `tests-bug/` | `reject=30 runfail=1`（`cancel-defer-unwind` 预期 ✓）|
+
+**对路线的影响** ✓：S0 产出 = ①帧布局层已收敛（§1.9 ✓）②前导材料层已共用（本节 ✓）③“一条前导三个开关”
+被证伪为顺序纠缠 ✗ ⇒ 增量 4 的统一发射器必须自带计划（两段式 ✓）；若拍板不做计划层 ⇒ 触发 §6 放弃判据转
+维度级机制 ✓。
+
+---
+
 ## 2. 设计（S1′ 阶段的发射器；其前置 S0 见 §1.6）
 
 ### 2.1 扁平化（新代码，`Part 19 (spike)`）
@@ -373,25 +411,26 @@ cont_label:                                                              // R �
 
 ---
 
-## 7. 接力卡（2026-09-15 通宵结束；下次接手从这里开始 ✓）
+## 7. 接力卡（2026-09-15 上午增量 3 完成；下次接手从这里开始 ✓）
 
-* **分支** ✓：`wip-flat-cfg-spike` = `8409d53a`（两个重构提交 ✓ + 本文件 ✓）；`master` = `20cd54ef`（仅文档 ✓）。
+* **分支** ✓：`wip-flat-cfg-spike` = `53788b2c`（增量 3 两个提交 ✓ + 本文件 ✓）；`master` = 同步本文件的
+  文档提交（S0 代码只在 spike 分支 ✓）。
   * 本分支**只放 throwaway 代码** ✓；**文档归 master** ✓ ⇒ 本文件的新增段需 cherry-pick 回 master ✓。
-* **现状** ✓：S0 **增量 1–2 已完成并验收**（见 §1.9 ✓）：`FrameLayout` + 三处构造点收敛 ✓；
-  全量 423 双模式 ✓ + 矩阵与基线一致 ✓ + reject 全绿 ✓。
-* **下一步（S0 增量 3）** ✓：
-  1. 把槽位算术（`var_base` / `child_slot` / `carrier_frame|task|result` / `spill_base` ✓）从 `plantPrepare`
-     收进 `FrameLayout`（命名访问器 ✓，去掉散落的 `+1/+2/+3` ✓）；
-  2. 抽 `emitFramePrologue`（A2 `casted`/`pc_ptr`/`base` ✓）＋ 结果指针派生（A4 ✓）＋ 参数装载（A5 ✓）
-     ＋ dbg / done-pc / pc 装载（A7 ✓）⇒ 让 **leaf 与 comp 共用** ✓；
-  3. 每步的验收链 ✓：`ast-check` → `build.sh` → Debug 423 → ReleaseFast 423 → 矩阵 →（必要时）reject ✓；
-     **行为等价是唯一判据** ✓（范围纪律见 unified 文档 §0.1 ✓）。
-* **增量 4（原 S1′）** ✓：统一发射器（体标签 + 续接标签 + 结构跳转降级 + 站切法 ✓）；
-  验收面 = 矩阵 if 族 56 格 ✓ + 手写 423 例 ✓；度量 = 绿格数 / `metrics.tsv` / 可删旧形状行数 ✓。
-* **放弃判据**（§6 ✓）：若抽前导时确认“确实无法分离”（例如多处编译期分支与形状判定交织 ✓）⇒
-  记录证据 ⇒ 拍板走维度级机制 ✓、丢弃本分支 ✓。
-* **环境 / 陷阱** ✓：`./work/build.sh`（≈3.5 min ✓）、`./zig ast-check work/zig-src/src/z_lower.zig` ✓、
+* **现状** ✓：S0 **增量 1–3 已完成并验收** ✓：`FrameLayout` 三处构造收敛（§1.9 ✓）＋ 角色访问器
+  收敛槽位算术（§1.11a ✓）＋ 前导材料四函数共用（§1.11b ✓）；全量 423 双模式 + 矩阵 31/125/0 + reject + bug
+  与水位一致 ✓。
+* **S0 可抽性结论** ✓（§1.11 ✓）：前导**材料**形状无关、可共用 ✓；“**一条前导 + 三个开关**”不成立 ✗ ——
+  参数重写 walker 必须在合成顺序中间运行（未知 tag 返回 `ok=false`，`z_indirectbr` 会触发 `gateFail`）✓。
+* **下一步（拍板点 D9）**：
+  1. **原 S1′（两段式计划）** ✓：统一发射器 = 先产“体标签 + 续接标签 + 站切法计划”再统一发射 ✓
+     （预算 ~400–700 行 ✓）；验收面 = 矩阵 if 族 56 格 + 手写 423 例 ✓；度量 = 绿格数 / `metrics.tsv` /
+     可删旧形状行数 ✓；
+  2. **或转维度级机制**（§6 ✓）：类型维度统一（交付按尺寸走帧槽、void 跳过）+ 发射端 verifier +
+     矩阵驱动逐族收敛 ✓ ⇒ 丢弃本分支 ✓。
+* **每步验收链** ✓：`ast-check` → `build.sh` → Debug 423 → ReleaseFast 423 → 矩阵 →（必要时）reject ✓；
+  **行为等价是唯一判据** ✓（范围纪律见 unified 文档 §0.1 ✓）。
+* **环境 / 陷阱** ✓：`./work/build.sh`（≈4 min ✓）、`./zig ast-check work/zig-src/src/z_lower.zig` ✓、
   `./work/run-tests.sh`（`ZIG_CO_ZFLAGS=-OReleaseFast` 切模式 ✓）、`./work/run-reject.sh` ✓、
-  矩阵 `python3 work/tools/gen-shape-matrix.py run|report|metrics` ✓；
+  矩阵 `python3 work/tools/gen-shape-matrix.py gen|run|report|metrics` ✓（语料 `tests-gen/` 已 gitignore ✓）；
   **注意** ✓：spike 分支的 build 会覆盖 `build/stage3/bin/zig`（当前含 spike 改动 ✓）
   ⇒ 若要回 master 做事，**先回 master 重新 build** ✓。
