@@ -307,3 +307,21 @@ LLVM ERROR: Instruction does not dominate all uses!
 * **正确的下一步（结论 ✓）**：先落**发射端 verifier**（不用等 L 级重构 ✓）——至少两条不变量：
   ①同一 Air 指令不得出现在两个 body；②每条指令的全部操作数在其所在块里已被定义（支配 ✓）。
   有了它，本轮这种“发射成功但 IR 非法”会变成**当场 decline + 可归因 tracer** ✓，而不是 LLVM 崩溃 ✗；然后再重试 ⓢ ✓。
+
+**2026-09-15 深夜（续七）：发射端 verifier 首版（已实现 ✓，已回退 ✗，两个硬发现 ✓）**
+
+* **已实现** ✓（`flatCfgVerifyBody` + `flatCfgBlockTargets` ✓，挂在 `flatCfgEmitPlan` 的 `setMainBody` **之前** ✓）：
+  ①同一 Air 指令不得落两次 ✓；②每条指令的操作数在其分块里已被定义 ✓（从 entry 逐块 BFS，切掉被考察块的出边即得“不支配”集合 ✓）。
+* **实测** ✗：手写 **423/1** —— `leaf-aggregate-result-yield` 由 pass 变 **REJECT** ✗；tracer 确证是我的检查点火 ✓：
+  `zassert: dangling operand ref %20` + `flat cfg decline step=emit-verify-dominance tag=sub block=1` ✓；
+  而该函数的 flat body **LLVM 本来是接受的** ✓ ⇒ **误判** ✓（模型比 LLVM 严 ✗），故已回退 ✓。
+* **硬发现 ①（verifier 模型与后端不一致 ✓）**：我的分块规则是“**凡 label 即开新块**” ✗，
+  而后端 `airZLabel` 只在“当前块已终结”时才新开块 ✓（否则 label 只是同一块里的一个跳转目标 ✓）
+  ⇒ 两者对同一体得到**不同的 CFG** ✗。verifier 必须照后端口径分块 ✓（或干脆基于后端同源的块表 ✓）。
+* **硬发现 ②（既存缺陷 ✗，独立于 verifier ✓）**：flat 的**晚期 decline** 会留下 marker 残留 ✗ ⇒
+  随后的旧路 fallback 自己报错 ✗：`TODO (LLVM): z_yield/z_call marker reached codegen (z_lower NYI)` ✓
+  （这正是枢纽注释里记的 “markers 残留 ⇒ TODO” ✗，本轮把它从“隐患”变成“实证” ✓）。
+  影响 ✓：**任何 flat decline 都不再是零成本** ✗ —— 验证器、新 decline 分支、甚至回退尝试都要先答“回退后旧路还能跑吗” ✓。
+* **已回退** ✓（源码 = HEAD ✓，二进制为该源码的缓存构建 ✓，`424/424` + `149/7/0` 仍有效 ✓）。
+* **下次入口（已修正 ✓）**：①先对齐分块口径（laybel 规则 ✓）；②verify 失败时先**干净回滚**（marker 一并清 ✓）再落旧路 ✓，
+  否则 verifier 会把“能跑的形状”变成 REJECT ✗。

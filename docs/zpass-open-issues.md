@@ -54,6 +54,9 @@
   （`block-break--err-u32` / `if-expr--err-u32`，与全量重写同一对 ✓）由 reject 变 **crash** ✗：
   `LLVM ERROR: Instruction does not dominate all uses!`（值块槽的 load 与用它的 store 不同基本块 ✗）。
   ⇒ **已回退** ✓。**先决条件 ✗**：发射端 verifier（同一 Air 指令不得落两个 body ✓ + 操作数需被支配 ✓）。
+  **verifier 首版实测（续七 ✓）**：实现后 `leaf-aggregate-result-yield` **误判** ✗（模型“凡 label 即开块” ✗ vs 后端
+  `airZLabel` 只在已终结时开块 ✓）⇒ 已回退 ✓。**同时挖出既存缺陷** ✓：flat 的**晚期 decline 留下 marker 残留** ✗ ⇒
+  旧路 fallback 自己报 `TODO … marker reached codegen` ✗ ⇒ **degrade 不再是零成本** ✗。
   ① loop 整族 + `order-walk`（14 格 ✓）；② `child-ty`（comp 异型站结果 ✓）；③ `yield-value`（resume head ✓）；
   ④ 单臂容器（旧路 `arm-count count=1` ✓）；⑤ 全覆盖后：删 `lowerLeaf` + 旧 comp 面 ⇒ 单一 `FrameLayout` 构造器
   ⇒ 关 `enable_flat_cfg_spike` 复跑全链路 ✓。
