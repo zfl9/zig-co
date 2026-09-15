@@ -19,7 +19,7 @@
 > **范围纪律（2026-09-14，用户明确 ✓）**：本轮工作**只优化 `z_lower.zig` 内部实现**（帧统一 / 发射器统一 /
 > 扁平化 / 判定与发射分离 ✓），**不是重构或推翻 `zpass-final.md` 的语义** ✗；actor ABI、`ztask_meta`、
 > `ResultType`/`ResumeArg`、两原语与禁 mix 规则、以及既有测试期望**一律不动** ✓。
-> 判据是“**行为等价的实现更简单**” ✓。见 `docs/discussions/2026-09-14-unified-frame-and-lowering.md` §0.1 ✓。
+> 判据是“**行为等价的实现更简单**” ✓。见 `docs/unified-frame-and-lowering.md` §0.1 ✓。
 
 ### 0.1 `tests/`（423 例，forward，双模式全绿）
 
