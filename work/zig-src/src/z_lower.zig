@@ -15040,18 +15040,26 @@ fn flatCfgEmitPlan(
         return false;
     }
     // One shared child slot: a child is done before its parent proceeds, so stations never
-    // overlap. The slot takes the child frame type directly; a mix of child types is another
-    // slice. A leaf has no station at all, so the union is absent rather than empty.
+    // overlap. The slot is sized for the largest child frame and every station re-derives its own
+    // frame pointer by bitcast, so a body may call children whose frames differ. A frame that
+    // needs more alignment than the winner has would leave the slot under-aligned, so that mix
+    // keeps the old path. A leaf has no station at all, so the union is absent rather than empty.
     const child_ty_max: ?Type = blk: {
+        var max_child: ?Type = null;
         var site_it = site_of.valueIterator();
-        const first = (site_it.next() orelse break :blk null).child_ty;
-        while (site_it.next()) |site| {
-            if (site.child_ty.toIntern() != first.toIntern()) {
-                log.debug("flat cfg decline step=child-type-mix", .{});
-                return false;
+        while (site_it.next()) |site| max_child = maxUnionTy(max_child, site.child_ty, zcu);
+        if (max_child) |slot_ty| {
+            const slot_align = slot_ty.abiAlignment(zcu).toByteUnits() orelse 0;
+            var align_it = site_of.valueIterator();
+            while (align_it.next()) |site| {
+                const child_align = site.child_ty.abiAlignment(zcu).toByteUnits() orelse 0;
+                if (child_align > slot_align) {
+                    log.debug("flat cfg decline step=child-type-align", .{});
+                    return false;
+                }
             }
         }
-        break :blk first;
+        break :blk max_child;
     };
 
     // ---- Mutation point ----
