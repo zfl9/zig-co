@@ -92,6 +92,18 @@
   `body-walk-switch-range` 1 ✓。
   **②⁻ 下一个自然切片 ✓**：`child-type-mix`（52 ✓）——同函数内多个站调用**不同的** callee ⇒ 子**帧**型不一致 ✗；
   旧 comp 面用 `maxUnionTy` 合成共享子帧槽 ✓，flat 面照做即可（`emitStation` 已按 `site.child_ty` 重新 bitcast ✓）。
+  **②⁻ 已落地 ✅（2026-09-16 上午）**：照旧路口径用 `maxUnionTy` 按**最大尺寸**取一个子帧槽 ✓
+  （子任务先于父完成 ⇒ 各站不重叠 ✓）；**多出的对齐需求仍 decline**（`child-type-align` ✓，与旧路同义 ✓）。
+  验收：tests **426→435** ✓、矩阵 **156/156** ✓、reject 37/37 ✓ + `gaps=0` ✓ + audit `0 findings` ✓、
+  bug **29→21** ✓（`pass 1→9` ✓，8 例 G3 毕业 ✓，运行值实测 `branch-promote-both` 打印 `10`/`20` ✓）；
+  **probe 归零 ✓**（`cs-if-fallback` 按该目录 README 预定的毕业条款升为 `tests/zcall-catch-if-fallback.zig` ✓）。
+  **下一个自然切片 ✓**（按本机 census ✓）：`station-arg` 34 ✓（站参数非直接形参 ⇒ 跨段值作实参 ✗）、
+  `body-walk-tag tag=unreach` 34 ✓、`order-walk` 20 ✓、`body-walk-tag tag=z_task` 7 ✓。
+  全量 census 复核 ✓：`flat cfg emit` **573→650** ✓、`child-type-mix` **52→0** ✓；余下 = `body-walk` 42、
+  `station-arg` 34、`unreach` 34、`order-walk` 20、`z_task` 7、`switch-range` 1 ✓。
+  另注 ✓：`net-epoll-fanout` 的 void leaf 上有一例**既存**的 verifier decline ✓（`emit-verify-place`/`-operand`/
+  `-dominance tag=call` ✓，引用了 body 外的 `z_call` ref ✓）——与本次改动无关 ✓（无站函数上 `child_ty_max` 新旧等价 ✓），
+  被 `assertLowered` 安全网优雅兜住 ✓ ⇒ 待单独探查 ✓。
 * **待用户定夺** ✗：carriers 是否进 frame schema ✓；字段序是否可归一 ✓（见 `flat-cfg-spike.md` §1.8 ✓）。
 
 ### 0.1 `tests/`（424 例，forward，双模式全绿）

@@ -1,9 +1,9 @@
-// Probe: catch fallback as an if-expression over the captured error. Contrasts with
-// cs-const-fallback.zig (constant fallback) and tests-bug/catch-errswitch-cross.zig
-// (switch fallback) to pin where Sema places the station relative to the catch container
-// block: a constant fallback keeps the call inside the container block, and this probe
-// tells whether the non-constant fallback alone moves it out, or whether that is
-// specific to the switch expression.
+// A `z_call ... catch` whose fallback is a general expression (`catch |err| if (...) a else b`).
+// The constant fallback (`catch 7`, in zfn-const-catch.zig) always compiled; this shape used to
+// need the station hoisted out of the catch container, so it was staged as the boundary marker
+// in tests-probe/. The error arm takes arbitrary pure value code now, which is why the marker
+// graduated: the call stays where the source puts it and the fallback computes in the arm.
+// Expect: link succeeds, RUN=0; worker(77): maybe(77) = error.TooBig -> v = 111 -> 112.
 const std = @import("std");
 
 pub const ztask_meta = struct {

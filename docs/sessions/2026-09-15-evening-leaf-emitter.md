@@ -393,6 +393,16 @@ LLVM ERROR: Instruction does not dominate all uses!
    census ✓：`flat cfg emit` **530→573** ✓、`child-ty` **114→0** ✓。
    下一自然切片 ✓：`child-type-mix` 52 ✓（同函数多站调**不同** callee ⇒ 子帧型不一致 ✗ ⇒ 照旧路用
    `maxUnionTy` 合成共享子帧槽 ✓）。
+0c. ~~`child-type-mix`（共享子帧槽）~~ ✓ **已落地 ✓（2026-09-16 上午 ✓）**：不再要求全函数子帧型一致 ✓，
+   而是照旧路口径用 **`maxUnionTy` 按最大尺寸取一个槽** ✓（子任务一定先于父完成 ⇒ 各站不重叠 ✓；
+   每站本来就按 `site.child_ty` 从该槽重新 bitcast ✓）；**多出的对齐需求则继续 decline**
+   （`child-type-align` ✓，与旧路的对齐拒绝同义 ✓）。
+   验收：tests **426→435** ✓（8 例 G3 毕业 ✓ + 探针毕业 ✓）、矩阵 **156/156** ✓、reject 37/37 ✓ +
+   `gaps=0` ✓ + audit `0 findings` ✓、bug **29→21** ✓（`pass 1→9` ✓，运行值实测 `branch-promote-both`
+   打印 `10`/`20` ✓）；**probe 归零 ✓**（`cs-if-fallback` 按 README 预定的毕业条款升为 `tests/` ✓）。
+   全量 census ✓：`flat cfg emit` **573→650** ✓、`child-type-mix` **52→0** ✓；余下 = `body-walk` 42、
+   `station-arg` 34、`body-walk-tag tag=unreach` 34、`order-walk` 20、`body-walk-tag tag=z_task` 7、
+   `body-walk-switch-range` 1 ✓（外加 1 例既存的 `emit-verify-*` 优雅 decline ✓）。
 
 1. ~~**③ `yield-value`（resume head）**~~ ✓ **已完成 ✓（见上 ✓）**：`z_yield` 的 resume 值带运行时位时下降 ✓（现有 decline 已就位 ✓）。
    规律同 ⓢ：resume 值也是“值” ⇒ 帧槽 + 恢复后读回 ✓；注意 resume head 的 pc 重建 ✓。

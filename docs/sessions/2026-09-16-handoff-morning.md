@@ -311,3 +311,34 @@ git push -u origin wip-drain-bisect wip-drain-crash wip-drain-snapshot   # 恢�
   census ✓：`flat cfg emit` **530→573** ✓、`child-ty` **114→0** ✓。
 * **下一步** ✓（按本机 census 重新排序 ✓）：`child-type-mix` 52 ✓ → `station-arg` 34 ✓ →
   `body-walk-tag tag=unreach` 33 ✓ → `order-walk` 20 ✓ → `z_task` 7 ✓。
+
+---
+
+## 12. dated 更新：共享子帧槽已落地（2026-09-16 上午，`/root/zig-co`）
+
+§11 末尾的“下一步”第一项（`child-type-mix` ✓）**已完成** ✓。
+
+* **做法** ✓：不再要求全函数子帧型一致 ✓，照旧路口径用 **`maxUnionTy` 按最大尺寸取一个槽** ✓
+  （子任务一定先于父完成 ⇒ 各站不重叠 ✓，而每站本来就按 `site.child_ty` 从该槽重新 bitcast ✓）；
+  **多出的对齐需求仍 decline** ✓（`child-type-align` ✓ = 旧路同义的对齐拒绝 ✓）。两条路对子帧布局的
+  口径就此一致 ✓。
+* **效果（本切片最大意外 ✓）**：`tests-bug/` 的 G3 队列**一次解锁 8 例** ✓ ——
+  `block-mixed-suspends`、`block-multi-zcall-result`、`branch-promote-both`、`branch-promote-else-yield`、
+  `fmt-allocprint-cross`、`string-slice-cross`、`zcall-as-if-cond`、`zcall-switch-promote` ✓；
+  它们都同时调“**有值**孩子 + `yield_leaf`（void ✓）” ⇒ 旧门必拒 ✓。全部是**规约意义上的合法程序** ✓
+  （用 `yield_leaf` 承载裸挂起 ⇒ 不违反 spec 1.1 一原语禁令 ✓），断言均为实值检查 ✓，
+  实测运行值 `branch-promote-both` 打印 `10`/`20` ✓。
+* **探针归零** ✓：`tests-probe/cs-if-fallback` 由 REJECT 转 PASS ✓ ⇒ 按该目录 README 预定的条款
+  （“catch 第二阶段接纳容器错误臂任意纯值代码后即毕业” ✓）升为 `tests/zcall-catch-if-fallback.zig` ✓，
+  三例全走 flat 零 decline ✓。
+* **验收** ✓：tests **426→435** ✓、矩阵 **156/156** ✓、reject 37/37 ✓ + `gaps=0` ✓ + audit `0 findings` ✓、
+  bug **29→21**（`pass 1→9` ✓ = 8 毕业 + 1 旧 pass ✓，reject 19 ✓ + runfail 1 ✓）、probe **1→0** ✓。
+* **剩余队列** ✓：G3 **18**（17 `z_call` + 1 `z_yield` ✓，全是“两条路都 decline ⇒ marker 泄漏”同一族 ✓）；
+  G5 1（`zfn-loop-spawn-pool` ✓）；G6 1（`cancel-defer-unwind` ✓）。
+* **census** ✓：`flat cfg emit` **573→650** ✓、`child-type-mix` **52→0** ✓；余下 = `body-walk` 42、
+  `station-arg` 34、`unreach` 34、`order-walk` 20、`z_task` 7、`switch-range` 1 ✓
+  ⇒ 下一自然切片 = `station-arg` ✓（站的实参必须是直接形参 ✗ ⇒ 需要跨段值也能作实参 ✓）。
+* **一例既存遗留观察** ✓：`net-epoll-fanout` 的 void leaf 上 verifier 报 `emit-verify-place/operand/
+  dominance tag=call` ✓（引用了一个不在 body 内的 `z_call` ref ✓）。经查与本切片无关 ✓
+  （无站函数上 `child_ty_max` 新旧计算等价 ✓；leaf 已由既存 L2c 路由覆盖 ✓），且 `assertLowered` 把它优雅
+  兜住 ✓（回退旧路 ✓、用例仍绿 ✓）。价值：可能是 verifier 的**假阳性**或 leaf 侧一处遗留 ✗ ⇒ 后续单独查。

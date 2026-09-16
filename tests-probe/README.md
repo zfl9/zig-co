@@ -18,6 +18,13 @@ constant-fallback twin (since deleted as redundant) and against `tests-bug/catch
 (switch fallback); the second phase of the catch work must admit arbitrary pure value code in the
 container's error arm, at which point this probe promotes.
 
+**Graduated 2026-09-16** to `tests/zcall-catch-if-fallback.zig` (the same promotion the paragraph
+above called for, and the run assertion checks the hand-computed 112). What admitted the shape was
+the station side rather than the catch side: a function whose stations call children with different
+frames now shares one child slot sized for the largest of them, so `worker` no longer falls back
+when it calls both `maybe` (error union) and `yield_leaf` (void). The directory holds only this
+README again.
+
 ## Triage flow (finalized in V73.5)
 
 ```bash

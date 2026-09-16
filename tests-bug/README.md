@@ -60,6 +60,17 @@ otherwise delivers through a slot typed by the child's own result, which retired
 case compiles, runs and reports `done == 42` with two requests. Inbox 30→29, tests 424→426 (with
 `zcall-child-result-type-free.zig` pinning the rule from spec 1.2 directly).
 
+Eight G3 cases graduated 2026-09-16 (the shared child slot): `block-mixed-suspends`,
+`block-multi-zcall-result`, `branch-promote-both`, `branch-promote-else-yield`, `fmt-allocprint-cross`,
+`string-slice-cross`, `zcall-as-if-cond` and `zcall-switch-promote` each mix a value-returning child
+with `yield_leaf`, so the flat emitter's demand for a single child type held all eight. It now sizes
+one slot for the largest child frame and every station bitcasts its own frame pointer from it -- the
+same sizing the shape-driven pass already applied -- so the eight compile and run to their
+assertions (`branch-promote-both` prints 10 and 20, and the value checks in all eight are live).
+The catch-fallback probe graduated the same way. Inbox 29→21, tests 426→435. G3 is 18 now (17
+`z_call`, 1 `z_yield`), all of them the marker-leak family waiting on the flat emitter's tag
+coverage; G5/must-contain keeps `zfn-loop-spawn-pool` and G6 keeps `cancel-defer-unwind`.
+
 No forward case depends on the inferred-error-set limitation any more: `control-if-else-chain`
 carried it incidentally (its subject is an if-else chain), so the inferred set is spelt out as the
 empty `error{}!u8` and the case graduated to tests/.
