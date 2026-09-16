@@ -1,3 +1,9 @@
+// z_call inside a loop with the cancel arriving while the child is parked: the station's done
+// road checks the task's cancel flag (spec 5.5.4), so the rest of the body -- the accumulator
+// add and the `@task().canceling` check behind it -- never runs, and the finale is the terminal
+// `.canceled` state. The value the body would have returned is discarded by design, exactly as
+// in cancel-basic.zig; reading `state.done` here would name an inactive union field, which is
+// what the original assertion did while this shape was still rejected at compile time.
 const std = @import("std");
 pub const ztask_meta = struct {
     pub const ResultType = u32;
@@ -29,8 +35,8 @@ pub fn main() !void {
     @cancel(rt, .{}); // cancel during the suspend
     // leaf finishes -> checks canceled -> returns early; re-driving done is UB.
     while (rt.state == .yielded) @resume(rt, .{});
-        std.debug.print("VAL[rt]={d}\n", .{rt.state.done});
-// cancel propagation: on z_call resume root.canceled -> finish early (skipping the code after the z_call);
-    // acc was never added to (the value 0 is by design, not a frame-slot restore bug)
-    if (rt.state.done != 0) return error.ValueMismatch;
+    switch (rt.state) {
+        .canceled => {},
+        else => return error.WantCanceled,
+    }
 }

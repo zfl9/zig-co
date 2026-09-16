@@ -71,6 +71,15 @@ The catch-fallback probe graduated the same way. Inbox 29→21, tests 426→435.
 `z_call`, 1 `z_yield`), all of them the marker-leak family waiting on the flat emitter's tag
 coverage; G5/must-contain keeps `zfn-loop-spawn-pool` and G6 keeps `cancel-defer-unwind`.
 
+`cancel-in-loop` graduated 2026-09-16 (the `@task()` rewrite): the flat path now rewrites the
+marker into the hidden task parameter, so this case compiles where it used to be rejected. Its
+assertion was stale rather than its behavior: it read `state.done` after a cancel, which names an
+inactive union field, and Debug panics on that. Spec 5.5.4 makes the station's done road check the
+cancel flag and cut the rest of the body, so the finale is the terminal `.canceled` state and the
+value the body would have returned is discarded -- the same defect class as `zfn-erru-cancel`, and
+the repaired assertion says exactly that (the shape, `@task().canceling` behind a loop-carried
+`z_call`, is unchanged). Inbox 21→20, tests 435→436.
+
 No forward case depends on the inferred-error-set limitation any more: `control-if-else-chain`
 carried it incidentally (its subject is an if-else chain), so the inferred set is spelt out as the
 empty `error{}!u8` and the case graduated to tests/.

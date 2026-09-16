@@ -113,7 +113,7 @@ fn dataPtrOf(sema: *Sema, inst: Air.Inst.Index) *Air.Inst.Data {
 }
 
 /// Store one instruction tag (write counterpart of tagOf; same fresh-per-write rule).
-fn setTagOf(sema: *Sema, inst: Air.Inst.Index, tag: Air.Inst.Tag) void {
+fn setTag(sema: *Sema, inst: Air.Inst.Index, tag: Air.Inst.Tag) void {
     sema.air_instructions.items(.tag)[@intFromEnum(inst)] = tag;
 }
 
@@ -366,7 +366,7 @@ fn collectBodyTaggedIn(
 }
 
 /// struct_field_ptr payload slot (centralizes the Air.StructField layout).
-fn fieldPayloadOf(sema: *Sema, operand: Air.Inst.Ref, field: u32) !u32 {
+fn appendFieldPayload(sema: *Sema, operand: Air.Inst.Ref, field: u32) !u32 {
     return sema.addExtra(Air.StructField{ .struct_operand = operand, .field_index = field });
 }
 
@@ -2416,7 +2416,7 @@ fn lowerLeaf(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.S
         try collectBodyTagged(sema, .z_task, &task_defs, gpa);
         for (task_defs.items) |inst| {
             const ty = dataOf(sema, inst).ty_op.ty;
-            setTagOf(sema, inst, .bitcast);
+            setTag(sema, inst, .bitcast);
             dataPtrOf(sema, inst).* = .{ .ty_op = .{ .ty = ty, .operand = task_ref } };
         }
     }
@@ -9491,7 +9491,7 @@ fn plantPrepare(
     for (survey.z_task_defs.items) |z_task_def| {
         if (tagOf(sema, z_task_def) != .@"z_task") continue;
         const z_task_ty = dataOf(sema, z_task_def).ty_op.ty;
-        setTagOf(sema, z_task_def, .bitcast);
+        setTag(sema, z_task_def, .bitcast);
         dataPtrOf(sema, z_task_def).* = .{
             .ty_op = .{ .ty = z_task_ty, .operand = task_arg_idx.toRef() },
         };
@@ -13405,7 +13405,7 @@ const LowerWriter = struct {
     ) Zcu.SemaError!Air.Inst.Index {
         return writer.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
             .ty = ty,
-            .payload = try fieldPayloadOf(writer.sema, base, field),
+            .payload = try appendFieldPayload(writer.sema, base, field),
         } } });
     }
 
@@ -14839,6 +14839,20 @@ fn flatCfgEmitPlan(
             else if (seen == user_count + 1) task_arg = inst
             else if (seen == user_count + 2) frame_arg = inst
             else if (seen == user_count + 3) result_arg = inst;
+        }
+    }
+    // `@task()` reads the body's own task pointer, which the actor ABI already passes as a
+    // hidden parameter: rewrite the marker into the bitcast that names it, the same rewrite the
+    // leaf makes, so the walk lays it down as an ordinary value and the cross-suspend analysis
+    // sees a value rather than a marker.
+    {
+        var task_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        defer task_defs.deinit(gpa);
+        try collectBodyTagged(sema, .z_task, &task_defs, gpa);
+        for (task_defs.items) |inst| {
+            const ty = dataOf(sema, inst).ty_op.ty;
+            setTag(sema, inst, .bitcast);
+            dataPtrOf(sema, inst).* = .{ .ty_op = .{ .ty = ty, .operand = task_arg.toRef() } };
         }
     }
     // Decode every station up front: the emitter needs the callee and the argument types, and
