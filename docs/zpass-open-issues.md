@@ -179,6 +179,11 @@
   对操作数发 `is_non_err` ✓ + 用 `z_condbr` 分流 ✓（错误臂 → try body 的 label ✓，成功臂 → 继续 ✓）+ 发
   `unwrap_errunion_payload` 作为该值 ✓（两个 AIR tag 都已被 Sema 用于 `catch` ✓，见 `catchJoinStationOf` 里的 `.is_non_err` ✓）；
   `try_ptr` 族多一步“从指针取错误联合”✓；body 像 `.cond_br` 一样**下潜发射** ✓（其 `ret` 得到正确改写 ✓）。
+  **已落地 ✓（2026-09-16 夜）**：实现如上，但改用**“另发替身 + 改指使用者”**（**不发地改 tag** ✗ ——
+  就地改 Data 变体会被 `surveyBodyMembers` 按槽硬编码的 `pl_op.payload` 读取打中 ✗，实测 18 例编译器 panic ✗）。
+  落地后 ✓：emits **759→778** ✓、`order-walk` **20→1** ✓、rollbacks 5 不变 ✓、tests **450/450** ✓（详见 handoff §17 ✓）。
+  两个实测教训 ✓：①合成指令**必须被 walk 记录** ✓（否则跨挂起读不会被替换 ✗ —— 读替换机制按 `seg_of` 过滤 ✗）；
+  ②合成指令不是 body member ✗ ⇒ 它们的读要用 `appendWithReads` 手动带出 ✓。
 * **待用户定夺** ✗：carriers 是否进 frame schema ✓；字段序是否可归一 ✓（见 `flat-cfg-spike.md` §1.8 ✓）。
 
 ### 0.1 `tests/`（424 例，forward，双模式全绿）

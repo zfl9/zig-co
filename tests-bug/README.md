@@ -89,6 +89,14 @@ Inbox 10->6; the four left are `arraylist-local-cross`, `nested-spawn-two-level`
 `vector-shuffle-splat` and the two registered keepers (`zfn-loop-spawn-pool`, G5;
 `cancel-defer-unwind`, G6).
 
+The `try` slice graduated one more (2026-09-16 late): `arraylist-local-cross`. Air defines a try
+as a payload value plus an error road that always returns, and the backend used to lay that road
+down itself with a plain AIR `ret`, which the actor ABI has to rewrite; the flat emitter now takes
+the instruction apart (a flag and a payload read, with every consumer re-pointed) and emits the
+error road as a body of its own. The case's assertions are live value checks (the appends carry
+10 and 30 across the suspends, so the sum is 42), so its green run is runtime evidence that the
+error road and the payload both survive a park. Inbox 6->5.
+
 `cancel-in-loop` graduated 2026-09-16 (the `@task()` rewrite): the flat path now rewrites the
 marker into the hidden task parameter, so this case compiles where it used to be rejected. Its
 assertion was stale rather than its behavior: it read `state.done` after a cancel, which names an

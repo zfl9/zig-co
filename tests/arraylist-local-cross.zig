@@ -4,14 +4,12 @@ pub const ztask_meta = struct {
     pub const ResumeArg = struct {};
 };
 // ArrayList append across a suspend (the list itself lives on the stack -- pointer stability is
-// guaranteed by the allocator)
+// guaranteed by the allocator). The `try` on each append is what reaches the tail of an error
+// road that suspends in the middle, so the case pins the sum the appends actually carried.
 z_fn leaf(v: u32) u32 { _ = @yield(); return v * 10; }
-// NOTE: inferred error set explicitized (z_fn with inferred error set is rejected).
-// The bare suspension this case was written with now rides the `yield_leaf` call above
-// (spec 1.1 forbids mixing), so the multiple z_call sites stay compositor stations.
-// Spec 1.1 forbids mixing z_call and @yield in one body: the bare suspension becomes a call
-// into this leaf, which suspends the same number of times (z_call only connects; the leaf
-// owns the parking).
+// Spec 1.1 forbids mixing z_call and @yield in one body, so the bare suspension this case was
+// written with becomes a call into this leaf: the leaf owns the parking, the station connects.
+// The error set is explicit because an inferred one is rejected for a z_fn.
 z_fn yield_leaf() void {
     _ = @yield();
 }

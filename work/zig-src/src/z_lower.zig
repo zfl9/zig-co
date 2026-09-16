@@ -13629,6 +13629,14 @@ const LowerWriter = struct {
 // analyzed program on the mainline.
 const enable_flat_cfg_spike = true;
 
+/// The two halves the flat path puts in a try's place: a flag that says whether the operand
+/// holds an error, and the payload read the value consumers follow. The try instruction itself
+/// stays untouched so the survey can still find the error path it owns.
+const FlatTryLowered = struct {
+    flag: Air.Inst.Index,
+    payload: Air.Inst.Index,
+};
+
 /// Label assignment over the flat body survey. A plan is pure data: one entry label per body
 /// (body 0 sits at the pc base, label 0), one join label per container (the position right
 /// after the container in its parent body), and one continuation label per suspend site. The
@@ -13644,6 +13652,8 @@ const FlatPlan = struct {
     after_label: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
     /// Body id of a `loop`'s body, the target a `repeat` jumps back to (continue).
     loop_body_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+    /// The stand-ins a lowered try was given, keyed by the try instruction.
+    try_lowered: std.AutoHashMapUnmanaged(Air.Inst.Index, FlatTryLowered) = .empty,
     /// One past the highest label issued; labels are dense over [0, label_count).
     label_count: u32 = 1,
 
@@ -13653,6 +13663,7 @@ const FlatPlan = struct {
         self.sites.deinit(gpa);
         self.after_label.deinit(gpa);
         self.loop_body_of.deinit(gpa);
+        self.try_lowered.deinit(gpa);
     }
 };
 
@@ -13708,6 +13719,8 @@ const FlatOrderWalk = struct {
     sema: *const Sema,
     survey: *const CfgSurvey,
     gpa: std.mem.Allocator,
+    /// What a lowered try put in its place, so the walk orders the pair rather than the try.
+    try_lowered: *const std.AutoHashMapUnmanaged(Air.Inst.Index, FlatTryLowered),
     order: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     /// Station instructions in emission order; segment numbers index this list.
     stations: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
@@ -13778,6 +13791,16 @@ const FlatOrderWalk = struct {
                     const else_body = self.childBodyIdAux(inst, .switch_else, 0) orelse return false;
                     if (!try self.walk(else_body)) return false;
                 },
+                .@"try", .try_cold, .try_ptr, .try_ptr_cold => {
+                    // The instruction was taken apart, so what the walk orders is the pair that
+                    // stands in its place; the error path is a body like any other and the
+                    // stations inside it take their segments in emission order.
+                    const lowered = self.try_lowered.get(inst) orelse return false;
+                    try self.record(lowered.flag);
+                    try self.record(lowered.payload);
+                    const child = self.childBodyId(inst, .try_body) orelse return false;
+                    if (!try self.walk(child)) return false;
+                },
                 else => {
                     if (flatCfgContainerTag(tagOf(self.sema, inst))) return false;
                     try self.record(inst);
@@ -13787,6 +13810,80 @@ const FlatOrderWalk = struct {
         return true;
     }
 };
+
+/// Put a flag and a payload read in the place of every try in the walked bodies. Air defines a
+/// try as a payload value plus an error road that always returns; the backend would lay that
+/// road down itself, with a plain AIR `ret` the actor ABI has to rewrite, so the flat path takes
+/// the instruction apart instead. Each consumer is re-pointed at the payload read, which makes
+/// the value an ordinary register value the cross-suspend analysis can carry. The instruction
+/// itself keeps its shape, so the survey still finds the error path it owns, and the emitter
+/// lays the road down with the rest of the body.
+fn flatCfgLowerTries(
+    pt: Zcu.PerThread,
+    sema: *Sema,
+    survey: *const CfgSurvey,
+    plan: *FlatPlan,
+) Zcu.SemaError!bool {
+    const zcu = pt.zcu;
+    const gpa = sema.gpa;
+    const view = airViewOf(sema);
+    const ip = &zcu.intern_pool;
+    // No appends while a body slice is borrowed, so the tries are collected first.
+    var tries: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer tries.deinit(gpa);
+    for (survey.bodies.items, 0..) |_, body_id| {
+        const members = flatCfgBodyRef(sema, survey, @intCast(body_id)) orelse return false;
+        var cursor = members.cursor();
+        while (cursor.next()) |inst| {
+            switch (tagOf(sema, inst)) {
+                .@"try", .try_cold, .try_ptr, .try_ptr_cold => try tries.append(gpa, inst),
+                else => {},
+            }
+        }
+    }
+    if (tries.items.len == 0) return true;
+    var writer = LowerWriter{ .sema = sema };
+    for (tries.items) |inst| {
+        const pointer_operand = switch (tagOf(sema, inst)) {
+            .try_ptr, .try_ptr_cold => true,
+            else => false,
+        };
+        const data = dataOf(sema, inst);
+        const operand: Air.Inst.Ref = if (pointer_operand)
+            view.extraData(Air.TryPtr, data.ty_pl.payload).data.ptr
+        else
+            data.pl_op.operand;
+        const result_ty = view.typeOfIndex(inst, ip);
+        const flag = try writer.appendInstIndex(.{
+            .tag = .is_non_err,
+            .data = .{ .un_op = operand },
+        });
+        const payload = try writer.appendInstIndex(.{
+            .tag = if (pointer_operand) .unwrap_errunion_payload_ptr else .unwrap_errunion_payload,
+            .data = .{ .ty_op = .{ .ty = Air.internedToRef(result_ty.toIntern()), .operand = operand } },
+        });
+        try plan.try_lowered.put(gpa, inst, .{ .flag = flag, .payload = payload });
+    }
+    // The stand-ins are not body members, so the shared walker is handed each candidate user
+    // explicitly. A user outside every body is never emitted, and its operand is left alone.
+    var walker = RefWalker{ .sema = sema };
+    const live_count: u32 = @intCast(sema.air_instructions.len);
+    for (tries.items) |inst| {
+        const payload = plan.try_lowered.get(inst).?.payload;
+        for (0..live_count) |user_idx| {
+            const user: Air.Inst.Index = @enumFromInt(user_idx);
+            if (user == inst) continue;
+            const found = try flatCfgWalkUser(&walker, user, .{ .find = inst });
+            if (!found.ok) return false;
+            if (!found.found) continue;
+            const outcome = try flatCfgWalkUser(&walker, user, .{
+                .replace = .{ .old = inst, .new = payload.toRef() },
+            });
+            if (!outcome.ok) return false;
+        }
+    }
+    return true;
+}
 
 /// Derive the spill set from the emission order. Returns false for a shape the shared slot
 /// machinery cannot carry, so the caller declines instead of laying down a body that reads a
@@ -14144,6 +14241,14 @@ const FlatCfgEmitter = struct {
         return flatCfgBodyRef(self.sema, self.cfg_survey, body_id);
     }
 
+    /// Append an instruction together with the reads the cross-suspend analysis placed for it.
+    /// The member hook in `emitBody` does this while walking a body; a stand-in the lowering
+    /// created is not a member, so its reads have to travel with it.
+    fn appendWithReads(self: *FlatCfgEmitter, inst: Air.Inst.Index) Zcu.SemaError!void {
+        if (self.use_loads.get(inst)) |loads| try self.body.appendSlice(self.gpa, loads.items);
+        try self.body.append(self.gpa, inst);
+    }
+
     fn emitLabel(self: *FlatCfgEmitter, id: u32) Zcu.SemaError!void {
         try self.body.append(self.gpa, try self.writer.appendZLabel(id));
     }
@@ -14404,6 +14509,42 @@ const FlatCfgEmitter = struct {
                     if (!try self.emitBody(then_id, join)) return false;
                     if (!try self.emitBody(else_id, join)) return false;
                     return true;
+                },
+                .@"try", .try_cold, .try_ptr, .try_ptr_cold => {
+                    // The two halves laid down here are the ones the lowering put in this
+                    // instruction's place. The payload read comes before the branch so it
+                    // dominates the road that carries the value on, and a set flag means the
+                    // operand holds no error, so the fall-through road is the one that stays.
+                    // The error road is a body that returns, so its delivery is the walk's
+                    // usual `ret` rewrite.
+                    const lowered = self.plan.try_lowered.get(inst) orelse {
+                        log.debug("flat cfg decline step=body-walk-try-lowered", .{});
+                        return false;
+                    };
+                    const try_body_id = self.childBodyId(inst, .try_body) orelse {
+                        log.debug("flat cfg decline step=body-walk-try-body", .{});
+                        return false;
+                    };
+                    const try_join = self.plan.after_label.get(inst) orelse {
+                        log.debug("flat cfg decline step=body-walk-try-join", .{});
+                        return false;
+                    };
+                    const cont = self.next_label;
+                    self.next_label += 1;
+                    // The stand-ins are not body members, so the reads the analysis placed for
+                    // them arrive with them rather than through the member hook above.
+                    try self.appendWithReads(lowered.flag);
+                    try self.appendWithReads(lowered.payload);
+                    if (self.def_store.get(lowered.payload)) |store| try self.body.append(self.gpa, store);
+                    const branch = try self.writer.appendZCondBr(
+                        lowered.flag.toRef(),
+                        cont,
+                        self.plan.body_label.items[try_body_id],
+                    );
+                    try self.body.append(self.gpa, branch);
+                    if (!try self.emitBody(try_body_id, try_join)) return false;
+                    try self.emitLabel(try_join);
+                    try self.emitLabel(cont);
                 },
                 .@"z_call" => {
                     const after_label = self.next_label;
@@ -15114,8 +15255,17 @@ fn flatCfgEmitPlan(
     // plan from the emission order makes the criterion data flow rather than shape, so a
     // scalar and an aggregate take the same road. Runs before the frame, because the slots it
     // asks for are part of the layout.
-    var order_walk = FlatOrderWalk{ .sema = sema, .survey = &cfg_survey, .gpa = gpa };
+    var order_walk = FlatOrderWalk{
+        .sema = sema,
+        .survey = &cfg_survey,
+        .gpa = gpa,
+        .try_lowered = &plan.try_lowered,
+    };
     defer order_walk.deinit();
+    if (!try flatCfgLowerTries(pt, sema, &cfg_survey, &plan)) {
+        log.debug("flat cfg decline step=try-lower", .{});
+        return false;
+    }
     if (!try order_walk.walk(0)) {
         log.debug("flat cfg decline step=order-walk", .{});
         return false;

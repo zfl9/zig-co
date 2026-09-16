@@ -476,12 +476,44 @@ git push -u origin wip-drain-bisect wip-drain-crash wip-drain-snapshot   # 恢�
 
 **第二次尝试也失败 ✗（2026-09-16 深夜）—— 教训：不能就地改 Data 变体**。按上述设计实现后 ✓：
 **432 pass / 18 crash** ✗（编译器 panic：`access of union field … while field … is active` ✓）。
-根因 ✓：`try` 的数据是 `pl_op`（`.@"try"` ✓）或 `ty_pl`（`.try_ptr` ✓），而我把它就地改成了 **`ty_op`** ✗ ——
-全编译器有大量读取者按 **tag↔Data 变体的固定配对** 读取 ✓（`assertChildren`/`verifyLoweredAir`/verifier 的 walker 等 ✓）⇒
-**就地改写必须保持同一变体** ✓（`z_task` → `bitcast` 安全就是因为两者都是 `ty_op` ✓✓）。
+根因 ✓：`surveyBodyMembers` 对 `.try_body` **按槽硬编码读 `pl_op.payload`** ✗（不看 tag ✓），
+而我把数据改成了 **`ty_op`** ✗ ⇒ 它在发射体下潜读该 body 时读到错误的活跃字段 ✓（按 tag↔Data 变体
+固定配对读取者不止一个 ✓，就地改写必须保持同一变体 ✓）。
 **正确手法（已定 ✓）**：**不发地改 tag** ✗，而是：
 1. 合成**新**指令 `unwrap_errunion_payload`/`_ptr`（ty = 原 try 的 `ty_pl.ty` ✓，operand = 原操作数 ✓）；
 2. 用已有的 `RefWalker` `.replace` 机制把该 try 的**全部使用者**改指到新指令 ✓（与现有读重置同一套 ✓，覆盖 walked bodies ✓）；
 3. 发射体里**跳过** try 本体 ✗（不发它 ✓），只发合成指令 + `is_non_err` + branch + 下潜 body ✓。
-当前状态 ✓：已回退到 `a6297b19` ✓（指纹 `9a2c5ca7…` 一致 ✓），全量复验 **450/450** ✓。
-**当前状态 ✓**：已回退到 `a6297b19` ✓、重建指纹 `9a2c5ca7…`（与回退前一致 ✓）、全量复验 **450/450** ✓。
+当前状态 ✓：已回退到 `a6297b19` ✓、重建指纹 `9a2c5ca7…`（与回退前一致 ✓）、全量复验 **450/450** ✓。
+
+## 17. `try` 切片已落地（2026-09-16 夜）——上述正确手法，全绿
+
+**实现（全部在 `z_lower.zig`）**：
+1. `FlatTryLowered{flag, payload}` + `FlatPlan.try_lowered` ✓（plan 里记下每处 try 的两个替身 ✓）。
+2. `flatCfgLowerTries` ✓：遍历 survey 各 body 的成员找 try 族 ✓（**先收集再合成** ✗ —— 借用切片期间不能 append ✓），
+   对每条合成 `is_non_err(operand)` ✓ 与 `unwrap_errunion_payload[_ptr]{ty = 该 try 的结果类型}` ✓，
+   再用 `RefWalker` 把**全部使用者**改指到 payload ✓（`ZSnapshot` 快照 tags+data+extra ✓ ⇒ 回滚安全 ✓）。
+   在 `order_walk.walk(0)` **之前**调用 ✓。
+3. `FlatOrderWalk.walk` 的 try case ✓：`record(flag)`、`record(payload)` ✓、**不记 try 本体** ✗、下潜错误 body ✓。
+4. `emitBody` 的 try case ✓：`appendWithReads(flag/payload)` ✓ → `def_store(payload)` ✓ →
+   `z_condbr(flag, cont, body_label)` ✓ → 下潜 body ✓ → `join` + `cont` ✓；新增 `FlatCfgEmitter.appendWithReads` ✓。
+
+**四个关键点（均已实测 ✓）**：
+* try 指令**原样不动** ✓ ⇒ `surveyBodyMembers` 照旧能读 `pl_op.payload` ✓（正是上次崩溃的根因 ✓）。
+* 结果类型只能用 `view.typeOfIndex(inst, ip)` ✓ —— `pl_op` **没有 ty 字段** ✗（sema 是 `{operand, payload}` ✓）。
+* 合成指令**必须被 walk 记录** ✓（拿到 `seg_of` 条目 ✓），否则跨挂起读不会被替换 ✓ ——
+  机制（`flatCfgPlaceReads` 与 spill 重写 ✓）都按 `seg_of` 过滤 ✗。
+* 合成指令**不是 body member** ✗ ⇒ 它们的读不能用 `emitBody` 的成员钩子 ✗，得用 `appendWithReads` 手动带出 ✓。
+
+**两个已修的失误**：
+* 分支方向 ✓：`is_non_err` 为真 = **非错** ⇒ 应走**续路** ✓；第一版写成“真 → 错误路” ✗，
+  测出 5 例 runfail ✓（`plant-try-min`/`err-chain-try-3depth` 等取到错路 ✓），改成 `z_condbr(flag, cont, body)` ✓ 即绿 ✓。
+* 零位 payload 的保守门（已删 ✗）：我一度加“payload 无运行时位就 decline” ✗（7 例落此 ✓），
+  实测后端 `codegen/llvm.zig:airErrUnionPayload:8076` **本就与 `lowerTry` 同款处理** ✓ ⇒ 去掉该门 ✓，7 例转绿 ✓。
+
+**水线（全实测 ✓）**：tests **450/450** ✓；emits **759 → 778** ✓；`order-walk` **20 → 1** ✓；
+rollbacks **5 不变** ✓；matrix **156/156** ✓；reject **37/37** + `gaps=0` + `audit 0 findings` ✓；
+probe 0 ✓；bug **6 → 5** ✓（`arraylist-local-cross` **毕业到 `tests/`** ✓ —— try 切片把它修好了 ✓，
+其实值断言 42 现在真的跑过了 ✓）。
+
+**教训（新增 ✓）**：容器“原样保留 + 另发替身 + 改指使用者”可行且安全 ✓，
+而“就地改 Data 变体”会撞上按槽硬编码的读取者 ✗ —— 且这类读取者不止一个 ✗。
