@@ -11688,6 +11688,26 @@ fn Walker(comptime SemaPtr: type) type {
         }
     }
 
+    /// Visit the argument table of the call a `z_call` marker owns. The inner call is cut out of
+    /// the block flow, so it is not a body member and has no segment of its own: no body scan
+    /// reaches its arguments, and the marker stands in for it without duplicating a ref (the
+    /// args stay in the inner table). Not folded into `visit`, because the shape-driven passes
+    /// read those same arguments through their own survey and must keep the operand view they
+    /// were written against.
+    fn visitStationArgs(walker: *Self, marker: Air.Inst.Index, ctx: VisitContext) VisitResult {
+        const tags = walker.sema.air_instructions.items(.tag);
+        if (tags[@intFromEnum(marker)] != .@"z_call") return .{ .ok = true, .found = false };
+        const payload = walker.sema.air_instructions.items(.data)[@intFromEnum(marker)].ty_pl.payload;
+        const inner_idx: Air.Inst.Index = @enumFromInt(walker.sema.air_extra.items[payload + 1]);
+        const inner_tag = tags[@intFromEnum(inner_idx)];
+        switch (inner_tag) {
+            .call, .call_always_tail, .call_never_tail, .call_never_inline => {},
+            else => return .{ .ok = true, .found = false },
+        }
+        const inner_payload = walker.sema.air_instructions.items(.data)[@intFromEnum(inner_idx)].pl_op.payload;
+        return walker.extra(inner_tag, inner_payload, ctx);
+    }
+
     fn visit(walker: *Self, idx: Air.Inst.Index, ctx: VisitContext) Zcu.SemaError!VisitResult {
         const sema = walker.sema;
         const tags = sema.air_instructions.items(.tag);
@@ -13800,7 +13820,7 @@ fn flatCfgSpillAnalyze(
             // dangle (an abandoned slot is not a body member).
             const use_seg = order_walk.seg_of.get(user) orelse continue;
             if (use_seg <= def_seg) continue;
-            const result = try walker.visit(user, .{ .find = def });
+            const result = try flatCfgWalkUser(&walker, user, .{ .find = def });
             if (!result.ok) return false;
             if (!result.found) continue;
             try use_segs.append(gpa, use_seg);
@@ -13965,6 +13985,39 @@ fn flatCfgDirectDeliveryOk(
 /// reads abstained on an instruction, or the walk that replaces one did.
 const FlatReadFail = enum { find, rewrite };
 
+/// Find or replace `def` in `user`, station arguments included. The flat path reads a station's
+/// operands from the call its marker owns, so a value that reaches one has to be visible here;
+/// `visit` alone stops at the marker, and widening it would change the view the shape-driven
+/// passes were written against.
+fn flatCfgWalkUser(
+    walker: *RefWalker,
+    user: Air.Inst.Index,
+    ctx: RefWalker.VisitContext,
+) Zcu.SemaError!RefWalker.VisitResult {
+    const direct = try walker.visit(user, ctx);
+    if (!direct.ok) return direct;
+    const args = walker.visitStationArgs(user, ctx);
+    return .{ .ok = args.ok, .found = direct.found or args.found };
+}
+
+/// A station copies its operands into the child frame from the plan, and the emitter reads that
+/// copy, so a rewritten operand has to reach it as well. The copy exists because the live argument
+/// slice points into `air_extra`, which the emitter itself appends to: a slice held across those
+/// appends would dangle.
+fn flatCfgRelinkSiteArgs(
+    site_of: *std.AutoHashMapUnmanaged(Air.Inst.Index, ZSite),
+    def: Air.Inst.Index,
+    replacement: Air.Inst.Ref,
+) void {
+    var site_it = site_of.valueIterator();
+    while (site_it.next()) |site| {
+        for (site.args.items) |*arg_slot| {
+            const arg_idx = arg_slot.toIndexAllowNone() orelse continue;
+            if (arg_idx == def) arg_slot.* = replacement;
+        }
+    }
+}
+
 /// Replace every read of `def` with a `load` from `slot_ptr`, placed right where the read
 /// stands, so the load shares the arm with its consumer and no join can route around it. Only an
 /// instruction the walk lays down can dangle, and a `br` into a container is that container's
@@ -13991,27 +14044,18 @@ fn flatCfgPlaceReads(
             .br => if (dataOf(sema, user).br.block_inst == def) continue,
             else => {},
         }
-        const found = try walker.visit(user, .{ .find = def });
+        const found = try flatCfgWalkUser(&walker, user, .{ .find = def });
         if (!found.ok) return .find;
         if (!found.found) continue;
         const load = try writer.appendLoad(Air.internedToRef(def_ty.toIntern()), slot_ptr.toRef());
         const entry = try use_loads.getOrPut(gpa, user);
         if (!entry.found_existing) entry.value_ptr.* = .empty;
         try entry.value_ptr.append(gpa, load);
-        const outcome = try walker.visit(user, .{
+        const outcome = try flatCfgWalkUser(&walker, user, .{
             .replace = .{ .old = def, .new = load.toRef() },
         });
         if (!outcome.ok) return .rewrite;
-        // A station copies its operands into the child frame from the plan, so the plan's copy
-        // has to name the read as well.
-        var site_it = site_of.valueIterator();
-        while (site_it.next()) |site| {
-            for (site.args.items) |*arg_slot| {
-                if (arg_slot.toIndexAllowNone()) |arg_idx| {
-                    if (arg_idx == def) arg_slot.* = load.toRef();
-                }
-            }
-        }
+        flatCfgRelinkSiteArgs(site_of, def, load.toRef());
     }
     return null;
 }
@@ -14245,12 +14289,33 @@ const FlatCfgEmitter = struct {
         else
             null;
         const result_arg: Air.Inst.Ref = if (result_opt) |opt| opt.toRef() else self.base_refs.null_opt;
+        // The dynamic edge enters at the continuation, so the call's operands have to be read on
+        // this side of the label: a value defined before the station does not dominate a block
+        // the dispatch jumps into, which is what the flat verifier rejects and what LLVM refuses
+        // to compile outright. The setup above wrote every argument into the child frame's
+        // parameter slots, so read them back from there -- on a resume that is the first drive's
+        // value, exactly the one the shape-driven path passes back on its re-call.
+        var call_args: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
+        defer call_args.deinit(self.gpa);
+        var arg_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        defer arg_body.deinit(self.gpa);
+        for (site.args.items, 0..) |_, arg_pos| {
+            const param_ty = Type.fromInterned(site.ptypes.items[arg_pos]);
+            const param_ptr = try self.writer.appendFieldPtr(
+                Air.internedToRef((try self.pt.singleMutPtrType(param_ty)).toIntern()),
+                resume_typed.toRef(),
+                @intCast(1 + arg_pos),
+            );
+            const param_load = try self.writer.appendLoad(Air.internedToRef(param_ty.toIntern()), param_ptr.toRef());
+            try arg_body.appendSlice(self.gpa, &.{ param_ptr, param_load });
+            try call_args.append(self.gpa, param_load.toRef());
+        }
         const call = try compChildCall(
             self.pt,
             self.sema,
             &self.writer,
             site.callee_ref,
-            site.args.items,
+            call_args.items,
             self.task_arg_ref,
             child_any.toRef(),
             result_arg,
@@ -14262,6 +14327,7 @@ const FlatCfgEmitter = struct {
         const pc_field = try self.writer.appendFieldPtr(self.base_refs.u32_ptr_ref, self.frame_access.casted_idx.toRef(), z_frame_field_pc);
         const pc_store = try self.writer.appendStore(pc_field.toRef(), pc_offset32.toRef());
         try self.body.appendSlice(self.gpa, &.{ resume_ptr, resume_typed, child_any });
+        try self.body.appendSlice(self.gpa, arg_body.items);
         if (result_any) |any| try self.body.append(self.gpa, any);
         if (result_opt) |opt| try self.body.append(self.gpa, opt);
         try self.body.appendSlice(self.gpa, &.{
@@ -14882,13 +14948,6 @@ fn flatCfgEmitPlan(
                 log.debug("flat cfg decline step=decode", .{});
                 return false;
             };
-            for (site.args.items) |arg_ref| {
-                const arg_idx = arg_ref.toIndexAllowNone() orelse continue; // constant
-                if (tagOf(sema, arg_idx) != .arg) {
-                    log.debug("flat cfg decline step=station-arg", .{});
-                    return false; // cross-suspend values are another slice
-                }
-            }
             try site_of.put(gpa, inst, site);
         }
     }
@@ -15246,7 +15305,7 @@ fn flatCfgEmitPlan(
                 if (user == def) continue;
                 const use_seg = order_walk.seg_of.get(user) orelse continue;
                 if (use_seg <= def_seg) continue;
-                const found = try spill_walker.visit(user, .{ .find = def });
+                const found = try flatCfgWalkUser(&spill_walker, user, .{ .find = def });
                 if (!found.ok) {
                     log.debug("flat cfg decline step=spill-find", .{});
                     return false;
@@ -15256,13 +15315,14 @@ fn flatCfgEmitPlan(
                 const entry = try use_loads.getOrPut(gpa, user);
                 if (!entry.found_existing) entry.value_ptr.* = .empty;
                 try entry.value_ptr.append(gpa, load);
-                const outcome = try spill_walker.visit(user, .{
+                const outcome = try flatCfgWalkUser(&spill_walker, user, .{
                     .replace = .{ .old = def, .new = load.toRef() },
                 });
                 if (!outcome.ok) {
                     log.debug("flat cfg decline step=spill-rewrite", .{});
                     return false;
                 }
+                flatCfgRelinkSiteArgs(&site_of, def, load.toRef());
             }
         }
     }

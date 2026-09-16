@@ -71,6 +71,16 @@ The catch-fallback probe graduated the same way. Inbox 29→21, tests 426→435.
 `z_call`, 1 `z_yield`), all of them the marker-leak family waiting on the flat emitter's tag
 coverage; G5/must-contain keeps `zfn-loop-spawn-pool` and G6 keeps `cancel-defer-unwind`.
 
+The station-argument slice graduated ten cases at once (2026-09-16 afternoon):
+`control-for-array-suspend`, `control-loop-continue-label`, `control-while-opt-iter`,
+`multi-task-loop-zcall`, `opt-if-capture-orelse`, `stress-bigframe-manylocals`,
+`stress-loop-zcall`, `stress-mix-everything`, `zcall-in-loop`, `zfn-print-multi`. They all drive a
+`z_call` whose argument is not a formal parameter -- a loop capture, an if-capture, an accumulator
+-- which is the shape the flat emitter had no way to carry across the continuation label, so both
+paths declined and the marker leaked. Every one of them asserts a real value (`done != 20`, the
+three-way `ea/eb/ec` sums, `ra=rb=465`, ...), and none of those values had ever been observed before
+this slice: a green run here is runtime evidence, not just an admission change. Inbox 20->10.
+
 `cancel-in-loop` graduated 2026-09-16 (the `@task()` rewrite): the flat path now rewrites the
 marker into the hidden task parameter, so this case compiles where it used to be rejected. Its
 assertion was stale rather than its behavior: it read `state.done` after a cancel, which names an

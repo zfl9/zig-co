@@ -3,12 +3,10 @@ pub const ztask_meta = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };
-// New scenario (v48: a z_call yield-out also counts as a suspend, so the loop head refreshes): two
-// tasks alternate,
-// each with a z_call inside its loop (the child has @yield, yielding twice per round: child suspend
-// plus resume).
-// Expect: a=sum(1..20), b=sum(11..30) (different argument ranges -- verifying frame reads of the
-// loop-head parameter).
+// Two tasks alternate, each running a z_call inside a loop whose station argument is the loop
+// counter, so every round's argument is a value the previous segment defined and the resume edge
+// has to carry. Expect a=sum(1..20), b=sum(11..30): different ranges, which is what verifies the
+// frame reads of the loop-head parameter.
 z_fn leaf(v: u32) u32 {
     _ = @yield();
     return v;

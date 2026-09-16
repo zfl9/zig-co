@@ -379,3 +379,36 @@ git push -u origin wip-drain-bisect wip-drain-crash wip-drain-snapshot   # 恢�
   然后删掉 plan 期的 `station-arg` 门 ✓；`emitBody` 在 tag 分派**前**就发 `use_loads` ✓ ⇒ 跨段值作实参在机制上可行 ✓）；
   ② `unreach` 34 ✓（需要定终结指令语义 ✓，候选 `z_br(exit_id)` ✓）；③ `order-walk` 20 ✓（是**发射器**不支持的
   容器 tag ✓，与 `body-walk-tag` **互补** ✓，**不是**镜像缺口 ✓）；④ `switch-range` 1 ✓。
+
+## 14. dated 更新：`station-arg` 已落地（2026-09-16 下午）
+
+§13 末尾点名的下一片（`station-arg` 34 ✓）**已完成** ✓，是本阶段收获最大的一片 ✓。
+
+* **形状** ✓：站的实参**不是直接形参** ✗（循环捕获、if 捕获、累加器…）⇒ 实参是一个“站前定义、跨 resume 边"的**值** ✓。
+  旧 comp 面能处理 ✓（resume 时 re-call ✓ 并把首驱写入的子帧形参槽值传回 ✓）；flat 面则在 plan 期一刀拒 ✗。
+* **根因（两层 ✓）**：
+  1. **内层 `.call` 不是 body 成员** ✗ —— Sema 把内层 call 从 block flow 里剪掉（`Sema.zig:7395` 附近的
+     `block.instructions.items.len = inner_pos` ✓），它自己的实参表只存在于那个孤儿指令上，而所有 body 扫描
+     （`seg_of` 过滤 ✓）都碰不到它 ⇒ 跨段值作实参时**从未被找到、更未被重写** ✗；同时发射器读的是 plan 期
+     拷贝 `site.args` ✓，而该拷贝只在机制 A 中被同步过 ✗、在 spill 重写块（机制 B）中**没同步** ✗。
+  2. **更深的一层** ✓：`emitStation` 在 `emitLabel(cont_id)` **之后**才发 `compChildCall` ✗ ⇒ 实参在 **continuation 块**
+     被使用 ✗；而 dispatch 的 `z_indirectbr` 也进入该块 ✓ ⇒ 站前的值不支配它 ✗。verifier 报的 `emit-verify-place/
+     -dominance` 与 LLVM 的 “does not dominate all uses” **都是对的** ✓（读 `codegen/llvm.zig:6138` 的 `airZLabel`
+     确认：标签必开新块 ✓，未终结时先插 `br` ✓）。
+* **修法（三层 ✓）**：① `Walker.visitStationArgs` + flat 专用 `flatCfgWalkUser`（**作用域化** ✓，不动共享 `visit` ✗）；
+  ② `flatCfgRelinkSiteArgs` 统一机制 A/B 的 plan 拷贝同步 ✓；③ **调用实参改从子帧形参槽读回** ✓（在 continuation
+  之后 `field_ptr(1+arg_pos) + load` ✓，槽已在标签前由 setup 写好 ✓；resume 拿到首驱值 ✓ = 旧路 resume re-call 同义 ✓）。
+  plan 期 `station-arg` 门删除 ✓。
+* **关键教训（已实测 ✓）**：不得把放宽做进**共享** `RefWalker.visit` ✗。试过：旧 comp 面立即 `comp plant bail site=survey` ✓
+  且该组 7 例全部转 **REJECT** ✗（旧路自查失败 ⇒ 标记残留 ⇒ codegen TODO ✓）。共享 walker 的“视野”本身就是 pass 契约的一部分 ✓。
+* **勘误 ✓**：§13 “让 `emitStation` 从**活 AIR** 读实参”**不安全** ✗ —— 活切片指向 `air_extra` ✓，而 `emitStation` 自身会 append
+  （可重分配 ⇒ slice 悬垂 ✗）⇒ plan 拷贝**必须存在** ✓；正确做法是**同步**它 ✓（已做 ✓）。
+* **验收 ✓**：tests **436→446** ✓、矩阵 **156/156** ✓、reject 37/37 ✓ + `gaps=0` ✓ + audit `0 findings` ✓、
+  probe 0 ✓、bug **20→10** ✓（`pass 1→11` ✓：10 例毕业 ✓）；**ReleaseFast 446/446 ✓**（里程碑 ✓）。
+* **census** ✓：`flat cfg emit` **658→711** ✓（+53 ✓）、`station-arg` **34→0** ✓；`unreach` 34→38 ✓（露出 ✓）、
+  `order-walk` 20 ✓、`switch-range` 1 ✓；回滚 2→7 ✗（新增 5 例“发射后 decline” ✗ = 固有 ✓，有快照兑底 ✓）。
+* **毕业生（10 ✓）**：`control-for-array-suspend`、`control-loop-continue-label`、`control-while-opt-iter`、
+  `multi-task-loop-zcall`、`opt-if-capture-orelse`、`stress-bigframe-manylocals`、`stress-loop-zcall`、
+  `stress-mix-everything`、`zcall-in-loop`、`zfn-print-multi` ✓ —— 全部带**实值断言** ✓，
+  且它们的运行值在本次之前**从未被观测过** ✓（一直是编译期拒 ✓）⇒ 绿即运行时证据 ✓，不只是准入变化 ✓。
+* **下一片** ✓：`unreach` **38** ✓（最大剩余项 ✓，需定终结语义 ✓）；然后 `order-walk` 20 ✓。

@@ -1,3 +1,7 @@
+// A for-loop over an array with a z_call per element, plus a yield_leaf for the bare suspension.
+// The element is a loop capture, so the station's argument is a value computed before the station
+// rather than a formal parameter: the child frame's argument slot is what carries it to the call
+// on the far side of the continuation label. Expect sum(2*{1,2,3,4}) = 20.
 const std = @import("std");
 pub const ztask_meta = struct {
     pub const ResultType = u32;

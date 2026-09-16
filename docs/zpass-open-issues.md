@@ -124,6 +124,29 @@
   `fieldPayloadOf`（名为查询却 `addExtra` 写共享 `air_extra` ✗）→ `appendFieldPayload` ✓；其余 `*Of` 复核为
   getter 或仅改局部结构 ✓（`regionPatchOf` 是 caller 传入集合的 get-or-create ✓，`catchJoinStationOf`/`earlyRetOf`
   只改局部 ✓），**保**留 ✓；docs 内旧名出现在 dated 快照中 ✓ ⇒ 按纪律不回改 ✓。
+  **②⁻ `station-arg`（站实参非直接形参）已落地 ✅（2026-09-16 下午）**。根因两层 ✓：
+  ① **内层 `.call` 已被 Sema 从 block flow 中剪掉**（`Sema.zig:7395` 起 `block.instructions.items.len = inner_pos` ✓）
+  ⇒ 它不是 body 成员、**没有 segment** ✓，而 `flatCfgSpillAnalyze` / 两条读重写循环都靠 `seg_of` 过滤 ✓
+  ⇒ **没有任何 body 扫描能到达内层 call 的实参表** ✗；而发射器读的是 plan 期拷贝 `site.args` ✗（该拷贝在 spill 重写块里**没被同步** ✗，只在机制 A 里同步过 ✓）。
+  ② 更深的根因 ✓：`emitStation` 在 `emitLabel(cont_id)` **之后**才 `compChildCall` ✓ ⇒ 实参在 **continuation 块**被使用 ✗，
+  而 dispatch 的 `z_indirectbr` 也进该块 ✓ ⇒ 站前的值**不支配**它 ✗ —— 这正是 verifier `emit-verify-*` 与 LLVM
+  “does not dominate”所拒的形状 ✓（读 `codegen/llvm.zig:airZLabel:6138` 判定：标签必开新块 ✓，未终结则先 `br` ✓）。
+  **修法 ✓（三层）**：① `Walker.visitStationArgs` + flat 专用 `flatCfgWalkUser`（**作用域化** ✓）；
+  ② `flatCfgRelinkSiteArgs` 统一机制 A/B 的 plan 拷贝同步 ✓；③ **调用实参改从子帧形参槽读回** ✓
+  （continuation 之**后** `field_ptr(1+arg_pos)+load` ✓，槽由标签之前的 setup 已写入 ✓；resume 时拿到的就是首驱值 ✓
+  = 旧路 resume re-call 的同一语义 ✓）。删掉 plan 期 `station-arg` 门 ✓。
+  **关键教训 ✓（已实测）**：不得把放宽做进**共享** `RefWalker.visit` ✗ —— 试过：旧 comp 面立刻 `comp plant bail site=survey` ✓
+  且 7 例转 **REJECT** ✗（`lowerCompositor` 自查失败 ⇒ 标记残留 ⇒ codegen TODO ✓）⇒ 回退并改为专用入口 ✓。
+  同理勘误 ✓：handoff §13 “让 `emitStation` 从活 AIR 读实参”**不安全** ✗ —— 活切片指向 `air_extra` ✓，而
+  `emitStation` 自身 append（会重分配 ⇒ slice 悬垂 ✗）⇒ plan 拷贝**必须存在** ✓，正确做法是同步它 ✓。
+  验收 ✓：tests **436→446** ✓、矩阵 **156/156** ✓、reject 37/37 ✓ + `gaps=0` ✓ + audit `0 findings` ✓、
+  probe 0 ✓、bug **20→10** ✓（`pass 1→11` ✓ = 10 例毕业 ✓，均带**实值断言** ✓：`done!=20`、三段 `ea/eb/ec`、`ra=rb=465` ✓）；
+  **ReleaseFast 里程碑 446/446 ✓**（重大切片按 `conventions.md` §2 ✓）。
+  census ✓：`flat cfg emit` **658→711** ✓（+53 ✓）、`station-arg` **34→0** ✓；
+  `unreach` **34→38** ✗（+4 是被 `station-arg` 档住的函数露出来了 ✓，非新增缺口 ✓）、`order-walk` 20 ✓、`switch-range` 1 ✓。
+  **回滚数 2→7 ⚠️**：新增 5 例“发射后才 decline” ✗ —— 属**固有** ✓：
+  “这个值是否支配一个动态边进入的 continuation 块”只能由**发射后**的块结构判定 ✓（无法在 plan 期判定 ✗），
+  且有快照兑底 ✓（旧路仍能接管 ✓）⇒ 合规 ✓，但记入待优化 ✓。
 * **待用户定夺** ✗：carriers 是否进 frame schema ✓；字段序是否可归一 ✓（见 `flat-cfg-spike.md` §1.8 ✓）。
 
 ### 0.1 `tests/`（424 例，forward，双模式全绿）
