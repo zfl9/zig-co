@@ -375,7 +375,15 @@ LLVM ERROR: Instruction does not dominate all uses!
 
 **下一步（通宵后续，按价值排序 ✓）**：
 
-1. **③ `yield-value`（resume head）** ✓：`z_yield` 的 resume 值带运行时位时下降 ✓（现有 decline 已就位 ✓）。
+0. ~~③ `yield-value`（resume head）~~ ✓ **已落地 ✓（2026-09-16 上午 ✓）**：带运行时位的 `z_yield` 现在按
+   “帧槽 + 使用处读回”下降 ✓（`emitYieldResumeHead` ✓；`yield-task-ty` 为新增 decline ✓）。
+   验收：Debug **424/424** ✓ + **ReleaseFast 424/424** ✓、矩阵 **156/156** 逐格不变 ✓、reject 37/37 ✓ +
+   guard `gaps=0` ✓ + audit `0 findings` ✓、probe 在册 ✓、bug 30 一致 ✓；
+   `plant-yieldval-multi`（`v1` 跨第二次挂起 ✓）等 9 例带值 yield 已全部转为 flat ✓。
+   census ✓：`flat cfg emit` **530** ✓、`yield-value` **消失** ✓；余下 = `child-ty` 114 ✓、`body-walk` 38 ✓、
+   `body-walk-tag` 37 ✓、`station-arg` 19 ✓、`order-walk` 15 ✓、`body-walk-switch-range` 1 ✓。
+
+1. ~~**③ `yield-value`（resume head）**~~ ✓ **已完成 ✓（见上 ✓）**：`z_yield` 的 resume 值带运行时位时下降 ✓（现有 decline 已就位 ✓）。
    规律同 ⓢ：resume 值也是“值” ⇒ 帧槽 + 恢复后读回 ✓；注意 resume head 的 pc 重建 ✓。
 2. **④ 单臂容器** ✓（`arm-count count=1` 类 ✓）：让单臂 `cond_br`/`switch` 退化为直筒 ✓（少一套臂标签 ✓）。
 3. **产值的 loop + 站 `break`** ✓（NYI ✗，发射乱序 ⇒ `dangling operand ref` ✓）：需与准入同批 ✓。

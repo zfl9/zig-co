@@ -69,6 +69,14 @@
   ① loop 整族 + `order-walk`（14 格 ✓）；② `child-ty`（comp 异型站结果 ✓）；③ `yield-value`（resume head ✓）；
   ④ 单臂容器（旧路 `arm-count count=1` ✓）；⑤ 全覆盖后：删 `lowerLeaf` + 旧 comp 面 ⇒ 单一 `FrameLayout` 构造器
   ⇒ 关 `enable_flat_cfg_spike` 复跑全链路 ✓。
+  **③ `yield-value`（resume head）已落地 ✅（2026-09-16 上午）**：带运行时位的 `z_yield` 不再 decline ✓——
+  它像站/容器结果一样拿一个帧槽 ✓，续接标签处发 `emitYieldResumeHead`（`Task.state.resuming` 载荷 → 槽 ✓），
+  每个消费者由 `flatCfgPlaceReads` 在使用处读回 ✓；零宽/void 的 yield 仍走 `value_free_yields` ✓。
+  新增 decline `yield-task-ty` ✓（拿不到 Task 真型 ⇒ 读不到载荷 ⇒ 宁可不 flat ✓）。
+  验收：Debug **424/424** ✓ + **ReleaseFast 424/424** ✓；矩阵 **156/156** 逐格不变 ✓；reject 37/37 ✓ +
+  guard `gaps=0` ✓ + audit `0 findings` ✓；probe 在册 ✓；bug 30 一致 ✓。
+  全量 census ✓：`flat cfg emit` **530** ✓、`yield-value` **消失** ✓；余下 = `child-ty` 114、`body-walk` 38、
+  `body-walk-tag` 37、`station-arg` 19、`order-walk` 15、`switch-range` 1 ✓。
 * **待用户定夺** ✗：carriers 是否进 frame schema ✓；字段序是否可归一 ✓（见 `flat-cfg-spike.md` §1.8 ✓）。
 
 ### 0.1 `tests/`（424 例，forward，双模式全绿）

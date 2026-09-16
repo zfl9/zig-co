@@ -183,6 +183,7 @@ git log --oneline -3                 # 期望 HEAD = f4230406
 
 1. **③ `yield-value`（resume head）** ✓（`decline step=yield-value` 已就位 ✓）：`z_yield` 的 resume 值带运行时位时
    下降 ✓；规律同 ⓢ（resume 值也是"值" ⇒ 帧槽 + 恢复后读回 ✓），注意 resume head 的 pc 重建 ✓。
+   **已落地 ✅（2026-09-16 上午，见 §10）** ✓。
 2. **④ 单臂容器** ✓（`arm-count count=1` ✓）：让单臂 `cond_br`/`switch` 退化为直筒 ✓（少一套臂标签 ✓）。
 3. **产值的 loop + 站 `break`** ✗（NYI ✓，发射乱序 ⇒ `dangling operand ref` ✓）：需与准入同批 ✓。
 4. **快路合流（清理 ✓）**：见 §5.2 ★；先跑"统一 + 守卫"对照 ✓，同绿则合并机制 ✓，有回落就保留混合 ✓。
@@ -265,3 +266,28 @@ git push -u origin wip-drain-bisect wip-drain-crash wip-drain-snapshot   # 恢�
 **做 ③ `yield-value`** ✓：它与 ⓢ 同构（resume 值也是"值" ✓），能直接复用本轮的 `flatCfgPlaceReads` +
 `use_loads` + 站槽机制 ✓，且会解锁"带 resume 值的 yield"这一整族形状 ✓。
 做之前先读 `docs/sessions/2026-09-15-evening-leaf-emitter.md` §9 续九 ✓ 与本文 §4/§5 ★ 项 ✓。
+
+---
+
+## 10. dated 更新：③ `yield-value` 已落地（2026-09-16 上午，另一台机器 `/root/zig-co`）
+
+§6 第 1 项与 §9 的那一件事**已完成** ✓。
+
+* **做法** ✓：带运行时位的 `z_yield` 不再 decline —— 它像站/容器结果一样拿一个帧槽（`appendVar` ✓，
+  `yield_slot` ✓），续接标签处发新 `FlatCfgEmitter.emitYieldResumeHead` ✓（`bitcast(*Task, task)` →
+  `field_ptr(state)` → `struct_field_ptr_index_2`（= `resuming` 载荷 ✓）→ load → store 进槽 ✓）；
+  每个消费者由 `flatCfgPlaceReads` 在使用处读回 ✓（槽跨后续 suspend 仍有效 ⇒ `plant-yieldval-multi` 那种
+  `v1` 跨第二次挂起的情形自然成立 ✓）。零宽/void 的 yield 仍走 `value_free_yields` ✓（不变 ✓）。
+* **新增 decline** ✓：`yield-task-ty`（带值 yield 但拿不到 Task 真型 ⇒ 读不到载荷 ⇒ 宁可不 flat ✓）。
+* **验收** ✓：Debug **424/424** ✓ + **ReleaseFast 424/424** ✓（resume 值投递属语义承重 ⇒ 做了里程碑级复测 ✓）；
+  矩阵 **`156/156`** **逐格不变** ✓（矩阵无语料覆盖带值 yield ⇒ 增量在手写用例面 ✓）；
+  reject **37/37** ✓ + annotation OK ✓ + guard `gaps=0` ✓ + audit `0 findings (75 impure scopes)` ✓；
+  probe = 在册 REJECT ✓；bug **30**（1 pass + 28 reject + 1 runfail ✓，与基线一致 ✓）。
+* **关键形状（全部由旧路转 flat 且绿 ✓）**：`l2c-yield-arg`、`l2c-yield-spill`（值跨第二次挂起 ✓）、
+  `plant-yieldval-multi`（`return v1 + v2` ✓，最强一例 ✓）、`plant-yieldval-{min,var,ifexpr,retdirect}`、
+  `plant-yieldval-zerowidth{,-nested}`、`plant-loop-val` ✓（共 9 例 ✓）。
+* **census** ✓（全量 `--debug-log z_lower`）：`flat cfg emit` **530** ✓、`yield-value` **消失** ✓；
+  余下 decline = `child-ty` 114、`body-walk` 38、`body-walk-tag` 37、`station-arg` 19、`order-walk` 15、
+  `body-walk-switch-range` 1 ✓。
+* **下一片** ✓：④ 单臂容器（旧路 `arm-count count=1` ✓）→ 产值 loop + 站 `break` → 快路合流对照 → 收尾
+  （删 `lowerLeaf` ⇒ 单一 `FrameLayout` 构造器 ⇒ 关 `enable_flat_cfg_spike` 复跑全链路 ✓）。

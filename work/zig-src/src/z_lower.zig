@@ -14044,6 +14044,9 @@ const FlatCfgEmitter = struct {
     body: std.ArrayListUnmanaged(Air.Inst.Index),
     /// Yield sites whose resume value has no runtime bits, so the resume head can be skipped.
     value_free_yields: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
+    /// Frame slot a yield's resume value lands in. The driver stores the argument into the task
+    /// before dispatching here, so the resume head fills the slot and every consumer reads it.
+    yield_slot: *const std.AutoHashMapUnmanaged(Air.Inst.Index, u32),
     /// Store that parks a cross-suspend definition into its slot, laid down right after the
     /// definition itself.
     def_store: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index),
@@ -14133,6 +14136,40 @@ const FlatCfgEmitter = struct {
         const cancel_load = try self.writer.appendLoad(bool_ref, cancel_ptr.toRef());
         try self.body.appendSlice(self.gpa, &.{ task_cast, cancel_ptr, cancel_load });
         try self.body.append(self.gpa, try self.writer.appendZCondBr(cancel_load.toRef(), self.done_id, cont_label));
+    }
+
+    /// Read a yield's resume value out of the task and park it in the frame slot the plan
+    /// reserved. The driver sets the state to `.resuming` and stores the argument into the
+    /// payload before it dispatches, so the payload is current on every resume; consumers then
+    /// read the slot where they stand, exactly as they read a station or container result, and
+    /// the slot survives any further suspend in between.
+    fn emitYieldResumeHead(self: *FlatCfgEmitter, inst: Air.Inst.Index, slot: u32) Zcu.SemaError!bool {
+        const task_ty = self.task_ty orelse return false;
+        const yield_ty = dataOf(self.sema, inst).ty_op.ty.toType();
+        const state_ty = task_ty.fieldType(@as(usize, z_task_field_state), self.pt.zcu);
+        const task_ptr = try self.writer.appendBitcast(
+            Air.internedToRef((try self.pt.singleMutPtrType(task_ty)).toIntern()),
+            self.task_arg_ref,
+        );
+        const state_ptr = try self.writer.appendFieldPtr(
+            Air.internedToRef((try self.pt.singleMutPtrType(state_ty)).toIntern()),
+            task_ptr.toRef(),
+            z_task_field_state,
+        );
+        const yield_ptr_ref = Air.internedToRef((try self.pt.singleMutPtrType(yield_ty)).toIntern());
+        // The resuming payload is the state union's third field (running, yielded, resuming,
+        // done, canceled), so the field index names it directly.
+        const payload_ptr = try self.writer.appendInstIndex(.{
+            .tag = .struct_field_ptr_index_2,
+            .data = .{ .ty_op = .{ .ty = yield_ptr_ref, .operand = state_ptr.toRef() } },
+        });
+        const payload_load = try self.writer.appendLoad(Air.internedToRef(yield_ty.toIntern()), payload_ptr.toRef());
+        const slot_ptr = try self.writer.appendFieldPtr(yield_ptr_ref, self.frame_access.casted_idx.toRef(), slot);
+        const slot_store = try self.writer.appendStore(slot_ptr.toRef(), payload_load.toRef());
+        try self.body.appendSlice(self.gpa, &.{
+            task_ptr, state_ptr, payload_ptr, payload_load, slot_ptr, slot_store,
+        });
+        return true;
     }
 
     /// Cut one station: first entry resets the child counter and writes the parameters, the
@@ -14291,7 +14328,8 @@ const FlatCfgEmitter = struct {
                         log.debug("flat cfg decline step=body-walk-yield-cont", .{});
                         return false;
                     };
-                    if (!self.value_free_yields.contains(inst)) {
+                    const slot = self.yield_slot.get(inst);
+                    if (slot == null and !self.value_free_yields.contains(inst)) {
                         log.debug("flat cfg decline step=body-walk-yield-value", .{});
                         return false;
                     }
@@ -14304,6 +14342,12 @@ const FlatCfgEmitter = struct {
                     // where they are used, on either road.
                     try self.body.append(self.gpa, try self.writer.appendZBr(self.exit_id));
                     try self.emitLabel(cont_id);
+                    if (slot) |slot_index| {
+                        if (!try self.emitYieldResumeHead(inst, slot_index)) {
+                            log.debug("flat cfg decline step=body-walk-yield-task", .{});
+                            return false;
+                        }
+                    }
                 },
                 // A loop body is entered by falling into it and re-entered from the `repeat` at
                 // its own tail; a resume edge jumps to the continuation inside it. The join a
@@ -14920,8 +14964,8 @@ fn flatCfgEmitPlan(
     // Locals and the return pointer are function-level storage: every `alloc` takes a frame
     // slot and `ret_ptr` becomes the caller's result location, so both survive a suspend and
     // neither needs per-value spill reasoning. The prologue redirects their uses; the body walk
-    // skips the originals. A yield whose resume value has runtime bits would need the resume
-    // head, which this slice does not lay down yet.
+    // skips the originals. A yield whose resume value has runtime bits is a value like any
+    // other: the resume head reads it out of the task into a slot of its own.
     var alloc_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer alloc_insts.deinit(gpa);
     var alloc_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
@@ -14930,6 +14974,10 @@ fn flatCfgEmitPlan(
     defer ret_ptr_insts.deinit(gpa);
     var value_free_yields: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer value_free_yields.deinit(gpa);
+    var yield_slot_req: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer yield_slot_req.deinit(gpa);
+    var yield_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
+    defer yield_slot.deinit(gpa);
     for (cfg_survey.bodies.items, 0..) |_, body_id| {
         const members = flatCfgBodyRef(sema, &cfg_survey, @intCast(body_id)) orelse continue;
         var member_cursor = members.cursor();
@@ -14939,14 +14987,20 @@ fn flatCfgEmitPlan(
                 .ret_ptr => try ret_ptr_insts.append(gpa, inst),
                 .z_yield => {
                     if (dataOf(sema, inst).ty_op.ty.toType().hasRuntimeBits(zcu)) {
-                        log.debug("flat cfg decline step=yield-value", .{});
-                        return false;
+                        try yield_slot_req.append(gpa, inst);
+                    } else {
+                        try value_free_yields.put(gpa, inst, {});
                     }
-                    try value_free_yields.put(gpa, inst, {});
                 },
                 else => {},
             }
         }
+    }
+    // A valued yield reads the resume payload out of the task, so its body needs the same real
+    // Task layout the cancel guard reads; without the registry entry there is no field to read.
+    if (yield_slot_req.items.len != 0 and task_ty_opt == null) {
+        log.debug("flat cfg decline step=yield-task-ty", .{});
+        return false;
     }
     // ---- Cross-suspend analysis (read-only) ----
     // A value the walk keeps in a register must not be read across a station: the resume edge
@@ -15002,6 +15056,10 @@ fn flatCfgEmitPlan(
             const marker_site = site_of.get(marker).?;
             const slot = try frame.appendVar(gpa, marker_site.child_r_ty.toIntern());
             try station_slot.put(gpa, marker, slot);
+        }
+        for (yield_slot_req.items) |inst| {
+            const slot = try frame.appendVar(gpa, dataOf(sema, inst).ty_op.ty.toType().toIntern());
+            try yield_slot.put(gpa, inst, slot);
         }
         if (child_ty_max) |child_ty| _ = try frame.appendChild(gpa, child_ty.toIntern());
         for (spill.defs.items) |def| {
@@ -15201,6 +15259,23 @@ fn flatCfgEmitPlan(
             return false;
         }
     }
+    // A resume value is delivered out of band (the driver put it in the task), so it has no
+    // consumer to write for: the slot pointer stands in the prologue and every consumer reads
+    // the slot where it stands.
+    for (yield_slot_req.items) |inst| {
+        const yield_ty = dataOf(sema, inst).ty_op.ty.toType();
+        const slot = yield_slot.get(inst).?;
+        const slot_ptr = try writer.appendFieldPtr(
+            Air.internedToRef((try pt.singleMutPtrType(yield_ty)).toIntern()),
+            casted_idx.toRef(),
+            slot,
+        );
+        try z_main.append(gpa, slot_ptr);
+        if (try flatCfgPlaceReads(sema, &writer, &use_loads, &site_of, &order_walk, inst, yield_ty, slot_ptr, gpa)) |fail| {
+            log.debug("flat cfg decline step=yield-{s}", .{@tagName(fail)});
+            return false;
+        }
+    }
     // Entry dispatch: the pc addresses a continuation directly, so the table is the entry
     // label plus every continuation.
     var dispatch_ids: std.ArrayListUnmanaged(u32) = .empty;
@@ -15238,6 +15313,7 @@ fn flatCfgEmitPlan(
         .dropped_store = &dropped_store,
         .body = z_main,
         .value_free_yields = &value_free_yields,
+        .yield_slot = &yield_slot,
         .def_store = &def_store,
         .use_loads = &use_loads,
     };
