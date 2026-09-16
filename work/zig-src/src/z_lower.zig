@@ -2825,8 +2825,8 @@ fn wantMarkTag(marker_kind: MarkerKind, inst_tag: Air.Inst.Tag) bool {
 
 /// Recursively DFS for the first unskipped marker (main + block/loop bodies + cond both
 /// arms; switch-arm payload multi-branches stay out for now (residue preserves the
-/// baseline); depth capped at 8, conservatively stopping past the cap. Read-only, no
-/// appends, borrowing safe.
+/// baseline); depth capped at the walker's own nesting limit, conservatively stopping past
+/// the cap. Read-only, no appends, borrowing safe.
 fn findUnskipped(
     sema: *Sema,
     marker_kind: MarkerKind,
@@ -2843,7 +2843,11 @@ fn findUnskippedRec(
     skipped: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     depth: usize,
 ) ?Air.Inst.Index {
-    if (depth > 8) return null;
+    // The walker that lays a body down admits nesting up to 64 (FlatOrderWalk), so the search has
+    // to reach at least as deep: a marker the search never visits leaves the emitter a body it
+    // would have carried, which reads as "no lowering path claimed this shape". Past the walker's
+    // own limit a residue still declines, so the cap stays as a guard rather than disappearing.
+    if (depth > 64) return null;
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     const view = airViewOf(sema);
@@ -5340,10 +5344,12 @@ fn flatCfgEmitPlan(
             try site_of.put(gpa, inst, site);
         }
     }
-    if (site_of.count() == 0 and yield_count == 0) {
-        log.debug("flat cfg decline step=no-stations", .{});
-        return false;
-    }
+    // A z_fn body is an actor whatever it holds: callers reach it through the hidden
+    // task/frame/result parameters, so even a body with no station and no yield has to be laid
+    // down with the prologue and the tail that marks the task done. Station-less actors arrive
+    // here once a spawn-only body is claimed (an @spawn plus a @resume drive loop, no z_call of
+    // its own), so the shape is admitted rather than declined; a body that the emitter still
+    // cannot carry rolls back at its arm and leaves a marker for codegen.
     // Every non-void `block` owns a frame slot, so a block result never aliases the function
     // result and may have any type. The slots are collected before the frame because the var
     // group has to be appended before the child slot.

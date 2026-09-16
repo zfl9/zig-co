@@ -930,3 +930,31 @@ reject **37/37** + `gaps=0` ✓ + `audit 0 findings` ✓；probe 空 ✓；池�
 **§28.5 教训与新钉子 ✓**：**Debug 全量与 ReleaseFast 里程碑是两类证据** ✗ —— 本条只在后者现形 ✓；
 `nested-spawn-two-level` 因此兼作该类 UB 的**确定性回归钉** ✓（修前必红 ✓ / 修后必绿 ✓）。
 另：本轮曾一次把 `ast-check` 与 `build` 串在同一条命令里 ✗（违反“一次 bash 只做一种任务” ✗）⇒ 已自警 ✓。
+
+---
+
+## §29 通宵清池：P2（widen the must-contain gate, and a depth cap that hid a capability）✓
+
+**§29.1 RULING（待否决心法 ✓）**：`zfn-loop-spawn-pool` 的 `mid` 是 **spawn+resume、无 `z_call`/`@yield`** ✗
+⇒ 首错是 AstGen 的 `z_fn must contain z_call or @yield` ✗（`AstGen.zig:4624` ✓）。
+裁定：**只 spawn 不 yield/z_call 的 z_fn 仍合法 actor** ✓（“派活并聚合”正是该形态 ✓；它正是本夜要清的池内用例 ✓）。
+落地：`ZFnScope` 增 `has_spawn` ✓ + `@spawn` 处 `zNoteSpawn` ✓（非 z_fn 静默不记 ✓）+ 门条件加 `!has_spawn` ✓ +
+**诊断文案同步拓宽**为 `z_fn must contain @yield, z_call or @spawn` ✓ ⇒ 两条 pin 旧文案的拒因用例同步改字 ✓
+（`rej-zfn-empty` ✓ / `rej-zcall-in-plain-fn` ✓；规则变了 ⇒ 文案 pin 属 stale ✓）。**否决回退点**：门条件 + 文案 + 两处注解 + 用例退回池子 ✓。
+
+**§29.2 第二层卡点 = 发射器的保守门 ✗**：`mid` 无任何站 ✓ ⇒ 撞上 `no-stations` 弃权门 ✗
+（`site_of.count()==0 and yield_count==0` ✓）。但 **z_fn 体无论如何都是 actor** ✓（入口是隐藏 task/frame/result 参数 ✓ ⇒
+prologue 与“置 done”尾必需 ✓）⇒ **删除该弃权** ✓（注释写明理由 ✓；确实不能携带的形状仍在本路快照回滚 ⇒ 残留 marker ⇒ codegen TODO ✓ 安全 ✓）。
+
+**§29.3 真卡点 = 检索器深度上限 ✗（最有价值的发现 ✓）**：删门后新错为 `body-walk-tag tag=z_resume` ✗，
+且 `decode-fail`/`inner-fail` **一条也没有** ✗ ⇒ `expandDrive` **根本没找到**该 marker ✓。看 AIR 才明白 ✓：
+它嵌在**九层**容器里（`block→loop→block→cond_br→block→block→loop→block→cond_br→marker` ✓），
+而 `findUnskippedRec` 写死 **`if (depth > 8) return null;`** ✗ ⇒ **恰好差一层搜不到** ✗；
+而**发射器自身的 walker 上限是 64** ✓ ⇒ 两个上限**不自洽** ✗（“能落的形状却搜不到 marker” ⇒ 表现成“无路认领” ✗）。
+**修法**：检索器上限对齐 walker 的 **64** ✓ + 注释说明为何保留门而非取消 ✓。
+**教训（已写入卡内待办 ✓）**：此类“保守上限”必须与下游同量纲上限对齐 ✓，否则会**伪装成缺能力** ✗；
+并连带记下 `loadTailRefOk`(:1525 ✓ 上限 8 ✗) 与 `assertEmitOrder`(:2166 ✓ 上限 32 ✗) 两个同类点待复核 ✓（后者是**验证空洞** ✓，更危险 ✓）。
+
+**§29.4 验收（全绿 ✓）**：tests **458/458** ✓（Debug ✓ + ReleaseFast ✓）；矩阵 **156/156** ✓；reject **37/37** ✓ +
+`annotation check: OK cases=37 annotations=38 matched=38` ✓ + `gaps=0` ✓ + `audit 0 findings` ✓；probe 空 ✓；
+**池子 1** ✓（仅剩 G6 `cancel-defer-unwind` ✓）。decline step **`no-stations` 已退出账本** ✓（本夜删除 ✓）。

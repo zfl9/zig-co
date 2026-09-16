@@ -94,7 +94,17 @@ z_fn mid(gpa) error{OutOfMemory}!u32 {
 * decline step 账本见 `docs/sessions/2026-09-16-handoff-morning.md` §25/§26/§27 ✓；
 * 日志：`work/log/run-tests-<stamp>/`（`matrix.log` + `t_<case>.{c,r}.log` ✓）；**日志目录下轮会被清掉 ⇒ census 必须同轮取数** ✓。
 
-## 5. 交班要求 ✓
+## 6. 待办与待裁定（本夜新增 ✓）
+
+* **深度上限同类复核 ✗**：`loadTailRefOk`(:1525 ✓) 上限 **8** ✗、`assertEmitOrder`(:2166 ✓) 上限 **32** ✗、`verifyBody`(:439 ✓)
+  与 walker(:2390 ✓) 上限 **64** ✓、检索器已改为 **64** ✓。前两者都可能把“可落形状”伪装成“无路认领” ✗ 或留下**验证空洞** ✗，
+  待逐一确认它们该对齐到 64 与否 ✓（确认后同批落地 ✓）。
+* **待裁定（新建议 ✗）**：只含 `@resume`/`@cancel`（既无 yield/call 也无 spawn ✓）的 z_fn 仍被 must-contain 门拒 ✗ ——
+  按本夜裁定的同一法理（“主管型 actor 合法” ✓）应一并放行 ✓，但不在本轮池内 ⇒ 留给你一句裁定 ✓。
+* **仍待你拍板的旧项**（本轮未动 ✓）：按类型对齐分配 Task+帧 ✓（正确性 ✅）；投递机制唯一化 ✗。
+* **同类待验点 ✓**：`@resume` 的 `ResumeArg` 载荷指针对齐（基址是 Task 的 state 联合 ✓）。
+
+## 5. 交班要求（原节保留 ✓）
 
 * **2026-09-17 00:2x — P1 落地 ✓**：`zLowerFnBody` 新增 **actor 路**（`z_spawn`/`z_resume`/`z_cancel` 的 z_fn 体 ✓：先 `expandDrive`+`expandSpawn` 展开成普通 AIR ✓，再交 `flatCfgLowerBody` ✓，带快照回滚 ✓，新增记账位 `lowered_actor` ✓）。
   `nested-spawn-two-level` **一次跑绿** ✓（`ok p01: 111` ✓，无 rollback ✗）⇒ `git mv` 转正入 `tests/` ✓。
@@ -111,6 +121,22 @@ z_fn mid(gpa) error{OutOfMemory}!u32 {
   * **教训 ✓**：**“先证死”的里程碑高优化跑法与 Debug 全量是两种不同的证据** ✗ —— 本条只会在 ReleaseFast 现形 ✓；且 `nested-spawn-two-level` 因此同时成为该类 UB 的**确定性回归钉子** ✓（修前必红 ✓ / 修后必绿 ✓）。
 
   下一步 = P2（`zfn-loop-spawn-pool` ✓：放宽 AstGen must-contain 门 ✓）。
+
+* **2026-09-17 01:2x — P2 落地 ✓（含一项规则层裁定 ✓）**：`zfn-loop-spawn-pool` 转正 ⇒ tests **458/458** ✓（双模式 ✓）、
+  矩阵 156 ✓、reject 37 + `gaps=0` + audit 0 ✓、probe 空 ✓ ⇒ **池子只剩 1** ✓（仅 G6 ✓）。
+  1. **RULING（放宽 must-contain 门 ✓，标 `pending user veto` ✓）**：`ZFnScope` 新增 `has_spawn` ✓；
+     `@spawn` 处调 `zNoteSpawn` ✓（非 z_fn 时静默不记 ✓）；门改为
+     `!has_yield and !has_call and !has_spawn` ✓，**诊断文案同步改为** `z_fn must contain @yield, z_call or @spawn` ✓
+     ⇒ 两条 pin 住旧文案的拒因用例（`rej-zfn-empty` ✓、`rej-zcall-in-plain-fn` ✓）**同步改字** ✓（规则变了 ⇒ 文案 pin 属 stale ✓，已在提交信息与本节说明 ✓）。
+     **假设否决 ⇒ 回退点**：恢复门的条件与文案 ✓ + 两处注解 ✓ + 本用例退回池子 ✓。
+  2. **`mid` 无 `z_call`/`@yield`** ✗（只 spawn+resume ✓）⇒ 撞上发射器的保守门 **`no-stations`** ✗
+     （`site_of.count()==0 and yield_count==0` ⇒ 弃权 ✗）。但 **z_fn 体无论如何都是 actor** ✓（调用方经隐藏 task/frame/result 参数进入 ✓
+     ⇒ 必须先落 prologue 与置 done 尾 ✓）⇒ **删除该弃权** ✓（源注释写明理由 ✓；无法携带的形状仍会在本路回滚 ✓）。
+  3. **真卡点 = 检索器深度上限 ✗**：`expandDrive` 根本没找到那个 `@resume` ✗（`decode-fail`/`inner-fail` **一条也无** ✗）。
+     看 AIR 才真相大白 ✓：marker 嵌在 **9 层**容器里（`block→loop→block→cond_br→block→block→loop→block→cond_br→marker` ✓），
+     而 `findUnskippedRec` 写着 **`if (depth > 8) return null;`** ✗ ⇒ **恰好差一层** ✓；而**发射器自己的 walker 上限是 64** ✓
+     ⇒ 两者**不自洽** ✗（“能落的形状却搜不到 marker” ⇒ 表现为“没有路认领它” ✗）。**修法**：把检索器上限对齐 walker 的 64 ✓ + 注释说明为何保留门而非取消 ✓。
+     教训 ✓：**深度上限这类“保守值”必须与下游同量纲的上限对齐** ✓，否则会伪装成“缺能力” ✗。
 
 每完成一片 ⇒ 在本文档追加一行 ✓（时间 ✓ / 提交 ✓ / 水线 ✓ / 仍卡什么 ✗）；收尾时把三项结论写回
 `docs/zpass-open-issues.md` ✓ 与 `tests-bug/README.md` ✓，并确保 `master` 已推送 ✓、工作区干净 ✓。

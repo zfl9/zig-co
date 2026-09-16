@@ -1,7 +1,7 @@
-// [R2 graduated] @spawn a subtask inside a loop in a z_fn (the task-pool pattern) --
-// spawn N leaves in a loop, resume them one by one and aggregate the results. It once crashed with
-// the loop+call bug;
-// PASS after the fix. sum = (1+2+3+4)*10 = 100.
+// [R2] Task pool inside a compositor: the actor spawns a leaf per loop iteration, drives each one
+// with @resume and aggregates the results. The body has neither a z_call nor an @yield of its own,
+// so it qualifies as a z_fn through its @spawn alone, and both halves of the drive sit deeper in
+// the body than the marker search used to look. Assertion: (1+2+3+4)*10 = 100.
 
 const std = @import("std");
 

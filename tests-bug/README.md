@@ -210,7 +210,20 @@ design boundary: the project goal is that a plain `fn` becomes a `z_fn` by addin
 compiles and runs correctly (least-surprise). They are queued work -- see docs/zpass-open-issues.md item 24 --
 not open decisions.
 
-### G5 spawn-flavor blockers (1): gate-clean but unclaimed by any lowering path
+### G5 spawn-flavor blockers (0): both cases now have a lowering path
+
+`zfn-loop-spawn-pool` **graduated 2026-09-17** (P2 of the overnight bug clear), together with the
+rule it needed. Its actor spawns a leaf per loop iteration and drives it with `@resume`, so the body
+holds neither a `z_call` nor an `@yield` of its own and the must-contain classification in AstGen
+rejected it before any lowering could look at it. That gate now counts `@spawn` as a qualifying
+construct (`z_fn must contain @yield, z_call or @spawn`), on the ruling that an actor which only
+dispatches work is legitimate. Two lowering-side blockers surfaced behind it and both are fixed: the
+flat emitter declined a body with no station and no yield even though a z_fn body is an actor
+whatever it holds (its prologue and done-tail are required either way), and the marker search that
+feeds the drive expansion stopped at nesting depth 8 while the emitter's own walker admits 64, so a
+`@resume` nine containers deep was never visited and read as "no lowering path claimed this shape".
+Its assertion is a live value check (the four driven leaves contribute 10, 20, 30 and 40), so the
+green run is runtime evidence of the whole drive path, not a compile-only pass.
 
 `nested-spawn-two-level` **graduated 2026-09-17** (P1 of the overnight bug clear). It never needed a
 new mechanism, only a claim: `zLowerFnBody` routed a z_fn body with a yield into the leaf arm and
