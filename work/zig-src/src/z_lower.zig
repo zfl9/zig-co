@@ -14055,7 +14055,10 @@ fn flatCfgPlaceReads(
             .replace = .{ .old = def, .new = load.toRef() },
         });
         if (!outcome.ok) return .rewrite;
-        flatCfgRelinkSiteArgs(site_of, def, load.toRef());
+        // The plan's copy mirrors the station's own call, so only a read placed for that station
+        // may stand in for it: another user's read can sit past a terminator and never be laid
+        // down, which would leave the setup storing a dangling operand.
+        if (site_of.contains(user)) flatCfgRelinkSiteArgs(site_of, def, load.toRef());
     }
     return null;
 }
@@ -14601,7 +14604,18 @@ const FlatCfgEmitter = struct {
                         return false;
                     }
                     switch (tagOf(self.sema, inst)) {
-                        .trap, .unreach, .inferred_alloc, .inferred_alloc_comptime,
+                        .trap, .unreach => {
+                            // A terminator with no successor: lay the instruction itself down
+                            // where it stands and stop, the way `ret` and `repeat` do. The
+                            // plan's own CFG already treats both as terminators, so there is no
+                            // fall-through edge to honour and the members that follow are dead.
+                            // Lowering verbatim keeps the distinction the backend draws: a trap
+                            // aborts, and an unreachable path is UB rather than a quiet return
+                            // into the driver.
+                            try self.body.append(self.gpa, inst);
+                            return true;
+                        },
+                        .inferred_alloc, .inferred_alloc_comptime,
                         .z_spawn, .z_resume, .z_cancel, .z_task, .z_task_ty,
                         => {
                             log.debug("flat cfg decline step=body-walk-tag tag={s}", .{@tagName(tagOf(self.sema, inst))});
@@ -14776,8 +14790,8 @@ fn flatCfgVerifyBody(sema: *Sema, body: []const Air.Inst.Index, gpa: std.mem.All
                     if (visible.contains(candidate)) continue;
                     const hit = try walker.visit(inst, .{ .find = candidate });
                     if (!hit.found) continue;
-                    log.debug("flat cfg decline step=emit-verify-operand ref={d} tag={s}", .{
-                        candidate_usize, @tagName(tagOf(sema, candidate)),
+                    log.debug("flat cfg decline step=emit-verify-operand ref={d} tag={s} user={s} user_pos={d}", .{
+                        candidate_usize, @tagName(tagOf(sema, candidate)), @tagName(tagOf(sema, inst)), pos,
                     });
                     var def_pos: usize = body.len;
                     var def_block: u32 = std.math.maxInt(u32);
@@ -15322,7 +15336,7 @@ fn flatCfgEmitPlan(
                     log.debug("flat cfg decline step=spill-rewrite", .{});
                     return false;
                 }
-                flatCfgRelinkSiteArgs(&site_of, def, load.toRef());
+                if (site_of.contains(user)) flatCfgRelinkSiteArgs(&site_of, def, load.toRef());
             }
         }
     }

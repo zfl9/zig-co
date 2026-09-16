@@ -1,3 +1,6 @@
+// A tagged-union local that is switched on after a suspend: the tag and the payload live across
+// the resume edge, and the payload of the struct arm is wider than a word, so the frame slot has
+// to carry the whole union. Expect 11 + 12 = 23.
 const std = @import("std");
 pub const ztask_meta = struct {
     pub const ResultType = u32;

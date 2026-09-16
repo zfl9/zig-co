@@ -147,6 +147,23 @@
   **回滚数 2→7 ⚠️**：新增 5 例“发射后才 decline” ✗ —— 属**固有** ✓：
   “这个值是否支配一个动态边进入的 continuation 块”只能由**发射后**的块结构判定 ✓（无法在 plan 期判定 ✗），
   且有快照兑底 ✓（旧路仍能接管 ✓）⇒ 合规 ✓，但记入待优化 ✓。
+  **②⁺⁺ `unreach`/`trap`（无后继终结符）已落地 ✅（2026-09-16 傍晚）**：plan 的 CFG **本就**把 `.ret/.ret_safe/`
+  `.ret_load/.unreach/.trap` 当终结符（`flatCfgBlockTargets` ✓）⇒ 只有 `emitBody` 在拒 ✗。
+  改法 ✓：照 AIR **原样发射** ✓ 并像 `.ret`/`.repeat` 一样就地结束该体 ✓（保留后端区分：`trap` 必停 ✓、`unreach` 是 UB ✓，
+  都不应变成“安静回驱” ✗）；`trap` 一并放行 ✓。
+  **顺带根治一个潜在 bug ✓（重要）**：`flatCfgRelinkSiteArgs` 原本只要**任何** user 命中就改 plan 拷贝 ✓
+  ⇒ 实际生效的是**最后一个**命中 user 的 load ✗；那个 user 若在终结符**之后**（未发射 ✗），
+  setup 就会存一个**悬空引用** ✗（实测 `def_block=8 use_block=5`、`ref=61 tag=load` ✓）。
+  修正 ✓：只在 `site_of.contains(user)`（该站自己的标记 ✓）时 relink ✓ —— plan 拷贝镜像的是**站自己的调用** ✓，
+  只能由该站的读代替 ✓。
+  **诊断增强 ✓**：`emit-verify-operand` 现在同时报出**引用者**（`user=`/`user_pos=` ✓）—— 先前只说“缺哪个 ref” ✗，不足以定位 ✗。
+  验收 ✓：tests **446→450** ✓、矩阵 **156/156** ✓、reject 37/37 ✓ + `gaps=0` ✓ + audit `0 findings` ✓、
+  probe 0 ✓、bug **10→6** ✓（`pass 1→5` ✓ = 4 例毕业 ✓，均带实值断言 ✓）。
+  census ✓：`flat cfg emit` **711→749** ✓、`unreach` **38→0** ✓；回滚 **11→5** ✓（relink 守卫修掉 6 例 ✓，
+  其中含**既存**回滚 ✗ ⇒ 该 bug 早已存在 ✓，只是被 user 顺序掩盖了 ✓）。
+  毕业生 ✓：`catch-errswitch-cross`、`slice-fill-cross-suspend`、`taggedunion-local-cross`、`zcall-switch-enum-payload` ✓。
+  **剩余** ✓：`order-walk` **20** ✓（最大项 ✓）、`emit-verify` 5 ✓（含 1 例“store 存 `alloc` 结果”✗ = flat 面把 `alloc`
+  从体里丢了 ⇒ 真实缺口 ✓）、`body-walk` 3 ✓、`switch-range` 1 ✓。
 * **待用户定夺** ✗：carriers 是否进 frame schema ✓；字段序是否可归一 ✓（见 `flat-cfg-spike.md` §1.8 ✓）。
 
 ### 0.1 `tests/`（424 例，forward，双模式全绿）

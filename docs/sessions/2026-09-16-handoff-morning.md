@@ -412,3 +412,28 @@ git push -u origin wip-drain-bisect wip-drain-crash wip-drain-snapshot   # 恢�
   `stress-mix-everything`、`zcall-in-loop`、`zfn-print-multi` ✓ —— 全部带**实值断言** ✓，
   且它们的运行值在本次之前**从未被观测过** ✓（一直是编译期拒 ✓）⇒ 绿即运行时证据 ✓，不只是准入变化 ✓。
 * **下一片** ✓：`unreach` **38** ✓（最大剩余项 ✓，需定终结语义 ✓）；然后 `order-walk` 20 ✓。
+
+## 15. dated 更新：无后继终结符（`unreach`/`trap`）已落地（2026-09-16 傍晚）
+
+§14 末尾点名的下一片（`unreach` 38 ✓）**已完成** ✓。
+
+* **发现 ✓（最小改动的关键）**：plan 的 CFG **已经**把 `.ret/.ret_safe/.ret_load/.unreach/.trap` 当作终结符
+  （`flatCfgBlockTargets:14668` ✓）⇒ 缺口只在 `emitBody` 的拒绝名单里 ✗。
+* **改法 ✓**：命中时照 AIR **原样发射** ✓ 并像 `.ret`/`.repeat`/`.br` 一样**就地结束该体** ✓
+  （后面成员属死区 ✓；`assertLowered` 的 `defined` 集合是整个 AIR body ✓ ⇒ 跳过它们安全 ✓）。
+  不做语义化改写 ✓：`trap` 必须真停 ✓、`unreach` 是 UB ✓，都不应变成“安静回驱” ✗。
+* **顺带根治的潜在 bug ✓（本片最大价值 ✓）**：`flatCfgRelinkSiteArgs` 原本只要**任一** user 命中就回写 plan 拷贝 ✓
+  ⇒ 生效的是**最后一个**命中 user 的 load ✗（与遍历顺序耦合 ✗）。一旦那个 user 落在终结符**之后**
+  （未发射 ✗），setup 就会存一个**悬空引用** ✗（实测：`def_block=8 use_block=5` ✓、`ref=61 tag=load` ✓）。
+  修正 ✓：只在 `site_of.contains(user)`（该站自己的标记 ✓）时 relink ✓ —— plan 拷贝镜像的是**站自己的调用** ✓，
+  只能由为该站放置的读代替 ✓。效果：回滚 11→5 ✓（修掉的 6 例里包含**既存**回滚 ✗ ⇒ 旧 bug 确实一直在 ✓）。
+* **诊断增强 ✓**：`emit-verify-operand` 现在同时报**引用者**（`user=`/`user_pos=` ✓）。
+  之前只说“缺哪个 ref” ✗（还可能是候选反查的首个假阳性 ✗），不足以定位 ✓。
+* **验收 ✓**：tests **446→450** ✓、矩阵 **156/156** ✓、reject 37/37 ✓ + `gaps=0` ✓ + audit `0 findings` ✓、
+  probe 0 ✓、bug **10→6** ✓（`pass 1→5` ✓：4 例毕业 ✓，均带实值断言 ✓：`done!=112/21/23/36` ✓）。
+* **census** ✓：`flat cfg emit` **711→749** ✓、`unreach` **38→0** ✓、回滚 11→5 ✓；余下 = `order-walk` 20 ✓、
+  `emit-verify` 5 ✓、`body-walk` 3 ✓、`switch-range` 1 ✓。
+* **毕业生** ✓：`catch-errswitch-cross`、`slice-fill-cross-suspend`、`taggedunion-local-cross`、
+  `zcall-switch-enum-payload` ✓。
+* **下一片** ✓：`order-walk` **20** ✓（最大剩余项 ✓，= `FlatOrderWalk` 与 `emitBody` 都不支持的**容器 tag** ✓，
+  两者互补 ✓；需先列出具体 tag 再切片 ✓）。

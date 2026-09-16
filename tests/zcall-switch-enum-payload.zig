@@ -3,7 +3,9 @@ pub const ztask_meta = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };
-// switch over tagged union with payload capture, z_call inside prong + across suspend
+// Switch over a tagged union with payload capture, z_call inside the prong and a value read
+// across the suspend. The prong that returns an error takes a different road out of the
+// dispatch, so the arm's tail is that prong's own terminal. Expect 3*(4+8) = 36.
 const Ev = union(enum) { inc: u32, nop };
 z_fn leaf(v: u32) u32 { _ = @yield(); return v * 3; }
 z_fn worker(e: Ev) u32 {

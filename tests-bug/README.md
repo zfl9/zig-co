@@ -81,6 +81,14 @@ paths declined and the marker leaked. Every one of them asserts a real value (`d
 three-way `ea/eb/ec` sums, `ra=rb=465`, ...), and none of those values had ever been observed before
 this slice: a green run here is runtime evidence, not just an admission change. Inbox 20->10.
 
+The unreachable-tail slice graduated four more (2026-09-16 evening): `catch-errswitch-cross`,
+`slice-fill-cross-suspend`, `taggedunion-local-cross`, `zcall-switch-enum-payload`. Each body ends
+in a terminal the flat emitter had refused to lay down (`unreach` after an arm that returns, the
+tail of a loop that cannot fall through), so the whole function fell back and the marker leaked.
+Inbox 10->6; the four left are `arraylist-local-cross`, `nested-spawn-two-level`,
+`vector-shuffle-splat` and the two registered keepers (`zfn-loop-spawn-pool`, G5;
+`cancel-defer-unwind`, G6).
+
 `cancel-in-loop` graduated 2026-09-16 (the `@task()` rewrite): the flat path now rewrites the
 marker into the hidden task parameter, so this case compiles where it used to be rejected. Its
 assertion was stale rather than its behavior: it read `state.done` after a cancel, which names an

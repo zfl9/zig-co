@@ -1,3 +1,6 @@
+// A slice parameter written through a `for (buf) |*b|` loop inside a leaf, called from a worker
+// with a z_call: the slice header and the element pointer cross the suspend, and the arm that
+// follows the loop is the leaf's own unreachable tail. Expect 3*7 = 21.
 const std = @import("std");
 pub const ztask_meta = struct {
     pub const ResultType = u32;

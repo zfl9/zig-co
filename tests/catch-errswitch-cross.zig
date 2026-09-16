@@ -1,3 +1,6 @@
+// A cross-suspend error-union value fed to a `switch` over the error set: the payload of the
+// chosen prong is read after the suspend, so both the unwrapped payload and the arm's own
+// unreachable tail have to survive the resume edge. Expect 100 + 12 = 112.
 const std = @import("std");
 pub const ztask_meta = struct {
     pub const ResultType = u32;
