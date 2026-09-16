@@ -627,6 +627,17 @@ matrix **156/156** ✓；reject **37/37** + `gaps=0` + `audit 0 findings` ✓；
 tests **451/451** Debug ✓ + **451/451 ReleaseFast** ✓、matrix 156/156 ✓、reject 37/37 + `gaps=0` + `audit 0` ✓、bug 5 ✓、probe 0 ✓。
 emits **785** ✓，rollbacks **1** ✓。
 
+## 21. 落地 ✓ `body-walk-no-join body=0` → 0（主函数体的自然落下）
+
+**改动一行级 ✓**：`emitBody` 尾巴从
+`const target = join orelse { decline }` ✓ 改为 **`const target = join orelse return true`** ✓ ——
+子体必须回到它的 join ✓，主函数体没有 join ✓，其“落下”本来就是**紧随其后的双尾**
+（`emitBody(0, null)` 返回后立刻 `appendSlice(z_label + ret done + …)` ✓）✓ ⇒ 无需补 `z_br` ✓。
+**实测 ✓**：tests **451/451** ✓（rc=0 ✓）；emits **785 → 787** ✓；`body-walk-no-join` **2 → 0** ✓；
+rollbacks 仍 **1** ✓；matrix 156/156 ✓；reject 37/37 + `gaps=0` + `audit 0` ✓；bug 5 ✓；probe 0 ✓。
+剩余 decline ✓：`order-walk` 1（`call-mod-cross` ✓ 内联块 ✓）、`body-walk-switch-range` 1（`control-if-else-chain` ✓ 范围 case ✗）、
+`emit-verify` → `bnd-addr-local` ✓（`alloc` → `store` ✗）。
+
 **本切片后的剩余 decline（同轮 census ✓，供下一片取用 ✓）**：`order-walk` **1** ✓、
 `emit-verify-place` **5** ✓、`emit-verify-operand` **5** ✓、`body-walk` **3** ✓、`body-walk-no-join` **2** ✓、
 `body-walk-switch-range` **1** ✓、`emit-verify-dominance` **5**（store/mul_safe/cmp_neq/call/aggregate_init 各 1 ✓）。

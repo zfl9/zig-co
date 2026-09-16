@@ -14796,10 +14796,10 @@ const FlatCfgEmitter = struct {
                 },
             }
         }
-        const target = join orelse {
-            log.debug("flat cfg decline step=body-walk-no-join", .{});
-            return false;
-        };
+        // A child body hands control back to its join, which the caller names. The function body
+        // has none: a fall-through there simply continues into the tail the caller appends right
+        // after the body, so nothing needs to be branched to.
+        const target = join orelse return true;
         try self.body.append(self.gpa, try self.writer.appendZBr(target));
         return true;
     }
