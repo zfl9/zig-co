@@ -510,10 +510,16 @@ git push -u origin wip-drain-bisect wip-drain-crash wip-drain-snapshot   # 恢�
 * 零位 payload 的保守门（已删 ✗）：我一度加“payload 无运行时位就 decline” ✗（7 例落此 ✓），
   实测后端 `codegen/llvm.zig:airErrUnionPayload:8076` **本就与 `lowerTry` 同款处理** ✓ ⇒ 去掉该门 ✓，7 例转绿 ✓。
 
-**水线（全实测 ✓）**：tests **450/450** ✓；emits **759 → 778** ✓；`order-walk` **20 → 1** ✓；
+**水线（全实测 ✓）**：tests **450/450** ✓；**ReleaseFast 451/451** ✓（里程碑实测，含新毕业例 ✓）；emits **759 → 778** ✓；`order-walk` **20 → 1** ✓；
 rollbacks **5 不变** ✓；matrix **156/156** ✓；reject **37/37** + `gaps=0` + `audit 0 findings` ✓；
 probe 0 ✓；bug **6 → 5** ✓（`arraylist-local-cross` **毕业到 `tests/`** ✓ —— try 切片把它修好了 ✓，
 其实值断言 42 现在真的跑过了 ✓）。
 
 **教训（新增 ✓）**：容器“原样保留 + 另发替身 + 改指使用者”可行且安全 ✓，
 而“就地改 Data 变体”会撞上按槽硬编码的读取者 ✗ —— 且这类读取者不止一个 ✗。
+
+**本切片后的剩余 decline（同轮 census ✓，供下一片取用 ✓）**：`order-walk` **1** ✓、
+`emit-verify-place` **5** ✓、`emit-verify-operand` **5** ✓、`body-walk` **3** ✓、`body-walk-no-join` **2** ✓、
+`body-walk-switch-range` **1** ✓、`emit-verify-dominance` **5**（store/mul_safe/cmp_neq/call/aggregate_init 各 1 ✓）。
+下一片优先 `order-walk` 剩余那 1 例 ✓（看它落到哪个容器 tag ✓），再做 `emit-verify` 系列 ✓（含 1 例真实缺口：
+“store 存 `alloc` 结果”✗ —— flat 把 `alloc` 从体里丢了 ✗）。
