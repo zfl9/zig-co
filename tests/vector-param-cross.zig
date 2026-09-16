@@ -1,0 +1,28 @@
+const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
+// A vector argument crossing a station: the caller stores it into the child frame's parameter
+// slot and the callee reads it back from there, so both ends write and read frame-owned storage
+// that only guarantees byte alignment. The result is a vector as well, which pins the result
+// pointer on the way back.
+z_fn inner(v: @Vector(4, u32)) @Vector(4, u32) {
+    _ = @yield();
+    return .{ v[0] + 1, v[1] + 2, v[2] + 3, v[3] + 4 };
+}
+z_fn job() u32 {
+    var v: @Vector(4, u32) = .{ 10, 20, 30, 40 };
+    _ = &v;
+    const r = z_call inner(v);
+    return r[0] * 100000 + r[3];
+}
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const rt = try @spawn(alloc, job, .{});
+    while (rt.state == .yielded) @resume(rt, .{});
+    // {10, 20, 30, 40} -> {11, 22, 33, 44} -> 11 * 100000 + 44
+    if (rt.state.done != 1100044) return error.Want1100044;
+    std.debug.print("ok {d}\n", .{rt.state.done});
+}

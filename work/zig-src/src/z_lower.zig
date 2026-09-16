@@ -4979,25 +4979,34 @@ fn flatCfgVerifyBody(
     }
     const block_count = starts.items.len;
     // Every instruction is laid down once: a second copy would hand the backend two definitions
-    // of one value, and its uses would follow whichever copy came first.
-    var seen: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
-    defer seen.deinit(gpa);
-    for (body) |inst| {
-        const entry = try seen.getOrPut(gpa, inst);
+    // of one value, and its uses would follow whichever copy came first. Positions come along
+    // because the alignment check needs them.
+    var pos_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
+    defer pos_of.deinit(gpa);
+    for (body, 0..) |inst, pos| {
+        const entry = try pos_of.getOrPut(gpa, inst);
         if (entry.found_existing) {
             log.debug("flat cfg decline step=emit-verify-duplicate tag={s}", .{@tagName(tagOf(sema, inst))});
             return false;
         }
+        entry.value_ptr.* = @intCast(pos);
     }
-    // A slot pointer a body dereferences may not claim more alignment than its storage has: the
-    // frame arrives as the byte slice spawn_alloc returned, and the result pointer a callee writes
-    // through points into the caller's frame for the same reason. An aligned claim is a lie LLVM
+    // A pointer the pass takes out of a frame slot may not claim more alignment than the frame has:
+    // it arrives as the byte slice spawn_alloc returned, and the result pointer a callee writes
+    // through points into its caller's frame for the same reason. An aligned claim is a lie LLVM
     // acts on, and for a `@Vector` slot it becomes an aligned move that faults as soon as the
     // buffer lands low (docs/zpass-open-issues.md item 23). The frame base cast is not checked
-    // itself, since nothing dereferences it: every field pointer derived from it is, which is how
-    // the pass reaches its slots. The arm path casts the frame again per arm and is not covered
-    // here; it takes the same pointer types from the same place. Delete this check together with
-    // the `unalignedPtrType` claims once frames are allocated with the alignment of their type.
+    // itself, since nothing dereferences it: every field pointer taken from it is, which is how the
+    // pass reaches its slots. The arm path casts the frame again per arm and is not covered here;
+    // it takes the same pointer types from the same place. Delete this check together with the
+    // `unalignedPtrType` claims once frames are allocated with the alignment of their type.
+    //
+    // NOTE: the walk deliberately stops at the pointers the pass itself takes from the frame base.
+    // Following it through user `bitcast`s would flag pointer types the program asked for, for
+    // locals that live in the frame: a `*@Vector(4, u32)` from a promoted local claims the vector
+    // alignment the source language promises, and no pass on its own can make that claim true while
+    // the frame is byte aligned (vector-value-cross). Those claims are why an aligned frame is not
+    // just hygiene: record it as the open decision on frame allocation.
     const zcu = sema.pt.zcu;
     for (body) |inst| {
         const frame_field = switch (tagOf(sema, inst)) {
