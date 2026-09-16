@@ -465,4 +465,12 @@ git push -u origin wip-drain-bisect wip-drain-crash wip-drain-snapshot   # 恢�
 3. 发 **`unwrap_errunion_payload`** 作为该指令的值 ✓；
 4. try body 像 `.cond_br` 那样**下潜发射** ✓（其中 `ret`/station 得到正确改写 ✓）；`try_ptr` 族多一步“从指针读错误联合”✓。
 这同时把 try 纳入现有机制 ✓（body 下潜 = `emitBody` ✓、结果跨挂起 = `flatCfgRegisterValue` ✓、结算位置 = `after_label` ✓）。
+**已核实的确切形状 ✓（供直接施工）**：`Air.zig:452` 明确写：`try` 的语义就是“as if `unwrap_errunion_payload` was
+  executed on the operand” ✓ ⇒ **把 try 原地改写成 unwrap 是语义保真的** ✓（与 `z_task` → `bitcast` 同一手法 ✓），
+  改写后所有原有使用者自动指向 payload ✓。两个 AIR tag ✓：
+  * `.is_non_err`：**`un_op`** 数据 ✓（`block.addUnOp(.is_non_err, operand)` ✓，`Sema.zig:7511` ✓），结果类型 `bool` ✓；
+  * `.unwrap_errunion_payload`：**`ty_op{ .ty = payload_ty, .operand = operand }`** ✓（`block.addTyOp(...)` ✓，`Sema.zig:7532/9498` ✓）；
+  * `try_ptr` 族：`.is_non_err_ptr` + `.unwrap_errunion_payload_ptr` ✓（`Sema.zig:9579/9587` ✓，后者 ty = 指针类型 ✓）。
+  故施工顺序 ✓：取原操作数 → 发 `is_non_err` ✓ → **原地**把 `inst` 改成 unwrap ✓（保留原 `ty_pl.ty` = payload 类型 ✓）→
+  `z_condbr(err, body_label, cont_label)` ✓ → `emitBody(try_body, after_label)` ✓ → `emitLabel(cont_label)` ✓ → 继续成员循环 ✓。
 **当前状态 ✓**：已回退到 `a6297b19` ✓、重建指纹 `9a2c5ca7…`（与回退前一致 ✓）、全量复验 **450/450** ✓。
