@@ -36,8 +36,10 @@
   二进制 **76.8 MB → 74.9 MB** ✓。**S0′ 随退役达成 ✓**：`FrameLayout` 构造点现仅 `flatCfgEmitPlan` 一处 ✓（`:5448` ✓）。
   验收：tests **451/451** ✓、矩阵 **156/156** ✓、reject **37/37** ✓ + guard `gaps=0` ✓ + `audit 0 findings`
   （55 impure scopes ✓）✓、bug 池 **1/3/1**（与退役前逐格一致 ✓）、probe 空 ✓。
-  唯一残留 decline = `tests-bug/vector-shuffle-splat.zig`（item 23 ✓）：现在直接落 marker TODO ⇒ REJECT ✓，
-  与退役前**同判** ✓。教训（方法论 ✓）：**编译期是死码删除的完备检查** ✓（本 pass 全在 `src/` 内被引用 ⇒ 名字消失即编译错 ✓），
+  **item 23 随后已关闭 ✅**（`82a3943a` ✓）：真因 = 帧槽指针声称的对齐超过运行期保证 ✗（帧是 `spawn_alloc`
+  的 `[]u8` ✓）；`frameSlotPtrType` ✓（align 1 ✓）+ `RefWalker` 的 `shuffle_one`/`shuffle_two` 两臂 ✓ ⇒
+  用例 **PASS（49 ✓）并转正入 `tests/`** ✓ ⇒ **flat decline 普查现已彻底为空 ✓**（tests **452/452** ✓、
+  矩阵 156 ✓、reject 37 ✓ + `gaps=0` ✓ + audit 0 ✓、bug 池 4 ✓；详见交接 §26 ✓）。教训（方法论 ✓）：**编译期是死码删除的完备检查** ✓（本 pass 全在 `src/` 内被引用 ⇒ 名字消失即编译错 ✓），
   但仍要防“名字计数不动点”漏检使用者（本轮 `ZLoopSite` ✗ ⇒ 用编译错误回补 ✓）；
   写删除脚本时注意 `const X = struct {...};` 以 `};` 结尾、单行声明与 `}` 的区分 ✗。
 * **历史切片** ✓：**void 结果切片**（`eac2cc1d` ✓）——结果指针变可选 ✓、void 体不发交付材料 ✓、
