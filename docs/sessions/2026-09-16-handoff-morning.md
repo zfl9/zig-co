@@ -864,7 +864,6 @@ flat 覆盖又扩了 ✓）；bug 5 ✓；probe 0 ✓。**ReleaseFast 451/451** 
 “store 存 `alloc` 结果”✗ —— flat 把 `alloc` 从体里丢了 ✗）。
 
 ### 27.6 dated 补充（2026-09-16 更深夜 ✓）
-
 **① 新钉子 ✓**：`tests/vector-param-cross.zig` ✓ —— 向量**实参**跨站（caller 写入子帧参数槽 ✓、callee 读回 ✓、再以向量结果返回 ✓）一次钉住三处修复 ✓ ⇒ tests **454/454** ✓。
 
 **② tripwire 的闭包化尝试 = 失败 ✗，但换回了更重要的结论 ✓**：
@@ -873,3 +872,25 @@ flat 覆盖又扩了 ✓）；bug 5 ✓；probe 0 ✓。**ReleaseFast 451/451** 
 * **重大推论 ✓✓**：帧只有**字节对齐**这件事对**用户级指针类型同样是谎言** ✗ —— 向量局部量被提升到帧槽后 ✓，源码语言承诺的对齐就不成立 ✗ ⇒ LLVM 可能发对齐访存 ✗ ⇒ 这是**非确定性错码** ✗（现已通过 ✓ 只是因为帧恰好落高 ✓）。
   ⇒ **根部修法（帧按类型对齐分配 ✓）已从“清洁”升级为“正确性必需”** ✓✓ —— 请优先拍板 ✓。
   （采纳后：槽指针恢复自然对齐 ✓ ⇒ 删 `unalignedPtrType` ✓ 与 tripwire ✓；`vector-value-cross` 那类用户级声明也自动成真 ✓。）
+
+### 27.7 dated 补充（2026-09-16 深夜末 ✓）
+
+**① ReleaseFast 里程碑网 ✓**：本轮对齐修复后 `ZIG_CO_ZFLAGS=-OReleaseFast ./work/run-tests.sh` = **454/454** ✓
+（高优化下 LLVM 真会利用这些对齐声明 ✓ —— 这正是必须验的一环 ✓）；spawn 修完后同轮又重跑一次（见下 ✓）。
+
+**② 审计揪出一个真 bug ✓（确定性复现 ✗）**：`@spawn` 合成路径把**用户实参写入子帧**时也用
+`singleMutPtrType(arg_ty)` ✗（当时 `:3320` ✓；该体的帧基与主帧不同 ⇒ tripwire 管不到 ✗）⇒
+新钉子 `tests/spawn-vector-arg.zig` ✓（`@spawn(alloc, inner, .{vec})` ✓）**当场 GPF** ✗
+（`General protection exception (no address available)` ✓，位置 = `@spawn` 行 ✓）⇒ 改成 `unalignedPtrType` ✓ 后 **PASS** ✓。
+
+**③ 新认知（重要 ✓）**：帧**不是**独立分配 ✗ —— 它是 **Task 分配的尾随内存** ✓（`ptr_add(task_bytes, frame_off)` ✓），
+而 Task 同样出自 `spawn_alloc` = `a.alloc(u8, n)` ✓ ⇒ **Task 本身也是字节对齐** ✗ ⇒
+连 `state` / `result` / `entry` / `canceling` 这些“任务派生”指针的自然对齐声明**同样是过声称** ✗
+（标量在 x86 上无害 ✓ ⇒ 一直没被发现 ✗；但**任务内的原子操作**与向量同样中招 ✗，非 x86 更严重 ✗）。
+⇒ **根部修法（按类型对齐分配 Task+帧 ✓）一次性让全部声明成真** ✓✓ ⇒ 决策队列该项优先级再次上调 ✓。
+
+**④ 已记录未处理的同类点 ✗**：`@resume` 的 `ResumeArg` 载荷指针（当时 `:2680` ✓）基址是 Task 的 state 联合 ✓
+（同属第③条 ✓）—— 若今后出现“向量 `ResumeArg` 跨 resume”的错码 ✗，先看该处 ✓。
+
+**⑤ 水线（本轮末 ✓）**：tests **455/455** ✓（+`spawn-vector-arg` ✓）、矩阵 156 ✓、reject 37 ✓ + `gaps=0` ✓ + audit 0 ✓；
+ReleaseFast 全量同轮已补跑 ✓。

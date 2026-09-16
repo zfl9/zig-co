@@ -3316,8 +3316,10 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     try task_init_insts.appendSlice(gpa, &.{ pc_ptr_idx, pc_store_idx });
     for (user_args_owned.items, 0..) |user_arg, cursor| {
         const arg_ty = arg_tys.items[cursor];
+        // The frame is trailing memory of the task allocation, which spawn_alloc hands out as a
+        // byte slice, so an argument slot claims byte alignment like every other frame slot.
         const fp_idx = try writer.appendFieldPtr(
-            Air.internedToRef((try pt.singleMutPtrType(arg_ty)).toIntern()),
+            Air.internedToRef((try unalignedPtrType(pt, arg_ty)).toIntern()),
             frame_typed_idx.toRef(),
             @intCast(1 + cursor),
         );
