@@ -24,9 +24,14 @@
 ### 0.2 进行中：统一发射器（flat CFG）
 
 * **分支** ✓：只剩 `master` ✓（远端已把各 WIP 分支合并；本地已合并分支已删 ✓）。
+* **里程碑（2026-09-16 夜 ✓）**：**flat decline 普查归零 ✓** —— `flat cfg emit` **790** ✓、
+  verifier 回滚 **0** ✓、`flat cfg decline` **0** ✓。`tests/` **451/451** Debug ✓ + **451/451 ReleaseFast** ✓；
+  矩阵 **156/156** ✓；reject 37/37 ✓ + annotation OK ✓ + guard `gaps=0` ✓ + `audit 0 findings`（79 impure scopes ✓）✓；
+  `tests-bug/` 5 ✓；`tests-probe/` 0 ✓。详细交接见 `docs/sessions/2026-09-16-handoff-evening.md` ✓。
 * **现状** ✓：`z_lower.zig` Part 19 的 **flat CFG 发射器**已接管 **leaf 路由**（`zLowerFnBody` ✓，快照回滚兜底 ✓）；
-  comp 侧仍走旧面 ✓。
-* **本轮新增** ✓：**void 结果切片**（`eac2cc1d` ✓）——结果指针变可选 ✓、void 体不发交付材料 ✓、
+  comp 侧仍走旧面 ✓。**下一步不再是补 case，而是拆旧路径（L2d ✓）**：删 `lowerLeaf` 与旧 comp plant ✓、
+  固化 `enable_flat_cfg_spike` ✓、`FrameLayout` 构造点收敛（S0′ ✓）。
+* **历史切片** ✓：**void 结果切片**（`eac2cc1d` ✓）——结果指针变可选 ✓、void 体不发交付材料 ✓、
   站传 `null_opt` ✓、`ret` 只 `z_br(done)` ✓、未消费的 void 站放行 ✓。
 * **水线** ✓：`tests/` **424/424**（Debug ✓；ReleaseFast 属里程碑，按 `conventions.md` §2 ✓）；
   形状矩阵 **`pass=102 reject=54 crash=0`**（94 → **102**，+8 全在 `void` 列 ✓）；
