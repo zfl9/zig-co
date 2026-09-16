@@ -546,6 +546,34 @@ probe 0 ✓；bug **6 → 5** ✓（`arraylist-local-cross` **毕业到 `tests/`
 **当前状态 ✓**：已完全回退 ✓（`git checkout --` ✓），重建指纹 `facad3a8…` ✓ 与提交态逐字节一致 ✓，
 tests **451/451** ✓（无需重跑 ✓，指纹即身份 ✓）。
 
+## 19. `emit-verify` 五例的精确定位（2026-09-16 夜）
+
+同轮 census 把 5 例 rollback 逐个指名 ✓（水线未变 ✓ —— 它们是回滚 ✓ 不是失败 ✓）：
+
+| 测试 | 操作数 | 使用者 |
+|---|---|---|
+| `bnd-addr-local` | `ref=5 tag=alloc` ✗ | `store` ✓ |
+| `net-epoll-fanout` | `ref=11 tag=z_call` ✗ | `call` ✓ |
+| `params-side-effect` | `ref=17 tag=z_call` ✗ | `mul_safe` ✓ |
+| `task-pointer` | `ref=6 tag=z_call` ✗ | `aggregate_init` ✓ |
+| `zcall-chain-result` | `ref=6 tag=z_call` ✗ | `cmp_neq` ✓ |
+
+**重要修正 ✓**：那 4 例的操作数不是“内层 `.call`” ✗，而是 **`z_call` 标记本身** ✓
+——`emit-verify-operand` 打印的是**操作数的 tag** ✓。也就是说：**同一段（segment）里的使用者**直接读了站点结果 ✗，
+而它没被重写成读 `station_slot` ✗。计划里的交付规则是：**只有一个使用者且它是交付形状** ⇒ 子任务直写该位置 ✓；
+否则结果落 **caller 侧帧槽**、每个使用者就地读回 ✓（见 `flatCfgEmitPlan` 里的 `marker_target`/`station_slot_req` ✓）。
+这 4 例说明第二条路的读重写没覆盖到它们 ✓（且它们与服务之间的段距为 0 ✓ ⇒ spill 分析也不会插手 ✗）。
+**下一次入口 ✓**：在 `flatCfgEmitPlan` 的 station `flatCfgPlaceReads` 调用处看这几个形状为何未被列入 ✓
+（重点：使用者计数/形状判定是否把它们归到了“直写”路而实际不是 ✓；以及 `site_of.contains(user)` 守卫是否把它们挡在外面 ✗）。
+
+**旁证 ✓**：每个案例后面的 `emit-verify-place def_pos=… def_block=4294967295` ✓ 就是已记录的诊断假阳性 ✓
+（`def_block=4294967295` = “未找到” ✓，真正的隐形操作数已在上一行被 `operand` 诊断指名 ✓）。
+
+**另一项独立缺口 ✓**：`bnd-addr-local` 的 `alloc` → `store` ✓ —— `alloc` 被 flat 从体里丢掉 ✓
+（体里 `.alloc, .ret_ptr => {}` ✓），prologue 的 alloc 重写（`for (0..inst_count)` 全量遍历 + `RefWalker` 替换 ✓）
+本应改掉该 store 的 ptr ✗ ⇒ 待查为何该 store 漏网 ✓（可能它在重写之后才被创建 ✓，
+即它是某机制（spill/station 交付）**新造**的 store ✓ —— 那些新造体要用已重写的 slot_ptr ✓）。
+
 **本切片后的剩余 decline（同轮 census ✓，供下一片取用 ✓）**：`order-walk` **1** ✓、
 `emit-verify-place` **5** ✓、`emit-verify-operand` **5** ✓、`body-walk` **3** ✓、`body-walk-no-join` **2** ✓、
 `body-walk-switch-range` **1** ✓、`emit-verify-dominance` **5**（store/mul_safe/cmp_neq/call/aggregate_init 各 1 ✓）。
