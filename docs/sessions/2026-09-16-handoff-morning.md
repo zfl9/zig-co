@@ -755,6 +755,46 @@ matrix **156/156** ✓；reject **37/37** + `gaps=0` + `audit 0 findings` ✓；
      的 ✓，该函数已随退役删除 ✓ ⇒ 若今后还要动 try 形状 ✓，结论要重验 ✓；
   4. 旧文档里对 `plantDoneSegmentGuard`（已删 ✗）的引用 = 历史 ✓，现等价物 = `emitCancelGuard` ✓。
 
+---
+
+## 26. dated 更新：**item 23 侦察（已回退 ✗，但负面结果已锐化 ✓）**（2026-09-16 夜，`/home/zfl9/zig-co`）
+
+> 目标 = 唯一剩余的 decline `tests-bug/vector-shuffle-splat.zig` ✓。**结论：暂不落地 ✗**
+> （静默错码比响亮 decline 更坏 ✓）；但旧注释的归因被推翻并换成了更精确的现场 ✓。
+
+### 26.1 做了什么 ✓
+
+1. 给 `RefWalker` 补上新式 tag 的两臂 ✓（旧注释写的 `.shuffle` **在当前 AIR 已不存在** ✗）：
+   `shuffle_one` / `shuffle_two` 的载荷 = `ty_pl.ty` 为结果向量型 ✓、`payload` 起 `mask_len = vectorLen` 个
+   **u32 mask 项**（`ShuffleOneMask`/`ShuffleTwoMask` ✓，**不是 Ref** ✓），紧接 1 / 2 个 runtime operand ref ✓；
+   掩码为 comptime 时项是 `.value(InternPool.Index)` 形式 ✓ ⇒ walker 只应触碰 operand 槽 ✓。
+2. 结果 ✗：该用例**不再 decline** ✓（`flat cfg emit bodies=1 sites=1` ✓）但**运行期 core dump** ✗
+   （General protection exception ✓）—— **精确复现**了旧注释的负面结论 ✓。
+
+### 26.2 锐化后的现场（下次直接用 ✓）
+
+1. 崩溃点在 **`@shuffle` 那一行本身** ✓（第 13 行 ✓，**首次执行时**✗）—— 不是旧注释说的
+   “post-suspend 向量读” ✗；挂起根本没跑到 ✓。
+2. **对照探针（已删 ✗，结论在此 ✓）**：同形但**不含 `@shuffle`** 的向量局部量（`var v: @Vector(4,u32)`
+   + `_ = &v` + `@yield()` + `v[0]` ✓）**PASS** ✓ ⇒ “向量进帧槽跨挂起”本身是好的 ✓，
+   **故障是 shuffle 特有的** ✓（旧注释这一点是对的 ✓）。
+3. **对齐假说已试并否定 ✗**：帧是 `spawn_alloc`（= `a.alloc(u8, n)` ✓）给的 `[]u8` ✓ ⇒ 帧槽指针
+   其实只有 **1 字节对齐契约** ✗，而原码用 `singleMutPtrType(pointee)` ✓ 声明成 pointee 的自然对齐 ✗
+   （向量 = 16 ✓）⇒ 理论上 LLVM 会用对齐指令 ✓。我把 8 处帧槽指针换成 align(1)（新 helper
+   `frameSlotPtrType` ✓，用 `InternPool.Alignment.fromByteUnits(1)` ✓ —— 注意此处**不能**用
+   `std.builtin.Alignment` ✗：bootstrap 阶段的 builtin 没有该成员 ✗）→ **崩溃不变** ✗ ⇒ 不是（唯一）真因 ✓。
+   该项**未落地** ✗，但作为**候选清理**留下 ✓：它消除的是 latent UB ✓（f64 槽同理 ✓），需单独验证 ✓。
+4. 回退后源码与 `c1d8a977` **逐位相同** ✓（构建戳 `1567a06b…` 一致 ✓ ⇒ 已跑过的 451/156/37 全套网仍成立 ✓）。
+
+### 26.3 建议的下一步（item 23 ✓）
+
+1. 用 `--verbose-llvm-ir` 对**单个用例**取 IR ✓（handoff §3.2 说它与 `--debug-log` 同用会互相吞 ✓，要分开 ✓），
+   看 `shufflevector` 的 **operand / mask 常量**是否与后端 `airShuffleOne` 预期一致 ✓；
+2. 重点看**掩码**：本例掩码是 **comptime-known** ✓ ⇒ 项全为 `.value(InternPool.Index)` ✓；
+   若 flat 的拷贝/重写把 `air_extra` 的 **payload 下标**移位 ✗（本 pass 会 append ✓），
+   掩码会指向错位数据 ✓ —— 这是首选嫌疑 ✓；
+3. 也可先做“**最小 shuffle**”探针（`@shuffle` 但不跨挂起 ✓）確認是否与挂起无关 ✓（本轮已证与挂起无关 ✓）。
+
 **形状 ✓**：每个 case 的区间是 `ranges: []const [2]Inst.Ref` ✓（`Air.zig` 的 `CaseIterator.next` ✓）——
 端点是**现成的 ref** ✓（不必 `internedToRef` ✓），且 Zig 要求区间端点为 comptime-known ✓ ⇒
 它们总是不需重定向/不需 spill 的常量 ✓。
