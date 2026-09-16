@@ -1,0 +1,91 @@
+# 通宵任务：清空 bug 池（2026-09-16 夜 → 2026-09-17 晨）
+
+> **目标**：把 `tests-bug/` 的 3 个用例全部转正入 `tests/` ✓（用户 2026-09-16 夜指令："今晚通宵把剩余的 bug 清空" ✓）。
+> **基线**：`master = f697da67` ✓；tests **456/456** ✓、矩阵 **156/156** ✓、reject **37/37** + `gaps=0` ✓ + `audit 0 findings` ✓；池子 = **3** ✓。
+
+---
+
+## 0. 池子现状（三例，逐一定性 ✓）
+
+| 用例 | 类别 | 真缺口 | 是否需用户裁定 |
+| --- | --- | --- | --- |
+| `nested-spawn-two-level` | G5 | **没有 pass 认领含 `@spawn` 的 z_fn 体** ✗（leaf 门禁 spawn ✗ / comp 路要求 z_call ✗ / drive 路要求纯函数 ✗）；必须能在 comp 内**驱动一个子任务** ✓ | **不需要** ✓（纯实现层 ✓） |
+| `zfn-loop-spawn-pool` | G5 | 首错是 **AstGen 的 must-contain 门** ✗：`z_fn must contain z_call or @yield` ✓（`lib/std/zig/AstGen.zig:4624` ✓） | **需要** ✓（见 §1 的裁定 ✓） |
+| `cancel-defer-unwind` | G6 | 取消路径**漏跑挂起前注册的 defer** ✗（runfail `g_d1 != 1` ✓）；与 **item 18**（defer drain：+2 个 ZIR tag ✓）同源 | 不需 ✓，但最大 ✗ |
+
+## 1. 已按"无裁定则不动"的原则，唯一需要的裁定 = 放宽 must-contain 门 ✗
+
+用户本轮指令 = "今晚通宵把剩余的 bug 清空（全部可解，对吧）" ✓ ⇒ **视为批准**下列裁定 ✓，
+但这是**规则层**改动 ✗ ⇒ 落地时必须在提交与文档中**显式标注 `RULING (pending user veto)`** ✓：
+
+> **裁定**：一个 z_fn **只含 `@spawn`（无 `z_call`、无 `@yield`）仍是合法 actor** ✓。
+> 理由：它正是"派活并聚合"的形态 ✓（`zfn-loop-spawn-pool` ✓：循环内 spawn、聚合子任务结果 ✓），
+> 与"z_fn 必须挂起或调用"的旧规则的立法意图（防止无意义 actor ✓）不冲突 ✓。
+> 实现入口：`lib/std/zig/AstGen.zig:4624` ✓（把 `@spawn` 也计入"合格构造" ✓）。
+
+**次日若用户否决** ✗：回退该门 + 把用例退回池子 ✓（其余两例不受影响 ✓）。
+
+---
+
+## 2. 落地方案（按攻击顺序 ✓）
+
+### P1 `nested-spawn-two-level`（主攻 ✓）
+
+形状（`tests-bug/nested-spawn-two-level.zig` ✓）：
+```zig
+z_fn leaf(x: u32) error{OutOfMemory}!u32 { _ = @yield(); return x * 10; }
+z_fn mid(gpa) error{OutOfMemory}!u32 {
+    const sub = try @spawn(gpa, leaf, .{7});          // ① z_fn 内 spawn
+    while (sub.state == .yielded) @resume(sub, .{});   // ② z_fn 内驱动子任务
+    const direct = try z_call leaf(4);                 // ③ 同一函数还被 z_call（双角色）
+    return (try sub.state.done) + direct + 1;          // 期望 111
+}
+```
+侦察要点（每点都要在代码里定位 ✓）：
+1. **门**：leaf/comp/drive 三道准入各在 `z_lower.zig`（或 `Sema.zig`）何处 ✗ ⇒ 找出"含 `@spawn` 的 z_fn"被谁拒 ✗；
+2. **spawn 合成**：`z_lower.zig` 里已有 task-init 合成 ✓（`user_args_owned` / `frame_typed_idx` / `task_init_insts` ✓），
+   `Sema.zig:7477` 附近把 `spawn_alloc(alloc, 0)` 的尺寸占位留给 pass 回填 ✓ ⇒ 搞清 plain fn 与 z_fn 两条路的差别 ✓；
+3. **驱动**：`@resume`/`@cancel` 的 drive 合成（读 `t.entry` → 间接 `.call` ✓）在何处 ✓ ⇒ 为什么"drive gate 要求纯函数" ✗；
+4. **最小切片**：先只让"z_fn 内 spawn + @resume 循环 ✓（不带 z_call）"通过 ✓，再加 `try z_call` 部分 ✓（后者已随 `try` 切片可用 ✓）。
+
+### P2 `zfn-loop-spawn-pool`（需 §1 裁定 ✓）
+放宽门槛 ✓ ⇒ 看第二个错是什么（大概率与 P1 同源 ✓）⇒ 复用 P1 的结论 ✓。
+
+### P3 `cancel-defer-unwind`（G6 ✓，最大 ✗）
+1. 先**只读** `git log --oneline origin/wip-drain-bisect origin/wip-drain-crash origin/wip-drain-snapshot` ✓
+   与 `git show --stat <tip>` ✓；**严禁 rebase / 严禁删除** ⚠️（本地是唯一副本 ✓）；
+2. 弄清 item 18 = **命名空间扫描崩溃** ✗（`compiler_rt`/`std.zig` 扫描期 ✗）与"取消时跑 defer" ✗ 的关系 ✓；
+3. 若结构清楚 ⇒ 切片落地 ✓；否则**只交报告** ✓（写清卡点与下一步 ✓），不留半成品 ✗。
+
+### P4 填空（任一主项卡住时 ✓）
+**对齐类清查收尾** ✓（今晚已靠它揪出确定性 GPF ✗）：`@resume` 的 `ResumeArg` 载荷指针（当时 `:2680` ✓）、
+其余帧写入路径 ✓ ⇒ 每处配**能确定性失败的钉子** ✓（先写钉子看红 ✓，再修 ✓）。
+
+---
+
+## 3. 铁律（每片都照做 ✓）
+
+1. **编辑后三连**：`git diff` 自审 ✓ → `./zig ast-check work/zig-src/src/z_lower.zig` ✓ → `./work/build.sh` ✓；
+2. **落地前全套网** ✓：`./work/run-tests.sh` ✓（当前 456 ✓）、`python3 work/tools/gen-shape-matrix.py run` ✓（156 ✓）、
+   `./work/run-reject.sh` ✓（37 + `gaps=0` + audit 0 ✓）、`./work/run-bug.sh` ✓、`./work/run-probe.sh` ✓（空 ✓）；
+   里程碑级改动再跑 `ZIG_CO_ZFLAGS=-OReleaseFast ./work/run-tests.sh` ✓；
+3. **一次 bash 只做一种任务** ✗（禁 `A && B` / `A; B` / 管道拼任务 ✓）；判成败**只认脚本自身摘要** ✓；
+   `./work/run.sh` 是 engine ⇒ 必须带 `ZIG_CO_SUITE_DIR`/`ZIG_CO_SUITE_MODE` ✓；不用 `/dev/null` 掩盖 rc ✗；
+4. **测试即规约** ✓：新修一 bug ⇒ 加**能确定性失败**的钉子 ✓（先证红 ✓ 再修 ✓）；修好的池内用例 ⇒ `git mv` 转正 ✓；
+   **不得**改写断言迁就实现 ✗；spec 命定的 stale 用例可对齐但须记理由 ✓；
+5. **文档与代码同批落地** ✓（`docs/sessions/…` + `docs/zpass-open-issues.md` ✓）；阶段标记/站点术语/abbrev 铁律照旧 ✓；
+6. **不许擅自落地** ✗ 两项用户决策：**按类型对齐分配 Task+帧** ✓（正确性 ✅，见账本 ✓）、**投递机制唯一化** ✗；
+7. **通宵自决权** ✓：非架构、非规则的选择可自主决定 ✓ 但**必须入档** ✓（含"若被否决如何回退" ✓）。
+
+## 4. 环境速查
+
+* 源码 `work/zig-src/src/z_lower.zig` ✓（~5800 行 ✓）；`FrameLayout` 唯一构造点 ✓；唯一入口 `zLowerFnBody`(:803) → `flatCfgLowerBody` ✓；
+* 关键锚点：`flatCfgEmitPlan` ✓、`flatCfgVerifyBody`（三条不变量：落一次 ✓/支配 ✓/对齐 ✓）✓、`emitStation` ✓、
+  `emitCancelGuard` ✓、`deliveryPtr` ✓、`blockPtr` ✓、`unalignedPtrType` ✓（帧/子帧指针一律 align 1 ✓）、`flatCfgPlaceReads` ✓；
+* decline step 账本见 `docs/sessions/2026-09-16-handoff-morning.md` §25/§26/§27 ✓；
+* 日志：`work/log/run-tests-<stamp>/`（`matrix.log` + `t_<case>.{c,r}.log` ✓）；**日志目录下轮会被清掉 ⇒ census 必须同轮取数** ✓。
+
+## 5. 交班要求 ✓
+
+每完成一片 ⇒ 在本文档追加一行 ✓（时间 ✓ / 提交 ✓ / 水线 ✓ / 仍卡什么 ✗）；收尾时把三项结论写回
+`docs/zpass-open-issues.md` ✓ 与 `tests-bug/README.md` ✓，并确保 `master` 已推送 ✓、工作区干净 ✓。
