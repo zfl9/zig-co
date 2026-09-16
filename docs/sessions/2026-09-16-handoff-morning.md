@@ -638,6 +638,34 @@ rollbacks 仍 **1** ✓；matrix 156/156 ✓；reject 37/37 + `gaps=0` + `audit 
 剩余 decline ✓：`order-walk` 1（`call-mod-cross` ✓ 内联块 ✓）、`body-walk-switch-range` 1（`control-if-else-chain` ✓ 范围 case ✗）、
 `emit-verify` → `bnd-addr-local` ✓（`alloc` → `store` ✗）。
 
+## 22. 剩下两个 decline 的入口（下次直接从这里开始）
+
+### 22.1 `bnd-addr-local` 的 `alloc` → `store`（真实悬空 ✓，最后一例 verifier 回滚 ✓）
+
+**已确定的事实 ✓**：
+1. declining 的函数是 **`leaf(p: *u32)`** ✓（非 `comp` ✓；`flat cfg emit func=23066 bodies=1 sites=1` ✓）。
+2. `emit-verify-operand` 的 `user_pos` 是**发射体里的位置** ✓，而 `candidate_usize = 5` 是**真 AIR 下标** ✓
+   （verifier 直接扫 `0..sema.air_instructions.len` ✓）⇒ 那个 store **就是一条 AIR 指令** ✓，不是合成件 ✓，
+   而它引用的 `%5` 的 `tagOf` 就是 `.alloc` ✓。
+3. 在**原位置**的重写循环上挂的 `flat cfg note=alloc-unreplaced`（临时诊断 ✓，已清除 ✓）
+   **一次都没触发** ✗ ⇒ 对 `leaf` 而言，**那个 alloc 根本不在 `alloc_insts` 里** ✗（循环没跑到它 ✓）。
+4. 把它改成“整段 AIR 收集”后 ✓，重定向确实跑到了它 ✓ —— **但回滚依旧** ✗ ⇒
+   重写后该 store 仍指 alloc ✗ ⇒ 极可能是 `RefWalker.visit` 对某个 tag **不查那个操作数** ✗
+   （`.ok = true` 只说明 tag 认得出 ✓，不说明它看了全部操作数 ✗ ✓）。
+
+**下一次运行该带的三条诊断 ✓**（一条构建一次 ✓，比再猜一轮便宜得多 ✓）：
+- 保留 `alloc-unreplaced` 注记 ✓ 并在“整段收集”下重跑 ✓ —— 若触发 ✓ 就把那个 store 的 **tag 与两个操作数** 一起打出来 ✓；
+- 同时在“整段收集”的崩溃上取**第一条**崩溃日志 ✓（33 例 ✗）—— 它们应当都是“本不该由 flat 认领的 alloc” ✓，
+  这决定了收集面该用什么谓词 ✓（例如“只收被成员引用的 alloc” ✓）；
+- 若确为 walker 漏查 ✓，修它是**补漏**（加一个操作数 ✓）而非**放宽视野**（改 visit 的接受面 ✓）——见 §14 的教训 ✓。
+
+### 22.2 `control-if-else-chain` 的 `body-walk-switch-range`（真特性缺口 ✓）
+
+`unwrapSwitch(inst)` 的每个 case 的 `.ranges` 非空时目前直接拒绝 ✓ ✗。要做就得**合成比较** ✓：
+对整型操作数 `x` 与区间 `[lo, hi]` ✓ 造 `x >= lo` ✓、`x <= hi` ✓、`bool_and` ✓，再把该 case 当成普通 case 分支 ✓；
+区间端点来自 `air_extra`（需 `internedToRef` ✓），且必须像现有代码一样**先把 borrow 的切片拷进本地列表** ✓
+（`case_items`/`case_body_ids` ✓）再 append ✓ —— 否则 `appendInstIndex` 会让 borrow 失效 ✗。
+
 **本切片后的剩余 decline（同轮 census ✓，供下一片取用 ✓）**：`order-walk` **1** ✓、
 `emit-verify-place` **5** ✓、`emit-verify-operand` **5** ✓、`body-walk` **3** ✓、`body-walk-no-join` **2** ✓、
 `body-walk-switch-range` **1** ✓、`emit-verify-dominance` **5**（store/mul_safe/cmp_neq/call/aggregate_init 各 1 ✓）。
