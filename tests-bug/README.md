@@ -22,6 +22,12 @@ Measured by first error on 2026-09-14, after the migration (31 = 30 reject + 1 r
 G3 marker NYI **29** (27 z_call, 2 z_yield), G5/must-contain **1** (`zfn-loop-spawn-pool`),
 G6 runfail **1** (`cancel-defer-unwind`).
 
+> 2026-09-16 night: `labeled-block-break-zcall` **graduated** (it had been running clean; the
+> shape is a labeled block whose break carries a station result). Pool = **3**: the two G5
+> spawn-flavor blockers below and the G6 case. The tally lines above are stale in places
+> (`G3 marker NYI 29` belongs to the era before the flat emitter took the marker family); the
+> per-case sections further down are current.
+
 The shape matrix (`docs/discussions/2026-09-14-shape-matrix-baseline.md`) added one entry:
 `leaf-aggregate-result-yield`. It is the same station template as a passing case (`tail-return`) with
 one difference -- the leaf's result type -- so the blocker is the leaf-side lowering, not the
