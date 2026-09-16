@@ -686,6 +686,26 @@ matrix **156/156** ✓；reject **37/37** + `gaps=0` + `audit 0 findings` ✓；
 剩余 decline 仅 **2** ✓：`order-walk`（`call-mod-cross` 内联块 ✓）、`body-walk-switch-range`（`control-if-else-chain` ✓）。
 **ReleaseFast 里程碑 ✓**：`ZIG_CO_ZFLAGS=-OReleaseFast ./work/run-tests.sh` → **451/451** ✓（rc=0 ✓）。
 
+## 24. 范围 switch 已落地 ✓（最后一个**特性** decline ✓）`ca218b4d`
+
+**形状 ✓**：每个 case 的区间是 `ranges: []const [2]Inst.Ref` ✓（`Air.zig` 的 `CaseIterator.next` ✓）——
+端点是**现成的 ref** ✓（不必 `internedToRef` ✓），且 Zig 要求区间端点为 comptime-known ✓ ⇒
+它们总是不需重定向/不需 spill 的常量 ✓。
+
+**实现 ✓**：
+- 新增 writer 辅助 `appendCmpGte` / `appendCmpLte` / `appendBoolAnd` ✓（与既有 `appendCmpEq` 同形 ✓）。
+- 收集阶段同时拷下 `case_range_counts` + 一个扁平的 `case_ranges` ✓（延续“先把 borrow 的切片拷走 ✓”的纪律 ✓）。
+- 发射阶段 ✓：区间 `[lo,hi]` → `x >= lo` ✓、`x <= hi` ✓、`bool_and` ✓ 三件套 ✓，
+  再用 `z_condbr(both, case_label, miss)` ✓ + `emitLabel(miss)` ✓ —— 与单项 case **完全同形的链** ✓，
+  只是把等式换成合取 ✓；按**源码顺序**发射 ✓ ⇒ first-match-wins 保住 ✓。
+
+**实测 ✓**：单测 ✓（值断言真过 ✓）；全量 tests **451/451** ✓（rc=0 ✓）；emits **788 → 789** ✓；
+rollbacks **0** ✓；matrix **156/156** ✓；reject **37/37** + `gaps=0` + `audit 0 findings`（impure scopes 76 → **79** ✓ ⇒
+flat 覆盖又扩了 ✓）；bug 5 ✓；probe 0 ✓。**ReleaseFast 451/451** ✓。
+
+**剩余 decline 只剩 1 个 ✓**：`call-mod-cross` 的 `.dbg_inline_block` ✓（§18 ✓）——
+语义上已验过 ✓（值流是好的 ✓，emits 会 +4 ✓），只有**内联作用域/形参编号**需要进 `airDbgInlineBlock` 的入口 ✓。
+
 **本切片后的剩余 decline（同轮 census ✓，供下一片取用 ✓）**：`order-walk` **1** ✓、
 `emit-verify-place` **5** ✓、`emit-verify-operand` **5** ✓、`body-walk` **3** ✓、`body-walk-no-join` **2** ✓、
 `body-walk-switch-range` **1** ✓、`emit-verify-dominance` **5**（store/mul_safe/cmp_neq/call/aggregate_init 各 1 ✓）。
