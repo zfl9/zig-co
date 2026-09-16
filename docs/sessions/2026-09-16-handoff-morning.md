@@ -799,6 +799,46 @@ matrix **156/156** ✓；reject **37/37** + `gaps=0` + `audit 0 findings` ✓；
 3. **流程提醒（自我记录 ✗）**：本轮又两次把不同类任务串在一条 bash ✓（ast-check+build ✓、bug+probe ✓）——
    违反“一次 bash 一类事” ✗，后续严格分开 ✓。
 
+## 27. dated 更新：**帧槽对齐类：补完 + 编译期 tripwire ✅**（2026-09-16 深夜，`/home/zfl9/zig-co`）
+
+> 顺着 §26 的同一类缺陷再做一遍**全类清查** ✓，把“靠人记得加对齐”换成“**verifier 强制**” ✓。
+> 水线：tests **453/453** ✓（+1 新钉子 ✓）、矩阵 156 ✓、reject 37 ✓ + `gaps=0` ✓ + audit 0 ✓、bug 池 4 ✓（同前 ✓）。
+
+### 27.1 新发现并修掉的过对齐点 ✗（全部属于“帧/子帧是字节对齐” ✓）
+
+| 位置 | 过去声称 | 为何是真洞 ✗ |
+| --- | --- | --- |
+| `emitResultPointer` ✓ | `*R` 自然对齐 ✗ | callee 写结果的指针指向 **caller 的帧槽** ✓ ⇒ 向量结果会发对齐存储 ✗ |
+| `base_refs.u32_ptr_ref` ✓（`:391`）与一个局部同名 ✓（`:3235`） | `*u32` 对齐 4 ✗ | 二者**只**用于帧 pc 字段指针 ✓ ⇒ 一律降为 **1** ✓ |
+| 子帧基指针 ✓（`child_mut_ty_ref` / `child_mut_site_ref`） | `*ChildFrame` 自然对齐 ✗ | 子帧同样来自 `spawn_alloc` 的字节切片 ✓ |
+| 子帧**参数槽**指针 ✓（setup / resume 两处） | `*ParamT` 自然对齐 ✗ | 写入子帧参数槽 ✓ |
+
+### 27.2 新 tripwire ✓（verifier 的第三条不变量）
+
+`flatCfgVerifyBody` 在“落一次” ✓ 与“支配” ✓ 之后新增：**凡本体**解引用**的槽指针 ⟹ 其类型必须恰好等于 `unalignedPtrType(pointee)`** ✓
+（覆盖：以主帧基为 base 的 `struct_field_ptr` ✓ + 结果指针那个 cast ✓）。违例 ⇒ 新 decline step `emit-verify-slot-align` ✓（响亮弃权 ✓）。
+实现要点（下次别踩 ✓）：
+* `struct_field_ptr` 的基址**不在** `bin_op` 里 ✗，在 extra 的 `Air.StructField.struct_operand` ✓（写错会**真崩编译器** ✗ —— 本轮实测 rc=134 ✓）；
+* AIR 取类型用 `view.typeOfIndex(inst, &zcu.intern_pool)` ✓（`sema.air` 不存在 ✗，且 `typeOfIndex` 需要第二个参数 ✗）；
+* `unalignedPtrType` 与 `singleMutPtrType` 除 alignment 外 flags 全同 ✓ ⇒ 用**类型相等**判定 ✓ 干净 ✓。
+**它当场抓到子帧那批漏点** ✓（`step=emit-verify-slot-align tag=struct_field_ptr` ✓）—— 这就是 tripwire 的价值 ✓。
+
+### 27.3 新钉子 ✓ `tests/vector-result-cross.zig`
+
+向量**结果**跨站（callee 写 → caller 帧槽 ✓）⇒ 转正为正式用例 ✓。（先写成 `tests/` 再跑单例 ✓：`./work/run-tests.sh <kw>` ✓ 支持关键字过滤 ✓。）
+
+### 27.4 根部修法 ✗：**必须用户拍板** ✓（新论据 ✓）
+
+现在一片的 `align(1)` 声明**正确** ✓，但保守 ✓；根部的“诚实”修法是**让运行期按帧类型对齐分配帧** ✓。
+* 为什么不能自主做 ✗：`spawn_alloc(a, n)` 是**用户可见 hook** ✓（`lib/std/ztask.zig:19` ✓），尺寸由 pass 回填 ✓、对齐却是 comptime 参数 ✗ ⇒ 要么改 hook 签名 ✓（= spec 级 ✗），要么 pass 改用 `alignedAlloc` ✓（= 废弃该 hook ✗）⇒ 二者都需拍板 ✓。
+* **新论据（重要 ✓）**：`align(1)` 的槽指针会让**原子操作**的指针对齐语义变弱 ✗（x86 无所谓 ✓；ARM/RISC-V 上 `ldxr/stxr` 需自然对齐 ✗ ⇒ Port-friendly 目标受损 ✗）。
+* 若采纳：帧分配按 `@alignOf(FrameTuple)` ✓ ⇒ 槽指针可恢复自然对齐 ✓ ⇒ 本轮 tripwire 与 `unalignedPtrType` 一并删除 ✓。
+
+### 27.5 另两个待拍板项 ✓（本轮已量清 ✓）
+
+* **投递机制唯一化** ✗：删掉单一消费者直投快路 ✓（`MarkerTarget`/`flatCfgStoreDeliveryOk`/`flatCfgDirectDeliveryOk`/`dropped_store` ✓，约百行 ✓）⇒ 机制唯一 ✓，但**每个站结果都要占帧槽** ✗（帧变大 ✓/变慢 ✓）⇒ 属方案选择 ✓，未自主落地 ✓。
+
+
 **形状 ✓**：每个 case 的区间是 `ranges: []const [2]Inst.Ref` ✓（`Air.zig` 的 `CaseIterator.next` ✓）——
 端点是**现成的 ref** ✓（不必 `internedToRef` ✓），且 Zig 要求区间端点为 comptime-known ✓ ⇒
 它们总是不需重定向/不需 spill 的常量 ✓。

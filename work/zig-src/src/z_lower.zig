@@ -388,7 +388,7 @@ const BaseRefs = struct {
             .u32_ref = Air.internedToRef(u32_ty.toIntern()),
             .usize_ref = Air.internedToRef(usize_ty.toIntern()),
             .zero_u32 = Air.internedToRef((try pt.intValue(u32_ty, 0)).toIntern()),
-            .u32_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(u32_ty)).toIntern()),
+            .u32_ptr_ref = Air.internedToRef((try unalignedPtrType(pt, u32_ty)).toIntern()),
             .yielded_ref = try actorFieldRef(pt, actor_ty, z_actor_yielded),
             .done_ref = try actorFieldRef(pt, actor_ty, z_actor_done),
             .anyopaque_ptr_ref = Air.internedToRef(anyopaque_ptr_ty.toIntern()),
@@ -680,7 +680,7 @@ fn emitParamLoad(
 ) Zcu.SemaError!ParamLoad {
     const arg_ty = dataOf(writer.sema, arg_inst).arg.ty.toType();
     const arg_ref = Air.internedToRef(arg_ty.toIntern());
-    const arg_ptr_ref = Air.internedToRef((try frameSlotPtrType(pt, arg_ty)).toIntern());
+    const arg_ptr_ref = Air.internedToRef((try unalignedPtrType(pt, arg_ty)).toIntern());
     const field_ptr = try writer.appendFieldPtr(arg_ptr_ref, casted_idx.toRef(), field);
     const param_load = try writer.appendLoad(arg_ref, field_ptr.toRef());
     return .{ .field_ptr = field_ptr, .load = param_load };
@@ -702,7 +702,7 @@ fn emitResultPointer(
 ) Zcu.SemaError!ResultPointer {
     const optional_value = try writer.appendOptionalPayload(anyopaque_ptr_ref, result_arg_ref);
     const result_ptr_cast = try writer.appendBitcast(
-        Air.internedToRef((try pt.singleMutPtrType(result_ty)).toIntern()),
+        Air.internedToRef((try unalignedPtrType(pt, result_ty)).toIntern()),
         optional_value.toRef(),
     );
     return .{ .ref = result_ptr_cast.toRef(), .insts = .{ optional_value, result_ptr_cast } };
@@ -3232,7 +3232,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     const bytes_ptr_ref = Air.internedToRef((try pt.ptrType(.{
         .child = .u8_type, .flags = .{ .size = .many },
     })).toIntern());
-    const u32_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(u32_ty)).toIntern());
+    const u32_ptr_ref = Air.internedToRef((try unalignedPtrType(pt, u32_ty)).toIntern());
     const bool_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern());
     const state_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(state_union_ty)).toIntern());
     const result_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(result_ty)).toIntern());
@@ -4339,7 +4339,7 @@ const FlatCfgEmitter = struct {
     fn blockPtr(self: *FlatCfgEmitter, block_inst: Air.Inst.Index) Zcu.SemaError!Air.Inst.Index {
         const slot = self.block_slot.get(block_inst) orelse unreachable;
         const block_ty = dataOf(self.sema, block_inst).ty_pl.ty.toType();
-        const ptr_ty_ref = Air.internedToRef((try frameSlotPtrType(self.pt, block_ty)).toIntern());
+        const ptr_ty_ref = Air.internedToRef((try unalignedPtrType(self.pt, block_ty)).toIntern());
         return try self.writer.appendFieldPtr(ptr_ty_ref, self.frame_access.casted_idx.toRef(), slot);
     }
 
@@ -4349,7 +4349,7 @@ const FlatCfgEmitter = struct {
     fn deliveryPtr(self: *FlatCfgEmitter, marker: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Ref {
         if (self.station_slot.get(marker)) |slot| {
             const site = self.site_of.get(marker) orelse unreachable;
-            const ptr_ty_ref = Air.internedToRef((try frameSlotPtrType(self.pt, site.child_r_ty)).toIntern());
+            const ptr_ty_ref = Air.internedToRef((try unalignedPtrType(self.pt, site.child_r_ty)).toIntern());
             const slot_ptr = try self.writer.appendFieldPtr(ptr_ty_ref, self.frame_access.casted_idx.toRef(), slot);
             try self.body.append(self.gpa, slot_ptr);
             return slot_ptr.toRef();
@@ -4403,7 +4403,7 @@ const FlatCfgEmitter = struct {
             task_ptr.toRef(),
             z_task_field_state,
         );
-        const yield_ptr_ref = Air.internedToRef((try frameSlotPtrType(self.pt, yield_ty)).toIntern());
+        const yield_ptr_ref = Air.internedToRef((try unalignedPtrType(self.pt, yield_ty)).toIntern());
         // The resuming payload is the state union's third field (running, yielded, resuming,
         // done, canceled), so the field index names it directly.
         const payload_ptr = try self.writer.appendInstIndex(.{
@@ -4436,8 +4436,8 @@ const FlatCfgEmitter = struct {
             log.debug("flat cfg decline step=station-child", .{});
             return false;
         };
-        const child_mut_ty_ref = Air.internedToRef((try self.pt.singleMutPtrType(child_ty)).toIntern());
-        const child_mut_site_ref = Air.internedToRef((try self.pt.singleMutPtrType(site.child_ty)).toIntern());
+        const child_mut_ty_ref = Air.internedToRef((try unalignedPtrType(self.pt, child_ty)).toIntern());
+        const child_mut_site_ref = Air.internedToRef((try unalignedPtrType(self.pt, site.child_ty)).toIntern());
         const setup_ptr = try self.writer.appendFieldPtr(child_mut_ty_ref, self.frame_access.casted_idx.toRef(), self.child_slot);
         const setup_typed = try self.writer.appendBitcast(child_mut_site_ref, setup_ptr.toRef());
         const setup_pc_ptr = try self.writer.appendFieldPtr(self.base_refs.u32_ptr_ref, setup_typed.toRef(), z_frame_field_pc);
@@ -4446,7 +4446,7 @@ const FlatCfgEmitter = struct {
         for (site.args.items, 0..) |arg_ref, arg_pos| {
             const param_ty = Type.fromInterned(site.ptypes.items[arg_pos]);
             const param_ptr = try self.writer.appendFieldPtr(
-                Air.internedToRef((try self.pt.singleMutPtrType(param_ty)).toIntern()),
+                Air.internedToRef((try unalignedPtrType(self.pt, param_ty)).toIntern()),
                 setup_typed.toRef(),
                 @intCast(1 + arg_pos),
             );
@@ -4485,7 +4485,7 @@ const FlatCfgEmitter = struct {
         for (site.args.items, 0..) |_, arg_pos| {
             const param_ty = Type.fromInterned(site.ptypes.items[arg_pos]);
             const param_ptr = try self.writer.appendFieldPtr(
-                Air.internedToRef((try self.pt.singleMutPtrType(param_ty)).toIntern()),
+                Air.internedToRef((try unalignedPtrType(self.pt, param_ty)).toIntern()),
                 resume_typed.toRef(),
                 @intCast(1 + arg_pos),
             );
@@ -4946,10 +4946,17 @@ fn flatCfgBlockTargets(
 }
 
 /// Check one emitted flat body before the pass commits it: every instruction lands exactly once,
-/// and every instruction an operand names is already defined on every road that reaches the use.
+/// every instruction an operand names is already defined on every road that reaches the use, and
+/// no slot pointer the body dereferences claims more alignment than its storage actually has.
 /// The backend reports a broken module without naming the body; declining here keeps the failure
 /// inside the pass, where the caller falls back to the old path.
-fn flatCfgVerifyBody(sema: *Sema, body: []const Air.Inst.Index, gpa: std.mem.Allocator) !bool {
+fn flatCfgVerifyBody(
+    sema: *Sema,
+    body: []const Air.Inst.Index,
+    frame_base: Air.Inst.Index,
+    result_ptr: ?Air.Inst.Index,
+    gpa: std.mem.Allocator,
+) !bool {
     if (body.len == 0) return true;
     var starts: std.ArrayListUnmanaged(u32) = .empty;
     defer starts.deinit(gpa);
@@ -4979,6 +4986,34 @@ fn flatCfgVerifyBody(sema: *Sema, body: []const Air.Inst.Index, gpa: std.mem.All
         const entry = try seen.getOrPut(gpa, inst);
         if (entry.found_existing) {
             log.debug("flat cfg decline step=emit-verify-duplicate tag={s}", .{@tagName(tagOf(sema, inst))});
+            return false;
+        }
+    }
+    // A slot pointer a body dereferences may not claim more alignment than its storage has: the
+    // frame arrives as the byte slice spawn_alloc returned, and the result pointer a callee writes
+    // through points into the caller's frame for the same reason. An aligned claim is a lie LLVM
+    // acts on, and for a `@Vector` slot it becomes an aligned move that faults as soon as the
+    // buffer lands low (docs/zpass-open-issues.md item 23). The frame base cast is not checked
+    // itself, since nothing dereferences it: every field pointer derived from it is, which is how
+    // the pass reaches its slots. The arm path casts the frame again per arm and is not covered
+    // here; it takes the same pointer types from the same place. Delete this check together with
+    // the `unalignedPtrType` claims once frames are allocated with the alignment of their type.
+    const zcu = sema.pt.zcu;
+    for (body) |inst| {
+        const frame_field = switch (tagOf(sema, inst)) {
+            .struct_field_ptr => blk: {
+                const field = view.extraData(Air.StructField, dataOf(sema, inst).ty_pl.payload).data;
+                const base = field.struct_operand.toIndexAllowNone() orelse break :blk false;
+                break :blk base == frame_base;
+            },
+            else => false,
+        };
+        const is_result_ptr = if (result_ptr) |idx| inst == idx else false;
+        if (!frame_field and !is_result_ptr) continue;
+        const ty = view.typeOfIndex(inst, &zcu.intern_pool);
+        const want = try unalignedPtrType(sema.pt, ty.childType(zcu));
+        if (ty.toIntern() != want.toIntern()) {
+            log.debug("flat cfg decline step=emit-verify-slot-align tag={s}", .{@tagName(tagOf(sema, inst))});
             return false;
         }
     }
@@ -5107,11 +5142,15 @@ fn zFnTaskType(zcu: *Zcu, func_index: InternPool.Index) ?Type {
     return null;
 }
 
-/// Pointer type of a frame slot. The frame reaches a body as the raw `[]u8` that spawn_alloc
-/// returned, so nothing beyond byte alignment is guaranteed: claiming the pointee alignment
-/// instead makes LLVM emit aligned vector moves for a `@Vector` slot, which faults as soon as
-/// the buffer lands on a lower boundary (the `@shuffle` case of docs/zpass-open-issues.md item 23).
-fn frameSlotPtrType(pt: Zcu.PerThread, pointee: Type) std.mem.Allocator.Error!Type {
+/// Pointer type of a slot the frame owns: one the pass lays down itself, or the result pointer a
+/// callee writes through, which points into its caller's frame. The frame reaches a body as the
+/// raw `[]u8` that spawn_alloc returned, so nothing beyond byte alignment is guaranteed: claiming
+/// the pointee alignment instead makes LLVM emit aligned vector moves for a `@Vector` slot, which
+/// faults as soon as the buffer lands on a lower boundary (docs/zpass-open-issues.md item 23).
+/// flatCfgVerifyBody enforces the claim for the pointers a body dereferences; the pointers derived
+/// from the task are not covered here, since the drive layer allocates the task itself and hands
+/// out its natural alignment.
+fn unalignedPtrType(pt: Zcu.PerThread, pointee: Type) std.mem.Allocator.Error!Type {
     return pt.ptrType(.{
         .child = pointee.toIntern(),
         .flags = .{ .alignment = InternPool.Alignment.fromByteUnits(1) },
@@ -5503,7 +5542,7 @@ fn flatCfgEmitPlan(
         }
         break :blk try frame.tupleType(gpa, pt);
     };
-    const frame_ptr_ref = Air.internedToRef((try frameSlotPtrType(pt, frame_ty)).toIntern());
+    const frame_ptr_ref = Air.internedToRef((try unalignedPtrType(pt, frame_ty)).toIntern());
     const child_slot = if (frame.has_child) frame.childSlot() else 0;
     var writer = LowerWriter{ .sema = sema };
     var z_main: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -5569,7 +5608,7 @@ fn flatCfgEmitPlan(
         const inst_count: u32 = @intCast(sema.air_instructions.len);
         for (alloc_insts.items) |alloc_inst| {
             const slot_ptr = try writer.appendFieldPtr(
-                Air.internedToRef((try frameSlotPtrType(
+                Air.internedToRef((try unalignedPtrType(
                     pt,
                     dataOf(sema, alloc_inst).ty.childType(zcu),
                 )).toIntern()),
@@ -5652,7 +5691,7 @@ fn flatCfgEmitPlan(
             const slot = spill.slot_of.get(def).?;
             const def_ty = spill.ty_of.get(def).?;
             const slot_ptr = try writer.appendFieldPtr(
-                Air.internedToRef((try frameSlotPtrType(pt, def_ty)).toIntern()),
+                Air.internedToRef((try unalignedPtrType(pt, def_ty)).toIntern()),
                 casted_idx.toRef(),
                 slot,
             );
@@ -5697,7 +5736,7 @@ fn flatCfgEmitPlan(
         const slot = block_slot.get(block_inst).?;
         const block_ty = dataOf(sema, block_inst).ty_pl.ty.toType();
         const slot_ptr = try writer.appendFieldPtr(
-            Air.internedToRef((try frameSlotPtrType(pt, block_ty)).toIntern()),
+            Air.internedToRef((try unalignedPtrType(pt, block_ty)).toIntern()),
             casted_idx.toRef(),
             slot,
         );
@@ -5712,7 +5751,7 @@ fn flatCfgEmitPlan(
         const slot = station_slot.get(marker).?;
         const station_ty = marker_site.child_r_ty;
         const slot_ptr = try writer.appendFieldPtr(
-            Air.internedToRef((try frameSlotPtrType(pt, station_ty)).toIntern()),
+            Air.internedToRef((try unalignedPtrType(pt, station_ty)).toIntern()),
             casted_idx.toRef(),
             slot,
         );
@@ -5729,7 +5768,7 @@ fn flatCfgEmitPlan(
         const yield_ty = dataOf(sema, inst).ty_op.ty.toType();
         const slot = yield_slot.get(inst).?;
         const slot_ptr = try writer.appendFieldPtr(
-            Air.internedToRef((try frameSlotPtrType(pt, yield_ty)).toIntern()),
+            Air.internedToRef((try unalignedPtrType(pt, yield_ty)).toIntern()),
             casted_idx.toRef(),
             slot,
         );
@@ -5795,7 +5834,13 @@ fn flatCfgEmitPlan(
     });
     // The body is complete here: check it before the pass commits, so a structural mistake
     // declines and falls back instead of reaching the backend as a broken module.
-    if (!try flatCfgVerifyBody(sema, z_main.items, gpa)) return false;
+    if (!try flatCfgVerifyBody(
+        sema,
+        z_main.items,
+        frame_access.casted_idx,
+        if (result_ptr) |rp| rp.insts[1] else null,
+        gpa,
+    )) return false;
     try writer.setMainBody(z_main.items);
     {
         zcu.comp.mutex.lock();

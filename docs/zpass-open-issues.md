@@ -39,7 +39,15 @@
   **item 23 随后已关闭 ✅**（`82a3943a` ✓）：真因 = 帧槽指针声称的对齐超过运行期保证 ✗（帧是 `spawn_alloc`
   的 `[]u8` ✓）；`frameSlotPtrType` ✓（align 1 ✓）+ `RefWalker` 的 `shuffle_one`/`shuffle_two` 两臂 ✓ ⇒
   用例 **PASS（49 ✓）并转正入 `tests/`** ✓ ⇒ **flat decline 普查现已彻底为空 ✓**（tests **452/452** ✓、
-  矩阵 156 ✓、reject 37 ✓ + `gaps=0` ✓ + audit 0 ✓、bug 池 4 ✓；详见交接 §26 ✓）。教训（方法论 ✓）：**编译期是死码删除的完备检查** ✓（本 pass 全在 `src/` 内被引用 ⇒ 名字消失即编译错 ✓），
+  矩阵 156 ✓、reject 37 ✓ + `gaps=0` ✓ + audit 0 ✓、bug 池 4 ✓；详见交接 §26 ✓）。
+  同一类缺陷随后**全类清查并加锁 ✅**（交接 §27 ✓）：再修掉结果指针 ✓、pc 指针 ✓、子帧基指针与子帧参数槽 ✓
+  四处过对齐 ✗，并在 `flatCfgVerifyBody` 新增**第三条不变量** ✓ —— “本体解引用的槽指针必须恰好是
+  `unalignedPtrType(pointee)`” ✓，违例 ⇒ 新 decline step `emit-verify-slot-align` ✓（**它当场拓出了子帧那批漏点** ✓）。
+  水线：tests **453/453** ✓（新钉子 `tests/vector-result-cross.zig` ✓）。
+  **待拍板 ✓**：根部修法（让运行期按帧类型对齐分配 ✓；`spawn_alloc` 是用户可见 hook ✗ ⇒ 改签名或改用
+  `alignedAlloc` 都属 spec 级 ✗）—— 新论据：`align(1)` 槽指针会**弱化原子操作的指针对齐语义** ✗
+  （x86 无碍 ✓，ARM/RISC-V 致命 ✗）；采纳则槽指针恢复自然对齐 ✓ 并删掉 tripwire 与 `unalignedPtrType` ✓。
+  另一待拍板项 ✓：**投递机制唯一化** ✗（删单一消费者直投快路 ≈ 百行 ✓ —— 但每个站结果都要占帧槽 ✗）。教训（方法论 ✓）：**编译期是死码删除的完备检查** ✓（本 pass 全在 `src/` 内被引用 ⇒ 名字消失即编译错 ✓），
   但仍要防“名字计数不动点”漏检使用者（本轮 `ZLoopSite` ✗ ⇒ 用编译错误回补 ✓）；
   写删除脚本时注意 `const X = struct {...};` 以 `};` 结尾、单行声明与 `}` 的区分 ✗。
 * **历史切片** ✓：**void 结果切片**（`eac2cc1d` ✓）——结果指针变可选 ✓、void 体不发交付材料 ✓、
