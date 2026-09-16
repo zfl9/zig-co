@@ -13463,6 +13463,24 @@ const LowerWriter = struct {
         } } });
     }
 
+    fn appendCmpGte(writer: *LowerWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
+        return writer.appendInstIndex(.{ .tag = .cmp_gte, .data = .{ .bin_op = .{
+            .lhs = lhs, .rhs = rhs,
+        } } });
+    }
+
+    fn appendCmpLte(writer: *LowerWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
+        return writer.appendInstIndex(.{ .tag = .cmp_lte, .data = .{ .bin_op = .{
+            .lhs = lhs, .rhs = rhs,
+        } } });
+    }
+
+    fn appendBoolAnd(writer: *LowerWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
+        return writer.appendInstIndex(.{ .tag = .bool_and, .data = .{ .bin_op = .{
+            .lhs = lhs, .rhs = rhs,
+        } } });
+    }
+
     fn appendSub(writer: *LowerWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
         return writer.appendInstIndex(.{ .tag = .sub, .data = .{ .bin_op = .{
             .lhs = lhs, .rhs = rhs,
@@ -14714,16 +14732,15 @@ const FlatCfgEmitter = struct {
                     defer case_item_counts.deinit(self.gpa);
                     var case_items: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
                     defer case_items.deinit(self.gpa);
+                    var case_range_counts: std.ArrayListUnmanaged(u32) = .empty;
+                    defer case_range_counts.deinit(self.gpa);
+                    var case_ranges: std.ArrayListUnmanaged([2]Air.Inst.Ref) = .empty;
+                    defer case_ranges.deinit(self.gpa);
                     var else_body_id: u32 = undefined;
                     {
                         const unwrapped = airViewOf(self.sema).unwrapSwitch(inst);
                         var case_iter = unwrapped.iterateCases();
                         while (case_iter.next()) |switch_case| {
-                            // Range cases are another slice.
-                            if (switch_case.ranges.len != 0) {
-                                log.debug("flat cfg decline step=body-walk-switch-range", .{});
-                                return false;
-                            }
                             const case_body = self.childBodyIdAux(inst, .case_body, switch_case.idx) orelse {
                                 log.debug("flat cfg decline step=body-walk-switch-case", .{});
                                 return false;
@@ -14731,6 +14748,8 @@ const FlatCfgEmitter = struct {
                             try case_body_ids.append(self.gpa, case_body);
                             try case_item_counts.append(self.gpa, @intCast(switch_case.items.len));
                             try case_items.appendSlice(self.gpa, switch_case.items);
+                            try case_range_counts.append(self.gpa, @intCast(switch_case.ranges.len));
+                            try case_ranges.appendSlice(self.gpa, switch_case.ranges);
                         }
                         else_body_id = self.childBodyIdAux(inst, .switch_else, 0) orelse {
                             log.debug("flat cfg decline step=body-walk-switch-else", .{});
@@ -14748,7 +14767,8 @@ const FlatCfgEmitter = struct {
                         }
                     }
                     var item_cursor: usize = 0;
-                    for (case_body_ids.items, case_item_counts.items) |case_body, count| {
+                    var range_cursor: usize = 0;
+                    for (case_body_ids.items, case_item_counts.items, case_range_counts.items) |case_body, count, range_count| {
                         const case_label = self.plan.body_label.items[case_body];
                         for (case_items.items[item_cursor..][0..count]) |item| {
                             const cmp = try self.writer.appendCmpEq(switch_operand, item);
@@ -14761,6 +14781,25 @@ const FlatCfgEmitter = struct {
                             try self.emitLabel(miss_label);
                         }
                         item_cursor += count;
+                        // A range case is an inclusive interval, so it takes two comparisons the
+                        // case label sees as one condition: the same chain shape as an item, with
+                        // the conjunction standing in for the equality. Emitting one comparison
+                        // per range and leaving the case order alone keeps first-match-wins.
+                        for (case_ranges.items[range_cursor..][0..range_count]) |range| {
+                            const cmp_lo = try self.writer.appendCmpGte(switch_operand, range[0]);
+                            const cmp_hi = try self.writer.appendCmpLte(switch_operand, range[1]);
+                            const both = try self.writer.appendBoolAnd(cmp_lo.toRef(), cmp_hi.toRef());
+                            const miss_label = self.next_label;
+                            self.next_label += 1;
+                            try self.body.appendSlice(self.gpa, &.{
+                                cmp_lo,
+                                cmp_hi,
+                                both,
+                                try self.writer.appendZCondBr(both.toRef(), case_label, miss_label),
+                            });
+                            try self.emitLabel(miss_label);
+                        }
+                        range_cursor += range_count;
                     }
                     try self.body.append(self.gpa, try self.writer.appendZBr(self.plan.body_label.items[else_body_id]));
                     for (case_body_ids.items) |case_body| {
