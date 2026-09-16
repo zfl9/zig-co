@@ -894,3 +894,39 @@ flat 覆盖又扩了 ✓）；bug 5 ✓；probe 0 ✓。**ReleaseFast 451/451** 
 
 **⑤ 水线（本轮末 ✓）**：tests **455/455** ✓（+`spawn-vector-arg` ✓）、矩阵 156 ✓、reject 37 ✓ + `gaps=0` ✓ + audit 0 ✓；
 ReleaseFast 全量同轮已补跑 ✓。
+
+---
+
+## §28 通宵清池：P1（z_fn 内 `@spawn`）+ ReleaseFast 抓出真 UB ✓（2026-09-17 凌晨 ✓）
+
+**目标与接力卡**：`docs/sessions/2026-09-16-overnight-bug-clear.md` ✓（含逐例方案／铁律／锛点／环境 ✓；
+本节的展开过程均同步记在卡内 ✓）。池子起点 **3** ✓：`nested-spawn-two-level`（G5 ✓）、`zfn-loop-spawn-pool`（G5+must-contain ✓）、
+`cancel-defer-unwind`（G6 ✓）。转正 `labeled-block-break-zcall`（本已绿 ✓）⇒ **456/456** ✓。
+
+**§28.1 根因（侦察结论 ✓）**：三道门全在 `z_lower.zig` 的 `zLowerFnBody` 路由里 ✓ ——
+leaf 路（`:782` ✓）与 comp 路（`:805` ✓）**都要求 `spawn==0`** ✗，只有**纯函数路**（`:828` ✓）会跑
+`expandDrive`/`expandSpawn` ✓ ⇒ **含 `@spawn` 的 z_fn 体落不进任何路** ✗，marker 直达 codegen ⇒ 拒 ✗。
+源码注释自己写着 “spawn inside z_fn belongs to the driver layer … left for later implementation” ✓ ⇒ 属**待实现**而非缺机制 ✓。
+
+**§28.2 落地（actor 路 ✓）**：新增第三条路 —— `is_z_fn && (spawn>0 || resume>0 || cancel>0)` ✓：
+先 `expandDrive` + `expandSpawn` 把 marker 展开为普通 AIR ✓，再交 `flatCfgLowerBody` ✓；
+带 `ZSnapshot` 快照/回滚 ✓（decline 即还原 ⇒ 残留 marker 仍由 codegen 报 TODO ✓，与另两路同构 ✓）；
+新增记账位 `lowered_actor` ✓。`nested-spawn-two-level` **一次跑绿** ✓（`ok p01: 111` ✓，无 rollback ✗）⇒ 转正 ✓。
+
+**§28.3 ReleaseFast 抓到真 UB ✗✓（本夜最重要的一抓 ✓）**：里程碑跑 `-OReleaseFast` 全量 ⇒
+**编译器自身**在 `nested-spawn-two-level` 上 **rc=134** ✗（Debug 全绿 ✗ ⇒ “释放后仍可读”的经典假象 ✓）。
+栈：`Air.zig:1833 typeOfIndex` ← `z_lower.zig:3954 flatCfgLowerTries` ← `flatCfgEmitPlan` ✓。
+* **根因**：`flatCfgLowerTries` **在循环外**捕获 `const view = airViewOf(sema);` ✗，而循环体内**自己会追加 AIR** ✗
+  （`writer.appendInstIndex(...)` ✓）⇒ 数组重分配后视图仍指旧数组 ⇒ **读已释放内存** ✓（R5 违反 ✓；`airViewOf` 返回的是**指针副本** ✓）。
+* **为何一直未现形** ✗：该循环通常只有 **1 个 `try`** ✓（读在首次追加之前 ✓）；≥2 个时（本 actor 体正好如此 ✗）第二轮就踩空 ✓；
+  Debug 下旧内存未被复用 ⇒ **读到正确值 ⇒ 不报错** ✗；ReleaseFast 下被复用/优化 ⇒ 崩 ✓。
+* **修法**：删循环外捕获 ✓，**每轮取新视图** ✓ + 源码注释写明原因 ✓（外科级 ✓）。
+* **同类清查工具化 ✓**：新增 `work/tools/check-air-view-liveness.py` ✓（只报“末次使用晚于首次追加”的真险 ✗）；
+  修复前 **1 真险 + 4 误报** ✓，修复后 **0** ✓。
+
+**§28.4 验收（全绿 ✓）**：ReleaseFast 单例 `pass=1` ✓；**双模式全量 457/457** ✓；矩阵 **156/156** ✓；
+reject **37/37** + `gaps=0` ✓ + `audit 0 findings` ✓；probe 空 ✓；池子 **2** ✓；census 同轮 emit **800** / decline **0** / dangling **0** ✓。
+
+**§28.5 教训与新钉子 ✓**：**Debug 全量与 ReleaseFast 里程碑是两类证据** ✗ —— 本条只在后者现形 ✓；
+`nested-spawn-two-level` 因此兼作该类 UB 的**确定性回归钉** ✓（修前必红 ✓ / 修后必绿 ✓）。
+另：本轮曾一次把 `ast-check` 与 `build` 串在同一条命令里 ✗（违反“一次 bash 只做一种任务” ✗）⇒ 已自警 ✓。

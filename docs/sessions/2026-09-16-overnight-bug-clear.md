@@ -100,6 +100,16 @@ z_fn mid(gpa) error{OutOfMemory}!u32 {
   `nested-spawn-two-level` **一次跑绿** ✓（`ok p01: 111` ✓，无 rollback ✗）⇒ `git mv` 转正入 `tests/` ✓。
   **水线**：tests **457/457** ✓、矩阵 **156/156** ✓、reject **37/37** + `gaps=0` + `audit 0` ✓、probe 空 ✓、池子 **2** ✓；
   **census（同轮 ✓）**：emit **790 → 800** ✓、decline **0** ✓、dangling **0** ✓。
+
+* **2026-09-17 00:4x — P1 追加：ReleaseFast 里程碑抓到真 UB ✗✓**（**这是本夜最值钱的一抓 ✓**）：
+  按铁律跑里程碑 `ZIG_CO_ZFLAGS=-OReleaseFast ./work/run-tests.sh` ⇒ **编译器自身在 `nested-spawn-two-level` 上 rc=134 崩** ✗（Debug 全绿 ✗ ⇒ 典型的“释放后仍可读”假象 ✓）。
+  * **根因（R5 违反 ✓）**：`flatCfgLowerTries` 在循环前 `const view = airViewOf(sema);` ✓，循环里却用 `view.typeOfIndex(...)`/`view.extraData(...)` ✓，而循环体 **自己会 `writer.appendInstIndex(...)`** ✗ ⇒ 数组重分配后视图仍指旧数组 ✗ ⇒ 读已释放内存 ✓。
+    **为何此前一直没事** ✗：该循环通常只有 **1 个 `try`** ✓（读发生在首次追加之前 ✓）；一旦 ≥2 个 ✗（本例是 actor 体内 `try z_call` + 另一处 ✗），第二轮的读就踩空 ✓；Debug 下旧内存尚未被复用 ⇒ 读到正确值 ⇒ **不报错** ✗；ReleaseFast 下被复用/优化 ⇒ 崩 ✓。
+  * **修法（外科级 ✓）**：删掉循环外的视图捕获 ✗，改为**每轮取新视图** ✓（`airViewOf(sema).typeOfIndex(...)` ✓），并在源码注释里写明原因 ✓。
+  * **同类清查（工具化 ✓）**：新增 `work/tools/check-air-view-liveness.py` ✓（扫“绑定 `airViewOf` 后又在追加之后读”的形态 ✓，只报**末次使用晚于首次追加**的真险 ✗）。实测：修复前 1 处真险 ✓（就是它 ✓）+ 4 处误报；修复后 **0 处** ✓（工具自身判定与本条一致 ✓）。
+  * **验收 ✓**：ReleaseFast 单例 `pass=1` ✓；随后 **双模式全量 457/457** ✓、矩阵 156/156 ✓、reject 37/37+`gaps=0`+audit 0 ✓、池子 2 ✓。
+  * **教训 ✓**：**“先证死”的里程碑高优化跑法与 Debug 全量是两种不同的证据** ✗ —— 本条只会在 ReleaseFast 现形 ✓；且 `nested-spawn-two-level` 因此同时成为该类 UB 的**确定性回归钉子** ✓（修前必红 ✓ / 修后必绿 ✓）。
+
   下一步 = P2（`zfn-loop-spawn-pool` ✓：放宽 AstGen must-contain 门 ✓）。
 
 每完成一片 ⇒ 在本文档追加一行 ✓（时间 ✓ / 提交 ✓ / 水线 ✓ / 仍卡什么 ✗）；收尾时把三项结论写回

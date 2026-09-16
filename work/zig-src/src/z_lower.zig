@@ -3924,7 +3924,6 @@ fn flatCfgLowerTries(
 ) Zcu.SemaError!bool {
     const zcu = pt.zcu;
     const gpa = sema.gpa;
-    const view = airViewOf(sema);
     const ip = &zcu.intern_pool;
     // No appends while a body slice is borrowed, so the tries are collected first.
     var tries: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -3946,12 +3945,15 @@ fn flatCfgLowerTries(
             .try_ptr, .try_ptr_cold => true,
             else => false,
         };
+        // The appends below move the AIR arrays, so the instruction and its type are read
+        // through a view taken for this try. A view captured before the loop would still point
+        // at the old arrays once the first pair of stand-ins grew them (R5).
         const data = dataOf(sema, inst);
         const operand: Air.Inst.Ref = if (pointer_operand)
-            view.extraData(Air.TryPtr, data.ty_pl.payload).data.ptr
+            airViewOf(sema).extraData(Air.TryPtr, data.ty_pl.payload).data.ptr
         else
             data.pl_op.operand;
-        const result_ty = view.typeOfIndex(inst, ip);
+        const result_ty = airViewOf(sema).typeOfIndex(inst, ip);
         const flag = try writer.appendInstIndex(.{
             .tag = .is_non_err,
             .data = .{ .un_op = operand },
