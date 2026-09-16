@@ -31,6 +31,15 @@
 
 ### P1 `nested-spawn-two-level`（主攻 ✓）
 
+> **侦察完成 ✓（本文件写入时已定位）**：三道门都在 `z_lower.zig` 的 `zLowerFnBody` 路由里（约 `:745-335` ✓）：
+> * `:782` leaf 路 = `yield>0 && spawn==0 && call==0 && resume==0 && cancel==0` ✗
+> * `:805` comp 路 = `call>0 && yield==0 && spawn==0 && resume==0 && cancel==0` ✗
+> * `:828` 纯函数路 = `!is_z_fn && (spawn>0 || resume>0 || cancel>0)` ⇒ `expandDrive` + `expandSpawn` ✓
+> ⇒ **含 `@spawn` 的 z_fn 落不进任何路** ✗（源码注释自己写着 “spawn inside z_fn belongs to the driver layer; …
+> left for later implementation” ✓）。**因此第一步 = 给 z_fn 新增一条路** ✓，且很可能要先照纯函数那样调
+> `expandDrive`/`expandSpawn` 把 marker 展开成普通 AIR ✓（`z_spawn` → wrap payload ✓、spawn 自带的 `z_call` → dbg no-op ✓），
+> 再交给 `flatCfgLowerBody` ✓ —— 然后**跟着 decline step 迭代** ✓（它们会告诉我还缺什么 ✓）。
+
 形状（`tests-bug/nested-spawn-two-level.zig` ✓）：
 ```zig
 z_fn leaf(x: u32) error{OutOfMemory}!u32 { _ = @yield(); return x * 10; }
