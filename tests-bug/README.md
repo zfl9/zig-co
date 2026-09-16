@@ -50,6 +50,16 @@ The `net-epoll-*` hygiene issue is closed: `basic` and `fanout` pass and graduat
 cannot fix that -- Zig rejects an import that escapes the module root, and compiling
 `tests-bug/x.zig` makes `tests-bug/` that root. A `lib -> ../tests/lib` symlink keeps one source
 and satisfies the (lexical) nesting check; it can go once the last user graduates.
+
+`net-retry` graduated 2026-09-16 (the station result type gate): spec 1.2 puts **no ResultType gate
+on a z_call callee** -- only a `@spawn` target has its return compared -- yet both lowering paths
+demanded that the child's result type equal the caller's, so a legal retry shape (`req` returns
+`anyerror!u32`, `client` returns `u32`) was rejected by the old path and by the flat path's
+plan-time gate. The flat emitter now checks the destination type at each direct-write site and
+otherwise delivers through a slot typed by the child's own result, which retired the gate: the
+case compiles, runs and reports `done == 42` with two requests. Inbox 30→29, tests 424→426 (with
+`zcall-child-result-type-free.zig` pinning the rule from spec 1.2 directly).
+
 No forward case depends on the inferred-error-set limitation any more: `control-if-else-chain`
 carried it incidentally (its subject is an if-else chain), so the inferred set is spelt out as the
 empty `error{}!u8` and the case graduated to tests/.

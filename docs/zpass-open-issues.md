@@ -77,6 +77,21 @@
   guard `gaps=0` ✓ + audit `0 findings` ✓；probe 在册 ✓；bug 30 一致 ✓。
   全量 census ✓：`flat cfg emit` **530** ✓、`yield-value` **消失** ✓；余下 = `child-ty` 114、`body-walk` 38、
   `body-walk-tag` 37、`station-arg` 19、`order-walk` 15、`switch-range` 1 ✓。
+  **② `child-ty` 已落地 ✅（2026-09-16 上午）**：该门禁是**第一片 flat 的残留** ✓（`a567ee12` 当时唯一投递
+  路径就是共享 `result_ptr` ✗），且**违背 spec §1.2** ✓：“z_call callee 返回无限制…**不设 ResultType 门**” ✓。
+  改为：门禁删除 ✓，改在**直写落点**逐站校验（`flatCfgDirectDeliveryOk` ✓：`.result` 比 `result_ty` ✓、
+  `.block` 比块自身类型 ✓、`.store` 走既有 `flatCfgStoreDeliveryOk` ✓），不匹配则**降到站槽路** ✓
+  （站槽本就按 `child_r_ty` 定型 ✓）。**实测暴露一个潜在崩溃** ✗：孩子结果为 `void` 时 `.block` 落点指向
+  一个**无槽的 void 块** ⇒ `deliveryPtr`→`blockPtr` `unreachable` panic（`bnd-switch-yield` ✓ 被套件抓到 ✓）
+  ⇒ 修正：**`void` 结果的孩子在快路之前就短路** ✓（它不写任何东西 ✓，其 `br`/`ret` 由 walk 无料发射 ✓），
+  而**零宽非 void** 孩子仍走原路 ✓（它确实会写指针 ✓，不能也短路 ✗）。
+  验收：tests **424→426** ✓（+`zcall-child-result-type-free` 钉子 ✓ + `net-retry` 从 bug 池毕业 ✓）、矩阵
+  **156/156** ✓、reject 37/37 ✓ + `gaps=0` ✓ + audit `0 findings` ✓、probe 在册 ✓、bug **30→29** ✓。
+  全量 census ✓：`flat cfg emit` **530→573** ✓；`child-ty` **114→0** ✓；余下 = `child-type-mix` 52、
+  `station-arg` 34、`body-walk-tag tag=unreach` 33、`order-walk` 20、`body-walk-tag tag=z_task` 7、
+  `body-walk-switch-range` 1 ✓。
+  **②⁻ 下一个自然切片 ✓**：`child-type-mix`（52 ✓）——同函数内多个站调用**不同的** callee ⇒ 子**帧**型不一致 ✗；
+  旧 comp 面用 `maxUnionTy` 合成共享子帧槽 ✓，flat 面照做即可（`emitStation` 已按 `site.child_ty` 重新 bitcast ✓）。
 * **待用户定夺** ✗：carriers 是否进 frame schema ✓；字段序是否可归一 ✓（见 `flat-cfg-spike.md` §1.8 ✓）。
 
 ### 0.1 `tests/`（424 例，forward，双模式全绿）

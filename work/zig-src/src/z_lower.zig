@@ -13940,6 +13940,27 @@ fn flatCfgStoreDeliveryOk(pt: Zcu.PerThread, sema: *const Sema, store_inst: Air.
     return Type.fromInterned(ptr_info.child).toIntern() == child_r_ty.toIntern();
 }
 
+/// Whether a single consumer may take the child's own write instead of the caller-side slot.
+/// The child writes through the ABI's `*anyopaque` result pointer, so the destination has to
+/// carry exactly the child's result type. AIR types every operand, which already proves the
+/// match for the `ret` and `br` shapes, and the store check proves its own case; naming the
+/// destination here keeps any mismatch on the slot road rather than writing a wrong type into
+/// a location the caller owns.
+fn flatCfgDirectDeliveryOk(
+    pt: Zcu.PerThread,
+    sema: *const Sema,
+    target: MarkerTarget,
+    child_r_ty: Type,
+    result_ty: Type,
+) bool {
+    return switch (target) {
+        .result => result_ty.toIntern() == child_r_ty.toIntern(),
+        .block => |block_inst| dataOf(sema, block_inst).ty_pl.ty.toType().toIntern() ==
+            child_r_ty.toIntern(),
+        .store => |store_inst| flatCfgStoreDeliveryOk(pt, sema, store_inst, child_r_ty),
+    };
+}
+
 /// How a read placement run ended when it could not finish: either the walk that finds the
 /// reads abstained on an instruction, or the walk that replaces one did.
 const FlatReadFail = enum { find, rewrite };
@@ -14847,10 +14868,6 @@ fn flatCfgEmitPlan(
                 log.debug("flat cfg decline step=decode", .{});
                 return false;
             };
-            if (site.child_r_ty.toIntern() != result_ty.toIntern()) {
-                log.debug("flat cfg decline step=child-ty", .{});
-                return false;
-            }
             for (site.args.items) |arg_ref| {
                 const arg_idx = arg_ref.toIndexAllowNone() orelse continue; // constant
                 if (tagOf(sema, arg_idx) != .arg) {
@@ -14926,20 +14943,22 @@ fn flatCfgEmitPlan(
                 }
             }
             const marker_site = site_of.get(marker.*).?;
+            // A child whose result type is `void` returns no value at all: it needs no delivery
+            // location and no slot, and the walk lays down its `br` or `ret` without material
+            // whatever the consumer count is.
+            if (marker_site.child_r_ty.toIntern() == .void_type) continue;
             if (uses == 1) {
                 const resolved = target.?;
-                if (resolved == .store and !flatCfgStoreDeliveryOk(pt, sema, resolved.store, marker_site.child_r_ty)) {
-                    // A shape the direct write cannot serve drops to the slot below.
-                } else {
+                // A shape the direct write cannot serve drops to the slot below.
+                if (flatCfgDirectDeliveryOk(pt, sema, resolved, marker_site.child_r_ty, result_ty)) {
                     if (resolved == .store) try dropped_store.put(gpa, resolved.store, {});
                     try marker_target.put(gpa, marker.*, resolved);
                     continue;
                 }
             }
             if (!marker_site.child_r_ty.hasRuntimeBits(zcu)) {
-                // A value with no bits has nothing to park: a station nobody reads needs no
-                // delivery location at all, and its consumer shapes are the ones the walk
-                // handles without material.
+                // A result with no bits and no consumer needs no delivery location at all; the
+                // remaining consumer shapes are the ones the walk handles without material.
                 if (uses == 0) continue;
                 log.debug("flat cfg decline step=marker-use count={d}", .{uses});
                 return false;

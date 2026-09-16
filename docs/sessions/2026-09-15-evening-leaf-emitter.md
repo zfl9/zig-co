@@ -382,6 +382,17 @@ LLVM ERROR: Instruction does not dominate all uses!
    `plant-yieldval-multi`（`v1` 跨第二次挂起 ✓）等 9 例带值 yield 已全部转为 flat ✓。
    census ✓：`flat cfg emit` **530** ✓、`yield-value` **消失** ✓；余下 = `child-ty` 114 ✓、`body-walk` 38 ✓、
    `body-walk-tag` 37 ✓、`station-arg` 19 ✓、`order-walk` 15 ✓、`body-walk-switch-range` 1 ✓。
+0b. ~~② `child-ty`（异型站结果）~~ ✓ **已落地 ✓（2026-09-16 上午 ✓）**：该门禁是**第一片 flat 的残留** ✗
+   且**违背 spec §1.2** ✓（“z_call callee 返回无限制…不设 ResultType 门” ✓）⇒ 门禁删除 ✓，改在
+   **直写落点**逐站校验（`flatCfgDirectDeliveryOk` ✓），不匹配则降到**按 `child_r_ty` 定型的站槽** ✓。
+   实测暴露潜在崩溃 ✗（`void` 孩子 + `.block` 落点 ⇒ 无槽的 void 块 ⇒ `blockPtr` `unreachable` panic ✓，
+   `bnd-switch-yield` 被套件抓到 ✓）⇒ 修正：**`void` 结果的孩子在快路之前短路** ✓（它不写东西 ✓），
+   而**零宽非 void** 孩子仍走原路 ✓（它确实会写指针 ✓）。
+   验收：tests **424→426** ✓（钉子 `zcall-child-result-type-free` ✓ + `net-retry` 毕业 ✓）、矩阵
+   **156/156** ✓、reject 37/37 ✓ + `gaps=0` ✓ + audit `0 findings` ✓、probe 在册 ✓、bug **30→29** ✓；
+   census ✓：`flat cfg emit` **530→573** ✓、`child-ty` **114→0** ✓。
+   下一自然切片 ✓：`child-type-mix` 52 ✓（同函数多站调**不同** callee ⇒ 子帧型不一致 ✗ ⇒ 照旧路用
+   `maxUnionTy` 合成共享子帧槽 ✓）。
 
 1. ~~**③ `yield-value`（resume head）**~~ ✓ **已完成 ✓（见上 ✓）**：`z_yield` 的 resume 值带运行时位时下降 ✓（现有 decline 已就位 ✓）。
    规律同 ⓢ：resume 值也是“值” ⇒ 帧槽 + 恢复后读回 ✓；注意 resume head 的 pc 重建 ✓。

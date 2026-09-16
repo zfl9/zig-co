@@ -291,3 +291,23 @@ git push -u origin wip-drain-bisect wip-drain-crash wip-drain-snapshot   # 恢�
   `body-walk-switch-range` 1 ✓。
 * **下一片** ✓：④ 单臂容器（旧路 `arm-count count=1` ✓）→ 产值 loop + 站 `break` → 快路合流对照 → 收尾
   （删 `lowerLeaf` ⇒ 单一 `FrameLayout` 构造器 ⇒ 关 `enable_flat_cfg_spike` 复跑全链路 ✓）。
+
+---
+
+## 11. dated 更新：② `child-ty` 已落地（2026-09-16 上午，`/root/zig-co`）
+
+§6 第 2 项（“④ 单臂容器”）与我的实测不符 ✓：`arm-count count=1` 是**旧 comp 快路**
+（`admitLoadTailDelivery` ✓）的 decline ✓，而 `if-one-arm-{store,store-other-const,return}` 三个矩阵场景
+**早已全走 flat** ✓（矩阵 156/156 ✓）。真正的账本按 flat 自身 decline 拍优先级 ✓。
+
+* **② `child-ty` 已落地 ✅**（见 §0.2 同名条 ✓）：该门禁是**第一片 flat 的残留** ✗（`a567ee12` 时唯一
+  投递路径就是共享 `result_ptr` ✗），且**违背 spec §1.2** ✓（“z_call callee 返回无限制…**不设 ResultType 门**” ✓）。
+  改为**直写落点逐站校验**（`flatCfgDirectDeliveryOk` ✓）+ 不匹配降到**按 `child_r_ty` 定型的站槽** ✓。
+* **顺带排掉一个潜在崩溃** ✗：`void` 孩子 + `.block` 落点 ⇒ 指向**无槽 void 块** ⇒ `blockPtr` panic ✓
+  （`bnd-switch-yield` 被套件当场抓到 ✓）⇒ 修正为：**`void` 结果的孩子在快路之前短路** ✓；
+  **零宽非 void** 孩子**不能**同待 ✓（它确实会写指针 ✓，短路会变成空指针 ✗）。
+* **验收** ✓：tests **424→426** ✓、矩阵 **156/156** ✓、reject 37/37 ✓ + `gaps=0` ✓ + audit `0 findings` ✓、
+  probe 在册 ✓、bug **30→29** ✓（`net-retry` 毕业 ✓ = spec 意义上的合法程序先前被误拒 ✓）；
+  census ✓：`flat cfg emit` **530→573** ✓、`child-ty` **114→0** ✓。
+* **下一步** ✓（按本机 census 重新排序 ✓）：`child-type-mix` 52 ✓ → `station-arg` 34 ✓ →
+  `body-walk-tag tag=unreach` 33 ✓ → `order-walk` 20 ✓ → `z_task` 7 ✓。
