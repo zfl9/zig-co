@@ -684,6 +684,7 @@ rollbacks 仍 **1** ✓；matrix 156/156 ✓；reject 37/37 + `gaps=0` + `audit 
 `store-of-alloc` **0** ✓（不再有任何合成件拿 alloc 当地址 ✓）；
 matrix **156/156** ✓；reject **37/37** + `gaps=0` + `audit 0 findings` ✓；bug 5 ✓；probe 0 ✓。
 剩余 decline 仅 **2** ✓：`order-walk`（`call-mod-cross` 内联块 ✓）、`body-walk-switch-range`（`control-if-else-chain` ✓）。
+**ReleaseFast 里程碑 ✓**：`ZIG_CO_ZFLAGS=-OReleaseFast ./work/run-tests.sh` → **451/451** ✓（rc=0 ✓）。
 
 **本切片后的剩余 decline（同轮 census ✓，供下一片取用 ✓）**：`order-walk` **1** ✓、
 `emit-verify-place` **5** ✓、`emit-verify-operand` **5** ✓、`body-walk` **3** ✓、`body-walk-no-join` **2** ✓、
