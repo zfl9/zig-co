@@ -66,7 +66,28 @@ z_fn mid(gpa) error{OutOfMemory}!u32 {
 2. 弄清 item 18 = **命名空间扫描崩溃** ✗（`compiler_rt`/`std.zig` 扫描期 ✗）与"取消时跑 defer" ✗ 的关系 ✓；
 3. 若结构清楚 ⇒ 切片落地 ✓；否则**只交报告** ✓（写清卡点与下一步 ✓），不留半成品 ✗。
 
-### P4 填空（任一主项卡住时 ✓）
+* **2026-09-17 01:4x — P3（G6）侦察完成 ✓，结论：**不在本轮强攻 ✗**（入档 + 精确定位 ✓）**  * **现场 ✓**：`cancel-defer-unwind` ✓ 的 `worker` 体（`defer g_d1` → `z_call leaf()` → `defer g_d2` ✓，期望 `g_d1==1` / `g_d2==0` / 终态 `.canceled` ✓）。
+    它的 AIR（同轮 `--verbose-air` 取数 ✓）形状为：
+    `%52 z_condbr(leaf_yielded? t=3 f=5)` → `%53 z_label(5)` → `load(canceling)` →
+    **`%57 z_condbr(canceling? t=2 f=4)`** ✗ ⇒ **取消路直接跳到 `id=2`（`ret(.done)` ✓）** ✗，
+    而 `id=4`（未取消路 ✓）里依次是「`r+1` 求值 ✓ → `g_d2` 体 ✓ → `g_d1` 体 ✓ → 存结果 → `id=2`」✓。
+    ⇒ **取消把整段续体（含两个 defer 体）一起剪掉** ✗ ⇒ `g_d1` 永不执行 ✓ = 报告的错误 **DeferD1Skipped** ✓。
+  * **重要澄清 ✓（推翻“整块都缺”的旧印象 ✗）**：**终态 `.canceled` 已经是好的 ✓**（`main` 的 drive 代码里已有 `set_union_tag(..., .canceled)` ✓）；
+    结果槽的丢弃也已由 drive 层处理 ✓ ⇒ **唯一缺的就是“取消时执行已进入的 defer 链”** ✗。
+  * **为何不在本轮强攻 ✓**：正路 = 前端在 defer 体两侧发射 drain marker ✓（`z_defer_drain`/`z_defer_drain_end` ✓，WIP `c7286f3a` 已有 6 文件共 321 行设计 ✓），
+    而该改动会触发 **item 18** 的全量编译崩（`tag 合法但 payload 读出垃圾` ✗，已二分到“腐朽在 Sema 读阶段” ✗）⇒ **需先解开 item 18** ✗（M–L ✗）；
+    其余路线 = 从 AIR 里猜 defer 链边界 ✗（续体里 defer 体与 return 表达式的求值交错 ✓ ⇒ 启发式脆弱且可能引入副作用差异 ✗）⇒ **不可靠 ✗**。
+    本轮已排除的假设 ✓：**不是旧缓存 ZIR** ✗ —— 版本串 `-Dversion-metadata=$SOURCE_FP` ✓ 而指纹**含 `lib/std` 整个目录** ✓（`work/tools/source-stamp.sh` ✓）⇒ 加 `Zir.zig` 的 tag 会改变缓存键 ✓。
+  * **交接建议 ✓**：下一步 = 用 `wip-drain-*`（⚠️ 勿 rebase ✓）作**设计参照** ✗，在**当前 master** 上重做前端两 tag + Sema 侧表 + pass 接线 ✓；
+    先花 30–60 分钟在 item 18 上做一次“新 tag 最小化复现”✗（只加 tag、不发不读 ✓，看是否仍旧垃圾 ✓）—— 若能定位崩因 ✓，G6 即变成一天内可收官的小任务 ✓。
+
+### P4 填空（若主项卡住 ✓）
+
+* **2026-09-17 01:3x — P4 落地 ✓：深度上限自洽化**。`loadTailRefOk`(:1525 ✓ 上限 **8** ✗) 与 `assertEmitOrder`(:2166 ✓ 上限 **32** ✗)
+  均对齐到 **64** ✓（= 发射器 walker 与已修正的 marker 检索器 ✓）。两者都是**弃权型**上限 ✗ ⇒ 33–64 层形状会被 walker 接受
+  却在此被弃 ✗ = “伪装成缺能力” ✗ 的同一类缺陷 ✓；两处注释同步写明“与 walker/检索器同限” ✓。
+  验收 ✓：tests **458/458** ✓、矩阵 156/156 ✓、reject 37/37 + `gaps=0` + audit 0 ✓、池子 1 ✓。
+  另记 ✓：`verifyBody`(:439 ✓ 上限 64 ✓) 是**验证型**上限（超限直接 `return` ✗）—— 但在 walker 只接受 ≤64 的前提下不可达 ✓，故**不改** ✓。
 **对齐类清查收尾** ✓（今晚已靠它揪出确定性 GPF ✗）：`@resume` 的 `ResumeArg` 载荷指针（当时 `:2680` ✓）、
 其余帧写入路径 ✓ ⇒ 每处配**能确定性失败的钉子** ✓（先写钉子看红 ✓，再修 ✓）。
 

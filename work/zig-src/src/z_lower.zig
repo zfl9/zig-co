@@ -1512,8 +1512,8 @@ const PlantSurvey = struct {
 
 /// Whitelist walk behind admitLoadTailDelivery: a reachable member may reference the
 /// local only as the tail load, a debug decoration, or a write through the local
-/// pointer. Nested block / loop / cond bodies are visited too (depth capped like the
-/// marker DFS; past the cap the shape conservatively rejects).
+/// pointer. Nested block / loop / cond bodies are visited too (the same depth limit as
+/// the marker DFS and the emitter's walker; past it the shape conservatively rejects).
 fn loadTailRefOk(
     sema: *const Sema,
     slot: Air.Inst.Index,
@@ -1522,7 +1522,7 @@ fn loadTailRefOk(
     body: []const Air.Inst.Index,
     depth: usize,
 ) bool {
-    if (depth > 8) return false;
+    if (depth > 64) return false;
     const slot_ref = slot.toRef();
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
@@ -2163,7 +2163,10 @@ fn assertEmitOrder(
     walker: *RefWalker,
     depth: u32,
 ) Zcu.SemaError!bool {
-    if (depth > 32) return false;
+    // Same nesting limit as the marker DFS and the emitter's walker: a tighter cap here declines
+    // shapes the emitter is willing to lay down, which reads as a membership gap rather than the
+    // shape check this is meant to be.
+    if (depth > 64) return false;
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     for (body) |inst| {
