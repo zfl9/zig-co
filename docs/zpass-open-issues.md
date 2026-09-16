@@ -28,9 +28,18 @@
   verifier 回滚 **0** ✓、`flat cfg decline` **0** ✓。`tests/` **451/451** Debug ✓ + **451/451 ReleaseFast** ✓；
   矩阵 **156/156** ✓；reject 37/37 ✓ + annotation OK ✓ + guard `gaps=0` ✓ + `audit 0 findings`（79 impure scopes ✓）✓；
   `tests-bug/` 5 ✓；`tests-probe/` 0 ✓。详细交接见 `docs/sessions/2026-09-16-handoff-evening.md` ✓。
-* **现状** ✓：`z_lower.zig` Part 19 的 **flat CFG 发射器**已接管 **leaf 路由**（`zLowerFnBody` ✓，快照回滚兜底 ✓）；
-  comp 侧仍走旧面 ✓。**下一步不再是补 case，而是拆旧路径（L2d ✓）**：删 `lowerLeaf` 与旧 comp plant ✓、
-  固化 `enable_flat_cfg_spike` ✓、`FrameLayout` 构造点收敛（S0′ ✓）。
+* **现状（2026-09-16 夜 ✓ **L2d 已落地 ✓**）**：flat 发射器已是**唯一**的下降道路 ✓ ——
+  `enable_flat_cfg_spike` 门已删 ✓；`lowerLeaf`（叶半边）与旧 comp plant（`lowerCompPlant`/`lowerCompositor` +
+  `PlantSurvey`/`PlantCtx` 族）已删 ✓；两条入口合并为 `flatCfgLowerBody` ✓（快照 + 回滚兜底 ✓）；
+  纯重复的 `flatCfgSpikePlanProbe` 一并删掉 ✓（计划构建 + 审计在 `flatCfgEmitPlan` 内本就强制执行 ✓）。
+  **死码不动点普查**随后又删掉 79 个顶层声明 ✓：`z_lower.zig` **15784 → 5780 行** ✓、
+  二进制 **76.8 MB → 74.9 MB** ✓。**S0′ 随退役达成 ✓**：`FrameLayout` 构造点现仅 `flatCfgEmitPlan` 一处 ✓（`:5448` ✓）。
+  验收：tests **451/451** ✓、矩阵 **156/156** ✓、reject **37/37** ✓ + guard `gaps=0` ✓ + `audit 0 findings`
+  （55 impure scopes ✓）✓、bug 池 **1/3/1**（与退役前逐格一致 ✓）、probe 空 ✓。
+  唯一残留 decline = `tests-bug/vector-shuffle-splat.zig`（item 23 ✓）：现在直接落 marker TODO ⇒ REJECT ✓，
+  与退役前**同判** ✓。教训（方法论 ✓）：**编译期是死码删除的完备检查** ✓（本 pass 全在 `src/` 内被引用 ⇒ 名字消失即编译错 ✓），
+  但仍要防“名字计数不动点”漏检使用者（本轮 `ZLoopSite` ✗ ⇒ 用编译错误回补 ✓）；
+  写删除脚本时注意 `const X = struct {...};` 以 `};` 结尾、单行声明与 `}` 的区分 ✗。
 * **历史切片** ✓：**void 结果切片**（`eac2cc1d` ✓）——结果指针变可选 ✓、void 体不发交付材料 ✓、
   站传 `null_opt` ✓、`ret` 只 `z_br(done)` ✓、未消费的 void 站放行 ✓。
 * **水线** ✓：`tests/` **424/424**（Debug ✓；ReleaseFast 属里程碑，按 `conventions.md` §2 ✓）；

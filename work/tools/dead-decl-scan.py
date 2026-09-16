@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Report top-level declarations that nothing in the source tree refers to.
+
+Built for the z_lower.zig retirement work: after a body of code loses its callers, the declarations
+that only it used become dead as well, and a fixpoint over "names that appear once (their own
+definition)" finds them all. Zig has no name reflection, so the compiler is the final oracle: a
+name that is still referenced anywhere under src/ fails the build the moment the scan is wrong.
+
+Usage:
+    python3 work/tools/dead-decl-scan.py work/zig-src/src/z_lower.zig [--base <git-rev>]
+
+With --base, the scan also runs against that revision and prints which declarations this change
+orphaned (the difference), which is what a commit message wants to say.
+"""
+
+import argparse
+import os
+import re
+import subprocess
+
+SRC_ROOT = 'work/zig-src/src'
+
+
+def strip_comments(text):
+    """Drop line comments outside string literals so mentions in prose cannot keep a name alive."""
+    out, i, n, in_str = [], 0, len(text), False
+    while i < n:
+        c = text[i]
+        if in_str:
+            if c == '\\':
+                out.append(text[i:i + 2])
+                i += 2
+                continue
+            if c == '"':
+                in_str = False
+            out.append(c)
+            i += 1
+            continue
+        if c == '"':
+            in_str = True
+            out.append(c)
+            i += 1
+            continue
+        if c == '/' and i + 1 < n and text[i + 1] == '/':
+            j = text.find('\n', i)
+            i = n if j < 0 else j
+            continue
+        out.append(c)
+        i += 1
+    return ''.join(out)
+
+
+def corpus(except_path):
+    blobs = []
+    for root, _dirs, files in os.walk(SRC_ROOT):
+        for name in files:
+            path = os.path.join(root, name)
+            if name.endswith('.zig') and path != except_path:
+                with open(path) as handle:
+                    blobs.append(strip_comments(handle.read()))
+    return blobs
+
+
+def declarations(lines):
+    pattern = re.compile(r'^(?:pub )?(?:export )?(fn|const|var|type) ([A-Za-z_][A-Za-z0-9_]*)')
+    return [(match.group(2), i) for i, line in enumerate(lines) if (match := pattern.match(line))]
+
+
+def declaration_end(lines, start):
+    """Last line of the declaration opening at `start`: handles `}`, `};`, and single-line forms."""
+    head = lines[start]
+    if '=' in head and '{' not in head.split('=', 1)[1] and not head.rstrip().endswith('{'):
+        return start
+    i = start + 1
+    while i < len(lines):
+        if lines[i] in ('}', '};') or lines[i].startswith('};'):
+            return i
+        i += 1
+    raise AssertionError(f'unterminated declaration at line {start + 1}')
+
+
+def scan(path, revision=None):
+    if revision is None:
+        with open(path) as handle:
+            text = handle.read()
+    else:
+        text = subprocess.run(
+            ['git', 'show', f'{revision}:{path}'],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+    lines = text.split('\n')
+    other = corpus(path)
+    dead = []
+    while True:
+        files = other + [strip_comments('\n'.join(lines))]
+        found = []
+        for name, i in declarations(lines):
+            if lines[i].strip() == '':
+                continue
+            references = sum(len(re.findall(r'\b' + re.escape(name) + r'\b', blob)) for blob in files)
+            if references <= 1:
+                found.append((name, i))
+        if not found:
+            return dead
+        for name, i in sorted(found, key=lambda item: -item[1]):
+            end = declaration_end(lines, i)
+            for j in range(i, end + 1):
+                lines[j] = ''
+            dead.append(name)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('path')
+    parser.add_argument('--base', default=None, help='revision to diff the dead set against')
+    args = parser.parse_args()
+
+    dead = scan(args.path)
+    print(f'dead ({len(dead)}): ' + ' '.join(sorted(dead)))
+    if args.base:
+        baseline = set(scan(args.path, args.base))
+        orphaned = sorted(set(dead) - baseline)
+        print(f'orphaned by this change ({len(orphaned)}): ' + ' '.join(orphaned))
+
+
+if __name__ == '__main__':
+    main()

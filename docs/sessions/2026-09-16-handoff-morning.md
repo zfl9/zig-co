@@ -688,6 +688,71 @@ matrix **156/156** ✓；reject **37/37** + `gaps=0` + `audit 0 findings` ✓；
 
 ## 24. 范围 switch 已落地 ✓（最后一个**特性** decline ✓）`ca218b4d`
 
+---
+
+## 25. dated 更新：**L2d 退役旧路径已落地 ✓**（2026-09-16 夜，`/home/zfl9/zig-co`）
+
+> 本片由**家里机器**完成 ✓（先 `git fetch` 同步 `1cef5c03` ✓，本地重建后基线 **451/451** ✓ 与远端一致 ✓）。
+> 入口 = 晚间交接 §5.1 ✓。
+
+### 25.1 前置测量（先证“旧路已死” ✓ 再动手 ✓）
+
+同轮日志普查（`ZIG_CO_ZFLAGS="--debug-log z_lower"` ✓）：`tests/` **emits 790 / dangling 0 / declines 0 / 兜底 0 次** ✓，
+与远端晚间数字**逐项一致** ✓；bug 池（5 例）里只有 **1 例** decline ✓ = `vector-shuffle-splat`（item 23 ✓ 已知 ✗），
+且它**不经过旧 comp 路** ✓（无 `comp plant func=` ✓）⇒ 旧路在全部可测形状上确为**死代码** ✓。
+
+### 25.2 落地内容（四个提交尺度合一 ✓）
+
+1. **删门** ✓：`enable_flat_cfg_spike` 常量 + 两处判门（`zLowerFnBody` 的 leaf 路由 ✓、`lowerCompPlant` 开头 ✓）。
+2. **删旧 leaf 路** ✓：`lowerLeaf` 全函数（含 Part 8 分区头 ✓）**−1338 行** ✓。
+3. **删旧 comp 路** ✓：`lowerCompPlant` 截为 flat-only ✓ → 再把 `lowerCompPlant`/`lowerCompositor` 一并删除 ✓，
+   与他俩合并为 `flatCfgLowerBody` ✓（快照 + `flatCfgEmitPlan` + 失败即 `restore` + `dropFrameKeys` + `false` ✓）。
+4. **删纯重复探针** ✓：`flatCfgSpikePlanProbe` ✗ —— 它重建一遍计划 + 跑一遍审计只为打日志 ✓，
+   而 `flatCfgPlanAudit` **已在 `flatCfgEmitPlan` 内强制执行** ✓（`:13679` ✓）⇒ 对每个 comp 函数**省掉一次计划构建** ✓。
+5. **死码不动点普查** ✓：以“名字在 `src/**.zig`（去注释 ✓）中仅出现 1 次 = 只有定义 ✓”为判据 ✓，
+   迭代到不动点 ⇒ 新死 **79 个顶层声明** ✓（基线对照 = **0** ✓ ⇒ 全部由本次退役产生 ✓）：
+   `PlantCtx`/`PlantSurveyOutcome`/`ZYieldMat`/`retDispatchOf`/`segOf`/`segFlowHolds`/`guardOf`/`traceRestoreOf`/
+   `lowerCompLoop`/`lowerCompSwitch`/`plantPrepare`/`plantFrontAssemble`/`plantFlatSegments`/`plantElseTail`/
+   `plantEmitResumeHead` 等 ✓。
+
+### 25.3 度量与验收（全绿 ✓）
+
+| 项 | 值 |
+|---|---|
+| `z_lower.zig` | **15784 → 5780 行** ✓（`1 file changed, 528 insertions(+), 10532 deletions(-)` ✓） |
+| 二进制 | **76,817,400 → 74,937,056 B** ✓（−1.9 MB ✓） |
+| `tests/` Debug | **451/451** ✓ |
+| shape matrix | **156/156** ✓ |
+| `tests-reject/` | **37/37** ✓ + annotation OK ✓ + `guards=30 covered=25 gaps=0` ✓ + `audit 0 findings (55 impure scopes)` ✓ |
+| `tests-bug/` | **1 pass / 3 reject / 1 runfail** ✓（与退役前逐格一致 ✓） |
+| `tests-probe/` | 空 ✓ |
+
+（`impure scopes` 由 79 降到 55 ✓ = 被删旧路里的作用域 ✓；guard 覆盖**没有**出现 `gaps` ✓ ⇒ 守卫不住在旧路里 ✓。）
+
+### 25.4 方法论沉淀（下次直接用 ✓）
+
+1. **编译期是死码删除的完备检查** ✓：本 pass 的每个声明都在 `src/` 内（静态）被引用 ⇒ 名字一消失就是编译错 ✓；
+   Zig 无名字反射 ✓ ⇒ 漏删/错删必被发现 ✓。所以“删除”比“改写”安全得多 ✓。
+2. **但“名字计数不动点”仍会漏检使用者** ✗：本轮 `ZLoopSite` 被误删 ✓（它仍有存活使用者 `PlantSurvey` ✓）
+   ⇒ 修法是**拿编译错误回补** ✓（从基线 `git show <rev>:<file>` 取回声明 ✓ 插到第一个仍存活的使用者之前 ✓），
+   不要试图手动补丁 ✗。
+3. **删除脚本的两个坑** ✗：`const X = struct {...};` 的结尾是 `};` 而不是 `}` ✓；单行声明（`const k = 1;` ✓）
+   没有 `}` ✓ ⇒ 必须分情况定界 ✓，否则会一口气吞掉后面的代码 ✗。另：删声明时要连带**它的 doc 注释** ✓ 与
+   尾随空行 ✓，否则留下“未附着文档注释”编译错 ✗；并额外清理**孤立分区头**（`// ==== Part N` ✓）。
+4. **落地顺序** ✓：`census（先证死） → 删 → ast-check → build → 关键词冒烟 → 全量 → matrix/reject/bug/probe` ✓；
+   每步只认脚本自身摘要 ✓（`BUILD OK` / `==== <suite> summary ====` ✓）。
+
+### 25.5 本片之后的状态与下一步
+
+* flat 发射器是**唯一**的下降道路 ✓；`FrameLayout` 只剩一个构造点 ✓（**S0′ 顺带达成 ✓** ✓）。
+* 新增/变动锚点 ✓：`flatCfgLowerBody`（新 ✓，两路唯一入口 ✓）、`zLowerFnBody`（leaf/comp 路由均直调它 ✓）。
+* 下一步（接晚间交接 §5.2 与早间 §6 ✓，**优先度已重排** ✓）：
+  1. **`vector-shuffle-splat`（item 23 ✓，仅存 decline ✓）** —— walker 与下行同批落地 ✓；
+  2. **item 18（命名空间 drain 扫描崩溃 ✓）** —— 现场在 `origin/wip-drain-*` ⚠️ **勿 rebase** ✓；
+  3. **失败实验台账里的旧结论需重估 ✓**：`try` 就地改 Data 变体那条 ✗ 是针对**旧 survey**（`surveyBodyMembers` ✓）
+     的 ✓，该函数已随退役删除 ✓ ⇒ 若今后还要动 try 形状 ✓，结论要重验 ✓；
+  4. 旧文档里对 `plantDoneSegmentGuard`（已删 ✗）的引用 = 历史 ✓，现等价物 = `emitCancelGuard` ✓。
+
 **形状 ✓**：每个 case 的区间是 `ranges: []const [2]Inst.Ref` ✓（`Air.zig` 的 `CaseIterator.next` ✓）——
 端点是**现成的 ref** ✓（不必 `internedToRef` ✓），且 Zig 要求区间端点为 comptime-known ✓ ⇒
 它们总是不需重定向/不需 spill 的常量 ✓。
