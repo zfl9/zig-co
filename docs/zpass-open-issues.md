@@ -28,6 +28,20 @@
   verifier 回滚 **0** ✓、`flat cfg decline` **0** ✓。`tests/` **451/451** Debug ✓ + **451/451 ReleaseFast** ✓；
   矩阵 **156/156** ✓；reject 37/37 ✓ + annotation OK ✓ + guard `gaps=0` ✓ + `audit 0 findings`（79 impure scopes ✓）✓；
   `tests-bug/` 5 ✓；`tests-probe/` 0 ✓。详细交接见 `docs/sessions/2026-09-16-handoff-evening.md` ✓。
+* **现状（2026-09-17 凌晨 ✓ **通宵清池 ✓**）**：池子 **3 → 1** ✓ —— `labeled-block-break-zcall` ✓、
+  `nested-spawn-two-level` ✓（新增 **actor 路**：z_fn 内的 `@spawn`/`@resume`/`@cancel` ✓）、
+  `zfn-loop-spawn-pool` ✓（**RULING ✓ 待你复核** ✓：允许“只 spawn”的 z_fn ✓）均已转正入 `tests/` ✓；
+  仅剩 **G6 `cancel-defer-unwind`** ✗ —— 已**精确定位** ✓：取消路把整段续体（含 defer 体）一并剪掉 ✗，
+  而**终态 `.canceled` 本已正确** ✓（drive 层已做 ✓）；前置 = **item 18** ✗。
+  **同轮附带修掉两个真 bug** ✗✓：① `flatCfgLowerTries` 的**陈旧 AIR 视图**（R5 ✓；只在 ReleaseFast 现形 ✗；
+  已加常备检查器 `work/tools/check-air-view-liveness.py` ✓）；② **深度上限不自洽** ✗（marker 检索 8 ✗ /
+  `loadTailRefOk` 8 ✗ / `assertEmitOrder` 32 ✗ ⇒ 一律对齐发射器 walker 的 **64** ✓）。
+  **水线**：tests **458/458** ✓（Debug + ReleaseFast ✓）、矩阵 156 ✓、reject 37 + `gaps=0` + audit 0 ✓、
+  probe 空 ✓、census emit **800** / decline **0** / dangling **0** ✓。
+  **item 18 新增线索 ✓**：`Zcu.loadZirCacheBody`(:2911 ✓) 按 **tag 值**查 `data_tags` 重建 union 安全标记 ✗ ⇒
+  跨 `Zir.Inst.Tag` 顺序变更的 ZIR 序列化往返必出“tag 合法、载荷垃圾” ✓（症状吻合 ✓；主线路径未证实 ✗，
+  下步 = 加 tag 后**清空全部 Zig 缓存**再跑 ✓）。
+  交接：`docs/sessions/2026-09-16-overnight-bug-clear.md` ✓ + 同日 `-handoff-morning.md` **§28–§30** ✓。
 * **现状（2026-09-16 夜 ✓ **L2d 已落地 ✓**）**：flat 发射器已是**唯一**的下降道路 ✓ ——
   `enable_flat_cfg_spike` 门已删 ✓；`lowerLeaf`（叶半边）与旧 comp plant（`lowerCompPlant`/`lowerCompositor` +
   `PlantSurvey`/`PlantCtx` 族）已删 ✓；两条入口合并为 `flatCfgLowerBody` ✓（快照 + 回滚兜底 ✓）；

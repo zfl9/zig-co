@@ -117,6 +117,12 @@ z_fn mid(gpa) error{OutOfMemory}!u32 {
 
 ## 6. 待办与待裁定（本夜新增 ✓）
 
+* **收尾状态 ✓（2026-09-17 凌晨 ✓）**：池子 **3 → 1** ✓；P1 / P2 / P4 均已落地推送（`18281032` / `7414609c` / `593062f4` / `153d16c0` ✓）；
+  仅剩 **G6** ✗（定位完成 ✓，前置 item 18 ✗）—— 详情与下步实验见 `docs/sessions/2026-09-16-handoff-morning.md` **§30** ✓。
+  水线 ✓：tests **458/458**（Debug + ReleaseFast ✓）、矩阵 156 ✓、reject 37 + `gaps=0` + audit 0 ✓、probe 空 ✓。
+* **item 18 的定向线索 ✓**：`Zcu.loadZirCacheBody`(:2911 ✓) 按 **tag 值**查 `data_tags` 重建 union 安全标记 ✗ ⇒ 跨 `Zir.Inst.Tag` 顺序变更的 ZIR 序列化往返必出垃圾 ✓（症状吻合 ✓，但主线路径未证实 ✗）。
+* **深度上限同类复核 ✗**：`loadTailRefOk` ✓ 与 `assertEmitOrder` ✓ 已对齐 **64** ✓（本夜 ✓）；`verifyBody`(:439 ✓ 上限 64 ✓) 在 walker 只接受 ≤64 时不可达 ✓ ⇒ 不改 ✓。
+
 * **深度上限同类复核 ✗**：`loadTailRefOk`(:1525 ✓) 上限 **8** ✗、`assertEmitOrder`(:2166 ✓) 上限 **32** ✗、`verifyBody`(:439 ✓)
   与 walker(:2390 ✓) 上限 **64** ✓、检索器已改为 **64** ✓。前两者都可能把“可落形状”伪装成“无路认领” ✗ 或留下**验证空洞** ✗，
   待逐一确认它们该对齐到 64 与否 ✓（确认后同批落地 ✓）。

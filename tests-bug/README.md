@@ -270,6 +270,20 @@ chain, a real leak (fd/memory defers never fire). Attributed in item 17; the fix
 drain path that item 18 currently blocks. Verdict: runfail on `DeferD1Skipped` (d1 runs
 exactly once, d2 was never registered so it must not run, terminal state `.canceled`).
 
+> 2026-09-17: **last case in the pool**, and now located exactly. The AIR of `worker` shows the
+> cancel road as `z_condbr(canceling, t=done, f=continue)` -- it jumps to the retirement label and
+> so skips the whole continuation, which is where both defer bodies sit (the `return` expression is
+> evaluated before them, which is why they cannot be recognised as a suffix). The terminal state is
+> already right: the drive layer sets `.canceled` in `main`. So the only missing piece is running the
+> defer chain entered before the station. The frontend route (drain markers around each defer body)
+> is the sound one; the WIP design on `origin/wip-drain-*` predates the flat emitter and would have
+> to be redone against it. Reconnaissance on item 18 surfaced one concrete hazard:
+> `Zcu.loadZirCacheBody` rebuilds a `safety_tag` union by indexing `Zir.Inst.Tag.data_tags` with the
+> tag value, so any serialized ZIR read across a change in tag numbering yields a valid tag with a
+> garbage payload -- the exact reported symptom. Whether the mainline crash took that path is not
+> proven, since this fork's `Zcu` only holds the two cache directories. Next step: apply the tags,
+> clear every Zig cache, and re-run.
+
 ### Recently retired
 - **bitops-u64-cross, structarray-elem-cross -> tests/** (2026-09-14, the expression-position family, first slice):
   both were the same wall - a pure derivation reached after the stations that the segment admission did not list, so

@@ -958,3 +958,60 @@ prologue 与“置 done”尾必需 ✓）⇒ **删除该弃权** ✓（注释�
 **§29.4 验收（全绿 ✓）**：tests **458/458** ✓（Debug ✓ + ReleaseFast ✓）；矩阵 **156/156** ✓；reject **37/37** ✓ +
 `annotation check: OK cases=37 annotations=38 matched=38` ✓ + `gaps=0` ✓ + `audit 0 findings` ✓；probe 空 ✓；
 **池子 1** ✓（仅剩 G6 `cancel-defer-unwind` ✓）。decline step **`no-stations` 已退出账本** ✓（本夜删除 ✓）。
+
+---
+
+## §30 通宵收尾（2026-09-17 凌晨 ✓）：池子 3 → **1** ✓
+
+**§30.1 结果一览**
+
+| 池内用例 | 结果 | 关键机制 |
+|---|---|---|
+| `labeled-block-break-zcall` | **转正** ✓ | 本就绿 ✓（`f697da67` ✓）|
+| `nested-spawn-two-level` | **转正** ✓ | 新增 **actor 路**（z_fn 内 `@spawn`/`@resume`/`@cancel` ✓）；同轮抓出并修掉一个**真 UB** ✗✓（`18281032` + `7414609c` ✓）|
+| `zfn-loop-spawn-pool` | **转正** ✓ | 放宽 AstGen must-contain 门（**RULING ✓ 待否决** ✓）+ 删 `no-stations` 弃权 + 检索器深度上限 8→64 ✓（`593062f4` ✓）|
+| `cancel-defer-unwind`（G6 ✓） | **仍 runfail** ✗ | **已精确定位** ✓（见 §30.3 ✓）；**前置 = item 18** ✗ |
+
+**§30.2 水线（收尾实测 ✓）**：tests **458/458** ✓（Debug ✓；P1/P2 后 ReleaseFast 亦 **458/458** ✓）；矩阵 **156/156** ✓；
+reject **37/37** + `gaps=0` ✓ + `audit 0 findings (55 impure scopes)` ✓；probe 空 ✓；**池子 1** ✓；
+同轮 census：emit **800** ✓ / decline **0** ✓ / dangling **0** ✓（P1 后取数 ✓）。
+
+**§30.3 G6（`cancel-defer-unwind`）精确定位 ✓ —— 本夜第二重要的发现 ✓**
+
+`worker` 体：`defer g_d1 → z_call leaf() → defer g_d2 → return r+1` ✓；期望 `g_d1==1` / `g_d2==0` / 终态 `.canceled` ✓。
+同轮 `--verbose-air` 取到的 AIR（已由 pass 落地为 z_label/z_condbr 形状 ✓）：
+```asm
+%52 = z_condbr(<leaf yielded?>, t=3, f=5)   ; t=3 => ret(.yielded)
+%53 = z_label(5)
+%55..%56 = load(<task.canceling>)
+%57 = z_condbr(%56, t=2, f=4)               ; cancel road jumps straight to id=2
+%58 = z_label(4)                            ; not-canceled road
+   %28/%9 = compute r+1        ; return expression
+   %10..%14 = defer g_d2 body  ; B
+   %15..%19 = defer g_d1 body  ; A  <- must run on cancel
+   %59/%60 = store result -> id=2
+%61 = z_label(2) -> ret(.done)
+```
+⇒ **取消路把整段续体（含两个 defer 体）一并剪掉** ✗ ⇒ `g_d1` 永不执行 = 报告的 `DeferD1Skipped` ✓。
+**重要澄清 ✓**：**终态 `.canceled` 已经是正确的 ✓**（drive 层已在 `main` 的 AIR 里做 `set_union_tag(.canceled)` ✓）——
+缺的**只是“执行取消时已进入的 defer 链”** ✗（由 spec 5.5.4 明定 ✓）。
+**为何不在本轮强攻 ✓**：正路 = 前端在 defer 体两侧发射 drain marker（`z_defer_drain`/`z_defer_drain_end` ✓，设计已在 WIP `c7286f3a` 中，**基于旧架构** ✗），
+而该改动会撞 **item 18** ✗；其余路线 = 从 AIR 猜 defer 链边界 ✗ —— 续体里 **defer 体与 `return` 表达式的求值交错** ✓（见上 AIR ✓）⇒ 启发式脆弱且可能引入副作用差异 ✗ ⇒ **不取** ✓。
+
+**§30.4 item 18 的定向侦察（未定论 ✓，但给出可检验的下一步 ✓）**
+
+* **已排除的假设** ✗：**不是“版本串未覆盖 `lib/std`”** ✓ —— 版本串由 `-Dversion-metadata=$SOURCE_FP` 构成 ✓，而指纹**整目录**覆盖 `src/` + **`lib/std/`** + `build.zig` ✓（`work/tools/source-stamp.sh` ✓）⇒ 改 `lib/std/zig/Zir.zig` 一定会改缓存键 ✓。
+* **已定位的**真隐患 ✗✓：`Zcu.loadZirCacheBody`(:2911 ✓) 在 **safety build**（我们 stage3 恒 Debug ✓）下不存 union 安全标记 ✓，读回时**按 tag 值查 `Zir.Inst.Tag.data_tags`** 重建 ✗ ⇒ **任何跨 `Zir.Inst.Tag` 顺序变更的 ZIR 序列化往返都会“tag 合法、载荷垃圾”** ✓✓ —— 与 item 18 的症状逐字吻合 ✓。
+* **未证实之处 ✓**：本 fork 的 `Zcu` **只持有、不使用** `local_zir_cache`/`global_zir_cache` ✗（全文件仅定义 + close ✓）；`loadZirCache` 仅被 `main.zig:6529` 的 CLI 路径调用 ✓ ⇒ **主线崩溃是否走这条路未被证实** ✗。
+* **下一步（可检验 ✓）**：下一次尝试 drain 时，**加 tag 后先清空全部 Zig 缓存**（项目 `zig-cache`/`.zig-cache` + 全局缓存 ✓）再跑 ✓ —— 若绿 ✓ ⇒ item 18 是缓存伪影 ✓（并应顺手把 tag 布局纳入缓存键 ✓）；若仍红 ✗ ⇒ 继续二分 `Zcu`/`Zir` 骨架 ✓（勿用宿主 zig ✓）。
+
+**§30.5 待你拍板（本轮一律未动 ✓）**
+
+1. **RULING 复核 ✓（本夜唯一规则层改动 ✓）**：允许“只 spawn 不 yield/z_call”的 z_fn ✓（`AstGen.zig` ✓）。**若否决** ✗ ⇒ 回退门条件 + 诊断文案 + 两处拒因注解 + `zfn-loop-spawn-pool` 退回池子 ✓。
+2. **按类型对齐分配 Task+帧** ✓（正确性 ✓，非仅洁癖 ✓；已有确定性反例 ✓）。
+3. **投递机制唯一化** ✗（删直投快路 ≈ 百行 ✓ vs 每站结果占帧槽 ✓）。
+4. **新建议（低优先 ✓）**：只含 `@resume`/`@cancel` 的 z_fn 是否也放行 ✓；把 `Zir.Inst.Tag` 布局纳入 ZIR 序列化/缓存键 ✓。
+
+**§30.6 下个会话的推荐顺序 ✓**：① item 18 一小时的“加 tag + 清缓存”实验 ✓（决定 G6 是“小任务”还是“先解崩溃”✓）；
+② 若绿 ⇒ 按现行 `z_lower` 架构重做 drain（前端 2 tag + Sema 侧表 + 平坦发射器的取消路接 defer 链 ✓）；
+③ 否则先做 §30.5 的第 2 项（对齐分配 ✓，它已是正确性项 ✓）。
