@@ -210,7 +210,21 @@ design boundary: the project goal is that a plain `fn` becomes a `z_fn` by addin
 compiles and runs correctly (least-surprise). They are queued work -- see docs/zpass-open-issues.md item 24 --
 not open decisions.
 
-### G5 spawn-flavor blockers (2): gate-clean but unclaimed by any lowering path
+### G5 spawn-flavor blockers (1): gate-clean but unclaimed by any lowering path
+
+`nested-spawn-two-level` **graduated 2026-09-17** (P1 of the overnight bug clear). It never needed a
+new mechanism, only a claim: `zLowerFnBody` routed a z_fn body with a yield into the leaf arm and
+one with a z_call into the compositor arm, and both arms required a zero spawn count, so a body that
+spawns -- `@spawn` plus a `@resume` drive loop plus a `z_call` to the same callee -- matched no arm
+and its markers reached codegen. The pass now has a third arm for actor bodies carrying
+`z_spawn`/`z_resume`/`z_cancel`: it runs the same `expandDrive` and `expandSpawn` synthesizers the
+plain function arm uses, then hands the marker-free body to the flat emitter, which lays it down
+with its frame and dispatch. The spawn expansion stores the child's actor address in the task head,
+so the drive reads it back from there and is indifferent to the kind of body the spawn sat in; the
+case exercises both roles of `leaf` (spawned root actor and `z_call` callee) and its assertion reads
+the driven result (`ok p01: 111`), so the green run is runtime evidence, not a compile-only pass.
+The arm is snapshot-guarded like the other two: a decline restores the state at the gate and leaves
+one marker for codegen, so an unclaimed shape still reports instead of emitting wrong code.
 `zfn-loop-spawn-pool` joined on 2026-09-13 (was G2, where a marker-less helper hid the real
 blocker): it spawns in a loop and aggregates, so it needs the same drive-layer support. Its first
 error is the must-contain gate, which is why the G1/G3 tally does not see it. `nested-spawn-two-level`

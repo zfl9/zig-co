@@ -59,6 +59,8 @@ pub const ZFnRecord = struct {
     lowered_leaf: bool = false,
     /// Lowered (pure-forwarding compositor dual-block landed).
     lowered_comp: bool = false,
+    /// Lowered (actor body that spawns and drives child tasks of its own).
+    lowered_actor: bool = false,
 };
 
 /// z-pass hidden parameter count (task/frame/result), read from the producer's definition in
@@ -817,9 +819,29 @@ pub fn zLowerFnBody(
         }
     }
 
-    // Expand top-level spawn/resume/cancel in plain fns (spawn inside z_fn belongs to
-    // the driver layer; cancel inside z_fn (the compositor drives subtasks) is left
-    // for later implementation). The order is no longer load-bearing: the drive takes the
+    // Actor body that spawns and drives child tasks: an @spawn/@resume/@cancel inside a z_fn.
+    // The markers are expanded into ordinary AIR first, with the same synthesizers the plain
+    // function route uses, and the flat emitter then lays the body down with its frame and
+    // dispatch, so a compositor may allocate and drive a child task of its own. The spawn
+    // expansion stores the child's actor address in the task head, so the drive that follows
+    // reads it back from there and does not care which kind of body the spawn sat in.
+    if (is_z_fn and (record.z_spawn_count > 0 or record.z_resume_count > 0 or record.z_cancel_count > 0)) {
+        var actor_snapshot = try ZSnapshot.capture(sema);
+        defer actor_snapshot.release(sema);
+        try expandDrive(pt, sema);
+        try expandSpawn(pt, func_index, sema);
+        const ok_actor = try flatCfgLowerBody(pt, func_index, sema);
+        if (ok_actor and try assertLowered(sema)) {
+            record.lowered_actor = true;
+        } else {
+            if (ok_actor) log.debug("zassert actor rollback func={}", .{@intFromEnum(func_index)});
+            actor_snapshot.restore(sema);
+            dropFrameKeys(pt, func_index);
+        }
+    }
+
+    // Expand top-level spawn/resume/cancel in plain fns (an actor body with the same markers
+    // is claimed above). The order is no longer load-bearing: the drive takes the
     // actor out of the task head instead of the spawn chain, and spawn expansion only
     // rewrites its own markers (z_spawn -> wrap payload, the spawn's z_call -> dbg no-op).
     // Both are append-only synthesizers (value/index references stay stable).

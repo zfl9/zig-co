@@ -96,5 +96,11 @@ z_fn mid(gpa) error{OutOfMemory}!u32 {
 
 ## 5. 交班要求 ✓
 
+* **2026-09-17 00:2x — P1 落地 ✓**：`zLowerFnBody` 新增 **actor 路**（`z_spawn`/`z_resume`/`z_cancel` 的 z_fn 体 ✓：先 `expandDrive`+`expandSpawn` 展开成普通 AIR ✓，再交 `flatCfgLowerBody` ✓，带快照回滚 ✓，新增记账位 `lowered_actor` ✓）。
+  `nested-spawn-two-level` **一次跑绿** ✓（`ok p01: 111` ✓，无 rollback ✗）⇒ `git mv` 转正入 `tests/` ✓。
+  **水线**：tests **457/457** ✓、矩阵 **156/156** ✓、reject **37/37** + `gaps=0` + `audit 0` ✓、probe 空 ✓、池子 **2** ✓；
+  **census（同轮 ✓）**：emit **790 → 800** ✓、decline **0** ✓、dangling **0** ✓。
+  下一步 = P2（`zfn-loop-spawn-pool` ✓：放宽 AstGen must-contain 门 ✓）。
+
 每完成一片 ⇒ 在本文档追加一行 ✓（时间 ✓ / 提交 ✓ / 水线 ✓ / 仍卡什么 ✗）；收尾时把三项结论写回
 `docs/zpass-open-issues.md` ✓ 与 `tests-bug/README.md` ✓，并确保 `master` 已推送 ✓、工作区干净 ✓。
