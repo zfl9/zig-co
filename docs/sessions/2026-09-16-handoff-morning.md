@@ -582,6 +582,51 @@ tests **451/451** ✓（无需重跑 ✓，指纹即身份 ✓）。
 matrix **156/156** ✓；reject **37/37** + `gaps=0` + `audit 0 findings` ✓；bug 5 不变 ✓；probe 0 ✓。
 剩余 `emit-verify` 只剩 `bnd-addr-local` 的 `alloc`→`store` 那一例 ✓。
 
+## 20. 夜间：剩下四次 decline 的点名 + `bnd-addr-local` 的两次失败实验
+
+### 20.1 census 点名（同轮日志 ✓）
+
+| decline | 测试 | 锚点 |
+|---|---|---|
+| `order-walk` | `call-mod-cross` | `.dbg_inline_block` ✓（§18 ✓） |
+| `body-walk-switch-range` | `control-if-else-chain` | `case=0 ranges=1` ✓（真特性缺口：范围 case ✗） |
+| `body-walk-no-join` ×2 | `bnd-nested-def-use`、`bnd-event-loop` | 均 `body=0` ✓ = **主函数体落到无终结符** ✗（`join == null` ✓） |
+| `emit-verify-*` | `bnd-addr-local` | `alloc` → `store` ✓ |
+
+**注意 ✓**：`step=body-walk`（外层 ✓）是**重复行** ✗ —— `no-join`/`switch-range` 拒绝后外层又记一条 ✓，
+所以“`body-walk` 3”不过就是那 3 例 ✓，不是第三种病 ✓。
+
+### 20.2 `step=body-walk-no-join body=0` 的含义 ✓
+
+`emitBody` 的尾巴是 `const target = join orelse { decline }` ✓ —— 一个**没有终结符的自然落下** ✗。
+主函数体（`emitBody(0, null)` ✓）的 `join` 为 `null` ✓，而其“落下”就是**紧随其后的双尾**（`z_label` + `ret done` ✓）✓
+—— 也就是说这两例只要**不补 `z_br`、直接返回 true** 就对了 ✓（待验证：`assertLowered` 的顺序规则 ✓、
+`flatCfgBlockTargets` 已把 `ret/unreach/trap` 当终结符 ✓）。这是一个**低风险、只影响覆盖率**的小切片 ✓。
+
+### 20.3 失败实验 A ✗：发射前再幂等跑一遍重定向
+
+**想法 ✓**：把 alloc/ret_ptr 重写抽成 `flatCfgRedirectDefs` ✓，材料建完后、发射前**再跑一遍全量** ✓。
+**结果 ✗**：**138 例崩溃** ✗（pass 451→313 ✗，emits 785→467 ✗）。
+**根因推测 ✓**：那一时刻 AIR **已经**被 plan 消费过 ✓（`order_walk.seg_of`/`site_of`/`spill.slot_of`/
+`use_loads`/`def_store` 都记了**旧**索引与旧操作数形状 ✗），事后改 AIR 会让它们与体不一致 ✗。
+**新律 ✓**：**AIR 变更必须发生在所有 plan 构建之前** ✓（与“合成指令必须被 `FlatOrderWalk` 记录”同族 ✓）。
+
+### 20.4 失败实验 B ✗：alloc/ret_ptr 改为“整段 AIR”收集
+
+**想法 ✓**：诊断显示该 alloc **不在** `alloc_insts` 里 ✗（没有任何 `alloc-unreplaced` / `alloc-rewrite` 输出 ✓），
+所以把收集面从“survey 成员”扩到“整段 AIR” ✓。
+**结果 ✗**：**33 例崩溃** ✗（emits 785→747 ✗），**而 `bnd-addr-local` 的回滚一点没变** ✗ ——
+说明：① 多收的那些 alloc 里有些**不该由 flat 认领** ✗（会让本应走旧路的函数进入发射器 ✓）；
+② 更关键：**即使把每个 alloc 都收进来，那个 store 仍然悬空** ✗ ⇒ 它不是“漏收”问题 ✓，
+下一步应换问法 ✓：直接记录**发射体里那个 store 的 AIR 来源** ✓（是原 AIR 指令 ✓，还是某机制合成的 ✓ —— 合成件不在 AIR 里 ✓），
+这能一刀分清“重定向漏了它”还是“它本来就是合成件、只是带了个旧操作数” ✓。
+
+### 20.5 状态 ✓
+
+两个实验均已回退 ✓，重建指纹 **`bcc2e73c…`** ✓ = 提交态 `bbead630` 逐字节一致 ✓ ⇒
+tests **451/451** Debug ✓ + **451/451 ReleaseFast** ✓、matrix 156/156 ✓、reject 37/37 + `gaps=0` + `audit 0` ✓、bug 5 ✓、probe 0 ✓。
+emits **785** ✓，rollbacks **1** ✓。
+
 **本切片后的剩余 decline（同轮 census ✓，供下一片取用 ✓）**：`order-walk` **1** ✓、
 `emit-verify-place` **5** ✓、`emit-verify-operand` **5** ✓、`body-walk` **3** ✓、`body-walk-no-join` **2** ✓、
 `body-walk-switch-range` **1** ✓、`emit-verify-dominance` **5**（store/mul_safe/cmp_neq/call/aggregate_init 各 1 ✓）。
