@@ -1,8 +1,8 @@
 // Boundary survey bnd-addr-local: &var as a pointer argument, read and written across the suspend
 // (a live promotion case).
-// Expect (flatten status quo): REJECT (alloc/pointer across blocks, whole-function TODO).
-// Target (keep-body): PASS, RUN=0 (done payload == 16: 5+1+10, hand-computed, pending run
-// verification; x goes by promotion).
+// The pointer now rides the frame: the flat path redirects the local's address to its frame slot,
+// including the copy a station argument carries, so the suspended half reads what the first half
+// wrote. RUN=0 (done payload == 16: 5+1+10, hand-computed).
 const std = @import("std");
 pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 

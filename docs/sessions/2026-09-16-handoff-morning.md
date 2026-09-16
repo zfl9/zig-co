@@ -666,6 +666,25 @@ rollbacks 仍 **1** ✓；matrix 156/156 ✓；reject 37/37 + `gaps=0` + `audit 
 区间端点来自 `air_extra`（需 `internedToRef` ✓），且必须像现有代码一样**先把 borrow 的切片拷进本地列表** ✓
 （`case_items`/`case_body_ids` ✓）再 append ✓ —— 否则 `appendInstIndex` 会让 borrow 失效 ✗。
 
+## 23. `bnd-addr-local` 的 `alloc` → `store` **已修 ✓**（verifier 回滚清零 ✓）
+
+**定位链条 ✓**（两条新诊断都是永久保留的 ✓，它们正是破案的关键 ✓）：
+1. `flat cfg verify-store air=31` + 新的 `flat cfg plan func=… air_len=18` ✓ ⇒
+   那个 store **是合成件** ✗（31 ≥ 18 ✓），而 `alloc` 在 5 ✓（源指令 ✓）。
+2. 新注记 `flatCfgNoteAllocStore`（四个候选合成点：`block-value`/`ret-deliver`/`station-param`/`spill-def` ✓）
+   给出 **`site=station-param idx=5`** ✓ ⇒ 是**站点参数**在把**本地的地址**当参数传下去 ✗。
+
+**根因 ✓**：`site_of` 的 `site.args` 是**另一份副本** ✓，重定向只改了 AIR 指令 ✓，没改它 ✗
+—— 与 `station-arg` 那次同构 ✓（“计划的副本必须一起改” ✓，见 §14 ✓）。
+旁证 ✓：同一个 `flatCfgEmitPlan` 里，**参数**（`.arg`）的重写早就已经同时补丁 `site.args` 了 ✓
+（`arg_slot.* = param.load.toRef()` ✓）—— 这次只是把同一条纪律补给 alloc/ret_ptr ✓。
+
+**修法 ✓**：在 alloc 重写循环与 ret_ptr 重写循环里 ✓，各加一段 `site.args` 补丁 ✓（同一形状 ✓）。
+**实测 ✓**：tests **451/451** ✓（rc=0 ✓）；emits **787 → 788** ✓；**rollbacks 1 → 0** ✓（清零 ✓）；
+`store-of-alloc` **0** ✓（不再有任何合成件拿 alloc 当地址 ✓）；
+matrix **156/156** ✓；reject **37/37** + `gaps=0` + `audit 0 findings` ✓；bug 5 ✓；probe 0 ✓。
+剩余 decline 仅 **2** ✓：`order-walk`（`call-mod-cross` 内联块 ✓）、`body-walk-switch-range`（`control-if-else-chain` ✓）。
+
 **本切片后的剩余 decline（同轮 census ✓，供下一片取用 ✓）**：`order-walk` **1** ✓、
 `emit-verify-place` **5** ✓、`emit-verify-operand` **5** ✓、`body-walk` **3** ✓、`body-walk-no-join` **2** ✓、
 `body-walk-switch-range` **1** ✓、`emit-verify-dominance` **5**（store/mul_safe/cmp_neq/call/aggregate_init 各 1 ✓）。

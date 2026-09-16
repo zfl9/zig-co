@@ -13835,6 +13835,17 @@ fn flatCfgCountReads(sema: *Sema, def: Air.Inst.Index) Zcu.SemaError!?u32 {
     return count;
 }
 
+/// Name the site when a synthesized store hands an `alloc` address to a slot. A local's address
+/// is frame storage in its own right, so the redirect never touches the `alloc` itself; storing
+/// that address again would keep an operand the body never lays down.
+fn flatCfgNoteAllocStore(sema: *Sema, rhs: Air.Inst.Ref, site: []const u8) void {
+    const idx = rhs.toIndex() orelse return;
+    if (tagOf(sema, idx) != .alloc) return;
+    log.debug("flat cfg note=store-of-alloc site={s} idx={d} air_len={d}", .{
+        site, @intFromEnum(idx), sema.air_instructions.len,
+    });
+}
+
 /// Put a flag and a payload read in the place of every try in the walked bodies. Air defines a
 /// try as a payload value plus an error road that always returns; the backend would lay that
 /// road down itself, with a plain AIR `ret` the actor ABI has to rewrite, so the flat path takes
@@ -14401,6 +14412,7 @@ const FlatCfgEmitter = struct {
                 @intCast(1 + arg_pos),
             );
             const param_store = try self.writer.appendStore(param_ptr.toRef(), arg_ref);
+            flatCfgNoteAllocStore(self.sema, arg_ref, "station-param");
             try self.body.appendSlice(self.gpa, &.{ param_ptr, param_store });
         }
         // The dynamic edge enters at the continuation, so the child frame pointer is derived
@@ -14645,6 +14657,7 @@ const FlatCfgEmitter = struct {
                         if (!from_station) {
                             const slot_ptr = try self.blockPtr(target_block);
                             const store = try self.writer.appendStore(slot_ptr.toRef(), br_data.operand);
+                            flatCfgNoteAllocStore(self.sema, br_data.operand, "block-value");
                             try self.body.appendSlice(self.gpa, &.{ slot_ptr, store });
                         }
                     }
@@ -14677,6 +14690,7 @@ const FlatCfgEmitter = struct {
                                 return false;
                             };
                             const store = try self.writer.appendStore(result_ptr.ref, operand);
+                            flatCfgNoteAllocStore(self.sema, operand, "ret-deliver");
                             try self.body.append(self.gpa, store);
                         }
                     } else {
@@ -14685,6 +14699,7 @@ const FlatCfgEmitter = struct {
                             return false;
                         };
                         const store = try self.writer.appendStore(result_ptr.ref, operand);
+                        flatCfgNoteAllocStore(self.sema, operand, "ret-deliver");
                         try self.body.append(self.gpa, store);
                     }
                     try self.body.append(self.gpa, try self.writer.appendZBr(self.done_id));
@@ -14958,6 +14973,22 @@ fn flatCfgVerifyBody(sema: *Sema, body: []const Air.Inst.Index, gpa: std.mem.All
                     log.debug("flat cfg decline step=emit-verify-operand ref={d} tag={s} user={s} user_pos={d}", .{
                         candidate_usize, @tagName(tagOf(sema, candidate)), @tagName(tagOf(sema, inst)), pos,
                     });
+                    // A store names two operands and the walker may read only one of them, so the
+                    // shape it was handed has to be on the record: a low AIR index is a source
+                    // instruction, one past the end of the body at plan time is synthesized
+                    // material that captured an operand before the redirect ran.
+                    switch (tagOf(sema, inst)) {
+                        .store, .store_safe => {
+                            const bin = dataOf(sema, inst).bin_op;
+                            log.debug("flat cfg verify-store air={d} air_len={d} ptr={s} value={s}", .{
+                                @intFromEnum(inst),
+                                sema.air_instructions.len,
+                                if (bin.lhs.toIndex()) |idx| @tagName(tagOf(sema, idx)) else "const",
+                                if (bin.rhs.toIndex()) |idx| @tagName(tagOf(sema, idx)) else "const",
+                            });
+                        },
+                        else => {},
+                    }
                     var def_pos: usize = body.len;
                     var def_block: u32 = std.math.maxInt(u32);
                     for (body, 0..) |item, item_pos| {
@@ -15012,6 +15043,9 @@ fn flatCfgEmitPlan(
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
     const view = airViewOf(sema);
+    // The body length before this pass appends anything: an AIR index at or past it names
+    // material this pass synthesized, which is what tells a missed redirect from a late one.
+    log.debug("flat cfg plan func={} air_len={}", .{ func_index, sema.air_instructions.len });
 
     // ---- Plan layer (read-only) ----
     var cfg_survey = CfgSurvey{};
@@ -15434,6 +15468,19 @@ fn flatCfgEmitPlan(
                 alloc_slot.get(alloc_inst).?,
             );
             try z_main.append(gpa, slot_ptr);
+            // The station arguments are a copy the emitter reads later, so they need the same
+            // redirect: a body that hands a local's address to a child would otherwise pass the
+            // `alloc` the body never lays down.
+            {
+                var site_it = site_of.valueIterator();
+                while (site_it.next()) |site| {
+                    for (site.args.items) |*arg_slot| {
+                        if (arg_slot.toIndexAllowNone()) |arg_idx| {
+                            if (arg_idx == alloc_inst) arg_slot.* = slot_ptr.toRef();
+                        }
+                    }
+                }
+            }
             for (0..inst_count) |j| {
                 const user: Air.Inst.Index = @enumFromInt(j);
                 if (user == alloc_inst) continue;
@@ -15453,6 +15500,16 @@ fn flatCfgEmitPlan(
             return false;
         }
         for (ret_ptr_insts.items) |ret_ptr_inst| {
+            {
+                var site_it = site_of.valueIterator();
+                while (site_it.next()) |site| {
+                    for (site.args.items) |*arg_slot| {
+                        if (arg_slot.toIndexAllowNone()) |arg_idx| {
+                            if (arg_idx == ret_ptr_inst) arg_slot.* = result_ptr.?.ref;
+                        }
+                    }
+                }
+            }
             for (0..inst_count) |j| {
                 const user: Air.Inst.Index = @enumFromInt(j);
                 if (user == ret_ptr_inst) continue;
@@ -15492,6 +15549,7 @@ fn flatCfgEmitPlan(
             );
             try z_main.append(gpa, slot_ptr);
             const store = try writer.appendStore(slot_ptr.toRef(), def.toRef());
+            flatCfgNoteAllocStore(sema, def.toRef(), "spill-def");
             try def_store.put(gpa, def, store);
             const def_seg = order_walk.seg_of.get(def).?;
             var spill_walker = RefWalker{ .sema = sema };
