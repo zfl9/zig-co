@@ -13811,6 +13811,30 @@ const FlatOrderWalk = struct {
     }
 };
 
+/// Count the reads of `def` that the emitter will lay down: every instruction the walk covers
+/// that names it as an operand. The station delivery rules ask this rather than counting delivery
+/// shapes, because a consumer that is not a delivery shape (a comparison, an arithmetic step)
+/// reads the marker where it stands. Null = the shared walker refused an instruction, which means
+/// the caller must decline rather than mis-count.
+fn flatCfgCountReads(sema: *Sema, def: Air.Inst.Index) Zcu.SemaError!?u32 {
+    var walker = RefWalker{ .sema = sema };
+    var count: u32 = 0;
+    const live_count: u32 = @intCast(sema.air_instructions.len);
+    for (0..live_count) |user_idx| {
+        const user: Air.Inst.Index = @enumFromInt(user_idx);
+        if (user == def) continue;
+        // The body walk drops these, so they read nothing at emission time.
+        switch (tagOf(sema, user)) {
+            .dbg_var_val, .dbg_var_ptr => continue,
+            else => {},
+        }
+        const found = try flatCfgWalkUser(&walker, user, .{ .find = def });
+        if (!found.ok) return null;
+        if (found.found) count += 1;
+    }
+    return count;
+}
+
 /// Put a flag and a payload read in the place of every try in the walked bodies. Air defines a
 /// try as a payload value plus an error road that always returns; the backend would lay that
 /// road down itself, with a plain AIR `ret` the actor ABI has to rewrite, so the flat path takes
@@ -15175,7 +15199,14 @@ fn flatCfgEmitPlan(
             // location and no slot, and the walk lays down its `br` or `ret` without material
             // whatever the consumer count is.
             if (marker_site.child_r_ty.toIntern() == .void_type) continue;
-            if (uses == 1) {
+            // The direct write below serves exactly one consumer, so it stands only when the
+            // delivery shape above is the *only* read: another consumer would keep reading the
+            // marker itself, which nothing lays down.
+            const all_reads = try flatCfgCountReads(sema, marker.*) orelse {
+                log.debug("flat cfg decline step=marker-reads", .{});
+                return false;
+            };
+            if (uses == 1 and all_reads == 1) {
                 const resolved = target.?;
                 // A shape the direct write cannot serve drops to the slot below.
                 if (flatCfgDirectDeliveryOk(pt, sema, resolved, marker_site.child_r_ty, result_ty)) {

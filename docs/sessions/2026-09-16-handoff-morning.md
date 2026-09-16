@@ -574,6 +574,14 @@ tests **451/451** ✓（无需重跑 ✓，指纹即身份 ✓）。
 本应改掉该 store 的 ptr ✗ ⇒ 待查为何该 store 漏网 ✓（可能它在重写之后才被创建 ✓，
 即它是某机制（spill/station 交付）**新造**的 store ✓ —— 那些新造体要用已重写的 slot_ptr ✓）。
 
+**四例 z_call 已修 ✓（同一夜）**：修法 = 新增 `flatCfgCountReads` ✓ —— 对 AIR **全量指令**用 `flatCfgWalkUser` 统计 `def` 的读 ✓
+（跳过 `.dbg_var_val/.dbg_var_ptr` ✓，因为体行走会丢弃它们 ✗），并把直写路条件从 `uses == 1` 收紧为
+**`uses == 1 and all_reads == 1`** ✓（`uses` 仍是“交付形状”计数 ✓）。多算只会把直写降级为帧槽路 ✓（同样正确 ✓），
+不会漏改 ✓，所以保守方向是安全的 ✓。
+**实测 ✓**：tests **451/451** ✓；emits **778 → 785** ✓；**rollbacks 5 → 1** ✓（四例 z_call 全中 ✓）；
+matrix **156/156** ✓；reject **37/37** + `gaps=0` + `audit 0 findings` ✓；bug 5 不变 ✓；probe 0 ✓。
+剩余 `emit-verify` 只剩 `bnd-addr-local` 的 `alloc`→`store` 那一例 ✓。
+
 **本切片后的剩余 decline（同轮 census ✓，供下一片取用 ✓）**：`order-walk` **1** ✓、
 `emit-verify-place` **5** ✓、`emit-verify-operand` **5** ✓、`body-walk` **3** ✓、`body-walk-no-join` **2** ✓、
 `body-walk-switch-range` **1** ✓、`emit-verify-dominance` **5**（store/mul_safe/cmp_neq/call/aggregate_init 各 1 ✓）。
