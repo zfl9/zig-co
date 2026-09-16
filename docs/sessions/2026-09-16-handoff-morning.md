@@ -437,3 +437,32 @@ git push -u origin wip-drain-bisect wip-drain-crash wip-drain-snapshot   # 恢�
   `zcall-switch-enum-payload` ✓。
 * **下一片** ✓：`order-walk` **20** ✓（最大剩余项 ✓，= `FlatOrderWalk` 与 `emitBody` 都不支持的**容器 tag** ✓，
   两者互补 ✓；需先列出具体 tag 再切片 ✓）。
+
+## 16. dated 更新：`try` 容器实验（已回退 ✗）与正确设计（2026-09-16 夜）
+
+`order-walk` 20 的归属已查明 ✓：**全是 try 族容器** ✗（`try/try_cold/try_ptr/try_ptr_cold` ✓ ——
+文件为 `err-chain-try-3depth`、`plant-try-min`、`try-unwrap-snapshot`、`erru-chain-nested`、`zfn-try-call`… ✓）。
+
+**实验方案（已实现并回退 ✗）**：既然读代码得知 `codegen/llvm.zig:lowerTry:6555` 会 `fg.genBody(body)` **自己发射错误路径** ✓，
+就试了“**原样保留 try 指令、不下潜**”✓：order walk 只 `record` ✓、`emitBody` 只 `append`（+ `def_store` ✓）、
+`flatCfgRegisterValue` 把 try 族当寄存器值 ✓（后端发射体确实靠它 ✓）、并在 plan 期加“该 try body 未被 flat 触碰”门 ✓。
+
+**结果 ✗（重要反面证据）**：tests **450→442 pass / 6 reject / 1 runfail / 1 crash** ✗。
+* `alloc-free-cross`：**编译器崩溃** `LLVM ERROR: Broken module found, compilation aborted` ✗；
+* `plant-try-min`：运行值错 ✗；另 6 例 reject ✗。
+* **根因 ✓**：`lowerTry` 自己发的 body 里的 `ret` 是**普通 AIR `ret`** ✗ —— 而 actor ABI 下每个 `ret` 都必须被改写为
+  “写调用方结果位 + `z_br(done)`” ✗ ⇒ 残模块或错值 ✗。
+
+**教训（本片最大价值 ✓）**：**flat 自己不发射的部分，就完全逃过它的验证器** ✗ ——
+`flatCfgVerifyBody` 只检查**发射体** ✓、`assertLowered` 只检查引用完整性与发射顺序 ✓，
+两者都**看不到** try body 内部的 actor-ABI 非法构造 ✗ ⇒ “原样保留容器”这个手法只有在能证明
+**后端语义安全**时才成立 ✗，而 try 不满足 ✓（它内部含 `ret` ✓）。
+推论 ✓：凡是一个容器会带着**会被 flat 改写语义的指令**（`ret`/station/被换掉的值 ✓），就必须**下潜自己发射** ✗。
+
+**正确设计（已定 ✓）**：在 AIR 层**实质下降** try ✓ ——
+1. 对操作数发 **`is_non_err`** ✓（已有 AIR tag，Sema 为 `catch` 就用它 ✓，见 `catchJoinStationOf` ✓）；
+2. 用 **`z_condbr`** 分流 ✓：错误臂 → try body 的 label ✓，成功臂 → 继续 ✓；
+3. 发 **`unwrap_errunion_payload`** 作为该指令的值 ✓；
+4. try body 像 `.cond_br` 那样**下潜发射** ✓（其中 `ret`/station 得到正确改写 ✓）；`try_ptr` 族多一步“从指针读错误联合”✓。
+这同时把 try 纳入现有机制 ✓（body 下潜 = `emitBody` ✓、结果跨挂起 = `flatCfgRegisterValue` ✓、结算位置 = `after_label` ✓）。
+**当前状态 ✓**：已回退到 `a6297b19` ✓、重建指纹 `9a2c5ca7…`（与回退前一致 ✓）、全量复验 **450/450** ✓。

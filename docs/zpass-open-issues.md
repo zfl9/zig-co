@@ -164,6 +164,21 @@
   毕业生 ✓：`catch-errswitch-cross`、`slice-fill-cross-suspend`、`taggedunion-local-cross`、`zcall-switch-enum-payload` ✓。
   **剩余** ✓：`order-walk` **20** ✓（最大项 ✓）、`emit-verify` 5 ✓（含 1 例“store 存 `alloc` 结果”✗ = flat 面把 `alloc`
   从体里丢了 ⇒ 真实缺口 ✓）、`body-walk` 3 ✓、`switch-range` 1 ✓。
+  **`try` 容器：实验失败并已回退 ✗（2026-09-16 夜）**。尝试方案 ✓：把 try 族（`try/try_cold/try_ptr/try_ptr_cold`）
+  **原样保留** ✓ —— order walk 只 `record` 不下潜 ✓、`emitBody` 只 `append` ✓、`flatCfgRegisterValue` 把 try 族当寄存器值 ✓
+  （其后端发射体真的需要 ✓），并在 plan 期加“该 try body 未被 flat 触碰”门 ✓（`site_of`/`use_loads`/`spill.slot_of` ✓）。
+  **结果 ✗**：tests **450→442 pass / 6 reject / 1 runfail / 1 crash** ✗ ——
+  `alloc-free-cross` 编译器崩溃 `LLVM ERROR: Broken module found` ✗、`plant-try-min` 运行值错 ✗、6 例 reject ✗。
+  **根因 ✓**：`codegen/llvm.zig:lowerTry:6555` 用 **`fg.genBody(body)` 自己发射 try 的 body** ✓ ⇒ 该 body 里的 `ret` 是按
+  **普通 AIR `ret`** 发射的 ✗ —— 但在 actor ABI 下每个 `ret` 必须被改写（存到调用方结果位 + `z_br(done)` ✗），
+  否则就是残模块/错值 ✗。
+  **最重要的教训 ✓**：**flat 自己不发射的部分就逃过它的验证器** ✗ —— `flatCfgVerifyBody` 只看**发射体** ✓、
+  `assertLowered` 只查引用完整性与顺序 ✓，两者都看不到 try body 内部的 actor-ABI 非法构造 ✗ ⇒
+  “原样保留一个容器”必须能证明它对后端**语义安全** ✗，而 try 不能 ✓ ⇒ **唯一正路是下潜自己发射** ✓。
+  **正确设计（已定 ✓，留给后续）**：在 AIR 层**实质下降** try ✗：
+  对操作数发 `is_non_err` ✓ + 用 `z_condbr` 分流 ✓（错误臂 → try body 的 label ✓，成功臂 → 继续 ✓）+ 发
+  `unwrap_errunion_payload` 作为该值 ✓（两个 AIR tag 都已被 Sema 用于 `catch` ✓，见 `catchJoinStationOf` 里的 `.is_non_err` ✓）；
+  `try_ptr` 族多一步“从指针取错误联合”✓；body 像 `.cond_br` 一样**下潜发射** ✓（其 `ret` 得到正确改写 ✓）。
 * **待用户定夺** ✗：carriers 是否进 frame schema ✓；字段序是否可归一 ✓（见 `flat-cfg-spike.md` §1.8 ✓）。
 
 ### 0.1 `tests/`（424 例，forward，双模式全绿）
