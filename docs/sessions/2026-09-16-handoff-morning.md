@@ -1,0 +1,267 @@
+# 2026-09-16 早间交接（z-pass 新架构 / flat CFG 发射器）
+
+> 面向"无缝接手"的会话交接。本文记录**当前状态、最近落地、关键决策、未完成项与恢复路径**。
+> 更细的逐步实证在 `docs/sessions/2026-09-15-evening-leaf-emitter.md`（§9 续一…续九）与账本
+> `docs/zpass-open-issues.md` §0.2；规约看 `docs/zpass-final.md`（**优先级最高**）。
+
+---
+
+## 0. 一句话状态
+
+**flat CFG 发射器的"产值消费"缺口已关闭 ✓**：`block`/`loop` 的结果与 `z_call` 站的结果现在都作为
+普通值（**帧槽 + 每个使用处读回**）流动 ✓；矩阵从 `pass=149 reject=7 crash=0` 变为
+**`pass=156 reject=0 crash=0`** ✓，手写套件 **424/424** ✓，全部安全网绿 ✓。
+下一步是**继续扩大 flat 覆盖**（`yield-value` → 单臂容器 → 产值 loop + 站 `break`）与**快路合流清理**。
+
+**恢复动作（30 秒）**
+
+```bash
+cd /home/zfl9/zig-co
+git log --oneline -3                 # 期望 HEAD = f4230406
+./work/build.sh                      # 缓存命中秒回；未命中约 3.5 min ⇒ 期望 "==== BUILD OK"
+./work/run-tests.sh                  # 期望 "pass=424 reject=0 ... crash=0 (total=424)"
+```
+
+---
+
+## 1. 仓库 / 分支状态（本文写作时刻）
+
+| 项 | 值 |
+|---|---|
+| 工作目录 | `/home/zfl9/zig-co`（工作区**干净** ✓，无 stash ✓） |
+| `master` | **`f4230406`** ✓ 已推送 ✓（`origin/master` 同步 ✓） |
+| 提交链（本轮） | `5fcccf40`（verifier 尝试记录）→ **`3cddb3c2`**（verifier 落地 ✓）→ **`d0a92e14`**（ⓢ 落地 ✓）→ **`f4230406`**（下一步卡片 ✓） |
+| 本地仅存分支 ⚠️ | `wip-drain-bisect` @ `b1a82582`、`wip-drain-crash` @ `c7286f3a`、`wip-drain-snapshot` @ `c7286f3a`（后两者同一提交 ✓） |
+| 远端分支 | 交接前 `origin` 上**只有 `master`** ✗ ⇒ 三个 `wip-drain-*` 曾在上游，后被删除（`upstream: gone` ✗）⇒ **本地是该状态的唯一副本** ⚠️ |
+
+**纪律（务必遵守）**：这三个 `wip-drain-*` 分支**禁止 rebase / 改写历史** ✗。它们是"命名空间 drain
+扫描崩溃"（item 18 / D3 / G6 的前置）的现场：`bisect` 停留在 R1–R3（AstGen hollow / Sema hollow /
+`print_zir` revert 尝试），`crash`/`snapshot` 是**未验证**的 cancel-drain 发射侧工作。需要时只在其上
+继续提交、或另开分支，别动它们的祖先。
+
+> 交接动作：本次已把三个分支重新推回 `origin`（见 §8 命令表末行）。
+
+---
+
+## 2. 水线（本文档时刻的**最新实测**）
+
+判定只认脚本自身摘要（`BUILD OK` / `==== <suite> summary ====`）✓，历史日志在 `work/log/`。
+
+| 套件 | 命令 | 实测 | 含义 |
+|---|---|---|---|
+| 手写用例 | `./work/run-tests.sh` | **pass=424 reject=0 runfail=0 timeout=0 crash=0 (424)** ✓ | 主回归网 |
+| 形状矩阵 | `python3 work/tools/gen-shape-matrix.py run` | **pass=156 reject=0 crash=0 (156)** ✓ | 覆盖度量（基线 `102/54/0` ⇒ 本轮累计 **+54 格** ✓） |
+| 语义拒绝 | `./work/run-reject.sh` | **37/37** ✓ + `annotation check: OK` ✓ + `guard coverage: OK gaps=0` ✓ + `audit done: 0 findings` ✓ | 拒绝路径 + 守卫覆盖 + borrow 审计 |
+| 探针 | `./work/run-probe.sh` | **pass=0 reject=1 (1)** ✓ | 在册 REJECT（`cs-if-fallback.zig` ✓） |
+| bug 观察池 | `./work/run-bug.sh` | **pass=1 reject=28 runfail=1 (30)** | triage 池；1 个 runfail = `cancel-defer-unwind` ✓（已知 ✗） |
+
+目录规模：`tests/` 424 ✓、`tests-reject/` 37 ✓、`tests-probe/` 1 ✓、`tests-bug/` 30 ✓、
+`tests-gen/` 156 ✓（**gitignored** ✓，新克隆后先 `gen` ✓）、`tests/lib/` 1 ✓。
+注意：`tests-fail/` 与 `work/run-fail.sh` **已不存在** ✓（历史遗留说法可忽略 ✓）。
+
+矩阵形状：13 个 scenario（`tail-return`、`if-one-arm-return`、`if-one-arm-store`、`if-expr`、`nested-if`、
+`switch-arms`、`loop-body`、`block-break`、`catch-const`、`if-both-arms-*`、`try-unwrap`、`if-one-arm-store-other-const` 等）
+× 14 个 profile（`u32`/`i32`/`u64`/`f64`/`bool`/`void`/`err-u32`/`opt-u32`/`ptr-u32`/`slice-u8`/`arr4`/`struct2`/
+`union-tag`/`vector`）的可生成组合 = 156 ✓。`err-u32` 家族是**最后一个被关闭的大族** ✓。
+
+---
+
+## 3. 最近做了什么（可按提交读）
+
+### 3.1 `3cddb3c2` — 发射端 verifier 落地 ✓（安全网）
+
+`flatCfgVerifyBody` + `flatCfgBlockTargets`：在 `setMainBody` **之前**检查即将提交的 flat 体 ✓，两条不变量：
+
+1. 同一 Air 指令**只能落一次** ✓（重复 ⇒ 后端会有两个定义，使用者跟谁不确定 ✗）；
+2. 每条指令的操作数在其**所在块里已被定义**（支配 ✓）——从 entry 逐块 BFS，切掉被考察块的出边，
+   剩下**不可达**的块就是它支配的块 ✓。
+
+定点过程中修掉**三处 verifier 自身 bug**（发射器无辜 ✓）：
+
+1. `z_indirectbr` 的**尾随 id 表**在 `payload + @sizeOf(Air.ZIndirectBr)/@sizeOf(u32)` ✓（`payload` 指向
+   `ZIndirectBr` 本体 ✗）；我最初在修 `@intFromEnum` 编译错时顺手删了 `+1` ✗ ⇒ 分派边全错 ✗。
+2. **支配标记写反** ✗（真根因 ✓）：切掉被考察块出边后应标**不可达**集合 ✓，我标成了可达集合 ✗
+   ⇒ prologue 里的定义被误判为不支配任何块 ✗。
+3. `z_labeladdr` 是**常量表达式**（`blockaddress` ✓）⇒ 不受支配约束 ✓，加豁免 ✓。
+
+手法沉淀（很值钱 ✓）：verifier decline 时对失败指令**逐个候选 ref 反查**（`RefWalker{.find = candidate}` ✓）
+并打印 `tag` / `emitted` / `def_pos` / `use_pos` / `def_block` / `use_block` / 可达性 ✓ ⇒ 两轮就把
+"模型错"与"发射器丢指令"分开 ✓（结论是前者 ✗）。
+
+### 3.2 `d0a92e14` — ⓢ 落地 ✓（站/容器结果 = 普通值）
+
+**设计**（与 spill 同构 ✓）：定义支配全部**使用** ⇒ 读放在**使用处** ✓，槽指针在 prologue ✓ ⇒ resume 边也安全 ✓。
+
+- 非 void `block`/`loop`：结果由**退出它的 `br`** 写进自己的帧槽 ✓，`flatCfgPlaceReads` 把每个消费者
+  重写为"就地 `load` + 换 operand" ✓。
+- `z_call` 站：**子 actor** 通过投递指针写入 **caller 侧帧槽** ✓（帧里无 result 特殊字段 ✓，符合用户裁定 ✓）；
+  每个消费者同样"就地读回" ✓。
+- 两者共用 `flatCfgPlaceReads` ✓ 与 spill 的 `use_loads` ✓；**必须同步 `site.args`** ✓ ——
+  站的参数是从计划里的副本拷进子帧的 ✗，旧码漏了这半 ✗。
+- **快路保留**：单一消费者且是投递形状（`ret` / `br`-into-value-block / store ✓）⇒ 仍**直接投递** ✓
+  （= 基线语义 ✓，含 `dropped_store` 的 store 省略 ✓）；其余（零消费 ✓、多消费者 ✓、非投递形状消费者 ✓）
+  走槽 ✓。
+
+顺带关掉两个洞 ✓：
+
+1. `save_err_return_trace_index` 被当成"无码装饰" ✗——它**有值**（错误轨迹索引 ✓），跨 suspend 使用时悬空 ✗
+   ⇒ 归回**寄存器值** ✓（进 spill 分析 ✓，且在 walk 里照发 `def_store` ✓）。
+2. **flat 站缺协作取消守卫** ✗✗（本轮最大意外 ✓）：spec 5.5.4 要求 `z_call` 的 done 路**先查 `t.canceling`** ✓；
+   旧路 `plantDoneSegmentGuard`（注释里**直接点名** `net timeout/graceful-shutdown` 回归 ✓）早就解决过同一问题 ✓，
+   flat 路漏了 ✓ ⇒ 新增 `emitCancelGuard` ✓（done 路先跳到 guard 标签 ✓，再 `z_condbr(canceling, done_tail, after)` ✓），
+   并把 Task 真型查找抽成共享 `zFnTaskType` ✓（注册表 miss ⇒ 新 decline `task-ty` ✓）。
+
+### 3.3 `f4230406` — 下一步卡片 ✓（文档）
+
+---
+
+## 4. 架构现状（flat CFG 发射器，可用的心智模型）
+
+- **执行模型**：compositor = 状态机 `{pc, params, spills}` + dispatch 表；resume = fresh entry 经 `z_indirectbr`
+  跳回 continuation ✓；actor ABI = 3 个尾部隐藏指针 `task/frame/result` ✓；驱动 = load `t.entry` → 间接 `.call` ✓。
+- **帧布局**（`FrameLayout` ✓，comp 与 leaf 共用一套构造器 ✓）：`pc` + params + value-block 槽 + alloc 槽 +
+  **station 槽**（本轮新增 ✓）+ 跨 suspend spill 槽 + `child?`（**必须最后** ✗，var 组只能 append 在 child 之前 ✗）；
+  构造器返回字段序号 ✓；`.loop`/`.block` 的 join 标签来自 `FlatPlan.after_label` ✓。
+- **发射器结构**：`flatCfgEmitPlan`（计划 + prologue + 重写 + 递归发射 ✓）→ `FlatCfgEmitter.emitBody`（按计划
+  递归下降 ✓）→ `flatCfgVerifyBody`（提交前自检 ✓）→ `setMainBody` ✓。
+- **投递（本轮定稿）**：
+  - 容器结果：`br` 退出容器时写容器自己的槽 ✓（`blockPtr` ✓）；其它消费者就地读 ✓。
+  - 站结果：`deliveryPtr` 决定孩子往哪写 ✓——快路（`result` / `block` / `store` ✓）或 station 槽 ✓。
+  - 表驱动区分：`marker_target` ✓（快路）、`station_slot` ✓（槽路）、`dropped_store` ✓（快路里被孩子写掉的 store ✓）。
+- **重写时机（关键 ✗）**：所有 operand 重写（参数 ✓、alloc/ret_ptr ✓、spill ✓、容器值 ✓、站结果 ✓）都必须在
+  **任何 label / dispatch 落地之前**完成 ✓——`RefWalker` 对 `z_*` 形状会 abstain ✗。**同时必须同步 `site.args`** ✓。
+- **取消**：站 done 路必查 `t.canceling` ✓（`emitCancelGuard` ✓）；`z_cancel` 自身仍不在 flat 覆盖内 ✓
+  （命中即 decline ✓ ⇒ 走旧路 ✓）。
+- **decline 代价（仍成立 ✓）**：flat **晚期** decline 会留下 marker 残留 ✗ ⇒ 旧路 fallback 可能直接报
+  `TODO (LLVM): z_call marker reached codegen` ✓（= REJECT，不是回滚 ✓）。因此"准入与发射必须同批落地" ✓，
+  且新 decline 都要先回答"回退后旧路还能跑吗" ✓。
+
+**当前 decline step 账本**（按站点细分 ✓，`work/run-gen.sh <kw>` 或 `--debug-log z_lower` 可看 ✓）：
+
+- 计划期：`no-actor` / `no-ret-ty` / `empty-main` / `arg-count` / `body-members` / `decode` / `child-ty` /
+  `station-arg` / `station-site` / `station-cont` / `station-child` / `no-stations` / `spill-type` /
+  `child-type-mix` / `rewrite` / `alloc-rewrite` / `ret-ptr-void` / `ret-ptr-rewrite` / `spill-find` /
+  `spill-rewrite` / `order-walk` / `yield-value`；
+- **本轮新增** ✓：`station-find` / `station-rewrite` / `block-find` / `block-rewrite`（读放置 ✓）、
+  `task-ty`（取消守卫需要 Task 真型 ✗）、`emit-verify-duplicate` / `emit-verify-dominance`（verifier ✓）；
+- 发射期：`body-walk-*` 一族（`block-body`/`block-join`/`then-body`/`else-body`/`cond-site`/`yield-cont`/
+  `yield-value`/`loop-body`/`loop-join`/`repeat`/`br-source`✗已删/`br-join`/`ret-result`/`ret-operand`/
+  `switch-range`/`switch-case`/`switch-else`/`switch-operand`/`no-join`/`container`/`tag`）；
+- **已消失** ✗：`marker-use count={d}`（仅剩"零位宽 + 多消费"一种 ✓）、`marker-use store-shape`、
+  `body-walk-br-source`、`body-walk-ret-operand`、`spill-load`、`block-find`/`block-rewrite`（作为独立站点名 ✗
+  ——现在由站点名 `block-*` 承载 ✓）。
+
+**关键锚点**（函数名优先 ✓，行号随编辑漂移 ✗）：`flatCfgEmitPlan`、`FlatCfgEmitter.emitBody`、`emitStation`、
+`emitCancelGuard`（新 ✓）、`deliveryPtr`、`blockPtr`、`flatCfgPlaceReads`（新 ✓）、`flatCfgVerifyBody`（新 ✓）、
+`flatCfgBlockTargets`（新 ✓）、`flatCfgRegisterValue`、`FlatOrderWalk`、`flatCfgSpillAnalyze`、`flatCfgPlanBuild`、
+`flatCfgPlanAudit`、`FrameLayout{appendPc,appendParam,appendVar,appendChild,appendSpillLike}`、
+`zFnTaskType`（新 ✓）、`plantDoneSegmentGuard`（旧路同义守卫 ✓）、`lowerLeaf`/`lowerCompPlant`/`lowerCompositor`、
+`zLowerFnBody`（leaf 路由 ✓）、`assertLowered`（安全网 ✓）、`RefWalker`（`.find`/`.replace`/`.verify` ✓）、
+`ZSnapshot`。
+
+---
+
+## 5. 本轮关键决策（**明天需要一起对齐的项已标 ★**）
+
+1. **verifier 作为永久安全网** ✓：只在真破损时点火 ✓（424 + 156 均无误伤 ✓）。它把"LLVM 崩溃"变成
+   "带归因的 decline" ✓ ⇒ 后续放宽必须先过它 ✓。
+2. ★ **投递机制：混合（快路 + 槽）而非纯统一** ✓。实测对照：纯统一版（全部走槽 ✓）**矩阵 156/156** ✓
+   但两个网络用例 **runfail** ✗（当时**还没有**取消守卫 ✗）；加上守卫后混合版两者全绿 ✓。
+   ⇒ "统一 + 守卫"的**对照复测未做** ✗ ⇒ 列为清理项（见 §6.4）✓。若同绿，可删 `MarkerTarget` /
+   `dropped_store` / `flatCfgStoreDeliveryOk` ✓ 让机制唯一 ✓。
+3. **`save_err_return_trace_index` = 寄存器值** ✓（不是装饰 ✗）：判据是"发射器会不会为它落码" ✓，
+   凡是落码的指令都必须参与跨 suspend 分析 ✓。
+4. **flat 站必须做协作取消检查** ✓（spec 5.5.4 ✓）：新能力与 ⓢ 放宽**同批落地** ✓（否则会把两个网络用例
+   从"走旧路 ✓"推到"走 flat ✗ 且语义错 ✗"）✓。
+5. **`task-ty` 是正当 decline** ✓：拿不到 Task 真型 ⇒ 无法守卫 ⇒ 宁可不 flat ✓（当前无副作用 ✓：全部套件仍绿 ✓）。
+6. **准入放宽的代价意识** ✓：放宽分母会改变哪些函数走 flat ✓ ⇒ 必须跑全量 + 矩阵 + 安全网 ✓，
+   不能只看目标格子 ✓（本轮两次踩到 ✓：网络用例 ✗、4 个 `--void` 格子 ✗）。
+
+---
+
+## 6. 未完成 / 阻塞（按建议顺序 ✓）
+
+1. **③ `yield-value`（resume head）** ✓（`decline step=yield-value` 已就位 ✓）：`z_yield` 的 resume 值带运行时位时
+   下降 ✓；规律同 ⓢ（resume 值也是"值" ⇒ 帧槽 + 恢复后读回 ✓），注意 resume head 的 pc 重建 ✓。
+2. **④ 单臂容器** ✓（`arm-count count=1` ✓）：让单臂 `cond_br`/`switch` 退化为直筒 ✓（少一套臂标签 ✓）。
+3. **产值的 loop + 站 `break`** ✗（NYI ✓，发射乱序 ⇒ `dangling operand ref` ✓）：需与准入同批 ✓。
+4. **快路合流（清理 ✓）**：见 §5.2 ★；先跑"统一 + 守卫"对照 ✓，同绿则合并机制 ✓，有回落就保留混合 ✓。
+5. **F②（decline 后 marker 残留 ⇒ 旧路救不回 ✗）** ✓：现在矩阵 decline 面 = 0 ✓ ⇒ 优先度下降 ✓；
+   但 `tests-bug/` 仍有 28 reject ✓ ⇒ 值得做一次"回退健康"测量 ✓（决定是否值得修 fallback ✓）。
+6. **切片 ②（裸顶层 `switch_br` / `taggedunion-local-cross`）** ✗：搁置 ✓；根因 = `7405` "survey 必须有顶层 ret" ✓，
+   需 A/B/C 拍板 ✓。
+7. **item 18（命名空间扫描崩溃，D3/G6 前置）** ✗：需加 2 个 ZIR tag（`z_defer_drain` / `z_defer_drain_end` ✓）
+   + 接线 ✓ ⇒ `compiler_rt`/`std.zig` 扫描期崩溃 ✗；现场在 `wip-drain-*` ⚠️（**勿 rebase** ✓）；M–L ✓。
+8. **item 23 `vector-shuffle-splat`** ✗：walker 与下行必须同批落地 ✓。
+9. **T2.5（`z_call` 方法语法，item 26）** ✗：延后 ✓。
+10. **G5 2 例（需 D2）** / **G6 1 例（被 item 18 阻塞）** / **F2 / F5**（不按动物园方式补 ✗，留给统一路径 ✓）✓。
+11. 全覆盖后的收尾（不变 ✓）：删 `lowerLeaf` + 旧 comp 面 ⇒ 单一 `FrameLayout` 构造器 ⇒ 关
+    `enable_flat_cfg_spike` 复跑全链路 ✓。
+
+---
+
+## 7. 环境 / 工具速查
+
+**构建与检查**（`ast-check` 只查语法 ✓）：
+
+```bash
+./work/build.sh                       # 缓存命中秒回；~3.5 min 未命中；--full 重建 bootstrap（仅在改语法/内建时需要）
+./zig ast-check work/zig-src/src/z_lower.zig
+```
+
+**套件**（`run.sh` 是 **engine** ✗，必须带 `ZIG_CO_SUITE_DIR` + `ZIG_CO_SUITE_MODE`，否则只打印错误 ✗）：
+
+```bash
+./work/run-tests.sh [kw...]           # tests/
+./work/run-reject.sh                  # tests-reject/ + annotation + guard coverage + borrow audit
+./work/run-probe.sh                   # tests-probe/
+./work/run-bug.sh                     # tests-bug/
+./work/run-gen.sh [kw...]             # tests-gen/ 薄封装（默认 ZIG_CO_ZFLAGS="--debug-log z_lower"）
+python3 work/tools/gen-shape-matrix.py gen|run|report|metrics [--filter kw]|list
+```
+
+**环境变量**：`ZIG_CO_SUITE_DIR` / `ZIG_CO_SUITE_MODE`、`ZIG_CO_ZFLAGS`（`--debug-log z_lower`、
+`--verbose-air`，可并用 ✓）、`ZIG_CO_LOG_KEEP`、`ZIG_CO_CACHE_KEEP` / `ZIG_CO_CACHE_BUDGET_M` /
+`ZIG_CO_GLOBAL_CACHE_BUDGET_M`、`ZIG_CO_FLAT_CFG_SPIKE=1`、`ZIG_CO_ALLOW_STALE=1`。
+
+**日志**：`work/log/run-tests-<stamp>/`、`work/log/run-gen-<stamp>/`、`work/log/run-bug-<stamp>/`、
+`work/log/build-<stamp>.log`；每例 `t_<case>.c.log`（编译 + tracer）、`.r.log`（运行）；摘要 `matrix.log` ✓。
+`log.debug` 行带 `debug(z_lower):` 前缀 ✓，AIR dump 段无前缀 ✓。
+
+**其它工具**：`work/tools/{check-reject-annotations.sh, check-guard-coverage.sh, guard-coverage-allowlist.txt,
+rename-identifiers.py, zfn_bodies.py, census-mixed-zfn.py, check-spawn-meta.py, source-stamp.sh,
+audit-borrows.py}`；`work/ztest.sh`。
+
+**三条最常踩的坑** ✗：
+
+1. `./work/run.sh` 不带 `ZIG_CO_SUITE_DIR`/`MODE` ⇒ 只打印错误 ✗，且**禁止**用 `> /dev/null` 掩盖 rc ✗；
+2. **一次 bash 只做一种任务** ✓（禁 `A && B`、`A; B`、`A | tail` 混搭 ✗——`&&` 守卫会静默失效 ✗）；
+   判成败**只认脚本自身摘要** ✓；
+3. 编译器与源码不一致时套件 rc=2 + `ERROR: compiler … does not match the current sources` ✓（stale 守卫 ✓）。
+
+**纪律（简版 ✓，全文见 `docs/agent-discipline.md` / `docs/conventions.md`）**：全中文对话 ✓、源码/注释/日志/提交
+全英文 ✓；禁 `/tmp` ✓、禁阶段标记（`Phase 1`/`P2`/`v2_fix` ✗）；禁魔术值 ✗；行宽 ≤110 ✓；禁 `@constCast` ✓；
+`{}` 对 Index/bool/usize 需 `{d}`/`{s}` ✓；**编辑后三连**（`git diff` 自审 → `ast-check` → build ✓）；
+测试即规约 ✓（spec `docs/zpass-final.md` > 钉子测试 > 实现 ✓）；放宽准入必须同时保证不变量成立 ✓；
+诊断探针**用完即删** ✓（findings 入 docs ✓）；push 默认允许 ✓；未推送提交可 `--amend` ✓（已推不改 ✗）；
+范围纪律 = **只优化 `z_lower.zig` 内部实现** ✓（`docs/unified-frame-and-lowering.md` §0.1 ✓）；
+上下文预算见底时**不得启动多编辑源码改动** ✓，停手必须留接力卡 ✓。
+
+---
+
+## 8. 交接动作清单（本次执行 ✓）
+
+```bash
+git add docs/sessions/2026-09-16-handoff-morning.md
+git commit -m 'docs(zpass): add the morning handoff for the value delivery rework'
+git push origin master
+git push -u origin wip-drain-bisect wip-drain-crash wip-drain-snapshot   # 恢复被删的上游 ⚠️ 只推不改写
+```
+
+---
+
+## 9. 建议的下一步（若只做一件事 ✓）
+
+**做 ③ `yield-value`** ✓：它与 ⓢ 同构（resume 值也是"值" ✓），能直接复用本轮的 `flatCfgPlaceReads` +
+`use_loads` + 站槽机制 ✓，且会解锁"带 resume 值的 yield"这一整族形状 ✓。
+做之前先读 `docs/sessions/2026-09-15-evening-leaf-emitter.md` §9 续九 ✓ 与本文 §4/§5 ★ 项 ✓。
