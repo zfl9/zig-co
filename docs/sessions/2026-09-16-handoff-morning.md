@@ -473,4 +473,15 @@ git push -u origin wip-drain-bisect wip-drain-crash wip-drain-snapshot   # 恢�
   * `try_ptr` 族：`.is_non_err_ptr` + `.unwrap_errunion_payload_ptr` ✓（`Sema.zig:9579/9587` ✓，后者 ty = 指针类型 ✓）。
   故施工顺序 ✓：取原操作数 → 发 `is_non_err` ✓ → **原地**把 `inst` 改成 unwrap ✓（保留原 `ty_pl.ty` = payload 类型 ✓）→
   `z_condbr(err, body_label, cont_label)` ✓ → `emitBody(try_body, after_label)` ✓ → `emitLabel(cont_label)` ✓ → 继续成员循环 ✓。
+
+**第二次尝试也失败 ✗（2026-09-16 深夜）—— 教训：不能就地改 Data 变体**。按上述设计实现后 ✓：
+**432 pass / 18 crash** ✗（编译器 panic：`access of union field … while field … is active` ✓）。
+根因 ✓：`try` 的数据是 `pl_op`（`.@"try"` ✓）或 `ty_pl`（`.try_ptr` ✓），而我把它就地改成了 **`ty_op`** ✗ ——
+全编译器有大量读取者按 **tag↔Data 变体的固定配对** 读取 ✓（`assertChildren`/`verifyLoweredAir`/verifier 的 walker 等 ✓）⇒
+**就地改写必须保持同一变体** ✓（`z_task` → `bitcast` 安全就是因为两者都是 `ty_op` ✓✓）。
+**正确手法（已定 ✓）**：**不发地改 tag** ✗，而是：
+1. 合成**新**指令 `unwrap_errunion_payload`/`_ptr`（ty = 原 try 的 `ty_pl.ty` ✓，operand = 原操作数 ✓）；
+2. 用已有的 `RefWalker` `.replace` 机制把该 try 的**全部使用者**改指到新指令 ✓（与现有读重置同一套 ✓，覆盖 walked bodies ✓）；
+3. 发射体里**跳过** try 本体 ✗（不发它 ✓），只发合成指令 + `is_non_err` + branch + 下潜 body ✓。
+当前状态 ✓：已回退到 `a6297b19` ✓（指纹 `9a2c5ca7…` 一致 ✓），全量复验 **450/450** ✓。
 **当前状态 ✓**：已回退到 `a6297b19` ✓、重建指纹 `9a2c5ca7…`（与回退前一致 ✓）、全量复验 **450/450** ✓。
