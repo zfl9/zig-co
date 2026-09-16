@@ -680,7 +680,7 @@ fn emitParamLoad(
 ) Zcu.SemaError!ParamLoad {
     const arg_ty = dataOf(writer.sema, arg_inst).arg.ty.toType();
     const arg_ref = Air.internedToRef(arg_ty.toIntern());
-    const arg_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(arg_ty)).toIntern());
+    const arg_ptr_ref = Air.internedToRef((try frameSlotPtrType(pt, arg_ty)).toIntern());
     const field_ptr = try writer.appendFieldPtr(arg_ptr_ref, casted_idx.toRef(), field);
     const param_load = try writer.appendLoad(arg_ref, field_ptr.toRef());
     return .{ .field_ptr = field_ptr, .load = param_load };
@@ -1926,14 +1926,30 @@ fn Walker(comptime SemaPtr: type) type {
                 const extra_result = walker.extra(tag, datas[@intFromEnum(idx)].vector_store_elem.payload, ctx);
                 return .{ .ok = operand_result.ok and extra_result.ok, .found = operand_result.found or extra_result.found };
             },
-            // shuffle: NOT walked on purpose. Sema reserves the mask buffer (one u32 per result
-            // element) at the payload and appends the operand Refs right after it, so the layout
-            // is walkable - but admitting the operands lets a `@shuffle`/`@splat` var-crossing
-            // body lower, and that lowering produces WRONG CODE (GP fault on the post-suspend
-            // vector read; verified: the same shape without @shuffle passes, and the graceful
-            // reject disappears the moment this arm is added). A silent miscompile is worse than
-            // a loud decline, so stay in the generic else until the vector semantics of that
-            // shape are actually implemented (tracked in docs/zpass-open-issues.md item 23).
+            // shuffle_one / shuffle_two: the mask is a plain u32 table (ShuffleOneMask /
+            // ShuffleTwoMask), never Refs, and the runtime operands follow it right after; the mask
+            // length is the result vector's element count. Skipping these two tags made every body
+            // that shuffles a runtime vector decline at alloc-rewrite, because `visit` answers for
+            // every instruction it is handed, not only for the ones holding the searched ref.
+            .shuffle_one => {
+                const ty_pl = datas[@intFromEnum(idx)].ty_pl;
+                const mask_len: u32 = ty_pl.ty.toType().vectorLen(sema.pt.zcu);
+                const operand_ptr = &sema.air_extra.items[ty_pl.payload + mask_len];
+                return walker.slot(@enumFromInt(operand_ptr.*), walker.writableExtra(operand_ptr), ctx);
+            },
+            .shuffle_two => {
+                const ty_pl = datas[@intFromEnum(idx)].ty_pl;
+                const mask_len: u32 = ty_pl.ty.toType().vectorLen(sema.pt.zcu);
+                const a_ptr = &sema.air_extra.items[ty_pl.payload + mask_len];
+                const b_ptr = &sema.air_extra.items[ty_pl.payload + mask_len + 1];
+                const a_result = walker.slot(@enumFromInt(a_ptr.*), walker.writableExtra(a_ptr), ctx);
+                const b_result = walker.slot(@enumFromInt(b_ptr.*), walker.writableExtra(b_ptr), ctx);
+                return .{ .ok = a_result.ok and b_result.ok, .found = a_result.found or b_result.found };
+            },
+            // An older attempt admitted the pre-rename `shuffle` tag and reported wrong code on the
+            // post-suspend vector read. The shape is still rejected: the fault happens at the
+            // shuffle itself on its first execution, not after a suspend, and a matching body
+            // without a shuffle runs fine (see docs/sessions/2026-09-16-handoff-morning.md 26).
             // Uncovered (with Ref extra or unknown: switch/aggregate/z_driver etc.):
             // conservatively skip the function (baseline-safe; coverage grows with probes).
             else => return .{ .ok = false, .found = false },
@@ -4323,7 +4339,7 @@ const FlatCfgEmitter = struct {
     fn blockPtr(self: *FlatCfgEmitter, block_inst: Air.Inst.Index) Zcu.SemaError!Air.Inst.Index {
         const slot = self.block_slot.get(block_inst) orelse unreachable;
         const block_ty = dataOf(self.sema, block_inst).ty_pl.ty.toType();
-        const ptr_ty_ref = Air.internedToRef((try self.pt.singleMutPtrType(block_ty)).toIntern());
+        const ptr_ty_ref = Air.internedToRef((try frameSlotPtrType(self.pt, block_ty)).toIntern());
         return try self.writer.appendFieldPtr(ptr_ty_ref, self.frame_access.casted_idx.toRef(), slot);
     }
 
@@ -4333,7 +4349,7 @@ const FlatCfgEmitter = struct {
     fn deliveryPtr(self: *FlatCfgEmitter, marker: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Ref {
         if (self.station_slot.get(marker)) |slot| {
             const site = self.site_of.get(marker) orelse unreachable;
-            const ptr_ty_ref = Air.internedToRef((try self.pt.singleMutPtrType(site.child_r_ty)).toIntern());
+            const ptr_ty_ref = Air.internedToRef((try frameSlotPtrType(self.pt, site.child_r_ty)).toIntern());
             const slot_ptr = try self.writer.appendFieldPtr(ptr_ty_ref, self.frame_access.casted_idx.toRef(), slot);
             try self.body.append(self.gpa, slot_ptr);
             return slot_ptr.toRef();
@@ -4387,7 +4403,7 @@ const FlatCfgEmitter = struct {
             task_ptr.toRef(),
             z_task_field_state,
         );
-        const yield_ptr_ref = Air.internedToRef((try self.pt.singleMutPtrType(yield_ty)).toIntern());
+        const yield_ptr_ref = Air.internedToRef((try frameSlotPtrType(self.pt, yield_ty)).toIntern());
         // The resuming payload is the state union's third field (running, yielded, resuming,
         // done, canceled), so the field index names it directly.
         const payload_ptr = try self.writer.appendInstIndex(.{
@@ -5091,6 +5107,17 @@ fn zFnTaskType(zcu: *Zcu, func_index: InternPool.Index) ?Type {
     return null;
 }
 
+/// Pointer type of a frame slot. The frame reaches a body as the raw `[]u8` that spawn_alloc
+/// returned, so nothing beyond byte alignment is guaranteed: claiming the pointee alignment
+/// instead makes LLVM emit aligned vector moves for a `@Vector` slot, which faults as soon as
+/// the buffer lands on a lower boundary (the `@shuffle` case of docs/zpass-open-issues.md item 23).
+fn frameSlotPtrType(pt: Zcu.PerThread, pointee: Type) std.mem.Allocator.Error!Type {
+    return pt.ptrType(.{
+        .child = pointee.toIntern(),
+        .flags = .{ .alignment = InternPool.Alignment.fromByteUnits(1) },
+    });
+}
+
 /// Lower one z_fn body with the flat emitter under a snapshot: it owns the whole body or none of
 /// it, so a decline restores exactly what the shape-driven pipeline handed over. The frame keys are
 /// dropped as well, because a partial attempt may have registered them before it gave up.
@@ -5476,7 +5503,7 @@ fn flatCfgEmitPlan(
         }
         break :blk try frame.tupleType(gpa, pt);
     };
-    const frame_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(frame_ty)).toIntern());
+    const frame_ptr_ref = Air.internedToRef((try frameSlotPtrType(pt, frame_ty)).toIntern());
     const child_slot = if (frame.has_child) frame.childSlot() else 0;
     var writer = LowerWriter{ .sema = sema };
     var z_main: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -5542,7 +5569,10 @@ fn flatCfgEmitPlan(
         const inst_count: u32 = @intCast(sema.air_instructions.len);
         for (alloc_insts.items) |alloc_inst| {
             const slot_ptr = try writer.appendFieldPtr(
-                Air.internedToRef(dataOf(sema, alloc_inst).ty.toIntern()),
+                Air.internedToRef((try frameSlotPtrType(
+                    pt,
+                    dataOf(sema, alloc_inst).ty.childType(zcu),
+                )).toIntern()),
                 casted_idx.toRef(),
                 alloc_slot.get(alloc_inst).?,
             );
@@ -5622,7 +5652,7 @@ fn flatCfgEmitPlan(
             const slot = spill.slot_of.get(def).?;
             const def_ty = spill.ty_of.get(def).?;
             const slot_ptr = try writer.appendFieldPtr(
-                Air.internedToRef((try pt.singleMutPtrType(def_ty)).toIntern()),
+                Air.internedToRef((try frameSlotPtrType(pt, def_ty)).toIntern()),
                 casted_idx.toRef(),
                 slot,
             );
@@ -5667,7 +5697,7 @@ fn flatCfgEmitPlan(
         const slot = block_slot.get(block_inst).?;
         const block_ty = dataOf(sema, block_inst).ty_pl.ty.toType();
         const slot_ptr = try writer.appendFieldPtr(
-            Air.internedToRef((try pt.singleMutPtrType(block_ty)).toIntern()),
+            Air.internedToRef((try frameSlotPtrType(pt, block_ty)).toIntern()),
             casted_idx.toRef(),
             slot,
         );
@@ -5682,7 +5712,7 @@ fn flatCfgEmitPlan(
         const slot = station_slot.get(marker).?;
         const station_ty = marker_site.child_r_ty;
         const slot_ptr = try writer.appendFieldPtr(
-            Air.internedToRef((try pt.singleMutPtrType(station_ty)).toIntern()),
+            Air.internedToRef((try frameSlotPtrType(pt, station_ty)).toIntern()),
             casted_idx.toRef(),
             slot,
         );
@@ -5699,7 +5729,7 @@ fn flatCfgEmitPlan(
         const yield_ty = dataOf(sema, inst).ty_op.ty.toType();
         const slot = yield_slot.get(inst).?;
         const slot_ptr = try writer.appendFieldPtr(
-            Air.internedToRef((try pt.singleMutPtrType(yield_ty)).toIntern()),
+            Air.internedToRef((try frameSlotPtrType(pt, yield_ty)).toIntern()),
             casted_idx.toRef(),
             slot,
         );

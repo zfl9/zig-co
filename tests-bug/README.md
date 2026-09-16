@@ -85,9 +85,15 @@ The unreachable-tail slice graduated four more (2026-09-16 evening): `catch-errs
 `slice-fill-cross-suspend`, `taggedunion-local-cross`, `zcall-switch-enum-payload`. Each body ends
 in a terminal the flat emitter had refused to lay down (`unreach` after an arm that returns, the
 tail of a loop that cannot fall through), so the whole function fell back and the marker leaked.
-Inbox 10->6; the four left are `arraylist-local-cross`, `nested-spawn-two-level`,
-`vector-shuffle-splat` and the two registered keepers (`zfn-loop-spawn-pool`, G5;
-`cancel-defer-unwind`, G6).
+Inbox 10->6; the four left are `arraylist-local-cross`, `nested-spawn-two-level` and the two
+registered keepers (`zfn-loop-spawn-pool`, G5; `cancel-defer-unwind`, G6).
+
+The vector slice graduated one more (2026-09-16 night): `vector-shuffle-splat` (item 23). The ref
+walker now answers for `shuffle_one` / `shuffle_two`, whose mask is a u32 table and whose runtime
+operands follow it, and the frame slot pointers no longer claim the pointee alignment: the frame
+arrives as the byte slice `spawn_alloc` returned, so a `@Vector` slot was reached with aligned moves
+and faulted on the first shuffle. Unaligned slot pointers fix the vector case and the latent
+over-claim for every other slot type at the same time.
 
 The `try` slice graduated one more (2026-09-16 late): `arraylist-local-cross`. Air defines a try
 as a payload value plus an error road that always returns, and the backend used to lay that road
@@ -188,7 +194,7 @@ boundary turned into a shape queue, see the status block):
   stress-mix-everything string-slice-cross structarray-elem-cross taggedunion-local-cross
   zcall-as-if-cond zcall-in-loop zcall-switch-enum-payload zcall-switch-promote zfn-catch-cross-unwrap
   zfn-catch-var zfn-const-catch zfn-erru-nested zfn-print-multi
-- z_yield (1): vector-shuffle-splat
+- z_yield (1): (none - `vector-shuffle-splat` graduated 2026-09-16 night, item 23)
 
 `nested-spawn-two-level` root-causes in G5 (the drive layer cannot drive a z_fn child) and only
 shows this symptom first.

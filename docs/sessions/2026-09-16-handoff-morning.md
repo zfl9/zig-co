@@ -757,43 +757,47 @@ matrix **156/156** ✓；reject **37/37** + `gaps=0` + `audit 0 findings` ✓；
 
 ---
 
-## 26. dated 更新：**item 23 侦察（已回退 ✗，但负面结果已锐化 ✓）**（2026-09-16 夜，`/home/zfl9/zig-co`）
+## 26. dated 更新：**item 23 已关闭 ✅（向量槽对齐）**（2026-09-16 夜，`/home/zfl9/zig-co`）
 
-> 目标 = 唯一剩余的 decline `tests-bug/vector-shuffle-splat.zig` ✓。**结论：暂不落地 ✗**
-> （静默错码比响亮 decline 更坏 ✓）；但旧注释的归因被推翻并换成了更精确的现场 ✓。
+> 结论：`tests-bug/vector-shuffle-splat.zig` **PASS（49 ✓）** ✓ 并已**转正入 `tests/`** ✓。
+> 真因不是向量语义 ✗，而是**帧槽指针声明的对齐超出了运行期保证** ✗。
 
-### 26.1 做了什么 ✓
+### 26.1 真因 ✓
 
-1. 给 `RefWalker` 补上新式 tag 的两臂 ✓（旧注释写的 `.shuffle` **在当前 AIR 已不存在** ✗）：
-   `shuffle_one` / `shuffle_two` 的载荷 = `ty_pl.ty` 为结果向量型 ✓、`payload` 起 `mask_len = vectorLen` 个
-   **u32 mask 项**（`ShuffleOneMask`/`ShuffleTwoMask` ✓，**不是 Ref** ✓），紧接 1 / 2 个 runtime operand ref ✓；
-   掩码为 comptime 时项是 `.value(InternPool.Index)` 形式 ✓ ⇒ walker 只应触碰 operand 槽 ✓。
-2. 结果 ✗：该用例**不再 decline** ✓（`flat cfg emit bodies=1 sites=1` ✓）但**运行期 core dump** ✗
-   （General protection exception ✓）—— **精确复现**了旧注释的负面结论 ✓。
+* 帧是 `spawn_alloc`（= `a.alloc(u8, n)` ✓）给的 `[]u8` ✓ ⇒ **只有 1 字节对齐契约** ✓；
+  而帧槽指针沿用了 pointee 的自然对齐（向量 = 16 ✓）✗ ⇒ LLVM 发对齐指令 ✓ ⇒
+  缓冲区未落在 16 边界时 **General protection exception（“no address available”= 典型 misalign ✓）** ✗。
+* **关键漏点 = `alloc` 重写处的槽指针** ✓（`:5560` ✓）：它直接把 `alloc` 自己的 `*T` 当槽指针类型 ✓（对齐 = 16 ✗）⇒
+  向量 `load` 走对齐指令 ✗。AIR 里指针类型**只挂在 ref 上** ✓、使用处无类型约束 ✓ ⇒ 改成 `*align(1) T` 安全 ✓。
+* 定位路径 ✓：先试“帧槽指针 align(1)”（未含 `alloc` 重写 ✗）⇒ **崩溃不变** ✗；
+  再用**对照探针**（同形无 `@shuffle` ✓）证“向量槽跨挂起本身是好的” ✓ ⇒ 把嫌疑收窄到
+  **槽指针的对齐声明** ✓ ⇒ 补上 `alloc` 重写处后 **PASS** ✓。
+* 同时修正旧注释的错误归因 ✓：崩溃在 **`@shuffle` 首次执行时** ✓，与挂起无关 ✗。
 
-### 26.2 锐化后的现场（下次直接用 ✓）
+### 26.2 落地内容 ✓
 
-1. 崩溃点在 **`@shuffle` 那一行本身** ✓（第 13 行 ✓，**首次执行时**✗）—— 不是旧注释说的
-   “post-suspend 向量读” ✗；挂起根本没跑到 ✓。
-2. **对照探针（已删 ✗，结论在此 ✓）**：同形但**不含 `@shuffle`** 的向量局部量（`var v: @Vector(4,u32)`
-   + `_ = &v` + `@yield()` + `v[0]` ✓）**PASS** ✓ ⇒ “向量进帧槽跨挂起”本身是好的 ✓，
-   **故障是 shuffle 特有的** ✓（旧注释这一点是对的 ✓）。
-3. **对齐假说已试并否定 ✗**：帧是 `spawn_alloc`（= `a.alloc(u8, n)` ✓）给的 `[]u8` ✓ ⇒ 帧槽指针
-   其实只有 **1 字节对齐契约** ✗，而原码用 `singleMutPtrType(pointee)` ✓ 声明成 pointee 的自然对齐 ✗
-   （向量 = 16 ✓）⇒ 理论上 LLVM 会用对齐指令 ✓。我把 8 处帧槽指针换成 align(1)（新 helper
-   `frameSlotPtrType` ✓，用 `InternPool.Alignment.fromByteUnits(1)` ✓ —— 注意此处**不能**用
-   `std.builtin.Alignment` ✗：bootstrap 阶段的 builtin 没有该成员 ✗）→ **崩溃不变** ✗ ⇒ 不是（唯一）真因 ✓。
-   该项**未落地** ✗，但作为**候选清理**留下 ✓：它消除的是 latent UB ✓（f64 槽同理 ✓），需单独验证 ✓。
-4. 回退后源码与 `c1d8a977` **逐位相同** ✓（构建戳 `1567a06b…` 一致 ✓ ⇒ 已跑过的 451/156/37 全套网仍成立 ✓）。
+* `RefWalker` 新增 `shuffle_one` / `shuffle_two` 两臂 ✓（掩码 = `vectorLen` 个 u32 ✓，其后接 1 / 2 个 operand ref ✓；
+  掩码项不是 Ref ✓，故意不碰 ✓）。
+* 新增 `frameSlotPtrType(pt, pointee)` ✓（`InternPool.Alignment.fromByteUnits(1)` ✓；**不能**用
+  `std.builtin.Alignment` ✗ —— bootstrap 阶段的 builtin 没有它 ✗），接到**全部帧派生槽指针** ✓：
+  `blockPtr` ✓ / station 槽 ✓ / yield 槽 ✓ / 帧基指针 ✓ / `alloc` 重写槽 ✓ / spill 槽 ✓ / 参数槽（`appendParamLoad` ✓）。
+* 用例转正 ✓：`git mv tests-bug/vector-shuffle-splat.zig tests/vector-shuffle-splat.zig` ✓；
+  `tests-bug/README.md` 补一段 dated 记录 ✓、症状行更新 ✓。
 
-### 26.3 建议的下一步（item 23 ✓）
+### 26.3 验收 ✓（全套网）
 
-1. 用 `--verbose-llvm-ir` 对**单个用例**取 IR ✓（handoff §3.2 说它与 `--debug-log` 同用会互相吞 ✓，要分开 ✓），
-   看 `shufflevector` 的 **operand / mask 常量**是否与后端 `airShuffleOne` 预期一致 ✓；
-2. 重点看**掩码**：本例掩码是 **comptime-known** ✓ ⇒ 项全为 `.value(InternPool.Index)` ✓；
-   若 flat 的拷贝/重写把 `air_extra` 的 **payload 下标**移位 ✗（本 pass 会 append ✓），
-   掩码会指向错位数据 ✓ —— 这是首选嫌疑 ✓；
-3. 也可先做“**最小 shuffle**”探针（`@shuffle` 但不跨挂起 ✓）確認是否与挂起无关 ✓（本轮已证与挂起无关 ✓）。
+`tests/` **452/452** ✓（+1 转正 ✓）；矩阵 **156/156** ✓；reject **37/37** ✓ + annotation OK ✓ +
+`guards=30 covered=25 gaps=0` ✓ + `audit 0 findings (55 impure scopes)` ✓；`tests-bug/` **4**（1 pass / 2 reject / 1 runfail ✓）；
+`tests-probe/` 空 ✓。**flat decline 普查从“只剩 1 例”变为 0** ✓（唯一残留已关闭 ✓）。
+
+### 26.4 遗留与教训 ✓
+
+1. **教训（写进下次 ✓）**：AIR 的“指针类型只在 ref 上”意味着**重写时可自由降对齐** ✓；
+   而“帧派生指针”的对齐必须跟**运行期分配**一致 ✓ —— 任何从帧得来的指针都不应声称超过 1 ✓。
+2. **可跟进 ✓**：更根本的修法是让运行期按帧类型对齐分配帧 ✓（现在 `spawn_alloc` 只拿到尺寸 ✓，
+   对齐是 comptime 参数 ✗ ⇒ 需 Sema/pass 传递或改成单态化 helper ✓）；本轮先用 1 字节声明 ✓（正确 ✓，x86 无实际代价 ✓）。
+3. **流程提醒（自我记录 ✗）**：本轮又两次把不同类任务串在一条 bash ✓（ast-check+build ✓、bug+probe ✓）——
+   违反“一次 bash 一类事” ✗，后续严格分开 ✓。
 
 **形状 ✓**：每个 case 的区间是 `ranges: []const [2]Inst.Ref` ✓（`Air.zig` 的 `CaseIterator.next` ✓）——
 端点是**现成的 ref** ✓（不必 `internedToRef` ✓），且 Zig 要求区间端点为 comptime-known ✓ ⇒
