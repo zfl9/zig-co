@@ -518,6 +518,34 @@ probe 0 ✓；bug **6 → 5** ✓（`arraylist-local-cross` **毕业到 `tests/`
 **教训（新增 ✓）**：容器“原样保留 + 另发替身 + 改指使用者”可行且安全 ✓，
 而“就地改 Data 变体”会撞上按槽硬编码的读取者 ✗ —— 且这类读取者不止一个 ✗。
 
+## 18. 剩下的 `order-walk`（1 例）= `.dbg_inline_block`：语义对了，调试信息坏了 ✗
+
+**定位 ✓**：全量同轮日志里 `step=order-walk` 只剩 `tests/call-mod-cross.zig` 的 leaf（`bodies=2` ✓，
+其 `@call(.always_inline, pl, .{6})` ✓）。survey 把它表为 `inline_body` 槽 ✓，而 `FlatOrderWalk.walk` 与 `emitBody`
+**都没有 `.dbg_inline_block` 的 case** ✗ ⇒ 落到 `flatCfgContainerTag` 兜底 decline ✓。
+
+**尝试（已回退 ✗）**：按 `.block` 同形处理 ✓ —— walk `record` + 下潜 `inline_body` ✓；emitter 发 body + `after_label` join ✓；
+并把 `.dbg_inline_block` 加入 `value_blocks` ✓（`isValueCarrier` 是类型判定的 ✓，`br` 出走即写它的帧槽 ✓）。
+
+**结果 ✗**：`order-walk` **1→0** ✓、emits **778→782** ✓、rollbacks 5 不变 ✓，**但 1 例 REJECT** ✗：
+`call-mod-cross` 的 LLVM 模块被拒 ✓ —— `conflicting debug info for argument` ✓：
+`#dbg_declare(ptr %4, !48924, …)` 与另一个 `DILocalVariable(arg: 1, scope: …)` 冲突 ✓
+（`!48924 = DILocalVariable(name: "x", arg: 1, …)` = 内联函数 `pl(x: u32)` 的形参 ✓）⇒
+`warning: ignoring invalid debug info in BitcodeBuffer` → 目标文件未生成 ✗ → `Failed to parse bitcode` ✗。
+**根因（定位到入口，未细究到底 ✓）**：后端的**内联作用域与形参编号是在 `airDbgInlineBlock` 里设的** ✓
+（`codegen/llvm.zig:7351` → `lowerBlock(inst, func, body)` → `genBodyDebugScope(maybe_inline_func, …)` ✓，
+并 `arg_inline_index = 0` ✓），**而 flat 自己把 body 铺下来了 ✗、从未进那个入口** ✗ ⇒
+内联函数的形参调试变量被按外层作用域编号 ✓ → 冲突 ✓。
+（附带观察 ✓：flat 本来就跳过 `.dbg_var_val/.dbg_var_ptr` 与 `.arg` ✓，且 rollbacks 未增 ✓ ⇒
+内联 body 的**值流是好的 ✓**，坏的只是调试信息 ✓。）
+
+**下次入口建议 ✓**：先用 `-femit-llvm-ir` / `--verbose-air` 把该函数的发射结果抄下来 ✓，
+确认重复的 `arg: 1` 变量到底由谁产生 ✓（本轮未能确定 ✗ —— flat 既然跳过 dbg 指令 ✓，就很可能是
+内联 body 的调试作用域/参数记录需要与 block 指令配对 ✓）；再决定是“发射 block 指令本身、不自己铺 body”（
+—— 但若内联体含 station ✗ 这条又会变成 `try` 那种“原样保留”陷阱 ✗）还是“为内联 body 抑制调试产物 ✓”。
+**当前状态 ✓**：已完全回退 ✓（`git checkout --` ✓），重建指纹 `facad3a8…` ✓ 与提交态逐字节一致 ✓，
+tests **451/451** ✓（无需重跑 ✓，指纹即身份 ✓）。
+
 **本切片后的剩余 decline（同轮 census ✓，供下一片取用 ✓）**：`order-walk` **1** ✓、
 `emit-verify-place` **5** ✓、`emit-verify-operand` **5** ✓、`body-walk` **3** ✓、`body-walk-no-join` **2** ✓、
 `body-walk-switch-range` **1** ✓、`emit-verify-dominance` **5**（store/mul_safe/cmp_neq/call/aggregate_init 各 1 ✓）。
