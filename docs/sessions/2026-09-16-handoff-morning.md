@@ -722,6 +722,8 @@ matrix **156/156** ✓；reject **37/37** + `gaps=0` + `audit 0 findings` ✓；
 | `z_lower.zig` | **15784 → 5780 行** ✓（`1 file changed, 528 insertions(+), 10532 deletions(-)` ✓） |
 | 二进制 | **76,817,400 → 74,937,056 B** ✓（−1.9 MB ✓） |
 | `tests/` Debug | **451/451** ✓ |
+| `tests/` ReleaseFast（里程碑 ✓ `-OReleaseFast` ✓） | **451/451** ✓ |
+| 同轮 census（ReleaseFast ✓） | `emits 790` ✓ / `dangling 0` ✓ / `declines 0` ✓ —— 与退役前**逐项一致** ✓ |
 | shape matrix | **156/156** ✓ |
 | `tests-reject/` | **37/37** ✓ + annotation OK ✓ + `guards=30 covered=25 gaps=0` ✓ + `audit 0 findings (55 impure scopes)` ✓ |
 | `tests-bug/` | **1 pass / 3 reject / 1 runfail** ✓（与退役前逐格一致 ✓） |
