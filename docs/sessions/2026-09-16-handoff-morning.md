@@ -342,3 +342,40 @@ git push -u origin wip-drain-bisect wip-drain-crash wip-drain-snapshot   # 恢�
   dominance tag=call` ✓（引用了一个不在 body 内的 `z_call` ref ✓）。经查与本切片无关 ✓
   （无站函数上 `child_ty_max` 新旧计算等价 ✓；leaf 已由既存 L2c 路由覆盖 ✓），且 `assertLowered` 把它优雅
   兜住 ✓（回退旧路 ✓、用例仍绿 ✓）。价值：可能是 verifier 的**假阳性**或 leaf 侧一处遗留 ✗ ⇒ 后续单独查。
+
+## 13. dated 更新：`@task()` 进 flat 路 + 命名订正（2026-09-16 下午，`/root/zig-co`）
+
+§12 末尾点名的下一片（`station-arg` ✓）**未先做** ✗：改做更小的 `z_task`（7 例 ✓，同一族里最容易 ✓，
+它是“站前取标记 ⇒ 跨挂起分析报 marker”的问题 ✓，而 `station-arg` 需要改 walker + 发射器的实参来源 ✓）。
+
+* **做法** ✓：flat 面在**站点解码前**把 `@task()` 标记原地重写为 `bitcast(task_arg)` ✓
+  （`task_arg` = 已解析出的隐藏任务形参 ✓，与 `lowerLeaf` / `plantPrepare` **同一改法** ✓）⇒ 走查器按普通值发射 ✓、
+  跨段分析按普通值看待 ✓。`collectBodyTagged` 本就递归 ✓（block/loop/cond_br/try/switch ✓）⇒ 嵌套臂内也覆盖 ✓
+  （`cancel-basic` 那类形状因此也一起进 flat ✓）。
+* **验收** ✓：tests **435→436** ✓、矩阵 **156/156** ✓、reject 37/37 ✓ + `gaps=0` ✓ + audit `0 findings` ✓、
+  probe 0 例 ✓、bug **21→20** ✓（`1 pass + 18 reject + 1 runfail` ✓）。
+* **census** ✓：`flat cfg emit` **650→658** ✓、`z_task` decline **7→0** ✓；余下 = `station-arg` 34、`unreach` 34、
+  `order-walk` 20、`switch-range` 1 ✓。
+* **度量口径订正 ⚠️（重要 ✓）**：`flat cfg emit` 日志**先于** `assertLowered` ⇒ **被回滚的尝试也算进 emit 计数** ✗；
+  所以历次记录的“`flat cfg emit` N”是**上界** ✗，诚实口径 = `emits − “zassert: dangling operand”` ✓
+  （本轮 658−2 = 656 ✓）。当前回滚 2 例：`net-epoll-fanout`（§12 已记 ✓）、`task-pointer`（本轮**新暴露** ✓：
+  原先它在 `z_task` 处**干净下降** ✓，现在会先发射再被 `assertLowered` 回滚 ✓，卡在 `emit-verify-* tag=aggregate_init` ✓）。
+  `task-pointer` 的**行为仍正确** ✓（回退旧路 ✓、用例绿 ✓），只是多一次无用尝试 ✗ ⇒ 可作后续小切口 ✓。
+* **verifier 诊断有假阳性 ✗**：`emit-verify-*` 报出的候选 ref 是**从 0 开始扫、首个匹配即 break** ✓，而
+  `def_pos=56` = `body.len` ⇒ 实际是**不在 body 内**的假阳性 ✓；真正的不可见操作数反而没被报出 ✗。
+  修法（未做）：让候选反查排除“index 出现在非 ref 位置”的误配 ✓，或直接报“未找到” ✓。
+* **用例缺陷（非编译器回归 ✓）**：`cancel-in-loop` 放宽后可编译 ⇒ 它用 `rt.state.done` 在 `.canceled` 激活时读
+  **非活动 union 字段** ✗（Debug panic ✓、rc=134 ✓）。spec 5.5.4 = 站 done 路查 cancel 并切断体尾 ✓ ⇒
+  终态是 `.canceled`、返回值按设计丢弃 ✓；已按 `tests/cancel-basic.zig` 已钉口径做**最小**修复（只钉 `.canceled` ✓，
+  **不**新造数值期望 ✗）并毕业 ✓。同一缺陷类在 `zfn-erru-cancel` 已出现过 ✓ ⇒ 记入 `tests-bug/README.md` ✓。
+* **命名订正 ✓**（用户裁定：`xxxOf` 只能是取值语义 ✓）：`setTagOf`（纯 setter ✗）→ `setTag` ✓；
+  `fieldPayloadOf`（名为查询却 `addExtra` 写共享 `air_extra` ✗）→ `appendFieldPayload` ✓；其余 `*Of` 复核后
+  **保留** ✓ —— `dataPtrOf`/`tagOf`/`dataOf` 均是取值（或取指针 ✓），`regionPatchOf` 是 caller 传入集合的
+  get-or-create ✓，`catchJoinStationOf`/`earlyRetOf`/`loopSiteOf`/`switchSiteOf` 只改自己返回的局部结构 ✓。
+  文档里的旧名出现在 dated 快照中 ✓ ⇒ 按纪律**不回改** ✓。
+* **下一片（按 census 性价比 ✓）**：① `station-arg` 34 ✓（勘察已定 ✓：`RefWalker` 的 `.@"z_call"` 分支
+  只走内层 `call` 的 ref ✗，**没进展**内层 call 的**实参表** ✗；`flatCfgPlaceReads` 会同步 `site.args` ✓ 但
+  **spill 重写块不同步** ✗；目标是让 walker 进实参表（唯一真相源 ✓）并让 `emitStation` 从**活 AIR** 读实参 ✓，
+  然后删掉 plan 期的 `station-arg` 门 ✓；`emitBody` 在 tag 分派**前**就发 `use_loads` ✓ ⇒ 跨段值作实参在机制上可行 ✓）；
+  ② `unreach` 34 ✓（需要定终结指令语义 ✓，候选 `z_br(exit_id)` ✓）；③ `order-walk` 20 ✓（是**发射器**不支持的
+  容器 tag ✓，与 `body-walk-tag` **互补** ✓，**不是**镜像缺口 ✓）；④ `switch-range` 1 ✓。

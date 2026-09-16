@@ -104,6 +104,26 @@
   另注 ✓：`net-epoll-fanout` 的 void leaf 上有一例**既存**的 verifier decline ✓（`emit-verify-place`/`-operand`/
   `-dominance tag=call` ✓，引用了 body 外的 `z_call` ref ✓）——与本次改动无关 ✓（无站函数上 `child_ty_max` 新旧等价 ✓），
   被 `assertLowered` 安全网优雅兜住 ✓ ⇒ 待单独探查 ✓。
+  **②⁺ `z_task`（`@task()` 读取）已落地 ✅（2026-09-16 下午）**：flat 面在**站点解码前**把标记原地重写为
+  `bitcast(task_arg)` ✓（actor ABI 的隐藏任务参数 ✓，与 leaf / comp plant 同一改法 ✓）⇒ 跨挂起分析把它当**普通值** ✓；
+  `collectBodyTagged` 本就递归（block/loop/cond_br/try/switch ✓）⇒ 嵌套臂内的 `@task()` 一并覆盖 ✓。
+  验收：tests **435→436** ✓（`cancel-in-loop` 从 bug 池毕业 ✓）、矩阵 **156/156** ✓、reject 37/37 ✓ + `gaps=0` ✓ +
+  audit `0 findings` ✓、probe 0 例 ✓、bug **21→20** ✓（`1 pass + 18 reject + 1 runfail` ✓）。
+  census ✓：`flat cfg emit` **650→658** ✓、`z_task` decline **7→0** ✓；余下 = `station-arg` 34、`unreach` 34、
+  `order-walk` 20、`switch-range` 1、verifier 4（2 例）✓。
+  **度量口径订正 ⚠️**：`flat cfg emit` 日志**先于** `assertLowered` ⇒ 被回滚的尝试也计入 ✓ ⇒ 该计数是**上界** ✓；
+  诚实口径 = `emits − “zassert: dangling operand”`（本轮 658−2=656 ✓）。当前回滚 2 例：`net-epoll-fanout`（既存 ✓）
+  与 `task-pointer`（本轮**新暴露** ✓：原在 `z_task` 处干净下降 ✓，现先发射再回滚 ✓，卡在 `emit-verify-* tag=aggregate_init` ✓，
+  **行为仍正确** ✓，仅多一次无用尝试 ✓）。另：verifier 的候选反查会**误指** ✗（`def_pos=56` = 不在 body 内
+  ⇒ 首个匹配候选是假阳性 ✓，首个匹配即 `break` ✓），真实不可见操作数反而未被报出 ✗ ⇒ 诊断待改 ✓。
+  **用例缺陷（非编译器回归）✓**：`cancel-in-loop` 放宽后可编译 ⇒ 其 `rt.state.done` 在 `.canceled` 激活时读**非活动
+  union 字段** ✗（Debug panic ✓，rc=134 ✓）。spec 5.5.4 规定站 done 路查 cancel 并切断体尾 ✓ ⇒ 终态 `.canceled`、
+  返回值按设计丢弃 ✓；按 `cancel-basic.zig` 已钉口径做**最小**修复（只钉 `.canceled` ✓，不新造数值期望 ✗）并毕业 ✓；
+  用例主体（`@task().canceling` 置于 loop 内 `z_call` 之后）**保持不变** ✓。
+  命名订正 ✓（用户裁定 `xxxOf` 只能是取值语义 ✓）：`setTagOf`（纯 setter ✗）→ `setTag` ✓；
+  `fieldPayloadOf`（名为查询却 `addExtra` 写共享 `air_extra` ✗）→ `appendFieldPayload` ✓；其余 `*Of` 复核为
+  getter 或仅改局部结构 ✓（`regionPatchOf` 是 caller 传入集合的 get-or-create ✓，`catchJoinStationOf`/`earlyRetOf`
+  只改局部 ✓），**保**留 ✓；docs 内旧名出现在 dated 快照中 ✓ ⇒ 按纪律不回改 ✓。
 * **待用户定夺** ✗：carriers 是否进 frame schema ✓；字段序是否可归一 ✓（见 `flat-cfg-spike.md` §1.8 ✓）。
 
 ### 0.1 `tests/`（424 例，forward，双模式全绿）
