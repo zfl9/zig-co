@@ -13786,6 +13786,13 @@ const FlatOrderWalk = struct {
                     const child = self.childBodyId(inst, .block_body) orelse return false;
                     if (!try self.walk(child)) return false;
                 },
+                .dbg_inline_block => {
+                    // An inlined call is a block whose body carries the inline debug scope: lay
+                    // the body down here and let it hand control back through the same join.
+                    try self.record(inst);
+                    const child = self.childBodyId(inst, .inline_body) orelse return false;
+                    if (!try self.walk(child)) return false;
+                },
                 .loop => {
                     try self.record(inst);
                     const child = self.childBodyId(inst, .loop_body) orelse return false;
@@ -14519,8 +14526,11 @@ const FlatCfgEmitter = struct {
             switch (tagOf(self.sema, inst)) {
                 .arg => {},
                 // A debug record that names a value has no code and would dangle once the
-                // container that produced the value is flattened away.
-                .dbg_var_val, .dbg_var_ptr => {},
+                // container that produced the value is flattened away. An inlined call's
+                // parameter record belongs to the inline scope the backend opens around the
+                // body, which the flat walk never enters, so laying it down here would claim an
+                // argument number in the enclosing scope.
+                .dbg_var_val, .dbg_var_ptr, .dbg_arg_inline => {},
                 .dbg_stmt, .dbg_empty_stmt => {
                     try self.body.append(self.gpa, inst);
                 },
@@ -14538,6 +14548,18 @@ const FlatCfgEmitter = struct {
                     };
                     if (!try self.emitBody(child_id, block_join)) return false;
                     try self.emitLabel(block_join);
+                },
+                .dbg_inline_block => {
+                    const child_id = self.childBodyId(inst, .inline_body) orelse {
+                        log.debug("flat cfg decline step=body-walk-inline-body", .{});
+                        return false;
+                    };
+                    const inline_join = self.plan.after_label.get(inst) orelse {
+                        log.debug("flat cfg decline step=body-walk-inline-join", .{});
+                        return false;
+                    };
+                    if (!try self.emitBody(child_id, inline_join)) return false;
+                    try self.emitLabel(inline_join);
                 },
                 .cond_br => {
                     const then_id = self.childBodyId(inst, .then_body) orelse {
@@ -15303,9 +15325,13 @@ fn flatCfgEmitPlan(
             while (member_cursor.next()) |inst| {
                 const tag = tagOf(sema, inst);
                 // A loop that produces a value delivers it through the `br` that breaks out,
-                // exactly as a `block` delivers its own. A `noreturn` container never breaks
+                // exactly as a `block` delivers its own, and an inlined call's body is a block
+                // in every way that matters here. A `noreturn` container never breaks
                 // out, so it holds no storage at all.
-                if (tag != .block and tag != .loop) continue;
+                switch (tag) {
+                    .block, .loop, .dbg_inline_block => {},
+                    else => continue,
+                }
                 const block_ty = dataOf(sema, inst).ty_pl.ty.toType().toIntern();
                 if (block_ty == .void_type or block_ty == .noreturn_type) continue;
                 try value_blocks.append(gpa, inst);
