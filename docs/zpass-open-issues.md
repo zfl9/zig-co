@@ -50,7 +50,12 @@
   comp 强制回卷，**规格如此** ✓；loop/if/switch 内站点、loop 体作用域 defer、多级链（含错误联合链）**已被探针 pin 实测覆盖** ✓
   （`tests/cancel-{loop-station,switch-station,arm-station,scoped-defer,chain-cascade,chain-errunion}` ✓ 加
   `cancel-no-tail-effects` ✓ —— 后者断言：回卷确实发生 ✓、**callee 返回后任何代码不得执行** ✓、**不得读取未写入的 result** ✓）。
-  **函数末 drain（阶段 3）暂无复现形状** ✓ ⇒ 待给定形状或关闭 ✓。水线更新：tests **466/466** ✓（+7 pin ✓）、
+  **函数末 drain（阶段 3）暂无复现形状** ✓ ⇒ 待给定形状或关闭 ✓。
+  **新发现（2026-09-17 晚 ✓）**：对**已终态**（`.done`）任务调 `@cancel` ⇒ **`reached unreachable code` 崩进程** ✗
+  （复现 `tests-probe/cancel-driver-comp.zig` ✓；现场：`@spawn` 返回时任务已 `.done` ✓、`defer=1 tail=1` ✓）。
+  根因定形 ✓：**actor 除了 `z_call` 没有挂起点** ✗ ⇒ 驱动型 comp（忙等 `@resume` 子任务 ✓）**从不挂起** ✓、
+  在 spawn 的那次初始调用里就跑完 ✓ ⇒ “取消 vs 已完成”竞态（调度器常见 ✓）直接撞 `unreachable` ✗。
+  待裁定 ✓：`@cancel` 对终态应为**定义好的 no-op** ✓ 还是**报错** ✓（spec §5.5 只定义了 flag 幂等 ✓，未定终态 ✓）。水线更新：tests **466/466** ✓（+7 pin ✓）、
   矩阵 156/156 ✓、reject 37/37 + `gaps=0` + `audit 0 findings` ✓。
   详见 `docs/sessions/2026-09-17-cancel-drain-landing.md` ✓。
 * **现状（2026-09-17 凌晨 ✓ **通宵清池 ✓**）**：池子 **3 → 1** ✓ —— `labeled-block-break-zcall` ✓、
