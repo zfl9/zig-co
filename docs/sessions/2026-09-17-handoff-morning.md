@@ -23,7 +23,7 @@
 ```sh
 # 1) 同步并确认基线（公司机器路径：/root/zig-co）
 cd /root/zig-co
-git fetch origin && git log --oneline -1          # 期望：167d9ed9
+git fetch origin && git log --oneline -1          # 期望：dbc1096c（本交接文档）或其后的 master；代码基线 = 167d9ed9
 git status --short                                 # 期望：空
 
 # 2) 必须重建（家里机器改了编译器源码 ⇒ 二进制必须重编，否则 stale 守卫会拒跑）
