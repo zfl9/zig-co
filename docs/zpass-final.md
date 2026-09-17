@@ -51,7 +51,8 @@ z_fn name(params) T { body }
   spawn 分配式），声明时就要定下 ⇒ **推断错误集（`!T`）不支持（编译错）**；把错误集写出来即可
   （`error{OutOfMemory}!u32`、`anyerror!void`）。原因：推断集要等**函数体分析完**才 resolve，而 `@spawn`
   点在取 R 时还拿不到；若为它逼出体分析，自 spawn（z_fn 内 spawn 自己）会形成「求 R → 逼自己的体 →
-  再求 R」的死锁。实现计划与风险见台账 `docs/zpass-open-issues.md` item 21。
+  再求 R」的死锁。实现计划与风险见台账 `docs/zpass-open-issues.md`
+中“z_fn 推断错误集（`!T`）仍未支持”一条。
 - 分类约束（z 元素间）：
   - **compositor**：含 `z_call`（无 `@yield`）
   - **leaf**：含 `@yield`（无 `z_call`）
@@ -111,18 +112,18 @@ pub const ztask_meta = struct {
 
 ```zig
 Frame(f) = {
-    pc: u32,   // 程序计数器：相对 &base 的 label 偏移（base+offset 计算 goto，见 R5）
+    pc: u32,   // 程序计数器：相对 &base 的 label 偏移（base+offset 计算 goto，见下文 dispatch-v3 条）
                // 首入 = 0（= &base，函数首 label，合法首入口非哨兵），
                // @yield 后 = 恢复点 label 偏移（&&label - &&base，actor 内计算）
                // 全程无分支：入口恒 indirect_jump(base + pc)
     params,    // user params 槽（首入一次性 store）
     locals,    // 跨挂起局部变量槽（spill）
     promotes,  // 提升变量槽（§4 决策，地址跨 suspend 的 alloc 本体进帧；待实施，实施前无此分区）
-    children,  // z_call 子帧逻辑 union 单槽（帧内联，无动态分配；旧案 T6 `91dbed5c`：单字段 =
+    children,  // z_call 子帧逻辑 union 单槽（帧内联，无动态分配；旧案提交 `91dbed5c`：单字段 =
               // max child frame（abiSize 最大，tie 取 abiAlign 最大），站点内 bitcast 到各自 callee
               // 帧型（LLVM 零指令）；顺序 z_call 同时至多一子活跃；对齐 z_task _z_subtask_u）
 };
-// 无 result 字段！结果由发起者提供的 result 指针承接（见 §5.2/R4）
+// 无 result 字段！结果由发起者提供的 result 指针承接（见 §5.2 与 result 指针模型条）
 ```
 
 ### 4. Lowering 模型（z_lower.zig pass 核心）
@@ -168,11 +169,11 @@ Frame(f) = {
    `return .done`，result_ptr 处**不 store**——此时 z_call 表达式值为 undef，
    caller 不得读取（正确写法：查 canceling 后直接上浮，或任其逐级回卷）。
    子帧无合成析构：回卷即逐级 `return .done`，每级的 `defer` 自然执行——
-   **用户 `defer` 就是子帧析构机制**（§7 R2）；leaf cancel 分支不得返回需析构的 result
+   **用户 `defer` 就是子帧析构机制**（见 §7 与“z_call 展开 + cancel 回卷”条）；leaf cancel 分支不得返回需析构的 result
    （注·与 z_task 对等性：`z_call` 宏 = [placement-new 子（标定后故首入一次）＋label＋重调＋
    子 done 显式析构＋`is_canceled → return`（≈§5.5.4 done-case 检查）]；差异仅两项语言层：
    (i) args 一次 vs 重传（上）；(ii) 析构由 defer 代（Zig 无构造语义，释放点一致）。
-   dispatch/label/cancel/children-union 逐字同构（union 旧案 T6 `91dbed5c`）。）
+   dispatch/label/cancel/children-union 逐字同构（union 旧案提交 `91dbed5c`）。）
 
 #### 5.3 leaf 的 @yield 展开
 1. 存自己 frame.pc = 恢复点偏移（&&label − &&base，actor 内计算）
@@ -182,7 +183,7 @@ Frame(f) = {
 #### 5.4 @resume(t, arg)
 1. store arg → task.state = .resuming(arg)
 2. 经 `t.entry` 间接 call root actor（§3 决策，2026-09-13 已实施）→ 入口 dispatch（root frame.pc）→ 从恢复点继续
-   - 沿 z_call 链**递归下潜**（root→L1→L2→…→leaf，每级 actor 自己 dispatch 自己的 frame.pc）
+   - 沿 z_call 链**递归下潜**（root→一层→二层→…→leaf，每级 actor 自己 dispatch 自己的 frame.pc）
    - 最终到上次 @yield 的 leaf 恢复点 → @yield 醒来消费 arg → .running → 继续
    - leaf 再 @yield → .yielded 上浮；或 return .done → 逐级上浮
 3. actor 最终返回：
@@ -265,7 +266,7 @@ Frame(f) = {
 
 ### 8. 工程纪律（2026-09-04 定案）
 
-> 与 `docs/conventions.md §7` 同源，语义侧重申分工边界。本次 `15a2fd51→8b1d18c6 36 files 1522+` 实证已达最优形态，后续 `L1a/L1b/L2` 延续此纪律。
+> 与 `docs/conventions.md §7` 同源，语义侧重申分工边界。本次 `15a2fd51→8b1d18c6 36 files 1522+` 实证已达最优形态，后续的发射端切片延续此纪律。
 
 **分工**：`Sema` 只发类型正确的 `AIR` 标记（`z_call/z_yield/z_spawn/z_resume/z_cancel/z_task` + `z_blockaddr/z_indirectbr` 由 `z_lower` 合成），`frame` 布局/`spill`/`dispatch`/`driver` 全在 `src/z_lower.zig` 单 `pass` 闭环；`Sema` 不展开控制流、不定帧版式。
 
@@ -277,13 +278,13 @@ Frame(f) = {
 
 ## 2. keep-body：split-in-place 替代 flatten（2026-09-05 定案）
 
-> L1a 的 flatten（entry＋chunks 打散重排）定性为**走偏的中间态**，作废。
+> 早期 flatten 方案（entry＋chunks 打散重排）定性为**走偏的中间态**，作废。
 > spec 自始就是 keep-body 语义（§1 §4／§1 §5 只讲 indirectbr＋恢复点，从无 chunk 概念）——
 > flatten 是实现走偏，**本决策零 spec 补丁**（除 §1 内已标"前瞻/决策"处）。
 
 ### 1. 动因
 
-- computed-goto（dispatch-v3，R5）设计的本意即 Duff's-device 式：body 原样保留＋labels＋入口跳入
+- computed-goto（dispatch-v3）设计的本意即 Duff's-device 式：body 原样保留＋labels＋入口跳入
  （`~/ztask/src/z_task.hpp` 核心语义优势）。
 - deny-list（`z_lower.zig:219` "嵌套体破坏扁平 chunk 分配"）自证：门限是为 flatten 实现服务的，
   不是设计使然。flatten 与 dispatch-v3 自相矛盾。
@@ -475,12 +476,12 @@ spill 拷的是地址，地址指向的栈内存在 suspend 点后失效——"�
 
 ### 5.1 定案顺序（用户确认 2026-09-05，关账）
 
-0. 边界普查（含 panic 行为一致探针）——地图先行，零风险；`tests/` 321 资产即形状库，普查 = P1-6 前置侦察
+0. 边界普查（含 panic 行为一致探针）——地图先行，零风险；`tests/` 321 资产即形状库，普查 = phase-1 第 6 项的前置侦察
 1. split-in-place＋spill 数据流（支配自算；§2 §4 完整规则，一次写对＋组合矩阵）
 2. drive 泛化（Task.entry：spawn 写＋drive 读＋Sema 写门；§3 实施清单）
 3. pointer promotion（提升集＋alloc 本体改写；§4 实施清单）
 4. 窄拒绝门＋失败模式审计（§2 §6 清单，每条 clean error＋探针钉死，零静默错）
-5. 321 tests 复活（P1-6）＋探针转正（P2-8）
+5. 321 tests 复活（phase-1 第 6 项）＋探针转正（phase-2 第 8 项）
 6. spec 补丁核对（§1 内 entry/promotes 前瞻行转正；keep-body 零补丁）＋新版式/tag 常量审计
 7. 验收：零拒绝（窄清单除外）＋Debug/ReleaseFast 双模式行为一致 → 出厂
 8. phase-2 性能专题（IR 指令会计验收＋spill/promote 精度收紧；phase-1 保守正确优先。
