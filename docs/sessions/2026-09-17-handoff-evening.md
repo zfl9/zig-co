@@ -196,3 +196,57 @@ ZIG_CO_ZFLAGS="--debug-log z_lower"   # 看弃权原因（需 enable_debug_exten
 * **待办 B（函数末 drain ✓）**：仍是**防御性补齐** ✓ —— 本轮仍未造出失败形状 ✗（§3 的场景已被裁定为误用 ✓）。
 * **B3/B4** ✓、**A1（条件站族 ✓ 已裁定 ✓）**、**C1+A2（按需 spill ≡ 非标量跨挂起 ✓）** 见 `docs/zpass-roadmap.md` §4 ✓。
 
+---
+
+## 8. 第二轮落地记录（2026-09-17 夜续，家里机器 ✓）
+
+### 8.1 做了什么 ✓
+* **ReleaseFast 里程碑 ✓**：B1 落地后立即跑 `ZIG_CO_ZFLAGS=-OReleaseFast ./work/run-tests.sh` ⇒ **468/468** ✓
+  （AIR 合成属高危类 ✗，双模式各证一次 ✓）。
+* **B4 / item 10 定论 ✓**：台账 item 10 已记“item 12 清掉后全量 ReleaseFast 已无此崩 ✓ + 已加纵深防御” ✓ ——
+  路线图原行是**陈旧误读** ✗（已就地更正 + 勘误入 `docs/zpass-roadmap.md` §7 ✓）。
+* **item 24 尾巴 `error_union` 值跨挂起 ⇒ 已落地 ✅** ✓：现行实现只剩**一道**白名单
+  （`flatCfgSpillAnalyze` 的 `switch (def_ty.zigTypeTag)` ✓，本轮在 `z_lower.zig:3974` ✓；台账施工图里的
+  `leafNarrowGate`/`spill_ty_of` 属旧架构 ✗、已被 L2d 退役 ✓）⇒ 加 `.error_union` 一 token ✓，**下游零改动** ✓
+  （帧槽类型取值自身类型 ✓）。钉子 4 条 ✓：`tests/erru-{value,error,aggregate,station}-cross.zig` ✓
+  （成功半边 ✓ / 错误半边 ✓ / 聚合载荷 ✓ / **comp 站点路** ✓ —— 已毕业同族例全是叶子侧 ✗）。
+  水线：tests **472/472** ✓（Debug + **ReleaseFast 各一次** ✓）、矩阵 156/156 ✓、reject 37/37 + 三道门 ✓。
+* **路线图勘误 ✓**：A1（本行原写“方案 A 已裁定”✗ ⇒ 实为**待拍板 A/B** ✗）、A2（原写 NYI ✗ ⇒ ①②已实施 ✓）、
+  B4（原写“台账未标已修”✗）⇒ 三行就地更正 + §7 勘误段 ✓。
+
+### 8.2 接力卡：B2 函数末关卡 / drain（用户点名 ✓、设计已定 ✓、就差施工 ✗）
+
+**前置发现（本轮侦察，必须先解决 ✗）**：排水记录的主键是 `ZDrainKey{func, site}` ✓，而 site 锚来自
+`sema.z_last_zcall`（由 `zirZCall` 尾部设 ✓、由 `zirZDeferDrain` 消费 ✓）。**函数末那条排水没有站点** ✗ ——
+若沿用现机制，它会**复用最后一个站点留下的陈旧锚** ⇒ `z_drain_ranges.put` **覆盖那个站点的排水记录** ✗✗（静默 ✗）。
+两条可选路：
+* **(a) 载荷加一个区分字段**（`.z_defer_drain = {index, len, is_fn_end}` ✓）：不是新 tag、不是新 `FieldEnum`
+  成员 ✓（两表锁步不受影响 ✓），但要同步 `Zir.zig` 的载荷结构与打印臂 ✓（`Zir.zig:4858` ✓）与 `print_zir.zig` ✓。**推荐** ✓（显式优于隐式 ✓）。
+* **(b) 消费即清零**：`zirZDeferDrain` 用完把 `z_last_zcall` 置回 `.none` ✓，把 `.none` 当“函数末”锚 ✓。
+  改动更小 ✓，但要论证“站点没有 marker（无存活 defer ⇒ AstGen 早退 ✓）时不会留下陈旧锚” ✗ ⇒ 需保证
+  `zirZCall` 之后一定有一次消费 ✗（现在**不是** ✓：无存活 defer 的站点不发 marker ✗）⇒ 选 (b) 需额外改动 ✓。
+
+**施工点（其余机制已全部就位 ✓）**：
+1. **AstGen** ✓：新增 `zEmitFnDrain`（照拄 `zEmitSiteDrain` ✓，`AstGen.zig:10418` ✓）：在 **z_fn 体末尾**调
+   `genDefers(&drain_gz, &fn_gz.base, <体顶层 scope>, .normal_only)` ✓ —— 此处嵌套作用域**已退出** ✓ ⇒
+   天然“只收函数直接作用域的存活 defer” ✓（正是 §4 要的集合 ✓）；链空⇒零发射 ✓；非空⇒拼进 `extra` +
+   用**调用方自己的 `gz`** 在子块 unstack **之后**发 marker ✓（两个坑照拄 ✓）。
+2. **Sema** ✓：`zirZDeferDrain`（`Sema.zig:7195` ✓）按上面 (a)/(b) 区分锚点 ✓。
+3. **发射器** ✓：`flatCfgEmitPlan` 的退休尾巴（`emitBody(0, null)` 之后拼的那段 ✓）**入口**插：
+   `end_guard: = load(task.canceling); z_condbr(cancel, drain_label, retire)` ✓；
+   `drain_label: emitBody(fn_drain_body_id, self.done_id)` ✓（复用现有 `emitBody(id, ret_label)` ✓ ——
+   排水体已经是**一等 body** ✓：`.drain_body` slot ✓ + `drain_body_base + i` ✓ + `FlatOrderWalk.walk` ✓）。
+4. **标签分层（最容易错的 ✓）**：站点排水的出口**保持**指向 `self.done_id`（最终 `.done` 标签 ✓）⇒
+   天然落在“函数末关卡**之后**” ✓；**不得**改成指向退休入口 ✗（否则站点已排过的水会再排一遍 ✗ ⇒ defer 双跑 ✗）。
+5. **门** ✗：只为**能被取消切断的体**发 marker（comp + actor ✓）；**叶子不发** ✗ —— 叶子协作式 ✓、defer 已在
+   正常返回路上内联跑过 ✓ ⇒ 再排水 = 双跑 ✗。
+
+**验收** ✓：① 未取消路径**逐字节不变** ✓（472/472 + 矩阵 156/156 保持 ✓）；② **故障注入**验证标签分层 ✓
+（临时把站点排水出口指到函数末关卡**入口** ⇒ **必须观察到 defer 跑两遍** ✓ 才算注入有效 ✓；验完回退重建 ✓）；
+③ 若能造出真实形状 ⇒ **先写 pin 看它红不红** ✓ 再动手 ✓；④ 全量 + 矩阵 + reject + **ReleaseFast** ✓、独立提交 + push ✓。
+
+**纪律** ✓：`z_defer_drain` 两表锁步 ✓（`check-zir-data-lockstep.py` ✓）；改 `lib/std/zig/Zir.zig` ⇒
+**清空全部 Zig 缓存** ✓（`~/.cache/zig` + 项目 `zig-cache`/`.zig-cache` ✓）—— 这是本仓最阴的一类坑 ✗；
+`--full` 重建 ✓；一次 bash 一种任务 ✓。
+
+

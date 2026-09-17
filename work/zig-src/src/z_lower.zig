@@ -3974,6 +3974,12 @@ fn flatCfgSpillAnalyze(
         switch (def_ty.zigTypeTag(zcu)) {
             .int, .float, .comptime_int, .comptime_float, .bool, .@"enum", .error_set,
             .pointer, .optional, .@"union", .@"struct", .array, .vector,
+            // An error union is an ordinary aggregate as far as slots go: the frame slot takes the
+            // value's own type (the emitter derives it from `ty_of`), so store and load need no
+            // shape special-casing, and the two halves are just fields. Spec 1.1 asks for non-scalar
+            // values across suspends, so the family does not need to stay out; the graduated
+            // siblings (optional / union / struct / array / vector) took the same road.
+            .error_union,
             => {},
             else => return false,
         }

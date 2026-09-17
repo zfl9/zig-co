@@ -1179,6 +1179,20 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
      验收：三例转 PASS（kw）＋全量三套件双模式；并要求补齐边界探针（optional 跨、union 跨、结构体跨、
      向量值跨、以及“在挂起前算完只让标量跨”的对照）同绿，防止只修好一条路径。
 
+     **已补完（2026-09-17 夜，家里机器 ✓）**：本条剩下的 `error_union` 值跨挂起**已落地** ✓。
+     现行实现（flat CFG 之后）只剩**一道**值类型白名单：`flatCfgSpillAnalyze` 里的
+     `switch (def_ty.zigTypeTag)` ✓（本轮定位在 `z_lower.zig:3974` ✓）。本条上面的施工图行号与符号名
+     （`leafNarrowGate` ✗、`spill_ty_of` ✗）属**旧架构** ✗、已被 L2d 退役 ✓，但“单一白名单 + 帧槽类型取
+     值自身类型 ⇒ 下游零改动”这一结论**仍成立** ✓。改法 = 白名单加 `.error_union` ✓（一 token ✓）；
+     **下游零改动** ✓（槽类型走 `spill.ty_of` ✓ ⇒ store/load 与类型无关 ✓）。
+     **钉子 4 条（全绿 ✓）**：`tests/erru-value-cross.zig` ✓（成功半边跨挂起 ✓；把源变量改成 `error.Bad` ⇒
+     陈旧重读会得 100 ✓ ⇒ 断言取 8 ✓ 可分辨 ✓）、`tests/erru-error-cross.zig` ✓（**错误半边**跨挂起 ✓）、
+     `tests/erru-aggregate-cross.zig` ✓（载荷是 `struct{u32,u32}` ✓ ⇒ 只拷首字的实现会现形 ✓）、
+     `tests/erru-station-cross.zig` ✓（走 **comp 站点路**而非叶子 ✓ —— 已毕业的同族例**全是叶子侧** ✗ ⇒ 这条补上组合器侧 ✓）。
+     验收：tests **472/472** ✓、矩阵 156/156 ✓、reject 37/37 + `gaps=0` ✓ + `audit 0 findings (56 impure scopes)` ✓ + lockstep ✓、
+     `tests-probe/` 与 `tests-bug/` **双空** ✓；**ReleaseFast 里程碑 472/472** ✓（放宽准入属最高危类 ✗ ⇒ 双模式各证一次 ✓）。
+     剩余未准入：③ 嵌套区域聚合值（与 `plant-nested-*` 同层，单独评估 ✓）。
+
      **施工图（2026-09-13 只读侦察，可直接开工）**：
      - **准入点唯一且窄**：`z_lower.zig:1018-1021` 的 `switch (def_ty.zigTypeTag(zcu))` 白名单。注意 `def_tag ==
        .z_yield` 的值在 `1009-1013` **已全类型放行** ⇒ 本条只管“挂起前定义、挂起后使用”的值。三例（`optional-ptr-cross`
