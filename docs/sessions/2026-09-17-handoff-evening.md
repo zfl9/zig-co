@@ -1,0 +1,159 @@
+# 2026-09-17 晚交接：cancel 排水已落地；剩两件（终态 `@cancel` 语义、函数末关卡）
+
+**换机接续用 ✓。** 本文把"今天已落地什么 ✓ / 剩什么 ✓ / 每件的完整设计与锚点 ✓ / 纪律与命令 ✓"写全 ✓。
+
+---
+
+## 1. 当前状态（可直接开工 ✓）
+
+* 仓库 `/root/zig-co`（另一台 `/home/zfl9/zig-co`，同一个 `github.com:zfl9/zig-co`）。**`HEAD = origin/master = fbe5f89c` ✓**，本地只有 `master` ✓；远端另有 `origin/wip-drain-{bisect,crash,snapshot}` ✓（**不得 rebase** ✓）。
+* **二进制指纹 `e045aaa5…`** ✓（= `bf41fef1` 那次 `--full` 构建 ✓；之后只动过测试/文档 ✓ ⇒ 无需重建 ✓）。
+* **水线** ✓：`tests/` **466/466** ✓、形状矩阵 **156/156** ✓、`run-reject.sh` 37/37 + `gaps=0` + `audit 0 findings (55 impure scopes)` + `PASS: Data/FieldEnum in lockstep (25 fields, 25 members)` ✓、`tests-bug/` 池 **0** ✓、`tests-probe/` **1** ✓（= 本文第 3 节那个已知红 ✓）、`contract violation` 0 / 614 cases ✓。
+* 工作树 **CLEAN** ✓（只有本文件未跟踪的话请一并提交 ✓）。
+
+### 今天落地的提交链
+| 提交 | 内容 |
+|---|---|
+| `2c4e8a24` | 会话档：激活排水要跨哪些坑（当时未落地 ✓） |
+| **`bf41fef1`** | **cancel 排水落地** ✓：站点 done road 先查 `canceling`，取消时执行该站点存活的普通 defer 一次后退休 ✓ |
+| `145ed6de` | 台账收口 + 水线 ✓ |
+| `f2235c1a` | **7 个 cancel pin** ✓（容器形状 + 无尾部副作用 ✓） |
+| `fbe5f89c` | **发现并复现"对终态任务 `@cancel` 崩进程"** ✗（`tests-probe/cancel-driver-comp.zig` ✓） |
+
+### 排水落地后的形态（复述，便于改它 ✓）
+* `Zir.zig`：`.z_defer_drain`（末尾追加 ✓，`FieldEnum` 同位置同名 ✓ 25/25 锁步 ✓）。
+* `AstGen.zig`：`zEmitSiteDrain(gz, scope)`（`zCallExpr` 尾部 ✓）—— 子块共享缓冲的坑：标记必须用**调用方自己的 `gz`** 发 ✓ 且在 unstack **之后** ✓；排水体照抄 defer 的收尾 `addBreak(.break_inline, …)` ✓；空判定必须在 `addBreak` **之前** ✓（否则"零成本"注释变假话 ✓）。
+* `Sema.zig` `zirZDeferDrain` ✓：接住 `error.ComptimeBreak` ✓；成员**存进 `sema.air_extra`**（切片 ✓）✓。
+* `Zcu.zig`：`ZDrainRange {off, len}`（POD ✓，`air_extra` 切片 ✓）。
+* `z_lower.zig`：`CfgSurvey.Slot.drain_body` ✓（`drain_body_base + i` = body id ✓）；`surveyBodyMembers` 返回 `bodyRefOf(air_extra[off..][0..len])` ✓；`run()` 建体 ✓（`addBody(owner = null, …)` ✓）；`flatCfgPlanAudit` 允许无 owner 根体 ✓；`FlatOrderWalk` 显式 `walk(drain_body_id)` ✓；发射器 `emitCancelGuard` → `emitBody(drain_id, self.done_id)` ✓（`!bool` 可弃权 ✓）；**接线契约**：记录过却无人拼接 ⇒ `std.debug.panic` ✓。
+
+---
+
+## 2. 规格与依据（改之前先读这几条 ✓）
+
+* **spec §5.5.4**（`docs/zpass-final.md:204`）：「回卷：z_call 的 .done case 强制检查 canceling → **逐级 return .done**（defer 链执行），frame.result **不 store/不读**（undef）」✓
+* **§5.5.1**：`t.meta.canceling = true`（**若已 true → 幂等直接返回**）✓
+* **§5.5.5**：终局 → `state = .canceled`（**与 `.done` 互斥**）✓
+* **§5.3 第 3 步**：`@yield` 醒来 ⇒ 读 `.resuming` 值 ⇒ **切 `state = .running`** ⇒ 继续执行 ✓（⇒ **user code 运行期间状态就是 `.running`** ✓）
+* **§5.5.3**：leaf 感知取消 = `@task() -> *@Task()` 读 `canceling` ✓，或 resume_arg 携带 ✓
+* **参考实现契约**（`lib/std/ztask.zig:41-56` 状态表，注释即判据 ✓）：
+  * `running` —— "Running (**transient, invisible to the driver side**)"
+  * `yielded` —— "Suspended (**visible to the driver side, `@resume`-able**)"
+  * `resuming: ResumeArg` —— "resume injects arg (**transient; consumed by the waking `@yield`, then back to `.running`**)"
+  * `done: ResultType` / `canceled` —— 两个终态 ✓ 互斥 ✓
+* **用户裁定（2026-09-17 晚 ✓，本条为最终口径 ✓）**：
+  * 对**终态**任务 `@cancel` ⇒ **no-op** ✓（友好 ✓；不追溯改判已完成的成果 ✓）。
+  * `.running` / `.resuming` ⇒ **断言（逻辑错误）** ✗ —— 理由：**`@cancel` 本身是一个驱动源** ✓，它会"置 flag + 驱动整条 actor 链" ✓；目标若在 `.running` ✓ 说明那条链**正在被驱动** ✓ ⇒ 再驱动 = **actor 重入** ✗ ⇒ 不可能正确 ✓。这也正是状态表注释"`.running` 对 driver 侧不可见"的书面表达 ✓。
+  * **前提要写进代码注释** ✓：driver 之所以永远看不到 `.running`/`.resuming`，是因为**驱动是同步、单线程的**（`@resume`/`@cancel` 当场把链跑起来 ✓）✓ —— 别让这条前提只活在推理里 ✓。
+* **我本轮的两条错误记录已被改正 ✓**（不要重犯 ✗）：
+  1. "`yield` 之后的尾巴是缺口" ✗ —— **不是** ✓：leaf 协作式、comp 强制回卷，**规格如此** ✓。
+  2. "loop/switch 内站点没有 cancel 关卡" ✗ —— **不成立** ✓：关卡在 `emitStation` 里是**无条件**的 ✓，且 loop/if/switch 的 body 全经同一个 `emitBody` ✓；已由 6 个 pin 实测覆盖 ✓。
+
+---
+
+## 3. 待办 A（明确要做 ✓，独立于 B）：`@cancel` 展开的语义
+
+### 症状（已复现 ✓，现场已钉进 `tests-probe/cancel-driver-comp.zig` 的 header ✓）
+```
+driver-cancel: after spawn state=done defer=1 tail=1
+thread panic: reached unreachable code
+tests-probe/cancel-driver-comp.zig:30:5: in main
+    @cancel(rt, .{});
+```
+根因链 ✓：`@spawn` **会立刻驱动一次 actor** ✓ ⇒ 一个"忙等 `@resume` 子任务"的驱动型 comp ✓ 在 spawn 的那次调用里**就跑完了** ✗ ⇒ 任务已是 `.done` ✓ ⇒ `@cancel` 撞终态 `unreachable` ✗ ⇒ **崩进程** ✓。调度器的"取消 vs 已完成"竞态会真实撞上 ✓。
+
+### 目标展开（用户已批 ✓）
+```zig
+switch (t.state) {
+    // Terminal: nothing left to cancel; the flag is meaningless now (the two are mutually
+    // exclusive, and a finished result must not be re-judged).
+    .done, .canceled => return,
+    // Suspended and driver-visible: set the flag, then drive exactly as @resume does.
+    .yielded => {
+        if (t.canceling) return;   // §5.5.1 idempotent -- crucially NOT a second drive
+        t.canceling = true;
+        @resume(t, arg);
+    },
+    // Transient / running: a cancel is a drive source, so driving a chain that is already
+    // running would re-enter the actor. Unreachable by construction, and that construction is
+    // the single-threaded synchronous drive: the driver only ever observes a suspended task.
+    .running, .resuming => unreachable,
+}
+```
+要点 ✓：① 终态**不改终态、不置 flag** ✓（no-op ✓）；② 幂等检查放在 `.yielded` 臂内层 ✓（你的写法等价 ✓），**关键是已置 flag 时不得二次驱动** ✓；③ `.running`/`.resuming` 用**断言** ✓ + 前提注释 ✓（不要写成"只置 flag"✗ —— 那会把 `@cancel` 的"必须驱动"这一半语义悄悄丢掉 ✓）。
+
+### 锚点（回家第一件事就是找它 ✓）
+* `@cancel`/`@resume` 的**驱动展开在 actor 路** ✓：`z_lower.zig` 的 `expandDrive`/`expandSpawn` 一带（`src/z_lower.zig:~2961`/`:~3031` 区域 ✓，`pt.ensureFuncBodyUpToDate` ✓）。找入口：`grep -n "z_state_canceled\|z_task_field_canceling\|z_state_resuming\|\.z_cancel\b" src/z_lower.zig` ✓。
+* 状态常量：`z_task_field_canceling = 1` ✓（`:~74`）、`z_state_canceled = 4` ✓（`:~88`）—— 其余状态常量同处 ✓（照 `ztask.zig` 状态表顺序 ✓）。
+* AIR 侧语义：`Air.Inst.Tag.z_cancel` ✓；`Air.zig:~452`/`:~599` try 文档、`:~923` `@"z_call"` ✓。
+* `lib/std/ztask.zig:41-56` 状态表 ✓（改展开时对照它 ✓）。
+
+### 验收（落地时 ✓）
+* `tests-probe/cancel-driver-comp.zig` 改名为 `cancel-after-done.zig` ✓、header 改成 pin（"对终态 `@cancel` 是 no-op ✓"）✓、**断言：不崩 + 终态仍 `.done` + flag 未被置** ✓ ⇒ 毕业到 `tests/` ✓（`tests-probe/` 保持空 ✓）。
+* 另加一个幂等 pin ✓：对**已置 flag 的 `.yielded`** 任务二次 `@cancel` ⇒ 不重复驱动 ✓（观测：子任务只被 resume 一次 / 计数器只走一步 ✓）。
+* 全量（预期 **468** ✓）+ 矩阵 156/156 ✓ + `run-reject.sh` rc=0 ✓ ⇒ **单独提交 ✓ + push ✓**。
+
+---
+
+## 4. 待办 B（用户要求做 ✓）：函数末关卡 / drain
+
+### 它是什么（用户原话要"详细解释"，以下即结论 ✓）
+comp 的 **actor 函数体退休路**（平面发射器在 `emitBody(0, null)` 之后拼的尾巴 ✓）**最前面**加一次与站点关卡同构的检查 ✓：
+
+```
+retire_after_end_guard:        ; ← 站点排水结束后的落点（在函数末关卡之后）
+    ... 正常退休路：结果投递 + return .done ...
+done_label:
+    return .done
+
+end_guard:                     ; ← 新增，就在现有退休路入口
+    cast   = task ptr
+    cancel = load cast.canceling
+    z_condbr cancel, drain_label, retire_after_end_guard
+drain_label:
+    ; 复用同一个 .z_defer_drain 标记（AstGen 在函数体末尾发的那一条）
+    ; 排水体 = 函数直接作用域登记的 defer（defer_scope.parent == 函数 base）
+    ... 依次执行存活 defer ...
+    z_br done_label            ; ← 注意：直接跳 done_label，不再回 retire
+```
+
+### 三条必须遵守的设计约束 ✓
+1. **不得双跑** ✗：正常退休路上函数级 defer **本来就会跑** ✓（defer 体内联在返回路上 ✓）⇒ 函数末关卡必须是**互斥分支** ✓：`canceling` ⇒ **只走排水路** ✓（defer 恰好一次 ✓）然后退休 ✓；否则走正常路 ✓（正常路里照旧跑一次 ✓）。
+2. **标签必须分层** ✓（最容易出的 bug ✗）：站点关卡在取消时会**跳到退休标签** ✓ —— 若退休标签**就是**函数末关卡入口 ✗，那么"站点已排过水"的这次退休会**再进一次函数末关卡** ✓ ⇒ flag 仍为真 ✓ ⇒ **排水跑第二遍** ✗✗。所以**站点关卡的排水出口必须落在"函数末关卡之后"** ✓（即上图的 `retire_after_end_guard` ✓）。换言之：函数末关卡**只对"自己一路走到末尾、没经过任何站点关卡"的执行流生效** ✓ —— 这正是它的语义 ✓。
+3. **不新增 ZIR tag、不新增 `FieldEnum` 成员** ✓：沿用 `.z_defer_drain` ✓（两表锁步规则见 `docs/conventions.md` §9 配方 ✓；若确需新载荷 ⇒ 两表**同位置追加到末尾** ✓）。
+
+### 活着集合怎么定 ✓
+函数**直接作用域**的 defer（WIP 设计的 `defer_scope.parent == base` ✓）。做法：AstGen 在 `deferStmt` 记下函数体级 defer（`z_defer_base` 截断嵌套函数项 ✓），函数体末尾把这些 `addDefer` 进一个 side sub-body ✓ 再发一条 `.z_defer_drain` ✓（**与站点那条同 tag、同载荷形状** ✓）。参考 WIP：`git show c7286f3a -- work/zig-src/lib/std/zig/AstGen.zig` ✓（那是**旧架构** ✗，只借语义不借代码 ✓）。
+
+### 它能买到什么 ✓（诚实标注 ✓）
+* **与 spec §5.5.4 的"逐级 return .done"对齐** ✓ —— 让"最后一级/无站点级"也落在同一条规则里 ✓。
+* 把两条**目前只是口头前提**的不变量变成**代码里可执行的检查** ✓：① comp 的挂起点只有站点（由 AstGen 强制 ✓）；② flag 为真时走到函数末必须回卷 ✓。
+* 对未来形状是**安全网** ✓（若将来放宽 `@yield`×`z_call` 混用 ✓ 或允许 comp 停在别的挂起点 ✓，函数末检查都会接住 ✓）。
+* **⚠️ 诚实说明**：本轮 **7 个 pin + 6 个容器 pin 全绿** ✓ ⇒ 我**没有造出**函数末 drain 的失败用例 ✗；我原先假定的触发（"自取消"）已被你定性为**逻辑错误** ✗（见第 2 节）⇒ 所以第 4 节是**与参考实现对齐的防御性补齐** ✓，不是已知 bug 修复 ✓。若你知道某个具体形状 ⇒ 先按那个形状写 pin、看它红不红 ✓，再决定是否动手 ✓。
+
+### 验收 ✓
+* 未取消路径**逐字节不变** ✓（现有 466/466 + 矩阵 156/156 必须保持 ✓）。
+* 直接用例：造不出 ⇒ 用**一次性故障注入**验证"标签分层"这条 ✓（临时把站点排水出口指到函数末关卡**入口** ✓ 观察 defer 是否**跑两遍** ✓ ⇒ 必须观察到重复执行 ✓ 才算注入有效 ✓；验完**回退并重建** ✓，指纹须逐字节回到 `e045aaa5…`+新改动 ✓）。
+* 落地后全量 + 矩阵 + reject ✓ ⇒ 独立提交 ✓ + push ✓。
+
+---
+
+## 5. 命令与环境（照抄 ✓）
+
+```bash
+./work/build.sh --full         # 动了 lib/std/**（AstGen/Zir/ztask）才需要 --full；只动 src/** 用 ./work/build.sh
+./zig ast-check work/zig-src/src/<file>.zig         # 改完先 ast-check
+./work/run-tests.sh <关键词...>   # 研发期：关键词单测（默认 ZIG_CO_JOBS=16，勿传 -j16/--incremental）
+./work/run-tests.sh            # 仅落地时全量
+./work/run-gen.sh              # 形状矩阵（tests-gen/，gitignore；生成器 work/tools/gen-shape-matrix.py）
+./work/run-reject.sh           # 安全网：37 例 + guard 覆盖 + audit + lockstep
+./work/run-probe.sh <关键词>     # 探针
+./work/run-bug.sh              # tests-bug 池（当前空 ✓）
+ZIG_CO_ZFLAGS="--debug-log z_lower"   # 看弃权原因（需 enable_debug_extensions；不要与 --verbose-air 同用 ✗）
+```
+**纪律速记 ✓**：一次 bash 一种任务 ✓；**不混 build+run** ✓；重定向到文件再看 ✓（**不要 `|tail` 吞 exit status** ✓）；commit 与 push **分开** ✓；**改文件用 `edit` tool** ✓（python 只做批量/扫描/断言 ✓）；临时诊断**本轮清干净** ✓（三条**永久**诊断除外 ✓）；**带回归的刀不落地** ✓（做不完就留档 + 退回已验证态 ✓）；**不能把未证实的机制写进文档** ✓；**测试即规格** ✓（实现与测试冲突先疑实现 ✓，改期望须给出依据并先呈报 ✓）；spec 最高优先级 ✓（`docs/zpass-final.md` ✓ ⟶ pinned tests ⟶ 实现 ✓）。
+
+## 6. 本会话其余零碎（不值当单独开工，别忘了 ✓）
+* `log.debug` 逐条甄别（73 处 ✓）；`work/tools/dead-decl-scan.py` 认自指死码 ✓；可选 `HackDataLayout` offset 对照断言（**动上游 ⇒ 先提案** ✓）；frame-byte 基线 + 垃圾 pc 校验（并入**按需 spill / 帧最小化**批次 ✓）。
+* 台账 §5 待裁定：spawn-only `z_fn` 收尾口径 ✓、按类型对齐分配 Task+帧 ✓、投递机制唯一化 ✓。
+* `docs/zpass-open-issues.md` 里"新发现"那段已记 `@cancel` 终态崩溃 ✓（本文第 3 节是它的完整设计 ✓）。
