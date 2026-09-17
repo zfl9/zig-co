@@ -55,7 +55,12 @@
   （复现 `tests-probe/cancel-driver-comp.zig` ✓；现场：`@spawn` 返回时任务已 `.done` ✓、`defer=1 tail=1` ✓）。
   根因定形 ✓：**actor 除了 `z_call` 没有挂起点** ✗ ⇒ 驱动型 comp（忙等 `@resume` 子任务 ✓）**从不挂起** ✓、
   在 spawn 的那次初始调用里就跑完 ✓ ⇒ “取消 vs 已完成”竞态（调度器常见 ✓）直接撞 `unreachable` ✗。
-  待裁定 ✓：`@cancel` 对终态应为**定义好的 no-op** ✓ 还是**报错** ✓（spec §5.5 只定义了 flag 幂等 ✓，未定终态 ✓）。水线更新：tests **466/466** ✓（+7 pin ✓）、
+  **已裁定（2026-09-17 晚 ✓）**：终态（`.done`/`.canceled`）⇒ **no-op** ✓（友好 ✓，不追溯改判已完成的结果 ✓）；
+  `.running`/`.resuming` ⇒ **断言（逻辑错误）** ✓ —— `@cancel` 本身是**驱动源** ✓，目标在 `.running` 说明该链
+  **正在被驱动** ✓ ⇒ 再驱动 = **actor 重入** ✗。设计与展开代码见 `docs/sessions/2026-09-17-handoff-evening.md` §3 ✓。
+* **路线图（2026-09-17 晚 ✓）**：功能完整度现状与剩余工作已收口到 **`docs/zpass-roadmap.md`** ✓
+  （A 待实现功能 ✓ / B 稳健性与小裁定 ✓ / C 按需 spill 等 ✓）；关键结论：**按需 spill（C1）与“非标量值跨挂起”（A2）
+  是同一件事** ✓ ⇒ **性能阶段 ≈ 功能收尾阶段** ✓。水线更新：tests **466/466** ✓（+7 pin ✓）、
   矩阵 156/156 ✓、reject 37/37 + `gaps=0` + `audit 0 findings` ✓。
   详见 `docs/sessions/2026-09-17-cancel-drain-landing.md` ✓。
 * **现状（2026-09-17 凌晨 ✓ **通宵清池 ✓**）**：池子 **3 → 1** ✓ —— `labeled-block-break-zcall` ✓、
