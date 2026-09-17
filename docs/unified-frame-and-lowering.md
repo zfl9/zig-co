@@ -2,7 +2,7 @@
 
 日期：2026-09-14（深夜）。状态：**已拍板指令，待实施**。来源：用户当日口头指令（原文要点见 §0）。
 关联：`uniform-lowering-study.md`（降层错误与组合爆炸）、`zlower-architecture-review.md`
-（D1–D6 诊断与选项）、`discussions/2026-09-14-flat-cfg-spike.md`（阶段 0 spike；本指令修订其 S0 目标签名）、
+（降层错误的成因诊断项与选项）、`discussions/2026-09-14-flat-cfg-spike.md`（阶段 0 spike；本指令修订其阶段 0 的目标签名）、
 `discussions/2026-09-14-shape-matrix-baseline.md`（验收网与度量）。
 
 ---
@@ -43,10 +43,10 @@
 
 | 既有诊断 | 本指令如何回应 |
 |---|---|
-| **D2 三套发射器并行**（`lowerCompLoop` 549 / `lowerCompLoopBodyFast` 611 / `plantElseTail` 396 / `plantFlatSegments` 483 / `lowerCompSwitch` 183） | 再加 comp/leaf 这一轴 ⇒ 实际分裂面比 D2 记的更大 ✗。统一后**只剩一套**（`child` 的有无退化为**数据** ✓） |
-| **D3 判定与改写同体**（`plantSurveyShape` 2080 行） | 统一逻辑后不再需要"按形状决定交付方式"⇒ 判定退化为数据流判据（跨 suspend 才 spill ✓） |
+| **三套发射器并行**（`lowerCompLoop` 549 / `lowerCompLoopBodyFast` 611 / `plantElseTail` 396 / `plantFlatSegments` 483 / `lowerCompSwitch` 183） | 再加 comp/leaf 这一轴 ⇒ 实际分裂面比该诊断记的更大 ✗。统一后**只剩一套**（`child` 的有无退化为**数据** ✓） |
+| **判定与改写同体**（`plantSurveyShape` 2080 行） | 统一逻辑后不再需要"按形状决定交付方式"⇒ 判定退化为数据流判据（跨 suspend 才 spill ✓） |
 | 研究 §5"资产可保留（帧布局/前导/spill/投递）" | 本指令把它**升格为强制目标**：帧要做成**单一构造器**（且 comp/leaf 共用）✓ |
-| spike §1.5 的硬发现（帧层形状耦合 ✗） | 与本指令同向：先统一帧（S0′），统一发射器才有落脚点 ✓ |
+| spike §1.5 的硬发现（帧层形状耦合 ✗） | 与本指令同向：先统一帧（单一构造器），统一发射器才有落脚点 ✓ |
 
 ---
 
@@ -144,8 +144,8 @@ lowerZFnBody(func)                       // 单一入口，不再分 comp / leaf
 
 | 项 | 原计划 | 本指令后 |
 |---|---|---|
-| spike S0 目标签名 | `FrameParams{ param_fields, slot_fields, has_arms, result_ptr, dispatch_ids, cont_base }` ✗（含形状痕迹 ✗） | **`FrameParams{ params, spills, child? }`** ✓（形状痕迹全部去掉 ✓） |
-| 阶段顺序 | 阶段 1（CFG）→ 阶段 2（省略层）→ 阶段 3（帧单一构造器） | **S0′ 统一帧构造器（含 leaf ✓）先行** → S1′ 统一发射器（含 comp/leaf ✓）→ 阶段 2 省略层 ✓ |
+| 阶段 0 spike 的目标签名 | `FrameParams{ param_fields, slot_fields, has_arms, result_ptr, dispatch_ids, cont_base }` ✗（含形状痕迹 ✗） | **`FrameParams{ params, spills, child? }`** ✓（形状痕迹全部去掉 ✓） |
+| 阶段顺序 | 阶段 1（CFG）→ 阶段 2（省略层）→ 阶段 3（帧单一构造器） | **先统一帧构造器（含 leaf ✓）** → **再统一发射器（含 comp/leaf ✓）** → 阶段 2 省略层 ✓ |
 | 可删代码量 | 按"三套发射器"估 | 加上 **leaf 侧帧/前导/发射**与**结果投递机制** ⇒ 更多 ✓（度量项 ✓） |
 
 ---
@@ -196,5 +196,5 @@ lowerZFnBody(func)                       // 单一入口，不再分 comp / leaf
 | 结果交付 | `delivery_slot` / 直路交付 / 无站臂常量 / 每站 prologue `alloc` 的形状特化 / `result_ptr` 链 ✗ | **只剩一条路**：结果槽在 **caller 侧**（栈 `alloc` 或 `spills` 槽 ✓），经 ABI `*result` 回传 ✓；无形状 / 无类型特化 ✓ |
 | 验收 | 手写 423 例 | 手写 423 例 + **矩阵 156 格**（if 族 56 格优先 ✓） |
 
-**验收判据（沿用 spike D9 §5 口径 ✓）**：统一路径下 423 例 + 矩阵 if 族 56 格全绿 ✓，
+**验收判据（沿用降层错误研究的 §5 口径 ✓）**：统一路径下 423 例 + 矩阵 if 族 56 格全绿 ✓，
 且帧字节/指令数不劣于基线（`metrics.tsv` ✓），否则走省略层补回 ✓。
