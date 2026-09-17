@@ -848,27 +848,6 @@ pub fn zLowerFnBody(
     try zcu.z_lower_fns.put(gpa, func_index, record);
 }
 
-/// Debug decorations of the wider family: the statement markers above plus the variable
-/// bindings. The bindings do carry an operand, but they have no effect and the pass already
-/// reorders them freely (see the dbg late emission in plantPrepare), so an admission gate can
-/// walk past them the same way. Separate from isDbgDecoration: the narrow predicate is what
-/// the reordering code keys on, widening it there would change that unit's behaviour.
-fn isAnyDbgDecoration(tag: Air.Inst.Tag) bool {
-    return isDbgDecoration(tag) or switch (tag) {
-        .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => true,
-        else => false,
-    };
-}
-
-/// Debug-decoration statement: carries no value and no side effect, so every admission
-/// gate walks past it. Single predicate so the tag pair is spelled once.
-fn isDbgDecoration(tag: Air.Inst.Tag) bool {
-    return switch (tag) {
-        .dbg_stmt, .dbg_empty_stmt => true,
-        else => false,
-    };
-}
-
 /// Members of a survey body, read back from its owner's payload. The dispatch mirrors
 /// walkBody's registration (one place per slot shape). The main body has no owner (callers
 /// hold its slice themselves); null = slot not tabled or payload not understood.
@@ -992,32 +971,6 @@ fn todo(cond: ?Air.Inst.Index, reason: []const u8) bool {
     return false;
 }
 
-// ==== Part 6: switch recognizers + rewrite (ZSwitchSite/...) ====
-/// comp switch-container arm site (bnd-switch-yield: single z_call per switch arm,
-/// cross-segment uses). Shape: top level = exactly one block wrapping a single switch_br;
-/// each arm body = [dbg*, exactly one z_call, br (carrying a void value) out of the
-/// container]; the operand (routing value) dominates the prologue (params/constants -
-/// fixed before the first drive, still steady-state after resume passes over).
-const ZSwitchArmSite = struct {
-    marker_pos: usize, // In-arm marker position (splice split point)
-    marker: Air.Inst.Index,
-    inner: Air.Inst.Index,
-    callee_ref: Air.Inst.Ref,
-    callee_func_idx: InternPool.Index,
-    args: std.ArrayListUnmanaged(Air.Inst.Ref),
-    ptypes: std.ArrayListUnmanaged(InternPool.Index),
-    child_ty: Type,
-    child_r_ty: Type,
-    arm_owned: std.ArrayListUnmanaged(Air.Inst.Index), // Arm snapshot (reused by assembly;
-    // no re-locating, no drift)
-};
-const ZSwitchSite = struct {
-    wrap: Air.Inst.Index, // The container block
-    switch_inst: Air.Inst.Index, // The switch_br
-    arm_count: usize,
-    arms: std.ArrayListUnmanaged(ZSwitchArmSite),
-};
-
 // ==== Part 9: comp small helpers (compChildCall/maxUnionTy/...) ====
 /// Synthesize a compositor child call (callee + owned user args + the hidden triple;
 /// params share the source with inner).
@@ -1089,62 +1042,7 @@ fn maxUnionTy(current: ?Type, candidate: Type, zcu: *const Zcu) Type {
     return ty;
 }
 
-// ==== Part 10: early-exit family (ZEarlyExit/earlyRetOf/catchOf/...) ====
-/// early-exit: recognize the single early block before the first station (read-only,
-/// zero mutation; other shapes -> null, the gate rejects as-is). Shape: void block
-/// [not? + cond], cond = not(arg)/arg (a user param), then = ret constant (+dbg, other
-/// shapes rejected), else = br out of the block (+dbg).
-const ZEarlyExit = struct {
-    block: Air.Inst.Index,
-    param_ordinal: u32, // param ordinal (field=param_idx, pc takes 0; isomorphic with prologue)
-    arg_ty: Type,
-    is_not: bool,
-    ret_payload: Air.Inst.Ref, // ret constant; .void_value on void early exit
-};
-
-/// Expand early-exit containers (an `if (pred) return C;` straight-through container
-/// inside comp flat segments; foundation of the container family). Shape: block body
-/// minus dbg = [predicate chain..., cond_br]; cond_br then arm = [dbg*, ret constant],
-/// else arm = [dbg*, br to own block]. Predicate chain = allowlisted pure-read
-/// instructions (compPureData + struct-field-pointer takers); operand source constraints are
-/// not self-checked: segment-def references are auto-rejected by the segment-dominance
-/// gate (chain members outside the segment -> outside), .arg remaps through
-/// params-take-frame (entry frame loads dominate the whole function), z_task derives
-/// from the emission chain head. Expansion (LLVM native computed-goto isomorphic):
-/// chain + cond land in the segment flow (the container skeleton goes
-/// orphan-unreachable); cond payload rebuilt as then=[result_store?(C) + z_br(DONE)]
-/// else=[z_br(CONT)], z_label(CONT) continues the line - multi-container chaining,
-/// values travel result_ptr, static jumps, zero select. ret payload must be constant
-/// (resolveValue non-null) or void (runtime-delivered values are other shapes).
-const ZEarlyRet = struct {
-    block: Air.Inst.Index,
-    /// then delivered value (ret operand; .void_value for void R).
-    ret_payload: Air.Inst.Ref,
-    /// z_task defs referenced by the predicate chain (the emission chain head derives
-    /// bitcast(task_arg) per def).
-    tasks: std.ArrayListUnmanaged(Air.Inst.Index),
-};
-
-/// Nested early-return container (see nestedExitOf): the container is emitted verbatim, so a
-/// value-carrying container keeps a single definition; only its nested ret is rewritten at
-/// emission (rewriteNestedExit).
-const NestedExit = struct {
-    container: Air.Inst.Index,
-};
-
-/// A return-dispatch tail: Sema's lowering of `return <dynamic error union value>`
-/// (the return-of-maybe-error path emits a bare cond over is_non_err whose both arms
-/// return the value itself; the error road runs ordinary calls first, the returnError
-/// trace fixup being the canonical member). Both roads deliver the same value, so
-/// emission converges both arm rets into a join block and lets the terminal delivery
-/// store the value (see rewriteRetDispatch). Read-only; null = other shapes.
-const RetDispatch = struct {
-    cond: Air.Inst.Index,
-    likely_ret: Air.Inst.Index,
-    unlikely_ret: Air.Inst.Index,
-};
-
-/// Decode one station marker into a survey site (the callee/arity/frame rules the
+// ==== Part 10: early-exit family + station decoding ====/// Decode one station marker into a survey site (the callee/arity/frame rules the
 /// top-level scan enforces; null = out of scope). Shared by the top-level scan and the
 /// catch-join admission so both admit exactly the same stations. The callee-body query
 /// is the upstream read the scan already performs; miss paths append no AIR.
@@ -1263,179 +1161,6 @@ const ZSite = struct {
     /// stations, null for void stations).
     alloc: ?Air.Inst.Index = null,
 };
-
-const ZArmSite = struct {
-    owner: Air.Inst.Index, // cond_br container (top-level direct)
-    then_arm: bool, // true = then arm, false = else arm
-    marker: Air.Inst.Index,
-    inner: Air.Inst.Index,
-    callee_ref: Air.Inst.Ref,
-    callee_func_idx: InternPool.Index,
-    args: std.ArrayListUnmanaged(Air.Inst.Ref),
-    ptypes: std.ArrayListUnmanaged(InternPool.Index),
-    child_ty: Type,
-    child_r_ty: Type,
-    // The arm returns the station result: the child writes into the function result
-    // location and the arm road leaves through DONE without the constant store.
-    delivers: bool,
-    // Set when the arm stores the station result into a local instead of returning it:
-    // the container tail then returns that local (the load-tail shape).
-    delivery_slot: ?Air.Inst.Index = null,
-};
-
-const ZSpillUse = struct { user: Air.Inst.Index, value: Air.Inst.Index };
-const ZSpillMark = struct { marker: Air.Inst.Index, site_idx: usize };
-
-/// A catch-join container whose fallible producer is a station: a non-void `block`
-/// joining the payload road and the catch-fallback road over one in-container `z_call`.
-/// The survey registers the station as an ordinary top-level site and routes the
-/// container into the segment flow; emission drops the station and the hoisted
-/// argument prefix from the rebuilt container body (their uses read the earlier
-/// segment's values and the station spill slot by then).
-const CatchJoin = struct {
-    container: Air.Inst.Index,
-    station: Air.Inst.Index,
-};
-
-/// Loop-suspend core: locating snapshot of the single suspend point inside a loop body
-/// (the gate's sole source of truth, produced read-only with zero mutation). Ancestor
-/// chain: wrap (top-level block) -> loop body -> cond fork -> marker inside the suspend
-/// arm (arm shape); or wrap -> direct marker in the loop body (body shape; whiletrue:
-/// leading early-exit block + z_call + tail code + repeat). Assembly touches only the
-/// suspend arm body / loop body; the loop skeleton (block/loop/repeat) stays as-is.
-/// var frame slots: loop-carried vars (top-level allocs, registered the same way as
-/// leaf `plant var framing`) ride along with this snapshot (alloc_defs copied owned;
-/// consumed by frame layout after the gate, see lowerCompLoop step one). Arm snapshot:
-/// the suspend arm body copied owned (arm_owned; assembly reuses it to skip re-locating,
-/// isomorphic with leaf znest). Slot types take the pointee (`T` value type, isomorphic
-/// with leaf line 1092 `a_ty.toIntern()`; an alloc instruction's Data.ty is the `*T`
-/// pointer type while the frame stores value slots - never store the whole pointer
-/// directly, it breaks at port time).
-const ZLoopSite = struct {
-    wrap: Air.Inst.Index,
-    loop_body: Air.Inst.Index,
-    cond: Air.Inst.Index,
-    then_arm: bool, // The arm holding the suspend point (false = else arm; both arms admitted;
-    // always true for the body shape)
-    body_line: bool, // true = loop-body-direct shape (whiletrue; the suspend body is the
-    // loop body, cond is the leading early-exit block)
-    arm_len: usize, // Original suspend-arm length (splice position accounting check)
-    marker_pos: usize, // Marker position inside the suspend arm (dual-placement split point)
-    marker: Air.Inst.Index, // The z_call marker
-    inner: Air.Inst.Index, // The marker trailing's inner native call
-    callee_ref: Air.Inst.Ref,
-    callee_func_idx: InternPool.Index,
-    args: std.ArrayListUnmanaged(Air.Inst.Ref),
-    ptypes: std.ArrayListUnmanaged(InternPool.Index),
-    child_ty: Type,
-    child_r_ty: Type,
-    alloc_defs: std.ArrayListUnmanaged(Air.Inst.Index),
-    alloc_tys: std.ArrayListUnmanaged(Type),
-    arm_owned: std.ArrayListUnmanaged(Air.Inst.Index),
-    arm_hints: Air.CondBr.BranchHints,
-    // Resume-road crossing values: head-defined defs used at/after the marker (call
-    // args, arm tail, nested blocks). The head is skipped on the resume road, so each
-    // crossing gets a frame slot (appended at the frame-construction tail): stored at
-    // head end, reloaded in the R1 zone, uses rewritten to the reload. Empty for all
-    // pre-crossing shapes (their heads are dbg-only). Types are snapshotted by prepare
-    // (survey stays free of type queries).
-    cross_defs: std.ArrayListUnmanaged(Air.Inst.Index),
-    cross_tys: std.ArrayListUnmanaged(Type),
-    // Loop-body code around the cond block (for-desugar shape: the index load before it,
-    // the increment after). Owned copies, consumed by the gate and the assembly after
-    // appends have reallocated the borrowed loop-body slice; empty for plain while
-    // shapes (empty pre-code/post-code).
-    pre_body: std.ArrayListUnmanaged(Air.Inst.Index),
-    post_body: std.ArrayListUnmanaged(Air.Inst.Index),
-    // cond-bit consumer station (bnd-while-cond: cond computation contains a suspend
-    // station whose value feeds the cond_br condition bit directly).
-    // cond_site=false = purely computed cond (untouched); true = exactly one z_call
-    // inside the cond block, with the cond_br operand pointing at its marker. Station
-    // assembly is isomorphic with body stations (setup + fresh child per round);
-    // the done-continuation (CONT_c) takes a bool into cond_br; the loop gate fills in
-    // callee/args/child_ty.
-    cond_site: bool,
-    cond_marker_pos: usize, // Marker position inside the cond block body (splice split point)
-    cond_marker: Air.Inst.Index,
-    cond_inner: Air.Inst.Index,
-    cond_callee_ref: Air.Inst.Ref,
-    cond_callee_func_idx: InternPool.Index,
-    cond_args: std.ArrayListUnmanaged(Air.Inst.Ref),
-    cond_ptypes: std.ArrayListUnmanaged(InternPool.Index),
-    cond_child_ty: Type,
-    cond_child_r_ty: Type,
-};
-
-/// Plant survey session: shape-decoding products (built through the gate/survey
-/// section, consumed by the rewrite + assembly sections and the terminal shape
-/// functions). Owning container: one deinit at the plant head replaces the per-table
-/// defers of the old flat body - rejections happen at any depth and session cleanup
-/// always runs, so no gate needs to reason about partial table state.
-fn loadTailRefOk(
-    sema: *const Sema,
-    slot: Air.Inst.Index,
-    tail_load: Air.Inst.Index,
-    tail_ret: Air.Inst.Index,
-    body: []const Air.Inst.Index,
-    depth: usize,
-) bool {
-    if (depth > 64) return false;
-    const slot_ref = slot.toRef();
-    const tags = sema.air_instructions.items(.tag);
-    const datas = sema.air_instructions.items(.data);
-    const view = airViewOf(sema);
-    for (body) |member| {
-        const member_tag = tags[@intFromEnum(member)];
-        if (!isAnyDbgDecoration(member_tag)) {
-            var references = false;
-            var write_through = false;
-            if (member_tag == .store or member_tag == .store_safe) {
-                const bin = datas[@intFromEnum(member)].bin_op;
-                if (bin.rhs == slot_ref) {
-                    references = true; // the pointer value itself escapes
-                } else if (bin.lhs == slot_ref) {
-                    write_through = true;
-                }
-            } else {
-                var walker = FindWalker{ .sema = sema };
-                const outcome = walker.visit(member, .{ .find = slot }) catch return false;
-                if (!outcome.ok) return false;
-                references = outcome.found;
-            }
-            if (member == tail_load) {
-                if (!references) return false; // the tail load has to read the local
-            } else if (references and !write_through) return false;
-            // The tail load feeds the tail ret and nothing else: any other reader would
-            // observe the local the arm delivery bypassed.
-            if (member != tail_load and member != tail_ret) {
-                var load_walker = FindWalker{ .sema = sema };
-                const load_outcome = load_walker.visit(member, .{ .find = tail_load }) catch return false;
-                if (!load_outcome.ok) return false;
-                if (load_outcome.found) return false;
-            }
-        }
-        switch (member_tag) {
-            .block, .loop => {
-                const block_extra = view.extraData(Air.Block, datas[@intFromEnum(member)].ty_pl.payload);
-                const child_body = borrowBody(sema, block_extra.end, block_extra.data.body_len);
-                if (!loadTailRefOk(sema, slot, tail_load, tail_ret, child_body.get(), depth + 1)) return false;
-            },
-            .cond_br => {
-                const cond_extra = view.extraData(Air.CondBr, datas[@intFromEnum(member)].pl_op.payload);
-                const then_body = borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
-                if (!loadTailRefOk(sema, slot, tail_load, tail_ret, then_body.get(), depth + 1)) return false;
-                const else_body = borrowBody(
-                    sema,
-                    cond_extra.end + cond_extra.data.then_body_len,
-                    cond_extra.data.else_body_len,
-                );
-                if (!loadTailRefOk(sema, slot, tail_load, tail_ret, else_body.get(), depth + 1)) return false;
-            },
-            else => {},
-        }
-    }
-    return true;
-}
 
 // ==== Part 15: RefWalker (operand find/replace/verify) ====
 /// AIR omniscient Ref visitor (param uses rewriting + cross-block checks).
@@ -1839,9 +1564,6 @@ fn Walker(comptime SemaPtr: type) type {
 }
 
 const RefWalker = Walker(*Sema);
-/// Survey-phase read-only walker (find/verify only; replace structurally impossible).
-const FindWalker = Walker(*const Sema);
-
 // ==== Part 16: assert self-verification family ====
 /// Assertion kit: AIR snapshot + rollback (lowerLeaf/lowerCompositor
 /// restore the pre-lowering state on anything but success, leftover markers -> codegen
