@@ -379,7 +379,9 @@ def cmd_metrics(args):
     Two sizes are comparable across the whole corpus and survive a lowering change: the frame
     the spawn allocates (the engine's spawn_alloc argument) and the size of the lowered actor
     in IR instructions and basic blocks. They are the phase-2 baseline the study asked for
-    (docs/zlower-architecture-review.md section 2, D6).
+    (docs/zlower-architecture-review.md section 2, D6). The allocation's alignment request is
+    recorded next to the frame size: it is the one number that shows whether the pass asked for
+    as much alignment as the frame needs.
     """
     reproduce_cases(ROOT / SUITE_DIR)
     env = dict(os.environ)
@@ -398,7 +400,7 @@ def cmd_metrics(args):
     return measure(logdir)
 
 
-FRAME_RE = re.compile(r"@ztask\.spawn_alloc\((?:[^()]|\([^()]*\))*?, i64 (\d+)\)")
+FRAME_RE = re.compile(r"@ztask\.spawn_alloc\((?:[^()]|\([^()]*\))*?, i64 (\d+), i64 (\d+)\)")
 DEFINE_RE = re.compile(r"^define .*@([^\s(]+)\(")
 
 
@@ -406,16 +408,17 @@ def measure(logdir: Path):
     rows = []
     for log in sorted(logdir.glob("t_*.c.log")):
         name = log.name[len("t_"):-len(".c.log")]
-        frames = FRAME_RE.findall(log.read_text(errors="replace"))
+        matches = FRAME_RE.findall(log.read_text(errors="replace"))
         insts, blocks = actor_sizes(log, name)
-        rows.append((name, frames[-1] if frames else "-", insts, blocks))
+        frame, align = matches[-1] if matches else ("-", "-")
+        rows.append((name, frame, align, insts, blocks))
     out = logdir / "metrics.tsv"
-    out.write_text("case\tframe_bytes\tactor_insts\tactor_blocks\n"
-                   + "".join(f"{n}\t{f}\t{i}\t{b}\n" for n, f, i, b in rows))
+    out.write_text("case\tframe_bytes\talloc_align\tactor_insts\tactor_blocks\n"
+                   + "".join(f"{n}\t{f}\t{a}\t{i}\t{b}\n" for n, f, a, i, b in rows))
     print(f"metrics: {len(rows)} case(s) -> {out}")
-    print(f"{'case':34s} {'frame':>6s} {'insts':>6s} {'blocks':>7s}")
-    for name, frame, insts, blocks in rows:
-        print(f"{name:34s} {frame:>6s} {insts:>6d} {blocks:>7d}")
+    print(f"{'case':34s} {'frame':>6s} {'align':>6s} {'insts':>6s} {'blocks':>7s}")
+    for name, frame, align, insts, blocks in rows:
+        print(f"{name:34s} {frame:>6s} {align:>6s} {insts:>6d} {blocks:>7d}")
     return 0
 
 

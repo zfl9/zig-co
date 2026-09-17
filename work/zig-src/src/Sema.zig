@@ -7525,8 +7525,8 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
             elem.* = Air.internedToRef((try pt.undefValue(.fromInterned(raw))).toIntern());
         }
     }
-    // z-pass L2b: spawn_alloc(alloc, 0) call kept as an error-union value (size
-    // placeholder 0, the pass backfills the total). The OOM error road joins the
+    // z-pass L2b: spawn_alloc(alloc, 0, 1) call kept as an error-union value (size and
+    // alignment placeholders, the pass backfills both). The OOM error road joins the
     // @spawn expression value through an ordinary join block (is_non_err dual-arm
     // br, Sema native-if isomorphic) instead of a hand-built try + analyzeRet, so a
     // failing allocator surfaces as error.OutOfMemory on @spawn's own error union
@@ -7549,7 +7549,10 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     const sa_ztask_ns = try sema.analyzeAsType(block, src, sa_ztask_ref);
     const sa_helper = (try sema.namespaceLookupVal(block, src, sa_ztask_ns.getNamespaceIndex(zcu), sa_str_helper)) orelse
         return sema.fail(block, src, "std.ztask.spawn_alloc not found", .{});
-    var sa_args_buf: [2]Air.Inst.Ref = .{ alloc_ref, .zero_usize };
+    // The alignment placeholder is 1, not 0: a zero would only become a valid alignment once the
+    // pass rewrote it, and `Alignment.fromByteUnits` would assert on it if a decline ever left the
+    // call in place.
+    var sa_args_buf: [3]Air.Inst.Ref = .{ alloc_ref, .zero_usize, .one_usize };
     const sa_call = try sema.analyzeCall(block, sa_helper, sema.typeOf(sa_helper), src, src, .auto, false, .{ .resolved = .{ .src = src, .args = &sa_args_buf } }, null, .call);
     // Spawn expression type first (join skeleton + err-arm wrap need it before the
     // inner call; pure scope lookup, independent of later emission).

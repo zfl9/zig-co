@@ -3120,6 +3120,14 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     try task_ty.resolveFields(pt);
     const task_size = task_ty.abiSizeSema(pt) catch return false;
     const frame_size = frame_ty.abiSizeSema(pt) catch return false;
+    // One allocation holds the task head and the frame that trails it, and the head is reached
+    // through a `*Task` that claims the task's natural alignment, so the allocation is requested
+    // with the alignment both halves need. Neither half dominates: a task head aligns to its
+    // `entry` pointer (8) while a vector parameter or a promoted vector local in the frame asks
+    // for 16 or more.
+    const task_align = task_ty.abiAlignment(zcu).toByteUnits() orelse return false;
+    const frame_align = frame_ty.abiAlignment(zcu).toByteUnits() orelse return false;
+    const alloc_align: u64 = @max(task_align, frame_align);
     const task_struct = zcu.typeToStruct(task_ty) orelse return false;
     if (task_struct.field_types.len <= 2) return false;
     const state_union_ty = Type.fromInterned(task_struct.field_types.get(ip)[2]);
@@ -3130,7 +3138,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     defer arg_tys.deinit(gpa);
     for (user_args_owned.items) |user_arg| try arg_tys.append(gpa, view.typeOf(user_arg, ip));
     // alloc shape: Sema Plan-B join (unwrap_errunion_payload of a helper .call with
-    // exactly 2 args; success value is []u8). The OOM error road lives in Sema's err
+    // exactly 3 args; success value is []u8). The OOM error road lives in Sema's err
     // arm; the pass consumes only the success value.
     const alloc_idx = alloc_ref.toIndexAllowNone() orelse return false;
     if (tagOf(sema, alloc_idx) != .unwrap_errunion_payload) return false;
@@ -3138,7 +3146,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     const alloc_call_idx = alloc_call_ref.toIndexAllowNone() orelse return false;
     if (tagOf(sema, alloc_call_idx) != .call) return false;
     const alloc_call_payload = dataOf(sema, alloc_call_idx).pl_op.payload;
-    if (sema.air_extra.items[alloc_call_payload] != 2) return false;
+    if (sema.air_extra.items[alloc_call_payload] != 3) return false;
     // try success values must not be error unions (helper signature fixed at EU![]u8,
     // success values always []u8).
     if (view.typeOf(alloc_ref, ip).zigTypeTag(zcu) == .error_union) return false;
@@ -3206,8 +3214,14 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     )).toIntern());
     const total_ref = Air.internedToRef((try pt.intValue(usize_ty, task_size + frame_size)).toIntern());
     // Frame start offset = sizeT (after the task head; the sizeT+sizeF total only sizes
-    // the allocation).
+    // the allocation). It stays unpadded on purpose: the drive layer re-enters an actor from the
+    // task pointer alone and derives the frame as `task + @sizeOf(@Task())`, so an offset that
+    // depended on the frame's alignment would be unreachable there. Aligning the frame is the
+    // recorded open decision; until then no slot claims more than byte alignment.
     const frame_off_ref = Air.internedToRef((try pt.intValue(usize_ty, task_size)).toIntern());
+    // The alignment the allocation must satisfy (see alloc_align); backfilled into the Sema
+    // placeholder like the total.
+    const alloc_align_ref = Air.internedToRef((try pt.intValue(usize_ty, alloc_align)).toIntern());
     const zero_u32 = Air.internedToRef((try pt.intValue(u32_ty, 0)).toIntern());
     const running_tag = try actorFieldRef(pt, tag_ty, z_state_running);
     const yielded_tag = try actorFieldRef(pt, tag_ty, z_state_yielded);
@@ -3275,8 +3289,9 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     try task_init_insts.appendSlice(gpa, &.{ pc_ptr_idx, pc_store_idx });
     for (user_args_owned.items, 0..) |user_arg, cursor| {
         const arg_ty = arg_tys.items[cursor];
-        // The frame is trailing memory of the task allocation, which spawn_alloc hands out as a
-        // byte slice, so an argument slot claims byte alignment like every other frame slot.
+        // The frame is trailing memory of the task allocation. The allocation carries the
+        // alignment of both halves, but the frame starts at the task head's size, so a slot's
+        // address is only guaranteed byte alignment when the frame's own alignment divides it.
         const fp_idx = try writer.appendFieldPtr(
             Air.internedToRef((try unalignedPtrType(pt, arg_ty)).toIntern()),
             frame_typed_idx.toRef(),
@@ -3307,6 +3322,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     {
         const extra_items = sema.air_extra.items;
         extra_items[alloc_call_payload + 2] = @intFromEnum(total_ref);
+        extra_items[alloc_call_payload + 3] = @intFromEnum(alloc_align_ref);
     }
     {
         const live_datas = sema.air_instructions.items(.data);
@@ -5002,15 +5018,16 @@ fn flatCfgVerifyBody(
     // buffer lands low (docs/zpass-open-issues.md item 23). The frame base cast is not checked
     // itself, since nothing dereferences it: every field pointer taken from it is, which is how the
     // pass reaches its slots. The arm path casts the frame again per arm and is not covered here;
-    // it takes the same pointer types from the same place. Delete this check together with the
-    // `unalignedPtrType` claims once frames are allocated with the alignment of their type.
+    // it takes the same pointer types from the same place. Keep the check: the allocation is now
+    // requested with the alignment of its type, so a slot pointer claiming anything the frame does
+    // not guarantee is a regression, and aligning the frame itself is the recorded open decision.
     //
     // NOTE: the walk deliberately stops at the pointers the pass itself takes from the frame base.
     // Following it through user `bitcast`s would flag pointer types the program asked for, for
     // locals that live in the frame: a `*@Vector(4, u32)` from a promoted local claims the vector
     // alignment the source language promises, and no pass on its own can make that claim true while
-    // the frame is byte aligned (vector-value-cross). Those claims are why an aligned frame is not
-    // just hygiene: record it as the open decision on frame allocation.
+    // the frame base can land below the frame's alignment (vector-value-cross). Those claims are why
+    // an aligned frame offset is not just hygiene: record it as the open decision on allocation.
     const zcu = sema.pt.zcu;
     for (body) |inst| {
         const frame_field = switch (tagOf(sema, inst)) {
@@ -5156,13 +5173,16 @@ fn zFnTaskType(zcu: *Zcu, func_index: InternPool.Index) ?Type {
 }
 
 /// Pointer type of a slot the frame owns: one the pass lays down itself, or the result pointer a
-/// callee writes through, which points into its caller's frame. The frame reaches a body as the
-/// raw `[]u8` that spawn_alloc returned, so nothing beyond byte alignment is guaranteed: claiming
-/// the pointee alignment instead makes LLVM emit aligned vector moves for a `@Vector` slot, which
-/// faults as soon as the buffer lands on a lower boundary (docs/zpass-open-issues.md item 23).
-/// flatCfgVerifyBody enforces the claim for the pointers a body dereferences; the pointers derived
-/// from the task are not covered here, since the drive layer allocates the task itself and hands
-/// out its natural alignment.
+/// callee writes through, which points into its caller's frame. The allocation base is aligned to
+/// max(@alignOf(@Task()), @alignOf(frame)) because `spawn_alloc` takes that alignment, so the task
+/// head is reached honestly. The frame, though, starts at `@sizeOf(@Task())`, an offset that does
+/// not necessarily divide the frame's own alignment (a `@Vector(4, u32)` argument needs 16 while a
+/// task head is 24), so a slot's address need not carry the pointee alignment: claiming it makes
+/// LLVM emit aligned vector moves for a `@Vector` slot, which faults as soon as the buffer lands low
+/// (docs/zpass-open-issues.md item 23). flatCfgVerifyBody enforces the claim for the pointers a body
+/// dereferences. Aligning the frame itself would need the frame offset to reach the drive layer,
+/// which recomputes it from the task type alone; that is the recorded open decision, and until it is
+/// settled every slot stays on this byte-alignment claim.
 fn unalignedPtrType(pt: Zcu.PerThread, pointee: Type) std.mem.Allocator.Error!Type {
     return pt.ptrType(.{
         .child = pointee.toIntern(),

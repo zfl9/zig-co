@@ -11,13 +11,27 @@
 /// * `Meta`: user TCB type (the `ztask_meta` body; empty struct when undeclared)
 /// * `ResultType`: `ztask_meta.ResultType` (root result type; spawn target return check)
 /// * `ResumeArg`: `ztask_meta.ResumeArg` (`@yield` return / `@resume` argument)
-/// z-pass L2a: spawn allocation helper (Sema emits the call, size passed as placeholder
-/// 0, the pass backfills the total). Returns an error union (Sema emits the native try
-/// owning the error road; the pass consumes only success values. Plan A: the pass must
+/// z-pass L2a: spawn allocation helper (Sema emits the call with the size and the alignment
+/// as placeholders, the pass backfills both). Returns an error union (Sema emits the native
+/// try owning the error road; the pass consumes only success values. Plan A: the pass must
 /// never hand-make cross-type error returns (isNextRet/ret_ptr traps, see the spawn0
 /// case); error lowering always belongs to Sema).
-pub fn spawn_alloc(a: @import("mem.zig").Allocator, n: usize) error{OutOfMemory}![]u8 {
-    return a.alloc(u8, n);
+///
+/// The alignment argument carries max(@alignOf(@Task()), @alignOf(frame)): one allocation
+/// holds the task head and the frame trailing it, and the head is reached through a `*Task`
+/// that claims the task's natural alignment, so `alloc(u8, n)` (a byte-alignment promise
+/// only) is not enough. The address returned here is the allocation's own base, which keeps
+/// `@ptrCast` on the task pointer a valid way to reach the bytes for reclamation, so a
+/// freeing companion would have to pass the same alignment.
+pub fn spawn_alloc(
+    a: @import("mem.zig").Allocator,
+    n: usize,
+    align_bytes: usize,
+) error{OutOfMemory}![]u8 {
+    const mem = @import("mem.zig");
+    const ptr = a.rawAlloc(n, mem.Alignment.fromByteUnits(align_bytes), @returnAddress()) orelse
+        return error.OutOfMemory;
+    return ptr[0..n];
 }
 /// z_fn FuncTypes return exactly this (Sema navigational reference, see
 /// `Sema.getZActorRetTy`).
