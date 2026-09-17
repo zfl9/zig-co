@@ -1330,6 +1330,10 @@ pub const Call = struct {
 /// `spawn_alloc(alloc, 0)` call, size placeholder backfilled by the pass; success value
 /// is []u8, Sema owns the error road, plan A). At expansion the pass wraps the inner
 /// call with alloc adjudication + head init + first call. Result type = `!*@Task()`.
+///
+/// NOTE: shares its name with `Zir.Inst.ZSpawn`, which is a different payload for a different
+/// stage (the ZIR-side marker carries allocator/callee/args as written by the frontend). This
+/// side holds what Sema derived from it: the allocator chain, the inner z_call and its alloc.
 pub const ZSpawn = struct {
     allocator: Inst.Ref,
     call: Inst.Ref,

@@ -9801,6 +9801,11 @@ pub const FuncGen = struct {
         // narrowed); give undef (z_lower already rewrote their uses into frame loads, no
         // uses here; Liveness would tombstone; mustLower(.arg)=true so it still reaches
         // here, must handle explicitly).
+        // A z function always hides three leading params (AstGen appends them and an extern
+        // z_fn is rejected in the frontend), so the subtraction below cannot underflow. Assert
+        // it where it is relied on: an ordinary function leaves `z_total_args` at 0, so an
+        // unconditional check would fire on every non-z body instead.
+        if (self.is_z_fn) std.debug.assert(self.z_total_args >= z_hidden_param_count);
         const is_user_arg = self.is_z_fn and self.z_arg_ordinal < self.z_total_args - z_hidden_param_count;
         self.z_arg_ordinal += 1;
         if (is_user_arg) {

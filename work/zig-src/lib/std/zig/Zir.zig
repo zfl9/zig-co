@@ -3125,6 +3125,10 @@ pub const Inst = struct {
     /// Sema only emits it and the z_lower pass expands it; args is a source-level tuple expression
     /// reference).
     /// Uses the `pl_node` union field.
+    ///
+    /// NOTE: shares its name with `Air.ZSpawn`, which is a different payload for a different
+    /// stage (the AIR-side marker carries the allocation chain and the inner z_call). This side
+    /// holds what the frontend saw: allocator, callee, args.
     pub const ZSpawn = struct {
         allocator: Ref,
         callee: Ref,

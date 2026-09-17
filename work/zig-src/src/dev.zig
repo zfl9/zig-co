@@ -11,6 +11,7 @@ pub const Env = enum {
     /// stage3 features
     full,
 
+    /// z-pass fork-only enum value: upstream has only `bootstrap` / `core` / `full`.
     /// z-pass backend slimming: full commands, but only the LLVM codegen backend.
     /// All self-hosted backends (x86_64/aarch64/wasm/c/...) are excluded at
     /// compile time via the existing `dev.check`/`else noreturn` machinery.
