@@ -9,7 +9,6 @@
 ---
 
 ## 1. 我做了什么（可复现 ✓）
-
 1. 重建基线 ✓：`./work/build.sh` ⇒ 指纹 `4adf645e…` ✓；
    `ZIG_CO_ZFLAGS="--debug-log z_lower" ./work/run-tests.sh` ⇒ **458/458** ✓（emits **802** ✓，declines **0** ✓，rollbacks **0** ✓）。
 2. 只读地取旧 WIP 的加法 ✓：`git show c7286f3a -- work/zig-src/lib/std/zig/Zir.zig` ✓
@@ -52,13 +51,31 @@ src/Compilation.zig:5868 buildRt → 7840 buildOutputFromZig → 7697 updateSubC
 
 ## 3. 两条假说被**否证** ✗✗（本次最大价值 ✓）
 
-### 3.1 "陈旧 ZIR 缓存伪影" ✗ —— **否证 ✓**
+### 3.1 “陈旧缓存伪影” ✗ —— **两侧都否证 ✓✓**
 
-* 交接 §4.4 的推测是：`Zcu.loadZirCacheBody` 在 safety build 下不存 union 安全标记 ✓，
-  读回时按 `data_tags[tag]` 重建 ✓ ⇒ 任何 tag 顺序变动都会"tag 合法、载荷垃圾" ✓。
-* **实测 ✗**：清空本地 + 全局测试缓存 ✓（并触发 harness 自身的 auto-clear ✓）后**仍然崩溃** ✗。
-  另外 harness 的版本戳守卫本来就会在"编译器变了"时清缓存 ✓ ⇒ 该路径**本来就不是**热缓存 ✓。
-* ⇒ **不要再去查缓存** ✗（至少不是主线触发路径 ✓）。
+先分清“两条缓存” ✓（一问一答之所得 ✓）：
+
+| 缓存 | 路径（实测 ✓） | 谁在用 |
+|---|---|---|
+| test 本地 | 仓库根 `.zig-cache`（24K ✓） | harness `TEST_CACHE`（`work/run.sh:131` ✓）：**编译 tests case** |
+| test 全局 | 仓库根 `.zig-global-cache`（39M ✓） | harness `TEST_GCACHE`（`:132` ✓）：test/std/compiler_rt 子编译（ZIR blob 在此 ✓） |
+| harness 版本戳 | `work/log/.test-cache-stamp` ✓ | 编译器一变就让 harness 自清上面两个 ✓ |
+| **stage3 构建** | `work/zig-src/.zig-cache`（**411M** ✓） | **构建 stage3 编译器本身** ✓ |
+| 用户级 | `~/.cache/zig` | **本机不存在** ✗ |
+
+* **test 侧 ✓ —— 否证 ✗**：手工 `rm -rf .zig-cache .zig-global-cache work/log/.test-cache-stamp` ✓
+  + 日志出现 harness 自己的 `=== cache isolation: compiler changed, clearing test caches ===` ✓
+  ⇒ **仍然崩** ✗。
+  * ⚠️ 保留意见 ✓：harness 的版本戳设计就是“编译器一变即清” ✓ ⇒ 本机**可能本来就不存在热缓存态** ✗，
+    所以该否证的力度主要来自“**清空后依旧崩**” ✓。
+* **构建侧 ✓ —— 否证 ✗**（2026-09-17 追加 ✓，用户提问推动 ✓）：
+  在**先改 tag、再 `./work/build.sh --full`**（该路径**自己清缓存** ✓、并**重建 bootstrap 链** ✓）之后 ✓，
+  指纹 `e466b6c6…` ✓ 全新产物下跑单例 ⇒ **仍然同一个崩溃** ✗：
+  `getDeclaration`（`lib/std/zig/Zir.zig:5147` ✓）← `scanDecl` ← `scanNamespace` ← `semaFile` ← **`buildRt`** ✓
+  ⇒ 旧 WIP 假说里的 `Zcu.loadZirCacheBody`（运行期读 ZIR 缓存 ✓）遂**彻底出局** ✗。
+* ⇒ **结论 ✓：item 18 与缓存无关** ✗ —— 不论“构建产物不新鲜/混搭” ✗ 还是“test 侧 ZIR blob 复用” ✗ 都已排除 ✓；
+  这是一条**纯代码路径**的病 ✗：**同一进程内** AstGen 写出的 `.declaration` 指令带着非 `.declaration` 的载荷 ✗
+  （除非上游把错下标交给了 `getDeclaration` ✗）。下次直接从探针①（让 panic 文案可见 ✓）入手 ✓。
 
 ### 3.2 "tag 序号位移" ✗ —— **否证 ✓**
 
