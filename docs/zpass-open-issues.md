@@ -39,6 +39,15 @@
   verifier 回滚 **0** ✓、`flat cfg decline` **0** ✓。`tests/` **451/451** Debug ✓ + **451/451 ReleaseFast** ✓；
   矩阵 **156/156** ✓；reject 37/37 ✓ + annotation OK ✓ + guard `gaps=0` ✓ + `audit 0 findings`（79 impure scopes ✓）✓；
   `tests-bug/` 5 ✓；`tests-probe/` 0 ✓。详细交接见 `docs/sessions/2026-09-16-handoff-evening.md` ✓。
+* **现状（2026-09-17 晚 ✓ **cancel 排水落地 / 池子清零 ✓**）**：`z_call` 站点的 done 路现在**先查取消标志** ✓，
+  取消时把**该站点当时存活的普通 defer** 拉到 cancel 臂上恰好执行一次 ✓，随后仍退休到 `.canceled` ✓（spec 5.5.4 ✓）。
+  形态 = **AstGen 记链 → Sema 侧块分析一次并存成 `air_extra` 切片 → 平面发射器把该切片当一等 body 拼上** ✓
+  （`ZDrainRange {off,len}` ✓、`CfgSurvey.Slot.drain_body` ✓、显式 `walk(drain_body_id)` ✓、`emitBody(drain_id, done_id)` ✓）；
+  记录过却无人拼接 ⇒ `std.debug.panic` ✓。**`tests-bug/` 池子 = 0 ✓**（`cancel-defer-unwind` 毕业到
+  `tests/cancel-defer-unwind.zig` ✓；item 17 已关闭 ✓）。**水线**：tests **459/459** ✓、矩阵 **156/156** ✓、
+  reject 37/37 + `gaps=0` + `audit 0 findings` ✓ + `PASS: Data/FieldEnum in lockstep (25 fields, 25 members)` ✓；
+  指纹 **`e045aaa5…`** ✓。**仍未纳入**：函数末 drain（阶段 3 ✓）、`yield` 之后的尾巴与 loop/switch 内站点的 cancel 关卡 ✓。
+  详见 `docs/sessions/2026-09-17-cancel-drain-landing.md` ✓。
 * **现状（2026-09-17 凌晨 ✓ **通宵清池 ✓**）**：池子 **3 → 1** ✓ —— `labeled-block-break-zcall` ✓、
   `nested-spawn-two-level` ✓（新增 **actor 路**：z_fn 内的 `@spawn`/`@resume`/`@cancel` ✓）、
   `zfn-loop-spawn-pool` ✓（**RULING ✓ 待你复核** ✓：允许“只 spawn”的 z_fn ✓）均已转正入 `tests/` ✓；
