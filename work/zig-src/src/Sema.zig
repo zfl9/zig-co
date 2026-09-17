@@ -7202,25 +7202,33 @@ fn zirZDeferDrain(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError
     const drain_body = sema.code.bodySlice(inst_data.index, inst_data.len);
     var sub = block.makeSubBlock();
     defer sub.instructions.deinit(sema.gpa);
-    try sema.analyzeBodyInner(&sub, drain_body);
+    // A drain body is closed by a trailing `.break_inline` exactly like a defer body, so the walk
+    // reports the inline break instead of returning normally. That is the contract the `.@"defer"`
+    // case already relies on, so catch it here and keep the analyzed members.
+    sema.analyzeBodyInner(&sub, drain_body) catch |err| switch (err) {
+        error.ComptimeBreak => {},
+        else => |e| return e,
+    };
     // Empty drains never reach here (AstGen skips emission); degrade to a skip.
     if (sub.instructions.items.len == 0) return .void_value;
-    // Contiguity is structural (a drain analyzes sequentially into its own sub-block) and the
-    // emitter reads the range as first..first+len, so assert it loudly rather than silently
-    // splitting a range.
-    for (sub.instructions.items, 0..) |member, i| {
-        assert(@intFromEnum(member) == @intFromEnum(sub.instructions.items[0]) + i);
-    }
     if (sema.z_last_zcall == .none or sema.z_last_zcall_func != sema.func_index) return .void_value;
+    // Record the members the way every other AIR body is recorded: as an `air_extra` slice of
+    // instruction indices. That makes the drain a body the lowering can table and label like any
+    // other, so its members reach the emitter through the same walk -- and the cross-suspend
+    // read of a station result lands inside the drain, ahead of the instruction that reads it,
+    // instead of after it. The list is not contiguous with the AIR table and does not need to
+    // be: a defer body holding an inline block registers that block's body in a list of its own,
+    // and the container instruction already accounts for it.
+    const members = sub.instructions.items;
+    try sema.air_extra.ensureUnusedCapacity(sema.gpa, @intCast(members.len));
+    const off: u32 = @intCast(sema.air_extra.items.len);
+    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(members));
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
     try zcu.z_drain_ranges.put(sema.gpa, .{
         .func = sema.func_index,
         .site = sema.z_last_zcall,
-    }, .{
-        .first = sub.instructions.items[0],
-        .len = @intCast(sub.instructions.items.len),
-    });
+    }, .{ .off = off, .len = @intCast(members.len) });
     return .void_value;
 }
 

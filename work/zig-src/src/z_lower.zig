@@ -876,6 +876,12 @@ fn isDbgDecoration(tag: Air.Inst.Tag) bool {
 /// dangle it.
 fn surveyBodyMembers(sema: *const Sema, survey: *const CfgSurvey, body_id: u32) ?BodyRef {
     const info = survey.bodies.items[body_id];
+    // A drain has no owner container: its members are the ones Sema recorded for the site, in the
+    // `air_extra` shape every other body uses.
+    if (info.slot == .drain_body) {
+        const range = survey.drain_ranges.items[info.aux_data];
+        return bodyRefOf(sema, @ptrCast(sema.air_extra.items[range.off..][0..range.len]));
+    }
     const owner = info.owner orelse return null;
     const datas = sema.air_instructions.items(.data);
     const view = airViewOf(sema);
@@ -918,6 +924,7 @@ fn surveyBodyMembers(sema: *const Sema, survey: *const CfgSurvey, body_id: u32) 
             return null;
         },
         .main => return null,
+        .drain_body => unreachable,
     }
 }
 
@@ -2107,13 +2114,19 @@ fn dropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
 /// ordinals).
 const CfgSurvey = struct {
     const Slot = enum { main, block_body, loop_body, then_body, else_body, try_body,
-        case_body, switch_else, inline_body };
+        case_body, switch_else, inline_body, drain_body };
     const BodyInfo = struct { owner: ?Air.Inst.Index, slot: Slot, aux_data: u32, loop_depth: u32, len: u32 };
     const YieldSite = struct { inst: Air.Inst.Index, body: u32, pos: u32 };
 
     bodies: std.ArrayListUnmanaged(BodyInfo) = .empty,
     body_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
     yields: std.ArrayListUnmanaged(YieldSite) = .empty,
+    /// One body per recorded cancel drain, with the site it unwinds. A drain is a body like any
+    /// other -- its members live in `air_extra`, so the plan gives it labels and the order walk
+    /// orders it -- and `drain_body_base + i` is the body id of `drain_ranges.items[i]`.
+    drain_ranges: std.ArrayListUnmanaged(Zcu.ZDrainRange) = .empty,
+    drain_sites: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty,
+    drain_body_base: u32 = 0,
     /// Instruction count at survey time. Everything Sema emitted is below this line;
     /// lowering's own appends are above it (see isLive).
     orig_inst_count: u32 = 0,
@@ -2126,6 +2139,8 @@ const CfgSurvey = struct {
         self.bodies.deinit(gpa);
         self.body_of.deinit(gpa);
         self.yields.deinit(gpa);
+        self.drain_ranges.deinit(gpa);
+        self.drain_sites.deinit(gpa);
     }
 
     /// Downgrade (first-cause sticky + loud).
@@ -2176,6 +2191,29 @@ const CfgSurvey = struct {
             .len = @intCast(main_body.len),
         });
         try self.walkBody(sema, 0, main_body, 0, 0);
+        // Table one body per recorded cancel drain. The members are already an `air_extra` slice,
+        // so walking them registers the drain's own containers and gives the plan the body label
+        // and join labels it needs; the drain is then laid down through `emitBody` like any other
+        // body, which is what keeps a cross-suspend read inside the drain ahead of the instruction
+        // that reads it. The range is copied out under the lock because a concurrent analysis can
+        // grow the map; only the copy stays valid after unlocking.
+        {
+            const zcu = sema.pt.zcu;
+            zcu.comp.mutex.lock();
+            defer zcu.comp.mutex.unlock();
+            var drain_it = zcu.z_drain_ranges.iterator();
+            while (drain_it.next()) |entry| {
+                if (entry.key_ptr.func != func_index) continue;
+                if (entry.value_ptr.len == 0) continue;
+                try self.drain_ranges.append(gpa, entry.value_ptr.*);
+                try self.drain_sites.append(gpa, entry.key_ptr.site);
+            }
+        }
+        self.drain_body_base = @intCast(self.bodies.items.len);
+        for (self.drain_ranges.items, 0..) |range, i| {
+            try self.addBody(sema, null, .drain_body, @intCast(i), 0,
+                @ptrCast(sema.air_extra.items[range.off..][0..range.len]), 0);
+        }
         // Self-audit: every flat z_yield must be tabled (slipping the net = walker blind
         // spot).
         const tags = sema.air_instructions.items(.tag);
@@ -2216,7 +2254,7 @@ const CfgSurvey = struct {
     fn addBody(
         self: *CfgSurvey,
         sema: *const Sema,
-        owner: Air.Inst.Index,
+        owner: ?Air.Inst.Index,
         slot: Slot,
         aux_data: u32,
         loop_depth: u32,
@@ -3975,7 +4013,7 @@ fn flatCfgPlanAudit(sema: *const Sema, plan: *const FlatPlan, cfg_survey: *const
             }
         }
         switch (body_info.slot) {
-            .main, .block_body, .loop_body => {},
+            .main, .block_body, .loop_body, .drain_body => {},
             else => {
                 const owner = body_info.owner orelse return "child body without an owner container";
                 if (!plan.after_label.contains(owner)) return "body fall-through without a join label";
@@ -4164,9 +4202,9 @@ const FlatCfgEmitter = struct {
     /// Stores a station result already filled, so the walk drops them.
     dropped_store: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     body: std.ArrayListUnmanaged(Air.Inst.Index),
-    /// First indices of the cancel-drain ranges this emission spliced. The plan's success path
-    /// compares them against the ranges Sema recorded (see the wiring contract there); a range
-    /// that was recorded but never spliced would silently skip the defers live at its site.
+    /// Station markers whose cancel-drain members this emission spliced. The plan's success path
+    /// compares them against the drains Sema recorded (see the wiring contract there); a drain that
+    /// was recorded but never spliced would silently skip the defers live at its site.
     drains_used: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     /// Yield sites whose resume value has no runtime bits, so the resume head can be skipped.
     value_free_yields: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
@@ -4256,15 +4294,14 @@ const FlatCfgEmitter = struct {
         };
     }
 
-    /// The cancel-drain range Sema recorded for one station's `z_call` site, or null when the
-    /// site had no live plain defers (the common case: nothing to unwind).
-    fn drainFor(self: *FlatCfgEmitter, site: Air.Inst.Ref) ?Zcu.ZDrainRange {
-        const zcu = self.sema.pt.zcu;
-        zcu.comp.mutex.lock();
-        defer zcu.comp.mutex.unlock();
-        const hit = zcu.z_drain_ranges.get(.{ .func = self.sema.func_index, .site = site }) orelse return null;
-        if (hit.len == 0) return null;
-        return hit;
+    /// The body the survey tabled for one station's cancel drain, or null when the site had no
+    /// live plain defers (the common case: nothing to unwind). The survey keyed the drain bodies
+    /// by site exactly as Sema recorded them, so this needs no lock.
+    fn drainBodyFor(self: *FlatCfgEmitter, site: Air.Inst.Ref) ?u32 {
+        for (self.cfg_survey.drain_sites.items, 0..) |ref, i| {
+            if (ref == site) return self.cfg_survey.drain_body_base + @as(u32, @intCast(i));
+        }
+        return null;
     }
 
     /// The done road of a station checks the task's cancel flag before any of the caller's own
@@ -4274,7 +4311,7 @@ const FlatCfgEmitter = struct {
     /// the defers that were live at this site: their bodies are spliced onto the cancel arm
     /// ahead of the `.done` return, so a cancel unwinds the scopes the task had entered instead
     /// of skipping them (an unentered defer is not in the recorded set, so it does not run).
-    fn emitCancelGuard(self: *FlatCfgEmitter, marker: Air.Inst.Index, cont_label: u32) Zcu.SemaError!void {
+    fn emitCancelGuard(self: *FlatCfgEmitter, marker: Air.Inst.Index, cont_label: u32) Zcu.SemaError!bool {
         const task_ty = self.task_ty orelse unreachable;
         const bool_ref = Air.internedToRef(.bool_type);
         const bool_ptr_ref = Air.internedToRef((try self.pt.singleMutPtrType(Type.fromInterned(.bool_type))).toIntern());
@@ -4283,22 +4320,19 @@ const FlatCfgEmitter = struct {
         const cancel_ptr = try self.writer.appendFieldPtr(bool_ptr_ref, task_cast.toRef(), z_task_field_canceling);
         const cancel_load = try self.writer.appendLoad(bool_ref, cancel_ptr.toRef());
         try self.body.appendSlice(self.gpa, &.{ task_cast, cancel_ptr, cancel_load });
-        const drain = self.drainFor(marker.toRef());
-        const cancel_label = if (drain == null) self.done_id else blk: {
-            const label = self.next_label;
-            self.next_label += 1;
-            break :blk label;
-        };
+        const drain_body = self.drainBodyFor(marker.toRef());
+        const cancel_label = if (drain_body) |body_id|
+            self.plan.body_label.items[body_id]
+        else
+            self.done_id;
         try self.body.append(self.gpa, try self.writer.appendZCondBr(cancel_load.toRef(), cancel_label, cont_label));
-        if (drain) |range| {
-            try self.emitLabel(cancel_label);
-            var i: u32 = 0;
-            while (i < range.len) : (i += 1) {
-                try self.body.append(self.gpa, @enumFromInt(@intFromEnum(range.first) + i));
-            }
-            try self.body.append(self.gpa, try self.writer.appendZBr(self.done_id));
-            try self.drains_used.append(self.gpa, range.first);
+        if (drain_body) |body_id| {
+            // The drain is a body like any other: its label, its members and the branch back to
+            // the retirement road all come from the ordinary walk.
+            if (!try self.emitBody(body_id, self.done_id)) return false;
+            try self.drains_used.append(self.gpa, marker);
         }
+        return true;
     }
 
     /// Read a yield's resume value out of the task and park it in the frame slot the plan
@@ -4439,7 +4473,7 @@ const FlatCfgEmitter = struct {
         self.next_label += 1;
         try self.body.append(self.gpa, try self.writer.appendZCondBr(cmp.toRef(), self.exit_id, guard_label));
         try self.emitLabel(guard_label);
-        try self.emitCancelGuard(marker, after_label);
+        if (!try self.emitCancelGuard(marker, after_label)) return false;
         return true;
     }
 
@@ -5407,6 +5441,18 @@ fn flatCfgEmitPlan(
         log.debug("flat cfg decline step=order-walk", .{});
         return false;
     }
+    // A drain body is not reachable from the entry body, so it needs an explicit walk. That walk
+    // is what gives its members their suspend segment -- past every station, which is where the
+    // cancel arm runs -- and what lets the whole-AIR rewrites treat the drain as an ordinary
+    // consumer of a station result. Without it a drain reading the z_call result kept the marker
+    // operand, which nothing defines, and the verify pass declined the body.
+    var drain_body_id: u32 = cfg_survey.drain_body_base;
+    while (drain_body_id < cfg_survey.bodies.items.len) : (drain_body_id += 1) {
+        if (!try order_walk.walk(drain_body_id)) {
+            log.debug("flat cfg decline step=order-walk-drain", .{});
+            return false;
+        }
+    }
     var spill = FlatSpillPlan{};
     defer spill.deinit(gpa);
     if (!try flatCfgSpillAnalyze(pt, sema, &order_walk, &spill)) {
@@ -5793,8 +5839,8 @@ fn flatCfgEmitPlan(
             }) orelse continue;
             if (hit.len == 0) continue;
             var spliced = false;
-            for (emitter.drains_used.items) |first| {
-                if (first == hit.first) spliced = true;
+            for (emitter.drains_used.items) |used_site| {
+                if (used_site == site_marker) spliced = true;
             }
             if (!spliced) std.debug.panic(
                 "cancel drain for z_call site %{} was never spliced",

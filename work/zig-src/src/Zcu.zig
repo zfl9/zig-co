@@ -354,11 +354,16 @@ pub const ZDrainKey = struct {
     func: InternPool.Index,
     site: Air.Inst.Ref,
 };
-/// z-pass: cancel-drain AIR range (first instruction index + length), analyzed into a side
-/// sub-block that no body references. The flat emitter splices it onto the cancel arm of the
-/// matching site's done road; a miss means the site has no live plain defers.
+/// z-pass: cancel-drain body: the members the side analysis registered, held as an `air_extra`
+/// slice of AIR instruction indices -- the same shape every other AIR body has, so the lowering
+/// can table, label and order a drain exactly like a block body. A body rather than a span of the
+/// AIR table because a defer body containing an inline block registers that block's body in a list
+/// of its own, which leaves gaps that the container instruction already accounts for; taking the
+/// table span instead would re-emit those nested instructions at the top level and corrupt the
+/// body. Held by value: a concurrent analysis growing the map cannot invalidate a slice of
+/// `air_extra` belonging to another function.
 pub const ZDrainRange = struct {
-    first: Air.Inst.Index,
+    off: u32,
     len: u32,
 };
 

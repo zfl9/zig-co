@@ -28,6 +28,15 @@ G6 runfail **1** (`cancel-defer-unwind`).
 > (`G3 marker NYI 29` belongs to the era before the flat emitter took the marker family); the
 > per-case sections further down are current.
 
+> 2026-09-17 evening: `cancel-defer-unwind` **graduated** (G6 closed, pool = **0**). A `z_call`
+> site's done road now checks the task's cancel flag before its own tail runs, and a cancel runs
+> the plain defers live at that site before the task retires to `.canceled`. AstGen records the
+> defer chain at the site, Sema analyzes it once into a side block and stores the members as an
+> `air_extra` slice, and the lowering tables that slice as a body -- so the plan labels it and the
+> order walk orders it like any other body. That last step is what places a cross-suspend read of
+> the station result *inside* the drain, ahead of the instruction that reads it. See
+> `docs/sessions/2026-09-17-cancel-drain-landing.md`.
+
 The shape matrix (`docs/discussions/2026-09-14-shape-matrix-baseline.md`) added one entry:
 `leaf-aggregate-result-yield`. It is the same station template as a passing case (`tail-return`) with
 one difference -- the leaf's result type -- so the blocker is the leaf-side lowering, not the
@@ -263,12 +272,18 @@ first, so it also appears in G3.
 > and stress turned out to be **wrong test assertions** (behavior was correct; fixed the assertions
 > and promoted); superseded by the 113-case triage inbox above.
 
-### G6 known-red product bug (1): cancel x defer interaction (runfail)
-cancel-defer-unwind -- the cancel unwind must still run the defers registered before the
-station (spec 5.5.4); today the guard-lit DONE road cuts the tail and skips the user defer
-chain, a real leak (fd/memory defers never fire). Attributed in item 17; the fix needs a
-drain path that item 18 currently blocks. Verdict: runfail on `DeferD1Skipped` (d1 runs
+### G6 cancel x defer interaction -- **closed 2026-09-17** (was 1, now 0)
+cancel-defer-unwind (graduated to `tests/cancel-defer-unwind.zig`) -- the cancel unwind must still run
+the defers registered before the station (spec 5.5.4); the guard-lit DONE road cut the tail and
+skipped the user defer chain, a real leak (fd/memory defers never fire). Attributed in item 17; the
+fix needed a drain path that item 18 blocked. Verdict was runfail on `DeferD1Skipped` (d1 runs
 exactly once, d2 was never registered so it must not run, terminal state `.canceled`).
+
+> 2026-09-17 evening: **closed**. The done road now checks the cancel flag first and, on cancel,
+runs the defers live at that site before retiring to `.canceled`. Item 18 turned out to be a
+`Data`/`FieldEnum` table desynchronisation, fixed by the lockstep assertion, so the drain route it
+was blocking became available. See the entry under Recently retired for the five obstacles the
+activation turned up.
 
 > 2026-09-17: **last case in the pool**, and now located exactly. The AIR of `worker` shows the
 > cancel road as `z_condbr(canceling, t=done, f=continue)` -- it jumps to the retirement label and
@@ -285,6 +300,18 @@ exactly once, d2 was never registered so it must not run, terminal state `.cance
 > clear every Zig cache, and re-run.
 
 ### Recently retired
+- **cancel-defer-unwind -> tests/cancel-defer-unwind.zig** (2026-09-17, G6 closed, pool empty): the
+  case that had kept the pool non-empty since 2026-09-12. The done road cut the tail without running
+  the defers the task had entered, which violated spec 5.5.4 for every scope-owning defer (fd,
+  allocation). The drain is now recorded at the `z_call` site by AstGen, analyzed once by Sema into a
+  side block, stored as an `air_extra` slice, and laid down on the cancel arm by the flat emitter.
+  The obstacles worth remembering: an AstGen sub-block shares its caller's instruction buffer, so a
+  marker added through it never enters the analyzed body; an analyzed body ends only on a terminator;
+  that terminator makes the walk report `ComptimeBreak`, which the defer case already catches; the
+  recorded AIR must be the side block's member list, not an AIR table span, because a defer body
+  holding an inline block registers that block's body in a list of its own; and a drain is a body, so
+  it must go through `emitBody` rather than raw appends, or the load replacing a station result lands
+  after its use. All five are in `docs/sessions/2026-09-17-cancel-drain-landing.md`.
 - **bitops-u64-cross, structarray-elem-cross -> tests/** (2026-09-14, the expression-position family, first slice):
   both were the same wall - a pure derivation reached after the stations that the segment admission did not list, so
   the scan stopped on it (`popcount`, `struct_field_val`, `ptr_elem_ptr`). The fix is a pure-derivation group in

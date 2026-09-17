@@ -1,9 +1,9 @@
 # cancel 排水通道：`z_call` 站点的 defer 一次性执行（通道已通，差最后一段发射）
 
 2026-09-17 晚。目标用例 `tests-bug/cancel-defer-unwind.zig`（池里最后一个）。
-**当前**：通道在 `773747d0` 里是"可记录、可拼接"的中性形态；本轮把它**打通到能真跑** ✓，
-但最后一段（把排水体交给发射器的正常路径 ✓）未完成 ✗ ⇒ **未落地**，工作补丁留档在
-`work/tmp/drain-activation.patch`（4 个文件、+80/−45 ✓）。
+**已落地 ✓**：`z_call` 站点的 done 路先查 `t.canceling`，取消时把**该站点当时存活的普通 defer**
+拉到 cancel 臂上恰好执行一次，随后仍走停用标签到终态 `.canceled` ✓。用例已毕业到
+`tests/cancel-defer-unwind.zig` ✓，`tests-bug/` 池子 **0** ✓。
 
 ## 语义目标
 
@@ -67,20 +67,26 @@ defer 的 body 恒以 `_ = try defer_gen.addBreak(.break_inline, @enumFromInt(0)
    绕过了 `emitBody` 的逐条机制——**待发射的 load**（`use_loads` ✓）、容器展开、终端处理都不生效。
    ⇒ 这正是既有教训"**合成/复用指令必须走发射器的正常路径**"的又一次现形。
 
-**优雅修法（下一步）**：让**排水成为一等 body**，而不是手拼 append：
+**优雅修法（已实现 ✓）**：让**排水成为一等 body**，而不是手拼 append：
 
-* `CfgSurvey` 增一个 slot 变体（如 `.z_drain_body`），在 survey 构建后为每个排水
-  `addBody(sema, owner = null, slot = .z_drain_body, aux, depth = 0, members, nest_depth = 0)`；
-  `owner = null` 与 root body 同形，`childBodyId` 按 `(owner, slot)` 查不会撞。
-* `FlatOrderWalk`：显式 `walk(drain_id)`（不可从 body 0 到达 ⇒ 必须显式走一遍 ✓）——段号、容器递归
-  会自动正确，**上一节手写的 `seg_of` 登记即可删掉** ✓。
-* 发射器：`emitCancelGuard` 里 `emitBody(drain_id, null)` + `z_br done_id`，删掉逐个 `body.append`。
-* 需要确认：audit/verifier 对"不可从 root 到达的 body"是否接受（`contract violation 0 / 614 cases` 那条守卫 ✓）。
+* `ZDrainRange` 由“堆上成员表”改成 **`air_extra` 切片 `{off, len}`** ✓ —— 与其它 AIR body 同表示；
+  顺带把“并发分析增长 Zcu 映射导致借用悬垂”的隐患一起消除 ✓（按值拷贝 ✓）。
+* `CfgSurvey` 新增 slot 变体 `.drain_body` ✓（`aux_data` = 排水下标，body id = `drain_body_base + i` ✓）；
+  `run()` 末尾为每个排水 `addBody(owner = null, …)` ✓ ⇒ `walkBody` 自动把排水自己的容器也登记 ✓；
+  `surveyBodyMembers` 为该 slot 返回 `bodyRefOf(sema, air_extra[off..][0..len])` ✓；
+  `flatCfgPlanAudit` 把 `.drain_body` 列入“无 owner 的根体” ✓。
+* `FlatOrderWalk`：显式 `walk(drain_body_id)` ✓（不可从 body 0 到达 ⇒ 必须显式走 ✓）——
+  段号、容器递归全自动正确 ✓，上一节手写的 `seg_of` 登记已删除 ✓。
+* 发射器：`emitCancelGuard` 改成 `emitBody(drain_body_id, self.done_id)` ✓ —— 标签、成员、回停用标签的
+  分支全走普通路径 ✓；`drainFor` 换成无锁的 `drainBodyFor`（survey 里已有 site → body 映射 ✓）。
 
-## 当前状态（诚实）
+结果：五个关键词用例**全绿** ✓（含此前唯一弃权的 `defer-zcall-result` ✓），
+`cancel-defer-unwind` **转 pass** ✓。
 
-* 树已回到 `773747d0` 的已验证中性态（指纹 `46999494…` ✓）；用例仍在 `tests-bug/` ⇒ 池 **1**。
-* 水线：`tests/` 458/458、形状矩阵 156/156、`run-reject.sh` rc=0。
-* 补丁 `work/tmp/drain-activation.patch` 打上后：`cancel-defer-unwind` **通过** ✓、
-  `bnd-defer-plain` / `cancel-defer-mixed` / `zcall-defer` / `mixed-yield-zcall-defer-cross` **通过** ✓、
-  仅 `defer-zcall-result` **弃权** ✗（即上面第 5 坑）。
+## 当前状态（已落地 ✓）
+
+* 落地提交：见本轮提交（4 个源文件 + 用例毕业 + 三个文档 ✓）；指纹 **`bfd965e1…`** ✓。
+* 水线：`tests/` **459/459**（新增 `cancel-defer-unwind` ✓）、形状矩阵 156/156、`run-reject.sh` rc=0 ✓。
+* `tests-bug/` 池 **0** ✓（`cancel-defer-unwind` 已毕业）✓。
+* 丢弃工作补丁 `work/tmp/drain-activation.patch` ✓（已被更优雅的 body 方案取代 ✓）。
+* 仍未纳入范围：函数末 drain（阶段 3 ✓）、`yield` 之后的尾巴与 loop/switch 内站点的 cancel 关卡 ✓。

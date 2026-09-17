@@ -10405,30 +10405,42 @@ fn zCheckInZFn(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
 /// z-pass: splice a cancel-drain sub-body into extra and emit its marker. Must not be called
 /// for a body that turned out empty -- sites with no live plain defers cost nothing at all (no
 /// marker, no Sema table entry).
-fn zFinishDrain(gz: *GenZir, drain_gz: *GenZir) InnerError!void {
+/// z-pass: cancel-drain for one `z_call` site. The live set is exactly the current scope stack,
+/// so the same genDefers call the normal exits use is reused verbatim into a side sub-body
+/// (errdefers excluded by .normal_only: a cancel is not an error return).
+///
+/// `makeSubBlock` hands back a block whose `instructions` list *shares the caller's buffer*, and
+/// `unstack` re-winds only the sub-block's own length to the watermark taken here. An instruction
+/// added through the sub-block therefore never enters the caller's list -- the caller's next
+/// append reuses that slot and the marked index drops out of the body the analyzer walks. So the
+/// members are collected in the sub-block, spliced out of it, and the marker is emitted through
+/// the caller's own `gz` only after the sub-block is wound back.
+fn zEmitSiteDrain(gz: *GenZir, scope: *Scope) InnerError!void {
     const astgen = gz.astgen;
-    const body = drain_gz.instructionsSlice();
-    if (body.len == 0) return;
-    const body_len = astgen.countBodyLenAfterFixupsExtraRefs(body, &.{});
-    const index: u32 = @intCast(astgen.extra.items.len);
-    try astgen.extra.ensureUnusedCapacity(astgen.gpa, body_len);
-    astgen.appendBodyWithFixupsExtraRefsArrayList(&astgen.extra, body, &.{});
+    const fn_gz = astgen.fn_block orelse return;
+    var index: u32 = 0;
+    var body_len: u32 = 0;
+    {
+        var drain_gz = gz.makeSubBlock(scope);
+        defer drain_gz.unstack();
+        try genDefers(&drain_gz, &fn_gz.base, scope, .normal_only);
+        // Checked before the closing break goes in: a site with no live plain defers must stay
+        // free of both a marker and a Sema table entry, and the break alone is not a defer.
+        if (drain_gz.instructionsSlice().len == 0) return;
+        // A body the analyzer walks ends only on a terminator, so the drain needs the same
+        // trailing break_inline a defer body gets; without it the walk runs off the end of the
+        // range instead of returning.
+        _ = try drain_gz.addBreak(.break_inline, @enumFromInt(0), .void_value);
+        const body = drain_gz.instructionsSlice();
+        body_len = astgen.countBodyLenAfterFixupsExtraRefs(body, &.{});
+        index = @intCast(astgen.extra.items.len);
+        try astgen.extra.ensureUnusedCapacity(astgen.gpa, body_len);
+        astgen.appendBodyWithFixupsExtraRefsArrayList(&astgen.extra, body, &.{});
+    }
     _ = try gz.add(.{
         .tag = .z_defer_drain,
         .data = .{ .z_defer_drain = .{ .index = index, .len = body_len } },
     });
-}
-
-/// z-pass: cancel-drain for one `z_call` site. The live set is exactly the current scope stack,
-/// so the same genDefers call the normal exits use is reused verbatim into a side sub-body
-/// (errdefers excluded by .normal_only: a cancel is not an error return).
-fn zEmitSiteDrain(gz: *GenZir, scope: *Scope) InnerError!void {
-    const astgen = gz.astgen;
-    const fn_gz = astgen.fn_block orelse return;
-    var drain_gz = gz.makeSubBlock(scope);
-    defer drain_gz.unstack();
-    try genDefers(&drain_gz, &fn_gz.base, scope, .normal_only);
-    try zFinishDrain(gz, &drain_gz);
 }
 
 /// z-pass: `z_call callee(args)`. The Ast is a single-node wrapper (.@"z_call"{node = inner call}),
