@@ -5137,22 +5137,22 @@ pub const FuncGen = struct {
                     // safe); with followers, continue guards against truncation. Dual-arm br
                     // convergence leaves the cursor at the convergence block head; followers
                     // land normally.
-                    if (i + 1 < body.len) continue;
+                    if (zTerminatorFollowedByLabel(air_tags, body, i)) continue;
                     return;
                 },
                 .switch_br       => {
                     try self.airSwitchBr(inst, false);
-                    if (i + 1 < body.len) continue;
+                    if (zTerminatorFollowedByLabel(air_tags, body, i)) continue;
                     return;
                 },
                 .loop_switch_br  => {
                     try self.airSwitchBr(inst, true);
-                    if (i + 1 < body.len) continue;
+                    if (zTerminatorFollowedByLabel(air_tags, body, i)) continue;
                     return;
                 },
                 .loop            => {
                     try self.airLoop(inst);
-                    if (i + 1 < body.len) continue;
+                    if (zTerminatorFollowedByLabel(air_tags, body, i)) continue;
                     return;
                 },
                 // z-pass plant-label: after z_indirectbr, followers in the same body (R
@@ -5163,34 +5163,34 @@ pub const FuncGen = struct {
                 // same-body z_label (R labels); with followers, continue.
                 .z_indirectbr     => {
                     try self.airZIndirectBr(inst);
-                    if (i + 1 < body.len) continue;
+                    if (zTerminatorFollowedByLabel(air_tags, body, i)) continue;
                     return;
                 },
                 // z-pass P3: static jump terminators (with follower same-body z_label,
                 // continue; same criterion as indirectbr/ret).
                 .z_br             => {
                     try self.airZBr(inst);
-                    if (i + 1 < body.len) continue;
+                    if (zTerminatorFollowedByLabel(air_tags, body, i)) continue;
                     return;
                 },
                 .z_condbr         => {
                     try self.airZCondBr(inst);
-                    if (i + 1 < body.len) continue;
+                    if (zTerminatorFollowedByLabel(air_tags, body, i)) continue;
                     return;
                 },
                 .ret             => {
                     try self.airRet(inst, false);
-                    if (i + 1 < body.len) continue;
+                    if (zTerminatorFollowedByLabel(air_tags, body, i)) continue;
                     return;
                 },
                 .ret_safe        => {
                     try self.airRet(inst, true);
-                    if (i + 1 < body.len) continue;
+                    if (zTerminatorFollowedByLabel(air_tags, body, i)) continue;
                     return;
                 },
                 .ret_load        => {
                     try self.airRetLoad(inst);
-                    if (i + 1 < body.len) continue;
+                    if (zTerminatorFollowedByLabel(air_tags, body, i)) continue;
                     return;
                 },
                 // z-pass plant: a divergent tail (`@panic` / `unreachable` / `@trap`) can
@@ -5200,12 +5200,12 @@ pub const FuncGen = struct {
                 // Same criterion as ret / z_indirectbr above.
                 .trap => {
                     try self.airTrap(inst);
-                    if (i + 1 < body.len) continue;
+                    if (zTerminatorFollowedByLabel(air_tags, body, i)) continue;
                     return;
                 },
                 .unreach => {
                     try self.airUnreach(inst);
-                    if (i + 1 < body.len) continue;
+                    if (zTerminatorFollowedByLabel(air_tags, body, i)) continue;
                     return;
                 },
 
@@ -6122,6 +6122,28 @@ pub const FuncGen = struct {
         const bb = try self.wip.block(0, "ZLabel");
         try self.z_label_bbs.put(self.gpa, id, bb);
         return bb;
+    }
+
+    /// z-pass terminator contract: behind a terminator, the only instruction
+    /// `z_lower` may leave in the same body is a `z_label` - every synthesized unit
+    /// of work is emitted behind a label, which is what makes the label the block's
+    /// re-entry point. Upstream returned the moment a terminator was emitted; this
+    /// condition keeps exactly that behaviour for every other follower, and reports
+    /// the violation loudly rather than silently dropping the instructions behind it
+    /// (a dropped label would otherwise surface as an unterminated basic block).
+    fn zTerminatorFollowedByLabel(
+        tags: []const Air.Inst.Tag,
+        body: []const Air.Inst.Index,
+        i: usize,
+    ) bool {
+        if (i + 1 >= body.len) return false;
+        const follower = tags[@intFromEnum(body[i + 1])];
+        if (follower == .z_label) return true;
+        std.debug.print(
+            "z_lower contract violation: terminator followed by .{s} (expected .z_label)\n",
+            .{@tagName(follower)},
+        );
+        return false;
     }
 
     fn zCurrentBlockTerminated(self: *FuncGen) bool {

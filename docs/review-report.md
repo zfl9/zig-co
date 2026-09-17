@@ -215,6 +215,28 @@
   3. **comp-legacy 的“取址乘跨挂起”保护链审计**是否仍适用，需先确认 comp 路今天还剩下多少。
   4. 帧字节基线重打、`log.debug` 清理、垃圾 pc 校验排期（原有条目，状态未变）。
 
+### 本节追加：§7.12 的收紧建议（S-P0）已落地
+
+- **改动**：`codegen/llvm.zig` 的 `genBody` 里 12 处“终结符后只要还有指令就继续”
+  收紧为“**下一条是 `.z_label` 才继续，否则返回**”；判定抽成新助手 `zTerminatorFollowedByLabel`，
+  遇到非 `z_label` 后继时会**响亮报错**（`std.debug.print`）而不是静默丢弃——
+  “加强守卫”正是原建议的本意。当初挂起的理由（需对照 plant 后继指令全清单）随 plant 删除而消失。
+- **证据（同轮实测）**：`tests/` **458/458** 绿、形状矩阵 **156/156** 绿、`tests-reject/` 37/37（`gaps=0`、
+  audit 0 findings）、bug 池不变（1 例 runfail）、probe 空；两份日志里 `contract violation` **0 次**
+  ⇒ “终结符后只可能是 `z_label`”在 **614** 个用例（458 + 156）上成立。
+- **收益**：非 z 路径的活动与上游“发射终结符即 return”**完全一致**（port 友好性）；
+  今后若有新形状破坏该契约，会立即爆声而不是产出错码。
+- **遗留**：`.br` / `.repeat` / `.switch_dispatch` 三个上游终结符仍是“直接 return”（上游原样）；
+  flat 发射器走的是 `z_br` / `z_condbr`，本次未动。
+
+### 本节追加：`z_lower.zig` 分区索引已对齐实际
+
+- 文件头的导航图（Parts 1–18）与实际 banner（只存在 2/3/4/6/9/10/12/13/15/16/17/18/19）不符：
+  Part 5/7/8/11/14（plant 材料、leaf、PlantCtx、plant 组装）随旧路删除后已无 banner。
+- 处理：导航图删去那 5 行、补入实际存在的 Part 19（flat CFG plan），并保留编号不重排
+  （正文里散着大量 `Part N` 引用，重排会把它们全部指错）；顺带修三条 banner 标题里的
+  已删名字（`leaf narrow gate`、`Switch/LoopBodyFast`、`plantSurveyShape`）。属注释级修正。
+
 ---
 
 ## 8. 2026-09-16 — z_lower.zig 专题 review（A）：现状、架构、业界对标
