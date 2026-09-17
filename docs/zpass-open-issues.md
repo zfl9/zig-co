@@ -46,7 +46,12 @@
   记录过却无人拼接 ⇒ `std.debug.panic` ✓。**`tests-bug/` 池子 = 0 ✓**（`cancel-defer-unwind` 毕业到
   `tests/cancel-defer-unwind.zig` ✓；item 17 已关闭 ✓）。**水线**：tests **459/459** ✓、矩阵 **156/156** ✓、
   reject 37/37 + `gaps=0` + `audit 0 findings` ✓ + `PASS: Data/FieldEnum in lockstep (25 fields, 25 members)` ✓；
-  指纹 **`e045aaa5…`** ✓。**仍未纳入**：函数末 drain（阶段 3 ✓）、`yield` 之后的尾巴与 loop/switch 内站点的 cancel 关卡 ✓。
+  指纹 **`e045aaa5…`** ✓。**核实后修正的边界（2026-09-17 晚第二轮 ✓）**：`yield` 之后的尾巴**不是缺口** ✓ —— leaf 协作式、
+  comp 强制回卷，**规格如此** ✓；loop/if/switch 内站点、loop 体作用域 defer、多级链（含错误联合链）**已被探针 pin 实测覆盖** ✓
+  （`tests/cancel-{loop-station,switch-station,arm-station,scoped-defer,chain-cascade,chain-errunion}` ✓ 加
+  `cancel-no-tail-effects` ✓ —— 后者断言：回卷确实发生 ✓、**callee 返回后任何代码不得执行** ✓、**不得读取未写入的 result** ✓）。
+  **函数末 drain（阶段 3）暂无复现形状** ✓ ⇒ 待给定形状或关闭 ✓。水线更新：tests **466/466** ✓（+7 pin ✓）、
+  矩阵 156/156 ✓、reject 37/37 + `gaps=0` + `audit 0 findings` ✓。
   详见 `docs/sessions/2026-09-17-cancel-drain-landing.md` ✓。
 * **现状（2026-09-17 凌晨 ✓ **通宵清池 ✓**）**：池子 **3 → 1** ✓ —— `labeled-block-break-zcall` ✓、
   `nested-spawn-two-level` ✓（新增 **actor 路**：z_fn 内的 `@spawn`/`@resume`/`@cancel` ✓）、

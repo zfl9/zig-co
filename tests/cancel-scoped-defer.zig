@@ -1,0 +1,33 @@
+const std = @import("std");
+pub const ztask_meta = struct {
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
+// A defer whose scope is the loop body, not the function body. It becomes live when execution
+// enters that body and must run exactly once if the cancel is detected at the station inside the
+// same body. The live set at a site is the scope chain, so a drain that only replayed
+// function-level defers would silently skip this one. Pinned (2026-09-17): g_d1 must be 1, terminal
+// state `.canceled`.
+var g_d1: u32 = 0;
+z_fn leaf() u32 {
+    _ = @yield();
+    return 7;
+}
+z_fn worker() u32 {
+    var i: u32 = 0;
+    while (i < 3) : (i += 1) {
+        defer g_d1 += 1;
+        const r = z_call leaf();
+        if (r == 7) break;
+    }
+    return 0;
+}
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const rt = try @spawn(alloc, worker, .{});
+    @cancel(rt, .{});
+    while (rt.state == .yielded) @resume(rt, .{});
+    if (rt.state != .canceled) return error.WantCanceled;
+    if (g_d1 != 1) return error.ScopedDeferSkipped;
+}

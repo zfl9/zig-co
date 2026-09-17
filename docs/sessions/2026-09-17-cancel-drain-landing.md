@@ -89,4 +89,9 @@ defer 的 body 恒以 `_ = try defer_gen.addBreak(.break_inline, @enumFromInt(0)
 * 水线：`tests/` **459/459**（新增 `cancel-defer-unwind` ✓）、形状矩阵 156/156、`run-reject.sh` rc=0 ✓。
 * `tests-bug/` 池 **0** ✓（`cancel-defer-unwind` 已毕业）✓。
 * 丢弃工作补丁 `work/tmp/drain-activation.patch` ✓（已被更优雅的 body 方案取代 ✓）。
-* 仍未纳入范围：函数末 drain（阶段 3 ✓）、`yield` 之后的尾巴与 loop/switch 内站点的 cancel 关卡 ✓。
+* **核实后修正的边界（2026-09-17 晚第二轮 ✓）**：上一版记的"未纳入"两条里，**`yield` 之后的尾巴不是缺口** ✓ ——
+  leaf 协作式、comp 强制回卷，**规格如此** ✓（spec §5.5.4 ✓）；**loop / if / switch 内站点**、loop 体作用域 defer、
+  多级链（含错误联合链）也**已被探针 pin 实测覆盖** ✓ ⇒ 它们不是缺口 ✗。函数末 drain（阶段 3）**暂无复现形状** ✓。
+  新增 7 个 pin ✓：`tests/cancel-{loop-station,switch-station,arm-station,scoped-defer,chain-cascade,chain-errunion}` ✓
+  加 `cancel-no-tail-effects` ✓（后者断言：回卷确实发生 ✓、**callee 返回后任何代码不得执行** ✓、**不得读取未写入的 result** ✓）。
+  水线：tests **466/466** ✓、矩阵 156/156 ✓、reject 37/37 + `gaps=0` + `audit 0 findings` ✓。
