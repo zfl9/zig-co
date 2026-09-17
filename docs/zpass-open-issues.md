@@ -858,7 +858,17 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
     `aggregate_init` 分支。7 例转绿（含 `methodchain-arena-cross`、
     `splititerator-ptr-cross`），零新增 reject。
 17. **cancel 回卷跳过用户 defer（待修，2026-09-12，实证）**：guard 点燃的 DONE 路不执行被切作用域的已注册 defer（`cancel-defer-mixed` 运行日志 0 字节，阳性对照正常；`plantDoneSegmentGuard`/`plantCancelGuard` 跳裸 DONE/`return .done`，新出口无 defer 体）。违反 spec §5.5.4（defer 链执行），真泄漏（fd/内存类 defer 全灭）。已定性为**产品 bug**（cancel 语义 × defer 机制的交互，非 triage 待办），pin 从退役的 `tests-probe/` 移入 **`tests-bug/cancel-defer-unwind.zig`**（G6 组，当前 runfail 在 `DeferD1Skipped`；d1 恰跑一次、d2 从未注册故不跑、终局 `.canceled`）。修法待架构讨论（defer 体在 AIR 期后不可辨，需 Sema 侧标记或 pass 侧 drain 机制）；errdefer 在 cancel-done 路上不该跑，修时别带上（当前“全跳过”对 errdefer 歪打正着）。
-18. **cancel-drain 发射方案引发全量编译崩溃（待查，2026-09-12，已回退）**：为修 item17 而写的 6 文件改动（Zir 双 tag `z_defer_drain`/`z_defer_drain_end`＋AstGen 双发射器＋Sema side-table＋pass 接线）在 `--full` 干净重建后仍让**所有**用例（含纯普通 fn、无 defer 文件）在 `compiler_rt`/`std.zig` 命名空间扫描期崩溃（`getDeclaration` 处 tag＝`.declaration` 合法但 payload 读出垃圾）。已证伪：测试缓存、构建缓存、增量过期、发射逻辑（gdb 断点零命中＋事后 `if(false)` 钝化仍红）、`z_lower` 整块（回退仍红）；`ast-check -t` 证明 AstGen 产物正常，腐烂在 Sema 读阶段。二分进展（分支 `wip-drain-bisect`）：R1 掏空 AstGen（仅留 2689 arms）仍红，R2 掏空 Sema handler＋去 hook 仍红，R3 回退 print_zir 触发 exhaustiveness 构建失败（tags 仍在，不能单撤）。回退到 `d4ba5650`＋`--full` 即绿，实为改动所致，但全部 diff 已逐行审过、无邻行误伤。实现保存在本地分支 `wip-drain-crash`（含完整 z_lower 接线，未 push）；二分现场在 `wip-drain-bisect`。后续继续二分（Zcu／Zir 骨架），勿用宿主 zig 编译器。
+18. **cancel-drain 发射方案引发全量编译崩溃（待查，2026-09-12，已回退）**：为修 item17 而写的 6 文件改动（Zir 双 tag `z_defer_drain`/`z_defer_drain_end`＋AstGen 双发射器＋Sema side-table＋pass 接线）
+     **根因已找到（2026-09-17，实测 ✓）**：`Zir.Inst.Data` 是无标签联合 ✓，Debug 下有**隐式安全标签**（实测在**第 8 字节、1 字节** ✓，tag type `u5` ✓），且**不落盘** ✗；ZIR 缓存回读时由 `Zcu.loadZirCacheBody` 用 `Zir.Inst.Tag.data_tags[tag]` **重建**它 ✓（`src/Zcu.zig:2947` ✓，写入 `HackDataLayout.safety_tag: u8` ✓）。
+     ⇒ 不变式：**`data_tags` 的值必须等于该字段在 `Data` 联合里的位置** ✓，上游靠 **`Data` 联合字段表与 `Data.FieldEnum` 成员表同序锁步** 保证 ✓（实测当前 **24/24 零漂移** ✓）。
+     而该 WIP 给联合加 **1** 个字段（`z_defer_drain` ✓）、给 `FieldEnum` 加 **2** 个成员（`z_defer_drain`＋`z_defer_drain_end` ✗）且**插在表中部** ✗
+     ⇒ 映射整体错位 ✗、并出现联合没有的取值 ✗ ⇒ 回读写入第 8 字节后，Debug 联合字段检查在第一处 `.declaration` 访问就报错 ✓；
+     而**取值越界**时，panic 文案格式化函数自己的 `@tagName(active)` 先 `invalid enum value` 炸掉 ✗ ⇒ **原文案全丢** ✓（旧记录里“看不到哪个字段活跃”的机理 ✓）。
+     证据：崩溃复现日志第一行即 `Panicked while dumping inner panic stack` ✓ + `lib/std/debug.zig:55` 帧 ✓ + 第 98 行 `call("invalid enum value", ...)` ✓；
+     我加的“第 8 字节探针”**未触发** ✓ ⇒ 装载器确实写了那个字节 ✓ ⇒ 病在**表的值**（非陈旧缓存 ✗、非序号位移 ✗）。
+     修法：`z_defer_drain_end` 不新增 `FieldEnum` 成员 ✓，两 tag 映射到**同一个**成员即可 ✓；若确需新载荷，两表必须**同时同位置**（追加到末尾 ✓）✓。
+     常设 lint：`work/tools/check-zir-data-lockstep.py` ✓（现库 PASS ✓；把 WIP 插入照原样模拟后 FAIL 并指出首个漂移点 ✓）；待接入 `run-reject.sh` 一类常设门禁 ✗。
+     详见 `docs/sessions/2026-09-17-zir-safety-tag-lockstep.md` ✓；树已回退并重建到 `d8d71530…` ✓（未改产品代码 ✓）。在 `--full` 干净重建后仍让**所有**用例（含纯普通 fn、无 defer 文件）在 `compiler_rt`/`std.zig` 命名空间扫描期崩溃（`getDeclaration` 处 tag＝`.declaration` 合法但 payload 读出垃圾）。已证伪：测试缓存、构建缓存、增量过期、发射逻辑（gdb 断点零命中＋事后 `if(false)` 钝化仍红）、`z_lower` 整块（回退仍红）；`ast-check -t` 证明 AstGen 产物正常，腐烂在 Sema 读阶段。二分进展（分支 `wip-drain-bisect`）：R1 掏空 AstGen（仅留 2689 arms）仍红，R2 掏空 Sema handler＋去 hook 仍红，R3 回退 print_zir 触发 exhaustiveness 构建失败（tags 仍在，不能单撤）。回退到 `d4ba5650`＋`--full` 即绿，实为改动所致，但全部 diff 已逐行审过、无邻行误伤。实现保存在本地分支 `wip-drain-crash`（含完整 z_lower 接线，未 push）；二分现场在 `wip-drain-bisect`。后续继续二分（Zcu／Zir 骨架），勿用宿主 zig 编译器。
      **只读复查（2026-09-13，未 checkout）**：分支仅 `c7286f3a` 一个 WIP 提交（6 文件 321+/55-），基于 `d4ba5650`；
      `wip-drain-snapshot` 同点。逐行核对**布局/发射面**暂未发现账目错位：① `Zir.zig` 的 `Data` 映射
      `.z_defer_drain = .z_defer_drain`（RHS 是 Data 字段名，与上游 `.extended = .extended` 同型）且
