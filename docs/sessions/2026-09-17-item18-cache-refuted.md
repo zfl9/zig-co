@@ -1,9 +1,14 @@
-# 2026-09-17 item 18 实验：缓存假说被否证，最小触发面确定
+# 2026-09-17 cancel-drain 命名空间扫描崩溃：缓存假说被否证，最小触发面确定
 
+> **说人话就是一件事** ✓：只要往 `Zir.Inst.Tag` 末尾多出两个**从不发射、从不读取**的成员 ✗，
+> 编译 `compiler_rt` 就在**命名空间扫描期**崩 ✗（`getDeclaration` 处 tag 合法、载荷读出垃圾 ✗）。
+> 台账《`docs/zpass-open-issues.md`》把它编为 **item 18** ✓ —— 下文一律用描述性说法 ✓，
+> 编号只作交叉引用键用 ✓（编号本身不是技术信息 ✓）。
+>
 > 起因：`docs/sessions/2026-09-17-handoff-morning.md` §4.4 给出"下个会话第一个实验" ✓：
 > 把旧 WIP 的两个 ZIR tag 照抄到当前 master ✓、清缓存 ✓、跑单例 ✓，
-> 绿 ⇒ item 18 = 缓存伪影 ✓；红 ⇒ 继续二分 ✓。
-> **结论：红 ✓，且两条主流假说都被否证 ✗✗** —— 本文记录证据与下一步探针 ✓。
+> 绿 ⇒ 缓存伪影 ✓；红 ⇒ 继续二分 ✓。
+> **结论：红 ✓，且两条主流假说（test 侧 / 构建侧缓存）都被否证 ✗✗** —— 本文记录证据与下一步探针 ✓。
 > 机器：公司机 `/root/zig-co` ✓；基线 `master = 99da1a0e`（代码基线 `167d9ed9` ✓）。
 
 ---
@@ -29,7 +34,7 @@
 
 ---
 
-## 2. 崩溃签名（与 item 18 逐字一致 ✓）
+## 2. 崩溃签名（与旧 WIP 的崩因逐字一致 ✓）
 
 ```
 Panicked while dumping inner panic stack: reached unreachable code
@@ -73,7 +78,7 @@ src/Compilation.zig:5868 buildRt → 7840 buildOutputFromZig → 7697 updateSubC
   指纹 `e466b6c6…` ✓ 全新产物下跑单例 ⇒ **仍然同一个崩溃** ✗：
   `getDeclaration`（`lib/std/zig/Zir.zig:5147` ✓）← `scanDecl` ← `scanNamespace` ← `semaFile` ← **`buildRt`** ✓
   ⇒ 旧 WIP 假说里的 `Zcu.loadZirCacheBody`（运行期读 ZIR 缓存 ✓）遂**彻底出局** ✗。
-* ⇒ **结论 ✓：item 18 与缓存无关** ✗ —— 不论“构建产物不新鲜/混搭” ✗ 还是“test 侧 ZIR blob 复用” ✗ 都已排除 ✓；
+* ⇒ **结论 ✓：这条崩溃与缓存无关** ✗ —— 不论“构建产物不新鲜/混搭” ✗ 还是“test 侧 ZIR blob 复用” ✗ 都已排除 ✓；
   这是一条**纯代码路径**的病 ✗：**同一进程内** AstGen 写出的 `.declaration` 指令带着非 `.declaration` 的载荷 ✗
   （除非上游把错下标交给了 `getDeclaration` ✗）。下次直接从探针①（让 panic 文案可见 ✓）入手 ✓。
 
@@ -121,7 +126,8 @@ src/Compilation.zig:5868 buildRt → 7840 buildOutputFromZig → 7697 updateSubC
 
 ## 5. 与 G6（`cancel-defer-unwind`）的关系 ✓
 
-* G6 的实现前置 = item 18 ✓（一加 tag 就全崩 ✗）⇒ **item 18 不解决，G6 无法落地** ✓。
+* cancel 回卷跳过用户 defer（台账 item 17 ✓，用例 `tests-bug/cancel-defer-unwind`）的实现前置就是这条崩溃 ✓
+  （一加 tag 就全崩 ✗）⇒ **不解决它，那例无法落地** ✓。
 * 本次把它从"猜测 ✓ + 假说 ✓"推进到"**最小可复现 ✓ + 两条假说排除 ✓ + 极窄触发面 ✓**" ✓
   ⇒ 下一次的价值更高了 ✓。
 * 另外 ✓：交接 §5 里**待你拍板**的三项 ✓（spawn-only z_fn 裁定 ✓、按类型对齐分配 Task+帧 ✓、
