@@ -23,10 +23,10 @@
 ### A. 已定性待实现的功能项 ✗
 | # | 项 | 台账 | 状态 |
 |---|---|---|---|
-| A1 | **条件站族变体**（`arm_sites`：单臂 / 非 void 子结果 / 臂内后置码） | item 22 | **待用户拍板 A/B 才能开工** ✗（本行原写“方案 A 已裁定”✗ —— **勘误见 §7** ✓） |
+| A1 | **条件站族变体**（`arm_sites`：单臂 / 非 void 子结果 / 臂内后置码） | item 22 | **已消解 ✅（无需拍板）**：三例 + `zcall-in-if-return` 早在 `tests/` 全绿 ✓；旧机器随 L2d 全删 ✓（`straight_allocs`/`arm_sites` 0 命中 ✓）；新增 7 形状回归钉 `tests/zcall-arm-family.zig` ✓ |
 | A2 | **非标量值跨挂起**（白名单扩族） | item 24 | **①② 已实施 ✓**（`362b86de`+`8afda9b5` ✓）；**`error_union` 亦已落地 ✓**（2026-09-17 夜 ✓，4 钉子 ✓）；仅剩③嵌套区域 ✓（**勘误见 §7** ✓） |
 | A3 | `@shuffle`/`@splat` 跨挂起 | item 23 | NYI ✗（walker 弃权 = 安全网 ✓，非错值 ✓） |
-| A4 | `z_fn` 推断错误集 `!T` | item 21 | 现为**编译错**（spec §1.1 明示 ✓）⇒ 若目标是支持 ⇒ 待实现 ✗ |
+| A4 | `z_fn` 推断错误集 `!T` | item 21 | 现为**编译错**（spec §1.1 明示 ✓）⇒ **用户 2026-09-17 夜决定：暂不做** ✓（保持现状 ✓） |
 | A5 | spawn-only `z_fn` 收尾口径 | §5 待裁定 | 需人工确认 ✓ |
 
 ### B. 稳健性 / 小裁定（都小 ✓）
@@ -97,14 +97,19 @@ B4 正是这条口径的风险面 ✓。
 
 **勘误后的真实待办**（按可行性排 ✓）：
 
-1. **B2 函数末 drain** ✓（用户点名 ✓，设计已定 ✓）—— 见下节“接力” ✓；**不需要新裁定** ✓。
-2. **A1 待拍板 A/B** ✗（决策成本 = 一句话 ✓；见上 ✓）。
-3. ③ 嵌套区域聚合值 ✓（item 24 尾巴）、A3 `@shuffle`/`@splat` ✓（item 23 ✓，须 walker+ 下行同时落 ✓）、
-   A4 `!T` 推断错误集 ✓（spec §1.1 现为编译错 ⇒ 要不要支持属产品决定 ✗）、§5 三个待裁定 ✓。
-4. **B3 陈旧断言清理** ✓（`zfn-erru-cancel` 改指 `.canceled` ✓、`cancel-basic:22` 死断言 ✓、`zfn-loop-spawn-pool` 一例 ✓）—— 小项 ✓。
+1. **A1 已消解 ✅**（2026-09-17 夜二次更正 ✗⇒✓）：A1 **不需要** A/B 拍板 ✗ —— 三例已绿 ✓、旧机器已随 L2d
+   整体删除 ✓（`straight_allocs`/`arm_sites` **0 命中** ✓）、新增 7 形状回归钉 `tests/zcall-arm-family.zig` ✓ ⇒
+   上面第 2 项（“A1 待拍板”）**作废** ✗；详情见 `docs/zpass-open-issues.md` item 22 的“复核与结项” ✓。
+2. **B2 函数末 drain** ✓（用户点名 ✓，设计已定 ✓）—— 见 §8.2 接力卡 ✓；**不需要新裁定** ✓。
+3. ③ 嵌套区域聚合值 ✓（item 24 尾巴）、A3 `@shuffle`/`@splat` ✓（item 23 ✓，须 walker + 下行同时落 ✓）、
+   A4 `!T` ✓（**用户已决定暂不做** ✓）、§5 三个待裁定 ✓。
+4. **死码清理** ✓（`z_lower.zig` 14 个退役残留 ✓，枚列见台账 item 22 末尾 ✓）—— 小项、机械 ✓；
+   它不属于“优化内部实现”之外的范围 ✗ ⇒ 属清洁但值得（会误导读者 ✗）。
+5. **B3 陈旧断言清理** ✓（`zfn-erru-cancel` 改指 `.canceled` ✓、`cancel-basic:22` 死断言 ✓、`zfn-loop-spawn-pool` 一例 ✓）—— 小项 ✓。
 
-**当时水线（2026-09-17 夜 ✓）**：tests **472/472** ✓（Debug + **ReleaseFast 各一次** ✓）、矩阵 156/156 ✓、
-reject 37/37 + `gaps=0` ✓ + `audit 0 findings (56 impure scopes)` ✓ + lockstep ✓、`tests-bug/` 与 `tests-probe/` **双空** ✓。
+**当时水线（2026-09-17 夜 ✓）**：tests **473/473** ✓（Debug；error_union 那批另跑了 **ReleaseFast 472/472** ✓）、
+矩阵 156/156 ✓、reject 37/37 + `gaps=0` ✓ + `audit 0 findings (56 impure scopes)` ✓ + lockstep ✓、
+`tests-bug/` 与 `tests-probe/` **双空** ✓。
 
 
 ---

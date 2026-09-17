@@ -1148,6 +1148,26 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
      （复用已有 join/sink，不砟 straight 槽，只解 `r = z_call; return r;` 这类窄形状，风险低）。
      重启此档时先定 A/B。
 
+     **复核与结项（2026-09-17 夜，家里机器 ✓）：本条已消解，无需 A/B 拍板 ✓。**
+     证据三层：
+     * ① **三个原始案例已全绿** ✓：`branch-promote-if-else` ✓、`opt-if-capture-orelse` ✓、
+       `zcall-switch-enum-payload` ✓ 连同 `zcall-in-if-return` ✓ **现在都在 `tests/` 且全绿** ✓
+       —— “臂路每路径结果投递”（2026-09-13 夜 ✓）落地时就已解决 ✓。
+     * ② **那道墙在代码里已不存在** ✓：本条记的 “straight-line var promotion exclusion”
+       （`straight_allocs` ✗）属旧 plant/arm 装配机器 ✓，**已被 L2d 的 flat 重写整体删除** ✓
+       （`grep straight_allocs|arm_sites` 在现行 `z_lower.zig` **0 命中** ✓）；臂内 marker 现在与顶站**同构**地
+       走“段 + 帧槽” ✓ ⇒ “`var` 与条件臂互斥”这个前提不再成立 ✓（`tests/branch-promote-if-else.zig`
+       本身就是 `var r: u32 = 0;` + 双臂 `z_call` ✓ 且绿 ✓）。
+     * ③ **反向实测（新增回归钉）** ✓：`tests/zcall-arm-family.zig` ✓ 一次把**七个更狠的形状**跑绿 ✓ ——
+       单臂 site（另一臂无 marker ✓）/ 臂内后置码 store+运算 ✓ / 臂内嵌套块 ✓ / switch 臂 ✓ /
+       同臂双站 ✓ / 臂内循环带站 ✓ / 臂内 `var` 跨出 ✓。
+     ⇒ 本条的两个备选 **A（通用：arm 形状认 straight 槽）** 与 **B（窄：条件结果走 result chain）**
+     **都已失去意义** ✗ —— 它们要补的正是 flat 模型**本来就有**的能力 ✓。
+     **遗留（不属本条 ✓）**：退役残留 **14 个死声明** ✓（`work/tools/dead-decl-scan.py` 实测 ✓：
+     `ZArmSite`、`ZSwitchArmSite`、`ZSwitchSite`、`CatchJoin`、`ZLoopSite`、`ZEarlyExit`、`ZEarlyRet`、
+     `ZSpillUse`、`ZSpillMark`、`FindWalker`、`NestedExit`、`RetDispatch`、`isDbgDecoration`、
+     `isAnyDbgDecoration` ✓）⇒ 待外科式清理 ✓（它们会误导读者以为条件站另有机制 ✗ —— 本轮本人就被误导过一次 ✓）。
+
 23. **`@shuffle`/`@splat` 跨挂起形状：walker 弃权是安全网（已回退；2026-09-13 晨）**：`vector-shuffle-splat`
      的形状是「`var w: @Vector(4,u32) = @shuffle(...)` + `_ = &w` 强制成帧 + 恢复后读 `w[0]`」。walker 原本
      没有 `.shuffle_one`/`.shuffle_two` 分支（布局其实可遍历：mask buffer 在 payload，操作数 Ref 紧随其后，

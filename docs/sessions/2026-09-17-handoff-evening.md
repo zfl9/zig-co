@@ -249,4 +249,31 @@ ZIG_CO_ZFLAGS="--debug-log z_lower"   # 看弃权原因（需 enable_debug_exten
 **清空全部 Zig 缓存** ✓（`~/.cache/zig` + 项目 `zig-cache`/`.zig-cache` ✓）—— 这是本仓最阴的一类坑 ✗；
 `--full` 重建 ✓；一次 bash 一种任务 ✓。
 
+### 8.3 item 22（条件站族）**结项** ✓ —— 它已随 L2d 消解 ✗⇒✓
+
+**起因**：路线图初版把 A1 写成“待实现” ✗，我第一轮又只根据台账把 A1 改判成“待拍板 A/B” ✗ ——
+两次都对不上**代码现实** ✗。本轮实测三层，结论 = **本条已消解，不需要任何拍板** ✓：
+
+1. **三个原始案例早已全绿** ✓：`tests/branch-promote-if-else.zig` ✓（而它**就是** `var r: u32 = 0;` + 双臂 `z_call` ✓）、
+   `tests/opt-if-capture-orelse.zig` ✓、`tests/zcall-switch-enum-payload.zig` ✓、`tests/zcall-in-if-return.zig` ✓
+   —— “臂路每路径结果投递”（2026-09-13 夜 ✓）落地时就已解决 ✓。
+2. **那道墙在代码里已不存在** ✓：台账记的 “straight-line var promotion exclusion”
+   （`straight_allocs` ✗）属旧 plant/arm 装配机器 ✓，**L2d 的 flat 重写把它整体删了** ✓ ——
+   `grep straight_allocs|arm_sites` 在现行 `z_lower.zig` **0 命中** ✓；臂内 marker 现在与顶站同构地走段 + 帧槽 ✓。
+3. **反向实测** ✓：新增 `tests/zcall-arm-family.zig` ✓（**七个更狠的形状一次全绿** ✓）= 单臂 site（另一臂无 marker ✓）、
+   臂内后置码（store+运算 ✓）、臂内嵌套块 ✓、switch 臂 ✓、同臂双站 ✓、臂内循环带站 ✓、臂内 `var` 跨出 ✓。
+
+⇒ 台账里的 **A（通用：arm 形状认 straight 槽）** / **B（窄：条件结果走 result chain）**
+**两个备选都已失去意义** ✗ —— 它们想补的正是 flat 模型**本来就有**的能力 ✓（这就是“架构级重写把一整类局部问题消掉”的实例 ✓）。
+
+**顺手抓出的遗留** ✓：`work/tools/dead-decl-scan.py` 报 `z_lower.zig` 有 **14 个死声明** ✓（退役残留 ✓）：
+`ZArmSite`、`ZSwitchArmSite`、`ZSwitchSite`、`CatchJoin`、`ZLoopSite`、`ZEarlyExit`、`ZEarlyRet`、`ZSpillUse`、
+`ZSpillMark`、`FindWalker`、`NestedExit`、`RetDispatch`、`isDbgDecoration`、`isAnyDbgDecoration` ✓。
+⇒ 待外科式删除 ✓（**本轮未做** ✗，属独立机械任务 ✓，留给下一轮以 `edit` tool 逐条删 + `git diff` 自审 + ast-check + build ✓）；
+危害已被本轮亲历：它让人以为条件站另有机制 ✗ ⇒ 先删或先标注 ✓。
+
+**水线（2026-09-17 夜末 ✓）**：tests **473/473** ✓（Debug ✓；`error_union` 那批另跑过 ReleaseFast 472/472 ✓）、
+矩阵 156/156 ✓、reject 37/37 + `gaps=0` ✓ + `audit 0 findings (56 impure scopes)` ✓ + lockstep ✓、
+`tests-bug/` 与 `tests-probe/` **双空** ✓。
+
 
