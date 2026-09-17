@@ -22,6 +22,11 @@
    （2026-09-13 实例：`build.sh | tail -n2 && run-bug.sh` —— 构建失败仍继续跑，据此误判）。
    每步单独调用、以脚本自身摘要（`BUILD OK` / `==== <suite> summary ====`）判成败；
    查历史去 `work/log/`，不把输出管进 `tail/grep`。
+   **2026-09-17 实例（commit/push）**：把 `git commit -F - <<'MSG' … MSG` 与 `git push` 串进一条 `&&` 链 ✗
+   ⇒ commit 成功但 push 报 `Could not read from remote repository` ✗（heredoc 把 commit 的 stdin 换成管道，
+   链上后续命令继承**非 tty/已耗尽的 stdin** ⇒ git 无法交互，报错**伪装成**认证/仓库问题 ✗）；
+   拆成两条后同一命令立即成功 ✓。⇒ **commit 与 push 必须分开调用**；
+   推送失败先单独 `git push` 重试，再怀疑网络/权限 ✓（同一会话里已见瞬时抖动 ✓）。
 
 ## 有用知识沉淀纪律
 
