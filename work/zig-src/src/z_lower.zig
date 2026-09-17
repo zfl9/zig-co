@@ -777,43 +777,33 @@ pub fn zLowerFnBody(
         record.z_cancel_count, record.z_task_count,
     });
 
-    // Pure leaf (has yield, no driver markers; z_task is expanded in place by the pass)
-    // -> frame+dispatch rewrite. Skip on any shape mismatch (leftover markers ->
-    // codegen reports TODO, baseline behavior unchanged).
-    if (is_z_fn and record.z_yield_count > 0 and record.z_spawn_count == 0 and record.z_call_count == 0 and
-        record.z_resume_count == 0 and record.z_cancel_count == 0)
+    // Body without driver markers, and not the banned yield+z_call mix: pure leaf (yields, no
+    // calls) or pure-forwarding compositor (calls, no yields). One flat emitter owns every z_fn
+    // body, so the two are the same work here and differ only in which bookkeeping flag the
+    // caller reads afterwards. The exclusive-or is what keeps the banned mix out, exactly as the
+    // two separate predicates did.
+    if (is_z_fn and record.z_spawn_count == 0 and record.z_resume_count == 0 and record.z_cancel_count == 0 and
+        (record.z_yield_count > 0) != (record.z_call_count > 0))
     {
-        // Snapshot + assert + rollback (restore the pre-lowering state on anything
-        // but success; leftover markers -> TODO; orphaned mutations never leak -
-        // the institutional backstop of the mutate-then-read-only principle).
-        var leaf_snapshot = try ZSnapshot.capture(sema);
-        defer leaf_snapshot.release(sema);
-        // The flat emitter owns every z_fn body (leaf and compositor alike): a decline restores
-        // the state at the gate and the shape-driven pass keeps the case.
-        const ok_leaf = try flatCfgLowerBody(pt, func_index, sema);
-        if (ok_leaf and try assertLowered(sema)) {
-            record.lowered_leaf = true;
+        // Snapshot + assert + rollback (restore the pre-lowering state on anything but success;
+        // orphaned mutations never leak - the institutional backstop of the
+        // mutate-then-read-only principle).
+        var plain_snapshot = try ZSnapshot.capture(sema);
+        defer plain_snapshot.release(sema);
+        const is_leaf_shape = record.z_yield_count > 0;
+        const ok_plain = try flatCfgLowerBody(pt, func_index, sema);
+        if (ok_plain and try assertLowered(sema)) {
+            if (is_leaf_shape) record.lowered_leaf = true else record.lowered_comp = true;
         } else {
-            if (ok_leaf) log.debug("zassert leaf rollback func={}", .{@intFromEnum(func_index)});
-            leaf_snapshot.restore(sema);
-            dropFrameKeys(pt, func_index);
-        }
-    }
-
-    // Pure-forwarding compositor (has z_call, no yield/spawn/resume/cancel)
-    // -> dual-block expansion (skip when the callee is unregistered or the shape
-    // mismatches; leftover markers preserve the baseline).
-    if (is_z_fn and record.z_call_count > 0 and record.z_yield_count == 0 and record.z_spawn_count == 0 and
-        record.z_resume_count == 0 and record.z_cancel_count == 0)
-    {
-        var comp_snapshot = try ZSnapshot.capture(sema);
-        defer comp_snapshot.release(sema);
-        const ok_comp = try flatCfgLowerBody(pt, func_index, sema);
-        if (ok_comp and try assertLowered(sema)) {
-            record.lowered_comp = true;
-        } else {
-            if (ok_comp) log.debug("zassert comp rollback func={}", .{@intFromEnum(func_index)});
-            comp_snapshot.restore(sema);
+            // Two distinct diagnostics on purpose: censuses and bug reports quote them.
+            if (ok_plain) {
+                if (is_leaf_shape) {
+                    log.debug("zassert leaf rollback func={}", .{@intFromEnum(func_index)});
+                } else {
+                    log.debug("zassert comp rollback func={}", .{@intFromEnum(func_index)});
+                }
+            }
+            plain_snapshot.restore(sema);
             dropFrameKeys(pt, func_index);
         }
     }
@@ -982,19 +972,10 @@ const RegionPatch = struct {
 const ZRegionLoad = struct { def: Air.Inst.Index, user: Air.Inst.Index };
 
 // ==== Part 4: todo + classified rejection gates ====
-/// plant-label: classified TODO lines (explicitly reject before mutating; return false
-/// for the caller to return directly). Slice ownership (single mapping point, so call
-/// sites need no per-line notes):
-/// - `plant-empty/mixed-nyi` = permanently rejected semantics (empty fn / yield+zcall
-///   mixing, already rejected by Sema; defense in depth here);
-/// - `plant-nested-*/plant-arm-*/plant-orphan/plant-resume_id/plant-ret-*/plant-slot/
-///   plant-load/plant-switch-loop/plant-yield-mismatch`
-///   = leaf survey firewall family (unknown shapes explicitly rejected, permanently
-///   resident; green probes never trigger, the matrix is the proof);
-/// - `plant-nested-spill/yieldval-merge/scalar/void/noret-nyi` = leaf value-flow boundary
-///   (new shapes rejected first, admitted later; owned by leaf slices);
-/// - the comp side (lowerCompPlant/lowerCompLoop) never uses todo; gates always
-///   reject with `return false`.
+/// Classified rejection point: reject before mutating anything, and return false so the caller
+/// returns directly. One mapping point, so call sites need no per-line notes, and the reason
+/// string is what the `cfg split: TODO` diagnostic prints - it is the gate's own name, so it
+/// changes with the gate instead of being enumerated here.
 fn todo(cond: ?Air.Inst.Index, reason: []const u8) bool {
     if (cond) |cond_inst| {
         log.debug("cfg split: TODO {s} cond=%{}", .{ reason, @intFromEnum(cond_inst) });
@@ -1217,9 +1198,9 @@ fn decodeStationSite(
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
         const owner_nav = ip.indexToKey(interned_index).func.owner_nav;
-        if (zcu.frame_ty_of.get(interned_index)) |owner_frame_ty|
+        if (zcu.z_frame_ty_of.get(interned_index)) |owner_frame_ty|
             break :blk Type.fromInterned(owner_frame_ty);
-        if (zcu.frame_ty_of.get(@enumFromInt(@intFromEnum(owner_nav)))) |owner_frame_ty|
+        if (zcu.z_frame_ty_of.get(@enumFromInt(@intFromEnum(owner_nav)))) |owner_frame_ty|
             break :blk Type.fromInterned(owner_frame_ty);
         return null;
     };
@@ -1383,136 +1364,6 @@ const ZLoopSite = struct {
 /// functions). Owning container: one deinit at the plant head replaces the per-table
 /// defers of the old flat body - rejections happen at any depth and session cleanup
 /// always runs, so no gate needs to reason about partial table state.
-const PlantSurvey = struct {
-    // Head decode (products the assembly reads back).
-    result_ty: Type = undefined,
-    user_count: u32 = undefined,
-    task_arg: ?Air.Inst.Index = null,
-    result_arg: ?Air.Inst.Index = null,
-    // Shape decisions + partition products.
-    z_ret: Air.Inst.Index = undefined,
-    z_ret_value: ?Air.Inst.Ref = null,
-    /// Admitted load-tail delivery load (the tail ret operand). The post-segment partition
-    /// gate admits this one load, and the admission walk proved nothing else reads it.
-    load_tail: ?Air.Inst.Index = null,
-    pre_station_count: usize = 0,
-    has_join_station: bool = false,
-    has_sink_station: bool = false,
-    early_exit: ?ZEarlyExit = null,
-    max_child_ty: Type = undefined,
-    task_ty: Type = undefined,
-    pre_segment_code: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-    pre_tail_code: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-    owned_main_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-    // Collected tables.
-    sites: std.ArrayListUnmanaged(ZSite) = .empty,
-    pre_code: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-    early_rets: std.ArrayListUnmanaged(ZEarlyRet) = .empty,
-    nested_exits: std.ArrayListUnmanaged(NestedExit) = .empty,
-    z_task_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-    segments: std.ArrayListUnmanaged(std.ArrayListUnmanaged(Air.Inst.Index)) = .empty,
-    spill_values: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-    spill_uses: std.ArrayListUnmanaged(ZSpillUse) = .empty,
-    zspill_marks: std.ArrayListUnmanaged(ZSpillMark) = .empty,
-    arm_sites: std.ArrayListUnmanaged(ZArmSite) = .empty,
-    /// Top-level blocks admitted as pure flow containers (routed verbatim as flow
-    /// members, see pureFlowContainerOk): the cond-collect pass must leave them alone
-    /// (their internal conditional is already opaque flow, not an arm shape).
-    pure_containers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-    /// Catch-join containers over a station (see CatchJoin): routed into the segment
-    /// flow by the main scan; the cond-collect pass and the segment-membership test
-    /// treat their interiors as the container's own position.
-    catch_joins: std.ArrayListUnmanaged(CatchJoin) = .empty,
-    /// Return-dispatch tail (see RetDispatch): Sema's `return <dynamic error union>`
-    /// lowering. The dispatch cond rides the last segment; emission converges both arm
-    /// rets into a join block, and the terminal delivery stores the value. At most one
-    /// per function (it is terminal).
-    ret_dispatch: ?RetDispatch = null,
-    loop_site: ?ZLoopSite = null,
-    switch_site: ?ZSwitchSite = null,
-    straight_allocs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-    straight_tys: std.ArrayListUnmanaged(Type) = .empty,
-
-    fn deinit(self: *PlantSurvey, gpa: std.mem.Allocator) void {
-        for (self.sites.items) |*site| {
-            site.args.deinit(gpa);
-            site.ptypes.deinit(gpa);
-        }
-        self.sites.deinit(gpa);
-        self.pre_code.deinit(gpa);
-        for (self.early_rets.items) |*early_ret| early_ret.tasks.deinit(gpa);
-        self.early_rets.deinit(gpa);
-        self.nested_exits.deinit(gpa);
-        self.catch_joins.deinit(gpa);
-        self.z_task_defs.deinit(gpa);
-        for (self.segments.items) |*segment| segment.deinit(gpa);
-        self.segments.deinit(gpa);
-        self.spill_values.deinit(gpa);
-        self.spill_uses.deinit(gpa);
-        self.zspill_marks.deinit(gpa);
-        for (self.arm_sites.items) |*arm_site| {
-            arm_site.args.deinit(gpa);
-            arm_site.ptypes.deinit(gpa);
-        }
-        self.arm_sites.deinit(gpa);
-        self.pure_containers.deinit(gpa);
-        self.straight_allocs.deinit(gpa);
-        self.straight_tys.deinit(gpa);
-        self.pre_segment_code.deinit(gpa);
-        self.pre_tail_code.deinit(gpa);
-        self.owned_main_body.deinit(gpa);
-        if (self.loop_site) |*loop_site| {
-            loop_site.args.deinit(gpa);
-            loop_site.ptypes.deinit(gpa);
-            loop_site.alloc_defs.deinit(gpa);
-            loop_site.alloc_tys.deinit(gpa);
-            loop_site.arm_owned.deinit(gpa);
-            loop_site.cross_defs.deinit(gpa);
-            loop_site.cross_tys.deinit(gpa);
-            loop_site.pre_body.deinit(gpa);
-            loop_site.post_body.deinit(gpa);
-        }
-        if (self.switch_site) |*switch_site| {
-            for (switch_site.arms.items) |*arm| {
-                arm.args.deinit(gpa);
-                arm.ptypes.deinit(gpa);
-                arm.arm_owned.deinit(gpa);
-            }
-            switch_site.arms.deinit(gpa);
-        }
-    }
-};
-
-// Admit nested if-blocks inside a loop suspend-arm tail (read-only, zero mutation;
-// false keeps the gate rejecting). The admitted block travels whole into the arm tail
-// (assembly carries arm items verbatim; the flat rewrite scan already visits body
-// members, so var-framing covers them with no walker change). Admit iff single-level
-// control (direct members pure-data/load/store/dbg/br plus one level of cond_br),
-// every inner br targets the block itself (self-contained if/else, no escape edges
-// into the rebuilt arm), and every member operand is resume-road safe: constants,
-// .arg, registered var-allocs (the rewrite swaps their users to dominating frame
-// slots), in-subtree defs, or arm-tail defs before the block (same-iteration values).
-// Head-defined or outside-arm values would be use-before-def on the resume road (the
-// head is skipped past R1) and stay rejected; generalizing that is crossing-spill
-// work, not this gate.
-
-// Check one-level cond arms inside an admitted nested block (read-only; shares the caller's
-// safe set: arm members verify in order against it, then leave it -- defs local to one
-// arm must not leak into the other arm or past the cond).
-
-// Compute resume-road crossings for a loop suspend arm (read-only except filling
-// loop_site.cross_defs; false keeps the gate rejecting). A head def (pre-marker value) used
-// at/after the marker needs a frame slot: the head is skipped on the resume road while
-// the call args and tail still run. Head-local-only defs need no slot; uses outside
-// the head/tail/args surface (cond code, else arm, function tail) stay rejected -
-// nothing dominates them on the resume road. Assembly stores each crossing at head end
-// and reloads it in the R1 zone (setup keeps the head originals, the call site and
-// tail take the reloads).
-
-/// Whitelist walk behind admitLoadTailDelivery: a reachable member may reference the
-/// local only as the tail load, a debug decoration, or a write through the local
-/// pointer. Nested block / loop / cond bodies are visited too (the same depth limit as
-/// the marker DFS and the emitter's walker; past it the shape conservatively rejects).
 fn loadTailRefOk(
     sema: *const Sema,
     slot: Air.Inst.Index,
@@ -2222,9 +2073,9 @@ fn assertEmitOrder(
 fn dropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
-    _ = zcu.frame_ty_of.swapRemove(func_index);
+    _ = zcu.z_frame_ty_of.swapRemove(func_index);
     const owner_nav = ip.indexToKey(func_index).func.owner_nav;
-    _ = zcu.frame_ty_of.swapRemove(@enumFromInt(@intFromEnum(owner_nav)));
+    _ = zcu.z_frame_ty_of.swapRemove(@enumFromInt(@intFromEnum(owner_nav)));
 }
 
 /// CFG survey - recursive body-tree walk (observes only, never decides; emission changes
@@ -3169,9 +3020,9 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
         const interned_index = callee_value.toIntern();
-        if (zcu.frame_ty_of.get(interned_index)) |owner_frame_ty| break :blk Type.fromInterned(owner_frame_ty);
+        if (zcu.z_frame_ty_of.get(interned_index)) |owner_frame_ty| break :blk Type.fromInterned(owner_frame_ty);
         const owner_nav = ip.indexToKey(interned_index).func.owner_nav;
-        if (zcu.frame_ty_of.get(@enumFromInt(@intFromEnum(owner_nav)))) |owner_frame_ty|
+        if (zcu.z_frame_ty_of.get(@enumFromInt(@intFromEnum(owner_nav)))) |owner_frame_ty|
             break :blk Type.fromInterned(owner_frame_ty);
         if (zcu.z_expand_active.contains(interned_index)) return false;
         zcu.z_expand_active.put(gpa, interned_index, {}) catch return false;
@@ -3179,8 +3030,8 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
         defer zcu.comp.mutex.lock();
         pt.ensureFuncBodyUpToDate(interned_index) catch return false;
         _ = zcu.z_expand_active.swapRemove(interned_index);
-        if (zcu.frame_ty_of.get(interned_index)) |owner_frame_ty| break :blk Type.fromInterned(owner_frame_ty);
-        if (zcu.frame_ty_of.get(@enumFromInt(@intFromEnum(owner_nav)))) |owner_frame_ty|
+        if (zcu.z_frame_ty_of.get(interned_index)) |owner_frame_ty| break :blk Type.fromInterned(owner_frame_ty);
+        if (zcu.z_frame_ty_of.get(@enumFromInt(@intFromEnum(owner_nav)))) |owner_frame_ty|
             break :blk Type.fromInterned(owner_frame_ty);
         return false;
     };
@@ -5888,8 +5739,8 @@ fn flatCfgEmitPlan(
     {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
-        zcu.frame_ty_of.put(gpa, func_index, frame_ty.toIntern()) catch {};
-        zcu.frame_ty_of.put(gpa, @enumFromInt(@intFromEnum(owner_nav)), frame_ty.toIntern()) catch {};
+        zcu.z_frame_ty_of.put(gpa, func_index, frame_ty.toIntern()) catch {};
+        zcu.z_frame_ty_of.put(gpa, @enumFromInt(@intFromEnum(owner_nav)), frame_ty.toIntern()) catch {};
     }
     log.debug("flat cfg emit func={} bodies={} sites={}", .{
         @intFromEnum(func_index), plan.body_label.items.len, plan.sites.items.len,
