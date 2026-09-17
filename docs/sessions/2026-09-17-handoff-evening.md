@@ -4,11 +4,40 @@
 
 ---
 
+## 0. 最新简报（2026-09-18 凌晨 · 通宵自主段结束后 ✓）
+
+> 本夜共 **5 个提交，均已推送 ✓**（`master`）；本文件下面仍是当晚的原始施工图 ✓（§8.x 是逐段落地记录 ✓）。
+
+| 提交 | 类型 | 内容 |
+|---|---|---|
+| `3dc37960` | fix | **规则层回退**：`z_fn` 由 `@yield`/`z_call` 定义 ✓、`@spawn` 只是普通原语 ✓（用户裁定 ✓）；补 5 个 comptime 拒因 + 1 个“任意位置”正向钉 ✓ |
+| `3e54b859` | fix | **b1 对齐**：`spawn_alloc` 增对齐实参 ✓ ⇒ 分配基址按 `max(alignOf(Task), alignOf(frame))` 对齐 ✓（新钉 `spawn-align-request` ✓）|
+| `8a3ef7eb` | docs | b1 落地记录 + 帧偏移待决三选项 + metrics 基线 ✓ |
+| `0112bb8f` | refactor | **死码清理**：删 15 个退役声明 ✓（含递归自调的 `loadTailRefOk` ✓），净 −279 行 ✓ |
+| `70f91d8d` | docs | 死码清理入档 + 扫描器局限回写 ✓ |
+
+**水线（最新 ✓）**：tests **475/475** ✓（Debug + ReleaseFast ✓）、矩阵 156/156 ✓、reject **42/42** ✓ + 三道门全过 ✓、池子与探针双空 ✓。
+
+**留待拍板的两项（都属于“架构选择” ⇒ 按你的话本夜未动 ✗）**：
+1. **帧起始偏移**（b1 的剩下一半 ✓）：现仍为 `task_size` ✗ ⇒ 帧内槽位只有**字节**对齐 ✓。
+   约束 = 驱动层只能从任务指针复算帧 ✗ ⇒ 偏移必须是 **Task 类型的函数** ✗。三选项与实测数据见 **§8.5 ✓**。
+2. **投递机制唯一化**（② ✓）：按你的话**并入 C1** ✓、用 `gen-shape-matrix.py metrics` 数据拍 ✓；
+   矩阵已新增 `alloc_align` 列 ✓，C1 的测法可直接沿用 ✓。
+
+**已核实为“早已完成、文档滞后”的项 ✓**：B3（两处断言早已改指 `.canceled` ✓）、B4/item 10 ✓ ⇒
+“**先实测、再看文档**”这条纪律本夜值了四次 ✓。
+
+**建议起点**：先拍 1/2 ✓（拍定即可开工 ✓）；否则从 **B2**（接力卡已写全 ✓，见 §8.2 ✓）或低优先项
+（切片 ② ✓、T2.5 ✓）里挑 ✓。
+
+---
+
 ## 1. 当前状态（可直接开工 ✓）
 
 * 仓库 `/root/zig-co`（另一台 `/home/zfl9/zig-co`，同一个 `github.com:zfl9/zig-co`）。**`HEAD = origin/master = fbe5f89c` ✓**，本地只有 `master` ✓；远端另有 `origin/wip-drain-{bisect,crash,snapshot}` ✓（**不得 rebase** ✓）。
 * **二进制指纹 `e045aaa5…`** ✓（= `bf41fef1` 那次 `--full` 构建 ✓；之后只动过测试/文档 ✓ ⇒ 无需重建 ✓）。
-* **水线** ✓：`tests/` **466/466** ✓、形状矩阵 **156/156** ✓、`run-reject.sh` 37/37 + `gaps=0` + `audit 0 findings (55 impure scopes)` + `PASS: Data/FieldEnum in lockstep (25 fields, 25 members)` ✓、`tests-bug/` 池 **0** ✓、`tests-probe/` **1** ✓（= 本文第 3 节那个已知红 ✓）、`contract violation` 0 / 614 cases ✓。
+* **水线（最新 ✓ 2026-09-18 凌晨）**：`tests/` **475/475** ✓（Debug + ReleaseFast ✓）、形状矩阵 **156/156** ✓、`run-reject.sh` **42/42** ✓ + `gaps=0` + `audit 0 findings (56 impure scopes)` + `PASS: Data/FieldEnum in lockstep` ✓、`tests-bug/` **0** ✓、`tests-probe/` **0** ✓。
+  （本行原为当晚快照 466/1 ✗；逐段落地记录见 §7 起 ✓，汇总见 **§0 最新简报** ✓。）
 * 工作树 **CLEAN** ✓（只有本文件未跟踪的话请一并提交 ✓）。
 
 ### 今天落地的提交链

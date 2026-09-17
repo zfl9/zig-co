@@ -8,9 +8,13 @@
 
 ## 1. 现状：语义上已过"最危险的一段" ✓，功能上还差若干**优雅降级**项 ✗
 
-**水线（2026-09-17 晚 ✓）**：`tests/` **466/466** ✓、形状矩阵 **156/156**（156 种形状**全部**可下降 ✓）、
-`flat cfg decline` **0** ✓、verifier 回滚 **0** ✓、`run-reject.sh` 37/37 + guard `gaps=0` ✓ +
-`audit 0 findings` ✓、`contract violation` 0 / 614 cases ✓、`tests-bug/` 池 **0** ✓、指纹 `e045aaa5…` ✓。
+**水线（2026-09-18 凌晨，最新 ✓）**：`tests/` **475/475** ✓（Debug ✓ + **ReleaseFast ✓**）、形状矩阵
+**156/156**（156 种形状**全部**可下降 ✓）、`flat cfg decline` **0** ✓、verifier 回滚 **0** ✓、
+`run-reject.sh` **42/42** ✓ + `gaps=0` ✓ + `audit 0 findings (56 impure scopes)` ✓ + lockstep ✓、
+`tests-bug/` 池 **0** ✓、`tests-probe/` **0** ✓。
+> 沿革：466（09-17 晚 ✓）→ 468（B1 终态取消 ✓）→ 472（`error_union` 值跨挂起 ✓）→ 473（item 22 结项 ✓）→
+> 474（原语位置覆盖面 ✓）→ **475**（b1 对齐 + 新钉 `spawn-align-request` ✓）。指纹随源码内容变化 ✓
+> （权威判据是 stale 守卫 ✓，不要拿指纹对账 ✗）。
 
 **这些数字意味着什么** ✓：主路径上**没有已知的形状缺口** ✓、**没有静默错值** ✓（危险的一类已关账 ✓）。
 **但"功能完整"不等于达成** ✗：下面 A 组是**已定性、只差实现**的功能项 ✓，它们全都**优雅弃权**
@@ -42,7 +46,7 @@
 |---|---|---|
 | C1 | **按需 spill / 帧最小化** ✓ | 现状是**保守策略**：所有跨挂起值一律落帧槽 ✓（`flatCfgSpillAnalyze` ✓） |
 | C2 | **按类型对齐分配 Task+帧** | ✅ **半落地（2026-09-18 凌晨）**：**分配基址**已按 `max(alignOf(Task), alignOf(frame))` 对齐 ✓（用户批准取 **b1** ✓：`spawn_alloc` 增对齐实参 + 走 `rawAlloc` ✓；新钉 `spawn-align-request` ✓；水线 475/475 双模式 ✓）；**剩**：帧起始偏移仍为 `task_size` ✗（驱动层只能从任务指针复算 ✓ ⇒ 偏移必须是 Task 类型的函数 ✗）⇒ **三选项待拍板** ✓（详见台账 item 23 的 2026-09-18 段 ✓） |
-| C3 | **投递机制唯一化** ✓ | §5 待裁定 ✓ |
+| C3 | **投递机制唯一化** ✓ | ✅ **已并入 C1（用户裁定 ✓，2026-09-18）**：不做独立决策 ✓，用 `gen-shape-matrix.py metrics` 的**实测数据**拍 ✓（直投快路 vs 每站结果占帧槽 ✓）；矩阵已新增 `alloc_align` 列 ✓，measure 口径可直接沿用 ✓。现状：`MarkerTarget`/`flatCfgStoreDeliveryOk`/`flatCfgDirectDeliveryOk`/`dropped_store` ≈ 百行 ✓（快路 = 站结果恰一个消费者且是投递形状 ⇒ 子任务直接写终点 ✓，不占帧槽 ✓） |
 
 ---
 
