@@ -120,6 +120,7 @@
 | `P0`–`P4` | 阶段／优先级编号 | `P0` 架构债（降层错误） |
 | `B1`–`B3`、`C1`/`C2`、`D-1a`–`D-1c` | 早期审计／改造批次 | — |
 | `R1`–`R7` | ⚠️ **两义**：`tests-reject` 审计脚本的规则编号；`wip-drain-bisect` 上的二分轮次 | 本身即为“应当避免”的坏例 |
+| `FIND-NN` / `Q-NN` / `O-N` | `review-report.md` 里的 review 发现／待审项／观察项 | 例：`FIND-12` 删除债（已由退役提交 `2db36e6d` 基本党现 ✓）；`FIND-13` 全部帧化偏离第 4 章；`Q-04` comp-legacy 取址保护链审计 |
 | `slice ①`–`④` | 施工图（`unified-frame-and-lowering.md`）的切片序号 | — |
 
 **不算代号、无需改**：活文档的章节号（如 `docs/zpass-final.md` §1.1、本表上方各节）是导航；

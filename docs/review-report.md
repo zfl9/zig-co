@@ -192,6 +192,31 @@
 
 - 上游内建没有“只差大小写”的先例（`@Type` 等都没有小写孪生），这一对容易误用（只差一个字母大小写），review 和测试要刻意区分。附带 `z_task` 和 `z_task_ty` 用后缀区分是一致的 ✅，`std.ztask.Task` 和 `@Task` 跨命名空间同名属于刻意设计 ✅。改名属于 spec 语义层变更，需要用户明确决策，本节只记录不给方案。
 
+## 2026-09-17 — 状态复核（换机后实测）：旧路径退役已落地，本文 §8 清单与 FIND-12/14 过期
+
+> 方法：只读 + 计数（不改写上文既有条目）。背景：`2db36e6d`（retire the old lowering road
+> in favour of flat cfg）已经执行；本文 §8.1 那一版清单与 §8.5 的待改进清单都是退役前的快照。
+
+- **实测行数**：`work/zig-src/src/z_lower.zig` 从本文 §8.1 记的 **15693 行**降到 **5899 行**
+  （少约 1 万行；退役是“整条旧路一次切掉”，而不是当初计划的“按族接管、每族删一次”）。
+- **逐个符号复核（`grep -c` 全词）**：`plantFlatSegments` 0、`plantElseTail` 0、`plantFrontAssemble` 0、
+  `lowerCompSwitch` 0、`lowerCompLoopBodyFast` 0、`enable_flat_cfg_spike` 0 —— **均已删除**；
+  `lowerLeaf`、`plantSurveyShape`、`lowerCompPlant`、`lowerCompLoop`、`lowerCompositor`、`plantPrepare`
+  仅剩**注释命中**（文件头第 19–25 行的分区索引，加正文里几处引用），**无活代码**。
+- **FIND-12（删除债）已基本党现**：删除既然已经发生，且比逐族更彻底，“双路并行、改一个 bug 要改两处”
+  的风险随之消失。当初要求先建的“按族归属表”不再必需（但它留下的教训仍有效：**接管一段就删一段**）。
+- **FIND-14（开关定性）随之消解**：`enable_flat_cfg_spike` 常量已不存在，双入口分发不存在。
+- **FIND-11（`plantFlatSegments` 与 `flatCfg` 同词两义）随删除自动消失**，不再需要改名。
+- **仍然成立、需要排期的开项**：
+  1. **`z_lower.zig` 文件头的分区索引（第 19–25 行）仍列着已删除的 Part 8 / 12 / 13 / 14**，
+     新读者会被指到不存在的东西上；属注释级修正，但仍需重建（编译器源码变更）。
+  2. **第 4 章指针提升的显式偏离**（“全部帧化”对“spec 要按需提升”）仍需复核是否依旧全部帧化，
+     phase-2 收紧时才有账可对。
+  3. **comp-legacy 的“取址乘跨挂起”保护链审计**是否仍适用，需先确认 comp 路今天还剩下多少。
+  4. 帧字节基线重打、`log.debug` 清理、垃圾 pc 校验排期（原有条目，状态未变）。
+
+---
+
 ## 8. 2026-09-16 — z_lower.zig 专题 review（A）：现状、架构、业界对标
 
 > 范围：设计和实现思路层面（代码细节逐行审计放在后续 B 轮）。方法：纯只读。输入：`zpass-final.md`（spec 第 1–5 章、第 8 章）加 `uniform-lowering-study.md`、`unified-frame-and-lowering.md`、`zlower-architecture-review.md`、`discussions/2026-09-14-flat-cfg-spike.md`（第 1.1–1.18 节）加 `zpass-glossary.md` 全文，加 `z_lower.zig` 15693 行结构测绘，加业界锚点第一手抽查（LLVM 的 suspend 加 switch 形态、zig-0.10.1 的 `gen_suspend_begin` 加 `LLVMAddCase`，`ref/` 下四家都在）。
