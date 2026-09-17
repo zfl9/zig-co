@@ -8,25 +8,24 @@
 //! Ordering contract: the pass runs before Liveness/Legalize/all backends and must
 //! unconditionally expand every marker.
 // Navigation map (file order; section banners mark each part; banners are
-// comment-only, code never moves for them):
+// comment-only, code never moves for them). Part numbers are stable identifiers:
+// parts that went away with the retired plant road left gaps instead of shifting
+// every later number, so the references scattered through this file keep pointing
+// at the same code.
 //   Part 1: file header (the doc comment above) + this map.
 //   Part 2: AIR reader helpers (airViewOf/tagOf/dataOf/...).
 //   Part 3: frame/task routing (BaseRefs/routeTopInst/seg*).
-//   Part 4: todo + leaf narrow gate.
-//   Part 5: plant materials + loop recognizers (ZLoopSite/...).
+//   Part 4: todo + classified rejection gates.
 //   Part 6: switch recognizers + rewrite (ZSwitchSite/...).
-//   Part 7: plant resume-head/merge-load emitters.
-//   Part 8: lowerLeaf (leaf lowering).
 //   Part 9: comp small helpers (compChildCall/maxUnionTy/...).
 //   Part 10: early-exit family (ZEarlyExit/earlyRetOf/catchOf/...).
-//   Part 11: PlantCtx session carrier + emitSegFlow.
-//   Part 12: comp lowering (lowerCompLoop/Switch/LoopBodyFast).
-//   Part 13: survey types + plantSurveyShape.
-//   Part 14: plant assembly (Prepare/Front/Flat/Else) + lowerCompPlant/Compositor.
+//   Part 12: comp lowering.
+//   Part 13: survey types.
 //   Part 15: RefWalker (operand find/replace/verify).
 //   Part 16: assert self-verification family.
 //   Part 17: drive/expand/spawn/marker machinery.
 //   Part 18: LowerWriter + emission helpers.
+//   Part 19: flat CFG plan over CfgSurvey.
 const std = @import("std");
 const Air = @import("Air.zig");
 
@@ -982,7 +981,7 @@ const RegionPatch = struct {
 };
 const ZRegionLoad = struct { def: Air.Inst.Index, user: Air.Inst.Index };
 
-// ==== Part 4: todo + leaf narrow gate ====
+// ==== Part 4: todo + classified rejection gates ====
 /// plant-label: classified TODO lines (explicitly reject before mutating; return false
 /// for the caller to return directly). Slice ownership (single mapping point, so call
 /// sites need no per-line notes):
@@ -1227,7 +1226,7 @@ fn decodeStationSite(
     return site;
 }
 
-// ==== Part 12: comp lowering (lowerCompLoop/Switch/LoopBodyFast) ====
+// ==== Part 12: comp lowering ====
 
 /// Body-shape fast path (whiletrue; the gate section short-circuits straight here; main
 /// road untouched, independent implementation). Shape: top level = passthrough + single
@@ -1241,7 +1240,7 @@ fn decodeStationSite(
 /// Key laws: (1) values used inside the loop like field_ptr must be defined in the entry zone
 // (before dispatch) - definitions after dispatch don't dominate resume 1 which resume jumps
 
-// ==== Part 13: survey types + plantSurveyShape ====
+// ==== Part 13: survey types ====
 /// plant-comp: straight-line multi-z_call (void children) re-drive emission. void R single
 /// station; non-void R (result tail store) + pure data segments around stations; ordinary
 /// `.call` inside segments. Post-deliveness, post-segment code emits physically once per
