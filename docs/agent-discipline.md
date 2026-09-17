@@ -23,10 +23,12 @@
    每步单独调用、以脚本自身摘要（`BUILD OK` / `==== <suite> summary ====`）判成败；
    查历史去 `work/log/`，不把输出管进 `tail/grep`。
    **2026-09-17 实例（commit/push）**：把 `git commit -F - <<'MSG' … MSG` 与 `git push` 串进一条 `&&` 链 ✗
-   ⇒ commit 成功但 push 报 `Could not read from remote repository` ✗（heredoc 把 commit 的 stdin 换成管道，
-   链上后续命令继承**非 tty/已耗尽的 stdin** ⇒ git 无法交互，报错**伪装成**认证/仓库问题 ✗）；
-   拆成两条后同一命令立即成功 ✓。⇒ **commit 与 push 必须分开调用**；
-   推送失败先单独 `git push` 重试，再怀疑网络/权限 ✓（同一会话里已见瞬时抖动 ✓）。
+   —— 这本身已违反本条 ✓（commit 与 push **应当分开调用** ✓）。
+   当时它报 `Could not read from remote repository` ✗，我一度归因于“heredoc 占掉 stdin” ✗——
+   **该推测已被否证 ✗**：随后两次**独立且无 heredoc** 的 `git push` 同样失败 ✗，而**原命令重试即成功** ✓
+   ⇒ 真相是**推送在该链路下间歇失败** ✗（`git ls-remote` 只读访问始终正常 ✓；同一分钟里失败与成功交替 ✓）。
+   ⇒ 运维结论 ✓：**推送失败先单独重试一次** ✓，再怀疑网络/权限；**不要**为它发明机制 ✗，
+   更**不要**把未证实的机制写进文档 ✗（本条即为此自警 ✓）。
 
 ## 有用知识沉淀纪律
 
