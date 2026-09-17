@@ -2982,6 +2982,9 @@ fn addEnsureResult(gz: *GenZir, maybe_unused_result: Zir.Inst.Ref, statement: As
 
             .@"defer" => unreachable,
             .defer_err_code => unreachable,
+            // z-pass: drain markers are emitted as statements (like addDefer), never as an
+            // expression result, so they never reach this check.
+            .z_defer_drain => unreachable,
         }
     } else switch (maybe_unused_result) {
         .none => unreachable,
@@ -10399,6 +10402,35 @@ fn zCheckInZFn(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
     if (!top.is_z_fn) return astgen.failNode(node, "@task outside z_fn", .{});
 }
 
+/// z-pass: splice a cancel-drain sub-body into extra and emit its marker. Must not be called
+/// for a body that turned out empty -- sites with no live plain defers cost nothing at all (no
+/// marker, no Sema table entry).
+fn zFinishDrain(gz: *GenZir, drain_gz: *GenZir) InnerError!void {
+    const astgen = gz.astgen;
+    const body = drain_gz.instructionsSlice();
+    if (body.len == 0) return;
+    const body_len = astgen.countBodyLenAfterFixupsExtraRefs(body, &.{});
+    const index: u32 = @intCast(astgen.extra.items.len);
+    try astgen.extra.ensureUnusedCapacity(astgen.gpa, body_len);
+    astgen.appendBodyWithFixupsExtraRefsArrayList(&astgen.extra, body, &.{});
+    _ = try gz.add(.{
+        .tag = .z_defer_drain,
+        .data = .{ .z_defer_drain = .{ .index = index, .len = body_len } },
+    });
+}
+
+/// z-pass: cancel-drain for one `z_call` site. The live set is exactly the current scope stack,
+/// so the same genDefers call the normal exits use is reused verbatim into a side sub-body
+/// (errdefers excluded by .normal_only: a cancel is not an error return).
+fn zEmitSiteDrain(gz: *GenZir, scope: *Scope) InnerError!void {
+    const astgen = gz.astgen;
+    const fn_gz = astgen.fn_block orelse return;
+    var drain_gz = gz.makeSubBlock(scope);
+    defer drain_gz.unstack();
+    try genDefers(&drain_gz, &fn_gz.base, scope, .normal_only);
+    try zFinishDrain(gz, &drain_gz);
+}
+
 /// z-pass: `z_call callee(args)`. The Ast is a single-node wrapper (.@"z_call"{node = inner call}),
 /// and ZIR reuses the Call payload layout with the tag changed to `.@"z_call"` (Sema only marks;
 /// z_lower expands).
@@ -10423,7 +10455,11 @@ fn zCallExpr(
     // z-pass: registers the compositor (must be inside a z_fn; the mixing/empty checks live at the
     // fnDeclInner tail).
     try zNoteCall(gz.astgen, node);
-    return callExpr(gz, scope, ri, .none, inner, full, .@"z_call");
+    const result = try callExpr(gz, scope, ri, .none, inner, full, .@"z_call");
+    // z-pass: cancel-drain for the live plain defers at this site (Sema side-stores the clone
+    // range; the flat emitter splices it onto the cancel arm of this site's done road).
+    try zEmitSiteDrain(gz, scope);
+    return result;
 }
 
 const Callee = union(enum) {

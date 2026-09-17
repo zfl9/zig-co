@@ -4164,6 +4164,10 @@ const FlatCfgEmitter = struct {
     /// Stores a station result already filled, so the walk drops them.
     dropped_store: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     body: std.ArrayListUnmanaged(Air.Inst.Index),
+    /// First indices of the cancel-drain ranges this emission spliced. The plan's success path
+    /// compares them against the ranges Sema recorded (see the wiring contract there); a range
+    /// that was recorded but never spliced would silently skip the defers live at its site.
+    drains_used: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     /// Yield sites whose resume value has no runtime bits, so the resume head can be skipped.
     value_free_yields: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     /// Frame slot a yield's resume value lands in. The driver stores the argument into the task
@@ -4252,11 +4256,25 @@ const FlatCfgEmitter = struct {
         };
     }
 
+    /// The cancel-drain range Sema recorded for one station's `z_call` site, or null when the
+    /// site had no live plain defers (the common case: nothing to unwind).
+    fn drainFor(self: *FlatCfgEmitter, site: Air.Inst.Ref) ?Zcu.ZDrainRange {
+        const zcu = self.sema.pt.zcu;
+        zcu.comp.mutex.lock();
+        defer zcu.comp.mutex.unlock();
+        const hit = zcu.z_drain_ranges.get(.{ .func = self.sema.func_index, .site = site }) orelse return null;
+        if (hit.len == 0) return null;
+        return hit;
+    }
+
     /// The done road of a station checks the task's cancel flag before any of the caller's own
     /// code runs (spec 5.5.4). A pending cancel cuts the rest of this body, exactly as the
     /// planted segment guard does on the comp road; without it a cancel-driven resume ran the
-    /// effectful tail (counter bumps, global stores) after the cancel request.
-    fn emitCancelGuard(self: *FlatCfgEmitter, cont_label: u32) Zcu.SemaError!void {
+    /// effectful tail (counter bumps, global stores) after the cancel request. The cut still owes
+    /// the defers that were live at this site: their bodies are spliced onto the cancel arm
+    /// ahead of the `.done` return, so a cancel unwinds the scopes the task had entered instead
+    /// of skipping them (an unentered defer is not in the recorded set, so it does not run).
+    fn emitCancelGuard(self: *FlatCfgEmitter, marker: Air.Inst.Index, cont_label: u32) Zcu.SemaError!void {
         const task_ty = self.task_ty orelse unreachable;
         const bool_ref = Air.internedToRef(.bool_type);
         const bool_ptr_ref = Air.internedToRef((try self.pt.singleMutPtrType(Type.fromInterned(.bool_type))).toIntern());
@@ -4265,7 +4283,22 @@ const FlatCfgEmitter = struct {
         const cancel_ptr = try self.writer.appendFieldPtr(bool_ptr_ref, task_cast.toRef(), z_task_field_canceling);
         const cancel_load = try self.writer.appendLoad(bool_ref, cancel_ptr.toRef());
         try self.body.appendSlice(self.gpa, &.{ task_cast, cancel_ptr, cancel_load });
-        try self.body.append(self.gpa, try self.writer.appendZCondBr(cancel_load.toRef(), self.done_id, cont_label));
+        const drain = self.drainFor(marker.toRef());
+        const cancel_label = if (drain == null) self.done_id else blk: {
+            const label = self.next_label;
+            self.next_label += 1;
+            break :blk label;
+        };
+        try self.body.append(self.gpa, try self.writer.appendZCondBr(cancel_load.toRef(), cancel_label, cont_label));
+        if (drain) |range| {
+            try self.emitLabel(cancel_label);
+            var i: u32 = 0;
+            while (i < range.len) : (i += 1) {
+                try self.body.append(self.gpa, @enumFromInt(@intFromEnum(range.first) + i));
+            }
+            try self.body.append(self.gpa, try self.writer.appendZBr(self.done_id));
+            try self.drains_used.append(self.gpa, range.first);
+        }
     }
 
     /// Read a yield's resume value out of the task and park it in the frame slot the plan
@@ -4406,7 +4439,7 @@ const FlatCfgEmitter = struct {
         self.next_label += 1;
         try self.body.append(self.gpa, try self.writer.appendZCondBr(cmp.toRef(), self.exit_id, guard_label));
         try self.emitLabel(guard_label);
-        try self.emitCancelGuard(after_label);
+        try self.emitCancelGuard(marker, after_label);
         return true;
     }
 
@@ -5713,6 +5746,7 @@ fn flatCfgEmitPlan(
         .def_store = &def_store,
         .use_loads = &use_loads,
     };
+    defer emitter.drains_used.deinit(gpa);
     const emitted = try emitter.emitBody(0, null);
     z_main = emitter.body;
     if (!emitted) {
@@ -5745,5 +5779,28 @@ fn flatCfgEmitPlan(
     log.debug("flat cfg emit func={} bodies={} sites={}", .{
         @intFromEnum(func_index), plan.body_label.items.len, plan.sites.items.len,
     });
+    // Cancel-drain wiring contract: every station whose site recorded a drain must have spliced it
+    // onto its cancel arm. A recorded range no guard consumed would leave the scopes the task had
+    // entered unrun while the task still reports `.canceled`, so this aborts rather than declining
+    // -- a decline would read as an unsupported shape instead of the bug it is.
+    {
+        zcu.comp.mutex.lock();
+        defer zcu.comp.mutex.unlock();
+        for (plan.sites.items) |site_marker| {
+            const hit = zcu.z_drain_ranges.get(.{
+                .func = func_index,
+                .site = site_marker.toRef(),
+            }) orelse continue;
+            if (hit.len == 0) continue;
+            var spliced = false;
+            for (emitter.drains_used.items) |first| {
+                if (first == hit.first) spliced = true;
+            }
+            if (!spliced) std.debug.panic(
+                "cancel drain for z_call site %{} was never spliced",
+                .{@intFromEnum(site_marker)},
+            );
+        }
+    }
     return true;
 }

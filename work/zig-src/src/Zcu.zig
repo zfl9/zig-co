@@ -195,6 +195,9 @@ z_fn_user_ret_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.
 /// the pass consults this table when it needs the true layout (state field 2 / union
 /// payload). Guard: comp.mutex (multithreaded analysis).
 z_fn_task_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
+/// z-pass: cancel-drain AIR ranges, keyed by analyzing func + `z_call`-site AIR ref. Guard:
+/// comp.mutex (the emitter reads it after analysis).
+z_drain_ranges: std.AutoArrayHashMapUnmanaged(ZDrainKey, ZDrainRange) = .empty,
 /// z-pass: the `std.ztask.ActorRet` type (lazily evaluated once, shared by all z_fns).
 z_actor_ret_ty: InternPool.Index = .none,
 /// z-pass: z_call edges between z_fns (caller instance -> callee instances), recorded by
@@ -346,6 +349,18 @@ incremental_debug_state: if (build_options.enable_debug_extensions) IncrementalD
 cur_analysis_timer: ?Compilation.Timer = null,
 
 generation: u32 = 0,
+/// z-pass: cancel-drain key. Instances carry their own func_index, so one key suffices.
+pub const ZDrainKey = struct {
+    func: InternPool.Index,
+    site: Air.Inst.Ref,
+};
+/// z-pass: cancel-drain AIR range (first instruction index + length), analyzed into a side
+/// sub-block that no body references. The flat emitter splices it onto the cancel arm of the
+/// matching site's done road; a miss means the site has no live plain defers.
+pub const ZDrainRange = struct {
+    first: Air.Inst.Index,
+    len: u32,
+};
 
 pub const IncrementalDebugState = struct {
     /// All container types in the ZCU, even dead ones.
@@ -2808,6 +2823,7 @@ pub fn deinit(zcu: *Zcu) void {
         zcu.z_expand_active.deinit(gpa);
         zcu.z_fn_user_ret_types.deinit(gpa);
         zcu.z_fn_task_types.deinit(gpa);
+        zcu.z_drain_ranges.deinit(gpa);
         var edge_it = zcu.z_call_edges.iterator();
         while (edge_it.next()) |entry| entry.value_ptr.deinit(gpa);
         zcu.z_call_edges.deinit(gpa);

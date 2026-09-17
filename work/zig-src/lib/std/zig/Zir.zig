@@ -1103,6 +1103,10 @@ pub const Inst = struct {
         z_cancel,
         /// `@task()`: the current task pointer marker. Uses the `un_node` field.
         z_task,
+        /// z-pass: cancel-drain for the live plain defers at one point. Emitted right
+        /// after a z_call site inside a z_fn; shares the `{index, len}` body-range layout
+        /// with `.@"defer"` (a fresh clone range in extra, errdefers excluded).
+        z_defer_drain,
 
         /// Returns whether the instruction is one of the control flow "noreturn" types.
         /// Function calls do not count.
@@ -1344,7 +1348,7 @@ pub const Inst = struct {
                 .validate_const,
                 .restore_err_ret_index_unconditional,
                 .restore_err_ret_index_fn_entry,
-                // z-pass: primitive markers all have a return value (none is noreturn)
+                // z-pass: primitive markers are never noreturn (void markers fall through).
                 .@"z_call",
                 .z_task_ty,
                 .z_resume_arg_ty,
@@ -1353,6 +1357,7 @@ pub const Inst = struct {
                 .z_resume,
                 .z_cancel,
                 .z_task,
+                .z_defer_drain,
                 => false,
 
                 .@"break",
@@ -1411,9 +1416,11 @@ pub const Inst = struct {
                 .validate_ptr_array_init,
                 .validate_ref_ty,
                 .validate_const,
-                // z-pass: the resume/cancel markers are always void.
+                // z-pass: the resume/cancel markers are always void, as are the
+                // cancel-drain markers (a side-stored clone range, skipped by normal flow).
                 .z_resume,
                 .z_cancel,
+                .z_defer_drain,
                 => true,
 
                 .param,
@@ -1950,6 +1957,7 @@ pub const Inst = struct {
                 .z_cancel = .pl_node,
                 .z_yield = .un_node,
                 .z_task = .un_node,
+                .z_defer_drain = .z_defer_drain,
 
                 .extended = .extended,
             });
@@ -2519,6 +2527,11 @@ pub const Inst = struct {
             payload_index: u32,
         },
 
+        z_defer_drain: struct {
+            index: u32,
+            len: u32,
+        },
+
         // Make sure we don't accidentally add a field to make this union
         // bigger than expected. Note that in Debug builds, Zig is allowed
         // to insert a secret field for safety checks.
@@ -2557,6 +2570,7 @@ pub const Inst = struct {
             save_err_ret_index,
             elem_val_imm,
             declaration,
+            z_defer_drain,
         };
     };
 
@@ -4835,6 +4849,14 @@ fn findTrackableInner(
         },
         .@"defer" => {
             const inst_data = datas[@intFromEnum(inst)].@"defer";
+            const gop = try defers.getOrPut(gpa, inst_data.index);
+            if (!gop.found_existing) {
+                const body = zir.bodySlice(inst_data.index, inst_data.len);
+                try zir.findTrackableBody(gpa, contents, defers, body);
+            }
+        },
+        .z_defer_drain => {
+            const inst_data = datas[@intFromEnum(inst)].z_defer_drain;
             const gop = try defers.getOrPut(gpa, inst_data.index);
             if (!gop.found_existing) {
                 const body = zir.bodySlice(inst_data.index, inst_data.len);

@@ -59,6 +59,11 @@ owner: AnalUnit,
 /// in the case of an inline or comptime function call.
 /// This could be `none`, a `func_decl`, or a `func_instance`.
 func_index: InternPool.Index,
+/// z-pass: the most recent `z_call` marker AIR ref in the function under analysis -- the drain
+/// association anchor, since AstGen emits a site's drain right after the site itself. Sema-local
+/// state, no mutex needed.
+z_last_zcall: Air.Inst.Ref = .none,
+z_last_zcall_func: InternPool.Index = .none,
 /// Whether the type of func_index has a calling convention of `.naked`.
 func_is_naked: bool,
 /// Used to restore the error return trace when returning a non-error from a function.
@@ -1310,6 +1315,7 @@ fn analyzeBodyInner(
             .z_resume                     => try sema.zirZResumeCancel(block, inst, .z_resume, "@resume"),
             .z_cancel                     => try sema.zirZResumeCancel(block, inst, .z_cancel, "@cancel"),
             .z_task                       => try sema.zirZTask(block, inst),
+            .z_defer_drain                => try sema.zirZDeferDrain(block, inst),
             .@"resume"                    => try sema.zirResume(block, inst),
             .for_len                      => try sema.zirForLen(block, inst),
             .validate_array_init_ref_ty   => try sema.zirValidateArrayInitRefTy(block, inst),
@@ -7184,6 +7190,40 @@ fn zirZYield(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     });
 }
 
+/// z-pass: cancel-drain range for one `z_call` site. The clone range is analyzed into a side
+/// sub-block, never inline: normal flow must not run it, and no AIR marker is emitted (the flat
+/// emitter splices the recorded indices onto the cancel arm of the site's done road). The range
+/// is referenced by no body, so the lowering must treat its members as live instructions.
+/// A marker with no associated site degrades to a skip, which is the behavior without any drain
+/// at all. Returns void, like the `.@"defer"` case, which likewise emits nothing itself.
+fn zirZDeferDrain(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
+    const zcu = sema.pt.zcu;
+    const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].z_defer_drain;
+    const drain_body = sema.code.bodySlice(inst_data.index, inst_data.len);
+    var sub = block.makeSubBlock();
+    defer sub.instructions.deinit(sema.gpa);
+    try sema.analyzeBodyInner(&sub, drain_body);
+    // Empty drains never reach here (AstGen skips emission); degrade to a skip.
+    if (sub.instructions.items.len == 0) return .void_value;
+    // Contiguity is structural (a drain analyzes sequentially into its own sub-block) and the
+    // emitter reads the range as first..first+len, so assert it loudly rather than silently
+    // splitting a range.
+    for (sub.instructions.items, 0..) |member, i| {
+        assert(@intFromEnum(member) == @intFromEnum(sub.instructions.items[0]) + i);
+    }
+    if (sema.z_last_zcall == .none or sema.z_last_zcall_func != sema.func_index) return .void_value;
+    zcu.comp.mutex.lock();
+    defer zcu.comp.mutex.unlock();
+    try zcu.z_drain_ranges.put(sema.gpa, .{
+        .func = sema.func_index,
+        .site = sema.z_last_zcall,
+    }, .{
+        .first = sub.instructions.items[0],
+        .len = @intCast(sub.instructions.items.len),
+    });
+    return .void_value;
+}
+
 /// z-pass: `@task()` -> z_task marker (type *@Task(); the pass maps to the actor task
 /// param).
 fn zirZTask(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
@@ -7421,6 +7461,9 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     // User-level discard checks (R type; same semantics as ordinary calls'
     // ensure_result_used).
     if (ensure_result_used) try sema.ensureResultUsed(block, user_ret_ty, call_src);
+    // z-pass: drain association anchor (the next drain marker belongs to this site).
+    sema.z_last_zcall = marker;
+    sema.z_last_zcall_func = sema.func_index;
     return marker;
 }
 /// z-pass: `@spawn(alloc, f, args)` -> z_spawn marker (type `!*@Task()`). Design: Sema
