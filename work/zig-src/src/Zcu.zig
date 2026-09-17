@@ -182,7 +182,7 @@ z_lower_fns: std.AutoArrayHashMapUnmanaged(InternPool.Index, z_lower.ZFnRecord) 
 /// z-pass: z_fn frame types (key=func instance; used by L2a spawn/compositor inlined
 /// child frames). Registered on successful lowering; callers skip when missing.
 /// Guarded by comp.mutex.
-frame_ty_of: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
+z_frame_ty_of: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
 /// z-pass: spawn-expansion nested-analysis re-entry guard (key=func; recursive z_call
 /// means skip). Guarded by comp.mutex.
 z_expand_active: std.AutoArrayHashMapUnmanaged(InternPool.Index, void) = .empty,
@@ -2804,7 +2804,7 @@ pub fn deinit(zcu: *Zcu) void {
         for (zcu.failed_types.values()) |value| value.destroy(gpa);
         zcu.analysis_in_progress.deinit(gpa);
         zcu.z_lower_fns.deinit(gpa);
-        zcu.frame_ty_of.deinit(gpa);
+        zcu.z_frame_ty_of.deinit(gpa);
         zcu.z_expand_active.deinit(gpa);
         zcu.z_fn_user_ret_types.deinit(gpa);
         zcu.z_fn_task_types.deinit(gpa);

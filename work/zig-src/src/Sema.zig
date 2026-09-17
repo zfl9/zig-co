@@ -7036,7 +7036,7 @@ pub fn zRecordUserRetTy(
 /// so per-instance R registered at instantiation is visible here; the template ref
 /// alone would miss for poison-R shapes (and cross-talk for multi-instance ones).
 /// Falls back to resolving `func_ref` when `inner` is not a `.call` instruction.
-pub fn zCallUserRetTy(
+pub fn zUserRetTyOfInnerCall(
     sema: *Sema,
     block: *Block,
     src: LazySrcLoc,
@@ -7047,16 +7047,16 @@ pub fn zCallUserRetTy(
         const air_tags = sema.air_instructions.items(.tag);
         if (air_tags[@intFromEnum(idx)] == .call) {
             const callee = sema.air_instructions.items(.data)[@intFromEnum(idx)].pl_op.operand;
-            return sema.zCalleeUserRetTy(block, src, callee);
+            return sema.zUserRetTyOfCallee(block, src, callee);
         }
     }
-    return sema.zCalleeUserRetTy(block, src, func_ref);
+    return sema.zUserRetTyOfCallee(block, src, func_ref);
 }
 
 /// z-pass: look up a z_fn user return R. Key order: func (instance/decl) -> owner_nav
 /// (generic owner). All miss -> compile error (should never happen: z_fn declarations
 /// always pass funcCommon registration).
-pub fn zCalleeUserRetTy(
+pub fn zUserRetTyOfCallee(
     sema: *Sema,
     block: *Block,
     src: LazySrcLoc,
@@ -7381,7 +7381,7 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     // User return R (FuncType already rewritten to ActorRet). Resolved from the
     // analyzed inner call so generic instances hit their own registration (the
     // template ref would miss for poison-R shapes); R feeds the marker below.
-    const user_ret_ty = try sema.zCallUserRetTy(block, callee_src, inner_call, func);
+    const user_ret_ty = try sema.zUserRetTyOfInnerCall(block, callee_src, inner_call, func);
 
     const inner_idx = inner_call.toIndexAllowNone() orelse
         return sema.fail(block, call_src, "z_call inner call must be an instruction", .{});
@@ -7535,12 +7535,12 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     const block_index: Air.Inst.Index = @enumFromInt(ok_sub.instructions.items.len);
     // Inner first call: ordinary call semantics (actor ABI). operation=.z_call exempts
     // the z_fn rejection (the emit layer always emits .call). User return R looked up via
-    // zCalleeUserRetTy (FuncType already ActorRet).
+    // zUserRetTyOfCallee (FuncType already ActorRet).
     const inner = try sema.analyzeCall(&ok_sub, func_ref, func_ty, func_src, src, .auto, false, .{ .resolved = .{
         .src = src,
         .args = spread,
     } }, null, .@"z_call");
-    const user_ret_ty = try sema.zCallUserRetTy(&ok_sub, func_src, inner, func_ref);
+    const user_ret_ty = try sema.zUserRetTyOfInnerCall(&ok_sub, func_src, inner, func_ref);
     // marker: R type (user return); the pass uses it for ResultType checks and result
     // slots; trailing inner `.call` ref (L2a; callee + args all live on inner). Inner
     // actor calls are .call; markers are the z_call primitive (LLVM todo backstop).
