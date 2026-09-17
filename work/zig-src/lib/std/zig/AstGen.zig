@@ -53,7 +53,7 @@ fn_ret_ty: Zir.Inst.Ref = .none,
 /// z-pass: the function nesting stack (fnDeclInner pushes, container level is the empty stack). The
 /// top is the innermost function body;
 /// nested functions push their own entry, so parent and child markers stay naturally isolated
-/// (has_yield/has_call/has_spawn count only the current body).
+/// (has_yield/has_call count only the current body).
 z_fn_stack: std.ArrayListUnmanaged(ZFnScope) = .empty,
 /// z-pass: the defer/errdefer nesting depth of the current function body (deferStmt adds one while
 /// analyzing; fnDeclInner saves and restores on entry/exit,
@@ -87,7 +87,6 @@ const ZFnScope = struct {
     is_z_fn: bool,
     has_yield: bool,
     has_call: bool,
-    has_spawn: bool,
 };
 /// z-pass: the number of hidden actor parameters appended to a z_fn (task/frame/result).
 /// This is the single definition for the whole compiler: AstGen produces these parameters,
@@ -4306,7 +4305,7 @@ fn fnDeclInner(
     }
     // z-pass: push the function scope (isolation across nesting; the defer pops it on failure paths too).
     const z_scope_base = astgen.z_fn_stack.items.len;
-    try astgen.z_fn_stack.append(astgen.gpa, .{ .is_z_fn = is_z_fn, .has_yield = false, .has_call = false, .has_spawn = false });
+    try astgen.z_fn_stack.append(astgen.gpa, .{ .is_z_fn = is_z_fn, .has_yield = false, .has_call = false });
     defer astgen.z_fn_stack.shrinkRetainingCapacity(z_scope_base);
     // z-pass: the defer depth is local to the function body (an inner fn body starts at 0; marker
     // ownership follows the innermost function).
@@ -4624,8 +4623,8 @@ fn fnDeclInner(
         if (z_top.has_yield and z_top.has_call) {
             return astgen.failNode(decl_node, "z_fn cannot mix z_call and @yield", .{});
         }
-        if (!z_top.has_yield and !z_top.has_call and !z_top.has_spawn) {
-            return astgen.failNode(decl_node, "z_fn must contain @yield, z_call or @spawn", .{});
+        if (!z_top.has_yield and !z_top.has_call) {
+            return astgen.failNode(decl_node, "z_fn must contain z_call or @yield", .{});
         }
     }
     _ = try decl_gz.addBreakWithSrcNode(.break_inline, decl_inst, func_inst, decl_node);
@@ -9454,7 +9453,6 @@ fn builtinCall(
             return rvalue(gz, ri, result, node);
         },
         .spawn => {
-            zNoteSpawn(gz.astgen);
             const allocator = try expr(gz, scope, .{ .rl = .none }, params[0]);
             const callee = try expr(gz, scope, .{ .rl = .none }, params[1]);
             const args = try expr(gz, scope, .{ .rl = .none }, params[2]);
@@ -10385,15 +10383,6 @@ fn zNoteCall(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
     if (!top.is_z_fn) return astgen.failNode(node, "z_call outside z_fn", .{});
     if (astgen.z_defer_depth > 0) return astgen.failNode(node, "z_call inside defer or errdefer", .{});
     top.has_call = true;
-}
-
-/// z-pass: registers `@spawn`. A spawn is legal in any function (the driver layer expands it), so
-/// nothing is rejected here; a z_fn whose body only spawns is still an actor, which is why the
-/// classification check counts it alongside z_call and @yield.
-fn zNoteSpawn(astgen: *AstGen) void {
-    const top = astgen.zFnTop() orelse return;
-    if (!top.is_z_fn) return;
-    top.has_spawn = true;
 }
 
 /// z-pass: `@task()` must be inside any z_fn (it reads the actor task parameter; a plain fn has no actor).

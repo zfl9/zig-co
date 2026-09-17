@@ -1,7 +1,14 @@
-// [R2] Task pool inside a compositor: the actor spawns a leaf per loop iteration, drives each one
-// with @resume and aggregates the results. The body has neither a z_call nor an @yield of its own,
-// so it qualifies as a z_fn through its @spawn alone, and both halves of the drive sit deeper in
-// the body than the marker search used to look. Assertion: (1+2+3+4)*10 = 100.
+// [R2] Task pool inside an actor: the actor parks once, then spawns a leaf per loop iteration,
+// drives each one with @resume and aggregates the results. Assertion: (1+2+3+4)*10 = 100.
+//
+// Shape note (2026-09-17 correction, spec docs/zpass-final.md): @spawn/@resume/@cancel are ordinary
+// primitives that may appear in any function (a plain fn may spawn and drive; the file's own main
+// does), while a z_fn is *defined* by containing @yield or z_call -- the table at the primitives
+// section lists them as "anywhere" but @yield as leaf-only and @task as z_fn-only. A spawn target
+// must be a z_fn, so an actor cannot exist without a suspension primitive of its own: this one
+// carries a single @yield, which is what makes it a leaf actor. The pool-and-drive loop after that
+// park is the interesting half -- an actor that both suspends itself and drives children -- and it
+// is the shape whose routing was missing before the actor road landed.
 
 const std = @import("std");
 
@@ -18,6 +25,7 @@ z_fn leaf(v: u32) error{OutOfMemory}!u32 {
 
 // NOTE: inferred error set explicitized (z_fn with inferred error set is rejected).
 z_fn mid(gpa: std.mem.Allocator, n: u32) error{OutOfMemory}!u32 {
+    _ = @yield();
     var sum: u32 = 0;
     var i: u32 = 0;
     while (i < n) : (i += 1) {
@@ -27,7 +35,6 @@ z_fn mid(gpa: std.mem.Allocator, n: u32) error{OutOfMemory}!u32 {
     }
     return sum;
 }
-
 pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
     const gpa = gpa_state.allocator();

@@ -80,6 +80,20 @@
   `zfn-loop-spawn-pool` ✓（**RULING ✓ 待你复核** ✓：允许“只 spawn”的 z_fn ✓）均已转正入 `tests/` ✓；
   仅剩 **G6 `cancel-defer-unwind`** ✗ —— 已**精确定位** ✓：取消路把整段续体（含 defer 体）一并剪掉 ✗，
   而**终态 `.canceled` 本已正确** ✓（drive 层已做 ✓）；前置 = **item 18** ✗。
+
+  **⚠️ 更正（2026-09-17 夜，用户裁定 ✓）：上面那条“允许只 spawn 的 z_fn”的 RULING 已被否决并回退** ✗⇒✓。
+  依据 = spec 原语表（`docs/zpass-final.md:66-71` ✓）：`@spawn`/`@resume`/`@cancel` 的“可用位置”列写的是
+  **任意** ✓，而 `z_fn` 由**含 `@yield` 或 `z_call`** 定义（`:57-59` ✓）⇒ “只含 `@spawn`”的体**不是** z_fn ✗，
+  它就是一个普通 `fn` ✓（`@spawn` 可在任意代码处使用 ✓）。已回退：门条件 ✓、诊断文案 ✓
+  （回到 `z_fn must contain z_call or @yield` ✓）、两处拒因注解 ✓，并删掉因此变死的 `has_spawn`/`zNoteSpawn` ✓。
+  **保留**：**actor 路由** ✓ —— 它是 §5 D2 的真缺口 ✓（z_fn 体内含 `@spawn`/`@resume`/`@cancel` 时无人认领 ✓；
+  spec 明确允许这些原语出现在 z_fn 里 ✓）。两个按错误语义写的用例改为 spec 合法形状 ✓
+  （`zfn-loop-spawn-pool` 的 `mid` 与 `cancel-after-done` 的 `driver` 各加一个 `@yield` ✓ ⇒ 反而成为**新覆盖**：
+  叶子 actor 既自己挂起、又在循环里 spawn/驱动子任务 ✓，即 D2 说的“yield∩resume 的 z_fn” ✓）。
+  **顺带补齐测试覆盖面** ✓：新增 `tests-reject/rej-{yield,task,spawn,resume,cancel}-in-comptime` ✓
+  （原先只有 `z_call` 一例 ✓；代码里 `zGuardRuntime` 其实五者全覆盖 ✓ ⇒ 缺的是测试 ✗）
+  + `tests/spawn-anywhere-plain-fn.zig` ✓（**普通 helper 函数**里 spawn/resume/cancel ✓，此前没有这个位置的 pin ✗）。
+  水线：tests **474/474** ✓（Debug + ReleaseFast 各一次 ✓）、矩阵 156/156 ✓、reject **42/42** ✓ + 注解检查 OK ✓。
   **同轮附带修掉两个真 bug** ✗✓：① `flatCfgLowerTries` 的**陈旧 AIR 视图**（R5 ✓；只在 ReleaseFast 现形 ✗；
   已加常备检查器 `work/tools/check-air-view-liveness.py` ✓）；② **深度上限不自洽** ✗（marker 检索 8 ✗ /
   `loadTailRefOk` 8 ✗ / `assertEmitOrder` 32 ✗ ⇒ 一律对齐发射器 walker 的 **64** ✓）。
@@ -114,6 +128,17 @@
   `entry`/`canceling` 等“任务派生”指针同样在过声称 ✗（标量 x86 无害 ✓，但**任务内原子操作**与向量同样中招 ✗）⇒
   按类型对齐分配 Task+帧 ✓ 一次性让**全部**声明成真 ✓。采纳则槽指针恢复自然对齐 ✓、
   删 `unalignedPtrType` ✓ 与 tripwire ✓，并使那类用户级声明自动成真 ✓。
+  **代码核实（2026-09-17 夜，读当前实现 ✓）**：① 帧的**字段偏移不需要改** ✗ —— `FrameLayout.tupleType`
+  走 `ip.getTupleType` ✓，即 Zig **自动布局元组** ✓ ⇒ 字段偏移本就自然对齐 ✓；真正无保证的**只有基址** ✓
+  （`ptr_add(task_bytes, frame_off)` ✓，`task_bytes` = `spawn_alloc` 的 `[]u8` ✓，`:3266` 一带 ✓）。
+  ② 过声称**不止槽指针** ✗：`task_idx`（`:3237` ✓ `bitcast(*Task, base)` ✓）与 `frame_typed_idx`（`:3260` ✓
+  `bitcast(*frame_ty, …)` ✓）**指针类型本身**就声称自然对齐 ✓ ⇒ 逐点补 align 不可能补完 ✓ ⇒
+  “把基址对齐”是**唯一的根法** ✓（让所有派生声明自动成真 ✓）。③ 尺寸链已就位 ✓：
+  `task_size = Task.abiSizeSema` ✓、`frame_size = frame_ty.abiSizeSema` ✓（`:3121-3122` ✓）、
+  `total = task_size + frame_size` ✓ 回填给 Sema 发出的 `spawn_alloc(a, 0)` 占位实参 ✓ ⇒
+  根部修法有**现成插点** ✓（要么多要 `align-1` 字节后在 pass 内对齐基址 ✓，要么让 `spawn_alloc` 用
+  `alignedAlloc` ✓；spec 未明文冻结 `spawn_alloc` 行为 ✗，仅在 `docs/zpass-final.md:393` 提到
+  “加 `entry` 字段时**零改动**” ✓ ⇒ 改它不违反 spec 明文 ✓，但仍属运行期约定改动 ✗，需拍板 ✓）。
   另一待拍板项 ✓：**投递机制唯一化** ✗（删单一消费者直投快路 ≈ 百行 ✓ —— 但每个站结果都要占帧槽 ✗）。教训（方法论 ✓）：**编译期是死码删除的完备检查** ✓（本 pass 全在 `src/` 内被引用 ⇒ 名字消失即编译错 ✓），
   但仍要防“名字计数不动点”漏检使用者（本轮 `ZLoopSite` ✗ ⇒ 用编译错误回补 ✓）；
   写删除脚本时注意 `const X = struct {...};` 以 `};` 结尾、单行声明与 `}` 的区分 ✗。
@@ -731,7 +756,7 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
 | # | 议题 | 在账例 | 选项与代价 | 信息位置 | 建议 |
 |---|---|---|---|---|---|
 | D1 | **一体一原语**（z_fn cannot mix z_call and @yield） | **0（已结）** | **(a) 维持禁令 —— 用户 2026-09-14 已裁定择此**：62 例（继承自旧 spec 的资产）改测试、按等价改写避混用；已实施：32 例转正、30 例转形状队列、残留混用体 0。(b) 取消禁令 + comp plant 承载 `@yield`；(c) 局部放宽。摸底实测：80 个混用体**全部**只含 `z_call` + void `@yield`（0 捕获值、0 其它原语）⇒ B′ 曾可行，但用户取清晰性与兼容旧资产的路线 | **`docs/discussions/2026-09-14-d1-mixing-route.md`**（§7 原始理由复核 + §8 处置口径）+ **`docs/sessions/2026-09-14-d1-mix-migration.md`**（落地记录）| **已结** |
-| D2 | **z_fn 内 @spawn**（drive 层 spawn-in-zfn） | G5 **2** | 需要 drive 层支持“z_fn 体内创建子任务”：目前无 pass 认领含 @spawn 的 z_fn 体（leaf 禁 spawn、comp 要 z_call、drive 要 plain fn）——与本会话新发现（yield∩resume 的 z_fn 同样无人认领）同源 | §1 G5 + item 25 结案补充 | 与 D1 合并考虑（同一张路由表问题） |
+| D2 | **z_fn 内 @spawn**（drive 层 spawn-in-zfn） | G5 **2（已结 ✅）** | **已解决 ✓**：**actor 路**已认领含 `@spawn`/`@resume`/`@cancel` 的 z_fn 体 ✓（`zLowerFnBody` 第三条 `if` ✓；两例 `nested-spawn-two-level` ✓ 与 `zfn-loop-spawn-pool` ✓ 已转正 ✓）。**关键**：分类门**不因 `@spawn` 放宽** ✗ —— spec 定义 `z_fn` = 含 `@yield` 或 `z_call` ✓（`docs/zpass-final.md:57-59` ✓），而 `@spawn`/`@resume`/`@cancel` 是“任意位置”的普通原语 ✓（`:68-70` ✓） | §1 G5 + item 25 结案补充 + §0 的 2026-09-17 夜更正 ✓ | **已结** |
 | D3 | **cancel 回卷跳过用户 defer**（item 17） | G6 **1**（runfail）+ item 18 崩溃现场 | (a) Sema 侧标记 defer 体；(b) pass 侧 drain 机制；(c) 文档化为限制。两者都需先解 item 18（命名空间扫描崩溃），现有实现保存在 `wip-drain-crash` / `wip-drain-bisect`（未 push） | item 17 / item 18 原文 | 先二分 item 18 的崩因再选修法；否则会重撞同一堵墙 |
 | D4 | **非标量值跨挂起**（item 24） | G3 z_yield **3** | 实现 = `leafNarrowGate` 放宽 + edge 分类器 + spill 三处协同 | item 24 + G3 z_yield 分类表 | 已裁 NYI；仅缺排期（bug 清完后专题） |
 | D5 | **`zfn-erru-cancel` 断言处置** | G3 z_yield **1**（runfail） | (a) 断言改指 `.canceled`（与运行时终态 / spec 5.5 一致，同 `cancel-basic` 前例）；(b) 改运行时使 `.done` 可读（与 5.5 互斥终态冲突） | item 25 + `tests-bug/README.md` G3 | **已裁（2026-09-13）：(a)**；实测该断言在 Debug 读未定义值（0xAA）判 FAIL、ReleaseFast 假通过 ⇒ 本就是 UB 依赖的假断言 ✗；规格依据 `zpass-final.md` L92/L198/L219（.canceled 与 .done 互斥）；用例已转正 |

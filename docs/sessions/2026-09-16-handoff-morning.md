@@ -1,5 +1,11 @@
 # 2026-09-16 早间交接（z-pass 新架构 / flat CFG 发射器）
 
+> **⚠️ 勘误（2026-09-17 夜，用户裁定 ✓）**：本文件 §29.1 提到的“**允许只含 `@spawn` 的 z_fn**”✗
+> **已被否决并回退** ✓ —— spec 原语表（`docs/zpass-final.md:66-71` ✓）明写 `@spawn`/`@resume`/`@cancel`
+> 的可用位置为**任意** ✓，而 `z_fn` 由**含 `@yield` 或 `z_call`** 定义 ✓（`:57-59` ✓）⇒ “只 spawn”的体
+> 就是普通 `fn` ✓。回退与测试覆盖面补齐见 `docs/zpass-open-issues.md` §0 的 2026-09-17 夜更正 ✓ 与
+> `docs/sessions/2026-09-17-handoff-evening.md` §8.4 ✓。
+
 > 面向"无缝接手"的会话交接。本文记录**当前状态、最近落地、关键决策、未完成项与恢复路径**。
 > 更细的逐步实证在 `docs/sessions/2026-09-15-evening-leaf-emitter.md`（§9 续一…续九）与账本
 > `docs/zpass-open-issues.md` §0.2；规约看 `docs/zpass-final.md`（**优先级最高**）。

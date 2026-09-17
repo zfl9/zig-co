@@ -1,5 +1,11 @@
 # 2026-09-17 晨间交接（家里机器 → 公司机器）
 
+> **⚠️ 勘误（2026-09-17 夜，用户裁定 ✓）**：本文件 §5.1 提到的“**允许只含 `@spawn` 的 z_fn**”✗
+> **已被否决并回退** ✓ —— spec 原语表（`docs/zpass-final.md:66-71` ✓）明写 `@spawn`/`@resume`/`@cancel`
+> 的可用位置为**任意** ✓，而 `z_fn` 由**含 `@yield` 或 `z_call`** 定义 ✓（`:57-59` ✓）⇒ “只 spawn”的体
+> 就是普通 `fn` ✓。回退与测试覆盖面补齐见 `docs/zpass-open-issues.md` §0 的 2026-09-17 夜更正 ✓ 与
+> `docs/sessions/2026-09-17-handoff-evening.md` §8.4 ✓。
+
 > 用途：**换机接续**。家里机器（`/home/zfl9/zig-co`）通宵推进后的全部状态、证据、下一步与纪律，
 > 让公司机器（`/root/zig-co`）能**不看聊天记录**直接继续。配套阅读：
 > `docs/sessions/2026-09-16-overnight-bug-clear.md`（通宵接力卡 + 逐项账本 ✓）与

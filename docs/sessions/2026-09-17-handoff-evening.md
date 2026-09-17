@@ -276,4 +276,43 @@ ZIG_CO_ZFLAGS="--debug-log z_lower"   # 看弃权原因（需 enable_debug_exten
 矩阵 156/156 ✓、reject 37/37 + `gaps=0` ✓ + `audit 0 findings (56 impure scopes)` ✓ + lockstep ✓、
 `tests-bug/` 与 `tests-probe/` **双空** ✓。
 
+---
+
+### 8.4 规则层更正：`@spawn` **不是** 定义性原语（用户裁定 ✗⇒✓）
+
+**用户指出（2026-09-17 夜 ✓）**：我把“允许只 `@spawn` 的 z_fn”当成规则层裁定落地了 ✗，但它违 spec ✗ ——
+`@spawn` 只是普通原语（分配内存 + `@resume` 驱动 ✓），**没有任何“挂起”语义** ✓，可在普通 fn / z_fn **任意位置**使用 ✓；
+唯一受限的是 `@yield`/`z_call`/`@task()`（只能用于 z_fn 内 ✓，且不得在 comptime 块内 ✓）。
+**spec 依据（读原文 ✓）**：`docs/zpass-final.md` 的原语表 `:66-71` —— `@spawn`/`@resume`/`@cancel` 的可用位置列为
+**任意** ✓；`:57-59` —— comp = 含 `z_call`、leaf = 含 `@yield`、混用 = 编译错 ✓ ⇒ **`z_fn` 的定义就是“含 `@yield` 或 `z_call`”** ✓。
+
+**已回退 ✓**：
+* `AstGen.zig`：门条件回 `!has_yield and !has_call` ✓、文案回 `z_fn must contain z_call or @yield` ✓、
+  删掉因此变死的 `ZFnScope.has_spawn` + `zNoteSpawn` + 其调用点 ✓；
+* 两处拒因注解回退 ✓（`rej-zfn-empty` ✓ / `rej-zcall-in-plain-fn` ✓）；
+* 两个按错误语义写的用例改为 spec 合法形状 ✓（各加一个 `@yield` ✓）：`zfn-loop-spawn-pool` 的 `mid` ✓、
+  `cancel-after-done` 的 `driver` ✓ —— 场景不变 ✓，而且它们反而成了**新覆盖**（叶子 actor 既自己挂起、
+  又在循环里 spawn/驱动子任务 ✓ = §5 D2 那句“yield∩resume 的 z_fn” ✓）；
+* **保留** `actor 路由` ✓（`zLowerFnBody` 第三条 `if` ✓）—— 它才是 D2 的真缺口 ✓：
+  z_fn 体内含 `@spawn`/`@resume`/`@cancel` 时需要先展开标记再走统一发射器 ✓。
+
+**顺带补齐测试覆盖面 ✓（用户要求 ✓）**：
+* `tests-reject/rej-{yield,task,spawn,resume,cancel}-in-comptime.zig` ✓（五个原语的 comptime 禁令 ✓；
+  原先只有 `z_call` 一例 ✓。核实：代码侧 `Sema.zGuardRuntime` **五者全覆盖** ✓（`:7182`/`:7240`/`:7285`/`:7488` ✓，
+  且都是处理器的**第一条**语句 ✓）⇒ 缺的只是 test ✗）。
+* `tests/spawn-anywhere-plain-fn.zig` ✓：**普通 helper 函数**里 spawn+resume 与 spawn+cancel ✓
+  （“任意位置”在非 root 深度上的 pin ✓；此前只有 `main` 与 z_fn 两个位置 ✗）。
+
+**水线（2026-09-17 夜末第二轮 ✓）**：tests **474/474** ✓（Debug ✓ + **ReleaseFast 474/474** ✓）、
+矩阵 156/156 ✓、reject **42/42** ✓ + 注解检查 `matched=43 mismatch=0 noann=0` ✓ + `gaps=0` ✓ + audit 0 ✓ + lockstep ✓。
+
+**教训（给未来的我 ✓）**：**改分类/准入前先读 spec 的原语表 ✓** —— “哪几个原语定义一类函数”与
+“哪些原语能用在哪里”是**两张不同的表** ✗，我上轮把 `@spawn` 混进了定义面 ✗；
+且“先落地后请示”即使标了 `pending veto` 也不合纪律 ✗（范围纪律：**语义变更先停下讨论** ✓）。
+
+**另一条工具纪律更正（用户指出 ✓）**：**不要一律 `--full`** ✗ —— `./work/build.sh` **无参数**即自动选择 ✓：
+bootstrap 树（`build/zig2`、`config.h`、`CMakeCache.txt`）齐备 ⇒ **增量** ✓（按**文件内容**做缓存键 ✓，
+改 `lib/std/zig/AstGen.zig` 也是增量 ✓）；`--full` 只在**bootstrap 链**变化（CMakeLists ✓、zig1.wasm ✓、`src/*.cpp` ✓、
+新语法超过 zig1.wasm 的理解力 ✓）或首次构建时需要 ✓（它顺带清两个缓存 ✓）。
+
 
