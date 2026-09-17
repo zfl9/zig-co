@@ -285,6 +285,9 @@ drive 层已在 `main` 的 AIR 里做 `set_union_tag(..., .canceled)` ✓；结�
 * `tests-bug/README.md` ✓ —— G5 段改为“0 剩余” ✓（两例转正机制已记 ✓）；G6 段补 2026-09-17 dated 记录 ✓
   （含 AIR 证据与下步实验 ✓）。
 * `docs/README.md` ✓ —— 会话索引已加入 `2026-09-16-overnight-bug-clear` ✓ 与本文件 ✓。
+* `docs/sessions/2026-09-17-item18-cache-refuted.md` ✓（公司机 ✓，2026-09-17 上午 ✓）——
+  **item 18 实验**：清缓存仍崩 ✗、tag 本就在枚举末尾 ✗ ⇒ **缓存假说与序号位移假说双双排除** ✗✗，
+  最小触发面定为“**纯 tag 成员增量即崩**” ✓（含崩溃栈 / 可复现步骤 / 下一批探针 ✓）。
 
 ---
 
