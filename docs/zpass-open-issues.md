@@ -108,7 +108,15 @@
   `PlantSurvey`/`PlantCtx` 族）已删 ✓；两条入口合并为 `flatCfgLowerBody` ✓（快照 + 回滚兜底 ✓）；
   纯重复的 `flatCfgSpikePlanProbe` 一并删掉 ✓（计划构建 + 审计在 `flatCfgEmitPlan` 内本就强制执行 ✓）。
   **死码不动点普查**随后又删掉 79 个顶层声明 ✓：`z_lower.zig` **15784 → 5780 行** ✓、
-  二进制 **76.8 MB → 74.9 MB** ✓。**S0′ 随退役达成 ✓**：`FrameLayout` 构造点现仅 `flatCfgEmitPlan` 一处 ✓（`:5448` ✓）。
+  二进制 **76.8 MB → 74.9 MB** ✓。
+  **第二轮回补（2026-09-18 凌晨 ✓，`0112bb8f` ✓）**：扫描器又报 **15 个**顶层声明 ✓ ⇒ 全数删除 ✓
+  （净 −279 行 ✓）：11 个退役站族结构体 ✓ + 两个 dbg 谓词 ✓ + `FindWalker` ✓ + **`loadTailRefOk`** ✓。
+  关键教训（工具局限 ✓）：`loadTailRefOk` **只被自己递归调用** ✗ ⇒ “名字只出现一次”的不动点**看不见它是死的** ✓，
+  而 `FindWalker`/`isAnyDbgDecoration`/`isDbgDecoration` 的名字**因它而存活** ✓ ⇒ 三条都被误判为活 ✗。
+  ⇒ **要顺着使用者链手工回溯 ✓，再用编译器判决** ✓（删后构建通过 ✓ = 15 个确为死 ✓，扫描器随即报 `dead (0)` ✓）。
+  已把该局限写进 `work/tools/dead-decl-scan.py` 的 docstring ✓（正解 = 以**可达性**替代名字计数 ✓，编译器仍是判据 ✓）。
+  同时顺手收敛了 `Part 10` 节标题（它点名了已删的 early-exit 结构体 ✗；该节仍有活成员 `decodeStationSite` ✓）。
+  验收：tests **475/475** ✓、reject 42/42 ✓ + 注解/守卫/审计三道门全过 ✓（纯删不可达代码 ⇒ 未跑 ReleaseFast ✗ —— 无行为面变化 ✓）。**S0′ 随退役达成 ✓**：`FrameLayout` 构造点现仅 `flatCfgEmitPlan` 一处 ✓（`:5448` ✓）。
   验收：tests **451/451** ✓、矩阵 **156/156** ✓、reject **37/37** ✓ + guard `gaps=0` ✓ + `audit 0 findings`
   （55 impure scopes ✓）✓、bug 池 **1/3/1**（与退役前逐格一致 ✓）、probe 空 ✓。
   **item 23 随后已关闭 ✅**（`82a3943a` ✓）：真因 = 帧槽指针声称的对齐超过运行期保证 ✗（帧是 `spawn_alloc`

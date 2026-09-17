@@ -34,7 +34,7 @@
 |---|---|---|
 | B1 | **终态任务 `@cancel` ⇒ 崩进程** ✗ | **已落地 ✅（2026-09-17 晚，家里机器 ✓）**：`expandCancelOne` 增**终态门** ✓（终态 ⇒ no-op、不置 flag ✓）；钉子 `tests/cancel-after-done` ✓ + `tests/cancel-idempotent` ✓；tests **468/468** ✓ |
 | B2 | **函数末关卡 / drain**（comp 退休路上再查一次 ✓） | 设计已定 ✓（同档 §4 ✓，含**标签分层防 defer 双跑** ✓）；**诚实标注**：7+6 个 pin 全绿 ✓ ⇒ 目前是**与 spec §5.5.4"逐级 return"对齐的防御补齐** ✓，无失败用例 ✗ |
-| B3 | 陈旧断言/小裁定：`zfn-erru-cancel`（改指 `.canceled` ✓）、`cancel-basic:22`（死断言 ✓）、`zfn-loop-spawn-pool` 一例 ✓ | 待办 ✗ |
+| B3 | 陈旧断言/小裁定：`zfn-erru-cancel`（改指 `.canceled` ✓）、`cancel-basic:22`（死断言 ✓）、`zfn-loop-spawn-pool` 一例 ✓ | ✅ **已核完（2026-09-18 凌晨）**：前两处**早已修好** ✓（两文件现都断言 `.canceled` ✓ 且带“读非活跃联合字段”的理由注释 ✓；全库 `.done` 读取复查 ✓ 均发生在正常完成的任务上 ✓，`cancel-in-loop:5` 还留了警示 ✓）；第三例已随 `zfn-loop-spawn-pool` 重写处理 ✓ ⇒ 本项**无需再动** ✓ |
 | B4 | **item 10 状态待复核** ✗：`z_fn` 错误联合返回的 `ret_ptr` 未设 ⇒ **ReleaseFast-only 编译器崩溃** ✗ | **已闭环 ✅**：台账 item 10 早记“item 12 清掉后已无此崩 ✓ + **已加纵深防御**” ✓（本行原写“台账未标已修”✗ ⇒ **勘误见 §7** ✓）；2026-09-17 夜 ReleaseFast 里程碑 tests **472/472** ✓ 佐证 ✓ |
 
 ### C. 性能 / 布局（已排期的阶段 ✓）
@@ -103,7 +103,7 @@ B4 正是这条口径的风险面 ✓。
 2. **B2 函数末 drain** ✓（用户点名 ✓，设计已定 ✓）—— 见 §8.2 接力卡 ✓；**不需要新裁定** ✓。
 3. ③ 嵌套区域聚合值 ✓（item 24 尾巴）、A3 `@shuffle`/`@splat` ✓（item 23 ✓，须 walker + 下行同时落 ✓）、
    A4 `!T` ✓（**用户已决定暂不做** ✓）、§5 三个待裁定 ✓。
-4. **死码清理** ✓（`z_lower.zig` 14 个退役残留 ✓，枚列见台账 item 22 末尾 ✓）—— 小项、机械 ✓；
+4. **死码清理** ✅ **已完成（2026-09-18 凌晨 ✓，`0112bb8f` ✓）**：删掉 **15 个**退役残留 ✓（原列 14 个 + **`loadTailRefOk`** ✓ —— 它**只被自己递归调用** ✗ ⇒ 名字计数不动点看不见它 ✓，而 `FindWalker`/`isAnyDbgDecoration`/`isDbgDecoration` 又**只被它用** ✓ ⇒ 一并删 ✓）；净 −279 行 ✓，扫描器现报 `dead (0)` ✓，编译器判决通过 ✓（构建 ✓ + tests 475/475 ✓ + reject 42/42 ✓ + 三道门 ✓）。
    它不属于“优化内部实现”之外的范围 ✗ ⇒ 属清洁但值得（会误导读者 ✗）。
 5. **B3 陈旧断言清理** ✓（`zfn-erru-cancel` 改指 `.canceled` ✓、`cancel-basic:22` 死断言 ✓、`zfn-loop-spawn-pool` 一例 ✓）—— 小项 ✓。
 

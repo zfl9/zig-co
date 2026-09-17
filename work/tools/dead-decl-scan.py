@@ -11,6 +11,12 @@ Usage:
 
 With --base, the scan also runs against that revision and prints which declarations this change
 orphaned (the difference), which is what a commit message wants to say.
+
+Known limit: this is a count of names, not a reachability walk, so a function whose only references
+are its own recursive calls is reported dead while the names it uses look alive through it.
+`loadTailRefOk` was that case, and deleting it also removed `FindWalker`, `isAnyDbgDecoration` and
+`isDbgDecoration`. Trace the users of every reported name before deleting it, and let the compiler
+confirm the set afterwards: the build, not the scan, is what proves a deletion safe.
 """
 
 import argparse
