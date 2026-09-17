@@ -6128,9 +6128,10 @@ pub const FuncGen = struct {
     /// `z_lower` may leave in the same body is a `z_label` - every synthesized unit
     /// of work is emitted behind a label, which is what makes the label the block's
     /// re-entry point. Upstream returned the moment a terminator was emitted; this
-    /// condition keeps exactly that behaviour for every other follower, and reports
-    /// the violation loudly rather than silently dropping the instructions behind it
-    /// (a dropped label would otherwise surface as an unterminated basic block).
+    /// condition keeps exactly that behaviour for every other follower, and treats a
+    /// different follower as what it is - a lowering bug - by aborting the build
+    /// rather than dropping the instructions behind it (a dropped label would
+    /// otherwise surface only as an unterminated basic block).
     fn zTerminatorFollowedByLabel(
         tags: []const Air.Inst.Tag,
         body: []const Air.Inst.Index,
@@ -6139,11 +6140,10 @@ pub const FuncGen = struct {
         if (i + 1 >= body.len) return false;
         const follower = tags[@intFromEnum(body[i + 1])];
         if (follower == .z_label) return true;
-        std.debug.print(
-            "z_lower contract violation: terminator followed by .{s} (expected .z_label)\n",
+        std.debug.panic(
+            "z_lower contract violation: terminator followed by .{s} (expected .z_label)",
             .{@tagName(follower)},
         );
-        return false;
     }
 
     fn zCurrentBlockTerminated(self: *FuncGen) bool {

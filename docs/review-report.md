@@ -219,11 +219,14 @@
 
 - **改动**：`codegen/llvm.zig` 的 `genBody` 里 12 处“终结符后只要还有指令就继续”
   收紧为“**下一条是 `.z_label` 才继续，否则返回**”；判定抽成新助手 `zTerminatorFollowedByLabel`，
-  遇到非 `z_label` 后继时会**响亮报错**（`std.debug.print`）而不是静默丢弃——
+  遇到非 `z_label` 后继时直接 `std.debug.panic`（**打印与中止同时发生，构建当即失败**）而不是静默丢弃——
+  曾经试过只 `std.debug.print`，但那样只是往日志里多一行、构建照样成功，契约违例会被淹没，
+  所以改成 panic；`std.debug.runtime_safety` 不参与门控，ReleaseFast 下同样中止。
   “加强守卫”正是原建议的本意。当初挂起的理由（需对照 plant 后继指令全清单）随 plant 删除而消失。
-- **证据（同轮实测）**：`tests/` **458/458** 绿、形状矩阵 **156/156** 绿、`tests-reject/` 37/37（`gaps=0`、
+- **证据（同轮实测，panic 版）**：`tests/` **458/458** 绿、形状矩阵 **156/156** 绿、`tests-reject/` 37/37（`gaps=0`、
   audit 0 findings）、bug 池不变（1 例 runfail）、probe 空；两份日志里 `contract violation` **0 次**
   ⇒ “终结符后只可能是 `z_label`”在 **614** 个用例（458 + 156）上成立。
+  （无需故障注入即可知 panic 会中止：本轮 item 18 的崩溃已实证编译器 panic 会让 harness 报 `crash=1`。）
 - **收益**：非 z 路径的活动与上游“发射终结符即 return”**完全一致**（port 友好性）；
   今后若有新形状破坏该契约，会立即爆声而不是产出错码。
 - **遗留**：`.br` / `.repeat` / `.switch_dispatch` 三个上游终结符仍是“直接 return”（上游原样）；
