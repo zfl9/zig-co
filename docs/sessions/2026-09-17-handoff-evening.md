@@ -157,3 +157,42 @@ ZIG_CO_ZFLAGS="--debug-log z_lower"   # 看弃权原因（需 enable_debug_exten
 * `log.debug` 逐条甄别（73 处 ✓）；`work/tools/dead-decl-scan.py` 认自指死码 ✓；可选 `HackDataLayout` offset 对照断言（**动上游 ⇒ 先提案** ✓）；frame-byte 基线 + 垃圾 pc 校验（并入**按需 spill / 帧最小化**批次 ✓）。
 * 台账 §5 待裁定：spawn-only `z_fn` 收尾口径 ✓、按类型对齐分配 Task+帧 ✓、投递机制唯一化 ✓。
 * `docs/zpass-open-issues.md` 里"新发现"那段已记 `@cancel` 终态崩溃 ✓（本文第 3 节是它的完整设计 ✓）。
+
+---
+
+## 7. 落地记录：待办 A / B1（2026-09-17 晚，家里机器 ✓）
+
+**本文第 3 节的设计已实现并验收 ✅**（另一台机器接续 ✓；基线 `eb3b8723` ✓，`--full` 重建后本地**水线逐项对上** ✓：
+466/466 ✓、矩阵 156 ✓、reject 37 + `gaps=0` + audit 0 + lockstep ✓、池子空 ✓、probe 1（即本节这一例 ✓））。
+
+### 7.1 改了什么 ✓
+* `src/z_lower.zig` 的 `expandCancelOne` ✓：原来的单一 `canceling` 测试扩成**终态门** ✓ ——
+  `state_ptr` → `load` → `get_union_tag` ✓ → `is_done = (tag == done)` ✓、`is_canceled = (tag == canceled)` ✓、
+  `is_terminal = is_done or is_canceled` ✓（新增 writer 辅助 **`appendBoolOr`** ✓）；
+  `outer_block { cond_br(is_canceling, then=br(outer), else=[...门前驱..., gate_block, br(outer)]) }` ✓、
+  `gate_block { cond_br(is_terminal, then=br(outer), else=[store_true, ...既有 drive..., br(outer)]) }` ✓。
+* 语义与 §3 的展开逐条一致 ✓：**终态 ⇒ no-op** ✓（不置 flag ✓、不驱动 ✓、不改状态 ✓）；
+  **`.yielded` ⇒ 置 flag + 照旧驱动** ✓；`.running`/`.resuming` ⇒ 落到 **drive 的既有守卫** ✓（仍是断言 ✓）。
+* 新读取的 state 指针用 **`unalignedPtrType`** ✓（Task 是 `spawn_alloc` 的字节切片 ✓ —— 与帧槽同一类 ✓，属待裁定 C2 ✓；
+  即新增的读**不引入**新的过对齐声称 ✓）。
+
+### 7.2 合成 AIR 的一条硬规则（本轮实测 ✗✓）
+**每个 `cond_br` 臂体必须以终结指令收尾** ✗ —— 首次尝试把臂尾的 `br` 删了 ✗（以为尾随的 `block` 足够 ✓）⇒
+编译器在 `codegen/llvm.zig` 的 `genBody` 尾部 `unreachable` 处**崩** ✗（`genBody` 遍历到体末而无终结 ⇒ 视作形状非法 ✓）。
+另：**同一 `br` 实例不得被两个体复用** ✗（我用新 `outer_else_br_idx` 给外层臂 ❌）⇒ 各体各建一条 ✓。
+
+### 7.3 钉子与验收 ✓
+* `tests/cancel-after-done.zig` ✓（由 `tests-probe/cancel-driver-comp.zig` **转正** ✓）：
+  断言 = 不崩 ✓ + 状态仍 `.done` ✓ + `rt.canceling == false` ✓ + defer 不重跑 ✓ + 结果值仍可读 ✓；
+  **修前必红** ✓（当时是进程 abort ✗）。
+* `tests/cancel-idempotent.zig` ✓：协作式 leaf ✓（`@task().canceling` 后再挂一次 ✓）⇒ 对**已置 flag 的挂起任务**
+  二次 `@cancel` 不得重复驱动 ✓（观测：park 计数与状态均不变 ✓），最终仍落到 `.canceled` ✓。
+* `tests-probe/` 由之**回到空** ✓（只剩 README ✓）。
+* **水线 ✅**：tests **468/468** ✓（466 + 2 ✓，与本文预期一致 ✓）、矩阵 **156/156** ✓、
+  `run-reject.sh` 37/37 + `gaps=0` ✓ + `audit 0 findings (56 impure scopes)` ✓ + lockstep PASS ✓、
+  bug 池空 ✓、probe 空 ✓。
+
+### 7.4 仍待办 ✓（本文第 4 节原样保留 ✓）
+* **待办 B（函数末 drain ✓）**：仍是**防御性补齐** ✓ —— 本轮仍未造出失败形状 ✗（§3 的场景已被裁定为误用 ✓）。
+* **B3/B4** ✓、**A1（条件站族 ✓ 已裁定 ✓）**、**C1+A2（按需 spill ≡ 非标量跨挂起 ✓）** 见 `docs/zpass-roadmap.md` §4 ✓。
+

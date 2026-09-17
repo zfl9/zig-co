@@ -32,7 +32,7 @@
 ### B. 稳健性 / 小裁定（都小 ✓）
 | # | 项 | 状态 |
 |---|---|---|
-| B1 | **终态任务 `@cancel` ⇒ 崩进程** ✗ | **已复现** ✓（`tests-probe/cancel-driver-comp.zig` ✓）；**语义已裁定** ✓：终态 ⇒ **no-op** ✓、`.running`/`.resuming` ⇒ **断言** ✓（cancel 本身是驱动源 ⇒ 驱动运行中的链 = actor 重入 ✗）；设计见 `2026-09-17-handoff-evening.md` §3 ✓ |
+| B1 | **终态任务 `@cancel` ⇒ 崩进程** ✗ | **已落地 ✅（2026-09-17 晚，家里机器 ✓）**：`expandCancelOne` 增**终态门** ✓（终态 ⇒ no-op、不置 flag ✓）；钉子 `tests/cancel-after-done` ✓ + `tests/cancel-idempotent` ✓；tests **468/468** ✓ |
 | B2 | **函数末关卡 / drain**（comp 退休路上再查一次 ✓） | 设计已定 ✓（同档 §4 ✓，含**标签分层防 defer 双跑** ✓）；**诚实标注**：7+6 个 pin 全绿 ✓ ⇒ 目前是**与 spec §5.5.4"逐级 return"对齐的防御补齐** ✓，无失败用例 ✗ |
 | B3 | 陈旧断言/小裁定：`zfn-erru-cancel`（改指 `.canceled` ✓）、`cancel-basic:22`（死断言 ✓）、`zfn-loop-spawn-pool` 一例 ✓ | 待办 ✗ |
 | B4 | **item 10 状态待复核** ✗：`z_fn` 错误联合返回的 `ret_ptr` 未设 ⇒ **ReleaseFast-only 编译器崩溃** ✗ | 台账未标"已修" ✓；日常只跑 Debug ⇒ **该类别会被水线掩盖** ✗ ⇒ **下次里程碑必须跑 ReleaseFast** ✓（历史同类：`flatCfgLowerTries` 陈旧 AIR 视图 ✗） |

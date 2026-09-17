@@ -2963,11 +2963,53 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.S
     } } });
     const then_br_idx = try writer.appendBr(outer_block_idx, .void_value);
     const else_br_idx = try writer.appendBr(outer_block_idx, .void_value);
+    // A cond_br arm is a body, so it has to end in a terminator even when the instructions before
+    // it already leave in every path. This one belongs to the outer arm, whose last instruction is
+    // the gate block; the gate keeps its own.
+    const outer_else_br_idx = try writer.appendBr(outer_block_idx, .void_value);
+    // Endpoint gate (spec sections 5.5.1/5.5.5, ruling of 2026-09-17): the two finales are
+    // mutually exclusive and a finished result must not be re-judged, so a cancel that arrives
+    // after the actor retired leaves the task exactly as it is -- no flag, no drive. A suspended
+    // task is driver-visible, so that is the one arm that sets the flag and drives; the transient
+    // states are unreachable from a driver (the drive is synchronous, see driveActorInner) and
+    // fall through to the drive guard, which reports them as the misuse they are.
+    const state_ptr_idx = try writer.appendFieldPtr(
+        Air.internedToRef((try unalignedPtrType(pt, decode.state_union_ty)).toIntern()),
+        decode.task_ref,
+        z_task_field_state,
+    );
+    const state_value_idx = try writer.appendLoad(
+        Air.internedToRef(decode.state_union_ty.toIntern()),
+        state_ptr_idx.toRef(),
+    );
+    const state_tag_idx = try writer.appendInstIndex(.{ .tag = .get_union_tag, .data = .{ .ty_op = .{
+        .ty = Air.internedToRef(decode.tag_ty.toIntern()), .operand = state_value_idx.toRef(),
+    } } });
+    const is_done_idx = try writer.appendCmpEq(state_tag_idx.toRef(), try actorFieldRef(pt, decode.tag_ty, z_state_done));
+    const is_canceled_idx = try writer.appendCmpEq(state_tag_idx.toRef(), try actorFieldRef(pt, decode.tag_ty, z_state_canceled));
+    const is_terminal_idx = try writer.appendBoolOr(is_done_idx.toRef(), is_canceled_idx.toRef());
+    const gate_block_idx = try writer.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
+        .ty = .void_type, .payload = 0,
+    } } });
+    const gate_skip_br_idx = try writer.appendBr(outer_block_idx, .void_value);
+    var gate_arm: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer gate_arm.deinit(gpa);
+    try gate_arm.append(gpa, store_true_idx);
+    try gate_arm.appendSlice(gpa, synthesized.items);
+    try gate_arm.append(gpa, else_br_idx);
+    const gate_cond_idx = try writer.appendCondBr(is_terminal_idx.toRef(), &.{gate_skip_br_idx}, gate_arm.items);
+    {
+        const gate_block_pay = try sema.addExtra(Air.Block{ .body_len = 1 });
+        try sema.air_extra.ensureUnusedCapacity(gpa, 1);
+        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(&[_]Air.Inst.Index{gate_cond_idx}));
+        setPayload(sema, gate_block_idx, gate_block_pay);
+    }
     var else_arm: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer else_arm.deinit(gpa);
-    try else_arm.append(gpa, store_true_idx);
-    try else_arm.appendSlice(gpa, synthesized.items);
-    try else_arm.append(gpa, else_br_idx);
+    try else_arm.appendSlice(gpa, &.{
+        state_ptr_idx,    state_value_idx, state_tag_idx, is_done_idx,
+        is_canceled_idx,  is_terminal_idx, gate_block_idx, outer_else_br_idx,
+    });
     const outer_cond_idx = try writer.appendCondBr(is_canceling_idx.toRef(), &.{then_br_idx}, else_arm.items);
     {
         const outer_block_pay = try sema.addExtra(Air.Block{ .body_len = 1 });
@@ -3412,6 +3454,12 @@ const LowerWriter = struct {
 
     fn appendBoolAnd(writer: *LowerWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
         return writer.appendInstIndex(.{ .tag = .bool_and, .data = .{ .bin_op = .{
+            .lhs = lhs, .rhs = rhs,
+        } } });
+    }
+
+    fn appendBoolOr(writer: *LowerWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
+        return writer.appendInstIndex(.{ .tag = .bool_or, .data = .{ .bin_op = .{
             .lhs = lhs, .rhs = rhs,
         } } });
     }

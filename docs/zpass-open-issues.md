@@ -58,6 +58,18 @@
   **已裁定（2026-09-17 晚 ✓）**：终态（`.done`/`.canceled`）⇒ **no-op** ✓（友好 ✓，不追溯改判已完成的结果 ✓）；
   `.running`/`.resuming` ⇒ **断言（逻辑错误）** ✓ —— `@cancel` 本身是**驱动源** ✓，目标在 `.running` 说明该链
   **正在被驱动** ✓ ⇒ 再驱动 = **actor 重入** ✗。设计与展开代码见 `docs/sessions/2026-09-17-handoff-evening.md` §3 ✓。
+  **已实现 ✅（2026-09-17 晚，家里机器 ✓）**：`z_lower.zig` 的 `expandCancelOne` 把原来的单一 `canceling` 测试
+  扩成**终态门** ✓ —— 读 state 标签 ✓、`is_terminal = (tag == done or tag == canceled)` ✓；
+  **终态** ⇒ 直接跳出（**不置 flag、不驱动、不改状态** ✓）；**`.yielded`** ⇒ 置 flag + 既有 drive ✓；
+  `.running`/`.resuming` ⇒ 落到 drive 的既有守卫 ✓（照旧报“误用” ✓）。新增 writer 辅助 `appendBoolOr` ✓。
+  **钉子 ✓**：`tests/cancel-after-done.zig` ✓（由 `tests-probe/cancel-driver-comp.zig` 转正 ✓；修前=进程 abort ✗、
+  修后=不崩 + 状态仍 `.done` + flag 未置 ✓ + defer 不重跑 ✓）与 `tests/cancel-idempotent.zig` ✓
+  （协作式 leaf：察觉 flag 后再挂一次 ✓ ⇒ 对“已置 flag 的挂起任务”二次 `@cancel` 不得重复驱动 ✓）；
+  `tests-probe/` 因之**回到空** ✓。验收：tests **468/468** ✓、矩阵 156/156 ✓、reject 37/37 +
+  `gaps=0` ✓ + `audit 0 findings` ✓ + lockstep ✓、bug 池空 ✓、probe 空 ✓。
+  **经验（写给下一次合成 AIR 的人 ✓）**：**每个 `cond_br` 臂体必须以终结指令收尾** ✗ ——
+  首次尝试删掉了臂尾的 `br` ✗ ⇒ 编译器在 `llvm.zig` `genBody` 的 `unreachable` 处崩 ✗
+  （`genBody` 走到体末即认为形状非法 ✓）；且**同一个 `br` 索引不得被两个体复用** ✗ ⇒ 另建一条 ✓。
 * **路线图（2026-09-17 晚 ✓）**：功能完整度现状与剩余工作已收口到 **`docs/zpass-roadmap.md`** ✓
   （A 待实现功能 ✓ / B 稳健性与小裁定 ✓ / C 按需 spill 等 ✓）；关键结论：**按需 spill（C1）与“非标量值跨挂起”（A2）
   是同一件事** ✓ ⇒ **性能阶段 ≈ 功能收尾阶段** ✓。水线更新：tests **466/466** ✓（+7 pin ✓）、
