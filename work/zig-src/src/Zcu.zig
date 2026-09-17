@@ -2896,6 +2896,26 @@ comptime {
     }
 }
 
+/// Check the layout assumption the ZIR cache loader rests on: the union's implicit safety tag really
+/// does sit at `HackDataLayout.safety_tag`. The `@sizeOf` equality above cannot see that offset move,
+/// and a moved tag corrupts nothing but the tag -- so it would surface much later as an unexplained
+/// trap in whichever field access reads that instruction first, far from the layout change.
+fn assertSafetyTagLayout() void {
+    if (!data_has_safety_tag) return;
+    // Both payloads are all zeros, so the only non-zero byte in either probe is the safety tag, and
+    // the two probes use different fields so a coincidence cannot satisfy both checks.
+    var pl_node: Zir.Inst.Data = .{ .pl_node = .{ .src_node = @enumFromInt(0), .payload_index = 0 } };
+    var pl_tok: Zir.Inst.Data = .{ .pl_tok = .{ .src_tok = @enumFromInt(0), .payload_index = 0 } };
+    const pl_node_bytes: *const [@sizeOf(Zir.Inst.Data)]u8 = @ptrCast(&pl_node);
+    const pl_tok_bytes: *const [@sizeOf(Zir.Inst.Data)]u8 = @ptrCast(&pl_tok);
+    const offset = @offsetOf(HackDataLayout, "safety_tag");
+    const pl_node_tag = @intFromEnum(Zir.Inst.Tag.data_tags[@intFromEnum(Zir.Inst.Tag.add)]);
+    const pl_tok_tag = @intFromEnum(Zir.Inst.Tag.data_tags[@intFromEnum(Zir.Inst.Tag.param)]);
+    if (pl_node_bytes[offset] != pl_node_tag or pl_tok_bytes[offset] != pl_tok_tag) {
+        std.debug.panic("the union safety tag is not at the offset the ZIR cache loader writes", .{});
+    }
+}
+
 pub fn loadZirCache(gpa: Allocator, cache_file: std.fs.File) !Zir {
     var buffer: [2000]u8 = undefined;
     var file_reader = cache_file.reader(&buffer);
@@ -2909,6 +2929,7 @@ pub fn loadZirCache(gpa: Allocator, cache_file: std.fs.File) !Zir {
 }
 
 pub fn loadZirCacheBody(gpa: Allocator, header: Zir.Header, cache_br: *std.io.Reader) !Zir {
+    assertSafetyTagLayout();
     var instructions: std.MultiArrayList(Zir.Inst) = .{};
     errdefer instructions.deinit(gpa);
 

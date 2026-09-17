@@ -1657,6 +1657,22 @@ pub const Inst = struct {
             };
         }
 
+        comptime {
+            // `data_tags` values are `Data.FieldEnum` members, and the ZIR cache loader writes them
+            // into the union's implicit safety tag. Zig derives that tag from the union's own field
+            // list, so the field enum has to name the union's fields in the same order -- one member
+            // per field, at the same index, with contiguous values. A member added to only one of
+            // the two tables shears every mapping after it and invents values the union cannot
+            // hold, which the loader then writes into the tag byte.
+            const union_fields = @typeInfo(Data).@"union".fields;
+            const enum_fields = @typeInfo(Data.FieldEnum).@"enum".fields;
+            assert(union_fields.len == enum_fields.len);
+            for (union_fields, enum_fields, 0..) |union_field, enum_field, index| {
+                assert(std.mem.eql(u8, union_field.name, enum_field.name));
+                assert(enum_field.value == index);
+            }
+        }
+
         /// Used by debug safety-checking code.
         pub const data_tags = list: {
             @setEvalBranchQuota(2000);

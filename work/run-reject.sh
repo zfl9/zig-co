@@ -34,4 +34,9 @@ fi
 # discipline (docs/zpass-policy.md). Source-level, so a filtered run still gets the global
 # answer; it is the gate that keeps a body slice from being bound across an append.
 python3 "$SCRIPT_DIR/tools/audit-borrows.py" "$SCRIPT_DIR/zig-src/src/z_lower.zig" || status=1
+
+# The ZIR payload tables must stay in positional lockstep (see docs/conventions.md §9). The compiler
+# build asserts this too, but that costs a full rebuild and says nothing about a candidate patch
+# that has not been built yet -- which is exactly the port-diff review case.
+python3 "$SCRIPT_DIR/tools/check-zir-data-lockstep.py" "$SCRIPT_DIR/zig-src/lib/std/zig/Zir.zig" || status=1
 exit $status

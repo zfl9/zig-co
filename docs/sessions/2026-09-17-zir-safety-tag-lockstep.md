@@ -95,3 +95,19 @@ FAIL: Data/FieldEnum are not in lockstep (25 fields, 26 members)
 实验的四个文件（`lib/std/zig/Zir.zig` ✓、`lib/std/zig/AstGen.zig` ✓、`src/Sema.zig` ✓、`src/print_zir.zig` ✓）
 的改动已**全部回退** ✓，重建后指纹回到 **`d8d71530…`** ✓（与实验前逐字节一致 ✓）。
 本轮落地物：本文 ✓ + 常设 lint 工具 ✓ + 两处自省程序（`work/tmp/` ✓）。
+
+## 7. 加固已落地（同日 ✓）
+
+* **编译期** ✓：`lib/std/zig/Zir.zig` 的 `data_tags` 声明前新增 `comptime` 断言 ✓ ——
+  `Data` 字段表与 `Data.FieldEnum` 成员表必须**同数、逐项同名、取值等于下标** ✓
+  ⇒ 失步的改动**当场编译失败** ✓（不再等到运行期在 `getDeclaration` 神秘崩溃 ✗）。
+* **运行期布局自检** ✓：`src/Zcu.zig` 新增 `assertSafetyTagLayout` ✓，在 `loadZirCacheBody` 入口调用 ✓ ——
+  用两个**载荷全零**的探针（`.pl_node` / `.pl_tok`）核对"标签就在 `HackDataLayout.safety_tag` 的偏移处" ✓，
+  且期望值取自 `data_tags[.add]` / `data_tags[.param]` ✓（即装载器自己会写的值 ✓）。
+  `@sizeOf` 相等验不出偏移变化 ✗，这条正是补它 ✓；`comptime` 造不出探针 ✗（无标签联合在 comptime 不能被解引用 ✗），故为 Debug 运行期检查 ✓。
+* **门禁** ✓：`work/tools/check-zir-data-lockstep.py` 已接入 `work/run-reject.sh` ✓
+  （它在"候选 patch 尚未构建"时也能判 ✓，正是 port-diff 审计场景 ✓）；`docs/conventions.md` 新增 **§9 编译器源码不变式** ✓ 记下配方 ✓。
+* **验收** ✓：`tests/` **458/458** ✓、形状矩阵 **156/156** ✓、`run-reject.sh` rc=0 ✓（`gaps=0` ✓、`audit 0 findings` ✓）
+  —— 其中 **PASS: Data/FieldEnum in lockstep (24 fields, 24 members)** ✓ 即新 lint 已在门禁内实际执行 ✓。
+* **自检力度（如实记 ✓）**：lint 的"能失败"已实测 ✓（把 WIP 的两处插入照原样模拟 ⇒ **FAIL** 并指出首个漂移点 ✓）；
+  编译期断言与运行期自检的**正路径**已被上述验收跑过 ✓，但它们的**负路径**未单独制造故障复现 ✗（两者都按构造保证 ✗）。

@@ -329,3 +329,22 @@ sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_arm));
 7. **回写前自检**：提交前 grep 自己新写的文本（`grep -nE '\b(item [0-9]+|[A-Z][0-9][a-z]?)\b'`），
    命中即改实名；本条对 agent 与人都适用。
 
+## 9. 编译器源码不变式（2026-09-17 定案：ZIR 载荷表必须锁步）
+
+**背景**：`lib/std/zig/Zir.zig` 的 `Inst.Data` 是**无标签联合**，Debug 下自带**隐式安全标签**
+（实测：位于第 8 字节、1 字节宽）；该标签**不落盘**，ZIR 缓存回读时由 `src/Zcu.zig` 的
+`loadZirCacheBody` 用 `Inst.Tag.data_tags[tag]` **重建**。Zig 的隐式标签是**按联合字段位置**取值，
+所以 `Data` 的字段表与 `Data.FieldEnum` 成员表必须**同序同数**：这是上游的隐含约定，从未被写下来也没有检查。
+一份旧 WIP 给联合加 1 个字段却给 `FieldEnum` 加 2 个成员且插在表中部，
+直接导致“加两个从不发射的 tag 就全量崩溃”，而且 panic 文案在格式化越界取值时又抛 `invalid enum value`，
+原文案全丢，排查了好几天。
+
+**配方（改 `Zir.Inst.Data` 时）**：
+1. 新 ZIR tag **优先映射到已存在的** `FieldEnum` 成员（fork 里 `z_call`/`z_task` 等一直是这么做的）；
+2. 确需新载荷时，`Data` 与 `FieldEnum` 必须**同序号同位置**添加，
+   **一律追加到末尾，禁止插入中部**；
+3. 改完跑 `work/tools/check-zir-data-lockstep.py`（已接入 `work/run-reject.sh`），
+   并让编译器源码编译一次 —— `Zir.zig` 里的 `comptime` 断言会在**编译期**拦下失步；
+4. 布局前提（标签落在 `HackDataLayout.safety_tag` 的偏移处）由 `src/Zcu.zig` 的
+   `assertSafetyTagLayout` 在运行期自检（`@sizeOf` 相等验不出偏移变化）。
+
