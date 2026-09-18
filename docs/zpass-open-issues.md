@@ -127,6 +127,19 @@
   ⇒ **不是走查漏覆盖** ✗，且这类 store 本就是跨挂起停放 ✓ ⇒ 局部留在帧里**是对的** ✓（不是错失优化 ✗）；
   仅保留该诊断 ✓（数量若显著增长 ⇒ 说明出现新的替身形状 ✓ 值得回看）。
   **本机水线复验** ✓：tests **483/483** Debug ✓ + **483/483** ReleaseFast ✓、reject **42/42** ✓ + 三关 ✓、矩阵 **156/156** ✓。
+* **成本账与 ROI（2026-09-18 第七轮 ✓）**：全文见 `docs/sessions/2026-09-18-task-frame-layout-and-roi.md` ✓。
+  * **Task 头 = 24 B（常见）+ `state` 载荷** ✓（`meta`/`canceling`1/`state`1+载荷/`entry`8/`frame_off`8 ✓，含 6 B 填充 ✗）
+    ⇒ **不可压缩** ✗（重排省不到 ✓；去 `frame_off` 需“帧对齐有上界” ✗，与任意 `align(N)` 冲突 ✗）。
+  * **Frame 均值 17.3 B** ✓ ⇒ 剩余可动 ≈ **1.9 B/任务** ✗（仅保险 B 误判那一项 ✓）
+    ⇒ **建议帧最小化收尾** ✓。
+  * **“参数按需”正式关闭** ✓（用户 2026-09-18 确认 ✓）：其论据 = **caller 无法知道 callee 内部是否跨挂起地使用参数** ✓
+    ⇒ 必须交出全部参数 ✓，否则函数语义不完整 ✗ ⇒ 不给槽就无传递通道 ✗（死结 ✓）。
+  * **A3（`@shuffle`/`@splat`）已不再是 NYI** ✗⇒✅：`tests/vector-shuffle-splat.zig` 双模式全绿 ✓；
+    剩余边界 = **const 绑定 `@shuffle` 在扫描期无法推断类型** ⇒ 优雅拒绝 ✗（与对齐无关 ✓）；
+    历史禁令保留 ✓：**不得只放行 tag 而不落下行** ✗（早年静默错码源于改名前的 `shuffle` tag ✓）。
+  * **新记账（未实施 ✓）**：`FrameLayout.appendCarriers` 及 `carrierBase`/`carrierFrame`/`carrierTask`/
+    `carrierResult` **无任何调用点** ✓ ⇒ `carriers` 组从不被追加 ✓（普查中恒为 0 ✓）；
+    可清连带：`has_carriers` ✓、`spillBase()` 回退支 ✓、rank 5→4 ✓、`z_lower.zig:1151` 陈旧注释 ✗。
 
 ### 0.2 进行中：统一发射器（flat CFG）
 

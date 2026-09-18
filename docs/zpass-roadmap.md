@@ -29,7 +29,7 @@
 |---|---|---|---|
 | A1 | **条件站族变体**（`arm_sites`：单臂 / 非 void 子结果 / 臂内后置码） | item 22 | **已消解 ✅（无需拍板）**：三例 + `zcall-in-if-return` 早在 `tests/` 全绿 ✓；旧机器随 L2d 全删 ✓（`straight_allocs`/`arm_sites` 0 命中 ✓）；新增 7 形状回归钉 `tests/zcall-arm-family.zig` ✓ |
 | A2 | **非标量值跨挂起**（白名单扩族） | item 24 | **①② 已实施 ✓**（`362b86de`+`8afda9b5` ✓）；**`error_union` 亦已落地 ✓**（2026-09-17 夜 ✓，4 钉子 ✓）；**③ 亦已闭合 ✓**（2026-09-18 ✓：探针实测“嵌套区域聚合值跨挂起” **PASS ✓** ⇒ 转正 `tests/nested-region-aggregate-cross.zig` ✓；详见台账 item 24 ✓） |
-| A3 | `@shuffle`/`@splat` 跨挂起 | item 23 | NYI ✗（walker 弃权 = 安全网 ✓，非错值 ✓） |
+| A3 | `@shuffle`/`@splat` 跨挂起 | item 23 | ✅ **已支持（2026-09-18 更正 ✓）**：`tests/vector-shuffle-splat.zig` 已在 `tests/`、**双模式全绿** ✓（本机 483/483 ✓）；item 23 真因（槽指针**对齐过声称** ✗）已于 `82a3943a` 修 ✓、整类于 `60e10144` 收口 ✓（自然对齐 + tripwire 反向钉住 ✓），根部修法（b1 + `frame_off`）亦已落地 ✓ ⇒ **不再被对齐阻塞** ✓。**剩余边界** ✗ = **const 绑定的 `@shuffle` 结果在扫描期无法推断类型** ⇒ 优雅拒绝（显式落槽即通过 ✓）；要放行得改**扫描期类型推导** ✓（与对齐无关 ✓）。历史注 ✓：更早一次放行失败源于**改名前的 `shuffle` tag** ✗（静默错码 ✓）⇒ walker 与下行必须同时落 ✓ |
 | A4 | `z_fn` 推断错误集 `!T` | item 21 | 现为**编译错**（spec §1.1 明示 ✓）⇒ **用户 2026-09-17 夜决定：暂不做** ✓（保持现状 ✓） |
 | A5 | spawn-only `z_fn` 收尾口径 | §5 待裁定 | **已关闭 ✅（2026-09-17 用户裁定）**：**不需要放行** ✗ —— spec 明写 `@spawn`/`@resume`/`@cancel` 可用位置是**任意** ✓，而 `z_fn` 由 `@yield`/`z_call` 定义 ✓ ⇒ “只含 `@spawn`”的体本就是普通 `fn` ✓；分类门/文案/两处注解已回退 ✓（详见 `docs/zpass-open-issues.md` §0 的 2026-09-17 夜更正 ✓） |
 
@@ -253,3 +253,25 @@ B4 正是这条口径的风险面 ✓。
 * **`no_segment` 结项** ✅：25 例全为 `side=user tag=store member=0` ✓ ⇒ pass 自造替身 store ✓
   （不属任何受查体 ✓）⇒ **非走查覆盖缺口** ✓，保守提升正确 ✓。
 * **水线**：tests **483/483** Debug ✓ + **483/483** ReleaseFast ✓、reject **42/42** ✓ + 三关 ✓、矩阵 **156/156** ✓。
+
+---
+
+## 14. 更新（2026-09-18 第七轮，家里机器 ✓）：成本账与 ROI
+
+> 全文见 `docs/sessions/2026-09-18-task-frame-layout-and-roi.md` ✓。
+
+* **Task 头 = 24 字节（常见情形）+ `state` 载荷** ✓：`meta`(用户类型 ✓) / `canceling`(1 ✓) /
+  `state`(1 + 载荷 ✓) / `entry`(8 ✓) / `frame_off`(8 ✓)；实测 `head=24 task_align=8` ✓，**含 6 字节填充** ✗。
+  **ROI ≈ 0** ✗：重排/打包省不到（结构对齐 8 ⇒ 仍取整回 24 ✓）；去 `frame_off`（−8 ✓）
+  需要“帧对齐有上界” ✗ —— 任意 `align(N)` 合法 ✓ ⇒ 不健全 ✗。
+* **Frame 均值 17.3 字节** ✓（859 帧 ✓）：`vars` 30.1% ✓ / `pc` 24.3% ✓ / `child` 20.6% ✓ /
+  `params` 18.1% ✓ / `spill` 6.8% ✓ / `carriers` 0 ✓ / padding 0.9 ✓。
+  **剩余可动 ≈ 1.9 字节/任务** ✗（只在保险 B 误判那一项 ✓）⇒ **建议帧最小化收尾** ✓
+  （机制已就位 ✓：同段留栈 ✓ + 保险 A/B ✓ + 自然对齐 ✓ + tripwire ✓）。
+* **`params` 结构性不可省** ✓（用户 2026-09-18 确认 ✓）：caller 不可能知道 callee 内部是否跨挂起地使用参数 ✓
+  ⇒ 必须把**全部**参数交出去 ✓，否则函数语义不完整 ✗ ⇒ 不给槽就**没有传递通道** ✗（死结 ✓）。
+* **顺带发现（已记账 ✗、未实施 ✓）**：`FrameLayout.appendCarriers` + `carrierBase`/`carrierFrame`/`carrierTask`/
+  `carrierResult` **全无调用点** ✓ ⇒ `carriers` 组**从不被追加** ✓（这正是普查恒为 0 的原因 ✓）。
+  连带可清：`has_carriers` ✓、`spillBase()` 的 carriers 回退支 ✓、rank 5→4 ✓、`:1151` 的陈旧布局注释 ✗。
+  排期 = 下次触碰 `z_lower.zig` 时合并 ✓（本轮受上下文预算法约束未动 ✗）。
+* **A3 行已就地更正** ✓（见上文 A3 行 ✓）。
