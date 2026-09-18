@@ -112,6 +112,21 @@
     ② 等完**立刻重新持锁** ✓（原 `defer lock()` 与开头 `defer unlock()` 在离开时 LIFO ✓ ⇒ 整个尾巴其实无锁 ✗）；
     成功路径语义不变 ✓。验收：tests **483/483** ✓、矩阵 **156/156** ✓、reject **42/42** ✓。
   * **本会话交接文档** ✓：`docs/sessions/2026-09-18-handoff-evening.md` ✓（含提交链、水线、待办优先级、机制知识增量、踩坑清单、常用命令 ✓）。
+* **帧字节分解与 `no_segment` 结项（2026-09-18 夜 ✓，家里机器 ✓）**：新增帧字节分解诊断 ✓
+  （`flat cfg frame bytes: pc=… params=… vars=… child=… carriers=… spill=… total=…` ✓）
+  + 工具 `work/tools/frame-bytes-census.py` ✓ ⇒ 全量 483 例（**480** 例有帧 ✓、**859** 帧 ✓）：
+  **vars 30.1% ✓、pc 24.3% ✓、child 20.6% ✓、params 18.1% ✓、spill 6.8% ✓、carriers 0 ✓**，
+  每帧均值 **17.3 字节** ✓（padding 0.9 ✓）⇒ 帧内剩余可动空间 ≈ **保险 B 误判那一项（194 个局部 ✓、约 11% ✓）**；
+  `spill` 已近地板 ✓、`pc`/`child` 结构性不可动 ✓（pc 缩宽也仍占同一 8 字节字 ✗；child 本就只有一个共享槽 ✓）。
+  **另**：**“参数按需”经读码反证站不住** ✗ —— 参槽由调用者在**调用者帧内的子帧区**按 `1+arg_pos` 硬编码写入 ✓
+  （`z_lower.zig:72` 原话“param/spill slots always derive as 1+idx” ✓）、callee 从同址 load ✓，
+  且 ABI 刻意丢弃 user args ✓ ⇒ 删槽 = 调用者写进下一字段 = **静默错值** ✗；不改 ABI 则无替代通道 ✗
+  ⇒ 建议关闭并重述 ✓（详见 `docs/sessions/2026-09-18-frame-bytes-and-no-segment.md` §2 ✓）。
+  **`no_segment` 25 个已结项** ✅：当场点名后实测**全部**为 `side=user tag=store member=0` ✓
+  ⇒ 触发者是 pass **自己合成的替身 store** ✓（不属于任何受查体 ✓，见 `appendWithReads` 契约 ✓）
+  ⇒ **不是走查漏覆盖** ✗，且这类 store 本就是跨挂起停放 ✓ ⇒ 局部留在帧里**是对的** ✓（不是错失优化 ✗）；
+  仅保留该诊断 ✓（数量若显著增长 ⇒ 说明出现新的替身形状 ✓ 值得回看）。
+  **本机水线复验** ✓：tests **483/483** Debug ✓ + **483/483** ReleaseFast ✓、reject **42/42** ✓ + 三关 ✓、矩阵 **156/156** ✓。
 
 ### 0.2 进行中：统一发射器（flat CFG）
 

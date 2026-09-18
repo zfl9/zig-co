@@ -3553,6 +3553,20 @@ const FlatOrderWalk = struct {
         return null;
     }
 
+    /// Whether an instruction is a member of any surveyed body. The walk records what it visits, so
+    /// this tells a coverage miss apart from an instruction the lowering synthesized: a stand-in is
+    /// appended to the AIR but belongs to no body, and the parking stores are exactly those.
+    fn isBodyMember(self: *const FlatOrderWalk, inst: Air.Inst.Index) bool {
+        for (self.survey.bodies.items, 0..) |_, body_id| {
+            const members = flatCfgBodyRef(self.sema, self.survey, @intCast(body_id)) orelse continue;
+            var cursor = members.cursor();
+            while (cursor.next()) |member| {
+                if (member == inst) return true;
+            }
+        }
+        return false;
+    }
+
     fn record(self: *FlatOrderWalk, inst: Air.Inst.Index) Zcu.SemaError!void {
         try self.seg_of.put(self.gpa, inst, @intCast(self.stations.items.len));
         try self.order.append(self.gpa, inst);
@@ -3826,6 +3840,9 @@ fn flatCfgAllocStaysOnStack(
 ) Zcu.SemaError!bool {
     const alloc_seg = order_walk.seg_of.get(alloc_inst) orelse {
         demote.* = .no_segment;
+        // Name the side that failed: the criterion cannot tell a dead local apart from a walk that
+        // never reached this instruction, and only the tag says which shape is behind the demotion.
+        log.debug("flat cfg alloc no segment: side=alloc tag={s}", .{@tagName(tagOf(sema, alloc_inst))});
         return false;
     };
     // A station copies its operands from `air_extra` into the child frame, so the word search below
@@ -3867,6 +3884,9 @@ fn flatCfgAllocStaysOnStack(
         }
         const user_seg = order_walk.seg_of.get(user) orelse {
             demote.* = .no_segment;
+            log.debug("flat cfg alloc no segment: side=user tag={s} member={d}", .{
+                @tagName(tagOf(sema, user)), @intFromBool(order_walk.isBodyMember(user)),
+            });
             return false;
         };
         if (user_seg != alloc_seg) {
@@ -5550,6 +5570,36 @@ fn flatCfgEmitPlan(
         }
         break :blk try frame.tupleType(gpa, pt);
     };
+    // Frame-byte decomposition (diagnostic only): how much of the frame each group owns. It is
+    // reported before any minimization argument, so the size of each group is measured rather
+    // than assumed. The groups sum can trail the frame size by the struct padding the ABI adds.
+    {
+        const group_bounds = [_]struct { start: u32, present: bool }{
+            .{ .start = 0, .present = true }, // pc
+            .{ .start = frame.pc_end, .present = true }, // params
+            .{ .start = frame.varBase(), .present = frame.has_vars }, // vars
+            .{ .start = frame.child_start, .present = frame.has_child }, // child
+            .{ .start = frame.carrier_start, .present = frame.has_carriers }, // carriers
+            .{ .start = frame.spill_start, .present = frame.has_spill_like }, // spill-like
+        };
+        var sizes = [_]u64{0} ** group_bounds.len;
+        for (group_bounds, 0..) |group, group_index| {
+            if (!group.present) continue;
+            var end: u32 = @intCast(frame.types.items.len);
+            for (group_bounds[group_index + 1 ..]) |next| {
+                if (next.present) {
+                    end = next.start;
+                    break;
+                }
+            }
+            for (frame.types.items[group.start..end]) |field| {
+                sizes[group_index] += try Type.fromInterned(field).abiSizeSema(pt);
+            }
+        }
+        log.debug("flat cfg frame bytes: pc={d} params={d} vars={d} child={d} carriers={d} spill={d} total={d}", .{
+            sizes[0], sizes[1], sizes[2], sizes[3], sizes[4], sizes[5], try frame_ty.abiSizeSema(pt),
+        });
+    }
     const frame_ptr_ref = Air.internedToRef((try naturalPtrType(pt, frame_ty)).toIntern());
     const child_slot = if (frame.has_child) frame.childSlot() else 0;
     var writer = LowerWriter{ .sema = sema };
