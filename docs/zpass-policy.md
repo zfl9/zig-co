@@ -74,6 +74,36 @@ strips symbols, leaving crashes unattributable. The optimize level of the *compi
 program* (`ZIG_CO_ZFLAGS=-OReleaseFast`) changes none of the above: the pass runs
 inside the compiler binary, not in the target.
 
+## Diagnostics: which `log.debug` lines stay
+
+Every diagnostic line is a contract with whoever greps it later, so the set is closed and every
+member has a stated purpose. Adding a line means adding it to this list.
+
+Kept, permanently:
+
+  * `flat cfg decline step=<site>` -- one label per decline site, named rather than numbered.
+    Census runs count these, and a new decline without a label is exactly how a silent rejection
+    hides. A site whose label would be ambiguous carries a suffix (`step=body-walk-<shape>`,
+    `step=emit-verify-<kind>`, `step=station-<kind>`, `step=yield-<kind>`).
+  * `flat cfg frame bytes: pc= params= locals= spills= child= total=` -- the frame byte census
+    (`work/tools/frame-bytes-census.py` parses this exact shape, group names included).
+  * `flat cfg alloc demote: reason=<reason>` / `flat cfg alloc no segment: ...` / `flat cfg alloc
+    promotion: ...` / `flat cfg note=store-of-alloc ...` -- the classification lines the demotion,
+    segment and promotion analyses grep for (recorded in `docs/sessions/2026-09-18-c1-alloc-census.md`
+    and the frame-bytes/ROI docs; the frame byte line is the one that has a tool of its own).
+    `reason=` is the classification used when judging whether a conservative choice is a real gap or
+    a redundancy, so the names are part of the analysis, not decoration.
+  * `zassert: ...` -- self-verification failures (dangling operand, residual marker, emission
+    order, rollback notices). These only print when an invariant actually broke.
+  * condition lines: `flat cfg marker residue: ...`, `flat cfg spawn skip: <reason>`,
+    `resume decode-fail`, `resume inner-fail`, `cfg split: TODO <reason>`.
+  * progress bounds: `flat cfg plan func=...` and `flat cfg emit func=...`, one line per z_fn
+    body, which bracket a function's lowering in a filtered log.
+
+Not kept: ad-hoc probes added while investigating. Once a probe has answered its question the
+finding goes into `docs/` and the probe goes away; anything worth keeping moves into the list above,
+with the contract (shape and consumer) written down at the same time.
+
 ## Return conventions
 
 - `bool`: true = admitted/lowered; false = clean reject (mutation-free only

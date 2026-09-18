@@ -11,7 +11,7 @@
 |---|---|---|
 | leaf | 直线/简单双臂形状的 lowering 域（无嵌套子帧调用） | `lowerLeaf` |
 | comp | compositor 域：含嵌套子帧调用的形状（multi-station） | `lowerCompositor` |
-| **plant** | comp 的装配机（survey→门→分区→帧→派发→装配；in-situ lowering，不 outlining；代号保留，新代码优先 assemble/emit/lower） | `lowerCompPlant` |
+| **plant**（已退役 ✗） | comp 旧装配机（survey→门→分区→帧→派发→装配）；与 loop-fast 一起被**统一扁平发射器**取代 ⇒ 词条保留仅供读旧注释 | 无（退役 ✓；现行 = `FlatCfgEmitter`） |
 | drive | resume/cancel 合成（actor 驱动帧） | `driveActorInner` / `expandDrive` |
 | spawn | z_spawn 展开（alloc size 回写 + entry store） | `expandSpawnOne` |
 
@@ -21,13 +21,13 @@
 |---|---|---|
 | marker | Sema 发出的 z_* 挂起标记指令（z_yield/z_call/z_resume/z_cancel/z_spawn），pass 的改写对象 | `wantMarkTag` |
 | survey | 对 Sema 原始体的递归体树扫描（纯读）：输出 body 归属 + 挂起点表 + 段号 | `CfgSurvey` |
-| segment（段） | 直线切分单元；段号 = 挂起点 survey 序（suspend ordinal），与 resume id 同源 | `segOf` / `segAt` |
+| segment（段） | 直线切分单元；段号 = 挂起点 survey 序（suspend ordinal），与 resume id 同源 | `segOf` |
 | body | AIR block/loop/cond 臂等指令体（成员表由 survey 记录） | `CfgSurvey.BodyInfo` |
 | suspend point | z_yield/z_call 挂起点（跨它 def→use 需 spill 或经帧） | `CfgSurvey.YieldSite` |
-| station（站点） | 运行期挂起槽位（R 编号执行单元；直段常一 site 对一 station；loop-cond 一 site 含 cond＋body 双站；join/sink/tail 站无 site 记录，仅 bool 旗） | `has_join_station` 等 |
+| station（站点） | 运行期挂起槽位（编号执行单元；直段常一 site 对一 station；loop-cond 一 site 含 cond＋body 双站；汇入点无 site 记录） | `emitStation` / `plan.cont_label` |
 | site | 识别期容器记录（*Of 识别器产物：marker＋args＋child_ty…；sites＝主干容器表，arm_sites＝臂内容器表，loop/switch_site＝容器描述） | `ZSite` 族 |
-| early-exit | 首站单提前退出块（entry 求值 select(cond,DONE,S_1)） | `zEarlyExitOf` |
-| carrier | 首次进入一次性写入帧的跨重驱值（re-drive 经 dispatch 直跳 resume 段读旧值） | comp 装配 prologue 注释 |
+| early-exit | 首站单提前退出块（entry 求值 select(cond,DONE,S_1)） | `earlyRetOf` |
+| carrier（已退役 ✗） | 首次进入一次性写入帧的跨重驱值（旧 comp 装配概念）；实现随死码清理删除 ✗ ⇒ 现行表达 = 帧槽 + dispatch 直跳 resume 段读旧值 | 无（退役 ✓） |
 | twin tails | EXIT/DONE 双尾（ret.yielded / ret.done 出口对） | `assertLowered` 附近 |
 | ztask_traits（旧名 `ztask_meta`，2026-09-18 更名） | 源语声明钩子（root 里声明）：**只声明类型**（`ResultType`/`ResumeArg` + 运行时载荷字段；取 C++ traits-class 义，无行为）；结构体本体内联进 `Task.userdata` | `Sema.getZTaskInfo` |
 | 任务头按名寻址 | pass 不信任声明位置：按**字段名**解析 `entry`/`frame_off`/`alloc_size`/`state`/`canceling`，与 `z_task_field_*` 常量比对，校验类型形状，并证明 state 变体序；不符即**响亮拒降** | `TaskHead.resolve` |
@@ -36,18 +36,18 @@
 
 | 词 | 定义 | 锚点 |
 |---|---|---|
-| frame | actor 帧（Task 结构）；pc 槽 + params/vars/children/carriers/spills 槽区 | `frame_ty_of` 相关装配 |
+| frame | actor 帧（尾随 Task 头之后的元组）；槽区 = pc + params/locals/spills/child（组序 = `FrameLayout` 的 rank） | `FrameLayout` / `z_frame_ty_of` |
 | prologue | 帧头派生：casted（bitcast 帧指针）/pc_ptr/base/param loads/result | leaf/comp 装配头 |
-| spill（溢出） | 跨段值经帧槽传递（slot = spill_base + 注册序） | `spillSlot` / `spill_edges` |
-| resume_id（原 rid） | 恢复站编号 = survey 序 + 1；存 pc、作跳转目标 | `resume_id_of` |
+| spill（溢出） | 跨段值经帧槽传递（帧尾的 spills 槽区：cond 站结果 / 值溢出 / 循环跨界；SSA 式一写多读、不可寻址） | `appendSpill` / `flatCfgSpillAnalyze` |
+| resume_id（原 rid） | 恢复站编号 = survey 序 + 1；存 pc、作跳转目标 | `plan.cont_label` |
 | entry（原 R0） | 首入口：pc=0 经 dispatch 直达的第一个站 | `routeTopInst` 注释 |
-| resume 1..N（原 R1..RN） | 挂起点恢复站；每站 = resume head（label + 重派生）+ call | `plantEmitResumeHead` |
-| resume head（原 R-head） | 恢复站头部：label + child 指针/值重派生（setup 值不支配重入） | `plantEmitResumeHead` |
+| resume 1..N（原 R1..RN） | 挂起点恢复站；每站 = resume head（label + 重派生）+ call | `emitStation` |
+| resume head（原 R-head） | 恢复站头部：label + child 指针/值重派生（setup 值不支配重入） | `emitStation` / `emitYieldResumeHead` |
 | dispatch（派发） | entry 的 [pc load, intcast, add, z_indirectbr] 动态分派；**无跳表**——pc 是相对偏移（见下条），目标集合由 `dispatch_ids` 静态穷举；函数内除 entry 外**全静态** `z_br`/`z_condbr` | `appendZIndirectBr` 调用点 |
-| pc | 帧首槽（`u32`）：**相对偏移**——挂起点写 `trunc(labeladdr(R) − labeladdr(0))` 到该槽，entry 读回后 `base + pc` 再 `indirectbr`（基址 + 偏移的计算 goto；误作“跳表”时以本行为准） | `frame_types` 首字段 / `appendZLabelAddr` / `appendZIndirectBr` |
-| dispatch_ids（原 ids） | 派发表 = [0, resume 1..N, EXIT, DONE]（indirectbr 显式目标集） | `lowerLeaf` 表装配 |
+| pc | 帧首槽（`u32`）：**相对偏移**——挂起点写 `trunc(labeladdr(R) − labeladdr(0))` 到该槽，entry 读回后 `base + pc` 再 `indirectbr`（基址 + 偏移的计算 goto；误作“跳表”时以本行为准） | `FrameLayout` 0 号槽 / `appendZLabelAddr` / `appendZIndirectBr` |
+| dispatch_ids（原 ids） | 派发表 = [0, resume 1..N, EXIT, DONE]（indirectbr 显式目标集） | `flatCfgEmitPlan` 表装配 |
 | setup 段 / S_k | 每站首次进入段（S = setup；S_pre_j/S_1 等为表内标签） | comp 装配注释 |
-| mat（物化） | 跨挂起值出处物化（materialize）；YieldMat 表描述值 → 帧槽 → 重入点 loads | `zYieldMatOf` |
+| mat（物化） | 跨挂起值出处物化（materialize）；值 → 帧槽 → 重入点 loads 的映射 | `FlatCfgEmitter.yield_slot` |
 | chunk | leaf 切分后的直线块（旧词，与 segment 混用过，现以 segment 为准） | leaf 装配注释 |
 | Ra-dup | 双臂共享值每臂复制（else 臂经 Ra-dup result chain 消费 post-live 值） | `assertEmitOrder` 注释 |
 
@@ -56,24 +56,24 @@
 | 词 | 定义 | 锚点 |
 |---|---|---|
 | plain-arm（原 5a） | 双臂形状、无主干站点（sites 空）：每臂独立尾 | 装配 gate 注释 |
-| sink shape（原 5b） | 双臂汇入单一收尾站（SINK 标签：post 只执行一次 → DONE） | `has_sink_station` |
-| join shape（原 5c） | 双臂 + 尾站（JOIN 标签：双臂汇入尾 trunk；JOIN 处 spill stores 一次） | `has_join_station` |
-| straight（直线） | 无臂、无 cond 的平直线形状 | `is_flat_line` |
+| sink shape（原 5b） | 双臂汇入单一收尾站（post 只执行一次 → DONE）；现由扁平平铺 + 汇入标号表达，无独立标号 | `plan.after_label` |
+| join shape（原 5c） | 双臂 + 尾站（双臂汇入尾 trunk；JOIN 处 spill stores 一次） | `plan.after_label` |
+| straight（直线） | 无臂、无 cond 的平直线形状（扁平计划天然覆盖，无独立识别器） | `CfgSurvey` / `flatCfgPlanBuild` |
 | flat | 主干站点平铺（外层右嵌套重排） | flat 装配注释 |
-| body_line / fast path | loop 的常见形快道（与通用 loop 路径刻意重复） | `lowerCompLoopBodyFast` |
+| body_line / fast path（已退役 ✗） | loop 的常见形快道（曾与通用 loop 路径刻意重复）⇒ 统一扁平发射器后无此分叉 | 无（退役 ✓） |
 | cond station / body station | cond-bit 消费双站（id 1 = cond 站、id 2 = body 站，各存 pc） | `R_cond` 注释族 |
 
 ## 终标签
 
 | 词 | 定义 | 锚点 |
 |---|---|---|
-| EXIT | ret.yielded 出口（挂起返回） | `z_exit_id` |
-| DONE | ret.done 出口（函数完成） | `z_done_id` |
-| JOIN | 双臂 → 尾站汇入点（join shape；pc 永不取） | `z_join_id` |
-| SINK | 双臂完成汇入点（sink shape 单站；pc 永不取） | `z_sink_id` |
-| R_sel / RSEL | 条件路由选择标签（condbr 直接路由；无臂时零开销） | `z_rsel_id` |
+| EXIT | ret.yielded 出口（挂起返回） | `FlatCfgEmitter.exit_id` |
+| DONE | ret.done 出口（函数完成） | `FlatCfgEmitter.done_id` |
+| JOIN | 双臂 → 尾站汇入点（join shape；pc 永不取） | `plan.after_label` |
+| SINK | 双臂完成汇入点（sink shape 单站；pc 永不取） | `plan.after_label` |
+| R_sel / RSEL | 条件路由选择标签（condbr 直接路由；无臂时零开销） | `appendZCondBr` |
 | R_cond / R_arm | 条件站 / 臂站 resume 标签（loop/switch 装配） | loop/switch 装配注释 |
-| CONT | 继续标签（cond 展开的 continuation 游标；switch 臂尾跳回点 / 段流展开指针） | `z_cont_id` |
+| CONT | 继续标签（cond 展开的 continuation 游标；switch 臂尾跳回点 / 段流展开指针） | `plan.cont_label` |
 
 ## 机制 / 纪律
 
@@ -82,12 +82,12 @@
 | gate（门） | 形状校验（`if (!cond) return false`）；154+ 道，防火墙非债 | 全文件 |
 | todo | leaf 侧软拒（留 marker 保基线，带原因串） | `todo` |
 | assert* | 自建结构断言（引用完整性 / 零 marker 残留 / 发射序 DFS） | `assertLowered` 等 |
-| ZSnap | 快照回滚（非成功即 restore + drop frame 键；孤儿不外泄） | `zDropFrameKeys` 附近 |
+| 快照回滚（原 ZSnap） | 非成功即 restore + drop frame 键（孤儿不外泄） | `dropFrameKeys` |
 | live-fetch（原 F12 纪律） | 读时现取纪律：appends 会重分配 extra，借用切片不跨 append；owned copy / 现取 | `tagOf` / `dataOf` / helpers 区 |
 | MarkerLoc / splice | 定位 marker 所在 body 并原位改写（写回整 body） | `locateMarkerBody` / `spliceAtLoc` |
 | RefWalker | def→use 引用遍历器（spill 边收集 / 纯读检查） | `RefWalker` |
 | hidden args | z_call 前的隐藏实参区（`z_hidden_param_count`） | `compChildCall` |
-| shape zoo（形状动物园） | 形状识别器 + 逐形状豁免的累积形态（10 族 33 个 survey 字段 / 发射代码 268 处形状查询）；根因＝在结构化 AIR 层做 CFG 级协程劈分（降层错误） | `PlantSurvey` / `plantSurveyShape`；论证与四实现对照见 `docs/uniform-lowering-study.md` |
+| shape zoo（形状动物园） | 形状识别器 + 逐形状豁免的累积形态；根因＝在结构化 AIR 层做 CFG 级协程劈分（降层错误）⇒ **统一扁平发射器已消解** ✓ | `CfgSurvey`；论证与四实现对照见 `docs/uniform-lowering-study.md` |
 
 ## 旧名桥接（毕业表）
 

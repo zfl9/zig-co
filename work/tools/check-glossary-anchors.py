@@ -18,6 +18,9 @@ Blind spots, by construction:
   * matching is by word boundary, so a deleted symbol whose name survives inside another
     identifier is not reported;
   * only the searched files are consulted, so an anchor that moved elsewhere reads as stale;
+  * a cell that lists several tokens inside one pair of backticks is not extracted as anchors;
+  * the two tables under the bridge heading record names, not anchors, and are skipped -- an
+    anchor is only checked from the top of the file down to that heading;
   * a name that is mentioned on purpose -- a retired term kept for history, say -- is reported too,
     which is why the tool prints rather than fails.
 
@@ -39,10 +42,17 @@ DEFAULT_SOURCES = (
 )
 
 # Tokens that are labels or notation rather than symbols: a decision or slice id (C1, L2d, P0),
-# and the DSL forms the glossary uses in prose (R_cond and friends).
+# and the station-label notation the prose uses (R_cond, R_sel and friends).
 LABEL = re.compile(r"^[A-Z][A-Za-z]?[0-9][A-Za-z]?$")
-NOTATION = re.compile(r"^R_[a-z]+$")
+NOTATION = re.compile(r"^R_[A-Za-z]+$")
 TOKEN = re.compile(r"`([A-Za-z_][A-Za-z0-9_.]*)`")
+
+# Anchors that are stale on purpose, with the reason they stay: the rename record names the
+# keyword this compiler used before 2026-09-18.
+DEFAULT_ALLOW = frozenset(("ztask_meta",))
+
+# The glossary records retired names below this heading; those are history, not anchors.
+RECORD_HEADING = "## 旧名桥接"
 
 
 def parse_args(argv):
@@ -57,10 +67,11 @@ def main(argv):
     args = parse_args(argv)
     sources = list(DEFAULT_SOURCES) + args.source
     text = pathlib.Path(args.glossary).read_text(encoding="utf-8")
+    anchor_text, _, _ = text.partition(RECORD_HEADING)
     haystack = "\n".join(pathlib.Path(p).read_text(encoding="utf-8") for p in sources)
 
-    allowed = set(args.allow)
-    anchors = set(TOKEN.findall(text))
+    allowed = DEFAULT_ALLOW | set(args.allow)
+    anchors = set(TOKEN.findall(anchor_text))
     stale = []
     for anchor in sorted(anchors):
         if anchor in allowed or LABEL.match(anchor) or NOTATION.match(anchor):

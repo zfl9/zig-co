@@ -39,4 +39,7 @@ python3 "$SCRIPT_DIR/tools/audit-borrows.py" "$SCRIPT_DIR/zig-src/src/z_lower.zi
 # build asserts this too, but that costs a full rebuild and says nothing about a candidate patch
 # that has not been built yet -- which is exactly the port-diff review case.
 python3 "$SCRIPT_DIR/tools/check-zir-data-lockstep.py" "$SCRIPT_DIR/zig-src/lib/std/zig/Zir.zig" || status=1
+# Docs check: the glossary promises every entry points at a symbol a reader can grep for, and
+# refactors rename those silently. Static and cheap, so it rides along with the other gates.
+python3 "$SCRIPT_DIR/tools/check-glossary-anchors.py" || status=1
 exit $status
