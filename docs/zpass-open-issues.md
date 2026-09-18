@@ -792,7 +792,7 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
 |---|---|---|---|---|---|
 | D1 | **一体一原语**（z_fn cannot mix z_call and @yield） | **0（已结）** | **(a) 维持禁令 —— 用户 2026-09-14 已裁定择此**：62 例（继承自旧 spec 的资产）改测试、按等价改写避混用；已实施：32 例转正、30 例转形状队列、残留混用体 0。(b) 取消禁令 + comp plant 承载 `@yield`；(c) 局部放宽。摸底实测：80 个混用体**全部**只含 `z_call` + void `@yield`（0 捕获值、0 其它原语）⇒ B′ 曾可行，但用户取清晰性与兼容旧资产的路线 | **`docs/discussions/2026-09-14-d1-mixing-route.md`**（§7 原始理由复核 + §8 处置口径）+ **`docs/sessions/2026-09-14-d1-mix-migration.md`**（落地记录）| **已结** |
 | D2 | **z_fn 内 @spawn**（drive 层 spawn-in-zfn） | G5 **2（已结 ✅）** | **已解决 ✓**：**actor 路**已认领含 `@spawn`/`@resume`/`@cancel` 的 z_fn 体 ✓（`zLowerFnBody` 第三条 `if` ✓；两例 `nested-spawn-two-level` ✓ 与 `zfn-loop-spawn-pool` ✓ 已转正 ✓）。**关键**：分类门**不因 `@spawn` 放宽** ✗ —— spec 定义 `z_fn` = 含 `@yield` 或 `z_call` ✓（`docs/zpass-final.md:57-59` ✓），而 `@spawn`/`@resume`/`@cancel` 是“任意位置”的普通原语 ✓（`:68-70` ✓） | §1 G5 + item 25 结案补充 + §0 的 2026-09-17 夜更正 ✓ | **已结** |
-| D3 | **cancel 回卷跳过用户 defer**（item 17） | G6 **1**（runfail）+ item 18 崩溃现场 | (a) Sema 侧标记 defer 体；(b) pass 侧 drain 机制；(c) 文档化为限制。两者都需先解 item 18（命名空间扫描崩溃），现有实现保存在 `wip-drain-crash` / `wip-drain-bisect`（未 push） | item 17 / item 18 原文 | 先二分 item 18 的崩因再选修法；否则会重撞同一堵墙 |
+| D3 | **cancel 回卷跳过用户 defer**（item 17） | ✅ **已结** ✓（cancel-drain 于 `bf41fef1` 落地 ✓ ⇒ G6 毕业 ✓） | (a) Sema 侧标记 defer 体；(b) pass 侧 drain 机制；(c) 文档化为限制。两者都需先解 item 18（命名空间扫描崩溃），旧实现曾存 `wip-drain-crash` / `wip-drain-bisect` | item 17 / item 18 原文 | **现场分支已于 2026-09-18 删除** ✓（SHA 存档：`c7286f3a` ✓ / `b1a82582` ✓；结论见本台账 item 18 段 ✓ ⇒ 不丢线索 ✓） |
 | D4 | **非标量值跨挂起**（item 24） | G3 z_yield **3** | 实现 = `leafNarrowGate` 放宽 + edge 分类器 + spill 三处协同 | item 24 + G3 z_yield 分类表 | 已裁 NYI；仅缺排期（bug 清完后专题） |
 | D5 | **`zfn-erru-cancel` 断言处置** | G3 z_yield **1**（runfail） | (a) 断言改指 `.canceled`（与运行时终态 / spec 5.5 一致，同 `cancel-basic` 前例）；(b) 改运行时使 `.done` 可读（与 5.5 互斥终态冲突） | item 25 + `tests-bug/README.md` G3 | **已裁（2026-09-13）：(a)**；实测该断言在 Debug 读未定义值（0xAA）判 FAIL、ReleaseFast 假通过 ⇒ 本就是 UB 依赖的假断言 ✗；规格依据 `zpass-final.md` L92/L198/L219（.canceled 与 .done 互斥）；用例已转正 |
 | D6 | **item 22（条件站非 void 子结果）**（原同项的 `zcall-in-if-return` **已转正** ✓ 2026-09-13 夜，机制见施工图 §5.5b ✓） | G3 z_call **12** | 已裁“方案 C：先记账”；重启需“臂形状认 straight 槽”四子项 | item 22 全文 | 保持 booked |
@@ -965,6 +965,10 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
      修法：`z_defer_drain_end` 不新增 `FieldEnum` 成员 ✓，两 tag 映射到**同一个**成员即可 ✓；若确需新载荷，两表必须**同时同位置**（追加到末尾 ✓）✓。
      常设 lint：`work/tools/check-zir-data-lockstep.py` ✓（现库 PASS ✓；把 WIP 插入照原样模拟后 FAIL 并指出首个漂移点 ✓）；待接入 `run-reject.sh` 一类常设门禁 ✗。
      详见 `docs/sessions/2026-09-17-zir-safety-tag-lockstep.md` ✓；树已回退并重建到 `d8d71530…` ✓（未改产品代码 ✓）。在 `--full` 干净重建后仍让**所有**用例（含纯普通 fn、无 defer 文件）在 `compiler_rt`/`std.zig` 命名空间扫描期崩溃（`getDeclaration` 处 tag＝`.declaration` 合法但 payload 读出垃圾）。已证伪：测试缓存、构建缓存、增量过期、发射逻辑（gdb 断点零命中＋事后 `if(false)` 钝化仍红）、`z_lower` 整块（回退仍红）；`ast-check -t` 证明 AstGen 产物正常，腐烂在 Sema 读阶段。二分进展（分支 `wip-drain-bisect`）：R1 掏空 AstGen（仅留 2689 arms）仍红，R2 掏空 Sema handler＋去 hook 仍红，R3 回退 print_zir 触发 exhaustiveness 构建失败（tags 仍在，不能单撤）。回退到 `d4ba5650`＋`--full` 即绿，实为改动所致，但全部 diff 已逐行审过、无邻行误伤。实现保存在本地分支 `wip-drain-crash`（含完整 z_lower 接线，未 push）；二分现场在 `wip-drain-bisect`。后续继续二分（Zcu／Zir 骨架），勿用宿主 zig 编译器。
+     **（2026-09-18 收尾 ✓）**：现场分支 `wip-drain-{bisect,crash,snapshot}`（`c7286f3a` ✓ / `b1a82582` ✓）
+     已按用户裁定 **远端 + 本地一并删除** ✓（仅保留 `master` ✓）；item 18 至此**只作历史线索保留** ✓ ——
+     其结论（“纯 tag 成员增量即崩” ✓、缓存与序号位移假说双双排除 ✓）与二分结果均在本段 ✓，
+     ⇒ 分支删除**不丢任何线索** ✓（他日重跑按 `docs/sessions/2026-09-17-cancel-drain-namespace-scan-crash.md` 重现 ✓）。
      **只读复查（2026-09-13，未 checkout）**：分支仅 `c7286f3a` 一个 WIP 提交（6 文件 321+/55-），基于 `d4ba5650`；
      `wip-drain-snapshot` 同点。逐行核对**布局/发射面**暂未发现账目错位：① `Zir.zig` 的 `Data` 映射
      `.z_defer_drain = .z_defer_drain`（RHS 是 Data 字段名，与上游 `.extended = .extended` 同型）且
