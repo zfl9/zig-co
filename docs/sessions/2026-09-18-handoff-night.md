@@ -90,6 +90,8 @@
 6. **切片 ②**（`tests/taggedunion-local-cross.zig` ✗）需 A/B/C 拍板 ✗（前置 = `7405`"survey 必须有顶层 ret" ✓）。
 7. 杂项 ✓：F2/F5 ✓、F② 回退健康测量 ✓、`Zir.Inst.Tag` 布局纳入 ZIR 缓存键 ✓（防"改 `Zir.zig` 忘清缓存" ✗）。
 8. **收尾口径** ✓：如需 ⇒ 同步 `docs/zpass-final.md` 第 4 章与路线图 C1 行 ✓。
+9. **术语表锚点清理** ✓（新 ✓）：跑 `python3 work/tools/check-glossary-anchors.py` ✓（当前 anchors=97 / stale=24 ✓）
+   ⇒ 逐条换现名或标“已退役” ✓ ⇒ 归零后升格为**门** ✓（细节与已知映射见台账同名条 ✓）。
 
 ## 6. 本会话踩到/确认的坑 ✓（都值得记住 ✓）
 

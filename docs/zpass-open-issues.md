@@ -243,6 +243,18 @@
     修法 = 重新生成（`python3 work/tools/gen-shape-matrix.py gen` ✓）⇒ 矩阵 156/156 ✓。
     **此后清点重命名影响面一律用文件系统级 grep** ✓（`grep -rl --exclude-dir=.git …` ✓）。
   * **验收 ✓**：全量 Debug **485/485** ✓、reject **42/42** + 四关 ✓、矩阵 **156/156** ✓（重建后二进制 `34176474…` ✓）。
+* **术语表锚点核对工具落地 ✓（2026-09-18 深夜 ✓）**：新增 `work/tools/check-glossary-anchors.py` ✓ —— 抽出
+  `docs/zpass-glossary.md` 里所有反引号 token ✓，剔除决策/切片编号（C1/L2d ✓）与 DSL 记号（R_cond ✓），
+  对 5 个源文件（`z_lower.zig`/`Zcu.zig`/`Air.zig`/`Sema.zig`/`lib/std/ztask.zig` ✓）按词边界核对 ✓，
+  **空则 rc=0、有 stale 则 rc=1** ✓（docstring 已写四条盲区 ✓，与 `dead-decl-scan.py` 同规 ✓）。
+  **首轮实测：anchors=97 / stale=24** ✗ —— 全是本周及更早重构的沉积 ✗（`plant` 旧路 4 个 ✓、loop-fast 2 个 ✓、
+  comp 装配期的 join/sink/rsel/cont/done/exit 标号 6 个 ✓、改名类 9 个（`frame_ty_of`/`frame_types`/
+  `zEarlyExitOf`/`resume_id_of`/`segAt`/`spillSlot`/`spill_edges`/`zDropFrameKeys`/`zYieldMatOf` ✓）、
+  以及**故意保留**的 `ztask_meta`（本轮改名史 ✓ ⇒ 应加白名单 ✓））。
+  **下一步（未做 ✗，深夜不仓促改表 ✓以免引入新错误陈述 ✗）**：逐条换到现名 ✓（已知映射：`z_frame_ty_of` /
+  `z_fn_task_types` ✓、`FrameLayout.appendSpill` / `flatCfgSpillAnalyze` ✓、`earlyRetOf` ✓、
+  `FlatPlan` / `done_id` / `exit_id` / `plan.cont_label` ✓；plant 与 loop-fast 标为**已退役** ✓），
+  完成后重跑本工具 ⇒ 归零即可升格为**门** ✓。
   * 水线 ✓：Debug **485/485** ✓ + ReleaseFast **485/485** ✓、reject 42/42 ✓ + 三关 ✓、矩阵 156/156 ✓
     （全量 485 = 原 484 + 新钉 ✓）。
 
