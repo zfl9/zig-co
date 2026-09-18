@@ -173,3 +173,57 @@ tests **483/483** ✓、形状矩阵 **156/156** ✓、reject **42/42** ✓（�
 
 ⇒ 一句话 ✓：**“等 callee”靠的不是 Sema 同步等待 ✓，而是 lowering 在需要 frame 类型时驱动它的体分析 ✓；
 而那一刻调用者已经被记为分析成功 ✓，所以失败只能变成“跳过 + 残留” ✓，不会变成“调用者失败” ✓。**
+
+## 11. 这个调用安全吗？（用户追问 ✓）—— 是的，但站点有两处卫生缺陷 ✗
+
+### 11.1 是的：上游标准行为 ✓，且 port 守住了契约 ✓
+
+* **上游自己的用法 ✓**：`Sema.zig:36046` `try pt.ensureFuncBodyUpToDate(orig_func_index);` ✓ —— 同样是“在自己的分析里等另一个函数的体” ✓；
+  另有 `Compilation.zig:5147`（工作队列的 `analyze_func` 任务 ✓）、`z_lower.zig:1125`（port 另一处 ✓）。
+* **其明文契约 ✓**：`Zcu/PerThread.zig:1898` 的文档注释：
+  *“Assumes that `comp.mutex` is **NOT** locked. It will be locked by this function where necessary.”* ✓
+  ⇒ 所以 port 调用前**先 `unlock()`** ✓ 并靠 `defer lock()` 收尾 ✓ —— 这是**按契约办的必需动作** ✓，不是随意写的 ✗。
+* **其他配合也到位 ✓**：`z_expand_active` 挡“自己/互相 spawn”的递归 ✓（否则
+  `assert(!zcu.analysis_in_progress.contains(anal_unit))` 会炸 ✗）；`expandSpawnOne` 头部的 R5 约定
+  （“decode 只读 / synthesis 才 append ✓；跨 append 的 slice 必重取 ✓”——注释里还附了一个真实旧 bug：
+  *“the v6 case: splice reading freed memory writes garbage bodies”* ✓）。
+* **失败是可接住的错误 ✓**：它用 `error.AnalysisFail`（而不是断言 ✗）⇒ `catch` 是正当用法 ✓。
+
+⇒ **结论**：把它当作“上游指定的、等待 callee 分析完毕”的 API 来用 ✓ **正确 ✓**；
+唯一“非上游规定”的部分是**失败后的语义**（port 选“跳过 + 残留” ✓，而不是 `try` 让调用者失败 ✗）—— 那是 port 的设计选择 ✓。
+
+### 11.2 但该站点有两处缺陷 ✗（读码即可确定 ✓）
+
+```zig
+        zcu.comp.mutex.unlock();
+        defer zcu.comp.mutex.lock();                                            // (a) 只在离开 blk 时执行
+        pt.ensureFuncBodyUpToDate(interned_index) catch return spawnSkip(...);   // (b) 失败路径直接 return
+        _ = zcu.z_expand_active.swapRemove(interned_index);                     // (c) 此处仍无锁 ✗
+        if (zcu.z_frame_ty_of.get(...)) ...                                     // (d) 读取也无锁 ✗
+```
+
+* **(b) 守卫条目泄漏 ✗**：失败路径 `return` 绕过了 `swapRemove` ✓ ⇒ `z_expand_active` 里**永久残留**该子函数 ✓
+  ⇒ 同一编译内**后续**对它的 spawn 会被误判为“already being expanded” ✗ ⇒ 额外跳过 + 额外残留 TODO ✗。
+  （当前只在“编译本来就要失败”时发生 ✓ 影响小 ✓，但这是**确定性**的泄漏 ✓，不是推测 ✓。）
+* **(c)(d) 无锁访问共享映射 ✗**：`defer lock()` 只在离开 `blk` 时触发 ✓ ⇒ 等完之后对
+  `z_expand_active` / `z_frame_ty_of` 的**写与读都在无锁状态下**发生 ✗；而其他线程可能正在同一映射上操作 ✓
+  （别的函数的 spawn 展开 ✓）⇒ 数据竞争 ✗。
+  注：`defer zcu.comp.mutex.lock();` 与开头的 `defer zcu.comp.mutex.unlock();` 在离开时为 LIFO
+  （先 lock 再 unlock ✓）⇒ 净效果恰好是“整个尾巴都没锁” ✓ ⇒ 该 `defer lock()` 是**无效的** ✗。
+
+### 11.3 提案 ✓（请拍板 ✓）
+
+```zig
+        zcu.comp.mutex.unlock();
+        pt.ensureFuncBodyUpToDate(interned_index) catch {
+            zcu.comp.mutex.lock();
+            _ = zcu.z_expand_active.swapRemove(interned_index);   // 不再泄漏 ✓
+            return spawnSkip("pt.ensureFuncBodyUpToDate(interned_index)");
+        };
+        zcu.comp.mutex.lock();                                     // 等完立刻重新持锁 ✓
+        _ = zcu.z_expand_active.swapRemove(interned_index);
+```
+
+（同时删除那句无效的 `defer zcu.comp.mutex.lock();` ✓；开头那对 lock/unlock 保持不动 ✓。）
+⇒ 一次同时消除**守卫泄漏** ✓ 与**无锁竞争** ✓，不改变任何成功路径的语义 ✓。
+**未做** ✗（涉及并发纪律 ✓）—— 待用户拍板 ✓。
