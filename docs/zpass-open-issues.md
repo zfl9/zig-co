@@ -105,7 +105,16 @@
   `discard of error capture; omit it instead` ✓ ⇒ **正规写法是省略捕获** ✓：`catch { ... }` / `catch blk: { ... }` ✓。
 * **转正 4 个 pin（2026-09-18 ✓）**：`tests/cancel-try-chain.zig` ✓（链上两级探测都被取消切断 ✓）、
   `tests/zcall-catch-comp-callee.zig` ✓（catch × comp 被调者 ✓）、`tests/zcall-try-comp-callee.zig` ✓（try × comp 被调者 ✓）、
-  `tests/zcall-catch-omit-capture.zig` ✓（省略捕获的合规写法 ✓）。水线更新：tests **466/466** ✓（+7 pin ✓）、
+  `tests/zcall-catch-omit-capture.zig` ✓（省略捕获的合规写法 ✓）。
+* **落地（2026-09-18 ✓）：`z_call` 限定名/方法语法（A 组缺口 ✓ 已闭合）**：
+  * `Call.Flags` 新增 `is_z_call` ✓（`args_len` 由 `u27` 收窄为 `u26` ✓，布局仍 32 位 ✓）；
+  * AstGen 不再拒 `.field_access` ✓，改发带该位的 `.field_call` ✓ —— 标签不变（`Call` 载荷放不下 receiver ✓、
+    `FieldCall` 才带 `obj_ptr`/方法提升 ✓），因此**不新增 ZIR 标签** ✓、不动 `Data`/`FieldEnum` 锁步 ✓；
+  * Sema：`zirZCall` 的尾巴抽为共享 `zCallExpand` ✓；新增 `zirZFieldCall`（`fieldCallBind` 区分
+    命名空间限定与方法 ✓，receiver 作 `bound_arg` ✓ 并计入 marker 的 `args_len` ✓）；
+  * 证据 ✓：`tests/zcall-method-syntax.zig` ✓（41+1+10=52 ✓）；reject **41/41** ✓（42→41 ✓，拒因随 guard 退役 ✓）；
+    `guards=29 covered=24 gaps=0 allowlisted=5` ✓、`audit 0 findings` ✓、锁步 PASS ✓；tests **481/481** ✓、矩阵 **156/156** ✓。
+  * 待确认 ✗：spec 是否补一句“callee 可为限定名/方法语法（receiver 作首个实参）”✓（提案待批 ✓）。水线更新：tests **466/466** ✓（+7 pin ✓）、
   矩阵 156/156 ✓、reject 37/37 + `gaps=0` + `audit 0 findings` ✓。
   详见 `docs/sessions/2026-09-17-cancel-drain-landing.md` ✓。
 * **现状（2026-09-17 凌晨 ✓ **通宵清池 ✓**）**：池子 **3 → 1** ✓ —— `labeled-block-break-zcall` ✓、

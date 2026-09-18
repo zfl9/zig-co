@@ -10343,6 +10343,7 @@ fn callExpr(
                 .obj_ptr = callee_field.obj_ptr,
                 .field_name_start = callee_field.field_name_start,
                 .flags = .{
+                    .is_z_call = direct_tag == .@"z_call",
                     .pop_error_return_trace = !propagate_error_trace,
                     .packed_modifier = @intCast(@intFromEnum(modifier)),
                     .args_len = @intCast(call.ast.params.len),
@@ -10435,8 +10436,10 @@ fn zEmitSiteDrain(gz: *GenZir, scope: *Scope) InnerError!void {
 /// z-pass: `z_call callee(args)`. The Ast is a single-node wrapper (.@"z_call"{node = inner call}),
 /// and ZIR reuses the Call payload layout with the tag changed to `.@"z_call"` (Sema only marks;
 /// z_lower expands).
-/// The inner call must be an ordinary direct call (method syntax is not supported yet and will be
-/// relaxed at the Sema stage).
+/// The callee may also be field syntax (`ns.helper(v)`, `self.child(v)`). AstGen cannot tell a
+/// namespace-qualified function from a method -- that depends on the resolved function's first
+/// parameter, which is Sema's business -- so such a call is emitted as a `.field_call` carrying
+/// `is_z_call`, because the `Call` payload that `z_call` reuses has no room for a receiver.
 fn zCallExpr(
     gz: *GenZir,
     scope: *Scope,
@@ -10450,9 +10453,6 @@ fn zCallExpr(
     const full = tree.fullCall(&buf, inner) orelse {
         return astgen.failNode(inner, "z_call operand must be a function call", .{});
     };
-    if (tree.nodeTag(full.ast.fn_expr) == .field_access) {
-        return astgen.failNode(inner, "z_call with method call syntax is not supported yet", .{});
-    }
     // z-pass: registers the compositor (must be inside a z_fn; the mixing/empty checks live at the
     // fnDeclInner tail).
     try zNoteCall(gz.astgen, node);

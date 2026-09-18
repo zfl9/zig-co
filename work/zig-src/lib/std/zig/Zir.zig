@@ -3113,11 +3113,17 @@ pub const Inst = struct {
         pub const Flags = packed struct {
             /// std.builtin.CallModifier in packed form
             pub const PackedModifier = u3;
-            pub const PackedArgsLen = u27;
+            /// One bit short of the natural width: the z-pass `is_z_call` bit shares this layout,
+            /// which `.call`, `.field_call` and the `z_call` instruction all use as their flags.
+            pub const PackedArgsLen = u26;
 
             packed_modifier: PackedModifier,
             ensure_result_used: bool = false,
             pop_error_return_trace: bool,
+            /// z-pass: this call came from `z_call` field syntax. The tag stays `.field_call`
+            /// because that payload shape is what carries the receiver, and Sema turns such a
+            /// site into a z_call instead of an ordinary call.
+            is_z_call: bool = false,
             args_len: PackedArgsLen,
 
             comptime {

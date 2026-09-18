@@ -153,10 +153,18 @@ B4 正是这条口径的风险面 ✓。
     “命名空间限定”与“方法调用” ✓ ⇒ 两个形状一起被挡 ✗。
   * **今日绕法** ✓：先绑定再调（`const f = ns.helper; z_call f(v);` ✓）即为绿 ✓；方法调用的**实参**
     是 z_call 本来就行 ✓（`tests/method-callarg-zcall.zig` ✓）。
-  * **修法方向** ✓：门在**形状层**放行到 Sema ✓ —— 那里 `Callee.field` **已经**做 receiver 提升 ✓
-    （既有注释即此意 ✓）。落地时同步：拒因注解 ✓、把 `rej-zcall-method-syntax.zig` 转正为 `tests/` pin ✓
-    （或留一条更窄的拒因 ✓）、并补形状矩阵（限定名 / 方法 / z_call 作实参 / 混合 ✓）。
-  * **依赖与优先级** ✓：归 A 组（已定性待实现 ✓）；与 C1（按需 spill）**无依赖** ✓，可穿插落地 ✓。
+  * **修法方向（本条原判不完整 ✗，实际落地见下）** ✓：只放行**形状层**不够 ✗ —— `callExpr` 的 `.field`
+    分支固定发射 `.field_call` 标签 ✓，而 `Call` 与 `FieldCall` 是**两种载荷** ✓（后者才装得下 receiver ✓，
+    且 receiver 的 lvalue→指针提升只在它上面 ✓）。
+  * **落地（2026-09-18 ✓）**：① `Call.Flags` 增 `is_z_call` 位 ✓（`args_len` 由 `u27` 收窄为 `u26` ✓，
+    布局仍 32 位 ✓ —— 三个使用者共享同一 flags ✓）；② AstGen 不再拒 `.field_access` ✓，改发**带位**
+    的 `.field_call` ✓（标签不变 ⇒ 不新增 ZIR 标签 ✓、不动两表锁步 ✓）；③ Sema 把 `zirZCall` 的
+    尾巴抽成共享 `zCallExpand` ✓，新增 `zirZFieldCall`（`fieldCallBind` 区分限定名/方法 ✓，
+    receiver 作 `bound_arg` ✓ 并计入 marker 的 `args_len` ✓）。
+  * **证据** ✓：`tests/zcall-method-syntax.zig` ✓（限定名 `ns.helper` ✓、真方法 `c.bump`（`*Counter` receiver ✓）、
+    先绑定旧绕法 ✓ ⇒ 41+1+10=52 ✓）；`rej-zcall-method-syntax.zig` 已删 ✓ ⇒ reject 42→**41** ✓，
+    guard coverage 30/25→**29/24**（该 guard 本身退役 ✓，gaps=0 ✓）；tests **481/481** ✓、矩阵 **156/156** ✓。
+  * **依赖与优先级** ✓：已结项 ✓；与 C1 无依赖 ✓。
 
 > 注：上节原编号与家机侧“## 7. 勘误”撞号 ✗，此处已改为 §8 ✓（只改编号，不动其内容 ✓）。
 

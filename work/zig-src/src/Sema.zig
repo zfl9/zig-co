@@ -6806,6 +6806,9 @@ fn zirCall(
         .field => Zir.Inst.FieldCall,
     };
     const extra = sema.code.extraData(ExtraType, inst_data.payload_index);
+    // z-pass: field syntax can spell a z_call site. The tag stays `.field_call` because only that
+    // payload carries the receiver, so the z_call-ness travels in the flags.
+    if (kind == .field and extra.data.flags.is_z_call) return sema.zirZFieldCall(block, inst);
     const args_len = extra.data.flags.args_len;
 
     const modifier: std.builtin.CallModifier = @enumFromInt(extra.data.flags.packed_modifier);
@@ -7361,6 +7364,177 @@ fn zCallReaches(zcu: *const Zcu, gpa: Allocator, from: InternPool.Index, target:
     return false;
 }
 
+/// z-pass: the shared body of a `z_call` site, for both callee forms. The caller has resolved the
+/// callee to a z_fn and described its arguments; this records the call edge, emits the inner actor
+/// call, cuts it out of the block flow, and leaves the outer marker as the user-visible value.
+const ZCallSite = struct {
+    block: *Block,
+    inst: Zir.Inst.Index,
+    func: Air.Inst.Ref,
+    func_ty: Type,
+    callee_src: LazySrcLoc,
+    call_src: LazySrcLoc,
+    args_len: u32,
+    ensure_result_used: bool,
+    /// `any_arg_is_error` may point at a local of the caller's frame; `analyzeCall` runs inside
+    /// this call, so that frame is still live.
+    args_info: CallArgsInfo,
+};
+
+fn zCallExpand(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
+    const tracy = trace(@src());
+    defer tracy.end();
+
+    const block = site.block;
+    const pt = sema.pt;
+    const zcu = pt.zcu;
+    const func = site.func;
+    const args_len = site.args_len;
+    const args_info = site.args_info;
+
+    // z-pass: a z_fn that z_calls itself (directly or through other z_fns) would make the
+    // synthesized frame embed its own frame. Diagnose the cycle at this call site.
+    if (try sema.resolveValue(func)) |callee_val| {
+        switch (zcu.intern_pool.indexToKey(callee_val.toIntern())) {
+            .func => try zCallRecordEdge(sema, block, site.callee_src, callee_val.toIntern()),
+            else => {},
+        }
+    }
+
+    // AstGen ensures that a call instruction is always preceded by a dbg_stmt instruction.
+    const call_dbg_node: Zir.Inst.Index = @enumFromInt(@intFromEnum(site.inst) - 1);
+    const call_start: usize = block.instructions.items.len;
+    const inner_call = try sema.analyzeCall(block, func, site.func_ty, site.callee_src, site.call_src, .auto, false, args_info, call_dbg_node, .@"z_call");
+    // User return R (FuncType already rewritten to ActorRet). Resolved from the
+    // analyzed inner call so generic instances hit their own registration (the
+    // template ref would miss for poison-R shapes); R feeds the marker below.
+    const user_ret_ty = try sema.zUserRetTyOfInnerCall(block, site.callee_src, inner_call, func);
+
+    const inner_idx = inner_call.toIndexAllowNone() orelse
+        return sema.fail(block, site.call_src, "z_call inner call must be an instruction", .{});
+    // Cut the inner actor call out of the block flow; users see only the outer marker.
+    // The argument-evaluation prefix [call_start, inner_pos) STAYS in the flow: the z-pass
+    // re-emits the station and needs the sources of computed arguments (constants and .arg
+    // params carry none). The cut is by list POSITION, not by AIR index: dropped instructions
+    // leave abandoned AIR slots behind, so positions and indices drift apart and slicing at
+    // an index would expose uninitialized list entries. Port note: analyzeCall only appends,
+    // so the interval is contiguous and the prefix holds the arg derivation; shrinking the
+    // length leaves the backing store intact, so the outer marker and the AIR refs it
+    // captures stay valid; and each ZIR call body is analyzed once, so nothing revisits the
+    // dropped call.
+    var inner_pos: usize = call_start;
+    while (inner_pos < block.instructions.items.len) : (inner_pos += 1) {
+        if (block.instructions.items[inner_pos] == inner_idx) break;
+    }
+    // Reused call instruction outside the interval: no prefix to preserve, drop it all.
+    if (inner_pos == block.instructions.items.len) inner_pos = call_start;
+    block.instructions.items.len = inner_pos;
+
+    // outer `.z_call` marker: R type (user return); payload = Call{args_len} + trailing
+    // inner `.call` ref (L2a; callee + args all live on inner, the marker owns no
+    // duplicates). Method syntax contributes one extra argument: the receiver, which
+    // analyzeCall prepends from `args_info`'s bound arg and the station must copy like any
+    // other.
+    const bound_args: u32 = switch (args_info) {
+        .zir_call => |call| @intFromBool(call.bound_arg != .none),
+        else => 0,
+    };
+    try sema.air_extra.ensureUnusedCapacity(sema.gpa, @typeInfo(Air.Call).@"struct".fields.len + 1);
+    const marker_payload = sema.addExtraAssumeCapacity(Air.Call{
+        .args_len = @intCast(args_len + z_hidden_param_count + bound_args),
+    });
+    sema.air_extra.appendAssumeCapacity(@as(u32, @intFromEnum(inner_idx)));
+    const marker = try block.addInst(.{
+        .tag = .@"z_call",
+        .data = .{ .ty_pl = .{
+            .ty = Air.internedToRef(user_ret_ty.toIntern()),
+            .payload = marker_payload,
+        } },
+    });
+    // User-level discard checks (R type; same semantics as ordinary calls'
+    // ensure_result_used).
+    if (site.ensure_result_used) try sema.ensureResultUsed(block, user_ret_ty, site.call_src);
+    // z-pass: drain association anchor (the next drain marker belongs to this site).
+    sema.z_last_zcall = marker;
+    sema.z_last_zcall_func = sema.func_index;
+    return marker;
+}
+
+/// z-pass: `z_call obj.field(args)` -- the same site as `zirZCall`, reached through field syntax.
+/// AstGen emits these as a `.field_call` with `is_z_call` set, because deciding whether the written
+/// callee is a namespace-qualified function or a method needs the resolved function's first
+/// parameter, and only Sema has that. `fieldCallBind` reports which of the two it is; that decides
+/// the arity check and whether the receiver becomes the first argument.
+fn zirZFieldCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
+    const tracy = trace(@src());
+    defer tracy.end();
+
+    const pt = sema.pt;
+    const zcu = pt.zcu;
+    const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
+    const callee_src = block.src(.{ .node_offset_call_func = inst_data.src_node });
+    const call_src = block.nodeOffset(inst_data.src_node);
+    const extra = sema.code.extraData(Zir.Inst.FieldCall, inst_data.payload_index);
+    const args_len = extra.data.flags.args_len;
+    const ensure_result_used = extra.data.flags.ensure_result_used;
+
+    if (block.isComptime()) {
+        return sema.fail(block, call_src, "z_call cannot be used in comptime blocks", .{});
+    }
+
+    const object_ptr = try sema.resolveInst(extra.data.obj_ptr);
+    const field_name = try zcu.intern_pool.getOrPutString(
+        sema.gpa,
+        pt.tid,
+        sema.code.nullTerminatedString(extra.data.field_name_start),
+        .no_embedded_nulls,
+    );
+    const field_name_src = block.src(.{ .node_offset_field_name = inst_data.src_node });
+    const callee = try sema.fieldCallBind(block, callee_src, object_ptr, field_name, field_name_src);
+    const func: Air.Inst.Ref = switch (callee) {
+        .direct => |func_inst| func_inst,
+        .method => |method| method.func_inst,
+    };
+
+    const callee_ty = sema.typeOf(func);
+    // Mirrors zirCall's field path, which counts a consumed receiver as an argument and tells
+    // checkCallArgumentCount so (a namespace-qualified function with no receiver stays accepted).
+    const total_args = args_len + @intFromBool(callee == .method);
+    const func_ty = try sema.checkCallArgumentCount(block, func, callee_src, callee_ty, total_args + z_hidden_param_count, callee == .method);
+    if (!func_ty.isZFn(zcu)) {
+        return sema.fail(block, callee_src, "z_call callee must be a z_fn", .{});
+    }
+
+    // Inner actor call: same framing as zirZCall (ensure_result_used=false, the inner result is
+    // cut off and the outer marker bears the user-level checks).
+    var input_is_error = false;
+    const args_info: CallArgsInfo = .{ .zir_call = .{
+        .bound_arg = switch (callee) {
+            .direct => .none,
+            .method => |method| method.arg0_inst,
+        },
+        .bound_arg_src = callee_src,
+        .call_inst = inst,
+        .call_node_offset = inst_data.src_node,
+        .num_args = args_len,
+        .trailing_undefs = z_hidden_param_count,
+        .args_body = @ptrCast(sema.code.extra[extra.end..]),
+        .any_arg_is_error = &input_is_error,
+    } };
+
+    return sema.zCallExpand(.{
+        .block = block,
+        .inst = inst,
+        .func = func,
+        .func_ty = func_ty,
+        .callee_src = callee_src,
+        .call_src = call_src,
+        .args_len = args_len,
+        .ensure_result_used = ensure_result_used,
+        .args_info = args_info,
+    });
+}
+
 fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const tracy = trace(@src());
     defer tracy.end();
@@ -7398,14 +7572,6 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     if (!func_ty.isZFn(zcu)) {
         return sema.fail(block, callee_src, "z_call callee must be a z_fn", .{});
     }
-    // z-pass: a z_fn that z_calls itself (directly or through other z_fns) would make the
-    // synthesized frame embed its own frame. Diagnose the cycle at this call site.
-    if (try sema.resolveValue(func)) |callee_val| {
-        switch (zcu.intern_pool.indexToKey(callee_val.toIntern())) {
-            .func => try zCallRecordEdge(sema, block, callee_src, callee_val.toIntern()),
-            else => {},
-        }
-    }
     // Inner actor call: ordinary call semantics (operation=.z_call exempts the z_fn
     // rejection), returning ActorRet. ensure_result_used=false: the inner result is cut
     // off; user-level discard checks are borne by the outer marker (the marker's R
@@ -7422,57 +7588,17 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
         .any_arg_is_error = &input_is_error,
     } };
 
-    // AstGen ensures that a call instruction is always preceded by a dbg_stmt instruction.
-    const call_dbg_node: Zir.Inst.Index = @enumFromInt(@intFromEnum(inst) - 1);
-    const call_start: usize = block.instructions.items.len;
-    const inner_call = try sema.analyzeCall(block, func, func_ty, callee_src, call_src, .auto, false, args_info, call_dbg_node, .@"z_call");
-    // User return R (FuncType already rewritten to ActorRet). Resolved from the
-    // analyzed inner call so generic instances hit their own registration (the
-    // template ref would miss for poison-R shapes); R feeds the marker below.
-    const user_ret_ty = try sema.zUserRetTyOfInnerCall(block, callee_src, inner_call, func);
-
-    const inner_idx = inner_call.toIndexAllowNone() orelse
-        return sema.fail(block, call_src, "z_call inner call must be an instruction", .{});
-    // Cut the inner actor call out of the block flow; users see only the outer marker.
-    // The argument-evaluation prefix [call_start, inner_pos) STAYS in the flow: the z-pass
-    // re-emits the station and needs the sources of computed arguments (constants and .arg
-    // params carry none). The cut is by list POSITION, not by AIR index: dropped instructions
-    // leave abandoned AIR slots behind, so positions and indices drift apart and slicing at
-    // an index would expose uninitialized list entries. Port note: analyzeCall only appends,
-    // so the interval is contiguous and the prefix holds the arg derivation; shrinking the
-    // length leaves the backing store intact, so the outer marker and the AIR refs it
-    // captures stay valid; and each ZIR call body is analyzed once, so nothing revisits the
-    // dropped call.
-    var inner_pos: usize = call_start;
-    while (inner_pos < block.instructions.items.len) : (inner_pos += 1) {
-        if (block.instructions.items[inner_pos] == inner_idx) break;
-    }
-    // Reused call instruction outside the interval: no prefix to preserve, drop it all.
-    if (inner_pos == block.instructions.items.len) inner_pos = call_start;
-    block.instructions.items.len = inner_pos;
-
-    // outer `.z_call` marker: R type (user return); payload = Call{args_len} + trailing
-    // inner `.call` ref (L2a; callee + args all live on inner, the marker owns no
-    // duplicates).
-    try sema.air_extra.ensureUnusedCapacity(sema.gpa, @typeInfo(Air.Call).@"struct".fields.len + 1);
-    const marker_payload = sema.addExtraAssumeCapacity(Air.Call{
-        .args_len = @intCast(args_len + z_hidden_param_count),
+    return sema.zCallExpand(.{
+        .block = block,
+        .inst = inst,
+        .func = func,
+        .func_ty = func_ty,
+        .callee_src = callee_src,
+        .call_src = call_src,
+        .args_len = args_len,
+        .ensure_result_used = ensure_result_used,
+        .args_info = args_info,
     });
-    sema.air_extra.appendAssumeCapacity(@as(u32, @intFromEnum(inner_idx)));
-    const marker = try block.addInst(.{
-        .tag = .@"z_call",
-        .data = .{ .ty_pl = .{
-            .ty = Air.internedToRef(user_ret_ty.toIntern()),
-            .payload = marker_payload,
-        } },
-    });
-    // User-level discard checks (R type; same semantics as ordinary calls'
-    // ensure_result_used).
-    if (ensure_result_used) try sema.ensureResultUsed(block, user_ret_ty, call_src);
-    // z-pass: drain association anchor (the next drain marker belongs to this site).
-    sema.z_last_zcall = marker;
-    sema.z_last_zcall_func = sema.func_index;
-    return marker;
 }
 /// z-pass: `@spawn(alloc, f, args)` -> z_spawn marker (type `!*@Task()`). Design: Sema
 /// co-emits the inner `.z_call` (reusing arg checks / generic instantiation / body
