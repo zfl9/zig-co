@@ -17,10 +17,9 @@ import sys
 from pathlib import Path
 
 LINE_RE = re.compile(
-    r"flat cfg frame bytes: pc=(\d+) params=(\d+) vars=(\d+) child=(\d+)"
-    r" carriers=(\d+) spill=(\d+) total=(\d+)"
+    r"flat cfg frame bytes: pc=(\d+) params=(\d+) vars=(\d+) child=(\d+) spill=(\d+) total=(\d+)"
 )
-GROUPS = ("pc", "params", "vars", "child", "carriers", "spill")
+GROUPS = ("pc", "params", "vars", "child", "spill")
 
 
 def newest_log_dir() -> Path:

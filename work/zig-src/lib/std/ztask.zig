@@ -3,8 +3,9 @@
 //! `@Task()` is synthesized by Sema instantiating this file's `Task` generic per the
 //! root `ztask_meta`. See `docs/sessions/2026-09-04-z-semantics-spec.md` section 2.
 //! Single shape only: only `*@Task()` (erased); no value types, no variants.
-//! root frame memory trails after `@Task()` (`@spawn` total allocation =
-//! `@sizeOf(@Task()) + frame_size`).
+//! root frame memory trails after `@Task()`: `@spawn` allocates `frame_off(f) + frame_size(f)`,
+//! where `frame_off(f)` is `@sizeOf(@Task())` rounded up to the frame's alignment (the padding
+//! keeps every frame slot naturally aligned).
 
 /// Template from which the compiler synthesizes `@Task()`. All params instantiated by
 /// Sema from `ztask_meta` (default void/struct{}):

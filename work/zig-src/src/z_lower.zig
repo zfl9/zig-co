@@ -119,7 +119,7 @@ fn setTag(sema: *Sema, inst: Air.Inst.Index, tag: Air.Inst.Tag) void {
     sema.air_instructions.items(.tag)[@intFromEnum(inst)] = tag;
 }
 
-/// Store a fresh extra payload offset into a container inst. The carrier follows the
+/// Store a fresh extra payload offset into a container inst. The payload field depends on the
 /// tag (ty_pl for block/loop, pl_op for cond_br/try) - one place encoding that mapping.
 fn setPayload(sema: *Sema, inst: Air.Inst.Index, payload: u32) void {
     const data_ptr = dataPtrOf(sema, inst);
@@ -483,14 +483,21 @@ fn verifyBody(
 
 /// Frame layout builder. A frame is a tuple whose field order is the contract every body kind
 /// shares: the program counter first, the user parameters next, then the variable slots, the
-/// child union, the carrier slots and finally the spill-like slots (cond-station result,
-/// val-spills, loop crossings). Callers hand in the slot sets, so a layout stays a pure
-/// function of those sets instead of tracking the shape of the body that asked for it.
+/// child union and finally the spill-like slots (cond-station result, val-spills, loop crossings).
+/// Callers hand in the slot sets, so a layout stays a pure function of those sets instead of
+/// tracking the shape of the body that asked for it.
 ///
 /// Role discipline: appends must follow the canonical group order above; a group may be
 /// absent but the order never moves backwards (debug-checked). The accessors below answer
 /// the group positions, so the `+1/+2/+3` slot arithmetic lives here once instead of at
 /// every construction site.
+///
+/// Order rationale: `pc` stays field 0 and the parameters stay fields `1..n` because the station
+/// addresses them by position (`1 + arg_pos`), so those two are pinned; the groups after them are
+/// reached through recorded field indices, so their order is free and only follows the order in
+/// which the producers finish (locals and result slots from the walk, then the child union, then
+/// the spill analysis). The pass's own parking slots sit last so that everything the program can
+/// name -- locals, station and yield results, the child frame -- keeps a stable low region.
 const FrameLayout = struct {
     types: std.ArrayListUnmanaged(InternPool.Index) = .empty,
     values: std.ArrayListUnmanaged(InternPool.Index) = .empty,
@@ -501,14 +508,12 @@ const FrameLayout = struct {
     param_count: u32 = 0,
     var_start: u32 = 0,
     child_start: u32 = 0,
-    carrier_start: u32 = 0,
     spill_start: u32 = 0,
     has_vars: bool = false,
     has_child: bool = false,
-    has_carriers: bool = false,
     has_spill_like: bool = false,
     // Highest group rank appended so far (pc = 0, params = 1, vars = 2, child = 3,
-    // carriers = 4, spill-like = 5); later appends must not move backwards.
+    // spill-like = 4); later appends must not move backwards.
     stage: u8 = 0,
 
     fn deinit(self: *FrameLayout, gpa: std.mem.Allocator) void {
@@ -568,24 +573,8 @@ const FrameLayout = struct {
         return self.appendSlot(gpa, ty);
     }
 
-    fn appendCarriers(
-        self: *FrameLayout,
-        gpa: std.mem.Allocator,
-        frame_ty: InternPool.Index,
-        task_ty: InternPool.Index,
-        result_ty: InternPool.Index,
-    ) !void {
-        self.advance(4);
-        std.debug.assert(!self.has_carriers);
-        self.carrier_start = @intCast(self.types.items.len);
-        self.has_carriers = true;
-        _ = try self.appendSlot(gpa, frame_ty);
-        _ = try self.appendSlot(gpa, task_ty);
-        _ = try self.appendSlot(gpa, result_ty);
-    }
-
     fn appendSpillLike(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !u32 {
-        self.advance(5);
+        self.advance(4);
         if (!self.has_spill_like) {
             self.spill_start = @intCast(self.types.items.len);
             self.has_spill_like = true;
@@ -603,31 +592,6 @@ const FrameLayout = struct {
     fn childSlot(self: *const FrameLayout) u32 {
         std.debug.assert(self.has_child);
         return self.child_start;
-    }
-
-    fn carrierBase(self: *const FrameLayout) u32 {
-        std.debug.assert(self.has_carriers);
-        return self.carrier_start;
-    }
-
-    fn carrierFrame(self: *const FrameLayout) u32 {
-        return self.carrierBase();
-    }
-
-    fn carrierTask(self: *const FrameLayout) u32 {
-        return self.carrierBase() + 1;
-    }
-
-    fn carrierResult(self: *const FrameLayout) u32 {
-        return self.carrierBase() + 2;
-    }
-
-    /// First spill-like slot. When the caller appended none, the base is the position
-    /// right after the carriers (a base nothing reads: no slot, no reader).
-    fn spillBase(self: *const FrameLayout) u32 {
-        if (self.has_spill_like) return self.spill_start;
-        std.debug.assert(self.has_carriers);
-        return self.carrier_start + 3;
     }
 
     /// Close the layout into the frame tuple type. Field indices stay valid afterwards.
@@ -1148,7 +1112,7 @@ fn decodeStationSite(
 /// after label0) + wrap container splice (new loop payload = [leading block, dbg, setup,
 /// Resume 1 label, re-derive, call, cmp, cond_br{then:[store pc + jump EXIT], else:[tail code,
 /// repeat]}] - resume 1 sits after setup, resume goes straight past the leading block/setup) +
-/// tail DONE/EXIT twin tails. Frame layout = {pc, params.., var slot, child, carriersx3}.
+/// tail DONE/EXIT twin tails. Frame layout = {pc, params.., var slots, child, spill-like slots}.
 /// Key laws: (1) values used inside the loop like field_ptr must be defined in the entry zone
 // (before dispatch) - definitions after dispatch don't dominate resume 1 which resume jumps
 
@@ -5579,7 +5543,6 @@ fn flatCfgEmitPlan(
             .{ .start = frame.pc_end, .present = true }, // params
             .{ .start = frame.varBase(), .present = frame.has_vars }, // vars
             .{ .start = frame.child_start, .present = frame.has_child }, // child
-            .{ .start = frame.carrier_start, .present = frame.has_carriers }, // carriers
             .{ .start = frame.spill_start, .present = frame.has_spill_like }, // spill-like
         };
         var sizes = [_]u64{0} ** group_bounds.len;
@@ -5596,8 +5559,8 @@ fn flatCfgEmitPlan(
                 sizes[group_index] += try Type.fromInterned(field).abiSizeSema(pt);
             }
         }
-        log.debug("flat cfg frame bytes: pc={d} params={d} vars={d} child={d} carriers={d} spill={d} total={d}", .{
-            sizes[0], sizes[1], sizes[2], sizes[3], sizes[4], sizes[5], try frame_ty.abiSizeSema(pt),
+        log.debug("flat cfg frame bytes: pc={d} params={d} vars={d} child={d} spill={d} total={d}", .{
+            sizes[0], sizes[1], sizes[2], sizes[3], sizes[4], try frame_ty.abiSizeSema(pt),
         });
     }
     const frame_ptr_ref = Air.internedToRef((try naturalPtrType(pt, frame_ty)).toIntern());

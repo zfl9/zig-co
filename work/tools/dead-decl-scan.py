@@ -17,6 +17,12 @@ are its own recursive calls is reported dead while the names it uses look alive 
 `loadTailRefOk` was that case, and deleting it also removed `FindWalker`, `isAnyDbgDecoration` and
 `isDbgDecoration`. Trace the users of every reported name before deleting it, and let the compiler
 confirm the set afterwards: the build, not the scan, is what proves a deletion safe.
+
+Second known limit: only top-level declarations are scanned. Declarations inside a container (a
+struct's methods and fields) are invisible even when nothing calls them -- the deleted
+`FrameLayout.appendCarriers` and its four `carrier*` accessors were exactly that, and the scan kept
+reporting `dead (0)` while they sat unused. Check container bodies by hand (`grep` the name) when a
+container loses a feature.
 """
 
 import argparse
