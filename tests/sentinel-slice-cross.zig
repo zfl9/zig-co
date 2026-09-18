@@ -1,7 +1,7 @@
 const std = @import("std");
 // A sentinel slice field ([:0]const u8) across a suspend: len plus element reads.
 // Expect: 144 (5*8+104).
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };

@@ -5,7 +5,7 @@ const std = @import("std");
 // "discard of error capture; omit it instead". Both diagnostics come from upstream Sema, so this is a
 // language rule and not a zpass restriction.
 // Hand-computed: maybe(77) returns error.Deep, so the arm runs once and produces 0.
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = void;
     pub const ResumeArg = struct {};
 };

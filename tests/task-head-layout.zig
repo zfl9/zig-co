@@ -17,7 +17,7 @@ const std = @import("std");
 // The layout that *is* load-bearing is the declaration index of each reserved field, which the
 // z-pass constants in src/z_lower.zig name. That half is guarded by the behavioral suite (spawn,
 // drive, cancel, reclaim) and by the shape checks the pass runs on the task type, not by this file.
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = void;
     pub const ResumeArg = struct {};
 };

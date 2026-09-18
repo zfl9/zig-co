@@ -1,7 +1,7 @@
 // [V77] ArrayListUnmanaged append across a suspend (root-cause fix): one append before and one
 // after the yield. The root cause is the same as container-readonly -- the V77 z_store_index fix.
 const std = @import("std");
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = error{OutOfMemory}!u32;
     pub const ResumeArg = struct {};
 };

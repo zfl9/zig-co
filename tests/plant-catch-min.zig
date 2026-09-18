@@ -2,7 +2,7 @@
 // cond/block, no try_body).
 // Expect: PASS, RUN=0 (v=5 -> a=10 -> 11; v=0 -> a=0 -> 1).
 const std = @import("std");
-pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
+pub const ztask_traits = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
 var g: u32 = 0;
 
 fn fallible(v: u32) !u32 {

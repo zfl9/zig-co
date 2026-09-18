@@ -2,7 +2,7 @@
 // sum(1..18)=171.
 
 const std = @import("std");
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = u64;
     pub const ResumeArg = struct {};
 };

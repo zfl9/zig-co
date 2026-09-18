@@ -3,7 +3,7 @@
 // rather than a formal parameter: the child frame's argument slot is what carries it to the call
 // on the far side of the continuation label. Expect sum(2*{1,2,3,4}) = 20.
 const std = @import("std");
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };

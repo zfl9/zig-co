@@ -11,7 +11,7 @@
 // Expected end state: the normal 42 (only the runtime path enters the frame after pruning).
 // Next step: capture the panic stack and compare it with p06/p10/p12 to see whether the crash site matches.
 const std = @import("std");
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };

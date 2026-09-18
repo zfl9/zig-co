@@ -1,5 +1,5 @@
 const std = @import("std");
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     // The unit's root type: @spawn requires the target's return type to equal this exactly.
     pub const ResultType = anyerror![]u8;
     pub const ResumeArg = struct {};

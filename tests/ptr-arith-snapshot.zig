@@ -12,7 +12,7 @@ const std = @import("std");
 // roots, judges it a stack root (the task frame is writable) and, with a user write present, rejects it.
 // It once silently produced 9009: v was refreshed at the boundary (reading the post-write 9 instead
 // of the snapshot 7).
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };

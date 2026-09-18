@@ -8,7 +8,7 @@
 // booked in docs/zpass-open-issues.md item 21; the workaround is to spell the error set out.
 // Tentative NYI pin (promote on implementation), not a by-design guard.
 const std = @import("std");
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     // Unit-scoped meta admits one root type (r1's shape here); the []u8 instantiation
     // keeps its signature and its spawn pins the gate (nothing deleted).
     pub const ResultType = error{Failed}!u32;

@@ -78,8 +78,9 @@
 
 1. ✅ **已完成（2026-09-18 深夜 ✓）**：pass 按字段名解析 Task 字段 ✓ —— 见 `docs/zpass-open-issues.md` 末条 ✓
    （`TaskHead.resolve` ✓、形状检查 ✓、变体序证明 ✓、`_2/_3` 字面量退役 ✓、钉子实测触发 ✓、两侧注释 ✓）。
-2. **`ztask_meta` → `ztask_traits` 全仓改名** ✓（498 文件 ✗ ⇒ 走 `rename-identifiers.py` ✓；查找点 `Sema.zig:7104` ✓；
-   文档定调“traits = C++ traits-class 义、无行为” ✓；双模式全量验收 ✓）。
+2. ✅ **已完成（2026-09-18 深夜 ✓）**：`ztask_meta` → `ztask_traits` 全仓改名 ✓ —— `tests/`+`tests-reject/`
+   **499 文件** ✓ + `ztask.zig` ✓ + `Sema.zig`（关键字字符串 ✓）+ **两个工具** ✓（`gen-shape-matrix.py` 模板 ✗ 不改会让
+   矩阵全废 ✓、`check-spawn-meta.py` ✓）+ 现行档 ✓；历史档留旧名 ✗（详见台账同名条 ✓）。
 3. **ABI 视图收敛（方案 2 ✓）**：`Type` 层新增 Actor ABI 三元组视图 ✓ + 收敛 `llvm.zig` 4 处窄化补丁 ✓
    （`:2632 z_start` ✓、`:12948 z_skip` ✓、`:9808-9818 is_user_arg+undef` ✓、`:1540-1547 z_total_args` ✓）；
    **不碰 `FuncType.param_types`** ✗（与泛型实例身份共用字段 ✓）。低风险 ✓、收益 = 删补丁 ✓。

@@ -1,7 +1,7 @@
 //! z coroutine runtime task header type (z-pass new architecture).
 //!
 //! `@Task()` is synthesized by Sema instantiating this file's `Task` generic per the
-//! root `ztask_meta`. See `docs/sessions/2026-09-04-z-semantics-spec.md` section 2.
+//! root `ztask_traits`. See `docs/sessions/2026-09-04-z-semantics-spec.md` section 2.
 //! Single shape only: only `*@Task()` (erased); no value types, no variants.
 //! root frame memory trails after `@Task()`: `@spawn` allocates `frame_off(f) + frame_size(f)`,
 //! where `frame_off(f)` is `@sizeOf(@Task())` rounded up to the frame's alignment (the padding
@@ -10,11 +10,11 @@
 //! hand its bytes back.
 
 /// Template from which the compiler synthesizes `@Task()`. All params instantiated by
-/// Sema from `ztask_meta` (default void/struct{}):
-/// * `UserData`: the `ztask_meta` body itself (empty struct when undeclared); it lands in the
+/// Sema from `ztask_traits` (default void/struct{}):
+/// * `UserData`: the `ztask_traits` body itself (empty struct when undeclared); it lands in the
 ///   head's `userdata` field and user code reads it back as `@task().userdata`
-/// * `ResultType`: `ztask_meta.ResultType` (root result type; spawn target return check)
-/// * `ResumeArg`: `ztask_meta.ResumeArg` (`@yield` return / `@resume` argument)
+/// * `ResultType`: `ztask_traits.ResultType` (root result type; spawn target return check)
+/// * `ResumeArg`: `ztask_traits.ResumeArg` (`@yield` return / `@resume` argument)
 /// z-pass L2a: spawn allocation helper (Sema emits the call with the size and the alignment
 /// as placeholders, the pass backfills both). Returns an error union (Sema emits the native
 /// try owning the error road; the pass consumes only success values. Plan A: the pass must
@@ -62,7 +62,7 @@ pub fn Task(
         // to place the fields (the pass never reads an offset: it measures the head and stores the
         // frame offset inside it), and `tests/task-head-layout.zig` pins the head's size and
         // alignment as a budget.
-        /// User payload (z-pass reserved, field 0): the whole `ztask_meta` body, reachable from
+        /// User payload (z-pass reserved, field 0): the whole `ztask_traits` body, reachable from
         /// user code as `@task().userdata`. Carried inline rather than through a pointer, so one
         /// allocation holds the head, the payload and the frame.
         userdata: UserData,

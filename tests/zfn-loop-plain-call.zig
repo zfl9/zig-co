@@ -6,7 +6,7 @@
 // loop-head refresh injection. sum = plain(0..2) = 1+2+3 = 6.
 
 const std = @import("std");
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };

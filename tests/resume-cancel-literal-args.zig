@@ -5,7 +5,7 @@
 // arguments (comp forwards without arguments).
 const std = @import("std");
 
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResumeArg = struct {
         fd: u32,
     };

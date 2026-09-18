@@ -2,7 +2,7 @@
 // In AstGen a const inside a z_fn always takes the alloc+store slow path (the is_z_fn flag),
 // which lets it flow into the existing explicit-type local promotion chain and get a frame slot.
 const std = @import("std");
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };

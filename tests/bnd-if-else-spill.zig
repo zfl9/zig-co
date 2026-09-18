@@ -2,7 +2,7 @@
 // arm plus a cross-suspend spill in the suffix).
 // Status (Slice C landed): PASS, RUN=0 (v=5: then passthrough, ret=1006; v=0: else suspends, ret=12).
 const std = @import("std");
-pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
+pub const ztask_traits = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
 
 z_fn leaf(v: u32) u32 {

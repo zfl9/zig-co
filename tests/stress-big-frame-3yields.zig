@@ -1,7 +1,7 @@
 const std = @import("std");
 // A large frame making three suspend round trips -- verifies that a multi-field struct frame
 // persists across segments without loss
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = Big;
     pub const ResumeArg = struct {};
 };

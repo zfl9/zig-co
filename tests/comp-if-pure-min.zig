@@ -3,7 +3,7 @@
 // Expect: PASS (c=true: leaf(1) -> g=1 -> 42; c=false: leaf(10) -> g=10 -> 42).
 // The mixed form (arm station plus tail station / tail pure segment) is 1b-5c, see comp-if-dual-sites-min.
 const std = @import("std");
-pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
+pub const ztask_traits = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
 
 z_fn leaf(v: u32) void {

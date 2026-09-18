@@ -15,7 +15,7 @@
 | `@task()` | 无 | `() -> *@Task()`，任意 z_fn 内拿当前 task（canceling 检查） | §1 R3 |
 | `z_fn` 纯度 | 可混 z_call＋@yield | compositor（仅 z_call）／leaf（仅 @yield）二选一；**混用拒、无 z 元素拒** | §1 §1.1 |
 | 结果观测 | resume 返回值 | `switch (t.state)`：`.yielded`／`.done => \|v\|`／`.canceled` | §1 §2 |
-| meta | 无 | 文件顶 `pub const ztask_meta = struct { ResultType; ResumeArg; }`；缺省全 void | getZTaskInfo |
+| meta | 无 | 文件顶 `pub const ztask_traits = struct { ResultType; ResumeArg; }`；缺省全 void | getZTaskInfo |
 | defer/errdefer 内 suspend | 允许 | **窄拒**（`@yield inside defer or errdefer`） | zpass-final §2 §6 |
 | resume 已终态 task | 未定义行为待定 | UB（unreachable；Debug panic） | §1 §4 |
 
@@ -37,7 +37,7 @@ z-pass 是"in 方向"（resume 注入 arg，yield 取回；结果走 `.done` pay
 
 ## 3. 施工顺序与验收
 
-- M0：本计划＋`ztask_meta` 模板行（本文件即 M0 交付）。
+- M0：本计划＋`ztask_traits` 模板行（本文件即 M0 交付）。
 - M1a：A1 机械批（脚本改＋逐文件 review＋run-tests 差量验收）。
 - M1b：A2 值流重写批（配 `switch (t.state)` 驱动范式，见 `comp-loop-call-min`）。
 - M2：B/C/D 结构批（含 2 例挪 tests-reject；`rej-zcall-plain-callee` 已是先例）。
@@ -51,7 +51,7 @@ z-pass 是"in 方向"（resume 注入 arg，yield 取回；结果走 `.done` pay
 
 ```zig
 // 顶：每个迁移文件必显式声明（即使全 void；单式惯例，grep 可验）
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };

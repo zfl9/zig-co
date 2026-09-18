@@ -22,7 +22,7 @@ fn panicHandler(msg: []const u8, ret_addr: ?usize) noreturn {
     std.process.exit(0);
 }
 
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };

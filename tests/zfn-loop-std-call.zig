@@ -5,7 +5,7 @@
 // The result is asserted: the pilot original only printed it (see docs/zpass-open-issues.md 4.4).
 
 const std = @import("std");
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = usize;
     pub const ResumeArg = struct {};
 };

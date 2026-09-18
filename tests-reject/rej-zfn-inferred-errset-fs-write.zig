@@ -7,7 +7,7 @@
 
 const std = @import("std");
 
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     // The spawn agrees with the inferred return type's payload; the explicit form of this same
     // unit (anyerror!void) is green in tests/zfn-fs-write.zig.
     pub const ResultType = anyerror!void;

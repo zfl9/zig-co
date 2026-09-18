@@ -17,7 +17,7 @@
 ## 0. 当前水位
 
 > **范围纪律（2026-09-14，用户明确 ✓）**：本轮工作**只优化 `z_lower.zig` 内部实现**（帧统一 / 发射器统一 /
-> 扁平化 / 判定与发射分离 ✓），**不是重构或推翻 `zpass-final.md` 的语义** ✗；actor ABI、`ztask_meta`、
+> 扁平化 / 判定与发射分离 ✓），**不是重构或推翻 `zpass-final.md` 的语义** ✗；actor ABI、`ztask_traits`、
 > `ResultType`/`ResumeArg`、两原语与禁 mix 规则、以及既有测试期望**一律不动** ✓。
 > 判据是“**行为等价的实现更简单**” ✓。见 `docs/unified-frame-and-lowering.md` §0.1 ✓。
 
@@ -222,8 +222,18 @@
     3. 档清扫 ✓：`ztask.zig` 头注 ✓、`docs/zpass-final.md` ✓、`docs/sessions/2026-09-04-z-semantics-spec.md` ✓
        及其它会话档 ✓（当前口径档直接改 ✓，历史档加注 ✓）；
     4. 验收 ✓：**双模式全量**（`tests/` ✓）+ reject 42 ✓ + 三关 ✓ + 矩阵 156 ✓。
-  * **顺序建议** ✓：**先做按名解析字段**（上一条 ✓：小改动 ✓、高收益 ✓、与改名无交互 ✓），再做全仓改名 ✓
-    （大 diff ✓，单独提交 ✓）。
+  * **已落地 ✓（2026-09-18 深夜 ✓）**：`tests/` + `tests-reject/` **499 用例文件** ✓ + `work/zig-src/lib/std/ztask.zig`（6 处 ✓）
+    + `work/zig-src/src/Sema.zig`（关键字字符串 + 注释 ✓）+ **两个工具** ✓（`gen-shape-matrix.py` 的模板 ✗ 不改会让
+    矩阵源全废 ✓、`check-spawn-meta.py` 文档串 ✓）+ 现行档 ✓（`zpass-final.md` ✓、`zpass-test-migration.md` ✓、
+    `unified-frame-and-lowering.md` ✓、本档 ✓）；**历史档 10 个保留旧名** ✗（如实记录当时状态 ✓，不再改 ✗）。
+    全部走 `rename-identifiers.py` ✓（逐文件 ✓，含 `--allow-undeclared` ✓；**未用 `sed -i`** ✓）。
+  * ⚠️ **清点方法教训 ✓（本轮踩中 ✓）**：`git grep` **只覆盖 tracked 文件** ✗ ⇒ 漏掉了 gitignore 的**生成物**
+    `tests-gen/**`（每个用例源文件里都硬编码了旧声明 ✗）⇒ 首轮矩阵 **156 例全红** ✓。症状很值钱 ✓：
+    `@spawn target must return ResultType 'void'` ✓ —— 因为 Sema 按**新名**查找落空 ⇒ **静默回落默认值**（`ResultType = void` ✗），
+    也就是说“名字打错”不会报错而是静默降级 ✗✗（与 `ztask_traits` 缺省的正常场景同形 ✓）。
+    修法 = 重新生成（`python3 work/tools/gen-shape-matrix.py gen` ✓）⇒ 矩阵 156/156 ✓。
+    **此后清点重命名影响面一律用文件系统级 grep** ✓（`grep -rl --exclude-dir=.git …` ✓）。
+  * **验收 ✓**：全量 Debug **485/485** ✓、reject **42/42** + 四关 ✓、矩阵 **156/156** ✓（重建后二进制 `34176474…` ✓）。
   * 水线 ✓：Debug **485/485** ✓ + ReleaseFast **485/485** ✓、reject 42/42 ✓ + 三关 ✓、矩阵 156/156 ✓
     （全量 485 = 原 484 + 新钉 ✓）。
 

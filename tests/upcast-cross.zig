@@ -11,7 +11,7 @@
 // the guard reject and no longer silently take the old value.
 // Expect: 402 (200*2+2).
 const std = @import("std");
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };

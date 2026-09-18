@@ -5,7 +5,7 @@
 //   - after @resume completes, main unwraps rt.result (the error union) with if/else
 const std = @import("std");
 
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = anyerror!u32;
     pub const ResumeArg = struct {};
 };

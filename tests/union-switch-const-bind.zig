@@ -6,7 +6,7 @@
 // read the switch extra as a Block; this round a unified zWalkInstSubtree walks it.
 const std = @import("std");
 // Expect: 6.
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };

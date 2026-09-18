@@ -2,7 +2,7 @@ const std = @import("std");
 // [Replay-recompute survey A6] plain call: const v = g(x); x written to 5 afterwards (g is pure).
 // Semantics expect 2 (the V73 call-collection path should land in a value slot); recompute or a
 // collection miss gives 10 or a REJECT.
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };

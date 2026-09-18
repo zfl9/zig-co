@@ -2,7 +2,7 @@
 // struct method Wrap(u32).get() across a suspend -> symtab assert crash. The pure form of the generic-method
 // collection gap -- the first choice for fix verification.
 const std = @import("std");
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };

@@ -5,7 +5,7 @@
 // see the shape, because a defer body is analyzed first at depth 0 and re-analyzed only at the
 // exit point.
 const std = @import("std");
-pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
+pub const ztask_traits = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
 
 z_fn helper(v: u32) void {

@@ -5,7 +5,7 @@
 // in cancel-basic.zig; reading `state.done` here would name an inactive union field, which is
 // what the original assertion did while this shape was still rejected at compile time.
 const std = @import("std");
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };

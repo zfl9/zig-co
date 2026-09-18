@@ -5,7 +5,7 @@
 // docs/zpass-open-issues.md item 21 (the `@Task(R)` type is needed at declaration time, the
 // inferred error set resolves only after the body). Tentative NYI pin, not a by-design guard.
 const std = @import("std");
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     // Unit-scoped meta admits one root type (r1's !u32 shape here); the i32
     // instantiation keeps its signature and its spawn pins the gate (nothing deleted).
     pub const ResultType = error{}!u32;

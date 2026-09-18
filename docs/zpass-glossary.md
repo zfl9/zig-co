@@ -29,6 +29,8 @@
 | early-exit | 首站单提前退出块（entry 求值 select(cond,DONE,S_1)） | `zEarlyExitOf` |
 | carrier | 首次进入一次性写入帧的跨重驱值（re-drive 经 dispatch 直跳 resume 段读旧值） | comp 装配 prologue 注释 |
 | twin tails | EXIT/DONE 双尾（ret.yielded / ret.done 出口对） | `assertLowered` 附近 |
+| ztask_traits（旧名 `ztask_meta`，2026-09-18 更名） | 源语声明钩子（root 里声明）：**只声明类型**（`ResultType`/`ResumeArg` + 运行时载荷字段；取 C++ traits-class 义，无行为）；结构体本体内联进 `Task.userdata` | `Sema.getZTaskInfo` |
+| 任务头按名寻址 | pass 不信任声明位置：按**字段名**解析 `entry`/`frame_off`/`alloc_size`/`state`/`canceling`，与 `z_task_field_*` 常量比对，校验类型形状，并证明 state 变体序；不符即**响亮拒降** | `TaskHead.resolve` |
 
 ## 帧 / 值流
 

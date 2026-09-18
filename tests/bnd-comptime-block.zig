@@ -3,7 +3,7 @@
 // Conclusion (2026-09-05 run): PASS (no runtime residue from the comptime block; hand-computed
 // value confirmed).
 const std = @import("std");
-pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
+pub const ztask_traits = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
 
 z_fn leaf(v: u32) void {

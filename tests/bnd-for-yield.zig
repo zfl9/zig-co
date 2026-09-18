@@ -2,7 +2,7 @@
 // Expect (flatten status quo): REJECT (for/loop lands in the deny-list, whole-function TODO).
 // Target (keep-body): PASS, RUN=0 (done payload == 10, hand-computed, pending run verification).
 const std = @import("std");
-pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
+pub const ztask_traits = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
 
 z_fn leaf(v: u32) void {

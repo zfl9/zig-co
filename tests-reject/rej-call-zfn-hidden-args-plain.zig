@@ -4,7 +4,7 @@
 // zirCall runs before the arity check, so the argument count never matters here.
 const std = @import("std");
 
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };

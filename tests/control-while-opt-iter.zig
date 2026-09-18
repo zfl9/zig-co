@@ -3,7 +3,7 @@
 // station argument is then a value defined in the previous segment. Expect 5 hops (0->1->2->3->4,
 // then the null branch).
 const std = @import("std");
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };

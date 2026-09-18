@@ -2,7 +2,7 @@
 // "[7] worker status=14" = 20 characters.
 
 const std = @import("std");
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = usize;
     pub const ResumeArg = struct {};
 };

@@ -4,7 +4,7 @@ const std = @import("std");
 // (it may crash, read garbage or
 // happen to work -- either way a semantic decision is needed: reject it, or document the lifetime).
 
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = []u32;
     pub const ResumeArg = struct {};
 };

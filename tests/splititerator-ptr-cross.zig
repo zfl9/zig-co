@@ -3,7 +3,7 @@
 // field_call(next), whose return type comes from fieldCallRetTy) plus a frame-slot load derivation
 // exemption (is_frame_derived) now yields 16.
 const std = @import("std");
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };

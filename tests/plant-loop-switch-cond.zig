@@ -3,7 +3,7 @@
 // Goal: gather evidence on whether Sema emits loop_switch_br (has_any_continues requires the switch
 // to be a direct loop operand).
 const std = @import("std");
-pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
+pub const ztask_traits = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
 
 z_fn leaf(k: u32) u32 {
     var i: u32 = 0;

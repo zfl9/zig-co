@@ -3,7 +3,7 @@
 // Status (Slice B landed): PASS, RUN=0 (v=5: x=6, g=6 -> yield -> 12; v=0: no suspend, passthrough
 // 2, empty-else arm).
 const std = @import("std");
-pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
+pub const ztask_traits = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
 
 z_fn leaf(v: u32) u32 {

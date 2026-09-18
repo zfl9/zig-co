@@ -12,7 +12,7 @@
 // during replay plus memory-form suspend stores). The assertion below reflects the dual role:
 // leaf(7) via @spawn (70) + leaf(4) via z_call (40) + 1 = 111.
 const std = @import("std");
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = error{OutOfMemory}!u32;
     pub const ResumeArg = struct {};
 };

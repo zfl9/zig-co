@@ -4,7 +4,7 @@
 // done payload == 7 (hand-computed value confirmed by the run). This behavior must hold at
 // keep-body rewrite time (a regression anchor).
 const std = @import("std");
-pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
+pub const ztask_traits = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
 
 const Pt = struct { x: u32, y: u32 };

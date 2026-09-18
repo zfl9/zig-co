@@ -5,7 +5,7 @@
 // through the resume-triggered done path); plus a liveness z_depth regression pin.
 const std = @import("std");
 
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };

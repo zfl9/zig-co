@@ -2,7 +2,7 @@ const std = @import("std");
 // V72 graduated: a z_fn returns a struct value (a composite return value across a suspend) -- a
 // local Pair crosses the suspend
 // and its field values are assembled correctly for the return; main destructures and asserts.
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = Pair;
     pub const ResumeArg = struct {};
 };

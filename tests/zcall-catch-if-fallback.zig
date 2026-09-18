@@ -6,7 +6,7 @@
 // Expect: link succeeds, RUN=0; worker(77): maybe(77) = error.TooBig -> v = 111 -> 112.
 const std = @import("std");
 
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };

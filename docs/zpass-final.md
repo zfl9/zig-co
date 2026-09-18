@@ -80,7 +80,10 @@ z_fn name(params) T { body }
 #### 1.3 root 声明（可选）
 ```zig
 // root.zig（无声明则全缺省）
-pub const ztask_meta = struct {
+// 声明钩子：名字取 C++ 的 traits-class 义 —— **只声明类型/常量，不含行为**（不是 Rust trait，没有方法）；
+// 结构体本体作为运行时载荷内联进 @Task()。旧名 ztask_meta 于 2026-09-18 更名。
+// 声明序仅供阅读（实际偏移由自动布局决定）；pass 按**字段名**解析并校验索引与类型（`z_lower.zig` 的 `TaskHead.resolve`）。
+pub const ztask_traits = struct {
     pub const ResultType = u32;                       // spawn 目标返回检查
     pub const ResumeArg = struct { fd: i32, ev: u32 }; // @yield 返回 / @resume 参数
     timer: ?Timer = null,  // ... 任意运行时 TCB 字段（可插拔）
@@ -91,7 +94,7 @@ pub const ztask_meta = struct {
 
 ```zig
 @Task() = struct {
-    meta: ztask_meta or struct{},   // 可插拔 TCB
+    userdata: ztask_traits or struct{},   // 可插拔 TCB（内联；用户读 @task().userdata）
     canceling: bool,                // 隐藏位（用户不可直写）
     state: union(enum) {
         running,                    // 执行中（瞬态）
@@ -101,7 +104,8 @@ pub const ztask_meta = struct {
         canceled,                   // 终态（done/canceled 互斥）
     },
     entry: *const fn (*anyopaque, *anyopaque, ?*anyopaque) ActorRet, // 保留（§3 决策，见 §2 补丁）
-    frame_off: usize,  // 保留（帧起始偏移：仅 @spawn 写入、drive 侧读取；见下方“帧对齐”条）
+    frame_off: u32,    // 保留（帧起始偏移：仅 @spawn 写入、drive 侧读取）
+    alloc_size: u32,   // 保留（整块分配长度：Allocator.free 收 slice，必须知道长度）  // 保留（帧起始偏移：仅 @spawn 写入、drive 侧读取；见下方“帧对齐”条）
 };
 ```
 - **唯一形态**：只有 `*@Task()`（擦除），无值类型、无 @Task(T)/@Task(f) 变体

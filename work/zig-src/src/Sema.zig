@@ -7101,13 +7101,13 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
     const ip = &zcu.intern_pool;
     const file_scope = block.getFileScope(zcu);
 
-    const str_meta = try ip.getOrPutString(gpa, pt.tid, "ztask_meta", .no_embedded_nulls);
+    const str_meta = try ip.getOrPutString(gpa, pt.tid, "ztask_traits", .no_embedded_nulls);
     const str_result = try ip.getOrPutString(gpa, pt.tid, "ResultType", .no_embedded_nulls);
     const str_resume = try ip.getOrPutString(gpa, pt.tid, "ResumeArg", .no_embedded_nulls);
     const str_ztask = try ip.getOrPutString(gpa, pt.tid, "ztask", .no_embedded_nulls);
     const str_task = try ip.getOrPutString(gpa, pt.tid, "Task", .no_embedded_nulls);
 
-    // root ztask_meta (defaults: no TCB, result/resume params all void).
+    // root ztask_traits (defaults: no TCB, result/resume params all void).
     const root_file = (pt.doImport(file_scope, "root") catch {
         return sema.fail(block, src, "z feature requires compilation root", .{});
     }).file;

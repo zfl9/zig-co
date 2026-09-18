@@ -11,7 +11,7 @@
 // ("z_fn cannot mix z_call and @yield") would fire first and hide the recursion path.
 const std = @import("std");
 
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };

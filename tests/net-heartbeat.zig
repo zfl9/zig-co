@@ -6,7 +6,7 @@
 // cooperative termination via a flag.
 const std = @import("std");
 
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = void;
     pub const ResumeArg = struct {};
 };

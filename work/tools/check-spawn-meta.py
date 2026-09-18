@@ -3,7 +3,7 @@
 
 Spec 1.3 requires the spawn target's user return type to equal the unit's ResultType exactly
 (Sema compares interned types, so no coercion is admitted), and the default when a file declares
-no `ztask_meta.ResultType` is `void`. A case that spawns a target with a different return type
+no `ztask_traits.ResultType` is `void`. A case that spawns a target with a different return type
 can never compile, which has already happened twice: once when a revert rewrote a worker's
 signature to a narrower error set, once when a migration added a single-root-type meta to a case
 that drives several instantiations.

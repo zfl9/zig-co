@@ -4,7 +4,7 @@ const std = @import("std");
 // through a defer. The error set is spelled out (`anyerror`) because an inferred error set on a
 // z_fn is a documented limitation (pinned by tests-reject/rej-zfn-fs-write.zig), and the spawn
 // signatures must agree on one root result type per file.
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = anyerror!void;
     pub const ResumeArg = struct {};
 };

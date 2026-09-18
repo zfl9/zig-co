@@ -2,7 +2,7 @@
 // outside the container result block.
 // Expect: PASS, RUN=0 (k=1 -> resume(41) -> v=41 -> 42; k=2 -> v=0 -> 1).
 const std = @import("std");
-pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
+pub const ztask_traits = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
 
 z_fn leaf(k: u32) u32 {
     const v = switch (k) {

@@ -5,7 +5,7 @@
 // Expect: link succeeds, RUN=0; the caller returns (5 + 7) == 12.
 const std = @import("std");
 
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };

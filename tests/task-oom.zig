@@ -19,7 +19,7 @@ var failing_vtable: std.mem.Allocator.VTable = .{
 };
 var failing_alloc: std.mem.Allocator = .{ .ptr = &null_ctx, .vtable = &failing_vtable };
 
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };

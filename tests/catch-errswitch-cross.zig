@@ -2,7 +2,7 @@
 // chosen prong is read after the suspend, so both the unwrapped payload and the arm's own
 // unreachable tail have to survive the resume edge. Expect 100 + 12 = 112.
 const std = @import("std");
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };

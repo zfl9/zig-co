@@ -2,7 +2,7 @@
 // the resume edge, and the payload of the struct arm is wider than a word, so the frame slot has
 // to carry the whole union. Expect 11 + 12 = 23.
 const std = @import("std");
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };

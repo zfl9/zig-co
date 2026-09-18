@@ -197,7 +197,7 @@ CASE_TEMPLATE = """// shape-matrix: scenario={scenario} profile={profile} family
 {decl}
 const std = @import("std");
 
-pub const ztask_meta = struct {{
+pub const ztask_traits = struct {{
     pub const ResultType = {rt};
     pub const ResumeArg = struct {{}};
 }};

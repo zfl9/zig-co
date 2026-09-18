@@ -1,7 +1,7 @@
 // The task pointer is read out of a struct field, so the driver cannot see the spawn
 // expression at all: the actor identity rides in the task value (the entry).
 const std = @import("std");
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };

@@ -10,7 +10,7 @@
 // initialization write for a crossing write to x's slot. A bare stack-local root still dangles
 // across segments and is rejected.
 const std = @import("std");
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };

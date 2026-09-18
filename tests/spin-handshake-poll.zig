@@ -1,7 +1,7 @@
 // Promoted from the G2 inbox: the producer publishes and then suspends (spec 1.1 wants a z
 // element) and returns the unit's u32 shape, so the handshake keeps its subject.
 const std = @import("std");
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };

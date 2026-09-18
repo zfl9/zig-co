@@ -5,7 +5,7 @@
 // both tags, so the scanner does infer it: the shuffle result takes a frame slot like any other
 // value and the post-suspend read sees the right lane. Expect: 40 (mask {3,2,1,0} selects v[3]).
 const std = @import("std");
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };

@@ -5,7 +5,7 @@
 // Not a wrong value -- it blows up earlier than a wrong value.
 // Expected end state: the normal 2.
 const std = @import("std");
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };

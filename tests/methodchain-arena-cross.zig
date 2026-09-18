@@ -3,7 +3,7 @@
 // promotes method-chain intermediates, field_call)
 // plus generic method ret_ty instantiation (zGenericMethodRetTy) now yields 42.
 const std = @import("std");
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = error{OutOfMemory}!u32;
     pub const ResumeArg = struct {};
 };

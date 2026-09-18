@@ -5,7 +5,7 @@
 // done payload == 21 (hand-computed value confirmed by the run). At keep-body split time a use-free
 // point must still be split (for the suspend alone).
 const std = @import("std");
-pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
+pub const ztask_traits = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
 
 z_fn child(v: u32) u32 {

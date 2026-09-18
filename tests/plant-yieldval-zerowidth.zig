@@ -2,7 +2,7 @@
 // Expect: PASS, RUN=0 (resume(.{}) -> done).
 const std = @import("std");
 const U = struct {};
-pub const ztask_meta = struct { pub const ResultType = U; pub const ResumeArg = U; };
+pub const ztask_traits = struct { pub const ResultType = U; pub const ResumeArg = U; };
 
 z_fn leaf() U {
     const v = @yield();

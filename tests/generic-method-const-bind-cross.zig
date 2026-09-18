@@ -6,7 +6,7 @@
 // proven by p10a); zirStructMethodRetTy ret_ty body evaluation resolves the instance namespace
 // (closure_get reads T from the instance captures).
 const std = @import("std");
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };

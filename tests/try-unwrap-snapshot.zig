@@ -9,7 +9,7 @@ const std = @import("std");
 // V69 once silently produced 9009; V70's dep guard took the Full form (transform shapes including .@"try")
 // plus user-store reverse tagging (excluding framework write-backs), precisely rejecting genuine
 // user writes inside the window.
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = E!u32;
     pub const ResumeArg = struct {};
 };

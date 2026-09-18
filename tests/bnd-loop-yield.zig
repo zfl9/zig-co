@@ -3,7 +3,7 @@
 // Target (keep-body): PASS, RUN=0 (with n=3 done payload == 6, hand-computed, pending run
 // verification; var i/acc go by promotion).
 const std = @import("std");
-pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
+pub const ztask_traits = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
 
 z_fn leaf(v: u32) void {

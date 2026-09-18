@@ -10,7 +10,7 @@
 // Expect: link succeeds, RUN=0.
 const std = @import("std");
 
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResumeArg = struct {};
 };
 

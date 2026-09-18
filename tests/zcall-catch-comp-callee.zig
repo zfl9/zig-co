@@ -4,7 +4,7 @@ const std = @import("std");
 // tests/zcall-catch-if-fallback.zig: a probe over a LEAF callee), so the combination is the point here.
 // Hand-computed: leaf yields then returns 41; comp_child returns 42; nothing fails, so the arm must not
 // run and the root must see 42.
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = void;
     pub const ResumeArg = struct {};
 };

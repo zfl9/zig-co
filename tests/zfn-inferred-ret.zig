@@ -5,7 +5,7 @@
 // and anyerror means "may fail with any error", a stable layout). Asserts both the success and error paths.
 const std = @import("std");
 
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = error{TooBig}!u32;
     pub const ResumeArg = struct {};
 };

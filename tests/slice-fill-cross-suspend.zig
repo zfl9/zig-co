@@ -2,7 +2,7 @@
 // with a z_call: the slice header and the element pointer cross the suspend, and the arm that
 // follows the loop is the leaf's own unreachable tail. Expect 3*7 = 21.
 const std = @import("std");
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };

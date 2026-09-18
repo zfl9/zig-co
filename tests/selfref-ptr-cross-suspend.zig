@@ -4,7 +4,7 @@ const std = @import("std");
 // alloc is itself allocated in a frame slot, so &n takes an in-frame address that stays stable
 // across suspend/replay.
 // Measured: writing n.val=9 after the suspend, n.next.?.val reads back 9 (not the old copy 5).
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };

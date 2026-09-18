@@ -4,7 +4,7 @@
 // time, so the user write of e=7
 // does not pollute the snapshot (the root cause of the errset-merge wrong value 58 vs 42).
 const std = @import("std");
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };

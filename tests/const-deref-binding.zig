@@ -7,7 +7,7 @@
 // must-contain rule masked the capability this case is about.
 // The result is asserted: the pilot original only printed it (see docs/zpass-open-issues.md 4.4).
 const std = @import("std");
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };

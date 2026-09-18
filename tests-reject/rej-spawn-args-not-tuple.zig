@@ -2,7 +2,7 @@
 // The third @spawn operand is the actor argument tuple; a bare value is rejected up front, before
 // the hidden-tail spread and the backfill that builds the frame.
 const std = @import("std");
-pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
+pub const ztask_traits = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 
 z_fn leaf(v: u32) u32 {
     _ = @yield();

@@ -4,7 +4,7 @@
 // and replays fieldCallBind.
 // It also covers F5 struct_init_empty static type inference: var c = C{} is promoted into the frame.
 const std = @import("std");
-pub const ztask_meta = struct {
+pub const ztask_traits = struct {
     pub const ResultType = u32;
     pub const ResumeArg = struct {};
 };

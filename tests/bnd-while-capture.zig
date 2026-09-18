@@ -3,7 +3,7 @@
 // Target (keep-body): PASS, RUN=0 (acc: 5->16->34->60->95->140 -> done payload == 140,
 // hand-computed, pending run verification).
 const std = @import("std");
-pub const ztask_meta = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
+pub const ztask_traits = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
 
 z_fn leaf(v: u32) void {
