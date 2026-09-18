@@ -3751,6 +3751,61 @@ fn flatCfgSpillAnalyze(
     return true;
 }
 
+/// Whether a local may keep its stack home instead of moving into the frame.
+///
+/// Spec chapter 4 asks for exactly this: a local whose accesses never leave the segment that
+/// declares it is free, and the frame only grows for what a suspension can actually reach. Being
+/// wrong in the cheap direction costs frame bytes; being wrong the other way leaves a stack address
+/// a later segment can read, and that is a silent wrong value rather than a loud failure -- so an
+/// address-taken local, or one handed to a call, always moves into the frame. The reason the
+/// conservative side has to be this wide: a pointer published into another local outlives the
+/// segment through that holder, and the holder's later read is a fresh AIR value that mentions
+/// neither the local nor its address.
+fn flatCfgAllocStaysOnStack(
+    sema: *Sema,
+    order_walk: *const FlatOrderWalk,
+    walker: *RefWalker,
+    alloc_inst: Air.Inst.Index,
+) Zcu.SemaError!bool {
+    const alloc_seg = order_walk.seg_of.get(alloc_inst) orelse return false;
+    const inst_count: u32 = @intCast(sema.air_instructions.len);
+    for (0..inst_count) |user_idx| {
+        const user: Air.Inst.Index = @enumFromInt(user_idx);
+        if (user == alloc_inst) continue;
+        const refs = try flatCfgWalkUser(walker, user, .{ .find = alloc_inst });
+        if (!refs.ok) return false;
+        if (!refs.found) continue;
+        const user_seg = order_walk.seg_of.get(user) orelse return false;
+        if (user_seg != alloc_seg) return false;
+        if (!flatCfgAllocUseIsPlainAccess(sema, user, alloc_inst)) return false;
+    }
+    return true;
+}
+
+/// A reference that only reads or writes the local without taking its address: a load, a store
+/// whose destination is the local, or a debug decoration. Everything else -- a derivation, a call
+/// argument, a returned address -- publishes the address, and the conservative side of spec
+/// chapter 4 says to move the local into the frame.
+fn flatCfgAllocUseIsPlainAccess(sema: *const Sema, user: Air.Inst.Index, alloc_inst: Air.Inst.Index) bool {
+    switch (tagOf(sema, user)) {
+        .load,
+        .dbg_var_ptr,
+        .dbg_var_val,
+        => return true,
+        .store,
+        .store_safe,
+        => {
+            // A store's data is { lhs = destination, rhs = stored value }, so writing through the
+            // local is an access while storing the local itself publishes its address.
+            const dest = dataOf(sema, user).bin_op.lhs.toIndexAllowNone() orelse return false;
+            return dest == alloc_inst;
+        },
+        // The atomic family stays outside on purpose: reading its data layout would buy frame bytes
+        // in a shape nobody writes, and the conservative side of spec chapter 4 is to promote.
+        else => return false,
+    }
+}
+
 /// Assign labels by walking the survey in body id order. The emit-order assumption is the
 /// survey's own: bodies are tabled in depth-first AIR order and each body's members are
 /// contiguous, so scanning bodies in id order scans instructions in source order.
@@ -5325,6 +5380,20 @@ fn flatCfgEmitPlan(
         for (value_blocks.items) |inst| {
             const slot = try frame.appendVar(gpa, dataOf(sema, inst).ty_pl.ty.toType().toIntern());
             try block_slot.put(gpa, inst, slot);
+        }
+        // Census for the on-demand promotion tightening (spec chapter 4: a local whose accesses
+        // never leave its segment has no reason to occupy frame space). Every local still moves
+        // into the frame today; counting what the tightening would leave on the stack lets the
+        // change be judged against numbers before it is switched on.
+        {
+            var walker = RefWalker{ .sema = sema };
+            var stack_eligible: u32 = 0;
+            for (alloc_insts.items) |inst| {
+                if (try flatCfgAllocStaysOnStack(sema, &order_walk, &walker, inst)) stack_eligible += 1;
+            }
+            log.debug("flat cfg alloc census: locals={d} stack_eligible={d}", .{
+                alloc_insts.items.len, stack_eligible,
+            });
         }
         for (alloc_insts.items) |inst| {
             const slot = try frame.appendVar(gpa, dataOf(sema, inst).ty.childType(zcu).toIntern());
