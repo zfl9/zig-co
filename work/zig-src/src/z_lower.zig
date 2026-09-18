@@ -1197,9 +1197,9 @@ fn decodeStationSite(
 /// repeat]; vars (top-level allocs) framed, fully self-contained prologue
 /// (casted/field_ptr/base/dispatch/label0) + top-level init store replay (once on first entry
 /// after label0) + wrap container splice (new loop payload = [leading block, dbg, setup,
-/// Resume 1 label, re-derive, call, cmp, cond_br{then:[store pc + jump EXIT], else:[tail code,
+/// Resume 1 label, re-derive, call, cmp, cond_br{then:[store pc + jump yield], else:[tail code,
 /// repeat]}] - resume 1 sits after setup, resume goes straight past the leading block/setup) +
-/// tail DONE/EXIT twin tails. Frame layout = {pc, params, locals, spills, child}.
+/// tail done/yield twin tails. Frame layout = {pc, params, locals, spills, child}.
 /// Key laws: (1) values used inside the loop like field_ptr must be defined in the entry zone
 // (before dispatch) - definitions after dispatch don't dominate resume 1 which resume jumps
 
@@ -1216,9 +1216,9 @@ fn decodeStationSite(
 /// control-flow containers; walker all-ok pre-verified (rewrite section fail-fast, see
 /// below). Emission (flat main body, no wrap): [passthrough]
 /// prologue(casted/pc_ptr/base/param loads) dispatch [label 0] pre setup_1 [label resume_1]
-/// call_1 + cmp + cond{then:[store pc + jump EXIT] else:[segments_1 setup_2 [label resume_2] call_2
-/// + cmp + cond{then:.. else:[.. last-station post + store? + jump DONE]}]} [label DONE,
-/// ret done] [label EXIT, ret yielded]. Re-drive: resume dispatch -> resume_k re-calls child k
+/// call_1 + cmp + cond{then:[store pc + jump yield] else:[segments_1 setup_2 [label resume_2] call_2
+/// + cmp + cond{then:.. else:[.. last-station post + store? + jump done]}]} [label done,
+/// ret done] [label yield, ret yielded]. Re-drive: resume dispatch -> resume_k re-calls child k
 /// (child frame persistent + child-internal dispatch, idempotent); first entry does
 /// setup_1 via 0.
 const ZSite = struct {
@@ -4266,8 +4266,11 @@ const FlatCfgEmitter = struct {
     child_ty: ?Type,
     task_arg_ref: Air.Inst.Ref,
     child_slot: u32,
+    /// Terminal label for a completed actor body (`ActorRet.done`).
     done_id: u32,
-    exit_id: u32,
+    /// Terminal label for a suspended actor body (`ActorRet.yielded`). Named after the variant
+    /// rather than an exit, because the same word has to fit both terminal labels.
+    yield_id: u32,
     /// Label cursor for the continuation that follows a station inside its own body; these
     /// are local to the flat body and never enter the dispatch table.
     next_label: u32,
@@ -4562,7 +4565,7 @@ const FlatCfgEmitter = struct {
         // used. The done road passes the cancel guard first.
         const guard_label = self.next_label;
         self.next_label += 1;
-        try self.body.append(self.gpa, try self.writer.appendZCondBr(cmp.toRef(), self.exit_id, guard_label));
+        try self.body.append(self.gpa, try self.writer.appendZCondBr(cmp.toRef(), self.yield_id, guard_label));
         try self.emitLabel(guard_label);
         // Unconditional on purpose: every station's done road goes through the guard, which is
         // what makes "a body cannot reach its end with the cancel flag set" hold (see the note on
@@ -4710,7 +4713,7 @@ const FlatCfgEmitter = struct {
                     try self.body.appendSlice(self.gpa, &.{ resume_addr, pc_offset, pc_offset32, pc_store });
                     // The park path leaves the body; the values a later segment reads are read
                     // where they are used, on either road.
-                    try self.body.append(self.gpa, try self.writer.appendZBr(self.exit_id));
+                    try self.body.append(self.gpa, try self.writer.appendZBr(self.yield_id));
                     try self.emitLabel(cont_id);
                     if (slot) |slot_index| {
                         if (!try self.emitYieldResumeHead(inst, slot_index)) {
@@ -5947,7 +5950,7 @@ fn flatCfgEmitPlan(
         .task_arg_ref = task_arg.toRef(),
         .child_slot = child_slot,
         .done_id = plan.label_count,
-        .exit_id = plan.label_count + 1,
+        .yield_id = plan.label_count + 1,
         .next_label = plan.label_count + 2,
         .task_ty = task_ty_opt,
         .site_of = &site_of,

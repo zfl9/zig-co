@@ -253,7 +253,7 @@
   以及**故意保留**的 `ztask_meta`（本轮改名史 ✓ ⇒ 应加白名单 ✓））。
   **下一步（未做 ✗，深夜不仓促改表 ✓以免引入新错误陈述 ✗）**：逐条换到现名 ✓（已知映射：`z_frame_ty_of` /
   `z_fn_task_types` ✓、`FrameLayout.appendSpill` / `flatCfgSpillAnalyze` ✓、`earlyRetOf` ✓、
-  `FlatPlan` / `done_id` / `exit_id` / `plan.cont_label` ✓；plant 与 loop-fast 标为**已退役** ✓），
+  `FlatPlan` / `done_id` / `yield_id` / `plan.cont_label` ✓；plant 与 loop-fast 标为**已退役** ✓），
   完成后重跑本工具 ⇒ 归零即可升格为**门** ✓。
 * **杂项批次（2026-09-19 凌晨 ✓）**：
   * **F2 已闭环 ✓（实测 ✓）**：leaf 形状（有 `@yield`、无 `z_call`）里用 `@task()` 现在**有 3 个通过用例** ✓
