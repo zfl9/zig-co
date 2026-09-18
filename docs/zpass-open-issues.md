@@ -145,6 +145,15 @@
   * **新记账（未实施 ✓）**：`FrameLayout.appendCarriers` 及 `carrierBase`/`carrierFrame`/`carrierTask`/
     `carrierResult` **无任何调用点** ✓ ⇒ `carriers` 组从不被追加 ✓（普查中恒为 0 ✓）；
     可清连带：`has_carriers` ✓、`spillBase()` 回退支 ✓、rank 5→4 ✓、`z_lower.zig:1151` 陈旧注释 ✗。
+* **代码卫生清理已落地 ✓（2026-09-18 夜 ✓，`74f73625` + `ed3f5221` ✓，净 −58 行 ✓）**：
+  `carriers` 组**整组删除** ✓（`appendCarriers` + 四个 `carrier*` 访问器 + `carrier_start`/`has_carriers` ✓
+  + 无调用点的 `spillBase` ✓ + rank 5→4 ✓），并修掉三处因它陈旧的注释 ✓（`:122`/`:486`/`:1151` ✓）、
+  `ztask.zig` 头部的陈旧分配公式 ✗⇒`frame_off(f) + frame_size(f)` ✓、帧字节日志列由 6 收成 5 ✓（工具同步 ✓）、
+  `dead-decl-scan.py` 补登**第二盲区** ✓（**不进容器** ⇒ struct 方法看不见 ✓ —— 这正是 `carrierTask` 等一直隐形的原因 ✗）。
+  另：**帧布局顺序已写成注释** ✓（`pc` 必须 0 ✓、`params` 必须 `1..n` ✓ 因站点位置算术 ✓；
+  其余组靠记录索引 ⇒ 顺序自由 ✓，只跟随生产者完成顺序 ✓；pass 自己的 parking 槽放最后 ✓）。
+  水线：tests **484/484** Debug ✓、reject **42/42** ✓ + 三关 ✓、矩阵 **156/156** ✓。
+* **压缩前状态档** ✓：`docs/sessions/2026-09-18-handoff-night.md` ✓（状态/提交链/结论/待拍板/待办/坑/恢复清单 ✓）。
 
 ### 0.2 进行中：统一发射器（flat CFG）
 
