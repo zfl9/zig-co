@@ -199,3 +199,23 @@ B4 正是这条口径的风险面 ✓。
   **新纪律**：见到 `z_call marker reached codegen` 先清同函数的 Sema 错误，再看它 ✗（它是下游症状 ✓）。
 * **【裁定】丢弃错误 = 上游规则 ✓（非 zpass 约束 ✓，非可用性缺口 ✓）**：`_ = err;` ⇒ `error set is discarded` ✓；
   `catch |_|` ⇒ `discard of error capture; omit it instead` ✓ ⇒ 正规写法 = **省略捕获** ✓（`catch { ... }` ✓）。
+
+---
+
+## 12. 更新（2026-09-18 第五轮）
+
+* **新增 pin：`tests/zcall-method-syntax.zig` 补值 receiver** ✓（`z_call c.scaled(2)`，`self: Counter` 按值 ✓）= 限定名 + 指针
+  receiver + 值 receiver + 先绑定旧绕法 ✓，手算 55 ✓；`zcall` 家族 45/45 ✓（`8bf85771` ✓）。
+* **receiver 对 `z_lower` 透明 ✓（已钉）**：Sema 之上就拆完糖 ✓ —— marker 的 `args_len` **只作计数** ✓、**实参本体在内层 `.call`** ✓
+  （walker 注释“args_len counts only; user args belong to inner, no double ownership” ✓），发射器 `.@"z_call"` 仅 `emitStation` ✓ ⇒
+  站点按**位置**处理实参 ✓，对 receiver/隐藏参一无所知 ✓。
+* **【勘误 + 裁定】z_fn ABI 里的 user params（2026-09-18 ✓）**：
+  * **勘误 ✗**：上一轮我判断“每次调用照传 N 个 user args ⇒ 占寄存器 ⇒ 纯浪费” ✗ —— **错** ✓。`llvm.zig` **早已窄化** ✓：
+    `iterateParamTypes`（`:12942-12950` ✓，“the actor ABI drops leading user params … only the trailing (task,frame,result)” ✓）、
+    `:4724-4726` ✓、user arg 发 `undef`（`:9801-9818` ✓）、调试信息只发射三元组（`:2625-2632` ✓）⇒ **真实 ABI 只有 3 个参数** ✓
+    ⇒ **性能收益 = 0** ✗（已到手 ✓）。
+  * **裁定 ✓（用户批准）**：**不动 FuncType 的 `param_types`** ✗ —— 它与**泛型实例身份**共用字段 ✗（`Sema.zig:8514`
+    `getFuncInstance{ .param_types = runtime_param_tys }` ✓ ⇒ 抹掉会**实例撞键/错去重** ✗），且 arity（`:7856/7875` ✓）与
+    `.arg` 定型（`:8282` ✓）都按它算 ✗。⇒ 改走**方案 2：ABI 视图收敛** ✓（`Type` 层新增三元组视图 ✓，收敛 `llvm.zig` 的
+    4 处窄化补丁 ✓）⇒ **排期 = C1 之后的低风险清理项** ✓（详见台账同日条 ✓）。
+* **C1 开工（2026-09-18 ✓）**：按需 spill / 帧最小化 ✓（含 `byteAlignedPtrType` 逐站自然对齐升级 ✓、C3 投递唯一化 ✓、C2 剩余半 ✓）。

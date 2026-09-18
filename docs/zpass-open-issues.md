@@ -32,6 +32,31 @@
   * 相关 ✗：comp-legacy 的“取址 × 跨挂起”保护链审计（review Q-04 ✓）随该路退役已大幅缩小 ✓，
     收紧时一并复核 ✓。
 
+* **ABI 视图尽调（2026-09-18 ✓）—— “把 user params 从 z_fn ABI 里抹掉”的结论：不做 ✗，改走视图收敛 ✓**：
+  * 起因 ✓：用户问能否仿 `R → ActorRet` ✓ 把 user params 从 ABI 里删掉、只留 Actor 三元组 ✓（理由：省寄存器 ✓）。
+  * **实测更正 ✗（我此前“照传 N 个实参占寄存器、纯浪费”的判断作废 ✓）**：**user params 早就不在 LLVM 原型里** ✓ ——
+    `codegen/llvm.zig:12942-12950`（`iterateParamTypes` ✓ 原话：“the actor ABI drops leading user params (callee loads from
+    frame); prototypes/args/calls uniformly lower only the trailing (task,frame,result). zig_index jumping is the narrowing” ✓）、
+    `:4724-4726`（“Prototypes/args hold only the trailing (task,frame,result); leading user args still exist in AIR, lowering gives
+    undef” ✓）、`:9801-9818`（user arg 在 LLVM 侧发 `undef` ✓ —— 因 `z_lower` 已把用途改写成帧 load ✓）、`:2625-2632`
+    （调试信息同样只发射三元组 ✓）⇒ **真实 ABI（ELF/寄存器/栈）只有 3 个参数** ✓ ⇒ **性能收益 = 0** ✗（已到手 ✓）。
+  * 真实承载（已钉 ✓）：**调用方站点**把实参直接 store 进**子帧参槽** ✓（`z_lower.zig:4222-4232` `emitStation` ✓，
+    值取自 `site.args` ✓ / `ptypes` ✓）；**函数体内所有 param 读取 = 帧字段 load** ✓（`emitParamLoad` `:672-688` ✓，
+    唯一调用点 `:5383` ✓；`.arg` 在发射器里是空操作 ✓ `:4320` ✓）；帧版式 `{pc:0, params.., spills..}` ✓（`:72` ✓）；
+    `z_lower.zig:2364` 原文“user params live in the frame” ✓。
+  * 剩余不诚实 ✗：FuncType 仍记 N+3 ✓（`Sema.zig:10326` `param_types = block.params.items(.ty)` ✓）⇒ `llvm.zig` 里留下
+    4 处“窄化补丁” ✓（`z_start` `:2632` ✓、`z_skip` `:12948` ✓、`is_user_arg` + undef `:9808-9818` ✓、
+    `z_total_args` 预扫 `:1540-1547` ✓）。
+  * **【裁定】不动 FuncType 的 `param_types`** ✗（用户 2026-09-18 批准“先记录 + 走方案 2” ✓）。理由（两处静默错 ✗）：
+    ① **泛型实例身份与 ABI 形状共用同一字段** ✗ —— `Sema.zig:8514` `getFuncInstance{ .param_types = runtime_param_tys.items }` ✓
+    ⇒ 抹掉会造成实例撞键/错去重 ✗；② **arity 与 `.arg` 定型按它算** ✗ —— `checkCallArgumentCount`（`:7856/7875` ✓）、
+    `Sema.zig:8282`（`arg_idx < func_ty_info.param_types.len` ✓）。
+  * **改走方案 2（ABI 视图收敛 ✓）**：新增 `Type` 层“Actor ABI 参数视图”辅助（返回三元组 ✓），把上述 4 处公式与 undef 分支
+    收敛到单一出处 ✓ ⇒ 拿到“删补丁 + ABI 定义唯一”的全部收益 ✓，**不碰 Sema 结构** ✓。**排期 = C1 之后的低风险清理项 ✓**
+    （性能收益 0 ✓ ⇒ 不抢先 ✓）。**DWARF 无回归 ✓**（现在本就只发射三元组 ✓）。
+* **C1 开工（2026-09-18 ✓，用户指令 ✓）**：开始“按需 spill / 帧最小化” ✓（含 `byteAlignedPtrType` 逐站自然对齐升级 ✓、
+  C3 投递唯一化 ✓、C2 剩余半 ✓）。
+
 ### 0.2 进行中：统一发射器（flat CFG）
 
 * **分支** ✓：只剩 `master` ✓（远端已把各 WIP 分支合并；本地已合并分支已删 ✓）。
