@@ -145,3 +145,31 @@ z_call marker reached codegen: the z pass left it behind (usually a consequence 
 
 tests **483/483** ✓、形状矩阵 **156/156** ✓、reject **42/42** ✓（新钉子 `rej-zcall-arg-void` ✓；
 `annotations=43 matched=43 mismatch=0 noann=0` ✓、`guards gaps=0` ✓、`audit 0 findings` ✓、Data/FieldEnum 锁步 ✓）。
+
+## 10. `@spawn` 究竟怎么等 callee（2026-09-18 夜 ✓，用户追问 ✓）
+
+**两层等待** ✓，而第二层才是等“函数体”的那层 ✓：
+
+1. **Sema 期 = 只排队，不等** ✓：`@spawn` 共发射的内部 `.z_call` 走普通 call 分析 ✓ ⇒ 走到
+   `Zcu.ensureFuncBodyAnalysisQueued`（`Zcu.zig:3530` ✓），其文档明写：
+   *“does **not** guarantee that the body will be analyzed when it returns; for that, see
+   `ensureFuncBodyAnalyzed`”* ✓ ⇒ 它只 `queueJob(.{ .analyze_func = … })` ✓ + 记入
+   `func_body_analysis_queued` ✓。⇒ 调用者拿到的是**签名 / 实例化**✓，**体**未必 ✓。
+2. **lowering 期 = 真正等体** ✓：`expandSpawnOne` 需要子函数的 **frame 类型** ✓，而 frame 类型是
+   **lowering 的产物** ✓（`zcu.z_frame_ty_of.put` 在 `flatCfgEmitPlan` 里 ✓ `z_lower.zig:5853` ✓；
+   帧布局取决于 spill 分析 ⇒ 必须等体 ✓）⇒ 它调 `pt.ensureFuncBodyUpToDate(callee)` ✓（`:2857` ✓）：
+   * 已失败 ⇒ **立刻** `error.AnalysisFail` ✓（`failed_analysis` / `transitive_failed_analysis` 缓存 ✓）；
+   * 已分析且最新 ⇒ 直接返回 ✓；
+   * 否则 **当场驱动** `pt.analyzeFuncBody` ✓ 跑完 —— 而 z_fn 体分析的**末尾就是 lowering 钩子** ✓
+     ⇒ 它返回时 frame 已登记 ✓、Task 头也能测了 ✓。
+   递归防护 ✓：`z_expand_active` 挡住“自己 / 互相 spawn”的链 ✓（否则
+   `assert(!zcu.analysis_in_progress.contains(anal_unit))` 会炸 ✗）。
+3. **失败为何不传染给调用者** ✓：钩子挂在 **`func.setFuncState(success)` 之后** ✓ ——
+   上游自己的注释就写着 *“this happens after we set the function state to success above”*
+   （`Zcu/PerThread.zig:3033` ✓），而 `z_lower` 钩子在更后面（`:3051` ✓）⇒ 这里发现的依赖失败
+   **无法回溯**让调用者失败 ✓ ⇒ 所以 port 敢写 `catch return spawnSkip(…)` ✓（“跳过 + 残留”）；
+   若写 `try` ✓，调用者的**体分析**也会失败 ✗ ⇒ 调用者不进 codegen ✗ ⇒ 你就不会看到后端 TODO ✗
+   （而是换一种错误形态 ✓）。
+
+⇒ 一句话 ✓：**“等 callee”靠的不是 Sema 同步等待 ✓，而是 lowering 在需要 frame 类型时驱动它的体分析 ✓；
+而那一刻调用者已经被记为分析成功 ✓，所以失败只能变成“跳过 + 残留” ✓，不会变成“调用者失败” ✓。**
