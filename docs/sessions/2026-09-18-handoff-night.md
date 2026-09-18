@@ -81,7 +81,8 @@
 2. ✅ **已完成（2026-09-18 深夜 ✓）**：`ztask_meta` → `ztask_traits` 全仓改名 ✓ —— `tests/`+`tests-reject/`
    **499 文件** ✓ + `ztask.zig` ✓ + `Sema.zig`（关键字字符串 ✓）+ **两个工具** ✓（`gen-shape-matrix.py` 模板 ✗ 不改会让
    矩阵全废 ✓、`check-spawn-meta.py` ✓）+ 现行档 ✓；历史档留旧名 ✗（详见台账同名条 ✓）。
-3. **ABI 视图收敛（方案 2 ✓）**：`Type` 层新增 Actor ABI 三元组视图 ✓ + 收敛 `llvm.zig` 4 处窄化补丁 ✓
+3. ✅ **已完成（2026-09-18 深夜 ✓）**：ABI 视图收敛（方案 2 ✓）—— `Type.actorAbiHiddenStart` ✓ 收编 `llvm.zig`
+   三处 ✗ + 删死别名 ✓（× 见台账同名条 ✓）。下面为原始方案记录 ✓：
    （`:2632 z_start` ✓、`:12948 z_skip` ✓、`:9808-9818 is_user_arg+undef` ✓、`:1540-1547 z_total_args` ✓）；
    **不碰 `FuncType.param_types`** ✗（与泛型实例身份共用字段 ✓）。低风险 ✓、收益 = 删补丁 ✓。
 4. **`log.debug` 逐条甄别** ✓：决定哪些诊断长期保留 ✓（帧字节行与 `no_segment` 点名行建议保留 ✓）。

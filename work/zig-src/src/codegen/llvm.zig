@@ -15,10 +15,6 @@ const link = @import("../link.zig");
 const Compilation = @import("../Compilation.zig");
 const build_options = @import("build_options");
 
-/// z-pass hidden param count (task/frame/result), read from the producer's definition in
-/// AstGen so the compiler's copies cannot drift. Untyped (comptime_int): fits both u32 and
-/// usize contexts.
-const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 const Zcu = @import("../Zcu.zig");
 const InternPool = @import("../InternPool.zig");
 const Package = @import("../Package.zig");
@@ -2629,7 +2625,7 @@ pub const Object = struct {
 
                 // z-pass: actors lower only the trailing (task,frame,result), matching the
                 // prototype.
-                const z_start: u32 = if (fn_info.is_z_fn) fn_info.param_types.len - z_hidden_param_count else 0;
+                const z_start = Type.actorAbiHiddenStart(fn_info.is_z_fn, fn_info.param_types.len);
                 for (z_start..fn_info.param_types.len) |i| {
                     const param_ty = Type.fromInterned(fn_info.param_types.get(ip)[i]);
                     if (!param_ty.hasRuntimeBitsIgnoreComptime(zcu)) continue;
@@ -9804,11 +9800,10 @@ pub const FuncGen = struct {
         // uses here; Liveness would tombstone; mustLower(.arg)=true so it still reaches
         // here, must handle explicitly).
         // A z function always hides three leading params (AstGen appends them and an extern
-        // z_fn is rejected in the frontend), so the subtraction below cannot underflow. Assert
-        // it where it is relied on: an ordinary function leaves `z_total_args` at 0, so an
-        // unconditional check would fire on every non-z body instead.
-        if (self.is_z_fn) std.debug.assert(self.z_total_args >= z_hidden_param_count);
-        const is_user_arg = self.is_z_fn and self.z_arg_ordinal < self.z_total_args - z_hidden_param_count;
+        // z_fn is rejected in the frontend), so the boundary cannot underflow; the helper
+        // asserts that where it is relied on, and 0 for an ordinary function keeps every
+        // ordinary argument a real one.
+        const is_user_arg = self.z_arg_ordinal < Type.actorAbiHiddenStart(self.is_z_fn, self.z_total_args);
         self.z_arg_ordinal += 1;
         if (is_user_arg) {
             const inst_ty = self.typeOfIndex(inst);
@@ -12947,7 +12942,7 @@ fn iterateParamTypes(object: *Object, pt: Zcu.PerThread, fn_info: InternPool.Key
     // prototypes/args/calls uniformly lower only the trailing (task,frame,result).
     // zig_index jumping is the narrowing; all consumers (lowerTypeFn/args fill/airCall)
     // naturally agree.
-    const z_skip: u32 = if (fn_info.is_z_fn) fn_info.param_types.len - z_hidden_param_count else 0;
+    const z_skip = Type.actorAbiHiddenStart(fn_info.is_z_fn, fn_info.param_types.len);
     return .{
         .object = object,
         .pt = pt,

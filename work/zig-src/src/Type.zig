@@ -2427,6 +2427,21 @@ pub fn isZFn(ty: Type, zcu: *const Zcu) bool {
     return zcu.intern_pool.indexToKey(ty.toIntern()).func_type.is_z_fn;
 }
 
+/// z-pass: index where the actor ABI's hidden tail starts, for an argument list of `count`
+/// entries. AstGen appends `z_hidden_param_count` trailing params to a z_fn and the callee reads
+/// the leading user params from the frame (z_lower), so lowering starts at the tail and the
+/// leading user args get no ABI slot; an ordinary function has no tail and starts at 0. `count`
+/// is the declared parameter count where a prototype is lowered and the body's `.arg` count where
+/// AIR arguments are lowered: both measure the same leading run. Single definition of a
+/// subtraction the LLVM backend used to spell out at every site.
+pub fn actorAbiHiddenStart(is_z_fn: bool, count: u32) u32 {
+    if (!is_z_fn) return 0;
+    // AstGen appends exactly this many params, so an argument list too short for them is a
+    // frontend invariant violation, not a case to handle gracefully.
+    std.debug.assert(count >= std.zig.AstGen.z_hidden_param_count);
+    return count - std.zig.AstGen.z_hidden_param_count;
+}
+
 pub fn isValidParamType(self: Type, zcu: *const Zcu) bool {
     if (self.toIntern() == .generic_poison_type) return true;
     return switch (self.zigTypeTag(zcu)) {
