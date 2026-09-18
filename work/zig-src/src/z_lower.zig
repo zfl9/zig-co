@@ -68,11 +68,13 @@ pub const ZFnRecord = struct {
 /// (pinning :usize would only move conversions to u32 sites, needing heavier @intCast).
 const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 
-/// z-pass layout constants: Task = lib/std/ztask.zig Task{ userdata:0 (user-owned, no constant),
-/// entry:1, frame_off:2, alloc_size:3, state:4, canceling:5 }, frame tuple = { pc, params, locals,
-/// spills, child } (param/local/spill slots always derive as 1+idx, no separate constants).
-/// Keep in sync when changing Task field order or frame layout: tests/task-head-layout pins the
-/// resulting offsets, so a drift is caught rather than trusted.
+/// z-pass layout constants: Task = lib/std/ztask.zig Task{ userdata (user-owned, never addressed
+/// by the pass), entry, frame_off, alloc_size, state, canceling }, frame tuple = { pc, params,
+/// locals, spills, child } (param/local/spill slots always derive as 1+idx, no separate
+/// constants). The task indices are declaration indices, and TaskHead.resolve below proves that
+/// each one still names its field and carries the type the emitted AIR assumes, so reordering or
+/// renaming the declaration in ztask.zig fails lowering instead of addressing the wrong field.
+/// The frame side needs no table beyond pc, and tests/task-head-layout pins the head budget.
 const z_task_field_entry: u32 = 1;
 const z_task_field_frame_off: u32 = 2;
 const z_task_field_alloc_size: u32 = 3;
@@ -90,6 +92,87 @@ const z_state_yielded: u32 = 1;
 const z_state_resuming: u32 = 2;
 const z_state_done: u32 = 3;
 const z_state_canceled: u32 = 4;
+
+/// Declaration index of a named struct field, found by scanning the declaration: the field name
+/// list is indexed in declaration order, which is exactly what `struct_field_ptr` carries. The
+/// scan neither interns a name nor builds the name map - lowering stays a reader.
+fn structFieldIndexByName(
+    struct_type: InternPool.LoadedStructType,
+    ip: *const InternPool,
+    name: []const u8,
+) ?u32 {
+    for (0..struct_type.field_types.len) |i| {
+        const field_name = struct_type.fieldName(ip, i).toSlice(ip) orelse continue;
+        if (std.mem.eql(u8, field_name, name)) return @intCast(i);
+    }
+    return null;
+}
+
+/// Declaration index of a named union variant, same discipline as the struct lookup above.
+fn variantIndexByName(tag_type: InternPool.LoadedEnumType, ip: *const InternPool, name: []const u8) ?u32 {
+    for (0..tag_type.names.len) |i| {
+        if (std.mem.eql(u8, tag_type.names.get(ip)[i].toSlice(ip), name)) return @intCast(i);
+    }
+    return null;
+}
+
+fn variantMatches(
+    tag_type: InternPool.LoadedEnumType,
+    ip: *const InternPool,
+    comptime name: []const u8,
+    comptime expected: u32,
+) bool {
+    return (variantIndexByName(tag_type, ip, name) orelse return false) == expected;
+}
+
+/// The Task head as the pass addresses it. Nothing is trusted by position: every reserved field
+/// is resolved by name and compared against the layout constant the emitter encodes, its type is
+/// checked against the AIR the emitter builds for it (u32 frame offset and allocation size, bool
+/// cancel flag, pointer entry, tagged union state), and the state variants are proved to sit in
+/// the order the tag constants name. A mismatch fails lowering loudly - without this the pass
+/// would silently address whichever field now occupies the old index.
+const TaskHead = struct {
+    state_union_ty: Type,
+    tag_ty: Type,
+    result_ty: Type,
+    entry_ty: Type,
+
+    fn resolve(zcu: *Zcu, task_ty: Type) ?TaskHead {
+        const ip = &zcu.intern_pool;
+        const struct_type = zcu.typeToStruct(task_ty) orelse return null;
+        const entry = structFieldIndexByName(struct_type, ip, "entry") orelse return null;
+        const frame_off = structFieldIndexByName(struct_type, ip, "frame_off") orelse return null;
+        const alloc_size = structFieldIndexByName(struct_type, ip, "alloc_size") orelse return null;
+        const state = structFieldIndexByName(struct_type, ip, "state") orelse return null;
+        const canceling = structFieldIndexByName(struct_type, ip, "canceling") orelse return null;
+        if (entry != z_task_field_entry or frame_off != z_task_field_frame_off) return null;
+        if (alloc_size != z_task_field_alloc_size or state != z_task_field_state) return null;
+        if (canceling != z_task_field_canceling) return null;
+        if (task_ty.fieldType(@as(usize, frame_off), zcu).toIntern() != .u32_type) return null;
+        if (task_ty.fieldType(@as(usize, alloc_size), zcu).toIntern() != .u32_type) return null;
+        if (task_ty.fieldType(@as(usize, canceling), zcu).toIntern() != .bool_type) return null;
+        const state_union_ty = task_ty.fieldType(@as(usize, state), zcu);
+        if (state_union_ty.zigTypeTag(zcu) != .@"union") return null;
+        // Ask for the tag type before decoding the union: an untagged union has no variant order
+        // to check and must decline here rather than reach the tag decoder.
+        const tag_ty = state_union_ty.unionTagType(zcu) orelse return null;
+        const union_type = zcu.typeToUnion(state_union_ty) orelse return null;
+        const tag_type = union_type.loadTagType(ip);
+        if (!variantMatches(tag_type, ip, "running", z_state_running)) return null;
+        if (!variantMatches(tag_type, ip, "yielded", z_state_yielded)) return null;
+        if (!variantMatches(tag_type, ip, "resuming", z_state_resuming)) return null;
+        if (!variantMatches(tag_type, ip, "done", z_state_done)) return null;
+        if (!variantMatches(tag_type, ip, "canceled", z_state_canceled)) return null;
+        const entry_ty = task_ty.fieldType(@as(usize, entry), zcu);
+        if (entry_ty.zigTypeTag(zcu) != .pointer) return null;
+        return .{
+            .state_union_ty = state_union_ty,
+            .tag_ty = tag_ty,
+            .result_ty = state_union_ty.unionFieldTypeByIndex(z_state_done, zcu),
+            .entry_ty = entry_ty,
+        };
+    }
+};
 
 // ==== Part 2: AIR reader helpers (airViewOf/tagOf/dataOf/...) ====
 /// AIR layout/emission helpers: upstream trailing-layout knowledge lives only here, so
@@ -2145,20 +2228,19 @@ fn decodeDriveChain(
     const task_ptr_ty = view.typeOf(task_ref, ip);
     if (task_ptr_ty.zigTypeTag(zcu) != .pointer) return false;
     const task_ty = task_ptr_ty.childType(zcu);
-    // Measure Task (state union field 2; tag order running0/yielded1/resuming2/done3,
-    // same as ztask.zig).
+    // Measure Task: the head fields are resolved by name and proved to match the layout
+    // constants the emitter encodes (state union variant order included), so the indices read
+    // below are known to name the fields they claim.
     try task_ty.resolveFields(pt);
     // Layout still has to be resolved here even though the frame offset now comes from the
     // head: the cancel road takes a byte-aligned pointer to the state union, which asks for
     // that union's alignment (measuring the task size used to do this as a side effect).
     try task_ty.resolveLayout(pt);
-    const task_struct = zcu.typeToStruct(task_ty) orelse return false;
-    if (task_struct.field_types.len <= z_task_field_canceling) return false;
-    const state_union_ty = Type.fromInterned(task_struct.field_types.get(ip)[z_task_field_state]);
-    if (state_union_ty.zigTypeTag(zcu) != .@"union") return false;
-    const tag_ty = state_union_ty.unionTagType(zcu) orelse return false;
-    const result_ty = state_union_ty.unionFieldTypeByIndex(z_state_done, zcu);
-    const entry_ty = task_ty.fieldType(@as(usize, z_task_field_entry), zcu);
+    const head = TaskHead.resolve(zcu, task_ty) orelse return false;
+    const state_union_ty = head.state_union_ty;
+    const tag_ty = head.tag_ty;
+    const result_ty = head.result_ty;
+    const entry_ty = head.entry_ty;
     // Locate marker membership (main top level + block/loop nesting; decode-time
     // read-only, positions authoritative).
     const marker_loc = locateMarkerBody(sema, marker) orelse return false;
@@ -2240,7 +2322,7 @@ fn driveActorInner(
     // -> bare .unreach (zero cost, UB). The pass layer has no Block (no want_safety
     // override); decide by function-level optimizeMode (@setRuntimeSafety fine-grained
     // override not yet supported, see Sema.wantSafety). t is *Task: state_p taken straight
-    // through field 2 (the drive side knows the Task type, no side table needed).
+    // through the state field (the drive side knows the Task type, no side table needed).
     // Official-semantics gate: synthesize panic calls only in safety mode (isomorphic
     // with Sema.analyzeUnreachable conditions).
     const want_safety = switch (zcu.optimizeMode()) {
@@ -2304,11 +2386,11 @@ fn driveActorInner(
     const resume_state_idx = try writer.appendSetUnionTag(state_ptr_idx.toRef(), resuming_tag);
     try synthesized.append(gpa, resume_state_idx);
     if (need_arg_payload) {
-        const payload_ptr_idx = try writer.appendInstIndex(.{
-            .tag = .struct_field_ptr_index_2, .data = .{ .ty_op = .{
-            .ty = Air.internedToRef((try pt.singleMutPtrType(arg_ty)).toIntern()),
-            .operand = state_ptr_idx.toRef(),
-        } } });
+        const payload_ptr_idx = try writer.appendFieldPtr(
+            Air.internedToRef((try pt.singleMutPtrType(arg_ty)).toIntern()),
+            state_ptr_idx.toRef(),
+            z_state_resuming,
+        );
         const arg_store_idx = try writer.appendStore(payload_ptr_idx.toRef(), arg_ref);
         try synthesized.appendSlice(gpa, &.{ payload_ptr_idx, arg_store_idx });
     }
@@ -2346,10 +2428,7 @@ fn driveActorInner(
     // result slot (same shape as spawn: void passes typed null; non-void takes the
     // state.done payload).
     const result_ref: Air.Inst.Ref = if (result_ty.toIntern() == .void_type) opt_anyopaque_null_ref else blk: {
-        const result_ptr_idx = try writer.appendInstIndex(.{
-            .tag = .struct_field_ptr_index_3, .data = .{ .ty_op = .{
-            .ty = result_ptr_ref, .operand = state_ptr_idx.toRef(),
-        } } });
+        const result_ptr_idx = try writer.appendFieldPtr(result_ptr_ref, state_ptr_idx.toRef(), z_state_done);
         try synthesized.append(gpa, result_ptr_idx);
         const result_any_ptr = try writer.appendBitcast(anyopaque_ptr_ref, result_ptr_idx.toRef());
         try synthesized.append(gpa, result_any_ptr);
@@ -2395,8 +2474,8 @@ fn driveActorInner(
     // Translate the done finale (spec section 5.5: @cancel = set-bit + @resume, all state
     // switching inside @resume - when the actor returns .done check task.canceling:
     // true = driven by a cancel request (rollback or cooperative finale) -> .canceled;
-    // false = natural completion -> .done). canceling bit = Task field 1 (bool;
-    // meta0/state2, same order as ztask.zig, isomorphic with expandCancelOne).
+    // false = natural completion -> .done). The cancel flag is the task's canceling field,
+    // isomorphic with the flag expandCancelOne reads.
     const bool_ty = Type.fromInterned(.bool_type);
     const cancel_ptr_idx = try writer.appendFieldPtr(
         Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern()),
@@ -2683,7 +2762,7 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.S
     const gpa = pt.zcu.gpa;
     var decode: DriveDecode = undefined;
     if (!try decodeDriveChain(pt, sema, marker, &decode)) return false;
-    // canceling bit (Task field 1: bool; meta0/state2, same order as ztask.zig).
+    // cancel flag bit (Task.canceling: bool).
     const bool_ty = Type.fromInterned(.bool_type);
     var writer = LowerWriter{ .sema = sema };
     const cancel_ptr_idx = try writer.appendFieldPtr(
@@ -2893,11 +2972,10 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     if (frame_off > std.math.maxInt(u32) or frame_off + frame_size > std.math.maxInt(u32)) {
         return spawnSkip("if (frame_off > std.math.maxInt(u32) or frame_off + frame_size > std.math.maxInt(u32))");
     }
-    const task_struct = zcu.typeToStruct(task_ty) orelse return spawnSkip("const task_struct = zcu.typeToStruct(task_ty)");
-    if (task_struct.field_types.len <= z_task_field_canceling) return spawnSkip("if (task_struct.field_types.len <= z_task_field_canceling)");
-    const state_union_ty = Type.fromInterned(task_struct.field_types.get(ip)[z_task_field_state]);
-    if (state_union_ty.zigTypeTag(zcu) != .@"union") return spawnSkip("if (state_union_ty.zigTypeTag(zcu) != .@\"union\")");
-    const tag_ty = state_union_ty.unionTagType(zcu) orelse return spawnSkip("const tag_ty = state_union_ty.unionTagType(zcu)");
+    const head = TaskHead.resolve(zcu, task_ty) orelse
+        return spawnSkip("TaskHead.resolve: task head fields no longer match the layout constants");
+    const state_union_ty = head.state_union_ty;
+    const tag_ty = head.tag_ty;
     // User arg types (fetched all at once before synthesis-time appends).
     var arg_tys: std.ArrayListUnmanaged(Type) = .empty;
     defer arg_tys.deinit(gpa);
@@ -3090,10 +3168,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     // state.done payload. Arg types must match callee params (?*anyopaque): *R -> bitcast
     // *anyopaque -> wrap_optional.
     const result_ref: Air.Inst.Ref = if (result_ty.toIntern() == .void_type) opt_anyopaque_null_ref else blk: {
-        const result_ptr_idx = try writer.appendInstIndex(.{
-            .tag = .struct_field_ptr_index_3, .data = .{ .ty_op = .{
-            .ty = result_ptr_ref, .operand = state_ptr_idx.toRef(),
-        } } });
+        const result_ptr_idx = try writer.appendFieldPtr(result_ptr_ref, state_ptr_idx.toRef(), z_state_done);
         try task_init_insts.append(gpa, result_ptr_idx);
         const result_any_ptr = try writer.appendBitcast(anyopaque_ptr_ref, result_ptr_idx.toRef());
         try task_init_insts.append(gpa, result_any_ptr);
@@ -4373,12 +4448,9 @@ const FlatCfgEmitter = struct {
             z_task_field_state,
         );
         const yield_ptr_ref = Air.internedToRef((try naturalPtrType(self.pt, yield_ty)).toIntern());
-        // The resuming payload is the state union's third field (running, yielded, resuming,
-        // done, canceled), so the field index names it directly.
-        const payload_ptr = try self.writer.appendInstIndex(.{
-            .tag = .struct_field_ptr_index_2,
-            .data = .{ .ty_op = .{ .ty = yield_ptr_ref, .operand = state_ptr.toRef() } },
-        });
+        // The resuming payload is the state union's resuming variant; the head check that every
+        // actor body runs proves the constant still names it.
+        const payload_ptr = try self.writer.appendFieldPtr(yield_ptr_ref, state_ptr.toRef(), z_state_resuming);
         const payload_load = try self.writer.appendLoad(Air.internedToRef(yield_ty.toIntern()), payload_ptr.toRef());
         const slot_ptr = try self.writer.appendFieldPtr(yield_ptr_ref, self.frame_access.casted_idx.toRef(), slot);
         const slot_store = try self.writer.appendStore(slot_ptr.toRef(), payload_load.toRef());
@@ -5310,6 +5382,19 @@ fn flatCfgEmitPlan(
     // layout: without the registry entry there is no field to read, and an unguarded station
     // would run the caller's effectful tail after a cancel request.
     const task_ty_opt = zFnTaskType(zcu, func_index);
+    // The actor bodies below read the task head directly (cancel flag, state union, frame
+    // offset). A head that drifted from the layout constants cannot be lowered, and the root
+    // actor reaches no spawn site that would have proved it, so every actor body is checked at
+    // the one entrance the flat emitter has.
+    if (task_ty_opt) |task_ty| {
+        // Field names and types are read here, and a root actor never passes a spawn site, so the
+        // declaration is resolved before it is inspected.
+        try task_ty.resolveFields(pt);
+        if (TaskHead.resolve(zcu, task_ty) == null) {
+            log.debug("flat cfg decline step=task-head", .{});
+            return false;
+        }
+    }
     if (site_of.count() != 0 and task_ty_opt == null) {
         log.debug("flat cfg decline step=task-ty", .{});
         return false;

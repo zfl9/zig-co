@@ -177,9 +177,9 @@
     真正危险 = **索引漂移** ✗（改声明序忘改常量 ✓）⇒ 靠**行为套件** + pass 形状检查 ✓。
   * 钉子 `tests/task-head-layout.zig` ✓ 只钉**预算**（`@sizeOf`=24 ✓ / `@alignOf`=8 ✓），**不钉偏移** ✗
     （钉偏移 = 钉编译器决定 ✗）；该钉子已当场点名一次错误推算 ✓ ⇒ 价值已证 ✓。
-  * **新增待办** ✓：① pass 侧加**字段形状检查**（常量索引 → 字段类型 ✓：`entry` 指针 / `frame_off`/`alloc_size` u32 /
-    `state` union / `canceling` bool ✓）⇒ 索引漂移的**布局无关**兜底 ✓；② `struct_field_ptr_index_2/3`
-    是 `z_state_resuming`/`z_state_done` 的**字面量** ✗ ⇒ 换成命名常量 ✓。
+  * **已实施 ✓（2026-09-18 深夜 ✓，见本档末条 ✓）**：① 字段形状检查 ✓（`entry` 指针 / `frame_off`·`alloc_size` u32 /
+    `state` tagged union / `canceling` bool ✓）；② `struct_field_ptr_index_2/3` 字面量 ✗ ⇒ 已换成 `z_state_resuming`/
+    `z_state_done` ✓（改走 `appendFieldPtr` ✓，与其余字段指针同一条路 ✓）。
 * **上游 API 调查（用户提问 ✓，2026-09-18 深夜 ✓）：能不能按“字段名”访问？**
   * **AIR 层：不能** ✗ —— AIR 刻意是**索引制** ✓：`struct_field_ptr` 的 payload 就是 `StructField`（索引 + 结果类型 ✓），
     外加 `struct_field_ptr_index_0..3` 快捷 tag ✓；`Air.zig` 的文档原话：“Given a pointer to a struct or union and a
@@ -196,7 +196,19 @@
     同一手法可一并收掉待办 ② 的 `struct_field_ptr_index_2/3` ✗（换成 `resuming`/`done` 名字解析 ✓）。
   * **成本** ✓：z_lower 内一个小助手 ✓ + 约 10 处常量改用助手 ✓ + 双模式全量 ✓（约 20 分钟 ✓）+ 档更新 ✓。
     用户提的**保底方案** ✓（保留 index ✓ + 两侧注释 ✓ + 形状检查 ✓）也能接受 ✓，但只“体检”不“预防” ✗。
-  * **本轮不做** ✗（上下文预算 ✓，按纪律停手 ✓）；交接：下次开工第一项 ✓。
+  * **已实施 ✓（2026-09-18 深夜 ✓）**：新助手 `structFieldIndexByName`/`variantIndexByName` ✓（**纯扫描 + 字节比较** ✓，
+    不 intern ✓）+ `TaskHead` / `TaskHead.resolve` ✓ —— 按名解析 5 个保留字段 ✓、与 `z_task_field_*` 常量比对 ✓、
+    校验类型形状 ✓、并证明 state union 的**变体序**与 `z_state_*` 一致 ✓；三处入口调用 ✓：
+    `decodeDriveChain` ✓、`expandSpawnOne` ✓、`flatCfgEmitPlan` 的 actor 入口 ✓（**root actor 没有 spawn 站** ✓
+    ⇒ 必须在这里补 ✓）。失败一律**响亮** ✓（decline ⇒ 无旧路可退 ⇒ 编译错 ✓）。
+  * **钉子实测 ✓（项目纪律 ✓）**：故意把 `z_task_field_frame_off` 由 2 改成 1 ✗ ⇒ `task` 关键词子集 **14/15 立刻编译错** ✓，
+    且诊断日志抓到 **`flat cfg decline step=task-head`** ✓ ⇒ 排除“报错来自 AIR 类型失配”的混淆 ✓；
+    回退后 build 直接复用同一产物 ✓（指纹回到 `92c24f55…` ✓）。
+  * **水线 ✓**：全量 Debug **485/485** ✓（改 `z_lower.zig` 时同一二进制也跑过 ReleaseFast **485/485** ✓）、
+    reject **42/42** ✓ + 四关 ✓（annotation ✓ / `gaps=0` ✓ / audit 0 ✓ / 锁步 ✓）、矩阵 **156/156** ✓；
+    之后 `ztask.zig` 只加注释 ⇒ 重建（`2418a683…` ✓）+ 全量 Debug 复跑 **485/485** ✓。
+  * **两侧注释 ✓（用户建议 ✓）**：`z_lower.zig` 常量块 ✓ + `lib/std/ztask.zig` 头部（契约说明 ✓：按名寻址 ✓、
+    改名/换序必须同步 ✓、auto layout 仍自由 ✓、预算钉子 ✓）。
 * **用户裁定（2026-09-18 深夜 ✓）：源语声明钩子 `ztask_meta` → `ztask_traits`** ✓
   * 理由 ✓：`traits` 取 **C++ traits-class 义** ✓（**只有类型/常量、无行为** ✓），且标准里有对口物
     `std::coroutine_traits` ✓（协程的**定制点** ✓，产出 per-coroutine 的用户类型 ✓）；用户判 `meta`/“元数据”空洞 ✗。

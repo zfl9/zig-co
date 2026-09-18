@@ -54,6 +54,14 @@ pub fn Task(
     comptime ResumeArg: type,
 ) type {
     return struct {
+        // The z pass addresses these head fields by *name*: it resolves each reserved field and
+        // proves the resolved declaration index and the field's type against the layout constants
+        // in `work/zig-src/src/z_lower.zig` (`TaskHead.resolve`). Renaming or reordering a field
+        // here must be mirrored there; a mismatch fails lowering loudly instead of letting the
+        // pass address whichever field took over the old index. Zig's automatic layout stays free
+        // to place the fields (the pass never reads an offset: it measures the head and stores the
+        // frame offset inside it), and `tests/task-head-layout.zig` pins the head's size and
+        // alignment as a budget.
         /// User payload (z-pass reserved, field 0): the whole `ztask_meta` body, reachable from
         /// user code as `@task().userdata`. Carried inline rather than through a pointer, so one
         /// allocation holds the head, the payload and the frame.

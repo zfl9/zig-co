@@ -68,16 +68,16 @@
 * 帧最小化 ⇒ **收尾** ✓（已完成 ✓，见 `2026-09-18-frame-minimization-closeout.md` ✓）；
 * Task 头字段 `meta` ⇒ **`userdata`** ✓（已落地 ✓，含字段序与预算钉子 ✓）；
 * 源语声明钩子 `ztask_meta` ⇒ **`ztask_traits`** ✓（**已裁定、未实施** ✓；要点见台账新条 ✓）。
+* 模式频率 ⇒ **日常只 Debug** ✓、**ReleaseFast 只在里程碑** ✓（用户 2026-09-18 重申 ✓：动 AIR/对齐/ABI/版式
+  **不再逐次双模式** ✓；例外 = 触碰悬垂/生命周期/UB 类危险 ✗）；已写入 `docs/conventions.md` §1 ✓。
 * （更早已关闭 ✓：参数按需 ✓、A3 ✓、B1/B2/B3/B4 ✓、item 23 ✓、C2 ✓）
 
 **待你拍板 ✗（仅剩）**：无 ✓ —— 余下全是实施项 ✓（见 §5 ✓）。
 
 ## 5. 可自主推进的待办（建议顺序 ✓）
 
-1. **pass 按字段名解析 Task 字段** ✓（小改动 ✓ 高收益 ✓）：用 `LoadedStructType.fieldName(i)` 纯扫描 + 字节比较 ✓
-   （**不** `getOrPutString`+`nameIndex` ✗，以免在合成期 intern 字符串 ✗）；解析失败**响亮失败** ✓；
-   顺带收掉 `struct_field_ptr_index_2/3` 字面量 ✗（改按 `resuming`/`done` 解析 ✓）与字段形状检查 ✓。
-   上游 API 证据详见 `docs/zpass-open-issues.md` 末条 ✓。
+1. ✅ **已完成（2026-09-18 深夜 ✓）**：pass 按字段名解析 Task 字段 ✓ —— 见 `docs/zpass-open-issues.md` 末条 ✓
+   （`TaskHead.resolve` ✓、形状检查 ✓、变体序证明 ✓、`_2/_3` 字面量退役 ✓、钉子实测触发 ✓、两侧注释 ✓）。
 2. **`ztask_meta` → `ztask_traits` 全仓改名** ✓（498 文件 ✗ ⇒ 走 `rename-identifiers.py` ✓；查找点 `Sema.zig:7104` ✓；
    文档定调“traits = C++ traits-class 义、无行为” ✓；双模式全量验收 ✓）。
 3. **ABI 视图收敛（方案 2 ✓）**：`Type` 层新增 Actor ABI 三元组视图 ✓ + 收敛 `llvm.zig` 4 处窄化补丁 ✓
