@@ -72,7 +72,12 @@
   （`genBody` 走到体末即认为形状非法 ✓）；且**同一个 `br` 索引不得被两个体复用** ✗ ⇒ 另建一条 ✓。
 * **路线图（2026-09-17 晚 ✓）**：功能完整度现状与剩余工作已收口到 **`docs/zpass-roadmap.md`** ✓
   （A 待实现功能 ✓ / B 稳健性与小裁定 ✓ / C 按需 spill 等 ✓）；关键结论：**按需 spill（C1）与“非标量值跨挂起”（A2）
-  是同一件事** ✓ ⇒ **性能阶段 ≈ 功能收尾阶段** ✓。水线更新：tests **466/466** ✓（+7 pin ✓）、
+  是同一件事** ✓ ⇒ **性能阶段 ≈ 功能收尾阶段** ✓。
+* **新增功能缺失（2026-09-18 ✓，用户判定 ✓）**：**`z_call` 的限定名 / 方法调用语法** ✗ ——
+  `z_call ns.helper(v)` / `obj.method(v)`（callee 是 `.field_access` ✓）被**纯语法门**挡下 ✗
+  （`AstGen.zig` 的 z_call 检查点无法区分限定名与方法 ✓）；今日绕法 = 先绑定 ✓；修法 = 门放行到
+  Sema ✓（那里 `Callee.field` **已经**做 receiver 提升 ✓）。形状钉在 `tests-reject/rej-zcall-method-syntax.zig` ✓，
+  设计记录见 `docs/zpass-roadmap.md` §8 ✓。水线更新：tests **466/466** ✓（+7 pin ✓）、
   矩阵 156/156 ✓、reject 37/37 + `gaps=0` + `audit 0 findings` ✓。
   详见 `docs/sessions/2026-09-17-cancel-drain-landing.md` ✓。
 * **现状（2026-09-17 凌晨 ✓ **通宵清池 ✓**）**：池子 **3 → 1** ✓ —— `labeled-block-break-zcall` ✓、

@@ -127,7 +127,7 @@ B4 正是这条口径的风险面 ✓。
 
 ---
 
-## 7. 更新（2026-09-18）
+## 8. 更新（2026-09-18）
 
 * **C2（按类型对齐分配 Task+帧）分两半，两半都已定 ✓**：
   * **分配基址对齐** ✓ 已落地（`3e54b859` ✓，`spawn_alloc` 带对齐实参 ✓）；
@@ -141,3 +141,21 @@ B4 正是这条口径的风险面 ✓。
   （隐患已被 `frame_off` 消除 ✓，剩下的只是保守 ✓ sound ✓）⇒ 与按需 spill / 帧最小化同批 ✓。
 * **待确认的 spec 措辞** ✗：`docs/zpass-final.md:106` 的“总 size = `@sizeOf(@Task()) + frame_size`”
   应交为 `frame_off + frame_size`（含对齐 padding ✓）；提案见落地记录 §5 ✓。
+
+---
+
+## 9. 更新（2026-09-18 第二轮）
+
+* **新增 A 项：`z_call` 的限定名 / 方法调用语法是功能缺失 ✗**（用户 2026-09-18 判定 ✓：这是**常见 Zig 写法** ✓，必须支持 ✓）：
+  * **现状** ✗：`z_call ns.helper(v)` / `obj.method(v)`（callee 是 `.field_access` ✓）被拒 ✓，
+    形状钉在 `tests-reject/rej-zcall-method-syntax.zig` ✓。
+  * **根因** ✓：这道门是**纯语法**的（`AstGen.zig` 的 z_call 检查点 ✓）—— AstGen **无法区分**
+    “命名空间限定”与“方法调用” ✓ ⇒ 两个形状一起被挡 ✗。
+  * **今日绕法** ✓：先绑定再调（`const f = ns.helper; z_call f(v);` ✓）即为绿 ✓；方法调用的**实参**
+    是 z_call 本来就行 ✓（`tests/method-callarg-zcall.zig` ✓）。
+  * **修法方向** ✓：门在**形状层**放行到 Sema ✓ —— 那里 `Callee.field` **已经**做 receiver 提升 ✓
+    （既有注释即此意 ✓）。落地时同步：拒因注解 ✓、把 `rej-zcall-method-syntax.zig` 转正为 `tests/` pin ✓
+    （或留一条更窄的拒因 ✓）、并补形状矩阵（限定名 / 方法 / z_call 作实参 / 混合 ✓）。
+  * **依赖与优先级** ✓：归 A 组（已定性待实现 ✓）；与 C1（按需 spill）**无依赖** ✓，可穿插落地 ✓。
+
+> 注：上节原编号与家机侧“## 7. 勘误”撞号 ✗，此处已改为 §8 ✓（只改编号，不动其内容 ✓）。
