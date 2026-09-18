@@ -24,6 +24,10 @@ Sema 在分析期把 `z_yield`／`z_call`／`z_resume`／`z_cancel`／`z_spawn` 
 
 ## 4. 装配 assemble（plant 发射终态 AIR）
 
+> ⚠️ **本节已退役（2026-09-16 ✓）**：flat CFG 发射器现为**唯一**下降道路 ✓，下述三个 plant 函数已随
+> 旧路径删除 ✗ ⇒ 本节仅作**历史记录** ✓（现行装配 = `FlatCfgEmitter`／`flatCfgEmitPlan` ✓）。
+> 档中用词（`DONE`／`EXIT` ✓）为**当时写法** ✓；现行两名 = `done`／`yield` ✓（终标签 `done_id`／`yield_id` ✓）。
+
 `plantFrontAssemble`／`plantFlatSegments`／`plantElseTail` 经 `LowerWriter`
 append-only 发射：setup／resume 段、dispatch 表、DONE／EXIT 双尾、R 编号。
 铁律：只增不改（append 族收口，字段错位推进构造期）。

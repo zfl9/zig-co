@@ -335,7 +335,7 @@ sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_arm));
    如“cancel 回卷跳过用户 defer（台账 `item 17`）”；**禁止**只有编号没有实名。
 4. **文件名、提交信息、分支名、对话同样适用**：文件名用事项实名
    （`2026-09-17-cancel-drain-namespace-scan-crash.md`，而不是 `…-item18-…`）。
-5. **不追溯改写 dated 快照**（`docs/sessions/**`、`docs/progress.md` 旧条目保持原样，
+5. **不追溯改写 dated 快照**（`docs/sessions/**`、`docs/archive/2026-08-13-progress-stage1-log.md` 旧条目保持原样，
    只加 dated 更新行；路径引用可修）；但**活文档**（`zpass-open-issues.md` 新行、
    `README.md` 索引、spec、本文件）新写内容一律实名。
 6. **解码表只此一处**：历史代号的全部含义集中在 `zpass-glossary.md` 的“历史代号解码”

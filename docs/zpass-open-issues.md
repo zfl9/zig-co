@@ -233,7 +233,8 @@
     4. 验收 ✓：**双模式全量**（`tests/` ✓）+ reject 42 ✓ + 三关 ✓ + 矩阵 156 ✓。
   * **已落地 ✓（2026-09-18 深夜 ✓）**：`tests/` + `tests-reject/` **499 用例文件** ✓ + `work/zig-src/lib/std/ztask.zig`（6 处 ✓）
     + `work/zig-src/src/Sema.zig`（关键字字符串 + 注释 ✓）+ **两个工具** ✓（`gen-shape-matrix.py` 的模板 ✗ 不改会让
-    矩阵源全废 ✓、`check-spawn-meta.py` 文档串 ✓）+ 现行档 ✓（`zpass-final.md` ✓、`zpass-test-migration.md` ✓、
+    矩阵源全废 ✓、`check-spawn-meta.py` 文档串 ✓）+ 现行档 ✓（`zpass-final.md` ✓、`zpass-test-migration.md` ✓（已于
+    2026-09-19 随手归档到 `docs/archive/2026-09-10-test-migration.md` ✓）、
     `unified-frame-and-lowering.md` ✓、本档 ✓）；**历史档 10 个保留旧名** ✗（如实记录当时状态 ✓，不再改 ✗）。
     全部走 `rename-identifiers.py` ✓（逐文件 ✓，含 `--allow-undeclared` ✓；**未用 `sed -i`** ✓）。
   * ⚠️ **清点方法教训 ✓（本轮踩中 ✓）**：`git grep` **只覆盖 tracked 文件** ✗ ⇒ 漏掉了 gitignore 的**生成物**
@@ -272,8 +273,12 @@
   * **`Zir.Inst.Tag` 纳入缓存键（未做 ✗，分析改向 ✓）**：**改 `Zir.Header` 是错的层** ✗ —— 缓存文件格式一变 ✗，
     旧文件仍在同一键下被**找到** ✗ ⇒ 会变成**构建报错** ✗（正是要避免的 ✗）；正确层是**缓存键** ✓（键变 ⇒ 干净 miss ✓）。
     而现行保护已够用 ✓：键含**编译器身份** ✓（运行器每次变更都打印 `cache isolation: compiler changed` ✓）+ `assertSafetyTagLayout()`
-    偏移探针 ✓；且 item 18 那次崩溃已被证明**既非陈旧缓存 ✗ 也非序号位移 ✗**（两轴均已否证 ✓）⇒ 本项应降为“增强”而非“修复” ✓，
-    并与**仍未结的真问题**（“纯 tag 成员增量即崩” ✗）合并跟踪 ✓。
+    偏移探针 ✓ ⇒ 本项应降为“增强”而非“修复” ✓。
+    **⚠️ 更正（2026-09-19 ✓）**：原先挂靠的“**仍未结的真问题**（纯 tag 成员增量即崩 ✗）”**已结 ✓** ——
+    根因 = `Data` 字段表与 `Data.FieldEnum` 成员表**失步** ✓（无标签联合的隐式安全标签靠 `data_tags[tag]` 重建 ✓，
+    错位 ⇒ 越界标签 ⇒ 崩在 panic 文案格式化 ✓，原文案整条丢失 ✓）；三重防呆已落地 ✓
+    （`Zir.zig` comptime 断言 ✓ + `Zcu.assertSafetyTagLayout` 运行期自检 ✓ + `check-zir-data-lockstep.py` 进门禁 ✓），
+    详见 `docs/sessions/2026-09-17-zir-safety-tag-lockstep.md` ✓。残留 ✓ = 两个源内护栏的负路径未做故障注入 ✓。
   * 水线 ✓：Debug **485/485** ✓ + ReleaseFast **485/485** ✓、reject 42/42 ✓ + 三关 ✓、矩阵 156/156 ✓
     （全量 485 = 原 484 + 新钉 ✓）。
 
@@ -879,7 +884,7 @@ T6 的 30 例与 T4 的 9 例存在重叠，待逐例定性后归并）。
 就把释放内存（`0xAA`）拷进了 AIR body → `tags[0xAAAAAAAA]` 越界。修法：在 `addExtra` 前把该臂
 拷进自有 `ArrayList`。
 
-效果：crash **68 → 16**，pass **134 → 182**（详见 `docs/progress.md`）。其余 ~30 个变异点经逐一
+效果：crash **68 → 16**，pass **134 → 182**（详见 `docs/archive/2026-08-13-progress-stage1-log.md`）。其余 ~30 个变异点经逐一
 核对，均用自有缓冲或已先拷贝，此为唯一遗漏点。
 
 ### B2 已修：var-framing 的 alloc 枚举越出 body 树（原 9 例）
@@ -942,7 +947,7 @@ by-ref 消费点先撞上错误类型——所以本修把 3 例从 crash 变为
 
 修法各一：B4 把插入点改为“alloc 与同体实参定义位置的最大者”；B5 新增 `LoopRegion`
 （迭代区快照）+ `collectLoopRegions`（从挂起向上爬定位容器），前缀 def 入候选、容器之后的用点
-归 R 区跨界，store 由 splice **在臂头发射**（前缀不在被重建的臂内）。详见 `docs/progress.md`
+归 R 区跨界，store 由 splice **在臂头发射**（前缀不在被重建的臂内）。详见 `docs/archive/2026-08-13-progress-stage1-log.md`
 末两节。
 
 > 修前的一份错误诊断（“F1 族 / print-in-z_fn 假设”，B2 一节已否定）与另一份误导向猜测
