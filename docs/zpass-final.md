@@ -100,10 +100,18 @@ pub const ztask_meta = struct {
         canceled,                   // 终态（done/canceled 互斥）
     },
     entry: *const fn (*anyopaque, *anyopaque, ?*anyopaque) ActorRet, // 保留（§3 决策，见 §2 补丁）
+    frame_off: usize,  // 保留（帧起始偏移：仅 @spawn 写入、drive 侧读取；见下方“帧对齐”条）
 };
 ```
 - **唯一形态**：只有 `*@Task()`（擦除），无值类型、无 @Task(T)/@Task(f) 变体
-- root frame 内存**尾随 @Task() 之后**（@spawn 分配总 size = @sizeOf(@Task()) + frame_size(f)）
+- root frame 内存**尾随 @Task() 之后**，起始偏移按帧对齐向上取整（`@spawn` 分配总 size =
+  `frame_off(f) + frame_size(f)`，其中 `frame_off(f) = alignUp(@sizeOf(@Task()), frame_align(f))`）
+- **帧对齐不变式**（两个条件必须同时成立，缺一即错位）：① 分配基址对齐 `max(alignOf(@Task()), frame_align(f))`；
+  ② 帧偏移是 `frame_align(f)` 的整数倍 ⇒ 帧首地址天然对齐 ⇒ 帧内槽位（按类型布局排布）随之对齐，
+  用户对帧内局部量取址拿到的指针不再过声称
+- `frame_off` 为何必须是**字段**而非 drive 侧现算：`@resume`/`@cancel` 只持有 `*@Task()`，而 `@Task()` 类型按
+  **actor 签名**参数化 ⇒ 同签名的不同 actor **共用类型、但不共用帧**（帧对齐也可能不同）⇒ 偏移在 drive 侧
+  无法推导（取固定上界既不健全又需新增语言限制）；`@spawn` 是唯一知道帧类型的地方 ⇒ 故一次写入、按值读取
 - 用户可见字段：`t.state`（switch 探测）；`t.meta`（TCB 字段）；`t.canceling` 只读可见性待定
 - `entry`：actor 入口（擦除签名），仅 `@spawn` 写入、pass 侧 drive 读取，用户禁写（§2 决策；
   Sema 合成＋spawn store＋drive load＋写门，待实施；实施前本行是前瞻声明）
@@ -143,8 +151,9 @@ Frame(f) = {
 
 #### 5.1 @spawn(alloc, f, args) —— 立即执行
 1. Sema 检查：f 是 z_fn 且返回 == ResultType
-2. `alloc(u8, @sizeOf(@Task()) + frame_size(f))` ← **size 占位，pass 回写**
-3. 初始化 @Task() 头（meta 默认、canceling=false、state=.running、entry=callee 擦除地址）+ Frame.pc = 0（= &base 首 label，整数零，caller 直接写）
+2. `alloc(u8, frame_off(f) + frame_size(f))` ← **size 占位，pass 回写**（对齐同样占位，口径见上文“帧对齐不变式”）
+3. 初始化 @Task() 头（meta 默认、canceling=false、state=.running、entry=callee 擦除地址、
+   frame_off=`alignUp(@sizeOf(@Task()), frame_align(f))`）+ Frame.pc = 0（= &base 首 label，整数零，caller 直接写）
 4. **store args → frame.params 槽**（一次性）
 5. **立即 call root actor**（无 arg，不需要 .resuming）
 6. actor 返回：
@@ -182,7 +191,8 @@ Frame(f) = {
 
 #### 5.4 @resume(t, arg)
 1. store arg → task.state = .resuming(arg)
-2. 经 `t.entry` 间接 call root actor（§3 决策，2026-09-13 已实施）→ 入口 dispatch（root frame.pc）→ 从恢复点继续
+2. 经 `t.entry` 间接 call root actor（§3 决策，2026-09-13 已实施）→ 入口 dispatch（root frame = task + `t.frame_off`，
+   root frame.pc）→ 从恢复点继续
    - 沿 z_call 链**递归下潜**（root→一层→二层→…→leaf，每级 actor 自己 dispatch 自己的 frame.pc）
    - 最终到上次 @yield 的 leaf 恢复点 → @yield 醒来消费 arg → .running → 继续
    - leaf 再 @yield → .yielded 上浮；或 return .done → 逐级上浮
@@ -193,7 +203,7 @@ Frame(f) = {
 
 #### 5.5 @cancel(t, arg)
 1. `t.meta.canceling = true`（若已 true → 幂等直接返回）
-2. 同 @resume 路径（store .resuming + 经 entry 调 actor 下潜）
+2. 同 @resume 路径（store .resuming + 经 entry 调 actor 下潜；帧地址同样读 `t.frame_off`）
 3. **取消是协作式，leaf 两种感知方式**：
    - **`@task() -> *@Task()`**（内置 fn，拿当前 task 指针）→ 检查 `task.canceling` 状态
    - **resume_arg 携带取消信号**（用户框架约定：cancel 时传的 arg 就是强取消信号）——
