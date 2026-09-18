@@ -3761,14 +3761,30 @@ fn flatCfgSpillAnalyze(
 /// conservative side has to be this wide: a pointer published into another local outlives the
 /// segment through that holder, and the holder's later read is a fresh AIR value that mentions
 /// neither the local nor its address.
+/// Why a local was refused a stack home. The reason travels with the decision so the census can say
+/// which rule costs what: a rule that blocks nothing is free, and a rule that blocks most locals is
+/// the one whose necessity is worth proving.
+const AllocDemote = enum {
+    no_segment,
+    station_arg,
+    visitor,
+    backstop,
+    later_segment,
+    use_shape,
+};
+
 fn flatCfgAllocStaysOnStack(
     sema: *Sema,
     order_walk: *const FlatOrderWalk,
     walker: *RefWalker,
     alloc_inst: Air.Inst.Index,
     site_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, ZSite),
+    demote: *AllocDemote,
 ) Zcu.SemaError!bool {
-    const alloc_seg = order_walk.seg_of.get(alloc_inst) orelse return false;
+    const alloc_seg = order_walk.seg_of.get(alloc_inst) orelse {
+        demote.* = .no_segment;
+        return false;
+    };
     // A station copies its operands from `air_extra` into the child frame, so the word search below
     // cannot see them. Handing a local's address to a child is the shape that outlives the segment
     // by definition, so the copies are checked here instead of relying on the owning marker's tag.
@@ -3777,7 +3793,10 @@ fn flatCfgAllocStaysOnStack(
         while (site_it.next()) |site| {
             for (site.args.items) |arg_slot| {
                 const arg_idx = arg_slot.toIndexAllowNone() orelse continue;
-                if (arg_idx == alloc_inst) return false;
+                if (arg_idx == alloc_inst) {
+                    demote.* = .station_arg;
+                    return false;
+                }
             }
         }
     }
@@ -3786,7 +3805,10 @@ fn flatCfgAllocStaysOnStack(
         const user: Air.Inst.Index = @enumFromInt(user_idx);
         if (user == alloc_inst) continue;
         const refs = try flatCfgWalkUser(walker, user, .{ .find = alloc_inst });
-        if (!refs.ok) return false;
+        if (!refs.ok) {
+            demote.* = .visitor;
+            return false;
+        }
         if (!refs.found) {
             // The visitor reported no reference here, and its per-tag layout can be incomplete. The
             // instruction data is plain words, so a real reference has to show up as one of them
@@ -3794,12 +3816,24 @@ fn flatCfgAllocStaysOnStack(
             // frame bytes, while a missed reference would leave a stack address live across a
             // suspension. References held in `air_extra` are not covered here -- the visitor's
             // extra paths are the only reader for those.
-            if (flatCfgDataMentionsInst(sema, user, alloc_inst)) return false;
+            if (flatCfgDataMentionsInst(sema, user, alloc_inst)) {
+                demote.* = .backstop;
+                return false;
+            }
             continue;
         }
-        const user_seg = order_walk.seg_of.get(user) orelse return false;
-        if (user_seg != alloc_seg) return false;
-        if (!flatCfgAllocUseIsPlainAccess(sema, user, alloc_inst)) return false;
+        const user_seg = order_walk.seg_of.get(user) orelse {
+            demote.* = .no_segment;
+            return false;
+        };
+        if (user_seg != alloc_seg) {
+            demote.* = .later_segment;
+            return false;
+        }
+        if (!flatCfgAllocUseIsPlainAccess(sema, user, alloc_inst)) {
+            demote.* = .use_shape;
+            return false;
+        }
     }
     return true;
 }
@@ -5440,7 +5474,11 @@ fn flatCfgEmitPlan(
             var walker = RefWalker{ .sema = sema };
             var stack_resident: u32 = 0;
             for (alloc_insts.items) |inst| {
-                if (!try flatCfgAllocStaysOnStack(sema, &order_walk, &walker, inst, &site_of)) continue;
+                var demote: AllocDemote = .no_segment;
+                if (!try flatCfgAllocStaysOnStack(sema, &order_walk, &walker, inst, &site_of, &demote)) {
+                    log.debug("flat cfg alloc demote: reason={s}", .{@tagName(demote)});
+                    continue;
+                }
                 try alloc_stack.put(gpa, inst, {});
                 stack_resident += 1;
             }
