@@ -3766,8 +3766,21 @@ fn flatCfgAllocStaysOnStack(
     order_walk: *const FlatOrderWalk,
     walker: *RefWalker,
     alloc_inst: Air.Inst.Index,
+    site_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, ZSite),
 ) Zcu.SemaError!bool {
     const alloc_seg = order_walk.seg_of.get(alloc_inst) orelse return false;
+    // A station copies its operands from `air_extra` into the child frame, so the word search below
+    // cannot see them. Handing a local's address to a child is the shape that outlives the segment
+    // by definition, so the copies are checked here instead of relying on the owning marker's tag.
+    {
+        var site_it = site_of.valueIterator();
+        while (site_it.next()) |site| {
+            for (site.args.items) |arg_slot| {
+                const arg_idx = arg_slot.toIndexAllowNone() orelse continue;
+                if (arg_idx == alloc_inst) return false;
+            }
+        }
+    }
     const inst_count: u32 = @intCast(sema.air_instructions.len);
     for (0..inst_count) |user_idx| {
         const user: Air.Inst.Index = @enumFromInt(user_idx);
@@ -4100,6 +4113,9 @@ const FlatCfgEmitter = struct {
     marker_target: *const std.AutoHashMapUnmanaged(Air.Inst.Index, MarkerTarget),
     /// Stores a station result already filled, so the walk drops them.
     dropped_store: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
+    /// Locals the promotion decision left on the stack: the prologue assigns them no frame slot,
+    /// so the body has to lay their `alloc` down for the storage to have a definition.
+    alloc_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     body: std.ArrayListUnmanaged(Air.Inst.Index),
     /// Station markers whose cancel-drain members this emission spliced. The plan's success path
     /// compares them against the drains Sema recorded (see the wiring contract there); a drain that
@@ -4411,8 +4427,13 @@ const FlatCfgEmitter = struct {
                     try self.body.append(self.gpa, inst);
                 },
                 // Frame framing: the prologue redirected every use at a slot pointer (or the
-                // caller's result location), so the originals carry no code of their own.
-                .alloc, .ret_ptr => {},
+                // caller's result location), so the originals carry no code of their own. A local
+                // the promotion decision left on the stack is the exception: nothing else defines
+                // its storage, so its `alloc` is laid down here, where its uses run.
+                .alloc => {
+                    if (self.alloc_stack.contains(inst)) try self.body.append(self.gpa, inst);
+                },
+                .ret_ptr => {},
                 .block => {
                     const child_id = self.childBodyId(inst, .block_body) orelse {
                         log.debug("flat cfg decline step=body-walk-block-body", .{});
@@ -5400,6 +5421,8 @@ fn flatCfgEmitPlan(
     const base_refs = try BaseRefs.derive(pt, actor_ty);
     var frame = FrameLayout{};
     defer frame.deinit(gpa);
+    var alloc_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
+    defer alloc_stack.deinit(gpa);
     const frame_ty: Type = blk: {
         try frame.appendPc(gpa);
         for (user_args.items) |arg_inst| {
@@ -5409,21 +5432,24 @@ fn flatCfgEmitPlan(
             const slot = try frame.appendVar(gpa, dataOf(sema, inst).ty_pl.ty.toType().toIntern());
             try block_slot.put(gpa, inst, slot);
         }
-        // Census for the on-demand promotion tightening (spec chapter 4: a local whose accesses
-        // never leave its segment has no reason to occupy frame space). Every local still moves
-        // into the frame today; counting what the tightening would leave on the stack lets the
-        // change be judged against numbers before it is switched on.
+        // On-demand promotion (spec chapter 4): a local whose accesses stay inside the segment
+        // that defines it needs no frame space, because no suspension can outlive it. The decision
+        // leans conservative -- anything the visitor cannot see or classify puts the local back in
+        // the frame -- and the count below is the measurement that judges it.
         {
             var walker = RefWalker{ .sema = sema };
-            var stack_eligible: u32 = 0;
+            var stack_resident: u32 = 0;
             for (alloc_insts.items) |inst| {
-                if (try flatCfgAllocStaysOnStack(sema, &order_walk, &walker, inst)) stack_eligible += 1;
+                if (!try flatCfgAllocStaysOnStack(sema, &order_walk, &walker, inst, &site_of)) continue;
+                try alloc_stack.put(gpa, inst, {});
+                stack_resident += 1;
             }
-            log.debug("flat cfg alloc census: locals={d} stack_eligible={d}", .{
-                alloc_insts.items.len, stack_eligible,
+            log.debug("flat cfg alloc promotion: locals={d} stack_resident={d}", .{
+                alloc_insts.items.len, stack_resident,
             });
         }
         for (alloc_insts.items) |inst| {
+            if (alloc_stack.contains(inst)) continue;
             const slot = try frame.appendVar(gpa, dataOf(sema, inst).ty.childType(zcu).toIntern());
             try alloc_slot.put(gpa, inst, slot);
         }
@@ -5508,6 +5534,9 @@ fn flatCfgEmitPlan(
         var walker = RefWalker{ .sema = sema };
         const inst_count: u32 = @intCast(sema.air_instructions.len);
         for (alloc_insts.items) |alloc_inst| {
+            // A local that stays on the stack keeps its own storage: there is no slot pointer to
+            // send its uses at, and the body lays the `alloc` down itself.
+            if (alloc_stack.contains(alloc_inst)) continue;
             const slot_ptr = try writer.appendFieldPtr(
                 Air.internedToRef((try byteAlignedPtrType(
                     pt,
@@ -5714,6 +5743,7 @@ fn flatCfgEmitPlan(
         .station_slot = &station_slot,
         .marker_target = &marker_target,
         .dropped_store = &dropped_store,
+        .alloc_stack = &alloc_stack,
         .body = z_main,
         .value_free_yields = &value_free_yields,
         .yield_slot = &yield_slot,
