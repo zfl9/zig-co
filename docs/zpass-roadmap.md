@@ -180,10 +180,14 @@ B4 正是这条口径的风险面 ✓。
 
 ## 11. 更新（2026-09-18 第四轮）
 
-* **新增 pin：`tests/cancel-try-call.zig`** ✓ —— 取消 × 错误联合结果（leaf 侧 ✓）：leaf 感知取消后返回 error ✓ ⇒
-  caller 的 `try`/`catch` 探测**不执行** ✓、error **被放弃** ✓、tail 不执行 ✓、终态 `.canceled` ✓；
-  comp 侧（强制回卷、结果未写入也无人读 ✓）已由 `cancel-no-tail-effects` ✓ 覆盖。口径见 spec §5.5.6 ✓。
-* **新增 A 组缺口（探测边界待收敛 ✗）**：**错误联合探测 × comp 被调者 ⇒ NYI** ✗ —— 实测报
-  `TODO (LLVM): z_call marker reached codegen (z_lower NYI)` ✗（catch leaf ✓ 绿，catch comp ✗ 红）；
-  以及 **catch 臂丢弃错误会被拒** ✓（`error set is discarded` ✗，现有 pin 均使用 `err` ✓）⇒ 两项待裁定：
-  是刻意约束还是可用性缺口 ✓。
+* **新增 pin：`tests/cancel-try-call.zig`** ✓ —— 取消 × 错误联合结果（单站点 ✓）：leaf 感知取消后返回 error ✓ ⇒
+  caller 的 `try`/`catch` 探测**不执行** ✓、error **被放弃** ✓、tail 不执行 ✓、终态 `.canceled` ✓。口径见 spec §5.5.6 ✓。
+* **新增 pin（4 个，2026-09-18 ✓）**：`tests/cancel-try-chain.zig` ✓（链上两级探测都被切断 ✓；补全了
+  `cancel-no-tail-effects` 未带探测的那半 ✓）、`tests/zcall-catch-comp-callee.zig` ✓、`tests/zcall-try-comp-callee.zig` ✓、
+  `tests/zcall-catch-omit-capture.zig` ✓。
+* **❗误记更正（当日 ✓）**：“错误联合探测 × comp 被调者 = NYI / A 组缺口”**作废** ✗ —— 真因是我自己在 catch 臂写了
+  `_ = err;` ✗ ⇒ Sema 报 `error set is discarded` ✓ ⇒ catch 容器 AIR 不完整 ⇒ 站点展不开 ⇒ **下游**才冒
+  `z_call marker reached codegen (z_lower NYI)` ✗；四个探针（`tests-probe/` 已清空 ✓）全 PASS ✓ ⇒ **本就支持** ✓。
+  **新纪律**：见到 `z_call marker reached codegen` 先清同函数的 Sema 错误，再看它 ✗（它是下游症状 ✓）。
+* **【裁定】丢弃错误 = 上游规则 ✓（非 zpass 约束 ✓，非可用性缺口 ✓）**：`_ = err;` ⇒ `error set is discarded` ✓；
+  `catch |_|` ⇒ `discard of error capture; omit it instead` ✓ ⇒ 正规写法 = **省略捕获** ✓（`catch { ... }` ✓）。

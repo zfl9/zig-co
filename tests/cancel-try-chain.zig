@@ -1,0 +1,66 @@
+const std = @import("std");
+// Pinned (2026-09-18): the chain half of the cancel x error-union semantics. A root comp probes a COMP
+// callee (catch), and that comp in turn probes a LEAF (try). A cancel must cut both stations, so no
+// probe, arm or tail runs anywhere in the chain, and the task ends .canceled.
+// The single-station half lives in tests/cancel-try-call.zig; tests/cancel-no-tail-effects.zig pins the
+// same chain without probes. Together they show the guard is about the station, not about the callee's
+// kind: a leaf that returns an error and a comp that is force-unwound (its own result never written)
+// reach the caller exactly alike.
+// The state is the observable contract, not .done: the root's result type is an error union and after a
+// cancel its .done payload is unreachable (0xAA in Debug, see tests/zfn-erru-cancel.zig).
+pub const ztask_meta = struct {
+    pub const ResultType = anyerror!u32;
+    pub const ResumeArg = struct {};
+};
+
+const E = error{Deep};
+
+// Leaf: senses the cancel and returns an ERROR, so the failure is real and not merely unwritten.
+var leaf_err_seen: u32 = 0;
+var leaf_tail: u32 = 0;
+z_fn leaf() E!u32 {
+    _ = @yield();
+    if (@task().canceling) {
+        leaf_err_seen += 1;
+        return error.Deep;
+    }
+    leaf_tail += 1;
+    return 41;
+}
+
+// Middle comp: probes the leaf with the literal `try` form.
+var inner_tail: u32 = 0;
+z_fn inner_comp() anyerror!u32 {
+    const v = try z_call leaf();
+    inner_tail += 1;
+    return v + 1;
+}
+
+// Root comp: probes the comp callee, discarding the error by OMITTING the capture -- `_ = err;` is
+// rejected upstream with "error set is discarded" (Sema's zirEnsureResultNonError), and a dummy
+// `catch |_|` is rejected too ("discard of error capture; omit it instead").
+var outer_arm: u32 = 0;
+var outer_tail: u32 = 0;
+z_fn comp_caller() anyerror!u32 {
+    const v = z_call inner_comp() catch blk: {
+        outer_arm += 1;
+        break :blk 0;
+    };
+    outer_tail += 1;
+    return v;
+}
+
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const rt = try @spawn(alloc, comp_caller, .{});
+    @cancel(rt, .{});
+    while (rt.state == .yielded) @resume(rt, .{});
+    if (rt.state != .canceled) return error.WantCanceled;
+    if (leaf_err_seen != 1) return error.LeafNeverReturnedError;
+    if (leaf_tail != 0) return error.LeafTailRan;
+    if (inner_tail != 0) return error.InnerTailRan;
+    if (outer_arm != 0) return error.OuterArmRan;
+    if (outer_tail != 0) return error.OuterTailRan;
+    std.debug.print("ok cancel-try-chain\n", .{});
+}

@@ -7,8 +7,8 @@ const std = @import("std");
 // must never run, and the error is abandoned. `catch` with a counter stands in for `try` -- it is the
 // same probe with an observation point (a bare `const v = try f()` has nowhere to observe), and zpass
 // requires the arm to USE the error, so the arm inspects it rather than dropping it.
-// The comp-callee half is already pinned by tests/cancel-no-tail-effects.zig: a three-level chain whose
-// middle comp is force-unwound asserts the unwritten result is never read and no tail runs.
+// The comp-callee half lives in tests/cancel-try-chain.zig (a chain with probes at both levels), and
+// tests/cancel-no-tail-effects.zig pins the same chain without probes.
 // Observable state, not `.done`: reading an inactive union field after a cancel would read 0xAA
 // (tests/zfn-erru-cancel.zig documents the same trap).
 pub const ztask_meta = struct {

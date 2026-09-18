@@ -94,11 +94,18 @@
   调用后的 tail **不执行** ✓、终态 `.canceled` ✓（comp 侧“强制回卷、结果未写入也无人读”已由 `cancel-no-tail-effects` ✓ 覆盖）。
   口径已写进 spec §5.5.6（含 `E!T` 错误变体 ✓：`ActorRet` 只有 yielded/done ⇒ 错误不走那条通道 ✓；
   错误是纯标量 tag ⇒ 放弃它不涉资源 ✓，与 §5.5.7 性质不同 ✓）。
-* **新发现：错误联合探测 × comp 被调者是 NYI ✗（2026-09-18 实测 ✓）**：把“root comp *catch* 一个 **comp** 被调者的 `z_call`”
-  写成用例时，编译器报 `TODO (LLVM): z_call marker reached codegen (z_lower NYI)` ✗（`tests/cancel-try-call.zig`
-  的初版 ✓）；而“catch 一个 **leaf** 被调者”则绿 ✓。⇒ **触发边界待收敛** ✗（候选：catch 臂 + comp callee ✓、
-  两级链 + catch ✓、catch 臂含 store ✓）。另：**catch 臂丢弃错误**（`_ = err;`）会被拒 ✓
-  （`error set is discarded` ✗）—— 现有 pin 均**使用**了 `err` ✓ ⇒ 这可能是**刻意的约束** ✓，也可能是可用性缺口 ✓，需裁定 ✗。水线更新：tests **466/466** ✓（+7 pin ✓）、
+* **❗误记更正（2026-09-18 当日 ✓，前一条为错误归因 ✗）**：先前记的“错误联合探测 × comp 被调者 = NYI / A 组缺口”**作废** ✗。
+  真因是**我自己**在 catch 臂里写了 `_ = err;` ✗ ⇒ Sema 报 `error set is discarded` ✓ ⇒ catch 容器的 AIR 不完整
+  ⇒ 站点无法展开 ⇒ **下游**才冒 `TODO (LLVM): z_call marker reached codegen (z_lower NYI)` ✗。
+  四个诊断探针（写于 `tests-probe/` ✓，已清空 ✓）**全部 PASS** ✓ ⇒ **`catch`/`try` × comp 被调者本来就支持** ✓。
+* **新纪律（本轮教训 ✓）**：看到 `z_call marker reached codegen` 时，**先清掉同一函数里的 Sema 错误**再看 ✗ ——
+  它是 Sema 失败后的**下游症状** ✓，不是独立缺口的证据 ✓（拿它给缺口定性会误判 ✓）。
+* **【第 3 项裁定】丢弃错误 = 上游语言规则 ✓，非 zpass 约束 ✓**：`_ = err;`（丢弃 error **值** ✓）⇒
+  `error set is discarded` ✓（`Sema.zig` 的 `zirEnsureResultNonError` ✓）；`catch |_|`（命名了却不使用的错误捕获 ✓）⇒
+  `discard of error capture; omit it instead` ✓ ⇒ **正规写法是省略捕获** ✓：`catch { ... }` / `catch blk: { ... }` ✓。
+* **转正 4 个 pin（2026-09-18 ✓）**：`tests/cancel-try-chain.zig` ✓（链上两级探测都被取消切断 ✓）、
+  `tests/zcall-catch-comp-callee.zig` ✓（catch × comp 被调者 ✓）、`tests/zcall-try-comp-callee.zig` ✓（try × comp 被调者 ✓）、
+  `tests/zcall-catch-omit-capture.zig` ✓（省略捕获的合规写法 ✓）。水线更新：tests **466/466** ✓（+7 pin ✓）、
   矩阵 156/156 ✓、reject 37/37 + `gaps=0` + `audit 0 findings` ✓。
   详见 `docs/sessions/2026-09-17-cancel-drain-landing.md` ✓。
 * **现状（2026-09-17 凌晨 ✓ **通宵清池 ✓**）**：池子 **3 → 1** ✓ —— `labeled-block-break-zcall` ✓、
