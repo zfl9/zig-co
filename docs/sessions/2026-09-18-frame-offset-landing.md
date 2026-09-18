@@ -91,6 +91,10 @@ Data/FieldEnum 锁步 ✓。指纹 `de823c7e…`（= 该次构建 ✓）。
 `docs/zpass-final.md:106` 现为 ✓：
 
 > root frame 内存**尾随 @Task() 之后**（@spawn 分配总 size = `@sizeOf(@Task()) + frame_size(f)`）
+>
+> 2026-09-18 晚更正 ✓：规范已收尾为 `frame_off(f) + frame_size(f)`，其中
+> `frame_off(f) = alignUp(@sizeOf(@Task()), frame_align(f))`，并新增“帧对齐不变式”两条（`docs/zpass-final.md` ✓）。
+> 上面的引用保留当时的原文 ✓ —— 快照不改写 ✓。
 
 改动后实际口径 ✓：`total = frame_off + frame_size`，其中 `frame_off = alignUp(@sizeOf(@Task()), frame_align(f))` ✓
 （即"尾随"不变 ✓，但头与帧之间可能有一段**为对齐而留的 padding** ✓）。**提案** ✓：
