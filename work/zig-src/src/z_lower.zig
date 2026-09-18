@@ -489,8 +489,8 @@ fn verifyBody(
 ///
 /// Role discipline: appends must follow the canonical group order above; a group may be
 /// absent but the order never moves backwards (debug-checked). The accessors below answer
-/// the group positions, so the `+1/+2/+3` slot arithmetic lives here once instead of at
-/// every construction site.
+/// the group positions, so the position arithmetic lives here once instead of at every
+/// construction site.
 ///
 /// Order rationale: `pc` stays field 0 and the parameters stay fields `1..n` because the station
 /// addresses them by position (`1 + arg_pos`), so those two are pinned; the groups after them are
