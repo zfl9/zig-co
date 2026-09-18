@@ -79,9 +79,11 @@ tests-probe/rej-zcall-arg-extra.zig:10:5: error: TODO (LLVM): z_call marker reac
    （`z_lower.zig:838-844` ✓ `expandDrive` + `expandSpawn` ✓），而 `expandSpawn` 的契约**白纸黑字**：
    “any ill-fitting step **skips that marker (residue -> codegen TODO, baseline behavior)**” ✓
    ⇒ “展不开就跳过、残留由 codegen 报 TODO” 是**设计行为** ✓，非失控 ✗。
-   本例展不开的原因 ✓：子函数 `comp` 的 lowering 从未运行 ⇒ 它的 **Task/帧类型未注册**
-   （`zcu.z_fn_task_types` ✓：`Sema.zig:7039 / :8545 / :10322` 写 ✓、`z_lower.zig:5062` 读 ✓）
-   ⇒ spawn 展开拿不到所需形状 ⇒ skip ✓ ⇒ 残留 ⇒ main 的 codegen 撞上标记 ⇒ 第二条错误 ✓。
+   本例**哪一步不合适** ✗ **未证** ✗ —— 我一度写“task 类型未登记” ✓，**已被读出代码推翻** ✗：
+   `zcu.z_fn_task_types` 的登记在 `funcCommon`（**声明/实例化期** ✓ `Sema.zig:10310-10324` ✓）
+   与 `analyzeCall`（`:8545` ✓），**早于函数体分析** ✓ ⇒ 子函数的 task 类型应已存在 ✓。
+   要真查清 ✓：让 `expandSpawnOne` 把**具体哪一步 return false** 报出来 ✓（它现在**静默**返回 false ✗，
+   调用者只记一个 skip ✓）⇒ 这才是唯一缺的仪器 ✓。
 5. **新发现的护栏缺口 ✗（本次 ✓）**：`verifyLoweredAir` 只做**结构**校验 ✓（body 窗口 / 成员 / 越界 ✓），
    **不检查残留标记** ✗；真正“标记必须已展开”的检查是 `assertLowered` ✓，而它只被两条**平坦 lowering 成功**的
    路径调用（`z_lower.zig:796` ✓、`:824` ✓）✗ ⇒ **明文函数那条“只做 spawn/drive 展开”的路径没有任何残留检查** ✗
@@ -94,6 +96,8 @@ tests-probe/rej-zcall-arg-extra.zig:10:5: error: TODO (LLVM): z_call marker reac
 
 1. **明文函数路径加残留检查** ✓（推荐 ✓）：`zLowerFnBody` 的 `!is_z_fn` 分支结束后检查“本函数已无 z_* 标记” ✓；
    失败时**优雅回退** ✓（不能 panic ✗ —— 输入本来就是错的 ✗），但把“因形状不足而跳过 ✓”的原因**响亮记录** ✓；
+1b. **让 `expandSpawnOne` 报出失败的那一步** ✓（最便宜、最有价值的小项 ✓）：它现在只返回 `false` ✗，
+   导致“为何跳过”只能猜 ✗（本次就因此写出一个后来被推翻的解释 ✗）⇒ 加一条 `log.debug` 就能定性 ✓；
 2. **后端抑制 ✓**：仅当本次编译**已有错误**时 ✗，不再追加这条 TODO ✓（避免误导为第二个问题 ✓）；
 3. **改成 note 附着** ✓：把这条 TODO 作为第一条错误的附注 ✓（“该子函数未通过分析，故标记未展开” ✓）；
 4. 维持现状 + 纪律 ✓（已写 ✓）。
