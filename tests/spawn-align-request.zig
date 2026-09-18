@@ -6,8 +6,14 @@ const std = @import("std");
 // frame). Before this change the helper called `alloc(u8, n)`, which promises byte alignment only,
 // while the pass reached the head through a `*Task` claiming the task's natural alignment, and the
 // address itself had to satisfy that claim.
+// [frame offset] Aligning the base is only half of it: the frame sits at `task + frame_off`, so the
+// frame's own alignment holds only if that offset is a multiple of it. `@spawn` pads the offset to
+// that multiple and writes it into the head, and `@resume`/`@cancel` read it back -- they hold the
+// task pointer without the frame type. The assertions below pin both halves: the recorded offset
+// must be padded, and a frame slot must actually land on its natural alignment at run time.
 var allocs: usize = 0;
 var last_align: usize = 0;
+var slot_misaligned: bool = false;
 fn countAlloc(_: *anyopaque, len: usize, ptr_align: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
     allocs += 1;
     last_align = ptr_align.toByteUnits();
@@ -35,20 +41,27 @@ pub const ztask_meta = struct {
     pub const ResumeArg = struct {};
 };
 z_fn vector_actor(v: @Vector(4, u32)) void {
+    // A local that lives across the suspension: its slot is what the offset has to align.
+    var local: @Vector(4, u32) = v;
     _ = @yield();
     if (v[0] != 1) @panic("vector parameter lost");
+    if (@intFromPtr(&local) % @alignOf(@Vector(4, u32)) != 0) slot_misaligned = true;
+    if (local[0] != 1) @panic("vector local lost");
 }
 pub fn main() !void {
     const vec_align = @alignOf(@Vector(4, u32));
     const task_align = @alignOf(@Task());
     const rt = try @spawn(count_alloc, vector_actor, .{@Vector(4, u32){ 1, 2, 3, 4 }});
     while (rt.state == .yielded) @resume(rt, .{});
-    std.debug.print("allocs={d} align={d} task_align={d} vec_align={d}\n", .{
-        allocs, last_align, task_align, vec_align,
+    std.debug.print("allocs={d} align={d} task_align={d} vec_align={d} frame_off={d} head={d}\n", .{
+        allocs, last_align, task_align, vec_align, rt.frame_off, @sizeOf(@Task()),
     });
     if (allocs != 1) return error.AllocOnce;
     if (last_align < task_align) return error.HeadAlignUncovered;
     if (last_align < vec_align) return error.FrameAlignUncovered;
     if (@intFromPtr(rt) % last_align != 0) return error.BaseNotAligned;
+    if (rt.frame_off < @sizeOf(@Task())) return error.FrameOffsetInsideHead;
+    if (rt.frame_off % vec_align != 0) return error.FrameOffsetMisaligned;
+    if (slot_misaligned) return error.FrameSlotMisaligned;
     std.debug.print("ok spawn-align-request\n", .{});
 }

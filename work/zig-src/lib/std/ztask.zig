@@ -74,5 +74,13 @@ pub fn Task(
         /// data pointer does not name the actor). Reserved: user stores are rejected, reads
         /// are harmless, and a hand-written task literal that misses it is a compile error.
         entry: *const fn (*anyopaque, *anyopaque, ?*anyopaque) ActorRet,
+        /// Frame offset (z-pass reserved, index 4): byte distance from the task pointer to
+        /// the frame trailing it, already padded up to the frame's alignment. `@spawn` is
+        /// the only writer -- it knows the frame type, hence the alignment that frame must
+        /// start at -- while `@resume`/`@cancel` only ever hold the task pointer, and the
+        /// task type is keyed by the actor signature rather than by its frame, so the
+        /// offset cannot be derived there. Writing it once and reading it by value keeps a
+        /// single definition of the layout and lets frame slots claim natural alignment.
+        frame_off: usize,
     };
 }

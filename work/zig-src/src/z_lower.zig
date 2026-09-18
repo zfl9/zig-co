@@ -74,6 +74,7 @@ const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 const z_task_field_canceling: u32 = 1;
 const z_task_field_state: u32 = 2;
 const z_task_field_entry: u32 = 3;
+const z_task_field_frame_off: u32 = 4;
 const z_frame_field_pc: u32 = 0;
 
 /// ActorRet = enum{ yielded:0, done:1 } (synthesized by Sema z_actor_ret_ty);
@@ -2117,7 +2118,6 @@ const DriveDecode = struct {
     state_union_ty: Type,
     tag_ty: Type,
     result_ty: Type,
-    task_size: u64,
     entry_ty: Type, // Erased actor pointer (task field 3, spawn-written)
     marker_loc: MarkerLoc, // Driver block nesting: marker membership (body/cond arm) +
     // position
@@ -2155,9 +2155,12 @@ fn decodeDriveChain(
     // Measure Task (state union field 2; tag order running0/yielded1/resuming2/done3,
     // same as ztask.zig).
     try task_ty.resolveFields(pt);
-    const task_size = task_ty.abiSizeSema(pt) catch return false;
+    // Layout still has to be resolved here even though the frame offset now comes from the
+    // head: the cancel road takes a byte-aligned pointer to the state union, which asks for
+    // that union's alignment (measuring the task size used to do this as a side effect).
+    try task_ty.resolveLayout(pt);
     const task_struct = zcu.typeToStruct(task_ty) orelse return false;
-    if (task_struct.field_types.len <= z_task_field_entry) return false;
+    if (task_struct.field_types.len <= z_task_field_frame_off) return false;
     const state_union_ty = Type.fromInterned(task_struct.field_types.get(ip)[z_task_field_state]);
     if (state_union_ty.zigTypeTag(zcu) != .@"union") return false;
     const tag_ty = state_union_ty.unionTagType(zcu) orelse return false;
@@ -2172,7 +2175,6 @@ fn decodeDriveChain(
         .state_union_ty = state_union_ty,
         .tag_ty = tag_ty,
         .result_ty = result_ty,
-        .task_size = task_size,
         .entry_ty = entry_ty,
         .marker_loc = marker_loc,
     };
@@ -2197,7 +2199,6 @@ fn driveActorInner(
     const state_union_ty = decode.state_union_ty;
     const tag_ty = decode.tag_ty;
     const result_ty = decode.result_ty;
-    const task_size = decode.task_size;
     const entry_ty = decode.entry_ty;
     const view = airViewOf(sema);
 
@@ -2213,7 +2214,6 @@ fn driveActorInner(
     const opt_anyopaque_null_ref = Air.internedToRef((try pt.nullValue(
         try pt.optionalType(anyopaque_ptr_ty.toIntern()),
     )).toIntern());
-    const frame_off_ref = Air.internedToRef((try pt.intValue(usize_ty, task_size)).toIntern());
     const resuming_tag = try actorFieldRef(pt, tag_ty, z_state_resuming);
     const yielded_tag = try actorFieldRef(pt, tag_ty, z_state_yielded);
     const done_tag = try actorFieldRef(pt, tag_ty, z_state_done);
@@ -2318,12 +2318,26 @@ fn driveActorInner(
         const arg_store_idx = try writer.appendStore(payload_ptr_idx.toRef(), arg_ref);
         try synthesized.appendSlice(gpa, &.{ payload_ptr_idx, arg_store_idx });
     }
-    // Derive frame (task base + sizeT; frame_ty irrelevant, Task size self-sufficient).
+    // Derive frame from the offset the spawn wrote into the head: it already carries the
+    // padding that frame's alignment asked for. Recomputing it here would need the frame
+    // type, which the drive layer cannot know (the task type is keyed by the actor
+    // signature, so actors sharing a signature share the type but not their frames).
+    const frame_off_ptr_idx = try writer.appendFieldPtr(
+        Air.internedToRef((try pt.singleMutPtrType(usize_ty)).toIntern()),
+        task_ref,
+        z_task_field_frame_off,
+    );
+    try synthesized.append(gpa, frame_off_ptr_idx);
+    const frame_off_value_idx = try writer.appendLoad(
+        Air.internedToRef(usize_ty.toIntern()),
+        frame_off_ptr_idx.toRef(),
+    );
+    try synthesized.append(gpa, frame_off_value_idx);
     const task_bytes_idx = try writer.appendBitcast(bytes_ptr_ref, task_ref);
     try synthesized.append(gpa, task_bytes_idx);
     const frame_bytes_idx = try writer.appendInstIndex(.{ .tag = .ptr_add, .data = .{ .ty_pl = .{
         .ty = bytes_ptr_ref,
-        .payload = try sema.addExtra(Air.Bin{ .lhs = task_bytes_idx.toRef(), .rhs = frame_off_ref }),
+        .payload = try sema.addExtra(Air.Bin{ .lhs = task_bytes_idx.toRef(), .rhs = frame_off_value_idx.toRef() }),
     } } });
     try synthesized.append(gpa, frame_bytes_idx);
     const frame_ptr_idx = try writer.appendBitcast(anyopaque_ptr_ref, frame_bytes_idx.toRef());
@@ -2850,8 +2864,13 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     const task_align = task_ty.abiAlignment(zcu).toByteUnits() orelse return false;
     const frame_align = frame_ty.abiAlignment(zcu).toByteUnits() orelse return false;
     const alloc_align: u64 = @max(task_align, frame_align);
+    // Frame start offset: the head is sized for a `*Task` alone, so the frame is padded up
+    // to a multiple of its own alignment. `@spawn` writes this into the head and the drive
+    // layer reads it back (z_task_field_frame_off), so the padding is decided once, here,
+    // where the frame type is known.
+    const frame_off: u64 = std.mem.alignForward(u64, task_size, frame_align);
     const task_struct = zcu.typeToStruct(task_ty) orelse return false;
-    if (task_struct.field_types.len <= 2) return false;
+    if (task_struct.field_types.len <= z_task_field_frame_off) return false;
     const state_union_ty = Type.fromInterned(task_struct.field_types.get(ip)[2]);
     if (state_union_ty.zigTypeTag(zcu) != .@"union") return false;
     const tag_ty = state_union_ty.unionTagType(zcu) orelse return false;
@@ -2934,13 +2953,10 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     const opt_anyopaque_null_ref = Air.internedToRef((try pt.nullValue(
         try pt.optionalType(anyopaque_ptr_ty.toIntern()),
     )).toIntern());
-    const total_ref = Air.internedToRef((try pt.intValue(usize_ty, task_size + frame_size)).toIntern());
-    // Frame start offset = sizeT (after the task head; the sizeT+sizeF total only sizes
-    // the allocation). It stays unpadded on purpose: the drive layer re-enters an actor from the
-    // task pointer alone and derives the frame as `task + @sizeOf(@Task())`, so an offset that
-    // depended on the frame's alignment would be unreachable there. Aligning the frame is the
-    // recorded open decision; until then no slot claims more than byte alignment.
-    const frame_off_ref = Air.internedToRef((try pt.intValue(usize_ty, task_size)).toIntern());
+    const total_ref = Air.internedToRef((try pt.intValue(usize_ty, frame_off + frame_size)).toIntern());
+    // The offset computed above, handed to the task head (and to the first frame access of
+    // this same spawn) so both the drive layer and the code here agree on one value.
+    const frame_off_ref = Air.internedToRef((try pt.intValue(usize_ty, frame_off)).toIntern());
     // The alignment the allocation must satisfy (see alloc_align); backfilled into the Sema
     // placeholder like the total.
     const alloc_align_ref = Air.internedToRef((try pt.intValue(usize_ty, alloc_align)).toIntern());
@@ -2994,6 +3010,14 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     );
     const entry_store_idx = try writer.appendStore(entry_ptr_idx.toRef(), entry_val_idx.toRef());
     try task_init_insts.appendSlice(gpa, &.{ entry_ptr_idx, entry_val_idx, entry_store_idx });
+    // Frame offset: the one piece of layout the drive layer cannot recover on its own.
+    const frame_off_ptr_idx = try writer.appendFieldPtr(
+        Air.internedToRef((try pt.singleMutPtrType(usize_ty)).toIntern()),
+        task_idx.toRef(),
+        z_task_field_frame_off,
+    );
+    const frame_off_store_idx = try writer.appendStore(frame_off_ptr_idx.toRef(), frame_off_ref);
+    try task_init_insts.appendSlice(gpa, &.{ frame_off_ptr_idx, frame_off_store_idx });
     // meta defaults: allocator memory uninitialized means default, skip the store.
     const task_bytes_idx = try writer.appendBitcast(bytes_ptr_ref, task_idx.toRef());
     try task_init_insts.append(gpa, task_bytes_idx);
