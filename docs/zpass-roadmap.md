@@ -162,7 +162,7 @@ B4 正是这条口径的风险面 ✓。
     尾巴抽成共享 `zCallExpand` ✓，新增 `zirZFieldCall`（`fieldCallBind` 区分限定名/方法 ✓，
     receiver 作 `bound_arg` ✓ 并计入 marker 的 `args_len` ✓）。
   * **证据** ✓：`tests/zcall-method-syntax.zig` ✓（限定名 `ns.helper` ✓、真方法 `c.bump`（`*Counter` receiver ✓）、
-    先绑定旧绕法 ✓ ⇒ 41+1+10=52 ✓）；`rej-zcall-method-syntax.zig` 已删 ✓ ⇒ reject 42→**41** ✓，
+    值 receiver `c.scaled`（`Counter` 副本 ✓）、先绑定旧绕法 ✓ ⇒ 41+1+3+10=55 ✓）；`rej-zcall-method-syntax.zig` 已删 ✓ ⇒ reject 42→**41** ✓，
     guard coverage 30/25→**29/24**（该 guard 本身退役 ✓，gaps=0 ✓）；tests **481/481** ✓、矩阵 **156/156** ✓。
   * **依赖与优先级** ✓：已结项 ✓；与 C1 无依赖 ✓。
 

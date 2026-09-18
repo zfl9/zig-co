@@ -112,7 +112,7 @@
     `FieldCall` 才带 `obj_ptr`/方法提升 ✓），因此**不新增 ZIR 标签** ✓、不动 `Data`/`FieldEnum` 锁步 ✓；
   * Sema：`zirZCall` 的尾巴抽为共享 `zCallExpand` ✓；新增 `zirZFieldCall`（`fieldCallBind` 区分
     命名空间限定与方法 ✓，receiver 作 `bound_arg` ✓ 并计入 marker 的 `args_len` ✓）；
-  * 证据 ✓：`tests/zcall-method-syntax.zig` ✓（41+1+10=52 ✓）；reject **41/41** ✓（42→41 ✓，拒因随 guard 退役 ✓）；
+  * 证据 ✓：`tests/zcall-method-syntax.zig` ✓（41+1+3+10=55 ✓，含**指针 receiver** ✓ 与**值 receiver** ✓ 两种）；reject **41/41** ✓（42→41 ✓，拒因随 guard 退役 ✓）；
     `guards=29 covered=24 gaps=0 allowlisted=5` ✓、`audit 0 findings` ✓、锁步 PASS ✓；tests **481/481** ✓、矩阵 **156/156** ✓。
   * 待确认 ✓ 已批（2026-09-18 ✓）：spec 已补“callee 可为限定名/方法语法（receiver 作首个实参，占一个帧槽）”✓。
   水线更新（**2026-09-17 cancel-drain 落地时的记录 ✓，原文保留** ✓）：tests **466/466** ✓（+7 pin ✓）、
