@@ -101,3 +101,47 @@ tests-probe/rej-zcall-arg-extra.zig:10:5: error: TODO (LLVM): z_call marker reac
 2. **后端抑制 ✓**：仅当本次编译**已有错误**时 ✗，不再追加这条 TODO ✓（避免误导为第二个问题 ✓）；
 3. **改成 note 附着** ✓：把这条 TODO 作为第一条错误的附注 ✓（“该子函数未通过分析，故标记未展开” ✓）；
 4. 维持现状 + 纪律 ✓（已写 ✓）。
+
+## 9. 已落地与最终结论（2026-09-18 夜 ✓，用户批“1→2→3” ✓）
+
+### 9.1 第一项 ✓：让拒绝点名自己
+
+`expandSpawnOne` 的 **34 处**静默 `return false` 全部改为 `spawnSkip("<触发条件原文>")` ✓
+（原因字符串由脚本从**条件表达式原文**生成 ✓，不会与代码漂移 ✓；脚本只在 `expandSpawnOne` 行区间内替换 ✓，带计数断言 ✓）。
+
+* **一个被推翻的假设 ✓**：原打算用 `@src().line` 取调用点 ✓ —— `inline fn` 里它给的**是助手自己的行** ✗
+  （日志打出 `line 2789` = 助手所在行 ✓）⇒ 这才改用条件原文作原因 ✓。
+* **最终结论（已实测 ✓）**：失败的场景里日志是：
+  ```
+  flat cfg spawn skip: pt.ensureFuncBodyUpToDate(interned_index)
+  ```
+  ⇒ 拒绝的**就是这一步** ✓（`z_lower.zig:2857` ✓）—— 含义：**子函数体分析失败** ⇒ spawn 展开放弃 ✓。
+  ⇒ **链条闭合** ✓：依赖**确实被等待了** ✓（只不过是在 **lowering 阶段**等 ✓），而 lowering 失败**不会**让调用者“体分析”失败 ✗
+  ⇒ 于是“分析成功 + lowering 拒绝 + 标记残留 + 后端报 TODO” ✓✓。
+  （§7 里我推测的“task 类型未登记”**确实是错的** ✓ —— 真正的门是 `ensureFuncBodyUpToDate` ✓。）
+
+### 9.2 第二项 ✓：明文函数路径的残留检查
+
+新增 `countZMarkers` ✓ + 分支末的残留报告 ✓：
+
+```
+flat cfg marker residue: func=22928 markers=2 (the skip reason above is the cause)
+```
+
+⇒ 跳过不再“静默”✓（**优雅报告** ✓，不 panic ✗——输入本来就是错的 ✗）。
+
+### 9.3 第三项 ✓：后端消息自解释
+
+`codegen/llvm.zig` 里 7 个 z 标记的 `todo()` 消息改为：
+
+```
+z_call marker reached codegen: the z pass left it behind (usually a consequence of an earlier error)
+```
+
+**为何不选“抑制”**✗：抑制会把**真正的 port 缺陷**（标记本该被展开却没展开 ✗）藏在一条无关错误后面 ✗；
+改成自解释的消息 ✓ 既能消除误导 ✓，又保留信号 ✓。见 `codegen/llvm.zig` 顶部注释指向本文档 ✓。
+
+### 9.4 验收 ✓
+
+tests **483/483** ✓、形状矩阵 **156/156** ✓、reject **42/42** ✓（新钉子 `rej-zcall-arg-void` ✓；
+`annotations=43 matched=43 mismatch=0 noann=0` ✓、`guards gaps=0` ✓、`audit 0 findings` ✓、Data/FieldEnum 锁步 ✓）。

@@ -99,7 +99,14 @@
       baseline behavior”）✓ ⇒ 后端报 TODO ✓；**但“具体哪一步没关上”仍未证实** ✗（曾写过“task 类型未登记” ✗，
       读 `funcCommon` 后**自我推翻** ✗：登记在声明期 ✓、早于体分析 ✓）⇒ 缺的仪器 = 让 `expandSpawnOne` 报出失败那一步 ✓；
       **新发现的护栏缺口** ✗：明文函数那条路径**没有残留标记检查** ✓（`assertLowered` 只在两条平坦 lowering 成功路径被调 ✓）
-      ⇒ 可加固项 ✓。证据见 `docs/sessions/2026-09-18-sema-error-double-report.md` §7-§8 ✓。
+      ⇒ 可加固项 ✓。**已全部落地 ✓（2026-09-18 夜 ✓，用户批“1→2→3” ✓）**：① `expandSpawnOne` 的 **34 处**静默拒绝
+      改为 `spawnSkip("<条件原文>")` ✓ ⇒ 实测日志 `spawn skip: pt.ensureFuncBodyUpToDate(interned_index)` ✓
+      ⇒ **确定拒绝步骤 = “子函数体分析失败”** ✓（依赖**确实被等待** ✓，只是在 lowering 阶段等 ✓，其失败不会让调用者体分析失败 ✗）；
+      ② 明文函数路径加 `countZMarkers` 残留报告 ✓（`marker residue: func=… markers=…` ✓，优雅报告不 panic ✓）；
+      ③ 后端 7 处 z 标记消息改为“the z pass left it behind (usually a consequence of an earlier error)” ✓
+      （**不选抑制** ✗：抑制会把真缺陷藏在无关错误后面 ✗）。验收：tests **483/483** ✓、矩阵 **156/156** ✓、reject **42/42** ✓。
+      证据与教训（`@src().line` 在 `inline fn` 里取的是助手自己的行 ✗）见
+      `docs/sessions/2026-09-18-sema-error-double-report.md` §7-§9 ✓。
 
 ### 0.2 进行中：统一发射器（flat CFG）
 

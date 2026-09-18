@@ -5222,14 +5222,16 @@ pub const FuncGen = struct {
                 },
                 // z-pass: markers leaking to codegen mean z_lower never expanded; report
                 // cleanly (not unreachable). z_call must never lower as an ordinary call
-                // (actor ABI inconsistent).
-                .@"z_call" => return self.todo("z_call marker reached codegen (z_lower NYI)", .{}),
-                .z_yield => return self.todo("z_yield marker reached codegen (z_lower NYI)", .{}),
-                .z_task_ty => return self.todo("z_task_ty marker reached codegen (z_lower NYI)", .{}),
-                .z_spawn => return self.todo("z_spawn marker reached codegen (z_lower NYI)", .{}),
-                .z_resume => return self.todo("z_resume marker reached codegen (z_lower NYI)", .{}),
-                .z_cancel => return self.todo("z_cancel marker reached codegen (z_lower NYI)", .{}),
-                .z_task => return self.todo("z_task marker reached codegen (z_lower NYI)", .{}),
+                // (actor ABI inconsistent). The usual cause is an earlier error: the pass skips a
+                // marker it cannot fit, and the skip reason is logged under --debug-log z_lower
+                // (docs/sessions/2026-09-18-sema-error-double-report.md).
+                .@"z_call" => return self.todo("z_call marker reached codegen: the z pass left it behind (usually a consequence of an earlier error)", .{}),
+                .z_yield => return self.todo("z_yield marker reached codegen: the z pass left it behind (usually a consequence of an earlier error)", .{}),
+                .z_task_ty => return self.todo("z_task_ty marker reached codegen: the z pass left it behind (usually a consequence of an earlier error)", .{}),
+                .z_spawn => return self.todo("z_spawn marker reached codegen: the z pass left it behind (usually a consequence of an earlier error)", .{}),
+                .z_resume => return self.todo("z_resume marker reached codegen: the z pass left it behind (usually a consequence of an earlier error)", .{}),
+                .z_cancel => return self.todo("z_cancel marker reached codegen: the z pass left it behind (usually a consequence of an earlier error)", .{}),
+                .z_task => return self.todo("z_task marker reached codegen: the z pass left it behind (usually a consequence of an earlier error)", .{}),
                 // z-pass plant-label: z_label pure labeling (cuts blocks, no value, via
                 // airZLabel); z_labeladdr pure address-take values, registered through the
                 // generic `try` road into func_inst_table; z_indirectbr is a terminator,
