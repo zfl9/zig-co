@@ -28,6 +28,8 @@
 
 * `z_lower.zig` `flatCfgEmitPlan` 在帧版式收口后打印一行 ✓（`FrameLayout` 的组序号已知 ✓：
   `pc=0, params=1, vars=2, child=3, carriers=4, spill-like=5` ✓）：
+  （注：用词与顺序均为**当时快照** ✓ —— 组名 `vars`/`spill-like` ✗ 现统一为 `locals`/`spills` ✓，
+  顺序已按用户裁定改为 `{pc, params, locals, spills, child}` ✓；占比不受影响 ✓。）
   `flat cfg frame bytes: pc=… params=… vars=… child=… carriers=… spill=… total=…` ✓
   —— 用 `abiSizeSema` 逐字段求和 ✓（`abiSize` 会对未解析布局断言 ✗）；`total` 用 `frame_ty.abiSizeSema` ✓
   ⇒ "组和"与"真实帧尺寸"的差 = **ABI padding** ✓（分开报 ✓）。
@@ -61,7 +63,7 @@
    ⇒ 缩成 `u16`/`u8` 也仍占同一 8 字节字 ✓（只有"帧里除了 pc 什么都没有"时才真省 ✓）。
 3. **`child` = 20.6%** ✓ 且**本就只有一个共享槽** ✓（`appendChild` 断言 `!has_child` ✓ ⇒ 所有站点共用 ✓ = 各被调者帧的 max ✓）
    ⇒ 无"跨站点复用"空间 ✗；其大小由被调者帧决定 ✓（`stress-deep-chain` = 84 ✓）。
-4. **`vars` = 30.1%（最大项 ✓）** ✓ —— 其中约 **194** 个局部是被**保险 B 的误判**卡进帧的 ✗（台账已量化 ✓：
+4. **`locals` = 30.1%（最大项 ✓）** ✓ —— 其中约 **194** 个局部是被**保险 B 的误判**卡进帧的 ✗（台账已量化 ✓：
    194/368 ✓ = 全部降级的 55% ✓）⇒ 是**唯一还剩的局部性杠杆** ✓，但绝对量级约 1500 字节/859 帧 ≈ **11%** ✓。
 5. **`spill` 只有 6.8%** ✓ ⇒ "按需 spill"这一侧**已近地板** ✓（跨段值本来就少 ✓）。
 6. **`carriers` = 0** ✓ ⇒ 三尾指针**不占帧** ✓（它们走 ABI ✓）。

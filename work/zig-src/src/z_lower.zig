@@ -75,6 +75,7 @@ const z_task_field_canceling: u32 = 1;
 const z_task_field_state: u32 = 2;
 const z_task_field_entry: u32 = 3;
 const z_task_field_frame_off: u32 = 4;
+const z_task_field_alloc_size: u32 = 5;
 const z_frame_field_pc: u32 = 0;
 
 /// ActorRet = enum{ yielded:0, done:1 } (synthesized by Sema z_actor_ret_ty);
@@ -482,8 +483,8 @@ fn verifyBody(
 }
 
 /// Frame layout builder. A frame is a tuple whose field order is the contract every body kind
-/// shares: the program counter first, the user parameters next, then the variable slots, the
-/// child union and finally the spill-like slots (cond-station result, val-spills, loop crossings).
+/// shares: the program counter first, the user parameters next, then the locals, then the
+/// spills (cond-station result, val-spills, loop crossings) and finally the child union.
 /// Callers hand in the slot sets, so a layout stays a pure function of those sets instead of
 /// tracking the shape of the body that asked for it.
 ///
@@ -493,27 +494,26 @@ fn verifyBody(
 /// construction site.
 ///
 /// Order rationale: `pc` stays field 0 and the parameters stay fields `1..n` because the station
-/// addresses them by position (`1 + arg_pos`), so those two are pinned; the groups after them are
-/// reached through recorded field indices, so their order is free and only follows the order in
-/// which the producers finish (locals and result slots from the walk, then the child union, then
-/// the spill analysis). The pass's own parking slots sit last so that everything the program can
-/// name -- locals, station and yield results, the child frame -- keeps a stable low region.
+/// addresses them by position (`1 + arg_pos`), so those two are pinned; every group after them is
+/// reached through a recorded field index, so their order is free. What is left reads as identity,
+/// inputs, the body's own locals, the parking slots the pass synthesizes for values that cross a
+/// suspension, and the nested frame a callee writes into.
 const FrameLayout = struct {
     types: std.ArrayListUnmanaged(InternPool.Index) = .empty,
     values: std.ArrayListUnmanaged(InternPool.Index) = .empty,
     // Group starts; only meaningful for groups the caller appended (see the has_ flags).
-    // pc_end/param_count stay total: the var zone always starts right after them, so an
-    // empty var group still has a well-defined base (empty groups occupy zero width).
+    // pc_end/param_count stay total: the locals always start right after them, so an
+    // empty locals group still has a well-defined base (empty groups occupy zero width).
     pc_end: u32 = 0,
     param_count: u32 = 0,
-    var_start: u32 = 0,
-    child_start: u32 = 0,
+    local_start: u32 = 0,
     spill_start: u32 = 0,
-    has_vars: bool = false,
+    child_start: u32 = 0,
+    has_locals: bool = false,
+    has_spills: bool = false,
     has_child: bool = false,
-    has_spill_like: bool = false,
-    // Highest group rank appended so far (pc = 0, params = 1, vars = 2, child = 3,
-    // spill-like = 4); later appends must not move backwards.
+    // Highest group rank appended so far (pc = 0, params = 1, locals = 2, spills = 3,
+    // child = 4); later appends must not move backwards.
     stage: u8 = 0,
 
     fn deinit(self: *FrameLayout, gpa: std.mem.Allocator) void {
@@ -556,36 +556,38 @@ const FrameLayout = struct {
         self.param_count += 1;
     }
 
-    fn appendVar(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !u32 {
+    /// Append a slot to the locals group: storage the body itself names (a local that cannot stay on
+    /// the stack, a station result slot, a yield result slot).
+    fn appendLocal(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !u32 {
         self.advance(2);
-        if (!self.has_vars) {
-            self.var_start = @intCast(self.types.items.len);
-            self.has_vars = true;
+        if (!self.has_locals) {
+            self.local_start = @intCast(self.types.items.len);
+            self.has_locals = true;
         }
         return self.appendSlot(gpa, ty);
     }
 
     fn appendChild(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !u32 {
-        self.advance(3);
+        self.advance(4);
         std.debug.assert(!self.has_child);
         self.child_start = @intCast(self.types.items.len);
         self.has_child = true;
         return self.appendSlot(gpa, ty);
     }
 
-    fn appendSpillLike(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !u32 {
-        self.advance(4);
-        if (!self.has_spill_like) {
+    fn appendSpill(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !u32 {
+        self.advance(3);
+        if (!self.has_spills) {
             self.spill_start = @intCast(self.types.items.len);
-            self.has_spill_like = true;
+            self.has_spills = true;
         }
         return self.appendSlot(gpa, ty);
     }
 
-    /// First variable slot. Total: with no vars appended the base is the position right
-    /// after the params (an empty var group occupies zero width there).
-    fn varBase(self: *const FrameLayout) u32 {
-        if (self.has_vars) return self.var_start;
+    /// Base of the locals group. Total: with no local appended the base is the position right
+    /// after the params (an empty locals group occupies zero width there).
+    fn localBase(self: *const FrameLayout) u32 {
+        if (self.has_locals) return self.local_start;
         return self.pc_end + self.param_count;
     }
 
@@ -1112,7 +1114,7 @@ fn decodeStationSite(
 /// after label0) + wrap container splice (new loop payload = [leading block, dbg, setup,
 /// Resume 1 label, re-derive, call, cmp, cond_br{then:[store pc + jump EXIT], else:[tail code,
 /// repeat]}] - resume 1 sits after setup, resume goes straight past the leading block/setup) +
-/// tail DONE/EXIT twin tails. Frame layout = {pc, params.., var slots, child, spill-like slots}.
+/// tail DONE/EXIT twin tails. Frame layout = {pc, params, locals, spills, child}.
 /// Key laws: (1) values used inside the loop like field_ptr must be defined in the entry zone
 // (before dispatch) - definitions after dispatch don't dominate resume 1 which resume jumps
 
@@ -2149,7 +2151,7 @@ fn decodeDriveChain(
     // that union's alignment (measuring the task size used to do this as a side effect).
     try task_ty.resolveLayout(pt);
     const task_struct = zcu.typeToStruct(task_ty) orelse return false;
-    if (task_struct.field_types.len <= z_task_field_frame_off) return false;
+    if (task_struct.field_types.len <= z_task_field_alloc_size) return false;
     const state_union_ty = Type.fromInterned(task_struct.field_types.get(ip)[z_task_field_state]);
     if (state_union_ty.zigTypeTag(zcu) != .@"union") return false;
     const tag_ty = state_union_ty.unionTagType(zcu) orelse return false;
@@ -2193,6 +2195,7 @@ fn driveActorInner(
 
     // -- synthesis time (appends; re-fetch reads, index writes) --
     const usize_ty = Type.fromInterned(.usize_type);
+    const u32_ty = Type.fromInterned(.u32_type);
     const bytes_ptr_ref = Air.internedToRef((try pt.ptrType(.{
         .child = .u8_type, .flags = .{ .size = .many },
     })).toIntern());
@@ -2312,14 +2315,21 @@ fn driveActorInner(
     // type, which the drive layer cannot know (the task type is keyed by the actor
     // signature, so actors sharing a signature share the type but not their frames).
     const frame_off_ptr_idx = try writer.appendFieldPtr(
-        Air.internedToRef((try pt.singleMutPtrType(usize_ty)).toIntern()),
+        Air.internedToRef((try pt.singleMutPtrType(u32_ty)).toIntern()),
         task_ref,
         z_task_field_frame_off,
     );
     try synthesized.append(gpa, frame_off_ptr_idx);
-    const frame_off_value_idx = try writer.appendLoad(
-        Air.internedToRef(usize_ty.toIntern()),
+    // The head keeps the offset in 32 bits; the byte arithmetic below is pointer-sized, so it is
+    // widened once here (a frame too large for the field is refused at the spawn site).
+    const frame_off_u32_idx = try writer.appendLoad(
+        Air.internedToRef(u32_ty.toIntern()),
         frame_off_ptr_idx.toRef(),
+    );
+    try synthesized.append(gpa, frame_off_u32_idx);
+    const frame_off_value_idx = try writer.appendIntcast(
+        Air.internedToRef(usize_ty.toIntern()),
+        frame_off_u32_idx.toRef(),
     );
     try synthesized.append(gpa, frame_off_value_idx);
     const task_bytes_idx = try writer.appendBitcast(bytes_ptr_ref, task_ref);
@@ -2876,8 +2886,13 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     // layer reads it back (z_task_field_frame_off), so the padding is decided once, here,
     // where the frame type is known.
     const frame_off: u64 = std.mem.alignForward(u64, task_size, frame_align);
+    // The head stores the frame offset and the allocation size in 32 bits, so a frame (or a head)
+    // that does not fit has no representation there: refuse loudly instead of truncating.
+    if (frame_off > std.math.maxInt(u32) or frame_off + frame_size > std.math.maxInt(u32)) {
+        return spawnSkip("if (frame_off > std.math.maxInt(u32) or frame_off + frame_size > std.math.maxInt(u32))");
+    }
     const task_struct = zcu.typeToStruct(task_ty) orelse return spawnSkip("const task_struct = zcu.typeToStruct(task_ty)");
-    if (task_struct.field_types.len <= z_task_field_frame_off) return spawnSkip("if (task_struct.field_types.len <= z_task_field_frame_off)");
+    if (task_struct.field_types.len <= z_task_field_alloc_size) return spawnSkip("if (task_struct.field_types.len <= z_task_field_alloc_size)");
     const state_union_ty = Type.fromInterned(task_struct.field_types.get(ip)[2]);
     if (state_union_ty.zigTypeTag(zcu) != .@"union") return spawnSkip("if (state_union_ty.zigTypeTag(zcu) != .@\"union\")");
     const tag_ty = state_union_ty.unionTagType(zcu) orelse return spawnSkip("const tag_ty = state_union_ty.unionTagType(zcu)");
@@ -2964,6 +2979,12 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     // The offset computed above, handed to the task head (and to the first frame access of
     // this same spawn) so both the drive layer and the code here agree on one value.
     const frame_off_ref = Air.internedToRef((try pt.intValue(usize_ty, frame_off)).toIntern());
+    // Both head fields hold 32 bits (see ztask.Task): the offset for the drive layer, and the size
+    // of the whole allocation because Zig's `free` takes the length, so a task that outlived the
+    // scope that spawned it can still hand its bytes back. The fit is checked where the frame is
+    // measured, above.
+    const frame_off_u32_ref = Air.internedToRef((try pt.intValue(u32_ty, @as(u32, @intCast(frame_off)))).toIntern());
+    const alloc_size_u32_ref = Air.internedToRef((try pt.intValue(u32_ty, @as(u32, @intCast(frame_off + frame_size)))).toIntern());
     // The alignment the allocation must satisfy (see alloc_align); backfilled into the Sema
     // placeholder like the total.
     const alloc_align_ref = Air.internedToRef((try pt.intValue(usize_ty, alloc_align)).toIntern());
@@ -3017,14 +3038,24 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     );
     const entry_store_idx = try writer.appendStore(entry_ptr_idx.toRef(), entry_val_idx.toRef());
     try task_init_insts.appendSlice(gpa, &.{ entry_ptr_idx, entry_val_idx, entry_store_idx });
-    // Frame offset: the one piece of layout the drive layer cannot recover on its own.
+    // Frame offset: the one piece of layout the drive layer cannot recover on its own. Both head
+    // fields hold 32 bits; the fit was checked where the frame was measured.
     const frame_off_ptr_idx = try writer.appendFieldPtr(
-        Air.internedToRef((try pt.singleMutPtrType(usize_ty)).toIntern()),
+        Air.internedToRef((try pt.singleMutPtrType(u32_ty)).toIntern()),
         task_idx.toRef(),
         z_task_field_frame_off,
     );
-    const frame_off_store_idx = try writer.appendStore(frame_off_ptr_idx.toRef(), frame_off_ref);
+    const frame_off_store_idx = try writer.appendStore(frame_off_ptr_idx.toRef(), frame_off_u32_ref);
     try task_init_insts.appendSlice(gpa, &.{ frame_off_ptr_idx, frame_off_store_idx });
+    // Allocation size: what `free` needs (Zig's allocator takes the length, so a task whose spawn
+    // scope is gone could not otherwise hand its allocation back).
+    const alloc_size_ptr_idx = try writer.appendFieldPtr(
+        Air.internedToRef((try pt.singleMutPtrType(u32_ty)).toIntern()),
+        task_idx.toRef(),
+        z_task_field_alloc_size,
+    );
+    const alloc_size_store_idx = try writer.appendStore(alloc_size_ptr_idx.toRef(), alloc_size_u32_ref);
+    try task_init_insts.appendSlice(gpa, &.{ alloc_size_ptr_idx, alloc_size_store_idx });
     // meta defaults: allocator memory uninitialized means default, skip the store.
     const task_bytes_idx = try writer.appendBitcast(bytes_ptr_ref, task_idx.toRef());
     try task_init_insts.append(gpa, task_bytes_idx);
@@ -5490,7 +5521,7 @@ fn flatCfgEmitPlan(
             try frame.appendParam(gpa, dataOf(sema, arg_inst).arg.ty.toType().toIntern());
         }
         for (value_blocks.items) |inst| {
-            const slot = try frame.appendVar(gpa, dataOf(sema, inst).ty_pl.ty.toType().toIntern());
+            const slot = try frame.appendLocal(gpa, dataOf(sema, inst).ty_pl.ty.toType().toIntern());
             try block_slot.put(gpa, inst, slot);
         }
         // On-demand promotion (spec chapter 4): a local whose accesses stay inside the segment
@@ -5515,23 +5546,23 @@ fn flatCfgEmitPlan(
         }
         for (alloc_insts.items) |inst| {
             if (alloc_stack.contains(inst)) continue;
-            const slot = try frame.appendVar(gpa, dataOf(sema, inst).ty.childType(zcu).toIntern());
+            const slot = try frame.appendLocal(gpa, dataOf(sema, inst).ty.childType(zcu).toIntern());
             try alloc_slot.put(gpa, inst, slot);
         }
         for (station_slot_req.items) |marker| {
             const marker_site = site_of.get(marker).?;
-            const slot = try frame.appendVar(gpa, marker_site.child_r_ty.toIntern());
+            const slot = try frame.appendLocal(gpa, marker_site.child_r_ty.toIntern());
             try station_slot.put(gpa, marker, slot);
         }
         for (yield_slot_req.items) |inst| {
-            const slot = try frame.appendVar(gpa, dataOf(sema, inst).ty_op.ty.toType().toIntern());
+            const slot = try frame.appendLocal(gpa, dataOf(sema, inst).ty_op.ty.toType().toIntern());
             try yield_slot.put(gpa, inst, slot);
         }
-        if (child_ty_max) |child_ty| _ = try frame.appendChild(gpa, child_ty.toIntern());
         for (spill.defs.items) |def| {
-            const slot = try frame.appendSpillLike(gpa, spill.ty_of.get(def).?.toIntern());
+            const slot = try frame.appendSpill(gpa, spill.ty_of.get(def).?.toIntern());
             try spill.slot_of.put(gpa, def, slot);
         }
+        if (child_ty_max) |child_ty| _ = try frame.appendChild(gpa, child_ty.toIntern());
         break :blk try frame.tupleType(gpa, pt);
     };
     // Frame-byte decomposition (diagnostic only): how much of the frame each group owns. It is
@@ -5541,9 +5572,9 @@ fn flatCfgEmitPlan(
         const group_bounds = [_]struct { start: u32, present: bool }{
             .{ .start = 0, .present = true }, // pc
             .{ .start = frame.pc_end, .present = true }, // params
-            .{ .start = frame.varBase(), .present = frame.has_vars }, // vars
+            .{ .start = frame.localBase(), .present = frame.has_locals }, // locals
+            .{ .start = frame.spill_start, .present = frame.has_spills }, // spills
             .{ .start = frame.child_start, .present = frame.has_child }, // child
-            .{ .start = frame.spill_start, .present = frame.has_spill_like }, // spill-like
         };
         var sizes = [_]u64{0} ** group_bounds.len;
         for (group_bounds, 0..) |group, group_index| {
@@ -5559,7 +5590,7 @@ fn flatCfgEmitPlan(
                 sizes[group_index] += try Type.fromInterned(field).abiSizeSema(pt);
             }
         }
-        log.debug("flat cfg frame bytes: pc={d} params={d} vars={d} child={d} spill={d} total={d}", .{
+        log.debug("flat cfg frame bytes: pc={d} params={d} locals={d} spills={d} child={d} total={d}", .{
             sizes[0], sizes[1], sizes[2], sizes[3], sizes[4], try frame_ty.abiSizeSema(pt),
         });
     }

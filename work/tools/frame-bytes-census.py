@@ -3,8 +3,8 @@
 
 Frame minimization needs to know which group of the frame spends the bytes: the parameters are
 written by the caller into the callee frame (and read back by the callee), so they are not
-removable without an ABI change, while the variable slots, the child region and the spill-like
-slots come from decisions the lowering makes. The lowering prints one line per frame
+removable without an ABI change, while the local slots, the spills region and the child
+region come from decisions the lowering makes. The lowering prints one line per frame
 (`flat cfg frame bytes: pc=... params=... ... total=...`), so this tool turns a run's per-case
 compile logs into group totals, per-group shares and the worst frames.
 
@@ -17,9 +17,9 @@ import sys
 from pathlib import Path
 
 LINE_RE = re.compile(
-    r"flat cfg frame bytes: pc=(\d+) params=(\d+) vars=(\d+) child=(\d+) spill=(\d+) total=(\d+)"
+    r"flat cfg frame bytes: pc=(\d+) params=(\d+) locals=(\d+) spills=(\d+) child=(\d+) total=(\d+)"
 )
-GROUPS = ("pc", "params", "vars", "child", "spill")
+GROUPS = ("pc", "params", "locals", "spills", "child")
 
 
 def newest_log_dir() -> Path:

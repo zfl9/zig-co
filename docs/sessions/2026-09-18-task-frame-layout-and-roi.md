@@ -32,11 +32,12 @@
 
 ## 2. Frame：均值 **17.3 字节** ✓（859 帧 / 480 例 ✓）
 
-版式 = `{ pc, params…, vars…, child, spill-like… }` ✓（`FrameLayout` 的组序号 `0..5` ✓，只追加不后退 ✓）。
+版式 = `{ pc, params, locals, spills, child }` ✓（`FrameLayout` 的组序号 `0..4` ✓，只追加不后退 ✓；
+用词：曾用 `vars` / `spill-like` ✗，2026-09-18 夜统一为 `locals` / `spills` ✓，与 spec 帧字段名一致 ✓）。
 
 | 组 | 每帧均值 | 占比 | 可动性 |
 |---|---|---|---|
-| `vars`（必须入帧的局部 ✓）| 5.0 | **30.1%** | **唯一局部杠杆** ✓ —— 其中 **194** 个是**保险 B 的误判** ✗（≈ 全部帧字节的 **11%** ✓）|
+| `locals`（必须入帧的局部 ✓）| 5.0 | **30.1%** | **唯一局部杠杆** ✓ —— 其中 **194** 个是**保险 B 的误判** ✗（≈ 全部帧字节的 **11%** ✓）|
 | `pc`（u32 ✓）| 4.0 | 24.3% | **不可动** ✗ —— 固定 4 B ✓，缩宽也仍占同一 8 字节字 ✓（分母小才显大 ✓）|
 | `child`（子帧联合区 ✓）| 3.4 | 20.6% | **不可动** ✗ —— 本就只有一个共享槽 ✓（`appendChild` 断言 `!has_child` ✓）= 各被调者帧的 max ✓ |
 | `params`（用户形参槽 ✓）| 3.0 | 18.1% | **不可动** ✗（见 §3 ✓）|
@@ -71,7 +72,7 @@
 `FrameLayout.appendCarriers`（定义 ✓）与 `carrierBase`/`carrierFrame`/`carrierTask`/`carrierResult` ✓
 **全都没有调用点** ✓（`grep -n appendCarriers carrierBase carrierFrame carrierTask carrierResult` ⇒ 只有定义 ✓）
 ⇒ 该组**从不被追加** ✓（这正是普查里 `carriers=0` 的原因 ✓）。
-连带影响：`has_carriers` ✓、`spillBase()` 里"无 spill-like 时回退到 carriers"那支 ✓、
+连带影响：`has_carriers` ✓、`spillBase()` 里“无 spills 时回退到 carriers”那支 ✓、
 `advance(4)` 的 rank 5→4 顺序 ✓、以及 `z_lower.zig:1151` 的布局注释"carriersx3" ✓（已陈旧 ✗）。
 
 **建议** ✓：按"删前必回溯使用者链 + 以编译器判决"的既有纪律清理 ✓（净减若干行 ✓、零行为变化 ✓）；

@@ -33,8 +33,9 @@
 ## 3. 本会话产出的**结论**（可直接引用 ✓）
 
 1. **帧字节账** ✓（859 帧 / 480 例 ✓）：均值 **17.3 字节** ✓；分组占比
-   `vars 30.1% / pc 24.3% / child 20.6% / params 18.1% / spill 6.8%` ✓；padding 0.9 B ✓。
-   **Task 头 = 24 字节**（常见情形 ✓；`meta`/`canceling`1/`state`1+载荷/`entry`8/`frame_off`8 ✓，含 6 B 填充 ✗）。
+   `locals 30.1% / pc 24.3% / child 20.6% / params 18.1% / spills 6.8%` ✓；padding 0.9 B ✓。
+   **Task 头 = 24 字节** ✓（`meta` / `canceling`1 / `state`1+载荷 / `entry`8 / `frame_off`u32 / `alloc_size`u32 ✓；
+   两个 u32 占满原先 `frame_off: usize` 的 8 字节 ⇒ **总数不变** ✓，尾填充归零 ✓）。
    ⇒ **剩余可动 ≈ 1.9 B/任务** ✗（只在保险 B 误判那一项 ✓）⇒ **建议帧最小化收尾** ✓
    （全文：`docs/sessions/2026-09-18-task-frame-layout-and-roi.md` ✓）。
 2. **参数槽结构性不可省** ✓（用户裁定 ✓）：caller 不知道 callee 内部是否跨挂起使用参数 ✓ ⇒
@@ -46,15 +47,16 @@
    说法作废 ✗（`Air.typeOfIndex` 对 `shuffle_one`/`shuffle_two` 直接回答 `ty_pl.ty` ✓，`Air.zig:1700-1701` ✓）；
    已转正 `tests/shuffle-const-bound.zig` ✓。
 5. **帧布局顺序** ✓：`pc` 必须字段 0 ✓、`params` 必须 `1..n` ✓（**站点按位置算术寻址** ✓）；
-   其余组（vars / child / spill-like）**靠记录索引访问 ⇒ 顺序自由** ✓，但只跟随"生产者完成顺序" ✓；
-   pass 自己的 parking 槽放**最后** ✓（程序可命名的东西留在低位稳定区 ✓）。**已写进代码注释** ✓
-   （`FrameLayout` doc ✓）⇒ 想要"看起来舒服" ✓，正解是注释而非挪字段 ✓。
-6. **两组槽的区别** ✓：`vars` = **程序可见存储** ✓（不可留栈的局部 ✓ + 每个站点的子结果槽 `child_r_ty` ✓ +
+   其余组（`locals` / `spills` / `child`）**靠记录索引访问 ⇒ 顺序自由** ✓ ⇒ 现行顺序 `{pc, params, locals, spills, child}` ✓
+   （2026-09-18 夜按用户裁定调整 ✓；此前 `{pc, params, vars, child, spill-like}` ✗）。**已写进代码注释** ✓
+   （`FrameLayout` doc ✓）⇒ 想要“看起来舒服” ✓，正解是注释 + 用词统一 ✓。
+6. **两组槽的区别** ✓：`locals` = **程序可见存储** ✓（不可留栈的局部 ✓ + 每个站点的子结果槽 `child_r_ty` ✓ +
    每个 `@yield` 的结果槽 ✓），经**指针**存取 ✓、可多次写 ✓、地址可逃逸 ✓；
-   `spill-like` = **pass 为跨挂起值合成的 parking** ✓（SSA 式 ✓：定义后 `def_store` 一次写 ✓、续点 `use_loads` 读 ✓），
+   `spills` = **pass 为跨挂起值合成的 parking** ✓（SSA 式 ✓：定义后 `def_store` 一次写 ✓、续点 `use_loads` 读 ✓），
    用户代码不可寻址 ✓、**按定义必在帧内** ✓（无提升判据 ✓）。
    **区分是组织性的** ✓（生产者/阶段不同 ✓、规则不同 ✓、度量故事不同 ✓），**非硬性技术必需** ✓。
-   *命名小瑕* ✗：`vars` 其实还装站点/yield 结果槽 ✓（名字偏窄 ✓），可改 `frame_slots` 之类（未动 ✓）。
+   *命名* ✓：曾用 `vars` / `spill-like` ✗ ⇒ 统一为 `locals` / `spills` ✓（与 spec 帧字段名 ✓、架构档 ✓ 一致）；
+   spec 里的 `promotes` 是**提升规则的概念名** ✗ 不是组名 ✓ ⇒ 保留 ✓。
 
 ## 4. 待你拍板（**方案选择** ✗ —— 其余我自主推进 ✓）
 

@@ -11,12 +11,18 @@ const std = @import("std");
 // that multiple and writes it into the head, and `@resume`/`@cancel` read it back -- they hold the
 // task pointer without the frame type. The assertions below pin both halves: the recorded offset
 // must be padded, and a frame slot must actually land on its natural alignment at run time.
+// [allocation size] The head also records the size of the whole allocation, because Zig's `free`
+// takes the length while a task outlives the scope that spawned it. The counting allocator is the
+// oracle: the recorded field must equal exactly what the allocator was asked for, and it can never
+// be smaller than the frame offset that lives inside the same allocation.
 var allocs: usize = 0;
 var last_align: usize = 0;
+var last_len: usize = 0;
 var slot_misaligned: bool = false;
 fn countAlloc(_: *anyopaque, len: usize, ptr_align: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
     allocs += 1;
     last_align = ptr_align.toByteUnits();
+    last_len = len;
     return std.heap.page_allocator.rawAlloc(len, ptr_align, ret_addr);
 }
 fn countResize(_: *anyopaque, _: []u8, _: std.mem.Alignment, _: usize, _: usize) bool {
@@ -53,8 +59,9 @@ pub fn main() !void {
     const task_align = @alignOf(@Task());
     const rt = try @spawn(count_alloc, vector_actor, .{@Vector(4, u32){ 1, 2, 3, 4 }});
     while (rt.state == .yielded) @resume(rt, .{});
-    std.debug.print("allocs={d} align={d} task_align={d} vec_align={d} frame_off={d} head={d}\n", .{
-        allocs, last_align, task_align, vec_align, rt.frame_off, @sizeOf(@Task()),
+    std.debug.print("allocs={d} align={d} task_align={d} vec_align={d} frame_off={d} " ++
+        "alloc_size={d} head={d}\n", .{
+        allocs, last_align, task_align, vec_align, rt.frame_off, rt.alloc_size, @sizeOf(@Task()),
     });
     if (allocs != 1) return error.AllocOnce;
     if (last_align < task_align) return error.HeadAlignUncovered;
@@ -62,6 +69,8 @@ pub fn main() !void {
     if (@intFromPtr(rt) % last_align != 0) return error.BaseNotAligned;
     if (rt.frame_off < @sizeOf(@Task())) return error.FrameOffsetInsideHead;
     if (rt.frame_off % vec_align != 0) return error.FrameOffsetMisaligned;
+    if (rt.alloc_size != last_len) return error.AllocSizeMismatch;
+    if (rt.alloc_size < rt.frame_off) return error.AllocSizeBelowFrameOffset;
     if (slot_misaligned) return error.FrameSlotMisaligned;
     std.debug.print("ok spawn-align-request\n", .{});
 }

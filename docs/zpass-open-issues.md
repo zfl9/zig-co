@@ -154,6 +154,16 @@
   其余组靠记录索引 ⇒ 顺序自由 ✓，只跟随生产者完成顺序 ✓；pass 自己的 parking 槽放最后 ✓）。
   水线：tests **484/484** Debug ✓、reject **42/42** ✓ + 三关 ✓、矩阵 **156/156** ✓。
 * **压缩前状态档** ✓：`docs/sessions/2026-09-18-handoff-night.md` ✓（状态/提交链/结论/待拍板/待办/坑/恢复清单 ✓）。
+* **帧最小化结项 + 最终版式（用户裁定 ✓，2026-09-18 夜 ✓）**：
+  * **Task 头**：`frame_off` 收窄 `usize→u32` ✓ + 新增 `alloc_size: u32` ✓（**Zig 的 `free` 收 slice ⇒ 需长度** ✓，
+    与 C 的 `free(void*)` 不同 ✓）；两 u32 占满原先 8 B ⇒ **总数仍 24 B** ✓、尾填充归零 ✓；
+    超 u32 的帧在 spawn 站**当场拒绝** ✓（非运行期截断 ✗）；释放**对齐**仍不可由头推出 ✓（后续可选伴生释放函数 ✓）。
+  * **帧版式**：`{pc, params, locals, spills, child}` ✓（用户裁定 ✓）；`pc`=0 / `params`=`1..n` 被站点位置算术钉住 ✗，
+    其余组靠记录索引 ⇒ 顺序自由 ✓；**换序零尺寸影响** ✓（同子集换序前后逐项一致 ✓）。
+  * **用词统一**：`vars`→`locals` ✓、`spill-like`→`spills` ✓（与 spec 帧字段名 ✓ / 架构档 ✓ 一致；
+    `spills` 亦 LLVM/GCC 正统词 ✓）；`promote` 是 spec 的**规则概念名** ✗ 非组名 ✓。
+  * 水线 ✓：Debug **484/484** ✓ + ReleaseFast **484/484** ✓、reject 42/42 ✓ + 三关 ✓、矩阵 156/156 ✓。
+  * 详细 ✓：`docs/sessions/2026-09-18-frame-minimization-closeout.md` ✓。
 
 ### 0.2 进行中：统一发射器（flat CFG）
 

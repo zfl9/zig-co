@@ -5,7 +5,9 @@
 //! Single shape only: only `*@Task()` (erased); no value types, no variants.
 //! root frame memory trails after `@Task()`: `@spawn` allocates `frame_off(f) + frame_size(f)`,
 //! where `frame_off(f)` is `@sizeOf(@Task())` rounded up to the frame's alignment (the padding
-//! keeps every frame slot naturally aligned).
+//! keeps every frame slot naturally aligned). Both the offset and the allocation size are stored
+//! in the head, so a task that outlives the scope that spawned it can still find its frame and
+//! hand its bytes back.
 
 /// Template from which the compiler synthesizes `@Task()`. All params instantiated by
 /// Sema from `ztask_meta` (default void/struct{}):
@@ -82,6 +84,17 @@ pub fn Task(
         /// task type is keyed by the actor signature rather than by its frame, so the
         /// offset cannot be derived there. Writing it once and reading it by value keeps a
         /// single definition of the layout and lets frame slots claim natural alignment.
-        frame_off: usize,
+        /// 32 bits: a frame whose offset does not fit is refused at the spawn site, which
+        /// measures it during lowering, so the field costs no run-time check.
+        frame_off: u32,
+        /// Allocation size (z-pass reserved, index 5): the byte length of the one allocation
+        /// that holds this head and the frame trailing it. `Allocator.free` takes the length
+        /// (unlike C's `free`), and a task outlives the scope that spawned it, so the freeing
+        /// side has no other way to learn it. It sits in the head rather than in a side table
+        /// because the task pointer is the only handle a driver holds. Freeing also needs the
+        /// allocation's alignment, which is `max(@alignOf(@Task()), @alignOf(frame))` and
+        /// therefore not derivable from these two fields; a caller that frees passes the same
+        /// alignment `@spawn` asked for.
+        alloc_size: u32,
     };
 }
