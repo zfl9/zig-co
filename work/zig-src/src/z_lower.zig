@@ -4127,6 +4127,16 @@ const FlatCfgEmitter = struct {
     /// the defers that were live at this site: their bodies are spliced onto the cancel arm
     /// ahead of the `.done` return, so a cancel unwinds the scopes the task had entered instead
     /// of skipping them (an unentered defer is not in the recorded set, so it does not run).
+    ///
+    /// Cutting rather than continuing is also what keeps a function-end drain unnecessary: a
+    /// pending cancel can only come from driving a suspended task, a suspended comp is parked at
+    /// a station (a comp's only suspension point is `z_call`, and mixing it with `@yield` is a
+    /// compile error), and that station's done road is on the way back -- so the flag always meets
+    /// a guard before the body ends. This guard is emitted on every station, which is the premise
+    /// the argument rests on: a shape whose station completion road bypassed it, or a suspension
+    /// point that is not a station, would put a body at its end with the flag still set and need
+    /// the function-end drain after all (reasoning and witnesses: docs/zpass-open-issues.md,
+    /// "B2 unreachability").
     fn emitCancelGuard(self: *FlatCfgEmitter, marker: Air.Inst.Index, cont_label: u32) Zcu.SemaError!bool {
         const task_ty = self.task_ty orelse unreachable;
         const bool_ref = Air.internedToRef(.bool_type);
@@ -4289,6 +4299,9 @@ const FlatCfgEmitter = struct {
         self.next_label += 1;
         try self.body.append(self.gpa, try self.writer.appendZCondBr(cmp.toRef(), self.exit_id, guard_label));
         try self.emitLabel(guard_label);
+        // Unconditional on purpose: every station's done road goes through the guard, which is
+        // what makes "a body cannot reach its end with the cancel flag set" hold (see the note on
+        // emitCancelGuard).
         if (!try self.emitCancelGuard(marker, after_label)) return false;
         return true;
     }

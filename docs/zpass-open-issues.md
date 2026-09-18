@@ -77,7 +77,18 @@
   `z_call ns.helper(v)` / `obj.method(v)`（callee 是 `.field_access` ✓）被**纯语法门**挡下 ✗
   （`AstGen.zig` 的 z_call 检查点无法区分限定名与方法 ✓）；今日绕法 = 先绑定 ✓；修法 = 门放行到
   Sema ✓（那里 `Callee.field` **已经**做 receiver 提升 ✓）。形状钉在 `tests-reject/rej-zcall-method-syntax.zig` ✓，
-  设计记录见 `docs/zpass-roadmap.md` §8 ✓。水线更新：tests **466/466** ✓（+7 pin ✓）、
+  设计记录见 `docs/zpass-roadmap.md` §8 ✓。
+* **B2（函数末 drain）不可达性证明（2026-09-18 ✓，用户推导 + 探针实测 ✓）**：函数末那条排水
+  今天**不可达** ✓ —— 故 B2 定位为**防御性加固**（对齐 spec §5.5.4“逐级 return .done” ✓），非 bug 修复 ✗。证明：
+  ① flag 被置上的**唯一**途径 = 取消一个 `.yielded` 任务 ✓（`.running`/`.resuming` 为逻辑错误 ✓、终态为 no-op ✓，皆本轮语义 ✓）；
+  ② comp 的**唯一**挂起来源是 `z_call` ✓（`@yield`×`z_call` 混用 = 编译错 ✓，AstGen 强制 ✓）⇒ **挂起中的 comp 必然停在某个站点** ✓；
+  ③ 该站点的 done-road 就是它回卷路径上的一步 ✓，而关卡在 `emitStation` **无条件**发射 ✓；
+  ④ **关卡是“切断”而非“继续”** ✓（排水后直接 `return .done` ✓）⇒ 过了关卡的 comp **走不到函数末** ✗。
+  ⇒ 两者合起来：任何带 flag 的恢复流都会先撞上关卡 ✓ ⇒ **永远到不了函数末** ✓。leaf（含“根就是 leaf” ✓）不归本议题 ✓（协作式 ✓，defer 由正常返回路跑 ✓）。
+  **失效条件（未来形状 ✓，一旦成立 B2 就从“冗余”变“必需” ✗）**：若出现“**某站点的完成路绕过关卡**”的形状 ✗
+  （例如容器内联导致收敛点改道、或新增“非站点的挂起点” ✗），证明立即失效 ✓ ⇒ 那时必须补 B2 ✓。
+  **现有零成本防御** ✓：接线契约 `z_drain_ranges` “记录了却无人拼接 ⇒ `std.debug.panic`” ✓ —— 它恰好捕获“站点关卡被漏掉”这一类 ✗；
+  无存活 defer 的站点不发标记 ✓（零成本 ✓）⇒ 它本来就无 defer 可排 ✓ ⇒ 无需告警 ✓。水线更新：tests **466/466** ✓（+7 pin ✓）、
   矩阵 156/156 ✓、reject 37/37 + `gaps=0` + `audit 0 findings` ✓。
   详见 `docs/sessions/2026-09-17-cancel-drain-landing.md` ✓。
 * **现状（2026-09-17 凌晨 ✓ **通宵清池 ✓**）**：池子 **3 → 1** ✓ —— `labeled-block-break-zcall` ✓、
