@@ -11,7 +11,8 @@
 
 /// Template from which the compiler synthesizes `@Task()`. All params instantiated by
 /// Sema from `ztask_meta` (default void/struct{}):
-/// * `Meta`: user TCB type (the `ztask_meta` body; empty struct when undeclared)
+/// * `UserData`: the `ztask_meta` body itself (empty struct when undeclared); it lands in the
+///   head's `userdata` field and user code reads it back as `@task().userdata`
 /// * `ResultType`: `ztask_meta.ResultType` (root result type; spawn target return check)
 /// * `ResumeArg`: `ztask_meta.ResumeArg` (`@yield` return / `@resume` argument)
 /// z-pass L2a: spawn allocation helper (Sema emits the call with the size and the alignment
@@ -48,15 +49,43 @@ pub const ActorRet = enum {
 };
 
 pub fn Task(
-    comptime Meta: type,
+    comptime UserData: type,
     comptime ResultType: type,
     comptime ResumeArg: type,
 ) type {
     return struct {
-        meta: Meta,
-        /// Hidden bit: cancel-request flag (cooperative; leaf senses via `@task().canceling`
-        /// or resume_arg).
-        canceling: bool,
+        /// User payload (z-pass reserved, field 0): the whole `ztask_meta` body, reachable from
+        /// user code as `@task().userdata`. Carried inline rather than through a pointer, so one
+        /// allocation holds the head, the payload and the frame.
+        userdata: UserData,
+        /// Drive entry (z-pass reserved): erased address of the root actor. `@spawn`
+        /// writes it and the drive synthesis (`@resume`/`@cancel`) loads it, so the task
+        /// carries its own actor identity and a driver needs no spawn chain in scope (the
+        /// data pointer does not name the actor). Reserved: user stores are rejected, reads
+        /// are harmless, and a hand-written task literal that misses it is a compile error.
+        entry: *const fn (*anyopaque, *anyopaque, ?*anyopaque) ActorRet,
+        /// Frame offset (z-pass reserved): byte distance from the task pointer to
+        /// the frame trailing it, already padded up to the frame's alignment. `@spawn` is
+        /// the only writer -- it knows the frame type, hence the alignment that frame must
+        /// start at -- while `@resume`/`@cancel` only ever hold the task pointer, and the
+        /// task type is keyed by the actor signature rather than by its frame, so the
+        /// offset cannot be derived there. Writing it once and reading it by value keeps a
+        /// single definition of the layout and lets frame slots claim natural alignment.
+        /// 32 bits: a frame whose offset does not fit is refused at the spawn site, which
+        /// measures it during lowering, so the field costs no run-time check.
+        frame_off: u32,
+        /// Allocation size (z-pass reserved): the byte length of the one allocation
+        /// that holds this head and the frame trailing it. `Allocator.free` takes the length
+        /// (unlike C's `free`), and a task outlives the scope that spawned it, so the freeing
+        /// side has no other way to learn it. It sits in the head rather than in a side table
+        /// because the task pointer is the only handle a driver holds. Freeing also needs the
+        /// allocation's alignment, which is `max(@alignOf(@Task()), @alignOf(frame))` and
+        /// therefore not derivable from these two fields; a caller that frees passes the same
+        /// alignment `@spawn` asked for.
+        alloc_size: u32,
+        /// Task state (z-pass reserved): `.yielded` and `.done` are what a driver observes, the
+        /// other three are transient. `.done` carries the root result, so this union's size
+        /// follows `ResultType` and the head grows with it.
         state: union(enum) {
             /// Running (transient, invisible to the driver side).
             running,
@@ -71,30 +100,8 @@ pub fn Task(
             /// Terminal state (mutually exclusive with `.done`; cooperative cancel finale).
             canceled,
         },
-        /// Drive entry (z-pass reserved, index 3): erased address of the root actor. `@spawn`
-        /// writes it and the drive synthesis (`@resume`/`@cancel`) loads it, so the task
-        /// carries its own actor identity and a driver needs no spawn chain in scope (the
-        /// data pointer does not name the actor). Reserved: user stores are rejected, reads
-        /// are harmless, and a hand-written task literal that misses it is a compile error.
-        entry: *const fn (*anyopaque, *anyopaque, ?*anyopaque) ActorRet,
-        /// Frame offset (z-pass reserved, index 4): byte distance from the task pointer to
-        /// the frame trailing it, already padded up to the frame's alignment. `@spawn` is
-        /// the only writer -- it knows the frame type, hence the alignment that frame must
-        /// start at -- while `@resume`/`@cancel` only ever hold the task pointer, and the
-        /// task type is keyed by the actor signature rather than by its frame, so the
-        /// offset cannot be derived there. Writing it once and reading it by value keeps a
-        /// single definition of the layout and lets frame slots claim natural alignment.
-        /// 32 bits: a frame whose offset does not fit is refused at the spawn site, which
-        /// measures it during lowering, so the field costs no run-time check.
-        frame_off: u32,
-        /// Allocation size (z-pass reserved, index 5): the byte length of the one allocation
-        /// that holds this head and the frame trailing it. `Allocator.free` takes the length
-        /// (unlike C's `free`), and a task outlives the scope that spawned it, so the freeing
-        /// side has no other way to learn it. It sits in the head rather than in a side table
-        /// because the task pointer is the only handle a driver holds. Freeing also needs the
-        /// allocation's alignment, which is `max(@alignOf(@Task()), @alignOf(frame))` and
-        /// therefore not derivable from these two fields; a caller that frees passes the same
-        /// alignment `@spawn` asked for.
-        alloc_size: u32,
+        /// Hidden bit: cancel-request flag (cooperative; leaf senses via `@task().canceling`
+        /// or resume_arg).
+        canceling: bool,
     };
 }

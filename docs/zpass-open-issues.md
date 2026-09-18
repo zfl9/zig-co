@@ -164,6 +164,24 @@
     `spills` 亦 LLVM/GCC 正统词 ✓）；`promote` 是 spec 的**规则概念名** ✗ 非组名 ✓。
   * 水线 ✓：Debug **484/484** ✓ + ReleaseFast **484/484** ✓、reject 42/42 ✓ + 三关 ✓、矩阵 156/156 ✓。
   * 详细 ✓：`docs/sessions/2026-09-18-frame-minimization-closeout.md` ✓。
+* **Task 头命名/版式再收口（用户裁定 ✓，2026-09-18 深夜 ✓）**：
+  * 字段 `meta` → **`userdata`** ✓（用户判词：`meta`/“元数据”空洞 ✗，`userdata` 直陈其义 ✓；连写 `userdata` ✓）；
+    模板参数 `Meta` → `UserData` ✓；`ztask.zig` 去掉硬编码“index N” ✗。
+  * 字段序改 `{userdata, entry, frame_off, alloc_size, state, canceling}` ✓；`z_task_field_*` 同步 ✓
+    （entry:1 / frame_off:2 / alloc_size:3 / state:4 / canceling:5 ✓）、守卫改比最高保留索引 ✓、
+    **`[2]` 字面量 → `z_task_field_state`** ✓（去漂移隐患 ✓）。
+  * ⚠️ **实测发现（重要 ✓）**：Zig 的 auto layout **不按声明序落位** ✗（`entry` 声明第 2 位却落 @0 ✓；
+    零尺寸 `userdata` 与 `state` 同 @16 ✓）⇒ 声明序**不是** ABI 声明 ✗。
+  * **核查结论：zpass 无隐式 offset 依赖** ✓ —— Sema/pass 一律按**声明索引**取字段指针 ✓；帧起点由
+    `abiSizeSema` 算得并**写进头**（驱动侧读回 ✓，不重算 ✓）；唯一字节算术 `task_bytes + frame_off` ✓。
+    真正危险 = **索引漂移** ✗（改声明序忘改常量 ✓）⇒ 靠**行为套件** + pass 形状检查 ✓。
+  * 钉子 `tests/task-head-layout.zig` ✓ 只钉**预算**（`@sizeOf`=24 ✓ / `@alignOf`=8 ✓），**不钉偏移** ✗
+    （钉偏移 = 钉编译器决定 ✗）；该钉子已当场点名一次错误推算 ✓ ⇒ 价值已证 ✓。
+  * **新增待办** ✓：① pass 侧加**字段形状检查**（常量索引 → 字段类型 ✓：`entry` 指针 / `frame_off`/`alloc_size` u32 /
+    `state` union / `canceling` bool ✓）⇒ 索引漂移的**布局无关**兜底 ✓；② `struct_field_ptr_index_2/3`
+    是 `z_state_resuming`/`z_state_done` 的**字面量** ✗ ⇒ 换成命名常量 ✓。
+  * 水线 ✓：Debug **485/485** ✓ + ReleaseFast **485/485** ✓、reject 42/42 ✓ + 三关 ✓、矩阵 156/156 ✓
+    （全量 485 = 原 484 + 新钉 ✓）。
 
 ### 0.2 进行中：统一发射器（flat CFG）
 

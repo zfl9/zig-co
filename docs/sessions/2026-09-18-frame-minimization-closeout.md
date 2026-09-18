@@ -16,14 +16,27 @@
 
 ## 2. 最终 Task 头（**24 字节** ✓，`@alignOf(@Task()) = 8` ✓）
 
-| # | 字段 | 作用 |
+**声明序**（⚠️ **不是内存偏移** ✗ —— Zig auto layout 会按对齐重排字段 ✓）：
+
+| 序 | 字段 | 作用 |
 |---|---|---|
-| 0 | `meta`（用户 `ztask_meta` 类型 ✓） | 用户 TCB 载荷 ✓ |
-| 1 | `canceling: bool` | 协作取消标志 ✓ |
-| 2 | `state: union(enum)` | `running` / `yielded` / `resuming: ResumeArg` / `done: ResultType` / `canceled` ✓ |
-| 3 | `entry: *const fn (*anyopaque, *anyopaque, ?*anyopaque) ActorRet` | 根 actor 的**擦除地址** ✓ ⇒ 驱动不需要 spawn 链在作用域内 ✓ |
-| 4 | `frame_off: u32` | 帧起始偏移（已按帧对齐补齐 ✓）—— 驱动侧**唯一无法自行推导**的量 ✓ |
-| 5 | `alloc_size: u32` | 整块分配长度 —— **`free` 需要长度** ✓（`Allocator.free` 收 slice ✓，与 C 的 `free(void*)` 不同 ✓） |
+| 0 | `userdata`（用户 `ztask_meta` 类型 ✓） | 用户载荷 ✓，`@task().userdata` 可读 ✓（**内联**在头里 ✓，非指针 ✓） |
+| 1 | `entry: *const fn (*anyopaque, *anyopaque, ?*anyopaque) ActorRet` | 根 actor 的**擦除地址** ✓ ⇒ 驱动不需要 spawn 链在作用域内 ✓ |
+| 2 | `frame_off: u32` | 帧起始偏移（已按帧对齐补齐 ✓）—— 驱动侧**唯一无法自行推导**的量 ✓ |
+| 3 | `alloc_size: u32` | 整块分配长度 —— **`free` 需要长度** ✓（`Allocator.free` 收 slice ✓，与 C 的 `free(void*)` 不同 ✓） |
+| 4 | `state: union(enum)` | `running` / `yielded` / `resuming: ResumeArg` / `done: ResultType` / `canceled` ✓ |
+| 5 | `canceling: bool` | 协作取消标志 ✓ |
+
+⚠️ **auto layout 实测（本工具链 ✓）**：`entry`@0 ✓、`frame_off`@8 ✓、`alloc_size`@12 ✓、`state`@16 ✓、
+`canceling`@17 ✓、`userdata`@16 ✓（零尺寸 ⇒ 与 `state` 共址 ✓）⇒ **声明序不决定偏移** ✗（编译器按对齐排序消填充 ✓）。
+因此：
+
+* 声明顺序只影响 **(a) 可读性** ✓ 与 **(b) `z_lower.zig` 的 `z_task_field_*` 索引值** ✗（换序必须同步常量 ✓）；
+* **没有任何隐式 offset 依赖** ✓（已核 ✓）：Sema/pass 一律按**声明索引**生成字段指针 ✓；帧起点由
+  **`abiSizeSema` 算出并写进头** ✓（驱动侧读回 ✓，不重算 ✓）；唯一字节算术是 `task_bytes + frame_off` ✓；
+* 真正的危险是**索引漂移** ✗（改声明序忘改常量 ✓）⇒ 由**行为套件**（spawn/drive/cancel/回收 ✓）
+  + pass 对 task 类型做的**形状检查**共同兜住 ✓；`tests/task-head-layout.zig` 只钉**预算**（`@sizeOf`/`@alignOf` ✓），
+  **不钉偏移** ✗（钉偏移 = 钉编译器决定 ✗，只会带来无谓 churn ✗；该钉子已在本次当场点名一个错误推算 ✓）。
 
 * **为什么仍是 24 字节** ✓：`frame_off` 由 `usize` 收窄为 `u32` ✓，`alloc_size: u32` 紧邻其后 ✓ ⇒
   两个 u32 恰好占满原先那 8 字节 ✓ ⇒ **总尺寸不变** ✓、尾部填充归零 ✓（头内 `canceling@0` / `state@1` 之后的

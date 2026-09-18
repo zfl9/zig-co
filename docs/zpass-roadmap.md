@@ -301,8 +301,10 @@ B4 正是这条口径的风险面 ✓。
 ## 16. 更新（2026-09-18 第十轮，家里机器 ✓）：帧最小化结项与最终版式
 
 * **用户三项裁定** ✓：保险 B **保留宽版** ✓ / C3 **排到 C1 最后** ✓ / 帧最小化 **收尾** ✓。
-* **Task 头最终形态** ✅：`meta` / `canceling`1 / `state`1+载荷 / `entry`8 / **`frame_off`:u32** / **`alloc_size`:u32**
-  ⇒ **仍是 24 B** ✓（两个 u32 占满原先 `frame_off: usize` 的 8 B ✓，尾填充归零 ✓）。
+* **Task 头最终形态** ✅：声明序 `userdata` / `entry` / **`frame_off`:u32** / **`alloc_size`:u32** / `state` / `canceling`
+  ⇒ **仍是 24 B** ✓（`entry`8 + 两个 u32 8 ✓，头内无尾填充 ✓）。
+  ⚠️ **auto layout 会重排** ✗（实测 `entry`@0 ✓、`userdata` 与 `state` 同 @16 ✓）⇒ 声明序只影响可读性与
+  **`z_task_field_*` 索引** ✗；**无隐式 offset 依赖** ✓，钉子只钉预算（`@sizeOf`/`@alignOf` ✓）。
   `alloc_size` 的动机 = **Zig 的 `free` 收 slice ⇒ 必须知道长度** ✓（`tests/task-alloc-count.zig` 以前只能靠
   计数分配器旁记 ✗，现改为读头字段并交叉验证 ✓）；超 u32 的帧在 spawn 站拒绝 ✓（非运行期截断 ✗）。
   释放**对齐**仍不可由头推出 ✓（后续可选：pass 生成 per-actor 释放伴随函数 ✓）。

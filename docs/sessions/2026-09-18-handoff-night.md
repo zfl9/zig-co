@@ -34,8 +34,9 @@
 
 1. **帧字节账** ✓（859 帧 / 480 例 ✓）：均值 **17.3 字节** ✓；分组占比
    `locals 30.1% / pc 24.3% / child 20.6% / params 18.1% / spills 6.8%` ✓；padding 0.9 B ✓。
-   **Task 头 = 24 字节** ✓（`meta` / `canceling`1 / `state`1+载荷 / `entry`8 / `frame_off`u32 / `alloc_size`u32 ✓；
-   两个 u32 占满原先 `frame_off: usize` 的 8 字节 ⇒ **总数不变** ✓，尾填充归零 ✓）。
+   **Task 头 = 24 字节** ✓（声明序 `userdata` / `entry` / `frame_off`:u32 / `alloc_size`:u32 / `state` / `canceling` ✓；
+   ⚠️ **声明序 ≠ 偏移** ✗：auto layout 按对齐重排 ✓（实测 `entry`@0 ✓、`userdata` 与 `state` 同 @16 ✓）；
+   无任何隐式 offset 依赖 ✓（全按声明索引 ✓），危险只在**索引漂移** ✗）。
    ⇒ **剩余可动 ≈ 1.9 B/任务** ✗（只在保险 B 误判那一项 ✓）⇒ **建议帧最小化收尾** ✓
    （全文：`docs/sessions/2026-09-18-task-frame-layout-and-roi.md` ✓）。
 2. **参数槽结构性不可省** ✓（用户裁定 ✓）：caller 不知道 callee 内部是否跨挂起使用参数 ✓ ⇒

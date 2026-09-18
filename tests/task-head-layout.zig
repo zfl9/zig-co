@@ -1,0 +1,30 @@
+const std = @import("std");
+// [task head budget] The synthesized @Task() head is a plain Zig struct, so its field offsets are
+// the compiler's business: auto layout sorts fields by alignment and moves them (measured here:
+// `entry`, declared second, lands at offset 0, and the zero-sized payload shares an offset with
+// `state`). Pinning offsets would therefore pin a compiler decision rather than an interface, and
+// would only add churn whenever a toolchain moves one -- so this test does not.
+//
+// What it does pin is the head's footprint, because that is a design budget: the payload, the entry
+// pointer, the two u32 layout fields and the state machinery fit in 24 bytes, and the head's
+// alignment is the pointer alignment the whole allocation is requested with. Nothing in the pass
+// reads those numbers back -- spawn measures the task type, and the drive layer reads the offset the
+// spawn site stored -- so this is a tripwire for the budget, not for the ABI.
+//
+// This is the smallest configuration: no payload bytes and a void resume argument. A
+// payload-bearing `ResultType` grows the head, because the state union carries it.
+//
+// The layout that *is* load-bearing is the declaration index of each reserved field, which the
+// z-pass constants in src/z_lower.zig name. That half is guarded by the behavioral suite (spawn,
+// drive, cancel, reclaim) and by the shape checks the pass runs on the task type, not by this file.
+pub const ztask_meta = struct {
+    pub const ResultType = void;
+    pub const ResumeArg = struct {};
+};
+pub fn main() !void {
+    const Task = @Task();
+    std.debug.print("size={d} align={d}\n", .{ @sizeOf(Task), @alignOf(Task) });
+    if (@sizeOf(Task) != 24) return error.HeadSizeDrifted;
+    if (@alignOf(Task) != 8) return error.HeadAlignDrifted;
+    std.debug.print("ok task-head-layout\n", .{});
+}

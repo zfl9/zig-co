@@ -68,14 +68,16 @@ pub const ZFnRecord = struct {
 /// (pinning :usize would only move conversions to u32 sites, needing heavier @intCast).
 const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 
-/// z-pass layout constants: Task = lib/std/ztask.zig Task{ meta:0, canceling:1, state:2 },
-/// frame tuple = { pc:0, params.., spills.. } (param/spill slots always derive as 1+idx,
-/// no separate constants). Keep in sync when changing Task field order or frame layout.
-const z_task_field_canceling: u32 = 1;
-const z_task_field_state: u32 = 2;
-const z_task_field_entry: u32 = 3;
-const z_task_field_frame_off: u32 = 4;
-const z_task_field_alloc_size: u32 = 5;
+/// z-pass layout constants: Task = lib/std/ztask.zig Task{ userdata:0 (user-owned, no constant),
+/// entry:1, frame_off:2, alloc_size:3, state:4, canceling:5 }, frame tuple = { pc, params, locals,
+/// spills, child } (param/local/spill slots always derive as 1+idx, no separate constants).
+/// Keep in sync when changing Task field order or frame layout: tests/task-head-layout pins the
+/// resulting offsets, so a drift is caught rather than trusted.
+const z_task_field_entry: u32 = 1;
+const z_task_field_frame_off: u32 = 2;
+const z_task_field_alloc_size: u32 = 3;
+const z_task_field_state: u32 = 4;
+const z_task_field_canceling: u32 = 5;
 const z_frame_field_pc: u32 = 0;
 
 /// ActorRet = enum{ yielded:0, done:1 } (synthesized by Sema z_actor_ret_ty);
@@ -2151,7 +2153,7 @@ fn decodeDriveChain(
     // that union's alignment (measuring the task size used to do this as a side effect).
     try task_ty.resolveLayout(pt);
     const task_struct = zcu.typeToStruct(task_ty) orelse return false;
-    if (task_struct.field_types.len <= z_task_field_alloc_size) return false;
+    if (task_struct.field_types.len <= z_task_field_canceling) return false;
     const state_union_ty = Type.fromInterned(task_struct.field_types.get(ip)[z_task_field_state]);
     if (state_union_ty.zigTypeTag(zcu) != .@"union") return false;
     const tag_ty = state_union_ty.unionTagType(zcu) orelse return false;
@@ -2892,8 +2894,8 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
         return spawnSkip("if (frame_off > std.math.maxInt(u32) or frame_off + frame_size > std.math.maxInt(u32))");
     }
     const task_struct = zcu.typeToStruct(task_ty) orelse return spawnSkip("const task_struct = zcu.typeToStruct(task_ty)");
-    if (task_struct.field_types.len <= z_task_field_alloc_size) return spawnSkip("if (task_struct.field_types.len <= z_task_field_alloc_size)");
-    const state_union_ty = Type.fromInterned(task_struct.field_types.get(ip)[2]);
+    if (task_struct.field_types.len <= z_task_field_canceling) return spawnSkip("if (task_struct.field_types.len <= z_task_field_canceling)");
+    const state_union_ty = Type.fromInterned(task_struct.field_types.get(ip)[z_task_field_state]);
     if (state_union_ty.zigTypeTag(zcu) != .@"union") return spawnSkip("if (state_union_ty.zigTypeTag(zcu) != .@\"union\")");
     const tag_ty = state_union_ty.unionTagType(zcu) orelse return spawnSkip("const tag_ty = state_union_ty.unionTagType(zcu)");
     // User arg types (fetched all at once before synthesis-time appends).
