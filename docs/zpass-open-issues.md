@@ -255,6 +255,25 @@
   `z_fn_task_types` ✓、`FrameLayout.appendSpill` / `flatCfgSpillAnalyze` ✓、`earlyRetOf` ✓、
   `FlatPlan` / `done_id` / `exit_id` / `plan.cont_label` ✓；plant 与 loop-fast 标为**已退役** ✓），
   完成后重跑本工具 ⇒ 归零即可升格为**门** ✓。
+* **杂项批次（2026-09-19 凌晨 ✓）**：
+  * **F2 已闭环 ✓（实测 ✓）**：leaf 形状（有 `@yield`、无 `z_call`）里用 `@task()` 现在**有 3 个通过用例** ✓
+    （`tests/cancel-basic.zig` ✓、`tests/cancel-idempotent.zig` ✓、`tests/zfn-erru-cancel.zig` ✓ ⇒ 都在 485/485 里 ✓）
+    ⇒ 无需探针、也无需补测 ✓（“leaf 内 `@task()` 干净拒”已成历史 ✓）。
+  * **F5 已闭环 ✓（实测 ✓）**：推断类型局部跨挂起**已在通过集** ✓（`tests/inferred-catch-cross-suspend.zig` ✓、
+    `tests/inferred-zcall-cross-suspend.zig` ✓）⇒ 旧边界“显式类型能提升、推断类型拒”不再成立 ✓。
+  * **F② 回退健康 ✓（实测 + 既有实证 ✓）**：`--debug-log z_lower` 跑完整矩阵 ⇒ **`flat cfg decline step=` 计 0** ✓
+    （与上一轮普查一致 ✓ ⇒ 语料无 decline 面 ✓）；而“decline 后 marker 残留 ⇒ 转成编译错”这条**已被钉子实验直接证过** ✓
+    （`z_task_field_frame_off=1` 时 14/15 用例报 `the z pass left it behind` ✓）⇒ 回退是**响亮**的 ✓，
+    只是优先度低 ✓（无 decline 面 ✓）。附带证据 ✓：新检查在语料上**触发 0 次** ✓（`task-head` 0 ✓）；帧字节行 312 条 ✓（census 链仍通 ✓）。
+  * **`dead-decl-scan.py` 改可达性（未做 ✗，给出设计 ✓）**：现版 = 名字计数 ✓ + 两盲区（名字 ≠ 可达性 ✓、不进容器 ✓）。
+    可达性版需要：① 从 root/导出符号出发走**语义已建好的声明图** ✓（非文本 ✗）；② 把 struct 方法/字段算进容器 ✓（需解析类型 ✓）。
+    判断 ✓：**收益有限** ✗（删死码的现行判据“编译器是判据”+ 实测删除 ✓ 已够用 ✓）⇒ 建议保持现状 ✓ 并在 docstring 里明确它是启发式 ✓
+    （已写明 ✓）；除非将来出现“删了没人发现”的真实案例 ✓，否则不动 ✓。
+  * **`Zir.Inst.Tag` 纳入缓存键（未做 ✗，分析改向 ✓）**：**改 `Zir.Header` 是错的层** ✗ —— 缓存文件格式一变 ✗，
+    旧文件仍在同一键下被**找到** ✗ ⇒ 会变成**构建报错** ✗（正是要避免的 ✗）；正确层是**缓存键** ✓（键变 ⇒ 干净 miss ✓）。
+    而现行保护已够用 ✓：键含**编译器身份** ✓（运行器每次变更都打印 `cache isolation: compiler changed` ✓）+ `assertSafetyTagLayout()`
+    偏移探针 ✓；且 item 18 那次崩溃已被证明**既非陈旧缓存 ✗ 也非序号位移 ✗**（两轴均已否证 ✓）⇒ 本项应降为“增强”而非“修复” ✓，
+    并与**仍未结的真问题**（“纯 tag 成员增量即崩” ✗）合并跟踪 ✓。
   * 水线 ✓：Debug **485/485** ✓ + ReleaseFast **485/485** ✓、reject 42/42 ✓ + 三关 ✓、矩阵 156/156 ✓
     （全量 485 = 原 484 + 新钉 ✓）。
 
