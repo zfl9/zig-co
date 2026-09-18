@@ -107,6 +107,11 @@
       （**不选抑制** ✗：抑制会把真缺陷藏在无关错误后面 ✗）。验收：tests **483/483** ✓、矩阵 **156/156** ✓、reject **42/42** ✓。
       证据与教训（`@src().line` 在 `inline fn` 里取的是助手自己的行 ✗）见
       `docs/sessions/2026-09-18-sema-error-double-report.md` §7-§9 ✓。
+  * **并发卫生修复已落地 ✓（2026-09-18 傍晚 ✓，用户批准 ✓）**：`expandSpawnOne` 等 callee 的那段修两处 ✗ ——
+    ① 失败路径不再**泄漏** `z_expand_active` 守卫条目 ✓（原 `catch return` 绕过了 `swapRemove` ✓）；
+    ② 等完**立刻重新持锁** ✓（原 `defer lock()` 与开头 `defer unlock()` 在离开时 LIFO ✓ ⇒ 整个尾巴其实无锁 ✗）；
+    成功路径语义不变 ✓。验收：tests **483/483** ✓、矩阵 **156/156** ✓、reject **42/42** ✓。
+  * **本会话交接文档** ✓：`docs/sessions/2026-09-18-handoff-evening.md` ✓（含提交链、水线、待办优先级、机制知识增量、踩坑清单、常用命令 ✓）。
 
 ### 0.2 进行中：统一发射器（flat CFG）
 

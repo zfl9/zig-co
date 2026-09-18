@@ -2878,13 +2878,21 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
         if (zcu.z_expand_active.contains(interned_index)) return spawnSkip("if (zcu.z_expand_active.contains(interned_index))");
         zcu.z_expand_active.put(gpa, interned_index, {}) catch return spawnSkip("zcu.z_expand_active.put(gpa, interned_index, {})");
         zcu.comp.mutex.unlock();
-        defer zcu.comp.mutex.lock();
-        pt.ensureFuncBodyUpToDate(interned_index) catch return spawnSkip("pt.ensureFuncBodyUpToDate(interned_index)");
+        pt.ensureFuncBodyUpToDate(interned_index) catch {
+            // The guard entry has to go on this road too: a failed wait must not leave the child
+            // marked as already being expanded, or every later spawn of it reads as a cycle.
+            zcu.comp.mutex.lock();
+            _ = zcu.z_expand_active.swapRemove(interned_index);
+            return spawnSkip("pt.ensureFuncBodyUpToDate(interned_index)");
+        };
+        // The wait returns with the mutex free (its own contract), and other threads may be expanding
+        // a spawn of their own, so the tables are only touched again under the lock.
+        zcu.comp.mutex.lock();
         _ = zcu.z_expand_active.swapRemove(interned_index);
         if (zcu.z_frame_ty_of.get(interned_index)) |owner_frame_ty| break :blk Type.fromInterned(owner_frame_ty);
         if (zcu.z_frame_ty_of.get(@enumFromInt(@intFromEnum(owner_nav)))) |owner_frame_ty|
             break :blk Type.fromInterned(owner_frame_ty);
-        return spawnSkip("");
+        return spawnSkip("the child registered no frame type");
     };
     // Measure Task + state union (resolveFields failure propagates; a broken task head =
     // a systemic error reported loudly).
