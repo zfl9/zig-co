@@ -180,6 +180,23 @@
   * **新增待办** ✓：① pass 侧加**字段形状检查**（常量索引 → 字段类型 ✓：`entry` 指针 / `frame_off`/`alloc_size` u32 /
     `state` union / `canceling` bool ✓）⇒ 索引漂移的**布局无关**兜底 ✓；② `struct_field_ptr_index_2/3`
     是 `z_state_resuming`/`z_state_done` 的**字面量** ✗ ⇒ 换成命名常量 ✓。
+* **上游 API 调查（用户提问 ✓，2026-09-18 深夜 ✓）：能不能按“字段名”访问？**
+  * **AIR 层：不能** ✗ —— AIR 刻意是**索引制** ✓：`struct_field_ptr` 的 payload 就是 `StructField`（索引 + 结果类型 ✓），
+    外加 `struct_field_ptr_index_0..3` 快捷 tag ✓；`Air.zig` 的文档原话：“Given a pointer to a struct or union and a
+    field index” ✓。名字在**进入 AIR 之前**就被 Sema 解析完毕 ✓。
+  * **InternPool 层：能** ✓✓ —— 两个都 **pub** ✓：
+    `InternPool.LoadedStructType.nameIndex(ip, name) ?u32` ✓（`:3714` ✓，名字→索引 ✓）与
+    `LoadedStructType.fieldName(s, ip, i) OptionalNullTerminatedString` ✓（`:3748` ✓，索引→名字 ✓）；
+    union 侧同理（`loadTagType(ip).nameIndex(...)` ✓）。Sema 的 `structFieldIndex`（`:37546` ✓）只是它的
+    **带诊断包装** ✗（且是私有 ✓，还需要 `Block` + `LazySrcLoc` ✗）⇒ 不适合 pass 直接用 ✗。
+  * ⇒ **可行修法（推荐 ✓）**：pass 在合成时按**字段名**解析索引 ✓ —— 用 **纯扫描**（`fieldName(i)` 与
+    `"frame_off"` 等字节比较 ✓）而**不用** `getOrPutString`+`nameIndex` ✗，因为前者**不改 InternPool** ✓
+    （后者会 intern 字符串 ✗，可能把合成 scope 变成 impure ✗ ⇒ 碰 borrow 审计 ✓）；字段名/类型一次解析 ✓、
+    解析失败就**响亮失败** ✓（`spawnSkip` ✓）⇒ **索引漂移危害消失** ✓（名字成为契约 ✓，改名不再静默 ✗）。
+    同一手法可一并收掉待办 ② 的 `struct_field_ptr_index_2/3` ✗（换成 `resuming`/`done` 名字解析 ✓）。
+  * **成本** ✓：z_lower 内一个小助手 ✓ + 约 10 处常量改用助手 ✓ + 双模式全量 ✓（约 20 分钟 ✓）+ 档更新 ✓。
+    用户提的**保底方案** ✓（保留 index ✓ + 两侧注释 ✓ + 形状检查 ✓）也能接受 ✓，但只“体检”不“预防” ✗。
+  * **本轮不做** ✗（上下文预算 ✓，按纪律停手 ✓）；交接：下次开工第一项 ✓。
   * 水线 ✓：Debug **485/485** ✓ + ReleaseFast **485/485** ✓、reject 42/42 ✓ + 三关 ✓、矩阵 156/156 ✓
     （全量 485 = 原 484 + 新钉 ✓）。
 
