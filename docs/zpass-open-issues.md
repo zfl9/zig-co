@@ -197,6 +197,21 @@
   * **成本** ✓：z_lower 内一个小助手 ✓ + 约 10 处常量改用助手 ✓ + 双模式全量 ✓（约 20 分钟 ✓）+ 档更新 ✓。
     用户提的**保底方案** ✓（保留 index ✓ + 两侧注释 ✓ + 形状检查 ✓）也能接受 ✓，但只“体检”不“预防” ✗。
   * **本轮不做** ✗（上下文预算 ✓，按纪律停手 ✓）；交接：下次开工第一项 ✓。
+* **用户裁定（2026-09-18 深夜 ✓）：源语声明钩子 `ztask_meta` → `ztask_traits`** ✓
+  * 理由 ✓：`traits` 取 **C++ traits-class 义** ✓（**只有类型/常量、无行为** ✓），且标准里有对口物
+    `std::coroutine_traits` ✓（协程的**定制点** ✓，产出 per-coroutine 的用户类型 ✓）；用户判 `meta`/“元数据”空洞 ✗。
+  * **文档定调（必须写 ✗）**：此处 `traits` = C++ traits-class 义 ✓，**不是** Rust trait（不期待方法 ✓）。
+  * 现状映射 ✓：`ztask_traits` 的**结构体本体** → 头部 `userdata` 字段 ✓（模板参数 = `UserData` ✓）；
+    成员 `ResultType` ✓ / `ResumeArg` ✓ 名称保持 ✓。
+  * 实施要点 ✓（下次做 ✓）：
+    1. 机械改名走 **`work/tools/rename-identifiers.py`** ✓（禁 `sed -i` ✗）；声明点 **498 个文件** ✗
+       （`tests/` / `tests-reject/` / `tests-probe/` / `tests-bug/` 都有 ✓）；
+    2. **查找点仅 `Sema.zig:7104`** ✓（`ip.getOrPutString(gpa, pt.tid, "ztask_meta", ...)` ✓ ⇒ 改字符串 ✓）；
+    3. 档清扫 ✓：`ztask.zig` 头注 ✓、`docs/zpass-final.md` ✓、`docs/sessions/2026-09-04-z-semantics-spec.md` ✓
+       及其它会话档 ✓（当前口径档直接改 ✓，历史档加注 ✓）；
+    4. 验收 ✓：**双模式全量**（`tests/` ✓）+ reject 42 ✓ + 三关 ✓ + 矩阵 156 ✓。
+  * **顺序建议** ✓：**先做按名解析字段**（上一条 ✓：小改动 ✓、高收益 ✓、与改名无交互 ✓），再做全仓改名 ✓
+    （大 diff ✓，单独提交 ✓）。
   * 水线 ✓：Debug **485/485** ✓ + ReleaseFast **485/485** ✓、reject 42/42 ✓ + 三关 ✓、矩阵 156/156 ✓
     （全量 485 = 原 484 + 新钉 ✓）。
 
