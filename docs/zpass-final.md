@@ -59,6 +59,7 @@ z_fn name(params) T { body }
   - **混用 z_call 与 @yield → 编译错**
   - **完全无 z 元素 → 编译错**（无挂起点无意义；AstGen/ZIR 层扫描确认）
 - z_call 的 callee 必须是 z_fn；普通 fn 调用用普通语法 `foo()`
+  - callee 可为**限定名**或**方法**语法（`z_call ns.helper(v)` / `z_call obj.method(v)`）：receiver 作为**首个实参**传递，照常占用一个帧槽；callee 仍必须是 z_fn
 
 #### 1.2 原语（全部独立 ZIR tag）
 | 原语 | 语法 | 可用位置 | 语义 |

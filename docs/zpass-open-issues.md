@@ -114,7 +114,8 @@
     命名空间限定与方法 ✓，receiver 作 `bound_arg` ✓ 并计入 marker 的 `args_len` ✓）；
   * 证据 ✓：`tests/zcall-method-syntax.zig` ✓（41+1+10=52 ✓）；reject **41/41** ✓（42→41 ✓，拒因随 guard 退役 ✓）；
     `guards=29 covered=24 gaps=0 allowlisted=5` ✓、`audit 0 findings` ✓、锁步 PASS ✓；tests **481/481** ✓、矩阵 **156/156** ✓。
-  * 待确认 ✗：spec 是否补一句“callee 可为限定名/方法语法（receiver 作首个实参）”✓（提案待批 ✓）。水线更新：tests **466/466** ✓（+7 pin ✓）、
+  * 待确认 ✓ 已批（2026-09-18 ✓）：spec 已补“callee 可为限定名/方法语法（receiver 作首个实参，占一个帧槽）”✓。
+  水线更新（**2026-09-17 cancel-drain 落地时的记录 ✓，原文保留** ✓）：tests **466/466** ✓（+7 pin ✓）、
   矩阵 156/156 ✓、reject 37/37 + `gaps=0` + `audit 0 findings` ✓。
   详见 `docs/sessions/2026-09-17-cancel-drain-landing.md` ✓。
 * **现状（2026-09-17 凌晨 ✓ **通宵清池 ✓**）**：池子 **3 → 1** ✓ —— `labeled-block-break-zcall` ✓、
