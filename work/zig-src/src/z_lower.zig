@@ -3973,6 +3973,32 @@ fn flatCfgAllocStaysOnStack(
     return true;
 }
 
+/// Whether every read of a station's result stays in the run that produces it. The station itself is
+/// recorded in the segment that ends with it (`seg_of` counts the stations strictly before an
+/// instruction), so the reads that share its run sit in the segment right after it; a read one
+/// station further out has crossed a suspension, and only the frame can hold the value. Same shape as
+/// the local-promotion test above, except that the definition is the station itself: the child writes
+/// the result there, and the reads are the caller's uses.
+fn flatCfgStationReadsStayInRun(
+    sema: *Sema,
+    order_walk: *const FlatOrderWalk,
+    walker: *RefWalker,
+    marker: Air.Inst.Index,
+) Zcu.SemaError!bool {
+    const run_seg = (order_walk.seg_of.get(marker) orelse return false) + 1;
+    const inst_count: u32 = @intCast(sema.air_instructions.len);
+    for (0..inst_count) |user_idx| {
+        const user: Air.Inst.Index = @enumFromInt(user_idx);
+        if (user == marker) continue;
+        const refs = try flatCfgWalkUser(walker, user, .{ .find = marker });
+        if (!refs.ok) return false;
+        if (!refs.found) continue;
+        const user_seg = order_walk.seg_of.get(user) orelse return false;
+        if (user_seg != run_seg) return false;
+    }
+    return true;
+}
+
 /// A reference that only reads or writes the local without taking its address: a load, a store
 /// whose destination is the local, or a debug decoration. Everything else -- a derivation, a call
 /// argument, a returned address -- publishes the address, and the conservative side of spec
@@ -5643,6 +5669,29 @@ fn flatCfgEmitPlan(
             const marker_site = site_of.get(marker).?;
             const slot = try frame.appendLocal(gpa, marker_site.child_r_ty.toIntern());
             try station_slot.put(gpa, marker, slot);
+        }
+        // Delivery census (diagnostic): how each station result reaches its consumer today, how many
+        // of the slot-borne ones hold no read outside the run that produces them, and what their
+        // slots cost in frame bytes. It sizes the three-tier ladder the architecture note asks for:
+        // direct, then a stack slot, then a frame slot.
+        {
+            var walker = RefWalker{ .sema = sema };
+            var same_run: u32 = 0;
+            var same_run_bytes: u64 = 0;
+            var crossing_bytes: u64 = 0;
+            for (station_slot_req.items) |marker| {
+                const slot_ty = site_of.get(marker).?.child_r_ty;
+                const slot_bytes = try slot_ty.abiSizeSema(pt);
+                if (try flatCfgStationReadsStayInRun(sema, &order_walk, &walker, marker)) {
+                    same_run += 1;
+                    same_run_bytes += slot_bytes;
+                } else {
+                    crossing_bytes += slot_bytes;
+                }
+            }
+            log.debug("flat cfg station delivery: direct={d} slot_same_run={d} slot_crossing={d} same_run_bytes={d} crossing_bytes={d}", .{
+                marker_target.count(), same_run, station_slot_req.items.len - same_run, same_run_bytes, crossing_bytes,
+            });
         }
         for (yield_slot_req.items) |inst| {
             const slot = try frame.appendLocal(gpa, dataOf(sema, inst).ty_op.ty.toType().toIntern());
