@@ -212,8 +212,21 @@ Frame(f) = {
      注：该 arg 无编译器级标记——与普通 @resume 的 arg 同类型同通道，值本身不可区分
      cancel 驱动；唯一依据是 `task.canceling`（`.cancel` 变体是框架层约定，编译器不强制）
 4. 回卷：z_call 的 .done case 强制检查 canceling → 逐级 return .done（defer 链执行），
-   frame.result 不 store/不读（undef），无泄漏（见 §5.2 用户责任条款）
+   **且不再发散到被切断的尾巴** ⇒ 本帧自身的返回值既不写入也不读取（§6.4：根本没有 frame.result 字段，
+   result 指针由发起者提供），无泄漏（见 §5.2 用户责任条款）
 5. 终局 → state = .canceled（与 .done 互斥）
+6. **取消路径上的结果槽语义（统一口径：root 与嵌套 callee 一致）**：
+   - callee 的 `return` **确实会写入**发起者提供的 result 指针——root/spawn 情形 = `&task.state.done` payload，
+     `z_call` 情形 = **caller 槽**（可能是 caller 的原生局部量，也可能是 caller 帧里的 spill 槽位）；
+   - 但回卷**不读取、不消费、也不对它跑任何 defer** ✗ —— caller 在站点 done 路上即被切断 ⇒ 该槽成为
+     “写了没人看”的值；root 情形再由终局 tag `.canceled` 使其不可达 ✓（`.canceled` 与 `.done` 互斥 ⇒
+     payload 永不成为可观察结果 ✓）；
+   - ⇒ **root actor 与嵌套 callee 的语义模型完全一致** ✓：结果被丢弃是**设计如此** ✓，而协作是全部前提 ✓。
+7. **资源所有权陷阱（用户可见，必须强调 ✓）**：若被丢弃的结果**拥有资源**（fd / 已分配内存 / 句柄 …），
+   该句柄即不可达 ⇒ 由 **callee 自己负责** ✓（属协作式取消的范畴 ✓）：正确做法是在 return 前查 `canceling`
+   （据此决定**返回什么值** ✓），或用 `defer`/`errdefer` 释放 ✓——defer 链在**正常返回路**上照常执行 ✓；
+   取消回卷只切断 **caller** 的尾巴 ✗，不影响 callee 自己的返回路 ✓。⇒ **“返回什么值”本身就是协作式的** ✓：
+   契约是“取消驱动的结果会被丢弃”，callee 必须知道这一点 ✓。
 
 #### 5.6 state 流转总图
 ```
@@ -234,7 +247,8 @@ Frame(f) = {
 3. **帧内联**：z_call 子帧嵌 caller 帧（children union），全程零动态分配（除 @spawn 顶层一次）
 4. **结果传递**：无 frame.result 字段——result 指针由发起者提供（spawn/resume 传 &task.state.done payload / z_call 传 caller 槽），callee 最终 return 时 result.* = value；无 result 传 null
 5. **state 观测性**：驱动侧可见 .yielded/.done/.canceled；.running/.resuming 是同步执行中的瞬态
-6. **取消协作式**：canceling 是请求标志，z_fn 侧自行清理；终态 .canceled 与 .done 互斥
+6. **取消协作式**：canceling 是请求标志，z_fn 侧自行清理；终态 .canceled 与 .done 互斥；
+   **“返回什么值”同样协作式** ✓：取消回卷下 callee 写入的结果槽不被读取/消费/defer（见 §5.5.6/§5.5.7）
 7. **地址稳定性**（§4 决策，前瞻）：提升变量地址跨 suspend 稳定；栈地址跨 suspend 非法，
    由提升集全覆盖保证合法程序中不出现（待实施）
 
