@@ -462,3 +462,9 @@ activation turned up.
   Promoted to tests/zfn-loop-plain-call.zig + zfn-loop-spawn-pool.zig + zfn-loop-std-call.zig.
 
 Ledger history (batches V69-V75) lives in git log (mirrored in docs/progress.md).
+
+Shared helper imports: this directory used to carry a `lib` symlink to `../tests/lib` so a case could
+`@import("lib/...")` the way the cases under `tests/` do. It was removed on 2026-09-18 while the pool
+was empty, since nothing here imported it and an unused symlink is a stale promise. A case that needs
+it again recreates it with `ln -s ../tests/lib tests-bug/lib`; note that no suite script does this,
+so the import fails until it exists.
