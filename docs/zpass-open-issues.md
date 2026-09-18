@@ -1386,6 +1386,14 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
      （`vector-shuffle-splat` 仍 REJECT，walker 弃权安全网未失效）✓。tests **362→367**（双模式 367/367）；
      bug **83→80**（78 reject + 2 runfail = `cancel-defer-unwind` G6 + `zfn-erru-cancel` T1），无新 crash/runfail。
      未准入保留：`error_union` 值跨挂起（保守）；③ 嵌套区域聚合值（与 `plant-nested-*` 同层，单独评估）。
+     **③ 结项（2026-09-18 ✓，`tests/nested-region-aggregate-cross.zig` ✓）**：③ 所依赖的分类器
+     （`z_lower.zig:2552-2557` ✓）属**旧架构** ✓、已随 L2d 消失 ✓ ⇒ 新架构（扁平 CFG）是否准入该形状**从未被量过** ✗。
+     探针实测：**loop 体内定义的可变聚合局部**（`var pair = Pair{…}` + `pair.b *= 2` ✓ —— 保证是真 `.alloc` 而非 SSA ✓）
+     **跨该区域内 `z_call` 的挂起、并在同区域内被读取** ✓ ⇒ **PASS ✓（done == 30 ✓）** ⇒ **③ 闭合 ✓**，
+     已按探针规矩转正为 `tests/nested-region-aggregate-cross.zig` ✓（`tests-probe/` 回到只剩 README ✓；水线 **481 → 482** ✓）。
+     顺带证得 ✓：**提升机制在嵌套区域内可用** ✓（`pair` 正是被提升进帧的局部 ✓）—— C1 按需提升的又一前提 ✓。
+     用例 bug 记录 ✓：首版 `var pair` 全程未变异 ⇒ 上游 `error: local variable is never mutated` ✓（**语言规则** ✓，非缺口 ✗）
+     ⇒ 探针立项前必须先过上语言规则 ✓，与“先清上游/Sema 报错再判缺口”同型 ✓。
 
 25. **`z_resume` 两例（`stress-100-tasks`、`task-alloc-count`）：已修（2026-09-13，Task.entry；两例已转正）**：
      `--debug-log z_lower` 实测确认**叶子侧无问题**：worker 的 `cfg survey: … yields=1 in_loopbody=false
