@@ -175,3 +175,15 @@ B4 正是这条口径的风险面 ✓。
     无存活 defer 的站点不发标记 ✓（零成本 ✓，且本就无 defer 可排 ✓）。
   * **代码侧** ✓：不新增推测型断言 ✗（未证实的 assert 会把合法形状变成编译器崩溃 ✗）；
     改为在 `emitCancelGuard` 与站点调用点写**不变量注释**（含前提与失效条件 ✓，零成本 ✓）。
+
+---
+
+## 11. 更新（2026-09-18 第四轮）
+
+* **新增 pin：`tests/cancel-try-call.zig`** ✓ —— 取消 × 错误联合结果（leaf 侧 ✓）：leaf 感知取消后返回 error ✓ ⇒
+  caller 的 `try`/`catch` 探测**不执行** ✓、error **被放弃** ✓、tail 不执行 ✓、终态 `.canceled` ✓；
+  comp 侧（强制回卷、结果未写入也无人读 ✓）已由 `cancel-no-tail-effects` ✓ 覆盖。口径见 spec §5.5.6 ✓。
+* **新增 A 组缺口（探测边界待收敛 ✗）**：**错误联合探测 × comp 被调者 ⇒ NYI** ✗ —— 实测报
+  `TODO (LLVM): z_call marker reached codegen (z_lower NYI)` ✗（catch leaf ✓ 绿，catch comp ✗ 红）；
+  以及 **catch 臂丢弃错误会被拒** ✓（`error set is discarded` ✗，现有 pin 均使用 `err` ✓）⇒ 两项待裁定：
+  是刻意约束还是可用性缺口 ✓。

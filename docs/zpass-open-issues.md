@@ -88,7 +88,17 @@
   **失效条件（未来形状 ✓，一旦成立 B2 就从“冗余”变“必需” ✗）**：若出现“**某站点的完成路绕过关卡**”的形状 ✗
   （例如容器内联导致收敛点改道、或新增“非站点的挂起点” ✗），证明立即失效 ✓ ⇒ 那时必须补 B2 ✓。
   **现有零成本防御** ✓：接线契约 `z_drain_ranges` “记录了却无人拼接 ⇒ `std.debug.panic`” ✓ —— 它恰好捕获“站点关卡被漏掉”这一类 ✗；
-  无存活 defer 的站点不发标记 ✓（零成本 ✓）⇒ 它本来就无 defer 可排 ✓ ⇒ 无需告警 ✓。水线更新：tests **466/466** ✓（+7 pin ✓）、
+  无存活 defer 的站点不发标记 ✓（零成本 ✓）⇒ 它本来就无 defer 可排 ✓ ⇒ 无需告警 ✓。
+* **新 pin（2026-09-18 ✓）**：`tests/cancel-try-call.zig` ✓ —— 钉住“取消 × 错误联合结果”的 leaf 侧语义：
+  leaf 感知取消后**返回 error** ✓ ⇒ caller 的**错误探测（`try`/`catch`）不执行** ✓、error **被放弃** ✓、
+  调用后的 tail **不执行** ✓、终态 `.canceled` ✓（comp 侧“强制回卷、结果未写入也无人读”已由 `cancel-no-tail-effects` ✓ 覆盖）。
+  口径已写进 spec §5.5.6（含 `E!T` 错误变体 ✓：`ActorRet` 只有 yielded/done ⇒ 错误不走那条通道 ✓；
+  错误是纯标量 tag ⇒ 放弃它不涉资源 ✓，与 §5.5.7 性质不同 ✓）。
+* **新发现：错误联合探测 × comp 被调者是 NYI ✗（2026-09-18 实测 ✓）**：把“root comp *catch* 一个 **comp** 被调者的 `z_call`”
+  写成用例时，编译器报 `TODO (LLVM): z_call marker reached codegen (z_lower NYI)` ✗（`tests/cancel-try-call.zig`
+  的初版 ✓）；而“catch 一个 **leaf** 被调者”则绿 ✓。⇒ **触发边界待收敛** ✗（候选：catch 臂 + comp callee ✓、
+  两级链 + catch ✓、catch 臂含 store ✓）。另：**catch 臂丢弃错误**（`_ = err;`）会被拒 ✓
+  （`error set is discarded` ✗）—— 现有 pin 均**使用**了 `err` ✓ ⇒ 这可能是**刻意的约束** ✓，也可能是可用性缺口 ✓，需裁定 ✗。水线更新：tests **466/466** ✓（+7 pin ✓）、
   矩阵 156/156 ✓、reject 37/37 + `gaps=0` + `audit 0 findings` ✓。
   详见 `docs/sessions/2026-09-17-cancel-drain-landing.md` ✓。
 * **现状（2026-09-17 凌晨 ✓ **通宵清池 ✓**）**：池子 **3 → 1** ✓ —— `labeled-block-break-zcall` ✓、
