@@ -134,9 +134,14 @@
     ⇒ **建议帧最小化收尾** ✓。
   * **“参数按需”正式关闭** ✓（用户 2026-09-18 确认 ✓）：其论据 = **caller 无法知道 callee 内部是否跨挂起地使用参数** ✓
     ⇒ 必须交出全部参数 ✓，否则函数语义不完整 ✗ ⇒ 不给槽就无传递通道 ✗（死结 ✓）。
-  * **A3（`@shuffle`/`@splat`）已不再是 NYI** ✗⇒✅：`tests/vector-shuffle-splat.zig` 双模式全绿 ✓；
-    剩余边界 = **const 绑定 `@shuffle` 在扫描期无法推断类型** ⇒ 优雅拒绝 ✗（与对齐无关 ✓）；
+  * **A3（`@shuffle`/`@splat`）已不再是 NYI，且现在无剩余边界** ✗⇒✅✓：`tests/vector-shuffle-splat.zig` 双模式全绿 ✓；
+    旧说法“const 绑定 `@shuffle` 在扫描期无法推断类型”**已作废** ✗ —— 探针（去掉 `_ = &w;`）**PASS（40 ✓）**，
+    `Air.typeOfIndex` 对 `shuffle_one`/`shuffle_two` 直接回答 `ty_pl.ty` ✓（`Air.zig:1700-1701` ✓）
+    ⇒ 已转正为新钉 `tests/shuffle-const-bound.zig` ✓（tests **484/484** Debug ✓）。
     历史禁令保留 ✓：**不得只放行 tag 而不落下行** ✗（早年静默错码源于改名前的 `shuffle` tag ✓）。
+  * ⚠️ **纪律自警（2026-09-18 夜 ✗）**：新增 1 个用例却跑了**全量** ✗ ⇒ 违反 `docs/conventions.md:82`
+    （“单用例改动用 keyword 子集即可 ✓，全量只留给机制改动收口 ✓”）⇒ 已在 `conventions.md` 就地补严 ✓；
+    报数口径 = **上一轮全量 + 本轮 keyword 子集** ✓。
   * **新记账（未实施 ✓）**：`FrameLayout.appendCarriers` 及 `carrierBase`/`carrierFrame`/`carrierTask`/
     `carrierResult` **无任何调用点** ✓ ⇒ `carriers` 组从不被追加 ✓（普查中恒为 0 ✓）；
     可清连带：`has_carriers` ✓、`spillBase()` 回退支 ✓、rank 5→4 ✓、`z_lower.zig:1151` 陈旧注释 ✗。

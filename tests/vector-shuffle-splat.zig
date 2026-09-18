@@ -1,6 +1,8 @@
 // [V75] @shuffle/@splat/@Vector across a suspend (the var explicit-type spill shape).
-// A const-bound @shuffle result cannot infer its type during scanning (graceful reject); after a var
-// explicitly spills into a frame slot it PASSes. Expect: 49 (4*10+9).
+// A const-bound @shuffle result used to be read as a graceful reject ("cannot infer its type during
+// scanning"), but that predated the shuffle_one/shuffle_two arms in `RefWalker`; the shape is
+// covered now, and `tests/shuffle-const-bound.zig` pins it. This case keeps the explicitly spilled
+// variant, where the vectors are address-taken into frame slots. Expect: 49 (4*10+9).
 const std = @import("std");
 pub const ztask_meta = struct {
     pub const ResultType = u32;
