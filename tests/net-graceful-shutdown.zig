@@ -28,8 +28,8 @@ z_fn handler(id: u32) u32 {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
-    // NOTE: tasks stay individually named (the pass resolves drives via the same-body
-    // spawn chain; array-stored handles do not lower yet).
+    // NOTE: tasks stay individually named here for readability; an array of handles lowers too
+    // (tests/task-array-dynamic-index.zig pins the dynamic-index case).
     const t0 = try @spawn(alloc, handler, .{0});
     const t1 = try @spawn(alloc, handler, .{1});
     const t2 = try @spawn(alloc, handler, .{2});

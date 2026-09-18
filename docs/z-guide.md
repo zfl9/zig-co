@@ -1,0 +1,126 @@
+# z 语言使用指南（zig-co 的协作式并发原语）
+
+> 面向**使用者** ✓。语义的权威定义在 `docs/zpass-final.md`（spec ✓）；本档只讲“怎么写、什么会被拒、什么不承诺” ✓。
+> 本档列出的每条限制都已由 `tests/`（期望通过）或 `tests-reject/`（期望被拒）实测钉住 ✓。
+
+---
+
+## 1. 是什么 / 不是什么
+
+* **是** ✓：给 Zig 加的**协作式**并发原语 —— `z_fn`（可挂起函数，帧是值类型、零栈外分配 ✓）、
+  `@yield`（挂起点，返回事件 ✓）、`z_call`（**同栈**嵌套调用，子帧内联进父帧 ✓）、
+  `@spawn`/`@resume`/`@cancel`/`@Task`（任务化与事件驱动 ✓）；
+* **不是** ✗：async/await（上游 0.15 已把 async 语法整体删除 ✓，本仓只做加法 ✓）、也不是生成器（generator ✓）；
+* **协作式** ✓：取消是**请求标志** ✓ —— `@cancel` 置位并驱动一次 ✓，`z_fn` 侧在**站点**自查并清理 ✓
+  （终态 `.canceled` 与 `.done` 互斥 ✓）；不会强行打断 ✓；
+* **后端** ✓：只有 **LLVM** 后端支持 z 原语 ✓（其它后端会遇到 fail-safe 的编译错 ✓）。
+
+## 2. 最小可用例子
+
+```zig
+const std = @import("std");
+
+pub const ztask_traits = struct { // 声明钩子：必须在 root 文件里声明
+    pub const ResultType = u32;
+    pub const ResumeArg = struct {};
+};
+
+z_fn leaf(v: u32) u32 { // 含 @yield 或 z_call 的函数就是 z_fn
+    _ = @yield(); // 挂起点：返回事件，控制权交回驱动
+    return v;
+}
+
+z_fn worker(n: u32) u32 {
+    const a = z_call leaf(n); // 同栈嵌套调用；结果在同一个 run 里用掉
+    const b = z_call leaf(a + 1); // 实参是普通表达式
+    return a + b;
+}
+
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const t = try @spawn(alloc, worker, .{5}); // 分配 Task + 帧；驱动一次
+    while (t.state == .yielded) @resume(t, .{}); // 驱动直到终态
+    std.debug.print("result = {d}\n", .{t.state.done});
+}
+```
+
+更多可跑的形状见 `tests/` ✓：`basic-*.zig` ✓（最小原语）、`net-*.zig` ✓（事件循环/超时/取消）、
+`dogfood-task-pool-deadline.zig` ✓（任务池 + 截止期取消 ✓）、`zcall-*.zig` ✓（调用面）。
+
+## 3. 声明钩子：`ztask_traits`
+
+在**root 文件**声明 ✓（名字取 C++ traits-class 义：**只声明类型与常量、没有方法** ✓，不要按 Rust trait 找方法 ✗）：
+
+```zig
+pub const ztask_traits = struct {
+    pub const ResultType = u32;          // 任务的返回值类型（决定 state.done 的载荷）
+    pub const ResumeArg = struct {};     // @resume 传进来的参数类型
+};
+```
+
+* 结构体本体会**内联**进 `Task.userdata` ✓（可经 `@task().userdata` 读 ✓，不是指针 ✓）；
+* `@spawn` 的目标**必须**是 `z_fn` ✓，实参必须是**元组** ✓，返回类型必须与 `ResultType` 一致 ✓
+  （不符 ⇒ 编译错 ✓，见 `tests-reject/rej-spawn-{not-zfn,args-not-tuple,restype-mismatch}.zig` ✓）。
+
+## 4. 原语速查
+
+| 原语 | 可用位置 | 语义 |
+|---|---|---|
+| `z_fn` | 容器内函数声明 | 可挂起函数；**必须**含 `@yield` 或 `z_call` ✓；**不**能 `@yield` 与 `z_call` 混用 ✓ |
+| `@yield()` | `z_fn` 内（非 comptime） | 挂起，返回到驱动；恢复后**返回** `ResumeArg` ✓ |
+| `z_call f(args)` | `z_fn` 内（非 comptime） | 同栈调用另一个 `z_fn` ✓；实参是**普通表达式** ✓；结果可跨挂起使用 ✓ |
+| `@spawn(alloc, f, args)` | 任意代码（普通 `fn` 亦可 ✓） | 分配 `Task` + 帧并驱动一次；失败（OOM）需自行处理 ✓ |
+| `@resume(t, arg)` | 任意代码 | 驱动一个**挂起中**（`.yielded`）的任务 ✓；**重复驱动终态任务是 UB** ✗ |
+| `@cancel(t, arg)` | 任意代码 | 置取消标志并驱动一次 ✓；**终态任务 = no-op** ✓（不追溯改判 ✓） |
+| `@Task()` | 任意代码 | 任务句柄类型 ✓（`t.state` ∈ `.running`/`.yielded`/`.resuming`/`.done`/`.canceled` ✓） |
+| `@task()` | `z_fn` 内 | 取当前任务句柄 ✓（普通函数里用 ⇒ 编译错 ✓） |
+
+## 5. 会被**编译期拒绝**的形状（全部有 `tests-reject/` 用例钉子 ✓）
+
+**a) 语言层的“窄拒绝清单”** ✓（spec §5.2 ✓ —— 这三类是**有意**保留的拒绝 ✓）：
+
+* `defer` / `errdefer` **体内**挂起（`@yield` 或 `z_call`）✓；
+* **comptime 内**使用标记（`@yield`/`z_call`/`@spawn`/`@resume`/`@cancel`/`@task` ✓）；
+* **递归**（直接 ✓ 或间接 ✓）。
+
+**b) `z_fn` 自身的形状** ✓：
+
+* 空体 / 无体（`z_fn` 必须含 `@yield` 或 `z_call` ✓）；`inline` ✓；`export` ✓；变参 ✓；非默认调用约定 ✓；
+* 取其地址 ✓ / 当作函数指针 ✓ / 把普通 `fn` 强转成 `z_fn` ✓；
+* 返回**推断错误集** `!T` ✓（写显式错误集 ✓）。
+
+**c) 调用面** ✓：
+
+* 像普通函数那样调用 `z_fn` ✓（必须走 `z_call` ✓），手工补隐藏参数 ✓，`z` 调用修饰符语法 ✓；
+* `z_call` 的**操作数不是调用** ✓ / 被调者不是 `z_fn` ✓ / 实参个数不符 ✓ / 实参是 `void` ✓；
+* 在普通 `fn` 或 comptime 里用 `z_call` ✓。
+
+**d) 任务原语的位置** ✓：`@yield` 在普通 `fn` 或 comptime ✓；`@spawn`/`@resume`/`@cancel` 在 comptime ✓；
+`@spawn` 目标不是 `z_fn` ✓；`@task()` 在普通 `fn` 或 comptime ✓。
+
+> 口径 ✓：**“合法程序零拒绝”** ✓ —— 除上述清单外，任何合法形状都应被接受 ✓；
+> 目前这道线是**语料测得**的 ✓（480+ 用例 + 156 种形状组合 ✓），不是形式化保证 ✓。
+
+## 6. 运行时注意（都是实测过的行为 ✓）
+
+* **取消的生效延迟取决于“任务离下一个站点有多远”** ✓：任务停在某站点上而收到取消请求时，
+  可能需要**额外 1–3 次驱动**才转为 `.canceled` ✓（终态与数据都是对的 ✓，只有**轮数**不保证 ✓；
+  证据 `docs/sessions/2026-09-19-dogfood-task-pool.md` ✓）。
+* **被取消者不写结果、也不跑调用点之后的 tail** ✓（`tests/cancel-*.zig` ✓，spec §5.5 ✓）；
+  取消者若持有错误（`error` 值 ✓）也一并被放弃 ✓（`tests/cancel-try-call.zig` ✓）。
+* **句柄可以放进数组** ✓，**动态下标**也支持 ✓（`tests/task-array-dynamic-index.zig` ✓）；
+  早期注释里“数组句柄不下降”的说法**已作废** ✗。
+* **`@spawn` 用 `alloc` 分配 `Task` + 帧** ✓；帧尺寸与对齐由编译器决定 ✓，回收由调用方按 `@spawn` 的请求释放 ✓
+  （`tests/task-alloc-count.zig` ✓）；`alloc_size > u32` 的形状会在**编译期**被拒 ✓。
+
+## 7. 不承诺（实现细节，别依赖 ✗）
+
+* `Task` 的字段布局与偏移 ✓（`frame_off`/`alloc_size` 是实现通道 ✓，字段顺序可变 ✓）、**帧的内部版式** ✓；
+* 具体**驱动次数**（除测试钉子外 ✓）、生成的 IR/机器码形状、诊断文案与日志格式 ✓；
+* 跨版本 ABI ✓（本仓是给 0.15.2 的改造 ✓，别与上游二进制混用 ✓）。
+
+## 8. 参考
+
+`docs/zpass-final.md`（spec ✓ 权威）· `docs/zpass-glossary.md`（术语 ✓）· `docs/zpass-open-issues.md`（已知问题与状态 ✓）·
+`docs/zpass-roadmap.md`（剩余工作与发布对账 ✓）· `tests/`（可跑的形状库 ✓）· `tests-reject/`（拒绝清单 ✓）。

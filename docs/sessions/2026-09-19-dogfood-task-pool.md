@@ -42,6 +42,18 @@
 “行为钉子”必须**先测再写** ✓（与 `net-timeout-cancel` 之类既有用例的写法一致 ✓），
 不要靠心算 ✗。
 
+## 3.5 发现 ③④（**两条陈旧注释被实测推翻** ✗✓，各转正一个钉子 ✓）
+
+* **③ `z_call` 实参不必是“简单表达式”** ✗：`tests/net-timeout-cancel.zig` 原注释说“a z_call argument must be a simple expression” ✗
+  —— 实测（探针 ✓，已转正）：二元表达式 ✓、嵌套**普通函数**调用 ✓、先绑定的局部 ✓ **三种都通过** ✓
+  （`caller(2)` 返回 3+4+6 = **13** ✓）。⇒ 新钉子 `tests/zcall-arg-shapes.zig` ✓ + 旧注释已改 ✓。
+* **④ 任务句柄可以放数组，**动态下标也行** ✓**：多处 net 用例的 NOTE 说“array-stored handles do not lower yet” ✗
+  —— 实测：`handles[i].state` + `@resume(handles[i], …)`（`i` 是**循环变量** ✓）**PASS** ✓（total = 1+2 = **3** ✓）。
+  （常量下标本就由 `tests/resume-task-in-array.zig` 钉着 ✓。）⇒ 新钉子 `tests/task-array-dynamic-index.zig` ✓ +
+  四处旧 NOTE 已改正 ✓（net-timeout-cancel / net-epoll-basic / net-fan-in / net-graceful-shutdown ✓ + 本档 dogfood ✓）。
+* **教训** ✓（与 §3 同源）：**注释不是事实** ✗ —— 两条都会让使用者白白绕路 ✗；凡写进用户向文档的限制
+  必须先有钉子 ✓（`docs/z-guide.md` 的每条限制都已注明对应用例 ✓）。
+
 ## 4. 本轮连带 ✓
 
 * `tests-probe/` 用完即空 ✓（回到只剩 `README.md` ✓）；

@@ -23,7 +23,7 @@ z_fn io(len: u32) u32 {
 
 z_fn conn(id: u32) u32 {
     // the larger the id the longer the io (0/2/6/10 rounds)
-    const len: u32 = if (id == 0) 0 else id * 2; // a z_call argument must be a simple expression
+    const len: u32 = if (id == 0) 0 else id * 2; // bound for readability; expressions work too
     const r = z_call io(len);
     if (id == 0) g_done += 1; // only the shortest one can finish naturally
     return r;
@@ -32,8 +32,8 @@ z_fn conn(id: u32) u32 {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
-    // NOTE: tasks stay individually named (the pass resolves drives via the same-body
-    // spawn chain; array-stored handles do not lower yet).
+    // NOTE: tasks stay individually named here for readability; an array of handles lowers too
+    // (tests/task-array-dynamic-index.zig pins the dynamic-index case).
     const t0 = try @spawn(alloc, conn, .{0});
     const t1 = try @spawn(alloc, conn, .{1});
     const t2 = try @spawn(alloc, conn, .{2});

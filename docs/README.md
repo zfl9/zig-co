@@ -29,6 +29,7 @@
 | `zpass-policy.md` | 拒因政策（`false`/`.rejected`/`todo`/`assert*`/`gateFail` 何时用）＋ fail-fast 原语＋构建模式＋**诊断行保留政策** |
 | `zpass-glossary.md` | 术语表（域/结构/帧值流/R 系词汇）；锚点由 `work/tools/check-glossary-anchors.py` 守护 ✓（挂在 `run-reject.sh` ✓） |
 | `zpass-marker-lifecycle.md` | marker 五态状态机＋排障速查＋加新形状检查单（§4 装配已标**已退役** ✓ —— 现行只有 flat CFG 一条路 ✓） |
+| `z-guide.md` ★ | **用户向指南**：怎么用、什么会被拒（全部有钉子 ✓）、运行期行为、不承诺项 |
 | `zpass-port-checklist.md` | **上游拉取/rebase 必走**：`z_lower` 的隐式假设清单（顶层布局 pin + 人肉项） |
 | `build-guide.md` | 构建与环境：`./work/build.sh` 单入口（全量/增量自动判定） |
 | `review-report.md` | 唯一可**自动追加**的 review 落档（防止对话中遗忘的问题/建议） |

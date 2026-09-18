@@ -39,8 +39,8 @@ z_fn worker(units: u32) u32 {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
-    // NOTE: the three handles stay individually named; the pass resolves drives through the
-    // same-body spawn chain, and an array of handles does not lower.
+    // NOTE: the three handles stay individually named for readability; an array of handles lowers
+    // too (tests/task-array-dynamic-index.zig pins the dynamic-index case).
     const fast = try @spawn(alloc, worker, .{2});
     const steady = try @spawn(alloc, worker, .{5});
     const slow = try @spawn(alloc, worker, .{7});
