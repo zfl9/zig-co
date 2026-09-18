@@ -3774,7 +3774,16 @@ fn flatCfgAllocStaysOnStack(
         if (user == alloc_inst) continue;
         const refs = try flatCfgWalkUser(walker, user, .{ .find = alloc_inst });
         if (!refs.ok) return false;
-        if (!refs.found) continue;
+        if (!refs.found) {
+            // The visitor reported no reference here, and its per-tag layout can be incomplete. The
+            // instruction data is plain words, so a real reference has to show up as one of them
+            // regardless of whether the visitor knows where to look; a coincidental word costs
+            // frame bytes, while a missed reference would leave a stack address live across a
+            // suspension. References held in `air_extra` are not covered here -- the visitor's
+            // extra paths are the only reader for those.
+            if (flatCfgDataMentionsInst(sema, user, alloc_inst)) return false;
+            continue;
+        }
         const user_seg = order_walk.seg_of.get(user) orelse return false;
         if (user_seg != alloc_seg) return false;
         if (!flatCfgAllocUseIsPlainAccess(sema, user, alloc_inst)) return false;
@@ -3804,6 +3813,25 @@ fn flatCfgAllocUseIsPlainAccess(sema: *const Sema, user: Air.Inst.Index, alloc_i
         // in a shape nobody writes, and the conservative side of spec chapter 4 is to promote.
         else => return false,
     }
+}
+
+/// Raw-word backstop for the reference table, consulted when the visitor reports no reference: an
+/// instruction's data is plain words, so a real reference has to appear as one of them no matter
+/// whether the visitor knows where that tag keeps its references. A coincidental word only costs
+/// frame bytes, while a missed reference would leave a stack address live across a suspension.
+/// References parked in `air_extra` are outside this check -- the visitor's extra paths are their
+/// only reader.
+fn flatCfgDataMentionsInst(sema: *const Sema, user: Air.Inst.Index, alloc_inst: Air.Inst.Index) bool {
+    const data = &sema.air_instructions.items(.data)[@intFromEnum(user)];
+    const bytes = std.mem.asBytes(data);
+    const needle: [4]u8 = @bitCast(@as(u32, @intFromEnum(alloc_inst)));
+    if (bytes.len < needle.len) return false;
+    // Step one byte at a time: a reference inside a packed payload need not sit on a word boundary.
+    var offset: usize = 0;
+    while (offset + needle.len <= bytes.len) : (offset += 1) {
+        if (std.mem.eql(u8, bytes[offset..][0..needle.len], &needle)) return true;
+    }
+    return false;
 }
 
 /// Assign labels by walking the survey in body id order. The emit-order assumption is the
