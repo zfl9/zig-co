@@ -36,7 +36,7 @@ tests-probe/rej-zcall-arg-extra.zig:10:5: error: TODO (LLVM): z_call marker reac
 3. ⇒ **结论**：这条 TODO 是**下游症状** ✓，不是独立缺口 ✗；它只在"**某个 z_fn 分析失败**"时出现 ✓ ——
    所以用户看到"似乎总是附带一条" ✓ 属**预期行为** ✓（编译该失败还是失败 ✓，只是多了一条误导性输出 ✗）。
 
-## 4. 尚未查清（诚实标注 ✗）
+## 4. 尚未查清（诚实标注 ✗；已于 §7 回答 ✓）
 
 调用侧（`main`）的标记**为什么**留在 AIR 里 ✓，有两种可能未分辨：
 
@@ -60,3 +60,40 @@ tests-probe/rej-zcall-arg-extra.zig:10:5: error: TODO (LLVM): z_call marker reac
 用户手工拷进 `tests-probe/` 的变体（`z_call leaf({})` ✓ = 实参类型不匹配 ✓）与既有
 `tests-reject/rej-zcall-arg-extra.zig`（实参个数不匹配 ✓）**不是同一个形状** ✓ ⇒ 已转正为
 `tests-reject/rej-zcall-arg-void.zig` ✓（注解第一条错误 ✓，第二条例外行按 `uncovered` 允许 ✓）。
+
+## 7. 已查清（2026-09-18 夜 ✓）：Sema 报错**不会**终止整个编译任务
+
+用户的问题：难道不是“所有函数（含 z_fn）都 Sema 成功之后，才交给 z_lower 与 codegen 吗” ✗？**不是** ✗。
+逐步证据 ✓：
+
+1. **Zig 是逐函数的 ✓，没有全局刹车** ✗：函数体分析是**独立 job** ✓，失败只把那**一个**函数标为失败 ✓，
+   其余函数照常分析 ✓，且**分析成功者照样交给 codegen** ✓（错误末尾统一渲染 ✓、不产出产物 ✓）。
+   证据 ✓：本次运行里 lowering 钩子日志共 **1356** 条（std 一大堆函数全部走完 ✓），而额外的 TODO 只出现 **1** 次 ✓。
+2. **失败的 z_fn 自己走不到钩子** ✓：钩子挂在 `analyzeFnBodyInner` 末尾（`Zcu/PerThread.zig:3051` ✓）
+   ⇒ 体分析 `error.AnalysisFail` ⇒ 钩子不跑 ✓ ⇒ 它的标记永不展开 ✓；全日志**无** `is_z_fn=true` 行 ✓ 可证 ✓。
+3. **`@spawn` 会共发射一条内部 `.z_call`** ✓ —— `Sema.zig:7603` 注释原文：“Sema **co-emits the inner `.z_call`**
+   （reusing arg checks / generic instantiation / **body queueing**）” ✓ ⇒ 所以 `call=1 spawn=1` 完全正常 ✓
+   （并非“main 里凭空冒出 z_call” ✗）。**子函数体是“排队”分析 ✓ 而非同步等待** ✓ ⇒ 子函数失败**不回溯**
+   让调用者失败 ✓ ⇒ 调用者（`main` ✓，明文 `is_z_fn=false` ✓）分析**成功** ✓（它打得出钩子日志 ✓ 即证 ✓）。
+4. **钩子确实尝试过展开 main 的标记** ✓：`zLowerFnBody` 末尾对“明文函数含 spawn/resume/cancel”有专门分支 ✓
+   （`z_lower.zig:838-844` ✓ `expandDrive` + `expandSpawn` ✓），而 `expandSpawn` 的契约**白纸黑字**：
+   “any ill-fitting step **skips that marker (residue -> codegen TODO, baseline behavior)**” ✓
+   ⇒ “展不开就跳过、残留由 codegen 报 TODO” 是**设计行为** ✓，非失控 ✗。
+   本例展不开的原因 ✓：子函数 `comp` 的 lowering 从未运行 ⇒ 它的 **Task/帧类型未注册**
+   （`zcu.z_fn_task_types` ✓：`Sema.zig:7039 / :8545 / :10322` 写 ✓、`z_lower.zig:5062` 读 ✓）
+   ⇒ spawn 展开拿不到所需形状 ⇒ skip ✓ ⇒ 残留 ⇒ main 的 codegen 撞上标记 ⇒ 第二条错误 ✓。
+5. **新发现的护栏缺口 ✗（本次 ✓）**：`verifyLoweredAir` 只做**结构**校验 ✓（body 窗口 / 成员 / 越界 ✓），
+   **不检查残留标记** ✗；真正“标记必须已展开”的检查是 `assertLowered` ✓，而它只被两条**平坦 lowering 成功**的
+   路径调用（`z_lower.zig:796` ✓、`:824` ✓）✗ ⇒ **明文函数那条“只做 spawn/drive 展开”的路径没有任何残留检查** ✗
+   ⇒ 跳过就**静默**地变成后端 TODO ✓ —— 这是“总是多一条”的最后一块拼图 ✓。
+
+**结论** ✓：那条 TODO = “某个下游函数失败 ⇒ 它依赖的形状不可用 ⇒ 标记按设计被跳过 ⇒ 残留被后端看见” ✓。
+它**不是**第二个缺陷 ✓；但它**没能在更早的地方被响亮报出** ✗，原因是明文函数路径缺残留检查 ✗（**可加固项** ✓，见 §8 ✓）。
+
+## 8. 可做项（诊断/护栏 ✓，正确性无碍 ✗）
+
+1. **明文函数路径加残留检查** ✓（推荐 ✓）：`zLowerFnBody` 的 `!is_z_fn` 分支结束后检查“本函数已无 z_* 标记” ✓；
+   失败时**优雅回退** ✓（不能 panic ✗ —— 输入本来就是错的 ✗），但把“因形状不足而跳过 ✓”的原因**响亮记录** ✓；
+2. **后端抑制 ✓**：仅当本次编译**已有错误**时 ✗，不再追加这条 TODO ✓（避免误导为第二个问题 ✓）；
+3. **改成 note 附着** ✓：把这条 TODO 作为第一条错误的附注 ✓（“该子函数未通过分析，故标记未展开” ✓）；
+4. 维持现状 + 纪律 ✓（已写 ✓）。

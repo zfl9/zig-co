@@ -94,7 +94,11 @@
       （正确配方 = 在探针上打开 `reason=` 直接看 ✓，不再猜 ✓）。
     * **新观察（2026-09-18 傍晚 ✓，用户报告 ✓）**：Sema 报错时**总是**附带
       `TODO (LLVM): z_call marker reached codegen (z_lower NYI)` ✗ —— 属**下游症状** ✓（同函数 Sema 错误未清完前 ✗
-      不得当独立缺口 ✗）；调查见 `docs/sessions/2026-09-18-sema-error-double-report.md` ✓。
+      不得当独立缺口 ✗）；**已查清链条** ✓：Zig 逐函数分析（无全局刹车 ✗）⇒ 失败的 z_fn 不走钩子 ✓ ⇒
+      `@spawn` 的内部 `.z_call` 使调用者成功分析 ✓ ⇒ `expandSpawn` 按契约跳过展不开的标记（“residue -> codegen TODO，
+      baseline behavior”）✓ ⇒ 后端报 TODO ✓；**新发现的护栏缺口** ✗：明文函数那条路径**没有残留标记检查** ✓
+      （`assertLowered` 只在两条平坦 lowering 成功路径被调 ✓）⇒ 可加固项 ✓。证据见
+      `docs/sessions/2026-09-18-sema-error-double-report.md` §7-§8 ✓。
 
 ### 0.2 进行中：统一发射器（flat CFG）
 
