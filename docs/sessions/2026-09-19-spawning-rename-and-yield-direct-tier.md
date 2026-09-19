@@ -1,0 +1,45 @@
+# 2026-09-19 深夜接力卡：`.spawning` 改名 + yield **direct 档**（= 2 档定稿）
+
+> 状态 ✓：**全部已裁定 ✓、未施工 ✗**（用户指示：先记卡，压缩 context 后再做 ✓）。
+> 坐标 ✓：`HEAD = c98bc8b9` ✓、工作区 **CLEAN** ✓、已推送 ✓。
+
+---
+
+## 1. 用户裁定（四条 ✓，按依赖顺序 ✓）
+
+1. **改名** ✓：`state.running` ⇒ **`.spawning`** ✓（用户提议 ✓，我赞成 ✓）。理由 = 该变体**唯一写者是 spawn 头** ✓（`expandSpawnOne:3125` ✓）且**无 payload** ✓，与 `.resuming: ResumeArg` 构成一对：**首驱（无接续上下文）** vs **接续驱（有上下文）** ✓。
+2. **spec 定稿 (B)** ✓：**去掉"`@yield` 醒来会消费 `.resuming`"的设定** ✗ ⇒ 改为 `.resuming` 与 `.spawning` **存留长度相同** ✓（都 = "本次 drive 正在进行" ✓），**唯一区别 = 前者带 payload** ✓（= 接续点上下文 ✓）。⇒ spec §5.3-3 的"切 state = `.running`"必须删 ✓，同步 §2 类型层 / §5.6 流转图 / §6.5 措辞 ✓。
+3. **yield 0 档 = 直读 payload** ✓ ⇒ **取代栈档** ✓（判据相同 = "读全在同一次运行内" ✓）⇒ yield 阶梯最终 **2 档：direct + frame（跨挂起）** ✓；**删 `yield_stack`** ✓、同运行 yield **连 head 都不需要**（无复制 ✓）；census 改 `direct/frame` 两列 ✓。
+4. **钉子** ✓：新增"**运行中读 state**"测试 ✓，断言 drive 内 `.resuming` **持续** ✓ ⇒ 把 0 档依赖的不变量钉死 ✓（用户原话：必须用钉子彻底盯住 ✓；代价 = 永久放弃 (A) ✓，用户已知并接受 ✓）。
+
+## 2. 本轮实测事实（防压缩丢失 ✓）
+
+* **`@resume` / `@cancel` 共享主干 ✓**（用户判断正确 ✓）：两者都 `decodeDriveChain` ✓ + `driveActorInner` ✓；`expandResumeOne` 只是 splice + clobber ✓；`expandCancelOne` = **读 canceling ✓ + `store(.bool_true)` ✓ + 端点闸门 ✓ + 同一个 `driveActorInner`** ✓（`z_lower.zig:2490` 注释自证 *"spec 5.5: @cancel = set-bit + @resume"* ✓）。差异只在：cancel **无 arg** ⇒ `need_arg_payload=false` ⇒ **不写 payload** ✓（⇒ cancel 驱动期间 `.resuming.payload` 是**上一轮遗留** ✗，须在 spec 写明"cancel 驱动的 payload 不可读" ✓）。
+* **drive 收尾三分 ✓**（用户描述**有一处笔误** ✗）：`ret == .yielded` ⇒ `.yielded` ✓；`ret == .done` ⇒ **`canceling ? .canceled : .done`** ✓（**不是 `.yielded`** ✗）。见 `driveActorInner:2490-2512` ✓。
+* **端点闸门 ✓**（用户未提 ✓）：`@cancel` 先读 tag ✓，∈ {`.done`, `.canceled`} ⇒ 整段跳过（幂等 ✓，不置 flag ✓）；瞬态（`.spawning`/`.resuming`）⇒ 落在 drive 守卫 ⇒ **panic** ✓（"unreachable from a driver" ✓）。
+* **`.resuming` 写在 cancel 路径上不可省 ✓（重要 ✓）**：它是"**drive in progress**"标记 ✓ ⇒ 也是**重入守卫**的依据 ✓（若 cancel 期间保持 `.yielded` ✗ ⇒ 自 `@resume(self)` 会被**放行** ✗ = 重入驱动 + 帧损坏 ✗）⇒ 方案 (γ) 已否决 ✓。
+* **`@task` ✓**：= 读当前 actor 的 **实参 0** ✓ = `task: *anyopaque` ✓（entry ABI 三元组 = task / frame / result ✓，见 `driveActorInner` 的 recall 实参序 ✓）。
+* **原语清单 ✓**：`README.md:55` = **2 关键字**（`z_fn`/`z_call`）+ **6 原语**（`@spawn`/`@yield`/`@resume`/`@cancel`/`@Task`/`@task`）✓ ⇒ **没有别的** ✓（后两个是编译期的 ✓；z-tag 共 7 ✓）。
+* **✗ 新发现·待查（不要随手改 ✗）**：`emitCancelGuard` **只挂在 station 路径** ✓（唯一调用点 `:4773`，在 `emitStation` 内 ✓）⇒ **yield-only 的 z_fn 没有取消回卷** ✗ ⇒ 取消驱动会从 yield 续点**继续跑完** ✓（head 读陈旧 payload 后照常执行 ✓），直到 return 时 `canceling=true` ⇒ `.canceled` ✓。**待查**：这与 spec §5.5（取消要回卷/跑 defer）是否等价 ✗？`tests/defer-yield-cross.zig` / `cancel-basic.zig` 覆盖到什么程度 ✗？⇒ 单开一条，**不在本轮动** ✓。
+
+## 3. 施工单 ✓（顺序 = 依赖顺序 ✓）
+
+**① 改名 `.running` ⇒ `.spawning`**（含栅栏 ✓，不同步就编译期炸 ✓）：
+`work/zig-src/lib/std/ztask.zig:99` ✓、`work/zig-src/src/z_lower.zig:161` 的 `variantMatches(..., "running", ...)` ✓、常量 `z_state_running` ⇒ `z_state_spawning` ✓（`:90`/`:161`/`:3095`/`:3125` ✓）、`docs/zpass-final.md`（§2 ✓ / §5.5 ✓ / §5.6 ✓ / §6.5 ✓）、`docs/zpass-glossary.md`（+ 旧名桥接行 ✓）、`tests/task-anno-switch-arms.zig`（`.running` 臂 ✓）、README 若有 ✓。
+**② spec 定稿 (B)**：删 §5.3-3 的切 `.running` ✓；§5.6 图改为 `.spawning/.resuming` 并列 ✓；§6.5 明写"两个瞬态都持续整个 drive ✓；`.resuming.payload` 只在 resume 驱动有意义 ✓"。
+**③ yield direct 档**：版式区 `yield_slot_req` 循环 ⇒ 同运行（`flatCfgMarkerReadsStayInRun` ✓）者**不分配任何槽** ✓（入口区只算一份 payload 指针 = `task_arg` + state 字段 + `.resuming` 字段 ✓，3 条 ✓）；跨挂起者 ⇒ `frame.appendLocal` ✓ + head 复制 ✓（`emitYieldResumeHead` 只为 frame 档保留 ✓）；发射区读侧指针 = payload 指针 / 帧 `field_ptr` ✓；**删 `yield_stack` map + 字段 + `yieldSlotPtr` 的栈分支** ✓。
+**④ census / 门 / 钉子**：`flat cfg yield slot: direct=… frame=…` ✓；`check-delivery-ladder.py` 的 `YIELD_TIERS = ("direct", "frame")` ✓ + 钉子 `tests/yield-slot-ladder.zig` 扩（同运行 ⇒ direct ✓ / 跨 yield ⇒ frame ✓ / 循环两形状 ✓）+ **"运行中读 state"** 新钉 ✓（`*@Task()` 自指针 = 全局或 ResumeArg 传入 ✓，断言 drive 内 state 仍是 `.resuming` ✓）。
+**⑤ 复测水线**：`./work/run-unit.sh` ✓（57/57 ✓）、`./work/run-tests.sh` ✓（Debug **491+1**）+ `ZIG_CO_ZFLAGS="-OReleaseFast"` ✓（栈/生命周期类必跑 ✓）、`./work/run-reject.sh` ✓（42 + **六关** ✓，两模式 ✓）、`gen-shape-matrix.py metrics` ✓（预期矩阵仍 **0 变化** ✗ —— 生成器无有值 yield ✓）、`frame-bytes-census.py` ✓（yield census 应显示 **direct=N / frame=4** ✓）。
+**⑥ 记档**：`docs/zpass-perf-baseline.md` 追一行（指令数应再降 ✓、`frame_bytes` 不变 ✓）；术语表加「yield 结果槽阶梯（**两档**）」并**改**旧行 ✗；`docs/zpass-roadmap.md` §17 更新 ✓；`docs/README.md` sessions 计数 ✓。
+
+## 4. 不变量（0 档的正确性前提 ✓，必须写进注释 + 钉子 ✓）
+
+> **`.resuming` 及其 payload 在本次 drive 全程有效 ✓**（= (B) 定稿 ✓）。
+> 一旦有人按旧 spec 在续点补"切 `.running`" ✗，direct 档会**静默错值** ✗ ⇒ 这就是钉子存在的理由 ✓。
+
+## 5. 遗留 / 未决（别混进本轮 ✗）
+
+* 发布口径 A ✓（tag `0.15.2` ✓ + 是否发产物 ✓）—— 用户"暂时不急" ✓。
+* §2 的 **yield-only 取消回卷** 待查项 ✓。
+* `.running` 若还想保留语义 ✗ —— 已被 `.spawning` 取代 ✓，不再有第三态 ✓。
+* 我上一轮曾错说"0 档可行且健全" ✓ ⇒ 已就地更正为"依赖 payload 存留不变量" ✓（见 `sessions/2026-09-19-delivery-ladder-landing.md` §5 ✓）。
