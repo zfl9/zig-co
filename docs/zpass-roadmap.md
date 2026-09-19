@@ -309,6 +309,7 @@ B4 正是这条口径的风险面 ✓。
 ### 17.1 已达标 ✓（本节全为实测 ✓）
 
 * `tests/` **490/490** ✓ Debug（投递阶梯提交上另跑过 ReleaseFast **488/488** ✓；发布前补一次全量 ✓）；
+* **单测 ✓**：`./work/run-unit.sh` ⇒ **57/57** ✓（其中 `z_lower` 的 9 个 ✓；改 `work/zig-src/**` 时必跑 ✓，见 `conventions.md` §1.7 ✓）；
 * 形状矩阵 **156/156** ✓（156 形状全可下降 ✓）；`flat cfg decline` **0** ✓；verifier 回滚 **0** ✓；
 * reject **42/42** ✓ + **六关** ✓（annotation ✓ / guard `gaps=0` ✓ / borrow audit 0 ✓ / ZIR lockstep ✓ / glossary `stale=0` ✓ / delivery ladder ✓）；
 * `tests-bug/` **空** ✓（仅 README ✓）、`tests-probe/` 空 ✓；
@@ -380,6 +381,9 @@ B4 正是这条口径的风险面 ✓。
 * **`z_lower.zig` 识别器单测** ✓：**经查不成立 ✗（2026-09-19 通宵 ✓）** —— 9 个 `*Of` 助手**全部**以 `*Sema`/`Zcu` 为参 ✓
   （需 AIR/Sema 夹具才能造出输入 ✓，本仓无此类夹具 ✓）⇒ 不值得为此造夹具 ✗；**真正在岗的回归网** = 形状矩阵 156 ✓ +
   480+ 语料 ✓ + 发射端 verifier ✓（“每个被引用指令在每条到达路上已定义” ✓，缺定义 ⇒ **响亮 decline** ✓）⇒ 该项**关闭** ✓。
+  **⚠️ 部分更正（2026-09-19 晚 ✓）**：上列“不值得”只对 **Sema 依赖面**成立 ✓ —— **纯面是可测的、且已测** ✓：
+  `FrameLayout` 索引记账 + `br` 判据的纯核 ⇒ **4 个新用例** ✓（两次实测红过 ✓）；入口 `./work/run-unit.sh` ✓
+  （过滤 47 s ✓ / 全量 57 例 87 s ✓，其中上游自带用例全绿 ✓）；详见 `docs/sessions/2026-09-19-unit-test-assessment.md` ✓。
 
 ### 17.5 结论与最大证据缺口 ✓
 

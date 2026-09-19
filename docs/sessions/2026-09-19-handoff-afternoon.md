@@ -16,6 +16,7 @@
 | 6 | `1790f13f` | **投递三档 tripwire 门** ✓：用例自称三档缺直投 ✗ ⇒ 补 `direct_return` ✓；新门 `check-delivery-ladder.py` ✓ 挂进 `run-reject.sh` ⇒ **六关** ✓ | **门实测会响** ✓（改形状 ⇒ 用例仍通过 ✓、门报 `no station reached direct` ✓）；Debug/ReleaseFast 双绿 ✓ |
 | 7 | （本档同轮 ✓） | **IR 实测判定** ✓ + 发布模式全量 ✓ | ✗ **证伪**：栈槽**不会**进寄存器 ✓（§下 §1-③ ✓）；ReleaseFast tests **489/489** ✓ reject **42/42 + 六关** ✓ |
 | 8 | （本档同轮 ✓） | **② 值容器槽同走阶梯** ✓（`block_stack` ✓ + 新钉子 `tests/value-block-slot-ladder.zig` ✓ + 门扩为两用例 ✓） | `frame_bytes` **8876 → 8604** ✓（均 56.9 → **55.2** ✓）、指令 **93.1 → 92.6** ✓；tests **490/490** ✓ + 六关 ✓ |
+| 9 | （本档同轮 ✓） | **基线记档** ✓ `docs/zpass-perf-baseline.md` ✓ + **单测首片** ✓（`FrameLayout` 记账 + `br` 判据纯核 ✓，4 用例 ✓，入口 `work/run-unit.sh` ✓） | 单测过滤 **9/9** ✓ / 全量 **57/57** ✓（87 s ✓）；重跑度量**逐项相同** ✓ ⇒ 行为中性 ✓ |
 
 ## 2. 水线 ✓（要报数就用这些 ✓）
 
@@ -25,6 +26,8 @@
 * **ReleaseFast 全量已补 ✓**（加固轮 ✓）：tests **489/489** ✓、reject **42/42 + 六关** ✓ ⇒ **spec §5.1 第 7 条在最新树上成立** ✓。
 * 形状矩阵 **156/156** ✓ `no findings` ✓。
 * 度量（矩阵 156 例 ✓，**② 之后**）：`frame_bytes` 合计 **8604** ✓ / 均 **55.2** ✓ / 最大 **112** ✓；`actor_insts` 均 **92.6** ✓；`actor_blocks` 均 **20.8** ✓。
+* **单测 ✓**（新 ✓）：`./work/run-unit.sh` ⇒ 过滤 **9/9** ✓ / 全量 **57/57** ✓（87 s ✓，含上游自带用例 ✓）；
+  改 `work/zig-src/**` 时必跑 ✓（`conventions.md` §1.7 ✓）。
 * 池子 ✓：`tests-bug/` 空 ✓、`tests-probe/` 空 ✓（只剩 README ✓）。
 * `flat cfg decline` **0** ✓（旧路已退役 ✓，拒降即编译错 ✓）。
 

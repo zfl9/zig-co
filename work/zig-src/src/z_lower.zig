@@ -682,6 +682,72 @@ const FrameLayout = struct {
     }
 };
 
+test "frame layout numbers the slots in group order and reaches all five ranks" {
+    const gpa = std.testing.allocator;
+    var layout: FrameLayout = .{};
+    defer layout.deinit(gpa);
+
+    try layout.appendPc(gpa);
+    try layout.appendParam(gpa, .u32_type);
+    try layout.appendParam(gpa, .u32_type);
+    const local_index = try layout.appendLocal(gpa, .u32_type);
+    _ = try layout.appendSpill(gpa, .u32_type);
+    const child_index = try layout.appendChild(gpa, .u32_type);
+
+    // The pc is field zero and the params follow it, so the locals always start right after them.
+    try std.testing.expectEqual(@as(u32, 0), z_frame_field_pc);
+    try std.testing.expectEqual(@as(u32, 1), layout.pc_end);
+    try std.testing.expectEqual(@as(u32, 2), layout.param_count);
+    try std.testing.expectEqual(@as(u32, 3), layout.localBase());
+
+    // Every slot is a runtime field, so the value list mirrors the type list and stays `.none`.
+    try std.testing.expectEqual(@as(usize, 6), layout.types.items.len);
+    try std.testing.expectEqual(layout.types.items.len, layout.values.items.len);
+    for (layout.values.items) |value| try std.testing.expectEqual(InternPool.Index.none, value);
+
+    // The index a slot reports is the field index it took, which is what AIR addresses it by.
+    try std.testing.expectEqual(@as(u32, 3), local_index);
+    try std.testing.expectEqual(@as(u32, 5), child_index);
+    try std.testing.expectEqual(child_index, layout.childSlot());
+    try std.testing.expectEqual(@as(u8, 4), layout.stage);
+}
+
+test "frame layout keeps the locals base total when no local was appended" {
+    const gpa = std.testing.allocator;
+    var layout: FrameLayout = .{};
+    defer layout.deinit(gpa);
+
+    try layout.appendPc(gpa);
+    try layout.appendParam(gpa, .u32_type);
+
+    // An empty group occupies zero width, so the base must not read an unset local_start.
+    try std.testing.expectEqual(@as(u32, 2), layout.localBase());
+    // The child group may follow the params directly; the rank only has to not move backwards.
+    const child_index = try layout.appendChild(gpa, .u32_type);
+    try std.testing.expectEqual(@as(u32, 2), layout.childSlot());
+    try std.testing.expectEqual(@as(u32, 2), child_index);
+    try std.testing.expectEqual(@as(u32, 2), layout.localBase());
+}
+
+test "frame layout accepts a repeated rank and refuses to move backwards" {
+    const gpa = std.testing.allocator;
+    var layout: FrameLayout = .{};
+    defer layout.deinit(gpa);
+
+    try layout.appendPc(gpa);
+    _ = try layout.appendLocal(gpa, .u32_type);
+    // A second local stays in the same group and keeps the group start where it was.
+    _ = try layout.appendLocal(gpa, .u32_type);
+    try std.testing.expectEqual(@as(u32, 1), layout.localBase());
+    // The pc occupies field zero, so the spill group starts at slot three, not two.
+    _ = try layout.appendSpill(gpa, .u32_type);
+    try std.testing.expectEqual(@as(u32, 3), layout.spill_start);
+    _ = try layout.appendSpill(gpa, .u32_type);
+    try std.testing.expectEqual(@as(u32, 3), layout.spill_start);
+    // Moving backwards is refused by an assert, so the corpus has to run in Debug to catch it.
+    try std.testing.expectEqual(@as(u8, 3), layout.stage);
+}
+
 /// Frame access material shared by every body kind: the cast frame pointer, the program
 /// counter slot pointer and the dispatch base address. Synthesis only; placement in the
 /// emitted body stays with the caller (the leaf assembles the parts after the entry label,
@@ -3963,14 +4029,56 @@ fn flatCfgStationReadsStayInRun(
 
 /// Whether a `br` names a container in one of the two ways the use walk does not report: as the
 /// operand it carries, which is a read of the value, or as its target, which is the delivery that
-/// writes the container's slot. The comparison is exact rather than a word scan, because an
-/// unrelated instruction holding the same integer would otherwise cost the container its stack tier.
+/// writes the container's slot.
 fn flatCfgBrNamesContainer(sema: *Sema, inst: Air.Inst.Index, block_inst: Air.Inst.Index) bool {
-    if (tagOf(sema, inst) != .br) return false;
-    const br_data = dataOf(sema, inst).br;
+    return brNamesContainer(tagOf(sema, inst), dataOf(sema, inst), block_inst);
+}
+
+/// The comparison core, split from the Sema accessor so a unit test can pin the rule on its own: the
+/// check is an exact comparison rather than a scan of the instruction words, because an unrelated
+/// instruction holding the same integer would otherwise cost the container its stack tier.
+fn brNamesContainer(tag: Air.Inst.Tag, data: Air.Inst.Data, block_inst: Air.Inst.Index) bool {
+    if (tag != .br) return false;
+    const br_data = data.br;
     if (br_data.block_inst == block_inst) return true;
     const operand_idx = br_data.operand.toIndexAllowNone() orelse return false;
     return operand_idx == block_inst;
+}
+
+test "a br names a container through its target or its operand, and nothing else does" {
+    const container: Air.Inst.Index = @enumFromInt(7);
+    const other: Air.Inst.Index = @enumFromInt(9);
+
+    // The delivery: the branch targets the container, so it writes the container's slot.
+    try std.testing.expect(brNamesContainer(
+        .br,
+        .{ .br = .{ .block_inst = container, .operand = other.toRef() } },
+        container,
+    ));
+    // A branch carrying the container's value reads it.
+    try std.testing.expect(brNamesContainer(
+        .br,
+        .{ .br = .{ .block_inst = other, .operand = container.toRef() } },
+        container,
+    ));
+    // An unrelated branch must not count: counting it would demote the slot to the frame.
+    try std.testing.expect(!brNamesContainer(
+        .br,
+        .{ .br = .{ .block_inst = other, .operand = other.toRef() } },
+        container,
+    ));
+    // A comptime operand carries no index to compare.
+    try std.testing.expect(!brNamesContainer(
+        .br,
+        .{ .br = .{ .block_inst = other, .operand = .none } },
+        container,
+    ));
+    // Only branches are considered at all.
+    try std.testing.expect(!brNamesContainer(
+        .block,
+        .{ .br = .{ .block_inst = container, .operand = .none } },
+        container,
+    ));
 }
 
 /// Whether a value container's slot can live on the native stack instead of in the frame. The slot
