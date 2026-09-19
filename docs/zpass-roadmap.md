@@ -308,9 +308,9 @@ B4 正是这条口径的风险面 ✓。
 
 ### 17.1 已达标 ✓（本节全为实测 ✓）
 
-* `tests/` **485/485** ✓ Debug + **485/485** ReleaseFast ✓（同一二进制 ✓）；
+* `tests/` **489/489** ✓ Debug（投递阶梯提交上另跑过 ReleaseFast **488/488** ✓；发布前补一次全量 ✓）；
 * 形状矩阵 **156/156** ✓（156 形状全可下降 ✓）；`flat cfg decline` **0** ✓；verifier 回滚 **0** ✓；
-* reject **42/42** ✓ + **五关** ✓（annotation ✓ / guard `gaps=0` ✓ / borrow audit 0 ✓ / ZIR lockstep ✓ / glossary `stale=0` ✓）；
+* reject **42/42** ✓ + **六关** ✓（annotation ✓ / guard `gaps=0` ✓ / borrow audit 0 ✓ / ZIR lockstep ✓ / glossary `stale=0` ✓ / delivery ladder ✓）；
 * `tests-bug/` **空** ✓（仅 README ✓）、`tests-probe/` 空 ✓；
 * 功能缺口 **A 组全闭** ✓（A1 条件站族 ✓、A2 非标量跨挂起 ✓、A3 无剩余边界 ✓、A4 = spec 明示编译错 ✓ 用户已定不做 ✓、A5 已关闭 ✓）；
 * 稳健性 B1 ✓ / B3 ✓ / B4 ✓；布局 C2 ✓（b1 + `frame_off` + `alloc_size` ✓）；

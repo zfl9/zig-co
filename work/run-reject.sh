@@ -42,4 +42,9 @@ python3 "$SCRIPT_DIR/tools/check-zir-data-lockstep.py" "$SCRIPT_DIR/zig-src/lib/
 # Docs check: the glossary promises every entry points at a symbol a reader can grep for, and
 # refactors rename those silently. Static and cheap, so it rides along with the other gates.
 python3 "$SCRIPT_DIR/tools/check-glossary-anchors.py" || status=1
+# Delivery ladder check: it runs the one case whose program reaches all three station-delivery
+# tiers (work/tools/check-delivery-ladder.py) and fails when a tier reports no station. The tiers
+# are an optimization, so dropping one is not a compile error, and only the frame is visible in the
+# byte census -- without this gate the stack tier could disappear with every other check green.
+python3 "$SCRIPT_DIR/tools/check-delivery-ladder.py" || status=1
 exit $status
