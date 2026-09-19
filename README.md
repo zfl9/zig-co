@@ -14,14 +14,14 @@
 
 | 项 | 数字 |
 |---|---|
-| 正例语料 `tests/` | **490 / 490**（Debug 与 ReleaseFast 各跑一遍） |
+| 正例语料 `tests/` | **492 / 492**（Debug 与 ReleaseFast 各跑一遍） |
 | 期望拒绝 `tests-reject/` | **42 / 42** + 六道结构门（注解、守卫覆盖、借用审计、ZIR 锁步、术语表锚点、投递阶梯） |
 | 编译器源码单测 | **57 / 57**（`./work/run-unit.sh`，含上游自带用例） |
 | 生成器形状矩阵 `tests-gen/` | **156 / 156** |
 
 后端：**仅 LLVM**（自研机器码后端已移除，C 后端只用于 bootstrap）。尚未打 tag，发布口径待定（见台账）。
 
-**诚实边界**：零拒绝是**语料测得**的（490 正例 + 156 形状 + 一次真实程序 dogfood），**不是**对任意合法程序的证明；
+**诚实边界**：零拒绝是**语料测得**的（492 正例 + 156 形状 + 一次真实程序 dogfood），**不是**对任意合法程序的证明；
 语言本身有一份窄的**契约性拒绝清单**（`defer`/`errdefer` 内挂起、comptime 内标记、递归等），
 见 spec §5.2 与 `docs/z-guide.md`。
 
@@ -29,7 +29,7 @@
 
 ```sh
 ./work/build.sh              # 构建 stage3 编译器（自动全量/增量；首次需先按 docs/build-guide.md 备环境）
-./work/run-tests.sh          # 跑正例语料（490）
+./work/run-tests.sh          # 跑正例语料（492）
 ./work/run-tests.sh basic    # 按关键字跑单例
 ./work/run-reject.sh         # 跑期望拒绝（42）+ 六道结构门
 ./work/run-unit.sh           # 跑编译器源码内的单测（57）
@@ -64,7 +64,7 @@
 |---|---|
 | `work/zig-src/` | fork 的 zig 0.15.2 源码树（stage3 产物在 `build/stage3/`） |
 | `work/` | 构建与运行入口（`build.sh` / `run-tests.sh` / `run-reject.sh` / `run-gen.sh` / `run-unit.sh` …） |
-| `tests*/` | 四类桶：正例语料 `tests/`（490，语义化命名）；`tests-reject/`（期望拒绝 42）；`tests-gen/`（生成器形状矩阵 156） |
+| `tests*/` | 四类桶：正例语料 `tests/`（492，语义化命名）；`tests-reject/`（期望拒绝 42）；`tests-gen/`（生成器形状矩阵 156） |
 | `tests-bug/`、`tests-probe/` | 分诊池（在账 bug 与临时探针）；**必须保持为空** |
 | `docs/` | 文档；**全部索引与权威层级见 `docs/README.md`** |
 | `ref/` | 研究材料：stage1 自研 async（`zig-0.10.1/`）、GCC coroutines、LLVM 原型、Rust 协程布局、zig 考古 |

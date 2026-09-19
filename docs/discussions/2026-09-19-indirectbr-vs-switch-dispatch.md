@@ -1,0 +1,106 @@
+# 调研：`indirectbr` 动态派发 vs `switch` 状态机（2026-09-19 ✓）
+
+> 问题（用户提出 ✓）：我们目前用 `indirectbr`（target = base + pc，等价 C/C++ 计算 goto ✓）做恢复点派发；
+> 多数编译器的 async lowering 似乎用 **稠密 `switch`**（case 从 0 连续 ✓）—— 这是真的吗 ✗？文档说 `indirectbr`
+> 会阻断很多 LLVM 优化 pass ✓，是否连"alloca 提升进寄存器"也是被它挡住 ✗？改成 `switch` 要多少工作量 ✓、收益多少 ✓、
+> 有无负面（性能/内存 ✓）、ROI 如何 ✓？
+>
+> 状态：**已实测 ✓，结论 = 不做 ✗（ROI 低 ✓）**；本文含可复现命令 ✓ 与诚实边界 ✓。
+
+---
+
+## 1. 现状（代码锚点 ✓）
+
+* 派发形状 ✓：`pc = &label − &base`（**字节偏移 ⇒ 稀疏** ✗）→ 进入时 `zext pc` + `add base` + `inttoptr` +
+  `indirectbr %ptr, [label …]` ✓。代码 ✓：`appendZIndirectBr`（`work/zig-src/src/z_lower.zig:3472` ✓）、
+  入口派发材料（`:820-847` ✓）、AIR tag `.z_indirectbr`（payload = `ids_len` + id 列表 ✓）。
+* 每次 park（yield ✓ / station ✓）要写 pc ✓：`z_labeladdr` + `sub` + `trunc` + `store` = **4 条** ✓
+  （`z_lower.zig:4741-4745` ✓；station 同构 ✓）。
+* 于是"改成 switch"的**前提**是先把 pc 从"字节偏移"改成"**稠密序号**"（0 = entry ✓）✓ —— 这不是换个指令 ✓，
+  而是 pc 语义变更 ✓。
+
+## 2. "大多数编译器用稠密 switch" —— 大体成立 ✓，但在**本工具链**上不等于"没有 indirectbr" ✗
+
+* 概念上 ✓：状态机（Rust async / C# async / 手写 CPS ✓）普遍是 `switch (state)` + 稠密 case ✓；
+  稠密很关键 ✓：LLVM 对 `switch` 的降级 = 稠密 ⇒ 跳表（jump table ✓）/ 小 N ⇒ 比较链 ✓、稀疏 ⇒ 位测试/二分 ✗。
+* **本仓实测反例** ✓：我们自己的**优化前 IR** 里，Zig **自己的** `switch` 就降级成
+  `@__jmptab_*` + `load` + `indirectbr`（blockaddress 跳表 ✓）—— 例如
+  `work/tmp/ir/loop-pre.ll:155996-156002` ✓（同一函数里 7 处 ✓）。
+  ⇒ **在这个工具链上，"写 switch" 未必能摆脱 indirectbr** ✗；能改变的只是 **case 是否是常量/稠密** ✓。
+
+## 3. `indirectbr` 是否阻断优化 ✗（实测 ✓）
+
+命令 ✓：
+```
+ZIG_CO_ZFLAGS="-OReleaseFast --verbose-llvm-ir=work/tmp/ir/rf-pre.ll -femit-llvm-ir=work/tmp/ir/rf-post.ll" \
+  ./work/run-tests.sh control-yield-in-loop
+```
+结果 ✓：`indirectbr` 计数 **pre 7 → post 1** ✓（LLVM 自己消掉 6 个 ✓）；存活那处的目标里出现
+**`ZLabel7.thread`** ✓ —— 那是 **jump threading 复制出来的块** ✓ ⇒ 说明 LLVM 不但没被挡 ✓，
+还在 indirectbr 周围做**块分裂 + 跳线** ✓。
+
+诚实的限制面 ✓（仍然真实存在 ✓，但**很窄** ✗）：
+* 取过 `blockaddress` 的块**不能被复制/内联** ✗ ⇒ ① 含恢复点 label 的循环**不能展开** ✓；
+  ② 取过自己块地址的函数**不能内联** ✗ —— 但我们的 actor 本来就是**经函数指针间接调用** ✓（且 `z_fn` 由
+  `z_call`/`@yield` 定义 ⇒ 必有恢复点 ✓）⇒ **内联本来就没门** ✗ ⇒ 这条限制对我们**不构成损失** ✓。
+* 别的 pass（GVN/LICM/SCCP/InstCombine/DSE ✓）照常工作 ✓（§3 的 7→1 ✓ 就是证据 ✓）。
+
+## 4. 关键：`alloc → 寄存器` 被挡的**不是** indirectbr ✗（实测 ✓）
+
+* **有站**用例（`zcall-result-three-tier` ✓，ReleaseFast ✓）：
+  `zcall-result-three-tier.two_reads` / `.crossing` 各留 `%3 = alloca i32, align 4` ✓，且该 alloca
+  **被传进调用** ✓（`call … %3` ✓）⇒ 地址**逃逸** ⇒ SROA/mem2reg 从原理上就不能提升 ✗ ✓。
+  ⇒ 这是**设计使然** ✓（站结果槽的指针就是要交给子去写 ✓ = 我们 3 档里的 `stack` 档语义 ✓），
+  与 dispatch 机制**无关** ✓。
+* **无站**用例（`control-yield-in-loop-switch.worker` ✓，ReleaseFast ✓）：`alloca = 0` ✓
+  —— 该 actor 只有 yield ✓，direct 档落地后**根本不再分配槽** ✓ ⇒ 更谈不上提升 ✓。
+* ⇒ **回答用户第 3 问** ✓：indirectbr **不是**阻碍 ✓；早前"栈槽不能提进寄存器"的记录 ✓ 其**普适论证**
+  （地址交给子 ⇒ 逃逸 ✓）依然成立 ✓，本轮实测**与它一致** ✓、不是反例 ✓。
+* ✗ **更正我在本轮早些时候的一句话** ✓：我说 direct 档"省真实栈流量"✗ —— 那是**外推** ✓。
+  无逃逸的 yield 槽 alloca 在 ReleaseFast 下**很可能已被提升** ✓（⇒ store/load 本来就免费 ✓）；
+  所以该档在 ReleaseFast 的确定收益只是**指令数与 IR 体积** ✓，栈流量是否真省**未测** ✗（栈档已删 ⇒ 只能回退提交才能测 ✓）。
+
+## 5. 改造成 `switch` 派发：工作量与收益（估算 ✓）
+
+**工作量（中等 ✓，且**敏感** ✗）**：pc 语义 字节偏移 → 稠密序号 ✓ ⇒ 波及：
+* 入口派发合成（`:820-847` ✓）＋ `appendZIndirectBr` ✓ ⇒ 改用**已有**的 AIR `.switch_br` ✓（**不需要新 tag** ✓，风险降低 ✓）；
+* 所有 pc 写点 ✓：yield（`:4741-4745` ✓）、station setup（`:4677` ✓）、spawn 帧初始化（`:3174` ✓）、
+  以及 **cancel/rewind** 里可能存在的 pc **算术/比较** ✗（"回退到上一个恢复点" ✓ —— 需要逐处复核 ✓）；
+* 派发表校验 ✓（`.z_indirectbr` 的 `ids_len` 检查 ✓、flat 校验器的"每个恢复点都在表里" ✓）需要等价物 ✓；
+* 门/钉子 ✓、全量水线 ✓（Debug + ReleaseFast + 语料 + reject + 矩阵 ✓）。
+⇒ 估 **约 200–400 行** diff ✓（`z_lower.zig` 为主 ✓）＋ 一轮完整水线 ✓；风险 = **中** ✗
+（pc 是 spawn/resume/cancel/嵌套四个方向的承重件 ✓；错了的表现是"卡住"或"静默错值" ✓，钉子能抓 ✓）。
+
+**收益（实测/推算 ✓）**：
+* 每次 park 省 **3 条** AIR 指令 ✓（常量 `store` 取代 `labeladdr+sub+trunc` ✓）⇒ 语料层面量级 ≈ 数千条**静态** IR ✓，
+  但**运行时**是每次驱动 3 条 ALU 运算 ✓ ⇒ 实际**≈0** ✗（一次 resume 的其它工作远比这多 ✓）。
+* 真正的想象空间是"小 N ⇒ 比较链 ⇒ 不再有 blockaddress" ✓ ⇒ CFG 变换解禁 ✓ —— 但 §3 已证
+  **内联本来没门** ✓、**跳线本来就在做** ✓ ⇒ 解禁的东西价值不明 ✗。
+* 反面风险 ✓：稠密序号需要在 plan 里维护 pc ↔ 恢复点映射 ✓（今天 = 一条 `sub` ✓、零维护 ✓）；
+  N 大时照样变跳表 ✓ ⇒ 无内存收益 ✓；可能**丢掉**今天"pc 就是代码地址"这个**自证**属性 ✓
+  （今天 pc 与 label 地址天然一致 ✓，序号则需要额外不变量 ✓）。
+
+**结论（ROI ✓）**：**低 ⇒ 不做** ✗。理由三条 ✓：① 运行时收益 ≈0 ✓（3 条 ALU/驱 ✓）；
+② 真正被 indirectbr 挡住的东西**我们本来也用不上** ✓（内联 ✗、展开价值不明 ✗）；
+③ 代价是**承重语义变更 + 中风险 + 一轮水线** ✓。**保留条件** ✓：若将来出现"每驱开销主导"的真实负载 ✓
+（例如单任务被 resume 到千万次级别 ✓ 且 pc 算术占比可测 ✓），再回来做 ✓；届时本文的对照数据可直接复用 ✓。
+
+---
+
+## 6. 复现与坑（诚实记录 ✓）
+
+* **坑 1 ✗**：手写 `.ll` 夹具做 A/B **不可靠** ✓ —— 我写的第一版里"合法路径之外可直达 seg2" ⇒ LLVM 认定为
+  undef/UB ⇒ 它**删掉了循环、槽 store、alloca** ✗；加了入口初始化前导后依然被常量传播搅乱 ✗
+  （`work/tmp/dispatch_experiment.ll` 保留作反例 ✓）。⇒ **结论：这类问题只能拿真 IR 测** ✓。
+* **坑 2 ✗**：`-femit-llvm-ir` 是**优化后** IR ✓、`--verbose-llvm-ir` 是**优化前** ✓；且**默认 Debug 模式**下
+  LLVM **不优化** ✓ ⇒ 我第一次看的是 Debug IR ✗（3 条 alloca 还在 ✓ 属正常 ✓）⇒ **必须 `-OReleaseFast`** ✓。
+* 复现命令 ✓（均在 `work/tmp/ir/` 下 ✓，gitignore ✓）：§3 与 §4 的两条 ✓。
+* 工具 ✓：本机 `/usr/lib/llvm-20/bin/{opt,llc,llvm-mca,llvm-as}` ✓（= 我们编译器所用的同一 LLVM 20 ✓）。
+
+## 7. 待办（本文之外 ✓）
+
+1. ✅ **已补（2026-09-19 ✓）**：`tests/state-during-run.zig` ✓ —— z_fn 用 `@task()` 读自己的 state ✓：首驱断言 `.spawning` ✓、两次续驱都断言`.resuming`（**在 `@yield` 返回之后** ✓）⇒ 值错就返回 43/44/45 ✓ 而非 42 ✓。
+   **已按 tripwire 铁律实测触发** ✓：临时在续点插入“切回 `.spawning`”（模拟旧 spec ✓）⇒ 该钉子当时报 `runfail: state-during-run`（`error.StateDuringRunWant42` ✓）✓，撤销后 PASS ✓（二进制指纹回到 `a5eeb613…` ✓ 字节级一致 ✓）。
+   语料计数因此 **491 → 492** ✓（§2.2 已重测：**488 例 / 879 帧 / 均 15.7** ✓，yield 档仍 `direct=36 frame=4` ✓ —— 新钉子的两个 yield 是零宽 ✓ ⇒ 不进任何档 ✓）。
+2. **未测项** ✗：yield 槽 alloca 在 ReleaseFast 下是否真被提升 ✓（需回退到 direct 档之前重建 ✓，成本 ≈4 分钟 ✓，
+   收益仅"账目更准" ✓）。

@@ -32,11 +32,11 @@
 * `alloc_align` ✓：取值集合 **{8, 16}** ✓，最大 **16** ✓。
 * 156 / 156 例**都有数值** ✓（无“无 spawn”的洞 ✓）；`frame_bytes` 无一例为 0 ✓。
 
-### 2.2 490 语料帧分解 ✓（`run-tests-0919-131743` ✓）
+### 2.2 语料帧分解 ✓（`run-tests-0919-182344` ✓，492 例 ✓）
 
-* 有帧用例 **486 / 490** ✓；actor 帧总数 **872** ✓；**均帧 15.9 B** ✓（含尾部 padding ✓）。
-* 逐组均值（每帧 ✓）：`pc` 4.0 ✓ / `params` 3.0 ✓ / `locals` 3.9 ✓ / `spills` 1.1 ✓ / `child` 3.1 ✓（组和 **15.1** ✓）＋ padding **0.9** ✓。
-* 份额 ✓：`pc` **26.6%** ✓ / `locals` **25.7%** ✓ / `child` **20.4%** ✓ / `params` **19.9%** ✓ / `spills` **7.4%** ✓。
+* 有帧用例 **488 / 492** ✓；actor 帧总数 **879** ✓；**均帧 15.7 B** ✓（含尾部 padding ✓）。
+* 逐组均值（每帧 ✓）：`pc` 4.0 ✓ / `params` 3.0 ✓ / `locals` 3.7 ✓ / `spills` 1.1 ✓ / `child` 3.1 ✓（组和 **14.9** ✓）＋ padding **0.9** ✓。
+* 份额 ✓：`pc` **26.9%** ✓ / `locals` **25.0%** ✓ / `child` **20.5%** ✓ / `params` **20.1%** ✓ / `spills` **7.5%** ✓。
 * 最大 10 帧 ✓（B ✓）：`bigstruct-param-cross` **152** ✓（`params=144` ✓，= ABI 传参不可动 ✓）、
   `stress-big-frame-3yields` 136 ✓、`methodchain-arena-cross` 136 ✓、`stress-big-frame` 124 ✓、
   `methodchain-wrap-cross` 120 ✓、`hashmap-param-cross` 112 ✓、`fmt-bufprint-cross` 96 ✓、
@@ -45,7 +45,7 @@
 ### 2.3 yield 恢复值槽阶梯 ✓（2026-09-19 ✓，终态 = **direct / frame 两档** ✓）
 
 * **156 矩阵：0 变化** ✗（`frame_bytes` 仍 **8604** ✓）—— 形状生成器**不用有值 `@yield`** ✓ ⇒ 矩阵测不到这档 ✓（= 仪器盲区 ✓，已记 §4 ✓）。
-* **语料（491 例 / 878 帧 ✓）**：诊断行 `flat cfg yield slot:` 合计 ✓ —— 有值 `@yield` 共 **40** 个 ✓ ⇒ **36 走 direct 档**（**152 B 不进帧** ✓，且**连复制都省了** ✗：旧的栈档还要一条 `alloc` + head 的 load/store ✓）、**4 走帧槽**（16 B、需要 head 复制 ✓）✓。
+* **语料（492 例 / 879 帧 ✓）**：诊断行 `flat cfg yield slot:` 合计 ✓ —— 有值 `@yield` 共 **40** 个 ✓ ⇒ **36 走 direct 档**（**152 B 不进帧** ✓，且**连复制都省了** ✗：旧的栈档还要一条 `alloc` + head 的 load/store ✓）、**4 走帧槽**（16 B、需要 head 复制 ✓）✓。
 * **档位演进** ✓：旧行为 = **全部无条件 `frame.appendLocal`** ✗ ⇒ 先落地**栈/帧两档**（`70e57517` 后、`54a3b39b` ✓）⇒ 本轮把**栈档换成 direct 档** ✓（判据相同 ⇒ 栈档被**取代** ✗、不是叠加 ✓）。
 * **正确性前提** ✓（随本轮 spec 定稿 ✓）：`.resuming` 及其 payload **存留整个 drive** ✓ ⇒ “同一次运行内直读”才成立 ✓；`tests/yield-slot-ladder.zig` 的两个循环形状（同迭代安全 ✓ / 跨本次第二 yield 不安全 ✗）就是这条的钉子 ✓，第六关读其 census（`direct=5 frame=2` ✓）。
 

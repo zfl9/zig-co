@@ -57,6 +57,13 @@
 * **⑥ 记档** ✓：`zpass-perf-baseline.md` §2.3 重写 + 历史表追行 ✓；术语表改行 + 桥接 `yield_stack → yield_direct` ✓；roadmap §17.2 重写 ✓。
 * ✗ **我自己的口算错（已更正 ✓）**：上一条汇报里我把 pin 的 census 口算成 `direct=4` ✗ —— 实为 **5** ✓（3×`1/0` + 2×`1/1` + 1×`0/0` ✓）；门本身**无跨例串联** ✓（已用 `gate-delivery-ladder` 日志逐例核过 ✓）。
 
+## 7. 后续接续（2026-09-19 晚 ✓）
+
+* **派发机制调研已入档** ✓：`docs/discussions/2026-09-19-indirectbr-vs-switch-dispatch.md` ✓（用户四问全部实测回答 ✓）。结论摘要 ✓：① “多数编译器用稠密 switch”大体成立 ✓，但**本工具链自己的 `switch` 降级就是 `@__jmptab_*` + `indirectbr`** ✗ ⇒ 写 switch 未必能摆脱 indirectbr ✓；② indirectbr **并未**阻断优化 ✓（ReleaseFast 实测 **7 → 1** ✓，存活那处还被 jump threading 分出 `.thread` 块 ✓）；③ “alloca 不能提寄存器”的根因是**地址逃逸**（槽指针交给子 ✓，实测 `%3 = alloca i32` 被传进调用 ✓），**与 dispatch 无关** ✓；④ 改造 **估 200–400 行 + 中风险** ✓、运行时收益 **≈0**（每次 park 省 3 条 ALU ✓）⇒ **ROI 低 ⇒ 不做** ✗。
+  * ✗ **就本轮我自己的口误更正** ✓：我先前说 direct 档“省真实栈流量” ✗ —— 那是外推 ✓（无逃逸的 yield 槽 alloca 在 ReleaseFast 下**很可能已被提升** ✓ ⇒ 该档确定收益只是**指令数/IR 体积** ✓；栈档已删 ⇒ 要测需回退重建 ✓，记为未测项 ✓）。
+  * ✗ **方法坑记录** ✓：手写 `.ll` 夹具做 A/B **不可靠**（LLVM 看穿 undef/常量传播 ⇒ 把循环与槽 store 全删 ✗）；且默认 **Debug 模式 LLVM 不优化** ✗ ⇒ 必须 `-OReleaseFast` + 真 IR ✓。
+* **“运行中读 state”钉子已补** ✓：`tests/state-during-run.zig` ✓（`@task()` 读自己 state ✓：首驱 `.spawning` ✓ / 续驱 `.resuming`（在 `@yield` 返回之后 ✓）✓）；**已按 tripwire 铁律实测触发过** ✓（模拟旧 spec 切回 ⇒ `runfail` ✓，撤销后 PASS ✓，二进制字节级回一致 ✓）。语料 **491 → 492** ✓。
+
 ## 6. 遗留（别混进本轮 ✗）
 
 * 发布口径 A ✓（tag `0.15.2` ✓ + 是否发产物 ✓）—— 用户“暂时不急” ✓。
