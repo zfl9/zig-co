@@ -79,7 +79,7 @@ const z_task_field_state: u32 = 4;
 const z_task_field_canceling: u32 = 5;
 const z_frame_field_pc: u32 = 0;
 
-/// ActorRet = enum{ yielded:0, done:1 } and State union = { running:0, yielded:1, resuming:2,
+/// ActorRet = enum{ yielded:0, done:1 } and State union = { spawning:0, yielded:1, resuming:2,
 /// done:3, canceled:4 }: the constants below are variant indices, so the declaration order is part
 /// of the contract. Neither is trusted by position: `TaskHead.resolve` proves the five state
 /// variants by name against their constants, and `zGetActorRetTy` proves the two actor returns when
@@ -87,7 +87,7 @@ const z_frame_field_pc: u32 = 0;
 /// the two returns.
 const z_actor_yielded: u32 = 0;
 const z_actor_done: u32 = 1;
-const z_state_running: u32 = 0;
+const z_state_spawning: u32 = 0;
 const z_state_yielded: u32 = 1;
 const z_state_resuming: u32 = 2;
 const z_state_done: u32 = 3;
@@ -158,7 +158,7 @@ const TaskHead = struct {
         const tag_ty = state_union_ty.unionTagType(zcu) orelse return null;
         const union_type = zcu.typeToUnion(state_union_ty) orelse return null;
         const tag_type = union_type.loadTagType(ip);
-        if (!variantMatches(tag_type, ip, "running", z_state_running)) return null;
+        if (!variantMatches(tag_type, ip, "spawning", z_state_spawning)) return null;
         if (!variantMatches(tag_type, ip, "yielded", z_state_yielded)) return null;
         if (!variantMatches(tag_type, ip, "resuming", z_state_resuming)) return null;
         if (!variantMatches(tag_type, ip, "done", z_state_done)) return null;
@@ -2334,7 +2334,7 @@ fn driveActorInner(
     // drive guard (spec sections 4/6.1 pairing invariant, fail-fast): resume admits only
     // .yielded states; cancel admits only .yielded states (already-set skip branches live
     // outside, see expandCancelOne). Everything else
-    // (.running/.resuming/.done/.canceled) -> safety panic (.reached_unreachable).
+    // (.spawning/.resuming/.done/.canceled) -> safety panic (.reached_unreachable).
     // Synthesize a safetyPanic call, not a bare .unreach: bare .unreach is only an
     // `unreachable` instruction at the LLVM layer (llvm.zig airUnreach) with no panic
     // call - LLVM keeps the panic path only on seeing `call panic; unreachable`; pure
@@ -3092,7 +3092,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     // placeholder like the total.
     const alloc_align_ref = Air.internedToRef((try pt.intValue(usize_ty, alloc_align)).toIntern());
     const zero_u32 = Air.internedToRef((try pt.intValue(u32_ty, 0)).toIntern());
-    const running_tag = try actorFieldRef(pt, tag_ty, z_state_running);
+    const spawning_tag = try actorFieldRef(pt, tag_ty, z_state_spawning);
     const yielded_tag = try actorFieldRef(pt, tag_ty, z_state_yielded);
     const done_tag = try actorFieldRef(pt, tag_ty, z_state_done);
     const actor_ty = blk: {
@@ -3122,8 +3122,8 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     const cancel_st_idx = try writer.appendStore(cancel_ptr_idx.toRef(), .bool_false);
     try task_init_insts.appendSlice(gpa, &.{ cancel_ptr_idx, cancel_st_idx });
     const state_ptr_idx = try writer.appendFieldPtr(state_ptr_ref, task_idx.toRef(), z_task_field_state);
-    const running_state_idx = try writer.appendSetUnionTag(state_ptr_idx.toRef(), running_tag);
-    try task_init_insts.appendSlice(gpa, &.{ state_ptr_idx, running_state_idx });
+    const spawning_state_idx = try writer.appendSetUnionTag(state_ptr_idx.toRef(), spawning_tag);
+    try task_init_insts.appendSlice(gpa, &.{ state_ptr_idx, spawning_state_idx });
     // Drive entry: erase the actor address into the task head. The drive synthesis
     // (`@resume`/`@cancel`) loads it and calls through it, so a driver needs no spawn
     // chain in scope (a task's data pointer does not name its actor, and the same

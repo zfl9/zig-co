@@ -21,7 +21,7 @@
 * **`.resuming` 写在 cancel 路径上不可省 ✓（重要 ✓）**：它是"**drive in progress**"标记 ✓ ⇒ 也是**重入守卫**的依据 ✓（若 cancel 期间保持 `.yielded` ✗ ⇒ 自 `@resume(self)` 会被**放行** ✗ = 重入驱动 + 帧损坏 ✗）⇒ 方案 (γ) 已否决 ✓。
 * **`@task` ✓**：= 读当前 actor 的 **实参 0** ✓ = `task: *anyopaque` ✓（entry ABI 三元组 = task / frame / result ✓，见 `driveActorInner` 的 recall 实参序 ✓）。
 * **原语清单 ✓**：`README.md:55` = **2 关键字**（`z_fn`/`z_call`）+ **6 原语**（`@spawn`/`@yield`/`@resume`/`@cancel`/`@Task`/`@task`）✓ ⇒ **没有别的** ✓（后两个是编译期的 ✓；z-tag 共 7 ✓）。
-* **✗ 新发现·待查（不要随手改 ✗）**：`emitCancelGuard` **只挂在 station 路径** ✓（唯一调用点 `:4773`，在 `emitStation` 内 ✓）⇒ **yield-only 的 z_fn 没有取消回卷** ✗ ⇒ 取消驱动会从 yield 续点**继续跑完** ✓（head 读陈旧 payload 后照常执行 ✓），直到 return 时 `canceling=true` ⇒ `.canceled` ✓。**待查**：这与 spec §5.5（取消要回卷/跑 defer）是否等价 ✗？`tests/defer-yield-cross.zig` / `cancel-basic.zig` 覆盖到什么程度 ✗？⇒ 单开一条，**不在本轮动** ✓。
+* **✗ 已结项（用户裁定 2026-09-19 ✓）**：`emitCancelGuard` **只挂在 station 路径** ✓（唯一调用点 `emitStation` 内）⇒ **yield-only（leaf）的 z_fn 没有强制回卷** ✓ —— 这**不是缺口** ✓，而是 spec 早写死的设计 ✓：**leaf 的取消完全协作式** ✓（自己读 `canceling` 自判 ✓），且特意要求 leaf **不返回需要释放的资源类值** ✗（fd / 堆内存等 ✓）⇒ “返回什么值”本身就是协作契约 ✓。**强制回卷只发生在含 `z_call` 的 z_fn** ✓（那些才有跨级 drain/回卷 ✓）。
 
 ## 2.1 用户伪代码核对（2026-09-19 ✓）
 
@@ -51,6 +51,7 @@
 ## 5. 遗留 / 未决（别混进本轮 ✗）
 
 * 发布口径 A ✓（tag `0.15.2` ✓ + 是否发产物 ✓）—— 用户"暂时不急" ✓。
-* §2 的 **yield-only 取消回卷** 待查项 ✓。
+* §2 的 **yield-only 取消回卷** 项 ✓ —— **已结项（协作式，spec 定 ✓）**，非缺口 ✓。
+* **① 改名 + ② spec 定稿已落地 ✓**（见提交记录 ✓）：`running` ⇒ `spawning` ✓（源码/测试 13 处 + spec 6 处 + z-guide 1 处 + std 注释 ✓），旧设定“@yield 醒来切 `.running`”已从上文删除 ✓（§5.3-3 ✓ / §5.4 ✓ / §5.6 图 ✓ / §6.5 ✓）。
 * `.running` 若还想保留语义 ✗ —— 已被 `.spawning` 取代 ✓，不再有第三态 ✓。
 * 我上一轮曾错说"0 档可行且健全" ✓ ⇒ 已就地更正为"依赖 payload 存留不变量" ✓（见 `sessions/2026-09-19-delivery-ladder-landing.md` §5 ✓）。

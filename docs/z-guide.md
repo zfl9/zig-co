@@ -73,7 +73,7 @@ pub const ztask_traits = struct {
 | `@spawn(alloc, f, args)` | 任意代码（普通 `fn` 亦可 ✓） | 分配 `Task` + 帧并驱动一次；失败（OOM）需自行处理 ✓ |
 | `@resume(t, arg)` | 任意代码 | 驱动一个**挂起中**（`.yielded`）的任务 ✓；**重复驱动终态任务是 UB** ✗ |
 | `@cancel(t, arg)` | 任意代码 | 置取消标志并驱动一次 ✓；**终态任务 = no-op** ✓（不追溯改判 ✓） |
-| `@Task()` | 任意代码 | 任务句柄类型 ✓（`t.state` ∈ `.running`/`.yielded`/`.resuming`/`.done`/`.canceled` ✓） |
+| `@Task()` | 任意代码 | 任务句柄类型 ✓（`t.state` ∈ `.spawning`/`.yielded`/`.resuming`/`.done`/`.canceled` ✓） |
 | `@task()` | `z_fn` 内 | 取当前任务句柄 ✓（普通函数里用 ⇒ 编译错 ✓） |
 
 ## 5. 会被**编译期拒绝**的形状（全部有 `tests-reject/` 用例钉子 ✓）

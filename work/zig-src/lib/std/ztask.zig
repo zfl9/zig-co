@@ -95,12 +95,13 @@ pub fn Task(
         /// other three are transient. `.done` carries the root result, so this union's size
         /// follows `Result` and the head grows with it.
         state: union(enum) {
-            /// Running (transient, invisible to the driver side).
-            running,
+            /// First drive (transient, invisible to the driver side; the spawn head is its only
+            /// writer and it carries no payload, since a first drive has no continuation context).
+            spawning,
             /// Suspended (visible to the driver side, `@resume`-able).
             yielded,
-            /// resume injects arg (transient; consumed by the waking `@yield`, then back to
-            /// `.running`).
+            /// resume injects arg (transient; the payload stays valid for the whole drive, and the
+            /// call site rewrites the tag once the actor returns).
             resuming: ResumeArg,
             /// Terminal state, payload = root result (callee writes straight through the
             /// result pointer).

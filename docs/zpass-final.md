@@ -97,9 +97,9 @@ pub const ztask_traits = struct {
     userdata: ztask_traits or struct{},   // 可插拔 TCB（内联；用户读 @task().userdata）
     canceling: bool,                // 隐藏位（用户不可直写）
     state: union(enum) {
-        running,                    // 执行中（瞬态）
+        spawning,                   // 首驱中（瞬态，无 payload；唯一写者 = spawn 头）
         yielded,                    // 挂起（驱动侧可见）
-        resuming: ResumeArg,        // resume 注入 arg（瞬态，几乎不可观测）
+        resuming: ResumeArg,        // 本次 drive 的接续上下文（resume/cancel 的 arg 写入；存留整个 drive）
         done: Result,           // 终态，payload = root 结果
         canceled,                   // 终态（done/canceled 互斥）
     },
@@ -157,7 +157,7 @@ Frame(f) = {
 #### 5.1 @spawn(alloc, f, args) —— 立即执行
 1. Sema 检查：f 是 z_fn 且返回 == Result
 2. `alloc(u8, frame_off(f) + frame_size(f))` ← **size 占位，pass 回写**（对齐同样占位，口径见上文“帧对齐不变式”）
-3. 初始化 @Task() 头（meta 默认、canceling=false、state=.running、entry=callee 擦除地址、
+3. 初始化 @Task() 头（meta 默认、canceling=false、state=.spawning、entry=callee 擦除地址、
    frame_off=`alignUp(@sizeOf(@Task()), frame_align(f))`）+ Frame.pc = 0（= &base 首 label，整数零，caller 直接写）
 4. **store args → frame.params 槽**（一次性）
 5. **立即 call root actor**（无 arg，不需要 .resuming）
@@ -192,14 +192,14 @@ Frame(f) = {
 #### 5.3 leaf 的 @yield 展开
 1. 存自己 frame.pc = 恢复点偏移（&&label − &&base，actor 内计算）
 2. return .yielded（挂起，级联上浮到最近的 caller → … → resume/spawn 站点）
-3. 恢复点（label）处醒来：**读 task.state.resuming 作 @yield 表达式值 → 切 state = .running** → 继续执行
+3. 恢复点（label）处醒来：**读 task.state.resuming 作 @yield 表达式值**（**不切 tag**：`.resuming` 存留整个 drive，见 §6.5）→ 继续执行
 
 #### 5.4 @resume(t, arg)
 1. store arg → task.state = .resuming(arg)
 2. 经 `t.entry` 间接 call root actor（§3 决策，2026-09-13 已实施）→ 入口 dispatch（root frame = task + `t.frame_off`，
    root frame.pc）→ 从恢复点继续
    - 沿 z_call 链**递归下潜**（root→一层→二层→…→leaf，每级 actor 自己 dispatch 自己的 frame.pc）
-   - 最终到上次 @yield 的 leaf 恢复点 → @yield 醒来消费 arg → .running → 继续
+   - 最终到上次 @yield 的 leaf 恢复点 → @yield 醒来消费 arg（tag 保持 `.resuming`）→ 继续
    - leaf 再 @yield → .yielded 上浮；或 return .done → 逐级上浮
 3. actor 最终返回：
    - `.yielded` → state = .yielded（再次挂起）
@@ -239,10 +239,10 @@ Frame(f) = {
 
 #### 5.6 state 流转总图
 ```
-@spawn → .running ──(遇 @yield)──→ .yielded
+@spawn → .spawning ──(遇 @yield)──→ .yielded
   ↑                                  │
   │           @resume(arg)           ↓
-  └────── .resuming(arg) ──(下潜)── @yield 醒来: 消费 arg → .running
+  └────── .resuming(arg) ──(下潜)── @yield 醒来: 消费 arg（tag 不变）
                                           │
                                    继续执行 → 再 @yield → .yielded ...
                                           │
@@ -255,7 +255,9 @@ Frame(f) = {
 2. **参数不可变**：params 槽首入 store 后永不重写；重入只 dispatch 不重 store
 3. **帧内联**：z_call 子帧嵌 caller 帧（children union），全程零动态分配（除 @spawn 顶层一次）
 4. **结果传递**：无 frame.result 字段——result 指针由发起者提供（spawn/resume 传 &task.state.done payload / z_call 传 caller 槽），callee 最终 return 时 result.* = value；无 result 传 null
-5. **state 观测性**：驱动侧可见 .yielded/.done/.canceled；.running/.resuming 是同步执行中的瞬态
+5. **state 观测性**：驱动侧可见 .yielded/.done/.canceled；.spawning/.resuming 是同步执行中的**瞬态**，
+   且都**存留整个 drive**：前者无 payload（首驱，无需接续上下文），后者 = 本次接续上下文（由 resume/cancel
+   的 arg 写入，drive 内始终有效）；drive 结束后由**调用点**改写为 .yielded/.canceled/.done
 6. **取消协作式**：canceling 是请求标志，z_fn 侧自行清理；终态 .canceled 与 .done 互斥；
    **“返回什么值”同样协作式** ✓：取消回卷下 callee 写入的结果槽不被读取/消费/defer（见 §5.5.6/§5.5.7）
 7. **地址稳定性**（§4 决策，前瞻）：提升变量地址跨 suspend 稳定；栈地址跨 suspend 非法，

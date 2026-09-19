@@ -9,7 +9,7 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const t: *@Task() = try @spawn(gpa.allocator(), leaf, .{});
     switch (t.state) {
-        .running => {},
+        .spawning => {},
         .yielded => {},
         .resuming => {},
         .done => {},
