@@ -23,6 +23,16 @@
 * **原语清单 ✓**：`README.md:55` = **2 关键字**（`z_fn`/`z_call`）+ **6 原语**（`@spawn`/`@yield`/`@resume`/`@cancel`/`@Task`/`@task`）✓ ⇒ **没有别的** ✓（后两个是编译期的 ✓；z-tag 共 7 ✓）。
 * **✗ 新发现·待查（不要随手改 ✗）**：`emitCancelGuard` **只挂在 station 路径** ✓（唯一调用点 `:4773`，在 `emitStation` 内 ✓）⇒ **yield-only 的 z_fn 没有取消回卷** ✗ ⇒ 取消驱动会从 yield 续点**继续跑完** ✓（head 读陈旧 payload 后照常执行 ✓），直到 return 时 `canceling=true` ⇒ `.canceled` ✓。**待查**：这与 spec §5.5（取消要回卷/跑 defer）是否等价 ✗？`tests/defer-yield-cross.zig` / `cancel-basic.zig` 覆盖到什么程度 ✗？⇒ 单开一条，**不在本轮动** ✓。
 
+## 2.1 用户伪代码核对（2026-09-19 ✓）
+
+用户给出的 `@cancel` / `@resume` 展开伪代码（`switch (state)` 分派 + 驱动 + 调用后按 ActorRet 写回）**与实现基本逐字等价** ✓（`expandCancelOne` ✓ / `expandResumeOne` ✓ / `driveActorInner` ✓）。四处细化 ✓：
+
+1. **cancel 的 else 不是就地 panic** ✓：闸门只有两臂 —— `is_terminal(.done || .canceled)` ⇒ 跳过 ✓；否则 ⇒ `store(canceling=true)` ✓ + **同一个 `driveActorInner`** ✓ ⇒ 瞬态（`.spawning`/`.resuming`）走驱动后被 drive 守卫 panic ✓（注释自述 *“the transient states are unreachable from a driver … reports them as the misuse they are”* ✓）⇒ **可观测结果等价** ✓（先置位再 panic ✓，无后续影响 ✓）。
+2. **resume 的 payload 写是条件性的** ✓：`need_arg_payload = abiSize(arg) != 0` ✓ ⇒ 零宽 `ResumeArg`（void/`struct{}`）只切 tag ✓、不写 payload ✓（等价于“存个零字节” ✓）。
+3. **`.done` 保留 payload ✓（你说得对 ✓）**：结果早由 root actor 经 `ret_ptr` 直写进 `&task.state.done` ✓；驱动的 `setUnionTag(.done)` 只动 tag ✓ ⇒ **payload 必须不被覆盖** ✓；`canceling ⇒ .canceled` 时那份字节变成**非活动变体** ✓（依 spec §6.4 协作 ✓）。
+4. **spawn 尾没有 `canceling` 分支 ✓（首驱特有 ✓）**：`expandSpawnOne` 只写 `yielded`/`done` ✓（`z_state_canceled` 在两个 spawn 写点都不出现 ✓）。理由 ✓：**首驱期间没人能拿到本 task 的指针** ✗（spawn 尚未返回 ✓）⇒ `canceling` 不可能被置起 ✓；而 resume 可把 `*@Task()` 当 arg 传进来 ✓ ⇒ 从第二驱起才需要该分支 ✓ ⇒ 这正是 `.spawning` 值得独立命名的又一证据 ✓。
+5. 另 ✓：**`.yielded` 由调用点写回 ✓**（actor 只 `ret` 一个 `ActorRet` 枚举 ✓，自己不动 state ✓）；嵌套子（`z_call`）**没有** state 可写 ✓（它是父帧的一部分 ✓，无 Task ✓）。
+
 ## 3. 施工单 ✓（顺序 = 依赖顺序 ✓）
 
 **① 改名 `.running` ⇒ `.spawning`**（含栅栏 ✓，不同步就编译期炸 ✓）：
