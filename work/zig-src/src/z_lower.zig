@@ -8,19 +8,16 @@
 //! Ordering contract: the pass runs before Liveness/Legalize/all backends and must
 //! unconditionally expand every marker.
 // Navigation map (file order; section banners mark each part; banners are
-// comment-only, code never moves for them). Part numbers are stable identifiers:
-// parts that went away with the retired plant road left gaps instead of shifting
-// every later number, so the references scattered through this file keep pointing
-// at the same code.
+// comment-only, code never moves for them). Part numbers are stable identifiers: deleting
+// a section leaves its number unused rather than shifting every later one, so the
+// references scattered through this file keep pointing at the same code.
 //   Part 1: file header (the doc comment above) + this map.
 //   Part 2: AIR reader helpers (airViewOf/tagOf/dataOf/...).
 //   Part 3: frame/task routing (BaseRefs/routeTopInst/seg*).
 //   Part 4: todo + classified rejection gates.
-//   Part 6: switch recognizers + rewrite (ZSwitchSite/...).
 //   Part 9: comp small helpers (compChildCall/maxUnionTy/...).
-//   Part 10: early-exit family (ZEarlyExit/earlyRetOf/catchOf/...).
-//   Part 12: comp lowering.
-//   Part 13: survey types.
+//   Part 10: early-exit family + station decoding (ZEarlyExit/earlyRetOf/decodeStationSite).
+//   Part 13: survey types (ZSite).
 //   Part 15: RefWalker (operand find/replace/verify).
 //   Part 16: assert self-verification family.
 //   Part 17: drive/expand/spawn/marker machinery.
@@ -445,11 +442,10 @@ fn actorFieldRef(pt: Zcu.PerThread, actor_ty: Type, field: u32) !Air.Inst.Ref {
 }
 
 // ==== Part 3: frame/task routing (BaseRefs/routeTopInst/seg*) ====
-/// Base interned types/refs every comp-lowering domain derives identically (leaf,
-/// loop-fast and plant used to hand-roll the same ~15 derivation lines each; drive/spawn
-/// keep their own blocks - the member set differs). Pure intern-pool values: one derive
-/// call per domain at entry, then unwrap only the members used here. The mutex for the
-/// actor ret type lives in actorRetTyOf (call it first - it doubles as the gate).
+/// Base interned types/refs the flat emitter derives once at entry (drive/spawn derive
+/// their own - the member set differs). Pure intern-pool values: derive once, then unwrap
+/// only the members used here. The mutex for the actor ret type lives in actorRetTyOf
+/// (call it first - it doubles as the gate).
 const BaseRefs = struct {
     u32_ty: Type,
     usize_ty: Type,
@@ -882,7 +878,7 @@ pub fn zLowerFnBody(
     }
 
     // Expand top-level spawn/resume/cancel in plain fns (an actor body with the same markers
-    // is claimed above). The order is no longer load-bearing: the drive takes the
+    // is claimed above). The order of these steps does not matter: the drive takes the
     // actor out of the task head instead of the spawn chain, and spawn expansion only
     // rewrites its own markers (z_spawn -> wrap payload, the spawn's z_call -> dbg no-op).
     // Both are append-only synthesizers (value/index references stay stable).
@@ -1119,7 +1115,9 @@ fn maxUnionTy(current: ?Type, candidate: Type, zcu: *const Zcu) Type {
     return ty;
 }
 
-// ==== Part 10: early-exit family + station decoding ====/// Decode one station marker into a survey site (the callee/arity/frame rules the
+// ==== Part 10: early-exit family + station decoding ====
+
+/// Decode one station marker into a survey site (the callee/arity/frame rules the
 /// top-level scan enforces; null = out of scope). Shared by the top-level scan and the
 /// catch-join admission so both admit exactly the same stations. The callee-body query
 /// is the upstream read the scan already performs; miss paths append no AIR.
@@ -1156,7 +1154,7 @@ fn decodeStationSite(
     if (callee_info.param_types.len < z_hidden_param_count) return null;
     if (site_users.len != callee_info.param_types.len - z_hidden_param_count) return null;
     var site = ZSite{
-        .marker = marker, .inner = inner_idx, .callee_ref = callee_ref, .callee_func_idx = interned_index,
+        .callee_ref = callee_ref,
         .args = .empty, .ptypes = .empty, .child_ty = undefined,
         .child_r_ty = child_r_ty,
     };
@@ -1189,54 +1187,19 @@ fn decodeStationSite(
     return site;
 }
 
-// ==== Part 12: comp lowering ====
-
-/// Body-shape fast path (whiletrue; the gate section short-circuits straight here; main
-/// road untouched, independent implementation). Shape: top level = passthrough + single
-/// wrap + tail ret; loop body = [leading early-exit block, single z_call, tail code,
-/// repeat]; vars (top-level allocs) framed, fully self-contained prologue
-/// (casted/field_ptr/base/dispatch/label0) + top-level init store replay (once on first entry
-/// after label0) + wrap container splice (new loop payload = [leading block, dbg, setup,
-/// Resume 1 label, re-derive, call, cmp, cond_br{then:[store pc + jump yield], else:[tail code,
-/// repeat]}] - resume 1 sits after setup, resume goes straight past the leading block/setup) +
-/// tail done/yield twin tails. Frame layout = {pc, params, locals, spills, child}.
-/// Key laws: (1) values used inside the loop like field_ptr must be defined in the entry zone
-// (before dispatch) - definitions after dispatch don't dominate resume 1 which resume jumps
-
-// ==== Part 13: survey types ====
-/// plant-comp: straight-line multi-z_call (void children) re-drive emission. void R single
-/// station; non-void R (result tail store) + pure data segments around stations; ordinary
-/// `.call` inside segments. Post-deliveness, post-segment code emits physically once per
-/// segment (segments[k] lands in the else_k arm as-is), single definition single kill;
-/// cross-segment uses/args spill to frame slots (val-spill); LLVM true dominance holds
-/// naturally, no per-chain cloning needed. Shape gate (zero mutation; other shapes ->
-/// false explicitly rejected, no rollback, zero matrix risk):
-/// top level N>=1 z_call + single tail ret + everything else only arg/save/dbg/
-/// pure-segments/store; void children; markers have no non-dbg use points; no alloc; no
-/// control-flow containers; walker all-ok pre-verified (rewrite section fail-fast, see
-/// below). Emission (flat main body, no wrap): [passthrough]
-/// prologue(casted/pc_ptr/base/param loads) dispatch [label 0] pre setup_1 [label resume_1]
-/// call_1 + cmp + cond{then:[store pc + jump yield] else:[segments_1 setup_2 [label resume_2] call_2
-/// + cmp + cond{then:.. else:[.. last-station post + store? + jump done]}]} [label done,
-/// ret done] [label yield, ret yielded]. Re-drive: resume dispatch -> resume_k re-calls child k
-/// (child frame persistent + child-internal dispatch, idempotent); first entry does
-/// setup_1 via 0.
+// ==== Part 13: survey types ===
+/// One admitted `z_call` station as the survey sees it: the callee ref, the user arguments
+/// with their parameter types, the child frame type and the child's user result type. A child
+/// frame is persistent and the child re-drives through its own dispatch, so re-calling child k
+/// is idempotent.
 const ZSite = struct {
-    marker: Air.Inst.Index,
-    /// inner native call (arg census source; the segment-source arg gate uses it to
-    /// tell inner call sites apart).
-    inner: Air.Inst.Index,
     callee_ref: Air.Inst.Ref,
-    callee_func_idx: InternPool.Index,
     args: std.ArrayListUnmanaged(Air.Inst.Ref),
     ptypes: std.ArrayListUnmanaged(InternPool.Index),
     child_ty: Type,
-    /// Child user R (marker expression type; void = void child). Non-void stations
-    /// alloc stack slots (below).
+    /// Child user R (marker expression type; void = void child). A non-void station's result
+    /// is delivered through a slot the frame carries (see station_slot).
     child_r_ty: Type,
-    /// This station's result stack alloc (prologue exact R; required for non-void
-    /// stations, null for void stations).
-    alloc: ?Air.Inst.Index = null,
 };
 
 // ==== Part 15: RefWalker (operand find/replace/verify) ====
@@ -2232,9 +2195,9 @@ fn decodeDriveChain(
     // constants the emitter encodes (state union variant order included), so the indices read
     // below are known to name the fields they claim.
     try task_ty.resolveFields(pt);
-    // Layout still has to be resolved here even though the frame offset now comes from the
+    // Layout still has to be resolved here even though the frame offset comes from the
     // head: the cancel road takes a byte-aligned pointer to the state union, which asks for
-    // that union's alignment (measuring the task size used to do this as a side effect).
+    // that union's alignment, and resolving layout is what supplies it.
     try task_ty.resolveLayout(pt);
     const head = TaskHead.resolve(zcu, task_ty) orelse return false;
     const state_union_ty = head.state_union_ty;
@@ -3395,8 +3358,7 @@ const LowerWriter = struct {
         } } });
     }
 
-    // z-pass plant-label: z_label pure labeling (void result; id carried by the ZLabel
-    // payload).
+    // z-pass: z_label pure labeling (void result; id carried by the ZLabel payload).
     fn appendZLabel(writer: *LowerWriter, id: u32) Zcu.SemaError!Air.Inst.Index {
         const payload = try writer.sema.addExtra(Air.ZLabel{ .id = id });
         return writer.appendInstIndex(.{ .tag = .z_label, .data = .{ .ty_pl = .{
@@ -4418,9 +4380,9 @@ const FlatCfgEmitter = struct {
     }
 
     /// The done road of a station checks the task's cancel flag before any of the caller's own
-    /// code runs (spec 5.5.4). A pending cancel cuts the rest of this body, exactly as the
-    /// planted segment guard does on the comp road; without it a cancel-driven resume ran the
-    /// effectful tail (counter bumps, global stores) after the cancel request. The cut still owes
+    /// code runs (spec 5.5.4). A pending cancel cuts the rest of this body: without the cut a
+    /// cancel-driven resume would run the effectful tail (counter bumps, global stores) that the
+    /// request is meant to stop. The cut still owes
     /// the defers that were live at this site: their bodies are spliced onto the cancel arm
     /// ahead of the `.done` return, so a cancel unwinds the scopes the task had entered instead
     /// of skipping them (an unentered defer is not in the recorded set, so it does not run).
@@ -5085,8 +5047,8 @@ fn flatCfgVerifyBody(
     // locals that live in the frame: a `*@Vector(4, u32)` from a promoted local claims the vector
     // alignment the source language promises. That claim is true by construction now -- the frame
     // offset is padded to the frame's alignment and the allocation base carries it -- so this check
-    // demands the natural type instead of the byte-aligned placeholder that used to stand in for it.
-    // A site that still builds the placeholder fails here rather than at the first misaligned access
+    // demands the natural type, and a byte-aligned placeholder no longer satisfies it.
+    // A site that builds the placeholder fails here rather than at the first misaligned access
     // (vector-value-cross, docs/sessions/2026-09-18-frame-offset-landing.md).
     const zcu = sema.pt.zcu;
     for (body) |inst| {
