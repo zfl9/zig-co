@@ -14,7 +14,8 @@
 
 ## 2. 本轮实测事实（防压缩丢失 ✓）
 
-* **`@resume` / `@cancel` 共享主干 ✓**（用户判断正确 ✓）：两者都 `decodeDriveChain` ✓ + `driveActorInner` ✓；`expandResumeOne` 只是 splice + clobber ✓；`expandCancelOne` = **读 canceling ✓ + `store(.bool_true)` ✓ + 端点闸门 ✓ + 同一个 `driveActorInner`** ✓（`z_lower.zig:2490` 注释自证 *"spec 5.5: @cancel = set-bit + @resume"* ✓）。差异只在：cancel **无 arg** ⇒ `need_arg_payload=false` ⇒ **不写 payload** ✓（⇒ cancel 驱动期间 `.resuming.payload` 是**上一轮遗留** ✗，须在 spec 写明"cancel 驱动的 payload 不可读" ✓）。
+* **`@resume` / `@cancel` 共享主干 ✓**(用户判断正确 ✓):两者都 `decodeDriveChain` ✓ + `driveActorInner` ✓;`expandResumeOne` 只是 splice + clobber ✓;`expandCancelOne` = **读 canceling ✓ + `store(.bool_true)` ✓ + 端点闸门 ✓ + 同一个 `driveActorInner`** ✓(`z_lower.zig:2490` 注释自证 *"spec 5.5: @cancel = set-bit + @resume"* ✓)。**✗ 就地更正（2026-09-19 ✓）**：我先前写“cancel 无 arg ⇒ `need_arg_payload=false` ⇒ 不写 payload ⇒ `.resuming.payload` 是上一轮遗留” ✗ —— **错** ✓。实测（用户纠正 ✓）：`BuiltinFn.zig` 里 `@cancel` 与 `@resume` **同为 `param_count = 2`** ✓；`decodeDriveChain` 对两个 marker 取**同一个** `arg_ref`（`air_extra[marker_payload + 1]` ✓）；spec `:71` 原文即 `@cancel(t, arg)` ✓、`:209` 专节 ✓ ⇒ **cancel 驱动会写它自己的 payload** ✓ ⇒ 它是**一次新的接续上下文** ✓，**不存在陈旧 payload** ✗（已撤 ✓）。
+  ⇒ (B) 措辞因此更干净 ✓：**`.resuming` 的 payload 在任何 drive 内都有效**（resume ✓ / cancel ✓）✓。
 * **drive 收尾三分 ✓**（用户描述**有一处笔误** ✗）：`ret == .yielded` ⇒ `.yielded` ✓；`ret == .done` ⇒ **`canceling ? .canceled : .done`** ✓（**不是 `.yielded`** ✗）。见 `driveActorInner:2490-2512` ✓。
 * **端点闸门 ✓**（用户未提 ✓）：`@cancel` 先读 tag ✓，∈ {`.done`, `.canceled`} ⇒ 整段跳过（幂等 ✓，不置 flag ✓）；瞬态（`.spawning`/`.resuming`）⇒ 落在 drive 守卫 ⇒ **panic** ✓（"unreachable from a driver" ✓）。
 * **`.resuming` 写在 cancel 路径上不可省 ✓（重要 ✓）**：它是"**drive in progress**"标记 ✓ ⇒ 也是**重入守卫**的依据 ✓（若 cancel 期间保持 `.yielded` ✗ ⇒ 自 `@resume(self)` 会被**放行** ✗ = 重入驱动 + 帧损坏 ✗）⇒ 方案 (γ) 已否决 ✓。
