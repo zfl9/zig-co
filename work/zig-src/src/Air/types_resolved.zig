@@ -179,15 +179,9 @@ fn checkBody(air: Air, body: []const Air.Inst.Index, zcu: *Zcu) bool {
                 if (!checkRef(extra.alloc, zcu)) return false;
             },
 
-            // z-pass: z_label is a pure label (void, nothing to check; master checks nothing either);
-            // labeladdr checks its placeholder type (usize); indirectbr checks the pc operand.
+            // z-pass: z_label is a pure label (void, nothing to check; master checks nothing
+            // either).
             .z_label => {},
-            .z_labeladdr => {
-                if (!checkType(data.ty_pl.ty.toType(), zcu)) return false;
-            },
-            .z_indirectbr => {
-                if (!checkRef(data.pl_op.operand, zcu)) return false;
-            },
             // z-pass: z_br has nothing to check (an id immediate); z_condbr checks the cond operand.
             .z_br => {},
             .z_condbr => {

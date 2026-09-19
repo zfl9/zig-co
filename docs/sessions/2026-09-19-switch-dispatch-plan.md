@@ -101,3 +101,33 @@ LLVM inliner 的两条**硬性** `NeverInline`（极小真程序 + `-pass-remark
 * ✗ **踩坑记录（往后要避 ✓）**：`appendZBr` 内部会 `addExtra` ✓ ⇒ 在拼 switch payload 期间调用它 = **payload 被插缝** ✗ ⇒ `CaseIterator` 越界（编译器崩 ✓）/ 27 例静默放弃 ✓ / 超时 ✓。**违反的是 `docs/conventions.md` §7.1 规范性写法第 4 步**（“全程 `Assume*`，不得再出现可增长的 `addExtra/append`” ✓）⇒ 已按规范重写（一次性 reserve + 全 `Assume*` ✓）并**新增连续性自检** ✓（`std.debug.assert(len == first_word + payload_words)` ✓）—— 现有两张网（`BodyBorrow` / `verifyLoweredAir`）查越界与容量 ✓，**查不出插缝** ✗。
 * **水线** ✓：Debug **492/492** ✓、reject **42/42 + 七关** ✓、单测 **57/57** ✓、矩阵 **156/156** ✓、**ReleaseFast 492/492 + 42/42 + 七关** ✓、census 逐组与记档一致 ✓（帧字节 **Δ0** ✓）、新门双向实测 ✓。
 * **仍需做的事（下一棒 ✓）**：① **pc 位宽自适应**（唯一确定省帧字节的一项 ✓，`pc` 占帧 24.3% ✓；帧类型已是 pass 自造 ✓）；② tag 清理（`z_labeladdr`/`z_indirectbr` ✓ 与 walker 里的覆盖条目 ✓，独立提交 ✓）；③ 调研档 §7 的待办①已由本次定案 ✓（无需再追内联拒绝机制 ✓）。
+
+---
+
+## 8. AIR z 指令复盘 + `z_labeladdr`/`z_indirectbr` 全链路退役 ✓（2026-09-19 深夜 ✓）
+
+### 8.1 复盘表（AIR 里带 z 的 tag ✓ 逐个查发射者/消费者 ✓）
+
+| tag | 发射者 | 消费者 | 结论 |
+|---|---|---|---|
+| `z_call`/`z_yield`/`z_spawn`/`z_resume`/`z_cancel`/`z_task`/`z_task_ty` | `Sema`（frontend 标记层 ✓） | `z_lower`（展开 ✓） | **LIVE** ✓ |
+| `z_label` | `z_lower` `appendZLabel` ✓ `:3409` ✓ | `z_lower` 自身（块边界 ✓ `label_block` 表 `:5261`/`:5420` ✓）、`llvm.zig` `airZLabel` ✓ `:6158` + 契约检查 `:6140` ✓ | **LIVE** ✓ —— 它是 flat CFG 的 label 机制 ✓，`z_br`/`z_condbr` 的目标 ✓；**不产生** `blockaddress` ✓（LLVM 侧走 `getZLabelBlock` 惰性建 BB ✓） |
+| `z_br`/`z_condbr` | `z_lower` `appendZBr`/`appendZCondBr` ✓ `:3481`/`:3495` ✓ | `z_lower` `successors` ✓ `:5207`/`:5212` ✓、`llvm.zig` `:5167`/`:5172` ✓ | **LIVE** ✓ —— 铁律“一切静态已知目标走 `z_br`/`z_condbr`，唯一动态形式是 `switch`” ✓ |
+| `z_labeladdr` | ✗ **无**（旧 `appendZLabelAddr` 已随 switch 改造删除 ✓） | `z_lower` `verifyEmittedBody` `:5366` ✓、`llvm.zig` `airZLabelAddr` `:6174` ✓ | **DEAD** ✗ ⇒ 全链路退役 ✓ |
+| `z_indirectbr` | ✗ **无**（旧 `appendZIndirectBr` 已删 ✓） | `z_lower` `successors` `:5218` ✓、`llvm.zig` `airZIndirectBr` `:6189` ✓ | **DEAD** ✗ ⇒ 全链路退役 ✓ |
+
+结论：**死的只有 `z_labeladdr` + `z_indirectbr`** ✓；`z_label`/`z_br`/`z_condbr` 是跳转骨架必须留 ✓（它们的 LLVM 侧 = 真 `br` + 惰性 BB ✓ 构造。
+
+### 8.2 退役清点（全链路 ✓ 一个提交 ✓）
+
+仓库级 `grep`（`work/zig-src/src/**` ✓ + `docs/` ✓ + `tests*` ✓ + `work/tools` ✓）：
+
+1. `Air.zig` ✓：tag 声明 ×2 ✓、payload `ZLabelAddr`/`ZIndirectBr` ✓、表 ×4（`typeOf` 的 ty_pl 组 ✓ / noreturn 组 ✓ / 纯值标记组 ✓ / `mustLower` 组 ✓）、注释若干 ✓。
+2. `z_lower.zig` ✓：`RefWalker` 的 extra 形状表 ×3（`:1366`/`:1498`/`:1561` ✓）、`successors` 的 `.z_indirectbr` 臂 ✓、`verifyEmittedBody` 的 `z_labeladdr` 特判 ✓。
+3. `codegen/llvm.zig` ✓：分派臂 ×2 ✓、`airZLabelAddr`/`airZIndirectBr` 函数 ×2 ✓、注释若干 ✓（`z_label_bbs` 保留 ✓ —— `z_label` 仍需惰性建 BB ✓）。
+4. 后端哨兵列表 ×7 ✓（x86_64/wasm/riscv64/sparc64/`codegen/c.zig`/aarch64 `Select` ✓）、`Air/Liveness.zig` ×2 ✓、`Air/Liveness/Verify.zig` ✓。
+5. 文档 ✓：`conventions.md`（命名清单 ✓）、`zpass-final.md` ✓、`zpass-glossary.md` ✓、`zpass-roadmap.md` ✓、`zpass-open-issues.md` ✓。
+
+### 8.3 验收水线
+
+`ast-check` ✓ → build ✓ → **抽样** ✓ → Debug 全量 492 ✓ → 七关 ✓ → 单测 57 ✓ → 矩阵 ✓ → `git diff` 自审 ✓ → 提交 ✓。

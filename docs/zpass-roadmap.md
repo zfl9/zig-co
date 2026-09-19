@@ -401,7 +401,7 @@ B4 正是这条口径的风险面 ✓。
 ### 17.6 更新（2026-09-19 晚，家里机器 ✓）：入口派发改成稠密序号 + `switch` ✓（已落地 ✓）
 
 * **动因** ✓：LLVM 对含 `indirectbr` 或 `blockaddress` 的**被调方**是硬性 never-inline（实测 remark ✓）⇒ 旧派发形状让 z_call 链永不可内联 ✗（详见 `docs/discussions/2026-09-19-indirectbr-vs-switch-dispatch.md` §3.1 ✓；我方预研：`docs/sessions/2026-09-19-switch-dispatch-plan.md` §5 ✓）。
-* **落地** ✓：pc = 稠密序号（0 = 入口 ✓、k+1 = `site_rank` ✓）；入口 = `switch_br`（case 体一跳 `z_br` ✓、default `unreachable` ✓ —— pass 是 pc 唯一写者 ✓）；pc 写点 **4 条 → 1 条常量 store** ✓（每次 park 省 3 条 ✓）；`z_labeladdr`/`z_indirectbr` 退出 lowering ✓（tag 保留 ✓，独立清理待办 ✓）。
+* **落地** ✓：pc = 稠密序号（0 = 入口 ✓、k+1 = `site_rank` ✓）；入口 = `switch_br`（case 体一跳 `z_br` ✓、default `unreachable` ✓ —— pass 是 pc 唯一写者 ✓）；pc 写点 **4 条 → 1 条常量 store** ✓（每次 park 省 3 条 ✓）；`z_labeladdr`/`z_indirectbr` **全链路退役** ✓（tag + payload + 分类表 ×5 + LLVM 处理 + 后端哨兵列表 ✓，独立提交 ✓）。
 * **实测收益** ✓：矩阵 `actor_insts` **14449 → 14109**（−340 ✓）；模块 `blockaddress` 28 → 12 ✓、`indirectbr` 8 → 4 ✓；真 pass 输出下 4 actor 链折叠为 **1** ✓、跳 actor 调用 **0** ✓。
 * **成本/未兜现（如实记 ✗）**：`actor_blocks` **3245 → 4201**（+956 ✓ 平凡块 ✓，LLVM 会折 ✓）；帧字节 **Δ0** ✓（pc 仍 u32 ✓）；② “帧槽提升进寄存器” **未发生** ✗、③ “分配消除” **未观察到** ✗。
 * **下一步 ①** ✓：pc 位宽自适应（⌈log2 N⌉ ⇒ u8/u16 ✓）—— `pc` 占帧字节 **24.3%** ✓（§14 ✓）⇒ 这是本次**唯一确定能省帧字节**的一项 ✓，而且帧类型是 pass 自己造（`zcu.z_frame_ty_of` ✓）⇒ 好做 ✓。

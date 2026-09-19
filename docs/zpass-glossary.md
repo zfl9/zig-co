@@ -106,11 +106,12 @@
 | plant-1b* / 5a-gate 等 | plant-* / arm-* | 诊断段名前缀 |
 | F12 / t7b2b / l2b-r-done | （删除）live-fetch 纪律 / 探针实名 | 修订号 / 测试代号 |
 | appendZIndirectBr | appendZSwitchBr | 派发合成：计算地址 + 间接跳转 → 稠密序号 switch（2026-09-19） |
-| appendZLabelAddr | （退役） | pc 不再存地址 ⇒ 取标定地址原语退出 lowering；AIR tag z_labeladdr 仍在词汇表里，只是不再被 pass 发射 |
+| appendZLabelAddr | （退役） | pc 不再存地址 ⇒ 取标定地址原语退出 lowering；AIR tag z_labeladdr 随后全链路删除（2026-09-19） |
+| z_indirectbr | switch_br | 唯一动态跳转改由稠密序号 switch 承担（blockaddress/indirectbr 令 LLVM 拒内联，2026-09-19） |
 | flatCfgStationReadsStayInRun | flatCfgMarkerReadsStayInRun | 判据被 yield 结果槽复用（2026-09-19 改名） |
 | yield_stack | yield_direct | yield 结果槽栈档退役：同运行档改为直读载荷，不占槽也不复制（2026-09-19） |
 | BlockSlotPtr | SlotPtr | 栈/帧槽指针 + 是否需 append；被 yield 槽复用（2026-09-19 改名） |
-| z_blockaddr | z_labeladdr | 取标定地址原语 |
+| z_blockaddr / z_labeladdr | （退役） | 取标定地址原语；全链路删除（2026-09-19），入口派发改 `switch_br`，跳转拼写 = z_label/z_br/z_condbr |
 | ResultType | Result | 任务结果声明（`ztask_traits`，2026-09-19 更名） |
 | resume_mat | ZYieldMat / mat | 物化表 |
 

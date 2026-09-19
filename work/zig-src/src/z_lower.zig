@@ -1363,7 +1363,6 @@ fn Walker(comptime SemaPtr: type) type {
             // No Ref extra (bodies are index lists/u32/strings/types, safely ignored).
             .block, .dbg_inline_block, .loop, .cond_br,
             .@"try", .try_cold, .try_ptr, .try_ptr_cold,
-            .z_labeladdr, .z_indirectbr,
             .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline,
             => return .{ .ok = true, .found = false },
             // Uncovered (with Ref extra or unknown): conservatively skip the function.
@@ -1495,7 +1494,6 @@ fn Walker(comptime SemaPtr: type) type {
             // pl_op + no Ref extra: swapping the operand suffices.
             .cond_br, .@"try", .try_cold, .try_ptr, .try_ptr_cold,
             .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline, .wasm_memory_grow,
-            .z_indirectbr,
             // z_condbr payload is a pure id pair (ZCondBr); only the operand is
             // a true reference.
             .z_condbr,
@@ -1558,7 +1556,7 @@ fn Walker(comptime SemaPtr: type) type {
                 return .{ .ok = operand_result.ok and extra_result.ok, .found = operand_result.found or extra_result.found };
             },
             // ty_pl + no Ref extra (index bodies/u32): safely ignored.
-            .block, .dbg_inline_block, .loop, .z_labeladdr,
+            .block, .dbg_inline_block, .loop,
             => return .{ .ok = true, .found = false },
             // ty_pl + z marker (with Ref extra): z_call trailing's unique inner `.call` ref
             // (args_len counts only; user args belong to inner, no double ownership);
@@ -5185,8 +5183,8 @@ const FlatCfgEmitter = struct {
 };
 
 /// Collect the blocks a flat block hands control to: the label a `z_br` names, both labels of a
-/// `z_condbr`, the dispatch table of a `z_indirectbr`, or simply the next block when the block
-/// runs off its end. A label the pass never laid down contributes no edge.
+/// `z_condbr`, or simply the next block when the block runs off its end. A label the pass never
+/// laid down contributes no edge.
 fn flatCfgBlockTargets(
     sema: *const Sema,
     body: []const Air.Inst.Index,
@@ -5213,17 +5211,6 @@ fn flatCfgBlockTargets(
                 const extra = view.extraData(Air.ZCondBr, data.pl_op.payload).data;
                 if (label_block.get(extra.t_id)) |target| try out.append(gpa, target);
                 if (label_block.get(extra.f_id)) |target| try out.append(gpa, target);
-                return;
-            },
-            .z_indirectbr => {
-                const extra = view.extraData(Air.ZIndirectBr, data.pl_op.payload).data;
-                // The dispatch table trails the payload struct inside extra.
-                const ids_start: usize = data.pl_op.payload +
-                    @sizeOf(Air.ZIndirectBr) / @sizeOf(u32);
-                const ids = sema.air_extra.items[ids_start .. ids_start + @as(usize, extra.ids_len)];
-                for (ids) |id| {
-                    if (label_block.get(id)) |target| try out.append(gpa, target);
-                }
                 return;
             },
             .ret, .ret_safe, .ret_load, .unreach, .trap => return,
@@ -5362,11 +5349,6 @@ fn flatCfgVerifyBody(
     for (0..block_count) |block| {
         visible.clearRetainingCapacity();
         for (body, 0..) |inst, pos| {
-            // A label address is a constant expression, so it stands wherever it is named.
-            if (tagOf(sema, inst) == .z_labeladdr) {
-                try visible.put(gpa, inst, {});
-                continue;
-            }
             const def_block = pos_block[pos];
             if (def_block == block) continue;
             if (!dominates[def_block].isSet(block)) continue;
@@ -6052,9 +6034,9 @@ fn flatCfgEmitPlan(
         result_ty,
     );
     if (result_ptr) |ptr| try z_main.appendSlice(gpa, &ptr.insts);
-    // Parameters take the frame: load each slot and swap every use. Runs before any label or
-    // dispatch, because the operand walker declines unknown tags (`z_label`/`z_indirectbr`
-    // among them) and would otherwise refuse the rewrite.
+    // Parameters take the frame: load each slot and swap every use. Runs before the dispatch,
+    // because the operand walker declines unknown tags (`z_label` among them) and would
+    // otherwise refuse the rewrite.
     {
         var walker = RefWalker{ .sema = sema };
         var param_idx: u32 = 0;

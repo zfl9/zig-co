@@ -310,10 +310,6 @@ const Writer = struct {
 
             .z_label => try w.writeZLabelId(s, inst),
 
-            .z_labeladdr => try w.writeZLabelId(s, inst),
-
-            .z_indirectbr => try w.writeZIndirectBr(s, inst),
-
             .z_br => try w.writeZLabelId(s, inst),
 
             .z_condbr => try w.writeZCondBr(s, inst),
@@ -784,25 +780,12 @@ const Writer = struct {
         try w.writeOperand(s, inst, 2, extra.data.alloc);
     }
 
-    // z-pass: z_label, z_labeladdr and z_br share one payload (Air.ZLabel and its aliases),
-    // so one printer covers all three.
+    // z-pass: z_label and z_br share one payload (Air.ZLabel and its alias), so one printer
+    // covers both.
     fn writeZLabelId(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {
         const ty_pl = w.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;
         const extra = w.air.extraData(Air.ZLabel, ty_pl.payload).data;
         try s.print("id={d}", .{extra.id});
-    }
-
-    fn writeZIndirectBr(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {
-        const pl_op = w.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;
-        const extra = w.air.extraData(Air.ZIndirectBr, pl_op.payload);
-        try w.writeOperand(s, inst, 0, pl_op.operand);
-        try s.writeAll(", [");
-        const ids = @as([]const u32, @ptrCast(w.air.extra.items[extra.end..][0..extra.data.ids_len]));
-        for (ids, 0..) |id, i| {
-            if (i != 0) try s.writeAll(", ");
-            try s.print("{d}", .{id});
-        }
-        try s.writeAll("]");
     }
 
     fn writeZCondBr(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {

@@ -939,35 +939,21 @@ pub const Inst = struct {
         /// `@task()`: current task pointer marker. Uses the `ty_op` field (operand =
         /// void_value). Result type = *@Task() (the pass maps it to the actor task param).
         z_task,
-        /// `z_label(id)`: computed-goto label (synthesized by z_lower, never emitted by
+        /// `z_label(id)`: basic block label (synthesized by z_lower, never emitted by
         /// Sema). Semantics = master `label`: labels the start of an LLVM basic block
-        /// (following instructions land in the new block). Address-taking separated from
-        /// labeling: address-taking (`z_labeladdr`) happens at suspend points (forward
-        /// references to future labels), labeling lands at R body heads - the combined
-        /// design fails here (cutting the block at the address-take would truncate the
-        /// suspend BB early), so split in two (same separation as master G1). Upstream
-        /// counterpart: `label`. Uses the `ty_pl` field with the `ZLabel` payload. Result
-        /// type = void.
+        /// (following instructions land in the new block). It is the target of the static
+        /// jumps below, and blocks are built lazily by id, so a forward jump needs no
+        /// ordering rule. No address-taking counterpart exists any more: the entry dispatch
+        /// is a `switch_br` over dense indexes, so nothing here takes a `blockaddress`.
+        /// Upstream counterpart: `label`. Uses the `ty_pl` field with the `ZLabel` payload.
+        /// Result type = void.
         z_label,
-        /// `z_labeladdr(id)`: take a label address (synthesized by z_lower, never emitted
-        /// by Sema). Semantics = master `label_addr`: a pure value instruction
-        /// (blockaddress->usize), never cuts blocks (may forward-reference not-yet-labeled
-        /// labels, BBs built lazily). Upstream counterpart: `label_addr`. Uses the `ty_pl`
-        /// field with the `ZLabelAddr` payload. Result type = usize.
-        z_labeladdr,
-        /// `z_indirectbr(pc, ids...)`: computed-goto indirect jump terminator (synthesized
-        /// by z_lower). Semantics = master `indirect_jump` (with the extra potential-target
-        /// table LLVM indirectbr needs). Upstream counterparts: `indirect_jump` +
-        /// `IndirectJump`. operand = the pc value; payload is the legal target id table
-        /// (required by LLVM indirectbr). Uses the `pl_op` field with the `ZIndirectBr`
-        /// payload. Result type = noreturn.
-        z_indirectbr,
         /// `z_br(id)`: static direct jump terminator (synthesized by z_lower, never emitted
         /// by Sema). Semantics = master `br` minus the block version: `br label[id]`
         /// (targets always label in the same function, BBs lazily built via
-        /// zGetLabelBlock). Every static target outside entry dispatch takes this; only
-        /// dynamic pc dispatch takes indirectbr. Uses the `ty_pl` field with the `ZBr`
-        /// payload. Result type = noreturn.
+        /// zGetLabelBlock). Every statically known target takes this; the entry dispatch is
+        /// the only dynamic jump and is a `switch_br` over dense indexes. Uses the `ty_pl`
+        /// field with the `ZBr` payload. Result type = noreturn.
         z_br,
         /// `z_condbr(cond, t_id, f_id)`: static conditional jump terminator (synthesized by
         /// z_lower). Semantics = master `cond_br` minus the body version:
@@ -1339,19 +1325,10 @@ pub const ZSpawn = struct {
     call: Inst.Ref,
     alloc: Inst.Ref,
 };
-/// z-pass `z_label`/`z_labeladdr` payload (stored in extra, passed via `ty_pl.payload`).
-/// `id` is the pass-assigned label number (from 0, unique within the function). Same
-/// payload struct (master `label` has no payload, `label_addr` another struct; unified
-/// here: the two instructions always pair up with always-equal ids, one struct means
-/// one fewer port alignment).
+/// z-pass `z_label` payload (stored in extra, passed via `ty_pl.payload`). `id` is the
+/// pass-assigned label number (from 0, unique within the function).
 pub const ZLabel = struct {
     id: u32,
-};
-pub const ZLabelAddr = ZLabel;
-/// z-pass `z_indirectbr` payload (stored in extra, passed via `pl_op.payload`).
-/// Trailing: 0. id: u32 // for each `ids_len` (legal jump target table).
-pub const ZIndirectBr = struct {
-    ids_len: u32,
 };
 /// z-pass `z_br` payload (a `ZLabel` alias: same label id, one struct means one fewer
 /// port alignment).
@@ -1702,7 +1679,6 @@ pub fn typeOfIndex(air: *const Air, inst: Air.Inst.Index, ip: *const InternPool)
         .z_resume,
         .z_cancel,
         .z_spawn,
-        .z_labeladdr,
         => return datas[@intFromEnum(inst)].ty_pl.ty.toType(),
 
         // z-pass: z_label pure labeling (void; isomorphic with master `label`).
@@ -1762,7 +1738,6 @@ pub fn typeOfIndex(air: *const Air, inst: Air.Inst.Index, ip: *const InternPool)
         .switch_br,
         .loop_switch_br,
         .switch_dispatch,
-        .z_indirectbr,
         // z-pass P3: static jump terminators (noreturn; isomorphic with master
         // br/cond_br).
         .z_br,
@@ -1935,9 +1910,8 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
         .switch_br,
         .loop_switch_br,
         .switch_dispatch,
-        .z_indirectbr,
         // z-pass P3: static jumps always lower (BB termination side effect; same group as
-        // z_indirectbr).
+        // the other jump terminators).
         .z_br,
         .z_condbr,
         // z-pass: z_label always lowers (BB boundary side effect; mustLower lists label
@@ -2142,7 +2116,6 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
         .z_yield,
         .z_task,
         .z_task_ty,
-        .z_labeladdr,
         => false,
 
         .is_non_null_ptr, .is_null_ptr, .is_non_err_ptr, .is_err_ptr => air.typeOf(data.un_op, ip).isVolatilePtrIp(ip),

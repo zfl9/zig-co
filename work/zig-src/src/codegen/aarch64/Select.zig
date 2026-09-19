@@ -260,8 +260,6 @@ pub fn analyze(isel: *Select, air_body: []const Air.Inst.Index) !void {
         .z_cancel,
         .z_task,
         .z_label,
-        .z_labeladdr,
-        .z_indirectbr,
         .z_br,
         .z_condbr,
         => unreachable,

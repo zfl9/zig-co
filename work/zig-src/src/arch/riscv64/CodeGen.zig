@@ -1390,7 +1390,7 @@ fn genBody(func: *Func, body: []const Air.Inst.Index) InnerError!void {
         switch (tag) {
             // zig fmt: off
             // z-pass: markers expand in the pass and must not reach the backend.
-            .@"z_call", .z_task_ty, .z_yield, .z_spawn, .z_resume, .z_cancel, .z_task, .z_label, .z_labeladdr, .z_indirectbr, .z_br, .z_condbr => unreachable,
+            .@"z_call", .z_task_ty, .z_yield, .z_spawn, .z_resume, .z_cancel, .z_task, .z_label, .z_br, .z_condbr => unreachable,
             .add,
             .add_wrap,
             .sub,

@@ -1530,8 +1530,8 @@ pub const Object = struct {
 
         // z-pass plant-label: actor pre-scan counts only total AIR `.arg` (leading user
         // arg discrimination). label BBs all lazily built (getZLabelBlock on demand,
-        // isomorphic with master G4): z_labeladdr may appear before/after its logical
-        // position; the pre-built position convention (first block = entry, following in
+        // isomorphic with master G4): a label may be reached after the jump that names it;
+        // the pre-built position convention (first block = entry, following in
         // order = chunk) no longer holds under plant-label, deleted.
         if (fn_info.is_z_fn) {
             const all_tags = air.instructions.items(.tag);
@@ -4725,10 +4725,10 @@ pub const FuncGen = struct {
     z_total_args: u32 = 0,
     /// Consumed AIR `.arg` ordinals (including skipped user args).
     z_arg_ordinal: u32 = 0,
-    /// z-pass plant-label: z_labeladdr id -> LLVM BB (lazily built; blockaddress /
-    /// indirectbr targets. Keyed by id, not inst: the same R label may be deep-cloned
-    /// into many copies; id is the logical label identity, inst only one occurrence.
-    /// Upstream counterpart: master `z_label_blocks`).
+    /// z-pass plant-label: label id -> LLVM BB (lazily built; `z_br`/`z_condbr` targets).
+    /// Keyed by id, not inst: the same R label may be deep-cloned into many copies; id is
+    /// the logical label identity, inst only one occurrence. Upstream counterpart: master
+    /// `z_label_blocks`).
     z_label_bbs: std.AutoHashMapUnmanaged(u32, Builder.Function.Block.Index) = .{},
 
     err_ret_trace: Builder.Value = .none,
@@ -5126,8 +5126,8 @@ pub const FuncGen = struct {
                 .switch_dispatch => return self.airSwitchDispatch(inst),
                 .cond_br         => {
                     try self.airCondBr(inst);
-                    // z-pass plant: same criterion as z_indirectbr/ret - when both arms end
-                    // with z_indirectbr / ret there is no convergence block; following
+                    // z-pass plant: same criterion as ret - when both arms end with a
+                    // terminator there is no convergence block; following
                     // z_labels in the same body only cut blocks (master V55 relaxed
                     // isomorphically: cursor already rests at a terminated arm tail, airZLabel
                     // safe); with followers, continue guards against truncation. Dual-arm br
@@ -5151,19 +5151,12 @@ pub const FuncGen = struct {
                     if (zTerminatorFollowedByLabel(air_tags, body, i)) continue;
                     return;
                 },
-                // z-pass plant-label: after z_indirectbr, followers in the same body (R
-                // label z_label) must continue (master V55 isomorphic: upstream return would
-                // exit genBody skipping everything, leaving follower zlabel blocks all empty
-                // -> broken module). With no followers, return (the block already terminated
-                // by indirectbr). Same for ret: ret inside plant bodies may be followed by
-                // same-body z_label (R labels); with followers, continue.
-                .z_indirectbr     => {
-                    try self.airZIndirectBr(inst);
-                    if (zTerminatorFollowedByLabel(air_tags, body, i)) continue;
-                    return;
-                },
-                // z-pass P3: static jump terminators (with follower same-body z_label,
-                // continue; same criterion as indirectbr/ret).
+                // z-pass plant-label: a terminator inside a plant body may be followed by
+                // same-body z_label (R labels), which must continue (master V55 isomorphic:
+                // upstream return would exit genBody skipping everything, leaving follower
+                // label blocks all empty -> broken module). With no followers, return (the
+                // block is already terminated). Nothing but a synthesized label may follow,
+                // which is what zTerminatorFollowedByLabel asserts.
                 .z_br             => {
                     try self.airZBr(inst);
                     if (zTerminatorFollowedByLabel(air_tags, body, i)) continue;
@@ -5193,7 +5186,7 @@ pub const FuncGen = struct {
                 // close the user's body while the unified exit tail (z_label + ret) still
                 // follows it in the same body, so followers must continue. Upstream returned
                 // here, which left every follower z_label block unterminated (broken module).
-                // Same criterion as ret / z_indirectbr above.
+                // Same criterion as ret above.
                 .trap => {
                     try self.airTrap(inst);
                     if (zTerminatorFollowedByLabel(air_tags, body, i)) continue;
@@ -5229,11 +5222,8 @@ pub const FuncGen = struct {
                 .z_cancel => return self.todo("z_cancel marker reached codegen: the z pass left it behind (usually a consequence of an earlier error)", .{}),
                 .z_task => return self.todo("z_task marker reached codegen: the z pass left it behind (usually a consequence of an earlier error)", .{}),
                 // z-pass plant-label: z_label pure labeling (cuts blocks, no value, via
-                // airZLabel); z_labeladdr pure address-take values, registered through the
-                // generic `try` road into func_inst_table; z_indirectbr is a terminator,
-                // handled by the noreturn branch above, unreachable here.
+                // airZLabel).
                 .z_label          => { try self.airZLabel(inst); continue; },
-                .z_labeladdr      => try self.airZLabelAddr(inst),
                 .call, .call_always_tail, .call_never_tail, .call_never_inline => |tag| res: {
                     const res = try self.airCall(inst, switch (tag) {
                         .call              => .auto,
@@ -6111,10 +6101,9 @@ pub const FuncGen = struct {
     }
 
     /// z-pass plant-label: id -> LLVM BB lazily built (isomorphic with master
-    /// `getZLabelBlock`: z_labeladdr may be referenced before its logical position - the
-    /// suspend action's address-taking happens before the label appears - LLVM allows
-    /// blockaddress constants materialized first, as long as the target block finally
-    /// exists).
+    /// `getZLabelBlock`): the flat body is emitted in walk order, so a jump may name its
+    /// target before the label that opens it has been reached. The block is created on
+    /// first mention and filled when its label is reached.
     fn zGetLabelBlock(self: *FuncGen, id: u32) !Builder.Function.Block.Index {
         if (self.z_label_bbs.get(id)) |bb| return bb;
         const bb = try self.wip.block(0, "ZLabel");
@@ -6166,45 +6155,9 @@ pub const FuncGen = struct {
         self.wip.cursor = .{ .block = bb };
     }
 
-    /// z-pass plant-label: `z_labeladdr(id)` lowering = isomorphic with master
-    /// `airLabelAddr` (pure address-taking: blockaddress->usize, never cuts blocks; may
-    /// forward-reference not-yet-labeled labels, BBs built lazily). Upstream counterpart:
-    /// `airLabelAddr`. lowers to LLVM blockaddress (the AIR concept = taking a z station
-    /// label address).
-    fn airZLabelAddr(self: *FuncGen, inst: Air.Inst.Index) !Builder.Value {
-        const o = self.ng.object;
-        const pt = self.ng.pt;
-        const ty_pl = self.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;
-        const extra = self.air.extraData(Air.ZLabelAddr, ty_pl.payload).data;
-        const bb = try self.zGetLabelBlock(extra.id);
-        const addr_const = try o.builder.blockAddrConst(self.wip.function, bb);
-        const usize_ty = try o.lowerType(pt, Type.usize);
-        return try self.wip.cast(.ptrtoint, addr_const.toValue(), usize_ty, "");
-    }
-
-    /// z-pass plant-label: `z_indirectbr(pc, ids...)` lowering = isomorphic with master
-    /// `airIndirectJump` (`jmp *addr` -> LLVM `indirectbr`; the target table holds every
-    /// legal label, one missing means broken module). Upstream counterpart:
-    /// `airIndirectJump`.
-    fn airZIndirectBr(self: *FuncGen, inst: Air.Inst.Index) !void {
-        const pl_op = self.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;
-        const extra = self.air.extraData(Air.ZIndirectBr, pl_op.payload);
-        const ids = @as([]const u32, @ptrCast(self.air.extra.items[extra.end..][0..extra.data.ids_len]));
-        var targets: std.ArrayListUnmanaged(Builder.Function.Block.Index) = .empty;
-        defer targets.deinit(self.gpa);
-        try targets.ensureTotalCapacity(self.gpa, ids.len);
-        for (ids) |id| targets.appendAssumeCapacity(try self.zGetLabelBlock(id));
-        const pc = try self.resolveInst(pl_op.operand);
-        const ptr = try self.wip.cast(.inttoptr, pc, .ptr, "");
-        // indirectbr edge bookkeeping (same as airBr: incoming paired with Builder-internal
-        // branches, asserted at finish).
-        for (targets.items) |t| t.ptr(&self.wip).incoming += 1;
-        _ = try self.wip.indirectbr(ptr, targets.items);
-    }
-
-    /// z-pass P3: `z_br(id)` lowering = static direct jump (`br label[id]`; every static
-    /// target outside entry dispatch takes this; dynamic pc dispatch takes indirectbr.
-    /// Edge bookkeeping same as indirectbr.
+    /// z-pass P3: `z_br(id)` lowering = static direct jump (`br label[id]`; every
+    /// statically known target takes this, the entry dispatch being the only dynamic jump
+    /// and a `switch_br`). Edge bookkeeping same as any branch into a label block.
     fn airZBr(self: *FuncGen, inst: Air.Inst.Index) !void {
         const ty_pl = self.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;
         const extra = self.air.extraData(Air.ZBr, ty_pl.payload).data;
