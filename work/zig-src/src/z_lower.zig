@@ -3264,6 +3264,12 @@ const LowerWriter = struct {
         } } });
     }
 
+    /// A stack slot. `.alloc` carries the pointer type in the bare `ty` field (`Air.zig`), and the
+    /// backend takes the alignment from that type, so this matches what Sema emits for an allocation.
+    fn appendAlloc(writer: *LowerWriter, ptr_ty: Type) Zcu.SemaError!Air.Inst.Index {
+        return writer.appendInstIndex(.{ .tag = .alloc, .data = .{ .ty = ptr_ty } });
+    }
+
     fn appendRet(writer: *LowerWriter, operand: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
         return writer.appendInstIndex(.{ .tag = .ret, .data = .{ .un_op = operand } });
     }
@@ -4270,6 +4276,9 @@ const FlatCfgEmitter = struct {
     /// Frame slot a station result lands in when no single delivery shape can carry it; the
     /// child writes it and every consumer reads it.
     station_slot: *const std.AutoHashMapUnmanaged(Air.Inst.Index, u32),
+    /// Markers whose result goes through a stack slot the entry zone allocates: their reads stay in
+    /// the run that produces the result, so the slot need not survive a suspension.
+    station_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index),
     marker_target: *const std.AutoHashMapUnmanaged(Air.Inst.Index, MarkerTarget),
     /// Stores a station result already filled, so the walk drops them.
     dropped_store: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
@@ -4347,6 +4356,7 @@ const FlatCfgEmitter = struct {
     /// single delivery shape can carry it, the shape's own location otherwise, and the function
     /// result location by default.
     fn deliveryPtr(self: *FlatCfgEmitter, marker: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Ref {
+        if (self.station_stack.get(marker)) |alloc_idx| return alloc_idx.toRef();
         if (self.station_slot.get(marker)) |slot| {
             const site = self.site_of.get(marker) orelse unreachable;
             const ptr_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, site.child_r_ty)).toIntern());
@@ -5589,10 +5599,18 @@ fn flatCfgEmitPlan(
 
     // ---- Mutation point ----
     const base_refs = try BaseRefs.derive(pt, actor_ty);
+    // AIR mutation starts here. The writer appends instructions and the body lists below name the
+    // ones that belong to a body, so a synthesized instruction -- a slot pointer, a stack slot for
+    // a station result -- is laid down by appearing in one of them.
+    var writer = LowerWriter{ .sema = sema };
+    var z_main: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer z_main.deinit(gpa);
     var frame = FrameLayout{};
     defer frame.deinit(gpa);
     var alloc_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer alloc_stack.deinit(gpa);
+    var station_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty;
+    defer station_stack.deinit(gpa);
     const frame_ty: Type = blk: {
         try frame.appendPc(gpa);
         for (user_args.items) |arg_inst| {
@@ -5627,32 +5645,46 @@ fn flatCfgEmitPlan(
             const slot = try frame.appendLocal(gpa, dataOf(sema, inst).ty.childType(zcu).toIntern());
             try alloc_slot.put(gpa, inst, slot);
         }
+        // Delivery ladder: a station result reaches its consumer directly, or through a stack slot,
+        // or through a frame slot. The stack tier is the one whose reads all stay in the run that
+        // produces the result: the child writes there and the caller reads there inside one drive,
+        // so the frame's reason to exist, surviving a suspension, does not apply. The alloca sits in
+        // the entry zone, which dominates every continuation (a re-drive is a fresh call that runs
+        // that zone again), so the pointer a child receives is always the one this drive allocated;
+        // a child that suspends and resumes takes the fresh pointer from the result argument of its
+        // next call.
+        {
+            var walker = RefWalker{ .sema = sema };
+            for (station_slot_req.items) |marker| {
+                if (!try flatCfgStationReadsStayInRun(sema, &order_walk, &walker, marker)) continue;
+                const marker_site = site_of.get(marker).?;
+                const alloc_idx = try writer.appendAlloc(try naturalPtrType(pt, marker_site.child_r_ty));
+                try z_main.append(gpa, alloc_idx);
+                try station_stack.put(gpa, marker, alloc_idx);
+            }
+        }
         for (station_slot_req.items) |marker| {
+            if (station_stack.contains(marker)) continue;
             const marker_site = site_of.get(marker).?;
             const slot = try frame.appendLocal(gpa, marker_site.child_r_ty.toIntern());
             try station_slot.put(gpa, marker, slot);
         }
-        // Delivery census (diagnostic): how each station result reaches its consumer today, how many
-        // of the slot-borne ones hold no read outside the run that produces them, and what their
-        // slots cost in frame bytes. It sizes the three-tier ladder the architecture note asks for:
-        // direct, then a stack slot, then a frame slot.
+        // Delivery census (diagnostic): how each station result reaches its consumer, by tier, and
+        // what each tier costs in bytes of the result type. The stack count is the number of results
+        // that left the frame, so the two byte counts size what the ladder bought.
         {
-            var walker = RefWalker{ .sema = sema };
-            var same_run: u32 = 0;
-            var same_run_bytes: u64 = 0;
-            var crossing_bytes: u64 = 0;
+            var stack_bytes: u64 = 0;
+            var frame_bytes: u64 = 0;
             for (station_slot_req.items) |marker| {
-                const slot_ty = site_of.get(marker).?.child_r_ty;
-                const slot_bytes = try slot_ty.abiSizeSema(pt);
-                if (try flatCfgStationReadsStayInRun(sema, &order_walk, &walker, marker)) {
-                    same_run += 1;
-                    same_run_bytes += slot_bytes;
+                const slot_bytes = try site_of.get(marker).?.child_r_ty.abiSizeSema(pt);
+                if (station_stack.contains(marker)) {
+                    stack_bytes += slot_bytes;
                 } else {
-                    crossing_bytes += slot_bytes;
+                    frame_bytes += slot_bytes;
                 }
             }
-            log.debug("flat cfg station delivery: direct={d} slot_same_run={d} slot_crossing={d} same_run_bytes={d} crossing_bytes={d}", .{
-                marker_target.count(), same_run, station_slot_req.items.len - same_run, same_run_bytes, crossing_bytes,
+            log.debug("flat cfg station delivery: direct={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
+                marker_target.count(), station_stack.count(), station_slot.count(), stack_bytes, frame_bytes,
             });
         }
         for (yield_slot_req.items) |inst| {
@@ -5697,9 +5729,6 @@ fn flatCfgEmitPlan(
     }
     const frame_ptr_ref = Air.internedToRef((try naturalPtrType(pt, frame_ty)).toIntern());
     const child_slot = if (frame.has_child) frame.childSlot() else 0;
-    var writer = LowerWriter{ .sema = sema };
-    var z_main: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    defer z_main.deinit(gpa);
     // The argument instructions are the parameters' definitions; the frame access below reads
     // them, so they are emitted first and the body walk skips them.
     for (main) |inst| {
@@ -5904,14 +5933,13 @@ fn flatCfgEmitPlan(
     }
     for (station_slot_req.items) |marker| {
         const marker_site = site_of.get(marker).?;
-        const slot = station_slot.get(marker).?;
         const station_ty = marker_site.child_r_ty;
-        const slot_ptr = try writer.appendFieldPtr(
-            Air.internedToRef((try naturalPtrType(pt, station_ty)).toIntern()),
-            casted_idx.toRef(),
-            slot,
-        );
-        try z_main.append(gpa, slot_ptr);
+        const ptr_ty_ref = Air.internedToRef((try naturalPtrType(pt, station_ty)).toIntern());
+        const slot_ptr = if (station_stack.get(marker)) |alloc_idx| alloc_idx else blk: {
+            const field_ptr = try writer.appendFieldPtr(ptr_ty_ref, casted_idx.toRef(), station_slot.get(marker).?);
+            try z_main.append(gpa, field_ptr);
+            break :blk field_ptr;
+        };
         if (try flatCfgPlaceReads(sema, &writer, &use_loads, &site_of, &order_walk, marker, station_ty, slot_ptr, gpa)) |fail| {
             log.debug("flat cfg decline step=station-{s}", .{@tagName(fail)});
             return false;
@@ -5967,6 +5995,7 @@ fn flatCfgEmitPlan(
         .site_of = &site_of,
         .block_slot = &block_slot,
         .station_slot = &station_slot,
+        .station_stack = &station_stack,
         .marker_target = &marker_target,
         .dropped_store = &dropped_store,
         .alloc_stack = &alloc_stack,

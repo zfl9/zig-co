@@ -64,7 +64,7 @@ grep -ho "slot_same_run=[0-9]*" work/log/run-tests-*/t_*.c.log | cut -d= -f2 | a
    一次全新函数调用 ✓ ⇒ 入口区的 alloca 必然先执行 ✓，然后 dispatch 跳 resume ✓ 才谈得上重调 ✓）。
    ⇒ 若把 alloca 放在站点所在的段内（dispatch 之后 ✓）就会**不支配** resume ✓ ⇒ 发射端 verifier 应当**响亮拒绝** ✓。
 
-## 6. 落地草图 ✓（下一会话的起点 ✓，本轮未做 ✗）
+## 6. 落地草图 ✓（**已实施 ✓，2026-09-19 ✓；见 `docs/sessions/2026-09-19-delivery-ladder-landing.md` ✓**）
 
 触点（都在 `flatCfgEmitPlan` 一条链上 ✓）：
 

@@ -334,6 +334,17 @@ B4 正是这条口径的风险面 ✓。
    可动 **≈0.84 B/帧（帧均 17.3 B 的约 5%）** ✓；真收益更可能在“alloca 可被 LLVM 提升进寄存器” ✓（未测 ✗）。
    详见 `docs/sessions/2026-09-19-overnight-delivery-census.md` ✓（含：`seg_of` 语义坑 ✗、健全性三条论证 ✓、落地草图 4 触点 ✓）。
    **不阻塞出厂** ✓；**本轮未动实现** ✗（按上下文预算法 ✓ —— 它要改投递核心 ✓，留新会话专门做 ✓）。
+   **✅ 已落地（2026-09-19 ✓，用户裁定后当日实施 ✓）**：第二档已实现并进主干 ✓ ——
+   * **机制** ✓：`flatCfgStationReadsStayInRun` 判“读是否全在同一次运行内” ✓ ⇒ 是者用**入口区 `alloc`** 作投递槽 ✓
+     （`station_stack` ✓；入口区支配每个 continuation ✓，重驱 = 全新调用 ⇒ 指针总是当次的 ✓）；否则仍走**帧 `locals`** ✓。
+   * **度量 ✓**（矩阵 156 例 ✓）：`frame_bytes` 合计 **8932 → 8876** ✓、均 **57.3 → 56.9** ✓；
+     `actor_insts` 均 **93.1 不变** ✓、`actor_blocks` **20.8 不变** ✓（`field_ptr` → `alloc` ⇒ 指令数不增 ✓）。
+   * **证据 ✓**：Debug **488/488** ✓ + **ReleaseFast 488/488** ✓（栈槽生命周期类必跑 ✓）+ 钉子
+     `tests/zcall-result-three-tier.zig` ✓（同段两读 = 栈档 ✓ / 跨第二个站点 = 帧档 ✓ / 子 actor 挂起三次后返回 ✓）；
+     诊断行升级为按档报数 ✓：`flat cfg station delivery: direct=… stack=… frame=… stack_bytes=… frame_bytes=…` ✓。
+   * **残留 ✗**（诚实标注 ✓）：三档**无测试级 tripwire** ✗（删掉栈档测试不会红 ✗，与直投快路同类风险 ✓）；
+     观察点 = `work/log/run-gen-*/metrics.tsv` 的 `frame_bytes` ✓。详见
+     `docs/sessions/2026-09-19-delivery-ladder-landing.md` ✓（含两个踩坑 ✓）。**出厂阻塞解除 ✓**。
 
 ### 17.3 已结 / 已裁定（**本节修正上轮记录** ✗⇒✓）
 
