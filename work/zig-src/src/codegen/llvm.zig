@@ -3347,10 +3347,6 @@ pub const Object = struct {
                     comptime assert(struct_layout_version == 2);
                     var offset: u64 = 0;
                     var big_align: InternPool.Alignment = .none;
-                    // A declared field alignment decides where the field starts, exactly as it does
-                    // for a struct, so this walk has to consult it and hand LLVM the same padding
-                    // the Zig layout has.
-                    var struct_kind: Builder.Type.Structure.Kind = .normal;
 
                     const struct_size = t.abiSize(zcu);
 
@@ -3361,10 +3357,10 @@ pub const Object = struct {
                     ) |field_ty, field_val, field_index| {
                         if (field_val != .none) continue;
 
+                        // A declared alignment only ever raises the field's own, so consulting it
+                        // through `fieldAlignment` keeps the struct `normal`: LLVM lays out the
+                        // padding below the same way the Zig layout does.
                         const field_align = t.fieldAlignment(field_index, zcu);
-                        if (field_align.compare(.lt, Type.fromInterned(field_ty).abiAlignment(zcu))) {
-                            struct_kind = .@"packed";
-                        }
                         big_align = big_align.max(field_align);
                         const prev_offset = offset;
                         offset = field_align.forward(offset);
@@ -3403,7 +3399,7 @@ pub const Object = struct {
                             try o.builder.arrayType(padding_len, .i8),
                         );
                     }
-                    return o.builder.structType(struct_kind, llvm_field_types.items);
+                    return o.builder.structType(.normal, llvm_field_types.items);
                 },
                 .union_type => {
                     if (o.type_map.get(t.toIntern())) |value| return value;

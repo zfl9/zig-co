@@ -1170,16 +1170,13 @@ fn compChildCall(
         return source == result;
     }
 fn maxUnionTy(current: ?Type, candidate: Type, zcu: *const Zcu) Type {
+    // The slot only has to be big enough for whichever frame is live in it; alignment is not this
+    // function's business. The slot carries the strictest alignment of the candidates as a declared
+    // alignment of its own, so a smaller frame that asks for more alignment is served by where the
+    // slot sits, not by picking a different storage type. Equal sizes keep the earlier candidate,
+    // so the choice stays independent of visit order.
     const ty = current orelse return candidate;
-    const candidate_size = candidate.abiSize(zcu);
-    const ty_size = ty.abiSize(zcu);
-    if (candidate_size == ty_size) {
-        const candidate_align = candidate.abiAlignment(zcu).toByteUnits() orelse 0;
-        const ty_align = ty.abiAlignment(zcu).toByteUnits() orelse 0;
-        if (candidate_align > ty_align) return candidate;
-        return ty;
-    }
-    if (candidate_size > ty_size) return candidate;
+    if (candidate.abiSize(zcu) > ty.abiSize(zcu)) return candidate;
     return ty;
 }
 

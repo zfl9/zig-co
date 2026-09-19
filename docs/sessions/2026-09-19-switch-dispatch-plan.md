@@ -266,7 +266,8 @@ const pa: *align(4) u8 = @alignCast(&arr[0]);   // 断言 4 对齐（以前恰�
 
 ### 12.4 child 槽（答复用户 ✓）：不是 union 类型 ✓，是**逻辑 union** ✓
 
-* `maxUnionTy`（`:1213` ✓）只按 `(abiSize, 同 size 时比 abiAlignment)` 挑**某个子帧类型本身** ✓（注释原话：“sized for the largest child frame and every station re-derives its own frame pointer by bitcast” ✓）⇒ pass 不造新类型 ✓，只复用子帧 tuple ✓。
+* `maxUnionTy`（`:1172` ✓）只按 `abiSize` 挑**某个子帧类型本身** ✓（同尺寸取先到者 ✓，确定性 ✓；注释原话：“sized for the largest child frame and every station re-derives its own frame pointer by bitcast” ✓）⇒ pass 不造新类型 ✓，只复用子帧 tuple ✓。
+  * **清理 ✓**：原实现同尺寸时还会比 `abiAlignment` ✗ —— 那是“槽的对齐只能来自载体类型”时代的余措 ✗；声明对齐通道（`child_slot_align` ✓）到位后，该 tie-break 对版式**零影响** ✗ ⇒ 已删 ✓（纯储水池语义 ✓）。
 * 对齐三层 ✓：① 槽字段偏移 ≡ 0 (mod 槽类型对齐 ✓ 由 tuple 布局 ✓)；② 帧基址 ≡ 0 (mod `frame_align` ✓：`alloc_align = max(task_align, frame_align)` ✓ + `frame_off = alignForward(task_size, frame_align)` ✓)；③ ⇒ 子帧地址的对齐 = `min(槽对齐, …)` ✓ ⇒ **需要槽对齐 ≥ 子帧自身对齐** ✓ ⇒ 这就是 `step=child-type-align` guard 的由来（不满足则 decline ✗）。
 * ✗ 缺陷：最大子帧**尺寸**优先 ⇒ “尺寸小但对齐大”的子帧会被拒 ✗ ⇒ **B 修掉它** ✓：给 child 槽挂上 `max 子帧对齐` 的声明对齐 ✓ ⇒ guard 退役 ✓。
 
@@ -283,3 +284,7 @@ const pa: *align(4) u8 = @alignCast(&arr[0]);   // 断言 4 对齐（以前恰�
 **收口水线结果 ✓（全部完成 ✓）**：ReleaseFast 全量 **493/493** ✓（`run-tests-0919-223003` ✓）；reject **42/42** + annotation ✓ + guard coverage **29/24/5** ✓ + audit 0 ✓ + ZIR lockstep ✓ + glossary `anchors=77 stale=0` ✓ + 三 ladder pin ✓ + 派发形状门 ✓（`run-reject-0919-223703` ✓）；**退役的 decline 不在任何门/用例内** ✓（guard 门只扫 `AstGen.zig`+`Sema.zig` ✓ 与 `z_lower` 的 `decline step=` 无关 ✓，`tests-reject/`+`tests/` 也无引用 ✓ ⇒ **无需改门** ✓）；单测 **58/58** ✓；矩阵 **156/156** ✓ + metrics **Δ 全 0** ✓（`frame_bytes` 8072 ✓ / `actor_insts` 14109 ✓ / `actor_blocks` 4201 ✓，`alloc_align` ∈ {8,16} ✓ ⇒ B 对本语料**版式中性** ✓）；census ✓（`run-tests-0919-224746` ✓：489 例 / 880 帧 ✓、组和 11.4 ✓、均帧 14.5 ✓、**pc 1.0 B/帧 = 8.7%** ✓、params 26.1% ✓ locals 32.7% ✓ spills 9.8% ✓ child 22.8% ✓、padding 3.0 ✓）；`docs/zpass-perf-baseline.md` 新增两行 ✓（§2.1/§2.2 已挂“已被取代”指针 ✓）；`docs/zpass-final.md` §5 新增“槽对齐”条 ✓。
 
 **提交 ✓**：`69948cd5` ✓（`feat(zpass): carry declared alignment on frame slots and narrow the pc slot` ✓，10 文件 ✓ +398/−62 ✓，已推送 ✓）；基线表 §2/§3 的哈希补记见后继提交 ✓。
+
+**清理/加固轮 ✓**（用户确认后做 ✓）：① `maxUnionTy` 只比 `abiSize` ✓（同尺寸取**先到者** ✓ ⇒ 与访问顺序无关 ✓），删掉旧 `abiAlignment` tie-break ✗（声明对齐通道到位后它对版式**零影响** ✗，纯储水池语义 ✓）；② `Type.zig` 三处 tuple 版式改「**`max(声明值, 类型自然对齐)`**」✓ ⇒ “声明 ≥ 自然”由版式**自证** ✓，不再依赖调用点 ✓（旧实现是**替换** ✗）；③ `llvm.zig` tuple 分支的 `packed` 保底随之变**死码** ✗（声明只能抬高 ✓）⇒ 删 ✓、恢复 `.normal` ✓。
+
+**证据 ✓**：build `0.15.2+ztask.c30aac30…` ✓（日志 `build-0919-231305.log` ✓）；抽样 **7/7** ✓（对齐三钉子 + 三 ladder pin + `stress-bigframe-manylocals` ✓）；Debug 全量 **493/493** ✓（`run-tests-0919-231642` ✓）；矩阵 metrics **Δ0** ✓（8072 / 14109 / 4201 ✓）；census **逐组一致** ✓（`run-tests-0919-232325` ✓：489 例 / 880 帧 / 组和 11.4 / 均帧 14.5 ✓）；reject **42/42** ✓ rc=0 ✓ + annotation ✓ + guard 29/24/5 ✓ + audit 0 ✓ + lockstep ✓ + `anchors=77 stale=0` ✓ + 三 ladder pin 不变 ✓ + 派发形状门 ✓。

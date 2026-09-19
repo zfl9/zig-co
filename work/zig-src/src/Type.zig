@@ -1112,12 +1112,9 @@ pub fn abiAlignmentInner(
                 const declared_aligns = tuple.aligns.get(ip);
                 for (tuple.types.get(ip), tuple.values.get(ip), 0..) |field_ty, val, i| {
                     if (val != .none) continue; // comptime field
-                    if (declared_aligns.len != 0 and declared_aligns[i] != .none) {
-                        // A declared alignment replaces what the field type asks for, so the field
-                        // type does not have to be resolved to answer this.
-                        big_align = big_align.max(declared_aligns[i]);
-                        continue;
-                    }
+                    // A declared alignment raises the field's own; the type's answer still counts,
+                    // so a declared value below the natural one cannot lower the layout.
+                    if (declared_aligns.len != 0) big_align = big_align.max(declared_aligns[i]);
                     switch (try Type.fromInterned(field_ty).abiAlignmentInner(strat, zcu, tid)) {
                         .scalar => |field_align| big_align = big_align.max(field_align),
                         .val => switch (strat) {
@@ -3187,16 +3184,15 @@ pub fn fieldAlignmentInner(
             return field_ty.structFieldAlignmentInner(explicit_align, struct_type.layout, strat, zcu, tid);
         },
         .tuple_type => |tuple| {
-            const declared_aligns = tuple.aligns.get(ip);
-            if (declared_aligns.len != 0) {
-                const declared_align = declared_aligns[index];
-                if (declared_align != .none) return declared_align;
-            }
-            return (try Type.fromInterned(tuple.types.get(ip)[index]).abiAlignmentInner(
+            const natural = (try Type.fromInterned(tuple.types.get(ip)[index]).abiAlignmentInner(
                 strat.toLazy(),
                 zcu,
                 tid,
             )).scalar;
+            const declared_aligns = tuple.aligns.get(ip);
+            if (declared_aligns.len == 0) return natural;
+            // A declared alignment raises the field's own; `max` reads `.none` as no request.
+            return natural.max(declared_aligns[index]);
         },
         .union_type => {
             const union_obj = ip.loadUnionType(ty.toIntern());
@@ -3386,13 +3382,10 @@ pub fn structFieldOffset(ty: Type, index: usize, zcu: *const Zcu) u64 {
                     continue;
                 }
 
-                // An explicit alignment replaces the field type's own, exactly as it does for a
-                // struct field; the field type still decides where the next field begins.
+                // A declared alignment raises the field type's own; the type still decides where
+                // the next field begins.
                 const declared_align = if (declared_aligns.len == 0) .none else declared_aligns[i];
-                const field_align = if (declared_align != .none)
-                    declared_align
-                else
-                    Type.fromInterned(field_ty).abiAlignment(zcu);
+                const field_align = Type.fromInterned(field_ty).abiAlignment(zcu).max(declared_align);
                 big_align = big_align.max(field_align);
                 offset = field_align.forward(offset);
                 if (i == index) return offset;
