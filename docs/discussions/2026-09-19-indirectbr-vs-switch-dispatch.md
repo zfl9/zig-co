@@ -45,6 +45,8 @@ ZIG_CO_ZFLAGS="-OReleaseFast --verbose-llvm-ir=work/tmp/ir/rf-pre.ll -femit-llvm
   * **实测 ①（真 IR ✓）**：z_call 链里父 actor 对子的调用是**直接调用** ✓（`call fastcc i1 @…multi_yield(…)` ✓ = 字面符号 ✓，**不是**函数指针 ✓）⇒ 内联**有门** ✓（只有 spawn/resume/cancel 侧才是间接调用 ✓）。
   * **实测 ②（真 IR + 提高阈值 ✓）**：把 `-inline-threshold=20000` 交给同一 LLVM 的 inline pass 重跑整模块（该 pass **确实跑了** ✓：整模块 call 数 182 → 413 ✓），父 actor `two_reads` **一字未变** ✓（39 行 / 1 call / 1 indirectbr ✓）⇒ 今天**没内联** ✓；而 40 行的被调方远低于阈值 ⇒ **大概不是成本** ✓（但阈值 flag 在新 PM 下是否生效未单独验证 ✗）。
   * **实测 ③（极小对照 ×3 ✓）**：含 `blockaddress` 的被调方**照样被内联** ✓（三次对照里调用都消失 ✓）⇒ **blockaddress 不是内联障碍** ✗。
+  * **实测 ②b（优化级别对照 ✓，2026-09-19 追加 ✓）**：拿**真模块的优化前 IR**（含嵌套 `z_call` ✓）分别过同一 LLVM 的 `opt -O2` / `opt -O3` ✓ ⇒ **两者一模一样** ✓（`multi_yield` 调用点 8 → 8 ✓、定义仍在 ✓、无 `.i` 内联痕迹 ✓）⇒ **不是 O2/O3 差别** ✓。同时确认 ✓：Zig 的 LLVM 后端对**所有非 Debug 模式**都用 `.Aggressive`（= `-O3` ✓，`work/zig-src/src/codegen/llvm.zig:1015` ✓）⇒ 本文前面看的 ReleaseFast 真 IR **本就是 O3 产物** ✓。
+  * **已排除的原因清单 ✓**（均为实测/代码核对 ✓）：① blockaddress 本身 ✗（见实测 ③ ✓）；② inline 成本（被调方 40 行 ✓ vs 阈值 20000 ✓）；③ 优化级别（O2 = O3 ✓）；④ `noinline` / `optnone` 属性 ✗（真 IR 里没有 ✓，且 `llvm.zig:1173` 只在用户写 `noinline` 时才打 ✓，`z_lower.zig`/`Sema.zig` 均无相关设置 ✓）。**剩下未定案的候选** ✗：被调方在 inliner 看来仍带着**活的 `indirectbr`** 这一点本身 ✓ —— 四次夹具都没能构造出“活 indirectbr 到达 inliner”的对照 ✗（每次都被优化器提前消解 ✓）⇒ **记为假设、未证实** ✗。
   * ⇒ **结论** ✓：**“为什么没内联”尚未定案** ✗（候选只剩“成本模型的判定”，未被钉死 ✓）；但两点已定 ✓：**(a)** 内联通道是**开的** ✓（直接调用 ✓）、**(b)** 它**不因 blockaddress 关闭** ✗。⇒ **对 ROI 无影响** ✓（今天没内联 ⇒ 不改也不损失 ✓；改动也解锁不了“今天就能拿却没拿”的收益 ✓）。
   * ✗ **方法教训（重要 ✓）**：三次极小夹具都被优化器**看穿** ✗（`and 1` 掩码 ⇒ 折叠 ✓；`@g = global … 0` ⇒ 常量传播 ✓；改成 `external` 后仍被“非法 pc = UB ⇒ 只能走 p0”论证吃掉 ✓）⇒ **验证 LLVM 行为时，夹具必须与真实 IR 同构，否则测的是夹具** ✓。
 * 别的 pass（GVN/LICM/SCCP/InstCombine/DSE ✓）照常工作 ✓（§3 的 7→1 ✓ 就是证据 ✓）。
