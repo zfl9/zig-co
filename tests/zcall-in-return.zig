@@ -1,6 +1,6 @@
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 // Boundary: z_call directly inside a return expression (no const binding, no suspend afterwards)

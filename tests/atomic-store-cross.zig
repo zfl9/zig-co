@@ -1,6 +1,6 @@
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 // Promoted from the G3 inbox: the walker now understands the atomic store's bin shape, so the

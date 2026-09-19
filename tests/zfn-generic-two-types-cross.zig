@@ -1,6 +1,6 @@
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = f64;
+    pub const Result = f64;
     pub const ResumeArg = struct {};
 };
 // Two comptime type parameters dedup (A != B get independent instances): f64 half via

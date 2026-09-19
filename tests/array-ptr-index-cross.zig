@@ -1,6 +1,6 @@
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 // *const [4]u32 array pointer indexed read across a suspend (the pointer targets arr inside the frame).

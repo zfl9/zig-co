@@ -1,6 +1,6 @@
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 // plain boundaries inside a z_fn plus an anytype generic (originally B2, where a plain call to a

@@ -6,7 +6,7 @@
 const std = @import("std");
 
 pub const ztask_traits = struct {
-    pub const ResultType = error{TooBig}!u32;
+    pub const Result = error{TooBig}!u32;
     pub const ResumeArg = struct {};
 };
 

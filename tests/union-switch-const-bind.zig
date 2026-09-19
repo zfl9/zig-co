@@ -7,7 +7,7 @@
 const std = @import("std");
 // Expect: 6.
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 const U = union(enum) { a: u32, b: f32 };

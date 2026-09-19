@@ -9,7 +9,7 @@
 // Expected end state: rt.result is always error{B}!u32 (consistent with the anyerror control).
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = E2!u32;
+    pub const Result = E2!u32;
     pub const ResumeArg = struct {};
 };
 // [Presentation probe] The error path of an explicit error set return: how rt.result presents.

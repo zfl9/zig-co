@@ -3,7 +3,7 @@ const std = @import("std");
 // Pointer fresh-read semantics: after the suspend s.x reads the frame slot's current value 9 (not a snapshot,
 // since the writer is the user's own pointer); expect 9.
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 const Pair = struct { x: u32, y: u32 };

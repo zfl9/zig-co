@@ -6,7 +6,7 @@
 
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = usize;
+    pub const Result = usize;
     pub const ResumeArg = struct {};
 };
 z_fn mid(buf: []const u8, n: usize) usize {

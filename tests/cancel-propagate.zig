@@ -1,6 +1,6 @@
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 // z_call cancel propagation (ztask: `if (z_current()->is_canceled()) z__do_return()`):

@@ -2,7 +2,7 @@
 // cross-suspend use (the frame slot survives the suspend).
 // Expect: PASS, RUN=0 (k=1 -> resume -> done(111); k=0 -> straight to done(101)).
 const std = @import("std");
-pub const ztask_traits = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
+pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = u32; };
 
 z_fn leaf(k: u32, n: u32) u32 {
     var top: u32 = 100;

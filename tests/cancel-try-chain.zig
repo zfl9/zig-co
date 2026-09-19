@@ -9,7 +9,7 @@ const std = @import("std");
 // The state is the observable contract, not .done: the root's result type is an error union and after a
 // cancel its .done payload is unreachable (0xAA in Debug, see tests/zfn-erru-cancel.zig).
 pub const ztask_traits = struct {
-    pub const ResultType = anyerror!u32;
+    pub const Result = anyerror!u32;
     pub const ResumeArg = struct {};
 };
 

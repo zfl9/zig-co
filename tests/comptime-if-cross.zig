@@ -12,7 +12,7 @@
 // Next step: capture the panic stack and compare it with p06/p10/p12 to see whether the crash site matches.
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 // `if (comptime c)` compile-time branch pruning plus a suspend.

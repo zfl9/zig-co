@@ -1,6 +1,6 @@
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 // Dynamic index snapshot read across a suspend: arr[i] snapshots 7, writes arr[i]=9, and a fresh

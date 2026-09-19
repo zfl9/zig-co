@@ -6,7 +6,7 @@
 // Expected end state: the normal 2.
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 // [Replay-recompute survey A5] load binding followed by chained arithmetic: const v = x; const w = v*2;

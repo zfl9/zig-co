@@ -13,7 +13,7 @@
 /// Sema from `ztask_traits` (default void/struct{}):
 /// * `UserData`: the `ztask_traits` body itself (empty struct when undeclared); it lands in the
 ///   head's `userdata` field and user code reads it back as `@task().userdata`
-/// * `ResultType`: `ztask_traits.ResultType` (root result type; spawn target return check)
+/// * `Result`: `ztask_traits.Result` (root result type; spawn target return check)
 /// * `ResumeArg`: `ztask_traits.ResumeArg` (`@yield` return / `@resume` argument)
 /// z-pass L2a: spawn allocation helper (Sema emits the call with the size and the alignment
 /// as placeholders, the pass backfills both). Returns an error union (Sema emits the native
@@ -50,7 +50,7 @@ pub const ActorRet = enum {
 
 pub fn Task(
     comptime UserData: type,
-    comptime ResultType: type,
+    comptime Result: type,
     comptime ResumeArg: type,
 ) type {
     return struct {
@@ -93,7 +93,7 @@ pub fn Task(
         alloc_size: u32,
         /// Task state (z-pass reserved): `.yielded` and `.done` are what a driver observes, the
         /// other three are transient. `.done` carries the root result, so this union's size
-        /// follows `ResultType` and the head grows with it.
+        /// follows `Result` and the head grows with it.
         state: union(enum) {
             /// Running (transient, invisible to the driver side).
             running,
@@ -104,7 +104,7 @@ pub fn Task(
             resuming: ResumeArg,
             /// Terminal state, payload = root result (callee writes straight through the
             /// result pointer).
-            done: ResultType,
+            done: Result,
             /// Terminal state (mutually exclusive with `.done`; cooperative cancel finale).
             canceled,
         },

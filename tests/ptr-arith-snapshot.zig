@@ -13,7 +13,7 @@ const std = @import("std");
 // It once silently produced 9009: v was refreshed at the boundary (reading the post-write 9 instead
 // of the snapshot 7).
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 z_fn job() u32 {

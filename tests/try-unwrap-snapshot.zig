@@ -10,7 +10,7 @@ const std = @import("std");
 // plus user-store reverse tagging (excluding framework write-backs), precisely rejecting genuine
 // user writes inside the window.
 pub const ztask_traits = struct {
-    pub const ResultType = E!u32;
+    pub const Result = E!u32;
     pub const ResumeArg = struct {};
 };
 const E = error{Oops};

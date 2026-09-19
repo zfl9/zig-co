@@ -1,11 +1,11 @@
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = error{OutOfMemory}!u32;
+    pub const Result = error{OutOfMemory}!u32;
     pub const ResumeArg = struct {};
 };
 // Container pointer parameter (main's ArrayList; the z_fn appends and reads across
 // a suspend). Sibling of ptr-param-family-cross (u32 half); this half carries its own
-// error-union ResultType.
+// error-union Result.
 // NOTE: inferred error set explicitized (z_fn with inferred error set is rejected).
 z_fn list_ptr(gpa: std.mem.Allocator, list: *std.ArrayList(u32)) error{OutOfMemory}!u32 {
     _ = @yield();

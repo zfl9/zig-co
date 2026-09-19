@@ -17,7 +17,7 @@ z_fn job() u32 {
 }
 
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 const Pair = struct { x: u32, y: u32 };

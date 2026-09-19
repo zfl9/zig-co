@@ -8,7 +8,7 @@
 // V74 rewrite (var explicit-type spill) graduated; after Phase E types always come from the probe table.
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 // V74 rewrite (var explicit-type spill): std.crypto.random.int, a generic method,

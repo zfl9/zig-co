@@ -1,6 +1,6 @@
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = error{OutOfMemory}!u32;
+    pub const Result = error{OutOfMemory}!u32;
     pub const ResumeArg = struct {};
 };
 // [B1] Cancelling a task that already finished is a no-op (spec 5.5.1/5.5.5: the two finales are

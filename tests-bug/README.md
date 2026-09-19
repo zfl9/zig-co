@@ -66,7 +66,7 @@ cannot fix that -- Zig rejects an import that escapes the module root, and compi
 `tests-bug/x.zig` makes `tests-bug/` that root. A `lib -> ../tests/lib` symlink keeps one source
 and satisfies the (lexical) nesting check; it can go once the last user graduates.
 
-`net-retry` graduated 2026-09-16 (the station result type gate): spec 1.2 puts **no ResultType gate
+`net-retry` graduated 2026-09-16 (the station result type gate): spec 1.2 puts **no Result gate
 on a z_call callee** -- only a `@spawn` target has its return compared -- yet both lowering paths
 demanded that the child's result type equal the caller's, so a legal retry shape (`req` returns
 `anyerror!u32`, `client` returns `u32`) was rejected by the old path and by the flat path's
@@ -131,7 +131,7 @@ No forward case depends on the inferred-error-set limitation any more: `control-
 carried it incidentally (its subject is an if-else chain), so the inferred set is spelt out as the
 empty `error{}!u8` and the case graduated to tests/.
 
-The three `@spawn target must return ResultType` specimens are gone: two graduated and one joined
+The three `@spawn target must return Result` specimens are gone: two graduated and one joined
 the marker queue. That group was a case-code defect class, not a lowering gap -- a target whose
 return type did not equal the unit's root type can never compile, and `work/tools/check-spawn-meta.py`
 now lints for it (see `docs/sessions/2026-09-14-d1-mix-migration.md` §6, which also records the
@@ -251,7 +251,7 @@ one marker for codegen, so an unclaimed shape still reports instead of emitting 
 blocker): it spawns in a loop and aggregates, so it needs the same drive-layer support. Its first
 error is the must-contain gate, which is why the G1/G3 tally does not see it. `nested-spawn-two-level`
 -- leaf is exercised in both roles (spawned by mid as a root actor with R = !u32, and z_call'ed by
-mid as a non-root callee). The ResultType gate is satisfied; what remains is structural: no pass
+mid as a non-root callee). The Result gate is satisfied; what remains is structural: no pass
 claims a z_fn body containing @spawn (leaf gate bans spawn, compositor demands z_call, drive gate
 demands a plain fn), and a `try` on the z_call result adds the post-station-control-flow family on
 top. Drive-layer spawn-in-zfn is the missing piece; the case currently stops at the z_call marker

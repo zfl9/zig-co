@@ -1,6 +1,6 @@
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = void;
+    pub const Result = void;
     pub const ResumeArg = struct {};
 };
 z_fn counter(limit: u32) void {

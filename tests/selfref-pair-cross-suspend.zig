@@ -3,7 +3,7 @@ const std = @import("std");
 // -- reading the
 // bidirectional chain back gives a.peer.?.tag * 100 + a.peer.?.peer.?.tag = 22/11.
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 const N = struct {

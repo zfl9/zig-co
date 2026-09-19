@@ -3,7 +3,7 @@
 // Target (A): PASS, RUN=0 (v=5: x=6, g=6 -> yield -> g=106, ret=112; v=0: x=1, g=2 -> yield ->
 // g=202, ret=203).
 const std = @import("std");
-pub const ztask_traits = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
+pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
 
 z_fn leaf(v: u32) u32 {

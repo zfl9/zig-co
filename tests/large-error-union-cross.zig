@@ -1,6 +1,6 @@
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = E!u32;
+    pub const Result = E!u32;
     pub const ResumeArg = struct {};
 };
 // Large error union (5 errors plus a payload across 2 @yields)

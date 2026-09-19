@@ -12,13 +12,13 @@ const std = @import("std");
 // spawn site stored -- so this is a tripwire for the budget, not for the ABI.
 //
 // This is the smallest configuration: no payload bytes and a void resume argument. A
-// payload-bearing `ResultType` grows the head, because the state union carries it.
+// payload-bearing `Result` grows the head, because the state union carries it.
 //
 // The layout that *is* load-bearing is the declaration index of each reserved field, which the
 // z-pass constants in src/z_lower.zig name. That half is guarded by the behavioral suite (spawn,
 // drive, cancel, reclaim) and by the shape checks the pass runs on the task type, not by this file.
 pub const ztask_traits = struct {
-    pub const ResultType = void;
+    pub const Result = void;
     pub const ResumeArg = struct {};
 };
 pub fn main() !void {

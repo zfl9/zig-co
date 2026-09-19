@@ -43,7 +43,7 @@ var count_vtable: std.mem.Allocator.VTable = .{
 var count_alloc: std.mem.Allocator = .{ .ptr = &allocs, .vtable = &count_vtable };
 
 pub const ztask_traits = struct {
-    pub const ResultType = void;
+    pub const Result = void;
     pub const ResumeArg = struct {};
 };
 z_fn vector_actor(v: @Vector(4, u32)) void {

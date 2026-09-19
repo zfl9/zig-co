@@ -5,7 +5,7 @@ const std = @import("std");
 // across suspend/replay.
 // Measured: writing n.val=9 after the suspend, n.next.?.val reads back 9 (not the old copy 5).
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 const Node = struct {

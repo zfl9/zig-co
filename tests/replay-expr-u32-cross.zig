@@ -4,7 +4,7 @@
 // upcast overflow, the replay shapes) -- the primary root-cause target.
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 // [Replay-recompute survey A1] u32 arithmetic bin_op: const v = x*2; x written to 5 afterwards.

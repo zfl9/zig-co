@@ -5,7 +5,7 @@
 // admitted / a dedicated airArg entry slot) now yields 42.
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = error{OutOfMemory}!u32;
+    pub const Result = error{OutOfMemory}!u32;
     pub const ResumeArg = struct {};
 };
 // allocator.alloc/free (generic method calls) across a suspend with two allocations.

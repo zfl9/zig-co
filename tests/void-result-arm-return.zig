@@ -1,6 +1,6 @@
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = void;
+    pub const Result = void;
     pub const ResumeArg = struct {};
 };
 // A void-returning leaf; the child's result type sets the container's result type here.

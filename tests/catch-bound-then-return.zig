@@ -1,6 +1,6 @@
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = error{ErrA}!u32;
+    pub const Result = error{ErrA}!u32;
     pub const ResumeArg = struct {};
 };
 z_fn child(v: u32) error{ErrA}!u32 {

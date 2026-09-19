@@ -3,7 +3,7 @@
 // which lets it flow into the existing explicit-type local promotion chain and get a frame slot.
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 z_fn maybe(id: u32) anyerror!u32 {

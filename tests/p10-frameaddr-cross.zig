@@ -8,7 +8,7 @@
 // Expected end state: the normal 1 (or a semantic design: document the frame address semantics).
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 // Probe: @frameAddress() across a suspend -- the z_fn frame is promoted to the heap, so the address

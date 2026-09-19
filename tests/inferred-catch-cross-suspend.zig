@@ -4,7 +4,7 @@
 // type and promotes it into the frame. Asserts both the success and error paths.
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 z_fn maybe(id: u32) anyerror!u32 {

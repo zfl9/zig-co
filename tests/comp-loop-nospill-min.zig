@@ -2,7 +2,7 @@
 // suspend (global g counts).
 // Expect: PASS (n=2: done after two yields, g==2).
 const std = @import("std");
-pub const ztask_traits = struct { pub const ResultType = void; pub const ResumeArg = struct {}; };
+pub const ztask_traits = struct { pub const Result = void; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
 
 z_fn leaf(v: u32) void {

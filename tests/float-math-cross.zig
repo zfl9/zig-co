@@ -1,6 +1,6 @@
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = f64;
+    pub const Result = f64;
     pub const ResumeArg = struct {};
 };
 z_fn leaf(f: f64) f64 { _ = @yield(); return f / 2; }

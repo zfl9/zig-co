@@ -6,7 +6,7 @@
 // what the original assertion did while this shape was still rejected at compile time.
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 // z_call in a loop with cancel during the suspend: after resuming, the loop checks canceled -> returns early

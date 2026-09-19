@@ -1,7 +1,7 @@
 // error: @cancel cannot be used in comptime blocks
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = void;
+    pub const Result = void;
     pub const ResumeArg = struct {};
 };
 z_fn leaf() void {

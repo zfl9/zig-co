@@ -4,7 +4,7 @@
 // exemption (is_frame_derived) now yields 16.
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 // A std.mem.splitScalar iterator across a suspend (the iterator state machine = slice plus index

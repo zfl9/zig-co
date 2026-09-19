@@ -6,7 +6,7 @@
 // Target (keep-body): PASS, RUN=0 (leafB(1) returns false, takes else -> g==101, hand-computed,
 // pending run verification).
 const std = @import("std");
-pub const ztask_traits = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
+pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
 
 z_fn leafB(v: u32) bool {

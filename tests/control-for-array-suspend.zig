@@ -4,7 +4,7 @@
 // on the far side of the continuation label. Expect sum(2*{1,2,3,4}) = 20.
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 z_fn leaf(v: u32) u32 { _ = @yield(); return v * 2; }

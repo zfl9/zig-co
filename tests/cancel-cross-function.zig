@@ -3,7 +3,7 @@
 // never needs the spawn chain in scope.
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 const TaskPtr = *@Task();

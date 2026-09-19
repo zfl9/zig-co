@@ -7102,7 +7102,7 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
     const file_scope = block.getFileScope(zcu);
 
     const str_meta = try ip.getOrPutString(gpa, pt.tid, "ztask_traits", .no_embedded_nulls);
-    const str_result = try ip.getOrPutString(gpa, pt.tid, "ResultType", .no_embedded_nulls);
+    const str_result = try ip.getOrPutString(gpa, pt.tid, "Result", .no_embedded_nulls);
     const str_resume = try ip.getOrPutString(gpa, pt.tid, "ResumeArg", .no_embedded_nulls);
     const str_ztask = try ip.getOrPutString(gpa, pt.tid, "ztask", .no_embedded_nulls);
     const str_task = try ip.getOrPutString(gpa, pt.tid, "Task", .no_embedded_nulls);
@@ -7604,7 +7604,7 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
 /// co-emits the inner `.z_call` (reusing arg checks / generic instantiation / body
 /// queueing); the marker only chains `{allocator, inner_call}`; the pass expands wrapped
 /// in alloc + head init + first call. f must be a z_fn with (monomorphic) return ==
-/// ResultType; args must be a tuple (expanded per element).
+/// Result; args must be a tuple (expanded per element).
 fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const pt = sema.pt;
     const zcu = pt.zcu;
@@ -7721,7 +7721,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
         .args = spread,
     } }, null, .@"z_call");
     const user_ret_ty = try sema.zUserRetTyOfInnerCall(&ok_sub, func_src, inner, func_ref);
-    // marker: R type (user return); the pass uses it for ResultType checks and result
+    // marker: R type (user return); the pass uses it for Result checks and result
     // slots; trailing inner `.call` ref (L2a; callee + args all live on inner). Inner
     // actor calls are .call; markers are the z_call primitive (LLVM todo backstop).
     try sema.air_extra.ensureUnusedCapacity(sema.gpa, @typeInfo(Air.Call).@"struct".fields.len + 1);
@@ -7739,7 +7739,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
         } },
     });
     if (sema.typeOf(marker).toIntern() != info.result_ty.toIntern()) {
-        return sema.fail(&ok_sub, func_src, "@spawn target must return ResultType '{f}', found '{f}'", .{
+        return sema.fail(&ok_sub, func_src, "@spawn target must return Result '{f}', found '{f}'", .{
             info.result_ty.fmt(pt), sema.typeOf(marker).fmt(pt),
         });
     }

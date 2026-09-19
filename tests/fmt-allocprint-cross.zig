@@ -1,7 +1,7 @@
 const std = @import("std");
 pub const ztask_traits = struct {
     // The unit's root type: @spawn requires the target's return type to equal this exactly.
-    pub const ResultType = anyerror![]u8;
+    pub const Result = anyerror![]u8;
     pub const ResumeArg = struct {};
 };
 // Format string construction across a suspend (a real async IO scenario: building a message in two segments)

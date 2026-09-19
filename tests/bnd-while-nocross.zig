@@ -4,7 +4,7 @@
 // 6 yields, done == 135.
 // Expect: PASS (a REJECT would make the nested block the cause, unrelated to crossing).
 const std = @import("std");
-pub const ztask_traits = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
+pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
 
 z_fn leaf(v: u32) void {

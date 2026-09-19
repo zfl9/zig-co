@@ -6,7 +6,7 @@ const std = @import("std");
 // cycle whose frames would be synthesized, not for every cycle written down. The analyzed
 // shapes are the rejects (tests-reject/rej-zfn-recursive.zig and its indirect sibling).
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 

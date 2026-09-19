@@ -3,7 +3,7 @@
 // but a pure load is recomputed).
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 // [Replay-recompute survey A2] elem_load + arithmetic: const v = arr[0]*2; arr[0] written afterwards.

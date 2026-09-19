@@ -4,7 +4,7 @@
 // the V77 z_store_index memory-form fix closes it.
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = error{OutOfMemory}!u32;
+    pub const Result = error{OutOfMemory}!u32;
     pub const ResumeArg = struct {};
 };
 // Probe: a std.StringHashMap(u32) local container with put/get across a suspend (a real idiom).

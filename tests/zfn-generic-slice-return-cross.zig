@@ -1,9 +1,9 @@
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = []const u32;
+    pub const Result = []const u32;
     pub const ResumeArg = struct {};
 };
-// Generic []const T return through @spawn with a matching ResultType.
+// Generic []const T return through @spawn with a matching Result.
 // Sibling of zfn-generic-opt-return-cross (?T half).
 z_fn sliceRet(comptime T: type, s: []const T) []const T {
     _ = @yield();

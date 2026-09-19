@@ -1,6 +1,6 @@
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 // @truncate value-transform chain snapshot (V69): an explicit-type const v binds @truncate(big)=9,

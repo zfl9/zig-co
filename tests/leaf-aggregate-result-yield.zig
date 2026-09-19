@@ -3,7 +3,7 @@
 // operand. Found by the shape matrix (tail-return profile, arr4/struct2/union-tag all reject).
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = [4]u8;
+    pub const Result = [4]u8;
     pub const ResumeArg = struct {};
 };
 // The leaf suspends and returns an aggregate. Both markers must lower (the leaf's @yield and

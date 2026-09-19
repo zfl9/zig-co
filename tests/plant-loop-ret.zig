@@ -2,7 +2,7 @@
 // converges to DONE).
 // Expect: PASS, RUN=0 (k=0 -> straight to done(999), no suspend; k=1 -> 2 resumes -> done(200)).
 const std = @import("std");
-pub const ztask_traits = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
+pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = u32; };
 
 z_fn leaf(k: u32, n: u32) u32 {
     var i: u32 = 0;

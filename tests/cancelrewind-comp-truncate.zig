@@ -5,7 +5,7 @@
 // straight ret .done (leafB never runs, g stops at 11); end state .canceled.
 // Expect: link succeeds, RUN=0 (g==11 and state==.canceled).
 const std = @import("std");
-pub const ztask_traits = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
+pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
 
 z_fn leafA() void {

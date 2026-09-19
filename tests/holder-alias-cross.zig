@@ -4,7 +4,7 @@
 // address, and a stack slot owned by a resume that already returned would answer with stale bytes.
 // RUN=0 (done payload == 5, hand-computed; the holder is `const` because it is only ever read).
 const std = @import("std");
-pub const ztask_traits = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
+pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
 
 z_fn comp() u32 {
     var x: u32 = 5;

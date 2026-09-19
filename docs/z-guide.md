@@ -21,7 +21,7 @@
 const std = @import("std");
 
 pub const ztask_traits = struct { // 声明钩子：必须在 root 文件里声明
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 
@@ -54,13 +54,13 @@ pub fn main() !void {
 
 ```zig
 pub const ztask_traits = struct {
-    pub const ResultType = u32;          // 任务的返回值类型（决定 state.done 的载荷）
+    pub const Result = u32;          // 任务的返回值类型（决定 state.done 的载荷）
     pub const ResumeArg = struct {};     // @resume 传进来的参数类型
 };
 ```
 
 * 结构体本体会**内联**进 `Task.userdata` ✓（可经 `@task().userdata` 读 ✓，不是指针 ✓）；
-* `@spawn` 的目标**必须**是 `z_fn` ✓，实参必须是**元组** ✓，返回类型必须与 `ResultType` 一致 ✓
+* `@spawn` 的目标**必须**是 `z_fn` ✓，实参必须是**元组** ✓，返回类型必须与 `Result` 一致 ✓
   （不符 ⇒ 编译错 ✓，见 `tests-reject/rej-spawn-{not-zfn,args-not-tuple,restype-mismatch}.zig` ✓）。
 
 ## 4. 原语速查

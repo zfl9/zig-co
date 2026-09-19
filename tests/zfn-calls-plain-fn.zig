@@ -4,7 +4,7 @@ const std = @import("std");
 // (using it across segments triggers the pitfall check: the value has no frame slot or reload
 // mechanism, so replay cannot restore it)
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 fn helper(x: u32) u32 {

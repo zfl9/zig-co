@@ -4,7 +4,7 @@
 // stable after the V84 root-cause fix. Expect 42 (6*7).
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = error{OutOfMemory}!u32;
+    pub const Result = error{OutOfMemory}!u32;
     pub const ResumeArg = struct {};
 };
 

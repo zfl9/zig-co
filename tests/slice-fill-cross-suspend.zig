@@ -3,7 +3,7 @@
 // follows the loop is the leaf's own unreachable tail. Expect 3*7 = 21.
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 z_fn fill(buf: []u32, v: u32) u32 { _ = @yield(); for (buf) |*b| b.* = v; return @intCast(buf.len); }

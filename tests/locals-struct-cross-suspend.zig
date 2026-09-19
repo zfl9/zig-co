@@ -1,6 +1,6 @@
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = Pair;
+    pub const Result = Pair;
     pub const ResumeArg = struct {};
 };
 // Composite-type locals (struct) across a suspend (second stage: decl_val lazy declaration type

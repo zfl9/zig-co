@@ -2,7 +2,7 @@
 // expression at all: the actor identity rides in the task value (the entry).
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 const TaskPtr = *@Task();

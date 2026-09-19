@@ -2,7 +2,7 @@
 // The root cause is the same as container-readonly -- the V77 z_store_index fix.
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = error{OutOfMemory}!u32;
+    pub const Result = error{OutOfMemory}!u32;
     pub const ResumeArg = struct {};
 };
 // StringHashMapUnmanaged put/get across a suspend (control against p14's managed crash).

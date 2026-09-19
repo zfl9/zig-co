@@ -2,7 +2,7 @@
 // element) and returns the unit's u32 shape, so the handshake keeps its subject.
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 // V72 graduated: spin-poll synchronization (a coroutine semaphore in embryo) -- the producer sets

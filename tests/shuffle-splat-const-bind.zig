@@ -8,7 +8,7 @@
 // Expect: 49 (4*10+9).
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 // @shuffle reverse plus @splat fill across a suspend.

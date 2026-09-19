@@ -3,7 +3,7 @@
 // (zCompScalarDataOk admits the int_from_float family at the segment data gate).
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 z_fn f(val: anytype) @TypeOf(val) {

@@ -8,7 +8,7 @@
 // The result is asserted: the pilot original only printed it (see docs/zpass-open-issues.md 4.4).
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 z_fn job() u32 {

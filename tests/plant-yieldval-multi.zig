@@ -2,7 +2,7 @@
 // segments (v1 used in seg2; a different payload per resume).
 // Expect: PASS, RUN=0 (resume(10) -> v1=10; resume(20) -> v2=20; return 30).
 const std = @import("std");
-pub const ztask_traits = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
+pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = u32; };
 
 z_fn leaf() u32 {
     const v1 = @yield();

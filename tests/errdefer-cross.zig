@@ -1,6 +1,6 @@
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = E4!u32;
+    pub const Result = E4!u32;
     pub const ResumeArg = struct {};
 };
 // errdefer modifies a global plus an error-path return across a suspend (the errdefer should fire when the

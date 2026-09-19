@@ -6,7 +6,7 @@
 // is complete: elimination converges on "a bin_op result binding does not land in a value slot".
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 // [Replay-recompute survey A4] shift bin_op: const v = x << 2; x written to 5 afterwards.

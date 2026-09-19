@@ -1,6 +1,6 @@
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 // V71 graduated: @bitCast snapshot across a suspend (const bits = @as(u32, @bitCast(f))),

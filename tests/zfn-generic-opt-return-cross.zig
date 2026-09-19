@@ -1,6 +1,6 @@
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = ?u32;
+    pub const Result = ?u32;
     pub const ResumeArg = struct {};
 };
 // Generic ?T return: the spawn path (R = ?u32, matching this unit) plus a z_call path

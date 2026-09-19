@@ -72,9 +72,9 @@ z_fn name(params) T { body }
 | @task | `@task() -> *@Task()` | **任意 z_fn 内** | 拿当前 task 指针（取 actor task 参，pass 映射） |
 
 - @resume/@cancel 返回 void；完成探测 = 用户 `switch (task.state)`
-- @spawn 目标约束：f 必须 z_fn 且 **user return type == ResultType**（Sema 纯类型检查，零函数体分析；
+- @spawn 目标约束：f 必须 z_fn 且 **user return type == Result**（Sema 纯类型检查，零函数体分析；
   泛型 f 按**实例化后**的 R 逐个比较 —— 同一模板 `f(u8)` 可 spawn、`f(u16)` 被拒）
-- z_call callee 返回无限制（任何普通 fn 加 z_fn 标记即可协程化）；**不设 ResultType 门** ——
+- z_call callee 返回无限制（任何普通 fn 加 z_fn 标记即可协程化）；**不设 Result 门** ——
   同一 z_fn 经 z_call 使用时 R 任意，只有作为 @spawn 目标时才比较
 
 #### 1.3 root 声明（可选）
@@ -84,7 +84,7 @@ z_fn name(params) T { body }
 // 结构体本体作为运行时载荷内联进 @Task()。旧名 ztask_meta 于 2026-09-18 更名。
 // 声明序仅供阅读（实际偏移由自动布局决定）；pass 按**字段名**解析并校验索引与类型（`z_lower.zig` 的 `TaskHead.resolve`）。
 pub const ztask_traits = struct {
-    pub const ResultType = u32;                       // spawn 目标返回检查
+    pub const Result = u32;                       // spawn 目标返回检查
     pub const ResumeArg = struct { fd: i32, ev: u32 }; // @yield 返回 / @resume 参数
     timer: ?Timer = null,  // ... 任意运行时 TCB 字段（可插拔）
 };
@@ -100,7 +100,7 @@ pub const ztask_traits = struct {
         running,                    // 执行中（瞬态）
         yielded,                    // 挂起（驱动侧可见）
         resuming: ResumeArg,        // resume 注入 arg（瞬态，几乎不可观测）
-        done: ResultType,           // 终态，payload = root 结果
+        done: Result,           // 终态，payload = root 结果
         canceled,                   // 终态（done/canceled 互斥）
     },
     entry: *const fn (*anyopaque, *anyopaque, ?*anyopaque) ActorRet, // 保留（§3 决策，见 §2 补丁）
@@ -155,7 +155,7 @@ Frame(f) = {
 ### 5. 生命周期闭环
 
 #### 5.1 @spawn(alloc, f, args) —— 立即执行
-1. Sema 检查：f 是 z_fn 且返回 == ResultType
+1. Sema 检查：f 是 z_fn 且返回 == Result
 2. `alloc(u8, frame_off(f) + frame_size(f))` ← **size 占位，pass 回写**（对齐同样占位，口径见上文“帧对齐不变式”）
 3. 初始化 @Task() 头（meta 默认、canceling=false、state=.running、entry=callee 擦除地址、
    frame_off=`alignUp(@sizeOf(@Task()), frame_align(f))`）+ Frame.pc = 0（= &base 首 label，整数零，caller 直接写）

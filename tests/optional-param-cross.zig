@@ -2,7 +2,7 @@
 // Mechanism: same as errunion-param -- the orelse block result enters a snapshot slot (a value snapshot).
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 // A ?u32 value parameter (an optional value, not a pointer) unwrapped with orelse across a suspend.

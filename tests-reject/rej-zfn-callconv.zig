@@ -2,7 +2,7 @@
 // An explicit callconv would replace the hidden actor parameter tail, and Sema/pass interpret
 // those three trailing pointers by position.
 const std = @import("std");
-pub const ztask_traits = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
+pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
 
 z_fn leaf(v: u32) callconv(.C) u32 {
     _ = @yield();

@@ -1,6 +1,6 @@
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = error{No}!u32;
+    pub const Result = error{No}!u32;
     pub const ResumeArg = struct {};
 };
 // The dangerous shape: an error-union chain. `try` on a result the unwound callee never wrote

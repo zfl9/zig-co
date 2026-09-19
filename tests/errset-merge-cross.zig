@@ -5,7 +5,7 @@
 // does not pollute the snapshot (the root cause of the errset-merge wrong value 58 vs 42).
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 // Different error sets merged (an E1 value coerced to E2 for the return after crossing segments) plus catch.

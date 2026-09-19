@@ -7,7 +7,7 @@
 // Expected end state: the normal 5 (no error context returns null).
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 // Probe: @errorReturnTrace() across a suspend (no error context -> null).

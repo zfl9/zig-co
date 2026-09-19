@@ -3,7 +3,7 @@
 // Expected end state: the normal 59 with buf[1]==9.
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 // slice parameter across a suspend: read the snapshot plus write main's buffer through the

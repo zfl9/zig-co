@@ -18,8 +18,16 @@
 
 > **范围纪律（2026-09-14，用户明确 ✓）**：本轮工作**只优化 `z_lower.zig` 内部实现**（帧统一 / 发射器统一 /
 > 扁平化 / 判定与发射分离 ✓），**不是重构或推翻 `zpass-final.md` 的语义** ✗；actor ABI、`ztask_traits`、
-> `ResultType`/`ResumeArg`、两原语与禁 mix 规则、以及既有测试期望**一律不动** ✓。
+> `Result`/`ResumeArg`（旧名 `ResultType` ✓）、两原语与禁 mix 规则、以及既有测试期望**一律不动** ✓。
 > 判据是“**行为等价的实现更简单**” ✓。见 `docs/unified-frame-and-lowering.md` §0.1 ✓。
+
+> **更名（2026-09-19 ✓，用户指令）**：`ztask_traits.ResultType` → **`ztask_traits.Result`** ✓（理由：`ResumeArg` 无
+> `Type` 后缀 ✗；Zig 里大驼峰本身就表示类型 ✓，标准库与语言自身都如此 ✓）。已同步 ✓：活代码
+> （`lib/std/ztask.zig` ✓、`Sema.zig` 按名查找串与报错串 ✓、`z_lower.zig` 不涉 ✓）、488 个用例文件 ✓、
+> 两个工具（`gen-shape-matrix.py` ✓、`check-spawn-meta.py` ✓）、活文档（spec ✓、指南 ✓、术语表 ✓、
+> unified-frame ✓、tests-bug README ✓）。**报错串同步** ✓：`@spawn target must return Result '{f}', found '{f}'` ✓
+> （`rej-spawn-restype-mismatch.zig` 的注记同时改 ✓）。**有意保留旧名** ✗：`docs/sessions/**`、`docs/archive/**`
+> 以及**本台账的历史叙事段**（它们是时点证据 ✓，不是规约 ✗）。
 
 ### 待办排期（2026-09-17 用户裁定）
 

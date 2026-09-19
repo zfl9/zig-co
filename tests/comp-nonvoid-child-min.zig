@@ -5,7 +5,7 @@
 // top-level spawns (block nesting waits for L2-driver).
 // Expect: PASS, RUN=0.
 const std = @import("std");
-pub const ztask_traits = struct { pub const ResultType = u32; pub const ResumeArg = struct {}; };
+pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
 
 z_fn leafV(v: u32) u32 {

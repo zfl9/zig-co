@@ -1,12 +1,12 @@
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = usize;
+    pub const Result = usize;
     pub const ResumeArg = struct {};
 };
 // slice / optional written across a suspend and read back: optLen half via @spawn,
 // u8 fill half via z_call from a call-flavor root (gate-free as a callee; the u8 sum
-// widens to the usize ResultType at the root).
-// Coverage: mismatch-R siblings under one ResultType, both paths.
+// widens to the usize Result at the root).
+// Coverage: mismatch-R siblings under one Result, both paths.
 z_fn fill(s: []u8, v: u8) u8 {
     _ = @yield();
     for (s) |*b| b.* = v;

@@ -3,7 +3,7 @@
 // collection gap -- the first choice for fix verification.
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 // V74 rewrite (var explicit-type spill): a user-level generic struct method call across a suspend

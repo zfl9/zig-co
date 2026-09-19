@@ -3,7 +3,7 @@ const std = @import("std");
 // lifetime contract (held by rt) it should still be valid -- measure the current behavior and document it.
 // Expect: 42.
 pub const ztask_traits = struct {
-    pub const ResultType = *P;
+    pub const Result = *P;
     pub const ResumeArg = struct {};
 };
 const P = struct { x: u32 };

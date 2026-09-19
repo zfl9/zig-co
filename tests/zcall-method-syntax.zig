@@ -10,7 +10,7 @@ const std = @import("std");
 // c.scaled(2) = 1 + 2 = 3 (value receiver); the bound `f = ns.helper` called with 9 gives 10; the
 // root returns 41 + 1 + 3 + 10 = 55.
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 

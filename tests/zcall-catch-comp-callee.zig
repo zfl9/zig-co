@@ -5,7 +5,7 @@ const std = @import("std");
 // Hand-computed: leaf yields then returns 41; comp_child returns 42; nothing fails, so the arm must not
 // run and the root must see 42.
 pub const ztask_traits = struct {
-    pub const ResultType = void;
+    pub const Result = void;
     pub const ResumeArg = struct {};
 };
 

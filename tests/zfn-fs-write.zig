@@ -5,7 +5,7 @@ const std = @import("std");
 // z_fn is a documented limitation (pinned by tests-reject/rej-zfn-fs-write.zig), and the spawn
 // signatures must agree on one root result type per file.
 pub const ztask_traits = struct {
-    pub const ResultType = anyerror!void;
+    pub const Result = anyerror!void;
     pub const ResumeArg = struct {};
 };
 

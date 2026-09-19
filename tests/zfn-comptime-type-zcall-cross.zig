@@ -2,7 +2,7 @@ const std = @import("std");
 pub const ztask_traits = struct {
     // The unit's root type: @spawn requires the target's return type to equal this exactly,
     // so the u16/u8 instances are reached as callees instead (see root below).
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 // A comptime type parameter with a cross-segment z_call (the j%len layout is the most sensitive)

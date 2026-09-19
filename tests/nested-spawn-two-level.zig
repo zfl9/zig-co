@@ -1,6 +1,6 @@
 // [V77] Nested spawn tree: @spawn a subtask inside a z_fn body (root-cause fix).
 // 2026-09-12 ruling: any @spawn'ed f IS a root actor (wherever the spawn sits) and its
-// R must equal the unit ResultType; the same f may also be z_call'ed (no conflict). This
+// R must equal the unit Result; the same f may also be z_call'ed (no conflict). This
 // file exercises both roles of one function: `leaf` is spawned by `mid` (root actor,
 // R = !u32) and also called by `mid` through z_call (non-root callee).
 // Blockers (all red here): (1) no pass claims a z_fn body containing z_spawn (leaf gate
@@ -13,7 +13,7 @@
 // leaf(7) via @spawn (70) + leaf(4) via z_call (40) + 1 = 111.
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = error{OutOfMemory}!u32;
+    pub const Result = error{OutOfMemory}!u32;
     pub const ResumeArg = struct {};
 };
 z_fn leaf(x: u32) error{OutOfMemory}!u32 {

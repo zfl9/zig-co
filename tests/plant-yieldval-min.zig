@@ -2,7 +2,7 @@
 // ResumeArg (the resume value used across the suspend).
 // Expect: PASS, RUN=0 (resume(41) -> v==41 -> return 42).
 const std = @import("std");
-pub const ztask_traits = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
+pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = u32; };
 
 z_fn leaf() u32 {
     const v = @yield();

@@ -11,7 +11,7 @@
 // Expected end state: 42.
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 // i32 negative (-21*2=-42) across a suspend plus a source write.

@@ -2,7 +2,7 @@
 // across segments).
 // Expect: PASS, RUN=0 (after resume g==10 and done).
 const std = @import("std");
-pub const ztask_traits = struct { pub const ResultType = error{Zero}!void; pub const ResumeArg = u32; };
+pub const ztask_traits = struct { pub const Result = error{Zero}!void; pub const ResumeArg = u32; };
 var g: u32 = 0;
 
 fn fallible(v: u32) !u32 {

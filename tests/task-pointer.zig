@@ -4,7 +4,7 @@ const std = @import("std");
 var seen_leaf: usize = 0;
 var seen_parent: usize = 0;
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 z_fn leaf(v: u32) u32 {

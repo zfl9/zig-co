@@ -8,7 +8,7 @@ const c = @cImport({
 });
 
 pub const ztask_traits = struct {
-    pub const ResultType = i32;
+    pub const Result = i32;
     pub const ResumeArg = struct {};
 };
 z_fn cabs(v: i32) i32 {

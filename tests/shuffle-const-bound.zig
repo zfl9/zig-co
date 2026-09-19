@@ -6,7 +6,7 @@
 // value and the post-suspend read sees the right lane. Expect: 40 (mask {3,2,1,0} selects v[3]).
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 z_fn job() u32 {

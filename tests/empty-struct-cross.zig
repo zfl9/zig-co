@@ -1,6 +1,6 @@
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = Emp;
+    pub const Result = Emp;
     pub const ResumeArg = struct {};
 };
 // An empty struct value returned across a suspend (a zero-sized type).

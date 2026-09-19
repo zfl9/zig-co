@@ -1,6 +1,6 @@
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 // Nested cancel propagation: inside leaf2 @task() returns the *root* frame (the A frame, not leaf2/leaf);

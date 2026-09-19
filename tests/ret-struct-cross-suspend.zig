@@ -3,7 +3,7 @@ const std = @import("std");
 // local Pair crosses the suspend
 // and its field values are assembled correctly for the return; main destructures and asserts.
 pub const ztask_traits = struct {
-    pub const ResultType = Pair;
+    pub const Result = Pair;
     pub const ResumeArg = struct {};
 };
 const Pair = struct { a: u32, b: u32 };

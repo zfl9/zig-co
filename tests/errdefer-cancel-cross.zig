@@ -1,6 +1,6 @@
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = anyerror!u32;
+    pub const Result = anyerror!u32;
     pub const ResumeArg = struct {};
 };
 var cleaned: bool = false;

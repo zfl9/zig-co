@@ -4,7 +4,7 @@
 // then the null branch).
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 z_fn step(v: u32) u32 { _ = @yield(); return v + 1; }

@@ -3,7 +3,7 @@ const std = @import("std");
 // Semantics expect 2 (the V73 call-collection path should land in a value slot); recompute or a
 // collection miss gives 10 or a REJECT.
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 fn g(y: u32) u32 { return y * 2; }

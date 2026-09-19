@@ -1,6 +1,6 @@
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 // aligncast variant: pa is *u8 (no has_align), p = @ptrCast(@alignCast(pa)) --

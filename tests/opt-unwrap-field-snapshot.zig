@@ -9,7 +9,7 @@ const std = @import("std");
 // V69 silently produced 9009; V70 the dep guard took the Full form (drilling the optional_payload chain root
 // down to the frame-slot opt) plus user-write reverse tagging, precisely rejecting the write-crossing window.
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 const Pair = struct { x: u32, y: u32 };

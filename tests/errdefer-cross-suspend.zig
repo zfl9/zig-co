@@ -1,6 +1,6 @@
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = error{Bad}!u32;
+    pub const Result = error{Bad}!u32;
     pub const ResumeArg = struct {};
 };
 // errdefer across a suspend -- not triggered on the normal path, triggered on the error path (no leak)

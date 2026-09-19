@@ -8,7 +8,7 @@ const std = @import("std");
 pub const ztask_traits = struct {
     // Unit-scoped meta admits one root type (r1's !u32 shape here); the i32
     // instantiation keeps its signature and its spawn pins the gate (nothing deleted).
-    pub const ResultType = error{}!u32;
+    pub const Result = error{}!u32;
     pub const ResumeArg = struct {};
 };
 // errunion comptime type parameter multiple instantiations: z_fn worker(comptime T: type, x: T) !T

@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Lint the @spawn contract of a zpass test corpus.
 
-Spec 1.3 requires the spawn target's user return type to equal the unit's ResultType exactly
+Spec 1.3 requires the spawn target's user return type to equal the unit's Result exactly
 (Sema compares interned types, so no coercion is admitted), and the default when a file declares
-no `ztask_traits.ResultType` is `void`. A case that spawns a target with a different return type
+no `ztask_traits.Result` is `void`. A case that spawns a target with a different return type
 can never compile, which has already happened twice: once when a revert rewrote a worker's
 signature to a narrower error set, once when a migration added a single-root-type meta to a case
 that drives several instantiations.
 
 The comparison here is textual, so two things are left unjudged or intentionally noisy: an aliased
-ResultType can produce a false positive, and a return type that is only concrete at the spawn site
+Result can produce a false positive, and a return type that is only concrete at the spawn site
 (comptime type parameter, `anytype`) is reported as unjudged rather than guessed. The tool is a
 candidate finder, not an oracle -- confirm a hit by compiling the case.
 
@@ -24,7 +24,7 @@ from pathlib import Path
 
 from zfn_bodies import body_open, matching_brace, param_close, strip_comments
 
-DEFAULT_RESULT_TYPE = "void"
+DEFAULT_RESULT = "void"
 
 # A top-level comma separates @spawn's three arguments; commas inside parens, brackets or
 # braces stay nested (the allocator expression and the argument tuple both nest).
@@ -99,10 +99,10 @@ def is_generic(return_ty: str, generics: set[str]) -> bool:
 
 
 def result_type(src: str) -> str:
-    """Return the unit's ResultType text, or the void default when undeclared."""
-    match = re.search(r"\bResultType\s*=\s*([^;]+);", strip_comments(src))
+    """Return the unit's Result text, or the void default when undeclared."""
+    match = re.search(r"\bResult\s*=\s*([^;]+);", strip_comments(src))
     if not match:
-        return DEFAULT_RESULT_TYPE
+        return DEFAULT_RESULT
     return re.sub(r"\s+", " ", match.group(1).strip())
 
 
@@ -144,7 +144,7 @@ def scan(path: Path) -> tuple[list[str], int]:
         line = src.count("\n", 0, offset) + 1
         if return_ty != declared:
             problems.append(
-                f"{path}:{line}: @spawn {target} returns '{return_ty}' but ResultType is '{declared}'"
+                f"{path}:{line}: @spawn {target} returns '{return_ty}' but ztask_traits.Result is '{declared}'"
             )
     return problems, skipped
 

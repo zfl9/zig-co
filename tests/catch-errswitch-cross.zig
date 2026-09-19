@@ -3,7 +3,7 @@
 // unreachable tail have to survive the resume edge. Expect 100 + 12 = 112.
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 const E = error{ TooBig, TooSmall };

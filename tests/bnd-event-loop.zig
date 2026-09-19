@@ -5,7 +5,7 @@
 // pending run verification).
 const std = @import("std");
 const Ev = union(enum) { tick: u32, stop: void };
-pub const ztask_traits = struct { pub const ResultType = u32; pub const ResumeArg = Ev; };
+pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = Ev; };
 
 z_fn loop() u32 {
     var n: u32 = 0;

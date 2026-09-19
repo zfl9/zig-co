@@ -6,7 +6,7 @@ const std = @import("std");
 // language rule and not a zpass restriction.
 // Hand-computed: maybe(77) returns error.Deep, so the arm runs once and produces 0.
 pub const ztask_traits = struct {
-    pub const ResultType = void;
+    pub const Result = void;
     pub const ResumeArg = struct {};
 };
 

@@ -3,7 +3,7 @@
 
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = error{NotFound}!u32;
+    pub const Result = error{NotFound}!u32;
     pub const ResumeArg = struct {};
 };
 

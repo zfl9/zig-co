@@ -3,7 +3,7 @@ const std = @import("std");
 // a bitcast chain).
 // Expect: the normal 7.
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 const PU = packed union { a: u32, b: f32 };

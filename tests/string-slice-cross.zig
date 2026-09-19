@@ -1,6 +1,6 @@
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = error{ BadA, BadB }!u16;
+    pub const Result = error{ BadA, BadB }!u16;
     pub const ResumeArg = struct {};
 };
 z_fn which(take_first: bool) []const u8 { _ = @yield(); return if (take_first) "alpha" else "beta"; }

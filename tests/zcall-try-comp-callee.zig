@@ -4,7 +4,7 @@ const std = @import("std");
 // a different shape from `catch` (tests/zcall-catch-comp-callee.zig), so both are pinned.
 // Hand-computed: leaf yields then returns 41; comp_child returns 42; root forwards 42.
 pub const ztask_traits = struct {
-    pub const ResultType = anyerror!u32;
+    pub const Result = anyerror!u32;
     pub const ResumeArg = struct {};
 };
 

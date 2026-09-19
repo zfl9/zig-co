@@ -1,6 +1,6 @@
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = ?u32;
+    pub const Result = ?u32;
     pub const ResumeArg = struct {};
 };
 // V72 graduated: a z_fn returns ?u32 -- the true/false tasks return 42/null and the main side

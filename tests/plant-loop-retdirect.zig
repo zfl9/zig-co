@@ -2,7 +2,7 @@
 // ret-splice loop read/write path).
 // Expect: PASS, RUN=0 (resume -> done(7)).
 const std = @import("std");
-pub const ztask_traits = struct { pub const ResultType = u32; pub const ResumeArg = u32; };
+pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = u32; };
 
 z_fn leaf() u32 {
     while (true) {

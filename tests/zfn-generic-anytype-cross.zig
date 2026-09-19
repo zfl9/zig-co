@@ -1,10 +1,10 @@
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = u32;
+    pub const Result = u32;
     pub const ResumeArg = struct {};
 };
 // A z_fn anytype parameter: u32 instance via @spawn, u32+f64 instances via z_call
-// from a call-flavor root (non-root callees are not subject to the ResultType gate).
+// from a call-flavor root (non-root callees are not subject to the Result gate).
 // Coverage: param_anytype instantiation on both the spawn path and the z_call path.
 z_fn f(val: anytype) @TypeOf(val) {
     _ = @yield();

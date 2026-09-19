@@ -1,6 +1,6 @@
 const std = @import("std");
 pub const ztask_traits = struct {
-    pub const ResultType = error{}!u8;
+    pub const Result = error{}!u8;
     pub const ResumeArg = struct {};
 };
 z_fn grade(s: u32) []const u8 { _ = @yield(); return switch (s) { 0...59 => "F", 60...89 => "B", else => "A" }; }
