@@ -610,21 +610,12 @@ const FrameLayout = struct {
         self.stage = rank;
     }
 
-    /// Append a slot holding a comptime value and return the field index it took.
-    fn appendValue(
-        self: *FrameLayout,
-        gpa: std.mem.Allocator,
-        ty: InternPool.Index,
-        value: InternPool.Index,
-    ) !u32 {
-        try self.types.append(gpa, ty);
-        try self.values.append(gpa, value);
-        return @intCast(self.types.items.len - 1);
-    }
-
-    /// Append a slot whose value is only known at runtime.
+    /// Append a slot and return the field index it took. Every slot is a runtime field, so the
+    /// tuple's value list stays `.none` (the frame carries no comptime fields).
     fn appendSlot(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !u32 {
-        return self.appendValue(gpa, ty, .none);
+        try self.types.append(gpa, ty);
+        try self.values.append(gpa, .none);
+        return @intCast(self.types.items.len - 1);
     }
 
     fn appendPc(self: *FrameLayout, gpa: std.mem.Allocator) !void {
