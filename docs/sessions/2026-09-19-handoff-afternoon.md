@@ -13,12 +13,15 @@
 | 3 | `70e57517` | **投递三档阶梯：中间档（栈槽）** ✓ —— 判据 = 站结果的读**全在同一次运行内** ✓ ⇒ 投递槽 = **入口区 `alloc`**（`station_stack` ✓），不再进帧 ✓ | Debug **488/488** ✓ + **ReleaseFast 488/488** ✓；`frame_bytes` **8932→8876** ✓、`actor_insts` **不升** ✓；新钉子 `tests/zcall-result-three-tier.zig` ✓ 三档同时可见 ✓ |
 | 4 | `b1ea062a` | **`ActorRet` 变体序栅栏** ✓（补上**唯一静默洞** ✗）+ 注释按真实契约更正 ✓（原文误称 "synthesized by Sema" ✗） | **实测响过** ✓：临时调换 std 变体 ⇒ `basic` 子集 **10/10** 当场报错 ✓（**Sema 阶段** ✓ 早于 pass ✓），随后还原 ✓ |
 | 5 | `9cf60c27` | **`FrameLayout` 死能力收掉** ✓（`appendValue` 唯一调用者是 `appendSlot` 且恒传 `.none` ✗ ⇒ 帧从无编译期值字段 ✓） | 度量**逐项不变** ✓；动手前扫过该结构体**每个成员** ✓ |
+| 6 | `1790f13f` | **投递三档 tripwire 门** ✓：用例自称三档缺直投 ✗ ⇒ 补 `direct_return` ✓；新门 `check-delivery-ladder.py` ✓ 挂进 `run-reject.sh` ⇒ **六关** ✓ | **门实测会响** ✓（改形状 ⇒ 用例仍通过 ✓、门报 `no station reached direct` ✓）；Debug/ReleaseFast 双绿 ✓ |
+| 7 | （本档同轮 ✓） | **IR 实测判定** ✓ + 发布模式全量 ✓ + ② 延后计划 ✓ | ✗ **证伪**：栈槽**不会**进寄存器 ✓（§下 §1-③ ✓）；ReleaseFast tests **489/489** ✓ reject **42/42 + 六关** ✓ |
 
 ## 2. 水线 ✓（要报数就用这些 ✓）
 
 * `tests/` **489/489 Debug** ✓（488 + 阶梯钉子 ✓）；**阶梯提交另跑 ReleaseFast 488/488** ✓；
   ⚠️ **最近两个提交（`b1ea062a`/`9cf60c27`）只跑了 Debug** ✓（非悬垂/生命周期类 ✓，符合模式频率 ✓）⇒ **里程碑/发布前补一次全量 ReleaseFast** ✓。
-* reject **42/42** ✓ + **五关** ✓（annotation ✓ / guard `gaps=0` ✓ / borrow 0 findings ✓ / ZIR lockstep ✓ / glossary `stale=0` ✓）。
+* reject **42/42** ✓ + **六关** ✓（annotation ✓ / guard `gaps=0` ✓ / borrow 0 findings ✓ / ZIR lockstep ✓ / glossary `stale=0` ✓ / **delivery ladder** ✓）。
+* **ReleaseFast 全量已补 ✓**（加固轮 ✓）：tests **489/489** ✓、reject **42/42 + 六关** ✓ ⇒ **spec §5.1 第 7 条在最新树上成立** ✓。
 * 形状矩阵 **156/156** ✓ `no findings` ✓。
 * 度量（矩阵 156 例 ✓）：`frame_bytes` 合计 **8876** ✓ / 均 **56.9** ✓ / 最大 **112** ✓；`actor_insts` 均 **93.1** ✓；`actor_blocks` 均 **20.8** ✓。
 * 池子 ✓：`tests-bug/` 空 ✓、`tests-probe/` 空 ✓（只剩 README ✓）。
@@ -30,11 +33,12 @@
 * **发行动作口径** ✓：① tag 名按机制**必须是 `0.15.2`** ✓（`build.zig`/`CMakeLists.txt` 都会校验 ✓，不一致直接 `exit(1)`/`SEND_ERROR` ✓）；② 是否发布构建产物 ✓。
 * **版本串已核实可用** ✓（无需改代码 ✓）：发行 = **`0.15.2+ztask`** ✓（`+ztask` 是 semver build metadata ✓ ⇒ 与上游 `0.15.2` 排序等价 ✓）；日常 dev 构建 = `0.15.2+ztask.<源码 sha256>` ✓（`work/build.sh:323` 传 `-Dversion-metadata=$SOURCE_FP` ✓ ⇒ **那个 hash 不是 git hash** ✗ 而是源码指纹 ✓，目的 = 让 stage3 缓存键跟随源码内容 ✓）；两条覆盖通道 ✓ `-Dversion-string=`（原样采用 ✓）/ `-Dversion-metadata=` ✓。
 
-### B. 可选加固 ✓（不阻塞 ✓，建议顺序如下 ✓）
-1. **投递三档的 tripwire 小门** ✓ —— 现状：**删掉栈档，用例不会红** ✗（与直投快路**同一类风险** ✗）；做法 = 带 `--debug-log z_lower` 跑一个专用用例 + 断言 `stack>=1` ✓（可顺带把"直投被走到"也钉上 ✓）。
-2. `value_blocks`（block 结果槽 ✓）是否也走阶梯 ✓（同判据 ✓；收益小 ✓，但可闭掉不对称 ✓）。
-3. **"栈槽可被 LLVM 提升进寄存器"的 IR 实测** ✓ —— 这是当初的主要收益假设 ✓，**未测** ✗（要看 `--verbose-llvm-ir` ✓）。
-4. 发布前补一次**全量 ReleaseFast** ✓（见 §2 ✓）。
+### B. 加固 ✓（**用户 2026-09-19 裁定开工** ✓）
+1. ✓ **已完成（`1790f13f` ✓）**：投递三档 tripwire 门 ✓ —— **删掉栈档现在会红** ✓（曾经不会 ✗）。
+2. ⏸ **② `value_blocks` 同走阶梯 —— 本轮不做 ✓**（预算见底不启源码改动 ✓）；四点计划已写死 ✓ ⇒
+   见 `sessions/2026-09-19-hardening-round.md` §2 ✓；⚠️ 其收益**仅帧字节** ✓（按 ③ 无寄存器收益 ✓）⇒ **优先级低、不阻塞发布** ✓。
+3. ✓ **已完成：IR 实测** ✓ —— ✗ **结论是“不会提升”** ✓（普适论证 ✓：z_fn 必有标记 ⇒ `indirectbr` ⇒ LLVM 不可内联 ✓）⇒ 档位依据**改记为帧字节** ✓。
+4. ✓ **已完成：ReleaseFast 全量** ✓（见 §2 ✓）。
 
 ### C. 已结项 / 已明确不做 ✗（**勿重开** ✓）
 * **C3 原提案**（删单一消费者直投快路 ✗）⇒ **已裁定不做** ✓（那正是设计要保留的省略层 ✓）；改做的**三档阶梯** ✓ **已落地** ✓（§1-3 ✓）。
@@ -46,7 +50,7 @@
 
 * **代码工作：0** ✓ —— 本轮把台账里**最后一个性能项**（三档阶梯 ✓）落地了 ✓。
 * **真实阻塞：1 个口径决定** ✓（tag 名已定死 = `0.15.2` ✓，只剩"打不打 / 发不发产物" ✓）。
-* **建议收尾（非阻塞 ✓）**：§3-B 四项 ✓ —— ① 补"证据完备性"（tripwire ✓）② 补"对称性"（`value_blocks` ✓）③ 补"收益假设"（IR ✓）④ 补"模式覆盖"（ReleaseFast ✓）。
+* **建议收尾（已完成 3/4 ✓）**：§3-B 四项 ⇒ ① 证据完备性（tripwire ✓ 已完 ✓）、③ 收益假设（IR ✓ 已完 ✓ —— **答案是“不能”** ✗）、④ 模式覆盖（ReleaseFast ✓ 已完 ✓）；只剩 ② 对称性（`value_blocks` ✓）**可选、收益仅帧字节** ✓。
 * **出厂判据回顾** ✓（spec §5.1 第 7 条 ✓）：**零拒绝**（窄清单除外 ✓：defer/errdefer 内挂起 ✓ / comptime 内标记 ✓ / 递归 ✓）**＋ Debug/ReleaseFast 行为一致** ✓ ⇒ **现态已满足** ✓。
 
 ## 5. 本轮踩坑与纪律 ✓（省下一轮 ✓）
