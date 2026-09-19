@@ -64,8 +64,13 @@
 * **三档没有测试级 tripwire** ✗：档位只体现在**诊断行**与 `frame_bytes` 上 ✓ —— 若将来有人把栈档删掉 ✓，
   用例**不会红** ✗（与直投快路同类风险 ✓）。现观察点 = `work/log/run-gen-*/metrics.tsv` 的 `frame_bytes` ✓；
   若要真钉子 ✓，建议做成"带 tracer 跑一个专用用例 + 断言 `stack>=1`"的小门 ✓（未做 ✗，属新一轮 ✓）。
-* `value_blocks`（block 结果槽 ✓）与 `yield_slot`（驱动投递 ✓）**仍无条件进帧** ✓ —— 前者语义上与站结果同类 ✓
-  可评估跟进 ✓；后者**必跨挂起** ✓ ⇒ 设计即应进帧 ✓，不动 ✓。
+* `value_blocks`（block 结果槽 ✓）与 `yield_slot`（yield 恢复值槽 ✓）**曾无条件进帧** ✓ —— **两者现均已走本档阶梯** ✓（`block_stack` / `yield_stack` ✓）。
+  **✗ 响亮更正（2026-09-19 ✓）**：本条曾写“**后者**（yield_slot）由**驱动投递** ⇒ **必跨挂起** ⇒ 设计即应进帧” ✗ —— **该断言是错的** ✓。
+  实测（三处代码 ✓）：驱动只把 `@resume` 的参数写进 **`task.state.resuming` 载荷** ✓（`driveActorInner` ✓ `z_lower.zig:2407-2421` ✓）；
+  **写槽的是 actor 自己的 resume head** ✓（`emitYieldResumeHead` ✓ `z_lower.zig:4623` 起 ✓，在 `cont_id` 正后方 ✓：从载荷 `load` ⇒ `store` 进槽 ✓）
+  ⇒ 槽的写者是一条普通的**同一次运行内**指令 ✓ ⇒ 同一判据（`flatCfgMarkerReadsStayInRun` ✓）适用 ✓ ⇒ 已按阶梯落地 ✓。
+  **唯一不可省的是“复制”本身** ✗：载荷会被下一次 resume 覆盖 ✓ ⇒ 跨挂起直读载荷 = 静默错值 ✗。详见
+  `docs/sessions/2026-09-19-yield-slot-ladder-plan.md` ✓（结论 ✓、依据 ✓、施工单 ✓、循环风险面 ✓）。
 * "栈槽可被 LLVM 提升到寄存器" ✓（当初的主要收益假设 ✗）**已测证：不会** ✗（同档 §1-③ ✓）；档位依据改记为**帧字节** ✓。
 
 ## 6. 下一步（若继续）

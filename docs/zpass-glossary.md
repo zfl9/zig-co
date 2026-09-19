@@ -25,8 +25,9 @@
 | body | AIR block/loop/cond 臂等指令体（成员表由 survey 记录） | `CfgSurvey.BodyInfo` |
 | suspend point | z_yield/z_call 挂起点（跨它 def→use 需 spill 或经帧） | `CfgSurvey.YieldSite` |
 | station（站点） | 运行期挂起槽位（编号执行单元；直段常一 site 对一 station；loop-cond 一 site 含 cond＋body 双站；汇入点无 site 记录） | `emitStation` / `plan.cont_label` |
-| station 投递阶梯（三档） | 站结果到消费者的三条路：**直投**（0 槽；唯一消费者且形状可直写）/ **栈槽**（`station_stack`，入口区 `alloc`；判据 = 读全在同一次运行内 ⇒ 不必跨挂起）/ **帧槽**（`station_slot`，跨挂起必须） | `deliveryPtr` / `flatCfgStationReadsStayInRun` |
+| station 投递阶梯（三档） | 站结果到消费者的三条路：**直投**（0 槽；唯一消费者且形状可直写）/ **栈槽**（`station_stack`，入口区 `alloc`；判据 = 读全在同一次运行内 ⇒ 不必跨挂起）/ **帧槽**（`station_slot`，跨挂起必须） | `deliveryPtr` / `flatCfgMarkerReadsStayInRun` |
 | 值容器槽阶梯（两档） | 有值容器（`block`/`loop`/`inline_block`）的槽走同一阶梯：**栈槽**（`block_stack`，判据 = 写者与读者同段；写者 = 投递的 `br` + 投递进该容器的 station，两者都不被 use walk 上报 ⇒ 必须显式找）/ **帧槽**（`block_slot`，跨挂起） | `flatCfgBlockStaysOnStack` / `flatCfgBrNamesContainer` |
+| yield 结果槽阶梯（两档） | `@yield` 恢复值的槽走同一阶梯：**栈槽**（`yield_stack`，入口区 `alloc`；判据 = 该 yield 的读全在同一次运行内）/ **帧槽**（`yield_slot`，跨挂起）。写者 = **actor 自己的 resume head**（驱动只写 `task.state.resuming` 载荷，head 在续点把载荷复制进槽）⇒ 同运行判据成立；**复制不可省** ✗（下一次 resume 会覆盖载荷 ⇒ 跨挂起直读载荷 = 静默错值 ✗） | `emitYieldResumeHead` / `flatCfgMarkerReadsStayInRun` |
 | site | 识别期容器记录（*Of 识别器产物：marker＋args＋child_ty…；sites＝主干容器表，arm_sites＝臂内容器表，loop/switch_site＝容器描述） | `ZSite` 族 |
 | early-exit | 首站单提前退出块（entry 求值 select(cond, done, S_1)） | `earlyRetOf` |
 | carrier（已退役 ✗） | 首次进入一次性写入帧的跨重驱值（旧 comp 装配概念）；实现随死码清理删除 ✗ ⇒ 现行表达 = 帧槽 + dispatch 直跳 resume 段读旧值 | 无（退役 ✓） |
@@ -104,6 +105,8 @@
 | segs / segs_1 | segments / segments_1 | 段表缩写 |
 | plant-1b* / 5a-gate 等 | plant-* / arm-* | 诊断段名前缀 |
 | F12 / t7b2b / l2b-r-done | （删除）live-fetch 纪律 / 探针实名 | 修订号 / 测试代号 |
+| flatCfgStationReadsStayInRun | flatCfgMarkerReadsStayInRun | 判据被 yield 结果槽复用（2026-09-19 改名） |
+| BlockSlotPtr | SlotPtr | 栈/帧槽指针 + 是否需 append；被 yield 槽复用（2026-09-19 改名） |
 | z_blockaddr | z_labeladdr | 取标定地址原语 |
 | ResultType | Result | 任务结果声明（`ztask_traits`，2026-09-19 更名） |
 | resume_mat | ZYieldMat / mat | 物化表 |

@@ -341,7 +341,7 @@ B4 正是这条口径的风险面 ✓。
    详见 `docs/sessions/2026-09-19-overnight-delivery-census.md` ✓（含：`seg_of` 语义坑 ✗、健全性三条论证 ✓、落地草图 4 触点 ✓）。
    **不阻塞出厂** ✓；**本轮未动实现** ✗（按上下文预算法 ✓ —— 它要改投递核心 ✓，留新会话专门做 ✓）。
    **✅ 已落地（2026-09-19 ✓，用户裁定后当日实施 ✓）**：第二档已实现并进主干 ✓ ——
-   * **机制** ✓：`flatCfgStationReadsStayInRun` 判“读是否全在同一次运行内” ✓ ⇒ 是者用**入口区 `alloc`** 作投递槽 ✓
+   * **机制** ✓：`flatCfgMarkerReadsStayInRun` ✓（旧名 `flatCfgStationReadsStayInRun`，2026-09-19 因 yield 复用而改名 ✓）判“读是否全在同一次运行内” ✓ ⇒ 是者用**入口区 `alloc`** 作投递槽 ✓
      （`station_stack` ✓；入口区支配每个 continuation ✓，重驱 = 全新调用 ⇒ 指针总是当次的 ✓）；否则仍走**帧 `locals`** ✓。
    * **度量 ✓**（矩阵 156 例 ✓）：`frame_bytes` 合计 **8932 → 8876** ✓、均 **57.3 → 56.9** ✓；
      `actor_insts` 均 **93.1 不变** ✓、`actor_blocks` **20.8 不变** ✓（`field_ptr` → `alloc` ⇒ 指令数不增 ✓）。
@@ -356,6 +356,17 @@ B4 正是这条口径的风险面 ✓。
      **8876 → 8604** ✓（均 56.9 → **55.2** ✓）而 `actor_insts` **93.1 → 92.6** ✓（更少指令 ✓）、最大帧 **112** 不变 ✓ ⇒ **−272 B / 156 例** ✓。
      观察点 = `work/log/run-gen-*/metrics.tsv` 的 `frame_bytes` ✓。详见
      `docs/sessions/2026-09-19-delivery-ladder-landing.md` ✓（含两个踩坑 ✓）。**出厂阻塞解除 ✓**。
+   * **yield 恢复值槽也走同一阶梯（2026-09-19 ✓）**：`flatCfgMarkerReadsStayInRun` ✓ 判据 = 该 yield 的读全在同一次运行内 ✓
+     ⇒ 是者 `yield_stack`（入口区 `alloc` ✓），否则 `yield_slot`（帧 ✓）。**写者是 actor 自己的 resume head** ✓
+     （`emitYieldResumeHead` ✓：驱动只把 `@resume` 的参数写进 `task.state.resuming` 载荷 ✓，head 在续点 `load` ⇒ `store` 进槽 ✓）
+     ⇒ 同运行判据成立 ✓；**复制不可省** ✗（下一次 resume 覆盖载荷 ⇒ 跨挂起直读载荷 = 静默错值 ✗）。
+     **✗ 响亮更正**：本档曾写“`yield_slot`（驱动投递）⇒ **必跨挂起** ⇒ 设计即应进帧” ✗ —— **是错的** ✓（详见
+     `docs/sessions/2026-09-19-delivery-ladder-landing.md` §5 ✓ 与 `sessions/2026-09-19-yield-slot-ladder-plan.md` ✓）。
+     实测 ✓：`tests/yield-slot-ladder.zig` ⇒ yield **stack=4 frame=2** ✓、station **stack=1 frame=1** ✓、`declines=0` ✓；
+     新诊断行 `flat cfg yield slot: stack=… frame=… stack_bytes=… frame_bytes=…` ✓；第六关扩为**三 pin** ✓。
+     **循环风险面已钉** ✓（用户点名 ✓）：`@yield` 在循环内同迭代读写 ⇒ **栈** ✓（head 每驱重存 ✓）、
+     读跨同迭代内第二个 yield ⇒ **帧** ✓；`z_call` 循环内跨第二个站 ⇒ **帧** ✓（栈会让读者读到**后一驱**的字 ✗）；
+     loop-carried 局部（prev/i）仍留帧 ✓（`alloc promotion: stack_resident=0` ✓）。
 
 ### 17.3 已结 / 已裁定（**本节修正上轮记录** ✗⇒✓）
 

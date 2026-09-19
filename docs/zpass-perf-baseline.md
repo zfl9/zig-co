@@ -11,7 +11,7 @@
 | 仪器 | 语料 | 量什么 | 复现命令（单入口 ✓） |
 |---|---|---|---|
 | `work/tools/gen-shape-matrix.py metrics` | **156 形状矩阵**（`tests-gen/` ✓ 生成器产物 ✓） | 每例：`frame_bytes`（= 最后一次 `@ztask.spawn_alloc` 的第 1 个 `i64` ✓）、`alloc_align`（第 2 个 `i64` ✓）、`actor_insts` / `actor_blocks`（该例所有 actor 函数之和 ✓，**排除** `*.main` 驱动 ✓） | `python3 work/tools/gen-shape-matrix.py metrics` ✓（自带跑引擎 ✓，输出表格 ✓，落 `work/log/run-gen-*/metrics.tsv` ✓） |
-| `work/tools/frame-bytes-census.py` | **全量 `tests/` 语料**（490 例 ✓） | 每帧逐组分解：`pc` / `params` / `locals` / `spills` / `child` / 尾部 padding ✓ | `ZIG_CO_ZFLAGS="--debug-log z_lower" ./work/run-tests.sh` ✓ ⇒ `python3 work/tools/frame-bytes-census.py` ✓ |
+| `work/tools/frame-bytes-census.py` | **全量 `tests/` 语料**（491 例 ✓） | 每帧逐组分解：`pc` / `params` / `locals` / `spills` / `child` / 尾部 padding ✓ | `ZIG_CO_ZFLAGS="--debug-log z_lower" ./work/run-tests.sh` ✓ ⇒ `python3 work/tools/frame-bytes-census.py` ✓ |
 
 * **IR 阶段口径 ✓（易错 ✗）**：矩阵仪器的指令数取自 `--verbose-llvm-ir` ✓ = **优化前** IR ✓（= **本 pass 的产物** ✓，与 LLVM 版本无关 ✓ ⇒ 才适合当基线 ✓）。
   ✗ **不可**用 `-femit-llvm-ir`（= 优化**后** ✓，`.post_ir_path` ✓）= LLVM 版本相关 ✗，同一份 AIR 会给出不同数字 ✓。
@@ -42,6 +42,13 @@
   `methodchain-wrap-cross` 120 ✓、`hashmap-param-cross` 112 ✓、`fmt-bufprint-cross` 96 ✓、
   `alloc-free-cross` 96 ✓、`slice-fill-cross-suspend` 88 ✓、`stress-bigframe-manylocals` 72 ✓。
 
+### 2.3 yield 恢复值槽阶梯 ✓（2026-09-19 ✓，`run-tests-0919-155728` ✓）
+
+* **156 矩阵：0 变化** ✗（`frame_bytes` 仍 **8604** ✓）—— 形状生成器**不用有值 `@yield`** ✓ ⇒ 矩阵测不到这档 ✓（= 仪器盲区 ✓，已记 §4 ✓）。
+* **语料（491 例 / 878 帧 ✓）**：新诊断行 `flat cfg yield slot:` 合计 ✓ —— 有值 `@yield` 共 **40** 个 ✓ ⇒ **36 走栈槽（152 B 离开帧 ✓）**、**4 走帧槽（16 B ✓）** ✓。
+  ⇒ 该档收益**小** ✓（语料层面 ≈0.17 B/帧 ✓），价值在**规则不再有特例** ✓（旧行为 = 全部无条件 `frame.appendLocal` ✗，见
+  `docs/sessions/2026-09-19-yield-slot-ladder-plan.md` §7 ✓）。
+
 ---
 
 ## 3. 历史 ✓（每次动帧版式/投递必须在此追加一行 ✓）
@@ -51,6 +58,7 @@
 | 改名基线（阶梯前 ✓） | 8932 | 57.3 | 93.1 | 20.8 | — |
 | `70e57517` 站结果三档 ✓ | 8876 | 56.9 | 93.1 | 20.8 | −56 B ✓（指令不增 ✓） |
 | `5f77662e` 值容器槽两档 ✓ | **8604** | **55.2** | **92.6** | 20.8 | **−272 B** ✓（且指令 −0.5 ✓） |
+| `324de45a` yield 恢复值槽两档 ✓ | **8604**（矩阵不变 ✗） | 55.2 | 92.6 | 20.8 | 矩阵 **Δ0** ✓；语料 **−152 B** ✓（40 有值 yield ⇒ 36 走栈 ✓，§2.3 ✓） |
 
 ⇒ 合计 **−328 B / 156 例** ✓（**−3.7%** ✓）；指令数**下降** ✓（容器不再需要帧 `field_ptr` ✓）。
 
@@ -62,3 +70,4 @@
 * **不含** wall-clock / 二进制尺寸 ✗（未测 ✓）；`actor_insts` 是**静态计数** ✓ 不是执行成本 ✓。
 * 直投/栈槽/帧槽三档的收益 = **帧字节** ✓，**不是寄存器** ✗（已由优化后 IR 实测证伪 ✓，见 `sessions/2026-09-19-hardening-round.md` §1-③ ✓）。
 * 均帧跨语料不可比 ✓（§2.1 55.15 ✗ vs §2.2 15.9 ✓）；引用数字时必须写清**仪器 + 语料 + 提交** ✓。
+* **仪器盲区** ✗：156 矩阵的形状生成器**不使用**有值 `@yield` ✓ ⇒ yield 恢复值槽那档在矩阵上**恒 0 影响** ✗ ⇒ 该档只能用语料行（§2.3 ✓）度量 ✓。

@@ -66,3 +66,10 @@
 4. **长 `edit` 锚点易因一字之差失配** ✗（我连错两次 ✓）⇒ 先用 `repr` 核对或**改短锚点** ✓；另有一次误把 old/new 写成同一串（自反编辑 ✗）⇒ 改完必须 `sed`/`git diff` 复核 ✓。
 5. **门的"历史名"有自带放行机制** ✓（`check-glossary-anchors.py` 的 `DEFAULT_ALLOW` ✓，与 `ztask_meta` 并列 ✓）⇒ **别改门迁就** ✗。
 6. 提交信息笔误（`zi[t]task_traits` ✗）⇒ 未推送前 `--amend` ✓；**长任务一次只做一种** ✓、**判成败只认脚本自身摘要** ✓。
+
+## 6. 新增：yield 恢复值槽走阶梯 ✓（2026-09-19 深夜 ✓）
+
+* 用户质疑“`yield_slot` 为何无条件进帧” ✓ ⇒ **用户是对的 ✓、我文档里的断言错了 ✗**（实测更正已写入 `sessions/2026-09-19-delivery-ladder-landing.md` §5 ✓）。
+* 落地 ✓：`yield_stack` 栈档 + `flatCfgMarkerReadsStayInRun`（旧名 `flatCfgStationReadsStayInRun` ✓）+ `SlotPtr` ✓；新钉子 `tests/yield-slot-ladder.zig` ✓；第六关扩为**三 pin** ✓；新诊断行 `flat cfg yield slot:` ✓。
+* 水线 ✓：Debug / ReleaseFast 语料均 **491/491** ✓、reject **42/42 + 六关** ✓、单测 **57/57** ✓；ROI = 语料 **−152 B** ✓（40 有值 yield ⇒ 36 走栈 ✓；矩阵 0 影响 ✗ = 仪器盲区 ✓）。
+* 详细交接 ⇒ `docs/sessions/2026-09-19-yield-slot-ladder-plan.md` ✓（§4 循环风险面 ✓ / §7 落地结果 ✓）。

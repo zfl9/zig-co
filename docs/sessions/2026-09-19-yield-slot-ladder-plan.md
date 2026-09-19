@@ -1,6 +1,6 @@
 # 2026-09-19 深夜接力卡：`@yield` 结果槽走阶梯（查证已毕，施工待启）
 
-> 状态 ✓：**已查证 ✓、未施工 ✗**。用户指示 ✓：“压缩后你先研究代码，然后开始实施” ✓。
+> 状态 ✓：**已查证 ✓、已落地 ✓**（2026-09-19 ✓；落地结果见 §7 ✓）。用户指示 ✓：“压缩后你先研究代码，然后开始实施” ✓。
 > 触发 ✓：用户质疑我为文档写的断言「`yield_slot`（驱动投递）⇒ **必跨挂起** ⇒ 设计即应进帧 ✓」⸺ 结论：**用户是对的 ✓，我错了 ✗**。
 
 ---
@@ -55,3 +55,21 @@
 * 本轮已完成并推送 ✓：`b6cca24a`（文档刷新 ✓）→ `aca40ca2`（性能基线记档 ✓）→ `4368ff6b`（单测首片 ✓）→ `88a9b56b`（ReleaseFast 最终树 ✓）→ `65ecae9e`（README 重写 ✓）。
 * 未决（用户"暂不急" ✓）：发布口径 = tag `0.15.2` ✓ + 是否发产物 ✓。
 * 关键位置 ✓：`yield_slot_req` `:5690` ✓ / `yield_slot` map `:5692` ✓ / 版式 `:5903` ✓ / 发射 `:6167` ✓ / head `:4614` ✓ / 判据 `:4010` ✓ / 容器档可抄的样板 = `block_stack` ✓（版式 `:5892-5898` ✓、发射 `:6168` ✓、`blockPtr` ✓）。
+
+---
+
+## 7. 落地结果 ✓（2026-09-19 ✓）
+
+### 7.1 与施工单的差异 ✓
+
+1. **判据原样复用 ✓ 但改名** ✓：`flatCfgStationReadsStayInRun` ⇒ **`flatCfgMarkerReadsStayInRun`** ✓（marker-agnostic 是真事实 ✓，名字不再说谎 ✓；旧名进术语表「旧名桥接」✓）；同轮 `BlockSlotPtr` ⇒ **`SlotPtr`** ✓（两档槽共用 ✓）。
+2. **✗ 用户点名的“站参数隐形读”对 yield 不可能** ✓：Sema 硬规则 **`z_fn cannot mix z_call and @yield`** ✓（`tests-reject/rej-mix-yield-zcall.zig` ✓）⇒ `site_of`（站）与 `yield_slot_req`（yield）**永不同帧** ✓ ⇒ 无需加站参数扫描 ✓（另证实：`flatCfgRegisterValue(.z_yield) == false` ✓ ⇒ yield 标记**不进 spill 计划** ✓ ⇒ 无双重存储 ✓）。
+3. **一个真踩坑 ✗（第一版直接拒绝 ✓）**：`.z_yield` 处的存在性检查原为 `self.yield_slot.get(inst) == null` ✗ ⇒ 栈档不进 `yield_slot` ⇒ 误报 `flat cfg decline step=body-walk-yield-value` ✗ ⇒ 探针当场红 ✓；改为 `has_slot = yield_slot.contains or yield_stack.contains` ✓。
+4. **不省复制** ✓（写进了 head 的文档注释 ✓）：下一次 resume 覆盖载荷 ✓ ⇒ 跨挂起直读载荷 = **静默错值** ✗。
+
+### 7.2 实测 ✓
+
+* **循环风险面**（用户点名 ✓）：新钉子 `tests/yield-slot-ladder.zig` ✓ —— `@yield` 循环内同迭代读写 ⇒ **栈** ✓（head 每驱重存 ✓）、跨同迭代第二个 yield ⇒ **帧** ✓；`z_call` 循环内跨第二个站 ⇒ **帧** ✓；loop-carried local（`prev`/`i`）仍留帧 ✓（`alloc promotion: stack_resident=0` ✓）。
+* **水线** ✓：单测 **57/57** ✓；Debug 语料 **491/491** ✓（490 + 新钉 ✓）**且 ReleaseFast 语料 491/491** ✓；reject **42/42** ✓（Debug + ReleaseFast 两模式 ✓）；六关 ✓（**第六关扩为三 pin** ✓：`zcall-result-three-tier: direct=1 stack=2 frame=1` ✓ / `value-block-slot-ladder: stack=1 frame=1` ✓ / `yield-slot-ladder: yield stack=4 frame=2` ✓ + station stack=1 frame=1 ✓）；`flat cfg decline` **0** ✓；术语表 `anchors=77 stale=0` ✓（含 2 条桥接 ✓）。
+* **ROI**（诚实 ✓）：**156 矩阵 0 变化** ✗（`frame_total=8604` ✓ 不变 —— 生成器形状不含**有值** `@yield` ✓）；语料侧新诊断行合计 ✓：**878 帧 / 40 个有值 yield ⇒ 36 走栈（152 B 离开帧 ✓）、4 走帧（16 B ✓）** ✓ ⇒ 收益小 ✓，但**规则不再有特例** ✓（旧行为 = 全部无条件进帧 ✗）。
+* **新诊断行** ✓：`flat cfg yield slot: stack={d} frame={d} stack_bytes={d} frame_bytes={d}` ✓。

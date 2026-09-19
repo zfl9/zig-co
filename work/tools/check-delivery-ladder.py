@@ -1,26 +1,29 @@
 #!/usr/bin/env python3
-"""Check that the delivery tiers stay reachable, for station results and for container slots.
+"""Check that the delivery tiers stay reachable, for station results, container slots and yield values.
 
 The emitter picks one of three tiers per station result: the value passes straight through when the
 consumer is the single delivery shape, it is held in an entry-block slot when every read stays inside
 the run that produces it, and it goes into the frame only when a read crosses a suspension. A value
-container's slot takes the same ladder, with the container's own writes and reads deciding. The tiers
-are an optimization, so losing one is not a compile error: deleting the stack tier moves its slots
-back into the frame, the byte census merely reports the growth, and every other check stays green
-while the middle of the ladder quietly stops existing. Which tier a program reached is only visible in
-a run, so this gate reads the census the lowering prints and fails when a tier reports no slot.
+container's slot takes the same ladder, with the container's own writes and reads deciding, and so does
+a yield's resume value, whose slot the resume head fills in the run that resumes past the yield. The
+tiers are an optimization, so losing one is not a compile error: deleting the stack tier moves its slots
+back into the frame, the byte census merely reports the growth, and every other check stays green while
+the middle of the ladder quietly stops existing. Which tier a program reached is only visible in a run,
+so this gate reads the census the lowering prints and fails when a tier reports no slot.
 
-Two pins carry it, one per ladder, and both run in a single engine invocation because the keyword
-filter matches either name: `tests/zcall-result-three-tier.zig` claims all three station tiers and
-`tests/value-block-slot-ladder.zig` claims both container tiers. The census is summed over the actors
-of each case, and the per-actor split is not asserted: a refactor may move a slot between actors as
-long as every tier is still reached somewhere in the case.
+Three pins carry it, one per ladder, and all run in a single engine invocation because the keyword
+filter matches any of the names: `tests/zcall-result-three-tier.zig` claims all three station tiers,
+`tests/value-block-slot-ladder.zig` claims both container tiers, and `tests/yield-slot-ladder.zig` claims
+both yield tiers together with the loop shapes that make the tier decision dangerous (a value written
+and read inside one iteration is safe, a read that crosses the iteration's second yield is not). The
+census is summed over the actors of each case, and the per-actor split is not asserted: a refactor may
+move a slot between actors as long as every tier is still reached somewhere in the case.
 
 Blind spots, by construction:
   * the gate proves a tier is reachable, not that it is chosen whenever it applies, so a rule that
     kept one slot on the stack tier while sending every other one to the frame would pass;
-  * it is tied to two cases, so a change that makes either case reach its tiers from different actors
-    is reported even when both ladders are intact;
+  * it is tied to three cases, so a change that makes any case reach its tiers from different actors
+    is reported even when all the ladders are intact;
   * the census lines themselves are trusted, so a tier whose counting is wrong in both directions
     reads as present.
 
@@ -34,20 +37,22 @@ import subprocess
 import sys
 from pathlib import Path
 
-# The engine OR-matches keywords, so both pins run in one invocation and share one log root.
-CASES = ("zcall-result-three-tier", "value-block-slot-ladder")
+# The engine OR-matches keywords, so all pins run in one invocation and share one log root.
+CASES = ("zcall-result-three-tier", "value-block-slot-ladder", "yield-slot-ladder")
 RUN_ROOT = "work/log/gate-delivery-ladder"
 STATION_TIERS = ("direct", "stack", "frame")
 BLOCK_TIERS = ("stack", "frame")
+YIELD_TIERS = ("stack", "frame")
 STATION_CENSUS = re.compile(
     r"flat cfg station delivery: direct=(\d+) stack=(\d+) frame=(\d+)"
     r" stack_bytes=(\d+) frame_bytes=(\d+)"
 )
 BLOCK_CENSUS = re.compile(r"flat cfg value block slot: stack=(\d+) frame=(\d+)")
+YIELD_CENSUS = re.compile(r"flat cfg yield slot: stack=(\d+) frame=(\d+)")
 
 
 def run_pins() -> Path:
-    """Run both pins with the census enabled in a private log root, and return that run's directory."""
+    """Run every pin with the census enabled in a private log root, and return that run's directory."""
     flags = os.environ.get("ZIG_CO_ZFLAGS", "")
     env = dict(
         os.environ,
@@ -89,6 +94,7 @@ def main() -> int:
     for case, pattern, names in (
         (CASES[0], STATION_CENSUS, STATION_TIERS),
         (CASES[1], BLOCK_CENSUS, BLOCK_TIERS),
+        (CASES[2], YIELD_CENSUS, YIELD_TIERS),
     ):
         totals = census_totals(run_dir / f"t_{case}.c.log", pattern, len(names))
         summary = " ".join(f"{name}={count}" for name, count in zip(names, totals))
