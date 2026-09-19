@@ -46,8 +46,8 @@
 | entry（原 R0） | 首入口：pc=0 经 dispatch 直达的第一个站 | `routeTopInst` 注释 |
 | resume 1..N（原 R1..RN） | 挂起点恢复站；每站 = resume head（label + 重派生）+ call | `emitStation` |
 | resume head（原 R-head） | 恢复站头部：label + child 指针/值重派生（setup 值不支配重入） | `emitStation` / `emitYieldResumeHead` |
-| dispatch（派发） | entry 的 [pc load, intcast, add, z_indirectbr] 动态分派；**无跳表**——pc 是相对偏移（见下条），目标集合由 `dispatch_ids` 静态穷举；函数内除 entry 外**全静态** `z_br`/`z_condbr` | `appendZIndirectBr` 调用点 |
-| pc | 帧首槽（`u32`）：**相对偏移**——挂起点写 `trunc(labeladdr(R) − labeladdr(0))` 到该槽，entry 读回后 `base + pc` 再 `indirectbr`（基址 + 偏移的计算 goto；误作“跳表”时以本行为准） | `FrameLayout` 0 号槽 / `appendZLabelAddr` / `appendZIndirectBr` |
+| dispatch（派发） | entry 的 [pc load, switch] 动态分派：pc 是**稠密序号**（见下条），case 值 = 0..N−1、case 体是一跳到对应恢复点的 `z_br`；**不取 blockaddress、不含 indirectbr**（这两样正是 LLVM 的 never-inline 理由 ✓ 故派发形状直接决定 actor 能不能被内联）；LLVM 自己可能把稠密 switch 降成 rodata 跳表 ✓ 不影响可内联性 ✓ 函数内除 entry 外**全静态** `z_br`/`z_condbr` | `appendZSwitchBr` 调用点 |
+| pc | 帧首槽（`u32`）：**稠密序号** —— 0 = 入口 ✓ k+1 = `site_rank` 里第 k 个挂起点；挂起点写**常量**（一条 store ✓ 旧为 labeladdr/sub/trunc/store 四条），entry 读回后用 **switch** 派发（既不是地址、也不是跳表条目） | `z_frame_field_pc` / `site_rank` / `resumePcRef` / `appendZSwitchBr` |
 | dispatch_ids（原 ids） | 派发表 = [0, resume 1..N, yield, done]（indirectbr 显式目标集） | `flatCfgEmitPlan` 表装配 |
 | setup 段 / S_k | 每站首次进入段（S = setup；S_pre_j/S_1 等为表内标签） | comp 装配注释 |
 | mat（物化） | 跨挂起值出处物化（materialize）；值 → 帧槽 → 重入点 loads 的映射 | `FlatCfgEmitter.yield_slot` |
@@ -105,6 +105,8 @@
 | segs / segs_1 | segments / segments_1 | 段表缩写 |
 | plant-1b* / 5a-gate 等 | plant-* / arm-* | 诊断段名前缀 |
 | F12 / t7b2b / l2b-r-done | （删除）live-fetch 纪律 / 探针实名 | 修订号 / 测试代号 |
+| appendZIndirectBr | appendZSwitchBr | 派发合成：计算地址 + 间接跳转 → 稠密序号 switch（2026-09-19） |
+| appendZLabelAddr | （退役） | pc 不再存地址 ⇒ 取标定地址原语退出 lowering；AIR tag z_labeladdr 仍在词汇表里，只是不再被 pass 发射 |
 | flatCfgStationReadsStayInRun | flatCfgMarkerReadsStayInRun | 判据被 yield 结果槽复用（2026-09-19 改名） |
 | yield_stack | yield_direct | yield 结果槽栈档退役：同运行档改为直读载荷，不占槽也不复制（2026-09-19） |
 | BlockSlotPtr | SlotPtr | 栈/帧槽指针 + 是否需 append；被 yield 槽复用（2026-09-19 改名） |

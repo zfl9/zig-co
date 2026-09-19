@@ -451,9 +451,7 @@ fn actorFieldRef(pt: Zcu.PerThread, actor_ty: Type, field: u32) !Air.Inst.Ref {
 /// (call it first - it doubles as the gate).
 const BaseRefs = struct {
     u32_ty: Type,
-    usize_ty: Type,
     u32_ref: Air.Inst.Ref,
-    usize_ref: Air.Inst.Ref,
     zero_u32: Air.Inst.Ref,
     u32_ptr_ref: Air.Inst.Ref,
     yielded_ref: Air.Inst.Ref,
@@ -466,14 +464,11 @@ const BaseRefs = struct {
 
     fn derive(pt: Zcu.PerThread, actor_ty: Type) Zcu.SemaError!BaseRefs {
         const u32_ty = Type.fromInterned(.u32_type);
-        const usize_ty = Type.fromInterned(.usize_type);
         const anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type });
         const opt_anyopaque_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
         return .{
             .u32_ty = u32_ty,
-            .usize_ty = usize_ty,
             .u32_ref = Air.internedToRef(u32_ty.toIntern()),
-            .usize_ref = Air.internedToRef(usize_ty.toIntern()),
             .zero_u32 = Air.internedToRef((try pt.intValue(u32_ty, 0)).toIntern()),
             .u32_ptr_ref = Air.internedToRef((try naturalPtrType(pt, u32_ty)).toIntern()),
             .yielded_ref = try actorFieldRef(pt, actor_ty, z_actor_yielded),
@@ -748,15 +743,14 @@ test "frame layout accepts a repeated rank and refuses to move backwards" {
     try std.testing.expectEqual(@as(u8, 3), layout.stage);
 }
 
-/// Frame access material shared by every body kind: the cast frame pointer, the program
-/// counter slot pointer and the dispatch base address. Synthesis only; placement in the
-/// emitted body stays with the caller (the leaf assembles the parts after the entry label,
-/// the compositor paths append them at the body head), because the shape-driven rewrites
-/// around them interleave with their own body's decisions.
+/// Frame access material shared by every body kind: the cast frame pointer and the program
+/// counter slot pointer. Synthesis only; placement in the emitted body stays with the caller
+/// (the leaf assembles the parts after the entry label, the compositor paths append them at the
+/// body head), because the shape-driven rewrites around them interleave with their own body's
+/// decisions.
 const FrameAccess = struct {
     casted_idx: Air.Inst.Index,
     pc_ptr_idx: Air.Inst.Index,
-    base_idx: Air.Inst.Index,
 };
 
 fn emitFrameAccess(
@@ -764,12 +758,10 @@ fn emitFrameAccess(
     frame_ptr_ref: Air.Inst.Ref,
     frame_arg_ref: Air.Inst.Ref,
     u32_ptr_ref: Air.Inst.Ref,
-    usize_ref: Air.Inst.Ref,
 ) Zcu.SemaError!FrameAccess {
     const casted_idx = try writer.appendBitcast(frame_ptr_ref, frame_arg_ref);
     const pc_ptr_idx = try writer.appendFieldPtr(u32_ptr_ref, casted_idx.toRef(), z_frame_field_pc);
-    const base_idx = try writer.appendZLabelAddr(0, usize_ref);
-    return .{ .casted_idx = casted_idx, .pc_ptr_idx = pc_ptr_idx, .base_idx = base_idx };
+    return .{ .casted_idx = casted_idx, .pc_ptr_idx = pc_ptr_idx };
 }
 
 /// One frame parameter load: the slot pointer plus the load, the unit both the leaf and the
@@ -817,35 +809,22 @@ fn emitResultPointer(
     return .{ .ref = result_ptr_cast.toRef(), .insts = .{ optional_value, result_ptr_cast } };
 }
 
-/// Entry dispatch material: load the program counter, widen it, compute the resume address
-/// and dispatch through the indirect branch table. The label that follows the dispatch is
-/// the caller's (first entry lands on label 0); arm shapes derive a fresh counter pointer
-/// and pass it here instead of the prologue one.
+/// Entry dispatch material: load the program counter and switch on it. The label that follows
+/// the dispatch is the caller's (first entry lands on label 0).
 const EntryDispatch = struct {
     pc_idx: Air.Inst.Index,
-    pc_wide_idx: Air.Inst.Index,
-    jump_target_idx: Air.Inst.Index,
     dispatch_idx: Air.Inst.Index,
 };
 
 fn emitEntryDispatch(
     writer: *LowerWriter,
     pc_ptr_ref: Air.Inst.Ref,
-    base_ref: Air.Inst.Ref,
     u32_ref: Air.Inst.Ref,
-    usize_ref: Air.Inst.Ref,
-    dispatch_ids: []const u32,
+    target_ids: []const u32,
 ) Zcu.SemaError!EntryDispatch {
     const pc_idx = try writer.appendLoad(u32_ref, pc_ptr_ref);
-    const pc_wide_idx = try writer.appendIntcast(usize_ref, pc_idx.toRef());
-    const jump_target_idx = try writer.appendAdd(base_ref, pc_wide_idx.toRef());
-    const dispatch_idx = try writer.appendZIndirectBr(jump_target_idx.toRef(), dispatch_ids);
-    return .{
-        .pc_idx = pc_idx,
-        .pc_wide_idx = pc_wide_idx,
-        .jump_target_idx = jump_target_idx,
-        .dispatch_idx = dispatch_idx,
-    };
+    const dispatch_idx = try writer.appendZSwitchBr(pc_idx.toRef(), target_ids);
+    return .{ .pc_idx = pc_idx, .dispatch_idx = dispatch_idx };
 }
 
 /// Census markers and register at the end of analyzeFnBodyInner; straight-line leaf rewrite.
@@ -3432,14 +3411,66 @@ const LowerWriter = struct {
         } } });
     }
 
-    fn appendZLabelAddr(
+    /// The extra items of a switch case header, in field order. The struct has no guaranteed
+    /// in-memory layout, so the fields are widened one at a time instead of reinterpreted.
+    fn caseExtraItems(case: Air.SwitchBr.Case) [@typeInfo(Air.SwitchBr.Case).@"struct".fields.len]u32 {
+        const fields = @typeInfo(Air.SwitchBr.Case).@"struct".fields;
+        var items: [fields.len]u32 = undefined;
+        inline for (fields, 0..) |field, index| items[index] = @field(case, field.name);
+        return items;
+    }
+
+    // z-pass: entry dispatch. The pc holds a dense index over the continuation table, so the
+    // dispatch is a switch whose cases are consecutive constants, each one jumping to its
+    // continuation. Nothing here takes a block address or an indirect branch, which is what keeps
+    // an actor inlinable: LLVM counts both as never-inline patterns. Iron rule: every
+    // statically-known target takes z_br / z_condbr; the switch is the only dynamic form.
+    fn appendZSwitchBr(
         writer: *LowerWriter,
-        id: u32,
-        usize_ref: Air.Inst.Ref,
+        operand: Air.Inst.Ref,
+        target_ids: []const u32,
     ) Zcu.SemaError!Air.Inst.Index {
-        const payload = try writer.sema.addExtra(Air.ZLabelAddr{ .id = id });
-        return writer.appendInstIndex(.{ .tag = .z_labeladdr, .data = .{ .ty_pl = .{
-            .ty = usize_ref, .payload = payload,
+        const sema = writer.sema;
+        const u32_ty = Type.fromInterned(.u32_type);
+        // The out-of-range road is unreachable: the pass is the only writer of the pc, it stores
+        // zero for the entry and a rank one past a site for a resume, so every load is a listed
+        // case. Claiming that is what lets the optimizer bound the pc instead of treating it as
+        // an address that came from anywhere.
+        const out_of_range = try writer.appendInstIndex(.{ .tag = .unreach, .data = .{ .no_op = {} } });
+        // Every case jump is created first: emitting one appends its own payload to `air_extra`,
+        // and a growing append inside the stretch below would land in the middle of this switch's
+        // cases (conventions 7.1: reserve once, then write with `Assume` calls only).
+        const case_jumps = try sema.gpa.alloc(Air.Inst.Index, target_ids.len);
+        defer sema.gpa.free(case_jumps);
+        for (target_ids, 0..) |target_id, index| case_jumps[index] = try writer.appendZBr(target_id);
+
+        const case_items = caseExtraItems(.{ .items_len = 1, .ranges_len = 0, .body_len = 1 });
+        const hint_bags = (target_ids.len + 1 + 9) / 10;
+        const case_words = case_items.len + 2; // the case header, its value and its jumping body
+        const payload_words = @typeInfo(Air.SwitchBr).@"struct".fields.len +
+            hint_bags + target_ids.len * case_words + 1; // the trailing out-of-range body
+        const first_word = sema.air_extra.items.len;
+        try sema.air_extra.ensureUnusedCapacity(sema.gpa, payload_words);
+        const payload = sema.addExtraAssumeCapacity(Air.SwitchBr{
+            .cases_len = @intCast(target_ids.len),
+            .else_body_len = 1,
+        });
+        // The pass emits no branch hints, so the bags are zero filled.
+        sema.air_extra.appendNTimesAssumeCapacity(0, hint_bags);
+        for (target_ids, 0..) |_, index| {
+            const case_value = Air.internedToRef((try sema.pt.intValue(u32_ty, @as(u32, @intCast(index)))).toIntern());
+            sema.air_extra.appendSliceAssumeCapacity(&case_items);
+            sema.air_extra.appendAssumeCapacity(@intFromEnum(case_value));
+            sema.air_extra.appendAssumeCapacity(@intFromEnum(case_jumps[index]));
+        }
+        sema.air_extra.appendAssumeCapacity(@intFromEnum(out_of_range));
+        // A payload is read back as consecutive words, so a gap in the middle of one is worse than
+        // a wrong value: it silently hands the reader whatever the other writer parked there. The
+        // existing nets check capacity and trailing bounds, neither of which sees a gap, so the
+        // stretch is measured here instead.
+        std.debug.assert(sema.air_extra.items.len == first_word + payload_words);
+        return writer.appendInstIndex(.{ .tag = .switch_br, .data = .{ .pl_op = .{
+            .operand = operand, .payload = payload,
         } } });
     }
 
@@ -3463,23 +3494,6 @@ const LowerWriter = struct {
         const payload = try writer.sema.addExtra(Air.ZCondBr{ .t_id = then_id, .f_id = else_id });
         return writer.appendInstIndex(.{ .tag = .z_condbr, .data = .{ .pl_op = .{
             .operand = cond, .payload = payload,
-        } } });
-    }
-
-    // z-pass: only entry dynamic dispatch uses this (target = base+pc computed at
-    // runtime; target table = all dynamic pcs). Iron rule: every statically-known target
-    // takes z_br / z_condbr; passing singleton dispatch_ids here is banned.
-    fn appendZIndirectBr(
-        writer: *LowerWriter,
-        target: Air.Inst.Ref,
-        dispatch_ids: []const u32,
-    ) Zcu.SemaError!Air.Inst.Index {
-        const sema = writer.sema;
-        const payload = try sema.addExtra(Air.ZIndirectBr{ .ids_len = @intCast(dispatch_ids.len) });
-        try sema.air_extra.ensureUnusedCapacity(sema.gpa, dispatch_ids.len);
-        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(dispatch_ids));
-        return writer.appendInstIndex(.{ .tag = .z_indirectbr, .data = .{ .pl_op = .{
-            .operand = target, .payload = payload,
         } } });
     }
 
@@ -3551,6 +3565,10 @@ const FlatPlan = struct {
     cont_label: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
     /// Suspend sites (z_yield and z_call) in emission order: body id order, then body position.
     sites: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    /// Position of a suspend site inside `sites`, one past the entry, which is the index its
+    /// continuation carries in the entry dispatch. The pc stores this value, so resuming needs
+    /// neither a label address nor an indirect branch: a dense index is not an address.
+    site_rank: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
     /// Join label of every container instruction. A `br` targeting the container lands here
     /// (break), and a then/else or case body falls through here.
     after_label: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
@@ -3565,6 +3583,7 @@ const FlatPlan = struct {
         self.body_label.deinit(gpa);
         self.cont_label.deinit(gpa);
         self.sites.deinit(gpa);
+        self.site_rank.deinit(gpa);
         self.after_label.deinit(gpa);
         self.loop_body_of.deinit(gpa);
         self.try_lowered.deinit(gpa);
@@ -4205,6 +4224,7 @@ fn flatCfgPlanBuild(sema: *const Sema, cfg_survey: *const CfgSurvey) Zcu.SemaErr
             }
             if (tag != .z_yield and tag != .@"z_call") continue;
             try plan.sites.append(gpa, inst);
+            try plan.site_rank.put(gpa, inst, @intCast(plan.sites.items.len - 1));
             try plan.cont_label.put(gpa, inst, plan.label_count);
             plan.label_count += 1;
         }
@@ -4221,6 +4241,14 @@ fn flatCfgPlanAudit(sema: *const Sema, plan: *const FlatPlan, cfg_survey: *const
     if (!cfg_survey.complete) return "survey walk downgraded";
     if (plan.body_label.items.len != cfg_survey.bodies.items.len) return "body label count mismatch";
     if (plan.cont_label.count() != plan.sites.items.len) return "continuation label count mismatch";
+    if (plan.site_rank.count() != plan.sites.items.len) return "continuation rank count mismatch";
+    for (plan.sites.items, 0..) |site, rank| {
+        // The pc store and the dispatch case both derive from this index, so a rank that drifts
+        // from the site order would send a resume to the wrong continuation.
+        if ((plan.site_rank.get(site) orelse return "missing continuation rank") != @as(u32, @intCast(rank))) {
+            return "continuation rank does not follow the site order";
+        }
+    }
     if (plan.label_count != plan.body_label.items.len + plan.after_label.count() + plan.sites.items.len) {
         return "label cursor does not match the issued labels";
     }
@@ -4657,6 +4685,13 @@ const FlatCfgEmitter = struct {
     /// continuation label is the dynamic resume target, and the call either parks the actor
     /// (yielded) or falls into the done tail. The child writes the shared result location, so
     /// the marker needs no load on this side.
+    /// The pc value a resume records: the continuation's rank, one past the entry, which is the
+    /// index the entry dispatch switches on.
+    fn resumePcRef(self: *FlatCfgEmitter, rank: u32) Zcu.SemaError!Air.Inst.Ref {
+        const u32_ty = Type.fromInterned(.u32_type);
+        return Air.internedToRef((try self.pt.intValue(u32_ty, rank + 1)).toIntern());
+    }
+
     fn emitStation(self: *FlatCfgEmitter, marker: Air.Inst.Index, after_label: u32) Zcu.SemaError!bool {
         const site = self.site_of.get(marker) orelse {
             log.debug("flat cfg decline step=station-site", .{});
@@ -4738,18 +4773,18 @@ const FlatCfgEmitter = struct {
             result_arg,
         );
         const cmp = try self.writer.appendCmpEq(call.toRef(), self.base_refs.yielded_ref);
-        const resume_addr = try self.writer.appendZLabelAddr(cont_id, self.base_refs.usize_ref);
-        const pc_offset = try self.writer.appendSub(resume_addr.toRef(), self.frame_access.base_idx.toRef());
-        const pc_offset32 = try self.writer.appendTrunc(self.base_refs.u32_ref, pc_offset.toRef());
+        const resume_rank = self.plan.site_rank.get(marker) orelse {
+            log.debug("flat cfg decline step=station-rank", .{});
+            return false;
+        };
+        const pc_value = try self.resumePcRef(resume_rank);
         const pc_field = try self.writer.appendFieldPtr(self.base_refs.u32_ptr_ref, self.frame_access.casted_idx.toRef(), z_frame_field_pc);
-        const pc_store = try self.writer.appendStore(pc_field.toRef(), pc_offset32.toRef());
+        const pc_store = try self.writer.appendStore(pc_field.toRef(), pc_value);
         try self.body.appendSlice(self.gpa, &.{ resume_ptr, resume_typed, child_any });
         try self.body.appendSlice(self.gpa, arg_body.items);
         if (result_any) |any| try self.body.append(self.gpa, any);
         if (result_opt) |opt| try self.body.append(self.gpa, opt);
-        try self.body.appendSlice(self.gpa, &.{
-            call, cmp, resume_addr, pc_offset, pc_offset32, pc_field, pc_store,
-        });
+        try self.body.appendSlice(self.gpa, &.{ call, cmp, pc_field, pc_store });
         // The call either parked the actor or fell through with the child done; both roads end
         // at the continuation, where the values a later segment reads are read where they are
         // used. The done road passes the cancel guard first.
@@ -4898,11 +4933,15 @@ const FlatCfgEmitter = struct {
                         log.debug("flat cfg decline step=body-walk-yield-value", .{});
                         return false;
                     }
-                    const resume_addr = try self.writer.appendZLabelAddr(cont_id, self.base_refs.usize_ref);
-                    const pc_offset = try self.writer.appendSub(resume_addr.toRef(), self.frame_access.base_idx.toRef());
-                    const pc_offset32 = try self.writer.appendTrunc(self.base_refs.u32_ref, pc_offset.toRef());
-                    const pc_store = try self.writer.appendStore(self.frame_access.pc_ptr_idx.toRef(), pc_offset32.toRef());
-                    try self.body.appendSlice(self.gpa, &.{ resume_addr, pc_offset, pc_offset32, pc_store });
+                    const resume_rank = self.plan.site_rank.get(inst) orelse {
+                        log.debug("flat cfg decline step=body-walk-yield-rank", .{});
+                        return false;
+                    };
+                    const pc_value = try self.resumePcRef(resume_rank);
+                    const pc_store = try self.writer.appendStore(self.frame_access.pc_ptr_idx.toRef(), pc_value);
+                    // The constant needs no instruction of its own, exactly as the entry store does
+                    // not: the store carries it as an operand ref.
+                    try self.body.appendSlice(self.gpa, &.{pc_store});
                     // The park path leaves the body; the values a later segment reads are read
                     // where they are used, on either road.
                     try self.body.append(self.gpa, try self.writer.appendZBr(self.yield_id));
@@ -6000,10 +6039,9 @@ fn flatCfgEmitPlan(
     for (main) |inst| {
         if (tagOf(sema, inst) == .arg) try z_main.append(gpa, inst);
     }
-    const frame_access = try emitFrameAccess(&writer, frame_ptr_ref, frame_arg.toRef(), base_refs.u32_ptr_ref, base_refs.usize_ref);
+    const frame_access = try emitFrameAccess(&writer, frame_ptr_ref, frame_arg.toRef(), base_refs.u32_ptr_ref);
     const casted_idx = frame_access.casted_idx;
-    const base_idx = frame_access.base_idx;
-    try z_main.appendSlice(gpa, &.{ casted_idx, base_idx, frame_access.pc_ptr_idx });
+    try z_main.appendSlice(gpa, &.{ casted_idx, frame_access.pc_ptr_idx });
     // The result pointer is the shared delivery location; a void body has none, so it emits no
     // material and its stations hand the child nothing.
     const result_ptr: ?ResultPointer = if (void_result) null else try emitResultPointer(
@@ -6250,14 +6288,14 @@ fn flatCfgEmitPlan(
             return false;
         }
     }
-    // Entry dispatch: the pc addresses a continuation directly, so the table is the entry
-    // label plus every continuation.
+    // Entry dispatch: the pc is a dense index, so the table is the entry label plus every
+    // continuation, in site order, and case k jumps to the k'th entry of that table.
     var dispatch_ids: std.ArrayListUnmanaged(u32) = .empty;
     defer dispatch_ids.deinit(gpa);
     try dispatch_ids.append(gpa, 0);
     for (plan.sites.items) |site| try dispatch_ids.append(gpa, plan.cont_label.get(site).?);
-    const entry = try emitEntryDispatch(&writer, frame_access.pc_ptr_idx.toRef(), base_idx.toRef(), base_refs.u32_ref, base_refs.usize_ref, dispatch_ids.items);
-    try z_main.appendSlice(gpa, &.{ entry.pc_idx, entry.pc_wide_idx, entry.jump_target_idx, entry.dispatch_idx });
+    const entry = try emitEntryDispatch(&writer, frame_access.pc_ptr_idx.toRef(), base_refs.u32_ref, dispatch_ids.items);
+    try z_main.appendSlice(gpa, &.{ entry.pc_idx, entry.dispatch_idx });
     try z_main.append(gpa, try writer.appendZLabel(0));
     // Recursive emission: the prologue has laid down the shared material, and the walk lays
     // down the bodies from the plan. Every step runs under the caller's snapshot, so a decline

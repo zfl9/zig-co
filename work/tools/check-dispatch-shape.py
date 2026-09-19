@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""Check that an actor resumes through a switch over dense indexes, not through a computed address.
+
+The dispatch used to compute a resume address at run time: a label address plus a pc holding a byte
+offset, fed to an indirect branch whose label list enumerated every continuation. It worked, and it
+carried no jump table of its own, but it put two constructs into every actor -- an indirect branch, and
+a block address inside each pc store. LLVM's inliner refuses a callee containing either: asked for its
+missed inlining remarks it answers "uninlinable pattern (indirect branch)" and "blockaddress used
+outside of callbr", both as hard never-inline decisions rather than cost. So a z_call tower could never
+collapse, while the same actor inlined into the same parent in the same module as soon as both
+constructs were rewritten away, measured with -pass-remarks on real pass IR.
+
+None of that is visible to the other checks. The program still runs, the frames still report the same
+bytes, and every delivery tier still reports its station, because the shape only shows up in the IR.
+So this gate compiles one z_call chain with the IR kept and fails when an actor body contains an
+indirect branch or a block address, or when an actor resumes without a switch at all: an actor whose
+body has a single continuation still needs one, since otherwise nothing reads the pc and the value a
+resume stored would be dead.
+
+Blind spots, by construction:
+  * it watches one case, so an actor shape only a different program reaches is not covered;
+  * actors are told apart from the case's plain functions by having a dispatch switch, so an actor
+    that lost its switch entirely would be read as plain; the count of dispatching actors is what
+    turns that into a failure, at the price of a case that reaches fewer actors needing the gate
+    updated;
+  * it reads the pre-optimization IR, which is what the pass emits. Whether the optimizer later turned
+    a switch into compares or into a jump table in rodata is deliberately not asserted, because both
+    leave the actor inlinable, and only the constructs that block inlining are the subject here;
+  * it counts per body, so the two positive controls (actors found, a switch present) are what keep a
+    silently empty or skipped IR from reading as success.
+
+Usage:
+    python3 work/tools/check-dispatch-shape.py
+"""
+
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+CASES = ("zcall-chain-result",)
+RUN_ROOT = "work/log/gate-dispatch-shape"
+IR_PATH = "work/tmp/gate-dispatch-shape.ll"
+ACTOR = re.compile(r"^define [^\n]*@(%s\.[A-Za-z_0-9]+)\(" % re.escape(CASES[0]), re.M)
+
+
+def run_pins() -> Path:
+    Path(RUN_ROOT).mkdir(parents=True, exist_ok=True)
+    flags = os.environ.get("ZIG_CO_ZFLAGS", "")
+    env = dict(
+        os.environ,
+        ZIG_CO_ZFLAGS=f"{flags} --verbose-llvm-ir={IR_PATH}".strip(),
+        ZIG_CO_RUN_ROOT=RUN_ROOT,
+    )
+    run = subprocess.run(
+        ["./work/run-tests.sh", *CASES], env=env, capture_output=True, text=True, errors="replace"
+    )
+    if run.returncode != 0:
+        sys.exit(f"the pin did not pass (rc={run.returncode}):\n{run.stdout[-2000:]}")
+    dirs = sorted(Path(RUN_ROOT).glob("run-tests-*"))
+    if not dirs:
+        sys.exit(f"no run directory under {RUN_ROOT} (did the matrix run skip the pin?)")
+    return dirs[-1]
+
+
+def actor_bodies(ir: str) -> dict[str, str]:
+    bodies: dict[str, str] = {}
+    for match in ACTOR.finditer(ir):
+        end = ir.find("\n}\n", match.end())
+        if end < 0:
+            sys.exit(f"function {match.group(1)} never closes: the IR is truncated")
+        bodies[match.group(1)] = ir[match.end() : end]
+    return bodies
+
+
+def main() -> int:
+    run_pins()
+    path = Path(IR_PATH)
+    if not path.is_file():
+        sys.exit(f"the IR was not written to {IR_PATH}: is --verbose-llvm-ir still honored?")
+    bodies = actor_bodies(path.read_text(errors="replace"))
+    if len(bodies) < 2:
+        sys.exit(f"found {len(bodies)} actors in {IR_PATH}: the case shape changed, fix the gate")
+
+    # Only functions that dispatch are actors: the module also holds the program's plain entry point
+    # under the same name prefix, and it has no pc to read. Every z_fn does have one, because a z_fn
+    # body must contain a z_call or a yield and every site is a dispatch case, so an actor that lost
+    # its switch would simply drop out of this set -- which is what the count below watches for.
+    actors = {name: body for name, body in bodies.items() if "switch " in body}
+    skipped = sorted(name.split(".")[-1] for name in bodies if name not in actors)
+    if len(actors) < 3:
+        sys.exit(f"only {len(actors)} dispatching actors in {IR_PATH} (skipped: {skipped}): the case shape changed")
+
+    faults: list[str] = []
+    for name, body in sorted(actors.items()):
+        short = name.split(".")[-1]
+        indirect = body.count("indirectbr")
+        addresses = body.count("blockaddress")
+        switches = body.count("switch ")
+        print(f"{short}: switch={switches} indirectbr={indirect} blockaddress={addresses}")
+        if indirect:
+            faults.append(f"{short}: {indirect} indirect branch(es) in the actor body")
+        if addresses:
+            faults.append(f"{short}: {addresses} block address(es) in the actor body")
+    print(f"plain functions skipped: {skipped}")
+    if faults:
+        sys.exit("dispatch shape broken, actors can no longer be inlined: " + "; ".join(faults))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
