@@ -63,3 +63,41 @@ LLVM inliner 的两条**硬性** `NeverInline`（极小真程序 + `-pass-remark
 1. 读 `docs/discussions/2026-09-19-indirectbr-vs-switch-dispatch.md` §3.1（证据 ✓）+ 本文 ✓。
 2. 读码点 ✓：`z_lower.zig` 的 `:820-847` ✓、`appendZIndirectBr:3472` ✓、`:3174` ✓、`:4677` ✓、`:4741-4745` ✓、`plan.cont_label` ✓、以及 **cancel-rewind** 相关（`grep -n "rewind" z_lower.zig` ✓）。
 3. 先做**步骤 0 预研** ✓（IR 抹派发 + remark 计数 ✓）⇒ 把内联收益量化后再开工 ✓。
+
+---
+
+## 5. 步骤 0 实测 ✓（2026-09-19 ✓，`tests/zcall-chain-result.zig` ✓，工具 = `work/tools/rewrite-dispatch-to-switch.py` ✓）
+
+把真 IR 的派发按稠密 `switch` 重写（4 个 actor ✓）后跑 `opt -O3` ✓，与未改版本对比 ✓：
+
+| 变体 | actor 存活 | 指令 | load | store | gep | 跨 actor 调用 |
+|---|---|---|---|---|---|---|
+| base（现状 ✓） | 4 | **86** | 10 | 13 | 12 | 4 |
+| v1/v2（稠密 switch ✓） | **1** | **62**（−28% ✓） | 11 | 12 | 11 | **0** ✓ |
+
+* **内联全链打通** ✓（`a`/`b`/`yield_leaf` 全被内联进 `job` ✓）；模块级 `blockaddress` **28 → 12** ✓、`indirectbr` **8 → 4** ✓（余下是 std 自己的 ✓）。
+* **−24 条里 18 条是 pc 写点自己省的** ✓（每次 park 4 条 → 1 条 × 6 个 park 点 ✓）⇒ **即使没有内联，switch 本身就赚** ✓。
+* ✗ **② 帧槽提升进寄存器：没发生** ✓（load+store 恒为 23 ✓）；✗ **③ 分配消除：没观察到** ✓ ⇒ 两项**只能记"未兜现"** ✓，不许写成收益 ✓。
+* 两者默认档（`first` / `unreachable` ✓）结果**逐字相同** ✓。
+
+## 6. 现状调研 ✓（改代码前 ✓，全部读码/实测 ✓）
+
+* `pc` = 帧**字段 0** ✓（`z_frame_field_pc = 0` ✓ `:80`；帧版式注释 `:570`/`:697` ✓），类型 **u32** ✓；**帧类型由 pass 自己造** ✓（`zcu.z_frame_ty_of.put` `:6325-6326` ✓）⇒ ① pc 位宽**无需动 frontend** ✓。
+* `pc` **写 3 处** ✓：spawn 写 0 ✓ `:3174-3176`（`zero_u32` ✓）、station 写 0 ✓ `:4676-4679` ✓、**唯一算地址偏移**的写点 `:4738-4745` ✓（`z_labeladdr` + `sub nuw` + `trunc` ✓）与 **yield 写点** `:4894-4898` ✓（同形状 ✓）。
+* `pc` **读 1 处** ✓：`emitEntryDispatch:831`（唯一调用点 `:6259` ✓）→ AIR `z_indirectbr` ✓ `:3472-3481`（`ids_len` + ids = **结构校验** ✓）。
+* **派发表装配** ✓ `:6255-6259`：`[0] ++ site 顺序的 cont_label` ✓ ⇒ **列表位置 = 稠密序号** ✓（与步骤 0 模拟的形状一致 ✓）。
+* `cont_label` ✓ `:3551` / `:4208` = **AIR 标号**（全函数游标 ✓）✗ 不是稠密序号 ⇒ **另立 rank 表** ✓（不动它 ✓，它还要当 `z_br`/`z_condbr` 的目标 ✓）。
+* **无 rewind** ✓（`z_lower.zig` 里 grep 不到 ✓）⇒ pc 不做回卷算术 ✓ —— 卡里最大未知 ✓ 解除 ✓。
+* `switch_br` 支持途径 ✓：`.switch_br` 是标准 AIR tag ✓；payload = `SwitchBr{cases_len, else_body_len}` → **hint bags `⌈(N+1)/10⌉`** ✓ → 每 case `Case{items_len,ranges_len,body_len}` + items（`Inst.Ref` ✓）+ ranges + body（`Inst.Index` ✓）→ else body ✓（权威读者 = `Air.UnwrappedSwitch.iterateCases` ✓）。
+* **RefWalker 无需改** ✓：`:1531-1536` 已覆盖 `.switch_br`/`.loop_switch_br` ✓（只换 operand ✓，extra 有意跳过 ✓ —— 与合成派发的形状一致 ✓）。
+* `.unreach` 合成惯例已有先例 ✓ `:2392`（`.data = .{ .no_op = {} }` ✓）。
+* ✗ **原子性更正** ✓：pc 序号 + 换 switch **必须同一提交** ✓（序号喂不了 `inttoptr` ✓；字节偏移当 `switch` case 是符号值 ✗）⇒ 原步骤 1/2 **合并** ✓。
+
+---
+
+## 7. 落地 ✓（2026-09-19 晚 ✓，一个提交 ✓）
+
+* 步骤 0 预研（§5 ✓）⇒ 步骤 1+2 **原子落地** ✓：`FlatPlan.site_rank` ✓、`appendZSwitchBr`（hint bags + case 体一跳 + `unreachable` default ✓）、`resumePcRef`（常量 pc ✓）、pc 写点 **2 处 × 4 条 → 1 条** ✓、`appendZLabelAddr`/`appendZIndirectBr` 退役 ✓、`FrameAccess.base_idx` 整条 base 地址链删除 ✓、`flatCfgPlanAudit` 增 rank 稠密校验 ✓。
+* ✗ **踩坑记录（往后要避 ✓）**：`appendZBr` 内部会 `addExtra` ✓ ⇒ 在拼 switch payload 期间调用它 = **payload 被插缝** ✗ ⇒ `CaseIterator` 越界（编译器崩 ✓）/ 27 例静默放弃 ✓ / 超时 ✓。**违反的是 `docs/conventions.md` §7.1 规范性写法第 4 步**（“全程 `Assume*`，不得再出现可增长的 `addExtra/append`” ✓）⇒ 已按规范重写（一次性 reserve + 全 `Assume*` ✓）并**新增连续性自检** ✓（`std.debug.assert(len == first_word + payload_words)` ✓）—— 现有两张网（`BodyBorrow` / `verifyLoweredAir`）查越界与容量 ✓，**查不出插缝** ✗。
+* **水线** ✓：Debug **492/492** ✓、reject **42/42 + 七关** ✓、单测 **57/57** ✓、矩阵 **156/156** ✓、**ReleaseFast 492/492 + 42/42 + 七关** ✓、census 逐组与记档一致 ✓（帧字节 **Δ0** ✓）、新门双向实测 ✓。
+* **仍需做的事（下一棒 ✓）**：① **pc 位宽自适应**（唯一确定省帧字节的一项 ✓，`pc` 占帧 24.3% ✓；帧类型已是 pass 自造 ✓）；② tag 清理（`z_labeladdr`/`z_indirectbr` ✓ 与 walker 里的覆盖条目 ✓，独立提交 ✓）；③ 调研档 §7 的待办①已由本次定案 ✓（无需再追内联拒绝机制 ✓）。

@@ -58,7 +58,7 @@ D9 §4 写"**stage 0 spike：`CfgSurvey` 已具备一半**"——**这句要打�
 - **新增**：≈400–700 行（独立文件/分支，**不走产品路径**）；**删除**：0（但产出"旧形状代码可删多少行"的实测数）
 - **风险**：低 ✓（不动绿路径）；**代价**：M
 - **验收（决定性数据）**：① 4 例是否**天然通过**（若仍需形状判断 ⇒ "层错误"不是唯一根因，须重估）✗判据；② 新增行数 vs 可删旧形状行数；③ 帧大小/指令数对比（`-O2`）；④ 展开机械若需重写 > ~500 行共享代码 ⇒ 停下重估
-- **必须遵守**：发射端结构不变量（臂尾 `store + z_br` 必须先汇入 join 块 ✗ 否则 LLVM 报 `Invalid instruction with no BB`）；`z_indirectbr` 目标集合必须静态穷举（垃圾 pc 是 UB —— 这正好是"把入口派发换成有界索引 + `switch`"的**正交小改进**）
+- **必须遵守**：发射端结构不变量（臂尾 `store + z_br` 必须先汇入 join 块 ✗ 否则 LLVM 报 `Invalid instruction with no BB`）；`z_indirectbr` 目标集合必须静态穷举（垃圾 pc 是 UB —— ✗ **2026-09-19 实测更正** ✓：这**不是**“正交小改进”而是**必要修复** ✓ —— LLVM 对含 `indirectbr` 或 `blockaddress` 的**被调方**一律 never-inline（remark 原话：`uninlinable pattern (indirect branch)` / `blockaddress used outside of callbr` ✓，见 `docs/discussions/2026-09-19-indirectbr-vs-switch-dispatch.md` §3.1 ✓），而旧的 pc 写点**每处**都取 `blockaddress` ⇒ z_call 链永不可内联 ✗。已按“稠密序号 + `switch`”落地 ✓：同模块 4 actor 链折叠为 **1** ✓、模块 `indirectbr` 8 → **4** ✓）
 
 ### 选项 2 —— 直接做 C1（if 族 4 例扩臂模型）
 - 单独做 = **往动物园再加一族**（D9 已论证耦合）✗；若不打算重构则可做，但成本照旧（M）且收益不解决 D1

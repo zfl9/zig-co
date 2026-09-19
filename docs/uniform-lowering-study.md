@@ -62,6 +62,10 @@ Sema 产出**三种不同容器布局**（见 `discussions/2026-09-14-container-
 （误述来源：`llvm.zig:4783-4798` 的 `SwitchDispatchInfo.JmpTable` 属于**源码 `switch` 语句**的手工跳表降级路径，与 pc 派发无关。）
 
 与四大家的轴 B 差别因此收窄为一句话：**他们是“有界索引 + `switch`”，我们是“相对偏移 + 无表 `indirectbr`”**。
+
+> ✗ **2026-09-19 更正（实测）** ✓：本节的取舍结论**已被推翻** ✗。当时的理由（“无表”比“switch”省一个 rodata 跳表）成立，但**代价被低估**：LLVM 对含 `indirectbr`（或含 `blockaddress`）的**被调方**是**硬性 never-inline** —— `-pass-remarks-missed=inline` 原话 `uninlinable pattern (indirect branch)` / `blockaddress used outside of callbr` ✓ ⇒ z_call 链**永不可内联** ✓。改成“稠密序号 + `switch`”后，同模块 4 actor 链折叠为 **1** ✓、模块 `indirectbr` 8 → **4** ✓（实测 ✓）。
+> 另一条更正 ✓：本节的“无表”优点仍成立，但新形状下 **LLVM 可能自行生 rodata 跳表** ✓ ⇒ 内存账要按实测报 ✓（帧字节 **Δ0** ✓，`actor_blocks` +956 ✓ 但会被折掉 ✓）。
+> 详见 `docs/discussions/2026-09-19-indirectbr-vs-switch-dispatch.md` §3.1 ✓ / `docs/sessions/2026-09-19-switch-dispatch-plan.md` §5–§7 ✓。
 两者都是“一个整数 + 一次多目标分派”；差别及后果：
 
 * `blockaddress → ptrtoint → add → inttoptr` 链对优化器不透明，`indirectbr` 目标集合必须穷举且无法据 pc 值做值域推理；

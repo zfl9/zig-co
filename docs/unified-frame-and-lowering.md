@@ -131,7 +131,7 @@ lowerZFnBody(func)                       // 单一入口，不再分 comp / leaf
   ├─ CfgSurvey.run(...)                  // 复用（体树 / 挂起点 / live 界）
   ├─ 帧构造器（统一 schema：pc / params / spills / child?）
   ├─ 扁平发射器：体 → 块标签；站 → 续接标签；结构化跳转 → z_br / z_condbr
-  └─ 入口 pc 派发（z_indirectbr，轴 B 不动）
+  └─ 入口 pc 派发（稠密序号 switch，轴 B 已于 2026-09-19 由 indirectbr 改为 switch）
 ```
 
 * comp / leaf 的差异**只体现为数据**：有没有 `z_call` 站 ⇒ 有没有 `child` 状态 ✓；
@@ -156,7 +156,7 @@ lowerZFnBody(func)                       // 单一入口，不再分 comp / leaf
    （= root fn 的 Frame ✓），与 `~/ztask/src/z_task.hpp` 一致 ✓。
 2. **外层 ABI 不变** ✓：actor 仍带 3 个隐藏尾指针（task / frame / result）✓ —— “结果 = 普通 local”只改变
    **槽位如何活过挂起**，不改变如何回传 ✓。
-3. **leaf 不特化** ✓：统一 `pc: u32` + `base + pc` 的 `indirectbr`（计算 goto 的体现 ✓）。
+3. **leaf 不特化** ✓：统一 `pc: u32` + `switch(pc)` 派发（2026-09-19 前为 `base + pc` 的 `indirectbr`，因 LLVM 对 indirectbr/blockaddress 一律拒绝内联而改；计算 goto 的语义不变）。
 4. **leaf 快路径保留** ✓，但实现为**同一构造器的特化实例** ✓（非独立代码路径 ✗）。
 
 ## 6.1 结果槽的真实机制（**以代码为准**，2026-09-14 核实 ✓）

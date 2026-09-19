@@ -125,10 +125,9 @@ pub const ztask_traits = struct {
 
 ```zig
 Frame(f) = {
-    pc: u32,   // 程序计数器：相对 &base 的 label 偏移（base+offset 计算 goto，见下文 dispatch-v3 条）
-               // 首入 = 0（= &base，函数首 label，合法首入口非哨兵），
-               // @yield 后 = 恢复点 label 偏移（&&label - &&base，actor 内计算）
-               // 全程无分支：入口恒 indirect_jump(base + pc)
+    pc: u32,   // 程序计数器：**稠密序号**（0 = 入口；k+1 = 第 k 个挂起点，序 = `plan.sites` 顺序 ✓）
+               // 首入 = 0；@yield/站结果就绪时写常量（一条 store），
+               // 全程无分支：入口恒 `switch(pc)` 到恢复点（无 blockaddress、无 indirectbr ✓）
     params,    // user params 槽（首入一次性 store）
     locals,    // 跨挂起局部变量槽（spill）
     promotes,  // 提升变量槽（§4 决策，地址跨 suspend 的 alloc 本体进帧；待实施，实施前无此分区）
@@ -298,12 +297,15 @@ Frame(f) = {
   - LLVM 全现成 IR（blockaddress/ptrtoint/sub/add/inttoptr/indirectbr），已落地
     原语 `z_blockaddr`/`z_indirectbr`（`8b1d18c6`）零改动；offset 合成用现有 AIR sub/add
   - 物理表示变更，可观察行为不变（首入→start、无分支、无哨兵）
+  - ✗ **2026-09-19 取代** ✓：pc 由“相对 &base 偏移”改为**稠密序号**（0 = 入口；k+1 = 第 k 个 `site_rank`），入口由 `indirectbr(base + pc)` 改为**稠密 `switch`**（case 体 = 一跳 `z_br` ✓，default = `unreachable` ✓ —— pass 是 pc 唯一写者 ✓）。
+    **动因** = LLVM 对含 `indirectbr` 或 `blockaddress` 的**被调方**是硬性 never-inline（实测 remark：`uninlinable pattern (indirect branch)` / `blockaddress used outside of callbr`）⇒ 旧形状下 z_call 链永不内联 ✗；新形状下同模块里 4 actor 链折叠为 1 ✓（真 pass 输出实测 ✓）。
+    见 `docs/sessions/2026-09-19-switch-dispatch-plan.md` §5/§6 与 `docs/discussions/2026-09-19-indirectbr-vs-switch-dispatch.md` §3.1 ✓。
 
 ### 8. 工程纪律（2026-09-04 定案）
 
 > 与 `docs/conventions.md §7` 同源，语义侧重申分工边界。本次 `15a2fd51→8b1d18c6 36 files 1522+` 实证已达最优形态，后续的发射端切片延续此纪律。
 
-**分工**：`Sema` 只发类型正确的 `AIR` 标记（`z_call/z_yield/z_spawn/z_resume/z_cancel/z_task` + `z_blockaddr/z_indirectbr` 由 `z_lower` 合成），`frame` 布局/`spill`/`dispatch`/`driver` 全在 `src/z_lower.zig` 单 `pass` 闭环；`Sema` 不展开控制流、不定帧版式。
+**分工**：`Sema` 只发类型正确的 `AIR` 标记（`z_call/z_yield/z_spawn/z_resume/z_cancel/z_task` + 入口派发由 `z_lower` 用标准 `switch_br` 合成；`z_labeladdr`/`z_indirectbr` 已不再被 pass 发射（tag 仍在词汇表里 ✓），`frame` 布局/`spill`/`dispatch`/`driver` 全在 `src/z_lower.zig` 单 `pass` 闭环；`Sema` 不展开控制流、不定帧版式。
 
 **最小侵入**：`Sema 526`（`446` 连续 `z_*` 块 + `~80` 钩子）为标记层必须下限——`getZTaskInfo` 合成 `@Task()`、`zGetActorRetTy`/`zRecord`/`zCallee` 维护 `R→ActorRet` 边表、`7×zirZ*` 复用 `analyzeCall` 推导，`port` 时整块 `cp` 即可；其余 `tokenizer/Parse/Ast 20+`、`Zir 82`、`InternPool 16`、`Air 73` 均为定义/门禁，`LLVM 96` 仅 `4` 守卫。
 
@@ -329,7 +331,7 @@ Frame(f) = {
 - AIR 无 goto 是本质（Zig 源码无 goto；`br` 只能出块；全体消费者立于"块只能从头进入"）。
   重签契约代价大、收益零——C 的 label 本来也只能落在语句前（表达式中间打不了），
   suspend 点只能在指令边界，AIR 里不存在比 split 更原始的形态。
-- 对应表：resume 块头 ≡ label；入口 `indirectbr(base+pc)` ≡ goto；
+- 对应表：resume 块头 ≡ label；入口 `switch(pc)`（稠密序号 ✓）≡ goto；
   resume 块内指令原样 ≡ label 间 fallthrough；跳进循环体继续迭代 ≡ resume 块嵌循环体内＋back-edge 照走。
 - `z_blockaddr`/`z_indirectbr` 即 label/goto 的 AIR 拼写，不再加任何跳转原语。
 
