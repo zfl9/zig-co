@@ -48,10 +48,17 @@
 > **`.resuming` 及其 payload 在本次 drive 全程有效 ✓**（= (B) 定稿 ✓）。
 > 一旦有人按旧 spec 在续点补"切 `.running`" ✗，direct 档会**静默错值** ✗ ⇒ 这就是钉子存在的理由 ✓。
 
-## 5. 遗留 / 未决（别混进本轮 ✗）
+## 5. 落地结果 ✓（2026-09-19 深夜，同一轮 ✓）
 
-* 发布口径 A ✓（tag `0.15.2` ✓ + 是否发产物 ✓）—— 用户"暂时不急" ✓。
-* §2 的 **yield-only 取消回卷** 项 ✓ —— **已结项（协作式，spec 定 ✓）**，非缺口 ✓。
-* **① 改名 + ② spec 定稿已落地 ✓**（见提交记录 ✓）：`running` ⇒ `spawning` ✓（源码/测试 13 处 + spec 6 处 + z-guide 1 处 + std 注释 ✓），旧设定“@yield 醒来切 `.running`”已从上文删除 ✓（§5.3-3 ✓ / §5.4 ✓ / §5.6 图 ✓ / §6.5 ✓）。
-* `.running` 若还想保留语义 ✗ —— 已被 `.spawning` 取代 ✓，不再有第三态 ✓。
+* **① 改名** ✓：`running` ⇒ `spawning`（源码/测试 13 处 ✓ / spec 6 处 ✓ / `z-guide` 1 处 ✓ / std 注释 2 处 ✓；variant 序不变 ✓ ⇒ 无 ABI 变化 ✓；栅栏按名查询 ⇒ 漏一处就响亮失败 ✓）。
+* **② spec 定稿 (B)** ✓：删去“醒来切 `.running`” ✗，明写 `.spawning`/`.resuming` **存留整个 drive** ✓、后者载本次接续上下文 ✓（resume/cancel 的 arg 都写入 ✓）。
+* **③④ yield direct 档** ✓：同运行 ⇒ **不占槽、不复制** ✓（直读载荷 ✓）；跨挂起 ⇒ 帧槽 + `emitYieldResumeHead` 复制 ✓；`yield_stack`/`yieldSlotPtr` **已删** ✓；census 改 `direct/frame` ✓；门 `YIELD_TIERS` 改 `(direct, frame)` ✓；钉子注释同步 ✓（断言一字未改 ✓）。
+* **⑤ 水线（最终树 ✓）**：Debug 语料 **491/491** ✓；reject **42/42 + 六关** ✓；单测 **57/57** ✓；**ReleaseFast 语料 491/491** ✓ + reject 42/42 + 六关 ✓；矩阵 156 例 **逐项与基线相同** ✓（控制组 ✓）；语料普查 **878 帧 / 均 15.8** ✓ 不变；yield 档合计 **direct=36 frame=4**（= 40 有值 yield ✓，与上轮 36/4 一致 ✓）；第六关 `yield-slot-ladder: direct=5 frame=2` ✓；`declines=0` ✓。
+* **⑥ 记档** ✓：`zpass-perf-baseline.md` §2.3 重写 + 历史表追行 ✓；术语表改行 + 桥接 `yield_stack → yield_direct` ✓；roadmap §17.2 重写 ✓。
+* ✗ **我自己的口算错（已更正 ✓）**：上一条汇报里我把 pin 的 census 口算成 `direct=4` ✗ —— 实为 **5** ✓（3×`1/0` + 2×`1/1` + 1×`0/0` ✓）；门本身**无跨例串联** ✓（已用 `gate-delivery-ladder` 日志逐例核过 ✓）。
+
+## 6. 遗留（别混进本轮 ✗）
+
+* 发布口径 A ✓（tag `0.15.2` ✓ + 是否发产物 ✓）—— 用户“暂时不急” ✓。
+* `.running` 第三态 ✗ —— 已被 `.spawning` 取代 ✓。
 * 我上一轮曾错说"0 档可行且健全" ✓ ⇒ 已就地更正为"依赖 payload 存留不变量" ✓（见 `sessions/2026-09-19-delivery-ladder-landing.md` §5 ✓）。

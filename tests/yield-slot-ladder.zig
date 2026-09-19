@@ -1,15 +1,16 @@
 // The yield resume slot's two tiers, and the loop shapes that make the tier decision dangerous.
 //
-// A yield's resume value is written by the actor itself: the driver only puts the argument into the
-// task's payload, and the resume head copies it out in the run that resumes past the yield. So the
-// slot takes the same ladder a station result takes, and the criterion is the same one: a slot whose
-// reads all stay in that run needs no frame space, and a read past a further suspension does. The
-// copy itself can never be dropped, because the next resume overwrites the payload.
+// A yield's resume value comes from the driver: it stores the argument into the task's payload before
+// dispatching. A read that happens before the next suspension therefore reads the payload in place and
+// needs no slot at all, the direct tier; only a read that crosses a further suspension needs a slot in
+// the frame, because the next resume overwrites the payload and a copy is the only thing that outlives
+// it. The tier decision is the same one the station result and the container slot take, so the same
+// criterion decides it.
 //
-// `yield_same_run` reads its value where the head filled it, so the slot leaves the frame;
+// `yield_same_run` reads its value in the run the driver wrote it, so no slot is needed;
 // `yield_crossing` reads its first value only after a second yield, so that slot stays in the frame
 // while the second one does not. The loop cases are the ones a per-iteration reuse can get wrong: the
-// head runs again on every resume, so a slot written and read inside one iteration is still safe,
+// driver writes the payload again on every resume, so a value read inside one iteration is still safe,
 // while a value whose read crosses the iteration's second yield is not. `station_loop_crossing` is the
 // same distinction one ladder over, for a station result: the first child's value is read after the
 // second child has run, so a stack slot would hand the reader a word from a later drive.

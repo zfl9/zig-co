@@ -356,15 +356,17 @@ B4 正是这条口径的风险面 ✓。
      **8876 → 8604** ✓（均 56.9 → **55.2** ✓）而 `actor_insts` **93.1 → 92.6** ✓（更少指令 ✓）、最大帧 **112** 不变 ✓ ⇒ **−272 B / 156 例** ✓。
      观察点 = `work/log/run-gen-*/metrics.tsv` 的 `frame_bytes` ✓。详见
      `docs/sessions/2026-09-19-delivery-ladder-landing.md` ✓（含两个踩坑 ✓）。**出厂阻塞解除 ✓**。
-   * **yield 恢复值槽也走同一阶梯（2026-09-19 ✓）**：`flatCfgMarkerReadsStayInRun` ✓ 判据 = 该 yield 的读全在同一次运行内 ✓
-     ⇒ 是者 `yield_stack`（入口区 `alloc` ✓），否则 `yield_slot`（帧 ✓）。**写者是 actor 自己的 resume head** ✓
-     （`emitYieldResumeHead` ✓：驱动只把 `@resume` 的参数写进 `task.state.resuming` 载荷 ✓，head 在续点 `load` ⇒ `store` 进槽 ✓）
-     ⇒ 同运行判据成立 ✓；**复制不可省** ✗（下一次 resume 覆盖载荷 ⇒ 跨挂起直读载荷 = 静默错值 ✗）。
-     **✗ 响亮更正**：本档曾写“`yield_slot`（驱动投递）⇒ **必跨挂起** ⇒ 设计即应进帧” ✗ —— **是错的** ✓（详见
-     `docs/sessions/2026-09-19-delivery-ladder-landing.md` §5 ✓ 与 `sessions/2026-09-19-yield-slot-ladder-plan.md` ✓）。
-     实测 ✓：`tests/yield-slot-ladder.zig` ⇒ yield **stack=4 frame=2** ✓、station **stack=1 frame=1** ✓、`declines=0` ✓；
-     新诊断行 `flat cfg yield slot: stack=… frame=… stack_bytes=… frame_bytes=…` ✓；第六关扩为**三 pin** ✓。
-     **循环风险面已钉** ✓（用户点名 ✓）：`@yield` 在循环内同迭代读写 ⇒ **栈** ✓（head 每驱重存 ✓）、
+   * **yield 恢复值槽也走同一阶梯（2026-09-19 ✓，终态 = direct / frame 两档 ✓）**：`flatCfgMarkerReadsStayInRun` ✓
+     判据 = 该 yield 的读全在同一次运行内 ✓ ⇒ 是者 **direct 档**（`yield_direct` ✓：**不占槽、不复制** ✗，
+     直接读 `task.state.resuming` 载荷 ✓ —— 驱动在 dispatch 前把 `@resume`/`@cancel` 的 arg 写进去 ✓），
+     否则 **`yield_slot`（帧 ✓）**：`emitYieldResumeHead` ✓ 在续点 `load` ⇒ `store` 进槽 ✓。
+     **前提** ✓（随本轮 spec 定稿 ✓）：`.resuming` 及其 payload **存留整个 drive** ✓（§5.3-3/§6.5 ✓）⇒ 同运行直读才成立 ✓。
+     **✗ 响亮更正（两处）**：① 本档曾写“`yield_slot`（驱动投递）⇒ **必跨挂起** ⇒ 设计即应进帧” ✗ —— **是错的** ✓（详见
+     `docs/sessions/2026-09-19-delivery-ladder-landing.md` §5 ✓ 与 `sessions/2026-09-19-yield-slot-ladder-plan.md` ✓）；
+     ② 中间版的**栈档已被 direct 档取代** ✗（判据相同 ⇒ 不是叠加 ✓；`yield_stack` 已退役 ✓，`alloc` 与 head 都不再需要 ✓）。
+     实测 ✓：`tests/yield-slot-ladder.zig` ⇒ yield **direct=5 frame=2** ✓、station **stack=1 frame=1** ✓、`declines=0` ✓；
+     诊断行 `flat cfg yield slot: direct=… frame=… direct_bytes=… frame_bytes=…` ✓；第六关三 pin ✓（`YIELD_TIERS = (direct, frame)` ✓）。
+     **循环风险面已钉** ✓（用户点名 ✓）：`@yield` 在循环内同迭代读写 ⇒ **direct** ✓（驱动每驱重写载荷 ✓）、
      读跨同迭代内第二个 yield ⇒ **帧** ✓；`z_call` 循环内跨第二个站 ⇒ **帧** ✓（栈会让读者读到**后一驱**的字 ✗）；
      loop-carried 局部（prev/i）仍留帧 ✓（`alloc promotion: stack_resident=0` ✓）。
 

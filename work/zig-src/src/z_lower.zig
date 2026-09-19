@@ -4459,12 +4459,14 @@ const FlatCfgEmitter = struct {
     drains_used: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     /// Yield sites whose resume value has no runtime bits, so the resume head can be skipped.
     value_free_yields: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
-    /// Frame slot a yield's resume value lands in. The driver stores the argument into the task
-    /// before dispatching here, so the resume head fills the slot and every consumer reads it.
+    /// Frame slot a yield's resume value lands in. Only a read that crosses a further suspension
+    /// needs one: the next resume overwrites the payload the driver wrote, so the copy is what
+    /// outlives it.
     yield_slot: *const std.AutoHashMapUnmanaged(Air.Inst.Index, u32),
-    /// Yield resume values whose slot went to the entry zone: every read stays in the run the resume
-    /// head fills, so the slot does not have to survive a suspension.
-    yield_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index),
+    /// Yield resume values read straight out of the task payload. The driver writes the argument
+    /// before dispatching, and every read of such a value happens in the run that resumes past the
+    /// yield, so the payload is the slot: no frame space, no alloca, and no copy.
+    yield_direct: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     /// Store that parks a cross-suspend definition into its slot, laid down right after the
     /// definition itself.
     def_store: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index),
@@ -4530,21 +4532,6 @@ const FlatCfgEmitter = struct {
         const block_ty = dataOf(self.sema, block_inst).ty_pl.ty.toType();
         const ptr_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, block_ty)).toIntern());
         const field_ptr = try self.writer.appendFieldPtr(ptr_ty_ref, self.frame_access.casted_idx.toRef(), slot);
-        return .{ .ptr = field_ptr, .needs_append = true };
-    }
-
-    /// Pointer the resume head fills with a yield's resume value: the entry-zone alloca when every
-    /// read stays in the run the head runs in, otherwise the frame slot the plan reserved.
-    fn yieldSlotPtr(self: *FlatCfgEmitter, inst: Air.Inst.Index) Zcu.SemaError!SlotPtr {
-        if (self.yield_stack.get(inst)) |alloc_idx| return .{ .ptr = alloc_idx, .needs_append = false };
-        const slot = self.yield_slot.get(inst) orelse unreachable;
-        const yield_ty = dataOf(self.sema, inst).ty_op.ty.toType();
-        const ptr_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, yield_ty)).toIntern());
-        const field_ptr = try self.writer.appendFieldPtr(
-            ptr_ty_ref,
-            self.frame_access.casted_idx.toRef(),
-            slot,
-        );
         return .{ .ptr = field_ptr, .needs_append = true };
     }
 
@@ -4626,16 +4613,16 @@ const FlatCfgEmitter = struct {
         return true;
     }
 
-    /// Read a yield's resume value out of the task and park it in the slot the plan chose. The driver
-    /// sets the state to `.resuming` and stores the argument into the payload before it dispatches, so
-    /// the payload is current on every resume, and the copy this head takes is what consumers read
-    /// where they stand, exactly as they read a station or container result. The copy is not optional
-    /// even for a read in the same run: the next resume overwrites the payload, so a consumer that read
-    /// it after a suspension would silently see the next argument instead.
+    /// Copy a yield's resume value out of the task payload into the frame slot the plan reserved. The
+    /// driver sets the state to `.resuming` and stores the argument into the payload before it
+    /// dispatches, so the payload is current on every resume. Only a slot whose readers cross a further
+    /// suspension needs the copy: the next resume overwrites the payload, and reading it there would
+    /// silently hand the reader the next argument instead. A value read before that point is not copied
+    /// at all, because the payload is where it already stands.
     fn emitYieldResumeHead(
         self: *FlatCfgEmitter,
         inst: Air.Inst.Index,
-        slot_ptr: SlotPtr,
+        slot: u32,
     ) Zcu.SemaError!bool {
         const task_ty = self.task_ty orelse return false;
         const yield_ty = dataOf(self.sema, inst).ty_op.ty.toType();
@@ -4654,12 +4641,15 @@ const FlatCfgEmitter = struct {
         // actor body runs proves the constant still names it.
         const payload_ptr = try self.writer.appendFieldPtr(yield_ptr_ref, state_ptr.toRef(), z_state_resuming);
         const payload_load = try self.writer.appendLoad(Air.internedToRef(yield_ty.toIntern()), payload_ptr.toRef());
-        const slot_store = try self.writer.appendStore(slot_ptr.ptr.toRef(), payload_load.toRef());
-        try self.body.appendSlice(self.gpa, &.{ task_ptr, state_ptr, payload_ptr, payload_load });
-        // The alloca already stands in the entry zone, which is the list this body starts from, so
-        // laying it down here as well would name one instruction twice.
-        if (slot_ptr.needs_append) try self.body.append(self.gpa, slot_ptr.ptr);
-        try self.body.append(self.gpa, slot_store);
+        const slot_ptr = try self.writer.appendFieldPtr(
+            yield_ptr_ref,
+            self.frame_access.casted_idx.toRef(),
+            slot,
+        );
+        const slot_store = try self.writer.appendStore(slot_ptr.toRef(), payload_load.toRef());
+        try self.body.appendSlice(self.gpa, &.{
+            task_ptr, state_ptr, payload_ptr, payload_load, slot_ptr, slot_store,
+        });
         return true;
     }
 
@@ -4901,9 +4891,9 @@ const FlatCfgEmitter = struct {
                         log.debug("flat cfg decline step=body-walk-yield-cont", .{});
                         return false;
                     };
-                    // A valued yield has a slot in one of the two tiers; a zero-width one has none,
-                    // and skipping the head is the whole lowering for it.
-                    const has_slot = self.yield_slot.contains(inst) or self.yield_stack.contains(inst);
+                    // A valued yield is claimed by one of the two tiers; a zero-width one is
+                    // claimed by neither and needs no lowering at all.
+                    const has_slot = self.yield_direct.contains(inst) or self.yield_slot.contains(inst);
                     if (!has_slot and !self.value_free_yields.contains(inst)) {
                         log.debug("flat cfg decline step=body-walk-yield-value", .{});
                         return false;
@@ -4917,8 +4907,10 @@ const FlatCfgEmitter = struct {
                     // where they are used, on either road.
                     try self.body.append(self.gpa, try self.writer.appendZBr(self.yield_id));
                     try self.emitLabel(cont_id);
-                    if (has_slot) {
-                        if (!try self.emitYieldResumeHead(inst, try self.yieldSlotPtr(inst))) {
+                    // Only a frame slot is filled here: a direct-tier value is read where the driver
+                    // left it, so there is nothing to copy.
+                    if (self.yield_slot.get(inst)) |slot| {
+                        if (!try self.emitYieldResumeHead(inst, slot)) {
                             log.debug("flat cfg decline step=body-walk-yield-task", .{});
                             return false;
                         }
@@ -5821,8 +5813,8 @@ fn flatCfgEmitPlan(
     defer station_stack.deinit(gpa);
     var block_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty;
     defer block_stack.deinit(gpa);
-    var yield_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty;
-    defer yield_stack.deinit(gpa);
+    var yield_direct: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
+    defer yield_direct.deinit(gpa);
     const frame_ty: Type = blk: {
         try frame.appendPc(gpa);
         for (user_args.items) |arg_inst| {
@@ -5931,39 +5923,38 @@ fn flatCfgEmitPlan(
             });
         }
         // A yield's resume value takes the same ladder the station results and the container slots
-        // take. The driver writes the argument into the task's payload and the resume head copies it
-        // out in the run that resumes past the yield, so the slot only has to survive that run: a read
-        // that stays inside it leaves the frame, and a read past a further suspension keeps the slot
-        // in the frame, where the copy outlives every later resume.
+        // take. The driver writes the argument into the task's payload before dispatching, so a read
+        // that happens before the next suspension reads it in place and needs no slot at all: there
+        // the payload is the slot. A read that crosses a further suspension reads a slot in the frame
+        // that the resume head fills, because a copy is the only thing that outlives the payload.
         {
             var walker = RefWalker{ .sema = sema };
             for (yield_slot_req.items) |inst| {
                 const yield_ty = dataOf(sema, inst).ty_op.ty.toType();
                 if (try flatCfgMarkerReadsStayInRun(sema, &order_walk, &walker, inst)) {
-                    const alloc_idx = try writer.appendAlloc(try naturalPtrType(pt, yield_ty));
-                    try z_main.append(gpa, alloc_idx);
-                    try yield_stack.put(gpa, inst, alloc_idx);
+                    try yield_direct.put(gpa, inst, {});
                     continue;
                 }
                 const slot = try frame.appendLocal(gpa, yield_ty.toIntern());
                 try yield_slot.put(gpa, inst, slot);
             }
         }
-        // Yield-slot census (diagnostic): which tier each resume value's slot took, and what each tier
-        // costs in bytes of the resume type.
+        // Yield-slot census (diagnostic): which tier each resume value took, and how many bytes of the
+        // resume type each tier carries. The direct tier needs no frame space, so its byte count is
+        // the traffic it keeps out of the frame.
         {
-            var stack_bytes: u64 = 0;
+            var direct_bytes: u64 = 0;
             var frame_bytes: u64 = 0;
             for (yield_slot_req.items) |inst| {
                 const slot_bytes = try dataOf(sema, inst).ty_op.ty.toType().abiSizeSema(pt);
-                if (yield_stack.contains(inst)) {
-                    stack_bytes += slot_bytes;
+                if (yield_direct.contains(inst)) {
+                    direct_bytes += slot_bytes;
                 } else {
                     frame_bytes += slot_bytes;
                 }
             }
-            log.debug("flat cfg yield slot: stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
-                yield_stack.count(), yield_slot.count(), stack_bytes, frame_bytes,
+            log.debug("flat cfg yield slot: direct={d} frame={d} direct_bytes={d} frame_bytes={d}", .{
+                yield_direct.count(), yield_slot.count(), direct_bytes, frame_bytes,
             });
         }
         for (spill.defs.items) |def| {
@@ -6223,21 +6214,36 @@ fn flatCfgEmitPlan(
             return false;
         }
     }
-    // A resume value is delivered out of band (the driver put it in the task and the resume head
-    // copied it out), so it has no consumer to write for: the slot pointer stands in the prologue and
-    // every consumer reads the slot where it stands. A stack-tier slot is that pointer already, so it
-    // is used as it stands; a frame slot needs a field pointer laid down per site.
+    // A resume value is delivered out of band: the driver writes the argument into the task payload,
+    // so a read that happens before the next suspension reads it in place there, with no slot and no
+    // consumer to write for. Only a read that crosses a further suspension needs the frame slot the
+    // resume head fills, and its field pointer is laid down in the prologue once per yield.
+    const direct_state_ptr: ?Air.Inst.Index = if (yield_direct.count() == 0) null else state_blk: {
+        const task_ty = task_ty_opt.?;
+        const task_ptr = try writer.appendBitcast(
+            Air.internedToRef((try pt.singleMutPtrType(task_ty)).toIntern()),
+            task_arg.toRef(),
+        );
+        const state_ty = task_ty.fieldType(@as(usize, z_task_field_state), pt.zcu);
+        const state_ptr = try writer.appendFieldPtr(
+            Air.internedToRef((try pt.singleMutPtrType(state_ty)).toIntern()),
+            task_ptr.toRef(),
+            z_task_field_state,
+        );
+        try z_main.appendSlice(gpa, &.{ task_ptr, state_ptr });
+        break :state_blk state_ptr;
+    };
     for (yield_slot_req.items) |inst| {
         const yield_ty = dataOf(sema, inst).ty_op.ty.toType();
-        const slot_ptr: Air.Inst.Index = if (yield_stack.get(inst)) |alloc_idx| alloc_idx else blk: {
-            const slot = yield_slot.get(inst).?;
-            const field_ptr = try writer.appendFieldPtr(
-                Air.internedToRef((try naturalPtrType(pt, yield_ty)).toIntern()),
-                casted_idx.toRef(),
-                slot,
-            );
+        const yield_ptr_ref = Air.internedToRef((try naturalPtrType(pt, yield_ty)).toIntern());
+        const slot_ptr: Air.Inst.Index = if (yield_direct.contains(inst)) payload_slot: {
+            const payload_ptr = try writer.appendFieldPtr(yield_ptr_ref, direct_state_ptr.?.toRef(), z_state_resuming);
+            try z_main.append(gpa, payload_ptr);
+            break :payload_slot payload_ptr;
+        } else frame_slot: {
+            const field_ptr = try writer.appendFieldPtr(yield_ptr_ref, casted_idx.toRef(), yield_slot.get(inst).?);
             try z_main.append(gpa, field_ptr);
-            break :blk field_ptr;
+            break :frame_slot field_ptr;
         };
         if (try flatCfgPlaceReads(sema, &writer, &use_loads, &site_of, &order_walk, inst, yield_ty, slot_ptr, gpa)) |fail| {
             log.debug("flat cfg decline step=yield-{s}", .{@tagName(fail)});
@@ -6285,7 +6291,7 @@ fn flatCfgEmitPlan(
         .body = z_main,
         .value_free_yields = &value_free_yields,
         .yield_slot = &yield_slot,
-        .yield_stack = &yield_stack,
+        .yield_direct = &yield_direct,
         .def_store = &def_store,
         .use_loads = &use_loads,
     };

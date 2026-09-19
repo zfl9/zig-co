@@ -5,10 +5,12 @@ The emitter picks one of three tiers per station result: the value passes straig
 consumer is the single delivery shape, it is held in an entry-block slot when every read stays inside
 the run that produces it, and it goes into the frame only when a read crosses a suspension. A value
 container's slot takes the same ladder, with the container's own writes and reads deciding, and so does
-a yield's resume value, whose slot the resume head fills in the run that resumes past the yield. The
-tiers are an optimization, so losing one is not a compile error: deleting the stack tier moves its slots
-back into the frame, the byte census merely reports the growth, and every other check stays green while
-the middle of the ladder quietly stops existing. Which tier a program reached is only visible in a run,
+a yield's resume value, which the driver writes into the task payload before dispatching: a read that
+happens before the next suspension reads it in place and needs no slot, and only a read that crosses a
+further suspension needs the one the resume head fills. The tiers are an optimization, so losing one is
+not a compile error: values a dropped tier carried move back into the frame, the byte census merely
+reports the growth, and every other check stays green while the middle of the ladder quietly stops
+existing. Which tier a program reached is only visible in a run,
 so this gate reads the census the lowering prints and fails when a tier reports no slot.
 
 Three pins carry it, one per ladder, and all run in a single engine invocation because the keyword
@@ -42,13 +44,13 @@ CASES = ("zcall-result-three-tier", "value-block-slot-ladder", "yield-slot-ladde
 RUN_ROOT = "work/log/gate-delivery-ladder"
 STATION_TIERS = ("direct", "stack", "frame")
 BLOCK_TIERS = ("stack", "frame")
-YIELD_TIERS = ("stack", "frame")
+YIELD_TIERS = ("direct", "frame")
 STATION_CENSUS = re.compile(
     r"flat cfg station delivery: direct=(\d+) stack=(\d+) frame=(\d+)"
     r" stack_bytes=(\d+) frame_bytes=(\d+)"
 )
 BLOCK_CENSUS = re.compile(r"flat cfg value block slot: stack=(\d+) frame=(\d+)")
-YIELD_CENSUS = re.compile(r"flat cfg yield slot: stack=(\d+) frame=(\d+)")
+YIELD_CENSUS = re.compile(r"flat cfg yield slot: direct=(\d+) frame=(\d+)")
 
 
 def run_pins() -> Path:
