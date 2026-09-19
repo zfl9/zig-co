@@ -11,7 +11,7 @@
 | 仪器 | 语料 | 量什么 | 复现命令（单入口 ✓） |
 |---|---|---|---|
 | `work/tools/gen-shape-matrix.py metrics` | **156 形状矩阵**（`tests-gen/` ✓ 生成器产物 ✓） | 每例：`frame_bytes`（= 最后一次 `@ztask.spawn_alloc` 的第 1 个 `i64` ✓）、`alloc_align`（第 2 个 `i64` ✓）、`actor_insts` / `actor_blocks`（该例所有 actor 函数之和 ✓，**排除** `*.main` 驱动 ✓） | `python3 work/tools/gen-shape-matrix.py metrics` ✓（自带跑引擎 ✓，输出表格 ✓，落 `work/log/run-gen-*/metrics.tsv` ✓） |
-| `work/tools/frame-bytes-census.py` | **全量 `tests/` 语料**（491 例 ✓） | 每帧逐组分解：`pc` / `params` / `locals` / `spills` / `child` / 尾部 padding ✓ | `ZIG_CO_ZFLAGS="--debug-log z_lower" ./work/run-tests.sh` ✓ ⇒ `python3 work/tools/frame-bytes-census.py` ✓ |
+| `work/tools/frame-bytes-census.py` | **全量 `tests/` 语料**（**495 例** ✓） | 每帧逐组分解：`pc` / `params` / `locals` / `spills` / `child` / 尾部 padding ✓ | `ZIG_CO_ZFLAGS="--debug-log z_lower" ./work/run-tests.sh` ✓ ⇒ `python3 work/tools/frame-bytes-census.py` ✓ |
 
 * **IR 阶段口径 ✓（易错 ✗）**：矩阵仪器的指令数取自 `--verbose-llvm-ir` ✓ = **优化前** IR ✓（= **本 pass 的产物** ✓，与 LLVM 版本无关 ✓ ⇒ 才适合当基线 ✓）。
   ✗ **不可**用 `-femit-llvm-ir`（= 优化**后** ✓，`.post_ir_path` ✓）= LLVM 版本相关 ✗，同一份 AIR 会给出不同数字 ✓。
@@ -23,7 +23,7 @@
 
 ### 2.1 156 形状矩阵 ✓（`run-gen-0919-120836/metrics.tsv` ✓）
 
-⚠️ **已被 §3 末两行取代 ✗**（pc 位宽 ✓）：当前 `frame_bytes` 合计 **8072** ✓，`actor_insts` **14109** ✓，`actor_blocks` **4201** ✓（复现 ✓：`run-gen-0919-224543/metrics.tsv` ✓）。下列数字保留为该提交的**历史快照** ✓。
+⚠️ **已被 §3 的 `69948cd5` / `9899b7d4` 行取代 ✗**（pc 位宽 ✓）：当前 `frame_bytes` 合计 **8072** ✓，`actor_insts` **14109** ✓，`actor_blocks` **4201** ✓（复现 ✓：`run-gen-0919-224543/metrics.tsv` ✓）。下列数字保留为该提交的**历史快照** ✓。
 
 | 量 | 合计 | 均/例 | 最大 |
 |---|---|---|---|
@@ -36,7 +36,7 @@
 
 ### 2.2 语料帧分解 ✓（`run-tests-0919-182344` ✓，492 例 ✓）
 
-⚠️ **已被 §3 末行取代 ✗**（pc 位宽 ✓）：当前 census ✓ —— `run-tests-0919-224746` ✓，489 例 / **880 帧** ✓，组和 **11.4** ✓ / 均帧 **14.5 B** ✓；`pc` **1.0 B/帧（8.7% ✓）** ✓ / `params` 3.0（26.1% ✓）/ `locals` 3.7（32.7% ✓）/ `spills` 1.1（9.8% ✓）/ `child` 2.6（22.8% ✓）；尾部 padding 3.0 ✓。下列数字保留为**历史快照** ✓。
+⚠️ **已被 §3 的 ① / 清理行取代 ✗**（pc 位宽 ✓）：当前 census ✓ —— `run-tests-0919-224746` ✓，489 例 / **880 帧** ✓，组和 **11.4** ✓ / 均帧 **14.5 B** ✓；`pc` **1.0 B/帧（8.7% ✓）** ✓ / `params` 3.0（26.1% ✓）/ `locals` 3.7（32.7% ✓）/ `spills` 1.1（9.8% ✓）/ `child` 2.6（22.8% ✓）；尾部 padding 3.0 ✓。下列数字保留为**历史快照** ✓。
 
 * 有帧用例 **488 / 492** ✓；actor 帧总数 **879** ✓；**均帧 15.7 B** ✓（含尾部 padding ✓）。
 * 逐组均值（每帧 ✓）：`pc` 4.0 ✓ / `params` 3.0 ✓ / `locals` 3.7 ✓ / `spills` 1.1 ✓ / `child` 3.1 ✓（组和 **14.9** ✓）＋ padding **0.9** ✓。
@@ -71,6 +71,7 @@
 ---
 | `69948cd5` **① pc 位宽自适应** ✓（`pcSlotType` ✓：恢复点 ≤255 ⇒ `u8` ✓，≤65535 ⇒ `u16` ✓，否则 `u32` ✓；父子帧宽度一致由 `fieldType(pc)` 反查 ✓） | **8072**（**−532 B / −6.2%** ✓） | **51.7** | 14109 **Δ0** ✓ | 4201 **Δ0** ✓ | 语料 **493/493**（Debug + ReleaseFast ✓）+ reject **42/42 + 七关** ✓ + 单测 **58/58** ✓；census `pc` 组 **4.0 → 1.0 B/帧** ✓（占均帧 **24.3% → 8.7%** ✓，padding 相应上升 ✓ —— −532 B 是**扣掉 padding 增长后**的净额 ✓）；**独占且唯一**到手的收益 = 帧字节 ✗（帧槽提升进寄存器 / 分配消除均未发生 ✗，证据见 `sessions/2026-09-19-switch-dispatch-plan.md` §10 ✓） |
 | `69948cd5` **tuple 逐字段声明对齐** ✓（Route B ✓：`TupleTypeInit.field_aligns` ✓，让帧槽能声明**超过其类型自然对齐**的对齐 ✓） | **8072（Δ0 ✓）** | **51.7** | 14109 Δ0 ✓ | 4201 Δ0 ✓ | 矩阵 **版式中性** ✓（生成器不用 `align(N)` 局部 ⇒ Δ0 ✓）；新增 `tests/frame-align-32-cross.zig` ✓（`align(32)` 局部跨挂起 ⇒ 地址前后皆为 32 的倍数 ✓，修前 `before=1 after=1` ✗）；两条 `@alignCast` 用例由“**偶合**成立”（旧 pc=u32 让局部组从 4 对齐起 ✓）变“**保证**成立” ✓；`step=child-type-align` decline **退役** ✓（child 槽改挂**最严子帧对齐** ✓，子帧按自身类型 bitcast 重解释 ✓）；上游改动**默认关** ✓（`any_aligned_fields=false` ⇒ 既有 tuple 的 extra / key / hash **逐字节不变** ✓） |
+| `9899b7d4` **tuple 声明对齐取“下界”** ✓ + **child 槽对齐钉子 ×2** ✓ | **8072（Δ0 ✓）** | **51.7** | 14109 Δ0 ✓ | 4201 Δ0 ✓ | ① 版式内改 `max(声明值, 自然对齐)` ✓（原为**替换** ✗）⇒ “声明 ≥ 自然”自证 ✓；`maxUnionTy` 删掉同尺寸比对齐的**残留** ✗（只比 `abiSize` ✓）；LLVM tuple 分支的 `packed` 保底变**死码** ✗ ⇒ 删 ✓。**新钉子**：`tests/frame-align-child-mixed.zig` ✓（存储类型选大帧 ✓、对齐只能靠声明通道 ✓）、`tests/frame-align-hostile-alloc.zig` ✓（敌意分配器 ⇒ 请求过弱就现形 ✓）；两条均经**反向**验证敏感 ✓（实测 `%64 = 16` ✗ / `before=8` ✗）。**语料 census**（`run-tests-0920-002605` ✓，495 例 ✓）：491 例有帧 / **884 帧** ✓ / 组和 11.9 / 均帧 **15.3** ✓；逐组 ✓ `pc` 1.0（8.4% ✓）/ `params` 3.0（24.9% ✓）/ `locals` 4.0（33.3% ✓）/ `spills` 1.2（9.7% ✓）/ `child` 2.8（23.7% ✓）；padding 3.4 ✓（↑ 起于新增的超额对齐局部 ✓）。**水线** ✓ Debug **495/495** ✓ + ReleaseFast **495/495** ✓ + 单测 **58/58** ✓ + reject 42/42 + 七关 ✓。|
 
 ## 4. 诚实边界 ✗
 

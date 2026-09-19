@@ -305,7 +305,7 @@
   * 水线 ✓：Debug **485/485** ✓ + ReleaseFast **485/485** ✓、reject 42/42 ✓ + 三关 ✓、矩阵 156/156 ✓
     （全量 485 = 原 484 + 新钉 ✓）。
 
-### 0.2 进行中：统一发射器（flat CFG）
+### 0.2 ✅ **已落地（2026-09-20 盘点核实 ✓）**：统一发射器（flat CFG）
 
 * **分支** ✓：只剩 `master` ✓（远端已把各 WIP 分支合并；本地已合并分支已删 ✓）。
 * **里程碑（2026-09-16 夜 ✓）**：**flat decline 普查归零 ✓** —— `flat cfg emit` **790** ✓、
@@ -659,7 +659,7 @@
   ②合成指令不是 body member ✗ ⇒ 它们的读要用 `appendWithReads` 手动带出 ✓。
 * **待用户定夺** ✗：carriers 是否进 frame schema ✓；字段序是否可归一 ✓（见 `flat-cfg-spike.md` §1.8 ✓）。
 
-### 0.1 `tests/`（424 例，forward，双模式全绿）
+### 0.1 `tests/`（**495 例** ✓，forward，双模式全绿 ✓）
 
 当前水位（T2 值形状 + T1 断言对齐 + switch 流容器 + 守卫前导归一化 + 跨段尾值 + dbg 延后发射 + 嵌套早返回容器 + 臂内交付 + load-tail 交付 + **D1 混用迁移** + **spawn-meta 用例缺陷修复** + **IES 用例显式化** + **net-epoll 卫生修复** + **catch-join 首期** + **return-dispatch 尾** + **纯派生准入（表达式位首期）** + **形状矩阵 Option 4** + **void 无站臂修复** + **catch 边界钉** + **flat CFG 发射器（leaf 路由）** + **void 结果切片**）：**424 pass / 0 reject / 0 runfail / 0 crash**（Debug 与 ReleaseFast
 **均为全量实测**，逐项一致；最后 +1 例 `shadowed-const-cross` 为 Debug/ReleaseFast 单例实测）。
@@ -854,7 +854,7 @@ B2/B3/B4/B5 修后仍如此（60s 与 900s **逐项一致**，`timeout=0`）。�
 > tests 422→423）；error-union 结果类型与 catch 机制本身均非原因。基线度量（frame/actor 指令数）与发现全表见
 > `docs/discussions/2026-09-14-shape-matrix-baseline.md`。
 
-### 0.2 在账 41 例的优先级排序（2026-09-13 初稿／2026-09-14 更新，工作量/依赖口径）
+### 0.2 **在账 0 例** ✓（2026-09-20 盘点核实 ✓：`tests-bug/` 已空 ✓、`tests-fail/` 与 `tests-probe/*.zig` 亦空 ✓）的优先级排序（2026-09-13 初稿／2026-09-14 更新，工作量/依赖口径）
 
 > 用于“bug 专题”排期：T1–T3 不需新裁定；T4 需机制扩展（部分已 booked）；T5 需用户拍板（见 §5.0 D1–D3）。
 > 档内按“价值 ÷ 工作量”排序。
@@ -1122,7 +1122,7 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
 | D8 | **④ 用户 store `.entry` 拦截** | 0（硬化项） | Sema 字段写路径加守卫（读放行、写禁） | item 25 结案补充 | 已记账，暂不实施（用户裁定） |
 | D9 | **降层错误／形状组合爆炸（P0 架构债）**：在结构化 AIR 层做 CFG 级协程劈分，导致“站位于容器臂/环体内”必须逐形状识别与豁免 | 受形状枚举影响 **26**（容器内站点 24：if·条件位 11 ／ 环内站 8 ／ switch 臂 3 ／ 嵌套容器 2；其中 17 为 D 本体严格子集）+ catch fallback 布局 2；非形状 **4** 不计入 | (a) **先做阶段 0 spike**：AIR flatten 成 CFG + 最小统一发射器仅覆盖 if 族 4 例，用数据决定去留（不动绿路径，可丢弃）；(b) 直接全面重构（阶段 1，数日核心重写；风险＝现绿用例代码质量回退，需阶段 2 省略层兼底）；(c) 继续逐形状补丁（现状；实测 150–340 行/例且**组合增长**）。实测：`z_lower.zig` 13288 行／`plantSurveyShape` 2070 行／33 形状字段＝10 族／发射代码 268 处形状查询。对照 LLVM `CoroSplit`·GCC actor·rustc `StateTransform`·zig 0.10.1 `gen_suspend_begin`：四者均在**已展开的 CFG/MIR** 上变换 + resume index switch + 跨挂起值进帧，无需形状枚举 | **`docs/uniform-lowering-study.md`**（§2 四实现仓内源码锚点 + §2.1 我方分派编码核实）+ **`docs/discussions/2026-09-14-container-interior-station.md`**（17 例坐标 + C1–C5 切片）| **已裁（2026-09-15，用户确认）**：取 **(a) 的连续版 = 两段式统一发射器**（计划先行、发射在后），在 `wip-flat-cfg-spike` 上继续。轴 B（调度）**无需推翻**：pc 已是“基址+偏移计算 goto”、动态派发面仅 entry 一处，非形状 bug 来源；仅轴 A（变换单元）需改 |
 
-已闭环但仍在下面的旧编号：1、5、6、9（见各自删除线/结论）；2、3、4、7 系早期评审报告上下文
+已闭环但仍在下面的旧编号：1、5、6、9（见各自删除线/结论）；**D6/D7 亦已闭 ✓（2026-09-20 盘点 ✓：item 22 ⇒ `zpass-roadmap.md` §2 A1 ✓；item 23 ⇒ A3 ✓）**；2、3、4、7 系早期评审报告上下文
 （“126 例 reject”水位与当前 27 例不符），视为历史；10 已实施；13、14 为已回退的尝试记录。
 
 * **D9 执行序（2026-09-15，用户确认）**：①**发射端 verifier 先行**（把“门/发射不一致 ⇒ ICE”变成
