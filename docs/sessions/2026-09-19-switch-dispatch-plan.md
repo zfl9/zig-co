@@ -285,10 +285,16 @@ const pa: *align(4) u8 = @alignCast(&arr[0]);   // 断言 4 对齐（以前恰�
 
 **提交 ✓**：`69948cd5` ✓（`feat(zpass): carry declared alignment on frame slots and narrow the pc slot` ✓，10 文件 ✓ +398/−62 ✓，已推送 ✓）；基线表 §2/§3 的哈希补记见后继提交 ✓。
 
+**负面对照 ✓（已跑完 ✓ 2026-09-20 凌晨）**：
+* ① **child 槽声明对齐** ✓：把 `requireSlotAlign(slot, child_slot_align)` 的中和版编入（`.@"1"` ✓）⇒ `tests/frame-align-child-mixed.zig` **FAIL** ✗（实测 `child align(64) saw 4112` = `(16 << 8) | 16` ⇒ 帧内局部 `≡ 16 (mod 64)` ✗ —— 真·静默错位 ✓），而 `frame-align-32-cross` 仍 PASS ✓（归因干净 ✓）。
+  * 附带发现 ✓：只在 `structFieldOffset` 里中和声明对齐 **不生效** ✗（4/4 仍 PASS ✗）—— 因为真正兑现版式的是后端 LLVM 走的那条路（`fieldAlignment` ✓）；⇒ **两个消费者里 `fieldAlignment` 是承重者** ✓，也让“取 `max`”这条加固更有价值 ✓。
+* ② **`alloc_align = @max(task_align, frame_align)`** ✓：改回 `task_align` 后，GPA 下 4/4 仍 PASS ✗（分配器实际给的对齐强于请求 ⇒ 掩盖了过弱请求 ✗）；改用**敌意分配器**（`FixedBufferAllocator` + 光标先推 8 字节 ✓）⇒ `tests/frame-align-hostile-alloc.zig` **FAIL** ✗（实测 `before=8 after=8` ✗）⇒ **`@max` 确为承重** ✓。
+  * 且 ✓：`tests/spawn-align-request.zig` **早已钉住**这条契约 ✓（`last_align >= vec_align` ✓，向量 16 > head 8 ✓ ⇒ 改成 `task_align` 会当场打红 ✓）。
+* **结论 ✓**：两条“恒定 alloc_align”想法均**被实测否掉** ✓（用户已自主否掉该动机 ✓）；新钉子 `frame-align-child-mixed` / `frame-align-hostile-alloc` 均经**反向**验证敏感 ✓（钉子非空 ✓）。
+
 **新钉子 ✓**：`tests/frame-align-child-mixed.zig` ✓ —— 父 `align(16)` 局部 ✓ + 两个子帧（`child_align64`：帧小、要求 64 ✓；`child_align8`：帧大（`[192]u8` ✓）、只要求 8 ✓）⇒ `maxUnionTy` 必选中**后者** ✗ ⇒ 对齐**只能**走声明通道 ✓（形状按版式算术挑：去掉声明通道则槽落在 offset 24 ✗ ⇒ `24 % 64 = 24` ✗）。实测 **PASS** ✓；全量 **494/494** ✓（`run-tests-0919-234010` ✓）。
 
-**待做的负面对照 ✗（下一棒 ✓，两条都是“钉住敏感度”必需 ✓）**：① 把 child 槽的 `requireSlotAlign(slot, child_slot_align)` 换成 `.@"1"` ⇒ 预期该用例 **FAIL** ✗；② 把 `alloc_align = @max(task_align, frame_align)` 改回 `task_align` ⇒ 预期同样 **FAIL** ✗（= `max` **承重**的证明 ✓：`frame_off` 只保证偏移是 `frame_align` 的倍数 ✗，基址仍须分配器兑现 ✓）。
-
+**负面对照原计划 ✓（已完成 ✓，结果见本节上方 ✓；此段保留供追溯 ✓）**：① 把 child 槽的 `requireSlotAlign(slot, child_slot_align)` 换成 `.@"1"` ⇒ 预期该用例 **FAIL** ✗；② 把 `alloc_align = @max(task_align, frame_align)` 改回 `task_align` ⇒ 预期同样 **FAIL** ✗（= `max` **承重**的证明 ✓：`frame_off` 只保证偏移是 `frame_align` 的倍数 ✗，基址仍须分配器兑现 ✓）。
 **清理/加固轮 ✓**（用户确认后做 ✓）：① `maxUnionTy` 只比 `abiSize` ✓（同尺寸取**先到者** ✓ ⇒ 与访问顺序无关 ✓），删掉旧 `abiAlignment` tie-break ✗（声明对齐通道到位后它对版式**零影响** ✗，纯储水池语义 ✓）；② `Type.zig` 三处 tuple 版式改「**`max(声明值, 类型自然对齐)`**」✓ ⇒ “声明 ≥ 自然”由版式**自证** ✓，不再依赖调用点 ✓（旧实现是**替换** ✗）；③ `llvm.zig` tuple 分支的 `packed` 保底随之变**死码** ✗（声明只能抬高 ✓）⇒ 删 ✓、恢复 `.normal` ✓。
 
 **证据 ✓**：build `0.15.2+ztask.c30aac30…` ✓（日志 `build-0919-231305.log` ✓）；抽样 **7/7** ✓（对齐三钉子 + 三 ladder pin + `stress-bigframe-manylocals` ✓）；Debug 全量 **493/493** ✓（`run-tests-0919-231642` ✓）；矩阵 metrics **Δ0** ✓（8072 / 14109 / 4201 ✓）；census **逐组一致** ✓（`run-tests-0919-232325` ✓：489 例 / 880 帧 / 组和 11.4 / 均帧 14.5 ✓）；reject **42/42** ✓ rc=0 ✓ + annotation ✓ + guard 29/24/5 ✓ + audit 0 ✓ + lockstep ✓ + `anchors=77 stale=0` ✓ + 三 ladder pin 不变 ✓ + 派发形状门 ✓。
