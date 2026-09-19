@@ -7,7 +7,7 @@ pub const ztask_traits = struct {
 // isolates a has_align promotion misjudgement; the companion case tests/aligncast-cross.zig covers
 // the *align(4) has-align shape.
 z_fn job() u32 {
-    var arr: [8]u8 = [_]u8{0} ** 8;
+    var arr: [8]u8 align(4) = [_]u8{0} ** 8;
     const pa: *u8 = &arr[0];
     const p: *u32 = @ptrCast(@alignCast(pa));
     p.* = 5;

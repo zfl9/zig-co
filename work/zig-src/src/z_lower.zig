@@ -450,10 +450,8 @@ fn actorFieldRef(pt: Zcu.PerThread, actor_ty: Type, field: u32) !Air.Inst.Ref {
 /// only the members used here. The mutex for the actor ret type lives in actorRetTyOf
 /// (call it first - it doubles as the gate).
 const BaseRefs = struct {
-    u32_ty: Type,
-    u32_ref: Air.Inst.Ref,
-    zero_u32: Air.Inst.Ref,
-    u32_ptr_ref: Air.Inst.Ref,
+    pc_ty: Type,
+    pc_ptr_ref: Air.Inst.Ref,
     yielded_ref: Air.Inst.Ref,
     done_ref: Air.Inst.Ref,
     anyopaque_ptr_ty: Type,
@@ -462,15 +460,12 @@ const BaseRefs = struct {
     opt_anyopaque_ref: Air.Inst.Ref,
     null_opt: Air.Inst.Ref,
 
-    fn derive(pt: Zcu.PerThread, actor_ty: Type) Zcu.SemaError!BaseRefs {
-        const u32_ty = Type.fromInterned(.u32_type);
+    fn derive(pt: Zcu.PerThread, actor_ty: Type, pc_ty: Type) Zcu.SemaError!BaseRefs {
         const anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type });
         const opt_anyopaque_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
         return .{
-            .u32_ty = u32_ty,
-            .u32_ref = Air.internedToRef(u32_ty.toIntern()),
-            .zero_u32 = Air.internedToRef((try pt.intValue(u32_ty, 0)).toIntern()),
-            .u32_ptr_ref = Air.internedToRef((try naturalPtrType(pt, u32_ty)).toIntern()),
+            .pc_ty = pc_ty,
+            .pc_ptr_ref = Air.internedToRef((try naturalPtrType(pt, pc_ty)).toIntern()),
             .yielded_ref = try actorFieldRef(pt, actor_ty, z_actor_yielded),
             .done_ref = try actorFieldRef(pt, actor_ty, z_actor_done),
             .anyopaque_ptr_ref = Air.internedToRef(anyopaque_ptr_ty.toIntern()),
@@ -561,6 +556,16 @@ fn verifyBody(
     }
 }
 
+/// Slot type for the program counter of an actor with `site_count` resume sites. The pc holds a
+/// dense index -- zero for the entry, one past a rank for a resume -- so its largest value is the
+/// site count itself, and a narrow slot both shrinks the frame and lets the layout pack whatever
+/// follows closer.
+fn pcSlotType(site_count: usize) Type {
+    if (site_count <= std.math.maxInt(u8)) return Type.fromInterned(.u8_type);
+    if (site_count <= std.math.maxInt(u16)) return Type.fromInterned(.u16_type);
+    return Type.fromInterned(.u32_type);
+}
+
 /// Frame layout builder. A frame is a tuple whose field order is the contract every body kind
 /// shares: the program counter first, the user parameters next, then the locals, then the
 /// spills (cond-station result, val-spills, loop crossings) and finally the child union.
@@ -580,6 +585,10 @@ fn verifyBody(
 const FrameLayout = struct {
     types: std.ArrayListUnmanaged(InternPool.Index) = .empty,
     values: std.ArrayListUnmanaged(InternPool.Index) = .empty,
+    /// Declared alignment per slot, aligned with `types`. `.none` means the slot takes whatever
+    /// its own type asks for; anything else is a promise the layout has to keep, and a tuple field
+    /// can express it the same way a struct field's `align` does.
+    aligns: std.ArrayListUnmanaged(InternPool.Alignment) = .empty,
     // Group starts; only meaningful for groups the caller appended (see the has_ flags).
     // pc_end/param_count stay total: the locals always start right after them, so an
     // empty locals group still has a well-defined base (empty groups occupy zero width).
@@ -598,6 +607,7 @@ const FrameLayout = struct {
     fn deinit(self: *FrameLayout, gpa: std.mem.Allocator) void {
         self.types.deinit(gpa);
         self.values.deinit(gpa);
+        self.aligns.deinit(gpa);
     }
 
     fn advance(self: *FrameLayout, rank: u8) void {
@@ -610,13 +620,23 @@ const FrameLayout = struct {
     fn appendSlot(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !u32 {
         try self.types.append(gpa, ty);
         try self.values.append(gpa, .none);
+        try self.aligns.append(gpa, .none);
         return @intCast(self.types.items.len - 1);
     }
 
-    fn appendPc(self: *FrameLayout, gpa: std.mem.Allocator) !void {
+    /// Require a slot to start on `declared`, on top of whatever its type already asks for. A slot
+    /// whose storage came from a declaration that carries an alignment above its type's -- an
+    /// over-aligned local, or a child zone holding frames that are over-aligned -- has to keep that
+    /// promise, and a tuple field carries it the way a struct field's `align` does.
+    fn requireSlotAlign(self: *FrameLayout, slot: u32, declared: InternPool.Alignment) void {
+        if (declared == .none) return;
+        self.aligns.items[slot] = self.aligns.items[slot].max(declared);
+    }
+
+    fn appendPc(self: *FrameLayout, gpa: std.mem.Allocator, pc_ty: Type) !void {
         std.debug.assert(self.types.items.len == 0);
         self.advance(0);
-        _ = try self.appendSlot(gpa, .u32_type);
+        _ = try self.appendSlot(gpa, pc_ty.toIntern());
         self.pc_end = @intCast(self.types.items.len);
     }
 
@@ -673,6 +693,7 @@ const FrameLayout = struct {
         return .fromInterned(try ip.getTupleType(gpa, pt.tid, .{
             .types = self.types.items,
             .values = self.values.items,
+            .field_aligns = self.aligns.items,
         }));
     }
 };
@@ -682,7 +703,7 @@ test "frame layout numbers the slots in group order and reaches all five ranks" 
     var layout: FrameLayout = .{};
     defer layout.deinit(gpa);
 
-    try layout.appendPc(gpa);
+    try layout.appendPc(gpa, Type.fromInterned(.u32_type));
     try layout.appendParam(gpa, .u32_type);
     try layout.appendParam(gpa, .u32_type);
     const local_index = try layout.appendLocal(gpa, .u32_type);
@@ -707,12 +728,20 @@ test "frame layout numbers the slots in group order and reaches all five ranks" 
     try std.testing.expectEqual(@as(u8, 4), layout.stage);
 }
 
+test "pc slot type narrows to the widest rank the dispatch has to address" {
+    try std.testing.expectEqual(Type.fromInterned(.u8_type), pcSlotType(0));
+    try std.testing.expectEqual(Type.fromInterned(.u8_type), pcSlotType(255));
+    try std.testing.expectEqual(Type.fromInterned(.u16_type), pcSlotType(256));
+    try std.testing.expectEqual(Type.fromInterned(.u16_type), pcSlotType(65535));
+    try std.testing.expectEqual(Type.fromInterned(.u32_type), pcSlotType(65536));
+}
+
 test "frame layout keeps the locals base total when no local was appended" {
     const gpa = std.testing.allocator;
     var layout: FrameLayout = .{};
     defer layout.deinit(gpa);
 
-    try layout.appendPc(gpa);
+    try layout.appendPc(gpa, Type.fromInterned(.u32_type));
     try layout.appendParam(gpa, .u32_type);
 
     // An empty group occupies zero width, so the base must not read an unset local_start.
@@ -729,7 +758,7 @@ test "frame layout accepts a repeated rank and refuses to move backwards" {
     var layout: FrameLayout = .{};
     defer layout.deinit(gpa);
 
-    try layout.appendPc(gpa);
+    try layout.appendPc(gpa, Type.fromInterned(.u32_type));
     _ = try layout.appendLocal(gpa, .u32_type);
     // A second local stays in the same group and keeps the group start where it was.
     _ = try layout.appendLocal(gpa, .u32_type);
@@ -757,10 +786,10 @@ fn emitFrameAccess(
     writer: *LowerWriter,
     frame_ptr_ref: Air.Inst.Ref,
     frame_arg_ref: Air.Inst.Ref,
-    u32_ptr_ref: Air.Inst.Ref,
+    pc_ptr_ref: Air.Inst.Ref,
 ) Zcu.SemaError!FrameAccess {
     const casted_idx = try writer.appendBitcast(frame_ptr_ref, frame_arg_ref);
-    const pc_ptr_idx = try writer.appendFieldPtr(u32_ptr_ref, casted_idx.toRef(), z_frame_field_pc);
+    const pc_ptr_idx = try writer.appendFieldPtr(pc_ptr_ref, casted_idx.toRef(), z_frame_field_pc);
     return .{ .casted_idx = casted_idx, .pc_ptr_idx = pc_ptr_idx };
 }
 
@@ -819,11 +848,11 @@ const EntryDispatch = struct {
 fn emitEntryDispatch(
     writer: *LowerWriter,
     pc_ptr_ref: Air.Inst.Ref,
-    u32_ref: Air.Inst.Ref,
+    pc_ty: Type,
     target_ids: []const u32,
 ) Zcu.SemaError!EntryDispatch {
-    const pc_idx = try writer.appendLoad(u32_ref, pc_ptr_ref);
-    const dispatch_idx = try writer.appendZSwitchBr(pc_idx.toRef(), target_ids);
+    const pc_idx = try writer.appendLoad(Air.internedToRef(pc_ty.toIntern()), pc_ptr_ref);
+    const dispatch_idx = try writer.appendZSwitchBr(pc_idx.toRef(), pc_ty, target_ids);
     return .{ .pc_idx = pc_idx, .dispatch_idx = dispatch_idx };
 }
 
@@ -3042,7 +3071,6 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     const bytes_ptr_ref = Air.internedToRef((try pt.ptrType(.{
         .child = .u8_type, .flags = .{ .size = .many },
     })).toIntern());
-    const u32_ptr_ref = Air.internedToRef((try naturalPtrType(pt, u32_ty)).toIntern());
     const bool_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern());
     const state_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(state_union_ty)).toIntern());
     const result_ptr_ref = Air.internedToRef((try pt.singleMutPtrType(result_ty)).toIntern());
@@ -3068,7 +3096,8 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     // The alignment the allocation must satisfy (see alloc_align); backfilled into the Sema
     // placeholder like the total.
     const alloc_align_ref = Air.internedToRef((try pt.intValue(usize_ty, alloc_align)).toIntern());
-    const zero_u32 = Air.internedToRef((try pt.intValue(u32_ty, 0)).toIntern());
+    const child_pc_ty = frame_ty.fieldType(@as(usize, z_frame_field_pc), zcu);
+    const child_pc_zero = Air.internedToRef((try pt.intValue(child_pc_ty, 0)).toIntern());
     const spawning_tag = try actorFieldRef(pt, tag_ty, z_state_spawning);
     const yielded_tag = try actorFieldRef(pt, tag_ty, z_state_yielded);
     const done_tag = try actorFieldRef(pt, tag_ty, z_state_done);
@@ -3148,8 +3177,12 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     try task_init_insts.append(gpa, frame_ptr_idx);
     const frame_typed_idx = try writer.appendBitcast(frame_ptr_ref, frame_ptr_idx.toRef());
     try task_init_insts.append(gpa, frame_typed_idx);
-    const pc_ptr_idx = try writer.appendFieldPtr(u32_ptr_ref, frame_typed_idx.toRef(), z_frame_field_pc);
-    const pc_store_idx = try writer.appendStore(pc_ptr_idx.toRef(), zero_u32);
+    const pc_ptr_idx = try writer.appendFieldPtr(
+        Air.internedToRef((try naturalPtrType(pt, child_pc_ty)).toIntern()),
+        frame_typed_idx.toRef(),
+        z_frame_field_pc,
+    );
+    const pc_store_idx = try writer.appendStore(pc_ptr_idx.toRef(), child_pc_zero);
     try task_init_insts.appendSlice(gpa, &.{ pc_ptr_idx, pc_store_idx });
     for (user_args_owned.items, 0..) |user_arg, cursor| {
         const arg_ty = arg_tys.items[cursor];
@@ -3426,10 +3459,10 @@ const LowerWriter = struct {
     fn appendZSwitchBr(
         writer: *LowerWriter,
         operand: Air.Inst.Ref,
+        case_ty: Type,
         target_ids: []const u32,
     ) Zcu.SemaError!Air.Inst.Index {
         const sema = writer.sema;
-        const u32_ty = Type.fromInterned(.u32_type);
         // The out-of-range road is unreachable: the pass is the only writer of the pc, it stores
         // zero for the entry and a rank one past a site for a resume, so every load is a listed
         // case. Claiming that is what lets the optimizer bound the pc instead of treating it as
@@ -3456,7 +3489,9 @@ const LowerWriter = struct {
         // The pass emits no branch hints, so the bags are zero filled.
         sema.air_extra.appendNTimesAssumeCapacity(0, hint_bags);
         for (target_ids, 0..) |_, index| {
-            const case_value = Air.internedToRef((try sema.pt.intValue(u32_ty, @as(u32, @intCast(index)))).toIntern());
+            const case_index: u32 = @intCast(index);
+            const case_int = try sema.pt.intValue(case_ty, case_index);
+            const case_value = Air.internedToRef(case_int.toIntern());
             sema.air_extra.appendSliceAssumeCapacity(&case_items);
             sema.air_extra.appendAssumeCapacity(@intFromEnum(case_value));
             sema.air_extra.appendAssumeCapacity(@intFromEnum(case_jumps[index]));
@@ -3567,6 +3602,10 @@ const FlatPlan = struct {
     /// continuation carries in the entry dispatch. The pc stores this value, so resuming needs
     /// neither a label address nor an indirect branch: a dense index is not an address.
     site_rank: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+    /// Frame slot type of the program counter, wide enough for the largest rank. A dense index
+    /// only needs the width its values ask for, so the pc of a function with few enough sites
+    /// fits in a byte where a byte offset would have taken four.
+    pc_ty: Type = Type.fromInterned(.u32_type),
     /// Join label of every container instruction. A `br` targeting the container lands here
     /// (break), and a then/else or case body falls through here.
     after_label: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
@@ -4227,6 +4266,7 @@ fn flatCfgPlanBuild(sema: *const Sema, cfg_survey: *const CfgSurvey) Zcu.SemaErr
             plan.label_count += 1;
         }
     }
+    plan.pc_ty = pcSlotType(plan.sites.items.len);
     return plan;
 }
 
@@ -4686,8 +4726,7 @@ const FlatCfgEmitter = struct {
     /// The pc value a resume records: the continuation's rank, one past the entry, which is the
     /// index the entry dispatch switches on.
     fn resumePcRef(self: *FlatCfgEmitter, rank: u32) Zcu.SemaError!Air.Inst.Ref {
-        const u32_ty = Type.fromInterned(.u32_type);
-        return Air.internedToRef((try self.pt.intValue(u32_ty, rank + 1)).toIntern());
+        return Air.internedToRef((try self.pt.intValue(self.base_refs.pc_ty, rank + 1)).toIntern());
     }
 
     fn emitStation(self: *FlatCfgEmitter, marker: Air.Inst.Index, after_label: u32) Zcu.SemaError!bool {
@@ -4707,8 +4746,17 @@ const FlatCfgEmitter = struct {
         const child_mut_site_ref = Air.internedToRef((try naturalPtrType(self.pt, site.child_ty)).toIntern());
         const setup_ptr = try self.writer.appendFieldPtr(child_mut_ty_ref, self.frame_access.casted_idx.toRef(), self.child_slot);
         const setup_typed = try self.writer.appendBitcast(child_mut_site_ref, setup_ptr.toRef());
-        const setup_pc_ptr = try self.writer.appendFieldPtr(self.base_refs.u32_ptr_ref, setup_typed.toRef(), z_frame_field_pc);
-        const setup_pc_store = try self.writer.appendStore(setup_pc_ptr.toRef(), self.base_refs.zero_u32);
+        // The callee's frame, so the pc slot width comes from the callee's own layout.
+        const child_pc_ty = site.child_ty.fieldType(@as(usize, z_frame_field_pc), self.pt.zcu);
+        const setup_pc_ptr = try self.writer.appendFieldPtr(
+            Air.internedToRef((try naturalPtrType(self.pt, child_pc_ty)).toIntern()),
+            setup_typed.toRef(),
+            z_frame_field_pc,
+        );
+        const setup_pc_store = try self.writer.appendStore(
+            setup_pc_ptr.toRef(),
+            Air.internedToRef((try self.pt.intValue(child_pc_ty, 0)).toIntern()),
+        );
         try self.body.appendSlice(self.gpa, &.{ setup_ptr, setup_typed, setup_pc_ptr, setup_pc_store });
         for (site.args.items, 0..) |arg_ref, arg_pos| {
             const param_ty = Type.fromInterned(site.ptypes.items[arg_pos]);
@@ -4776,7 +4824,11 @@ const FlatCfgEmitter = struct {
             return false;
         };
         const pc_value = try self.resumePcRef(resume_rank);
-        const pc_field = try self.writer.appendFieldPtr(self.base_refs.u32_ptr_ref, self.frame_access.casted_idx.toRef(), z_frame_field_pc);
+        const pc_field = try self.writer.appendFieldPtr(
+            self.base_refs.pc_ptr_ref,
+            self.frame_access.casted_idx.toRef(),
+            z_frame_field_pc,
+        );
         const pc_store = try self.writer.appendStore(pc_field.toRef(), pc_value);
         try self.body.appendSlice(self.gpa, &.{ resume_ptr, resume_typed, child_any });
         try self.body.appendSlice(self.gpa, arg_body.items);
@@ -5797,29 +5849,23 @@ fn flatCfgEmitPlan(
     }
     // One shared child slot: a child is done before its parent proceeds, so stations never
     // overlap. The slot is sized for the largest child frame and every station re-derives its own
-    // frame pointer by bitcast, so a body may call children whose frames differ. A frame that
-    // needs more alignment than the winner has would leave the slot under-aligned, so that mix
-    // keeps the old path. A leaf has no station at all, so the union is absent rather than empty.
+    // frame pointer by bitcast, so a body may call children whose frames differ. The slot also
+    // carries the strictest alignment among those children, so a frame that asks for more than the
+    // largest one does still lands on its own boundary. A leaf has no station at all, so the union
+    // is absent rather than empty.
+    var child_slot_align: InternPool.Alignment = .none;
     const child_ty_max: ?Type = blk: {
         var max_child: ?Type = null;
         var site_it = site_of.valueIterator();
-        while (site_it.next()) |site| max_child = maxUnionTy(max_child, site.child_ty, zcu);
-        if (max_child) |slot_ty| {
-            const slot_align = slot_ty.abiAlignment(zcu).toByteUnits() orelse 0;
-            var align_it = site_of.valueIterator();
-            while (align_it.next()) |site| {
-                const child_align = site.child_ty.abiAlignment(zcu).toByteUnits() orelse 0;
-                if (child_align > slot_align) {
-                    log.debug("flat cfg decline step=child-type-align", .{});
-                    return false;
-                }
-            }
+        while (site_it.next()) |site| {
+            max_child = maxUnionTy(max_child, site.child_ty, zcu);
+            child_slot_align = child_slot_align.max(site.child_ty.abiAlignment(zcu));
         }
         break :blk max_child;
     };
 
     // ---- Mutation point ----
-    const base_refs = try BaseRefs.derive(pt, actor_ty);
+    const base_refs = try BaseRefs.derive(pt, actor_ty, plan.pc_ty);
     // AIR mutation starts here. The writer appends instructions and the body lists below name the
     // ones that belong to a body, so a synthesized instruction -- a slot pointer, a stack slot for
     // a station result -- is laid down by appearing in one of them.
@@ -5837,7 +5883,7 @@ fn flatCfgEmitPlan(
     var yield_direct: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer yield_direct.deinit(gpa);
     const frame_ty: Type = blk: {
-        try frame.appendPc(gpa);
+        try frame.appendPc(gpa, plan.pc_ty);
         for (user_args.items) |arg_inst| {
             try frame.appendParam(gpa, dataOf(sema, arg_inst).arg.ty.toType().toIntern());
         }
@@ -5880,7 +5926,17 @@ fn flatCfgEmitPlan(
         }
         for (alloc_insts.items) |inst| {
             if (alloc_stack.contains(inst)) continue;
-            const slot = try frame.appendLocal(gpa, dataOf(sema, inst).ty.childType(zcu).toIntern());
+            const alloc_ty = dataOf(sema, inst).ty;
+            const local_ty = alloc_ty.childType(zcu);
+            const slot = try frame.appendLocal(gpa, local_ty.toIntern());
+            // `var x: T align(N)` records N on the allocation's pointer type, and a stack slot
+            // would honor it. The frame is that storage now, so the declaration travels with the
+            // slot. It says something new only when it exceeds what the local's type already asks
+            // for, and that is the only case worth recording.
+            const declared_align = alloc_ty.ptrAlignment(zcu);
+            if (declared_align.compare(.gt, local_ty.abiAlignment(zcu))) {
+                frame.requireSlotAlign(slot, declared_align);
+            }
             try alloc_slot.put(gpa, inst, slot);
         }
         // Delivery ladder: a station result reaches its consumer directly, or through a stack slot,
@@ -5982,7 +6038,10 @@ fn flatCfgEmitPlan(
             const slot = try frame.appendSpill(gpa, spill.ty_of.get(def).?.toIntern());
             try spill.slot_of.put(gpa, def, slot);
         }
-        if (child_ty_max) |child_ty| _ = try frame.appendChild(gpa, child_ty.toIntern());
+        if (child_ty_max) |child_ty| {
+            const slot = try frame.appendChild(gpa, child_ty.toIntern());
+            frame.requireSlotAlign(slot, child_slot_align);
+        }
         break :blk try frame.tupleType(gpa, pt);
     };
     // Frame-byte decomposition (diagnostic only): how much of the frame each group owns. It is
@@ -6021,7 +6080,12 @@ fn flatCfgEmitPlan(
     for (main) |inst| {
         if (tagOf(sema, inst) == .arg) try z_main.append(gpa, inst);
     }
-    const frame_access = try emitFrameAccess(&writer, frame_ptr_ref, frame_arg.toRef(), base_refs.u32_ptr_ref);
+    const frame_access = try emitFrameAccess(
+        &writer,
+        frame_ptr_ref,
+        frame_arg.toRef(),
+        base_refs.pc_ptr_ref,
+    );
     const casted_idx = frame_access.casted_idx;
     try z_main.appendSlice(gpa, &.{ casted_idx, frame_access.pc_ptr_idx });
     // The result pointer is the shared delivery location; a void body has none, so it emits no
@@ -6276,7 +6340,12 @@ fn flatCfgEmitPlan(
     defer dispatch_ids.deinit(gpa);
     try dispatch_ids.append(gpa, 0);
     for (plan.sites.items) |site| try dispatch_ids.append(gpa, plan.cont_label.get(site).?);
-    const entry = try emitEntryDispatch(&writer, frame_access.pc_ptr_idx.toRef(), base_refs.u32_ref, dispatch_ids.items);
+    const entry = try emitEntryDispatch(
+        &writer,
+        frame_access.pc_ptr_idx.toRef(),
+        base_refs.pc_ty,
+        dispatch_ids.items,
+    );
     try z_main.appendSlice(gpa, &.{ entry.pc_idx, entry.dispatch_idx });
     try z_main.append(gpa, try writer.appendZLabel(0));
     // Recursive emission: the prologue has laid down the shared material, and the walk lays

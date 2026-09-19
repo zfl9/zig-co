@@ -2159,6 +2159,9 @@ pub const Key = union(enum) {
         types: Index.Slice,
         /// These elements may be `none`, indicating runtime-known.
         values: Index.Slice,
+        /// Declared alignment per field, the tuple counterpart of a struct field's `align`. Empty
+        /// unless a field declares one, so an ordinary tuple carries exactly the data it did before.
+        aligns: Alignment.Slice,
     };
 
     /// This is the hashmap key. To fetch other data associated with the type, see:
@@ -2839,6 +2842,9 @@ pub const Key = union(enum) {
                 var hasher = Hash.init(seed);
                 for (tuple_type.types.get(ip)) |elem| std.hash.autoHash(&hasher, elem);
                 for (tuple_type.values.get(ip)) |elem| std.hash.autoHash(&hasher, elem);
+                // Hash consistency with `eql` below; an absent block hashes as nothing, so the
+                // hash of a plain tuple is what it always was.
+                hasher.update(std.mem.sliceAsBytes(tuple_type.aligns.get(ip)));
                 return hasher.final();
             },
 
@@ -3194,7 +3200,8 @@ pub const Key = union(enum) {
             .tuple_type => |a_info| {
                 const b_info = b.tuple_type;
                 return std.mem.eql(Index, a_info.types.get(ip), b_info.types.get(ip)) and
-                    std.mem.eql(Index, a_info.values.get(ip), b_info.values.get(ip));
+                    std.mem.eql(Index, a_info.values.get(ip), b_info.values.get(ip)) and
+                    std.mem.eql(Alignment, a_info.aligns.get(ip), b_info.aligns.get(ip));
             },
             .error_set_type => |a_info| {
                 const b_info = b.error_set_type;
@@ -5322,6 +5329,7 @@ pub const static_keys: [static_len]Key = .{
     .{ .tuple_type = .{
         .types = .empty,
         .values = .empty,
+        .aligns = .empty,
     } },
 
     .{ .simple_value = .undefined },
@@ -6261,6 +6269,15 @@ pub const Repeated = struct {
 /// 1. value: Index for each fields_len
 pub const TypeTuple = struct {
     fields_len: u32,
+    flags: Flags,
+
+    pub const Flags = packed struct(u32) {
+        /// Whether the trailing data carries one declared alignment per field. Frontend tuples never
+        /// set it, which leaves their key and extra bytes exactly as they were; the z-pass sets it
+        /// when a frame slot has to carry an alignment its field type does not give.
+        any_aligned_fields: bool = false,
+        _: u31 = 0,
+    };
 };
 
 /// Having `SimpleType` and `SimpleValue` in separate enums makes it easier to
@@ -7487,7 +7504,7 @@ fn extraErrorSet(tid: Zcu.PerThread.Id, extra: Local.Extra, extra_index: u32) Ke
 
 fn extraTypeTuple(tid: Zcu.PerThread.Id, extra: Local.Extra, extra_index: u32) Key.TupleType {
     const type_tuple = extraDataTrail(extra, TypeTuple, extra_index);
-    const fields_len = type_tuple.data.fields_len;
+    const fields_len: u32 = type_tuple.data.fields_len;
     return .{
         .types = .{
             .tid = tid,
@@ -7499,6 +7516,13 @@ fn extraTypeTuple(tid: Zcu.PerThread.Id, extra: Local.Extra, extra_index: u32) K
             .start = type_tuple.end + fields_len,
             .len = fields_len,
         },
+        // Declared alignments, when present, trail the types and values as one byte each, four
+        // per word, which is how `Alignment.Slice` reads them back.
+        .aligns = if (type_tuple.data.flags.any_aligned_fields) .{
+            .tid = tid,
+            .start = type_tuple.end + 2 * fields_len,
+            .len = fields_len,
+        } else .empty,
     };
 }
 
@@ -9082,6 +9106,10 @@ pub const TupleTypeInit = struct {
     types: []const Index,
     /// These elements may be `none`, indicating runtime-known.
     values: []const Index,
+    /// Declared alignment per field. Empty means no field declares one, which is what every
+    /// frontend-built tuple passes; a non-empty slice must have one alignment per field, and an
+    /// explicit alignment replaces the field type's own exactly like a struct field's `align`.
+    field_aligns: []const Alignment = &.{},
 };
 
 pub fn getTupleType(
@@ -9092,6 +9120,7 @@ pub fn getTupleType(
 ) Allocator.Error!Index {
     assert(ini.types.len == ini.values.len);
     for (ini.types) |elem| assert(elem != .none);
+    assert(ini.field_aligns.len == 0 or ini.field_aligns.len == ini.types.len);
 
     const local = ip.getLocal(tid);
     const items = local.getMutableItems(gpa);
@@ -9099,17 +9128,33 @@ pub fn getTupleType(
 
     const prev_extra_len = extra.mutate.len;
     const fields_len: u32 = @intCast(ini.types.len);
+    // An all-`none` array means there is nothing to record, and dropping it keeps a tuple that
+    // declares no alignment identical, byte for byte, to one built before field alignments existed.
+    const any_aligned_fields = for (ini.field_aligns) |field_align| {
+        if (field_align != .none) break true;
+    } else false;
+    const align_words: u32 = if (any_aligned_fields) (fields_len + 3) / 4 else 0;
 
     try items.ensureUnusedCapacity(1);
-    try extra.ensureUnusedCapacity(
-        @typeInfo(TypeTuple).@"struct".fields.len + (fields_len * 3),
-    );
+    try extra.ensureUnusedCapacity(2 + (fields_len * 3) + align_words);
 
     const extra_index = addExtraAssumeCapacity(extra, TypeTuple{
         .fields_len = fields_len,
+        .flags = .{ .any_aligned_fields = any_aligned_fields },
     });
     extra.appendSliceAssumeCapacity(.{@ptrCast(ini.types)});
     extra.appendSliceAssumeCapacity(.{@ptrCast(ini.values)});
+    if (any_aligned_fields) {
+        // One byte per alignment, four per word, read back by `Alignment.Slice`.
+        var packed_aligns: [4]u8 = @splat(@intFromEnum(Alignment.none));
+        for (ini.field_aligns, 0..) |field_align, i| {
+            packed_aligns[i % 4] = @intFromEnum(field_align);
+            if (i % 4 == 3 or i + 1 == ini.field_aligns.len) {
+                extra.appendAssumeCapacity(.{@as(u32, @bitCast(packed_aligns))});
+                packed_aligns = @splat(@intFromEnum(Alignment.none));
+            }
+        }
+    }
     errdefer extra.mutate.len = prev_extra_len;
 
     var gop = try ip.getOrPutKey(gpa, tid, .{ .tuple_type = extraTypeTuple(tid, extra.list.*, extra_index) });
@@ -10442,6 +10487,7 @@ fn addExtraAssumeCapacity(extra: Local.Extra.Mutable, item: anytype) u32 {
             Tag.TypeUnion.Flags,
             Tag.TypeStruct.Flags,
             Tag.TypeStructPacked.Flags,
+            TypeTuple.Flags,
             => @bitCast(@field(item, field.name)),
 
             else => @compileError("bad field type: " ++ @typeName(field.type)),
@@ -10504,6 +10550,7 @@ fn extraDataTrail(extra: Local.Extra, comptime T: type, index: u32) struct { dat
             Tag.TypeUnion.Flags,
             Tag.TypeStruct.Flags,
             Tag.TypeStructPacked.Flags,
+            TypeTuple.Flags,
             FuncAnalysis,
             => @bitCast(extra_item),
 

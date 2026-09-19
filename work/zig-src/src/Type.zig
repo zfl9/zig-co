@@ -1109,8 +1109,15 @@ pub fn abiAlignmentInner(
             },
             .tuple_type => |tuple| {
                 var big_align: Alignment = .@"1";
-                for (tuple.types.get(ip), tuple.values.get(ip)) |field_ty, val| {
+                const declared_aligns = tuple.aligns.get(ip);
+                for (tuple.types.get(ip), tuple.values.get(ip), 0..) |field_ty, val, i| {
                     if (val != .none) continue; // comptime field
+                    if (declared_aligns.len != 0 and declared_aligns[i] != .none) {
+                        // A declared alignment replaces what the field type asks for, so the field
+                        // type does not have to be resolved to answer this.
+                        big_align = big_align.max(declared_aligns[i]);
+                        continue;
+                    }
                     switch (try Type.fromInterned(field_ty).abiAlignmentInner(strat, zcu, tid)) {
                         .scalar => |field_align| big_align = big_align.max(field_align),
                         .val => switch (strat) {
@@ -3180,6 +3187,11 @@ pub fn fieldAlignmentInner(
             return field_ty.structFieldAlignmentInner(explicit_align, struct_type.layout, strat, zcu, tid);
         },
         .tuple_type => |tuple| {
+            const declared_aligns = tuple.aligns.get(ip);
+            if (declared_aligns.len != 0) {
+                const declared_align = declared_aligns[index];
+                if (declared_align != .none) return declared_align;
+            }
             return (try Type.fromInterned(tuple.types.get(ip)[index]).abiAlignmentInner(
                 strat.toLazy(),
                 zcu,
@@ -3365,6 +3377,7 @@ pub fn structFieldOffset(ty: Type, index: usize, zcu: *const Zcu) u64 {
         .tuple_type => |tuple| {
             var offset: u64 = 0;
             var big_align: Alignment = .none;
+            const declared_aligns = tuple.aligns.get(ip);
 
             for (tuple.types.get(ip), tuple.values.get(ip), 0..) |field_ty, field_val, i| {
                 if (field_val != .none or !Type.fromInterned(field_ty).hasRuntimeBits(zcu)) {
@@ -3373,7 +3386,13 @@ pub fn structFieldOffset(ty: Type, index: usize, zcu: *const Zcu) u64 {
                     continue;
                 }
 
-                const field_align = Type.fromInterned(field_ty).abiAlignment(zcu);
+                // An explicit alignment replaces the field type's own, exactly as it does for a
+                // struct field; the field type still decides where the next field begins.
+                const declared_align = if (declared_aligns.len == 0) .none else declared_aligns[i];
+                const field_align = if (declared_align != .none)
+                    declared_align
+                else
+                    Type.fromInterned(field_ty).abiAlignment(zcu);
                 big_align = big_align.max(field_align);
                 offset = field_align.forward(offset);
                 if (i == index) return offset;
