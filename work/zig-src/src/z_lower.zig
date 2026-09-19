@@ -79,9 +79,12 @@ const z_task_field_state: u32 = 4;
 const z_task_field_canceling: u32 = 5;
 const z_frame_field_pc: u32 = 0;
 
-/// ActorRet = enum{ yielded:0, done:1 } (synthesized by Sema z_actor_ret_ty);
-/// State union = { running:0, yielded:1, resuming:2, done:3, canceled:4 } (Task.state).
-/// enumValueFieldIndex reads tag values by order; keep in sync when reordering the enums.
+/// ActorRet = enum{ yielded:0, done:1 } and State union = { running:0, yielded:1, resuming:2,
+/// done:3, canceled:4 }: the constants below are variant indices, so the declaration order is part
+/// of the contract. Neither is trusted by position: `TaskHead.resolve` proves the five state
+/// variants by name against their constants, and `zGetActorRetTy` proves the two actor returns when
+/// it resolves the type from std.ztask, so a reorder fails compilation instead of silently swapping
+/// the two returns.
 const z_actor_yielded: u32 = 0;
 const z_actor_done: u32 = 1;
 const z_state_running: u32 = 0;

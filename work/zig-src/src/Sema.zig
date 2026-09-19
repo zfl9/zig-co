@@ -6946,6 +6946,19 @@ pub fn zGetActorRetTy(
     const actor_ref = (try sema.namespaceLookupVal(block, src, ztask_ns_ty.getNamespaceIndex(zcu), str_actor_ret)) orelse
         return sema.fail(block, src, "std.ztask.ActorRet not found", .{});
     const actor_ty = try sema.analyzeAsType(block, src, actor_ref);
+    // The pass addresses the two actor returns by variant index (`z_actor_yielded` = 0,
+    // `z_actor_done` = 1), so the declaration order belongs to the ABI contract. Proving it here,
+    // where the type is resolved by name, keeps a reorder in std.ztask from silently swapping the
+    // two returns; the state union gets the same treatment in `TaskHead.resolve`.
+    if (actor_ty.zigTypeTag(zcu) != .@"enum")
+        return sema.fail(block, src, "std.ztask.ActorRet must be an enum declaring (yielded, done)", .{});
+    const actor_enum = ip.loadEnumType(actor_ty.toIntern());
+    if (actor_enum.names.len != 2 or
+        !std.mem.eql(u8, actor_enum.names.get(ip)[0].toSlice(ip), "yielded") or
+        !std.mem.eql(u8, actor_enum.names.get(ip)[1].toSlice(ip), "done"))
+    {
+        return sema.fail(block, src, "std.ztask.ActorRet variants must be (yielded, done) in that order: the pass encodes yielded as 0 and done as 1", .{});
+    }
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
     if (zcu.z_actor_ret_ty == .none) zcu.z_actor_ret_ty = actor_ty.toIntern();

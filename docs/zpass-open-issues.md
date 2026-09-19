@@ -29,6 +29,17 @@
 > （`rej-spawn-restype-mismatch.zig` 的注记同时改 ✓）。**有意保留旧名** ✗：`docs/sessions/**`、`docs/archive/**`
 > 以及**本台账的历史叙事段**（它们是时点证据 ✓，不是规约 ✗）。
 
+> **std ↔ pass 契约面（2026-09-19 ✓）**：`lib/std/ztask.zig` 是**人能改的源语声明** ✓ ⇒ pass 对它的依赖一律
+> **按名证明、失败即响亮拒降** ✓，不靠“记得同步” ✗。现四条 ✓：① Task 头 5 个保留字段（`entry`/`frame_off`/
+> `alloc_size`/`state`/`canceling`）**名 → 声明 index** ✓；② 这些字段的**类型形状** ✓；③ `state` 的 **5 个变体序**
+> （`running/yielded/resuming/done/canceled` ✓）—— 以上三条在 `TaskHead.resolve` ✓，每个 actor 解析一次 ✓，
+> 按字节扫描名字 ✓（不 interning ✓）；④ `ActorRet` 的 **2 个变体序**（`yielded`/`done` ✓）—— 在
+> `Sema.zGetActorRetTy` ✓（2026-09-19 新增 ✓，之前是**静默洞** ✗：改 std 里的序会让 pass 把 yielded/done 弄反 ✗
+> 而不报错 ✗）。**栅栏实测响过 ✓**：临时调换 std 里两个变体 ⇒ `basic` 子集 **10/10** 当场报
+> `std.ztask.ActorRet variants must be (yielded, done) in that order…` ✓（Sema 阶段 = 早于 pass ✓），随后还原 ✓。
+> **帧侧不需要名字表** ✓：帧元组是 pass **自己造**的 ✓（`FrameLayout` → `ip.getTupleType` ✓）⇒ 无外部声明可改序 ✓。
+> 编译器侧的 ABI 常量仍在 `std.zig.AstGen.z_hidden_param_count` ✓（= 3 ✓）。
+
 ### 待办排期（2026-09-17 用户裁定）
 
 * **按需 spill（帧最小化 / spec 第 4 章“按需提升”）—— 已裁定：功能面清完后开工** ✓（用户 2026-09-17 ✓）。
