@@ -43,7 +43,7 @@
 
 | 目录 | 规模 | 内容 |
 |---|---|---|
-| `sessions/` | 105 篇（= `ls docs/sessions/*.md \| wc -l` ✓） | 会话交接与当轮记录 ✓。阶段分组：08-23～08-31（原语与前端）→ 09-04～09-10（z-pass 各阶段、phase-1 关账）→ 09-11～09-14（port 审计、G 系列、D1 迁移、矩阵与 spike）→ 09-15～09-17（S0/统一发射器、decline 归零、清池、cancel-drain、ZIR 锁步）→ 09-18～09-19（帧成本账与 ROI、帧最小化结项、文档收口、**`Result` 改名、旧痕清理、投递三档阶梯落地、std↔pass 契约面**） |
+| `sessions/` | 106 篇（= `ls docs/sessions/*.md \| wc -l` ✓） | 会话交接与当轮记录 ✓。阶段分组：08-23～08-31（原语与前端）→ 09-04～09-10（z-pass 各阶段、phase-1 关账）→ 09-11～09-14（port 审计、G 系列、D1 迁移、矩阵与 spike）→ 09-15～09-17（S0/统一发射器、decline 归零、清池、cancel-drain、ZIR 锁步）→ 09-18～09-19（帧成本账与 ROI、帧最小化结项、文档收口、**`Result` 改名、旧痕清理、投递三档阶梯落地、std↔pass 契约面、加固轮（tripwire 门 / IR 实测 / 值容器槽阶梯）**） |
 | `discussions/` | 30 篇 | 讨论/设计/实施记录（现行参考但非判据 ✓），如 `2026-09-13-container-admission-frontier`（D 家族施工图）、`2026-09-14-flat-cfg-spike`、`2026-09-14-shape-matrix-baseline` |
 | `archive/` | 7 篇 | 已被推翻或一次性完成 ✓：早期 design/execution-model（被语法重构与计算 goto 推翻）、环境与工作流备忘、compiler-perf 实验、`progress.md`（阶段史）、`zpass-test-migration.md` |
 | `patches/` | 2 个 | 补丁备份（E4/E5 自研后端根治、快照守卫 WIP） |

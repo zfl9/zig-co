@@ -18,9 +18,10 @@ docs/
   progress.md              实施日志（全部坑 + 阶段成果，最权威）
   conventions.md           工作规范（强制纪律）
   build-guide.md           环境搭建与构建指南（work/build.sh 单入口，全量/增量自动判定）
-  discussions/             讨论/设计/实施记录（20 篇现行，按 YYYY-MM-DD-主题）
-  sessions/                会话交接（12 篇，按 YYYY-MM-DD-时段-主题）
-  archive/                 历史/完成态文档（5 篇纯历史）
+  z-guide.md               ★ 用户向 z 使用指南（原语速查、契约性拒绝全集、运行期行为、不承诺项）
+  discussions/             讨论/设计/实施记录（30 篇现行，按 YYYY-MM-DD-主题）
+  sessions/                会话交接（106 篇，按 YYYY-MM-DD-时段-主题）
+  archive/                 历史/完成态文档（7 篇纯历史）
   patches/                 补丁备份（E4/E5 等）
 ref/
   zig-0.10.1/              stage1 自研 async 实现源码（codegen/ir/analyze）
@@ -36,7 +37,7 @@ work/
   run-bug.sh               tests-bug/ 在账 bug 复测
   run.sh                   四个 run-* 脚本共用的统一引擎（不直接调用）
   zig-src/                 修改过的 zig 0.15.2 源码树（stage3 产物在其 build/ 下）
-tests/                     语义化命名（423 篇）：basic-*/nested-*/locals-*/control-*/task-*/cancel-*/
+tests/                     语义化命名（490 篇）：basic-*/nested-*/locals-*/control-*/task-*/cancel-*/
                            zcall-*/promote-*/zfn-*/alloc-*/net-*/hello-z.zig 等
 tests-reject/              期望拒绝组（37 篇：34 个 z 扩展守卫 + 3 个 NYI 钉）
 tests-bug/                 triage inbox（31 在账：30 编译拒绝 + 1 runfail，见其 README）
