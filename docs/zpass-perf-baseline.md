@@ -1,0 +1,64 @@
+# zpass 性能基线（帧字节 / 分配对齐 / 发射指令数）
+
+> 性质 ✓：**可复现的基线记录** ✓。存在的理由 = `docs/zlower-architecture-review.md` §2 的 D6“**无质量度量**” ✗
+> 的解药 ✓ —— 没有基线，任何“优化”都无法被证伪 ✓，也无法被回答“值不值” ✓。
+> ⚠️ **`work/log/**` 是 gitignore ✗** ⇒ 度量产物不入库 ✓ ⇒ 数字**只能**活在本文档里 ✓ —— 这正是“基线必须记档”的原因 ✓。
+
+---
+
+## 1. 两个仪器 ✓（口径不同，**不可混比** ✗）
+
+| 仪器 | 语料 | 量什么 | 复现命令（单入口 ✓） |
+|---|---|---|---|
+| `work/tools/gen-shape-matrix.py metrics` | **156 形状矩阵**（`tests-gen/` ✓ 生成器产物 ✓） | 每例：`frame_bytes`（= 最后一次 `@ztask.spawn_alloc` 的第 1 个 `i64` ✓）、`alloc_align`（第 2 个 `i64` ✓）、`actor_insts` / `actor_blocks`（该例所有 actor 函数之和 ✓，**排除** `*.main` 驱动 ✓） | `python3 work/tools/gen-shape-matrix.py metrics` ✓（自带跑引擎 ✓，输出表格 ✓，落 `work/log/run-gen-*/metrics.tsv` ✓） |
+| `work/tools/frame-bytes-census.py` | **全量 `tests/` 语料**（490 例 ✓） | 每帧逐组分解：`pc` / `params` / `locals` / `spills` / `child` / 尾部 padding ✓ | `ZIG_CO_ZFLAGS="--debug-log z_lower" ./work/run-tests.sh` ✓ ⇒ `python3 work/tools/frame-bytes-census.py` ✓ |
+
+* **IR 阶段口径 ✓（易错 ✗）**：矩阵仪器的指令数取自 `--verbose-llvm-ir` ✓ = **优化前** IR ✓（= **本 pass 的产物** ✓，与 LLVM 版本无关 ✓ ⇒ 才适合当基线 ✓）。
+  ✗ **不可**用 `-femit-llvm-ir`（= 优化**后** ✓，`.post_ir_path` ✓）= LLVM 版本相关 ✗，同一份 AIR 会给出不同数字 ✓。
+* 语料口径 ✓：156 形状是**极端形状扫描** ✓（帧天然偏大 ✓）；490 语料是**真实用例** ✓。两者的“均帧”**本来就不该相等** ✗（见 §2 ✓）。
+
+---
+
+## 2. 当前基线 ✓（2026-09-19 ✓，提交 `b6cca24a` ✓，Debug ✓）
+
+### 2.1 156 形状矩阵 ✓（`run-gen-0919-120836/metrics.tsv` ✓）
+
+| 量 | 合计 | 均/例 | 最大 |
+|---|---|---|---|
+| `frame_bytes` | **8604** | **55.15** | **112** |
+| `actor_insts` | **14449** | **92.62** | **136** |
+| `actor_blocks` | **3237** | **20.75** | **28** |
+
+* `alloc_align` ✓：取值集合 **{8, 16}** ✓，最大 **16** ✓。
+* 156 / 156 例**都有数值** ✓（无“无 spawn”的洞 ✓）；`frame_bytes` 无一例为 0 ✓。
+
+### 2.2 490 语料帧分解 ✓（`run-tests-0919-131743` ✓）
+
+* 有帧用例 **486 / 490** ✓；actor 帧总数 **872** ✓；**均帧 15.9 B** ✓（含尾部 padding ✓）。
+* 逐组均值（每帧 ✓）：`pc` 4.0 ✓ / `params` 3.0 ✓ / `locals` 3.9 ✓ / `spills` 1.1 ✓ / `child` 3.1 ✓（组和 **15.1** ✓）＋ padding **0.9** ✓。
+* 份额 ✓：`pc` **26.6%** ✓ / `locals` **25.7%** ✓ / `child` **20.4%** ✓ / `params` **19.9%** ✓ / `spills` **7.4%** ✓。
+* 最大 10 帧 ✓（B ✓）：`bigstruct-param-cross` **152** ✓（`params=144` ✓，= ABI 传参不可动 ✓）、
+  `stress-big-frame-3yields` 136 ✓、`methodchain-arena-cross` 136 ✓、`stress-big-frame` 124 ✓、
+  `methodchain-wrap-cross` 120 ✓、`hashmap-param-cross` 112 ✓、`fmt-bufprint-cross` 96 ✓、
+  `alloc-free-cross` 96 ✓、`slice-fill-cross-suspend` 88 ✓、`stress-bigframe-manylocals` 72 ✓。
+
+---
+
+## 3. 历史 ✓（每次动帧版式/投递必须在此追加一行 ✓）
+
+| 里程碑 | `frame_bytes` 合计 | 均 | `actor_insts` 均 | `actor_blocks` 均 | Δ |
+|---|---|---|---|---|---|
+| 改名基线（阶梯前 ✓） | 8932 | 57.3 | 93.1 | 20.8 | — |
+| `70e57517` 站结果三档 ✓ | 8876 | 56.9 | 93.1 | 20.8 | −56 B ✓（指令不增 ✓） |
+| `5f77662e` 值容器槽两档 ✓ | **8604** | **55.2** | **92.6** | 20.8 | **−272 B** ✓（且指令 −0.5 ✓） |
+
+⇒ 合计 **−328 B / 156 例** ✓（**−3.7%** ✓）；指令数**下降** ✓（容器不再需要帧 `field_ptr` ✓）。
+
+---
+
+## 4. 诚实边界 ✗
+
+* **语料测得** ✓（156 + 490 ✓），对任意程序**无证明** ✗ —— 与“零拒绝”判据同性质 ✓（见 `docs/zpass-roadmap.md` §17.5 ✓）。
+* **不含** wall-clock / 二进制尺寸 ✗（未测 ✓）；`actor_insts` 是**静态计数** ✓ 不是执行成本 ✓。
+* 直投/栈槽/帧槽三档的收益 = **帧字节** ✓，**不是寄存器** ✗（已由优化后 IR 实测证伪 ✓，见 `sessions/2026-09-19-hardening-round.md` §1-③ ✓）。
+* 均帧跨语料不可比 ✓（§2.1 55.15 ✗ vs §2.2 15.9 ✓）；引用数字时必须写清**仪器 + 语料 + 提交** ✓。
