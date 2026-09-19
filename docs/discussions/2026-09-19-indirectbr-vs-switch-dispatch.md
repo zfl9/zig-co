@@ -51,6 +51,31 @@ ZIG_CO_ZFLAGS="-OReleaseFast --verbose-llvm-ir=work/tmp/ir/rf-pre.ll -femit-llvm
   * ✗ **方法教训（重要 ✓）**：三次极小夹具都被优化器**看穿** ✗（`and 1` 掩码 ⇒ 折叠 ✓；`@g = global … 0` ⇒ 常量传播 ✓；改成 `external` 后仍被“非法 pc = UB ⇒ 只能走 p0”论证吃掉 ✓）⇒ **验证 LLVM 行为时，夹具必须与真实 IR 同构，否则测的是夹具** ✓。
 * 别的 pass（GVN/LICM/SCCP/InstCombine/DSE ✓）照常工作 ✓（§3 的 7→1 ✓ 就是证据 ✓）。
 
+### 3.1 定案 ✓（2026-09-19 ✓，LLVM remark 原文 ✓）
+
+**用户提议的极小真程序** ✓（约 20 行 ✓，`@yield` + `z_call` 各一处 ✓）：
+
+```zig
+z_fn child(x: u32) u32 { _ = @yield(); return x + 1; }
+z_fn parent() u32 { return z_call child(41); }
+```
+
+手段 = 真程序取优化前 IR ✓ + `opt -passes='cgscc(inline)' -pass-remarks-missed=inline` ✓ ⇒ **LLVM 亲口说出拒绝理由** ✓：
+
+| 被调方（`child`）状态 | LLVM 原话 ✓ | 结果 |
+|---|---|---|
+| 带 `indirectbr` ✓（原状 ✓） | `has uninlinable pattern (indirect branch)` / `should never be inlined (cost=never): indirect branch` ✓ | 不内联 ✗ |
+| 去掉 indirectbr、**只剩 `blockaddress`** ✓ | `should never be inlined (cost=never): blockaddress used outside of callbr` ✓ | 不内联 ✗ |
+| **两者都去掉** ✓ | `'…child' **inlined into** '…parent' with (cost=-30, threshold=337)` ✓ | **内联成功** ✓ |
+
+**结论（以本表为准 ✓，盖过前面两轮的说法 ✗）**：
+
+* 我们的 actor 派发**同时**带 `indirectbr` ✓ 与 `blockaddress` ✓（pc 计算 ✓）⇒ 在 LLVM 层面被**硬性禁止内联** ✓ —— 不是成本 ✗、不是优化级别 ✗、不是 `noinline`/`optnone` ✗、也不是“块不能被复制”这种间接效应 ✗，而是 inliner 的**显式 `NeverInline` 判定** ✓。
+* 该限制**只针对被调方** ✓：作为**调用方**的 z_fn 带 `indirectbr` **不**妨碍内联 ✓（上表第三行里 `parent` 自已有 ✓）。
+* ⇒ **若把派发改成“稠密序号 `switch`”**（不取任何 blockaddress ✓、无 indirectbr ✓），**z_call 链的 actor 就能被内联** ✓ —— **已在真 pass IR 上实测证明** ✓。
+* ✗ **由此更正 §5 的 ROI 结论** ✓：先前写“内联本来没门 ⇒ 不给 ROI 加分 ✗”**是错的** ✗ ⇒ 收益清单要加一项 ✓：**解锁 z_call 链内联**（量级未测 ✗ —— 需在 switch 版本上量“帧访问前送/调用开销”两题 ✓）。⇒ ROI 由“低 ⇒ 不做”改为 **“待实测 ⇒ 暂不做”** ✓（代价不变 ✓：200–400 行 + 中风险 ✓）。
+* ✗ **方法教训（三次翻车的总和 ✓）**：手写 `.ll` 夹具在此题上**连续失败** ✗（掩码折叠 ✓、常量全局常量传播 ✓、“非法 pc = UB”✓）⇒ 正解是**真程序 + `-pass-remarks`** ✓，让编译器自己出庭作证 ✓；本题是用户提议“写个极小真程序”才得以定案的 ✓。
+
 ## 4. 关键：`alloc → 寄存器` 被挡的**不是** indirectbr ✗（实测 ✓）
 
 * **有站**用例（`zcall-result-three-tier` ✓，ReleaseFast ✓）：
