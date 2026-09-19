@@ -26,6 +26,7 @@
 | suspend point | z_yield/z_call 挂起点（跨它 def→use 需 spill 或经帧） | `CfgSurvey.YieldSite` |
 | station（站点） | 运行期挂起槽位（编号执行单元；直段常一 site 对一 station；loop-cond 一 site 含 cond＋body 双站；汇入点无 site 记录） | `emitStation` / `plan.cont_label` |
 | station 投递阶梯（三档） | 站结果到消费者的三条路：**直投**（0 槽；唯一消费者且形状可直写）/ **栈槽**（`station_stack`，入口区 `alloc`；判据 = 读全在同一次运行内 ⇒ 不必跨挂起）/ **帧槽**（`station_slot`，跨挂起必须） | `deliveryPtr` / `flatCfgStationReadsStayInRun` |
+| 值容器槽阶梯（两档） | 有值容器（`block`/`loop`/`inline_block`）的槽走同一阶梯：**栈槽**（`block_stack`，判据 = 写者与读者同段；写者 = 投递的 `br` + 投递进该容器的 station，两者都不被 use walk 上报 ⇒ 必须显式找）/ **帧槽**（`block_slot`，跨挂起） | `flatCfgBlockStaysOnStack` / `flatCfgBrNamesContainer` |
 | site | 识别期容器记录（*Of 识别器产物：marker＋args＋child_ty…；sites＝主干容器表，arm_sites＝臂内容器表，loop/switch_site＝容器描述） | `ZSite` 族 |
 | early-exit | 首站单提前退出块（entry 求值 select(cond, done, S_1)） | `earlyRetOf` |
 | carrier（已退役 ✗） | 首次进入一次性写入帧的跨重驱值（旧 comp 装配概念）；实现随死码清理删除 ✗ ⇒ 现行表达 = 帧槽 + dispatch 直跳 resume 段读旧值 | 无（退役 ✓） |

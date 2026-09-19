@@ -3961,6 +3961,67 @@ fn flatCfgStationReadsStayInRun(
     return true;
 }
 
+/// Whether a `br` names a container in one of the two ways the use walk does not report: as the
+/// operand it carries, which is a read of the value, or as its target, which is the delivery that
+/// writes the container's slot. The comparison is exact rather than a word scan, because an
+/// unrelated instruction holding the same integer would otherwise cost the container its stack tier.
+fn flatCfgBrNamesContainer(sema: *Sema, inst: Air.Inst.Index, block_inst: Air.Inst.Index) bool {
+    if (tagOf(sema, inst) != .br) return false;
+    const br_data = dataOf(sema, inst).br;
+    if (br_data.block_inst == block_inst) return true;
+    const operand_idx = br_data.operand.toIndexAllowNone() orelse return false;
+    return operand_idx == block_inst;
+}
+
+/// Whether a value container's slot can live on the native stack instead of in the frame. The slot
+/// is written where the container's value is delivered and read by its consumers, so the writes and
+/// the reads all have to share one run. Consumers are the uses the walk reports, but a delivery is
+/// not always one of them, so it is found two other ways: a `br` that names the container, and a
+/// station that hands the child this container's pointer, which records the container as the
+/// marker's target and writes the slot in the run that resumes the body past the marker. The
+/// segment is not anchored on the container itself: that instruction is the header standing before
+/// the body that breaks out of it, so its own segment is the earliest of the group, and demanding
+/// reads there would refuse slots that stay inside a single later run.
+fn flatCfgBlockStaysOnStack(
+    sema: *Sema,
+    order_walk: *const FlatOrderWalk,
+    walker: *RefWalker,
+    marker_target: *const std.AutoHashMapUnmanaged(Air.Inst.Index, MarkerTarget),
+    block_inst: Air.Inst.Index,
+) Zcu.SemaError!bool {
+    var common_seg: ?u32 = null;
+    const inst_count: u32 = @intCast(sema.air_instructions.len);
+    for (0..inst_count) |user_idx| {
+        const user: Air.Inst.Index = @enumFromInt(user_idx);
+        if (user == block_inst) continue;
+        const refs = try flatCfgWalkUser(walker, user, .{ .find = block_inst });
+        if (!refs.ok) return false;
+        if (!refs.found and !flatCfgBrNamesContainer(sema, user, block_inst)) continue;
+        const user_seg = order_walk.seg_of.get(user) orelse return false;
+        if (common_seg) |seg| {
+            if (seg != user_seg) return false;
+        } else {
+            common_seg = user_seg;
+        }
+    }
+    var marker_it = marker_target.iterator();
+    while (marker_it.next()) |entry| {
+        const targets_container = switch (entry.value_ptr.*) {
+            .block => |block| block == block_inst,
+            else => false,
+        };
+        if (!targets_container) continue;
+        // The child writes the slot during the run that resumes this body past the marker.
+        const delivery_seg = (order_walk.seg_of.get(entry.key_ptr.*) orelse return false) + 1;
+        if (common_seg) |seg| {
+            if (seg != delivery_seg) return false;
+        } else {
+            common_seg = delivery_seg;
+        }
+    }
+    return true;
+}
+
 /// A reference that only reads or writes the local without taking its address: a load, a store
 /// whose destination is the local, or a debug decoration. Everything else -- a derivation, a call
 /// argument, a returned address -- publishes the address, and the conservative side of spec
@@ -4273,6 +4334,8 @@ const FlatCfgEmitter = struct {
     /// Markers whose result goes through a stack slot the entry zone allocates: their reads stay in
     /// the run that produces the result, so the slot need not survive a suspension.
     station_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index),
+    /// Value containers whose slot went to the entry zone for the same reason.
+    block_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index),
     marker_target: *const std.AutoHashMapUnmanaged(Air.Inst.Index, MarkerTarget),
     /// Stores a station result already filled, so the walk drops them.
     dropped_store: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
@@ -4337,13 +4400,24 @@ const FlatCfgEmitter = struct {
         return ty != .void_type and ty != .noreturn_type;
     }
 
-    /// Pointer to a value `block`'s own frame slot. The slot list is built with the frame, and
-    /// every non-void block reachable from the walk is in it, so a miss is an invariant break.
-    fn blockPtr(self: *FlatCfgEmitter, block_inst: Air.Inst.Index) Zcu.SemaError!Air.Inst.Index {
+    /// A slot pointer plus whether the caller must lay the instruction down. The distinction is not
+    /// cosmetic: a frame `field_ptr` is built per use, so it has to be appended where it is used,
+    /// while a stack alloca is issued and appended once by the planner, and appending it again from
+    /// a body that already holds it (the entry body is `z_main`) would put one instruction in the
+    /// list twice, which the emitter verifier rejects.
+    const BlockSlotPtr = struct { ptr: Air.Inst.Index, needs_append: bool };
+
+    /// Pointer to a value container's own slot: the entry-zone alloca when the container's writes
+    /// and reads share one run, otherwise the frame slot. The slot list is built with the frame, and
+    /// every non-void container reachable from the walk is in one list or the other, so a miss in
+    /// both is an invariant break.
+    fn blockPtr(self: *FlatCfgEmitter, block_inst: Air.Inst.Index) Zcu.SemaError!BlockSlotPtr {
+        if (self.block_stack.get(block_inst)) |alloc_idx| return .{ .ptr = alloc_idx, .needs_append = false };
         const slot = self.block_slot.get(block_inst) orelse unreachable;
         const block_ty = dataOf(self.sema, block_inst).ty_pl.ty.toType();
         const ptr_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, block_ty)).toIntern());
-        return try self.writer.appendFieldPtr(ptr_ty_ref, self.frame_access.casted_idx.toRef(), slot);
+        const field_ptr = try self.writer.appendFieldPtr(ptr_ty_ref, self.frame_access.casted_idx.toRef(), slot);
+        return .{ .ptr = field_ptr, .needs_append = true };
     }
 
     /// Pointer a station hands the child for its result: the caller-side frame slot when no
@@ -4363,9 +4437,9 @@ const FlatCfgEmitter = struct {
         return switch (target) {
             .result => self.result_ptr.?.ref,
             .block => |block_inst| blk: {
-                const slot_ptr = try self.blockPtr(block_inst);
-                try self.body.append(self.gpa, slot_ptr);
-                break :blk slot_ptr.toRef();
+                const slot = try self.blockPtr(block_inst);
+                if (slot.needs_append) try self.body.append(self.gpa, slot.ptr);
+                break :blk slot.ptr.toRef();
             },
             // Read now, not at plan time: the prologue has redirected this destination at a
             // frame slot or the caller's result location, and the child writes straight there.
@@ -4753,10 +4827,14 @@ const FlatCfgEmitter = struct {
                         else
                             false;
                         if (!from_station) {
-                            const slot_ptr = try self.blockPtr(target_block);
-                            const store = try self.writer.appendStore(slot_ptr.toRef(), br_data.operand);
+                            const slot = try self.blockPtr(target_block);
+                            const store = try self.writer.appendStore(slot.ptr.toRef(), br_data.operand);
                             flatCfgNoteAllocStore(self.sema, br_data.operand, "block-value");
-                            try self.body.appendSlice(self.gpa, &.{ slot_ptr, store });
+                            if (slot.needs_append) {
+                                try self.body.appendSlice(self.gpa, &.{ slot.ptr, store });
+                            } else {
+                                try self.body.append(self.gpa, store);
+                            }
                         }
                     }
                     const target = self.plan.after_label.get(target_block) orelse {
@@ -5605,14 +5683,29 @@ fn flatCfgEmitPlan(
     defer alloc_stack.deinit(gpa);
     var station_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty;
     defer station_stack.deinit(gpa);
+    var block_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty;
+    defer block_stack.deinit(gpa);
     const frame_ty: Type = blk: {
         try frame.appendPc(gpa);
         for (user_args.items) |arg_inst| {
             try frame.appendParam(gpa, dataOf(sema, arg_inst).arg.ty.toType().toIntern());
         }
-        for (value_blocks.items) |inst| {
-            const slot = try frame.appendLocal(gpa, dataOf(sema, inst).ty_pl.ty.toType().toIntern());
-            try block_slot.put(gpa, inst, slot);
+        // A value container takes the same ladder as a station result: writes and reads that share
+        // one run need no frame space, so the slot becomes an entry-zone alloca instead. The
+        // alloca is issued here and appended once, and the reader below takes it as it is.
+        {
+            var walker = RefWalker{ .sema = sema };
+            for (value_blocks.items) |inst| {
+                const block_ty = dataOf(sema, inst).ty_pl.ty.toType();
+                if (try flatCfgBlockStaysOnStack(sema, &order_walk, &walker, &marker_target, inst)) {
+                    const alloc_idx = try writer.appendAlloc(try naturalPtrType(pt, block_ty));
+                    try z_main.append(gpa, alloc_idx);
+                    try block_stack.put(gpa, inst, alloc_idx);
+                    continue;
+                }
+                const slot = try frame.appendLocal(gpa, block_ty.toIntern());
+                try block_slot.put(gpa, inst, slot);
+            }
         }
         // On-demand promotion (spec chapter 4): a local whose accesses stay inside the segment
         // that defines it needs no frame space, because no suspension can outlive it. The decision
@@ -5679,6 +5772,24 @@ fn flatCfgEmitPlan(
             }
             log.debug("flat cfg station delivery: direct={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
                 marker_target.count(), station_stack.count(), station_slot.count(), stack_bytes, frame_bytes,
+            });
+        }
+        // Value-container census (diagnostic): which tier each container slot took, and what each
+        // tier costs in bytes of the delivered type. A container whose writes and reads share one
+        // run leaves the frame the way a station result does.
+        {
+            var stack_bytes: u64 = 0;
+            var frame_bytes: u64 = 0;
+            for (value_blocks.items) |inst| {
+                const slot_bytes = try dataOf(sema, inst).ty_pl.ty.toType().abiSizeSema(pt);
+                if (block_stack.contains(inst)) {
+                    stack_bytes += slot_bytes;
+                } else {
+                    frame_bytes += slot_bytes;
+                }
+            }
+            log.debug("flat cfg value block slot: stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
+                block_stack.count(), block_slot.count(), stack_bytes, frame_bytes,
             });
         }
         for (yield_slot_req.items) |inst| {
@@ -5912,14 +6023,17 @@ fn flatCfgEmitPlan(
     // with its consumer and no join can route around it. The slot pointers are issued in the
     // prologue, so a read stays valid across a suspend as well.
     for (value_blocks.items) |block_inst| {
-        const slot = block_slot.get(block_inst).?;
         const block_ty = dataOf(sema, block_inst).ty_pl.ty.toType();
-        const slot_ptr = try writer.appendFieldPtr(
-            Air.internedToRef((try naturalPtrType(pt, block_ty)).toIntern()),
-            casted_idx.toRef(),
-            slot,
-        );
-        try z_main.append(gpa, slot_ptr);
+        const slot_ptr = if (block_stack.get(block_inst)) |alloc_idx| alloc_idx else blk: {
+            const slot = block_slot.get(block_inst).?;
+            const field_ptr = try writer.appendFieldPtr(
+                Air.internedToRef((try naturalPtrType(pt, block_ty)).toIntern()),
+                casted_idx.toRef(),
+                slot,
+            );
+            try z_main.append(gpa, field_ptr);
+            break :blk field_ptr;
+        };
         if (try flatCfgPlaceReads(sema, &writer, &use_loads, &site_of, &order_walk, block_inst, block_ty, slot_ptr, gpa)) |fail| {
             log.debug("flat cfg decline step=block-{s}", .{@tagName(fail)});
             return false;
@@ -5990,6 +6104,7 @@ fn flatCfgEmitPlan(
         .block_slot = &block_slot,
         .station_slot = &station_slot,
         .station_stack = &station_stack,
+        .block_stack = &block_stack,
         .marker_target = &marker_target,
         .dropped_store = &dropped_store,
         .alloc_stack = &alloc_stack,

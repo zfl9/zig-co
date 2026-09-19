@@ -7,7 +7,7 @@
 | 项 | 结果 |
 |---|---|
 | ① 投递三档 **tripwire 门** | ✓ 新增 `work/tools/check-delivery-ladder.py` ✓，挂进 `run-reject.sh` ⇒ 由"五关"变 **六关** ✓；**实测会响** ✓ |
-| ② `value_blocks` 同走阶梯 | ⏸ **未做** ✓（预算判断 ✓，四点计划见 §4 ✓） |
+| ② `value_blocks` 同走阶梯 | ✓ **已完成** ✓（`block_stack` ✓；`frame_bytes` **8876 → 8604** ✓、均 **56.9 → 55.2** ✓、指令 **93.1 → 92.6** ✓） |
 | ③ **IR 实测** | ✗ **证伪** —— "栈槽可被提升到寄存器"**不成立** ✓（§3 为普适论证，不止本例 ✓） |
 | ④ 发布模式全量 | ✓ ReleaseFast 两套全绿 ✓（tests **489/489** ✓、reject **42/42 + 六关** ✓） |
 
@@ -42,14 +42,40 @@
 * `ZIG_CO_ZFLAGS="-OReleaseFast"` 跑两套 ✓：tests **489/489** ✓、reject **42/42 + 六关** ✓（新门在 ReleaseFast 下同样通过 ✓）。
 * ⇒ **spec §5.1 第 7 条（Debug/ReleaseFast 行为一致 ✓）在最新树上成立** ✓。
 
-## 2. ② 为何这一轮不做 ✓
+## 2. ② 已落地 ✓（用户 2026-09-19 授权、预算够时开工 ✓）
 
-* 纪律 ✓：**预算见底时不得启动多编辑源码改动** ✗ ⇒ 已把四个触点写死 ✓ 供下一轮直接落：
+四个触点照计划全落 ✓（下列就是施工单 ✓），另加两件计划外但**必需**的事 ✓：
   1. **判据** ✓：值块的全部 user（`br` 写者 ✓ + 读者 ✓）**同段** ⇒ 栈驻留 ✓（新助手 ✓；**不要锚在块指令自身** ✗ —— 它是 body 之前的头 ✓ 段位更早 ✓）；
   2. **布局区** ✓ `z_lower.zig` ≈5613 ✓：`for (value_blocks.items)` 里把 `appendLocal` 改成"栈驻留 ⇒ 记 map ✓ / 否则原路 ✓"；
   3. **发射区** ✓ ≈5913 ✓：栈驻留 ⇒ `writer.appendAlloc` + `z_main.append` ✓ 再 `flatCfgPlaceReads` ✓（与 station 档**同款** ✓）；
   4. **`blockPtr`** ✓ ≈4341 ✓：加一行 `if (self.block_stack.get(block_inst)) |alloc_idx| return alloc_idx;` ✓。
-* 预期收益 ✓：**仅帧字节** ✓（按 §1-③ 不会有寄存器收益 ✓），量级预计与 station 档同级（≈1 B/帧 ✓）⇒ **优先级低** ✓、不影响发布 ✓。
+* 实测结果 ✓：比预计好得多 ✓（见下 ✓）。
+
+### 2.1 计划外的第一件：写者必须**显式**找 ✗（否则不健全 ✗）
+
+* 我先入为主地以为“容器的 user = 投递的 `br` + 读者” ✓，**错** ✗ —— use walk 对容器**只报消费者** ✓（实测：`add_safe` ✓），
+  **不报投递用的 `br`** ✗。
+* 后果很重 ✗：拿不到写者的段 ⇒ 只看读者的段 ⇒ 单读者情形下“读者同段”**恒真** ✓ ⇒ 会把“写在前一 run、读在后一 run”的槽
+  判成栈 ✓ —— 用例当时**仍然通过** ✓（栈内存侥幸复用 ✓）= **静默 UB** ✗。
+* 修法 ✓：两个写者显式认 ✓ —— `flatCfgBrNamesContainer`（`br` 把容器当**操作数**（读 ✓）或当 `block_inst`（投递 ✓）；
+  用**精确比较** ✓ 不用字级扫描 ✗ —— 字级扫描误伤严重 ✓，实测直接把两块全降帧 ⇒ `stack=0 frame=2` ✗ ⇒ 已弃 ✗）、
+  以及 `marker_target`（把结果**投进**该容器的 station ✓，其写发生在 `seg_of(marker)+1` ✓）。
+
+### 2.2 计划外的第二件：`blockPtr` 要回答“是否还需追加” ✗
+
+* 版式区已把 alloca 追加进 `z_main` ✓，而写者（`.br` / `deliveryPtr`）又把它追加进 `self.body` ✓ ⇒
+  当 `self.body` **就是** `z_main`（入口区 ✓）⇒ 同一 index 两次 ⇒ `flat cfg decline step=emit-verify-duplicate` ✗
+  （与今天早上 station 档踩的**同一个坑** ✗）。修法 ✓：`blockPtr` 返回 `BlockSlotPtr{ ptr, needs_append }` ✓。
+* **顺带修掉一个既有隐患** ✓：station→block 投递（`deliveryPtr` 的 `.block` 支 ✓）原本也有同样写法 ✗。
+
+### 2.3 实测结果 ✓
+
+* 矩阵 156 例 ✓：`frame_bytes` **8876 → 8604** ✓（**−272 B** ✓）、均 **56.9 → 55.2** ✓、最大帧 **112 不变** ✓；
+  `actor_insts` **93.1 → 92.6** ✓（**更少指令** ✓）、`actor_blocks` **20.8 不变** ✓。
+* ⇒ 比我估的 ≈1 B/帧**好得多** ✓（**−3.2 B/帧** ✓）。
+* 钉子 ✓：`tests/value-block-slot-ladder.zig` ✓（同段 ⇒ 栈 ✓ / 跨站点 ⇒ 帧 ✓）；门扩为**两用例** ✓（同一次引擎调用 ✓）。
+* ⚠️ 两个形状发现 ✓（已写入钉子注释 ✓）：① **单 break 的 `blk:` 会被 Sema 折叠** ✗（AIR 里根本没 `.block` ✓ ⇒ 钉子必须**双 break** ✓）；
+  ② 操作数求值**左到右** ✓（我一度根据错误的判据误判为右到左 ✗ ⇒ 由 `in_run`/`crossing` 的段号纠正 ✓）。
 
 ## 3. 水线（本轮收口 ✓）
 

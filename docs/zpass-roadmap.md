@@ -308,7 +308,7 @@ B4 正是这条口径的风险面 ✓。
 
 ### 17.1 已达标 ✓（本节全为实测 ✓）
 
-* `tests/` **489/489** ✓ Debug（投递阶梯提交上另跑过 ReleaseFast **488/488** ✓；发布前补一次全量 ✓）；
+* `tests/` **490/490** ✓ Debug（投递阶梯提交上另跑过 ReleaseFast **488/488** ✓；发布前补一次全量 ✓）；
 * 形状矩阵 **156/156** ✓（156 形状全可下降 ✓）；`flat cfg decline` **0** ✓；verifier 回滚 **0** ✓；
 * reject **42/42** ✓ + **六关** ✓（annotation ✓ / guard `gaps=0` ✓ / borrow audit 0 ✓ / ZIR lockstep ✓ / glossary `stale=0` ✓ / delivery ladder ✓）；
 * `tests-bug/` **空** ✓（仅 README ✓）、`tests-probe/` 空 ✓；
@@ -346,6 +346,11 @@ B4 正是这条口径的风险面 ✓。
      `tests/zcall-result-three-tier.zig` ✓（同段两读 = 栈档 ✓ / 跨第二个站点 = 帧档 ✓ / 子 actor 挂起三次后返回 ✓）；
      诊断行升级为按档报数 ✓：`flat cfg station delivery: direct=… stack=… frame=… stack_bytes=… frame_bytes=…` ✓。
    * **残留 ✗**（诚实标注 ✓）：三档**无测试级 tripwire** ✗（删掉栈档测试不会红 ✗，与直投快路同类风险 ✓）；
+     **已补（2026-09-19 ✓）**：新门 `work/tools/check-delivery-ladder.py` ✓ 挂进 `run-reject.sh` ⇒ **六关** ✓，
+     两条钉子保证站三档（`zcall-result-three-tier` ✓）与容器两档（`value-block-slot-ladder` ✓）真的被走到 ✓，且**实测会响** ✓。
+   * **值容器槽也走同一阶梯（2026-09-19 ✓）**：`flatCfgBlockStaysOnStack` ✓ 判据 = 写者与读者同段 ✓（写者 = 投递的 `br` + 把结果投进该容器的 station ✓，
+     两者都**不被 use walk 上报** ✓ ⇒ 必须显式找 ✓，否则**不健全** ✗ —— 自审时正是这样抓到一次 ✗）；实测 `frame_bytes`
+     **8876 → 8604** ✓（均 56.9 → **55.2** ✓）而 `actor_insts` **93.1 → 92.6** ✓（更少指令 ✓）、最大帧 **112** 不变 ✓ ⇒ **−272 B / 156 例** ✓。
      观察点 = `work/log/run-gen-*/metrics.tsv` 的 `frame_bytes` ✓。详见
      `docs/sessions/2026-09-19-delivery-ladder-landing.md` ✓（含两个踩坑 ✓）。**出厂阻塞解除 ✓**。
 
