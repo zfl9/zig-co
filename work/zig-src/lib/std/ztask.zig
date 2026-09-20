@@ -62,8 +62,11 @@ pub fn Task(
         // to place the fields (the pass never reads an offset: it measures the head and stores the
         // frame offset inside it), and `tests/task-head-layout.zig` pins the head's size and
         // alignment as a budget.
-        /// User payload (z-pass reserved, field 0): the whole `ztask_traits` body, reachable from
-        /// user code as `@task().userdata`. Carried inline rather than through a pointer, so one
+        /// User payload (field 0): the whole `ztask_traits` body, reachable from user code as
+        /// `@task().userdata`, and the only head field user code may write -- the five below are
+        /// reserved: the pass owns them, so a store to one is a compile error, while reads stay legal
+        /// (`@task().canceling` is how an actor cooperates with cancelling). Carried inline rather
+        /// than through a pointer, so one
         /// allocation holds the head, the payload and the frame. `@spawn` initializes it at the
         /// spawn site with the body's own default field values -- the value a literal of that type
         /// with no field named would hold -- so a field that declares no default is a compile error
@@ -73,8 +76,8 @@ pub fn Task(
         /// Drive entry (z-pass reserved): erased address of the root actor. `@spawn`
         /// writes it and the drive synthesis (`@resume`/`@cancel`) loads it, so the task
         /// carries its own actor identity and a driver needs no spawn chain in scope (the
-        /// data pointer does not name the actor). Reserved: user stores are rejected, reads
-        /// are harmless, and a hand-written task literal that misses it is a compile error.
+        /// data pointer does not name the actor). A hand-written task literal that misses it
+        /// is a compile error of its own, since the field declares no default.
         entry: *const fn (*anyopaque, *anyopaque, ?*anyopaque) ActorRet,
         /// Frame offset (z-pass reserved): byte distance from the task pointer to
         /// the frame trailing it, already padded up to the frame's alignment. `@spawn` is

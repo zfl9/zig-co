@@ -200,6 +200,9 @@ z_fn_task_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Inde
 z_drain_ranges: std.AutoArrayHashMapUnmanaged(ZDrainKey, ZDrainRange) = .empty,
 /// z-pass: the `std.ztask.ActorRet` type (lazily evaluated once, shared by all z_fns).
 z_actor_ret_ty: InternPool.Index = .none,
+/// z-pass: the `@Task()` head type (lazily evaluated once, shared by all z_fns). The frontend
+/// consults it when it refuses a user store to a head field the pass owns.
+z_task_ty: InternPool.Index = .none,
 /// z-pass: z_call edges between z_fns (caller instance -> callee instances), recorded by
 /// Sema. A synthesized frame embeds the frames of every z_call target, so a cycle
 /// (`a -> b -> ... -> a`) would be an infinitely sized recursive type; the edge that closes

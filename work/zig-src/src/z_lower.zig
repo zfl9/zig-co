@@ -87,6 +87,17 @@ const z_task_field_alloc_size: usize = 3;
 const z_task_field_state: usize = 4;
 const z_task_field_canceling: usize = 5;
 const z_frame_field_pc: usize = 0;
+/// First frame field after the program counter: parameter slots follow it in order.
+const z_frame_field_param_base: usize = 1;
+/// Head fields a prologue must seed. User data is deliberately absent: a zero sized payload has no
+/// address to take, so the coverage assertion takes it separately.
+const z_task_seeded_head_fields = [_]usize{
+    z_task_field_entry,
+    z_task_field_frame_off,
+    z_task_field_alloc_size,
+    z_task_field_state,
+    z_task_field_canceling,
+};
 
 /// ActorRet = enum{ yielded:0, done:1 } and State union = { spawning:0, yielded:1, resuming:2,
 /// done:3, canceled:4 }: the constants below are variant indices, so the declaration order is part
@@ -193,6 +204,78 @@ const TaskHead = struct {
 /// AIR layout/emission helpers: upstream trailing-layout knowledge lives only here, so
 /// logic functions below stay on the semantic backbone. Port touches this section.
 /// Views rebuild on every call: appends may reallocate, never hold one across appends.
+
+/// Slots one prologue must seed on one base, checked against the writes the expansion emitted.
+const PrologueSlots = struct {
+    /// Field indices to require on this base.
+    fields: []const usize = &.{},
+    /// Frame base only: require the program counter and one slot per parameter.
+    param_count: ?usize = null,
+};
+
+/// Prove a prologue wrote every slot a reader can reach. The AIR verifier proves operand definedness
+/// and dominance, but it sees instructions, not memory: a store's target is opaque to it, so the
+/// coverage of the head fields and of the frame slots rested on an argument in prose (`frame_off`,
+/// `pc`, `spills`). The slots below are a property of the layout the expansion itself published, never
+/// of the shape of the user code, so a miss means the emitter disagrees with its own layout -- panic
+/// rather than decline, because a decline would hide the broken prologue behind the fallback lowering.
+///
+/// A union tag write counts like a store: the head's state field is seeded as a tag (`set_union_tag`),
+/// not as a value.
+fn assertPrologueSeeded(
+    sema: *const Sema,
+    insts: []const Air.Inst.Index,
+    base: Air.Inst.Ref,
+    slots: PrologueSlots,
+    stage: []const u8,
+    what: []const u8,
+) void {
+    const air = airViewOf(sema);
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    var seeded: u64 = 0;
+    for (insts) |inst| {
+        const target: Air.Inst.Ref = switch (tags[@intFromEnum(inst)]) {
+            .store, .store_safe, .set_union_tag => datas[@intFromEnum(inst)].bin_op.lhs,
+            else => continue,
+        };
+        const target_inst = target.toIndex() orelse continue;
+        const target_tag = tags[@intFromEnum(target_inst)];
+        // Same decoding the frontend uses when it builds a field pointer: the first four indices are
+        // tags of their own (base in the operand, index implied), the rest carry both in an
+        // `Air.StructField`. Decoding both shapes keeps this check from misreading a prologue that
+        // seeds a low-numbered field.
+        const base_ref: Air.Inst.Ref, const field_index: u32 = switch (target_tag) {
+            .struct_field_ptr => blk: {
+                const sf = air.extraData(Air.StructField, datas[@intFromEnum(target_inst)].ty_pl.payload).data;
+                break :blk .{ sf.struct_operand, sf.field_index };
+            },
+            .struct_field_ptr_index_0 => .{ datas[@intFromEnum(target_inst)].ty_op.operand, 0 },
+            .struct_field_ptr_index_1 => .{ datas[@intFromEnum(target_inst)].ty_op.operand, 1 },
+            .struct_field_ptr_index_2 => .{ datas[@intFromEnum(target_inst)].ty_op.operand, 2 },
+            .struct_field_ptr_index_3 => .{ datas[@intFromEnum(target_inst)].ty_op.operand, 3 },
+            else => continue,
+        };
+        if (base_ref.toIndex() != base.toIndex()) continue;
+        seeded |= @as(u64, 1) << @intCast(field_index);
+    }
+    for (slots.fields) |field| {
+        if (seeded & (@as(u64, 1) << @intCast(field)) == 0) {
+            std.debug.panic("z pass {s} prologue did not seed {s} field {d}", .{ stage, what, field });
+        }
+    }
+    if (slots.param_count) |param_count| {
+        if ((seeded & 1) == 0) {
+            std.debug.panic("z pass {s} prologue did not seed the {s} program counter", .{ stage, what });
+        }
+        for (0..param_count) |cursor| {
+            const slot = z_frame_field_param_base + cursor;
+            if (seeded & (@as(u64, 1) << @intCast(slot)) == 0) {
+                std.debug.panic("z pass {s} prologue did not seed {s} parameter slot {d}", .{ stage, what, slot });
+            }
+        }
+    }
+}
 
 /// Read-only AIR view over the live Sema tables.
 fn airViewOf(sema: *const Sema) Air {
@@ -3222,10 +3305,30 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
         const fp_idx = try writer.appendFieldPtr(
             Air.internedToRef((try naturalPtrType(pt, arg_ty)).toIntern()),
             frame_typed_idx.toRef(),
-            1 + cursor,
+            z_frame_field_param_base + cursor,
         );
         const arg_store_idx = try writer.appendStore(fp_idx.toRef(), user_arg);
         try task_init_insts.appendSlice(gpa, &.{ fp_idx, arg_store_idx });
+    }
+    // Prologue coverage: the head fields, the frame's program counter and every parameter slot are
+    // written here, before the first actor call, and nothing later adds those writes.
+    {
+        var head_fields: [1 + z_task_seeded_head_fields.len]usize = undefined;
+        var head_count: usize = 0;
+        if (userdata_size > 0) {
+            head_fields[head_count] = z_task_field_userdata;
+            head_count += 1;
+        }
+        for (z_task_seeded_head_fields) |field| {
+            head_fields[head_count] = field;
+            head_count += 1;
+        }
+        assertPrologueSeeded(sema, task_init_insts.items, task_idx.toRef(), .{
+            .fields = head_fields[0..head_count],
+        }, "spawn", "@Task() head");
+        assertPrologueSeeded(sema, task_init_insts.items, frame_typed_idx.toRef(), .{
+            .param_count = user_args_owned.items.len,
+        }, "spawn", "frame");
     }
     // result slot: void R passes typed null (callee ignores); non-void takes the
     // state.done payload. Arg types must match callee params (?*anyopaque): *R -> bitcast
@@ -4774,6 +4877,7 @@ const FlatCfgEmitter = struct {
         };
         const child_mut_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, child_ty)).toIntern());
         const child_mut_site_ref = Air.internedToRef((try naturalPtrType(self.pt, site.child_ty)).toIntern());
+        const setup_begin = self.body.items.len;
         const setup_ptr = try self.writer.appendFieldPtr(child_mut_ty_ref, self.frame_access.casted_idx.toRef(), self.child_slot);
         const setup_typed = try self.writer.appendBitcast(child_mut_site_ref, setup_ptr.toRef());
         // The callee's frame, so the pc slot width comes from the callee's own layout.
@@ -4793,12 +4897,18 @@ const FlatCfgEmitter = struct {
             const param_ptr = try self.writer.appendFieldPtr(
                 Air.internedToRef((try naturalPtrType(self.pt, param_ty)).toIntern()),
                 setup_typed.toRef(),
-                @intCast(1 + arg_pos),
+                z_frame_field_param_base + arg_pos,
             );
             const param_store = try self.writer.appendStore(param_ptr.toRef(), arg_ref);
             flatCfgNoteAllocStore(self.sema, arg_ref, "station-param");
             try self.body.appendSlice(self.gpa, &.{ param_ptr, param_store });
         }
+        // Prologue coverage for the child frame: the program counter and every parameter slot are
+        // written here, before the call. A resume re-enters past this setup at the continuation
+        // label, so the slots it reads back hold the values written on the first drive.
+        assertPrologueSeeded(self.sema, self.body.items[setup_begin..], setup_typed.toRef(), .{
+            .param_count = site.args.items.len,
+        }, "call station", "child frame");
         // The dynamic edge enters at the continuation, so the child frame pointer is derived
         // again on this side of the label instead of borrowing the setup's value.
         try self.emitLabel(cont_id);
@@ -4832,7 +4942,7 @@ const FlatCfgEmitter = struct {
             const param_ptr = try self.writer.appendFieldPtr(
                 Air.internedToRef((try naturalPtrType(self.pt, param_ty)).toIntern()),
                 resume_typed.toRef(),
-                @intCast(1 + arg_pos),
+                z_frame_field_param_base + arg_pos,
             );
             const param_load = try self.writer.appendLoad(Air.internedToRef(param_ty.toIntern()), param_ptr.toRef());
             try arg_body.appendSlice(self.gpa, &.{ param_ptr, param_load });

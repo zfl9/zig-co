@@ -101,6 +101,12 @@ pub const ztask_traits = struct {
 **d) 任务原语的位置** ✓：`@yield` 在普通 `fn` 或 comptime ✓；`@spawn`/`@resume`/`@cancel` 在 comptime ✓；
 `@spawn` 目标不是 `z_fn` ✓；`@task()` 在普通 `fn` 或 comptime ✓。
 
+**e) 任务头的保留字段** ✓（用户决策 2026-09-20 ✓，spec §5.2 ✓）：
+
+* **写** `@Task()` 的 `entry` / `frame_off` / `alloc_size` / `state`（含 `state.done = x` 穿透）/ `canceling` ⇒ 编译错 ✓（整头 `t.* = v` 也拒 ✓）；
+* **读**全部合法 ✓（`@task().canceling` 是协作取消的正规读法 ✓）；**`userdata` 是唯一可写字段** ✓；
+* **边界** ✗：经无关指针类型逃逸的别名（`const p = &t.canceling; p.* = true` ✓）与字节级写入（`@memset` ✓）**拦不住** ✗ —— 别把保留字段当本地可改状态 ✓。
+
 > 口径 ✓：**“合法程序零拒绝”** ✓ —— 除上述清单外，任何合法形状都应被接受 ✓；
 > 目前这道线是**语料测得**的 ✓（480+ 用例 + 156 种形状组合 ✓），不是形式化保证 ✓。
 

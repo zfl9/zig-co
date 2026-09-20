@@ -132,3 +132,19 @@
 * spec 补一句 ✓（头字段：**仅** `userdata` 用户可写 ✓、其余只读 ✓）+ `docs/z-guide.md` 一行 ✓；
 * 正面钉子 ✓：合法写入 `@task().userdata` 已由 `tests/userdata-default.zig` 覆盖读取 ✓ ⇒ 再加一条**写回**用例 ✓（在 z_fn 内改 `userdata` ✓ 并跨挂起读回 ✓）。
 * 预期水线 ✓：tests 497+ ✓、reject 47+ ✓ + 七关 ✓（新错误文本必须被钉子覆盖 ✓，否则 guard 门会 `GAP` ✓）、单测 58 ✓、矩阵 156 ✓ + metrics Δ0 ✓（新增仅 Sema 检查 + 发射期自检 ⇒ 无优化前指令变化 ✓）。
+
+---
+
+## 6. 落地记录 ✓（2026-09-20 ✓）
+
+**已全部落地 ✓**（一次重建 ✓，指纹 `0.15.2+ztask.20b46707…` ✓）：
+
+* **F2 初值完整性自检** ✓：`z_lower.zig` 新增 `PrologueSlots` + `assertPrologueSeeded` ✓（扫 init 指令串的 `store`/`set_union_tag` ✓，按字段下标集合与预期集比对 ✓，失败即 `std.debug.panic` ✓）；
+  spawn 断言头 5 字段 + （`userdata_size > 0` 时）`userdata` ✓ + 根帧 `pc` ✓ + 每个实参槽 ✓；z_call 站断言子帧 `pc` ✓ + 每个实参槽 ✓。
+* **F3(a) 注释订正** ✓：`lib/std/ztask.zig` 的 `userdata` 注释改成事实口径 ✓（唯一可写字段 ✓ + 五个保留字段禁写 ✓ + 读合法 ✓）；`entry` 注释里"user stores are rejected" ✗ 这句**未实现**的声明删掉 ✓。
+* **F3(b) 写拒绝** ✓：`Zcu.z_task_ty` 单槽缓存 ✓（免锁 ✓）；Sema 新增 `zTaskReservedFieldName` + `zCheckReservedTaskStore` ✓，挂在**所有 store 的唯一漏斗** `storePtr2` ✓ —— 首版挂在 `zirStoreNode` ✗（那只是其中一条入口 ✓）被钉子当场抓住 ✓；整头赋值单独分支 ✓；回溯沿指针链并**穿过 bitcast** ✓。
+* **三条钉子** ✓：`rej-task-head-field-store.zig` ✓、`rej-task-head-whole-store.zig` ✓、`rej-task-state-payload-store.zig` ✓（`state` 穿透 = 首版漏掉的形状 ✓）；正面用例 `tests/userdata-write.zig` ✓（z_fn 内写 `userdata` ✓ + 驱动侧写 ✓ + 跨挂起读回 ✓ ⇒ 终值 101 同时证明两侧地址同一个头 ✓）。
+* **两个实现陷阱（现场记录 ✓）**：
+  1. 在 `getZTaskInfo` 里给缓存**加锁 ⇒ 死锁** ✗（该路径本身已在 `comp.mutex` 下 ⇒ 递归取锁 ✓）⇒ 改为免锁写入 ✓（读写同处分析期同一临界区 ✓）；
+  2. **前 4 个字段下标是独立 AIR tag** ✓（`struct_field_ptr_index_0..3` ✓，base 在 `.ty_op.operand` ✓；≥4 才走 `.struct_field_ptr` + `Air.StructField` ✓）—— 只认后者会**静默漏判** ✗（`state` 的 tag 正是 `_3` ✓）⇒ 两种形状都解码 ✓（F2 的扫描器同步补齐 ✓）。
+* **水线（最终树实测 ✓）**：tests **497/497** ✓、reject **47/47 + 七关** ✓、单测 **58/58** ✓、矩阵 **156/156** ✓、metrics **Δ0** ✓（`8072 / 14109 / 4201` ✓、align `{8,16}` ✓、max 112 ✓）。

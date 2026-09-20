@@ -7180,6 +7180,12 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
     const task_ty = task_val.toType();
     try sema.declareDependency(.{ .interned = task_ty.toIntern() });
 
+    // Publish the head type for the reserved-field store guard, which wants to recognize a task head
+    // without re-deriving it. No lock here: this path already runs under the compilation mutex (taking
+    // it again is an immediate deadlock), and the guard reads the slot from the same analysis context,
+    // so the writer and the reader share one critical section.
+    if (zcu.z_task_ty == .none) zcu.z_task_ty = task_ty.toIntern();
+
     const task_ptr_ty = try pt.ptrType(.{ .child = task_ty.toIntern() });
     // `!*@Task()`: explicit error set (spawn failure only OOM, no deduction needed).
     const str_oom = try ip.getOrPutString(gpa, pt.tid, "OutOfMemory", .no_embedded_nulls);
@@ -7193,6 +7199,90 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
         .resume_ty = resume_ty,
         .spawn_ret_ty = spawn_ret_ty,
     };
+}
+
+/// Field names the pass owns inside the `@Task()` head. User data is deliberately absent: that field
+/// exists to belong to the user, so it is the one head field a store may target. A store to any of
+/// these either desynchronizes the drive protocol (`entry`, `state`, `canceling`) or sends the frame
+/// pointer and the free length astray (`frame_off`, `alloc_size` -- both measured during lowering, so
+/// user code could not supply a valid value anyway).
+const z_task_reserved_fields = [_][]const u8{ "entry", "frame_off", "alloc_size", "state", "canceling" };
+
+/// Reserved head field the index names, or null when the index is user data. The lookup goes through
+/// the field name rather than a hard-coded index, mirroring how the pass proves the head layout by
+/// name (`TaskHead.resolve`), so a reorder in `std.ztask` cannot silently move the guard.
+fn zTaskReservedFieldName(ip: *const InternPool, task_ty: InternPool.Index, field_index: u32) ?[]const u8 {
+    const head = ip.loadStructType(task_ty);
+    const name = head.fieldName(ip, field_index).toSlice(ip) orelse return null;
+    for (z_task_reserved_fields) |reserved| {
+        if (std.mem.eql(u8, name, reserved)) return reserved;
+    }
+    return null;
+}
+
+/// Refuse a user store into a head field the pass owns. Reads of every head field stay legal -- sensing
+/// `@task().canceling` and reading `state` are how an actor cooperates with the drive layer -- so the
+/// guard sits on the store, not on the field address, and it works from the pointer chain the frontend
+/// built: a whole-head assignment (`task.* = other`) rewrites every reserved field at once and is
+/// refused outright, while a field store is refused once the chain reaches a task head, which also
+/// covers the payload of `state` (`task.state.done = result`).
+///
+/// Two ways around it stay open, by construction: an address that escaped through an unrelated pointer
+/// type (`const flag = &task.canceling; flag.* = true`) and a byte-level write over the head (say
+/// `@memset`). Tracking those needs alias or range analysis the frontend does not have, so the
+/// documentation states the limit instead of implying the field is safe.
+fn zCheckReservedTaskStore(sema: *Sema, block: *Block, src: LazySrcLoc, ptr: Air.Inst.Ref) CompileError!void {
+    const zcu = sema.pt.zcu;
+    if (zcu.z_task_ty == .none) return; // no task head in this compilation: nothing to guard
+    const task_ty = zcu.z_task_ty;
+    const ip = &zcu.intern_pool;
+    const air = Air{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
+
+    // A store through a pointer to the whole head rewrites every reserved field at once.
+    const ptr_ty = sema.typeOf(ptr);
+    if (ptr_ty.zigTypeTag(zcu) == .pointer and ptr_ty.childType(zcu).toIntern() == task_ty) {
+        return sema.fail(block, src, "cannot assign to the whole @Task(): only its userdata field is user writable", .{});
+    }
+
+    // Otherwise follow the address chain the frontend built back to the type it points into. The first
+    // four field indices have tags of their own (index implied, base in the operand), the rest carry
+    // both in an `Air.StructField` payload. A bitcast keeps the address and only changes the view of it,
+    // so the walk follows those as well -- which is also how `task.state.done = result` is reached,
+    // since the union payload sits behind one.
+    var cursor = ptr;
+    var depth: u8 = 0;
+    while (depth < 8) : (depth += 1) {
+        const inst = cursor.toIndex() orelse return;
+        const tag = sema.air_instructions.items(.tag)[@intFromEnum(inst)];
+        const data = sema.air_instructions.items(.data)[@intFromEnum(inst)];
+        if (tag == .bitcast) {
+            cursor = data.ty_op.operand;
+            continue;
+        }
+        const base_ref: Air.Inst.Ref, const field_index: u32 = switch (tag) {
+            .struct_field_ptr => blk: {
+                const sf = air.extraData(Air.StructField, data.ty_pl.payload).data;
+                break :blk .{ sf.struct_operand, sf.field_index };
+            },
+            .struct_field_ptr_index_0 => .{ data.ty_op.operand, 0 },
+            .struct_field_ptr_index_1 => .{ data.ty_op.operand, 1 },
+            .struct_field_ptr_index_2 => .{ data.ty_op.operand, 2 },
+            .struct_field_ptr_index_3 => .{ data.ty_op.operand, 3 },
+            else => return,
+        };
+        const base_ty = sema.typeOf(base_ref);
+        const struct_ty = switch (base_ty.zigTypeTag(zcu)) {
+            .pointer => base_ty.childType(zcu),
+            else => base_ty,
+        };
+        if (struct_ty.toIntern() == task_ty) {
+            if (zTaskReservedFieldName(ip, task_ty, field_index)) |name| {
+                return sema.fail(block, src, "cannot assign to @Task().{s}: the head field is reserved (only userdata is user writable)", .{name});
+            }
+            return; // user data belongs to the user
+        }
+        cursor = base_ref;
+    }
 }
 
 /// z-pass shared: z primitives banned inside comptime (suspends/tasks have no runtime
@@ -31322,6 +31412,10 @@ fn storePtr2(
 ) CompileError!void {
     const pt = sema.pt;
     const zcu = pt.zcu;
+    // Every store funnels through here, so this is where the task head's reserved fields are
+    // protected (see `zCheckReservedTaskStore`). The expansion's own head stores do not pass through
+    // the frontend at all: the pass builds AIR directly.
+    try sema.zCheckReservedTaskStore(block, ptr_src, ptr);
     const ptr_ty = sema.typeOf(ptr);
     if (ptr_ty.isConstPtr(zcu))
         return sema.fail(block, ptr_src, "cannot assign to constant", .{});

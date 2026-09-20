@@ -33,7 +33,7 @@
 | A4 | `z_fn` 推断错误集 `!T` | item 21 | 现为**编译错**（spec §1.1 明示 ✓）⇒ **用户 2026-09-17 夜决定：暂不做** ✓（保持现状 ✓） |
 | A5 | spawn-only `z_fn` 收尾口径 | §5 待裁定 | **已关闭 ✅（2026-09-17 用户裁定）**：**不需要放行** ✗ —— spec 明写 `@spawn`/`@resume`/`@cancel` 可用位置是**任意** ✓，而 `z_fn` 由 `@yield`/`z_call` 定义 ✓ ⇒ “只含 `@spawn`”的体本就是普通 `fn` ✓；分类门/文案/两处注解已回退 ✓（详见 `docs/zpass-open-issues.md` §0 的 2026-09-17 夜更正 ✓） |
 | A6 | **显式 userdata（`@spawn` 可省尾参）** | 台账 B7 / `sessions/2026-09-20-userdata-uninitialized.md` | **已定性待实现 ✗（2026-09-20 用户批准要做 ✓）**：`@spawn(alloc, actor, args, userdata)` ✓，**尾参可省略** ✓（省略 ≡ `.{ }` ✓，与 B7 的默认构造**同一条路** ✓）；可行机制 ✓ = `BuiltinFn.list` 的 `param_count: ?usize` 支持 `null`（变参 ✓，先例 `@TypeOf` ✓）+ `@spawn` 分支显式校验 3..4 ✓ 并自解释报错 ✓；第 4 参须 `coerce` 成 `UserData` ✓；`args`（实参元组 ✓）与 `userdata`（任务头数据 ✓）语义不同 ⇒ **不可合并** ✓；对标 `z_Task` 的 `ctor_args` ✓ |
-| A7 | **保留头字段的写拒绝**（Sema ✓） | `sessions/2026-09-20-head-frame-init-audit.md` §5.1-5.2 | **已定性待实现 ✗（2026-09-20 用户批准要做 ✓）**：`entry` / `frame_off` / `alloc_size` / `state` / `canceling` **禁写** ✓（读允许 ✓），**仅 `userdata` 用户可写** ✓；落点 = store 唯一漏斗（`zirStoreNode` → `storePtr2` ✓）+ 新助手沿 AIR 指针链回溯 ✓（含 `t.state.done = x` 穿透 ✓、含整头 `t.* = v` ✓）；保留集**按名**判定 ✓；边界如实声明 ✓：别名逃逸（`&t.canceling` 再写 ✗）拦不住 ✗ |
+| A7 | **保留头字段的写拒绝**（Sema ✓） | `sessions/2026-09-20-head-frame-init-audit.md` §5.1-5.2、§6 | **已落地 ✅（2026-09-20 ✓，用户批准要做 ✓）**：`entry` / `frame_off` / `alloc_size` / `state` / `canceling` **禁写** ✓（读允许 ✓），**仅 `userdata` 用户可写** ✓；落点 = store 唯一漏斗 `storePtr2` ✓ + 新助手沿 AIR 指针链回溯 ✓（含 `t.state.done = x` 穿透 ✓、含整头 `t.* = v` ✓、穿 bitcast ✓）；保留集**按名**判定 ✓；边界如实声明 ✓：别名逃逸（`&t.canceling` 再写 ✗）与字节级写入（`@memset` ✗）拦不住 ✗；spec §5.2/§6 + guide §5e 已同步 ✓；三钉子 + 一正面用例 ✓ |
 
 ### B. 稳健性 / 小裁定（都小 ✓）
 | # | 项 | 状态 |
@@ -42,7 +42,7 @@
 | B2 | **函数末关卡 / drain**（comp 退休路上再查一次 ✓） | ✅ **已裁定 = 防御性加固（不可达 ✓，有证明 ✓）**：四步不可达性证明 + 失效条件 + 零成本防御见 `docs/zpass-open-issues.md` 的 “B2 unreachability” 条 ✓（**不需新裁定 ✓**，也**不要删** ✗ —— 失效条件一旦成立它就从“冗余”变“必需” ✗） |
 | B3 | 陈旧断言/小裁定：`zfn-erru-cancel`（改指 `.canceled` ✓）、`cancel-basic:22`（死断言 ✓）、`zfn-loop-spawn-pool` 一例 ✓ | ✅ **已核完（2026-09-18 凌晨）**：前两处**早已修好** ✓（两文件现都断言 `.canceled` ✓ 且带“读非活跃联合字段”的理由注释 ✓；全库 `.done` 读取复查 ✓ 均发生在正常完成的任务上 ✓，`cancel-in-loop:5` 还留了警示 ✓）；第三例已随 `zfn-loop-spawn-pool` 重写处理 ✓ ⇒ 本项**无需再动** ✓ |
 | B4 | **item 10 状态待复核** ✗：`z_fn` 错误联合返回的 `ret_ptr` 未设 ⇒ **ReleaseFast-only 编译器崩溃** ✗ | **已闭环 ✅**：台账 item 10 早记“item 12 清掉后已无此崩 ✓ + **已加纵深防御**” ✓（本行原写“台账未标已修”✗ ⇒ **勘误见 §7** ✓）；2026-09-17 夜 ReleaseFast 里程碑 tests **472/472** ✓ 佐证 ✓ |
-| B5 | **帧/头初值完整性自检**（F2 ✓） | `sessions/2026-09-20-head-frame-init-audit.md` §5.3 | **已定性待实现 ✗（2026-09-20 用户批准要做 ✓）**：verifier 只做**指令级**定值/支配性 ✓，**不覆盖内存级“写先于读”** ✗ ⇒ 在 spawn / station 两处展开点各加一次**发射期自检** ✓（头 5 字段 + `userdata`（非零尺寸时 ✓）+ 根帧/子帧 `pc` + 每个实参槽 ✓），失败即 `std.debug.panic` ✓（只可能是发射器自身不一致 ✓） |
+| B5 | **帧/头初值完整性自检**（F2 ✓） | `sessions/2026-09-20-head-frame-init-audit.md` §5.3、§6 | **已落地 ✅（2026-09-20 ✓，用户批准要做 ✓）**：verifier 只做**指令级**定值/支配性 ✓，**不覆盖内存级“写先于读”** ✗ ⇒ 在 spawn / station 两处展开点各加一次**发射期自检** ✓（`PrologueSlots`/`assertPrologueSeeded` ✓：头 5 字段 + `userdata`（非零尺寸时 ✓）+ 根帧/子帧 `pc` + 每个实参槽 ✓），失败即 `std.debug.panic` ✓（只可能是发射器自身不一致 ✓）；`state` 以 `set_union_tag` 入账 ✓；全量 497 例零响 ✓ |
 
 ### C. 性能 / 布局（已排期的阶段 ✓）
 | # | 项 | 说明 |
@@ -461,3 +461,11 @@ B4 正是这条口径的风险面 ✓。
 * **不动** ✗：`z_state_*` / `z_actor_*` 与 `variantMatches` 保持 u32 ✓ —— 它们是 **enum tag 值 / 变体索引** ✓，比较对象是 AIR tag 载荷 ✓。
 * **账** ✓：删 **11** 处 cast ✓（`@as(usize, <局部>)` ×5 ✓、`@as(usize, z_task_field_*)` ×4 ✓、`@as(usize, z_frame_field_pc)` ×2 ✓）、删 1 处多余窄化 `@intCast(1 + cursor)` ✓、加 **1** 处（`appendFieldPtr` 内 ✓）—— `z_state_done` 当**联合载荷字段索引**用那处**不必加** ✓（u32 comptime 常量隐式加宽到 usize ✅，比预估更好 ✓）。
 * **水线** ✓（本机 ✓）：tests **496/496** ✓、reject **44/44 + 七关** ✓、单测 **58/58** ✓、矩阵 **156/156** ✓、metrics **Δ0** ✓（`8072 / 14109 / 4201` ✓）。
+
+### 17.10 头/帧初值审计 + 保留字段写拒绝 + 发射期初值自检（2026-09-20 ✓，用户批准 ✓）
+
+* **审计** ✓（`sessions/2026-09-20-head-frame-init-audit.md` ✓）：头的 6 字段全部由 spawn 站在首次 actor 调用前写入 ✓；帧的 5 组均满足"读前必写" ✓；**子帧 `pc` 疑点排除** ✓（z_call 站调用前显式写 0 ✓，setup 在 continuation label **之前** ⇒ 只在首次进入执行 ✓，resume 经 label 跳过 setup ✓，实参从同一批槽读回 ✓）。两条口径发现：verifier 只做**指令级**定值/支配性 ✓、不做内存级"写先于读" ✗；`lib/std/ztask.zig` 曾称保留字段 "user stores are rejected" ✗ 而无实现 ✓。
+* **F2 发射期初值自检** ✓（路线图 **B5** ✅）：`PrologueSlots`/`assertPrologueSeeded` ✓ ⇒ spawn 断言头 5 字段 + （非零尺寸）`userdata` + 根帧 `pc` + 每个实参槽 ✓；z_call 站断言子帧 `pc` + 每个实参槽 ✓；失败即 `std.debug.panic` ✓（只可能由发射器自身不一致触发 ✓）⇒ 全量 497 例零响 ✓。
+* **F3 保留字段写拒绝** ✓（路线图 **A7** ✅，用户裁定：只有 `userdata` 可写 ✓）：`Zcu.z_task_ty` 缓存 ✓ + Sema `zCheckReservedTaskStore` ✓ 挂在 store 唯一漏斗 `storePtr2` ✓；覆盖直接字段写 ✓、整头 `t.* = v` ✓、`state.done = x` 穿透 ✓；**边界如实声明** ✗（别名逃逸 / 字节级写入拦不住 ⇒ spec §5.2 + §6 + guide §5e ✓）。
+* **两个实现陷阱** ✓：在 `getZTaskInfo` 里给缓存加锁 ⇒ **死锁** ✗（该路径本已在 `comp.mutex` 下 ✓）；**前 4 个字段下标是独立 AIR tag** ✓（`struct_field_ptr_index_0..3` ✓）⇒ 只认 `.struct_field_ptr` 会静默漏判 ✓。
+* **水线** ✓（本机 ✓）：tests **497/497** ✓、reject **47/47 + 七关** ✓、单测 **58/58** ✓、矩阵 **156/156** ✓、metrics **Δ0** ✓（`8072 / 14109 / 4201` ✓、align `{8,16}` ✓、max 112 ✓）；指纹 `0.15.2+ztask.20b46707…` ✓。
