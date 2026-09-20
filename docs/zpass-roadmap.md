@@ -32,6 +32,7 @@
 | A3 | `@shuffle`/`@splat` 跨挂起 | item 23 | ✅ **已支持（2026-09-18 更正 ✓）**：`tests/vector-shuffle-splat.zig` 已在 `tests/`、**双模式全绿** ✓（本机 483/483 ✓）；item 23 真因（槽指针**对齐过声称** ✗）已于 `82a3943a` 修 ✓、整类于 `60e10144` 收口 ✓（自然对齐 + tripwire 反向钉住 ✓），根部修法（b1 + `frame_off`）亦已落地 ✓ ⇒ **不再被对齐阻塞** ✓。**剩余边界** ✗ = **无** ✅（2026-09-18 夜实测更正 ✓）：探针去掉 `_ = &w;` 的纯 **const 绑定**形状 **PASS（40 ✓）** ⇒ 值照样进帧槽 ✓、挂起后读回正确 lane ✓ ⇒ 已转正为新钉 `tests/shuffle-const-bound.zig` ✓（旧“扫描期无法推断类型”说法作废 ✗ —— `Air.typeOfIndex` 对两 tag 直接回答 `ty_pl.ty` ✓）。历史注 ✓：更早一次放行失败源于**改名前的 `shuffle` tag** ✗（静默错码 ✓）⇒ walker 与下行必须同时落 ✓ |
 | A4 | `z_fn` 推断错误集 `!T` | item 21 | 现为**编译错**（spec §1.1 明示 ✓）⇒ **用户 2026-09-17 夜决定：暂不做** ✓（保持现状 ✓） |
 | A5 | spawn-only `z_fn` 收尾口径 | §5 待裁定 | **已关闭 ✅（2026-09-17 用户裁定）**：**不需要放行** ✗ —— spec 明写 `@spawn`/`@resume`/`@cancel` 可用位置是**任意** ✓，而 `z_fn` 由 `@yield`/`z_call` 定义 ✓ ⇒ “只含 `@spawn`”的体本就是普通 `fn` ✓；分类门/文案/两处注解已回退 ✓（详见 `docs/zpass-open-issues.md` §0 的 2026-09-17 夜更正 ✓） |
+| A6 | **显式 userdata（`@spawn` 可省尾参）** | 台账 B7 / `sessions/2026-09-20-userdata-uninitialized.md` | **已定性待实现 ✗（2026-09-20 用户批准要做 ✓）**：`@spawn(alloc, actor, args, userdata)` ✓，**尾参可省略** ✓（省略 ≡ `.{ }` ✓，与 B7 的默认构造**同一条路** ✓）；可行机制 ✓ = `BuiltinFn.list` 的 `param_count: ?usize` 支持 `null`（变参 ✓，先例 `@TypeOf` ✓）+ `@spawn` 分支显式校验 3..4 ✓ 并自解释报错 ✓；第 4 参须 `coerce` 成 `UserData` ✓；`args`（实参元组 ✓）与 `userdata`（任务头数据 ✓）语义不同 ⇒ **不可合并** ✓；对标 `z_Task` 的 `ctor_args` ✓ |
 
 ### B. 稳健性 / 小裁定（都小 ✓）
 | # | 项 | 状态 |

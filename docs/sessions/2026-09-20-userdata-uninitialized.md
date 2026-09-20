@@ -88,7 +88,16 @@ pub fn main() !void {
    (b) 视为 `undefined` ✓（Zig 不允许 ✗，不推荐 ✗）；
 4. **配套** ✓：spec 补一句（`userdata` 在 spawn 时按类型默认初始化 ✓；traits 体字段需带默认值 ✓）、
    `docs/z-guide.md` 一行 ✓、探针**转正**为 `tests/userdata-default.zig` ✓（覆盖"默认值非零" ✓）；
-5. **可选后续** ✗（本轮不做 ✓）：显式传 userdata（对标 `ctor_args` ✓），例如 `@spawn(alloc, actor, args, userdata)` ✓。
+5. **显式传 userdata** ✓（2026-09-20 **用户批准要做** ✓，与上面 1–2 步同批或紧随其后 ✓）：`@spawn(alloc, actor, args, userdata)` ✓，
+   且**尾参可省略** ✓ —— 省略 ≡ `.{ }` ✓（= 与第 1–2 步的默认构造**同一条路** ✓；因 `@spawn` 是 builtin ✓，这条"省略即默认"是构造上自然的 ✓）。
+   **可行机制** ✓（已核上游 ✓）：`lib/std/zig/BuiltinFn.zig` 的 `param_count` 是 **`?usize`** ✓ ⇒ `null` = 变参 ✓（先例 = `@TypeOf` ✓）；
+   AstGen 的通用校验是 `if (info.param_count) |expected|` ✓ ⇒ 把 `@spawn` 声明成变参 ✓ 再于 `@spawn` 分支**显式校验 3..4** ✓
+   并给出自解释报错 ✓ 即可（本仓纪律：错误要响亮 ✓）。
+   **边界裁定** ✓：① 显式第 4 参必须能 `coerce` 成 `UserData` ✓（报错与普通赋值一致 ✓）；
+   ② `args`（**实参元组** ✓）与 `userdata`（**任务头数据** ✓）语义不同 ✓ ⇒ **不可合并**成一个参数 ✓；
+   ③ 省略时**不**接受"什么都不初始化" ✗ —— 必须落 `UserData{}` ✓。
+   **对标依据** ✓：`z_Task` 的 `new (std::nothrow) T{ctor_args}` ✓；langref |Faulty Default Field Values| 也建议
+   "需要运行期值才能不违反不变量 ⇒ 用**接受这些值的初始化方法**" ✓。
 
 ---
 
