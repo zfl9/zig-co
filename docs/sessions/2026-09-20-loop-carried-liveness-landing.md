@@ -45,3 +45,12 @@
 2. **同类第三、四处** ✗：`flatCfgMarkerReadsStayInRun` ✓ 与 `flatCfgBlockStaysOnStack` ✓ 仍用线性段比较 ✓ ⇒ 同一类盲区 ✓（标记结果槽 / 值容器槽 ✓）⇒ 宜改用同一主体化判据 ✓。
 3. ReleaseFast 全量 ✗（本轮只跑 Debug ✓）。
 4. 文档同步 ✓：`docs/zpass-roadmap.md` §17 ✓、`docs/zpass-perf-baseline.md` §3 ✓ 待补本轮行 ✓。
+
+## 5. 步骤② 已落地 ✓（删兜底 ✓，`12d7ad90` ✓ 净 −38 行 ✓）
+
+* **决定性证明** ✓：删掉 raw-word 兜底后 **499/499** ✓（含钉子 ✓）、reject **49/49** ✓ + 七关 ✓（`gaps=0` ✓ / `0 findings` ✓ / 锁步 ✓ / `stale=0` ✓）⇒ 巧合**从未承重** ✓。
+* **验收（施工图 §4-③ 口径）** ✓：兜底桶 **= 0** ✓（reason 分布：`later_segment` **163** ✓、`loop_carried` **81** ✓、`use_shape` **73** ✓、`no_segment` 26 ✓、`station_arg` 2 ✓）；`visitor missed ref` **0** ✓。
+* **帧字节反而变小** ✓（巧合原在**多降**本可留栈的局部 ✓）：组和 12.0 → **11.8** ✓、均帧 15.3 → **15.1** ✓、`locals` 4.0 → **3.8** ✓、`child` 2.8 ✓、padding 3.4 → 3.3 ✓（495 例 / 888 帧 ✓，`run-tests-0920-195614` ✓）。
+* 保留 ✓：仅剩 `flatCfgDataHoldsRef` **交叉断言** ✓（命中 ⇒ Debug `panic` ✓；它回答的是另一个问题 ✓：**walker 漏引用** ✗）。
+* 指纹 ✓：`0.15.2+ztask.82feac15…` ✓（`build-0920-194740.log` ✓）。
+* 仍待 ✗：ReleaseFast 全量 ✓、矩阵 metrics 重记 ✓、单测复跑 ✓、`work/tools/census-demote-behind.py` 的兜底分支已失目标 ⇒ 宜退役或改名 ✓。
