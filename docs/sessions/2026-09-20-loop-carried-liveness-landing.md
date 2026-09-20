@@ -54,3 +54,25 @@
 * 保留 ✓：仅剩 `flatCfgDataHoldsRef` **交叉断言** ✓（命中 ⇒ Debug `panic` ✓；它回答的是另一个问题 ✓：**walker 漏引用** ✗）。
 * 指纹 ✓：`0.15.2+ztask.82feac15…` ✓（`build-0920-194740.log` ✓）。
 * 仍待 ✗：ReleaseFast 全量 ✓、矩阵 metrics 重记 ✓、单测复跑 ✓、`work/tools/census-demote-behind.py` 的兜底分支已失目标 ⇒ 宜退役或改名 ✓。
+
+## 6. 同类盲区收口 ✓（`f20f813b` ✓）与见证边界 ✗
+
+* 拆分 ✓：`flatCfgStationRunsAfterUse`（**纯站测试** ✓，无屏障 ✓）＋ `flatCfgUseIsLoopCarried`（屏障包装 ✓）⇒ 无写可名的槽走保守侧 ✓。
+* 三处落地 ✓：`flatCfgMarkerReadsStayInRun` ✓（主语 = marker ✓，屏障正当 ✓）、`flatCfgBlockStaysOnStack` ✓（**纯站测试** ✓ —— 交付是 `br`/子体交接 ✓，猜它的重写就是屏障要防的错 ✗）、溢出改写循环 ✓（与 `flatCfgSpillAnalyze` **必须同步** ✓，否则该溢出值仍以原 SSA 形式跨挂起存活 ✗）。
+* 验证 ✓：Debug **500/500** ✓（`run-tests-0920-203225` ✓，含新钉子 ✓）、reject **49/49 + 七关** ✓ 且**槽阶梯钉子未位移** ✓（`value-block-slot-ladder` stack=1/frame=1 ✓、`yield-slot-ladder` direct=5/frame=2 ✓）；指纹 `0.15.2+ztask.20768b6d…` ✓。
+
+### 见证状态 ✗（必读 ✓）
+
+| 判据 | 见证 |
+|---|---|
+| `loop_carried`（alloc ✓ `7e07d079` ✓） | **有** ✓：语料火 81 次 ✓；删兜底后 499/499 ✓ |
+| 溢出改写（`f20f813b` ✓） | **无实测** ✗，但**逻辑必需** ✓（决定集与改写集必须一致 ✓） |
+| 标记槽 ✓ / 容器槽 ✓ | **无见证** ✗ —— 两次**注入对照**（分别禁用容器判据 ✓、禁用溢出改写判据 ✓）下钉子**均仍绿** ✗ ⇒ 该形状已被另一条规则逼进帧 ✓ ⇒ 二者是**法律的同一适用** ✓（保守侧 ✓），不是死码也不是唯一承重者 ✓ |
+
+### 假钉子教训 ✓
+
+首版钉子（单臂 `blk` ＋ 常量 ✓）**空转** ✓：Sema 把单臂标记块折叠掉 ✗ ⇒ **根本没有槽** ✗ ⇒ 注入禁用判据它也绿 ✗。正解 = **双臂 + 运行期值** ✓（见 `tests/value-block-slot-ladder.zig` 头注 ✓）。新钉子 `tests/container-slot-loop-carried.zig` ✓ 用双臂 ✓、运行期值 ✓、交付在环外 + 读在环内站前 ✓，钉住**值溢出路径**的运行结果 ✓（154 ✓）。
+
+### 待裁定 ✗（一个判断点 ✓）
+
+无见证的两条保守判据（标记槽 ✓ / 容器槽 ✓）：**保留**（守法 ✓、防御性 ✓、代价几字节帧 ✓）或**删除**（最小化 ✓）。倾向前者并已如此落地 ✓；若你选删 ✓，改动就是把两处 `flatCfgUseIsLoopCarried` / `flatCfgStationRunsAfterUse` 调用去掉 ✓（各自的形状论证已在代码注释里 ✓，删后应同步注明理由 ✓）。
