@@ -991,6 +991,13 @@ by-ref 消费点先撞上错误类型——所以本修把 3 例从 crash 变为
 
 ---
 
+### B7 未修（2026-09-20 发现 ✓）：`Task.userdata` 从不初始化 ✗
+
+* **一行摘要** ✓：`@spawn` 写头的 `canceling`/`state`/`entry`/`frame_off`/`alloc_size` ✓ 与帧的 `pc`/参数 ✓，**但从不写 `userdata`** ✗ ⇒ root `ztask_traits` 带**数据字段**（含默认值 ✓）时，`@task().userdata.<field>` 读到分配器原始字节 ✗（探针实测 `0x0` vs 期望 `0x5A5A5A5A` ✗、`runfail=1` ✓）。
+* **对标源** ✓：`~/ztask/src/z_task.hpp` 的 `z_spawn` = `new (std::nothrow) T{ctor_args}` ✓ ⇒ 用户任务对象**被构造** ✓（成员初始化器生效 ✓）；port 侧应为 **`UserData{}` 默认初始化** ✓。
+* **根因** ✗：`z_lower.zig` spawn 初始化处的注释把“分配器未初始化内存”当作默认值 ✗（Zig 字段默认值不必为零 ✗，分配内存也不保证为零 ✗）；`z_lower.zig:68` “userdata (user-owned, never addressed)” ✗ 与“用户要读它”直接冲突 ✓。
+* **修法** ✗（**待拍板** ✓）：Sema 造 `UserData{}` 值随 `@spawn` AIR 传给 pass ✓ ⇒ pass 在 `task_init_insts` 里 store ✓（零尺寸则跳过 ✓）；无默认值字段的裁定 ✓；配套 spec/指南补句 + 探针转正 ✓。详 `docs/sessions/2026-09-20-userdata-uninitialized.md` ✓。
+
 ## 2. 编译预算与判定（harness 语义）
 
 ### H1 已消解：预算不再是判定旋钮
