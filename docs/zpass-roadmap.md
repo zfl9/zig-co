@@ -482,3 +482,16 @@ B4 正是这条口径的风险面 ✓。
 * **落地踩到的一处穷尽性** ✓：新增 Zir tag 会命中 `AstGen.addEnsureResult` 里的 `switch (zir_tags[…])` ✓（结果既非 void 也非 noreturn ⇒ 与 `z_task_ty`/`z_resume_arg_ty` 同组 ✓）。
 * **钉子** ✓：正例 `tests/spawn-userdata-arg.zig` ✓（显式字面量 ✓ / 空字面量默认值 ✓ / 命名值 ✓，每条都**跨挂起**读回 ✓ + 驱动侧读同一头 ✓）；reject `rej-spawn-arity.zig` ✓ + `rej-spawn-userdata-type.zig` ✓（实测文案带**根文件名限定**：`expected type '<case>.ztask_traits', found 'comptime_int'` ✓，根文件声明的标准渲染 ✓）。
 * **水线** ✓（本机 ✓）：tests **498/498** ✓、reject **49/49 + 七关** ✓（守卫覆盖 `guards=31 covered=26 gaps=0` ✓ —— 新错误文案被钉子当场覆盖 ✓）、单测 **58/58** ✓、矩阵 **156/156** ✓、metrics **Δ0** ✓（`8072 / 14109 / 4201` ✓、align `{8,16}` ✓、max 112 ✓）；指纹 `0.15.2+ztask.e17b134d…` ✓。
+
+### 17.12 照妖镜探针真因结项（2026-09-20 ✓）
+
+* **真因** ✓：`tests/holder-alias-cross.zig` 基线的 `reason=backstop` ✓ 只是**扫描顺序**上的巧合先响应 ✗；
+  临时停掉字节扫描（故障注入 ✓，**已回退并重建** ✓，指纹与落地版**逐字节一致** ✓）后，理由变为 **`later_segment`** ✓、
+  `stack_resident` 仍 0 ✓、帧字节仍 8 ✓ ⇒ 那个局部**本就必需进帧** ✓（visitor 看见了对它的引用 ✓，引用落在**挂起之后**的 segment ✓，
+  即挂起后 `holder.*` 那一次读 ✓ —— `holder` 是 `const` ⇒ 它是 `x` 的 alloc 引用本身 ✓，不是独立局部 ✓）。
+  ⇒ 当年的“未响”**完整解释** ✓：**降级正确** ✓，不是保险 A ✗、也不是判据缺口 ✗（§5 推测的 `no_segment` ✗ 被实测推翻 ✓）。
+* **口径更正** ✗（重要 ✓）：`reason=` 只报**第一条**命中的规则 ✓ ⇒ **§6 的 `backstop` 194 不等于“可回收的 194 个局部”** ✗。
+* **后续（未做 ✗）**：一次“第二条理由”普查 ✓ —— 对每个 `backstop` 局部**继续扫完**，统计“仅被巧合拦住 ✓”与“另被真规则拦住 ✗”；
+  量尺已就位 ✓（加一行 log 即可，行为中立 ✓，同 `no_segment` 当场点名那次的先例 ✓）。判据**不改** ✓（保险 B 保留宽版 ✓，用户已裁定 ✓）。
+* **配方沉淀** ✓：`ZIG_CO_ZFLAGS="--debug-log z_lower" ./work/run-tests.sh <keyword>` ✓ ⇒ 逐用例日志里读 `reason=` ✓ /
+  `promotion: locals=… stack_resident=…` ✓ / `frame bytes: …` ✓；要分“第一条规则”与“真正的理由” ⇒ 临时停掉先响那条再跑 ✓（用完回退重建 ✓）。
