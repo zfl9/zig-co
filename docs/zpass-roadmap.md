@@ -32,7 +32,7 @@
 | A3 | `@shuffle`/`@splat` 跨挂起 | item 23 | ✅ **已支持（2026-09-18 更正 ✓）**：`tests/vector-shuffle-splat.zig` 已在 `tests/`、**双模式全绿** ✓（本机 483/483 ✓）；item 23 真因（槽指针**对齐过声称** ✗）已于 `82a3943a` 修 ✓、整类于 `60e10144` 收口 ✓（自然对齐 + tripwire 反向钉住 ✓），根部修法（b1 + `frame_off`）亦已落地 ✓ ⇒ **不再被对齐阻塞** ✓。**剩余边界** ✗ = **无** ✅（2026-09-18 夜实测更正 ✓）：探针去掉 `_ = &w;` 的纯 **const 绑定**形状 **PASS（40 ✓）** ⇒ 值照样进帧槽 ✓、挂起后读回正确 lane ✓ ⇒ 已转正为新钉 `tests/shuffle-const-bound.zig` ✓（旧“扫描期无法推断类型”说法作废 ✗ —— `Air.typeOfIndex` 对两 tag 直接回答 `ty_pl.ty` ✓）。历史注 ✓：更早一次放行失败源于**改名前的 `shuffle` tag** ✗（静默错码 ✓）⇒ walker 与下行必须同时落 ✓ |
 | A4 | `z_fn` 推断错误集 `!T` | item 21 | 现为**编译错**（spec §1.1 明示 ✓）⇒ **用户 2026-09-17 夜决定：暂不做** ✓（保持现状 ✓） |
 | A5 | spawn-only `z_fn` 收尾口径 | §5 待裁定 | **已关闭 ✅（2026-09-17 用户裁定）**：**不需要放行** ✗ —— spec 明写 `@spawn`/`@resume`/`@cancel` 可用位置是**任意** ✓，而 `z_fn` 由 `@yield`/`z_call` 定义 ✓ ⇒ “只含 `@spawn`”的体本就是普通 `fn` ✓；分类门/文案/两处注解已回退 ✓（详见 `docs/zpass-open-issues.md` §0 的 2026-09-17 夜更正 ✓） |
-| A6 | **显式 userdata（`@spawn` 可省尾参）** | 台账 B7 / `sessions/2026-09-20-userdata-uninitialized.md` | **已落地 ✅（2026-09-20 ✓，用户批准要做 ✓）**：`@spawn(alloc, actor, args, userdata)` ✓，**尾参可省略** ✓（省略 ≡ `.{ }` ✓，与 B7 的默认构造**同一条路** ✓）；机制 ✓ = `BuiltinFn.list` 的 `param_count = null`（变参 ✓，先例 `@TypeOf` ✓）+ AstGen 的 `@spawn` 分支**首行**显式校验 3..4 ✓ + **新 Zir 标记 `z_userdata_ty`**（`un_node` 型 ✓，与 `z_resume_arg_ty` **同族** ✓：AstGen 拿它做第 4 参的**结果位置** ✓ ⇒ 字面量直接成 traits 类型 ✓、省略字段取默认值 ✓、类型不符 ⇒ 实参自身强转错误 ✓ —— 因此**无需**事后 `coerce` ✓）；`Zir.Inst.ZSpawn` 载荷加 `userdata: Ref`（`.none` = 省略 ✓）+ `print_zir.writeZSpawn` 同步 ✓；`args`（实参元组 ✓）与 `userdata`（任务头数据 ✓）语义不同 ⇒ **不可合并** ✓；对标 `z_Task` 的 `ctor_args` ✓ |
+| A6 | **显式 userdata（`@spawn` 可省尾参）** | 台账 B7 / `sessions/2026-09-20-userdata-uninitialized.md` | **已落地 ✅（2026-09-20 ✓，用户批准要做 ✓；`64c3592f` ✓）**：`@spawn(alloc, actor, args, userdata)` ✓，**尾参可省略** ✓（省略 ≡ `.{ }` ✓，与 B7 的默认构造**同一条路** ✓）；机制 ✓ = `BuiltinFn.list` 的 `param_count = null`（变参 ✓，先例 `@TypeOf` ✓）+ AstGen 的 `@spawn` 分支**首行**显式校验 3..4 ✓ + **新 Zir 标记 `z_userdata_ty`**（`un_node` 型 ✓，与 `z_resume_arg_ty` **同族** ✓：AstGen 拿它做第 4 参的**结果位置** ✓ ⇒ 字面量直接成 traits 类型 ✓、省略字段取默认值 ✓、类型不符 ⇒ 实参自身强转错误 ✓ —— 因此**无需**事后 `coerce` ✓）；`Zir.Inst.ZSpawn` 载荷加 `userdata: Ref`（`.none` = 省略 ✓）+ `print_zir.writeZSpawn` 同步 ✓；`args`（实参元组 ✓）与 `userdata`（任务头数据 ✓）语义不同 ⇒ **不可合并** ✓；对标 `z_Task` 的 `ctor_args` ✓ |
 | A7 | **保留头字段的写拒绝**（Sema ✓） | `sessions/2026-09-20-head-frame-init-audit.md` §5.1-5.2、§6 | **已落地 ✅（2026-09-20 ✓，用户批准要做 ✓；`00353a74` ✓）**：`entry` / `frame_off` / `alloc_size` / `state` / `canceling` **禁写** ✓（读允许 ✓），**仅 `userdata` 用户可写** ✓；落点 = store 唯一漏斗 `storePtr2` ✓ + 新助手沿 AIR 指针链回溯 ✓（含 `t.state.done = x` 穿透 ✓、含整头 `t.* = v` ✓、穿 bitcast ✓）；保留集**按名**判定 ✓；边界如实声明 ✓：别名逃逸（`&t.canceling` 再写 ✗）与字节级写入（`@memset` ✗）拦不住 ✗；spec §5.2/§6 + guide §5e 已同步 ✓；三钉子 + 一正面用例 ✓ |
 
 ### B. 稳健性 / 小裁定（都小 ✓）
@@ -470,7 +470,7 @@ B4 正是这条口径的风险面 ✓。
 * **两个实现陷阱** ✓：在 `getZTaskInfo` 里给缓存加锁 ⇒ **死锁** ✗（该路径本已在 `comp.mutex` 下 ✓）；**前 4 个字段下标是独立 AIR tag** ✓（`struct_field_ptr_index_0..3` ✓）⇒ 只认 `.struct_field_ptr` 会静默漏判 ✓。
 * **水线** ✓（本机 ✓）：tests **497/497** ✓、reject **47/47 + 七关** ✓、单测 **58/58** ✓、矩阵 **156/156** ✓、metrics **Δ0** ✓（`8072 / 14109 / 4201` ✓、align `{8,16}` ✓、max 112 ✓）；指纹 `0.15.2+ztask.20b46707…` ✓。
 
-### 17.11 A6：`@spawn` 可选第 4 参（显式 userdata）（2026-09-20 ✓，用户批准 ✓）
+### 17.11 A6：`@spawn` 可选第 4 参（显式 userdata）（2026-09-20 ✓，用户批准 ✓；落地 `64c3592f` ✓）
 
 * **动因** ✓：B7 让头字段的用户数据有了**默认初始化**（`UserData{}` ✓）；A6 把同一个字段的**显式初值**也开放 ✓ —— 两路共用一处构造点 ✓，`args`（实参元组）与 `userdata`（任务头数据）保持不合并 ✓。
 * **机制** ✓（用户方案里的三条边界全部按原样实现 ✓）：
