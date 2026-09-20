@@ -4119,6 +4119,18 @@ fn flatCfgUseIsLoopCarried(
     const use_body = survey.body_of.get(use_inst) orelse return false;
     const use_pos = order_walk.pos_of.get(use_inst) orelse return false;
     if (flatCfgSubjectRedefinedBefore(sema, order_walk, subject, use_body, use_pos)) return false;
+    return flatCfgStationRunsAfterUse(order_walk, use_inst);
+}
+
+/// The station half of the test above, without the redefinition barrier: a station at or after a read
+/// in a loop body the read shares can run between that read and its next execution, because the back
+/// edge re-enters the body. Callers whose slot has no write this pass can name use it directly, which
+/// is the conservative side of the same question -- a re-established value costs frame bytes, while a
+/// missed one is a read of storage the suspension destroyed.
+fn flatCfgStationRunsAfterUse(order_walk: *const FlatOrderWalk, use_inst: Air.Inst.Index) bool {
+    const survey = order_walk.survey;
+    const use_body = survey.body_of.get(use_inst) orelse return false;
+    const use_pos = order_walk.pos_of.get(use_inst) orelse return false;
     for (order_walk.stations.items) |station| {
         const station_pos = order_walk.pos_of.get(station) orelse continue;
         if (station_pos < use_pos) continue;
@@ -4330,7 +4342,9 @@ fn flatCfgAllocStaysOnStack(
 /// test above, except that the definition is the marker itself. Both marker kinds that carry a result
 /// use it: a station's child writes the result in the run that resumes past the marker, and a yield's
 /// resume head copies the task payload into its slot in that same run, so in both cases the reads are
-/// the caller's own uses and no later write reaches the slot.
+/// the caller's own uses and no later write reaches the slot. A read the loop carries back is caught
+/// by the station test below: the segment comparison alone cannot see it, because the loop head is
+/// written down once and its second iteration runs after the station the first iteration stopped at.
 fn flatCfgMarkerReadsStayInRun(
     sema: *Sema,
     order_walk: *const FlatOrderWalk,
@@ -4347,6 +4361,10 @@ fn flatCfgMarkerReadsStayInRun(
         if (!refs.found) continue;
         const user_seg = order_walk.seg_of.get(user) orelse return false;
         if (user_seg != run_seg) return false;
+        // A read the loop carries back runs after a station even though it is written down in this
+        // same run, and the marker's own earlier execution in that body means the slot write has
+        // already happened in the run that reaches this read.
+        if (flatCfgUseIsLoopCarried(sema, order_walk, user, .{ .value = marker })) return false;
     }
     return true;
 }
@@ -4413,7 +4431,10 @@ test "a br names a container through its target or its operand, and nothing else
 /// marker's target and writes the slot in the run that resumes the body past the marker. The
 /// segment is not anchored on the container itself: that instruction is the header standing before
 /// the body that breaks out of it, so its own segment is the earliest of the group, and demanding
-/// reads there would refuse slots that stay inside a single later run.
+/// reads there would refuse slots that stay inside a single later run. A read the loop carries back is
+/// caught by the plain station test, without the redefinition barrier: the delivery is a write this
+/// loop cannot name on its own, and guessing one would be exactly the error the barrier exists to
+/// prevent.
 fn flatCfgBlockStaysOnStack(
     sema: *Sema,
     order_walk: *const FlatOrderWalk,
@@ -4429,6 +4450,7 @@ fn flatCfgBlockStaysOnStack(
         const refs = try flatCfgWalkUser(walker, user, .{ .find = block_inst });
         if (!refs.ok) return false;
         if (!refs.found and !flatCfgBrNamesContainer(sema, user, block_inst)) continue;
+        if (flatCfgStationRunsAfterUse(order_walk, user)) return false;
         const user_seg = order_walk.seg_of.get(user) orelse return false;
         if (common_seg) |seg| {
             if (seg != user_seg) return false;
@@ -6530,7 +6552,11 @@ fn flatCfgEmitPlan(
                 const user: Air.Inst.Index = @enumFromInt(user_idx);
                 if (user == def) continue;
                 const use_seg = order_walk.seg_of.get(user) orelse continue;
-                if (use_seg <= def_seg) continue;
+                // The spill set was derived with the same loop-carried clause, so a user the loop
+                // carries back has to be rewritten here as well: skipping it would leave the original
+                // value live across the suspension the frame slot exists to survive.
+                if (use_seg <= def_seg and
+                    !flatCfgUseIsLoopCarried(sema, &order_walk, user, .{ .value = def })) continue;
                 const found = try flatCfgWalkUser(&spill_walker, user, .{ .find = def });
                 if (!found.ok) {
                     log.debug("flat cfg decline step=spill-find", .{});
