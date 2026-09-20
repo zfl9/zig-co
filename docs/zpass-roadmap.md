@@ -430,3 +430,14 @@ B4 正是这条口径的风险面 ✓。
   诊断行与 `frame-bytes-census.py` 同步 ✓。
 * **用词统一** ✅：`vars`→`locals` ✓、`spill-like`→`spills` ✓（spec 帧字段名本就叫 `locals` ✓；`spills` 亦正统 ✓）。
 * 水线：tests **484/484** Debug ✓ + **484/484** ReleaseFast ✓、reject **42/42** ✓ + 三关 ✓、矩阵 **156/156** ✓。
+
+### 17.7 公司机复验（2026-09-20 ✓，公司机器 ✓）
+
+* **同步** ✓：`git pull --ff-only` 快进 `63519e02` → **`d3d19dac`** ✓（55 笔 ✓，线性压在本地两笔之上 ✓，无冲突、无历史改写 ✓）。
+* **本机重建是必需的** ✓：本机 stage3 仍为 pull 前产物 ✗ ⇒ `./work/build.sh` ⇒ 指纹 `0.15.2+ztask.44b86fd7…` ✓（日志 `work/log/build-0920-084045.log` ✓）。
+* **水线（本机实测 ✓，逐项与家里一致 ✓）**：Debug **495/495** ✓（`run-tests-0920-084533` ✓）、ReleaseFast **495/495** ✓（`run-tests-0920-090027` ✓）、单测 **58/58** ✓（`run-unit-0920-085121` ✓）、reject **42/42 + 七关** ✓（注解 43/43 ✓、守卫 `gaps=0` ✓、借用审计 0 ✓、ZIR 锁步 ✓、术语表 `stale=0` ✓、投递阶梓 tier 读数 ✓、派发形状 `switch=1 indirectbr=0 blockaddress=0` ✓）、矩阵 **156/156** ✓（`run-gen-0920-085606` ✓）。
+* **基线对账 ✓**：metrics 合计 `frame_bytes` **8072** ✓ / `actor_insts` **14109** ✓ / `actor_blocks` **4201** ✓；`alloc_align` ∈ **{8,16}** ✓；最大帧 **112** ✓ ⇒ 与 `docs/zpass-perf-baseline.md` §2 当前行**逐项相符** ✓。
+* **✗ 踩坑（值得留给后续机器 ✓）**：`tests-gen/**` 是 gitignore ✗ 且 `work/run-gen.sh` **只消费不重建** ✗ ⇒ 在改过“生成器所用语言面”的提交之后（本例 = `ResultType`→`Result` 改名 ✓），旧语料会让矩阵**整体假红** ✗ —— 症状 = `pass=0 reject=156` ✓ 且每条都是 `@spawn target must return Result 'void', found '…'` ✓（看似全局回归 ✗，实为输入陈旧 ✗）。**处置** ✓ = `python3 work/tools/gen-shape-matrix.py gen` ✓（本次：旧名残留 **156 → 0** ✓，矩阵随即 **156/156** ✓）。
+* **README 数字订正** ✓：根 `README.md` 的 `492 / 492` ✗、`六道结构门` ✗（缺“派发形状”一条 ✓）、`57 / 57` ✗，以及引言与设计结论里的“**计算 goto**（`indirectbr` 分发器）” ✗ 均已过时 ⇒ 现改为 **495 / 495** ✓、**七道门** ✓、**58 / 58** ✓、**稠密恢复点序号 + `switch` 分发器**（不用 `indirectbr`/`blockaddress` ✓）。
+* **未复跑** ✗（非 pass/fail 门 ✓）：`work/tools/frame-bytes-census.py` ✓ —— 家里在 HEAD 已记（491 例 / 884 帧 ✓，均帧 15.3 ✓）；需要时重取命令见 §3 ✓。
+* **待办** ✗：发布动作 A 三项仍待用户拍板 ✓（tag 名 / 是否发产物 / 版本串口径 ✓）—— 用户 2026-09-20 明确“**先不急**” ✓。
