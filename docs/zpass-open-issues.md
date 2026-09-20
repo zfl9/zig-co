@@ -180,6 +180,10 @@
   变成“靠类型” ✓，只读声明字段 ⇒ 另两条一并消失 ✓；**删扫描与其钳位** ✓，保险改由架构提供 ✓。
   档 = `docs/sessions/2026-09-20-refwalker-slot-derivation-plan.md` ✓；**已拍板 ✅**（2026-09-20 用户 ✓）：按方案实施 ✓，
   含 use-index ✓ + debug 交叉断言 ✓（不做生产用第二意见 ✗）；**接受 metrics 基线重记** ✓（预期变小 = 收益 ✓）。
+  **夜进展** ✓：**步骤① 已落地** ✓（槽位反射推导 ✓，三轴 Δ0 ✓）；**步骤② 被 `net-poll-multi` 反例阻断** ✗ ——
+  兜底曾以**巧合**（`dbg_stmt` 行号 ✓）托住 `alloc=6` ✓，删掉后运行期错值 ✗ ⇒ **顺序反转** ✓：
+  先加 diagnostic typed 检查（`Air.Inst.Ref.toRef(idx)` ✓）定位“漏引用 / 漏规则” ✓，补真规则 + 加钉子 ✓，**然后**退役 ✓。
+  交接档 = `docs/sessions/2026-09-20-backstop-retirement-handoff.md` ✓；census **§9** ✓ 已更正“纯成本”结论 ✗。
 * **成本账与 ROI（2026-09-18 第七轮 ✓）**：全文见 `docs/sessions/2026-09-18-task-frame-layout-and-roi.md` ✓。
   * **Task 头 = 24 B（常见）+ `state` 载荷** ✓（`meta`/`canceling`1/`state`1+载荷/`entry`8/`frame_off`8 ✓，含 6 B 填充 ✗）
     ⇒ **不可压缩** ✗（重排省不到 ✓；去 `frame_off` 需“帧对齐有上界” ✗，与任意 `align(N)` 冲突 ✗）。

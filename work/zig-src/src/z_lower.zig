@@ -1367,12 +1367,16 @@ const ZSite = struct {
 
 // ==== Part 15: RefWalker (operand find/replace/verify) ====
 /// AIR omniscient Ref visitor (param uses rewriting + cross-block checks).
-/// Design: layer-1 generically handles Data variants (all tags auto-covered); layer-2
+/// Design: layer-1 walks a tag's declared `Air.Inst.Data` member and enumerates that member's
+/// `Ref` fields by reflection, so an operand slot cannot be skipped or invented; layer-2
 /// handles per-tag extras containing Refs; anything unknown returns ok=false (callers skip
 /// the function, preserving the baseline).
 /// Constraints: no appends inside visit (slice-stability assumption); Ref comparison
 /// always passes the toIndex guard (interned refs of types/consts auto-excluded,
 /// preventing crosstalk).
+/// The declared member is the one hand-maintained link: its `Ref` fields are the operand
+/// slots, `Index` fields name containers (`br.block_inst`, `repeat.loop_inst`), and plain
+/// integers are payloads (extra-array offsets, lengths, widths).
 /// Operand walker generic over Sema constness (single traversal, zero drift).
 /// FindWalker (*const Sema) is structurally write-incapable: replace writes need a
 /// caller-supplied mutable pointer, and writableRef/writableExtra prune the mutable address before
@@ -1421,6 +1425,33 @@ fn Walker(comptime SemaPtr: type) type {
                 return .{ .ok = true, .found = true };
             },
         }
+    }
+
+    /// Walk the value operands of a `Data` member: the member's `Ref` fields are its operand
+    /// slots and nothing else. `Index` fields name containers, plain integers are payloads
+    /// (extra-array offsets, lengths, widths), and type-typed Refs decode to null in `slot`,
+    /// so enumerating the fields reflectively cannot skip an operand or invent one. Members
+    /// without operand fields (void, `Type`, InternPool indexes) answer themselves.
+    fn memberOperands(walker: *Self, member_ptr: anytype, ctx: VisitContext) VisitResult {
+        const Member = @TypeOf(member_ptr.*);
+        if (Member == Air.Inst.Ref) {
+            return walker.slot(member_ptr.*, walker.writableRef(member_ptr), ctx);
+        }
+        var all_ok = true;
+        var found = false;
+        switch (@typeInfo(Member)) {
+            .@"struct" => |struct_info| {
+                inline for (struct_info.fields) |field| {
+                    if (field.type != Air.Inst.Ref) continue;
+                    const field_ptr = &@field(member_ptr.*, field.name);
+                    const result = walker.slot(field_ptr.*, walker.writableRef(field_ptr), ctx);
+                    all_ok = all_ok and result.ok;
+                    found = found or result.found;
+                }
+            },
+            else => {},
+        }
+        return .{ .ok = all_ok, .found = found };
     }
 
     fn extra(walker: *Self, tag: Air.Inst.Tag, payload: u32, ctx: VisitContext) VisitResult {
@@ -1528,10 +1559,7 @@ fn Walker(comptime SemaPtr: type) type {
             .tag_name, .error_name, .sqrt, .sin, .cos, .tan, .exp, .exp2, .log, .log2,
             .log10, .floor, .ceil, .round, .trunc_float, .neg, .neg_optimized,
             .cmp_lt_errors_len, .set_err_return_trace, .c_va_end,
-            => {
-                const data_ptr = &datas[@intFromEnum(idx)].un_op;
-                return walker.slot(data_ptr.*, walker.writableRef(data_ptr), ctx);
-            },
+            => return walker.memberOperands(&datas[@intFromEnum(idx)].un_op, ctx),
             // bin_op (print writeBinOp group): dual value operands.
             .add, .add_optimized, .add_safe, .add_wrap, .add_sat, .sub, .sub_optimized,
             .sub_safe, .sub_wrap, .sub_sat, .mul, .mul_optimized, .mul_safe, .mul_wrap,
@@ -1550,13 +1578,7 @@ fn Walker(comptime SemaPtr: type) type {
             .div_floor_optimized, .div_exact_optimized, .rem_optimized, .mod_optimized,
             .cmp_lt_optimized, .cmp_lte_optimized, .cmp_eq_optimized, .cmp_gte_optimized,
             .cmp_gt_optimized, .cmp_neq_optimized, .memcpy, .memmove, .memset, .memset_safe,
-            => {
-                const lhs_ptr = &datas[@intFromEnum(idx)].bin_op.lhs;
-                const rhs_ptr = &datas[@intFromEnum(idx)].bin_op.rhs;
-                const lhs_result = walker.slot(lhs_ptr.*, walker.writableRef(lhs_ptr), ctx);
-                const rhs_result = walker.slot(rhs_ptr.*, walker.writableRef(rhs_ptr), ctx);
-                return .{ .ok = lhs_result.ok and rhs_result.ok, .found = lhs_result.found or rhs_result.found };
-            },
+            => return walker.memberOperands(&datas[@intFromEnum(idx)].bin_op, ctx),
             // ty_pl + Ref array (aggregate_init): the elements are the extra table, one Ref
             // each, counted by the aggregate type (struct fields / array / vector len; see
             // InternPool.aggregateTypeLen). Struct literals land here, so leaving it to the
@@ -1595,12 +1617,10 @@ fn Walker(comptime SemaPtr: type) type {
             .get_union_tag, .clz, .ctz, .popcount, .byte_swap, .bit_reverse, .abs,
             .error_set_has_value, .addrspace_cast, .c_va_arg, .c_va_copy,
             .z_yield, .z_task, .z_task_ty,
-            => {
-                const data_ptr = &datas[@intFromEnum(idx)].ty_op.operand;
-                return walker.slot(data_ptr.*, walker.writableRef(data_ptr), ctx);
-            },
-            // Value-less Refs (no_op/.ty/.arg/dbg/repeat/inferred/ty_nav family): safely
-            // ignored.
+            => return walker.memberOperands(&datas[@intFromEnum(idx)].ty_op, ctx),
+            // Members with no value operand (no_op, ty, arg, dbg_stmt, repeat, ty_nav,
+            // inferred_alloc*): the type slots decode to null and the rest are indexes or
+            // payloads (arg.zir_param_index, repeat.loop_inst, dbg_stmt.line/column).
             .trap, .breakpoint, .dbg_empty_stmt, .unreach, .ret_addr, .frame_addr,
             .save_err_return_trace_index, .alloc, .ret_ptr, .err_return_trace, .c_va_start,
             .arg, .dbg_stmt, .repeat, .inferred_alloc, .inferred_alloc_comptime,
@@ -1611,35 +1631,25 @@ fn Walker(comptime SemaPtr: type) type {
             => return .{ .ok = true, .found = false },
             // br: swap only the operand (block_inst is an index). switch_dispatch takes
             // the SKIP road.
-            .br => {
-                const data_ptr = &datas[@intFromEnum(idx)].br.operand;
-                return walker.slot(data_ptr.*, walker.writableRef(data_ptr), ctx);
-            },
-            // pl_op + no Ref extra: swapping the operand suffices.
+            .br => return walker.memberOperands(&datas[@intFromEnum(idx)].br, ctx),
+            // pl_op + no Ref extra: the operand member holds only the value reference.
             .cond_br, .@"try", .try_cold, .try_ptr, .try_ptr_cold,
             .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline, .wasm_memory_grow,
             // z_condbr payload is a pure id pair (ZCondBr); only the operand is
             // a true reference.
             .z_condbr,
-            => {
-                const data_ptr = &datas[@intFromEnum(idx)].pl_op.operand;
-                return walker.slot(data_ptr.*, walker.writableRef(data_ptr), ctx);
-            },
+            => return walker.memberOperands(&datas[@intFromEnum(idx)].pl_op, ctx),
             // pl_op + switch extra: swap only the operand (the tested value is the true
             // reference); skip all of extra - hints are u32 bags, items/ranges are
             // comptime constants (toIndex always null, swapping harmless but pointless),
             // bodies are index tables (flat scan covers each). Swapping the match table by
             // mistake = silent miscompile, so explicitly skipped.
-            .switch_br, .loop_switch_br => {
-                const data_ptr = &datas[@intFromEnum(idx)].pl_op.operand;
-                return walker.slot(data_ptr.*, walker.writableRef(data_ptr), ctx);
-            },
+            .switch_br, .loop_switch_br => return walker.memberOperands(&datas[@intFromEnum(idx)].pl_op, ctx),
             // pl_op+Bin extra:operand+lhs/rhs.
             .select, .mul_add => {
-                const data_ptr = &datas[@intFromEnum(idx)].pl_op.operand;
-                const operand_result = walker.slot(data_ptr.*, walker.writableRef(data_ptr), ctx);
+                const member_result = walker.memberOperands(&datas[@intFromEnum(idx)].pl_op, ctx);
                 const extra_result = walker.extra(tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
-                return .{ .ok = operand_result.ok and extra_result.ok, .found = operand_result.found or extra_result.found };
+                return .{ .ok = member_result.ok and extra_result.ok, .found = member_result.found or extra_result.found };
             },
             // asm: the Ref operands live in the extra record (output pointers first, then input
             // values), so the generic "no Ref extra" arm would abstain and the callers read that
@@ -1665,19 +1675,17 @@ fn Walker(comptime SemaPtr: type) type {
                 }
                 return .{ .ok = all_ok, .found = found };
             },
-            // pl_op+AtomicRmw extra:operand+extra.operand.
+            // pl_op+AtomicRmw extra: member operand + extra.operand.
             .atomic_rmw => {
-                const data_ptr = &datas[@intFromEnum(idx)].pl_op.operand;
-                const operand_result = walker.slot(data_ptr.*, walker.writableRef(data_ptr), ctx);
+                const member_result = walker.memberOperands(&datas[@intFromEnum(idx)].pl_op, ctx);
                 const extra_result = walker.extra(tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
-                return .{ .ok = operand_result.ok and extra_result.ok, .found = operand_result.found or extra_result.found };
+                return .{ .ok = member_result.ok and extra_result.ok, .found = member_result.found or extra_result.found };
             },
-            // pl_op + Call extra: func (operand) + args table.
+            // pl_op + Call extra: func (member operand) + args table.
             .call, .call_always_tail, .call_never_tail, .call_never_inline => {
-                const data_ptr = &datas[@intFromEnum(idx)].pl_op.operand;
-                const operand_result = walker.slot(data_ptr.*, walker.writableRef(data_ptr), ctx);
+                const member_result = walker.memberOperands(&datas[@intFromEnum(idx)].pl_op, ctx);
                 const extra_result = walker.extra(tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
-                return .{ .ok = operand_result.ok and extra_result.ok, .found = operand_result.found or extra_result.found };
+                return .{ .ok = member_result.ok and extra_result.ok, .found = member_result.found or extra_result.found };
             },
             // ty_pl + no Ref extra (index bodies/u32): safely ignored.
             .block, .dbg_inline_block, .loop,
@@ -1716,23 +1724,13 @@ fn Walker(comptime SemaPtr: type) type {
             .cmpxchg_weak, .cmpxchg_strong, .cmp_vector, .cmp_vector_optimized,
             => return walker.extra(tag, datas[@intFromEnum(idx)].ty_pl.payload, ctx),
             // Independent variants: atomic_load/prefetch/reduce/vector_store_elem.
-            .atomic_load => {
-                const data_ptr = &datas[@intFromEnum(idx)].atomic_load.ptr;
-                return walker.slot(data_ptr.*, walker.writableRef(data_ptr), ctx);
-            },
-            .prefetch => {
-                const data_ptr = &datas[@intFromEnum(idx)].prefetch.ptr;
-                return walker.slot(data_ptr.*, walker.writableRef(data_ptr), ctx);
-            },
-            .reduce, .reduce_optimized => {
-                const data_ptr = &datas[@intFromEnum(idx)].reduce.operand;
-                return walker.slot(data_ptr.*, walker.writableRef(data_ptr), ctx);
-            },
+            .atomic_load => return walker.memberOperands(&datas[@intFromEnum(idx)].atomic_load, ctx),
+            .prefetch => return walker.memberOperands(&datas[@intFromEnum(idx)].prefetch, ctx),
+            .reduce, .reduce_optimized => return walker.memberOperands(&datas[@intFromEnum(idx)].reduce, ctx),
             .vector_store_elem => {
-                const data_ptr = &datas[@intFromEnum(idx)].vector_store_elem.vector_ptr;
-                const operand_result = walker.slot(data_ptr.*, walker.writableRef(data_ptr), ctx);
+                const member_result = walker.memberOperands(&datas[@intFromEnum(idx)].vector_store_elem, ctx);
                 const extra_result = walker.extra(tag, datas[@intFromEnum(idx)].vector_store_elem.payload, ctx);
-                return .{ .ok = operand_result.ok and extra_result.ok, .found = operand_result.found or extra_result.found };
+                return .{ .ok = member_result.ok and extra_result.ok, .found = member_result.found or extra_result.found };
             },
             // shuffle_one / shuffle_two: the mask is a plain u32 table (ShuffleOneMask /
             // ShuffleTwoMask), never Refs, and the runtime operands follow it right after; the mask
