@@ -1,0 +1,47 @@
+# 跨挂起存活判据：环回携带（loop-carried）落地 ✓
+
+> 2026-09-20 夜 ✓（家里机器接续 ✓）｜接 `docs/sessions/2026-09-20-backstop-retirement-handoff.md` §4 ✓
+> 用户裁定 ✓：走 **B —— 证明级判据** ✓，口径 = **正确 & 干净的架构和设计** ✓。
+
+## 1. 缺陷（先证实，后修 ✓）
+
+`net-poll-multi` 的 `stage`（AIR `alloc=6` ✓）**靠巧合通过** ✗，`reason=backstop` 是它**唯一**的理由 ✓：
+
+| 事实 | 证据 |
+|---|---|
+| `alloc=6` = `stage` ✓ | post-pass AIR `%7 = store_safe(%87, <Ev,.read>)` ✓ 与日志 `alloc=6 user=7 tag=store_safe` 同 index ✓ |
+| 它的真读全在**含 `@yield` 的环体**内 ✓ | `user=25 load`（`switch(stage)` ✓）、`user=50/57 store_safe` ✓ |
+| walker **无锅** ✗，规则有锅 ✓ | typed 诊断 `visitor missed ref` = **0** ✓；`user=25 found=1 seg=0 asg=0` ✓ |
+| 根因 ✓ | `seg_of` 是**线性位置** ✗ —— 环体第 2 次进入（**挂起之后** ✓）与第 1 次线性同段 ✗ ⇒ `later_segment` 对环回携带失明 ✗ |
+| 同类第二处 ✗ | `flatCfgSpillAnalyze` 用同一线性判据 ✓（`use_seg > def_seg` ✓）⇒ 寄存器值同盲区 ✗ |
+
+最小探针复现同构画像 ✓（今已转正为钉子 `tests/loop-carried-local.zig` ✓）。
+
+## 2. 修法（B ✓）
+
+* **新判据 `flatCfgUseIsLoopCarried`** ✓：use 与某个站在**同一 loop body** 内 ✓、且 use 在 order 位置**不晚于**该站 ✓ ⇒ 环回边会让"下一轮"在挂起**之后**执行它 ✓ ⇒ 必须落帧/落槽 ✓。
+* **定值屏障** ✓（`flatCfgSubjectRedefinedBefore` ✓）：**同体、更早**的定值 ⇒ 该次执行在本轮重建了值 ✓ ⇒ 不算跨挂起 ✓（子体内的定值**不算** ✓ —— 可能被跳过 ✗）。
+* **统一主体** ✓：`FlatLivenessSubject{ value, local }` ✓ —— 寄存器值的定值 = 它自己 ✓；局部存储的定值 = 经它的 `store/store_safe` ✓。
+* **两条判据 OR** ✓：线性段比较（旧 ✓）∨ 环回携带（新 ✓）⇒ 严格更强、**不加粗** ✓（旧判据的收紧度不变 ✓）。
+* 顺带更正 ✓：`flatCfgSpillAnalyze` 里 `def_seg >= station_count ⇒ continue` 的早退 **不健全** ✗（最后一站之后的定值可被环回读到 ✓）⇒ 删 ✓。
+* 新增 `FlatOrderWalk.pos_of` ✓（order 位置 ✓；body 内成员相对次序保持 ✓）。
+* `AllocDemote` 新增 `loop_carried` ✓（普查可见 ✓）。
+
+## 3. 证据 ✓（本机 ✓，指纹 `0.15.2+ztask.0b64db35…` ✓）
+
+| 项 | 结果 | 日志 |
+|---|---|---|
+| tests Debug | **499/499** ✓（含新钉子 ✓） | `run-tests-0920-193254` ✓ |
+| reject + 七关 | **49/49** ✓ rc=0 ✓ | `run-reject-0920-193752` ✓ |
+| 单测 | **58/58** ✓ | `run-unit-0920-193837.log` ✓ |
+| 矩阵 + metrics | **156/156** ✓、`frame_bytes` 8072 ✓ / `actor_insts` 14109 ✓ / `actor_blocks` 4201 ✓ ⇒ **Δ0** ✓ | `run-gen-0920-194052` ✓ |
+| census | 495 例有帧 / **888 帧** ✓、组和 12.0 / 均帧 15.3 ✓；`spills` 1.2 → **1.3** ✓（= 修掉的真溢出 ✓）；`locals` 4.0 ✓ 不变 ✓ | `run-tests-0920-193254` ✓ |
+| reason 分布 ✓ | `later_segment` 111 ✓、**`loop_carried` 77** ✓、`backstop` 115 → **83** ✓（巧合份额缩小 ✓）、`use_shape` 70 ✓、`no_segment` 26 ✓、`station_arg` 2 ✓ | 同上 ✓ |
+| ④ debug 交叉断言 ✓ | 已落地 ✓（typed 扫描命中 ⇒ Debug 构建 `std.debug.panic` ✓，release 记 log ✓）；语料 `visitor missed ref` = **0** ✓ ⇒ 零误报 ✓ | 同上 ✓ |
+
+## 4. 残余 ✗（下一棒）
+
+1. **步骤② 仍待做** ✗（删 raw-word 兜底 + 钳位 ✓）：`backstop` 仍占 **83** 条 ✓ —— 其中**巧合独任**的那些需先由真规则覆盖 ✓；口径 = 先禁用兜底重跑水线 ✓（本轮的钉子与 `net-poll-multi` 现由 `loop_carried` 承重 ✓，但**禁用兜底的整体验证**尚未做 ✗ —— 这是最强的一步证明 ✓）。
+2. **同类第三、四处** ✗：`flatCfgMarkerReadsStayInRun` ✓ 与 `flatCfgBlockStaysOnStack` ✓ 仍用线性段比较 ✓ ⇒ 同一类盲区 ✓（标记结果槽 / 值容器槽 ✓）⇒ 宜改用同一主体化判据 ✓。
+3. ReleaseFast 全量 ✗（本轮只跑 Debug ✓）。
+4. 文档同步 ✓：`docs/zpass-roadmap.md` §17 ✓、`docs/zpass-perf-baseline.md` §3 ✓ 待补本轮行 ✓。

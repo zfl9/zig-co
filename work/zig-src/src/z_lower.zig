@@ -3817,11 +3817,16 @@ const FlatOrderWalk = struct {
     stations: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     /// Suspend segment of an instruction: the number of stations strictly before it.
     seg_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+    /// Position in `order`, the emission order. A body's members keep their relative order here
+    /// even though a container's child bodies are laid down between them, so two members of one
+    /// body compare by position, and "runs at or before" is a position test.
+    pos_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 
     fn deinit(self: *FlatOrderWalk) void {
         self.order.deinit(self.gpa);
         self.stations.deinit(self.gpa);
         self.seg_of.deinit(self.gpa);
+        self.pos_of.deinit(self.gpa);
     }
 
     fn childBodyId(self: *const FlatOrderWalk, owner: Air.Inst.Index, slot: CfgSurvey.Slot) ?u32 {
@@ -3856,6 +3861,7 @@ const FlatOrderWalk = struct {
 
     fn record(self: *FlatOrderWalk, inst: Air.Inst.Index) Zcu.SemaError!void {
         try self.seg_of.put(self.gpa, inst, @intCast(self.stations.items.len));
+        try self.pos_of.put(self.gpa, inst, @intCast(self.order.items.len));
         try self.order.append(self.gpa, inst);
     }
 
@@ -4034,6 +4040,94 @@ fn flatCfgLowerTries(
     return true;
 }
 
+/// What a cross-suspension question is asked about. A register value is defined by the one
+/// instruction that computes it; a local's storage is re-established by any store through it, so the
+/// two differ only in which instruction counts as a redefinition.
+const FlatLivenessSubject = union(enum) {
+    value: Air.Inst.Index,
+    local: Air.Inst.Index,
+};
+
+/// The body that contains `body_id`'s container instruction, which is where the container's join
+/// continues. The entry body has no container, and neither has a drain body, which is entered from
+/// the cancel machinery rather than from the body above it.
+fn flatCfgParentBody(survey: *const CfgSurvey, body_id: u32) ?u32 {
+    const owner = survey.bodies.items[body_id].owner orelse return null;
+    return survey.body_of.get(owner);
+}
+
+/// Whether both bodies sit inside one loop body. A station there can run before the next execution
+/// of anything the loop holds, which is the case a statement order cannot express.
+fn flatCfgCommonLoopBody(survey: *const CfgSurvey, a: u32, b: u32) bool {
+    var a_chain: ?u32 = a;
+    while (a_chain) |a_id| {
+        if (survey.bodies.items[a_id].slot == .loop_body) {
+            var b_chain: ?u32 = b;
+            while (b_chain) |b_id| {
+                if (b_id == a_id) return true;
+                b_chain = flatCfgParentBody(survey, b_id);
+            }
+        }
+        a_chain = flatCfgParentBody(survey, a_id);
+    }
+    return false;
+}
+
+/// Whether the entity is re-established earlier in the same body as the read. Execution inside a
+/// body is sequential, so such a write runs before the read in whatever run reaches it, which is
+/// what makes it a barrier rather than a guess. A write in a child body deliberately does not
+/// count: it may be skipped, and then the slot still holds the value the suspension destroyed.
+fn flatCfgSubjectRedefinedBefore(
+    sema: *const Sema,
+    order_walk: *const FlatOrderWalk,
+    subject: FlatLivenessSubject,
+    body_id: u32,
+    use_pos: u32,
+) bool {
+    const members = flatCfgBodyRef(sema, order_walk.survey, body_id) orelse return false;
+    var cursor = members.cursor();
+    while (cursor.next()) |member| {
+        const member_pos = order_walk.pos_of.get(member) orelse continue;
+        if (member_pos >= use_pos) continue;
+        switch (subject) {
+            .value => |def| if (member == def) return true,
+            .local => |alloc| switch (tagOf(sema, member)) {
+                .store, .store_safe => {
+                    const dest = dataOf(sema, member).bin_op.lhs.toIndexAllowNone() orelse continue;
+                    if (dest == alloc) return true;
+                },
+                else => {},
+            },
+        }
+    }
+    return false;
+}
+
+/// Whether a station can run between the read and that read's next execution, so the value the
+/// storage held before the suspension is read back from storage the suspension has destroyed. Only
+/// a loop can do that: every other edge is forward, so a use that a station follows linearly is
+/// already covered by the segment comparison this complements. The loop head is written down once,
+/// which is why the linear segments match even though the second iteration runs it after the
+/// suspension.
+fn flatCfgUseIsLoopCarried(
+    sema: *const Sema,
+    order_walk: *const FlatOrderWalk,
+    use_inst: Air.Inst.Index,
+    subject: FlatLivenessSubject,
+) bool {
+    const survey = order_walk.survey;
+    const use_body = survey.body_of.get(use_inst) orelse return false;
+    const use_pos = order_walk.pos_of.get(use_inst) orelse return false;
+    if (flatCfgSubjectRedefinedBefore(sema, order_walk, subject, use_body, use_pos)) return false;
+    for (order_walk.stations.items) |station| {
+        const station_pos = order_walk.pos_of.get(station) orelse continue;
+        if (station_pos < use_pos) continue;
+        const station_body = survey.body_of.get(station) orelse continue;
+        if (flatCfgCommonLoopBody(survey, use_body, station_body)) return true;
+    }
+    return false;
+}
+
 /// Derive the spill set from the emission order. Returns false for a shape the shared slot
 /// machinery cannot carry, so the caller declines instead of laying down a body that reads a
 /// value its resume edge does not define.
@@ -4056,8 +4150,6 @@ fn flatCfgSpillAnalyze(
     for (order_walk.order.items) |def| {
         if (!flatCfgRegisterValue(tagOf(sema, def))) continue;
         const def_seg = order_walk.seg_of.get(def) orelse continue;
-        // Nothing past the last station can be read through a resume edge.
-        if (def_seg >= station_count) continue;
         use_segs.clearRetainingCapacity();
         for (0..inst_count) |user_idx| {
             const user: Air.Inst.Index = @enumFromInt(user_idx);
@@ -4065,7 +4157,11 @@ fn flatCfgSpillAnalyze(
             // An instruction outside the walked bodies is never emitted, so its edges cannot
             // dangle (an abandoned slot is not a body member).
             const use_seg = order_walk.seg_of.get(user) orelse continue;
-            if (use_seg <= def_seg) continue;
+            // A use in a later segment is the linear test. A use the loop carries back to at or
+            // before the station is the one statement order cannot express, and it needs the slot
+            // just the same: the next iteration reads a value the suspension has already taken.
+            if (use_seg <= def_seg and
+                !flatCfgUseIsLoopCarried(sema, order_walk, user, .{ .value = def })) continue;
             const result = try flatCfgWalkUser(&walker, user, .{ .find = def });
             if (!result.ok) return false;
             if (!result.found) continue;
@@ -4114,6 +4210,7 @@ const AllocDemote = enum {
     visitor,
     backstop,
     later_segment,
+    loop_carried,
     use_shape,
 };
 
@@ -4186,6 +4283,20 @@ fn flatCfgAllocStaysOnStack(
                 }
                 fired.insert(.backstop);
             }
+            // The visitor's table is the only thing that can miss a reference the encoder wrote
+            // down: the raw-word backstop beside it searches for a bare index, which no real
+            // reference ever equals. A hit here is therefore an internal invariant break, and a
+            // debug build says so loudly rather than letting the demotion below hide it.
+            if (flatCfgDataHoldsRef(sema, user, alloc_inst)) |word| {
+                if (@import("builtin").mode == .Debug) {
+                    std.debug.panic("flat cfg visitor missed ref: user={d} tag={s} word={d}", .{
+                        @intFromEnum(user), @tagName(tagOf(sema, user)), word,
+                    });
+                }
+                log.debug("flat cfg visitor missed ref: user={d} tag={s} word={d}", .{
+                    @intFromEnum(user), @tagName(tagOf(sema, user)), word,
+                });
+            }
             continue;
         }
         const user_seg = order_walk.seg_of.get(user) orelse {
@@ -4203,6 +4314,12 @@ fn flatCfgAllocStaysOnStack(
         if (user_seg != alloc_seg) {
             if (first == null) first = .later_segment;
             fired.insert(.later_segment);
+        }
+        // A use the loop carries back to at or before the station reads the slot after the
+        // suspension, even though no station sits between the two in statement order.
+        if (flatCfgUseIsLoopCarried(sema, order_walk, user, .{ .local = alloc_inst })) {
+            if (first == null) first = .loop_carried;
+            fired.insert(.loop_carried);
         }
         if (!flatCfgAllocUseIsPlainAccess(sema, user, alloc_inst)) {
             if (first == null) first = .use_shape;
@@ -4408,6 +4525,26 @@ fn flatCfgDataMentionsInst(sema: *const Sema, user: Air.Inst.Index, alloc_inst: 
     const needle: [4]u8 = @bitCast(@as(u32, @intFromEnum(alloc_inst)));
     if (payload_len < needle.len) return null;
     // Step one byte at a time: a reference inside a packed payload need not sit on a word boundary.
+    var offset: usize = 0;
+    while (offset + needle.len <= payload_len) : (offset += 1) {
+        if (std.mem.eql(u8, bytes[offset..][0..needle.len], &needle)) return @intCast(offset);
+    }
+    return null;
+}
+
+/// Diagnostic twin of the raw-word backstop: the same words, but the needle is the exact encoding of
+/// a reference (`Air.Inst.Ref.toRef`, bit 31 set) instead of a bare index. A real reference therefore
+/// always matches and a coincidence never does, which is what makes a hit actionable -- it names the
+/// instruction whose reference the visitor's table does not enumerate, the one question the backstop
+/// cannot answer because it searches for a bare index. It decides nothing; a debug build treats a hit
+/// as an internal invariant break (see the caller). The byte step, rather than a word step, keeps a
+/// reference inside a packed payload from slipping past.
+fn flatCfgDataHoldsRef(sema: *const Sema, user: Air.Inst.Index, target: Air.Inst.Index) ?u8 {
+    const data = &sema.air_instructions.items(.data)[@intFromEnum(user)];
+    const bytes = std.mem.asBytes(data);
+    const payload_len = @min(bytes.len, air_data_payload_bytes);
+    const needle: [4]u8 = @bitCast(@as(u32, @intFromEnum(target.toRef())));
+    if (payload_len < needle.len) return null;
     var offset: usize = 0;
     while (offset + needle.len <= payload_len) : (offset += 1) {
         if (std.mem.eql(u8, bytes[offset..][0..needle.len], &needle)) return @intCast(offset);
