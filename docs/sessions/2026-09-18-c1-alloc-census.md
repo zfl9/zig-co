@@ -133,3 +133,57 @@
   逐用例日志 `work/log/run-tests-*/t_<case>.c.log` ✓ 里读 `flat cfg alloc demote: reason=…` ✓ /
   `… promotion: locals=… stack_resident=…` ✓ / `… frame bytes: …` ✓；要区分“第一条规则”与“真正的理由” ⇒
   临时停掉先响的那条 ✓ 再看理由 ✓（故障注入 ✓，用完回退重建 ✓）。
+
+## 8. 第二条理由普查 ✓（2026-09-20 ✓）
+
+按 §7 的后续项实测 ✓：让判据在**首条规则命中后继续扫完** ✓（决策与 `reason=` 一字不改 ✓），把每个被降级局部
+命中的**规则全集**与字节扫描的**命中位置**记进日志 ✓。水线不动 ✓（tests **498/498** ✓、单测 **58/58** ✓、
+reject **49/49 + 七关** ✓、矩阵 **156/156** ✓、metrics **Δ0** ✓ —— `8072 / 14109 / 4201` 与 `max 112` 逐字不变 ✓）。
+
+### 8.1 谁在挡（369 条降级 ✓）
+
+| `reason=` | 条数 | 其中“另有真规则” | **仅它自己** |
+|---|---|---|---|
+| `backstop` | **214** | **185** ✗ | **29** |
+| `later_segment` | 70 | 29 | 41 |
+| `use_shape` | 60 | 49 | 11 |
+| `no_segment` | 23 | 19 | 4 |
+| `station_arg` | 2 | 0 | 2 |
+| 合计 | 369 | 297 | 87 |
+
+`backstop` 那 185 条的隐藏项明细 ✓：`later_segment` 162 ✓、`later_segment,use_shape` 10 ✓、`use_shape` 8 ✓、
+`later_segment,no_segment,use_shape` 3 ✓、`later_segment,no_segment` 1 ✓、`no_segment,use_shape` 1 ✓。
+
+⇒ **§6 的 194 读法修正** ✓：字节扫描的 214 里 185 条是“抢先喊话” ✗（真理由是 `later_segment` ✓ = 挂起后仍被读到 ✓）
+⇒ **收窄字节扫描一条都省不下来** ✓，只有 **29** 条值得再分 ✗。
+（顺带 ✓：`no_segment` 23 条里 19 条另有真规则 ✓ ⇒ 它同样是“首条”性质的标签 ✓ 不是缺口 ✓。）
+
+### 8.2 那 29 条：**全是巧合** ✓
+
+命中位置按 tag 与偏移对照 `Air.Inst.Data` 的成员声明 ✓：
+
+| 命中 | 偏移 | 该 tag 实际使用的成员 | 判定 |
+|---|---|---|---|
+| `z_yield` ×12 ✓、`save_err_return_trace_index` ×3 ✓、`dbg_var_ptr` ×5 ✓、`trunc` ✓、`block` ✓、`br` ✓、`optional_payload` ✓ | **8** | 均 ≤ 8 B（`ty_op` ✓ / `ty_pl` ✓ / `{block_inst, operand}` ✓；`save_err_return_trace_index` 无载荷 ✓） | **越界** ✗ ⇒ 读到编译器**隐藏安全 tag / 填充** ✓ |
+| `dbg_stmt` ×6 | 0 / 4 | `{line: u32, column: u32}` ✓ | 行号 / 列号 ✗ |
+| `z_call` ✓、`call` ✓、`dbg_var_val` ✓ | 4 | `ty_pl.payload` ✓ / `pl_op.payload` ✓（`dbg_var` 的 payload 是**名字串下标** ✓ `print.zig:769` ✓） | 计数 / 字符串下标 ✗ |
+| `arg` | 0 | `{ty: Ref, zir_param_index}` ✓ | **类型**下标 ✓（与 AIR 指令号不同空间 ✗） |
+| `alloc` | 1 | — | **错位** ✓（真引用必 4 字节对齐 ✗） |
+
+⇒ **29 条全部是巧合 ✓，visitor 的引用表无缺口 ✓**；也印证 §6 的 `no_segment` 结项口径 ✓
+（兜底命中的都是无关字节 ✗，不是漏覆盖 ✓）。
+
+### 8.3 顺带查出的真问题：判据**随构建模式变** ✗
+
+`Air.Inst.Data` 的自我断言（`Air.zig:1286-1293` ✓）写明：**非安全构建**下 `@sizeOf(Data) == 8` ✓，
+**安全构建允许插入隐藏 tag** ✓ ⇒ 字节扫描用 `std.mem.asBytes(data)` 的**长度随模式而变** ✗：
+
+* **Debug**：长度 ≈ 12 ✓ ⇒ 能扫到 **offset=8** ✓ = 隐藏 tag / 填充字节 ✓ ⇒ §8.2 那 **24** 条越界命中
+  **只可能出现在 Debug** ✓。
+* **ReleaseFast**：`bytes.len == 8` ✓ ⇒ offset=8 **不可能命中** ✓ ⇒ 那 24 个局部会**留栈** ✓。
+
+⇒ **同一份源码，Debug 与 ReleaseFast 的帧布局不同** ✗（自洽 ✓ 不是错值 ✗，属**构建模式分叉** ✗，
+且判据在**读未定义 / 编译器私有字节** ✗ —— 那个字节的数值恰好等于局部编号 ✓）。
+**可证的修法** ✓：把扫描**钳到前 8 字节** ✓（成员最大 8 B ✓ + 变长载荷在 `air_extra` 且 visitor 已覆盖 ✓
+⇒ **不丢任何真引用** ✓）⇒ Debug 与 ReleaseFast 收敛 ✓、不再读私有字节 ✓、24 个局部回留栈 ✓。
+**待用户拍板** ✗（会动 Debug 下的帧数字 ✓ ⇒ metrics 基线要重记 ✓）。

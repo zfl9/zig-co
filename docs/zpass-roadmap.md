@@ -491,7 +491,18 @@ B4 正是这条口径的风险面 ✓。
   即挂起后 `holder.*` 那一次读 ✓ —— `holder` 是 `const` ⇒ 它是 `x` 的 alloc 引用本身 ✓，不是独立局部 ✓）。
   ⇒ 当年的“未响”**完整解释** ✓：**降级正确** ✓，不是保险 A ✗、也不是判据缺口 ✗（§5 推测的 `no_segment` ✗ 被实测推翻 ✓）。
 * **口径更正** ✗（重要 ✓）：`reason=` 只报**第一条**命中的规则 ✓ ⇒ **§6 的 `backstop` 194 不等于“可回收的 194 个局部”** ✗。
-* **后续（未做 ✗）**：一次“第二条理由”普查 ✓ —— 对每个 `backstop` 局部**继续扫完**，统计“仅被巧合拦住 ✓”与“另被真规则拦住 ✗”；
-  量尺已就位 ✓（加一行 log 即可，行为中立 ✓，同 `no_segment` 当场点名那次的先例 ✓）。判据**不改** ✓（保险 B 保留宽版 ✓，用户已裁定 ✓）。
+* **普查已完成** ✅（2026-09-20 ✓）：369 条降级里 `backstop` 214 条 ✓，其中 **185 条另有真规则** ✗（162 `later_segment` ✓、
+  10 +`use_shape` ✓、8 `use_shape` ✓、3 +`no_segment`+`use_shape` ✓、1 +`no_segment` ✓、1 `no_segment,use_shape` ✓）
+  ⇒ **收窄字节扫描一条都省不下来** ✓；剩 **29 条“仅 backstop”** 逐条按 `Air.Inst.Data` 成员声明核对 ✓ ⇒ **全部是巧合** ✓
+  （24 条落在 offset=8 = 成员之外 ✓ = 编译器**隐藏安全 tag / 填充** ✓；其余 = 行号/列号 ✓、计数 / 名字串下标 ✓、类型下标 ✓、错位 ✓）
+  ⇒ **visitor 引用表无缺口** ✓、**帧最小化可正式收尾** ✓（`pc`/`child`/`params` 结构性不可动 ✓、`spill` 近地板 ✓）。
+  详 `docs/sessions/2026-09-18-c1-alloc-census.md` §8 ✓。
+* **新发现（真问题 ✗）**：字节扫描的**可读长度随构建模式变** ✗（`Air.Inst.Data` 在安全构建会加隐藏 tag ✓，
+  非安全构建断言 `@sizeOf(Data) == 8` ✓ 见 `Air.zig:1286-1293` ✓）⇒ **同一份源码 Debug 与 ReleaseFast 帧布局不同** ✗
+  （Debug 能扫到 offset=8 ✓、ReleaseFast 不可能 ✓）；**可证的修法** = 把扫描**钳到前 8 字节** ✓（成员最大 8 B ✓ +
+  变长载荷在 `air_extra` 且 visitor 已覆盖 ✓ ⇒ 不丢真引用 ✓）⇒ 两模式收敛 ✓ + 不再读私有字节 ✓。**待用户拍板** ✗。
+* **诊断已落地** ✓：`flat cfg alloc demote also: …` ✓（规则全集 ✓）+ `flat cfg alloc backstop: user=… tag=… offset=…` ✓
+  （命中点名 ✓），行为中立 ✓（tests **498/498** ✓、单测 **58/58** ✓、reject **49/49 + 七关** ✓、矩阵 **156/156** ✓、metrics **Δ0** ✓）；
+  解析工具 `work/tools/census-demote-behind.py` ✓。
 * **配方沉淀** ✓：`ZIG_CO_ZFLAGS="--debug-log z_lower" ./work/run-tests.sh <keyword>` ✓ ⇒ 逐用例日志里读 `reason=` ✓ /
   `promotion: locals=… stack_resident=…` ✓ / `frame bytes: …` ✓；要分“第一条规则”与“真正的理由” ⇒ 临时停掉先响那条再跑 ✓（用完回退重建 ✓）。
