@@ -73,13 +73,20 @@ const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 /// each one still names its field and carries the type the emitted AIR assumes, so reordering or
 /// renaming the declaration in ztask.zig fails lowering instead of addressing the wrong field.
 /// The frame side needs no table beyond pc, and tests/task-head-layout pins the head budget.
-const z_task_field_userdata: u32 = 0;
-const z_task_field_entry: u32 = 1;
-const z_task_field_frame_off: u32 = 2;
-const z_task_field_alloc_size: u32 = 3;
-const z_task_field_state: u32 = 4;
-const z_task_field_canceling: u32 = 5;
-const z_frame_field_pc: u32 = 0;
+///
+/// The task and frame constants above are field *indices* into a type's field tables, whose API is
+/// `usize` (`Type.fieldType`, `structFieldCount`, union payload indices), so they are declared
+/// `usize`. Only the AIR side channel is narrower (its extra array holds u32 words, and instruction
+/// indices and refs are u32), so the one cast happens where that word is written (`appendFieldPtr`).
+/// The variant constants below stay u32: they are enum tag values and variant indices, compared
+/// against AIR tag payloads.
+const z_task_field_userdata: usize = 0;
+const z_task_field_entry: usize = 1;
+const z_task_field_frame_off: usize = 2;
+const z_task_field_alloc_size: usize = 3;
+const z_task_field_state: usize = 4;
+const z_task_field_canceling: usize = 5;
+const z_frame_field_pc: usize = 0;
 
 /// ActorRet = enum{ yielded:0, done:1 } and State union = { spawning:0, yielded:1, resuming:2,
 /// done:3, canceled:4 }: the constants below are variant indices, so the declaration order is part
@@ -97,15 +104,17 @@ const z_state_canceled: u32 = 4;
 
 /// Declaration index of a named struct field, found by scanning the declaration: the field name
 /// list is indexed in declaration order, which is exactly what `struct_field_ptr` carries. The
-/// scan neither interns a name nor builds the name map - lowering stays a reader.
+/// scan neither interns a name nor builds the name map - lowering stays a reader. The index is a
+/// `usize` because that is the type the field tables are indexed with; the narrower AIR word is
+/// cast where it is written (`appendFieldPtr`).
 fn structFieldIndexByName(
     struct_type: InternPool.LoadedStructType,
     ip: *const InternPool,
     name: []const u8,
-) ?u32 {
+) ?usize {
     for (0..struct_type.field_types.len) |i| {
         const field_name = struct_type.fieldName(ip, i).toSlice(ip) orelse continue;
-        if (std.mem.eql(u8, field_name, name)) return @intCast(i);
+        if (std.mem.eql(u8, field_name, name)) return i;
     }
     return null;
 }
@@ -154,10 +163,10 @@ const TaskHead = struct {
         if (alloc_size != z_task_field_alloc_size) return null;
         if (state != z_task_field_state) return null;
         if (canceling != z_task_field_canceling) return null;
-        if (task_ty.fieldType(@as(usize, frame_off), zcu).toIntern() != .u32_type) return null;
-        if (task_ty.fieldType(@as(usize, alloc_size), zcu).toIntern() != .u32_type) return null;
-        if (task_ty.fieldType(@as(usize, canceling), zcu).toIntern() != .bool_type) return null;
-        const state_union_ty = task_ty.fieldType(@as(usize, state), zcu);
+        if (task_ty.fieldType(frame_off, zcu).toIntern() != .u32_type) return null;
+        if (task_ty.fieldType(alloc_size, zcu).toIntern() != .u32_type) return null;
+        if (task_ty.fieldType(canceling, zcu).toIntern() != .bool_type) return null;
+        const state_union_ty = task_ty.fieldType(state, zcu);
         if (state_union_ty.zigTypeTag(zcu) != .@"union") return null;
         // Ask for the tag type before decoding the union: an untagged union has no variant order
         // to check and must decline here rather than reach the tag decoder.
@@ -169,7 +178,7 @@ const TaskHead = struct {
         if (!variantMatches(tag_type, ip, "resuming", z_state_resuming)) return null;
         if (!variantMatches(tag_type, ip, "done", z_state_done)) return null;
         if (!variantMatches(tag_type, ip, "canceled", z_state_canceled)) return null;
-        const entry_ty = task_ty.fieldType(@as(usize, entry), zcu);
+        const entry_ty = task_ty.fieldType(entry, zcu);
         if (entry_ty.zigTypeTag(zcu) != .pointer) return null;
         return .{
             .state_union_ty = state_union_ty,
@@ -717,7 +726,7 @@ test "frame layout numbers the slots in group order and reaches all five ranks" 
     const child_index = try layout.appendChild(gpa, .u32_type);
 
     // The pc is field zero and the params follow it, so the locals always start right after them.
-    try std.testing.expectEqual(@as(u32, 0), z_frame_field_pc);
+    try std.testing.expectEqual(@as(usize, 0), z_frame_field_pc);
     try std.testing.expectEqual(@as(u32, 1), layout.pc_end);
     try std.testing.expectEqual(@as(u32, 2), layout.param_count);
     try std.testing.expectEqual(@as(u32, 3), layout.localBase());
@@ -3103,7 +3112,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     // The alignment the allocation must satisfy (see alloc_align); backfilled into the Sema
     // placeholder like the total.
     const alloc_align_ref = Air.internedToRef((try pt.intValue(usize_ty, alloc_align)).toIntern());
-    const child_pc_ty = frame_ty.fieldType(@as(usize, z_frame_field_pc), zcu);
+    const child_pc_ty = frame_ty.fieldType(z_frame_field_pc, zcu);
     const child_pc_zero = Air.internedToRef((try pt.intValue(child_pc_ty, 0)).toIntern());
     const spawning_tag = try actorFieldRef(pt, tag_ty, z_state_spawning);
     const yielded_tag = try actorFieldRef(pt, tag_ty, z_state_yielded);
@@ -3142,7 +3151,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     // chain in scope (a task's data pointer does not name its actor, and the same
     // `@Task()` type is shared by every actor of the same signature). Type + field offset
     // come from the task type itself, so the layout stays defined in one place.
-    const entry_ty = task_ty.fieldType(@as(usize, z_task_field_entry), zcu);
+    const entry_ty = task_ty.fieldType(z_task_field_entry, zcu);
     const entry_ptr_idx = try writer.appendFieldPtr(
         Air.internedToRef((try pt.singleMutPtrType(entry_ty)).toIntern()),
         task_idx.toRef(),
@@ -3176,7 +3185,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     // field named would hold), so the head carries it before the first actor call can read it.
     // Zero sized user data has no bytes and no address to take, which is also where an undeclared
     // traits type (`void`) lands.
-    const userdata_ty = task_ty.fieldType(@as(usize, z_task_field_userdata), zcu);
+    const userdata_ty = task_ty.fieldType(z_task_field_userdata, zcu);
     const userdata_size = userdata_ty.abiSizeSema(pt) catch return spawnSkip("const userdata_size = userdata_ty.abiSizeSema(pt)");
     if (userdata_size > 0) {
         const userdata_ptr_idx = try writer.appendFieldPtr(
@@ -3213,7 +3222,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
         const fp_idx = try writer.appendFieldPtr(
             Air.internedToRef((try naturalPtrType(pt, arg_ty)).toIntern()),
             frame_typed_idx.toRef(),
-            @intCast(1 + cursor),
+            1 + cursor,
         );
         const arg_store_idx = try writer.appendStore(fp_idx.toRef(), user_arg);
         try task_init_insts.appendSlice(gpa, &.{ fp_idx, arg_store_idx });
@@ -3329,11 +3338,11 @@ const LowerWriter = struct {
         writer: *LowerWriter,
         ty: Air.Inst.Ref,
         base: Air.Inst.Ref,
-        field: u32,
+        field: usize,
     ) Zcu.SemaError!Air.Inst.Index {
         return writer.appendInstIndex(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
             .ty = ty,
-            .payload = try appendFieldPayload(writer.sema, base, field),
+            .payload = try appendFieldPayload(writer.sema, base, @intCast(field)),
         } } });
     }
 
@@ -4713,7 +4722,7 @@ const FlatCfgEmitter = struct {
     ) Zcu.SemaError!bool {
         const task_ty = self.task_ty orelse return false;
         const yield_ty = dataOf(self.sema, inst).ty_op.ty.toType();
-        const state_ty = task_ty.fieldType(@as(usize, z_task_field_state), self.pt.zcu);
+        const state_ty = task_ty.fieldType(z_task_field_state, self.pt.zcu);
         const task_ptr = try self.writer.appendBitcast(
             Air.internedToRef((try self.pt.singleMutPtrType(task_ty)).toIntern()),
             self.task_arg_ref,
@@ -4768,7 +4777,7 @@ const FlatCfgEmitter = struct {
         const setup_ptr = try self.writer.appendFieldPtr(child_mut_ty_ref, self.frame_access.casted_idx.toRef(), self.child_slot);
         const setup_typed = try self.writer.appendBitcast(child_mut_site_ref, setup_ptr.toRef());
         // The callee's frame, so the pc slot width comes from the callee's own layout.
-        const child_pc_ty = site.child_ty.fieldType(@as(usize, z_frame_field_pc), self.pt.zcu);
+        const child_pc_ty = site.child_ty.fieldType(z_frame_field_pc, self.pt.zcu);
         const setup_pc_ptr = try self.writer.appendFieldPtr(
             Air.internedToRef((try naturalPtrType(self.pt, child_pc_ty)).toIntern()),
             setup_typed.toRef(),
@@ -6329,7 +6338,7 @@ fn flatCfgEmitPlan(
             Air.internedToRef((try pt.singleMutPtrType(task_ty)).toIntern()),
             task_arg.toRef(),
         );
-        const state_ty = task_ty.fieldType(@as(usize, z_task_field_state), pt.zcu);
+        const state_ty = task_ty.fieldType(z_task_field_state, pt.zcu);
         const state_ptr = try writer.appendFieldPtr(
             Air.internedToRef((try pt.singleMutPtrType(state_ty)).toIntern()),
             task_ptr.toRef(),

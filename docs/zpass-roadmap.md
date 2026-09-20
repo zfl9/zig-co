@@ -451,3 +451,11 @@ B4 正是这条口径的风险面 ✓。
 * **钉子** ✓：`tests/userdata-default.zig` ✓（首驱前与挂起后两处都读 ✓、标记非零非 `0xaa` ✓）、`tests-reject/rej-userdata-no-default.zig` ✓（`missing struct field: marker` ✓）、`tests-reject/rej-userdata-non-struct.zig` ✓（**guard 覆盖门逼出来的** ✓：新错误文本无钉子 ⇒ 当场 `GAP` ✓）。
 * **水线** ✓：tests **496/496** ✓、reject **44/44 + 七关** ✓、单测 **58/58** ✓、矩阵 **156/156** ✓；metrics **Δ0** ✓（`8072 / 14109 / 4201` ✓，口径是 actor 体 ✓，新指令在 caller 的 spawn 站 ✓）。
 * **新增待办** ✗：显式第 4 参（**A6** ✓，含“尾参可省略 ≡ `.{ }`” ✓）；头/帧字段**初值审计** ✓（含子帧 `pc` 疑点 ✓）。
+
+### 17.9 字段索引类型收敛为 `usize`（2026-09-20 ✓，用户提出 ✓）
+
+* **动因** ✓（用户观察 ✓）：`structFieldIndexByName` 返回 `?u32` ✗ ⇒ `TaskHead.resolve` 里派生出一批 `@as(usize, …)` 噪音 ✗；根因是**把“存储格式”当成了“语义类型”** ✓ —— Zig 的字段索引 API（`Type.fieldType` ✓、`structFieldCount` ✓、`unionFieldTypeByIndex` ✓）全是 `usize` ✓；而 u32 的真实来源 = **AIR 的附加通道本就是 u32 字数组** ✓（`Sema.air_extra: ArrayListUnmanaged(u32)` ✓、`Air.Inst.Index`/`Ref = enum(u32)` ✓，上游设计 ✓）。
+* **做法** ✓（用户选定方案 B ✓）：`structFieldIndexByName` → `?usize` ✓；`z_task_field_*`（6 个 ✓）与 `z_frame_field_pc` ✓ → `usize` ✓；`appendFieldPtr(field: usize)` ✓ ⇒ **唯一一次 `@intCast` 收敛到 AIR 边界那一个点** ✓（`appendFieldPayload` 调用处 ✓），正合本文件自己的教条 ✓（“AIR layout/emission helpers: upstream trailing-layout knowledge lives only here” ✓）。
+* **不动** ✗：`z_state_*` / `z_actor_*` 与 `variantMatches` 保持 u32 ✓ —— 它们是 **enum tag 值 / 变体索引** ✓，比较对象是 AIR tag 载荷 ✓。
+* **账** ✓：删 **11** 处 cast ✓（`@as(usize, <局部>)` ×5 ✓、`@as(usize, z_task_field_*)` ×4 ✓、`@as(usize, z_frame_field_pc)` ×2 ✓）、删 1 处多余窄化 `@intCast(1 + cursor)` ✓、加 **1** 处（`appendFieldPtr` 内 ✓）—— `z_state_done` 当**联合载荷字段索引**用那处**不必加** ✓（u32 comptime 常量隐式加宽到 usize ✅，比预估更好 ✓）。
+* **水线** ✓（本机 ✓）：tests **496/496** ✓、reject **44/44 + 七关** ✓、单测 **58/58** ✓、矩阵 **156/156** ✓、metrics **Δ0** ✓（`8072 / 14109 / 4201` ✓）。
