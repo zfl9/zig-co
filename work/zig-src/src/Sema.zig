@@ -1310,6 +1310,7 @@ fn analyzeBodyInner(
             .@"z_call"                     => try sema.zirZCall(block, inst),
             .z_task_ty                    => try sema.zirZTaskTy(block, inst),
             .z_resume_arg_ty              => try sema.zirZResumeArgTy(block, inst),
+            .z_userdata_ty                => try sema.zirZUserdataTy(block, inst),
             .z_yield                      => try sema.zirZYield(block, inst),
             .z_spawn                      => try sema.zirZSpawn(block, inst),
             .z_resume                     => try sema.zirZResumeCancel(block, inst, .z_resume, "@resume"),
@@ -7377,6 +7378,19 @@ fn zirZResumeArgTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileErro
     return Air.internedToRef(info.resume_ty.toIntern());
 }
 
+/// `@spawn`'s optional user data argument needs a result location, and only Sema can name it: the
+/// traits declaration lives in the compilation root and the value's type is the one the task head
+/// stores. Same trick as the ResumeArg marker above -- AstGen points the argument expression here,
+/// so a literal forms as that type (defaults filling the fields it omits) rather than as an
+/// anonymous struct that no nominal rule could accept, and a value of another type fails as a
+/// coercion error at the argument itself.
+fn zirZUserdataTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
+    const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
+    const src = block.nodeOffset(inst_data.src_node);
+    const info = try sema.getZTaskInfo(block, src);
+    return Air.internedToRef(info.meta_ty.toIntern());
+}
+
 /// z-pass: `@Task()` -> task type-value (the type of *@Task(), for driver-side
 /// annotations). Pure type synthesis (instantiating std.ztask.Task, no runtime
 /// semantics), admitted at comptime/type bits (function signature annotations go through
@@ -7799,14 +7813,18 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     // Spawn expression type first (join skeleton + err-arm wrap need it before the
     // inner call; pure scope lookup, independent of later emission).
     const info = try sema.getZTaskInfo(block, src);
-    // User data: the head field holds a value of the traits type, so initialize it with that
-    // type's own default field values -- the very value a literal of that type with no field
-    // named would produce, including "missing struct field" for a field that declares no default
-    // (upstream's rule: a value is complete or it is an error). Built here, before the fork and
-    // the join, so whatever it materializes dominates every use. A `void` traits declaration
-    // (none at the root) is zero sized, which the pass recognizes and skips the store for;
-    // getZTaskInfo already vetted the type, so non-void means struct.
-    const userdata_ref: Air.Inst.Ref = if (info.meta_ty.toIntern() == .void_type) .void_value else
+    // User data: when the call supplies it, the value arrives already analyzed against the traits
+    // type (AstGen pointed the argument at the `z_userdata_ty` marker), so it is the head field's
+    // value as it stands. Otherwise the field takes the traits type's own default field values --
+    // the very value a literal of that type with no field named would produce, including "missing
+    // struct field" for a field that declares no default (upstream's rule: a value is complete or
+    // it is an error). Either way it is materialized here, before the fork and the join, so what it
+    // produces dominates every use. A `void` traits declaration (none at the root) is zero sized,
+    // which the pass recognizes and skips the store for; getZTaskInfo already vetted the type, so
+    // non-void means struct.
+    const userdata_ref: Air.Inst.Ref = if (extra.userdata != .none)
+        try sema.resolveInst(extra.userdata)
+    else if (info.meta_ty.toIntern() == .void_type) .void_value else
         try sema.structInitEmpty(block, info.meta_ty, src, src);
     const spawn_eu_ref = Air.internedToRef(info.spawn_ret_ty.toIntern());
     const sa_eu_ty = sema.typeOf(sa_call);

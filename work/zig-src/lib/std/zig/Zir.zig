@@ -1092,6 +1092,11 @@ pub const Inst = struct {
         /// directly as ResumeArg (like @as).
         /// Uses the `un_node` field.
         z_resume_arg_ty,
+        /// The target type marker for `@spawn`'s optional user data argument (returns the traits
+        /// type value). AstGen uses it as the result location for the argument, so a struct literal
+        /// forms directly as that type (like @as), omitted fields taking their declared defaults.
+        /// Uses the `un_node` field.
+        z_userdata_ty,
         /// `@yield()`: the suspend marker (returns ResumeArg). Uses the `un_node` field.
         z_yield,
         /// `@spawn(alloc, f, args)`: the task creation marker.
@@ -1352,6 +1357,7 @@ pub const Inst = struct {
                 .@"z_call",
                 .z_task_ty,
                 .z_resume_arg_ty,
+                .z_userdata_ty,
                 .z_yield,
                 .z_spawn,
                 .z_resume,
@@ -1648,6 +1654,7 @@ pub const Inst = struct {
                 .@"z_call",
                 .z_task_ty,
                 .z_resume_arg_ty,
+                .z_userdata_ty,
                 .z_yield,
                 .z_spawn,
                 .z_task,
@@ -1952,6 +1959,7 @@ pub const Inst = struct {
                 .@"z_call" = .pl_node,
                 .z_task_ty = .un_node,
                 .z_resume_arg_ty = .un_node,
+                .z_userdata_ty = .un_node,
                 .z_spawn = .pl_node,
                 .z_resume = .pl_node,
                 .z_cancel = .pl_node,
@@ -3169,6 +3177,10 @@ pub const Inst = struct {
         allocator: Ref,
         callee: Ref,
         args: Ref,
+        /// The optional fourth argument: the value the head's user data field is initialized with.
+        /// `.none` when the call omits it, which leaves the spawn site to supply the traits type's
+        /// default value instead -- the same thing an empty literal of that type would have meant.
+        userdata: Ref,
     };
 
     pub const BuiltinCall = struct {
@@ -4485,6 +4497,7 @@ fn findTrackableInner(
         // z-pass primitive markers (all but z_call): pure references, no body, no declaration.
         .z_task_ty,
         .z_resume_arg_ty,
+        .z_userdata_ty,
         .z_yield,
         .z_spawn,
         .z_resume,

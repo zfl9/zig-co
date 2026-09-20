@@ -146,4 +146,24 @@ pub fn main() !void {
 —— 口径说明 ✓：矩阵的 `actor_insts` 数的是 **actor 体** ✓，而新增的两条指令在 **caller 的 spawn 站** ✓ ⇒ 不在该口径内 ✓
 （"矩阵 Δ0"与"确实多了一次头初始化"同时为真 ✓，不是互相抵消 ✓）。
 
-**未做** ✓（仍开着 ✓）：显式第 4 参（路线图 **A6** ✓）；头/帧字段**初值审计**（上文 §3 ✓）。
+**未做**（写于当时 ✓，**现已补齐 ✓**）：显式第 4 参（路线图 **A6** ✓ ⇒ 见 §5 ✓）；头/帧字段**初值审计** ✓
+（`sessions/2026-09-20-head-frame-init-audit.md` ✓，其处置 F2/F3 也已落地 ✓）。
+
+## 5. A6 落地记录：`@spawn` 可选第 4 参（2026-09-20 ✓，用户批准 ✓）
+
+* **语法** ✓：`@spawn(alloc, f, args[, userdata])` ✓；省略 ≡ `.{ }` ✓（与 B7 的默认构造同一处 ✓）——
+  `args`（实参元组 ✓）与 `userdata`（任务头数据 ✓）语义不同 ⇒ **不合并** ✓。
+* **机制** ✓：`BuiltinFn.list["@spawn"].param_count = null` ✓（变参自校 ✓，先例 `@TypeOf` ✓）+ AstGen 的 `@spawn`
+  分支**首行**校验 3..4 ✓ + **新 Zir 标记 `z_userdata_ty`** ✓（`un_node` 型 ✓，Sema 侧返回 `getZTaskInfo().meta_ty` ✓）
+  做第 4 参的**结果位置** ✓ ⇒ 字面量直接成 traits 类型 ✓、省略字段取默认值 ✓、类型不符 = **实参自身**的强转错误 ✓
+  ⇒ **无需**任何事后 `coerce` 检查 ✓；`Zir.Inst.ZSpawn` 载荷加 `userdata: Ref`（`.none` = 省略 ✓）+ `print_zir` 同步 ✓；
+  Sema 只在有值时用它 ✓，否则走原有 `structInitEmpty` ✓。
+* **为什么不用“先 `.rl = .none` 再 `coerce`”** ✗（曾这么设想 ✓，读码后推翻 ✓）：读 `Sema.structInitAnon` ✓ 发现无结果类型的 `.{…}`
+  会落成 **reified 匿名结构类型** ✓，且全库**无** anon→named 的强转规则 ✓ ⇒ 那种方案下 `.{}` 与“省略字段默认值”都会坏 ✗；
+  结果位置（marker ✓）是唯一能让字面量“直接成 traits 类型”的做法 ✓，也正是本仓 `@resume` 已在用的做法 ✓。
+* **踩到的一处穷尽性** ✓：新增 Zir tag 会命中 `AstGen.addEnsureResult` 里的 `switch (zir_tags[…])` ✓（结果既非 void 也非 noreturn ⇒
+  与 `z_task_ty`/`z_resume_arg_ty` 同组 ✓）—— 首次构建即失败 ✓，已补 ✓。
+* **钉子** ✓：正例 `tests/spawn-userdata-arg.zig` ✓（字面量 ✓ / 空字面量默认值 ✓ / 命名值 ✓，三条路均**跨挂起**读回 ✓）；
+  reject `rej-spawn-arity.zig` ✓、`rej-spawn-userdata-type.zig` ✓（实测文案带**根文件名限定**：`expected type '<case>.ztask_traits', found 'comptime_int'` ✓）。
+* **水线** ✓（本机 ✓）：tests **498/498** ✓、reject **49/49 + 七关** ✓（守卫覆盖 `guards=31 covered=26 gaps=0` ✓ ——
+  新错误文案被钉子当场覆盖 ✓）、单测 **58/58** ✓、矩阵 **156/156** ✓、metrics **Δ0** ✓（`8072 / 14109 / 4201` ✓）。

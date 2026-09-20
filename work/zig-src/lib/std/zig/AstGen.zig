@@ -2908,6 +2908,7 @@ fn addEnsureResult(gz: *GenZir, maybe_unused_result: Zir.Inst.Ref, statement: As
             // z-pass primitive marker: the result is neither void nor noreturn, so the ensure check stays.
             .z_task_ty,
             .z_resume_arg_ty,
+            .z_userdata_ty,
             .z_yield,
             .z_spawn,
             .z_resume,
@@ -9453,13 +9454,30 @@ fn builtinCall(
             return rvalue(gz, ri, result, node);
         },
         .spawn => {
+            // The user data argument is optional, so the fixed-count check that every builtin with a
+            // non-null param_count gets cannot apply here: "@spawn" declares none and validates the
+            // count itself, first thing in the branch, so a wrong call hears about the count before
+            // anything else in it is even looked at.
+            if (params.len != 3 and params.len != 4) {
+                return astgen.failNode(node, "@spawn expects 3 or 4 arguments, found {d}", .{params.len});
+            }
             const allocator = try expr(gz, scope, .{ .rl = .none }, params[0]);
             const callee = try expr(gz, scope, .{ .rl = .none }, params[1]);
             const args = try expr(gz, scope, .{ .rl = .none }, params[2]);
+            // The user data value belongs to the traits type, which only Sema can derive, so the
+            // argument is handed a result location through a marker, exactly as the @resume argument
+            // gets the ResumeArg type: a literal forms directly as the traits type -- omitted fields
+            // taking their declared defaults -- and a value of the wrong type is refused by the
+            // expression's own coercion.
+            const userdata: Zir.Inst.Ref = if (params.len == 4) blk: {
+                const userdata_ty = try gz.addUnNode(.z_userdata_ty, .void_value, node);
+                break :blk try expr(gz, scope, .{ .rl = .{ .ty = userdata_ty } }, params[3]);
+            } else .none;
             const result = try gz.addPlNode(.z_spawn, node, Zir.Inst.ZSpawn{
                 .allocator = allocator,
                 .callee = callee,
                 .args = args,
+                .userdata = userdata,
             });
             return rvalue(gz, ri, result, node);
         },

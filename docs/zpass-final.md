@@ -66,7 +66,7 @@ z_fn name(params) T { body }
 |---|---|---|---|
 | @yield | `@yield() -> ResumeArg` | leaf 内 | 挂起；返回本次 resume 注入的 arg |
 | z_call | `z_call callee(args) -> T` | compositor 内 | 帧内联子任务调用；callee 返回任意 T |
-| @spawn | `@spawn(alloc, f, args) -> !*@Task()` | 任意 | 创建并立即执行 root task |
+| @spawn | `@spawn(alloc, f, args[, userdata]) -> !*@Task()` | 任意 | 创建并立即执行 root task |
 | @resume | `@resume(t, arg) -> void` | 任意 | 恢复挂起的 task |
 | @cancel | `@cancel(t, arg) -> void` | 任意 | canceling=true + resume（幂等薄封装） |
 | @task | `@task() -> *@Task()` | **任意 z_fn 内** | 拿当前 task 指针（取 actor task 参，pass 映射） |
@@ -74,6 +74,9 @@ z_fn name(params) T { body }
 - @resume/@cancel 返回 void；完成探测 = 用户 `switch (task.state)`
 - @spawn 目标约束：f 必须 z_fn 且 **user return type == Result**（Sema 纯类型检查，零函数体分析；
   泛型 f 按**实例化后**的 R 逐个比较 —— 同一模板 `f(u8)` 可 spawn、`f(u16)` 被拒）
+- @spawn 第 4 参**可选**（2026-09-20 用户决策）：省略 ≡ `.{ }`，即取 `ztask_traits` 各字段默认值
+  （无默认值的字段 ⇒ 编译错）；给出则该实参的**结果位置就是 `ztask_traits`** ⇒ 字面量直接成该类型
+  （省略字段取默认值）、类型不符报**实参自身**的强转错误；参数个数不是 3/4 ⇒ `@spawn expects 3 or 4 arguments`
 - z_call callee 返回无限制（任何普通 fn 加 z_fn 标记即可协程化）；**不设 Result 门** ——
   同一 z_fn 经 z_call 使用时 R 任意，只有作为 @spawn 目标时才比较
 
@@ -155,10 +158,10 @@ Frame(f) = {
 
 ### 5. 生命周期闭环
 
-#### 5.1 @spawn(alloc, f, args) —— 立即执行
+#### 5.1 @spawn(alloc, f, args[, userdata]) —— 立即执行
 1. Sema 检查：f 是 z_fn 且返回 == Result
 2. `alloc(u8, frame_off(f) + frame_size(f))` ← **size 占位，pass 回写**（对齐同样占位，口径见上文“帧对齐不变式”）
-3. 初始化 @Task() 头（meta 默认、canceling=false、state=.spawning、entry=callee 擦除地址、
+3. 初始化 @Task() 头（userdata = 第 4 参值或 traits 类型默认值、canceling=false、state=.spawning、entry=callee 擦除地址、
    frame_off=`alignUp(@sizeOf(@Task()), frame_align(f))`）+ Frame.pc = 0（= &base 首 label，整数零，caller 直接写）
 4. **store args → frame.params 槽**（一次性）
 5. **立即 call root actor**（无 arg，不需要 .resuming）
