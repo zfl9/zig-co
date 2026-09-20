@@ -4364,7 +4364,12 @@ fn flatCfgMarkerReadsStayInRun(
         // A read the loop carries back runs after a station even though it is written down in this
         // same run, and the marker's own earlier execution in that body means the slot write has
         // already happened in the run that reaches this read.
-        if (flatCfgUseIsLoopCarried(sema, order_walk, user, .{ .value = marker })) return false;
+        if (flatCfgUseIsLoopCarried(sema, order_walk, user, .{ .value = marker })) {
+            log.debug("flat cfg carried: kind=marker user={d} anchor={d}", .{
+                @intFromEnum(user), @intFromEnum(marker),
+            });
+            return false;
+        }
     }
     return true;
 }
@@ -4450,7 +4455,12 @@ fn flatCfgBlockStaysOnStack(
         const refs = try flatCfgWalkUser(walker, user, .{ .find = block_inst });
         if (!refs.ok) return false;
         if (!refs.found and !flatCfgBrNamesContainer(sema, user, block_inst)) continue;
-        if (flatCfgStationRunsAfterUse(order_walk, user)) return false;
+        if (flatCfgStationRunsAfterUse(order_walk, user)) {
+            log.debug("flat cfg carried: kind=container user={d} anchor={d}", .{
+                @intFromEnum(user), @intFromEnum(block_inst),
+            });
+            return false;
+        }
         const user_seg = order_walk.seg_of.get(user) orelse return false;
         if (common_seg) |seg| {
             if (seg != user_seg) return false;
@@ -6555,8 +6565,12 @@ fn flatCfgEmitPlan(
                 // The spill set was derived with the same loop-carried clause, so a user the loop
                 // carries back has to be rewritten here as well: skipping it would leave the original
                 // value live across the suspension the frame slot exists to survive.
-                if (use_seg <= def_seg and
-                    !flatCfgUseIsLoopCarried(sema, &order_walk, user, .{ .value = def })) continue;
+                if (use_seg <= def_seg) {
+                    if (!flatCfgUseIsLoopCarried(sema, &order_walk, user, .{ .value = def })) continue;
+                    log.debug("flat cfg carried: kind=spill user={d} anchor={d}", .{
+                        @intFromEnum(user), @intFromEnum(def),
+                    });
+                }
                 const found = try flatCfgWalkUser(&spill_walker, user, .{ .find = def });
                 if (!found.ok) {
                     log.debug("flat cfg decline step=spill-find", .{});
