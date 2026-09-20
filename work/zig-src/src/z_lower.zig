@@ -4079,7 +4079,9 @@ fn flatCfgCommonLoopBody(survey: *const CfgSurvey, a: u32, b: u32) bool {
 /// count: it may be skipped, and then the slot still holds the value the suspension destroyed. That
 /// distinction rests on the member enumeration returning the body's own instructions and not its
 /// descendants; the pass log shows it holding, since a conditional write inside a loop body leaves
-/// the loop-carried clause to demote the local (`tests/loop-carried-local.zig` second shape).
+/// the loop-carried clause to demote the local (`tests/loop-carried-local.zig` second shape), and the
+/// assert below keeps that property from rotting: a scan that reached into a child body would make
+/// this barrier return true for exactly the write it must not trust.
 fn flatCfgSubjectRedefinedBefore(
     sema: *const Sema,
     order_walk: *const FlatOrderWalk,
@@ -4090,6 +4092,7 @@ fn flatCfgSubjectRedefinedBefore(
     const members = flatCfgBodyRef(sema, order_walk.survey, body_id) orelse return false;
     var cursor = members.cursor();
     while (cursor.next()) |member| {
+        std.debug.assert(order_walk.survey.body_of.get(member) == body_id);
         const member_pos = order_walk.pos_of.get(member) orelse continue;
         if (member_pos >= use_pos) continue;
         switch (subject) {
