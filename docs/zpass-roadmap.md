@@ -503,6 +503,7 @@ B4 正是这条口径的风险面 ✓。
   变长载荷在 `air_extra` 且 visitor 已覆盖 ✓ ⇒ 不丢真引用 ✓）⇒ 两模式收敛 ✓ + 不再读私有字节 ✓。**待用户拍板** ✗。
 * **诊断已落地** ✓：`flat cfg alloc demote also: …` ✓（规则全集 ✓）+ `flat cfg alloc backstop: user=… tag=… offset=…` ✓
   （命中点名 ✓），行为中立 ✓（tests **498/498** ✓、单测 **58/58** ✓、reject **49/49 + 七关** ✓、矩阵 **156/156** ✓、metrics **Δ0** ✓）；
-  解析工具 `work/tools/census-demote-behind.py` ✓。
+  解析工具 `work/tools/census-demote-behind.py` ✓；**落地哈希** ✓：`e9bd8a60`（诊断 + 工具 ✓）+ `0a935492`（文档 ✓）。
+  **证据边界** ✓：“帧布局分叉”由源码断言 ✓ + 本机 Debug 实测的 offset=8 命中 ✓ 推定 ✓，**尚未**用 ReleaseFast 实测 ✗（约定：ReleaseFast 只在里程碑跑 ✓）。
 * **配方沉淀** ✓：`ZIG_CO_ZFLAGS="--debug-log z_lower" ./work/run-tests.sh <keyword>` ✓ ⇒ 逐用例日志里读 `reason=` ✓ /
   `promotion: locals=… stack_resident=…` ✓ / `frame bytes: …` ✓；要分“第一条规则”与“真正的理由” ⇒ 临时停掉先响那条再跑 ✓（用完回退重建 ✓）。
