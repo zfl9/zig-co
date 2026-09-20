@@ -4208,7 +4208,6 @@ const AllocDemote = enum {
     no_segment,
     station_arg,
     visitor,
-    backstop,
     later_segment,
     loop_carried,
     use_shape,
@@ -4245,11 +4244,10 @@ fn flatCfgAllocStaysOnStack(
         }
     }
     const inst_count: u32 = @intCast(sema.air_instructions.len);
-    // The reason names the first rule in scan order, which is not always the rule that argues for the
-    // demotion: the byte-scan backstop matches raw words, so an unrelated instruction can claim the
-    // reason before the rule that actually puts the local in the frame. Collect every rule that fires
-    // while keeping the first one as the reported reason, so the decision and its label stay exactly
-    // where they were and the census can read what is hidden behind that label.
+    // The reason names the first rule in scan order, and several can fire for one local: a use the
+    // loop carries back and a use in a later segment are different reasons for the same demotion.
+    // Collect every rule that fires while keeping the first as the reported reason, so the decision
+    // and its label stay exactly where they were and the census can read the rest.
     var fired: std.EnumSet(AllocDemote) = .initEmpty();
     var first: ?AllocDemote = null;
     scan: for (0..inst_count) |user_idx| {
@@ -4268,21 +4266,6 @@ fn flatCfgAllocStaysOnStack(
             continue;
         }
         if (!refs.found) {
-            // The visitor reported no reference here, and its per-tag layout can be incomplete. The
-            // instruction data is plain words, so a real reference has to show up as one of them
-            // regardless of whether the visitor knows where to look; a coincidental word costs
-            // frame bytes, while a missed reference would leave a stack address live across a
-            // suspension. References held in `air_extra` are not covered here -- the visitor's
-            // extra paths are the only reader for those.
-            if (flatCfgDataMentionsInst(sema, user, alloc_inst)) |offset| {
-                if (first == null) {
-                    first = .backstop;
-                    log.debug("flat cfg alloc backstop: user={d} tag={s} offset={d}", .{
-                        @intFromEnum(user), @tagName(tagOf(sema, user)), offset,
-                    });
-                }
-                fired.insert(.backstop);
-            }
             // The visitor's table is the only thing that can miss a reference the encoder wrote
             // down: the raw-word backstop beside it searches for a bare index, which no real
             // reference ever equals. A hit here is therefore an internal invariant break, and a
@@ -4499,45 +4482,24 @@ fn flatCfgAllocUseIsPlainAccess(sema: *const Sema, user: Air.Inst.Index, alloc_i
 /// comptime check below pins; in safety builds the compiler appends a secret tag after the payload, so
 /// a scan bounded only by the value's size would reach bytes no member uses. Those bytes are the tag's,
 /// they hold values that have nothing to do with the instruction, and they exist only in safety builds
-/// -- which made the verdict here, and with it the frame layout, depend on the build mode. Payloads
-/// longer than the union live in `air_extra`, where the visitor's own paths are the only reader.
+/// -- which is why the cross-check below is bounded by the payload rather than by the value's size.
+/// Payloads longer than the union live in `air_extra`, where the visitor's own paths are the only
+/// reader.
 const air_data_payload_bytes: usize = 8;
 
 comptime {
     for (@typeInfo(Air.Inst.Data).@"union".fields) |field| {
         if (@sizeOf(field.type) > air_data_payload_bytes) {
-            @compileError("an Air.Inst.Data member is larger than the backstop's scan bound");
+            @compileError("an Air.Inst.Data member is larger than the reference cross-check's bound");
         }
     }
 }
 
-/// Raw-word backstop for the reference table, consulted when the visitor reports no reference: an
-/// instruction's data is plain words, so a real reference has to appear as one of them no matter
-/// whether the visitor knows where that tag keeps its references. A coincidental word only costs
-/// frame bytes, while a missed reference would leave a stack address live across a suspension.
-/// References parked in `air_extra` are outside this check -- the visitor's extra paths are their
-/// only reader. The matched offset comes back so the demotion log can name the instruction and the
-/// slot behind a hit, which is what tells a coincidence apart from a gap in the visitor's table.
-fn flatCfgDataMentionsInst(sema: *const Sema, user: Air.Inst.Index, alloc_inst: Air.Inst.Index) ?u8 {
-    const data = &sema.air_instructions.items(.data)[@intFromEnum(user)];
-    const bytes = std.mem.asBytes(data);
-    const payload_len = @min(bytes.len, air_data_payload_bytes);
-    const needle: [4]u8 = @bitCast(@as(u32, @intFromEnum(alloc_inst)));
-    if (payload_len < needle.len) return null;
-    // Step one byte at a time: a reference inside a packed payload need not sit on a word boundary.
-    var offset: usize = 0;
-    while (offset + needle.len <= payload_len) : (offset += 1) {
-        if (std.mem.eql(u8, bytes[offset..][0..needle.len], &needle)) return @intCast(offset);
-    }
-    return null;
-}
-
-/// Diagnostic twin of the raw-word backstop: the same words, but the needle is the exact encoding of
-/// a reference (`Air.Inst.Ref.toRef`, bit 31 set) instead of a bare index. A real reference therefore
-/// always matches and a coincidence never does, which is what makes a hit actionable -- it names the
-/// instruction whose reference the visitor's table does not enumerate, the one question the backstop
-/// cannot answer because it searches for a bare index. It decides nothing; a debug build treats a hit
-/// as an internal invariant break (see the caller). The byte step, rather than a word step, keeps a
+/// Cross-check for the visitor's table: the needle is the exact encoding of a reference
+/// (`Air.Inst.Ref.toRef`, bit 31 set), so a real reference always matches and a coincidence never
+/// does. A hit names the instruction whose reference the visitor does not enumerate, which is the one
+/// question a scan for a bare index cannot answer. It decides nothing; a debug build treats a hit as
+/// an internal invariant break (see the caller). The byte step, rather than a word step, keeps a
 /// reference inside a packed payload from slipping past.
 fn flatCfgDataHoldsRef(sema: *const Sema, user: Air.Inst.Index, target: Air.Inst.Index) ?u8 {
     const data = &sema.air_instructions.items(.data)[@intFromEnum(user)];
