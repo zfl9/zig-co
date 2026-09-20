@@ -54,7 +54,7 @@
 * 保留 ✓：仅剩 `flatCfgDataHoldsRef` **交叉断言** ✓（命中 ⇒ Debug `panic` ✓；它回答的是另一个问题 ✓：**walker 漏引用** ✗）。
 * 指纹 ✓：`0.15.2+ztask.82feac15…` ✓（`build-0920-194740.log` ✓）。
 * 已记 ✓：矩阵 metrics（`run-gen-0920-205813` ✓）`frame_bytes` **8072** ✓（Δ0 ✓）/ `actor_insts` 14109 → **14105** ✓（−4 ✓ = 删兜底的真实 ROI ✓）/ `actor_blocks` 4201 ✓；census（`run-tests-0920-205219` ✓）496 例 / **889 帧** ✓、组和 **11.8** ✓、均帧 **15.2** ✓。
-* 仍待 ✗：ReleaseFast 全量 ✓、矩阵 census 进台账 ✓、`work/tools/census-demote-behind.py` 的兜底分支已失目标 ⇒ 宜退役或改名 ✓。
+* 已收 ✓：ReleaseFast **500/500** ✓（`run-tests-0920-210055` ✓）、矩阵 metrics 已进台账 ✓（`actor_insts` **−4** ✓ / `frame_bytes` Δ0 ✓）、census 已进台账 ✓（496 例 / 889 帧 ✓）、`work/tools/census-demote-behind.py` **已退役** ✓（兜底桶归零 ⇒ 仪器已失目标 ✓，`git rm` 在 `e9f14923` ✓）。
 
 ## 6. 同类盲区收口 ✓（`f20f813b` ✓）与见证边界 ✗
 

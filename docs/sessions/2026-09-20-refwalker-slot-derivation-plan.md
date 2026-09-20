@@ -81,7 +81,7 @@ raw-word 扫描（连同它的钳位 ✓）整体**退役** ✓。
 ./work/run-gen.sh                                # 期望 156/156
 python3 work/tools/gen-shape-matrix.py metrics   # 期望 Δ 变小（需重记）
 ZIG_CO_ZFLAGS="--debug-log z_lower" ./work/run-tests.sh
-python3 work/tools/census-demote-behind.py work/log/run-tests-<stamp>   # 期望 backstop 桶 = 0
+python3 work/tools/census-demote-behind.py work/log/run-tests-<stamp>   # 期望 backstop 桶 = 0（**已达成 ✓**：兜底退役后桶 = 0 ✓，仪器随之 `git rm` ✓，见 `docs/sessions/2026-09-20-loop-carried-liveness-landing.md` §5 ✓）
 ```
 
 纪律 ✓：一次 bash 一件事 ✓、不带 `|tail` 过滤 ✓、故障注入用完**回退 + 重建** ✓、落地树必重建 + 复验 ✓。
