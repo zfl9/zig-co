@@ -33,6 +33,7 @@
 | A4 | `z_fn` 推断错误集 `!T` | item 21 | 现为**编译错**（spec §1.1 明示 ✓）⇒ **用户 2026-09-17 夜决定：暂不做** ✓（保持现状 ✓） |
 | A5 | spawn-only `z_fn` 收尾口径 | §5 待裁定 | **已关闭 ✅（2026-09-17 用户裁定）**：**不需要放行** ✗ —— spec 明写 `@spawn`/`@resume`/`@cancel` 可用位置是**任意** ✓，而 `z_fn` 由 `@yield`/`z_call` 定义 ✓ ⇒ “只含 `@spawn`”的体本就是普通 `fn` ✓；分类门/文案/两处注解已回退 ✓（详见 `docs/zpass-open-issues.md` §0 的 2026-09-17 夜更正 ✓） |
 | A6 | **显式 userdata（`@spawn` 可省尾参）** | 台账 B7 / `sessions/2026-09-20-userdata-uninitialized.md` | **已定性待实现 ✗（2026-09-20 用户批准要做 ✓）**：`@spawn(alloc, actor, args, userdata)` ✓，**尾参可省略** ✓（省略 ≡ `.{ }` ✓，与 B7 的默认构造**同一条路** ✓）；可行机制 ✓ = `BuiltinFn.list` 的 `param_count: ?usize` 支持 `null`（变参 ✓，先例 `@TypeOf` ✓）+ `@spawn` 分支显式校验 3..4 ✓ 并自解释报错 ✓；第 4 参须 `coerce` 成 `UserData` ✓；`args`（实参元组 ✓）与 `userdata`（任务头数据 ✓）语义不同 ⇒ **不可合并** ✓；对标 `z_Task` 的 `ctor_args` ✓ |
+| A7 | **保留头字段的写拒绝**（Sema ✓） | `sessions/2026-09-20-head-frame-init-audit.md` §5.1-5.2 | **已定性待实现 ✗（2026-09-20 用户批准要做 ✓）**：`entry` / `frame_off` / `alloc_size` / `state` / `canceling` **禁写** ✓（读允许 ✓），**仅 `userdata` 用户可写** ✓；落点 = store 唯一漏斗（`zirStoreNode` → `storePtr2` ✓）+ 新助手沿 AIR 指针链回溯 ✓（含 `t.state.done = x` 穿透 ✓、含整头 `t.* = v` ✓）；保留集**按名**判定 ✓；边界如实声明 ✓：别名逃逸（`&t.canceling` 再写 ✗）拦不住 ✗ |
 
 ### B. 稳健性 / 小裁定（都小 ✓）
 | # | 项 | 状态 |
@@ -41,6 +42,7 @@
 | B2 | **函数末关卡 / drain**（comp 退休路上再查一次 ✓） | ✅ **已裁定 = 防御性加固（不可达 ✓，有证明 ✓）**：四步不可达性证明 + 失效条件 + 零成本防御见 `docs/zpass-open-issues.md` 的 “B2 unreachability” 条 ✓（**不需新裁定 ✓**，也**不要删** ✗ —— 失效条件一旦成立它就从“冗余”变“必需” ✗） |
 | B3 | 陈旧断言/小裁定：`zfn-erru-cancel`（改指 `.canceled` ✓）、`cancel-basic:22`（死断言 ✓）、`zfn-loop-spawn-pool` 一例 ✓ | ✅ **已核完（2026-09-18 凌晨）**：前两处**早已修好** ✓（两文件现都断言 `.canceled` ✓ 且带“读非活跃联合字段”的理由注释 ✓；全库 `.done` 读取复查 ✓ 均发生在正常完成的任务上 ✓，`cancel-in-loop:5` 还留了警示 ✓）；第三例已随 `zfn-loop-spawn-pool` 重写处理 ✓ ⇒ 本项**无需再动** ✓ |
 | B4 | **item 10 状态待复核** ✗：`z_fn` 错误联合返回的 `ret_ptr` 未设 ⇒ **ReleaseFast-only 编译器崩溃** ✗ | **已闭环 ✅**：台账 item 10 早记“item 12 清掉后已无此崩 ✓ + **已加纵深防御**” ✓（本行原写“台账未标已修”✗ ⇒ **勘误见 §7** ✓）；2026-09-17 夜 ReleaseFast 里程碑 tests **472/472** ✓ 佐证 ✓ |
+| B5 | **帧/头初值完整性自检**（F2 ✓） | `sessions/2026-09-20-head-frame-init-audit.md` §5.3 | **已定性待实现 ✗（2026-09-20 用户批准要做 ✓）**：verifier 只做**指令级**定值/支配性 ✓，**不覆盖内存级“写先于读”** ✗ ⇒ 在 spawn / station 两处展开点各加一次**发射期自检** ✓（头 5 字段 + `userdata`（非零尺寸时 ✓）+ 根帧/子帧 `pc` + 每个实参槽 ✓），失败即 `std.debug.panic` ✓（只可能是发射器自身不一致 ✓） |
 
 ### C. 性能 / 布局（已排期的阶段 ✓）
 | # | 项 | 说明 |

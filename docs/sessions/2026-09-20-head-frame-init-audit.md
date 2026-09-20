@@ -85,5 +85,50 @@
 
 * 审计用到的读点全部是**现行**代码 ✓（行号基于 `56a23684` 的树 ✓）。
 * `flatCfgVerifyBody` ✓：`z_lower.zig:5311` 起 ✓；`verifyBody`/`verifyLoweredAir` ✓：`:515-570` ✓、`:986` ✓、`:2220` ✓。
-* `tests/task-head-layout.zig` ✓ 钉的是**头尺寸/对齐预算**（24 B / 8 ✓），并明写"声明序号那半由 pass 的形状检查保证" ✓
+* `tests/task-head-layout.zig` ✓ 钉的是**头尺寸/对齐预算**（24 B / 8 ✓），并明写“声明序号那半由 pass 的形状检查保证” ✓
   —— 与本文 §1 的 `TaskHead.resolve`（按名 + 下标逐字段证明 ✓）一致 ✓。
+
+---
+
+## 5. 处置方案（**用户已批准 ✓**：F2 要做 ✓；F3 注释 + 实现都做 ✓）
+
+### 5.1 语义裁定 ✓：头的 6 个字段，**只有 `userdata` 用户可写** ✓
+
+| 字段 | 用户可写？ | 语义理由 ✓ |
+|---|---|---|
+| `userdata` | **可写 ✓** | 它**就是**“用户数据” ✓（命名即契约 ✓）；pass 只在 spawn 时写**一次初值** ✓，之后归用户 ✓（跨任务、跨挂起都能改 ✓）。 |
+| `entry` | 禁 ✗（读允许 ✓） | drive 层**信任**它做间接调用 ✓（`@resume` / `@cancel` ✓）⇒ 用户改 = 把任务身份换成任意函数 ✗（控制流完整性问题 ✓）。 |
+| `frame_off` | 禁 ✗ | drive 用它算**帧指针** ✓ ⇒ 改 = 越界/错位内存访问 ✗（最危险的一项 ✓）；且它由**帧类型**推得 ✓，用户**不可能**给出正确值 ✓。 |
+| `alloc_size` | 禁 ✗ | 释放路径把它当**分配长度** ✓ ⇒ 改 = 错长度 `free` ✗（分配器 UB ✓）；同样由 pass 量得 ✓，用户无从得知 ✓。 |
+| `state` | 禁 ✗（**读允许 ✓**） | 驱动协议的状态机 ✓：`.resuming` 载荷由 `@resume`/`@cancel` 写 ✓、`.done` 载荷由 actor 写 ✓ ⇒ 用户伪造成 `.done` 会让**读者读到从未写过的载荷** ✗；而用户**读** `t.state == .yielded` ✓ 是官方用法 ✓（钉子很多 ✓）。**注意穿透** ✓：`t.state.done = x` 这类也要一起禁 ✓ ⇒ 检查须**沿指针链回溯** ✓。 |
+| `canceling` | 禁 ✗（读允许 ✓） | 协作取消协议位 ✓：驱动置它、actor **读**它 ✓；用户置/清会伪造或抹掉取消请求 ✗（要么泄漏任务 ✗、要么提前中止 ✗）。 |
+
+**诚实边界 ✓（必须写进注释 ✓）**：编译器只能拦**直接**的 store 形态（含 `t.state.done = x` 的嵌套穿透 ✓）；
+**别名逃逸**（`const p = &t.canceling; p.* = true;` ✗）**拦不住** ✗ —— 这层边界与“读无害 ✓”一起写在字段注释里 ✓。
+
+### 5.2 F3(b) 实现落点 ✓
+
+* Sema 的 store **唯一漏斗** ✓：`zirStoreNode`（`Sema.zig:5408` ✓）⇒ `storePtr2` ✓；新助手 `zRejectReservedTaskStore(block, src, ptr) CompileError!void` ✓：
+  1. 任务类型未知（新增缓存 `zcu.z_task_ty == .none` ✓）⇒ 直接放过 ✓ —— 能拿到 `*@Task()` 的代码必然已经解析过 `@Task()`/`@spawn` ✓ ⇒ 缓存已填 ✓；
+  2. **pointee == task_ty** ⇒ 报“整头赋值禁止” ✗（`t.* = v` ✓）；
+  3. 否则**沿 ptr 的 AIR 定义回溯**（有界 ✓，≤ 8 层 ✓）：`struct_field_ptr` ⇒ 读 `Air.StructField{struct_operand, field_index}` ✓ ⇒ 若 base 类型是 task（值或指针 ✓）
+     且字段名 ∈ 保留集 ⇒ 报错 ✓；否则以 base 继续回溯 ✓（覆盖 `t.state.done` ✓）。
+* 新增 `Zcu.z_task_ty: InternPool.Index = .none` ✓（沿用 `z_actor_ret_ty`（`Zcu.zig:202` ✓）的 mutex 惯例 ✓），在 `getZTaskInfo` 里填 ✓。
+* 保留字段**按名**判定 ✓（`entry` / `frame_off` / `alloc_size` / `state` / `canceling` ✓）—— 与 `TaskHead.resolve` 的“按名证明”同源 ✓，Sema **不**复制下标常量 ✓。
+* 报错文案 ✓（自解释 ✓、英文 ✓）：`cannot assign to @Task().{s}: the task head field is reserved (only userdata is user writable)` ✓；整头：`cannot assign to the whole @Task(): the task head fields are reserved (only userdata is user writable)` ✓。
+* **不碰上游** ✓；**不影响 pass** ✓（pass 直接造 AIR ✓ 不经 Sema ✓）。
+
+### 5.3 F2 实现落点 ✓
+
+* `z_lower.zig` 两个展开点各加一次**自检** ✓（**panic 型** ✓，因为只可能由**发射器自身**不一致触发 ✓，用户形状无法触发 ✓）：
+  * **spawn** ✓：`task_init_insts` 必须覆盖头 5 字段 ✓ + （`userdata_size > 0` 时）`userdata` ✓、根帧 `pc` ✓、每个实参槽 ✓；
+  * **station** ✓：子帧 `pc` ✓ + 每个实参槽 ✓。
+* 做法 ✓ = 扫这两串指令里的 `store` ✓，看其 `struct_field_ptr` 基址是否分别落在 `task_idx` / `frame_typed_idx` / `setup_typed` ✓，收集字段下标集合与预期集比对 ✓（只读 ✓、O(指令数) ✓）。
+
+### 5.4 配套 ✓
+
+* F3(a) 注释订正 ✓（`lib/std/ztask.zig` ✓：把“user stores are rejected”改成**事实口径** ✓ + 明写**别名逃逸不拦** ✓ + 保留字段名单 ✓）；
+* 新 reject 钉子 ✓×3：`rej-task-head-field-store.zig` ✓（`@task().canceling = true` ✓）、`rej-task-head-whole.zig` ✓（`t.* = v` ✓）、`rej-task-state-payload-store.zig` ✓（`t.state.done = x` 穿透 ✓）；
+* spec 补一句 ✓（头字段：**仅** `userdata` 用户可写 ✓、其余只读 ✓）+ `docs/z-guide.md` 一行 ✓；
+* 正面钉子 ✓：合法写入 `@task().userdata` 已由 `tests/userdata-default.zig` 覆盖读取 ✓ ⇒ 再加一条**写回**用例 ✓（在 z_fn 内改 `userdata` ✓ 并跨挂起读回 ✓）。
+* 预期水线 ✓：tests 497+ ✓、reject 47+ ✓ + 七关 ✓（新错误文本必须被钉子覆盖 ✓，否则 guard 门会 `GAP` ✓）、单测 58 ✓、矩阵 156 ✓ + metrics Δ0 ✓（新增仅 Sema 检查 + 发射期自检 ⇒ 无优化前指令变化 ✓）。
