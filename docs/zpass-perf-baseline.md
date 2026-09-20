@@ -53,6 +53,21 @@
 * **档位演进** ✓：旧行为 = **全部无条件 `frame.appendLocal`** ✗ ⇒ 先落地**栈/帧两档**（`70e57517` 后、`54a3b39b` ✓）⇒ 本轮把**栈档换成 direct 档** ✓（判据相同 ⇒ 栈档被**取代** ✗、不是叠加 ✓）。
 * **正确性前提** ✓（随本轮 spec 定稿 ✓）：`.resuming` 及其 payload **存留整个 drive** ✓ ⇒ “同一次运行内直读”才成立 ✓；`tests/yield-slot-ladder.zig` 的两个循环形状（同迭代安全 ✓ / 跨本次第二 yield 不安全 ✗）就是这条的钉子 ✓，第六关读其 census（`direct=5 frame=2` ✓）。
 
+### 2.4 内联与寄存器化实测 ✓（2026-09-20 ✓，公司机器 ✓）
+
+* **口径警告** ✗：本节数字取自**优化后** IR（`-femit-llvm-ir` ✓）与**汇编**（`-femit-asm` ✓），**与 §2.1 / §2.2 的优化前口径不可混比** ✗。
+* `tests/zcall-result-three-tier.zig` ✓（`-OReleaseFast` ✓）：
+  * **栈档投递槽的 `alloca` 消失** ✓（优化前 `%3 = alloca i32, align 4` ✓ ⇒ 优化后无 ✓，值走 SSA ✓）；
+  * `multi_yield` **被内联** ✓（优化前 = 独立 `define` + 真 `call` ✓ ⇒ 优化后函数与调用点皆无 ✓）；
+  * `r + r` 与子函数的 `v*10` **跨内联折叠为 `×20`** ✓（IR `mul i32 %.pre, 20` ✓；汇编 `shl ecx,2` + `lea ecx,[rcx+4*rcx]` ✓）；
+  * `two_reads` 汇编**无 `sub rsp`、函数内无 `call`** ✓（唯一内存访问 = 必须跨挂起存活的帧字段 ✓）。
+* **帧档**（`crossing` ✓）仍是**真内存往返** ✗（帧 = 用户分配器给的**外部内存** ✓，无法 SROA ✓）—— 与 §4 的旧结论**一致** ✓（不矛盾：栈档 ≠ 帧槽 ✓）。
+* 模块级 ✓：`indirectbr` / `blockaddress` **0** ✓（`switch` **35** ✓）；三个 actor 区间 `alloca` **0** ✓ / `call` **0** ✓。
+* **真实程序** ✓（`tests/dogfood-task-pool-deadline.zig` ✓）：`indirectbr`/`blockaddress` **0** ✓、`switch` **33** ✓；`worker` 体 `alloca` **0** ✓ / `call` **0** ✓ / 间接调用 **0** ✓（其 `z_call` 目标 `step` 已内联 ✓）；仍有 **2 处 `mmap`** ✓ ⇒ **分配未消除** ✗。
+* ⇔ **对既有记录的更正** ✓：`sessions/2026-09-19-hardening-round.md` §1-③ 的“栈档不可能被提升 ✗”**已过时** ✓（该论证的前提 = 恢复点必用 `indirectbr` ✗，已由`稠密序号 + switch` 移除 ✓）⇒ 栈档收益 = **帧字节 + 消除内存往返** ✓；而“**帧槽**不被提升 ✗ / 分配未消除 ✗”两条**仍成立** ✓。
+* **未入指标** ✗：矩阵 `actor_insts` / `actor_blocks` 仍是**优化前**口径 ✓ ⇒ 上述收益**不体现在**它们里 ✓（当前仪器集**缺**“优化后指令数 / 栈帧字节”一档 ✓）。
+* 详 ✓：`docs/sessions/2026-09-20-llvm-inlining-measurement.md` ✓（含复现命令 ✓）。
+
 ---
 
 ## 3. 历史 ✓（每次动帧版式/投递必须在此追加一行 ✓）

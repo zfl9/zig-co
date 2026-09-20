@@ -405,6 +405,7 @@ B4 正是这条口径的风险面 ✓。
 * **落地** ✓：pc = 稠密序号（0 = 入口 ✓、k+1 = `site_rank` ✓）；入口 = `switch_br`（case 体一跳 `z_br` ✓、default `unreachable` ✓ —— pass 是 pc 唯一写者 ✓）；pc 写点 **4 条 → 1 条常量 store** ✓（每次 park 省 3 条 ✓）；`z_labeladdr`/`z_indirectbr` **全链路退役** ✓（tag + payload + 分类表 ×5 + LLVM 处理 + 后端哨兵列表 ✓，独立提交 ✓）。
 * **实测收益** ✓：矩阵 `actor_insts` **14449 → 14109**（−340 ✓）；模块 `blockaddress` 28 → 12 ✓、`indirectbr` 8 → 4 ✓；真 pass 输出下 4 actor 链折叠为 **1** ✓、跳 actor 调用 **0** ✓。
 * **成本/未兜现（如实记 ✗）**：`actor_blocks` **3245 → 4201**（+956 ✓ 平凡块 ✓，LLVM 会折 ✓）；帧字节 **Δ0** ✓（pc 仍 u32 ✓）；② “帧槽提升进寄存器” **未发生** ✗、③ “分配消除” **未观察到** ✗。
+* **⚠️ 部分更正（2026-09-20 ✓，公司机器实测 ✓）**：上条 ② 只对**帧档**成立 ✓ —— 派发改 `switch` 之后，**栈档**的投递槽 `alloca` 已能被 LLVM **彻底消除** ✓（`two_reads` 汇编无 `sub rsp`、无 `call` ✓，`v*10` 与 `r+r` 折叠为 `×20` ✓；真实程序 `dogfood` 的 `step` 亦被内联 ✓）⇒ 栈档收益 = 帧字节 **+ 消除内存往返** ✓；②（帧槽 ✗）、③（分配 ✗）两条仍成立 ✓。详 `docs/sessions/2026-09-20-llvm-inlining-measurement.md` ✓。
 * **下一步 ①** ✓：pc 位宽自适应（⌈log2 N⌉ ⇒ u8/u16 ✓）—— `pc` 占帧字节 **24.3%** ✓（§14 ✓）⇒ 这是本次**唯一确定能省帧字节**的一项 ✓，而且帧类型是 pass 自己造（`zcu.z_frame_ty_of` ✓）⇒ 好做 ✓。
 * **新门** ✓：`work/tools/check-dispatch-shape.py`（actor IR 内不得有 `indirectbr`/`blockaddress` ✓；已双向实测 ✓：旧 IR ⇒ RED ✓、新 IR ⇒ GREEN ✓）。
 
