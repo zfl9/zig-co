@@ -137,7 +137,7 @@
 
 ## 6. 落地记录 ✓（2026-09-20 ✓）
 
-**已全部落地 ✓**（一次重建 ✓，指纹 `0.15.2+ztask.20b46707…` ✓）：
+**已全部落地 ✓**（一次重建 ✓，指纹 `0.15.2+ztask.20b46707…` ✓，落地提交 `00353a74` ✓）：
 
 * **F2 初值完整性自检** ✓：`z_lower.zig` 新增 `PrologueSlots` + `assertPrologueSeeded` ✓（扫 init 指令串的 `store`/`set_union_tag` ✓，按字段下标集合与预期集比对 ✓，失败即 `std.debug.panic` ✓）；
   spawn 断言头 5 字段 + （`userdata_size > 0` 时）`userdata` ✓ + 根帧 `pc` ✓ + 每个实参槽 ✓；z_call 站断言子帧 `pc` ✓ + 每个实参槽 ✓。
