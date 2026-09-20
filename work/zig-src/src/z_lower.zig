@@ -4076,7 +4076,10 @@ fn flatCfgCommonLoopBody(survey: *const CfgSurvey, a: u32, b: u32) bool {
 /// Whether the entity is re-established earlier in the same body as the read. Execution inside a
 /// body is sequential, so such a write runs before the read in whatever run reaches it, which is
 /// what makes it a barrier rather than a guess. A write in a child body deliberately does not
-/// count: it may be skipped, and then the slot still holds the value the suspension destroyed.
+/// count: it may be skipped, and then the slot still holds the value the suspension destroyed. That
+/// distinction rests on the member enumeration returning the body's own instructions and not its
+/// descendants; the pass log shows it holding, since a conditional write inside a loop body leaves
+/// the loop-carried clause to demote the local (`tests/loop-carried-local.zig` second shape).
 fn flatCfgSubjectRedefinedBefore(
     sema: *const Sema,
     order_walk: *const FlatOrderWalk,
