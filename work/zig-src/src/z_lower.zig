@@ -4150,13 +4150,27 @@ fn flatCfgAllocStaysOnStack(
         }
     }
     const inst_count: u32 = @intCast(sema.air_instructions.len);
-    for (0..inst_count) |user_idx| {
+    // The reason names the first rule in scan order, which is not always the rule that argues for the
+    // demotion: the byte-scan backstop matches raw words, so an unrelated instruction can claim the
+    // reason before the rule that actually puts the local in the frame. Collect every rule that fires
+    // while keeping the first one as the reported reason, so the decision and its label stay exactly
+    // where they were and the census can read what is hidden behind that label.
+    var fired: std.EnumSet(AllocDemote) = .initEmpty();
+    var first: ?AllocDemote = null;
+    scan: for (0..inst_count) |user_idx| {
         const user: Air.Inst.Index = @enumFromInt(user_idx);
         if (user == alloc_inst) continue;
-        const refs = try flatCfgWalkUser(walker, user, .{ .find = alloc_inst });
+        // A walk that fails once a rule has fired cannot change the decision, so the scan stops there
+        // rather than turning a demotion into a compile error; before that point the failure is the
+        // only information available and propagates exactly as it did when the loop returned early.
+        const refs = flatCfgWalkUser(walker, user, .{ .find = alloc_inst }) catch |err| {
+            if (first == null) return err;
+            break :scan;
+        };
         if (!refs.ok) {
-            demote.* = .visitor;
-            return false;
+            if (first == null) first = .visitor;
+            fired.insert(.visitor);
+            continue;
         }
         if (!refs.found) {
             // The visitor reported no reference here, and its per-tag layout can be incomplete. The
@@ -4165,27 +4179,48 @@ fn flatCfgAllocStaysOnStack(
             // frame bytes, while a missed reference would leave a stack address live across a
             // suspension. References held in `air_extra` are not covered here -- the visitor's
             // extra paths are the only reader for those.
-            if (flatCfgDataMentionsInst(sema, user, alloc_inst)) {
-                demote.* = .backstop;
-                return false;
+            if (flatCfgDataMentionsInst(sema, user, alloc_inst)) |offset| {
+                if (first == null) {
+                    first = .backstop;
+                    log.debug("flat cfg alloc backstop: user={d} tag={s} offset={d}", .{
+                        @intFromEnum(user), @tagName(tagOf(sema, user)), offset,
+                    });
+                }
+                fired.insert(.backstop);
             }
             continue;
         }
         const user_seg = order_walk.seg_of.get(user) orelse {
-            demote.* = .no_segment;
-            log.debug("flat cfg alloc no segment: side=user tag={s} member={d}", .{
-                @tagName(tagOf(sema, user)), @intFromBool(order_walk.isBodyMember(user)),
-            });
-            return false;
+            // Log only for the rule that decides the reason: a hidden `no_segment` is collected in
+            // the set below, and emitting its line twice would inflate that count in the census.
+            if (first == null) {
+                first = .no_segment;
+                log.debug("flat cfg alloc no segment: side=user tag={s} member={d}", .{
+                    @tagName(tagOf(sema, user)), @intFromBool(order_walk.isBodyMember(user)),
+                });
+            }
+            fired.insert(.no_segment);
+            continue;
         };
         if (user_seg != alloc_seg) {
-            demote.* = .later_segment;
-            return false;
+            if (first == null) first = .later_segment;
+            fired.insert(.later_segment);
         }
         if (!flatCfgAllocUseIsPlainAccess(sema, user, alloc_inst)) {
-            demote.* = .use_shape;
-            return false;
+            if (first == null) first = .use_shape;
+            fired.insert(.use_shape);
         }
+    }
+    if (first) |reason| {
+        demote.* = reason;
+        var fired_it = fired.iterator();
+        while (fired_it.next()) |hidden| {
+            if (hidden == reason) continue;
+            log.debug("flat cfg alloc demote also: alloc={d} reason={s} also={s}", .{
+                @intFromEnum(alloc_inst), @tagName(reason), @tagName(hidden),
+            });
+        }
+        return false;
     }
     return true;
 }
@@ -4350,18 +4385,19 @@ fn flatCfgAllocUseIsPlainAccess(sema: *const Sema, user: Air.Inst.Index, alloc_i
 /// whether the visitor knows where that tag keeps its references. A coincidental word only costs
 /// frame bytes, while a missed reference would leave a stack address live across a suspension.
 /// References parked in `air_extra` are outside this check -- the visitor's extra paths are their
-/// only reader.
-fn flatCfgDataMentionsInst(sema: *const Sema, user: Air.Inst.Index, alloc_inst: Air.Inst.Index) bool {
+/// only reader. The matched offset comes back so the demotion log can name the instruction and the
+/// slot behind a hit, which is what tells a coincidence apart from a gap in the visitor's table.
+fn flatCfgDataMentionsInst(sema: *const Sema, user: Air.Inst.Index, alloc_inst: Air.Inst.Index) ?u8 {
     const data = &sema.air_instructions.items(.data)[@intFromEnum(user)];
     const bytes = std.mem.asBytes(data);
     const needle: [4]u8 = @bitCast(@as(u32, @intFromEnum(alloc_inst)));
-    if (bytes.len < needle.len) return false;
+    if (bytes.len < needle.len) return null;
     // Step one byte at a time: a reference inside a packed payload need not sit on a word boundary.
     var offset: usize = 0;
     while (offset + needle.len <= bytes.len) : (offset += 1) {
-        if (std.mem.eql(u8, bytes[offset..][0..needle.len], &needle)) return true;
+        if (std.mem.eql(u8, bytes[offset..][0..needle.len], &needle)) return @intCast(offset);
     }
-    return false;
+    return null;
 }
 
 /// Assign labels by walking the survey in body id order. The emit-order assumption is the
