@@ -311,8 +311,8 @@ B4 正是这条口径的风险面 ✓。
 
 ### 17.1 已达标 ✓（本节全为实测 ✓）
 
-* `tests/` **500/500** ✓ Debug + **500/500** ✓ ReleaseFast（同一二进制 ✓，2026-09-20 夜在 HEAD 复跑 ✓，日志 `run-tests-0920-203225` ✓ / `run-tests-0920-210055` ✓；含两个新钉子 `loop-carried-local` ✓ / `container-slot-loop-carried` ✓）；
-* **2026-09-20 夜 ✓**：跳挂起存活判据改**环回携带** ✓（`loop_carried` ✓：同环体 + 站在读之后 ⇒ 落帧/槽 ✓；同体更早写 = 屏障 ✓）；**raw-word 兜底退役** ✓（净 −38 行 ✓、`actor_insts` **−4** ✓）；三处同类站点同步 ✓（火线实测 ✓：溢出改写 **356 次 / 19 例** ✓、容器槽 **6 例** ✓、标记槽 **0** ✗ —— 后者为法的保守侧 ✓）；`work/tools/census-demote-behind.py` **退役** ✓（兜底桶已归零 ✓）。
+* `tests/` **501/501** ✓ Debug + **501/501** ✓ ReleaseFast（同一二进制 ✓，2026-09-20 夜在 HEAD 复跑 ✓，日志 `run-tests-0920-212116` ✓ / `run-tests-0920-212614` ✓；含三个新钉子 `loop-carried-local` ✓ / `loop-carried-value-read` ✓ / `marker-slot-loop-carried` ✓）；
+* **2026-09-20 夜 ✓**：跨挂起存活判据改**环回携带** ✓（`loop_carried` ✓：同环体 + 站在读之后 ⇒ 落帧/槽 ✓；同体更早写 = 屏障 ✓，子体内的写不算 ✗）；**raw-word 兜底退役** ✓（净 −38 行 ✓、`actor_insts` **−4** ✓）；四处同类站点同步 ✓ 且火线**常驻** ✓（`flat cfg carried: kind=…` ✓）—— 实测 ✓：溢出改写 **356 次 / 19 例** ✓、容器槽 **6 例** ✓（真用例 ✓）、标记槽由新钉子 `marker-slot-loop-carried` **命中** ✓ 且**禁用后变红** ✓（陈旧载荷读 ⇒ 想要 3 得 6 ✓）= **见证** ✓；`work/tools/census-demote-behind.py` **退役** ✓（兜底桶已归零 ✓）。
 * **单测 ✓**：`./work/run-unit.sh` ⇒ **58/58** ✓（其中 `z_lower` 的 9 个 ✓；改 `work/zig-src/**` 时必跑 ✓，见 `conventions.md` §1.7 ✓）；
 * 形状矩阵 **156/156** ✓（156 形状全可下降 ✓）；`flat cfg decline` **0** ✓；verifier 回滚 **0** ✓；
 * reject **42/42** ✓ + **七关** ✓（含派发形状门 ✓ / annotation ✓ / guard `gaps=0` ✓ / borrow audit 0 ✓ / ZIR lockstep ✓ / glossary `stale=0` ✓ / delivery ladder ✓）；
