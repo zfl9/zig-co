@@ -511,3 +511,13 @@ B4 正是这条口径的风险面 ✓。
   **证据边界** ✓：“帧布局分叉”由源码断言 ✓ + 本机 Debug 实测的 offset=8 命中 ✓ 推定 ✓，**尚未**用 ReleaseFast 实测 ✗（约定：ReleaseFast 只在里程碑跑 ✓）。
 * **配方沉淀** ✓：`ZIG_CO_ZFLAGS="--debug-log z_lower" ./work/run-tests.sh <keyword>` ✓ ⇒ 逐用例日志里读 `reason=` ✓ /
   `promotion: locals=… stack_resident=…` ✓ / `frame bytes: …` ✓；要分“第一条规则”与“真正的理由” ⇒ 临时停掉先响那条再跑 ✓（用完回退重建 ✓）。
+
+### 17.13 RefWalker 槽位推导方案（backstop 退役 ✓，待实施 ✗）
+
+* **审计结论** ✗：raw-word 兜底**结构上不可能**命中真引用 ✓ —— `Air.Inst.Ref` 的指令引用**带 bit31** ✓（`Air.zig:995-1008` ✓），
+  而扫描的针是**裸下标** ✗ ⇒ **零防护 + 纯成本** ✗（巧合税 ✓ / 读未定义字节 ✓ / 构建模式分叉 ✓）。
+* **目标架构** ✓（正确 & 干净 ✓）：`tag → Air.Inst.Data 成员` 声明（**穷尽 `switch`、无 `else`** ✓，上游新增 tag = 编译期报错 ✓）
+  + **反射枚举槽位** ✓（`Ref` 字段解码比对 ✓、`Index` 字段按 `.target` ✓）⇒ **漏槽从“靠人”变成“靠类型”** ✓；
+  只读声明字段 ✓ ⇒ UB 读与模式分叉**一并消失** ✓；**删除扫描与钳位** ✓，保险改由**架构**提供 ✓。
+* **方案档** ✓：`docs/sessions/2026-09-20-refwalker-slot-derivation-plan.md` ✓（证据链 E1–E8 ✓、步骤 ✓、验收命令 ✓、残余风险 ✓、恢复现场状态 ✓）。
+* **待拍板** ✗：是否实施 ✓；可选项（use-index 提速 ✓ / debug 交叉断言 ✓）；**接受 metrics 基线重记** ✓（**预期变小 = 收益** ✓）。
