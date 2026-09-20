@@ -4380,6 +4380,22 @@ fn flatCfgAllocUseIsPlainAccess(sema: *const Sema, user: Air.Inst.Index, alloc_i
     }
 }
 
+/// Byte count of an `Air.Inst.Data` payload. Every member of that union fits in these bytes, which the
+/// comptime check below pins; in safety builds the compiler appends a secret tag after the payload, so
+/// a scan bounded only by the value's size would reach bytes no member uses. Those bytes are the tag's,
+/// they hold values that have nothing to do with the instruction, and they exist only in safety builds
+/// -- which made the verdict here, and with it the frame layout, depend on the build mode. Payloads
+/// longer than the union live in `air_extra`, where the visitor's own paths are the only reader.
+const air_data_payload_bytes: usize = 8;
+
+comptime {
+    for (@typeInfo(Air.Inst.Data).@"union".fields) |field| {
+        if (@sizeOf(field.type) > air_data_payload_bytes) {
+            @compileError("an Air.Inst.Data member is larger than the backstop's scan bound");
+        }
+    }
+}
+
 /// Raw-word backstop for the reference table, consulted when the visitor reports no reference: an
 /// instruction's data is plain words, so a real reference has to appear as one of them no matter
 /// whether the visitor knows where that tag keeps its references. A coincidental word only costs
@@ -4390,11 +4406,12 @@ fn flatCfgAllocUseIsPlainAccess(sema: *const Sema, user: Air.Inst.Index, alloc_i
 fn flatCfgDataMentionsInst(sema: *const Sema, user: Air.Inst.Index, alloc_inst: Air.Inst.Index) ?u8 {
     const data = &sema.air_instructions.items(.data)[@intFromEnum(user)];
     const bytes = std.mem.asBytes(data);
+    const payload_len = @min(bytes.len, air_data_payload_bytes);
     const needle: [4]u8 = @bitCast(@as(u32, @intFromEnum(alloc_inst)));
-    if (bytes.len < needle.len) return null;
+    if (payload_len < needle.len) return null;
     // Step one byte at a time: a reference inside a packed payload need not sit on a word boundary.
     var offset: usize = 0;
-    while (offset + needle.len <= bytes.len) : (offset += 1) {
+    while (offset + needle.len <= payload_len) : (offset += 1) {
         if (std.mem.eql(u8, bytes[offset..][0..needle.len], &needle)) return @intCast(offset);
     }
     return null;
