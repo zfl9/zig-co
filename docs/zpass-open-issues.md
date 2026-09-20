@@ -178,7 +178,8 @@
   `Air.zig:995-1008` ✓，而扫描的针是**裸下标** ✗）⇒ **零防护 + 纯成本** ✗（巧合税 ✓ / 读未定义字节 ✓ / 构建模式分叉 ✓）。
   已给出**干净替代方案** ✓：`tag → Air.Inst.Data 成员` 声明 + **穷尽 switch** + **反射枚举槽位** ✓ ⇒ 漏槽从“靠人”
   变成“靠类型” ✓，只读声明字段 ⇒ 另两条一并消失 ✓；**删扫描与其钳位** ✓，保险改由架构提供 ✓。
-  档 = `docs/sessions/2026-09-20-refwalker-slot-derivation-plan.md` ✓；**待用户拍板后实施** ✗。
+  档 = `docs/sessions/2026-09-20-refwalker-slot-derivation-plan.md` ✓；**已拍板 ✅**（2026-09-20 用户 ✓）：按方案实施 ✓，
+  含 use-index ✓ + debug 交叉断言 ✓（不做生产用第二意见 ✗）；**接受 metrics 基线重记** ✓（预期变小 = 收益 ✓）。
 * **成本账与 ROI（2026-09-18 第七轮 ✓）**：全文见 `docs/sessions/2026-09-18-task-frame-layout-and-roi.md` ✓。
   * **Task 头 = 24 B（常见）+ `state` 载荷** ✓（`meta`/`canceling`1/`state`1+载荷/`entry`8/`frame_off`8 ✓，含 6 B 填充 ✗）
     ⇒ **不可压缩** ✗（重排省不到 ✓；去 `frame_off` 需“帧对齐有上界” ✗，与任意 `align(N)` 冲突 ✗）。
