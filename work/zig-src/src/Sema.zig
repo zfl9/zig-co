@@ -6912,6 +6912,9 @@ fn zirCall(
 const ZTaskInfo = struct {
     task_ty: Type,
     task_ptr_ty: Type,
+    /// The traits body (root `ztask_traits`), i.e. the type of `@task().userdata`. `void`
+    /// when the compilation root declares none.
+    meta_ty: Type,
     result_ty: Type,
     resume_ty: Type,
     spawn_ret_ty: Type,
@@ -7131,6 +7134,15 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
     else
         .void;
 
+    // The task head stores a value of this type, so the type has to be able to produce a default
+    // one: a struct carries field default values, and the spawn site supplies them (a field with no
+    // default is a compile error there, exactly as `T{}` would report). Anything else has no such
+    // value form, so refuse it here -- before the namespace lookups below, which assume a container
+    // type and would otherwise be the first thing to trip.
+    if (meta_ty.toIntern() != .void_type and meta_ty.zigTypeTag(zcu) != .@"struct") {
+        return sema.fail(block, src, "ztask_traits must be a struct, so that its default value can initialize @task().userdata", .{});
+    }
+
     // void meta has no namespace (and semantically equals no TCB), default directly.
     const result_ty: Type, const resume_ty: Type = if (meta_ty.toIntern() == .void_type) .{ .void, .void } else blk: {
         const meta_ns = meta_ty.getNamespaceIndex(zcu);
@@ -7176,6 +7188,7 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
     return .{
         .task_ty = task_ty,
         .task_ptr_ty = task_ptr_ty,
+        .meta_ty = meta_ty,
         .result_ty = result_ty,
         .resume_ty = resume_ty,
         .spawn_ret_ty = spawn_ret_ty,
@@ -7696,6 +7709,15 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     // Spawn expression type first (join skeleton + err-arm wrap need it before the
     // inner call; pure scope lookup, independent of later emission).
     const info = try sema.getZTaskInfo(block, src);
+    // User data: the head field holds a value of the traits type, so initialize it with that
+    // type's own default field values -- the very value a literal of that type with no field
+    // named would produce, including "missing struct field" for a field that declares no default
+    // (upstream's rule: a value is complete or it is an error). Built here, before the fork and
+    // the join, so whatever it materializes dominates every use. A `void` traits declaration
+    // (none at the root) is zero sized, which the pass recognizes and skips the store for;
+    // getZTaskInfo already vetted the type, so non-void means struct.
+    const userdata_ref: Air.Inst.Ref = if (info.meta_ty.toIntern() == .void_type) .void_value else
+        try sema.structInitEmpty(block, info.meta_ty, src, src);
     const spawn_eu_ref = Air.internedToRef(info.spawn_ret_ty.toIntern());
     const sa_eu_ty = sema.typeOf(sa_call);
     // Fork condition, emitted before the join block: the cond_br sits inside the join
@@ -7768,6 +7790,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
         .allocator = alloc_ref,
         .call = marker,
         .alloc = sa_mem,
+        .userdata = userdata_ref,
     });
     const spawn_inst = try ok_sub.addInst(.{
         .tag = .z_spawn,

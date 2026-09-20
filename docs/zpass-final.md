@@ -95,6 +95,8 @@ pub const ztask_traits = struct {
 ```zig
 @Task() = struct {
     userdata: ztask_traits or struct{},   // 可插拔 TCB（内联；用户读 @task().userdata）
+                                          // spawn 时以该类型的默认字段值初始化（≡ `UserData{}`；
+                                          // 某字段无默认值 ⇒ spawn 处编译错；零尺寸/`void` ⇒ 不写）
     canceling: bool,                // 隐藏位（用户不可直写）
     state: union(enum) {
         spawning,                   // 首驱中（瞬态，无 payload；唯一写者 = spawn 头）

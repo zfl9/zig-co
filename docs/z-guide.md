@@ -60,6 +60,8 @@ pub const ztask_traits = struct {
 ```
 
 * 结构体本体会**内联**进 `Task.userdata` ✓（可经 `@task().userdata` 读 ✓，不是指针 ✓）；
+* `@spawn` 时以该类型的**默认字段值**初始化 ✓（等价于 `UserData{}` ✓，在**首次驱动之前**就已写入 ✓）；
+  某个字段**没有默认值** ⇒ spawn 处**编译错** ✓（与上游 `T{}` 同一条规则 ✓，钉子 `tests-reject/rej-userdata-no-default.zig` ✓）；
 * `@spawn` 的目标**必须**是 `z_fn` ✓，实参必须是**元组** ✓，返回类型必须与 `Result` 一致 ✓
   （不符 ⇒ 编译错 ✓，见 `tests-reject/rej-spawn-{not-zfn,args-not-tuple,restype-mismatch}.zig` ✓）。
 

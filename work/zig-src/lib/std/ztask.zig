@@ -64,7 +64,11 @@ pub fn Task(
         // alignment as a budget.
         /// User payload (z-pass reserved, field 0): the whole `ztask_traits` body, reachable from
         /// user code as `@task().userdata`. Carried inline rather than through a pointer, so one
-        /// allocation holds the head, the payload and the frame.
+        /// allocation holds the head, the payload and the frame. `@spawn` initializes it at the
+        /// spawn site with the body's own default field values -- the value a literal of that type
+        /// with no field named would hold -- so a field that declares no default is a compile error
+        /// there. A zero sized body (including an undeclared `ztask_traits`, i.e. `void`) needs no
+        /// store and gets none.
         userdata: UserData,
         /// Drive entry (z-pass reserved): erased address of the root actor. `@spawn`
         /// writes it and the drive synthesis (`@resume`/`@cancel`) loads it, so the task

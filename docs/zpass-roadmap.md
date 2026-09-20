@@ -443,3 +443,11 @@ B4 正是这条口径的风险面 ✓。
 * **README 数字订正** ✓：根 `README.md` 的 `492 / 492` ✗、`六道结构门` ✗（缺“派发形状”一条 ✓）、`57 / 57` ✗，以及引言与设计结论里的“**计算 goto**（`indirectbr` 分发器）” ✗ 均已过时 ⇒ 现改为 **495 / 495** ✓、**七道门** ✓、**58 / 58** ✓、**稠密恢复点序号 + `switch` 分发器**（不用 `indirectbr`/`blockaddress` ✓）。
 * **未复跑** ✗（非 pass/fail 门 ✓）：`work/tools/frame-bytes-census.py` ✓ —— 家里在 HEAD 已记（491 例 / 884 帧 ✓，均帧 15.3 ✓）；需要时重取命令见 §3 ✓。
 * **待办** ✗：发布动作 A 三项仍待用户拍板 ✓（tag 名 / 是否发产物 / 版本串口径 ✓）—— 用户 2026-09-20 明确“**先不急**” ✓。
+
+### 17.8 `Task.userdata` 初始化修复（2026-09-20 ✓，公司机器 ✓）
+
+* **缺陷** ✗：`@spawn` 写头的其余 5 个字段与帧的 `pc`/参数 ✓，但**从不写 `userdata`** ✗ ⇒ 带数据字段的 `ztask_traits` 读到分配器原始字节 ✗（探针实测 `0x0` vs 期望 `0x5A5A5A5A` ✗）。台账 **B7** ✓、详档 `docs/sessions/2026-09-20-userdata-uninitialized.md` ✓。
+* **修法** ✓（用户裁定：缺默认值 ⇒ 与上游一致的编译错 ✓）：Sema 在 `zirZSpawn` 直接**复用 `T{}` 的实现** `structInitEmpty` ✓ ⇒ 值随 `Air.ZSpawn`（**追加**第 4 字段 `userdata` ✓，旧偏移 `+1`/`+2` 不动 ✓）递给 pass ✓ ⇒ pass 在 `task_init_insts` 里 `store` 进 `z_task_field_userdata` ✓（零尺寸跳过 ✓）；`TaskHead.resolve` 按名证明该字段 ✓；`Walker` 的 `.z_spawn` 3 槽 → 4 槽 ✓。
+* **钉子** ✓：`tests/userdata-default.zig` ✓（首驱前与挂起后两处都读 ✓、标记非零非 `0xaa` ✓）、`tests-reject/rej-userdata-no-default.zig` ✓（`missing struct field: marker` ✓）、`tests-reject/rej-userdata-non-struct.zig` ✓（**guard 覆盖门逼出来的** ✓：新错误文本无钉子 ⇒ 当场 `GAP` ✓）。
+* **水线** ✓：tests **496/496** ✓、reject **44/44 + 七关** ✓、单测 **58/58** ✓、矩阵 **156/156** ✓；metrics **Δ0** ✓（`8072 / 14109 / 4201` ✓，口径是 actor 体 ✓，新指令在 caller 的 spawn 站 ✓）。
+* **新增待办** ✗：显式第 4 参（**A6** ✓，含“尾参可省略 ≡ `.{ }`” ✓）；头/帧字段**初值审计** ✓（含子帧 `pc` 疑点 ✓）。

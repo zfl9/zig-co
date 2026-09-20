@@ -65,13 +65,15 @@ pub const ZFnRecord = struct {
 /// (pinning :usize would only move conversions to u32 sites, needing heavier @intCast).
 const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 
-/// z-pass layout constants: Task = lib/std/ztask.zig Task{ userdata (user-owned, never addressed
-/// by the pass), entry, frame_off, alloc_size, state, canceling }, frame tuple = { pc, params,
-/// locals, spills, child } (param/local/spill slots always derive as 1+idx, no separate
-/// constants). The task indices are declaration indices, and TaskHead.resolve below proves that
+/// z-pass layout constants: Task = lib/std/ztask.zig Task{ userdata (initialized at the spawn
+/// site with the traits type's own default value), entry, frame_off, alloc_size, state, canceling },
+/// frame tuple = { pc, params, locals, spills, child } (param/local/spill slots always derive as
+/// 1+idx, no separate constants). The task indices are declaration indices, and TaskHead.resolve
+/// below proves that
 /// each one still names its field and carries the type the emitted AIR assumes, so reordering or
 /// renaming the declaration in ztask.zig fails lowering instead of addressing the wrong field.
 /// The frame side needs no table beyond pc, and tests/task-head-layout pins the head budget.
+const z_task_field_userdata: u32 = 0;
 const z_task_field_entry: u32 = 1;
 const z_task_field_frame_off: u32 = 2;
 const z_task_field_alloc_size: u32 = 3;
@@ -140,13 +142,17 @@ const TaskHead = struct {
     fn resolve(zcu: *Zcu, task_ty: Type) ?TaskHead {
         const ip = &zcu.intern_pool;
         const struct_type = zcu.typeToStruct(task_ty) orelse return null;
+        const userdata = structFieldIndexByName(struct_type, ip, "userdata") orelse return null;
         const entry = structFieldIndexByName(struct_type, ip, "entry") orelse return null;
         const frame_off = structFieldIndexByName(struct_type, ip, "frame_off") orelse return null;
         const alloc_size = structFieldIndexByName(struct_type, ip, "alloc_size") orelse return null;
         const state = structFieldIndexByName(struct_type, ip, "state") orelse return null;
         const canceling = structFieldIndexByName(struct_type, ip, "canceling") orelse return null;
-        if (entry != z_task_field_entry or frame_off != z_task_field_frame_off) return null;
-        if (alloc_size != z_task_field_alloc_size or state != z_task_field_state) return null;
+        if (userdata != z_task_field_userdata) return null;
+        if (entry != z_task_field_entry) return null;
+        if (frame_off != z_task_field_frame_off) return null;
+        if (alloc_size != z_task_field_alloc_size) return null;
+        if (state != z_task_field_state) return null;
         if (canceling != z_task_field_canceling) return null;
         if (task_ty.fieldType(@as(usize, frame_off), zcu).toIntern() != .u32_type) return null;
         if (task_ty.fieldType(@as(usize, alloc_size), zcu).toIntern() != .u32_type) return null;
@@ -1586,7 +1592,7 @@ fn Walker(comptime SemaPtr: type) type {
             => return .{ .ok = true, .found = false },
             // ty_pl + z marker (with Ref extra): z_call trailing's unique inner `.call` ref
             // (args_len counts only; user args belong to inner, no double ownership);
-            // z_spawn = ZSpawn{allocator, call, alloc}, visit all three slots.
+            // z_spawn = ZSpawn{allocator, call, alloc, userdata}, visit all four slots.
             .@"z_call" => {
                 const payload = datas[@intFromEnum(idx)].ty_pl.payload;
                 const extra_ptr = &walker.sema.air_extra.items[payload + 1];
@@ -1598,11 +1604,14 @@ fn Walker(comptime SemaPtr: type) type {
                 const first_ptr = &items[payload];
                 const second_ptr = &items[payload + 1];
                 const third_ptr = &items[payload + 2];
+                const fourth_ptr = &items[payload + 3];
                 const first_result = walker.slot(@as(Air.Inst.Ref, @enumFromInt(first_ptr.*)), walker.writableExtra(first_ptr), ctx);
                 const second_result = walker.slot(@as(Air.Inst.Ref, @enumFromInt(second_ptr.*)), walker.writableExtra(second_ptr), ctx);
                 const third_result = walker.slot(@as(Air.Inst.Ref, @enumFromInt(third_ptr.*)), walker.writableExtra(third_ptr), ctx);
+                const fourth_result = walker.slot(@as(Air.Inst.Ref, @enumFromInt(fourth_ptr.*)), walker.writableExtra(fourth_ptr), ctx);
                 return .{
-                    .ok = first_result.ok and second_result.ok and third_result.ok, .found = first_result.found or second_result.found or third_result.found,
+                    .ok = first_result.ok and second_result.ok and third_result.ok and fourth_result.ok,
+                    .found = first_result.found or second_result.found or third_result.found or fourth_result.found,
                 };
             },
             // ty_pl + Bin extra (TyPlBin group + z dual channel): lhs/rhs.
@@ -2907,7 +2916,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     const ip = &zcu.intern_pool;
     // -- decode time (read-only, no appends; reads stay live per use so later synthesis
     // appends cannot dangle them - R5) --
-    // marker: Eu = !*@Task(); ZSpawn{allocator, zcall, alloc}.
+    // marker: Eu = !*@Task(); ZSpawn{allocator, zcall, alloc, userdata}.
     const view = airViewOf(sema);
     const marker_ty = dataOf(sema, marker).ty_pl.ty.toType();
     if (marker_ty.zigTypeTag(zcu) != .error_union) return spawnSkip("if (marker_ty.zigTypeTag(zcu) != .error_union)");
@@ -2916,6 +2925,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     const marker_payload = dataOf(sema, marker).ty_pl.payload;
     const zcall_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[marker_payload + 1]);
     const alloc_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[marker_payload + 2]);
+    const userdata_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[marker_payload + 3]);
     // zcall: R + inner .call ref (trailing).
     const zcall_idx = zcall_ref.toIndexAllowNone() orelse return spawnSkip("const zcall_idx = zcall_ref.toIndexAllowNone()");
     if (tagOf(sema, zcall_idx) != .@"z_call") return spawnSkip("if (tagOf(sema, zcall_idx) != .@\"z_call\")");
@@ -3162,7 +3172,21 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     );
     const alloc_size_store_idx = try writer.appendStore(alloc_size_ptr_idx.toRef(), alloc_size_u32_ref);
     try task_init_insts.appendSlice(gpa, &.{ alloc_size_ptr_idx, alloc_size_store_idx });
-    // meta defaults: allocator memory uninitialized means default, skip the store.
+    // User data: Sema built the traits type's default value (what a literal of that type with no
+    // field named would hold), so the head carries it before the first actor call can read it.
+    // Zero sized user data has no bytes and no address to take, which is also where an undeclared
+    // traits type (`void`) lands.
+    const userdata_ty = task_ty.fieldType(@as(usize, z_task_field_userdata), zcu);
+    const userdata_size = userdata_ty.abiSizeSema(pt) catch return spawnSkip("const userdata_size = userdata_ty.abiSizeSema(pt)");
+    if (userdata_size > 0) {
+        const userdata_ptr_idx = try writer.appendFieldPtr(
+            Air.internedToRef((try naturalPtrType(pt, userdata_ty)).toIntern()),
+            task_idx.toRef(),
+            z_task_field_userdata,
+        );
+        const userdata_store_idx = try writer.appendStore(userdata_ptr_idx.toRef(), userdata_ref);
+        try task_init_insts.appendSlice(gpa, &.{ userdata_ptr_idx, userdata_store_idx });
+    }
     const task_bytes_idx = try writer.appendBitcast(bytes_ptr_ref, task_idx.toRef());
     try task_init_insts.append(gpa, task_bytes_idx);
     const frame_bytes_idx = try writer.appendInstIndex(.{ .tag = .ptr_add, .data = .{ .ty_pl = .{

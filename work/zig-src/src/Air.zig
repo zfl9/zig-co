@@ -1319,11 +1319,14 @@ pub const Call = struct {
 ///
 /// NOTE: shares its name with `Zir.Inst.ZSpawn`, which is a different payload for a different
 /// stage (the ZIR-side marker carries allocator/callee/args as written by the frontend). This
-/// side holds what Sema derived from it: the allocator chain, the inner z_call and its alloc.
+/// side holds what Sema derived from it: the allocator chain, the inner z_call and its alloc,
+/// plus the value the head's user data field is initialized with (Sema builds it from the
+/// traits type's own default field values; see `Air.ZSpawn.userdata`).
 pub const ZSpawn = struct {
     allocator: Inst.Ref,
     call: Inst.Ref,
     alloc: Inst.Ref,
+    userdata: Inst.Ref,
 };
 /// z-pass `z_label` payload (stored in extra, passed via `ty_pl.payload`). `id` is the
 /// pass-assigned label number (from 0, unique within the function).

@@ -1,4 +1,4 @@
-# 2026-09-20 `Task.userdata` 从不初始化（真缺陷 ✗，发现已坐实 ✓，修法待拍板 ✗）
+# 2026-09-20 `Task.userdata` 从不初始化（真缺陷 ✗，发现已坐实 ✓，**已修复并落地 ✓**）
 
 > 触发（用户 ✓）：`@spawn` 初始化头字段时**跳过 `userdata`** ✗，而用户指出"**userdata 当然可以带数据**"
 > （否则不叫 user data ✓），并点名它**对标** `~/ztask/src/z_task.hpp` 的 `z_Task` 任务头 ✓。
@@ -72,7 +72,7 @@ pub fn main() !void {
 
 ---
 
-## 2. 修法（待拍板 ✗）
+## 2. 修法（已裁定 ✓ / 已落地 ✓，详见 §4）
 
 **语义** ✓（用户已给 ✓）：spawn 必须把 `userdata` 初始化成 **`UserData{}`** = 该类型的**默认初始化式** ✓
 （尊重字段默认值 ✓；用 `undefined` 不行 ✗、用零不行 ✗）—— 与对标源的 `T{ctor_args}` 构造对齐 ✓。
@@ -83,9 +83,8 @@ pub fn main() !void {
    并把它随 `@spawn` 的 AIR 负载传给 pass ✓（与现有 `alloc` / callee / args 同一条路 ✓）；
 2. **`z_lower.zig`** ✓：在 `task_init_insts` 里加 `field_ptr(task, .userdata)` + `store` ✓（与 `entry` / `state` 等并列 ✓）；
    **零尺寸时跳过** ✓（省指令 ✓，与现状等价 ✓）；
-3. **字段无默认值** ✗ ⇒ 需裁定（二选一 ✓）：
-   (a) spawn **编译错**（"缺字段默认值" ✓，与 Zig 的 `T{}` 一致 ✓ —— **推荐** ✓）；
-   (b) 视为 `undefined` ✓（Zig 不允许 ✗，不推荐 ✗）；
+3. **字段无默认值** ✗ ⇒ **用户 2026-09-20 裁定 (a)** ✓：spawn **编译错**（与 Zig 的 `T{}` / 上游一致 ✓）；
+   实现上不另写报错 ✓ —— 直接复用 `Sema.structInitEmpty` ✓ ⇒ 报的就是上游自己的 `missing struct field: {f}` ✓；
 4. **配套** ✓：spec 补一句（`userdata` 在 spawn 时按类型默认初始化 ✓；traits 体字段需带默认值 ✓）、
    `docs/z-guide.md` 一行 ✓、探针**转正**为 `tests/userdata-default.zig` ✓（覆盖"默认值非零" ✓）；
 5. **显式传 userdata** ✓（2026-09-20 **用户批准要做** ✓，与上面 1–2 步同批或紧随其后 ✓）：`@spawn(alloc, actor, args, userdata)` ✓，
@@ -107,3 +106,44 @@ pub fn main() !void {
   —— 需按 def-before-use 复查 ✓（发射端 verifier 报的是"被引用指令在每条到达路上已定义" ✓，未必覆盖"帧字段初值" ✗）。
 * **同类"头/帧字段初值"面** ✓：把头的 6 个字段与帧的 5 个组逐个过一遍"谁写、何时写、读前是否必写" ✓
   ⇒ 建议做成一张表，并考虑加一道**检查器** ✓（像 `check-zir-data-lockstep.py` 那样 ✓，但需先有"初值"口径 ✓）。
+
+---
+
+## 4. 落地记录（2026-09-20 ✓）
+
+提交 ✓：`feat(spawn): initialize the task head's user data from the traits type` ✓。
+
+**改动** ✓（4 处源码 ✓ + 3 条钉子 ✓ + 2 处文档 ✓）：
+
+* **Sema** ✓（`src/Sema.zig`）：
+  * `ZTaskInfo` 增 `meta_ty` ✓（traits 类型 ✓，`getZTaskInfo` 本就取过它 ✓）；
+  * `getZTaskInfo` 里**校验** traits 类型必须是 struct ✓ —— 头里要存这个类型的**值** ✓，非 struct 没有"默认值"这一形 ✓；
+    检查放在**命名空间查找之前** ✓ ⇒ 保证它是**第一条**错误 ✓（否则会先撞上"对非容器类型做命名空间查找" ✗）；
+  * `zirZSpawn` 里 `structInitEmpty(block, meta_ty, src, src)` ✓ —— **直接复用 `T{}` 的实现** ✓（`Sema.zig:20278` ✓）；
+    位置在 **fork / join 之前** ✓ ⇒ 它物化出的任何指令都支配全部使用者 ✓；`void`（root 未声明 traits）⇒ 零尺寸 ⇒ 传 `.void_value` ✓。
+* **AIR 负载** ✓（`src/Air.zig`）：`ZSpawn` **追加**第 4 个字段 `userdata: Inst.Ref` ✓
+  ⇒ pass 既有的 `+1`（zcall）/ `+2`（alloc）偏移**不动** ✓（最小 diff ✓）。
+* **pass** ✓（`src/z_lower.zig`）：
+  * 版式常量增 `z_task_field_userdata = 0` ✓，且 `TaskHead.resolve` 按**名**证明它 ✓；
+  * 负载 ref 走查（`Walker` 的 `.z_spawn` 支）从 **3 槽 → 4 槽** ✓（否则新 ref 不被记为读 ✓）；
+  * spawn 站：`field_ptr(task, .userdata)` + `store` ✓ 进 `task_init_insts` ✓ ⇒ **首次 actor 调用之前**已就位 ✓；
+    **零尺寸跳过** ✓（`abiSizeSema > 0` 才发 ✓ —— `void` 与 `struct{}` 都落在这一支 ✓）。
+* **std** ✓（`lib/std/ztask.zig`）：`userdata` 字段注释改为"`@spawn` 用类型默认值初始化 ✓ / 缺默认值 ⇒ 编译错 ✓ / 零尺寸不写 ✓"。
+
+**钉子** ✓：
+
+* `tests/userdata-default.zig` ✓：`marker: u32 = 0x5A5A5A5A` ✓；**首次 resume 之前**读头 ✓、挂起后 z_fn 内 `@task().userdata` 读 ✓
+  两处都钉 ✓；标记值刻意**非零且非 `0xaa`** ✓ ⇒ 零填充或 Debug 毒填充都不可能蒙混 ✓（§1 探针已实测修前必红 ✗）；
+* `tests-reject/rej-userdata-no-default.zig` ✓ ⇒ `error: missing struct field: marker` ✓；
+* `tests-reject/rej-userdata-non-struct.zig` ✓（`ztask_traits = u32` ⇒ 自解释报错 ✓）—— 这条是 **guard 覆盖门逼出来的** ✓：
+  第一次跑 reject 时它报 `GAP` ✓（新错误文本无钉子覆盖 ✓）⇒ 正是该项目纪律的用处 ✓。
+
+**水线** ✓（本机 ✓）：`tests/` **496/496** ✓、`tests-reject/` **44/44 + 七关** ✓（注解 `45/45 mismatch=0` ✓、
+守卫 `gaps=0 allowlisted=5` ✓、借用审计 `0 findings` ✓、ZIR 锁步 ✓、术语表 `stale=0` ✓、投递阶梯 ✓、派发形状 ✓）、
+单测 **58/58** ✓、形状矩阵 **156/156** ✓。
+
+**metrics Δ0** ✓（`frame_bytes` 8072 ✓ / `actor_insts` 14109 ✓ / `actor_blocks` 4201 ✓、max 112 ✓、align {8,16} ✓）
+—— 口径说明 ✓：矩阵的 `actor_insts` 数的是 **actor 体** ✓，而新增的两条指令在 **caller 的 spawn 站** ✓ ⇒ 不在该口径内 ✓
+（"矩阵 Δ0"与"确实多了一次头初始化"同时为真 ✓，不是互相抵消 ✓）。
+
+**未做** ✓（仍开着 ✓）：显式第 4 参（路线图 **A6** ✓）；头/帧字段**初值审计**（上文 §3 ✓）。
