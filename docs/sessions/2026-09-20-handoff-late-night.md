@@ -7,7 +7,7 @@
 
 ## 1. 现状一句话 ✓
 
-* **HEAD = `694dafc4`** ✓，工作区 **CLEAN** ✓，`origin/master` 已同步 ✓（18 提交 / 11 文件 / +539 −134 ✓）。
+* **代码树 = `694dafc4`** ✓（其后各提交**只动 `docs/`** ✗ ⇒ **指纹不受影响** ✓）；开工时以 `git log -1 --oneline` 为实际 HEAD ✓。工作区 **CLEAN** ✓，`origin/master` 已同步 ✓（本弧线 18 提交 / 11 文件 / +539 −134 ✓）。
 * 编译期指纹 = **`0.15.2+ztask.7ea366bf6a5d06c40071403e4c8adaa46d2e8d11129769ecd4f99493ead6aa84`** ✓（`work/log/build-0920-233816.log` ✓）。
 * 水线（本机 HEAD 实测 ✓）：Debug **501/501** ✓、ReleaseFast **501/501** ✓、单测 **58/58** ✓、`tests-probe/*.zig` = **0** ✓、语料 `tests/` = **501** 文件 ✓。
 * 开工第一步：`git pull --ff-only` ✓（应快进到 `694dafc4` ✓）；然后 `./work/build.sh` **一次** ✓（公司机的 stage3 与本机同为 `7ea366bf…` ✓ 即证明树一致 ✓）。
@@ -154,8 +154,8 @@
 ## 10. 开工三条命令 ✓
 
 ```sh
-git pull --ff-only            # 应到 694dafc4
-./work/build.sh               # 指纹应为 0.15.2+ztask.7ea366bf…
+git pull --ff-only            # 快进到本次推送的最新（见 git log -1）
+./work/build.sh               # 指纹应为 0.15.2+ztask.7ea366bf…（= 代码树 694dafc4 的指纹）
 ./work/run-tests.sh           # 应为 pass=501 reject=0 runfail=0 crash=0
 ```
 
