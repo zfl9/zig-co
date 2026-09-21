@@ -24,7 +24,9 @@
 //   Part 18: LowerWriter + emission helpers.
 //   Part 19: flat CFG plan over CfgSurvey.
 const std = @import("std");
+const build_options = @import("build_options");
 const Air = @import("Air.zig");
+const AirPrint = @import("Air/print.zig");
 
 // Layout pin: the ~60 @ptrCast sites in this file reinterpret between u32 (AIR extra
 // storage) and Index/Ref. Both enums are u32-tagged (4 bytes, align 4) by construction;
@@ -4855,6 +4857,102 @@ fn flatCfgScanUnreportedRefs(sema: *Sema, gpa: std.mem.Allocator) Zcu.SemaError!
     return marked;
 }
 
+/// The AIR tags this fork adds. Their printers are part of the fork too, so rendering them is not
+/// a second opinion and the differential audit below steps over them.
+const flat_cfg_zpass_tags = [_]Air.Inst.Tag{
+    .z_yield, .@"z_call", .z_spawn, .z_resume, .z_cancel,
+    .z_task,  .z_task_ty,  .z_label, .z_br,     .z_condbr,
+};
+
+/// Tags whose rendering names a body or loop target as a bare `%N` rather than a value reference.
+/// Evidence: a full-suite audit pass reported only these two, and every hit was a block or loop
+/// target. Rendering those tags is therefore not an operand list.
+const flat_cfg_audit_skip_tags = [_]Air.Inst.Tag{ .br, .repeat };
+
+comptime {
+    flatCfgAuditTagSetsDisjoint(&flat_cfg_zpass_tags, &flat_cfg_container_tags);
+    flatCfgAuditTagSetsDisjoint(&flat_cfg_audit_skip_tags, &flat_cfg_zpass_tags);
+}
+
+/// The audit covers the value-operand tags only. Container tags render their bodies, which the
+/// pass rewrites: after a rewrite the printer walks extra-array spans the pass is mid-way through
+/// editing, and dereferencing one segfaulted the compiler under a live audit. Bodies are covered
+/// by the container-family criteria instead.
+fn flatCfgAuditSkips(tag: Air.Inst.Tag) bool {
+    return flatCfgTagIn(&flat_cfg_zpass_tags, tag) or
+        flatCfgTagIn(&flat_cfg_audit_skip_tags, tag) or
+        flatCfgContainerTag(tag);
+}
+
+/// Differential audit against a second opinion. Upstream's printer enumerates an instruction's
+/// operands from its own per-tag table, so a reference it renders as `%N` while the operand walk
+/// answers that it does not hold that reference is a walk miss on record. Log only: it never
+/// changes a decision, and it is compiled out where the printer is not built.
+///
+/// It renders every instruction and walks once per rendered reference, so a compile pays for it
+/// only when asked: set `ZIG_CO_AUDIT_AIR_OPERANDS` in the environment.
+fn flatCfgAuditPrintedOperands(sema: *Sema, gpa: std.mem.Allocator) Zcu.SemaError!void {
+    if (comptime build_options.enable_debug_extensions) {
+        if (!flatCfgAuditRequested()) return;
+        try flatCfgAuditPrintedOperandsGated(sema, gpa);
+    }
+}
+
+fn flatCfgAuditRequested() bool {
+    return std.posix.getenv("ZIG_CO_AUDIT_AIR_OPERANDS") != null;
+}
+
+fn flatCfgAuditPrintedOperandsGated(sema: *Sema, gpa: std.mem.Allocator) Zcu.SemaError!void {
+    const live_count: u32 = @intCast(sema.air_instructions.len);
+    var walker = RefWalker{ .sema = sema };
+    var misses: usize = 0;
+    for (0..live_count) |inst_idx| {
+        const user: Air.Inst.Index = @enumFromInt(inst_idx);
+        // Rendering a type or a value can resolve it, and resolution can append to the same AIR
+        // the printer is reading, so the view is re-taken every round and a length change stops
+        // the audit: a stale view dereferences freed memory instead.
+        if (sema.air_instructions.len != live_count) {
+            log.err("flat cfg operand audit: air changed under the audit ({d} -> {d}), stopping", .{
+                live_count, sema.air_instructions.len,
+            });
+            return;
+        }
+        const air = airViewOf(sema);
+        const tags = sema.air_instructions.items(.tag);
+        const inst_tag = tags[inst_idx];
+        if (flatCfgAuditSkips(inst_tag)) continue;
+        log.debug("flat cfg operand audit: rendering {d}/{d} tag={s}", .{ inst_idx, live_count, @tagName(inst_tag) });
+        var aw: std.io.Writer.Allocating = .init(gpa);
+        defer aw.deinit();
+        AirPrint.writeInst(air, &aw.writer, user, sema.pt, null);
+        const text = aw.written();
+        // The rendering is the oracle: `%N` names a value the printer reads, while operands that
+        // are not instruction references render as types, literals, `%tN` or `%bN`.
+        var pos: usize = 0;
+        while (pos < text.len) : (pos += 1) {
+            if (text[pos] != '%') continue;
+            var end = pos + 1;
+            while (end < text.len and std.ascii.isDigit(text[end])) end += 1;
+            if (end == pos + 1) continue;
+            const rendered = std.fmt.parseInt(u32, text[pos + 1 .. end], 10) catch continue;
+            // The leading `%N` is the instruction's own result, not an operand.
+            if (rendered == inst_idx or rendered >= live_count) continue;
+            const operand: Air.Inst.Index = @enumFromInt(rendered);
+            const found = try flatCfgWalkUser(&walker, user, .{ .find = operand });
+            if (!found.ok or found.found) continue;
+            misses += 1;
+            log.err("flat cfg operand audit: printer renders {s} reading %{d} but the walk does not report it", .{
+                @tagName(inst_tag), rendered,
+            });
+        }
+    }
+    if (misses == 0) {
+        log.debug("flat cfg operand audit: no disagreement over {d} instruction(s)", .{live_count});
+    } else {
+        log.err("flat cfg operand audit: {d} rendered reference(s) not reported by the walk", .{misses});
+    }
+}
+
 /// Assign labels by walking the survey in body id order. The emit-order assumption is the
 /// survey's own: bodies are tabled in depth-first AIR order and each body's members are
 /// contiguous, so scanning bodies in id order scans instructions in source order.
@@ -7076,6 +7174,7 @@ fn flatCfgEmitPlan(
     });
     // The body is complete here: check it before the pass commits, so a structural mistake
     // declines and falls back instead of reaching the backend as a broken module.
+    try flatCfgAuditPrintedOperands(sema, gpa);
     if (!try flatCfgVerifyBody(
         sema,
         z_main.items,
