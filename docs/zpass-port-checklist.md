@@ -57,3 +57,11 @@
 **新增面（自 2026-09-11 审计以来 ✓）**：A6 ⇒ `Zir.zig` ✓ + `AstGen.zig` ✓ + `BuiltinFn.zig` ✓ + `Sema.zig` ✓ +
 `print_zir.zig` ✓；帧 / ABI 收敛 ⇒ `Type.zig` ✓ + `InternPool.zig` ✓ + `codegen/llvm.zig` ✓ + `z_lower.zig` ✓
 （后三者正是 §4“风险最高”那一档 ✓ ⇒ 拉上游时**逐 hunk** 看 ✓）。
+
+**新增依赖边（2026-09-21 走查差分审计 ✓，`dacd719b` ✓）**：`z_lower.zig` 现直接 `@import`
+`Air/print.zig` ✓ 与 `build_options` ✓（审计调用上游打印器作第二意见 ✓）⇒ 上游改以下任一点即
+**编译期红** ✓（不是静默失配 ✗）：`Air.print.writeInst` 的签名 ✓、`std.io.Writer.Allocating` 的 API ✓、
+`build_options.enable_debug_extensions` ✓（审计整体由其门控 ✓）。审计本体另由
+`ZIG_CO_AUDIT_AIR_OPERANDS` 开关 ✓、默认零开销 ✓ ⇒ 不影响生产路径 ✓。
+**同时提醒 ✓**：该打印器**不保证对 pass 改写中的 AIR 可渲染** ✗（容器体会 SIGSEGV ✓）⇒ 任何
+“在 pass 内渲染 AIR”的后续代码必须先看 `docs/zpass-roadmap.md` §17.19 ✓。
