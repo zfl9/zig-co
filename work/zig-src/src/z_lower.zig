@@ -4980,6 +4980,7 @@ fn flatCfgAuditPrintedOperandsGated(sema: *Sema, gpa: std.mem.Allocator) Zcu.Sem
     const live_count: u32 = @intCast(sema.air_instructions.len);
     var walker = RefWalker{ .sema = sema };
     var misses: usize = 0;
+    var out_of_range: usize = 0;
     for (0..live_count) |inst_idx| {
         const user: Air.Inst.Index = @enumFromInt(inst_idx);
         // Rendering a type or a value can resolve it, and resolution can append to the same AIR
@@ -5010,7 +5011,17 @@ fn flatCfgAuditPrintedOperandsGated(sema: *Sema, gpa: std.mem.Allocator) Zcu.Sem
             if (end == pos + 1) continue;
             const rendered = std.fmt.parseInt(u32, text[pos + 1 .. end], 10) catch continue;
             // The leading `%N` is the instruction's own result, not an operand.
-            if (rendered == inst_idx or rendered >= live_count) continue;
+            if (rendered == inst_idx) continue;
+            // A reference no instruction holds: the printer decoded a value that is not in the
+            // air, which is what a wrong extra offset looks like from here. Reported rather
+            // than skipped, so the count is on record.
+            if (rendered >= live_count) {
+                out_of_range += 1;
+                log.err("flat cfg operand audit: printer renders {s} as %{d}, past the {d} air instruction(s)", .{
+                    @tagName(inst_tag), rendered, live_count,
+                });
+                continue;
+            }
             const operand: Air.Inst.Index = @enumFromInt(rendered);
             const found = try flatCfgWalkUser(&walker, user, .{ .find = operand });
             if (!found.ok or found.found) continue;
@@ -5020,10 +5031,12 @@ fn flatCfgAuditPrintedOperandsGated(sema: *Sema, gpa: std.mem.Allocator) Zcu.Sem
             });
         }
     }
-    if (misses == 0) {
+    if (misses == 0 and out_of_range == 0) {
         log.debug("flat cfg operand audit: no disagreement over {d} instruction(s)", .{live_count});
     } else {
-        log.err("flat cfg operand audit: {d} rendered reference(s) not reported by the walk", .{misses});
+        log.err("flat cfg operand audit: {d} rendered reference(s) not reported by the walk, {d} past the air", .{
+            misses, out_of_range,
+        });
     }
 }
 
