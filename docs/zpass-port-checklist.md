@@ -28,3 +28,32 @@
    配套在册核对：`tokenizer.zig` 关键字表、`BuiltinFn.zig` 的 `@frame`/`@Frame`/
    `@frameAddress`、`primitives.zig` 的 `anyframe`。
 7. **收尾**：照既有纪律全矩阵双绿后合入（Debug＋ReleaseFast reject 集 diff 全同）。
+
+## 本仓触碰的上游文件：pull 时的核对顺序（2026-09-21 补 ✓）
+
+> 权威明细（逐文件 `+n/−m` 与 MOD 计数 ✓）= `docs/sessions/2026-09-11-port-diff-audit.md` §2 ✓；
+> 本节只回答“**先看哪个文件、每处靠什么钉子**” ✓。上方 1–7 条流程不变 ✓，本节是它们的**落点清单** ✓。
+
+**推荐阅读顺序** ✓：`Zir.zig` ✓ → `AstGen.zig`/`BuiltinFn.zig`（语言面 ✓）→ `Sema.zig`（AIR 生成 ✓）→
+`Air.zig`/`Air/*`（AIR 表 ✓）→ `z_lower.zig`（消费面 ✓）→ `Type.zig`/`InternPool.zig`/`codegen/llvm.zig`
+（类型与后端 ✓）→ 其余容纳点 ✓。理由 ✓：上游改了左边、右边就会**静默失配** ✗；越靠左越先爆 ✓。
+
+| 上游文件 | 本仓改动面 | 钉子（缺了就会红 ✓） |
+|---|---|---|
+| `lib/std/zig/Zir.zig` | Tag 枚举**只增** ✓（空间已升 `u16` ✓）；payload 结构体加字段 ✓；**`Data`/`FieldEnum` 锁步** ✓ | `work/tools/check-zir-data-lockstep.py` ✓ |
+| `lib/std/zig/AstGen.zig` | 5 处 MOD 容纳 ✓；`@spawn` 第 4 参真结果类型 ✓ | `tests/spawn-userdata-arg.zig` ✓、`tests-reject/rej-spawn-arity.zig` ✓、`tests-reject/rej-spawn-userdata-type.zig` ✓ |
+| `lib/std/zig/BuiltinFn.zig` | 原语注册表 ✓（`@spawn` 用 `param_count = null` 自校验 3..4 ✓） | `work/tools/check-spawn-meta.py` ✓ |
+| `src/Sema.zig` | 5 处 MOD 容纳 ✓；`zirZSpawn`/`zirZUserdataTy` ✓；头/帧字段写守卫 ✓ | `tests-reject/rej-task-head-field-store.zig` ✓、`rej-task-state-payload-store.zig` ✓、`rej-userdata-*.zig` ✓ |
+| `src/InternPool.zig` | `FuncType` 加 `is_z_fn` 位 ✓；z 面查询 ✓ | `tests/task-head-layout.zig` ✓、单测 ✓ |
+| `src/Type.zig` | 纯增（z ABI / 帧类型 ✓） | 单测 ✓、形状矩阵 metrics ✓ |
+| `src/Air.zig` | 新 Tag 只增 ✓（`z_spawn`/`z_call`/… ✓）；`Data` 成员 ✓ | `tests/**` ✓、锁步门 ✓ |
+| `src/Air/print.zig`、`Air/types_resolved.zig`、`Air/Liveness.zig`、`src/print_zir.zig` | 打印 / 校验 / 活性 / IR 打印容纳 ✓ | 单测 ✓、`./work/run-reject.sh` ✓ |
+| `src/Zcu.zig`、`src/Zcu/PerThread.zig` | `frame_ty_of` 查询表 ✓；可见性与 `ret_ty` 容纳 ✓ | 形状矩阵 ✓ |
+| `src/codegen/llvm.zig` | **风险最高** ✓（本仓改过多次 ✓，如 `63920d35` ✓ 把四处 ABI 收窄并为一处 ✓） | `./work/run-tests.sh` 全量 ✓、`work/tools/check-dispatch-shape.py` ✓ |
+| `src/arch/*/CodeGen.zig`、`src/codegen/c.zig`、`aarch64/Select.zig`、`src/Air/Legalize.zig` | 占位 / 哨兵容纳 ✓ | 构建即验 ✓ |
+| `src/dev.zig`、`src/Compilation/Config.zig`、`src/main.zig` | Env/Feature 门控 ✓、`use_llvm`/`use_lld` 强制位 ✓、CLI 静默忽略 ✓ | 构建 ✓ |
+| `src/z_lower.zig`、`lib/std/ztask.zig`（均为本仓新文件 ✓） | z 面本体与用户态 API ✓（单文件隔离 ✓） | `./work/run-tests.sh` 全量 ✓ |
+
+**新增面（自 2026-09-11 审计以来 ✓）**：A6 ⇒ `Zir.zig` ✓ + `AstGen.zig` ✓ + `BuiltinFn.zig` ✓ + `Sema.zig` ✓ +
+`print_zir.zig` ✓；帧 / ABI 收敛 ⇒ `Type.zig` ✓ + `InternPool.zig` ✓ + `codegen/llvm.zig` ✓ + `z_lower.zig` ✓
+（后三者正是 §4“风险最高”那一档 ✓ ⇒ 拉上游时**逐 hunk** 看 ✓）。
