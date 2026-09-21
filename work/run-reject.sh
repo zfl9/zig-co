@@ -58,4 +58,10 @@ python3 "$SCRIPT_DIR/tools/check-dispatch-shape.py" || status=1
 # gate cannot cover this: it reads the cases' own stdout, and these rules only report in the pass log
 # (work/tools/check-carrier-reach.py).
 python3 "$SCRIPT_DIR/tools/check-carrier-reach.py" || status=1
+# Operand audit: the walk's operand answer decides promotion, liveness and spill, and the audit
+# compares it against the upstream printer's own per-tag enumeration. It is opt-in, so a switch that
+# stopped being honoured reads as a clean audit with every counter zero -- which is why this gate
+# fails on a pin that produced no audit completion as well as on any reported disagreement
+# (work/tools/check-operand-audit.py).
+python3 "$SCRIPT_DIR/tools/check-operand-audit.py" || status=1
 exit $status
