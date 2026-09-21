@@ -126,4 +126,7 @@ C（构建期锁步 ✓）只覆盖 `Data` 的**字段形状** ✓；护栏只�
 * 本弧线台账 ✓：`docs/zpass-open-issues.md`（C 条 ✓、护栏条 ✓）、`docs/zpass-roadmap.md` §17.15 / §17.16 ✓。
 * 上游面清单 ✓：`docs/zpass-port-checklist.md` ✓、`docs/sessions/2026-09-11-port-diff-audit.md` ✓。
 * 前一条计划 ✓：`docs/sessions/2026-09-21-next-arc-plan.md` ✓。
+* 上游对位实现笔记 ✓：`docs/sessions/2026-09-21-upstream-backend-notes.md` ✓
+  （C 后端 `c.zig` 的 AIR→C 翻译 ✓、`types_resolved.checkBody` ✓、`Liveness/Verify` ✗ 未接线 ✓、
+  LLVM 后端把提升外包 ✓ ⇒ 给 ①/② 提供同构物与反面教训 ✓）。
 * 纪律 ✓：`docs/agent-discipline.md`（回退纪律 ✓）。
