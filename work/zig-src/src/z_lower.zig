@@ -4073,7 +4073,14 @@ fn flatCfgCountReads(sema: *Sema, def: Air.Inst.Index) Zcu.SemaError!?u32 {
         }
         const found = try flatCfgWalkUser(&walker, user, .{ .find = def });
         if (!found.ok) return null;
-        if (found.found) count += 1;
+        if (!found.found) {
+            if (flatCfgDataHoldsRef(sema, user, def)) |word| {
+                flatCfgReportMissedRef(sema, user, def, word);
+                return null;
+            }
+            continue;
+        }
+        count += 1;
     }
     return count;
 }
@@ -4155,7 +4162,13 @@ fn flatCfgLowerTries(
             if (user == inst) continue;
             const found = try flatCfgWalkUser(&walker, user, .{ .find = inst });
             if (!found.ok) return false;
-            if (!found.found) continue;
+            if (!found.found) {
+                if (flatCfgDataHoldsRef(sema, user, inst)) |word| {
+                    flatCfgReportMissedRef(sema, user, inst, word);
+                    return false;
+                }
+                continue;
+            }
             const outcome = try flatCfgWalkUser(&walker, user, .{
                 .replace = .{ .old = inst, .new = payload.toRef() },
             });
@@ -4307,7 +4320,13 @@ fn flatCfgSpillAnalyze(
                 !flatCfgUseIsLoopCarried(sema, order_walk, user, .{ .value = def })) continue;
             const result = try flatCfgWalkUser(&walker, user, .{ .find = def });
             if (!result.ok) return false;
-            if (!result.found) continue;
+            if (!result.found) {
+                if (flatCfgDataHoldsRef(sema, user, def)) |word| {
+                    flatCfgReportMissedRef(sema, user, def, word);
+                    return false;
+                }
+                continue;
+            }
             try use_segs.append(gpa, use_seg);
         }
         if (use_segs.items.len == 0) continue;
@@ -4351,6 +4370,10 @@ const AllocDemote = enum {
     no_segment,
     station_arg,
     visitor,
+    /// The operand walk did not enumerate a reference the encoder wrote down, so the local's
+    /// isolation could not be proven and the frame keeps it. The hit is an internal invariant
+    /// break and is reported, never believed (`flatCfgReportMissedRef`).
+    missed_ref,
     later_segment,
     loop_carried,
     use_shape,
@@ -4411,17 +4434,12 @@ fn flatCfgAllocStaysOnStack(
         if (!refs.found) {
             // The visitor's table is the only thing that can miss a reference the encoder wrote
             // down: the raw-word backstop beside it searches for a bare index, which no real
-            // reference ever equals. A hit here is therefore an internal invariant break, and a
-            // debug build says so loudly rather than letting the demotion below hide it.
+            // reference ever equals. A hit here is an internal invariant break, so the local keeps
+            // its frame slot and the walk's silence is reported instead of being believed.
             if (flatCfgDataHoldsRef(sema, user, alloc_inst)) |word| {
-                if (@import("builtin").mode == .Debug) {
-                    std.debug.panic("flat cfg visitor missed ref: user={d} tag={s} word={d}", .{
-                        @intFromEnum(user), @tagName(tagOf(sema, user)), word,
-                    });
-                }
-                log.debug("flat cfg visitor missed ref: user={d} tag={s} word={d}", .{
-                    @intFromEnum(user), @tagName(tagOf(sema, user)), word,
-                });
+                flatCfgReportMissedRef(sema, user, alloc_inst, word);
+                if (first == null) first = .missed_ref;
+                fired.insert(.missed_ref);
             }
             continue;
         }
@@ -4489,7 +4507,13 @@ fn flatCfgMarkerReadsStayInRun(
         if (user == marker) continue;
         const refs = try flatCfgWalkUser(walker, user, .{ .find = marker });
         if (!refs.ok) return false;
-        if (!refs.found) continue;
+        if (!refs.found) {
+            if (flatCfgDataHoldsRef(sema, user, marker)) |word| {
+                flatCfgReportMissedRef(sema, user, marker, word);
+                return false;
+            }
+            continue;
+        }
         const user_seg = order_walk.seg_of.get(user) orelse return false;
         if (user_seg != run_seg) return false;
         // A read the loop carries back runs after a station even though it is written down in this
@@ -4585,7 +4609,13 @@ fn flatCfgBlockStaysOnStack(
         if (user == block_inst) continue;
         const refs = try flatCfgWalkUser(walker, user, .{ .find = block_inst });
         if (!refs.ok) return false;
-        if (!refs.found and !flatCfgBrNamesContainer(sema, user, block_inst)) continue;
+        if (!refs.found) {
+            if (flatCfgDataHoldsRef(sema, user, block_inst)) |word| {
+                flatCfgReportMissedRef(sema, user, block_inst, word);
+                return false;
+            }
+            if (!flatCfgBrNamesContainer(sema, user, block_inst)) continue;
+        }
         if (flatCfgStationRunsAfterUse(order_walk, user)) {
             log.debug("flat cfg carried: kind=container user={d} anchor={d}", .{
                 @intFromEnum(user), @intFromEnum(block_inst),
@@ -4661,9 +4691,12 @@ comptime {
 /// Cross-check for the visitor's table: the needle is the exact encoding of a reference
 /// (`Air.Inst.Ref.toRef`, bit 31 set), so a real reference always matches and a coincidence never
 /// does. A hit names the instruction whose reference the visitor does not enumerate, which is the one
-/// question a scan for a bare index cannot answer. It decides nothing; a debug build treats a hit as
-/// an internal invariant break (see the caller). The byte step, rather than a word step, keeps a
-/// reference inside a packed payload from slipping past.
+/// question a scan for a bare index cannot answer. Every caller treats a hit as an internal
+/// invariant break: it reports it and takes the conservative action for its own rule (keep the local
+/// in the frame, decline the body), so a hit never admits a tier. The byte step, rather than a word
+/// step, keeps a reference inside a packed payload from slipping past; the step is the alignment of
+/// a `Ref`, because a match stitched from the tail of one field and the head of the next is what a
+/// ReleaseFast-shaped body produced once.
 fn flatCfgDataHoldsRef(sema: *const Sema, user: Air.Inst.Index, target: Air.Inst.Index) ?u8 {
     const data = &sema.air_instructions.items(.data)[@intFromEnum(user)];
     const bytes = std.mem.asBytes(data);
@@ -4680,6 +4713,22 @@ fn flatCfgDataHoldsRef(sema: *const Sema, user: Air.Inst.Index, target: Air.Inst
         if (std.mem.eql(u8, bytes[offset..][0..needle.len], &needle)) return @intCast(offset);
     }
     return null;
+}
+
+/// Report a reference the operand walk did not enumerate. The walk's answer is what the promotion,
+/// liveness and spill rules decide on, so a hit is an internal invariant break: the caller takes its
+/// conservative action on the same hit, and this reports it. The level is `err` rather than `warn`
+/// because the compiler's own log level is `.err` in a ReleaseSmall build, where a warning is
+/// dropped; staying quiet about a break is the one outcome this family of checks exists to prevent.
+fn flatCfgReportMissedRef(
+    sema: *const Sema,
+    user: Air.Inst.Index,
+    target: Air.Inst.Index,
+    word: u8,
+) void {
+    log.err("flat cfg operand walk missed a reference: user={d} tag={s} target={d} word={d}", .{
+        @intFromEnum(user), @tagName(tagOf(sema, user)), @intFromEnum(target), word,
+    });
 }
 
 /// Assign labels by walking the survey in body id order. The emit-order assumption is the
@@ -4895,7 +4944,13 @@ fn flatCfgPlaceReads(
         }
         const found = try flatCfgWalkUser(&walker, user, .{ .find = def });
         if (!found.ok) return .find;
-        if (!found.found) continue;
+        if (!found.found) {
+            if (flatCfgDataHoldsRef(sema, user, def)) |word| {
+                flatCfgReportMissedRef(sema, user, def, word);
+                return .find;
+            }
+            continue;
+        }
         const load = try writer.appendLoad(Air.internedToRef(def_ty.toIntern()), slot_ptr.toRef());
         const entry = try use_loads.getOrPut(gpa, user);
         if (!entry.found_existing) entry.value_ptr.* = .empty;
@@ -6579,6 +6634,12 @@ fn flatCfgEmitPlan(
                     log.debug("flat cfg decline step=rewrite", .{});
                     return false;
                 }
+                // The walk replaced every reference it enumerated, so a reference still in place
+                // is one it did not see; the body cannot be laid down with it left behind.
+                if (flatCfgDataHoldsRef(sema, user, arg_inst)) |word| {
+                    flatCfgReportMissedRef(sema, user, arg_inst, word);
+                    return false;
+                }
             }
             var site_it = site_of.valueIterator();
             while (site_it.next()) |site| {
@@ -6632,6 +6693,10 @@ fn flatCfgEmitPlan(
                     log.debug("flat cfg decline step=alloc-rewrite", .{});
                     return false;
                 }
+                if (flatCfgDataHoldsRef(sema, user, alloc_inst)) |word| {
+                    flatCfgReportMissedRef(sema, user, alloc_inst, word);
+                    return false;
+                }
             }
         }
         // A return pointer only exists for a composite result, so a void body never carries
@@ -6659,6 +6724,10 @@ fn flatCfgEmitPlan(
                 });
                 if (!outcome.ok) {
                     log.debug("flat cfg decline step=ret-ptr-rewrite", .{});
+                    return false;
+                }
+                if (flatCfgDataHoldsRef(sema, user, ret_ptr_inst)) |word| {
+                    flatCfgReportMissedRef(sema, user, ret_ptr_inst, word);
                     return false;
                 }
             }
@@ -6712,7 +6781,13 @@ fn flatCfgEmitPlan(
                     log.debug("flat cfg decline step=spill-find", .{});
                     return false;
                 }
-                if (!found.found) continue;
+                if (!found.found) {
+                    if (flatCfgDataHoldsRef(sema, user, def)) |word| {
+                        flatCfgReportMissedRef(sema, user, def, word);
+                        return false;
+                    }
+                    continue;
+                }
                 const load = try writer.appendLoad(Air.internedToRef(def_ty.toIntern()), slot_ptr.toRef());
                 const entry = try use_loads.getOrPut(gpa, user);
                 if (!entry.found_existing) entry.value_ptr.* = .empty;
