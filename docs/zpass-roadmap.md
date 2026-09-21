@@ -596,3 +596,28 @@ B4 正是这条口径的风险面 ✓。
   矩阵 156/156 ✓、metrics Δ0 ✓（8072 / 1336 / 14105 / 4201 ✓）、零假阳性 ✓。
 * **边界 ✗**：两处 verify 家族无 target ⇒ 套不上 typed 护栏 ✓（后果 = 验证变弱 ✗，需“前置位图”那类手段 ✓）；
   扫描仍只看 8 字节 Data ✓ ⇒ `air_extra` 仍在护栏之外 ✓。
+
+### 17.17 平铺发射器的 tag 集合收成具名表 + 漂移钉子（2026-09-21 ✓，落地 `00e8ebdd` ✓）
+
+* **动机**：上游后端笔记 §5.1/§7 的中优先项 ✓ —— 我们“必须发射 / 不计入读”的 tag 知识散在四处 ✗
+  （`flatCfgContainerTag` ✓、`flatCfgRegisterValue` ✓、`flatCfgCountReads` 的 `dbg_var_*` 跳过 ✓、
+  `flatCfgPlaceReads` 的同款 + `br` 特判 ✓、`emitBody` 的两个调试臂 ✓）；上游把同向知识写成**具名表** ✓
+  （`Air.zig` 的 `mustLower` ✓）⇒ 收成表才好维护 ✓。
+* **落地**：五张表 ✓ —— `flat_cfg_container_tags` ✓、`flat_cfg_non_register_tags` ✓、
+  `flat_cfg_emitted_nothing_tags` ✓、`flat_cfg_no_read_tags` ✓、`flat_cfg_kept_void_tags` ✓ +
+  `flatCfgTagIn` ✓ + 四个命名谓词 ✓（`flatCfgContainerTag` ✓ / `flatCfgRegisterValue` ✓ /
+  `flatCfgEmitsNothing` ✓ / `flatCfgReadsNothing` ✓）；四处站点改为**查表** ✓，`emitBody` 的两臂各带
+  `std.debug.assert` ✓ 钉住“臂 ⊆ 表” ✓。
+* **构建期审计 ✓**：容器集与非寄存器集**不重叠** ✓；`no_read ⊆ emitted_nothing` ✓、
+  `emitted_nothing ⊆ non_register` ✓、`kept_void ⊆ non_register` ✓；集合内不重复 ✓ ⇒ 违反即
+  `@compileError` **点名 tag** ✓。**tag 漂移钉子 ✗**：`Air.Inst.Tag` 成员数 ≠ `flat_cfg_tag_count` ⇒
+  构建失败并打印**实际数目** ✓（上游 merge 加 tag ⇒ 先归类再进 ✓）。
+* **钉子实测会响 ✓**：注入重叠 ⇒ `flat cfg tag sets overlap on block` ✓；注入漏 `dbg_var_ptr` ⇒
+  `flat cfg tag set is missing dbg_var_ptr` ✓；撤净重建 ⇒ 指纹 `33bd85cb…` ✓ = 逐字节复原 ✓。
+  另：钉子**首跑即真命中** ✓ —— 字面量先写 223 ✗，真值 **222** ✓。
+* **行为中性 ✓**：`dbg_arg_inline` **故意不并入**“不计入读” ✗ —— 走查确实读到它 ✓ ⇒ 保留这次计数
+  = 投递规则的保守侧 ✓ ⇒ 本项为纯结构整理 ✓。验收：Debug 501/501 ✓、单测 60/60 ✓、
+  reject 49/49 + 八关 ✓（carried `marker=2 container=2 spill=104` ✓、`demote loop_carried=9` ✓ = Δ0 ✓）、
+  矩阵 156/156 ✓、metrics **Δ0** ✓（8072 / 1336 / 14105 / 4201 ✓）。
+* **边界 ✗**：`flatCfgAllocUseIsPlainAccess` 的 `dbg_var_*` 臂**未**并入 ✓ —— 它问的是“是否只做普通访问” ✗，
+  与“是否发射 / 是否读”不是同一个问题 ✓（强行并表 = 假共享 ✗）。
