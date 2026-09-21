@@ -1766,6 +1766,131 @@ fn Walker(comptime SemaPtr: type) type {
 }
 
 const RefWalker = Walker(*Sema);
+
+/// The `Air.Inst.Data` fields the operand reflection in `memberOperands` cannot reach, named as
+/// "member.field". The list exists to be reported by the build-time check below.
+const UnenumeratedFieldReport = struct {
+    items: [16][]const u8 = undefined,
+    len: usize = 0,
+
+    fn add(self: *UnenumeratedFieldReport, path: []const u8) void {
+        if (self.len >= self.items.len) return;
+        self.items[self.len] = path;
+        self.len += 1;
+    }
+};
+
+/// `Air.Inst.Index` fields name containers instead of operands, so `memberOperands` skips them on
+/// purpose. Each one is listed here with the code that reads it: a field the rules cannot reach is
+/// the same missed operand problem, and listing a new one is the moment to decide how it is read.
+const container_fields = [_]struct { member: []const u8, field: []const u8, reader: []const u8 }{
+    .{ .member = "br", .field = "block_inst", .reader = "flatCfgBrNamesContainer, assertEmitOrder" },
+    .{ .member = "repeat", .field = "loop_inst", .reader = "assertEmitOrder" },
+};
+
+fn fieldIsNamedContainer(comptime member: []const u8, comptime field: []const u8) bool {
+    inline for (container_fields) |named| {
+        if (comptime std.mem.eql(u8, named.member, member) and std.mem.eql(u8, named.field, field)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Whether `T` holds `Needle` anywhere inside it. The kind list is exhaustive on purpose: a kind
+/// this version does not know stops the build, where the decision belongs, instead of being walked
+/// past as "holds nothing".
+fn mentions(comptime T: type, comptime Needle: type) bool {
+    if (T == Needle) return true;
+    return switch (@typeInfo(T)) {
+        .@"struct" => |info| blk: {
+            inline for (info.fields) |field| {
+                if (mentions(field.type, Needle)) break :blk true;
+            }
+            break :blk false;
+        },
+        .@"union" => |info| blk: {
+            inline for (info.fields) |field| {
+                if (mentions(field.type, Needle)) break :blk true;
+            }
+            break :blk false;
+        },
+        .array => |info| mentions(info.child, Needle),
+        .vector => |info| mentions(info.child, Needle),
+        .optional => |info| mentions(info.child, Needle),
+        .pointer => |info| mentions(info.child, Needle),
+        .error_union => |info| mentions(info.error_set, Needle) or mentions(info.payload, Needle),
+        .int, .float, .bool, .void, .noreturn, .null, .undefined, .comptime_int, .comptime_float, .@"enum", .@"fn", .enum_literal, .error_set, .@"type", .@"opaque", .frame, .@"anyframe" => false,
+    };
+}
+
+/// Collect the fields of one `Air.Inst.Data` member that the operand walk cannot reach. The walk
+/// reaches a member that is a `Ref` itself and, for a member that is a struct, the fields whose
+/// type is exactly `Air.Inst.Ref`; everything else holding a reference is invisible to it, and the
+/// walk's answer is what the promotion and liveness rules decide on. A reference nested below a
+/// struct field is the case that would otherwise slip through silently: no rule would see the
+/// operand and the local would keep its stack tier across a suspension.
+fn collectUnenumerated(
+    comptime member: []const u8,
+    comptime Member: type,
+    report: *UnenumeratedFieldReport,
+) void {
+    if (Member == Air.Inst.Ref) return;
+    switch (@typeInfo(Member)) {
+        .@"struct" => |info| {
+            inline for (info.fields) |field| {
+                if (field.type == Air.Inst.Ref) continue;
+                const path = comptime std.fmt.comptimePrint("{s}.{s}", .{ member, field.name });
+                if (mentions(field.type, Air.Inst.Ref)) {
+                    report.add(path);
+                    continue;
+                }
+                if (field.type == Air.Inst.Index) {
+                    if (!fieldIsNamedContainer(member, field.name)) report.add(path);
+                    continue;
+                }
+                if (mentions(field.type, Air.Inst.Index)) report.add(path);
+            }
+        },
+        else => {
+            if (mentions(Member, Air.Inst.Ref) or mentions(Member, Air.Inst.Index)) {
+                report.add(comptime std.fmt.comptimePrint("{s}", .{member}));
+            }
+        },
+    }
+}
+
+comptime {
+    var report: UnenumeratedFieldReport = .{};
+    for (@typeInfo(Air.Inst.Data).@"union".fields) |member| {
+        collectUnenumerated(member.name, member.type, &report);
+    }
+    if (report.len != 0) {
+        @compileError("Air.Inst.Data field the operand walk cannot reach: " ++ report.items[0]);
+    }
+}
+
+test "the operand walk reaches every Air.Inst.Data field that holds a reference" {
+    const violations = comptime count: {
+        var report: UnenumeratedFieldReport = .{};
+        for (@typeInfo(Air.Inst.Data).@"union".fields) |member| {
+            collectUnenumerated(member.name, member.type, &report);
+        }
+        break :count report.len;
+    };
+    try std.testing.expectEqual(@as(usize, 0), violations);
+}
+
+test "the operand walk reports a reference nested below a struct field" {
+    const Nested = struct { inner: struct { operand: Air.Inst.Ref } };
+    const violations = comptime count: {
+        var report: UnenumeratedFieldReport = .{};
+        collectUnenumerated("nested", Nested, &report);
+        break :count report.len;
+    };
+    try std.testing.expectEqual(@as(usize, 1), violations);
+}
+
 // ==== Part 16: assert self-verification family ====
 /// Assertion kit: AIR snapshot + rollback (lowerLeaf/lowerCompositor
 /// restore the pre-lowering state on anything but success, leftover markers -> codegen
