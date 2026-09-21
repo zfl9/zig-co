@@ -4546,7 +4546,12 @@ fn flatCfgDataHoldsRef(sema: *const Sema, user: Air.Inst.Index, target: Air.Inst
     const needle: [4]u8 = @bitCast(@as(u32, @intFromEnum(target.toRef())));
     if (payload_len < needle.len) return null;
     var offset: usize = 0;
-    while (offset + needle.len <= payload_len) : (offset += 1) {
+    // Only the naturally aligned offsets can hold a `Ref`: every member of `Air.Inst.Data` is an
+    // ordinary struct or scalar, so a `Ref` field sits at a multiple of its own alignment, and no
+    // member is packed or declared `align(1)`. Scanning every byte offset would instead accept a
+    // match stitched from the tail of one field and the head of the next, which is what a loop with
+    // many locals produced once its AIR was built for ReleaseFast.
+    while (offset + needle.len <= payload_len) : (offset += @alignOf(Air.Inst.Ref)) {
         if (std.mem.eql(u8, bytes[offset..][0..needle.len], &needle)) return @intCast(offset);
     }
     return null;

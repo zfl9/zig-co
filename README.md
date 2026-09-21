@@ -8,20 +8,20 @@
 **不是** async/await，**不是**生成器：帧是 Sema 构建的普通 struct（comptime 可知大小），
 恢复点用**稠密序号 + `switch` 分发器**（不用 `indirectbr`/`blockaddress`），零 LLVM 版本耦合。
 
-## 现状（2026-09-19：phase-1 收官）
+## 现状（2026-09-21：phase-1 收官，出厂判据已在本机干净树复验）
 
 出厂判据 = spec 的 §5.1 第 7 条（**零拒绝 + Debug/ReleaseFast 行为一致**），已在当前树上成立：
 
 | 项 | 数字 |
 |---|---|
-| 正例语料 `tests/` | **498 / 498**（Debug 与 ReleaseFast 各跑一遍） |
-| 期望拒绝 `tests-reject/` | **49 / 49** + 七道结构门（注解、守卫覆盖、借用审计、ZIR 锁步、术语表锚点、投递阶梯、派发形状） |
+| 正例语料 `tests/` | **501 / 501**（Debug 与 ReleaseFast 各跑一遍） |
+| 期望拒绝 `tests-reject/` | **49 / 49** + 八道结构门（注解、守卫覆盖、借用审计、ZIR 锁步、术语表锚点、投递阶梯、派发形状、载体可达） |
 | 编译器源码单测 | **58 / 58**（`./work/run-unit.sh`，含上游自带用例） |
 | 生成器形状矩阵 `tests-gen/` | **156 / 156** |
 
 后端：**仅 LLVM**（自研机器码后端已移除，C 后端只用于 bootstrap）。尚未打 tag，发布口径待定（见台账）。
 
-**诚实边界**：零拒绝是**语料测得**的（498 正例 + 156 形状 + 一次真实程序 dogfood），**不是**对任意合法程序的证明；
+**诚实边界**：零拒绝是**语料测得**的（501 正例 + 156 形状 + 一次真实程序 dogfood），**不是**对任意合法程序的证明；
 语言本身有一份窄的**契约性拒绝清单**（`defer`/`errdefer` 内挂起、comptime 内标记、递归等），
 见 spec §5.2 与 `docs/z-guide.md`。
 
@@ -29,9 +29,9 @@
 
 ```sh
 ./work/build.sh              # 构建 stage3 编译器（自动全量/增量；首次需先按 docs/build-guide.md 备环境）
-./work/run-tests.sh          # 跑正例语料（498）
+./work/run-tests.sh          # 跑正例语料（501）
 ./work/run-tests.sh basic    # 按关键字跑单例
-./work/run-reject.sh         # 跑期望拒绝（49）+ 七道结构门
+./work/run-reject.sh         # 跑期望拒绝（49）+ 八道结构门
 ./work/run-unit.sh           # 跑编译器源码内的单测（58）
 ```
 
@@ -65,7 +65,7 @@
 |---|---|
 | `work/zig-src/` | fork 的 zig 0.15.2 源码树（stage3 产物在 `build/stage3/`） |
 | `work/` | 构建与运行入口（`build.sh` / `run-tests.sh` / `run-reject.sh` / `run-gen.sh` / `run-unit.sh` …） |
-| `tests*/` | 四类桶：正例语料 `tests/`（498，语义化命名）；`tests-reject/`（期望拒绝 49）；`tests-gen/`（生成器形状矩阵 156） |
+| `tests*/` | 四类桶：正例语料 `tests/`（501，语义化命名）；`tests-reject/`（期望拒绝 49）；`tests-gen/`（生成器形状矩阵 156） |
 | `tests-bug/`、`tests-probe/` | 分诊池（在账 bug 与临时探针）；**必须保持为空** |
 | `docs/` | 文档；**全部索引与权威层级见 `docs/README.md`** |
 | `ref/` | 研究材料：stage1 自研 async（`zig-0.10.1/`）、GCC coroutines、LLVM 原型、Rust 协程布局、zig 考古 |

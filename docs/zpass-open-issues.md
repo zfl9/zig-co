@@ -1032,6 +1032,26 @@ by-ref 消费点先撞上错误类型——所以本修把 3 例从 crash 变为
 
 **仍开着** ✗：显式第 4 参（路线图 **A6** ✓）；头/帧字段**初值审计**（含子帧 `pc` 疑点 ✓，同上档 §3 ✓）。
 
+### B8 **已修**（2026-09-21 发现并落地 ✓，公司机器 ✓）：typed 交叉断言在 ReleaseFast 形状下**假警报** ✗
+
+* **现象** ✓：`ZIG_CO_ZFLAGS=-OReleaseFast ./work/run-tests.sh` ⇒ `stress-bigframe-manylocals` **编译器 panic** ✗
+  （`flat cfg visitor missed ref: user=… tag=alloc word=…` ✓，断言在 `flatCfgAllocStaysOnStack` ✓）；
+  而 **Debug 模式 501/501 全绿** ✓ ⇒ 是 AIR 形状差异暴露的 ✓（不是修法的错 ✗）。
+* **根因 ✓**（诊断打印实测 ✓）：`flatCfgDataHoldsRef` 逐**字节**扫前 8 字节 ✗ ⇒ 针 `toRef(idx)`（`0x80000000|idx` ✓）
+  会由**两个字段拼接**而成 ✗：实测 `alloc` 的 `ty_pl` = `{ty: Ref, payload: u32}` ✓，字节 `e5 08 00 00 80 f7 51 37` ✓
+  只有**偏移 1** 处凑成针 ✗，**对齐偏移 0/4 都不是** ✓ ⇒ 不是 walker 漏槽 ✗，是扫描自己造的巧合 ✗。
+* **修复 ✓**：扫描步长改 `@alignOf(Air.Inst.Ref)` ✓（只扫自然对齐偏移 ✓）—— 依据：`Air.Inst.Data` 成员全是普通
+  struct/标量 ✓、无 packed / `align(1)` ✓（已 grep 核实 ✓）⇒ `Ref` 字段必然对齐 ✓，错位命中只可能来自拼接 ✗。
+  **行为中性 ✓**：该函数只喂给守卫 ✓（panic/log ✓）、不参与决策 ✓。
+* **验收 ✓**（干净树 ✓）：ReleaseFast **501/501** ✓（单例先验 ✓）、Debug **501/501** ✓、单测 **58/58** ✓、
+  reject **49/49** ✓ + 八关 ✓、矩阵 **156/156** ✓。
+* **两处如实记 ✗**：① 该 panic 的**参数字串会被 panic-in-panic 吞掉** ✗（`Panicked while dumping inner panic stack` ✓），
+  且 harness 日志会截掉 panic 之前的输出 ✗ ⇒ 守卫的“响亮”目前打折 ✗（本次靠写文件才拿到现场 ✓）；
+  ② 该守卫在 **Debug 编译的编译器**里 panic ✓，但在 **ReleaseFast 编译的编译器**里只 `log.debug` ✗
+  ⇒ 真漏槽时是**静默错决策** ✗ —— 可选加固 = 命中即**降级进帧** ✓（保守方向 ✓；会改决策语义 ⇒ 需拍板 ✗）。
+* **教训 ✓**：`-OReleaseFast` 会改变 **AIR 形状** ✓ ⇒ 形状敏感的断言（尤其“遍历/扫描类” ✓）**必须**在 ReleaseFast 下也跑一次 ✓ ——
+  这正是 `conventions.md` §2 的那条例外 ✓，本轮它真的抓到了东西 ✓。
+
 ## 2. 编译预算与判定（harness 语义）
 
 ### H1 已消解：预算不再是判定旋钮
