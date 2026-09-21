@@ -528,3 +528,28 @@ B4 正是这条口径的风险面 ✓。
   （`alloc=6` 被错误留栈 ✓，旧拦它的是 `dbg_stmt` 行号**巧合** ✓）⇒ **顺序反转** ✓：先加 diagnostic typed 检查
   （`Air.Inst.Ref.toRef(idx)` ✓）定位“漏引用 / 漏规则” ✓，补真规则 + 加钉子 ✓，**然后**才退役 ✓。
   交接档 = `docs/sessions/2026-09-20-backstop-retirement-handoff.md` ✓；census **§9** ✓ 已更正 §8 的“纯成本”结论 ✗。
+
+### 17.14 环携带判据落地 + 载体可达门（2026-09-21 ✓）
+
+* **§17.13 的顺序反转已由方案 B 承接并收口 ✓**（家里机器 `7e07d079` ✓、`12d7ad90` ✓；公司机复验 501/501 ✓）：
+  真缺陷 = `seg_of` 是**线性位置** ✗ ⇒ 环体第 2 次进入与第 1 次同段 ⇒ `later_segment` 对**环回携带**失明 ✗
+  （`net-poll-multi` 的 `stage` 原本只靠 `dbg_stmt` 行号**巧合**托住 ✗）。
+  修法 = 判据**增补不取代** ✓（线性段 ∨ 环携带 ✓ ⇒ 严格更强 ✓）+ 同体更早定值屏障 ✓；
+  删兜底因此**全绿且帧字节变小** ✓（组和 12.0→11.8 ✓、`locals` 4.0→3.8 ✓）。
+* **保留 typed 交叉断言** ✓（不上生产 ✓）：`flatCfgDataHoldsRef` 用**精确编码针** `Air.Inst.Ref.toRef(idx)` ✓
+  （`0x80000000 | idx` ✓）写回兜底位 ✓ ⇒ Debug 命中即 `panic` ✓、语料 **0 误报** ✓
+  （它回答的是“walker 漏引用” ✗ 这一**另一个问题** ✓，与“决策兜底”分开 ✓）。
+* **新门（第七关）** ✓：`work/tools/check-carrier-reach.py` ✓ 挂进 `work/run-reject.sh` ✓ —— 断
+  `kind=marker|container|spill` 与 `reason=loop_carried` **各自非零** ✓（判据悄悄不可达时，帧变大而已 ✗、其余全绿 ✗
+  ⇒ 只有跑一遍看得见 ✓；阶梯门读的是用例自印 stdout ✗，读不到 pass 日志 ✗）。
+  三钉子 = `marker-slot-loop-carried` ✓ / `while-let-loop-suspend` ✓ / `control-loop-continue-label` ✓。
+  **双向实测** ✓：绿 = `marker=2 container=2 spill=104` ✓、`loop_carried=9` ✓；注入（判据恒 false ✓）
+  ⇒ rc=1 且**点名** `no hit for marker, spill, demote:loop_carried` ✓。
+  副产物 ✓：该判据**承重** ✓ —— 注入版 `marker-slot-loop-carried` 运行期真失败 ✗（`error.YieldBoundWant3` ✓）；
+  且 container 判据**独立**于它 ✓（仍 =2 ✓）。详见 `docs/sessions/2026-09-21-next-arc-plan.md` §1 ✓。
+* **见证状态（如实 ✗）**：alloc ✓ 与 marker ✓ 有注入见证 ✓；container ✓ 可达（第二票 ✓）；
+  **溢出/环携带 = 已达但无见证** ✗ ⇒ 下一棒 = 计划档 §3 ✓（形状：环携带读是**唯一用途** ✓，两站同关注入 ⇒ 必须红 ✗）。
+* **⚠️ 挂起（跨机口径 ✓）**：家里机器记录的树指纹 `7ea366bf…` 与**已提交源码不符** ✗ —— 内容戳 =
+  `src/lib/std/build.zig` 下全部 `.zig` 的**纯内容**哈希 ✓；本机从 **git 对象**复算 `694dafc4` = `8f77bf63…` ✓，
+  且弧线内**无提交**匹配 `7ea366bf…` ✗ ⇒ 那边工作树里有**不进 git 的东西** ✗
+  （最可能 = `work/zig-src/` 下被 gitignore 的 `.zig` ✓，故 `git status` 仍 CLEAN ✓）。核对脚本见计划档 §5 ✓。

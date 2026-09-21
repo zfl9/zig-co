@@ -52,4 +52,10 @@ python3 "$SCRIPT_DIR/tools/check-delivery-ladder.py" || status=1
 # exactly what LLVM refuses to inline (see work/tools/check-dispatch-shape.py). Nothing else notices:
 # the program still runs and the frames still report the same bytes, so only the IR says it.
 python3 "$SCRIPT_DIR/tools/check-dispatch-shape.py" || status=1
+# Loop-carried reachability check: the spill set, the marker slot and the alloc demotion each keep a
+# value alive through a loop's back edge, and each is silent when it stops firing -- the frame grows
+# and every case still passes, which is how the hole they close went unnoticed. The existing ladder
+# gate cannot cover this: it reads the cases' own stdout, and these rules only report in the pass log
+# (work/tools/check-carrier-reach.py).
+python3 "$SCRIPT_DIR/tools/check-carrier-reach.py" || status=1
 exit $status

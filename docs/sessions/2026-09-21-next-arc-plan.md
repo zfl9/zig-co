@@ -15,7 +15,7 @@
   本机文件集合 712 = git 跟踪 712 ✓ ⇒ 远端 `work/zig-src/` 可能有一个**被 gitignore 的 `.zig`** ✓ 或 EOL 差异 ✓。
   核对脚本见 §5 ✓。**不阻塞本机继续** ✓（本机已提交代码全绿 ✓）。
 
-## 1. 任务 A：载体可达门 `check-carrier-reach.py` ✓
+## 1. 任务 A：载体可达门 `check-carrier-reach.py` ✅ 已完成（2026-09-21 ✓）
 
 **问题** ✓：某条判据可能**悄悄变成不可达** ✗（重构/改名后恒 false）而所有水线仍绿 ✗。现有阶梯门只读**测试自印 stdout**
 ✗（`work/tools/check-delivery-ladder.py` ✓），**读不到 pass 日志** ✗ ⇒ 需新机制 ✓。
@@ -36,6 +36,22 @@
 * 验收 ✓：门**绿** ✓；**注入验证门确实会红** ✗（临时让 `flatCfgUseIsLoopCarried` 恒 false ✓ 或去掉 `kind=` 日志点 ✓）
   ⇒ 用完回退 + 重建 + 指纹回到 `8f77bf63…` ✓。
 * 纪律 ✓：用例表每条写**理由注释** ✓（为何它能代表该 kind ✓）；只编 4–6 个用例 ✓（秒级 ✓，**不得**依赖全量跑 ✗）。
+
+### A-实测 ✓（2026-09-21 ✓，公司机器 ✓）
+
+* **绿** ✓（已挂进 `work/run-reject.sh` ✓，`check-dispatch-shape.py` 之后 ✓）：门输出
+  `carried: marker=2 container=2 spill=104` ✓、`demote: loop_carried=9` ✓；逐用例
+  `marker-slot-loop-carried` marker=2 ✓、`while-let-loop-suspend` container=1 spill=35 ✓、
+  `control-loop-continue-label` container=1 spill=69 ✓；全量 reject **49/49 + 七关** ✓。
+* **注入 ⇒ 必红** ✗：临时让 `flatCfgUseIsLoopCarried` **恒 false** ✓（一行 ✓）⇒ 重建 `1df026a3…` ✓  ⇒ 门 **rc=1** ✓，
+  且**点名** ✓：`carried: marker=0 container=2 spill=0` ✓ + `demote: later_segment=8` ✓ ⇒
+  `loop-carried criterion unreachable: no hit for marker, spill, demote:loop_carried` ✓。
+* **门的设计据此定型** ✓：矩阵失败时**仍解析普查** ✓ —— 否则只知道“钉子红了” ✗，不知道**哪条规则死了** ✗；
+  两类问题**一并列出** ✓（实现见工具的 `run_pins` 注释 ✓）。
+* **顺带实证（A 的副产物 ✓）**：判据关掉后 `tests/marker-slot-loop-carried.zig` **运行期真失败** ✗
+  （`error.YieldBoundWant3` ✓）⇒ 该判据**是承重的** ✓，不是纯优化 ✓；同时 **container 判据独立于它** ✓（仍 =2 ✓）。
+* **回退 ✓**：`git checkout -- work/zig-src/src/z_lower.zig` ✓ ⇒ 重建指纹**回到 `8f77bf63…`** ✓
+  （二进制 mtime 09:55 ✓ = 与注入前逐字节一致 ✓ = 复原的机器证明 ✓）。
 
 ## 2. 任务 B：移植清单补本轮面 ✓
 
