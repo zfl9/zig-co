@@ -161,3 +161,56 @@
 | 中 | 把"必须发射 / 不计入读"的 tag 集合收成**具名表** ✓ | `Air.zig` `mustLower` ✓ |
 | 中 | 把"槽不得被当作 alloc 复用"等分类不变量做成**响亮断言** ✓ | `freeLocal` 的 assert ✓ |
 | 低（将来） | **同段内逐边死亡**的精细复用 ✓ + 按 `(类型, 对齐)` 键复用槽 ✓；纯值无人引用则不发射 ✓ | 逐边 death ✓ / `(ctype,alignas)` 空闲表 ✓ |
+
+---
+
+## 8. AIR 的名字与 C 后端的命名（2026-09-21 补）
+
+### 8.1 AIR 只有编号 ✓，且打印区分两种编码 ✓
+
+* `Air.Inst.Index = enum(u32)` ✓ = **指令槽位号** ✓；`Air.Inst.Ref = enum(u32)` ✓ = **引用编码** ✓
+  （interned 的类型/常量是低段的**具名**成员 ✓，如 `u0_type` ✓ / `i32_type` ✓）。
+* `Index.unwrap()`（`Air.zig`）✓：`bit31 == 0` ⇒ `.ref = 1<<31 | low` ✓、`bit31 == 1` ⇒ `.target = low` ✓。
+* `Index.format`（`Air.zig`）✓：`%` +（`bit31` 为 1 时多一个 **`t`**）+ 低 31 位十进制 ✓
+  ⇒ **`%12` = 引用** ✓、**`%t12` = 目标（容器：block/loop 等）** ✓。
+  ⇒ **AIR 自己的打印把"引用 vs 目标"显式分开** ✓ —— 与我们 walker 里 `toIndex()` / `toIndexAllowNone()`
+  的 `>>31` 判定 ✓ 是同一约定 ✓ ⇒ 那套判定**不是本仓私货** ✓。
+* AIR 是 **SSA-ish**：每条指令只定义一次 ✓；但**局部变量走内存**（`alloc`/`load`/`store` ✓）
+  ⇒ 在 AIR 里"变量"是**一段内存** ✓，不是名字 ✓。
+* AIR dump 带 liveness 注解 ✓：`Air/print.zig:104` 的 `writeInst` 打印 `{f}{c}= {tag}(` ✓，
+  `{c}` = **`!` 表示"无人引用"** ✓、空格表示在用 ✓ ⇒ 可读性靠**注解** ✓，不靠名字 ✓。
+* **源码变量名不在指令名里** ✓：由独立指令承载 ✓（`dbg_var_ptr` / `dbg_var_val` / `dbg_arg_inline` ✓，
+  `Air.zig:479-483` ✓），并与 `store` 同组归入"必须降"的一类 ✓（`Air.zig:1754-1761` ✓）。
+* **未核实 ✗**：interned 引用（类型/常量）在 AIR dump 里的确切渲染形状（按类型名/常量值 ✓ 还是也带编号 ✗）
+  —— 本轮未逐字确认 ✓，现场 `--verbose-air` 看一眼即可 ✓；**故不写死** ✗。
+
+### 8.2 C 后端的三套名字 ✓（`codegen/c.zig`）
+
+| 对象 | 名字 | 证据 |
+|---|---|---|
+| 临时槽 | **`t{d}`** ✓ | `writeCValue`：`.new_local, .local => \|i\| w.print("t{d}", ...)` ✓ |
+| 槽的地址 | **`&t{d}`** ✓ | `.local_ref => "&t{d}"` ✓（解引用 `(*t{d})` ✓） |
+| 参数 | **`a{d}`** ✓ | 打印 `:527` / `:3002` ✓；**声明** `w.print("{f}a{d}", .{trailing, param_index})` `:2671` ✓ |
+| 切片参数 | `a{i}.array` ✓ | `.arg_array => .{ .identifier = "array" }` ✓ |
+| 块标签 | **`zig_block_{d}:;`** ✓ | `lowerBlock` `:5005` ✓（`noreturn` 块不出标签 ✓） |
+| 类型名 | 类型池内唯一（`CType.Pool.String` ✓） | 同一套转义渲染 ✓（`fmtCTypePoolString` ✓） |
+| 函数/全局 | decl 名（`.nav` / `.nav_ref` ✓） | `CValue` ✓ |
+
+* **关键 ✗**：`t{d}` 里的 `d` 是 **`f.locals` 的槽位序号** ✓，**不是 AIR 下标** ✓ —— 槽**会复用** ✓
+  （`free_locals_map` 按 `(ctype, alignas)` ✓、`die`/`freeLocal` ✓）⇒ 同一个 `t3` 在不同语句处代表
+  **不同的 AIR 值** ✓ ⇒ 调试映射只能靠**日志外化** ✓（`log.debug("%{d}: freeing t{d}")` ✓、`"allocating t{d}"` ✓）。
+* **标识符消毒** ✓（`formatIdentOptions` ✓）：保留 `[A-Za-z_]` ✓；`.`→`_` ✓；首位数字与其它字符 → `_xx`
+  十六进制 ✓；**保留字/危险名加 `zig_e_` 前缀** ✓（`isReservedIdent` ✓：C 的 `_`+大写/`_` ✓、关键字表 ✓、
+  `windows.h` 的 `max`/`min`/`DUMMYSTRUCTNAME*` ✓）。
+* **源码变量名 ✗**：C 后端**不给局部变量起源码名** ✓（`CValue` 无这种变体 ✓；`alloc` 拿到的是 `&t{d}` ✓；
+  `dbg_var_*` 在 `c.zig` 里**只出现 1 次** ✓）⇒ 生成的 C 是**结构性命名** ✓。
+
+### 8.3 对 z_lower 的四条结论 ✓
+
+1. **`%tN` 证明"引用 vs 目标"是上游一等区分** ✓ ⇒ 我们对 `bit31` 的处理可作依据写进文档 ✓。
+2. **"名字层与值层分离"是必然** ✓（一个 `t3` 先后承载多个 AIR 值 ✓）⇒ 我们对应物 = 帧槽偏移 /
+   站点序号 / body id ✓ ⇒ 可观测性只能靠**映射日志/census** ✓（已有 ✓）。
+3. **可借（成本极低）** ✓：AIR dump 把"无人引用"用 **`!`** 直接标在指令上 ✓ ⇒ 我们的
+   `--debug-log z_lower` 行也可标注"该槽/站点是否被读" ✓。
+4. **将来做槽复用的纪律** ✓：复用键 = **`(类型, 对齐)`** ✓ + **值死才回收** ✓（`freeLocal` ✓、逐边 `deaths` ✓）
+   ⇒ 与 §7 低优先项一致 ✓，否则就是新的错位来源 ✗。
