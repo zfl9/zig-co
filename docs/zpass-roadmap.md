@@ -563,3 +563,21 @@ B4 正是这条口径的风险面 ✓。
   `src/lib/std/build.zig` 下全部 `.zig` 的**纯内容**哈希 ✓；本机从 **git 对象**复算 `694dafc4` = `8f77bf63…` ✓，
   且弧线内**无提交**匹配 `7ea366bf…` ✗ ⇒ 那边工作树里有**不进 git 的东西** ✗
   （最可能 = `work/zig-src/` 下被 gitignore 的 `.zig` ✓，故 `git status` 仍 CLEAN ✓）。核对脚本见计划档 §5 ✓。
+
+### 17.15 操作数走查表 × `Air.Inst.Data` 构建期锁步（2026-09-21 ✓，落地 `0db41d54` ✓）
+
+* **动机**：类 B「静默漏读」（walker 自以为知道 ✗）此前只有 alloc 路径有 typed 交叉检查 ✓
+  （`flatCfgDataHoldsRef` 仅 `:4291` 一处 ✓）；通道 = `memberOperands` 只认“恰好 `Air.Inst.Ref`”
+  的**直接**字段 ✓ ⇒ 上游把 Ref 放进聚合（`[2]Ref` / 嵌套 struct ✗）即**无人可见** ✗，
+  且留栈/槽级/溢出四类决策都会跟着做错 ✗。
+* **门 ✓**：comptime 枚举 `Data` 全字段 ✓ —— 含 Ref 却非恰好 `Ref` ⇒ `@compileError` ✓；
+  `Index` 字段须在具名容器清单里（附读者 ✓）。**双向实测 ✓**：真 `Data` 绿 ✓；注入嵌套 Ref ⇒
+  以 `… cannot reach: nested.inner` 点名而红 ✗ ✓；回退后重建指纹 `d2fea655…` ✓ = 逐字节复原 ✓。
+* **验收**：单测 60/60 ✓、Debug 501/501 ✓、ReleaseFast 501/501 ✓、reject 49/49 + 八关 ✓、
+  矩阵 156/156 ✓、metrics Δ0 ✓（8072 / 14105 / 4201 ✓）。纯编译期 ✓，行为中性 ✓。
+* **边界 ✗**：语料全绿 ≠ walker 表完整 ✓（旧守卫只在 alloc 目标的 `!refs.found` 分支跑 ✓、只看 8 字节
+  Data ✓ ⇒ `air_extra` 不可见 ✗）；未覆盖 = tag→成员映射写错 ✗、layer-2 `extra` 偏移错 ✗
+  ⇒ 建议后续工具 = 测试级差分（对上游 `Air/Liveness.zig` / `Air/print.zig` 的操作数枚举 ✓）。
+* **评估结论 ✓**：(a) typed 检查补进 marker/container/spill ✗、(b) 集中式位图 ✗ —— 本轮不做 ✓；
+  将来若要运行期保险，只加 marker/container（进帧 ✓，只花帧字节 ✓），不加 spill ✗
+  （`decline` ⇒ 可能变编译拒绝 ✗，而 `ok=false` 那档它本来就已经 decline ✓）。

@@ -1052,6 +1052,39 @@ by-ref 消费点先撞上错误类型——所以本修把 3 例从 crash 变为
 * **教训 ✓**：`-OReleaseFast` 会改变 **AIR 形状** ✓ ⇒ 形状敏感的断言（尤其“遍历/扫描类” ✓）**必须**在 ReleaseFast 下也跑一次 ✓ ——
   这正是 `conventions.md` §2 的那条例外 ✓，本轮它真的抓到了东西 ✓。
 
+### 操作数走查表 × `Air.Inst.Data` 的构建期锁步（2026-09-21 ✓，落地 `0db41d54` ✓）
+
+* **动因 ✓**（本轮核实的四路 × 两类矩阵 ✓）：**类 A「未分类」**（walker 自知 `ok=false` ✓）四路全安全 ✓
+  （alloc ⇒ `.visitor` 降级进帧 ✓；marker/container ⇒ `return false` 进帧 ✓；spill 两处 ⇒ `decline` ✓）；
+  **类 B「静默漏读」**（walker 自以为知道 ✗）此前**只有 alloc 路径**挂了 typed 交叉检查 ✓
+  （`flatCfgDataHoldsRef` 全库仅 `:4291` 一处调用 ✓）。类 B 的通道 = `memberOperands` 只认“**恰好**
+  `Air.Inst.Ref`”的**直接**字段 ✓（`:1444` `if (field.type != Air.Inst.Ref) continue;` ✓）⇒ 上游若把
+  Ref 放进聚合（`[2]Ref` / 嵌套 struct ✗），走查看不见 ✗ ⇒ 留栈/槽级/溢出四类决策**都会**做错 ✗
+  且**毫无报警** ✗。
+* **做法 ✓**（`z_lower.zig` Part 15 末 ✓）：comptime 枚举 `Air.Inst.Data` 成员 × 字段 ✓ —— ①字段“深处
+  含 Ref”却不是恰好 `Air.Inst.Ref` ⇒ `@compileError` ✓；②`Air.Inst.Index` 字段必须列在**具名容器
+  清单**里（`br.block_inst` ✓ → `flatCfgBrNamesContainer` / `assertEmitOrder` ✓；`repeat.loop_inst` ✓ →
+  `assertEmitOrder` ✓）⇒ 新增即红 ✓ —— 列它的时候就是决定“规则怎么读到它”的时候 ✓。
+* **双向实测 ✓**：真 `Data` ⇒ 构建绿 ✓；注入合成成员
+  `union { nested: struct { inner: struct { operand: Air.Inst.Ref } } }` ⇒ 构建以
+  `Air.Inst.Data field the operand walk cannot reach: nested.inner` **精确点名而红** ✗ ✓；
+  **回退后重建指纹 `d2fea655…` ✓ = 与落地版逐字节一致 ✓**。
+  另记 ✗：第一版注入少了一层（`union { nested: struct { operand: Ref } }` ✓）⇒ **不报** ✓ —— 这不是门的
+  错 ✗，而是**正确语义** ✓（struct 成员的**直接** `Ref` 字段本就是操作数 ✓）；两版合起来正好双向钉住语义 ✓。
+* **验收 ✓**（干净树 ✓）：单测 **60/60** ✓（一条钉“真 `Data` 零违规” ✓、一条钉“嵌套 Ref 会被报出” ✓）、
+  Debug **501/501** ✓、ReleaseFast **501/501** ✓、reject **49/49 + 八关** ✓、矩阵 **156/156** ✓；
+  metrics **Δ0** ✓（`frame_bytes` 8072 ✓ / `actor_insts` 14105 ✓ / `actor_blocks` 4201 ✓）—— 纯编译期 ✓，行为中性 ✓。
+* **诚实边界 ✗**：**现语料全绿不构成“walker 表完整”的证明** ✗ —— ①旧的 typed 守卫只在 **alloc 目标**的
+  `!refs.found` 分支跑 ✓ ⇒ 与 alloc 无关的 marker/container 漏读在语料上**观测不到** ✗；②它只看
+  **8 字节 Data 载荷** ✓ ⇒ `air_extra` 里的 ref **不可见** ✗（本次构建期检查同样到不了 extra ✗）。
+  未覆盖通道 = ①**tag→成员映射写错** ✗、②**layer-2 `extra` 偏移错** ✗ ⇒ 建议工具 = **测试级差分** ✓
+  （拿上游自己的操作数枚举 `src/Air/Liveness.zig` / `src/Air/print.zig` 当独立第二意见 ✓，零运行期成本 ✓，
+  也不把未核实的布局接进决策 ✓）。
+* **加固评估（用户 2026-09-21 询问后的结论 ✓）**：原提的 (a)「typed 检查补进 marker/container/spill」✗ 与
+  (b)「集中式前置位图」✗ **本轮都不做** ✗：(b) 是为一条罕见路径造机器 ✗；若将来仍要在**已发布编译器**
+  里留运行期保险 ✓，只加 **marker/container** 两处（保守动作 = 进帧 ✓，只花帧字节 ✓），**不加 spill** ✗
+  （它的保守动作是 `decline` ✗ ⇒ 可能变成编译拒绝 ✗，而 `ok=false` 那档它本来就已经 decline ✓）。
+
 ## 2. 编译预算与判定（harness 语义）
 
 ### H1 已消解：预算不再是判定旋钮

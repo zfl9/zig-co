@@ -16,7 +16,7 @@
 |---|---|
 | 正例语料 `tests/` | **501 / 501**（Debug 与 ReleaseFast 各跑一遍） |
 | 期望拒绝 `tests-reject/` | **49 / 49** + 八道结构门（注解、守卫覆盖、借用审计、ZIR 锁步、术语表锚点、投递阶梯、派发形状、载体可达） |
-| 编译器源码单测 | **58 / 58**（`./work/run-unit.sh`，含上游自带用例） |
+| 编译器源码单测 | **60 / 60**（`./work/run-unit.sh`，含上游自带用例） |
 | 生成器形状矩阵 `tests-gen/` | **156 / 156** |
 
 后端：**仅 LLVM**（自研机器码后端已移除，C 后端只用于 bootstrap）。尚未打 tag，发布口径待定（见台账）。
@@ -32,7 +32,7 @@
 ./work/run-tests.sh          # 跑正例语料（501）
 ./work/run-tests.sh basic    # 按关键字跑单例
 ./work/run-reject.sh         # 跑期望拒绝（49）+ 八道结构门
-./work/run-unit.sh           # 跑编译器源码内的单测（58）
+./work/run-unit.sh           # 跑编译器源码内的单测（60）
 ```
 
 环境搭建见 `docs/build-guide.md`；**怎么写 z 代码**见 `docs/z-guide.md`（含全部会被拒绝的形状与钉子）。
