@@ -621,3 +621,24 @@ B4 正是这条口径的风险面 ✓。
   矩阵 156/156 ✓、metrics **Δ0** ✓（8072 / 1336 / 14105 / 4201 ✓）。
 * **边界 ✗**：`flatCfgAllocUseIsPlainAccess` 的 `dbg_var_*` 臂**未**并入 ✓ —— 它问的是“是否只做普通访问” ✗，
   与“是否发射 / 是否读”不是同一个问题 ✓（强行并表 = 假共享 ✗）。
+
+### 17.18 前置位图：两处 `verify` 家族补上走查漏读的覆盖（2026-09-21 ✓，落地 `62c2d6d7` ✓）
+
+* **缺口 ✗**：`assertEmitOrder`（zassert 家族 ✓，`z_lower.zig:2064` ✓）与 `flatCfgVerifyBody`（emit-verify ✓，
+  `:5873` ✓）都不带 target ✗ ⇒ typed 护栏（`flatCfgDataHoldsRef` ✓）套不上 ✓ ⇒ 走查漏读会让**验证变弱** ✗
+  （不是直接决策 ✗）—— 该漏读可能穿过后端才现形 ✗。
+* **落地 ✓**：`flatCfgScanUnreportedRefs` ✓（每函数一次 ✓、只读 ✓）：逐指令扫 **Data 载荷的自然对齐字** ✓
+  （步长 `@alignOf(Air.Inst.Ref)` ✓），用 **Air 自己的 ref 解码**（`toIndexAllowNone` ✓）取候选 ✓
+  （⇒ interned 类型/常量自动出局 ✓、裸整数不误命中 ✓），再以 `.find` 问走查 ✓：`ok ∧ !found` ⇒ 置位 ✓ +
+  `flatCfgReportMissedRef` ✓。位图落在 **`FlatPlan.unreported_ref`** ✓（与 `FlatOrderWalk` 同级 ✓、
+  生命周期随该次 lowering ✓）；两处 verify 站点**查位图** ✓ ⇒ 置位即 `decline` ✓（响亮 ✗）。
+* **行为 ✓**：语料内 `missed a reference` = **0 次** ✓ ⇒ 零假阳性 ✓、零多余 decline ✓（真态 Δ0 ✓）。
+* **注入双向 ✓**：`@memset(marked, true)`（位图恒置位 ✗）⇒ **`pass=4 reject=497 compiled=0 runfail=0 crash=0`** ✓
+  —— 与护栏注入基线**逐项相同** ✓；decline 日志 621 行 ✓（`flat cfg decline step=emit-verify-missed-ref` ✓）
+  ⇒ 条条带日志 ✓；`zassert` 侧 0 行 ✓（leaf/compositor 路径先 decline ✓，两家族覆盖不同路径 ✓）；
+  撤净重建 ⇒ 指纹 `7f208e93…` ✓ = 逐字节复原 ✓。
+* **验收 ✓**：Debug **501/501** ✓（带 `--debug-log z_lower` ✓）、ReleaseFast **501/501** ✓、单测 **60/60** ✓、
+  reject **49/49 + 八关** ✓（carried `marker=2 container=2 spill=104` ✓、`demote loop_carried=9` ✓ = Δ0 ✓）、
+  矩阵 **156/156** ✓、metrics **Δ0** ✓（8072 / 1336 / 14105 / 4201 ✓）。
+* **边界 ✗**：扫描只看 8 字节 Data ✓ ⇒ `air_extra`（extra-array 引用的家 ✓）仍在位图之外 ✓ ——
+  那是计划 ②（独立重算再比对 ✓）的辖区 ✓。

@@ -22,6 +22,10 @@
 
 ## 1. ① (b) 前置位图：覆盖两处 `verify` 家族
 
+> **已落地 ✓（2026-09-21 ✓，`62c2d6d7` ✓）**：`flatCfgScanUnreportedRefs` ✓ + `FlatPlan.unreported_ref` ✓；
+> 两站点查位图 ⇒ 置位即 decline ✓；语料 `missed a reference` = **0** ✓；恒置位注入 = `pass=4 / reject=497` ✓；
+> 详见 `docs/zpass-roadmap.md` §17.18 ✓。
+
 ### 1.1 为什么需要
 
 两处 `verify` 站点**没有 target** ⇒ `flatCfgDataHoldsRef`（签名 `(sema, user, target)` ✓）套不上 ✓：
