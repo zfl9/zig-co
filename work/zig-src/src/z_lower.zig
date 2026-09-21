@@ -786,6 +786,48 @@ const FrameLayout = struct {
         return self.child_start;
     }
 
+    /// The recorded group boundaries have to describe the slots that were actually appended: the
+    /// starts are monotone in rank order, a present group owns at least one slot, an absent one
+    /// leaves its start unset, and `param_count` counts exactly the param slots that follow the pc
+    /// slot. Every frame field index the body reads is derived from these numbers, and the
+    /// frame-byte census slices the slot list by them, so a boundary that disagrees with the list
+    /// is a silent mis-offset rather than a visible failure.
+    fn audit(self: *const FrameLayout) void {
+        const len: u32 = @intCast(self.types.items.len);
+        const after_params = self.pc_end + self.param_count;
+        std.debug.assert(after_params <= len);
+        // The pc slot is field zero and the param slots follow it, so the locals start where the
+        // params end; an empty group keeps its start unset and reports a zero width instead.
+        if (self.has_locals) {
+            std.debug.assert(self.local_start == after_params);
+            std.debug.assert(self.local_start < len);
+        } else {
+            std.debug.assert(self.local_start == 0);
+        }
+        // Spills follow the locals, and a present group is never empty.
+        if (self.has_spills) {
+            std.debug.assert(self.spill_start >= after_params);
+            std.debug.assert(self.spill_start < len);
+            std.debug.assert(self.spill_start > self.local_start);
+        } else {
+            std.debug.assert(self.spill_start == 0);
+        }
+        // The child zone is the last group, so it starts no earlier than the slot after the
+        // highest group that is present.
+        if (self.has_child) {
+            const previous_end = if (self.has_spills)
+                self.spill_start + 1
+            else if (self.has_locals)
+                self.local_start + 1
+            else
+                after_params;
+            std.debug.assert(self.child_start >= previous_end);
+            std.debug.assert(self.child_start < len);
+        } else {
+            std.debug.assert(self.child_start == 0);
+        }
+    }
+
     /// Close the layout into the frame tuple type. Field indices stay valid afterwards.
     fn tupleType(self: *const FrameLayout, gpa: std.mem.Allocator, pt: Zcu.PerThread) !Type {
         const zcu = pt.zcu;
@@ -826,6 +868,38 @@ test "frame layout numbers the slots in group order and reaches all five ranks" 
     try std.testing.expectEqual(@as(u32, 5), child_index);
     try std.testing.expectEqual(child_index, layout.childSlot());
     try std.testing.expectEqual(@as(u8, 4), layout.stage);
+}
+
+test "frame layout audit accepts the empty-group shapes and the full rank order" {
+    const gpa = std.testing.allocator;
+    // Params only: no local group, no spill group, no child zone.
+    {
+        var layout: FrameLayout = .{};
+        defer layout.deinit(gpa);
+        try layout.appendPc(gpa, Type.fromInterned(.u32_type));
+        try layout.appendParam(gpa, .u32_type);
+        layout.audit();
+    }
+    // A local group and a child zone, with the spill group skipped.
+    {
+        var layout: FrameLayout = .{};
+        defer layout.deinit(gpa);
+        try layout.appendPc(gpa, Type.fromInterned(.u32_type));
+        _ = try layout.appendLocal(gpa, .u32_type);
+        _ = try layout.appendChild(gpa, .u32_type);
+        layout.audit();
+    }
+    // Every group present.
+    {
+        var layout: FrameLayout = .{};
+        defer layout.deinit(gpa);
+        try layout.appendPc(gpa, Type.fromInterned(.u32_type));
+        try layout.appendParam(gpa, .u32_type);
+        _ = try layout.appendLocal(gpa, .u32_type);
+        _ = try layout.appendSpill(gpa, .u32_type);
+        _ = try layout.appendChild(gpa, .u32_type);
+        layout.audit();
+    }
 }
 
 test "pc slot type narrows to the widest rank the dispatch has to address" {
@@ -6790,6 +6864,10 @@ fn flatCfgEmitPlan(
         }
         break :blk try frame.tupleType(gpa, pt);
     };
+    // The census below slices the slot list by the recorded group boundaries and every frame
+    // access is derived from them, so the boundaries are checked against the list before either
+    // reads them.
+    frame.audit();
     // Frame-byte decomposition (diagnostic only): how much of the frame each group owns. It is
     // reported before any minimization argument, so the size of each group is measured rather
     // than assumed. The groups sum can trail the frame size by the struct padding the ABI adds.
