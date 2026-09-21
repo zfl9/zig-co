@@ -6893,21 +6893,41 @@ fn flatCfgEmitPlan(
             .{ .start = frame.child_start, .present = frame.has_child }, // child
         };
         var sizes = [_]u64{0} ** group_bounds.len;
-        for (group_bounds, 0..) |group, group_index| {
-            if (!group.present) continue;
-            var end: u32 = @intCast(frame.types.items.len);
-            for (group_bounds[group_index + 1 ..]) |next| {
-                if (next.present) {
-                    end = next.start;
-                    break;
+        // Padding census (diagnostic only): the bytes no slot owns, attributed to the group whose
+        // first field follows them. Field alignment inside a group and the alignment of the next
+        // group's first field are two different currencies in a layout change, so they are counted
+        // apart, and the frame's own tail padding is counted on its own.
+        var padding = [_]u64{0} ** group_bounds.len;
+        var tail: u64 = 0;
+        {
+            // Resolve the layout first: `structFieldOffset` asserts it, and this block is the
+            // first place that asks for the frame tuple's offsets.
+            const frame_size = try frame_ty.abiSizeSema(pt);
+            var previous_end: u64 = 0;
+            for (group_bounds, 0..) |group, group_index| {
+                if (!group.present) continue;
+                var end: u32 = @intCast(frame.types.items.len);
+                for (group_bounds[group_index + 1 ..]) |next| {
+                    if (next.present) {
+                        end = next.start;
+                        break;
+                    }
+                }
+                for (group.start..end) |field_index| {
+                    const field_size = try Type.fromInterned(frame.types.items[field_index]).abiSizeSema(pt);
+                    const offset = frame_ty.structFieldOffset(field_index, pt.zcu);
+                    if (offset > previous_end) padding[group_index] += offset - previous_end;
+                    previous_end = offset + field_size;
+                    sizes[group_index] += field_size;
                 }
             }
-            for (frame.types.items[group.start..end]) |field| {
-                sizes[group_index] += try Type.fromInterned(field).abiSizeSema(pt);
-            }
+            if (frame_size > previous_end) tail = frame_size - previous_end;
         }
         log.debug("flat cfg frame bytes: pc={d} params={d} locals={d} spills={d} child={d} total={d}", .{
             sizes[0], sizes[1], sizes[2], sizes[3], sizes[4], try frame_ty.abiSizeSema(pt),
+        });
+        log.debug("flat cfg frame padding: pc={d} params={d} locals={d} spills={d} child={d} tail={d}", .{
+            padding[0], padding[1], padding[2], padding[3], padding[4], tail,
         });
     }
     const frame_ptr_ref = Air.internedToRef((try naturalPtrType(pt, frame_ty)).toIntern());

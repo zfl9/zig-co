@@ -20,6 +20,13 @@ LINE_RE = re.compile(
     r"flat cfg frame bytes: pc=(\d+) params=(\d+) locals=(\d+) spills=(\d+) child=(\d+) total=(\d+)"
 )
 GROUPS = ("pc", "params", "locals", "spills", "child")
+# Padding is attributed to the group whose first field follows it, plus the frame's own tail. The
+# two are different currencies in a layout change: field alignment inside a group, the alignment of
+# the next group's first field, and the frame-level rounding at the end.
+PADDING_RE = re.compile(
+    r"flat cfg frame padding: pc=(\d+) params=(\d+) locals=(\d+) spills=(\d+) child=(\d+) tail=(\d+)"
+)
+PADDING_PARTS = (*GROUPS, "tail")
 CARRIED_RE = re.compile(r"flat cfg carried: kind=(\w+)")
 DEMOTE_RE = re.compile(r"flat cfg alloc demote: reason=(\w+)")
 
@@ -34,6 +41,9 @@ def newest_log_dir() -> Path:
 def main() -> int:
     log_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else newest_log_dir()
     totals = [0] * len(GROUPS)
+    padding_totals = [0] * len(PADDING_PARTS)
+    padding_frames = 0
+    padding_bytes = 0
     frames = 0
     cases = 0
     realm_bytes = 0
@@ -57,6 +67,14 @@ def main() -> int:
                 entry = table.setdefault(hit.group(1), [0, 0])
                 entry[0] += 1
                 seen.add(hit.group(1))
+            match = PADDING_RE.search(line)
+            if match is not None:
+                pad_values = [int(part) for part in match.groups()]
+                padding_frames += 1
+                padding_bytes += sum(pad_values)
+                for index, value in enumerate(pad_values):
+                    padding_totals[index] += value
+                continue
             match = LINE_RE.search(line)
             if match is None:
                 continue
@@ -85,6 +103,20 @@ def main() -> int:
         print(f"{name:>9} {value:>8} {value / frames:>10.1f} {100 * value / total_bytes:>6.1f}%")
     print(f"{'sum':>9} {total_bytes:>8} {total_bytes / frames:>10.1f}")
     print(f"{'padding':>9} {realm_bytes - total_bytes:>8} {(realm_bytes - total_bytes) / frames:>10.1f}")
+
+    if padding_frames:
+        print(f"\npadding by following group ({padding_frames} frame(s) reported it):")
+        print(f"{'group':>9} {'bytes':>8} {'per frame':>10} {'share':>7}")
+        for name, value in zip(PADDING_PARTS, padding_totals):
+            print(f"{name:>9} {value:>8} {value / frames:>10.1f} {100 * value / padding_bytes:>6.1f}%")
+        print(f"{'sum':>9} {padding_bytes:>8} {padding_bytes / frames:>10.1f}")
+        # The attribution has to add up to what the frame table reports as padding, or one of the
+        # two sides is measuring something else.
+        expected = realm_bytes - total_bytes
+        if padding_frames == frames and padding_bytes != expected:
+            sys.exit(f"padding attribution reports {padding_bytes} but the frame table reports {expected}")
+        if padding_frames != frames:
+            print(f"  note: only {padding_frames} of {frames} frame(s) reported padding")
 
     worst.sort(reverse=True)
     print("\nlargest frames:")
