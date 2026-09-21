@@ -3883,29 +3883,111 @@ const FlatPlan = struct {
     }
 };
 
+/// Tag sets of the flat emitter's body layout. Each set is written once, here, and the pass asks
+/// its question through a named predicate, so a tag that belongs to two sets -- or a set that
+/// quietly loses a member -- is decided in one place instead of drifting apart at the call sites.
+/// The comptime audit below turns both mistakes into build errors, and a tag `Air.Inst.Tag` gains
+/// on an upstream merge stops the build until it is placed in the set it belongs to.
+const flat_cfg_tag_count: usize = 222;
+
+/// Tags that own a child body and a join position.
+const flat_cfg_container_tags = [_]Air.Inst.Tag{
+    .block, .loop, .cond_br, .@"try", .try_cold, .try_ptr, .try_ptr_cold,
+    .switch_br, .loop_switch_br, .dbg_inline_block,
+};
+
+/// Tags the flat emitter does not keep in a register, besides the containers: framed storage
+/// (alloc/ret_ptr), no-code decorations, markers and terminators. A terminator has no consumer,
+/// and the rest shape the body instead of producing a value the cross-suspend analysis could weigh.
+const flat_cfg_non_register_tags = [_]Air.Inst.Tag{
+    .arg, .alloc, .ret_ptr, .inferred_alloc, .inferred_alloc_comptime,
+    .dbg_stmt, .dbg_empty_stmt, .dbg_var_val, .dbg_var_ptr, .dbg_arg_inline,
+    .br, .ret, .ret_safe, .ret_load, .repeat, .unreach, .trap,
+    .z_yield, .@"z_call", .z_spawn, .z_resume, .z_cancel, .z_task, .z_task_ty,
+};
+
+/// Tags the body walk emits no instruction for: the record names a value the flattening takes
+/// away, and an inlined call's parameter record belongs to a scope the flat walk never enters.
+/// `arg` and `ret_ptr` are skipped by their own arms, each for its own reason.
+const flat_cfg_emitted_nothing_tags = [_]Air.Inst.Tag{ .dbg_var_val, .dbg_var_ptr, .dbg_arg_inline };
+
+/// Tags whose operand the emitter never reads, because it lays down no instruction for them.
+/// `dbg_arg_inline` stays out on purpose: the walk does read the value it names, and keeping that
+/// read counted is the conservative side of the delivery rules.
+const flat_cfg_no_read_tags = [_]Air.Inst.Tag{ .dbg_var_val, .dbg_var_ptr };
+
+/// Tags whose record is laid down although it defines no value: a line, a column, nothing else.
+const flat_cfg_kept_void_tags = [_]Air.Inst.Tag{ .dbg_stmt, .dbg_empty_stmt };
+
+fn flatCfgTagIn(comptime set: []const Air.Inst.Tag, tag: Air.Inst.Tag) bool {
+    inline for (set) |member| {
+        if (tag == member) return true;
+    }
+    return false;
+}
+
+/// Report a set that repeats a tag, and a `subset` member missing from `superset`. Both are
+/// claims about the sets above, so a wrong edit fails the build naming the tag.
+fn flatCfgAuditTagSet(comptime subset: []const Air.Inst.Tag, comptime superset: []const Air.Inst.Tag) void {
+    inline for (subset, 0..) |member, index| {
+        inline for (subset, 0..) |earlier, earlier_index| {
+            if (earlier_index < index and member == earlier) {
+                @compileError("flat cfg tag set repeats " ++ @tagName(member));
+            }
+        }
+        var found = false;
+        inline for (superset) |candidate| {
+            if (member == candidate) found = true;
+        }
+        if (!found) @compileError("flat cfg tag set is missing " ++ @tagName(member));
+    }
+}
+
+/// Report a tag named by both sets: the two questions want one answer each.
+fn flatCfgAuditTagSetsDisjoint(comptime left: []const Air.Inst.Tag, comptime right: []const Air.Inst.Tag) void {
+    inline for (left) |member| {
+        inline for (right) |candidate| {
+            if (member == candidate) @compileError("flat cfg tag sets overlap on " ++ @tagName(member));
+        }
+    }
+}
+
+comptime {
+    // The sets answer different questions, so their relationships are the claim: containers are
+    // never also a laid-down value, and everything with no code in it is outside the register
+    // values by construction.
+    flatCfgAuditTagSetsDisjoint(&flat_cfg_container_tags, &flat_cfg_non_register_tags);
+    flatCfgAuditTagSet(&flat_cfg_no_read_tags, &flat_cfg_emitted_nothing_tags);
+    flatCfgAuditTagSet(&flat_cfg_emitted_nothing_tags, &flat_cfg_non_register_tags);
+    flatCfgAuditTagSet(&flat_cfg_kept_void_tags, &flat_cfg_non_register_tags);
+    if (@typeInfo(Air.Inst.Tag).@"enum".fields.len != flat_cfg_tag_count) {
+        @compileError(std.fmt.comptimePrint(
+            "Air.Inst.Tag now holds {d} tags, {d} when the flat cfg tag sets were written; place the new tag",
+            .{ @typeInfo(Air.Inst.Tag).@"enum".fields.len, flat_cfg_tag_count },
+        ));
+    }
+}
+
 /// True for the tags that own a child body and a join position. Mirrors CfgSurvey's walk
 /// registration, so a container the survey tabled always gets a join label.
 fn flatCfgContainerTag(tag: Air.Inst.Tag) bool {
-    return switch (tag) {
-        .block, .loop, .cond_br, .@"try", .try_cold, .try_ptr, .try_ptr_cold,
-        .switch_br, .loop_switch_br, .dbg_inline_block => true,
-        else => false,
-    };
+    return flatCfgTagIn(&flat_cfg_container_tags, tag);
 }
 
 /// True for the instructions the flat emitter lays down in place, i.e. keeps in a register.
-/// Framed storage (alloc/ret_ptr), no-code decorations, containers and markers shape the body
-/// instead, and a terminator has no consumer. The cross-suspend analysis weighs only these.
 fn flatCfgRegisterValue(tag: Air.Inst.Tag) bool {
     if (flatCfgContainerTag(tag)) return false;
-    return switch (tag) {
-        .arg, .alloc, .ret_ptr, .inferred_alloc, .inferred_alloc_comptime,
-        .dbg_stmt, .dbg_empty_stmt, .dbg_var_val, .dbg_var_ptr, .dbg_arg_inline,
-        .br, .ret, .ret_safe, .ret_load, .repeat, .unreach, .trap,
-        .z_yield, .@"z_call", .z_spawn, .z_resume, .z_cancel, .z_task, .z_task_ty,
-        => false,
-        else => true,
-    };
+    return !flatCfgTagIn(&flat_cfg_non_register_tags, tag);
+}
+
+/// True for the tags the body walk emits no instruction for, so their operands read nothing.
+fn flatCfgEmitsNothing(tag: Air.Inst.Tag) bool {
+    return flatCfgTagIn(&flat_cfg_emitted_nothing_tags, tag);
+}
+
+/// True for the tags whose operand the emitter never reads at emission time.
+fn flatCfgReadsNothing(tag: Air.Inst.Tag) bool {
+    return flatCfgTagIn(&flat_cfg_no_read_tags, tag);
 }
 
 /// Cross-suspend spill plan: which register values ride a frame slot. The criterion is data
@@ -4067,10 +4149,7 @@ fn flatCfgCountReads(sema: *Sema, def: Air.Inst.Index) Zcu.SemaError!?u32 {
         const user: Air.Inst.Index = @enumFromInt(user_idx);
         if (user == def) continue;
         // The body walk drops these, so they read nothing at emission time.
-        switch (tagOf(sema, user)) {
-            .dbg_var_val, .dbg_var_ptr => continue,
-            else => {},
-        }
+        if (flatCfgReadsNothing(tagOf(sema, user))) continue;
         const found = try flatCfgWalkUser(&walker, user, .{ .find = def });
         if (!found.ok) return null;
         if (!found.found) {
@@ -4937,11 +5016,9 @@ fn flatCfgPlaceReads(
         const user: Air.Inst.Index = @enumFromInt(user_idx);
         if (user == def) continue;
         if (!order_walk.seg_of.contains(user)) continue;
-        switch (tagOf(sema, user)) {
-            .dbg_var_val, .dbg_var_ptr => continue,
-            .br => if (dataOf(sema, user).br.block_inst == def) continue,
-            else => {},
-        }
+        const user_tag = tagOf(sema, user);
+        if (flatCfgReadsNothing(user_tag)) continue;
+        if (user_tag == .br and dataOf(sema, user).br.block_inst == def) continue;
         const found = try flatCfgWalkUser(&walker, user, .{ .find = def });
         if (!found.ok) return .find;
         if (!found.found) {
@@ -5372,15 +5449,17 @@ const FlatCfgEmitter = struct {
             // A cross-suspend value is read back right where it is used: the load stands in the
             // same body as the use, which no arm or join can route around.
             if (self.use_loads.get(inst)) |loads| try self.body.appendSlice(self.gpa, loads.items);
-            switch (tagOf(self.sema, inst)) {
+            const inst_tag = tagOf(self.sema, inst);
+            switch (inst_tag) {
                 .arg => {},
                 // A debug record that names a value has no code and would dangle once the
                 // container that produced the value is flattened away. An inlined call's
                 // parameter record belongs to the inline scope the backend opens around the
                 // body, which the flat walk never enters, so laying it down here would claim an
                 // argument number in the enclosing scope.
-                .dbg_var_val, .dbg_var_ptr, .dbg_arg_inline => {},
+                .dbg_var_val, .dbg_var_ptr, .dbg_arg_inline => std.debug.assert(flatCfgEmitsNothing(inst_tag)),
                 .dbg_stmt, .dbg_empty_stmt => {
+                    std.debug.assert(flatCfgTagIn(&flat_cfg_kept_void_tags, inst_tag));
                     try self.body.append(self.gpa, inst);
                 },
                 // Frame framing: the prologue redirected every use at a slot pointer (or the
