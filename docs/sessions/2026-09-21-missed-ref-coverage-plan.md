@@ -1,0 +1,129 @@
+# z-pass：走查命中覆盖的续作计划（2026-09-21 夜）
+
+> 性质 ✓：**可接续的施工图** ✓（不是规约 ✗）。写作时点 = 护栏弧线刚落地 ✓。
+> 下一步 = 覆盖两处 `verify` 家族（①）✓ 与差分 oracle（②）✓。
+> 同族前档：`docs/sessions/2026-09-21-next-arc-plan.md` ✓。
+
+---
+
+## 0. 现场（接手时先核对 ✓）
+
+| 项 | 值 |
+|---|---|
+| `HEAD = origin/master` | `3790174f` ✓（工作树 CLEAN ✓） |
+| 本弧线提交 | `0db41d54`（C：构建期锁步）✓、`b2a8a5d8`（C 档）✓、`b8c0e584`（11 处护栏 + `log.err`）✓、`3790174f`（护栏档）✓ |
+| 内容指纹 | 护栏版 `054365b3…` ✓、C 版 `d2fea655…` ✓、注入版 `26a3961e…` ✓（已回退 ✓） |
+| 水线（对 `054365b3…`） | Debug 501/501 ✓、ReleaseFast 501/501 ✓、单测 60/60 ✓、reject 49/49 + 八关 ✓、矩阵 156/156 ✓、metrics Δ0（8072 / 1336 / 14105 / 4201）✓ |
+
+现成设施 ✓：`flatCfgDataHoldsRef`（typed 探测 ✓，只扫自然对齐字 ✓）、`flatCfgReportMissedRef`（统一
+`log.err` ✓）、`AllocDemote.missed_ref` ✓、C 的 comptime 锁步门 ✓、容器名字段清单 `container_fields` ✓。
+
+---
+
+## 1. ① (b) 前置位图：覆盖两处 `verify` 家族
+
+### 1.1 为什么需要
+
+两处 `verify` 站点**没有 target** ⇒ `flatCfgDataHoldsRef`（签名 `(sema, user, target)` ✓）套不上 ✓：
+
+* `assertEmitOrder`（`z_lower.zig:2064` ✓，自检家族 ✓）：`walker.visit(inst, .{ .verify = seen })`（`:2100` ✓）；
+  唯一入口 `:1994` ✓，递归子体 `:2113` / `:2115` / `:2120` ✓。
+* `flatCfgVerifyBody`（`:5794` ✓，emit-verify 那趟 ✓）：`walker.visit(inst, .{ .verify = &visible })`（`:5924` ✓）。
+
+后果 ✗：走查漏读 ⇒ **验证变弱** ✓（不是直接决策 ✗）⇒ 该漏读可能穿过后端才现形 ✓。
+
+### 1.2 设计（**不拓宽** `visit` ✓）
+
+承既有决策「不得拓宽共享 `RefWalker.visit`」✗ ⇒ **不加** `.collect` 上下文 ✗。改为每函数一次**只读前置扫描** ✓，
+产出位图 `unreported_ref: []bool` ✓（按 AIR 下标 ✓）：
+
+1. 逐指令扫其 Data 载荷的**自然对齐**字 ✓（步长 `@alignOf(Air.Inst.Ref)` ✓，与 `flatCfgDataHoldsRef` 同法 ✓）。
+2. 凡 `bit31` 置位 ⇒ 取候选 `k = word & 0x7fffffff` ✓（与 `Air.Inst.Ref.toIndexAllowNone`
+   的编码判定一致 ✓：`>> 31` ✓）。
+3. 用 `flatCfgWalkUser(..., .{ .find = k })` 问走查 ✓：`ok == true` 且 `found == false` ⇒ **置位** ✓
+   + `flatCfgReportMissedRef` ✓ + 计数 ✓。
+4. 位图落点 ✓：plan 层只读段里的每函数结构 ✓（与 `FlatOrderWalk` / `FlatSpillPlan` 同级 ✓），
+   生命周期随该次 lowering 与快照 ✓。
+
+消费 ✓：两处 `verify` 站点在原有 `!result.ok` 之外再查位图 ⇒ 置位即 `decline` ✓（= 编译中止 ✓ 响亮 ✓）。
+
+> 现有 **11 处护栏不动** ✗ —— 改成"查位图"只是 churn ✗，且它们各自的保守动作已按规则定好 ✓。
+
+成本 ✓：O(指令数 × 2 个对齐字 × 一次走查) ✓，每函数一次 ✓；只有 `bit31` 置位的字才触发走查 ✓。
+
+### 1.3 落地与验收
+
+* 落点 ✓：`z_lower.zig`（位图构造在 plan 层只读段 ✓；消费点 = `assertEmitOrder` ✓ 与 `flatCfgVerifyBody` ✓）。
+* 真态验收 ✓：Debug 501/501 ✓、ReleaseFast 501/501 ✓、单测 ✓、reject 49/49 + 八关 ✓、矩阵 156/156 ✓、
+  metrics **Δ0** ✓、两轮全量日志里 `missed a reference` **0 次** ✓。
+* **注入双向 ✓**：位图恒置位 ⇒ 语料必须整体 `decline` ✗ 且**每条都带日志** ✓
+  （对照本轮护栏注入 `pass=4 / reject=497 / runfail=0 / crash=0` ✓）；回退 + 重建 ⇒ 指纹必须与落地版一致 ✓。
+* 台账 ✓：`docs/zpass-open-issues.md` 加 dated 条 ✓ + `docs/zpass-roadmap.md` 加 §17.17 ✓。
+
+---
+
+## 2. ② 测试级差分 oracle：tag→成员映射 / layer-2 `extra`
+
+### 2.1 为什么需要
+
+C（构建期锁步 ✓）只覆盖 `Data` 的**字段形状** ✓；护栏只覆盖**已识别的决策点** ✓。剩下两类两者都到不了 ✗：
+
+1. `RefWalker.visit` 的 **tag→成员映射写错** ✗（手写 switch ✓）；
+2. layer-2 `extra()` 的**偏移 / 长度错** ✗（手写 per-tag ✓）。
+
+### 2.2 第二意见来源（★ 开工第一件事 = 先核实其独立性 ✗）
+
+候选 ✓：上游自带的操作数枚举 —— `work/zig-src/src/Air/Liveness.zig`（`categorizeOperand` 约 `:224` ✓）与
+`work/zig-src/src/Air/print.zig` ✓。
+
+**起点假设**（出自 `docs/sessions/2026-09-11-port-diff-audit.md` ✓，**待开工复核** ✗）：
+
+* `Air/Liveness.zig` = **+6/0 纯增** ✓（null 容忍），`Air/Liveness/Verify.zig` = +3/0 纯增 ✓；
+* `Air/print.zig` = **+92/−2** ✓，唯一 MOD = **select 打印容纳 scalar** ✓。
+
+⇒ 若复核确认「**操作数枚举部分未被 fork 改动**」✓，它即可作独立第二意见 ✓；否则换来源 ✓ 或先记录差异 ✗。
+
+### 2.3 形态（优先**开关门控的编译器内自检** ✓）
+
+* 单测里没有可用 `Sema` ✗ ⇒ 不在单测里硬凑 ✓。
+* 做法 ✓：门控自检 ✓ —— 对每条指令取「走查枚举出的操作数集」✓ 与「上游分类器给出的操作数集」✓ 比对 ✓，
+  不一致即 `log.err` + 计数 ✓；**不改变任何决策** ✓ ⇒ 行为中立 ✓。
+* 走查侧的"枚举全部操作数" ✗（`visit` 不得拓宽 ✗）⇒ 复用 1.2 的手法 ✓（扫对齐字 + `.find` 逐个确认 ✓）；
+  上游侧用其现成 API ✓。
+* 若可复现的语料面很窄 ✓ ⇒ 把"跑过一遍、0 处不一致"钉成**实测数字** ✓（写进台账 ✓）；
+  能落单测的局部性质（如 `extra` 偏移的类型/长度 ✓）再补单测 ✓。
+
+### 2.4 验收
+
+同 1.3 ✓（真态全绿 ✓ + 注入必红 ✗ + 指纹一致 ✓）；额外要求 ✓：报告里给出**"独立性核对"的结论与依据** ✓。
+
+---
+
+## 3. 顺序与纪律
+
+1. 先 ①（它同时给 ② 准备好"枚举操作数"的手法 ✓），再 ② ✓。
+2. **回退前先提交** ✓ —— 本轮命中一次 ✗：未提交时 `git checkout --` 把 11 处护栏一并抹掉 ✗
+   ⇒ 逐字重做 + 指纹自证 ✓（`054365b3…` ✓）。
+3. 注入三件套 ✓：注入 ⇒ 观察必红/必响 ✓ ⇒ `git checkout --`（**已提交** ✓）⇒ 重建 ⇒ 指纹一致 ✓。
+4. 日志档位 ✓：报内部不变量破**只用 `log.err`** ✓ —— `log.warn` 在 ReleaseSmall 会被丢 ✗（已实测 ✓）。
+5. 门必须**双向** ✓；不得改测试期望 ✗；一次 `edit` 只动一个文件 ✓；锚点取"读出来的整行" ✓。
+6. 文档 ≤110 列（用 `python3 len()` 核 ✓，表格行豁免 ✓）；不把未证实的机制写进文档 ✗。
+7. 每步收尾 ✓：`./work/build.sh` ⇒ 单测 ⇒ Debug/ReleaseFast 全量 ⇒ reject + 八关 ⇒ 矩阵 metrics Δ0
+   ⇒ 台账 dated 行 ✓ ⇒ commit / push ✓。
+
+---
+
+## 4. 未决 / 挂起
+
+* **加固③ 隔离探针**（保险 A = 整函数保守 ✓、保险 B = `use_shape` 宽版 ✓ 是否承重 ✗）—— 未做 ✓。
+* **发布口径三问**（tag 名 ✓ / 是否发构建产物 ✓ / 版本串说明 ✓）—— 待拍板 ✓，"暂不急" ✓。
+* **家里机指纹核对**（四行只读脚本 ✓，见 `docs/sessions/2026-09-21-next-arc-plan.md` §5 ✓）—— 不阻塞本机 ✓。
+
+---
+
+## 5. 参考
+
+* 本弧线台账 ✓：`docs/zpass-open-issues.md`（C 条 ✓、护栏条 ✓）、`docs/zpass-roadmap.md` §17.15 / §17.16 ✓。
+* 上游面清单 ✓：`docs/zpass-port-checklist.md` ✓、`docs/sessions/2026-09-11-port-diff-audit.md` ✓。
+* 前一条计划 ✓：`docs/sessions/2026-09-21-next-arc-plan.md` ✓。
+* 纪律 ✓：`docs/agent-discipline.md`（回退纪律 ✓）。
