@@ -686,3 +686,18 @@ B4 正是这条口径的风险面 ✓。
   `flatCfgEmitPlan` ✓；撤净 ⇒ diff **`78 insertions / 0 deletions`** ✓、注入行零残留 ✓、指纹 `db12b347…` ✓。
 * **验收 ✓**：单测 **61/61** ✓（60 → 61 ✓ = 新钉入册 ✓）；Debug **501/501** ✓、ReleaseFast **501/501** ✓、
   reject **49/49 + 八关** ✓（Δ0 ✓）。
+
+### 17.21 操作数审计接线成门（2026-09-21 ✓，落地 `b91ad20c` ✓）
+
+* **动机 ✓**：审计是**开关门控** ✓（`ZIG_CO_AUDIT_AIR_OPERANDS` ✓）⇒ 开关失效时它**读起来是干净的** ✗
+  （无审计行 ✓、所有计数为 0 ✗）⇒ 只有**跑一遍**才看得见 ✓ —— 故必须断言“**每例都真的跑过审计**” ✓。
+* **形态 ✓**（`work/tools/check-operand-audit.py` ✓，照载体门风格 ✓）：私有 `ZIG_CO_RUN_ROOT` ✓ +
+  五钉子 ✓（`marker-slot-loop-carried` ✓ / `while-let-loop-suspend` ✓ / `control-loop-continue-label` ✓ /
+  `zcall-multi-sites` ✓ / `switch-yield-cross` ✓）；断言：① 每例 `audits > 0` ✓（否则点名“开关是否还认” ✓）；
+  ② 覆盖率非零 ✓；③ `misses` / `past the air` / `air changed` 全为 0 ✓；④ **审计自账目一致** ✓
+  （每行计数 == 汇总行 ✓）。
+* **实测 ✓**：绿 = **10 次审计 / 857 指令 / 0 分歧** ✓（读数写进门文档 ✓，不用魔术阈值 ✓）。
+* **能红 ✓（对出厂形 ✓）**：注入“走查恒 not-found” ⇒ **rc=1** ✓、每例**点名计数** ✓（146/48/96/88/26 ✗）、
+  3 条名额 + `... and N more` ✓、并同时报“no audit ran / covered no instruction” ✓；撤净 ⇒ `git diff` 空 ✓、
+  指纹 `abec554a…` ✓。
+* **接线 ✓**：`work/run-reject.sh` ✓（紧接载体门之后 ✓）⇒ 全量 reject 跑完 **49/49** ✓ + 九道自检读数 ✓。
