@@ -1991,7 +1991,9 @@ fn assertLowered(sema: *Sema) Zcu.SemaError!bool {
     var seen: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer seen.deinit(gpa);
     var walker = RefWalker{ .sema = sema };
-    if (!(try assertEmitOrder(sema, main_body, &defined, &seen, &walker, 0))) return false;
+    const unreported_ref = try flatCfgScanUnreportedRefs(sema, gpa);
+    defer gpa.free(unreported_ref);
+    if (!(try assertEmitOrder(sema, main_body, &defined, &seen, &walker, unreported_ref, 0))) return false;
     return true;
 }
 
@@ -2067,6 +2069,7 @@ fn assertEmitOrder(
     full: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     seen: *std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     walker: *RefWalker,
+    unreported_ref: []const bool,
     depth: u32,
 ) Zcu.SemaError!bool {
     // Same nesting limit as the marker DFS and the emitter's walker: a tighter cap here declines
@@ -2097,6 +2100,12 @@ fn assertEmitOrder(
                 return false;
             }
         }
+        // A marked instruction names an operand the walk does not report, so this order check runs
+        // on a short operand list and can pass a shape it cannot see.
+        if (inst_idx < unreported_ref.len and unreported_ref[inst_idx]) {
+            log.debug("zassert: operand walk missed a reference at {s} %{}", .{ @tagName(tag), inst_idx });
+            return false;
+        }
         const outcome = try walker.visit(inst, .{ .verify = seen });
         if (!outcome.ok) {
             log.debug("zassert: dangling/out-of-order use at {s} %{}", .{ @tagName(tag), inst_idx });
@@ -2110,14 +2119,14 @@ fn assertEmitOrder(
             const unwrapped_switch = switch_view.unwrapSwitch(inst);
             var case_iter = unwrapped_switch.iterateCases();
             while (case_iter.next()) |switch_case| {
-                if (!(try assertEmitOrder(sema, switch_case.body, full, seen, walker, depth + 1))) return false;
+                if (!(try assertEmitOrder(sema, switch_case.body, full, seen, walker, unreported_ref, depth + 1))) return false;
             }
-            if (!(try assertEmitOrder(sema, case_iter.elseBody(), full, seen, walker, depth + 1))) return false;
+            if (!(try assertEmitOrder(sema, case_iter.elseBody(), full, seen, walker, unreported_ref, depth + 1))) return false;
             continue;
         }
         const children = assertChildren(sema, inst) orelse return false;
         for (0..children.count) |k| {
-            if (!(try assertEmitOrder(sema, children.bodies[k], full, seen, walker, depth + 1))) return false;
+            if (!(try assertEmitOrder(sema, children.bodies[k], full, seen, walker, unreported_ref, depth + 1))) return false;
         }
     }
     return true;
@@ -3871,8 +3880,13 @@ const FlatPlan = struct {
     try_lowered: std.AutoHashMapUnmanaged(Air.Inst.Index, FlatTryLowered) = .empty,
     /// One past the highest label issued; labels are dense over [0, label_count).
     label_count: u32 = 1,
+    /// Per-instruction flag: the payload names a reference the operand walk does not report, so that
+    /// instruction's operand list is short and a verification built on the walk cannot be trusted.
+    /// Filled by `flatCfgScanUnreportedRefs`, consulted by the two verify families.
+    unreported_ref: []bool = &.{},
 
     fn deinit(self: *FlatPlan, gpa: std.mem.Allocator) void {
+        if (self.unreported_ref.len != 0) gpa.free(self.unreported_ref);
         self.body_label.deinit(gpa);
         self.cont_label.deinit(gpa);
         self.sites.deinit(gpa);
@@ -4808,6 +4822,37 @@ fn flatCfgReportMissedRef(
     log.err("flat cfg operand walk missed a reference: user={d} tag={s} target={d} word={d}", .{
         @intFromEnum(user), @tagName(tagOf(sema, user)), @intFromEnum(target), word,
     });
+}
+
+/// One read-only pass over the instructions, marking the ones whose payload names a reference the
+/// operand walk does not report. Each naturally aligned payload word is decoded with Air's own ref
+/// encoding, and asking the walk about that candidate is what separates a real miss from a
+/// coincidence: an interned type or constant fails the decoding, and a payload word no member
+/// writes fails the question. The two verify families read the walk's answer as a check, so a
+/// marked instruction makes that check unsound and they decline instead of trusting it.
+fn flatCfgScanUnreportedRefs(sema: *Sema, gpa: std.mem.Allocator) Zcu.SemaError![]bool {
+    const live_count: u32 = @intCast(sema.air_instructions.len);
+    const marked = try gpa.alloc(bool, live_count);
+    errdefer gpa.free(marked);
+    @memset(marked, false);
+    const datas = sema.air_instructions.items(.data);
+    var walker = RefWalker{ .sema = sema };
+    for (0..live_count) |inst_idx| {
+        const user: Air.Inst.Index = @enumFromInt(inst_idx);
+        const bytes = std.mem.asBytes(&datas[inst_idx]);
+        const payload_len = @min(bytes.len, air_data_payload_bytes);
+        var offset: usize = 0;
+        while (offset + @sizeOf(Air.Inst.Ref) <= payload_len) : (offset += @alignOf(Air.Inst.Ref)) {
+            const raw = std.mem.bytesToValue(u32, bytes[offset..][0..@sizeOf(Air.Inst.Ref)]);
+            const target = @as(Air.Inst.Ref, @enumFromInt(raw)).toIndexAllowNone() orelse continue;
+            if (@intFromEnum(target) >= live_count) continue;
+            const found = try flatCfgWalkUser(&walker, user, .{ .find = target });
+            if (!found.ok or found.found) continue;
+            marked[inst_idx] = true;
+            flatCfgReportMissedRef(sema, user, target, @intCast(offset));
+        }
+    }
+    return marked;
 }
 
 /// Assign labels by walking the survey in body id order. The emit-order assumption is the
@@ -5875,6 +5920,7 @@ fn flatCfgVerifyBody(
     body: []const Air.Inst.Index,
     frame_base: Air.Inst.Index,
     result_ptr: ?Air.Inst.Index,
+    unreported_ref: []const bool,
     gpa: std.mem.Allocator,
 ) !bool {
     if (body.len == 0) return true;
@@ -6000,6 +6046,15 @@ fn flatCfgVerifyBody(
         }
         for (body, 0..) |inst, pos| {
             if (pos_block[pos] != block) continue;
+            // A marked instruction names an operand the walk does not report, so the check below
+            // would read a short operand list and pass on a shape it cannot see.
+            const inst_idx = @intFromEnum(inst);
+            if (inst_idx < unreported_ref.len and unreported_ref[inst_idx]) {
+                log.debug("flat cfg decline step=emit-verify-missed-ref tag={s} user={d} pos={d}", .{
+                    @tagName(tagOf(sema, inst)), inst_idx, pos,
+                });
+                return false;
+            }
             const result = try walker.visit(inst, .{ .verify = &visible });
             if (!result.ok) {
                 for (0..sema.air_instructions.len) |candidate_usize| {
@@ -6121,6 +6176,7 @@ fn flatCfgEmitPlan(
     if (!cfg_survey.complete) return false;
     var plan = try flatCfgPlanBuild(sema, &cfg_survey);
     defer plan.deinit(gpa);
+    plan.unreported_ref = try flatCfgScanUnreportedRefs(sema, gpa);
     if (flatCfgPlanAudit(sema, &plan, &cfg_survey) != null) return false;
 
     // ---- Scope gate (no appends before this point) ----
@@ -7025,6 +7081,7 @@ fn flatCfgEmitPlan(
         z_main.items,
         frame_access.casted_idx,
         if (result_ptr) |rp| rp.insts[1] else null,
+        plan.unreported_ref,
         gpa,
     )) return false;
     try writer.setMainBody(z_main.items);
