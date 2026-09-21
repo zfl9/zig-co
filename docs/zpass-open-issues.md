@@ -1085,6 +1085,31 @@ by-ref 消费点先撞上错误类型——所以本修把 3 例从 crash 变为
   里留运行期保险 ✓，只加 **marker/container** 两处（保守动作 = 进帧 ✓，只花帧字节 ✓），**不加 spill** ✗
   （它的保守动作是 `decline` ✗ ⇒ 可能变成编译拒绝 ✗，而 `ok=false` 那档它本来就已经 decline ✓）。
 
+### 操作数走查命中：全路径响亮化（2026-09-21 ✓，落地 `b8c0e584` ✓）
+
+* **范围 ✓**（本轮清点 ✓）：`flatCfgWalkUser` 共 12 站 ✓、直呼 `walker.visit` 共 8 站 ✓；凡是**会读
+  `found`** 的站全部加护栏 ✓，并补上**只看改写、从不看 `found`** 的三处重定向环 ✓
+  （param ✓ / alloc ✓ / ret-ptr ✓，均在 `flatCfgEmitPlan` ✓）。
+* **保守动作随规则定 ✓**：alloc ⇒ **降级进帧** ✓（新 demote 原因 `missed_ref` ✓，登记进普查 ✓）；
+  marker ✓ / container ✓ ⇒ `return false`（进帧 ✓）；溢出集合 ✓ / 计划读 ✓（`return .find` ✓）/ 站改写 ✓ /
+  试降级替身 ✓ / 计数读 ✓（`return null` ✓）⇒ `decline` ✓（= 编译中止 ✓，响亮 ✓）。
+* **报告通道 = `log.err` ✓**（不是 `log.debug` 也不是 `log.warn` ✗）：探针实测 ✓（档位映射同 `main.zig:49`）
+  Debug ⇒ 四档全出 ✓；ReleaseSafe/ReleaseFast ⇒ info/warn/err ✓；**ReleaseSmall ⇒ 只有 err** ✓
+  ⇒ `log.warn` 在 ReleaseSmall 下**会被丢** ✗，只有 `log.err` **永不筛掉** ✓（`logFn` 的两条过滤条件都不触及 err ✓）。
+  消息带 `user / tag / target / word` ✓ —— 这同时完成**加固②**：不再走 panic ✓ ⇒ panic-in-panic 吞参数 ✗ 的问题消失 ✓。
+* **注入判别实验 ✓**（typed 检查恒命中 ✓，构建 `26a3961e…` ✓）：`pass=4 / reject=497 / runfail=0 / crash=0` ✓；
+  **497 条 decline 全部留下日志** ✓（621 行 err ✓、497 个日志文件 ✓）、4 个 PASS 用例**从未触及**护栏 ✓（0 行 ✓）
+  ⇒ **没有任何一条命中是静默的** ✓。对照旧版 ✓：同一注入下 Debug 档编译器会**崩** ✗、ReleaseFast 档编译器**什么都不说** ✗。
+  回退 + 重建后指纹 `054365b3…` ✓ = 与注入前逐字节一致 ✓。
+* **验收 ✓**：Debug **501/501** ✓、ReleaseFast **501/501** ✓、单测 **60/60** ✓、reject **49/49 + 八关** ✓、
+  矩阵 **156/156** ✓、metrics **Δ0** ✓（8072 / 1336 / 14105 / 4201 ✓）；两轮全量日志里消息出现 **0 次** ✓
+  ⇒ 真实代码上**零假阳性** ✓。
+* **诚实边界 ✗**：①两处 `verify` 家族（`assertEmitOrder` ✓、emit-verify ✓）**没有 target** ✓ ⇒ 套不上 typed 护栏 ✓
+  （漏读的后果 = **验证变弱** ✗，不是直接决策 ✗）⇒ 要覆盖需先做 (b) 那类“该指令是否含未报告 ref”的前置位图 ✓；
+  ②扫描仍只看 **8 字节 Data** ✓ ⇒ `air_extra` 里的 ref 仍在护栏之外 ✓（与上一条同一边界 ✓）。
+* **纪律命中 ✗**：本轮在**未提交**状态下用 `git checkout --` 回退注入 ⇒ 把 11 处护栏一并抹掉 ✗
+  （指纹掉回 `d2fea655…` ✓）；改正 = 逐字重做同一编辑 + 指纹自证 ✓（→ `054365b3…` ✓）。已记入 `docs/agent-discipline.md` ✓。
+
 ## 2. 编译预算与判定（harness 语义）
 
 ### H1 已消解：预算不再是判定旋钮

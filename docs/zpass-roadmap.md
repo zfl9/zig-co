@@ -581,3 +581,18 @@ B4 正是这条口径的风险面 ✓。
 * **评估结论 ✓**：(a) typed 检查补进 marker/container/spill ✗、(b) 集中式位图 ✗ —— 本轮不做 ✓；
   将来若要运行期保险，只加 marker/container（进帧 ✓，只花帧字节 ✓），不加 spill ✗
   （`decline` ⇒ 可能变编译拒绝 ✗，而 `ok=false` 那档它本来就已经 decline ✓）。
+
+### 17.16 操作数走查命中：全路径响亮化 + `log.err` 通道（2026-09-21 ✓，落地 `b8c0e584` ✓）
+
+* **范围**：`flatCfgWalkUser` 12 站 + 直呼 `walker.visit` 8 站已清点 ✓；读 `found` 的站全部加护栏 ✓，
+  并补上**只看改写、不看 `found`** 的三处重定向环 ✓（param / alloc / ret-ptr ✓）。
+* **动作**：alloc ⇒ 降级进帧（新原因 `missed_ref` ✓）；marker/container ⇒ 进帧 ✓；
+  溢出集合、计划读、站改写、试降级替身、计数读 ⇒ `decline` ✓（编译中止 ✓，响亮 ✓）。
+* **通道**：统一 `log.err` ✓ —— 探针实测 ReleaseSmall 下 `warn` 会被丢 ✗、`err` 恒在 ✓；消息含
+  `user/tag/target/word` ✓；不再 panic ✓ ⇒ 順带修掉 panic 参数被吞 ✗。
+* **注入 ✓**：恒命中 ⇒ `pass=4 / reject=497 / runfail=0 / crash=0` ✓、497 条 decline 全带日志 ✓、
+  4 个 PASS 从未触及护栏 ✓ ⇒ 无静默命中 ✓；回退后指纹 `054365b3…` ✓ = 逐字节复原 ✓。
+* **验收**：Debug 501/501 ✓、ReleaseFast 501/501 ✓、单测 60/60 ✓、reject 49/49 + 八关 ✓、
+  矩阵 156/156 ✓、metrics Δ0 ✓（8072 / 1336 / 14105 / 4201 ✓）、零假阳性 ✓。
+* **边界 ✗**：两处 verify 家族无 target ⇒ 套不上 typed 护栏 ✓（后果 = 验证变弱 ✗，需“前置位图”那类手段 ✓）；
+  扫描仍只看 8 字节 Data ✓ ⇒ `air_extra` 仍在护栏之外 ✓。
