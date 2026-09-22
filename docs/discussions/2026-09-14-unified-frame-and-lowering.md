@@ -1,9 +1,21 @@
 # 统一 Frame 与统一 lowering（架构指令）
 
-日期：2026-09-14（深夜）。状态：**已拍板指令，待实施**。来源：用户当日口头指令（原文要点见 §0）。
-关联：`uniform-lowering-study.md`（降层错误与组合爆炸）、`zlower-architecture-review.md`
-（降层错误的成因诊断项与选项）、`discussions/2026-09-14-flat-cfg-spike.md`（阶段 0 spike；本指令修订其阶段 0 的目标签名）、
-`discussions/2026-09-14-shape-matrix-baseline.md`（验收网与度量）。
+> **落档注（2026-09-22）**：本指令已落地，归档于此。正文是 2026-09-14 的时点记录，除本注与链路修正外不改写。
+> 核心三条（帧统一、发射器统一、结果即普通 local）均已兑现；三处与原文有偏差，以本注为准：
+> A. `child` 不是 per-callee union，而是**单 max 槽**（`FrameLayout.appendChild` 断言至多一槽，
+>    `z_lower.zig` 以 `maxUnionTy` 取最大子帧）—— 沿用旧案 `91dbed5c` 的单字段设计，
+>    “同时至多一子活跃”照样成立，只是省掉了 union tag。
+> B. 交付机制**没有整套删除**：§3/§7 的“没有投递概念 / 只剩一条路”被 2026-09-19 C3 裁定取代，
+>    现行是**三档阶梯**（直投 `flatCfgDirectDeliveryOk` / 栈槽 / 帧槽）—— 直投快路作为省略层保留。
+> C. 帧 schema 以 spec 为准：`pc` 位宽自适应（u8/u16/u32，`pcSlotType`），组序为
+>    `params → locals → spills → child`（`locals` 独立成组）—— 见 `docs/zpass-final.md` §1.3 §3.1。
+> 现行权威：帧版式与判据以 spec §1.3 §3.1 为准；行号锚点（§6.1/§6.2/§7 现状列）指向已删除的旧代码，
+> 仅作时点证据。
+
+日期：2026-09-14（深夜）。状态：**已落地（2026-09-22 归档），实施中有三处偏差，见顶部落档注**。来源：用户当日口头指令（原文要点见 §0）。
+关联：`../uniform-lowering-study.md`（降层错误与组合爆炸）、`../zlower-architecture-review.md`
+（降层错误的成因诊断项与选项）、`2026-09-14-flat-cfg-spike.md`（阶段 0 spike；本指令修订其阶段 0 的目标签名）、
+`2026-09-14-shape-matrix-baseline.md`（验收网与度量）。
 
 ---
 

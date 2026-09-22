@@ -19,7 +19,7 @@
 > **范围纪律（2026-09-14，用户明确 ✓）**：本轮工作**只优化 `z_lower.zig` 内部实现**（帧统一 / 发射器统一 /
 > 扁平化 / 判定与发射分离 ✓），**不是重构或推翻 `zpass-final.md` 的语义** ✗；actor ABI、`ztask_traits`、
 > `Result`/`ResumeArg`（旧名 `ResultType` ✓）、两原语与禁 mix 规则、以及既有测试期望**一律不动** ✓。
-> 判据是“**行为等价的实现更简单**” ✓。见 `docs/unified-frame-and-lowering.md` §0.1 ✓。
+> 判据是“**行为等价的实现更简单**” ✓。见 `docs/discussions/2026-09-14-unified-frame-and-lowering.md` §0.1 ✓（已落地归档）。
 
 > **更名（2026-09-19 ✓，用户指令）**：`ztask_traits.ResultType` → **`ztask_traits.Result`** ✓（理由：`ResumeArg` 无
 > `Type` 后缀 ✗；Zig 里大驼峰本身就表示类型 ✓，标准库与语言自身都如此 ✓）。已同步 ✓：活代码
@@ -323,7 +323,7 @@
     + `work/zig-src/src/Sema.zig`（关键字字符串 + 注释 ✓）+ **两个工具** ✓（`gen-shape-matrix.py` 的模板 ✗ 不改会让
     矩阵源全废 ✓、`check-spawn-meta.py` 文档串 ✓）+ 现行档 ✓（`zpass-final.md` ✓、`zpass-test-migration.md` ✓（已于
     2026-09-19 随手归档到 `docs/archive/2026-09-10-test-migration.md` ✓）、
-    `unified-frame-and-lowering.md` ✓、本档 ✓）；**历史档 10 个保留旧名** ✗（如实记录当时状态 ✓，不再改 ✗）。
+    `discussions/2026-09-14-unified-frame-and-lowering.md` ✓、本档 ✓）；**历史档 10 个保留旧名** ✗（如实记录当时状态 ✓，不再改 ✗）。
     全部走 `rename-identifiers.py` ✓（逐文件 ✓，含 `--allow-undeclared` ✓；**未用 `sed -i`** ✓）。
   * ⚠️ **清点方法教训 ✓（本轮踩中 ✓）**：`git grep` **只覆盖 tracked 文件** ✗ ⇒ 漏掉了 gitignore 的**生成物**
     `tests-gen/**`（每个用例源文件里都硬编码了旧声明 ✗）⇒ 首轮矩阵 **156 例全红** ✓。症状很值钱 ✓：
@@ -1304,7 +1304,7 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
   `ret_load`，而非 `ret`/`ret_safe`）不在 leaf 末指令白名单（`z_lower.zig:2443-2445`）⇒ 整个 z_fn 静默不落地 ⇒
   `z_yield marker reached codegen`；且计划层已把 `z_yield` 当 suspend site（`flatCfgPlanBuild`），但发射器
   `flatCfgEmitPlan` 只给 `z_call` 填 `site_of` ⇒ 缺口实为“统一发射器缺 leaf 半边”，按
-  `unified-frame-and-lowering.md` §0/§3/§7 应在共享投递层一次实现（不往旧 `lowerLeaf` 打补丁）。
+  `discussions/2026-09-14-unified-frame-and-lowering.md` §0/§3/§7 应在共享投递层一次实现（不往旧 `lowerLeaf` 打补丁）。
 * **Leaf 半边首片（2026-09-15 晚）**：flat 发射器已补齐 leaf 侧形状——`z_yield` 站（`z_labeladdr(cont)`
   → pc 偏移 → store → `z_br(EXIT)`；`z_label(cont)`）、`alloc`/`ret_ptr` 帧框架（每条 `alloc` 一个帧槽；
   `ret_ptr` 接到 caller 的 `*result`）、值指令原地发射、`ret_load` 投递、leaf 无 `z_call` 时 frame 省去
