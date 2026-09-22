@@ -1,9 +1,18 @@
 # 降层错误与形状组合爆炸：均匀化变换研究
 
-日期：2026-09-14（晚）。状态：**研究结论 + 待拍板**。
+> **落档注（2026-09-22）**：本研究已用完，归档于此。正文是 2026-09-14 的时点记录，除本注与链路修正外不改写。
+> - §2 四实现对照仍有效：`ref/llvm`、`ref/gcc`、`ref/rust`、`ref/zig-0.10.1` 的仓内锚点都在，它是全仓唯一的对照出处。
+> - §1/§4/§8 的 `z_lower.zig` 行号锚点指向已删除的旧代码（`plantSurveyShape`/`PlantSurvey`/三套发射器零命中；
+>   现行约 7444 行，单 flat 发射器 + `FlatPlan`/`CfgSurvey`），仅作时点证据。
+> - §2.1 分派已有 09-19 更正注；现行是稠密序号 + `switch`（门 `work/tools/check-dispatch-shape.py`）。
+> - §6 四阶段全部收口：spike → 两段式统一发射器 → 省略层（三档阶梯 + 按需提升，spec §3.1）→
+>   帧单一构造器 + verifier + 组合生成器（`work/tools/gen-shape-matrix.py` + `docs/zpass-perf-baseline.md`）。
+> - §7 五项待决全部关闭（第 5 项指向的统一指令档亦已归档，为本目录 `2026-09-14-unified-frame-and-lowering.md`）。
+
+日期：2026-09-14（晚）。状态：**研究完成，结论已用，归档（2026-09-22）**。
 起因：`tests-bug/` 在账 30 例中 17 例同源（"站位于容器臂/环体内"），而 `z_lower.zig` 已增长到 13288 行、
 单一函数 `plantSurveyShape` 2070 行；判断"这是否是 bug 的根本原因、是否该彻底重构"。
-关联：`discussions/2026-09-14-container-interior-station.md`（D 本体草案）、`discussions/2026-09-02-zig-0101-async-deepdive.md`（§10.3 语义分叉）。
+关联：`2026-09-14-container-interior-station.md`（D 本体草案）、`2026-09-02-zig-0101-async-deepdive.md`（§10.3 语义分叉）。
 
 ---
 
@@ -21,7 +30,7 @@
 
 **关键判据不是行数，而是耦合**：加一个新形状 = 去 N 个既有门里加例外。成本随形状数**组合增长**，
 而非线性增长。成因实证：同一源码形式 `z_call f() catch X`，X 取常量 / if 表达式 / switch 时，
-Sema 产出**三种不同容器布局**（见 `discussions/2026-09-14-container-interior-station.md` §1 与探针 `tests-probe/cs-if-fallback.zig`）——
+Sema 产出**三种不同容器布局**（见 `2026-09-14-container-interior-station.md` §1 与探针 `tests-probe/cs-if-fallback.zig`）——
 按形状枚举的识别器**原理上无法穷尽**。
 
 ---
@@ -30,10 +39,10 @@ Sema 产出**三种不同容器布局**（见 `discussions/2026-09-14-container-
 
 | 实现 | 变换层 | 挂起点表示 | 恢复分派 | 跨挂起值 |
 |---|---|---|---|---|
-| **LLVM** `ref/llvm/Coroutines-20.x.rst:56-59,100-107,299,504-517` | **LLVM IR CFG**（`CoroSplit`） | `coro.suspend` 后接 `switch i8 %0`（`:299`） | resume 函数入口对 **suspend index** 做 `switch`（`:513-517`） | "Any state which must persist across suspensions is stored in the coroutine frame"（`:58-59`） |
-| **GCC** `ref/gcc/coroutines.cc.gcc16:160-175,2108,2632,4085-4093` | **AST → ramp + actor + destroy stub**；actor"contains the state machine corresponding to the user's suspend/resume structure"（`:168`） | 每个挂起点 = actor 中一个 resume label；actor 从 "resume point 0"（ramp）或 "resume point N"（`resume()`）进入（`:172-174`） | 帧字段 `resume_idx`（`:2108`）+ actor 内 `switch (resume index)`（`:2632`） | 帧字段 |
-| **Rust** `ref/rust/coroutine_layout.rs:1-4` | **MIR CFG**（`StateTransform`） | "Each yield point corresponds to a state variant"（`:1-2`） | `match state` 派发 | **活性数据流**求每挂起点需保存的 locals（`live_locals_at_suspension_points`，`:53-58`；`MaybeRequiresStorage` 等） |
-| **zig 0.10.1** `ref/zig-0.10.1/stage1_codegen.cpp:2740-2788` | **已展开的 LLVM CFG**（发射点） | `gen_suspend_begin`：追加基本块 + `LLVMAddCase(cur_async_switch_instr, …)` + 存 index（`:2780-2788`） | 同一 switch（帧内 `cur_async_resume_index_ptr`，`:2747`） | 帧字段 |
+| **LLVM** `../../ref/llvm/Coroutines-20.x.rst:56-59,100-107,299,504-517` | **LLVM IR CFG**（`CoroSplit`） | `coro.suspend` 后接 `switch i8 %0`（`:299`） | resume 函数入口对 **suspend index** 做 `switch`（`:513-517`） | "Any state which must persist across suspensions is stored in the coroutine frame"（`:58-59`） |
+| **GCC** `../../ref/gcc/coroutines.cc.gcc16:160-175,2108,2632,4085-4093` | **AST → ramp + actor + destroy stub**；actor"contains the state machine corresponding to the user's suspend/resume structure"（`:168`） | 每个挂起点 = actor 中一个 resume label；actor 从 "resume point 0"（ramp）或 "resume point N"（`resume()`）进入（`:172-174`） | 帧字段 `resume_idx`（`:2108`）+ actor 内 `switch (resume index)`（`:2632`） | 帧字段 |
+| **Rust** `../../ref/rust/coroutine_layout.rs:1-4` | **MIR CFG**（`StateTransform`） | "Each yield point corresponds to a state variant"（`:1-2`） | `match state` 派发 | **活性数据流**求每挂起点需保存的 locals（`live_locals_at_suspension_points`，`:53-58`；`MaybeRequiresStorage` 等） |
+| **zig 0.10.1** `../../ref/zig-0.10.1/stage1_codegen.cpp:2740-2788` | **已展开的 LLVM CFG**（发射点） | `gen_suspend_begin`：追加基本块 + `LLVMAddCase(cur_async_switch_instr, …)` + 存 index（`:2780-2788`） | 同一 switch（帧内 `cur_async_resume_index_ptr`，`:2747`） | 帧字段 |
 
 **四点共识**：变换只做在"控制流已退化为块 + 标签"的那一层。在那里，**"站位于 if 臂 / 环体 / switch 臂内"根本不是一个类别**——
 臂就是块，续接点就是标签，分派就是 index switch。于是不需要形状枚举，也不需要形状字段；跨挂起值一律进帧，
@@ -57,7 +66,7 @@ Sema 产出**三种不同容器布局**（见 `discussions/2026-09-14-container-
 | 基址 | `z_labeladdr(0)` → `blockaddress` → `ptrtoint` → usize | `z_lower.zig:2751`；后端 `llvm.zig:6154 airZLabelAddr` |
 | 挂起点存 pc | `[z_labeladdr(R) 取址, sub(R - base), trunc u32, store pc, z_br(exit)]` ⇒ **pc = 相对 base 的 u32 偏移** | `z_lower.zig:2809`；帧首字段确为 `u32`（`:2713`） |
 | 入口派发 | `[pc load, intcast u32→usize, add base, z_indirectbr(target, [0, resume ids…])]` | `z_lower.zig:2804`、`:2871`；后端 `llvm.zig:6169 airZIndirectBr` = `inttoptr(pc)` + `indirectbr`（目标集合静态穷举） |
-| 其余跳转 | **全静态** `z_br`/`z_condbr`（原生化已落地） | `docs/sessions/2026-09-08-zpass-native-goto-plan.md:4,20-22,66-67`：“flat label + 直接跳转，动态派发才走 indirectbr”、“唯一动态跳转是 entry pc 派发，其余全静态” |
+| 其余跳转 | **全静态** `z_br`/`z_condbr`（原生化已落地） | `../sessions/2026-09-08-zpass-native-goto-plan.md:4,20-22,66-67`：“flat label + 直接跳转，动态派发才走 indirectbr”、“唯一动态跳转是 entry pc 派发，其余全静态” |
 
 （误述来源：`llvm.zig:4783-4798` 的 `SwitchDispatchInfo.JmpTable` 属于**源码 `switch` 语句**的手工跳表降级路径，与 pc 派发无关。）
 
@@ -65,7 +74,7 @@ Sema 产出**三种不同容器布局**（见 `discussions/2026-09-14-container-
 
 > ✗ **2026-09-19 更正（实测）** ✓：本节的取舍结论**已被推翻** ✗。当时的理由（“无表”比“switch”省一个 rodata 跳表）成立，但**代价被低估**：LLVM 对含 `indirectbr`（或含 `blockaddress`）的**被调方**是**硬性 never-inline** —— `-pass-remarks-missed=inline` 原话 `uninlinable pattern (indirect branch)` / `blockaddress used outside of callbr` ✓ ⇒ z_call 链**永不可内联** ✓。改成“稠密序号 + `switch`”后，同模块 4 actor 链折叠为 **1** ✓、模块 `indirectbr` 8 → **4** ✓（实测 ✓）。
 > 另一条更正 ✓：本节的“无表”优点仍成立，但新形状下 **LLVM 可能自行生 rodata 跳表** ✓ ⇒ 内存账要按实测报 ✓（帧字节 **Δ0** ✓，`actor_blocks` +956 ✓ 但会被折掉 ✓）。
-> 详见 `docs/discussions/2026-09-19-indirectbr-vs-switch-dispatch.md` §3.1 ✓ / `docs/sessions/2026-09-19-switch-dispatch-plan.md` §5–§7 ✓。
+> 详见 `2026-09-19-indirectbr-vs-switch-dispatch.md` §3.1 ✓ / `../sessions/2026-09-19-switch-dispatch-plan.md` §5–§7 ✓。
 两者都是“一个整数 + 一次多目标分派”；差别及后果：
 
 * `blockaddress → ptrtoint → add → inttoptr` 链对优化器不透明，`indirectbr` 目标集合必须穷举且无法据 pc 值做值域推理；
@@ -78,7 +87,7 @@ Sema 产出**三种不同容器布局**（见 `discussions/2026-09-14-container-
 真正要改的仍然只有轴 A（变换单元与层次）。若日后做扁平化，把入口分派换成“有界索引 + `switch`”是**低风险、正交**的
 局部改进（顺带获得垃圾 pc 可校验性与优化器可见性），非先决条件。
 
-上述分派事实已同步进权威术语表（`docs/zpass-glossary.md` 的 `dispatch`／`pc` 条），此后以术语表为准。
+上述分派事实已同步进权威术语表（`../zpass-glossary.md` 的 `dispatch`／`pc` 条），此后以术语表为准。
 
 ---
 
@@ -89,7 +98,7 @@ Sema 产出**三种不同容器布局**（见 `discussions/2026-09-14-container-
 这不是实现懒惰，是变换层次选错；形状判定本质上是在**替数据流做判断**。
 
 值得强调：我们的语言语义**比 zig 0.10.1 更简单**（compositor/leaf 二分、仅 `@yield` 挂起、
-帧为值类型无分配器、`z_call` 不额外挂起而靠 yield 传递）。按 `discussions/2026-09-02-zig-0101-async-deepdive.md` §10.3，
+帧为值类型无分配器、`z_call` 不额外挂起而靠 yield 传递）。按 `2026-09-02-zig-0101-async-deepdive.md` §10.3，
 真正需要状态机的只有 compositor 的 `z_call` 站。**更简单的语义本该让状态机变换更容易，而不是更难。**
 
 ---
@@ -138,23 +147,23 @@ LLVM/Rust/GCC 均接受这笔代价（"状态进帧、优化回收"）。
 ## 7. 待决问题（状态）
 
 1. ~~是否执行阶段 0 spike？~~ **已批（2026-09-14）并已开工** ✓：分支 `wip-flat-cfg-spike` ✓，
-   工作文档 `discussions/2026-09-14-flat-cfg-spike.md` ✓；侦察已完成并产出**首个硬发现**（帧层形状耦合 ⇒ 先抽层 ✓）。
+   工作文档 `2026-09-14-flat-cfg-spike.md` ✓；侦察已完成并产出**首个硬发现**（帧层形状耦合 ⇒ 先抽层 ✓）。
 2. ~~spike 通过后，是否以阶段 1 替换现有形状发射路径？替换采用“按族接管 + 全量验收”，还是“并行双路 + 开关”？~~
    **已裁（2026-09-14）：按族接管 + 每族删除旧形状代码** ✓。
 3. ~~阶段 2 的省略层是否作为验收门？~~ **已裁：暂不设硬门** ✓，用 `metrics.tsv`（帧字节 / 指令数）作对照数据 ✓。
 4. ~~阶段 3 的组合式测试生成器是否提前到阶段 1 之前？~~ **已完成** ✓（Option 4，2026-09-14 ✓）。
 5. **新（2026-09-14 指令）**：comp 与 leaf 的 **Frame 与 lowering 强制统一** ✓，且
    **`z_call` 结果 = 普通 local（跨 suspend 才 spill）** ✓ ⇒ 交付机制整套删除，
-   F1/F2/F5 三揠问题在统一规则下同时消失 ✓。见 `discussions/2026-09-14-unified-frame-and-lowering.md`（已落地归档）。
+   F1/F2/F5 三揠问题在统一规则下同时消失 ✓。见 `2026-09-14-unified-frame-and-lowering.md`（已落地归档）。
 
 ---
 
 ## 8. 源码锚点
 
-* LLVM：`ref/llvm/Coroutines-20.x.rst`（`switched-resume lowering` 定义、resume switch、放弃方案的记载）。
-* GCC：`ref/gcc/coroutines.cc.gcc16`（ramp/actor/destroy、`resume_idx`、actor 进入点、容器头 await 提升）。
-* Rust：`ref/rust/coroutine_layout.rs`（StateTransform、per-suspension live locals）、`coroutine_drop.rs`。
-* zig 0.10.1：`ref/zig-0.10.1/stage1_codegen.cpp`（`gen_suspend_begin`/`gen_resume`/`gen_assert_resume_id`）、
+* LLVM：`../../ref/llvm/Coroutines-20.x.rst`（`switched-resume lowering` 定义、resume switch、放弃方案的记载）。
+* GCC：`../../ref/gcc/coroutines.cc.gcc16`（ramp/actor/destroy、`resume_idx`、actor 进入点、容器头 await 提升）。
+* Rust：`../../ref/rust/coroutine_layout.rs`（StateTransform、per-suspension live locals）、`coroutine_drop.rs`。
+* zig 0.10.1：`../../ref/zig-0.10.1/stage1_codegen.cpp`（`gen_suspend_begin`/`gen_resume`/`gen_assert_resume_id`）、
   `stage1_analyze.cpp`（帧解析）、`stage1_ir.cpp`（挂起点标记）。
-* 本仓：`work/zig-src/src/z_lower.zig`（形状动物园与发射器）、`work/zig-src/src/Air/Liveness.zig`（可用而未用的数据流）、
-  `work/zig-src/src/codegen/llvm.zig`（发射端结构不变量注释）。
+* 本仓：`../../work/zig-src/src/z_lower.zig`（形状动物园与发射器）、`../../work/zig-src/src/Air/Liveness.zig`（可用而未用的数据流）、
+  `../../work/zig-src/src/codegen/llvm.zig`（发射端结构不变量注释）。

@@ -3,7 +3,7 @@
 
 The pass decides how a value crosses a station by recognising the *source* shape Sema left
 behind, so its blind spots are combinations rather than single constructs
-(docs/uniform-lowering-study.md section 1). Hand-written specimens
+(docs/discussions/2026-09-14-uniform-lowering-study.md section 1). Hand-written specimens
 cannot cover that space: the corpus grew one shape family at a time, which is why the bug
 inbox keeps arriving in families. This tool builds the space instead: a *scenario* is a
 station position template, a *profile* is the station result type, and a *case* is their

@@ -1,7 +1,7 @@
 # 形状矩阵：组合式覆盖与基线度量（Option 4 落地）
 
 日期：2026-09-14（夜）。状态：**工具已入库、矩阵已跑通、发现已取证；修复未开工**。
-关联：`../zlower-architecture-review.md`（本文实现其"选项 4"）、`../uniform-lowering-study.md`
+关联：`../zlower-architecture-review.md`（本文实现其"选项 4"）、`./2026-09-14-uniform-lowering-study.md`
 （组合爆炸的论证）、`docs/zpass-final.md` §1（语义总纲）与 §2 §6（窄拒绝清单）。
 
 ---
