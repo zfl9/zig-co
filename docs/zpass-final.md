@@ -130,18 +130,35 @@ pub const ztask_traits = struct {
 
 ```zig
 Frame(f) = {
-    pc: u32,   // 程序计数器：**稠密序号**（0 = 入口；k+1 = 第 k 个挂起点，序 = `plan.sites` 顺序 ✓）
-               // 首入 = 0；@yield/站结果就绪时写常量（一条 store），
-               // 全程无分支：入口恒 `switch(pc)` 到恢复点（无 blockaddress、无 indirectbr ✓）
+    pc,        // 程序计数器：**稠密序号**（0 = 入口；k+1 = 第 k 个挂起点，序 = `plan.sites` 顺序 ✓）
+               // **位宽自适应**：按站点数取 u8/u16/u32（见 §3.1）；首入 = 0；
+               // @yield/站结果就绪时写常量（一条 store），
+               // 全程无分支：入口恒 `switch(pc)`（无 blockaddress、无 indirectbr ✓）
     params,    // user params 槽（首入一次性 store）
-    locals,    // 跨挂起局部变量槽（spill）
-    promotes,  // 提升变量槽（§4 决策，地址跨 suspend 的 alloc 本体进帧；待实施，实施前无此分区）
-    children,  // z_call 子帧逻辑 union 单槽（帧内联，无动态分配；旧案提交 `91dbed5c`：单字段 =
-              // max child frame（abiSize 最大，tie 取 abiAlign 最大），站点内 bitcast 到各自 callee
-              // 帧型（LLVM 零指令）；顺序 z_call 同时至多一子活跃；对齐 z_task _z_subtask_u）
+    locals,    // 跨挂起局部变量槽（**按需提升**：只有跨挂起的 alloc 才进这里，见 §3.1）
+    spills,    // 溢出槽（条件站结果、值溢出、环回跨越；组秩在 `locals` 之后）
+    child,     // z_call 子帧逻辑 union 单槽（帧内联，无动态分配；旧案提交 `91dbed5c`：单字段 =
+               // max child frame（abiSize 最大，tie 取 abiAlign 最大），站点内 bitcast 到各自 callee
+               // 帧型（LLVM 零指令）；顺序 z_call 同时至多一子活跃；对齐 z_task _z_subtask_u）
 };
 // 无 result 字段！结果由发起者提供的 result 指针承接（见 §5.2 与 result 指针模型条）
 ```
+
+#### 3.1 帧内提升判据与帧版式不变量（2026-09-22 落地记录）
+
+**提升判据（“按需提升”的可执行口径）**：`alloc` 仅在下列六条**全部不成立**时留在**栈**上，否则进帧 ——
+① 该局部不属于任何段（`no_segment`）；② 读它的指令与它同段（否则 `later_segment`）；③ 无读被环回携带
+（`loop_carried`）；④ 每次读都是普通访问（否则 `use_shape`）；⑤ 它不作为站点实参交给子任务（`station_arg`）；
+⑥ 走查对该指令的枚举没有漏参考（`missed_ref`，属**内部不变量破** ⇒ 一律进帧并报 `log.err`）。
+**语义边界**：局部进帧是**跨挂起存活的必然**，不是“分析尚未完成”；栈局部只在“其地址不跨挂起”时可证。
+
+**帧版式不变量**：`pc` 恒为 field 0（派发与单测依赖）；其后按 `params → locals → spills → child` **组秩递增**
+（`FrameLayout.audit` 断言：存在组按秩单调、非空、缺席组起点未设）；每个槽按**自身自然对齐**声明；
+`pc` 位宽自适应（按站点数取 u8/u16/u32）；帧起始偏移 = `frame_off(f)`、对齐 = `frame_align(f)`。
+
+**成本上界（实测，2026-09-22）**：全量 497 例 / 895 帧 ⇒ 均帧 **15.2 B**（组和 11.9 + padding 3.3）；
+按每帧自身对齐算 padding **地板 = 2.7 B/帧** ⇒ **自由重排最多再省 0.6 B/帧（≈ 均帧 4%）**，
+且 `pc` 必留 field 0 ⇒ 真实更少 ⇒ **帧版式重设计不予采纳**（实测见 `docs/zpass-perf-baseline.md` §2.5）。
 
 ### 4. Lowering 模型（z_lower.zig pass 核心）
 
@@ -149,9 +166,9 @@ Frame(f) = {
 - **恒 3 ABI 参数**（task, frame, result）；user params 不在签名
 - **result 指针由发起者提供**（spawn/resume/z_call 的 caller），callee 最终 return 时
   lowering 为 `result.* = value; return .done`（无 result 时传 null，跳过 store）
-- 入口 dispatch：**恒 indirect_jump(base + frame.pc)**（无首入分支，零特殊技巧）；
-  base = actor 内首 label 地址（函数内命名，唯一合法位置），pc 初始化/重置 =
-  整数 0（= base 偏移，caller 可写），@yield 后 = 恢复点 label 偏移
+- 入口 dispatch：**恒稠密 `switch(frame.pc)`**（无首入分支、零特殊技巧；`blockaddress` 与
+  `indirectbr` 均为 0 ✓ —— 与 §1 §3 的帧草图一致，门见 `work/tools/check-dispatch-shape.py`）；
+  pc 初始化/重置 = 整数 0（入口 ✓，caller 可写），@yield/站结果就绪后 = 该恢复点的稠密序号
 - 重复 resume 已终态（done/canceled）→ 入口 unreachable（UB，配对违反）；
   门卫合成与否只看函数级 optimizeMode（Debug/ReleaseSafe 进 panic，ReleaseFast/Small
   静默 UB）——`@setRuntimeSafety` 细粒度开关暂不识别（局限：marker 未载 safety 位，真需时再加）

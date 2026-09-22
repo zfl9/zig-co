@@ -103,8 +103,9 @@
     3 例**假阳性** decline（引用扫描越过活跃 `Air.Inst.Data` 成员 ✗，读到复用指令数组里的残字节 ✗ ⇒
     残字节恰好解成指令引用 ✗）✓；两者均已根治（先解析该 union ✓；扫描窗口**按 tag 的活跃成员定界** ✓
     + 第十道锁步门 `work/tools/check-air-data-lockstep.py` ✓）⇒ 三档 **501/501** ✓、census **零漂移** ✓。
-  * **待裁定（2026-09-22）**：是否把 `-OReleaseSmall` 与 `-OReleaseFast` **同列为里程碑档** ✓
-    （本轮它首次证明价值 ✓：“Debug 恒看不见”的一类问题它一眼就现形 ✓）。
+  * **已裁定（2026-09-22 ✓）**：`-OReleaseSmall` 与 `-OReleaseFast` **同列为里程碑档** ✓ —— 两者都在
+    并入主干 / 大切片落地 / 最终评估前跑 ✓；日常仍只跑 Debug ✓。理由 = 本轮它当场证明价值 ✓：
+    “Debug 恒看不见、只在该档现形”的一类问题（类型解析延迟 ✗ / `Air.Inst.Data` 读写面 ✗）它一眼现形 ✓。
 - 历史：V86 前双矩阵（`--llvm`/`--x86_64`，`work/probe/`）已废除，C 后端仅 bootstrap 用，`work/ztest.sh` 已删（见 `docs/patches/` 与 `docs/discussions/2026-08-31-backend-slim-v86.md`）。
 
 ## 1.7 编译源码内单测（2026-09-19 建立）
