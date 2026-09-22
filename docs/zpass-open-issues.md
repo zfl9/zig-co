@@ -184,6 +184,16 @@
   兜底曾以**巧合**（`dbg_stmt` 行号 ✓）托住 `alloc=6` ✓，删掉后运行期错值 ✗ ⇒ **顺序反转** ✓：
   先加 diagnostic typed 检查（`Air.Inst.Ref.toRef(idx)` ✓）定位“漏引用 / 漏规则” ✓，补真规则 + 加钉子 ✓，**然后**退役 ✓。
   交接档 = `docs/sessions/2026-09-20-backstop-retirement-handoff.md` ✓；census **§9** ✓ 已更正“纯成本”结论 ✗。
+  **收口复核 ✓（2026-09-22 ✓）**：步骤② **早已落地** ✓（`12d7ad90` ✓ `retire the raw-word demotion backstop` ✓，
+  净 **−38 行** ✓；档 `docs/sessions/2026-09-20-loop-carried-liveness-landing.md` §5 ✓）⇒ 删兜底后全量仍绿 ✓
+  = 巧合**从未承重** ✓，且帧字节**反降** ✓（组和 12.0 → 11.8 ✓、`locals` 4.0 → 3.8 ✓）；
+  承住 `alloc=6` 那类形状的真规则 = **`loop_carried`** ✓（经 `air_extra` 交给子任务那一类 = **`station_arg`** ✓）；
+  本机帧账复核 ✓（`run-tests-0922-111445` ✓）：降级理由只有五档 ✓ `later_segment` 163/94 ✓ `loop_carried` 97/59 ✓
+  `use_shape` 73/60 ✓ `no_segment` 26/24 ✓ `station_arg` 2/2 ✓ ⇒ **`backstop` 桶 = 0** ✓、`missed_ref` = 0 ✓；
+  代码残留 = 裸下标扫描与其钳位**已无** ✓（`air_data_payload_bytes` 保留 ✓，现由 typed 探针 `flatCfgDataHoldsRef` ✓
+  与前置位图 `flatCfgScanUnreportedRefs` ✓ 共用 ✓）⇒ 唯一残迹是 `flatCfgAllocStaysOnStack` 里一句把该扫描
+  说成活的注释 ✗，已随本轮更正 ✓；剩余 ✗：use-index 提速（收益未测 ✓，非正确性 ✓）；debug 交叉断言 ✓
+  已由**前置位图 + 差分审计** ✓ 取代且更强 ✓。
 * **成本账与 ROI（2026-09-18 第七轮 ✓）**：全文见 `docs/sessions/2026-09-18-task-frame-layout-and-roi.md` ✓。
   * **Task 头 = 24 B（常见）+ `state` 载荷** ✓（`meta`/`canceling`1/`state`1+载荷/`entry`8/`frame_off`8 ✓，含 6 B 填充 ✗）
     ⇒ **不可压缩** ✗（重排省不到 ✓；去 `frame_off` 需“帧对齐有上界” ✗，与任意 `align(N)` 冲突 ✗）。

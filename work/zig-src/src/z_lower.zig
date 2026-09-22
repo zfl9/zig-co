@@ -4602,9 +4602,10 @@ fn flatCfgAllocStaysOnStack(
         }
         if (!refs.found) {
             // The visitor's table is the only thing that can miss a reference the encoder wrote
-            // down: the raw-word backstop beside it searches for a bare index, which no real
-            // reference ever equals. A hit here is an internal invariant break, so the local keeps
-            // its frame slot and the walk's silence is reported instead of being believed.
+            // down, and its silence is not evidence: the typed probe reads the payload's aligned
+            // words and decides on the reference encoding itself, so a hit here is an internal
+            // invariant break. The local then keeps its frame slot and the miss is reported
+            // instead of being believed.
             if (flatCfgDataHoldsRef(sema, user, alloc_inst)) |word| {
                 flatCfgReportMissedRef(sema, user, alloc_inst, word);
                 if (first == null) first = .missed_ref;
