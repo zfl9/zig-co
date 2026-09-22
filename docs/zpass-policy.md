@@ -4,7 +4,7 @@
 > Counts below are re-measured on `work/zig-src/src/z_lower.zig` (2026-09-12,
 > after the internal helper rename and the `unreachable` cleanup); the rules are
 > normative for new code in this pass.
-> Companion: `zpass-marker-lifecycle.md` (marker state machine + troubleshooting).
+> Companion: `archive/2026-09-10-marker-lifecycle.md` (marker state machine + troubleshooting, plant-pipeline era).
 
 ## Reject channels: which mechanism when
 

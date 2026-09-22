@@ -26,7 +26,6 @@
 | `conventions.md` ★ | 工作规范：一次 bash 只做一种任务、kw-filter 口径、模式频率（日常 Debug / 里程碑 Release*）、合成 AIR 硬规则、ZIR 锁步、Agent 执行纪律 |
 | `zpass-policy.md` | 拒因政策（`false`/`.rejected`/`todo`/`assert*`/`gateFail` 何时用）＋ fail-fast 原语＋构建模式＋**诊断行保留政策** |
 | `zpass-glossary.md` | 术语表（域/结构/帧值流/R 系词汇）；锚点由 `work/tools/check-glossary-anchors.py` 守护 ✓（挂在 `run-reject.sh` ✓） |
-| `zpass-marker-lifecycle.md` | marker 五态状态机＋排障速查＋加新形状检查单（§4 装配已标**已退役** ✓ —— 现行只有 flat CFG 一条路 ✓） |
 | `z-guide.md` ★ | **用户向指南**：怎么用、什么会被拒（全部有钉子 ✓）、运行期行为、不承诺项 |
 | `zpass-perf-baseline.md` | **性能基线**（帧字节 / 分配对齐 / 发射指令数）：两个仪器的口径与复现命令、当前数字、历史、诚实边界；**凡动帧版式/投递必追一行** ✓ |
 | `zpass-port-checklist.md` | **上游拉取/rebase 必走**：`z_lower` 的隐式假设清单（顶层布局 pin + 人肉项） |
@@ -41,7 +40,7 @@
 |---|---|---|
 | `sessions/` | 122 篇（= `ls docs/sessions/*.md \| wc -l` ✓） | 会话交接与当轮记录 ✓。阶段分组：08-23～08-31（原语与前端）→ 09-04～09-10（z-pass 各阶段、phase-1 关账）→ 09-11～09-14（port 审计、G 系列、D1 迁移、矩阵与 spike）→ 09-15～09-17（S0/统一发射器、decline 归零、清池、cancel-drain、ZIR 锁步）→ 09-18～09-20（帧成本账与 ROI、帧最小化结项、文档收口、**`Result` 改名、旧痕清理、投递三档阶梯落地、std↔pass 契约面、加固轮（tripwire 门 / IR 实测 / 值容器槽阶梯）、`spawning` 改名 + yield direct 档、派发改稠密 switch ✓ + `z_labeladdr`/`z_indirectbr` 退役 ✓、pc 位宽自适应 ✓、tuple 声明对齐（帧槽对齐闭环 ✓）+ 对齐钉子 ×2 ✓、活账本刷新 ✓、**环回携带判据（方案 B：线性段 ∨ 环回携带 ✓）+ raw-word 兜底退役 ✗（净 −38 行 ✓、帧字节反降 ✓）+ 三处同类盲区收口 ✓ + 判据火线常驻 ✓ + 四形状钉子与**正向见证**  ✓（同形双任务交替 ✓）+ 屏障不变量入代码 ✓ + 溢出/环携带判据「已达但无见证」✗（三注入全绿 ✓）+ 深夜交接档 ✓**）→ 09-21～09-22（**走查覆盖弧线** ✓：前置位图 ✓（`62c2d6d7` ✓）+ 差分 oracle：对上游打印器比对操作数 ✓（`dacd719b` ✓）+ **接线成门** ✓（`b91ad20c` ✓）+ 帧分组边界审计 ✓（`8e512fb9` ✓）+ 越界渲染记账 ✓（`6e304419` ✓）+ 帧 `padding` 归属测量 ✓（`8770813a` ✓）+ **交接档** ✓） |
 | `discussions/` | 34 篇 | 讨论/设计/实施记录（现行参考但非判据 ✓），如 `2026-09-13-container-admission-frontier`（D 家族施工图）、`2026-09-14-flat-cfg-spike`、`2026-09-14-shape-matrix-baseline`、`2026-09-14-unified-frame-and-lowering`（架构指令，已落地归档 ✓）、`2026-09-19-indirectbr-vs-switch-dispatch`（派发机制调研：定案 = **改稠密 switch** ✓，已落地 ✓） |
-| `archive/` | 7 篇 | 已被推翻或一次性完成 ✓：早期 design/execution-model（被语法重构与计算 goto 推翻）、环境与工作流备忘、compiler-perf 实验、`progress.md`（阶段史）、`zpass-test-migration.md` |
+| `archive/` | 8 篇 | 已被推翻或一次性完成 ✓：早期 design/execution-model（被语法重构与计算 goto 推翻）、环境与工作流备忘、compiler-perf 实验、`progress.md`（阶段史）、`zpass-test-migration.md`、marker 生命周期（plant 管线时代） |
 | `patches/` | 2 个 | 补丁备份（E4/E5 自研后端根治、快照守卫 WIP） |
 
 ## 参考材料（`ref/`，非文档）
@@ -55,5 +54,5 @@
 1. **新档落位** ✓：会话交接 → `sessions/YYYY-MM-DD-时段-主题.md` ✓；讨论/设计 → `discussions/` ✓；
    被推翻或完成的 → `archive/` ✓（用 `git mv` ✓）；只有**当前活跃**的主线档才进 `docs/` 根 ✓。
 2. **状态以台账为准** ✓：改条目状态只改 `zpass-open-issues.md` ✓，其余档只做索引与结论 ✓。
-3. **历史档不改写** ✗：用词、路径、结论如实保留当时状态 ✓；需要澄清时**加注** ✓（例：`zpass-marker-lifecycle.md` §4 的退役标注 ✓）。
+3. **历史档不改写** ✗：用词、路径、结论如实保留当时状态 ✓；需要澄清时**加注** ✓（例：已归档的 marker 生命周期档 §4 的退役标注 ✓）。
 4. **退役要标** ✓：某机制/路径被删后，在描述它的**现行档**里加“已退役 ⇒ 现行是 X” ✓，避免读者按旧路找代码 ✗。

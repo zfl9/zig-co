@@ -139,6 +139,7 @@
   `--verbose-llvm-ir`、`--debug-log [scope]`（常用 scope：`liveness`、`z_lower`）。
 - 取证插桩统一 env 开关，仅 env 开启时打印，收口前 grep 确认 0 残留；
   插桩清理本身要过全量矩阵。TEMP 调试打印破案后必删；报案时贴“症状→抓手”而非原始 log 堆砌。
+- 编译期 crash 先补探针（`tests-probe/`）复现再修根因，不许凭猜测下刀。
 
 ## 5. 提交纪律
 
