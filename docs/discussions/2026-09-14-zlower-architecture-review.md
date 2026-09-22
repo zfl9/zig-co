@@ -1,7 +1,15 @@
 # `z_lower.zig` 架构审查与优化方案
 
-日期：2026-09-14（夜）。状态：**研究完成 + 待拍板**（本文不含任何施工）。
-定位：`discussions/2026-09-14-uniform-lowering-study.md` 论证的是**根因与四实现对照**（D9）；本文是它的**代码结构实测 + 优化路线取舍**。
+> **落档注（2026-09-22）**：本审查的使命已结束，归档于此。正文是 2026-09-14 的时点记录，除本注与链路修正外不改写。
+> - D1–D6 诊断全部兑现：降层错误由单 flat 发射器消解；三套发射器与判定改写同体随旧代码删除
+>  （`plantSurveyShape`/`PlantSurvey`/旧发射器零命中）；`FlatPlan`/`CfgSurvey` 补上中间表示；
+>   自验证族 + 差分审计 + 十道拒检门补上 verifier；矩阵 `metrics` + 性能基线补上度量。
+> - §1 实测数字与 §7 锚点索引指向已删除的旧代码（13288 行时代），仅作时点证据。
+> - §4 四选项全部收口：spike 与生成器落地并走通 flat 路；选项 2/3 随旧路径删除而无需再议。
+> - §6 五项待拍板当时已有结论（选项 4 先行 + spike 开工），后续沿该路线落地，本注不再复述。
+
+日期：2026-09-14（夜）。状态：**审查完成，路线兑现，归档（2026-09-22）**（本文不含任何施工）。
+定位：`2026-09-14-uniform-lowering-study.md` 论证的是**根因与四实现对照**（D9）；本文是它的**代码结构实测 + 优化路线取舍**。
 所有数字均为本次在 `bdcdb0ab` 上重新核对（非转抄）。
 
 ---
@@ -58,7 +66,7 @@ D9 §4 写"**stage 0 spike：`CfgSurvey` 已具备一半**"——**这句要打�
 - **新增**：≈400–700 行（独立文件/分支，**不走产品路径**）；**删除**：0（但产出"旧形状代码可删多少行"的实测数）
 - **风险**：低 ✓（不动绿路径）；**代价**：M
 - **验收（决定性数据）**：① 4 例是否**天然通过**（若仍需形状判断 ⇒ "层错误"不是唯一根因，须重估）✗判据；② 新增行数 vs 可删旧形状行数；③ 帧大小/指令数对比（`-O2`）；④ 展开机械若需重写 > ~500 行共享代码 ⇒ 停下重估
-- **必须遵守**：发射端结构不变量（臂尾 `store + z_br` 必须先汇入 join 块 ✗ 否则 LLVM 报 `Invalid instruction with no BB`）；`z_indirectbr` 目标集合必须静态穷举（垃圾 pc 是 UB —— ✗ **2026-09-19 实测更正** ✓：这**不是**“正交小改进”而是**必要修复** ✓ —— LLVM 对含 `indirectbr` 或 `blockaddress` 的**被调方**一律 never-inline（remark 原话：`uninlinable pattern (indirect branch)` / `blockaddress used outside of callbr` ✓，见 `docs/discussions/2026-09-19-indirectbr-vs-switch-dispatch.md` §3.1 ✓），而旧的 pc 写点**每处**都取 `blockaddress` ⇒ z_call 链永不可内联 ✗。已按“稠密序号 + `switch`”落地 ✓：同模块 4 actor 链折叠为 **1** ✓、模块 `indirectbr` 8 → **4** ✓）
+- **必须遵守**：发射端结构不变量（臂尾 `store + z_br` 必须先汇入 join 块 ✗ 否则 LLVM 报 `Invalid instruction with no BB`）；`z_indirectbr` 目标集合必须静态穷举（垃圾 pc 是 UB —— ✗ **2026-09-19 实测更正** ✓：这**不是**“正交小改进”而是**必要修复** ✓ —— LLVM 对含 `indirectbr` 或 `blockaddress` 的**被调方**一律 never-inline（remark 原话：`uninlinable pattern (indirect branch)` / `blockaddress used outside of callbr` ✓，见 `2026-09-19-indirectbr-vs-switch-dispatch.md` §3.1 ✓），而旧的 pc 写点**每处**都取 `blockaddress` ⇒ z_call 链永不可内联 ✗。已按“稠密序号 + `switch`”落地 ✓：同模块 4 actor 链折叠为 **1** ✓、模块 `indirectbr` 8 → **4** ✓）
 
 ### 选项 2 —— 直接做 C1（if 族 4 例扩臂模型）
 - 单独做 = **往动物园再加一族**（D9 已论证耦合）✗；若不打算重构则可做，但成本照旧（M）且收益不解决 D1
@@ -114,6 +122,6 @@ D9 §4 写"**stage 0 spike：`CfgSurvey` 已具备一半**"——**这句要打�
 | 帧算术 open-code | `z_lower.zig:4938-4940`（`PlantCtx.child_slot/spill_base`）、`:5299-5648`（loop 发射器）、`:9113` 附近（Part 14） |
 | body 树 / 段号 / live 判定 | `z_lower.zig:11882`（`CfgSurvey`）、`:737`（`surveyBodyMembers`）、`:806`（`resumePos`） |
 | 发射端不变量 | `work/zig-src/src/codegen/llvm.zig`（`airCondBr` "No need to reset the insert cursor…" + `appendCondBr` 的 join 契约） |
-| D9 根因与四实现对照 | `discussions/2026-09-14-uniform-lowering-study.md` |
-| C 本体设计（A/B/C 与 C1–C5） | `docs/discussions/2026-09-14-container-interior-station.md` |
-| 决策台账（D1–D9） | `docs/zpass-open-issues.md` §5.0 |
+| D9 根因与四实现对照 | `2026-09-14-uniform-lowering-study.md` |
+| C 本体设计（A/B/C 与 C1–C5） | `2026-09-14-container-interior-station.md` |
+| 决策台账（D1–D9） | `../zpass-open-issues.md` §5.0 |

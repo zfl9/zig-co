@@ -13,7 +13,7 @@
 > 仅作时点证据。
 
 日期：2026-09-14（深夜）。状态：**已落地（2026-09-22 归档），实施中有三处偏差，见顶部落档注**。来源：用户当日口头指令（原文要点见 §0）。
-关联：`./2026-09-14-uniform-lowering-study.md`（降层错误与组合爆炸）、`../zlower-architecture-review.md`
+关联：`./2026-09-14-uniform-lowering-study.md`（降层错误与组合爆炸）、`./2026-09-14-zlower-architecture-review.md`
 （降层错误的成因诊断项与选项）、`2026-09-14-flat-cfg-spike.md`（阶段 0 spike；本指令修订其阶段 0 的目标签名）、
 `2026-09-14-shape-matrix-baseline.md`（验收网与度量）。
 

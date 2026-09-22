@@ -379,7 +379,7 @@ def cmd_metrics(args):
     Two sizes are comparable across the whole corpus and survive a lowering change: the frame
     the spawn allocates (the engine's spawn_alloc argument) and the size of the lowered actor
     in IR instructions and basic blocks. They are the phase-2 baseline the study asked for
-    (docs/zlower-architecture-review.md section 2, D6). The allocation's alignment request is
+    (docs/discussions/2026-09-14-zlower-architecture-review.md section 2, D6). The allocation's alignment request is
     recorded next to the frame size: it is the one number that shows whether the pass asked for
     as much alignment as the frame needs.
     """
