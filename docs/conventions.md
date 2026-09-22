@@ -98,6 +98,13 @@
     未定义行为 ✓，历史实例：`flatCfgLowerTries` 陈旧 AIR 视图 ✓），仍建议**随改动落地就补一次 ReleaseFast** ✓
     —— 这类问题 Debug 恒看不见 ✗，攒到里程碑只会把定位成本推高 ✗。
   * **报数口径 ✓**：报水线时必须**写明跑了哪个模式**（Debug ✓ / Debug+ReleaseFast ✓）；未跑的模式**不隐含通过** ✗。
+  * **补严（2026-09-22 ✓）**：**`-OReleaseSmall` 首次全量覆盖** ✓ ⇒ 当场暴露**两个预存缺陷** ✗ ——
+    5 例编译器 panic（`TaskHead.resolve` 对**字段未解析**的 `state` union 取 tag ✗，断言在 `Type.unionTagType` ✓）、
+    3 例**假阳性** decline（引用扫描越过活跃 `Air.Inst.Data` 成员 ✗，读到复用指令数组里的残字节 ✗ ⇒
+    残字节恰好解成指令引用 ✗）✓；两者均已根治（先解析该 union ✓；扫描窗口**按 tag 的活跃成员定界** ✓
+    + 第十道锁步门 `work/tools/check-air-data-lockstep.py` ✓）⇒ 三档 **501/501** ✓、census **零漂移** ✓。
+  * **待裁定（2026-09-22）**：是否把 `-OReleaseSmall` 与 `-OReleaseFast` **同列为里程碑档** ✓
+    （本轮它首次证明价值 ✓：“Debug 恒看不见”的一类问题它一眼就现形 ✓）。
 - 历史：V86 前双矩阵（`--llvm`/`--x86_64`，`work/probe/`）已废除，C 后端仅 bootstrap 用，`work/ztest.sh` 已删（见 `docs/patches/` 与 `docs/discussions/2026-08-31-backend-slim-v86.md`）。
 
 ## 1.7 编译源码内单测（2026-09-19 建立）

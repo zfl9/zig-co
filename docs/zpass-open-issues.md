@@ -42,6 +42,13 @@
 
 ### 待办排期（2026-09-17 用户裁定）
 
+* **2026-09-22 收口（ReleaseSmall 缺陷弧）** ✓：`-OReleaseSmall` 首次全量覆盖 ⇒ 暴露**两个预存缺陷** ✗ ——
+  `TaskHead.resolve` 对**字段未解析**的 `state` union 取 tag（编译器 panic ✗ 5 例）、引用扫描**越过活跃 `Data`
+  成员**读复用内存残字节（假阳性 decline ✗ 3 例）✓；两者均已根治（先解析该 union ✓ / 窗口按 tag 成员定界 ✓
+  + 第十道锁步门 `check-air-data-lockstep.py` ✓）⇒ Debug / ReleaseFast / **ReleaseSmall** 三档 **501/501** ✓、
+  单测 **63/63** ✓、census **零漂移** ✓。**注意** ✗：这两例均属“Debug 恒看不见、只在该档现形”的一类 ✗ ⇒
+  后续若再动**类型解析 / `Air.Inst.Data` 读写面**，应按 `docs/conventions.md` §2 的例外条补一次该档 ✓。
+
 * **按需 spill（帧最小化 / spec 第 4 章“按需提升”）—— 已裁定：功能面清完后开工** ✓（用户 2026-09-17 ✓）。
   * 现状 ✗：实现是“**全部帧化**”（每个 alloc 都占一个帧槽，leaf 也全帧化），与 spec 第 4 章的成本模型
     （栈局部零成本、帧最小化）**明示冲突**；record 见 `docs/review-report.md` 的 FIND-13 ✓。
