@@ -17,7 +17,8 @@ import sys
 from pathlib import Path
 
 LINE_RE = re.compile(
-    r"flat cfg frame bytes: pc=(\d+) params=(\d+) locals=(\d+) spills=(\d+) child=(\d+) total=(\d+)"
+    r"flat cfg frame bytes: pc=(\d+) params=(\d+) locals=(\d+) spills=(\d+) child=(\d+) total=(\d+) "
+    r"align=(\d+)"
 )
 GROUPS = ("pc", "params", "locals", "spills", "child")
 # Padding is attributed to the group whose first field follows it, plus the frame's own tail. The
@@ -44,6 +45,9 @@ def main() -> int:
     padding_totals = [0] * len(PADDING_PARTS)
     padding_frames = 0
     padding_bytes = 0
+    pad_min_frames = 0
+    pad_min_bytes = 0
+    recoverable_bytes = 0
     frames = 0
     cases = 0
     realm_bytes = 0
@@ -81,10 +85,28 @@ def main() -> int:
             values = [int(group) for group in match.groups()]
             case_frames += 1
             frames += 1
-            realm_bytes += values[-1]
+            realm_bytes += values[-2]
+            content_bytes = sum(values[: len(GROUPS)])
+            frame_align = values[-1]
             for index, value in enumerate(values[: len(GROUPS)]):
                 totals[index] += value
-            worst.append((values[-1], path.name, values[: len(GROUPS)]))
+            worst.append((values[-2], path.name, values[: len(GROUPS)]))
+            # A layout free to reorder fields packs them without internal gaps, so the only padding
+            # it cannot remove is the rounding of the content size up to the frame's own alignment.
+            # That makes this a floor on padding, and its distance from the observed number the most
+            # a reorder could recover (still subject to the group ranks, so it is an upper bound on a
+            # layout change's win, not a promise). A floor above the observed padding means one side
+            # is misreading the layout, so the run stops instead of reporting negative recovery.
+            pad_min = -content_bytes % frame_align
+            observed = values[-2] - content_bytes
+            if pad_min > observed:
+                sys.exit(
+                    f"{path.name}: frame alignment {frame_align} implies at least {pad_min} padding "
+                    f"byte(s) but the layout reports {observed} (content={content_bytes}, size={values[-2]})"
+                )
+            pad_min_frames += 1
+            pad_min_bytes += pad_min
+            recoverable_bytes += observed - pad_min
         for key in file_carried:
             carried[key][1] += 1
         for key in file_demoted:
@@ -117,6 +139,22 @@ def main() -> int:
             sys.exit(f"padding attribution reports {padding_bytes} but the frame table reports {expected}")
         if padding_frames != frames:
             print(f"  note: only {padding_frames} of {frames} frame(s) reported padding")
+
+    if pad_min_frames:
+        # The floor is the unavoidable rounding; everything above it is what a different field
+        # order could theoretically reach, and the group-rank invariants bound how much of that is
+        # actually available.
+        print("\nlayout floor and recoverable padding (assumes a free field reorder):")
+        print(f"{'item':>12} {'bytes':>8} {'per frame':>10}")
+        print(f"{'floor':>12} {pad_min_bytes:>8} {pad_min_bytes / frames:>10.1f}")
+        print(f"{'recoverable':>12} {recoverable_bytes:>8} {recoverable_bytes / frames:>10.1f}")
+        share = 100 * recoverable_bytes / padding_bytes if padding_bytes else 0.0
+        print(
+            f"  floor = content rounded up to each frame's own alignment; recoverable = observed "
+            f"padding - floor ({share:.1f}% of the {padding_bytes} observed byte(s))"
+        )
+        if pad_min_frames != frames:
+            print(f"  note: only {pad_min_frames} of {frames} frame(s) reported an alignment")
 
     worst.sort(reverse=True)
     print("\nlargest frames:")

@@ -6924,8 +6924,14 @@ fn flatCfgEmitPlan(
             }
             if (frame_size > previous_end) tail = frame_size - previous_end;
         }
-        log.debug("flat cfg frame bytes: pc={d} params={d} locals={d} spills={d} child={d} total={d}", .{
+        // The frame's own alignment is what bounds the padding a different field order could still
+        // remove: a layout free to reorder fields packs them without internal gaps, so only the
+        // final rounding to this alignment is unavoidable.
+        const frame_align_bytes = frame_ty.abiAlignment(zcu).toByteUnits() orelse 0;
+        log.debug("flat cfg frame bytes: pc={d} params={d} locals={d} spills={d} child={d} total={d} " ++
+            "align={d}", .{
             sizes[0], sizes[1], sizes[2], sizes[3], sizes[4], try frame_ty.abiSizeSema(pt),
+            frame_align_bytes,
         });
         log.debug("flat cfg frame padding: pc={d} params={d} locals={d} spills={d} child={d} tail={d}", .{
             padding[0], padding[1], padding[2], padding[3], padding[4], tail,

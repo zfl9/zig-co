@@ -6,12 +6,13 @@
 
 ---
 
-## 1. 两个仪器 ✓（口径不同，**不可混比** ✗）
+## 1. 三个仪器 ✓（口径不同，**不可混比** ✗）
 
 | 仪器 | 语料 | 量什么 | 复现命令（单入口 ✓） |
 |---|---|---|---|
 | `work/tools/gen-shape-matrix.py metrics` | **156 形状矩阵**（`tests-gen/` ✓ 生成器产物 ✓） | 每例：`frame_bytes`（= 最后一次 `@ztask.spawn_alloc` 的第 1 个 `i64` ✓）、`alloc_align`（第 2 个 `i64` ✓）、`actor_insts` / `actor_blocks`（该例所有 actor 函数之和 ✓，**排除** `*.main` 驱动 ✓） | `python3 work/tools/gen-shape-matrix.py metrics` ✓（自带跑引擎 ✓，输出表格 ✓，落 `work/log/run-gen-*/metrics.tsv` ✓） |
 | `work/tools/frame-bytes-census.py` | **全量 `tests/` 语料**（**495 例** ✓） | 每帧逐组分解：`pc` / `params` / `locals` / `spills` / `child` / 尾部 padding ✓ | `ZIG_CO_ZFLAGS="--debug-log z_lower" ./work/run-tests.sh` ✓ ⇒ `python3 work/tools/frame-bytes-census.py` ✓ |
+| 走查调用计数器（**临时探针** ✗，非常设 ✗） | 全量 `tests/` 语料（895 函数 ✓） | 每个被 lower 函数向 `flatCfgWalkUser` 要了多少次操作数走查 ✓ —— 即“逐值 × 全指令”那个形状的实际代价 ✓ | 插探针 ⇒ 同上全量命令 ⇒ `grep -h 'flat cfg walk calls:' t_*.c.log \| awk …` 求和 ✓（探针已回退 ✗，见 §2.5 ✓） |
 
 * **IR 阶段口径 ✓（易错 ✗）**：矩阵仪器的指令数取自 `--verbose-llvm-ir` ✓ = **优化前** IR ✓（= **本 pass 的产物** ✓，与 LLVM 版本无关 ✓ ⇒ 才适合当基线 ✓）。
   ✗ **不可**用 `-femit-llvm-ir`（= 优化**后** ✓，`.post_ir_path` ✓）= LLVM 版本相关 ✗，同一份 AIR 会给出不同数字 ✓。
@@ -67,6 +68,28 @@
 * ⇔ **对既有记录的更正** ✓：`sessions/2026-09-19-hardening-round.md` §1-③ 的“栈档不可能被提升 ✗”**已过时** ✓（该论证的前提 = 恢复点必用 `indirectbr` ✗，已由`稠密序号 + switch` 移除 ✓）⇒ 栈档收益 = **帧字节 + 消除内存往返** ✓；而“**帧槽**不被提升 ✗ / 分配未消除 ✗”两条**仍成立** ✓。
 * **未入指标** ✗：矩阵 `actor_insts` / `actor_blocks` 仍是**优化前**口径 ✓ ⇒ 上述收益**不体现在**它们里 ✓（当前仪器集**缺**“优化后指令数 / 栈帧字节”一档 ✓）。
 * 详 ✓：`docs/sessions/2026-09-20-llvm-inlining-measurement.md` ✓（含复现命令 ✓）。
+
+### 2.5 操作数走查调用量 + 帧版式地板 ✓（2026-09-22 ✓，公司机器 ✓）
+
+* **仪器 A（临时 ✗）**：`flatCfgWalkUser`（唯一咽喉 ✓，15 处调用全经它 ✓）加**线程本地**计数器 ✓ + 每函数收尾打一行 ✓
+  ⇒ 量的是“逐值 × 全指令”那个形状的真实代价 ✓（= use-index 要替换的东西 ✓）。
+  * 命令 ✓（已回退 ✓，重测需重插探针 ✓）：插探针 ⇒ `ZIG_CO_ZFLAGS="--debug-log z_lower" ./work/run-tests.sh` ⇒
+    `grep -h 'flat cfg walk calls:' t_*.c.log | awk …` 求和 ✓。
+  * **读数 ✓（`run-tests-0922-121456` ✓，探针构建 `994d1936…` ✓）**：**895 函数 ✓ / 199,307 次走查 ✓ / 55,891 指令 ✓
+    ⇒ 比值 3.57** ✓；p50 **0.85** ✓、p90 4.07 ✓、p99 11.09 ✓、max **69.87** ✗（1 例 29,904/428 ✗；另两例 45.98 ✓ 28.41 ✓）。
+  * **结论 ✗**：比值在中间带 ⇒ 由**绝对量级**定 ✓ —— ≈ 400 调用/用例 ✓ ≈ **数十毫秒/整轮** ✗ ⇒ **量过且不值** ✗；
+    **p50 < 1** ✓ 说明该形状绝大多数函数**不咬** ✓；尾部（70× ✗）留作将来信号 ✓。**use-index 记账关闭** ✓。
+* **仪器 B（恒常 ✓）**：`frame-bytes-census.py` 新增**帧版式地板** ✓ —— 帧表只报一个 `padding` 数 ✗，该档按
+  **每帧自身 `abiAlignment`** 算“内容取整”的**地板** ✓（= 自由重排也去不掉的部分 ✓）。
+  * 命令 ✓：`ZIG_CO_ZFLAGS="--debug-log z_lower" ./work/run-tests.sh` ⇒
+    `python3 work/tools/frame-bytes-census.py` ✓
+    （日志行新增 `align={d}` ✓ ⇒ census 正则**锁步** ✓：老日志不再解析 ✗）。
+  * **读数 ✓（`run-tests-0922-122909` ✓）**：地板 **2460 B（2.7/帧）** ✓、**可回收 518 B（0.6/帧 = 实测 padding 的 17.4%）** ✓
+    ⇒ 均帧 15.2 → 14.6 ≈ **−4%** ✗（对照“padding 全清 = −22%” ✗ —— 后者是**全清** ✗ 而非可回收 ✓）。
+  * **口径 ✓**：地板假设**自由重排** ⇒ 是**上限** ✓（`pc` 必留 field 0 ✓、组秩不变量 ✓ ⇒ 真实可回收更少 ✗）；
+    census 自校验 = **地板 ≤ 实测 padding** ✓（违反即 `sys.exit` ✓）+ 三档归属之和 == 帧表 padding ✓。
+  * **结论 ✗**：帧版式**重设计不值当** ✗（−4% 且实际更少 ✗）；三档归属 ✓ 指明了真正的货币 ✓
+    （`params` 后的过渡对齐 = 49% ✗）。
 
 ---
 
