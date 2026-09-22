@@ -161,7 +161,8 @@ const TaskHead = struct {
     result_ty: Type,
     entry_ty: Type,
 
-    fn resolve(zcu: *Zcu, task_ty: Type) ?TaskHead {
+    fn resolve(pt: Zcu.PerThread, task_ty: Type) Zcu.SemaError!?TaskHead {
+        const zcu = pt.zcu;
         const ip = &zcu.intern_pool;
         const struct_type = zcu.typeToStruct(task_ty) orelse return null;
         const userdata = structFieldIndexByName(struct_type, ip, "userdata") orelse return null;
@@ -181,6 +182,13 @@ const TaskHead = struct {
         if (task_ty.fieldType(canceling, zcu).toIntern() != .bool_type) return null;
         const state_union_ty = task_ty.fieldType(state, zcu);
         if (state_union_ty.zigTypeTag(zcu) != .@"union") return null;
+        // The tag type is read below, and only a resolved union has one: `unionTagType` asserts that
+        // the field types are resolved. Resolving the task struct does not resolve the field types
+        // of a union it contains, and the only other reader of this union - the guard synthesis -
+        // runs in safety builds alone, so a body the pass meets in a ReleaseFast or ReleaseSmall
+        // module can arrive with the union still open. Resolving here, at the one entrance every
+        // actor body passes, keeps the pass independent of who else looked at the type first.
+        try state_union_ty.resolveFields(pt);
         // Ask for the tag type before decoding the union: an untagged union has no variant order
         // to check and must decline here rather than reach the tag decoder.
         const tag_ty = state_union_ty.unionTagType(zcu) orelse return null;
@@ -1967,6 +1975,28 @@ test "the operand walk reports a reference nested below a struct field" {
     try std.testing.expectEqual(@as(usize, 1), violations);
 }
 
+test "the reference scan window follows the tag's own payload member" {
+    // `repeat` writes four bytes (`loop_inst`), so a scan reading the whole payload reads four bytes
+    // this instruction never wrote, and a leftover there can decode as a live reference. The window
+    // has to come from the tag; the lockstep gate in `work/tools/check-air-data-lockstep.py`
+    // re-derives the narrow list from `Air.zig` and fails when it drifts.
+    try std.testing.expectEqual(@as(usize, 4), flatCfgPayloadWindow(.repeat, air_data_payload_bytes));
+    try std.testing.expectEqual(@as(usize, 0), flatCfgPayloadWindow(.ret_addr, air_data_payload_bytes));
+    try std.testing.expectEqual(@as(usize, 4), flatCfgPayloadWindow(.sqrt, air_data_payload_bytes));
+    try std.testing.expectEqual(@as(usize, 8), flatCfgPayloadWindow(.br, air_data_payload_bytes));
+    try std.testing.expectEqual(@as(usize, 8), flatCfgPayloadWindow(.add, air_data_payload_bytes));
+}
+
+test "the narrow window table names each tag once and stays inside the payload" {
+    var seen: [flat_cfg_tag_count]bool = @splat(false);
+    for (flat_cfg_narrow_window_tags) |narrow| {
+        try std.testing.expect(!seen[@intFromEnum(narrow.tag)]);
+        seen[@intFromEnum(narrow.tag)] = true;
+        const window = flatCfgPayloadWindow(narrow.tag, air_data_payload_bytes);
+        try std.testing.expect(window < air_data_payload_bytes);
+    }
+}
+
 // ==== Part 16: assert self-verification family ====
 /// Assertion kit: AIR snapshot + rollback (lowerLeaf/lowerCompositor
 /// restore the pre-lowering state on anything but success, leftover markers -> codegen
@@ -2571,7 +2601,7 @@ fn decodeDriveChain(
     // head: the cancel road takes a byte-aligned pointer to the state union, which asks for
     // that union's alignment, and resolving layout is what supplies it.
     try task_ty.resolveLayout(pt);
-    const head = TaskHead.resolve(zcu, task_ty) orelse return false;
+    const head = (try TaskHead.resolve(pt, task_ty)) orelse return false;
     const state_union_ty = head.state_union_ty;
     const tag_ty = head.tag_ty;
     const result_ty = head.result_ty;
@@ -3308,7 +3338,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     if (frame_off > std.math.maxInt(u32) or frame_off + frame_size > std.math.maxInt(u32)) {
         return spawnSkip("if (frame_off > std.math.maxInt(u32) or frame_off + frame_size > std.math.maxInt(u32))");
     }
-    const head = TaskHead.resolve(zcu, task_ty) orelse
+    const head = (try TaskHead.resolve(pt, task_ty)) orelse
         return spawnSkip("TaskHead.resolve: task head fields no longer match the layout constants");
     const state_union_ty = head.state_union_ty;
     const tag_ty = head.tag_ty;
@@ -4847,8 +4877,83 @@ fn flatCfgAllocUseIsPlainAccess(sema: *const Sema, user: Air.Inst.Index, alloc_i
 /// they hold values that have nothing to do with the instruction, and they exist only in safety builds
 /// -- which is why the cross-check below is bounded by the payload rather than by the value's size.
 /// Payloads longer than the union live in `air_extra`, where the visitor's own paths are the only
-/// reader.
+/// reader. Being inside the payload is not enough on its own: a tag activates one member of the
+/// union, and the bytes outside that member belong to whatever instruction used this slot before, so
+/// the reference scans read the window `flatCfgPayloadWindow` returns rather than these bytes.
 const air_data_payload_bytes: usize = 8;
+
+comptime {
+    // The window table is indexed by tag value, so a sparse upstream enum would index out of bounds.
+    // The member count itself is pinned by the tag-set audit above, which stops the build on a tag
+    // `Air.Inst.Tag` gains upstream.
+    for (@typeInfo(Air.Inst.Tag).@"enum".fields, 0..) |tag_field, i| {
+        if (tag_field.value != i) {
+            @compileError("Air.Inst.Tag is not dense: the payload window table indexes by tag value");
+        }
+    }
+}
+
+/// Tags whose `Air.Inst.Data` member is narrower than the payload window. A scan that reads the whole
+/// payload instead reaches bytes the instruction never wrote - the reused instruction array still
+/// holds another instruction's payload there, and a leftover can decode as a live reference, which
+/// is indistinguishable from a member the operand walk does not enumerate. The member is the tag's
+/// own statement in `Air.zig` ("Uses the `X` field."), and `work/tools/check-air-data-lockstep.py`
+/// re-derives this list from that file, compares it with the member the operand walk consults, and
+/// fails when either drifts. A tag missing here keeps the full window, so an upstream tag this table
+/// has not been taught cannot narrow a scan.
+const flat_cfg_narrow_window_tags = [_]struct { tag: Air.Inst.Tag, member: []const u8 }{
+    .{ .tag = .repeat, .member = "repeat" },
+    .{ .tag = .ret_addr, .member = "no_op" },
+    .{ .tag = .frame_addr, .member = "no_op" },
+    .{ .tag = .alloc, .member = "ty" },
+    .{ .tag = .ret_ptr, .member = "ty" },
+    .{ .tag = .c_va_start, .member = "ty" },
+    .{ .tag = .sqrt, .member = "un_op" },
+    .{ .tag = .sin, .member = "un_op" },
+    .{ .tag = .cos, .member = "un_op" },
+    .{ .tag = .tan, .member = "un_op" },
+    .{ .tag = .exp, .member = "un_op" },
+    .{ .tag = .exp2, .member = "un_op" },
+    .{ .tag = .log, .member = "un_op" },
+    .{ .tag = .log2, .member = "un_op" },
+    .{ .tag = .log10, .member = "un_op" },
+    .{ .tag = .floor, .member = "un_op" },
+    .{ .tag = .ceil, .member = "un_op" },
+    .{ .tag = .round, .member = "un_op" },
+    .{ .tag = .trunc_float, .member = "un_op" },
+    .{ .tag = .neg, .member = "un_op" },
+    .{ .tag = .is_null, .member = "un_op" },
+    .{ .tag = .is_non_null, .member = "un_op" },
+    .{ .tag = .is_null_ptr, .member = "un_op" },
+    .{ .tag = .is_non_null_ptr, .member = "un_op" },
+    .{ .tag = .is_err, .member = "un_op" },
+    .{ .tag = .is_non_err, .member = "un_op" },
+    .{ .tag = .is_err_ptr, .member = "un_op" },
+    .{ .tag = .is_non_err_ptr, .member = "un_op" },
+    .{ .tag = .ret, .member = "un_op" },
+    .{ .tag = .ret_load, .member = "un_op" },
+    .{ .tag = .is_named_enum_value, .member = "un_op" },
+    .{ .tag = .tag_name, .member = "un_op" },
+    .{ .tag = .error_name, .member = "un_op" },
+    .{ .tag = .cmp_lt_errors_len, .member = "un_op" },
+    .{ .tag = .c_va_end, .member = "un_op" },
+};
+
+/// Payload window the reference scans may read per tag: the size of the member the tag activates,
+/// taken from reflection rather than from a copied number, and the full payload for every tag the
+/// narrow list does not name.
+const flat_cfg_payload_window = blk: {
+    var table: [flat_cfg_tag_count]u8 = @splat(@intCast(air_data_payload_bytes));
+    for (flat_cfg_narrow_window_tags) |narrow| {
+        table[@intFromEnum(narrow.tag)] = @intCast(@sizeOf(@FieldType(Air.Inst.Data, narrow.member)));
+    }
+    break :blk table;
+};
+
+/// Payload bytes the reference scans may read for `tag`, clamped to the bytes the union stores.
+fn flatCfgPayloadWindow(tag: Air.Inst.Tag, available: usize) usize {
+    return @min(available, flat_cfg_payload_window[@intFromEnum(tag)]);
+}
 
 comptime {
     for (@typeInfo(Air.Inst.Data).@"union".fields) |field| {
@@ -4870,7 +4975,7 @@ comptime {
 fn flatCfgDataHoldsRef(sema: *const Sema, user: Air.Inst.Index, target: Air.Inst.Index) ?u8 {
     const data = &sema.air_instructions.items(.data)[@intFromEnum(user)];
     const bytes = std.mem.asBytes(data);
-    const payload_len = @min(bytes.len, air_data_payload_bytes);
+    const payload_len = flatCfgPayloadWindow(tagOf(sema, user), bytes.len);
     const needle: [4]u8 = @bitCast(@as(u32, @intFromEnum(target.toRef())));
     if (payload_len < needle.len) return null;
     var offset: usize = 0;
@@ -4902,11 +5007,12 @@ fn flatCfgReportMissedRef(
 }
 
 /// One read-only pass over the instructions, marking the ones whose payload names a reference the
-/// operand walk does not report. Each naturally aligned payload word is decoded with Air's own ref
-/// encoding, and asking the walk about that candidate is what separates a real miss from a
-/// coincidence: an interned type or constant fails the decoding, and a payload word no member
-/// writes fails the question. The two verify families read the walk's answer as a check, so a
-/// marked instruction makes that check unsound and they decline instead of trusting it.
+/// operand walk does not report. The scan reads the window `flatCfgPayloadWindow` allows, so every
+/// word it asks about lies inside the member the tag activates; each naturally aligned word of that
+/// window is decoded with Air's own ref encoding, and asking the walk about that candidate is what
+/// separates a real miss from a coincidence: an interned type or constant fails the decoding, and a
+/// word no member writes is not read at all. The two verify families read the walk's answer as a
+/// check, so a marked instruction makes that check unsound and they decline instead of trusting it.
 fn flatCfgScanUnreportedRefs(sema: *Sema, gpa: std.mem.Allocator) Zcu.SemaError![]bool {
     const live_count: u32 = @intCast(sema.air_instructions.len);
     const marked = try gpa.alloc(bool, live_count);
@@ -4917,7 +5023,7 @@ fn flatCfgScanUnreportedRefs(sema: *Sema, gpa: std.mem.Allocator) Zcu.SemaError!
     for (0..live_count) |inst_idx| {
         const user: Air.Inst.Index = @enumFromInt(inst_idx);
         const bytes = std.mem.asBytes(&datas[inst_idx]);
-        const payload_len = @min(bytes.len, air_data_payload_bytes);
+        const payload_len = flatCfgPayloadWindow(tagOf(sema, user), bytes.len);
         var offset: usize = 0;
         while (offset + @sizeOf(Air.Inst.Ref) <= payload_len) : (offset += @alignOf(Air.Inst.Ref)) {
             const raw = std.mem.bytesToValue(u32, bytes[offset..][0..@sizeOf(Air.Inst.Ref)]);
@@ -6498,7 +6604,7 @@ fn flatCfgEmitPlan(
         // Field names and types are read here, and a root actor never passes a spawn site, so the
         // declaration is resolved before it is inspected.
         try task_ty.resolveFields(pt);
-        if (TaskHead.resolve(zcu, task_ty) == null) {
+        if ((try TaskHead.resolve(pt, task_ty)) == null) {
             log.debug("flat cfg decline step=task-head", .{});
             return false;
         }

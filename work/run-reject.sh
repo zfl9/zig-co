@@ -64,4 +64,10 @@ python3 "$SCRIPT_DIR/tools/check-carrier-reach.py" || status=1
 # fails on a pin that produced no audit completion as well as on any reported disagreement
 # (work/tools/check-operand-audit.py).
 python3 "$SCRIPT_DIR/tools/check-operand-audit.py" || status=1
+# AIR payload window: the reference scans may only read the bytes the tag's own `Air.Inst.Data`
+# member occupies, because the bytes outside it belong to another instruction and a leftover there
+# decoded as a live reference once. The window table is generated from Air.zig's tag docs, so this
+# gate re-derives it and demands agreement with the operand walk as well
+# (work/tools/check-air-data-lockstep.py).
+python3 "$SCRIPT_DIR/tools/check-air-data-lockstep.py" || status=1
 exit $status
