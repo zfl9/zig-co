@@ -14,7 +14,7 @@
 //   Part 1: file header (the doc comment above) + this map.
 //   Part 2: AIR reader helpers (airViewOf/tagOf/dataOf/...).
 //   Part 3: frame/task routing (BaseRefs/routeTopInst/seg*).
-//   Part 4: todo + classified rejection gates.
+//   Part 4: classified rejection gates.
 //   Part 9: comp small helpers (compChildCall/maxUnionTy/...).
 //   Part 10: early-exit family + station decoding (ZEarlyExit/earlyRetOf/decodeStationSite).
 //   Part 13: survey types (ZSite).
@@ -1226,7 +1226,7 @@ fn surveyBodyMembers(sema: *const Sema, survey: *const CfgSurvey, body_id: u32) 
             return null;
         },
         .main => return null,
-        .drain_body => unreachable,
+        .drain_body => gateFail("drain body reached the owner-payload switch"),
     }
 }
 
@@ -1280,19 +1280,7 @@ const RegionPatch = struct {
 };
 const ZRegionLoad = struct { def: Air.Inst.Index, user: Air.Inst.Index };
 
-// ==== Part 4: todo + classified rejection gates ====
-/// Classified rejection point: reject before mutating anything, and return false so the caller
-/// returns directly. One mapping point, so call sites need no per-line notes, and the reason
-/// string is what the `cfg split: TODO` diagnostic prints - it is the gate's own name, so it
-/// changes with the gate instead of being enumerated here.
-fn todo(cond: ?Air.Inst.Index, reason: []const u8) bool {
-    if (cond) |cond_inst| {
-        log.debug("cfg split: TODO {s} cond=%{}", .{ reason, @intFromEnum(cond_inst) });
-    } else {
-        log.debug("cfg split: TODO {s} (no-cond)", .{reason});
-    }
-    return false;
-}
+// ==== Part 4: classified rejection gates ====
 
 // ==== Part 9: comp small helpers (compChildCall/maxUnionTy/...) ====
 /// Synthesize a compositor child call (callee + owned user args + the hidden triple;
@@ -5514,7 +5502,7 @@ const FlatCfgEmitter = struct {
     /// both is an invariant break.
     fn blockPtr(self: *FlatCfgEmitter, block_inst: Air.Inst.Index) Zcu.SemaError!SlotPtr {
         if (self.block_stack.get(block_inst)) |alloc_idx| return .{ .ptr = alloc_idx, .needs_append = false };
-        const slot = self.block_slot.get(block_inst) orelse unreachable;
+        const slot = self.block_slot.get(block_inst) orelse gateFail("container slot in neither the stack nor the frame list");
         const block_ty = dataOf(self.sema, block_inst).ty_pl.ty.toType();
         const ptr_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, block_ty)).toIntern());
         const field_ptr = try self.writer.appendFieldPtr(ptr_ty_ref, self.frame_access.casted_idx.toRef(), slot);
@@ -5527,7 +5515,7 @@ const FlatCfgEmitter = struct {
     fn deliveryPtr(self: *FlatCfgEmitter, marker: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Ref {
         if (self.station_stack.get(marker)) |alloc_idx| return alloc_idx.toRef();
         if (self.station_slot.get(marker)) |slot| {
-            const site = self.site_of.get(marker) orelse unreachable;
+            const site = self.site_of.get(marker) orelse gateFail("station frame slot without a site record");
             const ptr_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, site.child_r_ty)).toIntern());
             const slot_ptr = try self.writer.appendFieldPtr(ptr_ty_ref, self.frame_access.casted_idx.toRef(), slot);
             try self.body.append(self.gpa, slot_ptr);
@@ -5576,7 +5564,7 @@ const FlatCfgEmitter = struct {
     /// the function-end drain after all (reasoning and witnesses: docs/zpass-open-issues.md,
     /// "B2 unreachability").
     fn emitCancelGuard(self: *FlatCfgEmitter, marker: Air.Inst.Index, cont_label: u32) Zcu.SemaError!bool {
-        const task_ty = self.task_ty orelse unreachable;
+        const task_ty = self.task_ty orelse gateFail("cancel guard without a task type");
         const bool_ref = Air.internedToRef(.bool_type);
         const bool_ptr_ref = Air.internedToRef((try self.pt.singleMutPtrType(Type.fromInterned(.bool_type))).toIntern());
         const task_ptr_ref = Air.internedToRef((try self.pt.singleMutPtrType(task_ty)).toIntern());
@@ -6654,7 +6642,7 @@ fn flatCfgEmitPlan(
                         .br => .{ .block = dataOf(sema, inst).br.block_inst },
                         .ret, .ret_safe => .result,
                         .store, .store_safe => .{ .store = inst },
-                        else => unreachable,
+                        else => gateFail("marker use past the br/ret/store filter above"),
                     };
                 }
             }

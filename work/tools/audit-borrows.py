@@ -43,10 +43,10 @@ tables); the reviewed query-only externals are resolveValue/typeOfIndex/
 zigTypeTag/abiSize family (InternPool growth never moves AIR slices).
 
 R5 is deliberately branch-insensitive (bind < growth < use textually = flag):
-safety must not depend on which branch ran. plantSurveyShape's loop fast path
-used to call lowerCompLoopBodyFast mid-survey in a returning branch - legal but
-one edit away from a live dangling read; the delegation now lives with the
-caller (PlantSurveyOutcome.fast_loop) so the survey is provably pure.
+safety must not depend on which branch ran. A returning branch that appends
+mid-survey is legal but one edit away from a live dangling read, so the rule
+flags the textual order and keeps the survey provably pure regardless of
+control flow.
 
 Exit nonzero with CHECK! lines when a rule is violated.
 """

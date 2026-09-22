@@ -1,27 +1,30 @@
 # z-pass policy: reject channels + return conventions
 
 > Closes audit #6 (reject-cause table) and #18 (return conventions).
-> Counts below are re-measured on `work/zig-src/src/z_lower.zig` (2026-09-12,
-> after the internal helper rename and the `unreachable` cleanup); the rules are
-> normative for new code in this pass.
+> Counts below are re-measured on `work/zig-src/src/z_lower.zig` (2026-09-22,
+> after the flat-emitter closeout: the `.rejected` survey-union channel and the `todo`
+> gap channel are both retired, the last 5 `unreachable` sites are converted to
+> `gateFail`); the rules are normative for new code in this pass.
 > Companion: `archive/2026-09-10-marker-lifecycle.md` (marker state machine + troubleshooting, plant-pipeline era).
 
 ## Reject channels: which mechanism when
 
 | Mechanism | Count | Meaning | Phase |
 |---|---|---|---|
-| `return false` | 227 | Routine shape mismatch: this input is not admitted. No mutation (rollbackable); the caller falls back or propagates. | Survey gates + assembly gates (pre-append) |
-| `return .rejected` | 148 | Same as false, but on the survey channel (`PlantSurveyOutcome` union). `plantSurveyShape` speaks union; assembly speaks bool. | Survey only |
-| `todo(cond, why)` | 42 | Admitted-but-unimplemented: in-scope shape with no handler yet. Logs `cfg split: TODO {why}`, then false. The log line is the work item. Leaf side only (verified: zero comp-side uses; comp gates always bare-false). | Leaf assembly |
+| `return false` | 177 | Routine shape mismatch: this input is not admitted. No mutation (rollbackable); the caller falls back or propagates. | Survey gates + assembly gates (pre-append) |
 | `assertAlways(ok, why)` | 2 | Always-on invariant assertion of an internal law (marker placement in the census). Failure = compiler bug, never input shape. | Inline, next to the law |
-| `assert*` | 9 | Post-pass self-verification of the pass's own output (snapshot + rollback kit: `assertLowered`/`Children`/`EmitOrder`). Failure = compiler bug, never input shape. | After rewrite, before Liveness |
-| `gateFail(why)` | 32 | Post-rewrite fail-fast for gate-guaranteed impossibilities. Also usable where a value must still be produced (`orelse`, `catch`, `else =>`). Every site names the violated law. Never for input rejection. | Post-gate assembly |
-| `unreachable` | 0 | Banned in this pass: undefined behavior in a Release-built compiler (see the section below). | - |
+| `assert*` | 8 | Post-pass self-verification of the pass's own output (snapshot + rollback kit: 3 functions, `assertLowered` x2 / `assertChildren` x2 / `assertEmitOrder` x4 call sites). Failure = compiler bug, never input shape. | After rewrite, before Liveness |
+| `gateFail(why)` | 9 | Post-rewrite fail-fast for gate-guaranteed impossibilities. Also usable where a value must still be produced (`orelse`, `catch`, `else =>`). Every site names the violated law. Never for input rejection. | Post-gate assembly |
+| `unreachable` | 0 | Banned in this pass: undefined behavior in a Release-built compiler (see the section below). The 2026-09-12 cleanup converted 29 sites; the last 5 stragglers followed on 2026-09-22. | - |
 
-Decision ladder: predicate mismatch -> `false`; survey shape -> `.rejected`;
-in-scope gap -> `todo`; own-output invariant -> `assert*`; gate-excluded case
--> `gateFail`. The gate `return false`s are spec clauses with probe coverage and
+Decision ladder: predicate mismatch -> `false`; own-output invariant -> `assert*`;
+gate-excluded case -> `gateFail`. The gate `return false`s are spec clauses with probe coverage and
 are never deleted for line-count reasons.
+
+Retired, do not reintroduce without a live caller and a Diagnostics entry below: `return .rejected`
+(the `PlantSurveyOutcome` survey-union channel, died with `plantSurveyShape`) and `todo(cond, why)`
+(the admitted-but-unimplemented gap log; zero callers since the flat-emitter closeout, helper
+deleted 2026-09-22).
 
 ## Borrow discipline (AIR tables move on append)
 
@@ -62,11 +65,12 @@ the primitives are mode independent by construction:
   is compiled out without runtime safety and then falls through on whatever memory
   holds, which is a silent miscompile instead of a report.
 
-`unreachable` is therefore banned here (2026-09-12, all 29 sites converted): it is
+`unreachable` is therefore banned here (2026-09-12: 29 sites converted; 2026-09-22: the last
+5 stragglers converted): it is
 undefined behavior once the compiler is built with optimizations, so the guard can
-be optimized away and execution continues on garbage. The two AIR tripwires
-(`verifyIncomingAir`, `verifyLoweredAir`) also run in every build mode now; only
-their diagnosis-only allocation-failure path returns early.
+be optimized away and execution continues on garbage. The AIR tripwire
+(`verifyLoweredAir`) also runs in every build mode now; only
+its diagnosis-only allocation-failure path returns early.
 
 Build modes: `work/build.sh` pins stage3 to Debug (`-DZIG_STAGE3_OPTIMIZE=Debug`)
 because a Release compiler turns its own panics into an unreportable SIGSEGV and
@@ -74,31 +78,59 @@ strips symbols, leaving crashes unattributable. The optimize level of the *compi
 program* (`ZIG_CO_ZFLAGS=-OReleaseFast`) changes none of the above: the pass runs
 inside the compiler binary, not in the target.
 
-## Diagnostics: which `log.debug` lines stay
+## Diagnostics: which log lines stay
 
 Every diagnostic line is a contract with whoever greps it later, so the set is closed and every
 member has a stated purpose. Adding a line means adding it to this list.
 
-Kept, permanently:
+Kept, permanently (`log.debug`, env-gated):
 
   * `flat cfg decline step=<site>` -- one label per decline site, named rather than numbered.
     Census runs count these, and a new decline without a label is exactly how a silent rejection
     hides. A site whose label would be ambiguous carries a suffix (`step=body-walk-<shape>`,
     `step=emit-verify-<kind>`, `step=station-<kind>`, `step=yield-<kind>`).
-  * `flat cfg frame bytes: pc= params= locals= spills= child= total=` -- the frame byte census
+  * `flat cfg plan func=...` and `flat cfg emit func=...`, one line per z_fn
+    body, which bracket a function's lowering in a filtered log.
+  * `func {} is_z_fn=... markers call=... spawn=... yield=... resume=... cancel=... task=...` --
+    the per-function marker census; the first split when a residual marker escapes.
+  * `flat cfg frame bytes: pc= params= locals= spills= child= total= ...` -- the frame byte census
     (`work/tools/frame-bytes-census.py` parses this exact shape, group names included).
-  * `flat cfg alloc demote: reason=<reason>` / `flat cfg alloc no segment: ...` / `flat cfg alloc
-    promotion: ...` / `flat cfg note=store-of-alloc ...` -- the classification lines the demotion,
+  * `flat cfg frame padding: pc= params= locals= spills= child= tail=...` -- the per-group padding
+    census, parsed by the same tool.
+  * `flat cfg station delivery: direct=... stack=... frame=...` /
+    `flat cfg value block slot: stack=... frame=...` / `flat cfg yield slot: direct=... frame=...` --
+    the delivery-ladder census (`work/tools/check-delivery-ladder.py` parses these shapes).
+  * `flat cfg carried: kind=... user=... anchor=...` -- the cross-station carrier census
+    (`work/tools/check-carrier-reach.py`; also read by `frame-bytes-census.py`).
+  * `flat cfg alloc demote: reason=...` / `flat cfg alloc demote also: ...` /
+    `flat cfg alloc no segment: ...` / `flat cfg alloc promotion: ...` /
+    `flat cfg note=store-of-alloc ...` -- the classification lines the demotion,
     segment and promotion analyses grep for (recorded in `docs/sessions/2026-09-18-c1-alloc-census.md`
     and the frame-bytes/ROI docs; the frame byte line is the one that has a tool of its own).
     `reason=` is the classification used when judging whether a conservative choice is a real gap or
     a redundancy, so the names are part of the analysis, not decoration.
+  * `flat cfg verify-store air=... air_len=... ptr=... value=...` -- the store-placement record in
+    emit-verify: the shape handed to the operand check (a low AIR index is a source instruction,
+    one past the end of the body at plan time is synthesized material).
+  * `flat cfg operand audit: ...` -- the opt-in second-opinion audit (`ZIG_CO_AUDIT_AIR_OPERANDS`,
+    gate `work/tools/check-operand-audit.py`): rendering progress, no-disagreement completions,
+    and early stops.
   * `zassert: ...` -- self-verification failures (dangling operand, residual marker, emission
-    order, rollback notices). These only print when an invariant actually broke.
+    order). These only print when an invariant actually broke.
+  * `zassert leaf/comp/actor rollback func=...` -- rollback notices: lowering admitted the input
+    but post-pass verification failed, so the snapshot was restored. Kept distinct per route
+    because censuses and bug reports quote them.
   * condition lines: `flat cfg marker residue: ...`, `flat cfg spawn skip: <reason>`,
-    `resume decode-fail`, `resume inner-fail`, `cfg split: TODO <reason>`.
-  * progress bounds: `flat cfg plan func=...` and `flat cfg emit func=...`, one line per z_fn
-    body, which bracket a function's lowering in a filtered log.
+    `resume decode-fail`, `resume inner-fail`.
+
+Always-on failures (`log.err`, never env-gated):
+
+  * `flat cfg operand walk missed a reference: ...` / `flat cfg operand audit: ...` -- the audit's
+    failure signals (rendered-but-unreported references, printer/walk disagreements, AIR moved
+    under the audit). A hit fails the gate. Never add a `log.err` line without a gate watching it.
+
+Retired: `cfg split: TODO ...` -- died with the `todo` gap helper (2026-09-22); reintroduce only
+with a live caller.
 
 Not kept: ad-hoc probes added while investigating. Once a probe has answered its question the
 finding goes into `docs/` and the probe goes away; anything worth keeping moves into the list above,
@@ -107,7 +139,7 @@ with the contract (shape and consumer) written down at the same time.
 ## Return conventions
 
 - `bool`: true = admitted/lowered; false = clean reject (mutation-free only
-  before appends; after the rewrite point use `unreachable`, not false).
+  before appends; after the rewrite point use `gateFail`, not false).
 - `?T`: optional find; null = absent, never an error (recognizers, slots).
 - `Zcu.SemaError!T` / `!?T`: fallible (+ optional); the error is OOM/append/
   intern failure, never shape mismatch (shape travels false/null).
