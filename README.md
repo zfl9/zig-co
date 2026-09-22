@@ -78,6 +78,6 @@
 | 写 z 代码，或查哪些形状会被编译期拒绝 | `docs/z-guide.md` |
 | 看语言与 ABI 的**定义**（最高判据） | `docs/zpass-final.md` |
 | 看**现在**的状态、剩余工作与离出厂对账 | `docs/zpass-open-issues.md`（活台账）+ `docs/zpass-roadmap.md` §17 |
-| 参与开发前读纪律 | `docs/conventions.md`、`docs/agent-discipline.md` |
+| 参与开发前读纪律 | `docs/conventions.md` |
 | 看性能数字（帧字节 / 指令数）与复现命令 | `docs/zpass-perf-baseline.md` |
 | 找任何一份文档 | `docs/README.md`（含权威层级与收纳约定） |
