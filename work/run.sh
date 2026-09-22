@@ -405,6 +405,9 @@ mapfile -t CASES < <(collect_cases)
 total=${#CASES[@]}
 [ "$total" -eq 0 ] && { echo "no cases matched in $DIR/"; exit 0; }
 echo "=== $SHORT matrix start: $total cases, $JOBS slots, mode=$ZIG_CO_SUITE_MODE ==="
+# Provenance for future forensics: an outsized per-case log is only explicable with the
+# flags that produced it (e.g. --verbose-llvm-ir dumps the whole module into every .c.log).
+echo "--- compile flags: ${ZFLAGS[*]:-<none>} ---"
 
 declare -A CNT=([pass]=0 [reject]=0 [compiled]=0 [runfail]=0 [timeout]=0 [crash]=0 [other]=0)
 declare -a REDS=() REJECTED=() COMPILED_LIST=() RUNFAILED=() TIMEOUTS=() CRASHED=()
