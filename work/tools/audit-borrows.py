@@ -82,7 +82,7 @@ BODY_NAMES = {
 # A body-named bind is AIR-sourced when its RHS comes from a borrow constructor;
 # an owned buffer (`x = local.items`) re-binds the name away from AIR.
 AIR_SRC = re.compile(
-    r"bodyOf\(|borrowBody\(|bodyRefOf\(|surveyBodyMembers\(|flatCfgBodyRef\(|getMainBody\("
+    r"bodyOf\(|borrowBody\(|bodyRefOf\(|surveyBodyMembers\(|surveyBodyRef\(|getMainBody\("
 )
 # Read-only recursion that legitimately uses the bare bodyOf slice.
 PURE_BODY_NAMES = {
@@ -97,7 +97,7 @@ RET_SLICE = re.compile(r"\)\s*[^;{]*\??\[\]const Air\.Inst\.Index")
 # return it without the return type ever spelling the slice out.
 BODY_SLICE_TXT = re.compile(r"\[\](?:const )?Air\.Inst\.Index")
 BORROW_SRC = re.compile(
-    r"bodyOf\(|borrowBody\(|bodyRefOf\(|surveyBodyMembers\(|flatCfgBodyRef\(|getMainBody\("
+    r"bodyOf\(|borrowBody\(|bodyRefOf\(|surveyBodyMembers\(|surveyBodyRef\(|getMainBody\("
 )
 
 

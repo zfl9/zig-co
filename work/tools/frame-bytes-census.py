@@ -5,7 +5,7 @@ Frame minimization needs to know which group of the frame spends the bytes: the 
 written by the caller into the callee frame (and read back by the callee), so they are not
 removable without an ABI change, while the local slots, the spills region and the child
 region come from decisions the lowering makes. The lowering prints one line per frame
-(`flat cfg frame bytes: pc=... params=... ... total=...`), so this tool turns a run's per-case
+(`frame bytes: pc=... params=... ... total=...`), so this tool turns a run's per-case
 compile logs into group totals, per-group shares and the worst frames.
 
 Usage:
@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 LINE_RE = re.compile(
-    r"flat cfg frame bytes: pc=(\d+) params=(\d+) locals=(\d+) spills=(\d+) child=(\d+) total=(\d+) "
+    r"frame bytes: pc=(\d+) params=(\d+) locals=(\d+) spills=(\d+) child=(\d+) total=(\d+) "
     r"align=(\d+)"
 )
 GROUPS = ("pc", "params", "locals", "spills", "child")
@@ -25,11 +25,11 @@ GROUPS = ("pc", "params", "locals", "spills", "child")
 # two are different currencies in a layout change: field alignment inside a group, the alignment of
 # the next group's first field, and the frame-level rounding at the end.
 PADDING_RE = re.compile(
-    r"flat cfg frame padding: pc=(\d+) params=(\d+) locals=(\d+) spills=(\d+) child=(\d+) tail=(\d+)"
+    r"frame padding: pc=(\d+) params=(\d+) locals=(\d+) spills=(\d+) child=(\d+) tail=(\d+)"
 )
 PADDING_PARTS = (*GROUPS, "tail")
-CARRIED_RE = re.compile(r"flat cfg carried: kind=(\w+)")
-DEMOTE_RE = re.compile(r"flat cfg alloc demote: reason=(\w+)")
+CARRIED_RE = re.compile(r"carried: kind=(\w+)")
+DEMOTE_RE = re.compile(r"alloc demote: reason=(\w+)")
 
 
 def newest_log_dir() -> Path:

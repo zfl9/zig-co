@@ -46,11 +46,11 @@ STATION_TIERS = ("direct", "stack", "frame")
 BLOCK_TIERS = ("stack", "frame")
 YIELD_TIERS = ("direct", "frame")
 STATION_CENSUS = re.compile(
-    r"flat cfg station delivery: direct=(\d+) stack=(\d+) frame=(\d+)"
+    r"station delivery: direct=(\d+) stack=(\d+) frame=(\d+)"
     r" stack_bytes=(\d+) frame_bytes=(\d+)"
 )
-BLOCK_CENSUS = re.compile(r"flat cfg value block slot: stack=(\d+) frame=(\d+)")
-YIELD_CENSUS = re.compile(r"flat cfg yield slot: direct=(\d+) frame=(\d+)")
+BLOCK_CENSUS = re.compile(r"value block slot: stack=(\d+) frame=(\d+)")
+YIELD_CENSUS = re.compile(r"yield slot: direct=(\d+) frame=(\d+)")
 
 
 def run_pins() -> Path:

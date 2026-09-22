@@ -5,10 +5,10 @@
 # Defaults ZIG_CO_ZFLAGS to the flat CFG tracer, because a case here is usually read for
 # its decline step or its AIR shape rather than for a bare verdict. Export ZIG_CO_ZFLAGS
 # yourself to override, for example "--verbose-air --debug-log z_lower".
-# Note: --debug-log is currently silent on stage3 (no debug extensions, see work/run.sh),
-# so the default buys nothing until that changes; heavy forensics (e.g. --verbose-llvm-ir,
-# which dumps the whole LLVM module into every .c.log) only ever come from an explicit
-# override, and the effective flags are recorded in the run's matrix.log.
+# Note: an override replaces the default (no append), so a forensics run without
+# --debug-log prints no tracer lines; heavy dumps (e.g. --verbose-llvm-ir, which puts the
+# whole LLVM module into every .c.log) only ever come from an explicit override, and the
+# effective flags are recorded in the run's matrix.log.
 #
 # Compiler logs land in work/log/run-gen-<stamp>/: matrix.log is the verdict table and
 # t_<case>.c.log carries the tracer output of one case.

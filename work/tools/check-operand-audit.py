@@ -4,7 +4,7 @@
 The lowering reads an instruction's operands through its own walk, and that answer decides
 promotion, liveness and spill. The audit asks a second opinion -- the upstream printer, which
 enumerates the operands of a tag from its own table -- and reports every reference the printer
-renders that the walk answers it does not hold (see `flatCfgAuditPrintedOperands`).
+renders that the walk answers it does not hold (see `auditPrintedOperands`).
 
 The audit is opt-in (ZIG_CO_AUDIT_AIR_OPERANDS) because rendering every instruction is not free,
 which makes it silent in one extra way: with the switch off, a compile produces no audit lines and

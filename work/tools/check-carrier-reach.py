@@ -44,8 +44,8 @@ CASES = ("marker-slot-loop-carried", "while-let-loop-suspend", "control-loop-con
 RUN_ROOT = "work/log/gate-carrier-reach"
 CARRIED_KINDS = ("marker", "container", "spill")
 LOOP_CARRIED_REASON = "loop_carried"
-CARRIED_CENSUS = re.compile(r"flat cfg carried: kind=(\w+) ")
-DEMOTE_CENSUS = re.compile(r"flat cfg alloc demote: reason=(\w+)")
+CARRIED_CENSUS = re.compile(r"carried: kind=(\w+) ")
+DEMOTE_CENSUS = re.compile(r"alloc demote: reason=(\w+)")
 
 
 def run_pins() -> tuple[Path, int, str]:

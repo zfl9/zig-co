@@ -11,7 +11,7 @@
 |---|---|---|
 | leaf | 直线/简单双臂形状的 lowering 域（无嵌套子帧调用） | `lowerLeaf` |
 | comp | compositor 域：含嵌套子帧调用的形状（multi-station） | `lowerCompositor` |
-| **plant**（已退役 ✗） | comp 旧装配机（survey→门→分区→帧→派发→装配）；与 loop-fast 一起被**统一扁平发射器**取代 ⇒ 词条保留仅供读旧注释 | 无（退役 ✓；现行 = `FlatCfgEmitter`） |
+| **plant**（已退役 ✗） | comp 旧装配机（survey→门→分区→帧→派发→装配）；与 loop-fast 一起被**统一扁平发射器**取代 ⇒ 词条保留仅供读旧注释 | 无（退役 ✓；现行 = `Emitter`） |
 | drive | resume/cancel 合成（actor 驱动帧） | `driveActorInner` / `expandDrive` |
 | spawn | z_spawn 展开（alloc size 回写 + entry store） | `expandSpawnOne` |
 
@@ -25,9 +25,9 @@
 | body | AIR block/loop/cond 臂等指令体（成员表由 survey 记录） | `CfgSurvey.BodyInfo` |
 | suspend point | z_yield/z_call 挂起点（跨它 def→use 需 spill 或经帧） | `CfgSurvey.YieldSite` |
 | station（站点） | 运行期挂起槽位（编号执行单元；直段常一 site 对一 station；loop-cond 一 site 含 cond＋body 双站；汇入点无 site 记录） | `emitStation` / `plan.cont_label` |
-| station 投递阶梯（三档） | 站结果到消费者的三条路：**直投**（0 槽；唯一消费者且形状可直写）/ **栈槽**（`station_stack`，入口区 `alloc`；判据 = 读全在同一次运行内 ⇒ 不必跨挂起）/ **帧槽**（`station_slot`，跨挂起必须） | `deliveryPtr` / `flatCfgMarkerReadsStayInRun` |
-| 值容器槽阶梯（两档） | 有值容器（`block`/`loop`/`inline_block`）的槽走同一阶梯：**栈槽**（`block_stack`，判据 = 写者与读者同段；写者 = 投递的 `br` + 投递进该容器的 station，两者都不被 use walk 上报 ⇒ 必须显式找）/ **帧槽**（`block_slot`，跨挂起） | `flatCfgBlockStaysOnStack` / `flatCfgBrNamesContainer` |
-| yield 结果槽阶梯（两档） | `@yield` 恢复值走同一阶梯：**direct**（`yield_direct`，不占槽；驱动把 arg 写进 `task.state.resuming` 载荷，读全在同一次运行内 ⇒ 就地读载荷）/ **帧槽**（`yield_slot`，跨挂起 ⇒ resume head 在续点复制进槽）。判据同站/容器（`flatCfgMarkerReadsStayInRun`）；**复制只有帧档需要** ✓（下一次 resume 会覆盖载荷 ⇒ 跨挂起直读 = 静默错值 ✗） | `emitYieldResumeHead` / `flatCfgMarkerReadsStayInRun` |
+| station 投递阶梯（三档） | 站结果到消费者的三条路：**直投**（0 槽；唯一消费者且形状可直写）/ **栈槽**（`station_stack`，入口区 `alloc`；判据 = 读全在同一次运行内 ⇒ 不必跨挂起）/ **帧槽**（`station_slot`，跨挂起必须） | `deliveryPtr` / `markerReadsStayInRun` |
+| 值容器槽阶梯（两档） | 有值容器（`block`/`loop`/`inline_block`）的槽走同一阶梯：**栈槽**（`block_stack`，判据 = 写者与读者同段；写者 = 投递的 `br` + 投递进该容器的 station，两者都不被 use walk 上报 ⇒ 必须显式找）/ **帧槽**（`block_slot`，跨挂起） | `blockStaysOnStack` / `brNamesContainerLive` |
+| yield 结果槽阶梯（两档） | `@yield` 恢复值走同一阶梯：**direct**（`yield_direct`，不占槽；驱动把 arg 写进 `task.state.resuming` 载荷，读全在同一次运行内 ⇒ 就地读载荷）/ **帧槽**（`yield_slot`，跨挂起 ⇒ resume head 在续点复制进槽）。判据同站/容器（`markerReadsStayInRun`）；**复制只有帧档需要** ✓（下一次 resume 会覆盖载荷 ⇒ 跨挂起直读 = 静默错值 ✗） | `emitYieldResumeHead` / `markerReadsStayInRun` |
 | site | 识别期容器记录（*Of 识别器产物：marker＋args＋child_ty…；sites＝主干容器表，arm_sites＝臂内容器表，loop/switch_site＝容器描述） | `ZSite` 族 |
 | early-exit | 首站单提前退出块（entry 求值 select(cond, done, S_1)） | `earlyRetOf` |
 | carrier（已退役 ✗） | 首次进入一次性写入帧的跨重驱值（旧 comp 装配概念）；实现随死码清理删除 ✗ ⇒ 现行表达 = 帧槽 + dispatch 直跳 resume 段读旧值 | 无（退役 ✓） |
@@ -41,16 +41,16 @@
 |---|---|---|
 | frame | actor 帧（尾随 Task 头之后的元组）；槽区 = pc + params/locals/spills/child（组序 = `FrameLayout` 的 rank） | `FrameLayout` / `z_frame_ty_of` |
 | prologue | 帧头派生：casted（bitcast 帧指针）/pc_ptr/base/param loads/result | leaf/comp 装配头 |
-| spill（溢出） | 跨段值经帧槽传递（帧尾的 spills 槽区：cond 站结果 / 值溢出 / 循环跨界；SSA 式一写多读、不可寻址） | `appendSpill` / `flatCfgSpillAnalyze` |
+| spill（溢出） | 跨段值经帧槽传递（帧尾的 spills 槽区：cond 站结果 / 值溢出 / 循环跨界；SSA 式一写多读、不可寻址） | `appendSpill` / `spillAnalyze` |
 | resume_id（原 rid） | 恢复站编号 = survey 序 + 1；存 pc、作跳转目标 | `plan.cont_label` |
 | entry（原 R0） | 首入口：pc=0 经 dispatch 直达的第一个站 | `routeTopInst` 注释 |
 | resume 1..N（原 R1..RN） | 挂起点恢复站；每站 = resume head（label + 重派生）+ call | `emitStation` |
 | resume head（原 R-head） | 恢复站头部：label + child 指针/值重派生（setup 值不支配重入） | `emitStation` / `emitYieldResumeHead` |
 | dispatch（派发） | entry 的 [pc load, switch] 动态分派：pc 是**稠密序号**（见下条），case 值 = 0..N−1、case 体是一跳到对应恢复点的 `z_br`；**不取 blockaddress、不含 indirectbr**（这两样正是 LLVM 的 never-inline 理由 ✓ 故派发形状直接决定 actor 能不能被内联）；LLVM 自己可能把稠密 switch 降成 rodata 跳表 ✓ 不影响可内联性 ✓ 函数内除 entry 外**全静态** `z_br`/`z_condbr` | `appendZSwitchBr` 调用点 |
 | pc | 帧首槽（`u32`）：**稠密序号** —— 0 = 入口 ✓ k+1 = `site_rank` 里第 k 个挂起点；挂起点写**常量**（一条 store ✓ 旧为 labeladdr/sub/trunc/store 四条），entry 读回后用 **switch** 派发（既不是地址、也不是跳表条目） | `z_frame_field_pc` / `site_rank` / `resumePcRef` / `appendZSwitchBr` |
-| dispatch_ids（原 ids） | 派发表 = [0, resume 1..N, yield, done]（indirectbr 显式目标集） | `flatCfgEmitPlan` 表装配 |
+| dispatch_ids（原 ids） | 派发表 = [0, resume 1..N, yield, done]（indirectbr 显式目标集） | `emitPlan` 表装配 |
 | setup 段 / S_k | 每站首次进入段（S = setup；S_pre_j/S_1 等为表内标签） | comp 装配注释 |
-| mat（物化） | 跨挂起值出处物化（materialize）；值 → 帧槽 → 重入点 loads 的映射 | `FlatCfgEmitter.yield_slot` |
+| mat（物化） | 跨挂起值出处物化（materialize）；值 → 帧槽 → 重入点 loads 的映射 | `Emitter.yield_slot` |
 | chunk | leaf 切分后的直线块（旧词，与 segment 混用过，现以 segment 为准） | leaf 装配注释 |
 | Ra-dup | 双臂共享值每臂复制（else 臂经 Ra-dup result chain 消费 post-live 值） | `assertEmitOrder` 注释 |
 
@@ -61,7 +61,7 @@
 | plain-arm（原 5a） | 双臂形状、无主干站点（sites 空）：每臂独立尾 | 装配 gate 注释 |
 | sink shape（原 5b） | 双臂汇入单一收尾站（post 只执行一次 → done 出口）；现由扁平平铺 + 汇入标号表达，无独立标号 | `plan.after_label` |
 | join shape（原 5c） | 双臂 + 尾站（双臂汇入尾 trunk；汇入点处 spill stores 一次） | `plan.after_label` |
-| straight（直线） | 无臂、无 cond 的平直线形状（扁平计划天然覆盖，无独立识别器） | `CfgSurvey` / `flatCfgPlanBuild` |
+| straight（直线） | 无臂、无 cond 的平直线形状（扁平计划天然覆盖，无独立识别器） | `CfgSurvey` / `planBuild` |
 | flat | 主干站点平铺（外层右嵌套重排） | flat 装配注释 |
 | body_line / fast path（已退役 ✗） | loop 的常见形快道（曾与通用 loop 路径刻意重复）⇒ 统一扁平发射器后无此分叉 | 无（退役 ✓） |
 | cond station / body station | cond-bit 消费双站（id 1 = cond 站、id 2 = body 站，各存 pc） | `R_cond` 注释族 |
@@ -70,8 +70,8 @@
 
 | 词 | 定义 | 锚点 |
 |---|---|---|
-| yield（原 EXIT） | 挂起出口：actor 返回 `ActorRet.yielded`（驱动侧看到挂起） | `FlatCfgEmitter.yield_id` |
-| done（原 DONE） | 完成出口：actor 返回 `ActorRet.done` | `FlatCfgEmitter.done_id` |
+| yield（原 EXIT） | 挂起出口：actor 返回 `ActorRet.yielded`（驱动侧看到挂起） | `Emitter.yield_id` |
+| done（原 DONE） | 完成出口：actor 返回 `ActorRet.done` | `Emitter.done_id` |
 | join（原 JOIN） | 双臂 → 尾站汇入点（join shape；pc 永不取） | `plan.after_label` |
 | sink（原 SINK） | 双臂完成汇入点（sink shape 单站；pc 永不取） | `plan.after_label` |
 | rsel（原 RSEL） | 条件路由选择标签（condbr 直接路由；无臂时零开销；现无独立标号） | `appendZCondBr` |
@@ -109,6 +109,7 @@
 | appendZLabelAddr | （退役） | pc 不再存地址 ⇒ 取标定地址原语退出 lowering；AIR tag z_labeladdr 随后全链路删除（2026-09-19） |
 | z_indirectbr | switch_br | 唯一动态跳转改由稠密序号 switch 承担（blockaddress/indirectbr 令 LLVM 拒内联，2026-09-19） |
 | flatCfgStationReadsStayInRun | flatCfgMarkerReadsStayInRun | 判据被 yield 结果槽复用（2026-09-19 改名） |
+| flatCfg*（57 名批量，另 flat_cfg_* 蛇形 10 名、Flat* 类型 6 名） | 去 flatCfg/flat_cfg/Flat 前缀（`markerReadsStayInRun`、`spillAnalyze`、`emitPlan` 等；三例特殊：`flatCfgBodyRef`→`surveyBodyRef`（`bodyRef` 方法已占）、`flatCfgVerifyBody`→`verifyEmittedBody`（旧 `verifyBody` 另有其职）、`flatCfgBrNamesContainer`→`brNamesContainerLive`（纯核 `brNamesContainer` 已占）） | 迁移期前缀退役（2026-09-23）；唯 `FlatPlan` 保留（裸 `Plan` 撞 Sema Plan-B 术语及注释） |
 | yield_stack | yield_direct | yield 结果槽栈档退役：同运行档改为直读载荷，不占槽也不复制（2026-09-19） |
 | BlockSlotPtr | SlotPtr | 栈/帧槽指针 + 是否需 append；被 yield 槽复用（2026-09-19 改名） |
 | z_blockaddr / z_labeladdr | （退役） | 取标定地址原语；全链路删除（2026-09-19），入口派发改 `switch_br`，跳转拼写 = z_label/z_br/z_condbr |

@@ -40,7 +40,7 @@ silent decline; hardening in `08045ff8`). The rules are normative for new code:
   outlives a rollback.
 - A helper that hands a body back out of the walk returns a `BodyRef`, never
   `[]const Air.Inst.Index`: the caller binding that slice across its own appends
-  is exactly the bug the handle prevents (the `flatCfgBodyRef` shape).
+  is exactly the bug the handle prevents (the `surveyBodyRef` shape).
 - Instruction-table reads use `tagOf`/`dataOf` live per use instead of a bound
   `.items(.tag)` / `.items(.data)` slice when the enclosing function can append.
   The tables are independent: `addExtra` moves `air_extra` only, `writer.`
@@ -85,34 +85,36 @@ member has a stated purpose. Adding a line means adding it to this list.
 
 Kept, permanently (`log.debug`, env-gated):
 
-  * `flat cfg decline step=<site>` -- one label per decline site, named rather than numbered.
+  * `decline step=<site>` -- one label per decline site, named rather than numbered.
     Census runs count these, and a new decline without a label is exactly how a silent rejection
     hides. A site whose label would be ambiguous carries a suffix (`step=body-walk-<shape>`,
     `step=emit-verify-<kind>`, `step=station-<kind>`, `step=yield-<kind>`).
-  * `flat cfg plan func=...` and `flat cfg emit func=...`, one line per z_fn
+  * `plan func=...` and `emit func=...`, one line per z_fn
     body, which bracket a function's lowering in a filtered log.
   * `func {} is_z_fn=... markers call=... spawn=... yield=... resume=... cancel=... task=...` --
     the per-function marker census; the first split when a residual marker escapes.
-  * `flat cfg frame bytes: pc= params= locals= spills= child= total= ...` -- the frame byte census
+  * `survey: func=... bodies=... yields=... in_loopbody=... complete=... reason=...` -- the
+    per-function survey verdict (body/yield counts, loop-body flag, completeness and its reason).
+  * `frame bytes: pc= params= locals= spills= child= total= ...` -- the frame byte census
     (`work/tools/frame-bytes-census.py` parses this exact shape, group names included).
-  * `flat cfg frame padding: pc= params= locals= spills= child= tail=...` -- the per-group padding
+  * `frame padding: pc= params= locals= spills= child= tail=...` -- the per-group padding
     census, parsed by the same tool.
-  * `flat cfg station delivery: direct=... stack=... frame=...` /
-    `flat cfg value block slot: stack=... frame=...` / `flat cfg yield slot: direct=... frame=...` --
+  * `station delivery: direct=... stack=... frame=...` /
+    `value block slot: stack=... frame=...` / `yield slot: direct=... frame=...` --
     the delivery-ladder census (`work/tools/check-delivery-ladder.py` parses these shapes).
-  * `flat cfg carried: kind=... user=... anchor=...` -- the cross-station carrier census
+  * `carried: kind=... user=... anchor=...` -- the cross-station carrier census
     (`work/tools/check-carrier-reach.py`; also read by `frame-bytes-census.py`).
-  * `flat cfg alloc demote: reason=...` / `flat cfg alloc demote also: ...` /
-    `flat cfg alloc no segment: ...` / `flat cfg alloc promotion: ...` /
-    `flat cfg note=store-of-alloc ...` -- the classification lines the demotion,
+  * `alloc demote: reason=...` / `alloc demote also: ...` /
+    `alloc no segment: ...` / `alloc promotion: ...` /
+    `note=store-of-alloc ...` -- the classification lines the demotion,
     segment and promotion analyses grep for (recorded in `docs/sessions/2026-09-18-c1-alloc-census.md`
     and the frame-bytes/ROI docs; the frame byte line is the one that has a tool of its own).
     `reason=` is the classification used when judging whether a conservative choice is a real gap or
     a redundancy, so the names are part of the analysis, not decoration.
-  * `flat cfg verify-store air=... air_len=... ptr=... value=...` -- the store-placement record in
+  * `verify-store air=... air_len=... ptr=... value=...` -- the store-placement record in
     emit-verify: the shape handed to the operand check (a low AIR index is a source instruction,
     one past the end of the body at plan time is synthesized material).
-  * `flat cfg operand audit: ...` -- the opt-in second-opinion audit (`ZIG_CO_AUDIT_AIR_OPERANDS`,
+  * `operand audit: ...` -- the opt-in second-opinion audit (`ZIG_CO_AUDIT_AIR_OPERANDS`,
     gate `work/tools/check-operand-audit.py`): rendering progress, no-disagreement completions,
     and early stops.
   * `zassert: ...` -- self-verification failures (dangling operand, residual marker, emission
@@ -120,12 +122,12 @@ Kept, permanently (`log.debug`, env-gated):
   * `zassert leaf/comp/actor rollback func=...` -- rollback notices: lowering admitted the input
     but post-pass verification failed, so the snapshot was restored. Kept distinct per route
     because censuses and bug reports quote them.
-  * condition lines: `flat cfg marker residue: ...`, `flat cfg spawn skip: <reason>`,
+  * condition lines: `marker residue: ...`, `spawn skip: <reason>`,
     `resume decode-fail`, `resume inner-fail`.
 
 Always-on failures (`log.err`, never env-gated):
 
-  * `flat cfg operand walk missed a reference: ...` / `flat cfg operand audit: ...` -- the audit's
+  * `operand walk missed a reference: ...` / `operand audit: ...` -- the audit's
     failure signals (rendered-but-unreported references, printer/walk disagreements, AIR moved
     under the audit). A hit fails the gate. Never add a `log.err` line without a gate watching it.
 
