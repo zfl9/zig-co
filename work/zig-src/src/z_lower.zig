@@ -61,6 +61,24 @@ pub const ZFnRecord = struct {
     lowered_actor: bool = false,
 };
 
+/// First decline cause, sticky; read once at the terminal check. Classes, not sites: the funnel
+/// that declines names its class, so leaf sites stay untouched. Survey keeps its own detail and
+/// the plan audit keeps its string (both static lifetimes); everything else the emitter cannot
+/// carry defaults to emit_shape at the lowerBody funnel.
+const DeclineReason = union(enum) {
+    none,
+    survey: CfgSurvey.Reason,
+    plan_audit: []const u8,
+    emit_shape,
+    spawn_shape,
+    drive_shape,
+};
+
+/// First cause sticks (mark() precedent); later declines only add debug breadcrumbs.
+fn declineMark(slot: *DeclineReason, reason: DeclineReason) void {
+    if (slot.* == .none) slot.* = reason;
+}
+
 /// z-pass hidden parameter count (task/frame/result), read from the producer's definition in
 /// AstGen so the compiler's copies cannot drift.
 /// Untyped (comptime_int): fits both u32 and usize contexts, avoiding @as/@intCast
@@ -1055,6 +1073,8 @@ pub fn zLowerFnBody(
     const is_z_fn = Type.fromInterned(func.ty).isZFn(zcu);
 
     var record: ZFnRecord = .{ .is_z_fn = is_z_fn };
+    // First decline cause for the terminal report; funnels below mark it, leaf sites untouched.
+    var decline: DeclineReason = .none;
     const tags = sema.air_instructions.items(.tag);
     for (tags) |tag| {
         switch (tag) {
@@ -1094,12 +1114,13 @@ pub fn zLowerFnBody(
         var plain_snapshot = try ZSnapshot.capture(sema);
         defer plain_snapshot.release(sema);
         const is_leaf_shape = record.z_yield_count > 0;
-        const ok_plain = try lowerBody(pt, func_index, sema);
+        const ok_plain = try lowerBody(pt, func_index, sema, &decline);
         if (ok_plain and try assertLowered(sema)) {
             if (is_leaf_shape) record.lowered_leaf = true else record.lowered_comp = true;
         } else {
             // Two distinct diagnostics on purpose: censuses and bug reports quote them.
             if (ok_plain) {
+                declineMark(&decline, .emit_shape);
                 if (is_leaf_shape) {
                     log.debug("zassert leaf rollback func={}", .{@intFromEnum(func_index)});
                 } else {
@@ -1120,13 +1141,16 @@ pub fn zLowerFnBody(
     if (is_z_fn and (record.z_spawn_count > 0 or record.z_resume_count > 0 or record.z_cancel_count > 0)) {
         var actor_snapshot = try ZSnapshot.capture(sema);
         defer actor_snapshot.release(sema);
-        try expandDrive(pt, sema);
-        try expandSpawn(pt, func_index, sema);
-        const ok_actor = try lowerBody(pt, func_index, sema);
+        try expandDrive(pt, sema, &decline);
+        try expandSpawn(pt, func_index, sema, &decline);
+        const ok_actor = try lowerBody(pt, func_index, sema, &decline);
         if (ok_actor and try assertLowered(sema)) {
             record.lowered_actor = true;
         } else {
-            if (ok_actor) log.debug("zassert actor rollback func={}", .{@intFromEnum(func_index)});
+            if (ok_actor) {
+                log.debug("zassert actor rollback func={}", .{@intFromEnum(func_index)});
+                declineMark(&decline, .emit_shape);
+            }
             actor_snapshot.restore(sema);
             dropFrameKeys(pt, func_index);
         }
@@ -1140,8 +1164,8 @@ pub fn zLowerFnBody(
     // Termination: each inner loop always consumes one marker per round (success -> tag
     // gone, failure -> skipped), monotonically decreasing so it converges with no cap.
     if (!is_z_fn and (record.z_spawn_count > 0 or record.z_resume_count > 0 or record.z_cancel_count > 0)) {
-        try expandDrive(pt, sema);
-        try expandSpawn(pt, func_index, sema);
+        try expandDrive(pt, sema, &decline);
+        try expandSpawn(pt, func_index, sema, &decline);
         // A marker this function could not expand stays in the AIR; the exit check below reports
         // the residue (the skip reason above is the cause, and an already-failing input only gets
         // a log line instead of a second error --
@@ -1162,12 +1186,40 @@ pub fn zLowerFnBody(
     const residue = countZMarkers(sema);
     if (residue != 0 and (!is_z_fn or !claimed)) {
         if (zcu.failed_analysis.count() != 0 or zcu.transitive_failed_analysis.count() != 0) {
-            log.err("marker residue: func={} markers={d} (already failing; skip reason above)", .{
-                @intFromEnum(func_index), residue,
-            });
+            const decline_tag: []const u8 = @tagName(decline);
+            const decline_detail: []const u8 = switch (decline) {
+                .survey => |survey_reason| @tagName(survey_reason),
+                .plan_audit => |audit_reason| audit_reason,
+                else => "-",
+            };
+            log.err(
+                "marker residue: func={} markers={d} decline={s} detail={s} (already failing)",
+                .{ @intFromEnum(func_index), residue, decline_tag, decline_detail },
+            );
         } else {
             const kind = firstResidueTag(sema) orelse gateFail("residue without a residual tag");
-            const err_msg = try sema.errMsg(fn_src, "z pass could not lower {s}", .{@tagName(kind)});
+            const err_msg = switch (decline) {
+                .survey => |survey_reason| try sema.errMsg(
+                    fn_src,
+                    "z pass could not lower {s} ({s})",
+                    .{ @tagName(kind), @tagName(survey_reason) },
+                ),
+                .plan_audit => |audit_reason| try sema.errMsg(
+                    fn_src,
+                    "z pass could not lower {s}: {s}",
+                    .{ @tagName(kind), audit_reason },
+                ),
+                .none => try sema.errMsg(
+                    fn_src,
+                    "z pass could not lower {s}: unknown",
+                    .{@tagName(kind)},
+                ),
+                else => try sema.errMsg(
+                    fn_src,
+                    "z pass could not lower {s}: {s}",
+                    .{ @tagName(kind), @tagName(decline) },
+                ),
+            };
             return sema.failWithOwnedErrorMsg(null, err_msg);
         }
     }
@@ -2548,7 +2600,7 @@ const CfgSurvey = struct {
 /// function and the operand may arrive from a local, a container or a parameter.
 /// Per-marker independent; any ill-fitting step skips that marker (residue -> codegen
 /// TODO, baseline behavior).
-fn expandDrive(pt: Zcu.PerThread, sema: *Sema) Zcu.SemaError!void {
+fn expandDrive(pt: Zcu.PerThread, sema: *Sema, decline: *DeclineReason) Zcu.SemaError!void {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
     var skipped: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
@@ -2561,7 +2613,7 @@ fn expandDrive(pt: Zcu.PerThread, sema: *Sema) Zcu.SemaError!void {
         // Live read per round (each round rewrites the AIR; a bound slice would dangle
         // past the first expansion - use_after_growth).
         const target = findUnskipped(sema, .drive, &skipped);
-        const marker = target orelse return;
+        const marker = target orelse break;
         const is_cancel = tagOf(sema, marker) == .z_cancel;
         const ok = if (is_cancel) try expandCancelOne(pt, sema, marker)
             else try expandResumeOne(pt, sema, marker);
@@ -2569,6 +2621,7 @@ fn expandDrive(pt: Zcu.PerThread, sema: *Sema) Zcu.SemaError!void {
             try skipped.put(gpa, marker, {});
         }
     }
+    if (skipped.count() != 0) declineMark(decline, .drive_shape);
 }
 
 /// resume/cancel share drive decode results (all owned/value copies).
@@ -3228,7 +3281,7 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.S
 /// Expand top-level z_spawns one by one in plain fns (alloc adjudication + head init +
 /// first call + state branch). Per-marker independent; any ill-fitting step skips that
 /// marker (residue -> codegen TODO, baseline behavior).
-fn expandSpawn(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu.SemaError!void {
+fn expandSpawn(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema, decline: *DeclineReason) Zcu.SemaError!void {
     _ = func_index;
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
@@ -3237,11 +3290,12 @@ fn expandSpawn(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema) Zcu
     while (true) {
         // Block-nested locating (recursive DFS; first unskipped z_spawn wins).
         const target = findUnskipped(sema, .spawn, &skipped);
-        const marker = target orelse return;
+        const marker = target orelse break;
         if (!try expandSpawnOne(pt, sema, marker)) {
             try skipped.put(gpa, marker, {});
         }
     }
+    if (skipped.count() != 0) declineMark(decline, .spawn_shape);
 }
 
 /// Report the step that refused a spawn marker, then refuse it. The caller can only record that a
@@ -6476,10 +6530,13 @@ fn lowerBody(
     pt: Zcu.PerThread,
     func_index: InternPool.Index,
     sema: *Sema,
+    decline: *DeclineReason,
 ) Zcu.SemaError!bool {
     var snapshot = try ZSnapshot.capture(sema);
     defer snapshot.release(sema);
-    if (try emitPlan(pt, func_index, sema)) return true;
+    if (try emitPlan(pt, func_index, sema, decline)) return true;
+    // Everything the emitter cannot carry defaults here; specific causes above stick first.
+    declineMark(decline, .emit_shape);
     snapshot.restore(sema);
     dropFrameKeys(pt, func_index);
     return false;
@@ -6492,6 +6549,7 @@ fn emitPlan(
     pt: Zcu.PerThread,
     func_index: InternPool.Index,
     sema: *Sema,
+    decline: *DeclineReason,
 ) Zcu.SemaError!bool {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
@@ -6504,11 +6562,18 @@ fn emitPlan(
     var cfg_survey = CfgSurvey{};
     defer cfg_survey.deinit(gpa);
     try cfg_survey.run(sema, func_index, view.getMainBody());
-    if (!cfg_survey.complete) return false;
+    if (!cfg_survey.complete) {
+        declineMark(decline, .{ .survey = cfg_survey.reason });
+        return false;
+    }
     var plan = try planBuild(sema, &cfg_survey);
     defer plan.deinit(gpa);
     plan.unreported_ref = try scanUnreportedRefs(sema, gpa);
-    if (planAudit(sema, &plan, &cfg_survey) != null) return false;
+    if (planAudit(sema, &plan, &cfg_survey)) |audit_reason| {
+        log.debug("plan audit fail: {s}", .{audit_reason});
+        declineMark(decline, .{ .plan_audit = audit_reason });
+        return false;
+    }
 
     // ---- Scope gate (no appends before this point) ----
     const actor_ty = actorRetTyOf(zcu) orelse {
