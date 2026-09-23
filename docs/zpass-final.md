@@ -549,7 +549,7 @@ spill 拷的是地址，地址指向的栈内存在 suspend 点后失效——"�
 4. 窄拒绝门＋失败模式审计（§2 §6 清单，每条 clean error＋探针钉死，零静默错）
 5. 321 tests 复活（phase-1 第 6 项）＋探针转正（phase-2 第 8 项）
 6. spec 补丁核对（§1 内 entry/promotes 前瞻行转正；keep-body 零补丁）＋新版式/tag 常量审计
-7. 验收：零拒绝（窄清单除外）＋Debug/ReleaseFast 双模式行为一致 → 出厂
+7. 验收：零拒绝（窄清单除外）＋Debug/ReleaseFast/ReleaseSmall 三档行为一致 → 出厂
 8. phase-2 性能专题（IR 指令会计验收＋spill/promote 精度收紧；phase-1 保守正确优先。
    已知冗余候选：prologue 每次 resume 重载 params；多存/多提收紧）
 
