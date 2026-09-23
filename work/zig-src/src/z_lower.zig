@@ -4929,7 +4929,7 @@ const narrow_window_tags = [_]struct { tag: Air.Inst.Tag, member: []const u8 }{
 };
 
 /// Tags Air.zig leaves undocumented, adjudicated by reading the writer instead of the docs
-/// (all 44 undocumented tags read 2026-09-24; 8 narrow, 36 exactly the full payload and
+/// (all 44 undocumented tags read 2026-09-23; 8 narrow, 36 exactly the full payload and
 /// needing no row). Each row cites its construction site; the gate pins the rows (narrow
 /// member, still undocumented, writer-site comment present, present walker arm agrees).
 /// A writer change needs a re-audit of the cited site.
