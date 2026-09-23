@@ -4827,6 +4827,23 @@ pub const FuncGen = struct {
         return self.ng.todo(format, args);
     }
 
+    /// Backstop for z-pass residue: a marker the pass never expanded reached codegen. This is not
+    /// an unimplemented feature (hence not `todo`), and not an unreachable either: the pass owns
+    /// error reporting, and this arm exists only to name the marker and stop a miscompile.
+    fn zMarkerResidue(self: *FuncGen, tag: Air.Inst.Tag) Error {
+        @branchHint(.cold);
+        const ng = self.ng;
+        assert(ng.err_msg == null);
+        const src_loc = ng.pt.zcu.navSrcLoc(ng.nav_index);
+        ng.err_msg = try Zcu.ErrorMsg.create(
+            ng.object.gpa,
+            src_loc,
+            "{s} was not lowered by the z pass (usually a consequence of an earlier error)",
+            .{@tagName(tag)},
+        );
+        return error.CodegenFail;
+    }
+
     fn resolveInst(self: *FuncGen, inst: Air.Inst.Ref) !Builder.Value {
         const gpa = self.gpa;
         const gop = try self.func_inst_table.getOrPut(gpa, inst);
@@ -5212,18 +5229,19 @@ pub const FuncGen = struct {
                     if (self.typeOfIndex(inst).isNoReturn(zcu)) return;
                     break :res res;
                 },
-                // z-pass: markers leaking to codegen mean z_lower never expanded; report
-                // cleanly (not unreachable). z_call must never lower as an ordinary call
-                // (actor ABI inconsistent). The usual cause is an earlier error: the pass skips a
-                // marker it cannot fit, and the skip reason is logged under --debug-log z_lower
+                // z-pass backstop: a marker here means z_lower never expanded it. Report it as a
+                // plain error (not `todo`: this is not an unimplemented feature, and not an
+                // unreachable either). z_call must never lower as an ordinary call (actor ABI
+                // inconsistent). The usual cause is an earlier error: the pass skips a marker it
+                // cannot fit, and the skip reason is logged under --debug-log z_lower
                 // (docs/sessions/2026-09-18-sema-error-double-report.md).
-                .@"z_call" => return self.todo("z_call marker reached codegen: the z pass left it behind (usually a consequence of an earlier error)", .{}),
-                .z_yield => return self.todo("z_yield marker reached codegen: the z pass left it behind (usually a consequence of an earlier error)", .{}),
-                .z_task_ty => return self.todo("z_task_ty marker reached codegen: the z pass left it behind (usually a consequence of an earlier error)", .{}),
-                .z_spawn => return self.todo("z_spawn marker reached codegen: the z pass left it behind (usually a consequence of an earlier error)", .{}),
-                .z_resume => return self.todo("z_resume marker reached codegen: the z pass left it behind (usually a consequence of an earlier error)", .{}),
-                .z_cancel => return self.todo("z_cancel marker reached codegen: the z pass left it behind (usually a consequence of an earlier error)", .{}),
-                .z_task => return self.todo("z_task marker reached codegen: the z pass left it behind (usually a consequence of an earlier error)", .{}),
+                .@"z_call" => return self.zMarkerResidue(.@"z_call"),
+                .z_yield => return self.zMarkerResidue(.z_yield),
+                .z_task_ty => return self.zMarkerResidue(.z_task_ty),
+                .z_spawn => return self.zMarkerResidue(.z_spawn),
+                .z_resume => return self.zMarkerResidue(.z_resume),
+                .z_cancel => return self.zMarkerResidue(.z_cancel),
+                .z_task => return self.zMarkerResidue(.z_task),
                 // z-pass plant-label: z_label pure labeling (cuts blocks, no value, via
                 // airZLabel).
                 .z_label          => { try self.airZLabel(inst); continue; },
