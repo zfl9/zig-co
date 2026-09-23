@@ -27,8 +27,8 @@ fi
 # The test build pulls the whole compiler module, so keep its (large) cache out of the source tree.
 # work/log is gitignored, which is also why the numbers a run prints have to be recorded in docs.
 # The cache stays separate from the build and case caches (different invalidation events, and
-# every clear is wholesale), so it gets its own budget: 8G, not 4G, because the steady state is
-# already ~3G and a tight budget would wipe the whole-compiler test build on nearly every run.
+# every clear is wholesale), so it gets its own budget: 5G, because the measured steady state is
+# ~3.7G and anything at or under 4G would wipe the whole-compiler test build on nearly every run.
 CACHE_DIR="$PROJ_ROOT/work/log/zig-cache-unit"
 LOG="$PROJ_ROOT/work/log/run-unit-$(date +%m%d-%H%M%S).log"
 mkdir -p "$CACHE_DIR"
@@ -43,7 +43,7 @@ trim_cache() {
         rm -rf "$dir"; mkdir -p "$dir"
     fi
 }
-trim_cache "$CACHE_DIR" "${ZIG_CO_UNIT_CACHE_BUDGET_M:-8192}"
+trim_cache "$CACHE_DIR" "${ZIG_CO_UNIT_CACHE_BUDGET_M:-5120}"
 
 args=(build test-unit --summary all --cache-dir "$CACHE_DIR")
 if [ -n "$FILTER" ]; then
