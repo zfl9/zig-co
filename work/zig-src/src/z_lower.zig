@@ -605,7 +605,7 @@ fn actorRetTyOf(zcu: *Zcu) ?Type {
 /// to the rewrite that caused it. Runs in every build mode: the tripwire must not depend on
 /// the compiler's own optimize mode (see docs/zpass-policy.md).
 ///
-/// Member uniqueness is deliberately not checked here (see verifyIncomingAir): the rewrite
+/// Member uniqueness is deliberately not checked here (see verifyLoweredAir): the rewrite
 /// re-lists one value under several roads (segment replay), so a repeated member is a normal
 /// shape once the pass has run.
 fn verifyLoweredAir(sema: *const Sema) void {
