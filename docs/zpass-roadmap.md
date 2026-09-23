@@ -776,3 +776,21 @@ B4 正是这条口径的风险面 ✓。
 * **同步 ✓**：`rej-zcall-arg-void.zig` 头注 prose 换新词（注解行不动 ✓）；dated 文档一律不动 ✓。
 * **验证 ✓**：实测渲染 `rej-zcall-arg-void.zig:16:5: error: z_call was not lowered by the z pass (…)` ✓；
   reject 49/49 ✓（注解门首错稳定 ✓）；Debug 501/501 ✓；单测 63/63 ✓。
+
+### 17.26 终点报错带 decline 原因（2026-09-24 ✓，公司机通宵）
+
+* **动因 ✓**：终点报错只说 kind 不说 why ✗；`decline step=` 面包屑纯文本、debug 级、release 不可见 ✗。
+* **形态 ✓**：`DeclineReason = union(enum)`（`survey: CfgSurvey.Reason` 保 8 档明细 ✓，
+  `plan_audit: []const u8` 保审计原串 ✓，皆静态生命期 ✓；余下 `emit/spawn/drive_shape` ✓）+
+  `declineMark` 首因 sticky（`mark()` 前例 ✓）。**只标漏斗边界** ✓：expand 两循环出口（`skipped` 非空才标 ✓）、
+  `lowerBody` 默认兜底（细因先标则让路 ✓）、`emitPlan` 内 survey/audit 两处、assert 回滚两处；**叶子站点零触碰** ✓。
+  槽是函数期 transient（`zLowerFnBody` 局部 ✓，不进 `ZFnRecord` ✓，零驻留内存、零 port 面 ✓）。
+* **文案 ✓**：survey ⇒ `could not lower z_yield (fits_block)`（括号档 ✓）；plan_audit ⇒ `: 原串` ✓；
+  其余 ⇒ `: 类名` ✓；无标 ⇒ `: unknown`（禁 `gateFail` ✓：未标路径也须是温和报错，不能 ICE 用户输入 ✓）。
+  抑制行同步加 `decline=/detail=`（err 级 ✓，无门文本依赖 ✓，已核工具链无匹配 ✓）。
+* **证据 ✓**：语料普查 `spawn_shape×18` + `emit_shape×2`（漏斗活 ✓）；survey 注水（`complete=false` +
+  `reason=.fits_block`）⇒ 新鲜路径 `basic-return.zig:8:1: error: … (fits_block)` ✓；`drive`/`plan_audit`
+  漏斗为已复核未语料证（干净输入无生产者 ✓，属构造性不可达）—— 如实记 ✓。另：首建曾误对值用 `.*`
+  （`decline.*`）⇒ 构建期类型错拦下 ✓（ast-check 过而构建挂，复核纪律有效 ✓）。
+* **水线 ✓**：单测 63/63 ✓、三档 501/501×3 ✓、reject 49/49 十门 ✓（注解 OK ✓、cited=8 ✓、审计门 857 ✓）、
+  矩阵 156/156 ✓。
