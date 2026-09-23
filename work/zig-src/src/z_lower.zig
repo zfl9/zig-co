@@ -1038,11 +1038,16 @@ fn emitEntryDispatch(
     return .{ .pc_idx = pc_idx, .dispatch_idx = dispatch_idx };
 }
 
-/// Census markers and register at the end of analyzeFnBodyInner; straight-line leaf rewrite.
+/// Lower one function body. A residual marker at exit is reported here, at the function source: a
+/// fresh Sema error when the compilation has no recorded error yet, a log line otherwise (a second
+/// error would only double-report an already-failing compile --
+/// docs/sessions/2026-09-18-sema-error-double-report.md). The backend marker arms stay as the
+/// anti-miscompile backstop only.
 pub fn zLowerFnBody(
     pt: Zcu.PerThread,
     func_index: InternPool.Index,
     sema: *Sema,
+    fn_src: Zcu.LazySrcLoc,
 ) Zcu.SemaError!void {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
@@ -1137,29 +1142,43 @@ pub fn zLowerFnBody(
     if (!is_z_fn and (record.z_spawn_count > 0 or record.z_resume_count > 0 or record.z_cancel_count > 0)) {
         try expandDrive(pt, sema);
         try expandSpawn(pt, func_index, sema);
-        // A marker this function could not expand stays in the AIR and reaches the backend as an
-        // unimplemented tag, printed next to whatever error the program already had. The skip reason
-        // above is the cause, and the input is already invalid whenever this fires (a child whose body
-        // analysis failed), so this reports the residue instead of failing the analysis
-        // (docs/sessions/2026-09-18-sema-error-double-report.md).
-        const residue = countZMarkers(sema);
-        if (residue != 0) {
-            log.debug("marker residue: func={} markers={d} (the skip reason above is the cause)", .{
-                @intFromEnum(func_index), residue,
-            });
-        }
+        // A marker this function could not expand stays in the AIR; the exit check below reports
+        // the residue (the skip reason above is the cause, and an already-failing input only gets
+        // a log line instead of a second error --
+        // docs/sessions/2026-09-18-sema-error-double-report.md).
     }
 
     verifyLoweredAir(sema);
+
+    // Residual markers have nowhere else to go: the backend arms exist only to stop a miscompile,
+    // so the pass reports them here, at the function source. A fresh error when the compilation is
+    // clean; a log line when an earlier error already owns the failure (a second error would only
+    // double-report -- docs/sessions/2026-09-18-sema-error-double-report.md).
+    // A road that claimed the body may orphan the markers it replaced (dead code the backend never
+    // visits; assertLowered already proved the reachable bodies clean), so only an unclaimed body
+    // can hand a live marker over. Plain functions never orphan (in-place expansion only), and a
+    // decline restores the pristine body, where table presence equals reachability.
+    const claimed = record.lowered_leaf or record.lowered_comp or record.lowered_actor;
+    const residue = countZMarkers(sema);
+    if (residue != 0 and (!is_z_fn or !claimed)) {
+        if (zcu.failed_analysis.count() != 0 or zcu.transitive_failed_analysis.count() != 0) {
+            log.err("marker residue: func={} markers={d} (already failing; skip reason above)", .{
+                @intFromEnum(func_index), residue,
+            });
+        } else {
+            const kind = firstResidueTag(sema) orelse gateFail("residue without a residual tag");
+            const err_msg = try sema.errMsg(fn_src, "z pass could not lower {s}", .{@tagName(kind)});
+            return sema.failWithOwnedErrorMsg(null, err_msg);
+        }
+    }
 
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
     try zcu.z_lower_fns.put(gpa, func_index, record);
 }
 
-/// Count the z markers still in the AIR. A residual marker is one this pass could not expand, which
-/// is exactly what the backend reports as an unimplemented tag; the count says whether a plain
-/// function is about to hand one over.
+/// Count the z markers still in the AIR. A residual marker is one this pass could not expand; the
+/// exit check reports it, and the backend arms stay as the backstop only.
 fn countZMarkers(sema: *const Sema) usize {
     var count: usize = 0;
     for (sema.air_instructions.items(.tag)) |tag| {
@@ -1169,6 +1188,18 @@ fn countZMarkers(sema: *const Sema) usize {
         }
     }
     return count;
+}
+
+/// First residual marker for the error report. Paired with countZMarkers: call only when the count
+/// is nonzero, so null here means the two scans disagree.
+fn firstResidueTag(sema: *const Sema) ?Air.Inst.Tag {
+    for (sema.air_instructions.items(.tag)) |tag| {
+        switch (tag) {
+            .@"z_call", .z_spawn, .z_yield, .z_resume, .z_cancel, .z_task, .z_task_ty => return tag,
+            else => {},
+        }
+    }
+    return null;
 }
 
 /// Members of a survey body, read back from its owner's payload. The dispatch mirrors
