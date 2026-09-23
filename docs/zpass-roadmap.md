@@ -794,3 +794,19 @@ B4 正是这条口径的风险面 ✓。
   （`decline.*`）⇒ 构建期类型错拦下 ✓（ast-check 过而构建挂，复核纪律有效 ✓）。
 * **水线 ✓**：单测 63/63 ✓、三档 501/501×3 ✓、reject 49/49 十门 ✓（注解 OK ✓、cited=8 ✓、审计门 857 ✓）、
   矩阵 156/156 ✓。
+
+### 17.27 field-range 探针：覆盖成立，不必立项（2026-09-24 ✓，公司机通宵）
+
+* **判定 ✓（下钻成立）**：data 载荷经反射 `memberOperands` 穷尽 ✓（`Air.Inst.Data` 无 union 成员 ✓，
+  `InferredAlloc` 系无 Ref 字段 ✓，顶层非 Ref 即标量 ✓）；extra 区间已知 tag 全解码 ✓（`aggregate_init`
+  元素 ✓、`call` 参数 ✓、Bin 对 ✓、`assembly` ✓、`z_spawn` 四槽 ✓、`visitStationArgs` ✓）；未知一律
+  abstain → decline ✓（`else => ok=false` ✓）。针孔只读 data 窗 ✓（`28a327f1` 限定 ✓），extra 盲区由走查 covering ✓。
+* **跳过集逐项有主 ✓**：容器体 ⇒ survey + `assertEmitOrder`（发射期逐指令走查 ✓）；`z_*` ⇒ 上条覆盖 ✓；
+  `br` 解码 operand（`block_inst` 是 Index ✓）；`repeat.loop_inst` 是 Index（printer `%N` 只是表象 ✓）。
+* **仪器红绿 ✓**：差分审计历史已全（红 96 miss ✓，绿 55,891 指令 0 miss ✓，引文备查 ✓）；今晚补针孔红 ✓
+  （否认 `struct_field_ptr_index_0` ⇒ `operand walk missed … word=4` ×2 ✓＋优雅 decline ✓＋新原因仪器新鲜路径
+  `emit_shape` 首秀 ✓）；45 渲染静默绿 ✓。
+* **负结果（如实记 ✓）**：真机 AIR 几乎无 `aggregate_init`（struct 本地/返回皆走 field store ✓，该臂罕被行使 ✓）；
+  `struct_field_val` extra 首字是 field index 非 ref（walk 解码为无害 no-op ✓，一次无效注水已撤 ✓）。
+* **定级 ✓**：覆盖成立 ⇒ **field-range 审计不必立项（N）** ✓。可选硬化（待拍板 ✗）：walk 表无锁步门 ✓
+  （针窗表有 `cited=8` ✓），上游加 tag 时分组漂移无人拦 ✓。毗邻未展 ✓：survey 整 body 完备性（超出本次范围 ✓）。
