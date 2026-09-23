@@ -353,16 +353,16 @@ fn bodyOf(extra: []const u32, end: usize, len: u32) []const Air.Inst.Index {
 ///
 /// Consumption rules (the whole point of the type - a native slice bakes in the base
 /// pointer and dangles on the next growth, so):
-/// R1. A get() result is never bound to a name; every consumption point calls get() itself,
+/// bound_get. A get() result is never bound to a name; every consumption point calls get() itself,
 ///     re-deriving the base live. A bound slice is a future dangling read.
-/// R2. Iteration always goes through BodyCursor (per-iteration get inside next()); never a
+/// cursorless_loop. Iteration always goes through BodyCursor (per-iteration get inside next()); never a
 ///     for over a get() slice when the loop body can append to the same table - the for
 ///     captures its slice once, up front, and appends mid-loop corrupt it. Appends to the
 ///     *other* table never move this backing store (separate ArrayLists), so cross-table
 ///     loops stay exact either way.
-/// R3. Loops that rewrite the iterated body itself snapshot to an owned buffer first (live
+/// live_rewrite. Loops that rewrite the iterated body itself snapshot to an owned buffer first (live
 ///     re-reads would observe partial writes); the handle stays valid, the copy detaches.
-/// R4. Single-statement whole-slice consumption (owned copies, length checks) uses get()
+/// held_slice. Single-statement whole-slice consumption (owned copies, length checks) uses get()
 ///     directly: no statement intervenes, so no growth can land in between.
 /// Handles cover sema-backed bodies only. Owned side buffers are stable by ownership (their
 /// only hazard is same-buffer append-while-iterate, audited separately - see audit script);
@@ -403,7 +403,7 @@ const BodyRef = struct {
     }
 };
 
-/// Offset-based iteration cursor: the loop form of BodyRef (see R2). Each next() re-derives
+/// Offset-based iteration cursor: the loop form of BodyRef (see cursorless_loop). Each next() re-derives
 /// the base from the live tables, so appends inside the loop body - to either table - cannot
 /// corrupt the iteration. The cursor itself is pure offsets (no heap, no lifetimes); sema
 /// threads explicitly per call. pos reads the upcoming index (last yielded = pos - 1), so
@@ -1331,7 +1331,7 @@ fn compChildCall(
         const result = result_arg orelse return false;
         const dest_idx = dest_ref.toIndexAllowNone() orelse return false;
         // Live reads per use (the enclosing pass keeps appending; *const Sema already
-        // forbids growth here, live reads make it structural - R5).
+        // forbids growth here, live reads make it structural - use_after_growth).
         if (tagOf(sema, dest_idx) != .bitcast) return false;
         const mid_inst = dataOf(sema, dest_idx).ty_op.operand.toIndexAllowNone() orelse return false;
         if (tagOf(sema, mid_inst) != .optional_payload) return false;
@@ -2528,7 +2528,7 @@ fn expandDrive(pt: Zcu.PerThread, sema: *Sema) Zcu.SemaError!void {
         // itself is reported instead of being walked.
         verifyLoweredAir(sema);
         // Live read per round (each round rewrites the AIR; a bound slice would dangle
-        // past the first expansion - R5).
+        // past the first expansion - use_after_growth).
         const target = findUnskipped(sema, .drive, &skipped);
         const marker = target orelse return;
         const is_cancel = tagOf(sema, marker) == .z_cancel;
@@ -2565,7 +2565,7 @@ fn decodeDriveChain(
     const ip = &zcu.intern_pool;
     const view = airViewOf(sema);
     // Decode reads stay live per use (tagOf/dataOf re-derive the slice; no bound
-    // slice spans statements here - R5).
+    // slice spans statements here - use_after_growth).
 
     // -- decode time (read-only, no appends) --
     // marker: void; Bin{t, arg} (Sema already coerced arg to ResumeArg).
@@ -3050,7 +3050,7 @@ fn writeBodyAt(sema: *Sema, location: MarkerLoc, replacement: []const Air.Inst.I
         borrowBody(sema, cond_extra.end, @intCast(old_then_len));
     // Derived after the last growth below none follows: every append from here is
     // AssumeCapacity against the reservation above, which cannot move the store, so these
-    // immediates stay exact (see BodyRef R4).
+    // immediates stay exact (see BodyRef held_slice).
     const then_arm: []const Air.Inst.Index = if (in_then) replacement else other_arm.get();
     const else_arm: []const Air.Inst.Index = if (in_then) other_arm.get() else replacement;
     const new_cond_extra = sema.addExtraAssumeCapacity(Air.CondBr{
@@ -3233,7 +3233,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     const gpa = zcu.gpa;
     const ip = &zcu.intern_pool;
     // -- decode time (read-only, no appends; reads stay live per use so later synthesis
-    // appends cannot dangle them - R5) --
+    // appends cannot dangle them - use_after_growth) --
     // marker: Eu = !*@Task(); ZSpawn{allocator, zcall, alloc, userdata}.
     const view = airViewOf(sema);
     const marker_ty = dataOf(sema, marker).ty_pl.ty.toType();
@@ -4321,7 +4321,7 @@ fn lowerTries(
         };
         // The appends below move the AIR arrays, so the instruction and its type are read
         // through a view taken for this try. A view captured before the loop would still point
-        // at the old arrays once the first pair of stand-ins grew them (R5).
+        // at the old arrays once the first pair of stand-ins grew them (use_after_growth).
         const data = dataOf(sema, inst);
         const operand: Air.Inst.Ref = if (pointer_operand)
             airViewOf(sema).extraData(Air.TryPtr, data.ty_pl.payload).data.ptr
@@ -4888,7 +4888,8 @@ comptime {
 /// own statement in `Air.zig` ("Uses the `X` field."), and `work/tools/check-air-data-lockstep.py`
 /// re-derives this list from that file, compares it with the member the operand walk consults, and
 /// fails when either drifts. A tag missing here keeps the full window, so an upstream tag this table
-/// has not been taught cannot narrow a scan.
+/// has not been taught cannot narrow a scan. Undocumented tags adjudicated by reading the
+/// writer live in code_cited_window_tags below.
 const narrow_window_tags = [_]struct { tag: Air.Inst.Tag, member: []const u8 }{
     .{ .tag = .repeat, .member = "repeat" },
     .{ .tag = .ret_addr, .member = "no_op" },
@@ -4927,6 +4928,22 @@ const narrow_window_tags = [_]struct { tag: Air.Inst.Tag, member: []const u8 }{
     .{ .tag = .c_va_end, .member = "un_op" },
 };
 
+/// Tags Air.zig leaves undocumented, adjudicated by reading the writer instead of the docs
+/// (all 44 undocumented tags read 2026-09-24; 8 narrow, 36 exactly the full payload and
+/// needing no row). Each row cites its construction site; the gate pins the rows (narrow
+/// member, still undocumented, writer-site comment present, present walker arm agrees).
+/// A writer change needs a re-audit of the cited site.
+const code_cited_window_tags = [_]struct { tag: Air.Inst.Tag, member: []const u8 }{
+    .{ .tag = .breakpoint, .member = "no_op" }, // writer: addNoOp, Sema.zig
+    .{ .tag = .trap, .member = "no_op" }, // writer: addNoOp, Sema.zig
+    .{ .tag = .unreach, .member = "no_op" }, // writer: addNoOp, Sema.zig
+    .{ .tag = .dbg_empty_stmt, .member = "no_op" }, // writer: addNoOp, Sema.zig
+    .{ .tag = .neg_optimized, .member = "un_op" }, // writer: addUnOp shared with neg, Sema.zig
+    .{ .tag = .ret_safe, .member = "un_op" }, // writer: addUnOp shared with ret, Sema.zig
+    .{ .tag = .set_err_return_trace, .member = "un_op" }, // writer: addUnOp, Sema.zig
+    .{ .tag = .err_return_trace, .member = "ty" }, // writer: addTy, Sema.zig
+};
+
 /// Payload window the reference scans may read per tag: the size of the member the tag activates,
 /// taken from reflection rather than from a copied number, and the full payload for every tag the
 /// narrow list does not name.
@@ -4934,6 +4951,9 @@ const payload_window = blk: {
     var table: [tag_count]u8 = @splat(@intCast(air_data_payload_bytes));
     for (narrow_window_tags) |narrow| {
         table[@intFromEnum(narrow.tag)] = @intCast(@sizeOf(@FieldType(Air.Inst.Data, narrow.member)));
+    }
+    for (code_cited_window_tags) |cited| {
+        table[@intFromEnum(cited.tag)] = @intCast(@sizeOf(@FieldType(Air.Inst.Data, cited.member)));
     }
     break :blk table;
 };

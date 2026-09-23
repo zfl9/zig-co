@@ -47,9 +47,9 @@ silent decline; hardening in `08045ff8`). The rules are normative for new code:
   appends move `air_instructions` (and usually `air_extra` too).
 - The two slice primitives (`bodyOf`, `BodyRef.get`) are immediate-use only;
   never bind their result across a statement that may append.
-- `work/tools/audit-borrows.py` (rules R1-R7) is the gate, not a style
+- `work/tools/audit-borrows.py` (seven named borrow rules) is the gate, not a style
   suggestion; run it on `work/zig-src/src/z_lower.zig` after touching body
-  iteration. R6/R7 reject both spellings of the same mistake: returning the
+  iteration. slice_return/carrier_slice reject both spellings of the same mistake: returning the
   borrow as a bare slice, or behind a carrier type (an alias, or a struct field).
 
 ## Fail-fast primitives and the compiler build mode

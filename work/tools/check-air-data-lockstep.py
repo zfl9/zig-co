@@ -3,8 +3,9 @@
 
 The reference scans in z_lower.zig may only read the bytes the active `Air.Inst.Data` member
 occupies. Which member a tag activates is upstream's own statement: every tag documents it in
-Air.zig ("Uses the `X` field."). The override table in z_lower.zig restates that mapping for the
-tags whose member is narrower than the payload window, and this gate re-derives the mapping from
+Air.zig ("Uses the `X` field."). Two tables in z_lower.zig restate the narrow part of
+that mapping: narrow_window_tags follows the docs, code_cited_window_tags follows
+the writer where docs are absent. This gate re-derives the mapping from
 Air.zig, compares it with the table, and compares both with the member the operand walk consults.
 
 Two independent statements have to agree, because either one alone can go stale:
@@ -14,11 +15,18 @@ Two independent statements have to agree, because either one alone can go stale:
     pass is looking at the wrong bytes.
 Disagreement is a red gate, never a quiet default.
 
-Three sources, one rule each:
-  R1 the tag set parsed from Air.zig must match the pinned shape (a failing parse must be loud);
-  R2 every tag documented with a narrow member must appear in the override table, with that member,
-      and no other tag may be overridden;
-  R3 for every overridden tag, the operand walk's first member reference must be the same member.
+Checks are named for what they verify (rule numbers stay out: no new designations).
+
+Four checks:
+  tag_shape: the tag set parsed from Air.zig must match the pinned shape (a failing
+      parse must be loud);
+  doc_table: every tag documented with a narrow member must appear in the override
+      table, with that member, and no other tag may be overridden;
+  walker_agreement: for every overridden tag, the operand walk's first member reference
+      must be the same member;
+  cited_rows: every code-cited row must name a narrow member, must stay undocumented
+      (the doc table owns documented tags), must carry its writer-site comment, and a
+      present walker arm must agree.
 """
 
 import re
@@ -46,6 +54,19 @@ USES_RE = re.compile(r"Uses the `([a-z_0-9]+)` field")
 TAG_LINE_RE = re.compile(r"^ {8}([a-zA-Z_][a-zA-Z_0-9]*)(?: = \d+)?,$")
 OVERRIDE_RE = re.compile(r'\.\{\s*\.tag\s*=\s*\.([a-zA-Z_][a-zA-Z_0-9]*)\s*,\s*\.member\s*=\s*"([a-z_0-9]+)"')
 DATAS_MEMBER_RE = re.compile(r"\]\s*\.\s*([a-z_][a-z_0-9]*)")
+DOC_TABLE = "const narrow_window_tags"
+CITED_TABLE = "const code_cited_window_tags"
+WINDOW_TABLES_END = "const payload_window"
+
+
+def split_tables(text):
+    """Split z_lower.zig into (doc-table region, cited-table region) by declaration order."""
+    doc_start = text.index(DOC_TABLE)
+    cited_start = text.index(CITED_TABLE)
+    end = text.index(WINDOW_TABLES_END)
+    if not (doc_start < cited_start < end):
+        sys.exit("FAIL: window tables out of declaration order in z_lower.zig")
+    return text[doc_start:cited_start], text[cited_start:end]
 
 
 def parse_tag_docs(text):
@@ -117,9 +138,12 @@ def parse_walk_members(text):
 
 
 def main():
+    lower_text = Z_LOWER_ZIG.read_text()
     docs = parse_tag_docs(AIR_ZIG.read_text())
-    overrides = parse_overrides(Z_LOWER_ZIG.read_text())
-    arms = parse_walk_members(Z_LOWER_ZIG.read_text())
+    doc_region, cited_region = split_tables(lower_text)
+    overrides = parse_overrides(doc_region)
+    cited = parse_overrides(cited_region)
+    arms = parse_walk_members(lower_text)
 
     if len(docs) < MIN_TAGS:
         sys.exit(f"FAIL: parsed {len(docs)} tags from Air.zig, expected at least {MIN_TAGS}")
@@ -143,6 +167,20 @@ def main():
         walked = arms.get(tag)
         if walked is not None and walked != member:
             problems.append(f"{tag}: operand walk reads {walked}, Air.zig documents {member}")
+    for tag, member in cited.items():
+        if tag not in docs:
+            problems.append(f"{tag}: cited row for a tag Air.zig does not declare")
+        elif docs[tag] is not None:
+            problems.append(f"{tag}: cited row duplicates the doc table (docs say {docs[tag]})")
+        if member not in NARROW_MEMBERS:
+            problems.append(f"{tag}: cited member {member} is not narrower than the payload")
+        walked = arms.get(tag)
+        if walked is not None and walked != member:
+            problems.append(f"{tag}: operand walk reads {walked}, cited row says {member}")
+    for line in cited_region.splitlines():
+        tag_match = re.search(r"\.tag\s*=\s*\.([a-zA-Z_][a-zA-Z_0-9]*)", line)
+        if tag_match and "writer:" not in line:
+            problems.append(f"{tag_match.group(1)}: cited row lacks its writer-site comment")
 
     if problems:
         print("FAIL: AIR payload window table out of lockstep:")
@@ -151,7 +189,7 @@ def main():
         sys.exit(1)
     print(
         f"air data lockstep OK: tags={len(docs)} narrow={len(expected)} overrides={len(overrides)} "
-        f"arms={len(arms)}"
+        f"cited={len(cited)} arms={len(arms)}"
     )
 
 

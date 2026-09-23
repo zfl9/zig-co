@@ -276,7 +276,7 @@ run_one() {
         return
     fi
     rl="$RUN_DIR/t_${name}.r.log"
-    # R2: @cImport cases need libc linkage (include path probing depends on -lc).
+    # Note: @cImport cases need libc linkage (include path probing depends on -lc).
     local extra_args=()
     case "$name" in
         *cimport*) extra_args=(-lc) ;;
