@@ -744,3 +744,24 @@ B4 正是这条口径的风险面 ✓。
   （`pc` = field 0 ✓，被单测与 dispatch 依赖 ✓）⇒ 属**设计变更** ✓，须先裁定 ✓。
   另：−22% 是**上限** ✗（对齐的**必然**需求仍在 ✓；精确下界需按每帧 `frame_align` 另算 ✗）。
 * **本档不加生产决策 ✓**：纯仪器 + 度量 ✓（诊断恒算 ✓，成本与既有帧分解块同级 ✓）。
+
+### 17.24 残留报错权收归 z_lower（2026-09-23 ✓，公司机 A-1 落地）
+
+* **动因 ✓**：残留 marker 经后端 TODO 报出（`llvm.zig:5220–5226`，文案自认 “the z pass left it behind”）
+  ⇒ 归因误导 ✗。裁定 ✓：后端臂只做**防错码兜底** ✓，报错权归 pass ✓（Sema 式报告，至少不转交 codegen ✓）。
+* **形态 ✓**：`zLowerFnBody` 终点统一检查（复用 `countZMarkers` 口径 = 后端 7 臂 ✓，`z_label/br/condbr`
+  在外 ✓）：干净编译 ⇒ Sema error（函数级 src，`z pass could not lower {kind}` ✓，上游简洁风 ✓，
+  走标准 AnalysisFail 通道 ✓）；已有错误 ⇒ `log.err` 一行（`zcu.failed_analysis` + transitive 双表可查 ✓，
+  保 double-report 决策 ✓，release 可见 ✓）。后端 7 臂一字不动 ✓。
+* **关键修正 ✓（实测逼出 ✗→✓）**：初版“表内有即报”在合法输入上误开火（`pass=4/reject=497` ✗）⇒
+  成功 lowering 会留**不可达 marker 孤儿**（后端走不到 ✓，故基线绿 ✓）⇒ 检查加 `claimed` 门 ✓
+  （`lowered_leaf/comp/actor` 任一认领即免检 ✓；`assertLowered` 已保可达洁净 ✓；decline-all 回滚原状，
+  此时表内 = 可达 ✓；plain 路径无孤儿（原地展开 ✓），沿旧语义 ✓）。
+* **证据 ✓**：注水强制开火 ⇒ `ubsan_rt.zig:161:9: error: z pass could not lower z_call` ✓（格式/src/通道 ✓）；
+  门限注水（`claimed=false`）⇒ 同式复现 ✓（门活 ✓）；抑制复证（rej-zcall-arg-void ✓）⇒ 首错 + 后端 TODO
+  不变 + `error(z_lower): marker residue…` 一行 ✓；耦合守卫曾 loud 熄火一次错误注法 ✓
+  （`+1` 造“有数无 tag” ⇒ `gateFail` 精准点名 ✓，注水撤净指纹回原 ✓）。
+* **水线 ✓**：单测 63/63 ✓、三档 501/501×3 ✓、reject 49/49 十门 ✓（annotation OK ✓、cited=8 ✓、
+  审计门 857 ✓）、矩阵 156/156 ✓。
+* **log 级别 ✓**：residue（1147）→ `log.err` ✓（release 可见，与 5012 同据 ✓）；rollback 三处 + skip 三处
+  保持 debug ✓（用户拍板 ✓：前者或被后路恢复，后者是逐步骤面包屑，终点 err 指引 `--debug-log` ✓）。
