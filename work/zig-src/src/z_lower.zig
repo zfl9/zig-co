@@ -237,7 +237,7 @@ fn assertPrologueSeeded(
     insts: []const Air.Inst.Index,
     base: Air.Inst.Ref,
     slots: PrologueSlots,
-    stage: []const u8,
+    prologue_site: []const u8,
     what: []const u8,
 ) void {
     const air = airViewOf(sema);
@@ -271,17 +271,17 @@ fn assertPrologueSeeded(
     }
     for (slots.fields) |field| {
         if (seeded & (@as(u64, 1) << @intCast(field)) == 0) {
-            std.debug.panic("z pass {s} prologue did not seed {s} field {d}", .{ stage, what, field });
+            std.debug.panic("z pass {s} prologue did not seed {s} field {d}", .{ prologue_site, what, field });
         }
     }
     if (slots.param_count) |param_count| {
         if ((seeded & 1) == 0) {
-            std.debug.panic("z pass {s} prologue did not seed the {s} program counter", .{ stage, what });
+            std.debug.panic("z pass {s} prologue did not seed the {s} program counter", .{ prologue_site, what });
         }
         for (0..param_count) |cursor| {
             const slot = z_frame_field_param_base + cursor;
             if (seeded & (@as(u64, 1) << @intCast(slot)) == 0) {
-                std.debug.panic("z pass {s} prologue did not seed {s} parameter slot {d}", .{ stage, what, slot });
+                std.debug.panic("z pass {s} prologue did not seed {s} parameter slot {d}", .{ prologue_site, what, slot });
             }
         }
     }
@@ -710,7 +710,7 @@ const FrameLayout = struct {
     has_child: bool = false,
     // Highest group rank appended so far (pc = 0, params = 1, locals = 2, spills = 3,
     // child = 4); later appends must not move backwards.
-    stage: u8 = 0,
+    group_rank: u8 = 0,
 
     fn deinit(self: *FrameLayout, gpa: std.mem.Allocator) void {
         self.types.deinit(gpa);
@@ -719,8 +719,8 @@ const FrameLayout = struct {
     }
 
     fn advance(self: *FrameLayout, rank: u8) void {
-        std.debug.assert(self.stage <= rank);
-        self.stage = rank;
+        std.debug.assert(self.group_rank <= rank);
+        self.group_rank = rank;
     }
 
     /// Append a slot and return the field index it took. Every slot is a runtime field, so the
@@ -875,7 +875,7 @@ test "frame layout numbers the slots in group order and reaches all five ranks" 
     try std.testing.expectEqual(@as(u32, 3), local_index);
     try std.testing.expectEqual(@as(u32, 5), child_index);
     try std.testing.expectEqual(child_index, layout.childSlot());
-    try std.testing.expectEqual(@as(u8, 4), layout.stage);
+    try std.testing.expectEqual(@as(u8, 4), layout.group_rank);
 }
 
 test "frame layout audit accepts the empty-group shapes and the full rank order" {
@@ -951,7 +951,7 @@ test "frame layout accepts a repeated rank and refuses to move backwards" {
     _ = try layout.appendSpill(gpa, .u32_type);
     try std.testing.expectEqual(@as(u32, 3), layout.spill_start);
     // Moving backwards is refused by an assert, so the corpus has to run in Debug to catch it.
-    try std.testing.expectEqual(@as(u8, 3), layout.stage);
+    try std.testing.expectEqual(@as(u8, 3), layout.group_rank);
 }
 
 /// Frame access material shared by every body kind: the cast frame pointer and the program
