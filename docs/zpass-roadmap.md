@@ -827,3 +827,21 @@ B4 正是这条口径的风险面 ✓。
 * **诚实记录 ✗**：①首版探针 `const x = 42` comptime 折叠、无 try_ptr，是**空转绿**（自缴 ✓；回归测试已换运行时形 ✓）；
   ②门输出 `arms 125→124` 系 `try_body` 槽名幻影出表（`arms.get` 只查文档 tag， verdict 无影响 ✓）；
   ③`switch_dispatch` 本次不动（else-decline 保守安全 + 注释过期，门钉 decline-accepted，另案 ✓）。
+
+### 17.29 走查锁步门（2026-09-24 ✓，第十一门）
+
+* **动因 ✓**：try_ptr 修完，walk 表仍是本树唯一无锁步的正确性表（§17.27 可选硬化项 ✓）；探针 v1
+  的五个解析坑（window-bleed 12 行、`@"try"` 引号 Tag 截断、单行 unreachable 误判嵌套 switch、
+  `inline` 头丢 tag、`inst.data` 非常规读法）证明固定窗口解析不可信 ⇒ 门必须 brace-matched ✓。
+* **形态 ✓**（`work/tools/check-walk-lockstep.py`，三检查，无代号）：`member_agreement`（visit 成员 ==
+  Liveness 成员 217 tags；`z_*` 须 upstream unreachable，否则红 ✓）；`extra_agreement`（定长 struct 锁 Ref
+  偏移双向：Bin/VectorCmp/StructField/UnionInit/TryPtr/FieldParentPtr/Cmpxchg/AtomicRmw；trailing 约定
+  注册 + 引用：Call/aggregate/assembly/shuffle；`z_resume/z_cancel` fork 行 ✓）；`skip_zero_ref`（skip 臂
+  零 `walker.` 调用 + upstream 零操作数 + 零 Ref extra；abstain 精确 5 枚：switch_dispatch 故意 decline +
+  wasm/work 4 枚 upstream-empty ✓）。T1a 充分性：memberOperands 反射超集 + ty over-read 唯一已知 ✓
+  （门内注记，非默认假设 ✓）。
+* **证据 ✓**：本树 `walk lockstep OK: tags=222 visit=217 live=222 extra_rows=33 abstain=5` ✓；五故障
+  自证全红且指名（F1 try_ptr 改回 pl_op、F2 union_init 偏移、F3 CondBr 加 Ref、F4 新 tag、F5 z_call
+  出 unreachable ✓，开关非空 ✓）；reject 十一门 rc=0 ✓。
+* **诚实记录 ✗**：trailing 四行是存在级 pin（不断言算术，残差另案 ✓）；门输出 arms 124 的槽名幻影
+  与本门无关（既有门 cosmetic，既注 ✓）。
