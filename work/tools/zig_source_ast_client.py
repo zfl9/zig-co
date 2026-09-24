@@ -73,7 +73,7 @@ def load_files(paths: Iterable[str | Path]) -> dict[str, dict[str, Any]]:
             raise SourceAstError(f"source AST output repeats {path}")
         if record.get("parse_errors") != 0:
             raise SourceAstError(f"source AST reported parse errors for {path}")
-        for field in ("functions", "switches"):
+        for field in ("functions", "switches", "containers", "fields"):
             if not isinstance(record.get(field), list):
                 raise SourceAstError(f"source AST output has no {field} array for {path}")
         records[path] = record
@@ -93,3 +93,47 @@ def load_files(paths: Iterable[str | Path]) -> dict[str, dict[str, Any]]:
 def load_file(path: str | Path) -> dict[str, Any]:
     """Load one source-index record."""
     return load_files([path])[str(Path(path))]
+
+
+def find_container(record: dict[str, Any], name: str, kind: str | None = None) -> dict[str, Any]:
+    """Return the one container with this name (and kind), or fail loudly.
+
+    A name that is missing or ambiguous is a source change the caller has to review: picking
+    the first match would silently re-point a gate at the wrong declaration.
+    """
+    matches = [
+        container
+        for container in record["containers"]
+        if container["name"] == name and (kind is None or container["kind"] == kind)
+    ]
+    if len(matches) != 1:
+        wanted = name if kind is None else f"{name} ({kind})"
+        raise SourceAstError(f"expected one container named {wanted}, found {len(matches)}")
+    return matches[0]
+
+
+def fields_for_container(record: dict[str, Any], container: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return the fields the index attributes to one container, range claim checked.
+
+    The index publishes each container's field range as a start and a count. Reading that
+    window without checking it would let a range that does not match the fields behind it
+    pass as an empty or borrowed field set, so the window has to name this container's
+    fields and nothing else.
+    """
+    start = container.get("field_start")
+    count = container.get("field_count")
+    if not isinstance(start, int) or not isinstance(count, int) or start < 0 or count < 0:
+        raise SourceAstError(f"container {container['name']} publishes no usable field range")
+    window = record["fields"][start : start + count]
+    if len(window) != count:
+        raise SourceAstError(
+            f"container {container['name']} claims {count} fields from {start}, "
+            f"but the record holds {len(window)}"
+        )
+    for field in window:
+        if field.get("container_id") != container["id"]:
+            raise SourceAstError(
+                f"container {container['name']} field range reaches field "
+                f"{field.get('name')!r} of container {field.get('container_id')!r}"
+            )
+    return window

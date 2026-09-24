@@ -33,7 +33,9 @@ import re
 import sys
 from pathlib import Path
 
-from zig_source_ast_client import SourceAstError, load_file
+from zig_source_ast_client import SourceAstError, load_files
+
+from air_source_facts import air_tag_docs
 
 ROOT = Path(__file__).resolve().parents[2]
 AIR_ZIG = ROOT / "work" / "zig-src" / "src" / "Air.zig"
@@ -49,8 +51,6 @@ NARROW_MEMBERS = {"no_op": 0, "un_op": 4, "ty": 4, "repeat": 4}
 MIN_TAGS = 200
 MIN_MAPPED_TAGS = 100
 
-USES_RE = re.compile(r"Uses the `([a-z_0-9]+)` field")
-TAG_LINE_RE = re.compile(r'^ {8}(@"[^"]+"|[a-zA-Z_][a-zA-Z_0-9]*)(?: = \d+)?,$')
 OVERRIDE_RE = re.compile(r'\.\{\s*\.tag\s*=\s*\.([a-zA-Z_][a-zA-Z_0-9]*)\s*,\s*\.member\s*=\s*"([a-z_0-9]+)"')
 DATAS_MEMBER_RE = re.compile(
     r"datas\s*\[\s*@intFromEnum\(idx\)\s*\]\s*\.\s*([a-z_][a-z_0-9]*)"
@@ -75,26 +75,6 @@ def normalize_tag(token):
     if token.startswith("."):
         token = token[1:]
     return token[2:-1] if token.startswith('@"') else token
-
-
-def parse_tag_docs(text):
-    """Return {tag: documented member or None} for every tag in the Tag enum."""
-    lines = text.splitlines()
-    start = next(i for i, line in enumerate(lines) if line.strip() == "pub const Tag = enum(u8) {")
-    docs = {}
-    pending = []
-    for line in lines[start + 1 :]:
-        if line.strip() == "};":
-            break
-        doc_match = USES_RE.search(line)
-        if doc_match:
-            pending.append(doc_match.group(1))
-            continue
-        tag_match = TAG_LINE_RE.match(line)
-        if tag_match:
-            docs[normalize_tag(tag_match.group(1))] = pending[-1] if pending else None
-            pending = []
-    return docs
 
 
 def parse_overrides(text):
@@ -139,13 +119,21 @@ def parse_walk_members(text, record):
 
 
 def main():
-    lower_text = Z_LOWER_ZIG.read_text()
+    # The two source paths may be overridden for fault injection: a doctored copy has to
+    # make this gate name the drift, which is the only evidence the check is live. The
+    # walk lockstep gate takes its injections the same way.
+    parser_paths = sys.argv[1:]
+    lower_path = Path(parser_paths[0]) if len(parser_paths) > 0 else Z_LOWER_ZIG
+    air_path = Path(parser_paths[1]) if len(parser_paths) > 1 else AIR_ZIG
+
+    lower_text = lower_path.read_text()
     try:
-        source_record = load_file(Z_LOWER_ZIG)
+        records = load_files([lower_path, air_path])
+        source_record = records[str(lower_path)]
+        air_record = records[str(air_path)]
+        docs = air_tag_docs(air_record)
     except SourceAstError as error:
         sys.exit(f"FAIL: {error}")
-
-    docs = parse_tag_docs(AIR_ZIG.read_text())
     doc_region, cited_region = split_tables(lower_text)
     overrides = parse_overrides(doc_region)
     cited = parse_overrides(cited_region)

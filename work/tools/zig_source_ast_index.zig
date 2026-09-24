@@ -277,8 +277,12 @@ fn documentationText(tree: *const Ast, name_token: Ast.TokenIndex) ?[]const u8 {
         switch (tree.tokenTag(previous)) {
             .keyword_pub, .keyword_comptime => token = previous,
             .container_doc_comment, .doc_comment => {
+                // The scan runs backwards from the name, so the first doc token seen ends the
+                // block. Recording the end on every step instead would collapse a multi-line
+                // doc comment to its first line, which is where upstream states a member name
+                // often enough to matter.
+                if (first == null) last = previous;
                 first = previous;
-                last = previous;
                 token = previous;
             },
             else => break,
@@ -397,6 +401,29 @@ test "index container declarations and fields" {
         first_field.?.documentation.?,
         "Uses the `value` field.",
     ) != null);
+}
+
+test "index a multi-line documentation block whole" {
+    const source =
+        "const Tag = enum(u8) {\n" ++
+        "    /// ?T => bool.\n" ++
+        "    /// Result type is always bool.\n" ++
+        "    /// Uses the `un_op` field.\n" ++
+        "    is_null,\n" ++
+        "};\n";
+
+    var document = try source_ast.Document.init(std.testing.allocator, source);
+    defer document.deinit();
+
+    var index = try build(std.testing.allocator, &document);
+    defer index.deinit(std.testing.allocator);
+
+    try std.testing.expectEqual(@as(usize, 1), index.fields.items.len);
+    const documentation = index.fields.items[0].documentation orelse return error.TestExpectedEqual;
+    const lines = [_][]const u8{ "?T => bool.", "Result type is always bool.", "Uses the `un_op` field." };
+    for (lines) |expected| {
+        try std.testing.expect(std.mem.indexOf(u8, documentation, expected) != null);
+    }
 }
 
 test "index functions and switch cases" {

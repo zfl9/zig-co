@@ -38,6 +38,8 @@ from pathlib import Path
 
 from zig_source_ast_client import SourceAstError, load_files
 
+from air_source_facts import air_struct_fields, air_tag_docs
+
 ROOT = Path(__file__).resolve().parents[2]
 AIR_ZIG = ROOT / "work" / "zig-src" / "src" / "Air.zig"
 Z_LOWER_ZIG = ROOT / "work" / "zig-src" / "src" / "z_lower.zig"
@@ -58,7 +60,6 @@ KNOWN_SCALAR_TYPES = {"u32", "InternPool.Index", "Flags", "BranchHints"}
 # no live counterparty by construction (resolved before liveness ever runs).
 VACUOUS_SKIP = {"inferred_alloc", "inferred_alloc_comptime"}
 
-TAG_LINE_RE = re.compile(r"^ {8}(@\"[^\"]+\"|[a-zA-Z_][a-zA-Z_0-9]*)(?: = \d+)?,$")
 MEMBER_READ_RE = re.compile(
     r"(?:instructions\.items\(\.data\)|\binst_datas?|\bair\.extra)"
     r"\[[^\]]+\]\.([a-z_][a-z_0-9]*)|\binst\.data\.([a-z_][a-z_0-9]*)"
@@ -130,28 +131,6 @@ def norm_tag(token):
     return token[2:-1] if token.startswith('@"') else token
 
 
-def strip_noise(line):
-    # @"..." is always a tag identifier: unquote first so the string rule below
-    # cannot eat it.
-    line = re.sub(r'@"([^"]*)"', r"\1", line)
-    line = re.sub(r'"(?:[^"\\]|\\.)*"', '""', line)
-    line = re.sub(r"'(?:[^'\\]|\\.)*'", "''", line)
-    return line.split("//")[0]
-
-
-def brace_end(lines, start):
-    depth = 0
-    opened = False
-    for i in range(start, len(lines)):
-        code = strip_noise(lines[i])
-        depth += code.count("{") - code.count("}")
-        if depth > 0:
-            opened = True
-        if opened and depth == 0:
-            return i
-    sys.exit("FAIL: unbalanced block while parsing")
-
-
 def indexed_prongs(text, record, function_name):
     """Return [(tags, arm_text, is_else)] from an AST-bounded switch."""
     functions = [function for function in record["functions"] if function["name"] == function_name]
@@ -181,47 +160,6 @@ def members_read(text):
     for first, second in MEMBER_READ_RE.findall(text):
         out.append(first or second)
     return out
-
-
-def parse_tag_universe(text):
-    lines = text.splitlines()
-    start = next(i for i, line in enumerate(lines) if "pub const Tag = enum" in line)
-    docs = {}
-    pending = None
-    for line in lines[start + 1 :]:
-        if line.strip() == "};":
-            break
-        doc_match = re.search(r"Uses the `([a-z_0-9]+)` field", line)
-        if doc_match:
-            pending = doc_match.group(1)
-            continue
-        tag_match = TAG_LINE_RE.match(line)
-        if tag_match:
-            docs[norm_tag(tag_match.group(1))] = pending
-            pending = None
-    return docs
-
-
-def parse_struct_fields(text, name):
-    """Return [(field, type)] for the struct declaration, brace-matched."""
-    match = re.search(r"pub const %s = (?:packed )?struct" % name, text)
-    if match is None:
-        sys.exit(f"FAIL: struct {name} not found in Air.zig")
-    lines = text.splitlines()
-    lineno = text[: match.start()].count("\n")
-    hi = brace_end(lines, lineno)
-    fields = []
-    depth = 0
-    for line in lines[lineno + 1 : hi]:
-        code = strip_noise(line)
-        depth += code.count("{") - code.count("}")
-        if depth > 0:
-            continue
-        code = code.strip()
-        field_match = re.match(r"([a-z_][a-z_0-9]*)\s*:\s*([^,=;]+)", code)
-        if field_match:
-            fields.append((field_match.group(1), field_match.group(2).strip()))
-    return fields
 
 
 def ref_offsets(fields):
@@ -290,15 +228,15 @@ def main():
 
     try:
         records = load_files([lower_path, air_path, live_path])
+        air_record = records[str(air_path)]
+        docs = air_tag_docs(air_record)
     except SourceAstError as error:
         sys.exit(f"FAIL: {error}")
     lower_record = records[str(lower_path)]
-    air_record = records[str(air_path)]
     live_record = records[str(live_path)]
 
     problems = []
 
-    docs = parse_tag_universe(air_text)
     universe = set(docs)
     if len(universe) < MIN_TAGS:
         sys.exit(f"FAIL: parsed {len(universe)} tags, expected at least {MIN_TAGS}")
@@ -393,7 +331,7 @@ def main():
     row_tags = {}
     for struct, (tags, offsets, trailing, where) in EXTRA_TABLE.items():
         if where == "extra" and trailing is None:
-            fields = parse_struct_fields(air_text, struct)
+            fields = air_struct_fields(air_record, struct)
             got = ref_offsets(fields)
             if got != offsets:
                 problems.append(f"{struct}: Air.zig Ref offsets {sorted(got)}, table says {sorted(offsets)}")
@@ -448,7 +386,7 @@ def main():
         if not live_empty:
             problems.append(f"{tag}: visit skips but liveness reads operands")
         for struct in live_structs:
-            if ref_offsets(parse_struct_fields(air_text, struct)):
+            if ref_offsets(air_struct_fields(air_record, struct)):
                 problems.append(f"{tag}: visit skips but liveness extra {struct} holds Refs")
     for tag, arm in sorted(extra_arms.items()):
         if not arm["skip"]:
@@ -460,7 +398,7 @@ def main():
         struct_hit = False
         for struct in live_structs:
             struct_hit = True
-            if ref_offsets(parse_struct_fields(air_text, struct)):
+            if ref_offsets(air_struct_fields(air_record, struct)):
                 problems.append(f"{tag}: extra skips but liveness extra {struct} holds Refs")
         if not struct_hit and tag not in EXTRA_SKIP_CITED:
             problems.append(f"{tag}: extra skips with no struct evidence and no cited reason")
