@@ -11,7 +11,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 WRAPPER = ROOT / "work" / "tools" / "run-zig-source-ast.sh"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 TOOL_NAME = "zig-source-ast"
 MAX_DIAGNOSTIC_CHARS = 4096
 
@@ -73,9 +73,18 @@ def load_files(paths: Iterable[str | Path]) -> dict[str, dict[str, Any]]:
             raise SourceAstError(f"source AST output repeats {path}")
         if record.get("parse_errors") != 0:
             raise SourceAstError(f"source AST reported parse errors for {path}")
-        for field in ("functions", "switches", "containers", "fields"):
+        for field in ("functions", "switches", "containers", "fields", "token_facts"):
             if not isinstance(record.get(field), list):
                 raise SourceAstError(f"source AST output has no {field} array for {path}")
+        for fact in record["token_facts"]:
+            if fact.get("kind") not in ("member", "index", "call", "struct_literal"):
+                raise SourceAstError(f"source AST output has an unknown fact kind for {path}")
+            if fact.get("kind") == "struct_literal" and len(fact.get("parts", ())) != len(
+                fact.get("values", ())
+            ):
+                raise SourceAstError(
+                    f"source AST struct literal parts and values disagree in length for {path}"
+                )
         records[path] = record
 
     expected_paths = set(path_list)

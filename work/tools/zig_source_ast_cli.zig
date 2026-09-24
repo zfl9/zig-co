@@ -2,8 +2,9 @@ const std = @import("std");
 const builtin = @import("builtin");
 const source_ast = @import("zig_source_ast.zig");
 const ast_index = @import("zig_source_ast_index.zig");
+const ast_facts = @import("zig_source_ast_facts.zig");
 
-const SchemaVersion: u32 = 1;
+const SchemaVersion: u32 = 2;
 
 pub fn main() void {
     run() catch |err| {
@@ -58,10 +59,22 @@ fn run() !void {
         };
     }
 
+    var fact_lists: std.ArrayList(std.ArrayList(ast_facts.Fact)) = .empty;
+    defer {
+        for (fact_lists.items) |*facts| ast_facts.deinit(facts, allocator);
+        fact_lists.deinit(allocator);
+    }
+
     for (documents.items) |*document| {
         var index = ast_index.build(allocator, document) catch |err| return err;
         indexes.append(allocator, index) catch |err| {
             index.deinit(allocator);
+            return err;
+        };
+        const facts = ast_facts.build(allocator, document) catch |err| return err;
+        fact_lists.append(allocator, facts) catch |err| {
+            var owned = facts;
+            ast_facts.deinit(&owned, allocator);
             return err;
         };
     }
@@ -90,7 +103,7 @@ fn run() !void {
 
     try output.objectField("files");
     try output.beginArray();
-    for (documents.items, indexes.items, args[1..]) |document, index, path| {
+    for (documents.items, indexes.items, fact_lists.items, args[1..]) |document, index, facts, path| {
         try output.beginObject();
 
         try output.objectField("path");
@@ -237,6 +250,43 @@ fn run() !void {
 
             try output.objectField("span");
             try writeSpan(&output, field.span);
+
+            try output.endObject();
+        }
+        try output.endArray();
+
+        try output.objectField("token_facts");
+        try output.beginArray();
+        for (facts.items) |fact| {
+            try output.beginObject();
+
+            try output.objectField("kind");
+            try output.write(@tagName(fact.kind));
+
+            try output.objectField("span");
+            try writeSpan(&output, fact.span);
+
+            try output.objectField("base");
+            try writeSpan(&output, fact.base);
+
+            try output.objectField("name");
+            try writeSpan(&output, fact.name);
+
+            try output.objectField("left");
+            try writeSpan(&output, fact.left);
+
+            try output.objectField("parts");
+            try output.beginArray();
+            for (fact.parts) |part| try writeSpan(&output, part);
+            try output.endArray();
+
+            try output.objectField("values");
+            try output.beginArray();
+            for (fact.values) |value| try writeSpan(&output, value);
+            try output.endArray();
+
+            try output.objectField("is_slice");
+            try output.write(fact.is_slice);
 
             try output.endObject();
         }

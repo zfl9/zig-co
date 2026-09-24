@@ -36,6 +36,7 @@ from pathlib import Path
 from zig_source_ast_client import SourceAstError, load_files
 
 from air_source_facts import air_tag_docs
+from source_expr_facts import Expressions
 
 ROOT = Path(__file__).resolve().parents[2]
 AIR_ZIG = ROOT / "work" / "zig-src" / "src" / "Air.zig"
@@ -51,23 +52,24 @@ NARROW_MEMBERS = {"no_op": 0, "un_op": 4, "ty": 4, "repeat": 4}
 MIN_TAGS = 200
 MIN_MAPPED_TAGS = 100
 
-OVERRIDE_RE = re.compile(r'\.\{\s*\.tag\s*=\s*\.([a-zA-Z_][a-zA-Z_0-9]*)\s*,\s*\.member\s*=\s*"([a-z_0-9]+)"')
-DATAS_MEMBER_RE = re.compile(
-    r"datas\s*\[\s*@intFromEnum\(idx\)\s*\]\s*\.\s*([a-z_][a-z_0-9]*)"
-)
+# The override rows name a member with a string literal and a tag with a (possibly quoted)
+# enum literal, so the strings are read back out of the literal tokens themselves.
+STRING_LITERAL_RE = re.compile(r'^"([a-z_0-9]*)"$')
+# The receiver every visit arm indexes: the walk reads the active Data member off the
+# instruction's data union, never off a copy of it.
+VISIT_RECEIVER = "datas[@intFromEnum(idx)]"
 DOC_TABLE = "const narrow_window_tags"
 CITED_TABLE = "const code_cited_window_tags"
 WINDOW_TABLES_END = "const payload_window"
 
 
 def split_tables(text):
-    """Split z_lower.zig into (doc-table region, cited-table region) by declaration order."""
-    doc_start = text.index(DOC_TABLE)
-    cited_start = text.index(CITED_TABLE)
-    end = text.index(WINDOW_TABLES_END)
-    if not (doc_start < cited_start < end):
+    """Return the (doc-table, cited-table) spans, in declaration order."""
+    doc_span = table_span(text, DOC_TABLE, CITED_TABLE)
+    cited_span = table_span(text, CITED_TABLE, WINDOW_TABLES_END)
+    if doc_span["end"] > cited_span["start"]:
         sys.exit("FAIL: window tables out of declaration order in z_lower.zig")
-    return text[doc_start:cited_start], text[cited_start:end]
+    return doc_span, cited_span
 
 
 def normalize_tag(token):
@@ -77,18 +79,49 @@ def normalize_tag(token):
     return token[2:-1] if token.startswith('@"') else token
 
 
-def parse_overrides(text):
-    """Return {tag: member} from the generated override table in z_lower.zig."""
+def table_span(text, start_marker, end_marker):
+    """Return the span between two declarations, which is where a window table's rows live."""
+    start = text.index(start_marker)
+    end = text.index(end_marker, start)
+    if end <= start:
+        sys.exit(f"FAIL: {start_marker} does not precede {end_marker} in z_lower.zig")
+    return {"start": start, "end": end}
+
+
+def parse_overrides(expressions, span):
+    """Return {tag: member} from one override table's rows.
+
+    A row is a struct literal, so the rows are the literals inside the table and their
+    designators are the row's own: a line of prose that looks like a row, or a row missing a
+    member, cannot pass for one.
+    """
     overrides = {}
-    for tag, member in OVERRIDE_RE.findall(text):
+    for fact in expressions.of_kind(span, "struct_literal"):
+        values = dict(zip(expressions.names(fact["parts"]),
+                          [expressions.text(value) for value in fact["values"]]))
+        if set(values) != {"tag", "member"}:
+            sys.exit(f"FAIL: window table row designs {sorted(values)}, expected tag and member")
+        tag = normalize_tag(values["tag"])
+        if not tag:
+            sys.exit("FAIL: window table row names no tag")
+        member_match = STRING_LITERAL_RE.match(values["member"])
+        if member_match is None:
+            sys.exit(f"FAIL: window table row for {tag} names member {values['member']!r} "
+                     "as something other than a plain string")
         if tag in overrides:
             sys.exit(f"FAIL: tag {tag} appears twice in the override table")
-        overrides[tag] = member
+        overrides[tag] = member_match.group(1)
     return overrides
 
 
-def parse_walk_members(text, record):
-    """Return {tag: member} from the AST-bounded visit() switch."""
+def parse_walk_members(record, source):
+    """Return {tag: member} from the AST-bounded visit() switch.
+
+    An arm's member is a member read off the instruction's data union, which the expression
+    facts carry as a span. A prong reading two different members of that union is a shape
+    this mapping cannot express, so it fails instead of quietly taking the first.
+    """
+    expressions = Expressions(record, source)
     functions = [function for function in record["functions"] if function["name"] == "visit"]
     if len(functions) != 1:
         sys.exit(f"FAIL: expected one visit function, found {len(functions)}")
@@ -105,16 +138,17 @@ def parse_walk_members(text, record):
     members = {}
     for case in switch["cases"]:
         target = case["target_span"]
-        arm = text[target["start"]:target["end"]]
-        found = DATAS_MEMBER_RE.search(arm)
-        if found is None:
+        reads = expressions.members_on(target, VISIT_RECEIVER)
+        names = sorted(set(expressions.names([read["name"] for read in reads])))
+        if not names:
             continue
-        member = found.group(1)
+        if len(names) > 1:
+            sys.exit(f"FAIL: one visit prong reads several members: {', '.join(names)}")
         for label in case["labels"]:
             tag = normalize_tag(label)
             if tag in members:
                 sys.exit(f"FAIL: tag {tag} appears in multiple visit prongs")
-            members[tag] = member
+            members[tag] = names[0]
     return members
 
 
@@ -134,10 +168,11 @@ def main():
         docs = air_tag_docs(air_record)
     except SourceAstError as error:
         sys.exit(f"FAIL: {error}")
-    doc_region, cited_region = split_tables(lower_text)
-    overrides = parse_overrides(doc_region)
-    cited = parse_overrides(cited_region)
-    arms = parse_walk_members(lower_text, source_record)
+    expressions = Expressions(source_record, lower_text)
+    doc_span, cited_span = split_tables(lower_text)
+    overrides = parse_overrides(expressions, doc_span)
+    cited = parse_overrides(expressions, cited_span)
+    arms = parse_walk_members(source_record, lower_text)
 
     if len(docs) < MIN_TAGS:
         sys.exit(f"FAIL: parsed {len(docs)} tags from Air.zig, expected at least {MIN_TAGS}")
@@ -173,10 +208,13 @@ def main():
         walked = arms.get(tag)
         if walked is not None and walked != member:
             problems.append(f"{tag}: operand walk reads {walked}, cited row says {member}")
-    for line in cited_region.splitlines():
-        tag_match = re.search(r"\.tag\s*=\s*\.([a-zA-Z_][a-zA-Z_0-9]*)", line)
-        if tag_match and "writer:" not in line:
-            problems.append(f"{tag_match.group(1)}: cited row lacks its writer-site comment")
+    # A writer-site citation is a trailing comment, so it stays a line check, but the rows
+    # it belongs to come from the table: every row must carry one, and the counts say so.
+    cited_text = lower_text[cited_span["start"]:cited_span["end"]]
+    cited_with_writer = sum(1 for line in cited_text.splitlines() if "writer:" in line)
+    if cited_with_writer != len(cited):
+        problems.append(f"cited table: {len(cited)} rows, {cited_with_writer} carry a "
+                        "writer-site comment")
 
     if problems:
         print("FAIL: AIR payload window table out of lockstep:")
