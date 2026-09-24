@@ -996,3 +996,41 @@ B4 正是这条口径的风险面 ✓。
   ② `align` 取**字段自身自然对齐** ✓，未含“同 `(size, align)` 但类型不同需 bitcast 复核”的成本 ✓；
   ③ 逐槽数据只覆盖 `locals`/`spills`/`child`（`params`/`pc` 组内无复用空间 ⇒ 未插 ✓）；
   ④ 探针**不进仓** ✓，数字靠本节留存 ⇒ 复现需重插（同 §2.5 仪器 A 的纪律 ✓）。
+
+### 17.35 body tag 三方对账（2026-09-25 ✓，公司机，survey 完备性残余关闭）
+
+* **动因 ✓**：survey 整 body 完备性摸底结论 = **今天是完备的、但无闸** ✓。三层已核 ✓：`Slot` 十枚举在
+  `surveyBodyMembers` 里**编译期穷尽** ✓；survey 建体（`CfgSurvey.walkBody` 的 tag switch ✓）与发射器的
+  `container_tags` **各 10 个且相同** ✓；从上游反推“哪些 handler 读 body”得到的**恰好也是这 10** ✓
+  （`repeat`/`switch_dispatch`/`br` 不读 body ✓）。残余缺口 = 上游新增 body-owning tag 时，
+  tag-universe 门只逼人加 visit 臂、**不提示还要登记 body 递归** ✓。
+* **形态 ✓**：walk 门第五检查 `body_tag_agreement` ✓ —— 上游集合**语义推导**：某 tag 的 liveness 臂
+  （或它传递调用到的 helper）**调用 `analyzeBody`** 才算 own body ✓（`unwrapSwitch` 在 Air.zig 里
+  不写 `Air.` 前缀 ✓，`records_named` 因此兼收限定/非限定 ✓）；**交叉对账**：同一链上“命名字体长度的
+  记录”与“递归进 body”必须一致 ✓（否则报上游形状自相矛盾 ✓）；然后**三方相等** = 上游推导 ∩
+  survey 建体 ∩ 发射器 `container_tags` ✓，两侧的缺与多都指名 ✓；派生集有下限 `MIN_BODY_TAGS = 8` ✓
+  （空集不能蒙对 ✓）。
+* **新事实类 ✓**：顶层 `const x = [_]Air.Inst.Tag{...}` 是 tag 集，**旧事实层读不到** ⇒ 新增第五类
+  `array_literal` ✓（判别式 = `[_]` 前缀 ✓：`struct {`/`packed struct(u8) {`/`switch (x) {`/`=> {}` 一律
+  不认 ✓，`_` 在 0.15.2 里是 `.identifier` ⇒ 按**文本**判 ✓）。`base` = 类型段、`parts` = 顶层元素 ✓。
+  门侧用**声明名精确锚定到字面量首 token** + `base == Air.Inst.Tag` 定位那张表 ✓（读错别的表会响 ✓）。
+* **证据 ✓**：推导实测 = 9 个带 body 长度的记录（`Block`/`CondBr`/`DbgInlineBlock`/`SwitchBr`/`Try`/
+  `TryPtr`/`UnwrappedSwitch` + 逐 case 的 `Case`/`CaseIterator` ✓）、**10 个 tag** ✓、survey 10 ✓、
+  发射器 10 ✓、逐臂两信号一致 ✓。**六条注水逐条承重 ✓**：B1 发射器漏 `dbg_inline_block` ⇒
+  `emitter is missing [...]` ✓；B2 survey 漏登记 ⇒ `survey is missing` + `survey claims ['not_a_tag']`
+  双红 ✓；B3 发射器多认 `repeat` ⇒ `emitter claims ['repeat']` ✓；B4 上游把 `repeat` 改派给
+  `analyzeInstLoop`（**“上游长出容器”**的真实漂移形）⇒ 两侧同时报缺 `repeat` ✓；B5 判别式放宽成
+  “任意 identifier 都算前缀”⇒ 单测响亮失败 ✓（`[_]` 判别被推翻时门与单测都会响 ✓）；B6 限定类型
+  不再产事实 ⇒ 门**响亮退出** `FAIL: no tag list matches the declaration` ✓（不静默换表 ✓）。
+  全部注水在副本或可精确复原处完成 ✓，真实树只含四个目标文件的改动 ✓。
+* **Golden 顺带证明自己 ✓**：新事实类让 fixture 里刻意放的 `[_]u8{ 'a', 'b' }` 多出一条事实 ⇒
+  golden **当场变红** ✓ ⇒ 刷新后逐项核对 = **只多这一条**（`array_literal`，`base='u8'`，两个元素 ✓），
+  **其余字段全等** ✓ ⇒ 这就是 fixture 的价值实证（§17.33 的主张在真实变更上兑现 ✓）。
+* **水线 ✓**：`run-zig-source-ast.sh test` **16/16**（+2 新单测 ✓）；walk 门读数不变
+  （222/217/222/33/5 ✓）、air 门不变（222/35/35/8/195 ✓）；术语锚点 77/0 ✓；reject 49/49 **十二门
+  rc=0** ✓。产品源码零改动 ⇒ 不重建 stage3 ✓。
+* **诚实记录 ✗**：① 上游推导认的是“**递归进 body**”这一语义信号，不是“记录里有 body_len” ⇒ 两者
+  不一致时报**上游自相矛盾**而非替它选一个 ✓；② `records_named` 的非限定名靠**首字母大写**判定 ✓，
+  理论上会收进大写局部名（当前语料零命中 ✓）；③ 传递深度不设上限（只防环 ✓）⇒ 上游若引入多跳 helper
+  会自动跟上 ✓，但链很长时读数会变难解释 ✓；④ `Case`/`CaseIterator` 也带 body 长度，是**逐 case 记录**
+  而非容器记录 ✓，只参与逐臂对账、不进 tag 集 ✓。
