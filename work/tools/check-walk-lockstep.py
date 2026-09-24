@@ -16,7 +16,7 @@ fails loudly instead of joining the uncovered set quietly.
 
 Checks are named for what they verify (rule numbers stay out: no new designations).
 
-Three checks:
+Four checks:
   member_agreement: for every tag our visit() reads through a Data member, the
       liveness reader must read the same member. The walk's memberOperands
       reflects over every Ref field of the member, so same member means same
@@ -29,6 +29,13 @@ Three checks:
       sides, trailing conventions (call args, aggregate elements, assembly
       references, shuffle operands) stay registered with their writer citation.
       An arm without a row, or a row without an arm, fails.
+  trailing_agreement: the trailing conventions (call args, aggregate elements,
+      assembly references, shuffle operands) are pinned as the operand chains
+      each side reads: the walk's arm, every upstream reader of the same
+      record, the count word and length call each side takes its length from,
+      and the relation between them (the word a table starts past, the order
+      two runs appear in, the operands both sides must name). A row without a
+      pin, or a pin without a row, is a convention nobody checked.
   skip_zero_ref: a skip arm must walk nothing and upstream must read nothing
       for the tag (no operands, no Ref extra). A skip arm is one that calls no
       walker method and returns the constant result that says so; the else arm
@@ -131,6 +138,64 @@ EXTRA_SKIP_CITED = {
 }
 
 
+# Trailing conventions, pinned as the operand chains each side reads. A chain is one
+# extra-table read's top-level operands joined by `+`; a trailing `..` is a slice, whose
+# first operand is where the run starts and whose length is read next. The receiver is
+# checked to be the extra table by its last name, so `sema.air_extra.items` and
+# `a.air.extra.items` read the same. `record` ties a chain's constant offset to what
+# Air.zig declares ahead of the table; `outputs_first` pins the order of two runs; `shared`
+# names operands both sides must agree on by name.
+#
+# (function, tag) scopes the read: the function whose arms are read, and the arm whose label
+# is the tag. A tag of None scopes the whole function body, which is how Air.zig's unwrap
+# helpers (no switch) are read.
+TRAILING_TABLE = {
+    "Call": {
+        "citation": "Air.Call declares one args_len word; the walk reads it at payload and the "
+                    "Ref table at payload + 1 + k, and both liveness readers slice extra.end "
+                    "for args_len words",
+        "ours": ("extra", "call", ["payload", "payload+1+k"], (), ()),
+        "theirs": [("categorizeOperand", "call", ["extra.end.."], ("extra.data.args_len",), ()),
+                   ("analyzeInst", "call", ["extra.end.."], ("extra.data.args_len",), ())],
+        "record": "Call",
+    },
+    "aggregate": {
+        "citation": "liveness reads items[payload..][0..len] and the walk items[payload + i], "
+                    "both with len from the aggregate type's array length",
+        "ours": ("visit", "aggregate_init", ["ty_pl.payload+elem_idx"], (), ("arrayLen",)),
+        "theirs": [("categorizeOperand", "aggregate_init", ["ty_pl.payload.."], (), ("arrayLenIp",)),
+                   ("analyzeInst", "aggregate_init", ["ty_pl.payload.."], (), ("arrayLenIp",))],
+        "shared": ("ty_pl.payload",),
+    },
+    "assembly": {
+        "citation": "the walk walks one run of outputs_len + inputs_len refs from extra.end; "
+                    "liveness reads outputs_len refs from extra.end, then inputs_len more",
+        "ours": ("visit", "assembly", ["asm_extra.end+k"], ("outputs_len", "inputs_len"), ()),
+        "theirs": [("categorizeOperand", "assembly", [], (), ()),
+                   ("analyzeInst", "assembly", ["extra_i..", "extra_i.."],
+                    ("outputs_len", "inputs_len"), ())],
+        "outputs_first": True,
+    },
+    "shuffle_one": {
+        "row": "shuffle",
+        "citation": "Air.unwrapShuffleOne and the walk both read the operand after the mask, "
+                    "with the mask length from the result type's vector length",
+        "ours": ("visit", "shuffle_one", ["ty_pl.payload+mask_len"], (), ("vectorLen",)),
+        "theirs": [("unwrapShuffleOne", None, ["extra_idx+mask_len", "extra_idx.."], (), ("vectorLen",))],
+        "shared": ("mask_len",),
+    },
+    "shuffle_two": {
+        "row": "shuffle",
+        "citation": "Air.unwrapShuffleTwo and the walk both read two operands after the mask, "
+                    "at + 0 and + 1, with the mask length from the result type's vector length",
+        "ours": ("visit", "shuffle_two", ["ty_pl.payload+mask_len", "ty_pl.payload+mask_len+1"],
+                 (), ("vectorLen",)),
+        "theirs": [("unwrapShuffleTwo", None,
+                    ["extra_idx+mask_len+0", "extra_idx+mask_len+1", "extra_idx.."], (), ("vectorLen",))],
+        "shared": ("mask_len", "1"),
+    },
+}
+
 def norm_tag(token):
     token = token.strip()
     if token.startswith("."):
@@ -195,6 +260,61 @@ class SourceFile:
             if inside and text.startswith("Air."):
                 names.append(text[len("Air."):])
         return list(dict.fromkeys(names))
+
+
+def scoped_span(sources, function_name, tag):
+    """Return the span of one arm (or one function body when the tag is None)."""
+    for source in sources:
+        for function in source.record["functions"]:
+            if function["name"] != function_name:
+                continue
+            if tag is None:
+                return source, function["body_span"]
+            return source, arm_span(source, function, tag)
+    sys.exit(f"FAIL: no {function_name} function for the trailing pin")
+
+
+def arm_span(source, function, tag):
+    """Return the span of the switch arm labelled with this tag, or fail."""
+    switches = [switch for switch in source.record["switches"]
+                if switch["function"] == function["id"]]
+    if not switches:
+        sys.exit(f"FAIL: {function['name']} has no indexed switch for tag {tag}")
+    selected = max(switches, key=lambda switch: sum(len(case["labels"]) for case in switch["cases"]))
+    for case in selected["cases"]:
+        if tag in [norm_tag(label) for label in case["labels"]]:
+            return case["target_span"]
+    sys.exit(f"FAIL: no arm labelled {tag} in {function['name']}")
+
+
+def trailing_chains(source, span):
+    """Return the extra-table reads of a span, in source order, as joined operand chains."""
+    chains = []
+    for fact in source.expr.of_kind(span, "index"):
+        if source.expr.text(fact["base"]).split(".")[-1] != "items":
+            continue
+        chains.append("+".join(source.expr.parts(fact)))
+    return chains
+
+
+def names_word(source, span, word):
+    """Return whether a span names this word as a read operand or as a member read.
+
+    A count word reaches the read either as the operand of its own bracket (`payload`) or
+    inside the length a slice is taken with (`[0..extra.data.args_len]`), so a word counts
+    as named when an operand, or a member name, carries it whole or ends with it.
+    """
+    for fact in source.expr.within(span):
+        if fact["kind"] == "index":
+            texts = source.expr.parts(fact)
+        elif fact["kind"] == "member":
+            texts = [source.expr.text(fact["name"])]
+        else:
+            continue
+        if any(text == word or text.endswith(word) or text.removesuffix("..") == word
+               for text in texts):
+            return True
+    return False
 
 
 def members_read(expressions, span):
@@ -555,6 +675,64 @@ def main():
     for tag in ACK_ABSTAIN:
         if tag in visit:
             problems.append(f"{tag}: acknowledged abstain is now covered (retire the row)")
+
+    # trailing_agreement: the four trailing conventions, pinned as the chains both sides
+    # read. The extra table above registers each one with its writer citation; this is the
+    # arithmetic behind those citations, and a row without a pin (or a pin without a row)
+    # is a convention nobody checked.
+    # The fork row cites why it has no upstream counterparty; the rest cite a trailing
+    # convention, and that is what the pins below check.
+    trailing_rows = {name for name, row in EXTRA_TABLE.items()
+                     if row[2] is not None and row[3] != "fork"}
+    pinned_rows = {pin.get("row", name) for name, pin in TRAILING_TABLE.items()}
+    for name in sorted(trailing_rows - pinned_rows):
+        problems.append(f"{name}: trailing row without an arithmetic pin")
+    for name in sorted(pinned_rows - trailing_rows):
+        problems.append(f"{name}: arithmetic pin without a trailing row")
+
+    for name, pin in sorted(TRAILING_TABLE.items()):
+        scopes = [("ours", pin["ours"])] + [("theirs", scope) for scope in pin["theirs"]]
+        for side, (function, tag, chains, count_words, callees) in scopes:
+            source, span = scoped_span([lower_file, live_file, air_file], function, tag)
+            got = trailing_chains(source, span)
+            if got != chains:
+                problems.append(f"{name}: {side} {function} reads {got}, pin says {chains}")
+            for word in count_words:
+                if not names_word(source, span, word):
+                    problems.append(f"{name}: {side} {function} never names the count word {word}")
+            for callee in callees:
+                if not source.expr.calls_named(span, callee):
+                    problems.append(f"{name}: {side} {function} never calls {callee}")
+        ours_pin = pin["ours"]
+        for word in pin.get("shared", ()):
+            in_ours = names_word(*scoped_span([lower_file], *ours_pin[:2]), word)
+            in_theirs = any(names_word(*scoped_span([live_file, air_file], *scope[:2]), word)
+                            for scope in pin["theirs"])
+            if not (in_ours and in_theirs):
+                problems.append(f"{name}: shared operand {word} is missing on the "
+                                f"{'walk' if not in_ours else 'liveness'} side")
+        if pin.get("record"):
+            fields = air_struct_fields(air_file.record, pin["record"])
+            words = [name for name, _ in fields]
+            if words != ["args_len"]:
+                problems.append(f"{name}: Air.{pin['record']} declares {words}, but the pin "
+                                "reads its table one word past the count")
+        if pin.get("outputs_first"):
+            reader = next(scope for scope in pin["theirs"] if scope[2])
+            source, span = scoped_span([live_file, air_file], *reader[:2])
+            # Source order, not span arithmetic: the two length words have to appear as
+            # outputs first and inputs second, which is the order the writer emits them in.
+            words = []
+            for fact in source.expr.within(span):
+                if fact["kind"] != "index":
+                    continue
+                for part in source.expr.parts(fact):
+                    for word in ("outputs_len", "inputs_len"):
+                        if part.endswith(word):
+                            words.append(word)
+            if words != ["outputs_len", "inputs_len"]:
+                problems.append(f"{name}: liveness names the lengths {words}, pin says "
+                                "outputs before inputs")
 
     if problems:
         print("FAIL: operand walk out of lockstep with liveness:")
