@@ -1286,8 +1286,19 @@ fn surveyBodyMembers(sema: *const Sema, survey: *const CfgSurvey, body_id: u32) 
             );
         },
         .try_body => {
-            const try_extra = view.extraData(Air.Try, datas[@intFromEnum(owner)].pl_op.payload);
-            return borrowBody(sema, try_extra.end, try_extra.data.body_len);
+            // try (pl_op + Try) and try_ptr (ty_pl + TryPtr) share the slot: dispatch on
+            // the owner tag (closed set - both register in walkBody above). Anything else
+            // is our own registration bug, fail loud (firstResidueTag precedent).
+            const owner_tag = tagOf(sema, owner);
+            if (owner_tag == .try_ptr or owner_tag == .try_ptr_cold) {
+                const try_ptr_extra = view.extraData(Air.TryPtr, datas[@intFromEnum(owner)].ty_pl.payload);
+                return borrowBody(sema, try_ptr_extra.end, try_ptr_extra.data.body_len);
+            }
+            if (owner_tag == .@"try" or owner_tag == .try_cold) {
+                const try_extra = view.extraData(Air.Try, datas[@intFromEnum(owner)].pl_op.payload);
+                return borrowBody(sema, try_extra.end, try_extra.data.body_len);
+            }
+            return gateFail("try_body owned by a non-try instruction");
         },
         .inline_body => {
             const inline_extra = view.extraData(Air.DbgInlineBlock, datas[@intFromEnum(owner)].ty_pl.payload);
@@ -1639,6 +1650,16 @@ fn Walker(comptime SemaPtr: type) type {
                 const extra_ptr = &items[payload + 1];
                 return walker.slot(@as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)), walker.writableExtra(extra_ptr), ctx);
             },
+            // TryPtr extra (try_ptr): the operand is the leading ptr slot; the trailing
+            // body is an index table, skipped.
+            .try_ptr, .try_ptr_cold => {
+                const extra_ptr = &items[payload];
+                return walker.slot(
+                    @as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)),
+                    walker.writableExtra(extra_ptr),
+                    ctx,
+                );
+            },
             .field_parent_ptr => {
                 const extra_ptr = &items[payload];
                 return walker.slot(@as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)), walker.writableExtra(extra_ptr), ctx);
@@ -1672,7 +1693,7 @@ fn Walker(comptime SemaPtr: type) type {
             },
             // No Ref extra (bodies are index lists/u32/strings/types, safely ignored).
             .block, .dbg_inline_block, .loop, .cond_br,
-            .@"try", .try_cold, .try_ptr, .try_ptr_cold,
+            .@"try", .try_cold,
             .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline,
             => return .{ .ok = true, .found = false },
             // Uncovered (with Ref extra or unknown): conservatively skip the function.
@@ -1788,12 +1809,16 @@ fn Walker(comptime SemaPtr: type) type {
             // the SKIP road.
             .br => return walker.memberOperands(&datas[@intFromEnum(idx)].br, ctx),
             // pl_op + no Ref extra: the operand member holds only the value reference.
-            .cond_br, .@"try", .try_cold, .try_ptr, .try_ptr_cold,
+            .cond_br, .@"try", .try_cold,
             .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline, .wasm_memory_grow,
             // z_condbr payload is a pure id pair (ZCondBr); only the operand is
             // a true reference.
             .z_condbr,
             => return walker.memberOperands(&datas[@intFromEnum(idx)].pl_op, ctx),
+            // ty_pl + TryPtr extra (try_ptr): the member holds no Refs (type + payload
+            // index); the operand lives in extra (TryPtr.ptr). The trailing body is an
+            // index table, skipped - see extra().
+            .try_ptr, .try_ptr_cold => return walker.extra(tag, datas[@intFromEnum(idx)].ty_pl.payload, ctx),
             // pl_op + switch extra: swap only the operand (the tested value is the true
             // reference); skip all of extra - hints are u32 bags, items/ranges are
             // comptime constants (toIndex always null, swapping harmless but pointless),
@@ -2222,7 +2247,7 @@ fn assertChildren(sema: *const Sema, inst: Air.Inst.Index) ?ZChildren {
             children.count = 1;
         },
         .try_ptr, .try_ptr_cold => {
-            const payload = datas[inst_idx].pl_op.payload;
+            const payload = datas[inst_idx].ty_pl.payload;
             if (payload + 1 >= extra_len) return null;
             const body_len: u32 = extra_items[payload + 1]; // TryPtr{ptr, body_len}
             if (payload + 2 + body_len > extra_len) return null;
@@ -2564,7 +2589,7 @@ const CfgSurvey = struct {
                     try self.addBody(sema, inst, .try_body, 0, loop_depth, child_body.get(), nest_depth);
                 },
                 .try_ptr, .try_ptr_cold => {
-                    const payload = datas[@intFromEnum(inst)].pl_op.payload;
+                    const payload = datas[@intFromEnum(inst)].ty_pl.payload;
                     const try_ptr_extra = view.extraData(Air.TryPtr, payload);
                     if (!fits(extra.len, try_ptr_extra.end, try_ptr_extra.data.body_len)) { self.mark(.fits_tryptr); continue; }
                     const child_body = borrowBody(sema, try_ptr_extra.end, try_ptr_extra.data.body_len);
@@ -4414,7 +4439,9 @@ fn lowerTries(
             data.pl_op.operand;
         const result_ty = airViewOf(sema).typeOfIndex(inst, ip);
         const flag = try writer.appendInstIndex(.{
-            .tag = .is_non_err,
+            // Pointer operands read through is_non_err_ptr (same boolean contract as
+            // is_non_err; the plain tag would hand codegen a pointer type it rejects).
+            .tag = if (pointer_operand) .is_non_err_ptr else .is_non_err,
             .data = .{ .un_op = operand },
         });
         const payload = try writer.appendInstIndex(.{
