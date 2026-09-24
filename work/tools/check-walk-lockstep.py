@@ -36,6 +36,8 @@ import re
 import sys
 from pathlib import Path
 
+from zig_source_ast_client import SourceAstError, load_files
+
 ROOT = Path(__file__).resolve().parents[2]
 AIR_ZIG = ROOT / "work" / "zig-src" / "src" / "Air.zig"
 Z_LOWER_ZIG = ROOT / "work" / "zig-src" / "src" / "z_lower.zig"
@@ -56,7 +58,6 @@ KNOWN_SCALAR_TYPES = {"u32", "InternPool.Index", "Flags", "BranchHints"}
 # no live counterparty by construction (resolved before liveness ever runs).
 VACUOUS_SKIP = {"inferred_alloc", "inferred_alloc_comptime"}
 
-TOKEN_RE = re.compile(r"\.([a-zA-Z_][a-zA-Z_0-9]*)")
 TAG_LINE_RE = re.compile(r"^ {8}(@\"[^\"]+\"|[a-zA-Z_][a-zA-Z_0-9]*)(?: = \d+)?,$")
 MEMBER_READ_RE = re.compile(
     r"(?:instructions\.items\(\.data\)|\binst_datas?|\bair\.extra)"
@@ -123,6 +124,9 @@ EXTRA_SKIP_CITED = {
 
 
 def norm_tag(token):
+    token = token.strip()
+    if token.startswith("."):
+        token = token[1:]
     return token[2:-1] if token.startswith('@"') else token
 
 
@@ -148,56 +152,28 @@ def brace_end(lines, start):
     sys.exit("FAIL: unbalanced block while parsing")
 
 
-def switch_block(lines, fn_marker):
-    start = next(i for i, line in enumerate(lines) if fn_marker in line)
-    sw = next(i for i in range(start, len(lines)) if "switch" in strip_noise(lines[i]))
-    lo = next(i for i in range(sw, len(lines)) if "{" in strip_noise(lines[i]))
-    return lo, brace_end(lines, lo)
+def indexed_prongs(text, record, function_name):
+    """Return [(tags, arm_text, is_else)] from an AST-bounded switch."""
+    functions = [function for function in record["functions"] if function["name"] == function_name]
+    if len(functions) != 1:
+        sys.exit(f"FAIL: expected one {function_name} function, found {len(functions)}")
 
+    function_id = functions[0]["id"]
+    switches = [switch for switch in record["switches"] if switch["function"] == function_id]
+    if not switches:
+        sys.exit(f"FAIL: {function_name} has no indexed switch")
 
-def parse_prongs(lines, lo, hi):
-    """Return [(tags, arm_text, is_else)] with brace-matched arms.
+    def label_count(switch):
+        return sum(len(case["labels"]) for case in switch["cases"])
 
-    Only top-level prongs are collected: an arm whose remainder opens a block is
-    consumed whole, so nested switches never leak their case labels into tags.
-    """
-    out = []
-    pending = []
-    i = lo + 1
-    while i < hi:
-        raw = lines[i]
-        code = strip_noise(raw).strip()
-        if not code:
-            i += 1
-            continue
-        head_code = code
-        if head_code.startswith("inline "):
-            head_code = head_code[len("inline "):]
-        if "=>" not in head_code:
-            if head_code.startswith("."):
-                pending.extend(norm_tag(t) for t in TOKEN_RE.findall(head_code))
-            else:
-                pending = []
-            i += 1
-            continue
-        head, arm = code.split("=>", 1)
-        head = head.strip()
-        if head.startswith("inline "):
-            head = head[len("inline "):]
-        if head.startswith("."):
-            pending.extend(norm_tag(t) for t in TOKEN_RE.findall(head))
-        is_else = head == "else"
-        arm = arm.strip()
-        if arm.count("{") > arm.count("}"):
-            end = brace_end(lines, i)
-            arm_text = "\n".join(lines[i : end + 1])
-            i = end + 1
-        else:
-            arm_text = raw.strip()
-            i += 1
-        out.append((list(pending), arm_text, is_else))
-        pending = []
-    return out
+    selected = max(switches, key=label_count)
+    prongs = []
+    for case in selected["cases"]:
+        target = case["target_span"]
+        arm = text[target["start"]:target["end"]]
+        labels = [norm_tag(label) for label in case["labels"]]
+        prongs.append((labels, arm, not labels))
+    return prongs
 
 
 def members_read(text):
@@ -252,19 +228,20 @@ def ref_offsets(fields):
     return {i for i, (field, typ) in enumerate(fields) if "Ref" in typ}
 
 
-def helper_bodies(live_lines, air_text):
-    """Map analyze/unwrap helper name to its brace-matched body text."""
+def helper_bodies(live_text, live_record, air_text, air_record):
+    """Map analyze/unwrap helper names to AST-bounded body text."""
     bodies = {}
-    live_text = "\n".join(live_lines)
-    for match in re.finditer(r"fn (analyzeInst[A-Za-z]+)\(", live_text):
-        name = match.group(1)
-        lineno = live_text[: match.start()].count("\n")
-        bodies[name] = "\n".join(live_lines[lineno : brace_end(live_lines, lineno) + 1])
-    air_lines = air_text.splitlines()
-    for match in re.finditer(r"fn (unwrapShuffle[A-Za-z]*|unwrapSwitch)\(", air_text):
-        name = match.group(1)
-        lineno = air_text[: match.start()].count("\n")
-        bodies[name] = "\n".join(air_lines[lineno : brace_end(air_lines, lineno) + 1])
+    for text, record in ((live_text, live_record), (air_text, air_record)):
+        for function in record["functions"]:
+            name = function["name"]
+            is_liveness_helper = name.startswith("analyzeInst") and name != "analyzeInst"
+            is_air_helper = name.startswith("unwrapShuffle") or name == "unwrapSwitch"
+            if not is_liveness_helper and not is_air_helper:
+                continue
+            if name in bodies:
+                sys.exit(f"FAIL: duplicate helper body for {name}")
+            body = function["body_span"]
+            bodies[name] = text[body["start"]:body["end"]]
     return bodies
 
 
@@ -272,7 +249,7 @@ def live_tag_info(arm_text, helpers):
     """Return (member, operands_empty, unreachable, extra_structs)."""
     # Single-line unreachable only: a brace arm may contain a nested switch with
     # its own else-unreachable (the block/dbg_inline_block comptime dispatch).
-    if "\n" not in arm_text and re.search(r"=>\s*unreachable", arm_text):
+    if arm_text.strip() == "unreachable":
         return None, True, True, []
     reads = members_read(arm_text)
     member = reads[0] if reads else None
@@ -309,8 +286,15 @@ def main():
     live_path = Path(parser_paths[2]) if len(parser_paths) > 2 else LIVENESS_ZIG
     lower_text = lower_path.read_text()
     air_text = air_path.read_text()
-    lower_lines = lower_text.splitlines()
-    live_lines = live_path.read_text().splitlines()
+    live_text = live_path.read_text()
+
+    try:
+        records = load_files([lower_path, air_path, live_path])
+    except SourceAstError as error:
+        sys.exit(f"FAIL: {error}")
+    lower_record = records[str(lower_path)]
+    air_record = records[str(air_path)]
+    live_record = records[str(live_path)]
 
     problems = []
 
@@ -319,14 +303,11 @@ def main():
     if len(universe) < MIN_TAGS:
         sys.exit(f"FAIL: parsed {len(universe)} tags, expected at least {MIN_TAGS}")
 
-    helpers = helper_bodies(live_lines, air_text)
+    helpers = helper_bodies(live_text, live_record, air_text, air_record)
 
-    vlo, vhi = switch_block(lower_lines, "fn visit(walker: *Self")
-    visit_prongs = parse_prongs(lower_lines, vlo, vhi)
-    elo, ehi = switch_block(lower_lines, "fn extra(walker: *Self")
-    extra_prongs = parse_prongs(lower_lines, elo, ehi)
-    alo, ahi = switch_block(live_lines, "fn analyzeInst(")
-    live_prongs = parse_prongs(live_lines, alo, ahi)
+    visit_prongs = indexed_prongs(lower_text, lower_record, "visit")
+    extra_prongs = indexed_prongs(lower_text, lower_record, "extra")
+    live_prongs = indexed_prongs(live_text, live_record, "analyzeInst")
 
     # Our visit() coverage per tag.
     visit = {}

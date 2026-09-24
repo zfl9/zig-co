@@ -33,6 +33,8 @@ import re
 import sys
 from pathlib import Path
 
+from zig_source_ast_client import SourceAstError, load_file
+
 ROOT = Path(__file__).resolve().parents[2]
 AIR_ZIG = ROOT / "work" / "zig-src" / "src" / "Air.zig"
 Z_LOWER_ZIG = ROOT / "work" / "zig-src" / "src" / "z_lower.zig"
@@ -50,7 +52,6 @@ MIN_MAPPED_TAGS = 100
 USES_RE = re.compile(r"Uses the `([a-z_0-9]+)` field")
 TAG_LINE_RE = re.compile(r'^ {8}(@"[^"]+"|[a-zA-Z_][a-zA-Z_0-9]*)(?: = \d+)?,$')
 OVERRIDE_RE = re.compile(r'\.\{\s*\.tag\s*=\s*\.([a-zA-Z_][a-zA-Z_0-9]*)\s*,\s*\.member\s*=\s*"([a-z_0-9]+)"')
-TOKEN_RE = re.compile(r'\.(@"[^"]+"|[a-zA-Z_][a-zA-Z_0-9]*)')
 DATAS_MEMBER_RE = re.compile(
     r"datas\s*\[\s*@intFromEnum\(idx\)\s*\]\s*\.\s*([a-z_][a-z_0-9]*)"
 )
@@ -70,6 +71,9 @@ def split_tables(text):
 
 
 def normalize_tag(token):
+    token = token.strip()
+    if token.startswith("."):
+        token = token[1:]
     return token[2:-1] if token.startswith('@"') else token
 
 
@@ -103,91 +107,31 @@ def parse_overrides(text):
     return overrides
 
 
-def strip_noise(line):
-    # Keep quoted tag identifiers as tag tokens, but remove string and comment contents
-    # before counting braces or looking for a switch arm boundary.
-    line = re.sub(r'@"([^"]*)"', r"\1", line)
-    line = re.sub(r'"(?:[^"\\]|\\.)*"', '""', line)
-    line = re.sub(r"'(?:[^'\\]|\\.)*'", "''", line)
-    return line.split("//", 1)[0]
+def parse_walk_members(text, record):
+    """Return {tag: member} from the AST-bounded visit() switch."""
+    functions = [function for function in record["functions"] if function["name"] == "visit"]
+    if len(functions) != 1:
+        sys.exit(f"FAIL: expected one visit function, found {len(functions)}")
 
+    visit_id = functions[0]["id"]
+    switches = [switch for switch in record["switches"] if switch["function"] == visit_id]
+    if not switches:
+        sys.exit("FAIL: visit function has no indexed switch")
 
-def brace_end(lines, start):
-    depth = 0
-    opened = False
-    for i in range(start, len(lines)):
-        code = strip_noise(lines[i])
-        depth += code.count("{") - code.count("}")
-        if depth > 0:
-            opened = True
-        if opened and depth == 0:
-            return i
-    sys.exit("FAIL: unbalanced block while parsing the operand walk")
+    def label_count(switch):
+        return sum(len(case["labels"]) for case in switch["cases"])
 
-
-def switch_block(lines, fn_marker):
-    start = next(i for i, line in enumerate(lines) if fn_marker in line)
-    switch_line = next(
-        i for i in range(start, len(lines))
-        if re.search(r"\bswitch\b", strip_noise(lines[i]))
-    )
-    opening = next(i for i in range(switch_line, len(lines)) if "{" in strip_noise(lines[i]))
-    return opening, brace_end(lines, opening)
-
-
-def parse_prongs(lines, opening, closing):
-    """Return top-level switch prongs as (tags, arm text, is_else)."""
-    prongs = []
-    pending = []
-    i = opening + 1
-    while i < closing:
-        raw = lines[i]
-        code = strip_noise(raw).strip()
-        if not code:
-            i += 1
-            continue
-        if "=>" not in code:
-            if code.startswith("."):
-                pending.extend(normalize_tag(token) for token in TOKEN_RE.findall(code))
-            else:
-                pending = []
-            i += 1
-            continue
-        head, arm = code.split("=>", 1)
-        head = head.strip()
-        if head.startswith("."):
-            pending.extend(normalize_tag(token) for token in TOKEN_RE.findall(head))
-        is_else = head == "else"
-        arm = arm.strip()
-        if arm.count("{") > arm.count("}"):
-            end = brace_end(lines, i)
-            arm_text = "\n".join(lines[i : end + 1])
-            i = end + 1
-        else:
-            arm_text = raw.strip()
-            i += 1
-        prongs.append((list(pending), arm_text, is_else))
-        pending = []
-    return prongs
-
-
-def parse_walk_members(text):
-    """Return {tag: member} from the brace-matched visit() tag switch.
-
-    Only a real `datas[@intFromEnum(idx)].member` read in the prong itself counts. This keeps
-    comments, the next prong, and nested switches from borrowing a member across a boundary.
-    """
-    lines = text.splitlines()
-    opening, closing = switch_block(lines, "fn visit(walker: *Self")
+    switch = max(switches, key=label_count)
     members = {}
-    for tags, arm, is_else in parse_prongs(lines, opening, closing):
-        if is_else:
-            continue
+    for case in switch["cases"]:
+        target = case["target_span"]
+        arm = text[target["start"]:target["end"]]
         found = DATAS_MEMBER_RE.search(arm)
         if found is None:
             continue
         member = found.group(1)
-        for tag in tags:
+        for label in case["labels"]:
+            tag = normalize_tag(label)
             if tag in members:
                 sys.exit(f"FAIL: tag {tag} appears in multiple visit prongs")
             members[tag] = member
@@ -196,11 +140,16 @@ def parse_walk_members(text):
 
 def main():
     lower_text = Z_LOWER_ZIG.read_text()
+    try:
+        source_record = load_file(Z_LOWER_ZIG)
+    except SourceAstError as error:
+        sys.exit(f"FAIL: {error}")
+
     docs = parse_tag_docs(AIR_ZIG.read_text())
     doc_region, cited_region = split_tables(lower_text)
     overrides = parse_overrides(doc_region)
     cited = parse_overrides(cited_region)
-    arms = parse_walk_members(lower_text)
+    arms = parse_walk_members(lower_text, source_record)
 
     if len(docs) < MIN_TAGS:
         sys.exit(f"FAIL: parsed {len(docs)} tags from Air.zig, expected at least {MIN_TAGS}")

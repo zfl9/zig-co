@@ -1,0 +1,431 @@
+const std = @import("std");
+const source_ast = @import("zig_source_ast.zig");
+
+const Allocator = source_ast.Allocator;
+const Ast = source_ast.Ast;
+const Span = source_ast.Span;
+
+pub const FunctionFact = struct {
+    id: u32,
+    name: []const u8,
+    span: Span,
+    body_span: Span,
+    parent: ?u32,
+};
+
+pub const SwitchCaseFact = struct {
+    id: u32,
+    switch_id: u32,
+    label_start: u32,
+    label_count: u32,
+    is_inline: bool,
+    span: Span,
+    target_span: Span,
+};
+
+pub const SwitchFact = struct {
+    id: u32,
+    function: ?u32,
+    parent: ?u32,
+    span: Span,
+    condition_span: Span,
+    case_start: u32,
+    case_count: u32,
+};
+
+pub const FieldFact = struct {
+    id: u32,
+    container_id: u32,
+    name: []const u8,
+    type_text: ?[]const u8,
+    documentation: ?[]const u8,
+    span: Span,
+};
+
+pub const ContainerFact = struct {
+    id: u32,
+    name: []const u8,
+    kind: []const u8,
+    span: Span,
+    parent: ?u32,
+    field_start: u32,
+    field_count: u32,
+};
+
+pub const Index = struct {
+    functions: std.ArrayList(FunctionFact),
+    switches: std.ArrayList(SwitchFact),
+    cases: std.ArrayList(SwitchCaseFact),
+    labels: std.ArrayList([]const u8),
+    containers: std.ArrayList(ContainerFact),
+    fields: std.ArrayList(FieldFact),
+
+    pub fn init() Index {
+        return .{
+            .functions = .empty,
+            .switches = .empty,
+            .cases = .empty,
+            .labels = .empty,
+            .containers = .empty,
+            .fields = .empty,
+        };
+    }
+
+    pub fn deinit(self: *Index, allocator: Allocator) void {
+        self.functions.deinit(allocator);
+        self.switches.deinit(allocator);
+        self.cases.deinit(allocator);
+        self.labels.deinit(allocator);
+        self.containers.deinit(allocator);
+        self.fields.deinit(allocator);
+    }
+};
+
+pub fn build(allocator: Allocator, document: *const source_ast.Document) !Index {
+    var index = Index.init();
+    errdefer index.deinit(allocator);
+
+    const tree = &document.tree;
+    const node_tags = tree.nodes.items(.tag);
+
+    for (node_tags, 0..) |tag, raw_index| {
+        const node: Ast.Node.Index = @enumFromInt(raw_index);
+        switch (tag) {
+            .global_var_decl, .local_var_decl, .simple_var_decl, .aligned_var_decl => {
+                if (tree.fullVarDecl(node)) |declaration| {
+                    if (declaration.ast.init_node.unwrap()) |init_node| {
+                        if (declarationName(tree, node)) |name| {
+                            try appendContainer(allocator, &index, tree, name, init_node);
+                        }
+                    }
+                }
+            },
+            .container_field, .container_field_init, .container_field_align => {
+                if (tree.fullContainerField(node)) |field| {
+                    if (field.ast.value_expr.unwrap()) |init_node| {
+                        try appendContainer(
+                            allocator,
+                            &index,
+                            tree,
+                            tree.tokenSlice(field.ast.main_token),
+                            init_node,
+                        );
+                    }
+                }
+            },
+            else => {},
+        }
+    }
+
+    for (index.containers.items, 0..) |_, container_index| {
+        index.containers.items[container_index].parent = containingContainer(
+            index.containers.items,
+            index.containers.items[container_index].span,
+            container_index,
+        );
+    }
+
+    for (node_tags, 0..) |tag, raw_index| {
+        if (tag != .fn_decl) continue;
+
+        const node: Ast.Node.Index = @enumFromInt(raw_index);
+        var parameter_buffer: [1]Ast.Node.Index = undefined;
+        const function = tree.fullFnProto(&parameter_buffer, node) orelse
+            return error.UnsupportedAst;
+        const body = tree.nodeData(node).node_and_node[1];
+        const name = if (function.name_token) |token|
+            tree.tokenSlice(token)
+        else
+            "<anonymous>";
+
+        try index.functions.append(allocator, .{
+            .id = @intCast(index.functions.items.len),
+            .name = name,
+            .span = source_ast.nodeSpan(tree, node),
+            .body_span = source_ast.nodeSpan(tree, body),
+            .parent = null,
+        });
+    }
+
+    for (index.functions.items, 0..) |_, function_index| {
+        index.functions.items[function_index].parent = containingFunction(
+            index.functions.items,
+            index.functions.items[function_index].span,
+            function_index,
+        );
+    }
+
+    for (node_tags, 0..) |tag, raw_index| {
+        if (tag != .@"switch" and tag != .switch_comma) continue;
+
+        const node: Ast.Node.Index = @enumFromInt(raw_index);
+        const switch_info = tree.fullSwitch(node) orelse return error.UnsupportedAst;
+        const switch_id: u32 = @intCast(index.switches.items.len);
+        const case_start: u32 = @intCast(index.cases.items.len);
+
+        for (switch_info.ast.cases) |case_node| {
+            const switch_case = tree.fullSwitchCase(case_node) orelse
+                return error.UnsupportedAst;
+            const label_start: u32 = @intCast(index.labels.items.len);
+
+            for (switch_case.ast.values) |value| {
+                const label = std.mem.trim(
+                    u8,
+                    tree.getNodeSource(value),
+                    " \t\r\n",
+                );
+                try index.labels.append(allocator, label);
+            }
+
+            try index.cases.append(allocator, .{
+                .id = @intCast(index.cases.items.len),
+                .switch_id = switch_id,
+                .label_start = label_start,
+                .label_count = @intCast(switch_case.ast.values.len),
+                .is_inline = switch_case.inline_token != null,
+                .span = source_ast.nodeSpan(tree, case_node),
+                .target_span = source_ast.nodeSpan(tree, switch_case.ast.target_expr),
+            });
+        }
+
+        try index.switches.append(allocator, .{
+            .id = switch_id,
+            .function = containingFunction(index.functions.items, switch_span(tree, node), index.functions.items.len),
+            .parent = null,
+            .span = switch_span(tree, node),
+            .condition_span = source_ast.nodeSpan(tree, switch_info.ast.condition),
+            .case_start = case_start,
+            .case_count = @intCast(index.cases.items.len - case_start),
+        });
+    }
+
+    for (index.switches.items, 0..) |_, switch_index| {
+        index.switches.items[switch_index].parent = containingSwitch(
+            index.switches.items,
+            index.switches.items[switch_index].span,
+            switch_index,
+        );
+    }
+
+    return index;
+}
+
+fn appendContainer(
+    allocator: Allocator,
+    index: *Index,
+    tree: *const Ast,
+    name: []const u8,
+    init_node: Ast.Node.Index,
+) !void {
+    var container_buffer: [2]Ast.Node.Index = undefined;
+    const container = tree.fullContainerDecl(&container_buffer, init_node) orelse return;
+
+    const container_id: u32 = @intCast(index.containers.items.len);
+    const field_start: u32 = @intCast(index.fields.items.len);
+    for (container.ast.members) |member| {
+        const field = tree.fullContainerField(member) orelse continue;
+        const type_text: ?[]const u8 = if (field.ast.type_expr.unwrap()) |type_node|
+            tree.getNodeSource(type_node)
+        else
+            null;
+
+        try index.fields.append(allocator, .{
+            .id = @intCast(index.fields.items.len),
+            .container_id = container_id,
+            .name = tree.tokenSlice(field.ast.main_token),
+            .type_text = type_text,
+            .documentation = documentationText(tree, field.ast.main_token),
+            .span = source_ast.nodeSpan(tree, member),
+        });
+    }
+
+    const kind = if (container.ast.enum_token) |enum_token|
+        tree.tokenSlice(enum_token)
+    else
+        tree.tokenSlice(container.ast.main_token);
+
+    try index.containers.append(allocator, .{
+        .id = container_id,
+        .name = name,
+        .kind = kind,
+        .span = source_ast.nodeSpan(tree, init_node),
+        .parent = null,
+        .field_start = field_start,
+        .field_count = @intCast(index.fields.items.len - field_start),
+    });
+}
+
+fn declarationName(tree: *const Ast, node: Ast.Node.Index) ?[]const u8 {
+    var token = tree.nodeMainToken(node) + 1;
+    while (token < tree.tokens.len) {
+        switch (tree.tokenTag(token)) {
+            .identifier => return tree.tokenSlice(token),
+            .equal, .semicolon => return null,
+            else => token += 1,
+        }
+    }
+    return null;
+}
+
+fn documentationText(tree: *const Ast, name_token: Ast.TokenIndex) ?[]const u8 {
+    var token = name_token;
+    var first: ?Ast.TokenIndex = null;
+    var last = name_token;
+
+    while (token > 0) {
+        const previous = token - 1;
+        switch (tree.tokenTag(previous)) {
+            .keyword_pub, .keyword_comptime => token = previous,
+            .container_doc_comment, .doc_comment => {
+                first = previous;
+                last = previous;
+                token = previous;
+            },
+            else => break,
+        }
+    }
+
+    const first_token = first orelse return null;
+    const start = tree.tokenStart(first_token);
+    const end = tree.tokenStart(last) + @as(u32, @intCast(tree.tokenSlice(last).len));
+    return tree.source[start..end];
+}
+
+fn containingContainer(
+    containers: []const ContainerFact,
+    span: Span,
+    current: usize,
+) ?u32 {
+    var best: ?usize = null;
+    for (containers, 0..) |candidate, index| {
+        if (index == current or !span_contains(candidate.span, span)) continue;
+        if (best) |best_index| {
+            if (span_len(candidate.span) < span_len(containers[best_index].span)) {
+                best = index;
+            }
+        } else {
+            best = index;
+        }
+    }
+    return if (best) |index| @intCast(index) else null;
+}
+
+fn switch_span(tree: *const Ast, node: Ast.Node.Index) Span {
+    return source_ast.nodeSpan(tree, node);
+}
+
+fn span_contains(outer: Span, inner: Span) bool {
+    return outer.start <= inner.start and inner.end <= outer.end;
+}
+
+fn span_len(span: Span) u32 {
+    return span.end - span.start;
+}
+
+fn containingFunction(functions: []const FunctionFact, span: Span, current: usize) ?u32 {
+    var best: ?usize = null;
+    for (functions, 0..) |candidate, index| {
+        if (index == current or !span_contains(candidate.span, span)) continue;
+        if (best) |best_index| {
+            if (span_len(candidate.span) < span_len(functions[best_index].span)) {
+                best = index;
+            }
+        } else {
+            best = index;
+        }
+    }
+    return if (best) |index| @intCast(index) else null;
+}
+
+fn containingSwitch(switches: []const SwitchFact, span: Span, current: usize) ?u32 {
+    var best: ?usize = null;
+    for (switches, 0..) |candidate, index| {
+        if (index == current or !span_contains(candidate.span, span)) continue;
+        if (best) |best_index| {
+            if (span_len(candidate.span) < span_len(switches[best_index].span)) {
+                best = index;
+            }
+        } else {
+            best = index;
+        }
+    }
+    return if (best) |index| @intCast(index) else null;
+}
+
+test "index container declarations and fields" {
+    const source =
+        "const Root = struct {\n" ++
+        "    const Tag = enum(u8) {\n" ++
+        "        /// Uses the `value` field.\n" ++
+        "        first,\n" ++
+        "        second,\n" ++
+        "    };\n" ++
+        "    fn run() void {}\n" ++
+        "};\n";
+
+    var document = try source_ast.Document.init(std.testing.allocator, source);
+    defer document.deinit();
+
+    var index = try build(std.testing.allocator, &document);
+    defer index.deinit(std.testing.allocator);
+
+    try std.testing.expectEqual(@as(usize, 2), index.containers.items.len);
+    try std.testing.expectEqual(@as(usize, 2), index.fields.items.len);
+
+    var root_id: ?u32 = null;
+    var tag_id: ?u32 = null;
+    for (index.containers.items) |container| {
+        if (std.mem.eql(u8, container.name, "Root")) root_id = container.id;
+        if (std.mem.eql(u8, container.name, "Tag")) tag_id = container.id;
+    }
+
+    try std.testing.expect(root_id != null);
+    try std.testing.expect(tag_id != null);
+    try std.testing.expectEqual(root_id, index.containers.items[tag_id.?].parent);
+
+    var first_field: ?FieldFact = null;
+    for (index.fields.items) |field| {
+        if (field.container_id == tag_id.? and std.mem.eql(u8, field.name, "first")) {
+            first_field = field;
+            break;
+        }
+    }
+    try std.testing.expect(first_field != null);
+    try std.testing.expect(first_field.?.documentation != null);
+    try std.testing.expect(std.mem.indexOf(
+        u8,
+        first_field.?.documentation.?,
+        "Uses the `value` field.",
+    ) != null);
+}
+
+test "index functions and switch cases" {
+    const source =
+        "const Container = struct {\n" ++
+        "    fn inner(value: u8) u8 {\n" ++
+        "        return switch (value) {\n" ++
+        "            inline 0, 1 => value,\n" ++
+        "            else => 0,\n" ++
+        "        };\n" ++
+        "    }\n" ++
+        "};\n";
+
+    var document = try source_ast.Document.init(std.testing.allocator, source);
+    defer document.deinit();
+
+    var index = try build(std.testing.allocator, &document);
+    defer index.deinit(std.testing.allocator);
+
+    try std.testing.expectEqual(@as(usize, 1), index.functions.items.len);
+    try std.testing.expectEqualStrings("inner", index.functions.items[0].name);
+    try std.testing.expectEqual(@as(?u32, null), index.functions.items[0].parent);
+
+    try std.testing.expectEqual(@as(usize, 1), index.switches.items.len);
+    try std.testing.expectEqual(@as(usize, 2), index.cases.items.len);
+    try std.testing.expectEqual(@as(usize, 2), index.labels.items.len);
+    try std.testing.expect(index.cases.items[0].is_inline);
+    try std.testing.expect(!index.cases.items[1].is_inline);
+    try std.testing.expectEqualStrings("0", index.labels.items[0]);
+    try std.testing.expectEqualStrings("1", index.labels.items[1]);
+    try std.testing.expectEqual(@as(?u32, null), index.switches.items[0].parent);
+}
