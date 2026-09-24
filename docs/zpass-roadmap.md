@@ -845,3 +845,28 @@ B4 正是这条口径的风险面 ✓。
   出 unreachable ✓，开关非空 ✓）；reject 十一门 rc=0 ✓。
 * **诚实记录 ✗**：trailing 四行是存在级 pin（不断言算术，残差另案 ✓）；门输出 arms 124 的槽名幻影
   与本门无关（既有门 cosmetic，既注 ✓）。
+
+### 17.30 AST 门三处正则迁移（2026-09-24 ✓，公司机）
+
+* **动因 ✓**：交接档列的三处手写源码解析（`parse_tag_docs` / `parse_tag_universe` / `parse_struct_fields` ✓）
+  是门里最后的行窗口 + brace 匹配 ⇒ 迁移到已有 AST 索引 ✓。**动手前先撞出工具缺陷 ✓**：
+  `documentationText` 反向扫 doc 块时逐行覆写 `last` ⇒ 多行 doc 塌成首行 ✓，`is_null` 的
+  “Uses the `un_op` field.”（第 3 行 ✓）丢失 ⇒ 若不先修，`narrow` 35 → 11 ✓ 而门只会“变绿地变弱” ✓。
+* **形态 ✓**：`zig_source_ast_index.zig` 记块尾只记首次（+ 单测钉住多行块 ✓）；client 增
+  `find_container()`（名 + kind 唯一命中 ✓，缺失/歧义均响亮 ✓）与 `fields_for_container()`
+  （`field_start`/`field_count` 窗口须全属本容器 ✓），并把 `containers`/`fields` 纳入数组校验 ✓；
+  新事实模块 `air_source_facts.py` 供两门共用（`air_tag_docs` ✓ / `air_struct_fields` ✓ /
+  `tag_name` 去引号 ✓）；两门删净 `USES_RE`/`TAG_LINE_RE`/`parse_tag_docs`/`parse_tag_universe`/
+  `parse_struct_fields`/`brace_end`/`strip_noise` ✓；air 门补两路路径注入口（walk 门先例 ✓，注入用 ✓）。
+* **证据 ✓**：**差分 Δ0** ✓（退役行窗口读法 vs AST 事实：222/222 tag 键集相等 ✓、成员归属 0 分歧 ✓）；
+  五故障逐条指名——I1 退回 doc 塌缩 ⇒ 单测红 + air 门红并点名 `is_null`/`alloc`/`repeat` 等 ✓；
+  I2 改一句文档成员 ⇒ `is_null: override says un_op, Air.zig documents pl_op` ✓；I3 `TryPtr.ptr` 去 Ref ⇒
+  `TryPtr: Air.zig Ref offsets [], table says [0]` ✓；I4 复制第二份 `Tag` enum ⇒ 两门同声
+  `expected one container named Tag (enum), found 2` ✓；I5 记录级注入（错属/超长窗口）⇒ client 两次响亮 ✓。
+  读数逐项不变 ✓（`tags=222 narrow=35 overrides=35 cited=8 arms=195` ✓、
+  `visit=217 live=222 extra_rows=33 abstain=5` ✓）；`zig test` 6/6 ✓；静态门 + reject 49/49 十一门 rc=0 ✓。
+* **诚实记录 ✗**：① 引号 tag（`@"try"` / `@"z_call"` ✓）旧窗口法看不见，事实层去引号后，air 门那条
+  “walk 解析出的 key 不是 Air.Inst.Tag” 才真正有效（本次它先误报后被证实 ✓）；② 新增两个路径参数只为
+  故障注入（walk 门同形 ✓，非死能力：I2/I3/I4 均经它证明 ✓）；③ 余下正则（`OVERRIDE_RE` /
+  `DATAS_MEMBER_RE` / `MEMBER_READ_RE` / `EXTRA_DATA_RE` ✓）是 policy 读取而非源码结构，留在原地，
+  等 expression facts 弧再动 ✓；④ 交接档步 4（CLI JSON golden fixture）未做（未排期 ✓）。
