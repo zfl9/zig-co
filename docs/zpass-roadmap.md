@@ -929,3 +929,37 @@ B4 正是这条口径的风险面 ✓。
   `end` 类词可能过宽 ⇒ 现表用完整词且逐条注入验过 ✓）；③ `categorizeOperand` 的 assembly 臂钉为
   “零读”是**现状声明**（该臂判 `.complex` ✓），若上游改为读表需在 pin 里显式改（有意的人工闸 ✓）；
   ④ 交接档步 4（CLI JSON golden fixture）仍未做（未排期 ✓）。
+
+### 17.33 CLI JSON golden fixture（2026-09-24 ✓，公司机，交接档步 4 关闭）
+
+* **动因 ✓**：交接档步 4 悬着——client 只校验自己消费的字段 ⇒ **加字段 / 改 span 语义**这类仍是合法
+  JSON 的 schema 漂移，两个锁步门都不会响 ⇒ 工具输出形状无人钉。
+* **形态 ✓**：① CLI 拆出可测缝 `emitBatch(allocator, out, diagnostics, inputs)`，输入是
+  `Input{path, source}` ⇒ 测试喂内存源码、不依赖树位置；诊断改走 `*std.Io.Writer`（原 `std.debug.print`
+  写死 stderr，测试抓不到）✓。② fixture 走 `@embedFile`：`testdata/zig-source-ast-golden-input.zig`
+  （**一个文件走遍每个字段** ✓）+ `-second.zig`（无函数无容器的空壳，钉“空列表而非跳过”✓）+
+  `zig-source-ast-golden.json`（13.2 KB **逐字节** ✓）。③ fixture 钉死 **Zig 版本**（`GoldenZigVersion`
+  = 0.15.2，不符先响再红 ✓）。④ 刷新路径 `ZIG_SOURCE_AST_ACCEPT_GOLDEN=1` + **只 openDir 不 makePath**
+  （跑错目录响，不留野树 ✓）。⑤ 接进 reject 套件为**第十二门**（`run-zig-source-ast.sh test` ⇒ 走同一
+  版本闸 ✓）：注释里写明“client 只查自己消费的字段，fixture 才是形状的钉”。
+* **证据 ✓**：fixture 覆盖实测 = functions 4（`busyCount.parent=2` ✓）、switches 3（**嵌套 switch
+  `parent=1`** ✓）、cases 6（`is_inline` 真假兼有 ✓、引号标签 `.@"try"` ✓）、containers 3（`enum`/
+  `struct` 两种 kind ✓）、fields 4（**多行 doc 全文** ✓、`documentation:null` ✓）、token_facts 53
+  （**四种 kind 齐** ✓、slice 1 ✓、多段 `+` 链 8 ✓、struct literal values 1 ✓）、空 base 29 ✓。
+  **五条注水逐条承重 ✓**：C1 抽掉 `is_slice` 字段 ⇒ 红 ✓；C2 可选文本 null 改 `""` ⇒ 红 ✓；C3 fixture
+  自己陈旧（少一字段）⇒ 红 ✓（证明是逐字节真比，不是“非空即过”✓）；C4 批次未解析完先写字节 ⇒
+  “no JSON at all” 报 `expected 0, found 13` ✓；C5 谎报版本 ⇒ 先打一行再红 ✓。副本注水、真实树零改动 ✓。
+* **副产物 ✓**：fixture 逼出**一处知识错误**——我原以为 Zig 有嵌套 fn 声明、拿它写 fixture，结果**解析器
+  直接拒**（system `ast-check` 与 stage3 同拒）⇒ Zig 无块内 fn 声明；改用“函数体内声明 struct、其成员
+  fn” ✓，顺带把 `FunctionFact.parent` 从“恒 null 的死字段”变成**可达且被钉**（`busyCount.parent=2` ✓）。
+  另记：enum 成员的 `type_text` 拿到的是**值表达式**（`free,` ⇒ `"free"`，Zig 复用 `type_expr` 槽 ✓），
+  fixture 照实钉住，不“修正”。
+* **水线 ✓**：`run-zig-source-ast.sh test` **14/14**（CLI 2 + ast 3 + index 3 + facts 6，一次调用传递覆盖
+  四文件 ✓）；两门读数不变（walk 222/217/222/33/5 ✓、air 222/35/35/8/195 ✓）；术语锚点 77/0 ✓；
+  reject 49/49 **十二门 rc=0** ✓。产品源码零改动 ⇒ 不重建 stage3、不跑三档 ✓。
+* **诚实记录 ✗**：① 逐字节 fixture 对**任何**改动都红，包括无害的键序调整 ⇒ 刷新要过一遍 review
+  （注释已指路 `python3 -m json.tool`）；② fixture 钉的是 **0.15.2 一个版本**的 span，换版本必须重生成
+  （版本闸先响，不静默）；③ `testdata/*.zig` 是**解析用**输入，不参与编译与 source 指纹（不触发重建 ✓）；
+  ④ 刷新路径写死仓库根相对目录（`work/tools/testdata`），只对从根运行的调用有效——换来的是
+  跑错地方**响**而不是写到别处 ✓；⑤ 门数从十一门变十二门：**历史章节的“十一门”不改**（那是当时的
+  事实），当前态以本节为准 ✓。
