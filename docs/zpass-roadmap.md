@@ -810,3 +810,20 @@ B4 正是这条口径的风险面 ✓。
   `struct_field_val` extra 首字是 field index 非 ref（walk 解码为无害 no-op ✓，一次无效注水已撤 ✓）。
 * **定级 ✓**：覆盖成立 ⇒ **field-range 审计不必立项（N）** ✓。可选硬化（待拍板 ✗）：walk 表无锁步门 ✓
   （针窗表有 `cited=8` ✓），上游加 tag 时分组漂移无人拦 ✓。毗邻未展 ✓：survey 整 body 完备性（超出本次范围 ✓）。
+
+### 17.28 try_ptr 走查纠偏（2026-09-24 ✓，公司机走查理解弧线）
+
+* **动因 ✓**：走查表三方比对（我方 `visit`/`extra` × 上游 Liveness × 文档）逼出五源矛盾：文档 `ty_pl` +
+  `TryPtr{ptr: Ref}` ✓、Liveness 取 `extra.ptr` ✓、我方 survey 两处已用 `ty_pl` ✓，唯 `visit:1791` 按 `pl_op`
+  走（word0 = 类型索引 ✗）+ `extra:1675` 以“No Ref extra”跳过（含 Ref 的 `ptr` ✗）。B 类静默漏读候选 ✓
+  （真凶永不走查 + 假凶已报 + 扫描 extra 盲 ✓）；语料零命中（仓库史上首次 try_ptr+markers 编译即 panic ✓）。
+* **形态 ✓**（`z_lower.zig` 七处）：`visit` 改道 `extra(ty_pl)`（成员无 Ref，直透 ✓）；`extra` 加 TryPtr 解码
+  （走首槽 `ptr`，尾 body 系 index 表跳过，仿 `struct_field_ptr` 臂 ✓）；survey/`assertChildren`/`surveyBodyMembers`
+  改名 `ty_pl`（共享 `try_body` 槽按 owner tag 分派 + `gateFail` 兜陌生人 ✓，`firstResidueTag` 前例 ✓）；
+  `lowerTries` 旗标指针操作数改 `is_non_err_ptr`（与下行 payload 的 `_ptr` 选择镜像 ✓，上游同布尔契约 ✓）。
+* **证据 ✓**：修前探针 panic（survey `walkBody:2567`，后 `surveyBodyMembers:1289` 剥洋葱式再现 ✓）；修后三形
+  干净编译 + 运行正确（param 上取址 `42` ✓、local 拷贝 `42` ✓、plain param + 无关 local `99` ✓）；回归测试
+  `tests/try-ptr-cross-yield.zig`（运行时操作数限定 ✓）。单测 63/63 ✓、三档 502/502 ✓、reject 49/49 十门 ✓。
+* **诚实记录 ✗**：①首版探针 `const x = 42` comptime 折叠、无 try_ptr，是**空转绿**（自缴 ✓；回归测试已换运行时形 ✓）；
+  ②门输出 `arms 125→124` 系 `try_body` 槽名幻影出表（`arms.get` 只查文档 tag， verdict 无影响 ✓）；
+  ③`switch_dispatch` 本次不动（else-decline 保守安全 + 注释过期，门钉 decline-accepted，另案 ✓）。
