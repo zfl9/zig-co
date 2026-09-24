@@ -4,7 +4,18 @@ const source_ast = @import("zig_source_ast.zig");
 const ast_index = @import("zig_source_ast_index.zig");
 const ast_facts = @import("zig_source_ast_facts.zig");
 
+/// The schema this tool emits. A change to the shape emitted below is a schema change: bump
+/// this number and refresh the golden fixture in the same commit, so the fixture diff is the
+/// review of what moved.
 const SchemaVersion: u32 = 2;
+
+/// One file to index, with the path to report for it. The path is what lands in the JSON, so
+/// a caller may hand in a source it never read from that path -- which is how the tests below
+/// pin the output without depending on where the tree happens to live.
+pub const Input = struct {
+    path: []const u8,
+    source: []const u8,
+};
 
 pub fn main() void {
     run() catch |err| {
@@ -23,17 +34,14 @@ fn run() !void {
         std.process.exit(2);
     }
 
-    var documents = std.ArrayList(source_ast.Document).empty;
+    var sources = std.ArrayList([]u8).empty;
     defer {
-        for (documents.items) |*document| document.deinit();
-        documents.deinit(allocator);
+        for (sources.items) |source| allocator.free(source);
+        sources.deinit(allocator);
     }
 
-    var indexes = std.ArrayList(ast_index.Index).empty;
-    defer {
-        for (indexes.items) |*index| index.deinit(allocator);
-        indexes.deinit(allocator);
-    }
+    var inputs = std.ArrayList(Input).empty;
+    defer inputs.deinit(allocator);
 
     for (args[1..]) |path| {
         const source = std.fs.cwd().readFileAlloc(
@@ -44,11 +52,42 @@ fn run() !void {
             std.debug.print("{s}: {s}\n", .{ path, @errorName(err) });
             return err;
         };
-        defer allocator.free(source);
+        try sources.append(allocator, source);
+        try inputs.append(allocator, .{ .path = path, .source = source });
+    }
 
-        var document = try source_ast.Document.initUnchecked(allocator, source);
+    var stdout_buffer: [4096]u8 = undefined;
+    var stdout = std.fs.File.stdout().writerStreaming(&stdout_buffer);
+    defer stdout.interface.flush() catch {};
+
+    var stderr_buffer: [1024]u8 = undefined;
+    var stderr = std.fs.File.stderr().writerStreaming(&stderr_buffer);
+    defer stderr.interface.flush() catch {};
+
+    try emitBatch(allocator, &stdout.interface, &stderr.interface, inputs.items);
+}
+
+/// Index a batch of sources and emit one JSON document describing all of them.
+///
+/// Every file is parsed before the first byte is written, so a caller that reads the output as
+/// one document never receives half a batch. A file that does not parse is reported on the
+/// diagnostic writer, and the batch fails without touching the output writer.
+pub fn emitBatch(
+    allocator: std.mem.Allocator,
+    out: *std.Io.Writer,
+    diagnostics: *std.Io.Writer,
+    inputs: []const Input,
+) !void {
+    var documents = std.ArrayList(source_ast.Document).empty;
+    defer {
+        for (documents.items) |*document| document.deinit();
+        documents.deinit(allocator);
+    }
+
+    for (inputs) |input| {
+        var document = try source_ast.Document.initUnchecked(allocator, input.source);
         if (document.tree.errors.len != 0) {
-            reportParseErrors(path, &document);
+            try reportParseErrors(diagnostics, input.path, &document);
             document.deinit();
             return error.SourceParseFailed;
         }
@@ -57,6 +96,12 @@ fn run() !void {
             document.deinit();
             return err;
         };
+    }
+
+    var indexes = std.ArrayList(ast_index.Index).empty;
+    defer {
+        for (indexes.items) |*index| index.deinit(allocator);
+        indexes.deinit(allocator);
     }
 
     var fact_lists: std.ArrayList(std.ArrayList(ast_facts.Fact)) = .empty;
@@ -79,12 +124,8 @@ fn run() !void {
         };
     }
 
-    var stdout_buffer: [4096]u8 = undefined;
-    var stdout = std.fs.File.stdout().writerStreaming(&stdout_buffer);
-    defer stdout.interface.flush() catch {};
-
     var output = std.json.Stringify{
-        .writer = &stdout.interface,
+        .writer = out,
         .options = .{ .whitespace = .minified },
     };
 
@@ -103,11 +144,11 @@ fn run() !void {
 
     try output.objectField("files");
     try output.beginArray();
-    for (documents.items, indexes.items, fact_lists.items, args[1..]) |document, index, facts, path| {
+    for (documents.items, indexes.items, fact_lists.items, inputs) |document, index, facts, input| {
         try output.beginObject();
 
         try output.objectField("path");
-        try output.write(path);
+        try output.write(input.path);
 
         try output.objectField("source_length");
         try output.write(@as(u64, @intCast(document.source.len)));
@@ -297,7 +338,7 @@ fn run() !void {
     try output.endArray();
 
     try output.endObject();
-    try stdout.interface.writeByte('\n');
+    try out.writeByte('\n');
 }
 
 fn writeSpan(output: *std.json.Stringify, span: source_ast.Span) !void {
@@ -328,7 +369,11 @@ fn writeOptionalText(output: *std.json.Stringify, text: ?[]const u8) !void {
     }
 }
 
-fn reportParseErrors(path: []const u8, document: *const source_ast.Document) void {
+fn reportParseErrors(
+    diagnostics: *std.Io.Writer,
+    path: []const u8,
+    document: *const source_ast.Document,
+) !void {
     for (document.tree.errors) |parse_error| {
         const location = document.tree.tokenLocation(
             document.tree.tokenStart(parse_error.token),
@@ -336,7 +381,7 @@ fn reportParseErrors(path: []const u8, document: *const source_ast.Document) voi
         );
         const kind = if (parse_error.is_note) "note" else "error";
 
-        std.debug.print("{s}:{d}:{d}: {s} {s} near '{s}'\n", .{
+        try diagnostics.print("{s}:{d}:{d}: {s} {s} near '{s}'\n", .{
             path,
             location.line + 1,
             location.column + 1,
@@ -345,4 +390,73 @@ fn reportParseErrors(path: []const u8, document: *const source_ast.Document) voi
             document.tree.tokenSlice(parse_error.token),
         });
     }
+}
+
+const golden_input_source = @embedFile("testdata/zig-source-ast-golden-input.zig");
+const golden_second_source = @embedFile("testdata/zig-source-ast-golden-second.zig");
+const golden_json = @embedFile("testdata/zig-source-ast-golden.json");
+
+/// The fixture pins byte spans and names the Zig release that produced them, so it describes
+/// one release. The two lockstep gates are pinned to the same release by the wrapper script.
+const GoldenZigVersion = "0.15.2";
+
+/// Where the fixture lives, relative to the repository root the tools are invoked from. The
+/// directory is opened rather than created, so a run from the wrong place fails instead of
+/// leaving a stray fixture tree behind.
+const GoldenDirectory = "work/tools/testdata";
+const GoldenFile = "zig-source-ast-golden.json";
+
+test "the emitted JSON matches the checked-in golden" {
+    if (!std.mem.eql(u8, builtin.zig_version_string, GoldenZigVersion)) {
+        std.debug.print("the golden fixture describes Zig {s}; running {s}\n", .{
+            GoldenZigVersion,
+            builtin.zig_version_string,
+        });
+        return error.GoldenDescribesAnotherZig;
+    }
+
+    var rendered: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer rendered.deinit();
+    var diagnostics: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer diagnostics.deinit();
+
+    try emitBatch(std.testing.allocator, &rendered.writer, &diagnostics.writer, &.{
+        .{ .path = "golden-input.zig", .source = golden_input_source },
+        .{ .path = "golden-second.zig", .source = golden_second_source },
+    });
+
+    if (diagnostics.written().len != 0) {
+        std.debug.print("unexpected diagnostic: {s}\n", .{diagnostics.written()});
+        return error.UnexpectedDiagnostic;
+    }
+
+    if (std.posix.getenv("ZIG_SOURCE_AST_ACCEPT_GOLDEN") == null) {
+        try std.testing.expectEqualStrings(golden_json, rendered.written());
+        return;
+    }
+
+    var directory = try std.fs.cwd().openDir(GoldenDirectory, .{});
+    defer directory.close();
+    try directory.writeFile(.{ .sub_path = GoldenFile, .data = rendered.written() });
+    std.debug.print("golden refreshed: {s}/{s}\n", .{ GoldenDirectory, GoldenFile });
+}
+
+test "a batch with one unparsable file writes no JSON at all" {
+    var rendered: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer rendered.deinit();
+    var diagnostics: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer diagnostics.deinit();
+
+    try std.testing.expectError(error.SourceParseFailed, emitBatch(
+        std.testing.allocator,
+        &rendered.writer,
+        &diagnostics.writer,
+        &.{
+            .{ .path = "good.zig", .source = "pub const answer = 42;\n" },
+            .{ .path = "bad.zig", .source = "pub fn broken(\n" },
+        },
+    ));
+    try std.testing.expectEqual(@as(usize, 0), rendered.written().len);
+    try std.testing.expect(std.mem.startsWith(u8, diagnostics.written(), "bad.zig:1:"));
+    try std.testing.expect(std.mem.indexOf(u8, diagnostics.written(), " error ") != null);
 }
