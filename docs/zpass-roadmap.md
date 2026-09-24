@@ -900,3 +900,32 @@ B4 正是这条口径的风险面 ✓。
   ② `visit.member` 由“代理字段”变“真实读”，27 个 tag 的值变但判定不变（已量 ✓）；③ 括号配对/深度计数是
   事实层里唯一的“小解析”（已由单测覆盖：嵌套、类型空括号、字符串内括号、切片、字面量 ✓）；④ `unreachable`
   判定仍是**精确等值**文本比较（全等不可被模式骗 ✓，brace 臂自带嵌套 switch 不会误配 ✓）。
+
+### 17.32 trailing arithmetic pin（2026-09-24 ✓，公司机，弧收口）
+
+* **动因 ✓**：§17.29 立的四条 trailing 行（Call / aggregate / assembly / shuffle ✓）当时只钉“存在 + 带引用
+  ✓”，**算术未钉** ⇒ 交接档步 6 弧 ✓。
+* **形态 ✓**（walk 门第四检查 `trailing_agreement` ✓）：每条约定一张 pin 行 = **我方链** + **上游每一读者
+  的链**（`categorizeOperand` 与 `analyzeInst` **两张平行表都读** ✓；shuffle 的上游是 Air.zig 的
+  `unwrapShuffleOne/Two` ✓）+ **计数字**（`payload` / `args_len` / `outputs_len`+`inputs_len` ✓）+
+  **长度调用**（`arrayLen`/`arrayLenIp`/`vectorLen` ✓）+ **关系**（共享操作数 ✓、assembly 长度词序
+  outputs→inputs ✓、Call 记录只允许 `args_len` 一词 ⇒ `payload+1` 就是 `extra.end` ✓）；pin 行与
+  `EXTRA_TABLE` trailing 行**双向闭合**（无 pin 的行 / 无行的 pin 都红 ✓）；链 = 顶层 `+` 操作数拼接 ✓，
+  切片尾 `..` 保留（起点词靠 `removesuffix("..")` 匹配 ✓），接收者按**末名 `items`** 认定 ✓
+  （`sema.air_extra.items` 与 `a.air.extra.items` 同表 ✓）。
+* **证据 ✓**：**七故障逐条指名 ✓**——T1 我方 Call 表走远一词 `payload+2+k` ✓、T2 我方 aggregate 元素
+  偏移 `+elem_idx+1` ✓、T3 上游 assembly **长度词序反转** ⇒ `names the lengths ['inputs_len',
+  'outputs_len']` ✓、T3b `categorizeOperand` 的 assembly 臂（钉为“零读” ✓）擅自开始读表 ✓、T4 Air.zig
+  `unwrapShuffleOne` 操作数走远 ✓、T5 `Air.Call` 多一词 ⇒ `declares ['fun_addr','args_len']` ✓、
+  T6 上游 Call 长度取错字段 ✓。**其中 T3/T6 首注无效 ✓ 并逼出真缺口 ✓**：Liveness 有两张平行表，
+  原 pin 只读 `analyzeInst` ⇒ 注入落在 `categorizeOperand` 时门**绿** ⇒ 扩为多读者后才红（这正是
+  “每条 contract 注水”的收益 ✓）。另有一次**自纠 ✓**：长度词序检查首版收 span 后判 `sorted()` 恒真 ⇒
+  T3 假绿 ⇒ 改为按源码顺序比对**词序**后 T3 才红（检查自身也要被证伪 ✓）。副本注水，真实树零改动 ✓。
+* **水线 ✓**：`zig test` 6/6 + 9/9 ✓；静态门（Zir 25 字段锁步 ✓、术语锚点 77/0 stale ✓）+ reject 49/49
+  **十一门 rc=0** ✓（`walk lockstep OK: tags=222 visit=217 live=222 extra_rows=33 abstain=5` ✓、
+  `air data lockstep OK: … arms=195` ✓）。产品源码零改动 ⇒ 不需重建 stage3、不跑三档矩阵 ✓。
+* **诚实记录 ✗**：① pin 是**声明式**的：链的期望值写死在门里，注入证明的是“门会因漂移而红”，不是“门自动
+  算出正确链”（自动推导需上游 writer 语义，超出工具层 ✓）；② 词元匹配用 `endswith`（`extra.end` 命中
+  `end` 类词可能过宽 ⇒ 现表用完整词且逐条注入验过 ✓）；③ `categorizeOperand` 的 assembly 臂钉为
+  “零读”是**现状声明**（该臂判 `.complex` ✓），若上游改为读表需在 pin 里显式改（有意的人工闸 ✓）；
+  ④ 交接档步 4（CLI JSON golden fixture）仍未做（未排期 ✓）。
