@@ -70,4 +70,8 @@ python3 "$SCRIPT_DIR/tools/check-operand-audit.py" || status=1
 # gate re-derives it and demands agreement with the operand walk as well
 # (work/tools/check-air-data-lockstep.py).
 python3 "$SCRIPT_DIR/tools/check-air-data-lockstep.py" || status=1
+# Operand walk lockstep: our visit()/extra() must read the same members and extra words
+# upstream liveness reads, skips must be empty on both sides, and abstains exactly listed.
+# Faults on any side fail loudly (work/tools/check-walk-lockstep.py).
+python3 "$SCRIPT_DIR/tools/check-walk-lockstep.py" || status=1
 exit $status
