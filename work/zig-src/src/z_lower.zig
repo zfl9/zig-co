@@ -1805,8 +1805,10 @@ fn Walker(comptime SemaPtr: type) type {
             // z_br payload is a pure id (ZLabel alias), no value references.
             .z_br,
             => return .{ .ok = true, .found = false },
-            // br: swap only the operand (block_inst is an index). switch_dispatch takes
-            // the SKIP road.
+            // br: swap only the operand (block_inst is an index). switch_dispatch
+            // shares this member shape but deliberately abstains: it matches no arm,
+            // falls through to else, and declines the function. Covering it here is
+            // a separate case, pinned by the walk gate's abstain set.
             .br => return walker.memberOperands(&datas[@intFromEnum(idx)].br, ctx),
             // pl_op + no Ref extra: the operand member holds only the value reference.
             .cond_br, .@"try", .try_cold,

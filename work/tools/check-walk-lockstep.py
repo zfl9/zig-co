@@ -76,7 +76,7 @@ def extra_structs(text):
 # design; the rest read nothing upstream and are uncovered but harmless. A tag
 # outside this set in the abstain partition is a new tag or a drift: fail.
 ACK_ABSTAIN = {
-    "switch_dispatch": "deliberate decline (reads br.operand; SKIP-road note in visit)",
+    "switch_dispatch": "deliberate decline (reads br.operand; abstain note on the br arm in visit)",
     "wasm_memory_size": "upstream reads nothing; uncovered-safe",
     "work_group_id": "upstream reads nothing; uncovered-safe",
     "work_group_size": "upstream reads nothing; uncovered-safe",
