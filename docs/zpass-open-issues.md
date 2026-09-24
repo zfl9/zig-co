@@ -1177,12 +1177,14 @@ by-ref 消费点先撞上错误类型——所以本修把 3 例从 crash 变为
   （另 7 处 `zMarkerResidue` 是 marker 兜底 ✓、不算 NYI ✓；共享函数名**不得为单点语义改名** ✓）。
 * **四族 ✓**（均属**上游 LLVM 后端**缺口 ✗ 非 z-pass 引入 ✓）：
 
-  | 族 | 处数 | 位置 | 可达性 |
-  |---|---|---|---|
-  | inline asm 约束/重名 | 5 | `airAssembly` ✓ | 命中即 `TODO (LLVM): ...` 编译错误 ✓；用户 asm 可达（**按代码路径，未注水** ✓） |
-  | 饱和浮点 `+|` 类 | 3 | `airAddSat`/`airSubSat`/`airMulSat` ✓ | **已注水证不可达** ✓：Sema 拒 `f64 +| f64`（`invalid operands to binary expression` ✓） |
-  | 向量移位标量 rhs | 5 | `airShlWithOverflow`/`airShlExact`/`airShl`/`airShlSat`/`airShr` ✓ | **已注水证不可达** ✓：Sema 要 `@Vector(4, u3)` 而非 `u3` ✓ |
-  | bitcast 向量↔非 ref 数组 | 2 | `bitCast` 两臂 ✓ | **未证** ✓：需 by-value 数组/向量操作数 ✓，两次注水均被 Sema 拒（`@bitCast must have a known result type` ✓ / `local variable is never mutated` ✓） |
+  * **inline asm 约束/重名（5 处 ✓）**：全在 `airAssembly` ✓ ⇒ 命中即 `TODO (LLVM): ...` 编译错误 ✓；
+    用户 asm 可达（**按代码路径判定，未注水** ✓）。
+  * **饱和浮点 `+|` 类（3 处 ✓）**：`airAddSat`/`airSubSat`/`airMulSat` ✓ ⇒ **已注水证不可达** ✓
+    （Sema 拒 `f64 +| f64`：`invalid operands to binary expression` ✓）。
+  * **向量移位标量 rhs（5 处 ✓）**：`airShlWithOverflow`/`airShlExact`/`airShl`/`airShlSat`/`airShr` ✓
+    ⇒ **已注水证不可达** ✓（Sema 要 `@Vector(4, u3)` 而非 `u3` ✓）。
+  * **bitcast 向量↔非 ref 数组（2 处 ✓）**：`bitCast` 两臂 ✓ ⇒ **未证** ✓（需 by-value 数组/向量操作数 ✓；
+    两次注水均被 Sema 拒：`@bitCast must have a known result type` ✓ / `local variable is never mutated` ✓）。
 
 * **语料水位 ✓**：502 例 Debug 档日志 `grep "TODO (LLVM)"` = **0 命中** ✓ ⇒ 现有语料打不到任何一处 ✓。
 * **处置 ✓**：按 §0 总纲记为**功能面 NYI 排期** ✓（非 §5 语义性拒绝 ✓）⇒ **本轮不动** ✓
