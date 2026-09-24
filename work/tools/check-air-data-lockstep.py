@@ -47,13 +47,13 @@ NARROW_MEMBERS = {"no_op": 0, "un_op": 4, "ty": 4, "repeat": 4}
 MIN_TAGS = 200
 MIN_MAPPED_TAGS = 100
 
-# Lines a prong may span between its tag list and the member it consults.
-ARM_WINDOW = 4
-
 USES_RE = re.compile(r"Uses the `([a-z_0-9]+)` field")
-TAG_LINE_RE = re.compile(r"^ {8}([a-zA-Z_][a-zA-Z_0-9]*)(?: = \d+)?,$")
+TAG_LINE_RE = re.compile(r'^ {8}(@"[^"]+"|[a-zA-Z_][a-zA-Z_0-9]*)(?: = \d+)?,$')
 OVERRIDE_RE = re.compile(r'\.\{\s*\.tag\s*=\s*\.([a-zA-Z_][a-zA-Z_0-9]*)\s*,\s*\.member\s*=\s*"([a-z_0-9]+)"')
-DATAS_MEMBER_RE = re.compile(r"\]\s*\.\s*([a-z_][a-z_0-9]*)")
+TOKEN_RE = re.compile(r'\.(@"[^"]+"|[a-zA-Z_][a-zA-Z_0-9]*)')
+DATAS_MEMBER_RE = re.compile(
+    r"datas\s*\[\s*@intFromEnum\(idx\)\s*\]\s*\.\s*([a-z_][a-z_0-9]*)"
+)
 DOC_TABLE = "const narrow_window_tags"
 CITED_TABLE = "const code_cited_window_tags"
 WINDOW_TABLES_END = "const payload_window"
@@ -67,6 +67,10 @@ def split_tables(text):
     if not (doc_start < cited_start < end):
         sys.exit("FAIL: window tables out of declaration order in z_lower.zig")
     return text[doc_start:cited_start], text[cited_start:end]
+
+
+def normalize_tag(token):
+    return token[2:-1] if token.startswith('@"') else token
 
 
 def parse_tag_docs(text):
@@ -84,7 +88,7 @@ def parse_tag_docs(text):
             continue
         tag_match = TAG_LINE_RE.match(line)
         if tag_match:
-            docs[tag_match.group(1)] = pending[-1] if pending else None
+            docs[normalize_tag(tag_match.group(1))] = pending[-1] if pending else None
             pending = []
     return docs
 
@@ -99,41 +103,94 @@ def parse_overrides(text):
     return overrides
 
 
-def parse_walk_members(text):
-    """Return {tag: member} for the tags whose prong consults an Air.Inst.Data member.
+def strip_noise(line):
+    # Keep quoted tag identifiers as tag tokens, but remove string and comment contents
+    # before counting braces or looking for a switch arm boundary.
+    line = re.sub(r'@"([^"]*)"', r"\1", line)
+    line = re.sub(r'"(?:[^"\\]|\\.)*"', '""', line)
+    line = re.sub(r"'(?:[^'\\]|\\.)*'", "''", line)
+    return line.split("//", 1)[0]
 
-    The dispatch is a switch: a prong lists tag tokens and then consults one member through
-    `&datas[...].<member>`. A prong that consults nothing - a tag with no value operand - leaves its
-    tags out of the result, so their window comes from the documentation alone. The window is short
-    on purpose: a tag of the next prong must not borrow this prong's member.
+
+def brace_end(lines, start):
+    depth = 0
+    opened = False
+    for i in range(start, len(lines)):
+        code = strip_noise(lines[i])
+        depth += code.count("{") - code.count("}")
+        if depth > 0:
+            opened = True
+        if opened and depth == 0:
+            return i
+    sys.exit("FAIL: unbalanced block while parsing the operand walk")
+
+
+def switch_block(lines, fn_marker):
+    start = next(i for i, line in enumerate(lines) if fn_marker in line)
+    switch_line = next(
+        i for i in range(start, len(lines))
+        if re.search(r"\bswitch\b", strip_noise(lines[i]))
+    )
+    opening = next(i for i in range(switch_line, len(lines)) if "{" in strip_noise(lines[i]))
+    return opening, brace_end(lines, opening)
+
+
+def parse_prongs(lines, opening, closing):
+    """Return top-level switch prongs as (tags, arm text, is_else)."""
+    prongs = []
+    pending = []
+    i = opening + 1
+    while i < closing:
+        raw = lines[i]
+        code = strip_noise(raw).strip()
+        if not code:
+            i += 1
+            continue
+        if "=>" not in code:
+            if code.startswith("."):
+                pending.extend(normalize_tag(token) for token in TOKEN_RE.findall(code))
+            else:
+                pending = []
+            i += 1
+            continue
+        head, arm = code.split("=>", 1)
+        head = head.strip()
+        if head.startswith("."):
+            pending.extend(normalize_tag(token) for token in TOKEN_RE.findall(head))
+        is_else = head == "else"
+        arm = arm.strip()
+        if arm.count("{") > arm.count("}"):
+            end = brace_end(lines, i)
+            arm_text = "\n".join(lines[i : end + 1])
+            i = end + 1
+        else:
+            arm_text = raw.strip()
+            i += 1
+        prongs.append((list(pending), arm_text, is_else))
+        pending = []
+    return prongs
+
+
+def parse_walk_members(text):
+    """Return {tag: member} from the brace-matched visit() tag switch.
+
+    Only a real `datas[@intFromEnum(idx)].member` read in the prong itself counts. This keeps
+    comments, the next prong, and nested switches from borrowing a member across a boundary.
     """
     lines = text.splitlines()
+    opening, closing = switch_block(lines, "fn visit(walker: *Self")
     members = {}
-    token_re = re.compile(r"\.([a-zA-Z_][a-zA-Z_0-9]*)")
-    prong_re = re.compile(r"(\.[a-zA-Z_][a-zA-Z_0-9]*\s*,?\s*)+")
-    for i, line in enumerate(lines):
-        stripped = line.strip()
-        if not stripped.startswith("."):
+    for tags, arm, is_else in parse_prongs(lines, opening, closing):
+        if is_else:
             continue
-        head = stripped.split("=>", 1)[0].strip()
-        if prong_re.fullmatch(head) is None:
+        found = DATAS_MEMBER_RE.search(arm)
+        if found is None:
             continue
-        tags = token_re.findall(head)
-        if not tags:
-            continue
-        window = lines[i + 1 : i + 1 + ARM_WINDOW]
-        if "=>" in stripped:
-            window = [stripped.split("=>", 1)[1]] + window
-        member = None
-        for follow in window:
-            found = DATAS_MEMBER_RE.search(follow)
-            if found:
-                member = found.group(1)
-                break
-        if member is None:
-            continue
+        member = found.group(1)
         for tag in tags:
-            members.setdefault(tag, member)
+            if tag in members:
+                sys.exit(f"FAIL: tag {tag} appears in multiple visit prongs")
+            members[tag] = member
     return members
 
 
@@ -152,6 +209,8 @@ def main():
 
     expected = {tag: member for tag, member in docs.items() if member in NARROW_MEMBERS}
     problems = []
+    for tag in sorted(set(arms) - set(docs)):
+        problems.append(f"{tag}: operand walk parsed a key that is not an Air.Inst.Tag")
     for tag, member in expected.items():
         got = overrides.get(tag)
         if got is None:
