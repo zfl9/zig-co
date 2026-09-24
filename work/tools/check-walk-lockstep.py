@@ -36,6 +36,13 @@ Four checks:
       and the relation between them (the word a table starts past, the order
       two runs appear in, the operands both sides must name). A row without a
       pin, or a pin without a row, is a convention nobody checked.
+  body_tag_agreement: the tags that own a child body have to be the same set on
+      three sides: the extra records Air.zig declares a body length for (upstream
+      derived, read through the liveness arms and the helpers they call), the tags
+      the survey registers a body for, and the emitter's container tag list. A
+      container the survey walks but the emitter does not know gets no join label,
+      and one the emitter knows but the survey does not walk is a label for a body
+      that does not exist.
   skip_zero_ref: a skip arm must walk nothing and upstream must read nothing
       for the tag (no operands, no Ref extra). A skip arm is one that calls no
       walker method and returns the constant result that says so; the else arm
@@ -48,7 +55,7 @@ Four checks:
 import sys
 from pathlib import Path
 
-from zig_source_ast_client import SourceAstError, load_files
+from zig_source_ast_client import SourceAstError, fields_for_container, load_files
 
 from air_source_facts import air_struct_fields, air_tag_docs
 from source_expr_facts import Expressions
@@ -64,6 +71,7 @@ MIN_TAGS = 200
 MIN_VISIT_TAGS = 200
 MIN_LIVE_TAGS = 200
 MIN_EXTRA_ROWS = 8
+MIN_BODY_TAGS = 8
 
 # Non-reference extra-struct field types: anything else in a pinned struct is a
 # shape change and must be reviewed, not silently accepted.
@@ -260,6 +268,84 @@ class SourceFile:
             if inside and text.startswith("Air."):
                 names.append(text[len("Air."):])
         return list(dict.fromkeys(names))
+
+
+def records_named(source, span):
+    """Return the extra record names a span names, qualified or not.
+
+    Inside Air.zig a record is written unqualified (`extraData(SwitchBr, ...)`), so a reader
+    that only accepted the qualified form would miss the very records a body arrives in.
+    """
+    names = set(source.struct_names(span))
+    for fact in source.expr.calls_named(span, "extraData"):
+        parts = source.expr.parts(fact)
+        if parts and parts[0][:1].isupper():
+            names.add(parts[0].rsplit(".", 1)[-1])
+    return names
+
+
+def body_reads(source, span, helpers, seen):
+    """Return (reaches a body, body records named) for a span and the helpers it calls.
+
+    Upstream reads a body by recursing into one, so a call to `analyzeBody` is what says the
+    instruction owns a body; the record behind it may be read in the same function or in an
+    Air.zig helper. The two answers have to agree, and a chain that loops stops rather than
+    following it forever.
+    """
+    recurses = bool(source.expr.calls_named(span, "analyzeBody"))
+    named = records_named(source, span)
+    name, _call = helper_call(source, span, helpers)
+    if name is not None and not name.startswith("UNRESOLVED:") and name not in seen:
+        seen.add(name)
+        helper_source, helper_span = helpers[name]
+        sub_recurses, sub_named = body_reads(helper_source, helper_span, helpers, seen)
+        recurses = recurses or sub_recurses
+        named = named | sub_named
+    return recurses, named
+
+
+def body_shapes(air_file):
+    """Return the Air extra records that own a child body, by their length fields.
+
+    The record declares the body itself: a `body_len` word (or a then/else pair) with a
+    trailing list of instruction indexes behind it. So the shape of the record, read from the
+    declaration, is what says a tag owns a body -- no tag list to keep in step by hand.
+    """
+    shapes = set()
+    for container in air_file.record["containers"]:
+        if container["kind"] != "struct":
+            continue
+        names = [field["name"] for field in fields_for_container(air_file.record, container)]
+        if any(name.endswith("body_len") for name in names):
+            shapes.add(container["name"])
+    return shapes
+
+
+def survey_body_tags(lower_file):
+    """Return the tags CfgSurvey.walkBody registers a child body for."""
+    tags = set()
+    for prong_tags, _span, is_else in indexed_prongs(lower_file, "walkBody"):
+        if not is_else:
+            tags.update(prong_tags)
+    return tags
+
+
+def declared_tag_list(source, declaration):
+    """Return the tags of the typed list literal one declaration initializes.
+
+    The literal comes from the facts, and the declaration name is matched exactly up to the
+    literal's first token, so a renamed or reshaped declaration stops this gate instead of
+    silently reading some other list of the same type.
+    """
+    whole_file = {"start": 0, "end": len(source.text)}
+    for fact in source.expr.of_kind(whole_file, "array_literal"):
+        if source.expr.text(fact["base"]) != "Air.Inst.Tag":
+            continue
+        start = fact["span"]["start"]
+        found = source.text.rfind(declaration, 0, start)
+        if found == start - len(declaration):
+            return {norm_tag(part) for part in source.expr.parts(fact)}
+    sys.exit(f"FAIL: no tag list matches the declaration {declaration!r}")
 
 
 def scoped_span(sources, function_name, tag):
@@ -733,6 +819,39 @@ def main():
             if words != ["outputs_len", "inputs_len"]:
                 problems.append(f"{name}: liveness names the lengths {words}, pin says "
                                 "outputs before inputs")
+
+    # body_tag_agreement: the three declarations of "this tag owns a child body" have to be the
+    # same set. Upstream is derived (a record with a body length, reached through the liveness
+    # arm or the helper it calls), so an upstream container nobody walks fails here rather than
+    # at the first program whose body it hides.
+    shapes = body_shapes(air_file)
+    if not shapes:
+        sys.exit("FAIL: no Air record declares a body length, so nothing would be compared")
+    upstream_body = set()
+    for tags, span, is_else in live_prongs:
+        if is_else:
+            continue
+        recurses, named = body_reads(live_file, span, helpers, set())
+        named &= shapes
+        if recurses != bool(named):
+            problems.append(
+                f"{'/'.join(tags)}: upstream {'names' if named else 'recurses without naming'} "
+                f"the body record {sorted(named)}"
+            )
+        if recurses:
+            upstream_body.update(tags)
+    if len(upstream_body) < MIN_BODY_TAGS:
+        sys.exit(f"FAIL: derived {len(upstream_body)} body-owning tags, expected at least "
+                 f"{MIN_BODY_TAGS}")
+    survey_body = survey_body_tags(lower_file)
+    emitter_body = declared_tag_list(lower_file, "const container_tags = ")
+    for name, tags in (("survey", survey_body), ("emitter", emitter_body)):
+        missing = sorted(upstream_body - tags)
+        extra = sorted(tags - upstream_body)
+        if missing:
+            problems.append(f"body tags: {name} is missing {missing} that upstream reads a body for")
+        if extra:
+            problems.append(f"body tags: {name} claims {extra}, which own no body upstream")
 
     if problems:
         print("FAIL: operand walk out of lockstep with liveness:")

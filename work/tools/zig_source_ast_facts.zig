@@ -39,6 +39,8 @@ pub const Kind = enum {
     call,
     /// `.{ .name = value, ... }`
     struct_literal,
+    /// `[_]T{ elem, ... }`, the typed list literal: a tag set, a matrix, a sentinel list.
+    array_literal,
 };
 
 const empty_span = Span{ .start = 0, .end = 0 };
@@ -125,31 +127,76 @@ pub fn build(allocator: std.mem.Allocator, document: *const source_ast.Document)
                 });
             },
             .l_brace => {
-                // A struct literal opens with `.` then `{`; a block or a struct body does not,
-                // so the two are told apart by the token in front of the brace.
+                // A struct literal opens with `.` then `{`; a typed list literal opens with
+                // `[_]T` then `{`; a block or a struct body does neither, so the tokens in
+                // front of the brace tell the three apart.
                 if (token_index == 0) continue;
-                if (tags[token_index - 1] != .period) continue;
                 const close = closingPair(tree, token_index, .l_brace, .r_brace) orelse continue;
-                const designators = try structDesignators(allocator, tree, token_index + 1, close);
-                try facts.append(allocator, .{
-                    .kind = .struct_literal,
-                    .span = .{
-                        .start = tree.tokenStart(token_index - 1),
-                        .end = tree.tokenStart(close) + @as(u32, @intCast(tree.tokenSlice(close).len)),
-                    },
-                    .base = spanOfToken(tree, token_index - 1),
-                    .name = empty_span,
-                    .left = spanOfToken(tree, token_index - 2),
-                    .parts = designators.names,
-                    .values = designators.values,
-                    .is_slice = false,
-                });
+                if (tags[token_index - 1] == .period) {
+                    const designators = try structDesignators(allocator, tree, token_index + 1, close);
+                    try facts.append(allocator, .{
+                        .kind = .struct_literal,
+                        .span = .{
+                            .start = tree.tokenStart(token_index - 1),
+                            .end = tree.tokenStart(close) + @as(u32, @intCast(tree.tokenSlice(close).len)),
+                        },
+                        .base = spanOfToken(tree, token_index - 1),
+                        .name = empty_span,
+                        .left = spanOfToken(tree, token_index - 2),
+                        .parts = designators.names,
+                        .values = designators.values,
+                        .is_slice = false,
+                    });
+                } else if (typedListUnderscore(tree, tags, token_index)) |underscore| {
+                    // `[_]` is three tokens, so the type run starts two past the underscore and
+                    // the literal itself starts one before it. The fact's base is the type run,
+                    // so a consumer can read which list this is without the elements having to
+                    // spell it out.
+                    const type_start = underscore + 2;
+                    try facts.append(allocator, .{
+                        .kind = .array_literal,
+                        .span = .{
+                            .start = tree.tokenStart(underscore - 1),
+                            .end = tree.tokenStart(close) + @as(u32, @intCast(tree.tokenSlice(close).len)),
+                        },
+                        .base = spanOfTokens(tree, type_start, token_index - 1),
+                        .name = spanOfToken(tree, token_index - 1),
+                        .left = spanOfToken(tree, token_index - 2),
+                        .parts = try splitTopLevel(allocator, tree, token_index + 1, close, .comma),
+                        .values = &.{},
+                        .is_slice = false,
+                    });
+                }
             },
             else => {},
         }
     }
 
     return facts;
+}
+
+/// Return the `_` of a `[_]` type prefix when the brace at `brace` opens a typed list literal.
+///
+/// The discriminator is that prefix: a struct body is named (`struct {`), a block is preceded
+/// by a keyword or by a condition's closing bracket, and only a list literal walks back over a
+/// type run to the `_` between two brackets. Reading it this way keeps a struct body from
+/// arriving as a list of its own field types.
+fn typedListUnderscore(tree: *const Ast, tags: []const TokenTag, brace: u32) ?u32 {
+    var token = brace;
+    while (token > 0) {
+        token -= 1;
+        switch (tags[token]) {
+            .identifier => {
+                // `_` lexes as an identifier here, so the prefix is recognized by its text.
+                if (std.mem.eql(u8, tree.tokenSlice(token), "_")) {
+                    return if (token > 0 and tags[token - 1] == .l_bracket) token else null;
+                }
+            },
+            .period, .r_bracket, .r_paren, .asterisk, .question_mark => {},
+            else => return null,
+        }
+    }
+    return null;
 }
 
 fn spanOfToken(tree: *const Ast, token: u32) Span {
@@ -543,4 +590,58 @@ test "struct literal facts carry designators and their values" {
         try testing.expectEqualStrings("false", textOf(source, fact.values[1]));
     }
     try testing.expectEqual(@as(usize, 1), literals);
+}
+
+test "a typed list literal carries its elements and its type" {
+    const source = "const Kind = enum { block, @\"try\", loop_switch_br };\n" ++
+        "pub const Tags = [_]Kind{ .block, .@\"try\", .loop_switch_br };\n";
+
+    var document = try source_ast.Document.init(testing.allocator, source);
+    defer document.deinit();
+
+    var facts = try build(testing.allocator, &document);
+    defer deinit(&facts, testing.allocator);
+
+    var literals: usize = 0;
+    for (facts.items) |fact| {
+        if (fact.kind != .array_literal) continue;
+        literals += 1;
+        try testing.expectEqual(@as(usize, 3), fact.parts.len);
+        try testing.expectEqualStrings("Kind", textOf(source, fact.base));
+        try testing.expectEqualStrings(".block", textOf(source, fact.parts[0]));
+        try testing.expectEqualStrings(".@\"try\"", textOf(source, fact.parts[1]));
+        try testing.expectEqualStrings(".loop_switch_br", textOf(source, fact.parts[2]));
+    }
+    try testing.expectEqual(@as(usize, 1), literals);
+}
+
+test "a struct body is not a list literal" {
+    // The same braces, but named rather than typed: a consumer that read this as a list would
+    // see the field types as elements, so the discriminator has to hold here too.
+    const source =
+        "const Record = struct {" ++
+        "    lhs: u32," ++
+        "    rhs: u32," ++
+        "};\n" ++
+        "const Packed = packed struct(u8) {" ++
+        "    flag: bool," ++
+        "};\n" ++
+        "pub fn main() void {" ++
+        "    const block = if (true) 1 else 2;" ++
+        "    _ = block;" ++
+        "    switch (block) {" ++
+        "        1 => {},\n" ++
+        "        else => {},\n" ++
+        "    }\n" ++
+        "}\n";
+
+    var document = try source_ast.Document.init(testing.allocator, source);
+    defer document.deinit();
+
+    var facts = try build(testing.allocator, &document);
+    defer deinit(&facts, testing.allocator);
+
+    for (facts.items) |fact| {
+        try testing.expect(fact.kind != .array_literal);
+    }
 }

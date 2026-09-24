@@ -77,7 +77,9 @@ def load_files(paths: Iterable[str | Path]) -> dict[str, dict[str, Any]]:
             if not isinstance(record.get(field), list):
                 raise SourceAstError(f"source AST output has no {field} array for {path}")
         for fact in record["token_facts"]:
-            if fact.get("kind") not in ("member", "index", "call", "struct_literal"):
+            if fact.get("kind") not in (
+                "member", "index", "call", "struct_literal", "array_literal"
+            ):
                 raise SourceAstError(f"source AST output has an unknown fact kind for {path}")
             if fact.get("kind") == "struct_literal" and len(fact.get("parts", ())) != len(
                 fact.get("values", ())
