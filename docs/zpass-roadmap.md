@@ -870,3 +870,33 @@ B4 正是这条口径的风险面 ✓。
   故障注入（walk 门同形 ✓，非死能力：I2/I3/I4 均经它证明 ✓）；③ 余下正则（`OVERRIDE_RE` /
   `DATAS_MEMBER_RE` / `MEMBER_READ_RE` / `EXTRA_DATA_RE` ✓）是 policy 读取而非源码结构，留在原地，
   等 expression facts 弧再动 ✓；④ 交接档步 4（CLI JSON golden fixture）未做（未排期 ✓）。
+
+### 17.31 expression facts：两门去正则（2026-09-24 ✓，公司机）
+
+* **动因 ✓**：§17.30 迁完三处后，门里还剩 11 条正则读源码（成员读 ×2、extra 偏移 ×2、skip ×2、helper ×2、
+  operands-empty ×2、extra struct ×1、override 行 ×1）⇒ 交接档步 5 的 expression facts 弧 ✓。**真隐患 ✓**：
+  正则跑在**含注释的原文**上 ⇒ 注释里写一行 `items[payload + 9]` 就会伪造偏移（实测：旧门对同一份副本
+  **红** `walks [0, 9]`，新门**绿** ✓，见 I6）。
+* **形态 ✓**（`zig_source_ast_facts.zig`，9 单测 ✓）：事实只带 span，文本由门侧从源码解析 ✓；四种 kind——
+  `member`（`receiver.name` + receiver run + 左邻 token ✓）、`index`（顶层 `+` 操作数链 + `is_slice` ✓）、
+  `call`（callee + 顶层 `,` 参数 ✓）、`struct_literal`（设计符名 + 赋值 value ✓，值覆盖点名 `.add` /
+  `.@"try"` 两 token 形 ✓）。**走 token 而非字符、也不建第二个 parser ✓**：Ast 已词法化 ⇒ 注释/字符串
+  永不入事实（有单测钉 ✓）。CLI schema 升 2 ✓（client 校验 kind 白名单 + struct 字面量 parts/values
+  等长 ✓）；查询层 `source_expr_facts.py`（span 二分 + 按 kind/receiver/callee 取事实 ✓）。
+* **门侧迁移 ✓**：walk 门**零正则**（成员读按 receiver 集合 ✓、helper 按 callee 名 + `UNRESOLVED` 响亮 ✓、
+  operands-empty 按参数文本 ✓、extra struct 由 `extraData(Air.X,…)` 调用事实 + `=> Air.X` case target
+  合成 ✓、extra 偏移按 `items` 事实的操作数链 ✓（新增“pinned 行读到未描述链”红 ✓）、skip = 无 walker
+  调用事实 + `.{ .ok = true, .found = false }` 字面量事实 ✓、else 弃权同理 ✓）；air 门只余一条
+  `STRING_LITERAL_RE`（解字符串字面量 token，非结构解析 ✓）+ writer 注释按**行计数**对齐行数 ✓。
+* **证据 ✓**：**逐 tag 中间量对拍**（旧门 HEAD 插桩 vs 新门 ✓）——`live` 222/0 差异 ✓、`extra` 38/0 差异 ✓、
+  `visit` 217 tag 中 27 处差异全为 `member: None → 真实成员名` ✓（旧值是 `memberOperands` 正则代理，已被
+  `datas` 集合覆盖 ⇒ **判定零影响**，两门读数逐项相同 ✓）。**九故障逐条指名 ✓**：I6 注释免疫（新绿/旧红 ✓）、
+  I7 偏移漂移 `union_init … walks [2], pins [1]` ✓、I8 skip 字面量缺 `found` ✓、I9 **try_ptr 类成员漂移**
+  `visit reads pl_op, liveness reads ty_pl` ✓、I10 pinned 行读 `items[payload + k]` ✓、I11 struct 字面量
+  值事实退化 ⇒ skip 分类塌 ✓、I12 上游 helper 改名 ⇒ `UNRESOLVED:analyzeInstCondBrV2` ✓、I13 cited 行丢
+  `writer:` ⇒ `8 rows, 7 carry` ✓、I14 override 行缺 `.member` ⇒ `designs ['tag']` ✓；注水全部注在**副本**上，
+  真实树零改动（`git status` 复核 ✓）。`zig test` 6/6 + 9/9 ✓；静态门 + reject 49/49 十一门 rc=0 ✓。
+* **诚实记录 ✗**：① 事实是**词法**层（call 事实对函数签名同样成立 ✓，由门按 span 过滤 ✓），不是表达式树 ✓；
+  ② `visit.member` 由“代理字段”变“真实读”，27 个 tag 的值变但判定不变（已量 ✓）；③ 括号配对/深度计数是
+  事实层里唯一的“小解析”（已由单测覆盖：嵌套、类型空括号、字符串内括号、切片、字面量 ✓）；④ `unreachable`
+  判定仍是**精确等值**文本比较（全等不可被模式骗 ✓，brace 臂自带嵌套 switch 不会误配 ✓）。
