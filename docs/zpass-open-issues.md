@@ -65,6 +65,14 @@
   下钻成立（data 反射穷尽 + extra 已知全解码 + 未知 abstain→decline ✓），审计不必立项 ✓ ⇒ 上条
   B1-full 尾注“成员内审计仍 open”关闭 ✓（dated 行不改，另起行记终态 ✓）。
 
+* **2026-09-25 `3.3.3.3.` 悬空指针结案** ✓（用户 2026-09-25 裁定 ✓）：该串自 `e725c22c`（09-21 交接档）起被三份
+  交接档当“待您一句话”转发，但**全仓无此目标** ✓（`grep -rn "3\.3\.3\.3"` 除交接档外 **0 命中** ✓；
+  `docs/zpass-final.md` §3 Frame 层**只有 §3.1** ✓；`git log -S` 证明**出生即无前身** ✓）⇒ 09-23 交接档
+  “见本台账”的指引本身也是悬空 ✓。它最可能指的**帧版式**问题**早已测完结案** ✓（§3.1 ✓ +
+  `zpass-perf-baseline.md` §2.5 ✓：地板 2.7 B/帧 ✓、自由重排 ≤0.6 B/帧 ≈ −4% ✓、**不予采纳** ✓）
+  ⇒ 按“**无目标悬空指针**”结掉 ✓，**不再往下传** ✓。若日后有人想起它的真意，请新起一行，
+  不要改动本行（dated 行不改 ✓）。
+
 * **按需 spill（帧最小化 / spec 第 4 章“按需提升”）—— 已裁定：功能面清完后开工** ✓（用户 2026-09-17 ✓）。
   * 现状 ✗：实现是“**全部帧化**”（每个 alloc 都占一个帧槽，leaf 也全帧化），与 spec 第 4 章的成本模型
     （栈局部零成本、帧最小化）**明示冲突**；record 见 `docs/review-report.md` 的 FIND-13 ✓。
@@ -1162,6 +1170,26 @@ by-ref 消费点先撞上错误类型——所以本修把 3 例从 crash 变为
   ②扫描仍只看 **8 字节 Data** ✓ ⇒ `air_extra` 里的 ref 仍在护栏之外 ✓（与上一条同一边界 ✓）。
 * **纪律命中 ✗**：本轮在**未提交**状态下用 `git checkout --` 回退注入 ⇒ 把 11 处护栏一并抹掉 ✗
   （指纹掉回 `d2fea655…` ✓）；改正 = 逐字重做同一编辑 + 指纹自证 ✓（→ `054365b3…` ✓）。已记入 `docs/agent-discipline.md` ✓。
+
+### B9 **已登记**（2026-09-25 ✓）：LLVM 后端 15 处真 NYI，语料 0 命中
+
+* **口径 ✓**：`llvm.zig` 共 16 处 `todo(` 调用点 ⇒ 1 处是 `FuncGen::todo` 薄转发 ✓ ⇒ **15 处真 NYI** ✓
+  （另 7 处 `zMarkerResidue` 是 marker 兜底 ✓、不算 NYI ✓；共享函数名**不得为单点语义改名** ✓）。
+* **四族 ✓**（均属**上游 LLVM 后端**缺口 ✗ 非 z-pass 引入 ✓）：
+
+  | 族 | 处数 | 位置 | 可达性 |
+  |---|---|---|---|
+  | inline asm 约束/重名 | 5 | `airAssembly` ✓ | 命中即 `TODO (LLVM): ...` 编译错误 ✓；用户 asm 可达（**按代码路径，未注水** ✓） |
+  | 饱和浮点 `+|` 类 | 3 | `airAddSat`/`airSubSat`/`airMulSat` ✓ | **已注水证不可达** ✓：Sema 拒 `f64 +| f64`（`invalid operands to binary expression` ✓） |
+  | 向量移位标量 rhs | 5 | `airShlWithOverflow`/`airShlExact`/`airShl`/`airShlSat`/`airShr` ✓ | **已注水证不可达** ✓：Sema 要 `@Vector(4, u3)` 而非 `u3` ✓ |
+  | bitcast 向量↔非 ref 数组 | 2 | `bitCast` 两臂 ✓ | **未证** ✓：需 by-value 数组/向量操作数 ✓，两次注水均被 Sema 拒（`@bitCast must have a known result type` ✓ / `local variable is never mutated` ✓） |
+
+* **语料水位 ✓**：502 例 Debug 档日志 `grep "TODO (LLVM)"` = **0 命中** ✓ ⇒ 现有语料打不到任何一处 ✓。
+* **处置 ✓**：按 §0 总纲记为**功能面 NYI 排期** ✓（非 §5 语义性拒绝 ✓）⇒ **本轮不动** ✓
+  （LLVM-only 目标 ✓；实现这些臂属上游工作 ✓）。复查命令 ✓：
+  `grep -n "\.todo(" work/zig-src/src/codegen/llvm.zig` ✓（应得 15 真臂 + 1 转发 ✓）。
+* **注水手法 ✓**（可复现 ✓）：`work/zig-src/build/stage3/bin/zig build-exe <probe> -femit-bin=/dev/null
+  --cache-dir work/tmp/<cache>` ✓（不用手写完整编译命令行 ✓，不用 `/tmp` ✓；探针已删 ✓）。
 
 ## 2. 编译预算与判定（harness 语义）
 
