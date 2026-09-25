@@ -570,6 +570,117 @@ fn actorFieldRef(pt: Zcu.PerThread, actor_ty: Type, field: u32) !Air.Inst.Ref {
     return Air.internedToRef((try pt.enumValueFieldIndex(actor_ty, field)).toIntern());
 }
 
+/// What `emitTerminalSequence` needs from its caller. Both terminal routes (the drive
+/// expansion and the spawn first drive) emit the same native-if shape, so the sequence and
+/// everything that hangs off it -- the terminal hook call and the assertion that nothing
+/// touches the task afterwards -- are written once here instead of once per route.
+const TerminalSeq = struct {
+    /// Block both arms branch to; the caller creates it and puts it in the owner body (the
+    /// only terminal instruction that needs owner-body scope: the `outer_cond` lives in its
+    /// body, so the block itself has to be reachable from the owner).
+    outer_block_idx: Air.Inst.Index,
+    /// The actor-return comparison, already computed by the caller and already placed in the
+    /// owner body, because the `outer_cond` reads it from inside the block.
+    is_yielded_idx: Air.Inst.Index,
+    /// Field pointer to the task's `state` union.
+    state_ptr_idx: Air.Inst.Index,
+    task_ref: Air.Inst.Ref,
+    /// The spawn first drive cannot observe `canceling` set, so it passes false and the
+    /// translation collapses to a plain `.done` store; the drive route passes true.
+    with_canceling: bool,
+};
+
+/// Emit the terminal state sequence: `.yielded` when the actor returned yielded, otherwise
+/// the final state (`.canceled` or `.done` per the `with_canceling` argument).
+///
+/// Nesting travels through the `Air.Block`/`Air.CondBr` body lists, not through instruction
+/// adjacency, so nothing here joins the caller's owner-body list: every instruction below is
+/// reachable as a cond arm or a block body. Adding them to that list would re-root each one
+/// at the owner, duplicating it into a second body and stranding the arms.
+fn emitTerminalSequence(
+    sema: *Sema,
+    pt: Zcu.PerThread,
+    writer: *LowerWriter,
+    tag_ty: Type,
+    seq: TerminalSeq,
+) Zcu.SemaError!void {
+    const gpa = sema.gpa;
+    const yielded_state_idx = try writer.appendSetUnionTag(
+        seq.state_ptr_idx.toRef(),
+        try actorFieldRef(pt, tag_ty, z_state_yielded),
+    );
+    const yield_br_idx = try writer.appendBr(seq.outer_block_idx, .void_value);
+    // Outer done arm: the canceling check nests one block deep, the spawn route stores
+    // `.done` directly.
+    var outer_else: [4]Air.Inst.Index = undefined;
+    var outer_else_len: usize = undefined;
+    if (seq.with_canceling) {
+        // spec section 5.5: @cancel = set-bit + @resume, all state switching inside
+        // @resume - when the actor returns .done check task.canceling: true = driven by a
+        // cancel request (rollback or cooperative finale) -> .canceled; false = natural
+        // completion -> .done. The cancel flag is the task's canceling field, isomorphic
+        // with the flag expandCancelOne reads.
+        const bool_ty = Type.fromInterned(.bool_type);
+        const cancel_ptr_idx = try writer.appendFieldPtr(
+            Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern()),
+            seq.task_ref,
+            z_task_field_canceling,
+        );
+        const is_canceling_idx = try writer.appendLoad(
+            Air.internedToRef(bool_ty.toIntern()),
+            cancel_ptr_idx.toRef(),
+        );
+        const canceled_state_idx = try writer.appendSetUnionTag(
+            seq.state_ptr_idx.toRef(),
+            try actorFieldRef(pt, tag_ty, z_state_canceled),
+        );
+        const done_state_idx = try writer.appendSetUnionTag(
+            seq.state_ptr_idx.toRef(),
+            try actorFieldRef(pt, tag_ty, z_state_done),
+        );
+        // Nested native if: actor done -> (canceling ? canceled : done). Both then/else br
+        // to join.
+        const done_block_idx = try writer.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
+            .ty = .void_type, .payload = 0,
+        } } });
+        const done_then_br_idx = try writer.appendBr(done_block_idx, .void_value);
+        const done_else_br_idx = try writer.appendBr(done_block_idx, .void_value);
+        const done_cond_idx = try writer.appendCondBr(
+            is_canceling_idx.toRef(),
+            &.{ canceled_state_idx, done_then_br_idx },
+            &.{ done_state_idx, done_else_br_idx },
+        );
+        {
+            const done_block_pay = try sema.addExtra(Air.Block{ .body_len = 1 });
+            try sema.air_extra.ensureUnusedCapacity(gpa, 1);
+            sema.air_extra.appendSliceAssumeCapacity(@ptrCast(&[_]Air.Inst.Index{done_cond_idx}));
+            setPayload(sema, done_block_idx, done_block_pay);
+        }
+        outer_else = .{ cancel_ptr_idx, is_canceling_idx, done_block_idx, undefined };
+        outer_else_len = 3;
+    } else {
+        const done_state_idx = try writer.appendSetUnionTag(
+            seq.state_ptr_idx.toRef(),
+            try actorFieldRef(pt, tag_ty, z_state_done),
+        );
+        outer_else = .{ done_state_idx, undefined, undefined, undefined };
+        outer_else_len = 1;
+    }
+    const done_br_idx = try writer.appendBr(seq.outer_block_idx, .void_value);
+    outer_else[outer_else_len] = done_br_idx;
+    const outer_cond_idx = try writer.appendCondBr(
+        seq.is_yielded_idx.toRef(),
+        &.{ yielded_state_idx, yield_br_idx },
+        outer_else[0..outer_else_len + 1],
+    );
+    {
+        const outer_block_pay = try sema.addExtra(Air.Block{ .body_len = 1 });
+        try sema.air_extra.ensureUnusedCapacity(gpa, 1);
+        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(&[_]Air.Inst.Index{outer_cond_idx}));
+        setPayload(sema, seq.outer_block_idx, outer_block_pay);
+    }
+}
+
 // ==== Part 3: frame/task routing (BaseRefs/routeTopInst/seg*) ====
 /// Base interned types/refs the flat emitter derives once at entry (drive/spawn derive
 /// their own - the member set differs). Pure intern-pool values: derive once, then unwrap
@@ -2756,8 +2867,6 @@ fn driveActorInner(
     )).toIntern());
     const resuming_tag = try actorFieldRef(pt, tag_ty, z_state_resuming);
     const yielded_tag = try actorFieldRef(pt, tag_ty, z_state_yielded);
-    const done_tag = try actorFieldRef(pt, tag_ty, z_state_done);
-    const canceled_tag = try actorFieldRef(pt, tag_ty, z_state_canceled);
     const actor_ty = blk: {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
@@ -2933,50 +3042,13 @@ fn driveActorInner(
         .ty = .void_type, .payload = 0,
     } } });
     try synthesized.append(gpa, outer_block_idx);
-    const yielded_state_idx = try writer.appendSetUnionTag(state_ptr_idx.toRef(), yielded_tag);
-    const yield_br_idx = try writer.appendBr(outer_block_idx, .void_value);
-    // Translate the done finale (spec section 5.5: @cancel = set-bit + @resume, all state
-    // switching inside @resume - when the actor returns .done check task.canceling:
-    // true = driven by a cancel request (rollback or cooperative finale) -> .canceled;
-    // false = natural completion -> .done). The cancel flag is the task's canceling field,
-    // isomorphic with the flag expandCancelOne reads.
-    const bool_ty = Type.fromInterned(.bool_type);
-    const cancel_ptr_idx = try writer.appendFieldPtr(
-        Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern()),
-        task_ref,
-        z_task_field_canceling,
-    );
-    const is_canceling_idx = try writer.appendLoad(Air.internedToRef(bool_ty.toIntern()), cancel_ptr_idx.toRef());
-    const canceled_state_idx = try writer.appendSetUnionTag(state_ptr_idx.toRef(), canceled_tag);
-    const done_state_idx = try writer.appendSetUnionTag(state_ptr_idx.toRef(), done_tag);
-    // Nested native if: actor done -> (canceling ? canceled : done). Both then/else br to
-    // join.
-    const done_block_idx = try writer.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
-        .ty = .void_type, .payload = 0,
-    } } });
-    const done_then_br_idx = try writer.appendBr(done_block_idx, .void_value);
-    const done_else_br_idx = try writer.appendBr(done_block_idx, .void_value);
-    const done_cond_idx = try writer.appendCondBr(
-        is_canceling_idx.toRef(), &.{ canceled_state_idx, done_then_br_idx },
-        &.{ done_state_idx, done_else_br_idx },
-    );
-    {
-        const done_block_pay = try sema.addExtra(Air.Block{ .body_len = 1 });
-        try sema.air_extra.ensureUnusedCapacity(gpa, 1);
-        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(&[_]Air.Inst.Index{done_cond_idx}));
-        setPayload(sema, done_block_idx, done_block_pay);
-    }
-    const done_br_idx = try writer.appendBr(outer_block_idx, .void_value);
-    const outer_cond_idx = try writer.appendCondBr(
-        is_yielded_idx.toRef(), &.{ yielded_state_idx, yield_br_idx },
-        &.{ cancel_ptr_idx, is_canceling_idx, done_block_idx, done_br_idx },
-    );
-    {
-        const outer_block_pay = try sema.addExtra(Air.Block{ .body_len = 1 });
-        try sema.air_extra.ensureUnusedCapacity(gpa, 1);
-        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(&[_]Air.Inst.Index{outer_cond_idx}));
-        setPayload(sema, outer_block_idx, outer_block_pay);
-    }
+    try emitTerminalSequence(sema, pt, &writer, decode.tag_ty, .{
+        .outer_block_idx = outer_block_idx,
+        .is_yielded_idx = is_yielded_idx,
+        .state_ptr_idx = state_ptr_idx,
+        .task_ref = task_ref,
+        .with_canceling = true,
+    });
     // Hand drive synthesis products to the caller (exp ownership transfers, never deinit).
     return synthesized;
 }
@@ -3552,8 +3624,6 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     const child_pc_ty = frame_ty.fieldType(z_frame_field_pc, zcu);
     const child_pc_zero = Air.internedToRef((try pt.intValue(child_pc_ty, 0)).toIntern());
     const spawning_tag = try actorFieldRef(pt, tag_ty, z_state_spawning);
-    const yielded_tag = try actorFieldRef(pt, tag_ty, z_state_yielded);
-    const done_tag = try actorFieldRef(pt, tag_ty, z_state_done);
     const actor_ty = blk: {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
@@ -3744,21 +3814,13 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
         .ty = void_ref, .payload = 0,
     } } });
     try state_branch_insts.append(gpa, outer_block_idx);
-    const yielded_state_idx = try writer.appendSetUnionTag(state_ptr_idx.toRef(), yielded_tag);
-    const yield_br_idx = try writer.appendBr(outer_block_idx, .void_value);
-    const done_state_idx = try writer.appendSetUnionTag(state_ptr_idx.toRef(), done_tag);
-    const done_br_idx = try writer.appendBr(outer_block_idx, .void_value);
-    const outer_cond_idx = try writer.appendCondBr(
-        is_yielded_idx.toRef(), &.{ yielded_state_idx, yield_br_idx }, &.{ done_state_idx, done_br_idx },
-    );
-    // cond2 lives only inside the ob2 body (extra exclusive; entering the main body means
-    // walked twice, see section 6.8).
-    {
-        const outer_block_extra = try sema.addExtra(Air.Block{ .body_len = 1 });
-        try sema.air_extra.ensureUnusedCapacity(gpa, 1);
-        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(&[_]Air.Inst.Index{outer_cond_idx}));
-        setPayload(sema, outer_block_idx, outer_block_extra);
-    }
+    try emitTerminalSequence(sema, pt, &writer, tag_ty, .{
+        .outer_block_idx = outer_block_idx,
+        .is_yielded_idx = is_yielded_idx,
+        .state_ptr_idx = state_ptr_idx,
+        .task_ref = task_idx.toRef(),
+        .with_canceling = false,
+    });
     // splice + marker eliminated in place (unused zcall -> dbg no-op; zspawn -> wrap payload
     // which is the task value). cur_body must be re-fetched: synthesis-time addExtra may
     // reallocate extra, dangling decode-time borrowed slices (the v6 case: reading freed
