@@ -81,7 +81,7 @@ pub const ztask_traits = struct {
       而 `self.* = T{ .a = x }` 被上游**刻意排除在 RLS 之外**（`AstGen.zig` 注释原文
       `Typed inits do not use RLS for language simplicity`）⇒ 先聚合成一个临时值再拷进去，**多一次整块拷贝**。
       逐字段写 `self.a = x` 同样零拷贝。注意这不是优化器的作为：两种写法生成的 AIR 与优化级别无关，
-      Debug 与 ReleaseSmall 一样。
+      Debug 与 ReleaseSmall 一样。完整源码考据见 `docs/discussions/2026-09-25-result-location-semantics.md`。
 * `@spawn` 的目标**必须**是 `z_fn` ✓，实参必须是**元组** ✓，返回类型必须与 `Result` 一致 ✓
   （不符 ⇒ 编译错 ✓，见 `tests-reject/rej-spawn-{not-zfn,args-not-tuple,restype-mismatch}.zig` ✓）；
   参数个数不是 3/4 ⇒ `@spawn expects 3 or 4 arguments` ✓（`tests-reject/rej-spawn-arity.zig` ✓）。
