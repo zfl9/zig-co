@@ -1098,3 +1098,31 @@ B4 正是这条口径的风险面 ✓。
   （`tests/spawn-userdata-init-runtime-args.zig` 实测钉住 ✓）；④ `init` 里 panic = 启动期直接终止，
   **不走 cancel/drain** ✓；⑤ init 是**普通函数** ⇒ `@task()`/`@yield()` 在其中不可用 ✓；
   ⑥ 本轮**未改** `Air.Inst.Data` ✓，ZSpawn 的 extra 布局由 `air-data-lockstep` 门照看 ✓。
+
+### 17.38 终局钩子 `on_finish`：规格已定，实现待排（2026-09-25）
+
+* **规格落点**：`docs/zpass-final.md` §5.1「终态通知契约」（判据级，本段只记实现方案与源码承重）。
+* **实现清单**（按依赖顺序）：
+  1. **抽共享终局 helper**（如 `emitTerminalSequence(task, state, actor_ret, with_canceling)`）：现状是
+     **两份独立发射** —— `driveActorInner`（`@resume` + `@cancel` 共用，**带** `canceling` 三岔）与
+     `expandSpawnOne`（首次驱动，**不带**，该路径上 `canceling` 恒 false ⇒ 不为此特化）。
+     ⚠️ 曾误以为二者已汇聚（grep 到 `driveActorInner` 有两个调用点就下了结论，未核实 spawn 侧）⇒
+     教训：**入口覆盖类断言必须逐入口 grep 实际调用**，不能靠推断。helper 抽好后，
+     **钩子与“钩子后无 task 访问”自检各只实现一次**（禁止复制两份）。
+  2. **Sema**：`ztask_traits.on_finish` 签名校验（第二参 `*@Task()`、返回 `void`、非泛型、无 `comptime`
+     形参、禁 `@yield`/`@spawn`/`@resume`）。
+  3. **Air**：`ZSpawn` 载荷加 `on_finish_fn`（沿用现有 trailing ref 模式，`air-data-lockstep` 门会照看）。
+  4. **pass 发射**：`call on_finish(&userdata, &task)` —— 实参组装沿用 `appendCall`（通用，非钩子专用）。
+  5. **pass 自检**：钩子 call 之后不得有任何指向该 task 的 `field_ptr`/`load`/`store`，违反**响亮拒降**
+     （与 `assertPrologueSeeded` 同款）。理由：userdata 引用计数下任何 free 点都可能是 ref→0 触发点。
+  6. **零尺寸放开连带**（与 `init` 同批）：删 Sema 的 `abiSizeSema == 0` 禁令；去掉 pass 里
+     `if (userdata_size > 0)` 对钩子 call 的旁路（**零尺寸也必须发射**，否则用户声明了钩子却静默不跑）；
+     删 `tests-reject/rej-spawn-init-zero-sized.zig`（钉的是已作废规格）；补零尺寸正例。
+  7. **同链任务**：`frame_off` → `alloc_align` 改型（头零字节代价，偏移使用处派生）+ `Task.free(allocator)`
+     库函数（终态 `std.debug.assert`）。
+* **钩子是最后一个动作的源码依据**（判据只写"框架不再访问"，依据记于此）：终局序列以 `outer_block`
+  收尾；`expandResumeOne` 把 `driveActorInner` 产物整体 `spliceAtLoc` 到 marker 处后即 `return`
+  ⇒ 钩子之后无任何合成指令；`@cancel` 的 gate 读 `canceling` 发生在 drive **之前**。
+* **诚实记录**：① 释放内存**允许**但责任在驱动者（钩子后不得再读；`@spawn` 首驱即终态时那个返回值
+  同样不可用）⇒ spec 写契约、此处记取舍来源（无引用计数，UAF 只可能来自用户侧读）；
+  ② 零尺寸放开会**增加**一条必然发射的 call（此前零尺寸整段跳过）——换取 `less is more`，代价已知。

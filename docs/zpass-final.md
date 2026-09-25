@@ -115,10 +115,9 @@ pub const ztask_traits = struct {
     canceling: bool,                // 隐藏位（用户不可直写）
 };
 ```
-- **三种“顺序”不得混淆**：① **逻辑索引** `z_task_field_*`（`z_lower.zig` 常量 0..5）**等于声明顺序**，
-  `TaskHead.resolve` 按**名**解析并校验索引与类型 ⇒ 重排/改名在降层时大声失败；② **物理布局**由 Zig
-  自动布局自由决定（**索引 ≠ 内存偏移**），pass 一律 `field_ptr` 取址、从不硬编码偏移；③ `state` 内
-  变体索引（0..4）是 `union(enum)` 的 tag 顺序，与字段索引是两套常量
+- **三种“顺序”不得混淆**：① **逻辑索引**（pass 内部按**名**解析并校验索引与类型 ⇒ 重排/改名在降层时
+  大声失败）**等于声明顺序**；② **物理布局**由 Zig 自动布局自由决定（**索引 ≠ 内存偏移**）⇒ 用户不得
+  假设任何字段偏移；③ `state` 内变体索引是 `union(enum)` 的 tag 顺序，与字段索引是两套常量
 - **字段对照表**（索引/类型/写者；物理偏移见上条 ②）：
 
   | 逻辑索引 | 字段 | 类型 | 写者 | 驱动侧读点 |
@@ -231,8 +230,7 @@ Frame(f) = {
 #### 5.1 @spawn(alloc, f, args[, init_args]) —— 立即执行
 1. Sema 检查：f 是 z_fn 且返回 == Result；root `ztask_traits` 若声明 `init` / `on_finish`，其签名必须是
    `fn (*@This(), ...) void` / `fn (*@This(), *@Task()) void`（非泛型、无 `comptime` 形参），
-   否则编译错。**零尺寸 userdata 不限制**（`less is more`：钩子只需一个指针，不需有数据可写；
-   用户清楚自己在做什么）—— 由此 pass 必须对零尺寸也发射钩子 call（无 `if (userdata_size > 0)` 旁路）
+   否则编译错。**零尺寸 userdata 不限制**（`less is more`：钩子只需一个指针，不需有数据可写）
 2. `alloc(u8, alignForward(@sizeOf(@Task()), A) + frame_size(f))` ← **size 与对齐均占位，pass 回写**（`A` 的口径见上文）
 3. 初始化 @Task() 头（canceling=false、state=.spawning、entry=callee 擦除地址、
    alloc_align=`A`、alloc_size=`alignForward(@sizeOf(@Task()), A) + frame_size(f)`）+ Frame.pc = 0
@@ -261,55 +259,39 @@ Frame(f) = {
   ⇒ **不需要**另加 `terminating` 标志（省一个头字段 + 一处 pass 写入）
 - **异常一致**：若反过来（先调钩子后写 tag），钩子 panic 会让 task 永远停在 `.yielded`——
   外部看到“挂起中但钩子已开跑”的自相矛盾状态；先写 tag 则无论钩子如何收场，状态已提交
-- **钩子签名与可见性**：`on_finish(self: *@This(), task: *@Task()) void` —— **第二个参数是必需的**，
-  不是便利项：钩子是普通函数（`@task()` 在其中不可用）⇒ 参数是它访问 task 的唯一途径；用户亦可
-  `@fieldParentPtr("userdata", self)` 自行回推，但那是绕过设计且依赖“userdata 是 field 0”的布局假设。
-  `*@Task()` 作类型合法（Sema 的 `zirZTaskTy` 明确 “admitted at comptime/type bits ... for driver-side
-  annotations”）。钩子内经 `task` 直读终态与结果：`.done` 的 payload 此时已由 callee 写好 ⇒
-  `switch (task.state)` 即可区分 `.done`（带 `Result`）与 `.canceled`（此时 `canceling` 亦为真）。
-  **语义依据**：终局通知钩子理应能读到该 task 的最终产出，否则钩子意义大减。
-- **命名分工（已裁决）**：`init` **不改名** —— 它承担的是**初始化/构造**语义（自引用构造的唯一通道），
-  与 `on_xxx` 系列的**可选通知钩子**有根本区别；故钩子家族统一 `on_` 前缀，构造钩子不入会。
-  两个钩子的形态（已裁决）：`init(self: *@This(), ...)` 参数由用户自定（可 0 个）、
-  `on_finish(self: *@This(), task: *@Task())` 第二参固定为 task 指针；**两者均返回 `void`**
-  （生命周期钩子不产出值），**均允许在零尺寸 userdata 上声明**（`less is more`），
-  **均为普通函数**（禁 `@yield`/`@spawn`/`@resume`），**panic = 进程终止**（此时终态 tag 已提交 ⇒
-  task 状态自洽，不会卡在中间态）。Sema 对二者一律严格校验：非泛型、无 `comptime` 形参、返回 `void`、
-  形参类型精确匹配（`init` 形参由声明决定；`on_finish` 第二参必须 `*@Task()`）
-- **钩子是 drive 合成的最后一个动作（源码承重）**：终态 tag 写入后、产物末尾发射钩子；此后框架**不再触碰
-  该 task 的任何内存**。依据：终局序列以 `outer_block` 收尾（`z_lower.zig` drive 合成），
-  `expandResumeOne` 把 `driveActorInner` 的产物整体 `spliceAtLoc` 到 marker 处后即 `return`
-  ⇒ 钩子后面没有任何合成指令；`@cancel` 的 gate 读 `canceling` 发生在 drive **之前**，不受影响。
-  （与 §5.1 的 init 顺序同构：**内部先完成、最后才碰用户代码**。）
-- **终态路径穷举与框架义务（验收标准）**：
-  - **两条终局序列、共用一份实现**（对齐 C++：单一 `resume`，`start`/`cancel` 都走它）：
-    `driveActorInner`（`@resume` + `@cancel` 共用，**带** `canceling` 三岔）与 `expandSpawnOne`
-    （首次驱动，**不带**——该路径上 `canceling` 恒为 false，保留判断零成本、零损失，故不为此特化）。
-    ⇒ 实现第一步**抽出共享内部 helper**（如 `emitTerminalSequence`），两条序列均由它发射；
-    `on_finish` 钩子与“钩子后无 task 访问”自检**各只实现一次**（重点：不得复制两份）。
-  - **`z_call` 回卷不产生 task 终态**（task 终态只在 root actor 结束时发生）；cancel unwind 亦无特殊：
-    对驱动者而言它就是一个返回 `.done` 的常规调用结果，终局翻译为 `.canceled`。
-  - **发射形态**：`set_tag(.done|.canceled)` → 两臂汇合 → `call on_finish(&userdata, &task)` → `br`
-    （其后再无字段访问）。
-  - **pass 自检（框架义务，与 `assertPrologueSeeded` 同款）**：钩子 call 之后**不得有任何指向该 task
-    的 `field_ptr` / `load` / `store`**，违反即**响亮拒降**。理由：采用 userdata 引用计数时，
-    **任何一个 free 点都可能是 ref→0 的触发点**⇒ 钩子之后的任何访问都是 UAF，容不得半分。
-  - **驱动者义务（配套）**：钩子（含经任何途径）释放内存后不得再读该 task，见下条。
+- **签名与可见性**：`on_finish(self: *@This(), task: *@Task()) void` —— 第二参**必需**（钩子是普通
+  函数，`@task()` 在其中不可用 ⇒ 参数是其访问 task 的唯一途径）；钩子内经 `task` 直读终态与结果：
+  `switch (task.state)` 即可区分 `.done`（带 `Result`）与 `.canceled`。**语义依据**：终局通知钩子
+  理应能读到该 task 的最终产出，否则钩子意义大减。
+- **两个钩子的形态**：`init(self: *@This(), ...)` 参数自定（可 0 个）；`on_finish` 第二参固定 task
+  指针；**两者均返回 `void`**、**均允许在零尺寸 userdata 上声明**（`less is more`）、
+  **均为普通函数**（禁 `@yield`/`@spawn`/`@resume`）、**panic = 进程终止**。
+  Sema 严格校验：非泛型、无 `comptime` 形参、返回 `void`、形参类型精确匹配。
+- **命名分工（已裁决）**：`init` **不改名** —— 它承担**构造**语义（自引用构造的唯一通道），
+  与 `on_xxx` 系列的**可选通知钩子**有根本区别；钩子家族统一 `on_` 前缀，构造钩子不入会。
+- **覆盖**：**一切进入终态的路径都调用钩子** —— `@spawn` 首次驱动、`@resume`、`@cancel`，
+  以及取消回卷（它对驱动者就是一个返回 `.done` 的常规结果，终局翻译为 `.canceled`）；
+  `z_call` 子帧回卷**不产生** task 终态（终态只在 root actor 结束时发生）。此为**框架义务**，
+  须有实现期自检覆盖（机制属实现细节，见 roadmap）。
+- **释放内存：允许，责任在驱动者**（已裁决）：钩子内（含经任何途径）释放内存后，**驱动者不得再读
+  该 task** —— 含 `@spawn` 首次驱动即终态时那个返回值（`!*@Task()` 契约不变，该返回值在此情况下
+  不可用，此为同一条规则而非特例）。框架侧无 UAF（钩子是最后一个动作）。
+- **框架不得在钩子后访问 task（实现义务）**：钩子 call 之后不得有任何指向该 task 的字段访问，
+  违反即**响亮拒降**。
+    理由：采用 userdata 引用计数时，**任何一个 free 点都可能是 ref→0 的触发点**⇒ 钩子之后的任何
+    访问都是 UAF，容不得半分。
 - **释放内存：允许，责任在驱动者（已裁决）**：钩子内调用 `task.free(allocator)` **合法**——框架侧无 UAF
   （钩子是最后一个动作）；但**驱动者自行承担义务**：钩子释放后**不得再读该 task**。
   - 含 **`@spawn` 首次驱动即终态**的实例：钩子释放后，`@spawn` 表达式仍会返回该 task 指针
     （`!*@Task()` 契约不变）⇒ 该返回值在这种情况下不可用。此为**同一条规则**的实例，不另设特例。
-  - **推荐模式：userdata 自建引用计数（对译 C++ `z_Task`）**（Zig 无析构函数，C++ 的 `z_Ref` 无法直接移植；
-    框架不内建任何 refcount 字段）——用户声明 `refs: u32 = 2`（**对位 C++ `z_Task::ref_count = 2`**：
-    一份给**执行流**、一份给**创建者**；若声明 `on_finish`，它就是**执行流那份的释放点**——它由框架保证在
-    终态调用，而执行流恰恰在那一刻结束）：
-    - `on_finish` 内 `if (self.refs.fetchSub(1, .release) == 1) task.free(alloc);`
-    - 用户句柄释放时 `if (refs.fetchSub(1, .release) == 1) task.free(alloc);`；共享则各自 `fetchAdd`
-    - **fire-and-forget 库函数**（用户态封装，无需框架支持）：`launch(alloc, f, args, init_args)` =
-      spawn 后**立即**减掉创建者那份 ⇒ 终态时 `on_finish` 减到 0 自动 free（对位 C++ `z_launch`）
-    - **前提**：采用该模式就**必须声明 `on_finish`**（否则执行流那份无人释放，计数恒差 1）
-    - 限制（诚实记录）：① 框架不校验计数，“终态后再 `@resume`”仍属 UB（C++ `z_Ref` 同样保不住它）；
-      ② 归零方需自持 `allocator`（用 arena 时把 arena 指针一并存进 userdata）
+  - **推荐模式：userdata 自建引用计数**（对译 C++ `z_Task::ref_count = 2`；Zig 无析构函数，
+    `z_Ref` 无法直接移植，故框架不内建任何 refcount 字段）——用户声明 `refs: u32 = 2`
+    （一份给**执行流**、一份给**创建者**）；`on_finish` 释放执行流那份（框架保证在终态调用它，
+    而执行流恰在那一刻结束）；用户各自释放持有的一份；共享则各自 `fetchAdd`。
+    **fire-and-forget 由用户态 `launch` 封装**（spawn 后立即减创建者那份 ⇒ 终态时自动归零，对位 `z_launch`）。
+    **前提**：采用该模式必须声明 `on_finish`（否则执行流那份无人释放，计数恒差 1）。
+    限制（诚实记录）：① 框架不校验计数，“终态后再 `@resume`”仍属 UB（C++ `z_Ref` 同样保不住它）；
+    ② 归零方需自持 `allocator`（用 arena 时把 arena 指针一并存进 userdata）
 
 #### 5.2 z_call 展开（compositor 内；重驱语义＝§5.4.2 下潜的机械实现）
 1. 子帧（children.c{k}）pc 重置 = 0（= callee 的 &base 偏移，整数零，无地址命名问题；
