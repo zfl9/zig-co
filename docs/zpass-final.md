@@ -98,9 +98,13 @@ pub const ztask_traits = struct {
 ```zig
 @Task() = struct {
     userdata: ztask_traits or struct{},   // 可插拔 TCB（内联；用户读 @task().userdata）
-                                          // spawn 时以该类型的默认字段值初始化（≡ `UserData{}`；
-                                          // 某字段无默认值 ⇒ spawn 处编译错；零尺寸/`void` ⇒ 不写）
-    canceling: bool,                // 隐藏位（用户不可直写）
+                                          // 无 init ⇒ 以该类型的默认字段值初始化（≡ `UserData{}`；
+                                          // 某字段无默认值 ⇒ spawn 处编译错；零尺寸/`void` ⇒ 不写）；
+                                          // 有 init ⇒ 钩子就地构造（见 §5.1 第 4 步）
+    entry: *const fn (*anyopaque, *anyopaque, ?*anyopaque) ActorRet, // 保留（§3 决策，见 §2 补丁）
+    alloc_align: u32,  // 保留（**分配对齐** = max(@alignOf(@Task()), frame_align(f))：@spawn 写入；
+                       // free 需逐位相同的对齐（见下方“分配与释放契约”），帧偏移则由它派生）
+    alloc_size: u32,   // 保留（整块分配长度：Allocator.free 收 slice，必须知道长度）
     state: union(enum) {
         spawning,                   // 首驱中（瞬态，无 payload；唯一写者 = spawn 头）
         yielded,                    // 挂起（驱动侧可见）
@@ -108,20 +112,34 @@ pub const ztask_traits = struct {
         done: Result,           // 终态，payload = root 结果
         canceled,                   // 终态（done/canceled 互斥）
     },
-    entry: *const fn (*anyopaque, *anyopaque, ?*anyopaque) ActorRet, // 保留（§3 决策，见 §2 补丁）
-    frame_off: u32,    // 保留（帧起始偏移：仅 @spawn 写入、drive 侧读取）
-    alloc_size: u32,   // 保留（整块分配长度：Allocator.free 收 slice，必须知道长度）  // 保留（帧起始偏移：仅 @spawn 写入、drive 侧读取；见下方“帧对齐”条）
+    canceling: bool,                // 隐藏位（用户不可直写）
 };
 ```
+- **三种“顺序”不得混淆**：① **逻辑索引** `z_task_field_*`（`z_lower.zig` 常量 0..5）**等于声明顺序**，
+  `TaskHead.resolve` 按**名**解析并校验索引与类型 ⇒ 重排/改名在降层时大声失败；② **物理布局**由 Zig
+  自动布局自由决定（**索引 ≠ 内存偏移**），pass 一律 `field_ptr` 取址、从不硬编码偏移；③ `state` 内
+  变体索引（0..4）是 `union(enum)` 的 tag 顺序，与字段索引是两套常量
+
 - **唯一形态**：只有 `*@Task()`（擦除），无值类型、无 @Task(T)/@Task(f) 变体
-- root frame 内存**尾随 @Task() 之后**，起始偏移按帧对齐向上取整（`@spawn` 分配总 size =
-  `frame_off(f) + frame_size(f)`，其中 `frame_off(f) = alignUp(@sizeOf(@Task()), frame_align(f))`）
-- **帧对齐不变式**（两个条件必须同时成立，缺一即错位）：① 分配基址对齐 `max(alignOf(@Task()), frame_align(f))`；
-  ② 帧偏移是 `frame_align(f)` 的整数倍 ⇒ 帧首地址天然对齐 ⇒ 帧内槽位（按类型布局排布）随之对齐，
-  用户对帧内局部量取址拿到的指针不再过声称
-- `frame_off` 为何必须是**字段**而非 drive 侧现算：`@resume`/`@cancel` 只持有 `*@Task()`，而 `@Task()` 类型按
-  **actor 签名**参数化 ⇒ 同签名的不同 actor **共用类型、但不共用帧**（帧对齐也可能不同）⇒ 偏移在 drive 侧
-  无法推导（取固定上界既不健全又需新增语言限制）；`@spawn` 是唯一知道帧类型的地方 ⇒ 故一次写入、按值读取
+- root frame 内存**尾随 @Task() 之后**，起始偏移按分配对齐向上取整，记 `S = @sizeOf(@Task())`、
+  `A = alloc_align = max(@alignOf(@Task()), frame_align(f))` ⇒
+  **帧起始偏移 = `alignForward(S, A)`**（`@spawn` 分配总 size = `alignForward(S, A) + frame_size(f)`）
+- **帧对齐不变式**（两个条件必须同时成立，缺一即错位）：① 分配基址对齐 `A`；
+  ② 帧偏移 = `alignForward(S, A)`，是 `A` 的整数倍（因 `S` 已是 `@alignOf(@Task())` 的倍数，而它整除 `A`）
+  ⇒ 帧首地址天然对齐 ⇒ 帧内槽位（按类型布局排布）随之对齐，用户对帧内局部量取址拿到的指针不再过声称
+- **头存 `alloc_align` 而非帧偏移**（改型判据）：偏移是 `A` 与**编译期常量** `S` 的纯函数 ⇒ **可派生**，
+  不占头空间；`A` 不可派生（同签名的不同 actor **共用 `@Task()` 类型、但不共用帧对齐** ⇒ 逐 task 不同）
+  ⇒ 头存不可派生的原始事实 `A`，派生的偏移在使用处现算。**恒等式**：pass 原式
+  `alignForward(S, frame_align(f))` 与现式 `alignForward(S, A)` **恒等**——若 `frame_align > alignOf(@Task())`
+  则 `A = frame_align`，两式字面相同；若 `frame_align ≤ alignOf(@Task())` 则 `S` 同时被两者整除
+  （均为 2 的幂），两式都等于 `S`。⇒ 实现须统一用 `A` 计算（消除“二者恰好相等”的隐式依赖）。
+- **成本**（已审议）：每次 drive 额外 2 条 ALU（`add` + `and`；`S` 常量折叠掉），load 条数不变
+  （改前 load `frame_off`、改后 load `alloc_align`，均一条 u32 load）；`A` 是运行时值 ⇒ **LLVM 不可折叠**
+  （drive 侧是独立合成体，不知该 task 来自哪个 `@spawn` 站点）⇒ ReleaseSmall 下同样存在，
+  但相对一次 drive 的全部工作属噪声级（OoO 下与相邻指令并行）。**取舍**：省 4 B 常驻内存 > 2 条瞬时 ALU；
+  **附带消除** `frame_off ≤ u32` 约束（不再存它），`alloc_size: u32` 的长度上限仍在
+- **用户可见性**：`alloc_align` 是头保留字段（用户禁写）；`tests/spawn-align-request.zig` 改读它并现算偏移
+  （该测试钉的正是帧对齐不变式，改造后继续有效）；须另立测试钉上述恒等式
 - 用户可见字段：`t.state`（switch 探测）；`t.meta`（TCB 字段）；`t.canceling` 只读可见性待定
 - `entry`：actor 入口（擦除签名），仅 `@spawn` 写入、pass 侧 drive 读取，用户禁写（§2 决策；
   Sema 合成＋spawn store＋drive load＋写门，待实施；实施前本行是前瞻声明）
@@ -175,7 +193,7 @@ Frame(f) = {
 
 **帧版式不变量**：`pc` 恒为 field 0（派发与单测依赖）；其后按 `params → locals → spills → child` **组秩递增**
 （`FrameLayout.audit` 断言：存在组按秩单调、非空、缺席组起点未设）；每个槽按**自身自然对齐**声明；
-`pc` 位宽自适应（按站点数取 u8/u16/u32）；帧起始偏移 = `frame_off(f)`、对齐 = `frame_align(f)`。
+`pc` 位宽自适应（按站点数取 u8/u16/u32）；帧起始偏移 = `alignForward(@sizeOf(@Task()), alloc_align)`、对齐 = `frame_align(f)`。
 
 **成本上界（实测，2026-09-22）**：全量 497 例 / 895 帧 ⇒ 均帧 **15.2 B**（组和 11.9 + padding 3.3）；
 按每帧自身对齐算 padding **地板 = 2.7 B/帧** ⇒ **自由重排最多再省 0.6 B/帧（≈ 均帧 4%）**，
@@ -199,9 +217,10 @@ Frame(f) = {
 #### 5.1 @spawn(alloc, f, args[, init_args]) —— 立即执行
 1. Sema 检查：f 是 z_fn 且返回 == Result；root `ztask_traits` 若声明 `init`，其签名必须是
    `fn (*@This(), ...) void`（非泛型、无 `comptime` 形参、userdata 非零尺寸），否则编译错
-2. `alloc(u8, frame_off(f) + frame_size(f))` ← **size 占位，pass 回写**（对齐同样占位，口径见上文“帧对齐不变式”）
+2. `alloc(u8, alignForward(@sizeOf(@Task()), A) + frame_size(f))` ← **size 与对齐均占位，pass 回写**（`A` 的口径见上文）
 3. 初始化 @Task() 头（canceling=false、state=.spawning、entry=callee 擦除地址、
-   frame_off=`alignUp(@sizeOf(@Task()), frame_align(f))`）+ Frame.pc = 0（= &base 首 label，整数零，caller 直接写）
+   alloc_align=`A`、alloc_size=`alignForward(@sizeOf(@Task()), A) + frame_size(f)`）+ Frame.pc = 0
+   （= &base 首 label，整数零，caller 直接写）
 4. **构造 userdata 字段**（两分岔，由 traits 声明决定）：
    - 无 `init` ⇒ 取 traits 类型的**默认字段值**（等价 `UserData{}`；某字段无默认值则编译错）✓
      —— 此时 `@spawn` **不接第 4 参** ✓
@@ -257,7 +276,7 @@ Frame(f) = {
 
 #### 5.5 @cancel(t, arg)
 1. `t.meta.canceling = true`（若已 true → 幂等直接返回）
-2. 同 @resume 路径（store .resuming + 经 entry 调 actor 下潜；帧地址同样读 `t.frame_off`）
+2. 同 @resume 路径（store .resuming + 经 entry 调 actor 下潜；帧地址同样由 `t.alloc_align` 派生）
 3. **取消是协作式，leaf 两种感知方式**：
    - **`@task() -> *@Task()`**（内置 fn，拿当前 task 指针）→ 检查 `task.canceling` 状态
    - **resume_arg 携带取消信号**（用户框架约定：cancel 时传的 arg 就是强取消信号）——
@@ -584,9 +603,10 @@ spill 拷的是地址，地址指向的栈内存在 suspend 点后失效——"�
 ### 5.2 窄拒绝清单（用户决策 2026-09-05；其余一律不得拒）
 
 defer/errdefer 体内 suspend、comptime 内标记、递归。
-（2026-09-20 追加，用户决策）**任务头保留字段的写**：`@Task()` 的 `entry` / `frame_off` / `alloc_size` /
+（2026-09-20 追加，用户决策）**任务头保留字段的写**：`@Task()` 的 `entry` / `alloc_align` / `alloc_size` /
 `state`（含 `state.done = x` 这类穿透）/ `canceling` 在用户代码里**禁写**，**读**全部合法；
-`userdata` 是唯一可写字段。这五个分别是 drive 层的调用目标、帧指针来源、释放长度、驱动协议状态与取消位
+`userdata` 是唯一可写字段。这五个分别是 drive 层的调用目标、分配对齐（释放需逐位相同；帧偏移由它派生）、
+释放长度、驱动协议状态与取消位
 ——用户写会破坏驱动或内存安全，而后两者由 pass 在 lowering 期量得，用户不可能给出正确值。
 守卫覆盖前端能看见的直接 store 形态（含整头 `t.* = v`）；经无关指针类型逃逸的别名（`const p = &t.canceling; p.* = true`）
 与字节级写入（如 `@memset`）**不在覆盖范围**——文档如实声明边界，不假装字段安全。
