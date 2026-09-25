@@ -229,8 +229,10 @@ Frame(f) = {
 ### 5. 生命周期闭环
 
 #### 5.1 @spawn(alloc, f, args[, init_args]) —— 立即执行
-1. Sema 检查：f 是 z_fn 且返回 == Result；root `ztask_traits` 若声明 `init`，其签名必须是
-   `fn (*@This(), ...) void`（非泛型、无 `comptime` 形参、userdata 非零尺寸），否则编译错
+1. Sema 检查：f 是 z_fn 且返回 == Result；root `ztask_traits` 若声明 `init` / `on_finish`，其签名必须是
+   `fn (*@This(), ...) void` / `fn (*@This(), *@Task()) void`（非泛型、无 `comptime` 形参），
+   否则编译错。**零尺寸 userdata 不限制**（`less is more`：钩子只需一个指针，不需有数据可写；
+   用户清楚自己在做什么）—— 由此 pass 必须对零尺寸也发射钩子 call（无 `if (userdata_size > 0)` 旁路）
 2. `alloc(u8, alignForward(@sizeOf(@Task()), A) + frame_size(f))` ← **size 与对齐均占位，pass 回写**（`A` 的口径见上文）
 3. 初始化 @Task() 头（canceling=false、state=.spawning、entry=callee 擦除地址、
    alloc_align=`A`、alloc_size=`alignForward(@sizeOf(@Task()), A) + frame_size(f)`）+ Frame.pc = 0
@@ -268,6 +270,12 @@ Frame(f) = {
   **语义依据**：终局通知钩子理应能读到该 task 的最终产出，否则钩子意义大减。
 - **命名分工（已裁决）**：`init` **不改名** —— 它承担的是**初始化/构造**语义（自引用构造的唯一通道），
   与 `on_xxx` 系列的**可选通知钩子**有根本区别；故钩子家族统一 `on_` 前缀，构造钩子不入会。
+  两个钩子的形态（已裁决）：`init(self: *@This(), ...)` 参数由用户自定（可 0 个）、
+  `on_finish(self: *@This(), task: *@Task())` 第二参固定为 task 指针；**两者均返回 `void`**
+  （生命周期钩子不产出值），**均允许在零尺寸 userdata 上声明**（`less is more`），
+  **均为普通函数**（禁 `@yield`/`@spawn`/`@resume`），**panic = 进程终止**（此时终态 tag 已提交 ⇒
+  task 状态自洽，不会卡在中间态）。Sema 对二者一律严格校验：非泛型、无 `comptime` 形参、返回 `void`、
+  形参类型精确匹配（`init` 形参由声明决定；`on_finish` 第二参必须 `*@Task()`）
 - **释放内存的时机（已裁决：暂不支持）**：钩子内调用 `task.free(allocator)` **暂不支持**——本仓无引用计数，
   free 立即归还内存，驱动者随后读 `state.done` 即 UAF（C++ 允许 deinit 释放自身，靠的是
   `z_Task` 的 `ref_count = 2`：deinit 释放创建者那份，执行流那份在 `resume` 返回时才 `drop_ref`）。
