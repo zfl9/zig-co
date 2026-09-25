@@ -119,6 +119,20 @@ pub const ztask_traits = struct {
   `TaskHead.resolve` 按**名**解析并校验索引与类型 ⇒ 重排/改名在降层时大声失败；② **物理布局**由 Zig
   自动布局自由决定（**索引 ≠ 内存偏移**），pass 一律 `field_ptr` 取址、从不硬编码偏移；③ `state` 内
   变体索引（0..4）是 `union(enum)` 的 tag 顺序，与字段索引是两套常量
+- **字段对照表**（索引/类型/写者；物理偏移见上条 ②）：
+
+  | 逻辑索引 | 字段 | 类型 | 写者 | 驱动侧读点 |
+  |---|---|---|---|---|
+  | 0 | `userdata` | `UserData`（= `ztask_traits` 体；未声明时 `struct{}`） | `@spawn`：`init` 钩子或类型默认值 | 用户经 `@task().userdata` |
+  | 1 | `entry` | `*const fn (*anyopaque, *anyopaque, ?*anyopaque) ActorRet` | `@spawn` | drive load → 间接 call |
+  | 2 | `alloc_align` | `u32`（= `A`） | `@spawn` | load → 派生帧偏移 |
+  | 3 | `alloc_size` | `u32` | `@spawn` | 用户 `free`（头里携带，因任务可活过 spawn 作用域） |
+  | 4 | `state` | `union(enum) { spawning, yielded, resuming: ResumeArg, done: Result, canceled }` | spawn 头 / drive / actor（`done` payload 经 result 指针） | 门卫与终态判定 |
+  | 5 | `canceling` | `bool`（隐藏位） | spawn 头（false）/ `@cancel`（true） | leaf 协作感知 |
+
+  `state` 的大小随 `Result` 变化（`.done` 的 payload 内联）⇒ `Result` 直接进头的大小预算
+  （`tests/task-head-layout.zig` 钉住）。pass 要求 prologue 必须 seed 的是 1/2/3/4/5，**不含 0**
+  （`userdata` 的写入形态随 `init` 有无而变，由覆盖断言单独处理）
 
 - **唯一形态**：只有 `*@Task()`（擦除），无值类型、无 @Task(T)/@Task(f) 变体
 - root frame 内存**尾随 @Task() 之后**，起始偏移按分配对齐向上取整，记 `S = @sizeOf(@Task())`、

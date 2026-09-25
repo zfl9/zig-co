@@ -33,7 +33,8 @@
 | carrier（已退役 ✗） | 首次进入一次性写入帧的跨重驱值（旧 comp 装配概念）；实现随死码清理删除 ✗ ⇒ 现行表达 = 帧槽 + dispatch 直跳 resume 段读旧值 | 无（退役 ✓） |
 | twin tails | yield/done 双尾（ret.yielded / ret.done 出口对；原称 EXIT/DONE） | `assertLowered` 附近 |
 | ztask_traits（旧名 `ztask_meta`，2026-09-18 更名） | 源语声明钩子（root 里声明）：**只声明类型**（`Result`（旧名 `ResultType`，2026-09-19 更名）/`ResumeArg` + 运行时载荷字段；取 C++ traits-class 义，无行为）；结构体本体内联进 `Task.userdata` | `Sema.getZTaskInfo` |
-| 任务头按名寻址 | pass 不信任声明位置：按**字段名**解析 `entry`/`frame_off`/`alloc_size`/`state`/`canceling`，与 `z_task_field_*` 常量比对，校验类型形状，并证明 state 变体序；不符即**响亮拒降** | `TaskHead.resolve` |
+| 任务头按名寻址 | pass 不信任声明位置：按**字段名**解析 `entry`/`alloc_align`/`alloc_size`/`state`/`canceling`，与 `z_task_field_*` 常量比对，校验类型形状，并证明 state 变体序；不符即**响亮拒降** | `TaskHead.resolve` |
+| 任务头（task head） | 一次分配里**位于帧之前的那一段**（TCB + 内联 `userdata`）；不承诺“纯控制块”——含用户载荷故不等同于行业 TCB；亦不用 `header`（生态义偏“描述性元数据”） | `lib/std/ztask.zig` `Task` |
 
 ## 帧 / 值流
 
