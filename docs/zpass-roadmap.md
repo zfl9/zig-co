@@ -364,7 +364,7 @@ B4 正是这条口径的风险面 ✓。
    * **yield 恢复值槽也走同一阶梯（2026-09-19 ✓，终态 = direct / frame 两档 ✓）**：`flatCfgMarkerReadsStayInRun` ✓
      判据 = 该 yield 的读全在同一次运行内 ✓ ⇒ 是者 **direct 档**（`yield_direct` ✓：**不占槽、不复制** ✗，
      直接读 `task.state.resuming` 载荷 ✓ —— 驱动在 dispatch 前把 `@resume`/`@cancel` 的 arg 写进去 ✓），
-     否则 **`yield_slot`（帧 ✓）**：`emitYieldResumeHead` ✓ 在续点 `load` ⇒ `store` 进槽 ✓。
+     否则 **`yield_slot`（帧 ✓）**：`emitYieldRejoin` ✓ 在续点 `load` ⇒ `store` 进槽 ✓。
      **前提** ✓（随本轮 spec 定稿 ✓）：`.resuming` 及其 payload **存留整个 drive** ✓（§5.3-3/§6.5 ✓）⇒ 同运行直读才成立 ✓。
      **✗ 响亮更正（两处）**：① 本档曾写“`yield_slot`（驱动投递）⇒ **必跨挂起** ⇒ 设计即应进帧” ✗ —— **是错的** ✓（详见
      `docs/sessions/2026-09-19-delivery-ladder-landing.md` §5 ✓ 与 `sessions/2026-09-19-yield-slot-ladder-plan.md` ✓）；
