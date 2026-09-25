@@ -1085,10 +1085,10 @@ by-ref 消费点先撞上错误类型——所以本修把 3 例从 crash 变为
 * **修法** ✓（用户 2026-09-20 已裁定 ✓）：
   * **缺默认值 ⇒ spawn 编译错** ✓（与上游一致 ✓ —— 直接复用 `Sema.structInitEmpty` ⇒ 报的就是 Zig 自己的 `missing struct field: {f}` ✓，`Sema.zig:20278`/`:20611` ✓）；
   * **实现分工** ✓：Sema 在 `@spawn` 站点造 `UserData{}` ✓（langref：字段默认值**在 comptime 执行** ✓ ⇒ 可直接得到 ref ✓）⇒ 随 `@spawn` AIR 负载递给 pass ✓ ⇒ pass 在 `task_init_insts` 里 `store` 进 `z_task_field_userdata` ✓（零尺寸可跳过 ✓）；
-  * 配套 spec 补句 ✓ + `docs/z-guide.md` 一行 ✓ + 探针转正为 `tests/userdata-default.zig` ✓（钉住“默认值非零” ✓）；
+  * 配套 spec 补句 ✓ + `docs/z-guide.md` 一行 ✓ + 探针转正为 `tests/spawn-userdata-default.zig` ✓（钉住“默认值非零” ✓，2026-09-25 随命名统一加 `spawn-` 前缀）；
   * **★ 增强（已批准要做 ✓）**：`@spawn` 增**可省尾参** userdata ✓（`@spawn(alloc, actor, args, userdata)` ✓；省略 ≡ `.{ }` ✓）；机制 = `BuiltinFn.list` 的 `param_count: ?usize` 支持 `null`（变参 ✓，先例 `@TypeOf` ✓）+ `@spawn` 分支显式校验 3..4 ✓；详 `docs/sessions/2026-09-20-userdata-uninitialized.md` §2 第 5 条 ✓、路线图 **A6** ✓。
 * **✅ 落地（2026-09-20 ✓，提交 `feat(spawn): initialize the task head's user data from the traits type` ✓）**：Sema 在 `zirZSpawn` 用 `structInitEmpty` 造值 ✓（`ZTaskInfo` 增 `meta_ty` ✓；`getZTaskInfo` 里先校验 traits 类型为 struct ✓，且在命名空间查找**之前** ✓ ⇒ 保证第一条错误 ✓）；`Air.ZSpawn` **追加** `userdata` ✓（旧偏移 `+1`/`+2` 不动 ✓）；pass 增 `z_task_field_userdata`（+ `TaskHead.resolve` 按名证明 ✓）、`Walker` 3 槽 → 4 槽 ✓、spawn 站 `store` 进 `task_init_insts` ✓（零尺寸跳过 ✓）。
-  钉子 ✓：`tests/userdata-default.zig` ✓（钉“首驱前已就位” + “挂起后仍对” ✓、标记非零非 `0xaa` ✓）、`tests-reject/rej-userdata-no-default.zig` ✓、`tests-reject/rej-userdata-non-struct.zig` ✓（后者由 **guard 覆盖门**逼出 ✓）。
+  钉子 ✓：`tests/spawn-userdata-default.zig` ✓（钉“首驱前已就位” + “挂起后仍对” ✓、标记非零非 `0xaa` ✓）、`tests-reject/rej-spawn-userdata-no-default.zig` ✓、`tests-reject/rej-spawn-userdata-non-struct.zig` ✓（后者由 **guard 覆盖门**逼出 ✓）。
   水线 ✓：`tests/` **496/496** ✓、reject **44/44 + 七关** ✓（`gaps=0` ✓）、单测 **58/58** ✓、矩阵 **156/156** ✓；矩阵 metrics **Δ0** ✓（口径是 actor 体 ✓，新指令在 caller ✓）。详档 `docs/sessions/2026-09-20-userdata-uninitialized.md` §4 ✓。
 
 **仍开着** ✗：显式第 4 参（路线图 **A6** ✓）；头/帧字段**初值审计**（含子帧 `pc` 疑点 ✓，同上档 §3 ✓）。

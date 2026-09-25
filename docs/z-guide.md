@@ -62,9 +62,11 @@ pub const ztask_traits = struct {
 * 结构体本体会**内联**进 `Task.userdata` ✓（可经 `@task().userdata` 读 ✓，不是指针 ✓）；
 * `@spawn` 时该字段有两种成形方式，由 `ztask_traits` **有没有 `init`** 决定：
   * **无 `init`** ⇒ 以该类型的**默认字段值**初始化 ✓（等价于 `UserData{}` ✓，在**首次驱动之前**就已写入 ✓）；
-    某个字段**没有默认值** ⇒ spawn 处**编译错** ✓（与上游 `T{}` 同一条规则 ✓，钉子 `tests-reject/rej-userdata-no-default.zig` ✓）；
+    某个字段**没有默认值** ⇒ spawn 处**编译错** ✓（与上游 `T{}` 同一条规则 ✓，钉子 `tests-reject/rej-spawn-userdata-no-default.zig` ✓）；
     此时 **不接第 4 参**（写了 ⇒ 编译错 ✓，`tests-reject/rej-spawn-userdata-arg-without-init.zig` ✓）。
-    正例钉子 `tests/spawn-userdata-defaults.zig` ✓。
+    正例钉子 `tests/spawn-userdata-default.zig` ✓（兼钉“首驱前已就位” ✓ 与“挂起后仍对” ✓）。
+    `userdata` 字段本身**归用户所有**（头字段写禁只禁另外五个）✓：actor 与驱动双向写同一头
+    `tests/spawn-userdata-write.zig` ✓。
   * **有 `init`**（`pub fn init(self: *@This(), ...) void`）⇒ spawn **分配后**用它构造该字段，首参是
     `&task.userdata`；这是**自引用构造**唯一可行的通道（`prev = next = self` 需要先有地址）✓。
     第 4 参是 `init` 的**位置实参元组**（`.{}` ≡ 省略 ✓），在 spawn 处求值后转发 ✓。

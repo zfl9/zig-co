@@ -1084,7 +1084,7 @@ B4 正是这条口径的风险面 ✓。
   `Air.ZSpawn` 加 `init_fn` + `init_args_len`（trailing 实参）✓，userdata 槽语义不变（仅无 init 时有意义）✓。
 * **证据**：自引用正例 `tests/spawn-init-selfref.zig` ✓（`prev = next = &node` 隔挂起仍成立 ✓）；
   `.{}` ≡ 省略 `tests/spawn-init-noargs.zig` ✓；运行期实参转发 + init 内 `self.* = .{ . }` 复用默认值
-  `tests/spawn-init-runtime-args.zig` ✓；无 init 默认值回归 `tests/spawn-userdata-defaults.zig` ✓。
+  `tests/spawn-init-runtime-args.zig` ✓；无 init 默认值路径 `tests/spawn-userdata-default.zig` ✓（既有钉子，非本轮新增 ✓）。
   六条 reject：`rej-spawn-init-{bad-receiver,returns-value,comptime-param,zero-sized,arity,arg-type}.zig` ✓
   + `rej-spawn-userdata-arg-without-init.zig` ✓。水线：**三档各 505/505** ✓、单测 63/63 ✓、
   矩阵 156/156 ✓、reject 55/55（annotation 56/56 ✓、guard 0 gap ✓）、十二门全 rc=0 ✓、术语 77/0 ✓。
