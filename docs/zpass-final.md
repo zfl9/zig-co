@@ -259,9 +259,16 @@ Frame(f) = {
   ⇒ **不需要**另加 `terminating` 标志（省一个头字段 + 一处 pass 写入）
 - **异常一致**：若反过来（先调钩子后写 tag），钩子 panic 会让 task 永远停在 `.yielded`——
   外部看到“挂起中但钩子已开跑”的自相矛盾状态；先写 tag 则无论钩子如何收场，状态已提交
-- **钩子可直读终态与结果**：`.done` 的 payload 此时已由 callee 写好 ⇒ 钩子内
-  `switch (@task().state)` 即可区分 `.done`（带 `Result`）与 `.canceled`（`canceling` 亦为真）
-- **释放内存的时机（待决）**：钩子内调用 `task.free(allocator)` **暂不支持**——本仓无引用计数，
+- **钩子签名与可见性**：`on_finish(self: *@This(), task: *@Task()) void` —— **第二个参数是必需的**，
+  不是便利项：钩子是普通函数（`@task()` 在其中不可用）⇒ 参数是它访问 task 的唯一途径；用户亦可
+  `@fieldParentPtr("userdata", self)` 自行回推，但那是绕过设计且依赖“userdata 是 field 0”的布局假设。
+  `*@Task()` 作类型合法（Sema 的 `zirZTaskTy` 明确 “admitted at comptime/type bits ... for driver-side
+  annotations”）。钩子内经 `task` 直读终态与结果：`.done` 的 payload 此时已由 callee 写好 ⇒
+  `switch (task.state)` 即可区分 `.done`（带 `Result`）与 `.canceled`（此时 `canceling` 亦为真）。
+  **语义依据**：终局通知钩子理应能读到该 task 的最终产出，否则钩子意义大减。
+- **命名分工（已裁决）**：`init` **不改名** —— 它承担的是**初始化/构造**语义（自引用构造的唯一通道），
+  与 `on_xxx` 系列的**可选通知钩子**有根本区别；故钩子家族统一 `on_` 前缀，构造钩子不入会。
+- **释放内存的时机（已裁决：暂不支持）**：钩子内调用 `task.free(allocator)` **暂不支持**——本仓无引用计数，
   free 立即归还内存，驱动者随后读 `state.done` 即 UAF（C++ 允许 deinit 释放自身，靠的是
   `z_Task` 的 `ref_count = 2`：deinit 释放创建者那份，执行流那份在 `resume` 返回时才 `drop_ref`）。
   ⇒ free 必须在钩子之后、且驱动者已读完结果；“钩子内 free”待引用计数立项后再解禁
