@@ -1103,9 +1103,15 @@ B4 正是这条口径的风险面 ✓。
 
 * **规格落点**：`docs/zpass-final.md` §5.1「终态通知契约」（判据级，本段只记实现方案与源码承重）。
 * **实现清单**（按依赖顺序）：
-  1. **抽共享终局 helper**（如 `emitTerminalSequence(task, state, actor_ret, with_canceling)`）：现状是
-     **两份独立发射** —— `driveActorInner`（`@resume` + `@cancel` 共用，**带** `canceling` 三岔）与
-     `expandSpawnOne`（首次驱动，**不带**，该路径上 `canceling` 恒 false ⇒ 不为此特化）。
+  1. ~~**抽共享终局 helper**~~ **已落地（2026-09-25）**：`emitTerminalSequence(sema, pt, writer, tag_ty, seq)`，
+     `with_canceling` 区分两条路由。⚠️ 落地时踩到的坑（值得记）：**helper 不得往调用方的 owner-body
+     清单里登记指令** —— AIR 的嵌套靠 `Air.Block`/`Air.CondBr` 的 body 列表表达，与指令物理相邻无关；
+     终局序列的每条指令都只作为 cond 臂或 block body 可达，只有 `is_yielded_idx`（cond 操作数，
+     需祖先作用域）与 `outer_block_idx`（顶层 block）由调用方放进 owner body。误登记会把每条指令
+     **二次挂到 owner 顶层**，`airBr` 随即 `blocks.get(..)?` 崩（`add-overflow-cross` 首个撞上）。
+     现状（重构前）：**两份独立发射** —— `driveActorInner`（`@resume` + `@cancel` 共用，**带**
+     `canceling` 三岔）与 `expandSpawnOne`（首次驱动，**不带**，该路径上 `canceling` 恒 false
+     ⇒ 不为此特化）。
      ⚠️ 曾误以为二者已汇聚（grep 到 `driveActorInner` 有两个调用点就下了结论，未核实 spawn 侧）⇒
      教训：**入口覆盖类断言必须逐入口 grep 实际调用**，不能靠推断。helper 抽好后，
      **钩子与“钩子后无 task 访问”自检各只实现一次**（禁止复制两份）。
