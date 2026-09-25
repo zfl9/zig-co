@@ -75,6 +75,13 @@ pub const ztask_traits = struct {
     returns-value,comptime-param,zero-sized,arity,arg-type}.zig` ✓。
     头在 `@spawn` **返回前**已构造完（hook 在首次 actor 调用之前跑）⇒ 调用者先读头也是安全的 ✓；
     正例 `tests/spawn-userdata-init-{selfref,noargs,runtime-args}.zig` ✓。
+    * **hook 里怎么写才不白拷**（上游 RLS 规则，源码依据 `lib/std/zig/AstGen.zig`）：
+      写 `self.* = .{ .a = x, .b = y }`（**匿名** `.{}`）时，左值是指针 ⇒ 每个字段的值**直接以该字段为
+      result location** 求值 ⇒ AST 层就展开成 `field_ptr + store`，**零中间值、零拷贝** ✓；
+      而 `self.* = T{ .a = x }` 被上游**刻意排除在 RLS 之外**（`AstGen.zig` 注释原文
+      `Typed inits do not use RLS for language simplicity`）⇒ 先聚合成一个临时值再拷进去，**多一次整块拷贝**。
+      逐字段写 `self.a = x` 同样零拷贝。注意这不是优化器的作为：两种写法生成的 AIR 与优化级别无关，
+      Debug 与 ReleaseSmall 一样。
 * `@spawn` 的目标**必须**是 `z_fn` ✓，实参必须是**元组** ✓，返回类型必须与 `Result` 一致 ✓
   （不符 ⇒ 编译错 ✓，见 `tests-reject/rej-spawn-{not-zfn,args-not-tuple,restype-mismatch}.zig` ✓）；
   参数个数不是 3/4 ⇒ `@spawn expects 3 or 4 arguments` ✓（`tests-reject/rej-spawn-arity.zig` ✓）。
@@ -86,7 +93,7 @@ pub const ztask_traits = struct {
 | `z_fn` | 容器内函数声明 | 可挂起函数；**必须**含 `@yield` 或 `z_call` ✓；**不**能 `@yield` 与 `z_call` 混用 ✓ |
 | `@yield()` | `z_fn` 内（非 comptime） | 挂起，返回到驱动；恢复后**返回** `ResumeArg` ✓ |
 | `z_call f(args)` | `z_fn` 内（非 comptime） | 同栈调用另一个 `z_fn` ✓；实参是**普通表达式** ✓；结果可跨挂起使用 ✓ |
-| `@spawn(alloc, f, args[, userdata])` | 任意代码（普通 `fn` 亦可 ✓） | 分配 `Task` + 帧并驱动一次；失败（OOM）需自行处理 ✓；第 4 参可选，即用户数据初值 ✓ |
+| `@spawn(alloc, f, args[, init_args])` | 任意代码（普通 `fn` 亦可 ✓） | 分配 `Task` + 帧并驱动一次；失败（OOM）需自行处理 ✓；第 4 参是 `ztask_traits.init` 的实参元组 |
 | `@resume(t, arg)` | 任意代码 | 驱动一个**挂起中**（`.yielded`）的任务 ✓；**重复驱动终态任务是 UB** ✗ |
 | `@cancel(t, arg)` | 任意代码 | 置取消标志并驱动一次 ✓；**终态任务 = no-op** ✓（不追溯改判 ✓） |
 | `@Task()` | 任意代码 | 任务句柄类型 ✓（`t.state` ∈ `.spawning`/`.yielded`/`.resuming`/`.done`/`.canceled` ✓） |
