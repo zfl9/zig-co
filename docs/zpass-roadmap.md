@@ -1082,18 +1082,19 @@ B4 正是这条口径的风险面 ✓。
   分工照旧：Sema 做全部裁决（签名严格校验 ✓、第 4 参按参数字典序定型 ✓、解包 ✓、
   **并把 init 拉进 codegen 队列** ✓），pass 只用新通用 `appendCall` 组装 ✓（不重读签名 ✓）。
   `Air.ZSpawn` 加 `init_fn` + `init_args_len`（trailing 实参）✓，userdata 槽语义不变（仅无 init 时有意义）✓。
-* **证据**：自引用正例 `tests/spawn-init-selfref.zig` ✓（`prev = next = &node` 隔挂起仍成立 ✓）；
-  `.{}` ≡ 省略 `tests/spawn-init-noargs.zig` ✓；运行期实参转发 + init 内 `self.* = .{ . }` 复用默认值
-  `tests/spawn-init-runtime-args.zig` ✓；无 init 默认值路径 `tests/spawn-userdata-default.zig` ✓（既有钉子，非本轮新增 ✓）。
-  六条 reject：`rej-spawn-init-{bad-receiver,returns-value,comptime-param,zero-sized,arity,arg-type}.zig` ✓
-  + `rej-spawn-userdata-arg-without-init.zig` ✓。水线：**三档各 505/505** ✓、单测 63/63 ✓、
-  矩阵 156/156 ✓、reject 55/55（annotation 56/56 ✓、guard 0 gap ✓）、十二门全 rc=0 ✓、术语 77/0 ✓。
-* **水线口径**：Debug / ReleaseFast / ReleaseSmall 各 505/505（`run-tests-0925-134258` / `134948` / `135848`）。
+* **证据**：自引用正例 `tests/spawn-userdata-init-selfref.zig` ✓（`prev = next = &node` 隔挂起仍成立 ✓）；
+  `.{}` ≡ 省略 `tests/spawn-userdata-init-noargs.zig` ✓；运行期实参转发 + init 内 `self.* = .{ . }` 复用默认值
+  `tests/spawn-userdata-init-runtime-args.zig` ✓；无 init 默认值路径 `tests/spawn-userdata-default.zig` ✓（既有钉子，非本轮新增 ✓）。
+  七条 reject：`rej-spawn-userdata-init-{required,bad-receiver,returns-value,comptime-param,zero-sized,arity,arg-type}.zig` ✓。
+  水线：**三档各 504/504** ✓、单测 63/63 ✓、
+  矩阵 156/156 ✓、reject 55/55（annotation 56/56 ✓、guard 0 gap ✓）、**操作数审计 11 次审计 / 902 指令 / 6 pin / 0 分歧** ✓（新 pin = `spawn-userdata-init-runtime-args` ✓，45 指令 ✓，因为那条 call 由 pass 自己发射、套件里无别处会留意走查丢失 ✓）、十二门全 rc=0 ✓、术语 77/0 ✓。
+* **水线口径**：Debug / ReleaseFast / ReleaseSmall 各 504/504（`run-tests-0925-154437` / `155230` / `160223`），
+  reject 55/55（`run-reject-0925-160455`）✓。
 * **诚实记录**：① 第 4 参的 **arity 与元素类型由 marker 先行定型** ✓ ⇒ 写错时先撞上游 tuple/强转诊断
   （`expected at most 1 tuple fields` / `expected type 'u32', found ...`）✓，**Sema 侧的显式 arity 检查因此
   是死代码，已删** ✓（guard 数 33→31 印证 ✓）；② `comptime` 形参会先被 `is_generic` 拦下 ✓ ⇒ 检查顺序
   调整为 comptime 在前，两条消息各打各的场景 ✓；③ 有 `init` 时**字段默认值不再自动生效** ✓ ——
   未写的字段是未初始化内存 ✓，init 内 `self.* = .{ . }` 才是复用默认值的通道 ✓
-  （`tests/spawn-init-runtime-args.zig` 实测钉住 ✓）；④ `init` 里 panic = 启动期直接终止，
+  （`tests/spawn-userdata-init-runtime-args.zig` 实测钉住 ✓）；④ `init` 里 panic = 启动期直接终止，
   **不走 cancel/drain** ✓；⑤ init 是**普通函数** ⇒ `@task()`/`@yield()` 在其中不可用 ✓；
   ⑥ 本轮**未改** `Air.Inst.Data` ✓，ZSpawn 的 extra 布局由 `air-data-lockstep` 门照看 ✓。
