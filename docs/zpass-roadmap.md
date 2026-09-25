@@ -1101,6 +1101,10 @@ B4 正是这条口径的风险面 ✓。
 
 ### 17.38 终局钩子 `on_finish`：规格已定，实现待排（2026-09-25）
 
+> ⚠️ **实施阻点（2026-09-25 实测，代码已回退到 `2a7c22ab`）**：下面第 2 步的签名
+> `on_finish(self: *@This(), task: *@Task())` **编译不过**——`task: *@Task()` 触发
+> `dependency loop detected`。结论与候选方案见本节末「签名阻点」。第 1 步已落地。
+
 * **规格落点**：`docs/zpass-final.md` §5.1「终态通知契约」（判据级，本段只记实现方案与源码承重）。
 * **实现清单**（按依赖顺序）：
   1. ~~**抽共享终局 helper**~~ **已落地（2026-09-25）**：`emitTerminalSequence(sema, pt, writer, tag_ty, seq)`，
@@ -1135,3 +1139,50 @@ B4 正是这条口径的风险面 ✓。
 * **发布口径（用户手动下令，agent 不主动询问）**：tag 名 / 是否发产物 / 版本串说明 / 发布说明 /
   上游关系五项自 2026-09-19 起挂起（清单见 `docs/sessions/2026-09-23-handoff-b-track.md` §4）。
   **前置**：本节 7 步实现完成且全电池绿之前不具备发布条件；用户会在那时手动下令。
+
+#### 17.38.1 签名阻点：`*@Task()` 写在 traits 自身 decl 里必然循环
+
+* **现象**：`ztask_traits.on_finish` 的第二参写 `*@Task()` ⇒ 编译期 `dependency loop detected`；
+  位置报在 `on_finish` 声明处。**与 `init` 无关**（只声明 `on_finish` 即复现）。
+* **机理**：`@Task()` 要实例化成 `Task(ztask_traits, Result, ResumeArg)`，需要 traits 的
+  `Result`/`ResumeArg`；而 `on_finish` 正是 `ztask_traits` 的成员 decl，此刻那两者尚未就绪 ⇒ 自指。
+  `init(self: *@This(), ...)` 不引用 traits 的任何 decl，所以一直没事。
+  我方的 `@Task()` 走 `zirZTaskTy` → `getZTaskInfo`，是**立即**求值。
+* **不是上游限制**（对照实验，编译通过）——上游的惰性解析能处理同样的自引用：
+  ```zig
+  fn Task(comptime T: type) type {
+      const Result = @field(T, "Result");        // 读 traits 的完整信息
+      return struct { userdata: T, result: Result };
+  }
+  const Traits = struct {
+      pub const Result = u32;
+      pub fn on_finish(self: *@This(), task: *Task(@This())) void { _ = self; _ = task; }
+  };
+  ```
+  差别只在于泛型实例体是惰性的，我们不是。
+* **探针矩阵**（各自的最小复现，结论自证）：
+
+  | 形态 | 结果 |
+  |---|---|
+  | 第二参写 `*anyopaque` | ✅ 走通，签名校验照常生效 |
+  | 无第二参（`on_finish(self: *@This())`） | ✅ 走通，签名校验照常生效 |
+  | `*@Task()` 写在 traits 的 `const` 别名**且被真正使用** | ✅ 走通 |
+  | 函数签名里直接写 `*@Task()` | ❌ 循环 |
+  | 函数签名里经 traits 内的别名间接引用 | ❌ 循环 |
+
+* **由此得到的硬约束**：**只要在 traits 分析期间读 `on_finish` 的签名，就必然循环**；签名不含
+  需要 traits 完整信息的类型时，Sema 才能正常做严格校验。⇒ 「严格校验」与「无循环」同时成立，
+  前提是签名本身不自指。
+* **候选方案**（待用户定夺，勿自行选定）：
+  1. **第二参改 `*anyopaque`**：唯一让「Sema 严格校验」与「无循环」同时成立的方案；钩子里强转
+     一行换回 `*@Task()`。
+  2. **去掉第二参，钩子内 `@fieldParentPtr("userdata", self)`**：探针已验证，类型安全不损失
+     （返回的就是 `*@Task()`）。当初否决它的理由是「依赖布局假设」，而该假设现已被 pass 按名解析
+     头字段 + 测试钉住（`userdata` 是 field 0），故那条否决理由已弱化。
+  3. **修 z-pass 让 `@Task()` 惰性**（对齐上游语义）：最彻底，但要动 z-pass 核心，且须验证不影响
+     现有 500+ 用例。
+* **已一并验证的技术前提**（方案 3 之外任一都需要它们成立）：钩子作为函数值在 AIR 里**不是指令**，
+  而是 intern pool 里的一个 `.ptr` 声明（`base_addr.nav` 指到 nav），所以 pass 侧可以自己 intern
+  一个而不发射任何指令；`pub_decls.getKeyAdapted(name, NameAdapter)` 即「按名查 decl」的原语
+  （`Sema.lookupInNamespace` 同款）。pass 侧让函数体进入 codegen 有先例可抄：
+  `expandSpawnOne` 里的 `pt.ensureFuncBodyUpToDate`。
