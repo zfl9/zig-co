@@ -281,6 +281,16 @@ Frame(f) = {
   `expandResumeOne` 把 `driveActorInner` 的产物整体 `spliceAtLoc` 到 marker 处后即 `return`
   ⇒ 钩子后面没有任何合成指令；`@cancel` 的 gate 读 `canceling` 发生在 drive **之前**，不受影响。
   （与 §5.1 的 init 顺序同构：**内部先完成、最后才碰用户代码**。）
+- **终态路径穷举与框架义务（验收标准）**：
+  - **全部入口汇聚到同一处终局序列**（`set_tag` 的 `canceling ? .canceled : .done` 三岔）⇒ 钩子只需挂
+    在这一处，`@spawn` 首次驱动 / `@resume` / `@cancel` 自动全覆盖；`z_call` 回卷**不产生 task 终态**
+    （task 终态只在 root actor 结束时发生，cancel unwind 亦经同一序列 ⇒ `.canceled`）。
+  - **发射形态**：`set_tag(.done|.canceled)` → 两臂汇合 → `call on_finish(&userdata, &task)` → `br`
+    （其后再无字段访问）。
+  - **pass 自检（框架义务，与 `assertPrologueSeeded` 同款）**：钩子 call 之后**不得有任何指向该 task
+    的 `field_ptr` / `load` / `store`**，违反即**响亮拒降**。理由：采用 userdata 引用计数时，
+    **任何一个 free 点都可能是 ref→0 的触发点**⇒ 钩子之后的任何访问都是 UAF，容不得半分。
+  - **驱动者义务（配套）**：钩子（含经任何途径）释放内存后不得再读该 task，见下条。
 - **释放内存：允许，责任在驱动者（已裁决）**：钩子内调用 `task.free(allocator)` **合法**——框架侧无 UAF
   （钩子是最后一个动作）；但**驱动者自行承担义务**：钩子释放后**不得再读该 task**。
   - 含 **`@spawn` 首次驱动即终态**的实例：钩子释放后，`@spawn` 表达式仍会返回该 task 指针
