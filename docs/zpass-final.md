@@ -285,11 +285,17 @@ Frame(f) = {
   （钩子是最后一个动作）；但**驱动者自行承担义务**：钩子释放后**不得再读该 task**。
   - 含 **`@spawn` 首次驱动即终态**的实例：钩子释放后，`@spawn` 表达式仍会返回该 task 指针
     （`!*@Task()` 契约不变）⇒ 该返回值在这种情况下不可用。此为**同一条规则**的实例，不另设特例。
-  - **推荐模式：userdata 自建引用计数**（Zig 无析构函数，C++ 的 `z_Ref` 无法直接移植；框架不内建）——
-    `ztask_traits` 声明 `refs: std.atomic.Value(u32) = .init(1)`，持有人在 `init`/传递时 `fetchAdd`，
-    释放责任方 `fetchSub` 归零即 `task.free(alloc)`；可在 `on_finish` 内完成最后一次 `fetchSub`。
-    限制（诚实记录）：① 框架不校验引用计数，“终态后再 `@resume`”仍属 UB（C++ 的 `z_Ref` 同样保不住它）；
-    ② 归零方需自持 `allocator`（用 arena 时把 arena 指针一并存进 userdata）。
+  - **推荐模式：userdata 自建引用计数（对译 C++ `z_Task`）**（Zig 无析构函数，C++ 的 `z_Ref` 无法直接移植；
+    框架不内建任何 refcount 字段）——用户声明 `refs: u32 = 2`（**对位 C++ `z_Task::ref_count = 2`**：
+    一份给**执行流**、一份给**创建者**；若声明 `on_finish`，它就是**执行流那份的释放点**——它由框架保证在
+    终态调用，而执行流恰恰在那一刻结束）：
+    - `on_finish` 内 `if (self.refs.fetchSub(1, .release) == 1) task.free(alloc);`
+    - 用户句柄释放时 `if (refs.fetchSub(1, .release) == 1) task.free(alloc);`；共享则各自 `fetchAdd`
+    - **fire-and-forget 库函数**（用户态封装，无需框架支持）：`launch(alloc, f, args, init_args)` =
+      spawn 后**立即**减掉创建者那份 ⇒ 终态时 `on_finish` 减到 0 自动 free（对位 C++ `z_launch`）
+    - **前提**：采用该模式就**必须声明 `on_finish`**（否则执行流那份无人释放，计数恒差 1）
+    - 限制（诚实记录）：① 框架不校验计数，“终态后再 `@resume`”仍属 UB（C++ `z_Ref` 同样保不住它）；
+      ② 归零方需自持 `allocator`（用 arena 时把 arena 指针一并存进 userdata）
 
 #### 5.2 z_call 展开（compositor 内；重驱语义＝§5.4.2 下潜的机械实现）
 1. 子帧（children.c{k}）pc 重置 = 0（= callee 的 &base 偏移，整数零，无地址命名问题；
