@@ -585,10 +585,83 @@ const TerminalSeq = struct {
     /// Field pointer to the task's `state` union.
     state_ptr_idx: Air.Inst.Index,
     task_ref: Air.Inst.Ref,
+    /// User data type (head field 0); void when the root declares no traits. The hook is
+    /// resolved from this type, so both routes carry it rather than re-deriving it.
+    userdata_ty: Type,
     /// The spawn first drive cannot observe `canceling` set, so it passes false and the
     /// translation collapses to a plain `.done` store; the drive route passes true.
     with_canceling: bool,
 };
+
+/// z-pass: find the terminal hook from the user data type, emitting nothing. A function
+/// value in AIR is an interned `.ptr` declaration (`base_addr.nav`), not an instruction,
+/// so resolving the hook costs zero instructions: intern the pointer, hand its ref to the
+/// emitter. Returns null when the traits type declares no hook (the emitter then plants a
+/// placeholder, keeping one shape for both cases). Mirrors `Sema.lookupInNamespace` (public
+/// declarations first, then private ones -- a hook is an ordinary member); Sema already
+/// validated the signature and queued the body, and lowering runs after analysis, so the
+/// `ensureNavValUpToDate` below only states that reliance.
+fn resolveTerminalHook(pt: Zcu.PerThread, userdata_ty: Type) Zcu.SemaError!?Air.Inst.Ref {
+    const zcu = pt.zcu;
+    const ip = &zcu.intern_pool;
+    const gpa = pt.zcu.gpa;
+    if (userdata_ty.toIntern() == .void_type) return null;
+    if (userdata_ty.zigTypeTag(zcu) != .@"struct") return null;
+    const traits_ns = userdata_ty.getNamespaceIndex(zcu);
+    try pt.ensureNamespaceUpToDate(traits_ns);
+    const adapter: Zcu.Namespace.NameAdapter = .{ .zcu = zcu };
+    const str_hook = try ip.getOrPutString(gpa, pt.tid, "on_finish", .no_embedded_nulls);
+    const traits_ns_ptr = zcu.namespacePtr(traits_ns);
+    const hook_nav = traits_ns_ptr.pub_decls.getKeyAdapted(str_hook, adapter) orelse
+        traits_ns_ptr.priv_decls.getKeyAdapted(str_hook, adapter) orelse
+        return null;
+    try pt.ensureNavValUpToDate(hook_nav);
+    const hook_status = ip.getNav(hook_nav).status.fully_resolved;
+    const hook_ptr_ty = try pt.ptrTypeSema(.{
+        .child = ip.typeOf(hook_status.val),
+        .flags = .{
+            .alignment = hook_status.alignment,
+            .is_const = hook_status.is_const,
+            .address_space = hook_status.@"addrspace",
+        },
+    });
+    return Air.internedToRef((try pt.intern(.{ .ptr = .{
+        .ty = hook_ptr_ty.toIntern(),
+        .base_addr = .{ .nav = hook_nav },
+        .byte_offset = 0,
+    } })));
+}
+
+/// z-pass: plant the terminal hook call in a final-state arm, or a placeholder when the
+/// traits type declares none (one emitted shape either way). The final tag is committed
+/// before this slot on every arm; the hook is the framework's last touch of the task.
+/// Writes one instruction (the placeholder) or two (the field pointer plus the call) into
+/// `slot_out`: every operand the call reads must join the same walked arm, or codegen meets
+/// an instruction it never lowered.
+fn appendTerminalHookSlot(
+    writer: *LowerWriter,
+    pt: Zcu.PerThread,
+    hook_ref: ?Air.Inst.Ref,
+    userdata_ty: Type,
+    task_ref: Air.Inst.Ref,
+    slot_out: *[2]Air.Inst.Index,
+) Zcu.SemaError!usize {
+    if (hook_ref) |callee| {
+        const userdata_ptr_idx = try writer.appendFieldPtr(
+            Air.internedToRef((try naturalPtrType(pt, userdata_ty)).toIntern()),
+            task_ref,
+            z_task_field_userdata,
+        );
+        const hook_call_idx = try writer.appendCall(callee, &.{ userdata_ptr_idx.toRef(), task_ref });
+        slot_out.* = .{ userdata_ptr_idx, hook_call_idx };
+        return 2;
+    }
+    slot_out[0] = try writer.appendInstIndex(.{
+        .tag = .dbg_empty_stmt,
+        .data = .{ .no_op = {} },
+    });
+    return 1;
+}
 
 /// Emit the terminal state sequence: `.yielded` when the actor returned yielded, otherwise
 /// the final state (`.canceled` or `.done` per the `with_canceling` argument).
@@ -612,7 +685,12 @@ fn emitTerminalSequence(
     const yield_br_idx = try writer.appendBr(seq.outer_block_idx, .void_value);
     // Outer done arm: the canceling check nests one block deep, the spawn route stores
     // `.done` directly.
-    var outer_else: [4]Air.Inst.Index = undefined;
+    // The terminal hook (when declared) runs after the final tag is committed, on every
+    // final-state arm; without one a placeholder keeps the emitted shape identical.
+    const hook_ref = try resolveTerminalHook(pt, seq.userdata_ty);
+    var hook_slot: [2]Air.Inst.Index = undefined;
+    const hook_slot_len = try appendTerminalHookSlot(writer, pt, hook_ref, seq.userdata_ty, seq.task_ref, &hook_slot);
+    var outer_else: [6]Air.Inst.Index = undefined;
     var outer_else_len: usize = undefined;
     if (seq.with_canceling) {
         // spec section 5.5: @cancel = set-bit + @resume, all state switching inside
@@ -656,22 +734,24 @@ fn emitTerminalSequence(
             sema.air_extra.appendSliceAssumeCapacity(@ptrCast(&[_]Air.Inst.Index{done_cond_idx}));
             setPayload(sema, done_block_idx, done_block_pay);
         }
-        outer_else = .{ cancel_ptr_idx, is_canceling_idx, done_block_idx, undefined };
+        outer_else = .{ cancel_ptr_idx, is_canceling_idx, done_block_idx, undefined, undefined, undefined };
         outer_else_len = 3;
     } else {
         const done_state_idx = try writer.appendSetUnionTag(
             seq.state_ptr_idx.toRef(),
             try actorFieldRef(pt, tag_ty, z_state_done),
         );
-        outer_else = .{ done_state_idx, undefined, undefined, undefined };
+        outer_else = .{ done_state_idx, undefined, undefined, undefined, undefined, undefined };
         outer_else_len = 1;
     }
     const done_br_idx = try writer.appendBr(seq.outer_block_idx, .void_value);
-    outer_else[outer_else_len] = done_br_idx;
+    outer_else[outer_else_len] = hook_slot[0];
+    if (hook_slot_len == 2) outer_else[outer_else_len + 1] = hook_slot[1];
+    outer_else[outer_else_len + hook_slot_len] = done_br_idx;
     const outer_cond_idx = try writer.appendCondBr(
         seq.is_yielded_idx.toRef(),
         &.{ yielded_state_idx, yield_br_idx },
-        outer_else[0..outer_else_len + 1],
+        outer_else[0..outer_else_len + hook_slot_len + 1],
     );
     {
         const outer_block_pay = try sema.addExtra(Air.Block{ .body_len = 1 });
@@ -2770,6 +2850,7 @@ const DriveDecode = struct {
     tag_ty: Type,
     result_ty: Type,
     entry_ty: Type, // Erased actor pointer (task field 3, spawn-written)
+    userdata_ty: Type, // User data type (head field 0); void when the root declares no traits.
     marker_loc: MarkerLoc, // Driver block nesting: marker membership (body/cond arm) +
     // position
 };
@@ -2826,6 +2907,7 @@ fn decodeDriveChain(
         .tag_ty = tag_ty,
         .result_ty = result_ty,
         .entry_ty = entry_ty,
+        .userdata_ty = task_ty.fieldType(z_task_field_userdata, zcu),
         .marker_loc = marker_loc,
     };
     return true;
@@ -3047,6 +3129,7 @@ fn driveActorInner(
         .is_yielded_idx = is_yielded_idx,
         .state_ptr_idx = state_ptr_idx,
         .task_ref = task_ref,
+        .userdata_ty = decode.userdata_ty,
         .with_canceling = true,
     });
     // Hand drive synthesis products to the caller (exp ownership transfers, never deinit).
@@ -3819,6 +3902,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
         .is_yielded_idx = is_yielded_idx,
         .state_ptr_idx = state_ptr_idx,
         .task_ref = task_idx.toRef(),
+        .userdata_ty = userdata_ty,
         .with_canceling = false,
     });
     // splice + marker eliminated in place (unused zcall -> dbg no-op; zspawn -> wrap payload

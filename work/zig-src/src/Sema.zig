@@ -7118,7 +7118,22 @@ pub fn zUserRetTyOfCallee(
     return sema.fail(block, src, "z_fn callee user return type not resolved yet", .{});
 }
 
-fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskInfo {
+/// z-pass: the `@Task()` type identity, without any hook validation. Resolving a type only
+/// ever needs the identity (a signature slot holds an interned index); validation inspects
+/// other declarations and must not ride on it.
+const ZTaskTypes = struct {
+    task_ty: Type,
+    meta_ty: Type,
+    result_ty: Type,
+    resume_ty: Type,
+};
+
+/// z-pass: derive the `@Task()` head type from the root `ztask_traits` (pure type derivation:
+/// no hook validation here). The result is published to `zcu.z_task_ty` before returning, so a
+/// re-entrant call -- resolving a hook signature that itself names `@Task()` -- hits the cache
+/// instead of re-deriving. Runs under the compilation mutex like the rest of Sema; the slot's
+/// only other reader is the reserved-field store guard.
+fn zGetTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskTypes {
     const pt = sema.pt;
     const zcu = pt.zcu;
     const gpa = sema.gpa;
@@ -7128,7 +7143,6 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
     const str_meta = try ip.getOrPutString(gpa, pt.tid, "ztask_traits", .no_embedded_nulls);
     const str_result = try ip.getOrPutString(gpa, pt.tid, "Result", .no_embedded_nulls);
     const str_resume = try ip.getOrPutString(gpa, pt.tid, "ResumeArg", .no_embedded_nulls);
-    const str_init = try ip.getOrPutString(gpa, pt.tid, "init", .no_embedded_nulls);
     const str_ztask = try ip.getOrPutString(gpa, pt.tid, "ztask", .no_embedded_nulls);
     const str_task = try ip.getOrPutString(gpa, pt.tid, "Task", .no_embedded_nulls);
 
@@ -7165,6 +7179,69 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
             .void;
         break :blk .{ result_ty, resume_ty };
     };
+
+    // Fast path: identity only, no analysis and no validation. The lookups above are idempotent
+    // on resolved declarations; only the instantiation below runs once per compilation.
+    if (zcu.z_task_ty != .none) return .{
+        .task_ty = Type.fromInterned(zcu.z_task_ty),
+        .meta_ty = meta_ty,
+        .result_ty = result_ty,
+        .resume_ty = resume_ty,
+    };
+
+    // Instantiate std.ztask.Task generic (instantiation memoized by InternPool, repeat
+    // calls cheap; TODO: Sema-level memo).
+    const std_file = (pt.doImport(file_scope, "std") catch {
+        return sema.fail(block, src, "z feature requires the standard library", .{});
+    }).file;
+    try pt.ensureFileAnalyzed(std_file);
+    const std_ns = Type.fromInterned(zcu.fileRootType(std_file)).getNamespaceIndex(zcu);
+    const ztask_ref = (try sema.namespaceLookupVal(block, src, std_ns, str_ztask)) orelse
+        return sema.fail(block, src, "std.ztask not found", .{});
+    const ztask_ns_ty = try sema.analyzeAsType(block, src, ztask_ref);
+    const task_fn_ref = (try sema.namespaceLookupVal(block, src, ztask_ns_ty.getNamespaceIndex(zcu), str_task)) orelse
+        return sema.fail(block, src, "std.ztask.Task not found", .{});
+    const task_fn_ty = sema.typeOf(task_fn_ref);
+    var task_args_buf: [3]Air.Inst.Ref = undefined;
+    task_args_buf[0] = Air.internedToRef(meta_ty.toIntern());
+    task_args_buf[1] = Air.internedToRef(result_ty.toIntern());
+    task_args_buf[2] = Air.internedToRef(resume_ty.toIntern());
+    const task_ref = try sema.analyzeCall(block, task_fn_ref, task_fn_ty, src, src, .auto, false, .{ .resolved = .{ .src = src, .args = &task_args_buf } }, null, .call);
+    const task_val = try sema.resolveValue(task_ref) orelse
+        return sema.fail(block, src, "failed to synthesize @Task() type", .{});
+    const task_ty = task_val.toType();
+    try sema.declareDependency(.{ .interned = task_ty.toIntern() });
+
+    // Publish the head type for the reserved-field store guard, which wants to recognize a task head
+    // without re-deriving it. No lock here: this path already runs under the compilation mutex (taking
+    // it again is an immediate deadlock), and the guard reads the slot from the same analysis context,
+    // so the writer and the reader share one critical section.
+    if (zcu.z_task_ty == .none) zcu.z_task_ty = task_ty.toIntern();
+
+    return .{
+        .task_ty = task_ty,
+        .meta_ty = meta_ty,
+        .result_ty = result_ty,
+        .resume_ty = resume_ty,
+    };
+}
+
+fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskInfo {
+    const pt = sema.pt;
+    const zcu = pt.zcu;
+    const gpa = sema.gpa;
+    const ip = &zcu.intern_pool;
+
+    const str_init = try ip.getOrPutString(gpa, pt.tid, "init", .no_embedded_nulls);
+    const str_on_finish = try ip.getOrPutString(gpa, pt.tid, "on_finish", .no_embedded_nulls);
+
+    // Identity first (this publishes the cache); hook validation below may re-enter through a
+    // hook signature naming `@Task()`, and that re-entry must hit the cache, not this function.
+    const task_types = try sema.zGetTaskTypes(block, src);
+    const task_ty = task_types.task_ty;
+    const meta_ty = task_types.meta_ty;
+    const result_ty = task_types.result_ty;
+    const resume_ty = task_types.resume_ty;
 
     // `init`, when the traits type declares one, is the constructor hook: the spawn site calls
     // it with `&task.userdata` as the receiver, which is the only way to build a value that must
@@ -7232,36 +7309,70 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
         }
     }
 
-    // Instantiate std.ztask.Task generic (instantiation memoized by InternPool, repeat
-    // calls cheap; TODO: Sema-level memo).
-    const std_file = (pt.doImport(file_scope, "std") catch {
-        return sema.fail(block, src, "z feature requires the standard library", .{});
-    }).file;
-    try pt.ensureFileAnalyzed(std_file);
-    const std_ns = Type.fromInterned(zcu.fileRootType(std_file)).getNamespaceIndex(zcu);
-    const ztask_ref = (try sema.namespaceLookupVal(block, src, std_ns, str_ztask)) orelse
-        return sema.fail(block, src, "std.ztask not found", .{});
-    const ztask_ns_ty = try sema.analyzeAsType(block, src, ztask_ref);
-    const task_fn_ref = (try sema.namespaceLookupVal(block, src, ztask_ns_ty.getNamespaceIndex(zcu), str_task)) orelse
-        return sema.fail(block, src, "std.ztask.Task not found", .{});
-    const task_fn_ty = sema.typeOf(task_fn_ref);
-    var task_args_buf: [3]Air.Inst.Ref = undefined;
-    task_args_buf[0] = Air.internedToRef(meta_ty.toIntern());
-    task_args_buf[1] = Air.internedToRef(result_ty.toIntern());
-    task_args_buf[2] = Air.internedToRef(resume_ty.toIntern());
-    const task_ref = try sema.analyzeCall(block, task_fn_ref, task_fn_ty, src, src, .auto, false, .{ .resolved = .{ .src = src, .args = &task_args_buf } }, null, .call);
-    const task_val = try sema.resolveValue(task_ref) orelse
-        return sema.fail(block, src, "failed to synthesize @Task() type", .{});
-    const task_ty = task_val.toType();
-    try sema.declareDependency(.{ .interned = task_ty.toIntern() });
-
-    // Publish the head type for the reserved-field store guard, which wants to recognize a task head
-    // without re-deriving it. No lock here: this path already runs under the compilation mutex (taking
-    // it again is an immediate deadlock), and the guard reads the slot from the same analysis context,
-    // so the writer and the reader share one critical section.
-    if (zcu.z_task_ty == .none) zcu.z_task_ty = task_ty.toIntern();
-
     const task_ptr_ty = try pt.ptrType(.{ .child = task_ty.toIntern() });
+
+    // `on_finish`, when the traits type declares one, is the terminal hook: the pass calls it
+    // on every route into a final state, once the final tag is committed, and does not touch
+    // the task afterwards. The signature is checked here for the same reason as `init` above --
+    // the pass assembles that call without re-reading the declaration. The pass finds the hook
+    // itself, from the head's user data type, so nothing is handed to it.
+    //
+    // This block sits after the task type is published on purpose: resolving the hook's
+    // signature evaluates the `*@Task()` parameter, which re-enters through `zirZTaskTy` and
+    // must hit the published cache instead of re-running this check (that re-entry is what a
+    // `dependency loop detected` failure would otherwise report).
+    if (meta_ty.toIntern() != .void_type) {
+        const meta_ns = meta_ty.getNamespaceIndex(zcu);
+        if (try sema.namespaceLookup(block, src, meta_ns, str_on_finish)) |hook_nav| {
+            // Route the declaration through the standard function-reference path: besides
+            // resolving its type, this queues the hook body for codegen, which the pass relies
+            // on when it emits the terminal call. A plain fn is never runtime-known, so this
+            // emits no instruction; repeats after the first resolution are no-ops.
+            _ = try sema.analyzeNavRef(block, src, hook_nav);
+            const hook_ty = Type.fromInterned(ip.getNav(hook_nav).typeOf(ip));
+            if (hook_ty.zigTypeTag(zcu) != .@"fn") {
+                return sema.fail(block, src, "ztask_traits.on_finish must be a function", .{});
+            }
+            const hook_info = zcu.typeToFunc(hook_ty).?;
+            const hook_params = hook_info.param_types.get(ip);
+            if (hook_params.len != 2) {
+                return sema.fail(
+                    block,
+                    src,
+                    "ztask_traits.on_finish must take *@This() and *@Task() as its two parameters",
+                    .{},
+                );
+            }
+            const hook_self_ty = Type.fromInterned(hook_params[0]);
+            const expected_self_ty = (try pt.ptrType(.{ .child = meta_ty.toIntern() })).toIntern();
+            if (hook_self_ty.toIntern() != expected_self_ty) {
+                return sema.fail(block, src, "ztask_traits.on_finish must take *@This() as its first parameter, found '{f}'", .{
+                    hook_self_ty.fmt(pt),
+                });
+            }
+            const hook_task_ty = Type.fromInterned(hook_params[1]);
+            if (hook_task_ty.toIntern() != task_ptr_ty.toIntern()) {
+                return sema.fail(block, src, "ztask_traits.on_finish must take *@Task() as its second parameter, found '{f}'", .{
+                    hook_task_ty.fmt(pt),
+                });
+            }
+            if (hook_info.return_type != .void_type) {
+                return sema.fail(block, src, "ztask_traits.on_finish must return void, found '{f}'", .{
+                    Type.fromInterned(hook_info.return_type).fmt(pt),
+                });
+            }
+            // A comptime argument arrives as an interned value and the pass has none to pass
+            // here. Checked ahead of genericness for the reason spelled out on `init` above.
+            for (0..hook_params.len) |param_index| {
+                if (hook_info.paramIsComptime(@intCast(param_index))) {
+                    return sema.fail(block, src, "ztask_traits.on_finish must not take comptime parameters", .{});
+                }
+            }
+            if (hook_info.is_generic or hook_info.is_var_args) {
+                return sema.fail(block, src, "ztask_traits.on_finish must be neither generic nor variadic", .{});
+            }
+        }
+    }
     // `!*@Task()`: explicit error set (spawn failure only OOM, no deduction needed).
     const str_oom = try ip.getOrPutString(gpa, pt.tid, "OutOfMemory", .no_embedded_nulls);
     const oom_set_ty = Type.fromInterned(try ip.getErrorSetType(gpa, pt.tid, &.{str_oom}));
@@ -7498,8 +7609,9 @@ fn zirZUserdataTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError
 fn zirZTaskTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const src = block.nodeOffset(inst_data.src_node);
-    const info = try sema.getZTaskInfo(block, src);
-    return Air.internedToRef(info.task_ty.toIntern());
+    // Identity only: a signature slot never inspects the type, so hook validation must not run here.
+    const task_types = try sema.zGetTaskTypes(block, src);
+    return Air.internedToRef(task_types.task_ty.toIntern());
 }
 
 /// z-pass: `@resume/@cancel(t, arg)` -> z_resume/z_cancel markers (void). t must be
