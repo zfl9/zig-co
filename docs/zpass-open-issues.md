@@ -1177,19 +1177,33 @@ by-ref 消费点先撞上错误类型——所以本修把 3 例从 crash 变为
   （另 7 处 `zMarkerResidue` 是 marker 兜底 ✓、不算 NYI ✓；共享函数名**不得为单点语义改名** ✓）。
 * **四族 ✓**（均属**上游 LLVM 后端**缺口 ✗ 非 z-pass 引入 ✓）：
 
-  * **inline asm 约束/重名（5 处 ✓）**：全在 `airAssembly` ✓ ⇒ 命中即 `TODO (LLVM): ...` 编译错误 ✓；
-    用户 asm 可达（**按代码路径判定，未注水** ✓）。
-  * **饱和浮点 `+|` 类（3 处 ✓）**：`airAddSat`/`airSubSat`/`airMulSat` ✓ ⇒ **已注水证不可达** ✓
-    （Sema 拒 `f64 +| f64`：`invalid operands to binary expression` ✓）。
-  * **向量移位标量 rhs（5 处 ✓）**：`airShlWithOverflow`/`airShlExact`/`airShl`/`airShlSat`/`airShr` ✓
-    ⇒ **已注水证不可达** ✓（Sema 要 `@Vector(4, u3)` 而非 `u3` ✓）。
-  * **bitcast 向量↔非 ref 数组（2 处 ✓）**：`bitCast` 两臂 ✓ ⇒ **未证** ✓（需 by-value 数组/向量操作数 ✓；
-    两次注水均被 Sema 拒：`@bitCast must have a known result type` ✓ / `local variable is never mutated` ✓）。
+  * **inline asm 约束/重名（5 处 ✓）** → **已注水证可达 ✓**（2026-09-25 ✓，探针入
+    `tests-probe/llvm-nyi-asm-*` ✓，`./work/run-probe.sh llvm-nyi` **pass=4 reject=6** ✓）：
+    全在 `airAssembly` ✓。**根因 ✓**：Sema 的 `zirAsm` 只把约束/名字当**字符串**存进 extra，
+    **不验证合法性** ✓ ⇒ 非法输入直达 codegen。五处各带最小触发 ✓ —— 输出约束首字符非 `=`/`+`（lvalue
+    侧）✓、结果型输出（`-> Type`）配 `+` ✓、输出重名 ✓、输入重名（name_map 与输出**共享** ✓）✓、
+    模板 `%[name]` 引用未知名 ✓。**性质 ✓**：命中即**拒绝非法程序**（compile error）✓，
+    不是"合法程序编译不出来" ⇒ 属**上游输入验证放晚**的兜底 ✗ 非能力缺口 ✓。
+  * **饱和浮点 `+|` 类（3 处 ✓）** → **已注水证不可达 ✓**：Sema 拒 `f64 +| f64`
+    （`invalid operands to binary expression` ✓）。
+  * **向量移位标量 rhs（5 处 ✓）** → **已注水证不可达 ✓**：Sema 要 `@Vector(4, u3)` 而非 `u3` ✓。
+  * **bitcast 向量↔非 ref 数组（2 处 ✓）** → **已注水证不可达 ✓**（2026-09-25 ✓，探针
+    `tests-probe/llvm-nyi-bitcast-*` ✓）：链条三环全部钉死 ✓ —— ① 两处都以
+    `!isByRef(数组)` 为前提 ✓，而 `isByRef(array) = hasRuntimeBits` ✓ ⇒ **唯一非 ref 数组是零长度
+    数组** ✓；② 零长度类型无运行期位 ⇒ **Sema 折叠掉 bitcast** ✓（AIR 实测 `ret_safe(<@Vector(0,
+    u8), .{}>)`，**无 bitcast 指令** ✓）；③ 有值的向量进不了零长数组 ✓（Sema 报
+    `@bitCast size mismatch ... has 0 bits but ... has 32 bits` ✓）。非零长数组两条方向都实测
+    **走 by-ref 路径**（AIR 确有两条 bitcast 指令 ✓，backend 不命中 ✓）。
 
 * **语料水位 ✓**：502 例 Debug 档日志 `grep "TODO (LLVM)"` = **0 命中** ✓ ⇒ 现有语料打不到任何一处 ✓。
 * **处置 ✓**：按 §0 总纲记为**功能面 NYI 排期** ✓（非 §5 语义性拒绝 ✓）⇒ **本轮不动** ✓
-  （LLVM-only 目标 ✓；实现这些臂属上游工作 ✓）。复查命令 ✓：
+  （LLVM-only 目标 ✓；实现这些臂属上游工作 ✓）。**可达性结案 ✓**（2026-09-25 ✓）：**15 处已逐族
+  定性** ✓ —— 8 处不可达（饱和浮点 3 + 向量移位 5）✓、**5 处 asm 可达但只拒非法约束** ✓、
+  2 处 bitcast 不可达 ✓ ⇒ **本 fork 无"合法程序打不到"的后端缺口** ✓。语料 0 命中亦有解释 ✓：
+  z_fn 内的 asm 走 z-pass 发射器、**不进 `airAssembly`** ✓，故 502 例天然打不到 ✓。复查命令 ✓：
   `grep -n "\.todo(" work/zig-src/src/codegen/llvm.zig` ✓（应得 15 真臂 + 1 转发 ✓）。
+* **探针即回归 ✓**（2026-09-25 ✓）：10 个探针入 `tests-probe/llvm-nyi-*` ✓，verdict 与文件头预期
+  **逐条吻合** ✓（`pass=4 reject=6` ✓）⇒ 上游若改动这些路径，消息/verdict 会变、探针即报警 ✓。
 * **注水手法 ✓**（可复现 ✓）：`work/zig-src/build/stage3/bin/zig build-exe <probe> -femit-bin=/dev/null
   --cache-dir work/tmp/<cache>` ✓（不用手写完整编译命令行 ✓，不用 `/tmp` ✓；探针已删 ✓）。
 
