@@ -248,7 +248,23 @@ Frame(f) = {
    - `.done` → 设 state tag = .done（payload 已由 callee 经 result 指针写入
      —— result 指针 = &task.state.done 的 payload 槽，@Task() 是 Sema 可合成的
      固定类型，零 frame 布局依赖）
+     —— 终局标记（`canceling ? .canceled : .done`）**先于**任何 `on_finish` 钩子写入，
+     见下方“终态通知顺序不变式”
 7. 返回 `!*@Task()`
+
+**终态通知顺序不变式（判据）**：终局一旦判定，**先提交终态 tag，再调用户钩子（`on_finish`），
+钩子之后 pass 不再触碰该 task 的任何内存**。理由（与 §5.1 的 init 顺序同构：先内部、后外部）：
+- **重入防护无需额外字段**：drive 的终态 gate 判的就是 `state ∈ {.done, .canceled}` ⇒ tag 写完即生效
+  ⇒ 钩子运行期间该 task 已是终态，钩子内 `@resume`/`@cancel` 自然被 gate 挡为 no-op
+  ⇒ **不需要**另加 `terminating` 标志（省一个头字段 + 一处 pass 写入）
+- **异常一致**：若反过来（先调钩子后写 tag），钩子 panic 会让 task 永远停在 `.yielded`——
+  外部看到“挂起中但钩子已开跑”的自相矛盾状态；先写 tag 则无论钩子如何收场，状态已提交
+- **钩子可直读终态与结果**：`.done` 的 payload 此时已由 callee 写好 ⇒ 钩子内
+  `switch (@task().state)` 即可区分 `.done`（带 `Result`）与 `.canceled`（`canceling` 亦为真）
+- **释放内存的时机（待决）**：钩子内调用 `task.free(allocator)` **暂不支持**——本仓无引用计数，
+  free 立即归还内存，驱动者随后读 `state.done` 即 UAF（C++ 允许 deinit 释放自身，靠的是
+  `z_Task` 的 `ref_count = 2`：deinit 释放创建者那份，执行流那份在 `resume` 返回时才 `drop_ref`）。
+  ⇒ free 必须在钩子之后、且驱动者已读完结果；“钩子内 free”待引用计数立项后再解禁
 
 #### 5.2 z_call 展开（compositor 内；重驱语义＝§5.4.2 下潜的机械实现）
 1. 子帧（children.c{k}）pc 重置 = 0（= callee 的 &base 偏移，整数零，无地址命名问题；
