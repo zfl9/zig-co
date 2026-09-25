@@ -276,10 +276,20 @@ Frame(f) = {
   **均为普通函数**（禁 `@yield`/`@spawn`/`@resume`），**panic = 进程终止**（此时终态 tag 已提交 ⇒
   task 状态自洽，不会卡在中间态）。Sema 对二者一律严格校验：非泛型、无 `comptime` 形参、返回 `void`、
   形参类型精确匹配（`init` 形参由声明决定；`on_finish` 第二参必须 `*@Task()`）
-- **释放内存的时机（已裁决：暂不支持）**：钩子内调用 `task.free(allocator)` **暂不支持**——本仓无引用计数，
-  free 立即归还内存，驱动者随后读 `state.done` 即 UAF（C++ 允许 deinit 释放自身，靠的是
-  `z_Task` 的 `ref_count = 2`：deinit 释放创建者那份，执行流那份在 `resume` 返回时才 `drop_ref`）。
-  ⇒ free 必须在钩子之后、且驱动者已读完结果；“钩子内 free”待引用计数立项后再解禁
+- **钩子是 drive 合成的最后一个动作（源码承重）**：终态 tag 写入后、产物末尾发射钩子；此后框架**不再触碰
+  该 task 的任何内存**。依据：终局序列以 `outer_block` 收尾（`z_lower.zig` drive 合成），
+  `expandResumeOne` 把 `driveActorInner` 的产物整体 `spliceAtLoc` 到 marker 处后即 `return`
+  ⇒ 钩子后面没有任何合成指令；`@cancel` 的 gate 读 `canceling` 发生在 drive **之前**，不受影响。
+  （与 §5.1 的 init 顺序同构：**内部先完成、最后才碰用户代码**。）
+- **释放内存：允许，责任在驱动者（已裁决）**：钩子内调用 `task.free(allocator)` **合法**——框架侧无 UAF
+  （钩子是最后一个动作）；但**驱动者自行承担义务**：钩子释放后**不得再读该 task**。
+  - 含 **`@spawn` 首次驱动即终态**的实例：钩子释放后，`@spawn` 表达式仍会返回该 task 指针
+    （`!*@Task()` 契约不变）⇒ 该返回值在这种情况下不可用。此为**同一条规则**的实例，不另设特例。
+  - **推荐模式：userdata 自建引用计数**（Zig 无析构函数，C++ 的 `z_Ref` 无法直接移植；框架不内建）——
+    `ztask_traits` 声明 `refs: std.atomic.Value(u32) = .init(1)`，持有人在 `init`/传递时 `fetchAdd`，
+    释放责任方 `fetchSub` 归零即 `task.free(alloc)`；可在 `on_finish` 内完成最后一次 `fetchSub`。
+    限制（诚实记录）：① 框架不校验引用计数，“终态后再 `@resume`”仍属 UB（C++ 的 `z_Ref` 同样保不住它）；
+    ② 归零方需自持 `allocator`（用 arena 时把 arena 指针一并存进 userdata）。
 
 #### 5.2 z_call 展开（compositor 内；重驱语义＝§5.4.2 下潜的机械实现）
 1. 子帧（children.c{k}）pc 重置 = 0（= callee 的 &base 偏移，整数零，无地址命名问题；
