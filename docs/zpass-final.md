@@ -282,9 +282,13 @@ Frame(f) = {
   ⇒ 钩子后面没有任何合成指令；`@cancel` 的 gate 读 `canceling` 发生在 drive **之前**，不受影响。
   （与 §5.1 的 init 顺序同构：**内部先完成、最后才碰用户代码**。）
 - **终态路径穷举与框架义务（验收标准）**：
-  - **全部入口汇聚到同一处终局序列**（`set_tag` 的 `canceling ? .canceled : .done` 三岔）⇒ 钩子只需挂
-    在这一处，`@spawn` 首次驱动 / `@resume` / `@cancel` 自动全覆盖；`z_call` 回卷**不产生 task 终态**
-    （task 终态只在 root actor 结束时发生，cancel unwind 亦经同一序列 ⇒ `.canceled`）。
+  - **两条终局序列、共用一份实现**（对齐 C++：单一 `resume`，`start`/`cancel` 都走它）：
+    `driveActorInner`（`@resume` + `@cancel` 共用，**带** `canceling` 三岔）与 `expandSpawnOne`
+    （首次驱动，**不带**——该路径上 `canceling` 恒为 false，保留判断零成本、零损失，故不为此特化）。
+    ⇒ 实现第一步**抽出共享内部 helper**（如 `emitTerminalSequence`），两条序列均由它发射；
+    `on_finish` 钩子与“钩子后无 task 访问”自检**各只实现一次**（重点：不得复制两份）。
+  - **`z_call` 回卷不产生 task 终态**（task 终态只在 root actor 结束时发生）；cancel unwind 亦无特殊：
+    对驱动者而言它就是一个返回 `.done` 的常规调用结果，终局翻译为 `.canceled`。
   - **发射形态**：`set_tag(.done|.canceled)` → 两臂汇合 → `call on_finish(&userdata, &task)` → `br`
     （其后再无字段访问）。
   - **pass 自检（框架义务，与 `assertPrologueSeeded` 同款）**：钩子 call 之后**不得有任何指向该 task
