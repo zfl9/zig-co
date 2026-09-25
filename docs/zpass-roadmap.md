@@ -1070,3 +1070,30 @@ B4 正是这条口径的风险面 ✓。
   `isByRef` 对数组恒等于 `hasRuntimeBits` ✓ —— 若上游将来让某类数组不 by-ref（如零成本大数组）✓，
   两处会**同时变成真缺口** ✓，探针会立刻转红 ✓；③ 探针依赖 stage3 默认走 LLVM 后端 ✓，
   若将来默认后端改变，这 6 个 REJECT 会变 PASS ⇒ **届时需重判** ✓。
+
+### 17.37 userdata 构造钩子：`ztask_traits.init`（2026-09-25 ✓，公司机，规格由用户裁定）
+
+* **动因**：`z_Task` 的 `Waiter` 内嵌自引用链表节点，C++ 靠成员默认初始化器写 `prev = next = this`，
+  Zig 的 `.{}` 表达不了——**返回值工厂也不行**（返回时还没有地址）✓ ⇒ 只能在拿到地址之后构造 ✓。
+  旧口径的第 4 参（"直接给 userdata 值"）天然做不到这一点，本轮把它整体换成构造钩子。
+* **形态**：`@spawn(alloc, f, args, [init_args])` 的第 4 参**永远**只是 `init` 的位置实参元组 ✓。
+  `ztask_traits` 声明 `pub fn init(self: *@This(), ...) void` ⇒ pass 在 spawn prologue 里
+  `call init(&task.userdata, args...)` ✓，**无 `init` 则不接第 4 参**、头字段走类型默认值 ✓。
+  分工照旧：Sema 做全部裁决（签名严格校验 ✓、第 4 参按参数字典序定型 ✓、解包 ✓、
+  **并把 init 拉进 codegen 队列** ✓），pass 只用新通用 `appendCall` 组装 ✓（不重读签名 ✓）。
+  `Air.ZSpawn` 加 `init_fn` + `init_args_len`（trailing 实参）✓，userdata 槽语义不变（仅无 init 时有意义）✓。
+* **证据**：自引用正例 `tests/spawn-init-selfref.zig` ✓（`prev = next = &node` 隔挂起仍成立 ✓）；
+  `.{}` ≡ 省略 `tests/spawn-init-noargs.zig` ✓；运行期实参转发 + init 内 `self.* = .{ . }` 复用默认值
+  `tests/spawn-init-runtime-args.zig` ✓；无 init 默认值回归 `tests/spawn-userdata-defaults.zig` ✓。
+  六条 reject：`rej-spawn-init-{bad-receiver,returns-value,comptime-param,zero-sized,arity,arg-type}.zig` ✓
+  + `rej-spawn-userdata-arg-without-init.zig` ✓。水线：**三档各 505/505** ✓、单测 63/63 ✓、
+  矩阵 156/156 ✓、reject 55/55（annotation 56/56 ✓、guard 0 gap ✓）、十二门全 rc=0 ✓、术语 77/0 ✓。
+* **水线口径**：Debug / ReleaseFast / ReleaseSmall 各 505/505（`run-tests-0925-134258` / `134948` / `135848`）。
+* **诚实记录**：① 第 4 参的 **arity 与元素类型由 marker 先行定型** ✓ ⇒ 写错时先撞上游 tuple/强转诊断
+  （`expected at most 1 tuple fields` / `expected type 'u32', found ...`）✓，**Sema 侧的显式 arity 检查因此
+  是死代码，已删** ✓（guard 数 33→31 印证 ✓）；② `comptime` 形参会先被 `is_generic` 拦下 ✓ ⇒ 检查顺序
+  调整为 comptime 在前，两条消息各打各的场景 ✓；③ 有 `init` 时**字段默认值不再自动生效** ✓ ——
+  未写的字段是未初始化内存 ✓，init 内 `self.* = .{ . }` 才是复用默认值的通道 ✓
+  （`tests/spawn-init-runtime-args.zig` 实测钉住 ✓）；④ `init` 里 panic = 启动期直接终止，
+  **不走 cancel/drain** ✓；⑤ init 是**普通函数** ⇒ `@task()`/`@yield()` 在其中不可用 ✓；
+  ⑥ 本轮**未改** `Air.Inst.Data` ✓，ZSpawn 的 extra 布局由 `air-data-lockstep` 门照看 ✓。

@@ -66,7 +66,7 @@ z_fn name(params) T { body }
 |---|---|---|---|
 | @yield | `@yield() -> ResumeArg` | leaf 内 | 挂起；返回本次 resume 注入的 arg |
 | z_call | `z_call callee(args) -> T` | compositor 内 | 帧内联子任务调用；callee 返回任意 T |
-| @spawn | `@spawn(alloc, f, args[, userdata]) -> !*@Task()` | 任意 | 创建并立即执行 root task |
+| @spawn | `@spawn(alloc, f, args[, init_args]) -> !*@Task()` | 任意 | 创建并立即执行 root task |
 | @resume | `@resume(t, arg) -> void` | 任意 | 恢复挂起的 task |
 | @cancel | `@cancel(t, arg) -> void` | 任意 | canceling=true + resume（幂等薄封装） |
 | @task | `@task() -> *@Task()` | **任意 z_fn 内** | 拿当前 task 指针（取 actor task 参，pass 映射） |
@@ -175,11 +175,18 @@ Frame(f) = {
 
 ### 5. 生命周期闭环
 
-#### 5.1 @spawn(alloc, f, args[, userdata]) —— 立即执行
-1. Sema 检查：f 是 z_fn 且返回 == Result
+#### 5.1 @spawn(alloc, f, args[, init_args]) —— 立即执行
+1. Sema 检查：f 是 z_fn 且返回 == Result；root `ztask_traits` 若声明 `init`，其签名必须是
+   `fn (*@This(), ...) void`（非泛型、无 `comptime` 形参、userdata 非零尺寸），否则编译错
 2. `alloc(u8, frame_off(f) + frame_size(f))` ← **size 占位，pass 回写**（对齐同样占位，口径见上文“帧对齐不变式”）
-3. 初始化 @Task() 头（userdata = 第 4 参值或 traits 类型默认值、canceling=false、state=.spawning、entry=callee 擦除地址、
+3. 初始化 @Task() 头（canceling=false、state=.spawning、entry=callee 擦除地址、
    frame_off=`alignUp(@sizeOf(@Task()), frame_align(f))`）+ Frame.pc = 0（= &base 首 label，整数零，caller 直接写）
+4. **构造 userdata 字段**（两分岔，由 traits 声明决定）：
+   - 无 `init` ⇒ 取 traits 类型的**默认字段值**（等价 `UserData{}`；某字段无默认值则编译错）✓
+     —— 此时 `@spawn` **不接第 4 参** ✓
+   - 有 `init` ⇒ `call init(&task.userdata, 第4参...)`，第 4 参是 `init` 的**位置实参元组**
+     （在 spawn 处求值；`.{}` ≡ 省略）✓。这是**自引用构造**（`prev = next = self`）唯一可行的通道：
+     值必须先落在头上，hook 才拿得到它的地址 ✓。**头在 `@spawn` 返回前已构造完** ✓
 4. **store args → frame.params 槽**（一次性）
 5. **立即 call root actor**（无 arg，不需要 .resuming）
 6. actor 返回：
