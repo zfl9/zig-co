@@ -126,6 +126,27 @@ pub const ztask_traits = struct {
 - `entry`：actor 入口（擦除签名），仅 `@spawn` 写入、pass 侧 drive 读取，用户禁写（§2 决策；
   Sema 合成＋spawn store＋drive load＋写门，待实施；实施前本行是前瞻声明）
 
+**分配与释放契约（判据）**：`@spawn` 的头与帧是**一次分配**（基址 = task 指针），分配与释放走
+`Allocator` 的 **raw 层**：`std.ztask.spawn_alloc` 用 `rawAlloc`、释放用 `rawFree`。理由与契约：
+- **为何 raw 层**：`rawAlloc`/`rawFree` 是 vtable 的直接转发（`Allocator.zig` `rawAlloc`/`rawFree`），vtable
+  五槽非 optional ⇒ 任何分配器实现均有，**对实现方零额外负担**；而公开的 `alloc`/`alignedAlloc`/`free`/
+  `destroy` 都要求 alignment 为**编译期常量**（`[]align(A) T` 携带承诺），本项目的分配对齐
+  `alloc_align = max(@alignOf(@Task()), frame_align(f))` 由 **pass 降层时**算出，类型系统无法表达
+  ⇒ raw 层是唯一可行路径。
+- **对齐必须逐位相同**：`resize` 槽文档明文要求 “`alignment` must equal the same value that was passed as
+  the `alignment` parameter to the original `alloc` call”；GPA 的 alloc/free 用同一公式
+  `size_class_index = max(bitSize - clz(len - 1), intFromEnum(alignment))`（`heap/debug_allocator.zig`
+  alloc/free 两处）⇒ 传错 alignment **会算错 slot 索引**（踩相邻槽位或 Debug 下报
+  “Allocation alignment does not match”），而非仅“未定义”。⇒ 分配时的 `alloc_align` **必须随头保留**
+  （`alloc_size` 同理，free 需逐位相同的长度）。
+- **不用 `destroy`**：`destroy` 取 `@typeInfo(ptr).alignment`，对 `*@Task()` 即 `@alignOf(@Task())`；
+  当 `frame_align > alignOf(@Task())`（`tests/frame-align-hostile-alloc.zig` 钉此场景）时它会传错对齐。
+- **经审偏离**：`raw*` 文档标注 “not intended to be called except from within the implementation of an
+  Allocator”；本项目从使用者侧调用，属**经审议的偏离**（无公开替代 + 语义与 `free` 等价 + std 内部对
+  backing allocator 同样如此调用）。
+- **与 `spawn_alloc` 的封装边界**：`spawn_alloc` 只补公开 API 的 `null → error.OutOfMemory` 转换；
+  `@memset(undefined)` / `@alignCast` / `[]T` 包装均不做（随后即 store 头字段；alignment 记在头里）。
+
 ### 3. Frame 层（pass 内部，用户不可见）
 
 ```zig
