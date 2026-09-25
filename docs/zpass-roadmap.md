@@ -1101,9 +1101,8 @@ B4 正是这条口径的风险面 ✓。
 
 ### 17.38 终局钩子 `on_finish`：规格已定，实现待排（2026-09-25）
 
-> ⚠️ **实施阻点（2026-09-25 实测，代码已回退到 `2a7c22ab`）**：下面第 2 步的签名
-> `on_finish(self: *@This(), task: *@Task())` **编译不过**——`task: *@Task()` 触发
-> `dependency loop detected`。结论与候选方案见本节末「签名阻点」。第 1 步已落地。
+> **第 1–4 步已落地（2026-09-26）**：签名保持 `on_finish(self: *@This(), task: *@Task())` 不变；
+> 落地前遇到的循环已查明是校验代码自身的重入（详见本节末「签名阻点」，其中曾记错的结论已纠正）。
 
 * **规格落点**：`docs/zpass-final.md` §5.1「终态通知契约」（判据级，本段只记实现方案与源码承重）。
 * **实现清单**（按依赖顺序）：
@@ -1119,10 +1118,23 @@ B4 正是这条口径的风险面 ✓。
      ⚠️ 曾误以为二者已汇聚（grep 到 `driveActorInner` 有两个调用点就下了结论，未核实 spawn 侧）⇒
      教训：**入口覆盖类断言必须逐入口 grep 实际调用**，不能靠推断。helper 抽好后，
      **钩子与“钩子后无 task 访问”自检各只实现一次**（禁止复制两份）。
-  2. **Sema**：`ztask_traits.on_finish` 签名校验（第二参 `*@Task()`、返回 `void`、非泛型、无 `comptime`
-     形参、禁 `@yield`/`@spawn`/`@resume`）。
-  3. **Air**：`ZSpawn` 载荷加 `on_finish_fn`（沿用现有 trailing ref 模式，`air-data-lockstep` 门会照看）。
-  4. **pass 发射**：`call on_finish(&userdata, &task)` —— 实参组装沿用 `appendCall`（通用，非钩子专用）。
+  2. ~~**Sema 签名校验**~~ **已落地（2026-09-26）**：`getZTaskInfo` 拆出纯推导窄函数 `zGetTaskTypes`
+     （身份与体检分离：窄函数只发布 `zcu.z_task_ty`，校验留在全量函数；`zirZTaskTy` 只走窄函数），
+     校验逐条：函数 / 两参 / `*@This()` / `*@Task()` / 返回 `void` / 无 `comptime` / 非泛型非变参。
+     校验经 `analyzeNavRef` 顺带给钩子 body 排队（普通 fn 不发射指令，重复调用无害）。
+     钩子内的挂起由现有门自动拦（钩子是普通 fn，`@yield` 即 `@yield outside z_fn`）。
+     覆盖：`tests/spawn-userdata-on-finish.zig` + 7 个 `rej-spawn-userdata-on-finish-*`。
+  3. ~~**Air 载荷**~~ **已作废（方案 C）**：不改任何指令格式；pass 从 userdata 类型按名反查钩子，
+     intern 一个 `base_addr.nav` 的 `.ptr`（函数值在 AIR 里是声明不是指令，零指令成本）。
+  4. ~~**pass 发射**~~ **已落地（2026-09-26）**：`resolveTerminalHook`（按名反查，镜像
+     `Sema.lookupInNamespace` 的 pub→priv 两级）+ `appendTerminalHookSlot`（有钩子发 call，
+     无钩子发 `dbg_empty_stmt` 占位，两条路由一种形状）；`TerminalSeq` / `DriveDecode` 各带
+     `userdata_ty`（decode 时只读派生）。实参组装沿用 `appendCall`（通用，非钩子专用）。
+     ⚠️ 落地时踩到的坑（与第 1 步的 body-list 陷阱同族）：**call 的操作数必须与 call 同进被 walk
+     的臂** —— codegen 的 `resolveInst` 先查已 lowering 表，miss 才走 `air.value`（非常量即空
+     ⇒ 崩）。`userdata field_ptr` 曾悬空在臂外，`spawn-userdata-on-finish` 首个撞上（LLVM
+     `airCall` 内 `attempt to use null value`）。修法：slot 回填 1–2 条指令（field_ptr + call，
+     或单个占位），调用方按回填长度拼臂。
   5. **pass 自检**：钩子 call 之后不得有任何指向该 task 的 `field_ptr`/`load`/`store`，违反**响亮拒降**
      （与 `assertPrologueSeeded` 同款）。理由：userdata 引用计数下任何 free 点都可能是 ref→0 触发点。
   6. **零尺寸放开连带**（与 `init` 同批）：删 Sema 的 `abiSizeSema == 0` 禁令；去掉 pass 里
@@ -1170,19 +1182,19 @@ B4 正是这条口径的风险面 ✓。
   | 函数签名里直接写 `*@Task()` | ❌ 循环 |
   | 函数签名里经 traits 内的别名间接引用 | ❌ 循环 |
 
-* **由此得到的硬约束**：**只要在 traits 分析期间读 `on_finish` 的签名，就必然循环**；签名不含
-  需要 traits 完整信息的类型时，Sema 才能正常做严格校验。⇒ 「严格校验」与「无循环」同时成立，
-  前提是签名本身不自指。
-* **候选方案**（待用户定夺，勿自行选定）：
-  1. **第二参改 `*anyopaque`**：唯一让「Sema 严格校验」与「无循环」同时成立的方案；钩子里强转
-     一行换回 `*@Task()`。
-  2. **去掉第二参，钩子内 `@fieldParentPtr("userdata", self)`**：探针已验证，类型安全不损失
-     （返回的就是 `*@Task()`）。当初否决它的理由是「依赖布局假设」，而该假设现已被 pass 按名解析
-     头字段 + 测试钉住（`userdata` 是 field 0），故那条否决理由已弱化。
-  3. **修 z-pass 让 `@Task()` 惰性**（对齐上游语义）：最彻底，但要动 z-pass 核心，且须验证不影响
-     现有 500+ 用例。
-* **已一并验证的技术前提**（方案 3 之外任一都需要它们成立）：钩子作为函数值在 AIR 里**不是指令**，
-  而是 intern pool 里的一个 `.ptr` 声明（`base_addr.nav` 指到 nav），所以 pass 侧可以自己 intern
-  一个而不发射任何指令；`pub_decls.getKeyAdapted(name, NameAdapter)` 即「按名查 decl」的原语
-  （`Sema.lookupInNamespace` 同款）。pass 侧让函数体进入 codegen 有先例可抄：
-  `expandSpawnOne` 里的 `pt.ensureFuncBodyUpToDate`。
+* **真因（2026-09-26 纠正：此前曾把校验制造的循环误记为签名固有的）**：循环是校验代码自己
+  绕出来的，签名本身无辜 —— 干净编译器 + 同一签名**不循环**（探针 A 在干净基线一次通过）。调用链：
+  `getZTaskInfo → analyzeNavRef(on_finish) → 签名里的 @Task() → zirZTaskTy → 重入 getZTaskInfo →
+  再次碰 on_finish（类型正在解析栈上）` ⇒ `Sema.ensureNavResolved` 的 `analysis_in_progress.contains`
+  报错。深层缺陷：`getZTaskInfo` 无入口缓存（`z_task_ty` 只写不读），每次全量重跑推导 + 校验 ——
+  总是走分析，没有获取这一档。
+* **解法（已落地）**：身份与体检分离 —— 拆出纯推导窄函数 `zGetTaskTypes`（发布 `z_task_ty`，入口
+  fast-path，无校验），`getZTaskInfo` 先调它（publish 严格先于 validate），`zirZTaskTy` 只走窄
+  函数。重入的求身份调用命中缓存，不再碰校验。签名保持 `*@Task()` 不变，此前三选一作废。
+* **签名位置的意图只是类型身份**：`Func` 的参数槽要填 intern 下标，推导本身省不掉；省掉的是推导
+  之外的全部动作（上游泛型能待在签名里，正因它是纯求值 + 记忆化）。
+* **已验证并落地的技术前提**：钩子作为函数值在 AIR 里**不是指令**，而是 intern pool 里的一个
+  `.ptr` 声明（`base_addr.nav` 指到 nav），pass 侧自己 intern 一个即可（`resolveTerminalHook`）；
+  按名查 decl 的原语是 `pub_decls/priv_decls.getKeyAdapted(name, NameAdapter)`
+  （`Sema.lookupInNamespace` 同款，含 pub→priv 两级）；body 排队走 Sema 侧 `analyzeNavRef`
+ （经 `maybeQueueFuncBodyAnalysis`，普通 fn 不发射指令）。
