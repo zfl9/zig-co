@@ -111,6 +111,40 @@ message is itself the assertion).
   event loop (`bnd-event-loop`) / cross-suspend nested use points (`bnd-nested-def-use`, §7.53) /
   rejections (`rej-*`, see the "Rejections" section above).
 
+### Upstream LLVM backend reachability (llvm-nyi-*, 2026-09-25, 10 cases)
+
+These pin the reachability of the 15 real `todo(` sites in `codegen/llvm.zig` recorded as B9 in
+`docs/zpass-open-issues.md`. They sit here rather than in `tests-reject/` because the REJECT
+verdict is the assertion: the message text names the site, and a message change means the site
+moved. They are not z-pass cases -- an `asm` inside a `z_fn` never reaches `airAssembly`, which is
+why the corpus shows zero hits.
+
+Driver: `./work/run-probe.sh -j8 llvm-nyi` (keyword match on the file name).
+
+| Probe | Verdict | Pins |
+|---|---|---|
+| `llvm-nyi-asm-bad-output-constraint` | REJECT | output constraint that opens with neither `=` nor `+` |
+| `llvm-nyi-asm-result-constraint-plus` | REJECT | the same, on a `(-> Type)` result output |
+| `llvm-nyi-asm-dup-output` | REJECT | two outputs sharing one symbolic name |
+| `llvm-nyi-asm-dup-input` | REJECT | two inputs sharing one name (the map is shared with outputs) |
+| `llvm-nyi-asm-unknown-name` | REJECT | a template `%[name]` that nobody declared |
+| `llvm-nyi-bitcast-size-mismatch` | REJECT | Sema: a value-bearing vector cannot reach `[0]T` |
+| `llvm-nyi-asm-control` | PASS | the well-formed twin, so the five rejections are the malformed item, not the shape |
+| `llvm-nyi-bitcast-vec-to-arr` | PASS | `bitcast [4]u8 <- @Vector(4, u8)` stays on the by-ref path |
+| `llvm-nyi-bitcast-nested` | PASS | both directions in one chain, still by-ref on the way back |
+| `llvm-nyi-bitcast-zero-length` | PASS | the one non-by-ref array shape folds away with no bitcast instruction |
+
+Measured `pass=4 reject=6`. The five asm sites are reachable, each with a minimal trigger, and
+each is a rejection of a malformed constraint rather than a gap in a legal program. The two
+bitcast sites are unreachable: `isByRef` answers `hasRuntimeBits` for arrays, so only a
+zero-length array is not by-ref, a zero-length type has no runtime bits and folds, and Sema
+refuses the bitcast that would give it a runtime operand.
+
+Two facts worth keeping when editing these: the asm input list opens with a **second colon** (a
+comma keeps the item in the output list, which is how one injection round hit the output site by
+accident), and an asm operand naming a never-mutated local is rejected by Sema, so the scratch
+local has to be assigned twice.
+
 ## History
 
 - V73.5 wave 6, 12 probes (replay-recompute boundary mapping + crash-point variants):
