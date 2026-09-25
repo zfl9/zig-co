@@ -9464,11 +9464,13 @@ fn builtinCall(
             const allocator = try expr(gz, scope, .{ .rl = .none }, params[0]);
             const callee = try expr(gz, scope, .{ .rl = .none }, params[1]);
             const args = try expr(gz, scope, .{ .rl = .none }, params[2]);
-            // The user data value belongs to the traits type, which only Sema can derive, so the
-            // argument is handed a result location through a marker, exactly as the @resume argument
-            // gets the ResumeArg type: a literal forms directly as the traits type -- omitted fields
-            // taking their declared defaults -- and a value of the wrong type is refused by the
-            // expression's own coercion.
+            // The fourth argument is the traits type's constructor arguments, and only Sema can
+            // name their type: the traits declaration lives in the compilation root, and when it
+            // declares `init` the expected type is that function's parameter tuple. The argument
+            // is handed a result location through a marker, exactly as the @resume argument gets
+            // the ResumeArg type, so a literal forms directly as that tuple and a value of the
+            // wrong type is refused by the expression's own coercion. Sema decides what a missing
+            // fourth argument means (no arguments for `init`, versus no `init` at all).
             const userdata: Zir.Inst.Ref = if (params.len == 4) blk: {
                 const userdata_ty = try gz.addUnNode(.z_userdata_ty, .void_value, node);
                 break :blk try expr(gz, scope, .{ .rl = .{ .ty = userdata_ty } }, params[3]);

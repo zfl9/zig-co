@@ -6919,6 +6919,13 @@ const ZTaskInfo = struct {
     result_ty: Type,
     resume_ty: Type,
     spawn_ret_ty: Type,
+    /// `ztask_traits.init` as a function value, or `.none` when the type declares none. When
+    /// present, the head's user data field is built by calling it with `&task.userdata` plus
+    /// the spawn site's fourth argument, rather than from the type's default field values.
+    init_fn: Air.Inst.Ref,
+    /// `init`'s declared parameters after the `*@This()` receiver, in declaration order.
+    /// Only meaningful when `init_fn != .none`; borrowed from `Sema.arena`.
+    init_param_tys: []const Type,
 };
 
 /// z-pass: resolve the `std.ztask.ActorRet` type (lazily cached in `Zcu.z_actor_ret_ty`,
@@ -7121,6 +7128,7 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
     const str_meta = try ip.getOrPutString(gpa, pt.tid, "ztask_traits", .no_embedded_nulls);
     const str_result = try ip.getOrPutString(gpa, pt.tid, "Result", .no_embedded_nulls);
     const str_resume = try ip.getOrPutString(gpa, pt.tid, "ResumeArg", .no_embedded_nulls);
+    const str_init = try ip.getOrPutString(gpa, pt.tid, "init", .no_embedded_nulls);
     const str_ztask = try ip.getOrPutString(gpa, pt.tid, "ztask", .no_embedded_nulls);
     const str_task = try ip.getOrPutString(gpa, pt.tid, "Task", .no_embedded_nulls);
 
@@ -7157,6 +7165,72 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
             .void;
         break :blk .{ result_ty, resume_ty };
     };
+
+    // `init`, when the traits type declares one, is the constructor hook: the spawn site calls
+    // it with `&task.userdata` as the receiver, which is the only way to build a value that must
+    // point at its own address (a self-referential list node is the motivating case -- no field
+    // default can express `prev = next = self`). The signature is checked here because the pass
+    // assembles that call without re-reading it: a receiver that is not `*@This()` would be fed
+    // a mismatched pointer, and a non-void return would leave the head field with no value.
+    var init_fn: Air.Inst.Ref = .none;
+    var init_param_tys: []const Type = &.{};
+    if (meta_ty.toIntern() != .void_type) {
+        const meta_ns = meta_ty.getNamespaceIndex(zcu);
+        if (try sema.namespaceLookupVal(block, src, meta_ns, str_init)) |init_ref| {
+            const init_decl_ty = sema.typeOf(init_ref);
+            if (init_decl_ty.zigTypeTag(zcu) != .@"fn") {
+                return sema.fail(block, src, "ztask_traits.init must be a function", .{});
+            }
+            const init_fn_info = zcu.typeToFunc(init_decl_ty).?;
+            const init_params = init_fn_info.param_types.get(ip);
+            if (init_params.len == 0) {
+                return sema.fail(
+                    block,
+                    src,
+                    "ztask_traits.init must take *@This() as its first parameter",
+                    .{},
+                );
+            }
+            const self_ty = Type.fromInterned(init_params[0]);
+            const expected_self_ty = (try pt.ptrType(.{ .child = meta_ty.toIntern() })).toIntern();
+            if (self_ty.toIntern() != expected_self_ty) {
+                return sema.fail(block, src, "ztask_traits.init must take *@This() as its first parameter, found '{f}'", .{
+                    self_ty.fmt(pt),
+                });
+            }
+            if (init_fn_info.return_type != .void_type) {
+                return sema.fail(block, src, "ztask_traits.init must return void, found '{f}'", .{
+                    Type.fromInterned(init_fn_info.return_type).fmt(pt),
+                });
+            }
+            // A comptime argument would have to arrive as an interned value, and a spawn site's
+            // argument tuple cannot carry one. Checked ahead of genericness because a non-type
+            // comptime parameter is what makes a function generic in the first place, and a hook
+            // spelled this way is a mistake rather than a deliberate generic.
+            for (0..init_params.len) |param_index| {
+                if (init_fn_info.paramIsComptime(@intCast(param_index))) {
+                    return sema.fail(block, src, "ztask_traits.init must not take comptime parameters", .{});
+                }
+            }
+            if (init_fn_info.is_generic or init_fn_info.is_var_args) {
+                return sema.fail(block, src, "ztask_traits.init must be neither generic nor variadic", .{});
+            }
+            // The receiver is the address of the head field, so a zero-sized traits type has
+            // nothing to initialize and nothing to point at.
+            const userdata_size = meta_ty.abiSizeSema(pt) catch {
+                return sema.fail(block, src, "failed to measure ztask_traits", .{});
+            };
+            if (userdata_size == 0) {
+                return sema.fail(block, src, "ztask_traits.init needs a non-zero-sized userdata", .{});
+            }
+            const init_param_buf = try sema.arena.alloc(Type, init_params.len - 1);
+            for (init_param_buf, init_params[1..]) |*param_ty, raw_ty| {
+                param_ty.* = Type.fromInterned(raw_ty);
+            }
+            init_param_tys = init_param_buf;
+            init_fn = init_ref;
+        }
+    }
 
     // Instantiate std.ztask.Task generic (instantiation memoized by InternPool, repeat
     // calls cheap; TODO: Sema-level memo).
@@ -7199,6 +7273,8 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
         .result_ty = result_ty,
         .resume_ty = resume_ty,
         .spawn_ret_ty = spawn_ret_ty,
+        .init_fn = init_fn,
+        .init_param_tys = init_param_tys,
     };
 }
 
@@ -7378,17 +7454,41 @@ fn zirZResumeArgTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileErro
     return Air.internedToRef(info.resume_ty.toIntern());
 }
 
-/// `@spawn`'s optional user data argument needs a result location, and only Sema can name it: the
-/// traits declaration lives in the compilation root and the value's type is the one the task head
-/// stores. Same trick as the ResumeArg marker above -- AstGen points the argument expression here,
-/// so a literal forms as that type (defaults filling the fields it omits) rather than as an
-/// anonymous struct that no nominal rule could accept, and a value of another type fails as a
-/// coercion error at the argument itself.
+/// `@spawn`'s optional fourth argument needs a result location, and only Sema can name it. The
+/// traits declaration lives in the compilation root, and the expected type follows from whether
+/// it declares `init`: with one, the argument is that function's parameters (a positional tuple,
+/// so a literal shapes itself into the right arity and a wrong value fails as a coercion error at
+/// the argument itself); without one, the spawn site does not accept the argument at all, and the
+/// head field falls back to the traits type's own default field values. AstGen points the argument
+/// expression at this marker either way, exactly as the ResumeArg marker does, because neither
+/// the traits type nor `init`'s signature is nameable before Sema runs.
 fn zirZUserdataTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
+    const pt = sema.pt;
+    const zcu = pt.zcu;
+    const gpa = sema.gpa;
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const src = block.nodeOffset(inst_data.src_node);
     const info = try sema.getZTaskInfo(block, src);
-    return Air.internedToRef(info.meta_ty.toIntern());
+    if (info.init_fn == .none) return Air.internedToRef(info.meta_ty.toIntern());
+    if (info.init_param_tys.len == 0) {
+        return Air.internedToRef(try zcu.intern_pool.getTupleType(gpa, pt.tid, .{
+            .types = &.{},
+            .values = &.{},
+        }));
+    }
+    // One default slot per field, all empty: a spawn site's tuple has to spell out every
+    // argument, and leaving a field without a default is what makes an omitted one an error
+    // naming the argument itself.
+    const param_indexes = try sema.arena.alloc(InternPool.Index, info.init_param_tys.len);
+    const param_defaults = try sema.arena.alloc(InternPool.Index, info.init_param_tys.len);
+    for (param_indexes, param_defaults, info.init_param_tys) |*slot, *default_slot, param_ty| {
+        slot.* = param_ty.toIntern();
+        default_slot.* = .none;
+    }
+    return Air.internedToRef(try zcu.intern_pool.getTupleType(gpa, pt.tid, .{
+        .types = param_indexes,
+        .values = param_defaults,
+    }));
 }
 
 /// z-pass: `@Task()` -> task type-value (the type of *@Task(), for driver-side
@@ -7813,19 +7913,60 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     // Spawn expression type first (join skeleton + err-arm wrap need it before the
     // inner call; pure scope lookup, independent of later emission).
     const info = try sema.getZTaskInfo(block, src);
-    // User data: when the call supplies it, the value arrives already analyzed against the traits
-    // type (AstGen pointed the argument at the `z_userdata_ty` marker), so it is the head field's
-    // value as it stands. Otherwise the field takes the traits type's own default field values --
-    // the very value a literal of that type with no field named would produce, including "missing
-    // struct field" for a field that declares no default (upstream's rule: a value is complete or
-    // it is an error). Either way it is materialized here, before the fork and the join, so what it
-    // produces dominates every use. A `void` traits declaration (none at the root) is zero sized,
-    // which the pass recognizes and skips the store for; getZTaskInfo already vetted the type, so
-    // non-void means struct.
-    const userdata_ref: Air.Inst.Ref = if (extra.userdata != .none)
-        try sema.resolveInst(extra.userdata)
-    else if (info.meta_ty.toIntern() == .void_type) .void_value else
-        try sema.structInitEmpty(block, info.meta_ty, src, src);
+    // User data, two shapes decided by the traits type:
+    //
+    //  - `init` declared: the fourth argument is that function's parameter tuple (AstGen pointed it
+    //    at the `z_userdata_ty` marker, which names the tuple from `init`'s signature), and the
+    //    head field is built by the pass calling `init` with `&task.userdata` in front of these
+    //    arguments. Sema only unpacks and checks them; the receiver is the pass's to supply.
+    //  - no `init`: the spawn site takes three arguments, and the field takes the traits type's
+    //    own default field values -- the very value a literal of that type with no field named
+    //    would produce, including "missing struct field" for a field that declares no default
+    //    (upstream's rule: a value is complete or it is an error). A `void` traits declaration
+    //    (none at the root) is zero sized, which the pass recognizes and skips the store for;
+    //    getZTaskInfo already vetted the type, so non-void means struct.
+    //
+    // Either way the decision is materialized here, before the fork and the join, so what it
+    // produces dominates every use.
+    var userdata_ref: Air.Inst.Ref = .none;
+    var init_args: []Air.Inst.Ref = &.{};
+    if (info.init_fn != .none) {
+        // Referencing the declaration is not enough to give it a definition: on a single-shot
+        // compilation an uncalled function is never analyzed, and the pass's call would land on
+        // a declaration with no body to emit. Bring it up to date the way a call site does, so
+        // codegen has the hook before the pass reaches for it.
+        const init_func_index = (try sema.resolveValue(info.init_fn) orelse
+            return sema.fail(block, src, "ztask_traits.init must be a function", .{})).toIntern();
+        if (zcu.intern_pool.indexToKey(init_func_index) != .func) {
+            return sema.fail(block, src, "ztask_traits.init must be a function", .{});
+        }
+        const init_func = zcu.intern_pool.unwrapCoercedFunc(init_func_index);
+        try sema.addReferenceEntry(block, src, .wrap(.{ .func = init_func }));
+        try pt.ensureFuncBodyUpToDate(init_func);
+        if (extra.userdata != .none) {
+            // The marker typed this argument as `init`'s parameter tuple, so its shape is already
+            // fixed: a literal of the wrong arity, or a value of another type, failed there at the
+            // expression itself. All that is left is to unpack it in declaration order.
+            const init_args_ref = try sema.resolveInst(extra.userdata);
+            const init_args_ty = sema.typeOf(init_args_ref);
+            std.debug.assert(init_args_ty.isTuple(zcu));
+            init_args = try sema.arena.alloc(Air.Inst.Ref, info.init_param_tys.len);
+            for (init_args, 0..) |*arg, index| {
+                arg.* = try sema.tupleFieldValByIndex(block, init_args_ref, @intCast(index), init_args_ty);
+            }
+        }
+    } else if (extra.userdata != .none) {
+        const userdata_src = block.builtinCallArgSrc(inst_data.src_node, 3);
+        return sema.fail(
+            block,
+            userdata_src,
+            "@spawn takes a fourth argument only when ztask_traits declares init",
+            .{},
+        );
+    } else {
+        userdata_ref = if (info.meta_ty.toIntern() == .void_type) .void_value else
+            try sema.structInitEmpty(block, info.meta_ty, src, src);
+    }
     const spawn_eu_ref = Air.internedToRef(info.spawn_ret_ty.toIntern());
     const sa_eu_ty = sema.typeOf(sa_call);
     // Fork condition, emitted before the join block: the cond_br sits inside the join
@@ -7893,13 +8034,19 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
             break;
         }
     }
-    try sema.air_extra.ensureUnusedCapacity(sema.gpa, @typeInfo(Air.ZSpawn).@"struct".fields.len);
+    try sema.air_extra.ensureUnusedCapacity(
+        sema.gpa,
+        @typeInfo(Air.ZSpawn).@"struct".fields.len + init_args.len,
+    );
     const payload = sema.addExtraAssumeCapacity(Air.ZSpawn{
         .allocator = alloc_ref,
         .call = marker,
         .alloc = sa_mem,
         .userdata = userdata_ref,
+        .init_fn = info.init_fn,
+        .init_args_len = @intCast(init_args.len),
     });
+    for (init_args) |init_arg| sema.air_extra.appendAssumeCapacity(@intFromEnum(init_arg));
     const spawn_inst = try ok_sub.addInst(.{
         .tag = .z_spawn,
         .data = .{ .ty_pl = .{

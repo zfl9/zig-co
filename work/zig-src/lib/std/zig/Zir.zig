@@ -3177,9 +3177,12 @@ pub const Inst = struct {
         allocator: Ref,
         callee: Ref,
         args: Ref,
-        /// The optional fourth argument: the value the head's user data field is initialized with.
-        /// `.none` when the call omits it, which leaves the spawn site to supply the traits type's
-        /// default value instead -- the same thing an empty literal of that type would have meant.
+        /// The optional fourth argument: when the traits type declares `init`, the arguments to
+        /// call it with, formed by AstGen against the `z_userdata_ty` marker so that Sema can
+        /// name the tuple from `init`'s signature. `.none` when the call omits it, which either
+        /// means the type declares no `init` (so the head field takes the traits type's default
+        /// value, and a fourth argument here is refused) or that `init` takes nothing beyond its
+        /// receiver.
         userdata: Ref,
     };
 

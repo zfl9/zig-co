@@ -3346,7 +3346,8 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     const ip = &zcu.intern_pool;
     // -- decode time (read-only, no appends; reads stay live per use so later synthesis
     // appends cannot dangle them - use_after_growth) --
-    // marker: Eu = !*@Task(); ZSpawn{allocator, zcall, alloc, userdata}.
+    // marker: Eu = !*@Task(); ZSpawn{allocator, zcall, alloc, userdata, init_fn,
+    // init_args_len} + init arguments (trailing).
     const view = airViewOf(sema);
     const marker_ty = dataOf(sema, marker).ty_pl.ty.toType();
     if (marker_ty.zigTypeTag(zcu) != .error_union) return spawnSkip("if (marker_ty.zigTypeTag(zcu) != .error_union)");
@@ -3356,6 +3357,21 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     const zcall_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[marker_payload + 1]);
     const alloc_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[marker_payload + 2]);
     const userdata_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[marker_payload + 3]);
+    // User data construction, decided by Sema: a traits type without `init` arrives as the
+    // field value to store, one with `init` arrives as the function to call plus the spawn
+    // site's arguments (its receiver, `&task.userdata`, is computed below from the head).
+    const init_fn_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[marker_payload + 4]);
+    const init_args_len: usize = @intCast(sema.air_extra.items[marker_payload + 5]);
+    if (init_fn_ref == .none and init_args_len != 0) return spawnSkip("init_fn and init args disagree");
+    // Copy the borrowed span now: synthesis-time addExtra may reallocate extra, and the call
+    // is emitted long after the decode (the v6 use_after_growth case).
+    var init_args_owned: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
+    defer init_args_owned.deinit(gpa);
+    if (init_args_len != 0) {
+        const init_args_span = sema.air_extra.items[marker_payload + 6 ..][0..init_args_len];
+        const init_args_borrowed: []const Air.Inst.Ref = @ptrCast(init_args_span);
+        try init_args_owned.appendSlice(gpa, init_args_borrowed);
+    }
     // zcall: R + inner .call ref (trailing).
     const zcall_idx = zcall_ref.toIndexAllowNone() orelse return spawnSkip("const zcall_idx = zcall_ref.toIndexAllowNone()");
     if (tagOf(sema, zcall_idx) != .@"z_call") return spawnSkip("if (tagOf(sema, zcall_idx) != .@\"z_call\")");
@@ -3602,10 +3618,14 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     );
     const alloc_size_store_idx = try writer.appendStore(alloc_size_ptr_idx.toRef(), alloc_size_u32_ref);
     try task_init_insts.appendSlice(gpa, &.{ alloc_size_ptr_idx, alloc_size_store_idx });
-    // User data: Sema built the traits type's default value (what a literal of that type with no
-    // field named would hold), so the head carries it before the first actor call can read it.
-    // Zero sized user data has no bytes and no address to take, which is also where an undeclared
-    // traits type (`void`) lands.
+    // User data, constructed one of two ways. Without `init` on the traits type, Sema built the
+    // type's default value (what a literal of that type with no field named would hold) and the
+    // head stores it. With `init`, the head instead calls it on the field's own address, which is
+    // the only way a value can come to hold that address (a self-referential node points at
+    // itself); the call runs here, after the allocation and before the first actor call, so the
+    // field is fully built before `@spawn` hands the task out. Zero sized user data has no bytes
+    // and no address to take, which is also where an undeclared traits type (`void`) lands --
+    // Sema already refuses `init` on one.
     const userdata_ty = task_ty.fieldType(z_task_field_userdata, zcu);
     const userdata_size = userdata_ty.abiSizeSema(pt) catch return spawnSkip("const userdata_size = userdata_ty.abiSizeSema(pt)");
     if (userdata_size > 0) {
@@ -3614,8 +3634,18 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
             task_idx.toRef(),
             z_task_field_userdata,
         );
-        const userdata_store_idx = try writer.appendStore(userdata_ptr_idx.toRef(), userdata_ref);
-        try task_init_insts.appendSlice(gpa, &.{ userdata_ptr_idx, userdata_store_idx });
+        try task_init_insts.append(gpa, userdata_ptr_idx);
+        if (init_fn_ref == .none) {
+            const userdata_store_idx = try writer.appendStore(userdata_ptr_idx.toRef(), userdata_ref);
+            try task_init_insts.append(gpa, userdata_store_idx);
+        } else {
+            var init_call_args: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
+            defer init_call_args.deinit(gpa);
+            try init_call_args.appendSlice(gpa, &.{userdata_ptr_idx.toRef()});
+            try init_call_args.appendSlice(gpa, init_args_owned.items);
+            const init_call_idx = try writer.appendCall(init_fn_ref, init_call_args.items);
+            try task_init_insts.append(gpa, init_call_idx);
+        }
     }
     const task_bytes_idx = try writer.appendBitcast(bytes_ptr_ref, task_idx.toRef());
     try task_init_insts.append(gpa, task_bytes_idx);
@@ -3653,7 +3683,12 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     {
         var head_fields: [1 + z_task_seeded_head_fields.len]usize = undefined;
         var head_count: usize = 0;
-        if (userdata_size > 0) {
+        // User data counts as seeded when the traits type declares `init`: the field is then
+        // built by the call emitted above rather than by a store, and the guard only reads
+        // stores. That call sits in this same prologue, unconditionally, so the coverage it
+        // checks for the other fields is not weakened -- only the way this one field gets
+        // written is no longer visible to a store-shaped check.
+        if (userdata_size > 0 and init_fn_ref == .none) {
             head_fields[head_count] = z_task_field_userdata;
             head_count += 1;
         }
@@ -3790,6 +3825,25 @@ const LowerWriter = struct {
     fn appendStore(writer: *LowerWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
         return writer.appendInstIndex(.{ .tag = .store, .data = .{ .bin_op = .{
             .lhs = lhs, .rhs = rhs,
+        } } });
+    }
+
+    /// A call to an already-typed function value. The pass only assembles here: Sema resolved
+    /// the callee and coerced every argument before the payload reached the emitter, so this
+    /// deliberately re-derives nothing (an `init` hook on the task's user data is the first
+    /// caller). `Air.Call` keeps the count in extra with the arguments trailing it, matching
+    /// what `Air` decodes.
+    fn appendCall(
+        writer: *LowerWriter,
+        callee: Air.Inst.Ref,
+        args: []const Air.Inst.Ref,
+    ) Zcu.SemaError!Air.Inst.Index {
+        const sema = writer.sema;
+        const call_payload = try sema.addExtra(Air.Call{ .args_len = @intCast(args.len) });
+        try sema.air_extra.ensureUnusedCapacity(sema.gpa, args.len);
+        for (args) |arg| sema.air_extra.appendAssumeCapacity(@intFromEnum(arg));
+        return writer.appendInstIndex(.{ .tag = .call, .data = .{ .pl_op = .{
+            .operand = callee, .payload = call_payload,
         } } });
     }
 
