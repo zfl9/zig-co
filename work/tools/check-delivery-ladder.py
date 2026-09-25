@@ -7,7 +7,7 @@ the run that produces it, and it goes into the frame only when a read crosses a 
 container's slot takes the same ladder, with the container's own writes and reads deciding, and so does
 a yield's resume value, which the driver writes into the task payload before dispatching: a read that
 happens before the next suspension reads it in place and needs no slot, and only a read that crosses a
-further suspension needs the one the resume head fills. The tiers are an optimization, so losing one is
+further suspension needs the one the rejoin arm fills. The tiers are an optimization, so losing one is
 not a compile error: values a dropped tier carried move back into the frame, the byte census merely
 reports the growth, and every other check stays green while the middle of the ladder quietly stops
 existing. Which tier a program reached is only visible in a run,

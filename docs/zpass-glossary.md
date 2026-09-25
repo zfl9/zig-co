@@ -27,7 +27,7 @@
 | station（站点） | 运行期挂起槽位（编号执行单元；直段常一 site 对一 station；loop-cond 一 site 含 cond＋body 双站；汇入点无 site 记录） | `emitStation` / `plan.cont_label` |
 | station 投递阶梯（三档） | 站结果到消费者的三条路：**直投**（0 槽；唯一消费者且形状可直写）/ **栈槽**（`station_stack`，入口区 `alloc`；判据 = 读全在同一次运行内 ⇒ 不必跨挂起）/ **帧槽**（`station_slot`，跨挂起必须） | `deliveryPtr` / `markerReadsStayInRun` |
 | 值容器槽阶梯（两档） | 有值容器（`block`/`loop`/`inline_block`）的槽走同一阶梯：**栈槽**（`block_stack`，判据 = 写者与读者同段；写者 = 投递的 `br` + 投递进该容器的 station，两者都不被 use walk 上报 ⇒ 必须显式找）/ **帧槽**（`block_slot`，跨挂起） | `blockStaysOnStack` / `brNamesContainerLive` |
-| yield 结果槽阶梯（两档） | `@yield` 恢复值走同一阶梯：**direct**（`yield_direct`，不占槽；驱动把 arg 写进 `task.state.resuming` 载荷，读全在同一次运行内 ⇒ 就地读载荷）/ **帧槽**（`yield_slot`，跨挂起 ⇒ resume head 在续点复制进槽）。判据同站/容器（`markerReadsStayInRun`）；**复制只有帧档需要** ✓（下一次 resume 会覆盖载荷 ⇒ 跨挂起直读 = 静默错值 ✗） | `emitYieldResumeHead` / `markerReadsStayInRun` |
+| yield 结果槽阶梯（两档） | `@yield` 恢复值走同一阶梯：**direct**（`yield_direct`，不占槽；驱动把 arg 写进 `task.state.resuming` 载荷，读全在同一次运行内 ⇒ 就地读载荷）/ **帧槽**（`yield_slot`，跨挂起 ⇒ 重入臂在续点复制进槽）。判据同站/容器（`markerReadsStayInRun`）；**复制只有帧档需要** ✓（下一次 resume 会覆盖载荷 ⇒ 跨挂起直读 = 静默错值 ✗） | `emitYieldRejoin` / `markerReadsStayInRun` |
 | site | 识别期容器记录（*Of 识别器产物：marker＋args＋child_ty…；sites＝主干容器表，arm_sites＝臂内容器表，loop/switch_site＝容器描述） | `ZSite` 族 |
 | early-exit | 首站单提前退出块（entry 求值 select(cond, done, S_1)） | `earlyRetOf` |
 | carrier（已退役 ✗） | 首次进入一次性写入帧的跨重驱值（旧 comp 装配概念）；实现随死码清理删除 ✗ ⇒ 现行表达 = 帧槽 + dispatch 直跳 resume 段读旧值 | 无（退役 ✓） |
@@ -45,13 +45,13 @@
 | spill（溢出） | 跨段值经帧槽传递（帧尾的 spills 槽区：cond 站结果 / 值溢出 / 循环跨界；SSA 式一写多读、不可寻址） | `appendSpill` / `spillAnalyze` |
 | resume_id（原 rid） | 恢复站编号 = survey 序 + 1；存 pc、作跳转目标 | `plan.cont_label` |
 | entry（原 R0） | 首入口：pc=0 经 dispatch 直达的第一个站 | `routeTopInst` 注释 |
-| resume 1..N（原 R1..RN） | 挂起点恢复站；每站 = resume head（label + 重派生）+ call | `emitStation` |
-| resume head（原 R-head） | 恢复站头部：label + child 指针/值重派生（setup 值不支配重入） | `emitStation` / `emitYieldResumeHead` |
+| resume 1..N（原 R1..RN） | 挂起点恢复站；每站 = **重入**（rejoin：label + 值还原）+ **调用**（call） | `emitStation` |
+| 重入（原 resume head / R-head，2026-09-25 结构化正名） | 恢复站的前半段（**代码段视角**）：重入点 label + 把跨挂起态还原为帧内可读态（child 指针/值重派生；yield 的 resume 值从 task payload 装入帧槽）。与 **mat（物化）** 是**同一张 `yield_slot` 表的两个视角**——**mat（物化）** 是**规划视角**（哪些值需要进槽），**重入** 是**发射视角**（那段代码长什么样）；两术语并存，不合并 | `emitStation` / `emitYieldRejoin` |
 | dispatch（派发） | entry 的 [pc load, switch] 动态分派：pc 是**稠密序号**（见下条），case 值 = 0..N−1、case 体是一跳到对应恢复点的 `z_br`；**不取 blockaddress、不含 indirectbr**（这两样正是 LLVM 的 never-inline 理由 ✓ 故派发形状直接决定 actor 能不能被内联）；LLVM 自己可能把稠密 switch 降成 rodata 跳表 ✓ 不影响可内联性 ✓ 函数内除 entry 外**全静态** `z_br`/`z_condbr` | `appendZSwitchBr` 调用点 |
 | pc | 帧首槽（`u32`）：**稠密序号** —— 0 = 入口 ✓ k+1 = `site_rank` 里第 k 个挂起点；挂起点写**常量**（一条 store ✓ 旧为 labeladdr/sub/trunc/store 四条），entry 读回后用 **switch** 派发（既不是地址、也不是跳表条目） | `z_frame_field_pc` / `site_rank` / `resumePcRef` / `appendZSwitchBr` |
 | dispatch_ids（原 ids） | 派发表 = [0, resume 1..N, yield, done]（indirectbr 显式目标集） | `emitPlan` 表装配 |
 | setup 段 / S_k | 每站首次进入段（S = setup；S_pre_j/S_1 等为表内标签） | comp 装配注释 |
-| mat（物化） | 跨挂起值出处物化（materialize）；值 → 帧槽 → 重入点 loads 的映射 | `Emitter.yield_slot` |
+| mat（物化） | 跨挂起值出处物化（materialize）；值 → 帧槽 → **resume 点 load**（从帧槽读回；与 `重入` 的“装入帧槽”反向）的映射 | `Emitter.yield_slot` |
 | chunk | leaf 切分后的直线块（旧词，与 segment 混用过，现以 segment 为准） | leaf 装配注释 |
 | Ra-dup | 双臂共享值每臂复制（else 臂经 Ra-dup result chain 消费 post-live 值） | `assertEmitOrder` 注释 |
 
@@ -100,7 +100,7 @@
 | 5a / 5b / 5c | plain-arm / sink shape / join shape | 形状族代号 |
 | R0 | entry | 首入口 |
 | R1..RN / R_k / R_1 | resume 1..N / resume k | 恢复站编号记号 |
-| R-head | resume head | 恢复点头部 |
+| R-head / resume head | 重入（rejoin） | 恢复站重入段（2026-09-25 结构化正名；与 `mat` 并存不合并 ✓） |
 | rid / z_rid_of | resume_id / resume_id_of | 站编号 / 站编号表 |
 | ids | dispatch_ids | 派发表 |
 | segs / segs_1 | segments / segments_1 | 段表缩写 |

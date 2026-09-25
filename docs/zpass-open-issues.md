@@ -625,11 +625,11 @@
   顺带关掉两个洞 ✓：`save_err_return_trace_index` 归回寄存器值 ✓（跨 suspend 需 spill ✓）、
   **flat 站补上协作取消守卫** ✓（spec 5.5.4 ✓ = `emitCancelGuard` ✓，与 `plantDoneSegmentGuard` 同义 ✓）。
   遗留（后续清理 ✓）：纯统一投递（全部走槽 ✓）与混合版未做对照复测 ✓；站槽快路与直接投递可再合流 ✓。
-  ① loop 整族 + `order-walk`（14 格 ✓）；② `child-ty`（comp 异型站结果 ✓）；③ `yield-value`（resume head ✓）；
+  ① loop 整族 + `order-walk`（14 格 ✓）；② `child-ty`（comp 异型站结果 ✓）；③ `yield-value`（重入臂 ✓）；
   ④ 单臂容器（旧路 `arm-count count=1` ✓）；⑤ 全覆盖后：删 `lowerLeaf` + 旧 comp 面 ⇒ 单一 `FrameLayout` 构造器
   ⇒ 关 `enable_flat_cfg_spike` 复跑全链路 ✓。
-  **③ `yield-value`（resume head）已落地 ✅（2026-09-16 上午）**：带运行时位的 `z_yield` 不再 decline ✓——
-  它像站/容器结果一样拿一个帧槽 ✓，续接标签处发 `emitYieldResumeHead`（`Task.state.resuming` 载荷 → 槽 ✓），
+  **③ `yield-value`（重入）已落地 ✅（2026-09-16 上午）**：带运行时位的 `z_yield` 不再 decline ✓——
+  它像站/容器结果一样拿一个帧槽 ✓，续接标签处发 `emitYieldRejoin`（`Task.state.resuming` 载荷 → 槽 ✓），
   每个消费者由 `flatCfgPlaceReads` 在使用处读回 ✓；零宽/void 的 yield 仍走 `value_free_yields` ✓。
   新增 decline `yield-task-ty` ✓（拿不到 Task 真型 ⇒ 读不到载荷 ⇒ 宁可不 flat ✓）。
   验收：Debug **424/424** ✓ + **ReleaseFast 424/424** ✓；矩阵 **156/156** 逐格不变 ✓；reject 37/37 ✓ +
@@ -1386,7 +1386,7 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
 * **Leaf 半边方案（2026-09-15，用户确认：方案 A）**：把**跨挂起值分析做成 flat 发射器的共享组件**（不抽
   旧 `lowerLeaf`，不复制）。判据＝数据流而非形状：def→use 跨 `yield` ⇒ 分配帧 `spills` 槽；resume 后由
   共享 `plantEmitResumeHead` 重载；`z_yield` 的 resume 值（`ResumeArg`）同路。切片序：
-  **L2a** 跨挂起分析 + 帧 `spills` 组（leaf 无 `child`）；**L2b** resume head 接入（含 valued yield）；
+  **L2a** 跨挂起分析 + 帧 `spills` 组（leaf 无 `child`）；**L2b** 重入接入（含 valued yield）；
   **L2c** 开 leaf 路由（先 block/cond_br/switch，再 `loop`，最后 `try`/error-union）；**L2d** 删
   `lowerLeaf` 与旧叶侧前导/交付。每片验收：423 例 + 矩阵（纯测试文件改动不重建；编译器源码变才 build+test）。
   **L2a–L2c 已落地（2026-09-15 晚）**：跨挂起分析（发射次序行走 + def/use 分段判据）+ `spills` 帧组

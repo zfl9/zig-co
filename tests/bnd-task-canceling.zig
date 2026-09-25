@@ -2,7 +2,7 @@
 // both paths are false).
 // Conclusion (2026-09-05): the reject point is in the pass (z_task marker across blocks,
 // whole-function TODO);
-// PASS after keep-body (@task becomes an R-head materialized def, covered naturally; the cancel
+// PASS after keep-body (@task becomes a rejoin-arm materialized def, covered naturally; the cancel
 // drive path is covered by canceled-final and friends).
 const std = @import("std");
 pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = struct {}; };

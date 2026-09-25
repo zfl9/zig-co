@@ -1,5 +1,5 @@
 // plant return pointing directly at a cross-suspend value: the ret operand is an R-region spill
-// edge (res_store must sync the new R-head keys).
+// edge (res_store must sync the new rejoin-arm keys).
 // Expect: PASS, RUN=0 (resume(41) -> done(41)).
 const std = @import("std");
 pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = u32; };

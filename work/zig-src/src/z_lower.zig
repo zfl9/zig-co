@@ -2429,7 +2429,7 @@ const CfgSurvey = struct {
     }
 
     /// True when `inst` is a live instruction: a member of a walked body, or an index
-    /// appended by lowering itself (frame material, resume heads, ret copies). Sema's
+    /// appended by lowering itself (frame material, rejoin arms, ret copies). Sema's
     /// instruction table is append-only: a superseded Sema-era index survives as an
     /// abandoned slot whose Data is stale and which is not a member of any body. A flat
     /// scan over the index range must skip those (visiting one can fabricate a reference
@@ -4846,7 +4846,7 @@ fn allocStaysOnStack(
 /// crossed a suspension, and only the frame can hold the value. Same shape as the local-promotion
 /// test above, except that the definition is the marker itself. Both marker kinds that carry a result
 /// use it: a station's child writes the result in the run that resumes past the marker, and a yield's
-/// resume head copies the task payload into its slot in that same run, so in both cases the reads are
+/// rejoin arm copies the task payload into its slot in that same run, so in both cases the reads are
 /// the caller's own uses and no later write reaches the slot. A read the loop carries back is caught
 /// by the station test below: the segment comparison alone cannot see it, because the loop head is
 /// written down once and its second iteration runs after the station the first iteration stopped at.
@@ -5619,7 +5619,7 @@ const Emitter = struct {
     /// compares them against the drains Sema recorded (see the wiring contract there); a drain that
     /// was recorded but never spliced would silently skip the defers live at its site.
     drains_used: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-    /// Yield sites whose resume value has no runtime bits, so the resume head can be skipped.
+    /// Yield sites whose resume value has no runtime bits, so the rejoin arm can be skipped.
     value_free_yields: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     /// Frame slot a yield's resume value lands in. Only a read that crosses a further suspension
     /// needs one: the next resume overwrites the payload the driver wrote, so the copy is what
@@ -5781,7 +5781,7 @@ const Emitter = struct {
     /// suspension needs the copy: the next resume overwrites the payload, and reading it there would
     /// silently hand the reader the next argument instead. A value read before that point is not copied
     /// at all, because the payload is where it already stands.
-    fn emitYieldResumeHead(
+    fn emitYieldRejoin(
         self: *Emitter,
         inst: Air.Inst.Index,
         slot: u32,
@@ -6104,7 +6104,7 @@ const Emitter = struct {
                     // Only a frame slot is filled here: a direct-tier value is read where the driver
                     // left it, so there is nothing to copy.
                     if (self.yield_slot.get(inst)) |slot| {
-                        if (!try self.emitYieldResumeHead(inst, slot)) {
+                        if (!try self.emitYieldRejoin(inst, slot)) {
                             log.debug("decline step=body-walk-yield-task", .{});
                             return false;
                         }
@@ -6898,7 +6898,7 @@ fn emitPlan(
     // slot and `ret_ptr` becomes the caller's result location, so both survive a suspend and
     // neither needs per-value spill reasoning. The prologue redirects their uses; the body walk
     // skips the originals. A yield whose resume value has runtime bits is a value like any
-    // other: the resume head reads it out of the task into a slot of its own.
+    // other: the rejoin arm reads it out of the task into a slot of its own.
     var alloc_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer alloc_insts.deinit(gpa);
     var alloc_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
@@ -7130,7 +7130,7 @@ fn emitPlan(
         // take. The driver writes the argument into the task's payload before dispatching, so a read
         // that happens before the next suspension reads it in place and needs no slot at all: there
         // the payload is the slot. A read that crosses a further suspension reads a slot in the frame
-        // that the resume head fills, because a copy is the only thing that outlives the payload.
+        // that the rejoin arm fills, because a copy is the only thing that outlives the payload.
         {
             var walker = RefWalker{ .sema = sema };
             for (yield_slot_req.items) |inst| {
@@ -7486,7 +7486,7 @@ fn emitPlan(
     // A resume value is delivered out of band: the driver writes the argument into the task payload,
     // so a read that happens before the next suspension reads it in place there, with no slot and no
     // consumer to write for. Only a read that crosses a further suspension needs the frame slot the
-    // resume head fills, and its field pointer is laid down in the prologue once per yield.
+    // rejoin arm fills, and its field pointer is laid down in the prologue once per yield.
     const direct_state_ptr: ?Air.Inst.Index = if (yield_direct.count() == 0) null else state_blk: {
         const task_ty = task_ty_opt.?;
         const task_ptr = try writer.appendBitcast(
