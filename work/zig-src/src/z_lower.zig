@@ -3840,12 +3840,12 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     // head stores it. With `init`, the head instead calls it on the field's own address, which is
     // the only way a value can come to hold that address (a self-referential node points at
     // itself); the call runs here, after the allocation and before the first actor call, so the
-    // field is fully built before `@spawn` hands the task out. Zero sized user data has no bytes
-    // and no address to take, which is also where an undeclared traits type (`void`) lands --
-    // Sema already refuses `init` on one.
+    // field is fully built before `@spawn` hands the task out. Zero-sized user data has an
+    // address but no bytes: the field pointer and the `init` call are still emitted, while the
+    // default-value store is skipped (there is nothing to write).
     const userdata_ty = task_ty.fieldType(z_task_field_userdata, zcu);
     const userdata_size = userdata_ty.abiSizeSema(pt) catch return spawnSkip("const userdata_size = userdata_ty.abiSizeSema(pt)");
-    if (userdata_size > 0) {
+    {
         const userdata_ptr_idx = try writer.appendFieldPtr(
             Air.internedToRef((try naturalPtrType(pt, userdata_ty)).toIntern()),
             task_idx.toRef(),
@@ -3853,8 +3853,10 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
         );
         try task_init_insts.append(gpa, userdata_ptr_idx);
         if (init_fn_ref == .none) {
-            const userdata_store_idx = try writer.appendStore(userdata_ptr_idx.toRef(), userdata_ref);
-            try task_init_insts.append(gpa, userdata_store_idx);
+            if (userdata_size > 0) {
+                const userdata_store_idx = try writer.appendStore(userdata_ptr_idx.toRef(), userdata_ref);
+                try task_init_insts.append(gpa, userdata_store_idx);
+            }
         } else {
             var init_call_args: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
             defer init_call_args.deinit(gpa);

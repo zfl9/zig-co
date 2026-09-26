@@ -7292,14 +7292,9 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
             if (init_fn_info.is_generic or init_fn_info.is_var_args) {
                 return sema.fail(block, src, "ztask_traits.init must be neither generic nor variadic", .{});
             }
-            // The receiver is the address of the head field, so a zero-sized traits type has
-            // nothing to initialize and nothing to point at.
-            const userdata_size = meta_ty.abiSizeSema(pt) catch {
-                return sema.fail(block, src, "failed to measure ztask_traits", .{});
-            };
-            if (userdata_size == 0) {
-                return sema.fail(block, src, "ztask_traits.init needs a non-zero-sized userdata", .{});
-            }
+            // Zero-sized userdata is allowed: the receiver is still the field's own address
+            // (an empty field has an offset, just no bytes), and the call is emitted whether
+            // or not there is anything to write through it.
             const init_param_buf = try sema.arena.alloc(Type, init_params.len - 1);
             for (init_param_buf, init_params[1..]) |*param_ty, raw_ty| {
                 param_ty.* = Type.fromInterned(raw_ty);
