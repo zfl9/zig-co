@@ -663,6 +663,63 @@ fn appendTerminalHookSlot(
     return 1;
 }
 
+/// Base operand of a field-pointer instruction: `struct_field_ptr` carries it in an
+/// `Air.StructField` payload, `struct_field_ptr_index_N` in `ty_op` (the same two shapes
+/// `assertPrologueSeeded` decodes).
+fn fieldPtrBase(sema: *const Sema, inst: Air.Inst.Index, tag: Air.Inst.Tag) Air.Inst.Ref {
+    const datas = sema.air_instructions.items(.data);
+    return switch (tag) {
+        .struct_field_ptr => airViewOf(sema).extraData(
+            Air.StructField,
+            datas[@intFromEnum(inst)].ty_pl.payload,
+        ).data.struct_operand,
+        .struct_field_ptr_index_0,
+        .struct_field_ptr_index_1,
+        .struct_field_ptr_index_2,
+        .struct_field_ptr_index_3,
+        => datas[@intFromEnum(inst)].ty_op.operand,
+        else => unreachable,
+    };
+}
+
+/// Prove the terminal hook is the framework's last touch of the task (spec section 5.1:
+/// after the hook the pass touches no memory of the task). The AIR verifier proves operand
+/// definedness and dominance, but it sees instructions, not their position relative to the
+/// hook in the arm, so this property rested on the shape the emitter assembles -- panic
+/// rather than decline, because a decline would hide a stray post-hook access behind the
+/// fallback lowering (same reasoning as `assertPrologueSeeded`).
+///
+/// Only direct operands are chased (`task` itself and the slot's field pointer into it); a
+/// pointer laundered through another instruction would need the same scrutiny at review.
+fn assertHookIsLastTouch(
+    sema: *const Sema,
+    arm: []const Air.Inst.Index,
+    tail_start: usize,
+    task_ref: Air.Inst.Ref,
+    slot_alias: ?Air.Inst.Index,
+) void {
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    for (arm[tail_start..]) |inst| {
+        const tag = tags[@intFromEnum(inst)];
+        const touched: Air.Inst.Ref = switch (tag) {
+            .struct_field_ptr,
+            .struct_field_ptr_index_0,
+            .struct_field_ptr_index_1,
+            .struct_field_ptr_index_2,
+            .struct_field_ptr_index_3,
+            => fieldPtrBase(sema, inst, tag),
+            .load => datas[@intFromEnum(inst)].ty_op.operand,
+            .store, .store_safe, .set_union_tag => datas[@intFromEnum(inst)].bin_op.lhs,
+            else => continue,
+        };
+        const through_alias = if (slot_alias) |alias| touched == alias.toRef() else false;
+        if (touched == task_ref or through_alias) {
+            std.debug.panic("z pass terminal sequence touches the task after the on_finish hook", .{});
+        }
+    }
+}
+
 /// Emit the terminal state sequence: `.yielded` when the actor returned yielded, otherwise
 /// the final state (`.canceled` or `.done` per the `with_canceling` argument).
 ///
@@ -759,6 +816,13 @@ fn emitTerminalSequence(
         sema.air_extra.appendSliceAssumeCapacity(@ptrCast(&[_]Air.Inst.Index{outer_cond_idx}));
         setPayload(sema, seq.outer_block_idx, outer_block_pay);
     }
+    assertHookIsLastTouch(
+        sema,
+        outer_else[0..outer_else_len + hook_slot_len + 1],
+        outer_else_len + hook_slot_len,
+        seq.task_ref,
+        if (hook_slot_len == 2) hook_slot[0] else null,
+    );
 }
 
 // ==== Part 3: frame/task routing (BaseRefs/routeTopInst/seg*) ====
