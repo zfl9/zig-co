@@ -3,11 +3,12 @@
 //! `@Task()` is synthesized by Sema instantiating this file's `Task` generic per the
 //! root `ztask_traits`. See `docs/sessions/2026-09-04-z-semantics-spec.md` section 2.
 //! Single shape only: only `*@Task()` (erased); no value types, no variants.
-//! root frame memory trails after `@Task()`: `@spawn` allocates `frame_off(f) + frame_size(f)`,
-//! where `frame_off(f)` is `@sizeOf(@Task())` rounded up to the frame's alignment (the padding
-//! keeps every frame slot naturally aligned). Both the offset and the allocation size are stored
-//! in the head, so a task that outlives the scope that spawned it can still find its frame and
-//! hand its bytes back.
+//! root frame memory trails after `@Task()`: `@spawn` allocates `alignForward(S, A) +
+//! frame_size(f)`, where `S` is `@sizeOf(@Task())` and `A` is the allocation alignment
+//! (`max(@alignOf(@Task()), frame_align(f))`; the padding keeps every frame slot naturally
+//! aligned). The alignment and the allocation size are stored in the head, so a task that
+//! outlives the scope that spawned it can still derive its frame offset and hand its bytes
+//! back (`Task.free`).
 
 /// Template from which the compiler synthesizes `@Task()`. All params instantiated by
 /// Sema from `ztask_traits` (default void/struct{}):
@@ -25,8 +26,8 @@
 /// holds the task head and the frame trailing it, and the head is reached through a `*Task`
 /// that claims the task's natural alignment, so `alloc(u8, n)` (a byte-alignment promise
 /// only) is not enough. The address returned here is the allocation's own base, which keeps
-/// `@ptrCast` on the task pointer a valid way to reach the bytes for reclamation, so a
-/// freeing companion would have to pass the same alignment.
+/// `@ptrCast` on the task pointer a valid way to reach the bytes for reclamation; the head
+/// carries the alignment and the length `Task.free` passes back.
 pub fn spawn_alloc(
     a: @import("mem.zig").Allocator,
     n: usize,
@@ -79,16 +80,17 @@ pub fn Task(
         /// data pointer does not name the actor). A hand-written task literal that misses it
         /// is a compile error of its own, since the field declares no default.
         entry: *const fn (*anyopaque, *anyopaque, ?*anyopaque) ActorRet,
-        /// Frame offset (z-pass reserved): byte distance from the task pointer to
-        /// the frame trailing it, already padded up to the frame's alignment. `@spawn` is
-        /// the only writer -- it knows the frame type, hence the alignment that frame must
-        /// start at -- while `@resume`/`@cancel` only ever hold the task pointer, and the
-        /// task type is keyed by the actor signature rather than by its frame, so the
-        /// offset cannot be derived there. Writing it once and reading it by value keeps a
-        /// single definition of the layout and lets frame slots claim natural alignment.
-        /// 32 bits: a frame whose offset does not fit is refused at the spawn site, which
-        /// measures it during lowering, so the field costs no run-time check.
-        frame_off: u32,
+        /// Allocation alignment (z-pass reserved): `max(@alignOf(@Task()), frame_align(f))`.
+        /// `@spawn` is the only writer -- it knows the frame type, hence the alignment the
+        /// one allocation must satisfy -- while `@resume`/`@cancel` only ever hold the task
+        /// pointer, and the task type is keyed by the actor signature rather than by its
+        /// frame, so the alignment cannot be rederived there. The frame offset is
+        /// `alignForward(@sizeOf(@Task()), alloc_align)` wherever it is needed, computed
+        /// from this field and the task size both sides know; `Task.free` passes this same
+        /// value back to the allocator, bit for bit.
+        /// 32 bits: an alignment never comes near the limit, so the field costs no
+        /// run-time check.
+        alloc_align: u32,
         /// Allocation size (z-pass reserved): the byte length of the one allocation
         /// that holds this head and the frame trailing it. `Allocator.free` takes the length
         /// (unlike C's `free`), and a task outlives the scope that spawned it, so the freeing
@@ -119,5 +121,20 @@ pub fn Task(
         /// Hidden bit: cancel-request flag (cooperative; leaf senses via `@task().canceling`
         /// or resume_arg).
         canceling: bool,
+
+        /// Hand the task's one allocation back. Only a terminal task can be freed: freeing a
+        /// suspended task would strand the frame its continuation needs, so safety builds
+        /// refuse it and optimized builds treat it as a pairing violation (same rule as
+        /// re-driving a terminal task). The length and the alignment come from the head --
+        /// a task outlives the scope that spawned it, so the freeing side has no other way
+        /// to learn them -- and both are passed back bit for bit, which is what the
+        /// allocator's slot math requires.
+        pub fn free(task: *@This(), allocator: @import("mem.zig").Allocator) void {
+            @import("debug.zig").assert(task.state == .done or task.state == .canceled);
+            const mem = @import("mem.zig");
+            const bytes = @as([*]u8, @ptrCast(task))[0..@as(usize, task.alloc_size)];
+            const alignment = mem.Alignment.fromByteUnits(@as(usize, task.alloc_align));
+            allocator.rawFree(bytes, alignment, @returnAddress());
+        }
     };
 }

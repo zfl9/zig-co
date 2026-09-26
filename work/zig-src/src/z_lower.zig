@@ -86,7 +86,7 @@ fn declineMark(slot: *DeclineReason, reason: DeclineReason) void {
 const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 
 /// z-pass layout constants: Task = lib/std/ztask.zig Task{ userdata (initialized at the spawn
-/// site with the traits type's own default value), entry, frame_off, alloc_size, state, canceling },
+/// site with the traits type's own default value), entry, alloc_align, alloc_size, state, canceling },
 /// frame tuple = { pc, params, locals, spills, child } (param/local/spill slots always derive as
 /// 1+idx, no separate constants). The task indices are declaration indices, and TaskHead.resolve
 /// below proves that
@@ -102,18 +102,18 @@ const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 /// against AIR tag payloads.
 const z_task_field_userdata: usize = 0;
 const z_task_field_entry: usize = 1;
-const z_task_field_frame_off: usize = 2;
+const z_task_field_alloc_align: usize = 2;
 const z_task_field_alloc_size: usize = 3;
 const z_task_field_state: usize = 4;
 const z_task_field_canceling: usize = 5;
 const z_frame_field_pc: usize = 0;
 /// First frame field after the program counter: parameter slots follow it in order.
 const z_frame_field_param_base: usize = 1;
-/// Head fields a prologue must seed. User data is deliberately absent: a zero sized payload has no
-/// address to take, so the coverage assertion takes it separately.
+/// Head fields a prologue must seed. User data is deliberately absent: an empty payload has an
+/// address but no bytes, so the coverage assertion takes it separately.
 const z_task_seeded_head_fields = [_]usize{
     z_task_field_entry,
-    z_task_field_frame_off,
+    z_task_field_alloc_align,
     z_task_field_alloc_size,
     z_task_field_state,
     z_task_field_canceling,
@@ -185,17 +185,17 @@ const TaskHead = struct {
         const struct_type = zcu.typeToStruct(task_ty) orelse return null;
         const userdata = structFieldIndexByName(struct_type, ip, "userdata") orelse return null;
         const entry = structFieldIndexByName(struct_type, ip, "entry") orelse return null;
-        const frame_off = structFieldIndexByName(struct_type, ip, "frame_off") orelse return null;
+        const alloc_align = structFieldIndexByName(struct_type, ip, "alloc_align") orelse return null;
         const alloc_size = structFieldIndexByName(struct_type, ip, "alloc_size") orelse return null;
         const state = structFieldIndexByName(struct_type, ip, "state") orelse return null;
         const canceling = structFieldIndexByName(struct_type, ip, "canceling") orelse return null;
         if (userdata != z_task_field_userdata) return null;
         if (entry != z_task_field_entry) return null;
-        if (frame_off != z_task_field_frame_off) return null;
+        if (alloc_align != z_task_field_alloc_align) return null;
         if (alloc_size != z_task_field_alloc_size) return null;
         if (state != z_task_field_state) return null;
         if (canceling != z_task_field_canceling) return null;
-        if (task_ty.fieldType(frame_off, zcu).toIntern() != .u32_type) return null;
+        if (task_ty.fieldType(alloc_align, zcu).toIntern() != .u32_type) return null;
         if (task_ty.fieldType(alloc_size, zcu).toIntern() != .u32_type) return null;
         if (task_ty.fieldType(canceling, zcu).toIntern() != .bool_type) return null;
         const state_union_ty = task_ty.fieldType(state, zcu);
@@ -243,7 +243,7 @@ const PrologueSlots = struct {
 
 /// Prove a prologue wrote every slot a reader can reach. The AIR verifier proves operand definedness
 /// and dominance, but it sees instructions, not memory: a store's target is opaque to it, so the
-/// coverage of the head fields and of the frame slots rested on an argument in prose (`frame_off`,
+/// coverage of the head fields and of the frame slots rested on an argument in prose (`alloc_align`,
 /// `pc`, `spills`). The slots below are a property of the layout the expansion itself published, never
 /// of the shape of the user code, so a miss means the emitter disagrees with its own layout -- panic
 /// rather than decline, because a decline would hide the broken prologue behind the fallback lowering.
@@ -3113,33 +3113,55 @@ fn driveActorInner(
         const arg_store_idx = try writer.appendStore(payload_ptr_idx.toRef(), arg_ref);
         try synthesized.appendSlice(gpa, &.{ payload_ptr_idx, arg_store_idx });
     }
-    // Derive frame from the offset the spawn wrote into the head: it already carries the
-    // padding that frame's alignment asked for. Recomputing it here would need the frame
-    // type, which the drive layer cannot know (the task type is keyed by the actor
-    // signature, so actors sharing a signature share the type but not their frames).
-    const frame_off_ptr_idx = try writer.appendFieldPtr(
+    // Derive the frame offset from the alignment the spawn stored in the head:
+    // `alignForward(S, A) = ((S - 1) | (A - 1)) + 1` with `S = @sizeOf(@Task())`. Reading a
+    // stored offset back would cost the same load but keep two definitions of the layout;
+    // recomputing from the frame type is impossible here (the task type is keyed by the
+    // actor signature, so actors sharing a signature share the type but not their frames).
+    // The or-shape needs no wrapping arithmetic (`A >= 1`, so `A - 1` cannot underflow).
+    const alloc_align_ptr_idx = try writer.appendFieldPtr(
         Air.internedToRef((try pt.singleMutPtrType(u32_ty)).toIntern()),
         task_ref,
-        z_task_field_frame_off,
+        z_task_field_alloc_align,
     );
-    try synthesized.append(gpa, frame_off_ptr_idx);
-    // The head keeps the offset in 32 bits; the byte arithmetic below is pointer-sized, so it is
-    // widened once here (a frame too large for the field is refused at the spawn site).
-    const frame_off_u32_idx = try writer.appendLoad(
+    try synthesized.append(gpa, alloc_align_ptr_idx);
+    // The head keeps the alignment in 32 bits; the byte arithmetic below is pointer-sized,
+    // so it is widened once here.
+    const alloc_align_u32_idx = try writer.appendLoad(
         Air.internedToRef(u32_ty.toIntern()),
-        frame_off_ptr_idx.toRef(),
+        alloc_align_ptr_idx.toRef(),
     );
-    try synthesized.append(gpa, frame_off_u32_idx);
-    const frame_off_value_idx = try writer.appendIntcast(
+    try synthesized.append(gpa, alloc_align_u32_idx);
+    const alloc_align_value_idx = try writer.appendIntcast(
         Air.internedToRef(usize_ty.toIntern()),
-        frame_off_u32_idx.toRef(),
+        alloc_align_u32_idx.toRef(),
     );
-    try synthesized.append(gpa, frame_off_value_idx);
+    try synthesized.append(gpa, alloc_align_value_idx);
+    // Fresh view: the appends above may have reallocated the instruction backing (never hold
+    // a view across appends). The handle is a task *pointer*; the size the derivation needs
+    // is the struct's.
+    const task_ty = airViewOf(sema).typeOf(task_ref, ip).childType(zcu);
+    const task_size = task_ty.abiSizeSema(pt) catch return null;
+    const align_minus_one_idx = try writer.appendSub(
+        alloc_align_value_idx.toRef(),
+        Air.internedToRef((try pt.intValue(usize_ty, 1)).toIntern()),
+    );
+    try synthesized.append(gpa, align_minus_one_idx);
+    const aligned_size_idx = try writer.appendOr(
+        Air.internedToRef((try pt.intValue(usize_ty, task_size - 1)).toIntern()),
+        align_minus_one_idx.toRef(),
+    );
+    try synthesized.append(gpa, aligned_size_idx);
+    const frame_start_idx = try writer.appendAdd(
+        aligned_size_idx.toRef(),
+        Air.internedToRef((try pt.intValue(usize_ty, 1)).toIntern()),
+    );
+    try synthesized.append(gpa, frame_start_idx);
     const task_bytes_idx = try writer.appendBitcast(bytes_ptr_ref, task_ref);
     try synthesized.append(gpa, task_bytes_idx);
     const frame_bytes_idx = try writer.appendInstIndex(.{ .tag = .ptr_add, .data = .{ .ty_pl = .{
         .ty = bytes_ptr_ref,
-        .payload = try sema.addExtra(Air.Bin{ .lhs = task_bytes_idx.toRef(), .rhs = frame_off_value_idx.toRef() }),
+        .payload = try sema.addExtra(Air.Bin{ .lhs = task_bytes_idx.toRef(), .rhs = frame_start_idx.toRef() }),
     } } });
     try synthesized.append(gpa, frame_bytes_idx);
     const frame_ptr_idx = try writer.appendBitcast(anyopaque_ptr_ref, frame_bytes_idx.toRef());
@@ -3664,14 +3686,16 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     const frame_align = frame_ty.abiAlignment(zcu).toByteUnits() orelse return spawnSkip("const frame_align = frame_ty.abiAlignment(zcu).toByteUnits()");
     const alloc_align: u64 = @max(task_align, frame_align);
     // Frame start offset: the head is sized for a `*Task` alone, so the frame is padded up
-    // to a multiple of its own alignment. `@spawn` writes this into the head and the drive
-    // layer reads it back (z_task_field_frame_off), so the padding is decided once, here,
-    // where the frame type is known.
-    const frame_off: u64 = std.mem.alignForward(u64, task_size, frame_align);
-    // The head stores the frame offset and the allocation size in 32 bits, so a frame (or a head)
-    // that does not fit has no representation there: refuse loudly instead of truncating.
-    if (frame_off > std.math.maxInt(u32) or frame_off + frame_size > std.math.maxInt(u32)) {
-        return spawnSkip("if (frame_off > std.math.maxInt(u32) or frame_off + frame_size > std.math.maxInt(u32))");
+    // to a multiple of the allocation alignment. The drive layer derives this same value
+    // from the stored alignment, so the padding is decided once, here, where the frame
+    // type is known (and both sides compute `alignForward(S, A)`, never the old
+    // frame-align-only form).
+    const frame_start: u64 = std.mem.alignForward(u64, task_size, alloc_align);
+    // The head stores the allocation size in 32 bits, so a task that does not fit has no
+    // representation there: refuse loudly instead of truncating. (The retired `frame_off`
+    // field carried the same limit on the offset; the alignment now stored fits trivially.)
+    if (frame_start + frame_size > std.math.maxInt(u32)) {
+        return spawnSkip("if (frame_start + frame_size > std.math.maxInt(u32))");
     }
     const head = (try TaskHead.resolve(pt, task_ty)) orelse
         return spawnSkip("TaskHead.resolve: task head fields no longer match the layout constants");
@@ -3755,16 +3779,17 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     const opt_anyopaque_null_ref = Air.internedToRef((try pt.nullValue(
         try pt.optionalType(anyopaque_ptr_ty.toIntern()),
     )).toIntern());
-    const total_ref = Air.internedToRef((try pt.intValue(usize_ty, frame_off + frame_size)).toIntern());
-    // The offset computed above, handed to the task head (and to the first frame access of
-    // this same spawn) so both the drive layer and the code here agree on one value.
-    const frame_off_ref = Air.internedToRef((try pt.intValue(usize_ty, frame_off)).toIntern());
-    // Both head fields hold 32 bits (see ztask.Task): the offset for the drive layer, and the size
-    // of the whole allocation because Zig's `free` takes the length, so a task that outlived the
-    // scope that spawned it can still hand its bytes back. The fit is checked where the frame is
-    // measured, above.
-    const frame_off_u32_ref = Air.internedToRef((try pt.intValue(u32_ty, @as(u32, @intCast(frame_off)))).toIntern());
-    const alloc_size_u32_ref = Air.internedToRef((try pt.intValue(u32_ty, @as(u32, @intCast(frame_off + frame_size)))).toIntern());
+    const total_ref = Air.internedToRef((try pt.intValue(usize_ty, frame_start + frame_size)).toIntern());
+    // The offset computed above, handed to the first frame access of this same spawn; the
+    // drive layer derives this same value from the stored alignment, so both agree by
+    // computing the same function rather than by sharing a stored offset.
+    const frame_start_ref = Air.internedToRef((try pt.intValue(usize_ty, frame_start)).toIntern());
+    // Both head fields hold 32 bits (see ztask.Task): the alignment for the drive layer's
+    // offset derivation and for `Task.free`, and the size of the whole allocation because
+    // Zig's `free` takes the length, so a task that outlived the scope that spawned it can
+    // still hand its bytes back. The fit is checked where the frame is measured, above.
+    const alloc_align_u32_ref = Air.internedToRef((try pt.intValue(u32_ty, @as(u32, @intCast(alloc_align)))).toIntern());
+    const alloc_size_u32_ref = Air.internedToRef((try pt.intValue(u32_ty, @as(u32, @intCast(frame_start + frame_size)))).toIntern());
     // The alignment the allocation must satisfy (see alloc_align); backfilled into the Sema
     // placeholder like the total.
     const alloc_align_ref = Air.internedToRef((try pt.intValue(usize_ty, alloc_align)).toIntern());
@@ -3817,15 +3842,15 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     );
     const entry_store_idx = try writer.appendStore(entry_ptr_idx.toRef(), entry_val_idx.toRef());
     try task_init_insts.appendSlice(gpa, &.{ entry_ptr_idx, entry_val_idx, entry_store_idx });
-    // Frame offset: the one piece of layout the drive layer cannot recover on its own. Both head
-    // fields hold 32 bits; the fit was checked where the frame was measured.
-    const frame_off_ptr_idx = try writer.appendFieldPtr(
+    // Allocation alignment: what the drive layer's offset derivation and `Task.free` read
+    // back (both 32-bit head fields; the fit was checked where the frame was measured).
+    const alloc_align_ptr_idx = try writer.appendFieldPtr(
         Air.internedToRef((try pt.singleMutPtrType(u32_ty)).toIntern()),
         task_idx.toRef(),
-        z_task_field_frame_off,
+        z_task_field_alloc_align,
     );
-    const frame_off_store_idx = try writer.appendStore(frame_off_ptr_idx.toRef(), frame_off_u32_ref);
-    try task_init_insts.appendSlice(gpa, &.{ frame_off_ptr_idx, frame_off_store_idx });
+    const alloc_align_store_idx = try writer.appendStore(alloc_align_ptr_idx.toRef(), alloc_align_u32_ref);
+    try task_init_insts.appendSlice(gpa, &.{ alloc_align_ptr_idx, alloc_align_store_idx });
     // Allocation size: what `free` needs (Zig's allocator takes the length, so a task whose spawn
     // scope is gone could not otherwise hand its allocation back).
     const alloc_size_ptr_idx = try writer.appendFieldPtr(
@@ -3870,7 +3895,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     try task_init_insts.append(gpa, task_bytes_idx);
     const frame_bytes_idx = try writer.appendInstIndex(.{ .tag = .ptr_add, .data = .{ .ty_pl = .{
         .ty = bytes_ptr_ref,
-        .payload = try sema.addExtra(Air.Bin{ .lhs = task_bytes_idx.toRef(), .rhs = frame_off_ref }),
+        .payload = try sema.addExtra(Air.Bin{ .lhs = task_bytes_idx.toRef(), .rhs = frame_start_ref }),
     } } });
     try task_init_insts.append(gpa, frame_bytes_idx);
     const frame_ptr_idx = try writer.appendBitcast(anyopaque_ptr_ref, frame_bytes_idx.toRef());
@@ -4119,6 +4144,12 @@ const LowerWriter = struct {
 
     fn appendSub(writer: *LowerWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
         return writer.appendInstIndex(.{ .tag = .sub, .data = .{ .bin_op = .{
+            .lhs = lhs, .rhs = rhs,
+        } } });
+    }
+
+    fn appendOr(writer: *LowerWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
+        return writer.appendInstIndex(.{ .tag = .bit_or, .data = .{ .bin_op = .{
             .lhs = lhs, .rhs = rhs,
         } } });
     }

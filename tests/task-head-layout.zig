@@ -8,8 +8,9 @@ const std = @import("std");
 // What it does pin is the head's footprint, because that is a design budget: the payload, the entry
 // pointer, the two u32 layout fields and the state machinery fit in 24 bytes, and the head's
 // alignment is the pointer alignment the whole allocation is requested with. Nothing in the pass
-// reads those numbers back -- spawn measures the task type, and the drive layer reads the offset the
-// spawn site stored -- so this is a tripwire for the budget, not for the ABI.
+// reads those numbers back -- spawn measures the task type, and the drive layer reads the alignment
+// the spawn site stored and derives the offset -- so this is a tripwire for the budget, not for
+// the ABI.
 //
 // This is the smallest configuration: no payload bytes and a void resume argument. A
 // payload-bearing `Result` grows the head, because the state union carries it.

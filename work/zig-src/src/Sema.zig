@@ -7386,10 +7386,11 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
 
 /// Field names the pass owns inside the `@Task()` head. User data is deliberately absent: that field
 /// exists to belong to the user, so it is the one head field a store may target. A store to any of
-/// these either desynchronizes the drive protocol (`entry`, `state`, `canceling`) or sends the frame
-/// pointer and the free length astray (`frame_off`, `alloc_size` -- both measured during lowering, so
-/// user code could not supply a valid value anyway).
-const z_task_reserved_fields = [_][]const u8{ "entry", "frame_off", "alloc_size", "state", "canceling" };
+/// these either desynchronizes the drive protocol (`entry`, `state`, `canceling`) or corrupts the
+/// allocation math a driver or a freer recomputes (`alloc_align`, `alloc_size` -- the frame offset
+/// is derived from the alignment and `free` takes the recorded length, so user code could not
+/// supply a valid value anyway).
+const z_task_reserved_fields = [_][]const u8{ "entry", "alloc_align", "alloc_size", "state", "canceling" };
 
 /// Reserved head field the index names, or null when the index is user data. The lookup goes through
 /// the field name rather than a hard-coded index, mirroring how the pass proves the head layout by

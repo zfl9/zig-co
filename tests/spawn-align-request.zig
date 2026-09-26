@@ -6,11 +6,13 @@ const std = @import("std");
 // frame). Before this change the helper called `alloc(u8, n)`, which promises byte alignment only,
 // while the pass reached the head through a `*Task` claiming the task's natural alignment, and the
 // address itself had to satisfy that claim.
-// [frame offset] Aligning the base is only half of it: the frame sits at `task + frame_off`, so the
-// frame's own alignment holds only if that offset is a multiple of it. `@spawn` pads the offset to
-// that multiple and writes it into the head, and `@resume`/`@cancel` read it back -- they hold the
-// task pointer without the frame type. The assertions below pin both halves: the recorded offset
-// must be padded, and a frame slot must actually land on its natural alignment at run time.
+// [frame offset] Aligning the base is only half of it: the frame sits at `task + frame_start`,
+// so the frame's own alignment holds only if that offset is a multiple of it. Nobody stores the
+// offset anymore: `@spawn` writes the allocation alignment into the head, and every side derives
+// `alignForward(@sizeOf(@Task()), alloc_align)` from it (`@resume`/`@cancel` hold the task pointer
+// without the frame type). The assertions below pin the derivation: the stored alignment must
+// equal what the allocator was asked for, the derived offset must be padded, and a frame slot
+// must actually land on its natural alignment at run time.
 // [allocation size] The head also records the size of the whole allocation, because Zig's `free`
 // takes the length while a task outlives the scope that spawned it. The counting allocator is the
 // oracle: the recorded field must equal exactly what the allocator was asked for, and it can never
@@ -59,18 +61,21 @@ pub fn main() !void {
     const task_align = @alignOf(@Task());
     const rt = try @spawn(count_alloc, vector_actor, .{@Vector(4, u32){ 1, 2, 3, 4 }});
     while (rt.state == .yielded) @resume(rt, .{});
-    std.debug.print("allocs={d} align={d} task_align={d} vec_align={d} frame_off={d} " ++
-        "alloc_size={d} head={d}\n", .{
-        allocs, last_align, task_align, vec_align, rt.frame_off, rt.alloc_size, @sizeOf(@Task()),
+    const frame_start = std.mem.alignForward(usize, @sizeOf(@Task()), @as(usize, rt.alloc_align));
+    std.debug.print("allocs={d} align={d} task_align={d} vec_align={d} alloc_align={d} " ++
+        "frame_start={d} alloc_size={d} head={d}\n", .{
+        allocs, last_align, task_align, vec_align, rt.alloc_align, frame_start, rt.alloc_size, @sizeOf(@Task()),
     });
     if (allocs != 1) return error.AllocOnce;
     if (last_align < task_align) return error.HeadAlignUncovered;
     if (last_align < vec_align) return error.FrameAlignUncovered;
     if (@intFromPtr(rt) % last_align != 0) return error.BaseNotAligned;
-    if (rt.frame_off < @sizeOf(@Task())) return error.FrameOffsetInsideHead;
-    if (rt.frame_off % vec_align != 0) return error.FrameOffsetMisaligned;
+    if (last_align != rt.alloc_align) return error.StoredAlignMismatch;
+    if (!std.math.isPowerOfTwo(rt.alloc_align)) return error.AlignNotPowerOfTwo;
+    if (frame_start < @sizeOf(@Task())) return error.FrameOffsetInsideHead;
+    if (frame_start % vec_align != 0) return error.FrameOffsetMisaligned;
     if (rt.alloc_size != last_len) return error.AllocSizeMismatch;
-    if (rt.alloc_size < rt.frame_off) return error.AllocSizeBelowFrameOffset;
+    if (rt.alloc_size < frame_start) return error.AllocSizeBelowFrameOffset;
     if (slot_misaligned) return error.FrameSlotMisaligned;
     std.debug.print("ok spawn-align-request\n", .{});
 }
