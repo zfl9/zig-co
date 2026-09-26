@@ -291,7 +291,8 @@ Frame(f) = {
     `z_Ref` 无法直接移植，故框架不内建任何 refcount 字段）——用户声明 `refs: u32 = 2`
     （一份给**执行流**、一份给**创建者**）；`on_finish` 释放执行流那份（框架保证在终态调用它，
     而执行流恰在那一刻结束）；用户各自释放持有的一份；共享则各自 `fetchAdd`。
-    **fire-and-forget 由用户态 `launch` 封装**（spawn 后立即减创建者那份 ⇒ 终态时自动归零，对位 `z_launch`）。
+    **fire-and-forget 由用户态 `launch` 封装**（spawn 后立即减创建者那份 ⇒ 终态时自动归零，对位 `z_launch`；
+    `tests/task-userdata-refcount.zig` 钉住持有式与 launch 式）。
     **前提**：采用该模式必须声明 `on_finish`（否则执行流那份无人释放，计数恒差 1）。
     限制（诚实记录）：① 框架不校验计数，“终态后再 `@resume`”仍属 UB（C++ `z_Ref` 同样保不住它）；
     ② 归零方需自持 `allocator`（用 arena 时把 arena 指针一并存进 userdata）
