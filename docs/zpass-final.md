@@ -155,7 +155,7 @@ pub const ztask_traits = struct {
   （该测试钉的正是帧对齐不变式，改造后继续有效）；须另立测试钉上述恒等式
 - 用户可见字段：`t.state`（switch 探测）；`t.meta`（TCB 字段）；`t.canceling` 只读可见性待定
 - `entry`：actor 入口（擦除签名），仅 `@spawn` 写入、pass 侧 drive 读取，用户禁写（§2 决策；
-  Sema 合成＋spawn store＋drive load＋写门，待实施；实施前本行是前瞻声明）
+  Sema 合成＋spawn store＋drive load＋写门，四件套已实施 ✓）
 
 **分配与释放契约（判据）**：`@spawn` 的头与帧是**一次分配**（基址 = task 指针），分配与释放走
 `Allocator` 的 **raw 层**：`std.ztask.spawn_alloc` 用 `rawAlloc`、释放用 `rawFree`。理由与契约：
