@@ -177,6 +177,9 @@ pub const ztask_traits = struct {
   backing allocator 同样如此调用）。
 - **与 `spawn_alloc` 的封装边界**：`spawn_alloc` 只补公开 API 的 `null → error.OutOfMemory` 转换；
   `@memset(undefined)` / `@alignCast` / `[]T` 包装均不做（随后即 store 头字段；alignment 记在头里）。
+- **释放入口**：`Task.free(allocator)`（库函数，`std.ztask.Task` 的方法）：`rawFree` 整块分配，
+  长度取 `alloc_size`、对齐取 `alloc_align`，逐位回传；仅终态可释放（safety 构建断言
+  `state ∈ {.done, .canceled}`，优化构建视为配对违反，与重驱终态同规则）。
 
 ### 3. Frame 层（pass 内部，用户不可见）
 

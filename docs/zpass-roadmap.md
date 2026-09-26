@@ -1135,13 +1135,20 @@ B4 正是这条口径的风险面 ✓。
      ⇒ 崩）。`userdata field_ptr` 曾悬空在臂外，`spawn-userdata-on-finish` 首个撞上（LLVM
      `airCall` 内 `attempt to use null value`）。修法：slot 回填 1–2 条指令（field_ptr + call，
      或单个占位），调用方按回填长度拼臂。
-  5. **pass 自检**：钩子 call 之后不得有任何指向该 task 的 `field_ptr`/`load`/`store`，违反**响亮拒降**
-     （与 `assertPrologueSeeded` 同款）。理由：userdata 引用计数下任何 free 点都可能是 ref→0 触发点。
-  6. **零尺寸放开连带**（与 `init` 同批）：删 Sema 的 `abiSizeSema == 0` 禁令；去掉 pass 里
-     `if (userdata_size > 0)` 对钩子 call 的旁路（**零尺寸也必须发射**，否则用户声明了钩子却静默不跑）；
-     删 `tests-reject/rej-spawn-init-zero-sized.zig`（钉的是已作废规格）；补零尺寸正例。
-  7. **同链任务**：`frame_off` → `alloc_align` 改型（头零字节代价，偏移使用处派生）+ `Task.free(allocator)`
-     库函数（终态 `std.debug.assert`）。
+  5. ~~**pass 自检**~~ **已落地（2026-09-26）**：`assertHookIsLastTouch` 查**臂内执行序**的 slot
+     之后（slot 在 buffer 里先于 cancel 检查，执行序才是判据），直接操作数（task 本体 + slot 内
+     field_ptr 别名），`std.debug.panic` 拒降。探针验证：临时注入杂散 field_ptr 如约 panic
+     （已 revert）。依据是 spec §5.1 判据（钩子之后不再触碰），非引用计数。
+  6. ~~**零尺寸放开连带**~~ **已落地（2026-09-26）**：删 Sema 禁令；pass 侧 field_ptr 与 `init`
+     call 改无条件发射，仅默认 store 跳零尺寸（`on_finish` 发射本就不在旁路内）；删
+     `tests-reject/rej-spawn-userdata-init-zero-sized.zig`；补 `tests/spawn-userdata-zero-size.zig`
+     （`@sizeOf` 自锁零尺寸，init/on_finish 各跑一次）。
+  7. ~~**同链任务**~~ **已落地（2026-09-26）**：`frame_off: u32` → `alloc_align: u32`（头 24 B
+     不变）+ `Task.free`（终态断言 + `rawFree`，`tests/task-free.zig` 以 GPA 零泄漏为 oracle 钉
+     done/cancel 双路由）；drive 侧偏移现算 `((S-1)\|(A-1))+1`，实耗 sub+or+add 三条 ALU
+     （spec 估两条，or-shape 为避 wrapping 陷阱）；`spawn-align-request` 改读 `alloc_align` 并断言
+     “存的 A == 要的 A”。落地时连踩两坑：① view 不得跨 append 持有（文件既有纪律，违反即编译期崩）；
+     ② `task_ref` 是指针，取 size 先取 child（否则量到 8，帧错位致挂）。
 * **钩子是最后一个动作的源码依据**（判据只写"框架不再访问"，依据记于此）：终局序列以 `outer_block`
   收尾；`expandResumeOne` 把 `driveActorInner` 产物整体 `spliceAtLoc` 到 marker 处后即 `return`
   ⇒ 钩子之后无任何合成指令；`@cancel` 的 gate 读 `canceling` 发生在 drive **之前**。
