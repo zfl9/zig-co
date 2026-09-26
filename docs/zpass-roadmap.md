@@ -273,10 +273,9 @@ B4 正是这条口径的风险面 ✓。
   （机制已就位 ✓：同段留栈 ✓ + 保险 A/B ✓ + 自然对齐 ✓ + tripwire ✓）。
 * **`params` 结构性不可省** ✓（用户 2026-09-18 确认 ✓）：caller 不可能知道 callee 内部是否跨挂起地使用参数 ✓
   ⇒ 必须把**全部**参数交出去 ✓，否则函数语义不完整 ✗ ⇒ 不给槽就**没有传递通道** ✗（死结 ✓）。
-* **顺带发现（已记账 ✗、未实施 ✓）**：`FrameLayout.appendCarriers` + `carrierBase`/`carrierFrame`/`carrierTask`/
-  `carrierResult` **全无调用点** ✓ ⇒ `carriers` 组**从不被追加** ✓（这正是普查恒为 0 的原因 ✓）。
-  连带可清：`has_carriers` ✓、`spillBase()` 的 carriers 回退支 ✓、rank 5→4 ✓、`:1151` 的陈旧布局注释 ✗。
-  排期 = 下次触碰 `z_lower.zig` 时合并 ✓（本轮受上下文预算法约束未动 ✗）。
+* **顺带发现（已闭合 ✓）**：`FrameLayout.appendCarriers` + `carrierBase`/`carrierFrame`/`carrierTask`/
+  `carrierResult` 全无调用点 ⇒ `carriers` 组从不被追加 —— 已由 `74f73625` 整组删去（含 `has_carriers`、
+  `spillBase()` 回退支、rank 归并），无需再排期。
 * **A3 行两次就地更正** ✓：原写“NYI” ✗（陈旧 ✓）⇒ 改为“已支持 + 剩余边界” ✗ ⇒ **再更正为“已支持，无剩余边界”** ✓
   （探针实测 PASS ✓，已转正 `tests/shuffle-const-bound.zig` ✓）。
 * ⚠️ **纪律自警（2026-09-18 夜，家里机器 ✗）**：新增 1 个用例 ⇒ **却跑了全量** ✗ ——
