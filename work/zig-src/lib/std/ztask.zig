@@ -12,7 +12,7 @@
 
 /// Template from which the compiler synthesizes `@Task()`. All params instantiated by
 /// Sema from `ztask_traits` (default void/struct{}):
-/// * `UserData`: the `ztask_traits` body itself (empty struct when undeclared); it lands in the
+/// * `Context`: the `ztask_traits` body itself (empty struct when undeclared); it lands in the
 ///   head's `ctx` field and user code reads it back as `@task().ctx`
 /// * `Result`: `ztask_traits.Result` (root result type; spawn target return check)
 /// * `ResumeArg`: `ztask_traits.ResumeArg` (`@yield` return / `@resume` argument)
@@ -50,7 +50,7 @@ pub const ActorRet = enum {
 };
 
 pub fn Task(
-    comptime UserData: type,
+    comptime Context: type,
     comptime Result: type,
     comptime ResumeArg: type,
 ) type {
@@ -75,7 +75,7 @@ pub fn Task(
         /// with no field named would hold -- so a field that declares no default is a compile error
         /// there. A zero sized body (including an undeclared `ztask_traits`, i.e. `void`) needs no
         /// store and gets none.
-        ctx: UserData,
+        ctx: Context,
         /// Drive entry (z-pass reserved): erased address of the root actor. `@spawn`
         /// writes it and the drive synthesis (`@resume`/`@cancel`) loads it, so the task
         /// carries its own actor identity and a driver needs no spawn chain in scope (the

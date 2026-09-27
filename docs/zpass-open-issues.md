@@ -284,7 +284,7 @@
   * 详细 ✓：`docs/sessions/2026-09-18-frame-minimization-closeout.md` ✓。
 * **Task 头命名/版式再收口（用户裁定 ✓，2026-09-18 深夜 ✓）**：
   * 字段 `meta` → **`ctx`** ✓（用户判词：`meta`/“元数据”空洞 ✗，`ctx` 直陈其义 ✓；连写 `ctx` ✓）；
-    模板参数 `Meta` → `UserData` ✓；`ztask.zig` 去掉硬编码“index N” ✗。
+    模板参数 `Meta` → `UserData` → `Context` ✓；`ztask.zig` 去掉硬编码“index N” ✗。
   * 字段序改 `{ctx, entry, frame_off, alloc_size, state, canceling}` ✓；`z_task_field_*` 同步 ✓
     （entry:1 / frame_off:2 / alloc_size:3 / state:4 / canceling:5 ✓）、守卫改比最高保留索引 ✓、
     **`[2]` 字面量 → `z_task_field_state`** ✓（去漂移隐患 ✓）。
@@ -331,7 +331,7 @@
   * 理由 ✓：`traits` 取 **C++ traits-class 义** ✓（**只有类型/常量、无行为** ✓），且标准里有对口物
     `std::coroutine_traits` ✓（协程的**定制点** ✓，产出 per-coroutine 的用户类型 ✓）；用户判 `meta`/“元数据”空洞 ✗。
   * **文档定调（必须写 ✗）**：此处 `traits` = C++ traits-class 义 ✓，**不是** Rust trait（不期待方法 ✓）。
-  * 现状映射 ✓：`ztask_traits` 的**结构体本体** → 头部 `ctx` 字段 ✓（模板参数 = `UserData` ✓）；
+  * 现状映射 ✓：`ztask_traits` 的**结构体本体** → 头部 `ctx` 字段 ✓（模板参数 = `Context` ✓）；
     成员 `ResultType` ✓ / `ResumeArg` ✓ 名称保持 ✓。
   * 实施要点 ✓（下次做 ✓）：
     1. 机械改名走 **`work/tools/rename-identifiers.py`** ✓（禁 `sed -i` ✗）；声明点 **498 个文件** ✗
@@ -1080,16 +1080,16 @@ by-ref 消费点先撞上错误类型——所以本修把 3 例从 crash 变为
 ### B7 **已修**（2026-09-20 发现 ✓ / 2026-09-20 修复落地 ✓）：`Task.ctx` 从不初始化 ✗
 
 * **一行摘要** ✓：`@spawn` 写头的 `canceling`/`state`/`entry`/`frame_off`/`alloc_size` ✓ 与帧的 `pc`/参数 ✓，**但从不写 `ctx`** ✗ ⇒ root `ztask_traits` 带**数据字段**（含默认值 ✓）时，`@task().ctx.<field>` 读到分配器原始字节 ✗（探针实测 `0x0` vs 期望 `0x5A5A5A5A` ✗、`runfail=1` ✓）。
-* **对标源** ✓：`~/ztask/src/z_task.hpp` 的 `z_spawn` = `new (std::nothrow) T{ctor_args}` ✓ ⇒ 用户任务对象**被构造** ✓（成员初始化器生效 ✓）；port 侧应为 **`UserData{}` 默认初始化** ✓。
+* **对标源** ✓：`~/ztask/src/z_task.hpp` 的 `z_spawn` = `new (std::nothrow) T{ctor_args}` ✓ ⇒ 用户任务对象**被构造** ✓（成员初始化器生效 ✓）；port 侧应为 **`Context{}` 默认初始化** ✓。
 * **根因** ✗：`z_lower.zig` spawn 初始化处的注释把“分配器未初始化内存”当作默认值 ✗（Zig 字段默认值不必为零 ✗，分配内存也不保证为零 ✗）；`z_lower.zig:68` “userdata (user-owned, never addressed)” ✗ 与“用户要读它”直接冲突 ✓。
 * **修法** ✓（用户 2026-09-20 已裁定 ✓）：
   * **缺默认值 ⇒ spawn 编译错** ✓（与上游一致 ✓ —— 直接复用 `Sema.structInitEmpty` ⇒ 报的就是 Zig 自己的 `missing struct field: {f}` ✓，`Sema.zig:20278`/`:20611` ✓）；
-  * **实现分工** ✓：Sema 在 `@spawn` 站点造 `UserData{}` ✓（langref：字段默认值**在 comptime 执行** ✓ ⇒ 可直接得到 ref ✓）⇒ 随 `@spawn` AIR 负载递给 pass ✓ ⇒ pass 在 `task_init_insts` 里 `store` 进 `z_task_field_ctx` ✓（零尺寸可跳过 ✓）；
-  * 配套 spec 补句 ✓ + `docs/z-guide.md` 一行 ✓ + 探针转正为 `tests/spawn-ctx-default.zig` ✓（钉住“默认值非零” ✓，2026-09-25 随命名统一加 `spawn-` 前缀）；
-  * **★ 增强（已批准要做 ✓）**：`@spawn` 增**可省尾参** ctx ✓（`@spawn(alloc, actor, args, ctx)` ✓；省略 ≡ `.{ }` ✓）；机制 = `BuiltinFn.list` 的 `param_count: ?usize` 支持 `null`（变参 ✓，先例 `@TypeOf` ✓）+ `@spawn` 分支显式校验 3..4 ✓；详 `docs/sessions/2026-09-20-ctx-uninitialized.md` §2 第 5 条 ✓、路线图 **A6** ✓。
-* **✅ 落地（2026-09-20 ✓，提交 `feat(spawn): initialize the task head's user data from the traits type` ✓）**：Sema 在 `zirZSpawn` 用 `structInitEmpty` 造值 ✓（`ZTaskInfo` 增 `meta_ty` ✓；`getZTaskInfo` 里先校验 traits 类型为 struct ✓，且在命名空间查找**之前** ✓ ⇒ 保证第一条错误 ✓）；`Air.ZSpawn` **追加** `ctx` ✓（旧偏移 `+1`/`+2` 不动 ✓）；pass 增 `z_task_field_ctx`（+ `TaskHead.resolve` 按名证明 ✓）、`Walker` 3 槽 → 4 槽 ✓、spawn 站 `store` 进 `task_init_insts` ✓（零尺寸跳过 ✓）。
-  钉子 ✓：`tests/spawn-ctx-default.zig` ✓（钉“首驱前已就位” + “挂起后仍对” ✓、标记非零非 `0xaa` ✓）、`tests-reject/rej-spawn-ctx-no-default.zig` ✓、`tests-reject/rej-spawn-ctx-non-struct.zig` ✓（后者由 **guard 覆盖门**逼出 ✓）。
-  水线 ✓：`tests/` **496/496** ✓、reject **44/44 + 七关** ✓（`gaps=0` ✓）、单测 **58/58** ✓、矩阵 **156/156** ✓；矩阵 metrics **Δ0** ✓（口径是 actor 体 ✓，新指令在 caller ✓）。详档 `docs/sessions/2026-09-20-ctx-uninitialized.md` §4 ✓。
+  * **实现分工** ✓：Sema 在 `@spawn` 站点造 `Context{}` ✓（langref：字段默认值**在 comptime 执行** ✓ ⇒ 可直接得到 ref ✓）⇒ 随 `@spawn` AIR 负载递给 pass ✓ ⇒ pass 在 `task_init_insts` 里 `store` 进 `z_task_field_ctx` ✓（零尺寸可跳过 ✓）；
+  * 配套 spec 补句 ✓ + `docs/z-guide.md` 一行 ✓ + 探针转正为 `tests/spawn-userdata-default.zig` ✓（钉住“默认值非零” ✓，2026-09-25 随命名统一加 `spawn-` 前缀）；
+  * **★ 增强（已批准要做 ✓）**：`@spawn` 增**可省尾参** ctx ✓（`@spawn(alloc, actor, args, ctx)` ✓；省略 ≡ `.{ }` ✓）；机制 = `BuiltinFn.list` 的 `param_count: ?usize` 支持 `null`（变参 ✓，先例 `@TypeOf` ✓）+ `@spawn` 分支显式校验 3..4 ✓；详 `docs/sessions/2026-09-20-userdata-uninitialized.md` §2 第 5 条 ✓、路线图 **A6** ✓。
+* **✅ 落地（2026-09-20 ✓，提交 `feat(spawn): initialize the task head's user data from the traits type` ✓）**：Sema 在 `zirZSpawn` 用 `structInitEmpty` 造值 ✓（`ZTaskInfo` 增 `ctx_ty` ✓；`getZTaskInfo` 里先校验 traits 类型为 struct ✓，且在命名空间查找**之前** ✓ ⇒ 保证第一条错误 ✓）；`Air.ZSpawn` **追加** `ctx` ✓（旧偏移 `+1`/`+2` 不动 ✓）；pass 增 `z_task_field_ctx`（+ `TaskHead.resolve` 按名证明 ✓）、`Walker` 3 槽 → 4 槽 ✓、spawn 站 `store` 进 `task_init_insts` ✓（零尺寸跳过 ✓）。
+  钉子 ✓：`tests/spawn-userdata-default.zig` ✓（钉“首驱前已就位” + “挂起后仍对” ✓、标记非零非 `0xaa` ✓）、`tests-reject/rej-spawn-userdata-no-default.zig` ✓、`tests-reject/rej-spawn-userdata-non-struct.zig` ✓（后者由 **guard 覆盖门**逼出 ✓）。
+  水线 ✓：`tests/` **496/496** ✓、reject **44/44 + 七关** ✓（`gaps=0` ✓）、单测 **58/58** ✓、矩阵 **156/156** ✓；矩阵 metrics **Δ0** ✓（口径是 actor 体 ✓，新指令在 caller ✓）。详档 `docs/sessions/2026-09-20-userdata-uninitialized.md` §4 ✓。
 
 **仍开着** ✗：显式第 4 参（路线图 **A6** ✓）；头/帧字段**初值审计**（含子帧 `pc` 疑点 ✓，同上档 §3 ✓）。
 

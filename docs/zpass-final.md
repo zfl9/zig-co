@@ -98,7 +98,7 @@ pub const ztask_traits = struct {
 ```zig
 @Task() = struct {
     ctx: ztask_traits or struct{},   // 可插拔 TCB（内联；用户读 @task().ctx）
-                                          // 无 init ⇒ 以该类型的默认字段值初始化（≡ `UserData{}`；
+                                          // 无 init ⇒ 以该类型的默认字段值初始化（≡ `Context{}`；
                                           // 某字段无默认值 ⇒ spawn 处编译错；零尺寸/`void` ⇒ 不写）；
                                           // 有 init ⇒ 钩子就地构造（见 §5.1 第 4 步）
     entry: *const fn (*anyopaque, *anyopaque, ?*anyopaque) ActorRet, // 保留（§3 决策，见 §2 补丁）
@@ -122,7 +122,7 @@ pub const ztask_traits = struct {
 
   | 逻辑索引 | 字段 | 类型 | 写者 | 驱动侧读点 |
   |---|---|---|---|---|
-  | 0 | `ctx` | `UserData`（= `ztask_traits` 体；未声明时 `struct{}`） | `@spawn`：`init` 钩子或类型默认值 | 用户经 `@task().ctx` |
+  | 0 | `ctx` | `Context`（= `ztask_traits` 体；未声明时 `struct{}`） | `@spawn`：`init` 钩子或类型默认值 | 用户经 `@task().ctx` |
   | 1 | `entry` | `*const fn (*anyopaque, *anyopaque, ?*anyopaque) ActorRet` | `@spawn` | drive load → 间接 call |
   | 2 | `alloc_align` | `u32`（= `A`） | `@spawn` | load → 派生帧偏移 |
   | 3 | `alloc_size` | `u32` | `@spawn` | 用户 `free`（头里携带，因任务可活过 spawn 作用域） |
@@ -239,7 +239,7 @@ Frame(f) = {
    alloc_align=`A`、alloc_size=`alignForward(@sizeOf(@Task()), A) + frame_size(f)`）+ Frame.pc = 0
    （= &base 首 label，整数零，caller 直接写）
 4. **构造 ctx 字段**（两分岔，由 traits 声明决定）：
-   - 无 `init` ⇒ 取 traits 类型的**默认字段值**（等价 `UserData{}`；某字段无默认值则编译错）✓
+   - 无 `init` ⇒ 取 traits 类型的**默认字段值**（等价 `Context{}`；某字段无默认值则编译错）✓
      —— 此时 `@spawn` **不接第 4 参** ✓
    - 有 `init` ⇒ `call init(&task.ctx, 第4参...)`，第 4 参是 `init` 的**位置实参元组**
      （在 spawn 处求值；`.{}` ≡ 省略）✓。这是**自引用构造**（`prev = next = self`）唯一可行的通道：
@@ -292,7 +292,7 @@ Frame(f) = {
     （一份给**执行流**、一份给**创建者**）；`on_finish` 释放执行流那份（框架保证在终态调用它，
     而执行流恰在那一刻结束）；用户各自释放持有的一份；共享则各自 `fetchAdd`。
     **fire-and-forget 由用户态 `launch` 封装**（spawn 后立即减创建者那份 ⇒ 终态时自动归零，对位 `z_launch`；
-    `tests/task-ctx-refcount.zig` 钉住持有式与 launch 式）。
+    `tests/task-userdata-refcount.zig` 钉住持有式与 launch 式）。
     **前提**：采用该模式必须声明 `on_finish`（否则执行流那份无人释放，计数恒差 1）。
     限制（诚实记录）：① 框架不校验计数，“终态后再 `@resume`”仍属 UB（C++ `z_Ref` 同样保不住它）；
     ② 归零方需自持 `allocator`（用 arena 时把 arena 指针一并存进 ctx）

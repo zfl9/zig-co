@@ -1310,7 +1310,7 @@ fn analyzeBodyInner(
             .@"z_call"                     => try sema.zirZCall(block, inst),
             .z_task_ty                    => try sema.zirZTaskTy(block, inst),
             .z_resume_arg_ty              => try sema.zirZResumeArgTy(block, inst),
-            .z_userdata_ty                => try sema.zirZUserdataTy(block, inst),
+            .z_ctx_ty                     => try sema.zirZCtxTy(block, inst),
             .z_yield                      => try sema.zirZYield(block, inst),
             .z_spawn                      => try sema.zirZSpawn(block, inst),
             .z_resume                     => try sema.zirZResumeCancel(block, inst, .z_resume, "@resume"),
@@ -6915,7 +6915,7 @@ const ZTaskInfo = struct {
     task_ptr_ty: Type,
     /// The traits body (root `ztask_traits`), i.e. the type of `@task().ctx`. `void`
     /// when the compilation root declares none.
-    meta_ty: Type,
+    ctx_ty: Type,
     result_ty: Type,
     resume_ty: Type,
     spawn_ret_ty: Type,
@@ -7123,7 +7123,7 @@ pub fn zUserRetTyOfCallee(
 /// other declarations and must not ride on it.
 const ZTaskTypes = struct {
     task_ty: Type,
-    meta_ty: Type,
+    ctx_ty: Type,
     result_ty: Type,
     resume_ty: Type,
 };
@@ -7152,7 +7152,7 @@ fn zGetTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
     }).file;
     try pt.ensureFileAnalyzed(root_file);
     const root_ns = Type.fromInterned(zcu.fileRootType(root_file)).getNamespaceIndex(zcu);
-    const meta_ty: Type = if (try sema.namespaceLookupVal(block, src, root_ns, str_meta)) |meta_ref|
+    const ctx_ty: Type = if (try sema.namespaceLookupVal(block, src, root_ns, str_meta)) |meta_ref|
         try sema.analyzeAsType(block, src, meta_ref)
     else
         .void;
@@ -7162,13 +7162,13 @@ fn zGetTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
     // default is a compile error there, exactly as `T{}` would report). Anything else has no such
     // value form, so refuse it here -- before the namespace lookups below, which assume a container
     // type and would otherwise be the first thing to trip.
-    if (meta_ty.toIntern() != .void_type and meta_ty.zigTypeTag(zcu) != .@"struct") {
+    if (ctx_ty.toIntern() != .void_type and ctx_ty.zigTypeTag(zcu) != .@"struct") {
         return sema.fail(block, src, "ztask_traits must be a struct, so that its default value can initialize @task().ctx", .{});
     }
 
     // void meta has no namespace (and semantically equals no TCB), default directly.
-    const result_ty: Type, const resume_ty: Type = if (meta_ty.toIntern() == .void_type) .{ .void, .void } else blk: {
-        const meta_ns = meta_ty.getNamespaceIndex(zcu);
+    const result_ty: Type, const resume_ty: Type = if (ctx_ty.toIntern() == .void_type) .{ .void, .void } else blk: {
+        const meta_ns = ctx_ty.getNamespaceIndex(zcu);
         const result_ty: Type = if (try sema.namespaceLookupVal(block, src, meta_ns, str_result)) |r|
             try sema.analyzeAsType(block, src, r)
         else
@@ -7184,7 +7184,7 @@ fn zGetTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
     // on resolved declarations; only the instantiation below runs once per compilation.
     if (zcu.z_task_ty != .none) return .{
         .task_ty = Type.fromInterned(zcu.z_task_ty),
-        .meta_ty = meta_ty,
+        .ctx_ty = ctx_ty,
         .result_ty = result_ty,
         .resume_ty = resume_ty,
     };
@@ -7203,7 +7203,7 @@ fn zGetTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
         return sema.fail(block, src, "std.ztask.Task not found", .{});
     const task_fn_ty = sema.typeOf(task_fn_ref);
     var task_args_buf: [3]Air.Inst.Ref = undefined;
-    task_args_buf[0] = Air.internedToRef(meta_ty.toIntern());
+    task_args_buf[0] = Air.internedToRef(ctx_ty.toIntern());
     task_args_buf[1] = Air.internedToRef(result_ty.toIntern());
     task_args_buf[2] = Air.internedToRef(resume_ty.toIntern());
     const task_ref = try sema.analyzeCall(block, task_fn_ref, task_fn_ty, src, src, .auto, false, .{ .resolved = .{ .src = src, .args = &task_args_buf } }, null, .call);
@@ -7220,7 +7220,7 @@ fn zGetTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
 
     return .{
         .task_ty = task_ty,
-        .meta_ty = meta_ty,
+        .ctx_ty = ctx_ty,
         .result_ty = result_ty,
         .resume_ty = resume_ty,
     };
@@ -7239,7 +7239,7 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
     // hook signature naming `@Task()`, and that re-entry must hit the cache, not this function.
     const task_types = try sema.zGetTaskTypes(block, src);
     const task_ty = task_types.task_ty;
-    const meta_ty = task_types.meta_ty;
+    const ctx_ty = task_types.ctx_ty;
     const result_ty = task_types.result_ty;
     const resume_ty = task_types.resume_ty;
 
@@ -7251,8 +7251,8 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
     // a mismatched pointer, and a non-void return would leave the head field with no value.
     var init_fn: Air.Inst.Ref = .none;
     var init_param_tys: []const Type = &.{};
-    if (meta_ty.toIntern() != .void_type) {
-        const meta_ns = meta_ty.getNamespaceIndex(zcu);
+    if (ctx_ty.toIntern() != .void_type) {
+        const meta_ns = ctx_ty.getNamespaceIndex(zcu);
         if (try sema.namespaceLookupVal(block, src, meta_ns, str_init)) |init_ref| {
             const init_decl_ty = sema.typeOf(init_ref);
             if (init_decl_ty.zigTypeTag(zcu) != .@"fn") {
@@ -7269,7 +7269,7 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
                 );
             }
             const self_ty = Type.fromInterned(init_params[0]);
-            const expected_self_ty = (try pt.ptrType(.{ .child = meta_ty.toIntern() })).toIntern();
+            const expected_self_ty = (try pt.ptrType(.{ .child = ctx_ty.toIntern() })).toIntern();
             if (self_ty.toIntern() != expected_self_ty) {
                 return sema.fail(block, src, "ztask_traits.init must take *@This() as its first parameter, found '{f}'", .{
                     self_ty.fmt(pt),
@@ -7316,8 +7316,8 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
     // signature evaluates the `*@Task()` parameter, which re-enters through `zirZTaskTy` and
     // must hit the published cache instead of re-running this check (that re-entry is what a
     // `dependency loop detected` failure would otherwise report).
-    if (meta_ty.toIntern() != .void_type) {
-        const meta_ns = meta_ty.getNamespaceIndex(zcu);
+    if (ctx_ty.toIntern() != .void_type) {
+        const meta_ns = ctx_ty.getNamespaceIndex(zcu);
         if (try sema.namespaceLookup(block, src, meta_ns, str_on_finish)) |hook_nav| {
             // Route the declaration through the standard function-reference path: besides
             // resolving its type, this queues the hook body for codegen, which the pass relies
@@ -7339,7 +7339,7 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
                 );
             }
             const hook_self_ty = Type.fromInterned(hook_params[0]);
-            const expected_self_ty = (try pt.ptrType(.{ .child = meta_ty.toIntern() })).toIntern();
+            const expected_self_ty = (try pt.ptrType(.{ .child = ctx_ty.toIntern() })).toIntern();
             if (hook_self_ty.toIntern() != expected_self_ty) {
                 return sema.fail(block, src, "ztask_traits.on_finish must take *@This() as its first parameter, found '{f}'", .{
                     hook_self_ty.fmt(pt),
@@ -7375,7 +7375,7 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
     return .{
         .task_ty = task_ty,
         .task_ptr_ty = task_ptr_ty,
-        .meta_ty = meta_ty,
+        .ctx_ty = ctx_ty,
         .result_ty = result_ty,
         .resume_ty = resume_ty,
         .spawn_ret_ty = spawn_ret_ty,
@@ -7569,14 +7569,14 @@ fn zirZResumeArgTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileErro
 /// head field falls back to the traits type's own default field values. AstGen points the argument
 /// expression at this marker either way, exactly as the ResumeArg marker does, because neither
 /// the traits type nor `init`'s signature is nameable before Sema runs.
-fn zirZUserdataTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
+fn zirZCtxTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const pt = sema.pt;
     const zcu = pt.zcu;
     const gpa = sema.gpa;
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const src = block.nodeOffset(inst_data.src_node);
     const info = try sema.getZTaskInfo(block, src);
-    if (info.init_fn == .none) return Air.internedToRef(info.meta_ty.toIntern());
+    if (info.init_fn == .none) return Air.internedToRef(info.ctx_ty.toIntern());
     if (info.init_param_tys.len == 0) {
         return Air.internedToRef(try zcu.intern_pool.getTupleType(gpa, pt.tid, .{
             .types = &.{},
@@ -8024,7 +8024,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     // User data, two shapes decided by the traits type:
     //
     //  - `init` declared: the fourth argument is that function's parameter tuple (AstGen pointed it
-    //    at the `z_userdata_ty` marker, which names the tuple from `init`'s signature), and the
+    //    at the `z_ctx_ty` marker, which names the tuple from `init`'s signature), and the
     //    head field is built by the pass calling `init` with `&task.ctx` in front of these
     //    arguments. Sema only unpacks and checks them; the receiver is the pass's to supply.
     //  - no `init`: the spawn site takes three arguments, and the field takes the traits type's
@@ -8051,11 +8051,11 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
         const init_func = zcu.intern_pool.unwrapCoercedFunc(init_func_index);
         try sema.addReferenceEntry(block, src, .wrap(.{ .func = init_func }));
         try pt.ensureFuncBodyUpToDate(init_func);
-        if (extra.userdata != .none) {
+        if (extra.ctx != .none) {
             // The marker typed this argument as `init`'s parameter tuple, so its shape is already
             // fixed: a literal of the wrong arity, or a value of another type, failed there at the
             // expression itself. All that is left is to unpack it in declaration order.
-            const init_args_ref = try sema.resolveInst(extra.userdata);
+            const init_args_ref = try sema.resolveInst(extra.ctx);
             const init_args_ty = sema.typeOf(init_args_ref);
             std.debug.assert(init_args_ty.isTuple(zcu));
             init_args = try sema.arena.alloc(Air.Inst.Ref, info.init_param_tys.len);
@@ -8063,7 +8063,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
                 arg.* = try sema.tupleFieldValByIndex(block, init_args_ref, @intCast(index), init_args_ty);
             }
         }
-    } else if (extra.userdata != .none) {
+    } else if (extra.ctx != .none) {
         const ctx_src = block.builtinCallArgSrc(inst_data.src_node, 3);
         return sema.fail(
             block,
@@ -8072,8 +8072,8 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
             .{},
         );
     } else {
-        ctx_ref = if (info.meta_ty.toIntern() == .void_type) .void_value else
-            try sema.structInitEmpty(block, info.meta_ty, src, src);
+        ctx_ref = if (info.ctx_ty.toIntern() == .void_type) .void_value else
+            try sema.structInitEmpty(block, info.ctx_ty, src, src);
     }
     const spawn_eu_ref = Air.internedToRef(info.spawn_ret_ty.toIntern());
     const sa_eu_ty = sema.typeOf(sa_call);

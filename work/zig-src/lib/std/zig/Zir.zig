@@ -1096,7 +1096,7 @@ pub const Inst = struct {
         /// type value). AstGen uses it as the result location for the argument, so a struct literal
         /// forms directly as that type (like @as), omitted fields taking their declared defaults.
         /// Uses the `un_node` field.
-        z_userdata_ty,
+        z_ctx_ty,
         /// `@yield()`: the suspend marker (returns ResumeArg). Uses the `un_node` field.
         z_yield,
         /// `@spawn(alloc, f, args)`: the task creation marker.
@@ -1357,7 +1357,7 @@ pub const Inst = struct {
                 .@"z_call",
                 .z_task_ty,
                 .z_resume_arg_ty,
-                .z_userdata_ty,
+                .z_ctx_ty,
                 .z_yield,
                 .z_spawn,
                 .z_resume,
@@ -1654,7 +1654,7 @@ pub const Inst = struct {
                 .@"z_call",
                 .z_task_ty,
                 .z_resume_arg_ty,
-                .z_userdata_ty,
+                .z_ctx_ty,
                 .z_yield,
                 .z_spawn,
                 .z_task,
@@ -1959,7 +1959,7 @@ pub const Inst = struct {
                 .@"z_call" = .pl_node,
                 .z_task_ty = .un_node,
                 .z_resume_arg_ty = .un_node,
-                .z_userdata_ty = .un_node,
+                .z_ctx_ty = .un_node,
                 .z_spawn = .pl_node,
                 .z_resume = .pl_node,
                 .z_cancel = .pl_node,
@@ -3178,12 +3178,12 @@ pub const Inst = struct {
         callee: Ref,
         args: Ref,
         /// The optional fourth argument: when the traits type declares `init`, the arguments to
-        /// call it with, formed by AstGen against the `z_userdata_ty` marker so that Sema can
+        /// call it with, formed by AstGen against the `z_ctx_ty` marker so that Sema can
         /// name the tuple from `init`'s signature. `.none` when the call omits it, which either
         /// means the type declares no `init` (so the head field takes the traits type's default
         /// value, and a fourth argument here is refused) or that `init` takes nothing beyond its
         /// receiver.
-        userdata: Ref,
+        ctx: Ref,
     };
 
     pub const BuiltinCall = struct {
@@ -4500,7 +4500,7 @@ fn findTrackableInner(
         // z-pass primitive markers (all but z_call): pure references, no body, no declaration.
         .z_task_ty,
         .z_resume_arg_ty,
-        .z_userdata_ty,
+        .z_ctx_ty,
         .z_yield,
         .z_spawn,
         .z_resume,

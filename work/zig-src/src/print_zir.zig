@@ -425,7 +425,7 @@ const Writer = struct {
             .field_call => try self.writeCall(stream, inst, .field),
             // z-pass: z_call reuses the Call payload and prints as a direct call.
             .@"z_call" => try self.writeCall(stream, inst, .direct),
-            .z_task_ty, .z_resume_arg_ty, .z_userdata_ty => try self.writeUnNode(stream, inst),
+            .z_task_ty, .z_resume_arg_ty, .z_ctx_ty => try self.writeUnNode(stream, inst),
             .z_resume, .z_cancel => try self.writePlNodeBin(stream, inst),
             .z_yield, .z_task => try self.writeUnNode(stream, inst),
             .z_spawn => try self.writeZSpawn(stream, inst),
@@ -649,9 +649,9 @@ const Writer = struct {
         try self.writeInstRef(stream, extra.data.args);
         // The user data argument is optional: print it only when the call carried one, so the dump of
         // a three-argument spawn reads exactly as it was written.
-        if (extra.data.userdata != .none) {
+        if (extra.data.ctx != .none) {
             try stream.writeAll(", ");
-            try self.writeInstRef(stream, extra.data.userdata);
+            try self.writeInstRef(stream, extra.data.ctx);
         }
         try stream.writeAll(") ");
         try self.writeSrcNode(stream, inst_data.src_node);

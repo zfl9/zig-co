@@ -2908,7 +2908,7 @@ fn addEnsureResult(gz: *GenZir, maybe_unused_result: Zir.Inst.Ref, statement: As
             // z-pass primitive marker: the result is neither void nor noreturn, so the ensure check stays.
             .z_task_ty,
             .z_resume_arg_ty,
-            .z_userdata_ty,
+            .z_ctx_ty,
             .z_yield,
             .z_spawn,
             .z_resume,
@@ -9472,14 +9472,14 @@ fn builtinCall(
             // wrong type is refused by the expression's own coercion. Sema decides what a missing
             // fourth argument means (no arguments for `init`, versus no `init` at all).
             const ctx: Zir.Inst.Ref = if (params.len == 4) blk: {
-                const ctx_ty = try gz.addUnNode(.z_userdata_ty, .void_value, node);
+                const ctx_ty = try gz.addUnNode(.z_ctx_ty, .void_value, node);
                 break :blk try expr(gz, scope, .{ .rl = .{ .ty = ctx_ty } }, params[3]);
             } else .none;
             const result = try gz.addPlNode(.z_spawn, node, Zir.Inst.ZSpawn{
                 .allocator = allocator,
                 .callee = callee,
                 .args = args,
-                .userdata = ctx,
+                .ctx = ctx,
             });
             return rvalue(gz, ri, result, node);
         },
