@@ -9471,15 +9471,15 @@ fn builtinCall(
             // the ResumeArg type, so a literal forms directly as that tuple and a value of the
             // wrong type is refused by the expression's own coercion. Sema decides what a missing
             // fourth argument means (no arguments for `init`, versus no `init` at all).
-            const userdata: Zir.Inst.Ref = if (params.len == 4) blk: {
-                const userdata_ty = try gz.addUnNode(.z_userdata_ty, .void_value, node);
-                break :blk try expr(gz, scope, .{ .rl = .{ .ty = userdata_ty } }, params[3]);
+            const ctx: Zir.Inst.Ref = if (params.len == 4) blk: {
+                const ctx_ty = try gz.addUnNode(.z_userdata_ty, .void_value, node);
+                break :blk try expr(gz, scope, .{ .rl = .{ .ty = ctx_ty } }, params[3]);
             } else .none;
             const result = try gz.addPlNode(.z_spawn, node, Zir.Inst.ZSpawn{
                 .allocator = allocator,
                 .callee = callee,
                 .args = args,
-                .userdata = userdata,
+                .userdata = ctx,
             });
             return rvalue(gz, ri, result, node);
         },

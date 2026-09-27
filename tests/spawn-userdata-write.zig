@@ -22,10 +22,10 @@ pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
     const gpa = gpa_state.allocator();
     const rt = try @spawn(gpa, count, .{});
-    if (rt.ctx.counter != 0) return error.UserdataNotDefault;
+    if (rt.ctx.counter != 0) return error.CtxNotDefault;
     @resume(rt, 5);
     if (rt.state != .yielded) return error.NotYielded;
-    if (rt.ctx.counter != 5) return error.UserdataLostAcrossResume;
+    if (rt.ctx.counter != 5) return error.CtxLostAcrossResume;
     rt.ctx.counter = 100; // the driver's own write: same field, same head
     @resume(rt, 1);
     switch (rt.state) {
