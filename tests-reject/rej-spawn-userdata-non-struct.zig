@@ -1,4 +1,4 @@
-// error: ztask_traits must be a struct, so that its default value can initialize @task().userdata
+// error: ztask_traits must be a struct, so that its default value can initialize @task().ctx
 // The task head stores a value of the traits type, so that type must be able to produce a default
 // one; a non-struct has no such value form. The error comes from the traits lookup itself, the same
 // one every z primitive performs, so it is reported before any spawn-specific check.

@@ -1,4 +1,4 @@
-// error: cannot assign to @Task().state: the head field is reserved (only userdata is user writable)
+// error: cannot assign to @Task().state: the head field is reserved (only ctx is user writable)
 // The state carries the drive protocol, payload included: a user write to `state.done` would let a
 // reader observe a result that no actor ever produced, so the guard follows the pointer chain past the
 // union payload back to the head field that owns it.

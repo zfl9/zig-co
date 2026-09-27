@@ -97,7 +97,7 @@ pub const ztask_traits = struct {
 
 ```zig
 @Task() = struct {
-    userdata: ztask_traits or struct{},   // 可插拔 TCB（内联；用户读 @task().userdata）
+    ctx: ztask_traits or struct{},   // 可插拔 TCB（内联；用户读 @task().ctx）
                                           // 无 init ⇒ 以该类型的默认字段值初始化（≡ `UserData{}`；
                                           // 某字段无默认值 ⇒ spawn 处编译错；零尺寸/`void` ⇒ 不写）；
                                           // 有 init ⇒ 钩子就地构造（见 §5.1 第 4 步）
@@ -122,7 +122,7 @@ pub const ztask_traits = struct {
 
   | 逻辑索引 | 字段 | 类型 | 写者 | 驱动侧读点 |
   |---|---|---|---|---|
-  | 0 | `userdata` | `UserData`（= `ztask_traits` 体；未声明时 `struct{}`） | `@spawn`：`init` 钩子或类型默认值 | 用户经 `@task().userdata` |
+  | 0 | `ctx` | `UserData`（= `ztask_traits` 体；未声明时 `struct{}`） | `@spawn`：`init` 钩子或类型默认值 | 用户经 `@task().ctx` |
   | 1 | `entry` | `*const fn (*anyopaque, *anyopaque, ?*anyopaque) ActorRet` | `@spawn` | drive load → 间接 call |
   | 2 | `alloc_align` | `u32`（= `A`） | `@spawn` | load → 派生帧偏移 |
   | 3 | `alloc_size` | `u32` | `@spawn` | 用户 `free`（头里携带，因任务可活过 spawn 作用域） |
@@ -131,7 +131,7 @@ pub const ztask_traits = struct {
 
   `state` 的大小随 `Result` 变化（`.done` 的 payload 内联）⇒ `Result` 直接进头的大小预算
   （`tests/task-head-layout.zig` 钉住）。pass 要求 prologue 必须 seed 的是 1/2/3/4/5，**不含 0**
-  （`userdata` 的写入形态随 `init` 有无而变，由覆盖断言单独处理）
+  （`ctx` 的写入形态随 `init` 有无而变，由覆盖断言单独处理）
 
 - **唯一形态**：只有 `*@Task()`（擦除），无值类型、无 @Task(T)/@Task(f) 变体
 - root frame 内存**尾随 @Task() 之后**，起始偏移按分配对齐向上取整，记 `S = @sizeOf(@Task())`、
@@ -233,15 +233,15 @@ Frame(f) = {
 #### 5.1 @spawn(alloc, f, args[, init_args]) —— 立即执行
 1. Sema 检查：f 是 z_fn 且返回 == Result；root `ztask_traits` 若声明 `init` / `on_finish`，其签名必须是
    `fn (*@This(), ...) void` / `fn (*@This(), *@Task()) void`（非泛型、无 `comptime` 形参），
-   否则编译错。**零尺寸 userdata 不限制**（`less is more`：钩子只需一个指针，不需有数据可写）
+   否则编译错。**零尺寸 ctx 不限制**（`less is more`：钩子只需一个指针，不需有数据可写）
 2. `alloc(u8, alignForward(@sizeOf(@Task()), A) + frame_size(f))` ← **size 与对齐均占位，pass 回写**（`A` 的口径见上文）
 3. 初始化 @Task() 头（canceling=false、state=.spawning、entry=callee 擦除地址、
    alloc_align=`A`、alloc_size=`alignForward(@sizeOf(@Task()), A) + frame_size(f)`）+ Frame.pc = 0
    （= &base 首 label，整数零，caller 直接写）
-4. **构造 userdata 字段**（两分岔，由 traits 声明决定）：
+4. **构造 ctx 字段**（两分岔，由 traits 声明决定）：
    - 无 `init` ⇒ 取 traits 类型的**默认字段值**（等价 `UserData{}`；某字段无默认值则编译错）✓
      —— 此时 `@spawn` **不接第 4 参** ✓
-   - 有 `init` ⇒ `call init(&task.userdata, 第4参...)`，第 4 参是 `init` 的**位置实参元组**
+   - 有 `init` ⇒ `call init(&task.ctx, 第4参...)`，第 4 参是 `init` 的**位置实参元组**
      （在 spawn 处求值；`.{}` ≡ 省略）✓。这是**自引用构造**（`prev = next = self`）唯一可行的通道：
      值必须先落在头上，hook 才拿得到它的地址 ✓。**头在 `@spawn` 返回前已构造完** ✓
 4. **store args → frame.params 槽**（一次性）
@@ -267,7 +267,7 @@ Frame(f) = {
   `switch (task.state)` 即可区分 `.done`（带 `Result`）与 `.canceled`。**语义依据**：终局通知钩子
   理应能读到该 task 的最终产出，否则钩子意义大减。
 - **两个钩子的形态**：`init(self: *@This(), ...)` 参数自定（可 0 个）；`on_finish` 第二参固定 task
-  指针；**两者均返回 `void`**、**均允许在零尺寸 userdata 上声明**（`less is more`）、
+  指针；**两者均返回 `void`**、**均允许在零尺寸 ctx 上声明**（`less is more`）、
   **均为普通函数**（禁 `@yield`/`@spawn`/`@resume`）、**panic = 进程终止**。
   Sema 严格校验：非泛型、无 `comptime` 形参、返回 `void`、形参类型精确匹配。
 - **命名分工（已裁决）**：`init` **不改名** —— 它承担**构造**语义（自引用构造的唯一通道），
@@ -281,21 +281,21 @@ Frame(f) = {
   不可用，此为同一条规则而非特例）。框架侧无 UAF（钩子是最后一个动作）。
 - **框架不得在钩子后访问 task（实现义务）**：钩子 call 之后不得有任何指向该 task 的字段访问，
   违反即**响亮拒降**。
-    理由：采用 userdata 引用计数时，**任何一个 free 点都可能是 ref→0 的触发点**⇒ 钩子之后的任何
+    理由：采用 ctx 引用计数时，**任何一个 free 点都可能是 ref→0 的触发点**⇒ 钩子之后的任何
     访问都是 UAF，容不得半分。
 - **释放内存：允许，责任在驱动者（已裁决）**：钩子内调用 `task.free(allocator)` **合法**——框架侧无 UAF
   （钩子是最后一个动作）；但**驱动者自行承担义务**：钩子释放后**不得再读该 task**。
   - 含 **`@spawn` 首次驱动即终态**的实例：钩子释放后，`@spawn` 表达式仍会返回该 task 指针
     （`!*@Task()` 契约不变）⇒ 该返回值在这种情况下不可用。此为**同一条规则**的实例，不另设特例。
-  - **推荐模式：userdata 自建引用计数**（对译 C++ `z_Task::ref_count = 2`；Zig 无析构函数，
+  - **推荐模式：ctx 自建引用计数**（对译 C++ `z_Task::ref_count = 2`；Zig 无析构函数，
     `z_Ref` 无法直接移植，故框架不内建任何 refcount 字段）——用户声明 `refs: u32 = 2`
     （一份给**执行流**、一份给**创建者**）；`on_finish` 释放执行流那份（框架保证在终态调用它，
     而执行流恰在那一刻结束）；用户各自释放持有的一份；共享则各自 `fetchAdd`。
     **fire-and-forget 由用户态 `launch` 封装**（spawn 后立即减创建者那份 ⇒ 终态时自动归零，对位 `z_launch`；
-    `tests/task-userdata-refcount.zig` 钉住持有式与 launch 式）。
+    `tests/task-ctx-refcount.zig` 钉住持有式与 launch 式）。
     **前提**：采用该模式必须声明 `on_finish`（否则执行流那份无人释放，计数恒差 1）。
     限制（诚实记录）：① 框架不校验计数，“终态后再 `@resume`”仍属 UB（C++ `z_Ref` 同样保不住它）；
-    ② 归零方需自持 `allocator`（用 arena 时把 arena 指针一并存进 userdata）
+    ② 归零方需自持 `allocator`（用 arena 时把 arena 指针一并存进 ctx）
 
 #### 5.2 z_call 展开（compositor 内；重驱语义＝§5.4.2 下潜的机械实现）
 1. 子帧（children.c{k}）pc 重置 = 0（= callee 的 &base 偏移，整数零，无地址命名问题；
@@ -502,7 +502,7 @@ Frame(f) = {
 ### 6. 窄拒绝（保留，合理；用户决策 2026-09-05）
 
 defer/errdefer 体内 suspend（退出路径内联，挂起劫持返回路径；v1 窄拒绝，用户决策 2026-09-05）、comptime 内标记（已有）、递归（已有）。
-（2026-09-20 追加，用户决策）任务头保留字段的写禁（`userdata` 除外）——详见 §5.2。
+（2026-09-20 追加，用户决策）任务头保留字段的写禁（`ctx` 除外）——详见 §5.2。
 其余一律不得拒——“合法程序零拒绝”是验收线。
 验收线补充（用户 2026-09-13 复述）：**普通 `fn` 改成 `z_fn`、加 `@yield` 或 `z_call` 即可编译且运行正确
 （最小惊讶原则）**。据此，实现里任何“只准入标量／只支持某形状”的窄门都是 **NYI**，属待拆清单，不是设计边界；
@@ -668,7 +668,7 @@ spill 拷的是地址，地址指向的栈内存在 suspend 点后失效——"�
 defer/errdefer 体内 suspend、comptime 内标记、递归。
 （2026-09-20 追加，用户决策）**任务头保留字段的写**：`@Task()` 的 `entry` / `alloc_align` / `alloc_size` /
 `state`（含 `state.done = x` 这类穿透）/ `canceling` 在用户代码里**禁写**，**读**全部合法；
-`userdata` 是唯一可写字段。这五个分别是 drive 层的调用目标、分配对齐（释放需逐位相同；帧偏移由它派生）、
+`ctx` 是唯一可写字段。这五个分别是 drive 层的调用目标、分配对齐（释放需逐位相同；帧偏移由它派生）、
 释放长度、驱动协议状态与取消位
 ——用户写会破坏驱动或内存安全，而后两者由 pass 在 lowering 期量得，用户不可能给出正确值。
 守卫覆盖前端能看见的直接 store 形态（含整头 `t.* = v`）；经无关指针类型逃逸的别名（`const p = &t.canceling; p.* = true`）

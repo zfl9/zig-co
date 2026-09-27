@@ -32,8 +32,8 @@
 | A3 | `@shuffle`/`@splat` 跨挂起 | item 23 | ✅ **已支持（2026-09-18 更正 ✓）**：`tests/vector-shuffle-splat.zig` 已在 `tests/`、**双模式全绿** ✓（本机 483/483 ✓）；item 23 真因（槽指针**对齐过声称** ✗）已于 `82a3943a` 修 ✓、整类于 `60e10144` 收口 ✓（自然对齐 + tripwire 反向钉住 ✓），根部修法（b1 + `frame_off`）亦已落地 ✓ ⇒ **不再被对齐阻塞** ✓。**剩余边界** ✗ = **无** ✅（2026-09-18 夜实测更正 ✓）：探针去掉 `_ = &w;` 的纯 **const 绑定**形状 **PASS（40 ✓）** ⇒ 值照样进帧槽 ✓、挂起后读回正确 lane ✓ ⇒ 已转正为新钉 `tests/shuffle-const-bound.zig` ✓（旧“扫描期无法推断类型”说法作废 ✗ —— `Air.typeOfIndex` 对两 tag 直接回答 `ty_pl.ty` ✓）。历史注 ✓：更早一次放行失败源于**改名前的 `shuffle` tag** ✗（静默错码 ✓）⇒ walker 与下行必须同时落 ✓ |
 | A4 | `z_fn` 推断错误集 `!T` | item 21 | 现为**编译错**（spec §1.1 明示 ✓）⇒ **用户 2026-09-17 夜决定：暂不做** ✓（保持现状 ✓） |
 | A5 | spawn-only `z_fn` 收尾口径 | §5 待裁定 | **已关闭 ✅（2026-09-17 用户裁定）**：**不需要放行** ✗ —— spec 明写 `@spawn`/`@resume`/`@cancel` 可用位置是**任意** ✓，而 `z_fn` 由 `@yield`/`z_call` 定义 ✓ ⇒ “只含 `@spawn`”的体本就是普通 `fn` ✓；分类门/文案/两处注解已回退 ✓（详见 `docs/zpass-open-issues.md` §0 的 2026-09-17 夜更正 ✓） |
-| A6 | **显式 userdata（`@spawn` 可省尾参）** | 台账 B7 / `sessions/2026-09-20-userdata-uninitialized.md` | **已落地 ✅（2026-09-20 ✓，用户批准要做 ✓；`64c3592f` ✓）**：`@spawn(alloc, actor, args, userdata)` ✓，**尾参可省略** ✓（省略 ≡ `.{ }` ✓，与 B7 的默认构造**同一条路** ✓）；机制 ✓ = `BuiltinFn.list` 的 `param_count = null`（变参 ✓，先例 `@TypeOf` ✓）+ AstGen 的 `@spawn` 分支**首行**显式校验 3..4 ✓ + **新 Zir 标记 `z_userdata_ty`**（`un_node` 型 ✓，与 `z_resume_arg_ty` **同族** ✓：AstGen 拿它做第 4 参的**结果位置** ✓ ⇒ 字面量直接成 traits 类型 ✓、省略字段取默认值 ✓、类型不符 ⇒ 实参自身强转错误 ✓ —— 因此**无需**事后 `coerce` ✓）；`Zir.Inst.ZSpawn` 载荷加 `userdata: Ref`（`.none` = 省略 ✓）+ `print_zir.writeZSpawn` 同步 ✓；`args`（实参元组 ✓）与 `userdata`（任务头数据 ✓）语义不同 ⇒ **不可合并** ✓；对标 `z_Task` 的 `ctor_args` ✓ |
-| A7 | **保留头字段的写拒绝**（Sema ✓） | `sessions/2026-09-20-head-frame-init-audit.md` §5.1-5.2、§6 | **已落地 ✅（2026-09-20 ✓，用户批准要做 ✓；`00353a74` ✓）**：`entry` / `frame_off` / `alloc_size` / `state` / `canceling` **禁写** ✓（读允许 ✓），**仅 `userdata` 用户可写** ✓；落点 = store 唯一漏斗 `storePtr2` ✓ + 新助手沿 AIR 指针链回溯 ✓（含 `t.state.done = x` 穿透 ✓、含整头 `t.* = v` ✓、穿 bitcast ✓）；保留集**按名**判定 ✓；边界如实声明 ✓：别名逃逸（`&t.canceling` 再写 ✗）与字节级写入（`@memset` ✗）拦不住 ✗；spec §5.2/§6 + guide §5e 已同步 ✓；三钉子 + 一正面用例 ✓ |
+| A6 | **显式 ctx（`@spawn` 可省尾参）** | 台账 B7 / `sessions/2026-09-20-ctx-uninitialized.md` | **已落地 ✅（2026-09-20 ✓，用户批准要做 ✓；`64c3592f` ✓）**：`@spawn(alloc, actor, args, ctx)` ✓，**尾参可省略** ✓（省略 ≡ `.{ }` ✓，与 B7 的默认构造**同一条路** ✓）；机制 ✓ = `BuiltinFn.list` 的 `param_count = null`（变参 ✓，先例 `@TypeOf` ✓）+ AstGen 的 `@spawn` 分支**首行**显式校验 3..4 ✓ + **新 Zir 标记 `z_userdata_ty`**（`un_node` 型 ✓，与 `z_resume_arg_ty` **同族** ✓：AstGen 拿它做第 4 参的**结果位置** ✓ ⇒ 字面量直接成 traits 类型 ✓、省略字段取默认值 ✓、类型不符 ⇒ 实参自身强转错误 ✓ —— 因此**无需**事后 `coerce` ✓）；`Zir.Inst.ZSpawn` 载荷加 `ctx: Ref`（`.none` = 省略 ✓）+ `print_zir.writeZSpawn` 同步 ✓；`args`（实参元组 ✓）与 `ctx`（任务头数据 ✓）语义不同 ⇒ **不可合并** ✓；对标 `z_Task` 的 `ctor_args` ✓ |
+| A7 | **保留头字段的写拒绝**（Sema ✓） | `sessions/2026-09-20-head-frame-init-audit.md` §5.1-5.2、§6 | **已落地 ✅（2026-09-20 ✓，用户批准要做 ✓；`00353a74` ✓）**：`entry` / `frame_off` / `alloc_size` / `state` / `canceling` **禁写** ✓（读允许 ✓），**仅 `ctx` 用户可写** ✓；落点 = store 唯一漏斗 `storePtr2` ✓ + 新助手沿 AIR 指针链回溯 ✓（含 `t.state.done = x` 穿透 ✓、含整头 `t.* = v` ✓、穿 bitcast ✓）；保留集**按名**判定 ✓；边界如实声明 ✓：别名逃逸（`&t.canceling` 再写 ✗）与字节级写入（`@memset` ✗）拦不住 ✗；spec §5.2/§6 + guide §5e 已同步 ✓；三钉子 + 一正面用例 ✓ |
 
 ### B. 稳健性 / 小裁定（都小 ✓）
 | # | 项 | 状态 |
@@ -42,7 +42,7 @@
 | B2 | **函数末关卡 / drain**（comp 退休路上再查一次 ✓） | ✅ **已裁定 = 防御性加固（不可达 ✓，有证明 ✓）**：四步不可达性证明 + 失效条件 + 零成本防御见 `docs/zpass-open-issues.md` 的 “B2 unreachability” 条 ✓（**不需新裁定 ✓**，也**不要删** ✗ —— 失效条件一旦成立它就从“冗余”变“必需” ✗） |
 | B3 | 陈旧断言/小裁定：`zfn-erru-cancel`（改指 `.canceled` ✓）、`cancel-basic:22`（死断言 ✓）、`zfn-loop-spawn-pool` 一例 ✓ | ✅ **已核完（2026-09-18 凌晨）**：前两处**早已修好** ✓（两文件现都断言 `.canceled` ✓ 且带“读非活跃联合字段”的理由注释 ✓；全库 `.done` 读取复查 ✓ 均发生在正常完成的任务上 ✓，`cancel-in-loop:5` 还留了警示 ✓）；第三例已随 `zfn-loop-spawn-pool` 重写处理 ✓ ⇒ 本项**无需再动** ✓ |
 | B4 | **item 10 状态待复核** ✗：`z_fn` 错误联合返回的 `ret_ptr` 未设 ⇒ **ReleaseFast-only 编译器崩溃** ✗ | **已闭环 ✅**：台账 item 10 早记“item 12 清掉后已无此崩 ✓ + **已加纵深防御**” ✓（本行原写“台账未标已修”✗ ⇒ **勘误见 §7** ✓）；2026-09-17 夜 ReleaseFast 里程碑 tests **472/472** ✓ 佐证 ✓ |
-| B5 | **帧/头初值完整性自检**（F2 ✓） | `sessions/2026-09-20-head-frame-init-audit.md` §5.3、§6 | **已落地 ✅（2026-09-20 ✓，用户批准要做 ✓；`00353a74` ✓）**：verifier 只做**指令级**定值/支配性 ✓，**不覆盖内存级“写先于读”** ✗ ⇒ 在 spawn / station 两处展开点各加一次**发射期自检** ✓（`PrologueSlots`/`assertPrologueSeeded` ✓：头 5 字段 + `userdata`（非零尺寸时 ✓）+ 根帧/子帧 `pc` + 每个实参槽 ✓），失败即 `std.debug.panic` ✓（只可能是发射器自身不一致 ✓）；`state` 以 `set_union_tag` 入账 ✓；全量 497 例零响 ✓ |
+| B5 | **帧/头初值完整性自检**（F2 ✓） | `sessions/2026-09-20-head-frame-init-audit.md` §5.3、§6 | **已落地 ✅（2026-09-20 ✓，用户批准要做 ✓；`00353a74` ✓）**：verifier 只做**指令级**定值/支配性 ✓，**不覆盖内存级“写先于读”** ✗ ⇒ 在 spawn / station 两处展开点各加一次**发射期自检** ✓（`PrologueSlots`/`assertPrologueSeeded` ✓：头 5 字段 + `ctx`（非零尺寸时 ✓）+ 根帧/子帧 `pc` + 每个实参槽 ✓），失败即 `std.debug.panic` ✓（只可能是发射器自身不一致 ✓）；`state` 以 `set_union_tag` 入账 ✓；全量 497 例零响 ✓ |
 
 ### C. 性能 / 布局（已排期的阶段 ✓）
 | # | 项 | 说明 |
@@ -423,9 +423,9 @@ B4 正是这条口径的风险面 ✓。
   以捕获语料外的形状 ✗ —— 比再添合成形状更有信息量 ✓。
 
 * **用户三项裁定** ✓：保险 B **保留宽版** ✓ / C3 **排到 C1 最后** ✓ / 帧最小化 **收尾** ✓。
-* **Task 头最终形态** ✅：声明序 `userdata` / `entry` / **`frame_off`:u32** / **`alloc_size`:u32** / `state` / `canceling`
+* **Task 头最终形态** ✅：声明序 `ctx` / `entry` / **`frame_off`:u32** / **`alloc_size`:u32** / `state` / `canceling`
   ⇒ **仍是 24 B** ✓（`entry`8 + 两个 u32 8 ✓，头内无尾填充 ✓）。
-  ⚠️ **auto layout 会重排** ✗（实测 `entry`@0 ✓、`userdata` 与 `state` 同 @16 ✓）⇒ 声明序只影响可读性与
+  ⚠️ **auto layout 会重排** ✗（实测 `entry`@0 ✓、`ctx` 与 `state` 同 @16 ✓）⇒ 声明序只影响可读性与
   **`z_task_field_*` 索引** ✗；**无隐式 offset 依赖** ✓，钉子只钉预算（`@sizeOf`/`@alignOf` ✓）。
   `alloc_size` 的动机 = **Zig 的 `free` 收 slice ⇒ 必须知道长度** ✓（`tests/task-alloc-count.zig` 以前只能靠
   计数分配器旁记 ✗，现改为读头字段并交叉验证 ✓）；超 u32 的帧在 spawn 站拒绝 ✓（非运行期截断 ✗）。
@@ -446,11 +446,11 @@ B4 正是这条口径的风险面 ✓。
 * **未复跑** ✗（非 pass/fail 门 ✓）：`work/tools/frame-bytes-census.py` ✓ —— 家里在 HEAD 已记（491 例 / 884 帧 ✓，均帧 15.3 ✓）；需要时重取命令见 §3 ✓。
 * **待办** ✗：发布动作 A 三项仍待用户拍板 ✓（tag 名 / 是否发产物 / 版本串口径 ✓）—— 用户 2026-09-20 明确“**先不急**” ✓。
 
-### 17.8 `Task.userdata` 初始化修复（2026-09-20 ✓，公司机器 ✓）
+### 17.8 `Task.ctx` 初始化修复（2026-09-20 ✓，公司机器 ✓）
 
-* **缺陷** ✗：`@spawn` 写头的其余 5 个字段与帧的 `pc`/参数 ✓，但**从不写 `userdata`** ✗ ⇒ 带数据字段的 `ztask_traits` 读到分配器原始字节 ✗（探针实测 `0x0` vs 期望 `0x5A5A5A5A` ✗）。台账 **B7** ✓、详档 `docs/sessions/2026-09-20-userdata-uninitialized.md` ✓。
-* **修法** ✓（用户裁定：缺默认值 ⇒ 与上游一致的编译错 ✓）：Sema 在 `zirZSpawn` 直接**复用 `T{}` 的实现** `structInitEmpty` ✓ ⇒ 值随 `Air.ZSpawn`（**追加**第 4 字段 `userdata` ✓，旧偏移 `+1`/`+2` 不动 ✓）递给 pass ✓ ⇒ pass 在 `task_init_insts` 里 `store` 进 `z_task_field_userdata` ✓（零尺寸跳过 ✓）；`TaskHead.resolve` 按名证明该字段 ✓；`Walker` 的 `.z_spawn` 3 槽 → 4 槽 ✓。
-* **钉子** ✓：`tests/userdata-default.zig` ✓（首驱前与挂起后两处都读 ✓、标记非零非 `0xaa` ✓）、`tests-reject/rej-userdata-no-default.zig` ✓（`missing struct field: marker` ✓）、`tests-reject/rej-userdata-non-struct.zig` ✓（**guard 覆盖门逼出来的** ✓：新错误文本无钉子 ⇒ 当场 `GAP` ✓）。
+* **缺陷** ✗：`@spawn` 写头的其余 5 个字段与帧的 `pc`/参数 ✓，但**从不写 `ctx`** ✗ ⇒ 带数据字段的 `ztask_traits` 读到分配器原始字节 ✗（探针实测 `0x0` vs 期望 `0x5A5A5A5A` ✗）。台账 **B7** ✓、详档 `docs/sessions/2026-09-20-ctx-uninitialized.md` ✓。
+* **修法** ✓（用户裁定：缺默认值 ⇒ 与上游一致的编译错 ✓）：Sema 在 `zirZSpawn` 直接**复用 `T{}` 的实现** `structInitEmpty` ✓ ⇒ 值随 `Air.ZSpawn`（**追加**第 4 字段 `ctx` ✓，旧偏移 `+1`/`+2` 不动 ✓）递给 pass ✓ ⇒ pass 在 `task_init_insts` 里 `store` 进 `z_task_field_ctx` ✓（零尺寸跳过 ✓）；`TaskHead.resolve` 按名证明该字段 ✓；`Walker` 的 `.z_spawn` 3 槽 → 4 槽 ✓。
+* **钉子** ✓：`tests/ctx-default.zig` ✓（首驱前与挂起后两处都读 ✓、标记非零非 `0xaa` ✓）、`tests-reject/rej-ctx-no-default.zig` ✓（`missing struct field: marker` ✓）、`tests-reject/rej-ctx-non-struct.zig` ✓（**guard 覆盖门逼出来的** ✓：新错误文本无钉子 ⇒ 当场 `GAP` ✓）。
 * **水线** ✓：tests **496/496** ✓、reject **44/44 + 七关** ✓、单测 **58/58** ✓、矩阵 **156/156** ✓；metrics **Δ0** ✓（`8072 / 14109 / 4201` ✓，口径是 actor 体 ✓，新指令在 caller 的 spawn 站 ✓）。
 * **新增待办** ✗：显式第 4 参（**A6** ✓，含“尾参可省略 ≡ `.{ }`” ✓）；头/帧字段**初值审计** ✓（含子帧 `pc` 疑点 ✓）。
 
@@ -465,22 +465,22 @@ B4 正是这条口径的风险面 ✓。
 ### 17.10 头/帧初值审计 + 保留字段写拒绝 + 发射期初值自检（2026-09-20 ✓，用户批准 ✓；落地 `00353a74` ✓）
 
 * **审计** ✓（`sessions/2026-09-20-head-frame-init-audit.md` ✓）：头的 6 字段全部由 spawn 站在首次 actor 调用前写入 ✓；帧的 5 组均满足"读前必写" ✓；**子帧 `pc` 疑点排除** ✓（z_call 站调用前显式写 0 ✓，setup 在 continuation label **之前** ⇒ 只在首次进入执行 ✓，resume 经 label 跳过 setup ✓，实参从同一批槽读回 ✓）。两条口径发现：verifier 只做**指令级**定值/支配性 ✓、不做内存级"写先于读" ✗；`lib/std/ztask.zig` 曾称保留字段 "user stores are rejected" ✗ 而无实现 ✓。
-* **F2 发射期初值自检** ✓（路线图 **B5** ✅）：`PrologueSlots`/`assertPrologueSeeded` ✓ ⇒ spawn 断言头 5 字段 + （非零尺寸）`userdata` + 根帧 `pc` + 每个实参槽 ✓；z_call 站断言子帧 `pc` + 每个实参槽 ✓；失败即 `std.debug.panic` ✓（只可能由发射器自身不一致触发 ✓）⇒ 全量 497 例零响 ✓。
-* **F3 保留字段写拒绝** ✓（路线图 **A7** ✅，用户裁定：只有 `userdata` 可写 ✓）：`Zcu.z_task_ty` 缓存 ✓ + Sema `zCheckReservedTaskStore` ✓ 挂在 store 唯一漏斗 `storePtr2` ✓；覆盖直接字段写 ✓、整头 `t.* = v` ✓、`state.done = x` 穿透 ✓；**边界如实声明** ✗（别名逃逸 / 字节级写入拦不住 ⇒ spec §5.2 + §6 + guide §5e ✓）。
+* **F2 发射期初值自检** ✓（路线图 **B5** ✅）：`PrologueSlots`/`assertPrologueSeeded` ✓ ⇒ spawn 断言头 5 字段 + （非零尺寸）`ctx` + 根帧 `pc` + 每个实参槽 ✓；z_call 站断言子帧 `pc` + 每个实参槽 ✓；失败即 `std.debug.panic` ✓（只可能由发射器自身不一致触发 ✓）⇒ 全量 497 例零响 ✓。
+* **F3 保留字段写拒绝** ✓（路线图 **A7** ✅，用户裁定：只有 `ctx` 可写 ✓）：`Zcu.z_task_ty` 缓存 ✓ + Sema `zCheckReservedTaskStore` ✓ 挂在 store 唯一漏斗 `storePtr2` ✓；覆盖直接字段写 ✓、整头 `t.* = v` ✓、`state.done = x` 穿透 ✓；**边界如实声明** ✗（别名逃逸 / 字节级写入拦不住 ⇒ spec §5.2 + §6 + guide §5e ✓）。
 * **两个实现陷阱** ✓：在 `getZTaskInfo` 里给缓存加锁 ⇒ **死锁** ✗（该路径本已在 `comp.mutex` 下 ✓）；**前 4 个字段下标是独立 AIR tag** ✓（`struct_field_ptr_index_0..3` ✓）⇒ 只认 `.struct_field_ptr` 会静默漏判 ✓。
 * **水线** ✓（本机 ✓）：tests **497/497** ✓、reject **47/47 + 七关** ✓、单测 **58/58** ✓、矩阵 **156/156** ✓、metrics **Δ0** ✓（`8072 / 14109 / 4201` ✓、align `{8,16}` ✓、max 112 ✓）；指纹 `0.15.2+ztask.20b46707…` ✓。
 
-### 17.11 A6：`@spawn` 可选第 4 参（显式 userdata）（2026-09-20 ✓，用户批准 ✓；落地 `64c3592f` ✓）
+### 17.11 A6：`@spawn` 可选第 4 参（显式 ctx）（2026-09-20 ✓，用户批准 ✓；落地 `64c3592f` ✓）
 
-* **动因** ✓：B7 让头字段的用户数据有了**默认初始化**（`UserData{}` ✓）；A6 把同一个字段的**显式初值**也开放 ✓ —— 两路共用一处构造点 ✓，`args`（实参元组）与 `userdata`（任务头数据）保持不合并 ✓。
+* **动因** ✓：B7 让头字段的用户数据有了**默认初始化**（`UserData{}` ✓）；A6 把同一个字段的**显式初值**也开放 ✓ —— 两路共用一处构造点 ✓，`args`（实参元组）与 `ctx`（任务头数据）保持不合并 ✓。
 * **机制** ✓（用户方案里的三条边界全部按原样实现 ✓）：
   1. `BuiltinFn.list["@spawn"].param_count = null` ✓（“变参由 builtin 自校”这一形 ✓，先例 `@TypeOf` ✓），AstGen 的 `@spawn` 分支**首行**校验 `params.len ∈ {3,4}` ✓ ⇒ `@spawn expects 3 or 4 arguments, found N` ✓（**第一条**错误 ✓）；
   2. **新 Zir 标记 `z_userdata_ty`** ✓ —— 与 `z_resume_arg_ty` **同族**（`un_node` ✓，Sema 侧返回 `getZTaskInfo().meta_ty` ✓）：AstGen 拿它做第 4 参的**结果位置** ✓ ⇒（a）`.{ .field = v }` **直接**成 traits 类型 ✓（**省略字段取默认值** ✓ ⇒ `.{}` ≡ 省略 ✓），（b）类型不符变成**实参自身**的强转错误 ✓ ⇒ **不需要**任何事后 `coerce` 检查 ✓；
-  3. `Zir.Inst.ZSpawn` 载荷加 `userdata: Ref` ✓（`.none` = 省略 ✓）+ `print_zir.writeZSpawn` 只在有值时打印 ✓（三参 spawn 的 dump 形状不变 ✓）；
-  4. Sema `zirZSpawn` ✓：`extra.userdata != .none` ⇒ 直接用该值 ✓；否则走原有 `structInitEmpty` 默认构造 ✓（`void` traits ⇒ `.void_value` ✓，零尺寸 ⇒ 发射期跳过 store ✓）。
+  3. `Zir.Inst.ZSpawn` 载荷加 `ctx: Ref` ✓（`.none` = 省略 ✓）+ `print_zir.writeZSpawn` 只在有值时打印 ✓（三参 spawn 的 dump 形状不变 ✓）；
+  4. Sema `zirZSpawn` ✓：`extra.ctx != .none` ⇒ 直接用该值 ✓；否则走原有 `structInitEmpty` 默认构造 ✓（`void` traits ⇒ `.void_value` ✓，零尺寸 ⇒ 发射期跳过 store ✓）。
 * **为什么不用“先 `.rl = .none` 再 `coerce`”** ✓：读代码发现**无结果类型的 `.{…}` 会落成 reified 匿名结构类型** ✓（`Sema.structInitAnon` ✓，`Type` 层无 anon→named 的强转规则 ✓）⇒ 那种方案下 `.{}`/省略字段默认值都要坏 ✗；结果位置（marker ✓）是唯一能让字面量“直接成 traits 类型”的做法 ✓，也正是本仓 `@resume` 已经在用的做法 ✓。
 * **落地踩到的一处穷尽性** ✓：新增 Zir tag 会命中 `AstGen.addEnsureResult` 里的 `switch (zir_tags[…])` ✓（结果既非 void 也非 noreturn ⇒ 与 `z_task_ty`/`z_resume_arg_ty` 同组 ✓）。
-* **钉子** ✓：正例 `tests/spawn-userdata-arg.zig` ✓（显式字面量 ✓ / 空字面量默认值 ✓ / 命名值 ✓，每条都**跨挂起**读回 ✓ + 驱动侧读同一头 ✓）；reject `rej-spawn-arity.zig` ✓ + `rej-spawn-userdata-type.zig` ✓（实测文案带**根文件名限定**：`expected type '<case>.ztask_traits', found 'comptime_int'` ✓，根文件声明的标准渲染 ✓）。
+* **钉子** ✓：正例 `tests/spawn-ctx-arg.zig` ✓（显式字面量 ✓ / 空字面量默认值 ✓ / 命名值 ✓，每条都**跨挂起**读回 ✓ + 驱动侧读同一头 ✓）；reject `rej-spawn-arity.zig` ✓ + `rej-spawn-ctx-type.zig` ✓（实测文案带**根文件名限定**：`expected type '<case>.ztask_traits', found 'comptime_int'` ✓，根文件声明的标准渲染 ✓）。
 * **水线** ✓（本机 ✓）：tests **498/498** ✓、reject **49/49 + 七关** ✓（守卫覆盖 `guards=31 covered=26 gaps=0` ✓ —— 新错误文案被钉子当场覆盖 ✓）、单测 **58/58** ✓、矩阵 **156/156** ✓、metrics **Δ0** ✓（`8072 / 14109 / 4201` ✓、align `{8,16}` ✓、max 112 ✓）；指纹 `0.15.2+ztask.e17b134d…` ✓。
 
 ### 17.12 照妖镜探针真因结项（2026-09-20 ✓）
@@ -1070,23 +1070,23 @@ B4 正是这条口径的风险面 ✓。
   两处会**同时变成真缺口** ✓，探针会立刻转红 ✓；③ 探针依赖 stage3 默认走 LLVM 后端 ✓，
   若将来默认后端改变，这 6 个 REJECT 会变 PASS ⇒ **届时需重判** ✓。
 
-### 17.37 userdata 构造钩子：`ztask_traits.init`（2026-09-25 ✓，公司机，规格由用户裁定）
+### 17.37 ctx 构造钩子：`ztask_traits.init`（2026-09-25 ✓，公司机，规格由用户裁定）
 
 * **动因**：`z_Task` 的 `Waiter` 内嵌自引用链表节点，C++ 靠成员默认初始化器写 `prev = next = this`，
   Zig 的 `.{}` 表达不了——**返回值工厂也不行**（返回时还没有地址）✓ ⇒ 只能在拿到地址之后构造 ✓。
-  旧口径的第 4 参（"直接给 userdata 值"）天然做不到这一点，本轮把它整体换成构造钩子。
+  旧口径的第 4 参（"直接给 ctx 值"）天然做不到这一点，本轮把它整体换成构造钩子。
 * **形态**：`@spawn(alloc, f, args, [init_args])` 的第 4 参**永远**只是 `init` 的位置实参元组 ✓。
   `ztask_traits` 声明 `pub fn init(self: *@This(), ...) void` ⇒ pass 在 spawn prologue 里
-  `call init(&task.userdata, args...)` ✓，**无 `init` 则不接第 4 参**、头字段走类型默认值 ✓。
+  `call init(&task.ctx, args...)` ✓，**无 `init` 则不接第 4 参**、头字段走类型默认值 ✓。
   分工照旧：Sema 做全部裁决（签名严格校验 ✓、第 4 参按参数字典序定型 ✓、解包 ✓、
   **并把 init 拉进 codegen 队列** ✓），pass 只用新通用 `appendCall` 组装 ✓（不重读签名 ✓）。
-  `Air.ZSpawn` 加 `init_fn` + `init_args_len`（trailing 实参）✓，userdata 槽语义不变（仅无 init 时有意义）✓。
-* **证据**：自引用正例 `tests/spawn-userdata-init-selfref.zig` ✓（`prev = next = &node` 隔挂起仍成立 ✓）；
-  `.{}` ≡ 省略 `tests/spawn-userdata-init-noargs.zig` ✓；运行期实参转发 + init 内 `self.* = .{ . }` 复用默认值
-  `tests/spawn-userdata-init-runtime-args.zig` ✓；无 init 默认值路径 `tests/spawn-userdata-default.zig` ✓（既有钉子，非本轮新增 ✓）。
-  七条 reject：`rej-spawn-userdata-init-{required,bad-receiver,returns-value,comptime-param,zero-sized,arity,arg-type}.zig` ✓。
+  `Air.ZSpawn` 加 `init_fn` + `init_args_len`（trailing 实参）✓，ctx 槽语义不变（仅无 init 时有意义）✓。
+* **证据**：自引用正例 `tests/spawn-ctx-init-selfref.zig` ✓（`prev = next = &node` 隔挂起仍成立 ✓）；
+  `.{}` ≡ 省略 `tests/spawn-ctx-init-noargs.zig` ✓；运行期实参转发 + init 内 `self.* = .{ . }` 复用默认值
+  `tests/spawn-ctx-init-runtime-args.zig` ✓；无 init 默认值路径 `tests/spawn-ctx-default.zig` ✓（既有钉子，非本轮新增 ✓）。
+  七条 reject：`rej-spawn-ctx-init-{required,bad-receiver,returns-value,comptime-param,zero-sized,arity,arg-type}.zig` ✓。
   水线：**三档各 504/504** ✓、单测 63/63 ✓、
-  矩阵 156/156 ✓、reject 55/55（annotation 56/56 ✓、guard 0 gap ✓）、**操作数审计 11 次审计 / 902 指令 / 6 pin / 0 分歧** ✓（新 pin = `spawn-userdata-init-runtime-args` ✓，45 指令 ✓，因为那条 call 由 pass 自己发射、套件里无别处会留意走查丢失 ✓）、十二门全 rc=0 ✓、术语 77/0 ✓。
+  矩阵 156/156 ✓、reject 55/55（annotation 56/56 ✓、guard 0 gap ✓）、**操作数审计 11 次审计 / 902 指令 / 6 pin / 0 分歧** ✓（新 pin = `spawn-ctx-init-runtime-args` ✓，45 指令 ✓，因为那条 call 由 pass 自己发射、套件里无别处会留意走查丢失 ✓）、十二门全 rc=0 ✓、术语 77/0 ✓。
 * **水线口径**：Debug / ReleaseFast / ReleaseSmall 各 504/504（`run-tests-0925-154437` / `155230` / `160223`），
   reject 55/55（`run-reject-0925-160455`）✓。
 * **诚实记录**：① 第 4 参的 **arity 与元素类型由 marker 先行定型** ✓ ⇒ 写错时先撞上游 tuple/强转诊断
@@ -1094,7 +1094,7 @@ B4 正是这条口径的风险面 ✓。
   是死代码，已删** ✓（guard 数 33→31 印证 ✓）；② `comptime` 形参会先被 `is_generic` 拦下 ✓ ⇒ 检查顺序
   调整为 comptime 在前，两条消息各打各的场景 ✓；③ 有 `init` 时**字段默认值不再自动生效** ✓ ——
   未写的字段是未初始化内存 ✓，init 内 `self.* = .{ . }` 才是复用默认值的通道 ✓
-  （`tests/spawn-userdata-init-runtime-args.zig` 实测钉住 ✓）；④ `init` 里 panic = 启动期直接终止，
+  （`tests/spawn-ctx-init-runtime-args.zig` 实测钉住 ✓）；④ `init` 里 panic = 启动期直接终止，
   **不走 cancel/drain** ✓；⑤ init 是**普通函数** ⇒ `@task()`/`@yield()` 在其中不可用 ✓；
   ⑥ 本轮**未改** `Air.Inst.Data` ✓，ZSpawn 的 extra 布局由 `air-data-lockstep` 门照看 ✓。
 
@@ -1122,16 +1122,16 @@ B4 正是这条口径的风险面 ✓。
      校验逐条：函数 / 两参 / `*@This()` / `*@Task()` / 返回 `void` / 无 `comptime` / 非泛型非变参。
      校验经 `analyzeNavRef` 顺带给钩子 body 排队（普通 fn 不发射指令，重复调用无害）。
      钩子内的挂起由现有门自动拦（钩子是普通 fn，`@yield` 即 `@yield outside z_fn`）。
-     覆盖：`tests/spawn-userdata-on-finish.zig` + 7 个 `rej-spawn-userdata-on-finish-*`。
-  3. ~~**Air 载荷**~~ **已作废（方案 C）**：不改任何指令格式；pass 从 userdata 类型按名反查钩子，
+     覆盖：`tests/spawn-ctx-on-finish.zig` + 7 个 `rej-spawn-ctx-on-finish-*`。
+  3. ~~**Air 载荷**~~ **已作废（方案 C）**：不改任何指令格式；pass 从 ctx 类型按名反查钩子，
      intern 一个 `base_addr.nav` 的 `.ptr`（函数值在 AIR 里是声明不是指令，零指令成本）。
   4. ~~**pass 发射**~~ **已落地（2026-09-26）**：`resolveTerminalHook`（按名反查，镜像
      `Sema.lookupInNamespace` 的 pub→priv 两级）+ `appendTerminalHookSlot`（有钩子发 call，
      无钩子发 `dbg_empty_stmt` 占位，两条路由一种形状）；`TerminalSeq` / `DriveDecode` 各带
-     `userdata_ty`（decode 时只读派生）。实参组装沿用 `appendCall`（通用，非钩子专用）。
+     `ctx_ty`（decode 时只读派生）。实参组装沿用 `appendCall`（通用，非钩子专用）。
      ⚠️ 落地时踩到的坑（与第 1 步的 body-list 陷阱同族）：**call 的操作数必须与 call 同进被 walk
      的臂** —— codegen 的 `resolveInst` 先查已 lowering 表，miss 才走 `air.value`（非常量即空
-     ⇒ 崩）。`userdata field_ptr` 曾悬空在臂外，`spawn-userdata-on-finish` 首个撞上（LLVM
+     ⇒ 崩）。`ctx field_ptr` 曾悬空在臂外，`spawn-ctx-on-finish` 首个撞上（LLVM
      `airCall` 内 `attempt to use null value`）。修法：slot 回填 1–2 条指令（field_ptr + call，
      或单个占位），调用方按回填长度拼臂。
   5. ~~**pass 自检**~~ **已落地（2026-09-26）**：`assertHookIsLastTouch` 查**臂内执行序**的 slot
@@ -1140,7 +1140,7 @@ B4 正是这条口径的风险面 ✓。
      （已 revert）。依据是 spec §5.1 判据（钩子之后不再触碰），非引用计数。
   6. ~~**零尺寸放开连带**~~ **已落地（2026-09-26）**：删 Sema 禁令；pass 侧 field_ptr 与 `init`
      call 改无条件发射，仅默认 store 跳零尺寸（`on_finish` 发射本就不在旁路内）；删
-     `tests-reject/rej-spawn-userdata-init-zero-sized.zig`；补 `tests/spawn-userdata-zero-size.zig`
+     `tests-reject/rej-spawn-ctx-init-zero-sized.zig`；补 `tests/spawn-ctx-zero-size.zig`
      （`@sizeOf` 自锁零尺寸，init/on_finish 各跑一次）。
   7. ~~**同链任务**~~ **已落地（2026-09-26）**：`frame_off: u32` → `alloc_align: u32`（头 24 B
      不变）+ `Task.free`（终态断言 + `rawFree`，`tests/task-free.zig` 以 GPA 零泄漏为 oracle 钉
@@ -1170,7 +1170,7 @@ B4 正是这条口径的风险面 ✓。
   ```zig
   fn Task(comptime T: type) type {
       const Result = @field(T, "Result");        // 读 traits 的完整信息
-      return struct { userdata: T, result: Result };
+      return struct { ctx: T, result: Result };
   }
   const Traits = struct {
       pub const Result = u32;

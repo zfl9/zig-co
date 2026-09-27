@@ -1,7 +1,7 @@
 // on_finish terminal hook: runs once per route into a final state, after the final tag
 // is committed, and never on `.yielded`. Covers spawn first-drive to `.done`, drive to
 // `.done` (hook observes the committed result), drive to `.canceled`, and coexistence
-// with `init` (constructor still builds userdata first).
+// with `init` (constructor still builds ctx first).
 const std = @import("std");
 
 pub const ztask_traits = struct {
@@ -31,13 +31,13 @@ var finish_calls: u32 = 0;
 var expect_cancel: bool = false;
 
 z_fn maybe_quick() u32 {
-    if (@task().userdata.start == 0) _ = @yield();
-    return @task().userdata.start + 1;
+    if (@task().ctx.start == 0) _ = @yield();
+    return @task().ctx.start + 1;
 }
 
 z_fn actor() u32 {
     _ = @yield();
-    return @task().userdata.start + 1;
+    return @task().ctx.start + 1;
 }
 
 pub fn main() !void {

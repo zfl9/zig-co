@@ -12,7 +12,7 @@ pub const ztask_traits = struct {
 
 z_fn leaf() u32 {
     _ = @yield();
-    return @task().userdata.value;
+    return @task().ctx.value;
 }
 pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};

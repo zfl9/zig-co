@@ -1,4 +1,4 @@
-// User-space reference counting over `userdata` (the spec's recommended translation of
+// User-space reference counting over `ctx` (the spec's recommended translation of
 // C++ `z_Task::ref_count = 2`; the framework builds in no refcount field because Zig has
 // no destructors). The counting surface is two user-side methods: `ref` takes a share,
 // `unref` releases one and frees at zero. `on_finish` is just the flow's `unref` -- the
@@ -44,11 +44,11 @@ var parent_ok: bool = false;
 
 z_fn owned_job() u32 {
     const t = @task();
-    // Only `&userdata` in hand: the head carries the payload inline, so the outer task
-    // pointer is recoverable exactly. This is how code holding just a userdata pointer --
+    // Only `&ctx` in hand: the head carries the payload inline, so the outer task
+    // pointer is recoverable exactly. This is how code holding just a ctx pointer --
     // e.g. a callback -- reaches the task without the framework handing it over.
     const Task = @TypeOf(t.*);
-    const recovered: *Task = @fieldParentPtr("userdata", &t.userdata);
+    const recovered: *Task = @fieldParentPtr("ctx", &t.ctx);
     parent_ok = recovered == t;
     _ = @yield();
     return 11;
@@ -64,7 +64,7 @@ z_fn detached_job() u32 {
 // drive (a real executor would own that loop together with the no-touch discipline).
 fn launch(allocator: std.mem.Allocator) !void {
     const t = try @spawn(allocator, detached_job, .{}, .{allocator});
-    t.userdata.unref(t);
+    t.ctx.unref(t);
     // The handle is never named again after this drive: the hook freed it.
     @resume(t, .{});
 }
@@ -77,12 +77,12 @@ pub fn main() !void {
     // exit (watcher-first, creator-last), before the allocator is checked below.
     {
         const t = try @spawn(gpa, owned_job, .{}, .{gpa});
-        if (t.userdata.refs != 2) return error.FlowShareMissing;
+        if (t.ctx.refs != 2) return error.FlowShareMissing;
         // A second owner appears and pairs its share with a `defer`; the creator's own
         // share is the outer `defer`.
-        defer t.userdata.unref(t);
-        t.userdata.ref();
-        defer t.userdata.unref(t);
+        defer t.ctx.unref(t);
+        t.ctx.ref();
+        defer t.ctx.unref(t);
         while (t.state == .yielded) @resume(t, .{});
         switch (t.state) {
             .done => |rv| if (rv != 11) return error.WrongResult,
@@ -92,7 +92,7 @@ pub fn main() !void {
         // The terminal hook ran before the driver observed `.done` and released exactly
         // one share (the flow's); the watcher and the creator still hold theirs, and the
         // task is still alive to say so.
-        if (t.userdata.refs != 2) return error.HookDidNotDropFlowShare;
+        if (t.ctx.refs != 2) return error.HookDidNotDropFlowShare;
     }
 
     try launch(gpa);

@@ -1,4 +1,4 @@
-// Zero-sized userdata: both hooks still run. `init` can only observe (an empty field has
+// Zero-sized ctx: both hooks still run. `init` can only observe (an empty field has
 // an address but no bytes to write); `on_finish` reads the committed terminal state like
 // any other size. Neither hook is silently skipped.
 const std = @import("std");

@@ -25,10 +25,10 @@ var seen_len: usize = 0;
 var seen_tag: u8 = 0;
 
 z_fn actor() void {
-    const userdata = &@task().userdata;
-    seen_total = userdata.total;
-    seen_len = userdata.label_len;
-    seen_tag = userdata.tag;
+    const ctx = &@task().ctx;
+    seen_total = ctx.total;
+    seen_len = ctx.label_len;
+    seen_tag = ctx.tag;
     _ = @yield();
 }
 
@@ -43,6 +43,6 @@ pub fn main() !void {
     if (seen_total != 21) return error.RuntimeArgumentNotForwarded;
     if (seen_len != @sizeOf(u64)) return error.RuntimeLengthNotForwarded;
     if (seen_tag != 0xA5) return error.UntouchedFieldNotConstructed;
-    if (root.userdata.total != 21) return error.HeadDisagreesWithActor;
+    if (root.ctx.total != 21) return error.HeadDisagreesWithActor;
     while (root.state == .yielded) @resume(root, .{});
 }

@@ -14,7 +14,7 @@ pub const ztask_traits = struct {
 z_fn read_marker() u32 {
     // Suspend first: the value must survive the frame round trip, not only the head init.
     _ = @yield();
-    return @task().userdata.marker;
+    return @task().ctx.marker;
 }
 
 pub fn main() !void {
@@ -22,7 +22,7 @@ pub fn main() !void {
     const gpa = gpa_state.allocator();
     const rt = try @spawn(gpa, read_marker, .{});
     // Written before the first actor call, so it is observable without any resume.
-    if (rt.userdata.marker != 0x5A5A5A5A) return error.UserdataNotDefault;
+    if (rt.ctx.marker != 0x5A5A5A5A) return error.UserdataNotDefault;
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state.done != 0x5A5A5A5A) return error.UserdataLostAcrossResume;
 }

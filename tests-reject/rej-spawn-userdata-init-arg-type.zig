@@ -15,7 +15,7 @@ pub const ztask_traits = struct {
 
 z_fn leaf() u32 {
     _ = @yield();
-    return @task().userdata.seed;
+    return @task().ctx.seed;
 }
 
 pub fn main() !void {

@@ -13,7 +13,7 @@
 /// Template from which the compiler synthesizes `@Task()`. All params instantiated by
 /// Sema from `ztask_traits` (default void/struct{}):
 /// * `UserData`: the `ztask_traits` body itself (empty struct when undeclared); it lands in the
-///   head's `userdata` field and user code reads it back as `@task().userdata`
+///   head's `ctx` field and user code reads it back as `@task().ctx`
 /// * `Result`: `ztask_traits.Result` (root result type; spawn target return check)
 /// * `ResumeArg`: `ztask_traits.ResumeArg` (`@yield` return / `@resume` argument)
 /// z-pass L2a: spawn allocation helper (Sema emits the call with the size and the alignment
@@ -63,17 +63,19 @@ pub fn Task(
         // to place the fields (the pass never reads an offset: it measures the head and stores the
         // frame offset inside it), and `tests/task-head-layout.zig` pins the head's size and
         // alignment as a budget.
-        /// User payload (field 0): the whole `ztask_traits` body, reachable from user code as
-        /// `@task().userdata`, and the only head field user code may write -- the five below are
+        /// Task-lifetime user context (field 0): the whole `ztask_traits` body, reachable
+        /// from user code as `@task().ctx`, and the only head field user code may write -- the five below are
         /// reserved: the pass owns them, so a store to one is a compile error, while reads stay legal
-        /// (`@task().canceling` is how an actor cooperates with cancelling). Carried inline rather
+        /// (`@task().canceling` is how an actor cooperates with cancelling). Not the per-resume
+        /// event context: that is `ResumeArg`, delivered fresh on every drive; this context lives
+        /// as long as the task itself, from spawn to free. Carried inline rather
         /// than through a pointer, so one
         /// allocation holds the head, the payload and the frame. `@spawn` initializes it at the
         /// spawn site with the body's own default field values -- the value a literal of that type
         /// with no field named would hold -- so a field that declares no default is a compile error
         /// there. A zero sized body (including an undeclared `ztask_traits`, i.e. `void`) needs no
         /// store and gets none.
-        userdata: UserData,
+        ctx: UserData,
         /// Drive entry (z-pass reserved): erased address of the root actor. `@spawn`
         /// writes it and the drive synthesis (`@resume`/`@cancel`) loads it, so the task
         /// carries its own actor identity and a driver needs no spawn chain in scope (the

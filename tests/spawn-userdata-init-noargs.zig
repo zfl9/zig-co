@@ -18,12 +18,12 @@ var seen_explicit: u32 = 0;
 var seen_omitted: u32 = 0;
 
 z_fn explicit_tuple() void {
-    seen_explicit = @task().userdata.counter;
+    seen_explicit = @task().ctx.counter;
     _ = @yield();
 }
 
 z_fn omitted_tuple() void {
-    seen_omitted = @task().userdata.counter;
+    seen_omitted = @task().ctx.counter;
     _ = @yield();
 }
 
@@ -34,7 +34,7 @@ pub fn main() !void {
     const second = try @spawn(gpa, omitted_tuple, .{});
     if (seen_explicit != 7) return error.ExplicitTupleNotConstructed;
     if (seen_omitted != 7) return error.OmittedArgumentNotConstructed;
-    if (first.userdata.counter != 7 or second.userdata.counter != 7) return error.HeadNotConstructed;
+    if (first.ctx.counter != 7 or second.ctx.counter != 7) return error.HeadNotConstructed;
     while (first.state == .yielded) @resume(first, .{});
     while (second.state == .yielded) @resume(second, .{});
 }

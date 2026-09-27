@@ -6913,14 +6913,14 @@ fn zirCall(
 const ZTaskInfo = struct {
     task_ty: Type,
     task_ptr_ty: Type,
-    /// The traits body (root `ztask_traits`), i.e. the type of `@task().userdata`. `void`
+    /// The traits body (root `ztask_traits`), i.e. the type of `@task().ctx`. `void`
     /// when the compilation root declares none.
     meta_ty: Type,
     result_ty: Type,
     resume_ty: Type,
     spawn_ret_ty: Type,
     /// `ztask_traits.init` as a function value, or `.none` when the type declares none. When
-    /// present, the head's user data field is built by calling it with `&task.userdata` plus
+    /// present, the head's user data field is built by calling it with `&task.ctx` plus
     /// the spawn site's fourth argument, rather than from the type's default field values.
     init_fn: Air.Inst.Ref,
     /// `init`'s declared parameters after the `*@This()` receiver, in declaration order.
@@ -7163,7 +7163,7 @@ fn zGetTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
     // value form, so refuse it here -- before the namespace lookups below, which assume a container
     // type and would otherwise be the first thing to trip.
     if (meta_ty.toIntern() != .void_type and meta_ty.zigTypeTag(zcu) != .@"struct") {
-        return sema.fail(block, src, "ztask_traits must be a struct, so that its default value can initialize @task().userdata", .{});
+        return sema.fail(block, src, "ztask_traits must be a struct, so that its default value can initialize @task().ctx", .{});
     }
 
     // void meta has no namespace (and semantically equals no TCB), default directly.
@@ -7244,7 +7244,7 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
     const resume_ty = task_types.resume_ty;
 
     // `init`, when the traits type declares one, is the constructor hook: the spawn site calls
-    // it with `&task.userdata` as the receiver, which is the only way to build a value that must
+    // it with `&task.ctx` as the receiver, which is the only way to build a value that must
     // point at its own address (a self-referential list node is the motivating case -- no field
     // default can express `prev = next = self`). The signature is checked here because the pass
     // assembles that call without re-reading it: a receiver that is not `*@This()` would be fed
@@ -7292,7 +7292,7 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
             if (init_fn_info.is_generic or init_fn_info.is_var_args) {
                 return sema.fail(block, src, "ztask_traits.init must be neither generic nor variadic", .{});
             }
-            // Zero-sized userdata is allowed: the receiver is still the field's own address
+            // Zero-sized ctx is allowed: the receiver is still the field's own address
             // (an empty field has an offset, just no bytes), and the call is emitted whether
             // or not there is anything to write through it.
             const init_param_buf = try sema.arena.alloc(Type, init_params.len - 1);
@@ -7425,7 +7425,7 @@ fn zCheckReservedTaskStore(sema: *Sema, block: *Block, src: LazySrcLoc, ptr: Air
     // A store through a pointer to the whole head rewrites every reserved field at once.
     const ptr_ty = sema.typeOf(ptr);
     if (ptr_ty.zigTypeTag(zcu) == .pointer and ptr_ty.childType(zcu).toIntern() == task_ty) {
-        return sema.fail(block, src, "cannot assign to the whole @Task(): only its userdata field is user writable", .{});
+        return sema.fail(block, src, "cannot assign to the whole @Task(): only its ctx field is user writable", .{});
     }
 
     // Otherwise follow the address chain the frontend built back to the type it points into. The first
@@ -7461,7 +7461,7 @@ fn zCheckReservedTaskStore(sema: *Sema, block: *Block, src: LazySrcLoc, ptr: Air
         };
         if (struct_ty.toIntern() == task_ty) {
             if (zTaskReservedFieldName(ip, task_ty, field_index)) |name| {
-                return sema.fail(block, src, "cannot assign to @Task().{s}: the head field is reserved (only userdata is user writable)", .{name});
+                return sema.fail(block, src, "cannot assign to @Task().{s}: the head field is reserved (only ctx is user writable)", .{name});
             }
             return; // user data belongs to the user
         }
@@ -8025,7 +8025,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     //
     //  - `init` declared: the fourth argument is that function's parameter tuple (AstGen pointed it
     //    at the `z_userdata_ty` marker, which names the tuple from `init`'s signature), and the
-    //    head field is built by the pass calling `init` with `&task.userdata` in front of these
+    //    head field is built by the pass calling `init` with `&task.ctx` in front of these
     //    arguments. Sema only unpacks and checks them; the receiver is the pass's to supply.
     //  - no `init`: the spawn site takes three arguments, and the field takes the traits type's
     //    own default field values -- the very value a literal of that type with no field named
@@ -8036,7 +8036,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     //
     // Either way the decision is materialized here, before the fork and the join, so what it
     // produces dominates every use.
-    var userdata_ref: Air.Inst.Ref = .none;
+    var ctx_ref: Air.Inst.Ref = .none;
     var init_args: []Air.Inst.Ref = &.{};
     if (info.init_fn != .none) {
         // Referencing the declaration is not enough to give it a definition: on a single-shot
@@ -8064,15 +8064,15 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
             }
         }
     } else if (extra.userdata != .none) {
-        const userdata_src = block.builtinCallArgSrc(inst_data.src_node, 3);
+        const ctx_src = block.builtinCallArgSrc(inst_data.src_node, 3);
         return sema.fail(
             block,
-            userdata_src,
+            ctx_src,
             "@spawn takes a fourth argument only when ztask_traits declares init",
             .{},
         );
     } else {
-        userdata_ref = if (info.meta_ty.toIntern() == .void_type) .void_value else
+        ctx_ref = if (info.meta_ty.toIntern() == .void_type) .void_value else
             try sema.structInitEmpty(block, info.meta_ty, src, src);
     }
     const spawn_eu_ref = Air.internedToRef(info.spawn_ret_ty.toIntern());
@@ -8150,7 +8150,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
         .allocator = alloc_ref,
         .call = marker,
         .alloc = sa_mem,
-        .userdata = userdata_ref,
+        .ctx = ctx_ref,
         .init_fn = info.init_fn,
         .init_args_len = @intCast(init_args.len),
     });

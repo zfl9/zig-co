@@ -85,7 +85,7 @@ fn declineMark(slot: *DeclineReason, reason: DeclineReason) void {
 /// (pinning :usize would only move conversions to u32 sites, needing heavier @intCast).
 const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 
-/// z-pass layout constants: Task = lib/std/ztask.zig Task{ userdata (initialized at the spawn
+/// z-pass layout constants: Task = lib/std/ztask.zig Task{ ctx (initialized at the spawn
 /// site with the traits type's own default value), entry, alloc_align, alloc_size, state, canceling },
 /// frame tuple = { pc, params, locals, spills, child } (param/local/spill slots always derive as
 /// 1+idx, no separate constants). The task indices are declaration indices, and TaskHead.resolve
@@ -100,7 +100,7 @@ const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 /// indices and refs are u32), so the one cast happens where that word is written (`appendFieldPtr`).
 /// The variant constants below stay u32: they are enum tag values and variant indices, compared
 /// against AIR tag payloads.
-const z_task_field_userdata: usize = 0;
+const z_task_field_ctx: usize = 0;
 const z_task_field_entry: usize = 1;
 const z_task_field_alloc_align: usize = 2;
 const z_task_field_alloc_size: usize = 3;
@@ -183,13 +183,13 @@ const TaskHead = struct {
         const zcu = pt.zcu;
         const ip = &zcu.intern_pool;
         const struct_type = zcu.typeToStruct(task_ty) orelse return null;
-        const userdata = structFieldIndexByName(struct_type, ip, "userdata") orelse return null;
+        const ctx = structFieldIndexByName(struct_type, ip, "ctx") orelse return null;
         const entry = structFieldIndexByName(struct_type, ip, "entry") orelse return null;
         const alloc_align = structFieldIndexByName(struct_type, ip, "alloc_align") orelse return null;
         const alloc_size = structFieldIndexByName(struct_type, ip, "alloc_size") orelse return null;
         const state = structFieldIndexByName(struct_type, ip, "state") orelse return null;
         const canceling = structFieldIndexByName(struct_type, ip, "canceling") orelse return null;
-        if (userdata != z_task_field_userdata) return null;
+        if (ctx != z_task_field_ctx) return null;
         if (entry != z_task_field_entry) return null;
         if (alloc_align != z_task_field_alloc_align) return null;
         if (alloc_size != z_task_field_alloc_size) return null;
@@ -585,15 +585,15 @@ const TerminalSeq = struct {
     /// Field pointer to the task's `state` union.
     state_ptr_idx: Air.Inst.Index,
     task_ref: Air.Inst.Ref,
-    /// User data type (head field 0); void when the root declares no traits. The hook is
+    /// ctx type (head field 0); void when the root declares no traits. The hook is
     /// resolved from this type, so both routes carry it rather than re-deriving it.
-    userdata_ty: Type,
+    ctx_ty: Type,
     /// The spawn first drive cannot observe `canceling` set, so it passes false and the
     /// translation collapses to a plain `.done` store; the drive route passes true.
     with_canceling: bool,
 };
 
-/// z-pass: find the terminal hook from the user data type, emitting nothing. A function
+/// z-pass: find the terminal hook from the ctx type, emitting nothing. A function
 /// value in AIR is an interned `.ptr` declaration (`base_addr.nav`), not an instruction,
 /// so resolving the hook costs zero instructions: intern the pointer, hand its ref to the
 /// emitter. Returns null when the traits type declares no hook (the emitter then plants a
@@ -601,13 +601,13 @@ const TerminalSeq = struct {
 /// declarations first, then private ones -- a hook is an ordinary member); Sema already
 /// validated the signature and queued the body, and lowering runs after analysis, so the
 /// `ensureNavValUpToDate` below only states that reliance.
-fn resolveTerminalHook(pt: Zcu.PerThread, userdata_ty: Type) Zcu.SemaError!?Air.Inst.Ref {
+fn resolveTerminalHook(pt: Zcu.PerThread, ctx_ty: Type) Zcu.SemaError!?Air.Inst.Ref {
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
     const gpa = pt.zcu.gpa;
-    if (userdata_ty.toIntern() == .void_type) return null;
-    if (userdata_ty.zigTypeTag(zcu) != .@"struct") return null;
-    const traits_ns = userdata_ty.getNamespaceIndex(zcu);
+    if (ctx_ty.toIntern() == .void_type) return null;
+    if (ctx_ty.zigTypeTag(zcu) != .@"struct") return null;
+    const traits_ns = ctx_ty.getNamespaceIndex(zcu);
     try pt.ensureNamespaceUpToDate(traits_ns);
     const adapter: Zcu.Namespace.NameAdapter = .{ .zcu = zcu };
     const str_hook = try ip.getOrPutString(gpa, pt.tid, "on_finish", .no_embedded_nulls);
@@ -642,18 +642,18 @@ fn appendTerminalHookSlot(
     writer: *LowerWriter,
     pt: Zcu.PerThread,
     hook_ref: ?Air.Inst.Ref,
-    userdata_ty: Type,
+    ctx_ty: Type,
     task_ref: Air.Inst.Ref,
     slot_out: *[2]Air.Inst.Index,
 ) Zcu.SemaError!usize {
     if (hook_ref) |callee| {
-        const userdata_ptr_idx = try writer.appendFieldPtr(
-            Air.internedToRef((try naturalPtrType(pt, userdata_ty)).toIntern()),
+        const ctx_ptr_idx = try writer.appendFieldPtr(
+            Air.internedToRef((try naturalPtrType(pt, ctx_ty)).toIntern()),
             task_ref,
-            z_task_field_userdata,
+            z_task_field_ctx,
         );
-        const hook_call_idx = try writer.appendCall(callee, &.{ userdata_ptr_idx.toRef(), task_ref });
-        slot_out.* = .{ userdata_ptr_idx, hook_call_idx };
+        const hook_call_idx = try writer.appendCall(callee, &.{ ctx_ptr_idx.toRef(), task_ref });
+        slot_out.* = .{ ctx_ptr_idx, hook_call_idx };
         return 2;
     }
     slot_out[0] = try writer.appendInstIndex(.{
@@ -744,9 +744,9 @@ fn emitTerminalSequence(
     // `.done` directly.
     // The terminal hook (when declared) runs after the final tag is committed, on every
     // final-state arm; without one a placeholder keeps the emitted shape identical.
-    const hook_ref = try resolveTerminalHook(pt, seq.userdata_ty);
+    const hook_ref = try resolveTerminalHook(pt, seq.ctx_ty);
     var hook_slot: [2]Air.Inst.Index = undefined;
-    const hook_slot_len = try appendTerminalHookSlot(writer, pt, hook_ref, seq.userdata_ty, seq.task_ref, &hook_slot);
+    const hook_slot_len = try appendTerminalHookSlot(writer, pt, hook_ref, seq.ctx_ty, seq.task_ref, &hook_slot);
     var outer_else: [6]Air.Inst.Index = undefined;
     var outer_else_len: usize = undefined;
     if (seq.with_canceling) {
@@ -2129,7 +2129,7 @@ fn Walker(comptime SemaPtr: type) type {
             => return .{ .ok = true, .found = false },
             // ty_pl + z marker (with Ref extra): z_call trailing's unique inner `.call` ref
             // (args_len counts only; user args belong to inner, no double ownership);
-            // z_spawn = ZSpawn{allocator, call, alloc, userdata}, visit all four slots.
+            // z_spawn = ZSpawn{allocator, call, alloc, ctx}, visit all four slots.
             .@"z_call" => {
                 const payload = datas[@intFromEnum(idx)].ty_pl.payload;
                 const extra_ptr = &walker.sema.air_extra.items[payload + 1];
@@ -2914,7 +2914,7 @@ const DriveDecode = struct {
     tag_ty: Type,
     result_ty: Type,
     entry_ty: Type, // Erased actor pointer (task field 3, spawn-written)
-    userdata_ty: Type, // User data type (head field 0); void when the root declares no traits.
+    ctx_ty: Type, // ctx type (head field 0); void when the root declares no traits.
     marker_loc: MarkerLoc, // Driver block nesting: marker membership (body/cond arm) +
     // position
 };
@@ -2971,7 +2971,7 @@ fn decodeDriveChain(
         .tag_ty = tag_ty,
         .result_ty = result_ty,
         .entry_ty = entry_ty,
-        .userdata_ty = task_ty.fieldType(z_task_field_userdata, zcu),
+        .ctx_ty = task_ty.fieldType(z_task_field_ctx, zcu),
         .marker_loc = marker_loc,
     };
     return true;
@@ -3215,7 +3215,7 @@ fn driveActorInner(
         .is_yielded_idx = is_yielded_idx,
         .state_ptr_idx = state_ptr_idx,
         .task_ref = task_ref,
-        .userdata_ty = decode.userdata_ty,
+        .ctx_ty = decode.ctx_ty,
         .with_canceling = true,
     });
     // Hand drive synthesis products to the caller (exp ownership transfers, never deinit).
@@ -3587,7 +3587,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     const ip = &zcu.intern_pool;
     // -- decode time (read-only, no appends; reads stay live per use so later synthesis
     // appends cannot dangle them - use_after_growth) --
-    // marker: Eu = !*@Task(); ZSpawn{allocator, zcall, alloc, userdata, init_fn,
+    // marker: Eu = !*@Task(); ZSpawn{allocator, zcall, alloc, ctx, init_fn,
     // init_args_len} + init arguments (trailing).
     const view = airViewOf(sema);
     const marker_ty = dataOf(sema, marker).ty_pl.ty.toType();
@@ -3597,10 +3597,10 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     const marker_payload = dataOf(sema, marker).ty_pl.payload;
     const zcall_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[marker_payload + 1]);
     const alloc_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[marker_payload + 2]);
-    const userdata_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[marker_payload + 3]);
+    const ctx_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[marker_payload + 3]);
     // User data construction, decided by Sema: a traits type without `init` arrives as the
     // field value to store, one with `init` arrives as the function to call plus the spawn
-    // site's arguments (its receiver, `&task.userdata`, is computed below from the head).
+    // site's arguments (its receiver, `&task.ctx`, is computed below from the head).
     const init_fn_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[marker_payload + 4]);
     const init_args_len: usize = @intCast(sema.air_extra.items[marker_payload + 5]);
     if (init_fn_ref == .none and init_args_len != 0) return spawnSkip("init_fn and init args disagree");
@@ -3868,24 +3868,24 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     // field is fully built before `@spawn` hands the task out. Zero-sized user data has an
     // address but no bytes: the field pointer and the `init` call are still emitted, while the
     // default-value store is skipped (there is nothing to write).
-    const userdata_ty = task_ty.fieldType(z_task_field_userdata, zcu);
-    const userdata_size = userdata_ty.abiSizeSema(pt) catch return spawnSkip("const userdata_size = userdata_ty.abiSizeSema(pt)");
+    const ctx_ty = task_ty.fieldType(z_task_field_ctx, zcu);
+    const ctx_size = ctx_ty.abiSizeSema(pt) catch return spawnSkip("const ctx_size = ctx_ty.abiSizeSema(pt)");
     {
-        const userdata_ptr_idx = try writer.appendFieldPtr(
-            Air.internedToRef((try naturalPtrType(pt, userdata_ty)).toIntern()),
+        const ctx_ptr_idx = try writer.appendFieldPtr(
+            Air.internedToRef((try naturalPtrType(pt, ctx_ty)).toIntern()),
             task_idx.toRef(),
-            z_task_field_userdata,
+            z_task_field_ctx,
         );
-        try task_init_insts.append(gpa, userdata_ptr_idx);
+        try task_init_insts.append(gpa, ctx_ptr_idx);
         if (init_fn_ref == .none) {
-            if (userdata_size > 0) {
-                const userdata_store_idx = try writer.appendStore(userdata_ptr_idx.toRef(), userdata_ref);
-                try task_init_insts.append(gpa, userdata_store_idx);
+            if (ctx_size > 0) {
+                const ctx_store_idx = try writer.appendStore(ctx_ptr_idx.toRef(), ctx_ref);
+                try task_init_insts.append(gpa, ctx_store_idx);
             }
         } else {
             var init_call_args: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
             defer init_call_args.deinit(gpa);
-            try init_call_args.appendSlice(gpa, &.{userdata_ptr_idx.toRef()});
+            try init_call_args.appendSlice(gpa, &.{ctx_ptr_idx.toRef()});
             try init_call_args.appendSlice(gpa, init_args_owned.items);
             const init_call_idx = try writer.appendCall(init_fn_ref, init_call_args.items);
             try task_init_insts.append(gpa, init_call_idx);
@@ -3932,8 +3932,8 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
         // stores. That call sits in this same prologue, unconditionally, so the coverage it
         // checks for the other fields is not weakened -- only the way this one field gets
         // written is no longer visible to a store-shaped check.
-        if (userdata_size > 0 and init_fn_ref == .none) {
-            head_fields[head_count] = z_task_field_userdata;
+        if (ctx_size > 0 and init_fn_ref == .none) {
+            head_fields[head_count] = z_task_field_ctx;
             head_count += 1;
         }
         for (z_task_seeded_head_fields) |field| {
@@ -3993,7 +3993,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
         .is_yielded_idx = is_yielded_idx,
         .state_ptr_idx = state_ptr_idx,
         .task_ref = task_idx.toRef(),
-        .userdata_ty = userdata_ty,
+        .ctx_ty = ctx_ty,
         .with_canceling = false,
     });
     // splice + marker eliminated in place (unused zcall -> dbg no-op; zspawn -> wrap payload

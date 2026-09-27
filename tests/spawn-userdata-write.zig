@@ -12,21 +12,21 @@ pub const ztask_traits = struct {
 
 z_fn count() u32 {
     const first = @yield();
-    @task().userdata.counter += first;
+    @task().ctx.counter += first;
     const second = @yield();
-    @task().userdata.counter += second;
-    return @task().userdata.counter;
+    @task().ctx.counter += second;
+    return @task().ctx.counter;
 }
 
 pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
     const gpa = gpa_state.allocator();
     const rt = try @spawn(gpa, count, .{});
-    if (rt.userdata.counter != 0) return error.UserdataNotDefault;
+    if (rt.ctx.counter != 0) return error.UserdataNotDefault;
     @resume(rt, 5);
     if (rt.state != .yielded) return error.NotYielded;
-    if (rt.userdata.counter != 5) return error.UserdataLostAcrossResume;
-    rt.userdata.counter = 100; // the driver's own write: same field, same head
+    if (rt.ctx.counter != 5) return error.UserdataLostAcrossResume;
+    rt.ctx.counter = 100; // the driver's own write: same field, same head
     @resume(rt, 1);
     switch (rt.state) {
         .done => |rv| {
