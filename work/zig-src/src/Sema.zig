@@ -7140,7 +7140,7 @@ fn zGetTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
     const ip = &zcu.intern_pool;
     const file_scope = block.getFileScope(zcu);
 
-    const str_meta = try ip.getOrPutString(gpa, pt.tid, "ztask_traits", .no_embedded_nulls);
+    const str_ztask_traits = try ip.getOrPutString(gpa, pt.tid, "ztask_traits", .no_embedded_nulls);
     const str_result = try ip.getOrPutString(gpa, pt.tid, "Result", .no_embedded_nulls);
     const str_resume = try ip.getOrPutString(gpa, pt.tid, "ResumeArg", .no_embedded_nulls);
     const str_ztask = try ip.getOrPutString(gpa, pt.tid, "ztask", .no_embedded_nulls);
@@ -7152,8 +7152,8 @@ fn zGetTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
     }).file;
     try pt.ensureFileAnalyzed(root_file);
     const root_ns = Type.fromInterned(zcu.fileRootType(root_file)).getNamespaceIndex(zcu);
-    const ctx_ty: Type = if (try sema.namespaceLookupVal(block, src, root_ns, str_meta)) |meta_ref|
-        try sema.analyzeAsType(block, src, meta_ref)
+    const ctx_ty: Type = if (try sema.namespaceLookupVal(block, src, root_ns, str_ztask_traits)) |traits_ref|
+        try sema.analyzeAsType(block, src, traits_ref)
     else
         .void;
 
@@ -7166,14 +7166,14 @@ fn zGetTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
         return sema.fail(block, src, "ztask_traits must be a struct, so that its default value can initialize @task().ctx", .{});
     }
 
-    // void meta has no namespace (and semantically equals no TCB), default directly.
+    // void ctx has no namespace (and semantically equals no TCB), default directly.
     const result_ty: Type, const resume_ty: Type = if (ctx_ty.toIntern() == .void_type) .{ .void, .void } else blk: {
-        const meta_ns = ctx_ty.getNamespaceIndex(zcu);
-        const result_ty: Type = if (try sema.namespaceLookupVal(block, src, meta_ns, str_result)) |r|
+        const ctx_ns = ctx_ty.getNamespaceIndex(zcu);
+        const result_ty: Type = if (try sema.namespaceLookupVal(block, src, ctx_ns, str_result)) |r|
             try sema.analyzeAsType(block, src, r)
         else
             .void;
-        const resume_ty: Type = if (try sema.namespaceLookupVal(block, src, meta_ns, str_resume)) |r|
+        const resume_ty: Type = if (try sema.namespaceLookupVal(block, src, ctx_ns, str_resume)) |r|
             try sema.analyzeAsType(block, src, r)
         else
             .void;
@@ -7252,8 +7252,8 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
     var init_fn: Air.Inst.Ref = .none;
     var init_param_tys: []const Type = &.{};
     if (ctx_ty.toIntern() != .void_type) {
-        const meta_ns = ctx_ty.getNamespaceIndex(zcu);
-        if (try sema.namespaceLookupVal(block, src, meta_ns, str_init)) |init_ref| {
+        const ctx_ns = ctx_ty.getNamespaceIndex(zcu);
+        if (try sema.namespaceLookupVal(block, src, ctx_ns, str_init)) |init_ref| {
             const init_decl_ty = sema.typeOf(init_ref);
             if (init_decl_ty.zigTypeTag(zcu) != .@"fn") {
                 return sema.fail(block, src, "ztask_traits.init must be a function", .{});
@@ -7317,8 +7317,8 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
     // must hit the published cache instead of re-running this check (that re-entry is what a
     // `dependency loop detected` failure would otherwise report).
     if (ctx_ty.toIntern() != .void_type) {
-        const meta_ns = ctx_ty.getNamespaceIndex(zcu);
-        if (try sema.namespaceLookup(block, src, meta_ns, str_on_finish)) |hook_nav| {
+        const ctx_ns = ctx_ty.getNamespaceIndex(zcu);
+        if (try sema.namespaceLookup(block, src, ctx_ns, str_on_finish)) |hook_nav| {
             // Route the declaration through the standard function-reference path: besides
             // resolving its type, this queues the hook body for codegen, which the pass relies
             // on when it emits the terminal call. A plain fn is never runtime-known, so this

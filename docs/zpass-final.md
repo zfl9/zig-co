@@ -153,7 +153,7 @@ pub const ztask_traits = struct {
   **附带消除** `frame_off ≤ u32` 约束（不再存它），`alloc_size: u32` 的长度上限仍在
 - **用户可见性**：`alloc_align` 是头保留字段（用户禁写）；`tests/spawn-align-request.zig` 改读它并现算偏移
   （该测试钉的正是帧对齐不变式，改造后继续有效）；须另立测试钉上述恒等式
-- 用户可见字段：`t.state`（switch 探测）；`t.meta`（TCB 字段）；`t.canceling` 只读可见性待定
+- 用户可见字段：`t.state`（switch 探测）；`t.ctx`（TCB 字段）；`t.canceling` 只读可见性待定
 - `entry`：actor 入口（擦除签名），仅 `@spawn` 写入、pass 侧 drive 读取，用户禁写（§2 决策；
   Sema 合成＋spawn store＋drive load＋写门，四件套已实施 ✓）
 
@@ -336,7 +336,7 @@ Frame(f) = {
      = &task.state.done payload 槽直写，零 frame 布局依赖）
 
 #### 5.5 @cancel(t, arg)
-1. `t.meta.canceling = true`（若已 true → 幂等直接返回）
+1. `t.canceling = true`（若已 true → 幂等直接返回）
 2. 同 @resume 路径（store .resuming + 经 entry 调 actor 下潜；帧地址同样由 `t.alloc_align` 派生）
 3. **取消是协作式，leaf 两种感知方式**：
    - **`@task() -> *@Task()`**（内置 fn，拿当前 task 指针）→ 检查 `task.canceling` 状态
