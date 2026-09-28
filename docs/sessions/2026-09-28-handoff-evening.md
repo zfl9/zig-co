@@ -68,6 +68,17 @@
    本轮未动。
 4. 发布五项（tag 名/产物/版本串/发布说明/上游关系）与函数末 drain 防御：继续等方案决定（本轮未碰）。
    注：旧代号 B0（= 发布口径事项）、B2（= 函数末 drain 防御）已退役，此处用实名。
+5. 代号残留清理批（用户指令：看着难受，必须清完）：源码注释与用例头注释里还剩约 30 处
+   退役代号，处理时按条改写（只改注释/头注，不动语义；改到编译器源码才需重建+抽检，
+   只改用例头注则免重建）。清单：
+   - `work/zig-src/src/z_lower.zig:6683`：`item 23` → 实名（台账 item 23 节仍在，可先留锚点或改写）
+   - `tests/erru-{aggregate,error,station,value}-cross.zig`、`nested-region-aggregate-cross.zig`：
+     `[item 24 remainder]` → 删（形状自述已足够）
+   - `tests/zcall-arm-family.zig`：`[item 22 recheck]` → 删
+   - 两泛型 IES 钉 + `rej-zfn-recursive.zig`：`item 21`/`item 20` → 台账节名
+   - `tests/cancel-{after-done,idempotent}.zig`：`[B1]` → spec 条款号（已在注中，删代号留条款）
+   - 约 17 处 `G2/G3 inbox`、`V59/V80/V81/V82`、`B3/bug#N`（`atomic-store-cross` 等）：
+     `Promoted from X` → 删，`[VNN graduated]` → 删（转正即毕业，毕业注记无保留价值）
 
 ## 6. 纪律备忘（本轮新明确的三条，沿用）
 
