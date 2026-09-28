@@ -2009,7 +2009,7 @@ fn Walker(comptime SemaPtr: type) type {
             // store tag: lhs = pointer, rhs = value). Missing them made the walker abstain
             // (ok = false), and the leaf's crossing scan treats that as a decline, so a z_fn
             // holding one atomic store kept its marker and only the codegen backstop fired
-            // (G3 z_yield family, `atomic-store-cross`).
+            // (as in the yield-family case `atomic-store-cross`).
             .atomic_store_unordered, .atomic_store_monotonic, .atomic_store_release,
             .atomic_store_seq_cst,
             .slice_elem_val, .ptr_elem_val, .shl, .shl_exact, .shl_sat, .shr, .shr_exact,
@@ -6001,7 +6001,7 @@ const Emitter = struct {
     /// the argument rests on: a shape whose station completion road bypassed it, or a suspension
     /// point that is not a station, would put a body at its end with the flag still set and need
     /// the function-end drain after all (reasoning and witnesses: docs/zpass-open-issues.md,
-    /// "B2 unreachability").
+    /// end-of-function drain defense).
     fn emitCancelGuard(self: *Emitter, marker: Air.Inst.Index, cont_label: u32) Zcu.SemaError!bool {
         const task_ty = self.task_ty orelse gateFail("cancel guard without a task type");
         const bool_ref = Air.internedToRef(.bool_type);
