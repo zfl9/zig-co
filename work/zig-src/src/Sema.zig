@@ -8823,7 +8823,9 @@ fn analyzeCall(
     const resolved_ret_ty: Type = ret_ty: {
         if (!func_ty_info.is_generic) break :ret_ty .fromInterned(func_ty_info.return_type);
 
-        const maybe_poison_bare = if (fn_zir_info.inferred_error_set) maybe_poison: {
+        // A z_fn template returns ActorRet (machine), never a user error union.
+        const unwrap_user_eu = fn_zir_info.inferred_error_set and !func_ty_info.is_z_fn;
+        const maybe_poison_bare = if (unwrap_user_eu) maybe_poison: {
             break :maybe_poison ip.errorUnionPayload(func_ty_info.return_type);
         } else func_ty_info.return_type;
 
@@ -8955,7 +8957,10 @@ fn analyzeCall(
                 }
             }
 
-            const bare_ret_ty = if (fn_zir_info.inferred_error_set) t: {
+            // A z_fn call returns ActorRet (machine): the instance below carries the
+            // machine return exactly like an explicit generic; the user payload
+            // instantiates the shadow at registration, never this bare return.
+            const bare_ret_ty = if (fn_zir_info.inferred_error_set and !func_ty_info.is_z_fn) t: {
                 break :t resolved_ret_ty.errorUnionPayload(zcu);
             } else resolved_ret_ty;
 
@@ -8965,7 +8970,9 @@ fn analyzeCall(
                 .noalias_bits = noalias_bits,
                 .bare_return_type = bare_ret_ty.toIntern(),
                 .is_noinline = func_ty_info.is_noinline,
-                .inferred_error_set = fn_zir_info.inferred_error_set,
+                // The runtime instance is always machine-typed (ActorRet, exactly
+                // like an explicit generic); inferred sets live on shadows, never here.
+                .inferred_error_set = fn_zir_info.inferred_error_set and !func_ty_info.is_z_fn,
                 .generic_owner = func_val.?.toIntern(),
                 .comptime_args = comptime_args,
             });
@@ -8977,6 +8984,36 @@ fn analyzeCall(
             // types carry the z_fn bit). Instance key only: distinct instances have
             // distinct R, so the template nav must stay empty.
             if (func_ty.isZFn(zcu)) {
+                // An inferred R wraps a shadow instance's fresh set. The runtime
+                // instance above stays ActorRet (call/body/ABI all machine); the
+                // shadow (same instantiation, user payload under inferred set) is
+                // never called or referenced and exists only to own the set through
+                // upstream's native resolution. Without it the instance EU would leak
+                // into the prologue compare (Air derives .call types from callees).
+                const inst_declared_ret = if (fn_zir_info.inferred_error_set) inst_eu: {
+                    const shadow_payload = try sema.zEvalGenericRetTy(
+                        block,
+                        &generic_block,
+                        fn_zir,
+                        fn_zir_info,
+                        fn_zir_inst,
+                        &generic_inst_map,
+                        false,
+                        func_ty_info.return_type,
+                        func_ret_ty_src,
+                    );
+                    const shadow = try ip.getFuncInstance(gpa, pt.tid, .{
+                        .param_types = runtime_param_tys.items,
+                        .noalias_bits = noalias_bits,
+                        .bare_return_type = shadow_payload.toIntern(),
+                        .is_noinline = func_ty_info.is_noinline,
+                        .inferred_error_set = true,
+                        .generic_owner = func_val.?.toIntern(),
+                        .comptime_args = comptime_args,
+                    });
+                    zcu.funcInfo(shadow).maxBranchQuota(ip, sema.branch_quota);
+                    break :inst_eu ip.indexToKey(zcu.funcInfo(shadow).ty).func_type.return_type;
+                } else func_ty_info.return_type;
                 const inst_ret_ty = try sema.zEvalGenericRetTy(
                     block,
                     &generic_block,
@@ -8985,7 +9022,7 @@ fn analyzeCall(
                     fn_zir_inst,
                     &generic_inst_map,
                     fn_zir_info.inferred_error_set,
-                    func_ty_info.return_type,
+                    inst_declared_ret,
                     func_ret_ty_src,
                 );
                 const task_info = try sema.getZTaskInfo(block, call_src);
@@ -8993,6 +9030,14 @@ fn analyzeCall(
                 defer zcu.comp.mutex.unlock();
                 try zcu.z_fn_user_ret_types.put(sema.gpa, func_instance, inst_ret_ty.toIntern());
                 try zcu.z_fn_task_types.put(sema.gpa, func_instance, task_info.task_ty.toIntern());
+                // Resolution addresses the inferred set's owner (the shadow), while
+                // call sites address the runtime instance: register R (and task)
+                // under both keys (same EU).
+                if (fn_zir_info.inferred_error_set) {
+                    const shadow_owner = ip.iesFuncIndex(ip.errorUnionSet(inst_ret_ty.toIntern()));
+                    try zcu.z_fn_user_ret_types.put(sema.gpa, shadow_owner, inst_ret_ty.toIntern());
+                    try zcu.z_fn_task_types.put(sema.gpa, shadow_owner, task_info.task_ty.toIntern());
+                }
             }
             if (zcu.comp.debugIncremental()) {
                 const nav = ip.indexToKey(func_instance).func.owner_nav;
@@ -10755,12 +10800,10 @@ fn funcCommon(
     // z-pass: z_fn declaration-time return type rewrite - FuncType return = ActorRet
     // (ABI); user return R enters the side table (decl/nav dual keys, instances fall
     // back to owner). Neither ActorRet nor the task type depends on R, so an inferred R
-    // only defers its own registration (concrete functions; generics stay rejected).
+    // only defers its own registration: concrete functions register at declaration,
+    // generic templates at instantiation (each instance owns its inferred set).
     const z_user_ret: ?Type = if (!is_z_fn) null else blk: {
         if (inferred_error_set) {
-            if (is_generic) {
-                return sema.fail(block, ret_ty_src, "z_fn with inferred error set is not supported yet", .{});
-            }
             break :blk try sema.zGetActorRetTy(block, ret_ty_src);
         }
         const actor_ret = try sema.zGetActorRetTy(block, ret_ty_src);
@@ -10804,7 +10847,9 @@ fn funcCommon(
             .rbrace_column = @as(u16, @truncate(src_locs.columns >> 16)),
         });
         const func_index = func_decl.func;
-        if (is_z_fn and !ret_poison and func_decl.error_union != .none) {
+        // Generic templates stay out of the side table: their inferred set has no
+        // body behind it and never resolves; instances register their own R at birth.
+        if (is_z_fn and !is_generic and !ret_poison and func_decl.error_union != .none) {
             const nav_ty: InternPool.Index = @enumFromInt(@intFromEnum(sema.owner.unwrap().nav_val));
             const task_info = try sema.getZTaskInfo(block, ret_ty_src);
             zcu.comp.mutex.lock();

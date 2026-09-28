@@ -61,24 +61,23 @@ has no diff) and `@frame`/`@Frame`/`@frameAddress` are still registered in `Buil
 upstream parity is not this suite's subject, and guarding a deletion the fork never made
 would re-encode the retired out-of-bounds stance.
 
-### Tentative boundaries, to attack (2 items; concrete IES done 2026-09-28):
+### Tentative boundaries, all graduated (was 2 items):
 NYI backstops, promote on implementation
 
 The 2026-09-12 rows both graduated (`rej-zfn-recursive.zig` carries a dedicated diagnostic now,
 and `rej-panic-parity.zig` became the product bug `tests-bug/panic-parity.zig`, later green as
-`tests/panic-zfn-noreturn.zig`). The section reopened for one limitation that is genuinely NYI
-rather than semantic:
-
-| Case | Rejection reason | Nature |
-|---|---|---|
-| `rej-zfn-inferred-errset-anytype-cross.zig` | z_fn with an inferred error set (`!T`), here over `anytype` | NYI pin |
-| `rej-zfn-inferred-errset-comptime-type-cross.zig` | same, over a comptime type parameter | NYI pin |
+`tests/panic-zfn-noreturn.zig`). The section later reopened for inferred error sets, now also
+graduated:
 
 Concrete (non-generic) z_fn with an inferred set graduated 2026-09-28
-(`tests/zfn-inferred-errset-fs-write.zig`): neither the ActorRet swap nor the task type depends
-on R, so only the user-return registration defers past the declaration, and the spawn Result
-agrees by coercion. What remains here is generic z_fn + `!T`, which upstream itself cannot
-resolve. Implementation record: docs/zpass-open-issues.md item 21.
+Generic z_fn with an inferred set graduated 2026-09-28 as well
+(`tests/zfn-inferred-errset-comptime-type-cross.zig`,
+`tests/zfn-inferred-errset-anytype-cross.zig`,
+`tests/zfn-inferred-errset-comptime-errpath-cross.zig`): the runtime instance stays
+machine-typed (ActorRet, like an explicit generic) while an analysis-only shadow instance
+owns the per-instance set through upstream's native resolution; R registers under both the
+runtime-instance key and the shadow key, and the spawn Result agrees by coercion.
+Implementation record: docs/zpass-open-issues.md item 21 (closed).
 
 > V83 promotion log: `fail-splititerator-ptr-cross` ->
 > tests/splititerator-ptr-cross (validate_const snapshot chains support field_call roots:

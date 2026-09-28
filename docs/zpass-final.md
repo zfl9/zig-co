@@ -47,12 +47,11 @@ z_fn name(params) T { body }
 ```
 - 语法 = 普通 fn + `z_fn` 关键字标记；**签名与普通 fn 完全一致**（无隐参）
 - **z_fn 是普通 fn 的超集**：普通代码（计算/控制流/普通 call/defer/err 处理）全支持
-- **返回类型 R 必须原型期可解析**：R 参与 ABI（`ActorRet`）与帧布局（§2 的 root frame 尾随、§5.1 的
-  spawn 分配式），声明时就要定下 ⇒ **推断错误集（`!T`）不支持（编译错）**；把错误集写出来即可
-  （`error{OutOfMemory}!u32`、`anyerror!void`）。原因：推断集要等**函数体分析完**才 resolve，而 `@spawn`
-  点在取 R 时还拿不到；若为它逼出体分析，自 spawn（z_fn 内 spawn 自己）会形成「求 R → 逼自己的体 →
-  再求 R」的死锁。实现计划与风险见台账 `docs/zpass-open-issues.md`
-中“z_fn 推断错误集（`!T`）仍未支持”一条。
+- **返回类型 R 必须在 spawn 点可解析**：R 参与 ABI（`ActorRet`）与帧布局（§2 的 root frame 尾随、§5.1 的
+  spawn 分配式）。显式错误集声明时即定；**推断错误集（`!T`）亦支持**（具体与泛型）：
+  具体函数在声明处登记，泛型函数每实例各拥其集，spawn 点按需 resolve 并按 coercion 判定
+  Result 一致；解不出的集响亮失败，不进 codegen。设计细节见台账 `docs/zpass-open-issues.md`
+  item 21（已关闭）。
 - 分类约束（z 元素间）：
   - **compositor**：含 `z_call`（无 `@yield`）
   - **leaf**：含 `@yield`（无 `z_call`）

@@ -32,19 +32,18 @@
 
 ## 1. 待办事项
 
-### item 21：z_fn 推断错误集（具体函数已支持 2026-09-28；泛型模板待办）
+### item 21：z_fn 推断错误集 —— 已关闭（泛型支持 2026-09-28）
 
-* 现状：具体（非泛型）z_fn 的 `!T` 返回已支持。守卫收窄到泛型（`Sema.zig:10762`
-  `z_fn with inferred error set is not supported yet`）；`ActorRet` 机器返回经
-  `func_return_override`（`InternPool.zig:9417`）声明，错误联合体照建照链并登记；
-  spawn 的 Result 检查按 coercion 判定（`Sema.zSpawnResultAgree:7095`：payload 一致、
-  错误集按子集、`anyerror` 置顶）；pass 在 station 解码与帧 Result 处换已 resolve 的具体集
-  （`z_lower.resolveIesUnion:6830`），未解出即响亮 decline。
-* 待办：泛型 z_fn + `!T`。只有泛型**模板自身**的集上游解不出（点名即报
-  `unable to resolve inferred error set of generic function`，上游自带同名 compile-error 用例）；
-  逐实例传递正常，故实例化路径（每实例 R、adhoc 集）需另起工作。
-* 钉子：`tests-reject/rej-zfn-inferred-errset-{anytype,comptime-type}-cross.zig`（泛型，保留）；
-  `tests/zfn-inferred-errset-fs-write.zig`（具体，已转正）。
+* 设计：运行时实例逐位同显式泛型（ActorRet 机器返回，`inferred=false`）；每实例另立
+  analysis-only 影子（同实例化、用户 payload、`inferred=true`），经上游原生路径拥有并
+  解析该实例集；side table 在运行时实例键与影子（集 owner）键下双注册同一 EU，spawn
+  Result 按 coercion 判定。强制点：`Air.typeOf(.call)` 从 callee 动态派生，实例必须是
+  机器类型（否则实例 EU 漏进 EXP-B 比较致 codegen unreachable）；双尾与入口 ABI 读
+  ActorRet，签名亦须为 ActorRet，故影子方案是唯一干净形状。
+* 回归钉：`tests/zfn-inferred-errset-comptime-type-cross.zig`（匹配实例端到端）、
+  `tests/zfn-inferred-errset-anytype-cross.zig`（anytype）、
+  `tests/zfn-inferred-errset-comptime-errpath-cross.zig`（运行时错误路径＋同实例复用）。
+  原 reject 双实例同 Result 写法按 payload-exact 语义不可满足，已删除。
 
 ### item 22：条件站族 —— 已关闭（问题随旧发射器删除而消解，无需实施）
 
