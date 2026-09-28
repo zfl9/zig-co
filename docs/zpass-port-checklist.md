@@ -64,4 +64,4 @@
 `build_options.enable_debug_extensions` ✓（审计整体由其门控 ✓）。审计本体另由
 `ZIG_CO_AUDIT_AIR_OPERANDS` 开关 ✓、默认零开销 ✓ ⇒ 不影响生产路径 ✓。
 **同时提醒 ✓**：该打印器**不保证对 pass 改写中的 AIR 可渲染** ✗（容器体会 SIGSEGV ✓）⇒ 任何
-“在 pass 内渲染 AIR”的后续代码必须先看 `docs/zpass-roadmap.md` §17.19 ✓。
+“在 pass 内渲染 AIR”的后续代码必须先查个案（git 历史与 2026-09-21 前后 sessions，走查差分审计）✓。

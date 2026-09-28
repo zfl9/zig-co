@@ -13,7 +13,7 @@
 |---|---|---|
 | 1 | `zpass-final.md` | **spec（最高）**：语言语义、ABI、帧版式、窄拒绝清单、验收线（§5.1 第 7 条 = 出厂判据） |
 | 2 | `zpass-open-issues.md` | **活台账**：任何条目的状态**以它为准** ✓（其余档只是索引与结论 ✓） |
-| 3 | `zpass-roadmap.md` | **路线图**：功能完整度现状与剩余工作；**只追加 dated 更新行** ✓，不重写历史结论 ✓ |
+| 3 | `zpass-roadmap.md` | **路线图**：功能完整度现状与剩余工作；只保留活状态，历史过程不进本文 ✓ |
 | 4 | `conventions.md` | **工作规范（强制）**：文件收纳、脚本纪律、测试与报数口径、提交纪律、Agent 执行纪律；§9 编译器源码不变式 |
 
 ## 活文档（`docs/` 根）
@@ -21,8 +21,8 @@
 | 文档 | 内容 |
 |---|---|
 | `zpass-final.md` ★ | **spec**：z 语言定义（`z_fn`/`@yield`/`z_call`/`@spawn`/`@resume`/`@cancel`/`@Task`/`@task`）、`ztask_traits` 声明钩子、帧与 ABI、错误面、验收口径 |
-| `zpass-open-issues.md` ★ | **活台账**：水位、待办排期、item 条目史、G/D 系列分拣、复现命令 |
-| `zpass-roadmap.md` ★ | **路线图**：A/B/C 剩余清单、成本账与 ROI、dated 更新（§17 = 离出厂对账 ✓） |
+| `zpass-open-issues.md` ★ | **活台账**：待办事项、现行契约、复现命令（历史过程不进本文） |
+| `zpass-roadmap.md` ★ | **路线图**：现状与剩余工作索引（状态以台账为准） |
 | `conventions.md` ★ | 工作规范：一次 bash 只做一种任务、kw-filter 口径、模式频率（日常 Debug / 里程碑 Release*）、合成 AIR 硬规则、ZIR 锁步、Agent 执行纪律 |
 | `zpass-policy.md` | 拒因政策（`false`/`.rejected`/`todo`/`assert*`/`gateFail` 何时用）＋ fail-fast 原语＋构建模式＋**诊断行保留政策** |
 | `zpass-glossary.md` | 术语表（域/结构/帧值流/R 系词汇）；锚点由 `work/tools/check-glossary-anchors.py` 守护 ✓（挂在 `run-reject.sh` ✓） |

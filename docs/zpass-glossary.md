@@ -117,25 +117,12 @@
 | ResultType | Result | 任务结果声明（`ztask_traits`，2026-09-19 更名） |
 | resume_mat | ZYieldMat / mat | 物化表 |
 
-## 历史代号解码（只此一处；2026-09-17 起不再新造）
+## 历史代号（已退役，2026-09-28 起不再解码）
 
-这些字母＋序号不携带技术信息，只有在追述旧讨论时才需要；因此集中列在此处。
-**新写内容一律用实名**（见 `conventions.md` §8），不得新增代号，也不得在别处再开一份解码表。
+`item N` / `D1`–`D9` / `G1`–`G6` / `B1`–`B9` / `C1`–`C3` / `L1`–`L2d` / `S0`–`S3` /
+`P0`–`P4` / `R1`–`R7` / `FIND-NN` 等字母＋序号已随台账瘦身退役，不再是活文档的导航。
+读旧 sessions/discussions 遇到时按上下文理解；新写内容一律用实名，不得新造（见 `conventions.md` §8）。
+原解码表见 git 历史（本文件 2026-09-28 前版本）。
 
-| 家族 | 含义 | 当前仍被引用的实例 |
-|---|---|---|
-| `item N` | 旧问题台账（`zpass-open-issues.md`）的编号条目 | `item 17` = cancel 回卷跳过用户 defer（用例 `tests-bug/cancel-defer-unwind`）；`item 18` = 只加两个惰性 ZIR tag 即命名空间扫描崩溃（现场：`wip-drain-*` 分支）；`item 22` = 条件站非 void 子结果；`item 23` = `@shuffle`/`@splat` 跨挂起；`item 24` = 非标量值跨挂起（2026-09-18 已闭合） |
-| `G1`–`G6` | `tests-bug/README.md` 的失败分组 | `G1` 一体一原语；`G3` marker NYI；`G5` AstGen must-contain 门；`G6` runfail |
-| `D1`–`D9` | 待裁定设计决策表（`zpass-open-issues.md`） | `D1` 一体一原语禁令（维持）；`D2` z_fn 内 `@spawn`；`D3` cancel 回卷跳过用户 defer；`D4` 非标量值跨挂起（已闭合）；`D5` `zfn-erru-cancel` 断言处置；`D6` 条件站非 void 子结果；`D7` `@shuffle`/`@splat` 跨挂起；`D8` 用户 store `.entry` 拦截；`D9` 降层错误与形状组合爆炸。⚠️ **与下一条撞车**：`discussions/2026-09-14-zlower-architecture-review.md` 里另有一族同字母的诊断项（降层错误的成因 ✗） |
-| `D1`–`D6`（诊断族 ✗） | `discussions/2026-09-14-zlower-architecture-review.md` 的**降层错误成因诊断项** —— 与上一行**完全无关** ✗ | `D1` 降层错误（在结构化 AIR 层做 CFG 级协程劈分）；`D2` 三套发射器并行；`D3` 判定与改写同体；`D4` 无中间表示；`D5` 无 verifier；`D6` 无质量度量 |
-| `T1`–`T7` | 专题／任务行（同一台账） | `T4` 条件站与环内站系列；`T6` 混用迁移后的形状队列 |
-| `L1` / `L2a`–`L2d` | 统一发射器推进切片 | `L1` 形状；`L2` 跨挂起 spill 与路由；`L2d` 拆旧路径 |
-| `S0` / `S0′` / `S1`–`S3` | 帧布局收敛与行／列式发射器切片 | `S0` 帧布局构造器收敛；`S0′` 构造点合一 |
-| `P0`–`P4` | 阶段／优先级编号 | `P0` 架构债（降层错误） |
-| `B1`–`B3`、`C1`/`C2`、`D-1a`–`D-1c` | 早期审计／改造批次 | — |
-| `R1`–`R7` | ⚠️ **两义**：曾为审计脚本的规则编号（2026-09-23 起改描述名，见 `audit-borrows.py` 头）；`wip-drain-bisect` 上的二分轮次（历史） | 本身即为“应当避免”的坏例 |
-| `FIND-NN` / `Q-NN` / `O-N` | `review-report.md` 里的 review 发现／待审项／观察项 | 例：`FIND-12` 删除债（已由退役提交 `2db36e6d` 基本党现 ✓）；`FIND-13` 全部帧化偏离第 4 章；`Q-04` comp-legacy 取址保护链审计 |
-| `slice ①`–`④` | 施工图（`discussions/2026-09-14-unified-frame-and-lowering.md`）的切片序号 | — |
-
-**不算代号、无需改**：活文档的章节号（如 `docs/zpass-final.md` §1.1、本表上方各节）是导航；
+**不算代号、无需改**：活文档的章节号（如 `docs/zpass-final.md` §1.1、本文件上方各节）是导航；
 用例文件名、脚本名、函数名、分支名里的描述性单词也都是实名。
