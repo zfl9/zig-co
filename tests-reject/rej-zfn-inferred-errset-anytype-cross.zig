@@ -2,10 +2,12 @@
 // A generic z_fn with `anytype` and an inferred error set: the rejected part is the inferred
 // error set (`!@TypeOf(x)`), not the anytype instantiation -- the same program with an explicit
 // error set is expressible (the explicit spelling of this family is green in tests/).
-// Why it is rejected: generic functions cannot resolve an inferred error set at all (upstream
-// limitation, "unable to resolve inferred error set of generic function"), so the concrete-only
-// support (docs/zpass-open-issues.md item 21) stops here. The workaround is to spell the error
-// set out. Tentative NYI pin, not a by-design guard.
+// Why it is rejected: this phase supports concrete z_fn only. Upstream can never materialize
+// a generic TEMPLATE's own set ("unable to resolve inferred error set of generic function" --
+// verified 2026-09-28: naming the template set via @typeInfo and merging forces it), while
+// per-instance try-propagation works fine, so the generic-instantiation path (per-instance R,
+// adhoc sets) needs its own work (docs/zpass-open-issues.md item 21). The workaround is to
+// spell the error set out. Tentative NYI pin, not a by-design guard.
 const std = @import("std");
 pub const ztask_traits = struct {
     // Unit-scoped meta admits one root type (r1's shape here); the []u8 instantiation

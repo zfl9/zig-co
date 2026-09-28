@@ -1344,7 +1344,7 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
 | D1 | **一体一原语**（z_fn cannot mix z_call and @yield） | **0（已结）** | **(a) 维持禁令 —— 用户 2026-09-14 已裁定择此**：62 例（继承自旧 spec 的资产）改测试、按等价改写避混用；已实施：32 例转正、30 例转形状队列、残留混用体 0。(b) 取消禁令 + comp plant 承载 `@yield`；(c) 局部放宽。摸底实测：80 个混用体**全部**只含 `z_call` + void `@yield`（0 捕获值、0 其它原语）⇒ B′ 曾可行，但用户取清晰性与兼容旧资产的路线 | **`docs/discussions/2026-09-14-d1-mixing-route.md`**（§7 原始理由复核 + §8 处置口径）+ **`docs/sessions/2026-09-14-d1-mix-migration.md`**（落地记录）| **已结** |
 | D2 | **z_fn 内 @spawn**（drive 层 spawn-in-zfn） | G5 **2（已结 ✅）** | **已解决 ✓**：**actor 路**已认领含 `@spawn`/`@resume`/`@cancel` 的 z_fn 体 ✓（`zLowerFnBody` 第三条 `if` ✓；两例 `nested-spawn-two-level` ✓ 与 `zfn-loop-spawn-pool` ✓ 已转正 ✓）。**关键**：分类门**不因 `@spawn` 放宽** ✗ —— spec 定义 `z_fn` = 含 `@yield` 或 `z_call` ✓（`docs/zpass-final.md:57-59` ✓），而 `@spawn`/`@resume`/`@cancel` 是“任意位置”的普通原语 ✓（`:68-70` ✓） | §1 G5 + item 25 结案补充 + §0 的 2026-09-17 夜更正 ✓ | **已结** |
 | D3 | **cancel 回卷跳过用户 defer**（item 17） | ✅ **已结** ✓（cancel-drain 于 `bf41fef1` 落地 ✓ ⇒ G6 毕业 ✓） | (a) Sema 侧标记 defer 体；(b) pass 侧 drain 机制；(c) 文档化为限制。两者都需先解 item 18（命名空间扫描崩溃），旧实现曾存 `wip-drain-crash` / `wip-drain-bisect` | item 17 / item 18 原文 | **现场分支已于 2026-09-18 删除** ✓（SHA 存档：`c7286f3a` ✓ / `b1a82582` ✓；结论见本台账 item 18 段 ✓ ⇒ 不丢线索 ✓） |
-| D4 | **非标量值跨挂起**（item 24） | G3 z_yield **3** | 实现 = `leafNarrowGate` 放宽 + edge 分类器 + spill 三处协同 | item 24 + G3 z_yield 分类表 | 已裁 NYI；仅缺排期（bug 清完后专题） |
+| D4 | **非标量值跨挂起**（item 24） | G3 z_yield **3** | 实现 = `leafNarrowGate` 放宽 + edge 分类器 + spill 三处协同 | item 24 + G3 z_yield 分类表 | **已闭合（2026-09-18，见 item 24 ③）** |
 | D5 | **`zfn-erru-cancel` 断言处置** | G3 z_yield **1**（runfail） | (a) 断言改指 `.canceled`（与运行时终态 / spec 5.5 一致，同 `cancel-basic` 前例）；(b) 改运行时使 `.done` 可读（与 5.5 互斥终态冲突） | item 25 + `tests-bug/README.md` G3 | **已裁（2026-09-13）：(a)**；实测该断言在 Debug 读未定义值（0xAA）判 FAIL、ReleaseFast 假通过 ⇒ 本就是 UB 依赖的假断言 ✗；规格依据 `zpass-final.md` L92/L198/L219（.canceled 与 .done 互斥）；用例已转正 |
 | D6 | **item 22（条件站非 void 子结果）**（原同项的 `zcall-in-if-return` **已转正** ✓ 2026-09-13 夜，机制见施工图 §5.5b ✓） | G3 z_call **12** | 已裁“方案 C：先记账”；重启需“臂形状认 straight 槽”四子项 | item 22 全文 | 保持 booked |
 | D7 | **item 23（`@shuffle`/`@splat` 跨挂起）** | **1** | walker 分支与下行修复必须同时落地（单独放行已实测为静默错码） | item 23 | 保持 booked |
@@ -1675,7 +1675,7 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
      方案 = lazy + 只读记忆：守卫收窄到泛型；声明期登记未 resolve 的 EU（复用
      `zEvalGenericRetTy` 的构造模式）；pass 在 6911 处只读 `resolvedErrorSetUnordered`，
      为空则响亮 decline（`ies-unresolved`），不调 `ensureFuncBodyUpToDate`（Sema 期不逼体、
-     pass 期不要 Sema ⇒ 无新死锁面）。一期只做具体函数，泛型继续拒（上游亦不支持）。
+     pass 期不要 Sema ⇒ 无新死锁面）。一期只做具体函数；泛型模板自身的集上游解不出，实例路径另议。
      用户裁定（2026-09-28）：**实施**。
      **实施落点（2026-09-28 ✓）：具体函数 `!T` 已支持，转正一例、两钉保留。**改动四处：
      ① `InternPool.getFuncDeclIes` 加 `func_return_override` 键（ActorRet 机器返回，EU 照建照链，
@@ -1685,7 +1685,9 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
      `.func` 键哈希/eql 无条件 `errorUnionPayload(func return)`，ActorRet 直接 panic，现只 strip 真 EU
      （InternPool.zig 两处）。另 spawn 的 Result 检查由全等放宽到 coercion（payload 一致、错误集按子集、
      anyerror 置顶；非 EU 形状保持全等，`rej-spawn-restype-mismatch` 原钉不动）——否则推断集无写法可毕业。
-     验证：`tests/zfn-inferred-errset-fs-write.zig` 转正 ✓；两泛型钉保留（上游亦解不出泛型 IES）；
+     验证：`tests/zfn-inferred-errset-fs-write.zig` 转正 ✓；两泛型钉保留（上游解不出泛型模板自身的
+     IES：`@typeInfo` 点名模板集再 `||` 合并必报 `unable to resolve ... of generic function`，上游
+     自带同名 compile-error 用例为证；而逐实例 try 传递正常，故泛型实例化路径需另起工作）；
      正向 **513/513** ✓、reject **60/60** ✓、unit **63/63** ✓、tests-bug 为空。
 
 22. **条件站族（`arm_sites` 的单臂/非 void/臂内后置码变体）——方案 A 已裁定（用户 2026-09-13），待实现**：
@@ -1818,7 +1820,7 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
      验收：`vector-shuffle-splat` 转 PASS（kw）+ 全量三套件；并要求至少三个变体探针同绿（splat 单独、shuffle
      双操作数、结果直接作尾值 vs 存槽后再读），防止“恰好正确”。
 
-24. **非标量值跨挂起：叶子窄门只准入标量（NYI，核心目标的一部分；2026-09-13 定性）**：
+24. **非标量值跨挂起（2026-09-18 已闭合 ✓；原 2026-09-13 定性：叶子窄门只准入标量）**：
      `leafNarrowGate`（`z_lower.zig:947` 一带）的跨挂起点值规则 = 跳过 noreturn/零宽后**只准入标量**
      （`int/float/comptime/bool/enum/error_set/pointer`），其余 `zigTypeTag` 一律 `return true`（拒），
      于是 optional/union/向量/结构体值只要跨过挂起点，整个叶子就退化成 marker 泄漏。

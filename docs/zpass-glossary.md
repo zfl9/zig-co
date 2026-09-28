@@ -124,9 +124,9 @@
 
 | 家族 | 含义 | 当前仍被引用的实例 |
 |---|---|---|
-| `item N` | 旧问题台账（`zpass-open-issues.md`）的编号条目 | `item 17` = cancel 回卷跳过用户 defer（用例 `tests-bug/cancel-defer-unwind`）；`item 18` = 只加两个惰性 ZIR tag 即命名空间扫描崩溃（现场：`wip-drain-*` 分支）；`item 22` = 条件站非 void 子结果；`item 23` = `@shuffle`/`@splat` 跨挂起；`item 24` = 非标量值跨挂起 |
+| `item N` | 旧问题台账（`zpass-open-issues.md`）的编号条目 | `item 17` = cancel 回卷跳过用户 defer（用例 `tests-bug/cancel-defer-unwind`）；`item 18` = 只加两个惰性 ZIR tag 即命名空间扫描崩溃（现场：`wip-drain-*` 分支）；`item 22` = 条件站非 void 子结果；`item 23` = `@shuffle`/`@splat` 跨挂起；`item 24` = 非标量值跨挂起（2026-09-18 已闭合） |
 | `G1`–`G6` | `tests-bug/README.md` 的失败分组 | `G1` 一体一原语；`G3` marker NYI；`G5` AstGen must-contain 门；`G6` runfail |
-| `D1`–`D9` | 待裁定设计决策表（`zpass-open-issues.md`） | `D1` 一体一原语禁令（维持）；`D2` z_fn 内 `@spawn`；`D3` cancel 回卷跳过用户 defer；`D4` 非标量值跨挂起；`D5` `zfn-erru-cancel` 断言处置；`D6` 条件站非 void 子结果；`D7` `@shuffle`/`@splat` 跨挂起；`D8` 用户 store `.entry` 拦截；`D9` 降层错误与形状组合爆炸。⚠️ **与下一条撞车**：`discussions/2026-09-14-zlower-architecture-review.md` 里另有一族同字母的诊断项（降层错误的成因 ✗） |
+| `D1`–`D9` | 待裁定设计决策表（`zpass-open-issues.md`） | `D1` 一体一原语禁令（维持）；`D2` z_fn 内 `@spawn`；`D3` cancel 回卷跳过用户 defer；`D4` 非标量值跨挂起（已闭合）；`D5` `zfn-erru-cancel` 断言处置；`D6` 条件站非 void 子结果；`D7` `@shuffle`/`@splat` 跨挂起；`D8` 用户 store `.entry` 拦截；`D9` 降层错误与形状组合爆炸。⚠️ **与下一条撞车**：`discussions/2026-09-14-zlower-architecture-review.md` 里另有一族同字母的诊断项（降层错误的成因 ✗） |
 | `D1`–`D6`（诊断族 ✗） | `discussions/2026-09-14-zlower-architecture-review.md` 的**降层错误成因诊断项** —— 与上一行**完全无关** ✗ | `D1` 降层错误（在结构化 AIR 层做 CFG 级协程劈分）；`D2` 三套发射器并行；`D3` 判定与改写同体；`D4` 无中间表示；`D5` 无 verifier；`D6` 无质量度量 |
 | `T1`–`T7` | 专题／任务行（同一台账） | `T4` 条件站与环内站系列；`T6` 混用迁移后的形状队列 |
 | `L1` / `L2a`–`L2d` | 统一发射器推进切片 | `L1` 形状；`L2` 跨挂起 spill 与路由；`L2d` 拆旧路径 |

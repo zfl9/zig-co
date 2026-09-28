@@ -1,9 +1,9 @@
 // error: z_fn with inferred error set is not supported yet
 // A generic z_fn over a comptime type parameter with an inferred error set: rejected for the
 // inferred error set (`!T`), not for the comptime type -- spelling the error set out makes the
-// same program expressible. Generic functions cannot resolve an inferred set at all (upstream
-// limitation), so the concrete-only support stops here; see docs/zpass-open-issues.md item 21.
-// Tentative NYI pin, not a by-design guard.
+// same program expressible. Only the generic TEMPLATE's own set is unresolvable upstream;
+// per-instance propagation works, so generic z_fn + !T needs instantiation-path work;
+// see docs/zpass-open-issues.md item 21. Tentative NYI pin, not a by-design guard.
 const std = @import("std");
 pub const ztask_traits = struct {
     // Unit-scoped meta admits one root type (r1's !u32 shape here); the i32
