@@ -2,11 +2,10 @@
 // A generic z_fn with `anytype` and an inferred error set: the rejected part is the inferred
 // error set (`!@TypeOf(x)`), not the anytype instantiation -- the same program with an explicit
 // error set is expressible (the explicit spelling of this family is green in tests/).
-// Why it is rejected: the actor ABI swap needs the user's bare return type plus the `@Task(R)`
-// type at declaration time, while an inferred error set only resolves once the z_fn body has
-// been analyzed, so the caller's `@spawn` would have to await that resolution. That work is
-// booked in docs/zpass-open-issues.md item 21; the workaround is to spell the error set out.
-// Tentative NYI pin (promote on implementation), not a by-design guard.
+// Why it is rejected: generic functions cannot resolve an inferred error set at all (upstream
+// limitation, "unable to resolve inferred error set of generic function"), so the concrete-only
+// support (docs/zpass-open-issues.md item 21) stops here. The workaround is to spell the error
+// set out. Tentative NYI pin, not a by-design guard.
 const std = @import("std");
 pub const ztask_traits = struct {
     // Unit-scoped meta admits one root type (r1's shape here); the []u8 instantiation

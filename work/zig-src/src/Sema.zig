@@ -7086,6 +7086,57 @@ pub fn zUserRetTyOfInnerCall(
     return sema.zUserRetTyOfCallee(block, src, func_ref);
 }
 
+/// z-pass: `@spawn` Result agreement between the marker's user R and the traits Result.
+/// An inferred callee set resolves demand-driven here (upstream ensure flow; a self spawn
+/// fails loudly inside). Agreement is coercion, not identity: payloads must match exactly
+/// and error sets agree by subset with `anyerror` on top (an inferred set has no writable
+/// spelling, so identity would make it unusable). Null = disagree, caller reports.
+/// Non-error-union shapes keep the old strict identity through the same path.
+fn zSpawnResultAgree(
+    sema: *Sema,
+    block: *Block,
+    src: LazySrcLoc,
+    marker_r_ty: Type,
+    result_ty: Type,
+) CompileError!?Type {
+    const pt = sema.pt;
+    const zcu = pt.zcu;
+    const ip = &zcu.intern_pool;
+    var marker_r = marker_r_ty;
+    if (marker_r.zigTypeTag(zcu) == .error_union) {
+        const set_idx = ip.errorUnionSet(marker_r.toIntern());
+        if (ip.indexToKey(set_idx) == .inferred_error_set_type) {
+            const resolved = try sema.resolveInferredErrorSet(block, src, set_idx);
+            marker_r = try pt.errorUnionType(
+                Type.fromInterned(resolved),
+                Type.fromInterned(ip.errorUnionPayload(marker_r.toIntern())),
+            );
+        }
+    }
+    if (marker_r.toIntern() == result_ty.toIntern()) return marker_r;
+    if (marker_r.zigTypeTag(zcu) != .error_union or result_ty.zigTypeTag(zcu) != .error_union)
+        return null;
+    if (ip.errorUnionPayload(marker_r.toIntern()) != ip.errorUnionPayload(result_ty.toIntern()))
+        return null;
+    const marker_set = ip.errorUnionSet(marker_r.toIntern());
+    const result_set = ip.errorUnionSet(result_ty.toIntern());
+    if (marker_set == result_set) return marker_r;
+    if (result_set == .anyerror_type) return marker_r;
+    if (marker_set == .anyerror_type) return null;
+    const marker_names = switch (ip.indexToKey(marker_set)) {
+        .error_set_type => |t| t.names,
+        else => return null,
+    };
+    const result_names = switch (ip.indexToKey(result_set)) {
+        .error_set_type => |t| t,
+        else => return null,
+    };
+    for (marker_names.get(ip)) |name| {
+        if (result_names.nameIndex(ip, name) == null) return null;
+    }
+    return marker_r;
+}
+
 /// z-pass: look up a z_fn user return R. Key order: func (instance/decl) -> owner_nav
 /// (generic owner). All miss -> compile error (should never happen: z_fn declarations
 /// always pass funcCommon registration).
@@ -8130,7 +8181,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
             .payload = zcall_payload,
         } },
     });
-    if (sema.typeOf(marker).toIntern() != info.result_ty.toIntern()) {
+    if (try sema.zSpawnResultAgree(&ok_sub, func_src, sema.typeOf(marker), info.result_ty) == null) {
         return sema.fail(&ok_sub, func_src, "@spawn target must return Result '{f}', found '{f}'", .{
             info.result_ty.fmt(pt), sema.typeOf(marker).fmt(pt),
         });
@@ -10703,12 +10754,14 @@ fn funcCommon(
 
     // z-pass: z_fn declaration-time return type rewrite - FuncType return = ActorRet
     // (ABI); user return R enters the side table (decl/nav dual keys, instances fall
-    // back to owner). IES/error-union R cannot swap ActorRet in directly (IES
-    // resolution / union semantics are Sema core), unsupported for now (explicit error,
-    // no half-baked states).
+    // back to owner). Neither ActorRet nor the task type depends on R, so an inferred R
+    // only defers its own registration (concrete functions; generics stay rejected).
     const z_user_ret: ?Type = if (!is_z_fn) null else blk: {
         if (inferred_error_set) {
-            return sema.fail(block, ret_ty_src, "z_fn with inferred error set is not supported yet", .{});
+            if (is_generic) {
+                return sema.fail(block, ret_ty_src, "z_fn with inferred error set is not supported yet", .{});
+            }
+            break :blk try sema.zGetActorRetTy(block, ret_ty_src);
         }
         const actor_ret = try sema.zGetActorRetTy(block, ret_ty_src);
         const ret_idx = bare_return_type.toIntern();
@@ -10728,7 +10781,7 @@ fn funcCommon(
         assert(has_body);
         if (!ret_poison)
             try sema.validateErrorUnionPayloadType(block, bare_return_type, ret_ty_src);
-        const func_index = try ip.getFuncDeclIes(gpa, pt.tid, .{
+        const func_decl = try ip.getFuncDeclIes(gpa, pt.tid, .{
             .owner_nav = sema.owner.unwrap().nav_val,
 
             .param_types = param_types,
@@ -10740,6 +10793,9 @@ fn funcCommon(
             .is_generic = is_generic,
             .is_noinline = is_noinline,
             .is_z_fn = is_z_fn,
+            // z-pass: a concrete z_fn declares the ActorRet machine return; its error
+            // union still comes back for the user-return side table (see below).
+            .func_return_override = if (is_z_fn) (z_user_ret orelse bare_return_type).toIntern() else .none,
 
             .zir_body_inst = try block.trackZir(func_inst),
             .lbrace_line = src_locs.lbrace_line,
@@ -10747,6 +10803,17 @@ fn funcCommon(
             .lbrace_column = @as(u16, @truncate(src_locs.columns)),
             .rbrace_column = @as(u16, @truncate(src_locs.columns >> 16)),
         });
+        const func_index = func_decl.func;
+        if (is_z_fn and !ret_poison and func_decl.error_union != .none) {
+            const nav_ty: InternPool.Index = @enumFromInt(@intFromEnum(sema.owner.unwrap().nav_val));
+            const task_info = try sema.getZTaskInfo(block, ret_ty_src);
+            zcu.comp.mutex.lock();
+            defer zcu.comp.mutex.unlock();
+            try zcu.z_fn_user_ret_types.put(sema.gpa, func_index, func_decl.error_union);
+            try zcu.z_fn_user_ret_types.put(sema.gpa, nav_ty, func_decl.error_union);
+            try zcu.z_fn_task_types.put(sema.gpa, func_index, task_info.task_ty.toIntern());
+            try zcu.z_fn_task_types.put(sema.gpa, nav_ty, task_info.task_ty.toIntern());
+        }
         return finishFunc(
             sema,
             block,
@@ -36431,9 +36498,19 @@ fn resolveInferredErrorSet(
     // if ies declared by a inline function with generic return type, the return_type should be generic_poison,
     // because inline function does not create a new declaration, and the ies has been filled with analyzeCall,
     // so here we can simply skip this case.
+    // z-pass: an IES z_fn declares ActorRet (machine ABI) as its function return, so the
+    // union link below would read the wrong union field. Recover the callee's union from
+    // its registered user return; every other shape keeps the identical comparison.
+    const ies_carrier: InternPool.Index = if (!ies_func_info.is_z_fn) ies_func_info.return_type else blk: {
+        zcu.comp.mutex.lock();
+        defer zcu.comp.mutex.unlock();
+        break :blk zcu.z_fn_user_ret_types.get(func_index) orelse
+            zcu.z_fn_user_ret_types.get(@enumFromInt(@intFromEnum(func.owner_nav))) orelse
+            return sema.fail(block, src, "z_fn callee user return type not resolved yet", .{});
+    };
     if (ies_func_info.return_type == .generic_poison_type) {
         assert(ies_func_info.cc == .@"inline");
-    } else if (ip.errorUnionSet(ies_func_info.return_type) == ies_index) {
+    } else if (ip.errorUnionSet(ies_carrier) == ies_index) {
         if (ies_func_info.is_generic) {
             return sema.failWithOwnedErrorMsg(block, msg: {
                 const msg = try sema.errMsg(src, "unable to resolve inferred error set of generic function", .{});

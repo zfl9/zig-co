@@ -61,7 +61,8 @@ has no diff) and `@frame`/`@Frame`/`@frameAddress` are still registered in `Buil
 upstream parity is not this suite's subject, and guarding a deletion the fork never made
 would re-encode the retired out-of-bounds stance.
 
-### Tentative boundaries, to attack (3 items, reopened 2026-09-13): NYI backstops, promote on implementation
+### Tentative boundaries, to attack (2 items; concrete IES done 2026-09-28):
+NYI backstops, promote on implementation
 
 The 2026-09-12 rows both graduated (`rej-zfn-recursive.zig` carries a dedicated diagnostic now,
 and `rej-panic-parity.zig` became the product bug `tests-bug/panic-parity.zig`, later green as
@@ -72,14 +73,12 @@ rather than semantic:
 |---|---|---|
 | `rej-zfn-inferred-errset-anytype-cross.zig` | z_fn with an inferred error set (`!T`), here over `anytype` | NYI pin |
 | `rej-zfn-inferred-errset-comptime-type-cross.zig` | same, over a comptime type parameter | NYI pin |
-| `rej-zfn-inferred-errset-fs-write.zig` | same, via the natural `!void` spelling of fs errors | NYI pin |
 
-Why an inferred error set is harder than it looks: the actor ABI swap needs the user's bare
-return type *and* the `@Task(R)` type at declaration time, while an inferred error set only
-resolves once the z_fn body has been analyzed -- the caller's `@spawn` would have to await that
-resolution (and a self-spawn would have to not deadlock). Spell the error set out and the same
-programs are accepted: `tests/zfn-fs-write.zig` runs real file I/O inside a z_fn with
-`anyerror!void`. Implementation sketch and rationale: docs/zpass-open-issues.md item 21.
+Concrete (non-generic) z_fn with an inferred set graduated 2026-09-28
+(`tests/zfn-inferred-errset-fs-write.zig`): neither the ActorRet swap nor the task type depends
+on R, so only the user-return registration defers past the declaration, and the spawn Result
+agrees by coercion. What remains here is generic z_fn + `!T`, which upstream itself cannot
+resolve. Implementation record: docs/zpass-open-issues.md item 21.
 
 > V83 promotion log: `fail-splititerator-ptr-cross` ->
 > tests/splititerator-ptr-cross (validate_const snapshot chains support field_call roots:

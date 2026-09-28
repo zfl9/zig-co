@@ -1717,7 +1717,7 @@ fn decodeStationSite(
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     if (tags[@intFromEnum(marker)] != .@"z_call") return null;
-    const child_r_ty: Type = datas[@intFromEnum(marker)].ty_pl.ty.toType();
+    var child_r_ty: Type = datas[@intFromEnum(marker)].ty_pl.ty.toType();
     const marker_payload = datas[@intFromEnum(marker)].ty_pl.payload;
     const inner_idx: Air.Inst.Index = @enumFromInt(sema.air_extra.items[marker_payload + 1]);
     if (tags[@intFromEnum(inner_idx)] != .call) return null;
@@ -1757,6 +1757,14 @@ fn decodeStationSite(
         defer zcu.comp.mutex.lock();
         pt.ensureFuncBodyUpToDate(interned_index) catch return null;
         _ = zcu.z_expand_active.swapRemove(interned_index);
+    }
+    // z-pass: a callee with an inferred error set reports its union unresolved; the body
+    // was just ensured above, so the resolved memo must exist (miss = decline, not guess).
+    if (resolveIesUnion(pt, child_r_ty)) |resolved_r_ty| {
+        child_r_ty = resolved_r_ty;
+    } else {
+        log.debug("decline step=ies-unresolved", .{});
+        return null;
     }
     site.child_ty = blk: {
         zcu.comp.mutex.lock();
@@ -6816,6 +6824,22 @@ fn verifyEmittedBody(
     return true;
 }
 
+/// Swap an inferred-error-set union for its resolved concrete union. Reads only the
+/// post-body memo (callers run after the owning body is analyzed); null = not resolved
+/// yet, and the caller must decline loudly rather than size a guess.
+fn resolveIesUnion(pt: Zcu.PerThread, ty: Type) ?Type {
+    const zcu = pt.zcu;
+    const ip = &zcu.intern_pool;
+    if (ty.zigTypeTag(zcu) != .error_union) return ty;
+    const set_idx = ip.errorUnionSet(ty.toIntern());
+    if (ip.indexToKey(set_idx) != .inferred_error_set_type) return ty;
+    const ies_func = zcu.funcInfo(ip.iesFuncIndex(set_idx));
+    const resolved = ies_func.resolvedErrorSetUnordered(ip);
+    if (resolved == .none) return null;
+    const payload = Type.fromInterned(ip.errorUnionPayload(ty.toIntern()));
+    return pt.errorUnionType(Type.fromInterned(resolved), payload) catch null;
+}
+
 /// The true Task type of a z_fn: the hidden task parameter erases to `*anyopaque`, so its layout
 /// is unusable and the registry has to supply the real one. Registered per function, per owner,
 /// or per generic owner; a miss means the registration never happened, and a caller that needs
@@ -6921,10 +6945,18 @@ fn emitPlan(
         }
         break :blk null;
     };
-    const result_ty = Type.fromInterned(user_ret orelse {
+    var result_ty = Type.fromInterned(user_ret orelse {
         log.debug("decline step=no-ret-ty", .{});
         return false;
     });
+    // z-pass: an inferred error set resolves at body end (this body is fully analyzed by
+    // pass time); size the concrete union, and decline loudly while it is still open.
+    if (resolveIesUnion(pt, result_ty)) |resolved_r_ty| {
+        result_ty = resolved_r_ty;
+    } else {
+        log.debug("decline step=ies-unresolved", .{});
+        return false;
+    }
     // A void result has no location to hand a child: such a body passes no result pointer at
     // all, so the delivery material below is built on demand rather than declining.
     const void_result = result_ty.toIntern() == .void_type;

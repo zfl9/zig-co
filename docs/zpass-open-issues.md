@@ -1667,6 +1667,26 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
      + 消费侧 `ensureFuncBodyUpToDate` 后重查），代价与风险见 a–d。
      裁定（用户，2026-09-13）：**本轮不做**（工作量大、风险高，且限制已是显式报错、有写法规避）；只做定性、
      归类、机制记录与钉子。实现后三例直接转正（tests-reject 的 Tentative 段再次清空）。
+     **再调研（2026-09-28 ✓）：工作量/风险下调一档，可做。**按现行代码实测，声明期其实不需要 R：
+     ① `zGetActorRetTy`（Sema:6933）不取返回类型，ActorRet 是固定 ABI 枚举；② `zGetTaskTypes`
+     （Sema:7136）只从 traits 实例化 Task，`z_fn_task_types` 登记从不需要 R；③ 唯一要 R 的
+     `z_fn_user_ret_types`，其消费者全容忍未 resolve 的 IES（marker 指令类型可直接携带
+     EU-with-IES，与普通 `!T` 调用同型；仅帧 ResultType 需尺寸，而 pass 跑在体 Sema 之后）。
+     方案 = lazy + 只读记忆：守卫收窄到泛型；声明期登记未 resolve 的 EU（复用
+     `zEvalGenericRetTy` 的构造模式）；pass 在 6911 处只读 `resolvedErrorSetUnordered`，
+     为空则响亮 decline（`ies-unresolved`），不调 `ensureFuncBodyUpToDate`（Sema 期不逼体、
+     pass 期不要 Sema ⇒ 无新死锁面）。一期只做具体函数，泛型继续拒（上游亦不支持）。
+     用户裁定（2026-09-28）：**实施**。
+     **实施落点（2026-09-28 ✓）：具体函数 `!T` 已支持，转正一例、两钉保留。**改动四处：
+     ① `InternPool.getFuncDeclIes` 加 `func_return_override` 键（ActorRet 机器返回，EU 照建照链，
+     返回 `{func, error_union}`）；② 守卫收窄到泛型，具体者在声明后登记未 resolve 的 EU + task；
+     ③ `resolveInferredErrorSet` 经注册 R 恢复 carrier（否则读错 union 字段直接 panic）；
+     ④ pass 在 station 解码 + 帧 Result 处只读记忆换具体集，空则响亮 decline。实施中抓到真 bug 一枚：
+     `.func` 键哈希/eql 无条件 `errorUnionPayload(func return)`，ActorRet 直接 panic，现只 strip 真 EU
+     （InternPool.zig 两处）。另 spawn 的 Result 检查由全等放宽到 coercion（payload 一致、错误集按子集、
+     anyerror 置顶；非 EU 形状保持全等，`rej-spawn-restype-mismatch` 原钉不动）——否则推断集无写法可毕业。
+     验证：`tests/zfn-inferred-errset-fs-write.zig` 转正 ✓；两泛型钉保留（上游亦解不出泛型 IES）；
+     正向 **513/513** ✓、reject **60/60** ✓、unit **63/63** ✓、tests-bug 为空。
 
 22. **条件站族（`arm_sites` 的单臂/非 void/臂内后置码变体）——方案 A 已裁定（用户 2026-09-13），待实现**：
      覆盖面：G3 的 3 例（`branch-promote-if-else`、`opt-if-capture-orelse`、`zcall-switch-enum-payload`），
@@ -1877,6 +1897,15 @@ parser 先报 `expected expression, found '.'`），Sema 的 modifier 路径从�
      顺带证得 ✓：**提升机制在嵌套区域内可用** ✓（`pair` 正是被提升进帧的局部 ✓）—— C1 按需提升的又一前提 ✓。
      用例 bug 记录 ✓：首版 `var pair` 全程未变异 ⇒ 上游 `error: local variable is never mutated` ✓（**语言规则** ✓，非缺口 ✗）
      ⇒ 探针立项前必须先过上语言规则 ✓，与“先清上游/Sema 报错再判缺口”同型 ✓。
+
+     **补记（2026-09-28 ✓）：裸 `fn` 类型值跨挂起无需支持。**`spillAnalyze` 白名单
+     （`z_lower.zig:4936`）的 `else => return false` 把 `.fn` 挡在外面，但四探针证明没有合法程序
+     能走到那里：`var f: fn..` 被上游拒（must be const or comptime）；运行时 `if` 选 fn 被上游拒
+     （comptime-only type depends on runtime control flow）；`const f = dbl` 编译期已知、无需 spill
+     （`work/tmp/probe-fn-const-cross.zig` 运行得 42 ✓）；`fn` 类型形参走 `frame.params` 路径
+     （`work/tmp/probe-fn-param-cross.zig` 运行得 42 ✓）；`*const fn` 指针本就是 `.pointer`、早有
+     `tests/fp-call-cross.zig` 钉住 ✓。**严禁顺手给白名单加 `.fn`**：下游 `abiSizeInner` 对
+     `.func_type` 是 `unreachable`（`Type.zig:1418`），放行会把响亮拒绝变成编译器 ICE。
 
 25. **`z_resume` 两例（`stress-100-tasks`、`task-alloc-count`）：已修（2026-09-13，Task.entry；两例已转正）**：
      `--debug-log z_lower` 实测确认**叶子侧无问题**：worker 的 `cfg survey: … yields=1 in_loopbody=false

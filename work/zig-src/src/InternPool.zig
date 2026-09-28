@@ -2881,7 +2881,10 @@ pub const Key = union(enum) {
                     std.hash.autoHash(&hasher, func.ty);
                 } else {
                     var ty_info = ip.indexToFuncType(func.ty).?;
-                    ty_info.return_type = ip.errorUnionPayload(ty_info.return_type);
+                    // z-pass: an actor return is already canonical; only strip error unions.
+                    if (ip.indexToKey(ty_info.return_type) == .error_union_type) {
+                        ty_info.return_type = ip.errorUnionPayload(ty_info.return_type);
+                    }
                     ty_info.hash(&hasher, ip);
                 }
                 return hasher.final();
@@ -3034,9 +3037,14 @@ pub const Key = union(enum) {
                     return false;
                 }
                 var a_ty_info = ip.indexToFuncType(a_info.ty).?;
-                a_ty_info.return_type = ip.errorUnionPayload(a_ty_info.return_type);
+                // z-pass: see the hash arm above; strip error unions only.
+                if (ip.indexToKey(a_ty_info.return_type) == .error_union_type) {
+                    a_ty_info.return_type = ip.errorUnionPayload(a_ty_info.return_type);
+                }
                 var b_ty_info = ip.indexToFuncType(b_info.ty).?;
-                b_ty_info.return_type = ip.errorUnionPayload(b_ty_info.return_type);
+                if (ip.indexToKey(b_ty_info.return_type) == .error_union_type) {
+                    b_ty_info.return_type = ip.errorUnionPayload(b_ty_info.return_type);
+                }
                 return a_ty_info.eql(b_ty_info, ip);
             },
 
@@ -9403,6 +9411,10 @@ pub const GetFuncDeclIesKey = struct {
     is_generic: bool,
     is_noinline: bool,
     is_z_fn: bool,
+    /// z-pass: when not `.none`, the declared function type returns this instead of the
+    /// inferred-error-set union (the union is still created and linked). Lets an actor-ABI
+    /// function keep its machine return while retaining its error set for user returns.
+    func_return_override: Index = .none,
     zir_body_inst: TrackedInst.Index,
     lbrace_line: u32,
     rbrace_line: u32,
@@ -9410,12 +9422,19 @@ pub const GetFuncDeclIesKey = struct {
     rbrace_column: u32,
 };
 
+pub const GetFuncDeclIesResult = struct {
+    func: Index,
+    /// The created error-union type, or `.none` when the declaration already existed
+    /// (first creation registers everything; the duplicate run registers nothing).
+    error_union: Index,
+};
+
 pub fn getFuncDeclIes(
     ip: *InternPool,
     gpa: Allocator,
     tid: Zcu.PerThread.Id,
     key: GetFuncDeclIesKey,
-) Allocator.Error!Index {
+) Allocator.Error!GetFuncDeclIesResult {
     // Validate input parameters.
     assert(key.bare_return_type != .none);
     for (key.param_types) |param_type| assert(param_type != .none);
@@ -9478,7 +9497,7 @@ pub fn getFuncDeclIes(
 
     const func_type_extra_index = addExtraAssumeCapacity(extra, Tag.TypeFunction{
         .params_len = params_len,
-        .return_type = error_union_type,
+        .return_type = if (key.func_return_override != .none) key.func_return_override else error_union_type,
         .flags = .{
             .cc = .pack(key.cc orelse .auto),
             .is_var_args = key.is_var_args,
@@ -9533,7 +9552,7 @@ pub fn getFuncDeclIes(
             zir_body_inst_ptr.* = key.zir_body_inst;
         }
 
-        return func_gop.existing;
+        return .{ .func = func_gop.existing, .error_union = .none };
     }
     func_gop.putTentative(func_index);
     var error_union_type_gop = try ip.getOrPutKeyEnsuringAdditionalCapacity(gpa, tid, .{ .error_union_type = .{
@@ -9557,7 +9576,7 @@ pub fn getFuncDeclIes(
     error_union_type_gop.putFinal(error_union_type);
     error_set_type_gop.putFinal(error_set_type);
     func_ty_gop.putFinal(func_ty);
-    return func_index;
+    return .{ .func = func_index, .error_union = error_union_type };
 }
 
 pub fn getErrorSetType(
