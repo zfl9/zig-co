@@ -1,9 +1,8 @@
-// [V82-3d graduated] A generic instance method call (Wrap(u32).get()) with the result bound to a const
+// A generic instance method call (Wrap(u32).get()) with the result bound to a const
 // across a suspend: fieldCallRetTy obj inference extracts zFieldCallObjTy (recursively supporting
 // ref wrapping) -- make_ptr_const's block_comptime type ref is no longer blocked by the stale
-// V80 guard and takes the zirTypeInstLazy B3 execution gate (after V82-3b the scan-time closure
-// context is complete,
-// proven by p10a); zirStructMethodRetTy ret_ty body evaluation resolves the instance namespace
+// guard and takes the zirTypeInstLazy execution gate once the scan-time closure context is
+// complete); zirStructMethodRetTy ret_ty body evaluation resolves the instance namespace
 // (closure_get reads T from the instance captures).
 const std = @import("std");
 pub const ztask_traits = struct {

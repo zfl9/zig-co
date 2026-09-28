@@ -1,8 +1,8 @@
-// P1 zres relocation coverage: a non-void child (a leaf returning u32 across a yield).
+// Non-void child result coverage: a non-void child (a leaf returning u32 across a yield).
 // compA: the marker is used within the segment (an else-head load plus a global remap); compB: the
 // marker is used across segments
 // (the done arm stores a frame slot, then 4c fetches it segment by segment plus a tail ret). All
-// top-level spawns (block nesting waits for L2-driver).
+// top-level spawns (block nesting is not covered by this file).
 // Expect: PASS, RUN=0.
 const std = @import("std");
 pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = struct {}; };

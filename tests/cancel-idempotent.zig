@@ -3,7 +3,7 @@ pub const ztask_traits = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// [B1] A second @cancel on the same suspended task does not drive it again (spec 5.5.1: setting an
+// A second @cancel on the same suspended task does not drive it again (spec 5.5.1: setting an
 // already-set cancel flag returns without driving -- a second drive would re-enter an actor that is
 // running by then). The leaf cooperates (spec 5.5.3: it senses the flag through @task()), parking
 // once more after it notices, which is the only way to observe a suspended task whose flag is set.

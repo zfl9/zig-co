@@ -1,4 +1,4 @@
-// [R3 graduated] StringHashMap as a z_fn parameter (by value) with a lookup across a suspend --
+// StringHashMap as a z_fn parameter (by value) with a lookup across a suspend --
 // hit 200 / miss NotFound.
 
 const std = @import("std");

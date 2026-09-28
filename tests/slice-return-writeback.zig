@@ -1,4 +1,4 @@
-// [R3 graduated] A z_fn returns a slice and writes back to main's buffer (the write control for
+// A z_fn returns a slice and writes back to main's buffer (the write control for
 // ret-slice-escape) --
 // fill 99 and return; main verifies.
 

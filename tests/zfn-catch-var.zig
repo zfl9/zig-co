@@ -1,7 +1,6 @@
-// Graduated (stable after the V59 B2 fix): an explicit var binding of a catch-unwrapped result plus
-// a cross-suspend use
-// (B2 once rejected it wrongly: the block def_seq was recorded at the wrong time; now def_seq = the
-// moment the result is born = supported)
+// An explicit var binding of a catch-unwrapped result plus a cross-suspend use
+// (it was once wrongly rejected: the block def_seq was recorded at the wrong time; now def_seq =
+// the moment the result is born = supported)
 const std = @import("std");
 
 pub const ztask_traits = struct {

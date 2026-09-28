@@ -1,4 +1,4 @@
-// [V75] @shuffle/@splat/@Vector across a suspend (the var explicit-type spill shape).
+// @shuffle/@splat/@Vector across a suspend (the var explicit-type spill shape).
 // A const-bound @shuffle result used to be read as a graceful reject ("cannot infer its type during
 // scanning"), but that predated the shuffle_one/shuffle_two arms in `RefWalker`; the shape is
 // covered now, and `tests/shuffle-const-bound.zig` pins it. This case keeps the explicitly spilled

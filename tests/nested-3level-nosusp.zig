@@ -1,4 +1,4 @@
-// Promoted from the G2 inbox: the middle level now takes its z element from z_call (spec 1.1)
+// the middle level now takes its z element from z_call (spec 1.1)
 // instead of a marker-less body, so the shape still has a suspend-free middle level over a
 // leaf that yields twice.
 const std = @import("std");

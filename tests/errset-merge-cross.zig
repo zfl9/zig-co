@@ -1,4 +1,4 @@
-// [V75] catch unwrap binding of an error-union local across a suspend (the source is written again
+// catch unwrap binding of an error-union local across a suspend (the source is written again
 // after the catch).
 // Mechanism: block-form const snapshot promotion -- the value enters the slot at catch execution
 // time, so the user write of e=7

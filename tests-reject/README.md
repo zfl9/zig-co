@@ -77,7 +77,7 @@ Generic z_fn with an inferred set graduated 2026-09-28 as well
 machine-typed (ActorRet, like an explicit generic) while an analysis-only shadow instance
 owns the per-instance set through upstream's native resolution; R registers under both the
 runtime-instance key and the shadow key, and the spawn Result agrees by coercion.
-Implementation record: docs/zpass-open-issues.md item 21 (closed).
+Implementation record: the closed inferred-error-set entry in docs/zpass-open-issues.md.
 
 > V83 promotion log: `fail-splititerator-ptr-cross` ->
 > tests/splititerator-ptr-cross (validate_const snapshot chains support field_call roots:

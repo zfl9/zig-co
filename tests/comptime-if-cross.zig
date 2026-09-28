@@ -1,4 +1,4 @@
-// [V75] `if (comptime c)` compile-time branch pruning across a suspend.
+// `if (comptime c)` compile-time branch pruning across a suspend.
 // Three fixes together: reading the block_comptime extra layout (an out-of-bounds crash -> zBlockLikeBody
 // dispatch); double execution of block replay containing a store (got 84 -> the store check in
 // zBlockReplaySafe);

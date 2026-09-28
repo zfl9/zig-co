@@ -1,5 +1,5 @@
-// [V80 graduated] A comptime-foldable array length ([blen(4)]u32) across a suspend:
-// zirLenLazy gains the official block_comptime evaluation branch (resolveInlineBody, the same mechanism as B3
+// A comptime-foldable array length ([blen(4)]u32) across a suspend:
+// zirLenLazy gains the official block_comptime evaluation branch (resolveInlineBody, the same mechanism as
 // generic instantiation), so the length is treated like the literal [8]u32; on evaluation failure
 // or a non-integer
 // value it degrades to the original reject path.

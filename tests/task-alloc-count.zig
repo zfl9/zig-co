@@ -46,7 +46,7 @@ pub fn main() !void {
     if (calls != 1) return error.AllocOnce;
     if (last_len == 0) return error.FrameNonzero;
     if (rt.state.done != 42) return error.ValueMismatch;
-    // A task frame is never reclaimed (design item 1): here it is freed explicitly to avoid a leak.
+    // A task frame is never reclaimed: here it is freed explicitly to avoid a leak.
     // The head carries the length exactly so that the freeing side needs no side channel (the spawn
     // scope is gone by then), and the allocator-reported length stays as the cross-check.
     if (rt.alloc_size != last_len) return error.AllocSizeMismatch;

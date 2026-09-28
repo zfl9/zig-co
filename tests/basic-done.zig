@@ -1,4 +1,4 @@
-// Promoted from the G2 inbox: spec 1.1 requires a z element, so the marker is conditional now --
+// spec 1.1 requires a z element, so the marker is conditional now --
 // the case still covers a spawn that completes without any drive.
 const std = @import("std");
 pub const ztask_traits = struct {

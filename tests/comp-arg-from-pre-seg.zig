@@ -1,6 +1,6 @@
-// T7b-2b: z_call(0)'s argument references a pre0 (segs[0]) def -- the segment immediately before
+// z_call(0)'s argument references a pre0 (segs[0]) def -- the segment immediately before
 // the first z_call is pre0,
-// cloned only in db0 (label 0, the first-drive chain). When the resume_0 chain (label 1) re-calls
+// cloned only on the first-drive chain (label 0). When the resume_0 chain (label 1) re-calls
 // z_call(0), pre0
 // does not run, so the argument travels back as a sub-frame param slot load (= the value stored at
 // first drive).

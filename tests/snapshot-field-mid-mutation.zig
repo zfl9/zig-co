@@ -1,11 +1,11 @@
 const std = @import("std");
-// V68 named struct field snapshot read across a suspend:
+// Named struct field snapshot read across a suspend:
 //   const v = s.x; s.x = 9; @yield(); return v*1000+s.x
 // v must be the snapshot value from definition time (5), even if s.x is user-written to 9 before the yield.
 // Expect 5009 (snapshot semantics).
 //
-// History: V67 covered only elem_val_node/load -> field_val slipped through (a silent wrong value 9009).
-// V68 fixed the inst_map start offset misalignment in zReloadZCallResults and promotion took effect.
+// History: only elem_val_node/load were covered at first -> field_val slipped through (a silent wrong value 9009).
+// The inst_map start offset misalignment in zReloadZCallResults was fixed and promotion took effect.
 z_fn job() u32 {
     var s = Pair{ .x = 5, .y = 3 };
     const v = s.x;

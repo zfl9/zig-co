@@ -1,4 +1,4 @@
-// T2 bisection probe bnd-while-capmini: a capture plus a cross-suspend value (v enters the arm
+// A capture plus a cross-suspend value (v enters the arm
 // tail) plus a tiny nested if.
 // Hand computation: 3 yields, done == 3.
 // Expect: PASS (a REJECT would mean crossing or "capture x nesting" is the cause; the nocross/nocap

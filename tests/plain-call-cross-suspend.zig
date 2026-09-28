@@ -3,7 +3,7 @@ pub const ztask_traits = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// M2.5 ordinary const-call result promotion: an ordinary (non-z_call) function call whose result is
+// Ordinary const-call result promotion: an ordinary (non-z_call) function call whose result is
 // bound to a
 // const and used across a suspend. AstGen does not generate an alloc for a local const (a bare call
 // + validate_const),

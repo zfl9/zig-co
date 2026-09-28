@@ -1,10 +1,6 @@
-// [V76] @shuffle reverse plus @splat fill across a suspend (root-cause fix).
-// History: zirShuffle's elem_type resolution once went through resolveTypeOrPoison -- during replay it
-// poisoned unconditionally, then a null .? unwrap panicked the compiler (during V75 this was turned
-// into a graceful
-// reject and moved to tests-reject). V76 normalized type resolution during replay and fixed it for
-// good: @shuffle compiles and runs
-// correctly in a z_fn context, and the const-bound w/s take correct values across segments.
+// @shuffle reverse plus @splat fill across a suspend: zirShuffle's elem_type resolution is
+// normalized during replay, so @shuffle compiles and runs correctly in a z_fn context, and the
+// const-bound w/s take correct values across segments.
 // Expect: 49 (4*10+9).
 const std = @import("std");
 pub const ztask_traits = struct {

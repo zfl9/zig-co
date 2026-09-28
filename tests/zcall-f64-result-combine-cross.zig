@@ -10,7 +10,7 @@ z_fn f(val: anytype) @TypeOf(val) {
     _ = @yield();
     return val;
 }
-// P13: SINGLE f64 call + intFromFloat combine (minimal f64-axis repro?).
+// Single f64 call + intFromFloat combine (minimal f64-axis repro).
 z_fn root() u32 {
     const b = z_call f(@as(f64, 2.5));
     return @as(u32, @intFromFloat(b));

@@ -3,7 +3,7 @@ pub const ztask_traits = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// bug#1 root-cause verification: &i (a frame-slot pointer) is used inside a segment after a suspend
+// Regression pin: &i (a frame-slot pointer) is used inside a segment after a suspend
 // -- once the frame-slot mechanism
 // is restored, address-taking and re-derived references produce a new pointer (no leftover from the
 // entry segment). Value assertion: 20.

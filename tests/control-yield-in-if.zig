@@ -3,7 +3,7 @@ pub const ztask_traits = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// G6: @yield inside an if branch (computed goto supports it naturally)
+// @yield inside an if branch (computed goto supports it naturally)
 z_fn worker(flag: bool) u32 {
     if (flag) {
         _ = @yield();

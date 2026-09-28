@@ -1,4 +1,4 @@
-// Expect: link succeeds + RUN=0 (the first L2a runtime ring: alloc -> first call -> yield -> state
+// Expect: link succeeds + RUN=0 (the basic runtime ring: alloc -> first call -> yield -> state
 // written back).
 // Path: a zero-argument leaf spawn (handoff section 8, spawn0).
 const std = @import("std");

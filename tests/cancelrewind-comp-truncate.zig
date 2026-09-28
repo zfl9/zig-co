@@ -1,4 +1,4 @@
-// Compulsory rewind for comp (spec 5.2/R2): a z_call after cancel does not run; each level returns
+// Compulsory rewind for comp (spec 5.2): a z_call after cancel does not run; each level returns
 // .done in turn.
 // comp: z_call leafA() -> z_call leafB(100); first drive yields (g=1), then @cancel.
 // cancel drive: leafA wakes at its resume point and returns naturally -> the done join sees canceling=true ->

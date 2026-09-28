@@ -1,4 +1,4 @@
-// [R2] Task pool inside an actor: the actor parks once, then spawns a leaf per loop iteration,
+// Task pool inside an actor: the actor parks once, then spawns a leaf per loop iteration,
 // drives each one with @resume and aggregates the results. Assertion: (1+2+3+4)*10 = 100.
 //
 // Shape note (2026-09-17 correction, spec docs/zpass-final.md): @spawn/@resume/@cancel are ordinary

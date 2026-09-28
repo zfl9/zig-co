@@ -1,4 +1,4 @@
-// [R3 graduated] The pointer parameter family -- double pointer (**), const pointer (*const),
+// The pointer parameter family -- double pointer (**), const pointer (*const),
 // optional pointer (?*), container pointer (*ArrayList) across a suspend. All PASS.
 // (The error-union container half lives in list-ptr-container-cross with its own Result.)
 const std = @import("std");

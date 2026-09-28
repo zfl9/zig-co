@@ -1,4 +1,4 @@
-// [R3 graduated] Large struct parameter (18 x u64, memory-copy path) across a suspend --
+// Large struct parameter (18 x u64, memory-copy path) across a suspend --
 // sum(1..18)=171.
 
 const std = @import("std");

@@ -3,7 +3,7 @@ pub const ztask_traits = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// G6: @yield inside a branch plus return after the branch (the official if block interacting with
+// @yield inside a branch plus return after the branch (the official if block interacting with
 // computed goto)
 z_fn worker(flag: bool) u32 {
     var r: u32 = 0;

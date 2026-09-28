@@ -3,7 +3,7 @@ pub const ztask_traits = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// [item 24 remainder] An error-union value crossing a z_call station rather than a plain @yield. The
+// An error-union value crossing a z_call station rather than a plain @yield. The
 // graduated siblings all exercise the leaf road, so this pins the compositor road for the same type
 // family: the snapshot has to survive the site's frame slot and the resume edge, and the stale-read
 // answer (+100) is distinct from the correct one.

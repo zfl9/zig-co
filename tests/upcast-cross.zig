@@ -1,4 +1,4 @@
-// [V76] @as upcast multiply-add truncated back across a suspend (root-cause fix).
+// @as upcast multiply-add truncated back across a suspend.
 // Mechanism: the mul in `const b: u64 = @as(u64, a) * 2` is registered in the dependency table, and
 // during boundary
 // replay recomputation zirAsNode's dest_type resolution goes through resolveTypeOrPoison -- the old

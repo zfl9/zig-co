@@ -1,4 +1,4 @@
-// Graduated (V83): promotion of method-chain intermediate values (arena.allocator() as the obj of alloc;
+// promotion of method-chain intermediate values (arena.allocator() as the obj of alloc;
 // across a suspend the ref reload re-referenced a dead value from an old segment, so the scan now
 // promotes method-chain intermediates, field_call)
 // plus generic method ret_ty instantiation (zGenericMethodRetTy) now yields 42.

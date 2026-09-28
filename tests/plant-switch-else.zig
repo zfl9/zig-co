@@ -41,5 +41,5 @@ pub fn main() !void {
         },
         else => return error.NotDone2,
     }
-    if (g != 10) return error.BadG2;
+    if (g != 10) return error.ValueMismatch;
 }

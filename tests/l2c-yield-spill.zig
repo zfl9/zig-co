@@ -1,4 +1,4 @@
-// L2c yield value materialization (frame path): the first yield value is used after one more yield,
+// Yield value materialization (frame path): the first yield value is used after one more yield,
 // and the intermediate resume rewrites the resuming payload, so the value must survive through a frame slot.
 // Expect: link succeeds, RUN=0; after two resumes out == 41 (not the second resume's 7) and done.
 const std = @import("std");

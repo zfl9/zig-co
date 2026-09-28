@@ -3,7 +3,7 @@ pub const ztask_traits = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// cont-suffix loop plus composite locals plus a suspend after the loop (B3/bug#3 shape two):
+// cont-suffix loop plus composite locals plus a suspend after the loop:
 // it once crashed twice -- (1) a block with an escaping break was registered for replay -> zirBreak
 // null; (2) the reload table
 // entry slot_idx of a frame-slot load inside the loop head was reset to 0 by branch scope

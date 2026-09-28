@@ -1,4 +1,4 @@
-// [R3 graduated] Multiple tasks sharing a global plus @atomicRmw atomic counting (a real
+// Multiple tasks sharing a global plus @atomicRmw atomic counting (a real
 // concurrency scenario) --
 // 3 workers each doing 3 atomic adds, driven interleaved; expect 9.
 

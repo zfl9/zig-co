@@ -1,4 +1,4 @@
-// [V81 graduated] packed struct bitfield snapshot read across a suspend plus a write after the read:
+// packed struct bitfield snapshot read across a suspend plus a write after the read:
 // Fix chain: (1) the field-name table is lazy during scanning (nameIndex null), so it is re-read after
 // resolveFields and the u5 snapshot type can be inferred -> the value enters a tail promotion slot
 // (evaluated at the read point 7, not replayed);

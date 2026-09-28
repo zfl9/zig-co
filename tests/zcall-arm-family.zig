@@ -3,11 +3,11 @@ pub const ztask_traits = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// [item 22 recheck] The ledger's named cases (branch-promote-if-else, opt-if-capture-orelse,
+// The named branch-promote/switch-arm cases (branch-promote-if-else, opt-if-capture-orelse,
 // zcall-switch-enum-payload, zcall-in-if-return) are all green in tests/ now, and the "straight-line
-// var promotion exclusion" wall they hit was part of the pre-flat plant machinery that L2d retired.
-// So instead of trusting that note, this file pushes the same family through shapes the ledger did
-// not name: a single arm with no counterpart marker, post-code after the marker, a nested block, a
+// var promotion exclusion" wall they hit belonged to the pre-flat plant machinery that has since
+// been retired. So instead of relying on that coverage, this file pushes the same family through
+// unnamed shapes: a single arm with no counterpart marker, post-code after the marker, a nested block, a
 // switch arm, two sites in one arm, a loop inside an arm, and a var declared inside an arm. Each has
 // its own z_fn so a rejection names the shape in the compiler diagnostics.
 z_fn leaf1(v: u32) u32 {

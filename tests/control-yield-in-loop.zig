@@ -3,7 +3,7 @@ pub const ztask_traits = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// G6: @yield inside a loop (multi-round suspends)
+// @yield inside a loop (multi-round suspends)
 z_fn counter() u32 {
     var i: u32 = 0;
     while (i < 3) : (i += 1) {

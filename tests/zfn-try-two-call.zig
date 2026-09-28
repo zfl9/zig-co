@@ -1,6 +1,5 @@
-// Graduated (stable after the V59 B1 fix): two try-unwrapped results combined across segments --
-// two try z_calls in the same segment, with return a+b crossing a suspend (B1 once had a residual
-// Liveness crash, rc=134)
+// Two try-unwrapped results combined across segments: two try z_calls in the same segment,
+// with return a+b crossing a suspend.
 const std = @import("std");
 
 pub const ztask_traits = struct {

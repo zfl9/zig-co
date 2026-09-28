@@ -1,4 +1,4 @@
-// T7b-2: a z_call argument references a def from the immediately preceding segment (admitted in the
+// A z_call argument references a def from the immediately preceding segment (admitted in the
 // same window): a value computed inside the mid(0) segment becomes
 // the z_call(1) argument. Verification: (1) the setup-chain argument remaps to this chain's
 // preceding-segment clone (value = this round's mid result);

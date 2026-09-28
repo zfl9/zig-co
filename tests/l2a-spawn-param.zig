@@ -1,4 +1,4 @@
-// Expect: link succeeds + RUN=0 (user arguments enter frame slots; the first L2a run with arguments).
+// Expect: link succeeds + RUN=0 (user arguments enter frame slots).
 const std = @import("std");
 
 z_fn leaf(out: *u32) void {

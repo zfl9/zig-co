@@ -1,5 +1,5 @@
 // Expect: link succeeds, RUN=0 (two spawn instances; the instance R falls back three levels via
-// generic_owner, T1).
+// generic_owner).
 // Note: comptime params must be passed positionally with the tuple (a single-arg instantiation
 // `gen(u32)` is rejected upstream too, see anchor-generic-positional-args).
 const std = @import("std");

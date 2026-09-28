@@ -1,4 +1,4 @@
-// [tests-bug] Replay-recompute survey A2 (confirmed): `const v=arr[0]*2; arr[0]=5;`
+// `const v=arr[0]*2; arr[0]=5;`
 // -> a wrong value (elem_load combined with arithmetic also takes the recompute path -- anything
 // but a pure load is recomputed).
 const std = @import("std");
@@ -6,7 +6,7 @@ pub const ztask_traits = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// [Replay-recompute survey A2] elem_load + arithmetic: const v = arr[0]*2; arr[0] written afterwards.
+// elem_load + arithmetic: const v = arr[0]*2; arr[0] written afterwards.
 // Semantics expect 2; the recompute path gives 10.
 z_fn job() u32 {
     var arr: [2]u32 = .{ 1, 2 };

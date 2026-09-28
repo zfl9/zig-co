@@ -1,4 +1,4 @@
-// R1-1f: the precise drive semantics (the correctly understood version) --
+// Precise drive semantics --
 // @spawn starts the task and runs it to the first suspend point; @resume continues it.
 // (The old u8 signal return is gone; state reads observe the same transitions.)
 // A linear task with two yields: spawn consumes yield#1 -> resume#1 suspends at yield#2

@@ -3,7 +3,7 @@ pub const ztask_traits = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// [item 24 remainder] An error-union *value* crossing a suspension point. The shape is the one the
+// An error-union *value* crossing a suspension point. The shape is the one the
 // graduated siblings use: a const snapshot of a var, with the var overwritten afterwards, so a
 // rematerialised copy would read the new value and the analysis has to spill the snapshot instead.
 // The whitelist in the spill analysis stops after .vector, so the snapshot's type (error{Bad}!u32)

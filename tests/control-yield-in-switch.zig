@@ -3,7 +3,7 @@ pub const ztask_traits = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// G6: @yield inside a switch branch
+// @yield inside a switch branch
 z_fn worker(tag: u8) u32 {
     switch (tag) {
         0 => {

@@ -35,7 +35,7 @@ pub fn main() !void {
             },
             else => return error.NotDone1,
         }
-        if (g != 1) return error.BadG1;
+        if (g != 1) return error.ValueMismatch;
     }
     g = 0;
     {
@@ -51,6 +51,6 @@ pub fn main() !void {
             },
             else => return error.NotDone2,
         }
-        if (g != 10) return error.BadG2;
+        if (g != 10) return error.ValueMismatch;
     }
 }

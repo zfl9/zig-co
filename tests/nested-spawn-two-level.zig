@@ -7,9 +7,9 @@
 // bans spawn, compositor demands z_call, drive gate demands a plain fn); (2) `try` on a
 // z_call result needs post-station control flow; (3) the pass must then nest a driven
 // child task inside a compositor. Minimal !u32 root spawn outside a z_fn is green.
-// History: the symtab crash was closed by the V73 A-G fixes; the runtime infinite loop (the subtask
-// completion signal was not returned) was fixed alongside by V76/V77 (normalized type resolution
-// during replay plus memory-form suspend stores). The assertion below reflects the dual role:
+// History: the symtab crash was closed by an earlier fix round; the runtime infinite loop (the subtask
+// completion signal was not returned) was fixed alongside by normalized type resolution
+// during replay plus memory-form suspend stores. The assertion below reflects the dual role:
 // leaf(7) via @spawn (70) + leaf(4) via z_call (40) + 1 = 111.
 const std = @import("std");
 pub const ztask_traits = struct {

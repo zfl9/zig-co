@@ -1,5 +1,5 @@
 // Expect: link succeeds + RUN=0 (the first call must yield; the actor exercises the yield path; no
-// deinit check before the L2d free path).
+// no deinit check before the task free path).
 const std = @import("std");
 
 z_fn leaf() void {

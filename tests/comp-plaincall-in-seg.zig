@@ -1,4 +1,4 @@
-// T7b inter-segment ordinary call: comp with two z_calls and segment code containing an ordinary
+// Inter-segment ordinary call: comp with two z_calls and segment code containing an ordinary
 // function call (with arguments and a return value,
 // the result used intra-segment). Verifies the deep copy and remap of the Call extra (an
 // independent copy per chain)

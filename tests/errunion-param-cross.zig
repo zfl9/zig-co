@@ -1,4 +1,4 @@
-// [V75] Error-union value parameter plus a catch unwrap binding across a suspend.
+// Error-union value parameter plus a catch unwrap binding across a suspend.
 // Mechanism: the catch block result enters a snapshot slot through zBlockSnapTy (inferring the type
 // back from the block's break)
 // -- the value is frozen at catch execution time and the replay segment reads it from the slot

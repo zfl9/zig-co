@@ -1,4 +1,4 @@
-// [R3 graduated] Multiple pointer parameters plus aliasing (the same target) across a suspend --
+// Multiple pointer parameters plus aliasing (the same target) across a suspend --
 // swap 3/5 -> 5/3; alias +1/+10 -> 11.
 
 const std = @import("std");

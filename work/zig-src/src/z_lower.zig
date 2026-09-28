@@ -6680,7 +6680,7 @@ fn verifyEmittedBody(
     // it arrives as the byte slice spawn_alloc returned, and the result pointer a callee writes
     // through points into its caller's frame for the same reason. An aligned claim is a lie LLVM
     // acts on, and for a `@Vector` slot it becomes an aligned move that faults as soon as the
-    // buffer lands low (docs/zpass-open-issues.md item 23). The frame base cast is not checked
+    // buffer lands low (pinned by tests/vector-shuffle-splat.zig and tests/shuffle-const-bound.zig). The frame base cast is not checked
     // itself, since nothing dereferences it: every field pointer taken from it is, which is how the
     // pass reaches its slots. The arm path casts the frame again per arm and is not covered here;
     // it takes the same pointer types from the same place. Keep the check: the allocation is now

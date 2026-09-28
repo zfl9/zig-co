@@ -39,8 +39,7 @@ pub fn main() !void {
     if (g != 1) return error.BadG;
     // 09-05 semantics: @cancel = set the flag plus drive; one drive is terminal (canceled) and no
     // further @resume is allowed
-    // (a re-drive after the end state hits the drive guard panic; proven when P3-1 F took over on
-    // the evening of 2026-09-07, section 7.34).
+    // (a re-drive after the end state hits the drive guard panic).
     @cancel(t, .{});
     switch (t.state) {
         .canceled => {},

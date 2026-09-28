@@ -3,8 +3,7 @@ pub const ztask_traits = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// plain boundaries inside a z_fn plus an anytype generic (originally B2, where a plain call to a
-// z_fn was illegal)
+// plain boundaries inside a z_fn plus an anytype generic.
 // Inside a z_fn, call a plain helper in the same segment, then @yield and use the anytype generic
 // result; verifies that the plain boundary and dedup do not interfere.
 fn plainHelper(x: u32) u32 { return x * 2; }

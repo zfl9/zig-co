@@ -1,4 +1,4 @@
-// L2c minimal cancel: void R plus an empty ResumeArg; a two-yield leaf.
+// Minimal cancel: void R plus an empty ResumeArg; a two-yield leaf.
 // the cancel drives to the next suspend point and sets canceling; a second cancel skips the drive
 // and stays yielded
 // (a re-drive would finish it and go terminal -- observable distinction, spec 5.5 idempotence); a

@@ -1,6 +1,6 @@
 // epoll event-loop test 3: error fallback -- when a connection's processing fails (z_call returns
 // error.TooBig)
-// catch falls back to 0 (an explicit var binding, supported after the V59 B2 fix); a successful
+// catch falls back to 0 (an explicit var binding); a successful
 // connection gets its value normally.
 // Assert both connections' results and round counts.
 const std = @import("std");

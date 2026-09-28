@@ -1,4 +1,4 @@
-// [V81 graduated] @intFromPtr/@ptrFromInt pointer round trip across a suspend: the address-take
+// @intFromPtr/@ptrFromInt pointer round trip across a suspend: the address-take
 // special case --
 // int_from_ptr's AIR bitcast (usize <- pointer) takes the slot *address*, not its *contents*:
 // a derived in-frame slot (a derived/slot root) has a constant address across a suspend, and a user

@@ -1,11 +1,11 @@
 // A pointer deref bound to a const inside a z_fn across a suspend (`const v = p.*` with p from
 // @ptrCast). The chain descent must tell a first-order load (slot read) apart from a second-order
-// load (deref of a value): the V75 fix made the const-binding path descend one childType level
+// load (deref of a value): the const-binding path descends one childType level
 // instead of taking the root slot type as the value's type (the old symptom was "expected '*u8',
 // found 'u8'", plain-fn semantics were already correct). The direct-deref spelling is covered by
-// tests/ptrcast-cross.zig. Promoted from the G2 inbox: the marker was missing, so spec 1.1's
-// must-contain rule masked the capability this case is about.
-// The result is asserted: the pilot original only printed it (see docs/zpass-open-issues.md 4.4).
+// tests/ptrcast-cross.zig. The marker-less spelling fell under spec 1.1's must-contain rule, which
+// masked the deref-binding capability this case pins.
+// The result is asserted: the pilot original only printed it.
 const std = @import("std");
 pub const ztask_traits = struct {
     pub const Result = u32;

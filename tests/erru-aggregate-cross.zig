@@ -3,7 +3,7 @@ pub const ztask_traits = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// [item 24 remainder] An error union whose payload is itself an aggregate, crossing a suspension
+// An error union whose payload is itself an aggregate, crossing a suspension
 // point. The scalar-payload sibling (erru-value-cross) would still pass if the slot copied only the
 // first word; a two-field payload makes a partial copy visible (34 correct, 99 if the error half is
 // what comes back).

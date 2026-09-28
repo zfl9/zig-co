@@ -1,4 +1,4 @@
-// L2c yield value materialization (ld0 path): @yield() returns the resume arg, used in the
+// Yield value materialization: @yield() returns the resume arg, used in the
 // immediately following chunk.
 // Expect: link succeeds, RUN=0; after resume(41) out == 41 and state == .done.
 const std = @import("std");

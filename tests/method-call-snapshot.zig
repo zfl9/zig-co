@@ -3,10 +3,10 @@ pub const ztask_traits = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// V73 closeout (formerly tests-bug/struct-method-call-link-crash.zig): a struct method
+// Graduated from tests-bug/struct-method-call-link-crash.zig: a struct method
 // call snapshot read across a suspend.
 //
-// Evidence chain (proven with QDIAG instrumentation): the method call c.get() has the AstGen tag field_call
+// Evidence chain: the method call c.get() has the AstGen tag field_call
 // (not .call) -- scanZCallPromotions collection, plainCallRetTy inference and replay short-circuiting
 // (zReplayPromotedCall) were all written for .call -> method calls never entered pcalls -> promotion
 // was absent -> the guard rejected -> z_fn body analysis failed -> a half-built NAV entered linking

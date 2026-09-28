@@ -3,7 +3,7 @@ pub const ztask_traits = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// [item 24 remainder] The error half of an error union crossing a suspension point. Its sibling
+// The error half of an error union crossing a suspension point. Its sibling
 // (erru-value-cross) covers a snapshot holding the payload; this one holds the error and overwrites
 // the source with a payload afterwards, so a stale re-read gives 8 while the correct answer is 99.
 // Together they pin both halves of the aggregate, which is where a union-shaped slot could go wrong.

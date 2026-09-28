@@ -29,6 +29,6 @@ pub fn main() !void {
     const rt = try @spawn(alloc, worker, .{});
     // One suspension (the sync leaf consumes none); drive exactly to completion.
     while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 21) return error.B4aMismatch;
+    if (rt.state.done != 21) return error.ValueMismatch;
 }
-// B4 regression pin: the registration order of a var/const defined after a z_call and a cross-suspend chain
+// Regression pin: the registration order of a var/const defined after a z_call and a cross-suspend chain

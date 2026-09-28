@@ -1,6 +1,6 @@
-// Promoted from the G2 inbox: the loop body now takes a suspend per iteration (spec 1.1 wants a
+// the loop body now takes a suspend per iteration (spec 1.1 wants a
 // z element), so the loop itself stays the subject.
-// [R2 graduated] Calling a runtime std function (std.mem.indexOfScalar) inside a loop in a z_fn --
+// Calling a runtime std function (std.mem.indexOfScalar) inside a loop in a z_fn --
 // a real scenario (processing data in a loop). It once crashed in Liveness; PASS after the fix. total=3.
 // The result is asserted: the pilot original only printed it (see docs/zpass-open-issues.md 4.4).
 

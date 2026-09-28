@@ -9,8 +9,8 @@
 > 决策的**语义性**拒绝；其余任何拒绝都是待办。
 >
 > **历史不在这里**：已关闭条目的过程记录在 git log + `docs/sessions/`；本文件只保留**活状态**
-> （待办事项、现行设计依据、可复现命令）。条目编号仅保留仍被源码/用例注释引用的几个，
-> 其余编号随关闭条目一并退役，不再新造。
+> （待办事项、现行设计依据、可复现命令）。条目编号已随引用清零全部退役
+> （2026-09-29），各节以实名标识，不再新造编号。
 
 ---
 
@@ -32,7 +32,7 @@
 
 ## 1. 待办事项
 
-### item 21：z_fn 推断错误集 —— 已关闭（泛型支持 2026-09-28）
+### z_fn 推断错误集 —— 已关闭（泛型支持 2026-09-28）
 
 * 设计：运行时实例逐位同显式泛型（ActorRet 机器返回，`inferred=false`）；每实例另立
   analysis-only 影子（同实例化、用户 payload、`inferred=true`），经上游原生路径拥有并
@@ -45,34 +45,34 @@
   `tests/zfn-inferred-errset-comptime-errpath-cross.zig`（运行时错误路径＋同实例复用）。
   原 reject 双实例同 Result 写法按 payload-exact 语义不可满足，已删除。
 
-### item 22：条件站族 —— 已关闭（问题随旧发射器删除而消解，无需实施）
+### 条件站族 —— 已关闭（问题随旧发射器删除而消解，无需实施）
 
 三例 + `zcall-in-if-return` 早在 `tests/` 全绿；旧识别器随旧发射器全删。
 回归钉：`tests/zcall-arm-family.zig`。
 
-### item 23：`@shuffle`/`@splat` 跨挂起 —— 已关闭
+### `@shuffle`/`@splat` 跨挂起 —— 已关闭
 
 walker 弃权是安全网；槽指针按自然对齐后整类收口。
 回归钉：`tests/vector-shuffle-splat.zig`、`tests/shuffle-const-bound.zig`。
 源码注记见 `z_lower.zig:6683` 一带。
 
-### item 24：非标量值跨挂起 —— 已关闭
+### 非标量值跨挂起 —— 已关闭
 
 普通 `optional`/`union`/`struct`/`array`/`vector`/`error_union` 值跨挂起走同一 spill 路；
 `tests/erru-*-cross.zig`、`tests/nested-region-aggregate-cross.zig` 等钉住。
 
-### item 25：`z_resume` —— 已关闭，另有两条记账（暂不实施）
+### `z_resume` —— 已关闭，另有两条记账（暂不实施）
 
 * z_fn 同时含 `@yield` 与 `@resume` 的混用体不下降（违反混用禁令，见 spec）；
 * 用户 store `.entry` 拦截：防伪造硬化，读放行写禁（用户裁定记账）。
 
-### item 26：守卫覆盖工具 —— 现行
+### 守卫覆盖工具 —— 现行
 
 `work/tools/check-guard-coverage.sh`（守卫文案 vs `tests-reject/` 注解差集）接在
 `run-reject.sh` 尾部；白名单见 `work/tools/guard-coverage-allowlist.txt`
 （源码形状到不了的兜底）。
 
-### item 20：递归 z_fn 专用诊断 —— 已关闭
+### 递归 z_fn 专用诊断 —— 已关闭
 
 直接自调用报专用诊断。钉子：`tests-reject/rej-zfn-recursive.zig`。
 

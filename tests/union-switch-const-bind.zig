@@ -1,9 +1,9 @@
-// [V80 graduated] A union(enum) value parameter plus a switch capture-arm result bound to a const
+// A union(enum) value parameter plus a switch capture-arm result bound to a const
 // across a suspend:
 // the zCheckCrossSegmentUse (c) branch was extended to switch_block/_ref replay -- a narrow operand
 // guard (zSwitchOperandPersistent: parameters and literals, where replay equals the snapshot) plus
-// no call/store/suspend in the prong and no escaping break. V75 once crashed because zBlockLikeBody
-// read the switch extra as a Block; this round a unified zWalkInstSubtree walks it.
+// no call/store/suspend in the prong and no escaping break. The switch extra used to be misread
+// as a Block (which crashed); a unified zWalkInstSubtree walks it now.
 const std = @import("std");
 // Expect: 6.
 pub const ztask_traits = struct {

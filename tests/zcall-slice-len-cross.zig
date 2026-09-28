@@ -10,7 +10,7 @@ z_fn sliceRet(comptime T: type, s: []const T) []const T {
     _ = @yield();
     return s;
 }
-// P12: SINGLE sliceRet call + .len read (minimal opt-axis repro?).
+// Single sliceRet call + .len read (minimal optional-axis repro).
 const arr_storage = [_]u32{ 1, 2, 3 };
 z_fn root() u32 {
     const s = z_call sliceRet(u32, @as([]const u32, &arr_storage));

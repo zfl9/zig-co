@@ -1,4 +1,4 @@
-// T3c nested compositor with tail code: outer z_call inner(comp) z_call leaf; inner/outer each have
+// Nested compositor with tail code: outer z_call inner(comp) z_call leaf; inner/outer each have
 // tail code g=5/6.
 // Observable: the leaf yields twice; three main resumes sink and float level by level, with global
 // g tracing segment order.

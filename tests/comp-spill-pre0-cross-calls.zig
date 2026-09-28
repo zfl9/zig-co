@@ -1,4 +1,4 @@
-// locals spill slice 1: a seg0 (pre0) def x survives across 2 z_calls -> used in the tail segment.
+// locals spill with a pre-suspend definition: a seg0 (pre0) def x survives across 2 z_calls -> used in the tail segment.
 // x=g+5 is defined before the z_call; leafA/leafB each yield once; return x+g reads the old
 // cross-segment value.
 // Numeric: x=5 (computed when g=0); leafA tail g=11; leafB tail g=1111; result 1116.

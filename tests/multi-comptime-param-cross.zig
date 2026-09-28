@@ -3,7 +3,7 @@ pub const ztask_traits = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// Multiple comptime parameters (type + value + value) with a cross-segment z_call (R5 layout pressure)
+// Multiple comptime parameters (type + value + value) with a cross-segment z_call (this stresses frame layout)
 z_fn leaf(x: u32) u32 {
     // Marker required by spec 1.1 (this helper is the chain's leaf).
     _ = @yield();

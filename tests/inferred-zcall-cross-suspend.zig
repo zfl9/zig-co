@@ -3,7 +3,7 @@ pub const ztask_traits = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// An inferred-type var binding a z_call result, used across a suspend: the V69 replay layer already
+// An inferred-type var binding a z_call result, used across a suspend: the replay layer already
 // handles it
 // (the replay garbage read that expect-fail once feared no longer occurs -- boundary reload and
 // promotion take over);

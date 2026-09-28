@@ -34,7 +34,7 @@ pub fn main() !void {
         .done => |v| {
             const x = v catch 999;
             if (x != 1) return error.BadRes;
-            if (g != 1) return error.BadG1;
+            if (g != 1) return error.ValueMismatch;
         },
         else => return error.NotDone1,
     }
@@ -49,7 +49,7 @@ pub fn main() !void {
             if (v) |_| return error.ShouldBeErr else |e| {
                 if (e != error.Boom) return error.BadErr;
             }
-            if (g != 5002) return error.BadG2;
+            if (g != 5002) return error.ValueMismatch;
         },
         else => return error.NotDone2,
     }

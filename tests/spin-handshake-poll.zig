@@ -1,11 +1,11 @@
-// Promoted from the G2 inbox: the producer publishes and then suspends (spec 1.1 wants a z
+// the producer publishes and then suspends (spec 1.1 wants a z
 // element) and returns the unit's u32 shape, so the handshake keeps its subject.
 const std = @import("std");
 pub const ztask_traits = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// V72 graduated: spin-poll synchronization (a coroutine semaphore in embryo) -- the producer sets
+// Spin-poll synchronization (a coroutine semaphore in embryo) -- the producer sets
 // flag/data and the
 // consumer polls the flag with yield until it holds, then reads data. A deterministic interleaving
 // of the idiomatic async

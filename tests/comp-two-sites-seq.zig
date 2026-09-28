@@ -1,4 +1,4 @@
-// T3b compositor multi-segment: comp calls z_call leafA / leafB in order, each yielding.
+// A multi-segment compositor: comp calls z_call leafA / leafB in order, each yielding.
 // Observable: after main's first resume A is done and B starts (global g goes 1 -> 2); a second
 // resume finishes everything.
 // Expect: link succeeds, RUN=0.

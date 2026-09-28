@@ -1,4 +1,4 @@
-// [R3 graduated] The complete error-union chain -- a z_fn returning an error set, nested try propagation,
+// The complete error-union chain -- a z_fn returning an error set, nested try propagation,
 // and the caller's catch across a suspend (success 51 / error NotFound).
 
 const std = @import("std");

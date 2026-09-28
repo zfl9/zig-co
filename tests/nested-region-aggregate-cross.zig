@@ -11,11 +11,11 @@ z_fn leaf() u32 {
     return 5;
 }
 
-// Probe (2026-09-18): a mutable aggregate local defined inside a nested region (a loop body) and
-// read after the suspension raised in the same region. This is the remaining half of item 24 --
-// the ledger calls it "nested region aggregate values" and defers it as a separate evaluation --
-// but the classifier that used to stand on that boundary belonged to the leaf emitter that L2d
-// retired, so whether the flat CFG path admits the shape has never been measured. What makes it a
+// A mutable aggregate local defined inside a nested region (a loop body) and
+// read after the suspension raised in the same region. This pins a non-scalar value crossing
+// a suspension inside a nested region (the aggregate half of the non-scalar coverage):
+// the classifier that used to stand on that boundary belonged to the retired leaf emitter,
+// so whether the flat CFG path admits the shape is what this file measures. What makes it a
 // shape of its own rather than another scalar crossing: the store and the reload must be placed
 // inside the region's own body, and the value is an aggregate, so the slot is a two-field struct
 // rather than a word. `pair.b *= 2` keeps the local a real alloc (a never-mutated `var` is an

@@ -1,4 +1,4 @@
-// T2 bisection probe bnd-while-nocross: a while (opt) |v| capture plus a nested if, but v only
+// A while (opt) |v| capture plus a nested if, but v only
 // enters the z_call argument
 // (no cross-suspend value at the arm head), isolating the "nested block" factor. Hand computation:
 // 6 yields, done == 135.

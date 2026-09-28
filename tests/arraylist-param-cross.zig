@@ -1,4 +1,4 @@
-// [R3 graduated] ArrayList as a z_fn parameter (passed by value, built in main) across a suspend --
+// ArrayList as a z_fn parameter (passed by value, built in main) across a suspend --
 // sum=60.
 
 const std = @import("std");

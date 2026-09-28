@@ -1,7 +1,6 @@
-// [graduated V85] The nested generic container ArrayList(ArrayList(u8)) across a suspend (formerly
-// tests-bug).
-// Main case: append before the yield is fine; the same op after the yield crashed (once SIGSEGV 0x30) --
-// stable after the V84 root-cause fix. Expect 42 (6*7).
+// The nested generic container ArrayList(ArrayList(u8)) across a suspend.
+// Main case: append before the yield is fine; the same op after the yield crashed (once SIGSEGV 0x30).
+// Expect 42 (6*7).
 const std = @import("std");
 pub const ztask_traits = struct {
     pub const Result = error{OutOfMemory}!u32;

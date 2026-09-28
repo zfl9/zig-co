@@ -1,4 +1,4 @@
-// P0b probe: a non-void R leaf (with an argument plus @yield); the spawn first call yields and
+// A non-void R leaf (with an argument plus @yield); the spawn first call yields and
 // resumes to done.
 // Expect: link succeeds, RUN=0; out == 99 (frame slot write), state.done == 7 (the result store
 // writes back to the caller slot

@@ -1,4 +1,4 @@
-// T2 bisection probe bnd-while-nocap: a capture-free while plus a nested if plus two vars,
+// A capture-free while plus a nested if plus two vars,
 // isolating the "nested control flow in the arm"
 // factor (zero optional). Hand computation: 10 yields, done == 55.
 // Expect: PASS (a REJECT would make the nested block the cause).

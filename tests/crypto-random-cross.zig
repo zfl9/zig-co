@@ -1,17 +1,17 @@
-// [tests-bug] SYM-ZERO recurrence (cases 1-3 after V73): generic method calls across segments.
+// Half-built-NAV symtab crash recurrence: generic method calls across segments.
 // `std.crypto.random.int(u32)` (a generic method with a comptime type parameter) --
 // a const binding inside a z_fn across a suspend -> the collection and type inference lack the
 // generic field_call shape
 // -> the guard rejects -> body analysis fails -> a half-built NAV -> symtab assert crash.
 // Same family: arena-alloc (allocator().alloc, generic), split-iterator
 // (splitScalar, a generic iterator, plus it.next()).
-// V74 rewrite (var explicit-type spill) graduated; after Phase E types always come from the probe table.
+// Types now always come from the probe table.
 const std = @import("std");
 pub const ztask_traits = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// V74 rewrite (var explicit-type spill): std.crypto.random.int, a generic method,
+// std.crypto.random.int, a generic method,
 // across a suspend (a random value -- range assertion). Expect: 0..999.
 
 z_fn job() u32 {

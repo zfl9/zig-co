@@ -1,4 +1,4 @@
-// L2c minimal resume: void R plus an empty ResumeArg, one yield, should be done after resume.
+// Minimal resume: void R plus an empty ResumeArg, one yield, should be done after resume.
 // Expect: link succeeds, RUN=0; the first call leaves state == .yielded, and after resume state == .done.
 const std = @import("std");
 

@@ -3,7 +3,7 @@ pub const ztask_traits = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// cont-suffix loop plus a suspend after the loop (B3/bug#3 shape one, a simple local):
+// cont-suffix loop plus a suspend after the loop:
 // the loop-head block's exit break points at the outer loop -- this once crashed with zirBreak null
 // because a block
 // with no suspend subtree was registered as a cross-segment dependency and the boundary replay left

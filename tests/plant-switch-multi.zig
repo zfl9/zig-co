@@ -50,7 +50,7 @@ pub fn main() !void {
         },
         else => return error.NotDone2,
     }
-    if (g != 20) return error.BadG2;
+    if (g != 20) return error.ValueMismatch;
     const t3 = try @spawn(alloc, leaf, .{3});
     switch (t3.state) {
         .done => |rv| {
@@ -58,5 +58,5 @@ pub fn main() !void {
         },
         else => return error.NotDone3,
     }
-    if (g != 30) return error.BadG3;
+    if (g != 30) return error.ValueMismatch;
 }

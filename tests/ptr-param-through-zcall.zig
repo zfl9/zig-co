@@ -1,4 +1,4 @@
-// [R3 graduated] A pointer parameter passed to a z_call subtask (a buffer shared across tasks) --
+// A pointer parameter passed to a z_call subtask (a buffer shared across tasks) --
 // the orchestrator passes main's &buf to the writer subtask, which writes 999.
 
 const std = @import("std");

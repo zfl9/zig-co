@@ -1,4 +1,4 @@
-// [V75] Optional value parameter plus an orelse unwrap binding across a suspend.
+// Optional value parameter plus an orelse unwrap binding across a suspend.
 // Mechanism: same as errunion-param -- the orelse block result enters a snapshot slot (a value snapshot).
 const std = @import("std");
 pub const ztask_traits = struct {
