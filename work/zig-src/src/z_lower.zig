@@ -1579,56 +1579,6 @@ fn surveyBodyMembers(sema: *const Sema, survey: *const Survey, body_id: u32) ?Bo
     }
 }
 
-/// One body on a suspend's ancestor chain, together with the container member through which
-/// the chain descends into the suspend. The resume road re-enters inside that container (via
-/// the resume label), so it skips the members before the container: they run on the entry road
-/// only, and anything they define is stale afterwards. The members after the container do run
-/// on the resume road (the suspend body's tail branches to the container's end). The loop body
-/// is the same shape plus a back edge, whose re-entry point is likewise past the skip.
-const ResumeRegion = struct {
-    body: u32, // Survey body id of the ancestor body
-    container: Air.Inst.Index, // Member the chain descends through (materialization point)
-    container_pos: u32, // Position of the container member the chain descends through
-    idx_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32), // member -> position in the body
-    skip_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty, // prefix defs (slot candidates)
-
-    fn deinit(self: *ResumeRegion, gpa: std.mem.Allocator) void {
-        self.idx_of.deinit(gpa);
-        self.skip_defs.deinit(gpa);
-    }
-
-    /// Position of the instruction on this region's resume side (strictly after the
-    /// container), or null when it is outside the body or not past the container.
-    /// Deeper members project through their outermost ancestor that is a direct member,
-    /// the same way suspendBodyPos projects into the suspend body.
-    fn resumePos(self: *const ResumeRegion, survey: *const Survey, inst: Air.Inst.Index) ?u32 {
-        var current = inst;
-        while (true) {
-            const body_idx = survey.body_of.get(current) orelse return null;
-            if (body_idx == self.body) {
-                const pos = self.idx_of.get(current) orelse return null;
-                return if (pos > self.container_pos) pos else null;
-            }
-            current = survey.bodies.items[body_idx].owner orelse return null;
-        }
-    }
-};
-
-/// Materialization table of one region: the skipped-prefix defs whose values cross, and the
-/// outside users taking the hoisted load (a def appears once per list; users are rows).
-const RegionPatch = struct {
-    body: u32,
-    container: Air.Inst.Index,
-    stores: std.ArrayListUnmanaged(Air.Inst.Index) = .empty, // defs; stored after themselves
-    load_users: std.ArrayListUnmanaged(ZRegionLoad) = .empty,
-
-    fn deinit(self: *RegionPatch, gpa: std.mem.Allocator) void {
-        self.stores.deinit(gpa);
-        self.load_users.deinit(gpa);
-    }
-};
-const ZRegionLoad = struct { def: Air.Inst.Index, user: Air.Inst.Index };
-
 // ==== Part 4: classified rejection gates ====
 
 // ==== Part 9: comp small helpers (compChildCall/maxUnionTy/...) ====
@@ -1672,22 +1622,6 @@ fn compChildCall(
 /// (caller skips, leftover markers preserve the baseline). union slots take max sizing
 /// (child/result single-slot sharing rule: largest size wins, ties broken by larger
 /// alignment).
-    // Post-segment store targets must be the Sema result chain (bitcast<-
-    // optional_payload<-result_arg; cloning always swaps in a fresh dest, semantics
-    // conserved). Other store shapes -> the join path. Read-only, zero mutation; may
-    // return false at gate time.
-    fn destIsResultChain(sema: *const Sema, dest_ref: Air.Inst.Ref, result_arg: ?Air.Inst.Index) bool {
-        const result = result_arg orelse return false;
-        const dest_idx = dest_ref.toIndexAllowNone() orelse return false;
-        // Live reads per use (the enclosing pass keeps appending; *const Sema already
-        // forbids growth here, live reads make it structural - use_after_growth).
-        if (tagOf(sema, dest_idx) != .bitcast) return false;
-        const mid_inst = dataOf(sema, dest_idx).ty_op.operand.toIndexAllowNone() orelse return false;
-        if (tagOf(sema, mid_inst) != .optional_payload) return false;
-        const source = dataOf(sema, mid_inst).ty_op.operand.toIndexAllowNone() orelse
-            return false;
-        return source == result;
-    }
 fn maxUnionTy(current: ?Type, candidate: Type, zcu: *const Zcu) Type {
     // The slot only has to be big enough for whichever frame is live in it; alignment is not this
     // function's business. The slot carries the strictest alignment of the candidates as a declared
@@ -4049,11 +3983,6 @@ const LowerWriter = struct {
         return idx;
     }
 
-    fn lastRef(writer: *LowerWriter) Zcu.SemaError!Air.Inst.Ref {
-        const sema = writer.sema;
-        if (sema.air_instructions.len == 0) return error.OutOfMemory;
-        return @as(Air.Inst.Index, @enumFromInt(sema.air_instructions.len - 1)).toRef();
-    }
 
     fn appendFieldPtr(
         writer: *LowerWriter,
@@ -4178,11 +4107,6 @@ const LowerWriter = struct {
         } } });
     }
 
-    fn appendTrunc(writer: *LowerWriter, ty: Air.Inst.Ref, operand: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
-        return writer.appendInstIndex(.{ .tag = .trunc, .data = .{ .ty_op = .{
-            .ty = ty, .operand = operand,
-        } } });
-    }
 
     fn appendWrapOptional(
         writer: *LowerWriter,
@@ -4328,19 +4252,6 @@ const LowerWriter = struct {
         } } });
     }
 
-    fn appendBlock(
-        writer: *LowerWriter,
-        body: []const Air.Inst.Index,
-        ty: Air.Inst.Ref,
-    ) Zcu.SemaError!Air.Inst.Index {
-        const sema = writer.sema;
-        const payload = try sema.addExtra(Air.Block{ .body_len = @intCast(body.len) });
-        try sema.air_extra.ensureUnusedCapacity(sema.gpa, body.len);
-        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(body));
-        return writer.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
-            .ty = ty, .payload = payload,
-        } } });
-    }
 
     fn setMainBody(writer: *LowerWriter, body: []const Air.Inst.Index) Zcu.SemaError!void {
         const sema = writer.sema;
