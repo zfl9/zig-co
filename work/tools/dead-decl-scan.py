@@ -91,6 +91,12 @@ def declaration_end(lines, start):
     raise AssertionError(f'unterminated declaration at line {start + 1}')
 
 
+def word_counts(text):
+    """Identifier frequency table of one comment-stripped source blob."""
+    from collections import Counter
+    return Counter(re.findall(r'[A-Za-z_][A-Za-z0-9_]*', text))
+
+
 def scan(path, revision=None):
     if revision is None:
         with open(path) as handle:
@@ -103,16 +109,21 @@ def scan(path, revision=None):
             check=True,
         ).stdout
     lines = text.split('\n')
-    other = corpus(path)
+    # Inverted index: count every identifier in the rest of the tree once, then each
+    # declaration is a dict lookup. Scanning the whole corpus per name crawls on
+    # huge trees (Sema.zig timed out); only the target file is recounted per round.
+    from collections import Counter
+    frozen = Counter()
+    for blob in corpus(path):
+        frozen.update(word_counts(blob))
     dead = []
     while True:
-        files = other + [strip_comments('\n'.join(lines))]
+        live = frozen + word_counts(strip_comments('\n'.join(lines)))
         found = []
         for name, i in declarations(lines):
             if lines[i].strip() == '':
                 continue
-            references = sum(len(re.findall(r'\b' + re.escape(name) + r'\b', blob)) for blob in files)
-            if references <= 1:
+            if live.get(name, 0) <= 1:
                 found.append((name, i))
         if not found:
             return dead
