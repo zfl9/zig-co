@@ -918,7 +918,7 @@ pub const Inst = struct {
         /// `z_call callee(args)`: in-frame inline call marker. Uses the `ty_pl` field with
         /// the `Call` payload (args_len = user args + 3 hidden) + trailing unique inner
         /// `.call` ref (L2a; callee + args all live on inner, the marker owns no
-        /// duplicates). Result type = user return R (ty field stored explicitly; the pass
+        /// duplicates). Result type = UserRet (ty field stored explicitly; the pass
         /// builds result slots from ty).
         @"z_call",
         /// `@Task()`: task type marker. Uses the `ty_op` field (operand = void_value).
@@ -1795,7 +1795,7 @@ pub fn typeOfIndex(air: *const Air, inst: Air.Inst.Index, ip: *const InternPool)
 
         .tag_name, .error_name => return .slice_const_u8_sentinel_0,
 
-        // z-pass: z_call's R explicitly stored in ty (user return; ActorRet is the
+        // z-pass: z_call's UserRet explicitly stored in ty (ActorRet is the
         // callee's ABI return).
         .@"z_call" => return datas[@intFromEnum(inst)].ty_pl.ty.toType(),
         .call, .call_always_tail, .call_never_tail, .call_never_inline => {

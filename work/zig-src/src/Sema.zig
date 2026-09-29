@@ -7059,7 +7059,7 @@ pub fn zRecordUserRetTy(
     try sema.pt.zcu.z_fn_user_ret_types.put(sema.gpa, @enumFromInt(@intFromEnum(owner_nav)), bare_return_type.toIntern());
     // Task side table registered isomorphically (hidden task params erased, the pass's
     // only origin; mutex already held).
-    const task_info = try sema.getZTaskInfo(block, src);
+    const task_info = try sema.zGetTaskInfo(block, src);
     try sema.pt.zcu.z_fn_task_types.put(sema.gpa, func_index, task_info.task_ty.toIntern());
     try sema.pt.zcu.z_fn_task_types.put(sema.gpa, @enumFromInt(@intFromEnum(owner_nav)), task_info.task_ty.toIntern());
 }
@@ -7281,7 +7281,7 @@ fn zGetTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
     };
 }
 
-fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskInfo {
+fn zGetTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskInfo {
     const pt = sema.pt;
     const zcu = pt.zcu;
     const gpa = sema.gpa;
@@ -7538,7 +7538,7 @@ fn zirZYield(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const src = block.nodeOffset(inst_data.src_node);
     try sema.zGuardRuntime(block, src, "@yield");
-    const info = try sema.getZTaskInfo(block, src);
+    const info = try sema.zGetTaskInfo(block, src);
     return block.addInst(.{
         .tag = .z_yield,
         .data = .{ .ty_op = .{
@@ -7596,7 +7596,7 @@ fn zirZTask(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const src = block.nodeOffset(inst_data.src_node);
     try sema.zGuardRuntime(block, src, "@task");
-    const info = try sema.getZTaskInfo(block, src);
+    const info = try sema.zGetTaskInfo(block, src);
     return block.addInst(.{
         .tag = .z_task,
         .data = .{ .ty_op = .{
@@ -7612,7 +7612,7 @@ fn zirZTask(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
 fn zirZResumeArgTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const src = block.nodeOffset(inst_data.src_node);
-    const info = try sema.getZTaskInfo(block, src);
+    const info = try sema.zGetTaskInfo(block, src);
     return Air.internedToRef(info.resume_ty.toIntern());
 }
 
@@ -7630,7 +7630,7 @@ fn zirZCtxTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     const gpa = sema.gpa;
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const src = block.nodeOffset(inst_data.src_node);
-    const info = try sema.getZTaskInfo(block, src);
+    const info = try sema.zGetTaskInfo(block, src);
     if (info.init_fn == .none) return Air.internedToRef(info.ctx_ty.toIntern());
     if (info.init_param_tys.len == 0) {
         return Air.internedToRef(try zcu.intern_pool.getTupleType(gpa, pt.tid, .{
@@ -7679,7 +7679,7 @@ fn zirZResumeCancel(
     const extra = sema.code.extraData(Zir.Inst.Bin, inst_data.payload_index).data;
     const src = block.nodeOffset(inst_data.src_node);
     try sema.zGuardRuntime(block, src, name);
-    const info = try sema.getZTaskInfo(block, src);
+    const info = try sema.zGetTaskInfo(block, src);
     const t_src = block.builtinCallArgSrc(inst_data.src_node, 0);
     const arg_src = block.builtinCallArgSrc(inst_data.src_node, 1);
     const t = try sema.resolveInst(extra.lhs);
@@ -8075,7 +8075,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     const sa_call = try sema.analyzeCall(block, sa_helper, sema.typeOf(sa_helper), src, src, .auto, false, .{ .resolved = .{ .src = src, .args = &sa_args_buf } }, null, .call);
     // Spawn expression type first (join skeleton + err-arm wrap need it before the
     // inner call; pure scope lookup, independent of later emission).
-    const info = try sema.getZTaskInfo(block, src);
+    const info = try sema.zGetTaskInfo(block, src);
     // User data, two shapes decided by the context type:
     //
     //  - `init` declared: the fourth argument is that function's parameter tuple (AstGen pointed it
@@ -8087,7 +8087,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     //    would produce, including "missing struct field" for a field that declares no default
     //    (upstream's rule: a value is complete or it is an error). A `void` context declaration
     //    (none at the root) is zero sized, which the pass recognizes and skips the store for;
-    //    getZTaskInfo already vetted the type, so non-void means struct.
+    //    zGetTaskInfo already vetted the type, so non-void means struct.
     //
     // Either way the decision is materialized here, before the fork and the join, so what it
     // produces dominates every use.
@@ -9030,7 +9030,7 @@ fn analyzeCall(
                     inst_declared_ret,
                     func_ret_ty_src,
                 );
-                const task_info = try sema.getZTaskInfo(block, call_src);
+                const task_info = try sema.zGetTaskInfo(block, call_src);
                 zcu.comp.mutex.lock();
                 defer zcu.comp.mutex.unlock();
                 try zcu.z_fn_user_ret_types.put(sema.gpa, func_instance, inst_ret_ty.toIntern());
@@ -10815,7 +10815,7 @@ fn funcCommon(
         const ret_idx = bare_return_type.toIntern();
         if (!ret_poison) {
             const nav_ty: InternPool.Index = @enumFromInt(@intFromEnum(sema.owner.unwrap().nav_val));
-            const task_info = try sema.getZTaskInfo(block, ret_ty_src);
+            const task_info = try sema.zGetTaskInfo(block, ret_ty_src);
             zcu.comp.mutex.lock();
             defer zcu.comp.mutex.unlock();
             try zcu.z_fn_user_ret_types.put(sema.gpa, nav_ty, ret_idx);
@@ -10856,7 +10856,7 @@ fn funcCommon(
         // body behind it and never resolves; instances register their own UserRet at birth.
         if (is_z_fn and !is_generic and !ret_poison and func_decl.error_union != .none) {
             const nav_ty: InternPool.Index = @enumFromInt(@intFromEnum(sema.owner.unwrap().nav_val));
-            const task_info = try sema.getZTaskInfo(block, ret_ty_src);
+            const task_info = try sema.zGetTaskInfo(block, ret_ty_src);
             zcu.comp.mutex.lock();
             defer zcu.comp.mutex.unlock();
             try zcu.z_fn_user_ret_types.put(sema.gpa, func_index, func_decl.error_union);

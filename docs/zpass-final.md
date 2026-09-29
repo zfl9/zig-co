@@ -438,7 +438,7 @@ Frame(f) = {
 
 **分工**：`Sema` 只发类型正确的 `AIR` 标记（`z_call/z_yield/z_spawn/z_resume/z_cancel/z_task` + 入口派发由 `z_lower` 用标准 `switch_br` 合成；`z_labeladdr`/`z_indirectbr` 已**全链路删除**（2026-09-19 ✓），跳转拼写 = `z_label`/`z_br`/`z_condbr`），`frame` 布局/`spill`/`dispatch`/`driver` 全在 `src/z_lower.zig` 单 `pass` 闭环；`Sema` 不展开控制流、不定帧版式。
 
-**最小侵入**：`Sema 526`（`446` 连续 `z_*` 块 + `~80` 钩子）为标记层必须下限——`getZTaskInfo` 合成 `@Task()`、`zGetActorRetTy`/`zRecord`/`zCallee` 维护 `R→ActorRet` 边表、`7×zirZ*` 复用 `analyzeCall` 推导，`port` 时整块 `cp` 即可；其余 `tokenizer/Parse/Ast 20+`、`Zir 82`、`InternPool 16`、`Air 73` 均为定义/门禁，`LLVM 96` 仅 `4` 守卫。
+**最小侵入**：`Sema 526`（`446` 连续 `z_*` 块 + `~80` 钩子）为标记层必须下限——`zGetTaskInfo` 合成 `@Task()`、`zGetActorRetTy`/`zRecordUserRetTy`/`zUserRetTyOfCallee` 维护 `UserRet→ActorRet` 边表、`7×zirZ*` 复用 `analyzeCall` 推导，`port` 时整块 `cp` 即可；其余 `tokenizer/Parse/Ast 20+`、`Zir 82`、`InternPool 16`、`Air 73` 均为定义/门禁，`LLVM 96` 仅 `4` 守卫。
 
 **命名/注释**：新增一律 `z_` 前缀 + 首行 `// z-pass：` 段注（职责/时序/守卫原因），`grep -rn "z-pass\\|z_\\|isZFn" work/zig-src` 即 `port` 补丁；`36` 文件清单即清单，`z_lower` 只增不扩 `Sema`。
 
@@ -554,7 +554,7 @@ defer/errdefer 体内 suspend（退出路径内联，挂起劫持返回路径；
 
 ### 3. 影响面（实施清单）
 
-1. Sema `getZTaskInfo`：Task 合成加第 4 字段（类型上式）。
+1. Sema `zGetTaskInfo`：Task 合成加第 4 字段（类型上式）。
 2. pass spawn 展开：init 序列加 entry store（callee 符号→擦除→store）。
 3. pass drive 合成（`driveActorInner`）：callee 来源由"同体 spawn 链反查"改为"task.entry load"。
    同体链可退化为断言/优化（entry 恒对得上），跨函数即通。

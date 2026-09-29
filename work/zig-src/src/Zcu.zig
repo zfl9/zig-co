@@ -188,10 +188,10 @@ z_frame_ty_of: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index)
 z_expand_active: std.AutoArrayHashMapUnmanaged(InternPool.Index, void) = .empty,
 /// z-pass: z_fn user return types (key=func_index; key=owner_nav stores template level).
 /// ActorRet is the ABI return; user returns travel the result pointer/state.done - the
-/// side table records R. Guard: comp.mutex (multithreaded analysis).
+/// side table records UserRet. Guard: comp.mutex (multithreaded analysis).
 z_fn_user_ret_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
 /// z-pass: z_fn task header types (key=func_index; key=owner_nav stores template level;
-/// isomorphic with the R side table). Hidden task params already erased to *anyopaque;
+/// isomorphic with the UserRet side table). Hidden task params already erased to *anyopaque;
 /// the pass consults this table when it needs the true layout (state field 2 / union
 /// payload). Guard: comp.mutex (multithreaded analysis).
 z_fn_task_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
