@@ -1,0 +1,44 @@
+const std = @import("std");
+
+// The drive guard (z_lower.zig driveActorInner) admits only a `.yielded` task, so resuming a
+// finished one is a use-after-terminal: the pass must turn it into a safety panic
+// (`panic.reachedUnreachable`) in Debug/ReleaseSafe. This pins the positive path -- the panic
+// has to actually fire, and only after `.done` was reached -- so a refactor that silently
+// no-ops or restarts a finished task is caught. tests/resume-after-done.zig pins the supported
+// side (drive only while `.yielded`), which is why plain re-entry is absent from the corpus.
+//
+// Why a custom handler: the engine judges a case by exit status, and an aborting process is
+// indistinguishable from any other run failure. The handler translates "the guard's panic
+// arrived at the intended spot" into exit status 0 and every other shape into a nonzero status.
+pub const panic = std.debug.FullPanic(guardHandler);
+
+var armed = false;
+
+fn guardHandler(msg: []const u8, ret_addr: ?usize) noreturn {
+    _ = ret_addr;
+    if (!armed) std.process.exit(1); // panicked before the re-drive: wrong entry point
+    if (!std.mem.eql(u8, msg, "reached unreachable code")) std.process.exit(2);
+    std.process.exit(0);
+}
+
+pub const ZTaskContext = struct {
+    pub const Result = u32;
+    pub const ResumeArg = struct {};
+};
+
+z_fn worker() u32 {
+    _ = @yield();
+    return 7;
+}
+
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const rt = try @spawn(alloc, worker, .{});
+    while (rt.state == .yielded) @resume(rt, .{});
+    if (rt.state != .done) return error.NotDone;
+    armed = true;
+    @resume(rt, .{}); // must trip the drive guard, not silently re-run
+    // The guard never returns; reaching this line means it did not fire.
+    std.process.exit(3);
+}
