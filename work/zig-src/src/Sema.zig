@@ -7037,7 +7037,7 @@ fn zEvalGenericRetTy(
     return full_ty;
 }
 
-/// z-pass: register z_fn func_index -> user return R (for body-time / call-site /
+/// z-pass: register z_fn func_index -> UserRet (for body-time / call-site /
 /// instance lookup). Generic owners: register at declaration tip (no func key yet - tips
 /// have only nav); non-generics: register after funcCommon produces func_index (nav +
 /// func dual keys).
@@ -7064,10 +7064,10 @@ pub fn zRecordUserRetTy(
     try sema.pt.zcu.z_fn_task_types.put(sema.gpa, @enumFromInt(@intFromEnum(owner_nav)), task_info.task_ty.toIntern());
 }
 
-/// z-pass: look up a z_fn user return R from an analyzed inner call. The call's
+/// z-pass: look up a z_fn UserRet from an analyzed inner call. The call's
 /// callee operand is the instance for generic instantiations (plain calls: the decl),
-/// so per-instance R registered at instantiation is visible here; the template ref
-/// alone would miss for poison-R shapes (and cross-talk for multi-instance ones).
+/// so per-instance UserRet registered at instantiation is visible here; the template ref
+/// alone would miss for poisoned-UserRet shapes (and cross-talk for multi-instance ones).
 /// Falls back to resolving `func_ref` when `inner` is not a `.call` instruction.
 pub fn zUserRetTyOfInnerCall(
     sema: *Sema,
@@ -7086,7 +7086,7 @@ pub fn zUserRetTyOfInnerCall(
     return sema.zUserRetTyOfCallee(block, src, func_ref);
 }
 
-/// z-pass: `@spawn` Result agreement between the marker's user R and the context Result.
+/// z-pass: `@spawn` Result agreement between the marker's UserRet and the context Result.
 /// An inferred callee set resolves demand-driven here (upstream ensure flow; a self spawn
 /// fails loudly inside). Agreement is coercion, not identity: payloads must match exactly
 /// and error sets agree by subset with `anyerror` on top (an inferred set has no writable
@@ -7096,36 +7096,36 @@ fn zSpawnResultAgree(
     sema: *Sema,
     block: *Block,
     src: LazySrcLoc,
-    marker_r_ty: Type,
+    marker_user_ret_ty: Type,
     result_ty: Type,
     shown_ty: *Type,
 ) CompileError!?Type {
     const pt = sema.pt;
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
-    var marker_r = marker_r_ty;
-    if (marker_r.zigTypeTag(zcu) == .error_union) {
-        const set_idx = ip.errorUnionSet(marker_r.toIntern());
+    var marker_user_ret = marker_user_ret_ty;
+    if (marker_user_ret.zigTypeTag(zcu) == .error_union) {
+        const set_idx = ip.errorUnionSet(marker_user_ret.toIntern());
         if (ip.indexToKey(set_idx) == .inferred_error_set_type) {
             const resolved = try sema.resolveInferredErrorSet(block, src, set_idx);
-            marker_r = try pt.errorUnionType(
+            marker_user_ret = try pt.errorUnionType(
                 Type.fromInterned(resolved),
-                Type.fromInterned(ip.errorUnionPayload(marker_r.toIntern())),
+                Type.fromInterned(ip.errorUnionPayload(marker_user_ret.toIntern())),
             );
         }
     }
     // The caller prints this on mismatch; it must be the resolved type, never the
     // raw inferred-set expression.
-    shown_ty.* = marker_r;
-    if (marker_r.toIntern() == result_ty.toIntern()) return marker_r;
-    if (marker_r.zigTypeTag(zcu) != .error_union or result_ty.zigTypeTag(zcu) != .error_union)
+    shown_ty.* = marker_user_ret;
+    if (marker_user_ret.toIntern() == result_ty.toIntern()) return marker_user_ret;
+    if (marker_user_ret.zigTypeTag(zcu) != .error_union or result_ty.zigTypeTag(zcu) != .error_union)
         return null;
-    if (ip.errorUnionPayload(marker_r.toIntern()) != ip.errorUnionPayload(result_ty.toIntern()))
+    if (ip.errorUnionPayload(marker_user_ret.toIntern()) != ip.errorUnionPayload(result_ty.toIntern()))
         return null;
-    const marker_set = ip.errorUnionSet(marker_r.toIntern());
+    const marker_set = ip.errorUnionSet(marker_user_ret.toIntern());
     const result_set = ip.errorUnionSet(result_ty.toIntern());
-    if (marker_set == result_set) return marker_r;
-    if (result_set == .anyerror_type) return marker_r;
+    if (marker_set == result_set) return marker_user_ret;
+    if (result_set == .anyerror_type) return marker_user_ret;
     if (marker_set == .anyerror_type) return null;
     const marker_names = switch (ip.indexToKey(marker_set)) {
         .error_set_type => |t| t.names,
@@ -7138,10 +7138,10 @@ fn zSpawnResultAgree(
     for (marker_names.get(ip)) |name| {
         if (result_names.nameIndex(ip, name) == null) return null;
     }
-    return marker_r;
+    return marker_user_ret;
 }
 
-/// z-pass: look up a z_fn user return R. Key order: func (instance/decl) -> owner_nav
+/// z-pass: look up a z_fn UserRet. Key order: func (instance/decl) -> owner_nav
 /// (generic owner). All miss -> compile error (should never happen: z_fn declarations
 /// always pass funcCommon registration).
 pub fn zUserRetTyOfCallee(
@@ -7798,9 +7798,9 @@ fn zCallExpand(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
     const call_dbg_node: Zir.Inst.Index = @enumFromInt(@intFromEnum(site.inst) - 1);
     const call_start: usize = block.instructions.items.len;
     const inner_call = try sema.analyzeCall(block, func, site.func_ty, site.callee_src, site.call_src, .auto, false, args_info, call_dbg_node, .@"z_call");
-    // User return R (FuncType already rewritten to ActorRet). Resolved from the
+    // UserRet (FuncType already rewritten to ActorRet). Resolved from the
     // analyzed inner call so generic instances hit their own registration (the
-    // template ref would miss for poison-R shapes); R feeds the marker below.
+    // template ref would miss for poisoned-UserRet shapes); UserRet feeds the marker below.
     const user_ret_ty = try sema.zUserRetTyOfInnerCall(block, site.callee_src, inner_call, func);
 
     const inner_idx = inner_call.toIndexAllowNone() orelse
@@ -7823,7 +7823,7 @@ fn zCallExpand(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
     if (inner_pos == block.instructions.items.len) inner_pos = call_start;
     block.instructions.items.len = inner_pos;
 
-    // outer `.z_call` marker: R type (user return); payload = Call{args_len} + trailing
+    // outer `.z_call` marker: UserRet type; payload = Call{args_len} + trailing
     // inner `.call` ref (L2a; callee + args all live on inner, the marker owns no
     // duplicates). Method syntax contributes one extra argument: the receiver, which
     // analyzeCall prepends from `args_info`'s bound arg and the station must copy like any
@@ -7844,7 +7844,7 @@ fn zCallExpand(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
             .payload = marker_payload,
         } },
     });
-    // User-level discard checks (R type; same semantics as ordinary calls'
+    // User-level discard checks (UserRet type; same semantics as ordinary calls'
     // ensure_result_used).
     if (site.ensure_result_used) try sema.ensureResultUsed(block, user_ret_ty, site.call_src);
     // z-pass: drain association anchor (the next drain marker belongs to this site).
@@ -7967,7 +7967,7 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     }
     // Inner actor call: ordinary call semantics (operation=.z_call exempts the z_fn
     // rejection), returning ActorRet. ensure_result_used=false: the inner result is cut
-    // off; user-level discard checks are borne by the outer marker (the marker's R
+    // off; user-level discard checks are borne by the outer marker (the marker's UserRet
     // type); ActorRet is an ABI value, never report "ignored" to users.
     var input_is_error = false;
     const args_info: CallArgsInfo = .{ .zir_call = .{
@@ -8161,14 +8161,14 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     // post-handling semantics; ok-relative: the save must sit past the OOM fork).
     const block_index: Air.Inst.Index = @enumFromInt(ok_sub.instructions.items.len);
     // Inner first call: ordinary call semantics (actor ABI). operation=.z_call exempts
-    // the z_fn rejection (the emit layer always emits .call). User return R looked up via
+    // the z_fn rejection (the emit layer always emits .call). UserRet looked up via
     // zUserRetTyOfCallee (FuncType already ActorRet).
     const inner = try sema.analyzeCall(&ok_sub, func_ref, func_ty, func_src, src, .auto, false, .{ .resolved = .{
         .src = src,
         .args = spread,
     } }, null, .@"z_call");
     const user_ret_ty = try sema.zUserRetTyOfInnerCall(&ok_sub, func_src, inner, func_ref);
-    // marker: R type (user return); the pass uses it for Result checks and result
+    // marker: UserRet type; the pass uses it for Result checks and result
     // slots; trailing inner `.call` ref (L2a; callee + args all live on inner). Inner
     // actor calls are .call; markers are the z_call primitive (LLVM todo backstop).
     try sema.air_extra.ensureUnusedCapacity(sema.gpa, @typeInfo(Air.Call).@"struct".fields.len + 1);
@@ -8981,15 +8981,15 @@ fn analyzeCall(
                 .generic_owner = func_val.?.toIntern(),
                 .comptime_args = comptime_args,
             });
-            // z-pass: register a generic z_fn instance's concrete R at birth. The
-            // template declaration skips registration while R is poison (correct: R
-            // unknowable there), and instantiation is the only moment R becomes
+            // z-pass: register a generic z_fn instance's concrete UserRet at birth. The
+            // template declaration skips registration while UserRet is poison (correct: UserRet
+            // unknowable there), and instantiation is the only moment UserRet becomes
             // concrete; without this write the body/call-site/pass lookups all miss
             // and fall back to ActorRet. Detection is free (generic z_fn declared
             // types carry the z_fn bit). Instance key only: distinct instances have
-            // distinct R, so the template nav must stay empty.
+            // distinct UserRet, so the template nav must stay empty.
             if (func_ty.isZFn(zcu)) {
-                // An inferred R wraps a shadow instance's fresh set. The runtime
+                // An inferred UserRet wraps a shadow instance's fresh set. The runtime
                 // instance above stays ActorRet (call/body/ABI all machine); the
                 // shadow (same instantiation, user payload under inferred set) is
                 // never called or referenced and exists only to own the set through
@@ -9036,7 +9036,7 @@ fn analyzeCall(
                 try zcu.z_fn_user_ret_types.put(sema.gpa, func_instance, inst_ret_ty.toIntern());
                 try zcu.z_fn_task_types.put(sema.gpa, func_instance, task_info.task_ty.toIntern());
                 // Resolution addresses the inferred set's owner (the shadow), while
-                // call sites address the runtime instance: register R (and task)
+                // call sites address the runtime instance: register UserRet (and task)
                 // under both keys (same EU).
                 if (fn_zir_info.inferred_error_set) {
                     const shadow_owner = ip.iesFuncIndex(ip.errorUnionSet(inst_ret_ty.toIntern()));
@@ -9076,7 +9076,7 @@ fn analyzeCall(
             .compile_time,
             => unreachable,
         };
-        // z-pass: inner actor calls inside z_fn always emit ordinary .call (outer R-type
+        // z-pass: inner actor calls inside z_fn always emit ordinary .call (outer UserRet-type
         // markers wrapped by zirZCall/zirZSpawn per user return; operation only controls
         // the z_fn rejection exemption).
         const call_tag: Air.Inst.Tag = call_tag_by_modifier;
@@ -10803,8 +10803,8 @@ fn funcCommon(
     const ret_poison = bare_return_type.isGenericPoison();
 
     // z-pass: z_fn declaration-time return type rewrite - FuncType return = ActorRet
-    // (ABI); user return R enters the side table (decl/nav dual keys, instances fall
-    // back to owner). Neither ActorRet nor the task type depends on R, so an inferred R
+    // (ABI); UserRet enters the side table (decl/nav dual keys, instances fall
+    // back to owner). Neither ActorRet nor the task type depends on UserRet, so an inferred UserRet
     // only defers its own registration: concrete functions register at declaration,
     // generic templates at instantiation (each instance owns its inferred set).
     const z_user_ret: ?Type = if (!is_z_fn) null else blk: {
@@ -10853,7 +10853,7 @@ fn funcCommon(
         });
         const func_index = func_decl.func;
         // Generic templates stay out of the side table: their inferred set has no
-        // body behind it and never resolves; instances register their own R at birth.
+        // body behind it and never resolves; instances register their own UserRet at birth.
         if (is_z_fn and !is_generic and !ret_poison and func_decl.error_union != .none) {
             const nav_ty: InternPool.Index = @enumFromInt(@intFromEnum(sema.owner.unwrap().nav_val));
             const task_info = try sema.getZTaskInfo(block, ret_ty_src);
