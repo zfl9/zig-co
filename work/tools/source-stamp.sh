@@ -19,6 +19,11 @@ zig_co_source_fingerprint() {
     local root="$1"
     (
         cd "$root" || return 1
+        # Byte-wise ordering: sort is locale-sensitive, and a UTF-8 collation (a common host
+        # default) reorders the file list, so an identical tree would otherwise fingerprint
+        # differently per host -- a handoff's value computed under en_US.UTF-8 disagreed with
+        # the C-locale one for exactly this reason.
+        export LC_ALL=C
         find src lib/std build.zig -name '*.zig' -print0 2>/dev/null | sort -z \
             | xargs -0 sha256sum 2>/dev/null | sha256sum | cut -d' ' -f1
     )

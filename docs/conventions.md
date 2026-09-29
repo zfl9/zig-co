@@ -134,6 +134,8 @@
   把源码树的 sha256 写入 `work/zig-src/build/stage3/.source-stamp`，
   `work/run.sh` 在跑矩阵前重算并比对，不一致则拒绝（`ZIG_CO_ALLOW_STALE=1` 放行）。
   判定逻辑集中在 `work/tools/source-stamp.sh`（两脚本 source 同一份）。
+  指纹按**字节序**计算（脚本内 `export LC_ALL=C`），跨机可比：曾出现同一份源码在宿主
+  UTF-8 collation 下算出不同值（`sort` 按 locale 重排文件列表）；行尾 CRLF 是另一独立因素。
   **构建输出必须看到「构建成功」行**；失败构建不会写新戳，旧戳继续描述磁盘上那个旧二进制。
 - **善用 zig debug 选项**（`zig build-exe --help` 可查）：`--verbose-air`、
   `--verbose-llvm-ir`、`--debug-log [scope]`（常用 scope：`liveness`、`z_lower`）。
