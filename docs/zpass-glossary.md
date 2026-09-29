@@ -75,7 +75,6 @@
 | done | 完成出口：actor 返回 `ActorRet.done` | `Emitter.done_id` |
 | join | 双臂 → 尾站汇入点（join shape；pc 永不取） | `plan.after_label` |
 | sink | 双臂完成汇入点（sink shape 单站；pc 永不取） | `plan.after_label` |
-| rsel | 条件路由选择（condbr 直接路由；无臂时零开销；现无独立标号） | `appendZCondBr` |
 | 条件站 / 臂站恢复点 | loop/switch 体内的站恢复点 | `emitStation` |
 | cont | 继续点（cond 展开的 continuation 游标；switch 臂尾跳回点 / 段流展开指针） | `plan.cont_label` |
 
