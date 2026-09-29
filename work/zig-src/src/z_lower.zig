@@ -13,16 +13,16 @@
 // references scattered through this file keep pointing at the same code.
 //   Part 1: file header (the doc comment above) + this map.
 //   Part 2: AIR reader helpers (airViewOf/tagOf/dataOf/...).
-//   Part 3: frame/task routing (BaseRefs/routeTopInst/seg*).
+//   Part 3: frame/task routing (BaseRefs/FrameLayout/verifyBody/...).
 //   Part 4: classified rejection gates.
 //   Part 9: comp small helpers (compChildCall/maxUnionTy/...).
-//   Part 10: early-exit family + station decoding (ZEarlyExit/earlyRetOf/decodeStationSite).
+//   Part 10: station decoding (decodeStationSite).
 //   Part 13: survey types (ZSite).
 //   Part 15: RefWalker (operand find/replace/verify).
 //   Part 16: assert self-verification family.
 //   Part 17: drive/expand/spawn/marker machinery.
 //   Part 18: LowerWriter + emission helpers.
-//   Part 19: flat CFG plan over CfgSurvey.
+//   Part 19: flat plan over the survey.
 const std = @import("std");
 const build_options = @import("build_options");
 const Air = @import("Air.zig");
@@ -67,7 +67,7 @@ pub const ZFnRecord = struct {
 /// carry defaults to emit_shape at the lowerBody funnel.
 const DeclineReason = union(enum) {
     none,
-    survey: CfgSurvey.Reason,
+    survey: Survey.Reason,
     plan_audit: []const u8,
     emit_shape,
     spawn_shape,
@@ -1514,7 +1514,7 @@ fn firstResidueTag(sema: *const Sema) ?Air.Inst.Tag {
 /// hold its slice themselves); null = slot not tabled or payload not understood.
 /// Returned as an offset handle: the caller reads through get, so later appends cannot
 /// dangle it.
-fn surveyBodyMembers(sema: *const Sema, survey: *const CfgSurvey, body_id: u32) ?BodyRef {
+fn surveyBodyMembers(sema: *const Sema, survey: *const Survey, body_id: u32) ?BodyRef {
     const info = survey.bodies.items[body_id];
     // A drain has no owner container: its members are the ones Sema recorded for the site, in the
     // `air_extra` shape every other body uses.
@@ -1601,7 +1601,7 @@ const ResumeRegion = struct {
     /// container), or null when it is outside the body or not past the container.
     /// Deeper members project through their outermost ancestor that is a direct member,
     /// the same way suspendBodyPos projects into the suspend body.
-    fn resumePos(self: *const ResumeRegion, survey: *const CfgSurvey, inst: Air.Inst.Index) ?u32 {
+    fn resumePos(self: *const ResumeRegion, survey: *const Survey, inst: Air.Inst.Index) ?u32 {
         var current = inst;
         while (true) {
             const body_idx = survey.body_of.get(current) orelse return null;
@@ -1699,7 +1699,7 @@ fn maxUnionTy(current: ?Type, candidate: Type, zcu: *const Zcu) Type {
     return ty;
 }
 
-// ==== Part 10: early-exit family + station decoding ====
+// ==== Part 10: station decoding ====
 
 /// Decode one station marker into a survey site (the callee/arity/frame rules the
 /// top-level scan enforces; null = out of scope). Shared by the top-level scan and the
@@ -2359,8 +2359,8 @@ test "the narrow window table names each tag once and stays inside the payload" 
 }
 
 // ==== Part 16: assert self-verification family ====
-/// Assertion kit: AIR snapshot + rollback (lowerLeaf/lowerCompositor
-/// restore the pre-lowering state on anything but success, leftover markers -> codegen
+/// Assertion kit: AIR snapshot + rollback (restore the pre-lowering state on anything
+/// but success, leftover markers -> codegen
 /// TODO with old semantics; orphaned mutations never leak - the institutional backstop
 /// of the mutate-then-read-only principle).
 /// Rollback boundary contract (silent-corruption backstop): every body handle in the pass is
@@ -2610,7 +2610,7 @@ fn dropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
     _ = zcu.z_frame_ty_of.swapRemove(@enumFromInt(@intFromEnum(owner_nav)));
 }
 
-/// CFG survey - recursive body-tree walk (observes only, never decides; emission changes
+/// Body survey - recursive body-tree walk (observes only, never decides; emission changes
 /// zero behavior). Runs before all gates and synthesis (REJECT bodies covered too),
 /// taking Sema's original bodies as input (zero appends at survey time, extra slice
 /// borrows stable; every record is an index, naturally immune to reallocation). Outputs
@@ -2634,10 +2634,10 @@ fn dropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
 /// later points still ends store+ret). Invariant: splitting only adds dispatch-table
 /// rows + reorders body indices, never changing any value's def/use membership
 /// semantics - whatever spills still spills (only the segment numbers become suspend
-/// ordinals, see segOf); so segmentation decouples from spill: spill logic untouched
+/// ordinals, see Survey); so segmentation decouples from spill: spill logic untouched
 /// line by line, only the segment-number source changes (pos/yields -> survey suspend
 /// ordinals).
-const CfgSurvey = struct {
+const Survey = struct {
     const Slot = enum { main, block_body, loop_body, then_body, else_body, try_body,
         case_body, switch_else, inline_body, drain_body };
     const BodyInfo = struct { owner: ?Air.Inst.Index, slot: Slot, aux_data: u32, loop_depth: u32, len: u32 };
@@ -2660,7 +2660,7 @@ const CfgSurvey = struct {
     reason: Reason = .none,
     const Reason = enum { none, nest_depth, fits_block, fits_cond, fits_try, fits_tryptr, fits_inline, audit };
 
-    fn deinit(self: *CfgSurvey, gpa: std.mem.Allocator) void {
+    fn deinit(self: *Survey, gpa: std.mem.Allocator) void {
         self.bodies.deinit(gpa);
         self.body_of.deinit(gpa);
         self.yields.deinit(gpa);
@@ -2669,7 +2669,7 @@ const CfgSurvey = struct {
     }
 
     /// Downgrade (first-cause sticky + loud).
-    fn mark(self: *CfgSurvey, reason: Reason) void {
+    fn mark(self: *Survey, reason: Reason) void {
         if (self.reason == .none) self.reason = reason;
         self.complete = false;
     }
@@ -2684,7 +2684,7 @@ const CfgSurvey = struct {
     // suspends - then/else/block - taken over by the existing splice, loops merely
     /// their ancestors, never constituting direct-hang rejection; the survey only
     /// records, never decides).
-    fn suspendInLoopBody(self: *const CfgSurvey) bool {
+    fn suspendInLoopBody(self: *const Survey) bool {
         for (self.yields.items) |yield_pos| {
             if (self.bodies.items[yield_pos.body].slot == .loop_body) return true;
         }
@@ -2698,13 +2698,13 @@ const CfgSurvey = struct {
     /// scan over the index range must skip those (visiting one can fabricate a reference
     /// to a live instruction from undefined payload), while still visiting lowering's own
     /// synthesized instructions - they are real and must receive slot rewrites too.
-    fn isLive(self: *const CfgSurvey, inst: Air.Inst.Index) bool {
+    fn isLive(self: *const Survey, inst: Air.Inst.Index) bool {
         if (self.body_of.contains(inst)) return true;
         return @intFromEnum(inst) >= self.orig_inst_count;
     }
 
     fn run(
-        self: *CfgSurvey,
+        self: *Survey,
         sema: *const Sema,
         func_index: InternPool.Index,
         main_body: []const Air.Inst.Index,
@@ -2777,7 +2777,7 @@ const CfgSurvey = struct {
     }
 
     fn addBody(
-        self: *CfgSurvey,
+        self: *Survey,
         sema: *const Sema,
         owner: ?Air.Inst.Index,
         slot: Slot,
@@ -2796,7 +2796,7 @@ const CfgSurvey = struct {
     }
 
     fn walkBody(
-        self: *CfgSurvey,
+        self: *Survey,
         sema: *const Sema,
         body_id: u32,
         body: []const Air.Inst.Index,
@@ -2884,7 +2884,7 @@ const CfgSurvey = struct {
 /// Expand top-level z_resume/z_cancel one by one in plain fns (caller-side drive shared;
 /// cancel sets canceling + skips already-set branches, spec section 5.5). Yield-value
 /// materialization on the callee side left for later implementation, so leaves with
-/// cross-block uses of z_yield are still skipped by lowerLeaf - deny reuse).
+/// cross-block uses of z_yield are still skipped (deny-listed).
 /// The task operand only has to be a `*@Task()` value: the actor address is read back
 /// from the task head (the spawn expansion stored it there), so the spawn may live in any
 /// function and the operand may arrive from a local, a container or a parameter.
@@ -4351,7 +4351,7 @@ const LowerWriter = struct {
     }
 };
 
-// ==== Part 19: flat CFG plan over CfgSurvey ====
+// ==== Part 19: flat plan over the survey ====
 // The one lowering road for a z_fn body: build a plan from the survey, then lay the bodies down.
 // Building a plan appends nothing to the AIR, so a decline leaves the shape to the shape-driven
 // pass with its markers intact (codegen reports the TODO, as on the baseline).
@@ -4493,7 +4493,7 @@ comptime {
     }
 }
 
-/// True for the tags that own a child body and a join position. Mirrors CfgSurvey's walk
+/// True for the tags that own a child body and a join position. Mirrors Survey's walk
 /// registration, so a container the survey tabled always gets a join label.
 fn containerTag(tag: Air.Inst.Tag) bool {
     return tagIn(&container_tags, tag);
@@ -4540,7 +4540,7 @@ const SpillPlan = struct {
 /// descends into.
 const OrderWalk = struct {
     sema: *const Sema,
-    survey: *const CfgSurvey,
+    survey: *const Survey,
     gpa: std.mem.Allocator,
     /// What a lowered try put in its place, so the walk orders the pair rather than the try.
     try_lowered: *const std.AutoHashMapUnmanaged(Air.Inst.Index, TryLowered),
@@ -4561,7 +4561,7 @@ const OrderWalk = struct {
         self.pos_of.deinit(self.gpa);
     }
 
-    fn childBodyId(self: *const OrderWalk, owner: Air.Inst.Index, slot: CfgSurvey.Slot) ?u32 {
+    fn childBodyId(self: *const OrderWalk, owner: Air.Inst.Index, slot: Survey.Slot) ?u32 {
         for (self.survey.bodies.items, 0..) |info, body_id| {
             const candidate = info.owner orelse continue;
             if (candidate == owner and info.slot == slot) return @intCast(body_id);
@@ -4569,7 +4569,7 @@ const OrderWalk = struct {
         return null;
     }
 
-    fn childBodyIdAux(self: *const OrderWalk, owner: Air.Inst.Index, slot: CfgSurvey.Slot, aux: u32) ?u32 {
+    fn childBodyIdAux(self: *const OrderWalk, owner: Air.Inst.Index, slot: Survey.Slot, aux: u32) ?u32 {
         for (self.survey.bodies.items, 0..) |info, body_id| {
             const candidate = info.owner orelse continue;
             if (candidate == owner and info.slot == slot and info.aux_data == aux) return @intCast(body_id);
@@ -4710,7 +4710,7 @@ fn noteAllocStore(sema: *Sema, rhs: Air.Inst.Ref, site: []const u8) void {
 fn lowerTries(
     pt: Zcu.PerThread,
     sema: *Sema,
-    survey: *const CfgSurvey,
+    survey: *const Survey,
     plan: *FlatPlan,
 ) Zcu.SemaError!bool {
     const zcu = pt.zcu;
@@ -4795,14 +4795,14 @@ const LivenessSubject = union(enum) {
 /// The body that contains `body_id`'s container instruction, which is where the container's join
 /// continues. The entry body has no container, and neither has a drain body, which is entered from
 /// the cancel machinery rather than from the body above it.
-fn parentBody(survey: *const CfgSurvey, body_id: u32) ?u32 {
+fn parentBody(survey: *const Survey, body_id: u32) ?u32 {
     const owner = survey.bodies.items[body_id].owner orelse return null;
     return survey.body_of.get(owner);
 }
 
 /// Whether both bodies sit inside one loop body. A station there can run before the next execution
 /// of anything the loop holds, which is the case a statement order cannot express.
-fn commonLoopBody(survey: *const CfgSurvey, a: u32, b: u32) bool {
+fn commonLoopBody(survey: *const Survey, a: u32, b: u32) bool {
     var a_chain: ?u32 = a;
     while (a_chain) |a_id| {
         if (survey.bodies.items[a_id].slot == .loop_body) {
@@ -5577,12 +5577,12 @@ fn auditPrintedOperandsGated(sema: *Sema, gpa: std.mem.Allocator) Zcu.SemaError!
 /// Assign labels by walking the survey in body id order. The emit-order assumption is the
 /// survey's own: bodies are tabled in depth-first AIR order and each body's members are
 /// contiguous, so scanning bodies in id order scans instructions in source order.
-fn planBuild(sema: *const Sema, cfg_survey: *const CfgSurvey) Zcu.SemaError!FlatPlan {
+fn planBuild(sema: *const Sema, survey: *const Survey) Zcu.SemaError!FlatPlan {
     const gpa = sema.gpa;
     var plan = FlatPlan{};
     errdefer plan.deinit(gpa);
     const tags = sema.air_instructions.items(.tag);
-    for (cfg_survey.bodies.items, 0..) |body_info, body_id| {
+    for (survey.bodies.items, 0..) |body_info, body_id| {
         // The entry body keeps the pc base (label 0); every other body takes a fresh label.
         try plan.body_label.append(gpa, if (body_id == 0) 0 else plan.label_count);
         if (body_id != 0) plan.label_count += 1;
@@ -5595,7 +5595,7 @@ fn planBuild(sema: *const Sema, cfg_survey: *const CfgSurvey) Zcu.SemaError!Flat
         const members = if (body_id == 0)
             airViewOf(sema).getMainBody()
         else
-            (surveyBodyMembers(sema, cfg_survey, @intCast(body_id)) orelse continue).get();
+            (surveyBodyMembers(sema, survey, @intCast(body_id)) orelse continue).get();
         for (members) |inst| {
             const tag = tags[@intFromEnum(inst)];
             if (containerTag(tag)) {
@@ -5618,9 +5618,9 @@ fn planBuild(sema: *const Sema, cfg_survey: *const CfgSurvey) Zcu.SemaError!Flat
 /// every branch/fall-through names a label it can reach. A downgraded survey walk leaves
 /// bodies unvisited, so the plan would silently miss sites; that is reported rather than
 /// papered over. Null = the plan was derived soundly.
-fn planAudit(sema: *const Sema, plan: *const FlatPlan, cfg_survey: *const CfgSurvey) ?[]const u8 {
-    if (!cfg_survey.complete) return "survey walk downgraded";
-    if (plan.body_label.items.len != cfg_survey.bodies.items.len) return "body label count mismatch";
+fn planAudit(sema: *const Sema, plan: *const FlatPlan, survey: *const Survey) ?[]const u8 {
+    if (!survey.complete) return "survey walk downgraded";
+    if (plan.body_label.items.len != survey.bodies.items.len) return "body label count mismatch";
     if (plan.cont_label.count() != plan.sites.items.len) return "continuation label count mismatch";
     if (plan.site_rank.count() != plan.sites.items.len) return "continuation rank count mismatch";
     for (plan.sites.items, 0..) |site, rank| {
@@ -5634,20 +5634,20 @@ fn planAudit(sema: *const Sema, plan: *const FlatPlan, cfg_survey: *const CfgSur
         return "label cursor does not match the issued labels";
     }
     for (plan.sites.items) |site| {
-        if (!cfg_survey.body_of.contains(site)) return "suspend site outside every tabled body";
+        if (!survey.body_of.contains(site)) return "suspend site outside every tabled body";
     }
-    for (cfg_survey.yields.items) |yield_pos| {
+    for (survey.yields.items) |yield_pos| {
         if (!plan.cont_label.contains(yield_pos.inst)) return "survey yield without a continuation label";
     }
     // Edge resolution: a break names its container's join, a continue names the loop body it
     // jumps back to, and a non-noreturn child body falls through to its owner's join. Anything
     // unresolved would leave the emitter without a branch target.
     const tags = sema.air_instructions.items(.tag);
-    for (cfg_survey.bodies.items, 0..) |body_info, body_id| {
+    for (survey.bodies.items, 0..) |body_info, body_id| {
         const members = if (body_id == 0)
             airViewOf(sema).getMainBody()
         else
-            (surveyBodyMembers(sema, cfg_survey, @intCast(body_id)) orelse continue).get();
+            (surveyBodyMembers(sema, survey, @intCast(body_id)) orelse continue).get();
         for (members) |inst| {
             switch (tags[@intFromEnum(inst)]) {
                 .br => {
@@ -5811,7 +5811,7 @@ fn placeReads(
 /// Live body handle for a survey body id; body 0 is the main body, every other body reads
 /// back through its owner. Returns a handle, never a slice: callers iterate with `cursor()` so
 /// appends cannot dangle the iteration.
-fn surveyBodyRef(sema: *const Sema, survey: *const CfgSurvey, body_id: u32) ?BodyRef {
+fn surveyBodyRef(sema: *const Sema, survey: *const Survey, body_id: u32) ?BodyRef {
     if (body_id == 0) return bodyRefOf(sema, airViewOf(sema).getMainBody());
     return surveyBodyMembers(sema, survey, body_id);
 }
@@ -5827,7 +5827,7 @@ const Emitter = struct {
     sema: *Sema,
     gpa: std.mem.Allocator,
     writer: LowerWriter,
-    cfg_survey: *const CfgSurvey,
+    survey: *const Survey,
     plan: *const FlatPlan,
     base_refs: BaseRefs,
     frame_access: FrameAccess,
@@ -5887,8 +5887,8 @@ const Emitter = struct {
     /// on roads that no station continuation dominates, so it reads the slot where it stands.
     use_loads: *const std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(Air.Inst.Index)),
 
-    fn childBodyId(self: *Emitter, owner: Air.Inst.Index, slot: CfgSurvey.Slot) ?u32 {
-        for (self.cfg_survey.bodies.items, 0..) |info, body_id| {
+    fn childBodyId(self: *Emitter, owner: Air.Inst.Index, slot: Survey.Slot) ?u32 {
+        for (self.survey.bodies.items, 0..) |info, body_id| {
             const candidate = info.owner orelse continue;
             if (candidate == owner and info.slot == slot) return @intCast(body_id);
         }
@@ -5897,8 +5897,8 @@ const Emitter = struct {
 
     /// Switch containers table one body per case (`aux_data` = case index) plus the else
     /// body, so the case bodies need the index in the lookup.
-    fn childBodyIdAux(self: *Emitter, owner: Air.Inst.Index, slot: CfgSurvey.Slot, aux: u32) ?u32 {
-        for (self.cfg_survey.bodies.items, 0..) |info, body_id| {
+    fn childBodyIdAux(self: *Emitter, owner: Air.Inst.Index, slot: Survey.Slot, aux: u32) ?u32 {
+        for (self.survey.bodies.items, 0..) |info, body_id| {
             const candidate = info.owner orelse continue;
             if (candidate == owner and info.slot == slot and info.aux_data == aux) return @intCast(body_id);
         }
@@ -5906,7 +5906,7 @@ const Emitter = struct {
     }
 
     fn bodyRef(self: *Emitter, body_id: u32) ?BodyRef {
-        return surveyBodyRef(self.sema, self.cfg_survey, body_id);
+        return surveyBodyRef(self.sema, self.survey, body_id);
     }
 
     /// Append an instruction together with the reads the cross-suspend analysis placed for it.
@@ -5979,8 +5979,8 @@ const Emitter = struct {
     /// live plain defers (the common case: nothing to unwind). The survey keyed the drain bodies
     /// by site exactly as Sema recorded them, so this needs no lock.
     fn drainBodyFor(self: *Emitter, site: Air.Inst.Ref) ?u32 {
-        for (self.cfg_survey.drain_sites.items, 0..) |ref, i| {
-            if (ref == site) return self.cfg_survey.drain_body_base + @as(u32, @intCast(i));
+        for (self.survey.drain_sites.items, 0..) |ref, i| {
+            if (ref == site) return self.survey.drain_body_base + @as(u32, @intCast(i));
         }
         return null;
     }
@@ -6909,17 +6909,17 @@ fn emitPlan(
     log.debug("plan func={} air_len={}", .{ func_index, sema.air_instructions.len });
 
     // ---- Plan layer (read-only) ----
-    var cfg_survey = CfgSurvey{};
-    defer cfg_survey.deinit(gpa);
-    try cfg_survey.run(sema, func_index, view.getMainBody());
-    if (!cfg_survey.complete) {
-        declineMark(decline, .{ .survey = cfg_survey.reason });
+    var survey = Survey{};
+    defer survey.deinit(gpa);
+    try survey.run(sema, func_index, view.getMainBody());
+    if (!survey.complete) {
+        declineMark(decline, .{ .survey = survey.reason });
         return false;
     }
-    var plan = try planBuild(sema, &cfg_survey);
+    var plan = try planBuild(sema, &survey);
     defer plan.deinit(gpa);
     plan.unreported_ref = try scanUnreportedRefs(sema, gpa);
-    if (planAudit(sema, &plan, &cfg_survey)) |audit_reason| {
+    if (planAudit(sema, &plan, &survey)) |audit_reason| {
         log.debug("plan audit fail: {s}", .{audit_reason});
         declineMark(decline, .{ .plan_audit = audit_reason });
         return false;
@@ -7025,8 +7025,8 @@ fn emitPlan(
         }
         site_of.deinit(gpa);
     }
-    for (cfg_survey.bodies.items, 0..) |_, body_id| {
-        const members = surveyBodyRef(sema, &cfg_survey, @intCast(body_id)) orelse {
+    for (survey.bodies.items, 0..) |_, body_id| {
+        const members = surveyBodyRef(sema, &survey, @intCast(body_id)) orelse {
             log.debug("decline step=body-members body={d}", .{body_id});
             return false;
         };
@@ -7096,8 +7096,8 @@ fn emitPlan(
         while (marker_it.next()) |marker| {
             var target: ?MarkerTarget = null;
             var uses: u32 = 0;
-            for (cfg_survey.bodies.items, 0..) |_, body_id| {
-                const members = surveyBodyRef(sema, &cfg_survey, @intCast(body_id)) orelse continue;
+            for (survey.bodies.items, 0..) |_, body_id| {
+                const members = surveyBodyRef(sema, &survey, @intCast(body_id)) orelse continue;
                 var member_cursor = members.cursor();
                 while (member_cursor.next()) |inst| {
                     const tag = tagOf(sema, inst);
@@ -7150,8 +7150,8 @@ fn emitPlan(
             }
             try station_slot_req.append(gpa, marker.*);
         }
-        for (cfg_survey.bodies.items, 0..) |_, body_id| {
-            const members = surveyBodyRef(sema, &cfg_survey, @intCast(body_id)) orelse continue;
+        for (survey.bodies.items, 0..) |_, body_id| {
+            const members = surveyBodyRef(sema, &survey, @intCast(body_id)) orelse continue;
             var member_cursor = members.cursor();
             while (member_cursor.next()) |inst| {
                 const tag = tagOf(sema, inst);
@@ -7186,8 +7186,8 @@ fn emitPlan(
     defer yield_slot_req.deinit(gpa);
     var yield_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
     defer yield_slot.deinit(gpa);
-    for (cfg_survey.bodies.items, 0..) |_, body_id| {
-        const members = surveyBodyRef(sema, &cfg_survey, @intCast(body_id)) orelse continue;
+    for (survey.bodies.items, 0..) |_, body_id| {
+        const members = surveyBodyRef(sema, &survey, @intCast(body_id)) orelse continue;
         var member_cursor = members.cursor();
         while (member_cursor.next()) |inst| {
             switch (tagOf(sema, inst)) {
@@ -7218,12 +7218,12 @@ fn emitPlan(
     // asks for are part of the layout.
     var order_walk = OrderWalk{
         .sema = sema,
-        .survey = &cfg_survey,
+        .survey = &survey,
         .gpa = gpa,
         .try_lowered = &plan.try_lowered,
     };
     defer order_walk.deinit();
-    if (!try lowerTries(pt, sema, &cfg_survey, &plan)) {
+    if (!try lowerTries(pt, sema, &survey, &plan)) {
         log.debug("decline step=try-lower", .{});
         return false;
     }
@@ -7236,8 +7236,8 @@ fn emitPlan(
     // cancel arm runs -- and what lets the whole-AIR rewrites treat the drain as an ordinary
     // consumer of a station result. Without it a drain reading the z_call result kept the marker
     // operand, which nothing defines, and the verify pass declined the body.
-    var drain_body_id: u32 = cfg_survey.drain_body_base;
-    while (drain_body_id < cfg_survey.bodies.items.len) : (drain_body_id += 1) {
+    var drain_body_id: u32 = survey.drain_body_base;
+    while (drain_body_id < survey.bodies.items.len) : (drain_body_id += 1) {
         if (!try order_walk.walk(drain_body_id)) {
             log.debug("decline step=order-walk-drain", .{});
             return false;
@@ -7816,7 +7816,7 @@ fn emitPlan(
         .sema = sema,
         .gpa = gpa,
         .writer = writer,
-        .cfg_survey = &cfg_survey,
+        .survey = &survey,
         .plan = &plan,
         .base_refs = base_refs,
         .frame_access = frame_access,

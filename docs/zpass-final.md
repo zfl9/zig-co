@@ -83,7 +83,7 @@ z_fn name(params) T { body }
 ```zig
 // root.zig（无声明则全缺省）
 // 声明钩子：**只声明类型/常量，不含行为**；
-// 结构体本体作为运行时载荷内联进 @Task()。旧名 ztask_meta 于 2026-09-18 更名。
+// 结构体本体作为运行时载荷内联进 @Task()。
 // 声明序仅供阅读（实际偏移由自动布局决定）；pass 按**字段名**解析并校验索引与类型（`z_lower.zig` 的 `TaskHead.resolve`）。
 pub const ZTaskContext = struct {
     pub const Result = u32;                       // spawn 目标返回检查

@@ -322,7 +322,7 @@ def body_shapes(air_file):
 
 
 def survey_body_tags(lower_file):
-    """Return the tags CfgSurvey.walkBody registers a child body for."""
+    """Return the tags Survey.walkBody registers a child body for."""
     tags = set()
     for prong_tags, _span, is_else in indexed_prongs(lower_file, "walkBody"):
         if not is_else:
