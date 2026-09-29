@@ -328,3 +328,237 @@
 2. **高优先级**：FIND-13 偏离记账（全部帧化对比第 4 章，phase-2 收紧项立案）；FIND-11 改名；S-P0 收紧（§7.12 的 D 节，继续条件限 `.z_label` 后继，需要 plant 后继指令全清单对照）；垃圾 pc 校验排期（有界索引之后）。
 3. **普通优先级**：`log.debug` 清理；测试度量的帧字节基线重打（全部帧化下的数字和第 4 章目标分开记，不要混在一起）；`plantPreconditionViolation` 的前件随 flat 接管扩展（flat 侧拒绝位已经自命名 ✅，见 f16eb513 提交）。
 4. **不做**：轴 B 改 switch（正交的后续工作）；动 spec（范围纪律见 unified 文档 0.1 节，真遇到先停下讨论）。
+
+---
+
+## 2026-09-29 — 新一轮 review（基线 `15a2fd51` → HEAD `ff374215`）
+
+> 用户令 2026-09-29：系统过一遍 vendor 到 HEAD 的全部源码差异，检查是否足够干净、正确、port-friendly。
+> 发现的任何问题或疑点一律追加到本文件，不必逐次授权，等用户统一处置。
+> 口径：基线 `15a2fd51`（vendor 0.15.2）→ HEAD `ff374215`；编译器指纹 `abebffe0…`。
+> 注意：上一轮 §7/§8 的 HEAD 是 `c5f92b47`，期间 `2db36e6d` 退役旧路等大量变更，旧 FIND 的适用性需重核
+> （多数已消解，见 2026-09-17 状态复核那一节）。本轮发现另起 `R2-` 编号，避免与旧 `FIND-` 混淆。
+
+### 本轮差异总览
+
+- 非 z_lower 差异：38 个文件、+11174 / −104（含 `z_lower.zig` 的 +7796，它作为新增文件另按骨架印象处理）。
+- 文件状态：新增 2（`lib/std/ztask.zig`、`src/z_lower.zig`）、修改 36、删除 0。
+- review 进度：**Group 1 前端语法层**（`std.zig` / `tokenizer` / `Ast` / `Render` / `ZonGen` / `Parse` / `AstRlAnnotate`）已过；
+  **Group 2 AST→ZIR**（`BuiltinFn` / `print_zir` / `Zir` / `AstGen`）已过；
+  **Group 3 类型与状态**（`InternPool` / `Type` / `Zcu` / `Zcu/PerThread` / `Sema`）已过；
+  **Group 4 AIR 层**（`Air` / `Air/print` / `Air/types_resolved` / `Legalize` / `Liveness` / `Verify`）已过；
+  **Group 5 LLVM 后端**（`codegen/llvm.zig` / `codegen.zig` / `arch/*` stub / `codegen/c.zig` / `aarch64/Select.zig`）已过；
+  **Group 6 构建与 runtime**（`CMakeLists.txt` / `build.zig` / `dev.zig` / `main.zig` / `Compilation/Config.zig` / `zig_llvm.cpp` / `lib/std/ztask.zig`）已过；
+  **Group 7 `z_lower.zig` B 轮（收尾专项）**：已深读正确性骨架（Part 15 `RefWalker`、Part 16 `ZSnapshot`/自校验族）与 Part 19 发射器入口，全文已做风险模式扫描。
+  仍未逐行：Part 18/19 约 3500 行发射器主体与 Part 17 展开机制全链（本轮按重点/扫描覆盖，未声称全量）。
+- 本轮发现编号：`R2-01`…`R2-28`（见下）。
+- `z_lower.zig` 目前只做骨架印象（导航图 Parts 1–19 与实际 banner 一致 ✅；挂点 `PerThread.zig:3052` 调 `zLowerFnBody`），细节留到 group 4 展开。
+
+### 本轮发现
+
+**R2-01（文档指针泄漏 · 应修）**：`lib/std/zig/BuiltinFn.zig:123` 注释仍引 `docs/sessions/2026-09-04-z-semantics-spec.md`。
+`73a723f5`（去 `docs/sessions/*` 引用）只扫了 `src/`，`lib/std/zig/` 漏网；全树 `src/` 与 `lib/std/ztask.zig` 之外**仅此一处**
+（`work/zig-src/build/stage3/` 是安装副本，不算）。建议删指针、把语义内联，与“源码注释自洽”纪律一致。
+
+**R2-02（疑点/交叉确认 · Sema 是否两条 z_call 都吃）**：ZIR 里 `z_call` 有两条表示——直接调用用 tag `.@"z_call"`（复用 `Call` payload），
+字段/方法语法用 `.field_call` + `Call.Flags.is_z_call = true`（因 `Call` payload 放不下 receiver，`AstGen.zCallExpr` 注释自证）。
+需在 Group 3 确认 Sema 对两条路径等价处理（`zirZCall` 与调用分类），否则字段语法会漏标。
+
+**R2-03（疑点 · 结果位置）**：`AstRlAnnotate` 的 `.z_call` 分支透过包装给内层 call 做标注，但**不给自身结果位置**（返 false）。
+若 `z_call f()` 落在期望类型的位置（匿名结构体、切片字面量等），结果位置不传递。需与 `AstGen.zCallExpr` 及 Sema 的 z_call 返回类型推导对齐，
+确认这是既定语义而非疏漏。
+
+**R2-04（疑点 · 泛型分类词法化）**：z_fn 的 leaf/compositor 分类（`has_yield` / `has_call`）是 `fnDeclInner` 尾部的**单次词法扫描**
+（注释明说“不随泛型实例重复”）。需确认 spec 对泛型 z_fn 的期望与此一致——若同一函数体按不同 comptime 参数实例化后会有不同的挂起/调用形态，
+词法化分类会误判。
+
+**R2-05（建议 · 对称断言）**：隐藏三参手工合成的 `break_inline` 目标 `astgen.instructions.len + 1` 与上游普通参数
+（`AstGen.zig:4409–4414`）逐字同构，已对照 `addParam`（恰好追加 1 条指令）确认 `+1` 命中 `param` 指令索引。
+但上游普通参数有 `assert(param_inst_expected == param_inst)`，隐藏路径未加同款断言；建议补一行，防漂移。
+
+**R2-06（已复验 · Tag 拓宽）**：`Zir.Inst.Tag` 由 `u8` 拓宽到 `u16` 是本组最高风险改动。本轮实证 `@ptrCast([]u16 → []u8)` 保留的是**字节长度**
+（3 元素 → len 6），故 `Zcu.saveZirCache` / `loadZirCacheBody` 两侧同构、round-trip 字节数一致；tag 值全 < 256，高位字节恒 0。
+重建后清缓存跑出 518/518 即该路径端到端验证。移植说明（上游若回收或扩容可对照）已在注释内写清，符合 port-friendly。
+`PackedArgsLen` 全树仅 `Zir.zig:3126` 一处使用。
+
+**R2-07（好评 · 防御断言）**：`Zir.zig` 新增的 comptime 断言逐个校验 `Data` union 字段与 `Data.FieldEnum` 同名、同序、连续，
+直接钉死“一处加字段而另一处漏加会剪切 union 安全 tag”的隐患——把历史教训变成自动检查，应保留。
+
+**R2-08（疑点 · drain 缓冲别名）**：`AstGen.zEmitSiteDrain` 用 `makeSubBlock`（共享 caller 缓冲）+ `unstack` 回卷 + 先 splice 后经 caller 的 `gz` 发标记的顺序
+手工管理别名，注释详尽。需在 Group 3/4 交叉核对：Sema 侧如何 side-store 该 clone range、flat emitter 如何把它拼到站点 done 路的 cancel 臂；
+重点确认“无 live plain defer 时不发标记、不建 Sema 表项”与 Sema 的对应约定一致。
+
+**R2-09（观察 · 命名）**：`Zir.Inst.Tag.z_task_ty` 文档措辞 “returns the type value `@Task()`” 去掉 markdown 强调符后易读成“返回 `@Task()` 类型值”，
+其实现就是任务结构体类型本身；与 `@Task`(类型标记) / `@task`(任务指针) 的区分一致，非缺陷，仅记录以免误读。
+
+**R2-10（InternPool 记账遗漏 · 低危）**：`InternPool.zig:11278` 的 `dumpStatsFallible` 里 `.type_tuple` 字节数写成
+`@sizeOf(TypeTuple) + 4 * 2 * fields_len`，**没算**新增的字段对齐字（`align_words`）；紧邻的 `.type_union` 分支则已经正确地加上了对齐尾。
+影响面：只影响 InternPool 统计输出（诊断用途），不影响序列化与内存布局（读取走 `extraDataTrail` 的实际 `end`），因此是**度量不准**而非正确性缺陷。
+建议：补上 `if (info.flags.any_aligned_fields) ((info.fields_len + 3) / 4) * 4 else 0`，与 `.type_union` 同构。
+
+**R2-11（InternPool 函数身份 · 交叉确认）**：`Key.FuncType` 的 hash/eql 把 `return_type` 的“错误联合剥离”由无条件改为
+“`indexToKey(return_type) == .error_union_type` 才剥离”，以容纳 actor 返回（`ActorRet`，非错误联合）。修法本身必要（否则对非错误联合调 `errorUnionPayload` 会断言失败）。
+需交叉确认：`Key.FuncType` 不含 `func_return_override`，两个仅用户返回类型不同的 actor 函数是否会因共享 `ActorRet` 而在**纯类型**层面去重；
+完整函数身份（`GetFuncDeclIesKey`）含 `func_return_override`，推测无碍，但要确认内部池的 `func_type` 去重不会把两种用户返回混为一谈。
+
+**R2-12（Type.zig 元组对齐 · 观察）**：`abiAlignmentInner` 对元组先 `if (val != .none) continue`（跳过 comptime 字段）再应用 `declared_aligns[i]`，
+即 **comptime 字段的声明对齐被忽略**。因 comptime 字段无运行期存储，应是正确的；记录以防将来元组语义变化时误读。
+另外 `actorAbiHiddenStart` 把原先散在 LLVM 后端的 `count - z_hidden_param_count` 收成单一函数并带 `assert(count >= z_hidden_param_count)`，是**好评**（单点 + fail-fast）。
+
+**R2-13（PerThread 静默回退 · 建议）**：`analyzeFnBodyInner` 的 `z_body_ret_ty` 三级查表（`func_index` → `owner_nav` → `generic_owner.owner_nav`）全 miss 时
+回退 `fn_ty_info.return_type`（即 ActorRet）。注释自认这是“内部 bug 路径”。建议 Debug 下加 `assert` 或响亮报错，
+避免“返回检查对着 ActorRet 跑”这种静默错误（与项目 `gateFail`/fail-fast 风格一致）。
+
+**R2-14（暴露 pub + 嵌套同步分析 · 交叉确认）**：`analyzeFnBodyInner` 由 private 改为 `pub`，供 spawn 展开 miss 时嵌套同步分析被调方。
+需确认：(a) `z_expand_active` 对递归 z_call 的守卫覆盖所有嵌套入口；(b) 嵌套同步分析不会破坏异步分析队列的前提
+（同一 PerThread 重入 Sema 的状态、`sema.air_*` 的保存/恢复）。
+
+**R2-15（观察 · 侧状态）**：`Zcu` 新增 8 个 z-pass 边表/记忆字段（`z_lower_fns`/`z_frame_ty_of`/`z_expand_active`/`z_fn_user_ret_types`/`z_fn_task_types`/`z_drain_ranges`/`z_actor_ret_ty`/`z_task_ty`/`z_call_edges`），
+均带文档注释、`deinit` 闭合（含 `z_call_edges` 逐值释放 ✅）。“双真相拆分”（ActorRet vs UserRet）的落地点，状态量偏多但**都是 Sema 之外唯一存放处**；记录以便将来评估能否收拢。
+
+### Group 3 核心：`Sema.zig`（+1580/−10）review
+
+> 主体是 `zirCall` 后一处 +1362 行整块（25 个新增 z 函数），加若干小 hunk。总体评价：注释密度高、失败路径响亮、契约显式；
+> 但有几处“同一逻辑多处手写”的维护风险，已在下面逐条记下。
+
+**R2-16（维护风险 · 双份毒化臂）**：`zEvalGenericRetTy` 手工复制了 `analyzeCall` 里 `resolved_ret_ty` 的 poison 臂，
+注释自认“kept upstream-pristine on purpose for porting; keep the two in sync by hand, tests backstop divergence”。
+两份实现将来会漂移（上游改了其中一支而另一支不改）。建议至少加一条编译期/测试锚点，或抽成带 `port-stable` 注释的共享函数。
+
+**R2-17（维护风险 · UserRet 查找/注册链三处手写）**：`func_index → owner_nav → generic_owner.owner_nav` 的 UserRet 回退链分别出现在
+`PerThread.z_body_ret_ty`、`zUserRetTyOfCallee`、`resolveInferredErrorSet` 三处；注册也有三条路径（`funcCommon` 非 IES、`funcCommon` IES、`analyzeCall` 实例诞生）。
+与已经成功单点化的 `actorAbiHiddenStart` 形成对比。建议抽一对共享 helper（lookup/register），避免四处漂移。
+
+**R2-18（设计边界 · 记录）**：`zCheckReservedTaskStore` 在注释里**显式声明两条绕过**：经无关指针类型逃逸（`&task.canceling` 再写）与字节级写（`@memset`）。
+因缺少别名/区间分析，前端无法全堵；属“故意记录极限、不假装安全”。建议 spec 也把这层“保留字段可被非法写、但不保证安全”写明（属 spec 决策，待用户定）。
+
+**R2-19（复杂度 · 需专项测试）**：`analyzeCall` 为 generic z_fn + Inferred UserRet 造了一个“**shadow 实例**”（同 instantiation、带 inferred set、从不被调/引用，只为拥有该 set），
+并把 UserRet/task 注册到 `func_instance` 与 `shadow_owner` 两组键。逻辑自洽且注释详尽，但分支嵌套深；建议确认 `tests/zfn-inferred-errset-*.zig` 确实钉住了 shadow 路径。
+
+**R2-20（重复 · 低）**：`"function is a z_fn; call it with 'z_call'"` 在 `zirCall`/`zirBuiltinCall`/`analyzeCall` 三处重复（错误文案也逐字重复）。
+分层防御本身合理（analyzeCall 为 catch-all），但建议把文案收成单一常量或单一帮助函数，防文案漂移。
+
+**R2-21（脆耦合 · 记录）**：`zirZDeferDrain` 用 `sema.z_last_zcall`/`z_last_zcall_func` 把 drain 绑到“最近的 z_call 站点”，依赖 AstGen “drain 紧跟站点”的发射顺序。
+失配时降级为 skip（安全降级）✅。属跨阶段的隐式时序耦合，建议用一条反向测试钉住（drain 不在站点后时确实 skip）。
+
+**R2-22（脆依赖 · 已有 Port note）**：`zCallExpand` 按**列表位置**（非 AIR 索引）把内层 actor call 从块流中切出，注释已详细论证 `analyzeCall` 只追加故区间连续。
+这是对 `analyzeCall` “只追加”不变式的隐式依赖，上游若引入重用/回填会静默错。建议在此处加一条断言（切点必须落在 `[call_start, len)` 且目标为单条），把不变式变响。
+
+**R2-23（观察 · 小 TODO）**：`zGetTaskTypes` 直接实例化 `std.ztask.Task` 泛型，注释留有 `TODO: Sema-level memo`（依赖 InternPool 实例化去重）。量小，记录待排。
+
+### Group 4：AIR 层（`Air.zig`/`Air/print.zig`/`Air/types_resolved.zig`/`Legalize`/`Liveness`/`Verify`）
+
+**R2-24（命名纪律违规 · 应修）**：源码注释里残留 4 处不透明阶段代号 `P3`——`Air.zig:1753`、`Air.zig:1925`、`codegen/llvm.zig:6178`、`codegen/llvm.zig:6189`（形如 `z-pass P3: ...`）。
+这违反 `AGENTS.md` 第 3 节 2026-09-29 新固化的“No Opaque Process Codenames”纪律（`46d88cc6` 清理批漏了 `work/zig-src/src/` 内带 `z-pass` 前缀的这些）。
+建议改写成“症状＋机理”实述（如 `z_br/z_condbr 静态终结符`）。
+
+**R2-25（潜在正确性 · 建议）**：`Air.mustLower` 把 `.z_yield` 归入 `false`（“pure-value markers”），但 `@yield` 是**挂起副作用**而非纯值。
+`mustLower` 被后端在 `fgIsUnused(inst) and !mustLower(inst) ⇒ continue` 处咨询；若将来某个形状让 z_lower 婉拒/漏展开而把 `z_yield` 泄到 LLVM 后端
+（常见的 `_ = @yield()` 结果未用 ⇒ `fgIsUnused=true`），后端会**静默丢弃挂起**而不是踩响亮的 `todo()` 回退。
+当前靠“z_lower 必定展开所有 marker + Liveness 对 z_* `unreachable`”保证不死，但 `mustLower=false` 削弱了泄漏回退。建议 `z_yield` 改 `true`（与 `z_call/z_spawn/z_resume/z_cancel` 一致），或加注释说明为何不需要。
+
+**R2-26（dump 不完整 · 低）**：`Air/print.zig` 的 `writeZSpawn` 只打印 `allocator/call/alloc`，**漏了 `ctx`、`init_fn`、`init_args_len`**；对照 `Air.ZSpawn` 的完整字段与 `Sema` 侧用户数据的两条形成路径，
+`--verbose-air` 看不到 ctx/init 信息。建议补齐（调试友好性）。
+
+**R2-27（校验缺口 · 低）**：`Air/types_resolved.zig` 里 `.@"z_call"` 分支是空操作（`const extra = ...; _ = extra;`），
+**不校验**尾随的内层 `.call` ref；`.z_spawn` 校验了 `allocator/call/alloc` 但**不校验 `ctx`/`init_fn`**。该文件的职责就是校验类型/ref 已解析，这两处是口径缺口。
+（属防御深度问题；若尾随 ref 永不失效则无实际错，但既然是校验 pass 就该查。）
+
+**好消息（保留）**：`Air.zig` 对每个新 tag 都写明了语义与对应的上游指令（`label`/`br`/`cond_br`）；`z_label`/`z_br` 共用一个 payload（`ZBr = ZLabel` 别名，注释说明“一个结构体少一次 port 对齐”）；
+`Legalize`/`Liveness`/`Verify` 对 z_* 统一 `unreachable`（泄漏即响）；`writeSelect` 的标量兼容改动被 `zigTypeTag == .vector` 守护，上游路径零行为差异（port-friendly）。
+
+**R2-28（命名不一致 · 应整理）**：`@spawn` 第四参的命名跨层不一致，且 `ZSpawn.ctx` 在 ZIR 与 AIR 两层**含义不同**。
+用户给出的规范签名是 `(allocator, callee, args, ctx_init_args)`。现状：
+
+| 位置 | 实际命名 | 所指 |
+|---|---|---|
+| `BuiltinFn.zig:811` | “the task's **user data**” | 第四参（旧词残留）|
+| `Zir.zig:1095`（`z_ctx_ty` 文档）| “`@spawn`'s optional **user data** argument (returns the **traits** type value)” | 旧词 + “traits”残留 |
+| `Zir.zig:3180`（`ZSpawn.ctx`）| 字段名 `ctx`；“the arguments to call it with” | **第四参（init 实参）** |
+| `AstGen.zig:9457/9467` | “**user data** argument” / “the **traits** type's constructor arguments”；局部名 `ctx`、`ctx_ty` | 第四参 |
+| `Sema.zig` | ZIR 侧 `extra.ctx`（第四参）；局部 `init_args`（拆包）、`ctx_ref`（无 init 时物化的 ctx 字段值）、`info.init_fn`/`init_param_tys` | 混合 |
+| `Air.zig`（`ZSpawn.ctx`）| 字段名 `ctx`，注释“A context type without `init` gets the field's value materialized here” | **物化的 ctx 字段值**（与 ZIR 的 `ctx` **不同义**）|
+| `Air.zig`（`init_fn`/`init_args_len`）| `init_fn` + 尾随 `init_args_len` 个实参 | init 调用 |
+| `print_zir.zig:650` | “The **user data** argument” | 第四参 |
+
+核心问题：ZIR 的 `ZSpawn.ctx` 是“第四参（init 实参）”，而 AIR 的 `ZSpawn.ctx` 是“物化好的 ctx 字段值”，同名不同义；
+另外 “user data” / “traits type”（`ztask_traits` 已改名为 `ZTaskContext`）等旧词仍在注释里。
+建议：把 **ZIR 第四参**统一改为 `ctx_init_args`（或 `init_args`），**AIR 的 ctx 字段值**保留 `ctx`（或改 `ctx_value`），注释里的 “user data”/“traits” 统一换成 `ZTaskContext`/`ctx`。
+此举只改字段名与文案（Δ0 行为），但会触及 ZIR payload 字段名（`ZSpawn.ctx`）与跨层调用点，需同步 `Zir.zig`/`AstGen.zig`/`Sema.zig`/`Air.zig`/`print_zir.zig`。
+
+### Group 5：LLVM 后端（`codegen/llvm.zig` +289/−25；`codegen.zig`；`arch/*`、`codegen/c.zig`、`aarch64/Select.zig` stub）
+
+**R2-24（扩充 · 命名纪律违规）**：除 `Air.zig:1753/1925` 的 `z-pass P3` 外，`codegen/llvm.zig` 还有三处不透明代号：
+`llvm.zig:1533`（`isomorphic with master G4`）、`llvm.zig:5151`/`5175`（`master V55`）、`llvm.zig:6178/6189`（`z-pass P3`）。同属 `AGENTS.md` 第 3 节禁用的不透明代号，建议一并改写为实述。
+
+**R2-29（重大设计决策 · 需确认）**：`codegen.zig:wantsLiveness` 把 `.stage2_llvm` 加入 `false` 列表——**整个 LLVM 后端的 liveness 被关闭**（上游仅 `.stage2_aarch64` 关闭）。
+这是“deliveness”（emit everything + 依赖 LLVM DCE 兜底）的开关，但作用域是 **所有** LLVM 函数，而非仅 z_fn。
+影响面：与上游行为大范围分歧；一切“未用指令在上游被剪掉、因此从未被 LLVM 后端发射”的路径，现在全都会走到。
+已知被补的就是 `airSaveErrReturnTraceIndex`（见 R2-32）与 `airArg`（user arg 给 undef）。建议要么把开关收窄到 `is_z_fn`（`wantsLiveness` 已能拿到 `nav`），要么论证“所有 LLVM 发射点对 unused 都安全”并把它定为显式决策。
+
+**R2-30（潜在正确性 · 改动不完整）**：tuple 布局的对齐源被改成 `fieldAlignment`（`llvm.zig:3363`，`lowerType` 路径），但 **`lowerValue` 的 tuple 常量路径（`llvm.zig:3989`）与 debug type（`llvm.zig:2326`）仍用 `abiAlignment`**。
+已证实 `Type.fieldAlignmentInner` 对 `tuple_type` 会读 `tuple.aligns`（`declared_aligns`），而 **`z_lower.zig:1119` 正是用非空 `field_aligns` 造 frame tuple**。
+若某个带声明对齐的 tuple 被当作**常量值**降低，类型布局（用 `fieldAlignment`）与常量布局（用 `abiAlignment`）会不一致，撞上 `assert(fields[i] == structTy.structFields[i])`。
+当前 frame tuple 只作类型用、可能不触发，但属“改了一半”的隐患。建议 `lowerValue`/debug 路径同步换成 `fieldAlignment`。
+
+**R2-31（port 脆弱性 · 全程序生效）**：`llvm.zig` 新增的 `zTerminatorFollowedByLabel` 在“终结符后跟随非 `z_label` 指令”时 **`std.debug.panic`**，且该判定 **不限于 z_fn**（`ret`/`ret_safe`/`ret_load`/`trap`/`unreach`/`br`/`cond_br`/`switch_br`/`loop` 全部接入）。
+上游语义是“遇终结符即 `return`”（宽容地丢掉后续）；新语义把“终结符后有其它指令”当成降级 bug 直接 panic。
+对一个良构 AIR 而言这条不变式大概成立（编译器自举 + 518/518 通过侧面佐证），但这是对上游的全局行为加严。建议要么把 panic 限定到 z 函数/仅当 `is_z_fn`，要么至少把该不变式写入文档。
+
+**R2-32（需核实 · deliveness 副作用）**：`airSaveErrReturnTraceIndex` 在 `err_ret_trace == .none` 时新增“返 `intValue(field, 0)`”分支（字段确为整数 trace index，合法 ✅）。
+但同组的 `airErrReturnTrace`（`llvm.zig:8172`）仍保留 `assert(self.err_ret_trace != .none)`。deliveness 下若 AIR 里存在 `error_return_trace` 而函数无 trace，该 assert 会响。
+需确认 `error_return_trace` 在无 trace 时不会被 Sema 发射，或补同款 0 路。
+
+**R2-33（悬空引用 · 注释）**：`airZLabel` 注释自述“isomorphic with master `airLabel` / `master label`”，但全树 **不存在 `airLabel`，也不存在 `label` 这个 Air tag**。
+（`grep` 全树仅命中这两行注释本身。）属“引用不存在的上游对应物”的死指针，与 R2-01 同类。建议改为实名或不写。
+
+**好消息（保留）**：`zMarkerResidue` 是干净的 fail-loud 回退（不是 `todo`、不是 `unreachable`，且带源码位置）；
+`arch/{x86_64,riscv64,sparc64,wasm}/CodeGen.zig`、`codegen/c.zig`、`aarch64/Select.zig` 对新 marker 全统一 `unreachable`；
+`airWrapErrUnionPayload`/`airWrapErrUnionErr` 的 `ret_ptr != .none` 守卫只影响“by-ref AIR 返回类型但 LLVM ABI 无 sret”这一 z 特有情形，上游不变。
+
+### Group 6：构建与 runtime（`CMakeLists.txt` / `build.zig` / `dev.zig` / `main.zig` / `Compilation/Config.zig` / `zig_llvm.cpp` / `lib/std/ztask.zig`）
+
+**R2-34（潜在缺陷 · 应核）**：`Compilation/Config.zig` 的 `use_llvm` 短路 `if (target_util.hasLlvmSupport(target, target.ofmt)) break :b true;` 放在 `options.use_llvm` 与 `build_options.have_llvm` 判定之前，
+**只查 target 能力，不查本二进制是否链了 LLVM**。后果：用 `-Denable-llvm=false`（`build.zig` 注释自己推荐的“无 LLVM 上游对比构建”）编译的二进制，碰到有 LLVM 支持的 tripe 依然会 `use_llvm=true`，后果是在运行时才发现 LLVM 不可用。
+同理 `-fno-llvm`（main.zig 静默忽略）在 `-Ddev=full` 下也不再能关掉 LLVM。LLD 短路（`if (use_llvm) break :b true;`）同理未查 `build_options.have_llvm`。建议短路加上 `build_options.have_llvm` 前提。
+
+**R2-35（低 · 边界）**：`lib/std/ztask.zig` 的 `alloc_size: u32` 无对应的注释/值检查。`alloc_align` 有“32 位够用”的论证，但 `alloc_size` 没有；若帧 >4GiB 会截断，`Task.free` 按截断值释放。实际不可达，但口径宜补。
+
+**R2-36（命名纪律 · 构建文件）**：构建/入口文件注释里的不透明代号与 doc 指针：
+`CMakeLists.txt:49`（`V64 lesson`）、`src/dev.zig:80`（`review §12.6`）、`src/main.zig`（`linker slimming (B)`）；
+以及 `CMakeLists.txt:42` 的 `docs/conventions.md §6`（源码/构建注释引 doc 文件，与“源码注释不引 doc”同精神）。同 R2-24，建议改为实述/rationale 内联。
+
+**R2-37（观察 · 白名单可泄露）**：`src/dev.zig` 的 `llvm_only` 特性开关以 `else => Env.full.supports(feature)` 收尾，
+即**未来新增的 feature 会默认在 `llvm_only` 下被启用**，与“只留 LLVM/LD”意图相反。建议改为 `else => false`（或对新增 feature 强制显式归类）。
+
+**R2-38（观察 · 故意）**：`src/zig_llvm.cpp` 把 `assertions_on` 从 `#ifndef NDEBUG` 改为**恒 `true`**（作用两处 `VerifierPass`，已确认仅 2 处）。
+这是 liveness 移除后的替换门（LLVM verifier 常开），release 下也有验证开销；注释已说明为有意。仅记录。
+
+**好消息（保留）**：版本策略（`0.15.2+ztask.<hash>` 建元数据、semver 优先级等于上游）注释自洽且有因；`build.zig` 拒绝 `llvm_only + !enable_llvm` 的错误配对（早失败）；
+`dev.zig` 的 `llvm_only` 与 `bootstrap` 并列、结构对称；`ztask.zig` 头部字段逐个写明“为何 32 位/为何不读 offset”且把名字契约指向 `z_lower.TaskHead.resolve` 与 `tests/task-head-layout.zig`（实文件，无死指针）。
+
+### Group 7（收尾专项）：`z_lower.zig` B 轮 —— 重点机制审读
+
+> A 轮（架构层）已在 §8 完成。本轮 B 轮先深读了**正确性骨架**（Part 15 `RefWalker`、Part 16 `ZSnapshot`/自校验族）与 Part 19 发射器入口，并对全文做了风险模式扫描（`catch`/`.?`/`panic`/递归/魔术值）。
+> 结果：骨架机制**设计优秀、防御密**；发现集中在少数低危项与文案/一致性。逐行全量审计（尤其 Part 18/19 约 3500 行发射器）仍是单独工作量，本报告不声称已覆盖。
+
+**好评（保留 · 这是全 diff 质量最高的部分之一）**：
+- **`RefWalker`（Part 15）**：反射枚举 `Air.Inst.Data` 成员的 `Air.Inst.Ref` 字段作为操作数槽（既不漏也不造）；`Index` 字段=容器、整数=载荷的约定写死；
+  另有 **`collectUnenumerated` + comptime `@compileError`**：任何“持有 ref 但反射走不到”的 Data 字段直接编译失败，从根上堵死“漏算操作数”。
+  `container_fields` 登记表要求每个 `Index` 容器字段列出读者；`payloadWindow`/`narrow_window_tags` 有 `check-air-data-lockstep.py` 锁步门。
+- **`ZSnapshot`（Part 16）**：全量拷贝 tags/datas/extra + 回滚；`BodyRef` 用 offset 句柄，`restore` 是唯一缩短长度处，跨界的句柄会在 `BodyRef.get` 响亮报错（不会悬垂）。
+- **`assertLowered`/`assertEmitOrder`（Part 16）**：成功路自校验——操作数引用完整性（悬垂/乱序即 false→回滚）、残 marker 检测、真发射序 DFS。
+- **`TaskHead.resolve`**：逐个头部字段按名解析并与布局常量比对，重命名/重排会响亮失败。
+- **`gateFail`/`assertAlways`**：**恒开**（不被 `runtime_safety` 编译掉），并写明“`unreachable` 在 Release 构建里是 UB”的因。
+- **Part 19 标签集审计**：`auditTagSet`/`auditTagSetsDisjoint` + `tag_count`，标签集漏成员/重叠/上游新增 tag 未归类均**编译失败**。
+- **comptime 布局 pin**：`Index`/`Ref` 均 4 字节在编译期钉住（护住全文件 ~28 处 `@ptrCast`）。
+
+**R2-39（低 · 静默）**：`z_lower.zig:7766/7767` 对 `zcu.z_frame_ty_of.put(...)` 用 `catch {}` 吞掉 OOM。纯备忘表，但属“静默失败”（低内存下缓存少项）。建议至少 `catch |e| log`。
+
+**R2-40（观察 · 开销）**：`zLowerFnBody` 每个函数最多做两次**全 AIR 快照**（tags+datas+extra 三数组全量拷贝）作为回滚手段。大函数下是 O(n) 内存/拷贝；
+设计上有因（回滚契约），但若将来在意编译性能，可收窄为“只快照被改动的区间”。目前不构成问题。
+
+**R2-41（极低 · 静默降级）**：`assertLowered` 的 `bodies.items.len > 1024` 直接 `return false`（当作形状不支持而婉拒）。恰有一千个以上嵌套体的合法 actor 会被当成“未支持形状”；实际不可达，记录口径。
+
+**R2-42（一致性 · 低）**：文件里 6 处直接 `std.debug.panic`（头部 prologue ×3、终序钩后×1、splice×1）旁的命名助手（`ice`/`gateFail`/`assertAlways`）并未被统一使用。两者都响亮，但风格不一致；建议统一走助手。
+附：`z_lower.zig:2279/2807/3474/4248` 的散文里用了 `TODO` 一词（实指 codegen 的 `todo()` 回退，非任务标记）；grep 型工具会误报，可改为引号/改写。
