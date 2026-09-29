@@ -7098,6 +7098,7 @@ fn zSpawnResultAgree(
     src: LazySrcLoc,
     marker_r_ty: Type,
     result_ty: Type,
+    shown_ty: *Type,
 ) CompileError!?Type {
     const pt = sema.pt;
     const zcu = pt.zcu;
@@ -7113,6 +7114,9 @@ fn zSpawnResultAgree(
             );
         }
     }
+    // The caller prints this on mismatch; it must be the resolved type, never the
+    // raw inferred-set expression.
+    shown_ty.* = marker_r;
     if (marker_r.toIntern() == result_ty.toIntern()) return marker_r;
     if (marker_r.zigTypeTag(zcu) != .error_union or result_ty.zigTypeTag(zcu) != .error_union)
         return null;
@@ -8181,9 +8185,10 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
             .payload = zcall_payload,
         } },
     });
-    if (try sema.zSpawnResultAgree(&ok_sub, func_src, sema.typeOf(marker), info.result_ty) == null) {
+    var shown_ty: Type = undefined;
+    if (try sema.zSpawnResultAgree(&ok_sub, func_src, sema.typeOf(marker), info.result_ty, &shown_ty) == null) {
         return sema.fail(&ok_sub, func_src, "@spawn target must return Result '{f}', found '{f}'", .{
-            info.result_ty.fmt(pt), sema.typeOf(marker).fmt(pt),
+            info.result_ty.fmt(pt), shown_ty.fmt(pt),
         });
     }
     var input_is_error = false;
