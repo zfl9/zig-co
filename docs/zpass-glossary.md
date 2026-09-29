@@ -11,7 +11,6 @@
 |---|---|---|
 | leaf | 直线/简单双臂形状的 lowering 域（无嵌套子帧调用） | `ZFnRecord.lowered_leaf` |
 | comp | compositor 域：含嵌套子帧调用的形状（multi-station） | `ZFnRecord.lowered_comp` |
-
 | drive | resume/cancel 合成（actor 驱动帧） | `driveActorInner` / `expandDrive` |
 | spawn | z_spawn 展开（alloc size 回写 + entry store） | `expandSpawnOne` |
 
@@ -29,8 +28,6 @@
 | 值容器槽阶梯（两档） | 有值容器（`block`/`loop`/`inline_block`）的槽走同一阶梯：**栈槽**（`block_stack`，判据 = 写者与读者同段；写者 = 投递的 `br` + 投递进该容器的 station，两者都不被 use walk 上报 ⇒ 必须显式找）/ **帧槽**（`block_slot`，跨挂起） | `blockStaysOnStack` / `brNamesContainerLive` |
 | yield 结果槽阶梯（两档） | `@yield` 恢复值走同一阶梯：**direct**（`yield_direct`，不占槽；驱动把 arg 写进 `task.state.resuming` 载荷，读全在同一次运行内 ⇒ 就地读载荷）/ **帧槽**（`yield_slot`，跨挂起 ⇒ 重入臂在续点复制进槽）。判据同站/容器（`markerReadsStayInRun`）；**复制只有帧档需要** ✓（下一次 resume 会覆盖载荷 ⇒ 跨挂起直读 = 静默错值 ✗） | `emitYieldRejoin` / `markerReadsStayInRun` |
 | site | 识别期容器记录（marker＋args＋child_ty…；sites＝主干容器表，arm_sites＝臂内容器表，loop/switch_site＝容器描述） | `ZSite` 族 |
-
-
 | twin tails | yield/done 双尾（ret.yielded / ret.done 出口对） | `assertLowered` 附近 |
 | ZTaskContext | 源语声明钩子（root 里声明）：**只声明类型**（`Result`/`ResumeArg`）+ 运行时载荷字段，无行为；结构体本体内联进 `Task.ctx` | `Sema.zGetTaskInfo` |
 | 任务头按名寻址 | pass 不信任声明位置：按**字段名**解析 `entry`/`alloc_align`/`alloc_size`/`state`/`canceling`，与 `z_task_field_*` 常量比对，校验类型形状，并证明 state 变体序；不符即**响亮拒降** | `TaskHead.resolve` |
@@ -53,8 +50,6 @@
 | setup 段 | 每站首次进入段 | `emitStation` |
 | mat（物化） | 跨挂起值出处物化（materialize）；值 → 帧槽 → **resume 点 load**（从帧槽读回；与 `重入` 的“装入帧槽”反向）的映射 | `Emitter.yield_slot` |
 
-
-
 ## 形状词汇
 
 | 词 | 定义 | 锚点 |
@@ -64,8 +59,6 @@
 | join shape | 双臂 + 尾站（双臂汇入尾 trunk；汇入点处 spill stores 一次） | `plan.after_label` |
 | straight（直线） | 无臂、无 cond 的平直线形状（扁平计划天然覆盖，无独立识别器） | `Survey` / `planBuild` |
 | flat | 主干站点平铺（外层右嵌套重排） | flat 装配注释 |
-
-
 
 ## 出口与汇入点
 

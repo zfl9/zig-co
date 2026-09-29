@@ -19,7 +19,7 @@ Blind spots, by construction:
     identifier is not reported;
   * only the searched files are consulted, so an anchor that moved elsewhere reads as stale;
   * a cell that lists several tokens inside one pair of backticks is not extracted as anchors;
-  * the two tables under the bridge heading record names, not anchors, and are skipped -- an
+  * the section that records retired names is history, not anchors, and is skipped -- an
     anchor is only checked from the top of the file down to that heading;
   * a name that is mentioned on purpose -- a retired term kept for history, say -- is reported too,
     which is why the tool prints rather than fails.
@@ -52,7 +52,7 @@ TOKEN = re.compile(r"`([A-Za-z_][A-Za-z0-9_.]*)`")
 DEFAULT_ALLOW = frozenset(("ztask_meta", "ResultType"))
 
 # The glossary records retired names below this heading; those are history, not anchors.
-RECORD_HEADING = "## 旧名桥接"
+RECORD_HEADING = "## 历史代号"
 
 
 def parse_args(argv):
