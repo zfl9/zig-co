@@ -47,10 +47,6 @@ LABEL = re.compile(r"^[A-Z][A-Za-z]?[0-9][A-Za-z]?$")
 NOTATION = re.compile(r"^R_[A-Za-z]+$")
 TOKEN = re.compile(r"`([A-Za-z_][A-Za-z0-9_.]*)`")
 
-# Anchors that are stale on purpose, with the reason they stay: a rename record names the keyword
-# this compiler used before the rename (ztask_meta before 2026-09-18, ResultType before 2026-09-19).
-DEFAULT_ALLOW = frozenset(("ztask_meta", "ResultType"))
-
 # The glossary records retired names below this heading; those are history, not anchors.
 RECORD_HEADING = "## 历史代号"
 
@@ -70,7 +66,7 @@ def main(argv):
     anchor_text, _, _ = text.partition(RECORD_HEADING)
     haystack = "\n".join(pathlib.Path(p).read_text(encoding="utf-8") for p in sources)
 
-    allowed = DEFAULT_ALLOW | set(args.allow)
+    allowed = set(args.allow)
     anchors = set(TOKEN.findall(anchor_text))
     stale = []
     for anchor in sorted(anchors):

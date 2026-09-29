@@ -452,7 +452,7 @@ fn ice(comptime fmt: []const u8, args: anytype) noreturn {
 /// optimize-level independent by construction -- `unreachable` is undefined behavior in a
 /// Release-built compiler (the guard can be optimized away and execution continues with
 /// garbage), while the pass's safety net must never depend on how the compiler itself was
-/// built. See docs/zpass-policy.md ("optimize-level sensitivity of the fail-fast primitives").
+/// built.
 fn gateFail(comptime why: []const u8) noreturn {
     ice("gate-guaranteed invariant violated: " ++ why, .{});
 }
@@ -876,7 +876,7 @@ fn actorRetTyOf(zcu: *Zcu) ?Type {
 /// payload extent that runs off the array, and nothing complains until something much later
 /// walks that body. Verifying what the array claims about itself reports the corruption next
 /// to the rewrite that caused it. Runs in every build mode: the tripwire must not depend on
-/// the compiler's own optimize mode (see docs/zpass-policy.md).
+/// the compiler's own optimize mode.
 ///
 /// Member uniqueness is deliberately not checked here (see verifyLoweredAir): the rewrite
 /// re-lists one value under several roads (segment replay), so a repeated member is a normal
@@ -1605,21 +1605,6 @@ fn compChildCall(
     } } });
 }
 
-/// Cross-segment reference check: an in-segment inst's data refs may point only at (1)
-/// same-segment defs (map remap), (2) main-body passthrough insts (arg/dbg etc.), (3)
-/// interned constants/globals (no inst index). Pointing at another segment's def
-/// (= surviving across 1+ z_calls) -> true (reject). T7a gates body shapes on data
-/// inlining; refs live only in data.
-
-/// Expand the pure-forwarding compositor. Body shape = [3 hidden args, dbg passthrough,
-/// z_callxK, ret]; comp R and callee R are always void; user params / ordinary code /
-/// ordinary calls / multi-segment other shapes rejected. Each z_call takes dual blocks
-/// (drive = child-frame reset + param stores + first call / resume = re-call, dispatch_ids 2i /
-/// 2i+1); done chains via br to the next drive, ending with final ret.done. Dispatch /
-/// address deltas use the same machine as leaf. true on success; false on shape mismatch
-/// (caller skips, leftover markers preserve the baseline). union slots take max sizing
-/// (child/result single-slot sharing rule: largest size wins, ties broken by larger
-/// alignment).
 fn maxUnionTy(current: ?Type, candidate: Type, zcu: *const Zcu) Type {
     // The slot only has to be big enough for whichever frame is live in it; alignment is not this
     // function's business. The slot carries the strictest alignment of the candidates as a declared
@@ -5906,8 +5891,7 @@ const Emitter = struct {
     /// a guard before the body ends. This guard is emitted on every station, which is the premise
     /// the argument rests on: a shape whose station completion road bypassed it, or a suspension
     /// point that is not a station, would put a body at its end with the flag still set and need
-    /// the function-end drain after all (reasoning and witnesses: docs/zpass-open-issues.md,
-    /// end-of-function drain defense).
+    /// the function-end drain after all.
     fn emitCancelGuard(self: *Emitter, marker: Air.Inst.Index, cont_label: u32) Zcu.SemaError!bool {
         const task_ty = self.task_ty orelse gateFail("cancel guard without a task type");
         const bool_ref = Air.internedToRef(.bool_type);
