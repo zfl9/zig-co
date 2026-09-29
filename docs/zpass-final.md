@@ -324,7 +324,7 @@ Frame(f) = {
 
 #### 5.4 @resume(t, arg)
 1. store arg → task.state = .resuming(arg)
-2. 经 `t.entry` 间接 call root actor（§3 决策，2026-09-13 已实施）→ 入口 dispatch（root frame = task + `t.frame_off`，
+2. 经 `t.entry` 间接 call root actor（§3 决策，2026-09-13 已实施）→ 入口 dispatch（root frame = task + `alignForward(@sizeOf(@Task()), t.alloc_align)`，
    root frame.pc）→ 从恢复点继续
    - 沿 z_call 链**递归下潜**（root→一层→二层→…→leaf，每级 actor 自己 dispatch 自己的 frame.pc）
    - 最终到上次 @yield 的 leaf 恢复点 → @yield 醒来消费 arg（tag 保持 `.resuming`）→ 继续

@@ -124,7 +124,7 @@ pub const ZTaskContext = struct {
 
 **e) 任务头的保留字段** ✓（用户决策 2026-09-20 ✓，spec §5.2 ✓）：
 
-* **写** `@Task()` 的 `entry` / `frame_off` / `alloc_size` / `state`（含 `state.done = x` 穿透）/ `canceling` ⇒ 编译错 ✓（整头 `t.* = v` 也拒 ✓）；
+* **写** `@Task()` 的 `entry` / `alloc_align` / `alloc_size` / `state`（含 `state.done = x` 穿透）/ `canceling` ⇒ 编译错 ✓（整头 `t.* = v` 也拒 ✓）；
 * **读**全部合法 ✓（`@task().canceling` 是协作取消的正规读法 ✓）；**`ctx` 是唯一可写字段** ✓；
 * **边界** ✗：经无关指针类型逃逸的别名（`const p = &t.canceling; p.* = true` ✓）与字节级写入（`@memset` ✓）**拦不住** ✗ —— 别把保留字段当本地可改状态 ✓。
 
@@ -145,7 +145,7 @@ pub const ZTaskContext = struct {
 
 ## 7. 不承诺（实现细节，别依赖 ✗）
 
-* `Task` 的字段布局与偏移 ✓（`frame_off`/`alloc_size` 是实现通道 ✓，字段顺序可变 ✓）、**帧的内部版式** ✓；
+* `Task` 的字段布局与偏移 ✓（`alloc_align`/`alloc_size` 是实现通道 ✓，帧偏移由 `alignForward(@sizeOf(@Task()), alloc_align)` 现算，字段顺序可变 ✓）、**帧的内部版式** ✓；
 * 具体**驱动次数**（除测试钉子外 ✓）、生成的 IR/机器码形状、诊断文案与日志格式 ✓；
 * 跨版本 ABI ✓（本仓是给 0.15.2 的改造 ✓，别与上游二进制混用 ✓）。
 
