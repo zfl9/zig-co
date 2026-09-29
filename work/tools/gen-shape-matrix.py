@@ -293,7 +293,7 @@ def read_manifest(out: Path):
 
 
 def reproduce_cases(out: Path):
-    """Write the corpus if it is missing, so report/metrics work on a fresh checkout."""
+    """Write the corpus if it is missing, so report works on a fresh checkout."""
     if not (out / "manifest.tsv").exists():
         write_corpus(out)
 
@@ -316,7 +316,7 @@ def cmd_list(args):
 
 
 def cmd_run(args):
-    reproduce_cases(ROOT / SUITE_DIR)
+    write_corpus(ROOT / SUITE_DIR)
     env = dict(os.environ)
     env["ZIG_CO_SUITE_DIR"] = SUITE_DIR
     env["ZIG_CO_SUITE_MODE"] = SUITE_MODE
@@ -330,6 +330,7 @@ def cmd_report(args):
     if logdir is None or not logdir.exists():
         print("no run-gen-* directory found; run the matrix first", file=sys.stderr)
         return 2
+    reproduce_cases(ROOT / SUITE_DIR)
     manifest = read_manifest(ROOT / SUITE_DIR)
     verdicts = parse_verdicts(logdir)
     buckets = {}
@@ -382,7 +383,7 @@ def cmd_metrics(args):
     recorded next to the frame size: it is the one number that shows whether the pass asked for
     as much alignment as the frame needs.
     """
-    reproduce_cases(ROOT / SUITE_DIR)
+    write_corpus(ROOT / SUITE_DIR)
     env = dict(os.environ)
     env["ZIG_CO_SUITE_DIR"] = SUITE_DIR
     env["ZIG_CO_SUITE_MODE"] = SUITE_MODE
