@@ -7,7 +7,7 @@
 const std = @import("std");
 // A non-generic struct method call result across a suspend.
 // Expect: 6.
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };

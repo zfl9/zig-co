@@ -6,7 +6,7 @@
 // as a Block (which crashed); a unified zWalkInstSubtree walks it now.
 const std = @import("std");
 // Expect: 6.
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };

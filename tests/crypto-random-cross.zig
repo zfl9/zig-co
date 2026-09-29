@@ -7,7 +7,7 @@
 // (splitScalar, a generic iterator, plus it.next()).
 // Types now always come from the probe table.
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };

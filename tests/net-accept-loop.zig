@@ -4,7 +4,7 @@
 // yielding between stages; a new "connection" is spawned dynamically inside the loop. Verifies
 // interleaved completion and correct results.
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };

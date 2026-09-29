@@ -3,7 +3,7 @@
 // value whose type is an actor's fn type, and the reverse (z_fn to a fn pointer) is pinned by
 // rej-zfn-as-fnptr.zig. Both branches live in the same coercion site (Sema.zig:29267-29273).
 const std = @import("std");
-pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
+pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
 
 z_fn helper(v: u32) u32 {
     _ = @yield();

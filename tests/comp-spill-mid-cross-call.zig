@@ -3,7 +3,7 @@
 // return y+g reads the old cross-segment value: 22+1111=1133.
 // Expect: link succeeds, RUN=0 (done payload == 1133).
 const std = @import("std");
-pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
+pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
 
 z_fn leafA() void {

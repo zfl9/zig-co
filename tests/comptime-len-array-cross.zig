@@ -4,7 +4,7 @@
 // or a non-integer
 // value it degrades to the original reject path.
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };

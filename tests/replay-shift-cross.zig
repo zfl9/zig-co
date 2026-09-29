@@ -5,7 +5,7 @@
 // The boundary survey
 // is complete: elimination converges on "a bin_op result binding does not land in a value slot".
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };

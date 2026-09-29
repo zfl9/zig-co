@@ -2,7 +2,7 @@
 // counter across iterations (memory naturally survives).
 // Expect: PASS, RUN=0 (n=3 -> 3 resumes -> done(300), g=3).
 const std = @import("std");
-pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = u32; };
+pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = u32; };
 var g: u32 = 0;
 
 z_fn leaf(n: u32) u32 {

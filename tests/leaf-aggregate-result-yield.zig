@@ -2,7 +2,7 @@
 // comes back as `ret_load`, so the result travels as a stored value instead of a bare `ret`
 // operand. Found by the shape matrix (tail-return profile, arr4/struct2/union-tag all reject).
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = [4]u8;
     pub const ResumeArg = struct {};
 };

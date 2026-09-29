@@ -3,7 +3,7 @@
 // computed between two stations that a later station consumes. All three used to sit outside
 // the survey's container admission.
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };

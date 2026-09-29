@@ -4,7 +4,7 @@
 // goes through the instance func (the comptime parameter is already frozen, so it is not supplied again).
 const std = @import("std");
 
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = usize;
     pub const ResumeArg = struct {};
 };

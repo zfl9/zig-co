@@ -1,8 +1,8 @@
-// Expect: Sema passes (the custom ztask_traits trio) -> TODO (LLVM) (a non-void R leaf is lowerable now,
+// Expect: Sema passes (the custom ZTaskContext trio) -> TODO (LLVM) (a non-void R leaf is lowerable now,
 // blocked on the @resume = z_resume marker; once green it verifies the result-store done path).
 const std = @import("std");
 
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {
         fd: u32,

@@ -7,7 +7,7 @@
 //   @zResume = resume a frame (returns a u8 signal: 0 = suspended again, 1 = done)
 const std = @import("std");
 
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };

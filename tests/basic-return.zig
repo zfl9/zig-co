@@ -1,7 +1,7 @@
 // spec 1.1 requires a z element, so the marker is conditional now --
 // the case still covers a spawn that completes without any drive and delivers the value.
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };

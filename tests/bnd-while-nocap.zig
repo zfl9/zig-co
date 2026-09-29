@@ -3,7 +3,7 @@
 // factor (zero optional). Hand computation: 10 yields, done == 55.
 // Expect: PASS (a REJECT would make the nested block the cause).
 const std = @import("std");
-pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
+pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
 
 z_fn leaf(v: u32) void {

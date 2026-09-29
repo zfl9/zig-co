@@ -7,7 +7,7 @@
 //       frame_addr. Next step: capture the stack to locate it.
 // Expected end state: the normal 1 (or a semantic design: document the frame address semantics).
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };

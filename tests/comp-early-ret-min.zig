@@ -2,7 +2,7 @@
 // the main path plus a tail-segment ret.
 // Expect: PASS, RUN=0 (c=false -> done(999); c=true -> yield -> done(1)).
 const std = @import("std");
-pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
+pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
 
 z_fn leaf(v: u32) void {

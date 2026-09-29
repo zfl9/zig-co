@@ -2,7 +2,7 @@
 // cross-suspend SSA).
 // Expect: PASS, RUN=0 (g: 1 -> 11; done after one yield).
 const std = @import("std");
-pub const ztask_traits = struct { pub const Result = void; pub const ResumeArg = struct {}; };
+pub const ZTaskContext = struct { pub const Result = void; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
 
 z_fn leaf() void {

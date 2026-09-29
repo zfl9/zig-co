@@ -20,7 +20,7 @@
 ```zig
 const std = @import("std");
 
-pub const ztask_traits = struct { // 声明钩子：必须在 root 文件里声明
+pub const ZTaskContext = struct { // 声明钩子：必须在 root 文件里声明
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
@@ -48,19 +48,19 @@ pub fn main() !void {
 更多可跑的形状见 `tests/` ✓：`basic-*.zig` ✓（最小原语）、`net-*.zig` ✓（事件循环/超时/取消）、
 `dogfood-task-pool-deadline.zig` ✓（任务池 + 截止期取消 ✓）、`zcall-*.zig` ✓（调用面）。
 
-## 3. 声明钩子：`ztask_traits`
+## 3. 声明钩子：`ZTaskContext`
 
-在**root 文件**声明 ✓（名字取 C++ traits-class 义：**只声明类型与常量、没有方法** ✓，不要按 Rust trait 找方法 ✗）：
+在**root 文件**声明 ✓（**只声明类型与常量、没有方法** ✓）
 
 ```zig
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;          // 任务的返回值类型（决定 state.done 的载荷）
     pub const ResumeArg = struct {};     // @resume 传进来的参数类型
 };
 ```
 
 * 结构体本体会**内联**进 `Task.ctx` ✓（可经 `@task().ctx` 读 ✓，不是指针 ✓）；
-* `@spawn` 时该字段有两种成形方式，由 `ztask_traits` **有没有 `init`** 决定：
+* `@spawn` 时该字段有两种成形方式，由 `ZTaskContext` **有没有 `init`** 决定：
   * **无 `init`** ⇒ 以该类型的**默认字段值**初始化 ✓（等价于 `Context{}` ✓，在**首次驱动之前**就已写入 ✓）；
     某个字段**没有默认值** ⇒ spawn 处**编译错** ✓（与上游 `T{}` 同一条规则 ✓，钉子 `tests-reject/rej-spawn-userdata-no-default.zig` ✓）；
     此时 **不接第 4 参**（写了 ⇒ 编译错 ✓，`tests-reject/rej-spawn-userdata-init-required.zig` ✓）。
@@ -93,7 +93,7 @@ pub const ztask_traits = struct {
 | `z_fn` | 容器内函数声明 | 可挂起函数；**必须**含 `@yield` 或 `z_call` ✓；**不**能 `@yield` 与 `z_call` 混用 ✓ |
 | `@yield()` | `z_fn` 内（非 comptime） | 挂起，返回到驱动；恢复后**返回** `ResumeArg` ✓ |
 | `z_call f(args)` | `z_fn` 内（非 comptime） | 同栈调用另一个 `z_fn` ✓；实参是**普通表达式** ✓；结果可跨挂起使用 ✓ |
-| `@spawn(alloc, f, args[, init_args])` | 任意代码（普通 `fn` 亦可 ✓） | 分配 `Task` + 帧并驱动一次；失败（OOM）需自行处理 ✓；第 4 参是 `ztask_traits.init` 的实参元组 |
+| `@spawn(alloc, f, args[, init_args])` | 任意代码（普通 `fn` 亦可 ✓） | 分配 `Task` + 帧并驱动一次；失败（OOM）需自行处理 ✓；第 4 参是 `ZTaskContext.init` 的实参元组 |
 | `@resume(t, arg)` | 任意代码 | 驱动一个**挂起中**（`.yielded`）的任务 ✓；**重复驱动终态任务是 UB** ✗ |
 | `@cancel(t, arg)` | 任意代码 | 置取消标志并驱动一次 ✓；**终态任务 = no-op** ✓（不追溯改判 ✓） |
 | `@Task()` | 任意代码 | 任务句柄类型 ✓（`t.state` ∈ `.spawning`/`.yielded`/`.resuming`/`.done`/`.canceled` ✓） |

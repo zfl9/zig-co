@@ -3,7 +3,7 @@
 // gate (no new check needed); the terminal call runs to completion and never re-enters
 // the driver.
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     value: u32,
     pub const Result = u32;
     pub const ResumeArg = struct {};

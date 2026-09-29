@@ -1,8 +1,8 @@
-// error: ztask_traits.init must return void
+// error: ZTaskContext.init must return void
 // The head field is the object being built in place; a return value would have nowhere to go,
 // since nothing stores a result back over the field the hook is writing.
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     value: u32,
     pub const Result = u32;
     pub const ResumeArg = struct {};

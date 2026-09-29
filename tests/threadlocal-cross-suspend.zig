@@ -1,7 +1,7 @@
 const std = @import("std");
 // a threadlocal var across a suspend -- write the TLS variable, suspend, rewrite, read back.
 // TLS does not participate in frame promotion (globals semantics), so it is naturally safe across suspends.
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };

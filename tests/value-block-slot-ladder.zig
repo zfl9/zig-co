@@ -7,7 +7,7 @@
 // has to stand in the left operand for its delivery to precede the station that follows it.
 const std = @import("std");
 
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };

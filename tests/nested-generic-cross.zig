@@ -2,7 +2,7 @@
 // Main case: append before the yield is fine; the same op after the yield crashed (once SIGSEGV 0x30).
 // Expect 42 (6*7).
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = error{OutOfMemory}!u32;
     pub const ResumeArg = struct {};
 };

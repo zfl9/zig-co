@@ -3,7 +3,7 @@
 // z_call leafB(a): first drive g=11+5=16, tail 1016; return g+5=1021.
 // Expect: link succeeds, RUN=0 (done payload == 1021).
 const std = @import("std");
-pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
+pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
 
 z_fn leafA() void {

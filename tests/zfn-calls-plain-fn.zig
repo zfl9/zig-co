@@ -3,7 +3,7 @@ const std = @import("std");
 // call result to be used only inside the same segment
 // (using it across segments triggers the pitfall check: the value has no frame slot or reload
 // mechanism, so replay cannot restore it)
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };

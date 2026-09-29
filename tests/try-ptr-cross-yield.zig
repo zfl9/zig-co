@@ -6,7 +6,7 @@
 // NOTE: the operand must be runtime (a `const` 42 folds at comptime and emits no
 // try_ptr at all - a vacuous pass).
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = anyerror!u32;
     pub const ResumeArg = struct {};
 };

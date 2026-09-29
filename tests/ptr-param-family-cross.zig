@@ -3,7 +3,7 @@
 // (The error-union container half lives in list-ptr-container-cross with its own Result.)
 const std = @import("std");
 
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };

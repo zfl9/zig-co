@@ -4,7 +4,7 @@
 // with `init` (constructor still builds ctx first).
 const std = @import("std");
 
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     start: u32 = 0,
     pub const Result = u32;
     pub const ResumeArg = struct {};

@@ -15,7 +15,7 @@ const Node = struct {
     }
 };
 
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     node: Node,
     seed: u32,
     pub const Result = void;

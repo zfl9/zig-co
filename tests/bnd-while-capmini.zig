@@ -4,7 +4,7 @@
 // Expect: PASS (a REJECT would mean crossing or "capture x nesting" is the cause; the nocross/nocap
 // controls pin the factor).
 const std = @import("std");
-pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
+pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
 
 z_fn leaf(v: u32) void {

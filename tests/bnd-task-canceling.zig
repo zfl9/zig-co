@@ -5,7 +5,7 @@
 // PASS after keep-body (@task becomes a rejoin-arm materialized def, covered naturally; the cancel
 // drive path is covered by canceled-final and friends).
 const std = @import("std");
-pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
+pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
 
 z_fn leaf(v: u32) void {

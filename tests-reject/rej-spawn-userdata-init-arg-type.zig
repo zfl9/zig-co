@@ -3,7 +3,7 @@
 // it is built from the hook's signature, so a value of the wrong type is refused by the
 // argument's own coercion -- here at the element, naming the parameter type it wanted.
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     seed: u32,
     pub const Result = u32;
     pub const ResumeArg = struct {};

@@ -2,7 +2,7 @@ const std = @import("std");
 // [High-risk shape] A z_fn returns a pointer into its own frame's struct (escape). Under the task-frame
 // lifetime contract (held by rt) it should still be valid -- measure the current behavior and document it.
 // Expect: 42.
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = *P;
     pub const ResumeArg = struct {};
 };

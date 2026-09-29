@@ -73,8 +73,8 @@ z_fn name(params) T { body }
 - @resume/@cancel 返回 void；完成探测 = 用户 `switch (task.state)`
 - @spawn 目标约束：f 必须 z_fn 且 **user return type == Result**（Sema 纯类型检查，零函数体分析；
   泛型 f 按**实例化后**的 R 逐个比较 —— 同一模板 `f(u8)` 可 spawn、`f(u16)` 被拒）
-- @spawn 第 4 参**可选**（2026-09-20 用户决策）：省略 ≡ `.{ }`，即取 `ztask_traits` 各字段默认值
-  （无默认值的字段 ⇒ 编译错）；给出则该实参的**结果位置就是 `ztask_traits`** ⇒ 字面量直接成该类型
+- @spawn 第 4 参**可选**（2026-09-20 用户决策）：省略 ≡ `.{ }`，即取 `ZTaskContext` 各字段默认值
+  （无默认值的字段 ⇒ 编译错）；给出则该实参的**结果位置就是 `ZTaskContext`** ⇒ 字面量直接成该类型
   （省略字段取默认值）、类型不符报**实参自身**的强转错误；参数个数不是 3/4 ⇒ `@spawn expects 3 or 4 arguments`
 - z_call callee 返回无限制（任何普通 fn 加 z_fn 标记即可协程化）；**不设 Result 门** ——
   同一 z_fn 经 z_call 使用时 R 任意，只有作为 @spawn 目标时才比较
@@ -82,10 +82,10 @@ z_fn name(params) T { body }
 #### 1.3 root 声明（可选）
 ```zig
 // root.zig（无声明则全缺省）
-// 声明钩子：名字取 C++ 的 traits-class 义 —— **只声明类型/常量，不含行为**（不是 Rust trait，没有方法）；
+// 声明钩子：**只声明类型/常量，不含行为**；
 // 结构体本体作为运行时载荷内联进 @Task()。旧名 ztask_meta 于 2026-09-18 更名。
 // 声明序仅供阅读（实际偏移由自动布局决定）；pass 按**字段名**解析并校验索引与类型（`z_lower.zig` 的 `TaskHead.resolve`）。
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;                       // spawn 目标返回检查
     pub const ResumeArg = struct { fd: i32, ev: u32 }; // @yield 返回 / @resume 参数
     timer: ?Timer = null,  // ... 任意运行时 TCB 字段（可插拔）
@@ -96,7 +96,7 @@ pub const ztask_traits = struct {
 
 ```zig
 @Task() = struct {
-    ctx: ztask_traits or struct{},   // 可插拔 TCB（内联；用户读 @task().ctx）
+    ctx: ZTaskContext or struct{},   // 可插拔 TCB（内联；用户读 @task().ctx）
                                           // 无 init ⇒ 以该类型的默认字段值初始化（≡ `Context{}`；
                                           // 某字段无默认值 ⇒ spawn 处编译错；零尺寸/`void` ⇒ 不写）；
                                           // 有 init ⇒ 钩子就地构造（见 §5.1 第 4 步）
@@ -121,7 +121,7 @@ pub const ztask_traits = struct {
 
   | 逻辑索引 | 字段 | 类型 | 写者 | 驱动侧读点 |
   |---|---|---|---|---|
-  | 0 | `ctx` | `Context`（= `ztask_traits` 体；未声明时 `struct{}`） | `@spawn`：`init` 钩子或类型默认值 | 用户经 `@task().ctx` |
+  | 0 | `ctx` | `Context`（= `ZTaskContext` 体；未声明时 `struct{}`） | `@spawn`：`init` 钩子或类型默认值 | 用户经 `@task().ctx` |
   | 1 | `entry` | `*const fn (*anyopaque, *anyopaque, ?*anyopaque) ActorRet` | `@spawn` | drive load → 间接 call |
   | 2 | `alloc_align` | `u32`（= `A`） | `@spawn` | load → 派生帧偏移 |
   | 3 | `alloc_size` | `u32` | `@spawn` | 用户 `free`（头里携带，因任务可活过 spawn 作用域） |
@@ -230,15 +230,15 @@ Frame(f) = {
 ### 5. 生命周期闭环
 
 #### 5.1 @spawn(alloc, f, args[, init_args]) —— 立即执行
-1. Sema 检查：f 是 z_fn 且返回 == Result；root `ztask_traits` 若声明 `init` / `on_finish`，其签名必须是
+1. Sema 检查：f 是 z_fn 且返回 == Result；root `ZTaskContext` 若声明 `init` / `on_finish`，其签名必须是
    `fn (*@This(), ...) void` / `fn (*@This(), *@Task()) void`（非泛型、无 `comptime` 形参），
    否则编译错。**零尺寸 ctx 不限制**（`less is more`：钩子只需一个指针，不需有数据可写）
 2. `alloc(u8, alignForward(@sizeOf(@Task()), A) + frame_size(f))` ← **size 与对齐均占位，pass 回写**（`A` 的口径见上文）
 3. 初始化 @Task() 头（canceling=false、state=.spawning、entry=callee 擦除地址、
    alloc_align=`A`、alloc_size=`alignForward(@sizeOf(@Task()), A) + frame_size(f)`）+ Frame.pc = 0
    （= &base 首 label，整数零，caller 直接写）
-4. **构造 ctx 字段**（两分岔，由 traits 声明决定）：
-   - 无 `init` ⇒ 取 traits 类型的**默认字段值**（等价 `Context{}`；某字段无默认值则编译错）✓
+4. **构造 ctx 字段**（两分岔，由上下文声明决定）：
+   - 无 `init` ⇒ 取上下文类型的**默认字段值**（等价 `Context{}`；某字段无默认值则编译错）✓
      —— 此时 `@spawn` **不接第 4 参** ✓
    - 有 `init` ⇒ `call init(&task.ctx, 第4参...)`，第 4 参是 `init` 的**位置实参元组**
      （在 spawn 处求值；`.{}` ≡ 省略）✓。这是**自引用构造**（`prev = next = self`）唯一可行的通道：

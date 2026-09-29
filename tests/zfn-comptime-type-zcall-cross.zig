@@ -1,5 +1,5 @@
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     // The unit's root type: @spawn requires the target's return type to equal this exactly,
     // so the u16/u8 instances are reached as callees instead (see root below).
     pub const Result = u32;

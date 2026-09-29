@@ -3,7 +3,7 @@
 
 Spec 1.3 requires the spawn target's user return type to equal the unit's Result exactly
 (Sema compares interned types, so no coercion is admitted), and the default when a file declares
-no `ztask_traits.Result` is `void`. A case that spawns a target with a different return type
+no `ZTaskContext.Result` is `void`. A case that spawns a target with a different return type
 can never compile, which has already happened twice: once when a revert rewrote a worker's
 signature to a narrower error set, once when a migration added a single-root-type meta to a case
 that drives several instantiations.
@@ -144,7 +144,7 @@ def scan(path: Path) -> tuple[list[str], int]:
         line = src.count("\n", 0, offset) + 1
         if return_ty != declared:
             problems.append(
-                f"{path}:{line}: @spawn {target} returns '{return_ty}' but ztask_traits.Result is '{declared}'"
+                f"{path}:{line}: @spawn {target} returns '{return_ty}' but ZTaskContext.Result is '{declared}'"
             )
     return problems, skipped
 

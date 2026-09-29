@@ -1,8 +1,8 @@
 // error: @spawn target must return Result 'u32', found 'bool'
 // The spawn site compares the actor's declared return type against the module's
-// ztask_traits.Result, so a mismatch is reported where the task is created.
+// ZTaskContext.Result, so a mismatch is reported where the task is created.
 const std = @import("std");
-pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
+pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
 
 z_fn leaf(v: u32) bool {
     _ = @yield();

@@ -1,7 +1,7 @@
 // Boundary 2b control: a then-only arm with an empty head suspend (zero demand; else passthrough).
 // Status (Slice C landed): PASS, RUN=0 (v=5: yield -> ret=5; v=0: passthrough ret=10). A must stay green.
 const std = @import("std");
-pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
+pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
 
 z_fn leaf(v: u32) u32 {

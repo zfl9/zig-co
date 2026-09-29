@@ -1,8 +1,8 @@
-// error: ztask_traits.on_finish must be a function
+// error: ZTaskContext.on_finish must be a function
 // The pass emits a call to this declaration; a non-function member has no body to queue
 // and no type to check against.
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     value: u32,
     pub const Result = u32;
     pub const ResumeArg = struct {};

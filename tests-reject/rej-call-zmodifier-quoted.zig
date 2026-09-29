@@ -10,7 +10,7 @@
 // additionally trips the z_lower marker backstop, which is noise, not the verdict.
 const std = @import("std");
 
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };

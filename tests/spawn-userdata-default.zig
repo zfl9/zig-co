@@ -1,11 +1,11 @@
-// The task head's user data field holds a value of the module's `ztask_traits` type, so the spawn
+// The task head's user data field holds a value of the module's `ZTaskContext` type, so the spawn
 // site initializes it with that type's own default field values -- the value a literal of that type
 // with no field named would hold. The marker is deliberately neither zero nor 0xaa (the byte Debug
 // and ReleaseSafe fill undefined memory with), so a zeroed or poison-filled head cannot pass this
 // test by accident.
 
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     marker: u32 = 0x5A5A5A5A,
     pub const Result = u32;
     pub const ResumeArg = struct {};

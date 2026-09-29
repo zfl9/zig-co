@@ -3,7 +3,7 @@
 // 3 workers each doing 3 atomic adds, driven interleaved; expect 9.
 
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };

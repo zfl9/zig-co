@@ -2,7 +2,7 @@ const std = @import("std");
 // Narrow declared Result set: the inferred set {A} is a subset of error{A}, so the spawn
 // Result agrees by coercion and both paths run. Widening the body to also return error.B
 // is rejected (see tests-reject/rej-spawn-result-errset-superset.zig).
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = error{A}!u32;
     pub const ResumeArg = struct {};
 };

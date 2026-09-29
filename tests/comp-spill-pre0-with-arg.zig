@@ -5,7 +5,7 @@
 // Numeric: x=5; leafA tail g=11; leafB(100) head 111 -> tail 1111; 5+22+1111=1138.
 // Expect: link succeeds, RUN=0 (done payload == 1138).
 const std = @import("std");
-pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
+pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
 
 z_fn leafA() void {

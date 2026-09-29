@@ -9,7 +9,7 @@ const std = @import("std");
 // Hand-computed: ns.helper(40) = 41; Counter{}.bump(1) = 1 (pointer receiver, so c.n becomes 1);
 // c.scaled(2) = 1 + 2 = 3 (value receiver); the bound `f = ns.helper` called with 9 gives 10; the
 // root returns 41 + 1 + 3 + 10 = 55.
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };

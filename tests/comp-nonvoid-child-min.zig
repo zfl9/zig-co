@@ -5,7 +5,7 @@
 // top-level spawns (block nesting is not covered by this file).
 // Expect: PASS, RUN=0.
 const std = @import("std");
-pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
+pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
 var g: u32 = 0;
 
 z_fn leafV(v: u32) u32 {

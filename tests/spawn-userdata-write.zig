@@ -4,7 +4,7 @@
 // sides address the same head and that the value survives the frame round trip.
 
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     counter: u32 = 0,
     pub const Result = u32;
     pub const ResumeArg = u32;

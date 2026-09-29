@@ -1,6 +1,6 @@
 // error: @resume cannot be used in comptime blocks
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = void;
     pub const ResumeArg = struct {};
 };

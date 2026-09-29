@@ -2,7 +2,7 @@
 // on the same owner; the rebuild must not cross-wire).
 // Expect: PASS, RUN=0 (k=1 -> 11; k=2 -> 21; k=3 -> straight 31).
 const std = @import("std");
-pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = u32; };
+pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = u32; };
 var g: u32 = 0;
 
 z_fn leaf(k: u32) u32 {

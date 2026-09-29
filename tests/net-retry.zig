@@ -5,7 +5,7 @@
 // across call instances (each z_call is a new child).
 const std = @import("std");
 
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };

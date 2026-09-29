@@ -1,8 +1,8 @@
-// error: ztask_traits.on_finish must not take comptime parameters
+// error: ZTaskContext.on_finish must not take comptime parameters
 // A comptime argument arrives as an interned value and the terminal call has none to pass;
 // a hook spelled this way is a mistake rather than a deliberate generic.
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     value: u32,
     pub const Result = u32;
     pub const ResumeArg = struct {};

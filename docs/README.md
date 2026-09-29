@@ -20,7 +20,7 @@
 
 | 文档 | 内容 |
 |---|---|
-| `zpass-final.md` ★ | **spec**：z 语言定义（`z_fn`/`@yield`/`z_call`/`@spawn`/`@resume`/`@cancel`/`@Task`/`@task`）、`ztask_traits` 声明钩子、帧与 ABI、错误面、验收口径 |
+| `zpass-final.md` ★ | **spec**：z 语言定义（`z_fn`/`@yield`/`z_call`/`@spawn`/`@resume`/`@cancel`/`@Task`/`@task`）、`ZTaskContext` 声明钩子、帧与 ABI、错误面、验收口径 |
 | `zpass-open-issues.md` ★ | **活台账**：待办事项、现行契约、复现命令（历史过程不进本文） |
 | `zpass-roadmap.md` ★ | **路线图**：现状与剩余工作索引（状态以台账为准） |
 | `conventions.md` ★ | 工作规范：一次 bash 只做一种任务、kw-filter 口径、模式频率（日常 Debug / 里程碑 Release*）、合成 AIR 硬规则、ZIR 锁步、Agent 执行纪律 |

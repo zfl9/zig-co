@@ -11,7 +11,7 @@
 // once.
 const std = @import("std");
 
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     refs: u32,
     allocator: std.mem.Allocator,
     pub const Result = u32;

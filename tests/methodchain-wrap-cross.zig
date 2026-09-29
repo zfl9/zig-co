@@ -7,7 +7,7 @@
 // (the original shape declined here with "user pos missing").
 // Expect: link succeeds, RUN=0 (done payload == 42).
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = error{OutOfMemory}!u32;
     pub const ResumeArg = struct {};
 };

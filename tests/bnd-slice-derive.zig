@@ -4,7 +4,7 @@
 // Target (keep-body): PASS, RUN=0 (done payload == 14: buf={2,12}, hand-computed, pending run
 // verification; buf goes by promotion).
 const std = @import("std");
-pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
+pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
 
 z_fn leaf(s: []u32) void {
     s[0] += 1;

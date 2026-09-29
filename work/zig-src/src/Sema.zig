@@ -6913,13 +6913,13 @@ fn zirCall(
 const ZTaskInfo = struct {
     task_ty: Type,
     task_ptr_ty: Type,
-    /// The traits body (root `ztask_traits`), i.e. the type of `@task().ctx`. `void`
+    /// The context body (root `ZTaskContext`), i.e. the type of `@task().ctx`. `void`
     /// when the compilation root declares none.
     ctx_ty: Type,
     result_ty: Type,
     resume_ty: Type,
     spawn_ret_ty: Type,
-    /// `ztask_traits.init` as a function value, or `.none` when the type declares none. When
+    /// `ZTaskContext.init` as a function value, or `.none` when the type declares none. When
     /// present, the head's user data field is built by calling it with `&task.ctx` plus
     /// the spawn site's fourth argument, rather than from the type's default field values.
     init_fn: Air.Inst.Ref,
@@ -7086,7 +7086,7 @@ pub fn zUserRetTyOfInnerCall(
     return sema.zUserRetTyOfCallee(block, src, func_ref);
 }
 
-/// z-pass: `@spawn` Result agreement between the marker's user R and the traits Result.
+/// z-pass: `@spawn` Result agreement between the marker's user R and the context Result.
 /// An inferred callee set resolves demand-driven here (upstream ensure flow; a self spawn
 /// fails loudly inside). Agreement is coercion, not identity: payloads must match exactly
 /// and error sets agree by subset with `anyerror` on top (an inferred set has no writable
@@ -7183,7 +7183,7 @@ const ZTaskTypes = struct {
     resume_ty: Type,
 };
 
-/// z-pass: derive the `@Task()` head type from the root `ztask_traits` (pure type derivation:
+/// z-pass: derive the `@Task()` head type from the root `ZTaskContext` (pure type derivation:
 /// no hook validation here). The result is published to `zcu.z_task_ty` before returning, so a
 /// re-entrant call -- resolving a hook signature that itself names `@Task()` -- hits the cache
 /// instead of re-deriving. Runs under the compilation mutex like the rest of Sema; the slot's
@@ -7195,20 +7195,20 @@ fn zGetTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
     const ip = &zcu.intern_pool;
     const file_scope = block.getFileScope(zcu);
 
-    const str_ztask_traits = try ip.getOrPutString(gpa, pt.tid, "ztask_traits", .no_embedded_nulls);
+    const str_task_context = try ip.getOrPutString(gpa, pt.tid, "ZTaskContext", .no_embedded_nulls);
     const str_result = try ip.getOrPutString(gpa, pt.tid, "Result", .no_embedded_nulls);
     const str_resume = try ip.getOrPutString(gpa, pt.tid, "ResumeArg", .no_embedded_nulls);
     const str_ztask = try ip.getOrPutString(gpa, pt.tid, "ztask", .no_embedded_nulls);
     const str_task = try ip.getOrPutString(gpa, pt.tid, "Task", .no_embedded_nulls);
 
-    // root ztask_traits (defaults: no TCB, result/resume params all void).
+    // root ZTaskContext (defaults: no TCB, result/resume params all void).
     const root_file = (pt.doImport(file_scope, "root") catch {
         return sema.fail(block, src, "z feature requires compilation root", .{});
     }).file;
     try pt.ensureFileAnalyzed(root_file);
     const root_ns = Type.fromInterned(zcu.fileRootType(root_file)).getNamespaceIndex(zcu);
-    const ctx_ty: Type = if (try sema.namespaceLookupVal(block, src, root_ns, str_ztask_traits)) |traits_ref|
-        try sema.analyzeAsType(block, src, traits_ref)
+    const ctx_ty: Type = if (try sema.namespaceLookupVal(block, src, root_ns, str_task_context)) |context_ref|
+        try sema.analyzeAsType(block, src, context_ref)
     else
         .void;
 
@@ -7218,7 +7218,7 @@ fn zGetTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
     // value form, so refuse it here -- before the namespace lookups below, which assume a container
     // type and would otherwise be the first thing to trip.
     if (ctx_ty.toIntern() != .void_type and ctx_ty.zigTypeTag(zcu) != .@"struct") {
-        return sema.fail(block, src, "ztask_traits must be a struct, so that its default value can initialize @task().ctx", .{});
+        return sema.fail(block, src, "ZTaskContext must be a struct, so that its default value can initialize @task().ctx", .{});
     }
 
     // void ctx has no namespace (and semantically equals no TCB), default directly.
@@ -7298,7 +7298,7 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
     const result_ty = task_types.result_ty;
     const resume_ty = task_types.resume_ty;
 
-    // `init`, when the traits type declares one, is the constructor hook: the spawn site calls
+    // `init`, when the context type declares one, is the constructor hook: the spawn site calls
     // it with `&task.ctx` as the receiver, which is the only way to build a value that must
     // point at its own address (a self-referential list node is the motivating case -- no field
     // default can express `prev = next = self`). The signature is checked here because the pass
@@ -7311,7 +7311,7 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
         if (try sema.namespaceLookupVal(block, src, ctx_ns, str_init)) |init_ref| {
             const init_decl_ty = sema.typeOf(init_ref);
             if (init_decl_ty.zigTypeTag(zcu) != .@"fn") {
-                return sema.fail(block, src, "ztask_traits.init must be a function", .{});
+                return sema.fail(block, src, "ZTaskContext.init must be a function", .{});
             }
             const init_fn_info = zcu.typeToFunc(init_decl_ty).?;
             const init_params = init_fn_info.param_types.get(ip);
@@ -7319,19 +7319,19 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
                 return sema.fail(
                     block,
                     src,
-                    "ztask_traits.init must take *@This() as its first parameter",
+                    "ZTaskContext.init must take *@This() as its first parameter",
                     .{},
                 );
             }
             const self_ty = Type.fromInterned(init_params[0]);
             const expected_self_ty = (try pt.ptrType(.{ .child = ctx_ty.toIntern() })).toIntern();
             if (self_ty.toIntern() != expected_self_ty) {
-                return sema.fail(block, src, "ztask_traits.init must take *@This() as its first parameter, found '{f}'", .{
+                return sema.fail(block, src, "ZTaskContext.init must take *@This() as its first parameter, found '{f}'", .{
                     self_ty.fmt(pt),
                 });
             }
             if (init_fn_info.return_type != .void_type) {
-                return sema.fail(block, src, "ztask_traits.init must return void, found '{f}'", .{
+                return sema.fail(block, src, "ZTaskContext.init must return void, found '{f}'", .{
                     Type.fromInterned(init_fn_info.return_type).fmt(pt),
                 });
             }
@@ -7341,11 +7341,11 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
             // spelled this way is a mistake rather than a deliberate generic.
             for (0..init_params.len) |param_index| {
                 if (init_fn_info.paramIsComptime(@intCast(param_index))) {
-                    return sema.fail(block, src, "ztask_traits.init must not take comptime parameters", .{});
+                    return sema.fail(block, src, "ZTaskContext.init must not take comptime parameters", .{});
                 }
             }
             if (init_fn_info.is_generic or init_fn_info.is_var_args) {
-                return sema.fail(block, src, "ztask_traits.init must be neither generic nor variadic", .{});
+                return sema.fail(block, src, "ZTaskContext.init must be neither generic nor variadic", .{});
             }
             // Zero-sized ctx is allowed: the receiver is still the field's own address
             // (an empty field has an offset, just no bytes), and the call is emitted whether
@@ -7361,7 +7361,7 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
 
     const task_ptr_ty = try pt.ptrType(.{ .child = task_ty.toIntern() });
 
-    // `on_finish`, when the traits type declares one, is the terminal hook: the pass calls it
+    // `on_finish`, when the context type declares one, is the terminal hook: the pass calls it
     // on every route into a final state, once the final tag is committed, and does not touch
     // the task afterwards. The signature is checked here for the same reason as `init` above --
     // the pass assembles that call without re-reading the declaration. The pass finds the hook
@@ -7381,7 +7381,7 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
             _ = try sema.analyzeNavRef(block, src, hook_nav);
             const hook_ty = Type.fromInterned(ip.getNav(hook_nav).typeOf(ip));
             if (hook_ty.zigTypeTag(zcu) != .@"fn") {
-                return sema.fail(block, src, "ztask_traits.on_finish must be a function", .{});
+                return sema.fail(block, src, "ZTaskContext.on_finish must be a function", .{});
             }
             const hook_info = zcu.typeToFunc(hook_ty).?;
             const hook_params = hook_info.param_types.get(ip);
@@ -7389,25 +7389,25 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
                 return sema.fail(
                     block,
                     src,
-                    "ztask_traits.on_finish must take *@This() and *@Task() as its two parameters",
+                    "ZTaskContext.on_finish must take *@This() and *@Task() as its two parameters",
                     .{},
                 );
             }
             const hook_self_ty = Type.fromInterned(hook_params[0]);
             const expected_self_ty = (try pt.ptrType(.{ .child = ctx_ty.toIntern() })).toIntern();
             if (hook_self_ty.toIntern() != expected_self_ty) {
-                return sema.fail(block, src, "ztask_traits.on_finish must take *@This() as its first parameter, found '{f}'", .{
+                return sema.fail(block, src, "ZTaskContext.on_finish must take *@This() as its first parameter, found '{f}'", .{
                     hook_self_ty.fmt(pt),
                 });
             }
             const hook_task_ty = Type.fromInterned(hook_params[1]);
             if (hook_task_ty.toIntern() != task_ptr_ty.toIntern()) {
-                return sema.fail(block, src, "ztask_traits.on_finish must take *@Task() as its second parameter, found '{f}'", .{
+                return sema.fail(block, src, "ZTaskContext.on_finish must take *@Task() as its second parameter, found '{f}'", .{
                     hook_task_ty.fmt(pt),
                 });
             }
             if (hook_info.return_type != .void_type) {
-                return sema.fail(block, src, "ztask_traits.on_finish must return void, found '{f}'", .{
+                return sema.fail(block, src, "ZTaskContext.on_finish must return void, found '{f}'", .{
                     Type.fromInterned(hook_info.return_type).fmt(pt),
                 });
             }
@@ -7415,11 +7415,11 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
             // here. Checked ahead of genericness for the reason spelled out on `init` above.
             for (0..hook_params.len) |param_index| {
                 if (hook_info.paramIsComptime(@intCast(param_index))) {
-                    return sema.fail(block, src, "ztask_traits.on_finish must not take comptime parameters", .{});
+                    return sema.fail(block, src, "ZTaskContext.on_finish must not take comptime parameters", .{});
                 }
             }
             if (hook_info.is_generic or hook_info.is_var_args) {
-                return sema.fail(block, src, "ztask_traits.on_finish must be neither generic nor variadic", .{});
+                return sema.fail(block, src, "ZTaskContext.on_finish must be neither generic nor variadic", .{});
             }
         }
     }
@@ -7617,13 +7617,13 @@ fn zirZResumeArgTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileErro
 }
 
 /// `@spawn`'s optional fourth argument needs a result location, and only Sema can name it. The
-/// traits declaration lives in the compilation root, and the expected type follows from whether
+/// The context declaration lives in the compilation root, and the expected type follows from whether
 /// it declares `init`: with one, the argument is that function's parameters (a positional tuple,
 /// so a literal shapes itself into the right arity and a wrong value fails as a coercion error at
 /// the argument itself); without one, the spawn site does not accept the argument at all, and the
-/// head field falls back to the traits type's own default field values. AstGen points the argument
+/// head field falls back to the context type's own default field values. AstGen points the argument
 /// expression at this marker either way, exactly as the ResumeArg marker does, because neither
-/// the traits type nor `init`'s signature is nameable before Sema runs.
+/// the context type nor `init`'s signature is nameable before Sema runs.
 fn zirZCtxTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const pt = sema.pt;
     const zcu = pt.zcu;
@@ -8076,16 +8076,16 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     // Spawn expression type first (join skeleton + err-arm wrap need it before the
     // inner call; pure scope lookup, independent of later emission).
     const info = try sema.getZTaskInfo(block, src);
-    // User data, two shapes decided by the traits type:
+    // User data, two shapes decided by the context type:
     //
     //  - `init` declared: the fourth argument is that function's parameter tuple (AstGen pointed it
     //    at the `z_ctx_ty` marker, which names the tuple from `init`'s signature), and the
     //    head field is built by the pass calling `init` with `&task.ctx` in front of these
     //    arguments. Sema only unpacks and checks them; the receiver is the pass's to supply.
-    //  - no `init`: the spawn site takes three arguments, and the field takes the traits type's
+    //  - no `init`: the spawn site takes three arguments, and the field takes the context type's
     //    own default field values -- the very value a literal of that type with no field named
     //    would produce, including "missing struct field" for a field that declares no default
-    //    (upstream's rule: a value is complete or it is an error). A `void` traits declaration
+    //    (upstream's rule: a value is complete or it is an error). A `void` context declaration
     //    (none at the root) is zero sized, which the pass recognizes and skips the store for;
     //    getZTaskInfo already vetted the type, so non-void means struct.
     //
@@ -8099,9 +8099,9 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
         // a declaration with no body to emit. Bring it up to date the way a call site does, so
         // codegen has the hook before the pass reaches for it.
         const init_func_index = (try sema.resolveValue(info.init_fn) orelse
-            return sema.fail(block, src, "ztask_traits.init must be a function", .{})).toIntern();
+            return sema.fail(block, src, "ZTaskContext.init must be a function", .{})).toIntern();
         if (zcu.intern_pool.indexToKey(init_func_index) != .func) {
-            return sema.fail(block, src, "ztask_traits.init must be a function", .{});
+            return sema.fail(block, src, "ZTaskContext.init must be a function", .{});
         }
         const init_func = zcu.intern_pool.unwrapCoercedFunc(init_func_index);
         try sema.addReferenceEntry(block, src, .wrap(.{ .func = init_func }));
@@ -8123,7 +8123,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
         return sema.fail(
             block,
             ctx_src,
-            "@spawn takes a fourth argument only when ztask_traits declares init",
+            "@spawn takes a fourth argument only when ZTaskContext declares init",
             .{},
         );
     } else {

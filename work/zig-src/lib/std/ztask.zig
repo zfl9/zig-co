@@ -1,7 +1,7 @@
 //! z coroutine runtime task header type (z-pass new architecture).
 //!
 //! `@Task()` is synthesized by Sema instantiating this file's `Task` generic per the
-//! root `ztask_traits`. See `docs/sessions/2026-09-04-z-semantics-spec.md` section 2.
+//! root `ZTaskContext`. See `docs/sessions/2026-09-04-z-semantics-spec.md` section 2.
 //! Single shape only: only `*@Task()` (erased); no value types, no variants.
 //! root frame memory trails after `@Task()`: `@spawn` allocates `alignForward(S, A) +
 //! frame_size(f)`, where `S` is `@sizeOf(@Task())` and `A` is the allocation alignment
@@ -11,11 +11,11 @@
 //! back (`Task.free`).
 
 /// Template from which the compiler synthesizes `@Task()`. All params instantiated by
-/// Sema from `ztask_traits` (default void/struct{}):
-/// * `Context`: the `ztask_traits` body itself (empty struct when undeclared); it lands in the
+/// Sema from `ZTaskContext` (default void/struct{}):
+/// * `Context`: the `ZTaskContext` body itself (empty struct when undeclared); it lands in the
 ///   head's `ctx` field and user code reads it back as `@task().ctx`
-/// * `Result`: `ztask_traits.Result` (root result type; spawn target return check)
-/// * `ResumeArg`: `ztask_traits.ResumeArg` (`@yield` return / `@resume` argument)
+/// * `Result`: `ZTaskContext.Result` (root result type; spawn target return check)
+/// * `ResumeArg`: `ZTaskContext.ResumeArg` (`@yield` return / `@resume` argument)
 /// z-pass L2a: spawn allocation helper (Sema emits the call with the size and the alignment
 /// as placeholders, the pass backfills both). Returns an error union (Sema emits the native
 /// try owning the error road; the pass consumes only success values. Plan A: the pass must
@@ -63,7 +63,7 @@ pub fn Task(
         // to place the fields (the pass never reads an offset: it measures the head and stores the
         // frame offset inside it), and `tests/task-head-layout.zig` pins the head's size and
         // alignment as a budget.
-        /// Task-lifetime user context (field 0): the whole `ztask_traits` body, reachable
+        /// Task-lifetime user context (field 0): the whole `ZTaskContext` body, reachable
         /// from user code as `@task().ctx`, and the only head field user code may write -- the five below are
         /// reserved: the pass owns them, so a store to one is a compile error, while reads stay legal
         /// (`@task().canceling` is how an actor cooperates with cancelling). Not the per-resume
@@ -73,7 +73,7 @@ pub fn Task(
         /// allocation holds the head, the payload and the frame. `@spawn` initializes it at the
         /// spawn site with the body's own default field values -- the value a literal of that type
         /// with no field named would hold -- so a field that declares no default is a compile error
-        /// there. A zero sized body (including an undeclared `ztask_traits`, i.e. `void`) needs no
+        /// there. A zero sized body (including an undeclared `ZTaskContext`, i.e. `void`) needs no
         /// store and gets none.
         ctx: Context,
         /// Drive entry (z-pass reserved): erased address of the root actor. `@spawn`

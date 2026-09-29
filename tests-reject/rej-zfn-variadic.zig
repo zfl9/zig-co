@@ -2,7 +2,7 @@
 // Variadic parameters are a C-ABI feature and cannot coexist with the hidden actor parameter
 // tail that Sema and the pass interpret positionally.
 const std = @import("std");
-pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
+pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
 
 z_fn leaf(v: u32, ...) u32 {
     _ = @yield();

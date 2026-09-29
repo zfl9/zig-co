@@ -3,7 +3,7 @@
 // slot reference (5*2), polluted by the source write. The family (errset-merge 58, neg-arith 94,
 // upcast overflow, the replay shapes) -- the primary root-cause target.
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };

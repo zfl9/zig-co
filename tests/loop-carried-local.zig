@@ -23,7 +23,7 @@
 // witness that clause needs. Expected: 2 * 3 + 1 = 7 and 2 * 555 + 2 = 1112.
 const std = @import("std");
 
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };

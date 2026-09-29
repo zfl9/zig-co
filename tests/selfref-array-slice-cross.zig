@@ -3,7 +3,7 @@ const std = @import("std");
 // s[0].link.?.val=3
 // (arr[2]) and the two-hop chain link.?.link.?.val=20 (arr[1] rewritten after the suspend).
 // The slice base and the element pointers address the same frame, consistently across the suspend.
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };

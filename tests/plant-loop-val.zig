@@ -2,7 +2,7 @@
 // payload per resume, carried across iterations by the frame).
 // Expect: PASS, RUN=0 (10+20+30=60).
 const std = @import("std");
-pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = u32; };
+pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = u32; };
 
 z_fn leaf(n: u32) u32 {
     var i: u32 = 0;

@@ -2,7 +2,7 @@
 // out (degrades to a conditional arm, an existing path).
 // Expect: PASS, RUN=0 (v=0 -> handler suspends -> resume -> a=99 -> 100).
 const std = @import("std");
-pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = u32; };
+pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = u32; };
 
 fn fallible(v: u32) !u32 {
     if (v == 0) return error.Zero;

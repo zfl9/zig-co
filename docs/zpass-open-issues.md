@@ -17,7 +17,7 @@
 ## 0. 现行契约
 
 > **范围纪律（用户明确）**：本轮工作**只优化 `z_lower.zig` 内部实现**（帧统一 / 发射器统一 /
-> 扁平化 / 判定与发射分离），**不是重构或推翻 `zpass-final.md` 的语义**；actor ABI、`ztask_traits`、
+> 扁平化 / 判定与发射分离），**不是重构或推翻 `zpass-final.md` 的语义**；actor ABI、`ZTaskContext`、
 > `Result`/`ResumeArg`、两原语与禁 mix 规则、以及既有测试期望**一律不动**。判据是
 > “**行为等价的实现更简单**”。
 

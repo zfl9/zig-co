@@ -3,7 +3,7 @@
 // reader observe a result that no actor ever produced, so the guard follows the pointer chain past the
 // union payload back to the head field that owns it.
 const std = @import("std");
-pub const ztask_traits = struct { pub const Result = u32; };
+pub const ZTaskContext = struct { pub const Result = u32; };
 
 z_fn actor() u32 {
     _ = @yield();

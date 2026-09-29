@@ -5,7 +5,7 @@ const std = @import("std");
 // through upstream's native path (see Sema.analyzeCall). The spawn Result agrees by
 // coercion. A second instantiation with a different payload can never share one
 // Result and stays rejected by the spawn check.
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = error{}!u32;
     pub const ResumeArg = struct {};
 };

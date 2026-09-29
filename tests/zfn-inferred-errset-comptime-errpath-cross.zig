@@ -2,7 +2,7 @@ const std = @import("std");
 // Runtime error path of a generic z_fn with an inferred error set: the actor returns
 // error.Failed at runtime and the driver observes exactly that error through the done
 // slot; a second spawn reuses the same instance on the success path.
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = error{Failed}!u32;
     pub const ResumeArg = struct {};
 };

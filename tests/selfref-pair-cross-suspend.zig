@@ -2,7 +2,7 @@ const std = @import("std");
 // V72 graduated: two local structs pointing at each other (a.peer=&b; b.peer=&a) across a suspend
 // -- reading the
 // bidirectional chain back gives a.peer.?.tag * 100 + a.peer.?.peer.?.tag = 22/11.
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };

@@ -1,5 +1,5 @@
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u64;
     pub const ResumeArg = struct {};
 };

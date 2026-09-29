@@ -1,7 +1,7 @@
 // StringHashMapUnmanaged across a suspend: one put before and one after the yield.
 // The root cause is the same as container-readonly -- the z_store_index fix.
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = error{OutOfMemory}!u32;
     pub const ResumeArg = struct {};
 };

@@ -2,7 +2,7 @@ const std = @import("std");
 // Probe: packed union field read across a suspend (u32/f32 sharing a 32-bit layout; field access is
 // a bitcast chain).
 // Expect: the normal 7.
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };

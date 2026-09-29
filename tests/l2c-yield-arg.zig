@@ -3,7 +3,7 @@
 // Expect: link succeeds, RUN=0; after resume(41) out == 41 and state == .done.
 const std = @import("std");
 
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const ResumeArg = u32;
 };
 

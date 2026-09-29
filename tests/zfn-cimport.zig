@@ -7,7 +7,7 @@ const c = @cImport({
     @cInclude("stdlib.h");
 });
 
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = i32;
     pub const ResumeArg = struct {};
 };

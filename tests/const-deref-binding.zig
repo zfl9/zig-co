@@ -7,7 +7,7 @@
 // masked the deref-binding capability this case pins.
 // The result is asserted: the pilot original only printed it.
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };

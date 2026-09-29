@@ -3,7 +3,7 @@
 // agreement fails, consistent with upstream. Narrowing the body to `return error.A`
 // resolves the set to {A} and is accepted (see tests/spawn-result-errset-subset.zig).
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = error{A}!u32;
     pub const ResumeArg = struct {};
 };

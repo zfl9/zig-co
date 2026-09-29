@@ -2,7 +2,7 @@
 // an arm plus a suspend in the same arm.
 // Goal: force the loop_switch_br tag out (the switch is the direct loop body with non-empty merges).
 const std = @import("std");
-pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = u32; };
+pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = u32; };
 
 z_fn leaf(k: u32) u32 {
     var i: u32 = 0;

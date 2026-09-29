@@ -1,7 +1,7 @@
 const std = @import("std");
 // switch payload capture across a suspend: v captures .a=5, u rewrites .a=9, and after the suspend
 // v*1000 + a fresh switch read = 5009 (mixed snapshot and fresh-read semantics).
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };

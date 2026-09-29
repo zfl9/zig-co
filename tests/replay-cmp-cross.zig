@@ -1,7 +1,7 @@
 // `const b=x<10; x=50;` -> got 5
 // want 2 (a comparison bin_op is recomputed too). A bool value binding suffers the same.
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };

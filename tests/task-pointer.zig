@@ -3,7 +3,7 @@ const std = @import("std");
 // even inside a nested leaf it returns the root, not its own child frame)
 var seen_leaf: usize = 0;
 var seen_parent: usize = 0;
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };

@@ -3,7 +3,7 @@ const std = @import("std");
 // `return error.TooBig` in the body, and the spawn Result agrees by coercion (`anyerror` on top).
 // Both the success and the error path are asserted below.
 
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = anyerror!u32;
     pub const ResumeArg = struct {};
 };

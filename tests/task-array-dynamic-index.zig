@@ -3,7 +3,7 @@
 // does not bear out; the constant-index case is already pinned by resume-task-in-array.
 const std = @import("std");
 
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };

@@ -2,7 +2,7 @@
 // hit 200 / miss NotFound.
 
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = error{NotFound}!u32;
     pub const ResumeArg = struct {};
 };

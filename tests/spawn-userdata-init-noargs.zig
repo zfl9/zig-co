@@ -4,7 +4,7 @@
 // prologue, ahead of the first drive that reaches an actor body.
 const std = @import("std");
 
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     counter: u32,
     pub const Result = void;
     pub const ResumeArg = struct {};

@@ -11,7 +11,7 @@ const std = @import("std");
 // tests/cancel-no-tail-effects.zig pins the same chain without probes.
 // Observable state, not `.done`: reading an inactive union field after a cancel would read 0xAA
 // (tests/zfn-erru-cancel.zig documents the same trap).
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = anyerror!u32;
     pub const ResumeArg = struct {};
 };

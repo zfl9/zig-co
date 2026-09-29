@@ -2,7 +2,7 @@
 // instead of a marker-less body, so the shape still has a suspend-free middle level over a
 // leaf that yields twice.
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };

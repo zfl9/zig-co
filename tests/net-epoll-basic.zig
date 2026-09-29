@@ -5,7 +5,7 @@
 const std = @import("std");
 const epoll = @import("lib/epoll.zig");
 
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = i32;
     pub const ResumeArg = struct {};
 };

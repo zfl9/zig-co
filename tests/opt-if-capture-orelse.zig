@@ -2,7 +2,7 @@
 // after the station: the capture is not a formal parameter, so its argument slot has to be read
 // back on the far side of the continuation label. Expect 6+100 + 6 = 112.
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };

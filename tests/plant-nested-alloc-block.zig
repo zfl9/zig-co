@@ -2,7 +2,7 @@
 // a value (br operand inside the arm, correct).
 // Expect: PASS, RUN=0 (n=5 -> resume -> done(107)).
 const std = @import("std");
-pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = u32; };
+pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = u32; };
 
 z_fn leaf(n: u32) u32 {
     var top: u32 = 100;

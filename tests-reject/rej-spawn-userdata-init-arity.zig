@@ -3,7 +3,7 @@
 // that types it is built from the hook's signature, so a wrong arity is caught by the tuple
 // itself, at the argument expression, before the spawn site ever sees it.
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     first: u32,
     second: u32,
     pub const Result = u32;

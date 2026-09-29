@@ -6,7 +6,7 @@
 //       fix them together.
 // Expected end state: the normal 5 (no error context returns null).
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };

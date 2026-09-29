@@ -4,7 +4,7 @@
 // try/is_non_err comparison chain clobbered, so a stale value was observed -> SIGSEGV at 0. V77 added
 // z_store_index (Codegen two-step addressing straight from z_arg1_slot) to fix it.
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = error{OutOfMemory}!u32;
     pub const ResumeArg = struct {};
 };

@@ -3,7 +3,7 @@
 // any other size. Neither hook is silently skipped.
 const std = @import("std");
 
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
     pub fn init(self: *@This()) void {
@@ -21,7 +21,7 @@ pub const ztask_traits = struct {
 };
 
 comptime {
-    if (@sizeOf(ztask_traits) != 0) @compileError("this test must stay zero-sized");
+    if (@sizeOf(ZTaskContext) != 0) @compileError("this test must stay zero-sized");
 }
 
 var init_calls: u32 = 0;

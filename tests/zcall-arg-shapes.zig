@@ -3,7 +3,7 @@
 // pre-bound local all go through, and the result is the sum of what each leaf returned.
 const std = @import("std");
 
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };

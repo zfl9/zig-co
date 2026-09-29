@@ -1,8 +1,8 @@
-// error: ztask_traits.on_finish must return void
+// error: ZTaskContext.on_finish must return void
 // The terminal call discards the result; a hook that produces one would leave a value with
 // nowhere to go.
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     value: u32,
     pub const Result = u32;
     pub const ResumeArg = struct {};

@@ -3,7 +3,7 @@ const std = @import("std");
 // errors): the set resolves demand-driven, and the spawn Result agrees by coercion
 // (`anyerror` on top). Twin of tests/zfn-fs-write.zig (explicit `anyerror!void` spelling).
 
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = anyerror!void;
     pub const ResumeArg = struct {};
 };

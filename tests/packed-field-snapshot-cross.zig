@@ -9,7 +9,7 @@
 const std = @import("std");
 // packed bitfield snapshot read across a suspend plus a user write before the suspend.
 // Expect: 709 (7*100 + 9; v keeps the snapshot value 7 from read time and is not crossed by p.b=4).
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };

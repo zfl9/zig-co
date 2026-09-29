@@ -1,8 +1,8 @@
-// error: ztask_traits.on_finish must take *@Task() as its second parameter
+// error: ZTaskContext.on_finish must take *@Task() as its second parameter
 // The task is the only way into the hook (a hook is an ordinary function, so `@task()`
 // is unavailable inside one); anything else leaves the hook with no task to inspect.
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     value: u32,
     pub const Result = u32;
     pub const ResumeArg = struct {};

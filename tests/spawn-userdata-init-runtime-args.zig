@@ -4,7 +4,7 @@
 // whole value -- so the struct-literal form inside `init` is what reuses the declared ones.
 const std = @import("std");
 
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     total: u32,
     label_len: usize,
     tag: u8 = 0xA5,
@@ -13,7 +13,7 @@ pub const ztask_traits = struct {
 
     pub fn init(self: *@This(), addend: u32, scale: usize) void {
         // Runtime arguments land in the named fields, while `tag` takes its declared default
-        // through the struct-literal form: once a traits type declares `init`, the head is
+        // through the struct-literal form: once a context type declares `init`, the head is
         // whatever the hook makes of it, and the struct-literal form is how a hook reuses the
         // field defaults it did not name.
         self.* = .{ .total = (addend * 3) % 1000, .label_len = scale };

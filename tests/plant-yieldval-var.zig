@@ -4,7 +4,7 @@
 // Semantics: a non-suspended path reading the undefined initial value is the user's own semantics,
 // nothing new; the store is in the arm's R region.
 const std = @import("std");
-pub const ztask_traits = struct { pub const Result = u32; pub const ResumeArg = u32; };
+pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = u32; };
 
 z_fn leaf(n: u32) u32 {
     var v: u32 = 0;

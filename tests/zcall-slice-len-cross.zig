@@ -2,7 +2,7 @@
 // Coverage: slice-length projection of a cross-segment z_call result
 // (zCompScalarDataOk admits slice_len at the segment data gate).
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };

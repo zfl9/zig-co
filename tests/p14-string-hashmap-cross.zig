@@ -3,7 +3,7 @@
 // (register-form suspend stores) --
 // the V77 z_store_index memory-form fix closes it.
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = error{OutOfMemory}!u32;
     pub const ResumeArg = struct {};
 };

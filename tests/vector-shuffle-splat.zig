@@ -4,7 +4,7 @@
 // covered now, and `tests/shuffle-const-bound.zig` pins it. This case keeps the explicitly spilled
 // variant, where the vectors are address-taken into frame slots. Expect: 49 (4*10+9).
 const std = @import("std");
-pub const ztask_traits = struct {
+pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };

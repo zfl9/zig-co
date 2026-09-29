@@ -32,7 +32,7 @@
 | early-exit | 首站单提前退出块（entry 求值 select(cond, done, S_1)） | `earlyRetOf` |
 | carrier（已退役 ✗） | 首次进入一次性写入帧的跨重驱值（旧 comp 装配概念）；实现随死码清理删除 ✗ ⇒ 现行表达 = 帧槽 + dispatch 直跳 resume 段读旧值 | 无（退役 ✓） |
 | twin tails | yield/done 双尾（ret.yielded / ret.done 出口对；原称 EXIT/DONE） | `assertLowered` 附近 |
-| ztask_traits（旧名 `ztask_meta`，2026-09-18 更名） | 源语声明钩子（root 里声明）：**只声明类型**（`Result`（旧名 `ResultType`，2026-09-19 更名）/`ResumeArg` + 运行时载荷字段；取 C++ traits-class 义，无行为）；结构体本体内联进 `Task.ctx` | `Sema.getZTaskInfo` |
+| ZTaskContext | 源语声明钩子（root 里声明）：**只声明类型**（`Result`/`ResumeArg`）+ 运行时载荷字段，无行为；结构体本体内联进 `Task.ctx` | `Sema.getZTaskInfo` |
 | 任务头按名寻址 | pass 不信任声明位置：按**字段名**解析 `entry`/`alloc_align`/`alloc_size`/`state`/`canceling`，与 `z_task_field_*` 常量比对，校验类型形状，并证明 state 变体序；不符即**响亮拒降** | `TaskHead.resolve` |
 | 任务头（task head） | 一次分配里**位于帧之前的那一段**（TCB + 内联 `ctx`）；不承诺“纯控制块”——含用户载荷故不等同于行业 TCB；亦不用 `header`（生态义偏“描述性元数据”） | `lib/std/ztask.zig` `Task` |
 
@@ -114,7 +114,7 @@
 | yield_stack | yield_direct | yield 结果槽栈档退役：同运行档改为直读载荷，不占槽也不复制（2026-09-19） |
 | BlockSlotPtr | SlotPtr | 栈/帧槽指针 + 是否需 append；被 yield 槽复用（2026-09-19 改名） |
 | z_blockaddr / z_labeladdr | （退役） | 取标定地址原语；全链路删除（2026-09-19），入口派发改 `switch_br`，跳转拼写 = z_label/z_br/z_condbr |
-| ResultType | Result | 任务结果声明（`ztask_traits`，2026-09-19 更名） |
+| ResultType | Result | 任务结果声明（`ZTaskContext`，2026-09-19 更名） |
 | resume_mat | ZYieldMat / mat | 物化表 |
 
 ## 历史代号（已退役，2026-09-28 起不再解码）
