@@ -23,15 +23,15 @@ const mem = @import("mem.zig");
 /// back.
 pub fn spawn_alloc(
     allocator: mem.Allocator,
-    byte_count: usize,
-    alignment_bytes: usize,
+    size: usize,
+    alignment: usize,
 ) error{OutOfMemory}![]u8 {
     const base = allocator.rawAlloc(
-        byte_count,
-        mem.Alignment.fromByteUnits(alignment_bytes),
+        size,
+        mem.Alignment.fromByteUnits(alignment),
         @returnAddress(),
     ) orelse return error.OutOfMemory;
-    return base[0..byte_count];
+    return base[0..size];
 }
 
 /// What a z_fn actor returns (Sema navigational reference, see `Sema.zGetActorRetTy`).
@@ -123,8 +123,9 @@ pub fn Task(
         pub fn free(task: *@This(), allocator: mem.Allocator) void {
             debug.assert(task.state == .done or task.state == .canceled);
 
-            const bytes = @as([*]u8, @ptrCast(task))[0..@as(usize, task.alloc_size)];
-            const alignment = mem.Alignment.fromByteUnits(@as(usize, task.alloc_align));
+            const raw_bytes: [*]u8 = @ptrCast(task);
+            const bytes = raw_bytes[0..task.alloc_size];
+            const alignment = mem.Alignment.fromByteUnits(task.alloc_align);
             allocator.rawFree(bytes, alignment, @returnAddress());
         }
     };
