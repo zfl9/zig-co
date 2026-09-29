@@ -5233,8 +5233,7 @@ pub const FuncGen = struct {
                 // plain error (not `todo`: this is not an unimplemented feature, and not an
                 // unreachable either). z_call must never lower as an ordinary call (actor ABI
                 // inconsistent). The usual cause is an earlier error: the pass skips a marker it
-                // cannot fit, and the skip reason is logged under --debug-log z_lower
-                // (docs/sessions/2026-09-18-sema-error-double-report.md).
+                // cannot fit, and the skip reason is logged under --debug-log z_lower.
                 .@"z_call" => return self.zMarkerResidue(.@"z_call"),
                 .z_yield => return self.zMarkerResidue(.z_yield),
                 .z_task_ty => return self.zMarkerResidue(.z_task_ty),

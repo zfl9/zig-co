@@ -2,8 +2,7 @@
 """Generate a shape matrix of z_fn specimens and classify what the matrix found.
 
 The pass decides how a value crosses a station by recognising the *source* shape Sema left
-behind, so its blind spots are combinations rather than single constructs
-(docs/discussions/2026-09-14-uniform-lowering-study.md section 1). Hand-written specimens
+behind, so its blind spots are combinations rather than single constructs. Hand-written specimens
 cannot cover that space: the corpus grew one shape family at a time, which is why the bug
 inbox keeps arriving in families. This tool builds the space instead: a *scenario* is a
 station position template, a *profile* is the station result type, and a *case* is their
@@ -378,8 +377,8 @@ def cmd_metrics(args):
 
     Two sizes are comparable across the whole corpus and survive a lowering change: the frame
     the spawn allocates (the engine's spawn_alloc argument) and the size of the lowered actor
-    in IR instructions and basic blocks. They are the phase-2 baseline the study asked for
-    (docs/discussions/2026-09-14-zlower-architecture-review.md section 2, D6). The allocation's alignment request is
+    in IR instructions and basic blocks. These two sizes are the stable baseline across
+    lowering changes. The allocation's alignment request is
     recorded next to the frame size: it is the one number that shows whether the pass asked for
     as much alignment as the frame needs.
     """

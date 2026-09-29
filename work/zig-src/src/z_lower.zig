@@ -1313,8 +1313,7 @@ fn emitEntryDispatch(
 
 /// Lower one function body. A residual marker at exit is reported here, at the function source: a
 /// fresh Sema error when the compilation has no recorded error yet, a log line otherwise (a second
-/// error would only double-report an already-failing compile --
-/// docs/sessions/2026-09-18-sema-error-double-report.md). The backend marker arms stay as the
+/// error would only double-report an already-failing compile). The backend marker arms stay as the
 /// anti-miscompile backstop only.
 pub fn zLowerFnBody(
     pt: Zcu.PerThread,
@@ -1423,8 +1422,7 @@ pub fn zLowerFnBody(
         try expandSpawn(pt, func_index, sema, &decline);
         // A marker this function could not expand stays in the AIR; the exit check below reports
         // the residue (the skip reason above is the cause, and an already-failing input only gets
-        // a log line instead of a second error --
-        // docs/sessions/2026-09-18-sema-error-double-report.md).
+        // a log line instead of a second error).
     }
 
     verifyLoweredAir(sema);
@@ -1432,7 +1430,7 @@ pub fn zLowerFnBody(
     // Residual markers have nowhere else to go: the backend arms exist only to stop a miscompile,
     // so the pass reports them here, at the function source. A fresh error when the compilation is
     // clean; a log line when an earlier error already owns the failure (a second error would only
-    // double-report -- docs/sessions/2026-09-18-sema-error-double-report.md).
+    // double-report).
     // A road that claimed the body may orphan the markers it replaced (dead code the backend never
     // visits; assertLowered already proved the reachable bodies clean), so only an unclaimed body
     // can hand a live marker over. Plain functions never orphan (in-place expansion only), and a
@@ -2131,10 +2129,8 @@ fn Walker(comptime SemaPtr: type) type {
                 const b_result = walker.slot(@enumFromInt(b_ptr.*), walker.writableExtra(b_ptr), ctx);
                 return .{ .ok = a_result.ok and b_result.ok, .found = a_result.found or b_result.found };
             },
-            // An older attempt admitted the pre-rename `shuffle` tag and reported wrong code on the
-            // post-suspend vector read. The shape is still rejected: the fault happens at the
-            // shuffle itself on its first execution, not after a suspend, and a matching body
-            // without a shuffle runs fine (see docs/sessions/2026-09-16-handoff-morning.md 26).
+            // The fault happens at the shuffle itself on its first execution, not after a
+            // suspend, so the shape stays rejected; a matching body without a shuffle runs fine.
             // Uncovered (with Ref extra or unknown: switch/aggregate/z_driver etc.):
             // conservatively skip the function (baseline-safe; coverage grows with probes).
             else => return .{ .ok = false, .found = false },
@@ -3511,8 +3507,7 @@ fn expandSpawn(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema, dec
 /// Report the step that refused a spawn marker, then refuse it. The caller can only record that a
 /// marker was skipped, and a marker left in the AIR surfaces as a backend message next to whatever
 /// error the program already had, so the refusal has to name itself where it happens. The line in
-/// the log is the call site because this function is inlined
-/// (docs/sessions/2026-09-18-sema-error-double-report.md).
+/// the log is the call site because this function is inlined.
 inline fn spawnSkip(reason: []const u8) bool {
     log.debug("spawn skip: {s}", .{reason});
     return false;
@@ -6605,7 +6600,7 @@ fn verifyEmittedBody(
     // offset is padded to the frame's alignment and the allocation base carries it -- so this check
     // demands the natural type, and a byte-aligned placeholder no longer satisfies it.
     // A site that builds the placeholder fails here rather than at the first misaligned access
-    // (vector-value-cross, docs/sessions/2026-09-18-frame-offset-landing.md).
+    // (pinned by tests/vector-value-cross.zig).
     const zcu = sema.pt.zcu;
     for (body) |inst| {
         const frame_field = switch (tagOf(sema, inst)) {
@@ -6773,7 +6768,7 @@ fn zFnTaskType(zcu: *Zcu, func_index: InternPool.Index) ?Type {
 /// Pointer type for storage whose address carries the pointee's own alignment. Every site uses this
 /// form now: the allocation base is aligned to the task's and the frame's alignment, the frame offset
 /// is padded so the frame starts aligned, and a typed frame field therefore yields a naturally
-/// aligned address (see `docs/sessions/2026-09-18-frame-offset-landing.md`). Promising less than the
+/// aligned address. Promising less than the
 /// address offers is not merely wasteful -- LLVM treats an atomic or vector access through a
 /// byte-aligned pointer as unaligned -- so `verifyEmittedBody` rejects any frame-derived pointer that
 /// still asks for byte alignment, which turns a missed site into a decline rather than a misaligned

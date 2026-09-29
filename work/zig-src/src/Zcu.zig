@@ -179,8 +179,8 @@ analysis_in_progress: std.AutoArrayHashMapUnmanaged(AnalUnit, void) = .empty,
 /// z-pass lowering records (key=func instance). Guarded by `comp.mutex` during
 /// multithreaded analysis.
 z_lower_fns: std.AutoArrayHashMapUnmanaged(InternPool.Index, z_lower.ZFnRecord) = .empty,
-/// z-pass: z_fn frame types (key=func instance; used by L2a spawn/compositor inlined
-/// child frames). Registered on successful lowering; callers skip when missing.
+/// z-pass: z_fn frame types (key=func instance; used by spawn expansion and inlined
+/// compositor child frames). Registered on successful lowering; callers skip when missing.
 /// Guarded by comp.mutex.
 z_frame_ty_of: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
 /// z-pass: spawn-expansion nested-analysis re-entry guard (key=func; recursive z_call

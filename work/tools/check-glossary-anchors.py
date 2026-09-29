@@ -4,9 +4,9 @@
 The glossary promises that every entry points at a function or constant a reader can grep for.
 Refactors rename and delete those symbols, and the table then lies silently: a reader follows an
 anchor, finds nothing, and loses trust in the whole table. This tool extracts every backticked
-token from the glossary, discards the ones that are not code anchors (decision and slice labels
-such as C1 or L2d, DSL notation such as R_cond), and checks the rest against the pass sources. A
-dotted token is checked by its last segment, so `Sema.getZTaskInfo` looks for getZTaskInfo.
+token from the glossary, discards the ones that are not code anchors (retired decision and
+slice labels, R_-prefixed station notation), and checks the rest against the pass sources. A
+dotted token is checked by its last segment, so `Sema.zGetTaskInfo` looks for zGetTaskInfo.
 
 The check is deliberately one-directional: it reports anchors that no longer exist, never a source
 symbol that the glossary forgot, because coverage of a prose table is not something a script can
@@ -41,8 +41,8 @@ DEFAULT_SOURCES = (
     "work/zig-src/lib/std/ztask.zig",
 )
 
-# Tokens that are labels or notation rather than symbols: a decision or slice id (C1, L2d, P0),
-# and the station-label notation the prose uses (R_cond, R_sel and friends).
+# Tokens that are labels or notation rather than symbols: retired decision or slice ids,
+# and the R_-prefixed station-label notation the prose uses.
 LABEL = re.compile(r"^[A-Z][A-Za-z]?[0-9][A-Za-z]?$")
 NOTATION = re.compile(r"^R_[A-Za-z]+$")
 TOKEN = re.compile(r"`([A-Za-z_][A-Za-z0-9_.]*)`")

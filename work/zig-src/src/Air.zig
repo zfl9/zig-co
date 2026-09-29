@@ -917,7 +917,7 @@ pub const Inst = struct {
         // and rewrites, must never reach codegen) --
         /// `z_call callee(args)`: in-frame inline call marker. Uses the `ty_pl` field with
         /// the `Call` payload (args_len = user args + 3 hidden) + trailing unique inner
-        /// `.call` ref (L2a; callee + args all live on inner, the marker owns no
+        /// `.call` ref (callee + args all live on inner, the marker owns no
         /// duplicates). Result type = UserRet (ty field stored explicitly; the pass
         /// builds result slots from ty).
         @"z_call",

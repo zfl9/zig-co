@@ -7824,7 +7824,7 @@ fn zCallExpand(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
     block.instructions.items.len = inner_pos;
 
     // outer `.z_call` marker: UserRet type; payload = Call{args_len} + trailing
-    // inner `.call` ref (L2a; callee + args all live on inner, the marker owns no
+    // inner `.call` ref (callee + args all live on inner, the marker owns no
     // duplicates). Method syntax contributes one extra argument: the receiver, which
     // analyzeCall prepends from `args_info`'s bound arg and the station must copy like any
     // other.
@@ -8044,7 +8044,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
             elem.* = Air.internedToRef((try pt.undefValue(.fromInterned(raw))).toIntern());
         }
     }
-    // z-pass L2b: spawn_alloc(alloc, 0, 1) call kept as an error-union value (size and
+    // spawn_alloc(alloc, 0, 1) call kept as an error-union value (size and
     // alignment placeholders, the pass backfills both). The OOM error road joins the
     // @spawn expression value through an ordinary join block (is_non_err dual-arm
     // br, Sema native-if isomorphic) instead of a hand-built try + analyzeRet, so a
@@ -8169,7 +8169,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     } }, null, .@"z_call");
     const user_ret_ty = try sema.zUserRetTyOfInnerCall(&ok_sub, func_src, inner, func_ref);
     // marker: UserRet type; the pass uses it for Result checks and result
-    // slots; trailing inner `.call` ref (L2a; callee + args all live on inner). Inner
+    // slots; trailing inner `.call` ref (callee + args all live on inner). Inner
     // actor calls are .call; markers are the z_call primitive (LLVM todo backstop).
     try sema.air_extra.ensureUnusedCapacity(sema.gpa, @typeInfo(Air.Call).@"struct".fields.len + 1);
     const zcall_payload = sema.addExtraAssumeCapacity(Air.Call{
