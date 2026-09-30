@@ -2338,8 +2338,12 @@ fn assertLowered(sema: *Sema) Zcu.SemaError!bool {
     var body_idx: usize = 0;
     // BFS worklist: bodies grows inside the loop, so the bound is re-read every round
     // (a for-range would snapshot the initial length).
+    // Defensive work bound, not a shape check: no real AIR body tree approaches this many
+    // bodies. Exceeding it declines the pass (the caller rejects explicitly) instead of
+    // scanning an input that would make this self-check itself a liability.
+    const max_bodies = 1024;
     while (body_idx < bodies.items.len) : (body_idx += 1) {
-        if (bodies.items.len > 1024) {
+        if (bodies.items.len > max_bodies) {
             return false;
         }
         for (bodies.items[body_idx]) |inst| {
@@ -2354,10 +2358,10 @@ fn assertLowered(sema: *Sema) Zcu.SemaError!bool {
                 const unwrapped_switch = switch_view.unwrapSwitch(inst);
                 var case_iter = unwrapped_switch.iterateCases();
                 while (case_iter.next()) |switch_case| {
-                    if (bodies.items.len > 1024) return false;
+                    if (bodies.items.len > max_bodies) return false;
                     try bodies.append(gpa, switch_case.body);
                 }
-                if (bodies.items.len > 1024) return false;
+                if (bodies.items.len > max_bodies) return false;
                 try bodies.append(gpa, case_iter.elseBody());
                 continue;
             }
