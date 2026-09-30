@@ -395,6 +395,7 @@
 `@sizeOf(TypeTuple) + 4 * 2 * fields_len`，**没算**新增的字段对齐字（`align_words`）；紧邻的 `.type_union` 分支则已经正确地加上了对齐尾。
 影响面：只影响 InternPool 统计输出（诊断用途），不影响序列化与内存布局（读取走 `extraDataTrail` 的实际 `end`），因此是**度量不准**而非正确性缺陷。
 建议：补上 `if (info.flags.any_aligned_fields) ((info.fields_len + 3) / 4) * 4 else 0`，与 `.type_union` 同构。
+→ **✅ 已处理 2026-09-30**：补对齐尾（与 `.type_union` 同构）。仅影响 `--stats` 输出，序列化/布局不受影响，行为 Δ0。
 
 **R2-11（InternPool 函数身份 · 交叉确认）**：`Key.FuncType` 的 hash/eql 把 `return_type` 的“错误联合剥离”由无条件改为
 “`indexToKey(return_type) == .error_union_type` 才剥离”，以容纳 actor 返回（`ActorRet`，非错误联合）。修法本身必要（否则对非错误联合调 `errorUnionPayload` 会断言失败）。

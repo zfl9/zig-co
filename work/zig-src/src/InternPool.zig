@@ -11276,7 +11276,12 @@ fn dumpStatsFallible(ip: *const InternPool, arena: Allocator) anyerror!void {
                 },
                 .type_tuple => b: {
                     const info = extraData(extra_list, TypeTuple, data);
-                    break :b @sizeOf(TypeTuple) + (@sizeOf(u32) * 2 * info.fields_len);
+                    // Declared alignments ride as one byte per field, packed four to a u32 word.
+                    const alignments = if (info.flags.any_aligned_fields)
+                        ((info.fields_len + 3) / 4) * 4
+                    else
+                        0;
+                    break :b @sizeOf(TypeTuple) + (@sizeOf(u32) * 2 * info.fields_len) + alignments;
                 },
 
                 .type_union => b: {
