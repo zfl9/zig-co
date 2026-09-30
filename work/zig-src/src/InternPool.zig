@@ -5830,10 +5830,13 @@ pub const Tag = enum(u8) {
             .trailing = struct {
                 field_types: []Index,
                 field_values: []Index,
+                field_aligns: ?[]Alignment,
             },
             .config = .{
                 .@"trailing.field_types.len" = .@"payload.fields_len",
                 .@"trailing.field_values.len" = .@"payload.fields_len",
+                .@"trailing.field_aligns.?" = .@"payload.flags.any_aligned_fields",
+                .@"trailing.field_aligns.?.len" = .@"payload.fields_len",
             },
         },
         .type_union = .{
