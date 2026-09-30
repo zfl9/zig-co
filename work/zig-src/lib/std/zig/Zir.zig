@@ -1085,8 +1085,8 @@ pub const Inst = struct {
         /// Uses the `pl_node` union field with payload `Call`
         /// (flags.packed_modifier is always auto). The AST node is the z_call wrapper node.
         @"z_call",
-        /// `@Task()`: the task handle type marker (evaluates to the type `*@Task()`). Uses the
-        /// `un_node` field.
+        /// `@Task()`: the task type marker (evaluates to the task struct type itself; a task
+        /// handle is `*@Task()`). Uses the `un_node` field.
         z_task_ty,
         /// The target type marker for `@resume/@cancel` arguments (returns the ResumeArg type value).
         /// AstGen uses it as the result location for the argument, so a struct literal forms

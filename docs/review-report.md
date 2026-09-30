@@ -389,7 +389,7 @@
 重点确认“无 live plain defer 时不发标记、不建 Sema 表项”与 Sema 的对应约定一致。 → **🔜 用户裁定 2026-09-30**：加固（至少注释），有更好手段也用。待办。
 
 **R2-09（观察 · 命名）**：`Zir.Inst.Tag.z_task_ty` 文档措辞 “returns the type value `@Task()`” 去掉 markdown 强调符后易读成“返回 `@Task()` 类型值”，
-其实现就是任务结构体类型本身；与 `@Task`(类型标记) / `@task`(任务指针) 的区分一致，非缺陷，仅记录以免误读。 → **✅ 已处理（`c598665a`）**：改述为 “the task handle type marker (evaluates to the type `*@Task()`)”。
+其实现就是任务结构体类型本身；与 `@Task`(类型标记) / `@task`(任务指针) 的区分一致，非缺陷，仅记录以免误读。 → **✅ 已处理（`c598665a`）**：原文的 `*@Task()*` 是 markdown 强调符，改述为 “the task type marker (evaluates to the task struct type itself; a task handle is `*@Task()`)” 以消除歧义。
 
 **R2-10（InternPool 记账遗漏 · 低危）**：`InternPool.zig:11278` 的 `dumpStatsFallible` 里 `.type_tuple` 字节数写成
 `@sizeOf(TypeTuple) + 4 * 2 * fields_len`，**没算**新增的字段对齐字（`align_words`）；紧邻的 `.type_union` 分支则已经正确地加上了对齐尾。
