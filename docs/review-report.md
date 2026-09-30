@@ -613,3 +613,17 @@
 - **缺口（真 bug，已修）**：`Type.structFieldOffset` 的 tuple 分支把“零尺寸”等同“comptime”一起跳过（先跳过再读对齐），而 `lowerType`/`abiAlignmentInner` 先读声明对齐再判零尺寸。frame tuple 的字段全 `.none`（强制 runtime），故 `var z: [0]u8 align(64)` 的 slot 会让 Zig 侧 size/offset 与 LLVM 结构分叉。实证（探针，`var a: u32` + `var z: [0]u8 align(64)` + `var b: u32` 跨挂起）：修前 frame tuple `struct {u8,u32,[0]u8,u32,usize}` 的 LLVM 结构 128B（含 `[56 x i8]` 垫片），而 `spawn_alloc` 只给 `head64+frame24=88B`（`structFieldOffset` 跳过 f2 的 align 64）；GPA 掩盖，紧凑分配器必越界。修后 `spawn_alloc` 为 `64+128=192B`，IR 与行为一致。修复只把 comptime 与零尺寸 runtime 分开（后者仍计对齐/进位、不计尺寸），用户 tuple 无 runtime 零尺寸字段（Sema 归为 comptime），行为 Δ0。全套绿。
 - 钉子：新增 `tests/frame-align-zero-sized-cross.zig`（零尺寸对齐 slot 夹两有值 local；断言地址对齐/值正确 + `alloc_align==64`/`alloc_size==192`，修前为 88，直接判别）。PASS。
 - 补齐（用户令，低危一致性）：`Tag.encodings.type_tuple` 的 schema 补 `field_aligns: ?[]Alignment` + 条件式 config（照 `type_struct` 写法；逻辑描述，打包细节由 `Alignment.Slice` 负责）。该 schema 无运行时序列化消费（仅 comptime 校验 + x86_64 自举 `dbHelper` + `Payload()` 取 `.payload`），故纯文档/防未来序列化漏字段。重建 OK，frame-align 家族 4/4。`lowerValue` 的零尺寸跳过保持上游原样（frame 从不作为常量值 lowering，不可达）。
+
+### P2 批处置（2026-09-30 深夜，用户令并入 z_lower_fns + 死文档）
+
+- **R2-20 ✅**：三处 `"function is a z_fn..."` 收单为 `Sema.failZFnOrdinaryCall` helper（`zirCall`/`zirBuiltinCall`/`analyzeCall` 改走它）。手动验证诊断原文仍触发；全套绿。
+- **R2-23 ✅**：`TODO: Sema-level memo` 系 stale 注释——memo 已存在（顶部 fast path + 实例化后写 `zcu.z_task_ty`），删 TODO 留实述。零行为。
+- **R2-22 ✅**：`zCallExpand` 在 `analyzeCall` 后加 `assert(block.instructions.items.len >= call_start)`，把“只追加” port 不变式变响（上游若重用/回填，此处先响而非静默错切）。
+- **R2-19 ✅（reasoning 关闭）**：`zfn-inferred-errset-*-cross` 四例恰为 shadow 触发条件（泛型 `anytype`/`comptime T` + 推断 `!@TypeOf`/`!T`），且创建无条件；若注册缺失则 UserRet 回退 ActorRet，`try r1.state.done` 编不过——通过即钉住，无需新测试。
+- **R2-21 ✅（reasoning 关闭）**：skip 分支不可达——AstGen 只在 `z_call` 站点后发射 drain（`AstGen:10500`），Sema 按序分析且 marker 创建无条件覆盖 `z_last_zcall`，配对是构造保证；正向由 cancel/defer 测试覆盖。用户代码无法构造反向触发，故不写不可达测试。
+- **R2-16 ✅（reasoning 关闭）**：注释已明示 upstream-pristine（不动上游 `analyzeCall`），抽共享函数违背既定 port 策略；泛型 z_fn 测试（返回值依赖泛型参，必走 poison 臂）即锚点，分歧会以类型/值错显形。
+- **R2-17 余项 ✅（确认暂缓）**：register 链键各异（`func_instance`+`shadow_owner` vs nav-only）、`comp.mutex` 作用域与 `zGetTaskInfo` 时机牵连，报告“收益/风险比不高”结论仍成立，不动。
+- **z_lower_fns ✅（死表移除）**：`Zcu.z_lower_fns` 只写（`put`）不读（无 `get`，全树三处：声明/`put`/`deinit`），删字段 + `deinit` + `put` 块 + 随之无用的 `gpa` 局部。本地 `record` 仍被读（计数/形状判定），保留。
+- **死文档 ✅（扫完干净）**：源码 `docs/` 命中仅构建路径（`Compilation:docs/main.js|wasm`）与外部 URL（clang/gcc/git），无死指针；`.md` 引用零。
+- **Test 锚点 saga（教训）**：删 `Zcu` 的 `z_lower` 导入后单测 63→53——`z_lower` 不在 test 构建图中（PerThread 未被 test 遍历），且空挂 import 不触发语义分析（lazy），必须有 USE 才注册 test 块。加 `test "z_lower unit tests are reachable"` 锚点引用 `ZFnRecord`，回 64/64（53+10 恢复+1 新锚）。结论：test 发现要 USE，桥必须显式钉。
+- **验证（指纹 `ae00f60d`，stage3；test 锚点不进生产）**：正向 **519/519**、reject **62/62**（双门 OK）、单测 **64/64**、锚点 **76/5/0**。
