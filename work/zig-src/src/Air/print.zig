@@ -773,11 +773,24 @@ const Writer = struct {
     fn writeZSpawn(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {
         const ty_pl = w.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;
         const extra = w.air.extraData(Air.ZSpawn, ty_pl.payload);
+        const init_args = @as([]const Air.Inst.Ref, @ptrCast(
+            w.air.extra.items[extra.end..][0..extra.data.init_args_len],
+        ));
         try w.writeOperand(s, inst, 0, extra.data.allocator);
         try s.writeAll(", ");
         try w.writeOperand(s, inst, 1, extra.data.call);
         try s.writeAll(", ");
         try w.writeOperand(s, inst, 2, extra.data.alloc);
+        try s.writeAll(", ctx_value=");
+        try w.writeOperand(s, inst, 3, extra.data.ctx_value);
+        try s.writeAll(", init_fn=");
+        try w.writeOperand(s, inst, 4, extra.data.init_fn);
+        try s.writeAll(", init_args=[");
+        for (init_args, 0..) |arg, i| {
+            if (i != 0) try s.writeAll(", ");
+            try w.writeOperand(s, inst, 5 + i, arg);
+        }
+        try s.writeAll("]");
     }
 
     // z-pass: z_label and z_br share one payload (Air.ZLabel and its alias), so one printer

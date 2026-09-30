@@ -463,6 +463,7 @@
 
 **R2-26（dump 不完整 · 低）**：`Air/print.zig` 的 `writeZSpawn` 只打印 `allocator/call/alloc`，**漏了 `ctx`、`init_fn`、`init_args_len`**；对照 `Air.ZSpawn` 的完整字段与 `Sema` 侧用户数据的两条形成路径，
 `--verbose-air` 看不到 ctx/init 信息。建议补齐（调试友好性）。
+→ **✅ 已处理 2026-09-30**：补齐 `ctx_value`/`init_fn` 与尾随 `init_args`（按 `extra.end` 迭代，operand 索引 3、4、5+i）。build OK + spawn 套件 20/20；同族 `writeZLabelId` 在 `--verbose-air` 下已实际打印（`z_label(id=0..3)`），证明 `writeZ*` 分派路径通。
 
 **R2-27（校验缺口 · 低）**：`Air/types_resolved.zig` 里 `.@"z_call"` 分支是空操作（`const extra = ...; _ = extra;`），
 **不校验**尾随的内层 `.call` ref；`.z_spawn` 校验了 `allocator/call/alloc` 但**不校验 `ctx`/`init_fn`**。该文件的职责就是校验类型/ref 已解析，这两处是口径缺口。
