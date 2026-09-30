@@ -503,7 +503,7 @@
 
 最终：新增 `Air.hasZTag()`；`wantsLiveness(pt, nav, air)` 的 `.stage2_llvm` 返 `!air.hasZTag()`（lowered z_fn 必带 `z_label`/`z_br` ⇒ 覆盖 `is_z_fn`；plain-fn 展开体经 gate 修复后无 z tag ⇒ 正确拿到上游 liveness；残留标记体 ⇒ 跳过）。正向 518/518、reject 62/62（mismatch 0）、unit 63/63、anchors 74/5/0。
 
-**driveness 审计负债（2026-09-30 用户确认）**：deliveness 换来的是“每个发射点未被使用时也要安全”的审计义务，不能静默。已知需复核的发射点：`airSaveErrReturnTraceIndex`（已补 0 路）、`airArg`（已给 undef）、`airErrReturnTrace`（R2-32，**待修，已纳入本轮 P0**）。新增 AIR tag / 改发射点时必须逐个复核；清单与口径已写入 spec §5.6、guide §7、术语表 `deliveness` 行。
+**deliveness 审计负债（2026-09-30）**：deliveness 换来的是“每个发射点未被使用时也要安全”的审计义务，不能静默。三个已知发射点已全部收口：`airSaveErrReturnTraceIndex`（补 0 路）、`airArg`（给 undef）、`airErrReturnTrace`（核安全，不需 0 路，见 R2-32）。新增 AIR tag / 改发射点时必须逐个复核；清单与口径已写入 spec §5.6、guide §7、术语表 `deliveness` 行。
 
 **R2-30（潜在正确性 · 改动不完整）**：tuple 布局的对齐源被改成 `fieldAlignment`（`llvm.zig:3363`，`lowerType` 路径），但 **`lowerValue` 的 tuple 常量路径（`llvm.zig:3989`）与 debug type（`llvm.zig:2326`）仍用 `abiAlignment`**。
 已证实 `Type.fieldAlignmentInner` 对 `tuple_type` 会读 `tuple.aligns`（`declared_aligns`），而 **`z_lower.zig:1119` 正是用非空 `field_aligns` 造 frame tuple**。
@@ -514,9 +514,9 @@
 上游语义是“遇终结符即 `return`”（宽容地丢掉后续）；新语义把“终结符后有其它指令”当成降级 bug 直接 panic。
 对一个良构 AIR 而言这条不变式大概成立（编译器自举 + 518/518 通过侧面佐证），但这是对上游的全局行为加严。建议要么把 panic 限定到 z 函数/仅当 `is_z_fn`，要么至少把该不变式写入文档。 → **✅ 已处理 2026-09-30**：`zTerminatorFollowedByLabel` 改为按 `is_z_fn` 首行早退，非 z_fn 回到上游语义（终止符即结束 body，不检查追随者，静默 stop）；z_fn 内仍保持“只有 `z_label` 可跟随，否则 panic”。考证：`z_label` 只由 flat emitter（`lowerBody`，仅 `is_z_fn` 调用）合成，plain-fn 分支只跑 `expandSpawn` 不产 `z_label`；label 块背靠背发射，故某区域以终止符结束时，下一区域的 `z_label` 紧跟其后，这正是需要 `continue` 的唯一情形。历史：`bf34da0f` 初版即 `print`+`return false`（当时已声明“非 z body 与上游一致”），`e1a3809e` 改成全局 panic 才引入过度收紧。
 
-**R2-32（需核实 · deliveness 副作用）**：`airSaveErrReturnTraceIndex` 在 `err_ret_trace == .none` 时新增“返 `intValue(field, 0)`”分支（字段确为整数 trace index，合法 ✅）。
+**R2-32（已核安全 · deliveness 副作用）**：`airSaveErrReturnTraceIndex` 在 `err_ret_trace == .none` 时新增“返 `intValue(field, 0)`”分支（字段确为整数 trace index，合法 ✅）。
 但同组的 `airErrReturnTrace`（`llvm.zig:8172`）仍保留 `assert(self.err_ret_trace != .none)`。deliveness 下若 AIR 里存在 `error_return_trace` 而函数无 trace，该 assert 会响。
-需确认 `error_return_trace` 在无 trace 时不会被 Sema 发射，或补同款 0 路。 → **🔜 纳入本轮 P0（2026-09-30 用户确认）**：与 R2-29 同一条弧线（deliveness 的审计负债），待开工；审计清单已写入 spec §5.6。
+需确认 `error_return_trace` 在无 trace 时不会被 Sema 发射，或补同款 0 路。 → **✅ 已核安全（2026-09-30）**：`airErrReturnTrace` **不需 0 路**。Sema 只在函数确有 trace 时发射 `.err_return_trace`——`cc == .auto` 由调用方 param，`cc != .auto` 由 `setupErrorReturnTrace`（`PerThread.zig:2997`，条件 `any_error_tracing and has_error_trace and cc != .auto`）插入的 `set_err_return_trace` 序曲；后者是 `mustLower`（`Air.zig:1978`），deliveness 也照发，且插在函数入口支配所有读。实测 `.c` 函数（无 trace param）含 `@errorReturnTrace()` 的 AIR：`set_err_return_trace` 恒先于 `err_return_trace`（探针已删，非钉子）。故断言处 `err_ret_trace` 恒非 `.none`；保留断言以维持 fail-loud，不变式已作注释写入 `airErrReturnTrace`，审计清单同步更新（spec §5.6）。
 
 **R2-33（悬空引用 · 注释）**：`airZLabel` 注释自述“isomorphic with master `airLabel` / `master label`”，但全树 **不存在 `airLabel`，也不存在 `label` 这个 Air tag**。
 （`grep` 全树仅命中这两行注释本身。）属“引用不存在的上游对应物”的死指针，与 R2-01 同类。建议改为实名或不写。 → **✅ 已处理（`c598665a`）**：重写 airZLabel 文档为自述语义，删除 `airLabel`/`master label` 幻影引用。

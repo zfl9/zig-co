@@ -8172,6 +8172,11 @@ pub const FuncGen = struct {
     }
 
     fn airErrReturnTrace(self: *FuncGen, _: Air.Inst.Index) !Builder.Value {
+        // The trace is installed before any read, so keep the assert: a miss is a real
+        // front-end/back-end mismatch, not a pruning artifact. Sema emits `.err_return_trace`
+        // only for a function that carries a trace -- the caller parameter for `cc == .auto`, or
+        // the `set_err_return_trace` prologue `setupErrorReturnTrace` installs for `cc != .auto`
+        // (a mustLower instruction, so deliveness emits it too).
         assert(self.err_ret_trace != .none);
         return self.err_ret_trace;
     }
