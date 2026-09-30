@@ -93,6 +93,9 @@ pub fn Task(
         /// outlives its spawning scope, so the freeing side learns it only here -- the task
         /// pointer is the only handle a driver holds. The allocation alignment rides along
         /// in `alloc_align` (not derivable from the size alone).
+        /// 32 bits: the spawn lowering computes `alignForward(@sizeOf(@Task()), alloc_align) +
+        /// frame_size` and narrows it with `@intCast`, so a frame past 4 GiB traps in safe
+        /// builds; no per-task frame comes near that.
         alloc_size: u32,
         /// Task state (z-pass reserved): `.yielded` and `.done` are driver-visible, the other
         /// three transient. `.done` carries the root result, so this union's size follows

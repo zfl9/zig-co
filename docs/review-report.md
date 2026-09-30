@@ -534,6 +534,7 @@
 同理 `-fno-llvm`（main.zig 静默忽略）在 `-Ddev=full` 下也不再能关掉 LLVM。LLD 短路（`if (use_llvm) break :b true;`）同理未查 `build_options.have_llvm`。建议短路加上 `build_options.have_llvm` 前提。 → **✅ 用户裁定 2026-09-30**：按设计，本 fork 只考虑 LLVM+LLD 强制启用，不作修改。可关闭。
 
 **R2-35（低 · 边界）**：`lib/std/ztask.zig` 的 `alloc_size: u32` 无对应的注释/值检查。`alloc_align` 有“32 位够用”的论证，但 `alloc_size` 没有；若帧 >4GiB 会截断，`Task.free` 按截断值释放。实际不可达，但口径宜补。
+→ **✅ 已处理 2026-09-30**：补 `alloc_size` 的“32 位够用”注释，与 `alloc_align` 平行——真正收窄在 spawn lowering（`z_lower.zig:3723` 的 `@intCast`），帧 >4GiB 在 safe 构建即 trap；实际不可达。仅注释，行为 Δ0。
 
 **R2-36（命名纪律 · 构建文件）**：构建/入口文件注释里的不透明代号与 doc 指针：
 `CMakeLists.txt:49`（`V64 lesson`）、`src/dev.zig:80`（`review §12.6`）、`src/main.zig`（`linker slimming (B)`）；
