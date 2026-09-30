@@ -6826,20 +6826,7 @@ fn emitPlan(
         return false;
     };
     const owner_nav = zcu.funcInfo(func_index).owner_nav;
-    const generic_owner = zcu.funcInfo(func_index).generic_owner;
-    const user_ret = blk: {
-        zcu.comp.mutex.lock();
-        defer zcu.comp.mutex.unlock();
-        if (zcu.z_fn_user_ret_types.get(func_index)) |ret_idx| break :blk ret_idx;
-        if (zcu.z_fn_user_ret_types.get(@enumFromInt(@intFromEnum(owner_nav)))) |ret_idx|
-            break :blk ret_idx;
-        if (generic_owner != .none) {
-            const generic_owner_nav = zcu.funcInfo(generic_owner).owner_nav;
-            if (zcu.z_fn_user_ret_types.get(@enumFromInt(@intFromEnum(generic_owner_nav)))) |ret_idx|
-                break :blk ret_idx;
-        }
-        break :blk null;
-    };
+    const user_ret = zcu.zUserRetTypeOf(func_index);
     var result_ty = Type.fromInterned(user_ret orelse {
         log.debug("decline step=no-ret-ty", .{});
         return false;

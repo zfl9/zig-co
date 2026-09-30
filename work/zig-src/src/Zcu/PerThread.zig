@@ -2843,25 +2843,12 @@ pub fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.S
     // (key = func_index or owner_nav; a generic instance registers its own concrete R at
     // instantiation, concrete-R templates additionally cover instances via owner_nav).
     const z_body_ret_ty: Type = if (!fn_ty.isZFn(zcu)) Type.fromInterned(fn_ty_info.return_type) else blk: {
-        zcu.comp.mutex.lock();
-        defer zcu.comp.mutex.unlock();
-        const nav_key: InternPool.Index = @enumFromInt(@intFromEnum(func.owner_nav));
-        // Generic instance: owner_nav is the nav of the template decl; the template's own func decl's
-        // owner_nav is the registration key. Fallback chain: func -> owner_nav -> the
-        // generic_owner's owner_nav.
-        const go_nav: InternPool.Index = if (func.generic_owner == .none) .none else go_nav_blk: {
-            const go_func = zcu.funcInfo(func.generic_owner);
-            break :go_nav_blk @enumFromInt(@intFromEnum(go_func.owner_nav));
-        };
-        const ip_ret = zcu.z_fn_user_ret_types.get(func_index) orelse
-            zcu.z_fn_user_ret_types.get(nav_key) orelse
-            (if (go_nav != .none) zcu.z_fn_user_ret_types.get(go_nav) else null) orelse
-            // Reaching here is an internal bug, not a user error. `funcCommon` registers every
-            // non-poison z_fn return under both the func key and the owner key (the func key is
-            // exactly what body analysis looks up), and a poison (not yet instantiated) declaration
-            // never reaches body analysis. Returning `fn_ty_info.return_type` (ActorRet) instead
-            // would silently run body-time return/try checks against the wrong type, so fail loud
-            // rather than degrade the type check.
+        const ip_ret = zcu.zUserRetTypeOf(func_index) orelse
+            // Reaching here is an internal bug, not a user error: funcCommon registers every
+            // non-poison z_fn return under the func key (which body analysis looks up), and a
+            // poison (not yet instantiated) declaration never reaches body analysis. Returning
+            // fn_ty_info.return_type (ActorRet) instead would silently run body-time return/try
+            // checks against the wrong type, so fail loud rather than degrade the type check.
             std.debug.panic("z-pass: user return type of z_fn not registered (func {})", .{func_index});
         break :blk .fromInterned(ip_ret);
     };

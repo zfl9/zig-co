@@ -7141,9 +7141,8 @@ fn zSpawnResultAgree(
     return marker_user_ret;
 }
 
-/// z-pass: look up a z_fn UserRet. Key order: func (instance/decl) -> owner_nav
-/// (generic owner). All miss -> compile error (should never happen: z_fn declarations
-/// always pass funcCommon registration).
+/// z-pass: look up a z_fn UserRet (`Zcu.zUserRetTypeOf`). A full miss is a compile error
+/// (should never happen: z_fn declarations always pass funcCommon registration).
 pub fn zUserRetTyOfCallee(
     sema: *Sema,
     block: *Block,
@@ -7159,17 +7158,7 @@ pub fn zUserRetTyOfCallee(
     if (ip_key != .func) {
         return sema.fail(block, src, "z_fn callee must be a function", .{});
     }
-    const info = ip_key.func;
-    zcu.comp.mutex.lock();
-    defer zcu.comp.mutex.unlock();
-    if (zcu.z_fn_user_ret_types.get(interned.toIntern())) |ret| return .fromInterned(ret);
-    if (zcu.z_fn_user_ret_types.get(@enumFromInt(@intFromEnum(info.owner_nav)))) |ret| return .fromInterned(ret);
-    // Third level: generic instances fall back to the generic_owner (template)'s
-    // owner_nav (same chain as the PerThread body hook).
-    if (info.generic_owner != .none) {
-        const go_nav = zcu.funcInfo(info.generic_owner).owner_nav;
-        if (zcu.z_fn_user_ret_types.get(@enumFromInt(@intFromEnum(go_nav)))) |ret| return .fromInterned(ret);
-    }
+    if (zcu.zUserRetTypeOf(interned.toIntern())) |ret| return .fromInterned(ret);
     return sema.fail(block, src, "z_fn callee user return type not resolved yet", .{});
 }
 
@@ -36553,13 +36542,11 @@ fn resolveInferredErrorSet(
     // z-pass: an IES z_fn declares ActorRet (machine ABI) as its function return, so the
     // union link below would read the wrong union field. Recover the callee's union from
     // its registered user return; every other shape keeps the identical comparison.
-    const ies_carrier: InternPool.Index = if (!ies_func_info.is_z_fn) ies_func_info.return_type else blk: {
-        zcu.comp.mutex.lock();
-        defer zcu.comp.mutex.unlock();
-        break :blk zcu.z_fn_user_ret_types.get(func_index) orelse
-            zcu.z_fn_user_ret_types.get(@enumFromInt(@intFromEnum(func.owner_nav))) orelse
+    const ies_carrier: InternPool.Index = if (!ies_func_info.is_z_fn)
+        ies_func_info.return_type
+    else
+        zcu.zUserRetTypeOf(func_index) orelse
             return sema.fail(block, src, "z_fn callee user return type not resolved yet", .{});
-    };
     if (ies_func_info.return_type == .generic_poison_type) {
         assert(ies_func_info.cc == .@"inline");
     } else if (ip.errorUnionSet(ies_carrier) == ies_index) {

@@ -4067,6 +4067,24 @@ pub fn funcInfo(zcu: *const Zcu, func_index: InternPool.Index) InternPool.Key.Fu
     return zcu.intern_pool.toFunc(func_index);
 }
 
+/// z-pass: look up a z_fn's user return type (see `z_fn_user_ret_types`). The key order is the
+/// func (instance/decl) key, then the owner nav, then the generic owner (template)'s owner nav;
+/// body analysis, call sites, and spawn expansion all resolve through this one chain. Locks
+/// `comp.mutex`. A null result is a full miss, and each caller decides whether that is a
+/// user-facing compile error, a decline, or an internal invariant breach.
+pub fn zUserRetTypeOf(zcu: *Zcu, func_index: InternPool.Index) ?InternPool.Index {
+    zcu.comp.mutex.lock();
+    defer zcu.comp.mutex.unlock();
+    if (zcu.z_fn_user_ret_types.get(func_index)) |ret| return ret;
+    const func = zcu.funcInfo(func_index);
+    if (zcu.z_fn_user_ret_types.get(@enumFromInt(@intFromEnum(func.owner_nav)))) |ret| return ret;
+    if (func.generic_owner != .none) {
+        const generic_owner_nav = zcu.funcInfo(func.generic_owner).owner_nav;
+        if (zcu.z_fn_user_ret_types.get(@enumFromInt(@intFromEnum(generic_owner_nav)))) |ret| return ret;
+    }
+    return null;
+}
+
 pub const UnionLayout = struct {
     abi_size: u64,
     abi_align: Alignment,
