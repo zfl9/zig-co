@@ -701,4 +701,4 @@ keep-body／split≡label 不另造原语／Task.entry／指针(b)＋触发拓�
 - `airArg`（user arg 给 undef）
 - `airErrReturnTrace`（`assert(err_ret_trace != .none)`，见 R2-32，**待修**）
 
-**已知旁支**：分析已失败的编译里，`zLowerFnBody` 对残留标记只 log 不报错、且返回成功，`analyzeFnBody` 仍会为它排 codegen。后端靠 `zMarkerResidue` 兑底、liveness 靠 `Air.hasZTag` 跳过；是否改为“记 failed、不 codegen”待决（见 `docs/review-report.md` 2026-09-30 追加）。
+**残留标记不泄漏到后端**：分析已失败的编译里，`zLowerFnBody` 对残留标记返回裸 `error.AnalysisFail`（不挂第二条诊断），调用方 `ensureFuncBodyUpToDate` 记为 transitive failure，`analyzeFnBodyInner` 返回错误后 `analyzeFuncBody` 不再排 codegen。清编译仍在函数源处报 `z pass could not lower`。回归门：`work/tools/check-marker-residue.sh`（reject transcript 里出现后端 backstop 文案即失败）。
