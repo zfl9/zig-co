@@ -503,7 +503,7 @@
 
 **R2-31（port 脆弱性 · 全程序生效）**：`llvm.zig` 新增的 `zTerminatorFollowedByLabel` 在“终结符后跟随非 `z_label` 指令”时 **`std.debug.panic`**，且该判定 **不限于 z_fn**（`ret`/`ret_safe`/`ret_load`/`trap`/`unreach`/`br`/`cond_br`/`switch_br`/`loop` 全部接入）。
 上游语义是“遇终结符即 `return`”（宽容地丢掉后续）；新语义把“终结符后有其它指令”当成降级 bug 直接 panic。
-对一个良构 AIR 而言这条不变式大概成立（编译器自举 + 518/518 通过侧面佐证），但这是对上游的全局行为加严。建议要么把 panic 限定到 z 函数/仅当 `is_z_fn`，要么至少把该不变式写入文档。 → **🔜 用户裁定 2026-09-30**：收窄到 z_fn（非 z_fn 与上游一致）；需验证 z_label 后仍有语句的原因。待办。
+对一个良构 AIR 而言这条不变式大概成立（编译器自举 + 518/518 通过侧面佐证），但这是对上游的全局行为加严。建议要么把 panic 限定到 z 函数/仅当 `is_z_fn`，要么至少把该不变式写入文档。 → **✅ 已处理 2026-09-30**：`zTerminatorFollowedByLabel` 改为按 `is_z_fn` 首行早退，非 z_fn 回到上游语义（终止符即结束 body，不检查追随者，静默 stop）；z_fn 内仍保持“只有 `z_label` 可跟随，否则 panic”。考证：`z_label` 只由 flat emitter（`lowerBody`，仅 `is_z_fn` 调用）合成，plain-fn 分支只跑 `expandSpawn` 不产 `z_label`；label 块背靠背发射，故某区域以终止符结束时，下一区域的 `z_label` 紧跟其后，这正是需要 `continue` 的唯一情形。历史：`bf34da0f` 初版即 `print`+`return false`（当时已声明“非 z body 与上游一致”），`e1a3809e` 改成全局 panic 才引入过度收紧。
 
 **R2-32（需核实 · deliveness 副作用）**：`airSaveErrReturnTraceIndex` 在 `err_ret_trace == .none` 时新增“返 `intValue(field, 0)`”分支（字段确为整数 trace index，合法 ✅）。
 但同组的 `airErrReturnTrace`（`llvm.zig:8172`）仍保留 `assert(self.err_ret_trace != .none)`。deliveness 下若 AIR 里存在 `error_return_trace` 而函数无 trace，该 assert 会响。
