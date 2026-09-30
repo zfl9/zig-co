@@ -689,3 +689,16 @@ keep-body／split≡label 不另造原语／Task.entry／指针(b)＋触发拓�
 ### 5.5 状态
 
 本文档即开工唯一输入。等用户指令动手，第一刀 §5.1-0 边界普查。
+
+### 5.6 liveness 与 deliveness（2026-09-30，用户确认）
+
+**为什么 deliveness**：LLVM 后端自带 DCE/GVN；`Air.Liveness` 只服务两件事——跳过“结果未被使用”的纯指令（`fgIsUnused`）与 load 消冗余/重算（`canElideLoad`），都是 IR 卫生，不是正确性硬需求（无 liveness 时 `canElideLoad` 保守 `return false`）。故 pass 生成的 body 采用 **deliveness**：全量发射，交给 LLVM 清理。
+
+**边界**：`wantsLiveness` 的 `.stage2_llvm` 分支仅在 body **无 z tag** 时开 liveness（`!air.hasZTag()`，2026-09-30 落地）。lowered z_fn 必带 `z_label`/`z_br`/`z_condbr`，而 `Air.Liveness` 建模的是**结构化 CFG**（`br.block_inst` + `block_scopes` + 嵌套 body）；flat emitter 产的是**扁平 label CFG**（跳 `z_label(id)`，无对应 block/scope）= 这是“不实现按 label 的数据流分析”的有意取舍，不是缺陷。普通函数、以及经 pass 展开但无 z tag 的普通函数，都走上游 liveness；分析已失败而残留标记的 body 也跳过。`Air/Liveness.zig` 对全部 z tag 标 `unreachable` 是**故意的 fail-loud**（标记类只在“已失败”编译残留；label 类才是表示鸿沟）。
+
+**审计清单（deliveness 把负担从“liveness 剪枝”转成“每个发射点未被使用时也要安全”；新增 AIR tag 或改发射点时必须逐个复核）**：
+- `airSaveErrReturnTraceIndex`（`err_ret_trace == .none` 时走 0 路）
+- `airArg`（user arg 给 undef）
+- `airErrReturnTrace`（`assert(err_ret_trace != .none)`，见 R2-32，**待修**）
+
+**已知旁支**：分析已失败的编译里，`zLowerFnBody` 对残留标记只 log 不报错、且返回成功，`analyzeFnBody` 仍会为它排 codegen。后端靠 `zMarkerResidue` 兑底、liveness 靠 `Air.hasZTag` 跳过；是否改为“记 failed、不 codegen”待决（见 `docs/review-report.md` 2026-09-30 追加）。

@@ -503,6 +503,8 @@
 
 最终：新增 `Air.hasZTag()`；`wantsLiveness(pt, nav, air)` 的 `.stage2_llvm` 返 `!air.hasZTag()`（lowered z_fn 必带 `z_label`/`z_br` ⇒ 覆盖 `is_z_fn`；plain-fn 展开体经 gate 修复后无 z tag ⇒ 正确拿到上游 liveness；残留标记体 ⇒ 跳过）。正向 518/518、reject 62/62（mismatch 0）、unit 63/63、anchors 74/5/0。
 
+**driveness 审计负债（2026-09-30 用户确认）**：deliveness 换来的是“每个发射点未被使用时也要安全”的审计义务，不能静默。已知需复核的发射点：`airSaveErrReturnTraceIndex`（已补 0 路）、`airArg`（已给 undef）、`airErrReturnTrace`（R2-32，**待修，已纳入本轮 P0**）。新增 AIR tag / 改发射点时必须逐个复核；清单与口径已写入 spec §5.6、guide §7、术语表 `deliveness` 行。
+
 **R2-30（潜在正确性 · 改动不完整）**：tuple 布局的对齐源被改成 `fieldAlignment`（`llvm.zig:3363`，`lowerType` 路径），但 **`lowerValue` 的 tuple 常量路径（`llvm.zig:3989`）与 debug type（`llvm.zig:2326`）仍用 `abiAlignment`**。
 已证实 `Type.fieldAlignmentInner` 对 `tuple_type` 会读 `tuple.aligns`（`declared_aligns`），而 **`z_lower.zig:1119` 正是用非空 `field_aligns` 造 frame tuple**。
 若某个带声明对齐的 tuple 被当作**常量值**降低，类型布局（用 `fieldAlignment`）与常量布局（用 `abiAlignment`）会不一致，撞上 `assert(fields[i] == structTy.structFields[i])`。
@@ -514,7 +516,7 @@
 
 **R2-32（需核实 · deliveness 副作用）**：`airSaveErrReturnTraceIndex` 在 `err_ret_trace == .none` 时新增“返 `intValue(field, 0)`”分支（字段确为整数 trace index，合法 ✅）。
 但同组的 `airErrReturnTrace`（`llvm.zig:8172`）仍保留 `assert(self.err_ret_trace != .none)`。deliveness 下若 AIR 里存在 `error_return_trace` 而函数无 trace，该 assert 会响。
-需确认 `error_return_trace` 在无 trace 时不会被 Sema 发射，或补同款 0 路。
+需确认 `error_return_trace` 在无 trace 时不会被 Sema 发射，或补同款 0 路。 → **🔜 纳入本轮 P0（2026-09-30 用户确认）**：与 R2-29 同一条弧线（deliveness 的审计负债），待开工；审计清单已写入 spec §5.6。
 
 **R2-33（悬空引用 · 注释）**：`airZLabel` 注释自述“isomorphic with master `airLabel` / `master label`”，但全树 **不存在 `airLabel`，也不存在 `label` 这个 Air tag**。
 （`grep` 全树仅命中这两行注释本身。）属“引用不存在的上游对应物”的死指针，与 R2-01 同类。建议改为实名或不写。 → **✅ 已处理（`c598665a`）**：重写 airZLabel 文档为自述语义，删除 `airLabel`/`master label` 幻影引用。
@@ -579,3 +581,14 @@
 - `ctx` 的嵌套写（`t.ctx.field = x`）正确放行：链上 `struct_field_ptr(task, ctx)` 命中 task_ty 但字段名 `ctx` 不在保留表，函数 `return` 放行。
 
 结论：**无漏防**。原 `rej-task-state-payload-store.zig` 只钉了 `done`，本轮补 `tests-reject/rej-task-state-resuming-store.zig` 钉 `resuming`，证明守卫对 union payload 通用而非特判。探针已删。
+
+### 2026-09-30 追加：already-failing 的函数为何仍进 codegen（z_lower 残留标记）
+
+背景：R2-29 把 liveness 收窄时，reject 19/62 崩在 `Liveness.analyze` 的 z-tag `unreachable`（本函数 AIR 仍带 z tag 却跑了 liveness）。
+
+- **"分析失败"指 Zcu 全局**：`zLowerFnBody` 的 already-failing 判定是 `zcu.failed_analysis.count() != 0 or zcu.transitive_failed_analysis.count() != 0`，即"整个编译已有至少一处失败"，**不是**"本函数的 z_lower 拒绝"。本函数自身的 pass 拒绝走 `else` 分支，正常 `sema.failWithOwnedErrorMsg` 报 `z pass could not lower X`。
+- **为何进 codegen**：already-failing 分支只 `log.err("...(already failing)")`，**不挂 Sema 错误、返回成功**；`analyzeFnBody` 随后无条件 `queueJob(.codegen_func)`（`PerThread.zig:1748`）。于是"AIR 有残留标记、但本函数分析算成功"的函数流入 codegen。
+- **与自身声明矛盾**：PerThread hook 处注释本意是"残留标记在函数源处报（AnalysisFail channel），不泄漏到后端"；log-only 为避免二次报错，却让标记泄漏到后端。安全网 = 后端 `zMarkerResidue`（`llvm.zig:4833`，报 "was not lowered by the z pass (usually a consequence of an earlier error)"）+ 本次 `Air.hasZTag` 的 liveness 跳过。
+- **上游无对应**：上游没有 z_lower，原则是"要么完整分析、要么记为 failed 因而不 codegen"，从不 codegen 畸形 AIR。继续分析/编发"独立"函数（收诊断、支持增量）是上游模式，但"分析成功而 AIR 不完整"是 fork 特有。
+- **是否算缺陷**：诊断层"只报首错"合理；但让函数分析"成功"、畸形 AIR 流到后端属设计异味。更干净的候选：already-failing 时把该函数 AnalUnit 记为 failed（**不加第二条诊断**），使 codegen/link 按 `link_nav` 的 failed-check 跳过它。**待决策，未开工。**
+- **未决细节**：reject 侧 annotation `uncovered=0` ⇒ 后端 `zMarkerResidue` 未额外报错——该 body 要么只含 pass 的 `z_label`/`z_br`/`z_condbr`（后端能处理）、要么 codegen 被跳过；`isZFn` 未拦住的可能解释是 failed nav 上 `navValue().typeOf()` 不可靠。`Air.hasZTag` 直接读 AIR，规避了此问题。

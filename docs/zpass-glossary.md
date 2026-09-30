@@ -80,6 +80,7 @@
 | assert* | 自建结构断言（引用完整性 / 零 marker 残留 / 发射序 DFS） | `assertLowered` 等 |
 | 快照回滚 | 非成功即 restore + drop frame 键（孤儿不外泄） | `ZSnapshot` / `dropFrameKeys` |
 | live-fetch | 读时现取纪律：appends 会重分配 extra，借用切片不跨 append；owned copy / 现取 | `tagOf` / `dataOf` / helpers 区 |
+| deliveness | 含 z tag 的 body 全量发射（不跑 `Air.Liveness`）+ LLVM DCE 兜底；无 z tag 的 body 走上游 liveness | `Air.hasZTag`（codegen 的 wantsLiveness 决策） |
 | MarkerLoc / splice | 定位 marker 所在 body 并原位改写（写回整 body） | `locateMarkerBody` / `spliceAtLoc` |
 | RefWalker | def→use 引用遍历器（spill 边收集 / 纯读检查） | `RefWalker` |
 | hidden args | z_call 前的隐藏实参区（`z_hidden_param_count`） | `compChildCall` |

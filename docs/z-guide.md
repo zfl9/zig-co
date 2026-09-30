@@ -148,6 +148,7 @@ pub const ZTaskContext = struct {
 
 * `Task` 的字段布局与偏移 ✓（`alloc_align`/`alloc_size` 是实现通道 ✓，帧偏移由 `alignForward(@sizeOf(@Task()), alloc_align)` 现算，字段顺序可变 ✓）、**帧的内部版式** ✓；
 * 具体**驱动次数**（除测试钉子外 ✓）、生成的 IR/机器码形状、诊断文案与日志格式 ✓；
+* 编译期 codegen 的 liveness/deliveness 策略 ✓（含 z tag 的 body 用 deliveness、其余走上游 liveness ✓）——实现细节，别依赖其剪枝行为 ✓；
 * 跨版本 ABI ✓（本仓是给 0.15.2 的改造 ✓，别与上游二进制混用 ✓）。
 
 ## 8. 参考
