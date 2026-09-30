@@ -7768,8 +7768,8 @@ fn emitPlan(
     {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
-        zcu.z_frame_ty_of.put(gpa, func_index, frame_ty.toIntern()) catch {};
-        zcu.z_frame_ty_of.put(gpa, @enumFromInt(@intFromEnum(owner_nav)), frame_ty.toIntern()) catch {};
+        try zcu.z_frame_ty_of.put(gpa, func_index, frame_ty.toIntern());
+        try zcu.z_frame_ty_of.put(gpa, @enumFromInt(@intFromEnum(owner_nav)), frame_ty.toIntern());
     }
     log.debug("emit func={} bodies={} sites={}", .{
         @intFromEnum(func_index), plan.body_label.items.len, plan.sites.items.len,
