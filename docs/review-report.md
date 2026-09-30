@@ -375,6 +375,7 @@
 **R2-05（建议 · 对称断言）**：隐藏三参手工合成的 `break_inline` 目标 `astgen.instructions.len + 1` 与上游普通参数
 （`AstGen.zig:4409–4414`）逐字同构，已对照 `addParam`（恰好追加 1 条指令）确认 `+1` 命中 `param` 指令索引。
 但上游普通参数有 `assert(param_inst_expected == param_inst)`，隐藏路径未加同款断言；建议补一行，防漂移。
+→ **✅ 已处理 2026-09-30**：捕获 `addParam` 返回值并补 `assert(hidden_expected == hidden_param_inst)`，与上游 4414–4415 对称（隐藏路径的合成顺序漂移会在源处响亮失败）。
 
 **R2-06（已复验 · Tag 拓宽）**：`Zir.Inst.Tag` 由 `u8` 拓宽到 `u16` 是本组最高风险改动。本轮实证 `@ptrCast([]u16 → []u8)` 保留的是**字节长度**
 （3 元素 → len 6），故 `Zcu.saveZirCache` / `loadZirCacheBody` 两侧同构、round-trip 字节数一致；tag 值全 < 256，高位字节恒 0。

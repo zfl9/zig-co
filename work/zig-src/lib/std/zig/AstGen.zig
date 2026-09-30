@@ -4480,7 +4480,15 @@ fn fnDeclInner(
             if (is_optional) hidden_ty = try hidden_gz.addUnNode(.optional_type, hidden_ty, decl_node);
             const hidden_expected: Zir.Inst.Index = @enumFromInt(astgen.instructions.len + 1);
             _ = try hidden_gz.addBreakWithSrcNode(.break_inline, hidden_expected, hidden_ty, decl_node);
-            _ = try decl_gz.addParam(&hidden_gz, param_insts.items, false, .param, fn_proto.ast.fn_token, .empty);
+            const hidden_param_inst = try decl_gz.addParam(
+                &hidden_gz,
+                param_insts.items,
+                false,
+                .param,
+                fn_proto.ast.fn_token,
+                .empty,
+            );
+            assert(hidden_expected == hidden_param_inst);
         }
     }
 
