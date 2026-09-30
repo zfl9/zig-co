@@ -17,9 +17,10 @@
 # accidental duplicates).
 #
 # Error lines that no annotation covers are reported as a count (and listed with -v) but are
-# not failures: several cases legitimately produce cascades after the first failure, e.g. the
-# z_lower marker backstop firing once error recovery lets a marker reach codegen. Those must
-# not be pinned as if they were guard messages.
+# not failures: several cases legitimately produce cascades after the first failure (a
+# diagnostic that follows from the first error). Those must not be pinned as if they were
+# guard messages. A cascade that is itself a bug indicator is guarded separately instead:
+# the backend marker backstop has its own gate (check-marker-residue.sh).
 #
 # Verdicts per case:
 #   OK        every annotation matched a distinct error line (listed only with -v)

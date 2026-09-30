@@ -27,6 +27,11 @@ if [ -d "$run_link" ]; then
 else
     echo "annotation check skipped: $run_link not found (no run transcript)" >&2
 fi
+# The annotation check tolerates error lines no annotation covers, because error recovery can
+# cascade after the first failure. That tolerance used to hide the backend marker backstop
+# firing when a body whose AIR still held a marker reached codegen. The pass now fails such a
+# body instead, so a backstop hit is always a bug (work/tools/check-marker-residue.sh).
+"$SCRIPT_DIR/tools/check-marker-residue.sh" "$run_link" || status=1
 # Static check: it reads the guard inventory and the case files, not the transcript, so a
 # keyword-filtered run still gets the global answer.
 "$SCRIPT_DIR/tools/check-guard-coverage.sh" || status=1
