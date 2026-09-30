@@ -1993,6 +1993,10 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
         .z_spawn,
         .z_resume,
         .z_cancel,
+        // z-pass: a suspension is a side effect, so an unused `@yield` must not be skipped
+        // here; if a leftover marker ever leaks past the pass, reaching codegen trips the
+        // loud residue backstop instead of being silently dropped.
+        .z_yield,
         => true,
 
         .add,
@@ -2139,7 +2143,6 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
         .work_group_size,
         .work_group_id,
         // z-pass: pure-value markers (skipping lowering when unused is fine).
-        .z_yield,
         .z_task,
         .z_task_ty,
         => false,
