@@ -3376,19 +3376,24 @@ pub fn structFieldOffset(ty: Type, index: usize, zcu: *const Zcu) u64 {
             const declared_aligns = tuple.aligns.get(ip);
 
             for (tuple.types.get(ip), tuple.values.get(ip), 0..) |field_ty, field_val, i| {
-                if (field_val != .none or !Type.fromInterned(field_ty).hasRuntimeBits(zcu)) {
-                    // comptime field
+                if (field_val != .none) {
+                    // comptime field: no runtime storage and no layout effect, matching
+                    // `lowerType`, which skips comptime fields before reading any alignment.
                     if (i == index) return offset;
                     continue;
                 }
 
                 // A declared alignment raises the field type's own; the type still decides where
-                // the next field begins.
+                // the next field begins. This runs even for zero-bit fields, whose address can
+                // still be observed (and aligned): `lowerType` applies the declared alignment
+                // before checking runtime bits, so skipping it here would disagree on padding
+                // (a frame slot for an over-aligned zero-sized local is exactly this shape).
                 const declared_align = if (declared_aligns.len == 0) .none else declared_aligns[i];
                 const field_align = Type.fromInterned(field_ty).abiAlignment(zcu).max(declared_align);
                 big_align = big_align.max(field_align);
                 offset = field_align.forward(offset);
                 if (i == index) return offset;
+                if (!Type.fromInterned(field_ty).hasRuntimeBits(zcu)) continue;
                 offset += Type.fromInterned(field_ty).abiSize(zcu);
             }
             offset = big_align.max(.@"1").forward(offset);
