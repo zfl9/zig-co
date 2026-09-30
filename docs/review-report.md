@@ -562,3 +562,13 @@
 
 **R2-42（一致性 · 低）**：文件里 6 处直接 `std.debug.panic`（头部 prologue ×3、终序钩后×1、splice×1）旁的命名助手（`ice`/`gateFail`/`assertAlways`）并未被统一使用。两者都响亮，但风格不一致；建议统一走助手。
 附：`z_lower.zig:2279/2807/3474/4248` 的散文里用了 `TODO` 一词（实指 codegen 的 `todo()` 回退，非任务标记）；grep 型工具会误报，可改为引号/改写。 → **✅ 已处理（`c598665a`）**：5 处裸 `std.debug.panic` 改走 `ice`；4 处散文 `TODO` 改引 `todo()`。
+
+### 2026-09-30 追加：任务头 store 防护覆盖复核（用户令）
+
+用户问 `state` 的另一条带 payload 变体 `resuming` 是否漏防。复核 `std.ztask.Task` 头定义与 `zCheckReservedTaskStore` 的指针链走法：
+
+- 头字段共 6 个：`ctx`（用户可写）、`entry`、`alloc_align`、`alloc_size`、`state`、`canceling`（后五者保留，与 `z_task_reserved_fields` 一一对应，**无遗漏**）。
+- `state` 的 payload 走法**不是特判**：守卫沿 `struct_field_ptr*` 链回溯，先命中 union 变体（`done`/`resuming`），再上溯到 task 头的 `state` 字段名 ⇒ 命中保留表。故 `state.done = x`、`state.resuming = x`、整 union `state = .{...}` 三者皆拒（探针实测，`state.resuming` 与整 union 均报 `cannot assign to @Task().state`）。
+- `ctx` 的嵌套写（`t.ctx.field = x`）正确放行：链上 `struct_field_ptr(task, ctx)` 命中 task_ty 但字段名 `ctx` 不在保留表，函数 `return` 放行。
+
+结论：**无漏防**。原 `rej-task-state-payload-store.zig` 只钉了 `done`，本轮补 `tests-reject/rej-task-state-resuming-store.zig` 钉 `resuming`，证明守卫对 union payload 通用而非特判。探针已删。
