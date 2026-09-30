@@ -408,6 +408,7 @@
 **R2-13（PerThread 静默回退 · 建议）**：`analyzeFnBodyInner` 的 `z_body_ret_ty` 三级查表（`func_index` → `owner_nav` → `generic_owner.owner_nav`）全 miss 时
 回退 `fn_ty_info.return_type`（即 ActorRet）。注释自认这是“内部 bug 路径”。建议 Debug 下加 `assert` 或响亮报错，
 避免“返回检查对着 ActorRet 跑”这种静默错误（与项目 `gateFail`/fail-fast 风格一致）。
+→ **✅ 已处理 2026-09-30**：改为恒开 `std.debug.panic`（不再降级类型检查）。核实注册面：非 IES 路径 `zRecordUserRetTy`（`Sema.zig:10909`，由 `funcCommon` 调用）注册 `func_key`+`owner_nav` 双键；IES 路径 `Sema.zig:10864/10865` 注册同双键；`analyzeFnBodyInner` 只对 `funcCommon` 产出的 `func_index` 调用，故一级（`func_index`）必中。全套（Debug，恒开断言生效）518/62/63 绿，回退从未触发。
 
 **R2-14（暴露 pub + 嵌套同步分析 · 交叉确认）**：`analyzeFnBodyInner` 由 private 改为 `pub`，供 spawn 展开 miss 时嵌套同步分析被调方。
 需确认：(a) `z_expand_active` 对递归 z_call 的守卫覆盖所有嵌套入口；(b) 嵌套同步分析不会破坏异步分析队列的前提
