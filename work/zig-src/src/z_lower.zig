@@ -86,7 +86,7 @@ fn declineMark(slot: *DeclineReason, reason: DeclineReason) void {
 const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 
 /// z-pass layout constants: Task = lib/std/ztask.zig Task{ ctx (initialized at the spawn
-/// site with the traits type's own default value), entry, alloc_align, alloc_size, state, canceling },
+/// site with the context type's own default value), entry, alloc_align, alloc_size, state, canceling },
 /// frame tuple = { pc, params, locals, spills, child } (param/local/spill slots always derive as
 /// 1+idx, no separate constants). The task indices are declaration indices, and TaskHead.resolve
 /// below proves that
@@ -109,7 +109,7 @@ const z_task_field_canceling: usize = 5;
 const z_frame_field_pc: usize = 0;
 /// First frame field after the program counter: parameter slots follow it in order.
 const z_frame_field_param_base: usize = 1;
-/// Head fields a prologue must seed. User data is deliberately absent: an empty payload has an
+/// Head fields a prologue must seed. The ctx field is deliberately absent: an empty payload has an
 /// address but no bytes, so the coverage assertion takes it separately.
 const z_task_seeded_head_fields = [_]usize{
     z_task_field_entry,
@@ -289,17 +289,17 @@ fn assertPrologueSeeded(
     }
     for (slots.fields) |field| {
         if (seeded & (@as(u64, 1) << @intCast(field)) == 0) {
-            std.debug.panic("z pass {s} prologue did not seed {s} field {d}", .{ prologue_site, what, field });
+            ice("z pass {s} prologue did not seed {s} field {d}", .{ prologue_site, what, field });
         }
     }
     if (slots.param_count) |param_count| {
         if ((seeded & 1) == 0) {
-            std.debug.panic("z pass {s} prologue did not seed the {s} program counter", .{ prologue_site, what });
+            ice("z pass {s} prologue did not seed the {s} program counter", .{ prologue_site, what });
         }
         for (0..param_count) |cursor| {
             const slot = z_frame_field_param_base + cursor;
             if (seeded & (@as(u64, 1) << @intCast(slot)) == 0) {
-                std.debug.panic("z pass {s} prologue did not seed {s} parameter slot {d}", .{ prologue_site, what, slot });
+                ice("z pass {s} prologue did not seed {s} parameter slot {d}", .{ prologue_site, what, slot });
             }
         }
     }
@@ -585,7 +585,7 @@ const TerminalSeq = struct {
     /// Field pointer to the task's `state` union.
     state_ptr_idx: Air.Inst.Index,
     task_ref: Air.Inst.Ref,
-    /// ctx type (head field 0); void when the root declares no traits. The hook is
+    /// ctx type (head field 0); void when the root declares no ZTaskContext. The hook is
     /// resolved from this type, so both routes carry it rather than re-deriving it.
     ctx_ty: Type,
     /// The spawn first drive cannot observe `canceling` set, so it passes false and the
@@ -596,7 +596,7 @@ const TerminalSeq = struct {
 /// z-pass: find the terminal hook from the ctx type, emitting nothing. A function
 /// value in AIR is an interned `.ptr` declaration (`base_addr.nav`), not an instruction,
 /// so resolving the hook costs zero instructions: intern the pointer, hand its ref to the
-/// emitter. Returns null when the traits type declares no hook (the emitter then plants a
+/// emitter. Returns null when the context type declares no hook (the emitter then plants a
 /// placeholder, keeping one shape for both cases). Mirrors `Sema.lookupInNamespace` (public
 /// declarations first, then private ones -- a hook is an ordinary member); Sema already
 /// validated the signature and queued the body, and lowering runs after analysis, so the
@@ -607,13 +607,13 @@ fn resolveTerminalHook(pt: Zcu.PerThread, ctx_ty: Type) Zcu.SemaError!?Air.Inst.
     const gpa = pt.zcu.gpa;
     if (ctx_ty.toIntern() == .void_type) return null;
     if (ctx_ty.zigTypeTag(zcu) != .@"struct") return null;
-    const traits_ns = ctx_ty.getNamespaceIndex(zcu);
-    try pt.ensureNamespaceUpToDate(traits_ns);
+    const ctx_ns = ctx_ty.getNamespaceIndex(zcu);
+    try pt.ensureNamespaceUpToDate(ctx_ns);
     const adapter: Zcu.Namespace.NameAdapter = .{ .zcu = zcu };
     const str_hook = try ip.getOrPutString(gpa, pt.tid, "on_finish", .no_embedded_nulls);
-    const traits_ns_ptr = zcu.namespacePtr(traits_ns);
-    const hook_nav = traits_ns_ptr.pub_decls.getKeyAdapted(str_hook, adapter) orelse
-        traits_ns_ptr.priv_decls.getKeyAdapted(str_hook, adapter) orelse
+    const ctx_ns_ptr = zcu.namespacePtr(ctx_ns);
+    const hook_nav = ctx_ns_ptr.pub_decls.getKeyAdapted(str_hook, adapter) orelse
+        ctx_ns_ptr.priv_decls.getKeyAdapted(str_hook, adapter) orelse
         return null;
     try pt.ensureNavValUpToDate(hook_nav);
     const hook_status = ip.getNav(hook_nav).status.fully_resolved;
@@ -633,7 +633,7 @@ fn resolveTerminalHook(pt: Zcu.PerThread, ctx_ty: Type) Zcu.SemaError!?Air.Inst.
 }
 
 /// z-pass: plant the terminal hook call in a final-state arm, or a placeholder when the
-/// traits type declares none (one emitted shape either way). The final tag is committed
+/// context type declares none (one emitted shape either way). The final tag is committed
 /// before this slot on every arm; the hook is the framework's last touch of the task.
 /// Writes one instruction (the placeholder) or two (the field pointer plus the call) into
 /// `slot_out`: every operand the call reads must join the same walked arm, or codegen meets
@@ -715,7 +715,7 @@ fn assertHookIsLastTouch(
         };
         const through_alias = if (slot_alias) |alias| touched == alias.toRef() else false;
         if (touched == task_ref or through_alias) {
-            std.debug.panic("z pass terminal sequence touches the task after the on_finish hook", .{});
+            ice("z pass terminal sequence touches the task after the on_finish hook", .{});
         }
     }
 }
@@ -2275,9 +2275,8 @@ test "the narrow window table names each tag once and stays inside the payload" 
 
 // ==== Part 16: assert self-verification family ====
 /// Assertion kit: AIR snapshot + rollback (restore the pre-lowering state on anything
-/// but success, leftover markers -> codegen
-/// TODO with old semantics; orphaned mutations never leak - the institutional backstop
-/// of the mutate-then-read-only principle).
+/// but success, leftover markers -> codegen `todo()` with old semantics; orphaned mutations
+/// never leak - the institutional backstop of the mutate-then-read-only principle).
 /// Rollback boundary contract (silent-corruption backstop): every body handle in the pass is
 /// a function-local BodyRef, so none outlives the lowering attempt that created it; restore
 /// is the only length shrink in the pass, and any handle that ever did cross it trips
@@ -2804,7 +2803,7 @@ const Survey = struct {
 /// from the task head (the spawn expansion stored it there), so the spawn may live in any
 /// function and the operand may arrive from a local, a container or a parameter.
 /// Per-marker independent; any ill-fitting step skips that marker (residue -> codegen
-/// TODO, baseline behavior).
+/// `todo()`, baseline behavior).
 fn expandDrive(pt: Zcu.PerThread, sema: *Sema, decline: *DeclineReason) Zcu.SemaError!void {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
@@ -2837,7 +2836,7 @@ const DriveDecode = struct {
     tag_ty: Type,
     result_ty: Type,
     entry_ty: Type, // Erased actor pointer (task field 3, spawn-written)
-    ctx_ty: Type, // ctx type (head field 0); void when the root declares no traits.
+    ctx_ty: Type, // ctx type (head field 0); void when the root declares no ZTaskContext.
     marker_loc: MarkerLoc, // Driver block nesting: marker membership (body/cond arm) +
     // position
 };
@@ -3471,7 +3470,7 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.S
 
 /// Expand top-level z_spawns one by one in plain fns (alloc adjudication + head init +
 /// first call + state branch). Per-marker independent; any ill-fitting step skips that
-/// marker (residue -> codegen TODO, baseline behavior).
+/// marker (residue -> codegen `todo()`, baseline behavior).
 fn expandSpawn(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema, decline: *DeclineReason) Zcu.SemaError!void {
     _ = func_index;
     const zcu = pt.zcu;
@@ -3520,7 +3519,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     const zcall_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[marker_payload + 1]);
     const alloc_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[marker_payload + 2]);
     const ctx_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[marker_payload + 3]);
-    // User data construction, decided by Sema: a traits type without `init` arrives as the
+    // ctx construction, decided by Sema: a context type without `init` arrives as the
     // field value to store, one with `init` arrives as the function to call plus the spawn
     // site's arguments (its receiver, `&task.ctx`, is computed below from the head).
     const init_fn_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[marker_payload + 4]);
@@ -3782,12 +3781,12 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     );
     const alloc_size_store_idx = try writer.appendStore(alloc_size_ptr_idx.toRef(), alloc_size_u32_ref);
     try task_init_insts.appendSlice(gpa, &.{ alloc_size_ptr_idx, alloc_size_store_idx });
-    // User data, constructed one of two ways. Without `init` on the traits type, Sema built the
-    // type's default value (what a literal of that type with no field named would hold) and the
+    // The ctx field, constructed one of two ways. Without `init` on the context type, Sema built
+    // the type's default value (what a literal of that type with no field named would hold) and the
     // head stores it. With `init`, the head instead calls it on the field's own address, which is
     // the only way a value can come to hold that address (a self-referential node points at
     // itself); the call runs here, after the allocation and before the first actor call, so the
-    // field is fully built before `@spawn` hands the task out. Zero-sized user data has an
+    // field is fully built before `@spawn` hands the task out. A zero-sized ctx has an
     // address but no bytes: the field pointer and the `init` call are still emitted, while the
     // default-value store is skipped (there is nothing to write).
     const ctx_ty = task_ty.fieldType(z_task_field_ctx, zcu);
@@ -3849,7 +3848,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     {
         var head_fields: [1 + z_task_seeded_head_fields.len]usize = undefined;
         var head_count: usize = 0;
-        // User data counts as seeded when the traits type declares `init`: the field is then
+        // The ctx field counts as seeded when the context type declares `init`: the field is then
         // built by the call emitted above rather than by a store, and the guard only reads
         // stores. That call sits in this same prologue, unconditionally, so the coverage it
         // checks for the other fields is not weakened -- only the way this one field gets
@@ -3984,7 +3983,7 @@ const LowerWriter = struct {
 
     /// A call to an already-typed function value. The pass only assembles here: Sema resolved
     /// the callee and coerced every argument before the payload reached the emitter, so this
-    /// deliberately re-derives nothing (an `init` hook on the task's user data is the first
+    /// deliberately re-derives nothing (an `init` hook on the task's ctx is the first
     /// caller). `Air.Call` keeps the count in extra with the arguments trailing it, matching
     /// what `Air` decodes.
     fn appendCall(
@@ -4245,7 +4244,7 @@ const LowerWriter = struct {
 // ==== Part 19: flat plan over the survey ====
 // The one lowering road for a z_fn body: build a plan from the survey, then lay the bodies down.
 // Building a plan appends nothing to the AIR, so a decline leaves the shape to the shape-driven
-// pass with its markers intact (codegen reports the TODO, as on the baseline).
+// pass with its markers intact (codegen reports the `todo()`, as on the baseline).
 
 /// The two halves the flat path puts in a try's place: a flag that says whether the operand
 /// holds an error, and the payload read the value consumers follow. The try instruction itself
@@ -7786,7 +7785,7 @@ fn emitPlan(
             for (emitter.drains_used.items) |used_site| {
                 if (used_site == site_marker) spliced = true;
             }
-            if (!spliced) std.debug.panic(
+            if (!spliced) ice(
                 "cancel drain for z_call site %{} was never spliced",
                 .{@intFromEnum(site_marker)},
             );

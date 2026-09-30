@@ -77,8 +77,8 @@ pub const Env = enum {
                 .sparc64_backend,
                 .spirv_backend,
                 => false,
-                // Only LLD (+MachO, kept per review §12.6: adhoc signing +
-                // incremental) survives; every other native linker is a
+                // Only LLD (+MachO) survives: MachO is kept for its ad-hoc signing and
+                // incremental modes; every other native linker is a
                 // compile-time exclusion (callers hit `dev.check` noreturn).
                 .lld_linker,
                 .macho_linker,

@@ -1085,18 +1085,20 @@ pub const Inst = struct {
         /// Uses the `pl_node` union field with payload `Call`
         /// (flags.packed_modifier is always auto). The AST node is the z_call wrapper node.
         @"z_call",
-        /// `@Task()`: the task type marker (returns the type value *@Task()). Uses the `un_node` field.
+        /// `@Task()`: the task handle type marker (evaluates to the type `*@Task()`). Uses the
+        /// `un_node` field.
         z_task_ty,
         /// The target type marker for `@resume/@cancel` arguments (returns the ResumeArg type value).
         /// AstGen uses it as the result location for the argument, so a struct literal forms
         /// directly as ResumeArg (like @as).
         /// Uses the `un_node` field.
         z_resume_arg_ty,
-        /// The target type marker for `@spawn`'s optional user data argument (returns the traits
-        /// type value). AstGen uses it as the result location for the argument, so a struct literal
-        /// forms directly as that type (like @as), omitted fields taking their declared defaults.
+        /// The target type marker for `@spawn`'s optional ctx-init arguments (returns the
+        /// `ZTaskContext.init` parameter tuple type value). AstGen uses it as the result location
+        /// for the argument, so a struct literal forms directly as that tuple (like @as), omitted
+        /// fields taking their declared defaults.
         /// Uses the `un_node` field.
-        z_ctx_ty,
+        z_ctx_init_args_ty,
         /// `@yield()`: the suspend marker (returns ResumeArg). Uses the `un_node` field.
         z_yield,
         /// `@spawn(alloc, f, args)`: the task creation marker.
@@ -1357,7 +1359,7 @@ pub const Inst = struct {
                 .@"z_call",
                 .z_task_ty,
                 .z_resume_arg_ty,
-                .z_ctx_ty,
+                .z_ctx_init_args_ty,
                 .z_yield,
                 .z_spawn,
                 .z_resume,
@@ -1654,7 +1656,7 @@ pub const Inst = struct {
                 .@"z_call",
                 .z_task_ty,
                 .z_resume_arg_ty,
-                .z_ctx_ty,
+                .z_ctx_init_args_ty,
                 .z_yield,
                 .z_spawn,
                 .z_task,
@@ -1959,7 +1961,7 @@ pub const Inst = struct {
                 .@"z_call" = .pl_node,
                 .z_task_ty = .un_node,
                 .z_resume_arg_ty = .un_node,
-                .z_ctx_ty = .un_node,
+                .z_ctx_init_args_ty = .un_node,
                 .z_spawn = .pl_node,
                 .z_resume = .pl_node,
                 .z_cancel = .pl_node,
@@ -3177,13 +3179,13 @@ pub const Inst = struct {
         allocator: Ref,
         callee: Ref,
         args: Ref,
-        /// The optional fourth argument: when the traits type declares `init`, the arguments to
-        /// call it with, formed by AstGen against the `z_ctx_ty` marker so that Sema can
+        /// The optional fourth argument: when `ZTaskContext` declares `init`, the arguments to
+        /// call it with, formed by AstGen against the `z_ctx_init_args_ty` marker so that Sema can
         /// name the tuple from `init`'s signature. `.none` when the call omits it, which either
-        /// means the type declares no `init` (so the head field takes the traits type's default
+        /// means the type declares no `init` (so the head field takes the context type's default
         /// value, and a fourth argument here is refused) or that `init` takes nothing beyond its
         /// receiver.
-        ctx: Ref,
+        ctx_init_args: Ref,
     };
 
     pub const BuiltinCall = struct {
@@ -4500,7 +4502,7 @@ fn findTrackableInner(
         // z-pass primitive markers (all but z_call): pure references, no body, no declaration.
         .z_task_ty,
         .z_resume_arg_ty,
-        .z_ctx_ty,
+        .z_ctx_init_args_ty,
         .z_yield,
         .z_spawn,
         .z_resume,

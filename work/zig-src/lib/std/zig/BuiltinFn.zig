@@ -120,8 +120,7 @@ pub const Tag = enum {
     work_item_id,
     work_group_size,
     work_group_id,
-    // z coroutine primitives (z-pass architecture; see docs/sessions/2026-09-04-z-semantics-spec.md
-    // for the semantics)
+    // z coroutine primitives: the suspension and drive entry points of the z task runtime
     cancel,
     @"resume",
     spawn,
@@ -808,9 +807,9 @@ pub const list = list: {
             .{
                 .tag = .spawn,
                 .eval_to_error = .maybe,
-                // Three arguments, or four with the task's user data. The optional tail cannot be
-                // expressed as a fixed count, so the check moves into the "@spawn" branch of
-                // AstGen (the same escape hatch "@TypeOf" uses).
+                // Three arguments, or four with the ZTaskContext init arguments. The optional tail
+                // cannot be expressed as a fixed count, so the check moves into the "@spawn" branch
+                // of AstGen (the same escape hatch "@TypeOf" uses).
                 .param_count = null,
             },
         },

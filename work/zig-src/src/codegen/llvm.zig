@@ -1529,10 +1529,10 @@ pub const Object = struct {
         deinit_wip = false;
 
         // z-pass plant-label: actor pre-scan counts only total AIR `.arg` (leading user
-        // arg discrimination). label BBs all lazily built (getZLabelBlock on demand,
-        // isomorphic with master G4): a label may be reached after the jump that names it;
-        // the pre-built position convention (first block = entry, following in
-        // order = chunk) no longer holds under plant-label, deleted.
+        // arg discrimination). Label BBs are all built lazily (getZLabelBlock on demand):
+        // a label may be reached after the jump that names it, so the pre-built position
+        // convention (first block = entry, following in order = chunk) does not hold;
+        // deleted with the old road.
         if (fn_info.is_z_fn) {
             const all_tags = air.instructions.items(.tag);
             var n_args: u32 = 0;
@@ -5146,13 +5146,12 @@ pub const FuncGen = struct {
                 .switch_dispatch => return self.airSwitchDispatch(inst),
                 .cond_br         => {
                     try self.airCondBr(inst);
-                    // z-pass plant: same criterion as ret - when both arms end with a
-                    // terminator there is no convergence block; following
-                    // z_labels in the same body only cut blocks (master V55 relaxed
-                    // isomorphically: cursor already rests at a terminated arm tail, airZLabel
-                    // safe); with followers, continue guards against truncation. Dual-arm br
-                    // convergence leaves the cursor at the convergence block head; followers
-                    // land normally.
+                    // z-pass: same criterion as ret - when both arms end with a
+                    // terminator there is no convergence block; following z_labels in the
+                    // same body only cut blocks (the cursor already rests at a terminated
+                    // arm tail, so airZLabel is safe); with followers, continue guards
+                    // against truncation. Dual-arm br convergence leaves the cursor at the
+                    // convergence block head; followers land normally.
                     if (zTerminatorFollowedByLabel(air_tags, body, i)) continue;
                     return;
                 },
@@ -5171,12 +5170,12 @@ pub const FuncGen = struct {
                     if (zTerminatorFollowedByLabel(air_tags, body, i)) continue;
                     return;
                 },
-                // z-pass plant-label: a terminator inside a plant body may be followed by
-                // same-body z_label (R labels), which must continue (master V55 isomorphic:
-                // upstream return would exit genBody skipping everything, leaving follower
-                // label blocks all empty -> broken module). With no followers, return (the
-                // block is already terminated). Nothing but a synthesized label may follow,
-                // which is what zTerminatorFollowedByLabel asserts.
+                // z-pass plant-label: a terminator inside a plant body may be followed by a
+                // same-body z_label, which must continue (an upstream-style return would
+                // exit genBody skipping everything, leaving the follower label blocks empty
+                // -> broken module). With no followers, return (the block is already
+                // terminated). Nothing but a synthesized label may follow, which is what
+                // zTerminatorFollowedByLabel asserts.
                 .z_br             => {
                     try self.airZBr(inst);
                     if (zTerminatorFollowedByLabel(air_tags, body, i)) continue;
@@ -6159,11 +6158,11 @@ pub const FuncGen = struct {
         return blk.instructions.items[blk.instructions.items.len - 1].isTerminatorWip(&self.wip);
     }
 
-    /// z-pass plant-label: `z_label(id)` lowering = isomorphic with master `airLabel`
-    /// (pure labeling: br into the label block on fall-through, following instructions
-    /// land in the new block; on terminated blocks only move the cursor). Upstream
-    /// counterpart: `airLabel` (verbatim isomorphic, no idempotence special case -
-    /// master has no such branch).
+    /// z-pass: `z_label(id)` lowering. Pure labeling: on a fall-through block, branch
+    /// into the label block; the following instructions land in the new block. On an
+    /// already-terminated block, only move the cursor (the label marks the target the
+    /// preceding static jump names, so no extra branch is emitted). No idempotence
+    /// special case: a re-emitted label simply becomes the cursor again.
     fn airZLabel(self: *FuncGen, inst: Air.Inst.Index) !void {
         const ty_pl = self.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;
         const extra = self.air.extraData(Air.ZLabel, ty_pl.payload).data;
@@ -6175,7 +6174,7 @@ pub const FuncGen = struct {
         self.wip.cursor = .{ .block = bb };
     }
 
-    /// z-pass P3: `z_br(id)` lowering = static direct jump (`br label[id]`; every
+    /// z-pass: `z_br(id)` lowering = static direct jump (`br label[id]`; every
     /// statically known target takes this, the entry dispatch being the only dynamic jump
     /// and a `switch_br`). Edge bookkeeping same as any branch into a label block.
     fn airZBr(self: *FuncGen, inst: Air.Inst.Index) !void {
@@ -6186,7 +6185,7 @@ pub const FuncGen = struct {
         _ = try self.wip.br(bb);
     }
 
-    /// z-pass P3: `z_condbr(cond, t, f)` lowering = static conditional jump
+    /// z-pass: `z_condbr(cond, t, f)` lowering = static conditional jump
     /// (`brCond(cond, label[t], label[f])`; weights none, hints have nowhere to live).
     fn airZCondBr(self: *FuncGen, inst: Air.Inst.Index) !void {
         const pl_op = self.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;

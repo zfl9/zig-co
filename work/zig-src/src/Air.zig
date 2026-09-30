@@ -1750,8 +1750,8 @@ pub fn typeOfIndex(air: *const Air, inst: Air.Inst.Index, ip: *const InternPool)
         .switch_br,
         .loop_switch_br,
         .switch_dispatch,
-        // z-pass P3: static jump terminators (noreturn; isomorphic with master
-        // br/cond_br).
+        // z-pass: static jump terminators (noreturn; the static counterpart of
+        // upstream br/cond_br).
         .z_br,
         .z_condbr,
         .ret,
@@ -1922,12 +1922,12 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
         .switch_br,
         .loop_switch_br,
         .switch_dispatch,
-        // z-pass P3: static jumps always lower (BB termination side effect; same group as
+        // z-pass: static jumps always lower (BB termination side effect; same group as
         // the other jump terminators).
         .z_br,
         .z_condbr,
-        // z-pass: z_label always lowers (BB boundary side effect; mustLower lists label
-        // isomorphically with master).
+        // z-pass: z_label always lowers (BB boundary side effect; the label introduces the
+        // block a static jump targets).
         .z_label,
         .@"try",
         .try_cold,

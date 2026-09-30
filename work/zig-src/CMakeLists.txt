@@ -39,14 +39,14 @@ project(zig
 
 set(ZIG_VERSION_MAJOR 0)
 set(ZIG_VERSION_MINOR 15)
-# z fork version policy (settled 2026-08-31, docs/conventions.md §6 version policy):
+# z fork version policy:
 #   - patch tracks upstream (upstream version numbers untouched, keeping compatibility:
 #     programs checking patch==2 still pass)
 #   - the fork is marked by +ztask build metadata only (ztask = a zig port of the ~/ztask project idea,
 #     which the z_ prefix naming also comes from): release = 0.15.2+ztask
 #   - past the + is build metadata, excluded from semver precedence (sorts equal to upstream 0.15.2)
 #   - cache isolation: the cache manifest keys on the version string, and the +ztask suffix
-#     keeps it apart from upstream/older builds (V64 lesson)
+#     keeps it apart from upstream/older builds
 # The metadata names whichever artifact the compiler was built from: a commit hash for
 # zig1/zig2, which change only on a full bootstrap, and a fingerprint of src/, lib/std/ and
 # build.zig for stage3, whose cache key then follows the compiler's content rather than the

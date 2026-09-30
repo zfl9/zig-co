@@ -2908,7 +2908,7 @@ fn addEnsureResult(gz: *GenZir, maybe_unused_result: Zir.Inst.Ref, statement: As
             // z-pass primitive marker: the result is neither void nor noreturn, so the ensure check stays.
             .z_task_ty,
             .z_resume_arg_ty,
-            .z_ctx_ty,
+            .z_ctx_init_args_ty,
             .z_yield,
             .z_spawn,
             .z_resume,
@@ -9454,7 +9454,7 @@ fn builtinCall(
             return rvalue(gz, ri, result, node);
         },
         .spawn => {
-            // The user data argument is optional, so the fixed-count check that every builtin with a
+            // The fourth argument is optional, so the fixed-count check that every builtin with a
             // non-null param_count gets cannot apply here: "@spawn" declares none and validates the
             // count itself, first thing in the branch, so a wrong call hears about the count before
             // anything else in it is even looked at.
@@ -9464,22 +9464,22 @@ fn builtinCall(
             const allocator = try expr(gz, scope, .{ .rl = .none }, params[0]);
             const callee = try expr(gz, scope, .{ .rl = .none }, params[1]);
             const args = try expr(gz, scope, .{ .rl = .none }, params[2]);
-            // The fourth argument is the traits type's constructor arguments, and only Sema can
-            // name their type: the traits declaration lives in the compilation root, and when it
+            // The fourth argument carries the `ZTaskContext.init` arguments, and only Sema can
+            // name their type: the context declaration lives in the compilation root, and when it
             // declares `init` the expected type is that function's parameter tuple. The argument
             // is handed a result location through a marker, exactly as the @resume argument gets
             // the ResumeArg type, so a literal forms directly as that tuple and a value of the
             // wrong type is refused by the expression's own coercion. Sema decides what a missing
             // fourth argument means (no arguments for `init`, versus no `init` at all).
-            const ctx: Zir.Inst.Ref = if (params.len == 4) blk: {
-                const ctx_ty = try gz.addUnNode(.z_ctx_ty, .void_value, node);
-                break :blk try expr(gz, scope, .{ .rl = .{ .ty = ctx_ty } }, params[3]);
+            const ctx_init_args: Zir.Inst.Ref = if (params.len == 4) blk: {
+                const ctx_init_args_ty = try gz.addUnNode(.z_ctx_init_args_ty, .void_value, node);
+                break :blk try expr(gz, scope, .{ .rl = .{ .ty = ctx_init_args_ty } }, params[3]);
             } else .none;
             const result = try gz.addPlNode(.z_spawn, node, Zir.Inst.ZSpawn{
                 .allocator = allocator,
                 .callee = callee,
                 .args = args,
-                .ctx = ctx,
+                .ctx_init_args = ctx_init_args,
             });
             return rvalue(gz, ri, result, node);
         },

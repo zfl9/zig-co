@@ -1310,7 +1310,7 @@ fn analyzeBodyInner(
             .@"z_call"                     => try sema.zirZCall(block, inst),
             .z_task_ty                    => try sema.zirZTaskTy(block, inst),
             .z_resume_arg_ty              => try sema.zirZResumeArgTy(block, inst),
-            .z_ctx_ty                     => try sema.zirZCtxTy(block, inst),
+            .z_ctx_init_args_ty           => try sema.zirZCtxInitArgsTy(block, inst),
             .z_yield                      => try sema.zirZYield(block, inst),
             .z_spawn                      => try sema.zirZSpawn(block, inst),
             .z_resume                     => try sema.zirZResumeCancel(block, inst, .z_resume, "@resume"),
@@ -6920,7 +6920,7 @@ const ZTaskInfo = struct {
     resume_ty: Type,
     spawn_ret_ty: Type,
     /// `ZTaskContext.init` as a function value, or `.none` when the type declares none. When
-    /// present, the head's user data field is built by calling it with `&task.ctx` plus
+    /// present, the head's ctx field is built by calling it with `&task.ctx` plus
     /// the spawn site's fourth argument, rather than from the type's default field values.
     init_fn: Air.Inst.Ref,
     /// `init`'s declared parameters after the `*@This()` receiver, in declaration order.
@@ -7365,7 +7365,7 @@ fn zGetTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
     // on every route into a final state, once the final tag is committed, and does not touch
     // the task afterwards. The signature is checked here for the same reason as `init` above --
     // the pass assembles that call without re-reading the declaration. The pass finds the hook
-    // itself, from the head's user data type, so nothing is handed to it.
+    // itself, from the head's ctx type, so nothing is handed to it.
     //
     // This block sits after the task type is published on purpose: resolving the hook's
     // signature evaluates the `*@Task()` parameter, which re-enters through `zirZTaskTy` and
@@ -7439,7 +7439,7 @@ fn zGetTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
     };
 }
 
-/// Field names the pass owns inside the `@Task()` head. User data is deliberately absent: that field
+/// Field names the pass owns inside the `@Task()` head. The ctx field is deliberately absent: it
 /// exists to belong to the user, so it is the one head field a store may target. A store to any of
 /// these either desynchronizes the drive protocol (`entry`, `state`, `canceling`) or corrupts the
 /// allocation math a driver or a freer recomputes (`alloc_align`, `alloc_size` -- the frame offset
@@ -7447,7 +7447,7 @@ fn zGetTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
 /// supply a valid value anyway).
 const z_task_reserved_fields = [_][]const u8{ "entry", "alloc_align", "alloc_size", "state", "canceling" };
 
-/// Reserved head field the index names, or null when the index is user data. The lookup goes through
+/// Reserved head field the index names, or null when the index is the ctx field. The lookup goes through
 /// the field name rather than a hard-coded index, mirroring how the pass proves the head layout by
 /// name (`TaskHead.resolve`), so a reorder in `std.ztask` cannot silently move the guard.
 fn zTaskReservedFieldName(ip: *const InternPool, task_ty: InternPool.Index, field_index: u32) ?[]const u8 {
@@ -7518,7 +7518,7 @@ fn zCheckReservedTaskStore(sema: *Sema, block: *Block, src: LazySrcLoc, ptr: Air
             if (zTaskReservedFieldName(ip, task_ty, field_index)) |name| {
                 return sema.fail(block, src, "cannot assign to @Task().{s}: the head field is reserved (only ctx is user writable)", .{name});
             }
-            return; // user data belongs to the user
+            return; // the ctx field belongs to the user
         }
         cursor = base_ref;
     }
@@ -7624,7 +7624,7 @@ fn zirZResumeArgTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileErro
 /// head field falls back to the context type's own default field values. AstGen points the argument
 /// expression at this marker either way, exactly as the ResumeArg marker does, because neither
 /// the context type nor `init`'s signature is nameable before Sema runs.
-fn zirZCtxTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
+fn zirZCtxInitArgsTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const pt = sema.pt;
     const zcu = pt.zcu;
     const gpa = sema.gpa;
@@ -8076,10 +8076,10 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     // Spawn expression type first (join skeleton + err-arm wrap need it before the
     // inner call; pure scope lookup, independent of later emission).
     const info = try sema.zGetTaskInfo(block, src);
-    // User data, two shapes decided by the context type:
+    // The ctx field, two shapes decided by the context type:
     //
     //  - `init` declared: the fourth argument is that function's parameter tuple (AstGen pointed it
-    //    at the `z_ctx_ty` marker, which names the tuple from `init`'s signature), and the
+    //    at the `z_ctx_init_args_ty` marker, which names the tuple from `init`'s signature), and the
     //    head field is built by the pass calling `init` with `&task.ctx` in front of these
     //    arguments. Sema only unpacks and checks them; the receiver is the pass's to supply.
     //  - no `init`: the spawn site takes three arguments, and the field takes the context type's
@@ -8106,11 +8106,11 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
         const init_func = zcu.intern_pool.unwrapCoercedFunc(init_func_index);
         try sema.addReferenceEntry(block, src, .wrap(.{ .func = init_func }));
         try pt.ensureFuncBodyUpToDate(init_func);
-        if (extra.ctx != .none) {
+        if (extra.ctx_init_args != .none) {
             // The marker typed this argument as `init`'s parameter tuple, so its shape is already
             // fixed: a literal of the wrong arity, or a value of another type, failed there at the
             // expression itself. All that is left is to unpack it in declaration order.
-            const init_args_ref = try sema.resolveInst(extra.ctx);
+            const init_args_ref = try sema.resolveInst(extra.ctx_init_args);
             const init_args_ty = sema.typeOf(init_args_ref);
             std.debug.assert(init_args_ty.isTuple(zcu));
             init_args = try sema.arena.alloc(Air.Inst.Ref, info.init_param_tys.len);
@@ -8118,7 +8118,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
                 arg.* = try sema.tupleFieldValByIndex(block, init_args_ref, @intCast(index), init_args_ty);
             }
         }
-    } else if (extra.ctx != .none) {
+    } else if (extra.ctx_init_args != .none) {
         const ctx_src = block.builtinCallArgSrc(inst_data.src_node, 3);
         return sema.fail(
             block,

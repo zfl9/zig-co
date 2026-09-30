@@ -1,5 +1,5 @@
 // error: @spawn takes a fourth argument only when ZTaskContext declares init
-// The fourth argument is the constructor's argument tuple, not a user data value: a context type
+// The fourth argument is the constructor's argument tuple, not a ctx value: a context type
 // without `init` builds its head from the type's default field values and has nowhere to put a
 // value supplied at the spawn site.
 const std = @import("std");
