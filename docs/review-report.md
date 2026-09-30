@@ -468,6 +468,7 @@
 **R2-27（校验缺口 · 低）**：`Air/types_resolved.zig` 里 `.@"z_call"` 分支是空操作（`const extra = ...; _ = extra;`），
 **不校验**尾随的内层 `.call` ref；`.z_spawn` 校验了 `allocator/call/alloc` 但**不校验 `ctx`/`init_fn`**。该文件的职责就是校验类型/ref 已解析，这两处是口径缺口。
 （属防御深度问题；若尾随 ref 永不失效则无实际错，但既然是校验 pass 就该查。）
+→ **✅ 已处理 2026-09-30**：`.z_call` 补 `checkType(ty)`，并校验被切出块流的内层 `.call`（tag 必为 `.call`、`checkRef` 其 callee 与 args——该 orphan 不在任何 body walk 中）；`.z_spawn` 补 `ctx_value`/`init_fn`（另一形态下为 `.none`，显式跳过，因 `checkRef` 对 `.none` 会 assert）与尾随 `init_args`。全套 518/62/63 绿。
 
 **好消息（保留）**：`Air.zig` 对每个新 tag 都写明了语义与对应的上游指令（`label`/`br`/`cond_br`）；`z_label`/`z_br` 共用一个 payload（`ZBr = ZLabel` 别名，注释说明“一个结构体少一次 port 对齐”）；
 `Legalize`/`Liveness`/`Verify` 对 z_* 统一 `unreachable`（泄漏即响）；`writeSelect` 的标量兼容改动被 `zigTypeTag == .vector` 守护，上游路径零行为差异（port-friendly）。

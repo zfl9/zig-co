@@ -170,13 +170,21 @@ fn checkBody(air: Air, body: []const Air.Inst.Index, zcu: *Zcu) bool {
                 if (!checkRef(bin.rhs, zcu)) return false;
             },
 
-            // z-pass: reference checks for the spawn marker (the allocator and the inner call).
+            // z-pass: reference checks for the spawn marker (the allocator and the inner call),
+            // plus the context value / init function (each `.none` when the other form is used)
+            // and the trailing init arguments.
             .z_spawn => {
-                const extra = air.extraData(Air.ZSpawn, data.ty_pl.payload).data;
+                const extra = air.extraData(Air.ZSpawn, data.ty_pl.payload);
                 if (!checkType(data.ty_pl.ty.toType(), zcu)) return false;
-                if (!checkRef(extra.allocator, zcu)) return false;
-                if (!checkRef(extra.call, zcu)) return false;
-                if (!checkRef(extra.alloc, zcu)) return false;
+                if (!checkRef(extra.data.allocator, zcu)) return false;
+                if (!checkRef(extra.data.call, zcu)) return false;
+                if (!checkRef(extra.data.alloc, zcu)) return false;
+                if (extra.data.ctx_value != .none and !checkRef(extra.data.ctx_value, zcu)) return false;
+                if (extra.data.init_fn != .none and !checkRef(extra.data.init_fn, zcu)) return false;
+                const init_args: []const Air.Inst.Ref = @ptrCast(
+                    air.extra.items[extra.end..][0..extra.data.init_args_len],
+                );
+                for (init_args) |arg| if (!checkRef(arg, zcu)) return false;
             },
 
             // z-pass: z_label is a pure label (void, nothing to check; master checks nothing
@@ -379,12 +387,22 @@ fn checkBody(air: Air, body: []const Air.Inst.Index, zcu: *Zcu) bool {
                 for (args) |arg| if (!checkRef(arg, zcu)) return false;
             },
 
-            // z-pass: the z_call marker payload is Call{args_len} (ty_pl; no operand/args references --
-            // the user-side information is complete at Sema time and only filled back in when the
-            // pass expands).
+            // z-pass: the z_call marker payload is Call{args_len} (ty_pl) plus the inner call's
+            // instruction index. Sema cuts that inner call out of the block flow, so no body walk
+            // reaches it; the pass re-reads callee+args from it, so validate the orphan's shape
+            // and operands here (the same checks the `.call` arm above applies).
             .@"z_call" => {
                 const extra = air.extraData(Air.Call, data.ty_pl.payload);
-                _ = extra;
+                if (!checkType(data.ty_pl.ty.toType(), zcu)) return false;
+                const inner: Air.Inst.Index = @enumFromInt(air.extra.items[extra.end]);
+                if (air.instructions.items(.tag)[@intFromEnum(inner)] != .call) return false;
+                const inner_op = air.instructions.items(.data)[@intFromEnum(inner)].pl_op;
+                const inner_extra = air.extraData(Air.Call, inner_op.payload);
+                const inner_args: []const Air.Inst.Ref = @ptrCast(
+                    air.extra.items[inner_extra.end..][0..inner_extra.data.args_len],
+                );
+                if (!checkRef(inner_op.operand, zcu)) return false;
+                for (inner_args) |arg| if (!checkRef(arg, zcu)) return false;
             },
 
             .dbg_var_ptr,
