@@ -1421,16 +1421,17 @@ pub fn zLowerFnBody(
         try expandDrive(pt, sema, &decline);
         try expandSpawn(pt, func_index, sema, &decline);
         // A marker this function could not expand stays in the AIR; the exit check below reports
-        // the residue (the skip reason above is the cause, and an already-failing input only gets
-        // a log line instead of a second error).
+        // the residue (the skip reason above is the cause, and an already-failing input fails
+        // without a second error).
     }
 
     verifyLoweredAir(sema);
 
     // Residual markers have nowhere else to go: the backend arms exist only to stop a miscompile,
-    // so the pass reports them here, at the function source. A fresh error when the compilation is
-    // clean; a log line when an earlier error already owns the failure (a second error would only
-    // double-report).
+    // so the pass reports them here, at the function source. A clean compilation gets a fresh error;
+    // a compilation that is already failing gets a bare `error.AnalysisFail` with no second
+    // diagnostic, which the caller records as a transitive failure and keeps out of codegen (a
+    // second error would only double-report).
     // A road that claimed the body may orphan the markers it replaced (dead code the backend never
     // visits; assertLowered already proved the reachable bodies clean), so only an unclaimed body
     // can hand a live marker over. Plain functions never orphan (in-place expansion only), and a
@@ -1449,6 +1450,9 @@ pub fn zLowerFnBody(
                 "marker residue: func={} markers={d} decline={s} detail={s} (already failing)",
                 .{ @intFromEnum(func_index), residue, decline_tag, decline_detail },
             );
+            // Fail without a diagnostic: the caller records this body as a transitive failure
+            // (no `failed_analysis` entry) and never queues it for codegen.
+            return error.AnalysisFail;
         } else {
             const kind = firstResidueTag(sema) orelse gateFail("residue without a residual tag");
             const err_msg = switch (decline) {
