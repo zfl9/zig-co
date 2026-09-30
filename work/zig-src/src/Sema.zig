@@ -6840,7 +6840,7 @@ fn zirCall(
     // hidden params inflate arity, masking "must z_call" as an arity error (0-param
     // z_fns hit first).
     if (callee_ty.zigTypeTag(zcu) == .@"fn" and callee_ty.isZFn(zcu)) {
-        return sema.fail(block, callee_src, "function is a z_fn; call it with 'z_call'", .{});
+        return sema.failZFnOrdinaryCall(block, callee_src);
     }
     const total_args = args_len + @intFromBool(callee == .method);
     const func_ty = try sema.checkCallArgumentCount(block, func, callee_src, callee_ty, total_args, callee == .method);
@@ -7233,8 +7233,8 @@ fn zGetTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
         .resume_ty = resume_ty,
     };
 
-    // Instantiate std.ztask.Task generic (instantiation memoized by InternPool, repeat
-    // calls cheap; TODO: Sema-level memo).
+    // Instantiate std.ztask.Task generic (instantiation memoized by InternPool, and the
+    // fast path above returns the zcu.z_task_ty memo, so repeat calls are cheap).
     const std_file = (pt.doImport(file_scope, "std") catch {
         return sema.fail(block, src, "z feature requires the standard library", .{});
     }).file;
@@ -7523,6 +7523,13 @@ fn zGuardRuntime(sema: *Sema, block: *Block, src: LazySrcLoc, name: []const u8) 
     }
 }
 
+/// z-pass shared: one diagnostic for an ordinary call to a z_fn. The ban is enforced in
+/// three layers (zirCall, zirBuiltinCall, analyzeCall catch-all); a single helper keeps the
+/// wording from drifting.
+fn failZFnOrdinaryCall(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError {
+    return sema.fail(block, src, "function is a z_fn; call it with 'z_call'", .{});
+}
+
 /// z-pass: `@yield()` -> z_yield marker (type ResumeArg; the pass expands into
 /// suspend/resume).
 fn zirZYield(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
@@ -7789,6 +7796,10 @@ fn zCallExpand(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
     const call_dbg_node: Zir.Inst.Index = @enumFromInt(@intFromEnum(site.inst) - 1);
     const call_start: usize = block.instructions.items.len;
     const inner_call = try sema.analyzeCall(block, func, site.func_ty, site.callee_src, site.call_src, .auto, false, args_info, call_dbg_node, .@"z_call");
+    // Port-note invariant made loud: analyzeCall only appends to the block list, so it must
+    // not have shrunk below our entry point; the cut below drops only our own appended suffix.
+    // (If upstream ever reuses or backfills here, this fires instead of silently miscutting.)
+    assert(block.instructions.items.len >= call_start);
     // UserRet (FuncType already rewritten to ActorRet). Resolved from the
     // analyzed inner call so generic instances hit their own registration (the
     // template ref would miss for poisoned-UserRet shapes); UserRet feeds the marker below.
@@ -8601,7 +8612,7 @@ fn analyzeCall(
     // must `z_call`). Generic z_fn declared types already carry the bit, instantiation
     // passes through (see InternPool.getFuncInstance).
     if (operation != .@"z_call" and func_ty.isZFn(zcu)) {
-        return sema.fail(block, func_src, "function is a z_fn; call it with 'z_call'", .{});
+        return sema.failZFnOrdinaryCall(block, func_src);
     }
     if (!callConvIsCallable(func_ty_info.cc)) {
         return sema.failWithOwnedErrorMsg(block, msg: {
@@ -25908,7 +25919,7 @@ fn zirBuiltinCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError
     // implementation and hides the real rule. Mirrors the check in zirCall; analyzeCall
     // re-checks per operation as the catch-all.
     if (callee_ty.zigTypeTag(zcu) == .@"fn" and callee_ty.isZFn(zcu)) {
-        return sema.fail(block, func_src, "function is a z_fn; call it with 'z_call'", .{});
+        return sema.failZFnOrdinaryCall(block, func_src);
     }
     const func_ty = try sema.checkCallArgumentCount(block, func, func_src, callee_ty, resolved_args.len, false);
     const ensure_result_used = extra.flags.ensure_result_used;

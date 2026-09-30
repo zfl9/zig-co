@@ -39,8 +39,17 @@ const AnalUnit = InternPool.AnalUnit;
 const BuiltinFn = std.zig.BuiltinFn;
 const LlvmObject = @import("codegen/llvm.zig").Object;
 const dev = @import("dev.zig");
+// Used only by the test anchor below (production z_lower_fns map removed).
 const z_lower = @import("z_lower.zig");
 const Zoir = std.zig.Zoir;
+
+test "z_lower unit tests are reachable from the test graph" {
+    // Anchor: Zcu is the bridge pulling z_lower into test-unit (its production importer,
+    // PerThread, is not in the test graph). Referencing the record type forces semantic
+    // analysis of z_lower, which registers its inline unit tests. If this anchor is
+    // removed, 10 tests silently drop from the suite with no failure.
+    _ = z_lower.ZFnRecord;
+}
 const ZonGen = std.zig.ZonGen;
 
 comptime {
@@ -176,9 +185,6 @@ embed_table: std.ArrayHashMapUnmanaged(
 intern_pool: InternPool = .empty,
 
 analysis_in_progress: std.AutoArrayHashMapUnmanaged(AnalUnit, void) = .empty,
-/// z-pass lowering records (key=func instance). Guarded by `comp.mutex` during
-/// multithreaded analysis.
-z_lower_fns: std.AutoArrayHashMapUnmanaged(InternPool.Index, z_lower.ZFnRecord) = .empty,
 /// z-pass: z_fn frame types (key=func instance; used by spawn expansion and inlined
 /// compositor child frames). Registered on successful lowering; callers skip when missing.
 /// Guarded by comp.mutex.
@@ -2826,7 +2832,6 @@ pub fn deinit(zcu: *Zcu) void {
         for (zcu.failed_codegen.values()) |value| value.destroy(gpa);
         for (zcu.failed_types.values()) |value| value.destroy(gpa);
         zcu.analysis_in_progress.deinit(gpa);
-        zcu.z_lower_fns.deinit(gpa);
         zcu.z_frame_ty_of.deinit(gpa);
         zcu.z_expand_active.deinit(gpa);
         zcu.z_fn_user_ret_types.deinit(gpa);

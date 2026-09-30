@@ -1322,7 +1322,6 @@ pub fn zLowerFnBody(
     fn_src: Zcu.LazySrcLoc,
 ) Zcu.SemaError!void {
     const zcu = pt.zcu;
-    const gpa = zcu.gpa;
     const func = zcu.funcInfo(func_index);
     const is_z_fn = Type.fromInterned(func.ty).isZFn(zcu);
 
@@ -1481,9 +1480,6 @@ pub fn zLowerFnBody(
         }
     }
 
-    zcu.comp.mutex.lock();
-    defer zcu.comp.mutex.unlock();
-    try zcu.z_lower_fns.put(gpa, func_index, record);
 }
 
 /// Count the z markers still in the AIR. A residual marker is one this pass could not expand; the
