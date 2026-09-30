@@ -600,3 +600,16 @@
 - **上游无对应**：上游没有 z_lower，原则是"要么完整分析、要么记为 failed 因而不 codegen"，从不 codegen 畸形 AIR。继续分析/编发"独立"函数（收诊断、支持增量）是上游模式，但"分析成功而 AIR 不完整"是 fork 特有。
 - **处置（2026-09-30 已实施）**：`zLowerFnBody` 在 already-failing 分支改为 `return error.AnalysisFail`（**不挂第二条诊断**）。调用链 `ensureFuncBodyUpToDate` 发现该 unit 不在 `failed_analysis` ⇒ 记为 `transitive_failed_analysis`；`analyzeFuncBody` 在 `analyzeFnBodyInner` 返回错误后不再排 codegen。清编译仍照旧在函数源处报 `z pass could not lower`。实证：回退该行重编后，reject 有 21 例后端 backstop 报错（annotation `uncovered=21`）；修复后 `uncovered=0`。新增门 `work/tools/check-marker-residue.sh` 钉住“后端 backstop 不得出现”。
 - **未决细节**：reject 侧 annotation `uncovered=0` ⇒ 后端 `zMarkerResidue` 未额外报错——该 body 要么只含 pass 的 `z_label`/`z_br`/`z_condbr`（后端能处理）、要么 codegen 被跳过；`isZFn` 未拦住的可能解释是 failed nav 上 `navValue().typeOf()` 不可靠。`Air.hasZTag` 直接读 AIR，规避了此问题。
+
+### 2026-09-30 续：R2-25 / R2-30 落地与 tuple 字段对齐全路径审计（用户令）
+
+**R2-25 ✅ 已处理**：`Air.mustLower` 把 `.z_yield` 从“纯值”组（`false`）移入“副作用必降”组（`true`，与 `z_call/z_spawn/z_resume/z_cancel` 同组），并写明“挂起是副作用；泄漏时走到后端响亮的 residue 回退而非静默丢弃”。`.z_task`/`.z_task_ty` 留 `false`（纯值）。带 z tag 的 body 跳过 Liveness，故只影响 `genBody` 的泄漏回退；合法程序零行为差异。全套 518/62/63 绿。
+
+**R2-30 ✅ 已处理**：`lowerValue` 的 tuple 常量路径与 debug type 改用 `ty.fieldAlignment(i)`，与 `lowerType` 一致（vendor 三处皆 `abiAlignment`；fork 只改了 `lowerType`，本次补齐）。`isByRef` 的 tuple 分支不算偏移，无需改。全套绿。
+
+**tuple 对齐 feature 审计（R2-30 牵出）**：fork 给 tuple 字段加 `aligns`（frame 需表达 local 的 `align(N)`），按数据流全查一遍，结论与处置如下。
+- 表示/去重 ✅：`TupleType.aligns` + `TupleTypeInit.field_aligns`（断言等长）+ `getTupleType` 打包（全 `none` 归一为空，旧字节不变）+ `extraTypeTuple` 回读 + hash/eql 含 aligns（空时 hash 不变）+ `Key.TupleType` 空对齐。非空 `field_aligns` 唯一产出是 `z_lower FrameLayout.tupleType`，其余调用点全走默认空。
+- 布局数学：`fieldAlignmentInner`（max 自然/声明）✅；`abiAlignmentInner`（计入声明，含零尺寸 runtime 字段）✅；`abiSizeInner` 经 `structFieldOffset`——**有缺口，已修**（见下）。
+- **缺口（真 bug，已修）**：`Type.structFieldOffset` 的 tuple 分支把“零尺寸”等同“comptime”一起跳过（先跳过再读对齐），而 `lowerType`/`abiAlignmentInner` 先读声明对齐再判零尺寸。frame tuple 的字段全 `.none`（强制 runtime），故 `var z: [0]u8 align(64)` 的 slot 会让 Zig 侧 size/offset 与 LLVM 结构分叉。实证（探针，`var a: u32` + `var z: [0]u8 align(64)` + `var b: u32` 跨挂起）：修前 frame tuple `struct {u8,u32,[0]u8,u32,usize}` 的 LLVM 结构 128B（含 `[56 x i8]` 垫片），而 `spawn_alloc` 只给 `head64+frame24=88B`（`structFieldOffset` 跳过 f2 的 align 64）；GPA 掩盖，紧凑分配器必越界。修后 `spawn_alloc` 为 `64+128=192B`，IR 与行为一致。修复只把 comptime 与零尺寸 runtime 分开（后者仍计对齐/进位、不计尺寸），用户 tuple 无 runtime 零尺寸字段（Sema 归为 comptime），行为 Δ0。全套绿。
+- 钉子：新增 `tests/frame-align-zero-sized-cross.zig`（零尺寸对齐 slot 夹两有值 local；断言地址对齐/值正确 + `alloc_align==64`/`alloc_size==192`，修前为 88，直接判别）。PASS。
+- 补齐（用户令，低危一致性）：`Tag.encodings.type_tuple` 的 schema 补 `field_aligns: ?[]Alignment` + 条件式 config（照 `type_struct` 写法；逻辑描述，打包细节由 `Alignment.Slice` 负责）。该 schema 无运行时序列化消费（仅 comptime 校验 + x86_64 自举 `dbHelper` + `Payload()` 取 `.payload`），故纯文档/防未来序列化漏字段。重建 OK，frame-align 家族 4/4。`lowerValue` 的零尺寸跳过保持上游原样（frame 从不作为常量值 lowering，不可达）。
