@@ -485,6 +485,7 @@
 另外 “user data” / “traits type”（`ztask_traits` 已改名为 `ZTaskContext`）等旧词仍在注释里。
 建议：把 **ZIR 第四参**统一改为 `ctx_init_args`（或 `init_args`），**AIR 的 ctx 字段值**保留 `ctx`（或改 `ctx_value`），注释里的 “user data”/“traits” 统一换成 `ZTaskContext`/`ctx`。
 此举只改字段名与文案（Δ0 行为），但会触及 ZIR payload 字段名（`ZSpawn.ctx`）与跨层调用点，需同步 `Zir.zig`/`AstGen.zig`/`Sema.zig`/`Air.zig`/`print_zir.zig`。 → **✅ 已处理（`c598665a`）**：按用户裁定，ZIR 第四参改 `ctx_init_args`（tag `z_ctx_init_args_ty`、handler `zirZCtxInitArgsTy`），AIR 侧保留 `ctx`；“user data”/“traits” 旧词一并清除。
+→ **后续 2026-09-30 用户再裁定**：AIR `ZSpawn.ctx` 再改名 `ctx_value`（避免与 Task 头的 `ctx` 字段同名混淆；值为 Sema 物化的默认 ctx 值，有 `init` 时为 `.none`）；ZIR 侧 `ctx_init_args` 不变。仅字段名与文案，行为的 Δ0。
 
 ### Group 5：LLVM 后端（`codegen/llvm.zig` +289/−25；`codegen.zig`；`arch/*`、`codegen/c.zig`、`aarch64/Select.zig` stub）
 

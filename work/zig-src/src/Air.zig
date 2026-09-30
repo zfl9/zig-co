@@ -1321,14 +1321,17 @@ pub const Call = struct {
 /// stage (the ZIR-side marker carries allocator/callee/args as written by the frontend). This
 /// side holds what Sema derived from it: the allocator chain, the inner z_call and its alloc,
 /// plus how the head's ctx field comes into existence. A context type without `init` gets
-/// the field's value materialized here (`ctx`, built from the type's own default field
+/// the field's value materialized here (`ctx_value`, built from the type's own default field
 /// values); one that declares `init` gets `init_fn` and the spawn site's arguments, which the
 /// pass assembles into a call whose receiver is `&task.ctx` (see `Air.ZSpawn.init_fn`).
 pub const ZSpawn = struct {
     allocator: Inst.Ref,
     call: Inst.Ref,
     alloc: Inst.Ref,
-    ctx: Inst.Ref,
+    /// The head's `ctx` field value materialized by Sema when the context type declares no `init`
+    /// (its own default field values; `.void_value` for a `void` context). `.none` when `init_fn`
+    /// is present: the pass builds the field by calling `init_fn` with `&task.ctx` instead.
+    ctx_value: Inst.Ref,
     /// `ZTaskContext.init` as a function value, or `.none` when the context type declares none.
     /// Sema has already checked that it takes `*@This()` and returns void, so the pass may
     /// connect it to a call without re-deriving the signature.

@@ -8208,7 +8208,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
         .allocator = alloc_ref,
         .call = marker,
         .alloc = sa_mem,
-        .ctx = ctx_ref,
+        .ctx_value = ctx_ref,
         .init_fn = info.init_fn,
         .init_args_len = @intCast(init_args.len),
     });

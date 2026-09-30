@@ -2054,7 +2054,7 @@ fn Walker(comptime SemaPtr: type) type {
             => return .{ .ok = true, .found = false },
             // ty_pl + z marker (with Ref extra): z_call trailing's unique inner `.call` ref
             // (args_len counts only; user args belong to inner, no double ownership);
-            // z_spawn = ZSpawn{allocator, call, alloc, ctx}, visit all four slots.
+            // z_spawn = ZSpawn{allocator, call, alloc, ctx_value}, visit all four slots.
             .@"z_call" => {
                 const payload = datas[@intFromEnum(idx)].ty_pl.payload;
                 const extra_ptr = &walker.sema.air_extra.items[payload + 1];
@@ -3508,7 +3508,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     const ip = &zcu.intern_pool;
     // -- decode time (read-only, no appends; reads stay live per use so later synthesis
     // appends cannot dangle them - use_after_growth) --
-    // marker: Eu = !*@Task(); ZSpawn{allocator, zcall, alloc, ctx, init_fn,
+    // marker: Eu = !*@Task(); ZSpawn{allocator, zcall, alloc, ctx_value, init_fn,
     // init_args_len} + init arguments (trailing).
     const view = airViewOf(sema);
     const marker_ty = dataOf(sema, marker).ty_pl.ty.toType();
