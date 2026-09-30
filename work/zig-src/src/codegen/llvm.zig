@@ -2323,7 +2323,10 @@ pub const Object = struct {
                             if (field_val != .none or !Type.fromInterned(field_ty).hasRuntimeBits(zcu)) continue;
 
                             const field_size = Type.fromInterned(field_ty).abiSize(zcu);
-                            const field_align = Type.fromInterned(field_ty).abiAlignment(zcu);
+                            // Match the layout `lowerType` emits for the same tuple: a declared
+                            // field alignment raises the field's own, so the debug member offsets
+                            // must read it through `fieldAlignment` too.
+                            const field_align = ty.fieldAlignment(i, zcu);
                             const field_offset = field_align.forward(offset);
                             offset = field_offset + field_size;
 
@@ -3986,7 +3989,10 @@ pub const Object = struct {
                         if (field_val != .none) continue;
                         if (!Type.fromInterned(field_ty).hasRuntimeBitsIgnoreComptime(zcu)) continue;
 
-                        const field_align = Type.fromInterned(field_ty).abiAlignment(zcu);
+                        // Match `lowerType`: a tuple field may carry a declared alignment above its
+                        // type's, and the constant's padding has to line up with the struct type it
+                        // is parsed against.
+                        const field_align = ty.fieldAlignment(field_index, zcu);
                         big_align = big_align.max(field_align);
                         const prev_offset = offset;
                         offset = field_align.forward(offset);
