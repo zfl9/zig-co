@@ -3405,7 +3405,6 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.S
         .ty = .void_type, .payload = 0,
     } } });
     const then_br_idx = try writer.appendBr(outer_block_idx, .void_value);
-    const else_br_idx = try writer.appendBr(outer_block_idx, .void_value);
     // A cond_br arm is a body, so it has to end in a terminator even when the instructions before
     // it already leave in every path. This one belongs to the outer arm, whose last instruction is
     // the gate block; the gate keeps its own.
@@ -3434,12 +3433,15 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.S
     const gate_block_idx = try writer.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
         .ty = .void_type, .payload = 0,
     } } });
-    const gate_skip_br_idx = try writer.appendBr(outer_block_idx, .void_value);
+    // Both gate arms break to the gate block itself, and the fall-through that follows it
+    // (`outer_else_br_idx`) leaves the outer arm. A non-noreturn block must be a branch target or
+    // liveness sees a block no `br` names.
+    const gate_skip_br_idx = try writer.appendBr(gate_block_idx, .void_value);
     var gate_arm: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer gate_arm.deinit(gpa);
     try gate_arm.append(gpa, store_true_idx);
     try gate_arm.appendSlice(gpa, synthesized.items);
-    try gate_arm.append(gpa, else_br_idx);
+    try gate_arm.append(gpa, try writer.appendBr(gate_block_idx, .void_value));
     const gate_cond_idx = try writer.appendCondBr(is_terminal_idx.toRef(), &.{gate_skip_br_idx}, gate_arm.items);
     {
         const gate_block_pay = try sema.addExtra(Air.Block{ .body_len = 1 });
