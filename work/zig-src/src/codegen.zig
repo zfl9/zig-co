@@ -85,14 +85,19 @@ pub fn legalizeFeatures(pt: Zcu.PerThread, nav_index: InternPool.Nav.Index) ?*co
     }
 }
 
-pub fn wantsLiveness(pt: Zcu.PerThread, nav_index: InternPool.Nav.Index) bool {
+pub fn wantsLiveness(pt: Zcu.PerThread, nav_index: InternPool.Nav.Index, air: Air) bool {
     const zcu = pt.zcu;
     const target = &zcu.navFileScope(nav_index).mod.?.resolved_target.result;
     return switch (target_util.zigBackend(target, zcu.comp.config.use_llvm)) {
         else => true,
-        // z-pass skips liveness for LLVM (aarch64 upstream precedent; the verifier is skipped in
-        // step, see PerThread).
-        .stage2_aarch64, .stage2_llvm => false,
+        // One major missing MIR feature is liveness data. This feature
+        // only impacts performance.
+        .stage2_aarch64 => false,
+        // z-pass: `Air.Liveness` does not model the pass's AIR -- it treats every z tag as
+        // `unreachable` -- so a body that still carries one skips liveness. A lowered z_fn always
+        // does; a plain function only when analysis already failed and left a marker behind.
+        // Every other function gets upstream liveness.
+        .stage2_llvm => !air.hasZTag(),
     };
 }
 

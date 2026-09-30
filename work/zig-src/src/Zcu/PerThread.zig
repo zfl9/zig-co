@@ -4500,7 +4500,7 @@ fn runCodegenInner(pt: Zcu.PerThread, func_index: InternPool.Index, air: *Air) e
         try air.legalize(pt, features);
     }
 
-    var liveness: ?Air.Liveness = if (codegen.wantsLiveness(pt, nav))
+    var liveness: ?Air.Liveness = if (codegen.wantsLiveness(pt, nav, air.*))
         try .analyze(zcu, air.*, ip)
     else
         null;

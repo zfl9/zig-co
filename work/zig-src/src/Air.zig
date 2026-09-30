@@ -1902,6 +1902,17 @@ pub const NullTerminatedString = enum(u32) {
     }
 };
 
+/// z-pass: whether the body still carries a z tag -- a marker the pass did not expand, or the
+/// pass's own `z_label`/`z_br`/`z_condbr`. `Air.Liveness` treats every one as `unreachable`, so
+/// codegen asks this before deciding whether to analyze a body.
+pub fn hasZTag(air: Air) bool {
+    for (air.instructions.items(.tag)) |tag| switch (tag) {
+        .z_yield, .z_task, .z_task_ty, .z_spawn, .z_resume, .z_cancel, .@"z_call", .z_label, .z_br, .z_condbr => return true,
+        else => {},
+    };
+    return false;
+}
+
 /// Returns whether the given instruction must always be lowered, for instance
 /// because it can cause side effects. If an instruction does not need to be
 /// lowered, and Liveness determines its result is unused, backends should

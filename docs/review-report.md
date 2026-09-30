@@ -495,7 +495,13 @@
 **R2-29（重大设计决策 · 需确认）**：`codegen.zig:wantsLiveness` 把 `.stage2_llvm` 加入 `false` 列表——**整个 LLVM 后端的 liveness 被关闭**（上游仅 `.stage2_aarch64` 关闭）。
 这是“deliveness”（emit everything + 依赖 LLVM DCE 兜底）的开关，但作用域是 **所有** LLVM 函数，而非仅 z_fn。
 影响面：与上游行为大范围分歧；一切“未用指令在上游被剪掉、因此从未被 LLVM 后端发射”的路径，现在全都会走到。
-已知被补的就是 `airSaveErrReturnTraceIndex`（见 R2-32）与 `airArg`（user arg 给 undef）。建议要么把开关收窄到 `is_z_fn`（`wantsLiveness` 已能拿到 `nav`），要么论证“所有 LLVM 发射点对 unused 都安全”并把它定为显式决策。 → **🔜 用户裁定 2026-09-30**：收窄到 `is_z_fn`，非 z_fn 走上游逻辑；动手前先考证 z_fn 为何关 liveness。待办。
+已知被补的就是 `airSaveErrReturnTraceIndex`（见 R2-32）与 `airArg`（user arg 给 undef）。建议要么把开关收窄到 `is_z_fn`（`wantsLiveness` 已能拿到 `nav`），要么论证“所有 LLVM 发射点对 unused 都安全”并把它定为显式决策。 → **✅ 已处理 2026-09-30**：最终口径不是 `is_z_fn`，而是 **“body 是否还带 z tag”**——liveness 跑的充要条件就是无 z tag（`Air.Liveness` 对每个 z tag `unreachable`）。`.stage2_llvm` 分支改为 `!air.hasZTag()`。
+
+调研过程（两步实证，比 review 估计更复杂）：
+1. 先按 review 建议用 `!isZFn(nav)`：正向 518 里 **32 例 CRASH**（均含 `@cancel`），崩在 liveness **verifier**（`Air/Liveness/Verify.zig` 的 `.block` 取不到 `br` 目标）。dump AIR 定位：`expandCancelOne` 合成的 endpoint gate block 两个臂都直接 `br` 到 outer block，gate 自身从未被任何 `br` 指向 ⇒ 违反“非 noreturn block 必须是分支目标”。**这是 pass 的真实 bug**，只因 liveness 一直关着而未暴露。已单笔修复（`fix(zpass): make the cancel gate block its own branch target`），仅多一个空跳，Δ0。
+2. gate 修好后再用 `isZFn`：正向 518/518 绿，但 **reject 19/62 CRASH**，这次崩在 `Liveness.analyze` 的 z-tag `unreachable`：分析已失败（“already failing”）的函数仍进 codegen，AIR 里残留未展开的 `z_*` 标记。故 `is_z_fn` 不够——必须看 body 本身。
+
+最终：新增 `Air.hasZTag()`；`wantsLiveness(pt, nav, air)` 的 `.stage2_llvm` 返 `!air.hasZTag()`（lowered z_fn 必带 `z_label`/`z_br` ⇒ 覆盖 `is_z_fn`；plain-fn 展开体经 gate 修复后无 z tag ⇒ 正确拿到上游 liveness；残留标记体 ⇒ 跳过）。正向 518/518、reject 62/62（mismatch 0）、unit 63/63、anchors 74/5/0。
 
 **R2-30（潜在正确性 · 改动不完整）**：tuple 布局的对齐源被改成 `fieldAlignment`（`llvm.zig:3363`，`lowerType` 路径），但 **`lowerValue` 的 tuple 常量路径（`llvm.zig:3989`）与 debug type（`llvm.zig:2326`）仍用 `abiAlignment`**。
 已证实 `Type.fieldAlignmentInner` 对 `tuple_type` 会读 `tuple.aligns`（`declared_aligns`），而 **`z_lower.zig:1119` 正是用非空 `field_aligns` 造 frame tuple**。
