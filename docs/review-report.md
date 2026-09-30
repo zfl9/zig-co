@@ -430,7 +430,7 @@
 与已经成功单点化的 `actorAbiHiddenStart` 形成对比。建议抽一对共享 helper（lookup/register），避免四处漂移。
 
 **R2-18（设计边界 · 记录）**：`zCheckReservedTaskStore` 在注释里**显式声明两条绕过**：经无关指针类型逃逸（`&task.canceling` 再写）与字节级写（`@memset`）。
-因缺少别名/区间分析，前端无法全堵；属“故意记录极限、不假装安全”。建议 spec 也把这层“保留字段可被非法写、但不保证安全”写明（属 spec 决策，待用户定）。 → **⏸ 待用户决策 2026-09-30**：是否在 spec 明示。
+因缺少别名/区间分析，前端无法全堵；属“故意记录极限、不假装安全”。建议 spec 也把这层“保留字段可被非法写、但不保证安全”写明（属 spec 决策，待用户定）。 → **🔄 2026-09-30 实测修正**：原文的 `const flag = &task.canceling; flag.* = true` 例子**是错的**（Sema 仍能追到字段指针指令，照样报错）；真正逃逸的只有两类：①地址经**函数参数**离开跟踪链（callee 存指针参数）；②不经 `storePtr2` 的写（`@memset`）。三探针两逃一拒（逃逸者运行时确实把 `canceling` 写成 true）。已据此修正 `zCheckReservedTaskStore` 的注释；**仍未在 spec 明示**，待用户决策是否补。
 
 **R2-19（复杂度 · 需专项测试）**：`analyzeCall` 为 generic z_fn + Inferred UserRet 造了一个“**shadow 实例**”（同 instantiation、带 inferred set、从不被调/引用，只为拥有该 set），
 并把 UserRet/task 注册到 `func_instance` 与 `shadow_owner` 两组键。逻辑自洽且注释详尽，但分支嵌套深；建议确认 `tests/zfn-inferred-errset-*.zig` 确实钉住了 shadow 路径。
