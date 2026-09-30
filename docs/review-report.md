@@ -366,7 +366,7 @@
 
 **R2-03（疑点 · 结果位置）**：`AstRlAnnotate` 的 `.z_call` 分支透过包装给内层 call 做标注，但**不给自身结果位置**（返 false）。
 若 `z_call f()` 落在期望类型的位置（匿名结构体、切片字面量等），结果位置不传递。需与 `AstGen.zCallExpr` 及 Sema 的 z_call 返回类型推导对齐，
-确认这是既定语义而非疏漏。 → **🔜 用户裁定 2026-09-30**：估计是遗漏，认真调研；应当给 result location。待办。
+确认这是既定语义而非疏漏。 → **✅ 已核：非缺陷（2026-09-30）**：`.z_call` 分支与上游 `.call` 族逐字同构，后者同样 `return false` 并注明 “TODO: once function calls are passed result locations this will change”。result location 目前根本不传进 call（`.ptr` RL 的语义是“表达式把结果写进 ptr”，而 call 只产值、不写 ptr），Fork 0.15.2 上游同此。实证：`leaf-aggregate-result-yield.worker`（`return z_call leaf()`）的 AIR 里 z_fn 实际返回 `ActorRet`（UserRet 由 z lowering 物化到任务结果槽），不存在“z_call 结果落在函数返回槽”的 RL 场景。若将来要实现 call-RLS，应把 `.call` 与 `.z_call` 作为独立特性一起做，不属本项。
 
 **R2-04（疑点 · 泛型分类词法化）**：z_fn 的 leaf/compositor 分类（`has_yield` / `has_call`）是 `fnDeclInner` 尾部的**单次词法扫描**
 （注释明说“不随泛型实例重复”）。需确认 spec 对泛型 z_fn 的期望与此一致——若同一函数体按不同 comptime 参数实例化后会有不同的挂起/调用形态，
@@ -386,7 +386,7 @@
 
 **R2-08（疑点 · drain 缓冲别名）**：`AstGen.zEmitSiteDrain` 用 `makeSubBlock`（共享 caller 缓冲）+ `unstack` 回卷 + 先 splice 后经 caller 的 `gz` 发标记的顺序
 手工管理别名，注释详尽。需在 Group 3/4 交叉核对：Sema 侧如何 side-store 该 clone range、flat emitter 如何把它拼到站点 done 路的 cancel 臂；
-重点确认“无 live plain defer 时不发标记、不建 Sema 表项”与 Sema 的对应约定一致。 → **🔜 用户裁定 2026-09-30**：加固（至少注释），有更好手段也用。待办。
+重点确认“无 live plain defer 时不发标记、不建 Sema 表项”与 Sema 的对应约定一致。 → **✅ 已加固（2026-09-30）**：三层契约核实一致——AstGen 无 live plain defer 时不发标记（`zEmitSiteDrain` 在加 trailing break 前判空）；Sema `zirZDeferDrain` 对空 range 或无关联 site 退化为 skip、不建表项；flat emitter 对“已记录却未 splice”的 drain 直接 `ice`（`z_lower.zig` 发射尾部契约检查）。加固：新增 `assert(extra.len - index == body_len)` 钉住 `countBodyLenAfterFixupsExtraRefs` 与 `appendBodyWithFixupsExtraRefsArrayList` 一致（否则 marker 的 `len` 会错，Sema `bodySlice` 欠读/越读）；doc 注明 splice 必须在 `unstack` 前并写明三层契约。水线 518/62/63。
 
 **R2-09（观察 · 命名）**：`Zir.Inst.Tag.z_task_ty` 文档措辞 “returns the type value `@Task()`” 去掉 markdown 强调符后易读成“返回 `@Task()` 类型值”，
 其实现就是任务结构体类型本身；与 `@Task`(类型标记) / `@task`(任务指针) 的区分一致，非缺陷，仅记录以免误读。 → **✅ 已处理（`c598665a`）**：原文的 `*@Task()*` 是 markdown 强调符，改述为 “the task type marker (evaluates to the task struct type itself; a task handle is `*@Task()`)” 以消除歧义。

@@ -10424,7 +10424,13 @@ fn zCheckInZFn(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
 /// added through the sub-block therefore never enters the caller's list -- the caller's next
 /// append reuses that slot and the marked index drops out of the body the analyzer walks. So the
 /// members are collected in the sub-block, spliced out of it, and the marker is emitted through
-/// the caller's own `gz` only after the sub-block is wound back.
+/// the caller's own `gz` only after the sub-block is wound back. The splice must stay before the
+/// `unstack` (and before any caller append), or the slice it reads is already reused memory.
+///
+/// Counterparts: Sema (`zirZDeferDrain`) degrades an empty range or a marker with no associated
+/// site to a skip and records no table entry, and the flat emitter aborts (`ice`) when a recorded
+/// range was never spliced onto its site's cancel arm. The three layers therefore agree on the
+/// contract "no live plain defer -> no marker -> no entry -> nothing to splice".
 fn zEmitSiteDrain(gz: *GenZir, scope: *Scope) InnerError!void {
     const astgen = gz.astgen;
     const fn_gz = astgen.fn_block orelse return;
@@ -10446,6 +10452,10 @@ fn zEmitSiteDrain(gz: *GenZir, scope: *Scope) InnerError!void {
         index = @intCast(astgen.extra.items.len);
         try astgen.extra.ensureUnusedCapacity(astgen.gpa, body_len);
         astgen.appendBodyWithFixupsExtraRefsArrayList(&astgen.extra, body, &.{});
+        // The marker records a range into `astgen.extra` that Sema indexes back with `bodySlice`.
+        // Pin the two payments together so a `countBodyLen` / `appendBody` drift shows up here
+        // instead of as a wrong-length drain (under-read) or a stolen following entry (over-read).
+        assert(astgen.extra.items.len - @as(usize, index) == @as(usize, body_len));
     }
     _ = try gz.add(.{
         .tag = .z_defer_drain,
