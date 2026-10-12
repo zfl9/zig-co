@@ -629,3 +629,21 @@
 - **死文档 ✅（扫完干净）**：源码 `docs/` 命中仅构建路径（`Compilation:docs/main.js|wasm`）与外部 URL（clang/gcc/git），无死指针；`.md` 引用零。
 - **Test 锚点 saga（教训）**：删 `Zcu` 的 `z_lower` 导入后单测 63→53——`z_lower` 不在 test 构建图中（PerThread 未被 test 遍历），且空挂 import 不触发语义分析（lazy），必须有 USE 才注册 test 块。加 `test "z_lower unit tests are reachable"` 锚点引用 `ZFnRecord`，回 64/64（53+10 恢复+1 新锚）。结论：test 发现要 USE，桥必须显式钉。
 - **验证（指纹 `ae00f60d`，stage3；test 锚点不进生产）**：正向 **519/519**、reject **62/62**（双门 OK）、单测 **64/64**、锚点 **76/5/0**。
+
+## 2026-10-12 — `z_lower.zig` 完整精读（Part 17/18）
+
+> 承接 R2 全清后启动的逐行精读。方法：逐行读 + 不变量交叉验证（AIR 形状 / `extra` 索引 / 标签集 / 偏移数学 / 锁 / 生命周期）+ 测试对照；发现落 `R3-`（与 `R2-` 区分）。
+> 本段覆盖 **Part 17 展开机制（2520–3952）** 与 **Part 18 `LowerWriter`（3953–4249）**；Part 19 flat plan（4250–7788）待续。
+> 总体印象：Part 17 的 decode/synthesis 分离（所有跨 `addExtra` 的切片在读前 re-fetch、索引写、owned 拷贝）执行得很严格，且每处都带“为何”注释；`BodyRef` 越界即 `ice`、`verifyLoweredAir` 全程 fail-loud。发现集中在“剥空的 instrument”与“上限/参数残留”。
+
+**R3-01（死代码 · 低）**：`Survey.run` 末尾 2679–2695 的“In-arm tag forensics / Container forensics”循环——读 `tags`/`body_of`/`bodies` 算出 `owner`/`owner_body_idx`/`cond_body_info`/`body_owner_inst` 后**什么都不做**（无 log、无写入，结尾 `if (...) continue` 两条路等价）。注释自认 “resident, zero behavior”，显然是剥空/未完成的 instrument。建议删除，或补回它本应产出的结构 gate 输入。
+
+**R3-02（一致性 · 低）**：`locateMarkerRec` 的深度上限是 **8**（`z_lower.zig:3228`），而其余所有 walker 一律 **64**（`verifyBody:895`、成员检查:2463、`findUnskippedRec:3188`、`walkBody:2724`），且 2463 处注释明确写着“上限必须与发射器的 64 一致，否则把发射器愿意铺的形状读成成员缺口”。后果：嵌套 9–64 层的 z_spawn/z_resume 会被 `findUnskipped` 选中、却 `locateMarkerBody` 定位失败 ⇒ skip（残标记 → decline）。安全，但属**假性 decline**；应提到 64，或注明 8 的理由。
+
+**R3-03（清理 · 低）**：`expandSpawn(pt, func_index, sema, decline)` 的 `func_index` 从未使用（`_ = func_index;`，:3481），两个调用点（:1398、:1421）仍传它。删参数即可。
+
+**R3-04（死代码 · 低）**：`verifyBody` 的 `seen` 参数与成员唯一性分支（:906–910）**恒不生效**——唯一入口 `verifyLoweredAir` 传 `&.{}`，递归只透传，`seen.len != 0` 永假。文档已说明“成员唯一性故意不查”，则该机制是残留，应删（参数 + 分支 + doc 句）。
+
+**R3-05（观察 · 极低）**：`expandDrive` 每轮首调 `verifyLoweredAir`（:2820），`expandSpawn` 无（:3480 的循环直接从 `findUnskipped` 开始）。差异虽无害（下一轮 `findUnskipped` 走 `BodyRef.get`，越界即 `ice`；末尾 :1427 还有整 AIR `verifyLoweredAir`），但两兄弟对称性不同，注释也未解释。
+
+**Part 18 其余无发现**：所有 `append*` 助手均有调用（无死方法）；`appendZSwitchBr` 的 payload 尺寸有 `assert(items.len == first_word + payload_words)` 兑底，`caseExtraItems` 按字段序展开（不依赖 struct 布局）；`appendZSwitchBr` 的 `hint_bags = (n + 1 + 9) / 10` 与 `Air.SwitchBr` 的 bitset 打包一致。
