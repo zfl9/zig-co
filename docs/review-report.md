@@ -415,9 +415,11 @@
 **R2-14（暴露 pub + 嵌套同步分析 · 交叉确认）**：`analyzeFnBodyInner` 由 private 改为 `pub`，供 spawn 展开 miss 时嵌套同步分析被调方。
 需确认：(a) `z_expand_active` 对递归 z_call 的守卫覆盖所有嵌套入口；(b) 嵌套同步分析不会破坏异步分析队列的前提
 （同一 PerThread 重入 Sema 的状态、`sema.air_*` 的保存/恢复）。
+→ **✅ 已核并收尾 2026-10-12**：(a) 覆盖——z_fn 的嵌套同步分析入口只有两处（`decodeStationSite` 的 z_call 被调方、`expandSpawn` 的 spawn 被调方，均 `ensureFuncBodyUpToDate`），都经 `z_expand_active` put/remove；Sema 另有 `zCallRecordEdge` 做真环诊断，guard 是兜底（命中即 skip）。ctx `init`（`Sema.zig:8110`）与上游 IES（`36576`）非 z 递归，不需守卫。(b) 安全——嵌套 `ensureFuncBodyUpToDate` 新建独立 Sema（自有 arena / `air_*` / `comptime_err_ret_trace`），外层 Sema 从不被重入，故无需 `sema.air_*` 保存/恢复；`decodeStationSite`/`expandSpawn` 且显式在嵌套前把 args 拷成 owned，防返回后切片悬垂（v6 教训）。**收尾**：`analyzeFnBodyInner` 全树无外部调用者，`pub` 系残留，收回私有（`fn`）；`z_expand_active` 注释补“跨线程同 callee 展开也走 skip”语义。`spawn zcall cancel` 98/98、BUILD OK。
 
 **R2-15（观察 · 侧状态）**：`Zcu` 新增 8 个 z-pass 边表/记忆字段（`z_lower_fns`/`z_frame_ty_of`/`z_expand_active`/`z_fn_user_ret_types`/`z_fn_task_types`/`z_drain_ranges`/`z_actor_ret_ty`/`z_task_ty`/`z_call_edges`），
 均带文档注释、`deinit` 闭合（含 `z_call_edges` 逐值释放 ✅）。“双真相拆分”（ActorRet vs UserRet）的落地点，状态量偏多但**都是 Sema 之外唯一存放处**；记录以便将来评估能否收拢。
+→ **✅ 已核（2026-10-12）**：P2 已删只写不读的 `z_lower_fns`，现为 8 个字段。分三类且各有不可替代来源——双真相外置（`z_fn_user_ret_types`/`z_fn_task_types`，UserRet 未全进 `Key.FuncDecl.func_return_override`）、跨层信息（`z_frame_ty_of`/`z_drain_ranges`/`z_call_edges`，InternPool 无对应键）、惰性单例（`z_actor_ret_ty`/`z_task_ty`）；`z_expand_active` 是唯一瞬时项。观察项，无需动作。
 
 ### Group 3 核心：`Sema.zig`（+1580/−10）review
 

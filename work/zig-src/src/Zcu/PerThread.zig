@@ -2784,9 +2784,7 @@ const ScanDeclIter = struct {
     }
 };
 
-/// z-pass: used when spawn expansion misses, to analyze the callee nested-synchronously (the queue
-/// is async and the caller runs first).
-pub fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaError!Air {
+fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaError!Air {
     const tracy = trace(@src());
     defer tracy.end();
 

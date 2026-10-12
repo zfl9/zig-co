@@ -189,8 +189,11 @@ analysis_in_progress: std.AutoArrayHashMapUnmanaged(AnalUnit, void) = .empty,
 /// compositor child frames). Registered on successful lowering; callers skip when missing.
 /// Guarded by comp.mutex.
 z_frame_ty_of: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
-/// z-pass: spawn-expansion nested-analysis re-entry guard (key=func; recursive z_call
-/// means skip). Guarded by comp.mutex.
+/// z-pass: re-entry guard for nested synchronous analysis from the pass (a z_call callee in
+/// `decodeStationSite` and a spawn callee in `expandSpawn`): key=func, present while that
+/// callee is being brought up to date. A recursive z_call, or a second thread expanding the
+/// same callee, hits `contains` and takes the safe skip (decline) instead of re-entering.
+/// Guarded by comp.mutex.
 z_expand_active: std.AutoArrayHashMapUnmanaged(InternPool.Index, void) = .empty,
 /// z-pass: z_fn user return types (key=func_index; key=owner_nav stores template level).
 /// ActorRet is the ABI return; user returns travel the result pointer/state.done - the
