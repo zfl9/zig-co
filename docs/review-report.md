@@ -690,3 +690,38 @@
 - `switch_br`/`loop_switch_br` 在 `planBuild` 里领了 `after_label`（`planAudit` 的 fall-through 检查要求它存在），但发射器让 case body 直接 join 父体的 join，没有任何分支指向 switch 的 join ⇒ 每个 switch 白烧一个 label id。无正确性影响。
 - `Emitter.emitBody` 的 `.loop_switch_br` 臂实际不可达：带任何 `continue` 的 labeled switch 必产 `switch_dispatch`，而 `RefWalker` 对它有意 abstain（:1986 注释）⇒ 提前 decline。tag 集合完整性需要保留该臂。
 - `appendZSwitchBr` 的 payload 尺寸/`hint_bags`/`caseExtraItems`、`naturalPtrType` 的“自然对齐即事实”约定、`resolveIesUnion` 的 post-body memo 读取、`z_fn_task_types`/`z_frame_ty_of` 的三级回退、cancel-drain 接线 `ice`，逐条核对无异常。
+
+## 2026-10-15 — 嵌套深度包线评估（`max_body_nesting`）
+
+> 缘起：R3-02 收尾时问“为什么要有深度上限？源码有限深度，编译器自己设限是否不干净？什么程序会触发？触发会怎样？能不能去掉？”
+> 结论先说：**上限不是防崩的**（上游 AstGen/Sema 在更浅处就先栈溢出，与 z pass 无关），它唯一的实际作用是**把“站点埋在深嵌套里”时的超线性编译时间关在笼子里**；但现值 64（≈29 层嵌套构造）比任何可观测断裂点都紧 20 倍，会拒掉本可正确编译的程序。建议**保留上限、把值提到 ≈256 层、并把 decline 诊断改写清楚**。
+
+### 触发形状与触发后的行为
+
+- 触发：**任一被 z pass 降级的函数体**（z_fn，或含 spawn/resume 站点的普通函数如 `main`）里，某个站点（`@yield`/`z_call`/`@spawn`/`@resume`）位于**多于 `max_body_nesting` 层容器**之内。容器 = `cond_br` 臂、`block`、`loop`、`try` 体、switch 臂；实测一个 `if (c) { ... }` ≈ **2 层**（cond_br + 其块作用域），所以 64 层 ≈ **29 层源码嵌套**。
+- 触发后：**硬错误**，无静默错码、无回退：
+  `tests-probe/deep-zfn-400.zig:6:1: error: z pass could not lower z_yield (nest_depth)`（位置=函数声明，`(nest_depth)` = survey 的 reason 标签）。
+- 关键点：**survey 在超限处截断子树**（`walkBody` 直接 `mark(.nest_depth)` 返回）⇒ 荒谬深度的程序也是**秒级拒绝**（400 层 4s），不会把工作量花下去。
+
+### 实测（构建 `ad512013` = 临时把 `max_body_nesting` 设为 1_000_000）
+
+| 形状（源码嵌套 `if` 层数） | 默认 8MB 栈 | 1GB 栈 | 编译时间 |
+|---|---|---|---|
+| plain 函数（无 z pass 参与）100 / 600 / 800 | 过 / 过 / **崩** | 800、2000 过；5000 崩 | 恒定 3–4s |
+| z_fn + 站点在**顶层**、嵌套深 400 | 过 | — | 6s |
+| z_fn + 站点在**深处** 100 / 200 / 400 / 600 | 过 / 7s / 39s / 119s | 2000 超时（>600s） | 超线性 |
+
+- 两形态阈值**完全一致**（8MB 栈：600 过、800 崩；1GB 栈：2000 过、5000 崩）⇒ z pass 的递归不是约束点，崩溃来自上游；`gdb` 停点 = `compiler_rt.stack_probe.zig`（栈探针），无 z_lower 帧。
+- cap=64 时 `deep-zfn-5000` **仍崩（1s）**：崩在 AstGen/Sema，早于/独立于本上限 ⇒ **上限防不住崩溃**。
+- 超线性只在“**站点埋在深处**”时出现（同深度站点在顶层：400 层 6s；埋在深处：38s）⇒ 嫌疑在“站点 × 块数”的每站点工作（liveness/spill/reloc/dominance 一类），已记为 R3-11。
+
+### 评估与建议
+
+1. **不能裸去掉**：去掉后 30–600 层这段“本可编译”的形状会变成“编译几分钟后崩在更深处”，比现在的秒级明确拒绝更差。
+2. **现值 64 过紧**：实测 ≤120 层嵌套构造只需 ≤5s 且结果正确（100/600 层都能编译并跑对）；64（≈29 层构造）会拒掉机器生成的长 `else if`/分派链一类真实形状。
+3. **建议取值 ≈256 层**（≈115 层源码构造）：4× 余量、最坏准入代价 ≈5s；超过即秒级 decline。
+4. **建议改诊断**：`(nest_depth)` 是内部标签；应改成自解释串（如 `body nesting deeper than {max_body_nesting} levels is not supported`），常量直接进消息。
+5. **文档口径**：常量 doc 应写明“这是服务包线（时间/工作量的承诺），不是崩溃防护——更深的输入由上游先崩”，避免下一位读者以为它在保护什么。
+6. 若将来真要大幅提高包线，先做 R3-11（把“站点 × 深度”的代价压平），再谈取值。
+
+**R3-11（P3 · 性能 · 评估时新发现）**：站点位于深嵌套内部时，z pass 编译时间随嵌套深度超线性增长（同形状：100 层 5s、200 层 7s、400 层 39s、600 层 119s；对照：站点在顶层 400 层 6s、无站点 400 层 3-4s），2000 层 >600s。当前 `max_body_nesting = 64` 恰好让该区间不可达，所以只有把上限调高（或去掉）才会暴露。建议后续用 perf 采样定位（嫌疑：每站点对各块/各段的重复扫描，或 `verifyEmittedBody` 的 dominance 检查按块数平方计费）。
