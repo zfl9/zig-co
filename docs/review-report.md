@@ -778,3 +778,52 @@
 **R3-19（nit · 观察）**：`emitTerminalSequence` 的 `outer_else: [6]`（`:770`）恰好被写满（canceling 臂 3 + hook 2 + join 1），无注释/断言兜住“再多一条就越界”。已补一句边界说明（不动代码结构）。
 
 - **验证（指纹 `b3156eaf`）**：正向 **526/526**（含新钉 `tests/manyarg-64-cross.zig`）、reject 62/62（双门 OK）、单测 64/64、anchors 76/5/0；两条探针：64 参 spawn 与 64 参 station 由 panic 变 **PASS**（另测 63/128 参 PASS）；`@task()` + 深埋 yield 的报错由 `z_task` 变 `z_yield`。
+
+## 2026-10-15 — `z_lower.zig` Pass D 逐行精读（Part 15/16：`Walker`/`visit`/`extra` 与 `ZSnapshot`/自检族）
+
+> 范围：Part 15 `Walker`/`visit`（反射层 + 逐 tag 例外）/`extra`/`visitStationArgs`/`narrow_window_tags`/`dataHoldsRef`/`reportMissedRef`/`scanUnreportedRefs`/`walkUser`/`relinkSiteArgs`；Part 16 `ZSnapshot`/`assertLowered`/`assertChildren`/`assertEmitOrder`，并交叉核对 `verifyEmittedBody` 及其 `emitPlan` 调用点。
+> 方法：逐行 + 三方对账（`Air.zig` 的 tag doc = **契约**、`Sema.zig` 的写入方 = **事实**、上游 `Air/Liveness.zig` 的消费方 = **参照**；注意上游对全部 z 标记是 `unreachable`，所以标记载荷的读者只有本 pass）；可疑点全部做最小探针实证；性能问题用 `--debug-log z_lower` 的**日志时间轴夹逼相位**。
+> 总体印象：Part 15「反射层管通用、逐 tag 例外管特殊、未知即 abstain」三段式、`extra()` 的“窗口内才读”纪律，Part 16 的自检族（结构 / 发射序 / 支配 / 残标）读下来自洽，**未发现错降**；新问题集中在 **skip 路径留下的 `.none` 槽**、**同一 word 的三方契约不一致**，以及一条**宽度代价**实测（补上 R3-11 未测的那条轴）。
+> 本轮为**只读**（未改任何源码）：基线 HEAD `1456ee5e`、指纹 `b3156eaf`、水线 526/526、62/62、64/64、76/5/0。证据全在 `work/tmp/passd/`。
+
+**R3-20（P1/P2 · 真缺陷 · 编译器 abort）：spawn 被 skip 后，`z_spawn` 的 `.none` 上下文槽走进 `Ref.toIndex` 的断言**
+
+- **契约**：`Air.ZSpawn.ctx_value` 的 doc 明写「`.none` when `init_fn` is present」（`Air.zig:1331-1334`）；反向 `init_fn` 在上下文不声明 `init` 时为 `.none`（`:1335-1338`）。而 `Ref.toIndex()` 的第一行是 `assert(ref != .none)`（`Air.zig:1173-1176`）。
+- **机理**：`visit` 的 `.z_spawn` 臂（`z_lower.zig:2105-2120`）注释自述 “visit all four slots”，第 4 槽正是 `ctx_value`，经 `slot()`（`:1798`）→ `value_ref.toIndex()` ⇒ walker 只要看到**带着 `init` 的存活 spawn 标记**就 abort。该臂只读前四个 word，`init_fn`（`.`none` 的常见侧：上下文无 `init`）从不被它读到 —— 这正是这条路今天才被发现的原因。
+- **可达性**：正常路径下 spawn 标记在 walker 之前就被展开掉，所以该臂只在标记**存活**时可达，即 `expandSpawnOne` 的每一条 `spawnSkip` 路（`:3600-3878`，约 30 个原因；例如子帧越过 32 位分配尺寸检查 `frame_start + frame_size > maxInt(u32)`，`:3704`）。skip 本身是**设计内**行为（`z_lower` 自己的解码大量用 `toIndexAllowNone` + `spawnSkip`，如 `:3623`/`:3717`/`:3720`），所以“存活的标记必须能被 walker 安全读”是必须成立的。
+- **实证（一对探针，唯一差别是有无 `init`）**：
+  - `work/tmp/passd/probe-none-ctx.zig`（`ZTaskContext.init` 存在 + 子帧 `[4_294_967_270]u8`）：**rc=134 Aborted**；栈 `assert(debug.zig:559) ← Air.zig:1174 toIndex ← z_lower:1799 slot ← :2116 visit(fourth_ptr) ← :5715 walkUser ← :4655 countReads ← :7155 emitPlan ← :6924 lowerBody ← :1422 zLowerFnBody ← :3665 expandSpawnOne ← :3569 expandSpawn ← :1444 zLowerFnBody`（panic 发生在含 skip spawn 的那个函数自己的 `emitPlan` 里，遍历的正是它体里存活的 `z_spawn`）。
+  - `work/tmp/passd/probe-none-ctl.zig`（同帧，无 `init`）：**rc=1**，`error: z pass could not lower z_call: spawn_shape` —— 干净拒绝。
+  - 即：**同一形状，有 `init` 时崩、无 `init` 时按设计拒绝**，差异只在那一槽是否 `.none`。
+- **面宽**：全文断言式 `.toIndex()` 只此一处（`:312`/`:329` 用 `orelse continue`、`:4673` 用 `orelse return`、`:6834`/`:6835` 是 option 且只记日志）；`toInterned*` 在 `z_lower.zig` 里 **0 次**出现 ⇒ 不存在“把 index 当 interned 解”的次生面。
+- **建议处置（未实施）**：`slot` 改读 `toIndexAllowNone()` —— 对所有非 `.none` ref 语义完全一致（find/verify/replace 三态都不变），`.none` 落到“无操作数”。修后这里也**不改变过/拒**：`countReads` 会正常返回（内层 `.call` 的实参仍由 `visitStationArgs` 覆盖），随后同样落到 `spawn_shape` 的残标拒绝，报文与对照探针一致。顺带在 `.z_spawn` 臂补一句「`ctx_value` 在 `init_fn` 存在时按契约为 `.none`」，让注释与 doc 对齐。
+
+**R3-22（P3 · 一致性/文档 · 危险的死臂）：`z_call` 尾字的“三方契约”不一致**
+
+- **契约**：`Air.zig` 对 `.@"z_call"` 的 doc 说「+ trailing unique inner `.call` **ref**」（`:918-923`；`ZSpawn` 侧同措辞 `:1314`）。
+- **事实**：Sema 写的是**裸 `Air.Inst.Index`**：`sema.air_extra.appendAssumeCapacity(@as(u32, @intFromEnum(inner_idx)))`（`Sema.zig:7841`；spawn 前缀的那个 z_call 同法 `:8182`）。
+- **两读**：`visitStationArgs`（`z_lower.zig:1934-1945`，真通路）按 **Index** 解（`@enumFromInt(...)`），再走内层 `.call` 的实参表；`visit` 的 `.@"z_call"` 臂（`:2100-2104`）按 **Ref** 解并送进 `slot()`。
+- **为何今天无害**：本版指令 ref 是 **bit31 = 1**（`Air.zig:1173-1186`），裸 index 的 bit31 = 0 ⇒ 该臂把它解成“interned ref”，`toIndexAllowNone` 返回 null ⇒ 既不 `find` 也不 `replace`（`replace` 比 `operand_idx != replacement.old` 恒不成立）。所以这臂是**死读**，代价只有一次解码。
+- **陷阱**：换一种读法就会变脸 —— 若按 Index 解并要求“内层 call 已是 body 成员”，`find`/`verify` 会永远找不到（内层 `.call` 被 Sema 从块流里剪掉、不属于任何 body，`seen`/`defined` 里都没有）⇒ `verify` 族会**拒绝所有含 z_call 的程序**。正确写法是让该臂显式 abstain（理由 `visitStationArgs` 的 doc 已写明：标记只是“站进”内层 call，不复制 ref），内层实参仍由 `visitStationArgs` 覆盖。
+- **同族死码核对**：AIR 侧 `.z_task_ty` **从不产生**（`Sema.zirZTaskTy:7658-7663` 返回 `Air.internedToRef(task_types.task_ty.toIntern())`；`src/` 其余命中只有 Air.zig 自己的 tag 集与 `print_zir` 的 ZIR 分派）⇒ `visit`/`assertEmitOrder`/`non_register_tags`/`zpass_tags`/发射器 decline 组里的 `.z_task_ty` 全是防御项。`.z_task` **会**产生（`Sema.zig:7599`）且在 walker 之前被就地改写成 task 实参的 `.bitcast`（`z_lower.zig:7029-7035`）⇒ 无残标。
+
+**R3-21（P2 · 性能 · 实测，接住 R3-11）：z_fn 的代价还有一条“宽度”轴，256 包线不覆盖它**
+
+| 形态（源探针） | 100 臂 | 200 臂 | 400 臂 | 700 臂 | 同形 plain 对照 |
+|---|---|---|---|---|---|
+| `work/tmp/passd/probe-zbulk-*`（每臂独立条件） | 6.51s | 22.46s | 133.96s | — | `probe-pbulk-400` **3.29s** |
+| `work/tmp/passd/probe-cap-*`（700 臂共用同一条件：寄存器定义 ~4 个，survey bodies=1201、air_len=2824） | — | — | 72.18s | 354.48s | `probe-cap-400-plain` **3.49s** / `probe-cap-700-plain` **3.42s** |
+
+- 对照恒定（≈3.4s，且不随臂数变）⇒ 增长全部来自 z pass；两条形态的指数都在 **2～3 之间**（zbulk：6.51→22.46→133.96；cap：72.18→354.48）。
+- **相位夹逼**（`work/tmp/passd/timeline400.txt`，`--debug-log z_lower` 加时间戳）：2 秒内到达 1084 行日志，然后**整整 67 秒一行日志都没有**，之后是 alloc-promotion 的日志。空档前的最后两行是 `plan func=… air_len=2824` 与 `survey: func=… bodies=1201 yields=1 …`，空档后的第一行是 `alloc no segment: side=user tag=store member=0`。所以热点窗口**恰为** `order_walk` 构建 + `lowerTries` + `spillAnalyze` —— 与 R3-11 的 eu-stack 定位（`emitPlan → spillAnalyze → useIsLoopCarried → stationRunsAfterUse → commonLoopBody → parentBody`）吻合。
+- **对 R3-11 前提的修正**：R3-11 只测了**深度**轴，并由“256 层内 120 层构造埋站 5.7s vs 顶层 4.9s”推出“当前收益 <1s”。**宽度轴当时没测**，而 `max_body_nesting` 只管嵌套深度 ⇒ 400 臂的体在**包线之内**就要付 70s（700 臂 354s）。因此 R3-11 ①（把 `commonLoopBody` 的每对祖先爬链换成**每体预计算的 loop-祖先链**）不只是“抬包线之前的前置”，它同时是这条宽度代价的修法；②（把 `body_of`/`pos_of` 的每用户查找按体缓存/提出循环）是第二档。
+- **未实施**（按指示先收集）。
+
+**观察（记录，不改代码）**
+
+1. `assertLowered` 的 `max_bodies = 1024`（`:2383`）：BFS 走的是**发射后**的体，而 `assertChildren`（`:2431`）只认 `block`/`loop`/`dbg_inline_block`/`cond_br`/`try`/`try_cold`/`try_ptr`/`try_ptr_cold`；发射体把源 `cond_br` 臂铺成 `z_condbr` + `z_label`（不认），宽 `switch_br` 被换成合成的 `switch_dispatch`（`:2514` 的 abstain 行）⇒ 400 臂（survey bodies=1201）与 1100-case 两条探针都照常编译。**未实证为误拒**；理论上的可达触发是“发射体里留下 >1024 个可遍历容器”（例如连续 `try` 记录），未做。
+2. skip 路径的诊断点名的是**留在体里的标记**（`z_call`）而机制在 decline reason（`spawn_shape`）；reason 字符串是源码条件原文（如 `if (frame_start + frame_size > std.math.maxInt(u32))`）。对维护者可读，对用户只有 `+ reason`，可考虑照 256 那条先例给用户可见的专属报文。
+3. `.none` 合法槽在 walker 可达面里只有两处：`ZSpawn.ctx_value`（有 `init` 时）与 `ZSpawn.init_fn`（无 `init` 时），后者不被 `.z_spawn` 臂读取。文档写明“操作数恒 `Ref.none`”的 tag（`wasm_memory_size`/`work_item_id`/`work_group_size`/`work_group_id`，`Air.zig:837-914`）在 `z_lower.zig` 里 **0 次**出现 ⇒ 在降级体里会落到 walker 的 else 臂 abstain ⇒ decline（不是 panic）；`wasm_memory_grow` 出现在 `:2038` 的成员操作数组（其操作数是真 ref）。所以 panic 面**恰为 1 个槽宽**。
+4. 读下来判为自洽、无需动作（覆盖记录）：`memberOperands` 的反射分派（Index 字段 = 容器名、整数 = 载荷、类型 ref 解 null）、`extra()` 的“窗口内才读” + `writableExtra`、`narrow_window_tags`（`:5289`）的成员精度窗口（`work/tools/check-air-data-lockstep.py` 钉住）、`dataHoldsRef`/`reportMissedRef`/`scanUnreportedRefs` 的“确认/abstain/受限”三态、`walkUser = visit + visitStationArgs`、`relinkSiteArgs` 的 `use_after_growth` 拷贝纪律、`ZSnapshot` 的 arena 标记 + 安装/回滚、`assertLowered` 的越界/重复定义/发射序/支配四段、`verifyEmittedBody` 的 label 分区 + 支配遍、`zLowerFnBody` 三路由与残标报告。
+
+- **状态**：Pass D 未改任何源码；指纹与水线维持 `b3156eaf` / 526·62·64·76-5-0。R3-20 与 R3-22 的处置、R3-21 与 R3-11 ① 的动作，待定向后实施。
