@@ -727,6 +727,11 @@
 
 **R3-11（P3 · 性能 · 评估时新发现）**：站点位于深嵌套内部时，z pass 编译时间随嵌套深度超线性增长（同形状：100 层 5s、200 层 7s、400 层 39s、600 层 119s；对照：站点在顶层 400 层 6s、无站点 400 层 3-4s），2000 层 >600s。当前 `max_body_nesting = 64` 恰好让该区间不可达，所以只有把上限调高（或去掉）才会暴露。建议后续用 perf 采样定位（嫌疑：每站点对各块/各段的重复扫描，或 `verifyEmittedBody` 的 dominance 检查按块数平方计费）。
 
+- **定位（2026-10-15，eu-stack 采样，未实施修法）**：临时把包线设为 1e6（构建 `e2a6224f…`，已回退）重现 400 层 `if`的 z_fn：站点埋深 **39.3s** vs 站点在顶层 **11.4s**（差 ≈28s）。用 `eu-stack -p <zig-pid> -d -n 30`（每 ≈0.85s 一次，无 `perf`/`callgrind` 可用）采到 46 样本（埋深）+ 9 样本（对照）：埋深样本 **87% 含 `z_lower` 帧，其最内 `z_lower` 帧 36/46 是 `parentBody`**，调用链 `emitPlan → spillAnalyze → useIsLoopCarried → stationRunsAfterUse → commonLoopBody → parentBody`，自耗时几乎全在 `body_of` 哈希查找（+wyhash）；对照组只 3/9 进 `z_lower` 且无一走 `commonLoopBody`。
+- **机制**：`spillAnalyze` 是 `for order_walk.order.items |def| { for (0..inst_count) |user_idx| { … useIsLoopCarried … } }` 的 **N² 双重循环**，而 `useIsLoopCarried → stationRunsAfterUse → commonLoopBody(a,b)` 每次调用都从 `a` 沿 `parentBody`（每层一次 `body_of.get`）爬完整条祖先链（O(depth)）；只有一个站点时 `seg_of` 使几乎每对都进该分支。量级对上：约 1M 对 × 平均 ~200 层 ≈ 2×10^8 次 `body_of.get` ≈ 28s ✓。这也解释了对照组为什么还要 ~7s：N² 双重循环本身在，只是每对便宜；depth 把每对变贵。
+- **修法建议（未实施）**：① `commonLoopBody` 的祖先爬链换成**每体预计算的 loop-祖先链**（无循环时为空链 ⇒ O(1) 早退，彻底去掉每对的 depth 因子）；② `station_body`/`station_pos` 等与 use 无关的量提出 `for stations` 乃至双重循环；③ `body_of`/`pos_of` 的每用户查找在双重循环里重复，可按体缓存。①收益最大且最小。
+- **与包线的关系**：256 层内（≈128 层构造）实测 120 层构造埋站 **5.7s** vs 顶层站 4.9s（差 0.8s），超线性区已被包线挡在**不可达处**；因此①应在“将来抬包线”之前做，而非现在（当前收益 <1s）。
+
 
 ### 决定与落地（2026-10-15，`b51c7bee`）
 
