@@ -3,13 +3,11 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-
-// Booked 2026-10-15 (R3-06). Same shape as zcall-shared-arg-two-sites-seq, but the two stations
-// sit in different cond_br arms: the else-arm setup stores the load placed in the then arm, and
-// verifyEmittedBody sees the missing dominance (decline step=emit-verify-dominance) instead of
-// letting LLVM abort. A legitimate shape, so the rejection is a false decline; it shares the
-// relinkSiteArgs root cause with the crash case beside it.
-// Expected after the fix: compiles and runs, done == 2.
+// The same shared cross-suspend argument with one station per cond_br arm: the else-arm setup
+// must read the load placed in its own arm, not the load the then arm placed. Pin the emitted
+// dominance as well as the value: the else arm resumes through the entry dispatch without the
+// then arm's load, so a shared plan copy has to be caught by the verifier instead of reaching
+// the backend. Expect 2.
 z_fn child(v: u32) u32 {
     _ = @yield();
     return v;
