@@ -852,7 +852,7 @@
 | `for (…) … else { … }`（`probe-battery-forelse.zig`） | rc=0 ✓ |
 | `@setRuntimeSafety(false)` + 溢出（`probe-battery-nosafety.zig`） | rc=0 ✓ |
 
-**两条覆盖事实**
+**四条覆盖事实**
 
 - **decline 即拒绝**：526 例全量审计跑（`work/log/passd-audit-all/…`）的日志里 `decline` 计数 **0** ⇒ 任何一次 decline 都以拒绝收尾；反过来，pass 日志里的 `decline step=…` 就是“某合法体被拒”的信号 —— R3-23 正是这么发现的。
 - **`try_ptr` 通路是接线完整但未受测**：它由 AstGen 的“`try` 结果被按引用请求”（`ri.rl == .ref/.ref_coerced_ty`，`AstGen.zig:6135`）产生，pass 侧九处一致接线（`:577` / `:1581` / `:1878` extra 臂 / `:2046` visit 臂 / `:2475` assertChildren / `:2802` survey / `:4397` container_tags / `:4621` plan / `:4704`+`:4713` lowerTries / `:6261` 发射体）。四个候选源形状（`try p.*`、字段、数组元素、值，`probe-tryptr-shapes.zig`）只生成普通 `try`；`&(try p.*)` 被 Sema 按类型拒（`probe-tryptr2.zig`）⇒ 臂接线完整，但正例套件与探针都没把它逼出来，记为“未受测”。
