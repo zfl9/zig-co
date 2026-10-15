@@ -640,6 +640,9 @@
 - **✅ 已处理 2026-10-15（`a08fd1c3`）**：删除死循环（连带两条注释）。`body_of` 仍被 `bodyOwnerOf`/`assertEmitOrder`/loop-carried 三处使用，未受影响。
 
 **R3-02（一致性 · 低）**：`locateMarkerRec` 的深度上限是 **8**（`z_lower.zig:3228`），而其余所有 walker 一律 **64**（`verifyBody:895`、成员检查:2463、`findUnskippedRec:3188`、`walkBody:2724`），且 2463 处注释明确写着“上限必须与发射器的 64 一致，否则把发射器愿意铺的形状读成成员缺口”。后果：嵌套 9–64 层的 z_spawn/z_resume 会被 `findUnskipped` 选中、却 `locateMarkerBody` 定位失败 ⇒ skip（残标记 → decline）。安全，但属**假性 decline**；应提到 64，或注明 8 的理由。
+- **✅ 已处理 2026-10-15（`09bee04b`）**：取值 **64**，并把五个上限收敛为一个具名常量 `max_body_nesting`（`:88`，注释写明 survey 的 `.nest_depth` 是执行点、偏小即把发射器愿意铺的形状读成缺口、超限仍是响亮 decline）。`locateMarkerRec` 补上理由注释（reach 必须与移交 target 的搜索一致）。
+- **证据（老二进制先证门、新二进制再证修）**：12 层嵌套的 spawn 站点探针（`tests-probe/deep-nest-spawn-12.zig` → 毕业后改名 `tests/spawn-deep-nesting-12.zig`）：旧二进制 **REJECT**，日志直指机制：`spawn skip: const alloc_loc = locateMarkerBody(sema, alloc_idx)` → `decline step=body-walk-tag tag=z_spawn`；新二进制 **PASS**（`pass=1`）。
+- **包线实测（同形状二分）**：28 层 `if` 过、30 层起拒，报 `z pass could not lower z_call (nest_depth)`——即“每个容器 ≈ 2 层”的计数汇率下 64 ≈ 30 层构造，且超限是**可归属的响亮 decline**（不崩、不错码）。仓库测试最深约 4 层。故 64 保持；**128 无必要**（除非将来真出现 >≈30 层构造的真实程序：那只该连同边界测试一起有意拍板，而不是盲提；`OrderWalk`/`Survey.walkBody` 是包线本体，单提 locate 只会重现旧不一致）。
 
 **R3-03（清理 · 低）**：`expandSpawn(pt, func_index, sema, decline)` 的 `func_index` 从未使用（`_ = func_index;`，:3481），两个调用点（:1398、:1421）仍传它。删参数即可。
 - **✅ 已处理 2026-10-15（`a08fd1c3`）**：参数已删，两个调用点同步。
