@@ -261,6 +261,12 @@ const PrologueSlots = struct {
 ///
 /// A union tag write counts like a store: the head's state field is seeded as a tag (`set_union_tag`),
 /// not as a value.
+///
+/// Each required slot is looked up on its own instead of marking a bit per field index: a frame's
+/// parameter slots are the user's arity, so the index space has no upper bound a mask could be
+/// sized against (past 63 slots the shift itself would be undefined once the compiler is built
+/// without safety). The required set is tiny (the head's fields, or the pc plus the parameters), so
+/// the repeated scans cost nothing next to the AIR they read.
 fn assertPrologueSeeded(
     sema: *const Sema,
     insts: []const Air.Inst.Index,
@@ -269,10 +275,35 @@ fn assertPrologueSeeded(
     prologue_site: []const u8,
     what: []const u8,
 ) void {
+    for (slots.fields) |field| {
+        if (!prologueSeedsField(sema, insts, base, field)) {
+            ice("z pass {s} prologue did not seed {s} field {d}", .{ prologue_site, what, field });
+        }
+    }
+    if (slots.param_count) |param_count| {
+        if (!prologueSeedsField(sema, insts, base, z_frame_field_pc)) {
+            ice("z pass {s} prologue did not seed the {s} program counter", .{ prologue_site, what });
+        }
+        for (0..param_count) |cursor| {
+            const slot = z_frame_field_param_base + cursor;
+            if (!prologueSeedsField(sema, insts, base, slot)) {
+                ice("z pass {s} prologue did not seed {s} parameter slot {d}", .{ prologue_site, what, slot });
+            }
+        }
+    }
+}
+
+/// Whether the prologue wrote field `field` of `base`: a `store`/`store_safe`, or the
+/// `set_union_tag` that seeds the state field.
+fn prologueSeedsField(
+    sema: *const Sema,
+    insts: []const Air.Inst.Index,
+    base: Air.Inst.Ref,
+    field: usize,
+) bool {
     const air = airViewOf(sema);
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
-    var seeded: u64 = 0;
     for (insts) |inst| {
         const target: Air.Inst.Ref = switch (tags[@intFromEnum(inst)]) {
             .store, .store_safe, .set_union_tag => datas[@intFromEnum(inst)].bin_op.lhs,
@@ -296,24 +327,9 @@ fn assertPrologueSeeded(
             else => continue,
         };
         if (base_ref.toIndex() != base.toIndex()) continue;
-        seeded |= @as(u64, 1) << @intCast(field_index);
+        if (@as(usize, field_index) == field) return true;
     }
-    for (slots.fields) |field| {
-        if (seeded & (@as(u64, 1) << @intCast(field)) == 0) {
-            ice("z pass {s} prologue did not seed {s} field {d}", .{ prologue_site, what, field });
-        }
-    }
-    if (slots.param_count) |param_count| {
-        if ((seeded & 1) == 0) {
-            ice("z pass {s} prologue did not seed the {s} program counter", .{ prologue_site, what });
-        }
-        for (0..param_count) |cursor| {
-            const slot = z_frame_field_param_base + cursor;
-            if (seeded & (@as(u64, 1) << @intCast(slot)) == 0) {
-                ice("z pass {s} prologue did not seed {s} parameter slot {d}", .{ prologue_site, what, slot });
-            }
-        }
-    }
+    return false;
 }
 
 /// Read-only AIR view over the live Sema tables.
