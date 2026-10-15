@@ -878,18 +878,16 @@ fn actorRetTyOf(zcu: *Zcu) ?Type {
 /// to the rewrite that caused it. Runs in every build mode: the tripwire must not depend on
 /// the compiler's own optimize mode.
 ///
-/// Member uniqueness is deliberately not checked here (see verifyLoweredAir): the rewrite
-/// re-lists one value under several roads (segment replay), so a repeated member is a normal
-/// shape once the pass has run.
+/// Member uniqueness is deliberately not checked here: the rewrite re-lists one value under
+/// several roads (segment replay), so a repeated member is a normal shape once the pass has run.
 fn verifyLoweredAir(sema: *const Sema) void {
-    verifyBody(sema, airViewOf(sema).getMainBody(), 0, &.{});
+    verifyBody(sema, airViewOf(sema).getMainBody(), 0);
 }
 
 fn verifyBody(
     sema: *const Sema,
     body: []const Air.Inst.Index,
     depth: usize,
-    seen: []u64,
 ) void {
     // Deeper than any written body; the walkers report runaway nesting on their own.
     if (depth > 64) return;
@@ -903,34 +901,28 @@ fn verifyBody(
         // A body member names an instruction that exists (ice, not assert: the panic message
         // is the diagnosis, and the pass would otherwise read it out of bounds deeper in).
         if (idx >= inst_count) ice("body member %{d} out of range (air len {d})", .{ idx, inst_count });
-        if (seen.len != 0) {
-            const bit = @as(u64, 1) << @intCast(idx & 63);
-            if (seen[idx >> 6] & bit != 0) ice("body member %{d} repeated", .{idx});
-            seen[idx >> 6] |= bit;
-        }
         switch (tags[idx]) {
             .block, .loop => {
                 const extra = view.extraData(Air.Block, datas[idx].ty_pl.payload);
                 if (extra.end + extra.data.body_len > extra_len) gateFail("block body window out of range");
-                verifyBody(sema, bodyOf(sema.air_extra.items, extra.end, extra.data.body_len), depth + 1, seen);
+                verifyBody(sema, bodyOf(sema.air_extra.items, extra.end, extra.data.body_len), depth + 1);
             },
             .cond_br => {
                 const extra = view.extraData(Air.CondBr, datas[idx].pl_op.payload);
                 const then_len: usize = extra.data.then_body_len;
                 const else_len: usize = extra.data.else_body_len;
                 if (extra.end + then_len + else_len > extra_len) gateFail("cond_br body window out of range");
-                verifyBody(sema, bodyOf(sema.air_extra.items, extra.end, @intCast(then_len)), depth + 1, seen);
+                verifyBody(sema, bodyOf(sema.air_extra.items, extra.end, @intCast(then_len)), depth + 1);
                 verifyBody(
                     sema,
                     bodyOf(sema.air_extra.items, extra.end + then_len, @intCast(else_len)),
                     depth + 1,
-                    seen,
                 );
             },
             .@"try" => {
                 const extra = view.extraData(Air.Try, datas[idx].pl_op.payload);
                 if (extra.end + extra.data.body_len > extra_len) gateFail("try body window out of range");
-                verifyBody(sema, bodyOf(sema.air_extra.items, extra.end, extra.data.body_len), depth + 1, seen);
+                verifyBody(sema, bodyOf(sema.air_extra.items, extra.end, extra.data.body_len), depth + 1);
             },
             else => {},
         }
@@ -1395,7 +1387,7 @@ pub fn zLowerFnBody(
         var actor_snapshot = try ZSnapshot.capture(sema);
         defer actor_snapshot.release(sema);
         try expandDrive(pt, sema, &decline);
-        try expandSpawn(pt, func_index, sema, &decline);
+        try expandSpawn(pt, sema, &decline);
         const ok_actor = try lowerBody(pt, func_index, sema, &decline);
         if (ok_actor and try assertLowered(sema)) {
             record.lowered_actor = true;
@@ -1418,7 +1410,7 @@ pub fn zLowerFnBody(
     // gone, failure -> skipped), monotonically decreasing so it converges with no cap.
     if (!is_z_fn and (record.z_spawn_count > 0 or record.z_resume_count > 0 or record.z_cancel_count > 0)) {
         try expandDrive(pt, sema, &decline);
-        try expandSpawn(pt, func_index, sema, &decline);
+        try expandSpawn(pt, sema, &decline);
         // A marker this function could not expand stays in the AIR; the exit check below reports
         // the residue (the skip reason above is the cause, and an already-failing input fails
         // without a second error).
@@ -1671,8 +1663,16 @@ fn decodeStationSite(
         if (zcu.z_expand_active.contains(interned_index)) return null;
         zcu.z_expand_active.put(gpa, interned_index, {}) catch return null;
         zcu.comp.mutex.unlock();
-        defer zcu.comp.mutex.lock();
-        pt.ensureFuncBodyUpToDate(interned_index) catch return null;
+        pt.ensureFuncBodyUpToDate(interned_index) catch {
+            // The guard entry has to go on this road too: a failed wait must not leave the callee
+            // marked as already being expanded, or every later station of it declines as a cycle.
+            zcu.comp.mutex.lock();
+            _ = zcu.z_expand_active.swapRemove(interned_index);
+            return null;
+        };
+        // The wait returns with the mutex free (its own contract), and another thread may be
+        // expanding a station of its own, so the table is only touched again under the lock.
+        zcu.comp.mutex.lock();
         _ = zcu.z_expand_active.swapRemove(interned_index);
     }
     // z-pass: a callee with an inferred error set reports its union unresolved; the body
@@ -2676,22 +2676,6 @@ const Survey = struct {
                 self.complete, @tagName(self.reason),
             },
         );
-        // In-arm tag forensics (arm assembly input: whether tail has ret / inner call
-        // pending; resident, zero behavior).
-        // Container forensics (structure-gate input: cond direct-container membership +
-        // top-level main layout; outputs only when suspends exist).
-        for (self.yields.items) |yield_pos| {
-            const body_info = self.bodies.items[yield_pos.body];
-            const owner = body_info.owner orelse continue;
-            if (tags[@intFromEnum(owner)] != .cond_br) continue;
-            const owner_body_idx = self.body_of.get(owner) orelse continue;
-            const cond_body_info = self.bodies.items[owner_body_idx];
-            if (owner_body_idx == 0) continue; // main already dumped
-            const body_owner_inst = cond_body_info.owner orelse continue;
-            if (tags[@intFromEnum(body_owner_inst)] != .block) {
-                continue;
-            }
-        }
     }
 
     fn addBody(
@@ -3477,13 +3461,16 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.S
 /// Expand top-level z_spawns one by one in plain fns (alloc adjudication + head init +
 /// first call + state branch). Per-marker independent; any ill-fitting step skips that
 /// marker (residue -> codegen `todo()`, baseline behavior).
-fn expandSpawn(pt: Zcu.PerThread, func_index: InternPool.Index, sema: *Sema, decline: *DeclineReason) Zcu.SemaError!void {
-    _ = func_index;
+fn expandSpawn(pt: Zcu.PerThread, sema: *Sema, decline: *DeclineReason) Zcu.SemaError!void {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
     var skipped: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer skipped.deinit(gpa);
     while (true) {
+        // The same tripwire the drive loop runs: each round rewrites the AIR and the next round's
+        // search reads it, so a rewrite that left a body pointing outside itself is reported
+        // instead of being walked.
+        verifyLoweredAir(sema);
         // Block-nested locating (recursive DFS; first unskipped z_spawn wins).
         const target = findUnskipped(sema, .spawn, &skipped);
         const marker = target orelse break;
@@ -4270,9 +4257,11 @@ const FlatPlan = struct {
     cont_label: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
     /// Suspend sites (z_yield and z_call) in emission order: body id order, then body position.
     sites: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-    /// Position of a suspend site inside `sites`, one past the entry, which is the index its
-    /// continuation carries in the entry dispatch. The pc stores this value, so resuming needs
-    /// neither a label address nor an indirect branch: a dense index is not an address.
+    /// Zero-based position of a suspend site inside `sites`. The pc records one more than this,
+    /// because the entry dispatch lists the entry label first and every continuation after it in
+    /// site order: a resume stores `rank + 1`, the case index whose target is the continuation.
+    /// A dense index rather than an address, so resuming needs neither a label address nor an
+    /// indirect branch.
     site_rank: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
     /// Frame slot type of the program counter, wide enough for the largest rank. A dense index
     /// only needs the width its values ask for, so the pc of a function with few enough sites
@@ -6521,9 +6510,9 @@ fn blockTargets(
                 const unwrapped = view.unwrapSwitch(inst);
                 var case_it = unwrapped.iterateCases();
                 while (case_it.next()) |case| {
-                    try switchBodyTargets(sema, view, label_block, case.body, gpa, out);
+                    try switchBodyTargets(sema, case.body, view, label_block, gpa, out);
                 }
-                try switchBodyTargets(sema, view, label_block, case_it.elseBody(), gpa, out);
+                try switchBodyTargets(sema, case_it.elseBody(), view, label_block, gpa, out);
                 return;
             },
             .ret, .ret_safe, .ret_load, .unreach, .trap => return,
@@ -6554,9 +6543,9 @@ fn branchTargetBlock(
 /// instruction keeps the scan going as it does in `blockTargets`.
 fn switchBodyTargets(
     sema: *const Sema,
+    case_body: []const Air.Inst.Index,
     view: Air,
     label_block: *const std.AutoHashMapUnmanaged(u32, u32),
-    case_body: []const Air.Inst.Index,
     gpa: std.mem.Allocator,
     out: *std.ArrayListUnmanaged(u32),
 ) !void {
@@ -6575,9 +6564,9 @@ fn switchBodyTargets(
                 const unwrapped = view.unwrapSwitch(inst);
                 var case_it = unwrapped.iterateCases();
                 while (case_it.next()) |case| {
-                    try switchBodyTargets(sema, view, label_block, case.body, gpa, out);
+                    try switchBodyTargets(sema, case.body, view, label_block, gpa, out);
                 }
-                return switchBodyTargets(sema, view, label_block, case_it.elseBody(), gpa, out);
+                return switchBodyTargets(sema, case_it.elseBody(), view, label_block, gpa, out);
             },
             .ret, .ret_safe, .ret_load, .unreach, .trap => return,
             else => {},
