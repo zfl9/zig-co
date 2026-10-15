@@ -85,12 +85,16 @@ fn declineMark(slot: *DeclineReason, reason: DeclineReason) void {
 /// (pinning :usize would only move conversions to u32 sites, needing heavier @intCast).
 const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 
-/// Container nesting the pass admits below a function's main body. The survey's walk declines
-/// deeper bodies (`.nest_depth`), and every walker that reads or rewrites a body has to admit at
-/// least that much: a tighter cap reads the emitter's own shapes as missing and declines them.
-/// Overrunning the limit stays a decline, never a wrong answer. Shared by all five caps so they
-/// cannot drift apart.
-const max_body_nesting = 64;
+/// Container nesting the pass admits below a function's main body. Shared by every walker that
+/// reads or rewrites a body: a tighter cap reads the emitter's own shapes as missing and declines
+/// them, while deeper bodies decline through the survey's `.nest_depth` mark.
+///
+/// This bounds work, not the stack: the frontend's own recursion exhausts its stack a few hundred
+/// nested constructs in, so nothing that deep reaches this pass, and the envelope's job is to fail
+/// a station buried in deep nesting in seconds instead of compiling it for minutes (the lowering
+/// cost grows superlinearly with nesting). 256 leaves four times the headroom of the deepest shape
+/// in the test suite.
+const max_body_nesting = 256;
 
 /// z-pass layout constants: Task = lib/std/ztask.zig Task{ ctx (initialized at the spawn
 /// site with the context type's own default value), entry, alloc_align, alloc_size, state, canceling },
@@ -1454,11 +1458,18 @@ pub fn zLowerFnBody(
         } else {
             const kind = firstResidueTag(sema) orelse gateFail("residue without a residual tag");
             const err_msg = switch (decline) {
-                .survey => |survey_reason| try sema.errMsg(
-                    fn_src,
-                    "z pass could not lower {s} ({s})",
-                    .{ @tagName(kind), @tagName(survey_reason) },
-                ),
+                .survey => |survey_reason| switch (survey_reason) {
+                    .nest_depth => try sema.errMsg(
+                        fn_src,
+                        "z pass could not lower {s}: control-flow nesting deeper than {d} levels is not supported",
+                        .{ @tagName(kind), max_body_nesting },
+                    ),
+                    else => try sema.errMsg(
+                        fn_src,
+                        "z pass could not lower {s} ({s})",
+                        .{ @tagName(kind), @tagName(survey_reason) },
+                    ),
+                },
                 .plan_audit => |audit_reason| try sema.errMsg(
                     fn_src,
                     "z pass could not lower {s}: {s}",
