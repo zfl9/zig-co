@@ -821,9 +821,24 @@
 
 **观察（记录，不改代码）**
 
-1. `assertLowered` 的 `max_bodies = 1024`（`:2383`）：BFS 走的是**发射后**的体，而 `assertChildren`（`:2431`）只认 `block`/`loop`/`dbg_inline_block`/`cond_br`/`try`/`try_cold`/`try_ptr`/`try_ptr_cold`；发射体把源 `cond_br` 臂铺成 `z_condbr` + `z_label`（不认），宽 `switch_br` 被换成合成的 `switch_dispatch`（`:2514` 的 abstain 行）⇒ 400 臂（survey bodies=1201）与 1100-case 两条探针都照常编译。**未实证为误拒**；理论上的可达触发是“发射体里留下 >1024 个可遍历容器”（例如连续 `try` 记录），未做。
+1. `assertLowered` 的 `max_bodies = 1024`（`:2383`）：BFS 走的是**发射后**的体，而 `assertChildren`（`:2431`）只认 `block`/`loop`/`dbg_inline_block`/`cond_br`/`try`/`try_cold`/`try_ptr`/`try_ptr_cold`；发射体把源 `cond_br` 臂铺成 `z_condbr` + `z_label`（不认），而宽 `switch_br` 在发射体里**仍是 `switch_br`**（case 体被换成 `z_br` 到 label，见下条 `--verbose-air` 实测），`assertChildren` 同样不认它 ⇒ 400 臂（survey bodies=1201）与 1100-case 两条探针都照常编译。**未实证为误拒**；理论上的可达触发是“发射体里留下 >1024 个可遍历容器”（例如连续 `try` 记录），未做。
 2. skip 路径的诊断点名的是**留在体里的标记**（`z_call`）而机制在 decline reason（`spawn_shape`）；reason 字符串是源码条件原文（如 `if (frame_start + frame_size > std.math.maxInt(u32))`）。对维护者可读，对用户只有 `+ reason`，可考虑照 256 那条先例给用户可见的专属报文。
 3. `.none` 合法槽在 walker 可达面里只有两处：`ZSpawn.ctx_value`（有 `init` 时）与 `ZSpawn.init_fn`（无 `init` 时），后者不被 `.z_spawn` 臂读取。文档写明“操作数恒 `Ref.none`”的 tag（`wasm_memory_size`/`work_item_id`/`work_group_size`/`work_group_id`，`Air.zig:837-914`）在 `z_lower.zig` 里 **0 次**出现 ⇒ 在降级体里会落到 walker 的 else 臂 abstain ⇒ decline（不是 panic）；`wasm_memory_grow` 出现在 `:2038` 的成员操作数组（其操作数是真 ref）。所以 panic 面**恰为 1 个槽宽**。
 4. 读下来判为自洽、无需动作（覆盖记录）：`memberOperands` 的反射分派（Index 字段 = 容器名、整数 = 载荷、类型 ref 解 null）、`extra()` 的“窗口内才读” + `writableExtra`、`narrow_window_tags`（`:5289`）的成员精度窗口（`work/tools/check-air-data-lockstep.py` 钉住）、`dataHoldsRef`/`reportMissedRef`/`scanUnreportedRefs` 的“确认/abstain/受限”三态、`walkUser = visit + visitStationArgs`、`relinkSiteArgs` 的 `use_after_growth` 拷贝纪律、`ZSnapshot` 的 arena 标记 + 安装/回滚、`assertLowered` 的越界/重复定义/发射序/支配四段、`verifyEmittedBody` 的 label 分区 + 支配遍、`zLowerFnBody` 三路由与残标报告。
 
-- **状态**：Pass D 未改任何源码；指纹与水线维持 `b3156eaf` / 526·62·64·76-5-0。R3-20 与 R3-22 的处置、R3-21 与 R3-11 ① 的动作，待定向后实施。
+**R3-23（P2 · 合法程序被拒 · 已实证）：z_fn 体里的 `switch … continue :sw <操作数>`（状态机惯用法）被 pass 拒绝**
+
+- **触发**：`sw: switch (x) { .a => continue :sw .b, … }` —— Zig 的 labeled-switch continue（`continue` 必须带新操作数，否则 AstGen 报 `cannot continue switch without operand`，见 `AstGen.zig:2311`）。源放进 z_fn 体即被拒。
+- **AIR 形状（铁证）**：plain 对照组 `--verbose-air` 打印出的 `machine` AIR 是：一个 `loop_switch_br` 容器，其 case 体末尾是 `switch_dispatch(%26, <新操作数>)`（`%26` 即该 `loop_switch_br`）—— 语义是“用新操作数重新分派这个 switch”。
+- **机理**：`visit` 没有 `switch_dispatch` 臂（`.br` 臂只认 `.br`；该 tag 在 `work/tools/check-walk-lockstep.py:103` 已被明列为“有意 abstain”）⇒ 全表 `visit(.replace)` 改写走 `ok=false` ⇒ 参数提升改写（`:7570-7577`）与分配器改写各自提前放弃（日志分别为 `decline step=rewrite` / `decline step=alloc-rewrite`）⇒ 函数降级整体 decline。
+- **实证（探针均在本目录）**：`probe-switch-continue.zig`（带参 → `decline step=rewrite`）、`probe-switch-continue-noparam.zig`（无参 → `decline step=alloc-rewrite`）均 rc=1，报文 `error: z pass could not lower z_yield: emit_shape`；对照 `probe-switch-continue-ctl.zig`（同源普通函数 rc=0）与 `probe-switch-continue-helper.zig`（状态机放 plain 助手、z_fn 只调它 → rc=0）⇒ 触发条件恰是“**该 tag 落在 z_fn 自己的 AIR 里**”。普通 `switch` 放在循环里（`probe-dispatch-1/2.zig`）不受影响（rc=0）；其降级后 AIR 实测为 `%77 = switch_br(%73, [@.zero_u8] => { … %75 = z_br(id=0) … })` —— case 体改成 `z_br`，容器 tag 仍是上游 `switch_br`。
+- **与既有记录的关系**：Pass B 已记 `Emitter.emitBody` 的 `.loop_switch_br` 臂“实际不可达”（本文件 Pass B 节），锁步门也把它列为有意 abstain。Pass D 新增三点：① 一对探针把“合法程序被拒”钉成事实并定位到两个具体 decline 点；② 用户可见报文点名的是**无关的存活标记**（`z_yield`）加内部标签（`emit_shape`）—— 正是 `(nest_depth)` 那次决定要消灭的那类口径；③ 明确了触发面恰为“continue 带操作数的 switch”。
+- **处置选项（未实施）**：**(i) 诊断口径**（便宜）：改写走拒绝时记录并上抛“拒绝它的那个 tag”，用户报文写成“z_fn 体里的 `switch … continue` 尚不支持”并补一条 reject 钉把报文钉住。**(ii) 支持**（真活）：walker 补 `switch_dispatch` 臂（读 `br.operand`，`block_inst` 是索引），并把 loop-switch 形态降级成“存新操作数 + 跳到该容器的分派点”—— 与 pass 自己的入口分派（`appendZSwitchBr` + pc 槽，`:4223-4253`）同构；顺带让发射体那条 `.loop_switch_br` 臂从“不可达”变成受测。
+
+**Pass D 追加证据**
+
+1. **操作数差分审计全量跑**（`ZIG_CO_AUDIT_AIR_OPERANDS=1` + `--debug-log z_lower`，日志根 `work/log/passd-audit-all/run-tests-1015-230001`）：正例 **526/526** 全过（wall 5m08s），审计完成 **942** 次（每次 = 一个被降级体），累计核对 **59,672** 条指令、覆盖 **92** 个 tag，**不一致 0**（`not reported by the walk` / `past the air` / `air changed` / summary 计数全 0）。子集对照：61 例 36.7s / 93 次完成 / 0 不一致。审计自身的构造性盲区（容器族、`.br`/`.repeat`、全部 z 标记被跳过）见其 doc：容器操作数由静态锁步门承担。
+2. **`ZSnapshot` 回滚覆盖面核对**：`capture` 是 `air_instructions` 的 tag/data 与 `air_extra` 的**整表拷贝**（不是长度标记），`restore` 先 memcpy 回旧内容再截长度 ⇒ pass 的**就地改写**（`setTag`/`setPayload`/隐藏槽回填/`z_task`→`.bitcast`/alloc size 占位回填）全部随回滚复原，不会漏到“残留标记报告/后端兜底”那一侧。hook 点（`Zcu/PerThread.zig:3046` 的 `zLowerFnBody` 调用；`:3044-3045` 的 defer 把两张表清空并把切片交回该函数的 body info）⇒ **每函数的 pass 只面对本函数的 AIR**，快照成本 O(本函数 AIR)，不是全局；嵌套 lowering（`ensureFuncBodyUpToDate(child)`）走各自的 `Sema`，快照天然成栈。
+3. **覆盖打卡**：`audit_skip_tags = {br, repeat}`、`auditSkips = zpass_tags ∪ audit_skip_tags ∪ containerTag`，且 `comptime` 断言 `zpass_tags` 与容器族不相交；上游 `Air/Liveness.zig` 对全部 z 标记是 `unreachable`（`:690`/`:990`）⇒ 标记载荷的唯一读者是本 pass，锁步门的 “live” 侧对 z 标记是“保持 unreachable”的不变量，而非实现参照。
+
+- **状态**：Pass D 未改任何源码；指纹与水线维持 `b3156eaf` / 526·62·64·76-5-0。待定向后实施：`slot` 读 `.none`（R3-20）、`z_call` 臂改 abstain（R3-22）、switch-continue 的诊断或支持（R3-23）、宽度代价与 R3-11 ①（R3-21）。
