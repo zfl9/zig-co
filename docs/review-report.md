@@ -647,3 +647,32 @@
 **R3-05（观察 · 极低）**：`expandDrive` 每轮首调 `verifyLoweredAir`（:2820），`expandSpawn` 无（:3480 的循环直接从 `findUnskipped` 开始）。差异虽无害（下一轮 `findUnskipped` 走 `BodyRef.get`，越界即 `ice`；末尾 :1427 还有整 AIR `verifyLoweredAir`），但两兄弟对称性不同，注释也未解释。
 
 **Part 18 其余无发现**：所有 `append*` 助手均有调用（无死方法）；`appendZSwitchBr` 的 payload 尺寸有 `assert(items.len == first_word + payload_words)` 兑底，`caseExtraItems` 按字段序展开（不依赖 struct 布局）；`appendZSwitchBr` 的 `hint_bags = (n + 1 + 9) / 10` 与 `Air.SwitchBr` 的 bitset 打包一致。
+
+## 2026-10-15 — `z_lower.zig` 完整精读（Part 19）
+
+> 承接上节 Part 17/18。本段覆盖 **Part 19 flat plan / 发射器（4250–7788）**，并对 Part 15/16 的关键助手做契约交叉核对（`BaseRefs`、`compChildCall`、`emitEntryDispatch`、`decodeStationSite`、`FrameLayout`、`ZSnapshot`）。
+> **结论：读出一个 P0 编译器崩溃（LLVM `Instruction does not dominate all uses`）和一个 P0/P1 门漏洞（`verifyEmittedBody` 的 CFG 不建 dispatch 边）——后者正是崩溃没被自家门拦住的原因。**
+
+**R3-06（P0 · 编译器崩溃 / 假性 decline）**：`relinkSiteArgs`（`z_lower.zig:5644`）重写的是**全部** site 的 plan 实参拷贝，而不是当前 user 这一个。两个调用点都带 `site_of.contains(user)` 守卫但都没把 site 传进去：`placeReads`（:5702，机制 A）与 spill 重写（`emitPlan` :7603，机制 B）。同一个跨挂起值被两个站当实参时，按 AIR 索引先处理的那个站把自己的 load 盖进**两个**拷贝，于是另一个站的 setup store 读的 load 并不支配它。
+- 实证（探针，`run-probe.sh`，日志 `work/log/run-probe-1015-1138*/`）：
+  - `tests-probe/zcall-shared-arg-two-sites-seq.zig`（同一值 → 两个顺序站）= **CRASH**：`Instruction does not dominate all uses! %30 = load i32, ptr %11 / store i32 %30, ptr %40` + `LLVM ERROR: Broken module found, compilation aborted!`。注意日志里 `emit func=23032 bodies=5 sites=2` 已打出：flat 面**提交成功**，marker 残留兜底根本没触发。
+  - `tests-probe/zcall-shared-arg-two-sites.zig`（同一值 → 两个 cond_br 臂各一站）= **REJECT** `emit_shape`，末条 decline 是 `emit-verify-dominance tag=store block=13`（`def_pos=41 def_block=9 use_pos=76 use_block=13`：else 臂 setup 读 then 臂的 load）。
+  - `tests-probe/zcall-shared-spill-arg-two-sites.zig`（机制 B：普通寄存器 def）= 同款 REJECT（`def_block=8 use_block=5`），证明两个机制同病。
+- 修法很小：`relinkSiteArgs` 收下 site（两个调用点手里都有 `user`），只重写该 site 的 `args`。函数上方注释 "only a read placed for that station may stand in for it" 已经写对了规则，是签名表达不了。
+- 影响面：任何把同一跨挂起值传给两个 z_call 站的正规程序，顺序形态让编译器 abort，分支形态被误拒。当前证据是崩溃/误拒，**未观察到静默错值**——但这依赖 LLVM 自己报 dominance（见 R3-07）。
+- 已登记：`tests-bug/zcall-shared-arg-two-sites-seq.zig`（CRASH）与 `tests-bug/zcall-shared-arg-two-sites-arms.zig`（REJECT）；修好后两例应升 `tests/`。
+
+**R3-07（P0/P1 · 门漏洞：verify 的 CFG 不建 dispatch 边）**：`verifyEmittedBody` 用 `blockTargets`（:6691 附近）建块图，只认 `z_br`/`z_condbr`/`ret`/`ret_safe`/`ret_load`/`unreach`/`trap`。入口 dispatch 是 `appendZSwitchBr`（:4144）造的**上游 `switch_br`**（case body 在 `air_extra` 里、目标是 continuation 标签），`blockTargets` 不认它：它的后继只剩“顺序落到下一块”。少边 ⇒ `reachable` 是真实可达集的子集 ⇒ `dominates` 被高估 ⇒ `visible` 把 resume 边能绕过的定义当成可见。
+- 后果：R3-06 的顺序形态**通过了** `verifyEmittedBody`（日志 `emit func=23032`），最后死在 LLVM 而不是在 pass 内 decline——恰好是这道门存在的意义（`emitPlan` 自己的注释："a structural mistake declines and falls back instead of reaching the backend as a broken module"）。
+- 修法（二选一，推荐 a）：(a) 给 `blockTargets` 补 `.switch_br`/`.loop_switch_br` 分支：`unwrapSwitch(inst)` 遍历 case + else，case body 是单条 `z_br`（见 `appendZSwitchBr`），取 id 经 `label_block` 映射即可；else body 是 `unreach`，无边。(b) 或把每个 continuation 标签所在块显式列为 CFG 根。图只服务 dominance 判定，改完只会更严格。
+
+**R3-08（P2 · 内部状态泄漏，兄弟站点已修）**：`decodeStationSite`（:1671–1676）在 `pt.ensureFuncBodyUpToDate` 的错误路上不删 `z_expand_active` 条目（`swapRemove` 只在成功路），后续同一 callee 的展开会读成 cycle 而 skip/decline。`expandSpawn`（:3586–3591）同样的 acquire，却在错误路上显式清理并写明了理由（"a failed wait must not leave the child marked as already being expanded"）。同一把守卫、两种清理纪律。
+- 影响面：低（嵌套失败本身已经让编译失败，泄漏只改变后续站点的 decline 理由），但它违反兄弟站点自己声明的约束，也让后续诊断看不到真正原因。修法：照抄 `expandSpawn` 的 catch 块（重新加锁 → `swapRemove` → `return null`）。
+
+**R3-09（P3 · 文档与代码不一致）**：`FlatPlan.site_rank` 字段注释（:~4278）说 "Position of a suspend site inside `sites`, one past the entry, which is the index its continuation carries in the entry dispatch. The pc stores this value."，但 `planBuild` 存的是**0 基位置**（`sites.items.len - 1`），`resumePcRef` 在落 pc 时才 `rank + 1`（:~6218），`planAudit` 也是按 0 基 enumerate rank 比。注释描述的是 dispatch 索引（值 +1），不是存进字段的值。改注释即可。
+
+**Part 19 其余观察（无需动作）**：
+- `emitBody` 的 `.@"try"` 臂先发 `try_join` 再发多一个 `cont` 标签：错误路的 `br` 落到 `try_join`，而它紧接着就是 `cont`，两个标签串在一起（pass-through）。无功能影响，只是多一个空块。
+- `switch_br`/`loop_switch_br` 在 `planBuild` 里领了 `after_label`（`planAudit` 的 fall-through 检查要求它存在），但发射器让 case body 直接 join 父体的 join，没有任何分支指向 switch 的 join ⇒ 每个 switch 白烧一个 label id。无正确性影响。
+- `Emitter.emitBody` 的 `.loop_switch_br` 臂实际不可达：带任何 `continue` 的 labeled switch 必产 `switch_dispatch`，而 `RefWalker` 对它有意 abstain（:1986 注释）⇒ 提前 decline。tag 集合完整性需要保留该臂。
+- `appendZSwitchBr` 的 payload 尺寸/`hint_bags`/`caseExtraItems`、`naturalPtrType` 的“自然对齐即事实”约定、`resolveIesUnion` 的 post-body memo 读取、`z_fn_task_types`/`z_frame_ty_of` 的三级回退、cancel-drain 接线 `ice`，逐条核对无异常。
