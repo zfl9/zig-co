@@ -14,8 +14,8 @@
 - stage3 指纹 `0.15.2+ztask.b3156eafc1e2480829782aeaeef3e68144dc18caf5ec38ac59dc058d0c37ced3`
   （短号 `b3156eaf`）。交接时**现算复核**过：`zig_co_source_fingerprint work/zig-src` 与二进制自报串相同；
   本轮只改 `docs/`，指纹不变。
-- HEAD `2d6c7840`（= 本档 + `docs/README.md` 索引两个 docs 提交之后的树；本档正文描述的代码与
-  取证状态为 `40b746cd`，两者间源码零改动）。注意取证范围：**正向 526/526 是 Pass D 期间带审计开关跑出来的**
+- HEAD：**代码与取证状态 = `40b746cd`**（其上只有本档与 `docs/README.md` 的 docs 提交，源码零改动；
+  当前 HEAD 见 `git log -1`）。注意取证范围：**正向 526/526 是 Pass D 期间带审计开关跑出来的**
   （`work/log/passd-audit-all/run-tests-1015-230001`，wall 5m08s）；reject / unit / anchors 三串沿用 Pass C
   收口那次（同一指纹，源码零改动，故仍有效）。
 
