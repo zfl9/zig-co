@@ -841,4 +841,21 @@
 2. **`ZSnapshot` 回滚覆盖面核对**：`capture` 是 `air_instructions` 的 tag/data 与 `air_extra` 的**整表拷贝**（不是长度标记），`restore` 先 memcpy 回旧内容再截长度 ⇒ pass 的**就地改写**（`setTag`/`setPayload`/隐藏槽回填/`z_task`→`.bitcast`/alloc size 占位回填）全部随回滚复原，不会漏到“残留标记报告/后端兜底”那一侧。hook 点（`Zcu/PerThread.zig:3046` 的 `zLowerFnBody` 调用；`:3044-3045` 的 defer 把两张表清空并把切片交回该函数的 body info）⇒ **每函数的 pass 只面对本函数的 AIR**，快照成本 O(本函数 AIR)，不是全局；嵌套 lowering（`ensureFuncBodyUpToDate(child)`）走各自的 `Sema`，快照天然成栈。
 3. **覆盖打卡**：`audit_skip_tags = {br, repeat}`、`auditSkips = zpass_tags ∪ audit_skip_tags ∪ containerTag`，且 `comptime` 断言 `zpass_tags` 与容器族不相交；上游 `Air/Liveness.zig` 对全部 z 标记是 `unreachable`（`:690`/`:990`）⇒ 标记载荷的唯一读者是本 pass，锁步门的 “live” 侧对 z 标记是“保持 unreachable”的不变量，而非实现参照。
 
+**构造电池（合法但不常见的形状，每个一个探针）**
+
+| 形状（探针均在本目录） | 结果 |
+|---|---|
+| `@call(.never_inline, helper, .{x})` 在 z_fn（`probe-battery-callmod.zig`） | **rc=0** ✓ |
+| `@call(.always_tail, helper, .{x})` 在 z_fn（`probe-battery-tailcall.zig`） | **rc=1**：Sema 报 `unable to perform tail call: type of function being called 'fn (u32) u32' does not match type of calling function 'fn (u32, *anyopaque, *anyopaque, ?*anyopaque) ztask.ActorRet'`；同源 plain 对照（`probe-battery-tailcall-plain.zig`）**rc=0** ⇒ 这是 **actor ABI 的固有后果**（隐藏三参 + `ActorRet` 改写了签名），不是 pass 缺口，且报文本就点明了两侧类型 —— 记为“已解释的限制”。 |
+| `@atomicRmw(u32, &cell, .Add, 5, .seq_cst)`（`probe-battery-atomicrmw.zig`） | rc=0 ✓（走 walker 的显式 `.atomic_rmw` 臂：成员 operand + extra.operand） |
+| labeled switch + `break :sw`（`probe-battery-labeledswbreak.zig`） | rc=0 ✓（降级体里是 `switch_br`，不是 `loop_switch_br`） |
+| `for (…) … else { … }`（`probe-battery-forelse.zig`） | rc=0 ✓ |
+| `@setRuntimeSafety(false)` + 溢出（`probe-battery-nosafety.zig`） | rc=0 ✓ |
+
+**两条覆盖事实**
+
+- **decline 即拒绝**：526 例全量审计跑（`work/log/passd-audit-all/…`）的日志里 `decline` 计数 **0** ⇒ 任何一次 decline 都以拒绝收尾；反过来，pass 日志里的 `decline step=…` 就是“某合法体被拒”的信号 —— R3-23 正是这么发现的。
+- **`try_ptr` 通路是接线完整但未受测**：它由 AstGen 的“`try` 结果被按引用请求”（`ri.rl == .ref/.ref_coerced_ty`，`AstGen.zig:6135`）产生，pass 侧九处一致接线（`:577` / `:1581` / `:1878` extra 臂 / `:2046` visit 臂 / `:2475` assertChildren / `:2802` survey / `:4397` container_tags / `:4621` plan / `:4704`+`:4713` lowerTries / `:6261` 发射体）。四个候选源形状（`try p.*`、字段、数组元素、值，`probe-tryptr-shapes.zig`）只生成普通 `try`；`&(try p.*)` 被 Sema 按类型拒（`probe-tryptr2.zig`）⇒ 臂接线完整，但正例套件与探针都没把它逼出来，记为“未受测”。
+- **`loop_switch_br` 只在 switch-continue 形态出现**：普通 switch 在循环里（`probe-dispatch-1/2.zig`）与 labeled switch（`probe-battery-labeledswbreak.zig`）降级体里都是 `switch_br`；而 continue 形态已在 R3-23 被拒 ⇒ 发射体与 plan 里那些 `loop_switch_br` 臂在今天的输入下不可达（Pass B 已记），它是 R3-23 方案 (ii) 的对象。
+
 - **状态**：Pass D 未改任何源码；指纹与水线维持 `b3156eaf` / 526·62·64·76-5-0。待定向后实施：`slot` 读 `.none`（R3-20）、`z_call` 臂改 abstain（R3-22）、switch-continue 的诊断或支持（R3-23）、宽度代价与 R3-11 ①（R3-21）。
