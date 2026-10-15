@@ -13,7 +13,7 @@
 // references scattered through this file keep pointing at the same code.
 //   Part 1: file header (the doc comment above) + this map.
 //   Part 2: AIR reader helpers (airViewOf/tagOf/dataOf/...).
-//   Part 3: frame/task routing (BaseRefs/FrameLayout/verifyBody/...).
+//   Part 3: frame/task routing (BaseRefs/verifyBody/FrameLayout/zLowerFnBody).
 //   Part 4: classified rejection gates.
 //   Part 9: comp small helpers (compChildCall/maxUnionTy/...).
 //   Part 10: station decoding (decodeStationSite).
@@ -706,7 +706,7 @@ fn fieldPtrBase(sema: *const Sema, inst: Air.Inst.Index, tag: Air.Inst.Tag) Air.
         .struct_field_ptr_index_2,
         .struct_field_ptr_index_3,
         => datas[@intFromEnum(inst)].ty_op.operand,
-        else => unreachable,
+        else => gateFail("field-pointer tag expected"),
     };
 }
 
@@ -776,6 +776,8 @@ fn emitTerminalSequence(
     var hook_slot: [2]Air.Inst.Index = undefined;
     const hook_slot_len = try appendTerminalHookSlot(writer, pt, hook_ref, seq.ctx_ty, seq.task_ref, &hook_slot);
     var outer_else: [6]Air.Inst.Index = undefined;
+    // Six is exact: the canceling arm contributes three (flag pointer, flag load, done block), the
+    // hook contributes one or two, and the join branch one.
     var outer_else_len: usize = undefined;
     if (seq.with_canceling) {
         // spec section 5.5: @cancel = set-bit + @resume, all state switching inside
@@ -853,7 +855,7 @@ fn emitTerminalSequence(
     );
 }
 
-// ==== Part 3: frame/task routing (BaseRefs/routeTopInst/seg*) ====
+// ==== Part 3: frame/task routing (BaseRefs/verifyBody/FrameLayout/routes) ====
 /// Base interned types/refs the flat emitter derives once at entry (drive/spawn derive
 /// their own - the member set differs). Pure intern-pool values: derive once, then unwrap
 /// only the members used here. The mutex for the actor ret type lives in actorRetTyOf
@@ -1012,7 +1014,7 @@ const FrameLayout = struct {
     }
 
     fn advance(self: *FrameLayout, rank: u8) void {
-        std.debug.assert(self.group_rank <= rank);
+        assertAlways(self.group_rank <= rank, "frame layout group order moved backwards");
         self.group_rank = rank;
     }
 
@@ -1035,7 +1037,7 @@ const FrameLayout = struct {
     }
 
     fn appendPc(self: *FrameLayout, gpa: std.mem.Allocator, pc_ty: Type) !void {
-        std.debug.assert(self.types.items.len == 0);
+        assertAlways(self.types.items.len == 0, "frame layout pc must open the slot list");
         self.advance(0);
         _ = try self.appendSlot(gpa, pc_ty.toIntern());
         self.pc_end = @intCast(self.types.items.len);
@@ -1060,7 +1062,7 @@ const FrameLayout = struct {
 
     fn appendChild(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !u32 {
         self.advance(4);
-        std.debug.assert(!self.has_child);
+        assertAlways(!self.has_child, "frame layout appends one child slot");
         self.child_start = @intCast(self.types.items.len);
         self.has_child = true;
         return self.appendSlot(gpa, ty);
@@ -1083,7 +1085,7 @@ const FrameLayout = struct {
     }
 
     fn childSlot(self: *const FrameLayout) u32 {
-        std.debug.assert(self.has_child);
+        assertAlways(self.has_child, "frame layout child slot requires a child group");
         return self.child_start;
     }
 
@@ -1092,26 +1094,26 @@ const FrameLayout = struct {
     /// leaves its start unset, and `param_count` counts exactly the param slots that follow the pc
     /// slot. Every frame field index the body reads is derived from these numbers, and the
     /// frame-byte census slices the slot list by them, so a boundary that disagrees with the list
-    /// is a silent mis-offset rather than a visible failure.
+    /// is a silent mis-offset rather than a visible failure -- an always-on check, not a debug one.
     fn audit(self: *const FrameLayout) void {
         const len: u32 = @intCast(self.types.items.len);
         const after_params = self.pc_end + self.param_count;
-        std.debug.assert(after_params <= len);
+        assertAlways(after_params <= len, "frame layout boundaries run past the slots");
         // The pc slot is field zero and the param slots follow it, so the locals start where the
         // params end; an empty group keeps its start unset and reports a zero width instead.
         if (self.has_locals) {
-            std.debug.assert(self.local_start == after_params);
-            std.debug.assert(self.local_start < len);
+            assertAlways(self.local_start == after_params, "frame layout locals do not follow the params");
+            assertAlways(self.local_start < len, "frame layout locals group is empty");
         } else {
-            std.debug.assert(self.local_start == 0);
+            assertAlways(self.local_start == 0, "frame layout absent locals group keeps a start");
         }
         // Spills follow the locals, and a present group is never empty.
         if (self.has_spills) {
-            std.debug.assert(self.spill_start >= after_params);
-            std.debug.assert(self.spill_start < len);
-            std.debug.assert(self.spill_start > self.local_start);
+            assertAlways(self.spill_start >= after_params, "frame layout spills overlap the params");
+            assertAlways(self.spill_start < len, "frame layout spills group is empty");
+            assertAlways(self.spill_start > self.local_start, "frame layout spills do not follow the locals");
         } else {
-            std.debug.assert(self.spill_start == 0);
+            assertAlways(self.spill_start == 0, "frame layout absent spill group keeps a start");
         }
         // The child zone is the last group, so it starts no earlier than the slot after the
         // highest group that is present.
@@ -1122,10 +1124,10 @@ const FrameLayout = struct {
                 self.local_start + 1
             else
                 after_params;
-            std.debug.assert(self.child_start >= previous_end);
-            std.debug.assert(self.child_start < len);
+            assertAlways(self.child_start >= previous_end, "frame layout child overlaps the group before it");
+            assertAlways(self.child_start < len, "frame layout child group is empty");
         } else {
-            std.debug.assert(self.child_start == 0);
+            assertAlways(self.child_start == 0, "frame layout absent child group keeps a start");
         }
     }
 
@@ -1243,7 +1245,8 @@ test "frame layout accepts a repeated rank and refuses to move backwards" {
     try std.testing.expectEqual(@as(u32, 3), layout.spill_start);
     _ = try layout.appendSpill(gpa, .u32_type);
     try std.testing.expectEqual(@as(u32, 3), layout.spill_start);
-    // Moving backwards is refused by an assert, so the corpus has to run in Debug to catch it.
+    // Moving backwards is refused by an always-on check (not a debug assertion), so a
+    // mis-ordered append fails in every build mode of the compiler.
     try std.testing.expectEqual(@as(u8, 3), layout.group_rank);
 }
 
@@ -1509,25 +1512,30 @@ pub fn zLowerFnBody(
 
 }
 
-/// Count the z markers still in the AIR. A residual marker is one this pass could not expand; the
-/// exit check reports it, and the backend arms stay as the backstop only.
+/// Count the markers the pass still has to expand. A residual marker is one this pass could not
+/// expand; the exit check reports it, and the backend arms stay as the backstop only.
+///
+/// `z_task` and `z_task_ty` are deliberately not counted: they are value-shaped markers the backend
+/// lowers on its own, so a body that keeps them is not a residue. Counting them would inflate the
+/// census and, because `@task()` sits earlier in the body than the marker that failed, let the
+/// report name a marker with nothing to expand instead of the one to blame.
 fn countZMarkers(sema: *const Sema) usize {
     var count: usize = 0;
     for (sema.air_instructions.items(.tag)) |tag| {
         switch (tag) {
-            .@"z_call", .z_spawn, .z_yield, .z_resume, .z_cancel, .z_task, .z_task_ty => count += 1,
+            .@"z_call", .z_spawn, .z_yield, .z_resume, .z_cancel => count += 1,
             else => {},
         }
     }
     return count;
 }
 
-/// First residual marker for the error report. Paired with countZMarkers: call only when the count
-/// is nonzero, so null here means the two scans disagree.
+/// First residual marker for the error report (same set as `countZMarkers`). Paired with it: call
+/// only when the count is nonzero, so null here means the two scans disagree.
 fn firstResidueTag(sema: *const Sema) ?Air.Inst.Tag {
     for (sema.air_instructions.items(.tag)) |tag| {
         switch (tag) {
-            .@"z_call", .z_spawn, .z_yield, .z_resume, .z_cancel, .z_task, .z_task_ty => return tag,
+            .@"z_call", .z_spawn, .z_yield, .z_resume, .z_cancel => return tag,
             else => {},
         }
     }
@@ -4257,7 +4265,7 @@ const LowerWriter = struct {
         // a wrong value: it silently hands the reader whatever the other writer parked there. The
         // existing nets check capacity and trailing bounds, neither of which sees a gap, so the
         // stretch is measured here instead.
-        std.debug.assert(sema.air_extra.items.len == first_word + payload_words);
+        assertAlways(sema.air_extra.items.len == first_word + payload_words, "switch payload got a gap");
         return writer.appendInstIndex(.{ .tag = .switch_br, .data = .{ .pl_op = .{
             .operand = operand, .payload = payload,
         } } });
