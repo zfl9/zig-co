@@ -5640,18 +5640,20 @@ fn walkUser(
 /// A station copies its operands into the child frame from the plan, and the emitter reads that
 /// copy, so a rewritten operand has to reach it as well. The copy exists because the live argument
 /// slice points into `air_extra`, which the emitter itself appends to: a slice held across those
-/// appends would dangle.
+/// appends would dangle. Only the site whose own marker the walk just rewrote may take
+/// `replacement`: every site places its operand reads where that site stands, so another site's
+/// read can sit past a terminator or in another arm, and storing it would leave this setup reading
+/// an operand that does not dominate it.
 fn relinkSiteArgs(
     site_of: *std.AutoHashMapUnmanaged(Air.Inst.Index, ZSite),
+    marker: Air.Inst.Index,
     def: Air.Inst.Index,
     replacement: Air.Inst.Ref,
 ) void {
-    var site_it = site_of.valueIterator();
-    while (site_it.next()) |site| {
-        for (site.args.items) |*arg_slot| {
-            const arg_idx = arg_slot.toIndexAllowNone() orelse continue;
-            if (arg_idx == def) arg_slot.* = replacement;
-        }
+    const site = site_of.getPtr(marker) orelse return;
+    for (site.args.items) |*arg_slot| {
+        const arg_idx = arg_slot.toIndexAllowNone() orelse continue;
+        if (arg_idx == def) arg_slot.* = replacement;
     }
 }
 
@@ -5696,10 +5698,7 @@ fn placeReads(
             .replace = .{ .old = def, .new = load.toRef() },
         });
         if (!outcome.ok) return .rewrite;
-        // The plan's copy mirrors the station's own call, so only a read placed for that station
-        // may stand in for it: another user's read can sit past a terminator and never be laid
-        // down, which would leave the setup storing a dangling operand.
-        if (site_of.contains(user)) relinkSiteArgs(site_of, def, load.toRef());
+        relinkSiteArgs(site_of, user, def, load.toRef());
     }
     return null;
 }
@@ -6486,8 +6485,8 @@ const Emitter = struct {
 };
 
 /// Collect the blocks a flat block hands control to: the label a `z_br` names, both labels of a
-/// `z_condbr`, or simply the next block when the block runs off its end. A label the pass never
-/// laid down contributes no edge.
+/// `z_condbr`, the case targets of the entry dispatch, or simply the next block when the block
+/// runs off its end.
 fn blockTargets(
     sema: *const Sema,
     body: []const Air.Inst.Index,
@@ -6507,13 +6506,24 @@ fn blockTargets(
         switch (tagOf(sema, inst)) {
             .z_br => {
                 const id = view.extraData(Air.ZBr, data.ty_pl.payload).data.id;
-                if (label_block.get(id)) |target| try out.append(gpa, target);
-                return;
+                return branchTargetBlock(label_block, id, gpa, out);
             },
             .z_condbr => {
                 const extra = view.extraData(Air.ZCondBr, data.pl_op.payload).data;
-                if (label_block.get(extra.t_id)) |target| try out.append(gpa, target);
-                if (label_block.get(extra.f_id)) |target| try out.append(gpa, target);
+                try branchTargetBlock(label_block, extra.t_id, gpa, out);
+                return branchTargetBlock(label_block, extra.f_id, gpa, out);
+            },
+            // The entry dispatch is the only switch a laid-down body carries. Its case bodies live
+            // in `air_extra` (one `z_br` each), so the block scan cannot see the branches inside
+            // them: without this edge the resume roads leave the graph, and a definition a resume
+            // can bypass passes as a dominator.
+            .switch_br, .loop_switch_br => {
+                const unwrapped = view.unwrapSwitch(inst);
+                var case_it = unwrapped.iterateCases();
+                while (case_it.next()) |case| {
+                    try switchBodyTargets(sema, view, label_block, case.body, gpa, out);
+                }
+                try switchBodyTargets(sema, view, label_block, case_it.elseBody(), gpa, out);
                 return;
             },
             .ret, .ret_safe, .ret_load, .unreach, .trap => return,
@@ -6522,6 +6532,57 @@ fn blockTargets(
     }
     // No terminator: control runs into the block that follows.
     if (block + 1 < starts.len) try out.append(gpa, block + 1);
+}
+
+/// Append the block a branch target names. Every id a laid-down body branches on is a label the
+/// plan emitted, so a miss means the verifier's graph does not cover the body and the dominance
+/// result would be a guess -- and a missing edge can only widen what looks dominating. Loud rather
+/// than skipped: the check exists to fail before the backend does.
+fn branchTargetBlock(
+    label_block: *const std.AutoHashMapUnmanaged(u32, u32),
+    id: u32,
+    gpa: std.mem.Allocator,
+    out: *std.ArrayListUnmanaged(u32),
+) !void {
+    const target = label_block.get(id) orelse gateFail("branch target without a label block");
+    try out.append(gpa, target);
+}
+
+/// Successor blocks of one switch body. The body lives in `air_extra` instead of the laid-down
+/// body, so it is decoded here under the block scan's own rule: walk to the branch that ends it,
+/// name the targets, stop. A nested switch (no current shape emits one) recurses, and an unknown
+/// instruction keeps the scan going as it does in `blockTargets`.
+fn switchBodyTargets(
+    sema: *const Sema,
+    view: Air,
+    label_block: *const std.AutoHashMapUnmanaged(u32, u32),
+    case_body: []const Air.Inst.Index,
+    gpa: std.mem.Allocator,
+    out: *std.ArrayListUnmanaged(u32),
+) !void {
+    for (case_body) |inst| {
+        switch (tagOf(sema, inst)) {
+            .z_br => {
+                const id = view.extraData(Air.ZBr, dataOf(sema, inst).ty_pl.payload).data.id;
+                return branchTargetBlock(label_block, id, gpa, out);
+            },
+            .z_condbr => {
+                const extra = view.extraData(Air.ZCondBr, dataOf(sema, inst).pl_op.payload).data;
+                try branchTargetBlock(label_block, extra.t_id, gpa, out);
+                return branchTargetBlock(label_block, extra.f_id, gpa, out);
+            },
+            .switch_br, .loop_switch_br => {
+                const unwrapped = view.unwrapSwitch(inst);
+                var case_it = unwrapped.iterateCases();
+                while (case_it.next()) |case| {
+                    try switchBodyTargets(sema, view, label_block, case.body, gpa, out);
+                }
+                return switchBodyTargets(sema, view, label_block, case_it.elseBody(), gpa, out);
+            },
+            .ret, .ret_safe, .ret_load, .unreach, .trap => return,
+            else => {},
+        }
+    }
 }
 
 /// Check one emitted flat body before the pass commits it: every instruction lands exactly once,
@@ -7600,7 +7661,7 @@ fn emitPlan(
                     log.debug("decline step=spill-rewrite", .{});
                     return false;
                 }
-                if (site_of.contains(user)) relinkSiteArgs(&site_of, def, load.toRef());
+                relinkSiteArgs(&site_of, user, def, load.toRef());
             }
         }
     }
