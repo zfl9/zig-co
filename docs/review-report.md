@@ -661,10 +661,12 @@
 - 修法很小：`relinkSiteArgs` 收下 site（两个调用点手里都有 `user`），只重写该 site 的 `args`。函数上方注释 "only a read placed for that station may stand in for it" 已经写对了规则，是签名表达不了。
 - 影响面：任何把同一跨挂起值传给两个 z_call 站的正规程序，顺序形态让编译器 abort，分支形态被误拒。当前证据是崩溃/误拒，**未观察到静默错值**——但这依赖 LLVM 自己报 dominance（见 R3-07）。
 - 已登记：`tests-bug/zcall-shared-arg-two-sites-seq.zig`（CRASH）与 `tests-bug/zcall-shared-arg-two-sites-arms.zig`（REJECT）；修好后两例应升 `tests/`。
+- **✅ 已处理 2026-10-15（`d9fe3009` + 测试升级 `11711695`）**：`relinkSiteArgs` 收下 marker，只重写该 site 的 `args`（两处调用点同步改；序言物化那几轮跨站点重写的是支配一切的序言材料，未动）。验证：三个探针 CRASH/REJECT → 全 PASS（`pass=3`）；两个 `tests-bug` 例 → PASS 后毕业为 `tests/zcall-shared-arg-two-sites.zig`、`tests/zcall-shared-arg-branch-arms.zig`、`tests/zcall-shared-spill-arg-two-sites.zig`（机制 B 那例从 `tests-probe/` 一并升级）；`tests-bug/` 回到空池。水线：519/519、62/62、64/64。
 
 **R3-07（P0/P1 · 门漏洞：verify 的 CFG 不建 dispatch 边）**：`verifyEmittedBody` 用 `blockTargets`（:6691 附近）建块图，只认 `z_br`/`z_condbr`/`ret`/`ret_safe`/`ret_load`/`unreach`/`trap`。入口 dispatch 是 `appendZSwitchBr`（:4144）造的**上游 `switch_br`**（case body 在 `air_extra` 里、目标是 continuation 标签），`blockTargets` 不认它：它的后继只剩“顺序落到下一块”。少边 ⇒ `reachable` 是真实可达集的子集 ⇒ `dominates` 被高估 ⇒ `visible` 把 resume 边能绕过的定义当成可见。
 - 后果：R3-06 的顺序形态**通过了** `verifyEmittedBody`（日志 `emit func=23032`），最后死在 LLVM 而不是在 pass 内 decline——恰好是这道门存在的意义（`emitPlan` 自己的注释："a structural mistake declines and falls back instead of reaching the backend as a broken module"）。
 - 修法（二选一，推荐 a）：(a) 给 `blockTargets` 补 `.switch_br`/`.loop_switch_br` 分支：`unwrapSwitch(inst)` 遍历 case + else，case body 是单条 `z_br`（见 `appendZSwitchBr`），取 id 经 `label_block` 映射即可；else body 是 `unreach`，无边。(b) 或把每个 continuation 标签所在块显式列为 CFG 根。图只服务 dominance 判定，改完只会更严格。
+- **✅ 已处理 2026-10-15（同 `d9fe3009`）**：选 (a)，并额外把"分支目标查不到 label 块"从静默跳过改为响亮（新助手 `branchTargetBlock` 直接 `gateFail`——缺边只会高估支配，正是这类洞的成因；`switchBodyTargets` 以同一规则解码 case body，嵌套 switch 递归）。门效证明（关键一步）：只装这一半（构建 `247335a9`）时，顺序探针不再到 LLVM，而是在 pass 内 decline：`decline step=emit-verify-dominance tag=store block=10`（`def_pos=35 use_pos=69 def_block=7 use_block=10`，dispatch 边使 block 10 可绕过 block 7 直达）。
 
 **R3-08（P2 · 内部状态泄漏，兄弟站点已修）**：`decodeStationSite`（:1671–1676）在 `pt.ensureFuncBodyUpToDate` 的错误路上不删 `z_expand_active` 条目（`swapRemove` 只在成功路），后续同一 callee 的展开会读成 cycle 而 skip/decline。`expandSpawn`（:3586–3591）同样的 acquire，却在错误路上显式清理并写明了理由（"a failed wait must not leave the child marked as already being expanded"）。同一把守卫、两种清理纪律。
 - 影响面：低（嵌套失败本身已经让编译失败，泄漏只改变后续站点的 decline 理由），但它违反兄弟站点自己声明的约束，也让后续诊断看不到真正原因。修法：照抄 `expandSpawn` 的 catch 块（重新加锁 → `swapRemove` → `return null`）。
