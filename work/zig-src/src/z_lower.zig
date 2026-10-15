@@ -343,11 +343,12 @@ fn setTag(sema: *Sema, inst: Air.Inst.Index, tag: Air.Inst.Tag) void {
 }
 
 /// Store a fresh extra payload offset into a container inst. The payload field depends on the
-/// tag (ty_pl for block/loop, pl_op for cond_br/try) - one place encoding that mapping.
+/// tag (ty_pl for block/loop/inlined bodies, pl_op for cond_br/try) - one place encoding that
+/// mapping, so a container cannot be rewritable in one walk and unhandled in another.
 fn setPayload(sema: *Sema, inst: Air.Inst.Index, payload: u32) void {
     const data_ptr = dataPtrOf(sema, inst);
     switch (tagOf(sema, inst)) {
-        .block, .loop => data_ptr.ty_pl.payload = payload,
+        .block, .loop, .dbg_inline_block => data_ptr.ty_pl.payload = payload,
         .cond_br, .@"try" => data_ptr.pl_op.payload = payload,
         else => gateFail("payload-carrying container tag only"),
     }
@@ -913,10 +914,10 @@ fn verifyBody(
         // is the diagnosis, and the pass would otherwise read it out of bounds deeper in).
         if (idx >= inst_count) ice("body member %{d} out of range (air len {d})", .{ idx, inst_count });
         switch (tags[idx]) {
-            .block, .loop => {
-                const extra = view.extraData(Air.Block, datas[idx].ty_pl.payload);
-                if (extra.end + extra.data.body_len > extra_len) gateFail("block body window out of range");
-                verifyBody(sema, bodyOf(sema.air_extra.items, extra.end, extra.data.body_len), depth + 1);
+            .block, .loop, .dbg_inline_block => {
+                const window = singleBodyWindow(sema, inst) orelse gateFail("single-body container expected");
+                if (window.start + window.len > extra_len) gateFail("single-body window out of range");
+                verifyBody(sema, bodyOf(sema.air_extra.items, window.start, window.len), depth + 1);
             },
             .cond_br => {
                 const extra = view.extraData(Air.CondBr, datas[idx].pl_op.payload);
@@ -3164,10 +3165,11 @@ fn wantMarkTag(marker_kind: MarkerKind, inst_tag: Air.Inst.Tag) bool {
     };
 }
 
-/// Recursively DFS for the first unskipped marker (main + block/loop bodies + cond both
-/// arms; switch-arm payload multi-branches stay out for now (residue preserves the
-/// baseline); depth capped at the walker's own nesting limit, conservatively stopping past
-/// the cap. Read-only, no appends, borrowing safe.
+/// Recursively DFS for the first unskipped marker (main + block/loop bodies + inlined bodies
+/// (`.dbg_inline_block`, where markers carried in by an `inline fn` live) + cond both arms;
+/// switch-arm payload multi-branches stay out for now (residue preserves the baseline); depth
+/// capped at the walker's own nesting limit, conservatively stopping past the cap. Read-only, no
+/// appends, borrowing safe.
 fn findUnskipped(
     sema: *Sema,
     marker_kind: MarkerKind,
@@ -3195,11 +3197,7 @@ fn findUnskippedRec(
     for (body) |inst| {
         const inst_tag = tags[@intFromEnum(inst)];
         if (wantMarkTag(marker_kind, inst_tag) and !skipped.contains(inst)) return inst;
-        if (inst_tag == .block or inst_tag == .loop) {
-            const block_extra = view.extraData(Air.Block, datas[@intFromEnum(inst)].ty_pl.payload);
-            const child_body = borrowBody(sema, block_extra.end, block_extra.data.body_len);
-            if (findUnskippedRec(sema, child_body.get(), marker_kind, skipped, depth + 1)) |found| return found;
-        } else if (inst_tag == .cond_br) {
+        if (inst_tag == .cond_br) {
             const cond_extra = view.extraData(Air.CondBr, datas[@intFromEnum(inst)].pl_op.payload);
             const then_body = borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
             if (findUnskippedRec(sema, then_body.get(), marker_kind, skipped, depth + 1)) |found| return found;
@@ -3209,6 +3207,11 @@ fn findUnskippedRec(
                 cond_extra.data.else_body_len,
             );
             if (findUnskippedRec(sema, else_body.get(), marker_kind, skipped, depth + 1)) |found| return found;
+        } else if (singleBodyWindow(sema, inst)) |window| {
+            const child_body = borrowBody(sema, window.start, window.len);
+            if (findUnskippedRec(sema, child_body.get(), marker_kind, skipped, depth + 1)) |found| {
+                return found;
+            }
         }
     }
     return null;
@@ -3237,7 +3240,6 @@ fn locateMarkerRec(
     const view = airViewOf(sema);
     for (body) |inst| {
         const inst_tag = tags[@intFromEnum(inst)];
-        if (inst_tag != .block and inst_tag != .loop and inst_tag != .cond_br) continue;
         if (inst_tag == .cond_br) {
             const cond_extra = view.extraData(Air.CondBr, datas[@intFromEnum(inst)].pl_op.payload);
             const then_body = borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
@@ -3258,8 +3260,8 @@ fn locateMarkerRec(
             if (locateMarkerRec(sema, else_body.get(), target, depth + 1)) |found| return found;
             continue;
         }
-        const block_extra = view.extraData(Air.Block, datas[@intFromEnum(inst)].ty_pl.payload);
-        const child_body = borrowBody(sema, block_extra.end, block_extra.data.body_len);
+        const window = singleBodyWindow(sema, inst) orelse continue;
+        const child_body = borrowBody(sema, window.start, window.len);
         var child_scan = child_body.cursor();
         while (child_scan.next()) |member| {
             if (member == target) return .{ .owner = inst, .arm = .body, .pos = child_scan.pos - 1 };
@@ -3281,16 +3283,63 @@ fn condArmOf(sema: *const Sema, owner: Air.Inst.Index, arm: Arm) BodyRef {
     return borrowBody(sema, cond_extra.end + then_len, @intCast(else_len));
 }
 
+/// Body window of the single body a container instruction owns. This is the one place that
+/// knows the set of single-body containers and their extra layouts: `dbg_inline_block` is the
+/// slot markers travel in when an `inline fn` is inlined into a caller, and its extra is
+/// `DbgInlineBlock{func, body_len}` rather than `Block{body_len}` - one word more. Switch arms
+/// keep their bodies in per-case extras and stay out of the structural walks (residue declines
+/// them loudly rather than lowering them wrong).
+const OwnBodyWindow = struct { start: usize, len: u32 };
+fn singleBodyWindow(sema: *const Sema, inst: Air.Inst.Index) ?OwnBodyWindow {
+    switch (tagOf(sema, inst)) {
+        .block, .loop => {
+            const extra = airViewOf(sema).extraData(Air.Block, dataOf(sema, inst).ty_pl.payload);
+            return .{ .start = extra.end, .len = extra.data.body_len };
+        },
+        .dbg_inline_block => {
+            const payload = dataOf(sema, inst).ty_pl.payload;
+            const extra = airViewOf(sema).extraData(Air.DbgInlineBlock, payload);
+            return .{ .start = extra.end, .len = extra.data.body_len };
+        },
+        else => return null,
+    }
+}
+
+fn ownBodyOf(sema: *const Sema, inst: Air.Inst.Index) BodyRef {
+    const window = singleBodyWindow(sema, inst) orelse gateFail("single-body container expected");
+    return borrowBody(sema, window.start, window.len);
+}
+
+/// Write back the single body a container instruction owns (new payload re-pointed, old body
+/// orphaned). An inlined body's `func` travels with the rewrite: it names the function the body
+/// came from for debug info, so dropping it would silently change what the AIR says.
+fn writeOwnBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
+    const gpa = sema.gpa;
+    if (tagOf(sema, owner) == .dbg_inline_block) {
+        const payload = dataOf(sema, owner).ty_pl.payload;
+        const func = airViewOf(sema).extraData(Air.DbgInlineBlock, payload).data.func;
+        const new_extra = try sema.addExtra(Air.DbgInlineBlock{
+            .func = func,
+            .body_len = @intCast(replacement.len),
+        });
+        try sema.air_extra.ensureUnusedCapacity(gpa, replacement.len);
+        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(replacement));
+        setPayload(sema, owner, new_extra);
+        return;
+    }
+    const new_block_extra = try sema.addExtra(Air.Block{ .body_len = @intCast(replacement.len) });
+    try sema.air_extra.ensureUnusedCapacity(gpa, replacement.len);
+    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(replacement));
+    setPayload(sema, owner, new_block_extra);
+}
+
 /// Re-fetch the owner body (called after synthesis; the offset handle stays valid across
 /// the appends synthesis performs). The main body has no container: convert its live slice
 /// at the borrow point (no append happens inside this call, so the conversion is exact).
 fn ownerBodyOf(sema: *const Sema, marker_loc: MarkerLoc) BodyRef {
     if (marker_loc.arm != .body) return condArmOf(sema, marker_loc.owner.?, marker_loc.arm);
     if (marker_loc.owner == null) return bodyRefOf(sema, airViewOf(sema).getMainBody());
-    const payload = dataOf(sema, marker_loc.owner.?).ty_pl.payload;
-    const view = airViewOf(sema);
-    const block_extra = view.extraData(Air.Block, payload);
-    return borrowBody(sema, block_extra.end, block_extra.data.body_len);
+    return ownBodyOf(sema, marker_loc.owner.?);
 }
 
 /// Write back the owner body (new payload re-pointed, old body orphaned; cond arms
@@ -3303,10 +3352,7 @@ fn writeBodyAt(sema: *Sema, location: MarkerLoc, replacement: []const Air.Inst.I
             try writer.setMainBody(replacement);
             return;
         }
-        const new_block_extra = try sema.addExtra(Air.Block{ .body_len = @intCast(replacement.len) });
-        try sema.air_extra.ensureUnusedCapacity(gpa, replacement.len);
-        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(replacement));
-        setPayload(sema, location.owner.?, new_block_extra);
+        try writeOwnBody(sema, location.owner.?, replacement);
         return;
     }
     const owner = location.owner.?;
