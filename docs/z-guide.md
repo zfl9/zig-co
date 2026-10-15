@@ -62,19 +62,19 @@ pub const ZTaskContext = struct {
 * 结构体本体会**内联**进 `Task.ctx` ✓（可经 `@task().ctx` 读 ✓，不是指针 ✓）；
 * `@spawn` 时该字段有两种成形方式，由 `ZTaskContext` **有没有 `init`** 决定：
   * **无 `init`** ⇒ 以该类型的**默认字段值**初始化 ✓（等价于 `Context{}` ✓，在**首次驱动之前**就已写入 ✓）；
-    某个字段**没有默认值** ⇒ spawn 处**编译错** ✓（与上游 `T{}` 同一条规则 ✓，钉子 `tests-reject/rej-spawn-userdata-no-default.zig` ✓）；
-    此时 **不接第 4 参**（写了 ⇒ 编译错 ✓，`tests-reject/rej-spawn-userdata-init-required.zig` ✓）。
-    正例钉子 `tests/spawn-userdata-default.zig` ✓（兼钉“首驱前已就位” ✓ 与“挂起后仍对” ✓）。
+    某个字段**没有默认值** ⇒ spawn 处**编译错** ✓（与上游 `T{}` 同一条规则 ✓，钉子 `tests-reject/rej-spawn-ctx-no-default.zig` ✓）；
+    此时 **不接第 4 参**（写了 ⇒ 编译错 ✓，`tests-reject/rej-spawn-ctx-init-required.zig` ✓）。
+    正例钉子 `tests/spawn-ctx-default.zig` ✓（兼钉“首驱前已就位” ✓ 与“挂起后仍对” ✓）。
     `ctx` 字段本身**归用户所有**（头字段写禁只禁另外五个）✓：actor 与驱动双向写同一头
-    `tests/spawn-userdata-write.zig` ✓。
+    `tests/spawn-ctx-write.zig` ✓。
   * **有 `init`**（`pub fn init(self: *@This(), ...) void`）⇒ spawn **分配后**用它构造该字段，首参是
     `&task.ctx`；这是**自引用构造**唯一可行的通道（`prev = next = self` 需要先有地址）✓。
     第 4 参是 `init` 的**位置实参元组**（`.{}` ≡ 省略 ✓），在 spawn 处求值后转发 ✓。
     签名被 Sema **严格**校验（首参必须是 `*@This()`、返回 `void`、非泛型、无 `comptime` 形参）——
-    因为 pass 只组装 call，不重读签名 ⇒ 六条 reject 钉子 `tests-reject/rej-spawn-userdata-init-{required,bad-receiver,
-    returns-value,comptime-param,zero-sized,arity,arg-type}.zig` ✓。
+    因为 pass 只组装 call，不重读签名 ⇒ 六条 reject 钉子 `tests-reject/rej-spawn-ctx-init-{required,bad-receiver,
+    returns-value,comptime-param,arity,arg-type}.zig` ✓。
     头在 `@spawn` **返回前**已构造完（hook 在首次 actor 调用之前跑）⇒ 调用者先读头也是安全的 ✓；
-    正例 `tests/spawn-userdata-init-{selfref,noargs,runtime-args}.zig` ✓。
+    正例 `tests/spawn-ctx-init-{selfref,noargs,runtime-args}.zig` ✓。
     * **hook 里怎么写才不白拷**（上游 RLS 规则，源码依据 `lib/std/zig/AstGen.zig`）：
       写 `self.* = .{ .a = x, .b = y }`（**匿名** `.{}`）时，左值是指针 ⇒ 每个字段的值**直接以该字段为
       result location** 求值 ⇒ AST 层就展开成 `field_ptr + store`，**零中间值、零拷贝** ✓；
@@ -83,7 +83,7 @@ pub const ZTaskContext = struct {
       逐字段写 `self.a = x` 同样零拷贝。注意这不是优化器的作为：两种写法生成的 AIR 与优化级别无关，
       Debug 与 ReleaseSmall 一样。完整源码考据见 `docs/discussions/2026-09-25-result-location-semantics.md`。
 * `@spawn` 的目标**必须**是 `z_fn` ✓，实参必须是**元组** ✓，返回类型必须与 `Result` 一致 ✓
-  （不符 ⇒ 编译错 ✓，见 `tests-reject/rej-spawn-{not-zfn,args-not-tuple,restype-mismatch}.zig` ✓）；
+  （不符 ⇒ 编译错 ✓，见 `tests-reject/rej-spawn-{not-zfn,args-not-tuple,result-type-mismatch}.zig` ✓）；
   参数个数不是 3/4 ⇒ `@spawn expects 3 or 4 arguments` ✓（`tests-reject/rej-spawn-arity.zig` ✓）。
 
 ## 4. 原语速查

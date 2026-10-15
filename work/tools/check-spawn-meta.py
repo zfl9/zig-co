@@ -14,7 +14,7 @@ Result can produce a false positive, and a return type that is only concrete at 
 candidate finder, not an oracle -- confirm a hit by compiling the case.
 
 Scan the forward corpora only. `tests-reject/` pins the guard on purpose (see
-`rej-spawn-restype-mismatch.zig`), so its hits are the expected verdict, not a defect.
+`rej-spawn-result-type-mismatch.zig`), so its hits are the expected verdict, not a defect.
 
 Usage: check-spawn-meta.py DIR [DIR...]
 """

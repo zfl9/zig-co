@@ -120,7 +120,7 @@ const struct_val = try block.addAggregateInit(struct_ty, field_inits); // :20965
 
 `init` 是普通函数，用户写 `self.* = .{ .a = x }` 时按 §2.4 + §2.2 走 in-place，**零拷贝**；
 写 `self.* = T{ .a = x }` 则按 §2.1 多一次 aggregate + 拷贝。`docs/z-guide.md` 的 init 段已写此提示，
-正例见 `tests/spawn-userdata-init-runtime-args.zig`（该测试的 `self.* = .{ .total = …, .label_len = … }`
+正例见 `tests/spawn-ctx-init-runtime-args.zig`（该测试的 `self.* = .{ .total = …, .label_len = … }`
 正是零拷贝形态）。
 
 ## 4. 复核方法

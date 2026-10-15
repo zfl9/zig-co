@@ -109,7 +109,7 @@ unit 的 `ResultType`。spec §1.3/第 68 行要求**严格相等**（Sema 比 i
 
 **新工具**：`work/tools/check-spawn-meta.py` —— 该类缺陷的 lint。要点：
 - 泛型实例化**不判定**（返回类型含 `comptime T: type` / `anytype` 参数或 `@TypeOf` 时，只有 spawn 点才定型）；
-- 只扫 forward 语料（`tests-reject/` 故意钉这条守卫，见 `rej-spawn-restype-mismatch.zig`）；
+- 只扫 forward 语料（`tests-reject/` 故意钉这条守卫，见 `rej-spawn-result-type-mismatch.zig`）；
 - 已用构造夹具自检：真命中 1 条、泛型跳过 1 条、匹配项不报。
 
 **未修（属方案选择，留待裁定）**：`control-if-else-chain` 的 meta 是 `error{}!u8`，而 worker 写 `!u8`（推断错误集）

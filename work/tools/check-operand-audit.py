@@ -48,7 +48,7 @@ CASES = (
     # The spawn prologue's `init` hook call, with its arguments evaluated at the spawn site and
     # its receiver computed from the head. Pinned because that call is emitted by the pass
     # itself, so nothing else in the suite would notice the walk losing track of it.
-    "spawn-userdata-init-runtime-args",
+    "spawn-ctx-init-runtime-args",
 )
 RUN_ROOT = "work/log/gate-operand-audit"
 # How many disagreement lines are quoted per pin; the counts are always printed in full.

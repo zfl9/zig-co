@@ -41,7 +41,7 @@
   ③ `resolveInferredErrorSet` 经注册 R 恢复 carrier（否则读错 union 字段 panic）；
   ④ pass 在 station 解码 + 帧 Result 处只读记忆换具体集，空则响亮 decline；
   ⑤ spawn Result 检查由全等放宽到 coercion（payload 一致、错误集按子集、`anyerror` 置顶；
-  非 EU 路径保持全等，`rej-spawn-restype-mismatch` 原钉不动）。
+  非 EU 路径保持全等，`rej-spawn-result-type-mismatch` 原钉不动）。
 * 实施中抓到真 bug 一枚：`.func` 键哈希/eql 无条件 `errorUnionPayload(func return)`，
   ActorRet 直接 panic（fs-write 首跑 core dump）。修为只 strip 真 EU，同修两处。
 * 验证：`tests/zfn-inferred-errset-fs-write.zig` 转正（真实 fs IO 端到端）；
