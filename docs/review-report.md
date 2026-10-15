@@ -641,6 +641,7 @@
 
 **R3-02（一致性 · 低）**：`locateMarkerRec` 的深度上限是 **8**（`z_lower.zig:3228`），而其余所有 walker 一律 **64**（`verifyBody:895`、成员检查:2463、`findUnskippedRec:3188`、`walkBody:2724`），且 2463 处注释明确写着“上限必须与发射器的 64 一致，否则把发射器愿意铺的形状读成成员缺口”。后果：嵌套 9–64 层的 z_spawn/z_resume 会被 `findUnskipped` 选中、却 `locateMarkerBody` 定位失败 ⇒ skip（残标记 → decline）。安全，但属**假性 decline**；应提到 64，或注明 8 的理由。
 - **✅ 已处理 2026-10-15（`09bee04b`）**：取值 **64**，并把五个上限收敛为一个具名常量 `max_body_nesting`（`:88`，注释写明 survey 的 `.nest_depth` 是执行点、偏小即把发射器愿意铺的形状读成缺口、超限仍是响亮 decline）。`locateMarkerRec` 补上理由注释（reach 必须与移交 target 的搜索一致）。
+- **后续（2026-10-15，`b51c7bee`）**：包线改为 **256** 层，并给 `.nest_depth` 加了专属报文（不再打印内部标签）。依据见下节「嵌套深度包线评估」的决定段。
 - **证据（老二进制先证门、新二进制再证修）**：12 层嵌套的 spawn 站点探针（`tests-probe/deep-nest-spawn-12.zig` → 毕业后改名 `tests/spawn-deep-nesting-12.zig`）：旧二进制 **REJECT**，日志直指机制：`spawn skip: const alloc_loc = locateMarkerBody(sema, alloc_idx)` → `decline step=body-walk-tag tag=z_spawn`；新二进制 **PASS**（`pass=1`）。
 - **包线实测（同形状二分）**：28 层 `if` 过、30 层起拒，报 `z pass could not lower z_call (nest_depth)`——即“每个容器 ≈ 2 层”的计数汇率下 64 ≈ 30 层构造，且超限是**可归属的响亮 decline**（不崩、不错码）。仓库测试最深约 4 层。故 64 保持；**128 无必要**（除非将来真出现 >≈30 层构造的真实程序：那只该连同边界测试一起有意拍板，而不是盲提；`OrderWalk`/`Survey.walkBody` 是包线本体，单提 locate 只会重现旧不一致）。
 
@@ -725,3 +726,19 @@
 6. 若将来真要大幅提高包线，先做 R3-11（把“站点 × 深度”的代价压平），再谈取值。
 
 **R3-11（P3 · 性能 · 评估时新发现）**：站点位于深嵌套内部时，z pass 编译时间随嵌套深度超线性增长（同形状：100 层 5s、200 层 7s、400 层 39s、600 层 119s；对照：站点在顶层 400 层 6s、无站点 400 层 3-4s），2000 层 >600s。当前 `max_body_nesting = 64` 恰好让该区间不可达，所以只有把上限调高（或去掉）才会暴露。建议后续用 perf 采样定位（嫌疑：每站点对各块/各段的重复扫描，或 `verifyEmittedBody` 的 dominance 检查按块数平方计费）。
+
+
+### 决定与落地（2026-10-15，`b51c7bee`）
+
+按推荐采纳 **B（256 层）+ 自解释诊断**：`max_body_nesting` 64 → **256**，常量 doc 重写为“这是**工作量**包线、不是栈保险（上游更浅处先崩）、256 是测试最深形状的 4 倍余量”；`.nest_depth` 走专属报文
+`z pass could not lower {tag}: control-flow nesting deeper than {d} levels is not supported`（其余 survey reason 仍打印标签）。
+
+- 边界复验（新构建 `670edbb2…`）：同一形状 **60 层嵌套构造（≈130 层）由 REJECT 变 PASS**；**200 层构造（≈440 层）秒级 REJECT**，报文即上面那句。
+- 水线：523/523、62/62（含全部门）、64/64、`tests-bug/` 空池。
+
+**R3-12（P2 · 内联 marker 不可见 ⇒ 不透明拒绝）**：`inline fn` 里允许 `@spawn`/`@resume`/`@cancel`（AstGen 只把 `@yield`/`@task`/`z_call` 绑到 z_fn，未对 inline 设界），这些 marker 会被内联进**调用者**的 AIR，包在 `dbg_inline_block` 的 `air_extra` 窗口里。census 是平铺扫表（看得见：`is_z_fn=false markers call=1 spawn=1 resume=1`），但**展开器的两处结构遍历 `findUnskippedRec`（:3173）/`locateMarkerRec`（:3219）只下探 `block`/`loop`/`cond_br`，不认 `dbg_inline_block`** ⇒ 找不到 marker ⇒ 一个都不展开 ⇒ 残留后报 `z pass could not lower z_call: unknown`（`decline` 未记录，日志里没有任何 skip/decline 行）。
+- 证据：同 body 去掉 `inline`（`direct-spawn-in-plain.zig`）= PASS；加 `inline`（`inline-spawn-into-plain.zig`）= REJECT；`--debug-log z_lower` 显示调用者的 census 那行。
+- 意义：这是“为什么不能靠 AstGen/Sema 预打标”的直接证据（AstGen 看到的调用者没有 marker），同时是一处功能缺口：把“spawn+drive”助手标 `inline` 是自然写法，却得到不透明拒绝。
+- 修法选项：(a) **支持**——两处遍历补 `dbg_inline_block` 分支（payload `{func, body_len}`，body 从 payload+2 起），并让写入侧 `ownerBodyOf`/`writeBodyAt`/`spliceAtLoc` 的 `.body` 分支认识 inline 体（它们现在按 `Air.Block` 解码，会把 `func` 当 `body_len`、body 起点错一格——locate 现在看不到 inline 体，所以这三处目前不会误读，属“一旦放开就会错”）；(b) AstGen 直接禁掉 inline fn 里的 marker（`ZFnScope` 加一个 inline 位 + 清晰报文，约 3 行）；(c) 暂缓。**推荐 (a)**：inline 与否不该改变 marker 语义，且 survey/emitter/plan 已能处理 inline 体，缺的只是展开器的两条腿。
+
+**R3-13（P3 · 常开 tripwire 的臂覆盖窄于发射器）**：`verifyBody`（:896 起，唯一入口 `verifyLoweredAir`，每个被 hook 的函数都跑）只下探 `block`/`loop`/`cond_br`/`try`，不认 `dbg_inline_block`，也不认 `switch_br` 的 case/else 体（同样的窄臂也存在于 R3-12 的两处遍历）。后果是覆盖缺口而非错码：这些窗口里的越界成员/窗口不会被这道 tripwire 报出，交给后续读它的 walker（那里是 `ice`）。修 R3-12 时值得把“body 槽位集合”在一处枚举，三处遍历共用。
