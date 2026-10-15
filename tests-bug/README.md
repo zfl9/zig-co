@@ -5,6 +5,23 @@ tests-reject/ = by-design guards; tests/ = green; this directory = everything aw
 disposition. Follow-up topic: work each group below and either fix the compiler,
 pin the guard to tests-reject/, or repair the test.
 
+## 2026-10-15 booking: R3-06 shared station argument (2 files)
+
+Found by the `z_lower.zig` Part 19 close read (see `docs/review-report.md` R3-06/R3-07).
+`relinkSiteArgs` relinks every station's plan-copy arguments with the load placed for one
+station, so when a single cross-suspend value is passed to two `z_call` sites, one site's setup
+store reads a load that does not dominate it.
+
+- `zcall-shared-arg-two-sites-seq.zig` -- **CRASH**: the flat emitter commits, then LLVM aborts
+  with `Instruction does not dominate all uses!` / `Broken module found`. The verify missed it
+  because `blockTargets` does not model the entry dispatch's `switch_br` edges (R3-07).
+- `zcall-shared-arg-two-sites-arms.zig` -- **REJECT** (`emit_shape`, last decline
+  `emit-verify-dominance`): the same bug in the cond_br-arm form, caught by the verify and read
+  as an over-strict decline.
+
+Both share one root cause and are expected to graduate to `tests/` together with the fix
+(minimal repros also live in `tests-probe/` until then).
+
 ## Current status (2026-09-14): **31 files on the books**
 
 ### The G1 group is closed (2026-09-14)
