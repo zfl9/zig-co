@@ -750,3 +750,31 @@
 - **✅ 已处理 2026-10-15（`c3c4d549`）**：单体容器的集合已收敛到 `singleBodyWindow`（R3-12 同一提交），`verifyBody` 现在下探 `dbg_inline_block`（越界报文改为 `single-body window out of range`）；`switch_br` case/else 体仍不在这组遍历内（该位置现在只在 `singleBodyWindow` 的 doc 里声明一次：它们的体在 per-case extra，靠 residue 喊声拒绝而非错降）。
 
 - **✅ 已处理 2026-10-15（`c3c4d549`）**：按 **(a)** 实现。新增 `singleBodyWindow`（单体容器层的唯一解码点：`block`/`loop` 的 `Block{body_len}` 与 inline 体的 `DbgInlineBlock{func, body_len}`，`len: u32` + `start: usize`），`findUnskippedRec`/`locateMarkerRec`/`verifyBody` 三处走同一个解码；写入侧 `ownerBodyOf` 转调 `ownBodyOf`，`writeBodyAt` 的 `.body` 路改走 `writeOwnBody`（重定向 payload 时**保留 inline 体的 `func` 字**）；`setPayload` 的 `ty_pl` 集合补 `dbg_inline_block`（原先直接 **ICE**：`gateFail("payload-carrying container tag only")`）。回归测例两例：`tests/inline-helper-spawn-resume.zig`（普通 fn 中内联助手：spawn+resume+cancel，两个调用点、其中一处在循环体内）、`tests/inline-helper-resume-in-zfn.zig`（z_fn 经内联助手驱动子任务）。
+
+## 2026-10-15 — `z_lower.zig` Pass C 逐行精读（行 1–1713）
+
+> 范围：Part 1 头部/导航、Part 2 AIR reader/prologue/terminal 族、Part 3 frame/task routing（BaseRefs/TaskHead/verifyBody/FrameLayout/FrameAccess/zLowerFnBody/residue 报告）、Part 4 门、Part 9 comp 助手、Part 10 `decodeStationSite`、Part 13 `ZSite`。
+> 方法：逐行 + 不变量交叉验证（布局索引数学 / `@ptrCast` 尺寸与对齐 / 锁 / 越界与回落 / 诊断路径），并对可疑点做构造探针实证。
+> 总体印象：Part 2 的 `BodyRef`/`BodyCursor` 借用纪律、`TaskHead.resolve` 的“按名证明而非按位信任”、`zLowerFnBody` 的三路由（leaf/comp 互斥、actor、plain）+ 快照/回滚 + 残标报告，读下来都自洽且有“为何”注释。发现的缺陷集中在“位图/索引空间上界”与“命名点名的残标集合”。
+
+**R3-14（P1/P2 · 真缺陷 · 编译器 panic）**：`assertPrologueSeeded`（:264）用 `u64` 位图记录“该 base 的哪些字段已被写”，位来自 `seeded |= @as(u64, 1) << @intCast(field_index);`（:299）。`u64` 的移位量是 `u6`，字段索引 ≥ 64 时 `@intCast` 溢出：Debug 构建的编译器直接 panic（"integer does not fit in destination type"），Release 构建则移位未定义。而 frame 的字段索引空间就是**用户实参个数**（`pc=0`、参数 `1..n`），没有任何上界可依。
+- 触发面两处（同一函数、不同调用点）：① `@spawn` 的实参元组 ≥ 64 项（frame 参数槽索引到 64，调用点 `:3928`）；② `z_call` 站点的用户实参 ≥ 64 项（调用点 `:6074`，`emitStation` 的子帧 prologue）。
+- 实证（探针 `work/tmp/probe-args-63/64.zig`）：63 参数 **PASS**；64 参数 **panic**，栈顶 `z_lower.zig:299 in assertPrologueSeeded` ← `z_lower.zig:3928 in expandSpawnOne`。第二路（`work/tmp/probe-zcall-args64.zig`，64 参 child 经 `z_call`）同样 panic，栈顶同址 ← `z_lower.zig:6074 in emitStation`。
+- 修法：把“一次性位图”改成**逐需求槽位查询**（新助手 `prologueSeedsField`：单次扫描 `insts`，看是否存在写入该 base 该字段的 store/`set_union_tag`）。需求槽位数极小（head ≤ 6；frame = `1 + param_count`），复杂度 O(需求 × 指令数)，无分配、无上界、无序依赖，且删掉了 `@intCast` 移位这一类 UB。
+- 回归钉：`tests/manyarg-64-cross.zig`（64 参 z_fn；直接 spawn 钉 `:3928` 路，经 `z_call` 站点钉 `:6074` 路；两路各得 0..63 之和 = 2016）。修前形状即两探针的 panic 形状，判别力直接。
+
+**R3-15（P3 · 诊断点名错）**：`countZMarkers`（:1498）与 `firstResidueTag`（:1511）把 `.z_task`/`.z_task_ty` 一并计为“残标”，但这两个是 R2-25 定性的**纯值**标记（backend 自己就能 lower，`mustLower=false`）。于是在一个**降级失败**的 z_fn 里，只要 `@task()` 出现在真残标之前，报告就会点名它。
+- 实证：`@task()` + 200 层深埋 `@yield`（`work/tmp/probe-deep-task-200.zig`）得到 `error: z pass could not lower z_task: control-flow nesting deeper than 256 levels is not supported` —— 真正没展开的是 `z_yield`。
+- 安全性论证：z_fn 的形状铁律（AstGen：“must contain z_call or @yield”）保证任何 z_fn 至少有一个真标记，故把纯值标记排除出残标集合**不会**让“该报未报”（只让点名正确）。
+- 修法：两个扫描只计 `z_call`/`z_spawn`/`z_yield`/`z_resume`/`z_cancel`（doc 写明理由）。
+
+**R3-16（P3 · 一致性 · 文件自述策略）**：`fieldPtrBase`（:681）的 `else => unreachable` 是全文唯一裸 `unreachable`，与文件自己写下的策略冲突（`:468` `gateFail` doc：“`unreachable` is undefined behavior in a Release-built compiler … 值位置也该用 `gateFail`”）。改为 `else => gateFail("field-pointer tag expected")`。
+
+**R3-17（P3 · 一致性 · 静默失败类）**：`FrameLayout.advance`/`audit` 及同族前置条件（`appendPc`/`appendChild`/`childSlot`）用 `std.debug.assert`（14 处），而 `audit` 的自述失败模式恰恰是“`a boundary that disagrees with the list is a silent mis-offset rather than a visible failure`”，且它在生产路径上被调用（`emitPlan` 建帧处 `:7452`）。同族另一处：`appendZSwitchBr` 的 payload 长度对账（`:4244`，注释自述“gap … silently hands the reader whatever the other writer parked there”）。这些都在“每函数一次/每次 switch 一次”的量级，转 `assertAlways` 无成本顾虑，改为恒开。
+- **不改而记录**：`:4792`（`subjectRedefinedBefore` 内的 survey 一致性断言）位于 R3-11 点名的 N² 循环内，恒开化会把一次廉价断言变成热路径分支，保持 debug 级；`:6175`/`:6177`（dbg 标签集成员）由 `comptime` 的 `auditTagSet` 证明，运行时断言只是文档，保持 debug 级（若要收紧，应直接改成 `comptime` 断言而非恒开运行时断言）。
+
+**R3-18（P3 · 死指针）**：文件头的导航图与 Part 3 banner（`:17`、`:840`）写 `routeTopInst`/`seg*`，但 `routeTopInst` 全树仅此一处引用（符号不存在，疑似早期重构残留），`seg_of` 实际在 Part 17（`OrderWalk`，`:4504`）。改为 Part 3 实际内容（`BaseRefs`/`verifyBody`/`FrameLayout`/路由）。
+
+**R3-19（nit · 观察）**：`emitTerminalSequence` 的 `outer_else: [6]`（`:770`）恰好被写满（canceling 臂 3 + hook 2 + join 1），无注释/断言兜住“再多一条就越界”。已补一句边界说明（不动代码结构）。
+
+- **验证（指纹 `b3156eaf`）**：正向 **526/526**（含新钉 `tests/manyarg-64-cross.zig`）、reject 62/62（双门 OK）、单测 64/64、anchors 76/5/0；两条探针：64 参 spawn 与 64 参 station 由 panic 变 **PASS**（另测 63/128 参 PASS）；`@task()` + 深埋 yield 的报错由 `z_task` 变 `z_yield`。
