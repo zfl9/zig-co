@@ -85,6 +85,13 @@ fn declineMark(slot: *DeclineReason, reason: DeclineReason) void {
 /// (pinning :usize would only move conversions to u32 sites, needing heavier @intCast).
 const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 
+/// Container nesting the pass admits below a function's main body. The survey's walk declines
+/// deeper bodies (`.nest_depth`), and every walker that reads or rewrites a body has to admit at
+/// least that much: a tighter cap reads the emitter's own shapes as missing and declines them.
+/// Overrunning the limit stays a decline, never a wrong answer. Shared by all five caps so they
+/// cannot drift apart.
+const max_body_nesting = 64;
+
 /// z-pass layout constants: Task = lib/std/ztask.zig Task{ ctx (initialized at the spawn
 /// site with the context type's own default value), entry, alloc_align, alloc_size, state, canceling },
 /// frame tuple = { pc, params, locals, spills, child } (param/local/spill slots always derive as
@@ -890,7 +897,7 @@ fn verifyBody(
     depth: usize,
 ) void {
     // Deeper than any written body; the walkers report runaway nesting on their own.
-    if (depth > 64) return;
+    if (depth > max_body_nesting) return;
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     const inst_count = tags.len;
@@ -2460,7 +2467,7 @@ fn assertEmitOrder(
     // Same nesting limit as the marker DFS and the emitter's walker: a tighter cap here declines
     // shapes the emitter is willing to lay down, which reads as a membership gap rather than the
     // shape check this is meant to be.
-    if (depth > 64) return false;
+    if (depth > max_body_nesting) return false;
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     for (body) |inst| {
@@ -2705,7 +2712,8 @@ const Survey = struct {
         loop_depth: u32,
         nest_depth: u32,
     ) Zcu.SemaError!void {
-        if (nest_depth > 64) { self.mark(.nest_depth); return; }
+        // The pass's nesting envelope; this is the site that enforces it.
+        if (nest_depth > max_body_nesting) { self.mark(.nest_depth); return; }
         const gpa = sema.gpa;
         const tags = sema.air_instructions.items(.tag);
         const datas = sema.air_instructions.items(.data);
@@ -3165,11 +3173,11 @@ fn findUnskippedRec(
     skipped: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     depth: usize,
 ) ?Air.Inst.Index {
-    // The walker that lays a body down admits nesting up to 64 (OrderWalk), so the search has
-    // to reach at least as deep: a marker the search never visits leaves the emitter a body it
-    // would have carried, which reads as "no lowering path claimed this shape". Past the walker's
-    // own limit a residue still declines, so the cap stays as a guard rather than disappearing.
-    if (depth > 64) return null;
+    // The survey's walk admits nesting up to max_body_nesting, so the search has to reach at
+    // least as deep: a marker the search never visits leaves the emitter a body it would have
+    // carried, which reads as "no lowering path claimed this shape". Past the walker's own limit
+    // a residue still declines, so the cap stays as a guard rather than disappearing.
+    if (depth > max_body_nesting) return null;
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     const view = airViewOf(sema);
@@ -3209,7 +3217,10 @@ fn locateMarkerRec(
     target: Air.Inst.Index,
     depth: usize,
 ) ?MarkerLoc {
-    if (depth > 8) return null;
+    // Reach has to match the search that handed over the target (findUnskippedRec): a marker
+    // admitted there but not locatable here declines a station the emitter would have carried,
+    // which looks like a missing shape rather than a depth cap.
+    if (depth > max_body_nesting) return null;
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     const view = airViewOf(sema);
