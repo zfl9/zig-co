@@ -809,6 +809,8 @@
 - **陷阱**：换一种读法就会变脸 —— 若按 Index 解并要求“内层 call 已是 body 成员”，`find`/`verify` 会永远找不到（内层 `.call` 被 Sema 从块流里剪掉、不属于任何 body，`seen`/`defined` 里都没有）⇒ `verify` 族会**拒绝所有含 z_call 的程序**。正确写法是让该臂显式 abstain（理由 `visitStationArgs` 的 doc 已写明：伪指令只是“站进”内层 call，不复制 ref），内层实参仍由 `visitStationArgs` 覆盖。
 - **同族死码核对**：AIR 侧 `.z_task_ty` **从不产生**（`Sema.zirZTaskTy:7658-7663` 返回 `Air.internedToRef(task_types.task_ty.toIntern())`；`src/` 其余命中只有 Air.zig 自己的 tag 集与 `print_zir` 的 ZIR 分派）⇒ `visit`/`assertEmitOrder`/`non_register_tags`/`zpass_tags`/发射器 decline 组里的 `.z_task_ty` 全是防御项。`.z_task` **会**产生（`Sema.zig:7599`）且在 walker 之前被就地改写成 task 实参的 `.bitcast`（`z_lower.zig:7029-7035`）⇒ 无残留伪指令。
 
+- **处置（2026-10-16，`38ec7dcc`，零行为）**：三处对齐数据模型 —— `visit` 的 `.@"z_call"` 臂不再把尾字当 `Ref` 送 `slot`，而是显式声明“本指令无自有操作数”（尾字是内层 `.call` 的 `Index`；用户实参由同一 `walkUser` 里的 `visitStationArgs` 走）；`Air.zig` 的 tag doc 从“trailing inner `.call` **ref**”改为“inner `.call` 的 instruction index（`Index`，不是 `Ref`）”并写明原因（内层 call 被剪出块流、无 body 拥有、实参留在其 arg table）；`Sema.zig` 两处发射注释同步。find/verify/replace 三态下与旧行为逐位等价（旧读法靠 bit31 巧合），但**陷阱来源已消除**：该臂现在不读任何 word，后人无从“顺手”把它改成“按 Index 解并要求内层 call 是 body 成员”。
+
 **R3-21（P2 · 性能 · 实测，接住 R3-11）：z_fn 的代价还有一条“宽度”轴，256 包线不覆盖它**
 
 | 形态（源探针） | 100 臂 | 200 臂 | 400 臂 | 700 臂 | 同形 plain 对照 |
@@ -857,7 +859,7 @@
 **四条覆盖事实**
 
 - **decline 即拒绝**：526 例全量审计跑（`work/log/passd-audit-all/…`）的日志里 `decline` 计数 **0** ⇒ 任何一次 decline 都以拒绝收尾；反过来，pass 日志里的 `decline step=…` 就是“某合法体被拒”的信号 —— R3-23 正是这么发现的。
-- **`try_ptr` 通路是接线完整但未受测**：它由 AstGen 的“`try` 结果被按引用请求”（`ri.rl == .ref/.ref_coerced_ty`，`AstGen.zig:6135`）产生，pass 侧九处一致接线（`:577` / `:1581` / `:1878` extra 臂 / `:2046` visit 臂 / `:2475` assertChildren / `:2802` survey / `:4397` container_tags / `:4621` plan / `:4704`+`:4713` lowerTries / `:6261` 发射体）。四个候选源形状（`try p.*`、字段、数组元素、值，`probe-tryptr-shapes.zig`）只生成普通 `try`；`&(try p.*)` 被 Sema 按类型拒（`probe-tryptr2.zig`）⇒ 臂接线完整，但正例套件与探针都没把它逼出来，记为“未受测”。
+- **`try_ptr` 通路是接线完整但未受测**：它由 AstGen 的“`try` 结果被按引用请求”（`ri.rl == .ref/.ref_coerced_ty`，`AstGen.zig:6135`）产生，pass 侧九处一致接线（`:577` / `:1581` / `:1878` extra 臂 / `:2046` visit 臂 / `:2475` assertChildren / `:2802` survey / `:4397` container_tags / `:4621` plan / `:4704`+`:4713` lowerTries / `:6261` 发射体）。四个候选源形状（`try p.*`、字段、数组元素、值，`probe-tryptr-shapes.zig`）只生成普通 `try`；`&(try p.*)` 被 Sema 按类型拒（`probe-tryptr2.zig`）⇒ 臂接线完整，但正例套件与探针都没把它逼出来，记为“未受测”。 → **✅ 已实测结项（2026-10-16 节，`38ec7dcc` + `3ed2195e`）**：断点计数显示既有正例已命中 8/9 臂；唯一 0 命中的 `assertChildren` 臂结构性不可达（结构自检走发射后体）；并新增站结果派生操作数的行为用例。
 - **`loop_switch_br` 只在 switch-continue 形态出现**：普通 switch 在循环里（`probe-dispatch-1/2.zig`）与 labeled switch（`probe-battery-labeledswbreak.zig`）降级体里都是 `switch_br`；而 continue 形态已在 R3-23 被拒 ⇒ 发射体与 plan 里那些 `loop_switch_br` 臂在今天的输入下不可达（Pass B 已记），它是 R3-23 方案 (ii) 的对象。
 - **两条路由的自检分工（实测，解释了 `assertLowered` 为何只挂 z_fn）**：z_fn 的体被展平成 z 标签（容器只剩入口 `switch_br`），自检 = `assertLowered`（结构/越界/重复定义/发射序/支配/残留伪指令）+ `verifyEmittedBody`（发射后：重复指令/槽对齐/漏引用/操作数/支配）；plain 路只做 `expandDrive`/`expandSpawn` 的就地展开（append-only），体保持普通 AIR 交后端 ⇒ 自检 = `verifyLoweredAir` + 残留伪指令报告。函数末尾的注释把理由写明了：claimed body 可能把被取代的伪指令留在死代码里（死代码后端不走，且 `assertLowered` 已证可达体干净），而未被声称的体才会把活伪指令交出去。
 
@@ -877,6 +879,34 @@
 | 4334–7935 | Part 19 flat plan/发射器 | 2026-10-15 轮（“Part 19 4250–7788”，R3-01..13） |
 
 - **结论**：Part 分区表里的每个 Part 都至少经过一轮逐行精读，相邻轮次的区间在边界处相接，无未读空洞；最近一个落地项是 R3-20（`20abafb1`）。
-- **仍是开放的**（记录在案，不是漏读）：R3-21 宽度代价（与 R3-11 ① 同一修法）、R3-22 `z_call` 臂改显式 abstain、R3-23 switch-continue 的（i）诊断口径或（ii）支持。
-- **记录不改**：Pass C 节保留的两处 debug 级断言（N² 热循环内那一处、comptime 已证的那一处）；`try_ptr` 通路接线完整但当前语料未把它逼出来（未受测）。
+- **仍是开放的**（记录在案，不是漏读）：R3-21 宽度代价（与 R3-11 ① 同一修法）、R3-23 switch-continue 的（i）诊断口径或（ii）支持（R3-22 已结项，见其条目处置行）。
+- **记录不改**：Pass C 节保留的两处 debug 级断言（N² 热循环内那一处、comptime 已证的那一处）；`try_ptr` 通路与覆盖已实测结项（见 2026-10-16 节）。
 - **兜底面**（设计分工，非读数缺口）：容器操作数由静态锁步门 `check-walk-lockstep.py` 承担；伪指令载荷由残留伪指令门（`check-pseudo-residue.sh`）与操作数差分审计（`ZIG_CO_AUDIT_AIR_OPERANDS=1`）承担。
+
+---
+
+## 2026-10-16 — try_ptr 通路覆盖实测（结项）
+
+Pass D 记「`try_ptr` 通路接线完整但未受测」。本轮按**测试缺口**处置，口径是实测而非阅读推断。
+
+**方法**：Debug 版 stage3 编译器上做 gdb 断点计数 —— 9 条 `try_ptr` 臂各下一 `break` + `commands/silent/printf/continue`，跑完整一次编译后数命中（脚本 `work/tmp/gdb-tryptr.cmds`，原始输出 `work/tmp/gdb-tryptr-{existing,new}.txt`）；断点行号对应当前树。
+
+| 臂（`z_lower.zig`） | `tests/try-ptr-cross-yield.zig` 命中 |
+|---|---|
+| `collectBodyTaggedIn` try_ptr（`:577`） | 1 |
+| `surveyBodyMembers`（`:1582`，含 std 体） | 82 |
+| `Walker.extra` 读 `TryPtr.ptr`（`:1881`） | 3 |
+| `Walker.visit -> extra`（`:2048`） | 3 |
+| `assertChildren`（`:2481`） | **0** |
+| `Survey.walkBody`（`:2808`） | 1 |
+| `OrderWalk.walk`（`:4629`） | 1 |
+| `lowerTries` 指针分支（`:4721`） | 1 |
+| `Emitter.emitBody`（`:6271`） | 1 |
+
+- **结论 1（原记录被推翻）**：既有正例已命中 **8/9** 臂。Pass D 当时只查了探针（`probe-tryptr-shapes.zig` 的四种源形状 + `&(try p.*)` 被 Sema 按类型拒），漏了语料里的 `tests/try-ptr-cross-yield.zig`（`340a8fbe` 引入，注释里已写明该形状）。
+- **结论 2（唯一 0 命中臂）**：`assertChildren` 的 try/try_ptr 两臂**结构性不可达**：`assertLowered` 走的是**发射后**的 main body，而 try/try_ptr 在那里已被 stand-in（flag + payload + 内联错误路）取代；对值 try 兄弟臂用 `tests/zfn-try-call.zig` 复核同样 0 命中。两臂保留：将来扁平体里若真留下 try，它们会正确枚举子体，而不是被 `else` 静默当叶子。
+- **新增行为覆盖（`3ed2195e`）**：`tests/try-ptr-station-operand.zig`（正例 527）——try_ptr 的操作数**由站结果派生**：`e = z_call maybe(n)` 把 errunion 落进帧槽，`&(try e)` 使 `TryPtr.ptr` 指向 pass 自己写过的帧槽地址，payload 指针再跨一个 z_call 站。实测 AIR 证据：`is_non_err_ptr` / `unwrap_errunion_payload_ptr` 作用在该帧槽地址上，payload 指针经 store/load 跨站（与既有参数形用例互补）。
+- **未发现缺陷**：该形状本就正确（新用例首跑 PASS）；缺的是覆盖，不是行为。
+- **锁步门的臂数变化**：`z_call` 走查臂不再读任何成员 ⇒ `check-air-data-lockstep.py` 的映射臂数 **195 → 194**，正是本轮改动的预期（该臂的实参面由 `visitStationArgs` 承担）。
+
+**水线**（指纹 `dd2eff68`）：正向 **527/527**；reject **63/63**（annotation 64 matched / 0 mismatch、pseudo residue OK、guard 30/25/0）；anchors 83/5/0；air data lockstep `tags=222 narrow=35 overrides=35 cited=8 arms=194`；walk lockstep `222/217/222/33/5`；操作数审计 902 指令 / 6 pin；载体门 `pseudo=2 container=2 spill=104`；单测 **64/64**。
