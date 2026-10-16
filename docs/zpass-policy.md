@@ -5,7 +5,9 @@
 > after the flat-emitter closeout: the `.rejected` survey-union channel and the `todo`
 > gap channel are both retired, the last 5 `unreachable` sites are converted to
 > `gateFail`); the rules are normative for new code in this pass.
-> Companion: `archive/2026-09-10-marker-lifecycle.md` (marker state machine + troubleshooting, plant-pipeline era).
+> Companion: `archive/2026-09-10-marker-lifecycle.md` - the plant-pipeline era's
+> pseudo-instruction state machine + troubleshooting; the record keeps that era's naming
+> because a frozen snapshot quotes the code as it was.
 
 ## Reject channels: which mechanism when
 
