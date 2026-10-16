@@ -18,7 +18,7 @@
 #   RUNFAIL   run failure / run timeout / harness anomaly                 red
 #   TIMEOUT   compiler exceeded the compile budget                        red
 #   CRASH     compiler crashed (any 128+signal, e.g. SIGABRT/SIGSEGV/SIGKILL, or a
-#             panic/ICE marker in the log)                                red
+#             panic/ICE signature in the log)                             red
 # Summary line (identical shape everywhere):
 #   pass=P reject=R compiled=C runfail=F timeout=T crash=X (total=N)
 # A final invariant checks pass+reject+compiled+runfail+timeout+crash+other == total,
