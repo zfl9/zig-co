@@ -3,7 +3,7 @@
 // load (deref of a value): the const-binding path descends one childType level
 // instead of taking the root slot type as the value's type (the old symptom was "expected '*u8',
 // found 'u8'", plain-fn semantics were already correct). The direct-deref spelling is covered by
-// tests/ptrcast-cross.zig. The marker-less spelling fell under spec 1.1's must-contain rule, which
+// tests/ptrcast-cross.zig. The pseudo-free spelling fell under spec 1.1's must-contain rule, which
 // masked the deref-binding capability this case pins.
 // The result is asserted: the pilot original only printed it.
 const std = @import("std");
@@ -14,7 +14,7 @@ pub const ZTaskContext = struct {
 z_fn job() u32 {
     var x: u32 = 0x1234;
     const p: *u8 = @as(*u8, @ptrCast(&x));
-    // Spec 1.1 wants a z element; the marker also makes this a cross-suspend const binding,
+    // Spec 1.1 wants a z element; the pseudo-instruction also makes this a cross-suspend const binding,
     // which is the shape the case is about.
     _ = @yield();
     const v = p.*;

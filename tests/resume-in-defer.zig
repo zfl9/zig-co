@@ -8,7 +8,7 @@ z_fn worker(v: u32) u32 {
     _ = @yield();
     return v + 1;
 }
-// Driving another task from a defer body works: the drive-layer markers (@resume/@cancel/@spawn)
+// Driving another task from a defer body works: the drive-layer pseudo-instructions (@resume/@cancel/@spawn)
 // are not gated by the defer depth, because they never suspend the deferring actor -- the defer
 // runs at scope exit and simply drives a different task to completion. Contrast the suspend
 // primitives, which are rejected inside defer/errdefer (rej-defer-suspend / rej-defer-zcall).

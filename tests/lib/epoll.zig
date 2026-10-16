@@ -8,7 +8,7 @@
 //   4. cancelPending() = timeout eviction (cooperative @cancel).
 //   5. shutdownAll() = graceful shutdown (bulk cancel, then resume each task to completion).
 //
-// Note: this library stays marker-free on purpose: @resume/@cancel markers inside generic
+// Note: this library stays pseudo-free on purpose: @resume/@cancel pseudo-instructions inside generic
 // bodies do not lower (the pass visits concrete roots only), so driving always lives in
 // the test mains (one small loop each); the library keeps the schedule policy (ready table).
 // Done-ness is tracked in the caller's sigs table (1 = complete), preserving the original
@@ -16,7 +16,7 @@
 
 const std = @import("std");
 
-/// Mock kernel event kind (marker only for now: @resume carries no event payload yet).
+/// Mock kernel event kind (a placeholder only for now: @resume carries no event payload yet).
 pub const Event = enum(u8) {
     readable,
     writable,

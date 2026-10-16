@@ -10,7 +10,7 @@ pub const ZTaskContext = struct {
 // T is a comptime type parameter and x crosses segments; three instantiations u32/u16/u8 verify
 // instantiation dedup and frame reload.
 z_fn leaf(x: u32) u32 {
-    // Marker required by spec 1.1 (this helper is the chain's leaf).
+    // Pseudo-instruction required by spec 1.1 (this helper is the chain's leaf).
     _ = @yield();
     return x + 1;
 }

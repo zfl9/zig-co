@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
     pub const Result = [4]u8;
     pub const ResumeArg = struct {};
 };
-// The leaf suspends and returns an aggregate. Both markers must lower (the leaf's @yield and
+// The leaf suspends and returns an aggregate. Both pseudo-instructions must lower (the leaf's @yield and
 // the compositor's z_call), and the aggregate itself is not the blocker elsewhere.
 z_fn leaf() [4]u8 {
     _ = @yield();

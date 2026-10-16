@@ -1,5 +1,5 @@
 // error: expected at most 1 tuple fields; found 2
-// The fourth argument unpacks positionally into `init`'s declared parameters, and the marker
+// The fourth argument unpacks positionally into `init`'s declared parameters, and the pseudo-instruction
 // that types it is built from the hook's signature, so a wrong arity is caught by the tuple
 // itself, at the argument expression, before the spawn site ever sees it.
 const std = @import("std");

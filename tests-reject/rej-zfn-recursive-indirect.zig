@@ -4,7 +4,7 @@
 // recursive type. Sema records the z_call edges between z_fns and reports the cycle at the
 // call that closes it (the Sema-side graph is the only place that still knows the call
 // site; the pass meets the same shape through its expansion re-entry guard, where it can
-// only decline silently and leave the generic marker backstop at codegen).
+// only decline silently and leave the generic pseudo-instruction backstop at codegen).
 // The bodies deliberately use z_call without @yield: with both, the spec 1.1 mix guard
 // ("z_fn cannot mix z_call and @yield") would fire first and hide the recursion path.
 const std = @import("std");

@@ -9,7 +9,7 @@ pub const ZTaskContext = struct {
 // in fact s is passed to leaf as an argument and leaf(s)=s+1, so s doubles and adds one each time.
 // The behavior was always correct.)
 z_fn leaf(x: u32) u32 {
-    // Marker required by spec 1.1 (this helper is the chain's leaf).
+    // Pseudo-instruction required by spec 1.1 (this helper is the chain's leaf).
     _ = @yield();
     return x + 1;
 }

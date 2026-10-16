@@ -1,6 +1,6 @@
 // Non-void child result coverage: a non-void child (a leaf returning u32 across a yield).
-// compA: the marker is used within the segment (an else-head load plus a global remap); compB: the
-// marker is used across segments
+// compA: the pseudo-instruction is used within the segment (an else-head load plus a global remap);
+// compB: the pseudo-instruction is used across segments
 // (the done arm stores a frame slot, then 4c fetches it segment by segment plus a tail ret). All
 // top-level spawns (block nesting is not covered by this file).
 // Expect: PASS, RUN=0.

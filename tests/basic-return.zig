@@ -1,4 +1,4 @@
-// spec 1.1 requires a z element, so the marker is conditional now --
+// spec 1.1 requires a z element, so the pseudo-instruction is conditional now --
 // the case still covers a spawn that completes without any drive and delivers the value.
 const std = @import("std");
 pub const ZTaskContext = struct {

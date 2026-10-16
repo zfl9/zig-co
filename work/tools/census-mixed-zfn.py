@@ -5,7 +5,7 @@ File-level greps mislead here. Every test driver (`pub fn main`) spawns and resu
 `@spawn`/`@resume` appear in most specimen files without ever sitting inside the mixed body;
 only a per-body scan answers what the one-primitive rule would have to carry.
 
-The scan brace-matches each `z_fn name(...) { ... }` body and counts the markers inside it, so
+The scan brace-matches each `z_fn name(...) { ... }` body and counts the primitives inside it, so
 the output is the input set for the D1 decision (docs/discussions/2026-09-14-d1-mixing-route.md).
 
 Usage:
@@ -18,7 +18,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from zfn_bodies import strip_comments, zfn_bodies  # noqa: E402  (sibling module, shared scan)
 
-MARKERS = ("@yield", "z_call", "@spawn", "@resume", "@cancel", "@task")
+PRIMITIVES = ("@yield", "z_call", "@spawn", "@resume", "@cancel", "@task")
 
 
 def main() -> int:
@@ -37,7 +37,7 @@ def main() -> int:
             where = f"{path.stem}:{fn_name}"
             if re.search(r"[^_\s]\s*=\s*@yield\(\)", code):
                 value_yield.append(where)
-            present = [marker for marker in MARKERS if marker in code]
+            present = [primitive for primitive in PRIMITIVES if primitive in code]
             if present == ["@yield", "z_call"]:
                 plain.append(where)
             else:

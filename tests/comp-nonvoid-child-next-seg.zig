@@ -1,7 +1,7 @@
 // A non-void R z_call child actor (result used in the immediately following segment): comp calls
 // leafR() u32; the zres slot
 // stores the result and loads it after done for the tail segment's v+100. Verifies the zres slot
-// plus the marker->load remap.
+// plus the pseudo-instruction->load remap.
 // Expect: link succeeds, RUN=0; done payload == 111.
 const std = @import("std");
 

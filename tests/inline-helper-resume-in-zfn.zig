@@ -1,5 +1,5 @@
 // Expect: link succeeds + RUN=0. A z_fn drives a child through an `inline fn` helper: the
-// helper's @resume markers land in the actor's AIR inside a `dbg_inline_block` body, so the
+// helper's @resume pseudo-instructions land in the actor's AIR inside a `dbg_inline_block` body, so the
 // drive expansion has to read that body slot and the survey has to keep lowering it like any
 // other body.
 const std = @import("std");

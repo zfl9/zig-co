@@ -1,6 +1,6 @@
 // Boundary survey bnd-task-canceling: @task() takes a pointer and reads canceling (no cancel drive;
 // both paths are false).
-// Conclusion (2026-09-05): the reject point is in the pass (z_task marker across blocks,
+// Conclusion (2026-09-05): the reject point is in the pass (z_task pseudo-instruction across blocks,
 // whole-function TODO);
 // PASS after keep-body (@task becomes a rejoin-arm materialized def, covered naturally; the cancel
 // drive path is covered by canceled-final and friends).

@@ -1,4 +1,4 @@
-// A spawn station twelve containers deep. The marker search and the locate walk that names the
+// A spawn station twelve containers deep. The pseudo-instruction search and the locate walk that names the
 // station's owner have to agree on the nesting envelope: a tighter locate cap declines a station
 // the emitter would have carried, which reads as a shape mismatch instead of a depth limit.
 const std = @import("std");

@@ -40,7 +40,7 @@ from pathlib import Path
 
 # The engine OR-matches keywords, so all pins run in one invocation and share one log root.
 CASES = (
-    "marker-slot-loop-carried",
+    "pseudo-slot-loop-carried",
     "while-let-loop-suspend",
     "control-loop-continue-label",
     "zcall-multi-sites",

@@ -28,10 +28,10 @@ else
     echo "annotation check skipped: $run_link not found (no run transcript)" >&2
 fi
 # The annotation check tolerates error lines no annotation covers, because error recovery can
-# cascade after the first failure. That tolerance used to hide the backend marker backstop
-# firing when a body whose AIR still held a marker reached codegen. The pass now fails such a
-# body instead, so a backstop hit is always a bug (work/tools/check-marker-residue.sh).
-"$SCRIPT_DIR/tools/check-marker-residue.sh" "$run_link" || status=1
+# cascade after the first failure. That tolerance used to hide the backend pseudo-instruction
+# backstop firing when a body whose AIR still held a pseudo-instruction reached codegen. The pass
+# now fails such a body instead, so a backstop hit is always a bug (work/tools/check-pseudo-residue.sh).
+"$SCRIPT_DIR/tools/check-pseudo-residue.sh" "$run_link" || status=1
 # Static check: it reads the guard inventory and the case files, not the transcript, so a
 # keyword-filtered run still gets the global answer.
 "$SCRIPT_DIR/tools/check-guard-coverage.sh" || status=1
@@ -57,11 +57,11 @@ python3 "$SCRIPT_DIR/tools/check-delivery-ladder.py" || status=1
 # exactly what LLVM refuses to inline (see work/tools/check-dispatch-shape.py). Nothing else notices:
 # the program still runs and the frames still report the same bytes, so only the IR says it.
 python3 "$SCRIPT_DIR/tools/check-dispatch-shape.py" || status=1
-# Loop-carried reachability check: the spill set, the marker slot and the alloc demotion each keep a
-# value alive through a loop's back edge, and each is silent when it stops firing -- the frame grows
-# and every case still passes, which is how the hole they close went unnoticed. The existing ladder
-# gate cannot cover this: it reads the cases' own stdout, and these rules only report in the pass log
-# (work/tools/check-carrier-reach.py).
+# Loop-carried reachability check: the spill set, the pseudo-instruction slot and the alloc demotion
+# each keep a value alive through a loop's back edge, and each is silent when it stops firing -- the
+# frame grows and every case still passes, which is how the hole they close went unnoticed. The
+# existing ladder gate cannot cover this: it reads the cases' own stdout, and these rules only report
+# in the pass log (work/tools/check-carrier-reach.py).
 python3 "$SCRIPT_DIR/tools/check-carrier-reach.py" || status=1
 # Operand audit: the walk's operand answer decides promotion, liveness and spill, and the audit
 # compares it against the upstream printer's own per-tag enumeration. It is opt-in, so a switch that

@@ -35,14 +35,14 @@ or metadata entries below instead of a design boundary. Mixed bodies left in thi
 See `docs/sessions/2026-09-14-d1-mix-migration.md` and `docs/discussions/2026-09-14-d1-mixing-route.md`.
 
 Measured by first error on 2026-09-14, after the migration (31 = 30 reject + 1 runfail):
-G3 marker NYI **29** (27 z_call, 2 z_yield), G5/must-contain **1** (`zfn-loop-spawn-pool`),
+G3 pseudo-instruction NYI **29** (27 z_call, 2 z_yield), G5/must-contain **1** (`zfn-loop-spawn-pool`),
 G6 runfail **1** (`cancel-defer-unwind`).
 
 > 2026-09-16 night: `labeled-block-break-zcall` **graduated** (it had been running clean; the
 > shape is a labeled block whose break carries a station result). Pool = **3**: the two G5
 > spawn-flavor blockers below and the G6 case. The tally lines above are stale in places
-> (`G3 marker NYI 29` belongs to the era before the flat emitter took the marker family); the
-> per-case sections further down are current.
+> (`G3 pseudo-instruction NYI 29` belongs to the era before the flat emitter took the
+> pseudo-instruction family); the per-case sections further down are current.
 
 > 2026-09-17 evening: `cancel-defer-unwind` **graduated** (G6 closed, pool = **0**). A `z_call`
 > site's done road now checks the task's cancel flag before its own tail runs, and a cancel runs
@@ -99,7 +99,7 @@ one slot for the largest child frame and every station bitcasts its own frame po
 same sizing the shape-driven pass already applied -- so the eight compile and run to their
 assertions (`branch-promote-both` prints 10 and 20, and the value checks in all eight are live).
 The catch-fallback probe graduated the same way. Inbox 29→21, tests 426→435. G3 is 18 now (17
-`z_call`, 1 `z_yield`), all of them the marker-leak family waiting on the flat emitter's tag
+`z_call`, 1 `z_yield`), all of them the pseudo-instruction-leak family waiting on the flat emitter's tag
 coverage; G5/must-contain keeps `zfn-loop-spawn-pool` and G6 keeps `cancel-defer-unwind`.
 
 The station-argument slice graduated ten cases at once (2026-09-16 afternoon):
@@ -108,14 +108,14 @@ The station-argument slice graduated ten cases at once (2026-09-16 afternoon):
 `stress-loop-zcall`, `stress-mix-everything`, `zcall-in-loop`, `zfn-print-multi`. They all drive a
 `z_call` whose argument is not a formal parameter -- a loop capture, an if-capture, an accumulator
 -- which is the shape the flat emitter had no way to carry across the continuation label, so both
-paths declined and the marker leaked. Every one of them asserts a real value (`done != 20`, the
+paths declined and the pseudo-instruction leaked. Every one of them asserts a real value (`done != 20`, the
 three-way `ea/eb/ec` sums, `ra=rb=465`, ...), and none of those values had ever been observed before
 this slice: a green run here is runtime evidence, not just an admission change. Inbox 20->10.
 
 The unreachable-tail slice graduated four more (2026-09-16 evening): `catch-errswitch-cross`,
 `slice-fill-cross-suspend`, `taggedunion-local-cross`, `zcall-switch-enum-payload`. Each body ends
 in a terminal the flat emitter had refused to lay down (`unreach` after an arm that returns, the
-tail of a loop that cannot fall through), so the whole function fell back and the marker leaked.
+tail of a loop that cannot fall through), so the whole function fell back and the pseudo-instruction leaked.
 Inbox 10->6; the four left are `arraylist-local-cross`, `nested-spawn-two-level` and the two
 registered keepers (`zfn-loop-spawn-pool`, G5; `cancel-defer-unwind`, G6).
 
@@ -135,7 +135,7 @@ error road as a body of its own. The case's assertions are live value checks (th
 error road and the payload both survive a park. Inbox 6->5.
 
 `cancel-in-loop` graduated 2026-09-16 (the `@task()` rewrite): the flat path now rewrites the
-marker into the hidden task parameter, so this case compiles where it used to be rejected. Its
+pseudo-instruction into the hidden task parameter, so this case compiles where it used to be rejected. Its
 assertion was stale rather than its behavior: it read `state.done` after a cancel, which names an
 inactive union field, and Debug panics on that. Spec 5.5.4 makes the station's done road check the
 cancel flag and cut the rest of the body, so the finale is the terminal `.canceled` state and the
@@ -148,7 +148,7 @@ carried it incidentally (its subject is an if-else chain), so the inferred set i
 empty `error{}!u8` and the case graduated to tests/.
 
 The three `@spawn target must return Result` specimens are gone: two graduated and one joined
-the marker queue. That group was a case-code defect class, not a lowering gap -- a target whose
+the pseudo-instruction queue. That group was a case-code defect class, not a lowering gap -- a target whose
 return type did not equal the unit's root type can never compile, and `work/tools/check-spawn-meta.py`
 now lints for it (see `docs/sessions/2026-09-14-d1-mix-migration.md` §6, which also records the
 sibling it found in `zfn-loop-spawn-pool` and the one case left for a ruling).
@@ -174,7 +174,7 @@ ReleaseFast. It now asserts the state and lives in `tests/`. G3 is therefore 14.
 
 Three value-shape cases left this inbox: the leaf narrow gate used to admit only scalars, so a
 `?*u32`, a nested `??*u32` and an array of unions defined before a suspend and used after it
-degraded the whole leaf into marker leakage. The gate (and its isomorphic edge classifier)
+degraded the whole leaf into pseudo-instruction leakage. The gate (and its isomorphic edge classifier)
 admits aggregates now, and the three cases plus two new struct/vector nails are in `tests/`.
 
 2026-09-12 graduation: `zcall-nested-3depth` moved to `tests/` once computed z_call
@@ -212,9 +212,9 @@ zcall-switch-promote zcall-two-in-expr zcall-void-result zfn-catch-cross-unwrap 
 zfn-comptime-type-zcall-cross zfn-const-catch zfn-erru-nested zfn-generic-nested-outer-cross
 zfn-print-multi zfn-try-call zfn-try-two-call
 
-### G3 marker NYI (35): `TODO (LLVM): z_* marker reached codegen`
-A lowering pass declines the body, so the codegen backstop fires on the leftover marker. Counted by
-first error (the rule this heading states); the tally grew from 11 to 34 on 2026-09-14 because the
+### G3 pseudo-instruction NYI (35): `TODO (LLVM): z_* pseudo-instruction reached codegen`
+A lowering pass declines the body, so the codegen backstop fires on the leftover pseudo-instruction.
+Counted by first error (the rule this heading states); the tally grew from 11 to 34 on 2026-09-14 because the
 G1 repair converted mixed bodies into conventional shapes -- exactly the intended outcome (a design
 boundary turned into a shape queue, see the status block):
 - z_call (34): arraylist-local-cross bitops-u64-cross block-mixed-suspends block-multi-zcall-result
@@ -244,7 +244,7 @@ rejected it before any lowering could look at it. That gate now counts `@spawn` 
 construct (`z_fn must contain @yield, z_call or @spawn`), on the ruling that an actor which only
 dispatches work is legitimate. Two lowering-side blockers surfaced behind it and both are fixed: the
 flat emitter declined a body with no station and no yield even though a z_fn body is an actor
-whatever it holds (its prologue and done-tail are required either way), and the marker search that
+whatever it holds (its prologue and done-tail are required either way), and the pseudo-instruction search that
 feeds the drive expansion stopped at nesting depth 8 while the emitter's own walker admits 64, so a
 `@resume` nine containers deep was never visited and read as "no lowering path claimed this shape".
 Its assertion is a live value check (the four driven leaves contribute 10, 20, 30 and 40), so the
@@ -254,23 +254,23 @@ green run is runtime evidence of the whole drive path, not a compile-only pass.
 new mechanism, only a claim: `zLowerFnBody` routed a z_fn body with a yield into the leaf arm and
 one with a z_call into the compositor arm, and both arms required a zero spawn count, so a body that
 spawns -- `@spawn` plus a `@resume` drive loop plus a `z_call` to the same callee -- matched no arm
-and its markers reached codegen. The pass now has a third arm for actor bodies carrying
+and its pseudo-instructions reached codegen. The pass now has a third arm for actor bodies carrying
 `z_spawn`/`z_resume`/`z_cancel`: it runs the same `expandDrive` and `expandSpawn` synthesizers the
-plain function arm uses, then hands the marker-free body to the flat emitter, which lays it down
+plain function arm uses, then hands the pseudo-free body to the flat emitter, which lays it down
 with its frame and dispatch. The spawn expansion stores the child's actor address in the task head,
 so the drive reads it back from there and is indifferent to the kind of body the spawn sat in; the
 case exercises both roles of `leaf` (spawned root actor and `z_call` callee) and its assertion reads
 the driven result (`ok p01: 111`), so the green run is runtime evidence, not a compile-only pass.
 The arm is snapshot-guarded like the other two: a decline restores the state at the gate and leaves
-one marker for codegen, so an unclaimed shape still reports instead of emitting wrong code.
-`zfn-loop-spawn-pool` joined on 2026-09-13 (was G2, where a marker-less helper hid the real
+one pseudo-instruction for codegen, so an unclaimed shape still reports instead of emitting wrong code.
+`zfn-loop-spawn-pool` joined on 2026-09-13 (was G2, where a pseudo-free helper hid the real
 blocker): it spawns in a loop and aggregates, so it needs the same drive-layer support. Its first
 error is the must-contain gate, which is why the G1/G3 tally does not see it. `nested-spawn-two-level`
 -- leaf is exercised in both roles (spawned by mid as a root actor with R = !u32, and z_call'ed by
 mid as a non-root callee). The Result gate is satisfied; what remains is structural: no pass
 claims a z_fn body containing @spawn (leaf gate bans spawn, compositor demands z_call, drive gate
 demands a plain fn), and a `try` on the z_call result adds the post-station-control-flow family on
-top. Drive-layer spawn-in-zfn is the missing piece; the case currently stops at the z_call marker
+top. Drive-layer spawn-in-zfn is the missing piece; the case currently stops at the z_call pseudo-instruction
 first, so it also appears in G3.
 
 > `@spawn` inside a plain fn is green (`tests/spawn-oom-handling.zig`); the gap is
@@ -306,9 +306,9 @@ activation turned up.
 > so skips the whole continuation, which is where both defer bodies sit (the `return` expression is
 > evaluated before them, which is why they cannot be recognised as a suffix). The terminal state is
 > already right: the drive layer sets `.canceled` in `main`. So the only missing piece is running the
-> defer chain entered before the station. The frontend route (drain markers around each defer body)
-> is the sound one; the WIP design on `origin/wip-drain-*` predates the flat emitter and would have
-> to be redone against it. Reconnaissance on item 18 surfaced one concrete hazard:
+> defer chain entered before the station. The frontend route (drain pseudo-instructions around each
+> defer body) is the sound one; the WIP design on `origin/wip-drain-*` predates the flat emitter and
+> would have to be redone against it. Reconnaissance on item 18 surfaced one concrete hazard:
 > `Zcu.loadZirCacheBody` rebuilds a `safety_tag` union by indexing `Zir.Inst.Tag.data_tags` with the
 > tag value, so any serialized ZIR read across a change in tag numbering yields a valid tag with a
 > garbage payload -- the exact reported symptom. Whether the mainline crash took that path is not
@@ -322,7 +322,8 @@ activation turned up.
   allocation). The drain is now recorded at the `z_call` site by AstGen, analyzed once by Sema into a
   side block, stored as an `air_extra` slice, and laid down on the cancel arm by the flat emitter.
   The obstacles worth remembering: an AstGen sub-block shares its caller's instruction buffer, so a
-  marker added through it never enters the analyzed body; an analyzed body ends only on a terminator;
+  pseudo-instruction added through it never enters the analyzed body; an analyzed body ends only on a
+  terminator;
   that terminator makes the walk report `ComptimeBreak`, which the defer case already catches; the
   recorded AIR must be the side block's member list, not an AIR table span, because a defer body
   holding an inline block registers that block's body in a list of its own; and a drain is a body, so
@@ -351,9 +352,9 @@ activation turned up.
   where the container picks which station runs and the result is a constant. Admission now takes a
   station-less arm (decoration plus one branch out of the container), a non-void child (with the child
   result type equal to the result type), and an arm tail of decorations ending in a ret whose operand is
-  the marker itself. Delivery arms hand the child the function result location and skip the constant
-  store; the station-less arm gets a synthesised section that writes the tail constant and leaves through
-  DONE, the same exit every other arm road takes. Two traps worth remembering: Zig rejects
+  the pseudo-instruction itself. Delivery arms hand the child the function result location and skip the
+  constant store; the station-less arm gets a synthesised section that writes the tail constant and
+  leaves through DONE, the same exit every other arm road takes. Two traps worth remembering: Zig rejects
   `if (opt) |v| if (cond) { ... }` (the outer body cannot be an if statement without an else), and
   `appendWrapOptional` returns an instruction index, not a ref. The G3 tally drops from 13 to 12.
 - **errdefer-cancel-cross -> tests/errdefer-cancel-cross.zig** (2026-09-13, was T3): nested early-return
@@ -362,7 +363,8 @@ activation turned up.
   emission by rewriting the nested ret into a result store plus a jump to DONE. The container cannot ride
   `earlyRetOf`'s expansion, which replaces the container and drops the else-arm operand. Two traps worth
   remembering: `borrowBody` takes the body *start* offset, and `segFlowHolds` has to count container body
-  members as members of the segment the container sits in (otherwise the marker use-point gate rejects).
+  members as members of the segment the container sits in (otherwise the pseudo-instruction use-point
+  gate rejects).
   The bare tail `switch_br` half (`taggedunion-local-cross`) is still open.
 - **shadowed-const-cross -> tests/shadowed-const-cross.zig** (2026-09-13, was G3): two gates, one
   latent bug. The tail-return gate now admits a cross-segment value (the spill registration that
@@ -374,14 +376,15 @@ activation turned up.
 - **stress-100-tasks -> tests/stress-100-tasks.zig & task-alloc-count -> tests/task-alloc-count.zig**
   (2026-09-13, was G3 z_resume): the driver resolved the actor by walking the spawn chain from the resume
   operand, so a task pointer that travelled through a runtime container (an array element, a loop
-  variable) lost the chain and the whole function silently kept its markers. The actor identity now
-  rides in the task head (`Task.entry`, the decision recorded in `docs/zpass-final.md` section 3) and the
-  drive calls through it, deriving frame offset, state union and result payload from the task type alone;
+  variable) lost the chain and the whole function silently kept its pseudo-instructions. The
+  actor identity now rides in the task head (`Task.entry`, the decision recorded in
+  `docs/zpass-final.md` section 3) and the drive calls through it, deriving frame offset, state
+  union and result payload from the task type alone;
   a minimal nail (`tests/resume-task-in-array.zig`) pins the container shape.
 - **cancel-basic -> tests/cancel-basic.zig** (2026-09-13, was G3): not a walker gap at all. The leaf
   rewrote `z_task` into `bitcast(task_arg)` while scanning only the top-level body, but
   `@task().canceling` keeps its z_task inside the if-arm's block -- the leaf reported `plant-ok`,
-  then `assertLowered` saw the leftover marker and rolled everything back. Rewriting now uses the
+  then `assertLowered` saw the leftover pseudo-instruction and rolled everything back. Rewriting now uses the
   recursive body walker, and the case's final state assertion was aligned to the runtime's
   terminal `.canceled` (spec 5.5; the returned value is discarded by design).
 - **asm-cross -> tests/asm-cross.zig** (2026-09-13, was G3): same walker gap as the atomic store --
@@ -392,7 +395,7 @@ activation turned up.
   to graduate. `RefWalker.visit` knew `.store`/`.store_safe` as bin stores but not the four
   `.atomic_store_*` tags, which Sema emits through the same `addBinOp` path; the walker abstained
   (`ok = false`) and the leaf's crossing scan reads that as a decline, so the whole body kept its
-  marker and only the codegen backstop fired.
+  pseudo-instruction and only the codegen backstop fired.
 - **G2 must-contain (24 files, group closed 2026-09-13)**: the whole group was spec-1.1 bookkeeping
   rather than compiler bugs -- a z_fn with no `z_call`/`@yield` is rejected by AstGen's lexical scan
   by design ("no suspend point, no meaning"), so these were pre-spec probes. Disposition: seven
@@ -401,7 +404,7 @@ activation turned up.
   `nested-3level-nosusp`, `spin-handshake-poll`, `zfn-loop-plain-call`, `zfn-loop-std-call`), eight
   deleted (near-duplicates of a kept sibling, or isolation probes for the fixed nested-generic
   ArrayList bug whose full path is green in `tests/nested-generic-cross.zig`), eight reclassified to
-  G1 (repairing the marker-less helper exposed that they mix both primitives), one to G5
+  G1 (repairing the pseudo-free helper exposed that they mix both primitives), one to G5
   (`zfn-loop-spawn-pool`).
 - **G4 IES (3)** (2026-09-13): `zfn-errunion-anytype-cross`, `zfn-errunion-comptime-type-cross`
   and `zfn-fs-write` were never product bugs -- an inferred error set on a z_fn is a booked

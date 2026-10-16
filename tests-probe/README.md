@@ -83,7 +83,7 @@ message is itself the assertion).
 - comp-nonvoid-ret-two-sites (comp non-void R double z_call: pre/mid/tail coexisting with non-void R, done payload verified)
 - comp-nonvoid-child-next-seg (z_call child actor non-void R: stack local + post-done load, result used in the immediately following segment)
 - comp-nonvoid-mid-use (non-void z_call result used mid-chain + second z_call + comp's own R: precise R local)
-- comp-nonvoid-cross-two-segs (zres unification: non-void marker results spanning 2+ segments -> precise R spill slots)
+- comp-nonvoid-cross-two-segs (zres unification: non-void pseudo-instruction results spanning 2+ segments -> precise R spill slots)
 - argspill-cross-seg-arg (slice 3: z_call arg points at a cross-segment def -> frame-slot loads correct across the whole chain)
 - comp-ret-spill-cross-segs (ret cross-segment def: seg0 def serves as the return value -> chain-tail frame load)
 - comp-nested-nonvoid-u32 (deep nesting non-void R: outer->inner comp u32 chain + cross-segment spill)

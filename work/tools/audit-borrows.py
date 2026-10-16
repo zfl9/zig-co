@@ -90,7 +90,7 @@ AIR_SRC = re.compile(
 # Read-only recursion that legitimately uses the bare bodyOf slice.
 PURE_BODY_NAMES = {
     "collectBodyTaggedIn", "collectBodyAllocsIn", "verifyBody", "findUnskippedRec",
-    "locateMarkerRec", "bodyOf",
+    "locatePseudoRec", "bodyOf",
 }
 # Reviewed slice-returning primitives (see slice_return): the constructor and the handle
 # read. Any other body-slice return is a materialization hazard.

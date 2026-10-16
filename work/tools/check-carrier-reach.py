@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Check that the loop-carried criteria stay reachable, for spill sets, marker slots and allocs.
+"""Check that the loop-carried criteria stay reachable, for spill sets, pseudo-instruction slots and allocs.
 
 The lowering decides whether a value survives a suspension by comparing linear positions, and a
 loop's second iteration re-enters the same body it left, so a linear comparison alone cannot see a
 read that the back edge carries. Three rules exist to close that hole and each prints a census line
-when it fires: a spill set keeps the value when a use is loop-carried, a marker slot keeps it for
+when it fires: a spill set keeps the value when a use is loop-carried, a pseudo-instruction slot keeps it for
 the same reason, and an alloc stays on the stack only when no use is loop-carried (the demotion
 reason names the rule that decided).
 
@@ -16,9 +16,10 @@ nothing.
 
 The pins are three cases chosen for the kinds they reach, and the census is summed across them: a
 refactor may move a hit from one case to another as long as every kind is still reached somewhere.
-`tests/marker-slot-loop-carried.zig` reaches the marker slot (the one kind with a single pin, since
-the marker slot only exists for a value a loop carries), `tests/while-let-loop-suspend.zig` reaches
-the container slot, and `tests/control-loop-continue-label.zig` reaches the spill set.
+`tests/pseudo-slot-loop-carried.zig` reaches the pseudo-instruction slot (the one kind with a single
+pin, since the pseudo-instruction slot only exists for a value a loop carries),
+`tests/while-let-loop-suspend.zig` reaches the container slot, and
+`tests/control-loop-continue-label.zig` reaches the spill set.
 
 Blind spots, by construction:
   * reachability is not correctness: a rule that fires on every value would pass, and so would one
@@ -40,9 +41,9 @@ import sys
 from pathlib import Path
 
 # The engine OR-matches keywords, so all pins run in one invocation and share one log root.
-CASES = ("marker-slot-loop-carried", "while-let-loop-suspend", "control-loop-continue-label")
+CASES = ("pseudo-slot-loop-carried", "while-let-loop-suspend", "control-loop-continue-label")
 RUN_ROOT = "work/log/gate-carrier-reach"
-CARRIED_KINDS = ("marker", "container", "spill")
+CARRIED_KINDS = ("pseudo", "container", "spill")
 LOOP_CARRIED_REASON = "loop_carried"
 CARRIED_CENSUS = re.compile(r"carried: kind=(\w+) ")
 DEMOTE_CENSUS = re.compile(r"alloc demote: reason=(\w+)")

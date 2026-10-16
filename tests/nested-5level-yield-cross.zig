@@ -6,7 +6,7 @@ pub const ZTaskContext = struct {
 // Deeply nested 5-level z_call with @yield at each level (verifies deep call-stack propagation and
 // the PerThread frame chain)
 z_fn leaf(x: u32) u32 {
-    // Marker required by spec 1.1 (this helper is the chain's leaf).
+    // Pseudo-instruction required by spec 1.1 (this helper is the chain's leaf).
     _ = @yield();
     return x + 1;
 }

@@ -1,8 +1,8 @@
 #!/bin/bash
-# check-marker-residue.sh -- verify the z pass never hands a residual marker to the backend.
+# check-pseudo-residue.sh -- verify the z pass never hands a residual pseudo-instruction to the backend.
 #
-# `zMarkerResidue` (src/codegen/llvm.zig) prints "... was not lowered by the z pass" when a
-# `z_*` marker survives lowering and reaches codegen. That arm exists only to stop a
+# `zPseudoResidue` (src/codegen/llvm.zig) prints "... was not lowered by the z pass" when a
+# `z_*` pseudo-instruction survives lowering and reaches codegen. That arm exists only to stop a
 # miscompile, so the message appearing in a case log means a body whose AIR was still
 # incomplete reached the backend: the pass must have reported the residue at the function
 # source instead (a fresh error on a clean compilation, a transitive failure when an earlier
@@ -16,7 +16,7 @@
 # This gate pins the invariant the tolerance hid.
 #
 # Usage: ./work/run-reject.sh invokes this against its transcript. Manual use:
-#   ./work/tools/check-marker-residue.sh [log-dir]
+#   ./work/tools/check-pseudo-residue.sh [log-dir]
 #   log-dir defaults to work/log/run-reject (the symlink the matrix keeps pointing at its
 #   newest run).
 set -o pipefail
@@ -31,8 +31,8 @@ fi
 pattern='was not lowered by the z pass'
 hits="$(grep -rl -- "$pattern" "$LOG_DIR"/*.log 2>/dev/null)"
 if [ -n "$hits" ]; then
-    echo "backend marker backstop fired (a residue-bearing body reached codegen):"
+    echo "backend pseudo-instruction backstop fired (a residue-bearing body reached codegen):"
     printf '%s\n' "$hits"
     exit 1
 fi
-echo "marker residue check: OK (no backend backstop fired)"
+echo "pseudo residue check: OK (no backend backstop fired)"

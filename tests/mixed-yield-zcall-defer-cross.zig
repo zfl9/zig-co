@@ -14,7 +14,7 @@ pub const ZTaskContext = struct {
 var defer_sink: u32 = 0;
 var errdefer_sink: u32 = 0;
 z_fn leaf(x: u32) u32 {
-    // Marker required by spec 1.1 (this helper is the chain's leaf).
+    // Pseudo-instruction required by spec 1.1 (this helper is the chain's leaf).
     _ = @yield();
     return x + 1;
 }

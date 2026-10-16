@@ -3,8 +3,9 @@
 // z_call target's frame, so a self-call makes the frame an infinitely sized recursive type.
 // Sema records the z_call edges between z_fns and reports the cycle at the call that closes
 // it; the pass would otherwise decline silently (its expansion re-entry guard, `z_expand_active`)
-// and leave the generic marker backstop at codegen. See tests-reject/rej-zfn-recursive-indirect.zig
-// for the indirect form (it cycles a -> b -> c -> a) and for why an
+// and leave the generic pseudo-instruction backstop at codegen. See
+// tests-reject/rej-zfn-recursive-indirect.zig for the indirect form (it cycles a -> b -> c -> a)
+// and for why an
 // unused cycle is not rejected (bodies that no code path needs are never analyzed, so they
 // record no edges -- verified by probe).
 // The body deliberately uses z_call without @yield: with both, the spec 1.1 mix guard

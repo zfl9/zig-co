@@ -1,9 +1,9 @@
 // error: z pass could not lower z_call: spawn_shape
 // A spawn whose child frame cannot fit the 32-bit allocation size is skipped by design, which
-// leaves the `z_spawn` marker in the body; the walk must still read that marker safely even
-// though the context declares `init` (so the marker's `ctx_value` slot is `.none` by
-// contract). Before the fix the walker fed that `.none` to the asserting `Ref.toIndex`, so the
-// compiler aborted instead of reporting the skip in its own words.
+// leaves the `z_spawn` pseudo-instruction in the body; the walk must still read that
+// pseudo-instruction safely even though the context declares `init` (so the pseudo-instruction's
+// `ctx_value` slot is `.none` by contract). Before the fix the walker fed that `.none` to the
+// asserting `Ref.toIndex`, so the compiler aborted instead of reporting the skip in its own words.
 const std = @import("std");
 
 pub const ZTaskContext = struct {
