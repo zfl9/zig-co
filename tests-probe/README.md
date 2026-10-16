@@ -25,6 +25,21 @@ frames now shares one child slot sized for the largest of them, so `worker` no l
 when it calls both `maybe` (error union) and `yield_leaf` (void). The directory holds only this
 README again.
 
+## Staged 2026-10-16: the switch-dispatch shape boundary
+
+Seven probes stage the `switch ... continue :label` shape in a z_fn body: `switch-continue-param`,
+`-local`, `-aggregate-ret`, `-resume-value`, `-spill-value`, `-spill-after-suspend`, `-spill-call`.
+Each is legal Zig the pass declines today, with its promotion assertion inside (a state machine, or a
+resume value crossing a suspension, plus the argument each needs). Together they cover the pipeline
+positions where the operand walk gives up on that shape: the parameter rewrite, the allocator
+rewrite, the return-pointer rewrite, the yield slot, the spill analysis, and the verify pass over the
+emitted body.
+
+The decline wording names the construct rather than a surviving pseudo-instruction as of `bc760254`
+(the diagnostic-wording step); the lowering that must make them PASS is tracked by the live ledger's
+`switch ... continue :label` entry. All seven are REJECT today, so a promotion moves them to `tests/`
+with the assertions they already carry.
+
 ## Triage flow (finalized in V73.5)
 
 ```bash
