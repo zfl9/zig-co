@@ -784,7 +784,7 @@
 > 范围：Part 15 `Walker`/`visit`（反射层 + 逐 tag 例外）/`extra`/`visitStationArgs`/`narrow_window_tags`/`dataHoldsRef`/`reportMissedRef`/`scanUnreportedRefs`/`walkUser`/`relinkSiteArgs`；Part 16 `ZSnapshot`/`assertLowered`/`assertChildren`/`assertEmitOrder`，并交叉核对 `verifyEmittedBody` 及其 `emitPlan` 调用点。
 > 方法：逐行 + 三方对账（`Air.zig` 的 tag doc = **契约**、`Sema.zig` 的写入方 = **事实**、上游 `Air/Liveness.zig` 的消费方 = **参照**；注意上游对全部 z tag是 `unreachable`，所以伪指令载荷的读者只有本 pass）；可疑点全部做最小探针实证；性能问题用 `--debug-log z_lower` 的**日志时间轴夹逼相位**。
 > 总体印象：Part 15「反射层管通用、逐 tag 例外管特殊、未知即 abstain」三段式、`extra()` 的“窗口内才读”纪律，Part 16 的自检族（结构 / 发射序 / 支配 / 残留伪指令）读下来自洽，**未发现错降**；新问题集中在 **skip 路径留下的 `.none` 槽**、**同一 word 的三方契约不一致**，以及一条**宽度代价**实测（补上 R3-11 未测的那条轴）。
-> 本轮为**只读**（未改任何源码）：基线 HEAD `1456ee5e`、指纹 `b3156eaf`、水线 526/526、62/62、64/64、76/5/0。证据全在 `work/tmp/passd/`。
+> 本轮为**只读**（未改任何源码）：基线 HEAD `1456ee5e`、指纹 `b3156eaf`、水线 526/526、62/62、64/64、76/5/0。证据全在 `work/tmp/passd/`。（2026-10-16 记：该 scratch 目录与 `work/log/passd-audit-all/` 已随本轮 hygiene 清理 ⇒ 本节与各条目引用的探针/日志需按记录的形状重建。）
 
 **R3-20（P1/P2 · 真缺陷 · 编译器 abort）：spawn 被 skip 后，`z_spawn` 的 `.none` 上下文槽走进 `Ref.toIndex` 的断言**
 
@@ -838,6 +838,25 @@
 - **实证（探针均在本目录）**：`probe-switch-continue.zig`（带参 → `decline step=rewrite`）、`probe-switch-continue-noparam.zig`（无参 → `decline step=alloc-rewrite`）均 rc=1，报文 `error: z pass could not lower z_yield: emit_shape`；对照 `probe-switch-continue-ctl.zig`（同源普通函数 rc=0）与 `probe-switch-continue-helper.zig`（状态机放 plain 助手、z_fn 只调它 → rc=0）⇒ 触发条件恰是“**该 tag 落在 z_fn 自己的 AIR 里**”。普通 `switch` 放在循环里（`probe-dispatch-1/2.zig`）不受影响（rc=0）；其降级后 AIR 实测为 `%77 = switch_br(%73, [@.zero_u8] => { … %75 = z_br(id=0) … })` —— case 体改成 `z_br`，容器 tag 仍是上游 `switch_br`。
 - **与既有记录的关系**：Pass B 已记 `Emitter.emitBody` 的 `.loop_switch_br` 臂“实际不可达”（本文件 Pass B 节），锁步门也把它列为有意 abstain。Pass D 新增三点：① 一对探针把“合法程序被拒”钉成事实并定位到两个具体 decline 点；② 用户可见报文点名的是**无关的存活伪指令**（`z_yield`）加内部标签（`emit_shape`）—— 正是 `(nest_depth)` 那次决定要消灭的那类口径；③ 明确了触发面恰为“continue 带操作数的 switch”。
 - **处置选项（未实施）**：**(i) 诊断口径**（便宜）：改写走拒绝时记录并上抛“拒绝它的那个 tag”，用户报文写成“z_fn 体里的 `switch … continue` 尚不支持”并补一条 reject 钉把报文钉住。**(ii) 支持**（真活）：walker 补 `switch_dispatch` 臂（读 `br.operand`，`block_inst` 是索引），并把 loop-switch 形态降级成“存新操作数 + 跳到该容器的分派点”—— 与 pass 自己的入口分派（`appendZSwitchBr` + pc 槽，`:4223-4253`）同构；顺带让发射体那条 `.loop_switch_br` 臂从“不可达”变成受测。
+
+- **处置决定（2026-10-16，用户拍板）**：**先做 (i) 诊断口径，随后必须做 (ii) 真支持**；两步都只入账，本轮不动手。活台账已立案（「`switch ... continue :label` 在 z_fn 体里被拒」节）。规划如下。
+
+**第一步 (i) 诊断口径 —— 实施规划（未动手）**
+
+1. **记下卡住改写的那个 tag**：两个改写现场（参数改写 `:7587`、分配器改写 `:7646` 的 `decline step=…` 返回点）都持有失败的 `user`（`tagOf(sema, user)` 一句可得）⇒ 给 `DeclineReason` 增一支带 `Air.Inst.Tag` 的原因（如 `.walk_unsupported`）。
+2. **优先级口径**：`declineMark` 是“先到先得”，而 `.emit_shape` 会先占位 ⇒ 新原因按“**输入事实优先于 pass 阶段**”覆盖阶段值（或给它独立槽位、报文优先读它），否则报文仍退回旧文案。
+3. **报文**：只讲源级构造（`switch ... continue :label`），不回退到内部 tag/阶段名；未知 tag 的兜底只给 tag 名（诚实优先，但不再点名无关的存活伪指令）。
+4. **防漂移**：报文表与锁步门 `ACK_ABSTAIN`（它今天把 `switch_dispatch` 记为唯一“读真操作数”的有意弃权）交叉校验，任一侧变动必须同步，不同步即门报错。
+5. **钉子与探针**：`tests-reject/` 加一条 reject 钉住报文文本；本条目的三个探针已随 `work/tmp/passd/` 清理而消失，实施时按本条目记录的源形状重建（先入 `tests-probe/`，定稿后转正）。
+6. **收尾**：本条目 + 活台账 + roadmap 状态更新；水线全绿。
+
+**第二步 (ii) 真支持 —— 设计规划（未动手）**
+
+- **AIR 契约（已取证）**：`loop_switch_br` 的操作数是一个**可写槽**：上游 x86_64 `airLoopSwitchBr` 把操作数存进该指令自己的 tracking，`airSwitchDispatch` 写槽后**回到该 switch 的分派点重分派**（`Air/Liveness.zig:96-97` 的 loop 分析把 `switch_dispatch` 的目标按循环/break 目标处理）。`switch_dispatch` 用 `br` 字段：`block_inst` = 目标 `loop_switch_br` 的**指令 Index**，`br.operand` = 新操作数（真 Ref）。
+- **落地形状**：把 `loop_switch_br` 当可降级容器（`container_tags` 已含它 `:4406`、plan 的 walk 已有臂 `:4618` ⇒ 今天只是不可达）：操作数物化进**帧槽**；头部分派 = `load 槽 → switch_br`（case 体各自 label）；`switch_dispatch` = `store 槽, 新操作数; z_br(分派 label)`；进容器前存**初值** ⇒ 槽在首次分派前有定义。
+- **难点（先设计后动手）**：该槽是 **loop-carried**（本次迭代写、下次头部读）⇒ 必须接进 spill/loop-carried 判定（现有 `useIsLoopCarried`/`stationRunsAfterUse` 链是给站的；pc 槽是同构先例）；`block_inst` 是 Index ⇒ 结构字段不参与改写（与 z_call 尾字同纪律：walk 只读 `br.operand`，分派目标经 plan 的 label 映射解析）。嵌套 continue、与 `break :sw` 混用、新操作数本身是站结果，各需用例。
+- **门与文档**：`ACK_ABSTAIN` 移除 `switch_dispatch`（它变成受测臂；`z_lower.zig:2033-2037` 的 abstain 注记改写为已覆盖）；plan/发射体那条 `.loop_switch_br` 臂从“不可达”转为受测。此形状落地后不再走 (i) 的报文，但 (i) 的机制保留给其余/未来 abstain tag。
+- **测试计划**：三个探针转实名正例（带参 / 无参 / 状态机跨挂起），加「新操作数是站结果」与「嵌套或多臂」两条；reject 侧只留 (i) 的报文钉（(ii) 落地后删除该钉或改为正例）。
 
 **Pass D 追加证据**
 
