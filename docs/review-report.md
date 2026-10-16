@@ -797,6 +797,8 @@
   - 即：**同一形状，有 `init` 时崩、无 `init` 时按设计拒绝**，差异只在那一槽是否 `.none`。
 - **面宽**：全文断言式 `.toIndex()` 只此一处（`:312`/`:329` 用 `orelse continue`、`:4673` 用 `orelse return`、`:6834`/`:6835` 是 option 且只记日志）；`toInterned*` 在 `z_lower.zig` 里 **0 次**出现 ⇒ 不存在“把 index 当 interned 解”的次生面。
 - **建议处置（未实施）**：`slot` 改读 `toIndexAllowNone()` —— 对所有非 `.none` ref 语义完全一致（find/verify/replace 三态都不变），`.none` 落到“无操作数”。修后这里也**不改变过/拒**：`countReads` 会正常返回（内层 `.call` 的实参仍由 `visitStationArgs` 覆盖），随后同样落到 `spawn_shape` 的残标拒绝，报文与对照探针一致。顺带在 `.z_spawn` 臂补一句「`ctx_value` 在 `init_fn` 存在时按契约为 `.none`」，让注释与 doc 对齐。
+- **处置（2026-10-16，`20abafb1`）**：按上述修法落地（`slot` → `toIndexAllowNone()` + `.z_spawn` 臂契约注释），并新增 reject 钉 `tests-reject/rej-spawn-skip-ctx-none.zig`。修前该钉 rc=**134**（栈与本节点逐帧一致：`Air.zig:1174 toIndex ← :1799 slot ← :2116 visit`），修后编译为同一 `spawn_shape` 拒绝且 annotation 门吻合。验证（指纹 `7b5d8915`）：正向 **526/526**（操作数审计 942/59,672/92/**0**）、reject **63/63**（annotation 64 matched / 0 mismatch，marker residue OK，guard coverage 30/25/0）、单测 **64/64**。
+  顺带核对（不成账）：`z_spawn` 的 init 实参不进 walker，但它们是体内 `aggregate_init`/`struct_field_val` 链的结果 ref，提升/alloc 改写落在产生侧，故无 stale 面。
 
 **R3-22（P3 · 一致性/文档 · 危险的死臂）：`z_call` 尾字的“三方契约”不一致**
 
