@@ -63,12 +63,17 @@ pub const ZFnRecord = struct {
 
 /// First decline cause, sticky; read once at the terminal check. Classes, not sites: the funnel
 /// that declines names its class, so leaf sites stay untouched. Survey keeps its own detail and
-/// the plan audit keeps its string (both static lifetimes); everything else the emitter cannot
-/// carry defaults to emit_shape at the lowerBody funnel.
+/// the plan audit keeps its string (both static lifetimes); the operand walk keeps the tag it
+/// could not rewrite, because that tag is the input fact the wording names; everything else the
+/// emitter cannot carry defaults to emit_shape at the lowerBody funnel.
 const DeclineReason = union(enum) {
     none,
     survey: Survey.Reason,
     plan_audit: []const u8,
+    /// An instruction the operand walk abstains on: the rewrite walks record the tag they were
+    /// handed, and `walkAbstainNote` turns it into wording. Marked before the emitter gives up, so
+    /// it outranks the stage default (`emit_shape`) and the message names a construct.
+    walk_unsupported: Air.Inst.Tag,
     emit_shape,
     spawn_shape,
     drive_shape,
@@ -77,6 +82,16 @@ const DeclineReason = union(enum) {
 /// First cause sticks (mark() precedent); later declines only add debug breadcrumbs.
 fn declineMark(slot: *DeclineReason, reason: DeclineReason) void {
     if (slot.* == .none) slot.* = reason;
+}
+
+/// Record that the operand walk could not answer for an instruction. Every decline site that gives
+/// up because a walk answered `!ok` marks here: the tag is an input fact, and the user-visible
+/// wording names it (`walkAbstainNote`) instead of the stage the funnel would otherwise report, so
+/// it has to be marked where the walk gave up. Sites that tolerate an abstain do not mark: a scan
+/// that keeps looking, a tier decision that falls back to a frame slot, and the self-checks that
+/// report their own verdict.
+fn markWalkUnsupported(decline: *DeclineReason, sema: *const Sema, user: Air.Inst.Index) void {
+    declineMark(decline, .{ .walk_unsupported = tagOf(sema, user) });
 }
 
 /// z-pass hidden parameter count (task/frame/result), read from the producer's definition in
@@ -1334,6 +1349,22 @@ fn emitEntryDispatch(
     return .{ .pc_idx = pc_idx, .dispatch_idx = dispatch_idx };
 }
 
+/// Wording for a tag the operand walk abstains on, for the decline the rewrite walks report. The
+/// labels below are the decision record: the walk lockstep gate requires them to equal its
+/// acknowledged abstain set, so covering one of these tags later, or abstaining on a new one,
+/// stops the gate until the wording is revisited. `null` says no construct of ours corresponds to
+/// the tag, and the message names the tag itself rather than inventing one.
+fn walkAbstainNote(tag: Air.Inst.Tag) ?[]const u8 {
+    return switch (tag) {
+        // `continue :label <operand>` on a switch: the case body writes the switch's operand back
+        // and the switch head re-dispatches with it, which the walk cannot lay down yet.
+        .switch_dispatch => "`switch ... continue :label` in a z_fn body is not supported yet",
+        // GPU-target instructions: a native body never carries them.
+        .wasm_memory_size, .work_group_id, .work_group_size, .work_item_id => null,
+        else => null,
+    };
+}
+
 /// Lower one function body. A residual pseudo-instruction at exit is reported here, at the function
 /// source: a fresh Sema error when the compilation has no recorded error yet, a log line otherwise
 /// (a second error would only double-report an already-failing compile). The backend
@@ -1466,6 +1497,7 @@ pub fn zLowerFnBody(
             const decline_detail: []const u8 = switch (decline) {
                 .survey => |survey_reason| @tagName(survey_reason),
                 .plan_audit => |audit_reason| audit_reason,
+                .walk_unsupported => |abstained_tag| @tagName(abstained_tag),
                 else => "-",
             };
             log.err(
@@ -1495,6 +1527,21 @@ pub fn zLowerFnBody(
                     "z pass could not lower {s}: {s}",
                     .{ @tagName(kind), audit_reason },
                 ),
+                // The construct is the subject here, not a residual pseudo-instruction: naming
+                // the untouched one would point the user away from the instruction the walk
+                // could not rewrite. The tag itself is in the log line above.
+                .walk_unsupported => |abstained_tag| blk: {
+                    if (walkAbstainNote(abstained_tag)) |note| break :blk try sema.errMsg(
+                        fn_src,
+                        "z pass could not lower this function: {s}",
+                        .{note},
+                    );
+                    break :blk try sema.errMsg(
+                        fn_src,
+                        "z pass could not lower this function: unsupported instruction {s}",
+                        .{@tagName(abstained_tag)},
+                    );
+                },
                 .none => try sema.errMsg(
                     fn_src,
                     "z pass could not lower {s}: unknown",
@@ -2164,8 +2211,11 @@ fn Walker(comptime SemaPtr: type) type {
             },
             // The fault happens at the shuffle itself on its first execution, not after a
             // suspend, so the shape stays rejected; a matching body without a shuffle runs fine.
-            // Uncovered (with Ref extra or unknown: switch/aggregate/z_driver etc.):
-            // conservatively skip the function (baseline-safe; coverage grows with probes).
+            // Uncovered: no arm claims this tag, so the walk cannot say which of its words are
+            // references. The rewrite walks read that as "cannot rewrite" and decline the
+            // function, recording the tag (`walk_unsupported`) whose wording `walkAbstainNote`
+            // owns; the walk lockstep gate keeps this set equal to the acknowledged abstain set.
+            // Skipping the function is the baseline-safe direction; coverage grows with probes.
             else => return .{ .ok = false, .found = false },
         }
     }
@@ -4651,7 +4701,7 @@ const OrderWalk = struct {
 /// shapes, because a consumer that is not a delivery shape (a comparison, an arithmetic step)
 /// reads the pseudo where it stands. Null = the shared walker refused an instruction, which means
 /// the caller must decline rather than mis-count.
-fn countReads(sema: *Sema, def: Air.Inst.Index) Zcu.SemaError!?u32 {
+fn countReads(sema: *Sema, def: Air.Inst.Index, decline: *DeclineReason) Zcu.SemaError!?u32 {
     var walker = RefWalker{ .sema = sema };
     var count: u32 = 0;
     const live_count: u32 = @intCast(sema.air_instructions.len);
@@ -4661,7 +4711,10 @@ fn countReads(sema: *Sema, def: Air.Inst.Index) Zcu.SemaError!?u32 {
         // The body walk drops these, so they read nothing at emission time.
         if (readsNothing(tagOf(sema, user))) continue;
         const found = try walkUser(&walker, user, .{ .find = def });
-        if (!found.ok) return null;
+        if (!found.ok) {
+            markWalkUnsupported(decline, sema, user);
+            return null;
+        }
         if (!found.found) {
             if (dataHoldsRef(sema, user, def)) |word| {
                 reportMissedRef(sema, user, def, word);
@@ -4697,6 +4750,7 @@ fn lowerTries(
     sema: *Sema,
     survey: *const Survey,
     plan: *FlatPlan,
+    decline: *DeclineReason,
 ) Zcu.SemaError!bool {
     const zcu = pt.zcu;
     const gpa = sema.gpa;
@@ -4752,7 +4806,10 @@ fn lowerTries(
             const user: Air.Inst.Index = @enumFromInt(user_idx);
             if (user == inst) continue;
             const found = try walkUser(&walker, user, .{ .find = inst });
-            if (!found.ok) return false;
+            if (!found.ok) {
+                markWalkUnsupported(decline, sema, user);
+                return false;
+            }
             if (!found.found) {
                 if (dataHoldsRef(sema, user, inst)) |word| {
                     reportMissedRef(sema, user, inst, word);
@@ -4763,7 +4820,10 @@ fn lowerTries(
             const outcome = try walkUser(&walker, user, .{
                 .replace = .{ .old = inst, .new = payload.toRef() },
             });
-            if (!outcome.ok) return false;
+            if (!outcome.ok) {
+                markWalkUnsupported(decline, sema, user);
+                return false;
+            }
         }
     }
     return true;
@@ -4883,6 +4943,7 @@ fn spillAnalyze(
     sema: *Sema,
     order_walk: *const OrderWalk,
     spill: *SpillPlan,
+    decline: *DeclineReason,
 ) Zcu.SemaError!bool {
     const zcu = pt.zcu;
     const gpa = sema.gpa;
@@ -4910,7 +4971,10 @@ fn spillAnalyze(
             if (use_seg <= def_seg and
                 !useIsLoopCarried(sema, order_walk, user, .{ .value = def })) continue;
             const result = try walkUser(&walker, user, .{ .find = def });
-            if (!result.ok) return false;
+            if (!result.ok) {
+                markWalkUnsupported(decline, sema, user);
+                return false;
+            }
             if (!result.found) {
                 if (dataHoldsRef(sema, user, def)) |word| {
                     reportMissedRef(sema, user, def, word);
@@ -5752,6 +5816,9 @@ fn relinkSiteArgs(
 /// stands, so the load shares the arm with its consumer and no join can route around it. Only an
 /// instruction the walk lays down can dangle, and a `br` into a container is that container's
 /// delivery rather than a read of its result. `slot_ptr` must already stand in the prologue.
+/// The returned kind is the caller's log line; when the walk abstained rather than answering for
+/// the instruction, `decline` records the tag it abstained on, so the user-visible wording can
+/// name the construct instead of the stage.
 fn placeReads(
     sema: *Sema,
     writer: *LowerWriter,
@@ -5761,6 +5828,7 @@ fn placeReads(
     def: Air.Inst.Index,
     def_ty: Type,
     slot_ptr: Air.Inst.Index,
+    decline: *DeclineReason,
     gpa: std.mem.Allocator,
 ) Zcu.SemaError!?ReadFail {
     const live_count: u32 = @intCast(sema.air_instructions.len);
@@ -5773,7 +5841,10 @@ fn placeReads(
         if (readsNothing(user_tag)) continue;
         if (user_tag == .br and dataOf(sema, user).br.block_inst == def) continue;
         const found = try walkUser(&walker, user, .{ .find = def });
-        if (!found.ok) return .find;
+        if (!found.ok) {
+            markWalkUnsupported(decline, sema, user);
+            return .find;
+        }
         if (!found.found) {
             if (dataHoldsRef(sema, user, def)) |word| {
                 reportMissedRef(sema, user, def, word);
@@ -5788,7 +5859,10 @@ fn placeReads(
         const outcome = try walkUser(&walker, user, .{
             .replace = .{ .old = def, .new = load.toRef() },
         });
-        if (!outcome.ok) return .rewrite;
+        if (!outcome.ok) {
+            markWalkUnsupported(decline, sema, user);
+            return .rewrite;
+        }
         relinkSiteArgs(site_of, user, def, load.toRef());
     }
     return null;
@@ -6680,13 +6754,16 @@ fn switchBodyTargets(
 /// every instruction an operand names is already defined on every road that reaches the use, and
 /// no slot pointer the body dereferences claims more alignment than its storage actually has.
 /// The backend reports a broken module without naming the body; declining here keeps the failure
-/// inside the pass, where the caller falls back to the old path.
+/// inside the pass, where the caller falls back to the old path. An instruction the operand walk
+/// cannot answer for is recorded in `decline` as `walk_unsupported`, so the wording names the
+/// construct instead of the stage that noticed it.
 fn verifyEmittedBody(
     sema: *Sema,
     body: []const Air.Inst.Index,
     frame_base: Air.Inst.Index,
     result_ptr: ?Air.Inst.Index,
     unreported_ref: []const bool,
+    decline: *DeclineReason,
     gpa: std.mem.Allocator,
 ) !bool {
     if (body.len == 0) return true;
@@ -6823,6 +6900,10 @@ fn verifyEmittedBody(
             }
             const result = try walker.visit(inst, .{ .verify = &visible });
             if (!result.ok) {
+                // The walk cannot answer for this instruction, so the body the emitter laid down
+                // holds a shape it cannot verify: that is the cause to report, the operand scan
+                // below only names the use site for the log.
+                markWalkUnsupported(decline, sema, inst);
                 for (0..sema.air_instructions.len) |candidate_usize| {
                     const candidate: Air.Inst.Index = @enumFromInt(candidate_usize);
                     if (visible.contains(candidate)) continue;
@@ -7162,7 +7243,7 @@ fn emitPlan(
             // The direct write below serves exactly one consumer, so it stands only when the
             // delivery shape above is the *only* read: another consumer would keep reading the
             // pseudo itself, which nothing lays down.
-            const all_reads = try countReads(sema, pseudo.*) orelse {
+            const all_reads = try countReads(sema, pseudo.*, decline) orelse {
                 log.debug("decline step=pseudo-reads", .{});
                 return false;
             };
@@ -7257,7 +7338,7 @@ fn emitPlan(
         .try_lowered = &plan.try_lowered,
     };
     defer order_walk.deinit();
-    if (!try lowerTries(pt, sema, &survey, &plan)) {
+    if (!try lowerTries(pt, sema, &survey, &plan, decline)) {
         log.debug("decline step=try-lower", .{});
         return false;
     }
@@ -7279,7 +7360,7 @@ fn emitPlan(
     }
     var spill = SpillPlan{};
     defer spill.deinit(gpa);
-    if (!try spillAnalyze(pt, sema, &order_walk, &spill)) {
+    if (!try spillAnalyze(pt, sema, &order_walk, &spill, decline)) {
         log.debug("decline step=spill-type", .{});
         return false;
     }
@@ -7585,6 +7666,7 @@ fn emitPlan(
                 });
                 if (!outcome.ok) {
                     log.debug("decline step=rewrite", .{});
+                    markWalkUnsupported(decline, sema, user);
                     return false;
                 }
                 // The walk replaced every reference it enumerated, so a reference still in place
@@ -7644,6 +7726,7 @@ fn emitPlan(
                 });
                 if (!outcome.ok) {
                     log.debug("decline step=alloc-rewrite", .{});
+                    markWalkUnsupported(decline, sema, user);
                     return false;
                 }
                 if (dataHoldsRef(sema, user, alloc_inst)) |word| {
@@ -7677,6 +7760,7 @@ fn emitPlan(
                 });
                 if (!outcome.ok) {
                     log.debug("decline step=ret-ptr-rewrite", .{});
+                    markWalkUnsupported(decline, sema, user);
                     return false;
                 }
                 if (dataHoldsRef(sema, user, ret_ptr_inst)) |word| {
@@ -7732,6 +7816,7 @@ fn emitPlan(
                 const found = try walkUser(&spill_walker, user, .{ .find = def });
                 if (!found.ok) {
                     log.debug("decline step=spill-find", .{});
+                    markWalkUnsupported(decline, sema, user);
                     return false;
                 }
                 if (!found.found) {
@@ -7750,6 +7835,7 @@ fn emitPlan(
                 });
                 if (!outcome.ok) {
                     log.debug("decline step=spill-rewrite", .{});
+                    markWalkUnsupported(decline, sema, user);
                     return false;
                 }
                 relinkSiteArgs(&site_of, user, def, load.toRef());
@@ -7773,7 +7859,18 @@ fn emitPlan(
             try z_main.append(gpa, field_ptr);
             break :blk field_ptr;
         };
-        if (try placeReads(sema, &writer, &use_loads, &site_of, &order_walk, block_inst, block_ty, slot_ptr, gpa)) |fail| {
+        if (try placeReads(
+            sema,
+            &writer,
+            &use_loads,
+            &site_of,
+            &order_walk,
+            block_inst,
+            block_ty,
+            slot_ptr,
+            decline,
+            gpa,
+        )) |fail| {
             log.debug("decline step=block-{s}", .{@tagName(fail)});
             return false;
         }
@@ -7787,7 +7884,18 @@ fn emitPlan(
             try z_main.append(gpa, field_ptr);
             break :blk field_ptr;
         };
-        if (try placeReads(sema, &writer, &use_loads, &site_of, &order_walk, pseudo, station_ty, slot_ptr, gpa)) |fail| {
+        if (try placeReads(
+            sema,
+            &writer,
+            &use_loads,
+            &site_of,
+            &order_walk,
+            pseudo,
+            station_ty,
+            slot_ptr,
+            decline,
+            gpa,
+        )) |fail| {
             log.debug("decline step=station-{s}", .{@tagName(fail)});
             return false;
         }
@@ -7823,7 +7931,18 @@ fn emitPlan(
             try z_main.append(gpa, field_ptr);
             break :frame_slot field_ptr;
         };
-        if (try placeReads(sema, &writer, &use_loads, &site_of, &order_walk, inst, yield_ty, slot_ptr, gpa)) |fail| {
+        if (try placeReads(
+            sema,
+            &writer,
+            &use_loads,
+            &site_of,
+            &order_walk,
+            inst,
+            yield_ty,
+            slot_ptr,
+            decline,
+            gpa,
+        )) |fail| {
             log.debug("decline step=yield-{s}", .{@tagName(fail)});
             return false;
         }
@@ -7901,6 +8020,7 @@ fn emitPlan(
         frame_access.casted_idx,
         if (result_ptr) |rp| rp.insts[1] else null,
         plan.unreported_ref,
+        decline,
         gpa,
     )) return false;
     try writer.setMainBody(z_main.items);

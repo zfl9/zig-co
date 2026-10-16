@@ -49,7 +49,9 @@ Four checks:
       is one that returns the constant that says it declined. Tags the walk
       abstains on (its else) must be exactly the acknowledged set: deliberate
       declines plus upstream-empty stragglers. Anything else is a new tag or a
-      drift.
+      drift. The decline wording (`walkAbstainNote`) must name exactly that
+      set, so covering a tag or abstaining on a new one is one decision, not
+      two.
 """
 
 import sys
@@ -325,6 +327,20 @@ def survey_body_tags(lower_file):
     """Return the tags Survey.walkBody registers a child body for."""
     tags = set()
     for prong_tags, _span, is_else in indexed_prongs(lower_file, "walkBody"):
+        if not is_else:
+            tags.update(prong_tags)
+    return tags
+
+
+def abstain_wording_tags(lower_file):
+    """Return the tags the decline wording declares, from the wording switch's labels.
+
+    The labels are the decision record for the walk's abstain set: a tag that leaves that set
+    has to leave this switch too, and one that joins it has to be worded first, so wording and
+    coverage cannot drift apart silently.
+    """
+    tags = set()
+    for prong_tags, _span, is_else in indexed_prongs(lower_file, "walkAbstainNote"):
         if not is_else:
             tags.update(prong_tags)
     return tags
@@ -761,6 +777,12 @@ def main():
     for tag in ACK_ABSTAIN:
         if tag in visit:
             problems.append(f"{tag}: acknowledged abstain is now covered (retire the row)")
+    wording = abstain_wording_tags(lower_file)
+    for tag in sorted(wording - set(ACK_ABSTAIN)):
+        problems.append(f"{tag}: decline wording without an acknowledged abstain "
+                        "(retire the wording)")
+    for tag in sorted(set(ACK_ABSTAIN) - wording):
+        problems.append(f"{tag}: acknowledged abstain without decline wording")
 
     # trailing_agreement: the four trailing conventions, pinned as the chains both sides
     # read. The extra table above registers each one with its writer citation; this is the
