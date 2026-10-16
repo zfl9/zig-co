@@ -841,7 +841,7 @@
 
 - **处置决定（2026-10-16，用户拍板）**：**先做 (i) 诊断口径，随后必须做 (ii) 真支持**；两步都只入账，本轮不动手。活台账已立案（「`switch ... continue :label` 在 z_fn 体里被拒」节）。规划如下。
 
-**第一步 (i) 诊断口径 —— 实施规划（未动手）**
+**第一步 (i) 诊断口径 —— 实施规划（实施记录见下节）**
 
 1. **记下卡住改写的那个 tag**：两个改写现场（参数改写 `:7587`、分配器改写 `:7646` 的 `decline step=…` 返回点）都持有失败的 `user`（`tagOf(sema, user)` 一句可得）⇒ 给 `DeclineReason` 增一支带 `Air.Inst.Tag` 的原因（如 `.walk_unsupported`）。
 2. **优先级口径**：`declineMark` 是“先到先得”，而 `.emit_shape` 会先占位 ⇒ 新原因按“**输入事实优先于 pass 阶段**”覆盖阶段值（或给它独立槽位、报文优先读它），否则报文仍退回旧文案。
@@ -849,6 +849,52 @@
 4. **防漂移**：报文表与锁步门 `ACK_ABSTAIN`（它今天把 `switch_dispatch` 记为唯一“读真操作数”的有意弃权）交叉校验，任一侧变动必须同步，不同步即门报错。
 5. **钉子与探针**：`tests-reject/` 加一条 reject 钉住报文文本；本条目的三个探针已随 `work/tmp/passd/` 清理而消失，实施时按本条目记录的源形状重建（先入 `tests-probe/`，定稿后转正）。
 6. **收尾**：本条目 + 活台账 + roadmap 状态更新；水线全绿。
+
+**第一步 (i) 诊断口径 —— 已落地（2026-10-16，`bc760254`）**
+
+- **落地内容**：`DeclineReason` 增一支 `walk_unsupported: Air.Inst.Tag`（**输入事实**类）；助手
+  `markWalkUnsupported(decline, sema, user)` 在“操作数 walk 答 `!ok` 就此放弃”的现场记录该 tag；报文表
+  `walkAbstainNote` 把它翻成用户可见口径 —— `switch_dispatch` ⇒ “`switch ... continue :label` in a z_fn
+  body is not supported yet”，其余（4 个 GPU tag 与任何未知 tag）⇒ 只给 tag 名（兜底 “unsupported
+  instruction {tag}”）；报文模板对该原因改为“**z pass could not lower this function: …**”（不再点名无关的
+  存活伪指令；tag 仍在残留日志行的 `detail=` 里）。
+- **超出规划范围的读数**：规划只点了“参数改写 / 分配器改写”两处，逐行核后把**全部**“walk 答 `!ok` ⇒ 放弃”
+  的现场都标了 —— 共 **12 处**（流水线顺序：`countReads`（pseudo-reads 判定）、`lowerTries` find/rewrite、
+  `spillAnalyze`、参数改写、分配器改写、返回指针改写、spill find/rewrite、`placeReads` find/rewrite、
+  `verifyEmittedBody`）。理由：只有“第一处放弃”的现场才有资格点名；少标一处，那种形状就退回阶段名（实证
+  见下）。**容忍 abstain 的现场有意不标**（继续扫描的 `dataHoldsRef`/`scanUnreportedRefs`、降级到帧槽的
+  层级判定 `pseudoReadsStayInRun`/`blockStaysOnStack`、`demoteAlloc` 把 `visitor` 计成降级理由、以及
+  `assertLowered`/`assertEmitOrder` 这类自检按自己的口径报告），规则写在 `markWalkUnsupported` 的 doc 里。
+- **优先级**：不需要新优先级表 —— `.emit_shape` 是 `lowerBody` 在 `emitPlan` 返回 false **之后**才标的
+  （`emitPlan` 内先放弃的现场先标）⇒“输入事实优先于阶段”由既有“first cause sticks”顺序天然实现；
+  `.survey`/`.plan_audit`/`.spawn_shape`/`.drive_shape` 等更早的原因依旧先到先得。
+- **防漂移（两道）**：① 报文表与锁步门交叉校验（`check-walk-lockstep.py` 新增：`walkAbstainNote` 的标签集
+  必须**等于** `ACK_ABSTAIN` 的键集，双向报错；负向实证：把标签改宽、删掉标签各报一条并 exit 1）；
+  ② reject 钉 `tests-reject/rej-zfn-switch-continue.zig` 钉住报文文本（`// error: this function:` 起）. ⇒
+  (ii) 落地覆盖 `switch_dispatch` 时，`ACK_ABSTAIN` 的“已被覆盖”检查、标签集检查、reject 钉三处会同时
+  要求做决定。
+- **证据（7 个 staged 探针，`tests-probe/switch-continue-*.zig`）**：全部 rc=1（REJECT、0 crash），报文
+  均为构造口径；各形状“第一处放弃”的现场（`--debug-log z_lower` 的 `decline step=`）：
+
+| 探针 | 形状 | 第一处放弃现场 |
+|---|---|---|
+| `-param` | 带参 + 局部跨挂起 | `rewrite`（参数改写） |
+| `-local` | 无参 + 局部跨挂起 | `alloc-rewrite`（分配器改写） |
+| `-aggregate-ret` | 无参无局部 + 复合结果 | `ret-ptr-rewrite`（返回指针改写） |
+| `-resume-value` | resume 值跨再挂起（yield 槽） | `yield-find`（`placeReads`） |
+| `-spill-value` | resume 值派生值跨挂起 | `yield-find` |
+| `-spill-after-suspend` | 值跨挂起 + dispatch 在挂起后 | `spill-type`（`spillAnalyze` 的 walk） |
+| `-spill-call` | 纯声明体（无可改写物） | `emit-verify-dominance`（`verifyEmittedBody`：发射体把 `switch_dispatch` 铺进了体） |
+
+- **顺带记下两条**（(ii) 的输入）：① `-spill-call` 走到的路径说明**发射体今天确实会为 `loop_switch_br`
+  铺体**（此前记作“plan/发射体那条臂不可达”），只是铺出来的体在自检里被支配遍拦下 ⇒ 安全，但 (ii) 落地时
+  要按这个既有臂的形状对齐；② `spillAnalyze`/`countReads`/`lowerTries` 的 walk 在流水线上**早于**参数改写，
+  这正是“12 处全标”的理由。
+- **已知边界**：报文只在该 abstain **确实**是第一原因时才讲构造；更早的第一原因（`spawn_shape`/`survey`/
+  `plan_audit` 等）依旧按自己的口径报。(ii) 落地后本条的报文表条目随 `ACK_ABSTAIN` 一起退休。
+- **水线（指纹 `a81b9298`）**：正向 **527/527**、reject **64/64**（annotation 65 matched / 0 mismatch /
+  0 uncovered、pseudo residue OK、guard coverage 30/25/0）、单测 **64/64**、anchors **83/5/0**；探针
+  **0 pass / 7 reject / 0 crash**。
 
 **第二步 (ii) 真支持 —— 设计规划（未动手）**
 

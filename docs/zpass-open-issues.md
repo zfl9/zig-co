@@ -88,21 +88,22 @@ comp 退休路上的末关卡是**防御性加固**：按构造不可达，失�
 bitcast 向量↔零长数组 2 处（Sema 先拒，到不了后端）。本轮不动（LLVM-only 目标）。
 复查命令：`grep -n "\.todo(" work/zig-src/src/codegen/llvm.zig`（应得真臂 + 1 转发）。
 
-### `switch ... continue :label` 在 z_fn 体里被拒 —— 待办（先诊断口径，后支持）
+### `switch ... continue :label` 在 z_fn 体里被拒 —— 待办（诊断口径已落地，真支持待做）
 
-状态（2026-10-16，用户拍板）：**第一步做诊断口径，第二步做真支持**；两步都未动手。发现、实证与逐步规划
-见 review-report 的「z_fn 体里的 switch…continue 被拒」条目（R3-23）。
+状态（2026-10-16）：**第一步（诊断口径）已落地（`bc760254`）；第二步（真支持）未动手**。发现、实证
+与逐步规划见 review-report 的「z_fn 体里的 switch…continue 被拒」条目（R3-23）。
 
-* **现状**：`sw: switch (x) { .a => continue :sw .b, ... }` 是合法 Zig（`continue` 必须带新操作数），
-  放进 z_fn 体即被拒，而报文点名的是无关的存活伪指令（`z pass could not lower z_yield: emit_shape`）。
-  根因：走查没有 `switch_dispatch` 臂（锁步门 `ACK_ABSTAIN` 里唯一“读真操作数”的有意弃权），参数改写与
-  分配器改写先后在它身上放弃。
-* **第一步（诊断口径）**：把卡住改写的**那个指令 tag** 记进 decline 原因，报文只讲源级构造
-  （`switch ... continue`）、不再回退到内部 tag/阶段名；优先级按“输入事实优先于 pass 阶段”。补 reject
-  钉住报文；报文表与 `ACK_ABSTAIN` 由门交叉校验防漂移。
+* **现状（第一步落地后）**：`sw: switch (x) { .a => continue :sw .b, ... }` 是合法 Zig（`continue` 必须
+  带新操作数），放进 z_fn 体仍被拒（这是弃权，不是错编译），但报文已点名构造：
+  `z pass could not lower this function: \`switch ... continue :label\` in a z_fn body is not supported yet`。
+  根因未变：走查没有 `switch_dispatch` 臂（锁步门 `ACK_ABSTAIN` 里唯一“读真操作数”的有意弃权）。
+* **第一步（诊断口径，已落地）**：12 处“walk 答 `!ok` ⇒ 放弃”的现场记录卡住的 tag（`walk_unsupported`），
+  报文表 `walkAbstainNote` 翻成构造口径、未知 tag 只给 tag 名；报文表与 `ACK_ABSTAIN` 由锁步门交叉校验，
+  reject 钉钉住报文文本；7 个形状入 `tests-probe/switch-continue-*.zig`（现均 REJECT，转正条件是真支持）。
 * **第二步（真支持）**：`loop_switch_br` 当可降级容器 + `switch_dispatch` 当“写操作数槽 + 回跳分派点”
   （AIR 契约：槽由 `switch_dispatch` 写、头部 switch 读；`block_inst` 是指令 Index，属结构不参与改写）。
-  难点是该槽的 loop-carried spill 判定；落地面与测试计划见报告条目。
+  难点是该槽的 loop-carried spill 判定；落地面与测试计划见报告条目。落地时：`ACK_ABSTAIN` 退掉该行、
+  报文表退掉该条目、reject 钉改成正例（三者会同时报错，逼做决定）。
 
 ---
 

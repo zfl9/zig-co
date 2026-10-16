@@ -6,8 +6,8 @@
 ## 1. 现状
 
 主路径上**没有已知的静默错值**；不支持项都**优雅弃权**（编译期 reject 或走 fallback）——即“不支持但不骗人”。
-唯一的形状缺口：`switch ... continue :label` 在 z_fn 体里被拒——拒绝本身是弃权，但报文点名错了对象
-（活台账「`switch ... continue :label` 在 z_fn 体里被拒」节：先修诊断口径，再做真支持）。
+唯一的形状缺口：`switch ... continue :label` 在 z_fn 体里被拒——拒绝本身是弃权，报文已点名该构造
+（诊断口径已落地 `bc760254`；真支持待做——活台账「`switch ... continue :label` 在 z_fn 体里被拒」节）。
 
 ## 2. 剩余工作
 
@@ -18,7 +18,7 @@
 `@shuffle`/`@splat`、spawn 口径、显式 ctx、保留头字段写拒绝、按需 spill、
 按类型对齐分配、投递机制。
 
-待办：`switch ... continue :label` 的诊断口径与真支持两步（见活台账 §1 同名节）。
+待办：`switch ... continue :label` 的真支持（第一步诊断口径已落地 `bc760254`；见活台账 §1 同名节）。
 
 ## 3. 复核命令
 
