@@ -1,0 +1,36 @@
+// error: z pass could not lower z_call: spawn_shape
+// A spawn whose child frame cannot fit the 32-bit allocation size is skipped by design, which
+// leaves the `z_spawn` marker in the body; the walk must still read that marker safely even
+// though the context declares `init` (so the marker's `ctx_value` slot is `.none` by
+// contract). Before the fix the walker fed that `.none` to the asserting `Ref.toIndex`, so the
+// compiler aborted instead of reporting the skip in its own words.
+const std = @import("std");
+
+pub const ZTaskContext = struct {
+    pub const Result = u32;
+    pub const ResumeArg = struct {};
+
+    pub fn init(self: *@This()) void {
+        _ = self;
+    }
+};
+
+z_fn child() u32 {
+    var big: [4_294_967_270]u8 = undefined;
+    big[0] = 0; // The write keeps the local live, so its frame slot is real.
+    _ = @yield();
+    return big[0];
+}
+
+z_fn driver() u32 {
+    _ = @spawn(std.heap.page_allocator, child, .{}) catch return 3;
+    _ = @yield(); // A z_fn needs a suspension point; the skipped spawn is not one.
+    return 1;
+}
+
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const root = try @spawn(alloc, driver, .{});
+    while (root.state == .yielded) @resume(root, .{});
+}

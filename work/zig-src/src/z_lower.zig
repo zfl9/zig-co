@@ -1796,7 +1796,9 @@ fn Walker(comptime SemaPtr: type) type {
         return @ptrCast(ptr);
     }
     fn slot(_: *Self, value_ref: Air.Inst.Ref, ptr: ?*Air.Inst.Ref, ctx: VisitContext) VisitResult {
-        const operand_idx = value_ref.toIndex() orelse return .{ .ok = true, .found = false };
+        // `.none` is a legal slot value (see the `.z_spawn` arm): it names no instruction, so
+        // every visit mode treats it as nothing to read. `toIndex` asserts instead.
+        const operand_idx = value_ref.toIndexAllowNone() orelse return .{ .ok = true, .found = false };
         switch (ctx) {
             .find => |target| return .{ .ok = true, .found = operand_idx == target },
             .verify => |set| {
@@ -2098,6 +2100,9 @@ fn Walker(comptime SemaPtr: type) type {
             // ty_pl + z marker (with Ref extra): z_call trailing's unique inner `.call` ref
             // (args_len counts only; user args belong to inner, no double ownership);
             // z_spawn = ZSpawn{allocator, call, alloc, ctx_value}, visit all four slots.
+            // The fourth is `.none` whenever the context declares `init` (the pass builds the
+            // field by calling `init_fn`, not from a value), and a skipped spawn leaves this
+            // arm to run over a live marker, so `.none` must stay a legal input here.
             .@"z_call" => {
                 const payload = datas[@intFromEnum(idx)].ty_pl.payload;
                 const extra_ptr = &walker.sema.air_extra.items[payload + 1];
