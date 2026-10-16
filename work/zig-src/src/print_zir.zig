@@ -505,7 +505,7 @@ const Writer = struct {
 
             .@"defer" => try self.writeDefer(stream, inst),
             .defer_err_code => try self.writeDeferErrCode(stream, inst),
-            // z-pass: cancel-drain markers share the defer body-range layout.
+            // z-pass: cancel-drain instructions share the defer body-range layout.
             .z_defer_drain => try self.writeDeferDrain(stream, inst),
 
             .declaration => try self.writeDeclaration(stream, inst),

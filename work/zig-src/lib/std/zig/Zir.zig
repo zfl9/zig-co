@@ -1079,36 +1079,36 @@ pub const Inst = struct {
         /// Uses the `extended` union field.
         extended,
 
-        // z coroutine primitives (z-pass architecture; Sema only emits markers, the z_lower pass
-        // expands the semantics)
-        /// `z_call callee(args)`: the in-frame inline subtask call marker.
+        // z coroutine primitives (z-pass architecture; Sema emits only the AIR
+        // pseudo-instructions, the z_lower pass expands the semantics)
+        /// `z_call callee(args)`: the in-frame inline subtask call instruction.
         /// Uses the `pl_node` union field with payload `Call`
         /// (flags.packed_modifier is always auto). The AST node is the z_call wrapper node.
         @"z_call",
-        /// `@Task()`: the task type marker (evaluates to the task struct type itself; a task
+        /// `@Task()`: the task type instruction (evaluates to the task struct type itself; a task
         /// handle is `*@Task()`). Uses the `un_node` field.
         z_task_ty,
-        /// The target type marker for `@resume/@cancel` arguments (returns the ResumeArg type value).
+        /// The target type instruction for `@resume/@cancel` arguments (returns the ResumeArg type value).
         /// AstGen uses it as the result location for the argument, so a struct literal forms
         /// directly as ResumeArg (like @as).
         /// Uses the `un_node` field.
         z_resume_arg_ty,
-        /// The target type marker for `@spawn`'s optional ctx-init arguments (returns the
+        /// The target type instruction for `@spawn`'s optional ctx-init arguments (returns the
         /// `ZTaskContext.init` parameter tuple type value). AstGen uses it as the result location
         /// for the argument, so a struct literal forms directly as that tuple (like @as), omitted
         /// fields taking their declared defaults.
         /// Uses the `un_node` field.
         z_ctx_init_args_ty,
-        /// `@yield()`: the suspend marker (returns ResumeArg). Uses the `un_node` field.
+        /// `@yield()`: the suspend instruction (returns ResumeArg). Uses the `un_node` field.
         z_yield,
-        /// `@spawn(alloc, f, args)`: the task creation marker.
+        /// `@spawn(alloc, f, args)`: the task creation instruction.
         /// Uses the `pl_node` union field with payload `ZSpawn`.
         z_spawn,
-        /// `@resume(task, arg)`: the resume marker. Uses the `pl_node` with payload `Bin`.
+        /// `@resume(task, arg)`: the resume instruction. Uses the `pl_node` with payload `Bin`.
         z_resume,
-        /// `@cancel(task, arg)`: the cancel marker. Uses the `pl_node` with payload `Bin`.
+        /// `@cancel(task, arg)`: the cancel instruction. Uses the `pl_node` with payload `Bin`.
         z_cancel,
-        /// `@task()`: the current task pointer marker. Uses the `un_node` field.
+        /// `@task()`: the current task pointer instruction. Uses the `un_node` field.
         z_task,
         /// z-pass: cancel-drain for the live plain defers at one point. Emitted right
         /// after a z_call site inside a z_fn; shares the `{index, len}` body-range layout
@@ -1355,7 +1355,7 @@ pub const Inst = struct {
                 .validate_const,
                 .restore_err_ret_index_unconditional,
                 .restore_err_ret_index_fn_entry,
-                // z-pass: primitive markers are never noreturn (void markers fall through).
+                // z-pass: primitive instructions are never noreturn (the void ones fall through).
                 .@"z_call",
                 .z_task_ty,
                 .z_resume_arg_ty,
@@ -1424,8 +1424,8 @@ pub const Inst = struct {
                 .validate_ptr_array_init,
                 .validate_ref_ty,
                 .validate_const,
-                // z-pass: the resume/cancel markers are always void, as are the
-                // cancel-drain markers (a side-stored clone range, skipped by normal flow).
+                // z-pass: the resume/cancel instructions are always void, as are the
+                // cancel-drain instructions (a side-stored clone range, skipped by normal flow).
                 .z_resume,
                 .z_cancel,
                 .z_defer_drain,
@@ -1651,7 +1651,7 @@ pub const Inst = struct {
                 .validate_array_init_ref_ty,
                 .array_init_elem_type,
                 .array_init_elem_ptr,
-                // z-pass: the markers that compute a type/value are not always-void
+                // z-pass: the instructions that compute a type/value are not always-void
                 // (z_resume/z_cancel are in the true group).
                 .@"z_call",
                 .z_task_ty,
@@ -1957,7 +1957,7 @@ pub const Inst = struct {
                 .validate_ptr_array_init = .pl_node,
                 .array_init_elem_type = .bin,
                 .array_init_elem_ptr = .pl_node,
-                // z-pass primitive marker data layout (z_call reuses the Call layout)
+                // z-pass primitive instruction data layout (z_call reuses the Call layout)
                 .@"z_call" = .pl_node,
                 .z_task_ty = .un_node,
                 .z_resume_arg_ty = .un_node,
@@ -2704,7 +2704,7 @@ pub const Inst = struct {
             has_any_noalias: bool,
             ret_ty_is_generic: bool,
             /// z-pass: the z_fn bit (AstGen sets it from fn_proto's main_token;
-            /// Sema uses it to recognize coroutine functions and emit the z primitive markers).
+            /// Sema uses it to recognize coroutine functions and emit the z primitive instructions).
             is_z_fn: bool,
             _: u22 = undefined,
         };
@@ -3167,20 +3167,20 @@ pub const Inst = struct {
         body_index: u32,
     };
 
-    /// Payload for `z_spawn` (the whole `@spawn(allocator, f, args)` marker;
+    /// Payload for `z_spawn` (the whole `@spawn(allocator, f, args)` instruction;
     /// Sema only emits it and the z_lower pass expands it; args is a source-level tuple expression
     /// reference).
     /// Uses the `pl_node` union field.
     ///
     /// NOTE: shares its name with `Air.ZSpawn`, which is a different payload for a different
-    /// stage (the AIR-side marker carries the allocation chain and the inner z_call). This side
+    /// stage (the AIR-side pseudo-instruction carries the allocation chain and the inner z_call). This side
     /// holds what the frontend saw: allocator, callee, args.
     pub const ZSpawn = struct {
         allocator: Ref,
         callee: Ref,
         args: Ref,
         /// The optional fourth argument: when `ZTaskContext` declares `init`, the arguments to
-        /// call it with, formed by AstGen against the `z_ctx_init_args_ty` marker so that Sema can
+        /// call it with, formed by AstGen against the `z_ctx_init_args_ty` instruction so that Sema can
         /// name the tuple from `init`'s signature. `.none` when the call omits it, which either
         /// means the type declares no `init` (so the head field takes the context type's default
         /// value, and a fourth argument here is refused) or that `init` takes nothing beyond its
@@ -4499,7 +4499,7 @@ fn findTrackableInner(
         .save_err_ret_index,
         .restore_err_ret_index_unconditional,
         .restore_err_ret_index_fn_entry,
-        // z-pass primitive markers (all but z_call): pure references, no body, no declaration.
+        // z-pass primitive instructions (all but z_call): pure references, no body, no declaration.
         .z_task_ty,
         .z_resume_arg_ty,
         .z_ctx_init_args_ty,

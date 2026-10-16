@@ -1,12 +1,12 @@
 //! z-pass lowering pass.
 //!
-//! Responsibility: Sema emits only markers (z_call/z_spawn/z_yield/z_resume/z_cancel/z_task);
-//! frame layout and AIR rewriting are fully self-closed inside this pass, finally producing
-//! AIR that codegen can consume directly.
+//! Responsibility: Sema emits only pseudo-instructions (`z_call`/`z_spawn`/`z_yield`/`z_resume`/
+//! `z_cancel`/`z_task`); frame layout and AIR rewriting are fully self-closed inside this pass,
+//! finally producing AIR that codegen can consume directly.
 //!
 //! Hook point: end of `PerThread.analyzeFnBodyInner` (Sema alive, AIR finalized, Liveness not started).
 //! Ordering contract: the pass runs before Liveness/Legalize/all backends and must
-//! unconditionally expand every marker.
+//! unconditionally expand every pseudo-instruction.
 // Navigation map (file order; section banners mark each part; banners are
 // comment-only, code never moves for them). Part numbers are stable identifiers: deleting
 // a section leaves its number unused rather than shifting every later one, so the
@@ -20,7 +20,7 @@
 //   Part 13: survey types (ZSite).
 //   Part 15: RefWalker (operand find/replace/verify).
 //   Part 16: assert self-verification family.
-//   Part 17: drive/expand/spawn/marker machinery.
+//   Part 17: drive/expand/spawn/pseudo machinery.
 //   Part 18: LowerWriter + emission helpers.
 //   Part 19: flat plan over the survey.
 const std = @import("std");
@@ -43,7 +43,7 @@ const Zcu = @import("Zcu.zig");
 
 const log = std.log.scoped(.z_lower);
 
-/// One lowering record per analyzed function (skeleton: marker census;
+/// One lowering record per analyzed function (skeleton: pseudo-instruction census;
 /// layout fields accrue as leaf slices land).
 pub const ZFnRecord = struct {
     is_z_fn: bool,
@@ -53,7 +53,7 @@ pub const ZFnRecord = struct {
     z_resume_count: u32 = 0,
     z_cancel_count: u32 = 0,
     z_task_count: u32 = 0,
-    /// Lowered (leaf dispatch landed; codegen must not see markers again).
+    /// Lowered (leaf dispatch landed; codegen must not see pseudo-instructions again).
     lowered_leaf: bool = false,
     /// Lowered (pure-forwarding compositor dual-block landed).
     lowered_comp: bool = false,
@@ -521,9 +521,9 @@ fn bodyRefOf(sema: *const Sema, body: []const Air.Inst.Index) BodyRef {
 
 /// Collect every reachable body member carrying `want` (top-level and nested alike), ascending
 /// by index: the order the old whole-array scan produced, so slot numbering is unchanged wherever
-/// the two agree on the set. Nested members matter to the in-place marker rewrites too --
+/// the two agree on the set. Nested members matter to the in-place pseudo-instruction rewrites too --
 /// `@task().canceling` keeps its z_task inside the if-arm's block, and a top-level-only scan left
-/// that marker behind (the leaf lowered fine, then assertLowered rolled it all back).
+/// that pseudo-instruction behind (the leaf lowered fine, then assertLowered rolled it all back).
 fn collectBodyTagged(
     sema: *const Sema,
     want: Air.Inst.Tag,
@@ -1334,10 +1334,10 @@ fn emitEntryDispatch(
     return .{ .pc_idx = pc_idx, .dispatch_idx = dispatch_idx };
 }
 
-/// Lower one function body. A residual marker at exit is reported here, at the function source: a
-/// fresh Sema error when the compilation has no recorded error yet, a log line otherwise (a second
-/// error would only double-report an already-failing compile). The backend marker arms stay as the
-/// anti-miscompile backstop only.
+/// Lower one function body. A residual pseudo-instruction at exit is reported here, at the function
+/// source: a fresh Sema error when the compilation has no recorded error yet, a log line otherwise
+/// (a second error would only double-report an already-failing compile). The backend
+/// pseudo-instruction arms stay as the anti-miscompile backstop only.
 pub fn zLowerFnBody(
     pt: Zcu.PerThread,
     func_index: InternPool.Index,
@@ -1363,20 +1363,20 @@ pub fn zLowerFnBody(
             else => {},
         }
         // z_yield/z_task may only appear inside z_fn bodies (gated by AstGen;
-        // z_fn cannot be inline so inlining cannot carry them along; markers are
+        // z_fn cannot be inline so inlining cannot carry them along; pseudos are
         // banned in comptime blocks). Violation = Sema-side bug.
         assertAlways(tag != .z_yield or is_z_fn, "z_yield outside a z_fn body");
         assertAlways(tag != .z_task or is_z_fn, "z_task outside a z_fn body");
     }
 
-    log.debug("func {} is_z_fn={} markers call={} spawn={} yield={} resume={} cancel={} task={}", .{
+    log.debug("func {} is_z_fn={} pseudos call={} spawn={} yield={} resume={} cancel={} task={}", .{
         func_index,     is_z_fn,
         record.z_call_count,   record.z_spawn_count,
         record.z_yield_count,  record.z_resume_count,
         record.z_cancel_count, record.z_task_count,
     });
 
-    // Body without driver markers, and not the banned yield+z_call mix: pure leaf (yields, no
+    // Body without driver pseudos, and not the banned yield+z_call mix: pure leaf (yields, no
     // calls) or pure-forwarding compositor (calls, no yields). One flat emitter owns every z_fn
     // body, so the two are the same work here and differ only in which bookkeeping flag the
     // caller reads afterwards. The exclusive-or is what keeps the banned mix out, exactly as the
@@ -1409,7 +1409,7 @@ pub fn zLowerFnBody(
     }
 
     // Actor body that spawns and drives child tasks: an @spawn/@resume/@cancel inside a z_fn.
-    // The markers are expanded into ordinary AIR first, with the same synthesizers the plain
+    // The pseudos are expanded into ordinary AIR first, with the same synthesizers the plain
     // function route uses, and the flat emitter then lays the body down with its frame and
     // dispatch, so a compositor may allocate and drive a child task of its own. The spawn
     // expansion stores the child's actor address in the task head, so the drive that follows
@@ -1432,34 +1432,34 @@ pub fn zLowerFnBody(
         }
     }
 
-    // Expand top-level spawn/resume/cancel in plain fns (an actor body with the same markers
+    // Expand top-level spawn/resume/cancel in plain fns (an actor body with the same pseudos
     // is claimed above). The order of these steps does not matter: the drive takes the
     // actor out of the task head instead of the spawn chain, and spawn expansion only
-    // rewrites its own markers (z_spawn -> wrap payload, the spawn's z_call -> dbg no-op).
+    // rewrites its own pseudos (z_spawn -> wrap payload, the spawn's z_call -> dbg no-op).
     // Both are append-only synthesizers (value/index references stay stable).
-    // Termination: each inner loop always consumes one marker per round (success -> tag
+    // Termination: each inner loop always consumes one pseudo per round (success -> tag
     // gone, failure -> skipped), monotonically decreasing so it converges with no cap.
     if (!is_z_fn and (record.z_spawn_count > 0 or record.z_resume_count > 0 or record.z_cancel_count > 0)) {
         try expandDrive(pt, sema, &decline);
         try expandSpawn(pt, sema, &decline);
-        // A marker this function could not expand stays in the AIR; the exit check below reports
+        // A pseudo this function could not expand stays in the AIR; the exit check below reports
         // the residue (the skip reason above is the cause, and an already-failing input fails
         // without a second error).
     }
 
     verifyLoweredAir(sema);
 
-    // Residual markers have nowhere else to go: the backend arms exist only to stop a miscompile,
+    // Residual pseudos have nowhere else to go: the backend arms exist only to stop a miscompile,
     // so the pass reports them here, at the function source. A clean compilation gets a fresh error;
     // a compilation that is already failing gets a bare `error.AnalysisFail` with no second
     // diagnostic, which the caller records as a transitive failure and keeps out of codegen (a
     // second error would only double-report).
-    // A road that claimed the body may orphan the markers it replaced (dead code the backend never
+    // A road that claimed the body may orphan the pseudos it replaced (dead code the backend never
     // visits; assertLowered already proved the reachable bodies clean), so only an unclaimed body
-    // can hand a live marker over. Plain functions never orphan (in-place expansion only), and a
+    // can hand a live pseudo over. Plain functions never orphan (in-place expansion only), and a
     // decline restores the pristine body, where table presence equals reachability.
     const claimed = record.lowered_leaf or record.lowered_comp or record.lowered_actor;
-    const residue = countZMarkers(sema);
+    const residue = countZPseudos(sema);
     if (residue != 0 and (!is_z_fn or !claimed)) {
         if (zcu.failed_analysis.count() != 0 or zcu.transitive_failed_analysis.count() != 0) {
             const decline_tag: []const u8 = @tagName(decline);
@@ -1469,7 +1469,7 @@ pub fn zLowerFnBody(
                 else => "-",
             };
             log.err(
-                "marker residue: func={} markers={d} decline={s} detail={s} (already failing)",
+                "pseudo residue: func={} pseudos={d} decline={s} detail={s} (already failing)",
                 .{ @intFromEnum(func_index), residue, decline_tag, decline_detail },
             );
             // Fail without a diagnostic: the caller records this body as a transitive failure
@@ -1512,14 +1512,14 @@ pub fn zLowerFnBody(
 
 }
 
-/// Count the markers the pass still has to expand. A residual marker is one this pass could not
-/// expand; the exit check reports it, and the backend arms stay as the backstop only.
+/// Count the pseudo-instructions the pass still has to expand. A residual one is a pseudo-instruction
+/// this pass could not expand; the exit check reports it, and the backend arms stay as the backstop only.
 ///
-/// `z_task` and `z_task_ty` are deliberately not counted: they are value-shaped markers the backend
-/// lowers on its own, so a body that keeps them is not a residue. Counting them would inflate the
-/// census and, because `@task()` sits earlier in the body than the marker that failed, let the
-/// report name a marker with nothing to expand instead of the one to blame.
-fn countZMarkers(sema: *const Sema) usize {
+/// `z_task` and `z_task_ty` are deliberately not counted: they are value-shaped pseudo-instructions
+/// the backend lowers on its own, so a body that keeps them is not a residue. Counting them would
+/// inflate the census and, because `@task()` sits earlier in the body than the pseudo-instruction
+/// that failed, let the report name one with nothing to expand instead of the one to blame.
+fn countZPseudos(sema: *const Sema) usize {
     var count: usize = 0;
     for (sema.air_instructions.items(.tag)) |tag| {
         switch (tag) {
@@ -1530,8 +1530,8 @@ fn countZMarkers(sema: *const Sema) usize {
     return count;
 }
 
-/// First residual marker for the error report (same set as `countZMarkers`). Paired with it: call
-/// only when the count is nonzero, so null here means the two scans disagree.
+/// First residual pseudo-instruction for the error report (same set as `countZPseudos`). Paired with
+/// it: call only when the count is nonzero, so null here means the two scans disagree.
 fn firstResidueTag(sema: *const Sema) ?Air.Inst.Tag {
     for (sema.air_instructions.items(.tag)) |tag| {
         switch (tag) {
@@ -1653,14 +1653,14 @@ fn maxUnionTy(current: ?Type, candidate: Type, zcu: *const Zcu) Type {
 
 // ==== Part 10: station decoding ====
 
-/// Decode one station marker into a survey site (the callee/arity/frame rules the
+/// Decode one station's pseudo-instruction into a survey site (the callee/arity/frame rules the
 /// top-level scan enforces; null = out of scope). Shared by the top-level scan and the
 /// catch-join admission so both admit exactly the same stations. The callee-body query
 /// is the upstream read the scan already performs; miss paths append no AIR.
 fn decodeStationSite(
     pt: Zcu.PerThread,
     sema_mut: *Sema,
-    marker: Air.Inst.Index,
+    pseudo: Air.Inst.Index,
 ) Zcu.SemaError!?ZSite {
     const sema: *const Sema = sema_mut;
     const zcu = pt.zcu;
@@ -1668,10 +1668,10 @@ fn decodeStationSite(
     const ip = &zcu.intern_pool;
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
-    if (tags[@intFromEnum(marker)] != .@"z_call") return null;
-    var child_r_ty: Type = datas[@intFromEnum(marker)].ty_pl.ty.toType();
-    const marker_payload = datas[@intFromEnum(marker)].ty_pl.payload;
-    const inner_idx: Air.Inst.Index = @enumFromInt(sema.air_extra.items[marker_payload + 1]);
+    if (tags[@intFromEnum(pseudo)] != .@"z_call") return null;
+    var child_r_ty: Type = datas[@intFromEnum(pseudo)].ty_pl.ty.toType();
+    const pseudo_payload = datas[@intFromEnum(pseudo)].ty_pl.payload;
+    const inner_idx: Air.Inst.Index = @enumFromInt(sema.air_extra.items[pseudo_payload + 1]);
     if (tags[@intFromEnum(inner_idx)] != .call) return null;
     const call_op = datas[@intFromEnum(inner_idx)].pl_op;
     const call_payload = call_op.payload;
@@ -1749,8 +1749,8 @@ const ZSite = struct {
     args: std.ArrayListUnmanaged(Air.Inst.Ref),
     ptypes: std.ArrayListUnmanaged(InternPool.Index),
     child_ty: Type,
-    /// Child user R (marker expression type; void = void child). A non-void station's result
-    /// is delivered through a slot the frame carries (see station_slot).
+    /// Child user R (the pseudo-instruction's result type; void = void child). A non-void station's
+    /// result is delivered through a slot the frame carries (see station_slot).
     child_r_ty: Type,
 };
 
@@ -1926,16 +1926,16 @@ fn Walker(comptime SemaPtr: type) type {
         }
     }
 
-    /// Visit the argument table of the call a `z_call` marker owns. The inner call is cut out of
-    /// the block flow, so it is not a body member and has no segment of its own: no body scan
-    /// reaches its arguments, and the marker stands in for it without duplicating a ref (the
-    /// args stay in the inner table). Not folded into `visit`, because the shape-driven passes
+    /// Visit the argument table of the call a `z_call` pseudo-instruction owns. The inner call is cut
+    /// out of the block flow, so it is not a body member and has no segment of its own: no body scan
+    /// reaches its arguments, and the pseudo-instruction stands in for it without duplicating a ref
+    /// (the args stay in the inner table). Not folded into `visit`, because the shape-driven passes
     /// read those same arguments through their own survey and must keep the operand view they
     /// were written against.
-    fn visitStationArgs(walker: *Self, marker: Air.Inst.Index, ctx: VisitContext) VisitResult {
+    fn visitStationArgs(walker: *Self, pseudo: Air.Inst.Index, ctx: VisitContext) VisitResult {
         const tags = walker.sema.air_instructions.items(.tag);
-        if (tags[@intFromEnum(marker)] != .@"z_call") return .{ .ok = true, .found = false };
-        const payload = walker.sema.air_instructions.items(.data)[@intFromEnum(marker)].ty_pl.payload;
+        if (tags[@intFromEnum(pseudo)] != .@"z_call") return .{ .ok = true, .found = false };
+        const payload = walker.sema.air_instructions.items(.data)[@intFromEnum(pseudo)].ty_pl.payload;
         const inner_idx: Air.Inst.Index = @enumFromInt(walker.sema.air_extra.items[payload + 1]);
         const inner_tag = tags[@intFromEnum(inner_idx)];
         switch (inner_tag) {
@@ -1970,7 +1970,7 @@ fn Walker(comptime SemaPtr: type) type {
             // Atomic stores share the bin shape (Sema's storePtr2 calls addBinOp for every
             // store tag: lhs = pointer, rhs = value). Missing them made the walker abstain
             // (ok = false), and the leaf's crossing scan treats that as a decline, so a z_fn
-            // holding one atomic store kept its marker and only the codegen backstop fired
+            // holding one atomic store kept its pseudo and only the codegen backstop fired
             // (as in the yield-family case `atomic-store-cross`).
             .atomic_store_unordered, .atomic_store_monotonic, .atomic_store_release,
             .atomic_store_seq_cst,
@@ -2097,12 +2097,12 @@ fn Walker(comptime SemaPtr: type) type {
             // ty_pl + no Ref extra (index bodies/u32): safely ignored.
             .block, .dbg_inline_block, .loop,
             => return .{ .ok = true, .found = false },
-            // ty_pl + z marker (with Ref extra): z_call trailing's unique inner `.call` ref
+            // ty_pl + z pseudo-instruction (with Ref extra): z_call trailing's unique inner `.call` ref
             // (args_len counts only; user args belong to inner, no double ownership);
             // z_spawn = ZSpawn{allocator, call, alloc, ctx_value}, visit all four slots.
             // The fourth is `.none` whenever the context declares `init` (the pass builds the
             // field by calling `init_fn`, not from a value), and a skipped spawn leaves this
-            // arm to run over a live marker, so `.none` must stay a legal input here.
+            // arm to run over a live pseudo, so `.none` must stay a legal input here.
             .@"z_call" => {
                 const payload = datas[@intFromEnum(idx)].ty_pl.payload;
                 const extra_ptr = &walker.sema.air_extra.items[payload + 1];
@@ -2323,7 +2323,7 @@ test "the narrow window table names each tag once and stays inside the payload" 
 
 // ==== Part 16: assert self-verification family ====
 /// Assertion kit: AIR snapshot + rollback (restore the pre-lowering state on anything
-/// but success, leftover markers -> codegen `todo()` with old semantics; orphaned mutations
+/// but success, leftover pseudos -> codegen `todo()` with old semantics; orphaned mutations
 /// never leak - the institutional backstop of the mutate-then-read-only principle).
 /// Rollback boundary contract (silent-corruption backstop): every body handle in the pass is
 /// a function-local BodyRef, so none outlives the lowering attempt that created it; restore
@@ -2363,7 +2363,7 @@ const ZSnapshot = struct {
 
 /// Assertion (success-path-only check): (1) reference integrity (every
 /// operand ref of reachable bodies lands on constants/args/body definitions - orphan
-/// references caught on the spot); (2) zero marker residue in reachable bodies.
+/// references caught on the spot); (2) zero pseudo-instruction residue in reachable bodies.
 /// Dominance/SSA fine checks belong to the LLVM verifier. false = rollback + explicit
 /// rejection (executed by the caller). switch arms v1 skipped (under-coverage
 /// documented).
@@ -2505,7 +2505,7 @@ fn assertEmitOrder(
     unreported_ref: []const bool,
     depth: u32,
 ) Zcu.SemaError!bool {
-    // Same nesting limit as the marker DFS and the emitter's walker: a tighter cap here declines
+    // Same nesting limit as the pseudo DFS and the emitter's walker: a tighter cap here declines
     // shapes the emitter is willing to lay down, which reads as a membership gap rather than the
     // shape check this is meant to be.
     if (depth > max_body_nesting) return false;
@@ -2517,7 +2517,7 @@ fn assertEmitOrder(
         const tag = tags[inst_idx];
         switch (tag) {
             .z_yield, .z_task, .z_task_ty, .z_spawn, .z_resume, .z_cancel, .@"z_call" => {
-                log.debug("zassert: residual marker {s} %{}", .{ @tagName(tag), inst_idx });
+                log.debug("zassert: residual pseudo {s} %{}", .{ @tagName(tag), inst_idx });
                 return false;
             },
             else => {},
@@ -2565,7 +2565,7 @@ fn assertEmitOrder(
     return true;
 }
 
-// ==== Part 17: drive/expand/spawn/marker machinery ====
+// ==== Part 17: drive/expand/spawn/pseudo machinery ====
 /// Rollback hygiene: drop this function's frame registration (template keys go too;
 /// layouts belong to rejected bodies, never reused downstream).
 fn dropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
@@ -2839,7 +2839,7 @@ const Survey = struct {
 /// The task operand only has to be a `*@Task()` value: the actor address is read back
 /// from the task head (the spawn expansion stored it there), so the spawn may live in any
 /// function and the operand may arrive from a local, a container or a parameter.
-/// Per-marker independent; any ill-fitting step skips that marker (residue -> codegen
+/// Each pseudo-instruction is independent; any ill-fitting step skips that one (residue -> codegen
 /// `todo()`, baseline behavior).
 fn expandDrive(pt: Zcu.PerThread, sema: *Sema, decline: *DeclineReason) Zcu.SemaError!void {
     const zcu = pt.zcu;
@@ -2854,12 +2854,12 @@ fn expandDrive(pt: Zcu.PerThread, sema: *Sema, decline: *DeclineReason) Zcu.Sema
         // Live read per round (each round rewrites the AIR; a bound slice would dangle
         // past the first expansion - use_after_growth).
         const target = findUnskipped(sema, .drive, &skipped);
-        const marker = target orelse break;
-        const is_cancel = tagOf(sema, marker) == .z_cancel;
-        const ok = if (is_cancel) try expandCancelOne(pt, sema, marker)
-            else try expandResumeOne(pt, sema, marker);
+        const pseudo = target orelse break;
+        const is_cancel = tagOf(sema, pseudo) == .z_cancel;
+        const ok = if (is_cancel) try expandCancelOne(pt, sema, pseudo)
+            else try expandResumeOne(pt, sema, pseudo);
         if (!ok) {
-            try skipped.put(gpa, marker, {});
+            try skipped.put(gpa, pseudo, {});
         }
     }
     if (skipped.count() != 0) declineMark(decline, .drive_shape);
@@ -2874,17 +2874,17 @@ const DriveDecode = struct {
     result_ty: Type,
     entry_ty: Type, // Erased actor pointer (task field 3, spawn-written)
     ctx_ty: Type, // ctx type (head field 0); void when the root declares no ZTaskContext.
-    marker_loc: MarkerLoc, // Driver block nesting: marker membership (body/cond arm) +
+    pseudo_loc: PseudoLoc, // Driver block nesting: pseudo membership (body/cond arm) +
     // position
 };
 
-/// Decode the drive chain (shared by resume/cancel; marker void + Bin{t,arg}). true on
-/// success (out valid); false on shape mismatch (caller skips, leftover markers preserve
+/// Decode the drive chain (shared by resume/cancel; pseudo void + Bin{t,arg}). true on
+/// success (out valid); false on shape mismatch (caller skips, leftover pseudos preserve
 /// the baseline). Convention: decode time read-only (appends may reallocate).
 fn decodeDriveChain(
     pt: Zcu.PerThread,
     sema: *Sema,
-    marker: Air.Inst.Index,
+    pseudo: Air.Inst.Index,
     out: *DriveDecode,
 ) Zcu.SemaError!bool {
     const zcu = pt.zcu;
@@ -2894,10 +2894,10 @@ fn decodeDriveChain(
     // slice spans statements here - use_after_growth).
 
     // -- decode time (read-only, no appends) --
-    // marker: void; Bin{t, arg} (Sema already coerced arg to ResumeArg).
-    const marker_payload = dataOf(sema, marker).ty_pl.payload;
-    const task_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[marker_payload]);
-    const arg_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[marker_payload + 1]);
+    // pseudo: void; Bin{t, arg} (Sema already coerced arg to ResumeArg).
+    const pseudo_payload = dataOf(sema, pseudo).ty_pl.payload;
+    const task_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[pseudo_payload]);
+    const arg_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[pseudo_payload + 1]);
     // The operand's own type carries the whole driver input set (Sema types it
     // `*@Task()`): the task type names the frame offset, the state union (tag + result
     // payload) and the reserved entry field that the spawn expansion filled with the
@@ -2920,9 +2920,9 @@ fn decodeDriveChain(
     const tag_ty = head.tag_ty;
     const result_ty = head.result_ty;
     const entry_ty = head.entry_ty;
-    // Locate marker membership (main top level + block/loop nesting; decode-time
+    // Locate pseudo membership (main top level + block/loop nesting; decode-time
     // read-only, positions authoritative).
-    const marker_loc = locateMarkerBody(sema, marker) orelse return false;
+    const pseudo_loc = locatePseudoBody(sema, pseudo) orelse return false;
     out.* = .{
         .task_ref = task_ref,
         .arg_ref = arg_ref,
@@ -2931,14 +2931,14 @@ fn decodeDriveChain(
         .result_ty = result_ty,
         .entry_ty = entry_ty,
         .ctx_ty = task_ty.fieldType(z_task_field_ctx, zcu),
-        .marker_loc = marker_loc,
+        .pseudo_loc = pseudo_loc,
     };
     return true;
 }
 
 /// Synthesize drive (shared by resume/cancel): state set to .resuming + arg into slot +
 /// frame/result derivation + actor re-call + yielded/done native if. Return exp (the
-/// caller handles splice + marker). All inputs value-copied through DriveDecode (the
+/// caller handles splice + pseudo). All inputs value-copied through DriveDecode (the
 /// entry type rides along; the entry itself is loaded at emission time).
 /// Shape failures (theoretically unreachable, decode already verified) return null.
 fn driveActorInner(
@@ -3184,39 +3184,39 @@ fn driveActorInner(
 /// Owner-body locate result (owner null = main; arm = body membership: whole body or some
 /// cond arm).
 const Arm = enum { body, then_body, else_body };
-const MarkerLoc = struct { owner: ?Air.Inst.Index, arm: Arm, pos: usize };
+const PseudoLoc = struct { owner: ?Air.Inst.Index, arm: Arm, pos: usize };
 
-const MarkerKind = enum { drive, spawn };
-fn wantMarkTag(marker_kind: MarkerKind, inst_tag: Air.Inst.Tag) bool {
-    return switch (marker_kind) {
+const PseudoKind = enum { drive, spawn };
+fn wantPseudoTag(pseudo_kind: PseudoKind, inst_tag: Air.Inst.Tag) bool {
+    return switch (pseudo_kind) {
         .drive => inst_tag == .z_resume or inst_tag == .z_cancel,
         .spawn => inst_tag == .z_spawn,
     };
 }
 
-/// Recursively DFS for the first unskipped marker (main + block/loop bodies + inlined bodies
-/// (`.dbg_inline_block`, where markers carried in by an `inline fn` live) + cond both arms;
+/// Recursively DFS for the first unskipped pseudo (main + block/loop bodies + inlined bodies
+/// (`.dbg_inline_block`, where pseudos carried in by an `inline fn` live) + cond both arms;
 /// switch-arm payload multi-branches stay out for now (residue preserves the baseline); depth
 /// capped at the walker's own nesting limit, conservatively stopping past the cap. Read-only, no
 /// appends, borrowing safe.
 fn findUnskipped(
     sema: *Sema,
-    marker_kind: MarkerKind,
+    pseudo_kind: PseudoKind,
     skipped: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
 ) ?Air.Inst.Index {
     const main_body = bodyRefOf(sema, airViewOf(sema).getMainBody());
-    return findUnskippedRec(sema, main_body.get(), marker_kind, skipped, 0);
+    return findUnskippedRec(sema, main_body.get(), pseudo_kind, skipped, 0);
 }
 
 fn findUnskippedRec(
     sema: *Sema,
     body: []const Air.Inst.Index,
-    marker_kind: MarkerKind,
+    pseudo_kind: PseudoKind,
     skipped: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     depth: usize,
 ) ?Air.Inst.Index {
     // The survey's walk admits nesting up to max_body_nesting, so the search has to reach at
-    // least as deep: a marker the search never visits leaves the emitter a body it would have
+    // least as deep: a pseudo the search never visits leaves the emitter a body it would have
     // carried, which reads as "no lowering path claimed this shape". Past the walker's own limit
     // a residue still declines, so the cap stays as a guard rather than disappearing.
     if (depth > max_body_nesting) return null;
@@ -3225,20 +3225,20 @@ fn findUnskippedRec(
     const view = airViewOf(sema);
     for (body) |inst| {
         const inst_tag = tags[@intFromEnum(inst)];
-        if (wantMarkTag(marker_kind, inst_tag) and !skipped.contains(inst)) return inst;
+        if (wantPseudoTag(pseudo_kind, inst_tag) and !skipped.contains(inst)) return inst;
         if (inst_tag == .cond_br) {
             const cond_extra = view.extraData(Air.CondBr, datas[@intFromEnum(inst)].pl_op.payload);
             const then_body = borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
-            if (findUnskippedRec(sema, then_body.get(), marker_kind, skipped, depth + 1)) |found| return found;
+            if (findUnskippedRec(sema, then_body.get(), pseudo_kind, skipped, depth + 1)) |found| return found;
             const else_body = borrowBody(
                 sema,
                 cond_extra.end + cond_extra.data.then_body_len,
                 cond_extra.data.else_body_len,
             );
-            if (findUnskippedRec(sema, else_body.get(), marker_kind, skipped, depth + 1)) |found| return found;
+            if (findUnskippedRec(sema, else_body.get(), pseudo_kind, skipped, depth + 1)) |found| return found;
         } else if (singleBodyWindow(sema, inst)) |window| {
             const child_body = borrowBody(sema, window.start, window.len);
-            if (findUnskippedRec(sema, child_body.get(), marker_kind, skipped, depth + 1)) |found| {
+            if (findUnskippedRec(sema, child_body.get(), pseudo_kind, skipped, depth + 1)) |found| {
                 return found;
             }
         }
@@ -3246,21 +3246,21 @@ fn findUnskippedRec(
     return null;
 }
 
-fn locateMarkerBody(sema: *Sema, target: Air.Inst.Index) ?MarkerLoc {
+fn locatePseudoBody(sema: *Sema, target: Air.Inst.Index) ?PseudoLoc {
     var main_scan = bodyRefOf(sema, airViewOf(sema).getMainBody()).cursor();
     while (main_scan.next()) |inst| {
         if (inst == target) return .{ .owner = null, .arm = .body, .pos = main_scan.pos - 1 };
     }
-    return locateMarkerRec(sema, bodyRefOf(sema, airViewOf(sema).getMainBody()).get(), target, 0);
+    return locatePseudoRec(sema, bodyRefOf(sema, airViewOf(sema).getMainBody()).get(), target, 0);
 }
 
-fn locateMarkerRec(
+fn locatePseudoRec(
     sema: *Sema,
     body: []const Air.Inst.Index,
     target: Air.Inst.Index,
     depth: usize,
-) ?MarkerLoc {
-    // Reach has to match the search that handed over the target (findUnskippedRec): a marker
+) ?PseudoLoc {
+    // Reach has to match the search that handed over the target (findUnskippedRec): a pseudo
     // admitted there but not locatable here declines a station the emitter would have carried,
     // which looks like a missing shape rather than a depth cap.
     if (depth > max_body_nesting) return null;
@@ -3276,7 +3276,7 @@ fn locateMarkerRec(
             while (then_scan.next()) |member| {
                 if (member == target) return .{ .owner = inst, .arm = .then_body, .pos = then_scan.pos - 1 };
             }
-            if (locateMarkerRec(sema, then_body.get(), target, depth + 1)) |found| return found;
+            if (locatePseudoRec(sema, then_body.get(), target, depth + 1)) |found| return found;
             const else_body = borrowBody(
                 sema,
                 cond_extra.end + cond_extra.data.then_body_len,
@@ -3286,7 +3286,7 @@ fn locateMarkerRec(
             while (else_scan.next()) |member| {
                 if (member == target) return .{ .owner = inst, .arm = .else_body, .pos = else_scan.pos - 1 };
             }
-            if (locateMarkerRec(sema, else_body.get(), target, depth + 1)) |found| return found;
+            if (locatePseudoRec(sema, else_body.get(), target, depth + 1)) |found| return found;
             continue;
         }
         const window = singleBodyWindow(sema, inst) orelse continue;
@@ -3295,7 +3295,7 @@ fn locateMarkerRec(
         while (child_scan.next()) |member| {
             if (member == target) return .{ .owner = inst, .arm = .body, .pos = child_scan.pos - 1 };
         }
-        if (locateMarkerRec(sema, child_body.get(), target, depth + 1)) |found| return found;
+        if (locatePseudoRec(sema, child_body.get(), target, depth + 1)) |found| return found;
     }
     return null;
 }
@@ -3314,7 +3314,7 @@ fn condArmOf(sema: *const Sema, owner: Air.Inst.Index, arm: Arm) BodyRef {
 
 /// Body window of the single body a container instruction owns. This is the one place that
 /// knows the set of single-body containers and their extra layouts: `dbg_inline_block` is the
-/// slot markers travel in when an `inline fn` is inlined into a caller, and its extra is
+/// slot pseudos travel in when an `inline fn` is inlined into a caller, and its extra is
 /// `DbgInlineBlock{func, body_len}` rather than `Block{body_len}` - one word more. Switch arms
 /// keep their bodies in per-case extras and stay out of the structural walks (residue declines
 /// them loudly rather than lowering them wrong).
@@ -3365,15 +3365,15 @@ fn writeOwnBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const Air.Ins
 /// Re-fetch the owner body (called after synthesis; the offset handle stays valid across
 /// the appends synthesis performs). The main body has no container: convert its live slice
 /// at the borrow point (no append happens inside this call, so the conversion is exact).
-fn ownerBodyOf(sema: *const Sema, marker_loc: MarkerLoc) BodyRef {
-    if (marker_loc.arm != .body) return condArmOf(sema, marker_loc.owner.?, marker_loc.arm);
-    if (marker_loc.owner == null) return bodyRefOf(sema, airViewOf(sema).getMainBody());
-    return ownBodyOf(sema, marker_loc.owner.?);
+fn ownerBodyOf(sema: *const Sema, pseudo_loc: PseudoLoc) BodyRef {
+    if (pseudo_loc.arm != .body) return condArmOf(sema, pseudo_loc.owner.?, pseudo_loc.arm);
+    if (pseudo_loc.owner == null) return bodyRefOf(sema, airViewOf(sema).getMainBody());
+    return ownBodyOf(sema, pseudo_loc.owner.?);
 }
 
 /// Write back the owner body (new payload re-pointed, old body orphaned; cond arms
 /// rebuild the whole payload, body order then->else unchanged).
-fn writeBodyAt(sema: *Sema, location: MarkerLoc, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
+fn writeBodyAt(sema: *Sema, location: PseudoLoc, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
     const gpa = sema.gpa;
     var writer = LowerWriter{ .sema = sema };
     if (location.arm == .body) {
@@ -3424,7 +3424,7 @@ fn writeBodyAt(sema: *Sema, location: MarkerLoc, replacement: []const Air.Inst.I
 
 /// Splice the owner body (insert items at pos; via readBody/writeBody, main/block/cond
 /// arms unified).
-fn spliceAtLoc(sema: *Sema, location: MarkerLoc, items: []const Air.Inst.Index) Zcu.SemaError!void {
+fn spliceAtLoc(sema: *Sema, location: PseudoLoc, items: []const Air.Inst.Index) Zcu.SemaError!void {
     const gpa = sema.gpa;
     var rebuilt_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer rebuilt_body.deinit(gpa);
@@ -3437,43 +3437,43 @@ fn spliceAtLoc(sema: *Sema, location: MarkerLoc, items: []const Air.Inst.Index) 
     try writeBodyAt(sema, location, rebuilt_body.items);
 }
 
-/// Clean up marker residue (unused void -> dbg no-op).
-fn clobberMarker(sema: *Sema, marker: Air.Inst.Index) void {
+/// Clean up pseudo-instruction residue (unused void -> dbg no-op).
+fn clobberPseudo(sema: *Sema, pseudo: Air.Inst.Index) void {
     const live_tags = sema.air_instructions.items(.tag);
     const live_datas = sema.air_instructions.items(.data);
-    live_tags[@intFromEnum(marker)] = .dbg_empty_stmt;
-    live_datas[@intFromEnum(marker)] = .{ .no_op = {} };
+    live_tags[@intFromEnum(pseudo)] = .dbg_empty_stmt;
+    live_datas[@intFromEnum(pseudo)] = .{ .no_op = {} };
 }
 
 /// Expand a single z_resume. true on success; false on shape mismatch (caller skips,
-/// leftover markers preserve the baseline).
-fn expandResumeOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.SemaError!bool {
+/// leftover pseudos preserve the baseline).
+fn expandResumeOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.SemaError!bool {
     const gpa = pt.zcu.gpa;
     var decode: DriveDecode = undefined;
-    if (!try decodeDriveChain(pt, sema, marker, &decode)) {
-        log.debug("resume decode-fail marker=%{}", .{@intFromEnum(marker)});
+    if (!try decodeDriveChain(pt, sema, pseudo, &decode)) {
+        log.debug("resume decode-fail pseudo=%{}", .{@intFromEnum(pseudo)});
         return false;
     }
     var synthesized = (try driveActorInner(pt, sema, &decode)) orelse {
-        log.debug("resume inner-fail marker=%{} t=%{}", .{ @intFromEnum(marker), @intFromEnum(decode.task_ref) });
+        log.debug("resume inner-fail pseudo=%{} t=%{}", .{ @intFromEnum(pseudo), @intFromEnum(decode.task_ref) });
         return false;
     };
     defer synthesized.deinit(gpa);
-    try spliceAtLoc(sema, decode.marker_loc, synthesized.items);
-    clobberMarker(sema, marker);
+    try spliceAtLoc(sema, decode.pseudo_loc, synthesized.items);
+    clobberPseudo(sema, pseudo);
     return true;
 }
 
 /// Expand a single z_cancel (spec section 5.5: canceling set-bit + thin resume wrapper;
 /// already-set skips driving). true on success; false on shape mismatch (caller skips,
-/// leftover markers preserve the baseline). Outer native if (is_cancel? skip : set-bit +
+/// leftover pseudos preserve the baseline). Outer native if (is_cancel? skip : set-bit +
 /// drive); drive all inside the else arm, the main splice takes only [cancel_ptr, is_c,
 /// outer] (single home, yield-value discipline). .canceled finale translation left to the
 /// compositor/root boundary (actors return only yielded/done).
-fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.SemaError!bool {
+fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.SemaError!bool {
     const gpa = pt.zcu.gpa;
     var decode: DriveDecode = undefined;
-    if (!try decodeDriveChain(pt, sema, marker, &decode)) return false;
+    if (!try decodeDriveChain(pt, sema, pseudo, &decode)) return false;
     // cancel flag bit (Task.canceling: bool).
     const bool_ty = Type.fromInterned(.bool_type);
     var writer = LowerWriter{ .sema = sema };
@@ -3550,14 +3550,14 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.S
     var cancel_prefix: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer cancel_prefix.deinit(gpa);
     try cancel_prefix.appendSlice(gpa, &.{ cancel_ptr_idx, is_canceling_idx, outer_block_idx });
-    try spliceAtLoc(sema, decode.marker_loc, cancel_prefix.items);
-    clobberMarker(sema, marker);
+    try spliceAtLoc(sema, decode.pseudo_loc, cancel_prefix.items);
+    clobberPseudo(sema, pseudo);
     return true;
 }
 
 /// Expand top-level z_spawns one by one in plain fns (alloc adjudication + head init +
-/// first call + state branch). Per-marker independent; any ill-fitting step skips that
-/// marker (residue -> codegen `todo()`, baseline behavior).
+/// first call + state branch). Each pseudo-instruction is independent; any ill-fitting step skips
+/// that one (residue -> codegen `todo()`, baseline behavior).
 fn expandSpawn(pt: Zcu.PerThread, sema: *Sema, decline: *DeclineReason) Zcu.SemaError!void {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
@@ -3570,57 +3570,57 @@ fn expandSpawn(pt: Zcu.PerThread, sema: *Sema, decline: *DeclineReason) Zcu.Sema
         verifyLoweredAir(sema);
         // Block-nested locating (recursive DFS; first unskipped z_spawn wins).
         const target = findUnskipped(sema, .spawn, &skipped);
-        const marker = target orelse break;
-        if (!try expandSpawnOne(pt, sema, marker)) {
-            try skipped.put(gpa, marker, {});
+        const pseudo = target orelse break;
+        if (!try expandSpawnOne(pt, sema, pseudo)) {
+            try skipped.put(gpa, pseudo, {});
         }
     }
     if (skipped.count() != 0) declineMark(decline, .spawn_shape);
 }
 
-/// Report the step that refused a spawn marker, then refuse it. The caller can only record that a
-/// marker was skipped, and a marker left in the AIR surfaces as a backend message next to whatever
-/// error the program already had, so the refusal has to name itself where it happens. The line in
-/// the log is the call site because this function is inlined.
+/// Report the step that refused a spawn pseudo-instruction, then refuse it. The caller can only
+/// record that a pseudo-instruction was skipped, and one left in the AIR surfaces as a backend
+/// message next to whatever error the program already had, so the refusal has to name itself where
+/// it happens. The line in the log is the call site because this function is inlined.
 inline fn spawnSkip(reason: []const u8) bool {
     log.debug("spawn skip: {s}", .{reason});
     return false;
 }
 
 /// Expand a single z_spawn. true on success; false on shape mismatch (caller skips,
-/// leftover markers preserve the baseline). Convention: decode time (reads) strictly
+/// leftover pseudos preserve the baseline). Convention: decode time (reads) strictly
 /// separated from synthesis time (appends) - appends may reallocate arrays,
 /// invalidating items slices held by decode; synthesis-time reads always re-fetch,
 /// writes always by index.
-fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.SemaError!bool {
+fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.SemaError!bool {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
     const ip = &zcu.intern_pool;
     // -- decode time (read-only, no appends; reads stay live per use so later synthesis
     // appends cannot dangle them - use_after_growth) --
-    // marker: Eu = !*@Task(); ZSpawn{allocator, zcall, alloc, ctx_value, init_fn,
+    // pseudo: Eu = !*@Task(); ZSpawn{allocator, zcall, alloc, ctx_value, init_fn,
     // init_args_len} + init arguments (trailing).
     const view = airViewOf(sema);
-    const marker_ty = dataOf(sema, marker).ty_pl.ty.toType();
-    if (marker_ty.zigTypeTag(zcu) != .error_union) return spawnSkip("if (marker_ty.zigTypeTag(zcu) != .error_union)");
-    const spawn_error_union = marker_ty;
+    const pseudo_ty = dataOf(sema, pseudo).ty_pl.ty.toType();
+    if (pseudo_ty.zigTypeTag(zcu) != .error_union) return spawnSkip("if (pseudo_ty.zigTypeTag(zcu) != .error_union)");
+    const spawn_error_union = pseudo_ty;
     const task_ty = spawn_error_union.errorUnionPayload(zcu).childType(zcu);
-    const marker_payload = dataOf(sema, marker).ty_pl.payload;
-    const zcall_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[marker_payload + 1]);
-    const alloc_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[marker_payload + 2]);
-    const ctx_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[marker_payload + 3]);
+    const pseudo_payload = dataOf(sema, pseudo).ty_pl.payload;
+    const zcall_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[pseudo_payload + 1]);
+    const alloc_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[pseudo_payload + 2]);
+    const ctx_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[pseudo_payload + 3]);
     // ctx construction, decided by Sema: a context type without `init` arrives as the
     // field value to store, one with `init` arrives as the function to call plus the spawn
     // site's arguments (its receiver, `&task.ctx`, is computed below from the head).
-    const init_fn_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[marker_payload + 4]);
-    const init_args_len: usize = @intCast(sema.air_extra.items[marker_payload + 5]);
+    const init_fn_ref: Air.Inst.Ref = @enumFromInt(sema.air_extra.items[pseudo_payload + 4]);
+    const init_args_len: usize = @intCast(sema.air_extra.items[pseudo_payload + 5]);
     if (init_fn_ref == .none and init_args_len != 0) return spawnSkip("init_fn and init args disagree");
     // Copy the borrowed span now: synthesis-time addExtra may reallocate extra, and the call
     // is emitted long after the decode (the v6 use_after_growth case).
     var init_args_owned: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
     defer init_args_owned.deinit(gpa);
     if (init_args_len != 0) {
-        const init_args_span = sema.air_extra.items[marker_payload + 6 ..][0..init_args_len];
+        const init_args_span = sema.air_extra.items[pseudo_payload + 6 ..][0..init_args_len];
         const init_args_borrowed: []const Air.Inst.Ref = @ptrCast(init_args_span);
         try init_args_owned.appendSlice(gpa, init_args_borrowed);
     }
@@ -3729,20 +3729,20 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     // try success values must not be error unions (helper signature fixed at EU![]u8,
     // success values always []u8).
     if (view.typeOf(alloc_ref, ip).zigTypeTag(zcu) == .error_union) return spawnSkip("if (view.typeOf(alloc_ref, ip).zigTypeTag(zcu) == .error_union)");
-    // Locate (all must hit in the same body with alloc < inner < zcall < marker;
+    // Locate (all must hit in the same body with alloc < inner < zcall < pseudo;
     // block-nested owners consistent).
-    const alloc_loc = locateMarkerBody(sema, alloc_idx) orelse return spawnSkip("const alloc_loc = locateMarkerBody(sema, alloc_idx)");
-    const inner_loc = locateMarkerBody(sema, inner_idx) orelse return spawnSkip("const inner_loc = locateMarkerBody(sema, inner_idx)");
-    const zcall_loc = locateMarkerBody(sema, zcall_idx) orelse return spawnSkip("const zcall_loc = locateMarkerBody(sema, zcall_idx)");
-    const marker_loc = locateMarkerBody(sema, marker) orelse return spawnSkip("const marker_loc = locateMarkerBody(sema, marker)");
-    if (alloc_loc.owner != inner_loc.owner or inner_loc.owner != zcall_loc.owner or zcall_loc.owner != marker_loc.owner) return spawnSkip("if (alloc_loc.owner != inner_loc.owner or inner_loc.owner != zcall_loc.owner or zcall_loc.owner != marker_loc.owner)");
-    if (alloc_loc.arm != inner_loc.arm or inner_loc.arm != zcall_loc.arm or zcall_loc.arm != marker_loc.arm) return spawnSkip("if (alloc_loc.arm != inner_loc.arm or inner_loc.arm != zcall_loc.arm or zcall_loc.arm != marker_loc.arm)");
-    const marker_body_loc = marker_loc;
+    const alloc_loc = locatePseudoBody(sema, alloc_idx) orelse return spawnSkip("const alloc_loc = locatePseudoBody(sema, alloc_idx)");
+    const inner_loc = locatePseudoBody(sema, inner_idx) orelse return spawnSkip("const inner_loc = locatePseudoBody(sema, inner_idx)");
+    const zcall_loc = locatePseudoBody(sema, zcall_idx) orelse return spawnSkip("const zcall_loc = locatePseudoBody(sema, zcall_idx)");
+    const pseudo_loc = locatePseudoBody(sema, pseudo) orelse return spawnSkip("const pseudo_loc = locatePseudoBody(sema, pseudo)");
+    if (alloc_loc.owner != inner_loc.owner or inner_loc.owner != zcall_loc.owner or zcall_loc.owner != pseudo_loc.owner) return spawnSkip("if (alloc_loc.owner != inner_loc.owner or inner_loc.owner != zcall_loc.owner or zcall_loc.owner != pseudo_loc.owner)");
+    if (alloc_loc.arm != inner_loc.arm or inner_loc.arm != zcall_loc.arm or zcall_loc.arm != pseudo_loc.arm) return spawnSkip("if (alloc_loc.arm != inner_loc.arm or inner_loc.arm != zcall_loc.arm or zcall_loc.arm != pseudo_loc.arm)");
+    const pseudo_body_loc = pseudo_loc;
     const alloc_pos = alloc_loc.pos;
     const param_pos = inner_loc.pos;
     const zcall_pos = zcall_loc.pos;
-    const marker_pos = marker_loc.pos;
-    if (!(alloc_pos < param_pos and param_pos < zcall_pos and zcall_pos < marker_pos)) return spawnSkip("if (!(alloc_pos < param_pos and param_pos < zcall_pos and zcall_pos < marker_pos))");
+    const pseudo_pos = pseudo_loc.pos;
+    if (!(alloc_pos < param_pos and param_pos < zcall_pos and zcall_pos < pseudo_pos)) return spawnSkip("if (!(alloc_pos < param_pos and param_pos < zcall_pos and zcall_pos < pseudo_pos))");
     // Splice point for the task prologue. The prologue reads the alloc and every user arg, so
     // it must follow the last of them. Sema emits an argument where its expression sits, and a
     // slice argument materializes (array_to_slice) only just before the call, hence after the
@@ -3754,9 +3754,9 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     var task_init_pos = alloc_pos;
     for (user_args_owned.items) |user_arg| {
         const user_arg_idx = user_arg.toIndexAllowNone() orelse continue; // comptime ref: no position
-        const user_arg_loc = locateMarkerBody(sema, user_arg_idx) orelse return spawnSkip("const user_arg_loc = locateMarkerBody(sema, user_arg_idx)");
-        const same_body = user_arg_loc.owner == marker_body_loc.owner and
-            user_arg_loc.arm == marker_body_loc.arm;
+        const user_arg_loc = locatePseudoBody(sema, user_arg_idx) orelse return spawnSkip("const user_arg_loc = locatePseudoBody(sema, user_arg_idx)");
+        const same_body = user_arg_loc.owner == pseudo_body_loc.owner and
+            user_arg_loc.arm == pseudo_body_loc.arm;
         if (!same_body) continue;
         if (user_arg_loc.pos > task_init_pos) task_init_pos = user_arg_loc.pos;
     }
@@ -4007,7 +4007,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
         .ctx_ty = ctx_ty,
         .with_canceling = false,
     });
-    // splice + marker eliminated in place (unused zcall -> dbg no-op; zspawn -> wrap payload
+    // splice + pseudo eliminated in place (unused zcall -> dbg no-op; zspawn -> wrap payload
     // which is the task value). cur_body must be re-fetched: synthesis-time addExtra may
     // reallocate extra, dangling decode-time borrowed slices (the v6 case: reading freed
     // memory writes garbage bodies). task_init_pos/param_pos are position values, immune to reallocation.
@@ -4015,21 +4015,21 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, marker: Air.Inst.Index) Zcu.Se
     // arms uniformly through writeBodyAt).
     var new_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer new_body.deinit(gpa);
-    var owner_scan = ownerBodyOf(sema, marker_body_loc).cursor();
+    var owner_scan = ownerBodyOf(sema, pseudo_body_loc).cursor();
     while (owner_scan.next()) |inst| {
         const k = owner_scan.pos - 1;
         try new_body.append(gpa, inst);
         if (k == task_init_pos) try new_body.appendSlice(gpa, task_init_insts.items);
         if (k == param_pos) try new_body.appendSlice(gpa, state_branch_insts.items);
     }
-    try writeBodyAt(sema, marker_body_loc, new_body.items);
+    try writeBodyAt(sema, pseudo_body_loc, new_body.items);
     {
         const live_tags = sema.air_instructions.items(.tag);
         const live_datas = sema.air_instructions.items(.data);
         live_tags[@intFromEnum(zcall_idx)] = .dbg_empty_stmt;
         live_datas[@intFromEnum(zcall_idx)] = .{ .no_op = {} };
-        live_tags[@intFromEnum(marker)] = .wrap_errunion_payload;
-        live_datas[@intFromEnum(marker)] = .{ .ty_op = .{ .ty = spawn_eu_ref, .operand = task_idx.toRef() } };
+        live_tags[@intFromEnum(pseudo)] = .wrap_errunion_payload;
+        live_datas[@intFromEnum(pseudo)] = .{ .ty_op = .{ .ty = spawn_eu_ref, .operand = task_idx.toRef() } };
     }
     return true;
 }
@@ -4334,7 +4334,7 @@ const LowerWriter = struct {
 // ==== Part 19: flat plan over the survey ====
 // The one lowering road for a z_fn body: build a plan from the survey, then lay the bodies down.
 // Building a plan appends nothing to the AIR, so a decline leaves the shape to the shape-driven
-// pass with its markers intact (codegen reports the `todo()`, as on the baseline).
+// pass with its pseudos intact (codegen reports the `todo()`, as on the baseline).
 
 /// The two halves the flat path puts in a try's place: a flag that says whether the operand
 /// holds an error, and the payload read the value consumers follow. The try instruction itself
@@ -4404,7 +4404,7 @@ const container_tags = [_]Air.Inst.Tag{
 };
 
 /// Tags the flat emitter does not keep in a register, besides the containers: framed storage
-/// (alloc/ret_ptr), no-code decorations, markers and terminators. A terminator has no consumer,
+/// (alloc/ret_ptr), no-code decorations, pseudos and terminators. A terminator has no consumer,
 /// and the rest shape the body instead of producing a value the cross-suspend analysis could weigh.
 const non_register_tags = [_]Air.Inst.Tag{
     .arg, .alloc, .ret_ptr, .inferred_alloc, .inferred_alloc_comptime,
@@ -4646,7 +4646,7 @@ const OrderWalk = struct {
 /// Count the reads of `def` that the emitter will lay down: every instruction the walk covers
 /// that names it as an operand. The station delivery rules ask this rather than counting delivery
 /// shapes, because a consumer that is not a delivery shape (a comparison, an arithmetic step)
-/// reads the marker where it stands. Null = the shared walker refused an instruction, which means
+/// reads the pseudo where it stands. Null = the shared walker refused an instruction, which means
 /// the caller must decline rather than mis-count.
 fn countReads(sema: *Sema, def: Air.Inst.Index) Zcu.SemaError!?u32 {
     var walker = RefWalker{ .sema = sema };
@@ -4984,7 +4984,7 @@ fn allocStaysOnStack(
     };
     // A station copies its operands from `air_extra` into the child frame, so the word search below
     // cannot see them. Handing a local's address to a child is the shape that outlives the segment
-    // by definition, so the copies are checked here instead of relying on the owning marker's tag.
+    // by definition, so the copies are checked here instead of relying on the owning pseudo's tag.
     {
         var site_it = site_of.valueIterator();
         while (site_it.next()) |site| {
@@ -5073,32 +5073,34 @@ fn allocStaysOnStack(
     return true;
 }
 
-/// Whether every read of a marker's result stays in the run that produces it. The marker is recorded
-/// in the segment that ends with it (`seg_of` counts the stations strictly before an instruction), so
-/// the reads that share its run sit in the segment right after it; a read one station further out has
-/// crossed a suspension, and only the frame can hold the value. Same shape as the local-promotion
-/// test above, except that the definition is the marker itself. Both marker kinds that carry a result
-/// use it: a station's child writes the result in the run that resumes past the marker, and a yield's
-/// rejoin arm copies the task payload into its slot in that same run, so in both cases the reads are
-/// the caller's own uses and no later write reaches the slot. A read the loop carries back is caught
+/// Whether every read of a pseudo-instruction's result stays in the run that produces it. The
+/// pseudo-instruction is recorded in the segment that ends with it (`seg_of` counts the stations
+/// strictly before an instruction), so the reads that share its run sit in the segment right after
+/// it; a read one station further out has crossed a suspension, and only the frame can hold the
+/// value. Same shape as the local-promotion test above, except that the definition is the
+/// pseudo-instruction itself. Both kinds of pseudo-instruction that carry a result use it: a
+/// station's child writes the result in the run that resumes past the pseudo-instruction, and a
+/// yield's rejoin arm copies the task payload into its slot in that same run, so in both cases the
+/// reads are the caller's own uses and no later write reaches the slot. A read the loop carries
+/// back is caught
 /// by the station test below: the segment comparison alone cannot see it, because the loop head is
 /// written down once and its second iteration runs after the station the first iteration stopped at.
-fn markerReadsStayInRun(
+fn pseudoReadsStayInRun(
     sema: *Sema,
     order_walk: *const OrderWalk,
     walker: *RefWalker,
-    marker: Air.Inst.Index,
+    pseudo: Air.Inst.Index,
 ) Zcu.SemaError!bool {
-    const run_seg = (order_walk.seg_of.get(marker) orelse return false) + 1;
+    const run_seg = (order_walk.seg_of.get(pseudo) orelse return false) + 1;
     const inst_count: u32 = @intCast(sema.air_instructions.len);
     for (0..inst_count) |user_idx| {
         const user: Air.Inst.Index = @enumFromInt(user_idx);
-        if (user == marker) continue;
-        const refs = try walkUser(walker, user, .{ .find = marker });
+        if (user == pseudo) continue;
+        const refs = try walkUser(walker, user, .{ .find = pseudo });
         if (!refs.ok) return false;
         if (!refs.found) {
-            if (dataHoldsRef(sema, user, marker)) |word| {
-                reportMissedRef(sema, user, marker, word);
+            if (dataHoldsRef(sema, user, pseudo)) |word| {
+                reportMissedRef(sema, user, pseudo, word);
                 return false;
             }
             continue;
@@ -5106,11 +5108,11 @@ fn markerReadsStayInRun(
         const user_seg = order_walk.seg_of.get(user) orelse return false;
         if (user_seg != run_seg) return false;
         // A read the loop carries back runs after a station even though it is written down in this
-        // same run, and the marker's own earlier execution in that body means the slot write has
+        // same run, and the pseudo's own earlier execution in that body means the slot write has
         // already happened in the run that reaches this read.
-        if (useIsLoopCarried(sema, order_walk, user, .{ .value = marker })) {
-            log.debug("carried: kind=marker user={d} anchor={d}", .{
-                @intFromEnum(user), @intFromEnum(marker),
+        if (useIsLoopCarried(sema, order_walk, user, .{ .value = pseudo })) {
+            log.debug("carried: kind=pseudo user={d} anchor={d}", .{
+                @intFromEnum(user), @intFromEnum(pseudo),
             });
             return false;
         }
@@ -5177,7 +5179,7 @@ test "a br names a container through its target or its operand, and nothing else
 /// the reads all have to share one run. Consumers are the uses the walk reports, but a delivery is
 /// not always one of them, so it is found two other ways: a `br` that names the container, and a
 /// station that hands the child this container's pointer, which records the container as the
-/// marker's target and writes the slot in the run that resumes the body past the marker. The
+/// pseudo-instruction's target and writes the slot in the run that resumes the body past it. The
 /// segment is not anchored on the container itself: that instruction is the header standing before
 /// the body that breaks out of it, so its own segment is the earliest of the group, and demanding
 /// reads there would refuse slots that stay inside a single later run. A read the loop carries back is
@@ -5188,7 +5190,7 @@ fn blockStaysOnStack(
     sema: *Sema,
     order_walk: *const OrderWalk,
     walker: *RefWalker,
-    marker_target: *const std.AutoHashMapUnmanaged(Air.Inst.Index, MarkerTarget),
+    pseudo_target: *const std.AutoHashMapUnmanaged(Air.Inst.Index, PseudoTarget),
     block_inst: Air.Inst.Index,
 ) Zcu.SemaError!bool {
     var common_seg: ?u32 = null;
@@ -5218,14 +5220,14 @@ fn blockStaysOnStack(
             common_seg = user_seg;
         }
     }
-    var marker_it = marker_target.iterator();
-    while (marker_it.next()) |entry| {
+    var pseudo_it = pseudo_target.iterator();
+    while (pseudo_it.next()) |entry| {
         const targets_container = switch (entry.value_ptr.*) {
             .block => |block| block == block_inst,
             else => false,
         };
         if (!targets_container) continue;
-        // The child writes the slot during the run that resumes this body past the marker.
+        // The child writes the slot during the run that resumes this body past the pseudo.
         const delivery_seg = (order_walk.seg_of.get(entry.key_ptr.*) orelse return false) + 1;
         if (common_seg) |seg| {
             if (seg != delivery_seg) return false;
@@ -5658,7 +5660,7 @@ fn planAudit(sema: *const Sema, plan: *const FlatPlan, survey: *const Survey) ?[
 /// delivery shape: a `ret` reads the function result location, a `br` into a value `block` reads
 /// that block's own frame slot, and a store names its destination directly. Every other consumer
 /// shape (and every multi-consumer station) takes the caller-side slot instead.
-const MarkerTarget = union(enum) {
+const PseudoTarget = union(enum) {
     result,
     block: Air.Inst.Index,
     /// The single consumer is a store of the result, so the store steps aside for the child's
@@ -5692,7 +5694,7 @@ fn storeDeliveryOk(pt: Zcu.PerThread, sema: *const Sema, store_inst: Air.Inst.In
 fn directDeliveryOk(
     pt: Zcu.PerThread,
     sema: *const Sema,
-    target: MarkerTarget,
+    target: PseudoTarget,
     child_r_ty: Type,
     result_ty: Type,
 ) bool {
@@ -5709,9 +5711,9 @@ fn directDeliveryOk(
 const ReadFail = enum { find, rewrite };
 
 /// Find or replace `def` in `user`, station arguments included. The flat path reads a station's
-/// operands from the call its marker owns, so a value that reaches one has to be visible here;
-/// `visit` alone stops at the marker, and widening it would change the view the shape-driven
-/// passes were written against.
+/// operands from the call its pseudo-instruction owns, so a value that reaches one has to be
+/// visible here; `visit` alone stops at the pseudo-instruction, and widening it would change the
+/// view the shape-driven passes were written against.
 fn walkUser(
     walker: *RefWalker,
     user: Air.Inst.Index,
@@ -5726,17 +5728,17 @@ fn walkUser(
 /// A station copies its operands into the child frame from the plan, and the emitter reads that
 /// copy, so a rewritten operand has to reach it as well. The copy exists because the live argument
 /// slice points into `air_extra`, which the emitter itself appends to: a slice held across those
-/// appends would dangle. Only the site whose own marker the walk just rewrote may take
+/// appends would dangle. Only the site whose own pseudo the walk just rewrote may take
 /// `replacement`: every site places its operand reads where that site stands, so another site's
 /// read can sit past a terminator or in another arm, and storing it would leave this setup reading
 /// an operand that does not dominate it.
 fn relinkSiteArgs(
     site_of: *std.AutoHashMapUnmanaged(Air.Inst.Index, ZSite),
-    marker: Air.Inst.Index,
+    pseudo: Air.Inst.Index,
     def: Air.Inst.Index,
     replacement: Air.Inst.Ref,
 ) void {
-    const site = site_of.getPtr(marker) orelse return;
+    const site = site_of.getPtr(pseudo) orelse return;
     for (site.args.items) |*arg_slot| {
         const arg_idx = arg_slot.toIndexAllowNone() orelse continue;
         if (arg_idx == def) arg_slot.* = replacement;
@@ -5798,7 +5800,7 @@ fn surveyBodyRef(sema: *const Sema, survey: *const Survey, body_id: u32) ?BodyRe
 }
 
 /// Recursive emission over a plan. One walk covers every body the plan can hold: `block`
-/// bodies inline, `cond_br` arms as branches, stations cut at each marker, and `br`/`ret`
+/// bodies inline, `cond_br` arms as branches, stations cut at each pseudo, and `br`/`ret`
 /// handing the value to the shared result location. A shape that would need a second value
 /// slot, rematerialization, a loop back-edge or an error-union container declines; the
 /// caller's snapshot restores and the existing pipeline keeps it. `emitBody` reports whether
@@ -5835,19 +5837,19 @@ const Emitter = struct {
     /// Frame slot a station result lands in when no single delivery shape can carry it; the
     /// child writes it and every consumer reads it.
     station_slot: *const std.AutoHashMapUnmanaged(Air.Inst.Index, u32),
-    /// Markers whose result goes through a stack slot the entry zone allocates: their reads stay in
+    /// Pseudos whose result goes through a stack slot the entry zone allocates: their reads stay in
     /// the run that produces the result, so the slot need not survive a suspension.
     station_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index),
     /// Value containers whose slot went to the entry zone for the same reason.
     block_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index),
-    marker_target: *const std.AutoHashMapUnmanaged(Air.Inst.Index, MarkerTarget),
+    pseudo_target: *const std.AutoHashMapUnmanaged(Air.Inst.Index, PseudoTarget),
     /// Stores a station result already filled, so the walk drops them.
     dropped_store: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     /// Locals the promotion decision left on the stack: the prologue assigns them no frame slot,
     /// so the body has to lay their `alloc` down for the storage to have a definition.
     alloc_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     body: std.ArrayListUnmanaged(Air.Inst.Index),
-    /// Station markers whose cancel-drain members this emission spliced. The plan's success path
+    /// Station pseudos whose cancel-drain members this emission spliced. The plan's success path
     /// compares them against the drains Sema recorded (see the wiring contract there); a drain that
     /// was recorded but never spliced would silently skip the defers live at its site.
     drains_used: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
@@ -5932,17 +5934,17 @@ const Emitter = struct {
     /// Pointer a station hands the child for its result: the caller-side frame slot when no
     /// single delivery shape can carry it, the shape's own location otherwise, and the function
     /// result location by default.
-    fn deliveryPtr(self: *Emitter, marker: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Ref {
-        if (self.station_stack.get(marker)) |alloc_idx| return alloc_idx.toRef();
-        if (self.station_slot.get(marker)) |slot| {
-            const site = self.site_of.get(marker) orelse gateFail("station frame slot without a site record");
+    fn deliveryPtr(self: *Emitter, pseudo: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Ref {
+        if (self.station_stack.get(pseudo)) |alloc_idx| return alloc_idx.toRef();
+        if (self.station_slot.get(pseudo)) |slot| {
+            const site = self.site_of.get(pseudo) orelse gateFail("station frame slot without a site record");
             const ptr_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, site.child_r_ty)).toIntern());
             const slot_ptr = try self.writer.appendFieldPtr(ptr_ty_ref, self.frame_access.casted_idx.toRef(), slot);
             try self.body.append(self.gpa, slot_ptr);
             return slot_ptr.toRef();
         }
         if (self.result_ptr == null) return null;
-        const target = self.marker_target.get(marker) orelse return self.result_ptr.?.ref;
+        const target = self.pseudo_target.get(pseudo) orelse return self.result_ptr.?.ref;
         return switch (target) {
             .result => self.result_ptr.?.ref,
             .block => |block_inst| blk: {
@@ -5982,7 +5984,7 @@ const Emitter = struct {
     /// the argument rests on: a shape whose station completion road bypassed it, or a suspension
     /// point that is not a station, would put a body at its end with the flag still set and need
     /// the function-end drain after all.
-    fn emitCancelGuard(self: *Emitter, marker: Air.Inst.Index, cont_label: u32) Zcu.SemaError!bool {
+    fn emitCancelGuard(self: *Emitter, pseudo: Air.Inst.Index, cont_label: u32) Zcu.SemaError!bool {
         const task_ty = self.task_ty orelse gateFail("cancel guard without a task type");
         const bool_ref = Air.internedToRef(.bool_type);
         const bool_ptr_ref = Air.internedToRef((try self.pt.singleMutPtrType(Type.fromInterned(.bool_type))).toIntern());
@@ -5991,7 +5993,7 @@ const Emitter = struct {
         const cancel_ptr = try self.writer.appendFieldPtr(bool_ptr_ref, task_cast.toRef(), z_task_field_canceling);
         const cancel_load = try self.writer.appendLoad(bool_ref, cancel_ptr.toRef());
         try self.body.appendSlice(self.gpa, &.{ task_cast, cancel_ptr, cancel_load });
-        const drain_body = self.drainBodyFor(marker.toRef());
+        const drain_body = self.drainBodyFor(pseudo.toRef());
         const cancel_label = if (drain_body) |body_id|
             self.plan.body_label.items[body_id]
         else
@@ -6001,7 +6003,7 @@ const Emitter = struct {
             // The drain is a body like any other: its label, its members and the branch back to
             // the retirement road all come from the ordinary walk.
             if (!try self.emitBody(body_id, self.done_id)) return false;
-            try self.drains_used.append(self.gpa, marker);
+            try self.drains_used.append(self.gpa, pseudo);
         }
         return true;
     }
@@ -6049,19 +6051,19 @@ const Emitter = struct {
     /// Cut one station: first entry resets the child counter and writes the parameters, the
     /// continuation label is the dynamic resume target, and the call either parks the actor
     /// (yielded) or falls into the done tail. The child writes the shared result location, so
-    /// the marker needs no load on this side.
+    /// the pseudo needs no load on this side.
     /// The pc value a resume records: the continuation's rank, one past the entry, which is the
     /// index the entry dispatch switches on.
     fn resumePcRef(self: *Emitter, rank: u32) Zcu.SemaError!Air.Inst.Ref {
         return Air.internedToRef((try self.pt.intValue(self.base_refs.pc_ty, rank + 1)).toIntern());
     }
 
-    fn emitStation(self: *Emitter, marker: Air.Inst.Index, after_label: u32) Zcu.SemaError!bool {
-        const site = self.site_of.get(marker) orelse {
+    fn emitStation(self: *Emitter, pseudo: Air.Inst.Index, after_label: u32) Zcu.SemaError!bool {
+        const site = self.site_of.get(pseudo) orelse {
             log.debug("decline step=station-site", .{});
             return false;
         };
-        const cont_id = self.plan.cont_label.get(marker) orelse {
+        const cont_id = self.plan.cont_label.get(pseudo) orelse {
             log.debug("decline step=station-cont", .{});
             return false;
         };
@@ -6109,7 +6111,7 @@ const Emitter = struct {
         const resume_ptr = try self.writer.appendFieldPtr(child_mut_ty_ref, self.frame_access.casted_idx.toRef(), self.child_slot);
         const resume_typed = try self.writer.appendBitcast(child_mut_site_ref, resume_ptr.toRef());
         const child_any = try self.writer.appendBitcast(self.base_refs.anyopaque_ptr_ref, resume_typed.toRef());
-        const delivery_ptr = try self.deliveryPtr(marker);
+        const delivery_ptr = try self.deliveryPtr(pseudo);
         // A void result reaches the child as a null pointer, so it stores nothing; the rest of
         // the delivery material only exists when there is a location to fill.
         const result_any: ?Air.Inst.Index = if (delivery_ptr) |ptr|
@@ -6153,7 +6155,7 @@ const Emitter = struct {
             result_arg,
         );
         const cmp = try self.writer.appendCmpEq(call.toRef(), self.base_refs.yielded_ref);
-        const resume_rank = self.plan.site_rank.get(marker) orelse {
+        const resume_rank = self.plan.site_rank.get(pseudo) orelse {
             log.debug("decline step=station-rank", .{});
             return false;
         };
@@ -6179,7 +6181,7 @@ const Emitter = struct {
         // Unconditional on purpose: every station's done road goes through the guard, which is
         // what makes "a body cannot reach its end with the cancel flag set" hold (see the note on
         // emitCancelGuard).
-        if (!try self.emitCancelGuard(marker, after_label)) return false;
+        if (!try self.emitCancelGuard(pseudo, after_label)) return false;
         return true;
     }
 
@@ -6526,7 +6528,7 @@ const Emitter = struct {
                 },
                 else => {
                     // A container this slice does not lay down (loop/try and friends) would
-                    // leave its child body unattached; the alloc-likes and markers need their
+                    // leave its child body unattached; the alloc-likes and pseudos need their
                     // own framing. Every other value instruction keeps the source position
                     // (the operand rewriter already points it at its storage).
                     if (containerTag(tagOf(self.sema, inst))) {
@@ -7027,9 +7029,9 @@ fn emitPlan(
         }
     }
     // `@task()` reads the body's own task pointer, which the actor ABI already passes as a
-    // hidden parameter: rewrite the marker into the bitcast that names it, the same rewrite the
+    // hidden parameter: rewrite the pseudo into the bitcast that names it, the same rewrite the
     // leaf makes, so the walk lays it down as an ordinary value and the cross-suspend analysis
-    // sees a value rather than a marker.
+    // sees a value rather than a pseudo.
     {
         var task_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer task_defs.deinit(gpa);
@@ -7041,7 +7043,7 @@ fn emitPlan(
         }
     }
     // Decode every station up front: the emitter needs the callee and the argument types, and
-    // the decode itself can decline. A marker is the only value that crosses a suspend, and
+    // the decode itself can decline. A pseudo is the only value that crosses a suspend, and
     // every station writes the shared result location, so the child result type must be the
     // function's own result type.
     var site_of: std.AutoHashMapUnmanaged(Air.Inst.Index, ZSite) = .empty;
@@ -7075,7 +7077,7 @@ fn emitPlan(
     // down with the prologue and the tail that marks the task done. Station-less actors arrive
     // here once a spawn-only body is claimed (an @spawn plus a @resume drive loop, no z_call of
     // its own), so the shape is admitted rather than declined; a body that the emitter still
-    // cannot carry rolls back at its arm and leaves a marker for codegen.
+    // cannot carry rolls back at its arm and leaves a pseudo for codegen.
     // Every non-void `block` owns a frame slot, so a block result never aliases the function
     // result and may have any type. The slots are collected before the frame because the var
     // group has to be appended before the child slot.
@@ -7110,8 +7112,8 @@ fn emitPlan(
     // the slot back where it stands, which covers any number of consumers and any consumer
     // shape. A result with no runtime bits has nothing to park, so it needs the single consumer
     // the delivery material knows.
-    var marker_target: std.AutoHashMapUnmanaged(Air.Inst.Index, MarkerTarget) = .empty;
-    defer marker_target.deinit(gpa);
+    var pseudo_target: std.AutoHashMapUnmanaged(Air.Inst.Index, PseudoTarget) = .empty;
+    defer pseudo_target.deinit(gpa);
     // Stores a station result already filled, so the walk drops them instead of overwriting the
     // delivered value with the register one.
     var dropped_store: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
@@ -7121,9 +7123,9 @@ fn emitPlan(
     var station_slot_req: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer station_slot_req.deinit(gpa);
     {
-        var marker_it = site_of.keyIterator();
-        while (marker_it.next()) |marker| {
-            var target: ?MarkerTarget = null;
+        var pseudo_it = site_of.keyIterator();
+        while (pseudo_it.next()) |pseudo| {
+            var target: ?PseudoTarget = null;
             var uses: u32 = 0;
             for (survey.bodies.items, 0..) |_, body_id| {
                 const members = surveyBodyRef(sema, &survey, @intCast(body_id)) orelse continue;
@@ -7139,45 +7141,45 @@ fn emitPlan(
                         else => continue,
                     };
                     const operand_idx = operand_ref.toIndexAllowNone() orelse continue;
-                    if (operand_idx != marker.*) continue;
+                    if (operand_idx != pseudo.*) continue;
                     uses += 1;
                     target = switch (tag) {
                         .br => .{ .block = dataOf(sema, inst).br.block_inst },
                         .ret, .ret_safe => .result,
                         .store, .store_safe => .{ .store = inst },
-                        else => gateFail("marker use past the br/ret/store filter above"),
+                        else => gateFail("pseudo use past the br/ret/store filter above"),
                     };
                 }
             }
-            const marker_site = site_of.get(marker.*).?;
+            const pseudo_site = site_of.get(pseudo.*).?;
             // A child whose result type is `void` returns no value at all: it needs no delivery
             // location and no slot, and the walk lays down its `br` or `ret` without material
             // whatever the consumer count is.
-            if (marker_site.child_r_ty.toIntern() == .void_type) continue;
+            if (pseudo_site.child_r_ty.toIntern() == .void_type) continue;
             // The direct write below serves exactly one consumer, so it stands only when the
             // delivery shape above is the *only* read: another consumer would keep reading the
-            // marker itself, which nothing lays down.
-            const all_reads = try countReads(sema, marker.*) orelse {
-                log.debug("decline step=marker-reads", .{});
+            // pseudo itself, which nothing lays down.
+            const all_reads = try countReads(sema, pseudo.*) orelse {
+                log.debug("decline step=pseudo-reads", .{});
                 return false;
             };
             if (uses == 1 and all_reads == 1) {
                 const resolved = target.?;
                 // A shape the direct write cannot serve drops to the slot below.
-                if (directDeliveryOk(pt, sema, resolved, marker_site.child_r_ty, result_ty)) {
+                if (directDeliveryOk(pt, sema, resolved, pseudo_site.child_r_ty, result_ty)) {
                     if (resolved == .store) try dropped_store.put(gpa, resolved.store, {});
-                    try marker_target.put(gpa, marker.*, resolved);
+                    try pseudo_target.put(gpa, pseudo.*, resolved);
                     continue;
                 }
             }
-            if (!marker_site.child_r_ty.hasRuntimeBits(zcu)) {
+            if (!pseudo_site.child_r_ty.hasRuntimeBits(zcu)) {
                 // A result with no bits and no consumer needs no delivery location at all; the
                 // remaining consumer shapes are the ones the walk handles without material.
                 if (uses == 0) continue;
-                log.debug("decline step=marker-use count={d}", .{uses});
+                log.debug("decline step=pseudo-use count={d}", .{uses});
                 return false;
             }
-            try station_slot_req.append(gpa, marker.*);
+            try station_slot_req.append(gpa, pseudo.*);
         }
         for (survey.bodies.items, 0..) |_, body_id| {
             const members = surveyBodyRef(sema, &survey, @intCast(body_id)) orelse continue;
@@ -7263,7 +7265,7 @@ fn emitPlan(
     // A drain body is not reachable from the entry body, so it needs an explicit walk. That walk
     // is what gives its members their suspend segment -- past every station, which is where the
     // cancel arm runs -- and what lets the whole-AIR rewrites treat the drain as an ordinary
-    // consumer of a station result. Without it a drain reading the z_call result kept the marker
+    // consumer of a station result. Without it a drain reading the z_call result kept the pseudo
     // operand, which nothing defines, and the verify pass declined the body.
     var drain_body_id: u32 = survey.drain_body_base;
     while (drain_body_id < survey.bodies.items.len) : (drain_body_id += 1) {
@@ -7325,7 +7327,7 @@ fn emitPlan(
             var walker = RefWalker{ .sema = sema };
             for (value_blocks.items) |inst| {
                 const block_ty = dataOf(sema, inst).ty_pl.ty.toType();
-                if (try blockStaysOnStack(sema, &order_walk, &walker, &marker_target, inst)) {
+                if (try blockStaysOnStack(sema, &order_walk, &walker, &pseudo_target, inst)) {
                     const alloc_idx = try writer.appendAlloc(try naturalPtrType(pt, block_ty));
                     try z_main.append(gpa, alloc_idx);
                     try block_stack.put(gpa, inst, alloc_idx);
@@ -7380,19 +7382,19 @@ fn emitPlan(
         // next call.
         {
             var walker = RefWalker{ .sema = sema };
-            for (station_slot_req.items) |marker| {
-                if (!try markerReadsStayInRun(sema, &order_walk, &walker, marker)) continue;
-                const marker_site = site_of.get(marker).?;
-                const alloc_idx = try writer.appendAlloc(try naturalPtrType(pt, marker_site.child_r_ty));
+            for (station_slot_req.items) |pseudo| {
+                if (!try pseudoReadsStayInRun(sema, &order_walk, &walker, pseudo)) continue;
+                const pseudo_site = site_of.get(pseudo).?;
+                const alloc_idx = try writer.appendAlloc(try naturalPtrType(pt, pseudo_site.child_r_ty));
                 try z_main.append(gpa, alloc_idx);
-                try station_stack.put(gpa, marker, alloc_idx);
+                try station_stack.put(gpa, pseudo, alloc_idx);
             }
         }
-        for (station_slot_req.items) |marker| {
-            if (station_stack.contains(marker)) continue;
-            const marker_site = site_of.get(marker).?;
-            const slot = try frame.appendLocal(gpa, marker_site.child_r_ty.toIntern());
-            try station_slot.put(gpa, marker, slot);
+        for (station_slot_req.items) |pseudo| {
+            if (station_stack.contains(pseudo)) continue;
+            const pseudo_site = site_of.get(pseudo).?;
+            const slot = try frame.appendLocal(gpa, pseudo_site.child_r_ty.toIntern());
+            try station_slot.put(gpa, pseudo, slot);
         }
         // Delivery census (diagnostic): how each station result reaches its consumer, by tier, and
         // what each tier costs in bytes of the result type. The stack count is the number of results
@@ -7400,16 +7402,16 @@ fn emitPlan(
         {
             var stack_bytes: u64 = 0;
             var frame_bytes: u64 = 0;
-            for (station_slot_req.items) |marker| {
-                const slot_bytes = try site_of.get(marker).?.child_r_ty.abiSizeSema(pt);
-                if (station_stack.contains(marker)) {
+            for (station_slot_req.items) |pseudo| {
+                const slot_bytes = try site_of.get(pseudo).?.child_r_ty.abiSizeSema(pt);
+                if (station_stack.contains(pseudo)) {
                     stack_bytes += slot_bytes;
                 } else {
                     frame_bytes += slot_bytes;
                 }
             }
             log.debug("station delivery: direct={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
-                marker_target.count(), station_stack.count(), station_slot.count(), stack_bytes, frame_bytes,
+                pseudo_target.count(), station_stack.count(), station_slot.count(), stack_bytes, frame_bytes,
             });
         }
         // Value-container census (diagnostic): which tier each container slot took, and what each
@@ -7439,7 +7441,7 @@ fn emitPlan(
             var walker = RefWalker{ .sema = sema };
             for (yield_slot_req.items) |inst| {
                 const yield_ty = dataOf(sema, inst).ty_op.ty.toType();
-                if (try markerReadsStayInRun(sema, &order_walk, &walker, inst)) {
+                if (try pseudoReadsStayInRun(sema, &order_walk, &walker, inst)) {
                     try yield_direct.put(gpa, inst, {});
                     continue;
                 }
@@ -7773,16 +7775,16 @@ fn emitPlan(
             return false;
         }
     }
-    for (station_slot_req.items) |marker| {
-        const marker_site = site_of.get(marker).?;
-        const station_ty = marker_site.child_r_ty;
+    for (station_slot_req.items) |pseudo| {
+        const pseudo_site = site_of.get(pseudo).?;
+        const station_ty = pseudo_site.child_r_ty;
         const ptr_ty_ref = Air.internedToRef((try naturalPtrType(pt, station_ty)).toIntern());
-        const slot_ptr = if (station_stack.get(marker)) |alloc_idx| alloc_idx else blk: {
-            const field_ptr = try writer.appendFieldPtr(ptr_ty_ref, casted_idx.toRef(), station_slot.get(marker).?);
+        const slot_ptr = if (station_stack.get(pseudo)) |alloc_idx| alloc_idx else blk: {
+            const field_ptr = try writer.appendFieldPtr(ptr_ty_ref, casted_idx.toRef(), station_slot.get(pseudo).?);
             try z_main.append(gpa, field_ptr);
             break :blk field_ptr;
         };
-        if (try placeReads(sema, &writer, &use_loads, &site_of, &order_walk, marker, station_ty, slot_ptr, gpa)) |fail| {
+        if (try placeReads(sema, &writer, &use_loads, &site_of, &order_walk, pseudo, station_ty, slot_ptr, gpa)) |fail| {
             log.debug("decline step=station-{s}", .{@tagName(fail)});
             return false;
         }
@@ -7863,7 +7865,7 @@ fn emitPlan(
         .station_slot = &station_slot,
         .station_stack = &station_stack,
         .block_stack = &block_stack,
-        .marker_target = &marker_target,
+        .pseudo_target = &pseudo_target,
         .dropped_store = &dropped_store,
         .alloc_stack = &alloc_stack,
         .body = z_main,
@@ -7915,19 +7917,19 @@ fn emitPlan(
     {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
-        for (plan.sites.items) |site_marker| {
+        for (plan.sites.items) |site_pseudo| {
             const hit = zcu.z_drain_ranges.get(.{
                 .func = func_index,
-                .site = site_marker.toRef(),
+                .site = site_pseudo.toRef(),
             }) orelse continue;
             if (hit.len == 0) continue;
             var spliced = false;
             for (emitter.drains_used.items) |used_site| {
-                if (used_site == site_marker) spliced = true;
+                if (used_site == site_pseudo) spliced = true;
             }
             if (!spliced) ice(
                 "cancel drain for z_call site %{} was never spliced",
-                .{@intFromEnum(site_marker)},
+                .{@intFromEnum(site_pseudo)},
             );
         }
     }

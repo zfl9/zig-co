@@ -292,10 +292,12 @@ const Writer = struct {
             .call_never_inline,
             => try w.writeCall(s, inst),
 
-            // z-pass: the z_call marker (ty_pl/Call; no operands, only the R type and args_len).
-            .@"z_call" => try w.writeZCallMarker(s, inst),
+            // z-pass: the z_call pseudo-instruction (ty_pl/Call; no operands, only the R type and
+            // args_len).
+            .@"z_call" => try w.writeZCallPseudo(s, inst),
 
-            // z-pass primitive marker printing (mainly for --verbose-air verification of Sema emission).
+            // z-pass primitive pseudo-instruction printing (mainly for --verbose-air verification of
+            // Sema emission).
             // z_task_ty never reaches the AIR dump, so this arm is unreachable.
             .z_yield,
             .z_task,
@@ -808,7 +810,7 @@ const Writer = struct {
         try s.print(", t={d}, f={d}", .{ extra.t_id, extra.f_id });
     }
 
-    fn writeZCallMarker(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {
+    fn writeZCallPseudo(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {
         const ty_pl = w.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;
         const extra = w.air.extraData(Air.Call, ty_pl.payload).data;
         try w.writeType(s, ty_pl.ty.toType());

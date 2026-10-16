@@ -52,12 +52,12 @@ within_fn: bool = false,
 fn_ret_ty: Zir.Inst.Ref = .none,
 /// z-pass: the function nesting stack (fnDeclInner pushes, container level is the empty stack). The
 /// top is the innermost function body;
-/// nested functions push their own entry, so parent and child markers stay naturally isolated
+/// nested functions push their own entry, so parent and child scopes stay naturally isolated
 /// (has_yield/has_call count only the current body).
 z_fn_stack: std.ArrayListUnmanaged(ZFnScope) = .empty,
 /// z-pass: the defer/errdefer nesting depth of the current function body (deferStmt adds one while
 /// analyzing; fnDeclInner saves and restores on entry/exit,
-/// an inner function body does not inherit the outer defer region). Suspend markers are banned
+/// an inner function body does not inherit the outer defer region). Suspension sites are banned
 /// inside (see zNoteYield/zNoteCall).
 z_defer_depth: u32 = 0,
 /// Maps string table indexes to the first `@import` ZIR instruction
@@ -2905,7 +2905,8 @@ fn addEnsureResult(gz: *GenZir, maybe_unused_result: Zir.Inst.Ref, statement: As
             .validate_array_init_ref_ty,
             .array_init_elem_type,
             .array_init_elem_ptr,
-            // z-pass primitive marker: the result is neither void nor noreturn, so the ensure check stays.
+            // z-pass primitive instruction: the result is neither void nor noreturn, so the
+            // ensure check stays.
             .z_task_ty,
             .z_resume_arg_ty,
             .z_ctx_init_args_ty,
@@ -2982,7 +2983,7 @@ fn addEnsureResult(gz: *GenZir, maybe_unused_result: Zir.Inst.Ref, statement: As
 
             .@"defer" => unreachable,
             .defer_err_code => unreachable,
-            // z-pass: drain markers are emitted as statements (like addDefer), never as an
+            // z-pass: drain instructions are emitted as statements (like addDefer), never as an
             // expression result, so they never reach this check.
             .z_defer_drain => unreachable,
         }
@@ -4308,8 +4309,8 @@ fn fnDeclInner(
     const z_scope_base = astgen.z_fn_stack.items.len;
     try astgen.z_fn_stack.append(astgen.gpa, .{ .is_z_fn = is_z_fn, .has_yield = false, .has_call = false });
     defer astgen.z_fn_stack.shrinkRetainingCapacity(z_scope_base);
-    // z-pass: the defer depth is local to the function body (an inner fn body starts at 0; marker
-    // ownership follows the innermost function).
+    // z-pass: the defer depth is local to the function body (an inner fn body starts at 0; the
+    // innermost function owns its z nodes).
     const z_defer_saved = astgen.z_defer_depth;
     astgen.z_defer_depth = 0;
     defer astgen.z_defer_depth = z_defer_saved;
@@ -9417,8 +9418,8 @@ fn builtinCall(
             }
             return rvalue(gz, ri, result, node);
         },
-        // z-pass coroutine primitives: emit standalone ZIR markers only (the Sema stub rejects first;
-        // marker emission and semantic expansion belong to the z_lower stage). The argument count
+        // z-pass coroutine primitives: emit standalone ZIR instructions only (the Sema stub rejects first;
+        // instruction emission and semantic expansion belong to the z_lower stage). The argument count
         // is checked generically through info.param_count.
         .yield => {
             // z-pass: @yield is only allowed inside a z_fn (leaf classification plus registration).
@@ -9433,7 +9434,7 @@ fn builtinCall(
             return rvalue(gz, ri, result, node);
         },
         .Task => {
-            // z-pass: the @Task() type marker (usable anywhere; plain fns on the driver side often
+            // z-pass: the @Task() type instruction (usable anywhere; plain fns on the driver side often
             // need it annotated).
             const result = try gz.addUnNode(.z_task_ty, .void_value, node);
             return rvalue(gz, ri, result, node);
@@ -9475,7 +9476,7 @@ fn builtinCall(
             // The fourth argument carries the `ZTaskContext.init` arguments, and only Sema can
             // name their type: the context declaration lives in the compilation root, and when it
             // declares `init` the expected type is that function's parameter tuple. The argument
-            // is handed a result location through a marker, exactly as the @resume argument gets
+            // is handed a result location through an instruction, exactly as the @resume argument gets
             // the ResumeArg type, so a literal forms directly as that tuple and a value of the
             // wrong type is refused by the expression's own coercion. Sema decides what a missing
             // fourth argument means (no arguments for `init`, versus no `init` at all).
@@ -10420,9 +10421,9 @@ fn zCheckInZFn(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
     if (!top.is_z_fn) return astgen.failNode(node, "@task outside z_fn", .{});
 }
 
-/// z-pass: splice a cancel-drain sub-body into extra and emit its marker. Must not be called
+/// z-pass: splice a cancel-drain sub-body into extra and emit its instruction. Must not be called
 /// for a body that turned out empty -- sites with no live plain defers cost nothing at all (no
-/// marker, no Sema table entry).
+/// instruction, no Sema table entry).
 /// z-pass: cancel-drain for one `z_call` site. The live set is exactly the current scope stack,
 /// so the same genDefers call the normal exits use is reused verbatim into a side sub-body
 /// (errdefers excluded by .normal_only: a cancel is not an error return).
@@ -10431,14 +10432,14 @@ fn zCheckInZFn(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
 /// `unstack` re-winds only the sub-block's own length to the watermark taken here. An instruction
 /// added through the sub-block therefore never enters the caller's list -- the caller's next
 /// append reuses that slot and the marked index drops out of the body the analyzer walks. So the
-/// members are collected in the sub-block, spliced out of it, and the marker is emitted through
+/// members are collected in the sub-block, spliced out of it, and the instruction is emitted through
 /// the caller's own `gz` only after the sub-block is wound back. The splice must stay before the
 /// `unstack` (and before any caller append), or the slice it reads is already reused memory.
 ///
-/// Counterparts: Sema (`zirZDeferDrain`) degrades an empty range or a marker with no associated
+/// Counterparts: Sema (`zirZDeferDrain`) degrades an empty range or an instruction with no associated
 /// site to a skip and records no table entry, and the flat emitter aborts (`ice`) when a recorded
 /// range was never spliced onto its site's cancel arm. The three layers therefore agree on the
-/// contract "no live plain defer -> no marker -> no entry -> nothing to splice".
+/// contract "no live plain defer -> no instruction -> no entry -> nothing to splice".
 fn zEmitSiteDrain(gz: *GenZir, scope: *Scope) InnerError!void {
     const astgen = gz.astgen;
     const fn_gz = astgen.fn_block orelse return;
@@ -10449,7 +10450,7 @@ fn zEmitSiteDrain(gz: *GenZir, scope: *Scope) InnerError!void {
         defer drain_gz.unstack();
         try genDefers(&drain_gz, &fn_gz.base, scope, .normal_only);
         // Checked before the closing break goes in: a site with no live plain defers must stay
-        // free of both a marker and a Sema table entry, and the break alone is not a defer.
+        // free of both an instruction and a Sema table entry, and the break alone is not a defer.
         if (drain_gz.instructionsSlice().len == 0) return;
         // A body the analyzer walks ends only on a terminator, so the drain needs the same
         // trailing break_inline a defer body gets; without it the walk runs off the end of the
@@ -10460,7 +10461,7 @@ fn zEmitSiteDrain(gz: *GenZir, scope: *Scope) InnerError!void {
         index = @intCast(astgen.extra.items.len);
         try astgen.extra.ensureUnusedCapacity(astgen.gpa, body_len);
         astgen.appendBodyWithFixupsExtraRefsArrayList(&astgen.extra, body, &.{});
-        // The marker records a range into `astgen.extra` that Sema indexes back with `bodySlice`.
+        // The instruction records a range into `astgen.extra` that Sema indexes back with `bodySlice`.
         // Pin the two payments together so a `countBodyLen` / `appendBody` drift shows up here
         // instead of as a wrong-length drain (under-read) or a stolen following entry (over-read).
         assert(astgen.extra.items.len - @as(usize, index) == @as(usize, body_len));

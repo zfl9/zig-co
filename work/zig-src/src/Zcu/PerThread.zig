@@ -3031,10 +3031,10 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
 
     try sema.flushExports();
 
-    // z-pass lowering hook (surveys and registers markers without rewriting the AIR).
+    // z-pass lowering hook (surveys and registers the pseudo-instructions without rewriting the AIR).
     // sema is live, the AIR is finalized and Liveness has not started; failures take the standard
-    // AnalysisFail channel. The function source travels with the hook so a residual marker can be
-    // reported where it lives instead of leaking to the backend.
+    // AnalysisFail channel. The function source travels with the hook so a residual pseudo-instruction
+    // can be reported where it lives instead of leaking to the backend.
     try z_lower.zLowerFnBody(pt, func_index, &sema, .{
         .base_node_inst = inner_block.src_base_inst,
         .offset = Zcu.LazySrcLoc.Offset.nodeOffset(.zero),

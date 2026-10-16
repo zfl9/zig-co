@@ -170,9 +170,9 @@ fn checkBody(air: Air, body: []const Air.Inst.Index, zcu: *Zcu) bool {
                 if (!checkRef(bin.rhs, zcu)) return false;
             },
 
-            // z-pass: reference checks for the spawn marker (the allocator and the inner call),
-            // plus the context value / init function (each `.none` when the other form is used)
-            // and the trailing init arguments.
+            // z-pass: reference checks for the `z_spawn` pseudo-instruction (the allocator and the
+            // inner call), plus the context value / init function (each `.none` when the other form
+            // is used) and the trailing init arguments.
             .z_spawn => {
                 const extra = air.extraData(Air.ZSpawn, data.ty_pl.payload);
                 if (!checkType(data.ty_pl.ty.toType(), zcu)) return false;
@@ -387,10 +387,10 @@ fn checkBody(air: Air, body: []const Air.Inst.Index, zcu: *Zcu) bool {
                 for (args) |arg| if (!checkRef(arg, zcu)) return false;
             },
 
-            // z-pass: the z_call marker payload is Call{args_len} (ty_pl) plus the inner call's
-            // instruction index. Sema cuts that inner call out of the block flow, so no body walk
-            // reaches it; the pass re-reads callee+args from it, so validate the orphan's shape
-            // and operands here (the same checks the `.call` arm above applies).
+            // z-pass: the `z_call` pseudo-instruction payload is Call{args_len} (ty_pl) plus the
+            // inner call's instruction index. Sema cuts that inner call out of the block flow, so no
+            // body walk reaches it; the pass re-reads callee+args from it, so validate the orphan's
+            // shape and operands here (the same checks the `.call` arm above applies).
             .@"z_call" => {
                 const extra = air.extraData(Air.Call, data.ty_pl.payload);
                 if (!checkType(data.ty_pl.ty.toType(), zcu)) return false;

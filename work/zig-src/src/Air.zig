@@ -913,30 +913,30 @@ pub const Inst = struct {
         /// Operand is unused and set to Ref.none
         work_group_id,
 
-        // -- z coroutine primitive markers (z-pass; Sema emits, the z_lower pass expands
+        // -- z coroutine primitive pseudo-instructions (z-pass; Sema emits, the z_lower pass expands
         // and rewrites, must never reach codegen) --
-        /// `z_call callee(args)`: in-frame inline call marker. Uses the `ty_pl` field with
+        /// `z_call callee(args)`: in-frame inline call pseudo-instruction. Uses the `ty_pl` field with
         /// the `Call` payload (args_len = user args + 3 hidden) + trailing unique inner
-        /// `.call` ref (callee + args all live on inner, the marker owns no
+        /// `.call` ref (callee + args all live on inner, the pseudo-instruction owns no
         /// duplicates). Result type = UserRet (ty field stored explicitly; the pass
         /// builds result slots from ty).
         @"z_call",
-        /// `@Task()`: task type marker. Uses the `ty_op` field (operand = void_value).
+        /// `@Task()`: task type pseudo-instruction. Uses the `ty_op` field (operand = void_value).
         /// Evaluates to a *@Task() type value.
         z_task_ty,
-        /// `@yield()`: suspend marker. Uses the `ty_op` field (operand = void_value).
+        /// `@yield()`: suspend pseudo-instruction. Uses the `ty_op` field (operand = void_value).
         /// Result type = ResumeArg (the @yield expression value).
         z_yield,
-        /// `@spawn(alloc, f, args)`: task creation marker. Uses the `ty_pl` field with the
+        /// `@spawn(alloc, f, args)`: task creation pseudo-instruction. Uses the `ty_pl` field with the
         /// `ZSpawn` payload. Result type = `!*@Task()`. size backfilled by the pass.
         z_spawn,
-        /// `@resume(task, arg)`: resume marker. Uses the `ty_pl` field, payload is `Bin`
+        /// `@resume(task, arg)`: resume pseudo-instruction. Uses the `ty_pl` field, payload is `Bin`
         /// (lhs = task, rhs = arg). Result type = void.
         z_resume,
-        /// `@cancel(task, arg)`: cancel marker (canceling=true + resume). Uses the `ty_pl`
+        /// `@cancel(task, arg)`: cancel pseudo-instruction (canceling=true + resume). Uses the `ty_pl`
         /// field, payload is `Bin` (lhs = task, rhs = arg). Result type = void.
         z_cancel,
-        /// `@task()`: current task pointer marker. Uses the `ty_op` field (operand =
+        /// `@task()`: current task pointer pseudo-instruction. Uses the `ty_op` field (operand =
         /// void_value). Result type = *@Task() (the pass maps it to the actor task param).
         z_task,
         /// `z_label(id)`: basic block label (synthesized by z_lower, never emitted by
@@ -1310,15 +1310,15 @@ pub const Call = struct {
     args_len: u32,
 };
 
-/// z-pass `@spawn` marker payload (stored in extra, passed via `ty_pl.payload`).
-/// The `call` chain's inner z_call marker (its trailing is the inner `.call`:
+/// z-pass `@spawn` pseudo-instruction payload (stored in extra, passed via `ty_pl.payload`).
+/// The `call` chain's inner z_call pseudo-instruction (its trailing is the inner `.call`:
 /// callee + args); the `alloc` chain's Sema co-emitted native try ref (operand is the
 /// `spawn_alloc(alloc, 0)` call, size placeholder backfilled by the pass; success value
 /// is []u8, Sema owns the error road, plan A). At expansion the pass wraps the inner
 /// call with alloc adjudication + head init + first call. Result type = `!*@Task()`.
 ///
 /// NOTE: shares its name with `Zir.Inst.ZSpawn`, which is a different payload for a different
-/// stage (the ZIR-side marker carries allocator/callee/args as written by the frontend). This
+/// stage (the ZIR-side node carries allocator/callee/args as written by the frontend). This
 /// side holds what Sema derived from it: the allocator chain, the inner z_call and its alloc,
 /// plus how the head's ctx field comes into existence. A context type without `init` gets
 /// the field's value materialized here (`ctx_value`, built from the type's own default field
@@ -1902,7 +1902,7 @@ pub const NullTerminatedString = enum(u32) {
     }
 };
 
-/// z-pass: whether the body still carries a z tag -- a marker the pass did not expand, or the
+/// z-pass: whether the body still carries a z tag -- a pseudo-instruction the pass did not expand, or the
 /// pass's own `z_label`/`z_br`/`z_condbr`. `Air.Liveness` treats every one as `unreachable`, so
 /// codegen asks this before deciding whether to analyze a body.
 pub fn hasZTag(air: Air) bool {
@@ -1987,14 +1987,14 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
         .intcast_safe,
         .int_from_float_safe,
         .int_from_float_optimized_safe,
-        // z-pass: effectful markers always lower (calls/allocs/state changes; the pass
+        // z-pass: effectful pseudo-instructions always lower (calls/allocs/state changes; the pass
         // expands before Legalize).
         .@"z_call",
         .z_spawn,
         .z_resume,
         .z_cancel,
         // z-pass: a suspension is a side effect, so an unused `@yield` must not be skipped
-        // here; if a leftover marker ever leaks past the pass, reaching codegen trips the
+        // here; if a leftover pseudo-instruction ever leaks past the pass, reaching codegen trips the
         // loud residue backstop instead of being silently dropped.
         .z_yield,
         => true,
@@ -2142,7 +2142,7 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
         .work_item_id,
         .work_group_size,
         .work_group_id,
-        // z-pass: pure-value markers (skipping lowering when unused is fine).
+        // z-pass: pure-value pseudo-instructions (skipping lowering when unused is fine).
         .z_task,
         .z_task_ty,
         => false,

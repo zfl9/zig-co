@@ -4833,10 +4833,11 @@ pub const FuncGen = struct {
         return self.ng.todo(format, args);
     }
 
-    /// Backstop for z-pass residue: a marker the pass never expanded reached codegen. This is not
-    /// an unimplemented feature (hence not `todo`), and not an unreachable either: the pass owns
-    /// error reporting, and this arm exists only to name the marker and stop a miscompile.
-    fn zMarkerResidue(self: *FuncGen, tag: Air.Inst.Tag) Error {
+    /// Backstop for z-pass residue: a pseudo-instruction the pass never expanded reached codegen. This
+    /// is not an unimplemented feature (hence not `todo`), and not an unreachable either: the pass
+    /// owns error reporting, and this arm exists only to name the pseudo-instruction and stop a
+    /// miscompile.
+    fn zPseudoResidue(self: *FuncGen, tag: Air.Inst.Tag) Error {
         @branchHint(.cold);
         const ng = self.ng;
         assert(ng.err_msg == null);
@@ -5234,18 +5235,19 @@ pub const FuncGen = struct {
                     if (self.typeOfIndex(inst).isNoReturn(zcu)) return;
                     break :res res;
                 },
-                // z-pass backstop: a marker here means z_lower never expanded it. Report it as a
-                // plain error (not `todo`: this is not an unimplemented feature, and not an
+                // z-pass backstop: a pseudo-instruction here means z_lower never expanded it. Report
+                // it as a plain error (not `todo`: this is not an unimplemented feature, and not an
                 // unreachable either). z_call must never lower as an ordinary call (actor ABI
-                // inconsistent). The usual cause is an earlier error: the pass skips a marker it
-                // cannot fit, and the skip reason is logged under --debug-log z_lower.
-                .@"z_call" => return self.zMarkerResidue(.@"z_call"),
-                .z_yield => return self.zMarkerResidue(.z_yield),
-                .z_task_ty => return self.zMarkerResidue(.z_task_ty),
-                .z_spawn => return self.zMarkerResidue(.z_spawn),
-                .z_resume => return self.zMarkerResidue(.z_resume),
-                .z_cancel => return self.zMarkerResidue(.z_cancel),
-                .z_task => return self.zMarkerResidue(.z_task),
+                // inconsistent). The usual cause is an earlier error: the pass skips a
+                // pseudo-instruction it cannot fit, and the skip reason is logged under
+                // --debug-log z_lower.
+                .@"z_call" => return self.zPseudoResidue(.@"z_call"),
+                .z_yield => return self.zPseudoResidue(.z_yield),
+                .z_task_ty => return self.zPseudoResidue(.z_task_ty),
+                .z_spawn => return self.zPseudoResidue(.z_spawn),
+                .z_resume => return self.zPseudoResidue(.z_resume),
+                .z_cancel => return self.zPseudoResidue(.z_cancel),
+                .z_task => return self.zPseudoResidue(.z_task),
                 // z-pass plant-label: z_label pure labeling (cuts blocks, no value, via
                 // airZLabel).
                 .z_label          => { try self.airZLabel(inst); continue; },
@@ -9797,8 +9799,8 @@ pub const FuncGen = struct {
             // leaves every by-ref consumer with a type it does not expect - a call argument
             // that must match the callee's pointer parameter, or a gepStruct + load for an
             // optional/union payload - and that trips a Builder assert before the body's
-            // marker can be reported. Undef is enough because z_lower either rewrote the
-            // uses into frame loads or left the body to be rejected at its marker.
+            // pseudo-instruction can be reported. Undef is enough because z_lower either rewrote
+            // the uses into frame loads or left the body to be rejected at its pseudo-instruction.
             const llvm_arg_ty = if (isByRef(inst_ty, zcu))
                 try o.lowerType(pt, try pt.singleMutPtrType(inst_ty))
             else

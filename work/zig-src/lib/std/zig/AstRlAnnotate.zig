@@ -842,9 +842,10 @@ fn builtinCall(astrl: *AstRlAnnotate, block: ?*Block, ri: ResultInfo, node: Ast.
         if (expected != args.len) return false;
     }
     switch (info.tag) {
-        // z-pass: the @Task() type marker (zero arguments, no result-location semantics).
+        // z-pass: the @Task() type instruction (zero arguments, no result-location semantics).
         .import, .Task => return false,
-        // z-pass primitive markers: every argument is an ordinary expression (no result-location semantics).
+        // z-pass primitive instructions: every argument is an ordinary expression
+        // (no result-location semantics).
         .cancel, .@"resume", .spawn, .task, .yield => {
             for (args) |arg_node| {
                 _ = try astrl.expr(arg_node, block, ResultInfo.none);

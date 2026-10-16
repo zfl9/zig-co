@@ -1787,7 +1787,7 @@ fn genInst(cg: *CodeGen, inst: Air.Inst.Index) InnerError!void {
     const air_tags = cg.air.instructions.items(.tag);
     return switch (air_tags[@intFromEnum(inst)]) {
         .inferred_alloc, .inferred_alloc_comptime => unreachable,
-        // z-pass: markers expand in the pass and must not reach the backend.
+        // z-pass: pseudo-instructions expand in the pass and must not reach the backend.
         .@"z_call", .z_task_ty, .z_yield, .z_spawn, .z_resume, .z_cancel, .z_task, .z_label, .z_br, .z_condbr => unreachable,
 
         .add => cg.airBinOp(inst, .add),
