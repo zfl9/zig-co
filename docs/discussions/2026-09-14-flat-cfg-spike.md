@@ -320,7 +320,7 @@ ok=false"）⇒ 参数重写 walker **必须**在其 load 合成之后、**分�
 ## 1.12 增量 4 前置：发射端 verifier 设计（2026-09-15）
 
 **已有家底**（不重复造 ✓）：`verifyBody`（body 成员索引/窗口/重复 ✓）、`ZSnapshot` + `assertLowered`
-（快照回滚 + 引用完整性 + 零 marker 残留，失败 ⇒ 调用方 rollback + 明确拒绝 ✓）、`RefWalker.verify`
+（快照回滚 + 引用完整性 + 零 pseudo-instruction 残留，失败 ⇒ 调用方 rollback + 明确拒绝 ✓）、`RefWalker.verify`
 模式（defined-set 悬空检测 ✓）、`assertAlways` / `gateFail` / `ice` ✓。
 
 **缺口（F1 教训的机制化 ✓）**：门（`plantSurveyShape`）准入后，发射器若发现“门保证的前件”不成立，
@@ -337,7 +337,7 @@ ok=false"）⇒ 参数重写 walker **必须**在其 load 合成之后、**分�
 |---|---|---|
 | 非 void 结果 ⇒ `result_arg` 存在 | "non-void nested early-ret requires the result pointer" / "non-void early-ret requires..." / "non-void shape requires the result arg" / "non-void result pointer missing" | `survey.result_arg != null` |
 | 非 void 站 ⇒ prologue alloc 已登记 | "non-void station requires the prologue alloc" / "non-void station alloc must be registered" | `site.alloc != null` |
-| marker 已登记 spill | "...marker...spill must be registered" | `spillIndexOf(...) != null` |
+| pseudo-instruction 已登记 spill | "...pseudo-instruction...spill must be registered" | `spillIndexOf(...) != null` |
 | site-less 臂 + 非 void ⇒ `z_ret_value` 存在 | "site-less arm requires the tail ret constant" | 与 `95e16238` 的 void 分支同款判定 |
 | dup 非 void ⇒ result slot 存在 | "non-void dup requires the result slot" | 同上 |
 | 关系子类型来源非空 | "no relational child-type source" | 已属门阶段（保持 ✓） |
@@ -359,7 +359,7 @@ walker”保证 ✓；计划层落地后改为“计划里记录已验证”或 
 
 **实现**：`plantPreconditionViolation`（`z_lower.zig:9335`）+ 在 `plantPrepare` 的
 站点 alloc 合成循环之后调用（`:9565`）；三条检查：① 非 void 结果 ⇒ `result_arg`；
-② `zspill_mark` 的 `site_idx` 合法且 marker 已登记 spill；③ 单 site-less 臂非 void ⇒ `z_ret_value`。
+② `zspill_mark` 的 `site_idx` 合法且 pseudo-instruction 已登记 spill；③ 单 site-less 臂非 void ⇒ `z_ret_value`。
 
 **落地中发现的两个设计修正**（设计稿 §1.12 未预见）：
 
@@ -375,7 +375,7 @@ walker”保证 ✓；计划层落地后改为“计划里记录已验证”或 
 reject **37/37**（gaps=0 ✓）、bug **30 reject + 1 预期 runfail** ✓、probe **1** ✓；全程 `crash=0` ✓。
 
 **可失败证明** ✓：临时把 verifier 的末行 `return null` 改为 `return "fault-injection probe"`
-⇒ `tests/catch-bound-then-return.zig` 从 PASS 转为 **干净 REJECT**（`TODO (LLVM): z_call marker reached
+⇒ `tests/catch-bound-then-return.zig` 从 PASS 转为 **干净 REJECT**（`TODO (LLVM): z_call pseudo-instruction reached
 codegen`，非 panic）✓，`crash=0` ✓，debug log 出现 `comp plant bail ... site=precondition
 reason=fault-injection probe` ✓；随后回退注入并重建，版本指纹回到 `47068785...`（与验收时同一指纹，
 证明回退后源码/二进制一致）✓。
@@ -490,7 +490,7 @@ var snap = try ZSnapshot.capture(sema); defer snap.release(sema); if (try flatCf
 sema)) return true; snap.restore(sema); dropFrameKeys(pt, func_index); }`，再入既有流水线；失败必须完全回退
 （未支持形状零影响）。
 
-**首版范围**（保证可绿）：仅 `cond_br`(then/else) + 每臂一投递站 + 每臂 `ret <marker>`；无 loop/switch/try、
+**首版范围**（保证可绿）：仅 `cond_br`(then/else) + 每臂一投递站 + 每臂 `ret <pseudo-instruction>`；无 loop/switch/try、
 无跨 suspend 值（无 spill）、无 cancel；R 非 void 或 void。其余形状 `return false`。
 
 **待侦察的未知**（写代码时验证）：`zGetLabelBlock` 对标签发射先后是否有约束；无 cancel 时 EXIT/DONE 尾
@@ -500,7 +500,7 @@ sema)) return true; snap.restore(sema); dropFrameKeys(pt, func_index); }`，再�
 #### 1.16 S2 首绿落地（2026-09-15）
 
 发射器本体第一片落地（`z_lower.zig` Part 19，~360 行）：`flatCfgEmitPlan` 按 plan 体序铺发射
-（体标签 / 续接标签 / join 标签全由计划给出）。范围 = 主体尾 `cond_br` + 双臂各"投递站 + `ret <marker>`"；
+（体标签 / 续接标签 / join 标签全由计划给出）。范围 = 主体尾 `cond_br` + 双臂各"投递站 + `ret <pseudo-instruction>`"；
 其余形状在**零变更**下回落既有流水线（事务化 snapshot/restore + `dropFrameKeys`）。站切法 = 首次进入（体首）
 重置子 pc + 写子帧参数，续接点（`cont_label`）重建子帧指针后投递调用；pc 存续接偏移，`cmp` 分叉
 EXIT/DONE。因为结果直接交给子任务（投递），R 尾不需要回填结果。
@@ -564,7 +564,7 @@ reject 89，crash=0；`tests/` 423/423 Debug+ReleaseFast；reject 37/37；bug 31
 `switch-arms--u64`（switch 操作数 u32、结果 u64）暴露了这个巧合。现在：
 
 - 每个非 void `block` 在帧的 var 组占一个自有槽（`appendVar`，排在 child 槽之前）；
-- 每个站的**单一消费者**决定投递目标：`ret` 消费 → 函数结果位；`br(B, marker)` 消费 → B 的槽；
+- 每个站的**单一消费者**决定投递目标：`ret` 消费 → 函数结果位；`br(B, pseudo-instruction)` 消费 → B 的槽；
   其它消费者 → 拒；
 - `ret(block B)` → `load slot(B)` + `store result`（拷贝出）；
 - `switch_br` 操作数为块结果 → `load slot(B)`；`br(B, 常量)` → `store slot(B)`。

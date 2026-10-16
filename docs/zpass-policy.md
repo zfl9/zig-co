@@ -12,7 +12,7 @@
 | Mechanism | Count | Meaning | Phase |
 |---|---|---|---|
 | `return false` | 177 | Routine shape mismatch: this input is not admitted. No mutation (rollbackable); the caller falls back or propagates. | Survey gates + assembly gates (pre-append) |
-| `assertAlways(ok, why)` | 2 | Always-on invariant assertion of an internal law (marker placement in the census). Failure = compiler bug, never input shape. | Inline, next to the law |
+| `assertAlways(ok, why)` | 2 | Always-on invariant assertion of an internal law (pseudo-instruction placement in the census). Failure = compiler bug, never input shape. | Inline, next to the law |
 | `assert*` | 8 | Post-pass self-verification of the pass's own output (snapshot + rollback kit: 3 functions, `assertLowered` x2 / `assertChildren` x2 / `assertEmitOrder` x4 call sites). Failure = compiler bug, never input shape. | After rewrite, before Liveness |
 | `gateFail(why)` | 9 | Post-rewrite fail-fast for gate-guaranteed impossibilities. Also usable where a value must still be produced (`orelse`, `catch`, `else =>`). Every site names the violated law. Never for input rejection. | Post-gate assembly |
 | `unreachable` | 0 | Banned in this pass: undefined behavior in a Release-built compiler (see the section below). The 2026-09-12 cleanup converted 29 sites; the last 5 stragglers followed on 2026-09-22. | - |
@@ -91,8 +91,8 @@ Kept, permanently (`log.debug`, env-gated):
     `step=emit-verify-<kind>`, `step=station-<kind>`, `step=yield-<kind>`).
   * `plan func=...` and `emit func=...`, one line per z_fn
     body, which bracket a function's lowering in a filtered log.
-  * `func {} is_z_fn=... markers call=... spawn=... yield=... resume=... cancel=... task=...` --
-    the per-function marker census; the first split when a residual marker escapes.
+  * `func {} is_z_fn=... pseudos call=... spawn=... yield=... resume=... cancel=... task=...` --
+    the per-function pseudo-instruction census; the first split when a residual pseudo-instruction escapes.
   * `survey: func=... bodies=... yields=... in_loopbody=... complete=... reason=...` -- the
     per-function survey verdict (body/yield counts, loop-body flag, completeness and its reason).
   * `frame bytes: pc= params= locals= spills= child= total= ...` -- the frame byte census
@@ -117,12 +117,12 @@ Kept, permanently (`log.debug`, env-gated):
   * `operand audit: ...` -- the opt-in second-opinion audit (`ZIG_CO_AUDIT_AIR_OPERANDS`,
     gate `work/tools/check-operand-audit.py`): rendering progress, no-disagreement completions,
     and early stops.
-  * `zassert: ...` -- self-verification failures (dangling operand, residual marker, emission
+  * `zassert: ...` -- self-verification failures (dangling operand, residual pseudo-instruction, emission
     order). These only print when an invariant actually broke.
   * `zassert leaf/comp/actor rollback func=...` -- rollback notices: lowering admitted the input
     but post-pass verification failed, so the snapshot was restored. Kept distinct per route
     because censuses and bug reports quote them.
-  * condition lines: `marker residue: ...`, `spawn skip: <reason>`,
+  * condition lines: `pseudo residue: ...`, `spawn skip: <reason>`,
     `resume decode-fail`, `resume inner-fail`.
 
 Always-on failures (`log.err`, never env-gated):

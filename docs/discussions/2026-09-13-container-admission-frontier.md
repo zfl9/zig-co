@@ -16,7 +16,7 @@
 
 | 例 | Zig 形状 | AIR 关键形状 | 死点门 |
 |---|---|---|---|
-| `zcall-in-if-return` | `if (flag) { const a = z_call leaf(1); return a; } return 0;` | `block{cond_br{ then:[z_call(u32), ret_safe(marker)], else:[br out] }}` + 尾 `ret_safe(<u32,0>)` | **6708** `Arms without sites -> other shapes`（else 臂无站） |
+| `zcall-in-if-return` | `if (flag) { const a = z_call leaf(1); return a; } return 0;` | `block{cond_br{ then:[z_call(u32), ret_safe(pseudo-instruction)], else:[br out] }}` + 尾 `ret_safe(<u32,0>)` | **6708** `Arms without sites -> other shapes`（else 臂无站） |
 | `branch-promote-if-else` | `if (f) r = z_call leaf(1) else r = z_call leaf(2); return r;` | 两臂各一站、**非 void**、结果汇入局部 `r` | **6763** `Pure shape: void children`（两臂都有站，但子结果 `u32` ✗） |
 | `cancel-in-loop` | 环体内 `acc += z_call leaf()` + 环内 cancel 早退 + 环后 `return acc` | 环容器 + **非 void** 子结果 | **6859** loop 分支同款 void 支柱 ✗ |
 | `taggedunion-local-cross` | 站之后尾部 `switch (s)` 各臂 `return` 各自的值 | 站**在容器之前**（顶层）；尾 `switch_br` 两臂各 `ret_safe`（`%28` 与常量 0） | 主扫描：顶层裸 `switch_br` 无准入（6451+ 区段），且顶层**无** `ret_safe`（7113 `z_ret == null`）|
@@ -42,11 +42,11 @@
 
 D = **非 void 站结果的投递**，需要三件事：
 
-1. **survey 侧**：允许 arm/loop/switch 站的子结果非 void，并记录"该结果去哪里"（臂尾 `ret_safe(marker)` 直返 /
+1. **survey 侧**：允许 arm/loop/switch 站的子结果非 void，并记录"该结果去哪里"（臂尾 `ret_safe(pseudo-instruction)` 直返 /
    臂尾 `br(value)` 汇入 join / 容器后顶层继续用）。
 2. **装配侧**：段的边界不变（station 仍切段），但**返回值不再是单点常量** —— 每个出口各自 `ret_safe` 自己的
    操作数（`z_ret_value` 从"单常量槽"变成"各出口的实参"）。
-3. **dispatch 侧**：resume 回到臂体时，marker 的实参（ResumeArg → 结果值）进入该臂的后续使用（同段 spill/remat
+3. **dispatch 侧**：resume 回到臂体时，pseudo-instruction 的实参（ResumeArg → 结果值）进入该臂的后续使用（同段 spill/remat
    机制已能覆盖同段使用；跨容器边界的使用走帧槽，T2 的聚合准入已就位）。
 
 **收益**：直接解锁 4 例（`zcall-in-if-return`、`branch-promote-if-else`、`cancel-in-loop`、
@@ -59,14 +59,14 @@ D = **非 void 站结果的投递**，需要三件事：
 
 1. `guardOf`（安全断言块） 2. `loopSiteOf`（单 block 包单 loop） 3. 预定位 `switch_site.wrap`
 4. 单 cond 包裹块（`body_len==1` 且唯一成员 `cond_br`） 5. `earlyExitOf` 6. `earlyRetOf`
-7. `catchOf` 8. `pureFlowContainerOk`（**明确排除 ret/marker**："pure data, stores and calls, no markers or returns"）
+7. `catchOf` 8. `pureFlowContainerOk`（**明确排除 ret/pseudo-instruction**："pure data, stores and calls, no pseudo-instructions or returns"）
 
 ⇒ A 家族的 8 例是"形状落在识别器之外"；其中带非 void 结果的会**先撞 D 的柱子**，所以施工顺序应为
 **D 先行 → 再 A 逐个补识别器**。
 
 ## 4. 安全网与验证手法（不变）
 
-- `assertLowered`（`zassert`）硬兜底：放宽准入若让下行产出违反不变量，会**回滚并保留 marker** ⇒ 编译失败（= 现状），
+- `assertLowered`（`zassert`）硬兜底：放宽准入若让下行产出违反不变量，会**回滚并保留 pseudo-instruction** ⇒ 编译失败（= 现状），
   **不会错码**。唯一例外：item 23（`@shuffle`/`@splat`）是已知错码路径，**不得**据此放开 ✗。
 - 每步用 `ZIG_CO_ZFLAGS="--debug-log z_lower"` 看死点是否前移；`--verbose-air` 单例看精确形状（注意：全量 dump
   很大，务必按 `# Begin Function AIR: <func>:` 行号定点抽取）。
@@ -86,13 +86,13 @@ D = **非 void 站结果的投递**，需要三件事：
 survey 侧（`plantSurveyShape`）：字段 `survey.z_ret` / `survey.z_ret_value`；单点门 `7113`（`z_ret == null` 拒）、
 `7116`（非体尾拒）、`7117-7124`（arm 形状非 void 要求 ret 操作数为常量）；三处 void 支柱 `6763`（arm）、
 `6859`（loop）、`7034`（switch）。待侦察（下一步先做）：`grep -n "z_ret_value\|z_ret\b" z_lower.zig` 找装配侧消费点，
-以及 resume 时 marker 实参进入臂内后续使用的通路（同段 spill/remat 已有，跨容器走帧槽）。
+以及 resume 时 pseudo-instruction 实参进入臂内后续使用的通路（同段 spill/remat 已有，跨容器走帧槽）。
 
 ### 5.2 已完成的一步（switch 流容器，2026-09-13）
 
 D 的完整机制（非 void 结果的多出口投递）尚未开工，但 A 家族里**不需要非 void 投递**的一类已先落地：
 
-- `pureFlowContainerOk` 从“只认 `cond_br` 容器”扩到“**也认 `switch_br` 容器**”（臂以 `br(%容器, 值)` 汇合、无 ret/marker/嵌套、
+- `pureFlowContainerOk` 从“只认 `cond_br` 容器”扩到“**也认 `switch_br` 容器**”（臂以 `br(%容器, 值)` 汇合、无 ret/pseudo-instruction/嵌套、
   值不逃逸），并抽出共享纯度扫描 `pureFlowBodyOk`；switch 的臂体 = 逐 case + elseBody。
 - tail 循环里的“pure container 豁免”**从 `body_len != 1` 分支提到前面**：单成员纯容器（两臂均纯常量）过去会被误认为臂形状而拒。
 - 局限（已写入探针注释）：容器**不得读取更早区段定义的值**（4178-4194 的读方向逃逸规则）—— 所以 `switch (跨挂起值)` 仍拒，
@@ -106,12 +106,12 @@ D 的完整机制（非 void 结果的多出口投递）尚未开工，但 A 家
 **「非 void 臂站」为何是 L**（`z_lower.zig:6805-6845` 三道判据）：
 
 1. `6806`：`if (child_r_ty.toIntern() != .void_type) return .rejected;`（void 支柱）
-2. `6811-6822`：臂内**不得有 marker 后段** —— 循环里 `if (k > pos) return .rejected;`，即 marker 之后只允许紧跟一条 `br`
-   （注释自述 “R_sel routing arms run once on first entry… markers sit right before the terminating br”）。
-3. `6828-6845`：站实参必须是 `.arg` / 常量（段值 / marker / 臂内定义均拒）。
+2. `6811-6822`：臂内**不得有 pseudo-instruction 后段** —— 循环里 `if (k > pos) return .rejected;`，即 pseudo-instruction 之后只允许紧跟一条 `br`
+   （注释自述 “R_sel routing arms run once on first entry… pseudo-instructions sit right before the terminating br”）。
+3. `6828-6845`：站实参必须是 `.arg` / 常量（段值 / pseudo-instruction / 臂内定义均拒）。
 
-⇒ 非 void 臂站 = 臂内**后段**（arm continuation：marker 之后还有 `store`/算术并汇合）⇒ 需要把臂内后段纳入段/恢复流，
-这是**新特性**（L），不是放宽一个门。四例映射：`zcall-in-if-return`（臂内站 + 直返 marker）、
+⇒ 非 void 臂站 = 臂内**后段**（arm continuation：pseudo-instruction 之后还有 `store`/算术并汇合）⇒ 需要把臂内后段纳入段/恢复流，
+这是**新特性**（L），不是放宽一个门。四例映射：`zcall-in-if-return`（臂内站 + 直返 pseudo-instruction）、
 `branch-promote-if-else`（两臂非 void + 汇入 `r`）、`cancel-in-loop`（环内站 + 非 void）均属此类；
 `taggedunion-local-cross` 是另一类（站**在容器之前**、尾容器各臂 `ret_safe` 各自的值 ⇒ 需多出口投递）。
 
@@ -194,7 +194,7 @@ else => {
 双模式全量无回归。
 
 **SCC 的残余（新坐标）**：`shadowed-const-cross` 现在 survey 四个阶段全过（stage tracer 实测：
-`spill-registration` → `marker-gate` → `child-ty` → `task-ty`），并且已经进入 `plant-flat`：
+`spill-registration` → `pseudo-instruction-gate` → `child-ty` → `task-ty`），并且已经进入 `plant-flat`：
 
 ```
 comp @enumFromInt(23033) lowered: plant-flat
@@ -238,26 +238,26 @@ z_fn worker(n: u32) u32 {
 
 **臂站（arm site）现状的四条硬约束（`6988-7098`）**：
 
-1. `7000`：**每条臂都必须有且仅有一个 marker**（`const pos = found orelse return .rejected; // Arms without sites` ✗）；
+1. `7000`：**每条臂都必须有且仅有一个 pseudo-instruction**（`const pos = found orelse return .rejected; // Arms without sites` ✗）；
 2. `7055`：**子结果必须 void**（`// Pure shape: void children (non-void -> sink/join…)` ✗）；
-3. `7062-7071`：臂体纪律 —— marker 前只准 dbg ✓，marker 后**只准紧邻一条 `br`**
+3. `7062-7071`：臂体纪律 —— pseudo-instruction 前只准 dbg ✓，pseudo-instruction 后**只准紧邻一条 `br`**
    （`if (tag == .br) { if (k != pos + 1) return .rejected; }` 与 `if (k > pos) return .rejected;` ✗）；
 4. `7098`：**必须恰好 2 条臂站**（`arm_sites.items.len != 2` ✗）。
 
 **`zcall-in-if-return`**（本轮实测 ✓）：`if (flag) { const a = z_call leaf(1); return a; } return 0;`
-AIR：顶层 = `[…, block(6) = cond_br(flag, then={marker; ret_safe(a)}, else={}), dbg_stmt(15), ret_safe(16)]` ✓
+AIR：顶层 = `[…, block(6) = cond_br(flag, then={pseudo-instruction; ret_safe(a)}, else={}), dbg_stmt(15), ret_safe(16)]` ✓
 （尾走查确实以 `ret_safe(16)` 收尾 ✓ ⇒ **不是** `7405` 那道门 ✗）。
-它撞两道门 ✗：else 臂无 marker（`7000` ✗）+ then 臂 marker 之后跟 `ret_safe`（`7069` ✗）。
+它撞两道门 ✗：else 臂无 pseudo-instruction（`7000` ✗）+ then 臂 pseudo-instruction 之后跟 `ret_safe`（`7069` ✗）。
 ⇒ 需要 **(a) 允许“无站臂”** ✓（单臂条件站 ✓）+ **(b) 允许臂内 `ret`/`ret_safe` 作为投递** ✓。
 
 **`branch-promote-if-else`**（tests-bug 版 ✓）：`var r: u32 = 0; if (flag) { r = z_call leaf(1); } else { r = z_call leaf(2); } return r;`
-两条臂**都有** marker ✓，但 `leaf` 返回 `u32` ⇒ **子结果非 void** ✗（`7055` ✗）且臂体为 `[marker, store(r,·), br]` ✗（`7069` ✗）。
+两条臂**都有** pseudo-instruction ✓，但 `leaf` 返回 `u32` ⇒ **子结果非 void** ✗（`7055` ✗）且臂体为 `[pseudo-instruction, store(r,·), br]` ✗（`7069` ✗）。
 ⇒ 它需要的是 **“臂内非 void 站 + 臂内 store”** ✗ —— 与 `zcall-in-if-return` **不是同一能力** ✗
 （现有 sink/join 路径只服务“顶层 sink 站”✓：`7398` 要求 `arm_sites==2 && pre_station_count==1 && sites==1` ✓）。
 
 **切片重排（D-1a / D-1b）**：
 
-- **D-1a（= 原 D-1）** ✓：放 `7000`（允许一臂无站 ✓）+ `7069`（允许 marker 后跟“仅 dbg 的尾 + 单条 `ret`”✓）；
+- **D-1a（= 原 D-1）** ✓：放 `7000`（允许一臂无站 ✓）+ `7069`（允许 pseudo-instruction 后跟“仅 dbg 的尾 + 单条 `ret`”✓）；
   发射侧把臂内 `ret` 重写成 `[store(result_ptr, 操作数), z_br(done_id)]` ✓（与切片 ① 的 `rewriteNestedExit` @`4520` 同构 ✓；
   其中被切片 ② 回退掉的那半（臂重建 `rewrittenNestedArm` ✗）可重新引入 ✓）。收益 = `zcall-in-if-return` **1 例** ✓；
   它**有顶层 ret** ✓ ⇒ 不依赖已搁置的“尾 ret 决策” ✗✓。
@@ -265,14 +265,14 @@ AIR：顶层 = `[…, block(6) = cond_br(flag, then={marker; ret_safe(a)}, else=
   存活性/投递处理 ✗（`7055` 注释已说明它被归到 sink/join ✗，而那条路只覆盖顶层 sink ✓）。收益 = `branch-promote-if-else` ✓
   （tests-bug 版 ✓）+ 为 `net-retry` / `zcall-switch-enum-payload` 打底 ✓。
 
-**D-1a 发射侧可用素材** ✓：`ZArmSite.marker_pos`（`1074` ✓；赋值点 `1356`/`1472`/`1597` ✓）= 臂内 marker 位置 = 重写拆分点 ✓；
+**D-1a 发射侧可用素材** ✓：`ZArmSite.marker_pos`（`1074` ✓；赋值点 `1356`/`1472`/`1597` ✓）= 臂内 pseudo-instruction 位置 = 重写拆分点 ✓；
 `rewriteNestedExit`（`4520` ✓，含 `sema.addExtra`/`setPayload` 与 body 重建惯用法 ✓）；`emitSegFlow` 的臂 placeholder 展开 ✓；
 `assertLowered` 安全网（`~10485` ✓）。
 
 **修正（2026-09-13 复核，读发射侧后 ✓）：D-1a 与 D-1b 不可分离** ✗ —— 上面把 D-1a 写成“单臂站 + 臂内 ret”是不完整的 ✗。
 读 `plantFrontAssemble` 的臂段发射（`8745-8894` ✓）后确认：**现有臂路的“结果投递”用的是单常量** `survey.z_ret_value` ✓
 （`8897` 附近 `if (survey.z_ret_value) |ret_value| store(dup_result, ret_value)` ✓，且注释明写 “the gate guarantees constant
-`z_ret`” ✓，对应门 `7412` ✓），且**臂的 marker 之后代码全部丢弃** ✓（`// arm-tail br dropped too` ✓）。
+`z_ret`” ✓，对应门 `7412` ✓），且**臂的 pseudo-instruction 之后代码全部丢弃** ✓（`// arm-tail br dropped too` ✓）。
 ⇒ 现有臂路只支持“容器选**哪条站**跑、结果是个**常量**”的形状 ✗。
 
 而 `zcall-in-if-return` 的臂尾是 `ret_safe(a)` ✓，其中 **`a` = 站的子结果**（`leaf` 返回 `u32` ✗）⇒ 它天然要求
@@ -291,7 +291,7 @@ AIR：顶层 = `[…, block(6) = cond_br(flag, then={marker; ret_safe(a)}, else=
 
 **已实施（2026-09-13 夜 ✓）**：上面的“臂路每路径结果投递”已落地 ✓（`z_lower.zig` 12 处改动 ✓）：
 `isAnyDbgDecoration`（dbg 家族宽口径谓词 ✓）、无站臂准入（仅 dbg + 一条 `br` 出容器 ✓）、
-`ZArmSite.delivers` ✓、臂尾 `ret(操作数 = marker)` 准入 + `child_r_ty == result_ty` ✓、`arm_sites` 计数门改 `== 0` ✓、
+`ZArmSite.delivers` ✓、臂尾 `ret(操作数 = pseudo-instruction)` 准入 + `child_r_ty == result_ty` ✓、`arm_sites` 计数门改 `== 0` ✓、
 常量门改 `> 0` ✓、交付臂传结果指针且跳过常量投递 ✓、无站臂合成段 ✓。`zcall-in-if-return` **转正** ✓
 （tests **373→374**、tests-bug **77→76** ✓）；双模式 **374/374** ✓ + reject 37/37 ✓ + 注解对账 ✓ + 守卫覆盖 `gaps=0` ✓ + crash=0 ✓。
 
@@ -303,12 +303,12 @@ AIR：顶层 = `[…, block(6) = cond_br(flag, then={marker; ret_safe(a)}, else=
 
 ### 5.5c D-1b（load-tail 交付）WIP 状态（2026-09-13 夜；**未入库** ✗，保存在本地分支 ✓）
 
-**形状（实测 AIR ✓ `tests-bug/branch-promote-if-else.zig`）**：两臂各一站 ✓，臂尾 `[dbg_stmt, z_call, store_safe(L, marker), br]` ✓，
+**形状（实测 AIR ✓ `tests-bug/branch-promote-if-else.zig`）**：两臂各一站 ✓，臂尾 `[dbg_stmt, z_call, store_safe(L, pseudo-instruction), br]` ✓，
 容器尾 `[dbg_stmt, load(L), dbg_stmt, ret_safe(load)]` ✓（`L` = 提升局部 `r` 的 alloc ✓）——
 尾 ret 是**指令操作数**（非常量 ✗）⇒ 旧门“臂形状尾 ret 必须常量”直接拒 ✓。
 
 **方案 A（已批准 ✓）实现进展**：
-1. ✓ 臂纪律放行 `store(L, marker)` 交付（`ZArmSite.delivers` + 新 `delivery_slot` ✓，两臂必须同一个 `L` ✓）；
+1. ✓ 臂纪律放行 `store(L, pseudo-instruction)` 交付（`ZArmSite.delivers` + 新 `delivery_slot` ✓，两臂必须同一个 `L` ✓）；
 2. ✓ 尾门遇非常量转 `admitLoadTailDelivery` ✓：要求两臂、同一 alloc 槽 ✓、尾区间仅 dbg + 该 load ✓，
    并做**白名单不变量**（`loadTailRefOk` ✓：可达体内对 `L` 的引用只允许尾 load / dbg / 写（`bin_op.lhs`）✓；
    且**尾 load 的唯一读者必须是尾 ret** ✓）；
@@ -374,7 +374,7 @@ return v;
 
 AIR：`%6 = z_call(anyerror!u32)` … `%14 = try(%6)`（体 = 错误臂：unwrap_err + err trace + errdefer 调用 + ret_safe(err)）。
 要点：需要与 `catchOf` 同构的 `tryOf` 识别器（`try` 的体只含错误臂，成功路继续）；错误臂内含 errdefer 调用 +
-提前返回，还会撞 `zEarlyRetOf` 的“臂内 marker 硬禁”同类约束。
+提前返回，还会撞 `zEarlyRetOf` 的“臂内 pseudo-instruction 硬禁”同类约束。
 
 ### 5.7 A 清单刷新：剩余全部是 D 家族；C 与 taggedunion 共享“臂内早返回容器”
 
@@ -433,7 +433,7 @@ AIR：`%6 = z_call(anyerror!u32)` … `%14 = try(%6)`（体 = 错误臂：unwrap
 
 ⇒ **选定机制 = “嵌套早返回就地重写 + 容器照原样发射”**：
 
-1. **识别器**：容器（`try` / `switch_br`）体内**无 marker**、有一个或多个 `ret`/`ret_safe`，且其操作数类型 ==
+1. **识别器**：容器（`try` / `switch_br`）体内**无 pseudo-instruction**、有一个或多个 `ret`/`ret_safe`，且其操作数类型 ==
    `result_ty`；body 允许集合同 `earlyRetPure` + `store`/`store_safe` + call 族。命中即登记（比如 `late_exits`）
    并 `routeTopInst` 进流（悬挂点：`z_lower.zig` 容器识别链，`6472` 起；`inst_tag == .block` 分支之后需另开
    `try`/`switch_br` 的入口）。
@@ -459,7 +459,7 @@ AIR：`%6 = z_call(anyerror!u32)` … `%14 = try(%6)`（体 = 错误臂：unwrap
    而非体结束。误当结束传 `data + 1 + body_len` ⇒ 读到保留区的 `0xAA`（Debug 下 `undefined`）并崩在
    `tags[@intFromEnum(member)]` ✗（后续已加 extent 守卫 + 成员范围守卫，降为干净拒绝 ✓）。正确写法 = `data + 1`。
 2. **`segFlowHolds` 原本只认“段成员本身 + early-ret 谓词链”** ✗：容器体成员（如 `%7 = unwrap_errunion_err(%6)`，
-   即站位 marker 的使用者）会被 **marker 使用点门**拒 ✗ ⇒ 必须显式承认“**体成员随容器所在段**”。dominance 仍
+   即站位 pseudo-instruction 的使用者）会被 **pseudo-instruction 使用点门**拒 ✗ ⇒ 必须显式承认“**体成员随容器所在段**”。dominance 仍
    成立 ✓：体内操作数的跨段引用会拿到与容器相同的 frame-load remap ✓。
 3. **体内 `unwrap_errunion_err` 等不在 `compPureData`** ✗（既不属纯数据枚举也不属 `earlyRetPure`）⇒ 走**专用谓词
    扩展** `nestedExitDataOk`（连同 unwrap/wrap err-union、`is_err`/`is_non_err`、`save_err_return_trace_index`），
@@ -525,23 +525,23 @@ D-1b 入库后按交接顺序做 D-1c（switch 臂版）。侦察结论：**它�
 1. **两例不同族** ✓：`net-retry` **根本不是 switch** ✗ —— catch 值块 join（`%7 = block(u32){z_call catch}`
    + 臂内再一个同样的块），属账本 T4「内层容器含站」（item 1027）轨道 ✓；`zcall-switch-enum-payload`
    才是 switch 臂交付 join ✓。⇒ 按用户批准口径：D-1c = **仅 switch 例**，net-retry 归其 T4 轨道 ✓。
-2. **switch 例的形状比 D-1b 多两层** ✗（新鲜 `--verbose-air` dump ✓）：`.inc` 臂 = 站 + `store_safe(L, marker)`；
+2. **switch 例的形状比 D-1b 多两层** ✗（新鲜 `--verbose-air` dump ✓）：`.inc` 臂 = 站 + `store_safe(L, pseudo-instruction)`；
    `.nop` 臂 = 仅常量 `store_safe(L, 7)`（**无站** ✗）；`else .cold` 臂 = `call(corruptSwitch); unreach`（**noreturn** ✗）；
    容器之后**还有一个站**（`%30 = z_call leaf(load(L))`）✗。
 3. **值路与 D-1b 不同** ✗：D-1b 的臂把子结果**直投函数结果槽**（故尾 load 可判死 ✓）；本例臂投的是**局部槽 `L`**，
    而尾站要读它 ✗ ⇒ 交付槽白名单不适用 ✗。可行的走法是：臂尾把 `call` 结果 `store` 进槽（var-framing 已把
-   `L` 的用途全换成 prologue 的 `field_ptr` ✓，故只需把臂尾 `store` 的 marker 操作数改指发射出的 `call` ✓），
+   `L` 的用途全换成 prologue 的 `field_ptr` ✓，故只需把臂尾 `store` 的 pseudo-instruction 操作数改指发射出的 `call` ✓），
    resume 路的垃圾写无人读（与 D-1b 的 result_store 同构 ✓）。
 4. **发射侧是硬点** ✗：arm 形状的发射是**二臂 cond 专用** ✗ —— `segment_buffers: [2]`、
    `z_then_section_id`/`z_else_section_id`、`rs_jump = appendZCondBr(cond_use, then, else)`、
    `then_owned`/`else_owned`（`8999-9440` ✓）；且 **writer 没有 `appendZSwitchBr`** ✗（只有 `appendZCondBr`/`appendZLabel` ✓）。
    可借的现成件是 `lowerCompSwitch`（**保留原生 `switch_br`、把站段就地拼进各臂** ✓）—— 若沿用该模型，
-   多站/noreturn 臂则需另加”臂内旧 marker 使用点重映射“与”容器之后的尾站走段流“两块 ✗。两条路都是 **L** ✓。
+   多站/noreturn 臂则需另加”臂内旧 pseudo-instruction 使用点重映射“与”容器之后的尾站走段流“两块 ✗。两条路都是 **L** ✓。
 5. **收益只有 1 例** ✗（实测 ✓）：switch 家族其余在账例首错全是 **G1**（`zcall-switch-promote`、
    `control-if-else-chain`、`block-mixed-suspends`、`catch-errswitch-cross`、`cancel-nested`、三个 `net-epoll-*` ✓），
    即受 D1 拍板门控，与本机制**无关** ✗。
 
-**另一个可用的判断依据（本轮实测普查 ✓）**：`tests-bug` 75 例首错分布 = **G1 mix 62 ／ G3 marker 11 ／
+**另一个可用的判断依据（本轮实测普查 ✓）**：`tests-bug` 75 例首错分布 = **G1 mix 62 ／ G3 pseudo-instruction 11 ／
 G5 1 ／ runfail 1** ✓。即**在账体的 ~83% 由”一体一原语“门控** ❗，剩余 lowering 形状全部做完也只 ~11 例 ✓。
 ⇒ 就 ROI 而言，D-1c(switch) 应排在 **D1（62 例）决策**与低价项（item 23 `vector-shuffle-splat` ✓、
 T2.5 `z_call` 方法语法 ✓）之后；已向用户提出重排建议（待定）。

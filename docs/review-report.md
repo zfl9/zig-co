@@ -41,10 +41,10 @@
 |11 | `lib/std/zig/Zir.zig` |85|4|枚举扩容加分类|中|✅|⚠️ 有条件|Tag 从 u8 扩到 u16、is_z_fn 标志位、8 个新 Tag、payload 定义；本身正确，但上游如果自己加 Tag 需要同步（见下文） |
 |12 | `lib/std/zig/AstRlAnnotate.zig` |23|1|结果位置标注|低|✅|✅|z_call 看透包装标注，5 个原语标为无结果位置 |
 |13 | `lib/std/zig/AstGen.zig` |260|5|前端主块|中|✅|✅|5 处单行改动加隔离栈、defer 深度计数、隐藏三参、6 个内建分支；注释充分 |
-|14 | `src/Air.zig` |136|0|AIR 加 12 个 Tag|低|✅|✅|7 个 Sema 标记加 5 个 plant 合成标记，每个都注明了对应的上游指令 |
+|14 | `src/Air.zig` |136|0|AIR 加 12 个 Tag|低|✅|✅|7 个 Sema 伪指令加 5 个 plant 合成伪指令，每个都注明了对应的上游指令 |
 |15 | `src/Air/print.zig` |79|2|打印加标量兼容|低|✅|✅|9 个打印函数，select 打印接受标量 |
 |16 | `src/Air/types_resolved.zig` |40|0|校验|极低|✅|✅|校验项与 Air 的 payload 定义逐一对应 |
-|17 | `src/Air/Legalize.zig` |7|0|合法化直通|极低|✅|✅|12 个标记直接通过 |
+|17 | `src/Air/Legalize.zig` |7|0|合法化直通|极低|✅|✅|12 个伪指令直接通过 |
 |18 | `src/Air/Liveness.zig` |6|0|活性分析开关|极低|✅|✅|一个多标签块，LLVM 专属路径跳过活性分析 |
 |19 | `src/Air/Liveness/Verify.zig` |3|0|校验开关|极低|✅|✅|同上 |
 |20 | `src/InternPool.zig` |17|1|类型 key 加位|低|✅|✅|is_z_fn 进入函数类型 key，双键去重正确 |
@@ -60,15 +60,15 @@
 |30 | `src/arch/*CodeGen.zig`×4 |8|0|同上|极低|✅|✅|同上 |
 |31 | `src/codegen/c.zig` |2|0|同上|极低|✅|✅|同上 |
 |32 | `src/main.zig` |6|2|命令行容忍|极低|✅|✅|`-fno-llvm/-fno-lld` 改为忽略，注释指向 Config |
-|33 | `src/print_zir.zig` |22|0|打印|极低|✅|✅|z_call 复用普通调用的打印，加 5 个标记打印 |
+|33 | `src/print_zir.zig` |22|0|打印|极低|✅|✅|z_call 复用普通调用的打印，加 5 个伪指令打印 |
 |34 | `src/zig_llvm.cpp` |2|4|断言常开|极低|✅|✅|断言开关只管两处 verifier |
 
 > 注：瘦身之后只有 LLVM 后端是活的，其余后端加的防御分支属于“编译期不可达”代码，不会漏网。
 
 ### 1) 架构正确性判定：✅ 正确
 
-- **分层清晰**：流水线是 `tokenizer → Parse → Ast → Zir → AstGen → Sema（打标）→ Air（标记）→ z_lower（展开）→ llvm（发射）`。Sema 阶段“只打标、不改变形状”，展开全部留给 `z_lower`——这个边界在代码里有显式注释（进入 `z_lower` 的三个前置条件：Sema 还活着、AIR 已定稿、Liveness 还没开始）。
-- **标记语义自洽**：8 个 ZIR 标记（z_call 等）对应到 12 个 AIR 标记（7 个 Sema 标记加 5 个 plant 合成标记），payload 布局、字段选型（ty_pl/ty_op/pl_op）、类型查询与必降表、校验分类全部对齐，没有孤儿标记。
+- **分层清晰**：流水线是 `tokenizer → Parse → Ast → Zir → AstGen → Sema（发伪指令）→ Air（伪指令）→ z_lower（展开）→ llvm（发射）`。Sema 阶段“只打标、不改变形状”，展开全部留给 `z_lower`——这个边界在代码里有显式注释（进入 `z_lower` 的三个前置条件：Sema 还活着、AIR 已定稿、Liveness 还没开始）。
+- **伪指令语义自洽**：8 个 ZIR 节点（z_call 等）对应到 12 个 AIR 伪指令（7 个 Sema 伪指令加 5 个 plant 合成伪指令），payload 布局、字段选型（ty_pl/ty_op/pl_op）、类型查询与必降表、校验分类全部对齐，没有孤儿伪指令。
 - **类型系统闭环**：`Zir.FuncFancy.is_z_fn`（借用备用位）→ `InternPool.FuncType.is_z_fn`（双键）→ `Type.isZFn` → `Zcu` 边表 → `Sema` 把返回类型重写为 `ActorRet`，去重和兼容都正确（z_fn 和普通函数互斥，有顶层门禁拦着）。
 - **后端隔离**：`codegen.zig`、`Legalize`、`Liveness`、`Verify` 的防御分支，和 `llvm.zig` 里对空 Liveness 的容忍，形成闭环，属于已经定案的“LLVM 专属路径跳过活性分析”方案，没有分支死亡的风险。
 
@@ -106,7 +106,7 @@
 ### 5) 结论
 
 - **移植友好**：✅ 是。差异块是“纯新增 144、改动 56、纯删除 7”的结构，改动块里绝大多数是机械合并，只有一个需要动脑（llvm 的 genBody）。**没有悄悄混入的改动**，用 grep 就能抽补丁，支持“先搬新文件和纯新增块，再处理改动块”的单向搬运顺序。
-- **架构正确**：✅ 是。分层、标记、类型、校验、后端五层各自闭环，且与 spec（`docs/zpass-final.md`）同构；断言常开加 `--verbose-air` 可观测，错误路径都是响亮的。
+- **架构正确**：✅ 是。分层、伪指令、类型、校验、后端五层各自闭环，且与 spec（`docs/zpass-final.md`）同构；断言常开加 `--verbose-air` 可观测，错误路径都是响亮的。
 - **建议**：移植时按本报告总表自上而下搬运，先验证 `Zir u16` 和 `llvm genBody` 两处，其余文件可以脚本化合并；`z_hidden_param_count` 四处同步建议加一条编译期相等断言（一行成本，防止漂移）。
 
 <!-- z_lower.zig 专题待展开 -->
@@ -138,7 +138,7 @@
 
 #### C. 7 处新增（隔离 ✅）
 
-- `@@-14` 的 `z_hidden_param_count` 引自 AstGen（单一源头，comptime_int 类型两边用都不需要类型转换）；`@@-1522` 的 `is_z_fn` 初始化加 actor 预扫（数 `.arg` 个数）；`@@-4699` 四个字段加 `@@-4785` 的 `z_label_bbs.deinit`（释放闭环 ✅）；`@@-5113` 的标记泄漏 7 个分支全走 `todo()`（响亮报错而非 unreachable ✅，信息里带 z_lower 待实现）；`@@-5989` 的 `zGetLabelBlock`（按 id 懒创建基本块）加五个发射函数（边的 incoming 计数和 Builder 内部断言配对，注释逐一标了对应的上游函数）；`@@-9544` 的 `airArg` 未定义路（用户参数段给 undef，by-ref 类型补指针形状——注释解释了因果 ✅）。
+- `@@-14` 的 `z_hidden_param_count` 引自 AstGen（单一源头，comptime_int 类型两边用都不需要类型转换）；`@@-1522` 的 `is_z_fn` 初始化加 actor 预扫（数 `.arg` 个数）；`@@-4699` 四个字段加 `@@-4785` 的 `z_label_bbs.deinit`（释放闭环 ✅）；`@@-5113` 的伪指令泄漏 7 个分支全走 `todo()`（响亮报错而非 unreachable ✅，信息里带 z_lower 待实现）；`@@-5989` 的 `zGetLabelBlock`（按 id 懒创建基本块）加五个发射函数（边的 incoming 计数和 Builder 内部断言配对，注释逐一标了对应的上游函数）；`@@-9544` 的 `airArg` 未定义路（用户参数段给 undef，by-ref 类型补指针形状——注释解释了因果 ✅）。
 - 隐式不变式（建议级）：`z_total_args - z_hidden_param_count` 没有下溢断言。静态看是成立的：AstGen 恒贴 3 个隐藏参，extern z_fn 在前端就被拒，所以总数恒大于等于 3。但没有 `assert` 护栏，建议补一行（移植和重构时防漂移）。
 - 移植合并规则 C1：新增段和上游零交叠，直接保留。
 
@@ -148,7 +148,7 @@
 - 静态证据链（只读）：
   1. 用户手写的直线代码不可能成为后继指令——AstGen 前端拒收终结符后面的语句（`AstGen.zig:455/2582` 两处报“unreachable code”，双处静态确认）。
   2. 普通调用分支没动：noreturn 调用仍走老路；而且该分支里的上游 TODO 注释自证“noreturn 调用后面本来就有后续指令”，这条路径行为零差异。
-  3. `airDbgStmt` 和 `airDbgEmptyStmt`（llvm.zig:7328 起）只写调试位置、返回空值，**不发射任何 Builder 指令**——最常见的必降标记后继（调试类）即使被多发射也是无操作，安全。
+  3. `airDbgStmt` 和 `airDbgEmptyStmt`（llvm.zig:7328 起）只写调试位置、返回空值，**不发射任何 Builder 指令**——最常见的必降伪指令后继（调试类）即使被多发射也是无操作，安全。
   4. 所以只有一种情况会产生行为差异：上游形状的 AIR 里，Sema 内部产物把“必降且真发射指令”的指令放到了终结符后面（上游直接 return 跳过，我们会发射进已终结块）。
 - 判定：**理论上可达、实践中罕见**（触发要三个条件叠满；手写直线代码已被前端排除）。不拦路，但必须留下合并规则。
 - 收紧建议 S-P0（给 z_lower 轨确认）：把继续条件收紧为“下一条是 `.z_label` 才继续，否则返回”——按设计，plant 在终结符后面放的后继指令恒为同体的 `z_label`（代码注释多处自证），收紧之后非 z 路径和上游行为完全一致，plant 不受影响。注意：需要对照 plant 后继指令全清单，确认没有非 z_label 的后继（属于 z_lower 轨，本节不断言）。
@@ -170,7 +170,7 @@
 2. 基线 `BuiltinFn` 里没有 `Task`、`spawn`、`resume`、`cancel`、`yield` 内建——6 个新原语零冲突。
 3. 基线 `lib/std` 加 `src` 里没有人拿 `z_fn`、`z_call` 当标识符——上游自带代码不受关键字化影响（外面存量代码如果有人用了这两个名字，属于引入关键字已知且可接受的代价）。
 
-#### 标记覆盖盘点（✅ 覆盖，附例外）
+#### 伪指令覆盖盘点（✅ 覆盖，附例外）
 
 - ZIR 的 8 个 Tag、AIR 的 12 个 Tag 全是 `z_` 前缀；Sema 的 z 系列函数、AstGen 的 z 系列函数和字段、FuncGen 的 `is_z_fn` 等字段、llvm 局部变量 `z_skip`、`z_start`、Zcu 7 个字段里 6 个——全覆盖。
 - `is_z_fn` 在 `Zir.FuncFancy`、`InternPool.FuncType`、`FuncGen` 几个结构体里同名复用：一致不歧义 ✅。`trailing_undefs`（给上游 `CallArgsInfo` 结构体加字段）配了 `z-pass:` 注释：上游结构体的字段沿用语义名加注释标记是正确模式 ✅。`fgIsUnused` 以宿主 FuncGen 为命名空间加 fg 前缀 ✅。`resolveValue` 和 `analyzeFnBodyInner` 只放宽 pub 没有改名 ✅。枚举字面 `.@"z_call"` 的引号是必需的，因为 z_call 在 fork 里是关键字，不加引号写不出合法代码，非风格问题 ✅。
@@ -385,12 +385,12 @@
 **R2-07（好评 · 防御断言）**：`Zir.zig` 新增的 comptime 断言逐个校验 `Data` union 字段与 `Data.FieldEnum` 同名、同序、连续，
 直接钉死“一处加字段而另一处漏加会剪切 union 安全 tag”的隐患——把历史教训变成自动检查，应保留。
 
-**R2-08（疑点 · drain 缓冲别名）**：`AstGen.zEmitSiteDrain` 用 `makeSubBlock`（共享 caller 缓冲）+ `unstack` 回卷 + 先 splice 后经 caller 的 `gz` 发标记的顺序
+**R2-08（疑点 · drain 缓冲别名）**：`AstGen.zEmitSiteDrain` 用 `makeSubBlock`（共享 caller 缓冲）+ `unstack` 回卷 + 先 splice 后经 caller 的 `gz` 发伪指令的顺序
 手工管理别名，注释详尽。需在 Group 3/4 交叉核对：Sema 侧如何 side-store 该 clone range、flat emitter 如何把它拼到站点 done 路的 cancel 臂；
-重点确认“无 live plain defer 时不发标记、不建 Sema 表项”与 Sema 的对应约定一致。 → **✅ 已加固（2026-09-30）**：三层契约核实一致——AstGen 无 live plain defer 时不发标记（`zEmitSiteDrain` 在加 trailing break 前判空）；Sema `zirZDeferDrain` 对空 range 或无关联 site 退化为 skip、不建表项；flat emitter 对“已记录却未 splice”的 drain 直接 `ice`（`z_lower.zig` 发射尾部契约检查）。加固：新增 `assert(extra.len - index == body_len)` 钉住 `countBodyLenAfterFixupsExtraRefs` 与 `appendBodyWithFixupsExtraRefsArrayList` 一致（否则 marker 的 `len` 会错，Sema `bodySlice` 欠读/越读）；doc 注明 splice 必须在 `unstack` 前并写明三层契约。水线 518/62/63。
+重点确认“无 live plain defer 时不发伪指令、不建 Sema 表项”与 Sema 的对应约定一致。 → **✅ 已加固（2026-09-30）**：三层契约核实一致——AstGen 无 live plain defer 时不发伪指令（`zEmitSiteDrain` 在加 trailing break 前判空）；Sema `zirZDeferDrain` 对空 range 或无关联 site 退化为 skip、不建表项；flat emitter 对“已记录却未 splice”的 drain 直接 `ice`（`z_lower.zig` 发射尾部契约检查）。加固：新增 `assert(extra.len - index == body_len)` 钉住 `countBodyLenAfterFixupsExtraRefs` 与 `appendBodyWithFixupsExtraRefsArrayList` 一致（否则 pseudo-instruction 的 `len` 会错，Sema `bodySlice` 欠读/越读）；doc 注明 splice 必须在 `unstack` 前并写明三层契约。水线 518/62/63。
 
 **R2-09（观察 · 命名）**：`Zir.Inst.Tag.z_task_ty` 文档措辞 “returns the type value `@Task()`” 去掉 markdown 强调符后易读成“返回 `@Task()` 类型值”，
-其实现就是任务结构体类型本身；与 `@Task`(类型标记) / `@task`(任务指针) 的区分一致，非缺陷，仅记录以免误读。 → **✅ 已处理（`c598665a`）**：原文的 `*@Task()*` 是 markdown 强调符，改述为 “the task type marker (evaluates to the task struct type itself; a task handle is `*@Task()`)” 以消除歧义。
+其实现就是任务结构体类型本身；与 `@Task`(类型标记) / `@task`(任务指针) 的区分一致，非缺陷，仅记录以免误读。 → **✅ 已处理（`c598665a`）**：原文的 `*@Task()*` 是 markdown 强调符，改述为 “the task type instruction (evaluates to the task struct type itself; a task handle is `*@Task()`)” 以消除歧义。
 
 **R2-10（InternPool 记账遗漏 · 低危）**：`InternPool.zig:11278` 的 `dumpStatsFallible` 里 `.type_tuple` 字节数写成
 `@sizeOf(TypeTuple) + 4 * 2 * fields_len`，**没算**新增的字段对齐字（`align_words`）；紧邻的 `.type_union` 分支则已经正确地加上了对齐尾。
@@ -458,10 +458,10 @@
 这违反 `AGENTS.md` 第 3 节 2026-09-29 新固化的“No Opaque Process Codenames”纪律（`46d88cc6` 清理批漏了 `work/zig-src/src/` 内带 `z-pass` 前缀的这些）。
 建议改写成“症状＋机理”实述（如 `z_br/z_condbr 静态终结符`）。 → **✅ 已处理（`c598665a`）**：4 处 `z-pass P3` 改实述。
 
-**R2-25（潜在正确性 · 建议）**：`Air.mustLower` 把 `.z_yield` 归入 `false`（“pure-value markers”），但 `@yield` 是**挂起副作用**而非纯值。
+**R2-25（潜在正确性 · 建议）**：`Air.mustLower` 把 `.z_yield` 归入 `false`（“pure-value pseudo-instructions”），但 `@yield` 是**挂起副作用**而非纯值。
 `mustLower` 被后端在 `fgIsUnused(inst) and !mustLower(inst) ⇒ continue` 处咨询；若将来某个形状让 z_lower 婉拒/漏展开而把 `z_yield` 泄到 LLVM 后端
 （常见的 `_ = @yield()` 结果未用 ⇒ `fgIsUnused=true`），后端会**静默丢弃挂起**而不是踩响亮的 `todo()` 回退。
-当前靠“z_lower 必定展开所有 marker + Liveness 对 z_* `unreachable`”保证不死，但 `mustLower=false` 削弱了泄漏回退。建议 `z_yield` 改 `true`（与 `z_call/z_spawn/z_resume/z_cancel` 一致），或加注释说明为何不需要。
+当前靠“z_lower 必定展开所有 pseudo-instruction + Liveness 对 z_* `unreachable`”保证不死，但 `mustLower=false` 削弱了泄漏回退。建议 `z_yield` 改 `true`（与 `z_call/z_spawn/z_resume/z_cancel` 一致），或加注释说明为何不需要。
 
 **R2-26（dump 不完整 · 低）**：`Air/print.zig` 的 `writeZSpawn` 只打印 `allocator/call/alloc`，**漏了 `ctx`、`init_fn`、`init_args_len`**；对照 `Air.ZSpawn` 的完整字段与 `Sema` 侧用户数据的两条形成路径，
 `--verbose-air` 看不到 ctx/init 信息。建议补齐（调试友好性）。
@@ -507,9 +507,9 @@
 
 调研过程（两步实证，比 review 估计更复杂）：
 1. 先按 review 建议用 `!isZFn(nav)`：正向 518 里 **32 例 CRASH**（均含 `@cancel`），崩在 liveness **verifier**（`Air/Liveness/Verify.zig` 的 `.block` 取不到 `br` 目标）。dump AIR 定位：`expandCancelOne` 合成的 endpoint gate block 两个臂都直接 `br` 到 outer block，gate 自身从未被任何 `br` 指向 ⇒ 违反“非 noreturn block 必须是分支目标”。**这是 pass 的真实 bug**，只因 liveness 一直关着而未暴露。已单笔修复（`fix(zpass): make the cancel gate block its own branch target`），仅多一个空跳，Δ0。
-2. gate 修好后再用 `isZFn`：正向 518/518 绿，但 **reject 19/62 CRASH**，这次崩在 `Liveness.analyze` 的 z-tag `unreachable`：分析已失败（“already failing”）的函数仍进 codegen，AIR 里残留未展开的 `z_*` 标记。故 `is_z_fn` 不够——必须看 body 本身。
+2. gate 修好后再用 `isZFn`：正向 518/518 绿，但 **reject 19/62 CRASH**，这次崩在 `Liveness.analyze` 的 z-tag `unreachable`：分析已失败（“already failing”）的函数仍进 codegen，AIR 里残留未展开的 `z_*` 伪指令。故 `is_z_fn` 不够——必须看 body 本身。
 
-最终：新增 `Air.hasZTag()`；`wantsLiveness(pt, nav, air)` 的 `.stage2_llvm` 返 `!air.hasZTag()`（lowered z_fn 必带 `z_label`/`z_br` ⇒ 覆盖 `is_z_fn`；plain-fn 展开体经 gate 修复后无 z tag ⇒ 正确拿到上游 liveness；残留标记体 ⇒ 跳过）。正向 518/518、reject 62/62（mismatch 0）、unit 63/63、anchors 74/5/0。
+最终：新增 `Air.hasZTag()`；`wantsLiveness(pt, nav, air)` 的 `.stage2_llvm` 返 `!air.hasZTag()`（lowered z_fn 必带 `z_label`/`z_br` ⇒ 覆盖 `is_z_fn`；plain-fn 展开体经 gate 修复后无 z tag ⇒ 正确拿到上游 liveness；残留伪指令体 ⇒ 跳过）。正向 518/518、reject 62/62（mismatch 0）、unit 63/63、anchors 74/5/0。
 
 **deliveness 审计负债（2026-09-30）**：deliveness 换来的是“每个发射点未被使用时也要安全”的审计义务，不能静默。三个已知发射点已全部收口：`airSaveErrReturnTraceIndex`（补 0 路）、`airArg`（给 undef）、`airErrReturnTrace`（核安全，不需 0 路，见 R2-32）。新增 AIR tag / 改发射点时必须逐个复核；清单与口径已写入 spec §5.6、guide §7、术语表 `deliveness` 行。
 
@@ -529,8 +529,8 @@
 **R2-33（悬空引用 · 注释）**：`airZLabel` 注释自述“isomorphic with master `airLabel` / `master label`”，但全树 **不存在 `airLabel`，也不存在 `label` 这个 Air tag**。
 （`grep` 全树仅命中这两行注释本身。）属“引用不存在的上游对应物”的死指针，与 R2-01 同类。建议改为实名或不写。 → **✅ 已处理（`c598665a`）**：重写 airZLabel 文档为自述语义，删除 `airLabel`/`master label` 幻影引用。
 
-**好消息（保留）**：`zMarkerResidue` 是干净的 fail-loud 回退（不是 `todo`、不是 `unreachable`，且带源码位置）；
-`arch/{x86_64,riscv64,sparc64,wasm}/CodeGen.zig`、`codegen/c.zig`、`aarch64/Select.zig` 对新 marker 全统一 `unreachable`；
+**好消息（保留）**：`zPseudoResidue` 是干净的 fail-loud 回退（不是 `todo`、不是 `unreachable`，且带源码位置）；
+`arch/{x86_64,riscv64,sparc64,wasm}/CodeGen.zig`、`codegen/c.zig`、`aarch64/Select.zig` 对新 pseudo-instruction 全统一 `unreachable`；
 `airWrapErrUnionPayload`/`airWrapErrUnionErr` 的 `ret_ptr != .none` 守卫只影响“by-ref AIR 返回类型但 LLVM ABI 无 sret”这一 z 特有情形，上游不变。
 
 ### Group 6：构建与 runtime（`CMakeLists.txt` / `build.zig` / `dev.zig` / `main.zig` / `Compilation/Config.zig` / `zig_llvm.cpp` / `lib/std/ztask.zig`）
@@ -565,7 +565,7 @@
   另有 **`collectUnenumerated` + comptime `@compileError`**：任何“持有 ref 但反射走不到”的 Data 字段直接编译失败，从根上堵死“漏算操作数”。
   `container_fields` 登记表要求每个 `Index` 容器字段列出读者；`payloadWindow`/`narrow_window_tags` 有 `check-air-data-lockstep.py` 锁步门。
 - **`ZSnapshot`（Part 16）**：全量拷贝 tags/datas/extra + 回滚；`BodyRef` 用 offset 句柄，`restore` 是唯一缩短长度处，跨界的句柄会在 `BodyRef.get` 响亮报错（不会悬垂）。
-- **`assertLowered`/`assertEmitOrder`（Part 16）**：成功路自校验——操作数引用完整性（悬垂/乱序即 false→回滚）、残 marker 检测、真发射序 DFS。
+- **`assertLowered`/`assertEmitOrder`（Part 16）**：成功路自校验——操作数引用完整性（悬垂/乱序即 false→回滚）、残留伪指令检测、真发射序 DFS。
 - **`TaskHead.resolve`**：逐个头部字段按名解析并与布局常量比对，重命名/重排会响亮失败。
 - **`gateFail`/`assertAlways`**：**恒开**（不被 `runtime_safety` 编译掉），并写明“`unreachable` 在 Release 构建里是 UB”的因。
 - **Part 19 标签集审计**：`auditTagSet`/`auditTagSetsDisjoint` + `tag_count`，标签集漏成员/重叠/上游新增 tag 未归类均**编译失败**。
@@ -592,16 +592,16 @@
 
 结论：**无漏防**。原 `rej-task-state-payload-store.zig` 只钉了 `done`，本轮补 `tests-reject/rej-task-state-resuming-store.zig` 钉 `resuming`，证明守卫对 union payload 通用而非特判。探针已删。
 
-### 2026-09-30 追加：already-failing 的函数为何仍进 codegen（z_lower 残留标记）
+### 2026-09-30 追加：already-failing 的函数为何仍进 codegen（z_lower 残留伪指令）
 
 背景：R2-29 把 liveness 收窄时，reject 19/62 崩在 `Liveness.analyze` 的 z-tag `unreachable`（本函数 AIR 仍带 z tag 却跑了 liveness）。
 
 - **"分析失败"指 Zcu 全局**：`zLowerFnBody` 的 already-failing 判定是 `zcu.failed_analysis.count() != 0 or zcu.transitive_failed_analysis.count() != 0`，即"整个编译已有至少一处失败"，**不是**"本函数的 z_lower 拒绝"。本函数自身的 pass 拒绝走 `else` 分支，正常 `sema.failWithOwnedErrorMsg` 报 `z pass could not lower X`。
-- **为何进 codegen**：already-failing 分支只 `log.err("...(already failing)")`，**不挂 Sema 错误、返回成功**；`analyzeFnBody` 随后无条件 `queueJob(.codegen_func)`（`PerThread.zig:1748`）。于是"AIR 有残留标记、但本函数分析算成功"的函数流入 codegen。
-- **与自身声明矛盾**：PerThread hook 处注释本意是"残留标记在函数源处报（AnalysisFail channel），不泄漏到后端"；log-only 为避免二次报错，却让标记泄漏到后端。安全网 = 后端 `zMarkerResidue`（`llvm.zig:4833`，报 "was not lowered by the z pass (usually a consequence of an earlier error)"）+ 本次 `Air.hasZTag` 的 liveness 跳过。
+- **为何进 codegen**：already-failing 分支只 `log.err("...(already failing)")`，**不挂 Sema 错误、返回成功**；`analyzeFnBody` 随后无条件 `queueJob(.codegen_func)`（`PerThread.zig:1748`）。于是"AIR 有残留伪指令、但本函数分析算成功"的函数流入 codegen。
+- **与自身声明矛盾**：PerThread hook 处注释本意是"残留伪指令在函数源处报（AnalysisFail channel），不泄漏到后端"；log-only 为避免二次报错，却让伪指令泄漏到后端。安全网 = 后端 `zPseudoResidue`（`llvm.zig:4833`，报 "was not lowered by the z pass (usually a consequence of an earlier error)"）+ 本次 `Air.hasZTag` 的 liveness 跳过。
 - **上游无对应**：上游没有 z_lower，原则是"要么完整分析、要么记为 failed 因而不 codegen"，从不 codegen 畸形 AIR。继续分析/编发"独立"函数（收诊断、支持增量）是上游模式，但"分析成功而 AIR 不完整"是 fork 特有。
-- **处置（2026-09-30 已实施）**：`zLowerFnBody` 在 already-failing 分支改为 `return error.AnalysisFail`（**不挂第二条诊断**）。调用链 `ensureFuncBodyUpToDate` 发现该 unit 不在 `failed_analysis` ⇒ 记为 `transitive_failed_analysis`；`analyzeFuncBody` 在 `analyzeFnBodyInner` 返回错误后不再排 codegen。清编译仍照旧在函数源处报 `z pass could not lower`。实证：回退该行重编后，reject 有 21 例后端 backstop 报错（annotation `uncovered=21`）；修复后 `uncovered=0`。新增门 `work/tools/check-marker-residue.sh` 钉住“后端 backstop 不得出现”。
-- **未决细节**：reject 侧 annotation `uncovered=0` ⇒ 后端 `zMarkerResidue` 未额外报错——该 body 要么只含 pass 的 `z_label`/`z_br`/`z_condbr`（后端能处理）、要么 codegen 被跳过；`isZFn` 未拦住的可能解释是 failed nav 上 `navValue().typeOf()` 不可靠。`Air.hasZTag` 直接读 AIR，规避了此问题。
+- **处置（2026-09-30 已实施）**：`zLowerFnBody` 在 already-failing 分支改为 `return error.AnalysisFail`（**不挂第二条诊断**）。调用链 `ensureFuncBodyUpToDate` 发现该 unit 不在 `failed_analysis` ⇒ 记为 `transitive_failed_analysis`；`analyzeFuncBody` 在 `analyzeFnBodyInner` 返回错误后不再排 codegen。清编译仍照旧在函数源处报 `z pass could not lower`。实证：回退该行重编后，reject 有 21 例后端 backstop 报错（annotation `uncovered=21`）；修复后 `uncovered=0`。新增门 `work/tools/check-pseudo-residue.sh` 钉住“后端 backstop 不得出现”。
+- **未决细节**：reject 侧 annotation `uncovered=0` ⇒ 后端 `zPseudoResidue` 未额外报错——该 body 要么只含 pass 的 `z_label`/`z_br`/`z_condbr`（后端能处理）、要么 codegen 被跳过；`isZFn` 未拦住的可能解释是 failed nav 上 `navValue().typeOf()` 不可靠。`Air.hasZTag` 直接读 AIR，规避了此问题。
 
 ### 2026-09-30 续：R2-25 / R2-30 落地与 tuple 字段对齐全路径审计（用户令）
 
@@ -622,7 +622,7 @@
 - **R2-23 ✅**：`TODO: Sema-level memo` 系 stale 注释——memo 已存在（顶部 fast path + 实例化后写 `zcu.z_task_ty`），删 TODO 留实述。零行为。
 - **R2-22 ✅**：`zCallExpand` 在 `analyzeCall` 后加 `assert(block.instructions.items.len >= call_start)`，把“只追加” port 不变式变响（上游若重用/回填，此处先响而非静默错切）。
 - **R2-19 ✅（reasoning 关闭）**：`zfn-inferred-errset-*-cross` 四例恰为 shadow 触发条件（泛型 `anytype`/`comptime T` + 推断 `!@TypeOf`/`!T`），且创建无条件；若注册缺失则 UserRet 回退 ActorRet，`try r1.state.done` 编不过——通过即钉住，无需新测试。
-- **R2-21 ✅（reasoning 关闭）**：skip 分支不可达——AstGen 只在 `z_call` 站点后发射 drain（`AstGen:10500`），Sema 按序分析且 marker 创建无条件覆盖 `z_last_zcall`，配对是构造保证；正向由 cancel/defer 测试覆盖。用户代码无法构造反向触发，故不写不可达测试。
+- **R2-21 ✅（reasoning 关闭）**：skip 分支不可达——AstGen 只在 `z_call` 站点后发射 drain（`AstGen:10500`），Sema 按序分析且 pseudo-instruction 创建无条件覆盖 `z_last_zcall`，配对是构造保证；正向由 cancel/defer 测试覆盖。用户代码无法构造反向触发，故不写不可达测试。
 - **R2-16 ✅（reasoning 关闭）**：注释已明示 upstream-pristine（不动上游 `analyzeCall`），抽共享函数违背既定 port 策略；泛型 z_fn 测试（返回值依赖泛型参，必走 poison 臂）即锚点，分歧会以类型/值错显形。
 - **R2-17 余项 ✅（确认暂缓）**：register 链键各异（`func_instance`+`shadow_owner` vs nav-only）、`comp.mutex` 作用域与 `zGetTaskInfo` 时机牵连，报告“收益/风险比不高”结论仍成立，不动。
 - **z_lower_fns ✅（死表移除）**：`Zcu.z_lower_fns` 只写（`put`）不读（无 `get`，全树三处：声明/`put`/`deinit`），删字段 + `deinit` + `put` 块 + 随之无用的 `gpa` 局部。本地 `record` 仍被读（计数/形状判定），保留。
@@ -639,10 +639,10 @@
 **R3-01（死代码 · 低）**：`Survey.run` 末尾 2679–2695 的“In-arm tag forensics / Container forensics”循环——读 `tags`/`body_of`/`bodies` 算出 `owner`/`owner_body_idx`/`cond_body_info`/`body_owner_inst` 后**什么都不做**（无 log、无写入，结尾 `if (...) continue` 两条路等价）。注释自认 “resident, zero behavior”，显然是剥空/未完成的 instrument。建议删除，或补回它本应产出的结构 gate 输入。
 - **✅ 已处理 2026-10-15（`a08fd1c3`）**：删除死循环（连带两条注释）。`body_of` 仍被 `bodyOwnerOf`/`assertEmitOrder`/loop-carried 三处使用，未受影响。
 
-**R3-02（一致性 · 低）**：`locateMarkerRec` 的深度上限是 **8**（`z_lower.zig:3228`），而其余所有 walker 一律 **64**（`verifyBody:895`、成员检查:2463、`findUnskippedRec:3188`、`walkBody:2724`），且 2463 处注释明确写着“上限必须与发射器的 64 一致，否则把发射器愿意铺的形状读成成员缺口”。后果：嵌套 9–64 层的 z_spawn/z_resume 会被 `findUnskipped` 选中、却 `locateMarkerBody` 定位失败 ⇒ skip（残标记 → decline）。安全，但属**假性 decline**；应提到 64，或注明 8 的理由。
-- **✅ 已处理 2026-10-15（`09bee04b`）**：取值 **64**，并把五个上限收敛为一个具名常量 `max_body_nesting`（`:88`，注释写明 survey 的 `.nest_depth` 是执行点、偏小即把发射器愿意铺的形状读成缺口、超限仍是响亮 decline）。`locateMarkerRec` 补上理由注释（reach 必须与移交 target 的搜索一致）。
+**R3-02（一致性 · 低）**：`locatePseudoRec` 的深度上限是 **8**（`z_lower.zig:3228`），而其余所有 walker 一律 **64**（`verifyBody:895`、成员检查:2463、`findUnskippedRec:3188`、`walkBody:2724`），且 2463 处注释明确写着“上限必须与发射器的 64 一致，否则把发射器愿意铺的形状读成成员缺口”。后果：嵌套 9–64 层的 z_spawn/z_resume 会被 `findUnskipped` 选中、却 `locatePseudoBody` 定位失败 ⇒ skip（残留伪指令 → decline）。安全，但属**假性 decline**；应提到 64，或注明 8 的理由。
+- **✅ 已处理 2026-10-15（`09bee04b`）**：取值 **64**，并把五个上限收敛为一个具名常量 `max_body_nesting`（`:88`，注释写明 survey 的 `.nest_depth` 是执行点、偏小即把发射器愿意铺的形状读成缺口、超限仍是响亮 decline）。`locatePseudoRec` 补上理由注释（reach 必须与移交 target 的搜索一致）。
 - **后续（2026-10-15，`b51c7bee`）**：包线改为 **256** 层，并给 `.nest_depth` 加了专属报文（不再打印内部标签）。依据见下节「嵌套深度包线评估」的决定段。
-- **证据（老二进制先证门、新二进制再证修）**：12 层嵌套的 spawn 站点探针（`tests-probe/deep-nest-spawn-12.zig` → 毕业后改名 `tests/spawn-deep-nesting-12.zig`）：旧二进制 **REJECT**，日志直指机制：`spawn skip: const alloc_loc = locateMarkerBody(sema, alloc_idx)` → `decline step=body-walk-tag tag=z_spawn`；新二进制 **PASS**（`pass=1`）。
+- **证据（老二进制先证门、新二进制再证修）**：12 层嵌套的 spawn 站点探针（`tests-probe/deep-nest-spawn-12.zig` → 毕业后改名 `tests/spawn-deep-nesting-12.zig`）：旧二进制 **REJECT**，日志直指机制：`spawn skip: const alloc_loc = locatePseudoBody(sema, alloc_idx)` → `decline step=body-walk-tag tag=z_spawn`；新二进制 **PASS**（`pass=1`）。
 - **包线实测（同形状二分）**：28 层 `if` 过、30 层起拒，报 `z pass could not lower z_call (nest_depth)`——即“每个容器 ≈ 2 层”的计数汇率下 64 ≈ 30 层构造，且超限是**可归属的响亮 decline**（不崩、不错码）。仓库测试最深约 4 层。故 64 保持；**128 无必要**（除非将来真出现 >≈30 层构造的真实程序：那只该连同边界测试一起有意拍板，而不是盲提；`OrderWalk`/`Survey.walkBody` 是包线本体，单提 locate 只会重现旧不一致）。
 
 **R3-03（清理 · 低）**：`expandSpawn(pt, func_index, sema, decline)` 的 `func_index` 从未使用（`_ = func_index;`，:3481），两个调用点（:1398、:1421）仍传它。删参数即可。
@@ -663,13 +663,13 @@
 
 **R3-06（P0 · 编译器崩溃 / 假性 decline）**：`relinkSiteArgs`（`z_lower.zig:5644`）重写的是**全部** site 的 plan 实参拷贝，而不是当前 user 这一个。两个调用点都带 `site_of.contains(user)` 守卫但都没把 site 传进去：`placeReads`（:5702，机制 A）与 spill 重写（`emitPlan` :7603，机制 B）。同一个跨挂起值被两个站当实参时，按 AIR 索引先处理的那个站把自己的 load 盖进**两个**拷贝，于是另一个站的 setup store 读的 load 并不支配它。
 - 实证（探针，`run-probe.sh`，日志 `work/log/run-probe-1015-1138*/`）：
-  - `tests-probe/zcall-shared-arg-two-sites-seq.zig`（同一值 → 两个顺序站）= **CRASH**：`Instruction does not dominate all uses! %30 = load i32, ptr %11 / store i32 %30, ptr %40` + `LLVM ERROR: Broken module found, compilation aborted!`。注意日志里 `emit func=23032 bodies=5 sites=2` 已打出：flat 面**提交成功**，marker 残留兜底根本没触发。
+  - `tests-probe/zcall-shared-arg-two-sites-seq.zig`（同一值 → 两个顺序站）= **CRASH**：`Instruction does not dominate all uses! %30 = load i32, ptr %11 / store i32 %30, ptr %40` + `LLVM ERROR: Broken module found, compilation aborted!`。注意日志里 `emit func=23032 bodies=5 sites=2` 已打出：flat 面**提交成功**，pseudo-instruction 残留兜底根本没触发。
   - `tests-probe/zcall-shared-arg-two-sites.zig`（同一值 → 两个 cond_br 臂各一站）= **REJECT** `emit_shape`，末条 decline 是 `emit-verify-dominance tag=store block=13`（`def_pos=41 def_block=9 use_pos=76 use_block=13`：else 臂 setup 读 then 臂的 load）。
   - `tests-probe/zcall-shared-spill-arg-two-sites.zig`（机制 B：普通寄存器 def）= 同款 REJECT（`def_block=8 use_block=5`），证明两个机制同病。
 - 修法很小：`relinkSiteArgs` 收下 site（两个调用点手里都有 `user`），只重写该 site 的 `args`。函数上方注释 "only a read placed for that station may stand in for it" 已经写对了规则，是签名表达不了。
 - 影响面：任何把同一跨挂起值传给两个 z_call 站的正规程序，顺序形态让编译器 abort，分支形态被误拒。当前证据是崩溃/误拒，**未观察到静默错值**——但这依赖 LLVM 自己报 dominance（见 R3-07）。
 - 已登记：`tests-bug/zcall-shared-arg-two-sites-seq.zig`（CRASH）与 `tests-bug/zcall-shared-arg-two-sites-arms.zig`（REJECT）；修好后两例应升 `tests/`。
-- **✅ 已处理 2026-10-15（`d9fe3009` + 测试升级 `11711695`）**：`relinkSiteArgs` 收下 marker，只重写该 site 的 `args`（两处调用点同步改；序言物化那几轮跨站点重写的是支配一切的序言材料，未动）。验证：三个探针 CRASH/REJECT → 全 PASS（`pass=3`）；两个 `tests-bug` 例 → PASS 后毕业为 `tests/zcall-shared-arg-two-sites.zig`、`tests/zcall-shared-arg-branch-arms.zig`、`tests/zcall-shared-spill-arg-two-sites.zig`（机制 B 那例从 `tests-probe/` 一并升级）；`tests-bug/` 回到空池。水线：519/519、62/62、64/64。
+- **✅ 已处理 2026-10-15（`d9fe3009` + 测试升级 `11711695`）**：`relinkSiteArgs` 收下 pseudo-instruction，只重写该 site 的 `args`（两处调用点同步改；序言物化那几轮跨站点重写的是支配一切的序言材料，未动）。验证：三个探针 CRASH/REJECT → 全 PASS（`pass=3`）；两个 `tests-bug` 例 → PASS 后毕业为 `tests/zcall-shared-arg-two-sites.zig`、`tests/zcall-shared-arg-branch-arms.zig`、`tests/zcall-shared-spill-arg-two-sites.zig`（机制 B 那例从 `tests-probe/` 一并升级）；`tests-bug/` 回到空池。水线：519/519、62/62、64/64。
 
 **R3-07（P0/P1 · 门漏洞：verify 的 CFG 不建 dispatch 边）**：`verifyEmittedBody` 用 `blockTargets`（:6691 附近）建块图，只认 `z_br`/`z_condbr`/`ret`/`ret_safe`/`ret_load`/`unreach`/`trap`。入口 dispatch 是 `appendZSwitchBr`（:4144）造的**上游 `switch_br`**（case body 在 `air_extra` 里、目标是 continuation 标签），`blockTargets` 不认它：它的后继只剩“顺序落到下一块”。少边 ⇒ `reachable` 是真实可达集的子集 ⇒ `dominates` 被高估 ⇒ `visible` 把 resume 边能绕过的定义当成可见。
 - 后果：R3-06 的顺序形态**通过了** `verifyEmittedBody`（日志 `emit func=23032`），最后死在 LLVM 而不是在 pass 内 decline——恰好是这道门存在的意义（`emitPlan` 自己的注释："a structural mistake declines and falls back instead of reaching the backend as a broken module"）。
@@ -741,21 +741,21 @@
 - 边界复验（新构建 `670edbb2…`）：同一形状 **60 层嵌套构造（≈130 层）由 REJECT 变 PASS**；**200 层构造（≈440 层）秒级 REJECT**，报文即上面那句。
 - 水线：523/523、62/62（含全部门）、64/64、`tests-bug/` 空池。
 
-**R3-12（P2 · 内联 marker 不可见 ⇒ 不透明拒绝）**：`inline fn` 里允许 `@spawn`/`@resume`/`@cancel`（AstGen 只把 `@yield`/`@task`/`z_call` 绑到 z_fn，未对 inline 设界），这些 marker 会被内联进**调用者**的 AIR，包在 `dbg_inline_block` 的 `air_extra` 窗口里。census 是平铺扫表（看得见：`is_z_fn=false markers call=1 spawn=1 resume=1`），但**展开器的两处结构遍历 `findUnskippedRec`（:3173）/`locateMarkerRec`（:3219）只下探 `block`/`loop`/`cond_br`，不认 `dbg_inline_block`** ⇒ 找不到 marker ⇒ 一个都不展开 ⇒ 残留后报 `z pass could not lower z_call: unknown`（`decline` 未记录，日志里没有任何 skip/decline 行）。
+**R3-12（P2 · 内联 pseudo-instruction 不可见 ⇒ 不透明拒绝）**：`inline fn` 里允许 `@spawn`/`@resume`/`@cancel`（AstGen 只把 `@yield`/`@task`/`z_call` 绑到 z_fn，未对 inline 设界），这些 pseudo-instruction 会被内联进**调用者**的 AIR，包在 `dbg_inline_block` 的 `air_extra` 窗口里。census 是平铺扫表（看得见：`is_z_fn=false pseudos call=1 spawn=1 resume=1`），但**展开器的两处结构遍历 `findUnskippedRec`（:3173）/`locatePseudoRec`（:3219）只下探 `block`/`loop`/`cond_br`，不认 `dbg_inline_block`** ⇒ 找不到 pseudo-instruction ⇒ 一个都不展开 ⇒ 残留后报 `z pass could not lower z_call: unknown`（`decline` 未记录，日志里没有任何 skip/decline 行）。
 - 证据：同 body 去掉 `inline`（`direct-spawn-in-plain.zig`）= PASS；加 `inline`（`inline-spawn-into-plain.zig`）= REJECT；`--debug-log z_lower` 显示调用者的 census 那行。
-- 意义：这是“为什么不能靠 AstGen/Sema 预打标”的直接证据（AstGen 看到的调用者没有 marker），同时是一处功能缺口：把“spawn+drive”助手标 `inline` 是自然写法，却得到不透明拒绝。
-- 修法选项：(a) **支持**——两处遍历补 `dbg_inline_block` 分支（payload `{func, body_len}`，body 从 payload+2 起），并让写入侧 `ownerBodyOf`/`writeBodyAt`/`spliceAtLoc` 的 `.body` 分支认识 inline 体（它们现在按 `Air.Block` 解码，会把 `func` 当 `body_len`、body 起点错一格——locate 现在看不到 inline 体，所以这三处目前不会误读，属“一旦放开就会错”）；(b) AstGen 直接禁掉 inline fn 里的 marker（`ZFnScope` 加一个 inline 位 + 清晰报文，约 3 行）；(c) 暂缓。**推荐 (a)**：inline 与否不该改变 marker 语义，且 survey/emitter/plan 已能处理 inline 体，缺的只是展开器的两条腿。
+- 意义：这是“为什么不能靠 AstGen/Sema 预打标”的直接证据（AstGen 看到的调用者没有 pseudo-instruction），同时是一处功能缺口：把“spawn+drive”助手标 `inline` 是自然写法，却得到不透明拒绝。
+- 修法选项：(a) **支持**——两处遍历补 `dbg_inline_block` 分支（payload `{func, body_len}`，body 从 payload+2 起），并让写入侧 `ownerBodyOf`/`writeBodyAt`/`spliceAtLoc` 的 `.body` 分支认识 inline 体（它们现在按 `Air.Block` 解码，会把 `func` 当 `body_len`、body 起点错一格——locate 现在看不到 inline 体，所以这三处目前不会误读，属“一旦放开就会错”）；(b) AstGen 直接禁掉 inline fn 里的 pseudo-instruction（`ZFnScope` 加一个 inline 位 + 清晰报文，约 3 行）；(c) 暂缓。**推荐 (a)**：inline 与否不该改变 pseudo-instruction 语义，且 survey/emitter/plan 已能处理 inline 体，缺的只是展开器的两条腿。
 
 **R3-13（P3 · 常开 tripwire 的臂覆盖窄于发射器）**：`verifyBody`（:896 起，唯一入口 `verifyLoweredAir`，每个被 hook 的函数都跑）只下探 `block`/`loop`/`cond_br`/`try`，不认 `dbg_inline_block`，也不认 `switch_br` 的 case/else 体（同样的窄臂也存在于 R3-12 的两处遍历）。后果是覆盖缺口而非错码：这些窗口里的越界成员/窗口不会被这道 tripwire 报出，交给后续读它的 walker（那里是 `ice`）。修 R3-12 时值得把“body 槽位集合”在一处枚举，三处遍历共用。
 - **✅ 已处理 2026-10-15（`c3c4d549`）**：单体容器的集合已收敛到 `singleBodyWindow`（R3-12 同一提交），`verifyBody` 现在下探 `dbg_inline_block`（越界报文改为 `single-body window out of range`）；`switch_br` case/else 体仍不在这组遍历内（该位置现在只在 `singleBodyWindow` 的 doc 里声明一次：它们的体在 per-case extra，靠 residue 喊声拒绝而非错降）。
 
-- **✅ 已处理 2026-10-15（`c3c4d549`）**：按 **(a)** 实现。新增 `singleBodyWindow`（单体容器层的唯一解码点：`block`/`loop` 的 `Block{body_len}` 与 inline 体的 `DbgInlineBlock{func, body_len}`，`len: u32` + `start: usize`），`findUnskippedRec`/`locateMarkerRec`/`verifyBody` 三处走同一个解码；写入侧 `ownerBodyOf` 转调 `ownBodyOf`，`writeBodyAt` 的 `.body` 路改走 `writeOwnBody`（重定向 payload 时**保留 inline 体的 `func` 字**）；`setPayload` 的 `ty_pl` 集合补 `dbg_inline_block`（原先直接 **ICE**：`gateFail("payload-carrying container tag only")`）。回归测例两例：`tests/inline-helper-spawn-resume.zig`（普通 fn 中内联助手：spawn+resume+cancel，两个调用点、其中一处在循环体内）、`tests/inline-helper-resume-in-zfn.zig`（z_fn 经内联助手驱动子任务）。
+- **✅ 已处理 2026-10-15（`c3c4d549`）**：按 **(a)** 实现。新增 `singleBodyWindow`（单体容器层的唯一解码点：`block`/`loop` 的 `Block{body_len}` 与 inline 体的 `DbgInlineBlock{func, body_len}`，`len: u32` + `start: usize`），`findUnskippedRec`/`locatePseudoRec`/`verifyBody` 三处走同一个解码；写入侧 `ownerBodyOf` 转调 `ownBodyOf`，`writeBodyAt` 的 `.body` 路改走 `writeOwnBody`（重定向 payload 时**保留 inline 体的 `func` 字**）；`setPayload` 的 `ty_pl` 集合补 `dbg_inline_block`（原先直接 **ICE**：`gateFail("payload-carrying container tag only")`）。回归测例两例：`tests/inline-helper-spawn-resume.zig`（普通 fn 中内联助手：spawn+resume+cancel，两个调用点、其中一处在循环体内）、`tests/inline-helper-resume-in-zfn.zig`（z_fn 经内联助手驱动子任务）。
 
 ## 2026-10-15 — `z_lower.zig` Pass C 逐行精读（行 1–1713）
 
 > 范围：Part 1 头部/导航、Part 2 AIR reader/prologue/terminal 族、Part 3 frame/task routing（BaseRefs/TaskHead/verifyBody/FrameLayout/FrameAccess/zLowerFnBody/residue 报告）、Part 4 门、Part 9 comp 助手、Part 10 `decodeStationSite`、Part 13 `ZSite`。
 > 方法：逐行 + 不变量交叉验证（布局索引数学 / `@ptrCast` 尺寸与对齐 / 锁 / 越界与回落 / 诊断路径），并对可疑点做构造探针实证。
-> 总体印象：Part 2 的 `BodyRef`/`BodyCursor` 借用纪律、`TaskHead.resolve` 的“按名证明而非按位信任”、`zLowerFnBody` 的三路由（leaf/comp 互斥、actor、plain）+ 快照/回滚 + 残标报告，读下来都自洽且有“为何”注释。发现的缺陷集中在“位图/索引空间上界”与“命名点名的残标集合”。
+> 总体印象：Part 2 的 `BodyRef`/`BodyCursor` 借用纪律、`TaskHead.resolve` 的“按名证明而非按位信任”、`zLowerFnBody` 的三路由（leaf/comp 互斥、actor、plain）+ 快照/回滚 + 残留伪指令报告，读下来都自洽且有“为何”注释。发现的缺陷集中在“位图/索引空间上界”与“命名点名的残留集合”。
 
 **R3-14（P1/P2 · 真缺陷 · 编译器 panic）**：`assertPrologueSeeded`（:264）用 `u64` 位图记录“该 base 的哪些字段已被写”，位来自 `seeded |= @as(u64, 1) << @intCast(field_index);`（:299）。`u64` 的移位量是 `u6`，字段索引 ≥ 64 时 `@intCast` 溢出：Debug 构建的编译器直接 panic（"integer does not fit in destination type"），Release 构建则移位未定义。而 frame 的字段索引空间就是**用户实参个数**（`pc=0`、参数 `1..n`），没有任何上界可依。
 - 触发面两处（同一函数、不同调用点）：① `@spawn` 的实参元组 ≥ 64 项（frame 参数槽索引到 64，调用点 `:3928`）；② `z_call` 站点的用户实参 ≥ 64 项（调用点 `:6074`，`emitStation` 的子帧 prologue）。
@@ -763,9 +763,9 @@
 - 修法：把“一次性位图”改成**逐需求槽位查询**（新助手 `prologueSeedsField`：单次扫描 `insts`，看是否存在写入该 base 该字段的 store/`set_union_tag`）。需求槽位数极小（head ≤ 6；frame = `1 + param_count`），复杂度 O(需求 × 指令数)，无分配、无上界、无序依赖，且删掉了 `@intCast` 移位这一类 UB。
 - 回归钉：`tests/manyarg-64-cross.zig`（64 参 z_fn；直接 spawn 钉 `:3928` 路，经 `z_call` 站点钉 `:6074` 路；两路各得 0..63 之和 = 2016）。修前形状即两探针的 panic 形状，判别力直接。
 
-**R3-15（P3 · 诊断点名错）**：`countZMarkers`（:1498）与 `firstResidueTag`（:1511）把 `.z_task`/`.z_task_ty` 一并计为“残标”，但这两个是 R2-25 定性的**纯值**标记（backend 自己就能 lower，`mustLower=false`）。于是在一个**降级失败**的 z_fn 里，只要 `@task()` 出现在真残标之前，报告就会点名它。
+**R3-15（P3 · 诊断点名错）**：`countZPseudos`（:1498）与 `firstResidueTag`（:1511）把 `.z_task`/`.z_task_ty` 一并计为“残留伪指令”，但这两个是 R2-25 定性的**纯值**伪指令（backend 自己就能 lower，`mustLower=false`）。于是在一个**降级失败**的 z_fn 里，只要 `@task()` 出现在真残留伪指令之前，报告就会点名它。
 - 实证：`@task()` + 200 层深埋 `@yield`（`work/tmp/probe-deep-task-200.zig`）得到 `error: z pass could not lower z_task: control-flow nesting deeper than 256 levels is not supported` —— 真正没展开的是 `z_yield`。
-- 安全性论证：z_fn 的形状铁律（AstGen：“must contain z_call or @yield”）保证任何 z_fn 至少有一个真标记，故把纯值标记排除出残标集合**不会**让“该报未报”（只让点名正确）。
+- 安全性论证：z_fn 的形状铁律（AstGen：“must contain z_call or @yield”）保证任何 z_fn 至少有一个真伪指令，故把纯值伪指令排除出残留集合**不会**让“该报未报”（只让点名正确）。
 - 修法：两个扫描只计 `z_call`/`z_spawn`/`z_yield`/`z_resume`/`z_cancel`（doc 写明理由）。
 
 **R3-16（P3 · 一致性 · 文件自述策略）**：`fieldPtrBase`（:681）的 `else => unreachable` 是全文唯一裸 `unreachable`，与文件自己写下的策略冲突（`:468` `gateFail` doc：“`unreachable` is undefined behavior in a Release-built compiler … 值位置也该用 `gateFail`”）。改为 `else => gateFail("field-pointer tag expected")`。
@@ -782,22 +782,22 @@
 ## 2026-10-15 — `z_lower.zig` Pass D 逐行精读（Part 15/16：`Walker`/`visit`/`extra` 与 `ZSnapshot`/自检族）
 
 > 范围：Part 15 `Walker`/`visit`（反射层 + 逐 tag 例外）/`extra`/`visitStationArgs`/`narrow_window_tags`/`dataHoldsRef`/`reportMissedRef`/`scanUnreportedRefs`/`walkUser`/`relinkSiteArgs`；Part 16 `ZSnapshot`/`assertLowered`/`assertChildren`/`assertEmitOrder`，并交叉核对 `verifyEmittedBody` 及其 `emitPlan` 调用点。
-> 方法：逐行 + 三方对账（`Air.zig` 的 tag doc = **契约**、`Sema.zig` 的写入方 = **事实**、上游 `Air/Liveness.zig` 的消费方 = **参照**；注意上游对全部 z 标记是 `unreachable`，所以标记载荷的读者只有本 pass）；可疑点全部做最小探针实证；性能问题用 `--debug-log z_lower` 的**日志时间轴夹逼相位**。
-> 总体印象：Part 15「反射层管通用、逐 tag 例外管特殊、未知即 abstain」三段式、`extra()` 的“窗口内才读”纪律，Part 16 的自检族（结构 / 发射序 / 支配 / 残标）读下来自洽，**未发现错降**；新问题集中在 **skip 路径留下的 `.none` 槽**、**同一 word 的三方契约不一致**，以及一条**宽度代价**实测（补上 R3-11 未测的那条轴）。
+> 方法：逐行 + 三方对账（`Air.zig` 的 tag doc = **契约**、`Sema.zig` 的写入方 = **事实**、上游 `Air/Liveness.zig` 的消费方 = **参照**；注意上游对全部 z tag是 `unreachable`，所以伪指令载荷的读者只有本 pass）；可疑点全部做最小探针实证；性能问题用 `--debug-log z_lower` 的**日志时间轴夹逼相位**。
+> 总体印象：Part 15「反射层管通用、逐 tag 例外管特殊、未知即 abstain」三段式、`extra()` 的“窗口内才读”纪律，Part 16 的自检族（结构 / 发射序 / 支配 / 残留伪指令）读下来自洽，**未发现错降**；新问题集中在 **skip 路径留下的 `.none` 槽**、**同一 word 的三方契约不一致**，以及一条**宽度代价**实测（补上 R3-11 未测的那条轴）。
 > 本轮为**只读**（未改任何源码）：基线 HEAD `1456ee5e`、指纹 `b3156eaf`、水线 526/526、62/62、64/64、76/5/0。证据全在 `work/tmp/passd/`。
 
 **R3-20（P1/P2 · 真缺陷 · 编译器 abort）：spawn 被 skip 后，`z_spawn` 的 `.none` 上下文槽走进 `Ref.toIndex` 的断言**
 
 - **契约**：`Air.ZSpawn.ctx_value` 的 doc 明写「`.none` when `init_fn` is present」（`Air.zig:1331-1334`）；反向 `init_fn` 在上下文不声明 `init` 时为 `.none`（`:1335-1338`）。而 `Ref.toIndex()` 的第一行是 `assert(ref != .none)`（`Air.zig:1173-1176`）。
-- **机理**：`visit` 的 `.z_spawn` 臂（`z_lower.zig:2105-2120`）注释自述 “visit all four slots”，第 4 槽正是 `ctx_value`，经 `slot()`（`:1798`）→ `value_ref.toIndex()` ⇒ walker 只要看到**带着 `init` 的存活 spawn 标记**就 abort。该臂只读前四个 word，`init_fn`（`.`none` 的常见侧：上下文无 `init`）从不被它读到 —— 这正是这条路今天才被发现的原因。
-- **可达性**：正常路径下 spawn 标记在 walker 之前就被展开掉，所以该臂只在标记**存活**时可达，即 `expandSpawnOne` 的每一条 `spawnSkip` 路（`:3600-3878`，约 30 个原因；例如子帧越过 32 位分配尺寸检查 `frame_start + frame_size > maxInt(u32)`，`:3704`）。skip 本身是**设计内**行为（`z_lower` 自己的解码大量用 `toIndexAllowNone` + `spawnSkip`，如 `:3623`/`:3717`/`:3720`），所以“存活的标记必须能被 walker 安全读”是必须成立的。
+- **机理**：`visit` 的 `.z_spawn` 臂（`z_lower.zig:2105-2120`）注释自述 “visit all four slots”，第 4 槽正是 `ctx_value`，经 `slot()`（`:1798`）→ `value_ref.toIndex()` ⇒ walker 只要看到**带着 `init` 的存活 spawn 伪指令**就 abort。该臂只读前四个 word，`init_fn`（`.`none` 的常见侧：上下文无 `init`）从不被它读到 —— 这正是这条路今天才被发现的原因。
+- **可达性**：正常路径下 spawn 伪指令在 walker 之前就被展开掉，所以该臂只在伪指令**存活**时可达，即 `expandSpawnOne` 的每一条 `spawnSkip` 路（`:3600-3878`，约 30 个原因；例如子帧越过 32 位分配尺寸检查 `frame_start + frame_size > maxInt(u32)`，`:3704`）。skip 本身是**设计内**行为（`z_lower` 自己的解码大量用 `toIndexAllowNone` + `spawnSkip`，如 `:3623`/`:3717`/`:3720`），所以“存活的伪指令必须能被 walker 安全读”是必须成立的。
 - **实证（一对探针，唯一差别是有无 `init`）**：
   - `work/tmp/passd/probe-none-ctx.zig`（`ZTaskContext.init` 存在 + 子帧 `[4_294_967_270]u8`）：**rc=134 Aborted**；栈 `assert(debug.zig:559) ← Air.zig:1174 toIndex ← z_lower:1799 slot ← :2116 visit(fourth_ptr) ← :5715 walkUser ← :4655 countReads ← :7155 emitPlan ← :6924 lowerBody ← :1422 zLowerFnBody ← :3665 expandSpawnOne ← :3569 expandSpawn ← :1444 zLowerFnBody`（panic 发生在含 skip spawn 的那个函数自己的 `emitPlan` 里，遍历的正是它体里存活的 `z_spawn`）。
   - `work/tmp/passd/probe-none-ctl.zig`（同帧，无 `init`）：**rc=1**，`error: z pass could not lower z_call: spawn_shape` —— 干净拒绝。
   - 即：**同一形状，有 `init` 时崩、无 `init` 时按设计拒绝**，差异只在那一槽是否 `.none`。
 - **面宽**：全文断言式 `.toIndex()` 只此一处（`:312`/`:329` 用 `orelse continue`、`:4673` 用 `orelse return`、`:6834`/`:6835` 是 option 且只记日志）；`toInterned*` 在 `z_lower.zig` 里 **0 次**出现 ⇒ 不存在“把 index 当 interned 解”的次生面。
-- **建议处置（未实施）**：`slot` 改读 `toIndexAllowNone()` —— 对所有非 `.none` ref 语义完全一致（find/verify/replace 三态都不变），`.none` 落到“无操作数”。修后这里也**不改变过/拒**：`countReads` 会正常返回（内层 `.call` 的实参仍由 `visitStationArgs` 覆盖），随后同样落到 `spawn_shape` 的残标拒绝，报文与对照探针一致。顺带在 `.z_spawn` 臂补一句「`ctx_value` 在 `init_fn` 存在时按契约为 `.none`」，让注释与 doc 对齐。
-- **处置（2026-10-16，`20abafb1`）**：按上述修法落地（`slot` → `toIndexAllowNone()` + `.z_spawn` 臂契约注释），并新增 reject 钉 `tests-reject/rej-spawn-skip-ctx-none.zig`。修前该钉 rc=**134**（栈与本节点逐帧一致：`Air.zig:1174 toIndex ← :1799 slot ← :2116 visit`），修后编译为同一 `spawn_shape` 拒绝且 annotation 门吻合。验证（指纹 `7b5d8915`）：正向 **526/526**（操作数审计 942/59,672/92/**0**）、reject **63/63**（annotation 64 matched / 0 mismatch，marker residue OK，guard coverage 30/25/0）、单测 **64/64**。
+- **建议处置（未实施）**：`slot` 改读 `toIndexAllowNone()` —— 对所有非 `.none` ref 语义完全一致（find/verify/replace 三态都不变），`.none` 落到“无操作数”。修后这里也**不改变过/拒**：`countReads` 会正常返回（内层 `.call` 的实参仍由 `visitStationArgs` 覆盖），随后同样落到 `spawn_shape` 的残留伪指令拒绝，报文与对照探针一致。顺带在 `.z_spawn` 臂补一句「`ctx_value` 在 `init_fn` 存在时按契约为 `.none`」，让注释与 doc 对齐。
+- **处置（2026-10-16，`20abafb1`）**：按上述修法落地（`slot` → `toIndexAllowNone()` + `.z_spawn` 臂契约注释），并新增 reject 钉 `tests-reject/rej-spawn-skip-ctx-none.zig`。修前该钉 rc=**134**（栈与本节点逐帧一致：`Air.zig:1174 toIndex ← :1799 slot ← :2116 visit`），修后编译为同一 `spawn_shape` 拒绝且 annotation 门吻合。验证（指纹 `7b5d8915`）：正向 **526/526**（操作数审计 942/59,672/92/**0**）、reject **63/63**（annotation 64 matched / 0 mismatch，pseudo residue OK，guard coverage 30/25/0）、单测 **64/64**。
   顺带核对（不成账）：`z_spawn` 的 init 实参不进 walker，但它们是体内 `aggregate_init`/`struct_field_val` 链的结果 ref，提升/alloc 改写落在产生侧，故无 stale 面。
 
 **R3-22（P3 · 一致性/文档 · 危险的死臂）：`z_call` 尾字的“三方契约”不一致**
@@ -806,8 +806,8 @@
 - **事实**：Sema 写的是**裸 `Air.Inst.Index`**：`sema.air_extra.appendAssumeCapacity(@as(u32, @intFromEnum(inner_idx)))`（`Sema.zig:7841`；spawn 前缀的那个 z_call 同法 `:8182`）。
 - **两读**：`visitStationArgs`（`z_lower.zig:1934-1945`，真通路）按 **Index** 解（`@enumFromInt(...)`），再走内层 `.call` 的实参表；`visit` 的 `.@"z_call"` 臂（`:2100-2104`）按 **Ref** 解并送进 `slot()`。
 - **为何今天无害**：本版指令 ref 是 **bit31 = 1**（`Air.zig:1173-1186`），裸 index 的 bit31 = 0 ⇒ 该臂把它解成“interned ref”，`toIndexAllowNone` 返回 null ⇒ 既不 `find` 也不 `replace`（`replace` 比 `operand_idx != replacement.old` 恒不成立）。所以这臂是**死读**，代价只有一次解码。
-- **陷阱**：换一种读法就会变脸 —— 若按 Index 解并要求“内层 call 已是 body 成员”，`find`/`verify` 会永远找不到（内层 `.call` 被 Sema 从块流里剪掉、不属于任何 body，`seen`/`defined` 里都没有）⇒ `verify` 族会**拒绝所有含 z_call 的程序**。正确写法是让该臂显式 abstain（理由 `visitStationArgs` 的 doc 已写明：标记只是“站进”内层 call，不复制 ref），内层实参仍由 `visitStationArgs` 覆盖。
-- **同族死码核对**：AIR 侧 `.z_task_ty` **从不产生**（`Sema.zirZTaskTy:7658-7663` 返回 `Air.internedToRef(task_types.task_ty.toIntern())`；`src/` 其余命中只有 Air.zig 自己的 tag 集与 `print_zir` 的 ZIR 分派）⇒ `visit`/`assertEmitOrder`/`non_register_tags`/`zpass_tags`/发射器 decline 组里的 `.z_task_ty` 全是防御项。`.z_task` **会**产生（`Sema.zig:7599`）且在 walker 之前被就地改写成 task 实参的 `.bitcast`（`z_lower.zig:7029-7035`）⇒ 无残标。
+- **陷阱**：换一种读法就会变脸 —— 若按 Index 解并要求“内层 call 已是 body 成员”，`find`/`verify` 会永远找不到（内层 `.call` 被 Sema 从块流里剪掉、不属于任何 body，`seen`/`defined` 里都没有）⇒ `verify` 族会**拒绝所有含 z_call 的程序**。正确写法是让该臂显式 abstain（理由 `visitStationArgs` 的 doc 已写明：伪指令只是“站进”内层 call，不复制 ref），内层实参仍由 `visitStationArgs` 覆盖。
+- **同族死码核对**：AIR 侧 `.z_task_ty` **从不产生**（`Sema.zirZTaskTy:7658-7663` 返回 `Air.internedToRef(task_types.task_ty.toIntern())`；`src/` 其余命中只有 Air.zig 自己的 tag 集与 `print_zir` 的 ZIR 分派）⇒ `visit`/`assertEmitOrder`/`non_register_tags`/`zpass_tags`/发射器 decline 组里的 `.z_task_ty` 全是防御项。`.z_task` **会**产生（`Sema.zig:7599`）且在 walker 之前被就地改写成 task 实参的 `.bitcast`（`z_lower.zig:7029-7035`）⇒ 无残留伪指令。
 
 **R3-21（P2 · 性能 · 实测，接住 R3-11）：z_fn 的代价还有一条“宽度”轴，256 包线不覆盖它**
 
@@ -823,10 +823,10 @@
 
 **观察（记录，不改代码）**
 
-1. `assertLowered` 的 `max_bodies = 1024`（`:2383`）：BFS 走的是**发射后**的体，而 `assertChildren`（`:2431`）只认 `block`/`loop`/`dbg_inline_block`/`cond_br`/`try`/`try_cold`/`try_ptr`/`try_ptr_cold`；发射体把源 `cond_br` 臂铺成 `z_condbr` + `z_label`（不认），而宽 `switch_br` 在发射体里**仍是 `switch_br`**（case 体被换成 `z_br` 到 label，见下条 `--verbose-air` 实测），`assertChildren` 同样不认它 ⇒ 400 臂（survey bodies=1201）与 1100-case 两条探针都照常编译。**现已关闭**：`assertLowered` 只在 z_fn 的 leaf/compositor/actor 路由上跑（`:1394`/`:1423`），而这三条路由的体已被发射器展平成 z 标签 + 一个入口 `switch_br`（实测五个真实 z_fn 体：`zfn-error-union.half`、`zcall-in-loop.worker`、`inline-helper-spawn-resume.cancellable/counter`、`inline-helper-resume-in-zfn.outer` —— 容器全为“一个 `switch_br` + z_*”），`assertChildren` 只认源容器 ⇒ BFS 计数恒 ~1；带 marker 的**普通函数**（如 `main`）根本不跑它（`:1425-1455`），因为 plain 体**不被展平**（实测 `main` 的 AIR 保留 `block`/`cond_br`/`try`/`loop`，交给普通后端 codegen），它的结构检查由 `verifyLoweredAir` + 残标检查承担。所以 1024 这条上界在当前设计里是**死安全网**。
-2. skip 路径的诊断点名的是**留在体里的标记**（`z_call`）而机制在 decline reason（`spawn_shape`）；reason 字符串是源码条件原文（如 `if (frame_start + frame_size > std.math.maxInt(u32))`）。对维护者可读，对用户只有 `+ reason`，可考虑照 256 那条先例给用户可见的专属报文。
+1. `assertLowered` 的 `max_bodies = 1024`（`:2383`）：BFS 走的是**发射后**的体，而 `assertChildren`（`:2431`）只认 `block`/`loop`/`dbg_inline_block`/`cond_br`/`try`/`try_cold`/`try_ptr`/`try_ptr_cold`；发射体把源 `cond_br` 臂铺成 `z_condbr` + `z_label`（不认），而宽 `switch_br` 在发射体里**仍是 `switch_br`**（case 体被换成 `z_br` 到 label，见下条 `--verbose-air` 实测），`assertChildren` 同样不认它 ⇒ 400 臂（survey bodies=1201）与 1100-case 两条探针都照常编译。**现已关闭**：`assertLowered` 只在 z_fn 的 leaf/compositor/actor 路由上跑（`:1394`/`:1423`），而这三条路由的体已被发射器展平成 z 标签 + 一个入口 `switch_br`（实测五个真实 z_fn 体：`zfn-error-union.half`、`zcall-in-loop.worker`、`inline-helper-spawn-resume.cancellable/counter`、`inline-helper-resume-in-zfn.outer` —— 容器全为“一个 `switch_br` + z_*”），`assertChildren` 只认源容器 ⇒ BFS 计数恒 ~1；带 pseudo-instruction 的**普通函数**（如 `main`）根本不跑它（`:1425-1455`），因为 plain 体**不被展平**（实测 `main` 的 AIR 保留 `block`/`cond_br`/`try`/`loop`，交给普通后端 codegen），它的结构检查由 `verifyLoweredAir` + 残留伪指令检查承担。所以 1024 这条上界在当前设计里是**死安全网**。
+2. skip 路径的诊断点名的是**留在体里的伪指令**（`z_call`）而机制在 decline reason（`spawn_shape`）；reason 字符串是源码条件原文（如 `if (frame_start + frame_size > std.math.maxInt(u32))`）。对维护者可读，对用户只有 `+ reason`，可考虑照 256 那条先例给用户可见的专属报文。
 3. `.none` 合法槽在 walker 可达面里只有两处：`ZSpawn.ctx_value`（有 `init` 时）与 `ZSpawn.init_fn`（无 `init` 时），后者不被 `.z_spawn` 臂读取。文档写明“操作数恒 `Ref.none`”的 tag（`wasm_memory_size`/`work_item_id`/`work_group_size`/`work_group_id`，`Air.zig:837-914`）在 `z_lower.zig` 里 **0 次**出现 ⇒ 在降级体里会落到 walker 的 else 臂 abstain ⇒ decline（不是 panic）；`wasm_memory_grow` 出现在 `:2038` 的成员操作数组（其操作数是真 ref）。所以 panic 面**恰为 1 个槽宽**。
-4. 读下来判为自洽、无需动作（覆盖记录）：`memberOperands` 的反射分派（Index 字段 = 容器名、整数 = 载荷、类型 ref 解 null）、`extra()` 的“窗口内才读” + `writableExtra`、`narrow_window_tags`（`:5289`）的成员精度窗口（`work/tools/check-air-data-lockstep.py` 钉住）、`dataHoldsRef`/`reportMissedRef`/`scanUnreportedRefs` 的“确认/abstain/受限”三态、`walkUser = visit + visitStationArgs`、`relinkSiteArgs` 的 `use_after_growth` 拷贝纪律、`ZSnapshot` 的 arena 标记 + 安装/回滚、`assertLowered` 的越界/重复定义/发射序/支配四段、`verifyEmittedBody` 的 label 分区 + 支配遍、`zLowerFnBody` 三路由与残标报告。
+4. 读下来判为自洽、无需动作（覆盖记录）：`memberOperands` 的反射分派（Index 字段 = 容器名、整数 = 载荷、类型 ref 解 null）、`extra()` 的“窗口内才读” + `writableExtra`、`narrow_window_tags`（`:5289`）的成员精度窗口（`work/tools/check-air-data-lockstep.py` 钉住）、`dataHoldsRef`/`reportMissedRef`/`scanUnreportedRefs` 的“确认/abstain/受限”三态、`walkUser = visit + visitStationArgs`、`relinkSiteArgs` 的 `use_after_growth` 拷贝纪律、`ZSnapshot` 的 arena 标记 + 安装/回滚、`assertLowered` 的越界/重复定义/发射序/支配四段、`verifyEmittedBody` 的 label 分区 + 支配遍、`zLowerFnBody` 三路由与残留伪指令报告。
 
 **R3-23（P2 · 合法程序被拒 · 已实证）：z_fn 体里的 `switch … continue :sw <操作数>`（状态机惯用法）被 pass 拒绝**
 
@@ -834,14 +834,14 @@
 - **AIR 形状（铁证）**：plain 对照组 `--verbose-air` 打印出的 `machine` AIR 是：一个 `loop_switch_br` 容器，其 case 体末尾是 `switch_dispatch(%26, <新操作数>)`（`%26` 即该 `loop_switch_br`）—— 语义是“用新操作数重新分派这个 switch”。
 - **机理**：`visit` 没有 `switch_dispatch` 臂（`.br` 臂只认 `.br`；该 tag 在 `work/tools/check-walk-lockstep.py:103` 已被明列为“有意 abstain”）⇒ 全表 `visit(.replace)` 改写走 `ok=false` ⇒ 参数提升改写（`:7570-7577`）与分配器改写（`:7628-7636`）各自提前放弃（日志分别为 `decline step=rewrite` / `decline step=alloc-rewrite`）⇒ 函数降级整体 decline。
 - **实证（探针均在本目录）**：`probe-switch-continue.zig`（带参 → `decline step=rewrite`）、`probe-switch-continue-noparam.zig`（无参 → `decline step=alloc-rewrite`）均 rc=1，报文 `error: z pass could not lower z_yield: emit_shape`；对照 `probe-switch-continue-ctl.zig`（同源普通函数 rc=0）与 `probe-switch-continue-helper.zig`（状态机放 plain 助手、z_fn 只调它 → rc=0）⇒ 触发条件恰是“**该 tag 落在 z_fn 自己的 AIR 里**”。普通 `switch` 放在循环里（`probe-dispatch-1/2.zig`）不受影响（rc=0）；其降级后 AIR 实测为 `%77 = switch_br(%73, [@.zero_u8] => { … %75 = z_br(id=0) … })` —— case 体改成 `z_br`，容器 tag 仍是上游 `switch_br`。
-- **与既有记录的关系**：Pass B 已记 `Emitter.emitBody` 的 `.loop_switch_br` 臂“实际不可达”（本文件 Pass B 节），锁步门也把它列为有意 abstain。Pass D 新增三点：① 一对探针把“合法程序被拒”钉成事实并定位到两个具体 decline 点；② 用户可见报文点名的是**无关的存活标记**（`z_yield`）加内部标签（`emit_shape`）—— 正是 `(nest_depth)` 那次决定要消灭的那类口径；③ 明确了触发面恰为“continue 带操作数的 switch”。
+- **与既有记录的关系**：Pass B 已记 `Emitter.emitBody` 的 `.loop_switch_br` 臂“实际不可达”（本文件 Pass B 节），锁步门也把它列为有意 abstain。Pass D 新增三点：① 一对探针把“合法程序被拒”钉成事实并定位到两个具体 decline 点；② 用户可见报文点名的是**无关的存活伪指令**（`z_yield`）加内部标签（`emit_shape`）—— 正是 `(nest_depth)` 那次决定要消灭的那类口径；③ 明确了触发面恰为“continue 带操作数的 switch”。
 - **处置选项（未实施）**：**(i) 诊断口径**（便宜）：改写走拒绝时记录并上抛“拒绝它的那个 tag”，用户报文写成“z_fn 体里的 `switch … continue` 尚不支持”并补一条 reject 钉把报文钉住。**(ii) 支持**（真活）：walker 补 `switch_dispatch` 臂（读 `br.operand`，`block_inst` 是索引），并把 loop-switch 形态降级成“存新操作数 + 跳到该容器的分派点”—— 与 pass 自己的入口分派（`appendZSwitchBr` + pc 槽，`:4223-4253`）同构；顺带让发射体那条 `.loop_switch_br` 臂从“不可达”变成受测。
 
 **Pass D 追加证据**
 
-1. **操作数差分审计全量跑**（`ZIG_CO_AUDIT_AIR_OPERANDS=1` + `--debug-log z_lower`，日志根 `work/log/passd-audit-all/run-tests-1015-230001`）：正例 **526/526** 全过（wall 5m08s），审计完成 **942** 次（每次 = 一个被降级体），累计核对 **59,672** 条指令、覆盖 **92** 个 tag，**不一致 0**（`not reported by the walk` / `past the air` / `air changed` / summary 计数全 0）。子集对照：61 例 36.7s / 93 次完成 / 0 不一致。审计自身的构造性盲区（容器族、`.br`/`.repeat`、全部 z 标记被跳过）见其 doc：容器操作数由静态锁步门承担。
-2. **`ZSnapshot` 回滚覆盖面核对**：`capture` 是 `air_instructions` 的 tag/data 与 `air_extra` 的**整表拷贝**（不是长度标记），`restore` 先 memcpy 回旧内容再截长度 ⇒ pass 的**就地改写**（`setTag`/`setPayload`/隐藏槽回填/`z_task`→`.bitcast`/alloc size 占位回填）全部随回滚复原，不会漏到“残留标记报告/后端兜底”那一侧。hook 点（`Zcu/PerThread.zig:3038` 的 `zLowerFnBody` 调用；`:3043-3045` 的 defer 把两张表清空并把切片交回该函数的 body info）⇒ **每函数的 pass 只面对本函数的 AIR**，快照成本 O(本函数 AIR)，不是全局；嵌套 lowering（`ensureFuncBodyUpToDate(child)`）走各自的 `Sema`，快照天然成栈。
-3. **覆盖打卡**：`audit_skip_tags = {br, repeat}`、`auditSkips = zpass_tags ∪ audit_skip_tags ∪ containerTag`，且 `comptime` 断言 `zpass_tags` 与容器族不相交；上游 `Air/Liveness.zig` 对全部 z 标记是 `unreachable`（`:690`/`:990`）⇒ 标记载荷的唯一读者是本 pass，锁步门的 “live” 侧对 z 标记是“保持 unreachable”的不变量，而非实现参照。
+1. **操作数差分审计全量跑**（`ZIG_CO_AUDIT_AIR_OPERANDS=1` + `--debug-log z_lower`，日志根 `work/log/passd-audit-all/run-tests-1015-230001`）：正例 **526/526** 全过（wall 5m08s），审计完成 **942** 次（每次 = 一个被降级体），累计核对 **59,672** 条指令、覆盖 **92** 个 tag，**不一致 0**（`not reported by the walk` / `past the air` / `air changed` / summary 计数全 0）。子集对照：61 例 36.7s / 93 次完成 / 0 不一致。审计自身的构造性盲区（容器族、`.br`/`.repeat`、全部 z tag被跳过）见其 doc：容器操作数由静态锁步门承担。
+2. **`ZSnapshot` 回滚覆盖面核对**：`capture` 是 `air_instructions` 的 tag/data 与 `air_extra` 的**整表拷贝**（不是长度标记），`restore` 先 memcpy 回旧内容再截长度 ⇒ pass 的**就地改写**（`setTag`/`setPayload`/隐藏槽回填/`z_task`→`.bitcast`/alloc size 占位回填）全部随回滚复原，不会漏到“残留伪指令报告/后端兜底”那一侧。hook 点（`Zcu/PerThread.zig:3038` 的 `zLowerFnBody` 调用；`:3043-3045` 的 defer 把两张表清空并把切片交回该函数的 body info）⇒ **每函数的 pass 只面对本函数的 AIR**，快照成本 O(本函数 AIR)，不是全局；嵌套 lowering（`ensureFuncBodyUpToDate(child)`）走各自的 `Sema`，快照天然成栈。
+3. **覆盖打卡**：`audit_skip_tags = {br, repeat}`、`auditSkips = zpass_tags ∪ audit_skip_tags ∪ containerTag`，且 `comptime` 断言 `zpass_tags` 与容器族不相交；上游 `Air/Liveness.zig` 对全部 z tag是 `unreachable`（`:690`/`:990`）⇒ 伪指令载荷的唯一读者是本 pass，锁步门的 “live” 侧对 z tag 是“保持 unreachable”的不变量，而非实现参照。
 
 **构造电池（合法但不常见的形状，每个一个探针）**
 
@@ -859,7 +859,7 @@
 - **decline 即拒绝**：526 例全量审计跑（`work/log/passd-audit-all/…`）的日志里 `decline` 计数 **0** ⇒ 任何一次 decline 都以拒绝收尾；反过来，pass 日志里的 `decline step=…` 就是“某合法体被拒”的信号 —— R3-23 正是这么发现的。
 - **`try_ptr` 通路是接线完整但未受测**：它由 AstGen 的“`try` 结果被按引用请求”（`ri.rl == .ref/.ref_coerced_ty`，`AstGen.zig:6135`）产生，pass 侧九处一致接线（`:577` / `:1581` / `:1878` extra 臂 / `:2046` visit 臂 / `:2475` assertChildren / `:2802` survey / `:4397` container_tags / `:4621` plan / `:4704`+`:4713` lowerTries / `:6261` 发射体）。四个候选源形状（`try p.*`、字段、数组元素、值，`probe-tryptr-shapes.zig`）只生成普通 `try`；`&(try p.*)` 被 Sema 按类型拒（`probe-tryptr2.zig`）⇒ 臂接线完整，但正例套件与探针都没把它逼出来，记为“未受测”。
 - **`loop_switch_br` 只在 switch-continue 形态出现**：普通 switch 在循环里（`probe-dispatch-1/2.zig`）与 labeled switch（`probe-battery-labeledswbreak.zig`）降级体里都是 `switch_br`；而 continue 形态已在 R3-23 被拒 ⇒ 发射体与 plan 里那些 `loop_switch_br` 臂在今天的输入下不可达（Pass B 已记），它是 R3-23 方案 (ii) 的对象。
-- **两条路由的自检分工（实测，解释了 `assertLowered` 为何只挂 z_fn）**：z_fn 的体被展平成 z 标签（容器只剩入口 `switch_br`），自检 = `assertLowered`（结构/越界/重复定义/发射序/支配/残标）+ `verifyEmittedBody`（发射后：重复指令/槽对齐/漏引用/操作数/支配）；plain 路只做 `expandDrive`/`expandSpawn` 的就地展开（append-only），体保持普通 AIR 交后端 ⇒ 自检 = `verifyLoweredAir` + 残标报告。函数末尾的注释把理由写明了：claimed body 可能把被取代的标记留在死代码里（死代码后端不走，且 `assertLowered` 已证可达体干净），而未被声称的体才会把活标记交出去。
+- **两条路由的自检分工（实测，解释了 `assertLowered` 为何只挂 z_fn）**：z_fn 的体被展平成 z 标签（容器只剩入口 `switch_br`），自检 = `assertLowered`（结构/越界/重复定义/发射序/支配/残留伪指令）+ `verifyEmittedBody`（发射后：重复指令/槽对齐/漏引用/操作数/支配）；plain 路只做 `expandDrive`/`expandSpawn` 的就地展开（append-only），体保持普通 AIR 交后端 ⇒ 自检 = `verifyLoweredAir` + 残留伪指令报告。函数末尾的注释把理由写明了：claimed body 可能把被取代的伪指令留在死代码里（死代码后端不走，且 `assertLowered` 已证可达体干净），而未被声称的体才会把活伪指令交出去。
 
 - **状态**：Pass D 未改任何源码；指纹与水线维持 `b3156eaf` / 526·62·64·76-5-0。待定向后实施：`slot` 读 `.none`（R3-20）、`z_call` 臂改 abstain（R3-22）、switch-continue 的诊断或支持（R3-23）、宽度代价与 R3-11 ①（R3-21）。（R3-20 已由 `20abafb1` 实施，见其节处置行。）
 
@@ -879,4 +879,4 @@
 - **结论**：Part 分区表里的每个 Part 都至少经过一轮逐行精读，相邻轮次的区间在边界处相接，无未读空洞；最近一个落地项是 R3-20（`20abafb1`）。
 - **仍是开放的**（记录在案，不是漏读）：R3-21 宽度代价（与 R3-11 ① 同一修法）、R3-22 `z_call` 臂改显式 abstain、R3-23 switch-continue 的（i）诊断口径或（ii）支持。
 - **记录不改**：Pass C 节保留的两处 debug 级断言（N² 热循环内那一处、comptime 已证的那一处）；`try_ptr` 通路接线完整但当前语料未把它逼出来（未受测）。
-- **兜底面**（设计分工，非读数缺口）：容器操作数由静态锁步门 `check-walk-lockstep.py` 承担；标记载荷由残标门（`check-marker-residue.sh`）与操作数差分审计（`ZIG_CO_AUDIT_AIR_OPERANDS=1`）承担。
+- **兜底面**（设计分工，非读数缺口）：容器操作数由静态锁步门 `check-walk-lockstep.py` 承担；伪指令载荷由残留伪指令门（`check-pseudo-residue.sh`）与操作数差分审计（`ZIG_CO_AUDIT_AIR_OPERANDS=1`）承担。

@@ -225,7 +225,7 @@ Frame(f) = {
   pc 初始化/重置 = 整数 0（入口 ✓，caller 可写），@yield/站结果就绪后 = 该恢复点的稠密序号
 - 重复 resume 已终态（done/canceled）→ 入口 unreachable（UB，配对违反）；
   门卫合成与否只看函数级 optimizeMode（Debug/ReleaseSafe 进 panic，ReleaseFast/Small
-  静默 UB）——`@setRuntimeSafety` 细粒度开关暂不识别（局限：marker 未载 safety 位，真需时再加）
+  静默 UB）——`@setRuntimeSafety` 细粒度开关暂不识别（局限：伪指令未载 safety 位，真需时再加）
 
 ### 5. 生命周期闭环
 
@@ -436,9 +436,9 @@ Frame(f) = {
 
 > 与 `docs/conventions.md §7` 同源，语义侧重申分工边界。本次 `15a2fd51→8b1d18c6 36 files 1522+` 实证已达最优形态，后续的发射端切片延续此纪律。
 
-**分工**：`Sema` 只发类型正确的 `AIR` 标记（`z_call/z_yield/z_spawn/z_resume/z_cancel/z_task` + 入口派发由 `z_lower` 用标准 `switch_br` 合成；`z_labeladdr`/`z_indirectbr` 已**全链路删除**（2026-09-19 ✓），跳转拼写 = `z_label`/`z_br`/`z_condbr`），`frame` 布局/`spill`/`dispatch`/`driver` 全在 `src/z_lower.zig` 单 `pass` 闭环；`Sema` 不展开控制流、不定帧版式。
+**分工**：`Sema` 只发类型正确的 `AIR` 伪指令（`z_call/z_yield/z_spawn/z_resume/z_cancel/z_task` + 入口派发由 `z_lower` 用标准 `switch_br` 合成；`z_labeladdr`/`z_indirectbr` 已**全链路删除**（2026-09-19 ✓），跳转拼写 = `z_label`/`z_br`/`z_condbr`），`frame` 布局/`spill`/`dispatch`/`driver` 全在 `src/z_lower.zig` 单 `pass` 闭环；`Sema` 不展开控制流、不定帧版式。
 
-**最小侵入**：`Sema 526`（`446` 连续 `z_*` 块 + `~80` 钩子）为标记层必须下限——`zGetTaskInfo` 合成 `@Task()`、`zGetActorRetTy`/`zRecordUserRetTy`/`zUserRetTyOfCallee` 维护 `UserRet→ActorRet` 边表、`7×zirZ*` 复用 `analyzeCall` 推导，`port` 时整块 `cp` 即可；其余 `tokenizer/Parse/Ast 20+`、`Zir 82`、`InternPool 16`、`Air 73` 均为定义/门禁，`LLVM 96` 仅 `4` 守卫。
+**最小侵入**：`Sema 526`（`446` 连续 `z_*` 块 + `~80` 钩子）为伪指令层必须下限——`zGetTaskInfo` 合成 `@Task()`、`zGetActorRetTy`/`zRecordUserRetTy`/`zUserRetTyOfCallee` 维护 `UserRet→ActorRet` 边表、`7×zirZ*` 复用 `analyzeCall` 推导，`port` 时整块 `cp` 即可；其余 `tokenizer/Parse/Ast 20+`、`Zir 82`、`InternPool 16`、`Air 73` 均为定义/门禁，`LLVM 96` 仅 `4` 守卫。
 
 **命名/注释**：新增一律 `z_` 前缀 + 首行 `// z-pass：` 段注（职责/时序/守卫原因），`grep -rn "z-pass\\|z_\\|isZFn" work/zig-src` 即 `port` 补丁；`36` 文件清单即清单，`z_lower` 只增不扩 `Sema`。
 
@@ -468,9 +468,9 @@ Frame(f) = {
 
 ### 3. Split 规则
 
-- suspend 点（`z_yield`/`z_call` marker）所在 body 一切两半：head 尾合成 `store pc＋ret`，
+- suspend 点（`z_yield`/`z_call` 伪指令）所在 body 一切两半：head 尾合成 `store pc＋ret`，
   后半即 resume 块（块头 = label），id 进 indirectbr 目标表。
-- resume 块可嵌任意深度（if/循环/try 内皆可）；consumer 指令（marker 作操作数者）随 head→resume
+- resume 块可嵌任意深度（if/循环/try 内皆可）；consumer 指令（伪指令作操作数者）随 head→resume
   自然归属（指令搬家带走 payload 子树，AIR extra 索引结构保证）。
 - 同一 consumer 含多 suspend：迭代 split（先切出的 R 再切），求值序保持。
 
@@ -694,11 +694,11 @@ keep-body／split≡label 不另造原语／Task.entry／指针(b)＋触发拓�
 
 **为什么 deliveness**：LLVM 后端自带 DCE/GVN；`Air.Liveness` 只服务两件事——跳过“结果未被使用”的纯指令（`fgIsUnused`）与 load 消冗余/重算（`canElideLoad`），都是 IR 卫生，不是正确性硬需求（无 liveness 时 `canElideLoad` 保守 `return false`）。故 pass 生成的 body 采用 **deliveness**：全量发射，交给 LLVM 清理。
 
-**边界**：`wantsLiveness` 的 `.stage2_llvm` 分支仅在 body **无 z tag** 时开 liveness（`!air.hasZTag()`，2026-09-30 落地）。lowered z_fn 必带 `z_label`/`z_br`/`z_condbr`，而 `Air.Liveness` 建模的是**结构化 CFG**（`br.block_inst` + `block_scopes` + 嵌套 body）；flat emitter 产的是**扁平 label CFG**（跳 `z_label(id)`，无对应 block/scope）= 这是“不实现按 label 的数据流分析”的有意取舍，不是缺陷。普通函数、以及经 pass 展开但无 z tag 的普通函数，都走上游 liveness；分析已失败而残留标记的 body 也跳过。`Air/Liveness.zig` 对全部 z tag 标 `unreachable` 是**故意的 fail-loud**（标记类只在“已失败”编译残留；label 类才是表示鸿沟）。
+**边界**：`wantsLiveness` 的 `.stage2_llvm` 分支仅在 body **无 z tag** 时开 liveness（`!air.hasZTag()`，2026-09-30 落地）。lowered z_fn 必带 `z_label`/`z_br`/`z_condbr`，而 `Air.Liveness` 建模的是**结构化 CFG**（`br.block_inst` + `block_scopes` + 嵌套 body）；flat emitter 产的是**扁平 label CFG**（跳 `z_label(id)`，无对应 block/scope）= 这是“不实现按 label 的数据流分析”的有意取舍，不是缺陷。普通函数、以及经 pass 展开但无 z tag 的普通函数，都走上游 liveness；分析已失败而残留伪指令的 body 也跳过。`Air/Liveness.zig` 对全部 z tag 标 `unreachable` 是**故意的 fail-loud**（伪指令类只在“已失败”编译残留；label 类才是表示鸿沟）。
 
 **审计清单（deliveness 把负担从“liveness 剪枝”转成“每个发射点未被使用时也要安全”；新增 AIR tag 或改发射点时必须逐个复核）**：
 - `airSaveErrReturnTraceIndex`（`err_ret_trace == .none` 时走 0 路；旧剪枝下此指令恒 dead）
 - `airArg`（user arg 给 undef）
 - `airErrReturnTrace`（**已核安全，不需 0 路**，2026-09-30）：断言不因 deliveness 而响——Sema 只在函数确有 trace 时发射 `.err_return_trace`（`cc == .auto` 由调用方 param，`cc != .auto` 由 `setupErrorReturnTrace` 插入的 `set_err_return_trace` 序曲；后者是 `mustLower`，deliveness 也照发），故断言处 `err_ret_trace` 恒非 `.none`。实测 `.c` 函数含 `@errorReturnTrace()` 的 AIR 里 `set_err_return_trace` 先于 `err_return_trace`。
 
-**残留标记不泄漏到后端**：分析已失败的编译里，`zLowerFnBody` 对残留标记返回裸 `error.AnalysisFail`（不挂第二条诊断），调用方 `ensureFuncBodyUpToDate` 记为 transitive failure，`analyzeFnBodyInner` 返回错误后 `analyzeFuncBody` 不再排 codegen。清编译仍在函数源处报 `z pass could not lower`。回归门：`work/tools/check-marker-residue.sh`（reject transcript 里出现后端 backstop 文案即失败）。
+**残留伪指令不泄漏到后端**：分析已失败的编译里，`zLowerFnBody` 对残留伪指令返回裸 `error.AnalysisFail`（不挂第二条诊断），调用方 `ensureFuncBodyUpToDate` 记为 transitive failure，`analyzeFnBodyInner` 返回错误后 `analyzeFuncBody` 不再排 codegen。清编译仍在函数源处报 `z pass could not lower`。回归门：`work/tools/check-pseudo-residue.sh`（reject transcript 里出现后端 backstop 文案即失败）。

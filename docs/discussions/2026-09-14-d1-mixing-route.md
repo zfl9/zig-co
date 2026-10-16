@@ -19,14 +19,14 @@
 |---|---|
 | spec | `docs/zpass-final.md:53`：混用 → 编译错（**设计边界**，非未做） |
 | AstGen | `lib/std/zig/AstGen.zig:4621`：每个 z_fn 一次词法扫描，`z_fn_stack` 的 `has_yield` 与 `has_call` 同时为真即 `failNode("z_fn cannot mix z_call and @yield")` |
-| z_lower 路由表 | `src/z_lower.zig:582/603`：`lowerLeaf` 要求 `yield>0 且 call==0`；`lowerCompositor` 要求 `call>0 且 yield==0`。混用时**两个 plant 都不认领** ⇒ marker 泄漏 ⇒ 后端 backstop `TODO (LLVM): z_call marker reached codegen` |
+| z_lower 路由表 | `src/z_lower.zig:582/603`：`lowerLeaf` 要求 `yield>0 且 call==0`；`lowerCompositor` 要求 `call>0 且 yield==0`。混用时**两个 plant 都不认领** ⇒ pseudo-instruction 泄漏 ⇒ 后端 backstop `TODO (LLVM): z_call pseudo-instruction reached codegen` |
 
 ⇒ 放宽的第一处（AstGen 那个 `if`）只是**一行**；真正的工作量在"让 comp plant 也能承载 `@yield`"。
 
 ## 2. 实测：混用的形状远比预期统一（本轮普查，决定性）
 
 用脚本按 **z_fn 体**（不是文件）统计（`work/tools/census-mixed-zfn.py`，可重跑取证：`python3 work/tools/census-mixed-zfn.py tests-bug`；
-花括号配对提取每个 `z_fn name(...) {...}`，只在体内数 marker）：
+花括号配对提取每个 `z_fn name(...) {...}`，只在体内数 pseudo-instruction）：
 
 | 统计项 | 起初发布 | **校正后（2026-09-14 修正工具后重算）** |
 |---|---|---|
@@ -195,7 +195,7 @@ newChild 返回后的强制回卷与叶原有清理（`async_cancel→CQE`）时
 | 改写工具 | `work/tools/rewrite-mixed-zfn.py`（幂等、`--dry-run`、断言 + 原子写） |
 | 改写文件 | 62（全部混用体） |
 | 直接转绿并迁入 `tests/` | **32**（断言全部未改——挂起次数不变，已实测） |
-| 转为形状队列 | **30**（首错从"设计边界"变为真实形状：34 marker NYI 等） |
+| 转为形状队列 | **30**（首错从"设计边界"变为真实形状：34 pseudo-instruction NYI 等） |
 | `tests-bug/` 残留混用体 | **0** |
 | 验收 | tests **407/407** 双模式 · reject 37/37（注解 `OK`／`gaps=0`）· bug **43**（crash=0） |
 

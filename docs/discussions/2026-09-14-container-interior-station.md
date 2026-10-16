@@ -34,7 +34,7 @@
 已可用的两种"站+容器"发射模型：
 
 1. **臂模型**（`arm_sites`，2026-09-13 起，`branch-promote-if-else` 已转正）
-   - 准入（`z_lower.zig:7875-7935`）：臂内 marker 位置固定、marker 后只许 `store` 进投递槽 / `br`，
+   - 准入（`z_lower.zig:7875-7935`）：臂内 pseudo-instruction 位置固定、pseudo-instruction 后只许 `store` 进投递槽 / `br`，
      **非 void 子值必须投递**且 `child_r_ty == result_ty`；站的实参必须是 `.arg`/常量。
    - 组装（`plantFrontAssemble`）：**二臂 cond 专用** —— `segment_buffers: [2]`、
      `z_then_section_id`/`z_else_section_id`、`rs_jump = appendZCondBr(...)`；**没有 `appendZSwitchBr`** ✗。
@@ -46,7 +46,7 @@
    - 该模型的硬边界：容器一旦**内含站**，恢复路要跳进容器内部，而段流没有"容器内部"这个概念 ✗
      （`catch-join` 之所以能做，是因为它把站**提**到容器外，只让值选择留在容器里）。
 
-环机制（`loop_site`）明确排除站（`:7946` "markers live in arms, never enter sites"）；switch 机制
+环机制（`loop_site`）明确排除站（`:7946` "pseudo-instructions live in arms, never enter sites"）；switch 机制
 （`lowerCompSwitch`）保留原生 `switch_br` 并把臂段就地拼进各臂 —— 是唯一已有"N 臂 + 原生结构"的发射器。
 
 ---

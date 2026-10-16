@@ -102,7 +102,7 @@ reject 37/37 + `gaps=0` ✓；在账例首错复验 ✓。**F5（其余 void 格
 
 ### F3：leaf 侧 `z_yield` 在**聚合结果**上拒 ✗
 
-`tail-return--{arr4, struct2, union-tag}` 全部 REJECT，首个错误是 **`z_yield marker reached codegen`**
+`tail-return--{arr4, struct2, union-tag}` 全部 REJECT，首个错误是 **`z_yield pseudo-instruction reached codegen`**
 （即**孩子**（leaf）没降下来，不是 comp 侧）。`vector` / `slice-u8` / `*const u32` 反而 PASS。
 ⇒ 与 G3 `z_yield` 族同源（`array-union-cross` 就是数组×联合），但**该族没有按类型铺开**，矩阵给出了完整清单。
 
