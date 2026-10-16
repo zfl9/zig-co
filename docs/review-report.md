@@ -861,4 +861,22 @@
 - **`loop_switch_br` 只在 switch-continue 形态出现**：普通 switch 在循环里（`probe-dispatch-1/2.zig`）与 labeled switch（`probe-battery-labeledswbreak.zig`）降级体里都是 `switch_br`；而 continue 形态已在 R3-23 被拒 ⇒ 发射体与 plan 里那些 `loop_switch_br` 臂在今天的输入下不可达（Pass B 已记），它是 R3-23 方案 (ii) 的对象。
 - **两条路由的自检分工（实测，解释了 `assertLowered` 为何只挂 z_fn）**：z_fn 的体被展平成 z 标签（容器只剩入口 `switch_br`），自检 = `assertLowered`（结构/越界/重复定义/发射序/支配/残标）+ `verifyEmittedBody`（发射后：重复指令/槽对齐/漏引用/操作数/支配）；plain 路只做 `expandDrive`/`expandSpawn` 的就地展开（append-only），体保持普通 AIR 交后端 ⇒ 自检 = `verifyLoweredAir` + 残标报告。函数末尾的注释把理由写明了：claimed body 可能把被取代的标记留在死代码里（死代码后端不走，且 `assertLowered` 已证可达体干净），而未被声称的体才会把活标记交出去。
 
-- **状态**：Pass D 未改任何源码；指纹与水线维持 `b3156eaf` / 526·62·64·76-5-0。待定向后实施：`slot` 读 `.none`（R3-20）、`z_call` 臂改 abstain（R3-22）、switch-continue 的诊断或支持（R3-23）、宽度代价与 R3-11 ①（R3-21）。
+- **状态**：Pass D 未改任何源码；指纹与水线维持 `b3156eaf` / 526·62·64·76-5-0。待定向后实施：`slot` 读 `.none`（R3-20）、`z_call` 臂改 abstain（R3-22）、switch-continue 的诊断或支持（R3-23）、宽度代价与 R3-11 ①（R3-21）。（R3-20 已由 `20abafb1` 实施，见其节处置行。）
+
+## 2026-10-16 — `z_lower.zig` 逐行覆盖清单（结项）
+
+> 缘起：此前按轮次记发现，但没有一处汇总“哪一段由哪一轮读过”，“是否读全”要靠翻各轮标题推断。此节按
+> 当前树（7935 行）结项。各轮读到的是**当时修订**，其后被提交改动的 hunk 由那些提交自身的 diff 复验覆盖
+> （本报告不声称“改动之后全文重读”）；命中形状仍以各轮探针与对应节为准。
+
+| 当前行段（2026-10-16） | 内容（Part 分区表） | 逐行轮次 |
+|---|---|---|
+| 1–1756 | Part 1 头部/导航、2 AIR reader、3 frame/task 路由、4 门、9 comp 助手、10 station 解码、13 `ZSite` | Pass C（2026-10-15；“行 1–1713” = 当轮修订的同一区间，其后 R3-14..19 的改动把边界推到今天） |
+| 1757–2567 | Part 15 `RefWalker`/`visit`/`extra`、Part 16 自检族 | Pass D（2026-10-15，逐行 + 探针，R3-20..23） |
+| 2568–4333 | Part 17 drive/expand/spawn、Part 18 `LowerWriter` | 2026-10-12 轮（“Part 17 2520–3952 + Part 18 3953–4249”） |
+| 4334–7935 | Part 19 flat plan/发射器 | 2026-10-15 轮（“Part 19 4250–7788”，R3-01..13） |
+
+- **结论**：Part 分区表里的每个 Part 都至少经过一轮逐行精读，相邻轮次的区间在边界处相接，无未读空洞；最近一个落地项是 R3-20（`20abafb1`）。
+- **仍是开放的**（记录在案，不是漏读）：R3-21 宽度代价（与 R3-11 ① 同一修法）、R3-22 `z_call` 臂改显式 abstain、R3-23 switch-continue 的（i）诊断口径或（ii）支持。
+- **记录不改**：Pass C 节保留的两处 debug 级断言（N² 热循环内那一处、comptime 已证的那一处）；`try_ptr` 通路接线完整但当前语料未把它逼出来（未受测）。
+- **兜底面**（设计分工，非读数缺口）：容器操作数由静态锁步门 `check-walk-lockstep.py` 承担；标记载荷由残标门（`check-marker-residue.sh`）与操作数差分审计（`ZIG_CO_AUDIT_AIR_OPERANDS=1`）承担。
