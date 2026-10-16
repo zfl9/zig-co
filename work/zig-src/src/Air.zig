@@ -916,10 +916,11 @@ pub const Inst = struct {
         // -- z coroutine primitive pseudo-instructions (z-pass; Sema emits, the z_lower pass expands
         // and rewrites, must never reach codegen) --
         /// `z_call callee(args)`: in-frame inline call pseudo-instruction. Uses the `ty_pl` field with
-        /// the `Call` payload (args_len = user args + 3 hidden) + trailing unique inner
-        /// `.call` ref (callee + args all live on inner, the pseudo-instruction owns no
-        /// duplicates). Result type = UserRet (ty field stored explicitly; the pass
-        /// builds result slots from ty).
+        /// the `Call` payload (args_len = user args + 3 hidden) plus one trailing word: the inner
+        /// `.call`'s instruction index (an `Index`, not a `Ref`). Sema cuts that call out of the
+        /// block flow, so no body owns it and callee + args stay in its own argument table: the
+        /// pseudo-instruction names it structurally and owns no operand. Result type = UserRet (ty
+        /// field stored explicitly; the pass builds result slots from ty).
         @"z_call",
         /// `@Task()`: task type pseudo-instruction. Uses the `ty_op` field (operand = void_value).
         /// Evaluates to a *@Task() type value.
@@ -1311,8 +1312,8 @@ pub const Call = struct {
 };
 
 /// z-pass `@spawn` pseudo-instruction payload (stored in extra, passed via `ty_pl.payload`).
-/// The `call` chain's inner z_call pseudo-instruction (its trailing is the inner `.call`:
-/// callee + args); the `alloc` chain's Sema co-emitted native try ref (operand is the
+/// The `call` chain's inner z_call pseudo-instruction (whose trailing index names the inner
+/// `.call` holding callee + args); the `alloc` chain's Sema co-emitted native try ref (operand is the
 /// `spawn_alloc(alloc, 0)` call, size placeholder backfilled by the pass; success value
 /// is []u8, Sema owns the error road, plan A). At expansion the pass wraps the inner
 /// call with alloc adjudication + head init + first call. Result type = `!*@Task()`.

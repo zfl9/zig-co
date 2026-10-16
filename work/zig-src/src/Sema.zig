@@ -7825,11 +7825,11 @@ fn zCallExpand(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
     if (inner_pos == block.instructions.items.len) inner_pos = call_start;
     block.instructions.items.len = inner_pos;
 
-    // outer `.z_call` pseudo: UserRet type; payload = Call{args_len} + trailing
-    // inner `.call` ref (callee + args all live on inner, the pseudo owns no
-    // duplicates). Method syntax contributes one extra argument: the receiver, which
-    // analyzeCall prepends from `args_info`'s bound arg and the station must copy like any
-    // other.
+    // outer `.z_call` pseudo: UserRet type; payload = Call{args_len} + one trailing
+    // word holding the inner `.call`'s instruction Index (callee + args all live on
+    // inner, the pseudo owns no duplicates). Method syntax contributes one extra
+    // argument: the receiver, which analyzeCall prepends from `args_info`'s bound arg
+    // and the station must copy like any other.
     const bound_args: u32 = switch (args_info) {
         .zir_call => |call| @intFromBool(call.bound_arg != .none),
         else => 0,
@@ -8171,8 +8171,9 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     } }, null, .@"z_call");
     const user_ret_ty = try sema.zUserRetTyOfInnerCall(&ok_sub, func_src, inner, func_ref);
     // pseudo-instruction: UserRet type; the pass uses it for Result checks and result
-    // slots; trailing inner `.call` ref (callee + args all live on inner). Inner
-    // actor calls are .call; pseudo-instructions are the z_call primitive (LLVM todo backstop).
+    // slots; the trailing word holds the inner `.call`'s instruction Index (callee + args
+    // all live on inner). Inner actor calls are .call; pseudo-instructions are the z_call
+    // primitive (LLVM todo backstop).
     try sema.air_extra.ensureUnusedCapacity(sema.gpa, @typeInfo(Air.Call).@"struct".fields.len + 1);
     const zcall_payload = sema.addExtraAssumeCapacity(Air.Call{
         .args_len = @intCast(spread.len),

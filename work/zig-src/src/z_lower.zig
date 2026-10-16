@@ -2097,17 +2097,17 @@ fn Walker(comptime SemaPtr: type) type {
             // ty_pl + no Ref extra (index bodies/u32): safely ignored.
             .block, .dbg_inline_block, .loop,
             => return .{ .ok = true, .found = false },
-            // ty_pl + z pseudo-instruction (with Ref extra): z_call trailing's unique inner `.call` ref
-            // (args_len counts only; user args belong to inner, no double ownership);
+            // ty_pl + z pseudo-instruction:
+            // z_call = Call{args_len} payload + one trailing word, which is the inner `.call`'s
+            // instruction index (an `Index`, not a `Ref`): Sema cuts that call out of the block
+            // flow, so no body owns it and callee + args stay in its own argument table, walked by
+            // `visitStationArgs` right after this arm returns. The pseudo-instruction owns no
+            // operand of its own here.
+            .@"z_call" => return .{ .ok = true, .found = false },
             // z_spawn = ZSpawn{allocator, call, alloc, ctx_value}, visit all four slots.
             // The fourth is `.none` whenever the context declares `init` (the pass builds the
             // field by calling `init_fn`, not from a value), and a skipped spawn leaves this
             // arm to run over a live pseudo, so `.none` must stay a legal input here.
-            .@"z_call" => {
-                const payload = datas[@intFromEnum(idx)].ty_pl.payload;
-                const extra_ptr = &walker.sema.air_extra.items[payload + 1];
-                return walker.slot(@as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)), walker.writableExtra(extra_ptr), ctx);
-            },
             .z_spawn => {
                 const payload = datas[@intFromEnum(idx)].ty_pl.payload;
                 const items = walker.sema.air_extra.items;
@@ -3627,7 +3627,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
         const init_args_borrowed: []const Air.Inst.Ref = @ptrCast(init_args_span);
         try init_args_owned.appendSlice(gpa, init_args_borrowed);
     }
-    // zcall: R + inner .call ref (trailing).
+    // zcall: R + the inner .call's trailing Index.
     const zcall_idx = zcall_ref.toIndexAllowNone() orelse return spawnSkip("const zcall_idx = zcall_ref.toIndexAllowNone()");
     if (tagOf(sema, zcall_idx) != .@"z_call") return spawnSkip("if (tagOf(sema, zcall_idx) != .@\"z_call\")");
     const zcall_ty_pl = dataOf(sema, zcall_idx).ty_pl;
