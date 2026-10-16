@@ -21,7 +21,13 @@ cond_br-arm form is `tests/zcall-shared-arg-branch-arms.zig`, and the spill road
 the entry dispatch's case edges (R3-07): with the relink bug still in place the sequential form now
 declines inside the pass (`emit-verify-dominance`) instead of reaching LLVM.
 
-## Current status (2026-09-14): **31 files on the books**
+## Current status (2026-10-16): **0 files on the books**
+
+The directory holds only this README. The last bookings (the shared-station-argument pair in the
+`## 2026-10-15 booking` section above) graduated the day they were opened, and G3, the last group
+without a closure line, is closed below; no case here is waiting on a disposition.
+`./work/run-bug.sh` runs an empty pool; what remains is the triage record and the per-group
+dispositions.
 
 ### The G1 group is closed (2026-09-14)
 
@@ -212,7 +218,7 @@ zcall-switch-promote zcall-two-in-expr zcall-void-result zfn-catch-cross-unwrap 
 zfn-comptime-type-zcall-cross zfn-const-catch zfn-erru-nested zfn-generic-nested-outer-cross
 zfn-print-multi zfn-try-call zfn-try-two-call
 
-### G3 pseudo-instruction NYI (35): `TODO (LLVM): z_* pseudo-instruction reached codegen`
+### G3 pseudo-instruction NYI -- **closed 2026-10-16** (was 35): `TODO (LLVM): z_* pseudo-instruction reached codegen`
 A lowering pass declines the body, so the codegen backstop fires on the leftover pseudo-instruction.
 Counted by first error (the rule this heading states); the tally grew from 11 to 34 on 2026-09-14 because the
 G1 repair converted mixed bodies into conventional shapes -- exactly the intended outcome (a design
@@ -232,8 +238,13 @@ shows this symptom first.
 
 The optional/union rows above (and any future "only scalars may cross a suspend" row) are **NYI**, not a
 design boundary: the project goal is that a plain `fn` becomes a `z_fn` by adding `@yield`/`z_call` and then
-compiles and runs correctly (least-surprise). They are queued work -- see docs/zpass-open-issues.md item 24 --
-not open decisions.
+compiles and runs correctly (least-surprise). They were queued work, not open decisions (the ledger's
+`非标量值跨挂起` section carries their disposition).
+
+Closed 2026-10-16: every name in this group is a `tests/` case now -- checked name by name against all
+four directories (34/34 z_call names present in `tests/`, none left here, in `tests-reject/`, or in
+`tests-probe/`), and the `z_yield` row's `vector-shuffle-splat` graduated 2026-09-16. The list stays as
+the record of the era when the codegen backstop carried these shapes.
 
 ### G5 spawn-flavor blockers (0): both cases now have a lowering path
 
