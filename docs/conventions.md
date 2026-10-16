@@ -198,7 +198,7 @@ release：0.15.2+ztask
 
 ## 7. 代码纪律（高内聚·低耦合·最小侵入）
 
-**目标**：`z` 语义对上游 `zig 0.15.2` 最小侵入；变体逻辑收敛 `src/z_lower.zig` 单 `pass`，各层仅留标记/门禁，
+**目标**：`z` 语义对上游 `zig 0.15.2` 最小侵入；变体逻辑收敛 `src/z_lower.zig` 单 `pass`，各层仅留最小必要改动与门禁，
 方便 `git diff --stat` 一键重放 `port` 到新版上游。
 
 **禁魔术值／禁补丁式修复**：架构正确优雅，bug 根治；考虑 port 到新版本 zig
@@ -213,7 +213,7 @@ release：0.15.2+ztask
 
 **注释**：
 - 每处新增首行 `// z-pass：` 或 `/// z-pass：` 段注，写清职责/时序/守卫原因，无注释的新分支视为未完成；
-- `Sema` 侧只留标记层——`Task` 合成/`R→ActorRet` 边表/复用 `analyzeCall` 推导的 `zirZ*`，`port` 时整块 `cp` 即可；
+- `Sema` 侧只留发射层——`Task` 合成/`R→ActorRet` 边表/复用 `analyzeCall` 推导的 `zirZ*`，`port` 时整块 `cp` 即可；
 - `AIR` 新 `tag` 即 `z_lower` 输入契约，其余层仅防御透传；`LLVM` 仅少量 `if(is_z_fn)` 守卫 +
   `z_label`/`z_br`/`z_condbr` lowering（入口派发 = 标准 `switch_br`）。
 

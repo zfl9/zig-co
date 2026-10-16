@@ -104,7 +104,7 @@ pub const ZTaskContext = struct {
 **a) 语言层的“窄拒绝清单”** ✓（spec §5.2 ✓ —— 这三类是**有意**保留的拒绝 ✓）：
 
 * `defer` / `errdefer` **体内**挂起（`@yield` 或 `z_call`）✓；
-* **comptime 内**使用标记（`@yield`/`z_call`/`@spawn`/`@resume`/`@cancel`/`@task` ✓）；
+* **comptime 内**使用原语（`@yield`/`z_call`/`@spawn`/`@resume`/`@cancel`/`@task` ✓）；
 * **递归**（直接 ✓ 或间接 ✓）。
 
 **b) `z_fn` 自身的形状** ✓：
