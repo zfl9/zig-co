@@ -3186,6 +3186,9 @@ fn driveActorInner(
 const Arm = enum { body, then_body, else_body };
 const PseudoLoc = struct { owner: ?Air.Inst.Index, arm: Arm, pos: usize };
 
+/// Which pseudo-instruction family a search looks for: `.drive` = the resume/cancel pair (the drive
+/// layer), `.spawn` = z_spawn. z_call and z_yield are found by their own walks, not through this
+/// enum.
 const PseudoKind = enum { drive, spawn };
 fn wantPseudoTag(pseudo_kind: PseudoKind, inst_tag: Air.Inst.Tag) bool {
     return switch (pseudo_kind) {
@@ -5081,10 +5084,10 @@ fn allocStaysOnStack(
 /// pseudo-instruction itself. Both kinds of pseudo-instruction that carry a result use it: a
 /// station's child writes the result in the run that resumes past the pseudo-instruction, and a
 /// yield's rejoin arm copies the task payload into its slot in that same run, so in both cases the
-/// reads are the caller's own uses and no later write reaches the slot. A read the loop carries
-/// back is caught
-/// by the station test below: the segment comparison alone cannot see it, because the loop head is
-/// written down once and its second iteration runs after the station the first iteration stopped at.
+/// reads are the caller's own uses and no later write reaches the slot. A read the loop carries back
+/// is caught by the station test below: the segment comparison alone cannot see it, because the loop
+/// head is written down once and its second iteration runs after the station the first iteration
+/// stopped at.
 fn pseudoReadsStayInRun(
     sema: *Sema,
     order_walk: *const OrderWalk,
@@ -7917,19 +7920,19 @@ fn emitPlan(
     {
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
-        for (plan.sites.items) |site_pseudo| {
+        for (plan.sites.items) |site| {
             const hit = zcu.z_drain_ranges.get(.{
                 .func = func_index,
-                .site = site_pseudo.toRef(),
+                .site = site.toRef(),
             }) orelse continue;
             if (hit.len == 0) continue;
             var spliced = false;
             for (emitter.drains_used.items) |used_site| {
-                if (used_site == site_pseudo) spliced = true;
+                if (used_site == site) spliced = true;
             }
             if (!spliced) ice(
                 "cancel drain for z_call site %{} was never spliced",
-                .{@intFromEnum(site_pseudo)},
+                .{@intFromEnum(site)},
             );
         }
     }
