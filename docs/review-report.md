@@ -731,6 +731,8 @@
 - **机制**：`spillAnalyze` 是 `for order_walk.order.items |def| { for (0..inst_count) |user_idx| { … useIsLoopCarried … } }` 的 **N² 双重循环**，而 `useIsLoopCarried → stationRunsAfterUse → commonLoopBody(a,b)` 每次调用都从 `a` 沿 `parentBody`（每层一次 `body_of.get`）爬完整条祖先链（O(depth)）；只有一个站点时 `seg_of` 使几乎每对都进该分支。量级对上：约 1M 对 × 平均 ~200 层 ≈ 2×10^8 次 `body_of.get` ≈ 28s ✓。这也解释了对照组为什么还要 ~7s：N² 双重循环本身在，只是每对便宜；depth 把每对变贵。
 - **修法建议（未实施）**：① `commonLoopBody` 的祖先爬链换成**每体预计算的 loop-祖先链**（无循环时为空链 ⇒ O(1) 早退，彻底去掉每对的 depth 因子）；② `station_body`/`station_pos` 等与 use 无关的量提出 `for stations` 乃至双重循环；③ `body_of`/`pos_of` 的每用户查找在双重循环里重复，可按体缓存。①收益最大且最小。
 - **与包线的关系**：256 层内（≈128 层构造）实测 120 层构造埋站 **5.7s** vs 顶层站 4.9s（差 0.8s），超线性区已被包线挡在**不可达处**；因此①应在“将来抬包线”之前做，而非现在（当前收益 <1s）。
+- **① 已落地（2026-10-17，`31775c83`）**：`commonLoopBody` 的祖先爬链换成每体预计算的 loop-祖先链（无循环 O(1) 早退、否则 O(loop 深度)、零 `body_of` 查找）；同一条改动同时把宽度轴从 72s / 133s 压到 5s 级（见“z_fn 的代价还有一条宽度轴”条目的处置节）。②③（残余常数）仍开放。
+- **深层轴未复测**：本条的 400 层埋站数字（39.3s）与 eu-stack 定位早于本轮改动，且当年的形状探针 `tests-probe/deep-zfn-400.zig` 已不在树内；复测需重建该形状 + 临时把包线抬到 1e6 的构建。在复测之前本条保持开放 —— 机制已改，但没有新数字（不得据此认为深层轴已解）。
 
 
 ### 决定与落地（2026-10-15，`b51c7bee`）
@@ -821,7 +823,13 @@
 - 对照恒定（≈3.4s，且不随臂数变）⇒ 增长全部来自 z pass；两条形态的指数都在 **2～3 之间**（zbulk：6.51→22.46→133.96；cap：72.18→354.48）。
 - **相位夹逼**（`work/tmp/passd/timeline400.txt`，`--debug-log z_lower` 加时间戳）：2 秒内到达 1084 行日志，然后**整整 67 秒一行日志都没有**，之后是 alloc-promotion 的日志。空档前的最后两行是 `plan func=… air_len=2824` 与 `survey: func=… bodies=1201 yields=1 …`，空档后的第一行是 `alloc no segment: side=user tag=store member=0`。所以热点窗口**恰为** `order_walk` 构建 + `lowerTries` + `spillAnalyze` —— 与 R3-11 的 eu-stack 定位（`emitPlan → spillAnalyze → useIsLoopCarried → stationRunsAfterUse → commonLoopBody → parentBody`）吻合。
 - **对 R3-11 前提的修正**：R3-11 只测了**深度**轴，并由“256 层内 120 层构造埋站 5.7s vs 顶层 4.9s”推出“当前收益 <1s”。**宽度轴当时没测**，而 `max_body_nesting` 只管嵌套深度 ⇒ 400 臂的体在**包线之内**就要付 70s（700 臂 354s）。因此 R3-11 ①（把 `commonLoopBody` 的每对祖先爬链换成**每体预计算的 loop-祖先链**）不只是“抬包线之前的前置”，它同时是这条宽度代价的修法；②（把 `body_of`/`pos_of` 的每用户查找按体缓存/提出循环）是第二档。
-- **未实施**（按指示先收集）。
+- **已落地（2026-10-17，`31775c83`；指纹 `2f239bc2`）**：两半都改了，宽度轴从 72s / 133s 降到 5s 级。
+- **归因（临时相位计时器 + pair 计数器，构建 `db915eaa`，已删）**：72.04s 里 `spillAnalyze` 独占 **70.4s**（survey 2ms、plan-build 1ms、lower-tries 2ms、order-walk 4ms、promote 1ms），`verifyEmittedBody` 不在其中 —— 相位夹逼记下的“67 秒无日志空档”由此获得精确落点。pair 循环计数：`defs=408 × insts=2824 ⇒ pairs=1 152 192`，其中 **99.8% 进入 `useIsLoopCarried`**，而它当时的第一步 `subjectRedefinedBefore` 会**扫读用户所在整个 body**（脊上用户 ≈400 成员）⇒ ≈4.6×10⁸ 次哈希查找 ≈ 那 70s。
+- **修法一（求值顺序，行为不变）**：`useIsLoopCarried` 先问廉价半 `stationRunsAfterUse`（两次位置查 + loop 祖先比较），`subjectRedefinedBefore`（整 body 扫描）只在必要时跑。布尔等价（`!A && B` ≡ `B && !A`），且**调用方的 pair 循环本身未动** ⇒ 每对的答案与 decline、报文逐位不变。
+- **修法二**：`Survey.BodyInfo` 增 `enclosing_loop`，在全部体登记后**按 id 一趟**填好（`assert(parent < body_id)` 把“父先于子”钉成不变量）；`Survey.innermostLoop`（自身是 loop body 即返回自身，否则返回其 `enclosing_loop`）；`commonLoopBody` 改为**两条预计算链的锁步外走**：相等即真，否则较深一侧外走一格，任一侧为空即假 ⇒ “不在任何循环里”**O(1)** 早退（绝大多数 pair 的答案），否则 O(loop 深度)，且**零 `body_of` 查找**。旧实现按对从 `a` 沿 `parentBody` 逐层爬（每层一次哈希）—— 正是“站点埋在深处”条目 eu-stack 里 36/46 个最内帧落在 `parentBody` 的那条链。
+- **等价性证据（Δ0 差分）**：临时以 `ZIG_CO_AUDIT_LOOP_ANCESTRY` 挂上旧爬链实现，两侧并算并要求逐位一致 —— 全量语料（538 例）+ 两个宽体形状（1.15×10⁶ 次查询）**零断言**；oracle 与计时器随后全部删除（源码 0 残留）。
+- **残余（已记，未修）**：pair 循环本身仍是 `defs × insts`（2824 指令时 ≈1.2s，即 5s 级耗时里的主体）；②（`body_of`/`pos_of` 稠密化）可再压常数，③（站点子树最大位置）留给站点密集的极宽体。`max_body_nesting` 的常量 doc 已按实测订正（残余代价是“每定义 × 每指令”，不是当初写的“随嵌套超线性增长”）。
+- **与包线的独立关系**：256 包线只管深度，宽度轴从来不在其覆盖内 ⇒ 本修法与包线取值彼此独立；“站点埋在深处”的深层轴机制同源（同一条爬链），但其 400 层数字**未复测**（探针不在树内），见报告末“仍是开放的”行。
 
 **观察（记录，不改代码）**
 
@@ -914,6 +922,7 @@
 - **水线（指纹 `f49c0853`）**：正向 **538/538**（527+11）、reject **63/63**（annotation 64 matched / 0 mismatch / 0 uncovered、pseudo residue OK、guard coverage 30/25/0/5）、单测 **64/64**、anchors **83/5/0**；`tests-probe/` 转正后只剩 README。
 - **已知边界**：发射体三处内部一致性守卫（`body-walk-loop-switch-slot` / `-dispatch-slot` / `-dispatch-head`）与两处“station 结果仍站在原地”检查按构造不可达；万一将来收集漏容器，它们会以 `.emit_shape` 兜底报出（不是静默错值）。
 - **顺带实证（与形状无关的既有规则）**：一个 `@yield`/`z_call` 都没有的纯状态机不是合法 z_fn（`z_fn must contain z_call or @yield`）；`-break-mixed` 首稿因此被拒，补挂起点后通过。
+- **追补（2026-10-17，`aaff3802`）：两处槽类型读取曾跨 append 用长期 `view`**。`emitPlan` 在入口绑一份 `airViewOf(sema)`（**快照**指令切片），而 `lowerTries` 的 stand-in 追加会移动该数组 ⇒ “帧槽类型”与“序言槽指针类型”那两处 `view.typeOf` 读的是**旧切片**。借出审计（`work/tools/audit-borrows.py`）的 `use_after_growth` 正是为这类形状设的门，本节落地时它已经变红 —— 当轮水线只看 `tail` 的汇总行（reject 计数与其余门全绿、报错行被截掉）⇒ 未被察觉；此后一律核对 `run-reject.sh` 的退出码。现在两处各取 `airViewOf(sema)`，并在绑定处写明“首次指令追加即失效，此后只可用于走活 `extra` 指针的读（`getMainBody`）”；审计回到 0 findings，`run-reject.sh` 退出码 0。
 
 **Pass D 追加证据**
 
@@ -955,7 +964,7 @@
 | 4334–7935 | Part 19 flat plan/发射器 | 2026-10-15 轮（“Part 19 4250–7788”，R3-01..13） |
 
 - **结论**：Part 分区表里的每个 Part 都至少经过一轮逐行精读，相邻轮次的区间在边界处相接，无未读空洞；最近一个落地项是 R3-20（`20abafb1`）。
-- **仍是开放的**（记录在案，不是漏读）：R3-21 宽度代价（与 R3-11 ① 同一修法）。（R3-22 与 R3-23 均已结项，见各自条目的处置行。）
+- **仍是开放的**（记录在案，不是漏读）：`z_fn` 深层埋站的超线性复测（机制同源的那条爬链已改掉，但探针不在树内 ⇒ 需重建形状 + 临时抬包线构建）；“宽度轴”处置节列出的残余常数（`body_of`/`pos_of` 稠密化、站点子树最大位置）。（R3-22 与 R3-23 均已结项，见各自条目的处置行。）
 - **记录不改**：Pass C 节保留的两处 debug 级断言（N² 热循环内那一处、comptime 已证的那一处）；`try_ptr` 通路与覆盖已实测结项（见 2026-10-16 节）。
 - **兜底面**（设计分工，非读数缺口）：容器操作数由静态锁步门 `check-walk-lockstep.py` 承担；伪指令载荷由残留伪指令门（`check-pseudo-residue.sh`）与操作数差分审计（`ZIG_CO_AUDIT_AIR_OPERANDS=1`）承担。
 

@@ -35,6 +35,17 @@ they moved to `tests/` together with four new shapes: `-nested`, `-station-opera
 (a suspension inside a case body, plus a canceling variant) and `-break-mixed`. The directory holds
 only this README again.
 
+## Staged 2026-10-17: the wide-body timing class
+
+Four probes measure compile time rather than semantics, so beyond compiling and running they carry
+no assertion: `perf-wide-arms-400.zig` (four hundred arms sharing one condition, 801 AIR bodies) and
+`perf-wide-sequence-400.zig` (four hundred sequential aggregates with a suspension after them), each
+with a `-plain` twin of the same source shape whose function never enters the pass -- that twin is
+what says the cost sits in the pass and not in the frontend. Both are compile-heavy by design on
+builds before the fix that measured them, so they are selected explicitly: `./work/run-probe.sh -j8
+perf-`. Their numbers and the instrument live in `docs/zpass-perf-baseline.md` section 2.6, and the
+mechanism they measured in `docs/review-report.md`.
+
 ## Triage flow (finalized in V73.5)
 
 ```bash
