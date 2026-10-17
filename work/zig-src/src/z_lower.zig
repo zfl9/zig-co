@@ -7084,6 +7084,9 @@ fn emitPlan(
 ) Zcu.SemaError!bool {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
+    // Snapshots the instruction slice, so the first instruction append invalidates it. Growth starts
+    // at `lowerTries`; from there on this binding is only good for reads that go through the live
+    // `extra` pointer (`getMainBody`), and every instruction read takes a fresh `airViewOf(sema)`.
     const view = airViewOf(sema);
     // The body length before this pass appends anything: an AIR index at or past it names
     // material this pass synthesized, which is what tells a missed redirect from a late one.
@@ -7472,7 +7475,7 @@ fn emitPlan(
         // what carries that operand across the back edge, a suspension inside a case body included,
         // so it cannot take the entry-zone alloca tier a same-run container result uses.
         for (loop_switch_insts.items) |inst| {
-            const operand_ty = view.typeOf(dataOf(sema, inst).pl_op.operand, &zcu.intern_pool);
+            const operand_ty = airViewOf(sema).typeOf(dataOf(sema, inst).pl_op.operand, &zcu.intern_pool);
             const slot = try frame.appendLocal(gpa, operand_ty.toIntern());
             try loop_switch_slot.put(gpa, inst, slot);
         }
@@ -7917,7 +7920,7 @@ fn emitPlan(
     // The dispatch slot pointers are issued in the prologue, like every other slot: a re-drive runs
     // that zone again, so a continuation loads and stores the slot this drive owns.
     for (loop_switch_insts.items) |inst| {
-        const operand_ty = view.typeOf(dataOf(sema, inst).pl_op.operand, &zcu.intern_pool);
+        const operand_ty = airViewOf(sema).typeOf(dataOf(sema, inst).pl_op.operand, &zcu.intern_pool);
         const field_ptr = try writer.appendFieldPtr(
             Air.internedToRef((try naturalPtrType(pt, operand_ty)).toIntern()),
             casted_idx.toRef(),
