@@ -904,6 +904,17 @@
 - **门与文档**：`ACK_ABSTAIN` 移除 `switch_dispatch`（它变成受测臂；`z_lower.zig:2033-2037` 的 abstain 注记改写为已覆盖）；plan/发射体那条 `.loop_switch_br` 臂从“不可达”转为受测。此形状落地后不再走 (i) 的报文，但 (i) 的机制保留给其余/未来 abstain tag。
 - **测试计划**：三个探针转实名正例（带参 / 无参 / 状态机跨挂起），加「新操作数是站结果」与「嵌套或多臂」两条；reject 侧只留 (i) 的报文钉（(ii) 落地后删除该钉或改为正例）。
 
+**第二步 (ii) 真支持 —— 已落地（2026-10-17，`55fe7e9c`；指纹 `f49c0853`）**
+
+- **落地形状（与规划一致）**：`loop_switch_br` 成为可降级容器。`emitPlan` 用 `collectBodyTaggedIn`（递归进所有带体的 tag，嵌套容器在内）收集它们；每个容器按**操作数类型**在帧里 `appendLocal` 一个槽（`view.typeOf(pl_op.operand)` —— `pl_op` 载荷没有 `ty`，类型只能从操作数 ref 取），并在序言里 `appendFieldPtr`（与其余帧槽同位：重驱动会再跑该区，续体读写的正是本次驱动拥有的槽）。发射体：`switch_br/loop_switch_br` 臂对 loop switch 先“**存初值 → 开 head label → 载槽**”，比较链改用载值；新增 `switch_dispatch` 臂 = “**存槽 + `z_br(head)`**” 后 `return true`（terminator，与既有 `.br` → 值载体的 “store + `z_br` + terminator” 完全同构）。`loop_switch_ptr` 由 plan 给；`loop_switch_head` 在发射期由“开标签的那一臂”填入（case 体必然在其容器臂内被铺，故 dispatch 读表时标签已在）。
+- **walker 侧**：`switch_dispatch` 并入 `.br` 的 `memberOperands` 臂（只读 `br.operand`；`block_inst` 是结构字段，被 `memberOperands` 按名跳过）；`walkAbstainNote` 退掉该条目（表内只剩 4 个 GPU tag）。
+- **难点（loop-carried spill）的处置**：槽由帧承载（与 pc 槽同构），头部 `load` 与 dispatch `store` 都是普通值读写 ⇒ 跨挂起/跨 run 的值由既有 spill 链按原规则处理。实证：`-spill-after-suspend`、`-spill-call` 与新增的 `-case-suspend`（挂起在 case 体内，resume 后**跨 run** 才回到分派）转正后全 PASS。
+- **门与钉**：`check-walk-lockstep.py` 的 `ACK_ABSTAIN` 退掉该行（`visit 217→218`、`abstain 5→4`；发射体新增臂使 `check-air-data-lockstep.py` 的 `arms 194→195`）—— 两侧门自证一致；reject 钉 `tests-reject/rej-zfn-switch-continue.zig` **删除**（不是改正例：它钉的报文已不存在）；7 个 staged 探针 `git mv` 转正 + 新增 4 例。
+- **用例（`tests/switch-continue-*.zig`，11 例）**：`-param`、`-local`、`-aggregate-ret`、`-resume-value`、`-spill-value`、`-spill-call`、`-spill-after-suspend`、`-nested`（嵌套双 switch，各自 head/slot）、`-station-operand`（**新操作数是站结果**）、`-case-suspend`（挂起在 case 体内 + cancel 变体）、`-break-mixed`（同一 switch 上 `break :sw` 与 `continue :sw` 并存）。
+- **水线（指纹 `f49c0853`）**：正向 **538/538**（527+11）、reject **63/63**（annotation 64 matched / 0 mismatch / 0 uncovered、pseudo residue OK、guard coverage 30/25/0/5）、单测 **64/64**、anchors **83/5/0**；`tests-probe/` 转正后只剩 README。
+- **已知边界**：发射体三处内部一致性守卫（`body-walk-loop-switch-slot` / `-dispatch-slot` / `-dispatch-head`）与两处“station 结果仍站在原地”检查按构造不可达；万一将来收集漏容器，它们会以 `.emit_shape` 兜底报出（不是静默错值）。
+- **顺带实证（与形状无关的既有规则）**：一个 `@yield`/`z_call` 都没有的纯状态机不是合法 z_fn（`z_fn must contain z_call or @yield`）；`-break-mixed` 首稿因此被拒，补挂起点后通过。
+
 **Pass D 追加证据**
 
 1. **操作数差分审计全量跑**（`ZIG_CO_AUDIT_AIR_OPERANDS=1` + `--debug-log z_lower`，日志根 `work/log/passd-audit-all/run-tests-1015-230001`）：正例 **526/526** 全过（wall 5m08s），审计完成 **942** 次（每次 = 一个被降级体），累计核对 **59,672** 条指令、覆盖 **92** 个 tag，**不一致 0**（`not reported by the walk` / `past the air` / `air changed` / summary 计数全 0）。子集对照：61 例 36.7s / 93 次完成 / 0 不一致。审计自身的构造性盲区（容器族、`.br`/`.repeat`、全部 z tag被跳过）见其 doc：容器操作数由静态锁步门承担。
@@ -925,7 +936,7 @@
 
 - **decline 即拒绝**：526 例全量审计跑（`work/log/passd-audit-all/…`）的日志里 `decline` 计数 **0** ⇒ 任何一次 decline 都以拒绝收尾；反过来，pass 日志里的 `decline step=…` 就是“某合法体被拒”的信号 —— R3-23 正是这么发现的。
 - **`try_ptr` 通路是接线完整但未受测**：它由 AstGen 的“`try` 结果被按引用请求”（`ri.rl == .ref/.ref_coerced_ty`，`AstGen.zig:6135`）产生，pass 侧九处一致接线（`:577` / `:1581` / `:1878` extra 臂 / `:2046` visit 臂 / `:2475` assertChildren / `:2802` survey / `:4397` container_tags / `:4621` plan / `:4704`+`:4713` lowerTries / `:6261` 发射体）。四个候选源形状（`try p.*`、字段、数组元素、值，`probe-tryptr-shapes.zig`）只生成普通 `try`；`&(try p.*)` 被 Sema 按类型拒（`probe-tryptr2.zig`）⇒ 臂接线完整，但正例套件与探针都没把它逼出来，记为“未受测”。 → **✅ 已实测结项（2026-10-16 节，`38ec7dcc` + `3ed2195e`）**：断点计数显示既有正例已命中 8/9 臂；唯一 0 命中的 `assertChildren` 臂结构性不可达（结构自检走发射后体）；并新增站结果派生操作数的行为用例。
-- **`loop_switch_br` 只在 switch-continue 形态出现**：普通 switch 在循环里（`probe-dispatch-1/2.zig`）与 labeled switch（`probe-battery-labeledswbreak.zig`）降级体里都是 `switch_br`；而 continue 形态已在 R3-23 被拒 ⇒ 发射体与 plan 里那些 `loop_switch_br` 臂在今天的输入下不可达（Pass B 已记），它是 R3-23 方案 (ii) 的对象。
+- **`loop_switch_br` 只在 switch-continue 形态出现**：普通 switch 在循环里（`probe-dispatch-1/2.zig`）与 labeled switch（`probe-battery-labeledswbreak.zig`）降级体里都是 `switch_br`；而 continue 形态已在 R3-23 被拒 ⇒ 发射体与 plan 里那些 `loop_switch_br` 臂在今天的输入下不可达（Pass B 已记），它是 R3-23 方案 (ii) 的对象（**已落地 `55fe7e9c`**：见「z_fn 体里的 `switch … continue` 被拒」条目的 (ii) 节 —— 该臂现已受测）。
 - **两条路由的自检分工（实测，解释了 `assertLowered` 为何只挂 z_fn）**：z_fn 的体被展平成 z 标签（容器只剩入口 `switch_br`），自检 = `assertLowered`（结构/越界/重复定义/发射序/支配/残留伪指令）+ `verifyEmittedBody`（发射后：重复指令/槽对齐/漏引用/操作数/支配）；plain 路只做 `expandDrive`/`expandSpawn` 的就地展开（append-only），体保持普通 AIR 交后端 ⇒ 自检 = `verifyLoweredAir` + 残留伪指令报告。函数末尾的注释把理由写明了：claimed body 可能把被取代的伪指令留在死代码里（死代码后端不走，且 `assertLowered` 已证可达体干净），而未被声称的体才会把活伪指令交出去。
 
 - **状态**：Pass D 未改任何源码；指纹与水线维持 `b3156eaf` / 526·62·64·76-5-0。待定向后实施：`slot` 读 `.none`（R3-20）、`z_call` 臂改 abstain（R3-22）、switch-continue 的诊断或支持（R3-23）、宽度代价与 R3-11 ①（R3-21）。（R3-20 已由 `20abafb1` 实施，见其节处置行。）
@@ -944,7 +955,7 @@
 | 4334–7935 | Part 19 flat plan/发射器 | 2026-10-15 轮（“Part 19 4250–7788”，R3-01..13） |
 
 - **结论**：Part 分区表里的每个 Part 都至少经过一轮逐行精读，相邻轮次的区间在边界处相接，无未读空洞；最近一个落地项是 R3-20（`20abafb1`）。
-- **仍是开放的**（记录在案，不是漏读）：R3-21 宽度代价（与 R3-11 ① 同一修法）、R3-23 switch-continue 的（i）诊断口径或（ii）支持（R3-22 已结项，见其条目处置行）。
+- **仍是开放的**（记录在案，不是漏读）：R3-21 宽度代价（与 R3-11 ① 同一修法）。（R3-22 与 R3-23 均已结项，见各自条目的处置行。）
 - **记录不改**：Pass C 节保留的两处 debug 级断言（N² 热循环内那一处、comptime 已证的那一处）；`try_ptr` 通路与覆盖已实测结项（见 2026-10-16 节）。
 - **兜底面**（设计分工，非读数缺口）：容器操作数由静态锁步门 `check-walk-lockstep.py` 承担；伪指令载荷由残留伪指令门（`check-pseudo-residue.sh`）与操作数差分审计（`ZIG_CO_AUDIT_AIR_OPERANDS=1`）承担。
 
