@@ -8,8 +8,7 @@ pub const ZTaskContext = struct {
 const State = enum { start, middle, done };
 
 // Same state machine as `switch-continue-param.zig`, with no user parameter: the local carries the
-// running value instead, so the first rewrite walk to meet the dispatch is the one that redirects
-// locals. Staged for the same lowering; must PASS with the assertion below once it lands.
+// running value instead, so the dispatch slot and the local slot are the only frame traffic.
 z_fn machine() u32 {
     var acc: u32 = 21;
     sw: switch (@as(State, .start)) {

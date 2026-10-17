@@ -2,25 +2,22 @@ const std = @import("std");
 
 pub const ZTaskContext = struct {
     pub const Result = void;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = u32;
 };
 
 const State = enum { start, done };
 
-fn triple(x: u32) u32 {
-    return x *% 3;
-}
-
-// The dispatch plus a value a plain call produced, read after a suspension: the value crosses, so
-// it needs a frame slot and the first rewrite walk to meet the dispatch is the spill walk. Staged
-// for the same lowering; the assertion below is the promotion check once it lands.
+// A value computed from the first resume is carried across a second suspension, and the dispatch
+// stands after that suspension: both the value and the switch operand have to survive it, and the
+// assertion below is what proves they did.
 z_fn machine() void {
+    const v = @yield();
+    const a = v *% 3;
+    _ = @yield();
     sw: switch (@as(State, .start)) {
         .start => continue :sw .done,
         .done => {},
     }
-    const a = triple(41);
-    _ = @yield();
     std.debug.assert(a == 123);
 }
 
@@ -28,7 +25,11 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const root = try @spawn(alloc, machine, .{});
-    while (root.state == .yielded) @resume(root, .{});
+    var n: u32 = 0;
+    while (root.state == .yielded) {
+        n += 1;
+        @resume(root, if (n == 1) 41 else 0);
+    }
     switch (root.state) {
         .done => {},
         else => return error.LdoneBroken,

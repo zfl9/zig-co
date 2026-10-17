@@ -8,9 +8,9 @@ pub const ZTaskContext = struct {
 const State = enum { start, done };
 
 // The dispatch plus a resume value read after a further suspension: the value needs the frame slot
-// the rejoin arm fills, so the first rewrite walk to meet the dispatch is the one that redirects
-// reads of that slot. Staged for the same lowering; must PASS with the assertion below once it
-// lands.
+// the rejoin arm fills, and the read after that suspension is what proves the slot survives it.
+// The value is the *first* resume's argument: the second yield reads its own resume argument,
+// which this body never looks at.
 z_fn machine() u32 {
     sw: switch (@as(State, .start)) {
         .start => continue :sw .done,
@@ -28,9 +28,7 @@ pub fn main() !void {
     var n: u32 = 0;
     while (root.state == .yielded) {
         n += 1;
-        // The read after the second yield must see this drive's argument.
         @resume(root, if (n == 2) 41 else 7);
     }
-    // 1 resumed with 7, then with 41: the returned value is the last one delivered.
-    if (root.state.done != 41) return error.SnapshotViolation;
+    if (root.state.done != 7) return error.SnapshotViolation;
 }

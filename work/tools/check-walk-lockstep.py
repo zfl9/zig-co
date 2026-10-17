@@ -98,11 +98,9 @@ OPERAND_CALLS = ("analyzeOperands", "analyzeFuncEnd")
 NONE_TRIPLE = ".{.none,.none,.none}"
 
 # Tags the walk deliberately abstains on (its else arm declines the function, the
-# safe direction). switch_dispatch reads a real operand and stays declined by
-# design; the rest read nothing upstream and are uncovered but harmless. A tag
+# safe direction). The ones left read nothing upstream and are uncovered but harmless. A tag
 # outside this set in the abstain partition is a new tag or a drift: fail.
 ACK_ABSTAIN = {
-    "switch_dispatch": "deliberate decline (reads br.operand; abstain note on the br arm in visit)",
     "wasm_memory_size": "upstream reads nothing; uncovered-safe",
     "work_group_id": "upstream reads nothing; uncovered-safe",
     "work_group_size": "upstream reads nothing; uncovered-safe",

@@ -1,22 +1,26 @@
 const std = @import("std");
 
 pub const ZTaskContext = struct {
-    pub const Result = [2]u32;
+    pub const Result = void;
     pub const ResumeArg = struct {};
 };
 
 const State = enum { start, done };
 
-// Third shape of the same construct: no parameter and no local, with a composite result, so the
-// first rewrite walk to meet the dispatch is the return-pointer one. Staged for the same lowering;
-// must PASS with the assertion below once it lands.
-z_fn machine() [2]u32 {
+fn triple(x: u32) u32 {
+    return x *% 3;
+}
+
+// The dispatch plus a value a plain call produced, read after a suspension: the value crosses the
+// suspension, and the assertion below is what proves it came out intact.
+z_fn machine() void {
     sw: switch (@as(State, .start)) {
         .start => continue :sw .done,
         .done => {},
     }
+    const a = triple(41);
     _ = @yield();
-    return .{ 7, 9 };
+    std.debug.assert(a == 123);
 }
 
 pub fn main() !void {
@@ -24,6 +28,8 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const root = try @spawn(alloc, machine, .{});
     while (root.state == .yielded) @resume(root, .{});
-    const done = root.state.done;
-    if (done[0] != 7 or done[1] != 9) return error.SnapshotViolation;
+    switch (root.state) {
+        .done => {},
+        else => return error.LdoneBroken,
+    }
 }

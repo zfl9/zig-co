@@ -1356,9 +1356,6 @@ fn emitEntryDispatch(
 /// the tag, and the message names the tag itself rather than inventing one.
 fn walkAbstainNote(tag: Air.Inst.Tag) ?[]const u8 {
     return switch (tag) {
-        // `continue :label <operand>` on a switch: the case body writes the switch's operand back
-        // and the switch head re-dispatches with it, which the walk cannot lay down yet.
-        .switch_dispatch => "`switch ... continue :label` in a z_fn body is not supported yet",
         // GPU-target instructions: a native body never carries them.
         .wasm_memory_size, .work_group_id, .work_group_size, .work_item_id => null,
         else => null,
@@ -2077,11 +2074,10 @@ fn Walker(comptime SemaPtr: type) type {
             // z_br payload is a pure id (ZLabel alias), no value references.
             .z_br,
             => return .{ .ok = true, .found = false },
-            // br: swap only the operand (block_inst is an index). switch_dispatch
-            // shares this member shape but deliberately abstains: it matches no arm,
-            // falls through to else, and declines the function. Covering it here is
-            // a separate case, pinned by the walk gate's abstain set.
-            .br => return walker.memberOperands(&datas[@intFromEnum(idx)].br, ctx),
+            // br and switch_dispatch: swap only the operand. `block_inst` names a container by
+            // index (a branch target, or the switch a dispatch returns to), so the walk reads
+            // exactly the operand member; `memberOperands` skips that field by name.
+            .br, .switch_dispatch => return walker.memberOperands(&datas[@intFromEnum(idx)].br, ctx),
             // pl_op + no Ref extra: the operand member holds only the value reference.
             .cond_br, .@"try", .try_cold,
             .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline, .wasm_memory_grow,
@@ -5940,6 +5936,12 @@ const Emitter = struct {
     /// before dispatching, and every read of such a value happens in the run that resumes past the
     /// yield, so the payload is the slot: no frame space, no alloca, and no copy.
     yield_direct: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
+    /// Frame slot holding a loop switch's operand: the head dispatch loads it and every
+    /// `switch_dispatch` stores the next operand there before handing control back.
+    loop_switch_ptr: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index),
+    /// Head label of each loop switch, opened where the switch stands and jumped back to by its
+    /// `switch_dispatch` instructions. Built during this emission, by the walk that opens it.
+    loop_switch_head: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
     /// Store that parks a cross-suspend definition into its slot, laid down right after the
     /// definition itself.
     def_store: *const std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index),
@@ -6556,6 +6558,29 @@ const Emitter = struct {
                             return false;
                         }
                     }
+                    // A loop switch re-enters its own dispatch, so its operand cannot be read once
+                    // where the switch stands: the head stores the initial operand into the frame
+                    // slot the plan gave this switch, opens the label its `switch_dispatch`
+                    // instructions jump back to, and compares a fresh load of that slot there.
+                    if (tagOf(self.sema, inst) == .loop_switch_br) {
+                        const slot_ptr = self.loop_switch_ptr.get(inst) orelse {
+                            log.debug("decline step=body-walk-loop-switch-slot", .{});
+                            return false;
+                        };
+                        const head_label = self.next_label;
+                        self.next_label += 1;
+                        try self.loop_switch_head.put(self.gpa, inst, head_label);
+                        const head = try self.writer.appendStore(slot_ptr.toRef(), switch_operand);
+                        try self.body.append(self.gpa, head);
+                        try self.emitLabel(head_label);
+                        const slot_ty = airViewOf(self.sema).typeOf(switch_operand, &self.pt.zcu.intern_pool);
+                        const loaded = try self.writer.appendLoad(
+                            Air.internedToRef(slot_ty.toIntern()),
+                            slot_ptr.toRef(),
+                        );
+                        try self.body.append(self.gpa, loaded);
+                        switch_operand = loaded.toRef();
+                    }
                     var item_cursor: usize = 0;
                     var range_cursor: usize = 0;
                     for (case_body_ids.items, case_item_counts.items, case_range_counts.items) |case_body, count, range_count| {
@@ -6596,6 +6621,34 @@ const Emitter = struct {
                         if (!try self.emitBody(case_body, join)) return false;
                     }
                     if (!try self.emitBody(else_body_id, join)) return false;
+                    return true;
+                },
+                .switch_dispatch => {
+                    // The re-dispatch of a loop switch: store this case's operand into the switch's
+                    // slot and jump back to the head that reads it. `block_inst` names the switch
+                    // (an index, so the operand is the only word to carry) and the instruction is a
+                    // terminator, so what follows this case is dead.
+                    const br = dataOf(self.sema, inst).br;
+                    const slot_ptr = self.loop_switch_ptr.get(br.block_inst) orelse {
+                        log.debug("decline step=body-walk-dispatch-slot", .{});
+                        return false;
+                    };
+                    const head_label = self.loop_switch_head.get(br.block_inst) orelse {
+                        log.debug("decline step=body-walk-dispatch-head", .{});
+                        return false;
+                    };
+                    if (br.operand.toIndexAllowNone()) |operand_idx| {
+                        // Same rule as the switch head: a station result still standing here has
+                        // no register to store, so the read placement would have declined first.
+                        if (self.site_of.contains(operand_idx)) {
+                            log.debug("decline step=body-walk-dispatch-operand", .{});
+                            return false;
+                        }
+                    }
+                    try self.body.appendSlice(self.gpa, &.{
+                        try self.writer.appendStore(slot_ptr.toRef(), br.operand),
+                        try self.writer.appendZBr(head_label),
+                    });
                     return true;
                 },
                 // A store whose value a station already delivered into that destination: the
@@ -7301,6 +7354,10 @@ fn emitPlan(
     defer yield_slot_req.deinit(gpa);
     var yield_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
     defer yield_slot.deinit(gpa);
+    var loop_switch_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
+    defer loop_switch_slot.deinit(gpa);
+    var loop_switch_ptr: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty;
+    defer loop_switch_ptr.deinit(gpa);
     for (survey.bodies.items, 0..) |_, body_id| {
         const members = surveyBodyRef(sema, &survey, @intCast(body_id)) orelse continue;
         var member_cursor = members.cursor();
@@ -7380,6 +7437,12 @@ fn emitPlan(
         }
         break :blk max_child;
     };
+    // A `loop_switch_br` is the switch a `continue :label <operand>` returns to: its operand lives
+    // in an AIR slot that the dispatch writes back, so the lowering gives that operand a frame slot
+    // of its own. The containers come from the source bodies, collected before any append below.
+    var loop_switch_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer loop_switch_insts.deinit(gpa);
+    try collectBodyTaggedIn(sema, view.getMainBody(), .loop_switch_br, &loop_switch_insts, gpa);
 
     // ---- Mutation point ----
     const base_refs = try BaseRefs.derive(pt, actor_ty, plan.pc_ty);
@@ -7403,6 +7466,15 @@ fn emitPlan(
         try frame.appendPc(gpa, plan.pc_ty);
         for (user_args.items) |arg_inst| {
             try frame.appendParam(gpa, dataOf(sema, arg_inst).arg.ty.toType().toIntern());
+        }
+        // A loop switch keeps its operand in the frame: the head dispatch loads the slot, and every
+        // `switch_dispatch` stores the next operand there before handing control back. The slot is
+        // what carries that operand across the back edge, a suspension inside a case body included,
+        // so it cannot take the entry-zone alloca tier a same-run container result uses.
+        for (loop_switch_insts.items) |inst| {
+            const operand_ty = view.typeOf(dataOf(sema, inst).pl_op.operand, &zcu.intern_pool);
+            const slot = try frame.appendLocal(gpa, operand_ty.toIntern());
+            try loop_switch_slot.put(gpa, inst, slot);
         }
         // A value container takes the same ladder as a station result: writes and reads that share
         // one run need no frame space, so the slot becomes an entry-zone alloca instead. The
@@ -7842,6 +7914,18 @@ fn emitPlan(
             }
         }
     }
+    // The dispatch slot pointers are issued in the prologue, like every other slot: a re-drive runs
+    // that zone again, so a continuation loads and stores the slot this drive owns.
+    for (loop_switch_insts.items) |inst| {
+        const operand_ty = view.typeOf(dataOf(sema, inst).pl_op.operand, &zcu.intern_pool);
+        const field_ptr = try writer.appendFieldPtr(
+            Air.internedToRef((try naturalPtrType(pt, operand_ty)).toIntern()),
+            casted_idx.toRef(),
+            loop_switch_slot.get(inst).?,
+        );
+        try z_main.append(gpa, field_ptr);
+        try loop_switch_ptr.put(gpa, inst, field_ptr);
+    }
     // A value-carrying container delivers its result into its own frame slot, and a station's
     // result lands in the caller-side slot the frame reserved for it. Both are then values like
     // any other: every consumer reads the slot back where it stands, so the read shares the arm
@@ -7994,10 +8078,12 @@ fn emitPlan(
         .value_free_yields = &value_free_yields,
         .yield_slot = &yield_slot,
         .yield_direct = &yield_direct,
+        .loop_switch_ptr = &loop_switch_ptr,
         .def_store = &def_store,
         .use_loads = &use_loads,
     };
     defer emitter.drains_used.deinit(gpa);
+    defer emitter.loop_switch_head.deinit(gpa);
     const emitted = try emitter.emitBody(0, null);
     z_main = emitter.body;
     if (!emitted) {
