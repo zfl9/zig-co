@@ -106,9 +106,11 @@ const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 ///
 /// This bounds work, not the stack: the frontend's own recursion exhausts its stack a few hundred
 /// nested constructs in, so nothing that deep reaches this pass, and the envelope's job is to fail
-/// a station buried in deep nesting in seconds instead of compiling it for minutes (the lowering
-/// cost grows superlinearly with nesting). 256 leaves four times the headroom of the deepest shape
-/// in the test suite.
+/// a station buried in deep nesting in seconds instead of compiling it for minutes. What still
+/// costs per instruction count is the spill pair loop, which asks its question once for every
+/// definition and every instruction, so the shape guards stay: this cap for nesting depth and the
+/// body-count self-check for width. 256 leaves four times the headroom of the deepest shape in the
+/// test suite.
 const max_body_nesting = 256;
 
 /// z-pass layout constants: Task = lib/std/ztask.zig Task{ ctx (initialized at the spawn
@@ -2652,7 +2654,18 @@ fn dropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
 const Survey = struct {
     const Slot = enum { main, block_body, loop_body, then_body, else_body, try_body,
         case_body, switch_else, inline_body, drain_body };
-    const BodyInfo = struct { owner: ?Air.Inst.Index, slot: Slot, aux_data: u32, loop_depth: u32, len: u32 };
+    /// One walked body. `loop_depth` counts the loop bodies that are this body or enclose it;
+    /// `enclosing_loop` names the innermost loop body strictly above it, `null` when no loop does.
+    /// Following that field from any body walks its loop ancestors outermost-ward, which is what
+    /// `commonLoopBody` compares instead of climbing owner links per query.
+    const BodyInfo = struct {
+        owner: ?Air.Inst.Index,
+        slot: Slot,
+        aux_data: u32,
+        loop_depth: u32,
+        enclosing_loop: ?u32,
+        len: u32,
+    };
     const YieldSite = struct { inst: Air.Inst.Index, body: u32, pos: u32 };
 
     bodies: std.ArrayListUnmanaged(BodyInfo) = .empty,
@@ -2703,6 +2716,15 @@ const Survey = struct {
         return false;
     }
 
+    /// The innermost body that is `body_id` itself when that is a loop, or that encloses it
+    /// otherwise. `commonLoopBody` starts from these and continues at each loop body's own
+    /// `enclosing_loop`, so the walk stays on loop ancestors and `null` answers "outside every
+    /// loop" without touching the body map.
+    fn innermostLoop(self: *const Survey, body_id: u32) ?u32 {
+        if (self.bodies.items[body_id].slot == .loop_body) return body_id;
+        return self.bodies.items[body_id].enclosing_loop;
+    }
+
     /// True when `inst` is a live instruction: a member of a walked body, or an index
     /// appended by lowering itself (frame material, rejoin arms, ret copies). Sema's
     /// instruction table is append-only: a superseded Sema-era index survives as an
@@ -2724,7 +2746,7 @@ const Survey = struct {
         const gpa = sema.gpa;
         self.orig_inst_count = @intCast(sema.air_instructions.len);
         try self.bodies.append(gpa, .{
-            .owner = null, .slot = .main, .aux_data = 0, .loop_depth = 0,
+            .owner = null, .slot = .main, .aux_data = 0, .loop_depth = 0, .enclosing_loop = null,
             .len = @intCast(main_body.len),
         });
         try self.walkBody(sema, 0, main_body, 0, 0);
@@ -2750,6 +2772,17 @@ const Survey = struct {
         for (self.drain_ranges.items, 0..) |range, i| {
             try self.addBody(sema, null, .drain_body, @intCast(i), 0,
                 @ptrCast(sema.air_extra.items[range.off..][0..range.len]), 0);
+        }
+        // Loop ancestry, filled once every body is tabled. A body's loop ancestors are its parent
+        // body's, plus that parent itself when it is a loop; body ids are assigned parent-first (a
+        // body is tabled before its members are walked), so one pass in id order suffices.
+        for (self.bodies.items, 0..) |*info, body_id| {
+            const parent = parentBody(self, @intCast(body_id)) orelse continue;
+            std.debug.assert(parent < body_id);
+            info.enclosing_loop = if (self.bodies.items[parent].slot == .loop_body)
+                parent
+            else
+                self.bodies.items[parent].enclosing_loop;
         }
         // Self-audit: every flat z_yield must be tabled (slipping the net = walker blind
         // spot).
@@ -2785,8 +2818,8 @@ const Survey = struct {
         const gpa = sema.gpa;
         const body_id: u32 = @intCast(self.bodies.items.len);
         try self.bodies.append(gpa, .{
-            .owner = owner, .slot = slot, .aux_data = aux_data,
-            .loop_depth = loop_depth, .len = @intCast(child.len),
+            .owner = owner, .slot = slot, .aux_data = aux_data, .loop_depth = loop_depth,
+            .enclosing_loop = null, .len = @intCast(child.len),
         });
         try self.walkBody(sema, body_id, child, loop_depth, nest_depth + 1);
     }
@@ -4843,17 +4876,22 @@ fn parentBody(survey: *const Survey, body_id: u32) ?u32 {
 
 /// Whether both bodies sit inside one loop body. A station there can run before the next execution
 /// of anything the loop holds, which is the case a statement order cannot express.
+///
+/// The two loop-ancestor chains are precomputed, so they are compared in lockstep outwards: a chain
+/// node deeper than the other chain's current node cannot appear on it at all, and at equal depth
+/// only the node itself could match. A body outside every loop answers immediately, which is the
+/// shape most calls ask about: the pairwise climb this replaced walked owner links per query, and
+/// the spill pair loop asks that question body-count squared times.
 fn commonLoopBody(survey: *const Survey, a: u32, b: u32) bool {
-    var a_chain: ?u32 = a;
-    while (a_chain) |a_id| {
-        if (survey.bodies.items[a_id].slot == .loop_body) {
-            var b_chain: ?u32 = b;
-            while (b_chain) |b_id| {
-                if (b_id == a_id) return true;
-                b_chain = parentBody(survey, b_id);
-            }
+    var a_loop = survey.innermostLoop(a);
+    var b_loop = survey.innermostLoop(b);
+    while (a_loop != null and b_loop != null) {
+        if (a_loop == b_loop) return true;
+        if (survey.bodies.items[a_loop.?].loop_depth >= survey.bodies.items[b_loop.?].loop_depth) {
+            a_loop = survey.bodies.items[a_loop.?].enclosing_loop;
+        } else {
+            b_loop = survey.bodies.items[b_loop.?].enclosing_loop;
         }
-        a_chain = parentBody(survey, a_id);
     }
     return false;
 }
@@ -4909,8 +4947,12 @@ fn useIsLoopCarried(
     const survey = order_walk.survey;
     const use_body = survey.body_of.get(use_inst) orelse return false;
     const use_pos = order_walk.pos_of.get(use_inst) orelse return false;
-    if (subjectRedefinedBefore(sema, order_walk, subject, use_body, use_pos)) return false;
-    return stationRunsAfterUse(order_walk, use_inst);
+    // The station half answers first because it is the cheap half: it reads two positions and
+    // compares loop ancestry, while the barrier half scans every member of the read's body. A read
+    // no station can follow in a loop the read shares is settled by the station half alone, and the
+    // spill pair loop asks that question body-count squared times.
+    if (!stationRunsAfterUse(order_walk, use_inst)) return false;
+    return !subjectRedefinedBefore(sema, order_walk, subject, use_body, use_pos);
 }
 
 /// The station half of the test above, without the redefinition barrier: a station at or after a read
