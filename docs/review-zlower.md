@@ -42,7 +42,7 @@
 | U5 | 1663–1804 | 空壳 banner、comp 小件、`decodeStationSite`、`ZSite` | ✅ 已读 | `429b8374` |
 | U6 | 1805–2401 | 泛型 `Walker` + `RefWalker` | ✅ 已读 | `fa6dc949` |
 | U7 | 2402–2639 | `ZSnapshot` + assert 自校验族 | ✅ 已读 | `c0e96436` |
-| U8 | 2640–3164 | 展开机制助手、`decodeDriveChain` | ⬜ 未读 | |
+| U8 | 2640–3164 | `InstTable`/`UsersIndex`、`Survey`、`expandDrive`、`decodeDriveChain` | ✅ 已读 | `dd5142a1` |
 | U9 | 3165–3403 | `driveActorInner` | ⬜ 未读 | |
 | U10 | 3403–3784 | resume/cancel 展开（含 `expandCancelOne`） | ⬜ 未读 | |
 | U11 | 3785–3818 | `expandSpawn` 入口、`spawnSkip` | ⬜ 未读 | |
@@ -283,6 +283,37 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - 触发面是 OOM（编译本就要失败）或已失败的 decline 路径 ⇒ 影响是"失败时的孤儿分配"，不是产物正确性；
   与 D12 同类，建议一并处置（补 `errdefer`，或先分配进局部变量再组装返回值）。
 
+### D17 drive/spawn 伪指令落在 switch 臂里 ⇒ 搜索看不见 ⇒ 合法程序被拒且报文只说 unknown · 合法性＋诊断 · 中危
+
+- **症状**：`@resume`/`@cancel`/`@spawn` 的 AIR 指令直接落在 `switch` 臂体（`switch_br`/`loop_switch_br` 的 case 体或 else 体）时，pass 报
+  `z pass could not lower z_resume: unknown`（spawn 一族报 `... z_call: unknown`，即 `@spawn` 内层 call 的名字）⇒ 合法程序被拒，且报文没给任何理由。
+- **机理（代码级）**：drive/spawn 的伪指令搜索 `findUnskippedRec`（3435）只递归 main ＋ `singleBodyWindow`（block/loop/dbg_inline_block）＋ cond 双臂；
+  switch 臂**不进**（3423 的文档自认 "switch-arm payload multi-branches stay out for now (residue preserves the baseline)"）。
+  定位器 `locatePseudoRec`（3481）同窄且有意一致（"Reach has to match the search that handed over the target"）。
+  因为**搜索从没看见**这些伪指令，`expandDrive` 的 `skipped` 是空的 ⇒ 连 `.drive_shape`/`.spawn_shape` 都不会标（只在 `skipped.count() != 0` 时才标，3086/3802）⇒
+  残余报告落 `.none` 分支 ⇒ 报文 "unknown"（1497-1556 那段 switch）；drive 侧也没有 spawn 那样的 `spawnSkip` 日志 ⇒ 日志里一行线索都没有。
+- **证据（5 个探针，`tests-probe/`）**：
+
+  | 探针 | 结果 |
+  |---|---|
+  | `resume-in-switch-arm`（形状） | REJECT `z_resume: unknown` |
+  | `spawn-in-switch-arm`（形状） | REJECT `z_call: unknown` |
+  | `resume-in-if-arm`（对照） | PASS |
+  | `spawn-in-if-arm`（对照） | PASS |
+  | `resume-in-catch-body`（对照） | PASS（`catch` 降为 `is_err` cond ⇒ 正好落进 cond 臂）|
+
+  ⇒ 机制就卡在 **switch 臂**这一条上（不是"非单体容器"这一大类），而 `@yield`/`z_call` 落在 switch 臂的用例今天全绿（`tests/cancel-switch-station.zig`、
+  `tests/switch-continue-case-suspend.zig`）——它们走的是自己的 walk／站点机器，不过这个搜索。
+- **与台账的关系**：2026-09-07 快照（`docs/sessions/2026-09-07-handoff-l2-nested.md`）与 2026-09-08 账本都记过"switch 臂不进"，但**活文档**里没有：
+  `zpass-roadmap.md` 头部写着"**无已知形状缺口**"，`z-guide.md` §5 写着拒绝清单"全部有 `tests-reject/` 用例钉子"——两句今天都不成立。
+  而 spec（`zpass-final.md`:73）把"完成探测 = 用户 `switch (task.state)`"写成推荐写法，把 `@resume` 放进该 switch 的臂里正是最自然的组合。
+- **影响面**：plain 与 actor 两条路由共用这一个搜索（1452-1453 / 1475-1476 调 `expandDrive`/`expandSpawn`）⇒ 同一缺口；
+  发射侧**不拦**（survey/plan/emitter 都覆盖 switch 臂 —— 见 D6 的对照表）⇒ 缺的只是"搜索＋回写"这一段。
+- **修法方向**：① 搜索与定位一起扩到 switch 臂（`unwrapSwitch`/`iterateCases` ＋ else），回写侧需要 switch 载荷重建
+  （cond 的类比已存在：`condArmOf` 读 ＋ 重指 `pl_op.payload`；switch 的 per-case 体在同一段 extra 里，重建整段载荷并重指 payload 即可，
+  与既有 `switch ... continue :label` 真支持用的是同一族手段）；② 顺手补诊断：收尾时若"应收"的伪指令仍有残留就标具名理由
+  （别只在 `skipped` 非空时才标），这样至少不会落成 "unknown"。
+
 ## 疑点
 
 ### Q1 编译器自身不变量被违反时，处置方式不统一（decline vs `ice`/`gateFail`）
@@ -435,6 +466,7 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - 三条路由写作三个并列 `if` 而非互斥分支，互斥性靠前置条件（路由一显式要求驱动三件套为 0）而非控制流；
   以后加第四条路由时这是最容易被破的点，先记下。
 - P4 空壳 banner（D1）就在本单元末尾（`surveyBodyMembers` 之后）。
+- 原定 U5 起点（`compChildCall` 1663）的头部已在本单元顺读时扫过，正式归入 U5。
 
 ### U5（1663–1804）`compChildCall`、`maxUnionTy`、`decodeStationSite`、`ZSite`
 
@@ -579,4 +611,43 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - 三个自检入口的"成员唯一性"有意不查（`verifyLoweredAir` 头注释：段重放会把一个值重新列在多条路上，重复成员是常态）——
   口径写清了，不是遗漏。
 - `capture` 的冗余与 U4 记的"冗余快照层"是同一处，处置时一并看（U4 观察：plain 路线那份全重余、actor 路线那份真罩 `expandDrive`/`expandSpawn`）。
-- 原定 U5 起点（`compChildCall` 1663）的头部已在本单元顺读时扫过，正式归入 U5。
+
+### U8（2640–3164）`dropFrameKeys`、`InstTable`、`UsersIndex`/`UsersCursor`、`Survey`、`expandDrive`、`decodeDriveChain`
+
+读法：全文逐行 ＋ 被调定义回查（`parentBody`、`locatePseudoBody`、`findUnskipped`、`setMainBody`、`condArmOf`）＋
+容器集合与 D6 对照表互对 ＋ **5 个探针实测**（D17）＋ `Air.try`/`catch` 的降级形状查证（错误假设被实测推翻一次）。
+
+已核清：
+
+- `dropFrameKeys`：两把 key（func 与 owner_nav）都 swapRemove ✓（"layouts belong to rejected bodies" 口径）。
+- `InstTable`：`unset = maxInt(u32)` ＋ `get` 越界/null 同义 ⇒ 调用者免检界；`setFresh` 的"第二claimant 响亮失败"正是 ⑥ 依赖的"成员枚举不含子孙体"
+  那条性质的执行点（U6 记过）；`reset` 一次 sizing ＋ 全表 memset。
+- `UsersIndex`/`UsersCursor`：`add` 对越界索引**静默丢弃**、`usersCursor` 走"每次重读活表"的游标（借用铁律的产物）；
+  文档把"build 之后发射器还会 append"（越界即"无 user"）写清了。
+- `Survey`：`Slot` 十变体 × `walkBody` 的容器集合**全**（block/loop、cond_br、try/try_cold、try_ptr/try_ptr_cold、
+  `switch_br`/`loop_switch_br` 的 case ＋ else、dbg_inline_block）—— 与 D6 对照表里 `Survey.walkBody` 那一行一致；
+  `fits` 无溢出；`mark` 首因粘滞；`isLive` 的"被取代的 Sema 槽"判据（`body_of` 不含且 < `orig_inst_count`）✓；
+  drain 表在 comp 互斥下**拷出**（"只有副本在解锁后仍有效"，`ZDrainRange` 是按值拷）；`drain_body_base + i` 对应关系 ✓；
+  loop ancestry 一趟填完（`assert(parent < body_id)` 由 `addBody` 的"父先分配"保证）；
+  尾部 flat 自审（任何 `.z_yield` 没进表 ⇒ `mark(.audit)`）；`nest_depth` 在 `addBody` 里 +1、`walkBody` 门口判 `max_body_nesting`
+  （注释自述 "the site that enforces it"）—— 与包线同一常数。
+- `expandDrive`：每轮先 `verifyLoweredAir`（与 U7 的"重写后立刻体检"同口径）；`skipped` 防重试 ⇒ 终止性由"每轮消费一个伪指令"保证；
+  收尾 `skipped.count() != 0 ⇒ .drive_shape`；两条路由（plain / actor）共用同一实现。
+- `DriveDecode`/`decodeDriveChain`：伪指令 `Bin{t, arg}` 两个 ref 直读 extra（Sema 建、pass 不改载荷 ⇒ 安全）；
+  `task_ptr_ty` 必须 pointer（否则 `return false`）；`resolveFields` ＋ `resolveLayout` **两次都要**（注释给了原因：cancel 取 state 联合的字节对齐指针需要 union 对齐）；
+  `TaskHead.resolve` 失败 ⇒ false（Q1 记的三处之一）；`ctx_ty = fieldType(z_task_field_ctx)`；
+  "decode 期只读（不许 append）"这条纪律写在注释里，且实现（`locatePseudoBody` 的只读递归）确实遵守。
+- `expandDrive`/`expandSpawn` 的调用点：1452-1453（actor 路由）与 1475-1476（plain 路由）—— 缺口因此同源（D17）。
+
+发现：**D17**（新增）。疑点：无新增（`decodeDriveChain` 的注释把可达集合写得比实现窄，已归入 D17 的顺手订正）。
+
+记录级观察：
+
+- 伪指令标签集在全档有六份不同的名单，收口时要逐一对上（横切链"六个 pseudo 全生命周期"）：
+  `countZPseudos`/`firstResidueTag` 5 条（路由/残留，有意排除 `z_task`/`z_task_ty`）、`wantPseudoTag` drive 2 ＋ spawn 1、
+  `assertEmitOrder` 7 条（含 `z_task`/`z_task_ty`）、另有三处（4637 / 5759 / 6904，分属 U13/U17/U19）待读。
+- D17 的探针实测也把"`@spawn` 失败时用户看到的是内层 `z_call` 的名字"钉了下来（`firstResidueTag` 按指令序取第一个残留；
+  `z_spawn` 包着内层 call，call 在前）。
+- `Survey` 的 drain 拷贝与 `decodeStationSite` 的守卫块是 pass 里少数锁点，横切链"锁与并发"到时一并收口。
+- 本单元的探针找工作花了两次试错（`const` 常量把 switch comptime 折叠、`var` 未变更被拒）—— 形状探针必须让分支值**运行期**可见，
+  否则测的不是目标形状（已写进探针注释与 README）。
