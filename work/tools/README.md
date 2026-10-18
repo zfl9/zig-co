@@ -1,0 +1,65 @@
+# work/tools
+
+Tools for the compiler work. The build and test drivers live one level up (`work/*.sh`); this
+directory holds the checks those drivers call, the libraries those checks share, and the one-off
+tools that produced measurements and migrations the docs cite.
+
+Nothing here is a second way to do something a driver already does: `docs/conventions.md` §2.5
+names the one right tool per need.
+
+## Checks the water line runs
+
+| tool | purpose | run by |
+|---|---|---|
+| `check-reject-annotations.sh` | every `// error:` annotation of a `tests-reject/` case matches the first error the case actually gets | `run-reject.sh` |
+| `check-pseudo-residue.sh` | the pass never hands a residual pseudo-instruction to the backend | `run-reject.sh` |
+| `check-guard-coverage.sh` | every decline guard message is pinned by a case, or listed in `guard-coverage-allowlist.txt` with a reason | `run-reject.sh` |
+| `audit-borrows.py` | value borrows in `z_lower.zig` do not outlive their storage (borrowed slices, views read after an append) | `run-reject.sh` |
+| `check-zir-data-lockstep.py` | `Zir.Inst.Data` and `Data.FieldEnum` stay in lockstep (the ZIR cache safety tag) | `run-reject.sh` |
+| `check-air-data-lockstep.py` | the AIR payload window table stays in lockstep with upstream's own statements about it | `run-reject.sh` |
+| `check-walk-lockstep.py` | the operand walk in `z_lower.zig` visits what upstream liveness calls visible, and abstains by name where it does not | `run-reject.sh` |
+| `check-dispatch-shape.py` | an actor resumes through a switch over dense indexes, not through a computed address | `run-reject.sh` |
+| `check-delivery-ladder.py` | the delivery tiers stay reachable (station results, container slots, yield values) | `run-reject.sh` |
+| `check-carrier-reach.py` | the loop-carried criteria stay reachable (spill sets, pseudo-instruction slots, allocs) | `run-reject.sh` |
+| `check-operand-audit.py` | `ZIG_CO_AUDIT_AIR_OPERANDS` still runs and reports no disagreement | `run-reject.sh` |
+| `check-glossary-anchors.py` | every code anchor in `docs/zpass-glossary.md` still names a symbol that exists | `run-reject.sh` |
+| `run-zig-source-ast.sh` | builds and runs the source index bridge; `test` feeds it its golden fixture | `run-reject.sh` |
+| `gen-shape-matrix.py` | generates the shape matrix, runs it, and classifies what the run found | `run-gen.sh` |
+
+Run one directly as `python3 work/tools/<name>.py ...`, or `./work/tools/<name>.sh`; the drivers
+pass the corpus or the log directory as arguments.
+
+## Libraries
+
+| library | used by |
+|---|---|
+| `source-stamp.sh` | `work/build.sh` and the run drivers (sourced, not executed) |
+| `zig_source_ast_client.py`, `zig_source_ast*.zig` | `air_source_facts.py`, `check-air-data-lockstep.py`, `check-walk-lockstep.py`; the CLI is what `run-zig-source-ast.sh` builds |
+| `air_source_facts.py`, `source_expr_facts.py` | the two lockstep checks above |
+| `zfn_bodies.py` | `census-mixed-zfn.py`, `check-spawn-meta.py`, `rewrite-mixed-zfn.py` |
+| `guard-coverage-allowlist.txt`, `testdata/` | `check-guard-coverage.sh`, the bridge's golden fixture |
+
+## One-off tools (kept as the record)
+
+Not wired anywhere. Each one produced a measurement or a migration the docs cite, so it stays
+reproducible rather than becoming a claim.
+
+| tool | how to run | record |
+|---|---|---|
+| `gen-deep-shape.py` | `LEVELS {buried,top,plain} [--width W]` | the depth and wide-and-deep cost shapes: `docs/zpass-perf-baseline.md` §2.6, §2.10 |
+| `gen-station-shape.py` | `STATIONS` | the station-dense cost shape (promoted probe: `tests-probe/perf-station-dense-100.zig`): §2.7, §2.8 |
+| `frame-bytes-census.py` | `<run-dir>` from a run made with `ZIG_CO_ZFLAGS="--debug-log z_lower"` | frame group totals and demotion reasons: `docs/sessions/2026-09-18-frame-bytes-and-no-segment.md` |
+| `dead-decl-scan.py` | `<file> [--base <rev>]` | dead declarations after a retirement: the `PlantSurvey` case in `docs/review-report.md` |
+| `census-mixed-zfn.py` | `<dir>` | what sits inside mixed z_fn bodies: `docs/discussions/2026-09-14-d1-mixing-route.md` |
+| `check-air-view-liveness.py` | `[file]` (default `z_lower.zig`) | the view read after an append that crashed under `-OReleaseFast`; currently 0, and cheap enough to become a gate if wanted |
+| `check-spawn-meta.py` | `DIR [DIR...]` | the `@spawn` contract across a corpus; a candidate finder, so a hit needs the case compiled before it counts |
+| `rename-identifiers.py` | `--file F --map old=new[,old=new...]` | identifier renames: word boundaries plus a round-trip proof, per `AGENTS.md` §6 |
+| `rewrite-dispatch-to-switch.py` | stdin/stdout over pre-optimization IR | the indirect-branch versus switch-dispatch measurement: `docs/discussions/2026-09-19-indirectbr-vs-switch-dispatch.md` |
+| `rewrite-mixed-zfn.py` | `<dir>...` | the spec 1.1 split of inherited mixed specimens (dry run first) |
+| `apply-comment-map.py`, `comment-align.py`, `wrap-comments.py` | see each usage block | the English translation rounds: the comment table, its alignment, and column-limit wrapping |
+| `zir-union-layout-probe.zig` | `./zig run --cache-dir work/tmp/tools-cache work/tools/zir-union-layout-probe.zig` | the hidden safety tag's offset and width, the premise §9 of `conventions.md` builds on; the byte dump includes uninitialized padding |
+
+## Retired
+
+`census-demote-behind.py` was deleted once its reading entered
+`docs/zpass-perf-baseline.md` §3; that row is the record now.

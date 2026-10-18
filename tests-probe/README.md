@@ -3,8 +3,9 @@
 > A probe = an untriaged tricky-construct minimal repro. **What is not promoted is not booked;
 > this directory is routinely emptied.** Retired 2026-09-12: 118 PASS -> tests/ (all stayed
 green), 13 REJECT -> tests-reject/ (12 guards + 1 NYI tentative); **no cases remain**. The
-> item17 cancel-unwind pin lived here until it was judged a product bug, and now sits in
-> `tests-bug/cancel-defer-unwind.zig` (runfail, G6 group there); the boundary AIR forensics
+> item17 cancel-unwind pin lived here until it was judged a product bug, and it now sits in
+> `tests/cancel-defer-unwind.zig` (it was booked under `tests-bug/` at the time and has since
+> joined the forward suite); the boundary AIR forensics
 > note moved to `docs/discussions/2026-09-05-bnd-loop-air-shape.md`. The directory now holds
 > only this README, kept as the probe-workflow record.
 
@@ -14,8 +15,8 @@ green), 13 REJECT -> tests-reject/ (12 guards + 1 NYI tentative); **no cases rem
 `z_call ... catch` whose fallback is a general expression (`catch |err| if (...) v1 else v2`) is
 rejected, while a constant fallback (`catch 7`, covered by `tests/zfn-const-catch.zig` and friends)
 passes. The constant/expression boundary was measured by contrasting this probe against a
-constant-fallback twin (since deleted as redundant) and against `tests-bug/catch-errswitch-cross.zig`
-(switch fallback); the second phase of the catch work must admit arbitrary pure value code in the
+constant-fallback twin (since deleted as redundant) and against `tests/catch-errswitch-cross.zig`
+(switch fallback; booked under `tests-bug/` at the time); the second phase of the catch work must admit arbitrary pure value code in the
 container's error arm, at which point this probe promotes.
 
 **Graduated 2026-09-16** to `tests/zcall-catch-if-fallback.zig` (the same promotion the paragraph
