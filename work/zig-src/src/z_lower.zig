@@ -1829,15 +1829,31 @@ fn Walker(comptime SemaPtr: type) type {
     const VisitContext = union(enum) {
         find: Air.Inst.Index,
         replace: struct { old: Air.Inst.Index, new: Air.Inst.Ref },
-        // Self-check assertion: verify operand reference integrity (defined-set miss =
-        // dangling -> ok=false; infallible: contains is read-only, diagnostics go to log).
-        verify: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
+        // Self-check assertion: verify operand reference integrity (visibility miss =
+        // dangling -> ok=false; infallible: the scope is read-only, diagnostics go to log).
+        verify: VerifyScope,
         // Enumeration: append every operand slot to the list instead of answering about one
         // target, so one walk yields the instruction's whole operand list. `found` has no target to
         // answer about here and stays false.
         collect: *std.ArrayListUnmanaged(Air.Inst.Index),
     };
     const VisitResult = struct { ok: bool, found: bool };
+
+    /// Operand-integrity scope of a `.verify` walk. The emit-order audit walks containers in the
+    /// order they are laid down, so it fills a set as it goes; the emitted body answers the same
+    /// question from its own structure, because a set holding every definition visible in a block
+    /// costs one entry per block and per instruction.
+    const VerifyScope = union(enum) {
+        set: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
+        visibility: *const VerifyVisibility,
+
+        fn contains(scope: VerifyScope, idx: Air.Inst.Index) bool {
+            return switch (scope) {
+                .set => |set| set.contains(idx),
+                .visibility => |visibility| visibility.contains(idx),
+            };
+        }
+    };
 
     /// Mutable-address supplier for replace writes (const side prunes to null).
     fn writableRef(_: *Self, ptr: anytype) ?*Air.Inst.Ref {
@@ -1854,8 +1870,8 @@ fn Walker(comptime SemaPtr: type) type {
         const operand_idx = value_ref.toIndexAllowNone() orelse return .{ .ok = true, .found = false };
         switch (ctx) {
             .find => |target| return .{ .ok = true, .found = operand_idx == target },
-            .verify => |set| {
-                if (set.contains(operand_idx)) return .{ .ok = true, .found = false };
+            .verify => |scope| {
+                if (scope.contains(operand_idx)) return .{ .ok = true, .found = false };
                 log.debug("zassert: dangling operand ref %{}", .{@intFromEnum(operand_idx)});
                 return .{ .ok = false, .found = false };
             },
@@ -2602,7 +2618,7 @@ fn assertEmitOrder(
             log.debug("zassert: operand walk missed a reference at {s} %{}", .{ @tagName(tag), inst_idx });
             return false;
         }
-        const outcome = try walker.visit(inst, .{ .verify = seen });
+        const outcome = try walker.visit(inst, .{ .verify = .{ .set = seen } });
         if (!outcome.ok) {
             log.debug("zassert: dangling/out-of-order use at {s} %{}", .{ @tagName(tag), inst_idx });
             return false;
@@ -7017,6 +7033,195 @@ fn switchBodyTargets(
     }
 }
 
+/// Answers "is the definition this operand names visible at this use" for one laid-down body. A
+/// definition is visible when its block dominates the use's block, or when it sits earlier in the
+/// use's own block; labels are values only across blocks, so an earlier label in the same block
+/// names no definition. Blocks no road from the entry reaches answer `true` for every definition
+/// outside themselves -- what the reachability test that measured dominance block by block said
+/// about them too, since a block nothing can reach falls out of the entry's roads either way.
+const VerifyVisibility = struct {
+    sema: *const Sema,
+    /// Laid-down position of every body instruction; anything else reads as absent.
+    pos_of: *const InstTable,
+    pos_block: []const u32,
+    /// Dominator-tree preorder intervals (`dominatorIntervals`); an unreachable block keeps the
+    /// sentinel, so no interval test can match it.
+    tin: []const u32,
+    tout: []const u32,
+    reachable: *const std.DynamicBitSetUnmanaged,
+    at_block: u32,
+    at_pos: u32,
+
+    fn contains(visibility: VerifyVisibility, inst: Air.Inst.Index) bool {
+        const pos = visibility.pos_of.get(inst) orelse return false;
+        const def_block = visibility.pos_block[pos];
+        if (def_block == visibility.at_block) {
+            if (pos >= visibility.at_pos) return false;
+            return tagOf(visibility.sema, inst) != .z_label;
+        }
+        if (!visibility.reachable.isSet(visibility.at_block)) return true;
+        if (!visibility.reachable.isSet(def_block)) return false;
+        return visibility.tin[def_block] <= visibility.tin[visibility.at_block] and
+            visibility.tout[visibility.at_block] <= visibility.tout[def_block];
+    }
+};
+
+/// Preorder intervals of the dominator tree over `block_count` blocks whose roads are
+/// `edges[edge_start[block]..edge_start[block + 1]]`, plus the blocks the entry reaches. A
+/// visibility question needs "does D dominate B", which the intervals answer as
+/// `tin[D] <= tin[B] and tout[B] <= tout[D]`; computing the tree once replaces the per-block
+/// reachability pass this check used to run, which rescanned every block for every candidate
+/// dominator and was the pass's largest single cost.
+///
+/// Immediate dominators follow Cooper/Harvey/Kennedy: walk the blocks in reverse postorder and
+/// intersect the already settled predecessors of each one, repeating until nothing moves. The
+/// emitted body is the pass's own output and can nest the same arm body twice, so the repetition is
+/// what keeps the result independent of reducibility.
+fn dominatorIntervals(
+    gpa: std.mem.Allocator,
+    block_count: u32,
+    edges: []const u32,
+    edge_start: []const u32,
+    tin: []u32,
+    tout: []u32,
+) !std.DynamicBitSetUnmanaged {
+    const unset: u32 = std.math.maxInt(u32);
+    const count: usize = block_count;
+    @memset(tin, unset);
+    @memset(tout, unset);
+    // Depth first from the entry: the postorder it leaves behind read backwards is the reverse
+    // postorder the dominator walk wants, and the same walk marks every block the entry reaches.
+    var reachable = try std.DynamicBitSetUnmanaged.initEmpty(gpa, count);
+    errdefer reachable.deinit(gpa);
+    const Frame = struct { block: u32, edge: u32 };
+    var frames: std.ArrayListUnmanaged(Frame) = .empty;
+    defer frames.deinit(gpa);
+    const state = try gpa.alloc(u8, count);
+    defer gpa.free(state);
+    @memset(state, 0);
+    const post = try gpa.alloc(u32, count);
+    defer gpa.free(post);
+    var post_len: usize = 0;
+    state[0] = 1;
+    reachable.set(0);
+    try frames.append(gpa, .{ .block = 0, .edge = edge_start[0] });
+    while (frames.items.len != 0) {
+        const frame = &frames.items[frames.items.len - 1];
+        const block = frame.block;
+        if (frame.edge < edge_start[block + 1]) {
+            const next = edges[frame.edge];
+            frame.edge += 1;
+            if (state[next] != 0) continue;
+            state[next] = 1;
+            reachable.set(next);
+            try frames.append(gpa, .{ .block = next, .edge = edge_start[next] });
+        } else {
+            post[post_len] = block;
+            post_len += 1;
+            state[block] = 2;
+            frames.items.len -= 1;
+        }
+    }
+    // Predecessors, because an immediate dominator intersects the settled ones.
+    const pred_start = try gpa.alloc(u32, count + 1);
+    defer gpa.free(pred_start);
+    @memset(pred_start, 0);
+    for (edges) |target| pred_start[target + 1] += 1;
+    for (1..count + 1) |at| pred_start[at] += pred_start[at - 1];
+    const preds = try gpa.alloc(u32, edges.len);
+    defer gpa.free(preds);
+    const cursor = try gpa.alloc(u32, count);
+    defer gpa.free(cursor);
+    @memcpy(cursor, pred_start[0..count]);
+    for (0..count) |block| {
+        for (edges[edge_start[block]..edge_start[block + 1]]) |target| {
+            preds[cursor[target]] = @intCast(block);
+            cursor[target] += 1;
+        }
+    }
+    const idom = try gpa.alloc(u32, count);
+    defer gpa.free(idom);
+    @memset(idom, unset);
+    idom[0] = 0;
+    const rpo_index = try gpa.alloc(u32, count);
+    defer gpa.free(rpo_index);
+    for (0..post_len) |at| rpo_index[post[post_len - 1 - at]] = @intCast(at);
+    var settled = false;
+    while (!settled) {
+        settled = true;
+        // The first position in the reverse postorder is the entry, whose dominator it is by
+        // definition; the walk starts one past it.
+        var at = post_len - 1;
+        while (at > 0) {
+            at -= 1;
+            const block = post[at];
+            var new_idom = unset;
+            for (preds[pred_start[block]..pred_start[block + 1]]) |pred| {
+                // A road back into the block names no path the other predecessors do not already
+                // name, and the dominator it would read is the one being computed here.
+                if (pred == block) continue;
+                if (idom[pred] == unset) continue;
+                new_idom = if (new_idom == unset)
+                    pred
+                else
+                    intersectDominators(pred, new_idom, idom, rpo_index);
+            }
+            if (new_idom == unset) continue;
+            if (idom[block] == new_idom) continue;
+            idom[block] = new_idom;
+            settled = false;
+        }
+    }
+    // Children of the tree, then one walk handing every block the interval its subtree covers.
+    const child_start = try gpa.alloc(u32, count + 1);
+    defer gpa.free(child_start);
+    @memset(child_start, 0);
+    for (1..count) |block| {
+        if (idom[block] == unset) continue;
+        child_start[idom[block] + 1] += 1;
+    }
+    for (1..count + 1) |at| child_start[at] += child_start[at - 1];
+    const children = try gpa.alloc(u32, child_start[count]);
+    defer gpa.free(children);
+    @memcpy(cursor, child_start[0..count]);
+    for (1..count) |block| {
+        if (idom[block] == unset) continue;
+        children[cursor[idom[block]]] = @intCast(block);
+        cursor[idom[block]] += 1;
+    }
+    var timer: u32 = 0;
+    tin[0] = timer;
+    timer += 1;
+    try frames.append(gpa, .{ .block = 0, .edge = child_start[0] });
+    while (frames.items.len != 0) {
+        const frame = &frames.items[frames.items.len - 1];
+        const block = frame.block;
+        if (frame.edge < child_start[block + 1]) {
+            const next = children[frame.edge];
+            frame.edge += 1;
+            tin[next] = timer;
+            timer += 1;
+            try frames.append(gpa, .{ .block = next, .edge = child_start[next] });
+        } else {
+            tout[block] = timer - 1;
+            frames.items.len -= 1;
+        }
+    }
+    return reachable;
+}
+
+/// Lowest common ancestor of two blocks in the dominator tree built so far: climb the deeper one
+/// until both sit on the same branch. Both arguments must already have an immediate dominator.
+fn intersectDominators(a_in: u32, b_in: u32, idom: []const u32, rpo_index: []const u32) u32 {
+    var a = a_in;
+    var b = b_in;
+    while (a != b) {
+        while (rpo_index[a] > rpo_index[b]) a = idom[a];
+        while (rpo_index[b] > rpo_index[a]) b = idom[b];
+    }
+    return a;
+}
+
 /// Check one emitted flat body before the pass commits it: every instruction lands exactly once,
 /// every instruction an operand names is already defined on every road that reaches the use, and
 /// no slot pointer the body dereferences claims more alignment than its storage actually has.
@@ -7053,19 +7258,19 @@ fn verifyEmittedBody(
             try label_block.put(gpa, id, block);
         }
     }
-    const block_count = starts.items.len;
+    const block_count: u32 = @intCast(starts.items.len);
     // Every instruction is laid down once: a second copy would hand the backend two definitions
     // of one value, and its uses would follow whichever copy came first. Positions come along
-    // because the alignment check needs them.
-    var pos_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty;
+    // because the visibility test below needs a definition's block and its order.
+    var pos_of: InstTable = .{};
     defer pos_of.deinit(gpa);
+    try pos_of.reset(gpa, @intCast(sema.air_instructions.len));
     for (body, 0..) |inst, pos| {
-        const entry = try pos_of.getOrPut(gpa, inst);
-        if (entry.found_existing) {
+        if (pos_of.contains(inst)) {
             log.debug("decline step=emit-verify-duplicate tag={s}", .{@tagName(tagOf(sema, inst))});
             return false;
         }
-        entry.value_ptr.* = @intCast(pos);
+        pos_of.set(inst, @intCast(pos));
     }
     // A pointer the pass takes out of a frame slot may not claim more alignment than the frame has:
     // it arrives as the byte slice spawn_alloc returned, and the result pointer a callee writes
@@ -7105,67 +7310,55 @@ fn verifyEmittedBody(
             return false;
         }
     }
-    // Dominance, one block at a time: the entry reaches every block except those whose roads all
-    // pass through the block in hand, so a road left open marks a block it does not dominate.
-    var dominates = try gpa.alloc(std.DynamicBitSetUnmanaged, block_count);
-    defer {
-        for (dominates) |*set| set.deinit(gpa);
-        gpa.free(dominates);
+    // Roads between blocks, built once. The visibility test below asks about a use's block and a
+    // definition's block for every operand it walks, and rescanning a block per question is what
+    // made this check quadratic in the instruction count.
+    var edges: std.ArrayListUnmanaged(u32) = .empty;
+    defer edges.deinit(gpa);
+    const edge_start = try gpa.alloc(u32, @as(usize, block_count) + 1);
+    defer gpa.free(edge_start);
+    for (0..block_count) |block| {
+        edge_start[block] = @intCast(edges.items.len);
+        try blockTargets(sema, body, starts.items, &label_block, @intCast(block), gpa, &edges);
     }
-    var reachable = try std.DynamicBitSetUnmanaged.initEmpty(gpa, block_count);
+    edge_start[block_count] = @intCast(edges.items.len);
+    const tin = try gpa.alloc(u32, block_count);
+    defer gpa.free(tin);
+    const tout = try gpa.alloc(u32, block_count);
+    defer gpa.free(tout);
+    var reachable = try dominatorIntervals(gpa, block_count, edges.items, edge_start, tin, tout);
     defer reachable.deinit(gpa);
-    var work: std.ArrayListUnmanaged(u32) = .empty;
-    defer work.deinit(gpa);
-    var succ: std.ArrayListUnmanaged(u32) = .empty;
-    defer succ.deinit(gpa);
-    for (dominates, 0..) |*set, dominated| {
-        set.* = try std.DynamicBitSetUnmanaged.initEmpty(gpa, block_count);
-        reachable.unsetAll();
-        work.clearRetainingCapacity();
-        reachable.set(0);
-        try work.append(gpa, 0);
-        var cursor: usize = 0;
-        while (cursor < work.items.len) : (cursor += 1) {
-            const block = work.items[cursor];
-            if (block == dominated) continue; // cut this block's outgoing edges
-            succ.clearRetainingCapacity();
-            try blockTargets(sema, body, starts.items, &label_block, block, gpa, &succ);
-            for (succ.items) |target| {
-                if (reachable.isSet(target)) continue;
-                reachable.set(target);
-                try work.append(gpa, target);
-            }
-        }
-        // What stays out of reach once this block cannot be left is what it dominates.
-        for (0..block_count) |block| {
-            if (!reachable.isSet(block)) set.set(block);
-        }
-    }
     // Walk every block with the definitions visible at each instruction: the ones in blocks that
-    // dominate it, plus the ones already laid down in the block itself.
-    var visible: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
-    defer visible.deinit(gpa);
+    // dominate it, plus the ones already laid down in the block itself. Each block hands the walk
+    // its own range, so a use is answered from the same relation the materialized set used to hold.
     var walker = RefWalker{ .sema = sema };
     for (0..block_count) |block| {
-        visible.clearRetainingCapacity();
-        for (body, 0..) |inst, pos| {
-            const def_block = pos_block[pos];
-            if (def_block == block) continue;
-            if (!dominates[def_block].isSet(block)) continue;
-            try visible.put(gpa, inst, {});
-        }
-        for (body, 0..) |inst, pos| {
-            if (pos_block[pos] != block) continue;
+        const lo: usize = starts.items[block];
+        const hi: usize = if (block + 1 < block_count) starts.items[block + 1] else body.len;
+        var visibility = VerifyVisibility{
+            .sema = sema,
+            .pos_of = &pos_of,
+            .pos_block = pos_block,
+            .tin = tin,
+            .tout = tout,
+            .reachable = &reachable,
+            .at_block = @intCast(block),
+            .at_pos = @intCast(lo),
+        };
+        var pos = lo;
+        while (pos < hi) : (pos += 1) {
+            const inst = body[pos];
+            const inst_idx = @intFromEnum(inst);
             // A marked instruction names an operand the walk does not report, so the check below
             // would read a short operand list and pass on a shape it cannot see.
-            const inst_idx = @intFromEnum(inst);
             if (inst_idx < unreported_ref.len and unreported_ref[inst_idx]) {
                 log.debug("decline step=emit-verify-missed-ref tag={s} user={d} pos={d}", .{
                     @tagName(tagOf(sema, inst)), inst_idx, pos,
                 });
                 return false;
             }
-            const result = try walker.visit(inst, .{ .verify = &visible });
+            visibility.at_pos = @intCast(pos);
+            const result = try walker.visit(inst, .{ .verify = .{ .visibility = &visibility } });
             if (!result.ok) {
                 // The walk cannot answer for this instruction, so the body the emitter laid down
                 // holds a shape it cannot verify: that is the cause to report, the operand scan
@@ -7173,7 +7366,7 @@ fn verifyEmittedBody(
                 markWalkUnsupported(decline, sema, inst);
                 for (0..sema.air_instructions.len) |candidate_usize| {
                     const candidate: Air.Inst.Index = @enumFromInt(candidate_usize);
-                    if (visible.contains(candidate)) continue;
+                    if (visibility.contains(candidate)) continue;
                     const hit = try walker.visit(inst, .{ .find = candidate });
                     if (!hit.found) continue;
                     log.debug("decline step=emit-verify-operand ref={d} tag={s} user={s} user_pos={d}", .{
@@ -7195,13 +7388,9 @@ fn verifyEmittedBody(
                         },
                         else => {},
                     }
-                    var def_pos: usize = body.len;
-                    var def_block: u32 = std.math.maxInt(u32);
-                    for (body, 0..) |item, item_pos| {
-                        if (item != candidate) continue;
-                        def_pos = item_pos;
-                        def_block = pos_block[item_pos];
-                    }
+                    const def = pos_of.get(candidate);
+                    const def_pos: u32 = def orelse @intCast(body.len);
+                    const def_block: u32 = if (def) |at| pos_block[at] else std.math.maxInt(u32);
                     log.debug("decline step=emit-verify-place def_pos={d} use_pos={d} def_block={d} use_block={d}", .{
                         def_pos, pos, def_block, block,
                     });
@@ -7212,8 +7401,6 @@ fn verifyEmittedBody(
                 });
                 return false;
             }
-            if (tagOf(sema, inst) == .z_label) continue;
-            try visible.put(gpa, inst, {});
         }
     }
     return true;
