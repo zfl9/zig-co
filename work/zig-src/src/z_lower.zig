@@ -1829,6 +1829,10 @@ fn Walker(comptime SemaPtr: type) type {
         // Self-check assertion: verify operand reference integrity (defined-set miss =
         // dangling -> ok=false; infallible: contains is read-only, diagnostics go to log).
         verify: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
+        // Enumeration: append every operand slot to the list instead of answering about one
+        // target, so one walk yields the instruction's whole operand list. `found` has no target to
+        // answer about here and stays false.
+        collect: *std.ArrayListUnmanaged(Air.Inst.Index),
     };
     const VisitResult = struct { ok: bool, found: bool };
 
@@ -1841,7 +1845,7 @@ fn Walker(comptime SemaPtr: type) type {
         if (read_only) return null;
         return @ptrCast(ptr);
     }
-    fn slot(_: *Self, value_ref: Air.Inst.Ref, ptr: ?*Air.Inst.Ref, ctx: VisitContext) VisitResult {
+    fn slot(walker: *Self, value_ref: Air.Inst.Ref, ptr: ?*Air.Inst.Ref, ctx: VisitContext) VisitResult {
         // `.none` is a legal slot value (see the `.z_spawn` arm): it names no instruction, so
         // every visit mode treats it as nothing to read. `toIndex` asserts instead.
         const operand_idx = value_ref.toIndexAllowNone() orelse return .{ .ok = true, .found = false };
@@ -1851,6 +1855,14 @@ fn Walker(comptime SemaPtr: type) type {
                 if (set.contains(operand_idx)) return .{ .ok = true, .found = false };
                 log.debug("zassert: dangling operand ref %{}", .{@intFromEnum(operand_idx)});
                 return .{ .ok = false, .found = false };
+            },
+            .collect => |list| {
+                // An allocation failure answers like a shape the walk cannot enumerate: the caller
+                // declines, which is the safe direction for an index whose missing edge would drop
+                // a slot (the alternative, a fixed operand buffer, would bound the walk's reach).
+                list.append(walker.sema.gpa, operand_idx) catch
+                    return .{ .ok = false, .found = false };
+                return .{ .ok = true, .found = false };
             },
             .replace => |replacement| {
                 if (operand_idx != replacement.old) return .{ .ok = true, .found = false };
@@ -2676,6 +2688,66 @@ const InstTable = struct {
 
     fn contains(self: *const InstTable, inst: Air.Inst.Index) bool {
         return self.get(inst) != null;
+    }
+};
+
+/// Reverse edges of the operand walk: for each instruction, the instructions whose operand list
+/// names it. The spill analysis asks "which instructions read this definition" once per definition by
+/// walking every instruction, and the two placement passes ask it again; one build answers all
+/// three. The walk is the one the callers used, so an operand it does not report yields no edge --
+/// `buildUsersIndex` is where that reach is checked.
+const UsersIndex = struct {
+    lists: std.ArrayListUnmanaged(std.ArrayListUnmanaged(Air.Inst.Index)) = .empty,
+
+    fn deinit(self: *UsersIndex, gpa: std.mem.Allocator) void {
+        for (self.lists.items) |*list| list.deinit(gpa);
+        self.lists.deinit(gpa);
+    }
+
+    /// Sizes the table for `count` instructions and clears every list. The index is built once, so
+    /// the lists start empty; a query past the range answers "no users", the same rule and the same
+    /// reason as `InstTable`: the emitter appends instructions after the build.
+    fn reset(self: *UsersIndex, gpa: std.mem.Allocator, count: u32) Zcu.SemaError!void {
+        std.debug.assert(self.lists.items.len == 0);
+        try self.lists.resize(gpa, count);
+        for (self.lists.items) |*list| list.* = .empty;
+    }
+
+    fn add(
+        self: *UsersIndex,
+        gpa: std.mem.Allocator,
+        def: Air.Inst.Index,
+        user: Air.Inst.Index,
+    ) Zcu.SemaError!void {
+        const index = @intFromEnum(def);
+        if (index >= self.lists.items.len) return;
+        try self.lists.items[index].append(gpa, user);
+    }
+
+    /// Iterate one definition's users. The lists are not appended to after the build, but the handle
+    /// is the same funnel `BodyRef` is: it stores the definition and every step re-reads the live
+    /// table, so a slice of it is never held (and the checker that enforces that funnel sees one
+    /// shape for both).
+    fn usersCursor(self: *const UsersIndex, def: Air.Inst.Index) UsersCursor {
+        return .{ .index = self, .def = def, .at = 0 };
+    }
+};
+
+/// Offset-based iteration cursor: the loop form of `UsersIndex.usersCursor`. `next` re-reads the
+/// table and hands out one index per call, so an append to any list cannot dangle the iteration.
+const UsersCursor = struct {
+    index: *const UsersIndex,
+    def: Air.Inst.Index,
+    at: usize,
+
+    fn next(self: *UsersCursor) ?Air.Inst.Index {
+        const def_index = @intFromEnum(self.def);
+        if (def_index >= self.index.lists.items.len) return null;
+        const items = self.index.lists.items[def_index].items;
+        if (self.at >= items.len) return null;
+        const user = items[self.at];
+        self.at += 1;
+        return user;
     }
 };
 
@@ -4646,11 +4718,14 @@ const SpillPlan = struct {
     defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     ty_of: std.AutoHashMapUnmanaged(Air.Inst.Index, Type) = .empty,
     slot_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+    /// Reverse edges, built with the analysis and read by the two placement passes.
+    users: UsersIndex = .{},
 
     fn deinit(self: *SpillPlan, gpa: std.mem.Allocator) void {
         self.defs.deinit(gpa);
         self.ty_of.deinit(gpa);
         self.slot_of.deinit(gpa);
+        self.users.deinit(gpa);
     }
 };
 
@@ -5044,6 +5119,59 @@ fn stationRunsAfterUse(order_walk: *const OrderWalk, use_inst: Air.Inst.Index) b
     return false;
 }
 
+/// Build the reverse-edge index (`UsersIndex`) with the operand walk, one walk per instruction.
+/// Every consumer used to walk every instruction once per definition, so the index turns a per-pair
+/// operand walk into a per-instruction one; membership in the index is what the callers' `find` walk
+/// answered, which is why they need no walk of their own.
+///
+/// Two checks keep that substitution honest. The walk's own abstention (`ok = false`) declines: an
+/// instruction whose operands the walk cannot enumerate has no edges here, and a missing edge is a
+/// value that does not get its slot. The other is `unreported_ref`, the per-instruction marks
+/// `scanUnreportedRefs` made at plan audit: a marked instruction names a reference its payload holds
+/// and the walk does not report, so its edges are short for the same reason. That mark already
+/// declines the function there, which is what makes this check unreachable; keeping it is what keeps
+/// it that way.
+fn buildUsersIndex(
+    sema: *Sema,
+    order_walk: *const OrderWalk,
+    unreported_ref: []const bool,
+    index: *UsersIndex,
+    decline: *DeclineReason,
+    gpa: std.mem.Allocator,
+) Zcu.SemaError!bool {
+    const live_count: u32 = @intCast(sema.air_instructions.len);
+    try index.reset(gpa, live_count);
+    var collected: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer collected.deinit(gpa);
+    var walker = RefWalker{ .sema = sema };
+    for (0..live_count) |inst_idx| {
+        const user: Air.Inst.Index = @enumFromInt(inst_idx);
+        // An instruction outside the walked bodies is never emitted, so its edges cannot dangle.
+        if (!order_walk.seg_of.contains(user)) continue;
+        if (inst_idx < unreported_ref.len and unreported_ref[inst_idx]) {
+            log.debug("decline step=users-index-missed-ref tag={s} user={d}", .{
+                @tagName(tagOf(sema, user)), inst_idx,
+            });
+            return false;
+        }
+        collected.clearRetainingCapacity();
+        const outcome = try walkUser(&walker, user, .{ .collect = &collected });
+        if (!outcome.ok) {
+            log.debug("decline step=users-index-walk", .{});
+            markWalkUnsupported(decline, sema, user);
+            return false;
+        }
+        // A user reads a definition once whatever its operand list says: the placement passes below
+        // lay down one load per user, not per mention, so a repeated operand must not become a
+        // repeated edge.
+        for (collected.items, 0..) |def, k| {
+            if (std.mem.indexOfScalar(Air.Inst.Index, collected.items[0..k], def) != null) continue;
+            try index.add(gpa, def, user);
+        }
+    }
+    return true;
+}
+
 /// Derive the spill set from the emission order. Returns false for a shape the shared slot
 /// machinery cannot carry, so the caller declines instead of laying down a body that reads a
 /// value its resume edge does not define.
@@ -5051,6 +5179,7 @@ fn spillAnalyze(
     pt: Zcu.PerThread,
     sema: *Sema,
     order_walk: *const OrderWalk,
+    unreported_ref: []const bool,
     spill: *SpillPlan,
     decline: *DeclineReason,
 ) Zcu.SemaError!bool {
@@ -5059,38 +5188,25 @@ fn spillAnalyze(
     const view = airViewOf(sema);
     const ip = &zcu.intern_pool;
     const station_count: u32 = @intCast(order_walk.stations.items.len);
+    // The placement passes run for containers and stations even when nothing spills, so the index is
+    // built (and its walk checked) before the early answer below.
+    if (!try buildUsersIndex(sema, order_walk, unreported_ref, &spill.users, decline, gpa)) return false;
     if (station_count == 0) return true;
     var use_segs: std.ArrayListUnmanaged(u32) = .empty;
     defer use_segs.deinit(gpa);
-    var walker = RefWalker{ .sema = sema };
-    const inst_count: u32 = @intCast(sema.air_instructions.len);
     for (order_walk.order.items) |def| {
         if (!registerValue(tagOf(sema, def))) continue;
         const def_seg = order_walk.seg_of.get(def) orelse continue;
         use_segs.clearRetainingCapacity();
-        for (0..inst_count) |user_idx| {
-            const user: Air.Inst.Index = @enumFromInt(user_idx);
+        var user_cursor = spill.users.usersCursor(def);
+        while (user_cursor.next()) |user| {
             if (user == def) continue;
-            // An instruction outside the walked bodies is never emitted, so its edges cannot
-            // dangle (an abandoned slot is not a body member).
             const use_seg = order_walk.seg_of.get(user) orelse continue;
             // A use in a later segment is the linear test. A use the loop carries back to at or
             // before the station is the one statement order cannot express, and it needs the slot
             // just the same: the next iteration reads a value the suspension has already taken.
             if (use_seg <= def_seg and
                 !useIsLoopCarried(sema, order_walk, user, .{ .value = def })) continue;
-            const result = try walkUser(&walker, user, .{ .find = def });
-            if (!result.ok) {
-                markWalkUnsupported(decline, sema, user);
-                return false;
-            }
-            if (!result.found) {
-                if (dataHoldsRef(sema, user, def)) |word| {
-                    reportMissedRef(sema, user, def, word);
-                    return false;
-                }
-                continue;
-            }
             try use_segs.append(gpa, use_seg);
         }
         if (use_segs.items.len == 0) continue;
@@ -5882,10 +5998,6 @@ fn directDeliveryOk(
     };
 }
 
-/// How a read placement run ended when it could not finish: either the walk that finds the
-/// reads abstained on an instruction, or the walk that replaces one did.
-const ReadFail = enum { find, rewrite };
-
 /// Find or replace `def` in `user`, station arguments included. The flat path reads a station's
 /// operands from the call its pseudo-instruction owns, so a value that reaches one has to be
 /// visible here; `visit` alone stops at the pseudo-instruction, and widening it would change the
@@ -5933,34 +6045,20 @@ fn placeReads(
     writer: *LowerWriter,
     use_loads: *std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(Air.Inst.Index)),
     site_of: *std.AutoHashMapUnmanaged(Air.Inst.Index, ZSite),
-    order_walk: *const OrderWalk,
+    users: *const UsersIndex,
     def: Air.Inst.Index,
     def_ty: Type,
     slot_ptr: Air.Inst.Index,
     decline: *DeclineReason,
     gpa: std.mem.Allocator,
-) Zcu.SemaError!?ReadFail {
-    const live_count: u32 = @intCast(sema.air_instructions.len);
+) Zcu.SemaError!bool {
     var walker = RefWalker{ .sema = sema };
-    for (0..live_count) |user_idx| {
-        const user: Air.Inst.Index = @enumFromInt(user_idx);
+    var user_cursor = users.usersCursor(def);
+    while (user_cursor.next()) |user| {
         if (user == def) continue;
-        if (!order_walk.seg_of.contains(user)) continue;
         const user_tag = tagOf(sema, user);
         if (readsNothing(user_tag)) continue;
         if (user_tag == .br and dataOf(sema, user).br.block_inst == def) continue;
-        const found = try walkUser(&walker, user, .{ .find = def });
-        if (!found.ok) {
-            markWalkUnsupported(decline, sema, user);
-            return .find;
-        }
-        if (!found.found) {
-            if (dataHoldsRef(sema, user, def)) |word| {
-                reportMissedRef(sema, user, def, word);
-                return .find;
-            }
-            continue;
-        }
         const load = try writer.appendLoad(Air.internedToRef(def_ty.toIntern()), slot_ptr.toRef());
         const entry = try use_loads.getOrPut(gpa, user);
         if (!entry.found_existing) entry.value_ptr.* = .empty;
@@ -5970,11 +6068,11 @@ fn placeReads(
         });
         if (!outcome.ok) {
             markWalkUnsupported(decline, sema, user);
-            return .rewrite;
+            return false;
         }
         relinkSiteArgs(site_of, user, def, load.toRef());
     }
-    return null;
+    return true;
 }
 
 /// Live body handle for a survey body id; body 0 is the main body, every other body reads
@@ -7539,7 +7637,7 @@ fn emitPlan(
     }
     var spill = SpillPlan{};
     defer spill.deinit(gpa);
-    if (!try spillAnalyze(pt, sema, &order_walk, &spill, decline)) {
+    if (!try spillAnalyze(pt, sema, &order_walk, plan.unreported_ref, &spill, decline)) {
         log.debug("decline step=spill-type", .{});
         return false;
     }
@@ -7977,9 +8075,8 @@ fn emitPlan(
     var def_store: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty;
     defer def_store.deinit(gpa);
     if (spill.defs.items.len != 0) {
-        // The rewrite below walks only the instructions that existed before the material was
-        // created; the material itself carries no cross-suspend operand.
-        const live_count: u32 = @intCast(sema.air_instructions.len);
+        // The index was built before this material existed, so the rewrite below visits the
+        // instructions that existed before it; the material itself carries no cross-suspend operand.
         for (spill.defs.items) |def| {
             const slot = spill.slot_of.get(def).?;
             const def_ty = spill.ty_of.get(def).?;
@@ -7994,8 +8091,8 @@ fn emitPlan(
             try def_store.put(gpa, def, store);
             const def_seg = order_walk.seg_of.get(def).?;
             var spill_walker = RefWalker{ .sema = sema };
-            for (0..live_count) |user_idx| {
-                const user: Air.Inst.Index = @enumFromInt(user_idx);
+            var user_cursor = spill.users.usersCursor(def);
+            while (user_cursor.next()) |user| {
                 if (user == def) continue;
                 const use_seg = order_walk.seg_of.get(user) orelse continue;
                 // The spill set was derived with the same loop-carried clause, so a user the loop
@@ -8006,19 +8103,6 @@ fn emitPlan(
                     log.debug("carried: kind=spill user={d} anchor={d}", .{
                         @intFromEnum(user), @intFromEnum(def),
                     });
-                }
-                const found = try walkUser(&spill_walker, user, .{ .find = def });
-                if (!found.ok) {
-                    log.debug("decline step=spill-find", .{});
-                    markWalkUnsupported(decline, sema, user);
-                    return false;
-                }
-                if (!found.found) {
-                    if (dataHoldsRef(sema, user, def)) |word| {
-                        reportMissedRef(sema, user, def, word);
-                        return false;
-                    }
-                    continue;
                 }
                 const load = try writer.appendLoad(Air.internedToRef(def_ty.toIntern()), slot_ptr.toRef());
                 const entry = try use_loads.getOrPut(gpa, user);
@@ -8065,19 +8149,19 @@ fn emitPlan(
             try z_main.append(gpa, field_ptr);
             break :blk field_ptr;
         };
-        if (try placeReads(
+        if (!try placeReads(
             sema,
             &writer,
             &use_loads,
             &site_of,
-            &order_walk,
+            &spill.users,
             block_inst,
             block_ty,
             slot_ptr,
             decline,
             gpa,
-        )) |fail| {
-            log.debug("decline step=block-{s}", .{@tagName(fail)});
+        )) {
+            log.debug("decline step=block-reads", .{});
             return false;
         }
     }
@@ -8090,19 +8174,19 @@ fn emitPlan(
             try z_main.append(gpa, field_ptr);
             break :blk field_ptr;
         };
-        if (try placeReads(
+        if (!try placeReads(
             sema,
             &writer,
             &use_loads,
             &site_of,
-            &order_walk,
+            &spill.users,
             pseudo,
             station_ty,
             slot_ptr,
             decline,
             gpa,
-        )) |fail| {
-            log.debug("decline step=station-{s}", .{@tagName(fail)});
+        )) {
+            log.debug("decline step=station-reads", .{});
             return false;
         }
     }
@@ -8137,19 +8221,19 @@ fn emitPlan(
             try z_main.append(gpa, field_ptr);
             break :frame_slot field_ptr;
         };
-        if (try placeReads(
+        if (!try placeReads(
             sema,
             &writer,
             &use_loads,
             &site_of,
-            &order_walk,
+            &spill.users,
             inst,
             yield_ty,
             slot_ptr,
             decline,
             gpa,
-        )) |fail| {
-            log.debug("decline step=yield-{s}", .{@tagName(fail)});
+        )) {
+            log.debug("decline step=yield-reads", .{});
             return false;
         }
     }
