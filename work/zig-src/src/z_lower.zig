@@ -102,16 +102,19 @@ const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 
 /// Container nesting the pass admits below a function's main body. Shared by every walker that
 /// reads or rewrites a body: a tighter cap reads the emitter's own shapes as missing and declines
-/// them, while deeper bodies decline through the survey's `.nest_depth` mark.
+/// them, while deeper bodies decline through the survey's `.nest_depth` mark. One nested runtime
+/// construct costs two levels (its `then` and `else` bodies), so the cap admits half as many source
+/// levels: at 256, the deepest shape that lowered was 128 nested `if`s, and 129 already declined.
 ///
-/// This bounds work, not the stack: the frontend's own recursion exhausts its stack a few hundred
-/// nested constructs in, so nothing that deep reaches this pass, and the envelope's job is to fail
-/// a station buried in deep nesting in seconds instead of compiling it for minutes. What still
-/// costs per instruction count is the spill pair loop, which asks its question once for every
-/// definition and every instruction, so the shape guards stay: this cap for nesting depth and the
-/// body-count self-check for width. 256 leaves four times the headroom of the deepest shape in the
-/// test suite.
-const max_body_nesting = 256;
+/// It bounds work, not the stack: the frontend's own recursion is the practical ceiling for source
+/// nesting (400 levels analyze, a few thousand exhaust AstGen), and nothing that deep reaches this
+/// pass. The pass is linear in instructions apart from one self-check -- the emitted body's
+/// dominance verification walks every block against every instruction -- which is 97% of the pass's
+/// time on the 400-arm probe. So the cap is a fail-fast policy, not a cliff: a construct beyond it
+/// declines in seconds with a named reason instead of paying the frontend's and the verifier's cost
+/// on a shape nobody writes by hand. Width is not bounded here: the 400-arm probe in the test suite
+/// has more bodies than this cap and lowers fine.
+const max_body_nesting = 1024;
 
 /// z-pass layout constants: Task = lib/std/ztask.zig Task{ ctx (initialized at the spawn
 /// site with the context type's own default value), entry, alloc_align, alloc_size, state, canceling },
