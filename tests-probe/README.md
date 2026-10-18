@@ -65,6 +65,21 @@ diagnostic names the spawn site), the second from a body the actor route claims 
 callee's declaration, and the claimed body still rolls back and reports, so the residual-pseudo trap holds).
 `docs/review-zlower.md` D8 holds the analysis and the disposition options; promotion waits on that ruling.
 
+## Staged 2026-10-18: the switch-arm drive/search boundary
+
+Five probes mark where the drive and spawn pseudo searches (`findUnskippedRec`/`locatePseudoRec`) stop.
+A `@resume`/`@cancel`/`@spawn` whose AIR instruction lands directly in a switch arm is invisible to
+both, so the pass leaves it as residue and reports `... : unknown` (the spawn family names its inner
+`z_call`, not `z_spawn`), while the same statement in a cond arm, a loop body or a catch body lowers
+and runs. `resume-in-switch-arm.zig` and `spawn-in-switch-arm.zig` are the shape;
+`resume-in-if-arm.zig` and `spawn-in-if-arm.zig` are their placement-only controls (PASS);
+`resume-in-catch-body.zig` (PASS, its assertion counts the resumes) rules out "any non-single-body
+container" as the mechanism, because `catch` lowers to an `is_err` cond and therefore lands in a cond
+arm. `docs/review-zlower.md` D17 holds the analysis; promotion waits on that ruling.
+
+The two spawn probes and the catch probe branch on a runtime value (a function parameter), because a
+comptime-known condition folds the switch away and the case bodies never exist.
+
 ## Triage flow (finalized in V73.5)
 
 ```bash

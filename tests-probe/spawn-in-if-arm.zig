@@ -1,0 +1,29 @@
+// Probe control for `spawn-in-switch-arm.zig`: the same two spawns, one per cond arm of an
+// `if`. The pseudo search reaches cond arms, so this one is expected to lower and run.
+const std = @import("std");
+
+pub const ZTaskContext = struct {
+    pub const Result = void;
+    pub const ResumeArg = struct {};
+};
+
+z_fn counter(limit: u32) void {
+    _ = limit;
+    _ = @yield();
+}
+
+fn drive(which: u32) !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const root = if (which == 0)
+        try @spawn(alloc, counter, .{1})
+    else
+        try @spawn(alloc, counter, .{2});
+    @resume(root, .{});
+    std.debug.assert(root.state == .done);
+}
+
+pub fn main() !void {
+    try drive(1);
+    std.debug.print("spawn-in-if-arm ok\n", .{});
+}
