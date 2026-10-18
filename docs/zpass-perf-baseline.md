@@ -131,6 +131,31 @@
 
 ---
 
+### 2.7 溢出配对代价普查 ✓（2026-10-18 ✓，本机 WSL2 ✓，Debug ✓）
+
+口径 ✓：临时构建（`spillAnalyze` / `useIsLoopCarried` / `stationRunsAfterUse` 内装计数器 + `std.time.nanoTimestamp`
+相位计时 ✓，`ZIG_CO_AUDIT_SPILL_COST` 门控打印 ✓；构建 `faac9848` ✓，读数后回退、指纹复原到 `2f239bc2` ✓）；
+每形状一个全新 cache ✓、`-fno-emit-bin` ✓。
+
+| 形状 | pairs | loop_calls | station_iters | 配对循环总 | `useIsLoopCarried` | `stationRunsAfterUse` |
+|---|---|---|---|---|---|---|
+| `perf-wide-arms-400`（1 站） | 1 152 192 | 1 149 748 | 1 149 748 | 1148ms | 945ms | 595ms |
+| 站点密集 100 站（scratch） | 258 324 | 130 680 | 4 737 942 | **24 142ms** | 24 027ms | 621ms |
+| `perf-deep-100-buried` | 148 320 | 106 088 | 106 088 | 110ms | 77ms | 48ms |
+
+* **常数**：一次 `AutoHashMapUnmanaged` 查找 ≈130–150ns（两次独立读数一致）；配对循环每对 7 次查找
+  （`seg_of` 1 + `useIsLoopCarried` 2 + 重复的 use 2 + 每站（1 站）2）。
+* **每对成本可拆**：arms-400 的 1148ms 里 `stationRunsAfterUse` 595ms、`useIsLoopCarried` 自身 ≈350ms、
+  其余 ≈200ms（每对 `seg_of` 查找 + 循环/调用开销，含 ≈50–90ms 计时开销）。
+* **站点密集形状**：24 142ms 里 23 404ms 落在 `subjectRedefinedBefore`（`loop_ms` 24 027 − `station_ms` 621）
+  ⇒ 主导项是屏障扫描（整 body 成员扫描），不是站点循环（早退）。
+* **同类扫描还有两处**：发射期 `placeReads`（每个溢出 def 一趟）、`emitPlan` 的 `7918–7923`。
+* **外推**（按实测常数，未实施 ✗）：② 稠密化 ≈**1.0s**（5.03s → ≈4.0s）；④ 反向边索引 ≈**1.15s**
+  （5.03s → ≈2.9s）；⑥ 屏障 O(1) 把站点密集的 23.4s 归零；③ ≈**0.3s**（站点密集仅 2.6%）。
+* **包线**：抬到 1e6 的构建里 400 层形状 **rc=0**、5.79s；报文插值常量、无测试钉数字、三处 walker 共用常量；
+  真正的笼子是两个 walker 里每次容器扫全体 body 的 `childBodyId`（合计 ~4N² ⇒ 千级取值）。
+* 分析、方法与排序见 `docs/sessions/2026-10-18-spill-cost-census.md`。
+
 ## 3. 历史 ✓（每次动帧版式/投递必须在此追加一行 ✓）
 
 | 里程碑 | `frame_bytes` 合计 | 均 | `actor_insts` 均 | `actor_blocks` 均 | Δ |
