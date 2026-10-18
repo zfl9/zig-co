@@ -37,7 +37,7 @@
 |---|---|---|---|---|
 | U1 | 1–260 | 文件头、导航图、布局常数、`TaskHead`/`resolve` | ✅ 已读 | `f2f54d45` |
 | U2 | 261–876 | AIR reader helpers、`BodyCursor`/`BodyRef`、`ice`/`gateFail`/`assertAlways`、prologue/terminal 自检族 | ✅ 已读 | `3a1ee53a` |
-| U3 | 877–1372 | 帧/任务路由结构族（`BaseRefs`/`FrameLayout`/`verifyBody`） | ⬜ 未读 | |
+| U3 | 877–1372 | `BaseRefs`/`actorRetTyOf`/`verifyBody`/`pcSlotType`/`FrameLayout`（含 5 个单测）/帧访问小件 | ✅ 已读 | `936ae9fd` |
 | U4 | 1373–1662 | `zLowerFnBody` + `surveyBodyMembers` | ⬜ 未读 | |
 | U5 | 1663–1804 | 空壳 banner、comp 小件、`decodeStationSite`、`ZSite` | ⬜ 未读 | |
 | U6 | 1805–2401 | 泛型 `Walker` + `RefWalker` | ⬜ 未读 | |
@@ -106,6 +106,32 @@
   跨臂、以及终端序列之外（驱动循环、帧回收路径）的触碰都不在覆盖内。
 - 处置建议：把注释口径收窄为"本臂内、钩子之后"；"钩子是否真为 pass 最后一次触碰任务"另立横切项，
   在帧/任务链（U9/U14）复看。
+
+### D6 `verifyBody` 的容器集合比它自己的文档、以及所有同类遍历都窄 · 自检覆盖 · 中低危
+
+- 它是"AIR 自我描述一致性"的绊线（每个构建模式都跑，`zLowerFnBody` 出口 1482 + 展开轮 3074/3794 共 3 处调用），
+  但 `switch` 只处理 `block`/`loop`/`dbg_inline_block`/`cond_br`/`try`，**漏 `try_cold`、`try_ptr`/`try_ptr_cold`
+  以及 `switch_br`/`loop_switch_br` 的 case/else 体**。
+- 四套遍历同一份“容器集合”的实测对照：
+
+  | 遍历 | block/loop | dbg_inline | cond_br | try | try_cold | try_ptr(_cold) | switch_br | loop_switch_br |
+  |---|---|---|---|---|---|---|---|---|
+  | `verifyBody`（936） | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ |
+  | `collectBodyTaggedIn`（563） | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+  | `Survey.walkBody`（2969） | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+  | `Walker`（2114 一带） | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+
+- 影响面：这些窗口在别处仍被读（survey 的 `fits` 自会核界、walker 也会读 operand），所以不是静默读坏；
+  但这个自称“每个构建模式都跑”的绊线在它们身上**不生效**，与文档口径（"still describes itself consistently"）不符。
+- 待与 U20（`verifyEmittedBody`）对一下：发射器自造的入口分派就是一个 `switch_br`，它的 case 体是否在 U20 那边覆盖。
+  处置建议：要么把容器集合扩到与 survey 一致，要么把文档口径收窄为"pass 就地重写的容器"。
+
+### D7 `pc_ptr_ref` 一名两义（类型 ref vs 字段指针值 ref） · 命名 · 低危
+
+- `BaseRefs.pc_ptr_ref`（881）与 `emitFrameAccess(..., pc_ptr_ref)`（1282）指的是 **`*pc_ty` 类型 ref**；
+  而 `emitEntryDispatch(..., pc_ptr_ref, pc_ty, ...)`（1345）的实参是 `frame_access.pc_ptr_idx.toRef()`（**字段指针的值 ref**）。
+  两者都是 `Air.Inst.Ref`，写反了编译器不报错。
+- 命名镜纪律（`_ty`/`_ref` 区分类型与值）正是为这类情形设的；建议把其中一个改名（如 `pc_field_ptr`）。
 
 ## 疑点
 
@@ -181,6 +207,39 @@
   未知 tag 走 `gateFail`（与 Q1 的"何种不变量该崩"呼应）。
 
 发现：D4、D5。疑点：Q2。
+
+### U3（877–1372）`BaseRefs`、`actorRetTyOf`、`verifyBody`、`pcSlotType`、`FrameLayout`及其单测、帧访问小件
+
+读法：全文逐行 + 四套遍历的容器集合对照 + 调用点/签名核查（`appendFieldPtr`/`appendOptionalPayload` 等参数序）。
+
+已核清（无问题，留证）：
+
+- **`pcSlotType` 的推导与钉子**：pc 是密序号（入口 0 + 恢复点 = rank + 1），最大值 = site_count ⇒ 边界
+  0/255→u8、256/65535→u16、65536→u32 都有单测钉住；与入口分派的构造对得上（
+  `dispatch_ids = [0] ++ cont_labels`，case 值必然落在窄槽里）。
+- **`FrameLayout` 的组纪律**：单调 rank（`assertAlways`）、`appendPc` 必须开表、一个 child、组起只在首次设定；
+  `localBase()` 在无 locals 时是**全函数**（落回 `pc_end + param_count`，有单测）；`audit()` 的边界断言
+  （起点单调、已存在的组非空、缺席组起点为 0、child 不压前一组且非空）与注释逐条对得上，
+  而且**生产路径真的会跑**（`emitFrameLayout` 里 8042 调用，另 3 处单测）。
+- **`requireSlotAlign` 是 max 叠积**（不是覆写），两个生产调用点对应"超对齐局部"（7930）与"子区对齐"（8035）两种由来；
+  `tupleType` 把 `field_aligns` 传给 `getTupleType`（schema 那一改）✓；`deinit` 三张表都释放，生产实例有 `defer`（7859）。
+- `BaseRefs.derive` 确实是纯 intern-pool 值；`actorRetTyOf` 的锁/门（null = 非 actor）与 doc 一致。
+- `verifyLoweredAir` 共 3 个调用点（`zLowerFnBody` 出口 1482 + 展开轮 3074/3794）；深度越限**静默返回**（留给 walker 报，与注释一致）。
+- `emitFrameAccess`/`emitParamLoad`/`emitResultPointer`/`emitEntryDispatch` 的实参顺序逐一对过 `LowerWriter` 定义
+  （`appendFieldPtr(ty, base, field)`、`appendOptionalPayload(ty, operand)`）：四个调用点都**类型实参在前、操作数在后**，无误。
+- `walkAbstainNote` 不是死码而是**锁步门的锚点**：`check-walk-lockstep.py:abstain_wording_tags` 直接解析它的标签集，
+  要求与 walk 实际 abstain 集相等（当前四条 GPU tag 就是被承认的全集）；
+  今天所有标签都映 `null` ⇒ `zLowerFnBody` 里 `|note|` 分支不可达，消息统一走 "unsupported instruction {tag}"，
+  这正是 doc 说的 `null` 语义 ✓（不是发现）。
+
+发现：D6、D7。疑点：无新增（Q2 待 spawn-meta 横切）。
+
+记录级观察：
+
+- 单测 `frame layout accepts a repeated rank and refuses to move backwards` 实际只钉了 rank 值，
+  **没有验证"拒绝后退"**（`assertAlways` 会 panic，Zig 测试不易捕获）——名字比测试内容大；不算缺陷，但别把名字当反证。
+- `appendSlot` 向三张并列表依次 append，第二/三次 append OOM 时表会短一截；调用方在 OOM 上一路返回错误、
+  `FrameLayout` 是局部变量随 `defer` 释放，所以无泄漏/无跨次使——纸上成立，记为已核。
 
 记录级观察（不算发现，供后续统一处置时参考）：
 
