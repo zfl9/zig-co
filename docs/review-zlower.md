@@ -45,7 +45,7 @@
 | U8 | 2640–3164 | `InstTable`/`UsersIndex`、`Survey`、`expandDrive`、`decodeDriveChain` | ✅ 已读 | `dd5142a1` |
 | U9 | 3165–3403 | `driveActorInner` | ✅ 已读 | `c78bdf5e` |
 | U10 | 3403–3784 | resume/cancel 展开（含 `expandCancelOne`） | ✅ 已读 | `9adc356a` |
-| U11 | 3785–3818 | `expandSpawn` 入口、`spawnSkip` | ⬜ 未读 | |
+| U11 | 3785–3818 | `expandSpawn` 入口、`spawnSkip` | ✅ 已读 | `4c448dd0` |
 | U12 | 3819–4260 | `expandSpawnOne` | ⬜ 未读 | |
 | U13 | 4261–4557 | `LowerWriter` + 发射助手 | ⬜ 未读 | |
 | U14 | 4558–4923 | `OrderWalk` | ⬜ 未读 | |
@@ -346,6 +346,17 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   其余一律借 **else 臂** ⇒ 传入 `.body` 不报错而是静默取错臂。
 - 今天唯一调用点（`ownerBodyOf` 3593）带 `arm != .body` 前置守卫 ⇒ 不可达；但写侧（`writeBodyAt`）对 `.body` 有显式分流，两侧守卫不对称。
 - 与 D4/D7/D11 同族（"类型/名字应当把契约收窄到合法域"）；修法：`condArmOf` 收一个 `{ then_body, else_body }` 窄枚举（或加 `assertAlways`）。
+
+### D21 `spawnSkip` 注释里"日志行就是调用点"不成立 · 注释与实现一致 · 低危
+
+- 原句（3804-3807）："The caller can only record that a pseudo-instruction was skipped, … so the refusal has to
+  name itself where it happens. **The line in the log is the call site because this function is inlined.**"
+- 前半句成立（拒绝确实在发生处自己报名）；后半句不成立：`defaultLog`（`lib/std/log.zig:145`）只打
+  `level_txt ++ "(z_lower): " ++ format`，**从不打印源位置**，而 `std.log` 全档也不捕获 `@src()`（grep 零命中）。
+- 实测（本单元）：`zig build-exe tests-probe/zfn-pruned-yield.zig … --debug-log z_lower` 的渲染行 =
+  `debug(z_lower): spawn skip: the child registered no frame type`——没有 file:line。
+- 结论：辨识"哪一步"的负载完全在**理由文本**里（有些理由干脆就是被守卫表达式的源码文本），与 `inline` 无关；
+  `inline` 仍有意义（省一次调用、且 Debug 才活），但不像注释说的那样决定归因。修法：删掉末句或改成"理由文本就是现场证据"。
 
 ## 疑点
 
@@ -766,3 +777,30 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   但只有一处走 `setTag`，而它不管 data ⇒ 配对规则没有单一出口，可考虑一个成对的改写助手。
 - cond 臂的偏移算法有两份：`condArmOf`（3529）与 `writeBodyAt` 内部的 `cond_extra.end (+then_len)` 直接计算
   —— 与 D6 族的"容器布局重复解码"同源，处置时可一并看。
+
+### U11（3785–3818）`expandSpawn` 入口与 `spawnSkip`
+
+读法：全文逐行 ＋ 与 `expandDrive` 逐行同形对照 ＋ 调用点回查（1450-1478）＋ 一次实测（D21）。
+
+已核清：
+
+- `expandSpawn` 与 `expandDrive` 同形：每轮 `verifyLoweredAir` → 搜一个未跳过的伪指令 → 失败入 `skipped` → 收尾
+  `declineMark(.spawn_shape)`（drive 侧是 `.drive_shape`）；搜索用 `findUnskipped(sema, .spawn, …)`（只找 `z_spawn`）✓。
+  两个循环是全档**唯一**的两处 `while (true)`（3070/3790）✓。
+- **调用点与顺序无关性**（1450-1478）：actor 路由在快照内依次 `expandDrive`→`expandSpawn`→`lowerBody`；plain 路由无快照。
+  调用点注释的两条声明逐句与实现对上——① 顺序无关：drive 只碰 `z_resume`/`z_cancel` 且从 task 头取 actor 地址，
+  spawn 只改自己的伪指令（`z_spawn`→`wrap_errunion_payload`、内层 `z_call`→`dbg no-op`，4253-4256）；
+  ② 终止性：每轮必消费一个伪指令（成功→tag 没了，失败→进 `skipped`）⇒ 单调递减、无需上限。
+- `spawnSkip`：全档 35 处调用点**全部**是 `return spawnSkip("…")` 形态（grep 排除定义行后零例外）✓，
+  且全部落在 `expandSpawnOne`（3829-4107）✓ ⇒ 它是该展开器的私有助手。
+  实参是 comptime 格式 ⇒ ReleaseFast 下 `logEnabled(.debug, …)` 为假（`default_level = .info`），整条调用与理由串在编译期消失 ✓；
+  本工具的 stage3 恒 Debug ⇒ 日志活着 ✓。
+
+发现：**D21**（新增）。疑点：无新增。
+
+记录级观察：
+
+- 两个循环各 7 行、逻辑同形（连注释都自认 "The same tripwire the drive loop runs"），差异只有标记形状与分派函数
+  ⇒ 提一个 `expandLoop(kind, reason, expander)` 可省一份；但两者各自只有 7 行、理由/分派不同，保持现状也可接受（不记发现）。
+- `expandSpawn` 的 doc 在函数体上方三行（3781-3784）：分工（alloc 裁决 ＋ 头初始化 ＋ 首调 ＋ 状态分支）与"每步不合就跳过、残留交给 codegen"
+  的口径 ✓；doc 开头写 "in plain fns"，而 actor 路由（1453）也调它——同族的 1468 注释已把分工写明（"an actor body with the same pseudos is claimed above"）⇒ 只算措辞，不记发现。
