@@ -44,7 +44,7 @@
 | U7 | 2402–2639 | `ZSnapshot` + assert 自校验族 | ✅ 已读 | `c0e96436` |
 | U8 | 2640–3164 | `InstTable`/`UsersIndex`、`Survey`、`expandDrive`、`decodeDriveChain` | ✅ 已读 | `dd5142a1` |
 | U9 | 3165–3403 | `driveActorInner` | ✅ 已读 | `c78bdf5e` |
-| U10 | 3403–3784 | resume/cancel 展开（含 `expandCancelOne`） | ⬜ 未读 | |
+| U10 | 3403–3784 | resume/cancel 展开（含 `expandCancelOne`） | ✅ 已读 | `9adc356a` |
 | U11 | 3785–3818 | `expandSpawn` 入口、`spawnSkip` | ⬜ 未读 | |
 | U12 | 3819–4260 | `expandSpawnOne` | ⬜ 未读 | |
 | U13 | 4261–4557 | `LowerWriter` + 发射助手 | ⬜ 未读 | |
@@ -330,6 +330,22 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   尾险是表被撕碎后 `get` 返回一个错的 frame 类型索引（那就不是拒绝而是布局错了）。`owner_nav` 这把键还被同容器的多个 z_fn 共享
   （8506 也按它写）⇒ 竞争面不止"自己的那把键"。
 - 修法：两行 `swapRemove` 包进 `zcu.comp.mutex`（与其它访问点同形）；`dropFrameKeys` 无递归、无等待，不存在自锁死风险。
+
+### D19 驱动层（resume/cancel）失败的诊断面几乎为零 · 诊断面 · 低危
+
+- `decodeDriveChain`（3105-3150）每个失败出口都静默 `return false`；`expandCancelOne`（3697-3779）全函数**零日志**；
+  `expandResumeOne` 仅两条且不含理由（`resume decode-fail pseudo=%{…}` / `resume inner-fail pseudo=%{…} t=%{…}`）；
+  `expandDrive` 的 `skipped` 记账也不记日志（全区间 3000-3602 零 `log.`）。
+- 对比同族：`decodeStationSite` 每个出口都 `log.debug("decline step=…")`；`expandSpawnOne` 有 35 处 `spawnSkip("<具名理由>")`。
+- 后果：形状失败时唯一线索是收尾的 `decline=drive_shape`（或 D17 那种 `unknown`），排查时看不到"哪一步、为什么"；与 D8 的诊断面观察、D17 的"报文没理由"同一族。
+- 顺带：那两条 resume 日志的 `pseudo=%{}` 多一个 `%`（U6 记录的 10 处 `%` 之一，包含 U4 的 3678/3682）⇒ 渲染成 `pseudo=%1234`。
+
+### D20 `condArmOf` 的形参域宽于它的语义（`.body` 静默取 else 臂） · 形状与命名 · 低危（潜在）
+
+- `Arm = enum { body, then_body, else_body }`（3407）同时服务 `PseudoLoc`（确实需要 `.body`）与 `condArmOf`（3529）：后者只判 `arm == .then_body`，
+  其余一律借 **else 臂** ⇒ 传入 `.body` 不报错而是静默取错臂。
+- 今天唯一调用点（`ownerBodyOf` 3593）带 `arm != .body` 前置守卫 ⇒ 不可达；但写侧（`writeBodyAt`）对 `.body` 有显式分流，两侧守卫不对称。
+- 与 D4/D7/D11 同族（"类型/名字应当把契约收窄到合法域"）；修法：`condArmOf` 收一个 `{ then_body, else_body }` 窄枚举（或加 `assertAlways`）。
 
 ## 疑点
 
@@ -709,3 +725,44 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   设计上 miss ⇒ decline，`review-report:711` 已把三级回退核过；这里只记"共享"这一性质供锁与并发链收口参考。
 - `synthesized` 的所有权在函数头注释里写明（"exp ownership transfers, never deinit"）⇒ 拼接由调用者完成（U10/U11 收口）。
 - 帧内三个类型 ref（`bytes_ptr`/`state_ptr`/`result_ptr`）与 spawn 一侧重复构造：都只是 interning 出来的类型 ref，不 append、不占指令位，故不记重复码。
+
+### U10（3403–3784）resume/cancel 展开
+
+读法：全文逐行 ＋ 四条跨层核对（Sema 的载荷构造、Air.zig 的伪指令声明、`Survey` 的深度约定、walker 的载荷访问）＋ 插入/回写路径的借用次序推演。
+
+已核清：
+
+- **载荷三方一致**：Air.zig 文档（`ty_pl` ＋ `Bin`，lhs = task、rhs = arg，结果 void）↔ Sema `zirZResumeCancel`（`.lhs = t`、`.rhs = coerce(resume_ty, arg)`、`ty = void`）
+  ↔ `decodeDriveChain` 的两个原始字（`[payload]`/`[payload+1]`）✓。分工也清楚：Sema 管**类型同一性**（`typeOf(t) != info.task_ptr_ty` 严格相等则报 `expected '*@Task()'`）
+  与 `ResumeArg` 强制转换，pass 只查指针 tag ✓（注释"Sema already coerced arg to ResumeArg"成立）。
+- **搜索与定位同形**：`findUnskippedRec`/`locatePseudoRec` 的容器集合（`cond_br` 双臂 ＋ `singleBodyWindow` 单体容器）与深度递增逐行同形，
+  两侧同用 `max_body_nesting`；且与 `Survey` 的深度约定**逐位对齐**（`Survey.run` 主体 = 0、`addBody` 里 `nest_depth + 1`、`walkBody` 门口 `> max_body_nesting` ⇒ `.nest_depth`）
+  ⇒ 不存在差一，`findUnskippedRec` 注释里"the search has to reach at least as deep"精确成立（开关臂缺口见 D17）。
+- **插入语义**：`spliceAtLoc`（3651）在 `location.pos` **之后**插入，调用者随后 `clobberPseudo` 把伪指令**原地**改成 `.dbg_empty_stmt`/`.no_op` ⇒
+  净效果 = "伪指令槽留为空操作 ＋ 合成序列紧随其后"✓；该 tag/data 组合由 `code_cited_window_tags` 的 `dbg_empty_stmt → no_op` 行与数据锁步门钉住（Sema 的 `addNoOp` 同形）；
+  驱动伪指令结果类型为 void ⇒ 无值使用者 ⇒ 原地换 tag 不破坏任何使用点 ✓。
+- **`PseudoLoc` 是位置句柄**：解码期算出，合成只 append 指令与 extra、**不动 owner body 的成员**（新容器自带 body）⇒ `pos` 到 `spliceAtLoc` 仍精确 ✓；
+  多伪指令同体时由每轮 `decodeDriveChain` 重算位置 ✓（`skipped` 保证失败者不被重选）✓。
+- **`writeBodyAt`**：cond 路径整臂替换 ＋ **hints 保留** ＋ 头部字数取自 `@typeInfo(Air.CondBr).fields.len` ✓（预留后才借 `other_arm`，注释写明了理由）；
+  `.body` 路径分流到 `setMainBody`/`writeOwnBody`；`writeOwnBody` 对 `dbg_inline_block` 保留 `func` ✓；`.block` 与 `.loop` 共享 `Air.Block{body_len}` ⇒ 写侧只写 `Air.Block` 对两者都合法 ✓。
+- **`singleBodyWindow`**：覆盖 `.block`/`.loop`/`.dbg_inline_block`，4 个调用点（955 `verifyBody`、3463 搜索、3516 定位、3562 `ownBodyOf`）✓。
+- **cancel 形状逐条推演**：外层 `if (is_canceling) 跳出 else {…}`；else 内读 state、`is_terminal = (done || canceled)`、
+  `gate = if (is_terminal) 跳出 else { canceling = true; <drive> }`；两臂都 `br` 到各自的 block，gate block 之后那条 `outer_else_br` 离开外层臂 ✓——
+  与端点门注释逐句对上：**终态不动**（不置位、不驱动）、挂起态置位并驱动、瞬态落到 drive guard 报误用 ✓；置位在 drive 之前（ActorRet 才看得到）✓；
+  两个新 block 都走"占位 payload 0 → 全部合成成功后才 `setPayload`"⇒ 失败路径不留形状不完整的容器 ✓。
+- **失败路径**：decode/inner 失败 ⇒ `skipped.put` ＋ 收尾 `declineMark(.drive_shape)` ⇒ 残留 ⇒ 响亮拒绝；伪指令不 clobber ⇒ 不静默丢能力 ✓。
+- **walker 侧一致**：`visit`/`extra` 把 `z_resume`/`z_cancel` 归入"ty_pl ＋ Bin extra"组 ⇒ 载荷里的两个 ref 都被走 ✓（正面对照 D15 的 `.z_spawn` 只走前 3 槽）。
+
+发现：**D19、D20**（新增）。疑点：无新增。
+
+记录级观察：
+
+- `setMainBody`（4549）/`writeOwnBody`/`writeBodyAt` 的 reserve-then-copy 语义只在**输入不是 AIR 借出切片**时成立：
+  今天三个调用者（3605/4249/8501）传的都是本地 `ArrayList` ⇒ 安全 ✓；其中只有 `writeBodyAt` 的 cond 路径把这条要求写进了注释，另两处没有 —— 收口时值得写明。
+- `writeBodyAt` 的 `.body` 分流里，`owner == null`（主体）与 `owner != null`（单体容器）走两个写手，而读侧 `ownerBodyOf` 是同一个分流 ⇒ 读写对称 ✓。
+- `expandCancelOne` 在 `store_true`/前缀三件套已 append 后仍可能 `return false`（`driveActorInner` 返回 null）⇒ 丢弃的合成指令留在失败编译里（与 U9 的同名观察合流）。
+- 全档的**原地 tag 改写**共四处（`setTag` 7575、`clobberPseudo` 3668、`expandSpawnOne` 4253/4255），后三处都同时改 data（`no_op`/`ty_op`）✓——
+  "改 tag 必改 data"这条纪律 3/3 成立（`dbg_empty_stmt` 的 data 是 `no_op`，由 `code_cited_window_tags` 行 ＋ 数据锁步门钉住）；
+  但只有一处走 `setTag`，而它不管 data ⇒ 配对规则没有单一出口，可考虑一个成对的改写助手。
+- cond 臂的偏移算法有两份：`condArmOf`（3529）与 `writeBodyAt` 内部的 `cond_extra.end (+then_len)` 直接计算
+  —— 与 D6 族的"容器布局重复解码"同源，处置时可一并看。
