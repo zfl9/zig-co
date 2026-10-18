@@ -5,22 +5,29 @@ innermost body or after the whole nest, plus a plain-function control of the sam
 The shape is the one the review report's deep-nesting entry measured (400 levels, station buried
 against station at top): the pass's per-pair loop asks whether a read and a station share a loop
 body, and every extra nesting level used to make that question cost one more owner-link climb.
-Below the nesting envelope this is a timing shape like any other; at 400 source levels (about 880
-AIR bodies) it needs the envelope raised to compile at all, so measuring it means building with
-`max_body_nesting` temporarily raised -- otherwise the pass declines it in seconds by design.
+Below the nesting envelope this is a timing shape like any other; a shape past it (about 512 source
+levels at the current envelope) needs `max_body_nesting` raised to compile at all, so measuring one
+means building with the cap temporarily raised -- otherwise the pass declines it in seconds by
+design.
 
-Usage: gen-deep-shape.py LEVELS {buried,top,plain} > shape.zig
+`--width W` adds W `x +%= <k>;` statements to every nested body (default 0, the single-axis
+shape). The envelope bounds depth, so a shape that grows both axes at once is what tells a depth
+cost apart from a width cost inside the envelope.
+
+Usage: gen-deep-shape.py LEVELS {buried,top,plain} [--width W] > shape.zig
 """
 
 import sys
 
 
-def wrap(levels: int, station_inside: bool) -> list[str]:
+def wrap(levels: int, station_inside: bool, width: int) -> list[str]:
     out = []
     for k in range(levels):
         out.append(f"    {'    ' * k}if (x == {k}) {{")
+        for j in range(width):
+            out.append(f"    {'    ' * k}    x +%= {(k * width + j) % 997 + 1};")
     # One mutation in the innermost body: without it `x` is a `var` nothing writes, and a shape
-    # whose values never change gives the pair loop almost nothing to ask about.
+    # whose values never change gives the crossing analysis almost nothing to ask about.
     out.append(f"    {'    ' * levels}x +%= 1;")
     if station_inside:
         out.append(f"    {'    ' * levels}_ = @yield();")
@@ -30,8 +37,15 @@ def wrap(levels: int, station_inside: bool) -> list[str]:
 
 
 def main() -> int:
-    levels = int(sys.argv[1])
-    variant = sys.argv[2]
+    args = sys.argv[1:]
+    width = 0
+    if "--width" in args:
+        at = args.index("--width")
+        width = int(args[at + 1])
+        del args[at:at + 2]
+    assert width >= 0, width
+    levels = int(args[0])
+    variant = args[1]
     assert variant in ("buried", "top", "plain"), variant
     name = {"buried": "deep_buried", "top": "deep_top", "plain": "deep_plain"}[variant]
     declares_zfn = variant != "plain"
@@ -49,9 +63,11 @@ def main() -> int:
     print("// wall-clock difference is the nesting's extra cost; `plain` is the same shape in a")
     print("// plain function, which says whether the cost is the pass or the frontend. Levels above")
     print("// the nesting envelope need a build with `max_body_nesting` raised to compile.")
+    if width:
+        print(f"// Width variant: {width} extra `x +%= ...` statements in every nested body.")
     print(f"{'z_fn' if declares_zfn else 'fn'} {name}(x0: u32) u32 {{")
     print("    var x = x0;")
-    print("\n".join(wrap(levels, station_inside)))
+    print("\n".join(wrap(levels, station_inside, width)))
     if station_after:
         print("    _ = @yield();")
     print("    return x;")
