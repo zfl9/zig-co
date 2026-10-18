@@ -2641,7 +2641,8 @@ const InstTable = struct {
     }
 
     /// Sizes the table for `count` instructions and clears every slot. Callers size it once the
-    /// instruction range they will record is settled; only `set` writes inside that range.
+    /// instruction range they will record is settled; only the setters below write inside that
+    /// range.
     fn reset(self: *InstTable, gpa: std.mem.Allocator, count: u32) Zcu.SemaError!void {
         try self.values.resize(gpa, count);
         @memset(self.values.items, unset);
@@ -2652,6 +2653,17 @@ const InstTable = struct {
         // Recording an index the table was not sized for means the fill ran before the AIR stopped
         // growing; the pair loop would read that as absence, so fail loudly instead of mislabeling.
         std.debug.assert(index < self.values.items.len);
+        self.values.items[index] = value;
+    }
+
+    /// Record the value for an index that has none. `body_of` is filled that way: a body lists its
+    /// own members and no two bodies list the same instruction, which is what lets the redefinition
+    /// barrier read `body_of(def) == body_id` as "this body lists the definition". A second claimant
+    /// would make those two spellings disagree, so it fails here instead of settling by last write.
+    fn setFresh(self: *InstTable, inst: Air.Inst.Index, value: u32) void {
+        const index = @intFromEnum(inst);
+        std.debug.assert(index < self.values.items.len);
+        std.debug.assert(self.values.items[index] == unset);
         self.values.items[index] = value;
     }
 
@@ -2886,7 +2898,7 @@ const Survey = struct {
         const extra = sema.air_extra.items;
         const view = airViewOf(sema);
         for (body, 0..) |inst, pos| {
-            self.body_of.set(inst, body_id);
+            self.body_of.setFresh(inst, body_id);
             const tag = tags[@intFromEnum(inst)];
             if (tag == .z_yield) try self.yields.append(gpa, .{
                 .inst = inst, .body = body_id, .pos = @intCast(pos),
@@ -4948,11 +4960,16 @@ fn commonLoopBody(survey: *const Survey, a: u32, b: u32) bool {
 /// body is sequential, so such a write runs before the read in whatever run reaches it, which is
 /// what makes it a barrier rather than a guess. A write in a child body deliberately does not
 /// count: it may be skipped, and then the slot still holds the value the suspension destroyed. That
-/// distinction rests on the member enumeration returning the body's own instructions and not its
-/// descendants; the pass log shows it holding, since a conditional write inside a loop body leaves
-/// the loop-carried clause to demote the local (`tests/loop-carried-local.zig` second shape), and the
-/// assert below keeps that property from rotting: a scan that reached into a child body would make
-/// this barrier return true for exactly the write it must not trust.
+/// distinction holds by construction, because the member enumeration reads the body's own
+/// instruction list and never a descendant's members (`surveyBodyMembers`); the pass log shows it
+/// holding, since a conditional write inside a loop body leaves the loop-carried clause to demote
+/// the local (`tests/loop-carried-local.zig` second shape).
+///
+/// The subjects differ in how many instructions can re-establish them, and so in what the answer
+/// costs. A value has exactly one definition, so its half is a membership question plus a position
+/// comparison, both answered from the dense tables; `InstTable.setFresh` is what lets membership be
+/// spelled that way, "this body lists the definition" being `body_of(def) == body_id`. A local has
+/// one write per store through it, so its half has to look for them across the body's members.
 fn subjectRedefinedBefore(
     sema: *const Sema,
     order_walk: *const OrderWalk,
@@ -4960,24 +4977,30 @@ fn subjectRedefinedBefore(
     body_id: u32,
     use_pos: u32,
 ) bool {
-    const members = surveyBodyRef(sema, order_walk.survey, body_id) orelse return false;
-    var cursor = members.cursor();
-    while (cursor.next()) |member| {
-        std.debug.assert(order_walk.survey.body_of.get(member) == body_id);
-        const member_pos = order_walk.pos_of.get(member) orelse continue;
-        if (member_pos >= use_pos) continue;
-        switch (subject) {
-            .value => |def| if (member == def) return true,
-            .local => |alloc| switch (tagOf(sema, member)) {
-                .store, .store_safe => {
-                    const dest = dataOf(sema, member).bin_op.lhs.toIndexAllowNone() orelse continue;
-                    if (dest == alloc) return true;
-                },
-                else => {},
-            },
-        }
+    const survey = order_walk.survey;
+    switch (subject) {
+        .value => |def| {
+            if (survey.body_of.get(def) != body_id) return false;
+            const def_pos = order_walk.pos_of.get(def) orelse return false;
+            return def_pos < use_pos;
+        },
+        .local => |alloc| {
+            const members = surveyBodyRef(sema, survey, body_id) orelse return false;
+            var cursor = members.cursor();
+            while (cursor.next()) |member| {
+                const member_pos = order_walk.pos_of.get(member) orelse continue;
+                if (member_pos >= use_pos) continue;
+                switch (tagOf(sema, member)) {
+                    .store, .store_safe => {
+                        const dest = dataOf(sema, member).bin_op.lhs.toIndexAllowNone() orelse continue;
+                        if (dest == alloc) return true;
+                    },
+                    else => {},
+                }
+            }
+            return false;
+        },
     }
-    return false;
 }
 
 /// Whether a station can run between the read and that read's next execution, so the value the
