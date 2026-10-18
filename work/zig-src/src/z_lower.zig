@@ -108,12 +108,11 @@ const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 ///
 /// It bounds work, not the stack: the frontend's own recursion is the practical ceiling for source
 /// nesting (400 levels analyze, a few thousand exhaust AstGen), and nothing that deep reaches this
-/// pass. The pass is linear in instructions apart from one self-check -- the emitted body's
-/// dominance verification walks every block against every instruction -- which is 97% of the pass's
-/// time on the 400-arm probe. So the cap is a fail-fast policy, not a cliff: a construct beyond it
-/// declines in seconds with a named reason instead of paying the frontend's and the verifier's cost
-/// on a shape nobody writes by hand. Width is not bounded here: the 400-arm probe in the test suite
-/// has more bodies than this cap and lowers fine.
+/// pass. Neither axis costs the pass more than linear work -- the emitted body's dominance check
+/// was the exception and now answers from a dominator tree -- so the cap is a fail-fast policy, not
+/// a cliff: a construct beyond it declines in seconds with a named reason instead of paying the
+/// frontend's cost on a shape nobody writes by hand. Width is not bounded here: the 400-arm probe
+/// in the test suite has more bodies than this cap and lowers fine.
 const max_body_nesting = 1024;
 
 /// z-pass layout constants: Task = lib/std/ztask.zig Task{ ctx (initialized at the spawn
