@@ -49,7 +49,7 @@
 | U12 | 3819–4260 | `expandSpawnOne` | ✅ 已读 | `413f1368` |
 | U13 | 4261–4557 | `LowerWriter` + 发射助手 | ✅ 已读 | `ef6014c5` |
 | U14 | 4558–4923 | `OrderWalk` | ✅ 已读 | `baba8daa` |
-| U15 | 4924–5189 | `lowerTries` | ⬜ 未读 | |
+| U15 | 4924–5189 | `lowerTries` | ✅ 已读 | `2e44bee4` |
 | U16 | 5190–5450 | `spillAnalyze` + `allocStaysOnStack` | ⬜ 未读 | |
 | U17 | 5450–5867 | 站点/操作数/名册助手 | ⬜ 未读 | |
 | U18 | 5868–6092 | `planBuild` / `planAudit` | ⬜ 未读 | |
@@ -372,12 +372,16 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   `error: z_fn callee must be a function`（指向 callee 实参处）——Sema 先拒，pass 根本没跑到 ⇒ 今天不可达。
 - 修法（择一）：补一行同款守卫（`!= .func` ⇒ `spawnSkip("…")`），或把"依赖 Sema 的 callee-kind 门"写进注释。防御一致性，不是活缺陷。
 
-### D23 源码注释引 doc 节号（`conventions 7.1`） · 注释与实现一致 · 低危
+### D23 源码注释引 doc/spec 节号（3 处） · 注释与实现一致 · 低危
 
 - 4466：`// cases (conventions 7.1: reserve once, then write with `Assume` calls only).`
   而 `docs/conventions.md` 确有 `### 7.1 air_extra 借用纪律`（内容与此处规则一致）⇒ 引用**准确**，但方向是**源码→doc**，正是被禁的那个方向。
 - 同形先例已清过：`review-report.md` R2-24（`CMakeLists.txt:42` 引 `conventions.md §6` 等）在 `c598665a` 全数改为 rationale 内联（"与‘源码注释不引 doc’同精神"）；本处是同一扫除的漏网。
-- 修法：把规则实述进注释（reserve once, then write with `Assume` calls only），去掉节号指针；doc §7.1 保留（它是 doc→code 方向，合规）。
+- **家族成员（本单元补齐，全档 grep 确认只有这 3 处）**：`5235` 的 `Spec 1.1 asks for non-scalar values across suspends`、
+  `5250` 的 `Spec chapter 4 asks for exactly this: …` —— 指向的是规范（`docs/zpass-final.md`）而非 doc，指针形态相同（节号会随规范改版而漂移）；
+  其余源文件（含上游）只有“the language spec / C99 spec”这类泛指，无项目节号引用。
+- 修法：三处都改为语义实述（前两处把“非标量也要跨挂起”“访问不离开声明段即免帧”直接写成句子）；
+  **可追溯锚点去留待裁**：spec 引用同时是“spec 追溯”链的证据形式，若裁定保留，建议在台账里统一登记而不是留在源码。
 
 ### D24 `LowerWriter.append` 零调用者（唯一入口是 `appendInstIndex`） · 死码 · 低危
 
@@ -394,6 +398,22 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - 事实基础：body 0 = main（最低 id），其子 body 的 id 必更大（survey 在遇到容器时 `addBody`）⇒ 按字面读，"父 body 里排在容器之后的站点"会被排到"容器内部站点"之前 ⇒ 与发射序相反。
 - 影响：纯文档（`sites` 的次序只用来发 `cont_label`/`site_rank`，pc 的写侧与分派侧用同一份 ⇒ 自洽；`pcSlotType` 也与次序无关）。
   修法：括注改为 "the emitter's layout order: a container's child bodies come before the member that follows it"。
+
+### D26 `use_segs` 的元素自 `047f1840` 起无人读（列表退化成布尔） · 死码 · 低危
+
+- 5207/5222/5224：`use_segs` 只被 `append` 与 `items.len == 0` 使用（另有每 def 一次的 `clearRetainingCapacity`）⇒ 实际上是个“有任意 use 需要槽”的标志。
+- 历史（`git log -S use_segs` 只有两笔）：`047f1840`（"park a cross-suspend value at its definition and reload it at each use"）**删掉了它唯一的消费者**
+  ——`std.mem.sort(u32, use_segs.items, …)` ＋ 按段去重后写 `spill.stations.items[segment - 1].load_defs` 的循环——但保留了变量与其填充。
+- 影响：功能上无害（`len` 语义正确），但同一段会被重复 append（`len` 不是去重后的段数，将来若当计数用会踩坑）
+  ⇒ 建议改成 `var needs_slot = false;`（纯重排，行为逐位不变）或在原处注释用途。
+
+### D27 `lowerTries` 的重指循环对每对 (try, user) 走两遍 walker · 性能形状/冗余 · 低危
+
+- 4986-5000：先 `walkUser(.find = inst)` 判成员性，再 `walkUser(.replace = …)` 改写 ⇒ 同一遍走两次。
+- `.replace` 自己就报 `found`（1885-1891：命中 ⇒ `.{ .ok = true, .found = true }`；未命中 ⇒ `found = false`）✓
+  ⇒ 成员性判定可以直接取 replace 的结果，`!found` 时才做 `dataHoldsRef` 诊断 ⇒ 语义等价。
+  站点拷贝的重指规则（`relinkSiteArgs`：“只有刚刚改写的那个 site 才吃 replacement”）与调用次数无关 ✓。
+- 影响：try 密集形状的 plan 审计成本翻倍（E1 未把 try 列为热点形状，故低危）；改后需差分对照自检。
 
 ## 疑点
 
@@ -955,3 +975,40 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - 失败编译里的孤儿指令又多一族：`lowerTries` 追加的 flag/payload 对不属于任何 body
   （`isBodyMember` 的 doc 正是为此写的 "a stand-in is appended to the AIR but belongs to no body"）⇒ 与 U9/U10/U12 记的“丢弃的合成指令只存在于失败编译”合流。
 - 单元边界 4923 落在 `lowerTries` 的 doc comment 与函数头之间（行政切分，函数实读在 U15）。
+
+### U15（4924–5189）`lowerTries`、`LivenessSubject`、`parentBody`、`commonLoopBody`、`subjectRedefinedBefore`、`useIsLoopCarried`、`stationRunsAfterUse`、`buildUsersIndex`
+
+读法：全文逐行 ＋ 跨单元语义核对（把 `useIsLoopCarried` 的两个半边与 `spillAnalyze`/`allocStaysOnStack`/`pseudoReadsStayInRun`/emitter 四个调用点合起来推演，含四组构造反例）
+＋ 历史核查（`use_segs` 用 `git log -S` 追到消费者被删的那笔）＋ walker 契约核对（`.replace` 是否自报 `found`）。
+
+已核清：
+
+- **`lowerTries`**：先收集再改写（"No appends while a body slice is borrowed" ✓）；每个 try 的 `data`/`operand`/`result_ty` 都在本 try 的视图里各读一次（`use_after_growth` ✓，视图按值取 ✓）；
+  `try_ptr(_cold)` 走 `is_non_err_ptr`/`unwrap_errunion_payload_ptr`（理由：plain tag 会把指针类型交给 codegen 而被拒 ✓）；flag/payload 对记进 `plan.try_lowered` ✓；
+  第二段把消费者重指到 payload（`!ok` ⇒ `markWalkUnsupported` 响亮；`!found` 且载荷持有 ⇒ `reportMissedRef` 响亮 ✓ = 与 `countReads` 同款三态 ✓）。
+- **`LivenessSubject`**：两变体同载荷、靠 tag 区分“值（单一定义）”与“局部（每次 store 都是一次重新建立）”✓ 与 doc 逐句对上 ✓。
+- **`parentBody`**：`survey.body_of.get(owner)` ✓；入口 body 与 drain body 无 owner ⇒ null ✓（drain 由取消机制进入，注释写明 ✓）；全档只此一份（2922 的调用是同一个自由函数 ✓）。
+- **`commonLoopBody`**：两条预计算链的锁步上移（深度大者先上；等深不同节点 ⇒ 必互不为祖先 ⇒ 随意上移 ✓ 终止性有界 ✓）；
+  与“逐对爬 owner 链”等价，注释自认动机是 per-query 的 O(链长) 被 per-pair 调用放大 ✓（与普查结论一致）。
+- **`subjectRedefinedBefore`**：`.value` 半边 = `body_of(def) == body_id && pos_of(def) < use_pos`（成员性 ＋ 位置比较，“`setFresh` 让成员性可以这样拼写” ✓）；
+  `.local` 半边扫本 body 成员找 `store/store_safe` 且目的操作数正是该 alloc ✓；“子 body 的写不算”与 `surveyBodyMembers` 只读本 body 成员的性质一致 ✓（并引 `tests/loop-carried-local.zig` 第二形状 ✓）；
+  只认同址 store ⇒ 经字段指针/`memset` 的写不算 ⇒ 保守方向 = 保留槽 ✓。
+- **`useIsLoopCarried`/`stationRunsAfterUse`**：次序（先廉价半边）、“站点在 use 之后且共享 loop body”⇒ 若 subject 在本 body 内、use 之前被重新建立 ⇒ 不算 loop-carried（每轮重算 ⇒ 不必跨挂起 ✓）✓；
+  `stationRunsAfterUse` 的两个调用点 = `useIsLoopCarried`（5112）与 5514（另一处保守侧 ✓）；`useIsLoopCarried` 的四个调用点 = 5221/5357/5417/8285 ✓。
+- **`buildUsersIndex`**：一次遍历建索引 ✓；`seg_of.contains` 过滤掉“不属于任何 body”的指令 ✓；`unreported_ref` 命中 ⇒ 响亮 decline（doc 自认不可达但保留："keeping it is what keeps it that way" ✓）；
+  `!ok` ⇒ 日志 ＋ `markWalkUnsupported` ✓；同指令内重复操作数去重（理由：布局侧按 user 发一次 load，不按 mention ⇒ 重复边会变成重复 load/重复计数 ✓）✓。
+- 越界/未填一律按“不存在”（`InstTable` 契约）与两张表的稠密范围一致 ✓。
+
+发现：**D26、D27**（新增）。疑点：无新增。
+
+记录级观察：
+
+- **`useIsLoopCarried` 的语义推演（四组）**：(1) def 在 loop 外、use 在 loop body 且 station 在其后 ⇒ 线性段相等而 loop 半边为真 ⇒ 留槽 ✓（第二个迭代的 use 跨过第一个迭代的 station ✓）；
+  (2) def 与 use 同 body 且 def 在前、station 在 use 后同 loop ⇒ loop 半边被重定义屏障否掉 ⇒ 不留槽 ✓（每轮重算 ✓）；
+  (3) def 在 station 之后、use 在其前（同 body）⇒ 对 `.value` **不可能**（use 的操作数必须支配 use ⇒ 同 body 内不允许“先用后定”）⇒ 不构成缺口，对 `.local` 由 `.later_segment` 兜住；
+  (4) `while { l = 1; use(l); station; }` ⇒ 屏障成立 ⇒ 不留槽 ✓（每轮写先于读 ✓）。
+  结论：两半边 ＋ 段比较对合法 AIR 是全覆盖的，误判方向都是“多留槽/多帧字节”✓。
+- `spillAnalyze` 的早退（`station_count == 0`）在**建索引之后**，注释给了理由（后面的布局/挂站 pass 也要这份索引与它的 walk 检查）✓。
+- `buildUsersIndex` 的去重是 O(k²)（k = 操作数个数，很小）✓；`spillAnalyze` 的类型白名单显式列 `.error_union` 并引 "Spec 1.1" 作依据（已入 D23 家族）。
+- `allocStaysOnStack` 的 `AllocDemote` 七变体与 `fired`/`first` 记账（首个原因对外、其余只进日志）是普查仪器口径：本单元只为语义把它的调用形状顺读，逐行归 U16。
+- `lowerTries` 追加的 flag/payload 不属于任何 body（`isBodyMember` 的 doc 正是为此写的），与 U9/U10/U12 记的“丢弃的合成指令只存在于失败编译”同族。
