@@ -216,12 +216,23 @@
   0. **FIND-13（“全部帧化”对 spec 第 4 章“按需提升”）—— 用户 2026-09-17 裁定：先记账、后实施** ✓。
      按需 spill 是**必须做**的事 ✗（否则无栈协程相比有栈协程没有内存优势 ✓），但顺序上排在
      **功能面与 bug 清零之后** ✓；待办已记入 `docs/zpass-open-issues.md` 的“待办排期”节 ✓。
+     → **✅ 已实施并结项（2026-09-18，按需提升 C1）**：判定与普查落地（`sessions/2026-09-18-c1-alloc-census.md`；
+     发射器里的 on-demand promotion 相位在 `z_lower.zig:7899`，判据进 spec §3.1 六条，钉子 `tests/promote-*.zig`
+     与 `tests/branch-promote-*.zig`）；其后的帧字节基线已是提升后口径 ⇒ 下方第 2 项随之关闭 ✓。
   1. **`z_lower.zig` 文件头的分区索引（第 19–25 行）仍列着已删除的 Part 8 / 12 / 13 / 14**，
      新读者会被指到不存在的东西上；属注释级修正，但仍需重建（编译器源码变更）。
   2. **第 4 章指针提升的显式偏离**（“全部帧化”对“spec 要按需提升”）仍需复核是否依旧全部帧化，
      phase-2 收紧时才有账可对。
   3. **comp-legacy 的“取址乘跨挂起”保护链审计**是否仍适用，需先确认 comp 路今天还剩下多少。
   4. 帧字节基线重打、`log.debug` 清理、垃圾 pc 校验排期（原有条目，状态未变）。
+     → **结账 2026-10-18**：分区索引已对齐实际 ✓（见下节追加）；第 4 章“按需提升”已落地 ✓（FIND-13 闭）；
+     comp-legacy 审计对象已随旧路退役消失 ✓（Q-04 节）；帧字节基线已按提升后口径重打 ✓（`zpass-perf-baseline.md`）；
+     `log.debug` 有意不做 ✓（是普查依赖的常备诊断）；**垃圾 pc 校验免做** ✓ —— 前置（有界索引派发）已满足，
+     但触发面已结构性消失：pc 只由 pass 写（`@resume`/`@cancel` 不收 pc），重驱动有终态守卫
+     （`driveActorInner` 只放行 `.yielded`，其余态（`.spawning`/`.resuming`/`.done`/`.canceled`）走 `reached_unreachable`
+     安全 panic；`resume-after-done.zig`、`resume-after-done-panics.zig`、`cancel-after-done.zig` 钉住），
+     越界 pc 至多选到分派 else 臂（安全构建 panic，ReleaseFast 是 `unreach`，与上游同语义）。
+     zig-0.10.1 的 `gen_assert_resume_id` 针对的是“pc 可来自用户/间接跳转”的设计，本设计两者皆无 ⇒ 加了只会是死码。
 
 ### 本节追加：§7.12 的收紧建议（S-P0）已落地
 
