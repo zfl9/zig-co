@@ -50,7 +50,7 @@
 | U13 | 4261–4557 | `LowerWriter` + 发射助手 | ✅ 已读 | `ef6014c5` |
 | U14 | 4558–4923 | `OrderWalk` | ✅ 已读 | `baba8daa` |
 | U15 | 4924–5189 | `lowerTries` | ✅ 已读 | `2e44bee4` |
-| U16 | 5190–5450 | `spillAnalyze` + `allocStaysOnStack` | ⬜ 未读 | |
+| U16 | 5190–5450 | `spillAnalyze` + `allocStaysOnStack` | ✅ 已读 | `19ea26d5` |
 | U17 | 5450–5867 | 站点/操作数/名册助手 | ⬜ 未读 | |
 | U18 | 5868–6092 | `planBuild` / `planAudit` | ⬜ 未读 | |
 | U19 | 6093–7072 | survey/verify 助手（含 `surveyBodyRef`） | ⬜ 未读 | |
@@ -414,6 +414,28 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   ⇒ 成员性判定可以直接取 replace 的结果，`!found` 时才做 `dataHoldsRef` 诊断 ⇒ 语义等价。
   站点拷贝的重指规则（`relinkSiteArgs`：“只有刚刚改写的那个 site 才吃 replacement”）与调用次数无关 ✓。
 - 影响：try 密集形状的 plan 审计成本翻倍（E1 未把 try 列为热点形状，故低危）；改后需差分对照自检。
+
+### D28 `allocStaysOnStack` 的 doc 无空行接在 `AllocDemote` 的 doc 后 ⇒ 函数无 doc、枚举背两段 · 注释与实现一致 · 低危
+
+- 5248-5260（原文已核）：两段 `///` 直接相邻（中间无 `///` 空行）⇒ Zig 视为**一段**文档、挂在 `const AllocDemote`（5261）上；`fn allocStaysOnStack`（5274）自己没有 doc。
+- 语义上第一段（"Whether a local may keep its stack home…"）讲的是**函数**，第二段（"Why a local was refused a stack home…"，以 `Whether`/`Why` 对举）讲的是**枚举**
+  ⇒ autodoc 把两条混在一起、函数反而无说明。全档只此一处（`grep '^/// Why '` 唯中）；修法：两段之间插一行 `///`，或把第一段移到 `fn` 上方。
+
+### D29 `dataHoldsRef` 首句描述的是已被删掉的逐字节步进 · 注释与实现一致 · 低危
+
+- 5685-5687 的首句："The byte step, rather than a word step, keeps a reference inside a packed payload from slipping past"；
+  而函数体（5702）按 `@alignOf(Air.Inst.Ref)` 步进，且**紧随其后的函数内注释**（5692-5701）明确记着逐字节扫描会接受“跨字段拼接的匹配”——"which is what a loop with many locals produced once its AIR was built for ReleaseFast"（一次真实误报）⇒ 与首句正好相反。
+- 修法：删掉首句的那半句（"The byte step… slipping past;"），保留对齐步进的理由（函数内那段已完成论证）。
+
+### D30 两处 `dataHoldsRef` 自检在门后打不到，却对每条非 user 指令跑一次扫描 · 死码/性能形状 · 低危
+
+- `allocStaysOnStack`（5326-5334）与 `pseudoReadsStayInRun`（5405-5412）的 `!found ⇒ dataHoldsRef ⇒ reportMissedRef` 臂，在 `spillAnalyze` 走通之后**不可能**在 body 内命中：
+  `buildUsersIndex`（5163）对任何被 `scanUnreportedRefs` 标记的 in-body 指令直接 `return false` ⇒ `emitPlan` 在 7823 就 decline，7908/7945/8003 根本到不了。
+- 剩给这条臂的只有 out-of-body/合成指令（扫描标记全部指令，门只查 in-body；奶 `lowerTries` 在 7795 追加的 stand-in，且今日没有能命中它们的操作数）
+  ⇒ 即便命中，那也是不参与发射的死指令，`log.err` 在这里是误报噪声；而同一事实早已在扫描期报告过（5750，带 user/target/word）。
+- 代价却落在正常路径上：两处的 `!found` 分支对**每 alloc/每 pseudo × 每条指令**都要跑一遍对齐字扫描 ⇒ O(locals × 指令数) / O(pseudo × 指令数)（E1 的四个热点形状里没体现，属可省成本）。
+- 处置候选（待裁）：(a) 删两处臂，注释写明“门已在 5163 decline，这里靠它”（与 5145-5147 的既有措辞一致）；
+  (b) 若想保留“这里再响一次”的防御，用 `unreported_ref[inst_idx]` 做 O(1) 判定替代逐字扫描。
 
 ## 疑点
 
@@ -1012,3 +1034,35 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - `buildUsersIndex` 的去重是 O(k²)（k = 操作数个数，很小）✓；`spillAnalyze` 的类型白名单显式列 `.error_union` 并引 "Spec 1.1" 作依据（已入 D23 家族）。
 - `allocStaysOnStack` 的 `AllocDemote` 七变体与 `fired`/`first` 记账（首个原因对外、其余只进日志）是普查仪器口径：本单元只为语义把它的调用形状顺读，逐行归 U16。
 - `lowerTries` 追加的 flag/payload 不属于任何 body（`isBodyMember` 的 doc 正是为此写的），与 U9/U10/U12 记的“丢弃的合成指令只存在于失败编译”同族。
+
+### U16（5190–5450）`spillAnalyze`、`allocStaysOnStack`（含 `AllocDemote`）、`pseudoReadsStayInRun`、`brNamesContainer(Live)` ＋ 单测
+
+读法：全文逐行 ＋ 跨函数契约核对（`buildUsersIndex` 的标记门 ↔ 两处 `dataHoldsRef` 自检的可达性；`scanUnreportedRefs` 的标记时点 ↔ 7499 的 append 前后次序；walker 的 `visitStationArgs` 到底看什么）
+＋ 两处“负结果”核实（bit31 极性、`carried: kind=` 取值面）。
+
+已核清：
+
+- **`spillAnalyze`**：`station_count` 早退在建索引之后（理由在注释 ✓）；对每个 register-value 定义枚举其 user（`usersCursor` ✓），线性段比较 ＋ loop-carried 兜底（U15 的四组推演 ✓）；
+  `noreturn`/`void`/类型白名单三道闸（白名单含 `.error_union`，依据写字在旁 ✓）；`ty_of` 与 `defs` 同进同退（消费者按 `ty_of` 取类型 ✓）；OOM 直接上抛（调用者整函数 decline ✓）。
+- **`AllocDemote`/`allocStaysOnStack`**：七变体语义与覆盖（`no_segment`/`station_arg`/`visitor`/`missed_ref`/`later_segment`/`loop_carried`/`use_shape`）✓；
+  `fired`＋`first` 的不变量（每个 `insert` 都带 `if (first == null) first = …` ⇒ `fired` 空 ⟺ `first` 空 ✓）；“第一个原因对外、其余只进日志”与普查口径一致 ✓；
+  `site_of` 站点实参预检（`.station_arg` 短路，比扫描更早给出标签 ✓，`toIndexAllowNone` 天然跳过 comptime 载荷 ✓）；
+  `walk` 失败在“已有决定”后 `break :scan`（注释写明：不能再把降级翻成编译错误 ✓）；`user_seg` 缺项时只在该原因“决定对外标签”时打日志（普查计数不被重复行污染 ✓）；
+  `reportMissedRef` 用 `log.err` 的理由写明（ReleaseSmall 下 `warn` 会被丢 ✓）；`demote` 出参在每个 false 出口都被写 ✓。
+- **`pseudoReadsStayInRun`**：`run_seg = seg_of(pseudo) + 1` 与“伪指令记在它结束的那个段”一致 ✓；判定 = 每个读都在同一 run（段相等）且不 loop-carried ✓；
+  `!ok` ⇒ false（此处没有“已完成决定”，与 `allocStaysOnStack` 的有意吃错不同 ✓）；doc 说明两类带结果的伪指令都走它 ✓；`carried: kind=pseudo` 与另两处 `kind=container`（5515）/`kind=spill`（8286）是三值判别器 ✓。
+- **`brNamesContainer(Live)` ＋ 单测**：只认 `.br`；目标（投递 = 写槽）与操作数（读值）两条 ✓；`data.br` 访问在 tag 检查之后 ✓；
+  测试五例（目标/操作数/无关分支/comptime 载荷/非 `br`）✓ = 真阳性对照；拆出纯函数作单测锚点（注释写明 ✓）。
+- **次序事实**：`scanUnreportedRefs`（7499）在任何 append 之前（7508 有明写的 scope gate）；`lowerTries`（7795）→ `spillAnalyze`（7823）→ `allocStaysOnStack`（7908）→ `pseudoReadsStayInRun`（7945/8003）✓。
+
+发现：**D28、D29、D30**（新增）。疑点：无新增。
+
+记录级观察：
+
+- **负结果 1**：`dataHoldsRef` 的括注 "(`Air.Inst.Ref.toRef`, bit 31 set)" 与 `Air.zig` 的编码**一致**（`Inst.Index` = `fromTargetIndex` = `(1<<31)|index`；`toIndexAllowNone` 判 `>>31 != 0`）⇒ 不是陈旧句（原本疑为发现，核实后撤回）；同一事实也是站点实参预检能跳 comptime 载荷的原因 ✓。
+- **负结果 2**：`carried: kind=` 有三个真实取值（pseudo 5418 / container 5515 / spill 8286）⇒ 非死字段 ✓。
+- 两处 `dataHoldsRef` 自检的**代价形状**：`allocStaysOnStack` 对每条“没提到该 alloc”的指令、`pseudoReadsStayInRun` 对每条非 user 指令都跑一次对齐字扫描 ⇒ 分别 O(locals × 指令数) / O(pseudo × 指令数)（见 D30）。
+- `allocUseIsPlainAccess`（5549，U17 范围）只为语义顺读：`.load`/`.dbg_var_ptr`/`.dbg_var_val` 算读，`.store(_safe)` 只在目的操作数是该 alloc 时算访问，原子族有意在外 ✓。
+- `walkUser` 的“站点实参”半边 = `visitStationArgs`（2011）：只对 `z_call` 伪指令、且只看它**内层 call** 的载荷操作数 ✓（不是 plan 的 `site.args` 快照，walker 也没有 `sites` 字段）
+  ⇒ `allocStaysOnStack` 的 `.station_arg` 预检与它互补（预检看 plan 的快照）：两处合并检查后，子帧参数里的本地地址既不会被漏掉，也能拿到具名原因 ✓。
+- 单元边界 5450 落在 `brNamesContainer` 的单测里；本单元实读到 5477（单测收尾）＋顺读 `blockStaysOnStack` 头部作上下文（逐行归 U17）✓。
