@@ -2624,6 +2624,49 @@ fn dropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
     _ = zcu.z_frame_ty_of.swapRemove(@enumFromInt(@intFromEnum(owner_nav)));
 }
 
+/// A table dense over AIR instruction indices. The survey and the order walk each answer one such
+/// question per instruction ("which body is this in", "where does it stand", "which segment"), and
+/// the spill pair loop asks the same questions once per pair: a hash lookup per question was the
+/// pass's dominant cost on wide bodies, an array index is not. `unset` records what the maps
+/// recorded by absence -- an index no walk reached, either a superseded Sema slot or a stand-in
+/// appended after the table was filled -- and a query past the filled range answers the same way,
+/// so callers need no bounds check of their own.
+const InstTable = struct {
+    const unset = std.math.maxInt(u32);
+
+    values: std.ArrayListUnmanaged(u32) = .empty,
+
+    fn deinit(self: *InstTable, gpa: std.mem.Allocator) void {
+        self.values.deinit(gpa);
+    }
+
+    /// Sizes the table for `count` instructions and clears every slot. Callers size it once the
+    /// instruction range they will record is settled; only `set` writes inside that range.
+    fn reset(self: *InstTable, gpa: std.mem.Allocator, count: u32) Zcu.SemaError!void {
+        try self.values.resize(gpa, count);
+        @memset(self.values.items, unset);
+    }
+
+    fn set(self: *InstTable, inst: Air.Inst.Index, value: u32) void {
+        const index = @intFromEnum(inst);
+        // Recording an index the table was not sized for means the fill ran before the AIR stopped
+        // growing; the pair loop would read that as absence, so fail loudly instead of mislabeling.
+        std.debug.assert(index < self.values.items.len);
+        self.values.items[index] = value;
+    }
+
+    fn get(self: *const InstTable, inst: Air.Inst.Index) ?u32 {
+        const index = @intFromEnum(inst);
+        if (index >= self.values.items.len) return null;
+        const value = self.values.items[index];
+        return if (value == unset) null else value;
+    }
+
+    fn contains(self: *const InstTable, inst: Air.Inst.Index) bool {
+        return self.get(inst) != null;
+    }
+};
+
 /// Body survey - recursive body-tree walk (observes only, never decides; emission changes
 /// zero behavior). Runs before all gates and synthesis (REJECT bodies covered too),
 /// taking Sema's original bodies as input (zero appends at survey time, extra slice
@@ -2669,7 +2712,9 @@ const Survey = struct {
     const YieldSite = struct { inst: Air.Inst.Index, body: u32, pos: u32 };
 
     bodies: std.ArrayListUnmanaged(BodyInfo) = .empty,
-    body_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+    /// Which body owns each instruction the survey walked, dense over the instruction range as it
+    /// stood when the survey started.
+    body_of: InstTable = .{},
     yields: std.ArrayListUnmanaged(YieldSite) = .empty,
     /// One body per recorded cancel drain, with the site it unwinds. A drain is a body like any
     /// other -- its members live in `air_extra`, so the plan gives it labels and the order walk
@@ -2745,6 +2790,7 @@ const Survey = struct {
     ) Zcu.SemaError!void {
         const gpa = sema.gpa;
         self.orig_inst_count = @intCast(sema.air_instructions.len);
+        try self.body_of.reset(gpa, self.orig_inst_count);
         try self.bodies.append(gpa, .{
             .owner = null, .slot = .main, .aux_data = 0, .loop_depth = 0, .enclosing_loop = null,
             .len = @intCast(main_body.len),
@@ -2840,7 +2886,7 @@ const Survey = struct {
         const extra = sema.air_extra.items;
         const view = airViewOf(sema);
         for (body, 0..) |inst, pos| {
-            try self.body_of.put(gpa, inst, body_id);
+            self.body_of.set(inst, body_id);
             const tag = tags[@intFromEnum(inst)];
             if (tag == .z_yield) try self.yields.append(gpa, .{
                 .inst = inst, .body = body_id, .pos = @intCast(pos),
@@ -4611,12 +4657,14 @@ const OrderWalk = struct {
     order: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     /// Station instructions in emission order; segment numbers index this list.
     stations: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-    /// Suspend segment of an instruction: the number of stations strictly before it.
-    seg_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+    /// Suspend segment of an instruction: the number of stations strictly before it. Both order
+    /// tables are dense over the instruction range as it stood when the walks began, so an
+    /// instruction appended later (the emitter's own loads and stores) answers absence.
+    seg_of: InstTable = .{},
     /// Position in `order`, the emission order. A body's members keep their relative order here
     /// even though a container's child bodies are laid down between them, so two members of one
     /// body compare by position, and "runs at or before" is a position test.
-    pos_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+    pos_of: InstTable = .{},
 
     fn deinit(self: *OrderWalk) void {
         self.order.deinit(self.gpa);
@@ -4656,8 +4704,8 @@ const OrderWalk = struct {
     }
 
     fn record(self: *OrderWalk, inst: Air.Inst.Index) Zcu.SemaError!void {
-        try self.seg_of.put(self.gpa, inst, @intCast(self.stations.items.len));
-        try self.pos_of.put(self.gpa, inst, @intCast(self.order.items.len));
+        self.seg_of.set(inst, @intCast(self.stations.items.len));
+        self.pos_of.set(inst, @intCast(self.order.items.len));
         try self.order.append(self.gpa, inst);
     }
 
@@ -7444,6 +7492,12 @@ fn emitPlan(
         log.debug("decline step=try-lower", .{});
         return false;
     }
+    // The order tables are sized here, once the lowering tries have appended every stand-in they
+    // will: the walks below only record body members, all of them Sema-era indices, and a query for
+    // an instruction appended after this point is a query about something no walk recorded.
+    const order_inst_count: u32 = @intCast(sema.air_instructions.len);
+    try order_walk.seg_of.reset(gpa, order_inst_count);
+    try order_walk.pos_of.reset(gpa, order_inst_count);
     if (!try order_walk.walk(0)) {
         log.debug("decline step=order-walk", .{});
         return false;
