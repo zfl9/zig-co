@@ -39,7 +39,7 @@
 | U2 | 261–876 | AIR reader helpers、`BodyCursor`/`BodyRef`、`ice`/`gateFail`/`assertAlways`、prologue/terminal 自检族 | ✅ 已读 | `3a1ee53a` |
 | U3 | 877–1372 | `BaseRefs`/`actorRetTyOf`/`verifyBody`/`pcSlotType`/`FrameLayout`（含 5 个单测）/帧访问小件 | ✅ 已读 | `936ae9fd` |
 | U4 | 1373–1662 | `zLowerFnBody` 三路由与残余判定、`countZPseudos`/`firstResidueTag`、`surveyBodyMembers` | ✅ 已读 | `372f484c` |
-| U5 | 1663–1804 | 空壳 banner、comp 小件、`decodeStationSite`、`ZSite` | ⬜ 未读 | |
+| U5 | 1663–1804 | 空壳 banner、comp 小件、`decodeStationSite`、`ZSite` | ✅ 已读 | `429b8374` |
 | U6 | 1805–2401 | 泛型 `Walker` + `RefWalker` | ⬜ 未读 | |
 | U7 | 2402–2639 | `ZSnapshot` + assert 自校验族 | ⬜ 未读 | |
 | U8 | 2640–3164 | 展开机制助手、`decodeDriveChain` | ⬜ 未读 | |
@@ -161,6 +161,14 @@ AIR 标签（`(yield>0) != (call>0)` / 驱动三件套 > 0），于是三条路�
    `z_fn must contain z_call or @yield`（指回真正该指的声明）；最小改动，但仍拒一个 spec 口径算合规的程序。
 3. 前端收紧不可能：AstGen 不做常量求值，无从知道分支会被剪。
 
+**可行性补充（顺读 U5 时所得，直接影响上面选项 1 的成本）**：`planBuild` 的站点循环前有一段注释（7608–7615）写着
+“A z_fn body is an actor whatever it holds … even a body with no station and no yield has to be laid down with the
+prologue and the tail that marks the task done. Station-less actors arrive here once a spawn-only body is claimed
+… so the shape is admitted rather than declined; a body that the emitter still cannot carry rolls back at its arm
+and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"零站点 body"**（spawn-only actor 就是走这条），
+而且"载不动就回滚留伪指令"= 响亮失败。选项 1 的主要不确定项因此从"发射器能不能吃下"降级为
+"谁来接上这条路由 + 混用兼底怎么保"。
+
 **诊断面的另一半**：`spawnSkip` 的 35 处具名理由只进 `log.debug`，用户消息里一律坍缩为 `spawn_shape`；
 `decline_detail` 的 switch 也只给 `.survey`/`.plan_audit`/`.walk_unsupported` 三族填详情，`spawn_shape` 打 `-`。
 相邻的 `.plan_audit` 是把理由字符串带进消息的——这条不对称在本例里直接造成了误导。
@@ -173,6 +181,44 @@ AIR 标签（`(yield>0) != (call>0)` / 驱动三件套 > 0），于是三条路�
   bodies clean”）；而它自己跳过 switch 臂：残留伪指令若恰好落在 switch 臂里，计数报告与 `assertLowered` 都看不见。
 - 与 D6 同族（switch 体在自检仪器里普遍欠覆盖，而 walker/survey 那边是盖到的）。
   建议与 D6 一并裁：要么补齐自检的 switch 覆盖，要么把两处文档口径写清楚（现只有一行括号注）。
+
+### D10 `decodeStationSite` 把解析结果写进局部变量，site 字段仍是解析前的类型 · 死赋值＋意图不明 · 低危
+
+- 1743 构造 `ZSite{ .child_r_ty = child_r_ty }`（此时是伪指令 `ty_pl.ty`，推断错误集形式）；
+  1771–1772 解析成功只赋给**局部** `child_r_ty`，此后局部再无读者（本函数内 `child_r_ty` 只出现在 1720/1743/1771/1772）⇒
+  返回的 site 里那一位**始终是解析前的值**。
+- 下游读 `site.child_r_ty` 的共 8 处：`naturalPtrType`（6243/7947）、`frame.appendLocal`（7955）、`abiSizeSema`（7965）、
+  `hasRuntimeBits`（7709）、void 判定（7692）、`directDeliveryOk` 的同一性比较（7703，实现在 6006）、`station_ty`（8353）。
+- 今天的可观察后果：`directDeliveryOk` 的同一性比较对"推断错误集 callee"恒假 ⇒ 直接投递快路不生效，
+  落到 7712 注释写明的 slot 落路（**这正是它自己的兜底**，所以不错）；槽位/指针类型以"解析前"形式 intern，
+  在现有用例里与解析后 layout 等价。
+- 两种读法（需裁定）：(a) 那是一次**门**（"resolved memo 必须存在"，miss = decline），字段本就该保持伪指令自己的类型
+  （AIR 使用点的类型同一性要求如此）⇒ 删掉 1772 那行局部赋值、把注释写成"只做门"；(b) 本意是写回字段 ⇒ 改成
+  `site.child_r_ty = resolved_r_ty`，但那样直接投递快路在这些形状上会变活，必须重跑水线并专门核对使用点类型同一性。
+- 倾向 (a)：三个 `zfn-inferred-errset-*` 用例今天全绿且走的是 slot 落路，说明字段的"原始形式"已被下游当作类型真理在用。
+
+### D11 `compChildCall` 第 2/3 个形参名字与 ABI 顺序错位 · 命名 · 中危（换序即静默 ABI 错）
+
+- ABI 顺序有据：AstGen "append unnamed hidden parameters to the z_fn tail (actor ABI: task/frame/result)" +
+  "The last one is result: ?*anyopaque"（`is_optional = i == z_hidden_param_count - 1`）；
+  被调侧按位置取用（7539 注释 "Hidden parameters follow the user parameters (task, frame, result)"，7559–7562 逐个认领）。
+- 而 `compChildCall` 的形参名是 `(task_ref_arg, child_result_ref, null_ref_arg)`，实际调用点（6449–6458）传的是
+  `(task_arg_ref, child_any, result_arg)` —— `child_any` 是**子帧**指针的 `*anyopaque` 化（6421–6423），
+  `result_arg` 才是**结果投递**（`?*anyopaque`；只在 void R 时恰好是 typed null，所以 `null_ref_arg` 这个名字看着还挺像）。
+- 危险形状：三个形参同为 `Air.Inst.Ref`，照名字"纠正"顺序不会编译报错，只会把子帧指针当结果投递指针传给子 actor。
+  与 D7（`pc_ptr_ref` 一名两义）同族：类型同形的参数/字段名与职责不一致。
+
+### D12 `decodeStationSite` 的 decline 出口跳过 `errdefer`，泄漏两个站点列表 · 失败路径 · 低危
+
+- `site.args`/`site.ptypes` 的两处 `appendSlice`（1747–1748）之后仍有 `return null`：
+  1752 循环守卫、1775 推断错误集未解析、1785 帧类型缺失（`ensureFuncBodyUpToDate` 失败那条在 catch 里返回，同样越过后半段）；
+  `errdefer`（1745）只在 `try` 失败时生效，这些**普通 `return null`** 不收尾。
+- 影响面实测：全仓两遍扫描（errdefer + 后续普通 return 的=**1** 个候选，就是本函数；
+  局部 ArrayList 无 defer/errdefer 且有普通 return = **0**）⇒ 不是结构性形状。
+  且 `decodeStationSite` 今天只有 7602 一个调用者、每个 z_fn body 只有一次 lower 尝试 ⇒
+  decode 失败必然走到"残留伪指令 ⇒ 报错"，所以泄漏被限制在**本来就失败的编译**里。
+- 修法（纯重排，Δ行为为零）：把两处 `appendSlice` 挪到最后那个 decline 检查之后（其间无人读 `site.args/ptypes`），
+  或加 `var keep = false; defer if (!keep) { …deinit… }`。
 
 ## 疑点
 
@@ -326,4 +372,41 @@ AIR 标签（`(yield>0) != (call>0)` / 驱动三件套 > 0），于是三条路�
 - 三条路由写作三个并列 `if` 而非互斥分支，互斥性靠前置条件（路由一显式要求驱动三件套为 0）而非控制流；
   以后加第四条路由时这是最容易被破的点，先记下。
 - P4 空壳 banner（D1）就在本单元末尾（`surveyBodyMembers` 之后）。
+
+### U5（1663–1804）`compChildCall`、`maxUnionTy`、`decodeStationSite`、`ZSite`
+
+读法：全文逐行 + 隐藏三参数 ABI 的三方对账（AstGen 规则 / 被调侧按位置取用 / 调用点实参）
++ `ZCall` payload 与 Sema 构造处逐字对照 + 泄漏形状全仓两遍扫描 + 下游消费者清单。
+
+已核清（无问题，留证）：
+
+- **参数次序三方一致**：`compChildCall` 先追用户实参再追隐藏三件套（1682–1685），`decodeStationSite` 取前 `len-3` 为 `site_users`（1730），
+  Sema 建伪指令时 `args_len = args_len + z_hidden_param_count + bound_args` 且方法接收者由 `analyzeCall` **前置**
+  （Sema 7827–7835）；AstGen 把隐藏参数追加在尾部、最后一个是 `?*anyopaque` ⇒ 前端、解码器、pass 重建三边的约定完全一致。
+- **`ZCall` payload 形状**：`items[payload]` = args_len、`items[payload+1]` = 内层 `.call` 索引（Sema 7828–7843 的
+  "payload = Call{args_len} + one trailing word holding the inner `.call`'s instruction Index"）⇒ 1726 的 `payload + 1` 有据。
+- `compChildCall` 的容量账：`ensureUnusedCapacity(len+3)` 后恰好追 `len+3` 个（循环 len + 三个 `appendAssumeCapacity`）；
+  `@intCast(usize→u32)` 的上界来自 u32 号空间里的 extra 字，不可能溢出。
+- `maxUnionTy` 全仓只有一个调用者（7838，跨站点共享子槽）；"相等取先到者"⇒ 与访问顺序无关；
+  对齐不由它管（由 `requireSlotAlign` 叠积，U3 已核两个调用点）。
+- **decode 与 synthesis 分离**：借出的 `call_arg_refs` 在 1747–1748 就被拷进 site 自己的表，
+  之后才发生嵌套分析（`ensureFuncBodyUpToDate`）；且 `sema.air_instructions/air_extra` 是 **Sema 实例字段**，
+  嵌套分析用另一个 Sema ⇒ 挪不动本函数的后备存储。
+- **守卫块的加解锁配平**：入口 lock → 显式 unlock（等待期必须放手，注释写明"其契约就是返回时无锁"）→
+  重新 lock → `swapRemove` → 块 `defer unlock`；循环守卫提前 `return null`（仍持入口锁，defer 收尾）与等待失败路径
+  （先 re-lock 再 remove 再 return）都配平；与 `expandSpawn` 里同一段形状一致。
+- `decodeStationSite` 的十条 decline 都是"不猜"：伪指令/内层标签不是预期、`extra_idx < 3`、
+  `param_types.len < 3`、实参个数不等于 `len-3`、`comptime_bits != 0`、callee 不是 func、解析拿不到值、
+  IES 未解析、帧类型缺失 —— 每一条都只返回 null。
+- `resolveIesUnion` 对非 error_union / 非推断集原样返回 ⇒ 这条门对普通 callee 是零成本。
+
+发现：D10、D11、D12。疑点：无新增。
+
+记录级观察：
+
+- 1706 的 "Shared by the top-level scan and the catch-join admission" 今天只有 7602 一个调用者：
+  话不算错（catch-join 侧读的是同一张 `site_of` 表，口径自然一致），但措辞给人"两个入口"的印象。
+- `decodeStationSite` 用 `sema_mut: *Sema` 入口 + `const sema: *const Sema = sema_mut;` 只读别名的写法清晰
+  （唯一可变用点是 `resolveValue`）。
+- 站点的十个 decline 出口都在报错前打了 `log.debug("decline step=…")`，与调查时用的 `--debug-log z_lower` 用法对得上。
 - 原定 U5 起点（`compChildCall` 1663）的头部已在本单元顺读时扫过，正式归入 U5。
