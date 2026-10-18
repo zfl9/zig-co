@@ -38,7 +38,7 @@
 | U1 | 1–260 | 文件头、导航图、布局常数、`TaskHead`/`resolve` | ✅ 已读 | `f2f54d45` |
 | U2 | 261–876 | AIR reader helpers、`BodyCursor`/`BodyRef`、`ice`/`gateFail`/`assertAlways`、prologue/terminal 自检族 | ✅ 已读 | `3a1ee53a` |
 | U3 | 877–1372 | `BaseRefs`/`actorRetTyOf`/`verifyBody`/`pcSlotType`/`FrameLayout`（含 5 个单测）/帧访问小件 | ✅ 已读 | `936ae9fd` |
-| U4 | 1373–1662 | `zLowerFnBody` + `surveyBodyMembers` | ⬜ 未读 | |
+| U4 | 1373–1662 | `zLowerFnBody` 三路由与残余判定、`countZPseudos`/`firstResidueTag`、`surveyBodyMembers` | ✅ 已读 | `372f484c` |
 | U5 | 1663–1804 | 空壳 banner、comp 小件、`decodeStationSite`、`ZSite` | ⬜ 未读 | |
 | U6 | 1805–2401 | 泛型 `Walker` + `RefWalker` | ⬜ 未读 | |
 | U7 | 2402–2639 | `ZSnapshot` + assert 自校验族 | ⬜ 未读 | |
@@ -132,6 +132,47 @@
   而 `emitEntryDispatch(..., pc_ptr_ref, pc_ty, ...)`（1345）的实参是 `frame_access.pc_ptr_idx.toRef()`（**字段指针的值 ref**）。
   两者都是 `Air.Inst.Ref`，写反了编译器不报错。
 - 命名镜纪律（`_ty`/`_ref` 区分类型与值）正是为这类情形设的；建议把其中一个改名（如 `pc_field_ptr`）。
+
+### D8 只写在 comptime 剪掉分支里的 `@yield`/`z_call` 使 z_fn 落入“无路由认领”缝隙 · 合法性＋诊断 · 中危
+
+**症状**：`z_fn` 的声明过得了前端的“必须含 z_call 或 @yield”门（AstGen 是词法扫描），但若那个
+`@yield`/`z_call` 落在 comptime 剪掉的分支里，AIR 里就一枚伪指令也没有；而 `zLowerFnBody` 的路由条件数的是
+AIR 标签（`(yield>0) != (call>0)` / 驱动三件套 > 0），于是三条路由全不认领：既不 lower（无 frame ty），
+也不报错（`countZPseudos` 为 0）。真正暴露出来时已经隔了两层，消息指向错误的对象。
+
+**实证**（两个探针已入 `tests-probe/`，`./work/run-probe.sh zfn-pruned` 可复现）：
+
+- `zfn-pruned-yield.zig`（plain fn 里 `@spawn` 它）：`debug(z_lower)` 给出
+  `func … is_z_fn=true pseudos call=0 spawn=0 yield=0 resume=0 cancel=0 task=0`（零伪指令，且无 `plan func=` 行 = 没 lower），
+  紧跟 `spawn skip: the child registered no frame type`，用户看到的是
+  `17:5: error: z pass could not lower z_call: spawn_shape`（钉在 spawn 处，名字却是 z_call）。
+- `zfn-pruned-yield-actor.zig`（由已被认领的 z_fn 去 spawn 它）：报错落在被认领者声明处，`decline=spawn_shape`；
+  同时证明了**残余陷阱没漏**：残留伪指令把计划拖到 decode 失败 ⇒ `claimed=false` ⇒ 走到报告分支，
+  没有被 `claimed` 豁免掉（这是我原本担心的另一个方向，实测不成立）。
+
+**根因形状**：“这个 z_fn 体没有悬停点”这件事没有一条通道在管：前端只管拼写，pass 只管 AIR 标签，中间没有守门人。
+
+**处置选项**（需裁定；按 spec 第 11/56–58 行的口径，`leaf: 含 @yield` 是**源码级**规则 ⇒ 本探针的写法合规 ⇒
+现状违反“合法程序零拒绝”）：
+
+1. **降级修复**：路由一的条件放宽为“驱动三件套为 0 且 is_z_fn”即认领（零站点的 leaf 首次驱动即跑到终态，语义自洽）；
+   需先确认发射器能吃下无站点 body。好处：程序真能跑；代价：混用组合的“未被认领”兼底会变弱（但混用已被前端拒，属另一层防线）。
+2. **诚实地拒**：`zLowerFnBody` 末尾补 `if (is_z_fn and !claimed and residue == 0)` ⇒ 报
+   `z_fn must contain z_call or @yield`（指回真正该指的声明）；最小改动，但仍拒一个 spec 口径算合规的程序。
+3. 前端收紧不可能：AstGen 不做常量求值，无从知道分支会被剪。
+
+**诊断面的另一半**：`spawnSkip` 的 35 处具名理由只进 `log.debug`，用户消息里一律坍缩为 `spawn_shape`；
+`decline_detail` 的 switch 也只给 `.survey`/`.plan_audit`/`.walk_unsupported` 三族填详情，`spawn_shape` 打 `-`。
+相邻的 `.plan_audit` 是把理由字符串带进消息的——这条不对称在本例里直接造成了误导。
+
+### D9 `assertLowered` 自述“switch arms v1 skipped”，与 D6 同一族 · 自检覆盖 · 低危
+
+- `assertLowered`（2448）的文档头是“可达体的引用完整性 + 零伪指令残留”，末行却是
+  “switch arms v1 skipped (under-coverage documented)”。
+- 它是 U4 里“`claimed` 可以豁免残余报告”那条注释的**唯一依据**（“assertLowered already proved the reachable
+  bodies clean”）；而它自己跳过 switch 臂：残留伪指令若恰好落在 switch 臂里，计数报告与 `assertLowered` 都看不见。
+- 与 D6 同族（switch 体在自检仪器里普遍欠覆盖，而 walker/survey 那边是盖到的）。
+  建议与 D6 一并裁：要么补齐自检的 switch 覆盖，要么把两处文档口径写清楚（现只有一行括号注）。
 
 ## 疑点
 
@@ -249,3 +290,40 @@
   `setPayload` 这套四步在 7 处手写（838/863/3275/3583/3756/3769，以及 `setMainBody` 4551 的变体），
   而 `LowerWriter` 已有 `appendCondBr`/`setMainBody` 这种近邻形态；可考虑一个 `appendBlockBody`。
 - `BodyRef.get` 的 `off + len` 在 32 位宿主上有理论溢出（需 extra 近 2^32 词 ≈ 16 GB，实际不可达）：记录不改。
+
+### U4（1373–1662）`zLowerFnBody` 三路由与残余判定、`countZPseudos`/`firstResidueTag`、`surveyBodyMembers`
+
+读法：全文逐行 + 路由条件与 AstGen 门的集合对算 + 两个探针实测（D8）+ 被调定义回查（`lowerBody`/`assertLowered`/`bodyRefOf`/`Slot`）。
+
+已核清（无问题，留证）：
+
+- **三条路由对前端门的覆盖面**：合法 z_fn 的 AIR 必落在 {yield>0} ∪ {call>0} ∪ {驱动三件套>0} 里，
+  只有 comptime 剪枝那一缝例外（D8）；两非零（混用）若真到了 pass，`claimed=false` + `residue≠0` ⇒ 会被报，不会静默。
+- **计数扫描的两个 `assertAlways`**（z_yield/z_task 只能在 z_fn 体内）与前端门对得上：
+  `zNoteYield`/`zNoteCall`/`zCheckInZFn` 都在 AstGen，而 z_fn 不可 inline ⇒ 内联不可能夹带它们。
+- **“已失败”分支真的是活路**：两个探针都把它跑了出来（`error(z_lower): pseudo residue: func=… (already failing)`
+  + `return error.AnalysisFail`），`failed_analysis`／`transitive_failed_analysis` 双查与 `decline_tag/detail` 格式化都对。
+- `countZPseudos` 与 `firstResidueTag` 的标签集逐项一致（有意排除 `z_task/z_task_ty`，理由与后端确实带这两个臂一致）；
+  文档“只在计数非零时调用，返回 null = 两次扫描分歧”与 `gateFail` 接法对。
+- **`surveyBodyMembers` 的分派是闭集**：`Survey.Slot` 十个变体全覆盖（`.main`→null、`.drain_body` 走小范围、
+  `.block/loop_body`→Block、`.then/else_body`→CondBr、`.try_body` 按 owner tag 分 `try`/`try_ptr(_cold)`
+  且 else 支走 `gateFail`、`.inline_body`→DbgInlineBlock、`.case_body`/`.switch_else`→unwrapSwitch+iterateCases）；
+  末尾那条重复的 `.drain_body` 臂是响亮的不可达断言，不是漏网。
+- `bodyRefOf` 的偏移换算自带“不落活表就 ice”（指针差 + 对齐 + 越界三查，下溢用 `-|` 防先崩），
+  所以 `surveyBodyMembers` 里“在借出点就转成偏移句柄”的纪律是被**响亮强制**的，不只靠自觉。
+- `view = airViewOf(sema)` 全函数只取一次同是纪律：“持有 view 时不得 append”是那行注释的负载前提（U2 已核 view 是按值拷贝）。
+- plain fn 路线确实**没有快照**：它只做原地/追加式展开，残留由出口检查报（探针一证明这条路真的会报），与注释自述一致。
+
+发现：D8、D9。疑点：无新增（Q2 待 spawn-meta 横切）。
+
+记录级观察：
+
+- **冗余快照层**：`lowerBody`（7454）自己 `ZSnapshot.capture` 一次，而它的**两个调用者也都持有快照**
+  （plain 路线那份因调用前无任何变更而完全重余，actor 路线那份则真罩住了 `expandDrive`/`expandSpawn`）。
+  `ZSnapshot.capture` 是全量复刻 tags+datas+extra ⇒ 每个被 lower 的 body 多付一次整份 AIR 拷贝；
+  而 `emitPlan` 的自述是 “Both run under the caller's snapshot” ⇒ 按注释口径，该拥有快照的是调用者。
+  失败路径上 `dropFrameKeys` 也被两处各调一次（幂等 swapRemove，无害）。
+- 三条路由写作三个并列 `if` 而非互斥分支，互斥性靠前置条件（路由一显式要求驱动三件套为 0）而非控制流；
+  以后加第四条路由时这是最容易被破的点，先记下。
+- P4 空壳 banner（D1）就在本单元末尾（`surveyBodyMembers` 之后）。
+- 原定 U5 起点（`compChildCall` 1663）的头部已在本单元顺读时扫过，正式归入 U5。
