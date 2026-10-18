@@ -54,6 +54,17 @@ selected explicitly: `./work/run-probe.sh -j8 perf-`. Their numbers and the inst
 `docs/review-report.md`. Their out-of-envelope siblings (four hundred levels) stay generated on
 demand, because timing those needs a build with the nesting envelope raised.
 
+## Staged 2026-10-18: the comptime-pruned suspension pair
+
+`zfn-pruned-yield.zig` and `zfn-pruned-yield-actor.zig` mark the boundary the z_fn classification gate
+(AstGen's lexical "must contain z_call or @yield") and the lowering routes (which count AIR tags) leave
+between them: a `@yield` spelled only inside a branch with a comptime-known condition satisfies the gate
+and leaves no `z_yield` in the AIR, so no route claims the body. Both verdicts are REJECT, and each
+carries the evidence for one half of the finding: the first spawns the body from a plain function (the
+diagnostic names the spawn site), the second from a body the actor route claims (the diagnostic names the
+callee's declaration, and the claimed body still rolls back and reports, so the residual-pseudo trap holds).
+`docs/review-zlower.md` D8 holds the analysis and the disposition options; promotion waits on that ruling.
+
 ## Triage flow (finalized in V73.5)
 
 ```bash
