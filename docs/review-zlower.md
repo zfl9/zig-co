@@ -40,7 +40,7 @@
 | U3 | 877–1372 | `BaseRefs`/`actorRetTyOf`/`verifyBody`/`pcSlotType`/`FrameLayout`（含 5 个单测）/帧访问小件 | ✅ 已读 | `936ae9fd` |
 | U4 | 1373–1662 | `zLowerFnBody` 三路由与残余判定、`countZPseudos`/`firstResidueTag`、`surveyBodyMembers` | ✅ 已读 | `372f484c` |
 | U5 | 1663–1804 | 空壳 banner、comp 小件、`decodeStationSite`、`ZSite` | ✅ 已读 | `429b8374` |
-| U6 | 1805–2401 | 泛型 `Walker` + `RefWalker` | ⬜ 未读 | |
+| U6 | 1805–2401 | 泛型 `Walker` + `RefWalker` | ✅ 已读 | `fa6dc949` |
 | U7 | 2402–2639 | `ZSnapshot` + assert 自校验族 | ⬜ 未读 | |
 | U8 | 2640–3164 | 展开机制助手、`decodeDriveChain` | ⬜ 未读 | |
 | U9 | 3165–3403 | `driveActorInner` | ⬜ 未读 | |
@@ -219,6 +219,47 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   decode 失败必然走到"残留伪指令 ⇒ 报错"，所以泄漏被限制在**本来就失败的编译**里。
 - 修法（纯重排，Δ行为为零）：把两处 `appendSlice` 挪到最后那个 decline 检查之后（其间无人读 `site.args/ptypes`），
   或加 `var keep = false; defer if (!keep) { …deinit… }`。
+
+### D13 `Walker(comptime SemaPtr: type)` 的只读实例从未被实例化 · 死能力＋文档漂移 · 低危
+
+- 全仓只有 `const RefWalker = Walker(*Sema);`（2254）；`Walker(*const Sema)` **零实例化**（`grep "Walker(\*const"` 全仓 0 命中，
+  连 `const X = Walker(*const Sema);` 这种别名也没有）。于是 `read_only`（1823）在**每一个**实例化里恒 false，
+  `writableRef`/`writableExtra` 的 null 分支（1859/1863）与 `slot` 的 "replace on read-only walker" 分支全是不可达代码。
+- 文档（1818-1821）说 "FindWalker (*const Sema) is structurally write-incapable"，而 `FindWalker` 这个名字**全仓已不存在**：
+  `docs/sessions/2026-09-17-handoff-evening.md:369` 记着它当死码被一并删过（当时的 8 处 `.find` 后来全改成 `RefWalker`）。
+- 处置选项：①删掉泛型参数与 `read_only` 及两处 null 分支，`sema: *Sema` 写死；
+  ②保留机制并**真的**用它（把 8 处 `.find` 与 1 处 `.collect` 换成只读实例，让"不写"由类型强制，
+  `.replace` 的 ctx 在这些调用点本来就传不进去）。倾向 ②：这三类调用点不该写，用类型表达比用注释表达强。
+
+### D14 `emitPlan` 序言改写处的注释称 "RefWalker declines the `z_*` operand shapes"，今天不成立 · 文档漂移 · 低危
+
+- 原文（8164-8166）："Uses are redirected at the prologue material (a frame slot pointer, or the caller's result
+  location) before any label or dispatch lands, since `RefWalker` declines the `z_*` operand shapes."
+  引入提交 = `93b941b6`（"extend the flat emitter with the leaf-side shapes"）。
+- 今天的实情：`visit` 对**每一条** `z_*` tag 都有臂 —— `z_yield`/`z_task`/`z_task_ty` 在 ty_op 组、`z_resume`/`z_cancel` 在 ty_pl+Bin 组、
+  `z_spawn`/`z_call` 专臂、`z_br`/`z_label`/`z_condbr` 各自成组；锁步门把 `visit` 覆盖的全部 `z_*` 标为 fork-owned，
+  只要求它们在上游 liveness 里不可达；abstain 分区只有 4 条 wasm/work_group tag（见下）。
+  经验侧同向：带局部变量＋`@yield`/`@spawn` 的用例大量存在且必经这三段改写循环，若真拒绝就全部 decline。
+- 处置：把理由换成真理由（三段改写的 replacement 都是**序言材料** ⇒ 支配所有站点位置 ⇒ 可以全表改写；
+  spill 的 load 不是 ⇒ 只能给被走的那个站点），或删掉该分句。
+
+### D15 `.z_spawn` 的四槽解码与 `Air.ZSpawn` 的六字段＋尾随实参不符，且没有任何门钉住两侧 · 仪器盲区 · 中低危
+
+- 事实：`Air.ZSpawn{allocator, call, alloc, ctx_value, init_fn, init_args_len}` + 尾随 `init_args_len` 个 init 实参
+  （Air.zig:1328-1343）；而 `visit` 的 `.z_spawn` 臂只走 `payload..payload+3`，注释也只列四字段（2179-2197）。
+- 消费路径对账（说明今天为何不炸）：`expandSpawn`（3785）在 `emitPlan` **之前**跑（1452-1454 的顺序）；
+  `expandSpawnOne` 从 live extra 读 `init_fn`（+4）/`init_args_len`（+5）与尾随实参（+6，3846），
+  把 init 实参**拷进**新 `.call` 的实参表（4125 `appendCall`，布局 = `Air.Call{args_len}` ＋ refs，4303-4315）
+  ⇒ 改写阶段按 `.call` 臂走的正是这份**副本**；`init_fn` 是函数值 ref（`slot` 视作空槽）；
+  被拒的 spawn 留伪指令 ⇒ `declineMark(.spawn_shape)` 响亮报出。所以漏走的两个槽**今天不需要**走。
+- 没被覆盖的是"以后"：这四槽是全仓**唯一**在 `visit` 臂里手写固定偏移 extra 解码、却没有 `EXTRA_TABLE` 行的形状
+  （三条已登记的 visit 行 = aggregate/assembly/shuffle）；锁步门的"臂无行即失败"只作用于 `extra()` 的臂（`extra_prongs`），
+  而 `scanUnreportedRefs`/`dataHoldsRef` 的漏引用兜底只扫**载荷窗口**（`payloadWindow`）⇒ extra 里的漏引用结构上扫不到。
+  于是 `Air.ZSpawn` 的字段顺序/数量若被改（本仓自有结构，最容易被顺手改），没有门会响，只能靠用例碰巧覆盖。
+- 处置选项：①把这段解码搬进 `extra()`（像 `.call` 那样）并加 `ZSpawn` 行 —— 但门的固定结构行要求臂读到的偏移**恰等于**
+  `Air.zig` 声明的 Ref 偏移集（{0,1,2,3,4}），搬过去要么连 `init_fn` 槽一起走（无副作用），要么给门加"允许子集"策略；
+  ②只加行 + 让门对 visit 臂也做固定偏移检查；③最小：补注释写清"槽 4/5 与尾随实参为何无需走"（上面的消费路径论证），
+  并在门自己的文档里写明这条边界。
 
 ## 疑点
 
@@ -409,4 +450,75 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - `decodeStationSite` 用 `sema_mut: *Sema` 入口 + `const sema: *const Sema = sema_mut;` 只读别名的写法清晰
   （唯一可变用点是 `resolveValue`）。
 - 站点的十个 decline 出口都在报错前打了 `log.debug("decline step=…")`，与调查时用的 `--debug-log z_lower` 用法对得上。
+
+### U6（1805–2401）泛型 `Walker`、`RefWalker`、枚举完备性门与三个单测
+
+读法：全文逐行 + 三份门的口径逐项对读（`check-walk-lockstep.py` 四个检查、`air_source_facts.py` 的地面真值、
+`check-operand-audit.py` 的正则口径）+ 12 处 `visit`/`walkUser` 调用点按模式分类 + `ZSpawn` 布局与消费路径对账
++ Air.zig 逐条自述抽样。
+
+已核清（含仪器）：
+
+- **这单元的正确性主要是被门钉住的，不是读出来的**。实跑两门（只读源码，不动指纹）：
+  `walk lockstep OK: tags=222 visit=218 live=222 extra_rows=33 abstain=4`；
+  `air data lockstep OK: tags=222 narrow=35 overrides=35 cited=8 arms=195`（与包线读数逐位相同）。
+  - `member_agreement`：`visit` 每个 tag 走的 `Air.Inst.Data` 成员必须与上游 liveness（`analyzeInst`）自己走的成员相同；
+    地面真值 = Air.zig 每条 tag 的 "Uses the `X` field." 自述（`air_source_facts.py` 从 AST 读，不吃注释以外的猜）。
+    抽样 10 条全部相符（`switch_dispatch`→`br`、`shuffle_*`/`aggregate_init`/`try_ptr`/`assembly`→`ty_pl`、
+    `vector_store_elem`/`atomic_load`/`reduce`/`prefetch`→ 同名成员）。
+  - `extra_agreement`：`extra()` 的每个非 skip 臂必须有行；固定结构行把两侧的 Ref 偏移钉成**相等**；
+    非 Ref 字段类型只允许 `KNOWN_SCALAR_TYPES`。
+  - `trailing_agreement`：四条尾随约定（call 实参表 / aggregate 元素 / asm 引用 / shuffle 操作数）按"链"钉：
+    两侧的计数词与长度取值函数（`args_len`/`arrayLen`/`vectorLen`）以及两个 run 的先后顺序。
+  - `body_tag_agreement`：拥有子体的 tag 在三侧一致（Air.zig 声明 `body_len` 的 extra / survey 注册的体 / 发射器容器表）。
+  - `fork_owned`：`visit` 覆盖的每个 `z_*` tag 必须在上游 liveness 里**不可达**（它们的臂依赖这一点）。
+  - abstain 分区恰好 = 4 条 wasm/work_group tag（`ACK_ABSTAIN` 各附理由），且 `walkAbstainNote`@1361（U3 已读）
+    的措辞集必须与它**相等** —— 多一条少一条都失败；`VACUOUS_SKIP` 记明 `inferred_alloc*` 是"visit 覆盖但 liveness 不可达"。
+- **语言级门（不依赖工具）**：`comptime { collectUnenumerated(...) }` 对 `Air.Inst.Data` 每成员反射，
+  凡反射走不到的 Ref（嵌在 struct 字段下的）或**未列名**的 Index 容器字段都 `@compileError`；
+  `container_fields` 两行各附读者名，读者 `brNamesContainerLive`@5430 与 `assertEmitOrder`@2571 都真实存在；
+  `mentions()` 的 kind 列表故意穷举（未知 kind = 编译失败，而非"当作不含"）⇒ 上游新增字段会在编译期被拦下。
+- **`slot` 四模式语义**：`.find`（比对，不复用早停）／`.verify`（`contains` 未命中 = 悬挂引用 ⇒ ok=false + 日志）／
+  `.collect`（追加，OOM ⇒ ok=false，注释写明"宁可 decline 也不丢边"）／`.replace`（`ptr` 为空 ⇒ ok=false + 日志）。
+  `toIndexAllowNone` 判据是 **bit31**（Air.zig:1179：bit31=1 才是指令 ref；`.none`=maxInt(u32) 与 interned ref 都返回 null）
+  ⇒ 文档"类型/常量 ref 自动排除"与"`.none` 是合法空槽"两句都成立，而 asm 的"返回值输出槽 = `.none`"
+  （Sema:17881 `arg.* = .none`）正是靠后者，这条 `.none` 处理是有承重的。
+- **`writableExtra` 的 `@ptrCast`**：`Air.Inst.Ref` 是 `enum(u32)` ⇒ `*u32 → *Air.Inst.Ref` 同尺寸同对齐；
+  且 `read_only` 是 comptime 常量 ⇒ const 侧的分支在语义分析前就被剪掉（注释自述与此相符）。
+- **`visit`/`walkUser` 纪律逐点核对（16 处外部调用点）**：`.find` 8 处全走 `walkUser`（含 `scanUnreportedRefs`、
+  `brNamesContainerLive`、`loop_body_of` 家族）；`.collect` 1 处走 `walkUser`；`.replace` 5 处里 2 处走 `walkUser`
+  （其中 `relinkSiteArgs`@6035 紧随其后，把**该站点自己的**计划副本改成 replacement）；`.replace` 3 处在 `emitPlan` 内
+  **直接用 `visit`**，但每个都补了"遍历 `site_of` 全表改写 `site.args`"＋`dataHoldsRef` 兜底 ——
+  三条的 replacement 都是**序言材料**（参数帧加载 / 槽指针 / 调用方结果位置），序言支配所有站点位置，所以"改全表"安全；
+  而 spill 的 replacement 是**用点处**的 load ⇒ 只能给被走的那一个站点（`relinkSiteArgs` 的 doc 正是这条），
+  两种做法各自自洽。`.verify` 2 处只用 `visit`（verify 不写，无需站内实参）。
+- **`visitStationArgs` 的唯一调用者是 `walkUser`@6024**：doc "不并进 `visit`，因为形状驱动的 pass 是按更窄的操作数视图写的"
+  与 `visit` 的 `.z_call` 臂"伪指令自己不拥有操作数"互证。
+- **`assembly` 臂的 extra 布局与 Sema 写侧逐步对上**（Sema:17934-17968）：
+  `[Air.Asm 头][out_args…][args…][输出约束串][输入约束串][asm 源]` ⇒ `ref_count = outputs_len + inputs_len`、
+  起点 `asm_extra.end`、`.none` 输出槽合法。
+- **`aggregate_init` 计数**：`Type.arrayLen` = `InternPool.aggregateTypeLen`（struct/tuple/array/vector 四种，其余 `unreachable`）
+  ⇒ 注释"counted by the aggregate type"与实现精确一致。
+- `visitStationArgs` 的早退（非 `.z_call` ⇒ ok=true）与内层 call 实参表的解码与 U5 的 `decodeStationSite` 同源。
+- 两个单测是真门也是阳性对照（`=0` / `nested` 构造 `=1`）；`narrow window` 的两条见下（定义不在本单元）。
+
+发现：D13、D14、D15。疑点：无新增。
+
+记录级观察：
+
+- **`%` 前缀有两族，清扫时必须分开**：`log.err("printer renders …%{d}…")`（5842/5851）里的 `%` 是**必需的** ——
+  `check-operand-audit.py` 的 `MISS`/`PAST_AIR` 正则按渲染后的 `%\d+` 匹配；
+  而另外 8 处（1874/952/2592/2611/2616/3678/3682/8529）的 `%` 会被**原样打印**（`std.fmt` 不认 `%`），
+  其中 `ice("body member %{d} out of range (air len {d})", …)` 同行混用 `%{d}` 与 `{d}`，是笔误候选。
+  100 处 `log.debug` 里 10 处带 `%`。
+- 窄窗口的两条单测（2383-2400）测的是 `payloadWindow`/`narrow_window_tags`，而两者定义在 5578/5600（跨 ~3200 行）；
+  功能上有 `check-air-data-lockstep.py` 兜着，位置本身只影响阅读。
+- `extra()` 与 `visit` 的 `.z_spawn` 臂用位置名（`first_ptr`…`fourth_ptr`、`first_result`…、`bin_pair` 内的 first/second）
+  而非角色名；四处"member + extra 合并"臂（`.select`/`.mul_add`、`.atomic_rmw`、call 家族、`.vector_store_elem`）结构完全同形，
+  可并成一个助手。
+- `UnenumeratedFieldReport.items` 容量 16 且满了静默丢弃（`len` 仍非 0，comptime 诊断只报 `items[0]`）⇒ 无害，但"静默截断"与文件其余处的响亮风格不同。
+- `scanUnreportedRefs`@5725 与 `dataHoldsRef`@5690（U17 单元）是 walker 的**差分伙伴**：前者按 `payloadWindow` 扫**载荷**、
+  用 `walkUser(.find)` 反问 walker，答不上就 `log.err` 并让两个 verify 家族 decline；
+  `dataHoldsRef` 的注释还留着"不对齐扫描会把两字段尾巴拼成一个 Ref（ReleaseFast 下多局部变量触发过）"的战例。
+  这条伙伴关系只覆盖**载荷**，extra 里的漏走只能靠 walker 自己走对 —— D15 正是踩在这条边界上。
 - 原定 U5 起点（`compChildCall` 1663）的头部已在本单元顺读时扫过，正式归入 U5。
