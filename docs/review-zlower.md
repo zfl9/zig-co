@@ -46,7 +46,7 @@
 | U9 | 3165–3403 | `driveActorInner` | ✅ 已读 | `c78bdf5e` |
 | U10 | 3403–3784 | resume/cancel 展开（含 `expandCancelOne`） | ✅ 已读 | `9adc356a` |
 | U11 | 3785–3818 | `expandSpawn` 入口、`spawnSkip` | ✅ 已读 | `4c448dd0` |
-| U12 | 3819–4260 | `expandSpawnOne` | ⬜ 未读 | |
+| U12 | 3819–4260 | `expandSpawnOne` | ✅ 已读 | `413f1368` |
 | U13 | 4261–4557 | `LowerWriter` + 发射助手 | ⬜ 未读 | |
 | U14 | 4558–4923 | `OrderWalk` | ⬜ 未读 | |
 | U15 | 4924–5189 | `lowerTries` | ⬜ 未读 | |
@@ -309,6 +309,10 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   而 spec（`zpass-final.md`:73）把"完成探测 = 用户 `switch (task.state)`"写成推荐写法，把 `@resume` 放进该 switch 的臂里正是最自然的组合。
 - **影响面**：plain 与 actor 两条路由共用这一个搜索（1452-1453 / 1475-1476 调 `expandDrive`/`expandSpawn`）⇒ 同一缺口；
   发射侧**不拦**（survey/plan/emitter 都覆盖 switch 臂 —— 见 D6 的对照表）⇒ 缺的只是"搜索＋回写"这一段。
+- **精确缺失项（U12 复核）**：walker 的 `.z_spawn` 臂走 `+0..+3` 四槽（allocator/call/alloc/ctx_value）；
+  漏的是 `+4 init_fn`（ref）与 `+6..` 尾随 init 实参（ref）；`+5 init_args_len` 是计数（本就不该走）。
+  成功展开后伪指令已被改写（`z_spawn` → `wrap_errunion_payload`）、init 实参已进普通 `.call` 实参表 ⇒ walker 那时会走它；
+  被拒 spawn 则伪指令留存 ⇒ 整体被拒 ⇒ 盲区目前只存在于"尚未展开的活伪指令"这一瞬态。
 - **修法方向**：① 搜索与定位一起扩到 switch 臂（`unwrapSwitch`/`iterateCases` ＋ else），回写侧需要 switch 载荷重建
   （cond 的类比已存在：`condArmOf` 读 ＋ 重指 `pl_op.payload`；switch 的 per-case 体在同一段 extra 里，重建整段载荷并重指 payload 即可，
   与既有 `switch ... continue :label` 真支持用的是同一族手段）；② 顺手补诊断：收尾时若"应收"的伪指令仍有残留就标具名理由
@@ -357,6 +361,16 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   `debug(z_lower): spawn skip: the child registered no frame type`——没有 file:line。
 - 结论：辨识"哪一步"的负载完全在**理由文本**里（有些理由干脆就是被守卫表达式的源码文本），与 `inline` 无关；
   `inline` 仍有意义（省一次调用、且 Debug 才活），但不像注释说的那样决定归因。修法：删掉末句或改成"理由文本就是现场证据"。
+
+### D22 `expandSpawnOne` 的 callee `.func` 解包无守卫（同族两处都有） · 形状与防御一致性 · 低危（实测不可达）
+
+- 3888：`const owner_nav = ip.indexToKey(interned_index).func.owner_nav;`，其中
+  `interned_index = callee_value.toIntern()`、`callee_value = resolveValue(inner call 的 callee 操作数)`。
+- 同族两处都有显式守卫：同文件 1734（`decodeStationSite`）`if (ip.indexToKey(interned_index) != .func) return null;`；
+  Sema `zUserRetTyOfCallee` `if (ip_key != .func) return sema.fail(block, src, "z_fn callee must be a function", .{})`。
+- **可达性实测**（`work/tmp/zfn-fnptr-spawn.zig` ＋ stage3，comptime 已知的 z 类型指针当 callee）：
+  `error: z_fn callee must be a function`（指向 callee 实参处）——Sema 先拒，pass 根本没跑到 ⇒ 今天不可达。
+- 修法（择一）：补一行同款守卫（`!= .func` ⇒ `spawnSkip("…")`），或把"依赖 Sema 的 callee-kind 门"写进注释。防御一致性，不是活缺陷。
 
 ## 疑点
 
@@ -777,6 +791,48 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   但只有一处走 `setTag`，而它不管 data ⇒ 配对规则没有单一出口，可考虑一个成对的改写助手。
 - cond 臂的偏移算法有两份：`condArmOf`（3529）与 `writeBodyAt` 内部的 `cond_extra.end (+then_len)` 直接计算
   —— 与 D6 族的"容器布局重复解码"同源，处置时可一并看。
+
+### U12（3819–4262）`expandSpawnOne`
+
+读法：全文逐行（三段）＋ 载荷三方对照（Sema 的 `Air.ZSpawn` 构造 / Air.zig 声明 / walker 四槽）＋ 隐藏三参数 ABI 的上游对照
+（AstGen 注释、Sema 的 undef 占位、本函数的回填）＋ 一次实测（D22）。
+
+已核清：
+
+- **载荷三方一致（六字段 ＋ 尾随）**：Sema 写 `Air.ZSpawn{allocator, call, alloc, ctx_value, init_fn, init_args_len}` ＋ 尾随 init 实参（8205-8218）；
+  本函数按 `+1 zcall / +2 alloc / +3 ctx / +4 init_fn / +5 init_args_len / +6.. args` 解码 ✓；`+0 allocator` 故意不读 ✓。
+- **隐藏三参数 ABI 三方一致**：AstGen（4442-4450）"actor ABI: task/frame/result"、最后一个是 `?*anyopaque`、其余 `*anyopaque` ✓；
+  Sema 写 `undef` 占位（注释"the pass backfills" ✓）；本函数回填 `arg_ref_count-2 = task`、`-1 = frame`、`+arg_ref_count = result` ✓✓
+  ⇒ **D11 的 ABI 结论得到正面证据**（`compChildCall` 的 2/3 号形参名字反了：第二是帧、第三才是结果）。
+- **Plan-B 分配助手**：Sema 建 `spawn_alloc(alloc, 0, 1)`（len=0、align=1 占位）＋ 本函数回填 `alloc_call_payload + 2 = total`、`+3 = alloc_align`
+  ⇒ 助手形参顺序 (allocator, len, align) 与回填位置对上 ✓；`align=1` 而非 0 的理由 Sema 写明了（`Alignment.fromByteUnits` 对 0 断言）✓。
+- **同一 body / 次序校验**：四次 `locatePseudoBody` ＋ owner/arm 相等 ＋ `alloc < inner < zcall < pseudo` ✓，
+  与 Sema 的臂结构（ok arm 里 `sa_mem`(alloc unwrap) → inner call → z_call → z_spawn）逐位对上 ✓。
+- **拼接点**：`task_init_pos = max(alloc_pos, 同 body 用户实参位置)`、`param_pos = inner 位置`，且必须 `task_init_pos < param_pos` ✓；
+  注释给了理由（slice 实参在调用前才 materialize `array_to_slice`，锚在 alloc 上会把 store 放到它读的指令之前；跨 body 的实参由外层支配 ⇒ 不约束）✓。
+  ctx-init 实参天然在 fork 之前（Sema 在 `block` 里解析）⇒ 落外层 body、支配 ok arm ⇒ 不参与计算也安全 ✓；
+  任何失配都会被 `verifyEmittedBody` 的支配检查拦成响亮 decline ✓。
+- **序言内容与覆盖断言**：取消位=0、state=`.spawning`、entry=bitcast(callee)、alloc_align/alloc_size（两个 u32 头字段）、ctx（store 默认值 **或** call `init`）、pc=0、每个参数槽 store ✓；
+  随后两次 `assertPrologueSeeded`：头字段清单 = 可选 ctx（仅当 `ctx_size>0 && init_fn==.none`）＋ `z_task_seeded_head_fields`；帧 = `param_count` ✓（与 U1/U2 口径一致）。
+  ctx 用 `init` 建成时该字段不在清单里，理由写在注释里（覆盖检查只读 store，而这条是用调用建的）✓。
+- **结果槽**：void ⇒ 类型化 null（注释给了理由：未类型化 `.null_value` 直接进 call 实参会让 LLVM `lowerValue` 炸）✓；
+  非 void ⇒ `&state.done` → bitcast `*anyopaque` → `wrap_optional` ✓（与 actor 侧从 `state.done` 写回同一槽）。
+- **入口字段**：`bitcast(entry_ty, inner call 的 callee 操作数)` —— 把 actor 地址擦除进 task 头，drive 侧再从那里读（U9 已核）✓；间接 callee 也能这样 bitcast（本设计不依赖 `.func`）✓。
+- **`[*]u8` 与 `ptr_add`**：注释里"`*u8`（`.one`）会发双索引 GEP（当成指向数组）"有上游代码为证——`codegen/llvm.zig` 的 `airPtrAdd`：`.one` → `{0, offset}`，`.c/.many` → `{offset}` ✓。
+- **EXP-B 与收尾改写**：`cmp_eq(inner 结果, ActorRet.yielded)` ＋ outer block ＋ `emitTerminalSequence(with_canceling = false)` ✓（与 TerminalSeq 文档一致：首驱看不到 canceling）；
+  `z_call → dbg_empty_stmt/no_op`、`z_spawn → wrap_errunion_payload(ty = spawn EU, operand = task)` ✓——注释"OOM 错误路在 Sema"与 Sema 的 join（err arm 自己 wrap）一致 ⇒ spawn 值恒为 ok ✓。
+
+发现：**D22**（新增）。疑点：无新增。
+
+记录级观察：
+
+- 四次 `locatePseudoBody` ＋ 每个实参一次 ⇒ 单次展开 O((4+args)×body) 的线性陈列扫描；与普查"spawn 密集形状前端主导"一致，记为形状。
+- 隐藏参数槽的 AIR 类型是 `*anyopaque`（AstGen 的声明），而回填的是 `*Task`/`*anyopaque`/`?*anyopaque` ⇒ slot 0 的类型与形参声明不同；
+  能成立的前提是 LLVM 层指针统一为不透明 `ptr` 且 AIR 侧不查实参类型 —— 记下这条隐含前提。
+- `init` 调用的实参个数没有与 `init_fn` 的形参做交叉校验（Sema 的 `init_args = alloc(info.init_param_tys.len)` 保证 ✓）；
+  对比内层 call 有 `arg_count < z_hidden_param_count` 这类显式形状检查 ⇒ 防御不对称（低价值，可补一条）。
+- `init_fn_ref == .none and init_args_len != 0` 只查了一个方向：`init_fn` 存在但实参个数为 0 是合法的（只有接收者）✓；反过来由 Sema 保证 ✓。
+- `frame_ptr_idx`/`frame_typed_idx` 的 anyopaque 往返（擦除再取回）与 U9 drive 侧的取回对称；`entry_val_idx` 的 bitcast 与 drive 侧的 load 对称。
 
 ### U11（3785–3818）`expandSpawn` 入口与 `spawnSkip`
 
