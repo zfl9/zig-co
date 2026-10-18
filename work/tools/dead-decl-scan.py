@@ -3,7 +3,7 @@
 
 Built for the z_lower.zig retirement work: after a body of code loses its callers, the declarations
 that only it used become dead as well, and a fixpoint over "names that appear once (their own
-definition)" finds them all. Zig has no name reflection, so the compiler is the final oracle: a
+definition)" finds them all. Zig has no name reflection, so the compiler is the final authority: a
 name that is still referenced anywhere under src/ fails the build the moment the scan is wrong.
 
 Usage:

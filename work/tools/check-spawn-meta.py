@@ -11,7 +11,7 @@ that drives several instantiations.
 The comparison here is textual, so two things are left unjudged or intentionally noisy: an aliased
 Result can produce a false positive, and a return type that is only concrete at the spawn site
 (comptime type parameter, `anytype`) is reported as unjudged rather than guessed. The tool is a
-candidate finder, not an oracle -- confirm a hit by compiling the case.
+candidate finder, not a decision -- confirm a hit by compiling the case.
 
 Scan the forward corpora only. `tests-reject/` pins the guard on purpose (see
 `rej-spawn-result-type-mismatch.zig`), so its hits are the expected verdict, not a defect.

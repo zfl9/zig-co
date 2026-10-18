@@ -272,6 +272,12 @@ sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_arm));
 6. **不设解码表**：历史代号不维护对照表；含义查 git log 与 `docs/sessions/`，活文档一律实名。
 7. **回写前自检**：提交前 grep 自己新写的文本（`grep -nE '\b(item [0-9]+|[A-Z][0-9][a-z]?)\b'`），
    命中即改实名；本条对 agent 与人都适用。
+8. **不借英文行话，不生造混合词**：能说清的就别用英文行话（写“对照自检（同一问题用新旧两套
+   实现各答一遍并逐项比对）”，不写 `oracle`；写“基线快照”不写 `golden`；写“跑套件的脚本”不写
+   `harness`）。“中文＋英文行话”的生造混合词（如 `差分 oracle`）尤其要避免：它和代号一样，
+   读者查不到、含义只在下笔人脑子里。**例外**：术语表收录的项目自有术语保留英文原形
+   （pass / spill / station / pseudo-instruction 等）。自检时连云一起 grep
+   （`grep -niE '\b(oracle|golden|harness)\b' <新写文件>`）。
 
 ## 9. 编译器源码不变式（ZIR 载荷表必须锁步）
 

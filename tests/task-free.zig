@@ -1,7 +1,7 @@
 // `Task.free` hands the one allocation back from the head alone: the freeing side learns
 // the length and the alignment from the stored fields, bit for bit, so the allocator's slot
 // math agrees. Both terminal states free; a general-purpose allocator that finds no leak is
-// the oracle that the recorded pair was exact.
+// the evidence that the recorded pair was exact.
 const std = @import("std");
 
 pub const ZTaskContext = struct {

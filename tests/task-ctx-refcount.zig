@@ -7,7 +7,7 @@
 // pair each share with a `defer`, which is the user-space answer to C++ `z_Ref` RAII.
 // The fire-and-forget `launch` wrapper drops the creator's share up front, so the hook's
 // `unref` reaches zero and frees in-hook; the handle is never named again afterwards.
-// The general-purpose allocator's clean bill is the oracle that every task freed exactly
+// The general-purpose allocator's clean bill is the evidence that every task freed exactly
 // once.
 const std = @import("std");
 

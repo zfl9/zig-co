@@ -101,10 +101,10 @@ decline 的自检），所以用户侧编译大 z_fn 会付这笔钱。
 
 证据：
 
-* 临时差分 oracle（`ZIG_CO_AUDIT_VERIFY_VISIBILITY`，验证后删净）：对同一块重建旧的支配位集与物化
+* 临时对照自检（`ZIG_CO_AUDIT_VERIFY_VISIBILITY`，验证后删净）：对同一块重建旧的支配位集与物化
   集合，与谓词逐块比对（集合大小 + 逐个成员），分歧即 `ice`。
 * **阳性对照**：把参照侧条件反转后重建，跑一个多块用例立刻 panic（`verify-visibility divergence`）
-  ⇒ oracle 确实在跑，不是死码（一个从不触发的审计什么都证明不了）。
+  ⇒ 它确实在跑，不是死码（一个从不触发的审计什么都证明不了）。
 * 零分歧：538 正向语料 + 5 个热点形状（arms-400 / seq-400 / 站点密集 / deep-100 埋站 / 顶层站）；
   删净后 `grep -c verifyVisibility` = 0，重建指纹 `1fc4a77b`。
 

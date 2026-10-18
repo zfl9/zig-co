@@ -15,7 +15,7 @@ const std = @import("std");
 // must actually land on its natural alignment at run time.
 // [allocation size] The head also records the size of the whole allocation, because Zig's `free`
 // takes the length while a task outlives the scope that spawned it. The counting allocator is the
-// oracle: the recorded field must equal exactly what the allocator was asked for, and it can never
+// evidence: the recorded field must equal exactly what the allocator was asked for, and it can never
 // be smaller than the frame offset that lives inside the same allocation.
 var allocs: usize = 0;
 var last_align: usize = 0;
