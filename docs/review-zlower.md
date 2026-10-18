@@ -36,7 +36,7 @@
 | 单元 | 行区间 | 区域（就近函数/结构） | 状态 | 读到提交 |
 |---|---|---|---|---|
 | U1 | 1–260 | 文件头、导航图、布局常数、`TaskHead`/`resolve` | ✅ 已读 | `f2f54d45` |
-| U2 | 261–876 | AIR reader helpers、`BodyCursor`/`BodyRef`、`ice`/`gateFail`/`assertAlways` | ⬜ 未读 | |
+| U2 | 261–876 | AIR reader helpers、`BodyCursor`/`BodyRef`、`ice`/`gateFail`/`assertAlways`、prologue/terminal 自检族 | ✅ 已读 | `3a1ee53a` |
 | U3 | 877–1372 | 帧/任务路由结构族（`BaseRefs`/`FrameLayout`/`verifyBody`） | ⬜ 未读 | |
 | U4 | 1373–1662 | `zLowerFnBody` + `surveyBodyMembers` | ⬜ 未读 | |
 | U5 | 1663–1804 | 空壳 banner、comp 小件、`decodeStationSite`、`ZSite` | ⬜ 未读 | |
@@ -89,6 +89,24 @@
   真正被引用的只是两条 rollback 日志字符串（普查工具在读）。
 - 处置建议：要么把两个 bool 合成一个 `claimed_shape`（日志文本保持不动），要么在字段注释里点明"区分只为日志/台账"。
 
+### D4 `BodyRef.at` 无任何调用者 · 冗余与死码 · 低危
+
+- 现象：`z_lower.zig:452` 定义 `fn at(self: BodyRef, idx: usize) Air.Inst.Index`（doc 写 "Random access through the live base … one element out, no slice held"），
+  全仓 0 引用（`grep -rn '\.at('` 只命中 InternPool 的 `Bytes.at`；`BodyRef.at` / `"at"` 亦零命中）。
+- 机理：游标化（`BodyCursor`）+ `range()` 落地后，随机访问入口没人再用；它还是唯一**没做边界检查**的访问器
+  （`get()`/`range()` 越界都走 `ice`，`at` 直接切片索引，ReleaseFast 下越界是未定义读）。
+- 处置建议：删除（"不留死能力"）；若确要保留，则必须补上与 `range` 同级的边界 `ice`，否则它与本文件"安全网不依赖构建模式"的纪律冲突。
+
+### D5 `assertHookIsLastTouch` 的扫描范围比注释口径窄 · 文档漂移 · 低危
+
+- 现象：唯一调用点（868 行）传 `tail_start = outer_else_len + hook_slot_len`，即**跳过钩子自己的两个槽**
+  （ctx 字段指针 + 钩子调用），于是 `arm[tail_start..]` 今天只剩一个 join `br`；`br` 不在被检 tag 列表里
+  （`else => continue`），所以该断言当前的"可触发面"= 将来有人在钩子后插入触碰任务的指令。
+- 机理：它是一条**回归绊线**（形状被钉住），但注释说的是"钩子之后 pass 不再触碰任务内存"这一更宽的契约——
+  跨臂、以及终端序列之外（驱动循环、帧回收路径）的触碰都不在覆盖内。
+- 处置建议：把注释口径收窄为"本臂内、钩子之后"；"钩子是否真为 pass 最后一次触碰任务"另立横切项，
+  在帧/任务链（U9/U14）复看。
+
 ## 疑点
 
 ### Q1 编译器自身不变量被违反时，处置方式不统一（decline vs `ice`/`gateFail`）
@@ -100,6 +118,15 @@
   `bodyRefOf` 越界走 `ice`、`firstResidueTag` 空走 `gateFail`。而 U1 的文档注释自己宣称 "A mismatch fails lowering loudly"。
 - 结果：布局漂移最终以"该函数不支持（NYI）"的诊断呈现给用户，而不是"编译器 bug"。都需要裁定：
   ① 保持"decline + 指名原因"（编译器不崩、有诊断）；② 改成 `gateFail`/`ice`（明确这是编译器 bug）。
+
+### Q2 终端钩子的签名校验完全依赖 Sema 的旧结论（跨阶段假设）
+
+- `resolveTerminalHook`（616 行附近）按名字（`on_finish`，先 `pub_decls` 后 `priv_decls`，镜像 `Sema.lookupInNamespace`）取函数值，
+  直接铸 `.ptr{ .base_addr = .{.nav = hook_nav} }`，注释写明"Sema already validated the signature and queued the body"。
+- 但 pass 侧**不复查**该符号是不是函数、参数/返回是否符合钩子契约：如果将来出现一条新的 actor 生成路径
+  （或某条路径的 ctx 类型没经 `@spawn` 站点的校验），这里会照常发出一条 ABI 不对的直接调用，属"静默错"类。
+- 待核：Sema 的钩子校验是否覆盖**所有**能产生 actor body 的路径（含根 actor、`@spawn` 只出现于别的函数、
+  泛型/自定义 Result 的 ctx）；结论落进"六个 pseudo 全生命周期"横切的 spawn-meta 一栏。
 
 ## 单元记录
 
@@ -127,3 +154,39 @@
 - 注释里引用的 `zGetActorRetTy` 真实存在（`Sema.zig:6933`，`ztask.zig:37` 也以导航引用指向它）✓。
 
 发现：D1、D2、D3。疑点：Q1。
+
+### U2（261–876）AIR reader helpers、`BodyRef`/`BodyCursor`、`ice`/`gateFail`/`assertAlways`、prologue 与终端自检族
+
+读法：全文逐行 + 交叉核对（`Air.zig` 的形状清单、`grep` 调用点、对 `set_union_tag`/`body_len` 逐一比对）。
+
+已核清（无问题，留证）：
+
+- **body 携带者清单完整**：`collectBodyTaggedIn` 处理 `block`/`loop`/`dbg_inline_block`/`cond_br`/`try(_cold)`/
+  `try_ptr(_cold)`/`switch_br`/`loop_switch_br`；对照 `Air.zig` 的 `body_len` 清单（`Block`/`DbgInlineBlock`/`CondBr`/
+  `SwitchBr`+`Case`/`Try`/`TryPtr`）**逐项对上**，且 0.15.2 已无 `catch_switch`（`grep` = 0）⇒ 无遗漏体。
+- **`set_union_tag` 的 payload 形状**（`bin_op.lhs` = 联合指针）与 `Air.zig:636` 的文档、`LowerWriter.appendSetUnionTag`（4398）
+  三方一致 ⇒ `prologueSeedsField` 的解码正确；`struct_field_ptr` / `struct_field_ptr_index_0..3` 两种形状也都解了（与注释一致）。
+- **`BodyRef` 的两条承重不变量**（append-only、不跨回滚）实现无误：`get()` 同时查 `end > items.len` 与
+  `items.len < extra_len`（回滚绊线）；`range()` 建游标前先按活体长度核对；`bodyRefOf` 用饱和减法 + 对齐检查 + 越界 `ice`；
+  `borrowBody`/空 body 的退化形态都按文档处理。
+- **`airViewOf` 按值拷贝 `Air`**（`extra: std.ArrayListUnmanaged(u32)` 是值类型）⇒ "每次调用重建、绝不跨 append 持有"
+  这条纪律确有其事、且是唯一的合法性依据（门 `check-air-view-liveness.py` 报 0 条）。
+- `assertPrologueSeeded` 的"不设 bitmask"理由成立（参数槽数无上界，超过 63 位移位在无安全检查下是未定义）；
+  3 个调用点（4178 task 头 / 4181 帧 / 6407 setup 前导）——覆盖是否穷尽留给帧布局横切（U3/U9）。
+- `emitTerminalSequence` 的 `outer_else: [6]` 容量推演精确（取消臂 3 + 钩子最多 2 + join 分支 1 = 6），
+  所有写入下标都在界内，`outer_else[0..len]` 切片恰好覆盖已写元素。
+- `resolveTerminalHook` 的"零指令"说法成立：函数值在 AIR 里是 interned `.ptr`（`base_addr.nav`），
+  解析只是查名 + 铸引用；签名/排队交给 Sema（见 Q2 的待核）。
+- `fieldPtrBase` 对三种字段指针形状的 base 解码与 `assertPrologueSeeded` 的第二处重复解码保持一致；
+  未知 tag 走 `gateFail`（与 Q1 的"何种不变量该崩"呼应）。
+
+发现：D4、D5。疑点：Q2。
+
+记录级观察（不算发现，供后续统一处置时参考）：
+
+- `actorFieldRef` 的名字与 doc 只说 "ActorRet tag value"，但 `emitTerminalSequence` 里也用它给 **state 联合的 tag 枚举**取值
+  （`actorFieldRef(pt, tag_ty, z_state_*)`）——两个枚举共用同一助手，名字只覆盖了一个。
+- "block + body" 写入没有助手：`addExtra(Air.Block)` + `ensureUnusedCapacity` + `appendSliceAssumeCapacity` +
+  `setPayload` 这套四步在 7 处手写（838/863/3275/3583/3756/3769，以及 `setMainBody` 4551 的变体），
+  而 `LowerWriter` 已有 `appendCondBr`/`setMainBody` 这种近邻形态；可考虑一个 `appendBlockBody`。
+- `BodyRef.get` 的 `off + len` 在 32 位宿主上有理论溢出（需 extra 近 2^32 词 ≈ 16 GB，实际不可达）：记录不改。
