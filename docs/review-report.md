@@ -249,8 +249,13 @@
 - **已清（实测）**：`PlantSurvey`（旧路调查结构体）全树只有 2 次引用——声明加它自己的
   `deinit` ⇒ 从未被实例化 ⇒ **整块 130 行删除**（`z_lower.zig` 5899 → 5768 行）；你点名的
   `straight_allocs` 与 `has_join_station` 就长在它里面，随之消失；另两条陈旧注释也一并修掉。
-- **`dead-decl-scan.py` 的盲区**：它报“dead (0)”却漏掉 `PlantSurvey`——**自指型死码**（仅被自己的
-  方法引用）被它算作“有引用”。需回写工具（本次未做，记为待办）。
+- **`dead-decl-scan.py` 的盲区（2026-10-18 已回写工具）**：它报“dead (0)”却漏掉 `PlantSurvey`——**自指型死码**（仅被自己的
+  方法引用）被它算作“有引用”。回写后 `scan` 把**声明自己范围内**的出现从计数里扣掉（自指不算引用）；同轮修了
+  `declaration_end` 对“单行 `const X = struct { … };`”的 extent 误判（它会把后面声明直到某个 `};` 的行全归给该声明，
+  把**真实**引用当成自指扣掉 ⇒ 反方向漏报；修前在本树误报 `ZChildren`/`OwnBodyWindow` 两个活名字，修后归零）。
+  度量：在 `1fd83afb^`（`PlantSurvey` 被删前）旧工具 **0** / 新工具 **15**（`PlantSurvey` + 旧路一串：`ResumeRegion`、
+  `RetDispatch`、`CatchJoin`、`NestedExit`、`RegionPatch`、`ZArmSite`、`ZSwitchSite`…）；在本树 HEAD 两者同为 **0**（无误报）。
+  剩余已知限制：**互相引用成环**的名字（互为递归）仍读作存活（计数不是可达性走查）。
 - **顺带清理的残留路径**：`zLowerFnBody` 里 leaf 与 comp 两个分支的**实现逐字相同**（终点都是同一个
   `flatCfgLowerBody`）⇒ 合并为一条（谓词用异或 `(yield>0) != (call>0)`，与原先两条谓词等价，
   继续把禁用的 mix 排除在外）；两条 `zassert ... rollback` 诊断**原样保留**（普查与报案都引用它们）。

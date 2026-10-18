@@ -12,11 +12,12 @@ Usage:
 With --base, the scan also runs against that revision and prints which declarations this change
 orphaned (the difference), which is what a commit message wants to say.
 
-Known limit: this is a count of names, not a reachability walk, so a function whose only references
-are its own recursive calls is reported dead while the names it uses look alive through it.
-`loadTailRefOk` was that case, and deleting it also removed `FindWalker`, `isAnyDbgDecoration` and
-`isDbgDecoration`. Trace the users of every reported name before deleting it, and let the compiler
-confirm the set afterwards: the build, not the scan, is what proves a deletion safe.
+Known limit: this is a count of names, not a reachability walk. References inside a declaration
+itself do not keep it alive (see `scan`), which covers the self-referential shape, but names that
+only reference *each other* form a cycle that always reads alive: mutual recursion between two or
+more declarations is invisible here. Trace the users of every reported name before deleting it, and
+let the compiler confirm the set afterwards: the build, not the scan, is what proves a deletion
+safe.
 
 Second known limit: only top-level declarations are scanned. Declarations inside a container (a
 struct's methods and fields) are invisible even when nothing calls them -- the deleted
@@ -78,10 +79,39 @@ def declarations(lines):
     return [(match.group(2), i) for i, line in enumerate(lines) if (match := pattern.match(line))]
 
 
+def declaration_depth(line):
+    """Net `{` minus `}` outside string and character literals, or `None` when a literal is left
+    open. The extent of a declaration decides which references count as its own, so a brace inside
+    a literal must not move the count: `const open = "{";` is a whole declaration on one line."""
+    depth, i, n, quote = 0, 0, len(line), None
+    while i < n:
+        c = line[i]
+        if quote is not None:
+            if c == '\\':
+                i += 2
+                continue
+            if c == quote:
+                quote = None
+            i += 1
+            continue
+        if c in '"\'':
+            quote = c
+        elif c == '{':
+            depth += 1
+        elif c == '}':
+            depth -= 1
+        i += 1
+    return None if quote is not None else depth
+
+
 def declaration_end(lines, start):
-    """Last line of the declaration opening at `start`: handles `}`, `};`, and single-line forms."""
-    head = lines[start]
-    if '=' in head and '{' not in head.split('=', 1)[1] and not head.rstrip().endswith('{'):
+    """Last line of the declaration opening at `start`: handles `}`, `};`, and single-line forms.
+
+    A head whose braces balance is the whole declaration -- the inline `const X = struct { ... };`
+    shape and one-line functions. Scanning for the next closing line instead would swallow every
+    declaration below it, and a caller asking for the extent to subtract self-references would
+    subtract live references with it."""
+    if declaration_depth(strip_comments(lines[start])) in (0, None):
         return start
     i = start + 1
     while i < len(lines):
@@ -118,12 +148,22 @@ def scan(path, revision=None):
         frozen.update(word_counts(blob))
     dead = []
     while True:
-        live = frozen + word_counts(strip_comments('\n'.join(lines)))
+        live_text = strip_comments('\n'.join(lines))
+        live = frozen + word_counts(live_text)
+        # Comment stripping keeps the line structure, so the same text answers both the file-wide
+        # count and the per-declaration one.
+        stripped_lines = live_text.split('\n')
         found = []
         for name, i in declarations(lines):
             if lines[i].strip() == '':
                 continue
-            if live.get(name, 0) <= 1:
+            end = declaration_end(lines, i)
+            # A reference inside the declaration does not count as a use: a container whose only
+            # users are its own methods, or a function that only calls itself, is dead code, and
+            # the name would otherwise read as alive because of its own body (`PlantSurvey` was
+            # that shape: 130 lines whose two references were the declaration and its `deinit`).
+            own = word_counts('\n'.join(stripped_lines[i:end + 1]))
+            if live.get(name, 0) - own.get(name, 0) <= 0:
                 found.append((name, i))
         if not found:
             return dead
