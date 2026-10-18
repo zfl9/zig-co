@@ -47,7 +47,7 @@
 | U10 | 3403–3784 | resume/cancel 展开（含 `expandCancelOne`） | ✅ 已读 | `9adc356a` |
 | U11 | 3785–3818 | `expandSpawn` 入口、`spawnSkip` | ✅ 已读 | `4c448dd0` |
 | U12 | 3819–4260 | `expandSpawnOne` | ✅ 已读 | `413f1368` |
-| U13 | 4261–4557 | `LowerWriter` + 发射助手 | ⬜ 未读 | |
+| U13 | 4261–4557 | `LowerWriter` + 发射助手 | ✅ 已读 | `ef6014c5` |
 | U14 | 4558–4923 | `OrderWalk` | ⬜ 未读 | |
 | U15 | 4924–5189 | `lowerTries` | ⬜ 未读 | |
 | U16 | 5190–5450 | `spillAnalyze` + `allocStaysOnStack` | ⬜ 未读 | |
@@ -371,6 +371,20 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - **可达性实测**（`work/tmp/zfn-fnptr-spawn.zig` ＋ stage3，comptime 已知的 z 类型指针当 callee）：
   `error: z_fn callee must be a function`（指向 callee 实参处）——Sema 先拒，pass 根本没跑到 ⇒ 今天不可达。
 - 修法（择一）：补一行同款守卫（`!= .func` ⇒ `spawnSkip("…")`），或把"依赖 Sema 的 callee-kind 门"写进注释。防御一致性，不是活缺陷。
+
+### D23 源码注释引 doc 节号（`conventions 7.1`） · 注释与实现一致 · 低危
+
+- 4466：`// cases (conventions 7.1: reserve once, then write with `Assume` calls only).`
+  而 `docs/conventions.md` 确有 `### 7.1 air_extra 借用纪律`（内容与此处规则一致）⇒ 引用**准确**，但方向是**源码→doc**，正是被禁的那个方向。
+- 同形先例已清过：`review-report.md` R2-24（`CMakeLists.txt:42` 引 `conventions.md §6` 等）在 `c598665a` 全数改为 rationale 内联（"与‘源码注释不引 doc’同精神"）；本处是同一扫除的漏网。
+- 修法：把规则实述进注释（reserve once, then write with `Assume` calls only），去掉节号指针；doc §7.1 保留（它是 doc→code 方向，合规）。
+
+### D24 `LowerWriter.append` 零调用者（唯一入口是 `appendInstIndex`） · 死码 · 低危
+
+- 4267：`fn append(writer: *LowerWriter, inst: Air.Inst) Zcu.SemaError!Air.Inst.Ref { return (try writer.appendInstIndex(inst)).toRef(); }`。
+- 全档 `writer.` 接收者里的 `.append(` 命中 = **0**（45 个 `.appendInstIndex(`）；`LowerWriter` 的六个构造点（3208/3602/3703/4042/4948/7855）局部名全是 `writer`，
+  而 `*LowerWriter` 形参名也全是 `writer`（689/780/1283/1303/1325/1346/1671/6057）⇒ 不可能藏在别的接收者名下。
+- 与 D4（`BodyRef.at`）同族：两个访问器只有一个被用；都属"不留死能力"应删项。
 
 ## 疑点
 
@@ -792,6 +806,33 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - cond 臂的偏移算法有两份：`condArmOf`（3529）与 `writeBodyAt` 内部的 `cond_extra.end (+then_len)` 直接计算
   —— 与 D6 族的"容器布局重复解码"同源，处置时可一并看。
 
+### U11（3785–3818）`expandSpawn` 入口与 `spawnSkip`
+
+读法：全文逐行 ＋ 与 `expandDrive` 逐行同形对照 ＋ 调用点回查（1450-1478）＋ 一次实测（D21）。
+
+已核清：
+
+- `expandSpawn` 与 `expandDrive` 同形：每轮 `verifyLoweredAir` → 搜一个未跳过的伪指令 → 失败入 `skipped` → 收尾
+  `declineMark(.spawn_shape)`（drive 侧是 `.drive_shape`）；搜索用 `findUnskipped(sema, .spawn, …)`（只找 `z_spawn`）✓。
+  两个循环是全档**唯一**的两处 `while (true)`（3070/3790）✓。
+- **调用点与顺序无关性**（1450-1478）：actor 路由在快照内依次 `expandDrive`→`expandSpawn`→`lowerBody`；plain 路由无快照。
+  调用点注释的两条声明逐句与实现对上——① 顺序无关：drive 只碰 `z_resume`/`z_cancel` 且从 task 头取 actor 地址，
+  spawn 只改自己的伪指令（`z_spawn`→`wrap_errunion_payload`、内层 `z_call`→`dbg no-op`，4253-4256）；
+  ② 终止性：每轮必消费一个伪指令（成功→tag 没了，失败→进 `skipped`）⇒ 单调递减、无需上限。
+- `spawnSkip`：全档 35 处调用点**全部**是 `return spawnSkip("…")` 形态（grep 排除定义行后零例外）✓，
+  且全部落在 `expandSpawnOne`（3829-4107）✓ ⇒ 它是该展开器的私有助手。
+  实参是 comptime 格式 ⇒ ReleaseFast 下 `logEnabled(.debug, …)` 为假（`default_level = .info`），整条调用与理由串在编译期消失 ✓；
+  本工具的 stage3 恒 Debug ⇒ 日志活着 ✓。
+
+发现：**D21**（新增）。疑点：无新增。
+
+记录级观察：
+
+- 两个循环各 7 行、逻辑同形（连注释都自认 "The same tripwire the drive loop runs"），差异只有标记形状与分派函数
+  ⇒ 提一个 `expandLoop(kind, reason, expander)` 可省一份；但两者各自只有 7 行、理由/分派不同，保持现状也可接受（不记发现）。
+- `expandSpawn` 的 doc 在函数体上方三行（3781-3784）：分工（alloc 裁决 ＋ 头初始化 ＋ 首调 ＋ 状态分支）与"每步不合就跳过、残留交给 codegen"
+  的口径 ✓；doc 开头写 "in plain fns"，而 actor 路由（1453）也调它——同族的 1468 注释已把分工写明（"an actor body with the same pseudos is claimed above"）⇒ 只算措辞，不记发现。
+
 ### U12（3819–4262）`expandSpawnOne`
 
 读法：全文逐行（三段）＋ 载荷三方对照（Sema 的 `Air.ZSpawn` 构造 / Air.zig 声明 / walker 四槽）＋ 隐藏三参数 ABI 的上游对照
@@ -834,29 +875,34 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - `init_fn_ref == .none and init_args_len != 0` 只查了一个方向：`init_fn` 存在但实参个数为 0 是合法的（只有接收者）✓；反过来由 Sema 保证 ✓。
 - `frame_ptr_idx`/`frame_typed_idx` 的 anyopaque 往返（擦除再取回）与 U9 drive 侧的取回对称；`entry_val_idx` 的 bitcast 与 drive 侧的 load 对称。
 
-### U11（3785–3818）`expandSpawn` 入口与 `spawnSkip`
+### U13（4261–4558）Part 18 `LowerWriter` ＋ 发射助手
 
-读法：全文逐行 ＋ 与 `expandDrive` 逐行同形对照 ＋ 调用点回查（1450-1478）＋ 一次实测（D21）。
+读法：全文逐行（296 行）＋ 三处**跨层布局对照**（`Air.Call` 的单字头、`Air.SwitchBr` 的 hint 袋与 case 尾随、`Air.Block`/`Air.CondBr` 的尾随），
+对照对象是 `Air.zig` 的声明、两处**规范写侧**（Sema 14408 的 switch 写侧、Sema 7838/8178 的 call 写侧）与两处**读侧**（`unwrapSwitch`/`getHintInner`、`iterateCases`），
+另做了一次调用点普查（45 个 `.appendInstIndex` ＋ `.append(` 接收者全量清单）。
 
 已核清：
 
-- `expandSpawn` 与 `expandDrive` 同形：每轮 `verifyLoweredAir` → 搜一个未跳过的伪指令 → 失败入 `skipped` → 收尾
-  `declineMark(.spawn_shape)`（drive 侧是 `.drive_shape`）；搜索用 `findUnskipped(sema, .spawn, …)`（只找 `z_spawn`）✓。
-  两个循环是全档**唯一**的两处 `while (true)`（3070/3790）✓。
-- **调用点与顺序无关性**（1450-1478）：actor 路由在快照内依次 `expandDrive`→`expandSpawn`→`lowerBody`；plain 路由无快照。
-  调用点注释的两条声明逐句与实现对上——① 顺序无关：drive 只碰 `z_resume`/`z_cancel` 且从 task 头取 actor 地址，
-  spawn 只改自己的伪指令（`z_spawn`→`wrap_errunion_payload`、内层 `z_call`→`dbg no-op`，4253-4256）；
-  ② 终止性：每轮必消费一个伪指令（成功→tag 没了，失败→进 `skipped`）⇒ 单调递减、无需上限。
-- `spawnSkip`：全档 35 处调用点**全部**是 `return spawnSkip("…")` 形态（grep 排除定义行后零例外）✓，
-  且全部落在 `expandSpawnOne`（3829-4107）✓ ⇒ 它是该展开器的私有助手。
-  实参是 comptime 格式 ⇒ ReleaseFast 下 `logEnabled(.debug, …)` 为假（`default_level = .info`），整条调用与理由串在编译期消失 ✓；
-  本工具的 stage3 恒 Debug ⇒ 日志活着 ✓。
+- **`switch_br` 载荷账三方一致**：`hint_bags = (n + 1 + 9) / 10`、`case_words = Case.fields.len + items_len + ranges_len*2 + body_len = 5`、
+  `payload_words = SwitchBr.fields.len + hint_bags + n*case_words + 1`（尾随 else）✓，与写侧 `divCeil(cases_len + 1, 10)` ＋“头 → 袋 → case → else”的顺序逐位对上 ✓；
+  读侧 `getHintInner` 是 3 位/袋、10 袋/字、索引域 `0..=cases_len`（`getElseHint` 用 `cases_len`）⇒ 袋数公式的 `+1` 就是 else 提示 ✓；
+  `iterateCases` 的 [Case, items, ranges, body] 顺序与 `appendZSwitchBr` 的追加顺序逐字对应 ✓。
+- 那条 `assertAlways(len == first_word + payload_words, "switch payload got a gap")` 是本档少见的**空隙**自检（注释给了理由：载荷按连续字读，中间留空比错值更糟；既有门只看容量与尾部边界）✓。
+- **`case_jumps` 先建数组再写载荷**：理由是避免在载荷中途增长 `air_extra`（插进去的 z_br 载荷会落在 case 中段）；带 `defer free` ✓。
+- **`Air.Call` 单字头**：`Air.Call = struct { args_len: u32 }`（Air.zig）⇒ `addExtra(Air.Call{…})` 之后紧接尾随实参的布局与 `appendCall` 的写法一致 ✓；
+  与 Sema 的两处 `Air.Call{ .args_len = … }` ＋尾随写法同形 ✓（`z_call` 那头是 `args_len + z_hidden_param_count + bound_args`，D11 的语境）。
+- **`appendCondBr` / `setMainBody` / `appendZLabel` / `appendZBr` / `appendZCondBr`**：头＋尾随的布局与 `Air.zig` 声明一致 ✓；
+  `branch_hints = .{}`（合成 cond_br 全 `.none`）与 U9 记录同一处 ✓；`setMainBody` 是 `Air.ExtraIndex.main_block` 槽的**唯一**写点（4554；唯一读点 = `assertLowered` 的 `main_idx` 2452）✓。
+- **45 个入口的 tag/union 配对**逐条读过（`ty_pl`/`ty_op`/`pl_op`/`bin_op`/`br`/`un_op`/`ty`/`no_op`）✓；其功能正确性另有全线证据：每条 actor 都走终局序列（cmp_*/bool_*/sub/ret）、
+  每个 plan 都走 z_label/z_br/z_condbr、提升用例覆盖 alloc/field_ptr/store/load ✓。
+- **`appendZSwitchBr` 的越界注释成立**：pc 的写点只有两处（entry 写 0、恢复写站点后一位），与 U3 的 `emitEntryDispatch` 构造（`dispatch_ids = [0] ++ cont_labels`，case 值域 `0..=cont_labels.len`）互证 ✓。
+- **`caseExtraItems`** 用 `inline for` 逐字段加宽（理由：`Case` 无保证内存布局）✓；今天三字段都是 u32 ⇒ 同值 ✓。
 
-发现：**D21**（新增）。疑点：无新增。
+发现：**D23、D24**（新增）。疑点：无新增。
 
 记录级观察：
 
-- 两个循环各 7 行、逻辑同形（连注释都自认 "The same tripwire the drive loop runs"），差异只有标记形状与分派函数
-  ⇒ 提一个 `expandLoop(kind, reason, expander)` 可省一份；但两者各自只有 7 行、理由/分派不同，保持现状也可接受（不记发现）。
-- `expandSpawn` 的 doc 在函数体上方三行（3781-3784）：分工（alloc 裁决 ＋ 头初始化 ＋ 首调 ＋ 状态分支）与"每步不合就跳过、残留交给 codegen"
-  的口径 ✓；doc 开头写 "in plain fns"，而 actor 路由（1453）也调它——同族的 1468 注释已把分工写明（"an actor body with the same pseudos is claimed above"）⇒ 只算措辞，不记发现。
+- 多处双空行（4277/4280 之间、4413 前、4430 前）疑似删函数残留，纯风格，不记发现。
+- `hint_bags` 袋里放的是 3 位 `BranchHint`（不是覆盖度），全零 = 全 `.none` ✓；注释“The pass emits no branch hints”与 U9 记录一致。
+- `appendCall` 的注释把“不重新推导”的理由写清了（Sema 已解析 callee、已强转实参，第一个调用者是 ctx 的 `init`）✓；隐式前提：实参个数与 `init_fn` 形参个数一致（U12 观察已记）。
+- `setMainBody` 的 `addExtra` 先增长再 `appendSliceAssumeCapacity(body)` ⇒ 只在 `body` 不是 `air_extra` 借出切片时成立（U10 已记的同一口径；今天唯一调用者传本地 `ArrayList`）✓。
