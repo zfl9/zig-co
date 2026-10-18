@@ -368,7 +368,7 @@
 
 **R2-02（疑点/交叉确认 · Sema 是否两条 z_call 都吃）**：ZIR 里 `z_call` 有两条表示——直接调用用 tag `.@"z_call"`（复用 `Call` payload），
 字段/方法语法用 `.field_call` + `Call.Flags.is_z_call = true`（因 `Call` payload 放不下 receiver，`AstGen.zCallExpr` 注释自证）。
-需在 Group 3 确认 Sema 对两条路径等价处理（`zirZCall` 与调用分类），否则字段语法会漏标。
+需在 Group 3 确认 Sema 对两条路径等价处理（`zirZCall` 与调用分类），否则字段语法会漏标。 → **✅ 已核（2026-10-18）**：两条表示在 Sema 汇于同一点——`.field_call + is_z_call` 由 `zirZFieldCall` 接手（`Sema.zig:6812` 分流、`:7863` 定义，doc 首句即“the same site as `zirZCall`”），与直接 tag 路径同走 `zCallExpand`；字段/方法语法的正例由 `tests/zcall-method-syntax.zig`、`tests/method-callarg-zcall.zig` 等覆盖。无漏标面。
 
 **R2-03（疑点 · 结果位置）**：`AstRlAnnotate` 的 `.z_call` 分支透过包装给内层 call 做标注，但**不给自身结果位置**（返 false）。
 若 `z_call f()` 落在期望类型的位置（匿名结构体、切片字面量等），结果位置不传递。需与 `AstGen.zCallExpr` 及 Sema 的 z_call 返回类型推导对齐，
@@ -407,7 +407,7 @@
 **R2-11（InternPool 函数身份 · 交叉确认）**：`Key.FuncType` 的 hash/eql 把 `return_type` 的“错误联合剥离”由无条件改为
 “`indexToKey(return_type) == .error_union_type` 才剥离”，以容纳 actor 返回（`ActorRet`，非错误联合）。修法本身必要（否则对非错误联合调 `errorUnionPayload` 会断言失败）。
 需交叉确认：`Key.FuncType` 不含 `func_return_override`，两个仅用户返回类型不同的 actor 函数是否会因共享 `ActorRet` 而在**纯类型**层面去重；
-完整函数身份（`GetFuncDeclIesKey`）含 `func_return_override`，推测无碍，但要确认内部池的 `func_type` 去重不会把两种用户返回混为一谈。
+完整函数身份（`GetFuncDeclIesKey`）含 `func_return_override`，推测无碍，但要确认内部池的 `func_type` 去重不会把两种用户返回混为一谈。 → **✅ 已核（2026-10-18）**：`GetFuncDeclIesKey` 含 `func_return_override`（`InternPool.zig:9420`）⇒“仅用户返回类型不同”的两个 actor 声明**键不同**，且该字段直接决定建出的类型（`:9503`）。`Key.FuncType` 层面共享的是**机器**类型（参数 + `ActorRet`）——本就该共享，用户返回由 `z_fn_user_ret_types` 侧表承载（双真相拆分）。剥离分支已成条件式且带注（`:2885`、`:3040` “strip error unions only”）。无混淆面。
 
 **R2-12（Type.zig 元组对齐 · 观察）**：`abiAlignmentInner` 对元组先 `if (val != .none) continue`（跳过 comptime 字段）再应用 `declared_aligns[i]`，
 即 **comptime 字段的声明对齐被忽略**。因 comptime 字段无运行期存储，应是正确的；记录以防将来元组语义变化时误读。
@@ -553,7 +553,7 @@
 以及 `CMakeLists.txt:42` 的 `docs/conventions.md §6`（源码/构建注释引 doc 文件，与“源码注释不引 doc”同精神）。同 R2-24，建议改为实述/rationale 内联。 → **✅ 已处理（`c598665a`）**：`V64 lesson`/`review §12.6`/`linker slimming (B)` 与 `docs/conventions.md §6` 指针全部改为 rationale 内联。
 
 **R2-37（观察 · 白名单可泄露）**：`src/dev.zig` 的 `llvm_only` 特性开关以 `else => Env.full.supports(feature)` 收尾，
-即**未来新增的 feature 会默认在 `llvm_only` 下被启用**，与“只留 LLVM/LD”意图相反。建议改为 `else => false`（或对新增 feature 强制显式归类）。
+即**未来新增的 feature 会默认在 `llvm_only` 下被启用**，与“只留 LLVM/LD”意图相反。建议改为 `else => false`（或对新增 feature 强制显式归类）。 → **复核 2026-10-18：不改，记录口径**。该 `else` 是上游 Env 的**委托惯用法**（上游各 env 亦写 `else => Env.<更宽 env>.supports(feature)`，见 `15a2fd51:dev.zig`）；`llvm_only` 的定义是“除 LLVM 后端与 LLVM 系链接器外全保留”，改 `false` 会把命令、`sema`/`ast_gen`/`incremental` 一并砍掉。真实泄漏面只在**新增 feature** 上，处置 = 拉上游时把 `Feature` 增量逐个显式归类（已写入 `zpass-port-checklist.md` 的 `src/dev.zig` 行）。
 
 **R2-38（观察 · 故意）**：`src/zig_llvm.cpp` 把 `assertions_on` 从 `#ifndef NDEBUG` 改为**恒 `true`**（作用两处 `VerifierPass`，已确认仅 2 处）。
 这是 liveness 移除后的替换门（LLVM verifier 常开），release 下也有验证开销；注释已说明为有意。仅记录。
@@ -577,13 +577,14 @@
 - **Part 19 标签集审计**：`auditTagSet`/`auditTagSetsDisjoint` + `tag_count`，标签集漏成员/重叠/上游新增 tag 未归类均**编译失败**。
 - **comptime 布局 pin**：`Index`/`Ref` 均 4 字节在编译期钉住（护住全文件 ~28 处 `@ptrCast`）。
 
-**R2-39（低 · 静默）**：`z_lower.zig:7766/7767` 对 `zcu.z_frame_ty_of.put(...)` 用 `catch {}` 吞掉 OOM。纯备忘表，但属“静默失败”（低内存下缓存少项）。建议至少 `catch |e| log`。
+**R2-39（低 · 静默）**：`z_lower.zig:7766/7767` 对 `zcu.z_frame_ty_of.put(...)` 用 `catch {}` 吞掉 OOM。纯备忘表，但属“静默失败”（低内存下缓存少项）。建议至少 `catch |e| log`。 → **✅ 已核（2026-10-18）**：`catch {}` 已不在树内（`z_lower.zig` 全文件 0 处）；现为 `try zcu.z_frame_ty_of.put(...)`（`:8505`/`:8506`）且在 `zcu.comp.mutex` 锁下——随 OOM 错误传播收紧一并消失（本文件里的 `catch {}` 类静默收尾已整体清零）。
 
 **R2-40（观察 · 开销）**：`zLowerFnBody` 每个函数最多做两次**全 AIR 快照**（tags+datas+extra 三数组全量拷贝）作为回滚手段。大函数下是 O(n) 内存/拷贝；
 设计上有因（回滚契约），但若将来在意编译性能，可收窄为“只快照被改动的区间”。目前不构成问题。
 
 **R2-41（极低 · 静默降级）**：`assertLowered` 的 `bodies.items.len > 1024` 直接 `return false`（当作形状不支持而婉拒）。恰有一千个以上嵌套体的合法 actor 会被当成“未支持形状”；实际不可达，记录口径。
 → **✅ 已处理 2026-09-30**：把裸 `1024` 提为具名 `max_bodies`，并注明它是**防御性工作上界、非形状检查**（超界即婉拒，由调用方显式拒绝）。仅命名/注释，行为 Δ0。
+→ **后续订正（2026-10-18）**：该上界被证伪为**形状悬崖**（发射体入口分派每站一臂 ⇒ 站数 ≥1023 命中）而非工作量网，已整体删除（`e0ab7769`，回归钉 `tests/many-stations-wide-dispatch.zig`）；`max_bodies` 现全树 0 处。详见本文件 `assertLowered` 观察 1 与 `zpass-open-issues.md` 的“宽分派形状悬崖”。
 
 **R2-42（一致性 · 低）**：文件里 6 处直接 `std.debug.panic`（头部 prologue ×3、终序钩后×1、splice×1）旁的命名助手（`ice`/`gateFail`/`assertAlways`）并未被统一使用。两者都响亮，但风格不一致；建议统一走助手。
 附：`z_lower.zig:2279/2807/3474/4248` 的散文里用了 `TODO` 一词（实指 codegen 的 `todo()` 回退，非任务标记）；grep 型工具会误报，可改为引号/改写。 → **✅ 已处理（`c598665a`）**：5 处裸 `std.debug.panic` 改走 `ice`；4 处散文 `TODO` 改引 `todo()`。
