@@ -48,7 +48,7 @@
 | U11 | 3785–3818 | `expandSpawn` 入口、`spawnSkip` | ✅ 已读 | `4c448dd0` |
 | U12 | 3819–4260 | `expandSpawnOne` | ✅ 已读 | `413f1368` |
 | U13 | 4261–4557 | `LowerWriter` + 发射助手 | ✅ 已读 | `ef6014c5` |
-| U14 | 4558–4923 | `OrderWalk` | ⬜ 未读 | |
+| U14 | 4558–4923 | `OrderWalk` | ✅ 已读 | `baba8daa` |
 | U15 | 4924–5189 | `lowerTries` | ⬜ 未读 | |
 | U16 | 5190–5450 | `spillAnalyze` + `allocStaysOnStack` | ⬜ 未读 | |
 | U17 | 5450–5867 | 站点/操作数/名册助手 | ⬜ 未读 | |
@@ -385,6 +385,15 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - 全档 `writer.` 接收者里的 `.append(` 命中 = **0**（45 个 `.appendInstIndex(`）；`LowerWriter` 的六个构造点（3208/3602/3703/4042/4948/7855）局部名全是 `writer`，
   而 `*LowerWriter` 形参名也全是 `writer`（689/780/1283/1303/1325/1346/1671/6057）⇒ 不可能藏在别的接收者名下。
 - 与 D4（`BodyRef.at`）同族：两个访问器只有一个被用；都属"不留死能力"应删项。
+
+### D25 `FlatPlan.sites` 的排序括注与 `OrderWalk` 自身的 doc 矛盾 · 注释与实现一致 · 低危
+
+- `FlatPlan.sites` 的 doc（4576-4578）："Suspend sites (z_yield and z_call) in emission order: body id order, then body position."
+- 但 `OrderWalk` 的 doc（4744-4749）与实现（`walk` 在父 body 的成员循环里对每个容器**立即递归**）都说明：子 body 的成员排在父 body 的后续成员**之前**
+  ⇒ 真实次序是发射序（父/子交叉），不是“先 body id 再位置”的字典序。
+- 事实基础：body 0 = main（最低 id），其子 body 的 id 必更大（survey 在遇到容器时 `addBody`）⇒ 按字面读，"父 body 里排在容器之后的站点"会被排到"容器内部站点"之前 ⇒ 与发射序相反。
+- 影响：纯文档（`sites` 的次序只用来发 `cont_label`/`site_rank`，pc 的写侧与分派侧用同一份 ⇒ 自洽；`pcSlotType` 也与次序无关）。
+  修法：括注改为 "the emitter's layout order: a container's child bodies come before the member that follows it"。
 
 ## 疑点
 
@@ -906,3 +915,43 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - `hint_bags` 袋里放的是 3 位 `BranchHint`（不是覆盖度），全零 = 全 `.none` ✓；注释“The pass emits no branch hints”与 U9 记录一致。
 - `appendCall` 的注释把“不重新推导”的理由写清了（Sema 已解析 callee、已强转实参，第一个调用者是 ctx 的 `init`）✓；隐式前提：实参个数与 `init_fn` 形参个数一致（U12 观察已记）。
 - `setMainBody` 的 `addExtra` 先增长再 `appendSliceAssumeCapacity(body)` ⇒ 只在 `body` 不是 `air_extra` 借出切片时成立（U10 已记的同一口径；今天唯一调用者传本地 `ArrayList`）✓。
+
+### U14（4558–4923）Part 19 前言：`FlatPlan`、标签集与 `comptime` 审计、`SpillPlan`、`OrderWalk`、`countReads`、`noteAllocStore`
+
+读法：全文逐行 ＋ 结构性核查（标签集与 `Air.Inst.Tag` 枚举的审计关系、`OrderWalk` 的下降集合 vs `container_tags`、`record` 两张表的语义 vs `InstTable` 契约）
+＋ 消费点普查（`registerValue`/`emitsNothing`/`readsNothing`/`kept_void_tags`/`countReads`/`isBodyMember`/`noteAllocStore`/`unreported_ref` 全量 grep）＋ 一次自我纠错（先把 `FlatPlan.unreported_ref` 疑为死字段，全量 grep 后否定）。
+
+已核清：
+
+- **`FlatPlan` 七张表 ＋ 两个标量**的语义与不变量：body 0 = pc 基址 = label 0；`cont_label` 一经发出不再移动；`site_rank` = 稠密位次、pc 存 rank+1；`pc_ty` 窄化；
+  `after_label` = 容器后一位（break 与落穿共用）；`loop_body_of` 供 `repeat`；`try_lowered` 供 flag/payload 对；`label_count` "稠密于 [0, label_count)" ✓。
+  与 U3 的 `emitEntryDispatch`（`dispatch_ids = [0] ++ cont_labels`）与 U9/U10 的驱动侧互证 ✓。
+- **标签集与 `comptime` 审计**：`tag_count = 222` 与 walk-lockstep 门的 `tags=222` 一致 ✓；审计把四类错误变成编译错误
+  （集合重复 / 子集漏项 / 两集相交 / `Air.Inst.Tag` 增员未归位）✓；`container_tags`（10 个）与 `OrderWalk.walk` 的下降臂逐条对上，
+  且 `else` 臂留了“未来新容器”的响亮 decline ✓；`non_register_tags`（24 个）与 `registerValue`/`readsNothing`/`emitsNothing`/`kept_void_tags` 的消费点核对 ✓。
+- **`SpillPlan`** 五字段（defs/ty_of/slot_of/users ＋ 判据 doc：数据流而非形状）✓；`users` 由 `buildUsersIndex` 用 `unreported_ref` 拒收“走的边不全”的指令 ✓
+  （其 doc 明说这条检查“不可达但保留”："keeping it is what keeps it that way"）。
+- **`OrderWalk`**：`record` 的两次 `set` 与 `order.append` 的次序（pos = append 前的长度）✓；`seg_of` 语义（严格在其前的站点数 ⇒ 站点自身属于它结束的那一段，5381 的 doc 再确认）✓；
+  两张表稠密于“walks 开始时的指令范围”、后追加的指令 `get` 得 null（= `InstTable` 的越界语义）✓；`walk` 对 try 的处理（记录 flag/payload 对、再走 `try_body`，try 自身不记录）✓；
+  `z_yield`/`z_call` 同时进 `order` 与 `stations` ✓。
+- **`countReads`**：唯一调用者 7696（站点投递规则）✓；按“命名该 def 的指令数”计（不是操作数出现次数）✓；三态返回（!ok ⇒ `markWalkUnsupported` 响亮；
+  !found 但载荷持有 ⇒ `reportMissedRef` 响亮；否则跳过）✓ —— 正是 U6 记的“差分伙伴”在计数路径上的兑现 ✓。
+- **`noteAllocStore`** 五个调用点（station-param/block-value/ret-deliver ×2/spill-def）✓；只看 `rhs` 是 `alloc` 的 store 且只打日志 ✓。
+
+发现：**D25**（新增）。疑点：无新增。
+
+记录级观察：
+
+- `childBodyId`/`childBodyIdAux` 是 `survey.bodies` 的线性扫描（每容器 O(B)）；`Emitter` 又有一份自己的 `childBodyIdAux`（6185）⇒ 同一查找写了两遍、两处都是线性
+  ⇒ O(容器×body) 形状；E1 读数（四形状前端主导）说明它不是热点，记为形状。
+- `record` 用 `set`（后写胜）而非 `setFresh`（重用即响亮）；重复访问由 `assertEmitOrder` 的全局 `seen` 兜住（U7 已核），故不算缺口。
+- `isBodyMember`（O(全体成员)）唯一调用者是 `no_segment` 规则里的 `log.debug` 实参 ⇒ ReleaseFast 下整条调用编译期消失（`logEnabled(.debug)` 为假）；
+  这条日志本身是普查仪器（同一规则只打一次，注释写明理由），与 D19 的“驱动层零日志”不矛盾（那是另一子系统）。
+- `tagIn` 是 comptime 展开的线性链（最长 24 次比较），每个热循环里对每条指令都要问一次；四条形状的 E1 读数说明它可以接受。
+- `non_register_tags` 不含 `z_label`/`z_br`/`z_condbr`（z_lower 自造、plan 建立时不存在的三类）⇒ 分类表对“自造终止子”留白；
+  今天唯一消费者（5210 收集 spill def）在它们出现前跑完 ⇒ 无影响。
+- `unreported_ref` 全量 grep：填充 7499、消费 2501/2627/2629/2634（`assertEmitOrder`）、5163（`buildUsersIndex`）、5205（`spillAnalyze`）、7347（`verifyEmittedBody`）
+  ⇒ 字段 doc 的“两族 verify”说法成立。我一度疑其为死字段，全量 grep 后否定（口径记录：`head -8` 的截断差点造成误报）。
+- 失败编译里的孤儿指令又多一族：`lowerTries` 追加的 flag/payload 对不属于任何 body
+  （`isBodyMember` 的 doc 正是为此写的 "a stand-in is appended to the AIR but belongs to no body"）⇒ 与 U9/U10/U12 记的“丢弃的合成指令只存在于失败编译”合流。
+- 单元边界 4923 落在 `lowerTries` 的 doc comment 与函数头之间（行政切分，函数实读在 U15）。
