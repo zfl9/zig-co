@@ -43,7 +43,7 @@
 | U6 | 1805–2401 | 泛型 `Walker` + `RefWalker` | ✅ 已读 | `fa6dc949` |
 | U7 | 2402–2639 | `ZSnapshot` + assert 自校验族 | ✅ 已读 | `c0e96436` |
 | U8 | 2640–3164 | `InstTable`/`UsersIndex`、`Survey`、`expandDrive`、`decodeDriveChain` | ✅ 已读 | `dd5142a1` |
-| U9 | 3165–3403 | `driveActorInner` | ⬜ 未读 | |
+| U9 | 3165–3403 | `driveActorInner` | ✅ 已读 | `c78bdf5e` |
 | U10 | 3403–3784 | resume/cancel 展开（含 `expandCancelOne`） | ⬜ 未读 | |
 | U11 | 3785–3818 | `expandSpawn` 入口、`spawnSkip` | ⬜ 未读 | |
 | U12 | 3819–4260 | `expandSpawnOne` | ⬜ 未读 | |
@@ -313,6 +313,23 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   （cond 的类比已存在：`condArmOf` 读 ＋ 重指 `pl_op.payload`；switch 的 per-case 体在同一段 extra 里，重建整段载荷并重指 payload 即可，
   与既有 `switch ... continue :label` 真支持用的是同一族手段）；② 顺手补诊断：收尾时若"应收"的伪指令仍有残留就标具名理由
   （别只在 `skipped` 非空时才标），这样至少不会落成 "unknown"。
+
+### D18 `dropFrameKeys` 在未持锁的情况下改 `z_frame_ty_of` · 锁与并发 · 中低危
+
+- `Zcu.z_frame_ty_of` 的声明写明了纪律（`Zcu.zig:188-190`："Registered on successful lowering; callers skip when missing. **Guarded by comp.mutex**"）。
+  全档其它访问点都持锁：`actorRetTyOf` 916、`decodeStationSite` 1781/1783 与 `z_expand_active` 1754-1767、
+  `expandSpawnOne` 3887/3905 与 3891-3904（带显式 unlock→等待→再 lock 的守卫舞步）、`z_actor_ret_ty` 3199/4037、
+  注册点 8505/8506、cancel-drain 接线契约 8519。
+- 唯一例外（除了终止阶段的 `Zcu.deinit`，那是单线程析构）：`dropFrameKeys`（2643）的两行 `swapRemove`（2646/2648）**无锁**；三个调用点（1439/1463 的 actor 路由回滚、
+  7466 的 `lowerBody` 回滚）都在分析线程里，挂点 `Zcu/PerThread.zig:3040` 直调 `zLowerFnBody`（若那里已持锁，
+  同函数里那些持锁读取就会自锁死——而它们不锁死）。
+- 并发来源就写在同文件里：`expandSpawnOne` 的注释（3909-3911）"other threads may be expanding a spawn of their own,
+  so the tables are only touched again under the lock" ⇒ 多线程分析下两函数会同时 lower，而
+  `z_frame_ty_of.put`（8505）可触发 rehash ⇒ 与无锁 `swapRemove` 相撞是数据竞争（表损坏/丢项/崩溃）。
+- 影响落点：该表缺失一律走 decline（"callers skip when missing"）⇒ 用户面上多是**偶发形状拒绝**或编译器崩塌；
+  尾险是表被撕碎后 `get` 返回一个错的 frame 类型索引（那就不是拒绝而是布局错了）。`owner_nav` 这把键还被同容器的多个 z_fn 共享
+  （8506 也按它写）⇒ 竞争面不止"自己的那把键"。
+- 修法：两行 `swapRemove` 包进 `zcu.comp.mutex`（与其它访问点同形）；`dropFrameKeys` 无递归、无等待，不存在自锁死风险。
 
 ## 疑点
 
@@ -651,3 +668,44 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - `Survey` 的 drain 拷贝与 `decodeStationSite` 的守卫块是 pass 里少数锁点，横切链"锁与并发"到时一并收口。
 - 本单元的探针找工作花了两次试错（`const` 常量把 switch comptime 折叠、`var` 未变更被拒）—— 形状探针必须让分支值**运行期**可见，
   否则测的不是目标形状（已写进探针注释与 README）。
+
+### U9（3165–3403）`driveActorInner`
+
+读法：全文逐行 ＋ 三条跨层核对（Sema 的 panic 合成、`.resuming` 读写两侧、共享表访问的锁纪律）＋ 合成序列的发射次序推演。
+
+已核清：
+
+- **发射次序就是 `synthesized` 的次序**：[state 指针, load, get_union_tag, cmp_eq] → **guard block**（其 body 就是那条 cond_br）→
+  `set_union_tag(.resuming)` →（非零宽时）payload store → 帧偏移推导 → result 槽 → entry load ＋ 三参 call → `cmp_eq(actor_yielded)` →
+  outer block → 终局序列。⇒ "先查态、后改态"（panic 路径不碰 task）✓；guard 的 join 臂就是 block 自己（`br` 跳出块）✓；
+- **guard 的官方语义对齐**：`want_safety = optimizeMode ∈ {Debug, ReleaseSafe}`；坏臂 = `safetyPanic` 调用 ＋ `unreach`
+  （注释给了理由：裸 `.unreach` 在 LLVM 层只有 `unreachable`，`call panic; unreachable` 才留）——这正是 Sema `analyzeUnreachable` 的形状；
+  `@setRuntimeSafety` 的函数级细分未支持（注释已声明，偏保守）；`backendSupportsFeature(.panic_fn)` 或 builtin 缺失时降级为裸 `.unreach`（不留死能力）✓；
+  `funcSetHasErrorTrace(owner, true)` 与 Sema 的同类合成一致（Sema:8921/27934 同一步），`ensureFuncBodyAnalysisQueued(panic_fn)` 保证体已排队 ✓。
+- **ABI 三方一致**：`call(entry, task, frame, result)` 与 U5 核过的隐藏三参数次序逐位一致；`Air.Call{args_len=3}` ＋ 3 个 extra ref ✓。
+- **`.resuming` 读写两侧对称**：写 = 3283-3293（tag ＋ 按 `z_state_resuming` 取 payload 槽）；读 = 6314-6339（yield 点物化）与 8399（帧播种）
+  ⇒ 同一 variant 常量贯穿三处，而变体号本身由 `TaskHead.resolve` 的 `variantMatches`（:247）钉住 ✓；写入前必过 guard ⇒ 不会在错态上写 ✓。
+- **帧偏移推导**：`alignForward(S, A) = ((S-1) | (A-1)) + 1`（or 形；`A ≥ 1` ⇒ 无下溢；task 类型至少有 state 字段 ⇒ `S-1` 无下溢）；
+  S 取 `task_ty.abiSizeSema`（拿的是 task 类型的 size，不是帧的）✓；"只存对齐、偏移两侧各算"的理由写在注释里（读回偏移会留两份布局定义；按帧类型重算不可能，
+  因为 task 类型按签名共享而帧不共享）✓。
+- **`setPayload`** 只接受载荷型容器 tag（block/loop/dbg_inline_block/cond_br/try）⇒ guard block 用 `.block` 合法 ✓；
+  `appendCondBr` 写全 `Air.CondBr` 三字段（含 `branch_hints = .{}`）⇒ 与 Air.zig 声明（两长 ＋ 一个 hints word）一致，
+  pass 自己的解码器用 `extraData` 自动含第三字 ✓；**重写**既有 cond_br 时 hints 被保留（`writeBodyAt` 3624/3639）✓。
+- `emitTerminalSequence` 的两个调用点正是它文档说的两条终局路（drive 3393 / spawn 首驱 4226）；
+  `with_canceling` 语义与两路差异（spawn 首驱看不到 canceling）一致 ✓。
+
+发现：**D18**（新增）。疑点：无新增。
+
+记录级观察：
+
+- **合成的 cond_br 恒不带 branch hint**（`appendCondBr` 的 `branch_hints = .{}`）：guard 的坏臂本该是 `.cold`
+  （Sema 对等价的 `if (!c) unreachable;` 会先置 `sema.branch_hint = .cold`），plan 的再入臂同理。只影响布局/优化，不影响语义；
+  而重写路径已保留原 hints ⇒ 只有"新造"的这几处是 `.none`。
+- `driveActorInner` 的第二个 `catch return null`（`task_ty.abiSizeSema`，3324）发生在**已 append 若干指令之后**：
+  这些被丢弃的合成指令留在 AIR 里（不是任何 body 的成员）。actor 路由有快照 ⇒ 回滚回收；plain 路由不回滚，
+  但任何 skip 都会以残留伪指令收尾 ⇒ 编译必然失败 ⇒ 只存在于失败编译里（与 D16 同族，只是资源是 AIR 槽不是堆），
+  且这些槽都是形状完整的指令，不会制造 `isLive` 注释里那种“陈旧 Data”危险。
+- `owner_nav` 是**共享回退键**（8506 也按它注册 ⇒ 同容器多个 z_fn 互覆；lookup 是 instance → owner_nav 两级）：
+  设计上 miss ⇒ decline，`review-report:711` 已把三级回退核过；这里只记"共享"这一性质供锁与并发链收口参考。
+- `synthesized` 的所有权在函数头注释里写明（"exp ownership transfers, never deinit"）⇒ 拼接由调用者完成（U10/U11 收口）。
+- 帧内三个类型 ref（`bytes_ptr`/`state_ptr`/`result_ptr`）与 spawn 一侧重复构造：都只是 interning 出来的类型 ref，不 append、不占指令位，故不记重复码。
