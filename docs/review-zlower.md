@@ -41,7 +41,7 @@
 | U4 | 1373–1662 | `zLowerFnBody` 三路由与残余判定、`countZPseudos`/`firstResidueTag`、`surveyBodyMembers` | ✅ 已读 | `372f484c` |
 | U5 | 1663–1804 | 空壳 banner、comp 小件、`decodeStationSite`、`ZSite` | ✅ 已读 | `429b8374` |
 | U6 | 1805–2401 | 泛型 `Walker` + `RefWalker` | ✅ 已读 | `fa6dc949` |
-| U7 | 2402–2639 | `ZSnapshot` + assert 自校验族 | ⬜ 未读 | |
+| U7 | 2402–2639 | `ZSnapshot` + assert 自校验族 | ✅ 已读 | `c0e96436` |
 | U8 | 2640–3164 | 展开机制助手、`decodeDriveChain` | ⬜ 未读 | |
 | U9 | 3165–3403 | `driveActorInner` | ⬜ 未读 | |
 | U10 | 3403–3784 | resume/cancel 展开（含 `expandCancelOne`） | ⬜ 未读 | |
@@ -125,6 +125,14 @@
   但这个自称“每个构建模式都跑”的绊线在它们身上**不生效**，与文档口径（"still describes itself consistently"）不符。
 - 待与 U20（`verifyEmittedBody`）对一下：发射器自造的入口分派就是一个 `switch_br`，它的 case 体是否在 U20 那边覆盖。
   处置建议：要么把容器集合扩到与 survey 一致，要么把文档口径收窄为"pass 就地重写的容器"。
+- **U7 补强（读 assert 家族时的对照）**：`verifyBody` 的漏法是 `else => {}`，**完全静默**（不报也不记）；
+  而它的同类解码器 `assertChildren`@2522 是它的**严格超集**（六族：block/loop、dbg_inline_block、cond_br、
+  try/try_cold、try_ptr/try_ptr_cold，逐条偏移与 Air.zig 声明对得上），且 `assertChildren` 的两个调用者
+  （`assertLowered` 的 BFS 2474-2483、`assertEmitOrder` 2620-2635）都先显式展开 `switch_br`/`loop_switch_br` 的 case ＋ else
+  ⇒ 成功路径的自检把这两类容器盖全了，`verifyBody` 是唯一的刺头。
+  风险面因此更具体：`verifyLoweredAir` 是**展开轮之间**的绊线，它漏掉的窗口正是下一轮 expansion 的搜索会走进去的窗口
+  （走进去就没有诊断，只有野读）。处置建议收敛为一条：让 `verifyBody` 复用 `assertChildren` ＋ 同样的 switch 展开
+  （一处改动既补 D6，又消掉一份重复的容器解码器）。
 
 ### D7 `pc_ptr_ref` 一名两义（类型 ref vs 字段指针值 ref） · 命名 · 低危
 
@@ -173,14 +181,18 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 `decline_detail` 的 switch 也只给 `.survey`/`.plan_audit`/`.walk_unsupported` 三族填详情，`spawn_shape` 打 `-`。
 相邻的 `.plan_audit` 是把理由字符串带进消息的——这条不对称在本例里直接造成了误导。
 
-### D9 `assertLowered` 自述“switch arms v1 skipped”，与 D6 同一族 · 自检覆盖 · 低危
+### D9 `assertLowered`/`assertChildren` 的 "switch arms v1 skipped" 末行与实现不符 · 文档漂移 · 低危（含对 U4 记录的一次更正）
 
-- `assertLowered`（2448）的文档头是“可达体的引用完整性 + 零伪指令残留”，末行却是
-  “switch arms v1 skipped (under-coverage documented)”。
-- 它是 U4 里“`claimed` 可以豁免残余报告”那条注释的**唯一依据**（“assertLowered already proved the reachable
-  bodies clean”）；而它自己跳过 switch 臂：残留伪指令若恰好落在 switch 臂里，计数报告与 `assertLowered` 都看不见。
-- 与 D6 同族（switch 体在自检仪器里普遍欠覆盖，而 walker/survey 那边是盖到的）。
-  建议与 D6 一并裁：要么补齐自检的 switch 覆盖，要么把两处文档口径写清楚（现只有一行括号注）。
+- **更正**：U4 记录曾据这行文档推出"残留伪指令若落在 switch 臂里，计数报告与 `assertLowered` 都看不见"。
+  读实现后**撤回**：`assertLowered` 的 BFS 显式展开 `switch_br`/`loop_switch_br`（2474-2483，每个 case body ＋ else），
+  `assertEmitOrder` 同样递归进去（2620-2635）并在每个成员上跑残留检查（7 条 `z_*` 标签，2580 一带）
+  ⇒ 落在 switch 臂里的残留会被 `assertLowered` 判 false ⇒ 不认领 ⇒ 走报告分支。原述风险不存在。
+- 剩下的实情：`assertLowered` 文档头（2449-2455）与 `assertChildren` 文档（2522-2523）都写 "switch arms v1 skipped
+  (under-coverage documented)"。对 `assertChildren` 而言"不处理 switch"是**分工**（调用者先展开），说 "under-coverage" 误导；
+  对 `assertLowered` 而言该行已被实现推翻（它作为入口确实覆盖）。
+- 另：本版本 AIR **没有 prong**（`Air.zig` 里 `prong` 零命中；`SwitchBr{cases_len, else_body_len}` ＋
+  `Case{items_len, ranges_len, body_len}`）⇒ "所有臂"就是 case ＋ else，不存在第三种被漏掉的臂。
+- 处置：删掉或改正这两行文档。D6 与 D9 因此**不再同族**：D6 是真覆盖缺口，D9 只是注释滞后。
 
 ### D10 `decodeStationSite` 把解析结果写进局部变量，site 字段仍是解析前的类型 · 死赋值＋意图不明 · 低危
 
@@ -260,6 +272,16 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   `Air.zig` 声明的 Ref 偏移集（{0,1,2,3,4}），搬过去要么连 `init_fn` 槽一起走（无副作用），要么给门加"允许子集"策略；
   ②只加行 + 让门对 visit 臂也做固定偏移检查；③最小：补注释写清"槽 4/5 与尾随实参为何无需走"（上面的消费路径论证），
   并在门自己的文档里写明这条边界。
+
+### D16 失败路径上的孤儿分配（`ZSnapshot.capture`、`verifyEmittedBody`） · 失败路径 · 低危
+
+- `ZSnapshot.capture`（2415-2424）连续三次 `try gpa.dupe` 装进返回的结构体字面量，**没有 `errdefer`**：
+  第二次或第三次失败时前面那两次的分配泄漏，调用者只拿到错误。
+- `verifyEmittedBody`（7225 起）同类：四处 `gpa.alloc/dupe`（7237/7311/7318/7320）无 `errdefer`。
+- 全仓扫描（函数体内 `= try gpa.(dupe|alloc|create)` 出现 ≥2 次）：命中 **3** 个 —— `capture`（3 次）、
+  `verifyEmittedBody`（4 次）、`decodeStationSite`（= D12）；有 `errdefer` 的 `dominatorIntervals` 是正确样板。
+- 触发面是 OOM（编译本就要失败）或已失败的 decline 路径 ⇒ 影响是"失败时的孤儿分配"，不是产物正确性；
+  与 D12 同类，建议一并处置（补 `errdefer`，或先分配进局部变量再组装返回值）。
 
 ## 疑点
 
@@ -521,4 +543,40 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   用 `walkUser(.find)` 反问 walker，答不上就 `log.err` 并让两个 verify 家族 decline；
   `dataHoldsRef` 的注释还留着"不对齐扫描会把两字段尾巴拼成一个 Ref（ReleaseFast 下多局部变量触发过）"的战例。
   这条伙伴关系只覆盖**载荷**，extra 里的漏走只能靠 walker 自己走对 —— D15 正是踩在这条边界上。
+
+### U7（2402–2639）`ZSnapshot`、`assertLowered`、`assertChildren`、`assertEmitOrder`
+
+读法：全文逐行 + 容器解码逐条对 Air.zig 声明 +"所有臂都盖到"的专门验证（含 prong 存在性）+
+两门之间的分工（中间绊线 vs 成功路径）+ 全仓长度收缩点扫描 + 全仓"多分配无 `errdefer`"扫描。
+
+已核清：
+
+- **回滚契约**：`ZSnapshot.capture/restore/release`；`restore` 那两行是全仓**唯一**的长度收缩
+  （grep 只有 2429/2431，另有 4497 是一条 assert）⇒ 文档 "restore is the only length shrink" 实测成立，
+  U2 的 `BodyRef` 不变量（句柄不可能跨过收缩）由此闭合；`@memcpy` 的前缀安全（live ≥ snapshot）同由这条保证；
+  extra 是**全量**拷贝（含隐藏槽回填与 main_block 槽），与 doc 自述一致。
+- **先验证再提交**：`emitPlan` 末尾的顺序是 `auditPrintedOperands`（进程内操作数审计）→
+  `verifyEmittedBody`（8490-8500，**无条件**）→ `setMainBody`（8501，提交）；所以 `assertEmitOrder` 那句
+  "真支配违规交给 verifier"有具体去向，不是空头支票；而调用者随后的 `assertLowered` 检查的是**已提交**的发射体
+  （`setMainBody` 重指 `Air.ExtraIndex.main_block`，U2 已记过的助手）。
+- **残留标签集**：`assertEmitOrder` 查 7 条（`z_yield`/`z_task`/`z_task_ty`/`z_spawn`/`z_resume`/`z_cancel`/`z_call`），
+  **排除** `z_label`/`z_br`/`z_condbr`（它们是发射器的终态标签，必须留）；与 `countZPseudos` 的 5 条（路由判定用）不同是分工。
+- `br.block_inst`/`repeat.loop_inst` 只查全集成員（对应 `container_fields` 两行）；`seen` 单调不清空（doc 自述 + 上述 8490 兜底）。
+- **深度与宽度**：深度上限与发射器同用 `max_body_nesting`（注释写明更紧的上限会把发射器愿意铺的形状当成员缺口）；
+  宽度**无界**（B8）——BFS 每轮重读 `bodies.items.len`，注释把"宽度界 = 变相的形状检查"写清了。
+- **`assertChildren` 六族偏移逐条对上 Air.zig 声明**：`DbgInlineBlock{func, body_len}` ⇒ `body_len` 在 payload+1、body 在 +2；
+  `Try{body_len}`；`TryPtr{ptr, body_len}`；`CondBr{then_body_len, else_body_len}`；block/loop 的 `[body_len][body]`。
+- **OOM 语义**：`bodies`/`defined`/`seen` 的 `try … put` 把 OOM 传成错误（编译失败），不是 decline；
+  各种 ref 越界一律 `return false`（= 回滚 ＋ 响亮拒绝）。
+- `assertLowered` 读 `main_block` 槽后的两道守卫顺序是必要的（先保证 `extra_items[main_idx]` 可读，再判窗口长度），不是重复。
+
+发现：D6 补强（处置建议具体化）、**D9 更正（撤回 U4 记录里的推论）**、D16（新增）。疑点：无新增。
+
+记录级观察：
+
+- `assertLowered` 对 `main_len == 0` 会 `return false`（守卫 `main_idx + 1 >= len`）；实际不可达（emit 前置 `empty-main` decline），
+  保守方向正确。
+- 三个自检入口的"成员唯一性"有意不查（`verifyLoweredAir` 头注释：段重放会把一个值重新列在多条路上，重复成员是常态）——
+  口径写清了，不是遗漏。
+- `capture` 的冗余与 U4 记的"冗余快照层"是同一处，处置时一并看（U4 观察：plain 路线那份全重余、actor 路线那份真罩 `expandDrive`/`expandSpawn`）。
 - 原定 U5 起点（`compChildCall` 1663）的头部已在本单元顺读时扫过，正式归入 U5。
