@@ -196,8 +196,8 @@ if [ "${avail_m:-0}" -lt 4096 ]; then
     exit 3
 fi
 # Compile/run budgets, both wall-clock caps per case. They are no longer verdict-correctness
-# knobs: pass/reject/runfail measured identical at 60s and 900s, with timeout=0 either way
-# (see docs/zpass-open-issues.md section 2). Exceeding CC_T now means a genuine hang.
+# knobs: pass/reject/runfail measured identical at 60s and 900s, with timeout=0 either way.
+# Exceeding CC_T now means a genuine hang.
 CC_T="${ZIG_CO_CC_T:-60}"
 RUN_T="${ZIG_CO_RUN_T:-10}"
 

@@ -241,7 +241,7 @@ if [ "$BUILD_MODE" = "full" ]; then
         LLVM_PREFIX=/usr/lib/llvm20
     else
         echo "ERROR: LLVM 20 not found (searched /usr/lib/llvm-20 and /usr/lib/llvm20)" >&2
-        echo "       WSL2 Ubuntu 24.04: stock repos lack llvm-20, use apt.llvm.org (see docs/build-guide.md section 1.1)" >&2
+        echo "       WSL2 Ubuntu 24.04: stock repos lack llvm-20, use apt.llvm.org" >&2
         exit 1
     fi
 fi

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Rewrite mixed z_fn bodies to the spec's legal split.
 
-Spec 1.1 forbids one body from holding both z_call and @yield, and the decision (2026-09-14,
-docs/discussions/2026-09-14-d1-mixing-route.md) is to repair the inherited specimens rather than
-relax the rule. The canonical split wraps the bare suspension into a leaf and calls it:
+The one-primitive rule forbids one body from holding both z_call and @yield, and the decision was
+to repair the inherited specimens rather than relax the rule. The canonical split wraps the bare
+suspension into a leaf and calls it:
 `_ = @yield();` becomes `z_call yield_leaf();`, where the leaf holds the single `_ = @yield();`.
 
 The suspension count does not change: z_call only connects, and the leaf owns the parking, so a
@@ -26,7 +26,7 @@ from zfn_bodies import strip_comments, zfn_bodies  # noqa: E402  (sibling module
 
 HELPER = "yield_leaf"
 HELPER_SOURCE = (
-    "// Spec 1.1 forbids mixing z_call and @yield in one body: the bare suspension becomes a call\n"
+    "// The one-primitive rule forbids mixing z_call and @yield in one body: the bare suspension becomes a call\n"
     "// into this leaf, which suspends the same number of times (z_call only connects; the leaf\n"
     "// owns the parking).\n"
     "z_fn yield_leaf() void {\n"

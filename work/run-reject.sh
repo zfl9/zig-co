@@ -36,7 +36,7 @@ fi
 # keyword-filtered run still gets the global answer.
 "$SCRIPT_DIR/tools/check-guard-coverage.sh" || status=1
 # Static check: the borrow-lifetime audit paths the AIR tables against the BodyRef/cursor
-# discipline (docs/zpass-policy.md). Source-level, so a filtered run still gets the global
+# discipline. Source-level, so a filtered run still gets the global
 # answer; it is the gate that keeps a body slice from being bound across an append.
 python3 "$SCRIPT_DIR/tools/audit-borrows.py" "$SCRIPT_DIR/zig-src/src/z_lower.zig" || status=1
 

@@ -6,7 +6,7 @@ File-level greps mislead here. Every test driver (`pub fn main`) spawns and resu
 only a per-body scan answers what the one-primitive rule would have to carry.
 
 The scan brace-matches each `z_fn name(...) { ... }` body and counts the primitives inside it, so
-the output is the input set for the D1 decision (docs/discussions/2026-09-14-d1-mixing-route.md).
+the output is the input set for the mixing-route decision.
 
 Usage:
     python3 work/tools/census-mixed-zfn.py tests-bug

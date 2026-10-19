@@ -2,7 +2,7 @@
 """Emit a station-dense cost shape: one loop holding N stations, each preceded by a value
 definition the accumulator store consumes.
 
-This is the census's station-dense shape (docs/sessions/2026-10-18-spill-cost-census.md). The spill
+This is the census's station-dense shape. The spill
 pair loop asks, once per pair, whether any station shares a loop body with a read and runs at or
 after it; with one station that scan is a single test, and with a hundred it is the shape where the
 scan -- and, behind it, the redefinition barrier's member walk -- dominates the pass. Below the
