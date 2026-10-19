@@ -2174,8 +2174,19 @@ fn Walker(comptime SemaPtr: type) type {
             // `visitStationArgs` right after this arm returns. The pseudo-instruction owns no
             // operand of its own here.
             .@"z_call" => return .{ .ok = true, .found = false },
-            // z_spawn = ZSpawn{allocator, call, alloc, ctx_value}, visit all four slots.
-            // The fourth is `.none` whenever the context declares `init` (the pass builds the
+            // z_spawn = ZSpawn{allocator, call, alloc, ctx_value, init_fn, init_args_len} plus
+            // the init arguments trailing that struct: this arm decodes the first four slots, the
+            // ones the spawn carries as values. `init_fn` and the trailing arguments belong to the
+            // expansion, which runs before every plan walk and copies the arguments into the new
+            // `.call`'s own table (walked there through the `.call` arm); a spawn the expansion
+            // refuses keeps its pseudo and fails loudly (the residue check, or the `spawn_shape`
+            // decline), and `init_fn` is a function value in every live case, which `slot` reads as
+            // an empty slot. These fixed offsets are the one extra decode outside `extra()`: the
+            // walk lockstep gate pins the arms that decode through `extra()`, so this one has no
+            // row, and the payload-window scans cannot reach extra words either. Reordering
+            // `Air.ZSpawn`'s fields would trip no gate; the widening is to decode through
+            // `extra()` here and register the row.
+            // The fourth slot is `.none` whenever the context declares `init` (the pass builds the
             // field by calling `init_fn`, not from a value), and a skipped spawn leaves this
             // arm to run over a live pseudo, so `.none` must stay a legal input here.
             .z_spawn => {
@@ -6007,6 +6018,18 @@ fn planAudit(sema: *const Sema, plan: *const FlatPlan, survey: *const Survey) ?[
         else
             (surveyBodyMembers(sema, survey, @intCast(body_id)) orelse
                 return "tabled body without readable members").get();
+        // A loop body is re-entered by falling off its tail: the emitter hands it its own label
+        // as the join, so a member list that runs out of instructions branches back to its own
+        // head. Sema only leaves a loop body in place when it ends with `repeat` -- a body whose
+        // tail is noreturn is merged into the enclosing block, so no `loop` instruction exists --
+        // and the expansions substitute members without dropping the tail. Checking the tail here
+        // makes that shape a mechanism: anything else declines instead of turning a fall-through
+        // into a back edge.
+        if (body_info.slot == .loop_body) {
+            if (members.len == 0) return "loop body without a tail";
+            const tail_tag = tags[@intFromEnum(members[members.len - 1])];
+            if (tail_tag != .repeat) return "loop body without a repeat tail";
+        }
         for (members) |inst| {
             switch (tags[@intFromEnum(inst)]) {
                 .br => {
@@ -6724,7 +6747,8 @@ const Emitter = struct {
                     };
                     // The tail of a loop body is a `repeat`, so a fall-through would repeat.
                     // Sema only builds this shape with that tail (a body that never returns is
-                    // merged into the outer loop), so nothing else can fall out of it here.
+                    // merged into the outer loop), and the plan audit rejects a loop body whose
+                    // tail is anything else, so nothing falls out of it here.
                     if (!try self.emitBody(child_id, self.plan.body_label.items[child_id])) return false;
                     try self.emitLabel(loop_join);
                 },
