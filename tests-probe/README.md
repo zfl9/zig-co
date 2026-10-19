@@ -113,16 +113,19 @@ members append-only and leaves the old ones behind, exactly as a container body 
 `emit_shape` now also carry the expansion loop's own reason (`drive_shape`/`spawn_shape`) when a
 pseudo of theirs is refused.
 
-## Staged 2026-10-19: the zero-width loop-switch operand
+## Graduated 2026-10-19: the zero-width loop-switch operand
 
-A labeled switch whose operand is `void` is legal Zig, and the flattening gives that operand a
-frame slot; the emitter then stores the operand into it, so the pass commits a body carrying a
-`store` of a void value and the LLVM backend panics in `airStore`. `void-switch-operand.zig` is the
-z_fn shape (it terminates, so it can pass once the slot and its stores are skipped) and
-`void-switch-plain.zig` is the same switch in a plain function with no z-pass involvement: that one
-crashes in `airSwitchBr` and crashes the pristine system compiler of the same version as well, which
-is what keeps "the pass invented this crash" apart from "the shape was already fatal".
-`docs/review-zlower.md` D41 holds the analysis and the disposition options.
+A labeled switch whose operand is `void` is legal Zig, and the flattening used to give that operand
+a frame slot; the emitter then stored the operand into it, so the pass committed a body carrying a
+`store` of a void value and the LLVM backend panicked in `airStore`. The z_fn shape graduated as
+`tests/switch-continue-void-operand.zig`: a zero-width operand takes no slot, so the head emits
+neither a store nor a load and a re-dispatch only branches back to it. The promoted test enters the
+`else` body three times, which is what makes that back edge observable.
+
+`void-switch-plain.zig` stays staged as the control: the same switch in a plain function with no
+z-pass involvement crashes in `airSwitchBr`, and crashes the pristine system compiler of the same
+version too, which is what keeps "the pass invented this crash" apart from "the shape was already
+fatal upstream". `docs/review-zlower.md` D41 holds the analysis and the landed disposition.
 
 One verified negative came out of the same unit: `zcall-child-declared-later.zig` declares the callee
 after its caller and passes, so the frame type a site decode reads comes from the analysis order and
