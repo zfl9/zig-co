@@ -94,6 +94,21 @@ the drain copy of the pseudo-instruction escapes the in-place rewrite, and the l
 `docs/review-zlower.md` D40 holds the analysis and the disposition options; promotion waits on that
 ruling.
 
+## Staged 2026-10-19: the zero-width loop-switch operand
+
+A labeled switch whose operand is `void` is legal Zig, and the flattening gives that operand a
+frame slot; the emitter then stores the operand into it, so the pass commits a body carrying a
+`store` of a void value and the LLVM backend panics in `airStore`. `void-switch-operand.zig` is the
+z_fn shape (it terminates, so it can pass once the slot and its stores are skipped) and
+`void-switch-plain.zig` is the same switch in a plain function with no z-pass involvement: that one
+crashes in `airSwitchBr` and crashes the pristine system compiler of the same version as well, which
+is what keeps "the pass invented this crash" apart from "the shape was already fatal".
+`docs/review-zlower.md` D41 holds the analysis and the disposition options.
+
+One verified negative came out of the same unit: `zcall-child-declared-later.zig` declares the callee
+after its caller and passes, so the frame type a site decode reads comes from the analysis order and
+not from the source order. It is a promotion candidate for `tests/`.
+
 ## Triage flow (finalized in V73.5)
 
 ```bash
