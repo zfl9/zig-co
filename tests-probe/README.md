@@ -95,18 +95,23 @@ the drain runs on the cancel arm, so the labeled switch has to walk both of its 
 `@task()` read has to name the drain's task (`tests/cancel-defer-unwind.zig` is the pattern for
 observing a drain run).
 
-## Staged 2026-10-19: pseudo-instructions inside a drain
+## Graduated 2026-10-19: pseudo-instructions inside a drain
 
-Three probes carry the same blind spot into the pseudo-instruction searches: a `@spawn`, a
-`@resume` and a `@cancel` inside such a defer. `findUnskipped`/`locatePseudoRec` start from the
-main body, so the expansion never reaches the drain copy, and the emitter's body walk refuses the
+Three probes carried the same blind spot into the pseudo-instruction searches: a `@spawn`, a
+`@resume` and a `@cancel` inside such a defer. `findUnskipped`/`locatePseudoRec` started from the
+main body, so the expansion never reached the drain copy, and the emitter's body walk refused the
 leftover pseudo (`decline step=body-walk-tag tag=z_spawn|z_resume|z_cancel`); the residue census
-counts it (`pseudos=2`, the pseudo plus the `z_call` a spawn synthesizes) and the function is
-rejected as `z pass could not lower z_call: emit_shape`. What keeps these apart from the two that
-graduated is the write side: a pseudo site is spliced through its owner container's payload, while
-a drain has no owner container -- its members are addressed by `zcu.z_drain_ranges`, which the
-pass would have to rewrite, and roll back, under the same lock the emitter reads it with.
-`docs/review-zlower.md` D40 holds the analysis; promotion waits on that ruling.
+counted it (`pseudos=2`, the pseudo plus the `z_call` a spawn synthesizes) and the function was
+rejected as `z pass could not lower z_call: emit_shape`. What kept these apart from the collection
+cases is the write side: a pseudo site is spliced through its owner container's payload, while a
+drain has no owner container -- its members are addressed by `zcu.z_drain_ranges`, which the
+searches now scan and a splice now re-points, so all three moved to `tests/` with a cancel-road
+assertion each: the drain spawns and drives its own child, resumes a child the worker spawned
+before its suspension, and requests the cancel whose flag it then reads. The rewrite writes its
+members append-only and leaves the old ones behind, exactly as a container body rewrite does.
+`docs/review-zlower.md` D40 holds the analysis; the two shapes that used to name nothing but
+`emit_shape` now also carry the expansion loop's own reason (`drive_shape`/`spawn_shape`) when a
+pseudo of theirs is refused.
 
 ## Staged 2026-10-19: the zero-width loop-switch operand
 

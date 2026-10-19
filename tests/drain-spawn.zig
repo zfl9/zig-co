@@ -1,46 +1,49 @@
-// Staged probe: a legal program the pass refuses today. The defer is cloned into the cancel
-// drain of the `z_call` below, and the drain's copy of the `@spawn` (plus the `@resume` and the
-// `z_call` it synthesizes) sits in a body no container references: the main-body-rooted pseudo
-// search never reaches it, while the residue check does, because that one scans the flat
-// instruction table. Measured verdict: rejected as `z pass could not lower z_call: emit_shape`,
-// debug `decline step=body-walk-tag tag=z_spawn`, residue `pseudos=2` (the pseudo plus the
-// `z_call` this spawn synthesizes). Evidence for the drain-side search, which needs a pseudo
-// location that can name a drain body (a write into a drain goes through the `z_drain_ranges`
-// table, not through a container payload); kept here until that lands.
 const std = @import("std");
-
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-
+// `@spawn` (and the `@resume` it needs to finish) inside a defer body. The defer is cloned into
+// the cancel drain of the z_call below, so the drain holds its own copy of the spawn, of the
+// inner `z_call` Sema cuts out of the block flow, and of the resume. The pseudo-instruction
+// search now reaches drains, so that copy expands too; the drain is spliced through the site's
+// recorded range (`zcu.z_drain_ranges`), which is what a rewrite has to re-point -- a drain has no
+// container payload. Before that the leftover pseudo rolled the whole function back
+// (`z pass could not lower z_call: emit_shape`, debug `decline step=body-walk-tag tag=z_spawn`).
+//
+// The drain runs on the cancel arm, so main cancels the worker and the drain spawns and drives
+// its child there: the child's result is the observation.
+var g_spawned: u32 = 0;
+var g_child_done: u32 = 0;
 z_fn leaf(v: u32) u32 {
     _ = @yield();
     return v + 1;
 }
-
 z_fn helper(v: u32) u32 {
     _ = @yield();
-    return v * 2;
+    return v + 100;
 }
-
 z_fn worker(v: u32) u32 {
     defer {
-        // The drain copy of this spawn: a child task made on the cancel road. A defer body
-        // cannot return, so the spawn error is absorbed here.
         if (@spawn(std.heap.page_allocator, helper, .{v})) |h| {
+            g_spawned += 1;
             while (h.state == .yielded) @resume(h, .{});
-            if (h.state.done != v * 2) {}
+            g_child_done = switch (h.state) {
+                .done => |d| d,
+                else => 0,
+            };
         } else |_| {}
     }
     const r = z_call leaf(v);
     return r;
 }
-
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{5});
+    @cancel(rt, .{});
     while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 6) return error.Want6;
+    if (rt.state != .canceled) return error.WantCanceled;
+    if (g_spawned != 1) return error.DrainSpawnSkipped;
+    if (g_child_done != 105) return error.ChildNotDriven;
 }

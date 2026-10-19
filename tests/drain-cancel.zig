@@ -1,38 +1,43 @@
-// Staged probe: a legal program the pass refuses today. The defer is cloned into the cancel
-// drain of the `z_call` below, and the drain's copy of the `@cancel` is a member of a body no
-// container references, so the main-body-rooted drive search never reaches it while the residue
-// check does. Measured verdict: rejected as `z pass could not lower z_call: emit_shape`, debug
-// `decline step=body-walk-tag tag=z_cancel`, residue `pseudos=2`. Same mechanism as
-// `drain-spawn.zig`; kept as evidence until the drain-side search lands.
 const std = @import("std");
-
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-
+// `@cancel` inside a defer body: the drain copy requests the cancel for a child the worker
+// spawned before its suspension. The pseudo-instruction search now reaches drains, so that copy
+// expands and the expansion writes the drained member list back through the site's
+// `zcu.z_drain_ranges` entry. Before that the leftover pseudo rolled the whole function back
+// (`z pass could not lower z_call: emit_shape`, debug `decline step=body-walk-tag tag=z_cancel`).
+//
+// The drain runs on the cancel arm and reads the task local across the suspension; it observes the
+// flag it just set, which is the cooperative contract (`@cancel` sets it, the leaf senses it).
+var g_canceled: u32 = 0;
+var g_saw_canceling: u32 = 0;
 z_fn leaf(v: u32) u32 {
     _ = @yield();
     return v + 1;
 }
-
 z_fn helper(v: u32) u32 {
     _ = @yield();
     return v * 2;
 }
-
 z_fn worker(v: u32) u32 {
-    const h = @spawn(std.heap.page_allocator, helper, .{1}) catch return 0;
-    defer @cancel(h, .{});
+    const h = @spawn(std.heap.page_allocator, helper, .{v}) catch return 0;
+    defer {
+        @cancel(h, .{});
+        g_canceled += 1;
+        if (h.canceling) g_saw_canceling += 1;
+    }
     const r = z_call leaf(v);
-    _ = h.state;
     return r;
 }
-
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{5});
+    @cancel(rt, .{});
     while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 6) return error.Want6;
+    if (rt.state != .canceled) return error.WantCanceled;
+    if (g_canceled != 1) return error.DrainCancelSkipped;
+    if (g_saw_canceling != 1) return error.CancelFlagNotSet;
 }
