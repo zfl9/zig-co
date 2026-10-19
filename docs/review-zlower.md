@@ -57,7 +57,7 @@
 | U20 | 7073–7400 | `dominatorIntervals`、`intersectDominators`、`verifyEmittedBody` | ✅ 已读 | `ee96ba5a` |
 | U21 | 7400–7472 | `resolveIesUnion`、`zFnTaskType`、`naturalPtrType`、`lowerBody` | ✅ 已读 | `75611cae` |
 | U22 | 7473–7781 | `emitPlan` 前段：plan 层、scope gate、隐藏参数切分、`@task` 改写、站点解码、投递分级、块/局部/产出收集 | ✅ 已读 | `d97700ea` |
-| U23 | 7782–7849 | `emitPlan` 跨挂起分析（只读） | ⬜ 未读 | |
+| U23 | 7782–7849 | `emitPlan` 跨挂起分析：`OrderWalk`/drain 走、`spillAnalyze` 调用、child 槽并集、`loop_switch_br` 收集 | ✅ 已读 | `5d90cc30` |
 | U24 | 7850–8535 | `emitPlan` 突变点→发射（686 行） | ⬜ 未读 | |
 
 ## 发现
@@ -527,6 +527,16 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 
 - 7584 声明、7600 自增，全档再无引用；同段真正的产出是 `yield_slot_req`/`value_free_yields`（7764-7770）。
 - 处置候选（待裁）：删掉声明与自增（纯删、无副作用）；若原意是给某道闸计数（例如“有 yield 无站点”的形状），则要接上真正的消费者。
+
+### D40 drain 体对主 body 为根的收集一律失明 ⇒ 合法形状被整体 decline（文案只到 `emit_shape`）· 结构/行为 · 中危
+
+- 机制：AstGen 在 `z_call` 处把作用域内的普通 defer 克隆成 drain 体（`AstGen.zig:10443` 的 `zEmitSiteDrain`），drain 成员不被任何 body 引用（`Zcu.zig:370` 的 doc：a body rather than a span / referenced by no body）——**不是**任何容器 payload 的一部分。以 `getMainBody()` 为根的收集/搜索因此看不到它们：`collectBodyTagged(.z_task)`（7572）、`collectBodyTaggedIn(..., .loop_switch_br)`（7848）、`findUnskipped`/`locatePseudoBody`/`locatePseudoRec`（3419/3596）。
+- 两处已由探针证实（探针本身是合法程序，探针矩阵判 REJECT）：
+  - `tests-probe/drain-labeled-switch.zig`：defer 内的带标签 switch（R3-23 (ii) 已支持的 `loop_switch_br`）⇒ `z pass could not lower z_call: emit_shape`；`--debug-log z_lower` 显示 `decline step=body-walk-loop-switch-slot`（drain 副本不在 `loop_switch_insts` 里、没有帧槽）。
+  - `tests-probe/drain-task-query.zig`：defer 内的 `@task().canceling` ⇒ 同样拒绝；debug 日志 `decline step=body-walk-tag tag=z_task`。
+- 同机制、未实测：drain 内的 `@spawn`/`@resume`/`@cancel`（`findUnskipped` 找不到 ⇒ 残留 ⇒ 具名 decline；`countZPseudos` 计这三个、故意不计 `z_task`/`z_task_ty`，见 1546-1549 的 doc）。
+- 症状面：无静默错编译（发射器与残留闸都会拒），但 (i) 合法程序不可编译；(ii) 用户可见文案只到 stage 兜底 `emit_shape`（或把残留的 `z_call` 当主语），真正原因只在 debug 日志。
+- 处置候选（待裁）：(a) 这三处收集/搜索改为按 `survey.bodies` 枚举（survey 已拥有含 drain 在内的全部体，成员经 `surveyBodyMembers` 读）；`loop_switch_insts` 的两个消费者只做“分配槽/建 map”，顺序无语义，`.z_task` 改写是原地写、天然幂等；(b) 若 drain 内伪指令/带标签 switch 本就不打算支持，加一道显式体型闸，把“偶然拒绝”变成具名契约；(c) 至少让文案命名 drain 里的构造（`walkAbstainNote` 同类）。
 
 ## 疑点
 
@@ -1346,3 +1356,26 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 - `value_blocks` 的段落注释只说 Every non-void `block`，switch 处的注释补上了 loop/inline；代码与两处注释合起来是完整的（非发现）。
 - `arg_count` 只校验下界（`< 3`）；多出用户参数外的参数会造成“用户/隐藏”边界平移，但 `z_hidden_param_count` 是 ABI 常数、Sema 侧同源，属上游不变量。
 - 单元边界：本单元读到 7781（yield-task-ty 闸的 `return false`），7782 起是 U23 的跨挂起分析 ✓。
+
+### U23（7782–7849）`emitPlan` 跨挂起分析（只读）
+
+读法：逐行 ＋ 调用序核对（谁先建表、谁后 append）＋ 产出/消费者两侧核对（`seg_of`/`pos_of` 的读者、`spill.*`、`child_ty_max`/`child_slot_align`、`loop_switch_insts`）＋ drain 可达性专项 ＋ 对疑点写探针实测。
+
+已核清：
+
+- **`OrderWalk` 初始化与释放**（7790-7798）：`try_lowered` 直接指向 `plan` 的 map（`plan` 是 emitPlan 局部、此后无搬移）；`defer order_walk.deinit()` 在第一条失败路径（`lowerTries`）之前 ⇒ 表在“空”与“已 reset”两种状态下 deinit 都安全 ✓。
+- **表尺寸纪律**（7800-7805）：`order_inst_count` 取在 `lowerTries` 之后——它 append 的唯一东西是两枚内联载荷 stand-in，且此后 walks 只记录 Sema 期成员与这两枚 ⇒ `InstTable.set` 的 `index < len` 断言不可能响 ✓；`InstTable.get` 对越界与 unset 都答 null（2658 的 doc 把“表外索引”定义为 superseded 槽或后加的 stand-in）⇒ 发射器自己 append 的 load/store 一律缺席，调用方无需自检边界 ✓。
+- **decline 链**（7794/7808/7819/7828）：`try-lower` → `order-walk` → `order-walk-drain` → `spill-type`，每条都 `log.debug` 带 step；`OrderWalk.walk` 自身不设 reason ⇒ 走到 `DeclineReason` 的既定兜底（68-82 的 doc：发射器带不动的都归 `emit_shape`，由 `lowerBody` 漏斗标记）✓ 设计使然，不是丢诊断。
+- **顺序走与 try 臂**：`walk(0)` 先记成员再递归子体；`seg_of` = 该指令**之前**的站点数（站点自身在 append `stations` 之前记录）✓；`.try` 臂先记 `flag`、再记 `payload`、后走 error road，与发射器 try 臂（6570-6605 的先读 payload 后 condbr）顺序一致 ✓。
+- **drain 显式走**（7814-7821）：drain 成员不被任何容器引用（`Zcu.zig:370`），不显式走就既无 order 也无 segment；走完之后 drain 成员的 seg = 主 body 全部站点之后 ⇒ `spillAnalyze`（U16 已核）把 drain 对主 body 值的读取算成后段使用并给该值分配槽——正是取消臂要的位置 ✓。失败为 `order-walk-drain` ✓。
+- **`spillAnalyze` 调用**（7823-7827）：`plan.unreported_ref`（U17 产物）传入；站点数为 0 时仍先建 `UsersIndex`（doc：placement 也用它）✓。
+- **child 槽并集**（7829-7837）：`maxUnionTy`（1691）只比 `abiSize`、等大留先者（与访问序无关），对齐由 `child_slot_align.max(site.child_ty.abiAlignment)` 另取；`site.child_ty` = 子帧类型（1777 设置；6377/6382 消费）⇒ 注释的“按最大子帧定尺寸 + 取最严对齐”与实现一致 ✓；无站点时 `child_ty_max == null`、align 保持 `.none` ⇒ 不建槽（注释：leaf 的并集 absent 而非 empty）✓；两者在同一循环里配对，不会错位 ✓。
+- **`loop_switch_insts` 收集**（7846-7848）：`collectBodyTaggedIn(view.getMainBody(), .loop_switch_br)` 在突变点前、`view` 的 extra 仍有效（U22 已核）✓；下游 7877-7880（每枚一个帧槽）与 8308-8313（建 `Emitter.loop_switch_ptr`，`get(inst).?` 只对刚填的指令求值）都只吃这批指令 ✓。
+
+发现：**D40**（新增）。疑点：无新增。
+
+记录级观察：
+
+- D40 的专项仓库扫描（结构模式）：主 body 为根的“收集/搜索”共三类（见 D40），其余按体枚举的分析（`Survey`/`planBuild`/`planAudit`/`OrderWalk` 含 drain 走/`spillAnalyze`/`buildUsersIndex`/`scanUnreportedRefs`/`countReads`）都覆盖 drain ✓ —— 修法方向应统一到“按 survey 体枚举”，而不是逐个补洞。
+- 探针落在 `tests-probe/`（合法程序、带断言）：修好之后应提升到 `tests/`；修复前它们是探针矩阵里的 REJECT 项（`./work/run-probe.sh drain-`）。
+- 单元边界：本单元读到 7849（突变点横幅），7850 起是 U24 的“突变点 → 发射”✓。
