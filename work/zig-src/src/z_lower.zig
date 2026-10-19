@@ -1809,7 +1809,7 @@ const ZSite = struct {
 /// slots, `Index` fields name containers (`br.block_inst`, `repeat.loop_inst`), and plain
 /// integers are payloads (extra-array offsets, lengths, widths).
 /// Operand walker generic over Sema constness (single traversal, zero drift).
-/// FindWalker (*const Sema) is structurally write-incapable: replace writes need a
+/// RefReader (*const Sema) is structurally write-incapable: replace writes need a
 /// caller-supplied mutable pointer, and writableRef/writableExtra prune the mutable address before
 /// analysis (comptime branch), so const-side slot calls always carry null (a replace
 /// ctx arriving with null fails loudly in slot, never silently).
@@ -2259,6 +2259,11 @@ fn Walker(comptime SemaPtr: type) type {
 
 const RefWalker = Walker(*Sema);
 
+/// The find/collect instance: those call sites answer about an operand slot and never rewrite one,
+/// so they take the read-only walker, whose writable-address suppliers prune to null at comptime.
+/// A replace added to one of them would need a mutable pointer the type cannot hand out.
+const RefReader = Walker(*const Sema);
+
 /// The `Air.Inst.Data` fields the operand reflection in `memberOperands` cannot reach, named as
 /// "member.field". The list exists to be reported by the build-time check below.
 const UnenumeratedFieldReport = struct {
@@ -2501,7 +2506,7 @@ fn assertLowered(sema: *Sema) Zcu.SemaError!bool {
     // only.
     var seen: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer seen.deinit(gpa);
-    var walker = RefWalker{ .sema = sema };
+    var walker = RefReader{ .sema = sema };
     const unreported_ref = try scanUnreportedRefs(sema, gpa);
     defer gpa.free(unreported_ref);
     if (!(try assertEmitOrder(sema, main_body, &defined, &seen, &walker, unreported_ref, 0))) return false;
@@ -2580,7 +2585,7 @@ fn assertEmitOrder(
     body: []const Air.Inst.Index,
     full: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     seen: *std.AutoHashMapUnmanaged(Air.Inst.Index, void),
-    walker: *RefWalker,
+    walker: *RefReader,
     unreported_ref: []const bool,
     depth: u32,
 ) Zcu.SemaError!bool {
@@ -4928,7 +4933,7 @@ const OrderWalk = struct {
 /// reads the pseudo where it stands. Null = the shared walker refused an instruction, which means
 /// the caller must decline rather than mis-count.
 fn countReads(sema: *Sema, def: Air.Inst.Index, decline: *DeclineReason) Zcu.SemaError!?u32 {
-    var walker = RefWalker{ .sema = sema };
+    var walker = RefReader{ .sema = sema };
     var count: u32 = 0;
     const live_count: u32 = @intCast(sema.air_instructions.len);
     for (0..live_count) |user_idx| {
@@ -5202,7 +5207,7 @@ fn buildUsersIndex(
     try index.reset(gpa, live_count);
     var collected: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer collected.deinit(gpa);
-    var walker = RefWalker{ .sema = sema };
+    var walker = RefReader{ .sema = sema };
     for (0..live_count) |inst_idx| {
         const user: Air.Inst.Index = @enumFromInt(inst_idx);
         // An instruction outside the walked bodies is never emitted, so its edges cannot dangle.
@@ -5321,7 +5326,7 @@ const AllocDemote = enum {
 fn allocStaysOnStack(
     sema: *Sema,
     order_walk: *const OrderWalk,
-    walker: *RefWalker,
+    walker: *RefReader,
     unreported_ref: []const bool,
     alloc_inst: Air.Inst.Index,
     site_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, ZSite),
@@ -5441,7 +5446,7 @@ fn allocStaysOnStack(
 fn pseudoReadsStayInRun(
     sema: *Sema,
     order_walk: *const OrderWalk,
-    walker: *RefWalker,
+    walker: *RefReader,
     unreported_ref: []const bool,
     pseudo: Air.Inst.Index,
 ) Zcu.SemaError!bool {
@@ -5547,7 +5552,7 @@ test "a br names a container through its target or its operand, and nothing else
 fn blockStaysOnStack(
     sema: *Sema,
     order_walk: *const OrderWalk,
-    walker: *RefWalker,
+    walker: *RefReader,
     unreported_ref: []const bool,
     pseudo_target: *const std.AutoHashMapUnmanaged(Air.Inst.Index, PseudoTarget),
     block_inst: Air.Inst.Index,
@@ -5800,7 +5805,7 @@ fn scanUnreportedRefs(sema: *Sema, gpa: std.mem.Allocator) Zcu.SemaError![]bool 
     errdefer gpa.free(marked);
     @memset(marked, false);
     const datas = sema.air_instructions.items(.data);
-    var walker = RefWalker{ .sema = sema };
+    var walker = RefReader{ .sema = sema };
     for (0..live_count) |inst_idx| {
         const user: Air.Inst.Index = @enumFromInt(inst_idx);
         const bytes = std.mem.asBytes(&datas[inst_idx]);
@@ -5866,7 +5871,7 @@ fn auditRequested() bool {
 
 fn auditPrintedOperandsGated(sema: *Sema, gpa: std.mem.Allocator) Zcu.SemaError!void {
     const live_count: u32 = @intCast(sema.air_instructions.len);
-    var walker = RefWalker{ .sema = sema };
+    var walker = RefReader{ .sema = sema };
     var misses: usize = 0;
     var out_of_range: usize = 0;
     for (0..live_count) |inst_idx| {
@@ -6101,11 +6106,13 @@ fn directDeliveryOk(
 /// operands from the call its pseudo-instruction owns, so a value that reaches one has to be
 /// visible here; `visit` alone stops at the pseudo-instruction, and widening it would change the
 /// view the shape-driven passes were written against.
+/// The find-only call sites hand this the read-only walker instance: the walk answers about one
+/// operand slot per instruction and never rewrites one.
 fn walkUser(
-    walker: *RefWalker,
+    walker: anytype,
     user: Air.Inst.Index,
-    ctx: RefWalker.VisitContext,
-) Zcu.SemaError!RefWalker.VisitResult {
+    ctx: @TypeOf(walker.*).VisitContext,
+) Zcu.SemaError!@TypeOf(walker.*).VisitResult {
     const direct = try walker.visit(user, ctx);
     if (!direct.ok) return direct;
     const args = walker.visitStationArgs(user, ctx);
@@ -7413,7 +7420,7 @@ fn verifyEmittedBody(
     // Walk every block with the definitions visible at each instruction: the ones in blocks that
     // dominate it, plus the ones already laid down in the block itself. Each block hands the walk
     // its own range, so a use is answered from the same relation the materialized set used to hold.
-    var walker = RefWalker{ .sema = sema };
+    var walker = RefReader{ .sema = sema };
     for (0..block_count) |block| {
         const lo: usize = starts.items[block];
         const hi: usize = if (block + 1 < block_count) starts.items[block + 1] else body.len;
@@ -7971,7 +7978,7 @@ fn emitPlan(
         // one run need no frame space, so the slot becomes an entry-zone alloca instead. The
         // alloca is issued here and appended once, and the reader below takes it as it is.
         {
-            var walker = RefWalker{ .sema = sema };
+            var walker = RefReader{ .sema = sema };
             for (value_blocks.items) |inst| {
                 const block_ty = dataOf(sema, inst).ty_pl.ty.toType();
                 if (try blockStaysOnStack(
@@ -7991,7 +7998,7 @@ fn emitPlan(
         // leans conservative -- anything the visitor cannot see or classify puts the local back in
         // the frame -- and the count below is the measurement that judges it.
         {
-            var walker = RefWalker{ .sema = sema };
+            var walker = RefReader{ .sema = sema };
             var stack_resident: u32 = 0;
             for (alloc_insts.items) |inst| {
                 var demote: AllocDemote = .no_segment;
@@ -8032,7 +8039,7 @@ fn emitPlan(
         // a child that suspends and resumes takes the fresh pointer from the result argument of its
         // next call.
         {
-            var walker = RefWalker{ .sema = sema };
+            var walker = RefReader{ .sema = sema };
             for (station_slot_req.items) |pseudo| {
                 if (!try pseudoReadsStayInRun(
                     sema, &order_walk, &walker, plan.unreported_ref, pseudo,
@@ -8091,7 +8098,7 @@ fn emitPlan(
         // the payload is the slot. A read that crosses a further suspension reads a slot in the frame
         // that the rejoin arm fills, because a copy is the only thing that outlives the payload.
         {
-            var walker = RefWalker{ .sema = sema };
+            var walker = RefReader{ .sema = sema };
             for (yield_slot_req.items) |inst| {
                 const yield_ty = dataOf(sema, inst).ty_op.ty.toType();
                 if (try pseudoReadsStayInRun(
