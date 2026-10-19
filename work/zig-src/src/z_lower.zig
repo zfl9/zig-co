@@ -1702,7 +1702,7 @@ fn decodeStationSite(
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     if (tags[@intFromEnum(pseudo)] != .@"z_call") return null;
-    var child_r_ty: Type = datas[@intFromEnum(pseudo)].ty_pl.ty.toType();
+    const child_r_ty: Type = datas[@intFromEnum(pseudo)].ty_pl.ty.toType();
     const pseudo_payload = datas[@intFromEnum(pseudo)].ty_pl.payload;
     const inner_idx: Air.Inst.Index = @enumFromInt(sema.air_extra.items[pseudo_payload + 1]);
     if (tags[@intFromEnum(inner_idx)] != .call) return null;
@@ -1750,10 +1750,11 @@ fn decodeStationSite(
         _ = zcu.z_expand_active.swapRemove(interned_index);
     }
     // z-pass: a callee with an inferred error set reports its union unresolved; the body
-    // was just ensured above, so the resolved memo must exist (miss = decline, not guess).
-    if (resolveIesUnion(pt, child_r_ty)) |resolved_r_ty| {
-        child_r_ty = resolved_r_ty;
-    } else {
+    // was just ensured above, so the resolved memo must exist (miss = decline, not guess). The
+    // resolved union is not written back: `ZSite.child_r_ty` is the pseudo-instruction's own type,
+    // the type identity every AIR use of the station was built against, and the delivery tiers
+    // keep the pre-resolution form (an inferred-error-set callee delivers through its slot).
+    if (resolveIesUnion(pt, child_r_ty) == null) {
         log.debug("decline step=ies-unresolved", .{});
         return null;
     }
@@ -1768,18 +1769,23 @@ fn decodeStationSite(
         return null;
     };
     // The lists are filled last: every decline above returns null rather than an error, so an
-    // errdefer cannot cover them, and nothing before this point reads either list.
+    // errdefer cannot cover them, and nothing before this point reads either list. Only the user
+    // prefix is kept: the hidden trailing parameters are named by position in the ABI, not by the
+    // call site, so dropping them here makes `args[i]` pair with `ptypes[i]` by construction.
     try site.args.appendSlice(gpa, site_users);
-    try site.ptypes.appendSlice(gpa, callee_info.param_types.get(ip)[0..callee_info.param_types.len]);
+    try site.ptypes.appendSlice(
+        gpa,
+        callee_info.param_types.get(ip)[0 .. callee_info.param_types.len - z_hidden_param_count],
+    );
     return site;
 }
 
 // ==== Part 13: survey types ===
 /// One admitted `z_call` station as the survey sees it: the callee ref, the user arguments
-/// together with the callee's parameter types (the hidden trailing parameters included, so user
-/// argument i pairs with `ptypes[i]`), the child frame type and the child's user result type. A
-/// child frame is persistent and the child re-drives through its own dispatch, so re-calling
-/// child k is idempotent.
+/// together with their parameter types (both lists carry the user prefix; the hidden trailing
+/// parameters are dropped at decode, so argument i pairs with `ptypes[i]` by construction), the
+/// child frame type and the child's user result type. A child frame is persistent and the child
+/// re-drives through its own dispatch, so re-calling child k is idempotent.
 const ZSite = struct {
     callee_ref: Air.Inst.Ref,
     args: std.ArrayListUnmanaged(Air.Inst.Ref),
@@ -3419,6 +3425,10 @@ fn driveActorInner(
 const Arm = enum { body, then_body, else_body };
 const PseudoLoc = struct { owner: ?Air.Inst.Index, arm: Arm, pos: usize };
 
+/// The two bodies a `cond_br` can own, split out of `Arm` so `condArmOf` cannot be handed `.body`
+/// and silently answer its else arm.
+const CondArm = enum { then_body, else_body };
+
 /// Which pseudo-instruction family a search looks for: `.drive` = the resume/cancel pair (the drive
 /// layer), `.spawn` = z_spawn. z_call and z_yield are found by their own walks, not through this
 /// enum.
@@ -3538,14 +3548,16 @@ fn locatePseudoRec(
 
 /// cond arm read/write (symmetric: read arm slices / write back the whole cond payload;
 /// hints kept). Returns an offset handle: the arm stays readable across later appends.
-fn condArmOf(sema: *const Sema, owner: Air.Inst.Index, arm: Arm) BodyRef {
+fn condArmOf(sema: *const Sema, owner: Air.Inst.Index, arm: CondArm) BodyRef {
     const payload = dataOf(sema, owner).pl_op.payload;
     const view = airViewOf(sema);
     const cond_extra = view.extraData(Air.CondBr, payload);
     const then_len: usize = cond_extra.data.then_body_len;
     const else_len: usize = cond_extra.data.else_body_len;
-    if (arm == .then_body) return borrowBody(sema, cond_extra.end, @intCast(then_len));
-    return borrowBody(sema, cond_extra.end + then_len, @intCast(else_len));
+    return switch (arm) {
+        .then_body => borrowBody(sema, cond_extra.end, @intCast(then_len)),
+        .else_body => borrowBody(sema, cond_extra.end + then_len, @intCast(else_len)),
+    };
 }
 
 /// Body window of the single body a container instruction owns. This is the one place that
@@ -3602,9 +3614,14 @@ fn writeOwnBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const Air.Ins
 /// the appends synthesis performs). The main body has no container: convert its live slice
 /// at the borrow point (no append happens inside this call, so the conversion is exact).
 fn ownerBodyOf(sema: *const Sema, pseudo_loc: PseudoLoc) BodyRef {
-    if (pseudo_loc.arm != .body) return condArmOf(sema, pseudo_loc.owner.?, pseudo_loc.arm);
-    if (pseudo_loc.owner == null) return bodyRefOf(sema, airViewOf(sema).getMainBody());
-    return ownBodyOf(sema, pseudo_loc.owner.?);
+    switch (pseudo_loc.arm) {
+        .body => {
+            if (pseudo_loc.owner == null) return bodyRefOf(sema, airViewOf(sema).getMainBody());
+            return ownBodyOf(sema, pseudo_loc.owner.?);
+        },
+        .then_body => return condArmOf(sema, pseudo_loc.owner.?, .then_body),
+        .else_body => return condArmOf(sema, pseudo_loc.owner.?, .else_body),
+    }
 }
 
 /// Write back the owner body (new payload re-pointed, old body orphaned; cond arms
@@ -3905,7 +3922,12 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.Se
         defer zcu.comp.mutex.unlock();
         const interned_index = callee_value.toIntern();
         if (zcu.z_frame_ty_of.get(interned_index)) |owner_frame_ty| break :blk Type.fromInterned(owner_frame_ty);
-        const owner_nav = ip.indexToKey(interned_index).func.owner_nav;
+        // Sema refuses a spawn target that is not a function value, and the station decoder guards
+        // the same unpack; keeping the guard local means a future non-function callee declines
+        // instead of reading the wrong union field.
+        const callee_key = ip.indexToKey(interned_index);
+        if (callee_key != .func) return spawnSkip("the spawn callee is not a function value");
+        const owner_nav = callee_key.func.owner_nav;
         if (zcu.z_frame_ty_of.get(@enumFromInt(@intFromEnum(owner_nav)))) |owner_frame_ty|
             break :blk Type.fromInterned(owner_frame_ty);
         if (zcu.z_expand_active.contains(interned_index)) return spawnSkip("if (zcu.z_expand_active.contains(interned_index))");
@@ -4998,24 +5020,21 @@ fn lowerTries(
         for (0..live_count) |user_idx| {
             const user: Air.Inst.Index = @enumFromInt(user_idx);
             if (user == inst) continue;
-            const found = try walkUser(&walker, user, .{ .find = inst });
-            if (!found.ok) {
-                markWalkUnsupported(decline, sema, user);
-                return false;
-            }
-            if (!found.found) {
-                if (dataHoldsRef(sema, user, inst)) |word| {
-                    reportMissedRef(sema, user, inst, word);
-                    return false;
-                }
-                continue;
-            }
+            // One walk answers both questions: the replacement reports whether it found the
+            // instruction, so a hit rewrites the operand and a miss leaves it alone. The
+            // membership pre-walk this replaced only repeated the traversal.
             const outcome = try walkUser(&walker, user, .{
                 .replace = .{ .old = inst, .new = payload.toRef() },
             });
             if (!outcome.ok) {
                 markWalkUnsupported(decline, sema, user);
                 return false;
+            }
+            if (!outcome.found) {
+                if (dataHoldsRef(sema, user, inst)) |word| {
+                    reportMissedRef(sema, user, inst, word);
+                    return false;
+                }
             }
         }
     }
@@ -5292,6 +5311,7 @@ fn allocStaysOnStack(
     sema: *Sema,
     order_walk: *const OrderWalk,
     walker: *RefWalker,
+    unreported_ref: []const bool,
     alloc_inst: Air.Inst.Index,
     site_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, ZSite),
     demote: *AllocDemote,
@@ -5341,15 +5361,16 @@ fn allocStaysOnStack(
             continue;
         }
         if (!refs.found) {
-            // The visitor's table is the only thing that can miss a reference the encoder wrote
-            // down, and its silence is not evidence: the typed probe reads the payload's aligned
-            // words and decides on the reference encoding itself, so a hit here is an internal
-            // invariant break. The local then keeps its frame slot and the miss is reported
-            // instead of being believed.
-            if (dataHoldsRef(sema, user, alloc_inst)) |word| {
-                reportMissedRef(sema, user, alloc_inst, word);
-                if (first == null) first = .missed_ref;
-                fired.insert(.missed_ref);
+            // Only a marked instruction can hold a reference the walk does not report (see
+            // dataHoldsRef). The gate that builds the users index declined on every marked in-body
+            // instruction, so the probe runs off the common path; the local still keeps its frame
+            // slot and the miss is reported instead of being believed.
+            if (user_idx < unreported_ref.len and unreported_ref[user_idx]) {
+                if (dataHoldsRef(sema, user, alloc_inst)) |word| {
+                    reportMissedRef(sema, user, alloc_inst, word);
+                    if (first == null) first = .missed_ref;
+                    fired.insert(.missed_ref);
+                }
             }
             continue;
         }
@@ -5410,6 +5431,7 @@ fn pseudoReadsStayInRun(
     sema: *Sema,
     order_walk: *const OrderWalk,
     walker: *RefWalker,
+    unreported_ref: []const bool,
     pseudo: Air.Inst.Index,
 ) Zcu.SemaError!bool {
     const run_seg = (order_walk.seg_of.get(pseudo) orelse return false) + 1;
@@ -5420,9 +5442,13 @@ fn pseudoReadsStayInRun(
         const refs = try walkUser(walker, user, .{ .find = pseudo });
         if (!refs.ok) return false;
         if (!refs.found) {
-            if (dataHoldsRef(sema, user, pseudo)) |word| {
-                reportMissedRef(sema, user, pseudo, word);
-                return false;
+            // See allocStaysOnStack: only a marked instruction can hold a reference the walk does
+            // not report, and the users-index gate removed the common path.
+            if (user_idx < unreported_ref.len and unreported_ref[user_idx]) {
+                if (dataHoldsRef(sema, user, pseudo)) |word| {
+                    reportMissedRef(sema, user, pseudo, word);
+                    return false;
+                }
             }
             continue;
         }
@@ -5511,6 +5537,7 @@ fn blockStaysOnStack(
     sema: *Sema,
     order_walk: *const OrderWalk,
     walker: *RefWalker,
+    unreported_ref: []const bool,
     pseudo_target: *const std.AutoHashMapUnmanaged(Air.Inst.Index, PseudoTarget),
     block_inst: Air.Inst.Index,
 ) Zcu.SemaError!bool {
@@ -5522,9 +5549,14 @@ fn blockStaysOnStack(
         const refs = try walkUser(walker, user, .{ .find = block_inst });
         if (!refs.ok) return false;
         if (!refs.found) {
-            if (dataHoldsRef(sema, user, block_inst)) |word| {
-                reportMissedRef(sema, user, block_inst, word);
-                return false;
+            // See allocStaysOnStack: only a marked instruction can hold a reference the walk does
+            // not report, and the users-index gate removed the common path. A `br` still names its
+            // container by target, which the walk reports separately.
+            if (user_idx < unreported_ref.len and unreported_ref[user_idx]) {
+                if (dataHoldsRef(sema, user, block_inst)) |word| {
+                    reportMissedRef(sema, user, block_inst, word);
+                    return false;
+                }
             }
             if (!brNamesContainerLive(sema, user, block_inst)) continue;
         }
@@ -5704,6 +5736,12 @@ comptime {
 /// in the frame, decline the body), so a hit never admits a tier. The step is the alignment of a
 /// `Ref`, because a match stitched from the tail of one field and the head of the next is what a
 /// ReleaseFast-shaped body produced once.
+///
+/// Reachability: a hit means the payload holds a reference the operand walk does not report, which
+/// is exactly what `scanUnreportedRefs` marks, and building the users index declines on every
+/// marked instruction inside a walked body. Callers therefore check the instruction's mark first:
+/// what reaches the probe is marked material outside the walked bodies (never emitted) at most,
+/// and the probe stays target-specific there instead of trusting the coarser mark.
 fn dataHoldsRef(sema: *const Sema, user: Air.Inst.Index, target: Air.Inst.Index) ?u8 {
     const data = &sema.air_instructions.items(.data)[@intFromEnum(user)];
     const bytes = std.mem.asBytes(data);
@@ -7912,7 +7950,9 @@ fn emitPlan(
             var walker = RefWalker{ .sema = sema };
             for (value_blocks.items) |inst| {
                 const block_ty = dataOf(sema, inst).ty_pl.ty.toType();
-                if (try blockStaysOnStack(sema, &order_walk, &walker, &pseudo_target, inst)) {
+                if (try blockStaysOnStack(
+                    sema, &order_walk, &walker, plan.unreported_ref, &pseudo_target, inst,
+                )) {
                     const alloc_idx = try writer.appendAlloc(try naturalPtrType(pt, block_ty));
                     try z_main.append(gpa, alloc_idx);
                     try block_stack.put(gpa, inst, alloc_idx);
@@ -7931,7 +7971,9 @@ fn emitPlan(
             var stack_resident: u32 = 0;
             for (alloc_insts.items) |inst| {
                 var demote: AllocDemote = .no_segment;
-                if (!try allocStaysOnStack(sema, &order_walk, &walker, inst, &site_of, &demote)) {
+                if (!try allocStaysOnStack(
+                    sema, &order_walk, &walker, plan.unreported_ref, inst, &site_of, &demote,
+                )) {
                     log.debug("alloc demote: reason={s}", .{@tagName(demote)});
                     continue;
                 }
@@ -7968,7 +8010,9 @@ fn emitPlan(
         {
             var walker = RefWalker{ .sema = sema };
             for (station_slot_req.items) |pseudo| {
-                if (!try pseudoReadsStayInRun(sema, &order_walk, &walker, pseudo)) continue;
+                if (!try pseudoReadsStayInRun(
+                    sema, &order_walk, &walker, plan.unreported_ref, pseudo,
+                )) continue;
                 const pseudo_site = site_of.get(pseudo).?;
                 const alloc_idx = try writer.appendAlloc(try naturalPtrType(pt, pseudo_site.child_r_ty));
                 try z_main.append(gpa, alloc_idx);
@@ -8026,7 +8070,9 @@ fn emitPlan(
             var walker = RefWalker{ .sema = sema };
             for (yield_slot_req.items) |inst| {
                 const yield_ty = dataOf(sema, inst).ty_op.ty.toType();
-                if (try pseudoReadsStayInRun(sema, &order_walk, &walker, inst)) {
+                if (try pseudoReadsStayInRun(
+                    sema, &order_walk, &walker, plan.unreported_ref, inst,
+                )) {
                     try yield_direct.put(gpa, inst, {});
                     continue;
                 }
