@@ -259,6 +259,12 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - 处置选项：①删掉泛型参数与 `read_only` 及两处 null 分支，`sema: *Sema` 写死；
   ②保留机制并**真的**用它（把 8 处 `.find` 与 1 处 `.collect` 换成只读实例，让"不写"由类型强制，
   `.replace` 的 ctx 在这些调用点本来就传不进去）。倾向 ②：这三类调用点不该写，用类型表达比用注释表达强。
+- **2026-10-19 处置（数据模型/防御批次三）**：选 ②，并顺带修掉 doc 名漂移（`FindWalker` ⇒ `RefReader`）。新增
+  `RefReader = Walker(*const Sema)`；八处 `.find` 与一处 `.collect` 的宿主函数改用只读实例，另把 `assertEmitOrder`
+  （`.verify` 只读，同“不写”族）一并归入，避免留“一个只读站点仍是可写实例”的半状态；`walkUser` 改为对实例类型泛型。
+  改后 `RefWalker` 只剩五处 `.replace` 站点（`lowerTries`、`placeReads`、`emitPlan` 三段改写）⇒“不写”由类型强制：
+  在只读实例上写 `.replace` 拿不到可变地址，编译期就报错；`slot` 里 “replace on read-only walker” 仍当空地址到达时的响亮兜底。
+  语义零变化（三种只读 ctx 都不读 `ptr`）。指纹 b516c3c9；539/539、63/63＋16 闸、64/64、探针 8/8，读数逐字不变。
 
 ### D14 `emitPlan` 序言改写处的注释称 "RefWalker declines the `z_*` operand shapes"，今天不成立 · 文档漂移 · 低危
 
