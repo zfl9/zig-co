@@ -639,6 +639,7 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   - 水线（指纹 043ffdf3）：正 541/541（drain- 子集 5/5）、拒 63/63＋16 闸、单元 64/64、探针 8/8；读数仅
     `audit done: 0 findings (58 impure scopes)` 变化（57→58，新增的 `writeDrainBody` 是追加者），其余逐字不变。
   - (c) 文案一并收束：被拒的伪指令现在由扩展循环先记 `drive_shape`/`spawn_shape`，不再只落到 `emit_shape`。
+  - 更正（同日，转正后复跑）：三个 drain 探针移入 `tests/` 后全量正例为 **544/544**（余读数不变）。
 
 ### D41 `loop_switch_br` 的零宽操作数：pass 给 void 操作数发帧槽并 store 它，提交后后端 panic · 结构/行为 · 低危（形状上游本就致命）
 
