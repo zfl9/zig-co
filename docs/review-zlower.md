@@ -51,7 +51,7 @@
 | U14 | 4558–4923 | `OrderWalk` | ✅ 已读 | `baba8daa` |
 | U15 | 4924–5189 | `lowerTries` | ✅ 已读 | `2e44bee4` |
 | U16 | 5190–5450 | `spillAnalyze` + `allocStaysOnStack` | ✅ 已读 | `19ea26d5` |
-| U17 | 5450–5867 | 站点/操作数/名册助手 | ⬜ 未读 | |
+| U17 | 5450–5867 | 槽/操作数自检助手（`blockStaysOnStack`、payload window 两表、`dataHoldsRef`、`scanUnreportedRefs`、`auditPrintedOperands`） | ✅ 已读 | `09847030` |
 | U18 | 5868–6092 | `planBuild` / `planAudit` | ⬜ 未读 | |
 | U19 | 6093–7072 | survey/verify 助手（含 `surveyBodyRef`） | ⬜ 未读 | |
 | U20 | 7073–7400 | `dominatorIntervals` / `verifyEmittedBody` | ⬜ 未读 | |
@@ -372,15 +372,18 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   `error: z_fn callee must be a function`（指向 callee 实参处）——Sema 先拒，pass 根本没跑到 ⇒ 今天不可达。
 - 修法（择一）：补一行同款守卫（`!= .func` ⇒ `spawnSkip("…")`），或把"依赖 Sema 的 callee-kind 门"写进注释。防御一致性，不是活缺陷。
 
-### D23 源码注释引 doc/spec 节号（3 处） · 注释与实现一致 · 低危
+### D23 源码注释引 doc/spec 节号（5 处） · 注释与实现一致 · 低危
 
 - 4466：`// cases (conventions 7.1: reserve once, then write with `Assume` calls only).`
   而 `docs/conventions.md` 确有 `### 7.1 air_extra 借用纪律`（内容与此处规则一致）⇒ 引用**准确**，但方向是**源码→doc**，正是被禁的那个方向。
 - 同形先例已清过：`review-report.md` R2-24（`CMakeLists.txt:42` 引 `conventions.md §6` 等）在 `c598665a` 全数改为 rationale 内联（"与‘源码注释不引 doc’同精神"）；本处是同一扫除的漏网。
-- **家族成员（本单元补齐，全档 grep 确认只有这 3 处）**：`5235` 的 `Spec 1.1 asks for non-scalar values across suspends`、
+- **家族成员（本单元补齐；当时报的条数 3 是错的，见下一条更正）**：`5235` 的 `Spec 1.1 asks for non-scalar values across suspends`、
   `5250` 的 `Spec chapter 4 asks for exactly this: …` —— 指向的是规范（`docs/zpass-final.md`）而非 doc，指针形态相同（节号会随规范改版而漂移）；
   其余源文件（含上游）只有“the language spec / C99 spec”这类泛指，无项目节号引用。
-- 修法：三处都改为语义实述（前两处把“非标量也要跨挂起”“访问不离开声明段即免帧”直接写成句子）；
+- **更正（U17，2026-10-19）**：上面“全档 grep 只有这 3 处”**不成立** —— 那条 grep 是**大小写敏感**的（只搜大写拼写），
+  漏掉两处小写 `spec chapter 4`：`5564`（`allocUseIsPlainAccess` 的“the conservative side of spec chapter 4 is to promote”）与
+  `7899`（`emitPlan` 的“On-demand promotion (spec chapter 4)”）。全档实计 **5 处**：4466 / 5235 / 5250 / 5564 / 7899。
+- 修法：五处都改为语义实述（前两处把“非标量也要跨挂起”“访问不离开声明段即免帧”直接写成句子）；
   **可追溯锚点去留待裁**：spec 引用同时是“spec 追溯”链的证据形式，若裁定保留，建议在台账里统一登记而不是留在源码。
 
 ### D24 `LowerWriter.append` 零调用者（唯一入口是 `appendInstIndex`） · 死码 · 低危
@@ -427,7 +430,7 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   而函数体（5702）按 `@alignOf(Air.Inst.Ref)` 步进，且**紧随其后的函数内注释**（5692-5701）明确记着逐字节扫描会接受“跨字段拼接的匹配”——"which is what a loop with many locals produced once its AIR was built for ReleaseFast"（一次真实误报）⇒ 与首句正好相反。
 - 修法：删掉首句的那半句（"The byte step… slipping past;"），保留对齐步进的理由（函数内那段已完成论证）。
 
-### D30 两处 `dataHoldsRef` 自检在门后打不到，却对每条非 user 指令跑一次扫描 · 死码/性能形状 · 低危
+### D30 三处 `dataHoldsRef` 自检在门后打不到，却对每条非 user 指令跑一次扫描 · 死码/性能形状 · 低危
 
 - `allocStaysOnStack`（5326-5334）与 `pseudoReadsStayInRun`（5405-5412）的 `!found ⇒ dataHoldsRef ⇒ reportMissedRef` 臂，在 `spillAnalyze` 走通之后**不可能**在 body 内命中：
   `buildUsersIndex`（5163）对任何被 `scanUnreportedRefs` 标记的 in-body 指令直接 `return false` ⇒ `emitPlan` 在 7823 就 decline，7908/7945/8003 根本到不了。
@@ -436,6 +439,26 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - 代价却落在正常路径上：两处的 `!found` 分支对**每 alloc/每 pseudo × 每条指令**都要跑一遍对齐字扫描 ⇒ O(locals × 指令数) / O(pseudo × 指令数)（E1 的四个热点形状里没体现，属可省成本）。
 - 处置候选（待裁）：(a) 删两处臂，注释写明“门已在 5163 decline，这里靠它”（与 5145-5147 的既有措辞一致）；
   (b) 若想保留“这里再响一次”的防御，用 `unreported_ref[inst_idx]` 做 O(1) 判定替代逐字扫描。
+- **补记（U17，2026-10-19）：第三处 = `blockStaysOnStack`（5508）**，同一形状（`!found ⇒ dataHoldsRef ⇒ reportMissedRef`
+  ＋ `return false` 保守降级），且代价面最大：它在 `emitPlan` 的**每值容器**循环（7889）里每个容器跑一趟全指令走查
+  （`for (0..inst_count)` ⇒ 每容器 × 每条指令一次 `walkUser` ＋ 一次对齐字扫描）⇒ O(容器数 × 指令数)。
+  可达性同上（in-body 命中已在 7823 decline；只剩 out-of-body/合成指令能命中，命中即误报噪声）；处置候选同 (a)/(b)。
+
+### D31 行话清扫未清完：源码 1 × `oracle`，活跃 doc/工具多处 `harness`/`golden` · 文档/语言纪律 · 低危
+
+- 背景：`conventions.md` §8（2026-10-18，`60cba0b9`）禁用借来的英文行话（例子里点名 `oracle`/`golden`/`harness`），自检口径是“连云一起 grep”；
+  那笔共改 10 个文件（3 篇文档、3 个测试、2 个工具脚本、1 篇会话档、`docs/README.md`），之后没人再跑过 §8 的那条 grep。
+- 实测残留（活跃集；冻结档 `docs/sessions/**` 与 `docs/review-report.md` 不计）：
+  - `oracle`：`work/zig-src/src/z_lower.zig:5826`（`auditPrintedOperandsGated` 注释）。写入时间 2026-09-21（`dacd719b`）**早于** §8
+    ⇒ 属**清扫漏网**，不是违规写作；但它是源码树里唯一的残留，恰好就是 §8 举的那个例子。
+  - `golden`：`work/tools/zig_source_ast_cli.zig` 10 处（含**标识符** `GoldenFile`/`GoldenDirectory`、测试名里的 checked-in golden、输出串 golden refreshed）、
+    `work/tools/README.md` 2、`work/tools/run-zig-source-ast.sh` 1、`work/run-reject.sh` 1、fixture 文件名/内容 3（`work/tools/testdata/zig-source-ast-golden*.{zig,json}`）。
+  - `harness`：`docs/conventions.md` 3（`191`/`197` 是散文；`66` 是**运行时输出串** `HARNESS-ACCOUNTING-ERROR`，由 `work/run.sh:458` 发出）、
+    `work/run.sh` 2（1 条注释 ＋ 该串）、`work/tools/gen-shape-matrix.py` 2、`tests/panic-zfn-noreturn.zig:10`（注释）。
+- 两类要分开裁：(a) **散文/注释**（可直接改写成实述，如 the golden fixture → “基准 JSON 夹具”、the harness judges a case by exit status → “跑套件的脚本按退出码判定”）；
+  (b) **标识符/字符串/文件名**（`GoldenFile`/`GoldenDirectory`、`HARNESS-ACCOUNTING-ERROR`、`zig-source-ast-golden.json`）——改名要同步 fixture、工具、文档与检出门，属机械但跨文件的改动。
+- 另：§8 自己的正文（`docs/conventions.md:191/197`）也用了 `harness`，与同节禁令不一致（改写为“跑套件的脚本”即可）。
+- 处置建议（待裁）：要么把 §8 的口径收窄为“只约束新写文本”（承认存量是历史），要么补一次清扫（散文先行，标识符/文件名另开一笔）。
 
 ## 疑点
 
@@ -1066,3 +1089,41 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - `walkUser` 的“站点实参”半边 = `visitStationArgs`（2011）：只对 `z_call` 伪指令、且只看它**内层 call** 的载荷操作数 ✓（不是 plan 的 `site.args` 快照，walker 也没有 `sites` 字段）
   ⇒ `allocStaysOnStack` 的 `.station_arg` 预检与它互补（预检看 plan 的快照）：两处合并检查后，子帧参数里的本地地址既不会被漏掉，也能拿到具名原因 ✓。
 - 单元边界 5450 落在 `brNamesContainer` 的单测里；本单元实读到 5477（单测收尾）＋顺读 `blockStaysOnStack` 头部作上下文（逐行归 U17）✓。
+
+### U17（5450–5867）`blockStaysOnStack`、`allocUseIsPlainAccess`、payload window 两表、`dataHoldsRef`、`reportMissedRef`、`scanUnreportedRefs`、`zpass_tags`/`audit_skip_tags`、`auditPrintedOperands(Gated)`
+
+读法：全文逐行 ＋ 跨单元契约核对（`scanUnreportedRefs` 的标记 ↔ `buildUsersIndex` 的门 ↔ 三处 `dataHoldsRef` 自检的可达性；
+`payloadWindow` 窗口表 ↔ `check-air-data-lockstep.py` 的两张表与 walker 臂；`brNamesContainerLive` 的“写侧不是 use” ↔ `blockStaysOnStack` 的两条补路）
+＋ 计数与界复算（`tag_count` 钉、`narrow_window_tags` 35 行、`code_cited_window_tags` 8 行、窗口越界算术）
+＋ 负结果核实（`scanUnreportedRefs` 对 `!ok` 不标记、窗口窄于 needle 时早退、`payload_window` 默认值与 union 大小的关系）。
+
+已核清：
+
+- **`blockStaysOnStack`**：段锚定**不在容器自身**（doc 写明理由：容器是“站在打破它的 body 之前的头部”，它自己的段是最早那段 ⇒ 要求在段里读会拒掉“只活在更晚单一 run”的槽 ✓）；
+  use 的三条来源（walker 报的 use、`brNamesContainerLive` 的目标/操作数、`pseudo_target` 的 `.block` 投递）与四条判定（`!ok` ⇒ false、`stationRunsAfterUse` ⇒ false、`seg_of` 缺项 ⇒ false、`common_seg` 不等 ⇒ false）✓；
+  投递段 `seg_of(site) + 1` 与 `pseudoReadsStayInRun` 的 `run_seg = seg_of(pseudo) + 1` 同口径 ✓；有意**不带重定义屏障**的理由写在 doc（投递是该循环自己叫不出名字的写，猜一个正是屏障要防的错）✓；
+  调用点 7889 在 `value_blocks` 循环里（每值容器一次）✓；`walker` 在循环外复用一个（`.find` 只读 ✓）。
+- **`allocUseIsPlainAccess`**：`.load`/`.dbg_var_ptr`/`.dbg_var_val` ⇒ 读；`.store`/`.store_safe` 只在 `bin_op.lhs` 解出该 alloc 时算访问（`toIndexAllowNone` 让 comptime 目的地址自然落 false ⇒ 保守提升 ✓）；原子族有意在外（理由写在旁 ✓）。
+- **`payload_window` 表族**：`air_data_payload_bytes = 8` ＋ comptime 逐 member 检查 `@sizeOf ≤ 8` ＋ comptime tag 稠密性检查（表按下标索引的前提）✓；
+  `tag_count = 222` 由 comptime 块（4694）钉住 `Air.Inst.Tag` 的 enum 字段数（不符即 `@compileError` 要求“place the new tag” ✓）；`narrow_window_tags`（35 行）与 `code_cited_window_tags`（8 行，逐行带 writer 出处注释）合出 `payload_window`；
+  `payloadWindow(tag, available) = @min(available, window)` ⇒ 窗口永不越过读到的字节数 ✓；“表里没有的 tag 保留满窗”（注释写明：上游新增 tag 不会被误窄化）✓；
+  门侧核对：`check-air-data-lockstep.py` 从 `Air.zig` 自己那句 “Uses the `X` field.” 反推 `expected`（35），与两张表逐行比对、再与 walker 臂的 member 比对（本轮实跑 `narrow=35 overrides=35 cited=8` ✓）⇒ doc 里 “re-derives / compares / fails when either drifts” 每个动词都对得上 ✓。
+- **`dataHoldsRef`**：窗口内按 `@alignOf(Air.Inst.Ref)` 步进 ＋ needle = `target.toRef()`（bit31 置位）⇒ 只会命中真引用 ✓；`payload_len < needle.len` 早退（`no_op` 之类零尺寸 member 的窗口直接答 null ✓）；
+  `word` 出参 = 字节偏移（`log` 报的就是它）✓；命中者都落在自检臂里（D30 家族）。
+- **`reportMissedRef`**：`log.err`（理由写明：ReleaseSmall 下 `warn` 被丢）✓；字段 user/tag/target/word 足够定位 ✓。
+- **`scanUnreportedRefs`**：一次扫描、`errdefer` 释放 ✓（调用者两处：2499 `assertLowered` 的 `defer gpa.free`、7499 `FlatPlan.deinit`）；逐指令 × 窗口内对齐字解码（`toIndexAllowNone` 跳过 interned ✓）＋ `>= live_count` 跳过越界 ✓；
+  `!found.ok` 或 `found.found` ⇒ 不标记（前者 = walk 弃权、函数已在别处 decline；后者 = walk 已报）✓；`marked` 的消费侧都带 `inst_idx < len` 界（2610/5163/7347）⇒ 其后 AIR 增长不会越界 ✓。
+- **`zpass_tags`/`audit_skip_tags`/`auditSkips`**：两组与 `container_tags` 的相交检查进 comptime（`auditTagSetsDisjoint`）✓；`audit_skip_tags = {br, repeat}` 的依据（全量审计只报这两个、且命中全是块/循环目标 ⇒ 渲染不是操作数表）写在注释 ✓；
+  `auditSkips` 三段（本 fork 标签、渲染非操作数的两 tag、容器族）与“容器渲染会走 pass 正在改写的 extra 跨度 ⇒ 曾段错误”的理由一致 ✓。
+- **`auditPrintedOperands(Gated)`**：`comptime` 包住 `build_options.enable_debug_extensions`（release 里整段消失）＋ env 门（`ZIG_CO_AUDIT_AIR_OPERANDS`，5798）✓；每轮重取 `airViewOf` 并**长度变了就停**（注释：陈旧视图会解引用已释放内存 —— `aaff3802` 那类事故的教训进了工具 ✓）；
+  `%` 扫描跳过 `%tN`/`%bN`/自身 `%N`，越界渲染单独计数（注释写明“报出来比跳过好，数字留档”）✓；每次渲染后逐引用问 walk，`!ok` 或 `found` 跳过 ✓；收尾两行日志区分“无分歧/有分歧”✓。
+
+发现：**D31**（新增；D23 与 D30 各补一条更正/补记）。疑点：无新增。
+
+记录级观察：
+
+- **`blockStaysOnStack` 是 D30 家族的第三处**，且代价面最大（每值容器 × 全指令范围），已并入 D30 补记。
+- **D23 的条数是错的**：全档实为 5 处（当时 grep 大小写敏感，漏了两处小写 `spec chapter 4`），已在 D23 加更正。
+- **§8 的行话清扫只做了半程**（源码 1 处 `oracle`、活跃 doc/工具多处 `harness`/`golden`）：D31 记了完整清单与“散文 vs 标识符/文件名”的分裁建议。
+- 负结果（留证）：`payload_len` 的两种取值面（窄 member 4 / 满窗 8）都不会让对齐步进越窗；`payload_window` 的默认值（8）不依赖 `@sizeOf(Air.Inst.Data)`——后者更小时由 `@min(available, …)` 兜住 ✓；`dataHoldsRef` 与 `scanUnreportedRefs` 的 needle 同源（都走 `toRef()`）⇒ 两个扫描不会对同一字节给出相反判定 ✓。
+- 单元边界：5867 落在 `auditPrintedOperandsGated` 与 `planBuild` 之间；实读到 5872（`planBuild` 头部两行）作 U18 上下文 ✓。
