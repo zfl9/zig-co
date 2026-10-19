@@ -597,6 +597,12 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - 两个调用点都会把它报成“未解析”并 decline：`decodeStationSite` 的 `decline step=ies-unresolved`（1771-1776）与 `emitPlan` 的同名步（7519-7523，注释还写着 decline loudly while it is still open）——
   decline 本身是安全方向（回退旧管线），但 OOM 被吞掉、诊断指向错误事实，且与同族 `naturalPtrType`（原样传播 OOM）不一致。
 - 处置候选（待裁）：把签名改成 `Zcu.SemaError!?Type`（两处调用点都能传播错误，`pt.errorUnionType` 用 `try` 即可）；或至少把 OOM 与“未解析”在日志里分开。
+- **2026-10-19 处置（指纹 `7c5ec123`）**：签名改 `std.mem.Allocator.Error!?Type`（`pt.errorUnionType` 的错误集就只有它），
+  `catch null` 换成 `try`；两个调用点各加一个 `try` ⇒ `decodeStationSite` 的 `ies-unresolved` decline 与 `emitPlan`
+  的同名步都不再吞 OOM（内存不足照常上抛；`Zcu.SemaError` 含 `OutOfMemory`）。doc 合并为一段：`null` = 集合仍未收口
+  （decline，不猜）；OOM 传播，与同族 `naturalPtrType` 一致 ⇒ “unresolved” 报文只再指向它真正观察到的事实。
+  未做故障注入（OOM 无法确定性触发，与 D32/D34 同口径）；水线（指纹 `7c5ec123`）：正 545/545、拒 63/63 ＋ 16 闸、
+  单元 64/64、探针 8/8，读数**逐字不变**（错误路径改动，正常编译不经过）。
 
 ### D39 `yield_count` 只写不读（死代码）· 死码 · 低危
 
