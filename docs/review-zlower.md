@@ -349,8 +349,28 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   被拒 spawn 则伪指令留存 ⇒ 整体被拒 ⇒ 盲区目前只存在于"尚未展开的活伪指令"这一瞬态。
 - **修法方向**：① 搜索与定位一起扩到 switch 臂（`unwrapSwitch`/`iterateCases` ＋ else），回写侧需要 switch 载荷重建
   （cond 的类比已存在：`condArmOf` 读 ＋ 重指 `pl_op.payload`；switch 的 per-case 体在同一段 extra 里，重建整段载荷并重指 payload 即可，
-  与既有 `switch ... continue :label` 真支持用的是同一族手段）；② 顺手补诊断：收尾时若"应收"的伪指令仍有残留就标具名理由
+  与既有 `switch ... continue :label` 真支持用的是同一族手段）；② 顺手补诊断：收尾时若“应收”的伪指令仍有残留就标具名理由
   （别只在 `skipped` 非空时才标），这样至少不会落成 "unknown"。
+- **2026-10-19 处置（support，指纹 `4e8bb88e`）**：按①支持落地，四段一起改：
+  - **搜索**：`findUnskippedRec` 增 `.switch_br`/`.loop_switch_br` 臂 —— 逐个 case 体与 else 体递归
+    （`view.unwrapSwitch(inst).iterateCases()`，与 survey/发射器同一族读取）；`findUnskipped` 文档同步删掉
+    "switch-arm … stay out for now"。
+  - **定位**：`locatePseudoRec` 同增；落点带 `case_idx` ⇒ `Arm` 增 `.case_body`/`.switch_else`、`PseudoLoc` 增 `case_idx`
+    （`sameBody` 一并比较 case：两个 case 是不同的体）。
+  - **读回**：新 helper `switchArmOf(sema, owner, case_idx?)` 成为 switch 臂的唯一读取处（`null` 读 else 体）；
+    `surveyBodyMembers` 的 `.case_body`/`.switch_else` 两臂改为调它（原内联实现搬进 helper），`ownerBodyOf` 增两臂。
+  - **回写**：新 `writeSwitchBody` —— switch 的体长内联在“它后面每一个臂”之前，改一个体必须整段重建：hint 袋逐字复制
+    （分支数不变 ⇒ 权重仍指同一条边）、每个 case 的 items/ranges/body、被改臂按新长度、else 体殿后，然后重指
+    `pl_op.payload`（`setPayload` 增 `.switch_br`/`.loop_switch_br` 两臂）。先 size 再保留、写阶段全 `AssumeCapacity`。
+- **证据**：两个形状探针由 REJECT 转 PASS 并转正，且各加强为可观测：
+  - `tests/resume-in-switch-arm.zig`：四种臂形状（单值/值列表/区间/else）各放一个 `@resume`，同一 payload 被重建四次；
+    七个运行期选择各验 `done == 3`。
+  - `tests/spawn-in-switch-arm.zig`：每臂 spawn 不同 limit，七个选择各验该臂自己的值 ⇒ “没被改的臂仍在”可直接观测。
+  - `tests/resume-in-label-switch-arm.zig`：labeled switch 两臂各一个 `@resume` ＋ `continue :sw` 回边 ⇒ 覆盖
+    `loop_switch_br` 载荷与操作数存活。
+  - 三个对照探针（`resume-in-if-arm`、`spawn-in-if-arm`、`resume-in-catch-body`）仍 staged（转正后可当对照）。
+- **水线（指纹 `4e8bb88e`）**：正 **548/548**（+3）、拒 63/63 ＋ 16 闸、单元 64/64、perf 探针 8/8；读数只动一处：
+  借出审计 `impure scopes` 58 → **59**（新增追加者 `writeSwitchBody`）。
 
 ### D18 `dropFrameKeys` 在未持锁的情况下改 `z_frame_ty_of` · 锁与并发 · 中低危
 
@@ -667,6 +687,21 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   （同一形状在普通函数里仍崩 `airSwitchBr`，原版 system Zig 同崩 ⇒ 缺口在上游，与 pass 无关）。
 - **水线（指纹 `b1a0830e`）**：正 **545/545**（新增用例）、拒 63/63 ＋ 16 闸、单元 64/64、perf 探针 8/8；
   其余读数**逐字不变**（无新增追加者 ⇒ 借出审计仍 `58 impure scopes`；walk lockstep 仍 `extra_rows=34`）。
+
+### D42 `airViewOf` 返回的 `Air` 是值拷贝：跨搬移保留它会读到已释放的 extra 缓冲 · 结构/生命周期 · 中低危（首次踩中即崩溃）
+
+- **症状**（D17 实现期）：`writeSwitchBody` 第一版在“保留量之前”取视图、之后继续用同一个 `UnwrappedSwitch` 遍历 case ⇒ 编译期崩塌：
+  `Air.zig:2206` 的 `items_len` 切片越界（读到的 case 头是垃圾）。加上 `control_flow` 的 `.switch_br` 臂后崩在 `setPayload`，
+  补上后又回到 `items_len` 越界，两次都是“同一个视图跨了一次可能搬移存储的操作”。
+- **机理**：`airViewOf(sema)`（357）返回 `Air{ .instructions = slice, .extra = sema.air_extra }` —— `Air.extra` 是
+  `std.ArrayListUnmanaged(u32)` **值拷贝**（ptr+len）。`ensureUnusedCapacity` 一旦搬移，拷贝里的 ptr 指向已释放缓冲
+  （Debug 填 0xAA ⇒ `items_len` 变成垃圾）。`UnwrappedSwitch`/`CaseIterator` 只持有 `*const Air`，所以“视图有效窗口”=
+  “从取视图到下一次可能搬移存储之前”。注意这个坑与“临时值寻址”无关：把视图存成具名局部**仍然**崩（实测过）——
+  真正要重取的是视图本身。
+- **通读结果**：全档其余 `view.unwrapSwitch`/`extraData` 调用点（891、1522、2474、2625、3036、4974、销毁点若干）都在窗口内
+  （取视图后只读、随即转成 `BodyRef`/偏移句柄或就地消费）；`writeSwitchBody` 是唯一跨保留量持有视图的地方。
+- **2026-10-19 处置**：结构已按上述窗口落地（与 D17 同一提交）：先 size → 保留 → **重新取视图** → 写阶段全 `AssumeCapacity`；
+  函数注释写明“视窗”规则，并注明“跨 append 用旧视图读旧 payload 的偏移是安全的（偏移都在旧长度内），但读不到新追加内容”这层边界。
 
 ## 疑点
 
