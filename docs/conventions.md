@@ -102,6 +102,8 @@
 | 文件收纳 | 按 §1 表：tests*/ 与 work/tmp、work/log 各司其职 |
 
 - 探针/用例一律进 `tests-probe/`（git 跟踪），禁止放 `work/tmp/` 后手拼命令行循环。
+  **scratch 不随 git 走**：只留在 `work/tmp/` 的形状，换机器或换会话就没了（Pass D 的探针与 D22 的
+  探针都这样丢过）⇒ 任何还想留着复现或转正的形状，落笔当时就进 `tests-probe/`（哪怕先 staged、无断言）。
 - 工具清单与状态（门 / 库 / 一次性）见 `work/tools/README.md`（新增工具时一并登记）。
 - 四个 run 脚本默认并行**恒为 16**（`ZIG_CO_JOBS` 可覆写），统一由 `work/run.sh` 引擎承载。
   依赖单向：薄壳可在引擎跑完后追加自己的后置检查（如 `run-reject.sh` 附带注解对账）；引擎不反向依赖任何薄壳。

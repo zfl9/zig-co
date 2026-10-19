@@ -30,7 +30,8 @@
 | `zpass-perf-baseline.md` | **性能基线**（帧字节 / 分配对齐 / 发射指令数）：两个仪器的口径与复现命令、当前数字、历史、诚实边界；**凡动帧版式/投递必追一行** ✓ |
 | `zpass-port-checklist.md` | **上游拉取/rebase 必走**：`z_lower` 的隐式假设清单（顶层布局 pin + 人肉项） |
 | `build-guide.md` | 构建与环境：`./work/build.sh` 单入口（全量/增量自动判定） |
-| `review-report.md` | 唯一可**自动追加**的 review 落档（防止对话中遗忘的问题/建议） |
+| `review-zlower.md` | **现行 review 台账**（`z_lower.zig` 逐行精读）：覆盖表（24 单元）、发现 D1–D30、疑点 Q1/Q2、逐单元记录；新发现与疑点只进这里（裁定后另开修法提交） |
+| `review-report.md` | **历史 review 报告**（冻结）：R2/R3 两轮的结论与处置；2026-10-18 起不再追加，新发现走 `review-zlower.md` |
 
 > ★ = 长期档（跨会话引用）；其余为工具性/流程性档 ✓。
 
