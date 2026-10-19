@@ -55,7 +55,7 @@
 | U18 | 5868–6092 | `planBuild`、`planAudit`、`PseudoTarget`、`storeDeliveryOk`、`directDeliveryOk`、`walkUser`、`relinkSiteArgs`、`placeReads` | ✅ 已读 | `62ab4926` |
 | U19 | 6093–7072 | `surveyBodyRef`、`Emitter` 全 struct（字段、`emitStation`、`emitBody` 与全部助手）、`blockTargets`/`branchTargetBlock`/`switchBodyTargets`、`VerifyVisibility` | ✅ 已读 | `4ef6df51` |
 | U20 | 7073–7400 | `dominatorIntervals`、`intersectDominators`、`verifyEmittedBody` | ✅ 已读 | `ee96ba5a` |
-| U21 | 7400–7472 | `lowerBody` 等过渡件 | ⬜ 未读 | |
+| U21 | 7400–7472 | `resolveIesUnion`、`zFnTaskType`、`naturalPtrType`、`lowerBody` | ✅ 已读 | `75611cae` |
 | U22 | 7473–7781 | `emitPlan` 前段（plan 层、scope gate、前导） | ⬜ 未读 | |
 | U23 | 7782–7849 | `emitPlan` 跨挂起分析（只读） | ⬜ 未读 | |
 | U24 | 7850–8535 | `emitPlan` 突变点→发射（686 行） | ⬜ 未读 | |
@@ -506,6 +506,22 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
   但**同宽的**类型错位不会（例：`*Task` 与用户指针参数同宽）。属脆弱配对。
 - 处置候选（待裁）：(a) `ptypes` 只存用户前缀（`[0 .. len - z_hidden_param_count]`），让 1:1 靠构造成立（唯一消费点就是这两处循环，改动极小）；
   (b) 保留全量但在 doc 写明“全量、hidden 在尾、只消费前缀”，并加一条长度断言。
+
+### D37 `lowerBody` 的 doc 把 `dropFrameKeys` 的理由说成“部分尝试可能已经注册过”，但注册只在成功路径，decline 前不可能留下键 · 注释与实现一致 · 低危
+
+- `emitPlan` 里写 `z_frame_ty_of` 的只有 8505-8506 两处，且之后只剩 `log.debug`（8509）与 cancel-drain 的 `ice`（8529），没有 `return false`；
+  `emitPlan` 的唯一调用点是 `lowerBody`（7462），同一函数的重入又被 `z_expand_active` 挡住（1754、3891）⇒ “部分尝试已注册”这条理由不成立。
+- 真正会留下键的是“成功后被外层回滚”：`lowerBody` 返回 true、但 `assertLowered` 失败（1429-1441、1455-1465），那次注册由调用方 1439/1463 的 `dropFrameKeys` 删掉
+  （`ZSnapshot` 的 doc 也写明 globals 由调用方显式清）。
+- `lowerBody` 里这一次是**无害兜底**（`swapRemove` 缺席键返回 null），且让“每次失败都清”的局部性成立。处置候选（待裁）：(a) 只改注释为“成功后被外层回滚会留下键，这里兜底清一次”；
+  (b) 删掉这里的调用、清理由全交调用方（不推荐：入口自包含性变差）。
+
+### D38 `resolveIesUnion` 把 `errorUnionType` 的 OOM 折进 `null`（与“未解析”同路）· 失败路径/诊断 · 低危
+
+- 7415 是全档唯一的 `catch null`；`pt.errorUnionType` 的错误集只有 `Allocator.Error`（`Zcu/PerThread.zig:3594`）⇒ 内存不足被当成“推断错误集未就绪”。
+- 两个调用点都会把它报成“未解析”并 decline：`decodeStationSite` 的 `decline step=ies-unresolved`（1771-1776）与 `emitPlan` 的同名步（7519-7523，注释还写着 decline loudly while it is still open）——
+  decline 本身是安全方向（回退旧管线），但 OOM 被吞掉、诊断指向错误事实，且与同族 `naturalPtrType`（原样传播 OOM）不一致。
+- 处置候选（待裁）：把签名改成 `Zcu.SemaError!?Type`（两处调用点都能传播错误，`pt.errorUnionType` 用 `try` 即可）；或至少把 OOM 与“未解析”在日志里分开。
 
 ## 疑点
 
@@ -1278,3 +1294,25 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 - 覆盖表“读到提交”的约定 = 读该单元时的 HEAD；U18/U19 行此前都写着 `09847030`（沿用了上一行的值），本轮改成各自的实际基线（`62ab4926`、`4ef6df51`），U20 记 `ee96ba5a`。仅状态表，不改历史记录。
 - 本单元范围内有两条 >110 列的行（7272 注释 136 列、7387 日志 118 列）；全档 >110 列的现有 119 行，属既有风格欠账，不单列发现。
 - 文档措辞：`verifyEmittedBody` 的 doc 第三条说“no slot pointer the body dereferences”，实际范围只是帧派生槽指针与结果指针（栈 alloca 的指针按自己的分配类型对齐，任务帧的 `*anyopaque` 转换在 3347/4136 按同一处取型）；注释比 doc 精确，属松表述而非错断言。
+
+### U21（7400–7472）`resolveIesUnion`、`zFnTaskType`、`naturalPtrType`、`lowerBody`
+
+读法：逐行 ＋ 注册/读取两侧对账（`z_fn_task_types` 的写点全在 `Sema.zig`：7063/7064、9040/9047、10825、10867/10868；`z_frame_ty_of` 的写点只有 `emitPlan` 的 8505-8506，删点 `dropFrameKeys`（2646-2648）；
+`ZSnapshot` 的 globals 清理契约 ↔ `lowerBody` 与 `zLowerFnBody` 的双重清理）＋ 跳文件镜像（`Zcu.zUserRetTypeOf`（`Zcu.zig:4081-4095`）与 `zFnTaskType` 是同一把三键查找；
+`resolvedErrorSetUnordered`（`InternPool.zig:2415`）的写点 `setResolvedErrorSet`（`Zcu/PerThread.zig:3014`，值来自 `ies.resolved`）与 Sema 自己的读点 36538/36582）。
+
+已核清：
+
+- **`resolveIesUnion`**：非 error union、非推断集 → 原样返回（幂等）✓；推断集 → 读 `iesFuncIndex` 对应函数的 post-body 记忆 `resolvedErrorSetUnordered`，`.none` ⇒ null（decline）✓；`Type.fromInterned(resolved)` 与 Sema 自己的消费方式一致（写点存的就是错误集类型索引）✓；payload 从原 union 取 ⇒ 只换错误集 ✓。
+- **`zFnTaskType`**：三键顺序（实例 func → `owner_nav` → `generic_owner.owner_nav`）与 `Zcu.zUserRetTypeOf` 逐行同构 ✓；锁覆盖全部查表（`funcInfo` 是 `toFunc` 取值拷贝、不取锁，无自锁）✓；miss = null，由调用方决定（7625 处仅 `site_of.count() != 0` 时才必需）✓；Sema 写点都同时写 func/owner（或 nav）键，泛型实例由第三键兜底 ✓。
+- **`naturalPtrType`**：`pt.ptrType(.{ .child })` 与 `singleMutPtrType`（`Zcu/PerThread.zig:3555`）字面同构 ⇒ “自然指针”= `*T`、可变、按 pointee 自然对齐、默认地址空间 ✓；26 处调用点（含 U20 验证器的 7300）全部按同一形态取型 ✓。
+- **`lowerBody`**：`ZSnapshot.capture`（全量拷贝 tags/datas/extra）→ `emitPlan` 成功即返回（`defer release`）✓；失败时先 `declineMark(.emit_shape)`（首因保留，具体原因不被覆盖）→ `restore`（长度回缩 ＋ 内容回拷）→ `dropFrameKeys`（2646-2648：func 键 ＋ owner_nav 键）✓；OOM 路径不进 restore（传播错误、整个分析作废），与 `ZSnapshot` 的设计一致 ✓；调用方在“成功但 `assertLowered` 失败”时另行 restore + dropFrameKeys（1429-1441、1455-1465）✓。
+
+发现：**D37、D38**（新增）。疑点：无新增。
+
+记录级观察：
+
+- `naturalPtrType` 的 doc 有一处断行错位（“...yields a naturally / aligned address. Promising less than the / address offers...”），纯样式。
+- 同一族 doc 详略不一：`Zcu.zUserRetTypeOf` 写明 Locks `comp.mutex`，`zFnTaskType` 只写键序（代码锁着）；非缺陷，可顺手补齐。
+- `naturalPtrType` 的 doc 说验证器 rejects any frame-derived pointer that still asks for byte alignment，实际判据是“必须恰好等于自然指针”（过对齐、改 const、换地址空间同样拒），方向保守；与 U20 记录里那条松表述同源。
+- 单元边界：7400-7402 是 `verifyEmittedBody` 的尾巴（U20 已读）；本单元实读到 7472（`emitPlan` doc 头）作 U22 上下文 ✓。
