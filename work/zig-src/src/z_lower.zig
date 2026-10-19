@@ -938,40 +938,30 @@ fn verifyBody(
     // Deeper than any written body; the walkers report runaway nesting on their own.
     if (depth > max_body_nesting) return;
     const tags = sema.air_instructions.items(.tag);
-    const datas = sema.air_instructions.items(.data);
     const inst_count = tags.len;
-    const extra_len: usize = sema.air_extra.items.len;
-    const view = airViewOf(sema);
     for (body) |inst| {
         const idx = @intFromEnum(inst);
         // A body member names an instruction that exists (ice, not assert: the panic message
         // is the diagnosis, and the pass would otherwise read it out of bounds deeper in).
         if (idx >= inst_count) ice("body member %{d} out of range (air len {d})", .{ idx, inst_count });
-        switch (tags[idx]) {
-            .block, .loop, .dbg_inline_block => {
-                const window = singleBodyWindow(sema, inst) orelse gateFail("single-body container expected");
-                if (window.start + window.len > extra_len) gateFail("single-body window out of range");
-                verifyBody(sema, bodyOf(sema.air_extra.items, window.start, window.len), depth + 1);
-            },
-            .cond_br => {
-                const extra = view.extraData(Air.CondBr, datas[idx].pl_op.payload);
-                const then_len: usize = extra.data.then_body_len;
-                const else_len: usize = extra.data.else_body_len;
-                if (extra.end + then_len + else_len > extra_len) gateFail("cond_br body window out of range");
-                verifyBody(sema, bodyOf(sema.air_extra.items, extra.end, @intCast(then_len)), depth + 1);
-                verifyBody(
-                    sema,
-                    bodyOf(sema.air_extra.items, extra.end + then_len, @intCast(else_len)),
-                    depth + 1,
-                );
-            },
-            .@"try" => {
-                const extra = view.extraData(Air.Try, datas[idx].pl_op.payload);
-                if (extra.end + extra.data.body_len > extra_len) gateFail("try body window out of range");
-                verifyBody(sema, bodyOf(sema.air_extra.items, extra.end, extra.data.body_len), depth + 1);
-            },
-            else => {},
+        const tag = tags[idx];
+        // The fixed-slot containers decode through the same helper the success-path asserts use,
+        // so this tripwire and those asserts cannot drift apart. A switch stores variable-width
+        // case records instead of fixed slots and is expanded here, exactly as the callers of
+        // that helper expand it.
+        if (tag == .switch_br or tag == .loop_switch_br) {
+            const view = airViewOf(sema);
+            const unwrapped_switch = view.unwrapSwitch(inst);
+            var case_iter = unwrapped_switch.iterateCases();
+            while (case_iter.next()) |switch_case| {
+                verifyBody(sema, switch_case.body, depth + 1);
+            }
+            verifyBody(sema, case_iter.elseBody(), depth + 1);
+            continue;
         }
+        const children = assertChildren(sema, inst) orelse
+            ice("container {s} %{d} does not decode", .{ @tagName(tag), idx });
+        for (children.bodies[0..children.count]) |child| verifyBody(sema, child, depth + 1);
     }
 }
 
@@ -3087,7 +3077,10 @@ fn expandDrive(pt: Zcu.PerThread, sema: *Sema, decline: *DeclineReason) Zcu.Sema
             try skipped.put(gpa, pseudo, {});
         }
     }
-    if (skipped.count() != 0) declineMark(decline, .drive_shape);
+    if (skipped.count() != 0) {
+        log.debug("decline step=drive-skip skipped={} pseudo(s) keep the baseline", .{skipped.count()});
+        declineMark(decline, .drive_shape);
+    }
 }
 
 /// resume/cancel share drive decode results (all owned/value copies).
@@ -3130,7 +3123,12 @@ fn decodeDriveChain(
     // local, a container element or a parameter (the same `@Task()` type is shared by
     // every actor of a given signature, hence the entry rather than a type lookup).
     const task_ptr_ty = view.typeOf(task_ref, ip);
-    if (task_ptr_ty.zigTypeTag(zcu) != .pointer) return false;
+    if (task_ptr_ty.zigTypeTag(zcu) != .pointer) {
+        log.debug("decline step=drive-task-not-ptr pseudo=%{} tag={s}", .{
+            @intFromEnum(pseudo), @tagName(task_ptr_ty.zigTypeTag(zcu)),
+        });
+        return false;
+    }
     const task_ty = task_ptr_ty.childType(zcu);
     // Measure Task: the head fields are resolved by name and proved to match the layout
     // constants the emitter encodes (state union variant order included), so the indices read
@@ -3140,14 +3138,24 @@ fn decodeDriveChain(
     // head: the cancel road takes a byte-aligned pointer to the state union, which asks for
     // that union's alignment, and resolving layout is what supplies it.
     try task_ty.resolveLayout(pt);
-    const head = (try TaskHead.resolve(pt, task_ty)) orelse return false;
+    const head = (try TaskHead.resolve(pt, task_ty)) orelse {
+        log.debug("decline step=drive-task-head pseudo=%{} task={}", .{
+            @intFromEnum(pseudo), @intFromEnum(task_ty.toIntern()),
+        });
+        return false;
+    };
     const state_union_ty = head.state_union_ty;
     const tag_ty = head.tag_ty;
     const result_ty = head.result_ty;
     const entry_ty = head.entry_ty;
     // Locate pseudo membership (main top level + block/loop nesting; decode-time
     // read-only, positions authoritative).
-    const pseudo_loc = locatePseudoBody(sema, pseudo) orelse return false;
+    const pseudo_loc = locatePseudoBody(sema, pseudo) orelse {
+        log.debug("decline step=drive-pseudo-loc pseudo=%{} t={}", .{
+            @intFromEnum(pseudo), @intFromEnum(task_ref),
+        });
+        return false;
+    };
     out.* = .{
         .task_ref = task_ref,
         .arg_ref = arg_ref,
@@ -3679,11 +3687,13 @@ fn expandResumeOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.S
     const gpa = pt.zcu.gpa;
     var decode: DriveDecode = undefined;
     if (!try decodeDriveChain(pt, sema, pseudo, &decode)) {
-        log.debug("resume decode-fail pseudo=%{}", .{@intFromEnum(pseudo)});
+        log.debug("decline step=resume-decode pseudo=%{}", .{@intFromEnum(pseudo)});
         return false;
     }
     var synthesized = (try driveActorInner(pt, sema, &decode)) orelse {
-        log.debug("resume inner-fail pseudo=%{} t=%{}", .{ @intFromEnum(pseudo), @intFromEnum(decode.task_ref) });
+        log.debug("decline step=resume-inner pseudo=%{} t=%{}", .{
+            @intFromEnum(pseudo), @intFromEnum(decode.task_ref),
+        });
         return false;
     };
     defer synthesized.deinit(gpa);
@@ -3701,7 +3711,10 @@ fn expandResumeOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.S
 fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.SemaError!bool {
     const gpa = pt.zcu.gpa;
     var decode: DriveDecode = undefined;
-    if (!try decodeDriveChain(pt, sema, pseudo, &decode)) return false;
+    if (!try decodeDriveChain(pt, sema, pseudo, &decode)) {
+        log.debug("decline step=cancel-decode pseudo=%{}", .{@intFromEnum(pseudo)});
+        return false;
+    }
     // cancel flag bit (Task.canceling: bool).
     const bool_ty = Type.fromInterned(.bool_type);
     var writer = LowerWriter{ .sema = sema };
@@ -3712,7 +3725,10 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, pseudo: Air.Inst.Index) Zcu.S
     );
     const is_canceling_idx = try writer.appendLoad(Air.internedToRef(bool_ty.toIntern()), cancel_ptr_idx.toRef());
     const store_true_idx = try writer.appendStore(cancel_ptr_idx.toRef(), .bool_true);
-    var synthesized = (try driveActorInner(pt, sema, &decode)) orelse return false;
+    var synthesized = (try driveActorInner(pt, sema, &decode)) orelse {
+        log.debug("decline step=cancel-inner pseudo=%{}", .{@intFromEnum(pseudo)});
+        return false;
+    };
     defer synthesized.deinit(gpa);
     const outer_block_idx = try writer.appendInstIndex(.{ .tag = .block, .data = .{ .ty_pl = .{
         .ty = .void_type, .payload = 0,
@@ -5880,7 +5896,10 @@ fn planBuild(sema: *const Sema, survey: *const Survey) Zcu.SemaError!FlatPlan {
         }
         // The main body carries no owner, so its members come from the view directly; every
         // other body reads back through its owner's payload. No appends happen in this walk,
-        // so the borrowed slices stay stable.
+        // so the borrowed slices stay stable. A body whose members cannot be read back is a
+        // survey registration bug: this loop has no failure channel, so it skips, and
+        // `planAudit` rejects any plan built this way rather than shipping an incomplete site
+        // table.
         const members = if (body_id == 0)
             airViewOf(sema).getMainBody()
         else
@@ -5913,8 +5932,11 @@ fn planAudit(sema: *const Sema, plan: *const FlatPlan, survey: *const Survey) ?[
     if (plan.cont_label.count() != plan.sites.items.len) return "continuation label count mismatch";
     if (plan.site_rank.count() != plan.sites.items.len) return "continuation rank count mismatch";
     for (plan.sites.items, 0..) |site, rank| {
-        // The pc store and the dispatch case both derive from this index, so a rank that drifts
-        // from the site order would send a resume to the wrong continuation.
+        // The count check above only balances totals, so each site is checked for both keys it
+        // needs downstream. The pc store and the dispatch case both derive from the rank, so a
+        // rank that drifts from the site order would send a resume to the wrong continuation,
+        // and the dispatch reads its label straight out of the map.
+        if (!plan.cont_label.contains(site)) return "site without a continuation label";
         if ((plan.site_rank.get(site) orelse return "missing continuation rank") != @as(u32, @intCast(rank))) {
             return "continuation rank does not follow the site order";
         }
@@ -5933,10 +5955,20 @@ fn planAudit(sema: *const Sema, plan: *const FlatPlan, survey: *const Survey) ?[
     // unresolved would leave the emitter without a branch target.
     const tags = sema.air_instructions.items(.tag);
     for (survey.bodies.items, 0..) |body_info, body_id| {
+        // Owner and fall-through come first so they are checked even for a body whose members
+        // cannot be read back below; each reported reason then names the actual gap.
+        switch (body_info.slot) {
+            .main, .block_body, .loop_body, .drain_body => {},
+            else => {
+                const owner = body_info.owner orelse return "child body without an owner container";
+                if (!plan.after_label.contains(owner)) return "body fall-through without a join label";
+            },
+        }
         const members = if (body_id == 0)
             airViewOf(sema).getMainBody()
         else
-            (surveyBodyMembers(sema, survey, @intCast(body_id)) orelse continue).get();
+            (surveyBodyMembers(sema, survey, @intCast(body_id)) orelse
+                return "tabled body without readable members").get();
         for (members) |inst| {
             switch (tags[@intFromEnum(inst)]) {
                 .br => {
@@ -5949,13 +5981,6 @@ fn planAudit(sema: *const Sema, plan: *const FlatPlan, survey: *const Survey) ?[
                 },
                 else => {},
             }
-        }
-        switch (body_info.slot) {
-            .main, .block_body, .loop_body, .drain_body => {},
-            else => {
-                const owner = body_info.owner orelse return "child body without an owner container";
-                if (!plan.after_label.contains(owner)) return "body fall-through without a join label";
-            },
         }
     }
     return null;
@@ -8423,7 +8448,8 @@ fn emitPlan(
         }
     }
     // Entry dispatch: the pc is a dense index, so the table is the entry label plus every
-    // continuation, in site order, and case k jumps to the k'th entry of that table.
+    // continuation, in site order, and case k jumps to the k'th entry of that table. planAudit
+    // proved every site carries a continuation label, so the unwrap below cannot trap.
     var dispatch_ids: std.ArrayListUnmanaged(u32) = .empty;
     defer dispatch_ids.deinit(gpa);
     try dispatch_ids.append(gpa, 0);
