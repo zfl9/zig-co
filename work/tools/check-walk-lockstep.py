@@ -29,6 +29,13 @@ Four checks:
       sides, trailing conventions (call args, aggregate elements, assembly
       references, shuffle operands) stay registered with their writer citation.
       An arm without a row, or a row without an arm, fails.
+      Boundary: a visit() arm may also read extra words by hand, and the first
+      four `.z_spawn` slots do. Such an arm has no row, so nothing here pins its
+      offsets or arity, and the payload-window scans cannot reach extra words
+      either: only the Air struct declaration and the expansion reading the rest
+      of the record hold that shape. Widening: move the decode into extra() with
+      a row, or teach this check to read fixed-offset extra reads in visit()
+      arms too.
   trailing_agreement: the trailing conventions (call args, aggregate elements,
       assembly references, shuffle operands) are pinned as the operand chains
       each side reads: the walk's arm, every upstream reader of the same
