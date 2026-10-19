@@ -53,7 +53,7 @@
 | U16 | 5190–5450 | `spillAnalyze` + `allocStaysOnStack` | ✅ 已读 | `19ea26d5` |
 | U17 | 5450–5867 | 槽/操作数自检助手（`blockStaysOnStack`、payload window 两表、`dataHoldsRef`、`scanUnreportedRefs`、`auditPrintedOperands`） | ✅ 已读 | `09847030` |
 | U18 | 5868–6092 | `planBuild`、`planAudit`、`PseudoTarget`、`storeDeliveryOk`、`directDeliveryOk`、`walkUser`、`relinkSiteArgs`、`placeReads` | ✅ 已读 | `09847030` |
-| U19 | 6093–7072 | survey/verify 助手（含 `surveyBodyRef`） | ⬜ 未读 | |
+| U19 | 6093–7072 | `surveyBodyRef`、`Emitter` 全 struct（字段、`emitStation`、`emitBody` 与全部助手）、`blockTargets`/`branchTargetBlock`/`switchBodyTargets`、`VerifyVisibility` | ✅ 已读 | `09847030` |
 | U20 | 7073–7400 | `dominatorIntervals` / `verifyEmittedBody` | ⬜ 未读 | |
 | U21 | 7400–7472 | `lowerBody` 等过渡件 | ⬜ 未读 | |
 | U22 | 7473–7781 | `emitPlan` 前段（plan 层、scope gate、前导） | ⬜ 未读 | |
@@ -485,6 +485,27 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - 下游 `dispatch_ids.append(plan.cont_label.get(site).?)`（8428）对缺失键是 **panic**（trap），不是 decline——对比 `emitStation`（6368/6459）的 `orelse` 优雅 die。
 - 今天 `planBuild` 在同一循环里给每个 site put 两者的键，实际不可能缺；这是**证明力缺口**，一行即闭合：对 `plan.sites` 加一条 `cont_label.contains` 检查（返回 `site without a continuation label`）；或把 8428 改成 `orelse` decline。
 - 与 D30/D32 同形：自检没有覆盖下游 `.?` 的前提。
+
+### D35 `.loop` 臂注释把“循环体必以 `repeat` 收尾”归功于 survey，实际没有这条检查 · 注释与实现一致 · 低危
+
+- 6661-6662：`// The tail of a loop body is a `repeat`, so a fall-through would repeat; the survey already rejects a body that ends any other way.`
+  —— 全档没有“循环体必须以 `repeat` 收尾”的检查：`walkBody` 只登记 body/child/yield，`planAudit` 把 `.loop_body` 放进豁免臂
+  （`.main, .block_body, .loop_body, .drain_body => {}`），`OrderWalk` 只递归。
+- 真正的不变量来自上游 Sema（`zirLoop`（5701-5714）：body 以 noreturn 终止则并入外层，否则补一枚 `repeat`）⇒ 不存在“survey 拒绝”一说。
+- 影响：今天靠上游构造保证（AIR 的 body 都以终结指令收尾），所以把 fall-through 定义成回边是安全的；但注释指错了守卫者，
+  将来若把“`.loop_body` 收尾检查”当作已存在，就正好漏掉“非 `repeat` 的 fall-through 静默成回边”这一档。
+- 处置候选（待裁）：(a) 把注释改成“上游 AIR 保证循环体以 `repeat` 或 noreturn 终结”；(b) 在 `planBuild`/`planAudit` 补一条“`.loop_body` 末员是 `repeat` 或 noreturn 终结”检查，把假设变成机制。
+
+### D36 `ZSite.ptypes` 装的是全量参数类型，doc 与消费点都只用到“用户实参前缀”这层含义 · 数据模型/注释 · 低危
+
+- `decodeStationSite`（1750）把 `callee_info.param_types` **整份**存进 `ptypes`，而 `args` 只存去掉 hidden 的用户实参（1730）；两 list 长度不等，
+  `emitStation`（6394/6439 两处）用 `ptypes.items[arg_pos]`（arg_pos 走 `args`）取值 ⇒ 依赖“用户参数在前、hidden 在尾”这条**没写下来的**不变量
+  （上游把 hidden 当 `trailing_undefs`：`Sema.zig:7915`，今天成立）。
+- `ZSite` 的 doc 只写“the user arguments with their parameter types”，既没写“ptypes 是全量”，也没写配对靠前缀；`site_users.len != param_types.len - hidden` 这条检查也只是间接。
+- 后果面：若哪天参数表重排（或 hidden 换成前置），`emitStation` 会把 hidden 的类型当成某个用户参数的类型去 store 实参——不同宽的类型会被发射期验证逮住（响），
+  但**同宽的**类型错位不会（例：`*Task` 与用户指针参数同宽）。属脆弱配对。
+- 处置候选（待裁）：(a) `ptypes` 只存用户前缀（`[0 .. len - z_hidden_param_count]`），让 1:1 靠构造成立（唯一消费点就是这两处循环，改动极小）；
+  (b) 保留全量但在 doc 写明“全量、hidden 在尾、只消费前缀”，并加一条长度断言。
 
 ## 疑点
 
@@ -1188,3 +1209,44 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - `planAudit` 的 fail 串经 `declineMark(.plan_audit)` 成为用户可见原因（7501-7503），与 R3-23(i) 的“命名构造”口径一致：串本身指出计划哪一处不符 ✓。
 - 三处 `placeReads` 调用点（8335 值容器、8360 站点、8407 挂起点）都在 prologue 里发 slot 指针、再用 loads 改写用点；`appendWithReads` 服务非成员 stand-in——两个消费点的完整性留给 U19（Emitter）复核。
 - 单元边界 6092 落在 `placeReads` 收尾与 `surveyBodyRef` 之间；本单元实读到 6097（`surveyBodyRef` 头两行）作 U19 上下文 ✓。
+
+### U19（6093–7072）`surveyBodyRef`、`Emitter`（字段、`emitStation`/`emitBody` 与全部助手）、`blockTargets`/`branchTargetBlock`/`switchBodyTargets`、`VerifyVisibility`
+
+读法：全文逐行 ＋ 字段/契约对账（`Emitter` 每个字段的 doc ↔ 消费点；`done_id`/`yield_id`/`next_label` = `plan.label_count`/+1/+2（8454-8456）；
+`station_stack`/`block_stack` 的“读不跨 run” ↔ 7862-8000 的梯子与 8325/8355 的 `placeReads`；`drains_used` ↔ 8511-8531 的 ice 契约；
+`blockTargets` 的“laid-down 体里唯一的 switch 是入口分派” ↔ `emitEntryDispatch` 的 `appendZSwitchBr`（1345）＋ `emitBody` 把用户 switch 展成 `z_condbr` 链）
+＋ 负结果核实（`ptypes` 前缀配对、`isValueCarrier` 的 `ty_pl` 对 br 可达的容器都成立、两处重定向都同步改 `site.args`）。
+
+已核清：
+
+- **`surveyBodyRef`**：0 → 主 body；其余走 `surveyBodyMembers` ✓（null 语义与 U18/D32 同源）。
+- **`Emitter` 字段**：`child_ty` 空 = leaf（emitStation 无它即 decline）✓；`task_ty` 空只进 cancel guard 的 gateFail ✓；
+  `station_stack`/`block_stack`（entry-zone alloca，读留在产出的 run 内）与 `station_slot`/`block_slot`（帧槽）两路 ↔ 梯子（7940-7960）与 `placeReads` 的 `slot_ptr` 选择 ✓；
+  `drains_used` 的唯一消费者是 8511-8531：每个计划站点若在 `zcu.z_drain_ranges` 里有非空区间却未被 splice，则 `ice`（不是 decline）✓；`drains_used.append` 只在 `emitCancelGuard`（6308）✓。
+- **`SlotPtr`/`blockPtr`/`deliveryPtr`**：帧 `field_ptr` 每次用点新建且需 append，栈 alloca 由规划器发一次（`needs_append=false`）；
+  `deliveryPtr` 的 `.block` 只在 `needs_append` 时 append ✓；两级都 miss ⇒ gateFail ✓；`.store` 读 `bin_op.lhs` 是发射期“read now” ✓。
+- **`emitCancelGuard`**：唯一调用点 = `emitStation` 尾（6486），后者唯一调用点 = `z_call` 臂（6609）；因此“每个站点的 done 路都过 guard”成立 ✓；
+  drain 体以 `join = done_id` 递归发射（6307）并登记 `drains_used` ✓；`z_condbr(cancel_load, drain|done, cont_label)` 的布局与“cancel 切尾、drain 排在 done 前”一致 ✓。
+- **`emitYieldRejoin`**：唯一调用点 = `z_yield` 臂且只在 `yield_slot` 档（6642）✓；payload 路径 `.resuming` 与头部检查一致 ✓。
+- **`emitStation`**：setup（child frame 指针、pc=0、每个实参 store ＋ `noteAllocStore`）＋ `assertPrologueSeeded` ✓；
+  `emitLabel(cont_id)` 后**重新取** child frame 指针、从子帧参数槽重读实参（支配理由在注释里，与 `verifyEmittedBody` 的可见性规则同路）✓；
+  `compChildCall` → `cmp == yielded` → pc store = `rank + 1` → `z_condbr(cmp, yield_id, guard_label)` → guard → 调用方 `emitLabel(after_label)` ✓。
+- **`emitBody`**：全部显式臂逐个与注释对上——block/inline 内联后落 join；cond_br 展成分支（两臂 fall-through 用外层 join，与 AIR 的“body 以终结指令收尾”一致）；
+  try 用 stand-ins（flag=1 ⇒ 跳 cont，fall-through 进错误体）；z_call；z_yield（pc store → park → cont → 仅 slot 档 rejoin）；
+  loop（join = body 自身 label，见 D35）；repeat；br（值容器 store／站点与 yield 跳过 store）；ret（站点/yield 已有写，其它源才 store）；
+  switch（先收集 case 计划再发射，避免 air_extra 挪动；item/range 两路保持 first-match；`loop_switch_br` 的 head store→label→load）；
+  switch_dispatch（store operand → `z_br` head）；store（`dropped_store` 丢弃）；默认臂（容器 decline、`trap`/`unreach` 落地即止、`inferred_alloc`/`z_*` decline、其余落指令＋`def_store`）；
+  尾部 `join orelse` 或 `z_br(join)` ✓。
+- **`blockTargets`/`branchTargetBlock`/`switchBodyTargets`**：后继规则（z_br→1、z_condbr→2、入口分派→每个 case 体＋else、ret/unreach/trap→无、否则落到下一块）；
+  未知 id ⇒ `gateFail`（响）✓；入口分派是 laid-down 体里唯一的 `switch_br`（`emitEntryDispatch` 用 `appendZSwitchBr`；用户 switch 已展平）✓；
+  case 体从 `air_extra` 读取、嵌套 switch 递归、未知指令继续扫 ✓。
+- **`VerifyVisibility`**：`contains` 四支（pos 缺 → false；同块 → 位置早于用点且非 `z_label`；用点块不可达 → true；可达 → 区间包含）逐条与 doc 对得上 ✓。
+
+发现：**D35、D36**（新增）。疑点：无新增。
+
+记录级观察：
+
+- `after_label` 对 `cond_br`/`switch_br`（含 `loop_switch_br`）也会分配，但这两族的发射臂用 `join`，从不落这枚 label；无消费者 ⇒ 只是计划层多发的 id（不进分派表、无 `z_br` 指名），无害。
+- 四处 site 检查（cond_br 条件、switch 操作数、switch_dispatch 操作数、br 操作数）中只有 `br` 那条是活的（直接投递的站点 br 刻意不重写，必须跳过 store）；其余三条在 `placeReads` 覆盖全部带值站点/挂起点之后不可达，属防御。
+- 两处重定向（参数 8120-8137、alloc 8181-8195）都同步改写 `site.args` 的计划副本 ⇒ `noteAllocStore` 那条“store-of-alloc”路径今天不应出现（它是诊断，只 `log.debug`）。
+- 单元边界：6092 落在 `placeReads` 与 `surveyBodyRef` 之间；本单元实读到 7075（`dominatorIntervals` 头部）作 U20 上下文 ✓。
