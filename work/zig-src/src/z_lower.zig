@@ -1691,7 +1691,7 @@ fn decodeStationSite(
     // resolved union is not written back: `ZSite.child_r_ty` is the pseudo-instruction's own type,
     // the type identity every AIR use of the station was built against, and the delivery tiers
     // keep the pre-resolution form (an inferred-error-set callee delivers through its slot).
-    if (resolveIesUnion(pt, child_r_ty) == null) {
+    if (try resolveIesUnion(pt, child_r_ty) == null) {
         log.debug("decline step=ies-unresolved", .{});
         return null;
     }
@@ -7615,10 +7615,11 @@ fn verifyEmittedBody(
     return true;
 }
 
-/// Swap an inferred-error-set union for its resolved concrete union. Reads only the
-/// post-body memo (callers run after the owning body is analyzed); null = not resolved
-/// yet, and the caller must decline loudly rather than size a guess.
-fn resolveIesUnion(pt: Zcu.PerThread, ty: Type) ?Type {
+/// Swap an inferred-error-set union for its resolved concrete union. Reads only the post-body memo
+/// (callers run after the owning body is analyzed). `null` means the set is still open -- the caller
+/// declines loudly rather than sizing a guess; an allocation failure propagates instead, the way
+/// `naturalPtrType` leaves it, so a report of "unresolved" keeps naming the fact it actually saw.
+fn resolveIesUnion(pt: Zcu.PerThread, ty: Type) std.mem.Allocator.Error!?Type {
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
     if (ty.zigTypeTag(zcu) != .error_union) return ty;
@@ -7628,7 +7629,7 @@ fn resolveIesUnion(pt: Zcu.PerThread, ty: Type) ?Type {
     const resolved = ies_func.resolvedErrorSetUnordered(ip);
     if (resolved == .none) return null;
     const payload = Type.fromInterned(ip.errorUnionPayload(ty.toIntern()));
-    return pt.errorUnionType(Type.fromInterned(resolved), payload) catch null;
+    return try pt.errorUnionType(Type.fromInterned(resolved), payload);
 }
 
 /// The true Task type of a z_fn: the hidden task parameter erases to `*anyopaque`, so its layout
@@ -7733,7 +7734,7 @@ fn emitPlan(
     });
     // z-pass: an inferred error set resolves at body end (this body is fully analyzed by
     // pass time); size the concrete union, and decline loudly while it is still open.
-    if (resolveIesUnion(pt, result_ty)) |resolved_r_ty| {
+    if (try resolveIesUnion(pt, result_ty)) |resolved_r_ty| {
         result_ty = resolved_r_ty;
     } else {
         log.debug("decline step=ies-unresolved", .{});
