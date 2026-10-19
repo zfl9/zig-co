@@ -58,7 +58,7 @@
 | U21 | 7400–7472 | `resolveIesUnion`、`zFnTaskType`、`naturalPtrType`、`lowerBody` | ✅ 已读 | `75611cae` |
 | U22 | 7473–7781 | `emitPlan` 前段：plan 层、scope gate、隐藏参数切分、`@task` 改写、站点解码、投递分级、块/局部/产出收集 | ✅ 已读 | `d97700ea` |
 | U23 | 7782–7849 | `emitPlan` 跨挂起分析：`OrderWalk`/drain 走、`spillAnalyze` 调用、child 槽并集、`loop_switch_br` 收集 | ✅ 已读 | `5d90cc30` |
-| U24 | 7850–8535 | `emitPlan` 突变点→发射（686 行） | ⬜ 未读 | |
+| U24 | 7850–8535 | `emitPlan` 突变点→发射：帧梯级、前导材料、四族 use 改写、`placeReads`、入口分派、`Emitter` 驱动、提交 | ✅ 已读 | `08cc6263` |
 
 ## 发现
 
@@ -537,6 +537,14 @@ and leaves a pseudo for codegen.” ⇒ **发射器这一侧已经明确接纳"�
 - 同机制、未实测：drain 内的 `@spawn`/`@resume`/`@cancel`（`findUnskipped` 找不到 ⇒ 残留 ⇒ 具名 decline；`countZPseudos` 计这三个、故意不计 `z_task`/`z_task_ty`，见 1546-1549 的 doc）。
 - 症状面：无静默错编译（发射器与残留闸都会拒），但 (i) 合法程序不可编译；(ii) 用户可见文案只到 stage 兜底 `emit_shape`（或把残留的 `z_call` 当主语），真正原因只在 debug 日志。
 - 处置候选（待裁）：(a) 这三处收集/搜索改为按 `survey.bodies` 枚举（survey 已拥有含 drain 在内的全部体，成员经 `surveyBodyMembers` 读）；`loop_switch_insts` 的两个消费者只做“分配槽/建 map”，顺序无语义，`.z_task` 改写是原地写、天然幂等；(b) 若 drain 内伪指令/带标签 switch 本就不打算支持，加一道显式体型闸，把“偶然拒绝”变成具名契约；(c) 至少让文案命名 drain 里的构造（`walkAbstainNote` 同类）。
+
+### D41 `loop_switch_br` 的零宽操作数：pass 给 void 操作数发帧槽并 store 它，提交后后端 panic · 结构/行为 · 低危（形状上游本就致命）
+
+- 机制：`loop_switch_br` 的操作数类型在 7871-7879 直接取自 `typeOf(pl_op.operand)` 并 `frame.appendLocal`；操作数是 void 时（合法 Zig：`sw: switch (@as(void, {})) { else => ... }`）槽是零宽字段，而发射器的头部 store（6796 `appendStore(slot_ptr, switch_operand)`，此时 `switch_operand == .void_value`）与 `switch_dispatch` 的 store（6872）都 store 一个 void 值 ⇒ 后端 `airStore` → `resolveInst(.void_value)` → `lowerValue(.void)` 命中 `unreachable`（`codegen/llvm.zig:3721`），编译器 panic（rc=134）。
+- 复现（staged 探针，探针矩阵实测 CRASH）：`tests-probe/void-switch-operand.zig`（z_fn 形状，断言终止后 `done == 1`）⇒ 崩在 `codegen/llvm.zig:9991 airStore`；日志里 `emit func=… bodies=6 sites=1` 说明 plan/audit/verify/排空契约全过、pass **提交成功**，即“发射了后端不接受的 store”。
+- 对照（分类证据）：同一形状放进普通函数（`tests-probe/void-switch-plain.zig`）同样 CRASH，只是撞在后端自己的 void 操作数守卫（`llvm.zig:6631 airSwitchBr` 的 `else => unreachable`）；原版 system Zig 0.15.2 对同一程序也崩溃（rc=139）⇒ **该形状上游本就致命**，不是本 pass 引入。由此“decline”不是可用处置：decline 会原样留下 `loop_switch_br`，后端照样 panic。
+- 本 pass 侧可行的处置：**support**——零宽操作数不开槽、不发头 store/载入/比较（void switch 没有 case 项，头只需落到 else 体，发射器把自己的 `switch_br` 展平成 `z_condbr` 链，后端不会再看到 `loop_switch_br`），`switch_dispatch` 也不 store、直接跳回头；这样 z_fn 里的该形状可编译，普通函数的上游缺口另记。
+- 完整性旁证：同类零宽值在 station 结果与 yield 上都有专门路（U22：零位结果无消费者时放行、否则 decline；零宽 yield 进 `value_free_yields`），`blockStaysOnStack`/投递分级也都有闸；只 `loop_switch_br` 这一路直接按类型开槽。具名零宽结果类型（`Result = struct{}`）实测可正常降级（rc=0），所以问题只在 `void` 这个值本身。
 
 ## 疑点
 
@@ -1379,3 +1387,26 @@ LLVM 后端 `zGetLabelBlock`/`airZLabel`（`codegen/llvm.zig:6130-6185`）↔ �
 - D40 的专项仓库扫描（结构模式）：主 body 为根的“收集/搜索”共三类（见 D40），其余按体枚举的分析（`Survey`/`planBuild`/`planAudit`/`OrderWalk` 含 drain 走/`spillAnalyze`/`buildUsersIndex`/`scanUnreportedRefs`/`countReads`）都覆盖 drain ✓ —— 修法方向应统一到“按 survey 体枚举”，而不是逐个补洞。
 - 探针落在 `tests-probe/`（合法程序、带断言）：修好之后应提升到 `tests/`；修复前它们是探针矩阵里的 REJECT 项（`./work/run-probe.sh drain-`）。
 - 单元边界：本单元读到 7849（突变点横幅），7850 起是 U24 的“突变点 → 发射”✓。
+
+### U24（7850–8535）`emitPlan` 突变点 → 发射（最后一格）
+
+读法：按“突变点之后的每一笔写都必须在某个体里被摆下”这条主线核对（帧字段 ↔ 槽表 ↔ `z_main` 前导 ↔ 发射器成员钩子），再逐段核消费者与不变量；对可疑的零宽值路径用 stage3 直接编译实测，并在普通函数里做对照。
+
+已核清：
+
+- **前导写序**：`BaseRefs.derive`（7851）不写 AIR；帧梯级顺序 = pc → params（按 `user_args` 序）→ locals（loop_switch 槽 7879、块槽、alloc 槽、station 槽、yield 槽）→ spills（8030）→ child（8034）→ `tupleType`（8037），与 `FrameLayout`/`frame.audit`（8042）的组序一致；`requireSlotAlign` 只在“声明对齐 > 类型自然对齐”时记（alloc 7929-7931、child 8035）✓。
+- **栈层先发**：`blockStaysOnStack`（7889）/`allocStaysOnStack`（7908）/`pseudoReadsStayInRun`（7945/8003）命中时在入口区发 `alloc` 并 `z_main.append`（只发一次——“`needs_append=false`”的由来），其余进帧槽；每个名字恰属一层（块、alloc、station、yield 各自二选一，零宽 yield 另走 `value_free_yields`）✓。
+- **前导材料与支配**：`alloc` 先于 `.arg`（`arg` 是位置无关定义，后端不要求它打头），随后 `emitFrameAccess`（8105）的 `casted_idx`/`pc_ptr_idx`、结果指针、参数载入、各槽 `field_ptr`、入口分派与 `z_label(0)` 全在主体成员之前 ⇒ 前导值支配其使用 ✓；`z_main` 的表头被 `Emitter` 初始化复制、`emitBody` 之后靠 `z_main = emitter.body` 收回（期间不再读 `z_main`）✓。
+- **四族 use 改写**：参数（8136-8166）、alloc 与 ret_ptr（8167-8245）、spill（8246-8295）都走“先改 `site.args` 副本、再 `walkUser(.replace)` 全表、再 `dataHoldsRef` 复核”；`inst_count` 取自各族起手处（后加材料不含跨挂起操作数，注释明说）；spill 读侧走 `use_loads`（发射器成员钩子 6497-6498 摆下）+ `relinkSiteArgs`，且与 `spillAnalyze` 用同一条 loop-carried 子句（8277-8283）✓。
+- **`placeReads` 四路**（块 8308 / station 8339 / yield 8386；直投 yield 用 state union 的 resuming 载荷指针，与驱动器写入同一惯用法 ✓）：槽指针栈层直接给 `alloc` 指令、帧层另发 `field_ptr` 并进 `z_main`；`placeReads` 给每个读者追加 load 进 `use_loads` 并改写操作数 + `relinkSiteArgs`（`br.block_inst == def` 的交付跳读跳过 ✓）。
+- **入口分派**（8416-8426）：`dispatch_ids = [0] + plan.sites 序的 cont_label`，与 `pc = rank+1`（U19）及 `pcSlotType` 容量一致；`emitEntryDispatch` = `load pc` + `switch_br`（越界 `unreach`）✓。
+- **驱动与提交**：`Emitter` 标签三元组 `done/yield/next = label_count(+1/+2)`（8430-8468）✓；`emitBody(0, null)`（8476）之后双尾 `ret done/yielded`（8481-8485）；`auditPrintedOperands`（8491）→ `verifyEmittedBody`（8492，含 `rp.insts[1]` 与 `unreported_ref`）→ `setMainBody`（8501）→ 双键 `z_frame_ty_of`（8505-8506）→ 排空契约 `ice`（8508-8534）✓；失败都走调用方快照 ⇒ decline 不留痕 ✓。
+- **顺序无关性实测**：被调 z_fn 声明在调用者之后（`tests-probe/zcall-child-declared-later.zig`，PASS）⇒ 站点解码拿到的子帧类型来自分析顺序而非源码顺序 ✓。
+
+发现：**D41**（新增，实测复现 + 对照）。疑点：无新增。
+
+记录级观察：
+
+- 诊断 census（投递/块槽/yield/帧字节与填充）无条件跑，且 `abiSizeSema` 会顺带把相关类型的布局解析掉；它们只写 `log.debug`，但“诊断”这层现在也在影响编译期成本与布局解析时机（与 R3-21 的测量同族），需要时再归拢。
+- 零宽值的另两面（均实测）：`Result = void` 走 `void_result` 短路（无结果指针、无 store）；具名零宽类型 `Result = struct{}` 可正常降级（rc=0）；而匿名 `struct {}` 结果会在 `@spawn` 处被类型身份闸拒绝（`@spawn target must return Result ...`）——都不是本 pass 的缺陷，记作零宽类型在 z_fn 结果位上的既有行为。
+- 单元边界：本单元读完 `emitPlan` 到文件 8535（函数尾）；`z_lower.zig` 的 24 个单元至此全部读完 ✓（发现 D1–D41、疑点 Q1/Q2 待统一裁定）。
