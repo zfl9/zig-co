@@ -6986,23 +6986,35 @@ const Emitter = struct {
                     // slot the plan gave this switch, opens the label its `switch_dispatch`
                     // instructions jump back to, and compares a fresh load of that slot there.
                     if (tagOf(self.sema, inst) == .loop_switch_br) {
-                        const slot_ptr = self.loop_switch_ptr.get(inst) orelse {
-                            log.debug("decline step=body-walk-loop-switch-slot", .{});
-                            return false;
-                        };
                         const head_label = self.next_label;
                         self.next_label += 1;
                         try self.loop_switch_head.put(self.gpa, inst, head_label);
-                        const head = try self.writer.appendStore(slot_ptr.toRef(), switch_operand);
-                        try self.body.append(self.gpa, head);
-                        try self.emitLabel(head_label);
-                        const slot_ty = airViewOf(self.sema).typeOf(switch_operand, &self.pt.zcu.intern_pool);
-                        const loaded = try self.writer.appendLoad(
-                            Air.internedToRef(slot_ty.toIntern()),
-                            slot_ptr.toRef(),
-                        );
-                        try self.body.append(self.gpa, loaded);
-                        switch_operand = loaded.toRef();
+                        if (self.loop_switch_ptr.get(inst)) |slot_ptr| {
+                            const head = try self.writer.appendStore(slot_ptr.toRef(), switch_operand);
+                            try self.body.append(self.gpa, head);
+                            try self.emitLabel(head_label);
+                            const slot_ty = airViewOf(self.sema).typeOf(
+                                switch_operand,
+                                &self.pt.zcu.intern_pool,
+                            );
+                            const loaded = try self.writer.appendLoad(
+                                Air.internedToRef(slot_ty.toIntern()),
+                                slot_ptr.toRef(),
+                            );
+                            try self.body.append(self.gpa, loaded);
+                            switch_operand = loaded.toRef();
+                        } else {
+                            // A zero-width operand took no slot, so there is no store and no load.
+                            // An item or a range would still need a comparison of that operand,
+                            // which no zero-width type can be switched on that way: refuse that
+                            // shape by name instead of emitting a comparison the backend cannot
+                            // carry.
+                            if (case_items.items.len != 0 or case_ranges.items.len != 0) {
+                                log.debug("decline step=body-walk-loop-switch-zero-width", .{});
+                                return false;
+                            }
+                            try self.emitLabel(head_label);
+                        }
                     }
                     var item_cursor: usize = 0;
                     var range_cursor: usize = 0;
@@ -7052,26 +7064,30 @@ const Emitter = struct {
                     // (an index, so the operand is the only word to carry) and the instruction is a
                     // terminator, so what follows this case is dead.
                     const br = dataOf(self.sema, inst).br;
-                    const slot_ptr = self.loop_switch_ptr.get(br.block_inst) orelse {
-                        log.debug("decline step=body-walk-dispatch-slot", .{});
-                        return false;
-                    };
                     const head_label = self.loop_switch_head.get(br.block_inst) orelse {
                         log.debug("decline step=body-walk-dispatch-head", .{});
                         return false;
                     };
-                    if (br.operand.toIndexAllowNone()) |operand_idx| {
-                        // Same rule as the switch head: a station result still standing here has
-                        // no register to store, so the read placement would have declined first.
-                        if (self.site_of.contains(operand_idx)) {
-                            log.debug("decline step=body-walk-dispatch-operand", .{});
-                            return false;
+                    if (self.loop_switch_ptr.get(br.block_inst)) |slot_ptr| {
+                        if (br.operand.toIndexAllowNone()) |operand_idx| {
+                            // Same rule as the switch head: a station result still standing here
+                            // has no register to store, so the read placement would have declined
+                            // first.
+                            if (self.site_of.contains(operand_idx)) {
+                                log.debug("decline step=body-walk-dispatch-operand", .{});
+                                return false;
+                            }
                         }
+                        try self.body.appendSlice(self.gpa, &.{
+                            try self.writer.appendStore(slot_ptr.toRef(), br.operand),
+                            try self.writer.appendZBr(head_label),
+                        });
+                    } else {
+                        // A zero-width switch took no slot, so the re-dispatch carries nothing: the
+                        // head it returns to holds no comparison, and the branch is the whole
+                        // instruction.
+                        try self.body.append(self.gpa, try self.writer.appendZBr(head_label));
                     }
-                    try self.body.appendSlice(self.gpa, &.{
-                        try self.writer.appendStore(slot_ptr.toRef(), br.operand),
-                        try self.writer.appendZBr(head_label),
-                    });
                     return true;
                 },
                 // A store whose value a station already delivered into that destination: the
@@ -8073,9 +8089,13 @@ fn emitPlan(
         // A loop switch keeps its operand in the frame: the head dispatch loads the slot, and every
         // `switch_dispatch` stores the next operand there before handing control back. The slot is
         // what carries that operand across the back edge, a suspension inside a case body included,
-        // so it cannot take the entry-zone alloca tier a same-run container result uses.
+        // so it cannot take the entry-zone alloca tier a same-run container result uses. A
+        // zero-width operand (`switch (@as(void, {}))`) has nothing to carry across that edge: it
+        // gets no slot, so the head emits neither a store nor a load and a re-dispatch only
+        // branches back.
         for (loop_switch_insts.items) |inst| {
             const operand_ty = airViewOf(sema).typeOf(dataOf(sema, inst).pl_op.operand, &zcu.intern_pool);
+            if (operand_ty.abiSize(zcu) == 0) continue;
             const slot = try frame.appendLocal(gpa, operand_ty.toIntern());
             try loop_switch_slot.put(gpa, inst, slot);
         }
@@ -8515,11 +8535,14 @@ fn emitPlan(
     // The dispatch slot pointers are issued in the prologue, like every other slot: a re-drive runs
     // that zone again, so a continuation loads and stores the slot this drive owns.
     for (loop_switch_insts.items) |inst| {
+        // A zero-width operand took no frame slot (see the frame block above), so it has no slot
+        // pointer to issue either: the head and dispatch arms read that absence as "no store".
+        const slot = loop_switch_slot.get(inst) orelse continue;
         const operand_ty = airViewOf(sema).typeOf(dataOf(sema, inst).pl_op.operand, &zcu.intern_pool);
         const field_ptr = try writer.appendFieldPtr(
             Air.internedToRef((try naturalPtrType(pt, operand_ty)).toIntern()),
             casted_idx.toRef(),
-            loop_switch_slot.get(inst).?,
+            slot,
         );
         try z_main.append(gpa, field_ptr);
         try loop_switch_ptr.put(gpa, inst, field_ptr);
