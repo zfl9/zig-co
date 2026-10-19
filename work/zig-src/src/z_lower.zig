@@ -391,14 +391,6 @@ fn setPayload(sema: *Sema, inst: Air.Inst.Index, payload: u32) void {
     }
 }
 
-/// Trailing instruction table after an extra payload (block bodies, cond arms, call args).
-/// Same machine as Air.getMainBody (upstream @ptrCast idiom for the untyped trailing).
-/// Private primitive behind BodyRef.get: immediate use only, never bind the result across a
-/// statement that may append (any growth reallocates and dangles it - take a BodyRef instead).
-fn bodyOf(extra: []const u32, end: usize, len: u32) []const Air.Inst.Index {
-    return @ptrCast(extra[end..][0..len]);
-}
-
 /// Offset-based body handle: the only sanctioned way to hold a body across statements.
 ///
 /// Lowering both reads and grows air_extra, and Zig has no borrow checking, so a native
@@ -533,75 +525,6 @@ fn bodyRefOf(sema: *const Sema, body: []const Air.Inst.Index) BodyRef {
         .len = @intCast(body.len),
         .extra_len = items.len,
     };
-}
-
-/// Collect every reachable body member carrying `want` (top-level and nested alike), ascending
-/// by index: the order the old whole-array scan produced, so slot numbering is unchanged wherever
-/// the two agree on the set. Nested members matter to the in-place pseudo-instruction rewrites too --
-/// `@task().canceling` keeps its z_task inside the if-arm's block, and a top-level-only scan left
-/// that pseudo-instruction behind (the leaf lowered fine, then assertLowered rolled it all back).
-fn collectBodyTagged(
-    sema: *const Sema,
-    want: Air.Inst.Tag,
-    out: *std.ArrayListUnmanaged(Air.Inst.Index),
-    gpa: std.mem.Allocator,
-) Zcu.SemaError!void {
-    out.clearRetainingCapacity();
-    try collectBodyTaggedIn(sema, airViewOf(sema).getMainBody(), want, out, gpa);
-    std.mem.sort(Air.Inst.Index, out.items, {}, struct {
-        fn lessThan(_: void, lhs: Air.Inst.Index, rhs: Air.Inst.Index) bool {
-            return @intFromEnum(lhs) < @intFromEnum(rhs);
-        }
-    }.lessThan);
-}
-
-/// Recursive half of collectBodyTagged: descend into every tag that carries a body, so a member
-/// nested in any of them is still found.
-fn collectBodyTaggedIn(
-    sema: *const Sema,
-    body: []const Air.Inst.Index,
-    want: Air.Inst.Tag,
-    out: *std.ArrayListUnmanaged(Air.Inst.Index),
-    gpa: std.mem.Allocator,
-) Zcu.SemaError!void {
-    const tags = sema.air_instructions.items(.tag);
-    const datas = sema.air_instructions.items(.data);
-    const extra = sema.air_extra.items;
-    const view = airViewOf(sema);
-    for (body) |inst| {
-        const idx = @intFromEnum(inst);
-        if (tags[idx] == want) try out.append(gpa, inst);
-        switch (tags[idx]) {
-            .block, .loop => {
-                const block_extra = view.extraData(Air.Block, datas[idx].ty_pl.payload);
-                try collectBodyTaggedIn(sema, bodyOf(extra, block_extra.end, block_extra.data.body_len), want, out, gpa);
-            },
-            .dbg_inline_block => {
-                const block_extra = view.extraData(Air.DbgInlineBlock, datas[idx].ty_pl.payload);
-                try collectBodyTaggedIn(sema, bodyOf(extra, block_extra.end, block_extra.data.body_len), want, out, gpa);
-            },
-            .cond_br => {
-                const cond_extra = view.extraData(Air.CondBr, datas[idx].pl_op.payload);
-                const then_len: usize = cond_extra.data.then_body_len;
-                try collectBodyTaggedIn(sema, bodyOf(extra, cond_extra.end, @intCast(then_len)), want, out, gpa);
-                try collectBodyTaggedIn(sema, bodyOf(extra, cond_extra.end + then_len, cond_extra.data.else_body_len), want, out, gpa);
-            },
-            .@"try", .try_cold => {
-                const try_extra = view.extraData(Air.Try, datas[idx].pl_op.payload);
-                try collectBodyTaggedIn(sema, bodyOf(extra, try_extra.end, try_extra.data.body_len), want, out, gpa);
-            },
-            .try_ptr, .try_ptr_cold => {
-                const try_extra = view.extraData(Air.TryPtr, datas[idx].ty_pl.payload);
-                try collectBodyTaggedIn(sema, bodyOf(extra, try_extra.end, try_extra.data.body_len), want, out, gpa);
-            },
-            .switch_br, .loop_switch_br => {
-                var cases = view.unwrapSwitch(inst).iterateCases();
-                while (cases.next()) |case| try collectBodyTaggedIn(sema, bodyRefOf(sema, case.body).get(), want, out, gpa);
-                try collectBodyTaggedIn(sema, bodyRefOf(sema, cases.elseBody()).get(), want, out, gpa);
-            },
-            else => {},
-        }
-    }
 }
 
 /// struct_field_ptr payload slot (centralizes the Air.StructField layout).
@@ -6192,6 +6115,38 @@ fn surveyBodyRef(sema: *const Sema, survey: *const Survey, body_id: u32) ?BodyRe
     return surveyBodyMembers(sema, survey, body_id);
 }
 
+/// Collect every member carrying `want` over every body the survey tabled, ascending by index.
+/// The body list comes from the survey, not from a recursion over container payloads: a cancel
+/// drain is a body like any other -- the plan labels it and the emitter lays it down -- but no
+/// container references it, so a main-body-rooted recursion is blind to its members, and a
+/// `@task()` or a labeled switch inside a `defer` was declined for exactly that reason. The
+/// indexes are sorted so the numbering is the one the old whole-array scan produced, unchanged
+/// wherever the two agree on the set.
+fn collectBodyTagged(
+    sema: *const Sema,
+    survey: *const Survey,
+    want: Air.Inst.Tag,
+    out: *std.ArrayListUnmanaged(Air.Inst.Index),
+    gpa: std.mem.Allocator,
+) Zcu.SemaError!void {
+    out.clearRetainingCapacity();
+    const tags = sema.air_instructions.items(.tag);
+    for (survey.bodies.items, 0..) |_, body_id| {
+        // No appends happen in this walk, so the borrowed member slices stay stable. A body
+        // whose members cannot be read back is a survey registration bug: skip it here (this
+        // loop has no failure channel) and let `planAudit` reject the plan it would build.
+        const body = surveyBodyRef(sema, survey, @intCast(body_id)) orelse continue;
+        for (body.get()) |inst| {
+            if (tags[@intFromEnum(inst)] == want) try out.append(gpa, inst);
+        }
+    }
+    std.mem.sort(Air.Inst.Index, out.items, {}, struct {
+        fn lessThan(_: void, lhs: Air.Inst.Index, rhs: Air.Inst.Index) bool {
+            return @intFromEnum(lhs) < @intFromEnum(rhs);
+        }
+    }.lessThan);
+}
+
 /// Recursive emission over a plan. One walk covers every body the plan can hold: `block`
 /// bodies inline, `cond_br` arms as branches, stations cut at each pseudo, and `br`/`ret`
 /// handing the value to the shared result location. A shape that would need a second value
@@ -7669,7 +7624,7 @@ fn emitPlan(
     {
         var task_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer task_defs.deinit(gpa);
-        try collectBodyTagged(sema, .z_task, &task_defs, gpa);
+        try collectBodyTagged(sema, &survey, .z_task, &task_defs, gpa);
         for (task_defs.items) |inst| {
             const ty = dataOf(sema, inst).ty_op.ty;
             setTag(sema, inst, .bitcast);
@@ -7940,10 +7895,11 @@ fn emitPlan(
     };
     // A `loop_switch_br` is the switch a `continue :label <operand>` returns to: its operand lives
     // in an AIR slot that the dispatch writes back, so the lowering gives that operand a frame slot
-    // of its own. The containers come from the source bodies, collected before any append below.
+    // of its own. The containers come from every body the survey tabled -- a drain holds one too --
+    // collected before any append below.
     var loop_switch_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer loop_switch_insts.deinit(gpa);
-    try collectBodyTaggedIn(sema, view.getMainBody(), .loop_switch_br, &loop_switch_insts, gpa);
+    try collectBodyTagged(sema, &survey, .loop_switch_br, &loop_switch_insts, gpa);
 
     // ---- Mutation point ----
     const base_refs = try BaseRefs.derive(pt, actor_ty, plan.pc_ty);
