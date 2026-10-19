@@ -5,7 +5,7 @@ const ast_index = @import("zig_source_ast_index.zig");
 const ast_facts = @import("zig_source_ast_facts.zig");
 
 /// The schema this tool emits. A change to the shape emitted below is a schema change: bump
-/// this number and refresh the golden fixture in the same commit, so the fixture diff is the
+/// this number and refresh the baseline fixture in the same commit, so the fixture diff is the
 /// review of what moved.
 const SchemaVersion: u32 = 2;
 
@@ -392,27 +392,27 @@ fn reportParseErrors(
     }
 }
 
-const golden_input_source = @embedFile("testdata/zig-source-ast-golden-input.zig");
-const golden_second_source = @embedFile("testdata/zig-source-ast-golden-second.zig");
-const golden_json = @embedFile("testdata/zig-source-ast-golden.json");
+const baseline_input_source = @embedFile("testdata/zig-source-ast-baseline-input.zig");
+const baseline_second_source = @embedFile("testdata/zig-source-ast-baseline-second.zig");
+const baseline_json = @embedFile("testdata/zig-source-ast-baseline.json");
 
 /// The fixture pins byte spans and names the Zig release that produced them, so it describes
 /// one release. The two lockstep gates are pinned to the same release by the wrapper script.
-const GoldenZigVersion = "0.15.2";
+const BaselineZigVersion = "0.15.2";
 
 /// Where the fixture lives, relative to the repository root the tools are invoked from. The
 /// directory is opened rather than created, so a run from the wrong place fails instead of
 /// leaving a stray fixture tree behind.
-const GoldenDirectory = "work/tools/testdata";
-const GoldenFile = "zig-source-ast-golden.json";
+const BaselineDirectory = "work/tools/testdata";
+const BaselineFile = "zig-source-ast-baseline.json";
 
-test "the emitted JSON matches the checked-in golden" {
-    if (!std.mem.eql(u8, builtin.zig_version_string, GoldenZigVersion)) {
-        std.debug.print("the golden fixture describes Zig {s}; running {s}\n", .{
-            GoldenZigVersion,
+test "the emitted JSON matches the checked-in baseline" {
+    if (!std.mem.eql(u8, builtin.zig_version_string, BaselineZigVersion)) {
+        std.debug.print("the baseline fixture describes Zig {s}; running {s}\n", .{
+            BaselineZigVersion,
             builtin.zig_version_string,
         });
-        return error.GoldenDescribesAnotherZig;
+        return error.BaselineDescribesAnotherZig;
     }
 
     var rendered: std.Io.Writer.Allocating = .init(std.testing.allocator);
@@ -421,8 +421,8 @@ test "the emitted JSON matches the checked-in golden" {
     defer diagnostics.deinit();
 
     try emitBatch(std.testing.allocator, &rendered.writer, &diagnostics.writer, &.{
-        .{ .path = "golden-input.zig", .source = golden_input_source },
-        .{ .path = "golden-second.zig", .source = golden_second_source },
+        .{ .path = "baseline-input.zig", .source = baseline_input_source },
+        .{ .path = "baseline-second.zig", .source = baseline_second_source },
     });
 
     if (diagnostics.written().len != 0) {
@@ -430,15 +430,15 @@ test "the emitted JSON matches the checked-in golden" {
         return error.UnexpectedDiagnostic;
     }
 
-    if (std.posix.getenv("ZIG_SOURCE_AST_ACCEPT_GOLDEN") == null) {
-        try std.testing.expectEqualStrings(golden_json, rendered.written());
+    if (std.posix.getenv("ZIG_SOURCE_AST_ACCEPT_BASELINE") == null) {
+        try std.testing.expectEqualStrings(baseline_json, rendered.written());
         return;
     }
 
-    var directory = try std.fs.cwd().openDir(GoldenDirectory, .{});
+    var directory = try std.fs.cwd().openDir(BaselineDirectory, .{});
     defer directory.close();
-    try directory.writeFile(.{ .sub_path = GoldenFile, .data = rendered.written() });
-    std.debug.print("golden refreshed: {s}/{s}\n", .{ GoldenDirectory, GoldenFile });
+    try directory.writeFile(.{ .sub_path = BaselineFile, .data = rendered.written() });
+    std.debug.print("baseline refreshed: {s}/{s}\n", .{ BaselineDirectory, BaselineFile });
 }
 
 test "a batch with one unparsable file writes no JSON at all" {

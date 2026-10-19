@@ -1,4 +1,4 @@
-//! Golden fixture for the source index: one file that reaches every field the tool emits.
+//! Baseline fixture for the source index: one file that reaches every field the tool emits.
 //!
 //! The tool parses rather than compiles, so this file only has to parse; it is written as
 //! plausible Zig anyway, because a fixture nobody can read as Zig stops being a useful example
